@@ -33,6 +33,7 @@ const (
 type JudgeExecOptions struct {
 	Home, RealHome, RepoDir, AgyPath, Model, Prompt string
 	HostOS                                          string
+	JSONSchema                                      string
 	Timeout                                         time.Duration
 	Unconfined                                      bool
 }
@@ -153,6 +154,9 @@ func linkJudgeToken(deps JudgeDeps, scratchHome, absHome, absReal, goos string, 
 		}
 	}
 	realDir := coalesceStr(absReal, absHome)
+	if deps.SyncAuth == nil {
+		return "", fmt.Errorf("%w: SyncAuth unavailable", ErrNoAuthToken)
+	}
 	hostOS := goos
 	if deps.EffectiveHostOS != nil {
 		hostOS = deps.EffectiveHostOS(goos)
@@ -182,7 +186,11 @@ func buildJudgeCmd(deps JudgeDeps, opts JudgeExecOptions, absRepo, scratchHome, 
 		}
 	}
 	dir := filepath.Join(filepath.Dir(scratchHome), "work")
-	args := []string{"-p", opts.Prompt, "--disable-slash-commands", "--output-format", "json", "--json-schema", judgeVerdictSchema}
+	schema := strings.TrimSpace(opts.JSONSchema)
+	if schema == "" {
+		schema = judgeVerdictSchema
+	}
+	args := []string{"-p", opts.Prompt, "--disable-slash-commands", "--output-format", "json", "--json-schema", schema}
 	if m := strings.TrimSpace(opts.Model); m != "" {
 		args = append(args, "--model", m)
 	}

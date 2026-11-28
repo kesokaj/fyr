@@ -21,12 +21,14 @@ type (
 	JudgeExecOptions = worker.JudgeExecOptions
 	JudgeOptions     = worker.JudgeOptions
 	JudgeExecOutput  = worker.JudgeExecOutput
+	IntentVerdict    = worker.IntentVerdict
 )
 
 const (
 	DefaultTimeout       = worker.DefaultTimeout
 	DefaultJudgeTimeout  = worker.DefaultJudgeTimeout
 	KickoffCapsuleBudget = worker.KickoffCapsuleBudget
+	IntentVerdictSchema  = worker.IntentVerdictSchema
 
 	ReasonTimedOut     = worker.ReasonTimedOut
 	ReasonKilled       = worker.ReasonKilled
@@ -67,6 +69,12 @@ func RunJudgePrint(ctx context.Context, opts JudgeExecOptions) (JudgeExecOutput,
 // bare `{"verdict":"PASS"|"FAIL","reason":"..."}` JSON object strictly.
 func ParseJudgeVerdict(raw string) (verdict, reason string, err error) {
 	return worker.ParseJudgeVerdict(raw)
+}
+
+// ParseIntentVerdict parses either an `agy --output-format json` envelope or a
+// bare IntentVerdict JSON object strictly, enforcing known fields and enums.
+func ParseIntentVerdict(raw string) (IntentVerdict, error) {
+	return worker.ParseIntentVerdict(raw)
 }
 
 // ParseKickoffCapsulePivots extracts full-body Hop-0 and Hop-1 file spans from

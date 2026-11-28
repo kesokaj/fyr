@@ -9,6 +9,19 @@ import (
 	"strings"
 )
 
+// IntentVerdictSchema is the strict JSON schema passed to `agy -p --json-schema`
+// for mid-flight and branch intent drift evaluation.
+const IntentVerdictSchema = `{"type":"object","properties":{"verdict":{"type":"string","enum":["ALIGNED","DRIFT","BLOCKED"]},"confidence":{"type":"string","enum":["high","medium","low"]},"summary":{"type":"string"},"drifts":{"type":"array","items":{"type":"string"}},"course_correction":{"type":"string"}},"required":["verdict","confidence","summary","drifts","course_correction"],"additionalProperties":false}`
+
+// IntentVerdict represents the structured result returned by an intent judge.
+type IntentVerdict struct {
+	Verdict          string   `json:"verdict"`
+	Confidence       string   `json:"confidence"`
+	Summary          string   `json:"summary"`
+	Drifts           []string `json:"drifts"`
+	CourseCorrection string   `json:"course_correction"`
+}
+
 type agyDeniedAction struct {
 	Action      string `json:"action"`
 	DisplayName string `json:"display_name"`
@@ -26,18 +39,36 @@ type agyJudgeEnvelope struct {
 // ParseJudgeVerdict parses either an `agy --output-format json` envelope or a
 // bare `{"verdict":"PASS"|"FAIL","reason":"..."}` JSON object strictly.
 func ParseJudgeVerdict(raw string) (verdict, reason string, err error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", "", errors.New("empty judge response")
-	}
-	inner, isEnv, err := unwrapJudgeEnvelope(trimmed)
+	inner, err := judgeUnwrapPayload(raw)
 	if err != nil {
 		return "", "", err
 	}
-	if !isEnv {
-		inner = []byte(trimmed)
-	}
 	return decodeStrictJudgeJSON(inner)
+}
+
+// ParseIntentVerdict parses either an `agy --output-format json` envelope or a
+// bare IntentVerdict JSON object strictly, enforcing known fields and enums.
+func ParseIntentVerdict(raw string) (IntentVerdict, error) {
+	inner, err := judgeUnwrapPayload(raw)
+	if err != nil {
+		return IntentVerdict{}, err
+	}
+	return judgeDecodeStrictIntentJSON(inner)
+}
+
+func judgeUnwrapPayload(raw string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty judge response")
+	}
+	inner, isEnv, err := unwrapJudgeEnvelope(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	if !isEnv {
+		return []byte(trimmed), nil
+	}
+	return inner, nil
 }
 
 func unwrapJudgeEnvelope(trimmed string) ([]byte, bool, error) {
@@ -109,4 +140,36 @@ func decodeStrictJudgeJSON(raw []byte) (string, string, error) {
 		return "", "", fmt.Errorf("invalid judge verdict %q", res.Verdict)
 	}
 	return res.Verdict, strings.TrimSpace(res.Reason), nil
+}
+
+func judgeDecodeStrictIntentJSON(raw []byte) (IntentVerdict, error) {
+	var res IntentVerdict
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&res); err != nil {
+		return IntentVerdict{}, fmt.Errorf("invalid intent JSON: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return IntentVerdict{}, errors.New("unexpected trailing tokens in intent JSON")
+	}
+	switch res.Verdict {
+	case "ALIGNED", "DRIFT", "BLOCKED":
+	default:
+		return IntentVerdict{}, fmt.Errorf("invalid intent verdict %q", res.Verdict)
+	}
+	switch res.Confidence {
+	case "high", "medium", "low":
+	default:
+		return IntentVerdict{}, fmt.Errorf("invalid intent confidence %q", res.Confidence)
+	}
+	res.Summary = strings.TrimSpace(res.Summary)
+	res.CourseCorrection = strings.TrimSpace(res.CourseCorrection)
+	cleaned := make([]string, 0, len(res.Drifts))
+	for _, d := range res.Drifts {
+		if s := strings.TrimSpace(d); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	res.Drifts = cleaned
+	return res, nil
 }

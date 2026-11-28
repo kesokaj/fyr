@@ -2,8 +2,10 @@ package worker
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -286,5 +288,71 @@ func TestWorkerJudgePromptCapOver140KiB(t *testing.T) {
 	}
 	if _, err := RunJudgePrint(ctx, JudgeDeps{}, JudgeExecOptions{Home: t.TempDir(), Prompt: strings.Repeat("x", 120<<10)}); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("RunJudgePrint oversized prompt error = %v, want too large refusal", err)
+	}
+}
+
+func TestRunJudgePrintCustomSchema(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	home, repoDir, binDir := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "bin")
+	for _, d := range []string{home, repoDir, binDir} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	schemaOut := filepath.Join(tmp, "schema.txt")
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\nset -e\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = '--json-schema' ]; then printf '%s' \"$a\" > '" + schemaOut + "'; fi\n  prev=\"$a\"\ndone\nprintf '{\"verdict\":\"ALIGNED\",\"confidence\":\"high\",\"summary\":\"ok\",\"drifts\":[],\"course_correction\":\"\"}\\n'\n"
+	writeTestFile(t, agyPath, script, 0o755)
+
+	deps := JudgeDeps{OAuthRel: "oauth.tok", WorkAuthRel: "work.tok"}
+	for _, tc := range []struct{ schema, want string }{
+		{IntentVerdictSchema, IntentVerdictSchema},
+		{"", judgeVerdictSchema},
+	} {
+		out, err := RunJudgePrint(context.Background(), deps, JudgeExecOptions{
+			Home: home, RepoDir: repoDir, AgyPath: agyPath, Prompt: "check", JSONSchema: tc.schema, Unconfined: true,
+		})
+		if err != nil || out.ExitCode != 0 {
+			t.Fatalf("RunJudgePrint(%q) err=%v out=%+v", tc.schema, err, out)
+		}
+		if got, _ := os.ReadFile(schemaOut); string(got) != tc.want {
+			t.Fatalf("--json-schema = %q, want %q", string(got), tc.want)
+		}
+	}
+}
+
+func TestParseIntentVerdict(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, raw string
+		want      IntentVerdict
+	}{
+		{"envelope ALIGNED", `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"  matches goal ","drifts":[],"course_correction":""}}`, IntentVerdict{Verdict: "ALIGNED", Confidence: "high", Summary: "matches goal", Drifts: []string{}}},
+		{"response fallback DRIFT", `{"conversation_id":"c2","status":"SUCCESS","structured_output":null,"response":"{\"verdict\":\"DRIFT\",\"confidence\":\"medium\",\"summary\":\"extra package\",\"drifts\":[\"  touched foo.go \",\"\"],\"course_correction\":\"  revert foo.go \"}"}`, IntentVerdict{Verdict: "DRIFT", Confidence: "medium", Summary: "extra package", Drifts: []string{"touched foo.go"}, CourseCorrection: "revert foo.go"}},
+		{"bare BLOCKED", `{"verdict":"BLOCKED","confidence":"low","summary":"truncated","drifts":["incomplete"],"course_correction":"narrow"}`, IntentVerdict{Verdict: "BLOCKED", Confidence: "low", Summary: "truncated", Drifts: []string{"incomplete"}, CourseCorrection: "narrow"}},
+	} {
+		got, err := ParseIntentVerdict(tc.raw)
+		if err != nil || got.Verdict != tc.want.Verdict || got.Confidence != tc.want.Confidence ||
+			got.Summary != tc.want.Summary || got.CourseCorrection != tc.want.CourseCorrection || !slices.Equal(got.Drifts, tc.want.Drifts) {
+			t.Errorf("%s: got %+v err=%v, want %+v", tc.name, got, err, tc.want)
+		}
+	}
+	for _, tc := range []struct{ name, raw, wantSub string }{
+		{"empty", "  \n ", "empty judge response"},
+		{"error status", `{"status":"ERROR","error":"timeout","response":"{}"}`, "judge agy status ERROR: timeout"},
+		{"denied actions", `{"status":"SUCCESS","response":"","denied_actions":[{"action":"edit","display_name":"Edit"}]}`, "disallowed tool action"},
+		{"empty structured_output", `{"status":"SUCCESS","structured_output":null,"response":""}`, "empty structured_output"},
+		{"unknown bare", `{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":"","extra":1}`, "unknown field"},
+		{"unknown envelope", `{"status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":"","extra":1}}`, "unknown field"},
+		{"trailing", `{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""} {"a":1}`, "trailing tokens"},
+		{"bad verdict PASS", `{"verdict":"PASS","confidence":"high","summary":"ok","drifts":[],"course_correction":""}`, "invalid intent verdict"},
+		{"empty verdict", `{"confidence":"high","summary":"ok","drifts":[],"course_correction":""}`, "invalid intent verdict"},
+		{"bad confidence", `{"verdict":"ALIGNED","confidence":"certain","summary":"ok","drifts":[],"course_correction":""}`, "invalid intent confidence"},
+		{"empty confidence", `{"verdict":"ALIGNED","summary":"ok","drifts":[],"course_correction":""}`, "invalid intent confidence"},
+		{"null", `null`, "invalid intent verdict"},
+		{"array", `[]`, "invalid intent JSON"},
+	} {
+		if _, err := ParseIntentVerdict(tc.raw); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+			t.Errorf("%s: got err=%v, want %q", tc.name, err, tc.wantSub)
+		}
 	}
 }
