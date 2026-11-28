@@ -23,8 +23,8 @@ import (
 )
 
 // schemaVersion is stored in meta; a database with any older value (< 9) is
-// rebuilt, while v9, v10, and v11 migrate in place to preserve behavioral history (ADR-528, ADR-530).
-const schemaVersion = "12"
+// rebuilt, while v9..v12 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539).
+const schemaVersion = "13"
 
 // busyTimeoutMS is how long a writer waits for another process's write lock
 // before the command refuses. A variable so tests can shorten it.
@@ -67,7 +67,7 @@ CREATE TABLE read_ledger_stats(conversation_id TEXT, turn_num INT, saved_count I
 CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, last_transcript_bytes INT, turn_count INT, est_tokens INT, agent_role TEXT DEFAULT '', agent_name TEXT DEFAULT '', tool_calls INT DEFAULT 0, last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0);
 CREATE TABLE co_activity(file_a TEXT, file_b TEXT, kind TEXT, count INT, updated_at INT, PRIMARY KEY(file_a, file_b, kind));
 CREATE TABLE vet_history(conversation_id TEXT, turn_num INT, intent TEXT, gate TEXT, score INT, raw_prompt TEXT, improved_prompt TEXT, present_anchors TEXT, missing_anchors TEXT, suggested_skills TEXT, pivot_files TEXT, subtask_count INT DEFAULT 0, directive TEXT DEFAULT '', duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0, created_at INT, PRIMARY KEY(conversation_id, turn_num));
-CREATE TABLE watchdog_ring(conversation_id TEXT, seq INTEGER PRIMARY KEY AUTOINCREMENT, tool_call_id TEXT DEFAULT '', tool TEXT, arg_hash TEXT, is_error INT DEFAULT 0, ts INT);
+CREATE TABLE watchdog_ring(conversation_id TEXT, seq INTEGER PRIMARY KEY AUTOINCREMENT, tool_call_id TEXT DEFAULT '', tool TEXT, arg_hash TEXT, is_error INT DEFAULT 0, ts INT, target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0);
 CREATE INDEX watchdog_ring_conv_seq ON watchdog_ring(conversation_id, seq);
 `
 
@@ -215,21 +215,8 @@ func (s *store) ensureSchema() error {
 	switch {
 	case err == nil && v == schemaVersion:
 		return s.ensureRefsOIDIndex()
-	case err == nil && v == "9":
-		if err := s.migrateV9ToV10(); err != nil {
-			return err
-		}
-		if err := s.migrateV10ToV11(); err != nil {
-			return err
-		}
-		return s.migrateV11ToV12()
-	case err == nil && v == "10":
-		if err := s.migrateV10ToV11(); err != nil {
-			return err
-		}
-		return s.migrateV11ToV12()
-	case err == nil && v == "11":
-		return s.migrateV11ToV12()
+	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12"):
+		return s.migrateFromSchema(v)
 	case err == nil:
 		return staleSchemaError{v}
 	case errors.Is(err, sql.ErrNoRows):

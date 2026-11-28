@@ -28,6 +28,7 @@ func seedLegacyV9SearchDB(t *testing.T, dbPath string) {
 	v9Schema := strings.Replace(schemaSQL, ", line_count INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v9Schema = strings.Replace(v9Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := db.Exec(v9Schema); err != nil {
 		t.Fatalf("exec v9 schema: %v", err)
 	}
@@ -73,14 +74,15 @@ func TestSchemaV10InPlaceUpgrade(t *testing.T) {
 	}
 	db := openDB(t, root)
 	var schema string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "12" {
-		t.Fatalf("schema = %q, err = %v; want 12", schema, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
+		t.Fatalf("schema = %q, err = %v; want 13", schema, err)
 	}
 	for _, tbl := range []string{"projects", "co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, db, `SELECT count(*) FROM `+tbl); n != 1 {
 			t.Errorf("preserved table %s row count = %d, want 1", tbl, n)
 		}
 	}
+	assertWatchdogV13Defaults(t, db, "c1")
 	if n := count(t, db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'bodyword'`); n != 0 {
 		t.Errorf("stale v9 chunks_fts rows survived migration: %d", n)
 	}
@@ -113,6 +115,7 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	v10Schema := strings.Replace(schemaSQL, ", duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0", "", 1)
 	v10Schema = strings.Replace(v10Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v10Schema = strings.Replace(v10Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v10Schema); err != nil {
 		t.Fatalf("exec v10 schema: %v", err)
 	}
@@ -134,15 +137,20 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	defer st.close()
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "12" {
-		t.Fatalf("v10->v12 schema = %q, err=%v; want 12", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
+		t.Fatalf("v10->v13 schema = %q, err=%v; want 13", schema, err)
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v10preserved'`); n != 1 {
-		t.Errorf("v10->v12 wiped existing v10 chunks_fts index: got %d, want 1", n)
+		t.Errorf("v10->v13 wiped existing v10 chunks_fts index: got %d, want 1", n)
 	}
 	rows, err := st.listConversationVetHistory("cv10", 5)
 	if err != nil || len(rows) != 1 || rows[0].DurationMS != 0 || rows[0].TimedOut || rows[0].InjectedBytes != 0 {
-		t.Errorf("v10->v12 vet_history row = %+v, err=%v", rows, err)
+		t.Errorf("v10->v13 vet_history row = %+v, err=%v", rows, err)
+	}
+	for _, col := range []string{"target_path", "turn_num", "completed", "ts_ms"} {
+		if has, err := tableHasColumn(st.db, "watchdog_ring", col); err != nil || !has {
+			t.Fatalf("v10->v13 watchdog_ring missing column %q (has=%v, err=%v)", col, has, err)
+		}
 	}
 	_ = home
 }
@@ -162,6 +170,7 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatal(err)
 	}
 	v11Schema := strings.Replace(schemaSQL, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v11Schema = strings.Replace(v11Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v11Schema); err != nil {
 		t.Fatalf("exec v11 schema: %v", err)
 	}
@@ -192,20 +201,184 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatalf("v11->v12 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "12" {
-		t.Fatalf("v11->v12 schema = %q, err=%v; want 12", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
+		t.Fatalf("v11->v13 schema = %q, err=%v; want 13", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
-			t.Errorf("v11->v12 lost row in %s: got %d, want 1", tbl, n)
+			t.Errorf("v11->v13 lost row in %s: got %d, want 1", tbl, n)
 		}
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v11preserved'`); n != 1 {
-		t.Errorf("v11->v12 lost chunks_fts entry: got %d, want 1", n)
+		t.Errorf("v11->v13 lost chunks_fts entry: got %d, want 1", n)
 	}
 	var lastInv, lastCP int
 	if err := st.db.QueryRow(`SELECT last_invocation_num, last_checkpoint_offset FROM session_meta WHERE conversation_id = 'c11'`).Scan(&lastInv, &lastCP); err != nil || lastInv != 0 || lastCP != 0 {
-		t.Fatalf("v11->v12 new columns = (%d, %d), err=%v; want (0, 0)", lastInv, lastCP, err)
+		t.Fatalf("v11->v13 new columns = (%d, %d), err=%v; want (0, 0)", lastInv, lastCP, err)
+	}
+	assertWatchdogV13Defaults(t, st.db, "c11")
+}
+
+func assertWatchdogV13Defaults(t *testing.T, db *sql.DB, convID string) {
+	t.Helper()
+	wantCols := map[string]struct {
+		ctype string
+		dflt  string
+	}{
+		"target_path": {ctype: "TEXT", dflt: "''"},
+		"turn_num":    {ctype: "INT", dflt: "0"},
+		"completed":   {ctype: "INT", dflt: "0"},
+		"ts_ms":       {ctype: "INT", dflt: "0"},
+	}
+	rows, err := db.Query(`PRAGMA table_info(watchdog_ring)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(watchdog_ring): %v", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		if want, ok := wantCols[name]; ok {
+			if ctype != want.ctype || !dflt.Valid || dflt.String != want.dflt {
+				t.Fatalf("column %s = (%q, default=%v), want (%q, default=%q)", name, ctype, dflt, want.ctype, want.dflt)
+			}
+			seen[name] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	for col := range wantCols {
+		if !seen[col] {
+			t.Fatalf("watchdog_ring missing column %q", col)
+		}
+	}
+	var targetPath string
+	var turnNum, completed int
+	var tsMS int64
+	if err := db.QueryRow(`SELECT target_path, turn_num, completed, ts_ms FROM watchdog_ring WHERE conversation_id = ? LIMIT 1`, convID).Scan(&targetPath, &turnNum, &completed, &tsMS); err != nil || targetPath != "" || turnNum != 0 || completed != 0 || tsMS != 0 {
+		t.Fatalf("watchdog_ring defaults for %q = (%q, %d, %d, %d), err=%v; want ('', 0, 0, 0)", convID, targetPath, turnNum, completed, tsMS, err)
+	}
+}
+
+func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
+	t.Parallel()
+	root := newRepo(t)
+	dbPath := projectDB(root)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareFiles(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", dsn(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v12Schema := strings.Replace(schemaSQL, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
+	if _, err := rawDB.Exec(v12Schema); err != nil {
+		t.Fatalf("exec v12 schema: %v", err)
+	}
+	for _, col := range []string{"target_path", "turn_num", "completed", "ts_ms"} {
+		if has, err := tableHasColumn(rawDB, "watchdog_ring", col); err != nil || has {
+			t.Fatalf("seeded v12 DB unexpectedly already has column %q (has=%v, err=%v)", col, has, err)
+		}
+	}
+	for _, stmt := range []string{
+		`INSERT INTO meta(key, value) VALUES ('schema', '12')`,
+		`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES ('v12oid', 400, 0, 7)`,
+		`INSERT INTO chunks(oid, line, heading, body, tokens) VALUES ('v12oid', 1, '', 'v12preserved', 'v12preserved')`,
+		`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('a.go', 'b.go', 'co_modified', 5, 400)`,
+		`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('c12', 0, '/p/a.go', 1, 20, 's12', 1, 3, 400)`,
+		`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('c12', 1, 4, 400)`,
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, last_invocation_num, last_checkpoint_offset) VALUES ('c12', 2, 9000, 3, 2500, 'builder', 5, 1024)`,
+		`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, duration_ms, timed_out, injected_bytes, created_at) VALUES ('c12', 1, 'TASK', 'PASS_THROUGH', 88, 'p12', '', '', '', '', '', 15, 0, 120, 400)`,
+		`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('c12', 'tc-1', 'read_file', 'h1', 0, 400)`,
+		`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('c12', 'tc-2', 'run_command', 'h2', 1, 401)`,
+	} {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			t.Fatalf("seed v12 (%s): %v", stmt, err)
+		}
+	}
+	_ = rawDB.Close()
+
+	var note bytes.Buffer
+	st, err := openStore(dbPath, &note)
+	if err != nil {
+		t.Fatalf("openStore v12->v13: %v", err)
+	}
+	defer st.close()
+	if strings.Contains(note.String(), "rebuilt") {
+		t.Fatalf("v12->v13 unexpectedly rebuilt DB: %s", note.String())
+	}
+	var schema string
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
+		t.Fatalf("v12->v13 schema = %q, err=%v; want 13", schema, err)
+	}
+	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history"} {
+		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
+			t.Errorf("v12->v13 lost row in %s: got %d, want 1", tbl, n)
+		}
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM watchdog_ring WHERE conversation_id = 'c12'`); n != 2 {
+		t.Fatalf("v12->v13 watchdog_ring rows = %d, want 2", n)
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v12preserved'`); n != 1 {
+		t.Errorf("v12->v13 lost chunks_fts entry: got %d, want 1", n)
+	}
+	assertWatchdogV13Defaults(t, st.db, "c12")
+
+	// Inserting both explicit v13 columns and default-omitted rows works after upgrade.
+	if _, err := st.db.Exec(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts, target_path, turn_num, completed, ts_ms) VALUES ('c12', 'tc-3', 'edit_file', 'h3', 0, 402, 'internal/search/store.go', 2, 1, 1700000000123)`); err != nil {
+		t.Fatalf("insert explicit v13 row: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('c12-def', 'tc-4', 'read_file', 'h4', 0, 403)`); err != nil {
+		t.Fatalf("insert default v13 row: %v", err)
+	}
+	assertWatchdogV13Defaults(t, st.db, "c12-def")
+
+	var tp string
+	var tn, comp int
+	var tsms int64
+	if err := st.db.QueryRow(`SELECT target_path, turn_num, completed, ts_ms FROM watchdog_ring WHERE tool_call_id = 'tc-3'`).Scan(&tp, &tn, &comp, &tsms); err != nil || tp != "internal/search/store.go" || tn != 2 || comp != 1 || tsms != 1700000000123 {
+		t.Fatalf("explicit v13 row = (%q, %d, %d, %d), err=%v", tp, tn, comp, tsms, err)
+	}
+
+	// Idempotent re-open, step-wise v11->v12->v13 check, and wrong-version rejection.
+	if err := st.close(); err != nil {
+		t.Fatal(err)
+	}
+	var reopenNote bytes.Buffer
+	st2, err := openStore(dbPath, &reopenNote)
+	if err != nil || strings.Contains(reopenNote.String(), "rebuilt") {
+		t.Fatalf("reopen v13 failed or rebuilt: err=%v note=%q", err, reopenNote.String())
+	}
+	defer st2.close()
+	if err := st2.migrateV12ToV13(); err != nil {
+		t.Fatalf("idempotent migrateV12ToV13 on v13: %v", err)
+	}
+	if _, err := st2.db.Exec(`UPDATE meta SET value = '11' WHERE key = 'schema'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st2.migrateV12ToV13(); err == nil || !strings.Contains(err.Error(), "schema 11") {
+		t.Fatalf("migrateV12ToV13 on v11 = %v, want staleSchemaError(11)", err)
+	}
+	if err := st2.migrateV11ToV12(); err != nil {
+		t.Fatalf("step migrateV11ToV12: %v", err)
+	}
+	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "12" {
+		t.Fatalf("migrateV11ToV12 schema = %q, err=%v; want 12", schema, err)
+	}
+	if err := st2.migrateV12ToV13(); err != nil {
+		t.Fatalf("step migrateV12ToV13: %v", err)
+	}
+	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
+		t.Fatalf("step migrateV12ToV13 schema = %q, err=%v; want 13", schema, err)
 	}
 }
 
