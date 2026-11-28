@@ -37,11 +37,12 @@ type LocalConvSummary struct {
 	Archived      bool
 	Pinned        bool
 	Starred       bool
+	KeepTag       bool
 }
 
 // EvaluateLocalNotice estimates how many conversations are ready to archive or
 // delete for the Path B hook fallback. It protects #1 latest per project group,
-// pinned, starred, and invalid timestamps.
+// pinned, starred, keep/no-prune tags, and invalid timestamps.
 func EvaluateLocalNotice(now time.Time, cfg Config, rows []LocalConvSummary) (toArchive, toDelete int) {
 	archAfter, err := ParseSpan(cfg.ArchiveAfter)
 	if err != nil {
@@ -53,7 +54,7 @@ func EvaluateLocalNotice(now time.Time, cfg Config, rows []LocalConvSummary) (to
 	}
 	latest := retLocalLatestByGroup(now, rows)
 	for _, r := range rows {
-		if !retValidLocalTime(r.UpdatedAt, now) || r.Pinned || r.Starred || latest[r.ID] {
+		if !retValidLocalTime(r.UpdatedAt, now) || r.Pinned || r.Starred || r.KeepTag || latest[r.ID] {
 			continue
 		}
 		age := now.Sub(r.UpdatedAt)

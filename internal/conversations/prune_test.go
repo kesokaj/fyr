@@ -13,11 +13,15 @@ type fakeClient struct {
 	byID      map[string]Conversation
 	archived  []string
 	deleted   []string
+	listErr   error
 	archiveEr map[string]error
 	deleteEr  map[string]error
 }
 
 func (f *fakeClient) List(_ context.Context, req ListRequest) (ListResponse, error) {
+	if f.listErr != nil {
+		return ListResponse{}, f.listErr
+	}
 	if req.ParentConversationID != nil {
 		return ListResponse{Conversations: f.children[*req.ParentConversationID]}, nil
 	}

@@ -6,17 +6,10 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
-	"syscall"
 	"time"
 
-	"github.com/kesokaj/fyr/internal/auto"
 	"github.com/kesokaj/fyr/internal/conversations"
-	"github.com/kesokaj/fyr/internal/dream"
-	"github.com/kesokaj/fyr/internal/harness"
-	"github.com/kesokaj/fyr/internal/metrics"
-	"github.com/kesokaj/fyr/internal/search"
 )
 
 const (
@@ -121,13 +114,26 @@ func convParseSub(c *runtimeCtx, co *convOpts) (string, map[string]bool, error) 
 	if stray != "" {
 		return "", nil, usageErr(c.out, "conversations", fmt.Sprintf("fyr conversations %s takes no --%s", sub, stray))
 	}
-	if co.fromHook && co.force {
-		return "", nil, usageErr(c.out, "conversations", "fyr conversations prune: --force cannot be combined with --from-hook")
-	}
-	if co.limit < 0 || co.lines < 0 {
-		return "", nil, usageErr(c.out, "conversations", "fyr conversations: --limit and --lines must be >= 0")
+	if err := convValidateSubFlags(c, co, given); err != nil {
+		return "", nil, err
 	}
 	return sub, given, nil
+}
+
+func convValidateSubFlags(c *runtimeCtx, co *convOpts, given map[string]bool) error {
+	if co.fromHook && co.force {
+		return usageErr(c.out, "conversations", "fyr conversations prune: --force cannot be combined with --from-hook")
+	}
+	if co.fromHook && given["limit"] {
+		return usageErr(c.out, "conversations", "fyr conversations prune: --limit cannot be combined with --from-hook")
+	}
+	if given["limit"] && co.limit < 1 {
+		return usageErr(c.out, "conversations", "fyr conversations: --limit must be >= 1")
+	}
+	if given["lines"] && co.lines < 1 {
+		return usageErr(c.out, "conversations", "fyr conversations: --lines must be >= 1")
+	}
+	return nil
 }
 
 func convRunOn(c *runtimeCtx, co *convOpts, given map[string]bool) error {
@@ -191,7 +197,7 @@ func convRunLog(c *runtimeCtx, co *convOpts, given map[string]bool) error {
 		}
 		return writeVerbJSON(c.out, map[string]any{"ok": true, "path": conversations.LogPath(c.home), "found": found, "lines": lines})
 	}
-	out := "retention: no log entries yet"
+	out := "no retention log yet"
 	if found && len(lines) > 0 {
 		out = strings.Join(lines, "\n")
 	}
@@ -218,9 +224,9 @@ func convRunPrune(c *runtimeCtx, co *convOpts) error {
 		defer cancel()
 	}
 	sum, err := conversations.Prune(ctx, conversations.PruneOptions{
-		Home: c.home, Out: c.out, Client: client, Store: convReadinessAdapter{},
+		Home: c.home, Client: client, Store: newConvReadinessAdapter(),
 		CurrentConvID: strings.TrimSpace(convEnv(convEnvConvID)),
-		DryRun:        co.dryRun, Force: co.force, FromHook: co.fromHook, Limit: co.limit, JSON: co.jsonOut,
+		DryRun:        co.dryRun, Force: co.force, FromHook: co.fromHook, Limit: co.limit,
 	})
 	return convFinishPrune(c, co, sum, err)
 }
@@ -287,64 +293,4 @@ func convFormatPruneLine(s conversations.PruneSummary, dryRun bool) string {
 		line += fmt.Sprintf(" errors=%d", len(s.Errors))
 	}
 	return line
-}
-
-type convReadinessAdapter struct{}
-
-func (convReadinessAdapter) AutoEnabled(home string) (bool, error) { return auto.Enabled(home) }
-func (convReadinessAdapter) WorkspaceRoot(home, id string) (string, bool, bool, error) {
-	root, exists, err := search.ConversationWorkspaceRoot(home, id)
-	return root, exists, auto.IsEphemeralOrRefused(root, home), err
-}
-func (convReadinessAdapter) IngestedThrough(h, id string) (time.Time, error) {
-	return metrics.IngestedThrough(h, id)
-}
-func (convReadinessAdapter) DreamWatermark(h, r string) (time.Time, error) {
-	return dream.ProjectWatermark(h, r)
-}
-func (convReadinessAdapter) AutoRetroWatermark(h, r string) (time.Time, bool, time.Time, error) {
-	return auto.ProjectRetroWatermark(h, r)
-}
-func (convReadinessAdapter) OrphanChildren(h string, t time.Time) ([]string, error) {
-	return search.ListOrphanChildConversations(h, t)
-}
-func (convReadinessAdapter) RunIngest(home string) error { _, err := autoIngest(home); return err }
-
-func convDefaultSpawnDetachedPrune(home string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	cmd := exec.Command(self, "conversations", "prune", "--from-hook", "--home", home)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Env = append(os.Environ(), harness.ChildEnv+"=1")
-	return cmd.Start()
-}
-
-func sessionStartRetention(_ context.Context, home string, now time.Time) string {
-	if strings.TrimSpace(home) == "" {
-		return ""
-	}
-	cfg, ok := conversations.ShouldRunFromHook(home, now)
-	if !ok {
-		return ""
-	}
-	addr, csrf := strings.TrimSpace(convEnv(convEnvLSAddr)), strings.TrimSpace(convEnv(convEnvLSCSRF))
-	if _, err := conversations.ValidateLoopbackAddress(addr); err == nil && csrf != "" {
-		_ = conversations.StampAttempt(home, now)
-		_ = convSpawnDetachedPrune(home)
-		return ""
-	}
-	rows, err := search.ListLocalRetentionRows(home)
-	if err != nil || len(rows) == 0 {
-		return ""
-	}
-	items := make([]conversations.LocalConvSummary, len(rows))
-	for i, r := range rows {
-		items[i] = conversations.LocalConvSummary{ID: r.ID, ProjectID: r.ProjectID, WorkspaceRoot: r.WorkspaceRoot, UpdatedAt: r.UpdatedAt, Archived: r.Archived}
-	}
-	if toArch, toDel := conversations.EvaluateLocalNotice(now, cfg, items); toArch > 0 || toDel > 0 {
-		return fmt.Sprintf("%d to archive, %d to delete -> run fyr conversations prune", toArch, toDel)
-	}
-	return ""
 }

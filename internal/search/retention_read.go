@@ -1,10 +1,11 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
+const searchRetPbtxtLimit = 4 << 10
+
 // LocalRetentionRow is one top-level Antigravity conversation summary read
 // from a local snapshot of conversation_summaries.db for retention fallback.
 type LocalRetentionRow struct {
@@ -23,6 +26,16 @@ type LocalRetentionRow struct {
 	WorkspaceRoot string
 	UpdatedAt     time.Time
 	Archived      bool
+	Pinned        bool
+	Starred       bool
+	KeepTag       bool
+}
+
+// WorkspaceRootInfo holds a conversation's normalized workspace root and
+// whether that root directory currently exists on disk.
+type WorkspaceRootInfo struct {
+	Root   string
+	Exists bool
 }
 
 type searchRetResolvedWS struct {
@@ -32,21 +45,30 @@ type searchRetResolvedWS struct {
 
 // ConversationWorkspaceRoot resolves the normalized workspace root for convID
 // from a read-only snapshot of Antigravity's conversation_summaries.db.
-func ConversationWorkspaceRoot(home, convID string) (root string, exists bool, err error) {
+func ConversationWorkspaceRoot(home, convID string) (string, bool, error) {
 	if !searchRetValidConvID(convID) {
 		return "", false, nil
 	}
-	err = withAgyTemp(home, "ret-ws-", func(src, tmp string) error {
-		var rerr error
-		root, exists, rerr = searchRetReadWorkspace(src, tmp, convID)
-		return rerr
+	m, err := LoadWorkspaceRootsMap(home)
+	if err != nil {
+		return "", false, err
+	}
+	info := m[convID]
+	return info.Root, info.Exists, nil
+}
+
+// LoadWorkspaceRootsMap copies conversation_summaries.db once and resolves the
+// normalized workspace root for every conversation row in a single pass.
+func LoadWorkspaceRootsMap(home string) (map[string]WorkspaceRootInfo, error) {
+	out := map[string]WorkspaceRootInfo{}
+	err := withAgyTemp(home, "ret-wsmap-", func(src, tmp string) error {
+		return searchRetReadWorkspaceMap(src, tmp, out)
 	})
-	return root, exists, err
+	return out, err
 }
 
 // ListOrphanChildConversations returns sorted unique IDs of child conversations
-// whose parent_conversation_id is absent from conversation_summaries and whose
-// last_modified_time is strictly before olderThan.
+// whose parent is absent from conversation_summaries and modified before olderThan.
 func ListOrphanChildConversations(home string, olderThan time.Time) ([]string, error) {
 	var out []string
 	err := withAgyTemp(home, "ret-orphans-", func(src, tmp string) error {
@@ -60,12 +82,31 @@ func ListOrphanChildConversations(home string, olderThan time.Time) ([]string, e
 // ListLocalRetentionRows reads top-level conversation summaries from a local
 // snapshot of conversation_summaries.db for SessionStart Path B fallback.
 func ListLocalRetentionRows(home string) ([]LocalRetentionRow, error) {
+	return ListLocalRetentionRowsCtx(context.Background(), home)
+}
+
+// ListLocalRetentionRowsCtx reads top-level conversation summaries honoring ctx
+// cancellation (fail-open returning nil, nil on deadline) and enriching each
+// row from optional bounded annotations/<id>.pbtxt files.
+func ListLocalRetentionRowsCtx(ctx context.Context, home string) ([]LocalRetentionRow, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil, nil
+	}
 	var out []LocalRetentionRow
 	err := withAgyTemp(home, "ret-rows-", func(src, tmp string) error {
+		if ctx.Err() != nil {
+			return nil
+		}
 		var rerr error
-		out, rerr = searchRetReadLocalRows(src, tmp)
+		out, rerr = searchRetReadLocalRows(ctx, home, src, tmp)
 		return rerr
 	})
+	if ctx.Err() != nil {
+		return nil, nil
+	}
 	return out, err
 }
 
@@ -73,25 +114,30 @@ func searchRetValidConvID(id string) bool {
 	return id != "" && id != "." && id != ".." && !strings.ContainsAny(id, `/\`)
 }
 
-func searchRetReadWorkspace(src, tmp, convID string) (string, bool, error) {
+func searchRetReadWorkspaceMap(src, tmp string, out map[string]WorkspaceRootInfo) error {
 	db, err := openCopy(src, "conversation_summaries.db", tmp)
 	if err != nil {
-		return "", false, err
+		return err
 	}
 	defer db.Close()
-	var uris string
-	err = db.QueryRow(
-		`SELECT COALESCE(workspace_uris, '') FROM conversation_summaries WHERE conversation_id = ?`,
-		convID,
-	).Scan(&uris)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
+	rows, err := db.Query(`SELECT COALESCE(conversation_id, ''), COALESCE(workspace_uris, '') FROM conversation_summaries`)
 	if err != nil {
-		return "", false, fmt.Errorf("reading conversation workspace %s: %w", convID, err)
+		return fmt.Errorf("reading conversation workspaces: %w", err)
 	}
-	root, exists := searchRetResolveWorkspace(uris, nil)
-	return root, exists, nil
+	defer rows.Close()
+	cache := map[string]searchRetResolvedWS{}
+	for rows.Next() {
+		var id, uris string
+		if err := rows.Scan(&id, &uris); err != nil {
+			return err
+		}
+		if !searchRetValidConvID(id) {
+			continue
+		}
+		root, exists := searchRetResolveWorkspace(uris, cache)
+		out[id] = WorkspaceRootInfo{Root: root, Exists: exists}
+	}
+	return rows.Err()
 }
 
 func searchRetResolveWorkspace(uris string, cache map[string]searchRetResolvedWS) (string, bool) {
@@ -162,14 +208,10 @@ func searchRetReadOrphans(src, tmp string, olderThan time.Time) ([]string, error
 	if err != nil || !cols["parent_conversation_id"] {
 		return nil, err
 	}
-	rows, err := db.Query(
-		`SELECT COALESCE(conversation_id, ''), last_modified_time
-		 FROM conversation_summaries
-		 WHERE COALESCE(parent_conversation_id, '') != ''
-		   AND parent_conversation_id NOT IN (
-		     SELECT conversation_id FROM conversation_summaries WHERE conversation_id IS NOT NULL
-		   )`,
-	)
+	const q = `SELECT COALESCE(conversation_id, ''), last_modified_time FROM conversation_summaries
+		WHERE COALESCE(parent_conversation_id, '') != ''
+		  AND parent_conversation_id NOT IN (SELECT conversation_id FROM conversation_summaries WHERE conversation_id IS NOT NULL)`
+	rows, err := db.Query(q)
 	if err != nil {
 		return nil, fmt.Errorf("reading orphan child conversations: %w", err)
 	}
@@ -181,32 +223,24 @@ func searchRetReadOrphans(src, tmp string, olderThan time.Time) ([]string, error
 		if err := rows.Scan(&id, &modified); err != nil {
 			return nil, err
 		}
-		if !searchRetValidConvID(id) {
-			continue
-		}
-		if t, ok := agyTime(modified); ok && t.Before(olderThan) {
+		if t, ok := agyTime(modified); ok && searchRetValidConvID(id) && t.Before(olderThan) {
 			seen[id] = true
 		}
 	}
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil || len(seen) == 0 {
 		return nil, err
-	}
-	if len(seen) == 0 {
-		return nil, nil
 	}
 	return slices.Sorted(maps.Keys(seen)), nil
 }
 
 func searchRetLocalRowsQuery(cols map[string]bool) string {
-	projectExpr := "''"
+	projectExpr, archivedExpr, where := "''", "0", ""
 	if cols["project_id"] {
 		projectExpr = "COALESCE(project_id, '')"
 	}
-	archivedExpr := "0"
 	if cols["archived"] {
 		archivedExpr = "COALESCE(archived, 0)"
 	}
-	where := ""
 	if cols["parent_conversation_id"] {
 		where = " WHERE COALESCE(parent_conversation_id, '') = ''"
 	}
@@ -215,43 +249,88 @@ func searchRetLocalRowsQuery(cols map[string]bool) string {
 		" FROM conversation_summaries" + where
 }
 
-func searchRetReadLocalRows(src, tmp string) ([]LocalRetentionRow, error) {
+func searchRetReadLocalRows(ctx context.Context, home, src, tmp string) ([]LocalRetentionRow, error) {
 	db, err := openCopy(src, "conversation_summaries.db", tmp)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	cols, err := searchRetSummaryColumns(db)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return nil, err
 	}
-	rows, err := db.Query(searchRetLocalRowsQuery(cols))
+	rows, err := db.QueryContext(ctx, searchRetLocalRowsQuery(cols))
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("reading local retention summaries: %w", err)
 	}
 	defer rows.Close()
 	cache := map[string]searchRetResolvedWS{}
 	var out []LocalRetentionRow
 	for rows.Next() {
+		if ctx.Err() != nil {
+			return nil, nil
+		}
 		var id, projectID, uris string
 		var modified, archivedVal any
 		if err := rows.Scan(&id, &projectID, &uris, &modified, &archivedVal); err != nil {
 			return nil, err
 		}
-		t, ok := agyTime(modified)
-		if !searchRetValidConvID(id) || !ok {
-			continue
+		if t, ok := agyTime(modified); ok && searchRetValidConvID(id) {
+			wsRoot, _ := searchRetResolveWorkspace(uris, cache)
+			row := LocalRetentionRow{ID: id, ProjectID: projectID, WorkspaceRoot: wsRoot, UpdatedAt: t, Archived: searchRetBool(archivedVal)}
+			searchRetApplyPbtxt(home, id, &row)
+			out = append(out, row)
 		}
-		wsRoot, _ := searchRetResolveWorkspace(uris, cache)
-		out = append(out, LocalRetentionRow{
-			ID:            id,
-			ProjectID:     projectID,
-			WorkspaceRoot: wsRoot,
-			UpdatedAt:     t,
-			Archived:      searchRetBool(archivedVal),
-		})
 	}
 	return out, rows.Err()
+}
+
+func searchRetApplyPbtxt(home, id string, row *LocalRetentionRow) {
+	p := filepath.Join(home, ".gemini", "antigravity-cli", "annotations", id+".pbtxt")
+	f, err := trail.OpenRegular(p)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, searchRetPbtxtLimit+1))
+	if err != nil || len(data) > searchRetPbtxtLimit {
+		return
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		searchRetParsePbtxtLine(line, row)
+	}
+}
+
+func searchRetParsePbtxtLine(line string, row *LocalRetentionRow) {
+	k, v, ok := strings.Cut(line, ":")
+	if !ok {
+		return
+	}
+	k, v = strings.ToLower(strings.TrimSpace(k)), strings.ToLower(strings.TrimSpace(v))
+	switch k {
+	case "pinned":
+		row.Pinned = row.Pinned || v == "true"
+	case "starred":
+		row.Starred = row.Starred || v == "true"
+	case "archived":
+		row.Archived = row.Archived || v == "true"
+	case "tags", "tag":
+		if searchRetHasKeepTagValue(v) {
+			row.KeepTag = true
+		}
+	}
+}
+
+func searchRetHasKeepTagValue(v string) bool {
+	for _, part := range strings.Split(strings.Trim(v, "[]"), ",") {
+		if t := strings.Trim(strings.TrimSpace(part), `"'`); t == "keep" || t == "no-prune" {
+			return true
+		}
+	}
+	return false
 }
 
 func searchRetBool(v any) bool {

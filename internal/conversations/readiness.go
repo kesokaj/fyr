@@ -70,8 +70,7 @@ func retFilterAutoOn(home string, store ReadinessStore, cands []retCandidate, su
 }
 
 func retAutoOnDeferReason(home string, store ReadinessStore, c retCandidate) string {
-	ing, err := store.IngestedThrough(home, c.conv.ID)
-	if err != nil || ing.Before(c.updateTime) {
+	if !retIsIngested(home, store, c.conv.ID, c.updateTime) {
 		return "awaiting-ingest"
 	}
 	root, exists, ephemeral, err := store.WorkspaceRoot(home, c.conv.ID)
@@ -142,5 +141,5 @@ func retEnsureIngestOnce(home string, store ReadinessStore, rs *retReadinessStat
 
 func retIsIngested(home string, store ReadinessStore, id string, ut time.Time) bool {
 	ing, err := store.IngestedThrough(home, id)
-	return err == nil && !ing.Before(ut)
+	return err == nil && !ing.Before(ut.Truncate(time.Millisecond))
 }

@@ -145,12 +145,7 @@ func (p *retPruner) recordIDErr(action, id string, err error) {
 
 func (p *retPruner) finalize() (PruneSummary, error) {
 	if !p.o.DryRun {
-		st := State{
-			LastAttempt: p.now.UTC(),
-			LastPrune:   p.now.UTC(),
-			LastSummary: p.sum,
-			LastError:   retShort(strings.Join(p.sum.Errors, "; ")),
-		}
+		st := p.buildFinalState()
 		if err := SaveState(p.o.Home, st); err != nil {
 			p.sum.addError("save state: " + err.Error())
 		}
@@ -161,6 +156,23 @@ func (p *retPruner) finalize() (PruneSummary, error) {
 		return p.sum, errors.New(p.sum.Errors[0])
 	}
 	return p.sum, nil
+}
+
+func (p *retPruner) buildFinalState() State {
+	st := State{
+		LastAttempt: p.now.UTC(),
+		LastError:   retShort(strings.Join(p.sum.Errors, "; ")),
+	}
+	if p.listFailed || p.rs.abortedCorrupt {
+		if prev, found, err := LoadState(p.o.Home); err == nil && found {
+			st.LastPrune = prev.LastPrune
+			st.LastSummary = prev.LastSummary
+		}
+		return st
+	}
+	st.LastPrune = p.now.UTC()
+	st.LastSummary = p.sum
+	return st
 }
 
 func retFormatSummaryLine(s PruneSummary) string {

@@ -1,11 +1,13 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -291,4 +293,108 @@ func TestListLocalRetentionRows(t *testing.T) {
 			t.Errorf("legacy-1 = %+v", got[0])
 		}
 	})
+}
+
+func TestLoadWorkspaceRootsMap(t *testing.T) {
+	t.Parallel()
+	if m, err := LoadWorkspaceRootsMap(t.TempDir()); err != nil || len(m) != 0 {
+		t.Fatalf("missing DB = (%v, %v), want empty map", m, err)
+	}
+	home := t.TempDir()
+	plainDir := filepath.Join(t.TempDir(), "plain")
+	if err := os.MkdirAll(plainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	goneDir := filepath.Join(t.TempDir(), "gone")
+	ddl := `CREATE TABLE conversation_summaries (conversation_id TEXT, last_modified_time TEXT, workspace_uris TEXT)`
+	ts := "2026-11-20 12:00:00+00:00"
+	retentionWriteSummariesDB(t, home, ddl, []string{
+		`INSERT INTO conversation_summaries VALUES('c-plain', '` + ts + `', '["file://` + filepath.ToSlash(plainDir) + `"]')`,
+		`INSERT INTO conversation_summaries VALUES('c-gone', '` + ts + `', '["file://` + filepath.ToSlash(goneDir) + `"]')`,
+		`INSERT INTO conversation_summaries VALUES('c-global', '` + ts + `', '[]')`,
+		`INSERT INTO conversation_summaries VALUES('../bad', '` + ts + `', '[]')`,
+	})
+	m, err := LoadWorkspaceRootsMap(home)
+	if err != nil {
+		t.Fatalf("LoadWorkspaceRootsMap: %v", err)
+	}
+	if len(m) != 3 {
+		t.Fatalf("len(m) = %d (%+v), want 3", len(m), m)
+	}
+	if got := m["c-plain"]; !got.Exists || got.Root != filepath.Clean(plainDir) {
+		t.Errorf("c-plain = %+v", got)
+	}
+	if got := m["c-gone"]; got.Exists || got.Root != filepath.Clean(goneDir) {
+		t.Errorf("c-gone = %+v", got)
+	}
+	if got := m["c-global"]; !got.Exists || got.Root != GlobalWorkspace {
+		t.Errorf("c-global = %+v", got)
+	}
+}
+
+func TestListLocalRetentionRowsCtxAndPbtxt(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	ddl := `CREATE TABLE conversation_summaries (
+		conversation_id TEXT,
+		project_id TEXT,
+		parent_conversation_id TEXT,
+		archived INTEGER,
+		last_modified_time TEXT,
+		workspace_uris TEXT
+	)`
+	retentionWriteSummariesDB(t, home, ddl, []string{
+		`INSERT INTO conversation_summaries VALUES('c-pin', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		`INSERT INTO conversation_summaries VALUES('c-keep', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		`INSERT INTO conversation_summaries VALUES('c-sym', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		`INSERT INTO conversation_summaries VALUES('c-big', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+	})
+	annDir := filepath.Join(home, ".gemini", "antigravity-cli", "annotations")
+	if err := os.MkdirAll(annDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(annDir, "c-pin.pbtxt"), []byte("pinned: true\nstarred: true\narchived: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(annDir, "c-keep.pbtxt"), []byte("tags: \"no-prune\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "target.pbtxt")
+	if err := os.WriteFile(target, []byte("pinned: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(annDir, "c-sym.pbtxt")); err != nil {
+		t.Fatal(err)
+	}
+	big := "pinned: true\n" + strings.Repeat("x", searchRetPbtxtLimit+10)
+	if err := os.WriteFile(filepath.Join(annDir, "c-big.pbtxt"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctxCancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got, err := ListLocalRetentionRowsCtx(ctxCancelled, home); err != nil || got != nil {
+		t.Fatalf("cancelled ctx = (%+v, %v), want (nil, nil)", got, err)
+	}
+
+	got, err := ListLocalRetentionRowsCtx(context.Background(), home)
+	if err != nil {
+		t.Fatalf("ListLocalRetentionRowsCtx: %v", err)
+	}
+	byID := map[string]LocalRetentionRow{}
+	for _, r := range got {
+		byID[r.ID] = r
+	}
+	if r := byID["c-pin"]; !r.Pinned || !r.Starred || !r.Archived || r.KeepTag {
+		t.Errorf("c-pin = %+v, want pinned+starred+archived", r)
+	}
+	if r := byID["c-keep"]; !r.KeepTag || r.Pinned {
+		t.Errorf("c-keep = %+v, want KeepTag", r)
+	}
+	if r := byID["c-sym"]; r.Pinned {
+		t.Errorf("c-sym symlink pbtxt should be ignored: %+v", r)
+	}
+	if r := byID["c-big"]; r.Pinned {
+		t.Errorf("c-big oversized pbtxt should be ignored: %+v", r)
+	}
 }

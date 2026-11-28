@@ -128,7 +128,7 @@ func TestHTTPClientContractAndErrors(t *testing.T) {
 			}
 			if req.ID == "echo-csrf-err" {
 				w.WriteHeader(http.StatusInternalServerError)
-				_, _ = w.Write([]byte("boom " + wantCSRF))
+				_ = json.NewEncoder(w).Encode(retConnectErr{Code: "err_" + wantCSRF, Message: "boom " + wantCSRF})
 				return
 			}
 			_, _ = w.Write([]byte(`{}`))
@@ -183,8 +183,10 @@ func TestNewHTTPClientRefusalsAndPaginationCap(t *testing.T) {
 	if _, err := NewHTTPClient("10.0.0.1:8080", "val", nil); !errors.Is(err, ErrNonLoopback) {
 		t.Errorf("non-loopback err = %v, want ErrNonLoopback", err)
 	}
-	if _, err := NewHTTPClient("127.0.0.1:8080", "", nil); err == nil {
-		t.Error("empty csrf succeeded, want error")
+	for _, bad := range []string{"", "   ", "a\nb", "a\rb"} {
+		if _, err := NewHTTPClient("127.0.0.1:8080", bad, nil); err == nil {
+			t.Errorf("csrf %q succeeded, want error", bad)
+		}
 	}
 
 	var calls int
@@ -203,11 +205,53 @@ func TestNewHTTPClientRefusalsAndPaginationCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := ListAllPages(context.Background(), cli, ListRequest{PageSize: 100})
-	if err != nil {
-		t.Fatalf("ListAllPages: %v", err)
+	if _, err := ListAllPages(context.Background(), cli, ListRequest{PageSize: 100}); err == nil {
+		t.Fatal("ListAllPages cap exhaustion succeeded, want error")
 	}
-	if calls != retMaxListPages || len(all) != retMaxListPages {
-		t.Fatalf("calls=%d len=%d, want %d", calls, len(all), retMaxListPages)
+	if calls != retMaxListPages {
+		t.Fatalf("calls=%d, want %d", calls, retMaxListPages)
+	}
+
+	cycleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ListResponse{
+			Conversations: []Conversation{{ID: "c"}},
+			NextCursor:    "same-cursor",
+		})
+	}))
+	defer cycleSrv.Close()
+	cycleCli, err := NewHTTPClient(strings.TrimPrefix(cycleSrv.URL, "http://"), "val", cycleSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ListAllPages(context.Background(), cycleCli, ListRequest{PageSize: 100}); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("ListAllPages cycle err = %v, want cycle error", err)
+	}
+}
+
+func TestHTTPClientRefusesRedirects(t *testing.T) {
+	t.Parallel()
+	const csrfVal = "csrf-redir-xyz"
+	var targetHit bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHit = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	redir := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/steal", http.StatusFound)
+	}))
+	defer redir.Close()
+
+	cli, err := NewHTTPClient(strings.TrimPrefix(redir.URL, "http://"), csrfVal, redir.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.List(context.Background(), ListRequest{PageSize: 10}); err == nil {
+		t.Fatal("redirected request succeeded, want refusal error")
+	}
+	if targetHit {
+		t.Fatal("redirect target was contacted; HTTPClient followed 302 redirect")
 	}
 }

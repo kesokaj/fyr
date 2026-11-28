@@ -101,6 +101,7 @@ func TestHookHelpers(t *testing.T) {
 		{ID: "p1-del", ProjectID: "p1", UpdatedAt: now.Add(-20 * 24 * time.Hour), Archived: true},
 		{ID: "p1-pin", ProjectID: "p1", UpdatedAt: now.Add(-20 * 24 * time.Hour), Archived: true, Pinned: true},
 		{ID: "p1-star", ProjectID: "p1", UpdatedAt: now.Add(-20 * 24 * time.Hour), Starred: true},
+		{ID: "p1-keep", ProjectID: "p1", UpdatedAt: now.Add(-20 * 24 * time.Hour), KeepTag: true},
 		{ID: "p1-future", ProjectID: "p1", UpdatedAt: now.Add(time.Hour)},
 	}
 	toArch, toDel := EvaluateLocalNotice(now, cfg, rows)

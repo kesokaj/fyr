@@ -324,7 +324,11 @@ func SaveConfig(home string, cfg Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(ConfigPath(home)), 0o700); err != nil {
+	dir := filepath.Dir(ConfigPath(home))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := retCheckDir(dir); err != nil {
 		return err
 	}
 	return retWriteAtomic(ConfigPath(home), append(data, '\n'))

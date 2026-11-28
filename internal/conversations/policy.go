@@ -112,6 +112,9 @@ func retPickLatestPerGroup(home string, top []Conversation, now time.Time, store
 	}
 	winners := map[string]best{}
 	for _, c := range top {
+		if ValidateConvID(c.ID) != nil {
+			continue
+		}
 		ut, ok := retParseUpdateTime(c.State.UpdateTime, now)
 		if !ok {
 			continue

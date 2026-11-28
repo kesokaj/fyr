@@ -138,7 +138,7 @@ func seedMetricsIngest(t *testing.T, home string, entries map[string]time.Time) 
 	}
 	for id, ts := range entries {
 		src := filepath.Join(home, ".gemini", "antigravity-cli", "conversations", id+".db")
-		if _, err := db.Exec(`INSERT OR REPLACE INTO ingest_state(source, mtime) VALUES (?, ?)`, src, ts.Unix()); err != nil {
+		if _, err := db.Exec(`INSERT OR REPLACE INTO ingest_state(source, mtime) VALUES (?, ?)`, src, ts.UnixMilli()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -206,8 +206,14 @@ func TestConversationsFullLifecycle(t *testing.T) {
 	t.Setenv(convEnvLSAddr, strings.TrimPrefix(srv.URL, "http://"))
 	t.Setenv(convEnvLSCSRF, "test-csrf-val")
 
-	// 1. on
-	out, code := runConvCmd(t, "conversations", "on", "--archive-after", "2d", "--delete-after", "14d", "--home", home)
+	// 1. empty log wording before any prune
+	out, code := runConvCmd(t, "conversations", "log", "--home", home)
+	if code != 0 || strings.TrimSpace(out) != "no retention log yet" {
+		t.Fatalf("empty log: exit=%d out=%q, want 'no retention log yet'", code, out)
+	}
+
+	// 1b. on
+	out, code = runConvCmd(t, "conversations", "on", "--archive-after", "2d", "--delete-after", "14d", "--home", home)
 	if code != 0 || !strings.Contains(out, "conversations retention on") {
 		t.Fatalf("on: exit=%d out=%s", code, out)
 	}
@@ -308,7 +314,11 @@ func TestConversationsGuardsAndRefusals(t *testing.T) {
 		{"conversations", "status", "--force", "--home", home},
 		{"conversations", "off", "--limit", "5", "--home", home},
 		{"conversations", "prune", "--limit", "-1", "--home", home},
+		{"conversations", "prune", "--limit", "0", "--home", home},
+		{"conversations", "prune", "--from-hook", "--limit", "5", "--home", home},
 		{"conversations", "log", "--lines", "-1", "--home", home},
+		{"conversations", "log", "--lines", "0", "--home", home},
+		{"conversations", "log", "--limit", "0", "--home", home},
 		{"conversations", "log", "--lines", "5", "--limit", "5", "--home", home},
 		{"conversations", "log", "--lines", "5", "--all", "--home", home},
 		{"conversations", "on", "--archive-after", "5m", "--home", home},
@@ -456,6 +466,35 @@ func TestSessionStartRetentionPathAAndPathB(t *testing.T) {
 		}
 	})
 
+	// Path A lock held: skips both StampAttempt and detached spawn.
+	t.Run("path_a_lock_held_skips_stamp_and_spawn", func(t *testing.T) {
+		home := t.TempDir()
+		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		unlock, held, err := conversations.AcquireLock(home)
+		if err != nil || held {
+			t.Fatalf("AcquireLock: held=%v err=%v", held, err)
+		}
+		defer unlock()
+		var spawned int
+		origSpawn := convSpawnDetachedPrune
+		convSpawnDetachedPrune = func(string) error { spawned++; return nil }
+		t.Cleanup(func() { convSpawnDetachedPrune = origSpawn })
+		t.Setenv(convEnvLSAddr, "127.0.0.1:43210")
+		t.Setenv(convEnvLSCSRF, "hook-csrf-val")
+
+		if notice := sessionStartRetention(t.Context(), home, now); notice != "" {
+			t.Fatalf("lock held expected empty notice, got %q", notice)
+		}
+		if spawned != 0 {
+			t.Fatalf("lock held spawned %d times, want 0", spawned)
+		}
+		if _, found, err := conversations.LoadState(home); err != nil || found {
+			t.Fatalf("lock held stamped state: found=%v err=%v", found, err)
+		}
+	})
+
 	// Path B: LS env absent -> emits Retention: line in SESSION_START capsule via CLI hook.
 	t.Run("path_b_capsule_notice", func(t *testing.T) {
 		home := t.TempDir()
@@ -470,7 +509,19 @@ func TestSessionStartRetentionPathAAndPathB(t *testing.T) {
 			{"latest-1", "proj-x", repo, now.Add(-1 * time.Hour), 0},
 			{"old-arch-1", "proj-x", repo, now.Add(-72 * time.Hour), 0},
 			{"old-del-1", "proj-x", repo, now.Add(-20 * 24 * time.Hour), 1},
+			{"old-pinned-1", "proj-x", repo, now.Add(-20 * 24 * time.Hour), 1},
+			{"old-keep-1", "proj-x", repo, now.Add(-72 * time.Hour), 0},
 		})
+		annDir := filepath.Join(home, ".gemini", "antigravity-cli", "annotations")
+		if err := os.MkdirAll(annDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(annDir, "old-pinned-1.pbtxt"), []byte("pinned: true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(annDir, "old-keep-1.pbtxt"), []byte("tags: \"keep\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		t.Setenv(convEnvLSAddr, "")
 		t.Setenv(convEnvLSCSRF, "")
 

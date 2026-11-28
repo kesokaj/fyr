@@ -51,7 +51,11 @@ func retCheckDir(d string) error {
 }
 
 func retEnsureDir(home string) error {
-	if err := os.MkdirAll(filepath.Dir(Dir(home)), 0o700); err != nil {
+	parent := filepath.Dir(Dir(home))
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	if err := retCheckDir(parent); err != nil {
 		return err
 	}
 	d := Dir(home)

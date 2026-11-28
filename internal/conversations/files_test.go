@@ -68,6 +68,28 @@ func TestStateAndAttemptFiles(t *testing.T) {
 			t.Error("AcquireLock(symlink dir) succeeded, want error")
 		}
 	})
+
+	t.Run("refuses symlinked parent state dir", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		target := filepath.Join(home, "elsewhere")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Dir(Dir(home))
+		if err := os.MkdirAll(filepath.Dir(parent), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, parent); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveState(home, State{}); err == nil {
+			t.Error("SaveState(symlink parent dir) succeeded, want error")
+		}
+		if _, _, err := AcquireLock(home); err == nil {
+			t.Error("AcquireLock(symlink parent dir) succeeded, want error")
+		}
+	})
 }
 
 func TestAcquireLockNonBlocking(t *testing.T) {

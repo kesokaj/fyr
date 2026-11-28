@@ -148,18 +148,31 @@ func ValidateConvID(id string) error {
 	return nil
 }
 
-// NewHTTPClient validates addr as loopback and requires a non-empty csrf value.
+func retRefuseRedirect(*http.Request, []*http.Request) error {
+	return errors.New("redirects are refused")
+}
+
+// NewHTTPClient validates addr as loopback and requires a non-empty csrf value
+// free of CR/LF characters.
 func NewHTTPClient(addr, csrf string, httpClient *http.Client) (*HTTPClient, error) {
 	norm, err := ValidateLoopbackAddress(addr)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(csrf) == "" {
-		return nil, errors.New("missing Antigravity CSRF header value")
+	if strings.TrimSpace(csrf) == "" || strings.ContainsAny(csrf, "\r\n") {
+		return nil, errors.New("invalid Antigravity CSRF header value")
 	}
-	hc := httpClient
-	if hc == nil {
-		hc = &http.Client{Timeout: retDefaultTimeout}
+	var hc *http.Client
+	if httpClient == nil {
+		hc = &http.Client{
+			Timeout:       retDefaultTimeout,
+			Transport:     &http.Transport{Proxy: nil},
+			CheckRedirect: retRefuseRedirect,
+		}
+	} else {
+		cloned := *httpClient
+		cloned.CheckRedirect = retRefuseRedirect
+		hc = &cloned
 	}
 	return &HTTPClient{
 		baseURL: "http://" + norm + retServicePath,
@@ -235,14 +248,14 @@ func (c *HTTPClient) call(ctx context.Context, method string, body any, out any)
 	defer resp.Body.Close()
 	raw, err := retReadLimitedResp(resp.Body, retMaxRespBytes)
 	if err != nil {
-		return resp.StatusCode, err
+		return resp.StatusCode, c.scrubError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return resp.StatusCode, c.parseHTTPError(method, resp.StatusCode, raw)
 	}
 	if out != nil && len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("%s: decode response: %v", method, err)
+			return resp.StatusCode, c.scrubError(fmt.Errorf("%s: decode response: %v", method, err))
 		}
 	}
 	return resp.StatusCode, nil
@@ -270,8 +283,8 @@ func (c *HTTPClient) parseHTTPError(method string, status int, raw []byte) error
 		detail = strings.TrimSpace(string(raw))
 	}
 	detail = c.scrubText(retShort(detail))
-	if ce.Code != "" {
-		return fmt.Errorf("%s: HTTP %d (%s): %s", method, status, ce.Code, detail)
+	if code := c.scrubText(retShort(ce.Code)); code != "" {
+		return fmt.Errorf("%s: HTTP %d (%s): %s", method, status, code, detail)
 	}
 	return fmt.Errorf("%s: HTTP %d: %s", method, status, detail)
 }
@@ -306,10 +319,13 @@ func ListAllPages(ctx context.Context, client Client, baseReq ListRequest) ([]Co
 			return nil, err
 		}
 		all = append(all, resp.Conversations...)
-		if resp.NextCursor == "" || resp.NextCursor == req.Cursor {
-			break
+		if resp.NextCursor == "" {
+			return all, nil
+		}
+		if resp.NextCursor == req.Cursor {
+			return nil, fmt.Errorf("ListConversations: pagination cursor cycle (%q)", retShort(resp.NextCursor))
 		}
 		req.Cursor = resp.NextCursor
 	}
-	return all, nil
+	return nil, fmt.Errorf("ListConversations: exceeded %d pages without completing", retMaxListPages)
 }

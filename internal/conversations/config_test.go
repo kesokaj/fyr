@@ -181,4 +181,23 @@ func TestConfigLoadSaveStrict(t *testing.T) {
 			t.Fatal("SaveConfig did not replace symlink")
 		}
 	})
+
+	t.Run("refuses symlinked parent state dir on save", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		target := filepath.Join(home, "elsewhere")
+		if err := os.MkdirAll(target, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Dir(ConfigPath(home))
+		if err := os.MkdirAll(filepath.Dir(parent), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, parent); err != nil {
+			t.Fatal(err)
+		}
+		if err := SaveConfig(home, DefaultConfig()); err == nil {
+			t.Fatal("SaveConfig(symlink parent dir) succeeded, want error")
+		}
+	})
 }

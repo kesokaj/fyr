@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 )
 
@@ -17,8 +16,6 @@ var (
 // PruneOptions configures one retention prune pass.
 type PruneOptions struct {
 	Home          string
-	RealHome      string
-	Out           io.Writer
 	Client        Client
 	Store         ReadinessStore
 	Now           func() time.Time
@@ -28,7 +25,6 @@ type PruneOptions struct {
 	Force         bool
 	FromHook      bool
 	Limit         int
-	JSON          bool
 }
 
 // PruneSummary summarizes one retention pass.
@@ -162,6 +158,7 @@ type retPruner struct {
 	currentRootID string
 	sum           PruneSummary
 	rs            retReadinessState
+	listFailed    bool
 	mutations     int
 	deletedIDs    map[string]bool
 }
@@ -170,6 +167,7 @@ func (p *retPruner) run(ctx context.Context) (PruneSummary, error) {
 	p.resolveCurrentRoot(ctx)
 	all, err := ListAllPages(ctx, p.o.Client, ListRequest{PageSize: 100, IncludeArchived: true})
 	if err != nil {
+		p.listFailed = true
 		p.sum.addError("list conversations: " + err.Error())
 		return p.finalize()
 	}
