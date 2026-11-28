@@ -22,7 +22,7 @@ var subcommandSpecs = map[string]string{
 	"npm":       "audit ci exec init install ls pack publish run start test uninstall update version",
 	"npx":       "",
 	"terraform": "apply console destroy fmt graph import init output plan providers show state validate workspace",
-	"fyr":       "adopt ast auto check close diff dream eval gate git-check graph help hook index install land list memory metrics models record relay render report resume search state status sync uninstall update verify version vet watch work",
+	"fyr":       "adopt ast auto check close conversations diff dream eval gate git-check graph help hook index install land list memory metrics models record relay render report resume search state status sync uninstall update verify version vet watch work",
 	// The binary's name before the rename: transcripts and stored rows carry
 	// `sh-agent search` and its kin (fyr D7, D20).
 	"sh-agent": "adopt diff dream help index install list memory metrics render report search status sync uninstall update version",

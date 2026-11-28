@@ -113,7 +113,8 @@ func toHooksOptions(o Options) hooks.Options {
 		Dir: o.Dir, Home: o.Home, Session: o.Session, Vet: o.Vet, Hook: o.Hook,
 		ActiveFiles: o.ActiveFiles, BrainRefsForDir: o.BrainRefsForDir, BrainReprime: o.BrainReprime,
 		BrainTurnContext: o.BrainTurnContext, BrainTurnContextCtx: o.BrainTurnContextCtx,
-		SkillCatalog: o.SkillCatalog, HookDeadline: o.hookDeadline, NowFunc: o.nowFunc,
+		SkillCatalog: o.SkillCatalog, SessionStartRetention: o.SessionStartRetention,
+		HookDeadline: o.hookDeadline, NowFunc: o.nowFunc,
 	}
 	if o.BrainSpecBodies != nil {
 		ho.FormatContractDigest = func(dir, home string, paths []string, maxBytes int) string {

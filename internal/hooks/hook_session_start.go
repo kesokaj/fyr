@@ -55,11 +55,19 @@ func HandleSessionStart(ctx context.Context, d Deps, o Options, dir string, _ Ho
 		Plan:       extractSessionPlan(ctx, d, o, root),
 		Now:        extractTodoNow(d, filepath.Join(root, "TODO.md"), 6),
 		DailyAlert: ExtractSessionDailyAlert(d, o.Home),
+		Retention:  extractSessionRetention(ctx, d, o, now),
 		Status:     CollectSessionGitSummary(d, root),
 	}
 	rendered := FitSessionStartCapsule(&cap, SessionStartMaxBytes)
 	writePreInvocation(out, rendered, "")
 	return nil
+}
+
+func extractSessionRetention(ctx context.Context, d Deps, o Options, now time.Time) string {
+	if o.SessionStartRetention == nil {
+		return ""
+	}
+	return vet.CollapseOneLine(d.printable(o.SessionStartRetention(ctx, o.Home, now)), 160)
 }
 
 // CollectSessionGitSummary gathers branch and dirty Go counts for SESSION_START.
@@ -209,6 +217,8 @@ func trimSessionStartCapsuleStep(cap *telemetry.SessionStartCapsule) bool {
 		cap.Plan = ""
 	case cap.DailyAlert != "":
 		cap.DailyAlert = ""
+	case cap.Retention != "":
+		cap.Retention = ""
 	case len(cap.Status.Branch) > 24:
 		cap.Status.Branch = truncateUTF8Bytes(cap.Status.Branch, 24)
 	case cap.Status.Branch != "":

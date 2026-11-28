@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (34)</summary>
+<summary>All commands (35)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -29,6 +29,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, status, run, log, sim |
 | [`fyr check`](#fyr-check) | Background and measurement | read-only drift check of this checkout's docs |
 | [`fyr close`](#fyr-close) | Background and measurement | write one handoff record embedding the fresh verify stamp |
+| [`fyr conversations`](#fyr-conversations) | Background and measurement | automatic retention: on, off, status, prune, log |
 | [`fyr diff`](#fyr-diff) | Harness | the diff of every drifted file |
 | [`fyr dream`](#fyr-dream) | Background and measurement | consolidate project memory and trail into proposals |
 | [`fyr eval`](#fyr-eval) | Background and measurement | run behavioural rows against the CLI |
@@ -253,6 +254,67 @@ usage: fyr close --title TEXT [--id ID] [--body-file FILE] [--json]
 | `fyr close --id` | `ID` | explicit handoff record ID (HANDOFF-<stamp>-<slug>) |
 | `fyr close --json` | — | print report as JSON |
 | `fyr close --title` | `TEXT` | handoff record title TEXT (required) |
+
+### `fyr conversations`
+
+Automatic retention: on, off, status, prune, log.
+
+> **Caution:** This command includes a destructive or force flag. Preview changes before running it.
+
+```text
+usage: fyr conversations on [--archive-after D] [--delete-after D]
+                            [--hook-interval D] [--max-archive N]
+                            [--max-delete N] [--dry-run] [--json]
+       fyr conversations off [--dry-run] [--json]
+       fyr conversations status [--json]
+       fyr conversations prune [--dry-run] [--force] [--limit N]
+                               [--from-hook] [--json]
+       fyr conversations log [--lines N | --limit N | --all] [--json]
+```
+
+#### `fyr conversations log`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr conversations log --all` | — | log: print every line of retention.log |
+| `fyr conversations log --json` | — | print the result as JSON |
+| `fyr conversations log --limit` | `N` | prune: cap mutations at N; log: alias for --lines |
+| `fyr conversations log --lines` | `N` | log: print the last N lines of retention.log (default 50) |
+
+#### `fyr conversations off`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr conversations off --dry-run` | — | print what would change, change nothing |
+| `fyr conversations off --json` | — | print the result as JSON |
+
+#### `fyr conversations on`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr conversations on --archive-after` | `D` | on: archive idle conversations after D, 1h to 365d (default 2d) |
+| `fyr conversations on --delete-after` | `D` | on: delete archived conversations after D, 0 or archive-after to 3650d (default 14d) |
+| `fyr conversations on --dry-run` | — | print what would change, change nothing |
+| `fyr conversations on --hook-interval` | `D` | on: minimum interval between hook prunes, D, 15m to 7d (default 1h) |
+| `fyr conversations on --json` | — | print the result as JSON |
+| `fyr conversations on --max-archive` | `N` | on: max conversations archived per hook run, N, 1 to 500 (default 25) |
+| `fyr conversations on --max-delete` | `N` | on: max conversations deleted per hook run, N, 1 to 500 (default 25) |
+
+#### `fyr conversations prune`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr conversations prune --dry-run` | — | print what would change, change nothing |
+| `fyr conversations prune --force` | — | prune: skip readiness gates (cannot combine with --from-hook) |
+| `fyr conversations prune --from-hook` | — | prune: enforce hook_interval throttle and automatic per-run caps |
+| `fyr conversations prune --json` | — | print the result as JSON |
+| `fyr conversations prune --limit` | `N` | prune: cap mutations at N; log: alias for --lines |
+
+#### `fyr conversations status`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr conversations status --json` | — | print the result as JSON |
 
 ### `fyr diff`
 

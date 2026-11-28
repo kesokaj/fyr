@@ -140,21 +140,22 @@ func (sc *Scope) projectArgs() []any {
 
 // Options carries hook-relevant options and callbacks from internal/search.
 type Options struct {
-	Dir                  string
-	Home                 string
-	Session              string
-	Vet                  string
-	Hook                 string
-	ActiveFiles          map[string]bool
-	BrainRefsForDir      func(dir, target string) []symgraph.LinkedRecord
-	BrainReprime         func(dir, home string) string
-	BrainTurnContext     func(dir, home, prompt string, files []string) vet.TurnBrainContext
-	BrainTurnContextCtx  func(ctx context.Context, dir, home, prompt string, files []string) vet.TurnBrainContext
-	FormatContractDigest func(dir, home string, paths []string, maxBytes int) string
-	SkillCatalog         func(home string) []vet.SkillMeta
-	HookDeadline         time.Duration
-	HookDispatch         func(context.Context, Options, string, string, HookInput, io.Writer) error
-	NowFunc              func() time.Time
+	Dir                   string
+	Home                  string
+	Session               string
+	Vet                   string
+	Hook                  string
+	ActiveFiles           map[string]bool
+	BrainRefsForDir       func(dir, target string) []symgraph.LinkedRecord
+	BrainReprime          func(dir, home string) string
+	BrainTurnContext      func(dir, home, prompt string, files []string) vet.TurnBrainContext
+	BrainTurnContextCtx   func(ctx context.Context, dir, home, prompt string, files []string) vet.TurnBrainContext
+	FormatContractDigest  func(dir, home string, paths []string, maxBytes int) string
+	SkillCatalog          func(home string) []vet.SkillMeta
+	SessionStartRetention func(ctx context.Context, home string, now time.Time) string
+	HookDeadline          time.Duration
+	HookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
+	NowFunc               func() time.Time
 }
 
 // Deps supplies store, index, git, and text callbacks from internal/search so

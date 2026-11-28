@@ -49,6 +49,7 @@ Records and search
 Background and measurement
   dream        consolidate project memory and trail into proposals
   auto         idle-time runs: on, off, status, run, log, sim
+  conversations automatic retention: on, off, status, prune, log
   metrics      session shapes: ingest, show, report, evals, trajectory,
                export, record-run
   report       project or global usage report (HTML, --md, --json, --web)
@@ -136,8 +137,8 @@ var coreVerbPages = map[string]verbPage{
 		about: []string{
 			"Removes exactly the files install wrote, and the auto timer or any",
 			"legacy dream timer when installed; nothing else. The metrics store,",
-			"eval's sandboxes, auto.json and auto/ stay. --dry-run names what",
-			"would go.",
+			"eval's sandboxes, auto.json, auto/, retention.json and retention/ stay.",
+			"--dry-run names what would go.",
 		},
 	},
 	"list": {
@@ -331,6 +332,29 @@ var opsVerbPages = map[string]verbPage{
 			"and eval-gated workers (4h model-run cooldown, bypassed by --force) on",
 			"clean checkouts, logs to auto.log, and writes the daily HTML report.",
 			"--dry-run previews each gate without ingesting, dreaming or writing.",
+		},
+	},
+	"conversations": {
+		synopsis: []string{
+			"usage: fyr conversations on [--archive-after D] [--delete-after D]",
+			"                            [--hook-interval D] [--max-archive N]",
+			"                            [--max-delete N] [--dry-run] [--json]",
+			"       fyr conversations off [--dry-run] [--json]",
+			"       fyr conversations status [--json]",
+			"       fyr conversations prune [--dry-run] [--force] [--limit N]",
+			"                               [--from-hook] [--json]",
+			"       fyr conversations log [--lines N | --limit N | --all] [--json]",
+		},
+		about: []string{
+			"Automatic two-stage retention of stale Antigravity conversations via the",
+			"loopback ConversationService API. Does nothing until on writes",
+			"~/.config/fyr/retention.json. on enables retention and sets thresholds",
+			"(archive_after 1h..365d, delete_after 0 or archive_after..3650d,",
+			"hook_interval 15m..7d, caps 1..500); off is the kill switch. status shows",
+			"config and last prune; log prints ~/.config/fyr/retention/retention.log.",
+			"prune archives then deletes stale idle conversations, protecting active,",
+			"pinned, starred, latest-per-project, and uningested sessions (--force",
+			"skips readiness gates). Exit 0 ok/lock held, 1 API/store error, 2 usage.",
 		},
 	},
 	"dream": {
