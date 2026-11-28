@@ -188,6 +188,7 @@ fyr record add handoff --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> �
 (Single tasks outside `/fyr-handoff` run `fyr close` directly after commit+push per Definition of Done step 3 and skip `/fyr-handoff` and `fyr metrics ingest`.)
 
 3. **Ingest metrics once:** The session's last call, after storing and pushing (or after storing, when there is no remote or in no-push mode; skipped in worker mode), is `fyr metrics ingest`: the checkpoint feed of the metrics store, so `/fyr-retro` and `fyr metrics show` see this session without waiting for the next dream. Its summary line (`metrics: N sessions, M steps, K events added; …`), or its error and exit status, goes in the report. A failed ingest never edits the handoff (immutable) and never stops the session from ending: the next ingest — the next handoff, `/fyr-retro`, or the next dream — joins every session again.
+4. **Retention Path B fallback (when enabled):** If `~/.config/fyr/retention.json` is enabled and `SessionStart` Path A did not run (Path B notice in the session banner), run `fyr conversations prune --from-hook` from the agent shell after metrics ingest.
 
 ## Step 7: Report to User
 

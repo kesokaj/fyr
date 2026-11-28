@@ -5,8 +5,8 @@ Status: current · Last updated: 2026-11-28 · Requirements: [PRD.md](PRD.md) ·
 
 ```mermaid
 flowchart LR
-    prd["PRD.md\nRequirements (R0-R10)"] --> sdd["SDD.md\nComponents (M1-M26)"]
-    sdd --> tdd["TDD.md\nContracts & Trace (T1-T26)"]
+    prd["PRD.md\nRequirements (R0-R10)"] --> sdd["SDD.md\nComponents (M1-M28)"]
+    sdd --> tdd["TDD.md\nContracts & Trace (T1-T28)"]
     tdd --> verify["fyr verify\ngofmt, vet, test -race"]
     tdd --> check["fyr check\nDocs, Specs & Trace"]
     tdd --> eval["fyr eval\nSandboxed Eval Rows"]
@@ -51,13 +51,13 @@ Implements: M4 · Spec: `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`)
 
 ## T5 — The CLI
 
-Exposes all `34` CLI commands (`33` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
+Exposes all `35` CLI commands (`34` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
 
 Implements: M5 · Spec: `SPEC-fyr-delivery` and per-domain `SPEC-fyr-*` records · Guide: [Delivery & Customization](features/delivery-and-customization.md)
 
 - **Interfaces:** Global flags (`--home DIR`, `--repo DIR`, `-C DIR` / `--dir DIR`, `--help`) work before or after the verb (`cmd/fyr/run_dispatch.go`). `fyr help <verb>` prints full usage from `cmd/fyr/help_text.go`.
 - **Real-home guard:** Builds outside `~/.local/bin/fyr` require `--home DIR` before opening stores (`cmd/fyr/realhome_guard.go`, ADR-505).
-- **Errors & dependencies:** Usage errors exit `2`; refusals and failed checks exit `1`. Delegates to M6–M8, M10–M14, M19–M21, and M23–M26.
+- **Errors & dependencies:** Usage errors exit `2`; refusals and failed checks exit `1`. Delegates to M6–M8, M10–M14, M19–M21, M23–M26, and M28.
 
 ## T6 — The installer
 
@@ -231,12 +231,24 @@ Implements: M26 · Spec: `SPEC-fyr-delivery`, `SPEC-fyr-sim` · Decisions: ADR-5
 - **Interfaces & security:** `state.Export` and `state.Import` use stdlib `archive/zip` with atomic `0600` writes for `manifest.json`, `brain_records.ndjson`, `metrics_sanitized.ndjson` (including `orchestration_runs`), and opt-in `sim_ledger.ndjson` (`--include-memory`). Pre-DB validation rejects symlinks, traversal, duplicates, `> 4 MiB` manifests, SHA-256 mismatches, and schemas `brain > 5` or `metrics > 14`, while preserving `operator` immutability and `v4`/`v12`–`v13` compatibility.
 - **Dependencies:** `internal/brain`, `internal/metrics`, `internal/harness`, and `internal/trail`.
 
+## T28 — Automatic conversation retention (`internal/conversations`)
+
+Archives and deletes stale Antigravity conversations in two stages through Antigravity's loopback `ConversationService` API.
+
+Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide: [Dream Consolidation & Auto Mode](features/dream-and-auto.md)
+
+- **Config & files:** `retention.json` (`0600`) stores `enabled`, `archive_after` (`2d`), `delete_after` (`14d`), `hook_interval` (`1h`), and per-run caps (`25`/`25`).
+- **State & locks:** `~/.config/fyr/retention/` holds `retention.lock` (`flock`), `state.json`, and `retention.log` (`30d` prune). `fyr uninstall` preserves both paths.
+- **Safety & readiness:** Protects running, current, pinned, starred, `keep`/`no-prune`, and `#1` latest conversations per project. Checks read-only `metrics`, `search`, `dream`, and `auto` watermarks.
+- **CLI & hook trigger:** `cmd/fyr/verb_conversations.go` serves `on`, `off`, `status`, `prune`, and `log`. `SessionStart` spawns a throttled child (Path A) or emits a 1-line notice (Path B).
+- **Loopback client & deps:** Accepts `127.0.0.1`, `[::1]`, or `localhost` only with strict pagination caps and stdlib HTTP (`internal/harness`, `internal/trail`; zero SQLite).
+
 ## Data model
 
 Maps every persistent store, cache, report artifact, and transfer bundle to its governing specification.
 
 <details>
-<summary>Persistent stores, caches, reports, and transfer bundles (13 entries)</summary>
+<summary>Persistent stores, caches, reports, and transfer bundles (15 entries)</summary>
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
@@ -251,6 +263,8 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `~/.config/fyr/state.json` | State | Installed file manifest for `fyr install` and `fyr uninstall` | `SPEC-fyr-delivery` |
 | `~/.config/fyr/auto.json` | State | `fyr auto` switch (`enabled`) and `conversation_idle` (`1h` default) | [Dream & Auto](features/dream-and-auto.md) |
 | `~/.config/fyr/auto/` | State | `runs.json`, `auto.lock`, `auto.log`, `kickoffs/`, `drafts/`, `inputs/` | [Dream & Auto](features/dream-and-auto.md) |
+| `~/.config/fyr/retention.json` | State | Opt-in conversation retention switch, thresholds (`2d`/`14d`), and hook caps (`0600`) | `SPEC-fyr-conversations` |
+| `~/.config/fyr/retention/` | State | `retention.lock`, `state.json`, and `retention.log` (survives `uninstall`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/models.json` | Cache | Live `agy models` + `changelog` catalog, `--bench`, `<= 10m` quotas (`0600`) | [Workflows & Build Control](features/workflows-and-build-control.md) |
 | `<bundle>.zip` | Bundle | SHA-256-verified `manifest.json`, trail, sanitized metrics, optional SIM (`0600`) | `SPEC-fyr-delivery`, `SPEC-fyr-sim` |
 
@@ -275,7 +289,7 @@ Build and test commands live in `AGENTS.md` § Setup commands. Operational runbo
 Maps every component from `SDD.md` to its technical section and primary contract tests.
 
 <details>
-<summary>Component trace matrix (M1–M26)</summary>
+<summary>Component trace matrix (M1–M28)</summary>
 
 | Component | Section | Verified by |
 |---|---|---|
@@ -283,17 +297,17 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M2 | T2 | `TestSkillListingBudget`, `TestSkillFrontmatterDescriptionsUnder140Chars` |
 | M3 | T3 | `TestAgentsInstallAsWritten`, `TestKnownToolsAreTheDerivedNames` |
 | M4 | T4 | `TestEmbedHoldsOnlyTrackedFiles`, `TestFilesMatchTree` |
-| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh` |
+| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB` |
 | M6 | T6 | `TestInstallStatusResyncUninstall`, `TestLintPermissionKeysByKind` |
 | M7 | T7 | `TestAddGetEditList`, `TestComputeMemoryValidity`, `TestSIMLedger` |
-| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop` |
-| M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestOrchestrationRunsCRUD` |
-| M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration` |
+| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows` |
+| M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestOrchestrationRunsCRUD`, `TestIngestedThroughLookupAndReadOnly` |
+| M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration`, `TestProjectWatermarkLookupAndNormalization` |
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |
 | M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestDocsStyleAndAgentsBudget` |
 | M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop` |
-| M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate` |
+| M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate`, `TestAutoEnabledMissingValidAndCorrupt`, `TestProjectRetroWatermarkMissingValidAndCorrupt` |
 | M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E` |
 | M21 | T21 | `TestModelsPackageDeps`, `TestModelCatalogRefreshAndRoute`, `TestEffectiveContextBudgetAndKnee` |
 | M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestRunJudgePrintConfined` |
@@ -301,5 +315,6 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M24 | T24 | `TestGenerateToken`, `TestNewHandlerRejectsPathTraversal`, `TestWebPreviewPackageDeps` |
 | M25 | T25 | `TestGraphEscapingXSS`, `TestGraphDOTAndMarkdown`, `TestGraphPackageDeps` |
 | M26 | T26 | `TestExportDefaultExcludesMemoryAndWritesAtomic0600Manifest`, `TestStateSIMRoundTrip` |
+| M28 | T28 | `TestValidateLoopbackAddress`, `TestHTTPClientContractAndErrors`, `TestConfigLoadSaveStrict`, `TestAcquireLockNonBlocking`, `TestPruneSafetyAndGroupingMatrix`, `TestPruneReadinessMatrix`, `TestPruneCascadeOrphansCapsDryRunAndFlags`, `TestVerbsOnOffStatus`, `TestHookHelpers`, `TestConversationsGuardsAndRefusals`, `TestConversationsAutoOnVsOffReadiness`, `TestConversationsStatusAndUninstallPreservation` |
 
 </details>

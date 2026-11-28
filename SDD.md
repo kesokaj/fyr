@@ -3,7 +3,7 @@
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
 Status: current · Last updated: 2026-11-28 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
-<!-- Present-tense rational architecture readable in ten minutes. Detailed surface contracts live in SPEC-* records (`fyr record get <ID>`), and rationale lives in ADR-* records (`fyr record list --kind adr`). Components are M1–M26; each maps to PRD requirements and to TDD sections. -->
+<!-- Present-tense rational architecture readable in ten minutes. Detailed surface contracts live in SPEC-* records (`fyr record get <ID>`), and rationale lives in ADR-* records (`fyr record list --kind adr`). Components are M1–M28; each maps to PRD requirements and to TDD sections. -->
 
 ## Context
 
@@ -54,7 +54,7 @@ Executable fitness tests (`TestPackageLayeringAndSQLiteConfinement`) lock five s
 
 ## Components
 
-Content directories (`M1`–`M4`) hold files that sessions read, while the binary (`M5`–`M26`) deploys them and runs local tools. Shared SQLite helpers live in `internal/sqliteutil`. Retired component IDs (`M9` merged into `M7`, `M16`–`M18`, and `M27` relay) stay unallocated so trace history stays stable.
+Content directories (`M1`–`M4`) hold files that sessions read, while the binary (`M5`–`M28`) deploys them and runs local tools. Shared SQLite helpers live in `internal/sqliteutil`. Retired component IDs (`M9` merged into `M7`, `M16`–`M18`, and `M27` relay) stay unallocated so trace history stays stable.
 
 ### Component view (C4 Level 3)
 
@@ -77,7 +77,7 @@ flowchart TB
 
   subgraph sgOps["Control, Isolation and Automation"]
     ctrl["M14 check, M20 gate, M23 watch<br/>(Drift, Leases, Hang Check)"]
-    auto["M11 dream, M13 eval, M19 auto<br/>(Sweep, Evals, Self-Improve)"]
+    auto["M11 dream, M13 eval, M19 auto, M28 conversations<br/>(Sweep, Evals, Self-Improve, Retention)"]
     iso["M12 redact and M22 isolate<br/>(Redaction, Landlock, Seatbelt)"]
   end
 
@@ -107,7 +107,7 @@ flowchart TB
 ```
 
 <details>
-<summary>Component inventory (M1–M26)</summary>
+<summary>Component inventory (M1–M28)</summary>
 
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
@@ -115,7 +115,7 @@ flowchart TB
 | M2 | `skills/`, `commands/` | 34 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5 |
 | M3 | `agents/` | Seven native Antigravity subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` into the release binary. | R8, R9 |
-| M5 | `cmd/fyr` | Dispatches 34 CLI commands (33 action verbs plus `help`) with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R4, R6, R8, R9, R10 |
+| M5 | `cmd/fyr` | Dispatches 35 CLI commands (34 action verbs plus `help`), including `verb_conversations.go` and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R4, R6, R8, R9, R10 |
 | M6 | `internal/harness` | Plans, lints, renders, and installs files, `hooks.json`, and `workflows/*.py`; manages manifests, drift, uninstall, adopt, and releases. | R1, R3, R4, R5, R6, R9, R10 |
 | M7 | `internal/brain`, `internal/sim` | Stores project trails, validity-scored memory, global SIM ledger (`internal/sim`, `brain.db`), `.agents/trail.jsonl` sync, and `fyr resume`. | R0, R4, R7 |
 | M8 | `internal/search`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks`, `internal/hooks/guard`, `internal/hooks/telemetry` | Maintains FTS5/AST symbol graph, read-dedup ledger, prompt vetter, contract slices, and `< 250 ms` fail-open CLI hooks. | R0, R3, R4 |
@@ -133,6 +133,7 @@ flowchart TB
 | M24 | `internal/webpreview` | Serves foreground-only, in-memory HTTP previews on loopback behind a 128-bit URL token with strict offline CSP. | R0, R3, R4, R10 |
 | M25 | `internal/graph` | Renders offline AST and co-activity repository constellations (HTML `<canvas>`, JSON, DOT, Markdown) with zero SQLite imports. | R0, R4, R7, R10 |
 | M26 | `internal/state` | Exports and imports SHA-256-verified `archive/zip` offline state bundles with zip-slip/schema guards and opt-in `--include-memory`. | R4, R7, R8, R9 |
+| M28 | `internal/conversations` | Runs opt-in two-stage retention (`2d` archive, `14d` delete) via loopback `ConversationService` with readiness gates and `SessionStart` Path A/B trigger (`cmd/fyr/verb_conversations.go`). | R0, R3, R4 |
 
 </details>
 
@@ -150,6 +151,7 @@ Detailed interfaces, schemas, and failure modes live in current `SPEC-*` records
 | `SPEC-fyr-eval` | Behavioural suite format, sandbox isolation, and scoring checks | M13, M22 |
 | `SPEC-fyr-graph` | AST/co-activity constellation rendering and loopback web preview | M24, M25 |
 | `SPEC-fyr-docs-harness` | Five-track doc split, `fyr check` style rules, and contract projection | M6, M8, M14 |
+| `SPEC-fyr-conversations` | Two-stage conversation retention, readiness gates, loopback client, and `SessionStart` Path A/B | M5, M8, M28 |
 
 ## Flows
 
@@ -175,7 +177,7 @@ sequenceDiagram
 
 ### Hooks and session turns
 
-Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon.
+Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon. When `retention.json` opts in, `SessionStart` spawns one throttled `fyr conversations prune --from-hook` child (Path A) or emits a 1-line notice (Path B).
 
 ```mermaid
 sequenceDiagram
@@ -271,11 +273,11 @@ Maps every requirement in `PRD.md` to the components that satisfy it.
 
 | Requirement | Components |
 |---|---|
-| R0 | M1, M7, M8, M10, M11, M14, M19, M20, M23, M24, M25 |
+| R0 | M1, M7, M8, M10, M11, M14, M19, M20, M23, M24, M25, M28 |
 | R1 | M1, M3, M6 |
 | R2 | M1, M2 |
-| R3 | M1, M6, M8, M11, M12, M19, M20, M23, M24 |
-| R4 | M5, M6, M7, M8, M10, M19, M20, M21, M22, M24, M25, M26 |
+| R3 | M1, M6, M8, M11, M12, M19, M20, M23, M24, M28 |
+| R4 | M5, M6, M7, M8, M10, M19, M20, M21, M22, M24, M25, M26, M28 |
 | R5 | M2, M3, M6 |
 | R6 | M5, M6, M13, M22 |
 | R7 | M7, M15, M20, M25, M26 |

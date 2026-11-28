@@ -107,10 +107,20 @@ sequenceDiagram
 
 </details>
 
+## Automatic conversation retention (`fyr conversations`)
+
+`fyr conversations` archives and deletes stale Antigravity conversations in two stages via Antigravity's loopback `ConversationService` API (`ADR-538`). It never writes directly to Antigravity SQLite files and never adds a second OS timer.
+
+- **Commands (`on`, `off`, `status`, `prune`, `log`):** `fyr conversations on` writes `~/.config/fyr/retention.json` (`2d` archive, `14d` delete, `1h` hook interval, `25`/`25` caps). `off` disables retention locklessly, `status` shows thresholds and last run, `prune` runs one pass, and `log` tails `retention.log`.
+- **Two-stage policy & `#1` protection:** Stage 1 archives idle conversations after `archive_after` (`2d`). Stage 2 deletes archived ones after `delete_after` (`14d`, or `0`). Pruning always protects running, current, pinned, starred, `keep`/`no-prune`, and `#1` latest conversations per project.
+- **Readiness gates:** Before mutating, `prune` checks that `fyr metrics ingest` has recorded the conversation. When `fyr auto` is on, non-ephemeral projects also wait for `fyr dream` and `retro-lite` watermarks. Manual runs accept `--force` to skip readiness gates; `--from-hook` refuses `--force`.
+- **`SessionStart` Path A/B trigger:** When enabled and past `hook_interval`, `SessionStart` spawns one detached, `flock`-locked `fyr conversations prune --from-hook` child (Path A). Without loopback credentials, Path B prints a 1-line capsule notice with ready counts.
+
 ## Next steps
 
 Preview automation gates safely, check full CLI flags, or inspect recent session ratings:
 
 - Run `fyr auto status`, `fyr auto log`, or `fyr auto run --dry-run` to preview gates safely.
+- Preview conversation retention safely with `fyr conversations status` or `fyr conversations prune --dry-run`.
 - Check all `fyr dream` and `fyr auto` flags in [CLI Reference](../docs/cli-reference.md).
 - View conversation ratings and background runs in `fyr report --web` or `fyr report --md`.
