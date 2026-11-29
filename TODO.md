@@ -7,10 +7,6 @@
 
 ## Now
 
-- **Wave 4 (Phases 4A + 4B) — Docs, Skills, Spec Sync, Verification, Reviews & Close (`PLAN-2026-11-28-2359-plan-autonomous-mid-flight-intent-drift-checking`, `ADR-539`):**
-  - [x] Phase 4A: Update `SDD.md`, `TDD.md`, `README.md`, `features/hooks-and-ast-graph.md`, `features/workflows-and-build-control.md`, `skills/{fyr-swarm,fyr-feature,fyr-bug}/SKILL.md`, and `skills/fyr-harness-audit/references/areas.md` (`ADR-539`)
-  - [ ] Phase 4B: Apply `PRD.md` `R0`/`R3` test pins, sync `SPEC-fyr-pre-hook-coordinator`, run full `fyr verify`, `golangci-lint`, scratch install parity, E2E golden-path + edge-case checks, `reviewer` + `security`, clear `TODO.md` `## Now`, and close plan
-
 ## Next
 
 ## Backlog
