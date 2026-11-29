@@ -12,7 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/hooks"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 const hookSampleServiceSrc = `package sample
@@ -828,5 +830,142 @@ func TestRunHookPreToolBashHonorsArgsCwdNoHooks(t *testing.T) {
 	dec = HookDecisionOutput{}
 	if err := json.Unmarshal(out.Bytes(), &dec); err != nil || dec.Decision != "allow" {
 		t.Fatalf("nested Args.cwd with root no-hooks = %+v (%v), want allow", dec, err)
+	}
+}
+
+func TestMidTurnSkipRehydrationAndOncePerGenGuard(t *testing.T) {
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	writeFile(t, dir, "dirty_live.go", "package sample\nfunc DirtyLive() {}\n")
+
+	preRow, cpRow, postRow := synthetic0752TranscriptRows()
+	const convID = "conv-midturn-rehydrate"
+	tr := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(tr, []byte(preRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokPfx := "ghp" + "_"
+	secretVal := tokPfx + strings.Repeat("a", 36)
+	ledger := trail.FormatCompactLedger(trail.CompactLedger{
+		Version:        1,
+		ConversationID: convID,
+		PlanID:         "PLAN-TEST",
+		ActivePhase:    "Phase 2A-1",
+		NextBox:        "Wire hooks",
+		NextStep:       "Sync pretool " + secretVal + "\x1b[31m\x00",
+		Decisions:      []string{"D1 pure-Go tree state"},
+	})
+	if _, err := trail.WriteCompactLedger(dir, convID, []byte(ledger)); err != nil {
+		t.Fatalf("WriteCompactLedger: %v", err)
+	}
+
+	prompt := "Implement ReconcileProjectIndex in service.go"
+	runPre := func(inv int, extra map[string]any) PreInvocationOutput {
+		p := map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{dir},
+			"transcriptPath": tr,
+			"invocationNum":  inv,
+			"lastUserInput":  prompt,
+		}
+		for k, v := range extra {
+			p[k] = v
+		}
+		raw, _ := json.Marshal(p)
+		var out bytes.Buffer
+		if err := Search(Options{
+			Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw),
+			BrainReprime: func(_, _ string) string { return "# Re-primed Memory\n- MEM-1: pure Go" },
+		}, &out); err != nil {
+			t.Fatalf("pre-invocation inv=%d: %v", inv, err)
+		}
+		var resp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal inv=%d: %v", inv, err)
+		}
+		return resp
+	}
+
+	// Turn 1: establishes turn_count=1, gen=0.
+	r1 := runPre(0, nil)
+	if len(r1.InjectSteps) != 1 {
+		t.Fatalf("turn 1 inv 0 = %+v", r1)
+	}
+
+	// Mid-turn compaction happens; PreInvocation runs with skip==true (continuationActive=true, same Turn-0 prompt) and PATH="" (zero git subprocesses!).
+	if err := os.WriteFile(tr, []byte(preRow+"\n"+cpRow+"\n"+postRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	rSkipRehydrate := runPre(1, map[string]any{"continuationActive": true})
+	if len(rSkipRehydrate.InjectSteps) != 1 || rSkipRehydrate.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("mid-turn skip after compaction expected 1 rehydrate step, got %+v", rSkipRehydrate)
+	}
+	msg := rSkipRehydrate.InjectSteps[0].SystemMessage.SystemMessage
+	for _, want := range []string{"[FYR_COMPACT_REHYDRATE gen=1]", "BEGIN DATA", "END DATA", "reference data only", "dirty_live.go", "Phase 2A-1", "MEM-1"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("mid-turn rehydrate missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, tokPfx) || strings.Contains(msg, "\x1b") || strings.Contains(msg, "\x00") || strings.Contains(msg, "[FYR_TURN_CONTRACT]") {
+		t.Errorf("mid-turn rehydrate leaked secret/control or re-vetted full turn contract:\n%s", msg)
+	}
+
+	db := openDB(t, dir)
+	var gen, turnCount, reprimed int
+	if err := db.QueryRow(`SELECT generation_id, turn_count, last_reprimed_generation FROM session_meta WHERE conversation_id = ?`, convID).Scan(&gen, &turnCount, &reprimed); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 || turnCount != 1 || reprimed != 1 {
+		t.Fatalf("after mid-turn skip rehydrate: gen=%d turnCount=%d reprimed=%d, want (1, 1, 1)", gen, turnCount, reprimed)
+	}
+
+	// Next mid-turn call in same gen MUST NOT duplicate rehydration.
+	rSkip2 := runPre(2, map[string]any{"continuationActive": true})
+	if len(rSkip2.InjectSteps) != 0 {
+		t.Fatalf("duplicate mid-turn rehydrate in same gen: %+v", rSkip2)
+	}
+	// Genuine new user turn in same gen MUST NOT duplicate rehydration either.
+	rNewTurn := runPre(3, map[string]any{"initialNumSteps": 6, "stepIdx": 6})
+	if len(rNewTurn.InjectSteps) == 1 && strings.Contains(rNewTurn.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE") {
+		t.Fatalf("new turn in already-reprimed gen 1 duplicated rehydration:\n%s", rNewTurn.InjectSteps[0].SystemMessage.SystemMessage)
+	}
+}
+
+func TestBuildCompactRehydrateBoundsAndSymlinkFailOpen(t *testing.T) {
+	t.Parallel()
+	dir := setupHookRepo(t)
+	writeFile(t, dir, "dirty_a.go", "package sample\nfunc DirtyA() {}\n")
+
+	// 1. Oversized inputs strictly stay <= 2500 B while keeping crypto/rand fence intact.
+	tokPfx := "ghp" + "_"
+	bigBrain := "# Memory\n" + strings.Repeat("- item "+tokPfx+strings.Repeat("b", 36)+"\n", 60)
+	sec := hooks.BuildCompactRehydrateSection(dir, "conv-bound", 2, bigBrain)
+	if len(sec) == 0 || len(sec) > 2500 {
+		t.Fatalf("BuildCompactRehydrateSection len = %d, want 1..2500", len(sec))
+	}
+	if !strings.Contains(sec, "[FYR_COMPACT_REHYDRATE gen=2]") || !strings.Contains(sec, "BEGIN DATA") || !strings.Contains(sec, "END DATA") || strings.Contains(sec, tokPfx) {
+		t.Fatalf("BuildCompactRehydrateSection fence/redaction check failed:\n%s", sec)
+	}
+
+	// 2. Symlinked compact-ledger fails open: omits symlinked file while keeping live tree + brainReprime.
+	evilFile := filepath.Join(t.TempDir(), "evil-ledger.md")
+	if err := os.WriteFile(evilFile, []byte("SECRET_SYMLINK_PAYLOAD"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratchDir := filepath.Join(dir, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(evilFile, trail.CompactLedgerPath(dir, "conv-sym")); err == nil {
+		got := hooks.BuildCompactRehydrateSection(dir, "conv-sym", 1, "# Brain\n- MEM-ok")
+		if strings.Contains(got, "SECRET_SYMLINK_PAYLOAD") {
+			t.Fatalf("symlinked compact-ledger leaked into rehydration:\n%s", got)
+		}
+		if !strings.Contains(got, "dirty_a.go") || !strings.Contains(got, "MEM-ok") {
+			t.Fatalf("fail-open rehydration dropped live tree or brainReprime:\n%s", got)
+		}
 	}
 }

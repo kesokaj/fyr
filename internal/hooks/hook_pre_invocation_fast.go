@@ -43,12 +43,38 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 		return nil, state, preInvocationSubagentInfo{}, false, "", err
 	}
 	if skip {
-		compassMsg := compassEvaluateMidTurnCtx(ctx, o, st, root, in, state)
-		return nil, state, preInvocationSubagentInfo{}, true, compassMsg, nil
+		msg := buildMidTurnSkipMessageCtx(ctx, o, st, dir, root, in, state)
+		return nil, state, preInvocationSubagentInfo{}, true, msg, nil
 	}
 	subInfo := resolvePreInvocationSubagentCtx(ctx, d, o.Home, st, state.ConversationID, rawPrompt)
 	ownSt = false
 	return &Scope{St: st, Projects: []string{root}}, state, subInfo, false, "", nil
+}
+
+func buildMidTurnSkipMessageCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {
+	var parts []string
+	if state.Compacted {
+		rehydrateRoot := root
+		if rehydrateRoot == "" {
+			rehydrateRoot = dir
+		}
+		convID := state.ConversationID
+		if convID == "" {
+			convID = readledger.NormalizeConvID(in.ConversationID)
+		}
+		brainRep := ""
+		if o.BrainReprime != nil {
+			brainRep = o.BrainReprime(dir, o.Home)
+		}
+		if rep := BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep); rep != "" {
+			parts = append(parts, rep)
+			markReprimedGenerationCtx(ctx, st.DB(), convID, state.GenerationID)
+		}
+	}
+	if compassMsg := compassEvaluateMidTurnCtx(ctx, o, st, root, in, state); compassMsg != "" {
+		parts = append(parts, compassMsg)
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // HookSliceDeadline returns the bounded AST slice budget for a PreInvocation hook.
@@ -138,39 +164,20 @@ func (h parallelTurnHandles) cancel() {
 
 // HandleParallelHookTurn orchestrates parallel AST slice, brain context, and skill lookup for PreInvocation.
 func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, rawPrompt, cleanPrompt string, start time.Time) (string, string) {
-	bp := strings.HasPrefix(strings.TrimSpace(rawPrompt), "!")
-	initIntent := vet.ClassifyIntent(cleanPrompt, 1)
-	skipHeavy := !state.Compacted && !bp && (initIntent == vet.IntentApproval || initIntent == vet.IntentTrivial)
-	promptFiles := vet.ExtractPromptAndSliceFiles(cleanPrompt, nil)
-
-	var handles parallelTurnHandles
-	if !skipHeavy {
-		handles = startParallelTurnWork(ctx, d, o, sc, dir, in.ConversationID, cleanPrompt, state, promptFiles)
-		defer handles.cancel()
-	} else if sc != nil && sc.St != nil {
-		handles = startParallelScopeOnly(ctx, d, o, sc, dir, in.ConversationID, state)
-		defer handles.cancel()
-	}
+	handles, promptFiles, skipHeavy := launchHookTurnHandles(ctx, d, o, sc, dir, in.ConversationID, state, rawPrompt, cleanPrompt)
+	defer handles.cancel()
 	cat, hasCat := telemetry.LoadModelsCatalog(o.Home)
 	modelInfo := telemetry.ResolvePreInvocationModelInfo(ctx, o.Home, cat, hasCat, toTelemetryConvInput(in), d.telemetryConvDeps(sc))
 	prev, recSk, recPiv := loadTurnHistoryCtx(ctx, sc, in.ConversationID, state)
-
 	sliceOut, brainCtx, catalog, brainTimedOut, ok := collectParallelTurnWork(ctx, handles)
 	if !ok || ctx.Err() != nil {
 		return "", ""
 	}
-	if sc != nil && len(sliceOut.leftOut) > 0 {
-		sc.LeftOut = sliceOut.leftOut
-	}
-	sections, meta := buildParallelTurnSections(o, sc, dir, in, state, modelInfo.ID, sliceOut.dirtySummary, sliceOut.fastPath)
+	sections, meta := finalizeParallelSections(ctx, d, o, sc, dir, in, state, modelInfo.ID, sliceOut)
 	if ctx.Err() != nil {
 		return "", ""
 	}
-	slice, pivots := sliceOut.slice, sliceOut.pivots
-	if slice.Capsule != "" {
-		meta.PivotCount = slice.Pivots
-		preseedHookSlicePivots(d, sc, o, dir, in.ConversationID, state.TurnCount, pivots)
-	}
+	slice := sliceOut.slice
 	if !skipHeavy && !brainTimedOut && hasBrainTurnContext(o) && hasNewSliceFiles(promptFiles, slice.Files) && hasRemainingBudget(ctx, 15*time.Millisecond) {
 		brainCtx = callBrainTurnContextBounded(ctx, o, dir, cleanPrompt, slice.Files, brainCtx)
 	}
@@ -180,7 +187,49 @@ func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, d
 	vetRes := vet.VetPromptCoreWithHistory(rawPrompt, vet.ClassifyIntent(cleanPrompt, slice.SymbolHits), slice, brainCtx, catalog, prev, recSk, recPiv)
 	vetRes.SessionModel, vetRes.SessionModelDisplay, vetRes.SessionThinking = modelInfo.ID, modelInfo.Display, modelInfo.Thinking
 	finalizeParallelMeta(o.Home, sc, in.ConversationID, state.GenerationID, state.TurnCount, modelInfo.ID, &vetRes, &brainCtx, &meta, sections)
-	return telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, in.ConversationID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, slice, brainCtx, meta, sections, start)
+	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, in.ConversationID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, slice, brainCtx, meta, sections, start)
+	completeTurnCompactionReprime(ctx, sc, in, state, meta, sysMsg)
+	return sysMsg, banner
+}
+
+func launchHookTurnHandles(ctx context.Context, d Deps, o Options, sc *Scope, dir, convID string, state readledger.SessionState, rawPrompt, cleanPrompt string) (parallelTurnHandles, []string, bool) {
+	bp := strings.HasPrefix(strings.TrimSpace(rawPrompt), "!")
+	initIntent := vet.ClassifyIntent(cleanPrompt, 1)
+	skipHeavy := !state.Compacted && !bp && (initIntent == vet.IntentApproval || initIntent == vet.IntentTrivial)
+	promptFiles := vet.ExtractPromptAndSliceFiles(cleanPrompt, nil)
+	if !skipHeavy {
+		return startParallelTurnWork(ctx, d, o, sc, dir, convID, cleanPrompt, state, promptFiles), promptFiles, false
+	}
+	if sc != nil && sc.St != nil {
+		return startParallelScopeOnly(ctx, d, o, sc, dir, convID, state), promptFiles, true
+	}
+	return parallelTurnHandles{}, promptFiles, true
+}
+
+func finalizeParallelSections(ctx context.Context, d Deps, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID string, sliceOut parallelSliceOutcome) ([]string, telemetry.TurnBannerMeta) {
+	if sc != nil && len(sliceOut.leftOut) > 0 {
+		sc.LeftOut = sliceOut.leftOut
+	}
+	sections, meta := buildParallelTurnSections(o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
+	if ctx.Err() == nil && sliceOut.slice.Capsule != "" {
+		meta.PivotCount = sliceOut.slice.Pivots
+		preseedHookSlicePivots(d, sc, o, dir, in.ConversationID, state.TurnCount, sliceOut.pivots)
+	}
+	return sections, meta
+}
+
+func completeTurnCompactionReprime(ctx context.Context, sc *Scope, in HookInput, state readledger.SessionState, meta telemetry.TurnBannerMeta, sysMsg string) {
+	if !state.Compacted || meta.CompactedGeneration <= 0 || sysMsg == "" || sc == nil || sc.St == nil {
+		return
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	convID := state.ConversationID
+	if convID == "" {
+		convID = readledger.NormalizeConvID(in.ConversationID)
+	}
+	markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID)
 }
 
 func hasBrainTurnContext(o Options) bool {
@@ -217,16 +266,30 @@ func dedupContextKnee(home string, sc *Scope, convID, modelID string, state read
 	})
 }
 
+func buildTurnCompactRehydrate(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState) string {
+	brainRep := ""
+	if o.BrainReprime != nil {
+		brainRep = o.BrainReprime(dir, o.Home)
+	}
+	rehydrateRoot := dir
+	if sc != nil && len(sc.Projects) > 0 && sc.Projects[0] != "" {
+		rehydrateRoot = sc.Projects[0]
+	}
+	convID := state.ConversationID
+	if convID == "" {
+		convID = readledger.NormalizeConvID(in.ConversationID)
+	}
+	return BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep)
+}
+
 func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID, dirtySummary string, fastPath bool) ([]string, telemetry.TurnBannerMeta) {
 	var sections []string
 	var meta telemetry.TurnBannerMeta
 	if state.Compacted {
-		if o.BrainReprime != nil {
-			if rep := strings.TrimSpace(o.BrainReprime(dir, o.Home)); rep != "" {
-				sections = append(sections, rep)
-			}
+		if rep := buildTurnCompactRehydrate(o, sc, dir, in, state); rep != "" {
+			sections = append(sections, rep)
+			meta.CompactedGeneration = max(1, state.GenerationID)
 		}
-		meta.CompactedGeneration = max(1, state.GenerationID)
 	}
 	if fastPath && dirtySummary != "" {
 		sections = append(sections, dirtySummary)

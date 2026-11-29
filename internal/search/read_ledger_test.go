@@ -661,3 +661,148 @@ func TestPreToolUseBashMultiLinePipeTracksClampsAndDedupes(t *testing.T) {
 		t.Fatalf("2nd tee pipe should not be falsely tracked/denied: got %+v", d)
 	}
 }
+
+func TestPreToolUseSyncsCheckpointAcrossReadBashWriteAndRejectsOutsideBrain(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+	writeFile(t, dir, "ranged.go", "package sample\n\nfunc Ranged() int {\n\treturn 7\n}\n")
+	writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 9\n}\n")
+	commitAll(t, dir, "add ranged and editable")
+
+	const convID = "conv-pretool-sync"
+	logsDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", convID, ".system_generated", "logs")
+	if err := os.MkdirAll(logsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	trPath := filepath.Join(logsDir, "transcript.jsonl")
+	inTokKey, crTokKey, outTokKey := "input_"+"tokens", "cache_read_"+"tokens", "output_"+"tokens"
+	preRow := fmt.Sprintf(`{"step_index":442,"type":"PLANNER_RESPONSE","model":"gemini-pro-orchestrator-neon",%q:8976,%q:498792,%q:604}`, inTokKey, crTokKey, outTokKey)
+	cpRow := fmt.Sprintf(`{"step_index":446,"source":"SYSTEM","type":"CHECKPOINT",%q:10001,%q:507769,"content":"# Resuming"}`, inTokKey, crTokKey)
+	if err := os.WriteFile(trPath, []byte(preRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	callTool := func(transcript, tool string, args map[string]any) HookDecisionOutput {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{dir},
+			"transcriptPath": transcript,
+			"toolCall":       map[string]any{"name": tool, "args": args},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(payload)}, &out); err != nil {
+			t.Fatalf("pre-tool-use(%s): %v", tool, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal(%s): %v", tool, err)
+		}
+		return dec
+	}
+
+	// 1. Seed read_file, bash read, and write baseline in generation 0.
+	if d := callTool(trPath, "read_file", map[string]any{"Path": "service.go"}); d.Decision != "allow" {
+		t.Fatalf("gen0 read_file = %+v", d)
+	}
+	if d := callTool(trPath, "read_file", map[string]any{"Path": "service.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+		t.Fatalf("gen0 2nd read_file = %+v, want deny [UNCHANGED]", d)
+	}
+	if d := callTool(trPath, "run_command", map[string]any{"CommandLine": "cat ranged.go"}); d.Decision != "allow" {
+		t.Fatalf("gen0 cat ranged.go = %+v", d)
+	}
+	if d := callTool(trPath, "run_command", map[string]any{"CommandLine": "cat ranged.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+		t.Fatalf("gen0 2nd cat ranged.go = %+v, want deny [UNCHANGED]", d)
+	}
+	if d := callTool(trPath, "read_file", map[string]any{"Path": "editable.go"}); d.Decision != "allow" {
+		t.Fatalf("gen0 read editable.go = %+v", d)
+	}
+	// Modify editable.go externally on disk (at gen 0 this would conflict [MODIFIED]).
+	writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 99\n}\n")
+
+	// 2. Must-fail security boundary: transcript OUTSIDE brainDir MUST NOT advance generation_id.
+	evilTr := filepath.Join(t.TempDir(), "evil-transcript.jsonl")
+	if err := os.WriteFile(evilTr, []byte(preRow+"\n"+cpRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d := callTool(evilTr, "read_file", map[string]any{"Path": "service.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+		t.Fatalf("outside-brain transcript unexpectedly synced checkpoint: %+v", d)
+	}
+
+	// 3. Append CHECKPOINT to valid brain transcript mid-turn (ZERO PreInvocation calls in between).
+	f, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(cpRow + "\n")
+	_ = f.Close()
+
+	// Next PreToolUse read_file MUST sync gen 0->1 BEFORE read_ledger lookup (zero [UNCHANGED] denial!).
+	if d := callTool(trPath, "read_file", map[string]any{"Path": "service.go"}); d.Decision != "allow" {
+		t.Fatalf("post-checkpoint read_file = %+v, want allow (zero [UNCHANGED] denial)", d)
+	}
+	// Repeat on a fresh conv for bash-read-first and write-first so all 3 PreToolUse paths are proven independently.
+	for idx, fn := range []func(tr string) HookDecisionOutput{
+		func(tr string) HookDecisionOutput {
+			p, _ := json.Marshal(map[string]any{"conversationId": convID + "-bash", "workspacePaths": []string{dir}, "transcriptPath": tr, "toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "cat ranged.go"}}})
+			var o bytes.Buffer
+			_ = Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(p)}, &o)
+			var d HookDecisionOutput
+			_ = json.Unmarshal(o.Bytes(), &d)
+			return d
+		},
+		func(tr string) HookDecisionOutput {
+			p, _ := json.Marshal(map[string]any{"conversationId": convID + "-write", "workspacePaths": []string{dir}, "transcriptPath": tr, "toolCall": map[string]any{"name": "write_or_edit", "args": map[string]any{"Path": "editable.go", "Target": "return 99", "Replacement": "return 100"}}})
+			var o bytes.Buffer
+			_ = Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(p)}, &o)
+			var d HookDecisionOutput
+			_ = json.Unmarshal(o.Bytes(), &d)
+			return d
+		},
+	} {
+		subConv := fmt.Sprintf("%s-%s", convID, []string{"bash", "write"}[idx])
+		subLogs := filepath.Join(home, ".gemini", "antigravity-cli", "brain", subConv, ".system_generated", "logs")
+		if err := os.MkdirAll(subLogs, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		subTr := filepath.Join(subLogs, "transcript.jsonl")
+		_ = os.WriteFile(subTr, []byte(preRow+"\n"), 0o600)
+		// Seed read at gen 0.
+		seedReq, _ := json.Marshal(map[string]any{"conversationId": subConv, "workspacePaths": []string{dir}, "transcriptPath": subTr, "toolCall": map[string]any{"name": "read_file", "args": map[string]any{"Path": []string{"ranged.go", "editable.go"}[idx]}}})
+		var seedOut bytes.Buffer
+		_ = Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(seedReq)}, &seedOut)
+		if idx == 1 {
+			writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 99\n}\n")
+		}
+		// Append CHECKPOINT directly; first post-compact tool call is bash or write.
+		_ = os.WriteFile(subTr, []byte(preRow+"\n"+cpRow+"\n"), 0o600)
+		if d := fn(subTr); d.Decision != "allow" {
+			t.Fatalf("post-checkpoint path %d = %+v, want allow", idx, d)
+		}
+		db := openDB(t, dir)
+		var gen, reprimed int
+		if err := db.QueryRow(`SELECT generation_id, last_reprimed_generation FROM session_meta WHERE conversation_id = ?`, subConv).Scan(&gen, &reprimed); err != nil {
+			t.Fatal(err)
+		}
+		if gen != 1 || reprimed != 0 {
+			t.Fatalf("path %d session_meta = (gen=%d reprimed=%d), want (1, 0)", idx, gen, reprimed)
+		}
+	}
+
+	// 4. Subsequent PreInvocation on conv-pretool-sync still sees gen(1) > reprimed(0) and delivers [FYR_COMPACT_REHYDRATE gen=1].
+	prePayload, _ := json.Marshal(map[string]any{
+		"conversationId": convID,
+		"workspacePaths": []string{dir},
+		"transcriptPath": trPath,
+		"invocationNum":  1,
+		"lastUserInput":  "Continue ReconcileProjectIndex",
+	})
+	var preOut bytes.Buffer
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(prePayload)}, &preOut); err != nil {
+		t.Fatalf("post-pretool PreInvocation: %v", err)
+	}
+	var resp PreInvocationOutput
+	if err := json.Unmarshal(preOut.Bytes(), &resp); err != nil || len(resp.InjectSteps) == 0 || !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Fatalf("post-pretool PreInvocation missed [FYR_COMPACT_REHYDRATE gen=1]: %+v", resp)
+	}
+}

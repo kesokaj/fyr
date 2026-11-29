@@ -1,20 +1,14 @@
 package hooks
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/readledger"
-	"github.com/kesokaj/fyr/internal/trail"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
@@ -38,39 +32,28 @@ func CheckTurnOrMidTurnWithStore(ctx context.Context, d Deps, st *Store, in Hook
 	if err := ctx.Err(); err != nil {
 		return readledger.SessionState{}, false, err
 	}
-	conversationID := strings.TrimSpace(in.ConversationID)
-	if conversationID == "" {
-		conversationID = "default"
-	}
+	conversationID := readledger.NormalizeConvID(in.ConversationID)
 	promptSum := SHA256PromptHex(rawPrompt)
-	var genID, lastBytes, turnCount, estTokens, lastInvNum, lastCPOff int
-	err := st.SQLDB.QueryRowContext(ctx,
-		`SELECT generation_id, last_transcript_bytes, turn_count, est_tokens, COALESCE(last_invocation_num, 0), COALESCE(last_checkpoint_offset, 0) FROM session_meta WHERE conversation_id = ?`,
-		conversationID,
-	).Scan(&genID, &lastBytes, &turnCount, &estTokens, &lastInvNum, &lastCPOff)
-	if errors.Is(err, sql.ErrNoRows) {
-		return initSessionMetaTurn(ctx, d, st, conversationID, in, promptSum)
-	}
+	stRow, err := loadSessionMetaCtx(ctx, st.SQLDB, conversationID)
 	if err != nil {
 		return readledger.SessionState{}, false, err
 	}
-	return advanceOrSkipTurn(ctx, d, st, conversationID, genID, lastBytes, turnCount, estTokens, lastInvNum, lastCPOff, in, promptSum)
+	if !stRow.exists {
+		return initSessionMetaTurn(ctx, d, st, conversationID, in, promptSum, rawPrompt)
+	}
+	return advanceOrSkipTurn(ctx, d, st, conversationID, stRow, in, promptSum, rawPrompt)
 }
 
-func initSessionMetaTurn(ctx context.Context, d Deps, st *Store, conversationID string, in HookInput, promptSum string) (readledger.SessionState, bool, error) {
-	curBytes64, cpOff, _, _ := ScanTranscriptCheckpoint(in.TranscriptPath, 0)
-	curBytes := int(curBytes64)
-	cpOffset := int(cpOff)
-	est := calcEstTokens(curBytes, cpOffset)
-	_, err := st.SQLDB.ExecContext(ctx,
-		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_invocation_num, last_checkpoint_offset) VALUES (?, 0, ?, 1, ?, ?, ?)
-		 ON CONFLICT(conversation_id) DO UPDATE SET last_transcript_bytes = excluded.last_transcript_bytes, turn_count = MAX(session_meta.turn_count, 1), est_tokens = ?, last_invocation_num = excluded.last_invocation_num, last_checkpoint_offset = excluded.last_checkpoint_offset`,
-		conversationID, curBytes, est, in.InvocationNum, cpOffset, est,
-	)
-	if err == nil {
-		upsertPreInvocationStampCtx(ctx, d, st, conversationID, 0, 1, promptSum)
+func initSessionMetaTurn(ctx context.Context, d Deps, st *Store, conversationID string, in HookInput, promptSum, rawPrompt string) (readledger.SessionState, bool, error) {
+	scan := ScanTranscriptState(in.TranscriptPath, 0)
+	stRow := sessionMetaRow{turnCount: 1, lastInvocationNum: in.InvocationNum, plannedCompactGen: -1}
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, stRow)
+	if err != nil {
+		return readledger.SessionState{}, false, err
 	}
-	return readledger.SessionState{ConversationID: conversationID, GenerationID: 0, LastTranscriptBytes: curBytes, TurnCount: 1, EstTokens: est}, false, err
+	state.Compacted = state.Compacted || (state.GenerationID > state.LastReprimedGeneration)
+	upsertPreInvocationStampCtx(ctx, d, st, conversationID, state.GenerationID, state.TurnCount, promptSum)
+	return state, false, nil
 }
 
 func isMidTurnContinuation(in HookInput) bool {
@@ -92,45 +75,34 @@ func calcEstTokens(curBytes, checkpointOffset int) int {
 	return delta / 4
 }
 
-func advanceOrSkipTurn(ctx context.Context, d Deps, st *Store, conversationID string, genID, lastBytes, turnCount, est, lastInvNum, lastCPOff int, in HookInput, promptSum string) (readledger.SessionState, bool, error) {
-	curBytes64, newCPOff, cps, hasSize := ScanTranscriptCheckpoint(in.TranscriptPath, int64(lastBytes))
-	curBytes := int(curBytes64)
-	truncated := hasSize && lastBytes > 0 && curBytes < lastBytes*80/100
-	compacted := truncated || (hasSize && cps > 0)
-	cpOffset := resolveCheckpointOffset(lastCPOff, int(newCPOff), curBytes, truncated, cps > 0)
-
+func advanceOrSkipTurn(ctx context.Context, d Deps, st *Store, conversationID string, stRow sessionMetaRow, in HookInput, promptSum, rawPrompt string) (readledger.SessionState, bool, error) {
+	scan := ScanTranscriptState(in.TranscriptPath, int64(stRow.lastTranscriptBytes))
 	var prevSum string
-	_ = st.SQLDB.QueryRowContext(ctx, `SELECT sha256 FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line = -3 LIMIT 1`,
-		conversationID, genID, PreInvocationSentinel).Scan(&prevSum)
+	_ = st.SQLDB.QueryRowContext(ctx,
+		`SELECT sha256 FROM read_ledger WHERE conversation_id = ? AND generation_id <= ? AND resolved_path = ? AND start_line = -3 ORDER BY generation_id DESC LIMIT 1`,
+		conversationID, stRow.generationID, PreInvocationSentinel,
+	).Scan(&prevSum)
 	if err := ctx.Err(); err != nil {
 		return readledger.SessionState{}, false, err
 	}
-	midTurn := isMidTurnContinuation(in) || (!hasNewTurnCue(in) && in.InvocationNum > 0 && in.InvocationNum > lastInvNum)
-	if !compacted && promptSum != "" && prevSum == promptSum && midTurn {
-		if hasSize {
-			lastBytes, est = curBytes, calcEstTokens(curBytes, cpOffset)
-			_, _ = st.SQLDB.ExecContext(ctx,
-				`UPDATE session_meta SET last_transcript_bytes = ?, est_tokens = ?, last_invocation_num = ?, last_checkpoint_offset = ? WHERE conversation_id = ?`,
-				lastBytes, est, in.InvocationNum, cpOffset, conversationID)
-		} else {
-			_, _ = st.SQLDB.ExecContext(ctx, `UPDATE session_meta SET last_invocation_num = ? WHERE conversation_id = ?`, in.InvocationNum, conversationID)
-		}
-		return readledger.SessionState{ConversationID: conversationID, GenerationID: genID, LastTranscriptBytes: lastBytes, TurnCount: max(1, turnCount), EstTokens: est}, true, nil
+	midTurn := isMidTurnContinuation(in) || (!hasNewTurnCue(in) && in.InvocationNum > 0 && in.InvocationNum > stRow.lastInvocationNum)
+	midTurnLoop := promptSum != "" && prevSum == promptSum && midTurn
+	stRow.lastInvocationNum = in.InvocationNum
+	if midTurnLoop {
+		stRow.turnCount = max(1, stRow.turnCount)
+	} else {
+		stRow.turnCount = max(0, stRow.turnCount) + 1
 	}
-	if compacted {
-		genID++
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, stRow)
+	if err != nil {
+		return readledger.SessionState{}, false, err
 	}
-	if compacted || hasSize {
-		lastBytes, est = curBytes, calcEstTokens(curBytes, cpOffset)
+	state.Compacted = state.Compacted || (state.GenerationID > stRow.lastReprimedGeneration)
+	if midTurnLoop {
+		return state, true, nil
 	}
-	turnCount++
-	_, err := st.SQLDB.ExecContext(ctx,
-		`UPDATE session_meta SET generation_id = ?, last_transcript_bytes = ?, turn_count = ?, est_tokens = ?, last_invocation_num = ?, last_checkpoint_offset = ? WHERE conversation_id = ?`,
-		genID, lastBytes, turnCount, est, in.InvocationNum, cpOffset, conversationID)
-	if err == nil {
-		upsertPreInvocationStampCtx(ctx, d, st, conversationID, genID, turnCount, promptSum)
-	}
-	return readledger.SessionState{ConversationID: conversationID, GenerationID: genID, LastTranscriptBytes: lastBytes, TurnCount: turnCount, EstTokens: est, Compacted: compacted}, false, err
+	upsertPreInvocationStampCtx(ctx, d, st, conversationID, state.GenerationID, state.TurnCount, promptSum)
+	return state, false, nil
 }
 
 func resolveCheckpointOffset(prevOff, newOff, curBytes int, truncated, sawCheckpoint bool) int {
@@ -150,103 +122,11 @@ func resolveCheckpointOffset(prevOff, newOff, curBytes int, truncated, sawCheckp
 }
 
 // ScanTranscriptCheckpoint safely inspects regular transcript JSONL files from
-// fromOffset (capped at 512 KiB/call, tail-scanning on larger jumps) and returns
-// the current byte length, offset immediately after the last CHECKPOINT record,
-// checkpoint count, and whether path was a readable regular file.
+// fromOffset and returns the current byte length, offset immediately after the
+// last CHECKPOINT record, checkpoint count, and whether path was a readable regular file.
 func ScanTranscriptCheckpoint(path string, fromOffset int64) (curBytes, lastCheckpointOffset int64, checkpoints int, ok bool) {
-	p := strings.TrimSpace(path)
-	if p == "" {
-		return 0, 0, 0, false
-	}
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return 0, 0, 0, false
-	}
-	curBytes = fi.Size()
-	f, err := trail.OpenRegular(p)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	defer f.Close()
-	if fromOffset < 0 || fromOffset > curBytes {
-		fromOffset = 0
-	}
-	if fromOffset == curBytes {
-		return curBytes, 0, 0, true
-	}
-	scanStart := fromOffset
-	if curBytes-fromOffset > MaxCheckpointScanBytes {
-		scanStart = curBytes - MaxCheckpointScanBytes
-	}
-	skipFirst := false
-	if scanStart > 0 {
-		if _, err := f.Seek(scanStart-1, io.SeekStart); err != nil {
-			return curBytes, 0, 0, true
-		}
-		var prev [1]byte
-		if _, err := io.ReadFull(f, prev[:]); err != nil {
-			return curBytes, 0, 0, true
-		}
-		skipFirst = prev[0] != '\n'
-	}
-	buf, err := io.ReadAll(io.LimitReader(f, MaxCheckpointScanBytes))
-	if err != nil {
-		return curBytes, 0, 0, true
-	}
-	lastCheckpointOffset, checkpoints = scanCheckpointLines(buf, scanStart, skipFirst)
-	return curBytes, lastCheckpointOffset, checkpoints, true
-}
-
-func scanCheckpointLines(buf []byte, baseOffset int64, skipFirst bool) (int64, int) {
-	var lastCP int64
-	checkpoints := 0
-	pos := 0
-	if skipFirst {
-		nl := bytes.IndexByte(buf, '\n')
-		if nl < 0 {
-			return 0, 0
-		}
-		pos = nl + 1
-	}
-	for pos < len(buf) {
-		nl := bytes.IndexByte(buf[pos:], '\n')
-		var line []byte
-		var nextPos int
-		if nl >= 0 {
-			line = buf[pos : pos+nl]
-			nextPos = pos + nl + 1
-		} else {
-			line = buf[pos:]
-			nextPos = len(buf)
-		}
-		if isCheckpointJSONLLine(line) {
-			checkpoints++
-			lastCP = baseOffset + int64(nextPos)
-		}
-		pos = nextPos
-	}
-	return lastCP, checkpoints
-}
-
-func isCheckpointJSONLLine(line []byte) bool {
-	if !bytes.Contains(line, []byte("CHECKPOINT")) {
-		return false
-	}
-	var rec struct {
-		Type string `json:"type"`
-	}
-	return json.Unmarshal(bytes.TrimSpace(line), &rec) == nil && rec.Type == "CHECKPOINT"
-}
-
-func statTranscriptBytes(transcriptPath string) (int, bool) {
-	p := strings.TrimSpace(transcriptPath)
-	if p == "" {
-		return 0, false
-	}
-	if fi, err := os.Lstat(p); err == nil && fi.Mode().IsRegular() {
-		return int(fi.Size()), true
-	}
-	return 0, false
+	sc := ScanTranscriptState(path, fromOffset)
+	return sc.CurBytes, sc.LastCheckpointOffset, sc.Checkpoints, sc.Ok
 }
 
 // SHA256PromptHex returns the hex SHA-256 digest of rawPrompt (or "" when empty).
@@ -275,44 +155,32 @@ func upsertPreInvocationStampCtx(ctx context.Context, d Deps, st *Store, convers
 }
 
 // stampPreInvocationFallbackCtx ensures session_meta and the __pre_invocation__
-// prompt-hash stamp exist when PreInvocation times out before stamping, breaking
-// mid-turn repeat timeout spirals (ADR-532).
+// prompt-hash stamp stay synced (including CHECKPOINT/PLANNER_RESPONSE state)
+// when PreInvocation times out before stamping, breaking mid-turn repeat timeout spirals (ADR-532).
 func stampPreInvocationFallbackCtx(ctx context.Context, d Deps, st *Store, convID string, in HookInput, rawPrompt string) int {
 	if st == nil || st.SQLDB == nil || ctx.Err() != nil {
 		return 1
 	}
 	convID = readledger.NormalizeConvID(convID)
-	curBytes, hasSize := statTranscriptBytes(in.TranscriptPath)
-	genID, turnCount := upsertFallbackSessionMetaCtx(ctx, st.SQLDB, convID, in, curBytes, curBytes/4, hasSize)
-	if promptSum := SHA256PromptHex(rawPrompt); promptSum != "" {
-		upsertPreInvocationStampCtx(ctx, d, st, convID, genID, turnCount, promptSum)
-	}
-	return max(1, turnCount)
-}
-
-func upsertFallbackSessionMetaCtx(ctx context.Context, db *sql.DB, convID string, in HookInput, curBytes, est int, hasSize bool) (int, int) {
-	var genID, turnCount int
-	err := db.QueryRowContext(ctx, `SELECT generation_id, turn_count FROM session_meta WHERE conversation_id = ?`, convID).Scan(&genID, &turnCount)
-	if errors.Is(err, sql.ErrNoRows) {
-		_, _ = db.ExecContext(ctx,
-			`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_invocation_num) VALUES (?, 0, ?, 1, ?, ?)
-			 ON CONFLICT(conversation_id) DO UPDATE SET turn_count = MAX(session_meta.turn_count, 1), last_invocation_num = excluded.last_invocation_num`,
-			convID, curBytes, est, in.InvocationNum,
-		)
-		return 0, 1
-	}
+	stRow, err := loadSessionMetaCtx(ctx, st.SQLDB, convID)
 	if err != nil {
-		return 0, 1
+		return 1
 	}
-	if turnCount <= 0 {
-		turnCount = 1
+	fromOffset := int64(0)
+	if stRow.exists {
+		fromOffset = int64(stRow.lastTranscriptBytes)
 	}
-	if hasSize {
-		_, _ = db.ExecContext(ctx, `UPDATE session_meta SET last_transcript_bytes = ?, est_tokens = ?, turn_count = ?, last_invocation_num = ? WHERE conversation_id = ?`, curBytes, est, turnCount, in.InvocationNum, convID)
-		return genID, turnCount
+	scan := ScanTranscriptState(in.TranscriptPath, fromOffset)
+	stRow.turnCount = max(1, stRow.turnCount)
+	stRow.lastInvocationNum = in.InvocationNum
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), convID, rawPrompt, scan, stRow)
+	if err != nil {
+		return 1
 	}
-	_, _ = db.ExecContext(ctx, `UPDATE session_meta SET turn_count = ?, last_invocation_num = ? WHERE conversation_id = ?`, turnCount, in.InvocationNum, convID)
-	return genID, turnCount
+	if promptSum := SHA256PromptHex(rawPrompt); promptSum != "" {
+		upsertPreInvocationStampCtx(ctx, d, st, convID, state.GenerationID, state.TurnCount, promptSum)
+	}
+	return max(1, state.TurnCount)
 }
 
 func isRefusedAutoInitDir(absDir string) bool {

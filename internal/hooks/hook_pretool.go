@@ -173,6 +173,7 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if !shouldGuardReadInRoot(d, ledgerRoot, resolved) {
 		return writeDecision(out, "allow", "")
 	}
+	SyncTranscriptCompactionCtx(ctx, d, home, ledgerSt, in)
 	if clampDec, clamped := checkUnrangedClampWithStore(ctx, d, ledgerSt, ledgerRoot, in.ConversationID, snap, args); clamped {
 		return writeDecision(out, "deny", clampDec.Reason)
 	}
@@ -300,6 +301,7 @@ func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	syncBashReadCompactionCtx(ctx, d, home, items, in)
 	if deny := checkBashUnrangedClamps(ctx, d, in.ConversationID, items); deny != "" {
 		return deny, nil
 	}
@@ -308,6 +310,19 @@ func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return deny, err
 	}
 	return "", recordBashFreshReads(ctx, d, convID, items)
+}
+
+func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items []resolvedBashRead, in HookInput) {
+	if len(items) == 0 || strings.TrimSpace(in.TranscriptPath) == "" || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	seen := make(map[*Store]bool, len(items))
+	for _, it := range items {
+		if it.st != nil && !seen[it.st] {
+			seen[it.st] = true
+			SyncTranscriptCompactionCtx(ctx, d, home, it.st, in)
+		}
+	}
 }
 
 func checkBashUnrangedClamps(ctx context.Context, d Deps, rawConvID string, items []resolvedBashRead) string {
@@ -400,6 +415,7 @@ func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, w
 	if preWriteHooksDisabled(o.Home, toolDir) {
 		return writeDecision(out, "allow", "")
 	}
+	syncPreWriteCompactionCtx(ctx, d, o.Home, dir, toolDir, wdSt, wdRoot, in)
 	dec, err := d.CheckPreWriteHashWithEdit(dir, o.Home, toolDir, in.ConversationID, target, in.ToolCall.Args)
 	if err == nil && !dec.Allowed {
 		return writeDecision(out, "deny", dec.Reason)
@@ -410,6 +426,20 @@ func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, w
 		}
 	}
 	return writeDecision(out, "allow", "")
+}
+
+func syncPreWriteCompactionCtx(ctx context.Context, d Deps, home, dir, toolDir string, wdSt *Store, wdRoot string, in HookInput) {
+	if strings.TrimSpace(in.TranscriptPath) == "" || (ctx != nil && ctx.Err() != nil) {
+		return
+	}
+	ledgerSt, _, ownSt := resolveReusableReadLedgerStore(d, dir, home, toolDir, wdSt, wdRoot)
+	if ledgerSt == nil {
+		return
+	}
+	if ownSt {
+		defer ledgerSt.Close()
+	}
+	SyncTranscriptCompactionCtx(ctx, d, home, ledgerSt, in)
 }
 
 func handleStopHook(ctx context.Context, d Deps, o Options, dir string, in HookInput, out io.Writer) error {

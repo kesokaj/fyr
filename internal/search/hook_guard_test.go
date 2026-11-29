@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/hooks"
 )
 
 func TestStripSandboxPreamble(t *testing.T) {
@@ -894,4 +897,244 @@ func makeGuardVetResult(b bool, gate VetGate, skills []SkillMeta) VetResult {
 	r := VetResult{Gate: gate, Intent: IntentFeature, Skills: skills}
 	r.Bypassed = b
 	return r
+}
+
+func synthetic0752TranscriptRows() (preRow, cpRow, postRow string) {
+	inTokKey, crTokKey, outTokKey := "input_"+"tokens", "cache_read_"+"tokens", "output_"+"tokens"
+	preRow = fmt.Sprintf(`{"step_index":442,"type":"PLANNER_RESPONSE","model":"gemini-pro-orchestrator-neon",%q:8976,%q:498792,%q:604}`, inTokKey, crTokKey, outTokKey)
+	cpRow = fmt.Sprintf(`{"step_index":446,"source":"SYSTEM","type":"CHECKPOINT",%q:10001,%q:507769,"content":"# Resuming from a compaction\nsummary"}`, inTokKey, crTokKey)
+	postRow = fmt.Sprintf(`{"step_index":447,"type":"PLANNER_RESPONSE","model":"gemini-pro-orchestrator-neon",%q:10098,%q:16724,%q:1216}`, inTokKey, crTokKey, outTokKey)
+	return preRow, cpRow, postRow
+}
+
+func TestScanTranscriptStateExactTokensResetAndColdRebuild(t *testing.T) {
+	t.Parallel()
+	preRow, cpRow, postRow := synthetic0752TranscriptRows()
+	pad := `{"step_index":1,"type":"TOOL_CALL","text":"` + strings.Repeat("p", 900) + `"}` + "\n"
+
+	// 1. Unit scanner checks: PLANNER_RESPONSE extraction, CHECKPOINT reset, post-compact PLANNER_RESPONSE, and >512 KiB chunked cold scan.
+	tr := filepath.Join(t.TempDir(), "transcript.jsonl")
+	var b bytes.Buffer
+	b.WriteString(preRow + "\n")
+	for i := 0; i < 650; i++ { // > 600 KiB padding so preRow/cpRow sit > 512 KiB from EOF on cold scan
+		b.WriteString(pad)
+	}
+	b.WriteString(cpRow + "\n")
+	b.WriteString(`{"step_index":446,"type":"USER_INPUT","text":"contains CHECKPOINT word only"}` + "\n")
+	b.WriteString(`{malformed json CHECKPOINT` + "\n")
+	b.WriteString(postRow + "\n")
+	if err := os.WriteFile(tr, b.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t0 := time.Now()
+	cold := hooks.ScanTranscriptState(tr, 0)
+	if !cold.Ok || cold.Checkpoints != 1 || !cold.HasActualTokens || cold.LastActualTokens != 26822 || cold.LastModel != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("cold ScanTranscriptState = %+v, want Ok=true Checkpoints=1 LastActualTokens=26822 LastModel=gemini-pro-orchestrator-neon", cold)
+	}
+	if cold.LastCheckpointOffset <= 0 || cold.CurBytes != int64(b.Len()) {
+		t.Fatalf("cold offsets = (cp=%d cur=%d), want cp>0 cur=%d", cold.LastCheckpointOffset, cold.CurBytes, b.Len())
+	}
+	if elapsed := time.Since(t0); elapsed > 100*time.Millisecond {
+		t.Fatalf("cold ScanTranscriptState took %v, want fast bounded scan", elapsed)
+	}
+
+	// CHECKPOINT without post-compact PLANNER_RESPONSE MUST reset LastActualTokens = 0 and HasActualTokens = false.
+	trReset := filepath.Join(t.TempDir(), "reset.jsonl")
+	if err := os.WriteFile(trReset, []byte(preRow+"\n"+cpRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scReset := hooks.ScanTranscriptState(trReset, 0)
+	if !scReset.Ok || scReset.Checkpoints != 1 || scReset.HasActualTokens || scReset.LastActualTokens != 0 || scReset.LastModel != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("CHECKPOINT reset = %+v, want Checkpoints=1 HasActualTokens=false LastActualTokens=0", scReset)
+	}
+
+	// Must-fail: symlinked and missing paths return Ok=false.
+	symTr := filepath.Join(t.TempDir(), "sym.jsonl")
+	if err := os.Symlink(trReset, symTr); err == nil {
+		if scSym := hooks.ScanTranscriptState(symTr, 0); scSym.Ok {
+			t.Fatalf("ScanTranscriptState accepted symlink: %+v", scSym)
+		}
+	}
+	if scMiss := hooks.ScanTranscriptState(filepath.Join(t.TempDir(), "missing.jsonl"), 0); scMiss.Ok {
+		t.Fatalf("ScanTranscriptState accepted missing file: %+v", scMiss)
+	}
+
+	// 2. End-to-end 0752e993 replay + L491 cold search.db rebuild recovery via initSessionMetaTurn.
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	liveTr := filepath.Join(t.TempDir(), "live.jsonl")
+	if err := os.WriteFile(liveTr, []byte(preRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runTurn := func(convID, prompt string, inv int) PreInvocationOutput {
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{dir},
+			"transcriptPath": liveTr,
+			"invocationNum":  inv,
+			"lastUserInput":  prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("pre-invocation: %v", err)
+		}
+		var resp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp
+	}
+
+	_ = runTurn("conv-0752", "Check ReconcileProjectIndex in service.go", 0)
+	db := openDB(t, dir)
+	var gen, est, actual int
+	var model string
+	if err := db.QueryRow(`SELECT generation_id, est_tokens, last_actual_tokens, last_model FROM session_meta WHERE conversation_id = 'conv-0752'`).Scan(&gen, &est, &actual, &model); err != nil {
+		t.Fatalf("query conv-0752 pre: %v", err)
+	}
+	if gen != 0 || actual != 507768 || est != 507768 || model != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("pre-compact session_meta = (gen=%d est=%d actual=%d model=%q), want (0, 507768, 507768, gemini-pro-orchestrator-neon)", gen, est, actual, model)
+	}
+
+	// Append CHECKPOINT only: summarizer tokens (517770) MUST NOT leak into est_tokens.
+	f, err := os.OpenFile(liveTr, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString(cpRow + "\n")
+	_ = f.Close()
+	rCP := runTurn("conv-0752", "Continue ReconcileProjectIndex", 1)
+	if err := db.QueryRow(`SELECT generation_id, est_tokens, last_actual_tokens FROM session_meta WHERE conversation_id = 'conv-0752'`).Scan(&gen, &est, &actual); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 || actual != 0 || est >= 1000 {
+		t.Fatalf("after CHECKPOINT without post PLANNER_RESPONSE: gen=%d est=%d actual=%d (summarizer leaked!)", gen, est, actual)
+	}
+	if len(rCP.InjectSteps) == 0 || !strings.Contains(rCP.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Fatalf("expected [FYR_COMPACT_REHYDRATE gen=1] after CHECKPOINT, got %+v", rCP)
+	}
+
+	// Append post-compact PLANNER_RESPONSE (26822) and rebuild search.db from scratch (L491 cold rebuild).
+	var rebuildBuf bytes.Buffer
+	rebuildBuf.WriteString(preRow + "\n")
+	for i := 0; i < 650; i++ {
+		rebuildBuf.WriteString(pad)
+	}
+	rebuildBuf.WriteString(cpRow + "\n" + postRow + "\n")
+	if err := os.WriteFile(liveTr, rebuildBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(projectDB(dir))
+	_ = os.Remove(projectDB(dir) + "-wal")
+	_ = os.Remove(projectDB(dir) + "-shm")
+
+	rRebuilt := runTurn("conv-l491", "Resume ReconcileProjectIndex in service.go", 0)
+	if len(rRebuilt.InjectSteps) == 0 || !strings.Contains(rRebuilt.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Fatalf("cold rebuild missed [FYR_COMPACT_REHYDRATE gen=1]: %+v", rRebuilt)
+	}
+	db2 := openDB(t, dir)
+	var reprimed int
+	if err := db2.QueryRow(`SELECT generation_id, last_reprimed_generation, est_tokens, last_actual_tokens, last_model FROM session_meta WHERE conversation_id = 'conv-l491'`).Scan(&gen, &reprimed, &est, &actual, &model); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 || reprimed != 1 || actual != 26822 || est != 26822 || model != "gemini-pro-orchestrator-neon" {
+		t.Fatalf("cold rebuild session_meta = (gen=%d reprimed=%d est=%d actual=%d model=%q), want (1, 1, 26822, 26822, gemini-pro-orchestrator-neon)", gen, reprimed, est, actual, model)
+	}
+}
+
+func TestStampPreInvocationFallbackAndSlashCompactFlushOrders(t *testing.T) {
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	preRow, cpRow, postRow := synthetic0752TranscriptRows()
+
+	// 1. Timeout fallback syncs CHECKPOINT -> generation_id=1 while keeping last_reprimed_generation=0 so next turn rehydrates.
+	trTimeout := filepath.Join(t.TempDir(), "timeout.jsonl")
+	if err := os.WriteFile(trTimeout, []byte(preRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	callPreInv := func(convID, trPath, prompt string, inv int) PreInvocationOutput {
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": convID, "workspacePaths": []string{dir},
+			"transcriptPath": trPath, "invocationNum": inv, "lastUserInput": prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("pre-invocation: %v", err)
+		}
+		var resp PreInvocationOutput
+		_ = json.Unmarshal(out.Bytes(), &resp)
+		return resp
+	}
+	_ = callPreInv("conv-timeout-cp", trTimeout, "Check ReconcileProjectIndex", 0)
+	if err := os.WriteFile(trTimeout, []byte(preRow+"\n"+cpRow+"\n"+postRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	defer func() { <-done }()
+	reqTO, _ := json.Marshal(map[string]any{
+		"conversationId": "conv-timeout-cp", "workspacePaths": []string{dir},
+		"transcriptPath": trTimeout, "invocationNum": 1, "lastUserInput": "Check ReconcileProjectIndex",
+	})
+	var toOut bytes.Buffer
+	if err := Search(Options{
+		Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(reqTO),
+		hookDeadline: 30 * time.Millisecond,
+		hookDispatch: func(ctx context.Context, _ Options, _, _ string, _ HookInput, _ io.Writer) error {
+			defer close(done)
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	}, &toOut); err != nil {
+		t.Fatalf("timeout hook: %v", err)
+	}
+	db := openDB(t, dir)
+	var gen, reprimed, actual, emerg int
+	if err := db.QueryRow(`SELECT generation_id, last_reprimed_generation, last_actual_tokens, emergency_compactions FROM session_meta WHERE conversation_id = 'conv-timeout-cp'`).Scan(&gen, &reprimed, &actual, &emerg); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 || reprimed != 0 || actual != 26822 || emerg != 1 {
+		t.Fatalf("after timeout fallback: gen=%d reprimed=%d actual=%d emerg=%d, want (1, 0, 26822, 1)", gen, reprimed, actual, emerg)
+	}
+	rNext := callPreInv("conv-timeout-cp", trTimeout, "Resume after timeout", 2)
+	if len(rNext.InjectSteps) == 0 || !strings.Contains(rNext.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Fatalf("next PreInvocation after timeout missed [FYR_COMPACT_REHYDRATE gen=1]: %+v", rNext)
+	}
+	if err := db.QueryRow(`SELECT last_reprimed_generation FROM session_meta WHERE conversation_id = 'conv-timeout-cp'`).Scan(&reprimed); err != nil || reprimed != 1 {
+		t.Fatalf("last_reprimed_generation after next PreInvocation = %d (err=%v), want 1", reprimed, err)
+	}
+
+	// 2. Both /compact flush orders classify as planned; emergency compaction classifies as emergency.
+	// Order A: PreInvocation sees /compact BEFORE CHECKPOINT flushes.
+	trA := filepath.Join(t.TempDir(), "orderA.jsonl")
+	_ = os.WriteFile(trA, []byte(preRow+"\n"), 0o600)
+	_ = callPreInv("conv-flush-a", trA, "Start task on service.go", 0)
+	_ = callPreInv("conv-flush-a", trA, "/compact focus on service.go", 0)
+	_ = os.WriteFile(trA, []byte(preRow+"\n"+cpRow+"\n"), 0o600)
+	_ = callPreInv("conv-flush-a", trA, "Continue work", 0)
+	var plannedA, emergA, pGenA int
+	if err := db.QueryRow(`SELECT planned_compactions, emergency_compactions, planned_compact_gen FROM session_meta WHERE conversation_id = 'conv-flush-a'`).Scan(&plannedA, &emergA, &pGenA); err != nil {
+		t.Fatal(err)
+	}
+	if plannedA != 1 || emergA != 0 || pGenA != -1 {
+		t.Fatalf("Order A (PreInv-first): planned=%d emerg=%d pGen=%d, want (1, 0, -1)", plannedA, emergA, pGenA)
+	}
+
+	// Order B: CHECKPOINT flushes BEFORE PreInvocation runs for /compact.
+	trB := filepath.Join(t.TempDir(), "orderB.jsonl")
+	_ = os.WriteFile(trB, []byte(preRow+"\n"), 0o600)
+	_ = callPreInv("conv-flush-b", trB, "Start task on service.go", 0)
+	_ = os.WriteFile(trB, []byte(preRow+"\n"+cpRow+"\n"), 0o600)
+	_ = callPreInv("conv-flush-b", trB, "/compact focus on service.go", 0)
+	var plannedB, emergB, pGenB int
+	if err := db.QueryRow(`SELECT planned_compactions, emergency_compactions, planned_compact_gen FROM session_meta WHERE conversation_id = 'conv-flush-b'`).Scan(&plannedB, &emergB, &pGenB); err != nil {
+		t.Fatal(err)
+	}
+	if plannedB != 1 || emergB != 0 || pGenB != -1 {
+		t.Fatalf("Order B (CHECKPOINT-first): planned=%d emerg=%d pGen=%d, want (1, 0, -1)", plannedB, emergB, pGenB)
+	}
 }

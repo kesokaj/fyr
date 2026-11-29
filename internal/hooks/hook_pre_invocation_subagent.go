@@ -107,7 +107,7 @@ func handleLightweightSubagentTurn(ctx context.Context, d Deps, o Options, sc *S
 		id, disp, think := telemetry.ResolveModelDetailsWithCatalog(cat, hasCat, raw)
 		modelInfo = telemetry.ResolvedModelInfo{ID: id, Display: disp, Thinking: think}
 	}
-	sections, meta := buildLightweightSubagentSections(o, sc, dir, state, sub, modelInfo.ID)
+	sections, meta := buildLightweightSubagentSections(o, sc, dir, in, state, sub, modelInfo.ID)
 	bp := strings.HasPrefix(strings.TrimSpace(rawPrompt), "!")
 	intent := vet.ClassifyIntent(cleanPrompt, 0)
 	conflicts := vet.DetectTurnConflicts(cleanPrompt, vet.TurnBrainContext{})
@@ -121,20 +121,26 @@ func handleLightweightSubagentTurn(ctx context.Context, d Deps, o Options, sc *S
 		SessionThinking:     modelInfo.Thinking,
 		Conflicts:           conflicts,
 	}
-	return telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, state.ConversationID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, vet.SliceResult{}, vet.TurnBrainContext{}, meta, sections, start)
+	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, state.ConversationID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, vet.SliceResult{}, vet.TurnBrainContext{}, meta, sections, start)
+	if state.Compacted && meta.CompactedGeneration > 0 && sysMsg != "" && (ctx == nil || ctx.Err() == nil) && sc != nil && sc.St != nil {
+		convID := state.ConversationID
+		if convID == "" {
+			convID = readledger.NormalizeConvID(in.ConversationID)
+		}
+		markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID)
+	}
+	return sysMsg, banner
 }
 
-func buildLightweightSubagentSections(o Options, sc *Scope, dir string, state readledger.SessionState, sub preInvocationSubagentInfo, modelID string) ([]string, telemetry.TurnBannerMeta) {
+func buildLightweightSubagentSections(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, sub preInvocationSubagentInfo, modelID string) ([]string, telemetry.TurnBannerMeta) {
 	var sections []string
 	var meta telemetry.TurnBannerMeta
 	meta.SessionModelResolved = true
 	if state.Compacted {
-		if o.BrainReprime != nil {
-			if rep := strings.TrimSpace(o.BrainReprime(dir, o.Home)); rep != "" {
-				sections = append(sections, rep)
-			}
+		if rep := buildTurnCompactRehydrate(o, sc, dir, in, state); rep != "" {
+			sections = append(sections, rep)
+			meta.CompactedGeneration = max(1, state.GenerationID)
 		}
-		meta.CompactedGeneration = max(1, state.GenerationID)
 	}
 	if warnFull, warnShort := dedupContextKnee(o.Home, sc, state.ConversationID, modelID, state); warnFull != "" {
 		sections = append(sections, warnFull)
