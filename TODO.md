@@ -7,15 +7,13 @@
 
 ## Now
 
-Phase 1A — Leaf Compact Ledger, SessionState, and `search.db` v14 Migration (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
-- [ ] Add leaf compact-ledger atomic 0600 no-symlink IO + unit/must-fail tests under `internal/trail/`
-- [ ] Extend `readledger.SessionState` (`LastReprimedGeneration`, `LastActualTokens`, `LastModel`, `PlannedCompactGen`, `PlannedCompactAt`, `PlannedCompactions`, `EmergencyCompactions`) in `internal/readledger/ledger.go`
-- [ ] Bump `search.db` schema `"13"` -> `"14"` + in-place `migrateV13ToV14` (7 columns including `last_model`) + compact-state helpers under `internal/search/`
-- [ ] Checkpoint — Phase 1A green (`internal/search/` 34/35, `internal/trail/` 14/35)
+Wave 2 (parallel: Phase 2A-1, Phase 2B, Phase 2C; `PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
+- [ ] Phase 2A-1: Implement `ScanTranscriptState`, unified `applyTranscriptScanCtx`, `SyncTranscriptCompactionCtx` in `PreToolUse`, and `BuildCompactRehydrateSection` + `markReprimedGenerationCtx` in `PreInvocation`
+- [ ] Phase 2B: Implement `internal/gate/checkpoint.go`, wire `fyr checkpoint save|show|clear` in `cmd/fyr/verb_gate.go`, enrich `makeBrainReprime`, and regenerate `docs/cli-reference.md`
+- [ ] Phase 2C: Sync `planned_compactions`/`emergency_compactions` in `internal/metrics/ingest/`, surface in `HealthSignals`, `SessionTrajectory`, and anomaly gating
 
 ## Next
 
-- Wave 2 (parallel): Phase 2A-1 (hooks exact tokens, PreToolUse sync, rehydration), Phase 2B (`checkpoint` CLI & gate engine), Phase 2C (metrics planned vs emergency split) (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 - Wave 2b: Phase 2A-2 (mid-turn pre-compact compass sensor & updated knee cues) (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 - Wave 3: Phase 3A (context/rules/skills/docs) + Phase 3B (coordinator PRD pins, specs, scratch `agy` smoke, eval, reviews & close) (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 
