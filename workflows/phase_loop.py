@@ -433,8 +433,20 @@ def _write_intent_file(slice_id, round_num, text):
     path = f".agents/scratch/intent-{_safe_slug(slice_id, 'slice')}-r{round_num}.txt"
     if os.path.islink(path):
         return "", f"refusing symlink intent file: {path}"
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write(text)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
+            fh = os.fdopen(fd, "w", encoding="utf-8")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
+            fh.write(text)
+    except OSError as exc:
+        return "", f"intent file write failed: {exc}"
     return path, ""
 
 async def _run_fyr_check_intent(s, branch, round_num, cfg):

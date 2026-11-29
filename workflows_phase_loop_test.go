@@ -532,7 +532,7 @@ func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
 			}
 		}
 		pyHelperCheck := `
-import ast, asyncio, sys
+import ast, asyncio, os, stat, sys, tempfile
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
 defs = [
     n for n in tree.body
@@ -545,6 +545,39 @@ res = asyncio.run(ns["_run_fyr_check_intent"]({"id": "s1", "goal": "g", "files":
 assert res.get("ok") is False and res.get("verdict") == "BLOCKED", f"expected BLOCKED fail-closed, got {res}"
 f1, s1 = ns["_extract_intent_defects"]({})
 assert s1 == ["intent"] and f1 and "[intent]" in f1[0], f"empty dict must extract intent defect: {f1}, {s1}"
+
+old_cwd = os.getcwd()
+with tempfile.TemporaryDirectory() as td:
+    os.chdir(td)
+    try:
+        p, err = ns["_write_intent_file"]("s1", 1, "intent payload")
+        assert err == "" and p == ".agents/scratch/intent-s1-r1.txt", f"write failed: p={p!r}, err={err!r}"
+        mode = stat.S_IMODE(os.stat(p).st_mode)
+        assert mode == 0o600, f"expected 0o600 mode, got {oct(mode)}"
+        os.chmod(p, 0o644)
+        p2, err2 = ns["_write_intent_file"]("s1", 1, "overwritten")
+        assert err2 == "" and p2 == p, f"overwrite failed: p={p2!r}, err={err2!r}"
+        mode2 = stat.S_IMODE(os.stat(p2).st_mode)
+        assert mode2 == 0o600, f"expected 0o600 mode on overwrite, got {oct(mode2)}"
+        victim = os.path.join(td, "victim.txt")
+        with open(victim, "w", encoding="utf-8") as vf:
+            vf.write("original")
+        sym_path = ".agents/scratch/intent-sym-r1.txt"
+        os.symlink(victim, sym_path)
+        psym, errsym = ns["_write_intent_file"]("sym", 1, "clobber")
+        assert psym == "" and errsym, f"expected symlink refusal, got p={psym!r}, err={errsym!r}"
+        if hasattr(os, "O_NOFOLLOW"):
+            orig_islink = os.path.islink
+            os.path.islink = lambda _: False
+            try:
+                pno, errno = ns["_write_intent_file"]("sym", 1, "clobber")
+            finally:
+                os.path.islink = orig_islink
+            assert pno == "" and errno, f"expected O_NOFOLLOW refusal, got p={pno!r}, err={errno!r}"
+        with open(victim, "r", encoding="utf-8") as vf:
+            assert vf.read() == "original", "symlink target modified"
+    finally:
+        os.chdir(old_cwd)
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyHelperCheck, "workflows/phase_loop.py").CombinedOutput(); err != nil {
 			t.Fatalf("helper fail-closed check failed: %v\n%s", err, out)

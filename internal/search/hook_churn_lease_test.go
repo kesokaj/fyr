@@ -386,4 +386,20 @@ func TestWorkerLeaseDrift(t *testing.T) {
 			t.Fatalf("linked worktree without non-empty Files: (%q) must NOT be blocked, got %+v", nonWorkerPrompt, dec)
 		}
 	}
+
+	// 6. Traversal/outside writes under Files: **/*.go and invalid-only Files: ** fail closed [LEASE_DRIFT].
+	globPrompt := "Project: this clone\nFiles: **/*.go\nGoal: update Go files"
+	if dec := runWrite(wtDir, "conv-wt-glob", "internal/a/x.go", globPrompt); dec.Decision != "allow" {
+		t.Fatalf("wt Files: **/*.go inside worktree expected allow, got %+v", dec)
+	}
+	outsideAbs := filepath.Join(t.TempDir(), "outside.go")
+	for _, outsideTarget := range []string{"../outside.go", outsideAbs} {
+		if dec := runWrite(wtDir, "conv-wt-glob", outsideTarget, globPrompt); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+			t.Fatalf("wt Files: **/*.go outside target %q expected [LEASE_DRIFT] deny, got %+v", outsideTarget, dec)
+		}
+	}
+	wildcardPrompt := "Project: this clone\nFiles: **\nGoal: edit anything"
+	if dec := runWrite(wtDir, "conv-wt-star", "internal/b/x.go", wildcardPrompt); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+		t.Fatalf("wt Files: ** expected [LEASE_DRIFT] fail-closed deny, got %+v", dec)
+	}
 }

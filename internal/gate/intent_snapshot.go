@@ -215,13 +215,36 @@ func intentGitDiffAndStat(ctx context.Context, root string, refArgs, tailArgs []
 	return string(out), string(statOut), nil
 }
 
+func intentExcludePathspecs(excluded []string) []string {
+	specs := []string{"--", ".", ":(exclude).agents/scratch", ":(exclude).agents/scratch/**"}
+	seen := make(map[string]bool, len(excluded))
+	for _, p := range excluded {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		specs = append(specs, ":(literal,exclude)"+p)
+	}
+	return specs
+}
+
+func intentBranchDiffPathspecs(ctx context.Context, root, mergeBase, head string) ([]string, error) {
+	out, err := gitBytes(ctx, root, "-c", "core.quotePath=false", "diff", "--name-only", "-z", mergeBase+".."+head)
+	if err != nil {
+		return nil, err
+	}
+	var excluded []string
+	for _, b := range bytes.Split(out, []byte{0}) {
+		if p := filepath.ToSlash(string(b)); p != "" && intentIsExcludedPath(p) {
+			excluded = append(excluded, p)
+		}
+	}
+	return intentExcludePathspecs(excluded), nil
+}
+
 func intentReadDirtyContent(ctx context.Context, top string, snap intentDirtySnapshot) (diff, stat, untracked string, err error) {
 	if snap.hasTracked {
-		specs := []string{"--", ".", ":(exclude).agents/scratch", ":(exclude).agents/scratch/**"}
-		for _, p := range snap.excludedTracked {
-			specs = append(specs, ":(literal,exclude)"+p)
-		}
-		if diff, stat, err = intentGitDiffAndStat(ctx, top, []string{"HEAD"}, specs); err != nil {
+		if diff, stat, err = intentGitDiffAndStat(ctx, top, []string{"HEAD"}, intentExcludePathspecs(snap.excludedTracked)); err != nil {
 			return "", "", "", err
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -46,20 +47,43 @@ func NormalizeLeasePattern(p string) (string, error) {
 	if strings.HasPrefix(slash, "/") || strings.Contains(slash, "..") {
 		return "", fmt.Errorf("invalid lease pattern %q", p)
 	}
-	for strings.HasPrefix(slash, "./") {
-		slash = slash[2:]
+	hasDirSlash := strings.HasSuffix(slash, "/")
+	cleaned := path.Clean(slash)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("invalid lease pattern %q", p)
 	}
-	if leaseMatchesForbiddenTrail(slash) {
+	if hasDirSlash {
+		cleaned += "/"
+	}
+	if leaseMatchesForbiddenTrail(cleaned) {
 		return "", fmt.Errorf("lease pattern %q may not match %s", p, leaseForbiddenTrailPath)
 	}
-	return slash, nil
+	return cleaned, nil
+}
+
+func leaseCleanRelPath(relPath string) (string, bool) {
+	if relPath == "" {
+		return "", false
+	}
+	slash := filepath.ToSlash(relPath)
+	if slash == "." || strings.HasPrefix(slash, "/") || slices.Contains(strings.Split(slash, "/"), "..") {
+		return "", false
+	}
+	cleaned := path.Clean(slash)
+	if cleaned == "" || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false
+	}
+	return cleaned, true
 }
 
 // MatchesAnyLease reports whether relPath matches at least one normalized lease pattern.
 func MatchesAnyLease(patterns []string, relPath string) bool {
-	relPath = filepath.ToSlash(strings.TrimPrefix(relPath, "./"))
+	clean, ok := leaseCleanRelPath(relPath)
+	if !ok {
+		return false
+	}
 	for _, pat := range patterns {
-		if MatchLeasePattern(pat, relPath) {
+		if MatchLeasePattern(pat, clean) {
 			return true
 		}
 	}
@@ -69,14 +93,18 @@ func MatchesAnyLease(patterns []string, relPath string) bool {
 // MatchLeasePattern reports whether repo-relative slash path relPath matches pat,
 // supporting trailing `/` directory prefixes and recursive `**` segment globs.
 func MatchLeasePattern(pat, relPath string) bool {
+	clean, ok := leaseCleanRelPath(relPath)
+	if !ok {
+		return false
+	}
 	if strings.HasSuffix(pat, "/") {
-		return relPath == strings.TrimSuffix(pat, "/") || strings.HasPrefix(relPath, pat)
+		return clean == strings.TrimSuffix(pat, "/") || strings.HasPrefix(clean, pat)
 	}
 	if !strings.Contains(pat, "**") {
-		ok, err := path.Match(pat, relPath)
+		ok, err := path.Match(pat, clean)
 		return err == nil && ok
 	}
-	return leaseMatchSegments(strings.Split(pat, "/"), strings.Split(relPath, "/"))
+	return leaseMatchSegments(strings.Split(pat, "/"), strings.Split(clean, "/"))
 }
 
 func leaseStripHeadingHashes(line string) (string, bool) {

@@ -381,6 +381,56 @@ func TestCheckIntentEdgeCasesAndGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("branch mode excludes committed .env, credentials.json, and .agents/scratch/", func(t *testing.T) {
+		r := initTestGoRepo(t)
+		wtOnly := addWorktreeBranch(t, r, "feat-excluded-only")
+		writeFile(t, filepath.Join(wtOnly, ".env"), "BRANCH_ENV_ONLY=demo\n")
+		writeFile(t, filepath.Join(wtOnly, "credentials.json"), "{\"client\":\"only-excluded\"}\n")
+		writeFile(t, filepath.Join(wtOnly, ".agents", "scratch", "note.txt"), "scratch only note\n")
+		runGit(t, wtOnly, "add", "-f", ".env", "credentials.json", ".agents/scratch/note.txt")
+		runGit(t, wtOnly, "commit", "-m", "commit excluded files only")
+
+		onlyCalls := 0
+		repOnly, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Target: "feat-excluded-only", Model: "m-judge", Intent: "Only excluded files",
+			JudgeRunner: func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error) {
+				onlyCalls++
+				return IntentJudgeResult{}, nil
+			},
+		})
+		if err != nil || !repOnly.OK || repOnly.Verdict != "ALIGNED" || repOnly.Summary != "no changes to evaluate" || onlyCalls != 0 {
+			t.Fatalf("excluded-only branch failed: err=%v calls=%d rep=%+v", err, onlyCalls, repOnly)
+		}
+
+		wtMixed := addWorktreeBranch(t, r, "feat-mixed-excluded")
+		writeFile(t, filepath.Join(wtMixed, ".env"), "BRANCH_ENV_MIXED=demo\n")
+		writeFile(t, filepath.Join(wtMixed, "credentials.json"), "{\"client\":\"mixed-excluded\"}\n")
+		writeFile(t, filepath.Join(wtMixed, ".agents", "scratch", "note.txt"), "scratch mixed note\n")
+		writeFile(t, filepath.Join(wtMixed, "main.go"), "package main\n\nfunc Add(a, b int) int { return a + b + 1 }\n\nfunc main() {}\n")
+		runGit(t, wtMixed, "add", "-f", ".env", "credentials.json", ".agents/scratch/note.txt", "main.go")
+		runGit(t, wtMixed, "commit", "-m", "commit mixed excluded and main.go")
+
+		var gotReq IntentJudgeRequest
+		repMixed, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Target: "feat-mixed-excluded", Model: "m-judge", Intent: "Update Add",
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				gotReq = req
+				return IntentJudgeResult{Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+			},
+		})
+		if err != nil || !repMixed.OK || repMixed.Verdict != "ALIGNED" {
+			t.Fatalf("mixed branch CheckIntent failed: err=%v rep=%+v", err, repMixed)
+		}
+		if !strings.Contains(gotReq.Diff, "main.go") {
+			t.Fatalf("branch diff missing main.go:\n%s", gotReq.Diff)
+		}
+		for _, forbid := range []string{".env", "BRANCH_ENV_MIXED", "credentials.json", "mixed-excluded", ".agents/scratch", "scratch mixed note"} {
+			if strings.Contains(gotReq.Diff, forbid) {
+				t.Errorf("branch diff leaked excluded content/path %q:\n%s", forbid, gotReq.Diff)
+			}
+		}
+	})
+
 	t.Run("anchor, home, and prompt-size guard refusals", func(t *testing.T) {
 		emptyFile := filepath.Join(t.TempDir(), "empty.txt")
 		writeFile(t, emptyFile, "   \n\t ")

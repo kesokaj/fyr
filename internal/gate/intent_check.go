@@ -24,7 +24,7 @@ type TurnIntentLookup struct {
 // IntentJudgeRequest carries redacted, bounded inputs to an intent judge.
 type IntentJudgeRequest struct {
 	Home, RealHome, RepoDir, Target, Branch, MergeBase, Head string
-	Intent, IntentSource, Model, ExplicitModel, Tier         string
+	Intent, IntentSource, Model, Tier                        string
 	WorkerModel, WorkerSessionID, ConversationID             string
 	Lease, PivotFiles                                        []string
 	TurnNum                                                  int
@@ -105,7 +105,11 @@ func intentCheckBranch(ctx context.Context, opts CheckIntentOptions, tier string
 	if err != nil {
 		return CheckIntentReport{}, err
 	}
-	rawDiff, rawStat, err := intentGitDiffAndStat(ctx, tgt.mainRoot, []string{tgt.mergeBase + ".." + tgt.head}, nil)
+	specs, err := intentBranchDiffPathspecs(ctx, tgt.mainRoot, tgt.mergeBase, tgt.head)
+	if err != nil {
+		return CheckIntentReport{}, err
+	}
+	rawDiff, rawStat, err := intentGitDiffAndStat(ctx, tgt.mainRoot, []string{tgt.mergeBase + ".." + tgt.head}, specs)
 	if err != nil {
 		return CheckIntentReport{}, err
 	}
@@ -211,7 +215,7 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 		Home: home, RealHome: resolveRealHome(opts.RealHome), RepoDir: rt.repoDir, Target: rt.target,
 		Branch: rt.branch, MergeBase: rt.mergeBase, Head: rt.head, Intent: anchor.text, IntentSource: anchor.source,
 		Lease: rt.lease, PivotFiles: anchor.pivotFiles, ConversationID: anchor.conversationID, TurnNum: anchor.turnNum,
-		Model: model, ExplicitModel: opts.Model, Tier: rt.tier,
+		Model: model, Tier: rt.tier,
 		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
 		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
 	}

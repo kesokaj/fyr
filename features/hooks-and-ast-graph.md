@@ -141,7 +141,7 @@ flowchart LR
     bashGuard -- "Interactive or net git" --> bashOut["Deny INTERACTIVE_STDIN or\nGIT_TERMINAL_PROMPT=0"]
     watchPre --> ringDB[("search.db v13\nwatchdog_ring + session_meta")]
     ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
-    postCall["PostToolUse"] --> postMark["markWatchdogPostError\n(completed=1); returns {}"]
+    postCall["PostToolUse"] --> postMark["wdMarkPostToolCtx\n(completed=1); returns {}"]
     postMark -.-> ringDB
 ```
 
@@ -156,7 +156,7 @@ flowchart LR
 | `[MID_FLIGHT_COMPASS]` / `[INTENT_DRIFT]` | `internal/hooks/hook_compass.go` | Emits once-per-state mid-turn `PreInvocation` cards (`<= 600 B`) on live `DRIFT`/`BLOCKED` stamps, scope drift, or `12`-call milestones |
 | `[CHURN_WARN]` / `[CHURN_BREAKER]` | `internal/hooks/hook_churn.go` | Warns then denies `(5, 8)` repeated same-file edits or `(3, 4)` edit-fail thrash cycles without passing checks |
 | `[LEASE_DRIFT]` | `internal/hooks/guard/hook_lease_drift.go` | Denies writes outside `Files:` on isolated worker sessions (linked worktrees or non-`main` roles) |
-| `post-tool-use` | `internal/hooks/hook_watchdog.go` | Marks `watchdog_ring` `completed=1` and failures by `HookToolCall.ID` or tool fallback and returns `{}` |
+| `post-tool-use` | `internal/hooks/hook_watchdog_ring.go` | Marks `watchdog_ring` `completed=1` and failures by `HookToolCall.ID` or tool fallback and returns `{}` |
 
 ## Stop verification nudge and co-activity
 

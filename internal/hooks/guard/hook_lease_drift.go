@@ -45,7 +45,10 @@ func CheckWorkerLeaseDriftCtx(ctx context.Context, in LeaseDriftInput) string {
 		return ""
 	}
 	prompt := leaseDriftResolvePrompt(ctx, in)
-	patterns := leaseDriftExtractPatterns(prompt)
+	patterns, invalidHeader := leaseDriftExtractPatterns(prompt)
+	if invalidHeader {
+		return "[LEASE_DRIFT] worker Files: lease contains no valid allowed paths; fix lease or escalate."
+	}
 	if len(patterns) == 0 {
 		return ""
 	}
@@ -53,6 +56,9 @@ func CheckWorkerLeaseDriftCtx(ctx context.Context, in LeaseDriftInput) string {
 	resolved := ResolveTargetWithAncestors(relBase, in.Target)
 	canonRoot := readledger.CanonicalizePath("", in.Root)
 	relSlash := leaseDriftTargetRelPath(canonRoot, resolved, in.Target)
+	if relSlash == "" || relSlash == "." || relSlash == ".." || strings.HasPrefix(relSlash, "../") || filepath.IsAbs(relSlash) || strings.HasPrefix(relSlash, "/") {
+		return leaseDriftFormatDeny(relSlash, patterns)
+	}
 	if leaseDriftIsExemptAgentsScratch(in.Root, relBase, in.Target, canonRoot, resolved, relSlash) {
 		return ""
 	}
@@ -88,21 +94,24 @@ func leaseDriftResolvePrompt(ctx context.Context, in LeaseDriftInput) string {
 	return ""
 }
 
-func leaseDriftExtractPatterns(prompt string) []string {
+func leaseDriftExtractPatterns(prompt string) ([]string, bool) {
 	stripped := vet.StripAnySandboxPreamble(prompt)
 	if stripped == "" || !vet.IsWorkerBriefPrompt(stripped) {
-		return nil
+		return nil, false
 	}
 	headerFiles, hasHeader := ParseWorkerFilesHeader(stripped)
 	if !hasHeader || len(headerFiles) == 0 {
-		return nil
+		return nil, false
 	}
 	if parsed, err := trail.ParseLease(stripped); err == nil {
 		if cleaned := leaseDriftCleanPatterns(parsed); len(cleaned) > 0 {
-			return cleaned
+			return cleaned, false
 		}
 	}
-	return leaseDriftNormalizeFallback(headerFiles)
+	if fallback := leaseDriftNormalizeFallback(headerFiles); len(fallback) > 0 {
+		return fallback, false
+	}
+	return nil, true
 }
 
 func leaseDriftCleanPatterns(raw []string) []string {

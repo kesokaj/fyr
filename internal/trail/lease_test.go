@@ -24,8 +24,9 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 
 	for _, bad := range []string{
 		"/etc/passwd", "../outside.go", "pkg/../outside.go", ".agents/trail.jsonl",
-		"./.agents/trail.jsonl", ".agents/trail.*", ".agents/*", ".agents/**",
-		".agents", ".agents/", "**", "**/*.jsonl",
+		"./.agents/trail.jsonl", ".agents/./trail.jsonl", ".agents//trail.jsonl",
+		".agents/trail.*", ".agents/*", ".agents/**",
+		".agents", ".agents/", ".agents/./", ".", "./", "**", "**/*.jsonl",
 	} {
 		if _, err := NormalizeLeasePattern(bad); err == nil {
 			t.Errorf("NormalizeLeasePattern(%q) succeeded, want error", bad)
@@ -36,6 +37,7 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 	}
 	for _, tc := range []struct{ in, want string }{
 		{"  `./internal/trail/` ", "internal/trail/"},
+		{"./internal/./trail/", "internal/trail/"},
 		{`"docs/**"`, "docs/**"},
 		{"*.go", "*.go"},
 		{".agents/rules/**", ".agents/rules/**"},
@@ -52,6 +54,8 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 		want      bool
 	}{
 		{"internal/trail/", "internal/trail/lease.go", true},
+		{"internal/trail/", "./internal/trail/lease.go", true},
+		{"internal/trail/", "../internal/trail/lease.go", false},
 		{"internal/trail/", "internal/trail/sub/x.go", true},
 		{"internal/trail/", "internal/trail", true},
 		{"internal/trail/", "internal/trail_other/lease.go", false},
@@ -61,6 +65,13 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 		{"pkg/**/*.go", "pkg/x/y/b.go", true},
 		{"pkg/**/*.go", "pkg/a.txt", false},
 		{"pkg/**/*.go", "other/pkg/a.go", false},
+		{"**/*.go", "pkg/a.go", true},
+		{"**/*.go", "../outside.go", false},
+		{"**/*.go", "../../outside.go", false},
+		{"**/*.go", "pkg/../../outside.go", false},
+		{"**/*.go", "/outside.go", false},
+		{"**/*.go", ".", false},
+		{"**/*.go", "", false},
 		{"*.md", "README.md", true},
 		{"*.md", "docs/README.md", false},
 	} {
@@ -71,5 +82,10 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 	patterns := []string{"internal/trail/", "internal/gate/*.go"}
 	if !MatchesAnyLease(patterns, "./internal/trail/lease.go") || !MatchesAnyLease(patterns, "internal/gate/lease.go") || MatchesAnyLease(patterns, "internal/hooks/hook.go") {
 		t.Fatal("MatchesAnyLease mismatch")
+	}
+	for _, badRel := range []string{"../outside.go", "../../outside.go", ".", "./", "/outside.go", ""} {
+		if MatchesAnyLease([]string{"**/*.go"}, badRel) {
+			t.Errorf("MatchesAnyLease([**/*.go], %q) = true, want false", badRel)
+		}
 	}
 }
