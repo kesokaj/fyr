@@ -7,14 +7,13 @@
 
 ## Now
 
-- **Wave 1 (Phases 1A, 1B, 1C) — Foundation & Workflow Seam (`PLAN-2026-11-28-2359-plan-autonomous-mid-flight-intent-drift-checking`, `ADR-539`):**
-  - [ ] Phase 1A: Add `internal/trail/intent_stamp.go` + `internal/trail/lease.go` (thin wrapper in `internal/gate/lease.go`) and custom `JSONSchema` / `ParseIntentVerdict` in `internal/isolate/worker/judge*.go`
-  - [ ] Phase 1B: Migrate `search.db` in place to `schemaVersion = "13"` (`watchdog_ring` `target_path`, `turn_num`, `completed`, `ts_ms`)
-  - [ ] Phase 1C: Integrate opt-in `check_intent` / `intent_criterion` round gating in `workflows/phase_loop.py`
+- **Wave 2 (Phases 2A-1, 2A-2, 2B) — Tier 1 Hooks & Tier 2 CheckIntent Engine (`PLAN-2026-11-28-2359-plan-autonomous-mid-flight-intent-drift-checking`, `ADR-539`):**
+  - [ ] Phase 2A-1: Enrich `watchdog_ring` writes/`PostToolUse` `completed=1`/256-row prune, add `[CHURN_WARN]`/`[CHURN_BREAKER]` (`hook_churn.go`), and worker-only `[LEASE_DRIFT]` (`guard/hook_lease_drift.go`)
+  - [ ] Phase 2A-2: Add mid-turn `[MID_FLIGHT_COMPASS]`/`[INTENT_DRIFT]` (`hook_compass.go`) and one-shot `Stop` live `DRIFT`/`BLOCKED` continuation (`hook_stop_stamp.go`)
+  - [ ] Phase 2B: Implement stamp-gated cross-family `CheckIntent` engine (`internal/gate/intent_check.go`, `intent_prompt.go`)
 
 ## Next
 
-- Wave 2 (Phases 2A-1 | 2A-2 | 2B): Tier 1 Watchdog/Churn/Lease + Compass/Stop hooks and Tier 2 `internal/gate/intent_check` engine
 - Wave 3 (Phase 3): `fyr check-intent` CLI verb (`cmd/fyr/verb_check_intent.go`), `docs/cli-reference.md`, and live workflow CLI test
 - Wave 4 (Phases 4A + 4B): `PRD.md` test pins, `SDD`/`TDD`/`README`/`features`/skills/`SPEC` updates, full `fyr verify`, `reviewer`/`security`, and plan close
 
