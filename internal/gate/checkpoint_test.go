@@ -394,3 +394,60 @@ func TestShowAndClearCheckpointAndRefusals(t *testing.T) {
 		t.Fatalf("ClearCheckpoint(symlink scratch) = %v, want ErrRefused+ErrStampSymlink", err)
 	}
 }
+
+func TestCheckpointBrainDBAuthoritativeOverTrail(t *testing.T) {
+	t.Parallel()
+	repo := initTestGoRepo(t)
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+	writeFile(t, filepath.Join(repo, ".agents", "trail.jsonl"),
+		`{"date":"2026-11-29","id":"PLAN-stale-trail","kind":"plan","status":"open","title":"Stale Trail","updated":"2026-11-29T10:00:00Z","body":"### Phase 1\n- [ ] Stale box\n"}`+"\n")
+	runGit(t, repo, "add", ".gitignore", ".agents/trail.jsonl")
+	runGit(t, repo, "commit", "-m", "seed trail")
+
+	absentHome := t.TempDir()
+	resFallback, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, Home: absentHome, ConvID: "fb", Now: fixedNow})
+	if err != nil || resFallback.PlanID != "PLAN-stale-trail" {
+		t.Fatalf("trail fallback when brain.db absent = (%+v, %v), want PLAN-stale-trail", resFallback, err)
+	}
+
+	authHome := t.TempDir()
+	if _, err := brain.Add(brain.Options{Home: authHome, Dir: repo, Now: fixedNow}, brain.AddInput{
+		Kind: "plan", Title: "Closed Plan", Body: strings.NewReader("### Phase 1\n- [x] Done\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resAuth, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, Home: authHome, ConvID: "auth", Now: fixedNow})
+	if err != nil {
+		t.Fatalf("SaveCheckpoint(authHome): %v", err)
+	}
+	if resAuth.PlanID != "" || strings.Contains(resAuth.Content, "PLAN-stale-trail") {
+		t.Fatalf("brain.db exists yet harvested stale trail plan: %+v", resAuth)
+	}
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, Home: authHome, ConvID: "auth-id", PlanID: "PLAN-stale-trail", Now: fixedNow}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("SaveCheckpoint(explicit stale trail id) err = %v, want ErrRefused", err)
+	}
+}
+
+func TestCheckpointCompareRecordDesc(t *testing.T) {
+	t.Parallel()
+	mk := func(id, upd string) brain.Record { return brain.Record{ID: id, Date: "2026-11-29", Updated: upd} }
+	cases := []struct {
+		name string
+		a, b brain.Record
+		want int
+	}{
+		{"fractional_seconds_newer", mk("PLAN-1", "2026-11-29T10:00:00.123Z"), mk("PLAN-2", "2026-11-29T10:00:00Z"), -1},
+		{"mixed_timezone_offsets", mk("PLAN-1", "2026-11-29T10:00:00Z"), mk("PLAN-2", "2026-11-29T11:30:00+02:00"), -1},
+		{"equal_instant_id_tiebreak", mk("PLAN-b", "2026-11-29T10:00:00Z"), mk("PLAN-a", "2026-11-29T12:00:00+02:00"), -1},
+		{"valid_ahead_of_invalid", mk("PLAN-1", "not-a-time"), mk("PLAN-2", "2026-11-29T10:00:00Z"), 1},
+		{"both_invalid_string_desc", mk("PLAN-1", "b-raw"), mk("PLAN-2", "a-raw"), -1},
+	}
+	for _, tc := range cases {
+		if got := checkpointCompareRecordDesc(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: got %d, want %d", tc.name, got, tc.want)
+		}
+		if rev := checkpointCompareRecordDesc(tc.b, tc.a); rev != -tc.want {
+			t.Errorf("%s: reverse got %d, want %d", tc.name, rev, -tc.want)
+		}
+	}
+}

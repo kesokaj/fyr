@@ -211,11 +211,8 @@ func convRunPrune(c *runtimeCtx, co *convOpts) error {
 		return convFailMsg(c, co.jsonOut, "conversations prune: "+convEnvLSAddr+" and "+convEnvLSCSRF+" are required (run inside an Antigravity session)", 1)
 	}
 	client, err := conversations.NewHTTPClient(addr, csrf, nil)
-	if errors.Is(err, conversations.ErrNonLoopback) {
-		return convFailMsg(c, co.jsonOut, "conversations prune: "+err.Error(), 2)
-	}
 	if err != nil {
-		return err
+		return convFailMsg(c, co.jsonOut, "conversations prune: "+err.Error(), 2)
 	}
 	ctx := context.Background()
 	if co.fromHook {

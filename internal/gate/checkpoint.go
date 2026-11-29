@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -371,21 +370,50 @@ func checkpointHarvestPlan(home, top, explicitPlanID string) (planID, activePhas
 	return rec.ID, phase, box, nil
 }
 
-func checkpointFindPlanByID(home, top, id string) (brain.Record, error) {
-	if home != "" {
-		if _, err := os.Lstat(brain.Path(home)); err == nil {
-			recs, _, gerr := brain.Get(brain.Options{Home: home, Dir: top}, []string{id})
-			if gerr == nil && len(recs) > 0 {
-				return checkpointRequirePlanRecord(recs[0])
-			}
-		}
+func checkpointBrainDBState(home string) (bool, error) {
+	if home == "" {
+		return false, nil
 	}
+	_, err := os.Lstat(brain.Path(home))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+func checkpointFindPlanByID(home, top, id string) (brain.Record, error) {
+	present, err := checkpointBrainDBState(home)
+	if err != nil {
+		return brain.Record{}, refusef("lookup plan %s: %v", id, err)
+	}
+	if present {
+		return checkpointFindBrainPlanByID(home, top, id)
+	}
+	return checkpointFindTrailPlanByID(top, id)
+}
+
+func checkpointFindBrainPlanByID(home, top, id string) (brain.Record, error) {
+	recs, _, gerr := brain.Get(brain.Options{Home: home, Dir: top}, []string{id})
+	if gerr != nil {
+		return brain.Record{}, refusef("lookup plan %s: %v", id, gerr)
+	}
+	if len(recs) == 0 {
+		return brain.Record{}, refusef("no record %s in this scope", id)
+	}
+	return checkpointRequirePlanRecord(recs[0])
+}
+
+func checkpointFindTrailPlanByID(top, id string) (brain.Record, error) {
 	trailRecs, ok, err := brain.ReadTrail(top)
-	if err == nil && ok {
-		for _, r := range trailRecs {
-			if r.ID == id {
-				return checkpointRequirePlanRecord(r)
-			}
+	if err != nil || !ok {
+		return brain.Record{}, refusef("no record %s in this scope", id)
+	}
+	for _, r := range trailRecs {
+		if r.ID == id {
+			return checkpointRequirePlanRecord(r)
 		}
 	}
 	return brain.Record{}, refusef("no record %s in this scope", id)
@@ -399,14 +427,25 @@ func checkpointRequirePlanRecord(r brain.Record) (brain.Record, error) {
 }
 
 func checkpointNewestOpenPlan(home, top string) (brain.Record, bool) {
-	if home != "" {
-		if _, err := os.Lstat(brain.Path(home)); err == nil {
-			recs, lerr := brain.List(brain.Options{Home: home, Dir: top}, brain.ListFilter{Kind: "plan", Open: true})
-			if lerr == nil && len(recs) > 0 {
-				return recs[0], true
-			}
-		}
+	present, err := checkpointBrainDBState(home)
+	if err != nil {
+		return brain.Record{}, false
 	}
+	if present {
+		return checkpointNewestBrainOpenPlan(home, top)
+	}
+	return checkpointNewestTrailOpenPlan(top)
+}
+
+func checkpointNewestBrainOpenPlan(home, top string) (brain.Record, bool) {
+	recs, lerr := brain.List(brain.Options{Home: home, Dir: top}, brain.ListFilter{Kind: "plan", Open: true})
+	if lerr == nil && len(recs) > 0 {
+		return recs[0], true
+	}
+	return brain.Record{}, false
+}
+
+func checkpointNewestTrailOpenPlan(top string) (brain.Record, bool) {
 	trailRecs, ok, err := brain.ReadTrail(top)
 	if err != nil || !ok {
 		return brain.Record{}, false
@@ -429,9 +468,31 @@ func checkpointCompareRecordDesc(a, b brain.Record) int {
 		return strings.Compare(b.Date, a.Date)
 	}
 	if a.Updated != b.Updated {
-		return strings.Compare(b.Updated, a.Updated)
+		ta, oka := checkpointParseTimestamp(a.Updated)
+		tb, okb := checkpointParseTimestamp(b.Updated)
+		switch {
+		case oka && okb:
+			if !ta.Equal(tb) {
+				if tb.After(ta) {
+					return 1
+				}
+				return -1
+			}
+		case oka != okb:
+			if okb {
+				return 1
+			}
+			return -1
+		default:
+			return strings.Compare(b.Updated, a.Updated)
+		}
 	}
 	return strings.Compare(b.ID, a.ID)
+}
+
+func checkpointParseTimestamp(s string) (time.Time, bool) {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(s))
+	return t, err == nil
 }
 
 func checkpointBuildLedger(convID string, now time.Time, branch, head, planID, phase, nextBox, verifyStatus string, modFiles, hotFiles []string, opts CheckpointSaveOptions) trail.CompactLedger {
@@ -469,7 +530,7 @@ func checkpointFormatRedacted(l trail.CompactLedger) string {
 	if len(out) <= trail.CompactLedgerMaxBytes {
 		return out
 	}
-	return checkpointTruncateUTF8(out, trail.CompactLedgerMaxBytes)
+	return trail.TruncateUTF8(out, trail.CompactLedgerMaxBytes)
 }
 
 func checkpointBuildCompactCmd(planID, phase, branch, nextStep, nextBox string) string {
@@ -495,7 +556,7 @@ func checkpointBuildCompactCmd(planID, phase, branch, nextStep, nextBox string) 
 	}
 	cmd := "/compact " + body
 	if len(cmd) > checkpointMaxCmdBytes {
-		cmd = strings.TrimRight(checkpointTruncateUTF8(cmd, checkpointMaxCmdBytes-3), " ") + "..."
+		cmd = strings.TrimRight(trail.TruncateUTF8(cmd, checkpointMaxCmdBytes-3), " ") + "..."
 	}
 	return cmd
 }
@@ -509,27 +570,4 @@ func checkpointShort(s string, n int) string {
 		return s
 	}
 	return s[:n]
-}
-
-// TruncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
-func TruncateUTF8(s string, maxBytes int) string {
-	return checkpointTruncateUTF8(s, maxBytes)
-}
-
-func checkpointTruncateUTF8(s string, maxBytes int) string {
-	if maxBytes <= 0 {
-		return ""
-	}
-	if len(s) <= maxBytes {
-		return s
-	}
-	cut := 0
-	for cut < len(s) {
-		_, sz := utf8.DecodeRuneInString(s[cut:])
-		if cut+sz > maxBytes {
-			break
-		}
-		cut += sz
-	}
-	return s[:cut]
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/kesokaj/fyr/internal/gate"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 var (
@@ -279,8 +280,8 @@ func reprimeOpenPlansSection(bo brain.Options) string {
 
 func summarizeActivePhaseAndNextBox(body string) string {
 	phase, box := gate.ExtractActivePhaseAndBox(body)
-	phase = strings.TrimRight(gate.TruncateUTF8(strings.Join(strings.Fields(redact.Redact(phase)), " "), 80), " ")
-	box = strings.TrimRight(gate.TruncateUTF8(strings.Join(strings.Fields(redact.Redact(box)), " "), 120), " ")
+	phase = strings.TrimRight(trail.TruncateUTF8(strings.Join(strings.Fields(redact.Redact(phase)), " "), 80), " ")
+	box = strings.TrimRight(trail.TruncateUTF8(strings.Join(strings.Fields(redact.Redact(box)), " "), 120), " ")
 	switch {
 	case phase != "" && box != "":
 		return "phase: " + phase + "; next: " + box

@@ -14,6 +14,7 @@ type checkpointPhaseScan struct {
 	curHeading, fbHead string
 	fbBox              string
 	inFence            bool
+	inPhase            bool
 }
 
 // ExtractActivePhaseAndBox extracts the heading of the first ready open phase and its
@@ -54,8 +55,10 @@ func checkpointScanLine(st *checkpointPhaseScan, raw string) {
 
 func checkpointAddPhaseHeading(st *checkpointPhaseScan, h string) {
 	if !checkpointIsPhaseHeading(h) {
+		st.inPhase = false
 		return
 	}
+	st.inPhase = true
 	prevID := ""
 	if n := len(st.phases); n > 0 {
 		prevID = st.phases[n-1].id
@@ -67,8 +70,8 @@ func checkpointRecordOpenBox(st *checkpointPhaseScan, box string) {
 	if st.fbBox == "" {
 		st.fbHead, st.fbBox = st.curHeading, box
 	}
-	if n := len(st.phases); n > 0 {
-		p := &st.phases[n-1]
+	if st.inPhase && len(st.phases) > 0 {
+		p := &st.phases[len(st.phases)-1]
 		p.openCount++
 		if p.firstBox == "" {
 			p.firstBox = box

@@ -342,6 +342,22 @@ func TestConversationsGuardsAndRefusals(t *testing.T) {
 	if out, code := runConvCmd(t, "conversations", "prune", "--home", home); code != 2 || !strings.Contains(out, "non-loopback") {
 		t.Fatalf("non-loopback: exit=%d want 2, out=%s", code, out)
 	}
+
+	// Invalid CSRF with valid loopback address exits 2 in both text and --json modes.
+	t.Setenv(convEnvLSAddr, "127.0.0.1:43210")
+	t.Setenv(convEnvLSCSRF, "bad\r\ncsrf")
+	if out, code := runConvCmd(t, "conversations", "prune", "--home", home); code != 2 || !strings.Contains(out, "conversations prune:") || !strings.Contains(out, "CSRF") {
+		t.Fatalf("invalid csrf text: exit=%d want 2, out=%s", code, out)
+	}
+	out, code := runConvCmd(t, "conversations", "prune", "--json", "--home", home)
+	var errJSON struct {
+		OK    bool   `json:"ok"`
+		Verb  string `json:"verb"`
+		Error string `json:"error"`
+	}
+	if code != 2 || json.Unmarshal([]byte(out), &errJSON) != nil || errJSON.OK || errJSON.Verb != "conversations" || !strings.Contains(errJSON.Error, "conversations prune:") || !strings.Contains(errJSON.Error, "CSRF") {
+		t.Fatalf("invalid csrf json: exit=%d out=%s parsed=%+v", code, out, errJSON)
+	}
 }
 
 func TestConversationsAutoOnVsOffReadiness(t *testing.T) {
