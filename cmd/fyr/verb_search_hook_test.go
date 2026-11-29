@@ -248,14 +248,22 @@ func TestMakeBrainReprime(t *testing.T) {
 	}
 	openPhasedID, err := brain.Add(bo, brain.AddInput{
 		Kind: "plan", Title: "Phased open plan",
-		Body: strings.NewReader("## Phase 1: Core\n- [ ] Wire handler\n"),
+		Body: strings.NewReader("## Phase 1: Done\n- [x] Old step\n\n## Phase 2: Core\n- [ ] Wire handler\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	secretTok := "ghp" + "_" + strings.Repeat("x", 36)
 	openPlainID, err := brain.Add(bo, brain.AddInput{
 		Kind: "plan", Title: "Plain open plan",
-		Body: strings.NewReader("- [ ] No phase headings yet.\n"),
+		Body: strings.NewReader("- [ ] No phase headings yet.\n- [ ] Rotate " + secretTok + "\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretPlanID, err := brain.Add(bo, brain.AddInput{
+		Kind: "plan", Title: "Secret plan",
+		Body: strings.NewReader("## Phase 1: Leak " + secretTok + "\n- [ ] Keep safe " + secretTok + "\n"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -274,11 +282,18 @@ func TestMakeBrainReprime(t *testing.T) {
 		"Always run go test -race before finishing.",
 		"# Active Open Plans",
 		openPhasedID + ": Phased open plan",
+		"Phase 2: Core",
+		"Wire handler",
 		openPlainID + ": Plain open plan (open)",
+		"No phase headings yet.",
+		secretPlanID + ": Secret plan",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("reprime missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, secretTok) {
+		t.Errorf("reprime leaked unredacted value:\n%s", got)
 	}
 	if strings.Contains(got, closedID) {
 		t.Errorf("reprime included closed plan %s:\n%s", closedID, got)

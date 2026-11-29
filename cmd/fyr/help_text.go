@@ -59,6 +59,7 @@ Background and measurement
   gate         run lease, numstat, secret and trailer checks on a diff
   land         gate, squash-verify in worktree, ff main and delete branch
   close        write one handoff record embedding the fresh verify stamp
+  checkpoint   save, show, or clear a compact-recovery ledger
   check        read-only drift check of this checkout's docs
   check-intent check working-tree or branch changes against an intent anchor
   git-check    read-only post-dispatch git status, log and tag check
@@ -583,6 +584,22 @@ var opsVerbPages = map[string]verbPage{
 			"the Go tree digest, appends a Verification Digest section, and writes one",
 			"handoff record without altering earlier records. Exit 0 ok, 1 error,",
 			"2 refused, missing/idle stdin, or missing/stale stamp.",
+		},
+	},
+	"checkpoint": {
+		synopsis: []string{
+			"usage: fyr checkpoint save [--conv ID] [--plan ID] [--base REF]",
+			"                           [--next TEXT] [--decision TEXT]",
+			"                           [--dead-end TEXT] [--json]",
+			"       fyr checkpoint (show | clear) [--conv ID] [--json]",
+		},
+		about: []string{
+			"Manages .agents/scratch/compact-ledger-<conv>.md (0600, <= 2048 bytes)",
+			"across context compactions. Save harvests branch, modified files, open",
+			"plan phase and next box, verify.stamp status, and hot read_ledger paths,",
+			"redacts secrets, stamps planned_compact_gen in search.db, and prints a",
+			"ready-to-send /compact command. Show prints and clear deletes the ledger.",
+			"Exit 0 ok, 1 error, 2 refused or usage error.",
 		},
 	},
 	"graph": {

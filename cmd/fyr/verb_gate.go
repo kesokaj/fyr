@@ -41,6 +41,7 @@ func registerGateVerbs(m map[string]verb) {
 	m["gate"] = verb{flags: registerGateFlags, positional: true, run: runGate}
 	m["land"] = verb{flags: registerLandFlags, positional: true, run: runLand}
 	m["close"] = verb{flags: registerCloseFlags, run: runClose}
+	m["checkpoint"] = verb{flags: registerCheckpointFlags, positional: true, run: runCheckpoint}
 }
 
 type stringSliceFlag []string
@@ -446,5 +447,136 @@ func printLandText(w io.Writer, rep gate.LandReport) {
 	}
 	if !printed && rep.Detail != "" {
 		fmt.Fprintf(w, "land: FAIL %s\n", search.Printable(rep.Detail))
+	}
+}
+
+type checkpointOpts struct {
+	conv, plan, base, next string
+	decisions, deadEnds    stringSliceFlag
+	jsonOut                bool
+}
+
+var checkpointFlags = map[string]map[string]bool{
+	"save":  {"conv": true, "plan": true, "base": true, "next": true, "decision": true, "dead-end": true, "json": true},
+	"show":  {"conv": true, "json": true},
+	"clear": {"conv": true, "json": true},
+}
+
+func checkpointOptsOf(c *runtimeCtx) *checkpointOpts {
+	if o, ok := c.opts.(*checkpointOpts); ok {
+		return o
+	}
+	return &checkpointOpts{}
+}
+
+func registerCheckpointFlags(c *runtimeCtx) {
+	o := &checkpointOpts{}
+	c.opts = o
+	c.fs.StringVar(&o.base, "base", "", "save: base commit or branch `REF` for modified files")
+	c.fs.StringVar(&o.conv, "conv", "", "conversation `ID` (default latest active or default)")
+	c.fs.Var(&o.deadEnds, "dead-end", "save: dead-end note `TEXT` to record (repeatable)")
+	c.fs.Var(&o.decisions, "decision", "save: decision note `TEXT` to record (repeatable)")
+	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
+	c.fs.StringVar(&o.next, "next", "", "save: next step `TEXT` after compaction")
+	c.fs.StringVar(&o.plan, "plan", "", "save: open plan record `ID` to anchor")
+}
+
+func runCheckpoint(c *runtimeCtx) error {
+	co := checkpointOptsOf(c)
+	sub, err := checkpointParseSub(c, co)
+	if err != nil {
+		return err
+	}
+	wd, err := c.projectDir()
+	if err != nil {
+		return err
+	}
+	var rep gate.CheckpointResult
+	switch sub {
+	case "save":
+		rep, err = gate.SaveCheckpoint(gate.CheckpointSaveOptions{
+			Dir: wd, Home: c.home, ConvID: co.conv, PlanID: co.plan, Base: co.base,
+			Next: co.next, Decisions: co.decisions, DeadEnds: co.deadEnds,
+		})
+	case "show":
+		rep, err = gate.ShowCheckpoint(wd, co.conv)
+	case "clear":
+		rep, err = gate.ClearCheckpoint(wd, co.conv)
+	}
+	return emitCheckpointOutcome(c, co.jsonOut, rep, err)
+}
+
+func checkpointParseSub(c *runtimeCtx, co *checkpointOpts) (string, error) {
+	args := c.fs.Args()
+	if len(args) != 1 {
+		return "", usageErr(c.out, "checkpoint", "")
+	}
+	sub := args[0]
+	own, ok := checkpointFlags[sub]
+	if !ok {
+		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint: unknown subcommand %q", sub))
+	}
+	given, stray := map[string]bool{}, ""
+	c.fs.Visit(func(f *flag.Flag) {
+		given[f.Name] = true
+		if !isGlobalFlag(f.Name) && !own[f.Name] && stray == "" {
+			stray = f.Name
+		}
+	})
+	if stray != "" {
+		return "", usageErr(c.out, "checkpoint", fmt.Sprintf("fyr checkpoint %s takes no --%s", sub, stray))
+	}
+	if err := checkpointValidateSubFlags(c, co, given); err != nil {
+		return "", err
+	}
+	return sub, nil
+}
+
+func checkpointValidateSubFlags(c *runtimeCtx, co *checkpointOpts, given map[string]bool) error {
+	if given["plan"] && strings.TrimSpace(co.plan) == "" {
+		return usageErr(c.out, "checkpoint", "fyr checkpoint save: --plan requires a record ID")
+	}
+	if given["base"] && strings.TrimSpace(co.base) == "" {
+		return usageErr(c.out, "checkpoint", "fyr checkpoint save: --base requires a commit or branch ref")
+	}
+	return nil
+}
+
+func emitCheckpointOutcome(c *runtimeCtx, jsonOut bool, rep gate.CheckpointResult, err error) error {
+	if err != nil {
+		return gateErrCode(c.cmd, err)
+	}
+	if jsonOut {
+		return writeVerbJSON(c.out, rep)
+	}
+	printCheckpointText(c.out, rep)
+	return nil
+}
+
+func printCheckpointText(w io.Writer, rep gate.CheckpointResult) {
+	switch rep.Action {
+	case "save":
+		fmt.Fprintf(w, "checkpoint: saved %s (conv %s, gen %d, %d bytes)\n",
+			search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID), rep.GenerationID, rep.Bytes)
+		if rep.CompactCommand != "" {
+			fmt.Fprintln(w, search.Printable(rep.CompactCommand))
+		}
+	case "show":
+		if !rep.Found {
+			fmt.Fprintf(w, "checkpoint: no ledger for %s (%s)\n",
+				search.Printable(rep.ConversationID), search.Printable(rep.LedgerPath))
+			return
+		}
+		fmt.Fprint(w, rep.Content)
+		if !strings.HasSuffix(rep.Content, "\n") {
+			fmt.Fprintln(w)
+		}
+	case "clear":
+		if !rep.Found {
+			fmt.Fprintf(w, "checkpoint: no ledger to clear (%s)\n", search.Printable(rep.LedgerPath))
+			return
+		}
+		fmt.Fprintf(w, "checkpoint: cleared %s (conv %s)\n",
+			search.Printable(rep.LedgerPath), search.Printable(rep.ConversationID))
 	}
 }

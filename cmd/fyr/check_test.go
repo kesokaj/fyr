@@ -23,10 +23,10 @@ import (
 func TestAllVerbsAndNoProdInit(t *testing.T) {
 	t.Parallel()
 	got := allVerbs()
-	if len(got) != 35 {
-		t.Fatalf("len(allVerbs()) = %d, want 35", len(got))
+	if len(got) != 36 {
+		t.Fatalf("len(allVerbs()) = %d, want 36", len(got))
 	}
-	for _, name := range []string{"check", "check-intent", "eval", "auto", "verify", "gate", "land", "close", "models", "memory", "state", "watch", "hook", "ast", "vet", "conversations"} {
+	for _, name := range []string{"check", "check-intent", "checkpoint", "eval", "auto", "verify", "gate", "land", "close", "models", "memory", "state", "watch", "hook", "ast", "vet", "conversations"} {
 		vb, ok := got[name]
 		if !ok || vb.run == nil {
 			t.Errorf("verb %q missing or nil run in allVerbs()", name)

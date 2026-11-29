@@ -32,6 +32,7 @@
 //	fyr gate        run lease, numstat, secret and trailer checks on a diff
 //	fyr land        gate, squash-verify in worktree, ff main and delete branch
 //	fyr close       write one handoff record embedding the fresh verify stamp
+//	fyr checkpoint  save, show, or clear a compact-recovery ledger
 //	fyr check       read-only drift check of this checkout's docs
 //	fyr check-intent  check working-tree or branch changes against an intent anchor
 //	fyr git-check   read-only post-dispatch git status, log and tag check

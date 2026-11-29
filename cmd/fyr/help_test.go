@@ -239,6 +239,9 @@ func TestUsageErrSites(t *testing.T) {
 		"dream scope conflict":   {[]string{"dream", "--all", "--project", "x"}, "dream", "fyr dream: --all or --project <dir>, not both"},
 		"dream all and project":  {[]string{"dream", "--all", "--project", "x"}, "dream", "fyr dream: --all or --project <dir>, not both"},
 		"bare dream":             {[]string{"dream"}, "dream", ""},
+		"bare checkpoint":        {[]string{"checkpoint"}, "checkpoint", ""},
+		"checkpoint frob":        {[]string{"checkpoint", "frob"}, "checkpoint", `fyr checkpoint: unknown subcommand "frob"`},
+		"checkpoint show --next": {[]string{"checkpoint", "show", "--next", "x"}, "checkpoint", "fyr checkpoint show takes no --next"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, code := helpRun(t, append(tc.args, "--home", home)...)

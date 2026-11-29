@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (36)</summary>
+<summary>All commands (37)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -29,6 +29,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, status, run, log, sim |
 | [`fyr check`](#fyr-check) | Background and measurement | read-only drift check of this checkout's docs |
 | [`fyr check-intent`](#fyr-check-intent) | Background and measurement | check working-tree or branch changes against an intent anchor |
+| [`fyr checkpoint`](#fyr-checkpoint) | Background and measurement | save, show, or clear a compact-recovery ledger |
 | [`fyr close`](#fyr-close) | Background and measurement | write one handoff record embedding the fresh verify stamp |
 | [`fyr conversations`](#fyr-conversations) | Background and measurement | automatic retention: on, off, status, prune, log |
 | [`fyr diff`](#fyr-diff) | Harness | the diff of every drifted file |
@@ -276,6 +277,43 @@ usage: fyr check-intent [--intent TEXT | --intent-file FILE] [--plan ID]
 | `fyr check-intent --worker-session` | `ID` | worker session ID attributed on judge verdict |
 
 </details>
+
+### `fyr checkpoint`
+
+Save, show, or clear a compact-recovery ledger.
+
+```text
+usage: fyr checkpoint save [--conv ID] [--plan ID] [--base REF]
+                           [--next TEXT] [--decision TEXT]
+                           [--dead-end TEXT] [--json]
+       fyr checkpoint (show | clear) [--conv ID] [--json]
+```
+
+#### `fyr checkpoint clear`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr checkpoint clear --conv` | `ID` | conversation ID (default latest active or default) |
+| `fyr checkpoint clear --json` | — | print the result as JSON |
+
+#### `fyr checkpoint save`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr checkpoint save --base` | `REF` | save: base commit or branch REF for modified files |
+| `fyr checkpoint save --conv` | `ID` | conversation ID (default latest active or default) |
+| `fyr checkpoint save --dead-end` | `TEXT` | save: dead-end note TEXT to record (repeatable) |
+| `fyr checkpoint save --decision` | `TEXT` | save: decision note TEXT to record (repeatable) |
+| `fyr checkpoint save --json` | — | print the result as JSON |
+| `fyr checkpoint save --next` | `TEXT` | save: next step TEXT after compaction |
+| `fyr checkpoint save --plan` | `ID` | save: open plan record ID to anchor |
+
+#### `fyr checkpoint show`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr checkpoint show --conv` | `ID` | conversation ID (default latest active or default) |
+| `fyr checkpoint show --json` | — | print the result as JSON |
 
 ### `fyr close`
 

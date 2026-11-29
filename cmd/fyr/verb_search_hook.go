@@ -6,8 +6,10 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -248,17 +250,191 @@ func makeBrainReprime() func(dir, home string) string {
 		bo := brain.Options{Home: home, Dir: dir}
 		var parts []string
 		if mem, err := brain.MemoryShow(bo); err == nil && strings.TrimSpace(mem) != "" {
-			parts = append(parts, "# Re-primed Project Memory\n"+strings.TrimSpace(mem))
+			parts = append(parts, "# Re-primed Project Memory\n"+redact.Redact(strings.TrimSpace(mem)))
 		}
-		if plans, err := brain.List(bo, brain.ListFilter{Kind: "plan", Open: true}); err == nil && len(plans) > 0 {
-			var lines []string
-			for _, p := range plans {
-				lines = append(lines, fmt.Sprintf("- %s: %s (%s)", p.ID, p.Title, summarizePlanReadyPhases(p.Body)))
-			}
-			parts = append(parts, "# Active Open Plans\n"+strings.Join(lines, "\n"))
+		if plansSec := reprimeOpenPlansSection(bo); plansSec != "" {
+			parts = append(parts, plansSec)
 		}
 		return strings.Join(parts, "\n\n")
 	}
+}
+
+func reprimeOpenPlansSection(bo brain.Options) string {
+	plans, err := brain.List(bo, brain.ListFilter{Kind: "plan", Open: true})
+	if err != nil || len(plans) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(plans))
+	for _, p := range plans {
+		title := redact.Redact(strings.TrimSpace(p.Title))
+		ready := redact.Redact(summarizePlanReadyPhases(p.Body))
+		line := fmt.Sprintf("- %s: %s (%s)", p.ID, title, ready)
+		if active := summarizeActivePhaseAndNextBox(p.Body); active != "" {
+			line += " — " + active
+		}
+		lines = append(lines, line)
+	}
+	return "# Active Open Plans\n" + strings.Join(lines, "\n")
+}
+
+type reprimePhaseItem struct {
+	id, heading, firstBox string
+	deps                  []string
+	openCount             int
+}
+
+type reprimePhaseScan struct {
+	phases             []reprimePhaseItem
+	curHeading, fbHead string
+	fbBox              string
+	inFence            bool
+}
+
+func summarizeActivePhaseAndNextBox(body string) string {
+	phase, box := reprimeExtractPhaseAndBox(body)
+	phase = reprimeTruncateUTF8(strings.Join(strings.Fields(redact.Redact(phase)), " "), 80)
+	box = reprimeTruncateUTF8(strings.Join(strings.Fields(redact.Redact(box)), " "), 120)
+	switch {
+	case phase != "" && box != "":
+		return "phase: " + phase + "; next: " + box
+	case phase != "":
+		return "phase: " + phase
+	case box != "":
+		return "next: " + box
+	default:
+		return ""
+	}
+}
+
+func reprimeExtractPhaseAndBox(body string) (string, string) {
+	var st reprimePhaseScan
+	for _, raw := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		reprimeScanLine(&st, raw)
+	}
+	if p, b, ok := reprimePickReadyPhase(st.phases); ok {
+		return p, b
+	}
+	return st.fbHead, st.fbBox
+}
+
+func reprimeScanLine(st *reprimePhaseScan, raw string) {
+	t := strings.TrimSpace(raw)
+	if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+		st.inFence = !st.inFence
+		return
+	}
+	if st.inFence {
+		return
+	}
+	if h, ok := reprimeParseHeading(t); ok {
+		st.curHeading = h
+		if len(h) >= 6 && strings.EqualFold(h[:6], "phase ") {
+			st.phases = append(st.phases, reprimeNewPhase(h, st.phases))
+		}
+		return
+	}
+	if strings.HasPrefix(t, "- [ ] ") || strings.HasPrefix(t, "* [ ] ") {
+		reprimeRecordBox(st, strings.TrimSpace(t[6:]))
+	}
+}
+
+func reprimeRecordBox(st *reprimePhaseScan, box string) {
+	if st.fbBox == "" {
+		st.fbHead, st.fbBox = st.curHeading, box
+	}
+	if n := len(st.phases); n > 0 {
+		p := &st.phases[n-1]
+		p.openCount++
+		if p.firstBox == "" {
+			p.firstBox = box
+		}
+	}
+}
+
+func reprimeParseHeading(trimmed string) (string, bool) {
+	if strings.HasPrefix(trimmed, "### ") {
+		return strings.TrimSpace(trimmed[4:]), true
+	}
+	if strings.HasPrefix(trimmed, "## ") {
+		return strings.TrimSpace(trimmed[3:]), true
+	}
+	return "", false
+}
+
+func reprimeNewPhase(h string, prev []reprimePhaseItem) reprimePhaseItem {
+	clean := strings.TrimSpace(h)
+	var deps []string
+	hasAfter := false
+	if idx := strings.LastIndex(clean, "("); idx > 0 && strings.HasSuffix(clean, ")") {
+		inner := strings.TrimSpace(clean[idx+1 : len(clean)-1])
+		if len(inner) >= 6 && strings.EqualFold(inner[:6], "after:") {
+			clean = strings.TrimSpace(clean[:idx])
+			hasAfter = true
+			for _, part := range strings.Split(inner[6:], ",") {
+				if d := reprimeNormPhaseID(part); d != "" {
+					deps = append(deps, d)
+				}
+			}
+		}
+	}
+	if !hasAfter && len(prev) > 0 {
+		deps = []string{prev[len(prev)-1].id}
+	}
+	return reprimePhaseItem{id: reprimeNormPhaseID(clean), heading: clean, deps: deps}
+}
+
+func reprimeNormPhaseID(s string) string {
+	s = strings.TrimSpace(s)
+	low := strings.ToLower(s)
+	if low == "" || low == "none" || low == "-" {
+		return ""
+	}
+	fields := strings.Fields(s)
+	if len(fields) >= 2 && strings.EqualFold(fields[0], "phase") {
+		return "Phase " + strings.TrimRight(fields[1], ":—-")
+	}
+	if len(fields) == 1 {
+		return "Phase " + fields[0]
+	}
+	return s
+}
+
+func reprimePickReadyPhase(phases []reprimePhaseItem) (string, string, bool) {
+	done := map[string]bool{}
+	for _, p := range phases {
+		done[p.id] = p.openCount == 0
+	}
+	for _, p := range phases {
+		if p.openCount == 0 || !reprimePhaseDepsDone(p.deps, done) {
+			continue
+		}
+		return p.heading, p.firstBox, true
+	}
+	return "", "", false
+}
+
+func reprimePhaseDepsDone(deps []string, done map[string]bool) bool {
+	for _, d := range deps {
+		if !done[d] {
+			return false
+		}
+	}
+	return true
+}
+
+func reprimeTruncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for cut < len(s) {
+		_, sz := utf8.DecodeRuneInString(s[cut:])
+		if cut+sz > maxBytes {
+			break
+		}
+		cut += sz
+	}
+	return strings.TrimRight(s[:cut], " ")
 }
 
 func makeBrainSpecBodies(tc *turnBrainCache) func(dir, home string, paths []string) []search.SpecContractSource {
