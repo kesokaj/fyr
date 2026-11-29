@@ -351,6 +351,24 @@ func TestWorkerLeaseDrift(t *testing.T) {
 	if decSym := runWrite(wtDir, "conv-wt", ".agents/scratch/agents/evil.go", workerPrompt); decSym.Decision != "deny" || !strings.Contains(decSym.Reason, "[LEASE_DRIFT]") {
 		t.Fatalf("symlinked scratch/agents target must deny [LEASE_DRIFT], got %+v", decSym)
 	}
+	if err := os.MkdirAll(filepath.Join(wtDir, "internal", "b", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.FromSlash("../b/sub"), filepath.Join(wtDir, "internal", "a", "sym")); err != nil {
+		t.Fatal(err)
+	}
+	outsideLeaseSub := filepath.Join(t.TempDir(), "sub")
+	if err := os.MkdirAll(outsideLeaseSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideLeaseSub, filepath.Join(wtDir, ".agents", "scratch", "agents", "sym")); err != nil {
+		t.Fatal(err)
+	}
+	for _, travTarget := range []string{"internal/a/sym/../x.go", ".agents/scratch/agents/sym/../note.md"} {
+		if decTrav := runWrite(wtDir, "conv-wt", travTarget, workerPrompt); decTrav.Decision != "deny" || !strings.Contains(decTrav.Reason, "[LEASE_DRIFT]") {
+			t.Fatalf("symlink traversal %q must deny [LEASE_DRIFT], got %+v", travTarget, decTrav)
+		}
+	}
 
 	// 2. Fallback to latest vet_history.raw_prompt when LastUserInput is empty.
 	runChurnPreInv(t, home, wtDir, "conv-wt-vet", workerPrompt)

@@ -37,6 +37,7 @@ type IntentTouchedFile struct {
 type IntentStamp struct {
 	TreeSHA256       string              `json:"treeSha256"`
 	IntentSHA256     string              `json:"intentSha256"`
+	ScopeSHA256      string              `json:"scopeSha256,omitempty"`
 	Head             string              `json:"head,omitempty"`
 	GitIndexSHA256   string              `json:"gitIndexSha256,omitempty"`
 	Branch           string              `json:"branch,omitempty"`

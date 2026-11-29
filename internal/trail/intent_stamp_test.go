@@ -44,7 +44,8 @@ func TestIntentStampReadWriteAndRefusals(t *testing.T) {
 		root := t.TempDir()
 		want := IntentStamp{
 			TreeSHA256: strings.Repeat("a", 64), IntentSHA256: strings.Repeat("b", 64),
-			Head: strings.Repeat("c", 40), GitIndexSHA256: strings.Repeat("d", 64),
+			ScopeSHA256: strings.Repeat("f", 64),
+			Head:        strings.Repeat("c", 40), GitIndexSHA256: strings.Repeat("d", 64),
 			Branch: "work/slice-1a", ConversationID: "conv-1", TurnNum: 3,
 			Verdict: "DRIFT", Confidence: "high", Summary: "modified out-of-scope file",
 			Drifts: []string{"touched pkg/b.go"}, CourseCorrection: "revert pkg/b.go",
@@ -64,6 +65,7 @@ func TestIntentStampReadWriteAndRefusals(t *testing.T) {
 		}
 		got, err := ReadIntentStamp(root)
 		if err != nil || got.TreeSHA256 != want.TreeSHA256 || got.IntentSHA256 != want.IntentSHA256 ||
+			got.ScopeSHA256 != want.ScopeSHA256 ||
 			got.Head != want.Head || got.GitIndexSHA256 != want.GitIndexSHA256 || got.Verdict != want.Verdict ||
 			got.CourseCorrection != want.CourseCorrection || got.UpdatedAtMS != want.UpdatedAtMS ||
 			len(got.TouchedFiles) != 2 || got.TouchedFiles[1].SHA256 != "DELETED" || !got.TouchedTruncated {

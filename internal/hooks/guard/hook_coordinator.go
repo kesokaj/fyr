@@ -249,51 +249,196 @@ func isCoordinatorWriteExemptPath(root, toolDir, target string) bool {
 	return true
 }
 
-// HasSymlinkSegmentUnder reports whether any path component of target under root is a symlink.
-func HasSymlinkSegmentUnder(root, relBase, target string) bool {
-	p := strings.TrimSpace(target)
-	if !filepath.IsAbs(p) && relBase != "" {
-		p = filepath.Join(relBase, p)
-	}
-	p = filepath.Clean(p)
-	rel, err := filepath.Rel(filepath.Clean(root), p)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+const maxTargetSymlinkHops = 40
+
+func coordPathStrictlyUnder(base, p string) bool {
+	if base == "" {
 		return false
 	}
-	cur := filepath.Clean(root)
+	rel, err := filepath.Rel(base, p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func coordEvalExistingPrefix(p string) string {
+	clean := filepath.Clean(p)
+	for cur, tail := clean, ""; ; {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, tail)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = filepath.Join(filepath.Base(cur), tail)
+		cur = parent
+	}
+}
+
+func coordWalkPrefixSymlink(base, cur string) bool {
+	rel, err := filepath.Rel(base, cur)
+	if err != nil {
+		return false
+	}
+	walk := base
 	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
 		if seg == "" || seg == "." {
 			continue
 		}
-		cur = filepath.Join(cur, seg)
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		walk = filepath.Join(walk, seg)
+		if fi, err := os.Lstat(walk); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// ResolveTargetWithAncestors resolves target relative to toolDir, evaluating existing symlink ancestors.
+func coordSplitAbsRaw(raw string) (string, []string) {
+	vol := filepath.VolumeName(raw)
+	rest := strings.TrimPrefix(filepath.ToSlash(raw[len(vol):]), "/")
+	return vol + string(filepath.Separator), strings.Split(rest, "/")
+}
+
+func coordInitSymlinkWalk(cleanRoot, canonRoot, relBase, raw string) (string, []string, bool) {
+	if filepath.IsAbs(raw) {
+		cur, segs := coordSplitAbsRaw(raw)
+		return cur, segs, false
+	}
+	cur := cleanRoot
+	if strings.TrimSpace(relBase) != "" {
+		cur = filepath.Clean(relBase)
+		if filepath.IsAbs(cleanRoot) && !filepath.IsAbs(cur) {
+			if abs, err := filepath.Abs(cur); err == nil {
+				cur = abs
+			}
+		}
+	}
+	if coordPathStrictlyUnder(cleanRoot, cur) {
+		return cur, strings.Split(filepath.ToSlash(raw), "/"), coordWalkPrefixSymlink(cleanRoot, cur)
+	}
+	if coordPathStrictlyUnder(canonRoot, cur) {
+		return cur, strings.Split(filepath.ToSlash(raw), "/"), coordWalkPrefixSymlink(canonRoot, cur)
+	}
+	return coordEvalExistingPrefix(cur), strings.Split(filepath.ToSlash(raw), "/"), false
+}
+
+func coordStepSymlinkSeg(cleanRoot, canonRoot, cur, seg string) (string, bool) {
+	if seg == ".." {
+		return filepath.Dir(cur), false
+	}
+	next := filepath.Join(cur, seg)
+	fi, err := os.Lstat(next)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		return next, false
+	}
+	if coordPathStrictlyUnder(cleanRoot, next) || coordPathStrictlyUnder(canonRoot, next) {
+		return next, true
+	}
+	if real, eErr := filepath.EvalSymlinks(next); eErr == nil {
+		return real, false
+	}
+	return next, false
+}
+
+// HasSymlinkSegmentUnder reports whether any path component of target under root is a symlink.
+func HasSymlinkSegmentUnder(root, relBase, target string) bool {
+	raw := strings.TrimSpace(target)
+	if strings.TrimSpace(root) == "" || raw == "" {
+		return false
+	}
+	cleanRoot := filepath.Clean(root)
+	canonRoot := filepath.FromSlash(readledger.CanonicalizePath("", root))
+	cur, segs, found := coordInitSymlinkWalk(cleanRoot, canonRoot, relBase, raw)
+	if found {
+		return true
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." {
+			continue
+		}
+		var hit bool
+		if cur, hit = coordStepSymlinkSeg(cleanRoot, canonRoot, cur, seg); hit {
+			return true
+		}
+	}
+	return false
+}
+
+func coordInitTargetWalk(toolDir, raw string) (string, []string) {
+	if filepath.IsAbs(raw) {
+		return coordSplitAbsRaw(raw)
+	}
+	base := strings.TrimSpace(toolDir)
+	if base == "" {
+		if wd, err := os.Getwd(); err == nil && wd != "" {
+			base = wd
+		} else {
+			base = "."
+		}
+	}
+	if abs, err := filepath.Abs(base); err == nil {
+		base = abs
+	}
+	return coordEvalExistingPrefix(base), strings.Split(filepath.ToSlash(raw), "/")
+}
+
+func coordStepExistingSeg(cur, seg string, rest []string, hops *int, missing *[]string) (string, []string, bool) {
+	next := filepath.Join(cur, seg)
+	fi, err := os.Lstat(next)
+	if err != nil {
+		*missing = append(*missing, seg)
+		return cur, rest, false
+	}
+	if fi.Mode()&os.ModeSymlink == 0 {
+		return next, rest, false
+	}
+	*hops++
+	if *hops > maxTargetSymlinkHops {
+		*missing = append(*missing, seg)
+		*missing = append(*missing, rest...)
+		return cur, nil, true
+	}
+	linkTarget, rErr := os.Readlink(next)
+	if rErr != nil {
+		*missing = append(*missing, seg)
+		return cur, rest, false
+	}
+	if filepath.IsAbs(linkTarget) {
+		newCur, linkSegs := coordSplitAbsRaw(linkTarget)
+		return newCur, append(linkSegs, rest...), false
+	}
+	return cur, append(strings.Split(filepath.ToSlash(linkTarget), "/"), rest...), false
+}
+
+// ResolveTargetWithAncestors resolves target relative to toolDir, walking raw segments left-to-right.
 func ResolveTargetWithAncestors(toolDir, target string) string {
-	p := strings.TrimSpace(target)
-	if !filepath.IsAbs(p) && toolDir != "" {
-		p = filepath.Join(toolDir, p)
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
-	}
-	p = filepath.Clean(p)
-	for cur, tail := p, ""; ; {
-		if real, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.ToSlash(filepath.Join(real, tail))
+	cur, segs := coordInitTargetWalk(toolDir, strings.TrimSpace(target))
+	var missing []string
+	hops := 0
+	for len(segs) > 0 {
+		seg := segs[0]
+		segs = segs[1:]
+		if seg == "" || seg == "." {
+			continue
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return filepath.ToSlash(p)
+		if seg == ".." {
+			if len(missing) > 0 {
+				missing = missing[:len(missing)-1]
+			} else {
+				cur = filepath.Dir(cur)
+			}
+			continue
 		}
-		tail = filepath.Join(filepath.Base(cur), tail)
-		cur = parent
+		if len(missing) > 0 {
+			missing = append(missing, seg)
+			continue
+		}
+		var stop bool
+		cur, segs, stop = coordStepExistingSeg(cur, seg, segs, &hops, &missing)
+		if stop {
+			break
+		}
 	}
+	return filepath.ToSlash(filepath.Join(append([]string{cur}, missing...)...))
 }
 
 func hasBangOrWorkerSignal(raw string) bool {

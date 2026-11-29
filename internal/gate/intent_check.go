@@ -2,10 +2,14 @@ package gate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -145,8 +149,9 @@ func intentCheckDirty(ctx context.Context, opts CheckIntentOptions, tier string,
 	if len(snap.entries) == 0 {
 		return CheckIntentReport{OK: true, Verdict: "ALIGNED", Confidence: "high", Summary: "no changes to evaluate", TreeSHA256: snap.treeSHA, IntentSHA256: intentSHA}, nil
 	}
+	scopeSHA := intentScopeSHA256(lease, anchor.pivotFiles)
 	if !opts.Force {
-		if rep, hit, err := intentCheckCachedStamp(top, snap.treeSHA, intentSHA, snap.gitIndexSHA); err != nil || hit {
+		if rep, hit, err := intentCheckCachedStamp(top, snap.treeSHA, intentSHA, snap.gitIndexSHA, scopeSHA); err != nil || hit {
 			return rep, err
 		}
 	}
@@ -163,8 +168,44 @@ func intentCheckDirty(ctx context.Context, opts CheckIntentOptions, tier string,
 	if err != nil {
 		return CheckIntentReport{}, err
 	}
-	rep.StampPath, err = intentWriteDirtyStamp(top, snap, anchor, intentSHA, opts, rep, now)
+	rep.StampPath, err = intentWriteDirtyStamp(top, snap, anchor, intentSHA, scopeSHA, opts, rep, now)
 	return rep, err
+}
+
+func intentNormalizeScopeItems(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(items))
+	var out []string
+	for _, raw := range items {
+		norm := filepath.ToSlash(strings.TrimSpace(raw))
+		if norm == "" || seen[norm] {
+			continue
+		}
+		seen[norm] = true
+		out = append(out, norm)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func intentScopeSHA256(lease, pivotFiles []string) string {
+	normLease := intentNormalizeScopeItems(lease)
+	normPivots := intentNormalizeScopeItems(pivotFiles)
+	if len(normLease) == 0 && len(normPivots) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "lease:%d\n", len(normLease))
+	for _, p := range normLease {
+		fmt.Fprintf(h, "%d:%s\n", len(p), p)
+	}
+	fmt.Fprintf(h, "pivots:%d\n", len(normPivots))
+	for _, p := range normPivots {
+		fmt.Fprintf(h, "%d:%s\n", len(p), p)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func intentCheckScratchSafe(top string) error {
@@ -182,7 +223,7 @@ func intentCheckScratchSafe(top string) error {
 	return refusef("%v", err)
 }
 
-func intentCheckCachedStamp(top, treeSHA, intentSHA, gitIdxSHA string) (CheckIntentReport, bool, error) {
+func intentCheckCachedStamp(top, treeSHA, intentSHA, gitIdxSHA, scopeSHA string) (CheckIntentReport, bool, error) {
 	st, err := trail.ReadIntentStamp(top)
 	if errors.Is(err, os.ErrNotExist) {
 		return CheckIntentReport{}, false, nil
@@ -191,7 +232,7 @@ func intentCheckCachedStamp(top, treeSHA, intentSHA, gitIdxSHA string) (CheckInt
 		return CheckIntentReport{}, false, refusef("read %s: %v", trail.IntentStampRelPath, err)
 	}
 	validVerdict := st.Verdict == "ALIGNED" || st.Verdict == "DRIFT" || st.Verdict == "BLOCKED"
-	if st.TreeSHA256 != treeSHA || st.IntentSHA256 != intentSHA || st.GitIndexSHA256 != gitIdxSHA || !validVerdict {
+	if st.TreeSHA256 != treeSHA || st.IntentSHA256 != intentSHA || st.GitIndexSHA256 != gitIdxSHA || st.ScopeSHA256 != scopeSHA || !validVerdict {
 		return CheckIntentReport{}, false, nil
 	}
 	return CheckIntentReport{
@@ -272,9 +313,9 @@ func intentEmitVerdict(ctx context.Context, opts CheckIntentOptions, mainRoot, l
 	})
 }
 
-func intentWriteDirtyStamp(top string, snap intentDirtySnapshot, anchor intentAnchor, intentSHA string, opts CheckIntentOptions, rep CheckIntentReport, now time.Time) (string, error) {
+func intentWriteDirtyStamp(top string, snap intentDirtySnapshot, anchor intentAnchor, intentSHA, scopeSHA string, opts CheckIntentOptions, rep CheckIntentReport, now time.Time) (string, error) {
 	st := trail.IntentStamp{
-		TreeSHA256: snap.treeSHA, IntentSHA256: intentSHA, Head: snap.head, GitIndexSHA256: snap.gitIndexSHA,
+		TreeSHA256: snap.treeSHA, IntentSHA256: intentSHA, ScopeSHA256: scopeSHA, Head: snap.head, GitIndexSHA256: snap.gitIndexSHA,
 		Branch: snap.branch, ConversationID: firstNonEmptyStr(anchor.conversationID, opts.ConvID), TurnNum: anchor.turnNum,
 		Verdict: rep.Verdict, Confidence: rep.Confidence, Summary: rep.Summary, Drifts: rep.Drifts,
 		CourseCorrection: rep.CourseCorrection, Model: rep.Model,

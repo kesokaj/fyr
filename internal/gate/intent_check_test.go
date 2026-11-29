@@ -590,3 +590,103 @@ func TestIntentFilesCleanOfSecretPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckIntentStagedRevertedAndScopeCache(t *testing.T) {
+	ctx, home := context.Background(), t.TempDir()
+
+	t.Run("staged-then-reverted diff alongside unstaged change", func(t *testing.T) {
+		r := initTestGoRepo(t)
+		writeFile(t, filepath.Join(r, "a.go"), "package main\n// v1\n")
+		writeFile(t, filepath.Join(r, "b.go"), "package main\n// b1\n")
+		runGit(t, r, "add", "a.go", "b.go")
+		runGit(t, r, "commit", "-m", "seed a and b")
+
+		// Stage a.go (v1 -> v2), revert worktree a.go back to v1, and modify b.go (b1 -> b2, unstaged).
+		writeFile(t, filepath.Join(r, "a.go"), "package main\n// v2\n")
+		runGit(t, r, "add", "a.go")
+		writeFile(t, filepath.Join(r, "a.go"), "package main\n// v1\n")
+		writeFile(t, filepath.Join(r, "b.go"), "package main\n// b2\n")
+
+		readIdxSHA := func() string {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(r, ".git", "index"))
+			if err != nil {
+				t.Fatalf("read .git/index: %v", err)
+			}
+			sum := sha256.Sum256(data)
+			return hex.EncodeToString(sum[:])
+		}
+		preIdxSHA := readIdxSHA()
+
+		var gotReq IntentJudgeRequest
+		rep, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Update a.go and b.go",
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				gotReq = req
+				return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+			},
+		})
+		if err != nil || !rep.OK {
+			t.Fatalf("CheckIntent failed: err=%v rep=%+v", err, rep)
+		}
+		if postIdxSHA := readIdxSHA(); postIdxSHA != preIdxSHA {
+			t.Errorf(".git/index mutated: pre=%s post=%s", preIdxSHA, postIdxSHA)
+		}
+		if !strings.Contains(gotReq.Diff, "+// v2") {
+			t.Errorf("JudgeRunner diff missing a.go staged diff (+// v2):\n%s", gotReq.Diff)
+		}
+		if !strings.Contains(gotReq.Diff, "+// b2") {
+			t.Errorf("JudgeRunner diff missing b.go unstaged diff (+// b2):\n%s", gotReq.Diff)
+		}
+	})
+
+	t.Run("scope cache key includes lease and pivotFiles", func(t *testing.T) {
+		r := initTestGoRepo(t)
+		writeFile(t, filepath.Join(r, "main.go"), "package main\nfunc main() { println(1) }\n")
+
+		calls := 0
+		runner := func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			calls++
+			return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+		}
+
+		rep1, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", Intent: "Update main", JudgeRunner: runner})
+		if err != nil || rep1.Cached || calls != 1 {
+			t.Fatalf("run 1 (no lease): err=%v calls=%d rep=%+v", err, calls, rep1)
+		}
+		rep2, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", Intent: "Update main", Lease: []string{"main.go"}, JudgeRunner: runner})
+		if err != nil || rep2.Cached || calls != 2 {
+			t.Fatalf("run 2 (lease main.go) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep2)
+		}
+		rep3, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", Intent: "Update main", Lease: []string{"sub/**", "main.go"}, JudgeRunner: runner})
+		if err != nil || rep3.Cached || calls != 3 {
+			t.Fatalf("run 3 (lease sub/**, main.go) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep3)
+		}
+		rep4, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", Intent: "Update main", Lease: []string{"main.go", "sub/**"}, JudgeRunner: runner})
+		if err != nil || !rep4.Cached || calls != 3 {
+			t.Fatalf("run 4 (same lease different order) should hit cache: err=%v calls=%d rep=%+v", err, calls, rep4)
+		}
+		rep5, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", Intent: "Update main", Lease: []string{"sub/**"}, JudgeRunner: runner})
+		if err != nil || rep5.Cached || calls != 4 {
+			t.Fatalf("run 5 (narrower lease sub/**) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep5)
+		}
+
+		pivots := []string{"main.go"}
+		lookup := func(string, string, string) (TurnIntentLookup, error) {
+			return TurnIntentLookup{RawPrompt: "Fix main", PivotFiles: pivots, ConversationID: "c1", TurnNum: 1}, nil
+		}
+		rep6, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", ReadTurnIntent: lookup, JudgeRunner: runner})
+		if err != nil || rep6.Cached || calls != 5 {
+			t.Fatalf("run 6 (pivot main.go) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep6)
+		}
+		rep7, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", ReadTurnIntent: lookup, JudgeRunner: runner})
+		if err != nil || !rep7.Cached || calls != 5 {
+			t.Fatalf("run 7 (same pivot main.go) should hit cache: err=%v calls=%d rep=%+v", err, calls, rep7)
+		}
+		pivots = []string{"main.go", "other.go"}
+		rep8, err := CheckIntent(ctx, CheckIntentOptions{Dir: r, Home: home, Model: "m-judge", ReadTurnIntent: lookup, JudgeRunner: runner})
+		if err != nil || rep8.Cached || calls != 6 {
+			t.Fatalf("run 8 (changed pivotFiles) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep8)
+		}
+	})
+}

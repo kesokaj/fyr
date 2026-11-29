@@ -308,3 +308,76 @@ func TestWorkflowGuardNilCallbacksFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveTargetAndSymlinkSegmentPreClean(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	outside := t.TempDir()
+	canonRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonOutside, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(root, ".agents", "scratch")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(outside, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "sub"), filepath.Join(scratch, "escape")); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "missing", "sub"), filepath.Join(scratch, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loopB", filepath.Join(scratch, "loopA")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("loopA", filepath.Join(scratch, "loopB")); err != nil {
+		t.Fatal(err)
+	}
+
+	gotEscape := ResolveTargetWithAncestors(root, ".agents/scratch/escape/../evil.go")
+	wantEscape := filepath.ToSlash(filepath.Join(canonOutside, "evil.go"))
+	if gotEscape != wantEscape {
+		t.Errorf("ResolveTargetWithAncestors(escape/../evil.go) = %q, want %q", gotEscape, wantEscape)
+	}
+
+	gotDangling := ResolveTargetWithAncestors(root, ".agents/scratch/dangling/../evil.go")
+	wantDangling := filepath.ToSlash(filepath.Join(canonOutside, "missing", "evil.go"))
+	if gotDangling != wantDangling {
+		t.Errorf("ResolveTargetWithAncestors(dangling/../evil.go) = %q, want %q", gotDangling, wantDangling)
+	}
+
+	gotNormal := ResolveTargetWithAncestors(root, ".agents/scratch/newdir/../ok.txt")
+	wantNormal := filepath.ToSlash(filepath.Join(canonRoot, ".agents", "scratch", "ok.txt"))
+	if gotNormal != wantNormal {
+		t.Errorf("ResolveTargetWithAncestors(newdir/../ok.txt) = %q, want %q", gotNormal, wantNormal)
+	}
+
+	absEscape := root + string(filepath.Separator) + filepath.FromSlash(".agents/scratch/escape/../ok.txt")
+	if !HasSymlinkSegmentUnder(root, root, ".agents/scratch/escape/../ok.txt") {
+		t.Error("HasSymlinkSegmentUnder(rel escape/../ok.txt) = false, want true")
+	}
+	if !HasSymlinkSegmentUnder(root, root, absEscape) {
+		t.Errorf("HasSymlinkSegmentUnder(abs %q) = false, want true", absEscape)
+	}
+	if !HasSymlinkSegmentUnder(root, root, ".agents/scratch/dangling/../ok.txt") {
+		t.Error("HasSymlinkSegmentUnder(dangling/../ok.txt) = false, want true")
+	}
+	if HasSymlinkSegmentUnder(root, root, ".agents/scratch/newdir/../ok.txt") {
+		t.Error("HasSymlinkSegmentUnder(newdir/../ok.txt) = true, want false")
+	}
+
+	gotLoop := ResolveTargetWithAncestors(root, ".agents/scratch/loopA/../evil.go")
+	if gotLoop == "" {
+		t.Error("ResolveTargetWithAncestors(loopA/../evil.go) returned empty")
+	}
+	if !HasSymlinkSegmentUnder(root, root, ".agents/scratch/loopA/../ok.txt") {
+		t.Error("HasSymlinkSegmentUnder(loopA/../ok.txt) = false, want true")
+	}
+}

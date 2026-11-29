@@ -264,6 +264,16 @@ func TestCoordinatorGuardSpoofNonGitAndSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(nonGit, "new_evil.go"), filepath.Join(scratchDir, "dangling.go")); err != nil {
 		t.Fatal(err)
 	}
+	outsideSub := filepath.Join(outside, "sub")
+	if err := os.MkdirAll(outsideSub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSub, filepath.Join(scratchDir, "escape_sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "missing", "sub"), filepath.Join(scratchDir, "dangling_sub")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		target string
 		want   string
@@ -281,6 +291,17 @@ func TestCoordinatorGuardSpoofNonGitAndSymlinks(t *testing.T) {
 		dec := runWrite(strictHome, nonGit, "conv-nongit", "write_file", tc.target, "Write file")
 		if dec.Decision != tc.want {
 			t.Errorf("non-git target %q = %+v, want %q", tc.target, dec, tc.want)
+		}
+	}
+	for _, travTarget := range []string{
+		".agents/scratch/escape_sub/../evil.go",
+		scratchDir + string(filepath.Separator) + filepath.FromSlash("escape_sub/../evil.go"),
+		".agents/scratch/dangling_sub/../evil.go",
+		scratchDir + string(filepath.Separator) + filepath.FromSlash("dangling_sub/../evil.go"),
+	} {
+		dec := runWrite(strictHome, nonGit, "conv-nongit", "write_file", travTarget, "Write file")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+			t.Errorf("symlink traversal target %q = %+v, want [COORDINATOR_GUARD] deny", travTarget, dec)
 		}
 	}
 

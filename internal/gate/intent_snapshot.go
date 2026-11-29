@@ -192,46 +192,65 @@ func intentDigestFile(fsRoot *os.Root, top, rel string) string {
 	return "ERR:read"
 }
 
-func intentGitDiffArgs(stat, isDirtyHEAD bool, refArgs, tailArgs []string) []string {
-	args := []string{"--no-optional-locks", "-c", "core.quotePath=false"}
-	if isDirtyHEAD {
-		// diff-index avoids git diff's unconditional .git/index stat-cache rewrite even under --no-optional-locks.
-		mode := "-p"
-		if stat {
-			mode = "--stat"
-		}
-		args = append(args, "diff-index", mode, "-M")
-	} else {
-		args = append(args, "diff")
-		if stat {
-			args = append(args, "--stat")
-		}
-	}
-	args = append(args, "--no-color", "--no-ext-diff")
-	args = append(args, refArgs...)
+func intentDirtyDiffArgs(subcmd string, extra, tailArgs []string) []string {
+	args := []string{"--no-optional-locks", "-c", "core.quotePath=false", subcmd}
+	args = append(args, extra...)
+	args = append(args, "-M", "--no-color", "--no-ext-diff")
 	return append(args, tailArgs...)
 }
 
-func intentGitDiffAndStat(ctx context.Context, root string, refArgs, tailArgs []string) (string, string, error) {
-	isDirtyHEAD := len(refArgs) == 1 && refArgs[0] == "HEAD"
-	out, err := gitBytes(ctx, root, intentGitDiffArgs(false, isDirtyHEAD, refArgs, tailArgs)...)
+func intentJoinDirtySections(staged, unstaged []byte) string {
+	s, u := string(staged), string(unstaged)
+	switch {
+	case s != "" && u != "":
+		return "=== staged (HEAD..index) ===\n" + s + "\n=== unstaged (index..worktree) ===\n" + u
+	case s != "":
+		return s
+	default:
+		return u
+	}
+}
+
+func intentDirtyDiffAndStat(ctx context.Context, root string, tailArgs []string) (string, string, error) {
+	headTail := append([]string{"HEAD"}, tailArgs...)
+	staged, err := gitBytes(ctx, root, intentDirtyDiffArgs("diff-index", []string{"--cached", "-p"}, headTail)...)
 	if err != nil {
 		return "", "", err
 	}
-	if len(out) == 0 && isDirtyHEAD {
-		cachedArgs := intentGitDiffArgs(false, false, []string{"--cached"}, tailArgs)
-		if cached, cErr := gitBytes(ctx, root, cachedArgs...); cErr == nil && len(cached) > 0 {
-			out, refArgs, isDirtyHEAD = cached, []string{"--cached"}, false
+	unstaged, err := gitBytes(ctx, root, intentDirtyDiffArgs("diff-files", []string{"-p"}, tailArgs)...)
+	if err != nil {
+		return "", "", err
+	}
+	diff := intentJoinDirtySections(staged, unstaged)
+	if len(diff) <= maxGateJudgeDiffBytes/4 {
+		return diff, "", nil
+	}
+	var stStat, unStat []byte
+	if len(staged) > 0 {
+		if stStat, err = gitBytes(ctx, root, intentDirtyDiffArgs("diff-index", []string{"--cached", "--stat"}, headTail)...); err != nil {
+			return "", "", err
 		}
 	}
-	if len(out) <= maxGateJudgeDiffBytes/4 {
-		return string(out), "", nil
+	if len(unstaged) > 0 {
+		if unStat, err = gitBytes(ctx, root, intentDirtyDiffArgs("diff-files", []string{"--stat"}, tailArgs)...); err != nil {
+			return "", "", err
+		}
 	}
-	statOut, sErr := gitBytes(ctx, root, intentGitDiffArgs(true, isDirtyHEAD, refArgs, tailArgs)...)
-	if sErr != nil {
-		return "", "", sErr
+	return diff, intentJoinDirtySections(stStat, unStat), nil
+}
+
+func intentGitDiffAndStat(ctx context.Context, root string, refArgs, tailArgs []string) (string, string, error) {
+	if len(refArgs) == 1 && refArgs[0] == "HEAD" {
+		return intentDirtyDiffAndStat(ctx, root, tailArgs)
 	}
-	return string(out), string(statOut), nil
+	base := []string{"--no-optional-locks", "-c", "core.quotePath=false", "diff"}
+	tail := append(append([]string{}, refArgs...), tailArgs...)
+	out, err := gitBytes(ctx, root, append(append(append([]string{}, base...), "--no-color", "--no-ext-diff"), tail...)...)
+	if err != nil || len(out) <= maxGateJudgeDiffBytes/4 {
+		return string(out), "", err
+	}
+	statOut, sErr := gitBytes(ctx, root, append(append(append([]string{}, base...), "--stat", "--no-color", "--no-ext-diff"), tail...)...)
+	return string(out), string(statOut), sErr
 }
 
 func intentExcludePathspecs(excluded []string) []string {
