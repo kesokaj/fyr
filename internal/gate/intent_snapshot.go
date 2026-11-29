@@ -1,0 +1,284 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
+)
+
+const (
+	maxIntentTouchedFiles        = 64
+	maxIntentUntrackedFileBytes  = 32 << 10
+	maxIntentUntrackedTotalBytes = maxGateJudgeDiffBytes
+)
+
+type intentDirtyEntry struct{ xy, path, origPath, digest string }
+
+type intentDirtySnapshot struct {
+	head, branch, gitIndexSHA, treeSHA string
+	entries                            []intentDirtyEntry
+	untrackedPaths, excludedTracked    []string
+	touchedFiles                       []trail.IntentTouchedFile
+	hasTracked, touchedTruncated       bool
+}
+
+func intentSnapshotDirtyTree(ctx context.Context, top string) (intentDirtySnapshot, error) {
+	head, err := gitLine(ctx, top, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return intentDirtySnapshot{}, refusef("resolve HEAD: %v", err)
+	}
+	branch, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD")
+	gitDir, err := gitLine(ctx, top, "rev-parse", "--path-format=absolute", "--absolute-git-dir")
+	if err != nil {
+		return intentDirtySnapshot{}, refusef("resolve git-dir: %v", err)
+	}
+	gitIdxSHA, err := intentGitIndexSHA256(gitDir)
+	if err != nil {
+		return intentDirtySnapshot{}, err
+	}
+	statusOut, err := gitBytes(ctx, top, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+	if err != nil {
+		return intentDirtySnapshot{}, err
+	}
+	entries, excludedTracked, err := intentParsePorcelainZ(ctx, top, statusOut)
+	if err != nil {
+		return intentDirtySnapshot{}, err
+	}
+	snap := intentDirtySnapshot{head: head, branch: branch, gitIndexSHA: gitIdxSHA, excludedTracked: excludedTracked}
+	return snap, intentHashDirtyEntries(top, entries, &snap)
+}
+
+func intentGitIndexSHA256(gitDir string) (string, error) {
+	f, err := trail.OpenRegular(filepath.Join(gitDir, "index"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", refusef("read git index: %v", err)
+	}
+	defer f.Close()
+	return intentSHA256Reader(f)
+}
+
+func intentParsePorcelainZ(ctx context.Context, top string, raw []byte) ([]intentDirtyEntry, []string, error) {
+	tokens := bytes.Split(raw, []byte{0})
+	var entries []intentDirtyEntry
+	var excluded []string
+	for i := 0; i < len(tokens); i++ {
+		tok := string(tokens[i])
+		if len(tok) < 4 || tok[2] != ' ' {
+			continue
+		}
+		xy, rawPath, orig := tok[:2], filepath.ToSlash(tok[3:]), ""
+		if strings.ContainsAny(xy, "RC") && i+1 < len(tokens) {
+			i++
+			orig = filepath.ToSlash(string(tokens[i]))
+		}
+		sub, ex, err := intentClassifyStatusEntry(ctx, top, xy, rawPath, orig)
+		if err != nil {
+			return nil, nil, err
+		}
+		entries, excluded = append(entries, sub...), append(excluded, ex...)
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].path < entries[j].path })
+	return entries, excluded, nil
+}
+
+func intentClassifyStatusEntry(ctx context.Context, top, xy, rawPath, orig string) ([]intentDirtyEntry, []string, error) {
+	if xy == "??" && strings.HasSuffix(rawPath, "/") {
+		sub, err := intentExpandUntrackedDir(ctx, top, strings.TrimSuffix(rawPath, "/"))
+		return sub, nil, err
+	}
+	rel := strings.TrimSuffix(rawPath, "/")
+	if intentIsExcludedPath(rel) || (orig != "" && intentIsExcludedPath(orig)) {
+		if xy == "??" {
+			return nil, nil, nil
+		}
+		if orig != "" {
+			return nil, []string{rel, orig}, nil
+		}
+		return nil, []string{rel}, nil
+	}
+	return []intentDirtyEntry{{xy: xy, path: rel, origPath: orig}}, nil, nil
+}
+
+func intentExpandUntrackedDir(ctx context.Context, top, dirRel string) ([]intentDirtyEntry, error) {
+	if intentIsExcludedPath(dirRel) {
+		return nil, nil
+	}
+	out, err := gitBytes(ctx, top, "ls-files", "-z", "-o", "--exclude-standard", "--", dirRel)
+	if err != nil {
+		return nil, err
+	}
+	var entries []intentDirtyEntry
+	for _, b := range bytes.Split(out, []byte{0}) {
+		if rel := filepath.ToSlash(string(b)); rel != "" && !intentIsExcludedPath(rel) {
+			entries = append(entries, intentDirtyEntry{xy: "??", path: rel})
+		}
+	}
+	return entries, nil
+}
+
+func intentIsExcludedPath(rel string) bool {
+	c := path.Clean(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./"))
+	return c == "" || c == "." || c == ".agents/scratch" || strings.HasPrefix(c, ".agents/scratch/") || harness.SecretShaped(path.Base(c))
+}
+
+func intentHashDirtyEntries(top string, entries []intentDirtyEntry, snap *intentDirtySnapshot) error {
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return err
+	}
+	defer fsRoot.Close()
+	h := sha256.New()
+	fmt.Fprintf(h, "head\x00%s\x00index\x00%s\x00", snap.head, snap.gitIndexSHA)
+	for i := range entries {
+		e := &entries[i]
+		e.digest = intentDigestFile(fsRoot, top, e.path)
+		fmt.Fprintf(h, "%s\t%s\t%s\t%s\x00", e.xy, e.path, e.origPath, e.digest)
+		if e.xy == "??" {
+			snap.untrackedPaths = append(snap.untrackedPaths, e.path)
+		} else {
+			snap.hasTracked = true
+		}
+		if len(snap.touchedFiles) < maxIntentTouchedFiles {
+			snap.touchedFiles = append(snap.touchedFiles, trail.IntentTouchedFile{Path: e.path, SHA256: e.digest})
+		} else {
+			snap.touchedTruncated = true
+		}
+	}
+	snap.entries, snap.treeSHA = entries, hex.EncodeToString(h.Sum(nil))
+	return nil
+}
+
+func intentDigestFile(fsRoot *os.Root, top, rel string) string {
+	local := filepath.FromSlash(rel)
+	fi, err := fsRoot.Lstat(local)
+	if errors.Is(err, os.ErrNotExist) {
+		return "DELETED"
+	}
+	if err != nil {
+		return "ERR:" + err.Error()
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if target, lErr := os.Readlink(filepath.Join(top, local)); lErr == nil {
+			return "SYMLINK:" + intentSHA256Hex(target)
+		}
+		return "SYMLINK"
+	}
+	if !fi.Mode().IsRegular() {
+		return "MODE:" + fi.Mode().Type().String()
+	}
+	f, err := fsRoot.Open(local)
+	if err != nil {
+		return "ERR:" + err.Error()
+	}
+	defer f.Close()
+	if sum, err := intentSHA256Reader(f); err == nil {
+		return sum
+	}
+	return "ERR:read"
+}
+
+func intentGitDiffAndStat(ctx context.Context, root string, refArgs, tailArgs []string) (string, string, error) {
+	baseArgs := append([]string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff"}, refArgs...)
+	out, err := gitBytes(ctx, root, append(baseArgs, tailArgs...)...)
+	if err != nil {
+		return "", "", err
+	}
+	if len(out) == 0 && len(refArgs) == 1 && refArgs[0] == "HEAD" {
+		cachedArgs := append([]string{"-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff"}, tailArgs...)
+		if cached, cErr := gitBytes(ctx, root, cachedArgs...); cErr == nil && len(cached) > 0 {
+			out, refArgs = cached, []string{"--cached"}
+		}
+	}
+	if len(out) <= maxGateJudgeDiffBytes/4 {
+		return string(out), "", nil
+	}
+	sArgs := append([]string{"-c", "core.quotePath=false", "diff", "--stat", "--no-color", "--no-ext-diff"}, refArgs...)
+	statOut, sErr := gitBytes(ctx, root, append(sArgs, tailArgs...)...)
+	if sErr != nil {
+		return "", "", sErr
+	}
+	return string(out), string(statOut), nil
+}
+
+func intentReadDirtyContent(ctx context.Context, top string, snap intentDirtySnapshot) (diff, stat, untracked string, err error) {
+	if snap.hasTracked {
+		specs := []string{"--", ".", ":(exclude).agents/scratch", ":(exclude).agents/scratch/**"}
+		for _, p := range snap.excludedTracked {
+			specs = append(specs, ":(literal,exclude)"+p)
+		}
+		if diff, stat, err = intentGitDiffAndStat(ctx, top, []string{"HEAD"}, specs); err != nil {
+			return "", "", "", err
+		}
+	}
+	if len(snap.untrackedPaths) > 0 {
+		untracked, err = intentReadUntrackedPreviews(top, snap.untrackedPaths)
+	}
+	return diff, stat, untracked, err
+}
+
+func intentReadUntrackedPreviews(top string, paths []string) (string, error) {
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return "", err
+	}
+	defer fsRoot.Close()
+	var b strings.Builder
+	for _, rel := range paths {
+		if b.Len() >= maxIntentUntrackedTotalBytes {
+			fmt.Fprintf(&b, "+++ untracked: %s (omitted: preview cap reached)\n", rel)
+			continue
+		}
+		b.WriteString(intentReadOneUntracked(fsRoot, rel))
+	}
+	return b.String(), nil
+}
+
+func intentReadOneUntracked(fsRoot *os.Root, rel string) string {
+	fi, err := fsRoot.Lstat(filepath.FromSlash(rel))
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return fmt.Sprintf("+++ untracked: %s (skipped: non-regular/unreadable)\n", rel)
+	}
+	f, err := fsRoot.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return fmt.Sprintf("+++ untracked: %s (open error: %v)\n", rel, err)
+	}
+	defer f.Close()
+	buf, err := io.ReadAll(io.LimitReader(f, maxIntentUntrackedFileBytes+1))
+	if err != nil || bytes.IndexByte(buf, 0) >= 0 {
+		return fmt.Sprintf("+++ untracked: %s ([binary/unreadable untracked file: %d bytes])\n", rel, fi.Size())
+	}
+	note := ""
+	if len(buf) > maxIntentUntrackedFileBytes {
+		buf, note = trail.TruncateUTF8Bytes(buf, maxIntentUntrackedFileBytes), "\n... [file preview truncated]"
+	}
+	body := strings.TrimRight(strings.ToValidUTF8(string(buf), "\ufffd"), "\n")
+	return fmt.Sprintf("+++ untracked: %s (%d bytes)\n%s%s\n", rel, fi.Size(), body, note)
+}
+
+func intentSHA256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func intentSHA256Reader(r io.Reader) (string, error) {
+	h := sha256.New()
+	if _, err := io.Copy(h, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}

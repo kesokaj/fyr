@@ -1,0 +1,481 @@
+package gate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/trail"
+)
+
+func testIntentSHA256(s string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(s)))
+	return hex.EncodeToString(sum[:])
+}
+
+func testIntentAgyScript(t *testing.T, modelsOut, usageOut, jsonOut string) string {
+	t.Helper()
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"models\" ]; then printf '%s' " + shSingleQuote(modelsOut) + "; exit 0; fi\n" +
+		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf '%s' " + shSingleQuote(usageOut) + "; exit 0; fi\n" +
+		"if [ \"$1\" = \"-p\" ]; then printf '%s\\n' " + shSingleQuote(jsonOut) + "; exit 0; fi\n" +
+		"exit 1\n"
+	p := filepath.Join(binDir, "agy")
+	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return p
+}
+
+func TestCheckIntentResolutionAndTier(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a - b }\nfunc main() {}\n")
+
+	t.Run("missing intent anchor and conflicting flags refuse", func(t *testing.T) {
+		for _, opts := range []CheckIntentOptions{
+			{Dir: repo, Home: home, Model: "m"},
+			{Dir: repo, Home: home, Model: "m", PlanID: "PLAN-1"},
+			{Dir: repo, Home: home, Model: "m", Intent: "a", IntentFile: "b.txt"},
+			{Dir: repo, Home: home, Model: "m", ReadTurnIntent: func(string, string, string) (TurnIntentLookup, error) {
+				return TurnIntentLookup{}, nil
+			}},
+		} {
+			if _, err := CheckIntent(ctx, opts); !errors.Is(err, ErrRefused) {
+				t.Errorf("CheckIntent(%+v) err = %v, want ErrRefused", opts, err)
+			}
+		}
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m", Intent: "ok", Tier: "light"}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("invalid tier err = %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("symlink intent-file refused and ReadTurnIntent + tier resolution work", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "outside.txt")
+		writeFile(t, outside, "goal")
+		sym := filepath.Join(t.TempDir(), "sym.txt")
+		if err := os.Symlink(outside, sym); err == nil {
+			if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m", IntentFile: sym}); !errors.Is(err, ErrRefused) {
+				t.Fatalf("symlink IntentFile err = %v, want ErrRefused", err)
+			}
+		}
+
+		modelsText := "claude-opus-5-5-high\tClaude Opus (High)\nclaude-sonnet-5-5-high\tClaude Sonnet (High)\n"
+		usageText := "Claude and GPT models\tWeekly Limit Remaining\t50%\tx\nClaude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
+		testIntentAgyScript(t, modelsText, usageText, "")
+
+		var gotReq IntentJudgeRequest
+		rep, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: repo, Home: home, Tier: "flash", PlanID: "PLAN-7", ConvID: "conv-1", Force: true,
+			ReadTurnIntent: func(root, convID, planID string) (TurnIntentLookup, error) {
+				if root != repo || convID != "conv-1" || planID != "PLAN-7" {
+					t.Fatalf("unexpected lookup args: %q %q %q", root, convID, planID)
+				}
+				return TurnIntentLookup{RawPrompt: "Fix Add", ImprovedPrompt: "[VET]\nkeep pure", PivotFiles: []string{"main.go"}, ConversationID: "conv-1", TurnNum: 2}, nil
+			},
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				gotReq = req
+				return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+			},
+		})
+		if err != nil || !rep.OK || rep.Model != "claude-sonnet-5-5-high" || gotReq.TurnNum != 2 || len(gotReq.PivotFiles) != 1 {
+			t.Fatalf("flash + lookup failed: err=%v rep=%+v req=%+v", err, rep, gotReq)
+		}
+
+		intentFile := filepath.Join(t.TempDir(), "intent.txt")
+		writeFile(t, intentFile, "Subtract instead of add")
+		rep2, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: repo, Home: home, IntentFile: intentFile, Force: true,
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+			},
+		})
+		if err != nil || !rep2.OK || rep2.Model != "claude-opus-5-5-high" {
+			t.Fatalf("default pro + IntentFile failed: err=%v rep=%+v", err, rep2)
+		}
+	})
+}
+
+func TestCheckIntentCleanCacheAndForce(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	const intent = "Implement Sub in main.go"
+
+	calls := 0
+	runner := func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+		calls++
+		return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "matches"}, nil
+	}
+
+	// Clean tree + ignored scratch/secret files -> ALIGNED without calling judge or writing stamp.
+	writeFile(t, filepath.Join(repo, ".env"), "SEC"+"RET=abc12345\n")
+	writeFile(t, filepath.Join(repo, ".agents", "scratch", "note.txt"), "scratch\n")
+	repClean, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: intent, JudgeRunner: runner})
+	if err != nil || !repClean.OK || repClean.Verdict != "ALIGNED" || repClean.Summary != "no changes to evaluate" || repClean.Cached || repClean.StampPath != "" || calls != 0 {
+		t.Fatalf("clean tree failed: err=%v calls=%d rep=%+v", err, calls, repClean)
+	}
+	if _, err := trail.ReadIntentStamp(repo); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("clean tree should not write stamp, got err=%v", err)
+	}
+
+	// Dirty edit -> live judge + 0600 stamp written with RFC3339Nano UTC + UpdatedAtMS.
+	now := time.Date(2026, 11, 29, 1, 2, 3, 456000000, time.FixedZone("CET", 3600))
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Sub(a, b int) int { return a - b }\nfunc main() {}\n")
+	rep1, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Model: "m-judge", Intent: intent,
+		Now: func() time.Time { return now }, JudgeRunner: runner,
+	})
+	if err != nil || !rep1.OK || rep1.Cached || rep1.StampPath == "" || calls != 1 {
+		t.Fatalf("dirty run failed: err=%v calls=%d rep=%+v", err, calls, rep1)
+	}
+	fi, err := os.Lstat(rep1.StampPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("stamp mode = %v err=%v", fi, err)
+	}
+	st, err := trail.ReadIntentStamp(repo)
+	if err != nil || st.UpdatedAt != now.UTC().Format(time.RFC3339Nano) || st.UpdatedAtMS != now.UnixMilli() || st.GitIndexSHA256 == "" {
+		t.Fatalf("unexpected stamp: %+v err=%v", st, err)
+	}
+
+	// Second call hits cache even though untracked stamp now exists on disk.
+	rep2, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: intent, JudgeRunner: runner})
+	if err != nil || !rep2.OK || !rep2.Cached || calls != 1 || rep2.TreeSHA256 != rep1.TreeSHA256 {
+		t.Fatalf("expected cache hit: err=%v calls=%d rep=%+v", err, calls, rep2)
+	}
+
+	// SecretShaped/scratch edits do not invalidate cache; Force bypasses cache; git add, intent change, & content edit invalidate.
+	writeFile(t, filepath.Join(repo, ".env"), "SEC"+"RET=changed\n")
+	writeFile(t, filepath.Join(repo, ".agents", "scratch", "note.txt"), "scratch-changed\n")
+	repSec, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: intent, JudgeRunner: runner})
+	if err != nil || !repSec.Cached || calls != 1 {
+		t.Fatalf("SecretShaped/scratch edit invalidated cache: err=%v calls=%d rep=%+v", err, calls, repSec)
+	}
+	repForce, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: intent, Force: true, JudgeRunner: runner})
+	if err != nil || repForce.Cached || calls != 2 {
+		t.Fatalf("Force did not rerun: err=%v calls=%d rep=%+v", err, calls, repForce)
+	}
+	if repInt, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: "Different intent", JudgeRunner: runner}); err != nil || repInt.Cached || calls != 3 {
+		t.Fatalf("changed intent did not invalidate cache: err=%v calls=%d rep=%+v", err, calls, repInt)
+	}
+	runGit(t, repo, "add", "main.go")
+	if repIdx, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: "Different intent", JudgeRunner: runner}); err != nil || repIdx.Cached || calls != 4 {
+		t.Fatalf("git add did not invalidate cache: err=%v calls=%d rep=%+v", err, calls, repIdx)
+	}
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Sub(a, b int) int { return a - b + 1 }\nfunc main() {}\n")
+	if repEdit, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: "Different intent", JudgeRunner: runner}); err != nil || repEdit.Cached || calls != 5 {
+		t.Fatalf("file edit did not invalidate cache: err=%v calls=%d rep=%+v", err, calls, repEdit)
+	}
+
+	// Corrupt or symlinked stamp refuses when not Force.
+	writeFile(t, rep1.StampPath, "{corrupt")
+	if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: "Different intent", JudgeRunner: runner}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("corrupt stamp err = %v, want ErrRefused", err)
+	}
+	_ = os.Remove(rep1.StampPath)
+	symTarget := filepath.Join(t.TempDir(), "real.stamp")
+	writeFile(t, symTarget, "{}")
+	if err := os.Symlink(symTarget, rep1.StampPath); err == nil {
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: "Different intent", Force: true, JudgeRunner: runner}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("symlink stamp err = %v, want ErrRefused", err)
+		}
+	}
+}
+
+func TestCheckIntentPromptRedactionAndTruncation(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	pat := "gh" + "p_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a + b }\nfunc main() {}\n")
+	writeFile(t, filepath.Join(repo, "sub", "untracked.go"), "package sub\n// token "+pat+"\nfunc NewHelper() {}\n")
+	writeFile(t, filepath.Join(repo, "creds.key"), "PRIVATE_SECRET_DO_NOT_READ\n")
+	writeFile(t, filepath.Join(repo, ".agents", "scratch", "tmp.txt"), "SCRATCH_DO_NOT_READ\n")
+
+	var big strings.Builder
+	for range 1800 {
+		big.WriteString("line-€€€-🚀-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n")
+	}
+	writeFile(t, filepath.Join(repo, "big.txt"), big.String())
+	runGit(t, repo, "add", "big.txt")
+	runGit(t, repo, "commit", "-m", "add big")
+	writeFile(t, filepath.Join(repo, "big.txt"), strings.ReplaceAll(big.String(), "line-", "edit-"))
+
+	for i := range 66 {
+		writeFile(t, filepath.Join(repo, "many", fmt.Sprintf("f%02d.txt", i)), "hi\n")
+	}
+
+	testIntentAgyScript(t, "m-judge\tM\n", "", "")
+	orig := isolate.JudgeExecFunc
+	t.Cleanup(func() { isolate.JudgeExecFunc = orig })
+	var gotOpts isolate.JudgeExecOptions
+	isolate.JudgeExecFunc = func(_ context.Context, o isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+		gotOpts = o
+		return isolate.JudgeExecOutput{Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""}}`}, nil
+	}
+
+	rep, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: "Update big.txt and sub/untracked.go"})
+	if err != nil || !rep.OK || !rep.DiffTruncated {
+		t.Fatalf("big dirty check failed: err=%v rep=%+v", err, rep)
+	}
+	if gotOpts.JSONSchema != isolate.IntentVerdictSchema || len(gotOpts.Prompt) >= maxGateJudgePromptBytes || !utf8.ValidString(gotOpts.Prompt) {
+		t.Fatalf("prompt/schema violation: schemaMatch=%v len=%d valid=%v", gotOpts.JSONSchema == isolate.IntentVerdictSchema, len(gotOpts.Prompt), utf8.ValidString(gotOpts.Prompt))
+	}
+	for _, want := range []string{"Do NOT call any tools", "BEGIN DATA intent-anchor", "BEGIN DATA git-diff", "BEGIN DATA untracked-files", "git diff --stat:", "NewHelper", "[redacted by fyr]"} {
+		if !strings.Contains(gotOpts.Prompt, want) {
+			t.Errorf("prompt missing %q", want)
+		}
+	}
+	for _, forbid := range []string{pat, "PRIVATE_SECRET_DO_NOT_READ", "SCRATCH_DO_NOT_READ", "creds.key"} {
+		if strings.Contains(gotOpts.Prompt, forbid) {
+			t.Errorf("prompt leaked forbidden string %q", forbid)
+		}
+	}
+	marker := "\n... [diff truncated at 96 KiB]"
+	if idx := strings.Index(gotOpts.Prompt, marker); idx <= 0 || gotOpts.Prompt[idx-1] != '\n' {
+		t.Fatalf("truncated diff did not end at newline boundary before marker (idx=%d)", idx)
+	}
+	st, err := trail.ReadIntentStamp(repo)
+	if err != nil || len(st.TouchedFiles) != 64 || !st.TouchedTruncated {
+		t.Fatalf("expected 64 capped TouchedFiles with TouchedTruncated=true, got len=%d trunc=%v err=%v", len(st.TouchedFiles), st.TouchedTruncated, err)
+	}
+}
+
+func TestCheckIntentBranchIsolationVerdictsAndRefusals(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	wt := addWorktreeBranch(t, repo, "feat-intent")
+	writeFile(t, filepath.Join(wt, "extra.go"), "package main\nfunc Extra() {}\n")
+	runGit(t, wt, "add", "extra.go")
+	runGit(t, wt, "commit", "-m", "add extra")
+
+	// Pre-seed a working-tree stamp on main; branch mode must never read or overwrite it.
+	seedStamp := trail.IntentStamp{
+		TreeSHA256: "seed-tree", IntentSHA256: testIntentSHA256("Do X"),
+		Head: runGit(t, repo, "rev-parse", "HEAD"), Verdict: "ALIGNED", Confidence: "high", Summary: "seed",
+		UpdatedAt: "2026-11-29T00:00:00Z", UpdatedAtMS: 1,
+	}
+	if _, err := trail.WriteIntentStamp(repo, seedStamp); err != nil {
+		t.Fatal(err)
+	}
+
+	var recs []JudgeVerdictRecord
+	repDrift, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Target: "feat-intent", Model: "m-judge", Intent: "Do X",
+		WorkerModel: "w-model", WorkerSessionID: "w-sess", Lease: []string{"main.go"},
+		RecordVerdict: func(r JudgeVerdictRecord) error { recs = append(recs, r); return nil },
+		JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			if len(req.Lease) != 1 || req.Lease[0] != "main.go" {
+				t.Fatalf("unexpected lease in request: %+v", req.Lease)
+			}
+			return IntentJudgeResult{Model: req.Model, Verdict: "DRIFT", Confidence: "high", Summary: "edited extra.go", Drifts: []string{"extra.go outside lease"}, CourseCorrection: "revert extra.go"}, nil
+		},
+	})
+	if err != nil || repDrift.OK || repDrift.Verdict != "DRIFT" || repDrift.Cached || repDrift.StampPath != "" {
+		t.Fatalf("branch DRIFT failed: err=%v rep=%+v", err, repDrift)
+	}
+	if len(recs) != 1 || recs[0].Verdict != "FAIL" || recs[0].Target != "intent:feat-intent" || recs[0].CriterionHash != testIntentSHA256("Do X") || recs[0].WorkerModel != "w-model" {
+		t.Fatalf("unexpected verdict record: %+v", recs)
+	}
+	repAligned, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Target: "feat-intent", Model: "m-judge", Intent: "Add extra",
+		RecordVerdict: func(r JudgeVerdictRecord) error { recs = append(recs, r); return nil },
+		JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "aligned"}, nil
+		},
+	})
+	if err != nil || !repAligned.OK || len(recs) != 2 || recs[1].Verdict != "PASS" {
+		t.Fatalf("branch ALIGNED failed: err=%v rep=%+v recs=%+v", err, repAligned, recs)
+	}
+	gotSeed, err := trail.ReadIntentStamp(repo)
+	if err != nil || gotSeed.TreeSHA256 != "seed-tree" || gotSeed.Verdict != "ALIGNED" {
+		t.Fatalf("branch mode modified working-tree stamp: %+v err=%v", gotSeed, err)
+	}
+
+	// Malformed judge output & non-zero exit/timeout fail closed as BLOCKED and never write an ALIGNED stamp.
+	testIntentAgyScript(t, "m-judge\tM\n", "", "")
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a + b + 2 }\nfunc main() {}\n")
+	orig := isolate.JudgeExecFunc
+	t.Cleanup(func() { isolate.JudgeExecFunc = orig })
+	isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+		return isolate.JudgeExecOutput{Stdout: `{"verdict":"ALIGNED","unknown_extra":1}`}, nil
+	}
+	repBlocked, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Model: "m-judge", Intent: "Update Add",
+		RecordVerdict: func(r JudgeVerdictRecord) error { recs = append(recs, r); return nil },
+	})
+	if err != nil || repBlocked.OK || repBlocked.Verdict != "BLOCKED" || len(recs) != 3 || recs[2].Verdict != "FAIL" {
+		t.Fatalf("malformed judge did not fail closed: err=%v rep=%+v recs=%+v", err, repBlocked, recs)
+	}
+	if afterSt, err := trail.ReadIntentStamp(repo); err != nil || afterSt.Verdict == "ALIGNED" {
+		t.Fatalf("malformed judge wrote ALIGNED stamp: %+v err=%v", afterSt, err)
+	}
+	isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+		return isolate.JudgeExecOutput{ExitCode: -1, Stderr: "judge timed out"}, context.DeadlineExceeded
+	}
+	if repTimeout, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m-judge", Intent: "Update Add", Force: true}); err != nil || repTimeout.OK || repTimeout.Verdict != "BLOCKED" {
+		t.Fatalf("timeout did not fail closed: err=%v rep=%+v", err, repTimeout)
+	}
+
+	// Real pre-exec ErrNoAuthToken refuses without touching prior stamp or calling RecordVerdict.
+	isolate.JudgeExecFunc = orig
+	t.Setenv("HOME", t.TempDir())
+	testIntentAgyScript(t, "claude-opus-5-5-high\tClaude\n", "Claude and GPT models\tWeekly Limit Remaining\t50%\tx\nClaude and GPT models\tFive Hour Limit Remaining\t70%\tx\n", "")
+	_, err = CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: t.TempDir(), RealHome: t.TempDir(), Model: "m-judge", Intent: "Update Add", Force: true,
+		RecordVerdict: func(r JudgeVerdictRecord) error { recs = append(recs, r); return nil },
+	})
+	if !errors.Is(err, ErrRefused) || !errors.Is(err, isolate.ErrNoAuthToken) || len(recs) != 3 {
+		t.Fatalf("ErrNoAuthToken err=%v recs=%d", err, len(recs))
+	}
+	if prevSt, err := trail.ReadIntentStamp(repo); err != nil || prevSt.Verdict != "BLOCKED" {
+		t.Fatalf("ErrNoAuthToken touched prior stamp: %+v err=%v", prevSt, err)
+	}
+}
+
+func TestIntentProductionFileLineBudget(t *testing.T) {
+	t.Parallel()
+	const maxLOC = 350
+	for _, name := range []string{"intent_check.go", "intent_prompt.go", "intent_snapshot.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("missing split file %s: %v", name, err)
+		}
+		lines := strings.Count(string(data), "\n")
+		if len(data) > 0 && data[len(data)-1] != '\n' {
+			lines++
+		}
+		if lines > maxLOC {
+			t.Errorf("%s has %d lines, want <= %d", name, lines, maxLOC)
+		}
+	}
+}
+
+func TestCheckIntentEdgeCasesAndGuards(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+
+	t.Run("clean branch mode returns ALIGNED without stamp or judge", func(t *testing.T) {
+		wt := addWorktreeBranch(t, repo, "feat-empty")
+		_ = wt
+		calls := 0
+		rep, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: repo, Target: "feat-empty", Intent: "Do nothing",
+			JudgeRunner: func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error) {
+				calls++
+				return IntentJudgeResult{}, nil
+			},
+		})
+		if err != nil || !rep.OK || rep.Verdict != "ALIGNED" || rep.Summary != "no changes to evaluate" || rep.StampPath != "" || rep.Cached || calls != 0 {
+			t.Fatalf("clean branch mode failed: err=%v calls=%d rep=%+v", err, calls, rep)
+		}
+		if _, err := trail.ReadIntentStamp(repo); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("clean branch mode wrote stamp: %v", err)
+		}
+	})
+
+	t.Run("anchor, home, and prompt-size guard refusals", func(t *testing.T) {
+		emptyFile := filepath.Join(t.TempDir(), "empty.txt")
+		writeFile(t, emptyFile, "   \n\t ")
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, IntentFile: emptyFile}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("empty IntentFile err = %v, want ErrRefused", err)
+		}
+		hugeFile := filepath.Join(t.TempDir(), "huge.txt")
+		writeFile(t, hugeFile, strings.Repeat("a", maxIntentFileBytes+1))
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, IntentFile: hugeFile}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("oversized IntentFile err = %v, want ErrRefused", err)
+		}
+
+		writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc main() { println(1) }\n")
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Intent: "needs home"}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("missing Home on dirty tree err = %v, want ErrRefused", err)
+		}
+		hugeIntent := strings.Repeat("goal ", (maxGateJudgePromptBytes/5)+50)
+		if _, err := CheckIntent(ctx, CheckIntentOptions{Dir: repo, Home: home, Model: "m", Intent: hugeIntent}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("oversized Intent prompt err = %v, want ErrRefused", err)
+		}
+	})
+
+	t.Run("deleted tracked file, symlink/binary/32KiB untracked, nested .env, and result normalization", func(t *testing.T) {
+		r := initTestGoRepo(t)
+		writeFile(t, filepath.Join(r, "gone.txt"), "bye\n")
+		writeFile(t, filepath.Join(r, "tracked.key"), "TRACKED_SECRET_OLD\n")
+		runGit(t, r, "add", "gone.txt", "tracked.key")
+		runGit(t, r, "commit", "-m", "add tracked files")
+		if err := os.Remove(filepath.Join(r, "gone.txt")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(r, "tracked.key"), "TRACKED_SECRET_NEW\n")
+		writeFile(t, filepath.Join(r, "sub", "code.go"), "package sub\n")
+		writeFile(t, filepath.Join(r, "sub", ".env"), "NESTED_ENV_SEC"+"RET=1\n")
+		writeFile(t, filepath.Join(r, "blob.bin"), string([]byte{'a', 0, 'b'}))
+		writeFile(t, filepath.Join(r, "big_untracked.txt"), strings.Repeat("z", maxIntentUntrackedFileBytes+64))
+		if err := os.Symlink("/etc/passwd", filepath.Join(r, "sym_untracked")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+
+		var gotReq IntentJudgeRequest
+		rep, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Clean up gone.txt and add sub",
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				gotReq = req
+				var drifts []string
+				for i := range 20 {
+					drifts = append(drifts, fmt.Sprintf("drift-%02d", i))
+				}
+				return IntentJudgeResult{Verdict: "bogus", Confidence: "unsure", Summary: "line1\n  line2\x00", Drifts: drifts}, nil
+			},
+		})
+		if err != nil {
+			t.Fatalf("CheckIntent failed: %v", err)
+		}
+		if rep.OK || rep.Verdict != "BLOCKED" || rep.Confidence != "low" || len(rep.Drifts) != 16 || rep.Summary != "line1 line2?" {
+			t.Fatalf("unexpected normalized report: %+v", rep)
+		}
+		for _, want := range []string{"gone.txt", "sub/code.go", "binary/unreadable untracked file", "skipped: non-regular/unreadable", "file preview truncated"} {
+			if !strings.Contains(gotReq.Diff+gotReq.UntrackedPreview, want) {
+				t.Errorf("request missing %q", want)
+			}
+		}
+		for _, forbid := range []string{"TRACKED_SECRET_NEW", "NESTED_ENV_SECRET", "tracked.key"} {
+			if strings.Contains(gotReq.Diff+gotReq.UntrackedPreview, forbid) {
+				t.Errorf("request leaked %q", forbid)
+			}
+		}
+		st, err := trail.ReadIntentStamp(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		foundDeleted := false
+		for _, tf := range st.TouchedFiles {
+			if tf.Path == "gone.txt" && tf.SHA256 == "DELETED" {
+				foundDeleted = true
+			}
+		}
+		if !foundDeleted {
+			t.Fatalf("stamp missing DELETED marker for gone.txt: %+v", st.TouchedFiles)
+		}
+	})
+}
+
+func TestIntentFilesCleanOfSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"intent_check.go", "intent_prompt.go", "intent_snapshot.go", "intent_check_test.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if lineHasSecret(line) {
+				t.Errorf("%s:%d matches gate secret pattern", name, i+1)
+			}
+		}
+	}
+}
