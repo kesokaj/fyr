@@ -7,15 +7,16 @@
 
 ## Now
 
-Wave 2 (parallel: Phase 2A-1, Phase 2B, Phase 2C; `PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
-- [ ] Phase 2A-1: Implement `ScanTranscriptState`, unified `applyTranscriptScanCtx`, `SyncTranscriptCompactionCtx` in `PreToolUse`, and `BuildCompactRehydrateSection` + `markReprimedGenerationCtx` in `PreInvocation`
-- [ ] Phase 2B: Implement `internal/gate/checkpoint.go`, wire `fyr checkpoint save|show|clear` in `cmd/fyr/verb_gate.go`, enrich `makeBrainReprime`, and regenerate `docs/cli-reference.md`
-- [ ] Phase 2C: Sync `planned_compactions`/`emergency_compactions` in `internal/metrics/ingest/`, surface in `HealthSignals`, `SessionTrajectory`, and anomaly gating
+Phase 2A-2 — Mid-Turn `[PRE_COMPACT_DUE]` Compass Sensor & Updated Knee Cues (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
+- [ ] Add `PreCompactSoftKneePercent = 80` check in `internal/hooks/hook_compass.go` (`compassEvaluateMidTurnCtx`, before `lastVet` intent skip, sharing `__knee_warn__:<knee>:<bucket>` at 100% knee) + `TestMidTurnPreCompactDue`
+- [ ] Update `ContextKneeHandoffCue` (`telemetry_json.go`) and `DedupContextKneeWarning` (`process_artifact.go`) to present `fyr checkpoint save` + `/compact <focus>` alongside `/fyr-handoff` + tests
+- [ ] Checkpoint — All hooks, telemetry, compass, and latency tests PASS
 
 ## Next
 
-- Wave 2b: Phase 2A-2 (mid-turn pre-compact compass sensor & updated knee cues) (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
-- Wave 3: Phase 3A (context/rules/skills/docs) + Phase 3B (coordinator PRD pins, specs, scratch `agy` smoke, eval, reviews & close) (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
+- Wave 3: Phase 3A — Harness context, rules, skills, and human docs (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
+- Phase 3B — Coordinator PRD pins, trail specs, live `/compact` smoke, changed-skill `fyr eval`, reviews & close (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
+- Release `v9.16.0` via `/fyr-preflight v9.16.0` after Phase 3B closes.
 
 ## Backlog
 
