@@ -1,6 +1,7 @@
 package fyr
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -382,6 +383,200 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 					t.Fatalf("%s: expected disabled routing + 1 native call, got routing=%+v calls=%+v", tc.name, routing, off.Calls)
 				}
 			})
+		}
+	})
+}
+
+func initTestGitRange(t *testing.T, files []string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("init\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "README.md")
+	runGit("-c", "commit.gpgsign=false", "commit", "-m", "init")
+	runGit("-c", "tag.gpgSign=false", "tag", "v1.0.0")
+	for _, rel := range files {
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("// "+rel+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("add", ".")
+	runGit("-c", "commit.gpgsign=false", "commit", "-m", "changes")
+	return dir
+}
+
+func promptArtifactRel(t *testing.T, prompt string) string {
+	t.Helper()
+	assertSafeArtifactPrompt(t, prompt)
+	_, rest, _ := strings.Cut(prompt, "at `.agents/scratch/agents/")
+	if i := strings.IndexAny(rest, "` \n"); i >= 0 {
+		rest = rest[:i]
+	}
+	return ".agents/scratch/agents/" + rest
+}
+
+func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
+	const forbidGoTest = "Do NOT run `go test`"
+
+	t.Run("under threshold stays unsharded and forbids go test", func(t *testing.T) {
+		var files []string
+		for i := 1; i <= 10; i++ {
+			files = append(files, fmt.Sprintf("internal/gate/f%02d.go", i))
+		}
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": false,
+		}, workflowExecOpts{workDir: initTestGitRange(t, files)})
+		if sc, ok := res.Output["shard_count"].(float64); !ok || int(sc) != 0 || len(res.Calls) != 2 {
+			t.Fatalf("shard_count=%v calls=%d, want 0 and 2", res.Output["shard_count"], len(res.Calls))
+		}
+		for _, c := range res.Calls {
+			if !strings.Contains(c.Prompt, forbidGoTest) {
+				t.Errorf("%s prompt missing %q", c.TypeName, forbidGoTest)
+			}
+		}
+	})
+
+	var files25 []string
+	for i := 1; i <= 7; i++ {
+		files25 = append(files25, fmt.Sprintf("cmd/fyr/c%02d.go", i))
+	}
+	for i := 1; i <= 6; i++ {
+		files25 = append(files25, fmt.Sprintf("internal/gate/g%02d.go", i), fmt.Sprintf("internal/hooks/h%02d.go", i), fmt.Sprintf("docs/d%02d.md", i))
+	}
+	repo25 := initTestGitRange(t, files25)
+
+	var shardCount int
+	var sec2SliceID string
+	t.Run("over 20 files shards reviewer and security by directory", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
+		}, workflowExecOpts{workDir: repo25, mocks: map[string]map[string]any{"verifier": {"blocking": false, "status": "PASS", "verdict": "PASS"}}})
+		scFloat, ok := res.Output["shard_count"].(float64)
+		shardCount = int(scFloat)
+		if !ok || shardCount < 2 || res.Output["gate_verdict"] != "SHIP" {
+			t.Fatalf("shard_count=%v gate_verdict=%v, want >=2 and SHIP", res.Output["shard_count"], res.Output["gate_verdict"])
+		}
+		var revCalls, secCalls, verCalls []workflowAgentCall
+		for _, c := range res.Calls {
+			switch c.TypeName {
+			case "reviewer":
+				revCalls = append(revCalls, c)
+			case "security":
+				secCalls = append(secCalls, c)
+				if strings.Contains(c.Role, "shard 2/") {
+					_, after, _ := strings.Cut(c.Role, ":")
+					sec2SliceID, _, _ = strings.Cut(strings.TrimSpace(after), " ")
+				}
+			case "verifier":
+				verCalls = append(verCalls, c)
+			}
+		}
+		if len(revCalls) != shardCount || len(secCalls) != shardCount || len(verCalls) != 1 || sec2SliceID == "" {
+			t.Fatalf("calls rev=%d sec=%d ver=%d sliceID=%q, want %d/%d/1", len(revCalls), len(secCalls), len(verCalls), sec2SliceID, shardCount, shardCount)
+		}
+		seenArt, revAll, secAll := map[string]bool{}, "", ""
+		for _, c := range append(append([]workflowAgentCall{}, revCalls...), secCalls...) {
+			art := promptArtifactRel(t, c.Prompt)
+			if seenArt[art] {
+				t.Fatalf("duplicate artifact path across shards: %s", art)
+			}
+			seenArt[art] = true
+			if !strings.Contains(c.Prompt, forbidGoTest) {
+				t.Errorf("%s (%s) prompt missing %q", c.TypeName, c.Role, forbidGoTest)
+			}
+			if c.TypeName == "reviewer" {
+				revAll += "\n" + c.Prompt
+			} else {
+				secAll += "\n" + c.Prompt
+			}
+		}
+		for _, p := range files25 {
+			if !strings.Contains(revAll, p) || !strings.Contains(secAll, p) {
+				t.Errorf("changed path %q missing across reviewer or security shard prompts", p)
+			}
+		}
+		if !strings.Contains(revCalls[0].Prompt, "## Docs lens") || strings.Contains(revCalls[len(revCalls)-1].Prompt, "## Docs lens") {
+			t.Errorf("expected --docs lens on shard 1/md shards only")
+		}
+	})
+
+	t.Run("mocked shard failure yields NO-SHIP and skips verifier", func(t *testing.T) {
+		if shardCount < 2 || sec2SliceID == "" {
+			probe := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": false,
+			}, workflowExecOpts{workDir: repo25})
+			scFloat, _ := probe.Output["shard_count"].(float64)
+			shardCount = int(scFloat)
+			for _, c := range probe.Calls {
+				if c.TypeName == "security" && strings.Contains(c.Role, "shard 2/") {
+					_, after, _ := strings.Cut(c.Role, ":")
+					sec2SliceID, _, _ = strings.Cut(strings.TrimSpace(after), " ")
+				}
+			}
+		}
+		for _, tc := range []struct {
+			name  string
+			mocks map[string]map[string]any
+		}{
+			{"reviewer REQUEST_CHANGES", map[string]map[string]any{"reviewer": {"blocking": false, "status": "COMPLETE", "verdict": "REQUEST_CHANGES"}}},
+			{"single security shard FINDINGS", map[string]map[string]any{"security:" + sec2SliceID: {"blocking": false, "status": "COMPLETE", "verdict": "FINDINGS"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+					"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
+				}, workflowExecOpts{workDir: repo25, mocks: tc.mocks})
+				if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != shardCount*2 {
+					t.Fatalf("%s: gate=%v calls=%d, want NO-SHIP and %d", tc.name, res.Output["gate_verdict"], len(res.Calls), shardCount*2)
+				}
+			})
+		}
+	})
+
+	t.Run("unsafe git refs and shard helper boundaries", func(t *testing.T) {
+		for _, badRef := range []string{"--output=pwn", "v1.0.0..HEAD", "v1.0.0 HEAD"} {
+			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				"base_ref": badRef, "run_reviewer": true, "run_security": false, "run_verifier": false,
+			}, workflowExecOpts{workDir: repo25})
+			if sc, ok := res.Output["shard_count"].(float64); !ok || int(sc) != 0 || len(res.Calls) != 1 {
+				t.Fatalf("badRef %q: shard_count=%v calls=%d, want 0 and 1", badRef, res.Output["shard_count"], len(res.Calls))
+			}
+		}
+		const pyHelpers = `
+import ast, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SHARD_FILE_THRESHOLD" for t in n.targets))]
+ns = {}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+assert ns["_dir_bucket"]("README.md") == "root" and ns["_dir_bucket"](r"docs\g.md") == "docs"
+assert ns["_dir_bucket"](r"internal\gate\sub\a.go") == "internal/gate"
+assert ns["_build_file_shards"]([f"a/f{i}.go" for i in range(20)]) == []
+split = ns["_build_file_shards"]([f"internal/gate/f{i:02d}.go" for i in range(25)])
+assert [len(s["files"]) for s in split] == [20, 5] and [s["index"] for s in split] == [1, 2]
+assert ns["_changed_files_in_range"]("", "HEAD") == [] and ns["_changed_files_in_range"]("v1.0.0", "HEAD\x00x") == []
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyHelpers, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+			t.Fatalf("helper check failed: %v\n%s", err, out)
 		}
 	})
 }
