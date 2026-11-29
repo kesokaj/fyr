@@ -69,6 +69,7 @@ func executivePulseSection(s *Summary, series []Serie) reportSection {
 	addSeriesRow(&t, series, "Sessions >= 60% knee", agyCol(fmt.Sprintf("%d / %d", s.Health.SessionsOverKnee, s.Health.MainSessions)))
 	addSeriesRow(&t, series, "Compactions", agyFallbackCol(s.B.Compactions, fmt.Sprintf("%d (steps:%d)", s.Health.SearchDBCompactions, s.Health.StepCompactions)))
 	addSeriesRow(&t, series, "Search.db compactions", agyCol(fmt.Sprint(s.Health.SearchDBCompactions)))
+	addSeriesRow(&t, series, "Compactions (planned / emergency)", agyCol(fmt.Sprintf("%d / %d", s.Health.PlannedCompactions, s.Health.EmergencyCompactions)))
 	return reportSection{Title: "1. Executive Pulse", Table: t}
 }
 

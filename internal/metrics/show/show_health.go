@@ -44,6 +44,37 @@ func CollectStepHealth(h *r.HealthSignals, sum *Summary, all []Sess, stepsByID m
 	return overBudget
 }
 
+// CollectEventHealth aggregates authoritative planned and emergency compaction counts from session events.
+func CollectEventHealth(h *r.HealthSignals, all []Sess, eventsByID map[string][]SessEvent) {
+	if h == nil {
+		return
+	}
+	seenSess := make(map[string]bool, len(all))
+	for _, x := range all {
+		if x.Vendor == Historical || x.ID == "" || seenSess[x.ID] {
+			continue
+		}
+		seenSess[x.ID] = true
+		evs := toCompactionEvents(eventsByID[x.ID])
+		if len(evs) == 0 {
+			continue
+		}
+		p, e := r.SumCompactionEvents(evs)
+		h.PlannedCompactions += p
+		h.EmergencyCompactions += e
+	}
+}
+
+func toCompactionEvents(events []SessEvent) []r.CompactionEvent {
+	var out []r.CompactionEvent
+	for _, ev := range events {
+		if ev.Kind == "compaction_planned" || ev.Kind == "compaction_emergency" {
+			out = append(out, r.CompactionEvent{Kind: ev.Kind, Ref: ev.Ref, Value: ev.Value})
+		}
+	}
+	return out
+}
+
 // SubagentCapForRole returns the per-subagent tool-call budget cap aligned with
 // internal/search/hook_watchdog.go: 40 for audit/unknown roles, 120 for builders.
 func SubagentCapForRole(agent string) int {

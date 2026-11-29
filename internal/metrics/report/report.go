@@ -262,6 +262,7 @@ func agyFallbackCol(m map[string]*int, agyVal string) func(string) string {
 func appendOutcomeHealthRows(row func(string, func(string) string), s *Summary) {
 	row("sessions >= 60% knee", agyCol(fmt.Sprintf("%d of %d", s.Health.SessionsOverKnee, s.Health.MainSessions)))
 	row("search.db compactions", agyCol(fmt.Sprint(s.Health.SearchDBCompactions)))
+	row("compactions (planned / emergency)", agyCol(fmt.Sprintf("%d / %d", s.Health.PlannedCompactions, s.Health.EmergencyCompactions)))
 	row("hook denials (excl. from errors)", agyCol(fmt.Sprint(s.Health.HookDenials)))
 	row("guarded subagent downgrades", agyCol(fmt.Sprint(s.Health.GuardedDowngrades)))
 }

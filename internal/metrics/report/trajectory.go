@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,20 +26,27 @@ type TrajectoryOptions struct {
 // SessionTrajectory summarizes one session's token trajectory, subagent
 // hierarchy, and context/tool anomalies (ADR-513, D6).
 type SessionTrajectory struct {
-	SessionID      string              `json:"sessionId"`
-	ParentID       string              `json:"parentId,omitempty"`
-	AgentType      string              `json:"agentType,omitempty"`
-	Project        string              `json:"project"`
-	Model          string              `json:"model"`
-	StartedAt      string              `json:"startedAt"`
-	DurationSec    int64               `json:"durationSec"`
-	PeakContextTok int64               `json:"peakContextTok"`
-	KneeTokens     int64               `json:"kneeTokens,omitempty"`
-	CacheHitPct    float64             `json:"cacheHitPct"`
-	Steps          int                 `json:"steps"`
-	Subagents      []SessionTrajectory `json:"subagents,omitempty"`
-	TurnTokens     []int64             `json:"turnTokens,omitempty"`
-	Anomalies      []string            `json:"anomalies,omitempty"`
+	SessionID            string              `json:"sessionId"`
+	ParentID             string              `json:"parentId,omitempty"`
+	AgentType            string              `json:"agentType,omitempty"`
+	Project              string              `json:"project"`
+	Model                string              `json:"model"`
+	StartedAt            string              `json:"startedAt"`
+	DurationSec          int64               `json:"durationSec"`
+	PeakContextTok       int64               `json:"peakContextTok"`
+	KneeTokens           int64               `json:"kneeTokens,omitempty"`
+	CacheHitPct          float64             `json:"cacheHitPct"`
+	Steps                int                 `json:"steps"`
+	PlannedCompactions   int                 `json:"plannedCompactions,omitempty"`
+	EmergencyCompactions int                 `json:"emergencyCompactions,omitempty"`
+	Subagents            []SessionTrajectory `json:"subagents,omitempty"`
+	TurnTokens           []int64             `json:"turnTokens,omitempty"`
+	Anomalies            []string            `json:"anomalies,omitempty"`
+}
+
+// CompactionEvent carries the minimal event fields needed to sum planned and emergency compactions.
+type CompactionEvent struct {
+	Kind, Ref, Value string
 }
 
 // TrajectoryStep carries the minimal step fields scanned for trajectory anomalies.
@@ -52,12 +60,18 @@ type TrajectoryStep struct {
 type TrajectoryDeps struct {
 	Home               string
 	StepsOf            func(sessionID string) ([]TrajectoryStep, error)
+	CompactionsOf      func(sessionID string) (planned, emergency int, err error)
 	ParseFileHashRange func(hash string) (ranged bool, base string, start, end int)
 	RecordReadInterval func(seen map[string][][2]int, base string, start, end int) bool
 }
 
 // Trajectories returns session trajectories matching o, newest first.
 func Trajectories(db *sql.DB, o TrajectoryOptions, deps TrajectoryDeps) ([]SessionTrajectory, error) {
+	if deps.CompactionsOf == nil {
+		deps.CompactionsOf = func(sessionID string) (int, int, error) {
+			return QuerySessionCompactionCounts(db, sessionID)
+		}
+	}
 	roots, err := queryRootSessions(db, o)
 	if err != nil {
 		return nil, err
@@ -230,12 +244,86 @@ func populateTrajectorySteps(t *SessionTrajectory, overrides map[string]int64, d
 	if err != nil {
 		return err
 	}
+	if deps.CompactionsOf != nil {
+		planned, emergency, err := deps.CompactionsOf(t.SessionID)
+		if err != nil {
+			return err
+		}
+		t.PlannedCompactions = planned
+		t.EmergencyCompactions = emergency
+	}
 	sc := stepScanner{seenReads: map[string][][2]int{}, deps: deps}
 	for _, st := range steps {
 		sc.observe(st)
 	}
 	sc.applyTo(t, overrides)
 	return nil
+}
+
+// SumCompactionEvents sums planned and emergency compaction counts from events,
+// giving ref='search_db' precedence over step-level 'agy_step:%' fallback rows.
+func SumCompactionEvents(events []CompactionEvent) (planned, emergency int) {
+	hasSearchDB := hasSearchDBCompactionRef(events)
+	for _, ev := range events {
+		if hasSearchDB && strings.HasPrefix(ev.Ref, "agy_step:") {
+			continue
+		}
+		switch ev.Kind {
+		case "compaction_planned":
+			planned += parseCompactionEventCount(ev.Value)
+		case "compaction_emergency":
+			emergency += parseCompactionEventCount(ev.Value)
+		}
+	}
+	return planned, emergency
+}
+
+func hasSearchDBCompactionRef(events []CompactionEvent) bool {
+	for _, ev := range events {
+		if ev.Ref == "search_db" && (ev.Kind == "compaction_planned" || ev.Kind == "compaction_emergency") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseCompactionEventCount(raw string) int {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 1
+	}
+	if n, err := strconv.Atoi(s); err == nil {
+		return max(0, n)
+	}
+	return 1
+}
+
+// QuerySessionCompactionCounts reads planned and emergency compaction counts for sessionID from events.
+func QuerySessionCompactionCounts(db *sql.DB, sessionID string) (planned, emergency int, err error) {
+	if db == nil {
+		return 0, 0, nil
+	}
+	rows, err := db.Query(`SELECT kind, COALESCE(ref,''), COALESCE(value,'') FROM events WHERE session_id = ? AND kind IN ('compaction_planned', 'compaction_emergency')`, sessionID)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return 0, 0, nil
+		}
+		return 0, 0, err
+	}
+	defer rows.Close()
+	var evs []CompactionEvent
+	for rows.Next() {
+		var ev CompactionEvent
+		if err := rows.Scan(&ev.Kind, &ev.Ref, &ev.Value); err != nil {
+			return 0, 0, err
+		}
+		evs = append(evs, ev)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
+	planned, emergency = SumCompactionEvents(evs)
+	return planned, emergency, nil
 }
 
 func (sc *stepScanner) observe(st TrajectoryStep) {
@@ -312,5 +400,8 @@ func (sc *stepScanner) applyTo(t *SessionTrajectory, overrides map[string]int64)
 	}
 	if sc.retryLoop {
 		t.Anomalies = append(t.Anomalies, "RETRY_LOOP")
+	}
+	if t.EmergencyCompactions > 0 {
+		t.Anomalies = append(t.Anomalies, "EMERGENCY_COMPACTION")
 	}
 }

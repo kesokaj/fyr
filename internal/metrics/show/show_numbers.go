@@ -64,6 +64,8 @@ func (s *Summary) putHealthNumbers(put func(string, float64)) {
 	put("H.guarded_downgrades", float64(h.GuardedDowngrades))
 	put("H.search_db_compactions", float64(h.SearchDBCompactions))
 	put("H.step_compactions", float64(h.StepCompactions))
+	put("H.planned_compactions", float64(h.PlannedCompactions))
+	put("H.emergency_compactions", float64(h.EmergencyCompactions))
 }
 
 func (s *Summary) putStructuralNumbers(put func(string, float64)) {

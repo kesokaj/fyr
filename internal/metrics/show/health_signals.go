@@ -27,6 +27,7 @@ func (d Deps) populateHealthAndFallbacks(sum *Summary, o Options, all []Sess, tr
 		}
 	}
 	overBudget := CollectStepHealth(&sum.Health, sum, all, data.Steps, home)
+	CollectEventHealth(&sum.Health, all, data.Events)
 	if err := d.populateModelFamilyHealth(&sum.Health, o, since, now); err != nil {
 		return err
 	}

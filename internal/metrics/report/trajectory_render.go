@@ -40,9 +40,9 @@ func writeOneTrajectoryText(w io.Writer, t SessionTrajectory) {
 	if proj == "" {
 		proj = "-"
 	}
-	fmt.Fprintf(w, "%s  %s  project=%s  model=%s  dur=%ds  steps=%d  peak=%s  cache=%.0f%%  [%s]\n",
+	fmt.Fprintf(w, "%s  %s  project=%s  model=%s  dur=%ds  steps=%d  peak=%s  cache=%.0f%%%s  [%s]\n",
 		search.Printable(shortID(t.SessionID)), search.Printable(t.StartedAt), proj, search.Printable(t.Model), t.DurationSec, t.Steps,
-		fmtTokens(t.PeakContextTok), t.CacheHitPct, status)
+		fmtTokens(t.PeakContextTok), t.CacheHitPct, formatTrajectoryCompacts(t.PlannedCompactions, t.EmergencyCompactions), status)
 	if len(t.TurnTokens) > 0 {
 		parts := make([]string, len(t.TurnTokens))
 		for i, tok := range t.TurnTokens {
@@ -65,9 +65,16 @@ func writeSubagentText(w io.Writer, sub SessionTrajectory) {
 	if agent == "" {
 		agent = "subagent"
 	}
-	fmt.Fprintf(w, "  └─ %s (%s)  model=%s  dur=%ds  steps=%d  peak=%s  cache=%.0f%%  [%s]\n",
+	fmt.Fprintf(w, "  └─ %s (%s)  model=%s  dur=%ds  steps=%d  peak=%s  cache=%.0f%%%s  [%s]\n",
 		search.Printable(shortID(sub.SessionID)), agent, search.Printable(sub.Model), sub.DurationSec, sub.Steps,
-		fmtTokens(sub.PeakContextTok), sub.CacheHitPct, subStatus)
+		fmtTokens(sub.PeakContextTok), sub.CacheHitPct, formatTrajectoryCompacts(sub.PlannedCompactions, sub.EmergencyCompactions), subStatus)
+}
+
+func formatTrajectoryCompacts(planned, emergency int) string {
+	if planned == 0 && emergency == 0 {
+		return ""
+	}
+	return fmt.Sprintf("  compacts=%dp/%de", planned, emergency)
 }
 
 func printableList(items []string, empty string) string {

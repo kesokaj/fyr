@@ -192,6 +192,7 @@ type genScanState struct {
 	firstModel string
 	peakCtx    int64
 	peakTS     int64
+	genCtxs    []int64
 }
 
 func (st *genScanState) trackContext(effCtx, tsMS int64) {
@@ -227,6 +228,7 @@ func (w *Writer) AgyGensWithOverrides(c AgyConv, gens [][]byte, replyTimes []int
 	if len(gens) > 0 {
 		w.syncKneeExceededEvent(c, sessionModel, st.peakCtx, st.peakTS, overrides)
 	}
+	w.syncAgyStepCompactionEvents(c, sessionModel, st.genCtxs, overrides)
 }
 
 func (w *Writer) recordAgyGen(c AgyConv, i int, g []byte, replyTimes []int64, st *genScanState) {
@@ -244,6 +246,7 @@ func (w *Writer) recordAgyGen(c AgyConv, i int, g []byte, replyTimes []int64, st
 		ctx = used
 		effCtx = int64(used)
 	}
+	st.genCtxs = append(st.genCtxs, effCtx)
 	st.trackContext(effCtx, tsMS)
 	w.exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tok_in, tok_out, cache_read, context)
 		VALUES (?, ?, ?, 'generation', ?, ?, ?, ?) ON CONFLICT(session_id, ext_id) DO UPDATE SET
@@ -251,6 +254,126 @@ func (w *Writer) recordAgyGen(c AgyConv, i int, g []byte, replyTimes []int64, st
 			cache_read = excluded.cache_read, context = excluded.context`,
 		c.ID, fmt.Sprintf("%s:gen:%d", c.ID, i), ts, tokIn, tokOut, cacheRead, ctx)
 	st.trackModel(genModelID(f))
+}
+
+type agyCheckpointInfo struct {
+	stepIdx      int
+	ts           int64
+	precedingGen int
+}
+
+type txStepOrderRow struct {
+	stepIdx int
+	ts      int64
+	kind    string
+}
+
+func (w *Writer) syncAgyStepCompactionEvents(c AgyConv, sessionModel string, genCtxs []int64, overrides map[string]int64) {
+	if w.err != nil {
+		return
+	}
+	checkpoints, totalReplies, err := w.readTxAgyCheckpoints(c.ID)
+	if err != nil {
+		w.err = err
+		return
+	}
+	if len(checkpoints) == 0 {
+		return
+	}
+	hasSearchDB, err := w.hasSearchDBCompaction(c.ID)
+	if err != nil {
+		w.err = err
+		return
+	}
+	if hasSearchDB {
+		return
+	}
+	w.exec(`DELETE FROM events WHERE session_id = ? AND kind IN ('compaction_planned', 'compaction_emergency') AND ref LIKE 'agy_step:%'`, c.ID)
+	budget := models.ContextBudgetWithOverrides(sessionModel, overrides)
+	if budget <= 0 {
+		budget = models.DefaultContextBudgetTokens
+	}
+	threshold := (budget * 85) / 100
+	for _, cp := range checkpoints {
+		kind := "compaction_emergency"
+		if checkpointPrecedingContext(cp, totalReplies, genCtxs) < threshold {
+			kind = "compaction_planned"
+		}
+		ts := cp.ts
+		if ts == 0 {
+			ts = c.Modified
+		}
+		w.exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, ?, ?, '1')
+			ON CONFLICT(session_id, kind, ref) DO UPDATE SET ts = excluded.ts, value = excluded.value`,
+			c.ID, ts, kind, fmt.Sprintf("agy_step:%d", cp.stepIdx))
+	}
+}
+
+func (w *Writer) hasSearchDBCompaction(sessionID string) (bool, error) {
+	var one int
+	err := w.tx.QueryRow(`SELECT 1 FROM events WHERE session_id = ? AND kind IN ('compaction_planned', 'compaction_emergency') AND ref = 'search_db' LIMIT 1`, sessionID).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (w *Writer) readTxAgyCheckpoints(sessionID string) ([]agyCheckpointInfo, int, error) {
+	rows, err := w.tx.Query(`SELECT ext_id, COALESCE(ts, 0), kind FROM steps WHERE session_id = ? AND kind IN ('assistant', 'compaction')`, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	ordered, err := scanOrderedSessionSteps(rows, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	var checkpoints []agyCheckpointInfo
+	replies := 0
+	for _, r := range ordered {
+		if r.kind == "assistant" {
+			replies++
+		} else {
+			checkpoints = append(checkpoints, agyCheckpointInfo{stepIdx: r.stepIdx, ts: r.ts, precedingGen: replies})
+		}
+	}
+	return checkpoints, replies, nil
+}
+
+func scanOrderedSessionSteps(rows *sql.Rows, sessionID string) ([]txStepOrderRow, error) {
+	prefix := sessionID + ":"
+	var ordered []txStepOrderRow
+	for rows.Next() {
+		var extID, kind string
+		var ts int64
+		if err := rows.Scan(&extID, &ts, &kind); err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(extID, prefix) {
+			continue
+		}
+		if idx, err := strconv.Atoi(extID[len(prefix):]); err == nil {
+			ordered = append(ordered, txStepOrderRow{stepIdx: idx, ts: ts, kind: kind})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].stepIdx < ordered[j].stepIdx })
+	return ordered, nil
+}
+
+func checkpointPrecedingContext(cp agyCheckpointInfo, totalReplies int, genCtxs []int64) int64 {
+	if len(genCtxs) == 0 {
+		return 0
+	}
+	if cp.precedingGen > 0 {
+		return genCtxs[min(cp.precedingGen-1, len(genCtxs)-1)]
+	}
+	if totalReplies == 0 {
+		return genCtxs[0]
+	}
+	return 0
 }
 
 func genModelID(f Fields) string {

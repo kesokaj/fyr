@@ -504,3 +504,175 @@ func TestReadBoundedRegularFileRejectsSymlinksAndOversized(t *testing.T) {
 		t.Fatalf("symlinked parent dir accepted: (%q, %v)", got, ok)
 	}
 }
+
+func TestCompactionPlannedVsEmergency(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	since := now.AddDate(0, 0, -7)
+	t0 := now.Add(-2 * time.Hour).Unix()
+
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "proj-compacts")
+	if err := os.MkdirAll(filepath.Join(root, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(filepath.Join(dir, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
+		"CREATE TABLE conversation_summaries (`conversation_id` text, `last_modified_time` datetime NOT NULL, `workspace_uris` text NOT NULL, `agent_name` text NOT NULL DEFAULT '', `parent_conversation_id` text NOT NULL DEFAULT '')",
+		fmt.Sprintf(`INSERT INTO conversation_summaries VALUES ('S_PLANNED', '%s', '["file://%s"]', '', '')`, now.Add(-90*time.Minute).Format("2006-01-02 15:04:05+00:00"), root),
+		fmt.Sprintf(`INSERT INTO conversation_summaries VALUES ('S_EMERG', '%s', '["file://%s"]', '', '')`, now.Add(-60*time.Minute).Format("2006-01-02 15:04:05+00:00"), root),
+		fmt.Sprintf(`INSERT INTO conversation_summaries VALUES ('S_BOUNDARY', '%s', '["file://%s"]', '', '')`, now.Add(-30*time.Minute).Format("2006-01-02 15:04:05+00:00"), root),
+	)
+	writeConv := func(id string, steps [][]any, gens [][]byte) string {
+		p := filepath.Join(dir, "conversations", id+".db")
+		sqliteT(t, p,
+			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
+			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
+		for i, st := range steps {
+			sqliteT(t, p, fmt.Sprintf(`INSERT INTO steps VALUES (%d, %d, %d, X'%x', NULL, NULL)`, i, st[0], st[1], st[2]))
+		}
+		for i, g := range gens {
+			sqliteT(t, p, fmt.Sprintf(`INSERT INTO gen_metadata VALUES (%d, X'%x', %d)`, i, g, len(g)))
+		}
+		return p
+	}
+	// S_PLANNED: gemini-4-neon-high (500k budget, 85%=425k); pre-checkpoint ctx=400k (<85%).
+	cPlanPath := writeConv("S_PLANNED", [][]any{
+		{14, 3, agyStepMeta(uint64(t0), "", nil)},
+		{15, 3, agyStepMeta(uint64(t0+10), "", nil)},
+		{23, 3, agyStepMeta(uint64(t0+20), "", nil)},
+	}, [][]byte{agyGenModel("gemini-4-neon-high", 1000, 100, 0, 400000)})
+	// S_EMERG: gemini-4-neon-high; pre-checkpoint ctx=430k (>=85%).
+	writeConv("S_EMERG", [][]any{
+		{14, 3, agyStepMeta(uint64(t0+100), "", nil)},
+		{15, 3, agyStepMeta(uint64(t0+110), "", nil)},
+		{23, 3, agyStepMeta(uint64(t0+120), "", nil)},
+	}, [][]byte{agyGenModel("gemini-4-neon-high", 1000, 100, 0, 430000)})
+	// S_BOUNDARY: claude-sonnet-4-6 (300k budget, 85%=255k); step 2=254,999 (<85%), step 4=255,000 (>=85%).
+	writeConv("S_BOUNDARY", [][]any{
+		{14, 3, agyStepMeta(uint64(t0+200), "", nil)},
+		{15, 3, agyStepMeta(uint64(t0+210), "", nil)},
+		{23, 3, agyStepMeta(uint64(t0+220), "", nil)},
+		{15, 3, agyStepMeta(uint64(t0+230), "", nil)},
+		{23, 3, agyStepMeta(uint64(t0+240), "", nil)},
+	}, [][]byte{
+		agyGenModel("claude-sonnet-4-6", 1000, 100, 0, 254999),
+		agyGenModel("claude-sonnet-4-6", 1000, 100, 0, 255000),
+	})
+
+	// Step 1: pre-v14 search.db skips cleanly; agy_step:% fallback drives counts.
+	sdb := filepath.Join(root, ".agents", "scratch", "search.db")
+	sqliteT(t, sdb,
+		`CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT)`,
+		`INSERT INTO session_meta VALUES ('S_PLANNED', 1)`,
+		`CREATE TABLE vet_history(conversation_id TEXT, turn_num INT, intent TEXT, gate TEXT, score INT, raw_prompt TEXT, suggested_skills TEXT, pivot_files TEXT, created_at INT)`,
+		`INSERT INTO vet_history VALUES ('S_PLANNED', 1, 'FEATURE', 'PROCEED', 90, 'p', '', '', 100)`,
+	)
+
+	s := openT(t, Path(home))
+	ingestT(t, s, Options{Home: home})
+
+	sum1, err := s.Show(ShowOptions{Home: home, Since: since, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum1.Health.PlannedCompactions != 2 || sum1.Health.EmergencyCompactions != 2 {
+		t.Fatalf("step1 Health compactions = (%d, %d), want (2, 2)", sum1.Health.PlannedCompactions, sum1.Health.EmergencyCompactions)
+	}
+	nums1 := sum1.Numbers()
+	if nums1["H.planned_compactions"] != 2 || nums1["H.emergency_compactions"] != 2 {
+		t.Fatalf("step1 Numbers = (planned=%v, emerg=%v), want (2, 2)", nums1["H.planned_compactions"], nums1["H.emergency_compactions"])
+	}
+
+	trajs1, err := s.Trajectories(TrajectoryOptions{Project: root, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID1 := map[string]SessionTrajectory{}
+	for _, tr := range trajs1 {
+		byID1[tr.SessionID] = tr
+	}
+	if byID1["S_PLANNED"].PlannedCompactions != 1 || byID1["S_PLANNED"].EmergencyCompactions != 0 || strings.Contains(strings.Join(byID1["S_PLANNED"].Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("step1 S_PLANNED trajectory = %+v, want 1p/0e and NO EMERGENCY_COMPACTION", byID1["S_PLANNED"])
+	}
+	if byID1["S_EMERG"].EmergencyCompactions != 1 || !strings.Contains(strings.Join(byID1["S_EMERG"].Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("step1 S_EMERG trajectory = %+v, want 0p/1e and EMERGENCY_COMPACTION", byID1["S_EMERG"])
+	}
+	if byID1["S_BOUNDARY"].PlannedCompactions != 1 || byID1["S_BOUNDARY"].EmergencyCompactions != 1 || !strings.Contains(strings.Join(byID1["S_BOUNDARY"].Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("step1 S_BOUNDARY trajectory = %+v, want 1p/1e and EMERGENCY_COMPACTION", byID1["S_BOUNDARY"])
+	}
+
+	// Step 2: upgrade search.db to v14 and set authoritative counts for S_PLANNED (2p/0e) and S_EMERG (1p/1e).
+	sqliteT(t, sdb,
+		`ALTER TABLE session_meta ADD COLUMN planned_compactions INT DEFAULT 0`,
+		`ALTER TABLE session_meta ADD COLUMN emergency_compactions INT DEFAULT 0`,
+		`UPDATE session_meta SET planned_compactions = 2, emergency_compactions = 0 WHERE conversation_id = 'S_PLANNED'`,
+		`INSERT INTO session_meta(conversation_id, generation_id, planned_compactions, emergency_compactions) VALUES ('S_EMERG', 2, 1, 1)`,
+	)
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(sdb, future, future); err != nil {
+		t.Fatal(err)
+	}
+	ingestT(t, s, Options{Home: home})
+
+	var fallbackLeft int
+	if err := s.db.QueryRow(`SELECT count(*) FROM events WHERE session_id IN ('S_PLANNED', 'S_EMERG') AND ref LIKE 'agy_step:%'`).Scan(&fallbackLeft); err != nil || fallbackLeft != 0 {
+		t.Fatalf("agy_step fallback rows not superseded: %d (err=%v)", fallbackLeft, err)
+	}
+
+	// Step 3: update search.db session_meta counts WITHOUT modifying vet_history, and re-touch S_PLANNED.db.
+	sqliteT(t, sdb, `UPDATE session_meta SET emergency_compactions = 3 WHERE conversation_id = 'S_EMERG'`)
+	future2 := future.Add(2 * time.Second)
+	if err := os.Chtimes(sdb, future2, future2); err != nil {
+		t.Fatal(err)
+	}
+	sqliteT(t, cPlanPath, fmt.Sprintf(`INSERT INTO steps VALUES (3, 15, 3, X'%x', NULL, NULL)`, agyStepMeta(uint64(t0+30), "", nil)))
+	if err := os.Chtimes(cPlanPath, future2, future2); err != nil {
+		t.Fatal(err)
+	}
+	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
+		fmt.Sprintf(`UPDATE conversation_summaries SET last_modified_time = '%s' WHERE conversation_id = 'S_PLANNED'`, now.Add(-80*time.Minute).Format("2006-01-02 15:04:05+00:00")),
+	)
+	ingestT(t, s, Options{Home: home})
+
+	// S_PLANNED must still keep ref='search_db' value='2' (not overwritten by agy_step).
+	var spVal string
+	if err := s.db.QueryRow(`SELECT value FROM events WHERE session_id = 'S_PLANNED' AND kind = 'compaction_planned' AND ref = 'search_db'`).Scan(&spVal); err != nil || spVal != "2" {
+		t.Fatalf("S_PLANNED search_db overwritten or missing: (%q, %v)", spVal, err)
+	}
+
+	// Total across window: S_PLANNED(2p/0e) + S_EMERG(1p/3e) + S_BOUNDARY(1p/1e) = 4p / 4e.
+	sum2, err := s.Show(ShowOptions{Home: home, Since: since, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Health.PlannedCompactions != 4 || sum2.Health.EmergencyCompactions != 4 || sum2.Health.SearchDBCompactions != 3 {
+		t.Fatalf("step3 Health = %+v, want Planned=4 Emergency=4 SearchDBCompactions=3", sum2.Health)
+	}
+	nums2 := sum2.Numbers()
+	if nums2["H.planned_compactions"] != 4 || nums2["H.emergency_compactions"] != 4 {
+		t.Fatalf("step3 Numbers = (planned=%v, emerg=%v), want (4, 4)", nums2["H.planned_compactions"], nums2["H.emergency_compactions"])
+	}
+
+	trajs2, err := s.Trajectories(TrajectoryOptions{Project: root, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tb, mdBuf, htmlBuf bytes.Buffer
+	WriteTrajectoriesText(&tb, trajs2)
+	if !strings.Contains(tb.String(), "compacts=2p/0e") || !strings.Contains(tb.String(), "compacts=1p/3e") {
+		t.Fatalf("trajectory text missing compacts=Xp/Ye:\n%s", tb.String())
+	}
+	if err := RenderMarkdownReport(&mdBuf, sum2, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := RenderReport(&htmlBuf, sum2, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(mdBuf.String(), "Compactions (planned / emergency)") || !strings.Contains(mdBuf.String(), "| 4 / 4 |") || !strings.Contains(htmlBuf.String(), "4 / 4") {
+		t.Fatalf("report missing planned/emergency compactions:\n%s", mdBuf.String())
+	}
+}

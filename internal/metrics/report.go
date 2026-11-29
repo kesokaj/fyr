@@ -229,6 +229,9 @@ func (s *Store) Trajectories(o TrajectoryOptions) ([]SessionTrajectory, error) {
 		},
 		ParseFileHashRange: parseFileHashRange,
 		RecordReadInterval: recordReadInterval,
+		CompactionsOf: func(sessionID string) (int, int, error) {
+			return report.QuerySessionCompactionCounts(s.db, sessionID)
+		},
 	}
 	return report.Trajectories(s.db, o, deps)
 }

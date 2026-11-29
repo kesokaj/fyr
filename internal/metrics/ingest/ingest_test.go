@@ -1,11 +1,15 @@
 package ingest
 
 import (
+	"bytes"
 	"database/sql"
+	"encoding/binary"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
@@ -168,5 +172,173 @@ func TestSD125ReadVetHistoryRowsOrderAndLedger(t *testing.T) {
 	}
 	if vets[0].turnNum != 1 || vets[1].turnNum != 2 || vets[1].ledger != 5 || vets[0].convID != "C1?" {
 		t.Fatalf("vets order/ledger = %+v", vets)
+	}
+}
+
+func openTestMetricsIngestDB(t *testing.T) *sql.DB {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "metrics.db")
+	db, err := sql.Open("sqlite", sqliteutil.DSN(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	for _, q := range []string{
+		`CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)`,
+		`CREATE TABLE sessions(id TEXT PRIMARY KEY, vendor TEXT, project_root TEXT, repo_id TEXT NOT NULL DEFAULT '', parent_id TEXT, agent_type TEXT, model TEXT, label TEXT, outcome TEXT, started_at INTEGER, ended_at INTEGER, cost_usd REAL, duration_ms INTEGER, run TEXT)`,
+		`CREATE TABLE steps(session_id TEXT, ext_id TEXT, ts INTEGER, kind TEXT, tool TEXT, skill TEXT, target_kind TEXT, is_error INTEGER, denied INTEGER, tok_in INTEGER, tok_out INTEGER, cache_read INTEGER, cache_write INTEGER, cmd_hash TEXT, context INTEGER, started_ms INTEGER, ended_ms INTEGER, wait_ms INTEGER, PRIMARY KEY(session_id, ext_id))`,
+		`CREATE TABLE step_verbs(session_id TEXT, ext_id TEXT, n INTEGER, verb TEXT, PRIMARY KEY(session_id, ext_id, n))`,
+		`CREATE TABLE events(session_id TEXT, ts INTEGER, kind TEXT, ref TEXT, value TEXT, PRIMARY KEY(session_id, kind, ref))`,
+		`CREATE TABLE ingest_state(source TEXT PRIMARY KEY, size INTEGER, mtime INTEGER, offset INTEGER)`,
+		`CREATE TABLE turn_vets(project_root TEXT NOT NULL, repo_id TEXT NOT NULL DEFAULT '', conversation_id TEXT NOT NULL, turn_num INTEGER NOT NULL, intent TEXT NOT NULL, gate TEXT NOT NULL, score INTEGER NOT NULL, bypassed INTEGER NOT NULL DEFAULT 0, skills_count INTEGER NOT NULL DEFAULT 0, pivots_count INTEGER NOT NULL DEFAULT 0, ledger_saved INTEGER NOT NULL DEFAULT 0, directive TEXT NOT NULL DEFAULT '', subtask_count INTEGER NOT NULL DEFAULT 0, duration_ms INTEGER NOT NULL DEFAULT 0, timed_out INTEGER NOT NULL DEFAULT 0, injected_bytes INTEGER NOT NULL DEFAULT 0, pivots_used_count INTEGER NOT NULL DEFAULT 0, skills_loaded_count INTEGER NOT NULL DEFAULT 0, suggested_skills TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, PRIMARY KEY(project_root, conversation_id, turn_num))`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	return db
+}
+
+func pbVarintIngest(n int, v uint64) []byte {
+	return binary.AppendUvarint(binary.AppendUvarint(nil, uint64(n<<3)), v)
+}
+
+func pbBytesIngest(n int, b []byte) []byte {
+	out := binary.AppendUvarint(nil, uint64(n<<3|2))
+	out = binary.AppendUvarint(out, uint64(len(b)))
+	return append(out, b...)
+}
+
+func genBlobIngest(model string, tokIn, cacheRead, used uint64) []byte {
+	usage := bytes.Join([][]byte{pbVarintIngest(2, tokIn), pbVarintIngest(3, 20), pbVarintIngest(5, cacheRead)}, nil)
+	parts := [][]byte{pbBytesIngest(4, usage), pbBytesIngest(19, []byte(model))}
+	if used > 0 {
+		parts = append(parts, pbBytesIngest(9, pbBytesIngest(10, pbVarintIngest(1, used))))
+	}
+	return pbBytesIngest(1, bytes.Join(parts, nil))
+}
+
+func stepMetaTimeIngest(sec uint64) []byte {
+	return pbBytesIngest(1, pbVarintIngest(1, sec))
+}
+
+func writeAgyConvDBIngest(t *testing.T, dir, id string, steps [][]any, gens [][]byte) string {
+	t.Helper()
+	p := filepath.Join(dir, "conversations", id+".db")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", sqliteutil.DSN(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`CREATE TABLE steps(idx INTEGER, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, metadata BLOB, error_details BLOB, step_payload BLOB)`,
+		`CREATE TABLE gen_metadata(idx INTEGER, data BLOB, size INTEGER NOT NULL DEFAULT 0)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range steps {
+		if _, err := db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, s[0], s[1], s[2], s[3]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, g := range gens {
+		if _, err := db.Exec(`INSERT INTO gen_metadata VALUES (?, ?, ?)`, i, g, len(g)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return p
+}
+
+func TestAgyCheckpointCompactionFallbackAndNoOverwriteSearchDB(t *testing.T) {
+	t.Parallel()
+	mdb := openTestMetricsIngestDB(t)
+	src := t.TempDir()
+	tmp := t.TempDir()
+	deps := Deps{DB: mdb, StorePath: filepath.Join(t.TempDir(), "metrics.db")}
+	const t0 = 1791367200
+
+	// Session 1 (gemini-4-neon-high, budget=500k, 85%=425k):
+	// step 2 checkpoint after gen0 (424,999 < 425k => planned);
+	// step 4 checkpoint after gen1 (425,000 >= 425k via tokIn+cacheRead fallback => emergency).
+	src1 := writeAgyConvDBIngest(t, src, "CONV-SPLIT", [][]any{
+		{0, AgyUser, 3, stepMetaTimeIngest(t0)},
+		{1, AgyReply, 3, stepMetaTimeIngest(t0 + 1)},
+		{2, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 2)},
+		{3, AgyReply, 3, stepMetaTimeIngest(t0 + 3)},
+		{4, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 4)},
+	}, [][]byte{
+		genBlobIngest("gemini-4-neon-high", 1000, 0, 424999),
+		genBlobIngest("gemini-4-neon-high", 25000, 400000, 0),
+	})
+	c1 := AgyConv{ID: "CONV-SPLIT", Root: "/work/p", Modified: time.Unix(t0+10, 0).UnixMilli()}
+	if err := deps.IngestAgyConversationWithOverrides(src, c1, src1, tmp, Options{}, nil); err != nil {
+		t.Fatalf("IngestAgyConversationWithOverrides CONV-SPLIT: %v", err)
+	}
+
+	var k1, v1, k2, v2 string
+	if err := mdb.QueryRow(`SELECT kind, value FROM events WHERE session_id = 'CONV-SPLIT' AND ref = 'agy_step:2'`).Scan(&k1, &v1); err != nil || k1 != "compaction_planned" || v1 != "1" {
+		t.Fatalf("agy_step:2 = (%q, %q, %v), want (compaction_planned, 1)", k1, v1, err)
+	}
+	if err := mdb.QueryRow(`SELECT kind, value FROM events WHERE session_id = 'CONV-SPLIT' AND ref = 'agy_step:4'`).Scan(&k2, &v2); err != nil || k2 != "compaction_emergency" || v2 != "1" {
+		t.Fatalf("agy_step:4 = (%q, %q, %v), want (compaction_emergency, 1)", k2, v2, err)
+	}
+
+	// Session 2: pre-existing ref='search_db' compaction event MUST NOT be overwritten or get agy_step:% rows.
+	if _, err := mdb.Exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('CONV-AUTH', 1000, 'compaction_planned', 'search_db', '2')`); err != nil {
+		t.Fatal(err)
+	}
+	src2 := writeAgyConvDBIngest(t, src, "CONV-AUTH", [][]any{
+		{0, AgyUser, 3, stepMetaTimeIngest(t0)},
+		{1, AgyReply, 3, stepMetaTimeIngest(t0 + 1)},
+		{7, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 2)},
+	}, [][]byte{
+		genBlobIngest("claude-sonnet-4-6", 1000, 0, 290000),
+	})
+	c2 := AgyConv{ID: "CONV-AUTH", Root: "/work/p", Modified: time.Unix(t0+10, 0).UnixMilli()}
+	if err := deps.IngestAgyConversationWithOverrides(src, c2, src2, tmp, Options{}, nil); err != nil {
+		t.Fatalf("IngestAgyConversationWithOverrides CONV-AUTH: %v", err)
+	}
+
+	var authKind, authVal string
+	if err := mdb.QueryRow(`SELECT kind, value FROM events WHERE session_id = 'CONV-AUTH' AND ref = 'search_db'`).Scan(&authKind, &authVal); err != nil || authKind != "compaction_planned" || authVal != "2" {
+		t.Fatalf("search_db event mutated: (%q, %q, %v)", authKind, authVal, err)
+	}
+	var fallbackCnt int
+	if err := mdb.QueryRow(`SELECT count(*) FROM events WHERE session_id = 'CONV-AUTH' AND ref LIKE 'agy_step:%'`).Scan(&fallbackCnt); err != nil || fallbackCnt != 0 {
+		t.Fatalf("expected 0 agy_step fallback rows when search_db exists, got %d (err=%v)", fallbackCnt, err)
+	}
+
+	// Session 3: gpt-oss-120b (128k budget, 85%=108,800) boundary + pre-reply checkpoint (0 tokens => planned).
+	src3 := writeAgyConvDBIngest(t, src, "CONV-GPT", [][]any{
+		{0, AgyUser, 3, stepMetaTimeIngest(t0)},
+		{1, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 1)},
+		{2, AgyReply, 3, stepMetaTimeIngest(t0 + 2)},
+		{3, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 3)},
+		{4, AgyReply, 3, stepMetaTimeIngest(t0 + 4)},
+		{5, AgyCheckpoint, 3, stepMetaTimeIngest(t0 + 5)},
+	}, [][]byte{
+		genBlobIngest("gpt-oss-120b", 1000, 0, 108799),
+		genBlobIngest("gpt-oss-120b", 1000, 0, 108800),
+	})
+	c3 := AgyConv{ID: "CONV-GPT", Root: "/work/p", Modified: time.Unix(t0+10, 0).UnixMilli()}
+	if err := deps.IngestAgyConversationWithOverrides(src, c3, src3, tmp, Options{}, nil); err != nil {
+		t.Fatalf("IngestAgyConversationWithOverrides CONV-GPT: %v", err)
+	}
+	for _, want := range []struct {
+		ref, kind string
+	}{
+		{"agy_step:1", "compaction_planned"},
+		{"agy_step:3", "compaction_planned"},
+		{"agy_step:5", "compaction_emergency"},
+	} {
+		var gotKind string
+		if err := mdb.QueryRow(`SELECT kind FROM events WHERE session_id = 'CONV-GPT' AND ref = ?`, want.ref).Scan(&gotKind); err != nil || gotKind != want.kind {
+			t.Fatalf("CONV-GPT %s kind = (%q, %v), want %q", want.ref, gotKind, err, want.kind)
+		}
 	}
 }

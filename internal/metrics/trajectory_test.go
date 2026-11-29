@@ -250,3 +250,98 @@ func TestTrajectoriesAndDigestPerModelKneeAndOverride(t *testing.T) {
 		t.Fatalf("digest = %+v err=%v, want Sessions=5 KneeExceeded=3", digest, err)
 	}
 }
+
+func TestTrajectoryPlannedVsEmergencyCompactions(t *testing.T) {
+	t.Parallel()
+	st, err := Open(filepath.Join(t.TempDir(), "metrics.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	t0 := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC).UnixMilli()
+	root := "/work/compacts"
+	mustExec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := st.db.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+
+	// P-ONLY: planned=2, emergency=0 -> NO EMERGENCY_COMPACTION anomaly.
+	// E-MIX: planned=1, emergency=2 -> EMERGENCY_COMPACTION anomaly.
+	// F-STEP: fallback agy_step rows (1 planned, 1 emergency) -> EMERGENCY_COMPACTION anomaly.
+	// Z-NONE: 0 compactions -> no compacts= rendered, no EMERGENCY_COMPACTION.
+	for i, sid := range []string{"P-ONLY", "E-MIX", "F-STEP", "Z-NONE"} {
+		ts := t0 + int64(i)*10_000
+		mustExec(`INSERT INTO sessions(id, vendor, project_root, model, started_at, ended_at) VALUES (?, 'agy', ?, 'gemini-4-neon-high', ?, ?)`,
+			sid, root, ts, ts+5000)
+		mustExec(`INSERT INTO steps(session_id, ext_id, ts, kind, context) VALUES (?, 'g1', ?, 'generation', 120000)`, sid, ts+1000)
+	}
+	mustExec(`INSERT INTO sessions(id, vendor, project_root, parent_id, agent_type, model, started_at, ended_at) VALUES ('SUB-EM', 'agy', ?, 'P-ONLY', 'builder', 'gemini-4-neon-high', ?, ?)`,
+		root, t0+2000, t0+4000)
+	mustExec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES
+		('P-ONLY', ?, 'compaction_planned', 'search_db', '2'),
+		('E-MIX', ?, 'compaction_planned', 'search_db', '1'),
+		('E-MIX', ?, 'compaction_emergency', 'search_db', '2'),
+		('F-STEP', ?, 'compaction_planned', 'agy_step:2', '1'),
+		('F-STEP', ?, 'compaction_emergency', 'agy_step:5', '1'),
+		('SUB-EM', ?, 'compaction_emergency', 'search_db', '1'),
+		('P-ONLY', ?, 'compaction_emergency', 'agy_step:99', '1')`,
+		t0+1500, t0+11500, t0+12500, t0+21500, t0+22500, t0+3500, t0+1600)
+
+	list, err := st.Trajectories(TrajectoryOptions{Project: root, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]SessionTrajectory{}
+	for _, tr := range list {
+		byID[tr.SessionID] = tr
+	}
+
+	p := byID["P-ONLY"]
+	if p.PlannedCompactions != 2 || p.EmergencyCompactions != 0 {
+		t.Fatalf("P-ONLY compactions = (%d, %d), want (2, 0)", p.PlannedCompactions, p.EmergencyCompactions)
+	}
+	if strings.Contains(strings.Join(p.Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("planned-only session emitted EMERGENCY_COMPACTION: %+v", p.Anomalies)
+	}
+	if len(p.Subagents) != 1 || p.Subagents[0].EmergencyCompactions != 1 || !strings.Contains(strings.Join(p.Subagents[0].Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("subagent compaction anomaly mismatch: %+v", p.Subagents)
+	}
+
+	em := byID["E-MIX"]
+	if em.PlannedCompactions != 1 || em.EmergencyCompactions != 2 || !strings.Contains(strings.Join(em.Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("E-MIX = %+v, want planned=1 emergency=2 EMERGENCY_COMPACTION", em)
+	}
+
+	fs := byID["F-STEP"]
+	if fs.PlannedCompactions != 1 || fs.EmergencyCompactions != 1 || !strings.Contains(strings.Join(fs.Anomalies, ","), "EMERGENCY_COMPACTION") {
+		t.Fatalf("F-STEP = %+v, want planned=1 emergency=1 EMERGENCY_COMPACTION", fs)
+	}
+
+	zn := byID["Z-NONE"]
+	if zn.PlannedCompactions != 0 || zn.EmergencyCompactions != 0 || len(zn.Anomalies) != 0 {
+		t.Fatalf("Z-NONE = %+v, want 0/0 and no anomalies", zn)
+	}
+
+	var jb bytes.Buffer
+	if err := WriteTrajectoriesJSON(&jb, []SessionTrajectory{em}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(jb.String(), `"plannedCompactions": 1`) || !strings.Contains(jb.String(), `"emergencyCompactions": 2`) {
+		t.Fatalf("JSON missing plannedCompactions/emergencyCompactions:\n%s", jb.String())
+	}
+
+	var tb bytes.Buffer
+	WriteTrajectoriesText(&tb, []SessionTrajectory{p, em, zn})
+	txt := tb.String()
+	for _, want := range []string{"compacts=2p/0e  [OK]", "compacts=1p/2e  [EMERGENCY_COMPACTION]", "compacts=0p/1e  [EMERGENCY_COMPACTION]"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("trajectory text missing %q:\n%s", want, txt)
+		}
+	}
+	if strings.Contains(txt, "Z-NONE") && strings.Contains(strings.Split(txt, "Z-NONE")[1], "compacts=") {
+		t.Errorf("Z-NONE rendered unexpected compacts=:\n%s", txt)
+	}
+}

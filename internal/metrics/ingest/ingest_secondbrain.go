@@ -279,7 +279,117 @@ func (d Deps) syncProjectSearchDB(root, dbPath, tmpDir string) error {
 	if err != nil {
 		return err
 	}
-	return d.upsertTurnVets(vets)
+	if err := d.upsertTurnVets(vets); err != nil {
+		return err
+	}
+	return d.syncSessionCompactionEvents(db)
+}
+
+type sessionCompactionRow struct {
+	sessionID string
+	planned   int
+	emergency int
+	compactAt int64
+}
+
+func (d Deps) syncSessionCompactionEvents(searchDB *sql.DB) error {
+	if d.DB == nil || searchDB == nil {
+		return nil
+	}
+	rows, err := readSessionMetaCompactions(searchDB)
+	if err != nil || len(rows) == 0 {
+		return err
+	}
+	tx, err := d.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, r := range rows {
+		if err := applySessionCompactionTx(tx, r); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func readSessionMetaCompactions(searchDB *sql.DB) ([]sessionCompactionRow, error) {
+	cols, err := searchSessionMetaCols(searchDB)
+	if err != nil || !cols["conversation_id"] || !cols["planned_compactions"] || !cols["emergency_compactions"] {
+		return nil, err
+	}
+	atExpr := "0"
+	if cols["planned_compact_at"] {
+		atExpr = "COALESCE(planned_compact_at, 0)"
+	}
+	rows, err := searchDB.Query(`SELECT conversation_id, COALESCE(planned_compactions, 0), COALESCE(emergency_compactions, 0), ` + atExpr + ` FROM session_meta`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []sessionCompactionRow
+	for rows.Next() {
+		var convID string
+		var planned, emergency int
+		var compactAt int64
+		if err := rows.Scan(&convID, &planned, &emergency, &compactAt); err != nil {
+			return nil, err
+		}
+		if sid := search.Printable(strings.TrimSpace(convID)); sid != "" {
+			out = append(out, sessionCompactionRow{sessionID: sid, planned: max(0, planned), emergency: max(0, emergency), compactAt: max(0, compactAt)})
+		}
+	}
+	return out, rows.Err()
+}
+
+func searchSessionMetaCols(db *sql.DB) (map[string]bool, error) {
+	rows, err := db.Query(`PRAGMA table_info(session_meta)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			return nil, err
+		}
+		cols[name] = true
+	}
+	return cols, rows.Err()
+}
+
+func applySessionCompactionTx(tx *sql.Tx, r sessionCompactionRow) error {
+	if r.planned == 0 && r.emergency == 0 {
+		_, err := tx.Exec(`DELETE FROM events WHERE session_id = ? AND kind IN ('compaction_planned', 'compaction_emergency') AND ref = 'search_db'`, r.sessionID)
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM events WHERE session_id = ? AND kind IN ('compaction_planned', 'compaction_emergency') AND ref LIKE 'agy_step:%'`, r.sessionID); err != nil {
+		return err
+	}
+	ts := r.compactAt * 1000
+	if ts <= 0 {
+		_ = tx.QueryRow(`SELECT COALESCE(ended_at, started_at, 0) FROM sessions WHERE id = ?`, r.sessionID).Scan(&ts)
+	}
+	if err := upsertCompactionKindTx(tx, r.sessionID, ts, "compaction_planned", r.planned); err != nil {
+		return err
+	}
+	return upsertCompactionKindTx(tx, r.sessionID, ts, "compaction_emergency", r.emergency)
+}
+
+func upsertCompactionKindTx(tx *sql.Tx, sid string, ts int64, kind string, count int) error {
+	if count <= 0 {
+		_, err := tx.Exec(`DELETE FROM events WHERE session_id = ? AND kind = ? AND ref = 'search_db'`, sid, kind)
+		return err
+	}
+	_, err := tx.Exec(
+		`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, ?, 'search_db', ?)
+		ON CONFLICT(session_id, kind, ref) DO UPDATE SET ts = excluded.ts, value = excluded.value`,
+		sid, ts, kind, strconv.Itoa(count),
+	)
+	return err
 }
 
 func readLedgerSavings(db *sql.DB) (map[turnKey]int, error) {
