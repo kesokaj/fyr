@@ -29,7 +29,7 @@ func rehydrateLiveTreeSummary(root string) (string, []string) {
 	if strings.TrimSpace(root) == "" {
 		return "", nil
 	}
-	st, err := guard.ComputeGoTreeState(root, nil)
+	st, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
 	if err != nil {
 		return "", nil
 	}

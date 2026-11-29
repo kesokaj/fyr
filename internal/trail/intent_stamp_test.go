@@ -277,4 +277,63 @@ func TestIntentStampLiveOnDisk(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("symlink parity", func(t *testing.T) {
+		t.Parallel()
+		repo, baseSt := setupRepo(t)
+		assertIntentStampSymlinkParity(t, repo, baseSt)
+	})
+}
+
+func mustReplaceStampTestSymlink(t *testing.T, linkPath, target string) {
+	t.Helper()
+	_ = os.Remove(linkPath)
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertIntentStampSymlinkParity(t *testing.T, repo string, baseSt IntentStamp) {
+	t.Helper()
+	linkPath, target := filepath.Join(repo, "link.go"), "a.go"
+	if err := os.Symlink(target, linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	st := baseSt
+	st.TouchedFiles = append(append([]IntentTouchedFile(nil), baseSt.TouchedFiles...), IntentTouchedFile{
+		Path: "link.go", SHA256: "SYMLINK:" + testSHA256Bytes([]byte(target)),
+	})
+	if !IsIntentStampLiveOnDisk(repo, st) {
+		t.Fatal("expected live stamp with matching symlink target digest")
+	}
+	bareSt := st
+	bareSt.TouchedFiles = append([]IntentTouchedFile(nil), st.TouchedFiles...)
+	bareSt.TouchedFiles[len(bareSt.TouchedFiles)-1].SHA256 = "SYMLINK"
+	if IsIntentStampLiveOnDisk(repo, bareSt) {
+		t.Fatal("expected false for bare SYMLINK marker when target is readable")
+	}
+	mustReplaceStampTestSymlink(t, linkPath, "other.go")
+	if IsIntentStampLiveOnDisk(repo, st) {
+		t.Fatal("expected false after symlink retargeted")
+	}
+	_ = os.Remove(linkPath)
+	mustWriteStampTestFile(t, linkPath, []byte(target))
+	if IsIntentStampLiveOnDisk(repo, st) {
+		t.Fatal("expected false when symlink replaced with regular file")
+	}
+	_ = os.Remove(linkPath)
+	if IsIntentStampLiveOnDisk(repo, st) {
+		t.Fatal("expected false when symlink removed")
+	}
+	assertIntentStampRegularReplacedBySymlink(t, repo, baseSt)
+}
+
+func assertIntentStampRegularReplacedBySymlink(t *testing.T, repo string, baseSt IntentStamp) {
+	t.Helper()
+	ext := filepath.Join(t.TempDir(), "ext.go")
+	mustWriteStampTestFile(t, ext, []byte("package a\nvar x = 1\n"))
+	mustReplaceStampTestSymlink(t, filepath.Join(repo, "a.go"), ext)
+	if IsIntentStampLiveOnDisk(repo, baseSt) {
+		t.Fatal("expected false when regular file replaced with symlink")
+	}
 }

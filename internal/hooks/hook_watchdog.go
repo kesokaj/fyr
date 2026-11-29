@@ -248,11 +248,11 @@ func isWatchdogExempt(dir string, in HookInput, normTool string) bool {
 	return !guard.HasSymlinkSegmentUnder(base, toolDir, target) && !guard.HasSymlinkSegmentUnder(canonBase, canonBase, filepath.FromSlash(resolved))
 }
 
-// IsWatchdogExemptBash reports whether a bash command is an allowed git/fyr commit-detach sequence.
+// IsWatchdogExemptBash reports whether a bash command consists solely of allowed git commit/detach or fyr recovery commands (git-check, check-intent, checkpoint).
 func IsWatchdogExemptBash(args map[string]any) bool {
 	_, cmd := guard.ExtractBashCmdArg(args)
 	segs := guard.SplitShellSegments(cmd)
-	if cmd == "" || len(segs) == 0 || guard.HasShellExpansionOutsideSingleQuotes(cmd) {
+	if cmd == "" || len(segs) == 0 || guard.HasShellExpansionOutsideSingleQuotes(cmd) || hasWatchdogShellVarOutsideSingleQuotes(cmd) {
 		return false
 	}
 	for _, seg := range segs {
@@ -263,7 +263,7 @@ func IsWatchdogExemptBash(args map[string]any) bool {
 			if !slices.Contains([]string{"status", "diff", "add", "commit"}, sub) && (sub != "checkout" || !slices.Contains(subArgs, "--detach")) {
 				return false
 			}
-		case cmdTok == "fyr" && isExemptFyrGitCheck(rest):
+		case cmdTok == "fyr" && isExemptFyrRecoveryCmd(rest):
 		default:
 			return false
 		}
@@ -271,14 +271,63 @@ func IsWatchdogExemptBash(args map[string]any) bool {
 	return true
 }
 
-func isExemptFyrGitCheck(args []string) bool {
+func isExemptFyrRecoveryCmd(args []string) bool {
 	for i := 0; i < len(args); i++ {
-		if !strings.HasPrefix(args[i], "-") {
-			return args[i] == "git-check"
+		a := args[i]
+		if a == "--" {
+			return false
 		}
-		if slices.Contains([]string{"--home", "--repo", "--dir", "-C"}, args[i]) && i+1 < len(args) {
+		if !strings.HasPrefix(a, "-") {
+			return a == "git-check" || a == "check-intent" || a == "checkpoint"
+		}
+		if slices.Contains([]string{"--home", "--repo", "--dir", "-C"}, a) && i+1 < len(args) {
 			i++
 		}
 	}
 	return false
+}
+
+func hasWatchdogShellVarOutsideSingleQuotes(cmd string) bool {
+	for i, q := 0, byte(0); i < len(cmd); i++ {
+		if q == '\'' || q == '$' {
+			i, q = readledger.AdvanceShellQuote(cmd, i, q)
+			continue
+		}
+		if q == '"' {
+			if cmd[i] == '$' && i+1 < len(cmd) && isWatchdogShellVarStart(cmd[i+1]) {
+				return true
+			}
+			i, q = readledger.AdvanceShellQuote(cmd, i, q)
+			continue
+		}
+		var hasVar bool
+		if i, q, hasVar = stepWatchdogShellVarUnquoted(cmd, i); hasVar {
+			return true
+		}
+	}
+	return false
+}
+
+func stepWatchdogShellVarUnquoted(cmd string, i int) (int, byte, bool) {
+	ch := cmd[i]
+	if ch == '\\' && i+1 < len(cmd) {
+		return i + 1, 0, false
+	}
+	if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
+		return i + 1, '$', false
+	}
+	if ch == '\'' || ch == '"' {
+		return i, ch, false
+	}
+	if ch == '#' && (i == 0 || strings.ContainsRune(" \t\n\r;|&(", rune(cmd[i-1]))) {
+		return readledger.SkipLineComment(cmd, i), 0, false
+	}
+	if ch == '$' && i+1 < len(cmd) && isWatchdogShellVarStart(cmd[i+1]) {
+		return i, 0, true
+	}
+	return i, 0, false
+}
+
+func isWatchdogShellVarStart(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || strings.ContainsRune("_{([@*#?-$!", rune(c))
 }

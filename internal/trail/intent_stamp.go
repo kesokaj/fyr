@@ -24,6 +24,8 @@ const (
 	maxIntentSmallGitB  = 64 << 10
 	maxIntentSymrefHops = 5
 	intentDeletedMarker = "DELETED"
+	intentSymlinkMarker = "SYMLINK"
+	intentSymlinkPrefix = "SYMLINK:"
 )
 
 // IntentTouchedFile records a repo-relative modified or deleted file digest.
@@ -177,14 +179,14 @@ func IsIntentStampLiveOnDisk(root string, st IntentStamp) bool {
 	}
 	defer fsRoot.Close()
 	for _, tf := range st.TouchedFiles {
-		if !intentStampMatchTouchedEntry(fsRoot, tf) {
+		if !intentStampMatchTouchedEntry(fsRoot, root, tf) {
 			return false
 		}
 	}
 	return true
 }
 
-func intentStampMatchTouchedEntry(fsRoot *os.Root, tf IntentTouchedFile) bool {
+func intentStampMatchTouchedEntry(fsRoot *os.Root, root string, tf IntentTouchedFile) bool {
 	local := filepath.FromSlash(tf.Path)
 	if tf.Path == "" || strings.Contains(tf.Path, "\\") || !filepath.IsLocal(local) {
 		return false
@@ -193,7 +195,18 @@ func intentStampMatchTouchedEntry(fsRoot *os.Root, tf IntentTouchedFile) bool {
 	if tf.SHA256 == intentDeletedMarker {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	if err != nil || !fi.Mode().IsRegular() {
+	if err != nil {
+		return false
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		got := intentSymlinkMarker
+		if target, lErr := os.Readlink(filepath.Join(root, local)); lErr == nil {
+			sum := sha256.Sum256([]byte(target))
+			got = intentSymlinkPrefix + hex.EncodeToString(sum[:])
+		}
+		return got == tf.SHA256
+	}
+	if !fi.Mode().IsRegular() {
 		return false
 	}
 	f, err := fsRoot.Open(local)
