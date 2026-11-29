@@ -133,7 +133,8 @@ func intentExpandUntrackedDir(ctx context.Context, top, dirRel string) ([]intent
 
 func intentIsExcludedPath(rel string) bool {
 	c := path.Clean(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "./"))
-	return c == "" || c == "." || c == ".agents/scratch" || strings.HasPrefix(c, ".agents/scratch/") || harness.SecretShaped(path.Base(c))
+	low := strings.ToLower(c)
+	return c == "" || c == "." || low == ".agents/scratch" || strings.HasPrefix(low, ".agents/scratch/") || harness.SecretShaped(path.Base(c))
 }
 
 func intentHashDirtyEntries(top string, entries []intentDirtyEntry, snap *intentDirtySnapshot) error {

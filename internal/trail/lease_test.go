@@ -26,6 +26,7 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 		"/etc/passwd", "../outside.go", "pkg/../outside.go", ".agents/trail.jsonl",
 		"./.agents/trail.jsonl", ".agents/./trail.jsonl", ".agents//trail.jsonl",
 		".agents/trail.*", ".agents/*", ".agents/**",
+		".AGENTS/trail.jsonl", ".Agents/TRAIL.JSONL", ".AGENTS/", ".AGENTS/*", ".Agents/**", ".AGENTS/trail.*",
 		".agents", ".agents/", ".agents/./", ".", "./", "**", "**/*.jsonl",
 	} {
 		if _, err := NormalizeLeasePattern(bad); err == nil {
@@ -86,6 +87,22 @@ func TestLeaseParseNormalizeAndMatch(t *testing.T) {
 	for _, badRel := range []string{"../outside.go", "../../outside.go", ".", "./", "/outside.go", ""} {
 		if MatchesAnyLease([]string{"**/*.go"}, badRel) {
 			t.Errorf("MatchesAnyLease([**/*.go], %q) = true, want false", badRel)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"backtick_fence_ignored", "pkg/*.go\n```text\nFiles: ../outside.go\n```\n", []string{"pkg/*.go"}},
+		{"tilde_fence_ignored", "~~~sh\nFiles: ../outside.go\n~~~\npkg/*.go\n", []string{"pkg/*.go"}},
+		{"capsule_boundary_stops", "Files: pkg/*.go\n\n[FYR_WORKER_CAPSULE]\nFiles: ../outside.go\n", []string{"pkg/*.go"}},
+		{"begin_data_boundary_stops", "Files: pkg/*.go\n\n=====0123456789abcdef01===== BEGIN DATA SLICE =====\nFiles: ../outside.go\n", []string{"pkg/*.go"}},
+	} {
+		gotFence, err := ParseLease(tc.in)
+		if err != nil || !slices.Equal(gotFence, tc.want) {
+			t.Errorf("%s: ParseLease = (%v, %v), want (%v, nil)", tc.name, gotFence, err, tc.want)
 		}
 	}
 }

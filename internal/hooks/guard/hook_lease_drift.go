@@ -45,8 +45,7 @@ func CheckWorkerLeaseDriftCtx(ctx context.Context, in LeaseDriftInput) string {
 	if in.Root == "" || !leaseDriftIsIsolatedWorker(in) {
 		return ""
 	}
-	prompt := leaseDriftResolvePrompt(ctx, in)
-	patterns, invalidHeader := leaseDriftExtractPatterns(prompt)
+	patterns, invalidHeader := leaseDriftResolvePatterns(ctx, in)
 	if invalidHeader {
 		return "[LEASE_DRIFT] worker Files: lease contains no valid allowed paths; fix lease or escalate."
 	}
@@ -89,61 +88,81 @@ func leaseDriftIsIsolatedWorker(in LeaseDriftInput) bool {
 	return r != "" && !strings.EqualFold(r, "main")
 }
 
-func leaseDriftResolvePrompt(ctx context.Context, in LeaseDriftInput) string {
+func leaseDriftResolvePatterns(ctx context.Context, in LeaseDriftInput) ([]string, bool) {
 	if strings.TrimSpace(in.LastUserInput) != "" {
-		return in.LastUserInput
+		if pats, inv, hasHdr := leaseDriftExtractPatterns(in.LastUserInput); hasHdr {
+			return pats, inv
+		}
+	}
+	db, cleanup := leaseDriftOpenHistoryDB(in)
+	if db == nil {
+		return nil, false
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+	return leaseDriftQueryHistoryPatterns(ctx, db, in.ConversationID)
+}
+
+func leaseDriftOpenHistoryDB(in LeaseDriftInput) (*sql.DB, func()) {
+	if in.Root == "" {
+		return nil, nil
 	}
 	if in.DB != nil && (in.WDStoreRoot == "" || SameAutoInitPath(in.WDStoreRoot, in.Root)) {
-		if row, err := vet.LastHistoryCtx(ctx, in.DB, in.ConversationID, 0); err == nil && row != nil && strings.TrimSpace(row.RawPrompt) != "" {
-			return row.RawPrompt
-		}
+		return in.DB, nil
 	}
-	if row := readLatestVetHistoryFast(in.Root, in.ConversationID, in.OpenLedgerDB); row != nil {
-		return row.RawPrompt
+	if in.OpenLedgerDB == nil || trail.CheckScratchNoSymlinks(in.Root) != nil || !IsRegularFileFast(ProjectDB(in.Root)) {
+		return nil, nil
 	}
-	return ""
+	db, cleanup, err := in.OpenLedgerDB(in.Root)
+	if err != nil || db == nil {
+		return nil, nil
+	}
+	return db, cleanup
 }
 
-func leaseDriftExtractPatterns(prompt string) ([]string, bool) {
-	stripped := vet.StripAnySandboxPreamble(prompt)
-	if stripped == "" || !vet.IsWorkerBriefPrompt(stripped) {
+func leaseDriftQueryHistoryPatterns(ctx context.Context, db *sql.DB, convID string) ([]string, bool) {
+	rows, err := db.QueryContext(ctx, `SELECT raw_prompt FROM vet_history WHERE conversation_id = ? ORDER BY turn_num ASC`, readledger.NormalizeConvID(convID))
+	if err != nil {
 		return nil, false
 	}
-	headerFiles, hasHeader := ParseWorkerFilesHeader(stripped)
-	if !hasHeader || len(headerFiles) == 0 {
-		return nil, false
-	}
-	if parsed, err := trail.ParseLease(stripped); err == nil {
-		if cleaned := leaseDriftCleanPatterns(parsed); len(cleaned) > 0 {
-			return cleaned, false
-		}
-	}
-	if fallback := leaseDriftNormalizeFallback(headerFiles); len(fallback) > 0 {
-		return fallback, false
-	}
-	return nil, true
-}
-
-func leaseDriftCleanPatterns(raw []string) []string {
-	out := make([]string, 0, len(raw))
-	for _, p := range raw {
-		low := strings.ToLower(strings.TrimSpace(p))
-		if low == "" || low == "none" || low == "<none>" || low == "(none)" {
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) != nil {
 			continue
 		}
-		out = append(out, p)
-	}
-	return out
-}
-
-func leaseDriftNormalizeFallback(files []string) []string {
-	out := make([]string, 0, len(files))
-	for _, f := range files {
-		if clean, err := trail.NormalizeLeasePattern(f); err == nil && clean != "" {
-			out = append(out, clean)
+		if pats, inv, hasHdr := leaseDriftExtractPatterns(raw); hasHdr {
+			return pats, inv
 		}
 	}
-	return out
+	return nil, false
+}
+
+func leaseDriftExtractPatterns(prompt string) ([]string, bool, bool) {
+	stripped := vet.StripAnySandboxPreamble(prompt)
+	if stripped == "" || !vet.IsWorkerBriefPrompt(stripped) {
+		return nil, false, false
+	}
+	rawTokens, hasHeader := extractWorkerFilesHeaderTokens(stripped)
+	if !hasHeader {
+		return nil, false, false
+	}
+	if len(rawTokens) == 0 {
+		return nil, false, true
+	}
+	valid := make([]string, 0, len(rawTokens))
+	seen := make(map[string]bool, len(rawTokens))
+	for _, tok := range rawTokens {
+		if clean, err := trail.NormalizeLeasePattern(tok); err == nil && clean != "" && !seen[clean] {
+			seen[clean] = true
+			valid = append(valid, clean)
+		}
+	}
+	if len(valid) > 0 {
+		return valid, false, true
+	}
+	return nil, true, true
 }
 
 func leaseDriftRelBase(in LeaseDriftInput) string {

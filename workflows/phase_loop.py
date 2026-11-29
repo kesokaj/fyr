@@ -336,10 +336,14 @@ def _builder_standing_prompt(plan_id, phase_name, s):
 
 def _builder_round1_prompt(s):
     vcmd = s["verify_cmd"] or "scoped gofmt, go vet, and go test -race"
-    return f"Round 1 slice `{s['id']}`.\nGoal: {s['goal']}\nBranch: `{s['branch']}`\nArtifact: `.agents/scratch/agents/builder-{s['id']}.md` (`IN PROGRESS` -> `COMPLETE`).\nVerify: `{vcmd}`, commit with zero trailers, detach HEAD, call `finish`."
+    return (
+        f"Files: {', '.join(s['files'])}\n"
+        f"Round 1 slice `{s['id']}`.\nGoal: {s['goal']}\nBranch: `{s['branch']}`\nArtifact: `.agents/scratch/agents/builder-{s['id']}.md` (`IN PROGRESS` -> `COMPLETE`).\nVerify: `{vcmd}`, commit with zero trailers, detach HEAD, call `finish`."
+    )
 
 def _builder_round2_prompt(s, packet):
     return (
+        f"Files: {', '.join(s['files'])}\n"
         f"Round {packet['round'] + 1} Defect Packet for slice `{s['id']}` (branch `{s['branch']}`).\n"
         "Fix every finding strictly inside `Files:`, add a failing-first regression test per defect, re-verify, commit (zero trailers), detach HEAD, and call `finish`.\n\n"
         f"```json\n{json.dumps(packet, indent=2)}\n```"

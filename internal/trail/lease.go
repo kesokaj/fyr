@@ -14,23 +14,40 @@ const leaseForbiddenTrailPath = ".agents/trail.jsonl"
 // `Files:` / `Lease:` sections.
 func ParseLease(text string) ([]string, error) {
 	var out []string
+	mdClose := ""
 	inFiles := false
 	hasFilesHeader := leaseHasFilesSection(text)
 	for _, raw := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(raw)
+		var skip, stop bool
+		mdClose, skip, stop = leaseCheckFenceOrStop(line, mdClose)
+		if stop {
+			break
+		}
+		if skip {
+			continue
+		}
 		handled, keepIn, items := leaseParseLine(line, hasFilesHeader, inFiles)
 		inFiles = keepIn
 		if !handled {
 			continue
 		}
-		for _, item := range items {
-			clean, err := NormalizeLeasePattern(item)
-			if err != nil {
-				return nil, err
-			}
-			if clean != "" {
-				out = append(out, clean)
-			}
+		var err error
+		if out, err = leaseNormalizeTokens(items, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func leaseNormalizeTokens(items, out []string) ([]string, error) {
+	for _, item := range items {
+		clean, err := NormalizeLeasePattern(item)
+		if err != nil {
+			return nil, err
+		}
+		if clean != "" {
+			out = append(out, clean)
 		}
 	}
 	return out, nil
@@ -125,12 +142,56 @@ func leaseParseHeader(line string) (string, bool) {
 }
 
 func leaseHasFilesSection(text string) bool {
+	mdClose := ""
 	for _, raw := range strings.Split(text, "\n") {
-		if _, ok := leaseParseHeader(strings.TrimSpace(raw)); ok {
+		line := strings.TrimSpace(raw)
+		var skip, stop bool
+		mdClose, skip, stop = leaseCheckFenceOrStop(line, mdClose)
+		if stop {
+			return false
+		}
+		if skip {
+			continue
+		}
+		if _, ok := leaseParseHeader(line); ok {
 			return true
 		}
 	}
 	return false
+}
+
+func leaseToggleMarkdownFence(trimmed, curClose string) (string, bool) {
+	if curClose != "" {
+		if strings.HasPrefix(trimmed, curClose) && strings.TrimLeft(trimmed, string(curClose[0])) == "" {
+			return "", true
+		}
+		return curClose, false
+	}
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return "", false
+	}
+	ch := trimmed[0]
+	rest := strings.TrimLeft(trimmed, string(ch))
+	n := len(trimmed) - len(rest)
+	if n < 3 || (ch == '`' && strings.ContainsRune(rest, '`')) {
+		return "", false
+	}
+	return strings.Repeat(string(ch), n), true
+}
+
+func leaseIsUntrustedBoundary(trimmed string) bool {
+	return strings.EqualFold(trimmed, "[fyr_worker_capsule]") ||
+		(strings.HasPrefix(trimmed, "=====") && strings.Contains(strings.ToLower(trimmed), " begin data "))
+}
+
+func leaseCheckFenceOrStop(trimmed, mdClose string) (string, bool, bool) {
+	if next, toggled := leaseToggleMarkdownFence(trimmed, mdClose); toggled {
+		return next, true, false
+	}
+	if mdClose != "" {
+		return mdClose, true, false
+	}
+	return mdClose, false, leaseIsUntrustedBoundary(trimmed)
 }
 
 func leaseParseLine(line string, hasHeader, inFiles bool) (bool, bool, []string) {
@@ -180,11 +241,12 @@ func leaseSplitTokens(s string) []string {
 }
 
 func leaseMatchesForbiddenTrail(pat string) bool {
-	clean := strings.TrimSuffix(pat, "/")
+	low := strings.ToLower(pat)
+	clean := strings.TrimSuffix(low, "/")
 	if clean == ".agents" || clean == leaseForbiddenTrailPath {
 		return true
 	}
-	return MatchLeasePattern(pat, leaseForbiddenTrailPath)
+	return MatchLeasePattern(low, leaseForbiddenTrailPath)
 }
 
 func leaseMatchSegments(pats, segs []string) bool {

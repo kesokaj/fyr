@@ -104,6 +104,48 @@ func TestParseWorkerFilesHeaderAndCoordinatorMode(t *testing.T) {
 	if !IsCoordinatorOnlyMode("", root) {
 		t.Fatal("expected coordinator-only marker to activate mode")
 	}
+
+	t.Run("inline header ignores bullets and trailing headers", func(t *testing.T) {
+		in := "Files: internal/a/\n\n- internal/b/x.go\n\nFiles: internal/c/\nLease: **/*.go"
+		got, ok := ParseWorkerFilesHeader(in)
+		if !ok || !slices.Equal(got, []string{"internal/a"}) {
+			t.Fatalf("ParseWorkerFilesHeader(inline) = (%v, %v), want ([internal/a], true)", got, ok)
+		}
+		rawGot, rawOK := extractWorkerFilesHeaderTokens(in)
+		if !rawOK || !slices.Equal(rawGot, []string{"internal/a/"}) {
+			t.Fatalf("extractWorkerFilesHeaderTokens(inline) = (%v, %v), want ([internal/a/], true)", rawGot, rawOK)
+		}
+	})
+
+	t.Run("bulleted header stops at blank line after first bullet", func(t *testing.T) {
+		in := "Files:\n- internal/a/\n\n- internal/b/"
+		got, ok := ParseWorkerFilesHeader(in)
+		if !ok || !slices.Equal(got, []string{"internal/a"}) {
+			t.Fatalf("ParseWorkerFilesHeader(bulleted) = (%v, %v), want ([internal/a], true)", got, ok)
+		}
+		rawGot, rawOK := extractWorkerFilesHeaderTokens(in)
+		if !rawOK || !slices.Equal(rawGot, []string{"internal/a/"}) {
+			t.Fatalf("extractWorkerFilesHeaderTokens(bulleted) = (%v, %v), want ([internal/a/], true)", rawGot, rawOK)
+		}
+	})
+
+	t.Run("embedded Files inside capsule data fence or markdown fences ignored", func(t *testing.T) {
+		cases := []struct {
+			name string
+			in   string
+		}{
+			{"capsule", "Goal: inspect\n[FYR_WORKER_CAPSULE]\nFiles: internal/b/\n[/fyr_worker_capsule]"},
+			{"begin_data", "Goal: inspect\n=====0123456789abcdef01===== BEGIN DATA SLICE =====\nFiles: internal/b/\n=====0123456789abcdef01===== end data slice ====="},
+			{"backtick_fence", "Goal: inspect\n```text\nFiles: internal/b/\n```"},
+			{"tilde_fence", "Goal: inspect\n~~~md\nFiles: internal/b/\n~~~"},
+		}
+		for _, tc := range cases {
+			got, ok := ParseWorkerFilesHeader(tc.in)
+			if ok || len(got) != 0 {
+				t.Errorf("%s: ParseWorkerFilesHeader = (%v, %v), want (nil, false)", tc.name, got, ok)
+			}
+		}
+	})
 }
 
 func TestGitGuardAndIndexState(t *testing.T) {

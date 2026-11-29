@@ -121,6 +121,12 @@ esac`
 		if len(bCalls) != 2 || bCalls[0].AgentID != bCalls[1].AgentID || bCalls[0].Turn != 1 || bCalls[1].Turn != 2 {
 			t.Fatalf("round-2 must reuse SAME stateful builder: %+v", bCalls)
 		}
+		if !strings.HasPrefix(bCalls[0].Prompt, "Files: internal/alpha/*.go\n") {
+			t.Fatalf("round-1 prompt must start with Files: lease header:\n%s", bCalls[0].Prompt)
+		}
+		if !strings.HasPrefix(bCalls[1].Prompt, "Files: internal/alpha/*.go\n") {
+			t.Fatalf("round-2 prompt must start with Files: lease header:\n%s", bCalls[1].Prompt)
+		}
 		if !strings.Contains(bCalls[1].Prompt, "Defect Packet") || !strings.Contains(bCalls[1].Prompt, "error_hash") || !strings.Contains(bCalls[1].Prompt, "missing nil guard in Parse") {
 			t.Fatalf("round-2 prompt missing structured DefectPacket:\n%s", bCalls[1].Prompt)
 		}
@@ -476,6 +482,9 @@ func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
 			t.Fatalf("status=%v calls=%d, want PASS in 2 rounds (%+v)", res.Output["status"], len(res.Calls), res.Output)
 		}
 		p2 := res.Calls[1].Prompt
+		if !strings.HasPrefix(p2, "Files: internal/alpha/*.go\n") {
+			t.Fatalf("intent round-2 prompt must start with Files: lease header:\n%s", p2)
+		}
 		for _, want := range []string{
 			"Defect Packet", `"source": "intent"`, "error_hash",
 			"[intent] edited parser instead of validator",

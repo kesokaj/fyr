@@ -689,4 +689,48 @@ func TestCheckIntentStagedRevertedAndScopeCache(t *testing.T) {
 			t.Fatalf("run 8 (changed pivotFiles) should miss cache: err=%v calls=%d rep=%+v", err, calls, rep8)
 		}
 	})
+
+	t.Run("mixed-case .agents/scratch paths excluded in helper and dirty CheckIntent", func(t *testing.T) {
+		for _, p := range []string{".Agents/Scratch/secret.txt", ".AGENTS/SCRATCH/note.md", ".Agents/Scratch", "./.AGENTS/Scratch/x.txt"} {
+			if !intentIsExcludedPath(p) {
+				t.Errorf("intentIsExcludedPath(%q) = false, want true", p)
+			}
+		}
+
+		r := initTestGoRepo(t)
+		writeFile(t, filepath.Join(r, ".Agents", "Scratch", "secret.txt"), "mixed-case-scratch-one\n")
+		writeFile(t, filepath.Join(r, ".AGENTS", "SCRATCH", "note.md"), "mixed-case-scratch-two\n")
+		onlyCalls := 0
+		repOnly, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Only mixed-case scratch",
+			JudgeRunner: func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error) {
+				onlyCalls++
+				return IntentJudgeResult{}, nil
+			},
+		})
+		if err != nil || !repOnly.OK || repOnly.Verdict != "ALIGNED" || repOnly.Summary != "no changes to evaluate" || onlyCalls != 0 {
+			t.Fatalf("dirty mixed-case scratch only failed: err=%v calls=%d rep=%+v", err, onlyCalls, repOnly)
+		}
+
+		writeFile(t, filepath.Join(r, "main.go"), "package main\nfunc Add(a, b int) int { return a + b + 2 }\nfunc main() {}\n")
+		var gotReq IntentJudgeRequest
+		repMixed, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Update Add",
+			JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+				gotReq = req
+				return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+			},
+		})
+		if err != nil || !repMixed.OK || repMixed.Verdict != "ALIGNED" {
+			t.Fatalf("dirty mixed CheckIntent failed: err=%v rep=%+v", err, repMixed)
+		}
+		if !strings.Contains(gotReq.Diff, "main.go") {
+			t.Fatalf("dirty diff missing main.go:\n%s", gotReq.Diff)
+		}
+		for _, forbid := range []string{".Agents/Scratch", ".AGENTS/SCRATCH", "mixed-case-scratch-one", "mixed-case-scratch-two"} {
+			if strings.Contains(gotReq.Diff+gotReq.UntrackedPreview, forbid) {
+				t.Errorf("dirty request leaked excluded scratch %q:\ndiff=%s\nuntracked=%s", forbid, gotReq.Diff, gotReq.UntrackedPreview)
+			}
+		}
+	})
 }

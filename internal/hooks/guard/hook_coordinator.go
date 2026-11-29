@@ -67,42 +67,125 @@ func ResolveExplicitHookDirs(in CoordinatorInput) (string, string) {
 	return "", firstDir
 }
 
-// ParseWorkerFilesHeader extracts leased file paths from a worker brief's Files: header.
-func ParseWorkerFilesHeader(prompt string) ([]string, bool) {
-	var files []string
-	seen := map[string]bool{}
-	hasHeader, inBullets := false, false
-	for _, raw := range strings.Split(strings.ReplaceAll(prompt, "\r\n", "\n"), "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(strings.ToLower(line), "files:") {
-			hasHeader = true
-			rest := strings.TrimSpace(line[len("files:"):])
-			inBullets = rest == ""
-			appendWorkerFileTokens(rest, seen, &files)
-			continue
+func coordToggleMarkdownFence(trimmed, curClose string) (string, bool) {
+	if curClose != "" {
+		if strings.HasPrefix(trimmed, curClose) && strings.TrimLeft(trimmed, string(curClose[0])) == "" {
+			return "", true
 		}
-		inBullets = stepWorkerFilesBullet(line, inBullets, seen, &files)
+		return curClose, false
 	}
-	return files, hasHeader
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return "", false
+	}
+	ch := trimmed[0]
+	rest := strings.TrimLeft(trimmed, string(ch))
+	n := len(trimmed) - len(rest)
+	if n < 3 || (ch == '`' && strings.ContainsRune(rest, '`')) {
+		return "", false
+	}
+	return strings.Repeat(string(ch), n), true
 }
 
-func appendWorkerFileTokens(rest string, seen map[string]bool, files *[]string) {
-	for _, part := range strings.FieldsFunc(rest, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
-		addWorkerFileToken(part, seen, files)
-	}
+func coordIsUntrustedPromptBoundary(trimmed string) bool {
+	return strings.EqualFold(trimmed, "[fyr_worker_capsule]") ||
+		(strings.HasPrefix(trimmed, "=====") && strings.Contains(strings.ToLower(trimmed), " begin data "))
 }
 
-func stepWorkerFilesBullet(line string, inBullets bool, seen map[string]bool, files *[]string) bool {
-	if inBullets && (strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ")) {
-		if fields := strings.Fields(line[2:]); len(fields) > 0 {
-			addWorkerFileToken(fields[0], seen, files)
-		}
-		return true
+func coordCheckFenceOrStop(trimmed, mdClose string, hasHeader bool) (string, bool, bool) {
+	if next, toggled := coordToggleMarkdownFence(trimmed, mdClose); toggled {
+		return next, true, hasHeader && next != ""
 	}
-	if line != "" {
+	if mdClose != "" {
+		return mdClose, true, false
+	}
+	return mdClose, false, coordIsUntrustedPromptBoundary(trimmed)
+}
+
+func coordCleanWorkerHeaderToken(tok string) string {
+	clean := strings.Trim(strings.TrimSpace(tok), "`'\",;()[]")
+	low := strings.ToLower(clean)
+	if clean == "" || low == "none" || low == "<none>" || low == "(none)" {
+		return ""
+	}
+	return clean
+}
+
+func coordAppendWorkerHeaderTokens(out []string, raw string, splitSpace bool) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || (splitSpace && (r == ' ' || r == '\t'))
+	})
+	for _, part := range parts {
+		if tok := coordCleanWorkerHeaderToken(part); tok != "" {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func coordStepWorkerHeaderBullets(trimmed string, sawBullet *bool, out *[]string) bool {
+	if trimmed == "" {
+		return !*sawBullet
+	}
+	if !strings.HasPrefix(trimmed, "- ") && !strings.HasPrefix(trimmed, "* ") {
 		return false
 	}
-	return inBullets
+	*sawBullet = true
+	if fields := strings.Fields(trimmed[2:]); len(fields) > 0 {
+		*out = coordAppendWorkerHeaderTokens(*out, fields[0], false)
+	}
+	return true
+}
+
+func coordStepWorkerHeaderLine(trimmed string, hasHeader, inBullets, sawBullet *bool, out *[]string) bool {
+	if *inBullets {
+		return coordStepWorkerHeaderBullets(trimmed, sawBullet, out)
+	}
+	if !strings.HasPrefix(strings.ToLower(trimmed), "files:") {
+		return true
+	}
+	*hasHeader = true
+	rest := strings.TrimSpace(trimmed[len("files:"):])
+	if rest != "" {
+		*out = coordAppendWorkerHeaderTokens(*out, rest, true)
+		return false
+	}
+	*inBullets = true
+	return true
+}
+
+func extractWorkerFilesHeaderTokens(prompt string) ([]string, bool) {
+	var tokens []string
+	mdClose := ""
+	hasHeader, inBullets, sawBullet := false, false, false
+	for _, raw := range strings.Split(strings.ReplaceAll(prompt, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(raw)
+		var skip, stop bool
+		mdClose, skip, stop = coordCheckFenceOrStop(trimmed, mdClose, hasHeader)
+		if stop {
+			break
+		}
+		if skip {
+			continue
+		}
+		if !coordStepWorkerHeaderLine(trimmed, &hasHeader, &inBullets, &sawBullet, &tokens) {
+			break
+		}
+	}
+	return tokens, hasHeader
+}
+
+// ParseWorkerFilesHeader extracts leased file paths from a worker brief's Files: header.
+func ParseWorkerFilesHeader(prompt string) ([]string, bool) {
+	tokens, hasHeader := extractWorkerFilesHeaderTokens(prompt)
+	if !hasHeader {
+		return nil, false
+	}
+	var files []string
+	seen := map[string]bool{}
+	for _, tok := range tokens {
+		addWorkerFileToken(tok, seen, &files)
+	}
+	return files, true
 }
 
 func addWorkerFileToken(tok string, seen map[string]bool, files *[]string) {
