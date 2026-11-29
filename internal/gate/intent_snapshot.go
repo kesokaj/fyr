@@ -35,20 +35,20 @@ type intentDirtySnapshot struct {
 }
 
 func intentSnapshotDirtyTree(ctx context.Context, top string) (intentDirtySnapshot, error) {
-	head, err := gitLine(ctx, top, "rev-parse", "--verify", "HEAD")
+	head, err := gitLine(ctx, top, "--no-optional-locks", "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return intentDirtySnapshot{}, refusef("resolve HEAD: %v", err)
 	}
-	branch, _ := gitLine(ctx, top, "symbolic-ref", "--short", "-q", "HEAD")
-	gitDir, err := gitLine(ctx, top, "rev-parse", "--path-format=absolute", "--absolute-git-dir")
+	branch, _ := gitLine(ctx, top, "--no-optional-locks", "symbolic-ref", "--short", "-q", "HEAD")
+	gitDir, err := gitLine(ctx, top, "--no-optional-locks", "rev-parse", "--path-format=absolute", "--absolute-git-dir")
 	if err != nil {
 		return intentDirtySnapshot{}, refusef("resolve git-dir: %v", err)
 	}
-	gitIdxSHA, err := intentGitIndexSHA256(gitDir)
+	statusOut, err := gitBytes(ctx, top, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=normal")
 	if err != nil {
 		return intentDirtySnapshot{}, err
 	}
-	statusOut, err := gitBytes(ctx, top, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+	gitIdxSHA, err := intentGitIndexSHA256(gitDir)
 	if err != nil {
 		return intentDirtySnapshot{}, err
 	}
@@ -118,7 +118,7 @@ func intentExpandUntrackedDir(ctx context.Context, top, dirRel string) ([]intent
 	if intentIsExcludedPath(dirRel) {
 		return nil, nil
 	}
-	out, err := gitBytes(ctx, top, "ls-files", "-z", "-o", "--exclude-standard", "--", dirRel)
+	out, err := gitBytes(ctx, top, "--no-optional-locks", "ls-files", "-z", "-o", "--exclude-standard", "--", dirRel)
 	if err != nil {
 		return nil, err
 	}
@@ -192,23 +192,42 @@ func intentDigestFile(fsRoot *os.Root, top, rel string) string {
 	return "ERR:read"
 }
 
+func intentGitDiffArgs(stat, isDirtyHEAD bool, refArgs, tailArgs []string) []string {
+	args := []string{"--no-optional-locks", "-c", "core.quotePath=false"}
+	if isDirtyHEAD {
+		// diff-index avoids git diff's unconditional .git/index stat-cache rewrite even under --no-optional-locks.
+		mode := "-p"
+		if stat {
+			mode = "--stat"
+		}
+		args = append(args, "diff-index", mode, "-M")
+	} else {
+		args = append(args, "diff")
+		if stat {
+			args = append(args, "--stat")
+		}
+	}
+	args = append(args, "--no-color", "--no-ext-diff")
+	args = append(args, refArgs...)
+	return append(args, tailArgs...)
+}
+
 func intentGitDiffAndStat(ctx context.Context, root string, refArgs, tailArgs []string) (string, string, error) {
-	baseArgs := append([]string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff"}, refArgs...)
-	out, err := gitBytes(ctx, root, append(baseArgs, tailArgs...)...)
+	isDirtyHEAD := len(refArgs) == 1 && refArgs[0] == "HEAD"
+	out, err := gitBytes(ctx, root, intentGitDiffArgs(false, isDirtyHEAD, refArgs, tailArgs)...)
 	if err != nil {
 		return "", "", err
 	}
-	if len(out) == 0 && len(refArgs) == 1 && refArgs[0] == "HEAD" {
-		cachedArgs := append([]string{"-c", "core.quotePath=false", "diff", "--cached", "--no-color", "--no-ext-diff"}, tailArgs...)
+	if len(out) == 0 && isDirtyHEAD {
+		cachedArgs := intentGitDiffArgs(false, false, []string{"--cached"}, tailArgs)
 		if cached, cErr := gitBytes(ctx, root, cachedArgs...); cErr == nil && len(cached) > 0 {
-			out, refArgs = cached, []string{"--cached"}
+			out, refArgs, isDirtyHEAD = cached, []string{"--cached"}, false
 		}
 	}
 	if len(out) <= maxGateJudgeDiffBytes/4 {
 		return string(out), "", nil
 	}
-	sArgs := append([]string{"-c", "core.quotePath=false", "diff", "--stat", "--no-color", "--no-ext-diff"}, refArgs...)
-	statOut, sErr := gitBytes(ctx, root, append(sArgs, tailArgs...)...)
+	statOut, sErr := gitBytes(ctx, root, intentGitDiffArgs(true, isDirtyHEAD, refArgs, tailArgs)...)
 	if sErr != nil {
 		return "", "", sErr
 	}
@@ -229,7 +248,7 @@ func intentExcludePathspecs(excluded []string) []string {
 }
 
 func intentBranchDiffPathspecs(ctx context.Context, root, mergeBase, head string) ([]string, error) {
-	out, err := gitBytes(ctx, root, "-c", "core.quotePath=false", "diff", "--name-only", "-z", mergeBase+".."+head)
+	out, err := gitBytes(ctx, root, "--no-optional-locks", "-c", "core.quotePath=false", "diff", "--name-only", "-z", mergeBase+".."+head)
 	if err != nil {
 		return nil, err
 	}

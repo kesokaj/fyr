@@ -513,6 +513,67 @@ func TestCheckIntentEdgeCasesAndGuards(t *testing.T) {
 			t.Fatalf("stamp missing DELETED marker for gone.txt: %+v", st.TouchedFiles)
 		}
 	})
+
+	t.Run("stale stat cache does not mutate git index or invalidate DRIFT stamp", func(t *testing.T) {
+		r := initTestGoRepo(t)
+		writeFile(t, filepath.Join(r, "clean.go"), "package main\nfunc Clean() {}\n")
+		writeFile(t, filepath.Join(r, "dirty.go"), "package main\nfunc Dirty() int { return 1 }\n")
+		runGit(t, r, "add", "clean.go", "dirty.go")
+		runGit(t, r, "commit", "-m", "add clean and dirty")
+
+		past := time.Now().Add(-5 * time.Second)
+		if err := os.Chtimes(filepath.Join(r, "clean.go"), past, past); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(r, "dirty.go"), "package main\nfunc Dirty() int { return 2 }\n")
+
+		readIndexSHA := func() string {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(r, ".git", "index"))
+			if err != nil {
+				t.Fatalf("read .git/index: %v", err)
+			}
+			sum := sha256.Sum256(data)
+			return hex.EncodeToString(sum[:])
+		}
+		preIdxSHA := readIndexSHA()
+
+		calls := 0
+		runner := func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			calls++
+			return IntentJudgeResult{Model: req.Model, Verdict: "DRIFT", Confidence: "high", Summary: "dirty.go drifted"}, nil
+		}
+		rep1, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Only touch clean.go",
+			JudgeRunner: runner,
+		})
+		if err != nil || rep1.OK || rep1.Verdict != "DRIFT" || rep1.Cached || calls != 1 {
+			t.Fatalf("first CheckIntent failed: err=%v calls=%d rep=%+v", err, calls, rep1)
+		}
+
+		postIdxSHA := readIndexSHA()
+		if postIdxSHA != preIdxSHA {
+			t.Errorf(".git/index mutated during CheckIntent: pre=%s post=%s", preIdxSHA, postIdxSHA)
+		}
+		st, err := trail.ReadIntentStamp(r)
+		if err != nil {
+			t.Fatalf("ReadIntentStamp failed: %v", err)
+		}
+		if st.GitIndexSHA256 != postIdxSHA {
+			t.Errorf("stamp GitIndexSHA256 = %s, want %s", st.GitIndexSHA256, postIdxSHA)
+		}
+		if !trail.IsIntentStampLiveOnDisk(r, st) {
+			t.Errorf("IsIntentStampLiveOnDisk returned false for fresh stamp %+v", st)
+		}
+
+		rep2, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: r, Home: home, Model: "m-judge", Intent: "Only touch clean.go",
+			JudgeRunner: runner,
+		})
+		if err != nil || rep2.OK || rep2.Verdict != "DRIFT" || !rep2.Cached || calls != 1 {
+			t.Fatalf("second CheckIntent did not hit cache: err=%v calls=%d rep=%+v", err, calls, rep2)
+		}
+	})
 }
 
 func TestIntentFilesCleanOfSecretPatterns(t *testing.T) {
