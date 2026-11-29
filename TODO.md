@@ -7,12 +7,11 @@
 
 ## Now
 
-- **Wave 3 (Phase 3) — `fyr check-intent` CLI Verb, Help, CLI Docs & Live Workflow CLI Test (`PLAN-2026-11-28-2359-plan-autonomous-mid-flight-intent-drift-checking`, `ADR-539`):**
-  - [ ] Phase 3: Add `cmd/fyr/verb_check_intent.go` (`35/35`), register guarded verb, update help/verb counts/ingest list, regenerate `docs/cli-reference.md`, and add CLI + compiled-binary `phase_loop.py` integration tests
+- **Wave 4 (Phases 4A + 4B) — Docs, Skills, Spec Sync, Verification, Reviews & Close (`PLAN-2026-11-28-2359-plan-autonomous-mid-flight-intent-drift-checking`, `ADR-539`):**
+  - [ ] Phase 4A: Update `SDD.md`, `TDD.md`, `README.md`, `features/hooks-and-ast-graph.md`, `skills/{fyr-swarm,fyr-feature,fyr-bug}/SKILL.md`, and `skills/fyr-harness-audit/references/areas.md` (`ADR-539`)
+  - [ ] Phase 4B: Apply `PRD.md` `R0`/`R3` test pins, sync `SPEC-fyr-pre-hook-coordinator`, run full `fyr verify`, `golangci-lint`, scratch install parity, E2E golden-path + edge-case checks, `reviewer` + `security`, clear `TODO.md` `## Now`, and close plan
 
 ## Next
-
-- Wave 4 (Phases 4A + 4B): `PRD.md` test pins, `SDD`/`TDD`/`README`/`features`/skills/`SPEC` updates, full `fyr verify`, `reviewer`/`security`, and plan close
 
 ## Backlog
 
