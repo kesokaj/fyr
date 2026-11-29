@@ -38,10 +38,11 @@ func ResolveWriteGuardGitRoot(toolDir, dir, target string) (string, string, bool
 // isolated worker sessions (linked git worktree or non-main role) whose active
 // prompt is a worker brief yielding a non-empty ParseWorkerFilesHeader.
 func CheckWorkerLeaseDriftCtx(ctx context.Context, in LeaseDriftInput) string {
-	if ctx.Err() != nil || in.Root == "" || strings.TrimSpace(in.Target) == "" {
+	if ctx.Err() != nil || strings.TrimSpace(in.Target) == "" {
 		return ""
 	}
-	if !leaseDriftIsIsolatedWorker(in) {
+	in = leaseDriftWithSessionRoot(in)
+	if in.Root == "" || !leaseDriftIsIsolatedWorker(in) {
 		return ""
 	}
 	prompt := leaseDriftResolvePrompt(ctx, in)
@@ -66,6 +67,15 @@ func CheckWorkerLeaseDriftCtx(ctx context.Context, in LeaseDriftInput) string {
 		return ""
 	}
 	return leaseDriftFormatDeny(relSlash, patterns)
+}
+
+func leaseDriftWithSessionRoot(in LeaseDriftInput) LeaseDriftInput {
+	if dir := strings.TrimSpace(in.Dir); dir != "" {
+		if root, commonDir, ok := FindGitRootFast(dir); ok {
+			in.Root, in.CommonDir, in.IsGit = root, commonDir, true
+		}
+	}
+	return in
 }
 
 func leaseDriftIsIsolatedWorker(in LeaseDriftInput) bool {

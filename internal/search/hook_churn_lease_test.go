@@ -402,4 +402,40 @@ func TestWorkerLeaseDrift(t *testing.T) {
 	if dec := runWrite(wtDir, "conv-wt-star", "internal/b/x.go", wildcardPrompt); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
 		t.Fatalf("wt Files: ** expected [LEASE_DRIFT] fail-closed deny, got %+v", dec)
 	}
+
+	// 7. Nested linked worktree inside outer git repo: session workspace git root must win over target ancestor.
+	t.Run("nested_worktree_session_root", func(t *testing.T) {
+		nestedWT := filepath.Join(dir, ".agents", "scratch", "wt-nested")
+		gitT(t, dir, "worktree", "add", "-q", "-b", "work/wt-nested", nestedWT)
+		nestedPrompt := "Files: **/*.go\n\nUpdate go files"
+		if dec := runWrite(nestedWT, "conv-nested-wt", "internal/a/x.go", nestedPrompt); dec.Decision != "allow" {
+			t.Fatalf("nested wt inside lease expected allow, got %+v", dec)
+		}
+		if dec := runWrite(nestedWT, "conv-nested-wt", "../outside.go", nestedPrompt); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+			t.Fatalf("nested wt ../outside.go expected [LEASE_DRIFT] deny, got %+v", dec)
+		}
+	})
+
+	// 8. Linked worktree targeting an absolute path in the main checkout must deny [LEASE_DRIFT].
+	t.Run("worktree_abs_main_checkout", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			convID string
+			prompt string
+			target string
+		}{
+			{"files_a_main_a", "conv-wt-main-abs-a", workerPrompt, filepath.Join(dir, "internal", "a", "x.go")},
+			{"files_a_main_b", "conv-wt-main-abs-a", workerPrompt, filepath.Join(dir, "internal", "b", "x.go")},
+			{"files_a_wt_b_rel", "conv-wt-main-abs-a", workerPrompt, "internal/b/x.go"},
+			{"glob_main_a", "conv-wt-main-abs-glob", globPrompt, filepath.Join(dir, "internal", "a", "x.go")},
+			{"glob_main_b", "conv-wt-main-abs-glob", globPrompt, filepath.Join(dir, "internal", "b", "x.go")},
+		} {
+			if dec := runWrite(wtDir, tc.convID, tc.target, tc.prompt); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+				t.Errorf("Case B (%s) target %q expected [LEASE_DRIFT] deny, got %+v", tc.name, tc.target, dec)
+			}
+		}
+		if dec := runWrite(wtDir, "conv-wt-main-abs-a", "internal/a/x.go", workerPrompt); dec.Decision != "allow" {
+			t.Errorf("wt relative inside lease expected allow, got %+v", dec)
+		}
+	})
 }
