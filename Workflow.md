@@ -18,7 +18,7 @@ flowchart LR
 
 | Rule | Target | Purpose |
 |---|---|---|
-| **Stay under `TokenKnee`** | `<= 60%` model context ([`rules/session-sizing.md`](rules/session-sizing.md)) | Size each session to one phase or `<= 3` small tasks |
+| **Stay under `TokenKnee`** | `<= 60%` model context ([`rules/session-sizing.md`](rules/session-sizing.md)) | Size sessions to one phase or `<= 3` small tasks; run `fyr checkpoint save` before `/compact` |
 | **Decide once, build clean** | Zero mid-build questions (`[KICKOFF_GUARD]`) | Settle scope, `PRD.md`, and `ADR-*` choices before edits |
 | **Search before reading** | `fyr search --slice` / `--contracts` / `--affected` / `--skeleton` | Cut token waste; hooks clamp unranged reads over `400` lines |
 | **Fail-open hooks, hard gates** | `< 250 ms` hooks + `verify` / `gate` / `land` / `close` | Guide turns without stalls while blocking bad commits |
@@ -162,6 +162,7 @@ flowchart LR
 1. **Export, stage, commit, and push:** If `.agents/trail.jsonl` is tracked, run `fyr record export` first. Inspect `git diff --numstat` and `git diff --cached --stat`, then stage files by name (never `git add -A`). Abort on credential files (`.env*`, `*.pem`, `*.key`, `*.tfvars`, `*.tfstate`), commit with zero trailers, and push.
 2. **Choose the close command:**
    - **Single self-contained task:** Run `fyr close --title <title> --body-file <path>` when `.agents/scratch/verify.stamp` is fresh. If `verify.stamp` was skipped on a Trivial edit or test override, run `fyr record add handoff`.
+   - **In-session compaction (`[PRE_COMPACT_DUE]` or `TokenKnee`):** Run `fyr checkpoint save --next "<next>"` and `/compact <focus + next>` to continue here.
    - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Commit, push, and run `fyr metrics ingest` once.
 
 ### DoD Ownership Matrix
