@@ -7,14 +7,7 @@
 
 ## Now
 
-Phase 3B — Coordinator Pins, Trail Specs, Live `agy` Smoke, Changed-Skill Eval, Reviews & Close (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
-- [ ] Update `PRD.md` `enforced by:` pins for newly landed tests, and update `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-metrics`, and `GUIDE-testing` via `fyr record get/edit`
-- [ ] Run scratch-home install + live `/compact <msg>` ordering smoke: `go run ./cmd/fyr install --home .agents/scratch/compact-smoke` then execute bare `agy` smoke in `.agents/scratch/compact-smoke` verifying `CHECKPOINT` / `PreInvocation` / `read_ledger` ordering
-- [ ] Run changed-skill `fyr eval` rows (`fyr-handoff`, `fyr-feature`, `fyr-swarm` per `.agents/rules/eval-and-release.md`), run `fyr verify`, dispatch independent `reviewer` (`--code --docs`) and `security`, update `TODO.md`, and close
-
 ## Next
-
-- Release `v9.16.0` via `/fyr-preflight v9.16.0` after Phase 3B closes.
 
 ## Backlog
 
