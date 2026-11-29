@@ -409,3 +409,145 @@ for c in calls:
 		}
 	})
 }
+
+func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
+	sliceA := func(extra map[string]any) []map[string]any {
+		s := map[string]any{
+			"id": "slice-a", "goal": "Add alpha helper",
+			"files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a",
+		}
+		for k, v := range extra {
+			s[k] = v
+		}
+		return []map[string]any{s}
+	}
+
+	t.Run("ALIGNED mock passes in round 1", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": true, "cross_family": true,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a":      map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"check-intent:slice-a": map[string]any{"ok": true, "verdict": "ALIGNED", "confidence": "high", "summary": "matches goal"},
+			},
+		})
+		if res.Output["status"] != "PASS" || len(res.Calls) != 1 {
+			t.Fatalf("status=%v calls=%d, want PASS with 1 builder call (%+v)", res.Output["status"], len(res.Calls), res.Output)
+		}
+		for _, bad := range []map[string]any{
+			{"ok": false, "verdict": "ALIGNED", "summary": "non-zero exit"},
+			{"ok": true, "verdict": "BLOCKED", "summary": "judge blocked"},
+		} {
+			failRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+				"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": true, "cross_family": true, "max_rounds": 1,
+			}, workflowExecOpts{
+				rawMocks: map[string]any{
+					"builder:slice-a":      map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					"check-intent:slice-a": bad,
+				},
+			})
+			if failRes.Output["status"] != "ESCALATE" {
+				t.Fatalf("bad check-intent mock %+v must ESCALATE, got %+v", bad, failRes.Output)
+			}
+		}
+	})
+
+	t.Run("DRIFT feeds structured intent DefectPacket to round 2 then ALIGNED passes", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": "true", "cross_family": true,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+				"check-intent:slice-a": []any{
+					map[string]any{
+						"ok": false, "verdict": "DRIFT", "confidence": "high",
+						"summary":          "edited parser instead of validator",
+						"drifts":           []string{"extra helper added", "missing must-fail test"},
+						"courseCorrection": "remove extra helper and add must-fail test",
+					},
+					map[string]any{"ok": true, "verdict": "ALIGNED", "summary": "aligned after round 2 fix"},
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" || len(res.Calls) != 2 {
+			t.Fatalf("status=%v calls=%d, want PASS in 2 rounds (%+v)", res.Output["status"], len(res.Calls), res.Output)
+		}
+		p2 := res.Calls[1].Prompt
+		for _, want := range []string{
+			"Defect Packet", `"source": "intent"`, "error_hash",
+			"[intent] edited parser instead of validator",
+			"[intent] drift: extra helper added",
+			"[intent] drift: missing must-fail test",
+			"[intent] course correction: remove extra helper and add must-fail test",
+		} {
+			if !strings.Contains(p2, want) {
+				t.Errorf("round-2 prompt missing %q:\n%s", want, p2)
+			}
+		}
+	})
+
+	t.Run("repeating DRIFT error_hash escalates immediately", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": true, "cross_family": true,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"check-intent:slice-a": []any{
+					map[string]any{"ok": false, "verdict": "DRIFT", "summary": "Same Drift", "drifts": []string{"D1"}, "course_correction": "Fix D1"},
+					map[string]any{"ok": false, "verdict": "DRIFT", "summary": "  same   drift  ", "drifts": []string{"  d1 "}, "course_correction": "fix   d1"},
+				},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status = %v, want ESCALATE (%+v)", res.Output["status"], res.Output)
+		}
+		escs, _ := res.Output["escalations"].([]any)
+		if len(escs) != 1 || !strings.Contains(escs[0].(map[string]any)["reason"].(string), "repeating error_hash") {
+			t.Fatalf("expected repeating error_hash escalation, got %+v", escs)
+		}
+	})
+
+	t.Run("fail closed without CLI or mocks and on invalid intent_tier", func(t *testing.T) {
+		res := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": true, "cross_family": true,
+		})
+		if res.Output["status"] != "ESCALATE" || len(res.Calls) != 0 {
+			t.Fatalf("expected fail-closed ESCALATE without mocks, got %+v", res.Output)
+		}
+		errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true, "intent_tier": "opus", "slices": sliceA(nil),
+		})
+		if !strings.Contains(errOut, "intent_tier") {
+			t.Fatalf("expected intent_tier validation error, got:\n%s", errOut)
+		}
+		for _, tier := range []string{"pro", "flash", ""} {
+			dry := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run": true, "intent_tier": tier, "check_intent": true, "slices": sliceA(nil),
+			})
+			if dry.Output["status"] != "DRY_RUN" {
+				t.Fatalf("tier %q failed dry_run: %+v", tier, dry.Output)
+			}
+		}
+		pyHelperCheck := `
+import ast, asyncio, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+res = asyncio.run(ns["_run_fyr_check_intent"]({"id": "s1", "goal": "g", "files": ["a/**"], "base_ref": "HEAD", "judge_criterion": "", "intent_criterion": "g"}, "work/s1", 1, {"exec_cli": False, "mocks": {}, "cross_family": True, "check_intent": True, "intent_tier": "", "judge_model": "", "fyr_home": ""}))
+assert res.get("ok") is False and res.get("verdict") == "BLOCKED", f"expected BLOCKED fail-closed, got {res}"
+f1, s1 = ns["_extract_intent_defects"]({})
+assert s1 == ["intent"] and f1 and "[intent]" in f1[0], f"empty dict must extract intent defect: {f1}, {s1}"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyHelperCheck, "workflows/phase_loop.py").CombinedOutput(); err != nil {
+			t.Fatalf("helper fail-closed check failed: %v\n%s", err, out)
+		}
+	})
+}

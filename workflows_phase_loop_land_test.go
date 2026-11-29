@@ -324,3 +324,222 @@ esac`
 		t.Fatalf("disjoint trailing-slash dirs failed dry_run: %+v", disjoint.Output)
 	}
 }
+
+func TestWorkflowScriptsPhaseLoopLandIntentCLI(t *testing.T) {
+	setupFakeFyr := func(t *testing.T, checkIntentBody string) (binDir, workDir, homeDir, logFile, capFile string) {
+		t.Helper()
+		binDir, workDir, homeDir = t.TempDir(), t.TempDir(), t.TempDir()
+		logFile = filepath.Join(workDir, "fyr.log")
+		capFile = filepath.Join(workDir, "check_intent.jsonl")
+		fakeFyr := `echo "$*" >> ` + logFile + `
+case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  check-intent)
+    python3 -B -c 'import json,os,sys
+cap_path, args = sys.argv[1], sys.argv[2:]
+rec = {"args": args, "file_body": None}
+if "--intent-file" in args:
+    p = args[args.index("--intent-file") + 1]
+    rec["file_exists"] = os.path.isfile(p)
+    if rec["file_exists"]:
+        with open(p, "r", encoding="utf-8") as fh:
+            rec["file_body"] = fh.read()
+with open(cap_path, "a", encoding="utf-8") as out:
+    out.write(json.dumps(rec) + "\n")
+' "` + capFile + `" "$@"
+    ` + checkIntentBody + ` ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		return binDir, workDir, homeDir, logFile, capFile
+	}
+
+	readCaptures := func(t *testing.T, capFile string) []struct {
+		Args       []string `json:"args"`
+		FileExists bool     `json:"file_exists"`
+		FileBody   string   `json:"file_body"`
+	} {
+		t.Helper()
+		raw, err := os.ReadFile(capFile)
+		if err != nil {
+			t.Fatalf("read %s: %v", capFile, err)
+		}
+		var out []struct {
+			Args       []string `json:"args"`
+			FileExists bool     `json:"file_exists"`
+			FileBody   string   `json:"file_body"`
+		}
+		for _, ln := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			if ln == "" {
+				continue
+			}
+			var item struct {
+				Args       []string `json:"args"`
+				FileExists bool     `json:"file_exists"`
+				FileBody   string   `json:"file_body"`
+			}
+			if err := json.Unmarshal([]byte(ln), &item); err != nil {
+				t.Fatalf("decode capture line %q: %v", ln, err)
+			}
+			out = append(out, item)
+		}
+		return out
+	}
+
+	t.Run("merged judge_criterion invokes single check-intent call and omits --judge on gate", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile, capFile := setupFakeFyr(t, `printf '{"ok":true,"verdict":"ALIGNED","confidence":"high","summary":"ok"}\n'`)
+		scratchHome := filepath.Join(homeDir, "scratch-fyr")
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-1c", "phase_name": "Wave 1", "date": "2026-11-29",
+			"exec_cli": true, "cross_family": true, "check_intent": true, "intent_tier": "flash",
+			"judge_model": "claude-opus-5-5-high", "worker_model": "gemini-4-carbon-high",
+			"worker_session": "conv-intent-1", "fyr_home": scratchHome, "base_ref": "main",
+			"slices": []map[string]any{{
+				"id": "s1", "goal": "Implement intent hook", "files": []string{"internal/a/**"},
+				"judge_criterion": "Must include must-fail test", "branch": "work/s1",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		rawLog, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read log: %v", err)
+		}
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if strings.HasPrefix(ln, "gate ") && (strings.Contains(ln, "--judge ") || strings.Contains(ln, "--judge-model")) {
+				t.Errorf("gate must omit --judge when check-intent active:\n%s", ln)
+			}
+		}
+		caps := readCaptures(t, capFile)
+		if len(caps) != 1 {
+			t.Fatalf("expected 1 check-intent invocation, got %d", len(caps))
+		}
+		joined := "\x00" + strings.Join(caps[0].Args, "\x00") + "\x00"
+		wantCombo := "Goal: Implement intent hook\nAcceptance criterion: Must include must-fail test"
+		for _, pair := range []string{
+			"\x00check-intent\x00--json\x00",
+			"\x00--base\x00main\x00", "\x00--target\x00work/s1\x00",
+			"\x00--lease\x00internal/a/**\x00", "\x00--model\x00claude-opus-5-5-high\x00",
+			"\x00--tier\x00flash\x00", "\x00--worker-model\x00gemini-4-carbon-high\x00",
+			"\x00--worker-session\x00conv-intent-1\x00", "\x00--intent\x00" + wantCombo + "\x00",
+			"\x00--home=" + scratchHome + "\x00",
+		} {
+			if !strings.Contains(joined, pair) {
+				t.Errorf("check-intent args missing %q in %q", pair, caps[0].Args)
+			}
+		}
+	})
+
+	t.Run("long intent > 2048 B spills to --intent-file and cleans up in finally", func(t *testing.T) {
+		binDir, workDir, homeDir, _, capFile := setupFakeFyr(t, `printf '{"ok":false,"verdict":"BLOCKED","summary":"cli blocked"}\n'; exit 1`)
+		longGoal := strings.Repeat("é", 1100) // 2200 UTF-8 bytes (> 2048) even though 1100 chars
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "exec_cli": true, "cross_family": true,
+			"check_intent": true, "max_rounds": 1, "land": false,
+			"slices": []map[string]any{{
+				"id": "s1", "goal": longGoal, "files": []string{"internal/a/**"}, "branch": "work/s1",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status = %v, want ESCALATE on BLOCKED (%+v)", res.Output["status"], res.Output)
+		}
+		caps := readCaptures(t, capFile)
+		if len(caps) != 1 || !caps[0].FileExists || caps[0].FileBody != longGoal {
+			t.Fatalf("expected --intent-file capture matching longGoal, got %+v", caps)
+		}
+		joined := strings.Join(caps[0].Args, " ")
+		if strings.Contains(joined, "--intent ") || !strings.Contains(joined, "--intent-file .agents/scratch/intent-s1-r1.txt") {
+			t.Fatalf("expected --intent-file .agents/scratch/intent-s1-r1.txt without --intent, got %q", caps[0].Args)
+		}
+		if _, err := os.Stat(filepath.Join(workDir, ".agents", "scratch", "intent-s1-r1.txt")); !os.IsNotExist(err) {
+			t.Fatalf("intent spill file was not cleaned up in finally (err=%v)", err)
+		}
+	})
+
+	t.Run("per-slice intent_criterion activates only that slice and cross_family=false skips check-intent", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile, capFile := setupFakeFyr(t, `printf '{"ok":true,"verdict":"ALIGNED","summary":"ok"}\n'`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "exec_cli": true, "cross_family": true, "land": false,
+			"slices": []map[string]any{
+				{"id": "s1", "goal": "g1", "files": []string{"internal/a/**"}, "intent_criterion": "same", "judge_criterion": "same", "branch": "work/s1"},
+				{"id": "s2", "goal": "g2", "files": []string{"internal/b/**"}, "judge_criterion": "judge s2", "branch": "work/s2"},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222bbbb", "files_changed": []string{"internal/b/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		caps := readCaptures(t, capFile)
+		if len(caps) != 1 || !strings.Contains(strings.Join(caps[0].Args, "\x00"), "--intent\x00same") {
+			t.Fatalf("expected 1 check-intent call with deduplicated 'same' criterion, got %+v", caps)
+		}
+		rawLog, _ := os.ReadFile(logFile)
+		var sawS2Judge bool
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if strings.HasPrefix(ln, "gate work/s1") && strings.Contains(ln, "--judge") {
+				t.Errorf("s1 gate unexpectedly passed --judge:\n%s", ln)
+			}
+			if strings.HasPrefix(ln, "gate work/s2") && strings.Contains(ln, "--judge judge s2") {
+				sawS2Judge = true
+			}
+		}
+		if !sawS2Judge {
+			t.Fatalf("expected s2 to still use gate --judge:\n%s", rawLog)
+		}
+
+		// cross_family=false must not invoke check-intent even with check_intent=true.
+		bin2, work2, home2, _, cap2 := setupFakeFyr(t, `echo "must not run check-intent" >&2; exit 99`)
+		res2 := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 1", "exec_cli": true, "cross_family": false, "check_intent": true, "land": false,
+			"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/**"}, "branch": "work/s1"}},
+		}, workflowExecOpts{
+			workDir: work2, pathPrefix: bin2, homeDir: home2,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+			},
+		})
+		if res2.Output["status"] != "PASS" {
+			t.Fatalf("cross_family=false status=%v, want PASS", res2.Output["status"])
+		}
+		if _, err := os.Stat(cap2); !os.IsNotExist(err) {
+			t.Fatalf("check-intent should not run when cross_family=false")
+		}
+	})
+
+	t.Run("CLI check-intent invalid JSON, empty dict, or non-zero exit fails closed as BLOCKED", func(t *testing.T) {
+		for _, body := range []string{`printf 'not json\n'; exit 2`, `printf '{}\n'; exit 0`} {
+			binDir, workDir, homeDir, _, _ := setupFakeFyr(t, body)
+			res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+				"phase_name": "Wave 1", "exec_cli": true, "cross_family": true, "check_intent": true, "max_rounds": 1, "land": false,
+				"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/**"}, "branch": "work/s1"}},
+			}, workflowExecOpts{
+				workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+				rawMocks: map[string]any{
+					"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+				},
+			})
+			if res.Output["status"] != "ESCALATE" {
+				t.Fatalf("bad CLI output %q must fail closed as ESCALATE, got %+v", body, res.Output)
+			}
+		}
+	})
+}

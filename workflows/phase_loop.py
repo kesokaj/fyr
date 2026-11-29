@@ -256,7 +256,17 @@ def _patterns_overlap(pat_a, pat_b):
         return [p.split("/")] if _has_glob(p) else [p.split("/"), p.split("/") + ["**"]]
     return any(_segs_overlap(fa, fb) for fa in forms(pat_a) for fb in forms(pat_b))
 
-def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines):
+def _validate_intent_tier(raw):
+    if raw is None:
+        return ""
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid intent_tier: {raw!r} (expected 'pro' or 'flash')")
+    tier = str(raw).strip().lower()
+    if tier and tier not in ("pro", "flash"):
+        raise ValueError(f"invalid intent_tier: {tier!r} (expected 'pro' or 'flash')")
+    return tier
+
+def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False):
     if not isinstance(raw_slices, list) or not raw_slices:
         raise ValueError("args.slices must be a non-empty list")
     validated, seen_ids = [], set()
@@ -274,9 +284,12 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines):
         base_ref = str(raw.get("base_ref") or default_base).strip() or "HEAD"
         if not _is_valid_branch_ref(branch) or base_ref.startswith("-") or not _BRANCH_REF_RE.match(base_ref):
             raise ValueError(f"slice {sid!r} has invalid branch/base ref: {branch!r} / {base_ref!r}")
+        raw_ic = raw.get("intent_criterion")
+        intent_crit = ("" if raw_ic is None else str(raw_ic).strip()) or (goal if check_intent else "")
         validated.append({
             "id": sid, "goal": goal, "files": files, "branch": branch, "base_ref": base_ref,
             "verify_cmd": str(raw.get("verify_cmd", "")).strip(), "judge_criterion": str(raw.get("judge_criterion", "")).strip(),
+            "intent_criterion": intent_crit,
             "worker_model": str(raw.get("worker_model", "")).strip(), "worker_session": str(raw.get("worker_session", "")).strip(),
             "max_lines": _clamp_int(raw.get("max_lines"), 1, 50000, default_max_lines), "max_files": _clamp_int(raw.get("max_files"), 0, 500, 0),
         })
@@ -375,16 +388,23 @@ def _lease_cli_flags(s):
         out.extend(["--lease", pat])
     return out
 
-def _judge_and_worker_cli_flags(s, cfg):
+def _intent_active(s, cfg):
+    return bool((cfg["check_intent"] or s["intent_criterion"]) and cfg["cross_family"])
+
+def _worker_cli_flags(s, cfg):
     out = []
-    if s["judge_criterion"] and cfg["cross_family"]:
-        out += ["--judge", s["judge_criterion"]] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
     wm, ws = s.get("worker_model") or cfg.get("worker_model") or "", s.get("worker_session") or cfg.get("worker_session") or ""
     if wm and _MODEL_ID_RE.match(wm):
         out += ["--worker-model", wm]
     if ws and _SESSION_ID_RE.match(ws):
         out += ["--worker-session", ws]
     return out
+
+def _judge_and_worker_cli_flags(s, cfg):
+    out = []
+    if s["judge_criterion"] and cfg["cross_family"] and not _intent_active(s, cfg):
+        out += ["--judge", s["judge_criterion"]] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
+    return out + _worker_cli_flags(s, cfg)
 
 async def _run_fyr_gate(s, branch, round_num, cfg):
     mocked = _mock_entry(cfg["mocks"], "gate", s["id"], round_num)
@@ -393,10 +413,71 @@ async def _run_fyr_gate(s, branch, round_num, cfg):
     if not cfg["exec_cli"]:
         if not cfg["mocks"]:
             return {"ok": False, "findings": [{"check": "gate", "detail": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}]}
-        return {"ok": True, "findings": [], "judgeVerdict": "PASS" if s["judge_criterion"] else ""}
+        return {"ok": True, "findings": [], "judgeVerdict": "PASS" if (s["judge_criterion"] and not _intent_active(s, cfg)) else ""}
     cli_args = ["gate", branch] + _lease_cli_flags(s) + (["--base", s["base_ref"]] if s["base_ref"] else []) + _judge_and_worker_cli_flags(s, cfg)
     parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg)
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "findings": [] if rc == 0 else [{"check": "gate", "detail": err_tail}]}
+
+def _combined_intent_text(s):
+    intent_text = (s.get("intent_criterion") or s["goal"]).strip()
+    judge_crit = str(s.get("judge_criterion") or "").strip()
+    if intent_text and judge_crit and intent_text != judge_crit:
+        return f"Goal: {intent_text}\nAcceptance criterion: {judge_crit}"
+    return intent_text
+
+def _write_intent_file(slice_id, round_num, text):
+    for d in (".agents", os.path.join(".agents", "scratch")):
+        if os.path.islink(d):
+            return "", f"refusing symlink scratch dir: {d}"
+    os.makedirs(os.path.join(".agents", "scratch"), exist_ok=True)
+    path = f".agents/scratch/intent-{_safe_slug(slice_id, 'slice')}-r{round_num}.txt"
+    if os.path.islink(path):
+        return "", f"refusing symlink intent file: {path}"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path, ""
+
+async def _run_fyr_check_intent(s, branch, round_num, cfg):
+    mocked = _mock_entry(cfg["mocks"], "check-intent", s["id"], round_num)
+    if isinstance(mocked, dict):
+        return mocked
+    if not cfg["exec_cli"]:
+        if not cfg["mocks"]:
+            return {"ok": False, "verdict": "BLOCKED", "summary": "exec_cli disabled without mocks (missing CONVERSATION_ID)"}
+        return {"ok": True, "verdict": "ALIGNED", "summary": "mock aligned"}
+    text = _combined_intent_text(s)
+    cli_args = ["check-intent", "--json", "--base", s["base_ref"], "--target", branch]
+    for pat in s["files"]:
+        cli_args.extend(["--lease", pat])
+    if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]):
+        cli_args.extend(["--model", cfg["judge_model"]])
+    if cfg["intent_tier"]:
+        cli_args.extend(["--tier", cfg["intent_tier"]])
+    cli_args.extend(_worker_cli_flags(s, cfg))
+    intent_file = ""
+    try:
+        if len(text.encode("utf-8")) > 2048:
+            try:
+                intent_file, err = _write_intent_file(s["id"], round_num, text)
+            except OSError as exc:
+                return {"ok": False, "verdict": "BLOCKED", "summary": f"intent file write failed: {exc}"}
+            if err:
+                return {"ok": False, "verdict": "BLOCKED", "summary": err}
+            cli_args.extend(["--intent-file", intent_file])
+        else:
+            cli_args.extend(["--intent", text])
+        parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg)
+        if isinstance(parsed, dict):
+            verdict = str(parsed.get("verdict") or "").strip().upper() or "BLOCKED"
+            ok = (rc == 0) and (verdict == "ALIGNED") and (_as_bool(parsed.get("ok"), True) if parsed.get("ok") is not None else True)
+            return {**parsed, "verdict": verdict, "ok": ok}
+        return {"ok": False, "verdict": "BLOCKED", "summary": err_tail or f"fyr check-intent failed (exit {rc})"}
+    finally:
+        if intent_file:
+            try:
+                os.remove(intent_file)
+            except OSError:
+                pass
 
 async def _run_fyr_land(s, branch, cfg):
     mocked = _mock_entry(cfg["mocks"], "land", s["id"])
@@ -461,12 +542,41 @@ def _extract_audit_defects(audit_results):
 def _slice_res(s, status, branch, commit, rounds_run, packets, reason=""):
     return {"slice_id": s["id"], "status": status, "branch": branch, "commit": commit, "rounds": rounds_run, "defect_packets": packets, "escalation_reason": reason}
 
+def _extract_intent_defects(res):
+    if not isinstance(res, dict):
+        return ["[intent] invalid check-intent response"], ["intent"]
+    verdict = str(res.get("verdict") or "").strip().upper()
+    raw_ok = res.get("ok")
+    ok = _as_bool(raw_ok, verdict == "ALIGNED") if raw_ok is not None else (verdict == "ALIGNED")
+    if ok and verdict == "ALIGNED":
+        return [], []
+    findings = []
+    summary = str(res.get("summary") or "").strip()
+    if summary:
+        findings.append(f"[intent] {summary}")
+    raw_drifts = res.get("drifts")
+    for item in (raw_drifts if isinstance(raw_drifts, list) else []):
+        txt = str(item or "").strip()
+        if txt:
+            findings.append(f"[intent] drift: {txt}")
+    course = str(res.get("courseCorrection") or res.get("course_correction") or "").strip()
+    if course:
+        findings.append(f"[intent] course correction: {course}")
+    if not findings:
+        detail = str(res.get("detail") or res.get("error") or "").strip()
+        findings.append(f"[intent] {verdict or 'FAILED'}: {detail}" if detail else f"[intent] intent verdict {verdict or 'FAILED'}")
+    return findings, ["intent"]
+
 async def _check_round_gates(s, b_res, branch, round_num, cfg):
     if str(b_res.get("status", "")).strip().upper() != "DONE" or not _as_bool(b_res.get("verify_ok"), False):
         return [], [f"[builder] {str(b_res.get('summary') or 'builder verification failed').strip()}"], ["builder"]
     lease_hits, findings, sources = _extract_gate_defects(await _run_fyr_gate(s, branch, round_num, cfg))
     if lease_hits or findings:
         return lease_hits, findings, sources
+    if _intent_active(s, cfg):
+        i_findings, i_sources = _extract_intent_defects(await _run_fyr_check_intent(s, branch, round_num, cfg))
+        if i_findings:
+            return [], i_findings, i_sources
     specs = [_audit_spec(r, s, branch, cfg["date"], round_num) for r, on in (("reviewer", cfg["run_reviewer"]), ("security", cfg["run_security"]), ("verifier", cfg["run_verifier"])) if on]
     if specs:
         a_findings, a_sources = _extract_audit_defects(await parallel(specs, _run_audit))
@@ -563,7 +673,8 @@ async def _record_orchestration_run(cfg, overall_status, slice_results, landed, 
 run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
 phase_slug, date = _safe_slug(phase_name, "phase"), _safe_slug(args.get("date"), "today")
-slices = _validate_slices(args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD", _clamp_int(args.get("max_lines"), 1, 50000, 1500))
+check_intent, intent_tier = _as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
+slices = _validate_slices(args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD", _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent)
 raw_home = str(args.get("fyr_home", "")).strip()
 cfg = {
     "plan_id": plan_id, "phase_name": phase_name, "date": date, "max_rounds": _clamp_int(args.get("max_rounds"), 1, 2, 2),
@@ -571,6 +682,7 @@ cfg = {
     "run_verifier": _as_bool(args.get("run_verifier"), False), "land": _as_bool(args.get("land"), True),
     "land_partial": _as_bool(args.get("land_partial"), False), "dry_run": _as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
+    "check_intent": check_intent, "intent_tier": intent_tier,
     "judge_model": str(args.get("judge_model", "")).strip(), "worker_model": str(args.get("worker_model", "")).strip(),
     "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": "" if raw_home.startswith("-") else raw_home,
     "cli_timeout_sec": _clamp_int(args.get("cli_timeout_sec"), 30, _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC),
