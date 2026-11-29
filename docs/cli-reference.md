@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (35)</summary>
+<summary>All commands (36)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -28,6 +28,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr ast`](#fyr-ast) | Records and search | AST slices, contracts, skeletons, paths, blast radius and map |
 | [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, status, run, log, sim |
 | [`fyr check`](#fyr-check) | Background and measurement | read-only drift check of this checkout's docs |
+| [`fyr check-intent`](#fyr-check-intent) | Background and measurement | check working-tree or branch changes against an intent anchor |
 | [`fyr close`](#fyr-close) | Background and measurement | write one handoff record embedding the fresh verify stamp |
 | [`fyr conversations`](#fyr-conversations) | Background and measurement | automatic retention: on, off, status, prune, log |
 | [`fyr diff`](#fyr-diff) | Harness | the diff of every drifted file |
@@ -239,6 +240,42 @@ usage: fyr check [--json]
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr check --json` | — | print the result as JSON |
+
+### `fyr check-intent`
+
+Check working-tree or branch changes against an intent anchor.
+
+> **Caution:** This command includes a destructive or force flag. Preview changes before running it.
+
+```text
+usage: fyr check-intent [--intent TEXT | --intent-file FILE] [--plan ID]
+                        [--conv ID] [--target REF] [--base REF]
+                        [--lease GLOB] [--lease-file FILE] [--model ID]
+                        [--tier TIER] [--worker-model ID]
+                        [--worker-session ID] [--force] [--json]
+```
+
+<details>
+<summary>Flags (14)</summary>
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr check-intent --base` | `REF` | base commit or branch REF (with --target, default HEAD) |
+| `fyr check-intent --conv` | `ID` | conversation ID for Turn-0 vet_history lookup |
+| `fyr check-intent --force` | — | ignore cached intent-check.stamp and re-run judge |
+| `fyr check-intent --intent` | `TEXT` | explicit intent anchor TEXT |
+| `fyr check-intent --intent-file` | `FILE` | read explicit intent anchor from FILE |
+| `fyr check-intent --json` | — | print report as JSON |
+| `fyr check-intent --lease` | `GLOB` | allowed path pattern GLOB (repeatable) |
+| `fyr check-intent --lease-file` | `FILE` | read lease patterns from FILE |
+| `fyr check-intent --model` | `ID` | explicit judge model ID |
+| `fyr check-intent --plan` | `ID` | plan record ID in brain.db for intent anchor lookup |
+| `fyr check-intent --target` | `REF` | branch or worktree REF to compare against --base |
+| `fyr check-intent --tier` | `TIER` | judge model tier TIER (pro or flash, default pro) |
+| `fyr check-intent --worker-model` | `ID` | worker model ID attributed on judge verdict |
+| `fyr check-intent --worker-session` | `ID` | worker session ID attributed on judge verdict |
+
+</details>
 
 ### `fyr close`
 

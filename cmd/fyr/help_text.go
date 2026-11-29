@@ -60,6 +60,7 @@ Background and measurement
   land         gate, squash-verify in worktree, ff main and delete branch
   close        write one handoff record embedding the fresh verify stamp
   check        read-only drift check of this checkout's docs
+  check-intent check working-tree or branch changes against an intent anchor
   git-check    read-only post-dispatch git status, log and tag check
   watch        inspect sessions, artifacts and processes for hangs
   version      print the build version
@@ -544,6 +545,25 @@ var opsVerbPages = map[string]verbPage{
 			"deletes branch, and refreshes .agents/scratch/verify.stamp. Preserves",
 			"branch on failure; --judge runs an optional cross-family verdict.",
 			"Exit 0 ok, 1 failed, 2 refused or usage error.",
+		},
+	},
+	"check-intent": {
+		synopsis: []string{
+			"usage: fyr check-intent [--intent TEXT | --intent-file FILE] [--plan ID]",
+			"                        [--conv ID] [--target REF] [--base REF]",
+			"                        [--lease GLOB] [--lease-file FILE] [--model ID]",
+			"                        [--tier TIER] [--worker-model ID]",
+			"                        [--worker-session ID] [--force] [--json]",
+		},
+		about: []string{
+			"Checks dirty working-tree edits or a --base to --target branch diff",
+			"against an intent anchor via an isolated cross-family agy judge and",
+			"logs to metrics.db. Anchor order: --intent or --intent-file, then",
+			"--plan in brain.db or .agents/trail.jsonl, else Turn-0 vet_history via",
+			"--conv or auto-discovery. Working-tree mode caches in",
+			".agents/scratch/intent-check.stamp unless --force; branch mode skips",
+			"stamp cache IO. Exit 0 aligned, 1 drift, blocked, or error,",
+			"2 refused or usage error.",
 		},
 	},
 	"watch": {

@@ -49,9 +49,9 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("all_34_verbs_declare_json_and_help_fits", func(t *testing.T) {
-		if len(allVerbs()) != 34 {
-			t.Fatalf("len(verbs) = %d, want 34", len(allVerbs()))
+	t.Run("all_35_verbs_declare_json_and_help_fits", func(t *testing.T) {
+		if len(allVerbs()) != 35 {
+			t.Fatalf("len(verbs) = %d, want 35", len(allVerbs()))
 		}
 		for _, name := range verbKeys() {
 			c := newCtx(name, allVerbs()[name], io.Discard)

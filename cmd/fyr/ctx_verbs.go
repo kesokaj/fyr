@@ -222,6 +222,7 @@ func buildVerbs() map[string]verb {
 		"resume":        {flags: registerJSONFlag, run: runResume},
 		"git-check":     {flags: registerJSONFlag, run: runGitCheck},
 		"check":         checkVerb(),
+		"check-intent":  checkIntentVerb(),
 		"memory":        memoryVerb(),
 		"dream":         dreamVerb(),
 		"auto":          autoVerb(),
