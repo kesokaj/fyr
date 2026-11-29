@@ -76,16 +76,16 @@ func scanTranscriptState(path string, fromOffset int64, prepare func(*os.File, i
 	if p == "" {
 		return TranscriptScan{}
 	}
-	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() {
-		return TranscriptScan{}
-	}
-	curBytes := fi.Size()
 	f, err := trail.OpenRegular(p)
 	if err != nil {
 		return TranscriptScan{}
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return TranscriptScan{}
+	}
+	curBytes := fi.Size()
 	if fromOffset < 0 || fromOffset > curBytes {
 		fromOffset = 0
 	}
@@ -97,7 +97,10 @@ func scanTranscriptState(path string, fromOffset int64, prepare func(*os.File, i
 	if !ok {
 		return TranscriptScan{}
 	}
-	out := scanTranscriptChunks(f, realScanStart, curBytes, skipFirst)
+	out, ok := scanTranscriptChunks(f, realScanStart, curBytes, skipFirst)
+	if !ok {
+		return TranscriptScan{}
+	}
 	out.CurBytes = curBytes
 	out.Ok = true
 	return out
@@ -156,23 +159,29 @@ func rewindIncrementalLineStart(f *os.File, scanStart int64) (int64, bool, bool)
 	return target, skipFirst, true
 }
 
-func scanTranscriptChunks(f *os.File, realScanStart, curBytes int64, skipFirst bool) TranscriptScan {
+func scanTranscriptChunks(r io.Reader, realScanStart, curBytes int64, skipFirst bool) (TranscriptScan, bool) {
 	var out TranscriptScan
 	chunkOffset := realScanStart
 	buf := make([]byte, transcriptScanChunkBytes)
 	var carry []byte
 	for chunkOffset < curBytes {
-		want := min(len(buf), int(curBytes-chunkOffset))
-		n, err := f.Read(buf[:want])
+		want := int(min(int64(len(buf)), curBytes-chunkOffset))
+		n, err := r.Read(buf[:want])
 		if n > 0 {
 			carry = consumeTranscriptChunk(buf[:n], chunkOffset, &skipFirst, carry, &out)
 			chunkOffset += int64(n)
 		}
 		if err != nil {
-			break
+			if errors.Is(err, io.EOF) && chunkOffset == curBytes {
+				break
+			}
+			return TranscriptScan{}, false
+		}
+		if n == 0 {
+			return TranscriptScan{}, false
 		}
 	}
-	return out
+	return out, true
 }
 
 func consumeTranscriptChunk(data []byte, chunkOffset int64, skipFirst *bool, carry []byte, out *TranscriptScan) []byte {

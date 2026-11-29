@@ -121,12 +121,9 @@ func handleLightweightSubagentTurn(ctx context.Context, d Deps, o Options, sc *S
 		SessionThinking:     modelInfo.Thinking,
 		Conflicts:           conflicts,
 	}
-	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, state.ConversationID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, vet.SliceResult{}, vet.TurnBrainContext{}, meta, sections, start)
+	convID := resolveHookConvID(state, in.ConversationID)
+	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, convID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, vet.SliceResult{}, vet.TurnBrainContext{}, meta, sections, start)
 	if state.Compacted && meta.CompactedGeneration > 0 && sysMsg != "" && (ctx == nil || ctx.Err() == nil) && sc != nil && sc.St != nil {
-		convID := state.ConversationID
-		if convID == "" {
-			convID = readledger.NormalizeConvID(in.ConversationID)
-		}
 		markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID)
 	}
 	return sysMsg, banner
@@ -142,7 +139,7 @@ func buildLightweightSubagentSections(o Options, sc *Scope, dir string, in HookI
 			meta.CompactedGeneration = max(1, state.GenerationID)
 		}
 	}
-	if warnFull, warnShort := dedupContextKnee(o.Home, sc, state.ConversationID, modelID, state); warnFull != "" {
+	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state); warnFull != "" {
 		sections = append(sections, warnFull)
 		meta.ContextKneeWarning = warnShort
 	}

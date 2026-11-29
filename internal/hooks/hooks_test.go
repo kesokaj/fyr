@@ -3,11 +3,17 @@ package hooks
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -382,5 +388,210 @@ func TestScanTranscriptStatePrepareFailureReturnsNotOK(t *testing.T) {
 	})
 	if compacted || next.lastTranscriptBytes != 64 {
 		t.Fatalf("computeTranscriptTransition on !Ok scan = (%+v, compacted=%v), want lastTranscriptBytes=64 compacted=false", next, compacted)
+	}
+}
+
+func TestScanTranscriptStateReadAndTruncateFailClosed(t *testing.T) {
+	t.Parallel()
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	payload := `{"type":"PLANNER_RESPONSE","model":"gemini-4-neon-high","input_tokens":500}` + "\n" + `{"type":"CHECKPOINT"}` + "\n"
+	if err := os.WriteFile(trPath, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	okScan := ScanTranscriptState(trPath, 0)
+	if !okScan.Ok || okScan.CurBytes != int64(len(payload)) || okScan.Checkpoints != 1 {
+		t.Fatalf("baseline ScanTranscriptState = %+v, want Ok=true CurBytes=%d Checkpoints=1", okScan, len(payload))
+	}
+
+	closedScan := scanTranscriptState(trPath, 0, func(f *os.File, _, _ int64) (int64, bool, bool) {
+		_ = f.Close()
+		return 0, false, true
+	})
+	if closedScan != (TranscriptScan{}) {
+		t.Fatalf("scanTranscriptState after prepare closes file = %+v, want zero TranscriptScan", closedScan)
+	}
+
+	truncScan := scanTranscriptState(trPath, 0, func(_ *os.File, _, _ int64) (int64, bool, bool) {
+		if err := os.Truncate(trPath, 4); err != nil {
+			t.Fatal(err)
+		}
+		return 0, false, true
+	})
+	if truncScan != (TranscriptScan{}) {
+		t.Fatalf("scanTranscriptState after prepare truncates file = %+v, want zero TranscriptScan", truncScan)
+	}
+}
+
+type hookSQLRecorder struct {
+	mu              sync.Mutex
+	sentinels       map[string]bool
+	sentinelConvs   []string
+	vetHistoryConvs []string
+	reprimeConvs    []string
+}
+
+func newHookSQLRecorderDB(t *testing.T) (*sql.DB, *hookSQLRecorder) {
+	t.Helper()
+	rec := &hookSQLRecorder{sentinels: map[string]bool{}}
+	db := sql.OpenDB(rec)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, rec
+}
+
+func (r *hookSQLRecorder) Connect(context.Context) (driver.Conn, error) { return r, nil }
+func (r *hookSQLRecorder) Driver() driver.Driver                        { return nil }
+func (r *hookSQLRecorder) Prepare(string) (driver.Stmt, error)          { return nil, errors.New("unused") }
+func (r *hookSQLRecorder) Close() error                                 { return nil }
+func (r *hookSQLRecorder) Begin() (driver.Tx, error)                    { return nil, errors.New("unused") }
+
+func (r *hookSQLRecorder) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if !strings.Contains(query, "FROM read_ledger") || len(args) < 3 {
+		return &hookSQLRows{}, nil
+	}
+	key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
+	r.mu.Lock()
+	hit := r.sentinels[key]
+	r.mu.Unlock()
+	if hit {
+		return &hookSQLRows{rows: [][]driver.Value{{int64(1)}}}, nil
+	}
+	return &hookSQLRows{}, nil
+}
+
+func (r *hookSQLRecorder) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case strings.Contains(query, "INTO read_ledger") && len(args) >= 3:
+		convID := fmt.Sprint(args[0].Value)
+		key := fmt.Sprintf("%s|%v|%v", convID, args[1].Value, args[2].Value)
+		r.sentinels[key] = true
+		r.sentinelConvs = append(r.sentinelConvs, convID)
+	case strings.Contains(query, "INTO vet_history") && len(args) >= 1:
+		r.vetHistoryConvs = append(r.vetHistoryConvs, fmt.Sprint(args[0].Value))
+	case strings.Contains(query, "UPDATE session_meta SET last_reprimed_generation") && len(args) >= 2:
+		r.reprimeConvs = append(r.reprimeConvs, fmt.Sprint(args[1].Value))
+	}
+	return driver.RowsAffected(1), nil
+}
+
+type hookSQLRows struct {
+	rows [][]driver.Value
+	idx  int
+}
+
+func (r *hookSQLRows) Columns() []string { return []string{"v"} }
+func (r *hookSQLRows) Close() error      { return nil }
+func (r *hookSQLRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+func TestLightweightSubagentConvIDResolution(t *testing.T) {
+	t.Parallel()
+	db, rec := newHookSQLRecorderDB(t)
+	sc := &Scope{St: &Store{SQLDB: db}}
+	o := Options{Home: t.TempDir()}
+	dir := t.TempDir()
+	const kneeModel = "gemini-4-neon-high"
+	est := 305_000
+	sub := preInvocationSubagentInfo{role: "reviewer", name: "reviewer"}
+
+	// Blank state.ConversationID falls back to trimmed in.ConversationID for knee dedup.
+	st1 := readledger.SessionState{ConversationID: "  ", EstTokens: est, TurnCount: 1}
+	in1 := HookInput{ConversationID: " conv-sub ", ModelName: kneeModel}
+	_, meta1 := buildLightweightSubagentSections(o, sc, dir, in1, st1, sub, kneeModel)
+	if meta1.ContextKneeWarning == "" {
+		t.Fatal("first buildLightweightSubagentSections expected ContextKneeWarning")
+	}
+	st2 := readledger.SessionState{ConversationID: "conv-sub", EstTokens: est, TurnCount: 2}
+	_, meta2 := buildLightweightSubagentSections(o, sc, dir, HookInput{}, st2, sub, kneeModel)
+	if meta2.ContextKneeWarning != "" {
+		t.Fatalf("second buildLightweightSubagentSections leaked duplicate knee warning %q", meta2.ContextKneeWarning)
+	}
+
+	// handleLightweightSubagentTurn forwards resolved convID to FinalizeHookEnvelope, dedup, and reprime.
+	stTurn := readledger.SessionState{ConversationID: "  ", Compacted: true, GenerationID: 2, TurnCount: 3, EstTokens: est}
+	inTurn := HookInput{ConversationID: " conv-turn ", ModelName: kneeModel}
+	sysMsg, _ := handleLightweightSubagentTurn(context.Background(), Deps{}, o, sc, dir, inTurn, stTurn, sub, "Update service.go", "Update service.go", time.Now())
+	if sysMsg == "" {
+		t.Fatal("handleLightweightSubagentTurn returned empty sysMsg")
+	}
+
+	// Both blank resolve consistently to "default".
+	stBlank := readledger.SessionState{ConversationID: " ", Compacted: true, GenerationID: 3, TurnCount: 4, EstTokens: est}
+	sysBlank, _ := handleLightweightSubagentTurn(context.Background(), Deps{}, o, sc, dir, HookInput{ConversationID: "\t", ModelName: kneeModel}, stBlank, sub, "Update service.go", "Update service.go", time.Now())
+	if sysBlank == "" {
+		t.Fatal("handleLightweightSubagentTurn blank fallback returned empty sysMsg")
+	}
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	if want := []string{"conv-sub", "conv-turn", "default"}; !slices.Equal(rec.sentinelConvs, want) {
+		t.Errorf("MarkSessionSentinelOnce convIDs = %v, want %v", rec.sentinelConvs, want)
+	}
+	if want := []string{"conv-turn", "default"}; !slices.Equal(rec.vetHistoryConvs, want) {
+		t.Errorf("FinalizeHookEnvelope vet_history convIDs = %v, want %v", rec.vetHistoryConvs, want)
+	}
+	if want := []string{"conv-turn", "default"}; !slices.Equal(rec.reprimeConvs, want) {
+		t.Errorf("markReprimedGenerationCtx convIDs = %v, want %v", rec.reprimeConvs, want)
+	}
+}
+
+type scriptedReadStep struct {
+	data []byte
+	err  error
+}
+
+type scriptedReader struct {
+	steps []scriptedReadStep
+	idx   int
+}
+
+func (r *scriptedReader) Read(p []byte) (int, error) {
+	if r.idx >= len(r.steps) {
+		return 0, io.EOF
+	}
+	st := r.steps[r.idx]
+	r.idx++
+	return copy(p, st.data), st.err
+}
+
+func TestScanTranscriptChunksReaderErrorsAndEOF(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("boom")
+	planLine := []byte(`{"type":"PLANNER_RESPONSE","model":"m1","input_tokens":500}` + "\n")
+	cpLine := []byte(`{"type":"CHECKPOINT"}` + "\n")
+	total := int64(len(planLine) + len(cpLine))
+
+	failCases := []struct {
+		name     string
+		curBytes int64
+		steps    []scriptedReadStep
+	}{
+		{name: "immediate non-EOF", curBytes: 32, steps: []scriptedReadStep{{err: boom}}},
+		{name: "partial then non-EOF", curBytes: total, steps: []scriptedReadStep{{data: planLine}, {err: boom}}},
+		{name: "full bytes with non-EOF", curBytes: int64(len(planLine)), steps: []scriptedReadStep{{data: planLine, err: boom}}},
+		{name: "early empty EOF", curBytes: 32, steps: []scriptedReadStep{{err: io.EOF}}},
+		{name: "early partial EOF", curBytes: total, steps: []scriptedReadStep{{data: planLine, err: io.EOF}}},
+		{name: "stalled zero nil read", curBytes: 32, steps: []scriptedReadStep{{data: nil, err: nil}}},
+	}
+	for _, tc := range failCases {
+		got, ok := scanTranscriptChunks(&scriptedReader{steps: tc.steps}, 0, tc.curBytes, false)
+		if ok || got != (TranscriptScan{}) {
+			t.Errorf("%s: got (%+v, ok=%v), want (zero, false)", tc.name, got, ok)
+		}
+	}
+
+	got, ok := scanTranscriptChunks(&scriptedReader{steps: []scriptedReadStep{
+		{data: cpLine},
+		{data: planLine, err: io.EOF},
+	}}, 0, total, false)
+	if !ok || got.Checkpoints != 1 || got.LastCheckpointOffset != int64(len(cpLine)) || got.LastModel != "m1" || !got.HasActualTokens || got.LastActualTokens != 500 {
+		t.Fatalf("exact curBytes with final (n, io.EOF) = (%+v, ok=%v)", got, ok)
 	}
 }
