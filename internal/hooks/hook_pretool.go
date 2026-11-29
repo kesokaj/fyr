@@ -108,7 +108,7 @@ func dispatchPreToolUseCtx(ctx context.Context, d Deps, o Options, dir string, w
 	case "run_command":
 		return HandlePreToolBashCtx(ctx, d, o.Home, dir, wdSt, wdRoot, in, out)
 	case "write_or_edit":
-		return handlePreToolWriteCtx(ctx, d, o, dir, in, out)
+		return handlePreToolWriteCtx(ctx, d, o, dir, wd, wdSt, wdRoot, in, out)
 	case "invoke_subagent", "invokesubagent":
 		return handlePreToolSubagent(d, o, dir, in, out)
 	case "swarm":
@@ -364,7 +364,7 @@ func hasUnchangedReadHit(ctx context.Context, db *sql.DB, convID, resolved strin
 	return err == nil && hit == 1
 }
 
-func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, in HookInput, out io.Writer) error {
+func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, wd watchdogPreState, wdSt *Store, wdRoot string, in HookInput, out io.Writer) error {
 	target := ExtractToolTargetPath(in.ToolCall.Args)
 	toolDir := ResolveToolProjectDir(dir, in, target)
 	if target == "" || HooksDisabledForHome(o.Home, toolDir) {
@@ -378,6 +378,15 @@ func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, i
 		WorkspacePaths: in.WorkspacePaths, Cwd: in.Cwd, LastUserInput: in.LastUserInput,
 	}
 	if reason := guard.CheckCoordinatorWriteGuard(coordIn, dir, toolDir, target, d.openGuardLedgerDB); reason != "" {
+		return writeDecision(out, "deny", reason)
+	}
+	root, commonDir, isGit := guard.ResolveWriteGuardGitRoot(toolDir, dir, target)
+	if reason := guard.CheckWorkerLeaseDriftCtx(ctx, guard.LeaseDriftInput{
+		Role: wd.role, Root: root, CommonDir: commonDir, IsGit: isGit,
+		Dir: dir, ToolDir: toolDir, Target: target,
+		ConversationID: in.ConversationID, LastUserInput: in.LastUserInput,
+		DB: wdSt.DB(), WDStoreRoot: wdRoot, OpenLedgerDB: d.openGuardLedgerDB,
+	}); reason != "" {
 		return writeDecision(out, "deny", reason)
 	}
 	dec, err := d.CheckPreWriteHashWithEdit(dir, o.Home, toolDir, in.ConversationID, target, in.ToolCall.Args)

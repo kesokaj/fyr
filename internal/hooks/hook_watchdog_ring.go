@@ -81,13 +81,26 @@ func finalizeWatchdogPreCtx(ctx context.Context, d Deps, st *Store, dir string, 
 	}
 	if wd.active && ctx.Err() == nil {
 		recordWatchdogAllowWithStore(ctx, d, st, dir, in, wd)
-		if wd.budgetWarn != "" && strings.TrimSpace(dec.Reason) == "" {
-			writeDecisionWithOverwrite(out, "allow", wd.budgetWarn, dec.Overwrite)
-			return nil
+		if wd.budgetWarn != "" || wd.churnWarn != "" {
+			joined := wdJoinReasons(dec.Reason, wd.budgetWarn, wd.churnWarn)
+			if joined != strings.TrimSpace(dec.Reason) {
+				writeDecisionWithOverwrite(out, "allow", joined, dec.Overwrite)
+				return nil
+			}
 		}
 	}
 	_, _ = out.Write(raw)
 	return nil
+}
+
+func wdJoinReasons(parts ...string) string {
+	var nonEmpty []string
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			nonEmpty = append(nonEmpty, s)
+		}
+	}
+	return strings.Join(nonEmpty, "; ")
 }
 
 func recordWatchdogAllowWithStore(ctx context.Context, d Deps, st *Store, dir string, in HookInput, wd watchdogPreState) {
@@ -107,7 +120,9 @@ func recordWatchdogAllowWithStore(ctx context.Context, d Deps, st *Store, dir st
 	}
 	convID := strings.TrimSpace(in.ConversationID)
 	callID := strings.TrimSpace(in.ToolCall.ID)
-	ts := d.now().Unix()
+	now := d.now()
+	ts, tsMS := now.Unix(), now.UnixMilli()
+	turnNum := max(1, wd.turnNum)
 	inc := 1
 	if wd.exempt {
 		inc = 0
@@ -122,10 +137,13 @@ func recordWatchdogAllowWithStore(ctx context.Context, d Deps, st *Store, dir st
 		); err != nil {
 			return err
 		}
-		if _, err := st.SQLDB.ExecContext(ctx, `INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES (?, ?, ?, ?, 0, ?)`, convID, callID, wd.ringTool, wd.argHash, ts); err != nil {
+		if _, err := st.SQLDB.ExecContext(ctx,
+			`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, completed, target_path, turn_num, ts, ts_ms) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`,
+			convID, callID, wd.ringTool, wd.argHash, wd.targetPath, turnNum, ts, tsMS,
+		); err != nil {
 			return err
 		}
-		_, err := st.SQLDB.ExecContext(ctx, `DELETE FROM watchdog_ring WHERE conversation_id = ? AND seq NOT IN (SELECT seq FROM watchdog_ring WHERE conversation_id = ? ORDER BY seq DESC LIMIT 64)`, convID, convID)
+		_, err := st.SQLDB.ExecContext(ctx, `DELETE FROM watchdog_ring WHERE conversation_id = ? AND seq NOT IN (SELECT seq FROM watchdog_ring WHERE conversation_id = ? ORDER BY seq DESC LIMIT 256)`, convID, convID)
 		return err
 	})
 }
@@ -134,14 +152,14 @@ func handlePostToolUse(ctx context.Context, d Deps, o Options, dir string, in Ho
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Error) != "" && !watchdogShouldSkip(o.Home, dir, in) {
-		markWatchdogPostErrorCtx(ctx, d, dir, in)
+	if !watchdogShouldSkip(o.Home, dir, in) {
+		wdMarkPostToolCtx(ctx, d, dir, in)
 	}
 	_, _ = out.Write([]byte("{}\n"))
 	return nil
 }
 
-func markWatchdogPostErrorCtx(ctx context.Context, d Deps, dir string, in HookInput) {
+func wdMarkPostToolCtx(ctx context.Context, d Deps, dir string, in HookInput) {
 	if ctx.Err() != nil || d.OpenLedgerStore == nil {
 		return
 	}
@@ -151,16 +169,29 @@ func markWatchdogPostErrorCtx(ctx context.Context, d Deps, dir string, in HookIn
 	}
 	defer st.Close()
 	convID := strings.TrimSpace(in.ConversationID)
+	isErr := 0
+	if strings.TrimSpace(in.Error) != "" {
+		isErr = 1
+	}
 	if callID := strings.TrimSpace(in.ToolCall.ID); callID != "" {
-		_, _ = st.SQLDB.ExecContext(ctx, `UPDATE watchdog_ring SET is_error = 1 WHERE conversation_id = ? AND tool_call_id = ?`, convID, callID)
+		_, _ = st.SQLDB.ExecContext(ctx,
+			`UPDATE watchdog_ring SET completed = 1, is_error = CASE WHEN ? = 1 THEN 1 ELSE is_error END WHERE conversation_id = ? AND tool_call_id = ?`,
+			isErr, convID, callID,
+		)
 		return
 	}
 	ringTool := watchdogRingTool(in.ToolCall)
-	if execRowsAffected(ctx, st, `UPDATE watchdog_ring SET is_error = 1 WHERE seq = (SELECT seq FROM watchdog_ring WHERE conversation_id = ? AND tool = ? ORDER BY seq DESC LIMIT 1)`, convID, ringTool) > 0 {
+	if execRowsAffected(ctx, st,
+		`UPDATE watchdog_ring SET completed = 1, is_error = CASE WHEN ? = 1 THEN 1 ELSE is_error END WHERE seq = (SELECT seq FROM watchdog_ring WHERE conversation_id = ? AND tool = ? ORDER BY completed ASC, seq DESC LIMIT 1)`,
+		isErr, convID, ringTool,
+	) > 0 {
 		return
 	}
 	if norm := normalizeWatchdogToolName(in.ToolCall.Name); norm != "" {
-		_, _ = st.SQLDB.ExecContext(ctx, `UPDATE watchdog_ring SET is_error = 1 WHERE seq = (SELECT seq FROM watchdog_ring WHERE conversation_id = ? AND (tool = ? OR tool LIKE ?) ORDER BY seq DESC LIMIT 1)`, convID, norm, norm+":%")
+		_, _ = st.SQLDB.ExecContext(ctx,
+			`UPDATE watchdog_ring SET completed = 1, is_error = CASE WHEN ? = 1 THEN 1 ELSE is_error END WHERE seq = (SELECT seq FROM watchdog_ring WHERE conversation_id = ? AND (tool = ? OR tool LIKE ?) ORDER BY completed ASC, seq DESC LIMIT 1)`,
+			isErr, convID, norm, norm+":%",
+		)
 	}
 }
 

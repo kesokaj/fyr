@@ -19,7 +19,23 @@ type watchdogPreState struct {
 	active                             bool
 	exempt                             bool
 	ringTool, argHash, role, agentName string
-	denyReason, budgetWarn             string
+	targetPath                         string
+	turnNum                            int
+	denyReason, budgetWarn, churnWarn  string
+}
+
+type watchdogEvalInput struct {
+	convID     string
+	dir        string
+	root       string
+	normTool   string
+	ringTool   string
+	argHash    string
+	targetPath string
+	role       string
+	toolCalls  int
+	turnNum    int
+	exempt     bool
 }
 
 var watchdogToolMap = map[string]string{
@@ -76,30 +92,81 @@ func evaluateWatchdogPreCtx(ctx context.Context, d Deps, o Options, dir string, 
 	convID := strings.TrimSpace(in.ConversationID)
 	normTool, ringTool, argHash := normalizeWatchdogToolName(in.ToolCall.Name), watchdogRingTool(in.ToolCall), watchdogArgHash(in.ToolCall.Args)
 	var role, name string
-	var toolCalls int
-	_ = st.SQLDB.QueryRowContext(ctx, `SELECT COALESCE(agent_role, ''), COALESCE(agent_name, ''), COALESCE(tool_calls, 0) FROM session_meta WHERE conversation_id = ?`, convID).Scan(&role, &name, &toolCalls)
+	var toolCalls, turnCount int
+	_ = st.SQLDB.QueryRowContext(ctx,
+		`SELECT COALESCE(agent_role, ''), COALESCE(agent_name, ''), COALESCE(tool_calls, 0), COALESCE(turn_count, 0) FROM session_meta WHERE conversation_id = ?`,
+		convID,
+	).Scan(&role, &name, &toolCalls, &turnCount)
 	if role == "" && ctx.Err() == nil {
 		role, name = guard.ResolveWatchdogRoleCtx(ctx, o.Home, convID, in.LastUserInput, d.guardWatchdogRoleDeps())
 	}
+	turnNum := max(1, turnCount)
+	targetPath := wdNormalizeTargetPath(dir, root, in)
 	exempt := isWatchdogExempt(dir, in, normTool)
-	deny, warn := evaluateWatchdogBreach(ctx, st, convID, normTool, ringTool, argHash, role, toolCalls, exempt)
-	return watchdogPreState{active: true, exempt: exempt, ringTool: ringTool, argHash: argHash, role: role, agentName: name, denyReason: deny, budgetWarn: warn}, st, root
+	evalIn := watchdogEvalInput{
+		convID: convID, dir: dir, root: root,
+		normTool: normTool, ringTool: ringTool, argHash: argHash,
+		targetPath: targetPath, role: role,
+		toolCalls: toolCalls, turnNum: turnNum, exempt: exempt,
+	}
+	deny, budgetWarn, churnWarn := evaluateWatchdogBreach(ctx, st, evalIn)
+	return watchdogPreState{
+		active: true, exempt: exempt,
+		ringTool: ringTool, argHash: argHash, role: role, agentName: name,
+		targetPath: targetPath, turnNum: turnNum,
+		denyReason: deny, budgetWarn: budgetWarn, churnWarn: churnWarn,
+	}, st, root
 }
 
-func evaluateWatchdogBreach(ctx context.Context, st *Store, convID, normTool, ringTool, argHash, role string, toolCalls int, exempt bool) (string, string) {
+func evaluateWatchdogBreach(ctx context.Context, st *Store, evalIn watchdogEvalInput) (string, string, string) {
 	if ctx.Err() != nil {
-		return "", ""
+		return "", "", ""
 	}
-	if deny := checkWatchdogPollLoop(ctx, st, convID, normTool, ringTool); deny != "" {
-		return deny, ""
+	if deny := checkWatchdogPollLoop(ctx, st, evalIn.convID, evalIn.normTool, evalIn.ringTool); deny != "" {
+		return deny, "", ""
 	}
-	if exempt {
-		return "", ""
+	if evalIn.exempt {
+		return "", "", ""
 	}
-	if deny := checkWatchdogErrorLoop(ctx, st, convID, ringTool, argHash); deny != "" {
-		return deny, ""
+	if deny := checkWatchdogErrorLoop(ctx, st, evalIn.convID, evalIn.ringTool, evalIn.argHash); deny != "" {
+		return deny, "", ""
 	}
-	return checkWatchdogBudget(role, toolCalls)
+	budgetDeny, budgetWarn := checkWatchdogBudget(evalIn.role, evalIn.toolCalls)
+	if budgetDeny != "" {
+		return budgetDeny, "", ""
+	}
+	churnDeny, churnWarn := churnEvaluateBreach(ctx, st, evalIn)
+	if churnDeny != "" {
+		return churnDeny, "", ""
+	}
+	return "", budgetWarn, churnWarn
+}
+
+func wdNormalizeTargetPath(dir, root string, in HookInput) string {
+	target := ExtractToolTargetPath(in.ToolCall.Args)
+	if target == "" {
+		return ""
+	}
+	toolDir := ResolveToolProjectDir(dir, in, target)
+	resolved := guard.ResolveTargetWithAncestors(toolDir, target)
+	base := root
+	if base == "" {
+		if found, _, ok := guard.FindGitRootFast(toolDir); ok {
+			base = found
+		} else if found, _, ok := guard.FindGitRootFast(dir); ok {
+			base = found
+		}
+	}
+	if base != "" {
+		canonBase := readledger.CanonicalizePath("", base)
+		if rel, err := filepath.Rel(filepath.FromSlash(canonBase), filepath.FromSlash(resolved)); err == nil {
+			cleanRel := filepath.ToSlash(filepath.Clean(rel))
+			if cleanRel != "." && !strings.HasPrefix(cleanRel, "..") {
+				return cleanRel
+			}
+		}
+	}
+	return resolved
 }
 
 // IsBuilderSubagentRole reports whether role is a general builder role

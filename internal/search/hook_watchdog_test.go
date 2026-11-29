@@ -322,13 +322,20 @@ func TestWatchdogCircuitBreaker(t *testing.T) {
 		t.Errorf("single-quoted $(ok) should remain watchdog-exempt")
 	}
 
-	// 5. 64-row ring buffer prune.
+	// 5. 256-row ring buffer prune (covers full 120-call builder turns).
 	for i := 0; i < 70; i++ {
 		_ = runWatchdogPre(t, home, dir, "conv-prune", "run_command", map[string]any{"CommandLine": fmt.Sprintf("echo %d", i)})
 	}
+	var midCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watchdog_ring WHERE conversation_id = 'conv-prune'`).Scan(&midCount); err != nil || midCount != 70 {
+		t.Fatalf("ring count after 70 calls = %d (err=%v), want 70", midCount, err)
+	}
+	for i := 70; i < 265; i++ {
+		_ = runWatchdogPre(t, home, dir, "conv-prune", "run_command", map[string]any{"CommandLine": fmt.Sprintf("echo %d", i)})
+	}
 	var pruned int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM watchdog_ring WHERE conversation_id = 'conv-prune'`).Scan(&pruned); err != nil || pruned != 64 {
-		t.Fatalf("ring prune count = %d (err=%v), want 64", pruned, err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM watchdog_ring WHERE conversation_id = 'conv-prune'`).Scan(&pruned); err != nil || pruned != 256 {
+		t.Fatalf("ring prune count = %d (err=%v), want 256", pruned, err)
 	}
 }
 
