@@ -283,10 +283,7 @@ func TestStopIntentDriftLifecycle(t *testing.T) {
 	liveDrift.Summary, liveDrift.CourseCorrection = "changed wrong target", "restore README.md"
 	mustWriteIntentStampDoc(t, dir, liveDrift)
 	d1, elapsed := runCompassStop(t, home, dir, convID, nil)
-	stopLimit := 200 * time.Millisecond
-	if defaultHookDeadline > 200*time.Millisecond {
-		stopLimit = 500 * time.Millisecond
-	}
+	stopLimit := compassLatencyLimit()
 	if elapsed >= stopLimit || d1.Decision != "continue" || !strings.Contains(d1.Reason, "[INTENT_DRIFT]") {
 		t.Fatalf("1st live DRIFT Stop = %+v (%v >= %v), want continue + [INTENT_DRIFT]", d1, elapsed, stopLimit)
 	}
