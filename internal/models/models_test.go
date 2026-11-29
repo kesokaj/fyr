@@ -144,7 +144,7 @@ esac
 }
 
 func TestRunAgyProbeCappedOverflow(t *testing.T) {
-	t.Parallel()
+	// Sequential: writes+execs shell script (avoids Linux ETXTBSY with sibling forks).
 	home := t.TempDir()
 	script := filepath.Join(t.TempDir(), "fake-agy")
 	body := `#!/bin/sh

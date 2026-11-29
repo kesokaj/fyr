@@ -162,7 +162,7 @@ func TestRunGroupSetsidAndKillsSubshell(t *testing.T) {
 }
 
 func TestExportBoxRecordsUsesVerifiedSelf(t *testing.T) {
-	t.Parallel()
+	// Sequential: writes+execs shell script (avoids Linux ETXTBSY with sibling forks).
 	b := newFakeBox(t)
 	if err := os.MkdirAll(filepath.Join(b.Home(), ".local", "bin"), 0o700); err != nil {
 		t.Fatal(err)
