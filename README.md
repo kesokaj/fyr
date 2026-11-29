@@ -139,9 +139,9 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
 | [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state` | Atomic deploy, three install paths, offline bundles, budgets, and allowlists |
-| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `search`, `index`, `graph` | `< 250 ms` fail-open hooks, vetting, read ledger, mid-flight compass/churn/lease guards, and AST slicing |
+| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `search`, `index`, `graph` | `< 250 ms` fail-open hooks, vetting, read ledger, pre-compaction compass/rehydration, churn/lease guards, and AST slicing |
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
-| [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, and fail-closed gates |
+| [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |
 | [Behavioural Eval & OS Isolation](features/eval-and-isolation.md) | `eval` | Sandboxed multi-turn/ACP evals, Wilson intervals, Landlock, and Seatbelt |
 | [Dream Consolidation & Auto Mode](features/dream-and-auto.md) | `dream`, `auto` | Hourly `on`/`off` runner, session ratings, SIM ledger, and `k=3` eval gate |

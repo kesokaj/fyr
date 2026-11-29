@@ -12,13 +12,13 @@ End each completed turn/phase with: (1) a 1–2 line verdict, (2) an **Autonomou
 
 Start scaffolded sessions with `fyr resume` (`fyr record sync` if `.agents/trail.jsonl` is tracked; report file trails via `fyr record import`). Unscaffolded repos skip `fyr resume` and offer `/fyr-init-project` or `fyr index` once. Read `PRD.md` before major edits; state status, plan ID, next step, and memory first. Newest handoff wins unless an open plan postdates it; name missing files; never guess intent.
 
-At each phase Checkpoint, session end, or on a `TokenKnee` warning / compaction (/clear or fresh conversation), run `/fyr-handoff` (commits, pushes and runs `fyr metrics ingest` once; stores `handoff`); store `adr` on structural choices, `bug` on escaped failures (`change` optional).
+Checkpoints/end: `/fyr-handoff` (commits, pushes, `fyr metrics ingest`, `handoff`). On `[PRE_COMPACT_DUE]`/`TokenKnee`: `fyr checkpoint save` + `/compact <focus>` (`[FYR_COMPACT_REHYDRATE]`) or `/fyr-handoff`; `adr` choices, `bug` escapes, `change` optional.
 
 ## Definition of Done (scaffolded `fyr` repos, once per task)
 
 1. **Verify:** `fyr verify` (`gofmt -l`, `go vet`, `go test -race ./...`, `fyr check` -> `.agents/scratch/verify.stamp`; override `go test ./...` runs `gofmt -l .`, `go vet ./...`, and that test only). Dispatch `verifier` only for browser/container/live HTTP e2e.
 2. **Review & Docs:** `reviewer` (diff only) for 50+ lines, 5+ files, or `fyr-bug` (`--docs` on interface/command/deploy changes; self-review small diffs in `handoff`); `security` on auth/crypto/secrets/IAM/parsing/deps. Update docs (`<= 30` lines self, else `documentation`). Draft in `.agents/scratch/`, batch `adr`/`bug`, tick plan, update `TODO.md`.
-3. **Close:** export `.agents/trail.jsonl` if tracked; commit and push (unless told not to), then close single tasks via `fyr close --id <ID> --title <t> --body-file <p>` (`handoff` without `verify.stamp`), skipping `/fyr-handoff` and `fyr metrics ingest`. Run `/fyr-handoff` and /clear or start fresh at checkpoints, mid-task stops, or `TokenKnee`.
+3. **Close:** export `.agents/trail.jsonl` if tracked; commit/push (unless told not to); single tasks: `fyr close --id <ID> --title <t> --body-file <p>` (`handoff` sans stamp; skips `/fyr-handoff`, `fyr metrics ingest`). Stops: `/fyr-handoff`; `[PRE_COMPACT_DUE]`/`TokenKnee`: `fyr checkpoint save` + `/compact <focus>` or `/fyr-handoff`.
 
 ## Work, search, and routing
 
@@ -45,4 +45,4 @@ At each phase Checkpoint, session end, or on a `TokenKnee` warning / compaction 
 
 # Compact instructions
 
-Keep active plan ID, modified files, test commands, Autonomous Decisions Log, and open findings; after compaction re-read the plan and `git status`, then restate status and next step.
+Keep plan ID, phase, files, tests, Autonomous Decisions Log, dead ends, findings; `fyr checkpoint save` before `/compact`, then read `[FYR_COMPACT_REHYDRATE]`, plan, `git status`, restate next step.

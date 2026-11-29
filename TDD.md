@@ -51,7 +51,7 @@ Implements: M4 · Spec: `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`)
 
 ## T5 — The CLI
 
-Exposes all `36` CLI commands (`35` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
+Exposes all `37` CLI commands (`36` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
 
 Implements: M5 · Spec: `SPEC-fyr-delivery` and per-domain `SPEC-fyr-*` records · Guide: [Delivery & Customization](features/delivery-and-customization.md)
 
@@ -82,16 +82,16 @@ Implements: M7 · Spec: `SPEC-fyr-record`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · G
 
 ## T8 — Search
 
-Maintains derived SQLite FTS5 and pure-Go AST indexes (`search.db` schema `v13`) for slicing, contract projection, prompt vetting, and `< 250 ms` CLI hooks.
+Maintains derived SQLite FTS5 and pure-Go AST indexes (`search.db` schema `v14`) for slicing, contract projection, prompt vetting, and `< 250 ms` CLI hooks.
 
 Implements: M8 · Spec: `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-graph`, `SPEC-fyr-docs-harness` · Guide: [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md)
 
 - **Query & contracts (`internal/search`):** `fyr search` ranks records above files with `--refs`, `--open`, `--global`, and `--kind`. `fyr ast` runs `--slice`, `--contracts`, `--skeleton`, `--path`, `--affected`, `--map`, and `--include-docs` (`fyr search` keeps `v9.x` shims). `--contracts` (`internal/search/contracts.go`) projects Go/TS signatures, `SPEC-*` tables, and `ADR-*` guardrails.
 - **AST & graph (`internal/symgraph`):** Extracts Go/TS symbols and references (`symbols`, `sym_refs`), canonical package paths, Tarjan SCCs, and Louvain communities. Tracks split hidden-coupling signals (`co_edit` vs `co_read`) and `IncludeVendored` snapshots.
 - **Prompt vetter (`internal/vet`, `fyr vet`):** Classifies 9 intent modes, scores `VetScore` (`0..100`), raises conflict-only `VET_FIRST`, and prefetches 3 skills via BM25F. Splits multi-package edits into `<= 6` subtasks and emits `PreInvocationBanner` (`fyr search --vet` shim).
-- **CLI hooks (`internal/hooks`, `fyr hook`):** Runs `session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, and `stop` under a `200 ms` fail-open deadline. `PreInvocation` emits mid-turn `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts; `PostToolUse` marks `completed=1`. Subpackages `internal/hooks/guard` and `internal/hooks/telemetry` split enforcement from metrics (`fyr search --hook` shim).
+- **CLI hooks (`internal/hooks`, `fyr hook`):** Runs `session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, and `stop` under a `200 ms` fail-open deadline. `ScanTranscriptState` tracks `PLANNER_RESPONSE` tokens and `CHECKPOINT` resets across `PreToolUse` and `PreInvocation`. `PreInvocation` injects `[FYR_COMPACT_REHYDRATE]`, `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, and `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` alerts; `PostToolUse` marks `completed=1`. Subpackages `internal/hooks/guard` and `internal/hooks/telemetry` split enforcement from metrics (`fyr search --hook` shim).
 - **Read ledger & guards (`internal/readledger`):** Enforces dual-gate clamping (`>= 400` lines or `>= 16,384` bytes) and bash read deduplication. Guards enforce `[COORDINATOR_GUARD]`, `[KICKOFF_GUARD]`, `[SEARCH_NUDGE]`, `[INTERACTIVE_STDIN]`, `[RELAY_GUARD]`, and worker-only `[LEASE_DRIFT]`. Watchdogs add `[CHURN_WARN]` and `[CHURN_BREAKER]`; `Stop` enforces verify stamps and drift continuation.
-- **Data (`search.db` v13):** Caches FTS chunks, `symbols`, `sym_refs`, `projects`, `co_activity`, `read_ledger`, `read_ledger_stats`, `session_meta`, `vet_history`, and `watchdog_ring`. `watchdog_ring` adds `target_path`, `turn_num`, `completed`, and `ts_ms` with a `256`-row cap. `internal/search/dream.go` discovers git, non-git, and global workspaces.
+- **Data (`search.db` v14):** Caches FTS chunks, `symbols`, `sym_refs`, `projects`, `co_activity`, `read_ledger`, `read_ledger_stats`, `session_meta`, `vet_history`, and `watchdog_ring`. `session_meta` adds `last_reprimed_generation`, `last_actual_tokens`, `last_model`, `planned_compact_gen`, `planned_compact_at`, `planned_compactions`, and `emergency_compactions`. `watchdog_ring` adds `target_path`, `turn_num`, `completed`, and `ts_ms` with a `256`-row cap. `internal/search/dream.go` discovers git, non-git, and global workspaces.
 
 ## T9 — Retired (merged into T7 internal/brain)
 
@@ -103,9 +103,9 @@ Stores shape-only session, trial, vet, work-wave, rating, digest, and orchestrat
 
 Implements: M10 · Spec: `SPEC-fyr-metrics`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Metrics & Reports](features/metrics-and-reports.md)
 
-- **Ingest & privacy (`internal/metrics/ingest`):** Records session shapes, salted read hashes (`r:` vs `f:`), compaction checkpoints, `KNEE_EXCEEDED`, and skill reads. Never stores prompts, arguments, or tool output.
+- **Ingest & privacy (`internal/metrics/ingest`):** Records session shapes, salted read hashes (`r:` vs `f:`), `KNEE_EXCEEDED`, skill reads, and split `compaction_planned`/`compaction_emergency` events. `search.db` sync (`ref='search_db'`) supersedes `agy_step:%` step fallbacks. Never stores prompts, arguments, or tool output.
 - **Reports & digests (`internal/metrics/report`):** `fyr report` renders HTML, `--md`, `--json`, `--web` (M24), `--daily-digest`, and `--since-tag` cohorts. `BuildDailyDigest` writes `latest-daily-digest.json` and tracks recovery plus `model_shift_audit`.
-- **Summaries & evidence (`internal/metrics/show`):** Compares token trajectories against `models.ContextKneeTokens` and emits rate-normalized diagnostics with 2-day hysteresis. `ModelEvidence` aggregates `14`-day decayed role evidence across trials, evals, verdicts, and ratings.
+- **Summaries & evidence (`internal/metrics/show`):** Compares token trajectories against `models.ContextKneeTokens` and emits rate-normalized diagnostics with 2-day hysteresis. `HealthSignals` tracks `PlannedCompactions` vs `EmergencyCompactions`, and only emergency compactions emit `EMERGENCY_COMPACTION` anomalies. `ModelEvidence` aggregates `14`-day decayed role evidence across trials, evals, verdicts, and ratings.
 - **Data (`metrics.db` v14):** Holds `sessions`, `steps`, `trials`, `turn_vets`, `work_waves`, `session_ratings`, `judge_verdicts`, `background_runs` (with `halt_reason`), `daily_digests`, and `orchestration_runs`, keyed by `repo_id`. `ExportSanitizedState` / `ImportSanitizedState` back M26.
 
 ## T11 — The dreamer
@@ -169,11 +169,12 @@ Implements: M19 · Spec: `SPEC-fyr-sim` · Guide: [Dream Consolidation & Auto Mo
 
 ## T20 — Deterministic gates
 
-Implements pre-merge verification stamps, lease scope checks, cross-family diff judging, squash landing, and handoff closing.
+Implements verification stamps, compact checkpoints, lease scope checks, cross-family diff judging, squash landing, and handoff closing.
 
 Implements: M20 · Spec: `SPEC-fyr-delivery`
 
 - **Interfaces:** `gate.Verify` runs `# auto: test` plus `fyr check` and writes `.agents/scratch/verify.stamp` (`0600`). `gate.Gate` verifies `Files:` leases, file modes, secret names/lines, numstat caps, commit trailers, and optional `--judge`.
+- **Checkpoints (`internal/gate/checkpoint.go`, `internal/trail/compact_ledger.go`):** `gate.SaveCheckpoint`, `ShowCheckpoint`, and `ClearCheckpoint` manage redacted `0600` compact-recovery ledgers (`<= 2048 B`). Saving arms `planned_compact_gen` in `search.db`.
 - **Intent checks (`internal/gate/intent_check.go`, `internal/gate/intent_prompt.go`, `internal/gate/intent_snapshot.go`):** `gate.CheckIntent` caches dirty-tree verdicts in `.agents/scratch/intent-check.stamp`. `--base`/`--target` branch runs write no stamp.
 - **Intent payloads & metrics:** Prompts cap diffs at `96 KiB` and total input below `120 KiB`. `RecordVerdict` writes `metrics.db` `judge_verdicts` via callback.
 - **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` reads `<= 1 MiB` and writes one `handoff` record embedding `## Verification Digest`.
@@ -252,16 +253,17 @@ Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide:
 Maps every persistent store, cache, report artifact, and transfer bundle to its governing specification.
 
 <details>
-<summary>Persistent stores, caches, reports, and transfer bundles (16 entries)</summary>
+<summary>Persistent stores, caches, reports, and transfer bundles (17 entries)</summary>
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
 | `~/.config/fyr/brain.db` | Store | Project trail (`repo_id`), memory, global queues, and SIM ledger (`v5`) | `SPEC-fyr-record`, `SPEC-fyr-sim` |
 | `.agents/trail.jsonl` | Export | Project trail NDJSON snapshot (`fyr record export` / `sync`) | `SPEC-fyr-record` |
 | `~/.config/fyr/metrics.db` | Store | Shape-only sessions, trials, vets, waves, ratings, verdicts, digests, orchestration (`v14`) | `SPEC-fyr-metrics`, `SPEC-fyr-sim` |
-| `.agents/scratch/search.db`, `~/.config/fyr/search.db` | Cache | FTS5 chunks, AST `symbols`/`sym_refs`, `read_ledger`, `session_meta`, `vet_history`, `co_activity`, `watchdog_ring` (`v13`) | `SPEC-fyr-pre-hook-coordinator` |
+| `.agents/scratch/search.db`, `~/.config/fyr/search.db` | Cache | FTS5 chunks, AST `symbols`/`sym_refs`, `read_ledger`, `session_meta`, `vet_history`, `co_activity`, `watchdog_ring` (`v14`) | `SPEC-fyr-pre-hook-coordinator` |
 | `.agents/scratch/verify.stamp` | Cache | Tree-hash stamp (`0600`) written by `fyr verify` for `Stop` and `fyr close` | `SPEC-fyr-delivery` |
 | `.agents/scratch/intent-check.stamp` | Cache | Intent verdict stamp (`0600`, `<= 16 KiB`) written by dirty-mode `fyr check-intent` for Tier 1 hooks | `SPEC-fyr-pre-hook-coordinator` |
+| `.agents/scratch/compact-ledger-<convID>.md` | Cache | Redacted `0600` compact-recovery ledger (`<= 2048 B`) written by `fyr checkpoint save` for rehydration | `SPEC-fyr-pre-hook-coordinator` |
 | `~/.config/fyr/reports/YYYY-MM-DD-daily-metrics.html` | Report | Write-once daily HTML usage report (`0600`, `O_EXCL`) | `SPEC-fyr-metrics` |
 | `~/.config/fyr/reports/latest-daily-digest.json` | Report | Latest fail-open `DailyDigest` JSON (`0600`, `<= 64 KiB`) | `SPEC-fyr-metrics` |
 | `.agents/scratch/graph.html` | Report | Self-contained offline HTML AST constellation (`0600`) | `SPEC-fyr-graph` |
@@ -305,15 +307,15 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB`, `TestVerbCheckIntentExitsJSONTextCacheAndGuards` |
 | M6 | T6 | `TestInstallStatusResyncUninstall`, `TestLintPermissionKeysByKind` |
 | M7 | T7 | `TestAddGetEditList`, `TestComputeMemoryValidity`, `TestSIMLedger` |
-| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows`, `TestSchemaV12ToV13InPlaceUpgrade`, `TestChurnBreakerSameFileAndReset`, `TestChurnBreakerEditFailThrash`, `TestWorkerLeaseDrift`, `TestMidTurnCompassIntentDriftAndBounds`, `TestMidTurnCompassScopeAndMilestone`, `TestStopIntentDriftLifecycle` |
-| M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestOrchestrationRunsCRUD`, `TestIngestedThroughLookupAndReadOnly` |
+| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows`, `TestSchemaV12ToV13InPlaceUpgrade`, `TestSchemaV13ToV14InPlaceUpgrade`, `TestScanTranscriptStateExactTokensResetAndColdRebuild`, `TestMidTurnPreCompactDue`, `TestChurnBreakerSameFileAndReset`, `TestChurnBreakerEditFailThrash`, `TestWorkerLeaseDrift`, `TestMidTurnCompassIntentDriftAndBounds`, `TestMidTurnCompassScopeAndMilestone`, `TestStopIntentDriftLifecycle` |
+| M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestCompactionPlannedVsEmergency`, `TestOrchestrationRunsCRUD`, `TestIngestedThroughLookupAndReadOnly` |
 | M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration`, `TestProjectWatermarkLookupAndNormalization` |
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |
 | M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestDocsStyleAndAgentsBudget` |
 | M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop`, `TestIntentStampReadWriteAndRefusals`, `TestIntentStampLiveOnDisk`, `TestLeaseParseNormalizeAndMatch` |
 | M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate`, `TestAutoEnabledMissingValidAndCorrupt`, `TestProjectRetroWatermarkMissingValidAndCorrupt` |
-| M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestCheckIntentResolutionAndTier`, `TestCheckIntentCleanCacheAndForce`, `TestCheckIntentBranchIsolationVerdictsAndRefusals` |
+| M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestSaveCheckpointAutoHarvestAndStamp`, `TestCheckpointCLISaveShowClearAndJSON`, `TestCheckIntentResolutionAndTier`, `TestCheckIntentCleanCacheAndForce`, `TestCheckIntentBranchIsolationVerdictsAndRefusals` |
 | M21 | T21 | `TestModelsPackageDeps`, `TestModelCatalogRefreshAndRoute`, `TestEffectiveContextBudgetAndKnee` |
 | M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestRunJudgePrintConfined`, `TestRunJudgePrintCustomSchema`, `TestParseIntentVerdict` |
 | M23 | T23 | `TestWatchCheck`, `TestV910WatchReadOnlyLivenessAndOpenSSH` |

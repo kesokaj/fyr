@@ -5,6 +5,7 @@ description: "Apply when executing a Kickoff or plan phase autonomously, sizing 
 
 # Session sizing
 
-- A session is one Task, one plan phase, or a `/fyr-swarm` wave loop (`<= 60% model` context knee: 300k Gemini 4+/Claude 5+/Orch, 180k default, 77k GPT-OSS). End each phase at its Checkpoint box via `/fyr-handoff` (commits, pushes, `fyr metrics ingest` once; fenced `## Kickoff` + `Next prompt:`) and start fresh. Before each `/fyr-swarm` wave/sub-wave, run `fyr metrics ingest` + `fyr metrics trajectory`; halt dispatches and `/fyr-handoff` on `KNEE_EXCEEDED` (`>= 60%`) or compaction.
-- Queue unrelated asks in the closing Kickoff unless told `"do both here"` / `"continue here"`; Trivial edits need no Kickoff.
-- Execute a handed Kickoff under its standing approvals with zero build-time questions (`ADR-517`): record choices as dated `D-row`s (`by: implementer`/`lead`) and in the **Autonomous Decisions Log**, defer closed-set extras to Next Steps, and stop early only on a worker gate or safety `FAIL`.
+- A session is one Task, one plan phase, or a `/fyr-swarm` wave (`<= 60% model` knee: 300k Gemini 4+/Claude 5+/Orch, 180k default, 77k GPT-OSS). On `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` (80%/100%) or `TokenKnee`, finish the atomic step, then run `fyr checkpoint save` + `/compact <focus + next>` (`[FYR_COMPACT_REHYDRATE]`, `ADR-540`) or end via `/fyr-handoff` (commits, pushes, `fyr metrics ingest`, Kickoff).
+- Before each `/fyr-swarm` wave, run `fyr metrics ingest` + `fyr metrics trajectory`; halt on `[PRE_COMPACT_DUE]`/`KNEE_EXCEEDED` via `fyr checkpoint save` + `/compact` or `/fyr-handoff`.
+- Queue unrelated asks in Kickoff unless told `"continue here"`; Trivial edits need none.
+- Execute a handed Kickoff under standing approvals with zero build-time questions (`ADR-517`): log dated `D-row`s (`by: implementer`/`lead`) and **Autonomous Decisions Log**, defer closed-set extras, stop only on gate/safety `FAIL`.
