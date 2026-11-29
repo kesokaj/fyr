@@ -22,7 +22,13 @@ func (s *store) migrateFromSchema(v string) error {
 		v = "12"
 	}
 	if v == "12" {
-		return s.migrateV12ToV13()
+		if err := s.migrateV12ToV13(); err != nil {
+			return err
+		}
+		v = "13"
+	}
+	if v == "13" {
+		return s.migrateV13ToV14()
 	}
 	return staleSchemaError{v}
 }
@@ -43,6 +49,10 @@ func (s *store) migrateV12ToV13() error {
 	return s.withImmediateTx(s.migrateV12ToV13Tx)
 }
 
+func (s *store) migrateV13ToV14() error {
+	return s.withImmediateTx(s.migrateV13ToV14Tx)
+}
+
 const chunksDeleteTriggerSQL = `CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, heading, body, tokens) VALUES ('delete', old.id, old.heading, old.body, old.tokens);
 END;`
@@ -52,7 +62,7 @@ func (s *store) migrateV9ToV10Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "10" || v == "11" || v == "12" {
+	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "9" {
@@ -85,7 +95,7 @@ func (s *store) migrateV10ToV11Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "11" || v == "12" {
+	if v == schemaVersion || v == "11" || v == "12" || v == "13" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "10" {
@@ -107,7 +117,7 @@ func (s *store) migrateV11ToV12Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "12" {
+	if v == schemaVersion || v == "12" || v == "13" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "11" {
@@ -129,7 +139,7 @@ func (s *store) migrateV12ToV13Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion {
+	if v == schemaVersion || v == "13" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "12" {
@@ -146,6 +156,39 @@ func (s *store) migrateV12ToV13Tx() error {
 	}
 	for _, col := range cols {
 		if err := ensureColumnWithDecl(s.db, "watchdog_ring", col.name, col.decl); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Exec(`UPDATE meta SET value = '13' WHERE key = 'schema'`); err != nil {
+		return err
+	}
+	return s.ensureRefsOIDIndex()
+}
+
+func (s *store) migrateV13ToV14Tx() error {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
+		return err
+	}
+	if v == schemaVersion {
+		return s.ensureRefsOIDIndex()
+	}
+	if v != "13" {
+		return staleSchemaError{v}
+	}
+	for _, col := range []string{"last_reprimed_generation", "last_actual_tokens", "planned_compact_at", "planned_compactions", "emergency_compactions"} {
+		if err := ensureColumnDefaultZero(s.db, "session_meta", col); err != nil {
+			return err
+		}
+	}
+	for _, col := range []struct {
+		name string
+		decl string
+	}{
+		{"last_model", "TEXT DEFAULT ''"},
+		{"planned_compact_gen", "INT DEFAULT -1"},
+	} {
+		if err := ensureColumnWithDecl(s.db, "session_meta", col.name, col.decl); err != nil {
 			return err
 		}
 	}

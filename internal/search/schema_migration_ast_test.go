@@ -28,6 +28,7 @@ func seedLegacyV9SearchDB(t *testing.T, dbPath string) {
 	v9Schema := strings.Replace(schemaSQL, ", line_count INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v9Schema = strings.Replace(v9Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := db.Exec(v9Schema); err != nil {
 		t.Fatalf("exec v9 schema: %v", err)
@@ -74,8 +75,8 @@ func TestSchemaV10InPlaceUpgrade(t *testing.T) {
 	}
 	db := openDB(t, root)
 	var schema string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
-		t.Fatalf("schema = %q, err = %v; want 13", schema, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("schema = %q, err = %v; want 14", schema, err)
 	}
 	for _, tbl := range []string{"projects", "co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -83,6 +84,7 @@ func TestSchemaV10InPlaceUpgrade(t *testing.T) {
 		}
 	}
 	assertWatchdogV13Defaults(t, db, "c1")
+	assertSessionMetaV14Defaults(t, db, "c1")
 	if n := count(t, db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'bodyword'`); n != 0 {
 		t.Errorf("stale v9 chunks_fts rows survived migration: %d", n)
 	}
@@ -115,6 +117,7 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	v10Schema := strings.Replace(schemaSQL, ", duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0", "", 1)
 	v10Schema = strings.Replace(v10Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v10Schema = strings.Replace(v10Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v10Schema = strings.Replace(v10Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v10Schema); err != nil {
 		t.Fatalf("exec v10 schema: %v", err)
@@ -137,8 +140,8 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	defer st.close()
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
-		t.Fatalf("v10->v13 schema = %q, err=%v; want 13", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("v10->v14 schema = %q, err=%v; want 14", schema, err)
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v10preserved'`); n != 1 {
 		t.Errorf("v10->v13 wiped existing v10 chunks_fts index: got %d, want 1", n)
@@ -170,6 +173,7 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatal(err)
 	}
 	v11Schema := strings.Replace(schemaSQL, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
+	v11Schema = strings.Replace(v11Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v11Schema = strings.Replace(v11Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v11Schema); err != nil {
 		t.Fatalf("exec v11 schema: %v", err)
@@ -201,8 +205,8 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatalf("v11->v12 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
-		t.Fatalf("v11->v13 schema = %q, err=%v; want 13", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("v11->v14 schema = %q, err=%v; want 14", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -281,6 +285,7 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	v12Schema := strings.Replace(schemaSQL, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
+	v12Schema = strings.Replace(v12Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v12Schema); err != nil {
 		t.Fatalf("exec v12 schema: %v", err)
 	}
@@ -317,21 +322,22 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("v12->v13 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
-		t.Fatalf("v12->v13 schema = %q, err=%v; want 13", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("v12->v14 schema = %q, err=%v; want 14", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
-			t.Errorf("v12->v13 lost row in %s: got %d, want 1", tbl, n)
+			t.Errorf("v12->v14 lost row in %s: got %d, want 1", tbl, n)
 		}
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM watchdog_ring WHERE conversation_id = 'c12'`); n != 2 {
-		t.Fatalf("v12->v13 watchdog_ring rows = %d, want 2", n)
+		t.Fatalf("v12->v14 watchdog_ring rows = %d, want 2", n)
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v12preserved'`); n != 1 {
-		t.Errorf("v12->v13 lost chunks_fts entry: got %d, want 1", n)
+		t.Errorf("v12->v14 lost chunks_fts entry: got %d, want 1", n)
 	}
 	assertWatchdogV13Defaults(t, st.db, "c12")
+	assertSessionMetaV14Defaults(t, st.db, "c12")
 
 	// Inserting both explicit v13 columns and default-omitted rows works after upgrade.
 	if _, err := st.db.Exec(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts, target_path, turn_num, completed, ts_ms) VALUES ('c12', 'tc-3', 'edit_file', 'h3', 0, 402, 'internal/search/store.go', 2, 1, 1700000000123)`); err != nil {
@@ -349,18 +355,21 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("explicit v13 row = (%q, %d, %d, %d), err=%v", tp, tn, comp, tsms, err)
 	}
 
-	// Idempotent re-open, step-wise v11->v12->v13 check, and wrong-version rejection.
+	// Idempotent re-open, step-wise v11->v12->v13->v14 check, and wrong-version rejection.
 	if err := st.close(); err != nil {
 		t.Fatal(err)
 	}
 	var reopenNote bytes.Buffer
 	st2, err := openStore(dbPath, &reopenNote)
 	if err != nil || strings.Contains(reopenNote.String(), "rebuilt") {
-		t.Fatalf("reopen v13 failed or rebuilt: err=%v note=%q", err, reopenNote.String())
+		t.Fatalf("reopen v14 failed or rebuilt: err=%v note=%q", err, reopenNote.String())
 	}
 	defer st2.close()
 	if err := st2.migrateV12ToV13(); err != nil {
-		t.Fatalf("idempotent migrateV12ToV13 on v13: %v", err)
+		t.Fatalf("idempotent migrateV12ToV13 on v14: %v", err)
+	}
+	if err := st2.migrateV13ToV14(); err != nil {
+		t.Fatalf("idempotent migrateV13ToV14 on v14: %v", err)
 	}
 	if _, err := st2.db.Exec(`UPDATE meta SET value = '11' WHERE key = 'schema'`); err != nil {
 		t.Fatal(err)
@@ -379,6 +388,164 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 	}
 	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "13" {
 		t.Fatalf("step migrateV12ToV13 schema = %q, err=%v; want 13", schema, err)
+	}
+	if err := st2.migrateV13ToV14(); err != nil {
+		t.Fatalf("step migrateV13ToV14: %v", err)
+	}
+	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("step migrateV13ToV14 schema = %q, err=%v; want 14", schema, err)
+	}
+}
+
+func assertSessionMetaV14Defaults(t *testing.T, db *sql.DB, convID string) {
+	t.Helper()
+	wantCols := map[string]struct {
+		ctype string
+		dflt  string
+	}{
+		"last_reprimed_generation": {ctype: "INT", dflt: "0"},
+		"last_actual_tokens":       {ctype: "INT", dflt: "0"},
+		"last_model":               {ctype: "TEXT", dflt: "''"},
+		"planned_compact_gen":      {ctype: "INT", dflt: "-1"},
+		"planned_compact_at":       {ctype: "INT", dflt: "0"},
+		"planned_compactions":      {ctype: "INT", dflt: "0"},
+		"emergency_compactions":    {ctype: "INT", dflt: "0"},
+	}
+	rows, err := db.Query(`PRAGMA table_info(session_meta)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(session_meta): %v", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, ctype string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		if want, ok := wantCols[name]; ok {
+			if ctype != want.ctype || !dflt.Valid || dflt.String != want.dflt {
+				t.Fatalf("session_meta.%s = (%q, default=%v), want (%q, default=%q)", name, ctype, dflt, want.ctype, want.dflt)
+			}
+			seen[name] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	for col := range wantCols {
+		if !seen[col] {
+			t.Fatalf("session_meta missing column %q", col)
+		}
+	}
+	var reprimed, actual, plannedGen, plannedCnt, emergCnt int
+	var model string
+	var plannedAt int64
+	if err := db.QueryRow(`SELECT last_reprimed_generation, last_actual_tokens, last_model, planned_compact_gen, planned_compact_at, planned_compactions, emergency_compactions FROM session_meta WHERE conversation_id = ?`, convID).Scan(&reprimed, &actual, &model, &plannedGen, &plannedAt, &plannedCnt, &emergCnt); err != nil {
+		t.Fatalf("select session_meta v14 defaults for %q: %v", convID, err)
+	}
+	if reprimed != 0 || actual != 0 || model != "" || plannedGen != -1 || plannedAt != 0 || plannedCnt != 0 || emergCnt != 0 {
+		t.Fatalf("session_meta v14 defaults for %q = (%d, %d, %q, %d, %d, %d, %d), want (0, 0, '', -1, 0, 0, 0)", convID, reprimed, actual, model, plannedGen, plannedAt, plannedCnt, emergCnt)
+	}
+}
+
+func TestSchemaV13ToV14InPlaceUpgrade(t *testing.T) {
+	t.Parallel()
+	root := newRepo(t)
+	dbPath := projectDB(root)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareFiles(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", dsn(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v13Schema := strings.Replace(schemaSQL, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
+	if _, err := rawDB.Exec(v13Schema); err != nil {
+		t.Fatalf("exec v13 schema: %v", err)
+	}
+	for _, col := range []string{"last_reprimed_generation", "last_actual_tokens", "last_model", "planned_compact_gen", "planned_compact_at", "planned_compactions", "emergency_compactions"} {
+		if has, err := tableHasColumn(rawDB, "session_meta", col); err != nil || has {
+			t.Fatalf("seeded v13 DB unexpectedly already has column %q (has=%v, err=%v)", col, has, err)
+		}
+	}
+	for _, stmt := range []string{
+		`INSERT INTO meta(key, value) VALUES ('schema', '13')`,
+		`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES ('v13oid', 500, 0, 9)`,
+		`INSERT INTO chunks(oid, line, heading, body, tokens) VALUES ('v13oid', 1, '', 'v13preserved', 'v13preserved')`,
+		`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('a.go', 'b.go', 'co_modified', 2, 500)`,
+		`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('c13', 1, '/p/a.go', 1, 20, 's13', 2, 4, 500)`,
+		`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('c13', 2, 3, 500)`,
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls, last_invocation_num, last_checkpoint_offset) VALUES ('c13', 1, 14000, 4, 3500, 'builder', 'phase-1a', 9, 6, 4096)`,
+		`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, duration_ms, timed_out, injected_bytes, created_at) VALUES ('c13', 1, 'TASK', 'PASS_THROUGH', 92, 'p13', '', '', '', '', '', 12, 0, 100, 500)`,
+		`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts, target_path, turn_num, completed, ts_ms) VALUES ('c13', 'tc-1', 'read_file', 'h1', 0, 500, 'a.go', 1, 1, 500123)`,
+	} {
+		if _, err := rawDB.Exec(stmt); err != nil {
+			t.Fatalf("seed v13 (%s): %v", stmt, err)
+		}
+	}
+	_ = rawDB.Close()
+
+	var note bytes.Buffer
+	st, err := openStore(dbPath, &note)
+	if err != nil {
+		t.Fatalf("openStore v13->v14: %v", err)
+	}
+	defer st.close()
+	if strings.Contains(note.String(), "rebuilt") {
+		t.Fatalf("v13->v14 unexpectedly rebuilt DB: %s", note.String())
+	}
+	var schema string
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
+		t.Fatalf("v13->v14 schema = %q, err=%v; want 14", schema, err)
+	}
+	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
+		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
+			t.Errorf("v13->v14 lost row in %s: got %d, want 1", tbl, n)
+		}
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v13preserved'`); n != 1 {
+		t.Errorf("v13->v14 lost chunks_fts entry: got %d, want 1", n)
+	}
+	var genID, lastBytes, turnCount, estTokens, toolCalls, lastInv, lastCPOff int
+	var role, name string
+	if err := st.db.QueryRow(`SELECT generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls, last_invocation_num, last_checkpoint_offset FROM session_meta WHERE conversation_id = 'c13'`).Scan(&genID, &lastBytes, &turnCount, &estTokens, &role, &name, &toolCalls, &lastInv, &lastCPOff); err != nil {
+		t.Fatalf("read surviving c13 row: %v", err)
+	}
+	if genID != 1 || lastBytes != 14000 || turnCount != 4 || estTokens != 3500 || role != "builder" || name != "phase-1a" || toolCalls != 9 || lastInv != 6 || lastCPOff != 4096 {
+		t.Fatalf("surviving c13 row corrupted: (%d, %d, %d, %d, %q, %q, %d, %d, %d)", genID, lastBytes, turnCount, estTokens, role, name, toolCalls, lastInv, lastCPOff)
+	}
+	assertSessionMetaV14Defaults(t, st.db, "c13")
+
+	// Explicit v14 writes and default-omitted inserts both work after upgrade.
+	if _, err := st.db.Exec(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_reprimed_generation, last_actual_tokens, last_model, planned_compact_gen, planned_compact_at, planned_compactions, emergency_compactions) VALUES ('c14-exp', 3, 20000, 5, 5000, 2, 26822, 'gemini-pro-orchestrator-neon', 3, 1764430000, 1, 2)`); err != nil {
+		t.Fatalf("insert explicit v14 row: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens) VALUES ('c14-def', 0, 100, 1, 25)`); err != nil {
+		t.Fatalf("insert default v14 row: %v", err)
+	}
+	assertSessionMetaV14Defaults(t, st.db, "c14-def")
+
+	var rep, act, pGen, pCnt, eCnt int
+	var pMod string
+	var pAt int64
+	if err := st.db.QueryRow(`SELECT last_reprimed_generation, last_actual_tokens, last_model, planned_compact_gen, planned_compact_at, planned_compactions, emergency_compactions FROM session_meta WHERE conversation_id = 'c14-exp'`).Scan(&rep, &act, &pMod, &pGen, &pAt, &pCnt, &eCnt); err != nil {
+		t.Fatal(err)
+	}
+	if rep != 2 || act != 26822 || pMod != "gemini-pro-orchestrator-neon" || pGen != 3 || pAt != 1764430000 || pCnt != 1 || eCnt != 2 {
+		t.Fatalf("explicit v14 row mismatch: (%d, %d, %q, %d, %d, %d, %d)", rep, act, pMod, pGen, pAt, pCnt, eCnt)
+	}
+
+	// Wrong-version rejection on migrateV13ToV14.
+	if _, err := st.db.Exec(`UPDATE meta SET value = '12' WHERE key = 'schema'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.migrateV13ToV14(); err == nil || !strings.Contains(err.Error(), "schema 12") {
+		t.Fatalf("migrateV13ToV14 on v12 = %v, want staleSchemaError(12)", err)
 	}
 }
 

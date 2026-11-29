@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
@@ -532,6 +533,52 @@ func TestParseBashFileReadsChainsCdAndSplit(t *testing.T) {
 	for _, bad := range []string{"", "  ; && ", "cat a.go &", "cat a.go &&& b", "cat a.go || b", "cat a.go |& head", "cat $(echo a.go)", "cat 'open", "(cd sub && cat a.go)"} {
 		if stmts, ok := splitBashReadStatements(bad, false); ok || len(stmts) != 0 {
 			t.Errorf("splitBashReadStatements(%q, false) = %+v, %v; want nil, false", bad, stmts, ok)
+		}
+	}
+}
+
+func TestSessionStateCompactionFields(t *testing.T) {
+	t.Parallel()
+	var zero SessionState
+	if zero.LastReprimedGeneration != 0 || zero.LastActualTokens != 0 || zero.LastModel != "" ||
+		zero.PlannedCompactGen != 0 || zero.PlannedCompactAt != 0 ||
+		zero.PlannedCompactions != 0 || zero.EmergencyCompactions != 0 {
+		t.Fatalf("unexpected non-zero SessionState defaults: %+v", zero)
+	}
+	st := SessionState{
+		ConversationID:         "conv-1",
+		GenerationID:           2,
+		LastTranscriptBytes:    12345,
+		TurnCount:              4,
+		EstTokens:              250 * 1000,
+		Compacted:              true,
+		LastReprimedGeneration: 1,
+		LastActualTokens:       26822,
+		LastModel:              "gemini-pro-orchestrator-neon",
+		PlannedCompactGen:      2,
+		PlannedCompactAt:       1764430000,
+		PlannedCompactions:     1,
+		EmergencyCompactions:   0,
+	}
+	if st.LastReprimedGeneration != 1 || st.LastActualTokens != 26822 ||
+		st.LastModel != "gemini-pro-orchestrator-neon" || st.PlannedCompactGen != 2 ||
+		st.PlannedCompactAt != int64(1764430000) || st.PlannedCompactions != 1 ||
+		st.EmergencyCompactions != 0 {
+		t.Fatalf("SessionState fields mismatch: %+v", st)
+	}
+}
+
+func TestReadLedgerFilesCleanOfSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"ledger.go", "readledger_test.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if redact.Redact(line) != line {
+				t.Errorf("%s:%d matches gate secret pattern", name, i+1)
+			}
 		}
 	}
 }

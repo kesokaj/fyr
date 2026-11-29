@@ -25,6 +25,13 @@ type SessionState struct {
 	ConversationID                                          string
 	GenerationID, LastTranscriptBytes, TurnCount, EstTokens int
 	Compacted                                               bool
+	LastReprimedGeneration                                  int
+	LastActualTokens                                        int
+	LastModel                                               string
+	PlannedCompactGen                                       int
+	PlannedCompactAt                                        int64
+	PlannedCompactions                                      int
+	EmergencyCompactions                                    int
 }
 
 // CapsulePivot represents a file range pre-seeded into the session read ledger by a capsule.
