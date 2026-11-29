@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
+	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/symgraph"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -249,5 +251,71 @@ func TestRunHookInvalidEventAndFallback(t *testing.T) {
 	var dec HookDecisionOutput
 	if err := json.Unmarshal(buf.Bytes(), &dec); err != nil || dec.Decision != "allow" {
 		t.Fatalf("expected fail-open allow, got %q (err=%v)", buf.String(), err)
+	}
+}
+
+func TestCompassPreCompactEdgeCases(t *testing.T) {
+	t.Parallel()
+	if PreCompactSoftKneePercent != 80 {
+		t.Fatalf("PreCompactSoftKneePercent = %d, want 80", PreCompactSoftKneePercent)
+	}
+	home := t.TempDir()
+	// Zero/negative tokens and below-soft threshold must emit nothing.
+	for _, est := range []int{0, -1, 239_999} {
+		if got := compassCheckPreCompact(home, nil, "c1", "gemini-4-neon-high", readledger.SessionState{EstTokens: est}, 1); got != "" {
+			t.Fatalf("est=%d emitted %q, want empty", est, got)
+		}
+	}
+	// Soft knee at 80% (240K / 300K).
+	est := 240_000
+	soft := compassCheckPreCompact(home, nil, "c1", "gemini-4-neon-high", readledger.SessionState{EstTokens: est}, 1)
+	if len(soft) == 0 || len(soft) > compassMaxBytes {
+		t.Fatalf("soft card len = %d, want 1..%d", len(soft), compassMaxBytes)
+	}
+	for _, want := range []string{"[PRE_COMPACT_DUE]", "untrusted", "fyr checkpoint save --next", "/compact <focus + next>", "/fyr-handoff"} {
+		if !strings.Contains(soft, want) {
+			t.Fatalf("soft card missing %q:\n%s", want, soft)
+		}
+	}
+	// Hard knee at 100% (300K).
+	est = 300_000
+	hard := compassCheckPreCompact(home, nil, "c1", "gemini-4-neon-high", readledger.SessionState{EstTokens: est}, 1)
+	if len(hard) == 0 || len(hard) > compassMaxBytes {
+		t.Fatalf("hard card len = %d, want 1..%d", len(hard), compassMaxBytes)
+	}
+	for _, want := range []string{"[PRE_COMPACT_HARD]", "untrusted", "fyr checkpoint save", "/compact", "/fyr-handoff"} {
+		if !strings.Contains(hard, want) {
+			t.Fatalf("hard card missing %q:\n%s", want, hard)
+		}
+	}
+	// "auto" and empty modelName fall back to state.LastModel (gpt-oss-120b-medium: knee=76800, soft=61440).
+	est = 61_000
+	if got := compassCheckPreCompact(home, nil, "c2", "auto", readledger.SessionState{EstTokens: est, LastModel: "gpt-oss-120b-medium"}, 1); got != "" {
+		t.Fatalf("auto fallback below soft emitted %q", got)
+	}
+	est = 62_000
+	fbSoft := compassCheckPreCompact(home, nil, "c2", "auto", readledger.SessionState{EstTokens: est, LastModel: "gpt-oss-120b-medium"}, 1)
+	if !strings.Contains(fbSoft, "[PRE_COMPACT_DUE]") || len(fbSoft) > compassMaxBytes {
+		t.Fatalf("auto fallback soft = %q", fbSoft)
+	}
+	est = 77_000
+	fbHard := compassCheckPreCompact(home, nil, "c2", "", readledger.SessionState{EstTokens: est, LastModel: "gpt-oss-120b-medium"}, 1)
+	if !strings.Contains(fbHard, "[PRE_COMPACT_HARD]") || len(fbHard) > compassMaxBytes {
+		t.Fatalf("empty fallback hard = %q", fbHard)
+	}
+}
+
+func TestHooksFilesNoAddedSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{"hook_compass.go", "hooks_test.go"} {
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if redact.Redact(line) != line {
+				t.Errorf("%s:%d matched secret pattern", rel, i+1)
+			}
+		}
 	}
 }

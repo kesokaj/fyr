@@ -24,22 +24,29 @@ type ArtifactDeps struct {
 	ListVetHistory   func(dir, convID string, limit int) ([]vet.HistoryRow, bool)
 }
 
+// ContextKneeSentinelKey computes the once-per-bucket sentinel key shared by
+// Turn-0 context-knee warnings and mid-turn hard pre-compact alerts.
+func ContextKneeSentinelKey(est, knee int64) string {
+	step := max(knee/2, int64(100_000))
+	bucket := (est - knee) / step
+	return fmt.Sprintf("__knee_warn__:%d:%d", knee, bucket)
+}
+
 // DedupContextKneeWarning emits a once-per-bucket context-knee warning when state crosses the model knee.
 func DedupContextKneeWarning(home, convID, sessionModel string, state readledger.SessionState, markOnce func(convID string, genID, turnNum int, key string) bool) (string, string) {
 	knee := models.ContextKneeTokensForHome(home, sessionModel)
 	if knee <= 0 || int64(state.EstTokens) < knee {
 		return "", ""
 	}
-	step := max(knee/2, int64(100_000))
-	bucket := (int64(state.EstTokens) - knee) / step
-	if markOnce != nil && !markOnce(convID, state.GenerationID, state.TurnCount, fmt.Sprintf("__knee_warn__:%d:%d", knee, bucket)) {
+	key := ContextKneeSentinelKey(int64(state.EstTokens), knee)
+	if markOnce != nil && !markOnce(convID, state.GenerationID, state.TurnCount, key) {
 		return "", ""
 	}
 	kneeLabel := fmt.Sprintf("%d tokens", knee)
 	if knee >= 1000 {
 		kneeLabel = fmt.Sprintf("%dK", (knee+500)/1000)
 	}
-	full := fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s (or /compact).", state.EstTokens/1000, kneeLabel, ContextKneeHandoffCue)
+	full := fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s.", state.EstTokens/1000, kneeLabel, ContextKneeHandoffCue)
 	short := fmt.Sprintf("%dk tokens (>= %s 60%% model knee) — %s", state.EstTokens/1000, kneeLabel, ContextKneeHandoffCue)
 	return full, short
 }

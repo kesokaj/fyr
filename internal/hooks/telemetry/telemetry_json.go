@@ -178,7 +178,7 @@ func BuildPreInvocationBannerBaseWithMeta(res vet.Result, meta TurnBannerMeta) P
 	return b
 }
 
-const ContextKneeHandoffCue = "wrap up current step, run /fyr-handoff, and /clear or start a fresh conversation"
+const ContextKneeHandoffCue = "finish current step, run fyr checkpoint save and /compact <focus> to continue here, or /fyr-handoff for a fresh conversation"
 
 func setBannerKneeWarning(dst *string, warn string) {
 	clean := vet.CollapseOneLine(Printable(warn), 220)
@@ -186,7 +186,8 @@ func setBannerKneeWarning(dst *string, warn string) {
 		*dst = ""
 		return
 	}
-	if !strings.Contains(strings.ToLower(clean), "/fyr-handoff") {
+	low := strings.ToLower(clean)
+	if !strings.Contains(low, "/fyr-handoff") && !strings.Contains(low, "/compact") {
 		suffix := " — " + ContextKneeHandoffCue
 		prefix := TruncateBytesUTF8(clean, max(0, 220-len(suffix)))
 		clean = strings.TrimRight(prefix, " ;—-") + suffix

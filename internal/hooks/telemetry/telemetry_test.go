@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
@@ -164,5 +165,95 @@ func TestProcessArtifactPathAtomicWriteAndProtoExtract(t *testing.T) {
 	}
 	if mid2, disp2 := ExtractGenMetadataModelInfo([]byte{1}, nil); mid2 != "" || disp2 != "" {
 		t.Fatalf("nil parser should return empty, got (%q, %q)", mid2, disp2)
+	}
+}
+
+func TestContextKneeCueSentinelAndDedup(t *testing.T) {
+	t.Parallel()
+	if len(ContextKneeHandoffCue) > 125 {
+		t.Fatalf("ContextKneeHandoffCue len = %d, want <= 125", len(ContextKneeHandoffCue))
+	}
+	for _, want := range []string{"fyr checkpoint save", "/compact", "/fyr-handoff", "fresh conversation"} {
+		if !strings.Contains(ContextKneeHandoffCue, want) {
+			t.Fatalf("ContextKneeHandoffCue = %q, missing %q", ContextKneeHandoffCue, want)
+		}
+	}
+
+	var dst string
+	setBannerKneeWarning(&dst, "")
+	if dst != "" {
+		t.Fatalf("empty warn set dst = %q, want empty", dst)
+	}
+	setBannerKneeWarning(&dst, "250k tokens (>= 300K knee) — run /compact <focus>")
+	if strings.Contains(dst, "/fyr-handoff") || strings.Count(dst, "/compact") != 1 {
+		t.Fatalf("setBannerKneeWarning duplicated cue on /compact warning: %q", dst)
+	}
+	setBannerKneeWarning(&dst, "305k tokens (>= 300K knee) — run /fyr-handoff")
+	if strings.Count(dst, "/fyr-handoff") != 1 {
+		t.Fatalf("setBannerKneeWarning duplicated cue on /fyr-handoff warning: %q", dst)
+	}
+	setBannerKneeWarning(&dst, "305k tokens (>= 300K 60% model knee)")
+	if !strings.Contains(dst, ContextKneeHandoffCue) || len(dst) > 220 {
+		t.Fatalf("setBannerKneeWarning uncued warning = %q (len=%d)", dst, len(dst))
+	}
+
+	if got := ContextKneeSentinelKey(305_000, 300_000); got != "__knee_warn__:300000:0" {
+		t.Fatalf("ContextKneeSentinelKey(305k, 300k) = %q", got)
+	}
+	if got := ContextKneeSentinelKey(450_000, 300_000); got != "__knee_warn__:300000:1" {
+		t.Fatalf("ContextKneeSentinelKey(450k, 300k) = %q", got)
+	}
+	if got := ContextKneeSentinelKey(280_000, 180_000); got != "__knee_warn__:180000:1" {
+		t.Fatalf("ContextKneeSentinelKey(280k, 180k) = %q", got)
+	}
+
+	home := t.TempDir()
+	lowEst := 250_000
+	belowFull, belowShort := DedupContextKneeWarning(home, "conv-k", "gemini-4-neon-high", readledger.SessionState{EstTokens: lowEst}, nil)
+	if belowFull != "" || belowShort != "" {
+		t.Fatalf("below knee emitted (%q, %q)", belowFull, belowShort)
+	}
+	seen := map[string]bool{}
+	mark := func(_ string, _, _ int, key string) bool {
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		return true
+	}
+	est := 305_000
+	state := readledger.SessionState{GenerationID: 0, TurnCount: 2, EstTokens: est}
+	full1, short1 := DedupContextKneeWarning(home, "conv-k", "gemini-4-neon-high", state, mark)
+	if !strings.Contains(full1, "[CONTEXT_KNEE_WARNING]") ||
+		!strings.Contains(full1, "fyr checkpoint save") ||
+		!strings.Contains(full1, "/compact") ||
+		!strings.Contains(full1, "/fyr-handoff") ||
+		!strings.Contains(full1, "fresh conversation") ||
+		strings.Contains(full1, "(or /compact)") {
+		t.Fatalf("DedupContextKneeWarning full = %q", full1)
+	}
+	if !strings.Contains(short1, ContextKneeHandoffCue) {
+		t.Fatalf("DedupContextKneeWarning short = %q", short1)
+	}
+	if !seen["__knee_warn__:300000:0"] {
+		t.Fatalf("expected __knee_warn__:300000:0 sentinel key, got %+v", seen)
+	}
+	if full2, short2 := DedupContextKneeWarning(home, "conv-k", "gemini-4-neon-high", state, mark); full2 != "" || short2 != "" {
+		t.Fatalf("duplicate DedupContextKneeWarning emitted (%q, %q)", full2, short2)
+	}
+}
+
+func TestTelemetryFilesNoAddedSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{"telemetry_json.go", "process_artifact.go", "telemetry_test.go"} {
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if redact.Redact(line) != line {
+				t.Errorf("%s:%d matched secret pattern", rel, i+1)
+			}
+		}
 	}
 }
