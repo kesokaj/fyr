@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
@@ -968,4 +969,101 @@ func TestBuildCompactRehydrateBoundsAndSymlinkFailOpen(t *testing.T) {
 			t.Fatalf("fail-open rehydration dropped live tree or brainReprime:\n%s", got)
 		}
 	}
+}
+
+func TestEmptyConvIDKneeDedupAcrossTurnsAndMidTurnCompass(t *testing.T) {
+	t.Parallel()
+	const neonModel = "gemini-4-neon-high"
+	const kneeSentinel = "__knee_warn__:300000:0"
+
+	t.Run("turn0_dedup_and_midturn_share_default", func(t *testing.T) {
+		t.Parallel()
+		dir, home := setupIndexedCompassRepo(t)
+		tr := filepath.Join(t.TempDir(), "tr-turn0.jsonl")
+		appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(1, neonModel, 305_000))
+
+		r1, _ := runPreCompactHook(t, home, dir, "", tr, 0, neonModel, "Check ReconcileProjectIndex in service.go", false)
+		if len(r1.InjectSteps) != 1 || r1.InjectSteps[0].SystemMessage == nil {
+			t.Fatalf("turn 1 injectSteps = %+v", r1)
+		}
+		assertKneeBanner(t, r1.InjectSteps[0].SystemMessage.SystemMessage, parseStructuredBanner(t, r1.InjectSteps[0].SystemMessage.SystemMessage), ">= 300K 60% model knee")
+
+		db := openDB(t, dir)
+		if cnt := count(t, db, `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = 'default' AND generation_id = 0 AND resolved_path = ? AND start_line = -4`, kneeSentinel); cnt != 1 {
+			t.Fatalf("read_ledger default knee sentinel count = %d, want 1", cnt)
+		}
+		if cnt := count(t, db, `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = '' AND start_line = -4`); cnt != 0 {
+			t.Fatalf("read_ledger raw empty conversation_id sentinel count = %d, want 0", cnt)
+		}
+
+		// Consecutive Turn-0 with empty conversationId must suppress duplicate knee warning.
+		r2, _ := runPreCompactHook(t, home, dir, "", tr, 0, neonModel, "Update AlphaHelper in service.go", false)
+		if len(r2.InjectSteps) == 1 && r2.InjectSteps[0].SystemMessage != nil {
+			msg2 := r2.InjectSteps[0].SystemMessage.SystemMessage
+			assertKneeBanner(t, msg2, parseStructuredBanner(t, msg2), "")
+		}
+
+		// Mid-turn continuation with empty conversationId shares dedup state with Turn-0 on "default".
+		rMid, _ := runPreCompactHook(t, home, dir, "", tr, 1, neonModel, "Update AlphaHelper in service.go", true)
+		if len(rMid.InjectSteps) != 0 {
+			t.Fatalf("mid-turn after Turn-0 knee warning emitted unexpectedly: %+v", rMid)
+		}
+	})
+
+	t.Run("midturn_hard_suppresses_empty_conv_turn0", func(t *testing.T) {
+		t.Parallel()
+		dir, home := setupIndexedCompassRepo(t)
+		tr := filepath.Join(t.TempDir(), "tr-mid.jsonl")
+		appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(1, neonModel, 100_000))
+		if r, _ := runPreCompactHook(t, home, dir, "", tr, 1, neonModel, "Check ReconcileProjectIndex in service.go", false); len(r.InjectSteps) != 1 {
+			t.Fatalf("turn 1 = %+v", r)
+		}
+		appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(2, neonModel, 305_000))
+		rHard, _ := runPreCompactHook(t, home, dir, "", tr, 2, neonModel, "Check ReconcileProjectIndex in service.go", true)
+		assertCompassMsgBounds(t, rHard, "[PRE_COMPACT_HARD]")
+
+		appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(3, neonModel, 315_000))
+		rNext, _ := runPreCompactHook(t, home, dir, "", tr, 3, neonModel, "Update BetaValidator in service.go", false)
+		if len(rNext.InjectSteps) != 1 || rNext.InjectSteps[0].SystemMessage == nil {
+			t.Fatalf("turn 2 envelope = %+v", rNext)
+		}
+		msgNext := rNext.InjectSteps[0].SystemMessage.SystemMessage
+		assertKneeBanner(t, msgNext, parseStructuredBanner(t, msgNext), "")
+	})
+
+	t.Run("direct_handleParallelHookTurn_empty_and_default_state", func(t *testing.T) {
+		t.Parallel()
+		dir, home := setupIndexedCompassRepo(t)
+		sc, err := prepareHookScope(dir)
+		if err != nil {
+			t.Fatalf("prepareHookScope: %v", err)
+		}
+		defer sc.st.close()
+
+		in := HookInput{
+			WorkspacePaths: []string{dir},
+			ModelName:      neonModel,
+			LastUserInput:  "Check ReconcileProjectIndex in service.go",
+		}
+		const est = 305_000
+		emptyState := SessionState{EstTokens: est, TurnCount: 1}
+		sys1, _ := handleParallelHookTurn(context.Background(), Options{Home: home}, sc, dir, in, emptyState, in.LastUserInput, in.LastUserInput, time.Now())
+		assertKneeBanner(t, sys1, parseStructuredBanner(t, sys1), ">= 300K 60% model knee")
+
+		db := openDB(t, dir)
+		if cnt := count(t, db, `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = 'default' AND generation_id = 0 AND resolved_path = ? AND start_line = -4`, kneeSentinel); cnt != 1 {
+			t.Fatalf("direct HandleParallelHookTurn default sentinel count = %d, want 1", cnt)
+		}
+
+		sys2, _ := handleParallelHookTurn(context.Background(), Options{Home: home}, sc, dir, in, emptyState, in.LastUserInput, in.LastUserInput, time.Now())
+		if sys2 != "" {
+			assertKneeBanner(t, sys2, parseStructuredBanner(t, sys2), "")
+		}
+
+		defaultState := SessionState{ConversationID: "default", EstTokens: est, TurnCount: 2}
+		sys3, _ := handleParallelHookTurn(context.Background(), Options{Home: home}, sc, dir, in, defaultState, in.LastUserInput, in.LastUserInput, time.Now())
+		if sys3 != "" {
+			assertKneeBanner(t, sys3, parseStructuredBanner(t, sys3), "")
+		}
+	})
 }

@@ -319,3 +319,68 @@ func TestHooksFilesNoAddedSecretPatterns(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveHookConvID(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name  string
+		state readledger.SessionState
+		raw   string
+		want  string
+	}{
+		{name: "state wins over empty raw", state: readledger.SessionState{ConversationID: "conv-state"}, raw: "", want: "conv-state"},
+		{name: "state default over empty raw", state: readledger.SessionState{ConversationID: "default"}, raw: "", want: "default"},
+		{name: "empty state normalizes empty raw", state: readledger.SessionState{}, raw: "", want: "default"},
+		{name: "empty state normalizes blank raw", state: readledger.SessionState{ConversationID: "  "}, raw: " \t ", want: "default"},
+		{name: "empty state trims non-empty raw", state: readledger.SessionState{}, raw: " conv-raw ", want: "conv-raw"},
+	}
+	for _, tc := range cases {
+		if got := resolveHookConvID(tc.state, tc.raw); got != tc.want {
+			t.Errorf("%s: resolveHookConvID(%+v, %q) = %q, want %q", tc.name, tc.state, tc.raw, got, tc.want)
+		}
+	}
+}
+
+func TestScanTranscriptStatePrepareFailureReturnsNotOK(t *testing.T) {
+	t.Parallel()
+	shortPath := filepath.Join(t.TempDir(), "short.jsonl")
+	if err := os.WriteFile(shortPath, []byte("short\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shortFile, err := os.Open(shortPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := prepareTranscriptScanStart(shortFile, 32, 64); ok {
+		_ = shortFile.Close()
+		t.Fatal("prepareTranscriptScanStart on truncated file returned ok=true, want false")
+	}
+	_ = shortFile.Close()
+	if _, _, ok := prepareTranscriptScanStart(shortFile, 32, 64); ok {
+		t.Fatal("prepareTranscriptScanStart on closed file returned ok=true, want false")
+	}
+	if _, _, ok := rewindIncrementalLineStart(shortFile, 64); ok {
+		t.Fatal("rewindIncrementalLineStart on closed file returned ok=true, want false")
+	}
+
+	trPath := filepath.Join(t.TempDir(), "transcript.jsonl")
+	payload := strings.Repeat(`{"type":"USER_INPUT","text":"pad"}`+"\n", 4) + `{"type":"CHECKPOINT"}` + "\n"
+	if err := os.WriteFile(trPath, []byte(payload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := scanTranscriptState(trPath, 64, func(f *os.File, fromOff, scanStart int64) (int64, bool, bool) {
+		_ = f.Close()
+		return prepareTranscriptScanStart(f, fromOff, scanStart)
+	})
+	if got != (TranscriptScan{}) {
+		t.Fatalf("scanTranscriptState when prepare fails = %+v, want zero TranscriptScan{Ok:false, CurBytes:0}", got)
+	}
+	next, compacted := computeTranscriptTransition(1000, "", got, sessionMetaRow{
+		exists:              true,
+		lastTranscriptBytes: 64,
+		estTokens:           16,
+	})
+	if compacted || next.lastTranscriptBytes != 64 {
+		t.Fatalf("computeTranscriptTransition on !Ok scan = (%+v, compacted=%v), want lastTranscriptBytes=64 compacted=false", next, compacted)
+	}
+}
