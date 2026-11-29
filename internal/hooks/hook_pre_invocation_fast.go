@@ -13,16 +13,16 @@ import (
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
-func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string, in HookInput, rawPrompt string) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, error) {
+func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string, in HookInput, rawPrompt string) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
 	if err := guard.EnsureHookProjectReady(dir); err != nil {
-		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, err
+		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, err
+		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
 	}
 	st, root, err := d.OpenLedgerStore(dir)
 	if err != nil {
-		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, err
+		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
 	}
 	ref := hookTimeoutStoreRefFromCtx(ctx)
 	if ref != nil {
@@ -39,12 +39,16 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 		}
 	}()
 	state, skip, err := CheckTurnOrMidTurnWithStore(ctx, d, st, in, rawPrompt)
-	if err != nil || skip {
-		return nil, state, preInvocationSubagentInfo{}, skip, err
+	if err != nil {
+		return nil, state, preInvocationSubagentInfo{}, false, "", err
+	}
+	if skip {
+		compassMsg := compassEvaluateMidTurnCtx(ctx, o, st, root, in, state)
+		return nil, state, preInvocationSubagentInfo{}, true, compassMsg, nil
 	}
 	subInfo := resolvePreInvocationSubagentCtx(ctx, d, o.Home, st, state.ConversationID, rawPrompt)
 	ownSt = false
-	return &Scope{St: st, Projects: []string{root}}, state, subInfo, false, nil
+	return &Scope{St: st, Projects: []string{root}}, state, subInfo, false, "", nil
 }
 
 // HookSliceDeadline returns the bounded AST slice budget for a PreInvocation hook.

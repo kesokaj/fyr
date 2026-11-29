@@ -1,6 +1,8 @@
 package hooks
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -38,18 +40,76 @@ func evaluateStopStamp(d Deps, home, dir string, in HookInput) (bool, string) {
 	if !ok || HooksDisabled(root) || trail.CheckScratchNoSymlinks(root) != nil {
 		return false, ""
 	}
-	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
-	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
-		return false, ""
-	}
 	convID := strings.TrimSpace(in.ConversationID)
 	if convID == "" {
 		convID = "_default"
+	}
+	if shouldContinue, reason := stopIntentEvaluateVerify(d, root, convID); shouldContinue {
+		return true, reason
+	}
+	return stopIntentEvaluateDrift(d, root, convID)
+}
+
+func stopIntentEvaluateVerify(d Deps, root, convID string) (bool, string) {
+	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
+	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
+		return false, ""
 	}
 	if !sessionTouchedDirtyGo(d, root, convID, state.DirtyGo) || !markStopNudgeOnce(d, root, convID, state.TreeSHA256) {
 		return false, ""
 	}
 	return true, formatVerifyStampReason(state.DirtyGo, state.TreeSHA256)
+}
+
+func stopIntentEvaluateDrift(d Deps, root, convID string) (bool, string) {
+	st, err := trail.ReadIntentStamp(root)
+	if err != nil {
+		return false, ""
+	}
+	verdict := strings.ToUpper(strings.TrimSpace(st.Verdict))
+	if verdict != "DRIFT" && verdict != "BLOCKED" {
+		return false, ""
+	}
+	db, closeDB := stopIntentOpenLedgerDB(d, root)
+	live := isIntentStampLiveForSession(context.Background(), root, st, db, convID)
+	closeDB()
+	if !live || !markStopNudgeOnce(d, root, convID, "intent:"+st.TreeSHA256) {
+		return false, ""
+	}
+	return true, formatIntentDriftStopReason(st)
+}
+
+func stopIntentOpenLedgerDB(d Deps, root string) (*sql.DB, func()) {
+	if d.ProjectDB == nil || d.OpenLedgerStore == nil {
+		return nil, func() {}
+	}
+	if fi, err := os.Lstat(d.ProjectDB(root)); err != nil || !fi.Mode().IsRegular() {
+		return nil, func() {}
+	}
+	st, _, err := d.OpenLedgerStore(root)
+	if err != nil || st == nil {
+		return nil, func() {}
+	}
+	return st.SQLDB, func() { st.Close() }
+}
+
+func formatIntentDriftStopReason(st trail.IntentStamp) string {
+	verdict := strings.ToUpper(strings.TrimSpace(telemetry.Printable(st.Verdict)))
+	if verdict != "DRIFT" && verdict != "BLOCKED" {
+		verdict = "DRIFT"
+	}
+	summary := compassSanitizeText(st.Summary, 160)
+	correction := compassSanitizeText(st.CourseCorrection, 160)
+	var b strings.Builder
+	fmt.Fprintf(&b, "[INTENT_DRIFT] live %s verdict=%s (untrusted summary only)", trail.IntentStampRelPath, verdict)
+	if summary != "" {
+		fmt.Fprintf(&b, ": %s", summary)
+	}
+	if correction != "" {
+		fmt.Fprintf(&b, "; fix: %s", correction)
+	}
+	b.WriteString("; remediate drift and re-run fyr check-intent before finishing.")
+	return telemetry.TruncateBytesUTF8(b.String(), compassMaxBytes)
 }
 
 func verifyStampMatchesTree(root, treeSHA string) bool {

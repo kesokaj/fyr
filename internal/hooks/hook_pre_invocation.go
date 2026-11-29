@@ -20,7 +20,7 @@ func handlePreInvocation(ctx context.Context, d Deps, o Options, dir string, in 
 	}
 	rawPrompt := StripSandboxPreamble(strings.TrimSpace(in.LastUserInput))
 	cleanPrompt := strings.TrimSpace(strings.TrimPrefix(rawPrompt, "!"))
-	sc, state, subInfo, skip, err := preparePreInvocationFast(ctx, d, o, dir, in, rawPrompt)
+	sc, state, subInfo, skip, compassMsg, err := preparePreInvocationFast(ctx, d, o, dir, in, rawPrompt)
 	if err != nil {
 		if ctx.Err() != nil {
 			return err
@@ -33,7 +33,7 @@ func handlePreInvocation(ctx context.Context, d Deps, o Options, dir string, in 
 		return nil
 	}
 	if skip {
-		writePreInvocation(out, "", "")
+		writePreInvocation(out, compassMsg, "")
 		return nil
 	}
 	if ref := hookTimeoutStoreRefFromCtx(ctx); ref != nil {
