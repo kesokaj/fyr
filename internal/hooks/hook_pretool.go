@@ -364,30 +364,41 @@ func hasUnchangedReadHit(ctx context.Context, db *sql.DB, convID, resolved strin
 	return err == nil && hit == 1
 }
 
-func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, wd watchdogPreState, wdSt *Store, wdRoot string, in HookInput, out io.Writer) error {
-	target := ExtractToolTargetPath(in.ToolCall.Args)
-	toolDir := ResolveToolProjectDir(dir, in, target)
-	if target == "" || HooksDisabledForHome(o.Home, toolDir) {
-		return writeDecision(out, "allow", "")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+func preWriteHooksDisabled(home, dir string) bool {
+	return !isRelaySession() && HooksDisabledForHome(home, dir)
+}
+
+func checkPreWriteSessionGuards(ctx context.Context, d Deps, o Options, dir, toolDir, target string, wd watchdogPreState, wdSt *Store, wdRoot string, in HookInput) string {
 	coordIn := guard.CoordinatorInput{
 		Home: o.Home, Dir: o.Dir, ConversationID: in.ConversationID,
 		WorkspacePaths: in.WorkspacePaths, Cwd: in.Cwd, LastUserInput: in.LastUserInput,
 	}
 	if reason := guard.CheckCoordinatorWriteGuard(coordIn, dir, toolDir, target, d.openGuardLedgerDB); reason != "" {
-		return writeDecision(out, "deny", reason)
+		return reason
 	}
 	root, commonDir, isGit := guard.ResolveWriteGuardGitRoot(toolDir, dir, target)
-	if reason := guard.CheckWorkerLeaseDriftCtx(ctx, guard.LeaseDriftInput{
+	return guard.CheckWorkerLeaseDriftCtx(ctx, guard.LeaseDriftInput{
 		Role: wd.role, Root: root, CommonDir: commonDir, IsGit: isGit,
 		Dir: dir, ToolDir: toolDir, Target: target,
 		ConversationID: in.ConversationID, LastUserInput: in.LastUserInput,
 		DB: wdSt.DB(), WDStoreRoot: wdRoot, OpenLedgerDB: d.openGuardLedgerDB,
-	}); reason != "" {
+	})
+}
+
+func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, wd watchdogPreState, wdSt *Store, wdRoot string, in HookInput, out io.Writer) error {
+	target := ExtractToolTargetPath(in.ToolCall.Args)
+	if target == "" || preWriteHooksDisabled(o.Home, dir) {
+		return writeDecision(out, "allow", "")
+	}
+	toolDir := ResolveToolProjectDir(dir, in, target)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if reason := checkPreWriteSessionGuards(ctx, d, o, dir, toolDir, target, wd, wdSt, wdRoot, in); reason != "" {
 		return writeDecision(out, "deny", reason)
+	}
+	if preWriteHooksDisabled(o.Home, toolDir) {
+		return writeDecision(out, "allow", "")
 	}
 	dec, err := d.CheckPreWriteHashWithEdit(dir, o.Home, toolDir, in.ConversationID, target, in.ToolCall.Args)
 	if err == nil && !dec.Allowed {

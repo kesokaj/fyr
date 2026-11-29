@@ -438,4 +438,85 @@ func TestWorkerLeaseDrift(t *testing.T) {
 			t.Errorf("wt relative inside lease expected allow, got %+v", dec)
 		}
 	})
+
+	// 9. External checkout with .agents/scratch/no-hooks must NOT bypass session worker lease
+	// and must NOT create search.db inside the external repo.
+	t.Run("external_no_hooks_repo", func(t *testing.T) {
+		extNoHooksRepo := setupHookRepo(t)
+		scratchDir := filepath.Join(extNoHooksRepo, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scratchDir, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dec := runWrite(wtDir, "conv-wt-ext-nohooks", filepath.Join(extNoHooksRepo, "escape.go"), workerPrompt)
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+			t.Fatalf("external no-hooks repo write expected [LEASE_DRIFT] deny, got %+v", dec)
+		}
+		if _, err := os.Stat(filepath.Join(scratchDir, "search.db")); !os.IsNotExist(err) {
+			t.Fatalf("external no-hooks repo search.db should not exist, stat err=%v", err)
+		}
+	})
+}
+
+func TestWorkerLeaseDriftRelayNoHooks(t *testing.T) {
+	dir := setupHookRepo(t)
+	home := t.TempDir()
+	writeFile(t, dir, "internal/a/x.go", "package a\n")
+	writeFile(t, dir, "internal/b/x.go", "package b\n")
+	commitAll(t, dir, "add a and b")
+	seedWatchdogSummaryDB(t, home)
+
+	relayWT := filepath.Join(t.TempDir(), "wt-relay")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "work/wt-relay", relayWT)
+	scratchDir := filepath.Join(relayWT, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratchDir, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	workerPrompt := "Project: this clone\nFiles: internal/a/\nGoal: update internal/a/x.go"
+	runWrite := func(convID, target string) HookDecisionOutput {
+		t.Helper()
+		return runWatchdogPre(t, home, relayWT, convID, "write_file", map[string]any{"Path": target}, func(p map[string]any) {
+			p["workspace_paths"] = []string{relayWT}
+			p["last_user_input"] = workerPrompt
+		})
+	}
+
+	// Non-relay session respects repo-local no-hooks.
+	t.Setenv("FYR_RELAY", "")
+	if dec := runWrite("conv-wt-nonrelay", "internal/b/x.go"); dec.Decision != "allow" {
+		t.Fatalf("non-relay wt with no-hooks expected allow, got %+v", dec)
+	}
+	nonGitWS := t.TempDir()
+	extNoHooks := setupHookRepo(t)
+	extScratch := filepath.Join(extNoHooks, ".agents", "scratch")
+	if err := os.MkdirAll(extScratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extScratch, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extArgs := map[string]any{"Path": filepath.Join(extNoHooks, "ok.go")}
+	if dec := runWatchdogPre(t, home, nonGitWS, "conv-nongit-ext", "write_file", extArgs, func(p map[string]any) {
+		p["workspace_paths"] = []string{nonGitWS}
+	}); dec.Decision != "allow" {
+		t.Fatalf("non-git write to external no-hooks repo expected allow, got %+v", dec)
+	}
+	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
+		t.Fatalf("external no-hooks repo search.db should not be created on allowed write, stat err=%v", err)
+	}
+
+	// FYR_RELAY=1 overrides repo-local no-hooks and still enforces [LEASE_DRIFT].
+	t.Setenv("FYR_RELAY", "1")
+	if dec := runWrite("conv-wt-relay", "internal/b/x.go"); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+		t.Fatalf("FYR_RELAY=1 wt with no-hooks outside lease expected [LEASE_DRIFT] deny, got %+v", dec)
+	}
+	if dec := runWrite("conv-wt-relay", "internal/a/x.go"); dec.Decision != "allow" {
+		t.Fatalf("FYR_RELAY=1 wt with no-hooks inside lease expected allow, got %+v", dec)
+	}
 }
