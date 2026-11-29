@@ -74,11 +74,7 @@ func watchdogArgHash(args map[string]any) string {
 }
 
 func watchdogShouldSkip(home, dir string, in HookInput) bool {
-	if (!isRelaySession() && HooksDisabledForHome(home, dir)) || strings.TrimSpace(in.ConversationID) == "" || !guard.EnsureExistingCheckoutIgnored(dir) {
-		return true
-	}
-	target := ExtractToolTargetPath(in.ToolCall.Args)
-	return target != "" && !isRelaySession() && HooksDisabledForHome(home, ResolveToolProjectDir(dir, in, target))
+	return (!isRelaySession() && HooksDisabledForHome(home, dir)) || strings.TrimSpace(in.ConversationID) == "" || !guard.EnsureExistingCheckoutIgnored(dir)
 }
 
 func evaluateWatchdogPreCtx(ctx context.Context, d Deps, o Options, dir string, in HookInput) (watchdogPreState, *Store, string) {

@@ -297,3 +297,210 @@ func TestCoordinatorGuardSpoofNonGitAndSymlinks(t *testing.T) {
 		t.Errorf("hooksDisabledGlobal(\"\") unexpectedly read $HOME/.config/fyr/no-hooks")
 	}
 }
+
+func TestCoordinatorGuardExternalRepoAndNoHooks(t *testing.T) {
+	t.Parallel()
+	dir := setupHookRepo(t)
+	writeFile(t, dir, "internal/alpha/alpha.go", "package alpha\n\nfunc AlphaWork() int { return 1 }\n")
+	writeFile(t, dir, "internal/beta/beta.go", "package beta\n\nfunc BetaWork() int { return 2 }\n")
+	writeFile(t, dir, "TODO.md", "# TODO\n")
+	commitAll(t, dir, "add multi-package files and TODO")
+	home := t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	makeNoHooksRepo := func() (string, string) {
+		t.Helper()
+		repo := setupHookRepo(t)
+		scratch := filepath.Join(repo, ".agents", "scratch")
+		if err := os.MkdirAll(scratch, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(scratch, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return repo, scratch
+	}
+	runPreInv := func(ws, convID, prompt string) {
+		t.Helper()
+		req, _ := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{ws},
+			"invocationNum":  0,
+			"lastUserInput":  prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: ws, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req)}, &out); err != nil {
+			t.Fatalf("pre-invocation(%s, %s): %v", ws, convID, err)
+		}
+	}
+	runWrite := func(ws, convID, tool, target, lastInput string) HookDecisionOutput {
+		t.Helper()
+		req, _ := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{ws},
+			"lastUserInput":  lastInput,
+			"toolCall":       map[string]any{"name": tool, "args": map[string]any{"Path": target}},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+			t.Fatalf("pre-tool-use(%s, %s): %v", tool, target, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		return dec
+	}
+
+	coordPrompt := "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test"
+	convCoord := "conv-coord-ext-guard"
+	runPreInv(dir, convCoord, coordPrompt)
+
+	// a) Active COORDINATE_SUBTASKS vs external no-hooks repo (no search.db).
+	extNoHooks, extScratch := makeNoHooksRepo()
+	if dec := runWrite(dir, convCoord, "write_file", filepath.Join(extNoHooks, "escape.go"), ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+		t.Errorf("a) active COORDINATE_SUBTASKS vs extNoHooks expected [COORDINATOR_GUARD] deny, got %+v", dec)
+	}
+	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
+		t.Errorf("a) extNoHooks search.db should not exist, stat err=%v", err)
+	}
+
+	// b) Active COORDINATE_SUBTASKS vs external no-hooks repo WITH pre-existing search.db containing a !-bypass row for the same convID.
+	extWithBypassDB := setupHookRepo(t)
+	runPreInv(extWithBypassDB, convCoord, "!1. Update internal/alpha/alpha.go; 2. Update internal/beta/beta.go")
+	extBypassScratch := filepath.Join(extWithBypassDB, ".agents", "scratch")
+	if err := os.WriteFile(filepath.Join(extBypassScratch, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := runWrite(dir, convCoord, "edit_file", filepath.Join(extWithBypassDB, "escape.go"), ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+		t.Errorf("b) dir vet_history must win over extWithBypassDB !-bypass row, got %+v", dec)
+	}
+
+	// c) Repo-local dir/.agents/scratch/coordinator-only (without vet_history) vs external no-hooks repo.
+	dirCoordOnly := setupHookRepo(t)
+	if err := os.MkdirAll(filepath.Join(dirCoordOnly, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirCoordOnly, ".agents", "scratch", "coordinator-only"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	extNoHooksC, extScratchC := makeNoHooksRepo()
+	for _, target := range []string{filepath.Join(extNoHooksC, "escape.go"), filepath.Join(extNoHooksC, "TODO.md")} {
+		if dec := runWrite(dirCoordOnly, "conv-local-coord-ext", "write_file", target, ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+			t.Errorf("c) repo-local coordinator-only vs %s expected [COORDINATOR_GUARD] deny, got %+v", target, dec)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(extScratchC, "search.db")); !os.IsNotExist(err) {
+		t.Errorf("c) extNoHooksC search.db should not exist, stat err=%v", err)
+	}
+
+	// d) Non-coordinator session in dir vs external no-hooks repo allows without creating search.db.
+	convSingle := "conv-single-ext"
+	runPreInv(dir, convSingle, "Update AlphaWork in internal/alpha/alpha.go and verify with go test")
+	if dec := runWrite(dir, convSingle, "write_file", filepath.Join(extNoHooks, "ok.go"), ""); dec.Decision != "allow" {
+		t.Errorf("d) non-coordinator session vs extNoHooks expected allow, got %+v", dec)
+	}
+	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
+		t.Errorf("d) extNoHooks search.db should not exist, stat err=%v", err)
+	}
+
+	// e) Non-git session vs external no-hooks repo WITH existing search.db (COORDINATE_SUBTASKS) and coordinator-only.
+	nonGitWS := t.TempDir()
+	extLoaded := setupHookRepo(t)
+	writeFile(t, extLoaded, "internal/alpha/alpha.go", "package alpha\n\nfunc AlphaWork() int { return 1 }\n")
+	writeFile(t, extLoaded, "internal/beta/beta.go", "package beta\n\nfunc BetaWork() int { return 2 }\n")
+	commitAll(t, extLoaded, "add multi-package files")
+	if err := Index(Options{Dir: extLoaded, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index extLoaded: %v", err)
+	}
+	runPreInv(extLoaded, "conv-ext-loaded", coordPrompt)
+	extLoadedScratch := filepath.Join(extLoaded, ".agents", "scratch")
+	if err := os.WriteFile(filepath.Join(extLoadedScratch, "coordinator-only"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extLoadedScratch, "no-hooks"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, convID := range []string{"conv-ext-loaded", "conv-nongit-fresh"} {
+		if dec := runWrite(nonGitWS, convID, "write_file", filepath.Join(extLoaded, "escape.go"), "Edit escape.go"); dec.Decision != "allow" {
+			t.Errorf("e) non-git session %s vs extLoaded expected allow, got %+v", convID, dec)
+		}
+	}
+
+	// f) Linked worktree of an UNRELATED external repo (extWT of extNoHooks) denies [COORDINATOR_GUARD],
+	// while linked worktrees of dir (wtDir, nestedWT) remain allowed.
+	extWT := filepath.Join(t.TempDir(), "wt-ext-nohooks")
+	gitT(t, extNoHooks, "worktree", "add", "-q", "-b", "work/wt-ext", extWT)
+	if dec := runWrite(dir, convCoord, "write_file", filepath.Join(extWT, "escape.go"), ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+		t.Errorf("f) unrelated external linked worktree %s expected [COORDINATOR_GUARD] deny, got %+v", extWT, dec)
+	}
+	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
+		t.Errorf("f) extNoHooks search.db should not exist, stat err=%v", err)
+	}
+	wtDir := filepath.Join(t.TempDir(), "wt-dir")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "work/wt-dir", wtDir)
+	nestedWT := filepath.Join(dir, ".worktrees", "wt-nested")
+	gitT(t, dir, "worktree", "add", "-q", "-b", "work/wt-nested", nestedWT)
+	for _, allowedTarget := range []string{
+		filepath.Join(wtDir, "service.go"),
+		filepath.Join(nestedWT, "newsubdir", "file.go"),
+	} {
+		if dec := runWrite(dir, convCoord, "write_file", allowedTarget, ""); dec.Decision != "allow" {
+			t.Errorf("f) dir linked worktree %s expected allow, got %+v", allowedTarget, dec)
+		}
+	}
+}
+
+func TestCoordinatorGuardNonGitRelayNoHooks(t *testing.T) {
+	extLoaded := setupHookRepo(t)
+	writeFile(t, extLoaded, "internal/alpha/alpha.go", "package alpha\n\nfunc AlphaWork() int { return 1 }\n")
+	writeFile(t, extLoaded, "internal/beta/beta.go", "package beta\n\nfunc BetaWork() int { return 2 }\n")
+	commitAll(t, extLoaded, "add multi-package files")
+	home := t.TempDir()
+	if err := Index(Options{Dir: extLoaded, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index extLoaded: %v", err)
+	}
+	preReq, _ := json.Marshal(map[string]any{
+		"conversationId": "conv-ext-relay",
+		"workspacePaths": []string{extLoaded},
+		"invocationNum":  0,
+		"lastUserInput":  "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test",
+	})
+	var preOut bytes.Buffer
+	if err := Search(Options{Dir: extLoaded, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq)}, &preOut); err != nil {
+		t.Fatalf("pre-invocation: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(extLoaded, ".agents", "scratch", "no-hooks"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonGitWS := t.TempDir()
+	runWrite := func() HookDecisionOutput {
+		t.Helper()
+		req, _ := json.Marshal(map[string]any{
+			"conversationId": "conv-ext-relay",
+			"workspacePaths": []string{nonGitWS},
+			"toolCall":       map[string]any{"name": "write_file", "args": map[string]any{"Path": filepath.Join(extLoaded, "escape.go")}},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+			t.Fatalf("pre-tool-use: %v", err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatal(err)
+		}
+		return dec
+	}
+
+	t.Setenv("FYR_RELAY", "")
+	if dec := runWrite(); dec.Decision != "allow" {
+		t.Fatalf("non-git non-relay vs extLoaded no-hooks expected allow, got %+v", dec)
+	}
+	t.Setenv("FYR_RELAY", "1")
+	if dec := runWrite(); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
+		t.Fatalf("non-git FYR_RELAY=1 vs extLoaded no-hooks expected [COORDINATOR_GUARD] deny, got %+v", dec)
+	}
+}

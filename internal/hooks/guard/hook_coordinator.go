@@ -117,17 +117,17 @@ func addWorkerFileToken(tok string, seen map[string]bool, files *[]string) {
 
 // CheckCoordinatorWriteGuard returns a denial reason if direct edits are blocked for the Coordinator.
 func CheckCoordinatorWriteGuard(in CoordinatorInput, dir, toolDir, target string, openLedgerDB func(root string) (*sql.DB, func(), error)) string {
-	root, commonDir, isGit := resolveWriteGuardGitRoot(toolDir, dir, target)
-	if isCoordinatorWriteExemptPath(root, toolDir, target) {
-		return ""
-	}
-	if isGit && filepath.Clean(commonDir) != filepath.Clean(filepath.Join(root, ".git")) {
+	guardRoot, skipTargetRoot, linkedWT := resolveCoordinatorGuardContext(dir, toolDir, target)
+	if linkedWT || isCoordinatorWriteExemptPath(guardRoot, toolDir, target) {
 		return ""
 	}
 	if hasBangOrWorkerSignal(in.LastUserInput) {
 		return ""
 	}
-	lastVet := readLatestVetHistoryFast(root, in.ConversationID, openLedgerDB)
+	var lastVet *vet.HistoryRow
+	if !skipTargetRoot {
+		lastVet = readLatestVetHistoryFast(guardRoot, in.ConversationID, openLedgerDB)
+	}
 	if lastVet != nil && hasBangOrWorkerSignal(lastVet.RawPrompt) {
 		return ""
 	}
@@ -138,10 +138,49 @@ func CheckCoordinatorWriteGuard(in CoordinatorInput, dir, toolDir, target string
 		}
 		return fmt.Sprintf("[COORDINATOR_GUARD] %s blocks direct Coordinator source edits; dispatch an isolated worker (invoke_subagent / swarm with Files: and workspace=\"share\") or prefix prompt with `!` to bypass.", label)
 	}
-	if IsCoordinatorOnlyMode(in.Home, root) {
+	coordRoot := guardRoot
+	if skipTargetRoot {
+		coordRoot = ""
+	}
+	if IsCoordinatorOnlyMode(in.Home, coordRoot) {
 		return "[COORDINATOR_GUARD] coordinator-only mode blocks direct Coordinator source edits; dispatch an isolated worker (invoke_subagent / swarm with Files: and workspace=\"share\") or prefix prompt with `!` to bypass."
 	}
 	return ""
+}
+
+func isCoordinatorLinkedWorktree(root, commonDir string) bool {
+	if root == "" || commonDir == "" {
+		return false
+	}
+	dotGit := filepath.Join(root, ".git")
+	return filepath.Clean(commonDir) != filepath.Clean(dotGit) && !SameAutoInitPath(commonDir, dotGit)
+}
+
+func coordHasScratchNoHooks(root string) bool {
+	return root != "" && trail.CheckScratchNoSymlinks(root) == nil && IsRegularFileFast(filepath.Join(root, ".agents", "scratch", "no-hooks"))
+}
+
+func resolveCoordinatorGuardContext(dir, toolDir, target string) (guardRoot string, skipTargetRoot, linkedWT bool) {
+	var sessionRoot, sessionCommon string
+	var sessionIsGit bool
+	if strings.TrimSpace(dir) != "" {
+		sessionRoot, sessionCommon, sessionIsGit = FindGitRootFast(dir)
+	}
+	targetRoot, targetCommon, targetIsGit := resolveWriteGuardGitRoot(toolDir, dir, target)
+	if sessionIsGit {
+		if isCoordinatorLinkedWorktree(sessionRoot, sessionCommon) {
+			return sessionRoot, false, true
+		}
+		if targetIsGit && isCoordinatorLinkedWorktree(targetRoot, targetCommon) && SameAutoInitPath(targetCommon, sessionCommon) {
+			return sessionRoot, false, true
+		}
+		return sessionRoot, false, false
+	}
+	if targetIsGit && isCoordinatorLinkedWorktree(targetRoot, targetCommon) {
+		return targetRoot, false, true
+	}
+	skipTarget := targetIsGit && coordHasScratchNoHooks(targetRoot) && os.Getenv("FYR_RELAY") != "1"
+	return targetRoot, skipTarget, false
 }
 
 func resolveWriteGuardGitRoot(toolDir, dir, target string) (string, string, bool) {

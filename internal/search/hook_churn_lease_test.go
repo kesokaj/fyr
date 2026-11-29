@@ -308,7 +308,9 @@ func TestWorkerLeaseDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sumDB.Exec(`INSERT INTO conversation_summaries VALUES ('conv-role-worker', '2026-11-29T00:00:00Z', '[]', 'builder-2a', 'conv-main')`); err != nil {
+	if _, err := sumDB.Exec(`INSERT INTO conversation_summaries VALUES
+		('conv-role-worker', '2026-11-29T00:00:00Z', '[]', 'builder-2a', 'conv-main'),
+		('conv-role-worker-nohooks', '2026-11-29T00:00:00Z', '[]', 'builder-2a', 'conv-main')`); err != nil {
 		t.Fatal(err)
 	}
 	sumDB.Close()
@@ -454,6 +456,12 @@ func TestWorkerLeaseDrift(t *testing.T) {
 		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
 			t.Fatalf("external no-hooks repo write expected [LEASE_DRIFT] deny, got %+v", dec)
 		}
+		for _, convID := range []string{"conv-role-worker", "conv-role-worker-nohooks"} {
+			decMain := runWrite(dir, convID, filepath.Join(extNoHooksRepo, "escape.go"), workerPrompt)
+			if decMain.Decision != "deny" || !strings.Contains(decMain.Reason, "[LEASE_DRIFT]") {
+				t.Fatalf("main checkout %s targeting external no-hooks repo expected [LEASE_DRIFT] deny, got %+v", convID, decMain)
+			}
+		}
 		if _, err := os.Stat(filepath.Join(scratchDir, "search.db")); !os.IsNotExist(err) {
 			t.Fatalf("external no-hooks repo search.db should not exist, stat err=%v", err)
 		}
@@ -467,6 +475,15 @@ func TestWorkerLeaseDriftRelayNoHooks(t *testing.T) {
 	writeFile(t, dir, "internal/b/x.go", "package b\n")
 	commitAll(t, dir, "add a and b")
 	seedWatchdogSummaryDB(t, home)
+
+	sumDB, err := sql.Open("sqlite", DSN(filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sumDB.Exec(`INSERT INTO conversation_summaries VALUES ('conv-role-worker-nonrelay', '2026-11-29T00:00:00Z', '[]', 'builder-2a', 'conv-main')`); err != nil {
+		t.Fatal(err)
+	}
+	sumDB.Close()
 
 	relayWT := filepath.Join(t.TempDir(), "wt-relay")
 	gitT(t, dir, "worktree", "add", "-q", "-b", "work/wt-relay", relayWT)
@@ -509,6 +526,15 @@ func TestWorkerLeaseDriftRelayNoHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
 		t.Fatalf("external no-hooks repo search.db should not be created on allowed write, stat err=%v", err)
+	}
+	if dec := runWatchdogPre(t, home, dir, "conv-role-worker-nonrelay", "write_file", map[string]any{"Path": filepath.Join(extNoHooks, "escape.go")}, func(p map[string]any) {
+		p["workspace_paths"] = []string{dir}
+		p["last_user_input"] = workerPrompt
+	}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[LEASE_DRIFT]") {
+		t.Fatalf("main checkout non-relay worker targeting external no-hooks repo expected [LEASE_DRIFT] deny, got %+v", dec)
+	}
+	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
+		t.Fatalf("external no-hooks repo search.db should not exist after main checkout non-relay check, stat err=%v", err)
 	}
 
 	// FYR_RELAY=1 overrides repo-local no-hooks and still enforces [LEASE_DRIFT].
