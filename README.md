@@ -134,14 +134,14 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 
 ## Feature Guides & Architecture
 
-`fyr` splits its runtime into seven subsystems around each Antigravity session. Start with [`Workflow.md`](Workflow.md) for practice, [`SDD.md`](SDD.md) for architecture (`M1`–`M26`), [`TDD.md`](TDD.md) for test pins, or a subsystem guide below.
+`fyr` splits its runtime into seven subsystems around each Antigravity session. Start with [`Workflow.md`](Workflow.md) for practice, [`SDD.md`](SDD.md) for architecture (`M1`–`M28`), [`TDD.md`](TDD.md) for test pins, or a subsystem guide below.
 
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
 | [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state` | Atomic deploy, three install paths, offline bundles, budgets, and allowlists |
-| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `search`, `index`, `graph` | `< 250 ms` fail-open hooks, prompt vetting, read ledger, watchdog, and AST slicing |
+| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `search`, `index`, `graph` | `< 250 ms` fail-open hooks, vetting, read ledger, mid-flight compass/churn/lease guards, and AST slicing |
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
-| [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `watch`, `check`, `models` | Skills, subagents, parallel workflows, model routing, and fail-closed gates |
+| [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |
 | [Behavioural Eval & OS Isolation](features/eval-and-isolation.md) | `eval` | Sandboxed multi-turn/ACP evals, Wilson intervals, Landlock, and Seatbelt |
 | [Dream Consolidation & Auto Mode](features/dream-and-auto.md) | `dream`, `auto` | Hourly `on`/`off` runner, session ratings, SIM ledger, and `k=3` eval gate |
@@ -248,7 +248,7 @@ Global defaults target Go, TypeScript/Tailwind, and Google Cloud, while project 
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M26`), [`TDD.md`](TDD.md) (`T1`–`T26`), and [`TODO.md`](TODO.md). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M28`), [`TDD.md`](TDD.md) (`T1`–`T28`), and [`TODO.md`](TODO.md). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

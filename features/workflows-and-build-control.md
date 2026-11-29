@@ -6,7 +6,7 @@ For the full interview-to-DoD lifecycle, read the [Workflow Guide](../Workflow.m
 
 ## Deterministic build control
 
-Four Go verbs in `internal/gate` inspect repository state directly instead of trusting prose claims. They enforce write-lease scope, secret hygiene, clean merges, and verified handoffs.
+Five Go verbs in `internal/gate` inspect repository state directly instead of trusting prose claims. They enforce write-lease scope, secret hygiene, clean merges, intent alignment, and verified handoffs.
 
 ```mermaid
 sequenceDiagram
@@ -30,6 +30,7 @@ sequenceDiagram
 - **`fyr gate` (`internal/gate/gate.go`, `internal/gate/judge.go`):** Audits a clean worktree or branch against four mechanical rules. It verifies `Files:` leases, `120000`/`160000` modes, secret filenames, numstat caps (`50` files / `1,500` lines), secrets, and trailers. Optional `--judge` runs a confined cross-family check (`internal/isolate`) with staged `0400` `models.json` and logs `judge_verdicts`.
 - **`fyr land` (`internal/gate/land.go`):** Gates a worker branch, then squash-merges and runs `fyr verify` in an isolated detached scratch worktree. It verifies base cleanliness, fast-forwards `main`, deletes the branch, and refreshes `.agents/scratch/verify.stamp`.
 - **`fyr close` (`internal/gate/close.go`):** Reads a bounded `<= 1 MiB` handoff body from `--body-file` or piped stdin, exiting `2` on empty stdin. It verifies `.agents/scratch/verify.stamp` against the Go tree SHA-256 and writes an immutable `handoff` record.
+- **`fyr check-intent` (`internal/gate/intent_check*.go`, `cmd/fyr/verb_check_intent.go`):** Evaluates dirty working-tree edits or `--base` to `--target` branch diffs against an intent anchor. It runs confined cross-family judging and logs `judge_verdicts`. Dirty mode caches `.agents/scratch/intent-check.stamp` (`0600`) for Tier 1 hooks, while branch mode skips working-tree stamp writes.
 
 ## Subagents, parallel workflows, and live model routing
 
@@ -48,7 +49,7 @@ flowchart TD
     judgeRoles -- "Pool headroom <= 5%" --> fallbackGemini["Automatic opposite-family failover"]
 ```
 
-Three Python workflow scripts (`workflows/phase_loop.py`, `workflows/review_parallel.py`, `workflows/preflight_gate.py`) run subagents concurrently through `run_workflow`. They apply `--caller-family` cross-family routing and record `orchestration_runs` via `fyr metrics record-run --json-in`. `phase_loop.py` enforces disjoint `files` leases, loops back `DefectPacket` fixes for up to `2` rounds, and lands passing slices via `fyr land`.
+Three Python workflow scripts (`workflows/phase_loop.py`, `workflows/review_parallel.py`, `workflows/preflight_gate.py`) run subagents concurrently through `run_workflow`. They apply `--caller-family` cross-family routing and record `orchestration_runs` via `fyr metrics record-run --json-in`. `phase_loop.py` enforces disjoint `files` leases, loops back `DefectPacket` fixes for up to `2` rounds, and lands passing slices via `fyr land`. Opt-in `check_intent` or `intent_criterion` gating runs `fyr check-intent` per round, skips duplicate `fyr gate` judging, and feeds `DRIFT` items into Round 2. Criteria over `2,048` bytes spill to `--intent-file`, and branch checks skip working-tree stamps.
 
 `PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the dual-root `~/.gemini/config/workflows/*.py` allowlist), and `swarm` workers. It keeps guarded roles on capable models, emits `[CROSS_FAMILY_NOTICE]` on tier enums, and lets `security` and `builder` inherit the session model.
 
@@ -76,6 +77,6 @@ Run `fyr git-check` after any write-capable subagent dispatch. It audits `git st
 
 Review the full engineering lifecycle, inspect installed skills and subagents, or check CLI flags:
 
-- See all flags in the [CLI Reference](../docs/cli-reference.md) ([`fyr verify`](../docs/cli-reference.md#fyr-verify), [`fyr gate`](../docs/cli-reference.md#fyr-gate), [`fyr land`](../docs/cli-reference.md#fyr-land), [`fyr close`](../docs/cli-reference.md#fyr-close), [`fyr check`](../docs/cli-reference.md#fyr-check), [`fyr watch`](../docs/cli-reference.md#fyr-watch), [`fyr models`](../docs/cli-reference.md#fyr-models), [`fyr state`](../docs/cli-reference.md#fyr-state)).
+- See all flags in the [CLI Reference](../docs/cli-reference.md) ([`fyr verify`](../docs/cli-reference.md#fyr-verify), [`fyr gate`](../docs/cli-reference.md#fyr-gate), [`fyr land`](../docs/cli-reference.md#fyr-land), [`fyr close`](../docs/cli-reference.md#fyr-close), [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent), [`fyr check`](../docs/cli-reference.md#fyr-check), [`fyr watch`](../docs/cli-reference.md#fyr-watch), [`fyr models`](../docs/cli-reference.md#fyr-models), [`fyr state`](../docs/cli-reference.md#fyr-state)).
 - Run `fyr list` for the current skills and subagents, and `fyr models --refresh` for live role picks.
 - Read the [Workflow Guide](../Workflow.md) and [Telemetry, Trajectories & Reports](metrics-and-reports.md).

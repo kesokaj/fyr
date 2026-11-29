@@ -69,6 +69,7 @@ Dispatch `reviewer` with **only the plan file**, nothing from the conversation, 
 Implement tasks in order. For test-verified tasks, write the failing test first and run it bare to verify red for the intended reason (`review-standards` § 2, including must-fail mutations); add zero-value stubs first in compiled languages so compile errors do not stand in for red. After each task, run its named verify command and tick the box only when output matches `expect:`.
 
 - Track mid-phase stops, blockers, bugs, and follow-ups in the plan without pausing to ask (`references/cold-reader-and-gates.md`). Settle unstated details by simplest reading as dated D-rows (`by: implementer`); defer newly found closed-set items to `Next Steps`.
+- **Mid-flight drift self-checks:** Run `fyr check-intent --json` on dirty working trees when scope feels uncertain; Tier 1 hooks emit `[MID_FLIGHT_COMPASS]` alerts, enforce `[CHURN_BREAKER]` and worker-only `[LEASE_DRIFT]`, and continue `Stop` on live `DRIFT`/`BLOCKED` stamps.
 - **Phase checkpoint:** Run the project's full test command **bare as its own tool call** and read its exit status (never pipe into `tail && git commit`). Copy observed evidence onto the Checkpoint box and tick only if it meets `expect:`. Then run `/fyr-handoff` with the next phase's Kickoff — a single `handoff` record (`change` optional per `PRD.md` R7) that updates `TODO.md`, commits, pushes and runs `fyr metrics ingest` once for the conversation, and ends the session (`rules/session-sizing.md`).
 
 ## Step 5: E2E before "done"

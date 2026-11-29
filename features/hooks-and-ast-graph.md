@@ -17,19 +17,19 @@ sequenceDiagram
     Agy->>Hook: pre-invocation (prompt + conversationId)
     Hook->>DB: AST slice, vet_history, git_warm_sig, CHECKPOINT
     Hook->>Brain: matching BUG, ADR, PLAN, MEMORY (>= 0.40)
-    Hook-->>Agy: PreInvocationBanner card (or {} PASS_THROUGH)
+    Hook-->>Agy: PreInvocationBanner, [MID_FLIGHT_COMPASS]/[INTENT_DRIFT], or {}
     Agy->>Hook: pre-tool-use (toolCall name + args)
-    Hook->>DB: clamp/ledger, coordinator guard, Watchdog, capsule
-    Hook-->>Agy: allow / deny / overwrite
+    Hook->>DB: clamp/ledger, coordinator, lease, churn, capsule
+    Hook-->>Agy: allow, deny ([CHURN_BREAKER]/[LEASE_DRIFT]), or overwrite
     Agy->>Hook: post-tool-use (toolCall result)
-    Hook->>DB: mark watchdog_ring errors
+    Hook->>DB: mark watchdog_ring completed=1 and errors
     Hook-->>Agy: {}
     Agy->>Hook: stop (turn completion)
-    Hook->>DB: record co_activity and check verify.stamp
-    Hook-->>Agy: allow or [VERIFY_STAMP] nudge
+    Hook->>DB: record co_activity; check verify and intent stamps
+    Hook-->>Agy: allow, [VERIFY_STAMP], or [INTENT_DRIFT] continue
 ```
 
-At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, and dirty Go count.
+At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, and dirty Go count. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v13`. `PreToolUse` enforces `[CHURN_WARN]`/`[CHURN_BREAKER]` and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
 
 ## Pure-Go AST and Markdown symbol graph
 
@@ -132,16 +132,16 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` break loops and budget overruns before burning context.
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v13`) break loops and budget overruns before burning context. Schema `v13` adds `target_path`, `turn_num`, `completed`, and `ts_ms` to `watchdog_ring` with a `256`-row cap per conversation.
 
 ```mermaid
 flowchart LR
     preCall["PreToolUse"] --> bashGuard["checkInteractiveBashGuard"]
     preCall --> watchPre["evaluateWatchdogPre"]
     bashGuard -- "Interactive or net git" --> bashOut["Deny INTERACTIVE_STDIN or\nGIT_TERMINAL_PROMPT=0"]
-    watchPre --> ringDB[("search.db\nwatchdog_ring + session_meta")]
-    ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nor SUBAGENT_BUDGET"]
-    postCall["PostToolUse"] --> postMark["markWatchdogPostError\nreturns {}"]
+    watchPre --> ringDB[("search.db v13\nwatchdog_ring + session_meta")]
+    ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
+    postCall["PostToolUse"] --> postMark["markWatchdogPostError\n(completed=1); returns {}"]
     postMark -.-> ringDB
 ```
 
@@ -153,11 +153,14 @@ flowchart LR
 | `[POLL_LOOP]` | `internal/hooks/hook_watchdog.go` | Breaks repeated polling tool-call loops tracked in `watchdog_ring` |
 | `[ERROR_LOOP]` | `internal/hooks/hook_watchdog_ring.go` | Breaks `>= 3` identical failing calls or A-B-A-B repeating error loops in `watchdog_ring` |
 | `[SUBAGENT_BUDGET]` | `internal/hooks/hook_watchdog.go` | Tracks per-session `tool_calls` in `session_meta`, warning then denying at `(90, 120)` for builders and `(25, 40)` for audit roles |
-| `post-tool-use` | `internal/hooks/hook_watchdog.go` | Marks `watchdog_ring` failures by `HookToolCall.ID` or tool fallback and returns `{}` |
+| `[MID_FLIGHT_COMPASS]` / `[INTENT_DRIFT]` | `internal/hooks/hook_compass.go` | Emits once-per-state mid-turn `PreInvocation` cards (`<= 600 B`) on live `DRIFT`/`BLOCKED` stamps, scope drift, or `12`-call milestones |
+| `[CHURN_WARN]` / `[CHURN_BREAKER]` | `internal/hooks/hook_churn.go` | Warns then denies `(5, 8)` repeated same-file edits or `(3, 4)` edit-fail thrash cycles without passing checks |
+| `[LEASE_DRIFT]` | `internal/hooks/guard/hook_lease_drift.go` | Denies writes outside `Files:` on isolated worker sessions (linked worktrees or non-`main` roles) |
+| `post-tool-use` | `internal/hooks/hook_watchdog.go` | Marks `watchdog_ring` `completed=1` and failures by `HookToolCall.ID` or tool fallback and returns `{}` |
 
 ## Stop verification nudge and co-activity
 
-When a turn ends normally, `handleStopHook` (`internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`.
+When a turn ends normally, `handleStopHook` (`internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
 
 ## Repository constellation and web preview (`fyr graph`)
 

@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-11-28 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-11-29 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -51,7 +51,7 @@ Implements: M4 · Spec: `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`)
 
 ## T5 — The CLI
 
-Exposes all `35` CLI commands (`34` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
+Exposes all `36` CLI commands (`35` action verbs plus `help`), global flags, and help text in `cmd/fyr`. Action verbs support `--json`, excluding write and transfer subcommands (`memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`). See [docs/cli-reference.md](docs/cli-reference.md) for the generated reference.
 
 Implements: M5 · Spec: `SPEC-fyr-delivery` and per-domain `SPEC-fyr-*` records · Guide: [Delivery & Customization](features/delivery-and-customization.md)
 
@@ -82,16 +82,16 @@ Implements: M7 · Spec: `SPEC-fyr-record`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · G
 
 ## T8 — Search
 
-Maintains derived SQLite FTS5 and pure-Go AST indexes (`search.db` schema `v12`) for slicing, contract projection, prompt vetting, and `< 250 ms` CLI hooks.
+Maintains derived SQLite FTS5 and pure-Go AST indexes (`search.db` schema `v13`) for slicing, contract projection, prompt vetting, and `< 250 ms` CLI hooks.
 
 Implements: M8 · Spec: `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-graph`, `SPEC-fyr-docs-harness` · Guide: [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md)
 
 - **Query & contracts (`internal/search`):** `fyr search` ranks records above files with `--refs`, `--open`, `--global`, and `--kind`. `fyr ast` runs `--slice`, `--contracts`, `--skeleton`, `--path`, `--affected`, `--map`, and `--include-docs` (`fyr search` keeps `v9.x` shims). `--contracts` (`internal/search/contracts.go`) projects Go/TS signatures, `SPEC-*` tables, and `ADR-*` guardrails.
 - **AST & graph (`internal/symgraph`):** Extracts Go/TS symbols and references (`symbols`, `sym_refs`), canonical package paths, Tarjan SCCs, and Louvain communities. Tracks split hidden-coupling signals (`co_edit` vs `co_read`) and `IncludeVendored` snapshots.
 - **Prompt vetter (`internal/vet`, `fyr vet`):** Classifies 9 intent modes, scores `VetScore` (`0..100`), raises conflict-only `VET_FIRST`, and prefetches 3 skills via BM25F. Splits multi-package edits into `<= 6` subtasks and emits `PreInvocationBanner` (`fyr search --vet` shim).
-- **CLI hooks (`internal/hooks`, `fyr hook`):** Runs `session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, and `stop` under a `200 ms` fail-open deadline. Subpackages `internal/hooks/guard` and `internal/hooks/telemetry` split enforcement from metrics (`fyr search --hook` shim).
-- **Read ledger & guards (`internal/readledger`):** Enforces dual-gate clamping (`>= 400` lines or `>= 16,384` bytes) and bash read deduplication. Guards enforce `[COORDINATOR_GUARD]`, `[KICKOFF_GUARD]`, `[SEARCH_NUDGE]`, `[INTERACTIVE_STDIN]`, `[RELAY_GUARD]`, watchdogs, and `Stop` verify stamps.
-- **Data (`search.db` v12):** Caches FTS chunks, `symbols`, `sym_refs`, `projects`, `co_activity`, `read_ledger`, `read_ledger_stats`, `session_meta`, `vet_history`, and `watchdog_ring`, rebuilding if deleted. `internal/search/dream.go` discovers git, non-git, and global workspaces.
+- **CLI hooks (`internal/hooks`, `fyr hook`):** Runs `session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, and `stop` under a `200 ms` fail-open deadline. `PreInvocation` emits mid-turn `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts; `PostToolUse` marks `completed=1`. Subpackages `internal/hooks/guard` and `internal/hooks/telemetry` split enforcement from metrics (`fyr search --hook` shim).
+- **Read ledger & guards (`internal/readledger`):** Enforces dual-gate clamping (`>= 400` lines or `>= 16,384` bytes) and bash read deduplication. Guards enforce `[COORDINATOR_GUARD]`, `[KICKOFF_GUARD]`, `[SEARCH_NUDGE]`, `[INTERACTIVE_STDIN]`, `[RELAY_GUARD]`, and worker-only `[LEASE_DRIFT]`. Watchdogs add `[CHURN_WARN]` and `[CHURN_BREAKER]`; `Stop` enforces verify stamps and drift continuation.
+- **Data (`search.db` v13):** Caches FTS chunks, `symbols`, `sym_refs`, `projects`, `co_activity`, `read_ledger`, `read_ledger_stats`, `session_meta`, `vet_history`, and `watchdog_ring`. `watchdog_ring` adds `target_path`, `turn_num`, `completed`, and `ts_ms` with a `256`-row cap. `internal/search/dream.go` discovers git, non-git, and global workspaces.
 
 ## T9 — Retired (merged into T7 internal/brain)
 
@@ -148,11 +148,13 @@ Implements: M14 · Spec: `SPEC-fyr-docs-harness` · Guide: [Workflows & Build Co
 
 ## T15 — Trail git reads
 
-Centralizes clean-environment git calls and project registration markers.
+Centralizes clean-environment git calls, intent stamps, lease matching, and project registration markers.
 
 Implements: M15 · Spec: none (internal helper shared by M7–M8, M10–M11, and M14)
 
 - **Interfaces:** `trail.Command` runs git with `GIT_*` stripped and provides `Dates`, `Log`, `DocsRoot`, `Roots`, and `NoIndexMarkers`. Stdlib only; no SQLite.
+- **Intent stamps (`internal/trail/intent_stamp.go`):** Provides symlink-safe `IntentStamp`, `ReadIntentStamp`, `WriteIntentStamp`, and pure-Go `IsIntentStampLiveOnDisk` freshness checks.
+- **Lease matcher (`internal/trail/lease.go`):** Provides shared `ParseLease` and `MatchesAnyLease` helpers for `Files:` globs and directories.
 
 ## T19 — Auto
 
@@ -172,6 +174,8 @@ Implements pre-merge verification stamps, lease scope checks, cross-family diff 
 Implements: M20 · Spec: `SPEC-fyr-delivery`
 
 - **Interfaces:** `gate.Verify` runs `# auto: test` plus `fyr check` and writes `.agents/scratch/verify.stamp` (`0600`). `gate.Gate` verifies `Files:` leases, file modes, secret names/lines, numstat caps, commit trailers, and optional `--judge`.
+- **Intent checks (`internal/gate/intent_check.go`, `internal/gate/intent_prompt.go`, `internal/gate/intent_snapshot.go`):** `gate.CheckIntent` caches dirty-tree verdicts in `.agents/scratch/intent-check.stamp`. `--base`/`--target` branch runs write no stamp.
+- **Intent payloads & metrics:** Prompts cap diffs at `96 KiB` and total input below `120 KiB`. `RecordVerdict` writes `metrics.db` `judge_verdicts` via callback.
 - **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` reads `<= 1 MiB` and writes one `handoff` record embedding `## Verification Digest`.
 - **Errors & dependencies:** Refusals wrap `gate.ErrRefused` (exit `2`); failures wrap `gate.ErrFailed` (exit `1`). Persists judge verdicts via callback without SQLite.
 
@@ -192,7 +196,7 @@ Confines evals, cross-family judges, and autonomous workers using Linux Landlock
 Implements: M22 · Spec: `SPEC-fyr-eval` · Guides: [Eval & Isolation](features/eval-and-isolation.md), [Dream & Auto](features/dream-and-auto.md)
 
 - **Confinement:** Linux uses Landlock ABI v3–v5 with `CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID` (plus `CLONE_NEWNET` when `Network: false`) and private `/proc` + `/dev/pts`. macOS uses Seatbelt `sandbox-exec` with `pseudo-tty` and blocked host Mach services. Fails closed when unavailable.
-- **Runners & subpackages:** Splits `ACPClient` (`internal/isolate/acp`), credential scans (`internal/isolate/creds`), and `RunWorker` (`internal/isolate/worker`) from core confinement. Also provides `Box`, `Command`, and `RunJudgePrint` with `OutsideCheckout`, OAuth (`0600`), and post-run checks.
+- **Runners & subpackages:** Splits `ACPClient` (`internal/isolate/acp`), credential scans (`internal/isolate/creds`), and `RunWorker` (`internal/isolate/worker`) from core confinement. Also provides `Box`, `Command`, and `RunJudgePrint` with `OutsideCheckout`, OAuth (`0600`), and post-run checks. `RunJudgePrint` supports `JudgeExecOptions.JSONSchema`, `IntentVerdictSchema`, and strict `ParseIntentVerdict`.
 - **Dependencies:** `internal/harness`, `internal/models`, and `internal/trail` (`TestIsolatePackageDeps`; stdlib and raw Linux syscalls only; no SQLite).
 
 ## T23 — Out-of-band hang inspector (`internal/watch`)
@@ -248,15 +252,16 @@ Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide:
 Maps every persistent store, cache, report artifact, and transfer bundle to its governing specification.
 
 <details>
-<summary>Persistent stores, caches, reports, and transfer bundles (15 entries)</summary>
+<summary>Persistent stores, caches, reports, and transfer bundles (16 entries)</summary>
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
 | `~/.config/fyr/brain.db` | Store | Project trail (`repo_id`), memory, global queues, and SIM ledger (`v5`) | `SPEC-fyr-record`, `SPEC-fyr-sim` |
 | `.agents/trail.jsonl` | Export | Project trail NDJSON snapshot (`fyr record export` / `sync`) | `SPEC-fyr-record` |
 | `~/.config/fyr/metrics.db` | Store | Shape-only sessions, trials, vets, waves, ratings, verdicts, digests, orchestration (`v14`) | `SPEC-fyr-metrics`, `SPEC-fyr-sim` |
-| `.agents/scratch/search.db`, `~/.config/fyr/search.db` | Cache | FTS5 chunks, AST `symbols`/`sym_refs`, `read_ledger`, `session_meta`, `vet_history`, `co_activity`, `watchdog_ring` (`v12`) | `SPEC-fyr-pre-hook-coordinator` |
+| `.agents/scratch/search.db`, `~/.config/fyr/search.db` | Cache | FTS5 chunks, AST `symbols`/`sym_refs`, `read_ledger`, `session_meta`, `vet_history`, `co_activity`, `watchdog_ring` (`v13`) | `SPEC-fyr-pre-hook-coordinator` |
 | `.agents/scratch/verify.stamp` | Cache | Tree-hash stamp (`0600`) written by `fyr verify` for `Stop` and `fyr close` | `SPEC-fyr-delivery` |
+| `.agents/scratch/intent-check.stamp` | Cache | Intent verdict stamp (`0600`, `<= 16 KiB`) written by dirty-mode `fyr check-intent` for Tier 1 hooks | `SPEC-fyr-pre-hook-coordinator` |
 | `~/.config/fyr/reports/YYYY-MM-DD-daily-metrics.html` | Report | Write-once daily HTML usage report (`0600`, `O_EXCL`) | `SPEC-fyr-metrics` |
 | `~/.config/fyr/reports/latest-daily-digest.json` | Report | Latest fail-open `DailyDigest` JSON (`0600`, `<= 64 KiB`) | `SPEC-fyr-metrics` |
 | `.agents/scratch/graph.html` | Report | Self-contained offline HTML AST constellation (`0600`) | `SPEC-fyr-graph` |
@@ -297,20 +302,20 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M2 | T2 | `TestSkillListingBudget`, `TestSkillFrontmatterDescriptionsUnder140Chars` |
 | M3 | T3 | `TestAgentsInstallAsWritten`, `TestKnownToolsAreTheDerivedNames` |
 | M4 | T4 | `TestEmbedHoldsOnlyTrackedFiles`, `TestFilesMatchTree` |
-| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB` |
+| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB`, `TestVerbCheckIntentExitsJSONTextCacheAndGuards` |
 | M6 | T6 | `TestInstallStatusResyncUninstall`, `TestLintPermissionKeysByKind` |
 | M7 | T7 | `TestAddGetEditList`, `TestComputeMemoryValidity`, `TestSIMLedger` |
-| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows` |
+| M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows`, `TestSchemaV12ToV13InPlaceUpgrade`, `TestChurnBreakerSameFileAndReset`, `TestChurnBreakerEditFailThrash`, `TestWorkerLeaseDrift`, `TestMidTurnCompassIntentDriftAndBounds`, `TestMidTurnCompassScopeAndMilestone`, `TestStopIntentDriftLifecycle` |
 | M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestOrchestrationRunsCRUD`, `TestIngestedThroughLookupAndReadOnly` |
 | M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration`, `TestProjectWatermarkLookupAndNormalization` |
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |
 | M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestDocsStyleAndAgentsBudget` |
-| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop` |
+| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop`, `TestIntentStampReadWriteAndRefusals`, `TestIntentStampLiveOnDisk`, `TestLeaseParseNormalizeAndMatch` |
 | M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate`, `TestAutoEnabledMissingValidAndCorrupt`, `TestProjectRetroWatermarkMissingValidAndCorrupt` |
-| M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E` |
+| M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestCheckIntentResolutionAndTier`, `TestCheckIntentCleanCacheAndForce`, `TestCheckIntentBranchIsolationVerdictsAndRefusals` |
 | M21 | T21 | `TestModelsPackageDeps`, `TestModelCatalogRefreshAndRoute`, `TestEffectiveContextBudgetAndKnee` |
-| M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestRunJudgePrintConfined` |
+| M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestRunJudgePrintConfined`, `TestRunJudgePrintCustomSchema`, `TestParseIntentVerdict` |
 | M23 | T23 | `TestWatchCheck`, `TestV910WatchReadOnlyLivenessAndOpenSSH` |
 | M24 | T24 | `TestGenerateToken`, `TestNewHandlerRejectsPathTraversal`, `TestWebPreviewPackageDeps` |
 | M25 | T25 | `TestGraphEscapingXSS`, `TestGraphDOTAndMarkdown`, `TestGraphPackageDeps` |
