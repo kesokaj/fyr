@@ -145,3 +145,29 @@ func TestCheckpointRealHomeGuardRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointShowSanitizesControlBytes(t *testing.T) {
+	home := t.TempDir()
+	root := checkRepo(t, map[string]string{
+		".gitignore": ".agents/scratch/*\n",
+		"main.go":    "package main\n",
+	})
+	rawLedger := "# Compact Ledger\n\n- Branch: \x1b[31mred\x1b[0m\x07\x7f\n- Note: \x1b]0;title\x07ok\n"
+	if _, err := trail.WriteCompactLedger(root, "conv-ansi", []byte(rawLedger)); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := runCLI(t, "checkpoint", "show", "--dir", root, "--home", home, "--conv", "conv-ansi")
+	if code != 0 {
+		t.Fatalf("checkpoint show exit=%d:\n%s", code, out)
+	}
+	for i := 0; i < len(out); i++ {
+		b := out[i]
+		if (b < 0x20 && b != '\n') || b == 0x7f {
+			t.Fatalf("checkpoint show stdout retained control byte 0x%02x at %d:\n%q", b, i, out)
+		}
+	}
+	if !strings.Contains(out, "red") || !strings.Contains(out, "ok") || strings.Count(out, "\n") < 3 {
+		t.Fatalf("checkpoint show stdout lost printable lines:\n%q", out)
+	}
+}

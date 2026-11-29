@@ -54,27 +54,35 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 func buildMidTurnSkipMessageCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {
 	var parts []string
 	if state.Compacted {
-		rehydrateRoot := root
-		if rehydrateRoot == "" {
-			rehydrateRoot = dir
-		}
-		convID := state.ConversationID
-		if convID == "" {
-			convID = readledger.NormalizeConvID(in.ConversationID)
-		}
-		brainRep := ""
-		if o.BrainReprime != nil {
-			brainRep = o.BrainReprime(dir, o.Home)
-		}
-		if rep := BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep); rep != "" {
+		if rep := buildMidTurnRehydrateCtx(ctx, o, st, dir, root, in, state); rep != "" {
 			parts = append(parts, rep)
-			markReprimedGenerationCtx(ctx, st.DB(), convID, state.GenerationID)
 		}
 	}
 	if compassMsg := compassEvaluateMidTurnCtx(ctx, o, st, root, in, state); compassMsg != "" {
 		parts = append(parts, compassMsg)
 	}
 	return strings.Join(parts, "\n\n")
+}
+
+func buildMidTurnRehydrateCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {
+	rehydrateRoot := root
+	if rehydrateRoot == "" {
+		rehydrateRoot = dir
+	}
+	convID := state.ConversationID
+	if convID == "" {
+		convID = readledger.NormalizeConvID(in.ConversationID)
+	}
+	brainRep := ""
+	if o.BrainReprime != nil {
+		brainRep = o.BrainReprime(dir, o.Home)
+	}
+	rep := BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep)
+	if rep == "" {
+		return ""
+	}
+	markReprimedGenerationCtx(ctx, st.DB(), convID, state.GenerationID)
+	return rep
 }
 
 // HookSliceDeadline returns the bounded AST slice budget for a PreInvocation hook.

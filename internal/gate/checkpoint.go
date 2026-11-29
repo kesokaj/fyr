@@ -363,9 +363,9 @@ func checkpointHarvestPlan(home, top, explicitPlanID string) (planID, activePhas
 		phase, box := checkpointExtractPhaseAndBox(rec.Body)
 		return rec.ID, phase, box, nil
 	}
-	rec, ok, err := checkpointNewestOpenPlan(home, top)
-	if err != nil || !ok {
-		return "", "", "", err
+	rec, ok := checkpointNewestOpenPlan(home, top)
+	if !ok {
+		return "", "", "", nil
 	}
 	phase, box := checkpointExtractPhaseAndBox(rec.Body)
 	return rec.ID, phase, box, nil
@@ -398,18 +398,18 @@ func checkpointRequirePlanRecord(r brain.Record) (brain.Record, error) {
 	return r, nil
 }
 
-func checkpointNewestOpenPlan(home, top string) (brain.Record, bool, error) {
+func checkpointNewestOpenPlan(home, top string) (brain.Record, bool) {
 	if home != "" {
 		if _, err := os.Lstat(brain.Path(home)); err == nil {
 			recs, lerr := brain.List(brain.Options{Home: home, Dir: top}, brain.ListFilter{Kind: "plan", Open: true})
 			if lerr == nil && len(recs) > 0 {
-				return recs[0], true, nil
+				return recs[0], true
 			}
 		}
 	}
 	trailRecs, ok, err := brain.ReadTrail(top)
 	if err != nil || !ok {
-		return brain.Record{}, false, nil
+		return brain.Record{}, false
 	}
 	var open []brain.Record
 	for _, r := range trailRecs {
@@ -418,10 +418,10 @@ func checkpointNewestOpenPlan(home, top string) (brain.Record, bool, error) {
 		}
 	}
 	if len(open) == 0 {
-		return brain.Record{}, false, nil
+		return brain.Record{}, false
 	}
 	slices.SortFunc(open, checkpointCompareRecordDesc)
-	return open[0], true, nil
+	return open[0], true
 }
 
 func checkpointCompareRecordDesc(a, b brain.Record) int {
@@ -446,6 +446,12 @@ type checkpointPhaseScan struct {
 	curHeading, fbHead string
 	fbBox              string
 	inFence            bool
+}
+
+// ExtractActivePhaseAndBox extracts the heading of the first ready open phase and its
+// first unchecked task box (falling back to the first open box in body).
+func ExtractActivePhaseAndBox(body string) (phaseHeading, nextBox string) {
+	return checkpointExtractPhaseAndBox(body)
 }
 
 func checkpointExtractPhaseAndBox(body string) (phaseHeading, nextBox string) {
@@ -662,6 +668,11 @@ func checkpointShort(s string, n int) string {
 		return s
 	}
 	return s[:n]
+}
+
+// TruncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	return checkpointTruncateUTF8(s, maxBytes)
 }
 
 func checkpointTruncateUTF8(s string, maxBytes int) string {

@@ -311,3 +311,36 @@ func TestCompactLedgerWriteReadRemoveAndRefusals(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatCompactLedgerStripsControlAndANSI(t *testing.T) {
+	t.Parallel()
+	ansi := "\x1b[31mred\x1b[0m\x07\x7f"
+	out := FormatCompactLedger(CompactLedger{
+		Version:        1,
+		ConversationID: "conv-" + ansi,
+		UpdatedAt:      "2026-11-29T20:00:00Z" + ansi,
+		Branch:         "work/" + ansi + "\nline2",
+		Head:           "abc1234" + ansi,
+		PlanID:         "PLAN-1" + ansi,
+		ActivePhase:    "Phase 1\t" + ansi,
+		NextBox:        "Fix\r" + ansi,
+		VerifyStatus:   "PASS" + ansi,
+		NextStep:       "line1\n" + ansi + "\r\n\tline2",
+		Decisions:      []string{"D1 " + ansi},
+		DeadEnds:       []string{"DE1 " + ansi},
+		ModifiedFiles:  []string{"a.go" + ansi},
+		HotFiles:       []string{"b.go" + ansi},
+	})
+	for i := 0; i < len(out); i++ {
+		b := out[i]
+		if (b < 0x20 && b != '\n') || b == 0x7f {
+			t.Fatalf("FormatCompactLedger output retained control byte 0x%02x at %d:\n%q", b, i, out)
+		}
+	}
+	if !strings.Contains(out, "line1\n[31mred[0m\nline2") {
+		t.Fatalf("NextStep did not preserve newline while stripping ESC/C0/DEL:\n%q", out)
+	}
+	if !strings.Contains(out, "- Branch: work/[31mred[0m line2\n") {
+		t.Fatalf("single-line field did not fold newline and strip ESC/C0/DEL:\n%q", out)
+	}
+}

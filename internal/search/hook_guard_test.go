@@ -1138,3 +1138,228 @@ func TestStampPreInvocationFallbackAndSlashCompactFlushOrders(t *testing.T) {
 		t.Fatalf("Order B (CHECKPOINT-first): planned=%d emerg=%d pGen=%d, want (1, 0, -1)", plannedB, emergB, pGenB)
 	}
 }
+
+func TestScanTranscriptStateSplitPartialLineAcrossWrites(t *testing.T) {
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	_, cpRow, _ := synthetic0752TranscriptRows()
+	line1 := `{"step_index":1,"type":"USER_INPUT","text":"hello"}` + "\n"
+	splitAt := len(cpRow) / 2
+	part1, part2 := cpRow[:splitAt], cpRow[splitAt:]+"\n"
+
+	tr := filepath.Join(t.TempDir(), "split.jsonl")
+	if err := os.WriteFile(tr, []byte(line1+part1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sc1 := hooks.ScanTranscriptState(tr, 0)
+	wantPartial := int64(len(line1) + len(part1))
+	if !sc1.Ok || sc1.Checkpoints != 0 || sc1.CurBytes != wantPartial {
+		t.Fatalf("partial ScanTranscriptState = %+v, want Ok=true Checkpoints=0 CurBytes=%d", sc1, wantPartial)
+	}
+
+	runTurn := func(convID, prompt string, inv int) PreInvocationOutput {
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": convID, "workspacePaths": []string{dir},
+			"transcriptPath": tr, "invocationNum": inv, "lastUserInput": prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("pre-invocation: %v", err)
+		}
+		var resp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		return resp
+	}
+
+	_ = runTurn("conv-split-partial", "Check ReconcileProjectIndex in service.go", 0)
+	db := openDB(t, dir)
+	var gen, lastBytes int
+	if err := db.QueryRow(`SELECT generation_id, last_transcript_bytes FROM session_meta WHERE conversation_id = 'conv-split-partial'`).Scan(&gen, &lastBytes); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 0 || int64(lastBytes) != wantPartial {
+		t.Fatalf("after partial write: gen=%d last_transcript_bytes=%d, want (0, %d)", gen, lastBytes, wantPartial)
+	}
+
+	f, err := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(part2); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	sc2 := hooks.ScanTranscriptState(tr, int64(lastBytes))
+	wantTotal := int64(len(line1) + len(cpRow) + 1)
+	if !sc2.Ok || sc2.Checkpoints != 1 || sc2.CurBytes != wantTotal || sc2.LastCheckpointOffset != wantTotal {
+		t.Fatalf("completed ScanTranscriptState = %+v, want Ok=true Checkpoints=1 CurBytes=%d LastCheckpointOffset=%d", sc2, wantTotal, wantTotal)
+	}
+
+	resp2 := runTurn("conv-split-partial", "Continue ReconcileProjectIndex", 1)
+	if err := db.QueryRow(`SELECT generation_id, last_transcript_bytes FROM session_meta WHERE conversation_id = 'conv-split-partial'`).Scan(&gen, &lastBytes); err != nil {
+		t.Fatal(err)
+	}
+	if gen != 1 || int64(lastBytes) != wantTotal {
+		t.Fatalf("after completed write: gen=%d last_transcript_bytes=%d, want (1, %d)", gen, lastBytes, wantTotal)
+	}
+	if len(resp2.InjectSteps) == 0 || !strings.Contains(resp2.InjectSteps[0].SystemMessage.SystemMessage, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Fatalf("expected [FYR_COMPACT_REHYDRATE gen=1] after completed CHECKPOINT, got %+v", resp2)
+	}
+
+	// Unterminated valid JSON {"type":"CHECKPOINT"} (no trailing newline) must wait for '\n',
+	// then count exactly once when '\n' arrives (never double-counted on later incremental scans).
+	trNoNL := filepath.Join(t.TempDir(), "unterminated-json.jsonl")
+	rawCP := `{"type":"CHECKPOINT"}`
+	if err := os.WriteFile(trNoNL, []byte(line1+rawCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scNoNL := hooks.ScanTranscriptState(trNoNL, 0)
+	wantNoNL := int64(len(line1) + len(rawCP))
+	if !scNoNL.Ok || scNoNL.Checkpoints != 0 || scNoNL.CurBytes != wantNoNL {
+		t.Fatalf("unterminated JSON without newline = %+v, want Ok=true Checkpoints=0 CurBytes=%d", scNoNL, wantNoNL)
+	}
+	fNL, err := os.OpenFile(trNoNL, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fNL.WriteString("\n"); err != nil {
+		_ = fNL.Close()
+		t.Fatal(err)
+	}
+	_ = fNL.Close()
+	scWithNL := hooks.ScanTranscriptState(trNoNL, scNoNL.CurBytes)
+	if !scWithNL.Ok || scWithNL.Checkpoints != 1 || scWithNL.CurBytes != wantNoNL+1 || scWithNL.LastCheckpointOffset != wantNoNL+1 {
+		t.Fatalf("after appending newline = %+v, want Ok=true Checkpoints=1 CurBytes=%d LastCheckpointOffset=%d", scWithNL, wantNoNL+1, wantNoNL+1)
+	}
+	fNext, err := os.OpenFile(trNoNL, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fNext.WriteString(line1); err != nil {
+		_ = fNext.Close()
+		t.Fatal(err)
+	}
+	_ = fNext.Close()
+	scAfter := hooks.ScanTranscriptState(trNoNL, scWithNL.CurBytes)
+	if !scAfter.Ok || scAfter.Checkpoints != 0 {
+		t.Fatalf("subsequent incremental scan double-counted CHECKPOINT = %+v, want Checkpoints=0", scAfter)
+	}
+
+	// First-line unterminated CHECKPOINT (winStart == 0 rewind) also waits for '\n' and counts once.
+	trFirst := filepath.Join(t.TempDir(), "first-line-no-nl.jsonl")
+	if err := os.WriteFile(trFirst, []byte(rawCP), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scFirst0 := hooks.ScanTranscriptState(trFirst, 0)
+	if !scFirst0.Ok || scFirst0.Checkpoints != 0 || scFirst0.CurBytes != int64(len(rawCP)) {
+		t.Fatalf("first-line unterminated = %+v, want Checkpoints=0 CurBytes=%d", scFirst0, len(rawCP))
+	}
+	fFirst, err := os.OpenFile(trFirst, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fFirst.WriteString("\n"); err != nil {
+		_ = fFirst.Close()
+		t.Fatal(err)
+	}
+	_ = fFirst.Close()
+	scFirst1 := hooks.ScanTranscriptState(trFirst, scFirst0.CurBytes)
+	if !scFirst1.Ok || scFirst1.Checkpoints != 1 || scFirst1.CurBytes != int64(len(rawCP)+1) {
+		t.Fatalf("first-line after newline = %+v, want Checkpoints=1 CurBytes=%d", scFirst1, len(rawCP)+1)
+	}
+
+	// >512 KiB single non-newline line skips cleanly when incremental scan resumes mid-line, then parses next complete line.
+	trGiant := filepath.Join(t.TempDir(), "giant-nonl.jsonl")
+	giantBytes := bytes.Repeat([]byte("x"), hooks.MaxCheckpointScanBytes+64)
+	if err := os.WriteFile(trGiant, giantBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scGiant0 := hooks.ScanTranscriptState(trGiant, 0)
+	if !scGiant0.Ok || scGiant0.Checkpoints != 0 || scGiant0.CurBytes != int64(len(giantBytes)) {
+		t.Fatalf("giant non-newline = %+v, want Checkpoints=0 CurBytes=%d", scGiant0, len(giantBytes))
+	}
+	fGiant, err := os.OpenFile(trGiant, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fGiant.WriteString("\n" + rawCP + "\n"); err != nil {
+		_ = fGiant.Close()
+		t.Fatal(err)
+	}
+	_ = fGiant.Close()
+	scGiant1 := hooks.ScanTranscriptState(trGiant, scGiant0.CurBytes)
+	if !scGiant1.Ok || scGiant1.Checkpoints != 1 {
+		t.Fatalf("giant non-newline after terminating newline + CHECKPOINT = %+v, want Checkpoints=1", scGiant1)
+	}
+
+	// Cold 4 MiB tail clamp landing mid-line when fromOffset > 0 skips partial first line (fake CHECKPOINT ignored).
+	trCold := filepath.Join(t.TempDir(), "cold-tail-clamp.jsonl")
+	if err := os.WriteFile(trCold, []byte(line1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scCold0 := hooks.ScanTranscriptState(trCold, 0)
+	if !scCold0.Ok || scCold0.CurBytes != int64(len(line1)) {
+		t.Fatalf("cold init = %+v, want Ok=true CurBytes=%d", scCold0, len(line1))
+	}
+	midHead := `{"type":"assistant","text":"` + strings.Repeat("a", 256)
+	fakeLine := rawCP + "\n"
+	wrapPre, wrapPost := `{"type":"USER_INPUT","text":"`, "\"}\n"
+	tailPadLen := hooks.MaxColdTranscriptScanBytes - len(fakeLine)
+	tailPad := wrapPre + strings.Repeat("p", tailPadLen-len(wrapPre)-len(wrapPost)) + wrapPost
+	fCold, err := os.OpenFile(trCold, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fCold.WriteString(midHead + fakeLine + tailPad); err != nil {
+		_ = fCold.Close()
+		t.Fatal(err)
+	}
+	_ = fCold.Close()
+	scCold1 := hooks.ScanTranscriptState(trCold, scCold0.CurBytes)
+	if !scCold1.Ok || scCold1.Checkpoints != 0 {
+		t.Fatalf("cold 4 MiB tail clamp mid-line fromOffset>0 = %+v, want Checkpoints=0", scCold1)
+	}
+}
+
+func TestSlashCompactPromptDelimiter(t *testing.T) {
+	dir, home := setupHookRepo(t), t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	db := openDB(t, dir)
+	cases := []struct {
+		name    string
+		prompt  string
+		wantGen int
+	}{
+		{name: "hyphenated prefix does not arm", prompt: "/compaction-notes", wantGen: -1},
+		{name: "bare slash compact arms", prompt: "/compact", wantGen: 0},
+		{name: "space delimiter arms", prompt: "/compact keep D1", wantGen: 0},
+		{name: "newline delimiter arms", prompt: "/compact\nfocus", wantGen: 0},
+	}
+	for i, tc := range cases {
+		convID := fmt.Sprintf("conv-slash-compact-%d", i)
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": convID, "workspacePaths": []string{dir},
+			"invocationNum": 0, "lastUserInput": tc.prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("%s: pre-invocation: %v", tc.name, err)
+		}
+		var plannedGen int
+		if err := db.QueryRow(`SELECT planned_compact_gen FROM session_meta WHERE conversation_id = ?`, convID).Scan(&plannedGen); err != nil {
+			t.Fatalf("%s: query planned_compact_gen: %v", tc.name, err)
+		}
+		if plannedGen != tc.wantGen {
+			t.Errorf("%s (%q): planned_compact_gen = %d, want %d", tc.name, tc.prompt, plannedGen, tc.wantGen)
+		}
+	}
+}

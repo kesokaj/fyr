@@ -567,9 +567,8 @@ func printCheckpointText(w io.Writer, rep gate.CheckpointResult) {
 				search.Printable(rep.ConversationID), search.Printable(rep.LedgerPath))
 			return
 		}
-		fmt.Fprint(w, rep.Content)
-		if !strings.HasSuffix(rep.Content, "\n") {
-			fmt.Fprintln(w)
+		for _, line := range strings.Split(strings.TrimSuffix(rep.Content, "\n"), "\n") {
+			fmt.Fprintln(w, search.Printable(line))
 		}
 	case "clear":
 		if !rep.Found {

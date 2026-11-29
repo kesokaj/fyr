@@ -65,7 +65,7 @@ func FormatCompactLedger(l CompactLedger) string {
 	l.DeadEnds = compactLedgerCleanSlice(l.DeadEnds)
 	l.ModifiedFiles = compactLedgerCleanSlice(l.ModifiedFiles)
 	l.HotFiles = compactLedgerCleanSlice(l.HotFiles)
-	l.NextStep = strings.TrimSpace(l.NextStep)
+	l.NextStep = compactLedgerMultiline(l.NextStep)
 
 	if out := compactLedgerRender(l); len(out) <= CompactLedgerMaxBytes {
 		return out
@@ -112,7 +112,7 @@ func compactLedgerRender(l CompactLedger) string {
 	}
 	fmt.Fprintf(&b, "# Compact Ledger\n\n- Version: %d\n", ver)
 	compactLedgerWriteMeta(&b, l)
-	if next := strings.TrimSpace(l.NextStep); next != "" {
+	if next := compactLedgerMultiline(l.NextStep); next != "" {
 		fmt.Fprintf(&b, "\n## Next Step\n%s\n", next)
 	}
 	compactLedgerWriteSection(&b, "Decisions", l.Decisions)
@@ -157,6 +157,26 @@ func compactLedgerLine(v string) string {
 	v = strings.ReplaceAll(v, "\r\n", " ")
 	v = strings.ReplaceAll(v, "\n", " ")
 	v = strings.ReplaceAll(v, "\r", " ")
+	v = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, v)
+	return strings.TrimSpace(v)
+}
+
+func compactLedgerMultiline(v string) string {
+	v = strings.ReplaceAll(v, "\r\n", "\n")
+	v = strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return '\n'
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, v)
 	return strings.TrimSpace(v)
 }
 

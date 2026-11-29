@@ -95,11 +95,11 @@ func ScanTranscriptState(path string, fromOffset int64) TranscriptScan {
 		return TranscriptScan{CurBytes: curBytes, Ok: true}
 	}
 	scanStart := transcriptScanStart(curBytes, fromOffset)
-	skipFirst, ok := seekTranscriptScanStart(f, scanStart)
+	realScanStart, skipFirst, ok := prepareTranscriptScanStart(f, fromOffset, scanStart)
 	if !ok {
 		return TranscriptScan{CurBytes: curBytes, Ok: true}
 	}
-	out := scanTranscriptChunks(f, scanStart, curBytes, skipFirst)
+	out := scanTranscriptChunks(f, realScanStart, curBytes, skipFirst)
 	out.CurBytes = curBytes
 	out.Ok = true
 	return out
@@ -116,23 +116,51 @@ func transcriptScanStart(curBytes, fromOffset int64) int64 {
 	return fromOffset
 }
 
-func seekTranscriptScanStart(f *os.File, scanStart int64) (bool, bool) {
+func prepareTranscriptScanStart(f *os.File, fromOffset, scanStart int64) (int64, bool, bool) {
 	if scanStart <= 0 {
-		return false, true
+		return 0, false, true
 	}
 	if _, err := f.Seek(scanStart-1, io.SeekStart); err != nil {
-		return false, false
+		return scanStart, false, false
 	}
 	var prev [1]byte
 	if _, err := io.ReadFull(f, prev[:]); err != nil {
-		return false, false
+		return scanStart, false, false
 	}
-	return prev[0] != '\n', true
+	if prev[0] == '\n' {
+		return scanStart, false, true
+	}
+	if scanStart > fromOffset {
+		return scanStart, true, true
+	}
+	return rewindIncrementalLineStart(f, scanStart)
 }
 
-func scanTranscriptChunks(f *os.File, scanStart, curBytes int64, skipFirst bool) TranscriptScan {
+func rewindIncrementalLineStart(f *os.File, scanStart int64) (int64, bool, bool) {
+	winStart := max(int64(0), scanStart-MaxCheckpointScanBytes)
+	buf := make([]byte, int(scanStart-winStart))
+	n, err := f.ReadAt(buf, winStart)
+	if n < len(buf) || (err != nil && !errors.Is(err, io.EOF)) {
+		return scanStart, false, false
+	}
+	target := scanStart
+	skipFirst := true
+	if idx := bytes.LastIndexByte(buf, '\n'); idx >= 0 {
+		target = winStart + int64(idx) + 1
+		skipFirst = false
+	} else if winStart == 0 {
+		target = 0
+		skipFirst = false
+	}
+	if _, err := f.Seek(target, io.SeekStart); err != nil {
+		return scanStart, false, false
+	}
+	return target, skipFirst, true
+}
+
+func scanTranscriptChunks(f *os.File, realScanStart, curBytes int64, skipFirst bool) TranscriptScan {
 	var out TranscriptScan
-	chunkOffset := scanStart
+	chunkOffset := realScanStart
 	buf := make([]byte, transcriptScanChunkBytes)
 	var carry []byte
 	for chunkOffset < curBytes {
@@ -145,9 +173,6 @@ func scanTranscriptChunks(f *os.File, scanStart, curBytes int64, skipFirst bool)
 		if err != nil {
 			break
 		}
-	}
-	if !skipFirst && len(carry) > 0 {
-		applyTranscriptLine(carry, chunkOffset, &out)
 	}
 	return out
 }
@@ -307,7 +332,7 @@ func computeTranscriptTransition(nowUnix int64, rawPrompt string, scan Transcrip
 		next.plannedCompactGen = -1
 	}
 	oldGen := next.generationID
-	if strings.HasPrefix(strings.TrimSpace(rawPrompt), "/compact") {
+	if isSlashCompactPrompt(rawPrompt) {
 		next.plannedCompactGen = oldGen
 		next.plannedCompactAt = nowUnix
 	}
@@ -332,6 +357,15 @@ func computeTranscriptTransition(nowUnix int64, rawPrompt string, scan Transcrip
 		classifyCompactions(&next, oldGen, cpCount, nowUnix, preCompactTok)
 	}
 	return next, compacted
+}
+
+func isSlashCompactPrompt(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	rest, ok := strings.CutPrefix(trimmed, "/compact")
+	if !ok {
+		return false
+	}
+	return rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '\n' || rest[0] == '\r'
 }
 
 func updateTransitionTokens(next *sessionMetaRow, st sessionMetaRow, scan TranscriptScan, compacted bool) {
