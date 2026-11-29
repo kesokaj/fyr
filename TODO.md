@@ -7,14 +7,13 @@
 
 ## Now
 
-Phase 3A — Harness Context, Rules, Skills & Human Docs (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
-- [ ] Update `context/AGENTS.md` (net-neutral bytes, `<= 9,000 B` always-on / `G1 <= 15,000 B`), `rules/session-sizing.md`, `skills/fyr-handoff/SKILL.md`, `skills/fyr-feature/SKILL.md`, and `skills/fyr-swarm/SKILL.md` for single-conversation controlled pre-compaction
-- [ ] Update `SDD.md`, `TDD.md`, and `README.md` (`docs-ste100-80`, `TestHarnessMap` clean)
-- [ ] Checkpoint — expect: Context budget, skill lint, and doc checks PASS
+Phase 3B — Coordinator Pins, Trail Specs, Live `agy` Smoke, Changed-Skill Eval, Reviews & Close (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
+- [ ] Update `PRD.md` `enforced by:` pins for newly landed tests, and update `SPEC-fyr-pre-hook-coordinator`, `SPEC-fyr-metrics`, and `GUIDE-testing` via `fyr record get/edit`
+- [ ] Run scratch-home install + live `/compact <msg>` ordering smoke: `go run ./cmd/fyr install --home .agents/scratch/compact-smoke` then execute bare `agy` smoke in `.agents/scratch/compact-smoke` verifying `CHECKPOINT` / `PreInvocation` / `read_ledger` ordering
+- [ ] Run changed-skill `fyr eval` rows (`fyr-handoff`, `fyr-feature`, `fyr-swarm` per `.agents/rules/eval-and-release.md`), run `fyr verify`, dispatch independent `reviewer` (`--code --docs`) and `security`, update `TODO.md`, and close
 
 ## Next
 
-- Phase 3B — Coordinator PRD pins, trail specs, live `/compact` smoke, changed-skill `fyr eval`, reviews & close (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 - Release `v9.16.0` via `/fyr-preflight v9.16.0` after Phase 3B closes.
 
 ## Backlog
