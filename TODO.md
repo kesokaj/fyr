@@ -7,14 +7,13 @@
 
 ## Now
 
-Phase 2A-2 — Mid-Turn `[PRE_COMPACT_DUE]` Compass Sensor & Updated Knee Cues (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
-- [ ] Add `PreCompactSoftKneePercent = 80` check in `internal/hooks/hook_compass.go` (`compassEvaluateMidTurnCtx`, before `lastVet` intent skip, sharing `__knee_warn__:<knee>:<bucket>` at 100% knee) + `TestMidTurnPreCompactDue`
-- [ ] Update `ContextKneeHandoffCue` (`telemetry_json.go`) and `DedupContextKneeWarning` (`process_artifact.go`) to present `fyr checkpoint save` + `/compact <focus>` alongside `/fyr-handoff` + tests
-- [ ] Checkpoint — All hooks, telemetry, compass, and latency tests PASS
+Phase 3A — Harness Context, Rules, Skills & Human Docs (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`):
+- [ ] Update `context/AGENTS.md` (net-neutral bytes, `<= 9,000 B` always-on / `G1 <= 15,000 B`), `rules/session-sizing.md`, `skills/fyr-handoff/SKILL.md`, `skills/fyr-feature/SKILL.md`, and `skills/fyr-swarm/SKILL.md` for single-conversation controlled pre-compaction
+- [ ] Update `SDD.md`, `TDD.md`, and `README.md` (`docs-ste100-80`, `TestHarnessMap` clean)
+- [ ] Checkpoint — expect: Context budget, skill lint, and doc checks PASS
 
 ## Next
 
-- Wave 3: Phase 3A — Harness context, rules, skills, and human docs (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 - Phase 3B — Coordinator PRD pins, trail specs, live `/compact` smoke, changed-skill `fyr eval`, reviews & close (`PLAN-2026-11-29-1613-plan-controlled-pre-compaction-for-single-conver`).
 - Release `v9.16.0` via `/fyr-preflight v9.16.0` after Phase 3B closes.
 
