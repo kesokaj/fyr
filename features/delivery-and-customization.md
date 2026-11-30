@@ -46,7 +46,7 @@ Every customization is a file drop with zero manifest code. Global flags (`--hom
 
 ## Context budget and installer lint
 
-Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `34` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
+Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `35` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
 
 - **Skill descriptions:** `LintSkillFrontmatter` (`internal/harness/frontmatter.go`) enforces the `140`-char skill cap alongside the `1,024`-char agent cap.
 - **Skill diets:** Core skills move templates into `references/` so `SKILL.md` files stay compact and keyword overlaps stay `<= 5`.

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -485,6 +486,7 @@ func TestWorkflowScriptsNoSecretPatterns(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("no workflows/*.py files found")
 	}
+	paths = append(paths, "workflows_test.go")
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -578,30 +580,94 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 		if len(cands) != 3 {
 			t.Fatalf("got %d merged candidates, want 3", len(cands))
 		}
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "demo")
+		agentsDir := filepath.Join(stateDir, "agents")
+		if info, err := os.Stat(agentsDir); err != nil {
+			t.Fatalf("expected external agents dir %s: %v", agentsDir, err)
+		} else if info.Mode().Perm() != 0o700 {
+			t.Errorf("external agents dir mode = %o, want 0700", info.Mode().Perm())
+		}
+		for _, fname := range []string{
+			"reviewer-2026-11-30-demo-audit-code.md",
+			"security-2026-11-30-demo-audit-sec.md",
+		} {
+			p := filepath.Join(agentsDir, fname)
+			info, err := os.Stat(p)
+			if err != nil {
+				t.Fatalf("expected external headless hunter artifact %s: %v", p, err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("external hunter artifact %s mode = %o, want 0600", p, info.Mode().Perm())
+			}
+		}
+		if _, err := os.Stat(filepath.Join(opts.workDir, ".agents")); !os.IsNotExist(err) {
+			t.Fatalf("audited repo must remain untouched; found %s (err=%v)", filepath.Join(opts.workDir, ".agents"), err)
+		}
 	})
 
-	t.Run("hunters native pro fallback and safe artifact path", func(t *testing.T) {
+	t.Run("hunters native pro fallback and safe external artifact path", func(t *testing.T) {
 		opts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
 		opts.mocks = map[string]map[string]any{
 			"explorer": {"group_id": "inv", "agent": "explorer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "inv ok"},
 			"reviewer": {"group_id": "code", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 1, "candidates": []any{sampleCand}, "summary": "code ok"},
 			"security": {"group_id": "sec", "agent": "security", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "sec ok"},
 		}
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "demo")
 		res := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":        "hunters",
 			"scope_slug":   "../../escape/repo",
 			"date":         "2026/../30",
+			"state_dir":    stateDir,
 			"lens_groups":  lensGroups,
 			"cross_family": true,
 		}, opts)
 		if len(res.Calls) != 3 || res.Calls[0].Model != "flash" || res.Calls[1].Model != "pro" || res.Calls[2].Model != "pro" {
 			t.Fatalf("unexpected fallback calls: %+v", res.Calls)
 		}
+		wantDir := filepath.Join(stateDir, "agents")
 		for _, p := range res.Prompts {
-			assertSafeArtifactPrompt(t, p)
+			if strings.Contains(p, ".agents/scratch/agents/") {
+				t.Errorf("audit hunter prompt must never instruct .agents/scratch/agents/:\n%s", p)
+			}
+			if !strings.Contains(p, wantDir) {
+				t.Errorf("audit hunter prompt missing external state_dir/agents path %q:\n%s", wantDir, p)
+			}
 			if !strings.Contains(strings.ToLower(p), "untrusted data") {
 				t.Errorf("hunter prompt missing untrusted-data framing:\n%s", p)
 			}
+		}
+		for _, raw := range res.Output["results"].([]any) {
+			item := raw.(map[string]any)
+			ap, _ := item["artifact_path"].(string)
+			if filepath.Dir(ap) != wantDir || strings.Contains(filepath.Base(ap), "..") || !strings.HasSuffix(ap, ".md") {
+				t.Errorf("unsafe external artifact_path %q, want clean .md under %q", ap, wantDir)
+			}
+		}
+
+		// When state_dir is unset, prompt instructs JSON-only return and never references .agents/scratch/agents/.
+		unsetRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":        "hunters",
+			"scope_slug":   "demo",
+			"date":         "2026-11-30",
+			"lens_groups":  lensGroups,
+			"cross_family": true,
+		}, opts)
+		for _, p := range unsetRes.Prompts {
+			if strings.Contains(p, ".agents/scratch/agents/") {
+				t.Errorf("unset state_dir prompt must never reference .agents/scratch/agents/:\n%s", p)
+			}
+			if !strings.Contains(strings.ToLower(p), "structured json only") {
+				t.Errorf("unset state_dir prompt must instruct structured JSON only:\n%s", p)
+			}
+		}
+		for _, raw := range unsetRes.Output["results"].([]any) {
+			item := raw.(map[string]any)
+			if ap, _ := item["artifact_path"].(string); ap != "" {
+				t.Errorf("unset state_dir artifact_path = %q, want empty", ap)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(opts.workDir, ".agents")); !os.IsNotExist(err) {
+			t.Fatalf("unset state_dir created %s inside repo", filepath.Join(opts.workDir, ".agents"))
 		}
 	})
 
@@ -611,10 +677,12 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":".agents/scratch/agents/reviewer-2026-11-30-demo-audit-disprover.md","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"summary":"disprover ok"}}\n'`
 		opts := newEnv(t, pickClaude, agyBody)
 		candListJSON, _ := json.Marshal([]any{sampleCand})
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "demo")
 		res := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":           "disprover",
 			"scope_slug":      "demo",
 			"date":            "2026-11-30",
+			"state_dir":       stateDir,
 			"candidates_json": string(candListJSON),
 			"cross_family":    true,
 		}, opts)
@@ -625,8 +693,30 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 		if len(verdicts) != 1 {
 			t.Fatalf("disprover verdicts = %+v, want 1", verdicts)
 		}
-		if _, err := os.Stat(filepath.Join(opts.workDir, ".agents", "scratch", "agents", "reviewer-2026-11-30-demo-audit-disprover.md")); err != nil {
-			t.Fatalf("expected headless disprover artifact: %v", err)
+		extArtifact := filepath.Join(stateDir, "agents", "reviewer-2026-11-30-demo-audit-disprover.md")
+		if info, err := os.Stat(extArtifact); err != nil {
+			t.Fatalf("expected headless disprover artifact under state_dir/agents: %v", err)
+		} else if info.Mode().Perm() != 0o600 {
+			t.Errorf("external disprover artifact mode = %o, want 0600", info.Mode().Perm())
+		}
+		if _, err := os.Stat(filepath.Join(opts.workDir, ".agents")); !os.IsNotExist(err) {
+			t.Fatalf("headless disprover must not create %s inside repo", filepath.Join(opts.workDir, ".agents"))
+		}
+
+		// Headless disprover with state_dir unset must NEVER create <workDir>/.agents/scratch/agents/.
+		unsetOpts := newEnv(t, pickClaude, agyBody)
+		unsetRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"candidates_json": string(candListJSON),
+			"cross_family":    true,
+		}, unsetOpts)
+		if unsetRes.Output["status"] != "PASS" {
+			t.Fatalf("unset state_dir headless disprover status = %v, want PASS", unsetRes.Output["status"])
+		}
+		if _, err := os.Stat(filepath.Join(unsetOpts.workDir, ".agents")); !os.IsNotExist(err) {
+			t.Fatalf("unset state_dir headless disprover created %s inside repo", filepath.Join(unsetOpts.workDir, ".agents"))
 		}
 
 		// Native pro fallback with list candidates_json covering all 4 disprover verdict enum values.
@@ -656,9 +746,319 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 		if vList, _ := fb.Output["verdicts"].([]any); len(vList) != 4 {
 			t.Fatalf("disprover fallback verdicts len = %d, want 4", len(vList))
 		}
-		assertSafeArtifactPrompt(t, fb.Calls[0].Prompt)
+		if strings.Contains(fb.Calls[0].Prompt, ".agents/scratch/agents/") {
+			t.Errorf("disprover prompt must never reference .agents/scratch/agents/:\n%s", fb.Calls[0].Prompt)
+		}
+		if !strings.Contains(strings.ToLower(fb.Calls[0].Prompt), "structured json only") {
+			t.Errorf("unset state_dir disprover prompt must instruct structured JSON only:\n%s", fb.Calls[0].Prompt)
+		}
 		if !strings.Contains(strings.ToLower(fb.Calls[0].Prompt), "untrusted data") {
 			t.Errorf("disprover prompt missing untrusted-data framing:\n%s", fb.Calls[0].Prompt)
+		}
+	})
+
+	t.Run("external artifact redaction and symlink refusal", func(t *testing.T) {
+		pemOpen := "-----BEG" + "IN PRIV" + "ATE KEY-----"
+		pemClose := "-----END PRIV" + "ATE KEY-----"
+		fakeTok := "gh" + "p_abcdefghijklmnopqrstuvwxyz123456"
+		summaryWithCred := "found issue with " + fakeTok + "\n" + pemOpen + "\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n" + pemClose
+		envelope, err := json.Marshal(map[string]any{
+			"conversation_id": "d3",
+			"status":          "SUCCESS",
+			"denied_actions":  []any{},
+			"structured_output": map[string]any{
+				"verdicts":               []any{sampleVerdict},
+				"artifact_path":          "",
+				"confirmed_count":        1,
+				"rejected_count":         0,
+				"needs_validation_count": 0,
+				"summary":                summaryWithCred,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		agyBody := "printf '%s\\n' '" + string(envelope) + "'"
+		opts := newEnv(t, pickClaude, agyBody)
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "redact-demo")
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       stateDir,
+			"candidates_json": []any{sampleCand},
+			"cross_family":    true,
+		}, opts)
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS", res.Output["status"])
+		}
+		artPath := filepath.Join(stateDir, "agents", "reviewer-2026-11-30-demo-audit-disprover.md")
+		bodyBytes, err := os.ReadFile(artPath)
+		if err != nil {
+			t.Fatalf("read external artifact: %v", err)
+		}
+		body := string(bodyBytes)
+		if strings.Contains(body, fakeTok) || strings.Contains(body, "MIIEvQIBADAN") {
+			t.Errorf("external artifact leaked unredacted credential (%s)", body)
+		}
+		if !strings.Contains(body, "[REDACTED]") {
+			t.Errorf("external artifact missing [REDACTED] marker:\n%s", body)
+		}
+
+		// Planted symlink at external artifact target must NOT be followed.
+		symOpts := newEnv(t, pickClaude, agyBody)
+		symState := filepath.Join(symOpts.homeDir, "audit-state", "sym-demo")
+		symAgents := filepath.Join(symState, "agents")
+		if err := os.MkdirAll(symAgents, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		victim := filepath.Join(symOpts.homeDir, "victim.txt")
+		if err := os.WriteFile(victim, []byte("untouched"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symTarget := filepath.Join(symAgents, "reviewer-2026-11-30-demo-audit-disprover.md")
+		if err := os.Symlink(victim, symTarget); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		_ = runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       symState,
+			"candidates_json": []any{sampleCand},
+			"cross_family":    true,
+		}, symOpts)
+		gotVictim, err := os.ReadFile(victim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotVictim) != "untouched" {
+			t.Fatalf("symlinked external artifact overwrote victim file: got %q", string(gotVictim))
+		}
+	})
+
+	t.Run("relative co_file cannot load planted cwd fyr_workflow_lib", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		homeDir := t.TempDir()
+		instDir := filepath.Join(homeDir, ".gemini", "config", "workflows")
+		if err := os.MkdirAll(instDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"fyr_workflow_lib.py", "audit_parallel.py"} {
+			data, err := os.ReadFile(filepath.Join("workflows", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(instDir, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		poisonWork := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(poisonWork, "workflows"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		poison := []byte("raise RuntimeError('cwd hijack loaded')\n")
+		for _, p := range []string{
+			filepath.Join(poisonWork, "fyr_workflow_lib.py"),
+			filepath.Join(poisonWork, "workflows", "fyr_workflow_lib.py"),
+		} {
+			if err := os.WriteFile(p, poison, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const relCoRunner = `
+import ast, asyncio, contextlib, io, json, sys
+sys.dont_write_bytecode = True
+orig_path = list(sys.path)
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+co_name = sys.argv[2]
+async def _agent(*_a, **_kw):
+    return {"group_id": "g1", "agent": "reviewer", "status": "COMPLETE", "artifact_path": "", "candidate_count": 0, "candidates": [], "summary": "ok"}
+async def _parallel(items, fn):
+    return [await fn(x) for x in items]
+ns = {"__name__": "__main__", "args": {"phase": "hunters", "lens_groups": [{"id": "g1", "agent": "reviewer", "lens_files": ["l.md"], "scope_note": "s"}]}, "phase": lambda _n: None, "log": lambda _m: None, "agent": _agent, "parallel": _parallel}
+code = compile(src, co_name, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    ret = eval(code, ns)
+    if asyncio.iscoroutine(ret):
+        asyncio.run(ret)
+assert sys.path == orig_path, f"sys.path mutated: {sys.path!r} != {orig_path!r}"
+print(buf.getvalue())
+`
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, coName := range []string{"audit_parallel.py", "workflows/audit_parallel.py"} {
+			cmd := exec.Command("python3", "-B", "-c", relCoRunner, absAudit, coName)
+			cmd.Dir = poisonWork
+			cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": homeDir, "FYR_WORKFLOW_MOCKS": ""})
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("relative co_file %q with valid installed lib failed: %v\n%s", coName, err, out)
+			}
+			if strings.Contains(string(out), "cwd hijack loaded") {
+				t.Fatalf("relative co_file %q loaded cwd poison:\n%s", coName, out)
+			}
+
+			// Without installed lib, relative co_file must fail with ImportError (never load cwd poison).
+			emptyHome := t.TempDir()
+			cmd2 := exec.Command("python3", "-B", "-c", relCoRunner, absAudit, coName)
+			cmd2.Dir = poisonWork
+			cmd2.Env = overrideEnv(os.Environ(), map[string]string{"HOME": emptyHome, "FYR_WORKFLOW_MOCKS": ""})
+			out2, err2 := cmd2.CombinedOutput()
+			if err2 == nil || strings.Contains(string(out2), "cwd hijack loaded") || !strings.Contains(string(out2), "ImportError") {
+				t.Fatalf("relative co_file %q without installed lib should raise ImportError, got err=%v out=%s", coName, err2, out2)
+			}
+		}
+	})
+
+	t.Run("prompt metadata fields with injection strings are single-line sanitized and fenced", func(t *testing.T) {
+		fenceRe := regexp.MustCompile(`=====[0-9a-f]{16}=====`)
+		splitFenced := func(t *testing.T, prompt string) (fenced, unfenced string) {
+			t.Helper()
+			tok := fenceRe.FindString(prompt)
+			if tok == "" {
+				t.Fatalf("prompt missing dynamic fence token:\n%s", prompt)
+			}
+			blockRe := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(tok) + ` BEGIN UNTRUSTED DATA \([^)]+\) ` + regexp.QuoteMeta(tok) + `\n(.*?)\n` + regexp.QuoteMeta(tok) + ` END UNTRUSTED DATA ` + regexp.QuoteMeta(tok))
+			matches := blockRe.FindAllStringSubmatch(prompt, -1)
+			if len(matches) == 0 {
+				t.Fatalf("prompt had fence token %q but no valid fenced blocks:\n%s", tok, prompt)
+			}
+			var fb strings.Builder
+			for _, m := range matches {
+				fb.WriteString(m[1])
+				fb.WriteByte('\n')
+			}
+			return fb.String(), blockRe.ReplaceAllString(prompt, "")
+		}
+
+		opts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		opts.mocks = map[string]map[string]any{
+			"reviewer": {"group_id": "sec", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+		}
+		injStateDir := filepath.Join(opts.homeDir, "audit-state", "INJECT_STATE_PATH")
+		huntersRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       injStateDir,
+			"project_root":    opts.workDir + "\nINJECT_PROJECT_ROOT",
+			"cwd":             opts.workDir + "\nINJECT_CWD",
+			"invariants_path": "invariants.md\nINJECT_INVARIANTS",
+			"evidence_ids":    []string{"EV-01\nINJECT_EVIDENCE_ID"},
+			"lens_groups": []map[string]any{
+				{
+					"id":         "sec\nINJECT_GROUP_ID",
+					"agent":      "reviewer",
+					"lens_files": []string{"lenses/security.md\nINJECT_LENS_FILE"},
+					"scope_note": "core\nINJECT_SCOPE_NOTE",
+				},
+			},
+			"cross_family": true,
+		}, opts)
+		if len(huntersRes.Prompts) != 1 {
+			t.Fatalf("expected 1 hunter prompt, got %d", len(huntersRes.Prompts))
+		}
+		hFenced, hUnfenced := splitFenced(t, huntersRes.Prompts[0])
+		for _, marker := range []string{
+			"INJECT_STATE_PATH", "INJECT_PROJECT_ROOT", "INJECT_CWD",
+			"INJECT_INVARIANTS", "INJECT_EVIDENCE_ID", "INJECT_GROUP_ID",
+			"INJECT_LENS_FILE", "INJECT_SCOPE_NOTE",
+		} {
+			if !strings.Contains(hFenced, marker) {
+				t.Errorf("hunter prompt missing metadata marker %q inside fenced block:\n%s", marker, hFenced)
+			}
+			if strings.Contains(hUnfenced, marker) {
+				t.Errorf("hunter prompt leaked metadata marker %q OUTSIDE fenced block:\n%s", marker, hUnfenced)
+			}
+		}
+		// Verify single-line stripping on metadata lines inside fenced block.
+		for _, pair := range [][2]string{
+			{"project_root:", "INJECT_PROJECT_ROOT"},
+			{"cwd:", "INJECT_CWD"},
+			{"invariants_path:", "INJECT_INVARIANTS"},
+			{"evidence_ids:", "INJECT_EVIDENCE_ID"},
+			{"lenses/security.md", "INJECT_LENS_FILE"},
+		} {
+			foundSameLine := false
+			for _, line := range strings.Split(hFenced, "\n") {
+				if strings.Contains(line, pair[0]) && strings.Contains(line, pair[1]) {
+					foundSameLine = true
+					break
+				}
+			}
+			if !foundSameLine {
+				t.Errorf("expected single-line stripped metadata %q + %q on same line in fenced block:\n%s", pair[0], pair[1], hFenced)
+			}
+		}
+
+		// Also verify headless hunter prompt and disprover prompt fence all metadata.
+		captureFile := filepath.Join(opts.homeDir, "captured-headless-prompt.txt")
+		candJSON, _ := json.Marshal(sampleCand)
+		agyCap := `printf '%s' "$2" > "` + captureFile + `"
+printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"sec","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"ok"}}\n'`
+		hCapOpts := newEnv(t, pickClaude, agyCap)
+		_ = runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       filepath.Join(hCapOpts.homeDir, "audit-state", "INJECT_HEADLESS_STATE"),
+			"project_root":    hCapOpts.workDir + "\nINJECT_PROJECT_ROOT",
+			"cwd":             hCapOpts.workDir + "\nINJECT_CWD",
+			"invariants_path": "inv.md\nINJECT_INVARIANTS",
+			"evidence_ids":    []string{"EV-02\nINJECT_EVIDENCE_ID"},
+			"lens_groups": []map[string]any{
+				{"id": "grp\nINJECT_GROUP_ID", "agent": "reviewer", "lens_files": []string{"l.md\nINJECT_LENS_FILE"}, "scope_note": "s"},
+			},
+			"cross_family": true,
+		}, hCapOpts)
+		rawHeadless, err := os.ReadFile(captureFile)
+		if err != nil {
+			t.Fatalf("read captured headless prompt: %v", err)
+		}
+		hlFenced, hlUnfenced := splitFenced(t, string(rawHeadless))
+		for _, marker := range []string{"INJECT_HEADLESS_STATE", "INJECT_PROJECT_ROOT", "INJECT_CWD", "INJECT_INVARIANTS", "INJECT_EVIDENCE_ID", "INJECT_GROUP_ID", "INJECT_LENS_FILE"} {
+			if !strings.Contains(hlFenced, marker) {
+				t.Errorf("headless hunter prompt missing %q inside fenced block", marker)
+			}
+			if strings.Contains(hlUnfenced, marker) {
+				t.Errorf("headless hunter prompt leaked %q OUTSIDE fenced block:\n%s", marker, hlUnfenced)
+			}
+		}
+
+		// Disprover prompt metadata fencing.
+		dOpts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		dOpts.mocks = map[string]map[string]any{
+			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "summary": "ok"},
+		}
+		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       filepath.Join(dOpts.homeDir, "audit-state", "INJECT_DISP_STATE"),
+			"project_root":    dOpts.workDir + "\nINJECT_DISP_ROOT",
+			"cwd":             dOpts.workDir + "\nINJECT_DISP_CWD",
+			"invariants_path": "inv.md\nINJECT_DISP_INV",
+			"evidence_ids":    []string{"EV-99\nINJECT_DISP_EV"},
+			"candidates_json": []any{sampleCand},
+			"cross_family":    true,
+		}, dOpts)
+		if len(dRes.Prompts) != 1 {
+			t.Fatalf("expected 1 disprover prompt, got %d", len(dRes.Prompts))
+		}
+		dFenced, dUnfenced := splitFenced(t, dRes.Prompts[0])
+		for _, marker := range []string{"INJECT_DISP_STATE", "INJECT_DISP_ROOT", "INJECT_DISP_CWD", "INJECT_DISP_INV", "INJECT_DISP_EV"} {
+			if !strings.Contains(dFenced, marker) {
+				t.Errorf("disprover prompt missing %q inside fenced block", marker)
+			}
+			if strings.Contains(dUnfenced, marker) {
+				t.Errorf("disprover prompt leaked %q OUTSIDE fenced block:\n%s", marker, dUnfenced)
+			}
 		}
 	})
 

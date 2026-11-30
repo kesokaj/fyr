@@ -148,7 +148,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 
 ### Subagents
 
-Seven native subagents handle isolated roles. Run `fyr list` for the 34-skill catalog, rules, and workflows.
+Seven native subagents handle isolated roles. Run `fyr list` for the 35-skill catalog, rules, and workflows.
 
 | Subagent | Model | Role |
 |---|---|---|

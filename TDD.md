@@ -24,7 +24,7 @@ Implements: M1 · Spec: none (size pins below and ADR-035)
 
 ## T2 — Skills and commands
 
-Packages `34` embedded `skills/<name>/SKILL.md` workflows and keeps `commands/` empty by design.
+Packages `35` embedded `skills/<name>/SKILL.md` workflows and keeps `commands/` empty by design.
 
 Implements: M2 · Spec: none (Agent Skills standard; provenance in `skills/VENDORED.md`)
 
@@ -272,7 +272,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `~/.config/fyr/state.json` | State | Installed file manifest for `fyr install` and `fyr uninstall` | `SPEC-fyr-delivery` |
 | `~/.config/fyr/auto.json` | State | `fyr auto` switch (`enabled`) and `conversation_idle` (`1h` default) | [Dream & Auto](features/dream-and-auto.md) |
 | `~/.config/fyr/auto/` | State | `runs.json`, `auto.lock`, `auto.log`, `kickoffs/`, `drafts/`, `inputs/` | [Dream & Auto](features/dream-and-auto.md) |
-| `~/.config/fyr/audit/` | Cache | External read-only audit cache (`<slug>-<hash>/`, preserved across `fyr uninstall`, excluded from `isolate` `sandboxDirs`) | `skills/fyr-audit/SKILL.md`, `ADR-542` |
+| `~/.config/fyr/audit/` | Cache | External read-only audit cache (`<slug>-<hash>/`, preserved across `fyr uninstall`, skipped under `isolate` `SkipStores` with `<slug>-<8hex>` and symlink checks) | `skills/fyr-audit/SKILL.md`, `ADR-542` |
 | `~/.config/fyr/retention.json` | State | Opt-in conversation retention switch, thresholds (`2d`/`14d`), and hook caps (`0600`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/retention/` | State | `retention.lock`, `state.json`, and `retention.log` (survives `uninstall`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/models.json` | Cache | Live `agy models` + `changelog` catalog, `--bench`, `<= 10m` quotas (`0600`) | [Workflows & Build Control](features/workflows-and-build-control.md) |

@@ -140,8 +140,8 @@ func WithoutGit(env []string) []string {
 }
 
 // watched are the real home's paths check c fingerprints: fyr's state
-// directory less its sandboxDirs, eval/, work/, sandbox/, dev/, auto/ and
-// audit/, but with work/'s three fixed files, agy-linux, config.json and
+// directory less its sandboxDirs, eval/, work/, sandbox/, dev/ and auto/,
+// but with work/'s three fixed files, agy-linux, config.json and
 // antigravity-oauth-token (fingerprintWorkDir, ADR-503); the old state
 // directory; and the CLI's installed customizations and settings, which a
 // grant written there would outlive the run in. The CLI's own token and its
@@ -152,24 +152,28 @@ var watched = []string{harness.StateDir, harness.OldStateDir, ".gemini/config", 
 // sandboxDirs are the state directory's children check c skips: Root's
 // verbs, holding the sandboxes and the work runs' locks and pid files
 // (eval/, work/, sandbox/: D8, PLAN-2026-10-29-workers D10 and D9 of
-// PLAN-2026-11-02-1806-fyr-speed), dev homes (dev/), auto's run data
-// (auto/: the fyr auto plan's D6) and audit state (audit/: ADR-542).
-// Matched as a whole top-level name, so auto.json and audit.json, beside
-// auto/ and audit/, are not in it and stay watched.
-var sandboxDirs = []string{"eval", "work", "sandbox", "dev", "auto", "audit"}
+// PLAN-2026-11-02-1806-fyr-speed), dev homes (dev/) and auto's run data
+// (auto/: the fyr auto plan's D6). Matched as a whole top-level name, so
+// auto.json, beside auto/, is not in it and stays watched. audit/ is NOT
+// in sandboxDirs: it is skipped only under Config.SkipStores via
+// auditStoreEntry with strict <slug>-<8hex> and non-symlink checks.
+var sandboxDirs = []string{"eval", "work", "sandbox", "dev", "auto"}
 
-// storeFile, storeNames, storeTemps, atomicTemp, reportHTMLFile and
-// reportTempFile are the state directory's entries the operator's own
-// sessions, the metrics ingest/report writers and the dream write, which
-// Config.SkipStores leaves out (D45 of PLAN-2026-10-29-workers, as D64 and
-// D70 amend it, and ADR-506 for eval, where Config.BrainWatch still watches
-// brain.db by mode and per-scope digest): a worker or eval trial that runs
-// beside those writers would otherwise fail check c falsely. Each is a
-// writer's exact name, never a bare prefix or whole reports/ subtree, so
-// unknown files, subdirectories or symlinks (including inside reports/) stay
+// storeFile, storeNames, storeTemps, atomicTemp, reportHTMLFile,
+// reportTempFile and auditSlugDir are the state directory's entries the
+// operator's own sessions, the metrics ingest/report writers, /fyr-audit
+// runs and the dream write, which Config.SkipStores leaves out (D45 of
+// PLAN-2026-10-29-workers, as D64 and D70 amend it, ADR-506 for eval, where
+// Config.BrainWatch still watches brain.db by mode and per-scope digest, and
+// ADR-542 for audit/): a worker or eval trial that runs beside those writers
+// would otherwise fail check c falsely. Each is a writer's exact name, never
+// a bare prefix or whole reports/ or audit/ subtree, so unknown files,
+// subdirectories or symlinks (including inside reports/ and audit/) stay
 // watched (the Phase 3 security review, finding 4). Under reports/, only
 // regular files matching latest-daily-digest.json, YYYY-MM-DD(-HHMM|-daily)-metrics.html
-// or .fyr-<digits> (WriteAtomic temp files) are skipped. state.json is not
+// or .fyr-<digits> (WriteAtomic temp files) are skipped. Under audit/, only
+// the audit/ dir, valid <slug>-<8hex> subdirs, evidence/ and agents/ subdirs,
+// and regular files directly inside them are skipped. state.json is not
 // one of them: only an install writes it, and the lead installs nothing while
 // workers run.
 var (
@@ -183,13 +187,16 @@ var (
 	// metrics HTML reports and WriteAtomic temp files inside reports/
 	reportHTMLFile = regexp.MustCompile(`^reports/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{4}|-daily)-metrics\.html$`)
 	reportTempFile = regexp.MustCompile(`^reports/\.fyr-[0-9]+$`)
+	// external /fyr-audit working-state directory names under audit/
+	auditSlugDir = regexp.MustCompile(`^[A-Za-z0-9._-]+-[0-9a-f]{8}$`)
 )
 
 // storeEntry reports whether rel, relative to the state directory, is one
 // of the top-level entries SkipStores leaves out: SQLite stores, dream state
 // and temp dirs, regular models.json refreshes (BUG-543), and WriteAtomic's
-// temporary names as files only. Exact regular files under reports/ are
-// matched separately by reportStoreEntry so unknown children stay watched.
+// temporary names as files only. Exact regular files under reports/ and
+// audit/ are matched separately by reportStoreEntry and auditStoreEntry so
+// unknown children and symlinks stay watched.
 func storeEntry(rel string, mode fs.FileMode) bool {
 	if strings.ContainsRune(rel, filepath.Separator) {
 		return false
@@ -209,14 +216,42 @@ func reportStoreEntry(rel string, mode fs.FileMode) bool {
 	return rel == "reports/latest-daily-digest.json" || reportHTMLFile.MatchString(rel) || reportTempFile.MatchString(rel)
 }
 
+// auditStoreEntry reports whether slash-normalized rel, relative to the state
+// directory, is an allowed concurrent /fyr-audit working-state entry under
+// audit/ (ADR-542): the audit/ root dir, a valid <slug>-<8hex> dir, its
+// evidence/ or agents/ subdir, or a regular file directly inside them.
+// Symlinks, unexpected subdirs, and stray top-level files stay watched;
+// callers never return filepath.SkipDir so WalkDir inspects every child.
+func auditStoreEntry(rel string, mode fs.FileMode) bool {
+	parts := strings.Split(rel, "/")
+	if parts[0] != "audit" {
+		return false
+	}
+	switch len(parts) {
+	case 1:
+		return mode.IsDir()
+	case 2:
+		return mode.IsDir() && auditSlugDir.MatchString(parts[1])
+	case 3:
+		if !auditSlugDir.MatchString(parts[1]) {
+			return false
+		}
+		return mode.IsRegular() || (mode.IsDir() && (parts[2] == "evidence" || parts[2] == "agents"))
+	case 4:
+		return auditSlugDir.MatchString(parts[1]) && (parts[2] == "evidence" || parts[2] == "agents") && mode.IsRegular()
+	default:
+		return false
+	}
+}
+
 // fingerprintWith is safety check c (preamble :85-117, BUG-107, 123, 158):
 // every entry under the watched paths, as path relative to the home → type,
 // mode, size and a SHA-256 of a file's content or a link's target. A link to
 // a regular file is read through; no link is walked. A path that does not
-// exist is no entry (BUG-158). skipStores leaves out every storeEntry plus
-// the reports/ dir node and every reportStoreEntry, and with it a non-nil
-// brainWatch still watches brain.db by mode and per-scope digest
-// (fingerprintBrainFile, ADR-506).
+// exist is no entry (BUG-158). skipStores leaves out every storeEntry, the
+// reports/ dir node and every reportStoreEntry, and every auditStoreEntry,
+// and with it a non-nil brainWatch still watches brain.db by mode and
+// per-scope digest (fingerprintBrainFile, ADR-506).
 type fingerprinter struct {
 	skipStores bool
 	brainWatch func(string) (string, bool)
@@ -298,8 +333,9 @@ func (f *fingerprinter) visitSkippedStore(p string, d fs.DirEntry, rel, key stri
 		}
 		return true, nil
 	}
-	// Skip reports/ dir node without SkipDir so WalkDir still checks every child.
-	if (d.IsDir() && rel == "reports") || reportStoreEntry(filepath.ToSlash(rel), d.Type()) {
+	slash := filepath.ToSlash(rel)
+	// Skip reports/ and allowlisted audit/ nodes without SkipDir so WalkDir still checks every child.
+	if (d.IsDir() && rel == "reports") || reportStoreEntry(slash, d.Type()) || auditStoreEntry(slash, d.Type()) {
 		return true, nil
 	}
 	return false, nil

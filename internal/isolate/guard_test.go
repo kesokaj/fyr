@@ -270,7 +270,7 @@ func TestGuardFingerprintSkipsSandboxRoots(t *testing.T) {
 	}{
 		{"work/2026-10-29-120000-42/fix-a/home/x", false},
 		{"eval/2026-10-29-120000/row/home/x", false},
-		{"audit/2026-11-30/state.json", false},
+		{"audit/demo-01234567/state.json", true},
 		{"worker/x", true},
 		{"sub/work/x", true},
 		{"audit.json", true},
@@ -285,37 +285,93 @@ func TestGuardFingerprintSkipsSandboxRoots(t *testing.T) {
 	}
 }
 
-func TestGuardAuditSandboxDir(t *testing.T) {
+func TestGuardAuditSkipStores(t *testing.T) {
 	t.Parallel()
-	if !slices.Contains(sandboxDirs, "audit") {
-		t.Fatalf("sandboxDirs = %v, want \"audit\" included", sandboxDirs)
+	if slices.Contains(sandboxDirs, "audit") {
+		t.Fatalf("sandboxDirs = %v, must not include \"audit\" unconditionally", sandboxDirs)
 	}
-	real := filepath.Join(outsideTemp(t), "real")
-	fyrDir := filepath.Join(real, harness.StateDir)
-	write := func(rel string) {
-		t.Helper()
-		p := filepath.Join(fyrDir, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	tmp := outsideTemp(t)
+	linkFileTarget := filepath.Join(tmp, "symlink-file-target")
+	if err := os.WriteFile(linkFileTarget, []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	write("brain.db")
-	// Positive case: writes under <home>/.config/fyr/audit/... are skipped by check c.
-	before := fingerprintWith(real, false, nil)
-	write("audit/2026-11-30/repo-slug/findings.json")
-	if got := changedPaths(before, fingerprintWith(real, false, nil)); len(got) != 0 {
-		t.Errorf("write under audit/ changed check c fingerprint: %v", got)
+	linkDirTarget := filepath.Join(tmp, "symlink-dir-target")
+	if err := os.MkdirAll(linkDirTarget, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// Negative controls: sibling file audit.json and nested sub/audit/ stay watched.
-	for _, rel := range []string{"audit.json", "sub/audit/findings.json"} {
-		before = fingerprintWith(real, false, nil)
-		write(rel)
-		if got := changedPaths(before, fingerprintWith(real, false, nil)); len(got) == 0 {
-			t.Errorf("write at %s should change check c fingerprint, got none", rel)
-		}
+	if err := os.WriteFile(filepath.Join(linkDirTarget, "inside.txt"), []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		rel        string
+		skipStores bool
+		wantChange bool
+		kind       string // "", "filelink", "dirlink"
+	}{
+		// Allowed regular files under SkipStores=true.
+		{"skip audit top-level state file", "audit/demo-01234567/findings.json", true, false, ""},
+		{"skip audit slug with dot and underscore", "audit/my.repo_v2-abcdef09/coverage-ledger.json", true, false, ""},
+		{"skip audit evidence regular file", "audit/demo-01234567/evidence/EV-01.txt", true, false, ""},
+		{"skip audit agents regular file", "audit/demo-01234567/agents/reviewer-2026-11-30-demo-audit-code.md", true, false, ""},
+		// Unexpected entries under SkipStores=true stay watched.
+		{"watch stray file directly under audit", "audit/stray.txt", true, true, ""},
+		{"watch audit invalid slug dir", "audit/not-a-valid-hash/findings.json", true, true, ""},
+		{"watch audit uppercase hex slug dir", "audit/demo-ABCDEF01/findings.json", true, true, ""},
+		{"watch audit unexpected subdir", "audit/demo-01234567/other/x.txt", true, true, ""},
+		{"watch audit nested evidence subdir", "audit/demo-01234567/evidence/nested/EV-01.txt", true, true, ""},
+		{"watch sibling audit.json", "audit.json", true, true, ""},
+		{"watch nested sub/audit dir", "sub/audit/demo-01234567/findings.json", true, true, ""},
+		// Symlinks under audit/ are always flagged even with SkipStores=true.
+		{"watch symlinked audit root dir", "audit", true, true, "dirlink"},
+		{"watch symlinked audit slug dir", "audit/demo-01234567", true, true, "dirlink"},
+		{"watch symlinked audit evidence dir", "audit/demo-01234567/evidence", true, true, "dirlink"},
+		{"watch symlinked audit findings file", "audit/demo-01234567/findings.json", true, true, "filelink"},
+		{"watch symlinked audit evidence file", "audit/demo-01234567/evidence/EV-01.txt", true, true, "filelink"},
+		{"watch symlinked audit agents file", "audit/demo-01234567/agents/code.md", true, true, "filelink"},
+		// Without SkipStores, real-home audit/ writes are always flagged.
+		{"watch audit findings when SkipStores=false", "audit/demo-01234567/findings.json", false, true, ""},
+		{"watch audit evidence when SkipStores=false", "audit/demo-01234567/evidence/EV-01.txt", false, true, ""},
+		{"watch audit agents when SkipStores=false", "audit/demo-01234567/agents/code.md", false, true, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			real := filepath.Join(tmp, strings.ReplaceAll(strings.ReplaceAll(tc.name, " ", "_"), "/", "_"))
+			fyrDir := filepath.Join(real, harness.StateDir)
+			if err := os.MkdirAll(fyrDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			before := fingerprintWith(real, tc.skipStores, nil)
+			target := filepath.Join(fyrDir, filepath.FromSlash(tc.rel))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.kind {
+			case "filelink":
+				if err := os.Symlink(linkFileTarget, target); err != nil {
+					t.Fatal(err)
+				}
+			case "dirlink":
+				if err := os.Symlink(linkDirTarget, target); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := os.WriteFile(target, []byte("payload"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := changedPaths(before, fingerprintWith(real, tc.skipStores, nil))
+			wantKey := filepath.FromSlash(harness.StateDir + "/" + tc.rel)
+			if !tc.wantChange {
+				if len(got) != 0 {
+					t.Errorf("write %s (SkipStores=%v): changed paths %v, want none", tc.rel, tc.skipStores, got)
+				}
+				return
+			}
+			if !slices.Contains(got, wantKey) {
+				t.Errorf("write %s (SkipStores=%v): changed paths %v, want %q", tc.rel, tc.skipStores, got, wantKey)
+			}
+		})
 	}
 }
 

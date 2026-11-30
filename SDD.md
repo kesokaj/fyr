@@ -112,7 +112,7 @@ flowchart TB
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
 | M1 | `context/`, `rules/` | Global context and always-on rules deployed as one size-pinned block under Antigravity's rules budget. | R0, R1, R2, R3 |
-| M2 | `skills/`, `commands/` | 34 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5 |
+| M2 | `skills/`, `commands/` | 35 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5 |
 | M3 | `agents/` | Seven native Antigravity subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` into the release binary. | R8, R9 |
 | M5 | `cmd/fyr` | Dispatches 37 CLI commands (36 action verbs plus `help`), including `checkpoint` (`verb_gate.go`), `check-intent` (`verb_check_intent.go`), `verb_conversations.go`, `record sync-todo`, and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R4, R6, R8, R9, R10 |

@@ -50,7 +50,14 @@ flowchart TD
     judgeRoles -- "Pool headroom <= 5%" --> fallbackGemini["Automatic opposite-family failover"]
 ```
 
-Four Python workflow scripts (`workflows/phase_loop.py`, `workflows/review_parallel.py`, `workflows/preflight_gate.py`, `workflows/audit_parallel.py`) run subagents concurrently through `run_workflow`. They apply `--caller-family` cross-family routing and record `orchestration_runs` via `fyr metrics record-run --json-in`. When `base..HEAD` changes more than `20` files, `preflight_gate.py` splits `reviewer` and `security` by directory (`<= 20` files per shard). Non-first reviewer shards without Markdown run `--code`, and review or security shards never run tests or builds. `phase_loop.py` enforces disjoint `files` leases, loops back `DefectPacket` fixes for up to `2` rounds, and lands passing slices via `fyr land`. Opt-in `check_intent` or `intent_criterion` gating runs `fyr check-intent` per round, skips duplicate `fyr gate` judging, and feeds `DRIFT` items into Round 2. Criteria over `2,048` bytes spill to `--intent-file`, and branch checks skip working-tree stamps. `audit_parallel.py` runs read-only `/fyr-audit` hunter groups (`phase="hunters"`) and a fresh cross-family disprover (`phase="disprover"`), returning validated JSON candidates and verdicts.
+Five Python files under `workflows/` coordinate parallel `run_workflow` subagents with shared routing and telemetry:
+
+- **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` cross-family routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`.
+- **`workflows/review_parallel.py`:** Runs requested `/fyr-review` lenses concurrently across read-only reviewers and merges structured JSON verdicts.
+- **`workflows/preflight_gate.py`:** Shards `reviewer` and `security` (`<= 20` files each) on large diffs; non-Markdown shards run `--code` without builds.
+- **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs up to `2` `DefectPacket` rounds, and lands passing slices via `fyr land`.
+- **Intent gating (`phase_loop.py`):** Opt-in `check_intent` runs `fyr check-intent` (`--intent-file` over `2,048` bytes), skips duplicate judging, and feeds `DRIFT` to Round 2.
+- **`workflows/audit_parallel.py`:** Runs read-only `/fyr-audit` hunters (`phase="hunters"`) and a cross-family disprover (`phase="disprover"`), writing artifacts under `<state_dir>/agents/`.
 
 `PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the dual-root `~/.gemini/config/workflows/*.py` allowlist), and `swarm` workers. It keeps guarded roles on capable models, emits `[CROSS_FAMILY_NOTICE]` on tier enums, and lets `security` and `builder` inherit the session model.
 
