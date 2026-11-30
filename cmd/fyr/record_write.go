@@ -168,10 +168,13 @@ func cliTodoSyncAfterProposalEdit(o brain.Options, id string, newStatus *string)
 }
 
 func cliTodoSyncResolveTarget(o brain.Options, rec brain.Record) string {
+	isHarness := cliTodoSyncIsHarnessProposal(rec)
 	if _, top, err := trail.Roots(o.Dir); err == nil {
-		return top
+		if isHarness || cliTodoSyncProposalBelongsToRepo(rec, top) {
+			return top
+		}
 	}
-	if o.Global && rec.Project != "" && !cliTodoSyncIsHarnessProposal(rec) {
+	if o.Global && rec.Project != "" && !isHarness {
 		if _, top, err := trail.Roots(rec.Project); err == nil {
 			return top
 		}

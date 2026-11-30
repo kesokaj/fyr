@@ -517,3 +517,68 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestTodoSyncCaptureSnapshotsSizeCap(t *testing.T) {
+	dir := t.TempDir()
+	big := make([]byte, (16<<20)+1)
+	if err := os.WriteFile(filepath.Join(dir, "TODO.md"), big, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	snaps := todoSyncCaptureSnapshots(dir, []string{"TODO.md"})
+	if _, ok := snaps["TODO.md"]; ok {
+		t.Fatalf("todoSyncCaptureSnapshots captured oversized >16MiB TODO.md")
+	}
+}
+
+func TestTodoSyncRestoreSnapshotsGuardsMovedCheckout(t *testing.T) {
+	repo := initDreamSyncRepo(t, true)
+	headMain := gitOutputDream(t, repo, "rev-parse", "HEAD")
+	snaps := todoSyncCaptureSnapshots(repo, []string{"TODO.md", "LOG.md"})
+
+	// 1. Branch switch: restore must not clobber the moved branch's files.
+	run(t, repo, "git", "checkout", "-q", "-b", "feat/moved")
+	const branchTodo = "# TODO on branch\n"
+	const branchLog = "# LOG on branch\n"
+	if err := os.WriteFile(filepath.Join(repo, "TODO.md"), []byte(branchTodo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "LOG.md"), []byte(branchLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	todoSyncRestoreSnapshots(repo, headMain, snaps, []string{"TODO.md", "LOG.md"})
+	if got := read(t, filepath.Join(repo, "TODO.md")); got != branchTodo {
+		t.Errorf("restore overwrote moved branch TODO.md: %q", got)
+	}
+	if got := read(t, filepath.Join(repo, "LOG.md")); got != branchLog {
+		t.Errorf("restore overwrote moved branch LOG.md: %q", got)
+	}
+
+	// 2. Advanced HEAD on main: restore for headMain must not clobber newer commit.
+	run(t, repo, "git", "checkout", "-q", "main")
+	const head2Todo = "# TODO at head2\n"
+	if err := os.WriteFile(filepath.Join(repo, "TODO.md"), []byte(head2Todo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(t, repo, "git", "add", "TODO.md")
+	run(t, repo, "git", "commit", "-q", "-m", "advance main")
+	todoSyncRestoreSnapshots(repo, headMain, snaps, []string{"TODO.md", "LOG.md"})
+	if got := read(t, filepath.Join(repo, "TODO.md")); got != head2Todo {
+		t.Errorf("restore overwrote moved main HEAD TODO.md: %q", got)
+	}
+
+	// 3. Matching clean headMain restores edited TODO.md and removes uncreated LOG.md.
+	run(t, repo, "git", "reset", "-q", "--hard", headMain)
+	if err := os.WriteFile(filepath.Join(repo, "TODO.md"), []byte("dirty"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "LOG.md"), []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	todoSyncRestoreSnapshots(repo, headMain, snaps, []string{"TODO.md", "LOG.md"})
+	if got := read(t, filepath.Join(repo, "TODO.md")); !strings.Contains(got, "## Now") {
+		t.Errorf("expected restore on matching headMain, got %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(repo, "LOG.md")); !os.IsNotExist(err) {
+		t.Errorf("expected new LOG.md removed on matching headMain restore")
+	}
+}

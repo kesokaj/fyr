@@ -467,3 +467,43 @@ func TestNormalizeProposalTokensAndSimilarity(t *testing.T) {
 		t.Errorf("disjoint = %v, want 0.0", s)
 	}
 }
+
+func TestValidateTodoAndLogFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("missing-or-valid-files-pass", func(t *testing.T) {
+		root := t.TempDir()
+		if err := ValidateTodoAndLogFiles(root); err != nil {
+			t.Fatalf("missing TODO.md: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndLogFiles(root); err != nil {
+			t.Fatalf("valid TODO.md without LOG.md: %v", err)
+		}
+	})
+
+	t.Run("symlink-and-bad-markers-refuse", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndLogFiles(root); err == nil {
+			t.Fatal("expected error for unmatched markers")
+		}
+		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(t.TempDir(), "log.md")
+		if err := os.WriteFile(target, []byte("keep\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(root, "LOG.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndLogFiles(root); !errors.Is(err, ErrStampSymlink) {
+			t.Fatalf("symlink LOG.md err = %v, want ErrStampSymlink", err)
+		}
+	})
+}

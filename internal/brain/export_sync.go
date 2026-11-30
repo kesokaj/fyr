@@ -376,6 +376,22 @@ func OpenRepoProposals(home, root string) ([]Record, error) {
 	return syncTodoFilterProposals(all, scope, top), nil
 }
 
+// PreflightSyncRepoTodoAndLog validates TODO.md and LOG.md writability before
+// persisting a handoff record in dir.
+func PreflightSyncRepoTodoAndLog(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return refuse("project directory is required")
+	}
+	top, skipped, err := syncTodoResolveTop(dir)
+	if err != nil || skipped != "" {
+		return err
+	}
+	if err := trail.ValidateTodoAndLogFiles(top); err != nil {
+		return syncTodoRefuseWrap(err)
+	}
+	return nil
+}
+
 // SyncRepoTodoAndLog projects open repository proposals into TODO.md and
 // optionally prepends a redacted logEntry to LOG.md.
 func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, error) {

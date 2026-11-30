@@ -138,6 +138,28 @@ func PrependLogEntry(root string, entry LogEntry) (bool, error) {
 	return true, nil
 }
 
+// ValidateTodoAndLogFiles verifies root/TODO.md and root/LOG.md are regular,
+// size-bounded files and that any auto-proposals markers in TODO.md are valid.
+func ValidateTodoAndLogFiles(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return os.ErrInvalid
+	}
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer fsRoot.Close()
+	orig, _, exists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
+	if err != nil || !exists {
+		return err
+	}
+	if _, _, _, err := todoLogFindMarkers(orig); err != nil {
+		return err
+	}
+	_, _, _, err = todoLogReadRegular(fsRoot, root, "LOG.md")
+	return err
+}
+
 func todoLogValidateEntry(entry LogEntry) (id, date string, err error) {
 	id = todoLogSanitizeLine(entry.ID)
 	date = todoLogSanitizeLine(entry.Date)

@@ -624,7 +624,7 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 		t.Errorf("close unexpectedly auto-committed: %s -> %s", headBefore, headAfter)
 	}
 
-	// 4. Symlinked LOG.md fails closed without modifying target.
+	// 4. Symlinked LOG.md fails closed without modifying target or creating an orphan handoff.
 	symTarget := filepath.Join(t.TempDir(), "outside-log.md")
 	writeCLITestFile(t, symTarget, "keep-untouched\n")
 	if err := os.Remove(filepath.Join(repo, "LOG.md")); err != nil {
@@ -639,6 +639,30 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(symTarget); string(got) != "keep-untouched\n" {
 		t.Errorf("symlink target modified: %q", string(got))
+	}
+	handoffs, hErr := brain.List(brain.Options{Home: home, Dir: repo}, brain.ListFilter{Kind: "handoff"})
+	if hErr != nil {
+		t.Fatalf("brain.List handoffs: %v", hErr)
+	}
+	if len(handoffs) != 1 || handoffs[0].ID != handoffID {
+		t.Errorf("close wrote orphan handoff on symlinked LOG.md refusal: got %+v, want only %s", handoffs, handoffID)
+	}
+
+	// 5. Malformed TODO.md markers also refuse before creating an orphan handoff.
+	if err := os.Remove(filepath.Join(repo, "LOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	writeCLITestFile(t, filepath.Join(repo, "TODO.md"), "# TODO\n\n<!-- fyr:auto-proposals:start -->\n")
+	_, _, code = runCLIWithErr("close", "--home", home, "--dir", repo, "--title", "bad-markers-refusal", "--body-file", bodyPath)
+	if code == 0 {
+		t.Fatalf("close succeeded despite unmatched auto-proposals marker")
+	}
+	handoffs, hErr = brain.List(brain.Options{Home: home, Dir: repo}, brain.ListFilter{Kind: "handoff"})
+	if hErr != nil {
+		t.Fatalf("brain.List handoffs after bad markers: %v", hErr)
+	}
+	if len(handoffs) != 1 || handoffs[0].ID != handoffID {
+		t.Errorf("close wrote orphan handoff on malformed TODO.md marker refusal: got %+v, want only %s", handoffs, handoffID)
 	}
 	_ = errStr
 }

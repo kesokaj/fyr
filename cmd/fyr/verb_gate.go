@@ -226,6 +226,9 @@ func runClose(c *runtimeCtx) error {
 	if err != nil {
 		return gateErrCode(c.cmd, err)
 	}
+	if err := brain.PreflightSyncRepoTodoAndLog(wd); err != nil {
+		return gateErrCode(c.cmd, err)
+	}
 	rep, err := gate.Close(context.Background(), gate.CloseOptions{
 		Dir:   wd,
 		Home:  c.home,
@@ -238,7 +241,7 @@ func runClose(c *runtimeCtx) error {
 	}
 	warnRedactable(o.closeID, o.closeTitle, bodyText)
 	if err := cliTodoSyncAfterClose(c, wd, rep); err != nil {
-		return gateErrCode(c.cmd, err)
+		fmt.Fprintln(stderr, search.Printable("fyr "+c.cmd+": warning: "+err.Error()))
 	}
 	if o.jsonOut {
 		return writeJSONLine(c.out, rep)

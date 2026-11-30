@@ -18,7 +18,10 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const todoSyncCommitSubject = "chore(fyr): sync TODO and LOG"
+const (
+	todoSyncCommitSubject    = "chore(fyr): sync TODO and LOG"
+	todoSyncMaxSnapshotBytes = 16 << 20
+)
 
 // TodoLogSyncResult reports the outcome of syncing TODO.md and LOG.md on a
 // clean main checkout.
@@ -72,7 +75,7 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 		Now:  func() time.Time { return now },
 	}, logEntry)
 	if err != nil {
-		todoSyncRestoreSnapshots(top, snaps, []string{"TODO.md", "LOG.md"})
+		todoSyncRestoreSnapshots(top, headBefore, snaps, []string{"TODO.md", "LOG.md"})
 		return TodoLogSyncResult{Root: top}, err
 	}
 	paths := todoSyncChangedPaths(syncRes)
@@ -80,11 +83,11 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 		return TodoLogSyncResult{Root: top, Skipped: syncRes.Skipped}, nil
 	}
 	if skip := todoSyncVerifyBeforeCommit(top, headBefore, paths); skip != "" {
-		todoSyncRestoreSnapshots(top, snaps, paths)
+		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
 		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
 	if err := todoSyncCommitPaths(top, headBefore, paths); err != nil {
-		todoSyncRollbackIndexAndFiles(top, snaps, paths)
+		todoSyncRollbackIndexAndFiles(top, headBefore, snaps, paths)
 		return TodoLogSyncResult{Root: top}, err
 	}
 	return TodoLogSyncResult{Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged, Committed: true}, nil
@@ -110,17 +113,29 @@ func todoSyncCaptureSnapshots(top string, names []string) map[string]todoSyncSna
 		if err != nil {
 			continue
 		}
-		data, rerr := io.ReadAll(f)
+		data, rerr := io.ReadAll(io.LimitReader(f, todoSyncMaxSnapshotBytes+1))
 		_ = f.Close()
-		if rerr == nil {
+		if rerr == nil && len(data) <= todoSyncMaxSnapshotBytes {
 			out[name] = todoSyncSnapshot{existed: true, perm: fi.Mode().Perm(), data: data}
 		}
 	}
 	return out
 }
 
-func todoSyncRestoreSnapshots(top string, snaps map[string]todoSyncSnapshot, paths []string) {
-	if len(snaps) == 0 {
+func todoSyncSameCleanHead(top, headBefore string) bool {
+	if headBefore == "" || todoSyncInProgressOp(top) != "" {
+		return false
+	}
+	ref, err := todoSyncGitLine(top, "symbolic-ref", "-q", "HEAD")
+	if err != nil || ref != "refs/heads/main" {
+		return false
+	}
+	headNow, err := todoSyncGitLine(top, "rev-parse", "--verify", "HEAD")
+	return err == nil && headNow == headBefore
+}
+
+func todoSyncRestoreSnapshots(top, headBefore string, snaps map[string]todoSyncSnapshot, paths []string) {
+	if len(snaps) == 0 || !todoSyncSameCleanHead(top, headBefore) {
 		return
 	}
 	fsRoot, err := os.OpenRoot(top)
@@ -133,24 +148,34 @@ func todoSyncRestoreSnapshots(top string, snaps map[string]todoSyncSnapshot, pat
 		if !ok {
 			continue
 		}
-		if !snap.existed {
-			_ = fsRoot.Remove(p)
-			continue
-		}
-		perm := snap.perm
-		if perm == 0 {
-			perm = 0o644
-		}
-		f, err := fsRoot.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-		if err != nil {
-			continue
-		}
-		_, _ = f.Write(snap.data)
-		_ = f.Close()
+		todoSyncRestoreOne(fsRoot, snap, p)
 	}
 }
 
-func todoSyncRollbackIndexAndFiles(top string, snaps map[string]todoSyncSnapshot, paths []string) {
+func todoSyncRestoreOne(fsRoot *os.Root, snap todoSyncSnapshot, p string) {
+	if fi, err := fsRoot.Lstat(p); err == nil && !fi.Mode().IsRegular() {
+		return
+	}
+	if !snap.existed {
+		_ = fsRoot.Remove(p)
+		return
+	}
+	perm := snap.perm
+	if perm == 0 {
+		perm = 0o644
+	}
+	f, err := fsRoot.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return
+	}
+	_, _ = f.Write(snap.data)
+	_ = f.Close()
+}
+
+func todoSyncRollbackIndexAndFiles(top, headBefore string, snaps map[string]todoSyncSnapshot, paths []string) {
+	if !todoSyncSameCleanHead(top, headBefore) {
+		return
+	}
 	for _, p := range paths {
 		if _, err := todoSyncGitBytes(top, nil, "cat-file", "-e", "HEAD:"+p); err == nil {
 			_, _ = todoSyncGitBytes(top, nil, "reset", "-q", "HEAD", "--", p)
@@ -158,7 +183,7 @@ func todoSyncRollbackIndexAndFiles(top string, snaps map[string]todoSyncSnapshot
 			_, _ = todoSyncGitBytes(top, nil, "update-index", "--force-remove", "--", p)
 		}
 	}
-	todoSyncRestoreSnapshots(top, snaps, paths)
+	todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
 }
 
 func todoSyncChangedPaths(res brain.TodoSyncResult) []string {

@@ -624,3 +624,47 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Errorf("real home decoy was touched: %v", entries)
 	}
 }
+
+func TestRecordEditGlobalProposalSyncsTargetRepoFromOtherCheckout(t *testing.T) {
+	home := t.TempDir()
+	decoy := t.TempDir()
+	t.Setenv("HOME", decoy)
+
+	repoTarget := recordRepo(t)
+	if err := os.WriteFile(filepath.Join(repoTarget, "TODO.md"), []byte("# TODO\n\n## Now\n\n- [ ] Active\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	propID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Sync target repo from elsewhere.\n",
+		"record", "add", "proposal", "--global", "--project", repoTarget, "--title", "Dream, project — sync target repo", "--home", home)
+	if err != nil {
+		t.Fatalf("add proposal: %q %v", propID, err)
+	}
+	propID = strings.TrimSpace(propID)
+	if out, err := recordCmd(t, "", "record", "sync-todo", "--dir", repoTarget, "--home", home); err != nil || !strings.Contains(out, "TODO.md updated") {
+		t.Fatalf("initial sync-todo: out=%q err=%v", out, err)
+	}
+
+	// Switch working directory to an unrelated git checkout and close the global project proposal.
+	repoOther := recordRepo(t)
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
+		t.Fatalf("edit --global from other repo: %q %v", out, err)
+	}
+
+	todoBytes, err := os.ReadFile(filepath.Join(repoTarget, "TODO.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(todoBytes), propID) {
+		t.Fatalf("rejected proposal %s remained in target TODO.md:\n%s", propID, string(todoBytes))
+	}
+	logBytes, err := os.ReadFile(filepath.Join(repoTarget, "LOG.md"))
+	if err != nil {
+		t.Fatalf("target LOG.md missing after cross-repo edit: %v", err)
+	}
+	if !strings.Contains(string(logBytes), "[proposal]") || !strings.Contains(string(logBytes), propID) {
+		t.Fatalf("target LOG.md missing [proposal] entry for %s:\n%s", propID, string(logBytes))
+	}
+	if _, err := os.Stat(filepath.Join(repoOther, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("unrelated cwd repo gained LOG.md: %v", err)
+	}
+}
