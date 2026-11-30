@@ -630,3 +630,61 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		}
 	})
 }
+
+func TestUpsertProposalRedactsTitleAndFailsClosedOnListError(t *testing.T) {
+	t.Parallel()
+
+	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+
+	t.Run("redacts secret in proposal title and auto log entry", func(t *testing.T) {
+		home := t.TempDir()
+		root := initGitRepo(t)
+		tok := "gh" + "p_FAKEPROPOSALTITLE12345"
+		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
+		id, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — avoid token " + tok,
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Safe body.\n",
+			Derived: true,
+		})
+		if err != nil || !created {
+			t.Fatalf("upsertProposal: id=%q created=%v err=%v", id, created, err)
+		}
+		recs, _, err := brain.Get(brain.Options{Home: home, Global: true}, []string{id})
+		if err != nil || len(recs) != 1 {
+			t.Fatalf("brain.Get: recs=%+v err=%v", recs, err)
+		}
+		if strings.Contains(recs[0].Title, tok) || !strings.Contains(recs[0].Title, "[redacted by fyr]") {
+			t.Fatalf("stored proposal title leaked secret or missed redaction: %q", recs[0].Title)
+		}
+		if entry := r.autoLogs[filepath.Clean(root)]; entry == nil || strings.Contains(entry.Summary, tok) {
+			t.Fatalf("autoLogs summary leaked secret or nil: %+v", entry)
+		}
+	})
+
+	t.Run("corrupt brain.db fails closed instead of inserting duplicate", func(t *testing.T) {
+		home := t.TempDir()
+		root := initGitRepo(t)
+		dbPath := brain.Path(home)
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath, []byte("not-a-sqlite-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return refNow }}
+		if _, _, err := autoDedupeAllProposals(home, g); err == nil {
+			t.Fatal("autoDedupeAllProposals swallowed corrupt brain.db error")
+		}
+		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
+		_, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — handle corrupt store",
+			Body:    "Target: project\n",
+			Derived: true,
+		})
+		if err == nil || created {
+			t.Fatalf("expected error on corrupt brain.db, got created=%v err=%v", created, err)
+		}
+	})
+}

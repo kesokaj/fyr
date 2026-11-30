@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -408,6 +409,11 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	if skipped != "" {
 		return TodoSyncResult{Root: top, Skipped: skipped}, nil
 	}
+	if logEntry != nil {
+		if err := trail.ValidateTodoAndLogFiles(top); err != nil {
+			return TodoSyncResult{}, syncTodoRefuseWrap(err)
+		}
+	}
 	recs, err := OpenRepoProposals(o.Home, top)
 	if err != nil {
 		return TodoSyncResult{}, err
@@ -417,16 +423,9 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	if err != nil {
 		return TodoSyncResult{}, syncTodoRefuseWrap(err)
 	}
-	var logChanged bool
-	if logEntry != nil {
-		entryCopy := *logEntry
-		entryCopy.Tag = redact.Redact(entryCopy.Tag)
-		entryCopy.Summary = redact.Redact(entryCopy.Summary)
-		entryCopy.ID = redact.Redact(entryCopy.ID)
-		logChanged, err = trail.PrependLogEntry(top, entryCopy)
-		if err != nil {
-			return TodoSyncResult{}, syncTodoRefuseWrap(err)
-		}
+	logChanged, err := syncTodoPrependLog(top, logEntry)
+	if err != nil {
+		return TodoSyncResult{}, syncTodoRefuseWrap(err)
 	}
 	return TodoSyncResult{
 		Root:          top,
@@ -434,6 +433,17 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 		LogChanged:    logChanged,
 		ProposalCount: len(entries),
 	}, nil
+}
+
+func syncTodoPrependLog(top string, logEntry *trail.LogEntry) (bool, error) {
+	if logEntry == nil {
+		return false, nil
+	}
+	entryCopy := *logEntry
+	entryCopy.Tag = redact.Redact(entryCopy.Tag)
+	entryCopy.Summary = syncTodoElideUUIDs(redact.Redact(entryCopy.Summary))
+	entryCopy.ID = redact.Redact(entryCopy.ID)
+	return trail.PrependLogEntry(top, entryCopy)
 }
 
 func syncTodoResolveTop(dir string) (top, skipped string, err error) {
@@ -524,6 +534,14 @@ func syncTodoProjectMatch(r Record, scope, repoID string) bool {
 	return ResolveRepoID(r.Project) == repoID || (r.RepoID != "" && r.RepoID == repoID)
 }
 
+var syncTodoUUIDRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+
+func syncTodoElideUUIDs(s string) string {
+	return syncTodoUUIDRe.ReplaceAllStringFunc(s, func(u string) string {
+		return u[:8] + "…"
+	})
+}
+
 func syncTodoMapEntries(recs []Record) []trail.TodoProposalEntry {
 	entries := make([]trail.TodoProposalEntry, 0, len(recs))
 	for _, r := range recs {
@@ -532,7 +550,7 @@ func syncTodoMapEntries(recs []Record) []trail.TodoProposalEntry {
 			Date:    r.Date,
 			Target:  redact.Redact(target),
 			Kind:    redact.Redact(kind),
-			Summary: redact.Redact(syncTodoStripPrefix(r.Title)),
+			Summary: syncTodoElideUUIDs(redact.Redact(syncTodoStripPrefix(r.Title))),
 			ID:      redact.Redact(r.ID),
 		})
 	}

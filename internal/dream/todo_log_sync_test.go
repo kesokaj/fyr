@@ -582,3 +582,52 @@ func TestTodoSyncRestoreSnapshotsGuardsMovedCheckout(t *testing.T) {
 		t.Errorf("expected new LOG.md removed on matching headMain restore")
 	}
 }
+
+func TestTodoSyncRejectsIntraRepoSymlinkOnStageAndRestore(t *testing.T) {
+	repo := initDreamSyncRepo(t, true)
+	headMain := gitOutputDream(t, repo, "rev-parse", "HEAD")
+
+	// 1. todoSyncStagePathNoFilter must refuse an intra-checkout symlink instead of hashing its target.
+	secret := filepath.Join(repo, "secret.md")
+	if err := os.WriteFile(secret, []byte("secret-target\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo, "TODO.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("secret.md", filepath.Join(repo, "TODO.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := todoSyncStagePathNoFilter(repo, "TODO.md"); !errors.Is(err, trail.ErrStampSymlink) {
+		t.Fatalf("todoSyncStagePathNoFilter(intra symlink) err = %v, want trail.ErrStampSymlink", err)
+	}
+
+	// 2. todoSyncRestoreSnapshots must refuse to overwrite an intra-checkout symlink and restore atomically for regular files.
+	snaps := map[string]todoSyncSnapshot{
+		"TODO.md": {existed: true, perm: 0o644, data: []byte("# Restored TODO\n")},
+	}
+	todoSyncRestoreSnapshots(repo, headMain, snaps, []string{"TODO.md"})
+	if got := read(t, secret); got != "secret-target\n" {
+		t.Fatalf("todoSyncRestoreSnapshots overwrote intra-repo symlink target: %q", got)
+	}
+
+	if err := os.Remove(filepath.Join(repo, "TODO.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "TODO.md"), []byte("dirty"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	todoSyncRestoreSnapshots(repo, headMain, snaps, []string{"TODO.md"})
+	if got := read(t, filepath.Join(repo, "TODO.md")); got != "# Restored TODO\n" {
+		t.Fatalf("atomic restore failed, got %q", got)
+	}
+	entries, err := os.ReadDir(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), ".TODO.md.") {
+			t.Errorf("leftover temp file after restore: %s", ent.Name())
+		}
+	}
+}

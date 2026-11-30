@@ -507,3 +507,48 @@ func TestValidateTodoAndLogFiles(t *testing.T) {
 		}
 	})
 }
+
+func TestTodoLogSanitizeStripsHTMLCommentTokens(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+	}{
+		{"unclosed", "Fix <!-- unclosed comment in title"},
+		{"closed", "Keep <!-- middle --> text"},
+		{"bidi-split", "Split <!\u200e-- marker and --\u200f> end"},
+		{"nested", "Nested <!<!--inner-->--> text"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := todoLogSanitizeLine(tc.in)
+			if strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
+				t.Fatalf("todoLogSanitizeLine(%q) retained comment token: %q", tc.in, got)
+			}
+		})
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ReplaceTodoProposalsBlock(root, []TodoProposalEntry{{
+		Date:    "2026-11-30",
+		Target:  "project",
+		Kind:    "rule",
+		Summary: "Watch <!<!--nested--> unclosed <!-- comment",
+		ID:      "PROPOSAL-2026-11-30-1200-html",
+	}})
+	if err != nil || !changed {
+		t.Fatalf("ReplaceTodoProposalsBlock: changed=%v err=%v", changed, err)
+	}
+	b, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.Contains(line, "PROPOSAL-2026-11-30-1200-html") {
+			if strings.Contains(line, "<!--") || strings.Contains(line, "-->") {
+				t.Fatalf("rendered proposal row contains HTML comment tokens: %q", line)
+			}
+		}
+	}
+}

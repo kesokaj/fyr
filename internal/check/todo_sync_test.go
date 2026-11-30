@@ -389,4 +389,40 @@ func TestTodoSyncCheck(t *testing.T) {
 			t.Fatalf("proposal note leaked or missed redaction: %v", pNotes)
 		}
 	})
+
+	t.Run("unclosed_html_comment_in_proposal_title_preserves_end_marker_and_later_ids", func(t *testing.T) {
+		home := t.TempDir()
+		planID := "PLAN-2026-11-30-after-proposal"
+		dir := repo(t, map[string]string{
+			"TODO.md":             "# TODO\n\n## Now\n\nNone.\n",
+			".agents/trail.jsonl": trailLine(t, planID, "plan", "open", "- [ ] Task\n"),
+		})
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: fixedNow}
+		for _, spec := range []struct{ id, title string }{
+			{"PROPOSAL-2026-11-30-1200-html-a", "Auto, project — guard <!-- unclosed comment"},
+			{"PROPOSAL-2026-11-30-1200-html-b", "Auto, project — second proposal"},
+		} {
+			if _, err := brain.Add(g, brain.AddInput{
+				Kind:    "proposal",
+				ID:      spec.id,
+				Title:   spec.title,
+				Project: dir,
+				Body:    strings.NewReader("Target: project\n"),
+			}); err != nil {
+				t.Fatalf("Add %s: %v", spec.id, err)
+			}
+		}
+		if _, err := brain.SyncRepoTodoAndLog(brain.Options{Home: home, Dir: dir}, nil); err != nil {
+			t.Fatalf("SyncRepoTodoAndLog: %v", err)
+		}
+		todoBytes, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
+		updatedTodo := string(todoBytes) + "\n## Backlog\n\n- " + planID + " tracked below proposals\n"
+		writeRepoFile(t, dir, "TODO.md", updatedTodo)
+
+		rep := runWithHome(t, dir, home)
+		same(t, rep.Findings)
+		if notes := todoSyncNoteLines(rep); len(notes) != 0 {
+			t.Fatalf("unexpected todo-proposal-sync notes: %v\nTODO.md:\n%s", notes, updatedTodo)
+		}
+	})
 }

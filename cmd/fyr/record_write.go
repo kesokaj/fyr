@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -110,6 +109,9 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 		return err
 	}
 	defer closeBody()
+	if err := cliTodoSyncPreflightProposalEdit(o, id, in.Status); err != nil {
+		return recordErr(c, err)
+	}
 	err = brain.Edit(o, in)
 	if err == nil {
 		title := ""
@@ -117,9 +119,26 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 			title = *in.Title
 		}
 		warnRedactable("", title, seen.String())
-		err = cliTodoSyncAfterProposalEdit(o, id, in.Status)
+		if serr := cliTodoSyncAfterProposalEdit(o, id, in.Status); serr != nil {
+			fmt.Fprintln(stderr, search.Printable("fyr record edit: warning: "+serr.Error()))
+		}
 	}
 	return recordErr(c, err)
+}
+
+func cliTodoSyncPreflightProposalEdit(o brain.Options, id string, newStatus *string) error {
+	if brain.KindOfID(id) != "proposal" || newStatus == nil {
+		return nil
+	}
+	recs, _, err := brain.Get(o, []string{id})
+	if err != nil || len(recs) != 1 {
+		return nil
+	}
+	top := cliTodoSyncResolveTarget(o, recs[0])
+	if top == "" || !cliTodoSyncProposalBelongsToRepo(recs[0], top) {
+		return nil
+	}
+	return brain.PreflightSyncRepoTodoAndLog(top)
 }
 
 func cliTodoSyncAfterClose(c *runtimeCtx, wd string, rep gate.CloseReport) error {
@@ -140,8 +159,11 @@ func cliTodoSyncAfterProposalEdit(o brain.Options, id string, newStatus *string)
 		return nil
 	}
 	recs, _, err := brain.Get(o, []string{id})
-	if err != nil || len(recs) != 1 {
-		return nil
+	if err != nil {
+		return err
+	}
+	if len(recs) != 1 {
+		return fmt.Errorf("proposal %s not found after edit", id)
 	}
 	rec := recs[0]
 	top := cliTodoSyncResolveTarget(o, rec)
@@ -302,7 +324,7 @@ const maxTitleFile = 4 << 10
 // records never passes through a shell (ADR-501). Every other check is the
 // store's, as for --title.
 func readTitleFile(path string) (string, error) {
-	f, err := os.Open(path)
+	f, err := brain.OpenBodyFile(path)
 	if err != nil {
 		return "", err
 	}

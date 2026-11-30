@@ -93,6 +93,33 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 	return TodoLogSyncResult{Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged, Committed: true}, nil
 }
 
+func todoSyncOpenRegular(fsRoot *os.Root, top, name string) (*os.File, os.FileInfo, error) {
+	fi, err := fsRoot.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, fmt.Errorf("%w: %s is a symlink", trail.ErrStampSymlink, name)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, nil, fmt.Errorf("%w: %s is not a regular file", trail.ErrStampNotRegular, name)
+	}
+	f, err := trail.OpenRegular(filepath.Join(top, name))
+	if err != nil {
+		return nil, nil, err
+	}
+	finfo, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !finfo.Mode().IsRegular() || !os.SameFile(fi, finfo) {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("%w: %s changed during open", trail.ErrStampNotRegular, name)
+	}
+	return f, fi, nil
+}
+
 func todoSyncCaptureSnapshots(top string, names []string) map[string]todoSyncSnapshot {
 	out := make(map[string]todoSyncSnapshot, len(names))
 	fsRoot, err := os.OpenRoot(top)
@@ -101,15 +128,11 @@ func todoSyncCaptureSnapshots(top string, names []string) map[string]todoSyncSna
 	}
 	defer fsRoot.Close()
 	for _, name := range names {
-		fi, err := fsRoot.Lstat(name)
+		f, fi, err := todoSyncOpenRegular(fsRoot, top, name)
 		if errors.Is(err, os.ErrNotExist) {
 			out[name] = todoSyncSnapshot{existed: false}
 			continue
 		}
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		f, err := fsRoot.Open(name)
 		if err != nil {
 			continue
 		}
@@ -148,28 +171,65 @@ func todoSyncRestoreSnapshots(top, headBefore string, snaps map[string]todoSyncS
 		if !ok {
 			continue
 		}
-		todoSyncRestoreOne(fsRoot, snap, p)
+		todoSyncRestoreOne(fsRoot, top, snap, p)
 	}
 }
 
-func todoSyncRestoreOne(fsRoot *os.Root, snap todoSyncSnapshot, p string) {
-	if fi, err := fsRoot.Lstat(p); err == nil && !fi.Mode().IsRegular() {
+func todoSyncCanReplaceRegular(fsRoot *os.Root, p string) bool {
+	fi, err := fsRoot.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	return err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular()
+}
+
+func todoSyncWriteTemp(tmp *os.File, data []byte, perm os.FileMode) error {
+	if err := tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	return tmp.Close()
+}
+
+func todoSyncRestoreOne(fsRoot *os.Root, top string, snap todoSyncSnapshot, p string) {
+	if !snap.existed {
+		if fi, err := fsRoot.Lstat(p); err == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
+			_ = fsRoot.Remove(p)
+		}
 		return
 	}
-	if !snap.existed {
-		_ = fsRoot.Remove(p)
+	if !todoSyncCanReplaceRegular(fsRoot, p) {
 		return
 	}
 	perm := snap.perm
 	if perm == 0 {
 		perm = 0o644
 	}
-	f, err := fsRoot.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	tmp, err := os.CreateTemp(top, "."+p+".*.tmp")
 	if err != nil {
 		return
 	}
-	_, _ = f.Write(snap.data)
-	_ = f.Close()
+	tmpName, renamed := tmp.Name(), false
+	defer func() {
+		if !renamed {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := todoSyncWriteTemp(tmp, snap.data, perm); err != nil {
+		return
+	}
+	if !todoSyncCanReplaceRegular(fsRoot, p) {
+		return
+	}
+	if os.Rename(tmpName, filepath.Join(top, p)) == nil {
+		renamed = true
+	}
 }
 
 func todoSyncRollbackIndexAndFiles(top, headBefore string, snaps map[string]todoSyncSnapshot, paths []string) {
@@ -424,18 +484,11 @@ func todoSyncStagePathNoFilter(top, p string) error {
 		return err
 	}
 	defer fsRoot.Close()
-	f, err := fsRoot.Open(p)
+	f, fi, err := todoSyncOpenRegular(fsRoot, top, p)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("%w: %s is not a regular file", trail.ErrStampNotRegular, p)
-	}
 	mode := "100644"
 	if fi.Mode()&0o111 != 0 {
 		mode = "100755"

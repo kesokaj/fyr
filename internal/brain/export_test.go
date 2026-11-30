@@ -659,4 +659,55 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("LOG.md missing redacted placeholders:\n%s", string(logText))
 		}
 	})
+
+	t.Run("validates LOG.md before mutating TODO.md and elides 36-char UUIDs", func(t *testing.T) {
+		home, dir := t.TempDir(), repo(t)
+		origTodo := "# TODO\n\n## Now\n\n- [ ] Keep exact\n"
+		if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte(origTodo), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		uuidStr := "55a48056-fcfd-474d-bcef-e288e4fe3b5a"
+		g := Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return fixed }}
+		propID := add(t, g, "proposal", "Dream, project — skills/conversations/SKILL.md ("+uuidStr+")",
+			"Target: project   Kind: skill\n\n    Body\n", "project", dir)
+
+		// Direct SyncRepoTodoAndLog with logEntry != nil must validate LOG.md before mutating TODO.md.
+		logTarget := filepath.Join(t.TempDir(), "log-target.md")
+		if err := os.WriteFile(logTarget, []byte("untouched\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(logTarget, filepath.Join(dir, "LOG.md")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
+			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
+		}); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+			t.Fatalf("SyncRepoTodoAndLog with symlink LOG.md err = %v, want refusal wrapping ErrStampSymlink", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "TODO.md")); string(got) != origTodo {
+			t.Fatalf("TODO.md mutated despite LOG.md symlink refusal:\n%s", string(got))
+		}
+		if got, _ := os.ReadFile(logTarget); string(got) != "untouched\n" {
+			t.Fatalf("symlink LOG target modified: %q", string(got))
+		}
+
+		// Regular sync elides 36-char UUIDs in TODO.md and LOG.md while preserving record IDs.
+		if err := os.Remove(filepath.Join(dir, "LOG.md")); err != nil {
+			t.Fatal(err)
+		}
+		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
+			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
+		})
+		if err != nil || !res.TodoChanged || !res.LogChanged {
+			t.Fatalf("SyncRepoTodoAndLog valid: res=%+v err=%v", res, err)
+		}
+		todoAfter, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
+		if strings.Contains(string(todoAfter), uuidStr) || !strings.Contains(string(todoAfter), "(55a48056…)") || !strings.Contains(string(todoAfter), "("+propID+")") {
+			t.Fatalf("TODO.md UUID elision mismatch:\n%s", string(todoAfter))
+		}
+		logAfter, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
+		if strings.Contains(string(logAfter), uuidStr) || !strings.Contains(string(logAfter), "(55a48056…)") || !strings.Contains(string(logAfter), "("+propID+")") {
+			t.Fatalf("LOG.md UUID elision mismatch:\n%s", string(logAfter))
+		}
+	})
 }

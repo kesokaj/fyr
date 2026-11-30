@@ -28,8 +28,8 @@ func TestInitProjectAndDreamNameOneCLI(t *testing.T) {
 }
 
 // TestInitProjectRootDocs pins the root documents init-project scaffolds
-// (PLAN-2026-10-29-root-docs-and-fyr-serve § Interfaces): PRD, SDD, TDD and
-// TODO ship and REQUIREMENTS and ROADMAP do not; each of PRD, SDD and TDD
+// (PLAN-2026-10-29-root-docs-and-fyr-serve § Interfaces): PRD, SDD, TDD, TODO,
+// and LOG ship and REQUIREMENTS and ROADMAP do not; each of PRD, SDD and TDD
 // links the other two by relative path; the IDs flow R# → M# → T# → tasks;
 // and no template names a file the scaffold no longer has.
 func TestInitProjectRootDocs(t *testing.T) {
@@ -142,7 +142,7 @@ func assertDocContains(t *testing.T, path string, want, forbid []string) string 
 // agent-read files and SQLite databases (AGENTS.md <= 4,500 B Telegraphic
 // Markdown, plus brain.db GUIDE-testing / DEPLOY-* / SPEC-* records with
 // agent-safety Caution/no-frontmatter guards), and Track 3 git shared contracts
-// (PRD.md, TODO.md) plus machine-projectable SPEC-TEMPLATE.md.
+// and ledger (PRD.md, TODO.md, LOG.md) plus machine-projectable SPEC-TEMPLATE.md.
 func TestInitProjectAudienceSplit(t *testing.T) {
 	const dir = "skills/fyr-init-project/assets/"
 

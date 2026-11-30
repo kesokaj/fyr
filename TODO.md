@@ -16,11 +16,14 @@
 - 2026-11-30 — Harden `not_examined` fail-closed validation in `workflows/preflight_gate.py:271-298` (`_validate_stage_result`, `_stage_blocked`) (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
 - 2026-11-30 — Optionally align `skills/terraform/assets/example/main.tf:41-45` with `deletion_policy = "ABANDON"` and `create_before_destroy = true` from `resources-gcp.md` (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
 - 2026-11-30 — [operator] Run `/fyr-preflight` (release cut) once Phase 4b and remaining `TODO.md` items finish (source: operator reminder 2026-11-30).
+- 2026-11-30 — [left: operator] Update headless gate rule in `skills/fyr-feature/SKILL.md:20` to name `TODO.md` `Backlog` alongside handoff `Next Steps` (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-3-v9-16-2-226b2`).
+- 2026-11-30 — [left: operator] Add `/LOG` to `skills/fyr-init-project/SKILL.md:3` frontmatter description (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-4-v9-16-2-226b2`).
+- 2026-11-30 — [left: operator] Split missing-`LOG.md` condition in `skills/fyr-preflight/references/ship-procedure.md:16` and qualify `handoff Next Steps` in `skills/fyr-preflight/SKILL.md:76` (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-4-v9-16-2-226b2`).
 
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
 - 2026-11-30 · [harness/rule] Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)
-- 2026-11-30 · [harness/skill] skills/conversations/SKILL.md (55a48056-fcfd-474d-bcef-e288e4fe3b5a) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
+- 2026-11-30 · [harness/skill] skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
 - 2026-11-30 · [harness/procedure] Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)
 <!-- fyr:auto-proposals:end -->

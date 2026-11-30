@@ -546,5 +546,9 @@ func todoLogSanitizeLine(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	out := b.String()
+	for strings.Contains(out, "<!--") || strings.Contains(out, "-->") {
+		out = strings.NewReplacer("<!--", " ", "-->", " ").Replace(out)
+	}
+	return strings.Join(strings.Fields(out), " ")
 }

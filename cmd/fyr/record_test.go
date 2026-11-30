@@ -668,3 +668,60 @@ func TestRecordEditGlobalProposalSyncsTargetRepoFromOtherCheckout(t *testing.T) 
 		t.Errorf("unrelated cwd repo gained LOG.md: %v", err)
 	}
 }
+
+func TestRecordEditProposalPreflightsBeforeBrainEditAndPropagatesSyncErrors(t *testing.T) {
+	home := t.TempDir()
+	decoy := t.TempDir()
+	t.Setenv("HOME", decoy)
+
+	repoTarget := recordRepo(t)
+	if err := os.WriteFile(filepath.Join(repoTarget, "TODO.md"), []byte("# TODO\n\n## Now\n\n- [ ] Active\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	propID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Preflight edit check.\n",
+		"record", "add", "proposal", "--global", "--project", repoTarget, "--title", "Dream, project — preflight edit", "--home", home)
+	if err != nil {
+		t.Fatalf("add proposal: %q %v", propID, err)
+	}
+	propID = strings.TrimSpace(propID)
+
+	// 1. Symlinked LOG.md must refuse BEFORE brain.Edit mutates proposal status.
+	outside := filepath.Join(t.TempDir(), "outside-log.md")
+	if err := os.WriteFile(outside, []byte("untouched\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repoTarget, "LOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err == nil {
+		t.Fatalf("expected symlink LOG.md refusal, got out=%q", out)
+	}
+	recs, _, gerr := brain.Get(brain.Options{Home: home, Global: true}, []string{propID})
+	if gerr != nil || len(recs) != 1 || recs[0].Status != "queued" {
+		t.Fatalf("proposal status mutated despite preflight refusal: recs=%+v err=%v", recs, gerr)
+	}
+	if got, _ := os.ReadFile(outside); string(got) != "untouched\n" {
+		t.Fatalf("symlink target modified: %q", string(got))
+	}
+
+	// 2. Unmatched TODO.md markers must also refuse BEFORE brain.Edit mutates proposal status.
+	if err := os.Remove(filepath.Join(repoTarget, "LOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoTarget, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err == nil {
+		t.Fatalf("expected unmatched markers refusal, got out=%q", out)
+	}
+	recs, _, gerr = brain.Get(brain.Options{Home: home, Global: true}, []string{propID})
+	if gerr != nil || len(recs) != 1 || recs[0].Status != "queued" {
+		t.Fatalf("proposal status mutated despite bad markers: recs=%+v err=%v", recs, gerr)
+	}
+
+	// 3. cliTodoSyncAfterProposalEdit must propagate brain.Get error rather than swallowing it.
+	rejected := "rejected"
+	if err := cliTodoSyncAfterProposalEdit(brain.Options{Home: home, Global: true}, "PROPOSAL-2026-11-30-9999-missing", &rejected); err == nil {
+		t.Fatal("cliTodoSyncAfterProposalEdit swallowed missing-record error and returned nil")
+	}
+}

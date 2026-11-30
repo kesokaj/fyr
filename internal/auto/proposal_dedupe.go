@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -34,13 +35,17 @@ func (r *run) invalidateProposalCache() {
 }
 
 func (r *run) upsertProposal(spec proposalSpec) (id string, created bool, err error) {
+	spec.Title = redact.Redact(spec.Title)
 	g := brain.Options{Home: r.o.Home, Global: true, Now: r.o.Now}
 	cand := brain.Record{Title: spec.Title, Body: spec.Body, Project: spec.Project}
 	key := spec.CustomKey
 	if key == "" {
 		key = proposalDedupeKey(cand)
 	}
-	all, hasDB := autoDedupeAllProposals(r.o.Home, g)
+	all, hasDB, err := autoDedupeAllProposals(r.o.Home, g)
+	if err != nil {
+		return "", false, err
+	}
 	if match, ok := autoDedupeMergeableOpen(all, cand, key, spec.CustomKey == "", spec.Derived); ok {
 		merged := mergeRecurringProposalBody(match.Body, spec, r.o.now())
 		if err := brain.Edit(g, brain.EditInput{ID: match.ID, Body: strings.NewReader(redact.Redact(merged))}); err != nil {
@@ -120,15 +125,18 @@ func autoSyncStripPrefix(title string) string {
 	return trimmed
 }
 
-func autoDedupeAllProposals(home string, g brain.Options) ([]brain.Record, bool) {
+func autoDedupeAllProposals(home string, g brain.Options) ([]brain.Record, bool, error) {
 	if !brainDBExists(home) {
-		return nil, false
+		return nil, false, nil
 	}
 	all, err := brain.List(g, brain.ListFilter{Kind: "proposal"})
 	if err != nil {
-		return nil, true
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, true, err
 	}
-	return all, true
+	return all, true, nil
 }
 
 func autoDedupeMergeableOpen(all []brain.Record, cand brain.Record, key string, allowFuzzy, derivedOnly bool) (brain.Record, bool) {

@@ -38,10 +38,18 @@ func TestRecordAddTitleFile(t *testing.T) {
 		"over cap":  file("big.title", strings.Repeat("a", maxTitleFile+1)),
 		"two lines": file("two.title", "one\ntwo\n"),
 		"empty":     file("empty.title", "\n"),
+		"dir":       dir,
 	} {
 		if out, err := recordCmd(t, "b\n", "record", "add", "change", "--title-file", p, "--home", home); err == nil {
 			t.Errorf("%s: stored %q", name, out)
 		}
+	}
+	symTitle := filepath.Join(dir, "sym.title")
+	if err := os.Symlink(good, symTitle); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := recordCmd(t, "b\n", "record", "add", "change", "--title-file", symTitle, "--home", home); err == nil {
+		t.Errorf("symlink --title-file succeeded unexpectedly: %q", out)
 	}
 	if out, _ := recordCmd(t, "", "record", "list", "--kind", "change", "--home", home); strings.TrimSpace(out) != "" {
 		t.Errorf("a refused add stored a record: %q", out)
