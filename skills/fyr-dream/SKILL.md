@@ -49,7 +49,7 @@ Doubt resolves to `keep`. A memory is retired only when the check that says so r
 
 Present the numbered table — `#`, memory name, verdict (and `promote` when flagged), one-line why with its `file:line` or record ID — and the edits it implies. `--dry-run` stops here, nothing written.
 
-Otherwise ask for the global context's approval by number ("go all approved", "go approved 1-3, skip 5"). Apply only the numbers the user names; a number not named stays as it is. A retired memory stays in the store, so the undo is `fyr memory add` under its name; the record (Step 5) still quotes every retired or rewritten memory in full. When no reply can arrive — a print-mode run such as `agy -p`, or a user who said they will not answer — nothing is applied, every verdict stays proposed, and the reply says so.
+Otherwise ask for the global context's approval by number ("go all approved", "go approved 1-3, skip 5"). Apply only the numbers the user names; a number not named stays as it is. A retired memory stays in the store, so the undo is `fyr memory add` under its name; the record (Step 5) still quotes every retired or rewritten memory in full. When no reply can arrive — a print-mode run such as `agy -p`, or a user who said they will not answer — nothing is applied, every verdict stays proposed, and the reply says so; still proceed to Step 5 to store the standalone `retro` record with all verdicts proposed and nothing applied (only `--dry-run` skips Step 5).
 
 ## Step 5: The record
 
@@ -65,4 +65,4 @@ Report in chat: the memory line, counts per verdict, what was applied, and the r
 | No memory | one line, nothing written |
 | A graduation grep hits but the hit is a different rule | `keep`, the why saying what the hit was |
 | `fyr` refuses (outside a checkout, a busy store) | the reason in one line, nothing applied |
-| Headless run | verdicts computed and reported, nothing retired; every verdict stays proposed |
+| Headless run | verdicts computed and stored in Step 5's `retro` record, nothing retired; every verdict stays proposed |
