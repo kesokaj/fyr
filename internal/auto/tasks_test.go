@@ -12,6 +12,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -670,13 +671,14 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
-			name   string
-			budget int64
-			wants  []string
+			name    string
+			budget  int64
+			wants   []string
+			forbids []string
 		}{
 			{name: "zero_budget", budget: 0},
 			{name: "tiny_budget", budget: 80, wants: []string{"HEAD_"}},
-			{name: "head_tail_no_newline", budget: 300, wants: []string{"HEAD_", "[... truncated ", "_TAIL"}},
+			{name: "head_tail_no_newline", budget: 300, wants: []string{"HEAD_", "[... truncated "}, forbids: []string{"_TAIL"}},
 		} {
 			f, err := os.Open(giant)
 			if err != nil {
@@ -697,6 +699,48 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 				if !strings.Contains(got, w) {
 					t.Errorf("%s: missing %q in %q", tc.name, w, got)
 				}
+			}
+			for _, fbd := range tc.forbids {
+				if strings.Contains(got, fbd) {
+					t.Errorf("%s: unexpected headless suffix %q in %q", tc.name, fbd, got)
+				}
+			}
+		}
+	})
+
+	t.Run("oversized_tail_drops_headless_line_for_redaction", func(t *testing.T) {
+		t.Parallel()
+		var big strings.Builder
+		big.WriteString(`{"type":"USER_INPUT","content":"HEAD_ANCHOR"}` + "\n")
+		pad := strings.Repeat("a", 64)
+		for i := 0; big.Len() < 140<<10; i++ {
+			fmt.Fprintf(&big, `{"idx":%d,"pad":"%s"}`+"\n", i, pad)
+		}
+		big.WriteString(`{"api_key":"FAKE_KEY_OPEN_1234567890","pad":"` + strings.Repeat("x", 150<<10) + `UNFRAMED_SECRET_TAIL_PAYLOAD"}` + "\n")
+		big.WriteString(`{"type":"PLANNER_RESPONSE","content":"CLEAN_FINAL_LINE"}` + "\n")
+
+		p := filepath.Join(dir, "headless-secret-tail.jsonl")
+		if err := os.WriteFile(p, []byte(big.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readBoundedTranscriptFile(f, brainTranscriptMaxBytes)
+		_ = f.Close()
+		if err != nil {
+			t.Fatalf("readBoundedTranscriptFile: %v", err)
+		}
+		redacted := redact.RedactJSONL(got)
+		for _, want := range []string{"HEAD_ANCHOR", "CLEAN_FINAL_LINE"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("oversized transcript missing %q", want)
+			}
+		}
+		for _, src := range []string{got, redacted} {
+			if strings.Contains(src, "UNFRAMED_SECRET_TAIL_PAYLOAD") {
+				t.Errorf("headless JSONL tail leaked UNFRAMED_SECRET_TAIL_PAYLOAD past truncation/redaction")
 			}
 		}
 	})

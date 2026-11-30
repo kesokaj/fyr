@@ -355,3 +355,22 @@ func TestIntentStampMatchSymlinkFailsClosedOnReadlinkError(t *testing.T) {
 		t.Error("expected mismatched symlink target to return false")
 	}
 }
+
+func TestIntentStampReadVarintOverflowBound(t *testing.T) {
+	t.Parallel()
+	if got, _, ok := intentStampReadVarint([]byte{0x86, 0xfe, 0xff, 0x80, 0x7f}, 0); ok {
+		t.Fatalf("intentStampReadVarint(5-byte 32-bit overflow) = (%d, true), want ok=false", got)
+	}
+	for _, tc := range []struct {
+		in   []byte
+		want int
+	}{
+		{in: []byte{0x05}, want: 5},
+		{in: []byte{0x80, 0x00}, want: 128},
+	} {
+		got, idx, ok := intentStampReadVarint(tc.in, 0)
+		if !ok || got != tc.want || idx != len(tc.in) {
+			t.Fatalf("intentStampReadVarint(%x) = (%d, %d, %v), want (%d, %d, true)", tc.in, got, idx, ok, tc.want, len(tc.in))
+		}
+	}
+}

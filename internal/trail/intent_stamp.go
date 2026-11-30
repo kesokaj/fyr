@@ -474,7 +474,7 @@ func intentStampScanRefBlock(blk []byte, oidLen int, refName string) (string, st
 		plen, p1, ok1 := intentStampReadVarint(blk, pos)
 		vt, p2, ok2 := intentStampReadVarint(blk, p1)
 		slen, vtype := vt>>3, vt&7
-		if !ok1 || !ok2 || plen > len(prev) || p2+slen > len(blk) {
+		if !ok1 || !ok2 || plen < 0 || slen < 0 || plen > len(prev) || p2+slen > len(blk) {
 			return "", "", false
 		}
 		key := prev[:plen] + string(blk[p2:p2+slen])
@@ -505,7 +505,7 @@ func intentStampReadRefVal(blk []byte, pos, vtype, oidLen int) (string, string, 
 		return "OID", hex.EncodeToString(blk[pos : pos+oidLen]), pos + step, true
 	case 3:
 		tlen, p, ok := intentStampReadVarint(blk, pos)
-		if !ok || p+tlen > len(blk) {
+		if !ok || tlen < 0 || p+tlen > len(blk) {
 			return "", "", 0, false
 		}
 		return "SYM", string(blk[p : p+tlen]), p + tlen, true
@@ -521,7 +521,7 @@ func intentStampReadVarint(b []byte, idx int) (int, int, bool) {
 	c := b[idx]
 	val, idx := int(c&0x7f), idx+1
 	for (c & 0x80) != 0 {
-		if idx >= len(b) || val > (1<<24) {
+		if idx >= len(b) || val >= (1<<23) {
 			return 0, idx, false
 		}
 		c = b[idx]

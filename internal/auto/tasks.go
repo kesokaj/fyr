@@ -260,6 +260,9 @@ func formatBoundedHeadTail(headRaw, tailRaw string, totalSize int64, seekSkipped
 		}
 		return head + tail
 	}
+	if tail == "" {
+		return fmt.Sprintf("%s\n[... truncated %d bytes ...]", head, dropped)
+	}
 	return fmt.Sprintf("%s\n[... truncated %d bytes ...]\n%s", head, dropped, tail)
 }
 
@@ -282,13 +285,15 @@ func trimTranscriptHead(raw string) string {
 
 func trimTranscriptTail(raw string, seekSkipped bool) string {
 	s := raw
+	if seekSkipped {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			return ""
+		}
+		s = s[nl+1:]
+	}
 	for len(s) > 0 && !utf8.RuneStart(s[0]) {
 		s = s[1:]
-	}
-	if seekSkipped {
-		if nl := strings.IndexByte(s, '\n'); nl >= 0 && nl < len(s)/2 {
-			s = s[nl+1:]
-		}
 	}
 	return s
 }
