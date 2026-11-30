@@ -6,6 +6,8 @@ package search
 // conversation databases, both read-only.
 
 import (
+	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -14,11 +16,17 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // GlobalWorkspace is the synthetic root for Antigravity conversations that have
 // an empty workspace_uris list (ADR-524).
 const GlobalWorkspace = "__global__"
+
+const (
+	maxConversationProseBytes = 512 << 10
+	maxSeenProseHashes        = 8192
+)
 
 // Project is one checkout the global search index knows.
 type Project struct {
@@ -222,21 +230,105 @@ func conversationText(src, id, tmp string) (string, error) {
 		return "", fmt.Errorf("reading conversation %s: %w", id, err)
 	}
 	defer rows.Close()
-	seen := map[string]bool{}
-	var b strings.Builder
+	return readConversationProse(rows, maxConversationProseBytes)
+}
+
+func readConversationProse(rows *sql.Rows, limit int) (string, error) {
+	buf := newConversationProseBuffer(limit)
 	for rows.Next() {
 		var payload []byte
 		if err := rows.Scan(&payload); err != nil {
 			return "", err
 		}
 		for _, text := range proseLeaves(payload) {
-			if t := strings.TrimSpace(text); !seen[t] {
-				seen[t] = true
-				b.WriteString(t + "\n")
-			}
+			buf.add(text)
 		}
 	}
-	return b.String(), rows.Err()
+	return buf.finish(), rows.Err()
+}
+
+type conversationProseBuffer struct {
+	limit, headLimit, tailLimit int
+	headFull                    bool
+	head                        strings.Builder
+	tail                        []string
+	tailHead                    int
+	tailBytes                   int
+	dropped                     int
+	seen                        map[[sha256.Size]byte]struct{}
+}
+
+func newConversationProseBuffer(limit int) *conversationProseBuffer {
+	headLimit := max(0, limit/2)
+	tailLimit := max(0, limit-headLimit)
+	return &conversationProseBuffer{
+		limit:     limit,
+		headLimit: headLimit,
+		tailLimit: tailLimit,
+		seen:      map[[sha256.Size]byte]struct{}{},
+	}
+}
+
+func (b *conversationProseBuffer) add(text string) {
+	if b.limit <= 0 {
+		return
+	}
+	t := strings.TrimSpace(text)
+	sum := sha256.Sum256([]byte(t))
+	if _, ok := b.seen[sum]; ok {
+		return
+	}
+	if len(b.seen) >= maxSeenProseHashes {
+		clear(b.seen)
+	}
+	b.seen[sum] = struct{}{}
+	line := t + "\n"
+	if !b.headFull && b.head.Len()+len(line) <= b.headLimit {
+		b.head.WriteString(line)
+		return
+	}
+	b.headFull = true
+	b.pushTail(line)
+}
+
+func (b *conversationProseBuffer) pushTail(line string) {
+	if b.tailLimit <= 0 {
+		b.dropped += len(line)
+		return
+	}
+	if len(line) > b.tailLimit {
+		rawLen := len(line)
+		kept := trail.TruncateUTF8(strings.TrimSuffix(line, "\n"), max(1, b.tailLimit-1))
+		line = kept + "\n"
+		b.dropped += rawLen - len(line)
+	}
+	b.tail = append(b.tail, line)
+	b.tailBytes += len(line)
+	for b.tailBytes > b.tailLimit && len(b.tail)-b.tailHead > 1 {
+		evicted := b.tail[b.tailHead]
+		b.tail[b.tailHead] = ""
+		b.tailHead++
+		b.tailBytes -= len(evicted)
+		b.dropped += len(evicted)
+	}
+	if b.tailHead > 0 && b.tailHead*2 >= len(b.tail) {
+		n := copy(b.tail, b.tail[b.tailHead:])
+		clear(b.tail[n:])
+		b.tail = b.tail[:n]
+		b.tailHead = 0
+	}
+}
+
+func (b *conversationProseBuffer) finish() string {
+	var out strings.Builder
+	out.WriteString(b.head.String())
+	if b.dropped > 0 {
+		fmt.Fprintf(&out, "[... truncated %d bytes ...]\n", b.dropped)
+	}
+	for _, line := range b.tail[b.tailHead:] {
+		out.WriteString(line)
+	}
+	return out.String()
 }
 
 // removeIfEmpty removes dir only when nothing is in it, so a run that had to

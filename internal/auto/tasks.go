@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -18,6 +20,7 @@ const (
 	memoryConsolidationThreshold = 10
 	distillRepeatThreshold       = 3
 	learningInputCap             = 48 << 10
+	brainTranscriptMaxBytes      = 256 << 10
 )
 
 var distillSlugRe = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -205,12 +208,89 @@ func readFileMentionsRoot(path, root string) (string, bool) {
 		return "", false
 	}
 	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, 256<<10))
+	s, err := readBoundedTranscriptFile(f, brainTranscriptMaxBytes)
 	if err != nil {
 		return "", false
 	}
-	s := string(b)
 	return s, textMentionsPath(s, root)
+}
+
+func readBoundedTranscriptFile(f *os.File, maxBytes int64) (string, error) {
+	if maxBytes <= 0 {
+		return "", nil
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if info.Size() <= maxBytes {
+		b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+		return string(b), err
+	}
+	const markerReserve = 64
+	if maxBytes <= markerReserve*2 {
+		b, err := io.ReadAll(io.LimitReader(f, maxBytes))
+		return trimTranscriptHead(string(b)), err
+	}
+	headBudget := (maxBytes - markerReserve) / 2
+	tailBudget := maxBytes - markerReserve - headBudget
+	headRaw, err := io.ReadAll(io.LimitReader(f, headBudget))
+	if err != nil {
+		return "", err
+	}
+	tailStart := max(int64(len(headRaw)), info.Size()-tailBudget)
+	seekSkipped := tailStart > int64(len(headRaw))
+	if _, err := f.Seek(tailStart, io.SeekStart); err != nil {
+		return "", err
+	}
+	tailRaw, err := io.ReadAll(io.LimitReader(f, tailBudget))
+	if err != nil {
+		return "", err
+	}
+	return formatBoundedHeadTail(string(headRaw), string(tailRaw), info.Size(), seekSkipped), nil
+}
+
+func formatBoundedHeadTail(headRaw, tailRaw string, totalSize int64, seekSkipped bool) string {
+	head := strings.TrimRight(trimTranscriptHead(headRaw), "\n")
+	tail := strings.TrimLeft(trimTranscriptTail(tailRaw, seekSkipped), "\n")
+	dropped := totalSize - int64(len(head)) - int64(len(tail))
+	if dropped <= 0 {
+		if head != "" && tail != "" {
+			return head + "\n" + tail
+		}
+		return head + tail
+	}
+	return fmt.Sprintf("%s\n[... truncated %d bytes ...]\n%s", head, dropped, tail)
+}
+
+func trimTranscriptHead(raw string) string {
+	s := raw
+	limit := max(0, len(s)-utf8.UTFMax)
+	for i := len(s) - 1; i >= limit; i-- {
+		if utf8.RuneStart(s[i]) {
+			if r, size := utf8.DecodeRuneInString(s[i:]); r == utf8.RuneError && size == 1 {
+				s = s[:i]
+			}
+			break
+		}
+	}
+	if nl := strings.LastIndexByte(s, '\n'); nl >= len(s)/2 {
+		s = s[:nl]
+	}
+	return s
+}
+
+func trimTranscriptTail(raw string, seekSkipped bool) string {
+	s := raw
+	for len(s) > 0 && !utf8.RuneStart(s[0]) {
+		s = s[1:]
+	}
+	if seekSkipped {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 && nl < len(s)/2 {
+			s = s[nl+1:]
+		}
+	}
+	return s
 }
 
 func textMentionsPath(text, root string) bool {

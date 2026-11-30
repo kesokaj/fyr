@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/harness"
 )
@@ -549,5 +551,98 @@ func TestListAgyWorkspacesAndWindow(t *testing.T) {
 	}
 	if ents, err := os.ReadDir(tmpCheck); err != nil || len(ents) != 0 {
 		t.Fatalf("conversationText leaked copied DB files in tmp: ents=%v err=%v", ents, err)
+	}
+}
+
+func TestConversationProseBuffer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("small_exact_with_dedup", func(t *testing.T) {
+		t.Parallel()
+		buf := newConversationProseBuffer(1024)
+		buf.add("  first line  ")
+		buf.add("first line")
+		buf.add("second line")
+		got := buf.finish()
+		want := "first line\nsecond line\n"
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
+
+	t.Run("oversized_head_and_tail_with_hash_reset", func(t *testing.T) {
+		t.Parallel()
+		buf := newConversationProseBuffer(256)
+		buf.add("OPEN_HEAD_STEP")
+		for i := 0; i < maxSeenProseHashes+32; i++ {
+			buf.add(fmt.Sprintf("mid-%05d-€", i))
+		}
+		buf.add("FINAL_TAIL_STEP")
+		got := buf.finish()
+		if !utf8.ValidString(got) {
+			t.Fatal("invalid UTF-8 in bounded buffer")
+		}
+		if len(got) > 320 {
+			t.Fatalf("len(got) = %d, expected bounded near 256", len(got))
+		}
+		for _, want := range []string{"OPEN_HEAD_STEP\n", "[... truncated ", "FINAL_TAIL_STEP\n"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
+		}
+	})
+
+	t.Run("oversized_single_tail_leaf_utf8", func(t *testing.T) {
+		t.Parallel()
+		buf := newConversationProseBuffer(120)
+		buf.add("HEAD_1")
+		buf.add("MID_PADDING_LINE_FOR_EVICTION")
+		buf.add("TAIL_" + strings.Repeat("€", 40))
+		got := buf.finish()
+		if !utf8.ValidString(got) {
+			t.Fatal("oversized leaf produced invalid UTF-8")
+		}
+		if len(got) > 180 {
+			t.Fatalf("len(got) = %d, expected bounded near 120", len(got))
+		}
+		for _, want := range []string{"HEAD_1\n", "[... truncated ", "TAIL_"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("missing %q in %q", want, got)
+			}
+		}
+	})
+}
+
+func TestConversationTextOversizedSQLite(t *testing.T) {
+	t.Parallel()
+	home, root := t.TempDir(), newRepo(t)
+	payloads := [][]byte{blob("OPENING_STEP: root request for dream prose")}
+	unit := strings.Repeat("x", 1024)
+	for i := 0; i < 620; i++ {
+		payloads = append(payloads, blob(fmt.Sprintf("step %04d middle prose %s", i, unit)))
+	}
+	payloads = append(payloads, blob("FINAL_STEP: root conclusion for dream prose"))
+	agyFixture(t, home, map[string]struct {
+		workspace string
+		modified  string
+		payloads  [][]byte
+	}{
+		"huge-conv": {root, "2026-11-30 08:00:00.000000000+00:00", payloads},
+	})
+	src := filepath.Join(home, ".gemini", "antigravity-cli")
+	got, err := conversationText(src, "huge-conv", t.TempDir())
+	if err != nil {
+		t.Fatalf("conversationText: %v", err)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("conversationText returned invalid UTF-8")
+	}
+	if len(got) > maxConversationProseBytes+64 {
+		t.Fatalf("len(got) = %d > %d", len(got), maxConversationProseBytes+64)
+	}
+	for _, want := range []string{"OPENING_STEP: root request for dream prose", "[... truncated ", "FINAL_STEP: root conclusion for dream prose"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in bounded SQLite conversation text", want)
+		}
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
@@ -579,4 +580,124 @@ func TestTasksSelfReferentialLogFilterAndGlobalMemories(t *testing.T) {
 	if n := r.countMemoriesSince("__global__", time.Time{}); n != 1 {
 		t.Fatalf("countMemoriesSince(__global__) = %d, want 1", n)
 	}
+}
+
+func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	root := filepath.Join(dir, "repo")
+
+	t.Run("small_file_unchanged", func(t *testing.T) {
+		t.Parallel()
+		p := filepath.Join(dir, "small.jsonl")
+		want := `{"type":"USER_INPUT","content":"inspect ` + root + `"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"done"}` + "\n"
+		if err := os.WriteFile(p, []byte(want), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		got, err := readBoundedTranscriptFile(f, brainTranscriptMaxBytes)
+		if err != nil {
+			t.Fatalf("readBoundedTranscriptFile: %v", err)
+		}
+		if got != want {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+		if body, ok := readFileMentionsRoot(p, root); !ok || body != want {
+			t.Fatalf("readFileMentionsRoot(mention) = (%d bytes, %v), want true", len(body), ok)
+		}
+		if _, ok := readFileMentionsRoot(p, filepath.Join(dir, "other")); ok {
+			t.Fatal("readFileMentionsRoot(other) = true, want false")
+		}
+	})
+
+	t.Run("oversized_preserves_head_and_tail_utf8", func(t *testing.T) {
+		t.Parallel()
+		padUnit := strings.Repeat("€", 40)
+		headLine := `{"type":"USER_INPUT","content":"HEAD_ANCHOR"}` + "\n"
+		tailOnlyRoot := filepath.Join(dir, "tail-only-repo")
+		tailLine := `{"type":"PLANNER_RESPONSE","content":"TAIL_OUTCOME ` + tailOnlyRoot + `"}` + "\n"
+		var big strings.Builder
+		big.WriteString(headLine)
+		for i := 0; big.Len() < 320<<10; i++ {
+			fmt.Fprintf(&big, `{"idx":%d,"pad":"%s"}`+"\n", i, padUnit)
+		}
+		big.WriteString(tailLine)
+
+		pTail := filepath.Join(dir, "oversized-tail.jsonl")
+		if err := os.WriteFile(pTail, []byte(big.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, ok := readFileMentionsRoot(pTail, tailOnlyRoot)
+		if !ok {
+			t.Fatalf("readFileMentionsRoot missed root in tail of %d-byte transcript", big.Len())
+		}
+		if int64(len(got)) > brainTranscriptMaxBytes {
+			t.Fatalf("len(got) = %d > %d", len(got), brainTranscriptMaxBytes)
+		}
+		if !utf8.ValidString(got) {
+			t.Fatal("truncated transcript contains invalid UTF-8")
+		}
+		for _, want := range []string{"HEAD_ANCHOR", "[... truncated ", "TAIL_OUTCOME"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("oversized transcript missing %q", want)
+			}
+		}
+
+		pHead := filepath.Join(dir, "oversized-head.jsonl")
+		headOnly := strings.Replace(big.String(), "HEAD_ANCHOR", root, 1)
+		headOnly = strings.Replace(headOnly, tailOnlyRoot, "other", 1)
+		if err := os.WriteFile(pHead, []byte(headOnly), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readFileMentionsRoot(pHead, root); !ok {
+			t.Fatal("readFileMentionsRoot missed root in head of oversized transcript")
+		}
+		if _, ok := readFileMentionsRoot(pHead, filepath.Join(dir, "absent")); ok {
+			t.Fatal("readFileMentionsRoot(absent) = true, want false")
+		}
+	})
+
+	t.Run("budget_and_single_line_edges", func(t *testing.T) {
+		t.Parallel()
+		giant := filepath.Join(dir, "giant-line.jsonl")
+		content := "HEAD_" + strings.Repeat("€", 400) + "_TAIL"
+		if err := os.WriteFile(giant, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name   string
+			budget int64
+			wants  []string
+		}{
+			{name: "zero_budget", budget: 0},
+			{name: "tiny_budget", budget: 80, wants: []string{"HEAD_"}},
+			{name: "head_tail_no_newline", budget: 300, wants: []string{"HEAD_", "[... truncated ", "_TAIL"}},
+		} {
+			f, err := os.Open(giant)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := readBoundedTranscriptFile(f, tc.budget)
+			_ = f.Close()
+			if err != nil {
+				t.Fatalf("%s: err = %v", tc.name, err)
+			}
+			if int64(len(got)) > tc.budget {
+				t.Fatalf("%s: len = %d > %d", tc.name, len(got), tc.budget)
+			}
+			if !utf8.ValidString(got) {
+				t.Fatalf("%s: invalid UTF-8", tc.name)
+			}
+			for _, w := range tc.wants {
+				if !strings.Contains(got, w) {
+					t.Errorf("%s: missing %q in %q", tc.name, w, got)
+				}
+			}
+		}
+	})
 }
