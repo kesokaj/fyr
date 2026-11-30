@@ -1,0 +1,572 @@
+#!/usr/bin/env python3
+"""Zero-dependency mechanical validator for project-audit ledgers and findings.
+
+Enforces:
+- Malformed-JSON safety (returns structured errors, never tracebacks)
+- repo_root & audited_sha parity across ledger, findings, and --root
+- Strict anchor verification (file inside --root, real int line within file bounds,
+  optional +-2 line snippet match)
+- Strict verdict exclusivity:
+  * confirmed: priority (P0/P1/P2/Skip), finite confidence 80..100, valid
+    evidence_authority, required safe evidence_id for non-static-read authority,
+    and full metadata (effort/blast_radius/concrete_fix for P0-P2; rationale for Skip)
+  * needs_validation: priority and severity MUST be absent/null, unresolved_question required
+  * rejected: disproved_reason required
+  * resolved: resolved_sha required
+- Mechanical read-only workspace fingerprint check against preflight-summary.json
+- Secret/denylist redaction scan across <state_dir>
+- Optional --digest output for low-token repeat runs
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+VALID_GRADES = {"A", "B", "C", "D", "F", "N/A"}
+VALID_STATUSES = {"planned", "covered", "blocked", "deferred", "disabled"}
+VALID_VERDICTS = {"confirmed", "needs_validation", "rejected", "resolved"}
+VALID_PRIORITIES = {"P0", "P1", "P2", "Skip"}
+VALID_EFFORTS = {"S", "M", "L"}
+VALID_AUTHORITIES = {
+    "static-read",
+    "static-tool",
+    "fixture-test",
+    "live-runtime",
+    "live-data",
+}
+VALID_VERIFIED_BY = {"hunter", "disprover"}
+SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+BUILTIN_SECRET_PATTERNS = [
+    re.compile(r"-----BEG" + r"IN [A-Z0-9 ]+ PRIV" + r"ATE KEY-----"),
+    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bAK" + r"IA[0-9A-Z]{16}\b"),
+]
+
+
+def load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str | None]:
+  if not path.is_file():
+    return None, f"Missing {label}: {path}"
+  try:
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    data = json.loads(raw)
+  except (OSError, ValueError) as exc:
+    return None, f"Invalid JSON in {label}: {exc}"
+  if not isinstance(data, dict):
+    return None, f"{label} root must be a JSON object, got {type(data).__name__}"
+  return data, None
+
+
+def is_strict_int(val: Any) -> bool:
+  return type(val) is int  # excludes bool (subclass of int)
+
+
+def is_strict_number(val: Any) -> bool:
+  return type(val) in (int, float) and math.isfinite(val)
+
+
+def check_file_anchor(root: Path, anchor: Any) -> str | None:
+  if not isinstance(anchor, dict):
+    return f"anchor must be an object, got {type(anchor).__name__}"
+  rel_path = anchor.get("file")
+  if not isinstance(rel_path, str) or not rel_path.strip():
+    return "missing or non-string anchor 'file'"
+  line = anchor.get("line")
+  if not is_strict_int(line) or line < 1:
+    return f"anchor 'line' must be a positive integer for {rel_path}, got {line!r}"
+
+  full = (root / rel_path).resolve()
+  try:
+    full.relative_to(root.resolve())
+  except ValueError:
+    return f"path escapes repo root: {rel_path}"
+  if not full.exists():
+    return f"file does not exist: {rel_path}"
+  if not full.is_file():
+    return f"anchor path is not a regular file: {rel_path}"
+
+  try:
+    lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
+  except OSError as exc:
+    return f"cannot read {rel_path}: {exc}"
+  total = len(lines)
+  if total == 0:
+    return f"cannot anchor line {line} in empty file: {rel_path}"
+  if line > total:
+    return f"line {line} exceeds {rel_path} length ({total} lines)"
+
+  snippet = anchor.get("snippet")
+  if snippet is not None:
+    if not isinstance(snippet, str) or not snippet.strip():
+      return f"anchor 'snippet' must be a non-empty string for {rel_path}:{line}"
+    lo = max(0, line - 3)
+    hi = min(total, line + 2)
+    window = "\n".join(lines[lo:hi])
+    if snippet.strip() not in window:
+      return f"snippet {snippet.strip()[:60]!r} not found within +-2 lines of {rel_path}:{line}"
+  return None
+
+
+def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | None]:
+  """Return (error, evidence_kind)."""
+  if not isinstance(ev_id, str) or not SAFE_EVIDENCE_ID_RE.match(ev_id) or ".." in ev_id:
+    return (
+        f"invalid evidence_id {ev_id!r} (must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ with no '..')",
+        None,
+    )
+  ev_dir = (state_dir / "evidence").resolve()
+  ev_file = (ev_dir / f"{ev_id}.txt").resolve()
+  try:
+    ev_file.relative_to(ev_dir)
+  except ValueError:
+    return f"evidence_id escapes evidence directory: {ev_id!r}", None
+  if not ev_file.is_file():
+    return f"evidence_id {ev_id!r} not found at {ev_file}", None
+  ev_kind = None
+  try:
+    for line in ev_file.read_text(encoding="utf-8", errors="replace").splitlines()[:10]:
+      if line == "---":
+        break
+      if line.startswith("evidence_kind:"):
+        ev_kind = line.split(":", 1)[1].strip()
+  except OSError:
+    pass
+  return None, ev_kind
+
+
+def validate_ledger(
+    root: Path, ledger_path: Path
+) -> tuple[list[str], set[str], str | None]:
+  errors: list[str] = []
+  surface_ids: set[str] = set()
+  data, err = load_json_dict(ledger_path, "coverage-ledger.json")
+  if err or data is None:
+    return [err or "unreadable ledger"], surface_ids, None
+
+  for key in ("repo_root", "last_audited_sha", "surfaces", "residual_unknowns"):
+    if key not in data:
+      errors.append(f"coverage-ledger.json missing required top-level key '{key}'")
+
+  ledger_root = data.get("repo_root")
+  if not isinstance(ledger_root, str) or not ledger_root.strip():
+    errors.append("coverage-ledger.json 'repo_root' must be a non-empty string")
+  elif Path(ledger_root).expanduser().resolve() != root.resolve():
+    errors.append(
+        f"coverage-ledger.json repo_root={ledger_root!r} does not match --root={str(root)!r}"
+    )
+
+  ledger_sha = data.get("last_audited_sha")
+  if ledger_sha is not None and (not isinstance(ledger_sha, str) or not ledger_sha.strip()):
+    errors.append("coverage-ledger.json 'last_audited_sha' must be a non-empty string or null")
+
+  surfaces = data.get("surfaces")
+  if not isinstance(surfaces, list) or not surfaces:
+    errors.append("coverage-ledger.json 'surfaces' must be a non-empty list")
+  else:
+    for idx, s in enumerate(surfaces):
+      if not isinstance(s, dict):
+        errors.append(f"surface[{idx}] must be an object, got {type(s).__name__}")
+        continue
+      sid = s.get("id")
+      if not isinstance(sid, str) or not sid.strip():
+        errors.append(f"surface[{idx}] missing non-empty string 'id'")
+        sid = f"index[{idx}]"
+      else:
+        surface_ids.add(sid)
+      st = s.get("status")
+      gr = s.get("quality_grade")
+      if st not in VALID_STATUSES:
+        errors.append(f"surface {sid}: invalid status {st!r}")
+      if gr not in VALID_GRADES:
+        errors.append(f"surface {sid}: invalid quality_grade {gr!r}")
+      if st == "covered" and gr == "N/A":
+        errors.append(f"surface {sid}: covered surface cannot have quality_grade 'N/A'")
+
+  unknowns = data.get("residual_unknowns")
+  if not isinstance(unknowns, list) or len(unknowns) == 0 or not all(
+      isinstance(u, str) and u.strip() for u in unknowns
+  ):
+    errors.append(
+        "coverage-ledger.json 'residual_unknowns' must be a non-empty list of non-empty strings"
+    )
+
+  return errors, surface_ids, ledger_sha if isinstance(ledger_sha, str) else None
+
+
+def validate_findings(
+    root: Path,
+    state_dir: Path,
+    findings_path: Path,
+    surface_ids: set[str],
+    ledger_sha: str | None,
+) -> tuple[list[str], list[str], dict[str, int], dict[str, Any] | None]:
+  errors: list[str] = []
+  warnings: list[str] = []
+  counts = {
+      "confirmed": 0,
+      "needs_validation": 0,
+      "rejected": 0,
+      "resolved": 0,
+      "P0": 0,
+      "P1": 0,
+      "P2": 0,
+      "Skip": 0,
+  }
+  data, err = load_json_dict(findings_path, "findings.json")
+  if err or data is None:
+    return [err or "unreadable findings"], warnings, counts, None
+
+  f_root = data.get("repo_root")
+  if not isinstance(f_root, str) or not f_root.strip():
+    errors.append("findings.json 'repo_root' must be a non-empty string")
+  elif Path(f_root).expanduser().resolve() != root.resolve():
+    errors.append(
+        f"findings.json repo_root={f_root!r} does not match --root={str(root)!r}"
+    )
+
+  f_sha = data.get("audited_sha")
+  if ledger_sha and f_sha != ledger_sha:
+    errors.append(
+        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+    )
+
+  items = data.get("findings")
+  if not isinstance(items, list):
+    return errors + ["findings.json 'findings' must be a list"], warnings, counts, data
+
+  seen_ids: set[str] = set()
+  for idx, f in enumerate(items):
+    if not isinstance(f, dict):
+      errors.append(f"findings[{idx}] must be an object, got {type(f).__name__}")
+      continue
+
+    fid = f.get("id")
+    if not isinstance(fid, str) or not fid.strip():
+      errors.append(f"findings[{idx}] missing non-empty string 'id'")
+      fid = f"index[{idx}]"
+    else:
+      if fid in seen_ids:
+        errors.append(f"Duplicate finding id: {fid}")
+      seen_ids.add(fid)
+
+    surf = f.get("surface")
+    if surface_ids and (not isinstance(surf, str) or surf not in surface_ids):
+      errors.append(f"{fid}: surface {surf!r} not declared in coverage-ledger.json")
+
+    verdict = f.get("verdict")
+    if verdict not in VALID_VERDICTS:
+      errors.append(f"{fid}: invalid verdict {verdict!r}")
+      continue
+    counts[verdict] += 1
+
+    if verdict == "confirmed":
+      priority = f.get("priority")
+      if priority not in VALID_PRIORITIES:
+        errors.append(f"{fid}: confirmed finding has invalid priority {priority!r}")
+      else:
+        counts[priority] += 1
+
+      conf = f.get("confidence")
+      if not is_strict_number(conf) or conf < 80 or conf > 100:
+        errors.append(
+            f"{fid}: confirmed finding must have finite confidence 80..100, got {conf!r}"
+        )
+
+      auth = f.get("evidence_authority")
+      if auth not in VALID_AUTHORITIES:
+        errors.append(f"{fid}: invalid evidence_authority {auth!r}")
+
+      if not isinstance(f.get("title"), str) or not f["title"].strip():
+        errors.append(f"{fid}: confirmed finding missing non-empty 'title'")
+
+      vby = f.get("verified_by")
+      if vby is not None and vby not in VALID_VERIFIED_BY:
+        errors.append(f"{fid}: invalid verified_by {vby!r}")
+
+      if priority == "Skip":
+        rationale = f.get("rationale") or f.get("evidence_summary")
+        if not isinstance(rationale, str) or not rationale.strip():
+          errors.append(f"{fid}: Skip finding requires 'rationale' or 'evidence_summary'")
+        if f.get("effort") is not None and f.get("effort") not in VALID_EFFORTS:
+          errors.append(f"{fid}: invalid effort {f.get('effort')!r}")
+        anchors = f.get("anchors")
+        if anchors is not None:
+          if not isinstance(anchors, list):
+            errors.append(f"{fid}: anchors must be a list when present")
+          else:
+            for a in anchors:
+              aerr = check_file_anchor(root, a)
+              if aerr:
+                errors.append(f"{fid}: anchor error: {aerr}")
+      else:
+        if f.get("effort") not in VALID_EFFORTS:
+          errors.append(f"{fid}: invalid effort {f.get('effort')!r}")
+        for req_str in ("evidence_summary", "blast_radius", "concrete_fix"):
+          val = f.get(req_str)
+          if not isinstance(val, str) or not val.strip():
+            errors.append(f"{fid}: confirmed {priority} finding missing '{req_str}'")
+
+        ev_id = f.get("evidence_id")
+        if auth in VALID_AUTHORITIES and auth != "static-read":
+          if not ev_id:
+            errors.append(
+                f"{fid}: authority {auth!r} requires a retained 'evidence_id' handle"
+            )
+          else:
+            eerr, ev_kind = check_evidence_id(state_dir, ev_id)
+            if eerr:
+              errors.append(f"{fid}: {eerr}")
+            elif ev_kind == "summary" and priority in {"P0", "P1"}:
+              warnings.append(
+                  f"{fid}: {priority} finding uses summary-only evidence handle {ev_id!r}; prefer raw stdout + exact command/SQL"
+              )
+        elif ev_id is not None:
+          eerr, _ = check_evidence_id(state_dir, ev_id)
+          if eerr:
+            errors.append(f"{fid}: {eerr}")
+
+        anchors = f.get("anchors")
+        if not isinstance(anchors, list) or not anchors:
+          errors.append(f"{fid}: confirmed {priority} finding requires at least one anchor")
+        else:
+          for a in anchors:
+            aerr = check_file_anchor(root, a)
+            if aerr:
+              errors.append(f"{fid}: anchor error: {aerr}")
+
+    elif verdict == "needs_validation":
+      if f.get("priority") is not None or f.get("severity") is not None:
+        errors.append(f"{fid}: needs_validation MUST NOT carry priority or severity")
+      uq = f.get("unresolved_question")
+      if not isinstance(uq, str) or not uq.strip():
+        errors.append(f"{fid}: needs_validation requires non-empty 'unresolved_question'")
+
+    elif verdict == "rejected":
+      dr = f.get("disproved_reason")
+      if not isinstance(dr, str) or not dr.strip():
+        errors.append(f"{fid}: rejected finding requires non-empty 'disproved_reason'")
+
+    elif verdict == "resolved":
+      rsha = f.get("resolved_sha")
+      if not isinstance(rsha, str) or not rsha.strip():
+        errors.append(f"{fid}: resolved finding requires non-empty 'resolved_sha'")
+
+  return errors, warnings, counts, data
+
+
+def verify_readonly_fingerprint(
+    root: Path, state_dir: Path, ledger_path: Path
+) -> tuple[list[str], list[str]]:
+  errors: list[str] = []
+  warnings: list[str] = []
+  preflight_path = state_dir / "preflight-summary.json"
+  if not preflight_path.is_file():
+    return errors, warnings
+  pf, err = load_json_dict(preflight_path, "preflight-summary.json")
+  if err or not pf:
+    warnings.append(f"Could not read workspace fingerprint from preflight-summary.json: {err}")
+    return errors, warnings
+
+  fp = pf.get("workspace_fingerprint")
+  if not isinstance(fp, dict) or not fp.get("is_git"):
+    return errors, warnings
+
+  def git_run(args: list[str]) -> tuple[int, str]:
+    p = subprocess.run(
+        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+        cwd=str(root),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=20,
+        check=False,
+    )
+    return p.returncode, p.stdout
+
+  rc_sha, cur_sha = git_run(["rev-parse", "HEAD"])
+  cur_sha = cur_sha.strip() if rc_sha == 0 else None
+  if fp.get("head_sha") and cur_sha != fp.get("head_sha"):
+    errors.append(
+        f"Read-only violation: HEAD changed during audit ({fp.get('head_sha')} -> {cur_sha})"
+    )
+
+  rc_st, out = git_run(["status", "--porcelain", "--ignored", "-z"])
+  if rc_st != 0:
+    warnings.append("Could not recompute git status fingerprint")
+    return errors, warnings
+
+  tu = [e for e in out.split("\0") if e and not e.startswith("!! ")]
+  ut_paths = [e[3:] for e in tu if e.startswith("?? ")]
+  ig = [e for e in out.split("\0") if e and e.startswith("!! ")]
+  cur_tu = hashlib.sha256("\0".join(sorted(tu)).encode("utf-8")).hexdigest()
+  cur_ig = hashlib.sha256("\0".join(sorted(ig)).encode("utf-8")).hexdigest()
+
+  if fp.get("tracked_untracked_sha256") and cur_tu != fp.get("tracked_untracked_sha256"):
+    errors.append(
+        "Read-only violation: tracked or untracked workspace file list changed since preflight scan"
+    )
+
+  if fp.get("worktree_diff_sha256"):
+    rc_diff, diff_out = git_run(["diff", "HEAD"])
+    if rc_diff == 0:
+      cur_diff = hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
+      if cur_diff != fp.get("worktree_diff_sha256"):
+        errors.append(
+            "Read-only violation: working-tree diff contents changed since preflight scan (edit inside dirty tracked file)"
+        )
+
+  if fp.get("untracked_contents_sha256"):
+    ut_hasher = hashlib.sha256()
+    for rel in sorted(ut_paths):
+      p = root / rel
+      ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
+      if p.is_file() and not p.is_symlink():
+        try:
+          ut_hasher.update(p.read_bytes())
+        except OSError:
+          ut_hasher.update(b"<unreadable>")
+      ut_hasher.update(b"\0")
+    if ut_hasher.hexdigest() != fp.get("untracked_contents_sha256"):
+      errors.append(
+          "Read-only violation: untracked WIP file contents changed since preflight scan"
+      )
+
+  if fp.get("ignored_sha256") and cur_ig != fp.get("ignored_sha256"):
+    warnings.append(
+        "Ignored files inside the repository changed since preflight scan (verify no tool wrote caches/binaries)"
+    )
+
+  dirty_count = (pf.get("git") or {}).get("dirty_count", 0)
+  if isinstance(dirty_count, int) and dirty_count > 0:
+    ldata, _ = load_json_dict(ledger_path, "coverage-ledger.json")
+    if ldata and "worktree_dirty_count" not in ldata:
+      warnings.append(
+          f"Repository had {dirty_count} uncommitted file(s) at preflight; record 'worktree_dirty_count': {dirty_count} in coverage-ledger.json"
+      )
+  return errors, warnings
+
+
+def scan_state_dir_redaction(
+    state_dir: Path, redact_file: str | None
+) -> list[str]:
+  patterns = list(BUILTIN_SECRET_PATTERNS)
+  redact_resolved = Path(redact_file).expanduser().resolve() if redact_file else None
+  if redact_resolved and redact_resolved.is_file():
+    for line in redact_resolved.read_text(encoding="utf-8", errors="replace").splitlines():
+      line = line.strip()
+      if not line or line.startswith("#"):
+        continue
+      try:
+        patterns.append(re.compile(line))
+      except re.error:
+        patterns.append(re.compile(re.escape(line)))
+
+  errors: list[str] = []
+  targets: list[Path] = []
+  for p in sorted(state_dir.rglob("*")):
+    if not p.is_file() or p.suffix.lower() not in {".json", ".md", ".txt"}:
+      continue
+    if redact_resolved and p.resolve() == redact_resolved:
+      continue
+    targets.append(p)
+
+  for t in targets:
+    text = t.read_text(encoding="utf-8", errors="replace")
+    rel = t.relative_to(state_dir).as_posix()
+    for idx, pat in enumerate(patterns):
+      if pat.search(text):
+        errors.append(f"Redaction failure: sensitive pattern #{idx + 1} matched in {rel}")
+  return errors
+
+
+def print_digest(findings_data: dict[str, Any] | None) -> None:
+  if not findings_data or not isinstance(findings_data.get("findings"), list):
+    return
+  lines: list[str] = []
+  rejected: list[str] = []
+  for f in findings_data["findings"]:
+    if not isinstance(f, dict):
+      continue
+    fid = f.get("id", "?")
+    v = f.get("verdict", "?")
+    pr = f.get("priority") or "-"
+    title = f.get("title", "")
+    anchors = f.get("anchors") or []
+    a0 = (
+        f"{anchors[0].get('file')}:{anchors[0].get('line')}"
+        if anchors and isinstance(anchors[0], dict)
+        else "-"
+    )
+    if v == "rejected":
+      rejected.append(f"{fid} | {title} | reason: {f.get('disproved_reason', '')}")
+    else:
+      lines.append(f"{fid} | {v} | {pr} | {a0} | {title}")
+  print(json.dumps({"digest": lines, "rejected": rejected}, indent=2))
+
+
+def main() -> int:
+  parser = argparse.ArgumentParser(description="Validate project-audit JSON artifacts")
+  parser.add_argument("--root", required=True, help="Audited repository root")
+  parser.add_argument("--state-dir", required=True, help="Audit state directory")
+  parser.add_argument(
+      "--redact-file",
+      default=None,
+      help="Optional file with one sensitive regex/literal per line to check across state_dir",
+  )
+  parser.add_argument(
+      "--skip-fingerprint",
+      action="store_true",
+      help="Skip read-only workspace fingerprint comparison",
+  )
+  parser.add_argument(
+      "--digest",
+      action="store_true",
+      help="Print compact findings + rejected digest instead of validation JSON",
+  )
+  args = parser.parse_args()
+
+  root = Path(args.root).expanduser().resolve()
+  state_dir = Path(args.state_dir).expanduser().resolve()
+
+  ledger_errors, surface_ids, ledger_sha = validate_ledger(
+      root, state_dir / "coverage-ledger.json"
+  )
+  finding_errors, finding_warnings, counts, findings_data = validate_findings(
+      root, state_dir, state_dir / "findings.json", surface_ids, ledger_sha
+  )
+  fp_errors, fp_warnings = (
+      ([], [])
+      if args.skip_fingerprint
+      else verify_readonly_fingerprint(root, state_dir, state_dir / "coverage-ledger.json")
+  )
+  redact_errors = scan_state_dir_redaction(state_dir, args.redact_file)
+
+  if args.digest:
+    print_digest(findings_data)
+    return 0
+
+  all_errors = ledger_errors + finding_errors + fp_errors + redact_errors
+  all_warnings = finding_warnings + fp_warnings
+  result = {
+      "ok": len(all_errors) == 0,
+      "counts": counts,
+      "error_count": len(all_errors),
+      "errors": all_errors,
+      "warnings": all_warnings,
+  }
+  print(json.dumps(result, indent=2))
+  return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+  sys.exit(main())
