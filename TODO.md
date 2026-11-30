@@ -8,12 +8,6 @@
 
 ## Now
 
-**Phase 4b — Full Verification, Reviews, Real-Home Install, Sequential Evals & Smokes** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
-
-- [x] Full static verification & reviews: run `fyr verify`, `GOOS=darwin GOARCH=arm64 go vet ./...`, `golangci-lint run`, `govulncheck ./...`, and independent `reviewer` (`--code --docs`) + `security` subagents over the branch diff, fixing any findings
-- [ ] Clean-`main` `dave` install (`DEPLOY-local § Operator steps` standing permission), sequential isolated Landlock `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate init-project handoff preflight feature dream documentation`, sequential `TEST-2026-09-03-verify-real-home` smokes + E2E sync checks, and close plan + `/fyr-handoff`
-- [ ] Checkpoint — expect: Feature complete, `TODO.md` + `LOG.md` live and verified end-to-end
-
 ## Next
 
 ## Backlog
