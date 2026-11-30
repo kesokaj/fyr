@@ -45,7 +45,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 
 - **Scope:** `agents/*/agent.md`, `workflows/*.py` (including `workflows/audit_parallel.py`, `workflows/phase_loop.py`, `workflows/review_parallel.py`), `workflows_test.go`, `rules/agy-dispatch.md`, `internal/harness/inventory.go` (`knownTools`, `agentKeys`, `skillKeys`), subagent/workflow/lease guards, and skill dispatch prompts.
 - **Baseline (Phase 0):**
-  - Scratch-home install (`go run ./cmd/fyr install --home .agents/scratch/audit-<date>/home`) verifying each agent installs byte for byte under `.gemini/config/agents/<agent>/agent.md` (`ADR-062`).
+  - Scratch-home install (`go run ./cmd/fyr install --home <state_dir>/scratch-home`) verifying each agent installs byte for byte under `.gemini/config/agents/<agent>/agent.md` (`ADR-062`).
   - `go test . -run TestWorkflowScripts -v`
   - `go test ./internal/harness -run TestAgents -v`
 - **Invariants & Checks:**
@@ -61,7 +61,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
   - `go test ./internal/watch -run TestWatch -v`
   - `go test ./internal/gate -run 'TestCheckIntent' -v`
   - `"$(go env GOPATH)/bin/govulncheck" ./...`
-  - Against the Phase 0 scratch home (`--home .agents/scratch/audit-<date>/home`): `fyr status`, `fyr diff`, `fyr uninstall --dry-run`; when a release zip is present, `fyr update --from-zip <zip> --home <fresh scratch home> --dry-run` (`ADR-053`, `ADR-082`).
+  - Against the Phase 0 scratch home (`--home <state_dir>/scratch-home`): `fyr status`, `fyr diff`, `fyr uninstall --dry-run`; when a release zip is present, `fyr update --from-zip <zip> --home <state_dir>/scratch-home-update --dry-run` (`ADR-053`, `ADR-082`).
 - **Invariants & Checks:**
   - `ADR-505` scratch `--home` guard (`cmd/fyr/realhome_guard.go`): no path writes, deletes, or follows symlinks outside `--home`; real `$HOME` stays untouched.
   - Manifest-only destructive operations, read-only parity (`--dry-run`, `status`, `diff`), non-zero refusal exit codes, `harness.StateDir` single-home pin (`TestStateDirHasOneHome`), zero `toolchain` directive in `go.mod` (`ADR-029`), and dependency boundary (`PRD.md` R4: stdlib plus `modernc.org/sqlite` only).
@@ -76,7 +76,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
   - `go test ./internal/hooks/... -v`
   - `go test ./internal/trail -run 'TestIntentStamp|TestLeaseParseNormalizeAndMatch' -v`
   - `fyr search fyr` (inspect index size, reconcile time, omissions)
-  - Against Phase 0 scratch home: `go run ./cmd/fyr dream --dry-run --project . --home <scratch>` and `go run ./cmd/fyr auto on --dry-run --home <scratch>`.
+  - Against Phase 0 scratch home: `go run ./cmd/fyr dream --dry-run --project . --home <state_dir>/scratch-home` and `go run ./cmd/fyr auto on --dry-run --home <state_dir>/scratch-home`.
 - **Invariants & Checks:**
   - `internal/redact` near-miss probes: every redaction needle tested against both a live-shaped hit and a benign near-miss (`BUG-110`, `TDD.md` § T12).
   - Prompt-injection boundaries: verify project text, transcripts, and memory files never enter model prompts as instructions; audit egress redaction boundaries (`ADR-065`, `ADR-090`, `ADR-522`).

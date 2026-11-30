@@ -3,7 +3,7 @@
 
 Using --write-state for coverage-ledger.json / findings.json / invariants.md
 keeps strictly read-only audits separate from editor/code-edit hooks while
-enforcing umask 0077, ADR-505 path refusals, and automatic secret redaction.
+enforcing 0700/0600 permissions, ADR-505 path refusals, and secret redaction.
 """
 
 from __future__ import annotations
@@ -16,9 +16,15 @@ import argparse
 import json
 import os
 import re
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if Path(__file__).parent.is_symlink() or (_SCRIPT_DIR / "audit_guard.py").is_symlink():
+  raise SystemExit('{"error": "Refusing symlinked audit_guard.py"}')
+if str(_SCRIPT_DIR) not in sys.path:
+  sys.path.insert(0, str(_SCRIPT_DIR))
+import audit_guard  # noqa: E402
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 VALID_AUTHORITIES = {
@@ -28,104 +34,98 @@ VALID_AUTHORITIES = {
     "live-runtime",
     "live-data",
 }
-BUILTIN_REDACT = [
-    re.compile(
-        r"-----BEG" + r"IN [A-Z0-9 ]+ PRIV" + r"ATE KEY-----[\s\S]*?"
-        + r"-----END [A-Z0-9 ]+ PRIV" + r"ATE KEY-----"
-    ),
-    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
-    re.compile(r"\bAK" + r"IA[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)\b(authorization\s*:\s*bearer\s+)[A-Za-z0-9._\-~+/]+=*"),
-]
 
 
-def detect_git_top(root: Path) -> Path | None:
-  try:
-    proc = subprocess.run(
-        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "rev-parse", "--show-toplevel"],
-        cwd=str(root),
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15,
-        check=False,
-    )
-    if proc.returncode == 0 and proc.stdout.strip():
-      return Path(proc.stdout.strip()).resolve()
-  except (OSError, subprocess.TimeoutExpired):
-    pass
-  return None
+def _fail(msg: str) -> int:
+  print(json.dumps({"error": msg}))
+  return 2
 
 
-def validate_state_dir(
-    raw_state_dir: str,
-    home_dir: Path,
-    root: Path | None = None,
-) -> tuple[Path | None, str | None]:
-  raw_path = Path(raw_state_dir).expanduser()
+def _read_payload(input_file: str | None) -> tuple[str | None, str | None]:
+  if not input_file:
+    return sys.stdin.read(), None
+  raw_path = Path(input_file).expanduser()
   if raw_path.is_symlink():
-    return None, f"Refusing symlinked --state-dir: {raw_path}"
-  state_dir = raw_path.resolve()
+    return None, f"Refusing symlinked --input-file: {raw_path}"
+  try:
+    return raw_path.read_text(encoding="utf-8", errors="replace"), None
+  except OSError as exc:
+    return None, f"Cannot read --input-file {input_file!r}: {exc}"
 
-  bases: list[Path] = []
-  if root is not None:
-    resolved_root = root.resolve()
-    bases.append(resolved_root)
-    if resolved_root.is_dir():
-      git_top = detect_git_top(resolved_root)
-      if git_top is not None and git_top not in bases:
-        bases.append(git_top)
-  for forbidden_base in bases:
+
+def _redact_state_payload(name: str, raw: str, patterns: list[re.Pattern[str]]) -> str:
+  if name.lower().endswith(".json"):
     try:
-      state_dir.relative_to(forbidden_base)
-      return None, (
-          f"Refusing --state-dir inside audited repository: "
-          f"{state_dir} is inside {forbidden_base}"
-      )
+      parsed = json.loads(raw)
+      return json.dumps(audit_guard.redact_obj(parsed, patterns), indent=2) + "\n"
     except ValueError:
       pass
-
-  homes = [home_dir.resolve()]
-  real_home = Path.home().resolve()
-  if real_home not in homes:
-    homes.append(real_home)
-  for h in homes:
-    fyr_cfg = (h / ".config" / "fyr").resolve()
-    if state_dir == fyr_cfg:
-      return None, f"Refusing --state-dir equal to fyr config directory: {state_dir}"
-    agy_cfg = (h / ".gemini" / "config").resolve()
-    try:
-      state_dir.relative_to(agy_cfg)
-      return None, f"Refusing --state-dir targeting Antigravity config directory: {state_dir}"
-    except ValueError:
-      pass
-
-  return state_dir, None
+  return audit_guard.redact_text(raw, patterns)
 
 
-def load_patterns(redact_file: str | None) -> list[re.Pattern[str]]:
-  patterns = list(BUILTIN_REDACT)
-  if redact_file:
-    rp = Path(redact_file).expanduser()
-    if rp.is_file():
-      for line in rp.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-          continue
-        try:
-          patterns.append(re.compile(line))
-        except re.error:
-          patterns.append(re.compile(re.escape(line)))
-  return patterns
+def _write_state_file(
+    state_dir: Path, name: str, raw: str, patterns: list[re.Pattern[str]]
+) -> int:
+  raw_out = state_dir / name
+  if raw_out.is_symlink():
+    return _fail(f"Refusing symlinked state file: {raw_out}")
+  out_path = raw_out.resolve()
+  if not audit_guard._is_relative_to(out_path, state_dir):
+    return _fail(f"State path escapes state_dir: {name!r}")
+  clean = _redact_state_payload(name, raw, patterns)
+  size, write_err = audit_guard.write_private_text(out_path, clean)
+  if write_err:
+    return _fail(write_err)
+  print(json.dumps({"state_file": name, "path": str(out_path), "bytes": size}))
+  return 0
 
 
-def main() -> int:
-  os.umask(0o077)
+def _write_evidence_file(
+    state_dir: Path, args: argparse.Namespace, raw: str, patterns: list[re.Pattern[str]]
+) -> int:
+  ev_dir = state_dir / "evidence"
+  ev_dir_err = audit_guard.ensure_secure_dir(ev_dir)
+  if ev_dir_err:
+    return _fail(ev_dir_err)
+  raw_out = ev_dir / f"{args.evidence_id}.txt"
+  if raw_out.is_symlink():
+    return _fail(f"Refusing symlinked evidence file: {raw_out}")
+  out_path = raw_out.resolve()
+  if not audit_guard._is_relative_to(out_path, ev_dir.resolve()):
+    return _fail(f"Evidence path escapes evidence dir: {args.evidence_id!r}")
+
+  safe_id = audit_guard.sanitize_header_value(args.evidence_id, patterns)
+  safe_kind = audit_guard.sanitize_header_value(args.kind, patterns)
+  safe_auth = audit_guard.sanitize_header_value(args.authority, patterns)
+  safe_sha = audit_guard.sanitize_header_value(args.head_sha, patterns)
+  safe_cmd = audit_guard.sanitize_header_value(args.command, patterns)
+  clean_body = audit_guard.redact_text(raw, patterns)
+  header = (
+      f"evidence_id: {safe_id}\n"
+      f"evidence_kind: {safe_kind}\n"
+      f"authority: {safe_auth}\n"
+      f"head_sha: {safe_sha}\n"
+      f"command: {safe_cmd}\n"
+      f"captured_at: {datetime.now(timezone.utc).isoformat()}\n"
+      "---\n"
+  )
+  size, write_err = audit_guard.write_private_text(out_path, header + clean_body)
+  if write_err:
+    return _fail(write_err)
+  print(json.dumps({
+      "evidence_id": args.evidence_id,
+      "evidence_kind": args.kind,
+      "authority": args.authority,
+      "path": str(out_path),
+      "bytes": size,
+  }))
+  return 0
+
+
+def _parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser(description="Save redacted evidence handle or state file")
   parser.add_argument("--state-dir", required=True)
-  parser.add_argument("--root", default=None, help="Optional audited repository root for ADR-505 containment check")
+  parser.add_argument("--root", default=None, help="Audited repository root for ADR-505 containment check (defaults to cwd)")
   parser.add_argument("--home", default=None, help="Optional home directory for ADR-505 config-root refusal checks")
   parser.add_argument("--id", default=None, dest="evidence_id", help="Evidence ID under evidence/<id>.txt")
   parser.add_argument("--write-state", default=None, help="State filename directly under state_dir (e.g. findings.json)")
@@ -135,92 +135,64 @@ def main() -> int:
   parser.add_argument("--head-sha", default="unknown")
   parser.add_argument("--redact-file", default=None)
   parser.add_argument("--input-file", default=None, help="Read content from file instead of stdin")
-  args = parser.parse_args()
+  return parser.parse_args()
 
-  if bool(args.evidence_id) == bool(args.write_state):
-    print(json.dumps({"error": "Specify exactly one of --id or --write-state"}))
-    return 2
 
-  home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
-  root_path = Path(args.root).expanduser().resolve() if args.root else None
-  state_dir, state_err = validate_state_dir(args.state_dir, home_dir, root=root_path)
-  if state_err or state_dir is None:
-    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
-    return 2
-
+def _validate_target_args(args: argparse.Namespace) -> str | None:
   if args.write_state:
     name = args.write_state.strip()
     if not SAFE_ID_RE.match(name) or ".." in name or "/" in name:
-      print(json.dumps({"error": f"Invalid state filename: {name!r}"}))
-      return 2
-  else:
-    if not args.authority or not args.command:
-      print(json.dumps({"error": "--authority and --command are required with --id"}))
-      return 2
-    if not SAFE_ID_RE.match(args.evidence_id) or ".." in args.evidence_id:
-      print(json.dumps({"error": f"Invalid evidence_id: {args.evidence_id!r}"}))
-      return 2
+      return f"Invalid state filename: {name!r}"
+    return None
+  if not args.authority or not args.command:
+    return "--authority and --command are required with --id"
+  if not SAFE_ID_RE.match(args.evidence_id) or ".." in args.evidence_id:
+    return f"Invalid evidence_id: {args.evidence_id!r}"
+  for field_name, field_val in (
+      ("--command", args.command),
+      ("--head-sha", args.head_sha),
+      ("--authority", args.authority),
+      ("--kind", args.kind),
+  ):
+    hdr_err = audit_guard.validate_header_field(field_name, field_val)
+    if hdr_err:
+      return hdr_err
+  return None
 
-  patterns = load_patterns(args.redact_file)
-  raw = (
-      Path(args.input_file).read_text(encoding="utf-8", errors="replace")
-      if args.input_file
-      else sys.stdin.read()
+
+def main() -> int:
+  os.umask(0o077)
+  args = _parse_args()
+  if bool(args.evidence_id) == bool(args.write_state):
+    return _fail("Specify exactly one of --id or --write-state")
+
+  patterns, _, redact_err = audit_guard.load_redact_patterns(args.redact_file)
+  if redact_err or patterns is None:
+    return _fail(redact_err or "Invalid --redact-file")
+
+  home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
+  root_path = Path(args.root).expanduser().resolve() if args.root else Path.cwd().resolve()
+  state_dir, state_err = audit_guard.validate_state_dir(
+      args.state_dir, home_dir, root=root_path, explicit_home=bool(args.home)
   )
-  for pat in patterns:
-    raw = pat.sub("[REDACTED]", raw)
+  if state_err or state_dir is None:
+    return _fail(state_err or "Invalid --state-dir")
 
-  state_dir.mkdir(parents=True, exist_ok=True)
+  target_err = _validate_target_args(args)
+  if target_err:
+    return _fail(target_err)
+
+  raw, read_err = _read_payload(args.input_file)
+  if read_err or raw is None:
+    return _fail(read_err or "Failed to read input payload")
+
+  dir_err = audit_guard.ensure_secure_dir(state_dir)
+  if dir_err:
+    return _fail(dir_err)
 
   if args.write_state:
-    name = args.write_state.strip()
-    raw_out = state_dir / name
-    if raw_out.is_symlink():
-      print(json.dumps({"error": f"Refusing symlinked state file: {raw_out}"}))
-      return 2
-    out_path = raw_out.resolve()
-    try:
-      out_path.relative_to(state_dir)
-    except ValueError:
-      print(json.dumps({"error": f"State path escapes state_dir: {name!r}"}))
-      return 2
-    out_path.write_text(raw, encoding="utf-8", errors="replace")
-    print(json.dumps({"state_file": name, "path": str(out_path), "bytes": out_path.stat().st_size}))
-    return 0
-
-  ev_dir = state_dir / "evidence"
-  if ev_dir.is_symlink():
-    print(json.dumps({"error": f"Refusing symlinked evidence directory: {ev_dir}"}))
-    return 2
-  ev_dir.mkdir(parents=True, exist_ok=True)
-  raw_out = ev_dir / f"{args.evidence_id}.txt"
-  if raw_out.is_symlink():
-    print(json.dumps({"error": f"Refusing symlinked evidence file: {raw_out}"}))
-    return 2
-  out_path = raw_out.resolve()
-  try:
-    out_path.relative_to(ev_dir.resolve())
-  except ValueError:
-    print(json.dumps({"error": f"Evidence path escapes evidence dir: {args.evidence_id!r}"}))
-    return 2
-  header = (
-      f"evidence_id: {args.evidence_id}\n"
-      f"evidence_kind: {args.kind}\n"
-      f"authority: {args.authority}\n"
-      f"head_sha: {args.head_sha}\n"
-      f"command: {args.command}\n"
-      f"captured_at: {datetime.now(timezone.utc).isoformat()}\n"
-      "---\n"
-  )
-  out_path.write_text(header + raw, encoding="utf-8", errors="replace")
-  print(json.dumps({
-      "evidence_id": args.evidence_id,
-      "evidence_kind": args.kind,
-      "authority": args.authority,
-      "path": str(out_path),
-      "bytes": out_path.stat().st_size,
-  }))
-  return 0
+    return _write_state_file(state_dir, args.write_state.strip(), raw, patterns)
+  return _write_evidence_file(state_dir, args, raw, patterns)
 
 
 if __name__ == "__main__":

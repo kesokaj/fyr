@@ -32,9 +32,15 @@ import json
 import math
 import os
 import re
-import subprocess
 from pathlib import Path
 from typing import Any
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if Path(__file__).parent.is_symlink() or (_SCRIPT_DIR / "audit_guard.py").is_symlink():
+  raise SystemExit('{"error": "Refusing symlinked audit_guard.py"}')
+if str(_SCRIPT_DIR) not in sys.path:
+  sys.path.insert(0, str(_SCRIPT_DIR))
+import audit_guard  # noqa: E402
 
 VALID_GRADES = {"A", "B", "C", "D", "F", "N/A"}
 VALID_STATUSES = {"planned", "covered", "blocked", "deferred", "disabled"}
@@ -52,22 +58,16 @@ VALID_AUTHORITIES = {
 VALID_VERIFIED_BY = {"hunter", "disprover"}
 SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
-BUILTIN_SECRET_PATTERNS = [
-    re.compile(r"-----BEG" + r"IN [A-Z0-9 ]+ PRIV" + r"ATE KEY-----"),
-    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
-    re.compile(r"\bAK" + r"IA[0-9A-Z]{16}\b"),
-]
-
 
 def default_state_dir(root: Path, home_dir: Path) -> Path:
   slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", root.name).strip("-") or "repo"
   h = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:8]
-  return (home_dir / ".config" / "fyr" / "audit" / f"{slug}-{h}").resolve()
+  return home_dir / ".config" / "fyr" / "audit" / f"{slug}-{h}"
 
 
 def load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str | None]:
+  if path.is_symlink():
+    return None, f"Refusing symlinked {label}: {path}"
   if not path.is_file():
     return None, f"Missing {label}: {path}"
   try:
@@ -137,8 +137,14 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
         f"invalid evidence_id {ev_id!r} (must match ^[A-Za-z0-9][A-Za-z0-9._-]{{0,127}}$ with no '..')",
         None,
     )
-  ev_dir = (state_dir / "evidence").resolve()
-  ev_file = (ev_dir / f"{ev_id}.txt").resolve()
+  raw_ev_dir = state_dir / "evidence"
+  if raw_ev_dir.is_symlink():
+    return f"Refusing symlinked evidence directory: {raw_ev_dir}", None
+  ev_dir = raw_ev_dir.resolve()
+  raw_ev_file = ev_dir / f"{ev_id}.txt"
+  if raw_ev_file.is_symlink():
+    return f"Refusing symlinked evidence file: {ev_id!r}", None
+  ev_file = raw_ev_file.resolve()
   try:
     ev_file.relative_to(ev_dir)
   except ValueError:
@@ -424,39 +430,55 @@ def verify_readonly_fingerprint(
   errors: list[str] = []
   warnings: list[str] = []
   preflight_path = state_dir / "preflight-summary.json"
+  if preflight_path.is_symlink():
+    errors.append(f"Refusing symlinked preflight-summary.json: {preflight_path}")
+    return errors, warnings
   if not preflight_path.is_file():
+    errors.append(
+        f"Missing preflight-summary.json in {state_dir} "
+        "(cannot verify read-only fingerprint; pass --skip-fingerprint to waive)"
+    )
     return errors, warnings
   pf, err = load_json_dict(preflight_path, "preflight-summary.json")
   if err or not pf:
-    warnings.append(f"Could not read workspace fingerprint from preflight-summary.json: {err}")
+    errors.append(
+        f"Invalid preflight-summary.json (cannot verify read-only fingerprint): {err}"
+    )
     return errors, warnings
 
   fp = pf.get("workspace_fingerprint")
-  if not isinstance(fp, dict) or not fp.get("is_git"):
+  if not isinstance(fp, dict):
+    errors.append("preflight-summary.json missing 'workspace_fingerprint' object")
+    return errors, warnings
+  if fp.get("error"):
+    errors.append(f"preflight workspace_fingerprint recorded error: {fp.get('error')}")
+    return errors, warnings
+  if not fp.get("is_git"):
+    if (root / ".git").exists():
+      errors.append(
+          "preflight workspace_fingerprint reports is_git=false inside a git repository"
+      )
     return errors, warnings
 
-  def git_run(args: list[str]) -> tuple[int, str]:
-    p = subprocess.run(
-        ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
-        cwd=str(root),
-        capture_output=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=20,
-        check=False,
+  rc_sha, cur_sha_raw, err_sha = audit_guard.git_run(["rev-parse", "HEAD"], root, timeout=20)
+  if rc_sha != 0:
+    errors.append(
+        f"Read-only fingerprint check failed: git rev-parse HEAD failed (rc={rc_sha}): {err_sha.strip()}"
     )
-    return p.returncode, p.stdout
-
-  rc_sha, cur_sha = git_run(["rev-parse", "HEAD"])
-  cur_sha = cur_sha.strip() if rc_sha == 0 else None
+    return errors, warnings
+  cur_sha = cur_sha_raw.strip()
   if fp.get("head_sha") and cur_sha != fp.get("head_sha"):
     errors.append(
         f"Read-only violation: HEAD changed during audit ({fp.get('head_sha')} -> {cur_sha})"
     )
 
-  rc_st, out = git_run(["status", "--porcelain", "--ignored", "-z"])
+  rc_st, out, err_st = audit_guard.git_run(
+      ["status", "--porcelain", "--ignored", "-z"], root, timeout=20
+  )
   if rc_st != 0:
-    warnings.append("Could not recompute git status fingerprint")
+    errors.append(
+        f"Read-only fingerprint check failed: git status failed (rc={rc_st}): {err_st.strip()}"
+    )
     return errors, warnings
 
   tu = [e for e in out.split("\0") if e and not e.startswith("!! ")]
@@ -471,8 +493,14 @@ def verify_readonly_fingerprint(
     )
 
   if fp.get("worktree_diff_sha256"):
-    rc_diff, diff_out = git_run(["diff", "HEAD"])
-    if rc_diff == 0:
+    rc_diff, diff_out, err_diff = audit_guard.git_run(
+        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"], root, timeout=20
+    )
+    if rc_diff != 0:
+      errors.append(
+          f"Read-only fingerprint check failed: git diff HEAD failed (rc={rc_diff}): {err_diff.strip()}"
+      )
+    else:
       cur_diff = hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
       if cur_diff != fp.get("worktree_diff_sha256"):
         errors.append(
@@ -511,35 +539,41 @@ def verify_readonly_fingerprint(
 
 
 def scan_state_dir_redaction(
-    state_dir: Path, redact_file: str | None
+    state_dir: Path,
+    patterns: list[re.Pattern[str]],
+    redact_resolved: Path | None,
 ) -> list[str]:
-  patterns = list(BUILTIN_SECRET_PATTERNS)
-  redact_resolved = Path(redact_file).expanduser().resolve() if redact_file else None
-  if redact_resolved and redact_resolved.is_file():
-    for line in redact_resolved.read_text(encoding="utf-8", errors="replace").splitlines():
-      line = line.strip()
-      if not line or line.startswith("#"):
-        continue
-      try:
-        patterns.append(re.compile(line))
-      except re.error:
-        patterns.append(re.compile(re.escape(line)))
-
   errors: list[str] = []
-  targets: list[Path] = []
-  for p in sorted(state_dir.rglob("*")):
-    if not p.is_file() or p.suffix.lower() not in {".json", ".md", ".txt"}:
-      continue
-    if redact_resolved and p.resolve() == redact_resolved:
-      continue
-    targets.append(p)
+  if not state_dir.is_dir():
+    return errors
+  for dirpath, dirnames, filenames in os.walk(state_dir, followlinks=False):
+    cur_dir = Path(dirpath)
+    kept_dirs: list[str] = []
+    for dname in sorted(dirnames):
+      dpath = cur_dir / dname
+      if dpath.is_symlink():
+        rel = dpath.relative_to(state_dir).as_posix()
+        errors.append(f"Refusing symlinked directory inside state_dir: {rel}")
+      else:
+        kept_dirs.append(dname)
+    dirnames[:] = kept_dirs
 
-  for t in targets:
-    text = t.read_text(encoding="utf-8", errors="replace")
-    rel = t.relative_to(state_dir).as_posix()
-    for idx, pat in enumerate(patterns):
-      if pat.search(text):
-        errors.append(f"Redaction failure: sensitive pattern #{idx + 1} matched in {rel}")
+    for fname in sorted(filenames):
+      fpath = cur_dir / fname
+      rel = fpath.relative_to(state_dir).as_posix()
+      if fpath.is_symlink():
+        errors.append(f"Refusing symlinked file inside state_dir: {rel}")
+        continue
+      if redact_resolved and fpath.resolve() == redact_resolved:
+        continue
+      text, is_binary, read_err = audit_guard.read_private_nonbinary(fpath)
+      if read_err:
+        errors.append(f"Redaction scan unreadable file {rel}: {read_err}")
+        continue
+      if is_binary or text is None:
+        continue
+      for hit in audit_guard.find_secret_matches(text, patterns):
+        errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
   return errors
 
 
@@ -602,12 +636,23 @@ def main() -> int:
 
   root = Path(args.root).expanduser().resolve()
   home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
+  patterns, redact_resolved, redact_err = audit_guard.load_redact_patterns(args.redact_file)
+  if redact_err or patterns is None:
+    print(json.dumps({"error": redact_err or "Invalid --redact-file"}))
+    return 2
+
   if args.state_dir:
-    state_dir = Path(args.state_dir).expanduser().resolve()
+    raw_state_path = Path(args.state_dir).expanduser()
   elif os.environ.get("FYR_AUDIT_STATE_DIR"):
-    state_dir = Path(os.environ["FYR_AUDIT_STATE_DIR"]).expanduser().resolve()
+    raw_state_path = Path(os.environ["FYR_AUDIT_STATE_DIR"]).expanduser()
   else:
-    state_dir = default_state_dir(root, home_dir)
+    raw_state_path = default_state_dir(root, home_dir)
+
+  sym_err = audit_guard.reject_symlink_components(raw_state_path)
+  if sym_err:
+    print(json.dumps({"error": sym_err}))
+    return 2
+  state_dir = raw_state_path.resolve()
 
   ledger_errors, surface_ids, ledger_sha = validate_ledger(
       root, state_dir / "coverage-ledger.json"
@@ -620,7 +665,7 @@ def main() -> int:
       if args.skip_fingerprint
       else verify_readonly_fingerprint(root, state_dir, state_dir / "coverage-ledger.json")
   )
-  redact_errors = scan_state_dir_redaction(state_dir, args.redact_file)
+  redact_errors = scan_state_dir_redaction(state_dir, patterns, redact_resolved)
 
   if args.digest:
     print_digest(findings_data)
