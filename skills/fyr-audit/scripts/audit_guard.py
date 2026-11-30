@@ -9,10 +9,10 @@ sys.dont_write_bytecode = True
 
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -72,23 +72,37 @@ GITLEAKS_EXTRA_PATTERNS: list[re.Pattern[str]] = [
 
 
 def redact_key_blocks(text: str) -> str:
-  """Linear line-state redactor for PEM and PGP key blocks (no quadratic regex)."""
+  """Linear state-machine redactor for PEM and PGP key blocks (no quadratic regex)."""
   if "-----" not in text:
     return text
   out: list[str] = []
   in_block = False
   for line in text.splitlines(keepends=True):
     eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
-    if in_block:
-      if KEY_BLOCK_CLOSE_RE.search(line):
+    body = line[:-len(eol)] if eol else line
+    pos = 0
+    parts: list[str] = []
+    while pos < len(body):
+      if in_block:
+        m_end = KEY_BLOCK_CLOSE_RE.search(body, pos)
+        if not m_end:
+          break
         in_block = False
-      continue
-    if KEY_BLOCK_OPEN_RE.search(line):
-      out.append("[REDACTED]" + eol)
-      if not KEY_BLOCK_CLOSE_RE.search(line):
-        in_block = True
-      continue
-    out.append(line)
+        pos = m_end.end()
+        continue
+      m_beg = KEY_BLOCK_OPEN_RE.search(body, pos)
+      if not m_beg:
+        parts.append(body[pos:])
+        break
+      if m_beg.start() > pos:
+        parts.append(body[pos:m_beg.start()])
+      parts.append("[REDACTED]")
+      in_block = True
+      pos = m_beg.end()
+    if parts:
+      out.append("".join(parts) + eol)
+    elif not in_block and not body:
+      out.append(eol)
   return "".join(out)
 
 
@@ -107,19 +121,25 @@ def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
   if isinstance(obj, tuple):
     return [redact_obj(item, patterns) for item in obj]
   if isinstance(obj, dict):
-    return {
-        (redact_text(k, patterns) if isinstance(k, str) else k): redact_obj(v, patterns)
-        for k, v in obj.items()
-    }
+    out: dict[Any, Any] = {}
+    for k, v in obj.items():
+      rk = redact_text(k, patterns) if isinstance(k, str) else k
+      rv = redact_obj(v, patterns)
+      if rk in out and type(out[rk]) is int and type(rv) is int:
+        out[rk] = out[rk] + rv
+      else:
+        out[rk] = rv
+    return out
   return obj
 
 
 def find_secret_matches(text: str, patterns: list[re.Pattern[str]]) -> list[int]:
+  variants = [text, text.replace("\x00", "")] if "\x00" in text else [text]
   hits: list[int] = []
-  if "-----" in text and KEY_BLOCK_OPEN_RE.search(text):
+  if any("-----" in v and KEY_BLOCK_OPEN_RE.search(v) for v in variants):
     hits.append(1)
   for idx, pat in enumerate(patterns, start=2):
-    if pat.search(text):
+    if any(pat.search(v) for v in variants):
       hits.append(idx)
   return hits
 
@@ -194,11 +214,71 @@ def load_redact_patterns(
   return patterns, raw_path.resolve(), None
 
 
-def git_run(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, str]:
-  """Run git with stripped GIT_* env and hardened config flags."""
+def _hardened_git_env() -> dict[str, str]:
   env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+  env["GIT_CONFIG_GLOBAL"] = os.devnull
+  env["GIT_CONFIG_NOSYSTEM"] = "1"
   env["GIT_TERMINAL_PROMPT"] = "0"
   env["GIT_NO_LAZY_FETCH"] = "1"
+  return env
+
+
+def _resolve_git_bin(cwd: Path) -> tuple[str | None, str | None]:
+  git_bin, in_repo = resolve_external_tool("git", cwd, None)
+  if git_bin:
+    return git_bin, None
+  if in_repo:
+    return None, "Refusing repo-local git binary"
+  found = shutil.which("git")
+  if found and not is_inside_repo(found, cwd, None):
+    return found, None
+  return None, "git executable not found on PATH"
+
+
+def _discover_git_filter_overrides(
+    git_bin: str, cwd: Path, env: dict[str, str], timeout: int
+) -> tuple[list[str] | None, int, str]:
+  cfg_cmd = [
+      git_bin, "--no-optional-locks", "config", "--local", "--includes",
+      "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$",
+  ]
+  try:
+    proc = subprocess.run(
+        cfg_cmd, cwd=str(cwd), capture_output=True, encoding="utf-8",
+        errors="replace", timeout=timeout, check=False, env=env,
+    )
+  except subprocess.TimeoutExpired:
+    return None, 124, f"Timed out discovering git filters after {timeout}s"
+  except OSError as exc:
+    return None, 127, str(exc)
+  if proc.returncode == 1:
+    return [], 0, ""
+  if proc.returncode != 0:
+    return None, proc.returncode, (
+        f"git filter config discovery failed (rc={proc.returncode}): {proc.stderr.strip()}"
+    )
+  overrides: list[str] = []
+  seen_keys: set[str] = set()
+  seen_prefixes: set[str] = set()
+  for key in (line.strip() for line in proc.stdout.splitlines() if line.strip()):
+    if "=" in key or "\x00" in key:
+      return None, 128, f"Refusing unsafe git filter config key: {key!r}"
+    if key not in seen_keys:
+      seen_keys.add(key)
+      overrides.extend(["-c", f"{key}="])
+    prefix = key.rsplit(".", 1)[0]
+    if prefix not in seen_prefixes:
+      seen_prefixes.add(prefix)
+      overrides.extend(["-c", f"{prefix}.required=false"])
+  return overrides, 0, ""
+
+
+def git_run(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, str]:
+  """Run git with stripped GIT_* env, external binary, and neutralized filters."""
+  git_bin, bin_err = _resolve_git_bin(cwd)
+  if bin_err or not git_bin:
+    return 127, "", bin_err or "git executable not found"
+  env = _hardened_git_env()
   safe_args = list(args)
   if safe_args and safe_args[0] == "diff":
     extras: list[str] = []
@@ -208,13 +288,22 @@ def git_run(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, st
       extras.append("--no-textconv")
     if extras:
       safe_args = ["diff", *extras, *safe_args[1:]]
+  filter_overrides: list[str] = []
+  if safe_args and safe_args[0] not in {"config", "rev-parse"}:
+    discovered, d_rc, d_err = _discover_git_filter_overrides(git_bin, cwd, env, timeout)
+    if discovered is None:
+      return d_rc, "", d_err
+    filter_overrides = discovered
   cmd = [
-      "git",
+      git_bin,
       "--no-optional-locks",
       "-c", "core.fsmonitor=false",
       "-c", "diff.external=",
       "-c", "core.hooksPath=/dev/null",
       "-c", "log.showSignature=false",
+      "-c", "core.pager=cat",
+      "-c", "status.submoduleSummary=false",
+      *filter_overrides,
       *safe_args,
   ]
   try:
@@ -253,14 +342,6 @@ def _is_relative_to(path: Path, base: Path) -> bool:
 def _os_ancestor_symlinks() -> set[Path]:
   """Collect OS-owned root symlink prefixes (e.g. /var -> /private/var on macOS)."""
   allowed: set[Path] = set()
-  for base in (Path(tempfile.gettempdir()), Path.home(), Path.cwd()):
-    if not base.is_absolute():
-      continue
-    cur = Path(base.anchor)
-    for part in base.parts[1:]:
-      cur = cur / part
-      if cur.is_symlink():
-        allowed.add(cur)
   if sys.platform == "darwin":
     try:
       for entry in Path("/").iterdir():
@@ -296,21 +377,53 @@ def reject_symlink_components(raw_path: Path) -> str | None:
 def _check_home_confinement(
     state_dir: Path, base_home: Path, allow_audit_subdir: bool, label: str
 ) -> str | None:
-  fyr_cfg = (base_home / ".config" / "fyr").resolve()
+  if _is_relative_to(base_home, state_dir):
+    return f"Refusing --state-dir equal to or ancestor of {label} directory: {state_dir}"
+  raw_fyr_cfg = base_home / ".config" / "fyr"
+  raw_audit = raw_fyr_cfg / "audit"
+  fyr_cfg = raw_fyr_cfg.resolve()
+  if _is_relative_to(fyr_cfg, state_dir) or _is_relative_to(raw_fyr_cfg, state_dir):
+    return f"Refusing --state-dir equal to or ancestor of {label} fyr config directory: {state_dir}"
   if _is_relative_to(state_dir, fyr_cfg):
     rel = state_dir.relative_to(fyr_cfg)
     if not allow_audit_subdir:
       return f"Refusing --state-dir inside {label} fyr config directory: {state_dir}"
-    if len(rel.parts) < 2 or rel.parts[0] != "audit":
+    if raw_fyr_cfg.is_symlink() or raw_audit.is_symlink():
+      return f"Refusing --state-dir inside {label} fyr config while audit/ is a symlink: {state_dir}"
+    if len(rel.parts) != 2 or rel.parts[0] != "audit":
       return (
           f"Refusing --state-dir under fyr config outside audit/<subdir>: {state_dir}"
       )
-  gemini_dir = (base_home / ".gemini").resolve()
-  if _is_relative_to(state_dir, gemini_dir):
-    return f"Refusing --state-dir targeting {label} .gemini directory: {state_dir}"
-  old_cfg = (base_home / ".config" / "sh-agent").resolve()
-  if _is_relative_to(state_dir, old_cfg):
-    return f"Refusing --state-dir targeting {label} legacy config directory: {state_dir}"
+  for raw_dir, desc in (
+      (base_home / ".gemini", ".gemini directory"),
+      (base_home / ".config" / "sh-agent", "legacy config directory"),
+  ):
+    resolved_dir = raw_dir.resolve()
+    if (
+        _is_relative_to(state_dir, resolved_dir)
+        or _is_relative_to(resolved_dir, state_dir)
+        or _is_relative_to(raw_dir, state_dir)
+    ):
+      return f"Refusing --state-dir targeting or enclosing {label} {desc}: {state_dir}"
+  return None
+
+
+def _check_repo_confinement(state_dir: Path, root: Path | None, git_top: Path | None) -> str | None:
+  bases: list[Path] = []
+  if root is not None:
+    resolved_root = root.resolve()
+    bases.append(resolved_root)
+    if git_top is None and resolved_root.is_dir():
+      git_top = detect_git_top(resolved_root)
+  if git_top is not None:
+    resolved_top = git_top.resolve()
+    if resolved_top not in bases:
+      bases.append(resolved_top)
+  for base in bases:
+    if _is_relative_to(state_dir, base):
+      return f"Refusing --state-dir inside audited repository: {state_dir} is inside {base}"
+    if _is_relative_to(base, state_dir):
+      return f"Refusing --state-dir enclosing audited repository: {state_dir} is an ancestor of {base}"
   return None
 
 
@@ -328,38 +441,21 @@ def validate_state_dir(
   if sym_err:
     return None, sym_err
   state_dir = raw_path.resolve()
+  if state_dir == state_dir.parent:
+    return None, f"Refusing filesystem root as --state-dir: {state_dir}"
 
-  bases: list[Path] = []
-  if root is not None:
-    resolved_root = root.resolve()
-    bases.append(resolved_root)
-    if git_top is None and resolved_root.is_dir():
-      git_top = detect_git_top(resolved_root)
-  if git_top is not None:
-    resolved_top = git_top.resolve()
-    if resolved_top not in bases:
-      bases.append(resolved_top)
-  for forbidden_base in bases:
-    if _is_relative_to(state_dir, forbidden_base):
-      return None, (
-          f"Refusing --state-dir inside audited repository: "
-          f"{state_dir} is inside {forbidden_base}"
-      )
+  repo_err = _check_repo_confinement(state_dir, root, git_top)
+  if repo_err:
+    return None, repo_err
 
   home_resolved = home_dir.resolve()
   real_home = Path.home().resolve()
   err = _check_home_confinement(state_dir, home_resolved, allow_audit_subdir=True, label="home")
   if err:
     return None, err
-  if explicit_home and home_resolved != real_home:
+  if home_resolved != real_home:
     err = _check_home_confinement(
-        state_dir, real_home, allow_audit_subdir=False, label="real-home"
-    )
-    if err:
-      return None, err
-  elif home_resolved != real_home:
-    err = _check_home_confinement(
-        state_dir, real_home, allow_audit_subdir=True, label="real-home"
+        state_dir, real_home, allow_audit_subdir=not explicit_home, label="real-home"
     )
     if err:
       return None, err
@@ -406,33 +502,66 @@ def ensure_secure_dir(path: Path) -> str | None:
   return None
 
 
+def _open_private_temp(path: Path) -> tuple[int, Path | None, str | None]:
+  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+  for _ in range(5):
+    cand = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    try:
+      return os.open(str(cand), flags, 0o600), cand, None
+    except FileExistsError:
+      continue
+    except OSError as exc:
+      return -1, None, f"Cannot create temp file for {path}: {exc}"
+  return -1, None, f"Cannot allocate unique temp file for {path}"
+
+
 def write_private_text(path: Path, content: str) -> tuple[int, str | None]:
-  flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+  sym_err = reject_symlink_components(path)
+  if sym_err:
+    return 0, sym_err
+  fd, tmp_path, open_err = _open_private_temp(path)
+  if open_err or fd < 0 or tmp_path is None:
+    return 0, open_err or f"Cannot open temp file for {path}"
   try:
-    fd = os.open(str(path), flags, 0o600)
-  except OSError as exc:
-    return 0, f"Cannot open {path} for private write: {exc}"
-  try:
-    if hasattr(os, "fchmod"):
-      os.fchmod(fd, 0o600)
-    data = content.encode("utf-8", errors="replace")
-    view = memoryview(data)
-    written = 0
-    while written < len(data):
-      n = os.write(fd, view[written:])
-      if n <= 0:
-        return 0, f"Short write to {path}"
-      written += n
-    return os.fstat(fd).st_size, None
+    try:
+      if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+      data = content.encode("utf-8", errors="replace")
+      view = memoryview(data)
+      written = 0
+      while written < len(data):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+          return 0, f"Short write to {path}"
+        written += n
+      size = os.fstat(fd).st_size
+    finally:
+      os.close(fd)
+      fd = -1
+    try:
+      st = os.lstat(path)
+      if stat.S_ISLNK(st.st_mode):
+        return 0, f"Refusing symlinked destination: {path}"
+      if not stat.S_ISREG(st.st_mode):
+        return 0, f"Refusing non-regular destination: {path}"
+    except FileNotFoundError:
+      pass
+    os.replace(str(tmp_path), str(path))
+    tmp_path = None
+    return size, None
   except OSError as exc:
     return 0, f"Failed writing {path}: {exc}"
   finally:
-    os.close(fd)
+    if tmp_path is not None:
+      try:
+        os.unlink(str(tmp_path))
+      except OSError:
+        pass
 
 
 def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
-  """Read a regular non-symlink file; returns (text, is_binary, error)."""
-  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+  """Read a regular non-symlink file; returns (text, has_nul, error)."""
+  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   try:
     fd = os.open(str(path), flags)
   except OSError as exc:
@@ -440,7 +569,7 @@ def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
   try:
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
-      return None, True, None
+      return None, False, f"Not a regular file: {path}"
     chunks: list[bytes] = []
     while True:
       chunk = os.read(fd, 65536)
@@ -452,9 +581,8 @@ def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
     return None, False, str(exc)
   finally:
     os.close(fd)
-  if b"\x00" in raw[:8192]:
-    return None, True, None
-  return raw.decode("utf-8", errors="replace"), False, None
+  has_nul = b"\x00" in raw
+  return raw.decode("utf-8", errors="replace"), has_nul, None
 
 
 def is_inside_repo(bin_path: str, root: Path, git_top: Path | None) -> bool:

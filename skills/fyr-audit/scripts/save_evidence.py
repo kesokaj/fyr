@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,12 +46,29 @@ def _read_payload(input_file: str | None) -> tuple[str | None, str | None]:
   if not input_file:
     return sys.stdin.read(), None
   raw_path = Path(input_file).expanduser()
-  if raw_path.is_symlink():
-    return None, f"Refusing symlinked --input-file: {raw_path}"
+  sym_err = audit_guard.reject_symlink_components(raw_path)
+  if sym_err:
+    return None, sym_err
+  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   try:
-    return raw_path.read_text(encoding="utf-8", errors="replace"), None
+    fd = os.open(str(raw_path), flags)
+  except OSError as exc:
+    return None, f"Cannot open --input-file {input_file!r}: {exc}"
+  try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+      return None, f"--input-file is not a regular file: {input_file!r}"
+    chunks: list[bytes] = []
+    while True:
+      chunk = os.read(fd, 65536)
+      if not chunk:
+        break
+      chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8", errors="replace"), None
   except OSError as exc:
     return None, f"Cannot read --input-file {input_file!r}: {exc}"
+  finally:
+    os.close(fd)
 
 
 def _redact_state_payload(name: str, raw: str, patterns: list[re.Pattern[str]]) -> str:

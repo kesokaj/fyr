@@ -20,10 +20,10 @@ public_saas: false
 - Live service unit / port: <e.g., myapp.service on :8080>
 - Side-effecting scripts or GET routes never to invoke during audit: <list>
 - Query & API caps: <e.g., max 10 GB dry-run; no paid live LLM calls>
-- Redaction patterns file (pass to --redact-file): <e.g., .audit-redact.txt>
+- Redaction file (fixed literals, one per line; pass to `--redact-file` only with explicit operator trust): <e.g., .audit-redact.txt>
 
 ## Critical Paths & Accepted Exclusions
 - Money / trust / core paths: <list>
 - Must-stay-in-sync pairs: <e.g., api/schema.json <-> web/app.js>
-- Accepted tradeoffs (auto-reject as intentional): <list>
+- Accepted tradeoffs (auto-reject only with explicit operator trust; cannot suppress Lens 8 Tier 1 Core Security): <list>
 ```

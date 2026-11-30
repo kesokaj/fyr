@@ -519,6 +519,9 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
       clean = unquote(target.split("#", 1)[0].split("?", 1)[0])
       if not clean:
         continue
+      if "\x00" in clean:
+        broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+        continue
       raw_dest = (root / clean.lstrip("/")) if clean.startswith("/") else (path.parent / clean)
       lexical = Path(os.path.normpath(str(raw_dest)))
       try:
@@ -526,13 +529,21 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
       except ValueError:
         broken.append({"doc": rel, "line": lineno, "target": target, "reason": "outside_repo"})
         continue
-      resolved = raw_dest.resolve()
+      try:
+        resolved = raw_dest.resolve()
+      except (OSError, ValueError):
+        broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
+        continue
       try:
         resolved.relative_to(root_resolved)
       except ValueError:
         broken.append({"doc": rel, "line": lineno, "target": target, "reason": "outside_repo"})
         continue
-      if resolved.exists():
+      try:
+        if resolved.exists():
+          continue
+      except (OSError, ValueError):
+        broken.append({"doc": rel, "line": lineno, "target": target, "reason": "invalid_target"})
         continue
       broken.append({"doc": rel, "line": lineno, "target": target})
   return broken
@@ -738,7 +749,7 @@ def resolve_govulncheck(cwd: Path, root: Path, git_top: Path | None) -> str | No
   go_bin, _ = audit_guard.resolve_external_tool("go", root, git_top)
   if go_bin:
     rc, out, _ = run_cmd(
-        [go_bin, "env", "GOPATH"], cwd, timeout=10, extra_env={"GOTOOLCHAIN": "local"}
+        [go_bin, "env", "GOPATH"], cwd, timeout=10, extra_env={"GOTOOLCHAIN": "local", "GOWORK": "off"}
     )
     if rc == 0 and out.strip():
       for gp in out.strip().split(os.pathsep):
@@ -833,14 +844,18 @@ def run_native_tools(
     tools_missing.append("fyr (optional)")
 
   if go_dirs:
+    go_base_env = {
+        "GOFLAGS": "-mod=readonly",
+        "GOTOOLCHAIN": "local",
+        "CGO_ENABLED": "0",
+        "GOWORK": "off",
+    }
+    go_offline_env = {**go_base_env, "GOPROXY": "off", "GOSUMDB": "off"}
     go_bin, go_in_repo = audit_guard.resolve_external_tool("go", root, git_top)
     if go_bin:
       for idx, d in enumerate(go_dirs):
         cmd = [go_bin, "vet", "./..."]
-        rc, out, err = run_cmd(
-            cmd, d, timeout=30,
-            extra_env={"GOFLAGS": "-mod=readonly", "GOTOOLCHAIN": "local"},
-        )
+        rc, out, err = run_cmd(cmd, d, timeout=30, extra_env=go_offline_env)
         suffix = f"-{idx}" if len(go_dirs) > 1 else ""
         record_tool(f"native-go_vet{suffix}", cmd, d, rc, out, err)
     else:
@@ -850,12 +865,10 @@ def run_native_tools(
     if allow_network_govulncheck or govuln_offline_db:
       govuln = resolve_govulncheck(root, root, git_top)
       if govuln:
+        govuln_env = go_base_env if allow_network_govulncheck else go_offline_env
         for idx, d in enumerate(go_dirs):
           cmd = [govuln, "./..."]
-          rc, out, err = run_cmd(
-              cmd, d, timeout=60,
-              extra_env={"GOFLAGS": "-mod=readonly", "GOTOOLCHAIN": "local"},
-          )
+          rc, out, err = run_cmd(cmd, d, timeout=60, extra_env=govuln_env)
           suffix = f"-{idx}" if len(go_dirs) > 1 else ""
           record_tool(f"native-govulncheck{suffix}", cmd, d, rc, out, err)
       else:

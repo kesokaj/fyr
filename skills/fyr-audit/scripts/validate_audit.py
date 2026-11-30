@@ -538,6 +538,13 @@ def verify_readonly_fingerprint(
   return errors, warnings
 
 
+CORE_AUDIT_TEXT_EXTS = {".json", ".md", ".txt", ".log"}
+
+
+def _is_core_audit_file(rel: str, suffix: str) -> bool:
+  return (rel.startswith("evidence/") and suffix == ".txt") or suffix in CORE_AUDIT_TEXT_EXTS
+
+
 def scan_state_dir_redaction(
     state_dir: Path,
     patterns: list[re.Pattern[str]],
@@ -566,18 +573,63 @@ def scan_state_dir_redaction(
         continue
       if redact_resolved and fpath.resolve() == redact_resolved:
         continue
-      text, is_binary, read_err = audit_guard.read_private_nonbinary(fpath)
+      text, has_nul, read_err = audit_guard.read_private_nonbinary(fpath)
       if read_err:
         errors.append(f"Redaction scan unreadable file {rel}: {read_err}")
         continue
-      if is_binary or text is None:
+      if text is None:
         continue
+      in_pyc = rel == "pyc" or rel.startswith("pyc/")
+      if has_nul:
+        if in_pyc:
+          continue
+        if not _is_core_audit_file(rel, fpath.suffix.lower()):
+          errors.append(f"Unexpected binary file inside state_dir: {rel}")
       for hit in audit_guard.find_secret_matches(text, patterns):
         errors.append(f"Redaction failure: sensitive pattern #{hit} matched in {rel}")
   return errors
 
 
-def print_digest(findings_data: dict[str, Any] | None) -> None:
+def _digest_blocking_errors(
+    root: Path,
+    state_dir: Path,
+    findings_data: dict[str, Any] | None,
+    redact_errors: list[str],
+) -> list[str]:
+  errors: list[str] = list(redact_errors)
+  resolved_root = root.resolve()
+  findings_path = state_dir / "findings.json"
+  if findings_data is None:
+    if findings_path.exists() or findings_path.is_symlink():
+      errors.append(f"Unreadable or invalid findings.json in {state_dir}")
+  else:
+    f_root = findings_data.get("repo_root")
+    if not isinstance(f_root, str) or not f_root.strip():
+      errors.append("findings.json 'repo_root' must be a non-empty string")
+    elif Path(f_root).expanduser().resolve() != resolved_root:
+      errors.append(
+          f"findings.json repo_root={f_root!r} does not match --root={str(root)!r}"
+      )
+  ledger_path = state_dir / "coverage-ledger.json"
+  if ledger_path.exists() or ledger_path.is_symlink():
+    ldata, lerr = load_json_dict(ledger_path, "coverage-ledger.json")
+    if lerr:
+      errors.append(lerr)
+    elif ldata is not None:
+      l_root = ldata.get("repo_root")
+      if not isinstance(l_root, str) or not l_root.strip():
+        errors.append("coverage-ledger.json 'repo_root' must be a non-empty string")
+      elif Path(l_root).expanduser().resolve() != resolved_root:
+        errors.append(
+            f"coverage-ledger.json repo_root={l_root!r} does not match --root={str(root)!r}"
+        )
+  return errors
+
+
+def print_digest(
+    findings_data: dict[str, Any] | None,
+    patterns: list[re.Pattern[str]],
+) -> None:
   if not findings_data or not isinstance(findings_data.get("findings"), list):
     return
   lines: list[str] = []
@@ -608,7 +660,7 @@ def print_digest(findings_data: dict[str, Any] | None) -> None:
   out: dict[str, Any] = {"digest": lines, "rejected": rejected}
   if prev_lines:
     out["previous_findings"] = prev_lines
-  print(json.dumps(out, indent=2))
+  print(json.dumps(audit_guard.redact_obj(out, patterns), indent=2))
 
 
 def main() -> int:
@@ -620,7 +672,7 @@ def main() -> int:
   parser.add_argument(
       "--redact-file",
       default=None,
-      help="Optional file with one sensitive regex/literal per line to check across state_dir",
+      help="Optional file with one sensitive fixed literal per line to check across state_dir",
   )
   parser.add_argument(
       "--skip-fingerprint",
@@ -642,17 +694,18 @@ def main() -> int:
     return 2
 
   if args.state_dir:
-    raw_state_path = Path(args.state_dir).expanduser()
+    raw_state_dir = args.state_dir
   elif os.environ.get("FYR_AUDIT_STATE_DIR"):
-    raw_state_path = Path(os.environ["FYR_AUDIT_STATE_DIR"]).expanduser()
+    raw_state_dir = os.environ["FYR_AUDIT_STATE_DIR"]
   else:
-    raw_state_path = default_state_dir(root, home_dir)
+    raw_state_dir = str(default_state_dir(root, home_dir))
 
-  sym_err = audit_guard.reject_symlink_components(raw_state_path)
-  if sym_err:
-    print(json.dumps({"error": sym_err}))
+  state_dir, state_err = audit_guard.validate_state_dir(
+      raw_state_dir, home_dir, root=root, explicit_home=bool(args.home)
+  )
+  if state_err or state_dir is None:
+    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
     return 2
-  state_dir = raw_state_path.resolve()
 
   ledger_errors, surface_ids, ledger_sha = validate_ledger(
       root, state_dir / "coverage-ledger.json"
@@ -668,7 +721,16 @@ def main() -> int:
   redact_errors = scan_state_dir_redaction(state_dir, patterns, redact_resolved)
 
   if args.digest:
-    print_digest(findings_data)
+    digest_errors = _digest_blocking_errors(root, state_dir, findings_data, redact_errors)
+    if digest_errors:
+      print(json.dumps({
+          "ok": False,
+          "error": digest_errors[0],
+          "error_count": len(digest_errors),
+          "errors": digest_errors,
+      }, indent=2))
+      return 1
+    print_digest(findings_data, patterns)
     return 0
 
   all_errors = ledger_errors + finding_errors + fp_errors + redact_errors

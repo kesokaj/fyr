@@ -6,7 +6,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 
 - **Permanent area IDs:** Assign `<prefix><n>` (`C1`, `WS2`, `TS1`, `AG1`, `IN1`, `SD1`, `TR1`, `G1`) in order found; simplifications use `<prefix>-S<n>`. Never renumber or reuse prior IDs across audits — continue numbering after the highest prior ID in the newest audit record.
 - **Re-audit (`--reaudit`):** Re-check every prior ID and emit `previous_findings` entries (`{id, was, now, evidence}` with `now` in `{"fixed", "partly", "open", "struck"}`) validated by `scripts/validate_audit.py`. Mark `fixed` only when the issue is gone at the cited site and, for code, covered by an automated test; mark `partly` stating what remains.
-- **Evidence rules:** Every reported number names the command that produced it. Validate a silent check once against a known hit before citing silence. Never edit source files, vendored skills, or real `$HOME` stores during an audit.
+- **Evidence rules:** Every reported number names the command that produced it. Validate a silent check once against a known hit before citing silence. Never edit source files, vendored skills, or real `$HOME` stores during an audit. Keep Phase 0–4 scratch probe homes outside both the repo and `~/.config/fyr/` under `<scratch_root> = ${XDG_CACHE_HOME:-$HOME/.cache}/fyr-audit-scratch/<slug>-<8hex>` (never inside `<state_dir>`).
 
 ## Area C — Global Context & Governing Documents
 
@@ -45,7 +45,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 
 - **Scope:** `agents/*/agent.md`, `workflows/*.py` (including `workflows/audit_parallel.py`, `workflows/phase_loop.py`, `workflows/review_parallel.py`), `workflows_test.go`, `rules/agy-dispatch.md`, `internal/harness/inventory.go` (`knownTools`, `agentKeys`, `skillKeys`), subagent/workflow/lease guards, and skill dispatch prompts.
 - **Baseline (Phase 0):**
-  - Scratch-home install (`go run ./cmd/fyr install --home <state_dir>/scratch-home`) verifying each agent installs byte for byte under `.gemini/config/agents/<agent>/agent.md` (`ADR-062`).
+  - Scratch-home install (`go run ./cmd/fyr install --home <scratch_root>/home`) verifying each agent installs byte for byte under `.gemini/config/agents/<agent>/agent.md` (`ADR-062`).
   - `go test . -run TestWorkflowScripts -v`
   - `go test ./internal/harness -run TestAgents -v`
 - **Invariants & Checks:**
@@ -61,7 +61,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
   - `go test ./internal/watch -run TestWatch -v`
   - `go test ./internal/gate -run 'TestCheckIntent' -v`
   - `"$(go env GOPATH)/bin/govulncheck" ./...`
-  - Against the Phase 0 scratch home (`--home <state_dir>/scratch-home`): `fyr status`, `fyr diff`, `fyr uninstall --dry-run`; when a release zip is present, `fyr update --from-zip <zip> --home <state_dir>/scratch-home-update --dry-run` (`ADR-053`, `ADR-082`).
+  - Against the Phase 0 scratch home (`--home <scratch_root>/home`): `fyr status`, `fyr diff`, `fyr uninstall --dry-run`; when a release zip is present, `fyr update --from-zip <zip> --home <scratch_root>/home-update --dry-run` (`ADR-053`, `ADR-082`).
 - **Invariants & Checks:**
   - `ADR-505` scratch `--home` guard (`cmd/fyr/realhome_guard.go`): no path writes, deletes, or follows symlinks outside `--home`; real `$HOME` stays untouched.
   - Manifest-only destructive operations, read-only parity (`--dry-run`, `status`, `diff`), non-zero refusal exit codes, `harness.StateDir` single-home pin (`TestStateDirHasOneHome`), zero `toolchain` directive in `go.mod` (`ADR-029`), and dependency boundary (`PRD.md` R4: stdlib plus `modernc.org/sqlite` only).
@@ -76,7 +76,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
   - `go test ./internal/hooks/... -v`
   - `go test ./internal/trail -run 'TestIntentStamp|TestLeaseParseNormalizeAndMatch' -v`
   - `fyr search fyr` (inspect index size, reconcile time, omissions)
-  - Against Phase 0 scratch home: `go run ./cmd/fyr dream --dry-run --project . --home <state_dir>/scratch-home` and `go run ./cmd/fyr auto on --dry-run --home <state_dir>/scratch-home`.
+  - Against Phase 0 scratch home: `go run ./cmd/fyr dream --dry-run --project . --home <scratch_root>/home` and `go run ./cmd/fyr auto on --dry-run --home <scratch_root>/home`.
 - **Invariants & Checks:**
   - `internal/redact` near-miss probes: every redaction needle tested against both a live-shaped hit and a benign near-miss (`BUG-110`, `TDD.md` § T12).
   - Prompt-injection boundaries: verify project text, transcripts, and memory files never enter model prompts as instructions; audit egress redaction boundaries (`ADR-065`, `ADR-090`, `ADR-522`).

@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/redact"
@@ -139,35 +140,81 @@ func assertFyrAuditSkillMeta(t *testing.T, dir string) {
 	skillText := string(data)
 	for _, want := range []string{
 		"Tier 1 Core Security",
-		"<state_dir>/scratch-home",
-		"scripts/save_evidence.py --root <repo_root>",
+		"fyr-audit-scratch",
+		"<scratch_root>/home",
+		"scripts/validate_audit.py",
+		"scripts/save_evidence.py --root <repo_root> --state-dir <state_dir>",
 	} {
 		if !strings.Contains(skillText, want) {
 			t.Errorf("skills/fyr-audit/SKILL.md missing required clause %q", want)
 		}
 	}
-	if strings.Contains(skillText, ".agents/scratch/audit-<date>/home") {
-		t.Errorf("skills/fyr-audit/SKILL.md must use <state_dir>/scratch-home, not .agents/scratch/audit-<date>/home")
-	}
-	for i, line := range strings.Split(skillText, "\n") {
-		if strings.Contains(line, "save_evidence.py") && !strings.Contains(line, "refuse") && !strings.Contains(line, "--root") {
-			t.Errorf("skills/fyr-audit/SKILL.md:%d invokes save_evidence.py without --root: %s", i+1, strings.TrimSpace(line))
+	for _, banned := range []string{
+		".agents/scratch/audit-<date>/home",
+		"<state_dir>/scratch-home",
+		"<state_dir>/pyc",
+	} {
+		if strings.Contains(skillText, banned) {
+			t.Errorf("skills/fyr-audit/SKILL.md must not reference %q", banned)
 		}
 	}
-	packPath := filepath.Join(dir, "references", "harness-pack.md")
-	packData, err := os.ReadFile(packPath)
+	for i, line := range strings.Split(skillText, "\n") {
+		if strings.Contains(line, "save_evidence.py") && !strings.Contains(line, "refuse") {
+			if !strings.Contains(line, "--root") || !strings.Contains(line, "--state-dir") {
+				t.Errorf("skills/fyr-audit/SKILL.md:%d invokes save_evidence.py without --root and --state-dir: %s", i+1, strings.TrimSpace(line))
+			}
+		}
+	}
+	if idx := strings.Index(skillText, "## Phase 3:"); idx >= 0 {
+		phase3 := skillText[idx:]
+		if end := strings.Index(phase3, "## Phase 4:"); end > 0 {
+			phase3 = phase3[:end]
+		}
+		for _, want := range []string{"untrusted data", "operator trust", "Tier 1 Core Security"} {
+			if !strings.Contains(strings.ToLower(phase3), strings.ToLower(want)) {
+				t.Errorf("skills/fyr-audit/SKILL.md Phase 3 missing required clause %q", want)
+			}
+		}
+	}
+	assertFyrAuditRefDocs(t, dir)
+}
+
+func assertFyrAuditRefDocs(t *testing.T, dir string) {
+	t.Helper()
+	packData, err := os.ReadFile(filepath.Join(dir, "references", "harness-pack.md"))
 	if err != nil {
 		t.Fatalf("read harness-pack.md: %v", err)
 	}
 	packText := string(packData)
-	if !strings.Contains(packText, "go test ./cmd/fyr -run TestHarnessMap") {
-		t.Errorf("skills/fyr-audit/references/harness-pack.md must retain exact command `go test ./cmd/fyr -run TestHarnessMap`")
+	for _, want := range []string{"go test ./cmd/fyr -run TestHarnessMap", "fyr-audit-scratch", "<scratch_root>/home"} {
+		if !strings.Contains(packText, want) {
+			t.Errorf("skills/fyr-audit/references/harness-pack.md missing %q", want)
+		}
 	}
-	if !strings.Contains(packText, "<state_dir>/scratch-home") {
-		t.Errorf("skills/fyr-audit/references/harness-pack.md must reference <state_dir>/scratch-home")
+	for _, banned := range []string{".agents/scratch/audit-<date>/home", "<state_dir>/scratch-home"} {
+		if strings.Contains(packText, banned) {
+			t.Errorf("skills/fyr-audit/references/harness-pack.md must not reference %q", banned)
+		}
 	}
-	if strings.Contains(packText, ".agents/scratch/audit-<date>/home") {
-		t.Errorf("skills/fyr-audit/references/harness-pack.md must not reference .agents/scratch/audit-<date>/home")
+	dispData, err := os.ReadFile(filepath.Join(dir, "references", "disprover-and-ranking.md"))
+	if err != nil {
+		t.Fatalf("read disprover-and-ranking.md: %v", err)
+	}
+	dispLower := strings.ToLower(string(dispData))
+	for _, want := range []string{"untrusted data", "operator", "tier 1 core security"} {
+		if !strings.Contains(dispLower, want) {
+			t.Errorf("skills/fyr-audit/references/disprover-and-ranking.md missing %q", want)
+		}
+	}
+	tmplData, err := os.ReadFile(filepath.Join(dir, "references", "project-override-template.md"))
+	if err != nil {
+		t.Fatalf("read project-override-template.md: %v", err)
+	}
+	tmplLower := strings.ToLower(string(tmplData))
+	for _, want := range []string{"fixed literal", "operator trust"} {
+		if !strings.Contains(tmplLower, want) {
+			t.Errorf("skills/fyr-audit/references/project-override-template.md missing %q", want)
+		}
 	}
 }
 
@@ -286,6 +333,10 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("redact_file_fail_closed_and_redos_safe", func(t *testing.T) { testFyrAuditRedactFileSafety(t, scriptDir) })
 	t.Run("validate_fail_closed_fingerprint_and_all_files", func(t *testing.T) { testFyrAuditValidateFailClosed(t, scriptDir) })
 	t.Run("markdown_links_reject_outside_repo", func(t *testing.T) { testFyrAuditMarkdownOutsideRepo(t, scriptDir) })
+	t.Run("git_filter_neutralized_and_external_git", func(t *testing.T) { testFyrAuditGitFilterNeutralized(t, scriptDir) })
+	t.Run("digest_fail_closed_and_nul_scan", func(t *testing.T) { testFyrAuditDigestAndNulBypass(t, scriptDir) })
+	t.Run("pem_sameline_and_input_file_symlink", func(t *testing.T) { testFyrAuditPemAndInputFile(t, scriptDir) })
+	t.Run("markdown_nul_and_digest_redaction_and_go_env", func(t *testing.T) { testFyrAuditPreflightR2Hardening(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -373,40 +424,81 @@ func testFyrAuditADR505Refusals(t *testing.T, scriptDir string) {
 
 	cases := []struct {
 		name          string
+		home          string
 		stateDir      string
 		checkPath     string
 		existedBefore bool
 	}{
-		{"inside_root", filepath.Join(repo, "nested-state"), filepath.Join(repo, "nested-state"), false},
-		{"symlink_state_dir", linkPath, linkTarget, true},
-		{"symlink_ancestor", filepath.Join(symParent, "nested"), symParentTarget, true},
-		{"fyr_config_direct", filepath.Join(tmpHome, StateDir), filepath.Join(tmpHome, StateDir), false},
-		{"fyr_audit_root", filepath.Join(tmpHome, StateDir, "audit"), filepath.Join(tmpHome, StateDir, "audit"), false},
-		{"fyr_work_sibling", filepath.Join(tmpHome, StateDir, "work"), filepath.Join(tmpHome, StateDir, "work"), false},
-		{"agy_config_direct", filepath.Join(tmpHome, AgyRoot), filepath.Join(tmpHome, AgyRoot), false},
-		{"agy_cli_sibling", filepath.Join(tmpHome, ".gemini", "antigravity-cli"), filepath.Join(tmpHome, ".gemini", "antigravity-cli"), false},
-		{"old_state_dir", filepath.Join(tmpHome, OldStateDir), filepath.Join(tmpHome, OldStateDir), false},
-		{"real_home_audit_under_explicit_home", filepath.Join(fakeRealHome, StateDir, "audit", "sneaky-12345678"), filepath.Join(fakeRealHome, StateDir), false},
-		{"real_home_gemini_under_explicit_home", filepath.Join(fakeRealHome, ".gemini", "antigravity-cli"), filepath.Join(fakeRealHome, ".gemini"), false},
+		{"inside_root", tmpHome, filepath.Join(repo, "nested-state"), filepath.Join(repo, "nested-state"), false},
+		{"symlink_state_dir", tmpHome, linkPath, linkTarget, true},
+		{"symlink_ancestor", tmpHome, filepath.Join(symParent, "nested"), symParentTarget, true},
+		{"fyr_config_direct", tmpHome, filepath.Join(tmpHome, StateDir), filepath.Join(tmpHome, StateDir), false},
+		{"fyr_audit_root", tmpHome, filepath.Join(tmpHome, StateDir, "audit"), filepath.Join(tmpHome, StateDir, "audit"), false},
+		{"fyr_audit_depth3", tmpHome, filepath.Join(tmpHome, StateDir, "audit", "slug-12345678", "nested"), filepath.Join(tmpHome, StateDir, "audit"), false},
+		{"fyr_work_sibling", tmpHome, filepath.Join(tmpHome, StateDir, "work"), filepath.Join(tmpHome, StateDir, "work"), false},
+		{"fyr_auto_sibling", tmpHome, filepath.Join(tmpHome, StateDir, "auto"), filepath.Join(tmpHome, StateDir, "auto"), false},
+		{"agy_config_direct", tmpHome, filepath.Join(tmpHome, AgyRoot), filepath.Join(tmpHome, AgyRoot), false},
+		{"agy_cli_sibling", tmpHome, filepath.Join(tmpHome, ".gemini", "antigravity-cli"), filepath.Join(tmpHome, ".gemini", "antigravity-cli"), false},
+		{"old_state_dir", tmpHome, filepath.Join(tmpHome, OldStateDir), filepath.Join(tmpHome, OldStateDir), false},
+		{"real_home_audit_under_explicit_home", tmpHome, filepath.Join(fakeRealHome, StateDir, "audit", "sneaky-12345678"), filepath.Join(fakeRealHome, StateDir), false},
+		{"real_home_gemini_under_explicit_home", tmpHome, filepath.Join(fakeRealHome, ".gemini", "antigravity-cli"), filepath.Join(fakeRealHome, ".gemini"), false},
+		{"fs_root", tmpHome, "/", "", true},
+		{"home_ancestor", tmpHome, tmpHome, tmpHome, true},
+		{"real_home_ancestor", tmpHome, fakeRealHome, fakeRealHome, true},
+		{"repo_parent_ancestor", tmpHome, filepath.Dir(repo), "", true},
 	}
+
+	symAuditHome := evalTempDir(t)
+	symAuditTarget := evalTempDir(t)
+	if err := os.MkdirAll(filepath.Join(symAuditHome, StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symAuditTarget, filepath.Join(symAuditHome, StateDir, "audit")); err != nil {
+		t.Fatal(err)
+	}
+	cases = append(cases,
+		struct {
+			name          string
+			home          string
+			stateDir      string
+			checkPath     string
+			existedBefore bool
+		}{"symlinked_fyr_audit_child", symAuditHome, filepath.Join(symAuditHome, StateDir, "audit", "slug-12345678"), symAuditTarget, true},
+		struct {
+			name          string
+			home          string
+			stateDir      string
+			checkPath     string
+			existedBefore bool
+		}{"symlinked_fyr_audit_sibling_in_cfg", symAuditHome, filepath.Join(symAuditHome, StateDir, "other"), filepath.Join(symAuditHome, StateDir, "other"), false},
+	)
 
 	preflight := filepath.Join(scriptDir, "preflight_scan.py")
 	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
 	for _, tc := range cases {
 		out, _, code := runPyAudit(t, cleanEnv, "", preflight,
-			"--root", repo, "--home", tmpHome, "--state-dir", tc.stateDir, "--mode", "full")
+			"--root", repo, "--home", tc.home, "--state-dir", tc.stateDir, "--mode", "full")
 		assertJSONError(t, "preflight/"+tc.name, out, code)
-		assertDirUntouched(t, "preflight/"+tc.name, tc.checkPath, tc.existedBefore)
+		if tc.checkPath != "" {
+			assertDirUntouched(t, "preflight/"+tc.name, tc.checkPath, tc.existedBefore)
+		}
 
 		out, _, code = runPyAudit(t, cleanEnv, "payload\n", saveEv,
-			"--root", repo, "--home", tmpHome, "--state-dir", tc.stateDir,
+			"--root", repo, "--home", tc.home, "--state-dir", tc.stateDir,
 			"--write-state", "findings.json")
 		assertJSONError(t, "save_evidence/"+tc.name, out, code)
-		assertDirUntouched(t, "save_evidence/"+tc.name, tc.checkPath, tc.existedBefore)
+		if tc.checkPath != "" {
+			assertDirUntouched(t, "save_evidence/"+tc.name, tc.checkPath, tc.existedBefore)
+		}
+
+		out, _, code = runPyAudit(t, cleanEnv, "", validate,
+			"--root", repo, "--home", tc.home, "--state-dir", tc.stateDir)
+		assertJSONError(t, "validate/"+tc.name, out, code)
+		if tc.checkPath != "" {
+			assertDirUntouched(t, "validate/"+tc.name, tc.checkPath, tc.existedBefore)
+		}
 	}
-	out, _, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "validate_audit.py"),
-		"--root", repo, "--home", tmpHome, "--state-dir", linkPath)
-	assertJSONError(t, "validate/symlink_state_dir", out, code)
 }
 
 func testFyrAuditHappyPath(t *testing.T, scriptDir string) {
@@ -957,5 +1049,322 @@ func testFyrAuditMarkdownOutsideRepo(t *testing.T, scriptDir string) {
 	}
 	if !foundOutside {
 		t.Fatalf("expected outside_repo broken link for ../outside-exists.txt, got %+v", summary.CodeAndDocs.Broken)
+	}
+}
+
+func testFyrAuditGitFilterNeutralized(t *testing.T, scriptDir string) {
+	repo, _, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	markerDir := evalTempDir(t)
+	cleanMarker := filepath.Join(markerDir, "filter-clean-ran")
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = baseEnv
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("add", ".gitattributes")
+	runGit("commit", "-q", "-m", "add gitattributes filter")
+	sha := runGit("rev-parse", "HEAD")
+	runGit("config", "filter.evil.clean", fmt.Sprintf("touch %q; cat", cleanMarker))
+	runGit("config", "filter.evil.required", "true")
+
+	// Make a tracked file stat-dirty so git status/diff inspects content via clean filter unless neutralized.
+	oldTime := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(filepath.Join(repo, "pkg", "sample.go"), oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+	if _, err := os.Stat(cleanMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("malicious git filter.evil.clean executed during preflight_scan.py!")
+	}
+	out, errs, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "validate_audit.py"),
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir)
+	if code != 0 {
+		t.Fatalf("validate_audit.py exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if _, err := os.Stat(cleanMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("malicious git filter.evil.clean executed during validate_audit.py!")
+	}
+
+	// Repo-local git binary on PATH must be refused (exit 2 / 127), never executed.
+	gitMarker := filepath.Join(markerDir, "repo-git-ran")
+	fakeGit := filepath.Join(repo, "git")
+	if err := os.WriteFile(fakeGit, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", gitMarker)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	poisonEnv := envWithKey(cleanEnv, "PATH", repo+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, _, code = runPyAudit(t, poisonEnv, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--home", tmpHome, "--state-dir", evalTempDir(t), "--mode", "full")
+	assertJSONError(t, "preflight/repo_local_git", out, code)
+	if _, err := os.Stat(gitMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("repo-local git binary was executed!")
+	}
+}
+
+func testFyrAuditDigestAndNulBypass(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	otherRepo, _, _ := initAuditFixtureRepo(t)
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	stateDir := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	// Help text must say fixed literal, not regex/literal.
+	helpOut, _, code := runPyAudit(t, cleanEnv, "", validate, "--help")
+	if code != 0 || strings.Contains(helpOut, "regex/literal") || !strings.Contains(helpOut, "fixed literal") {
+		t.Fatalf("validate_audit.py --help must document fixed literal, not regex/literal:\n%s", helpOut)
+	}
+
+	// Clean --digest succeeds.
+	out, errs, code := runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir, "--digest")
+	if code != 0 || !strings.Contains(out, "F-01") {
+		t.Fatalf("clean --digest failed: code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+
+	// --digest must fail closed (exit 1, no finding digest) on repo_root mismatch.
+	out, _, code = runPyAudit(t, cleanEnv, "", validate, "--root", otherRepo, "--state-dir", stateDir, "--digest")
+	if code != 1 || strings.Contains(out, "Add lacks overflow guard") {
+		t.Fatalf("--digest must fail closed on repo_root mismatch: code=%d stdout=%s", code, out)
+	}
+
+	// Evidence .txt with NUL byte + secret (and NUL-split secret) must fail BOTH normal validate AND --digest.
+	nulEv := filepath.Join(stateDir, "evidence", "nul-secret.txt")
+	awsSecret := "AK" + "IA" + "0123456789ABCDEF"
+	if err := os.WriteFile(nulEv, []byte("prefix\x00"+awsSecret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir)
+	if res := parseValidateResult(t, out); code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "nul-secret.txt") {
+		t.Fatalf("expected NUL-embedded secret failure on evidence/nul-secret.txt, got code=%d res=%+v", code, res)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir, "--digest")
+	if code != 1 || strings.Contains(out, awsSecret) || strings.Contains(out, "Add lacks overflow guard") {
+		t.Fatalf("--digest must fail closed on redact_errors without printing findings: code=%d stdout=%s", code, out)
+	}
+	if err := os.WriteFile(nulEv, []byte("AK\x00"+"IA0123456789ABCDEF\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir)
+	if res := parseValidateResult(t, out); code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "nul-secret.txt") {
+		t.Fatalf("expected NUL-split secret failure on evidence/nul-secret.txt, got code=%d res=%+v", code, res)
+	}
+	if err := os.Remove(nulEv); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unexpected binary file outside pyc/ must fail validation.
+	binPath := filepath.Join(stateDir, "blob.bin")
+	if err := os.WriteFile(binPath, []byte("\x00BINARYDATA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir)
+	if res := parseValidateResult(t, out); code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "blob.bin") {
+		t.Fatalf("expected unexpected binary failure on blob.bin, got code=%d res=%+v", code, res)
+	}
+}
+
+func testFyrAuditPemAndInputFile(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+
+	beg := "-----BEG" + "IN PRIV" + "ATE KEY-----"
+	end := "-----E" + "ND PRIV" + "ATE KEY-----"
+	payload := strings.Join([]string{
+		beg,
+		"SECRET_AFTER_FIRST_BEG",
+		end + beg,
+		"SECRET_AFTER_SAMELINE_ENDBEG",
+		end,
+		"pre " + beg + " SECRET_INLINE_1 " + end + " mid " + beg,
+		"SECRET_AFTER_BEG_END_BEG",
+		end,
+	}, "\n") + "\n"
+
+	out, errs, code := runPyAudit(t, cleanEnv, payload, saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--id", "pem-sameline", "--authority", "static-tool", "--kind", "raw",
+		"--command", "scan", "--head-sha", sha)
+	if code != 0 {
+		t.Fatalf("save_evidence pem-sameline exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	saved, err := os.ReadFile(filepath.Join(stateDir, "evidence", "pem-sameline.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		"SECRET_AFTER_FIRST_BEG",
+		"SECRET_AFTER_SAMELINE_ENDBEG",
+		"SECRET_INLINE_1",
+		"SECRET_AFTER_BEG_END_BEG",
+	} {
+		if strings.Contains(string(saved), needle) {
+			t.Errorf("same-line PEM redaction leaked %s:\n%s", needle, string(saved))
+		}
+	}
+
+	// --input-file must refuse leaf symlinks and symlinked ancestor directories.
+	srcDir := evalTempDir(t)
+	realFile := filepath.Join(srcDir, "payload.txt")
+	if err := os.WriteFile(realFile, []byte("clean input\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leafLink := filepath.Join(evalTempDir(t), "leaf-link.txt")
+	if err := os.Symlink(realFile, leafLink); err != nil {
+		t.Fatal(err)
+	}
+	dirLink := filepath.Join(evalTempDir(t), "dir-link")
+	if err := os.Symlink(srcDir, dirLink); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--write-state", "from-leaf.txt", "--input-file", leafLink)
+	assertJSONError(t, "save_evidence/input_file_leaf_symlink", out, code)
+	out, _, code = runPyAudit(t, cleanEnv, "", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--write-state", "from-dir.txt", "--input-file", filepath.Join(dirLink, "payload.txt"))
+	assertJSONError(t, "save_evidence/input_file_dir_symlink", out, code)
+
+	// Symlinked cwd must NOT be whitelisted by _os_ancestor_symlinks().
+	out, _, code = runPyAuditInDir(t, dirLink, cleanEnv, "ok\n", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", filepath.Join(dirLink, "cwd-sym-state"),
+		"--write-state", "notes.txt")
+	assertJSONError(t, "save_evidence/symlinked_cwd_not_whitelisted", out, code)
+}
+
+func testFyrAuditPreflightR2Hardening(t *testing.T, scriptDir string) {
+	parentDir := evalTempDir(t)
+	repo := filepath.Join(parentDir, "repo-DIGEST_SECRET_99")
+	if err := os.MkdirAll(filepath.Join(repo, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.invalid/r2\n\ngo 1.24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "pkg", "sample.go"), []byte("package sample\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Two dirs whose names collide after redaction; each has 1 TODO -> summed to 2.
+	for _, d := range []string{"dir_COLLIDE_A", "dir_COLLIDE_B"} {
+		p := filepath.Join(repo, d)
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "a.go"), []byte("package a\n// TODO: check\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Markdown link containing %00 must not crash preflight_scan.py.
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# R2\n\n[nul](bad%00link.md)\n[ok](pkg/sample.go)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tmpHome := evalTempDir(t)
+	rf := filepath.Join(tmpHome, "redact.txt")
+	if err := os.WriteFile(rf, []byte("DIGEST_SECRET_99\nCOLLIDE_A\nCOLLIDE_B\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake go + govulncheck to verify offline Go env flags.
+	fakeBin := evalTempDir(t)
+	fakeGo := filepath.Join(fakeBin, "go")
+	fakeGovuln := filepath.Join(fakeBin, "govulncheck")
+	envDump := "#!/bin/sh\necho \"GOPROXY=$GOPROXY GOSUMDB=$GOSUMDB CGO_ENABLED=$CGO_ENABLED GOWORK=$GOWORK\"\n"
+	if err := os.WriteFile(fakeGo, []byte(envDump), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fakeGovuln, []byte(envDump), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	env := envWithoutKey(auditFixtureEnv(), "FYR_AUDIT_STATE_DIR")
+	env = envWithKey(env, "PATH", fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env = envWithKey(env, "GOVULNDB", "file:///nonexistent")
+	stateDir := filepath.Join(evalTempDir(t), "state-DIGEST_SECRET_99")
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+
+	out, errs, code := runPyAudit(t, env, "", preflight,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--redact-file", rf, "--mode", "full", "--native-tools")
+	if code != 0 {
+		t.Fatalf("preflight R2 exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if strings.Contains(out, "DIGEST_SECRET_99") {
+		t.Fatalf("preflight stdout digest leaked redacted literal:\n%s", out)
+	}
+
+	// Verify %00 link flagged invalid_target and colliding redacted int keys summed to 2.
+	pfRaw, err := os.ReadFile(filepath.Join(stateDir, "preflight-summary.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var summary struct {
+		CodeAndDocs struct {
+			Broken []struct {
+				Target string `json:"target"`
+				Reason string `json:"reason"`
+			} `json:"broken_relative_md_links"`
+			Todos map[string]int `json:"todo_fixme_hack_by_dir"`
+		} `json:"code_and_docs"`
+	}
+	if err := json.Unmarshal(pfRaw, &summary); err != nil {
+		t.Fatalf("parse summary: %v", err)
+	}
+	foundNul := false
+	for _, b := range summary.CodeAndDocs.Broken {
+		if b.Target == "bad%00link.md" && b.Reason == "invalid_target" {
+			foundNul = true
+		}
+	}
+	if !foundNul {
+		t.Fatalf("expected invalid_target for bad%%00link.md, got %+v", summary.CodeAndDocs.Broken)
+	}
+	if got := summary.CodeAndDocs.Todos["dir_[REDACTED]"]; got != 2 {
+		t.Fatalf("expected collided redacted int keys to sum to 2, got %d (%v)", got, summary.CodeAndDocs.Todos)
+	}
+
+	// Verify offline go vet and govulncheck received GOPROXY=off GOSUMDB=off CGO_ENABLED=0 GOWORK=off.
+	for _, ev := range []string{"native-go_vet.txt", "native-govulncheck.txt"} {
+		b, err := os.ReadFile(filepath.Join(stateDir, "evidence", ev))
+		if err != nil {
+			t.Fatalf("read %s: %v", ev, err)
+		}
+		for _, want := range []string{"GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0", "GOWORK=off"} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%s missing %s:\n%s", ev, want, string(b))
+			}
+		}
+	}
+
+	// With --allow-network-govulncheck, CGO_ENABLED=0 and GOWORK=off must remain set.
+	netEnv := envWithoutKey(env, "GOVULNDB")
+	out, errs, code = runPyAudit(t, netEnv, "", preflight,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir,
+		"--redact-file", rf, "--mode", "full", "--native-tools", "--allow-network-govulncheck")
+	if code != 0 {
+		t.Fatalf("preflight --allow-network-govulncheck exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	gvBytes, err := os.ReadFile(filepath.Join(stateDir, "evidence", "native-govulncheck.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"CGO_ENABLED=0", "GOWORK=off"} {
+		if !strings.Contains(string(gvBytes), want) {
+			t.Errorf("network govulncheck missing %s:\n%s", want, string(gvBytes))
+		}
 	}
 }
