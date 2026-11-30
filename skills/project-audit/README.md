@@ -40,4 +40,4 @@ Drop an optional `.agents/audit.md` in any repo (see `references/project-overrid
 
 ## External State Storage
 
-All ledgers (`coverage-ledger.json`, `findings.json`, `invariants.md`) and redacted `evidence/*.txt` handles are stored strictly **outside** the audited repo (default: `$PROJECT_AUDIT_STATE_DIR`, `$XDG_CACHE_HOME/project-audit/`, `~/.gemini/cache/project-audit/`, or `~/.cache/project-audit/`).
+All ledgers (`coverage-ledger.json`, `findings.json`, `invariants.md`) and redacted `evidence/*.txt` handles are stored strictly **outside** the audited repo (default: `$PROJECT_AUDIT_STATE_DIR`, `$XDG_CACHE_HOME/project-audit/`, or `~/.cache/project-audit/`).

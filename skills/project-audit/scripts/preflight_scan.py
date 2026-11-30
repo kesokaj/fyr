@@ -9,6 +9,10 @@ outputs saved as redacted evidence_id handles strictly outside the repo.
 
 from __future__ import annotations
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import hashlib
 import json
@@ -16,7 +20,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -68,21 +71,61 @@ TODO_RE = re.compile(r"\b(TODO|FIXME|HACK|XXX|NotImplementedError)\b")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 MD_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
 SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+GIT_SAFE_PREFIX = [
+    "git",
+    "--no-optional-locks",
+    "-c", "core.fsmonitor=false",
+    "-c", "diff.external=",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "log.showSignature=false",
+]
+MAX_REDACT_FILE_BYTES = 64 * 1024
+MAX_REDACT_LINES = 200
+MAX_REDACT_LINE_LEN = 512
 
-BUILTIN_REDACT_PATTERNS = [
-    re.compile(
-        r"-----BEG" + r"IN [A-Z0-9 ]+ PRIV" + r"ATE KEY-----[\s\S]*?"
-        + r"-----END [A-Z0-9 ]+ PRIV" + r"ATE KEY-----"
-    ),
+PEM_BEGIN_RE = re.compile(
+    r"-----BEG" + r"IN (?:[A-Z0-9 ]+ )?PRIV" + r"ATE KEY(?: BLOCK)?-----"
+)
+PEM_END_RE = re.compile(
+    r"-----E" + r"ND (?:[A-Z0-9 ]+ )?PRIV" + r"ATE KEY(?: BLOCK)?-----"
+)
+GITLEAKS_LINE_RE = re.compile(r"(?im)^(\s*(?:Finding|Sec" + r"ret)\s*:\s*).+$")
+BUILTIN_SECRET_PATTERNS = [
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bsk-[A-Za-z0-9\-_]{20,}\b"),
-    re.compile(r"\bAK" + r"IA[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)\b(authorization\s*:\s*bearer\s+)[A-Za-z0-9._\-~+/]+=*"),
-    re.compile(r"(?im)^(\s*(?:Finding|Secret)\s*:\s*).+$"),
+    re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{20,}"),
+    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
+    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
+    re.compile(
+        r"(?i)\bauthoriz" + r"ation\s*:\s*bea" + r"rer\s+(?!\[REDACTED\])[A-Za-z0-9._\-~+/]+=*"
+    ),
+    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(
+        r"\b[a-zA-Z][a-zA-Z0-9+.\-]*:" + r"//[^/\s:@]*:(?!\[REDACTED\])[^/\s@]+@[^\s/\"']+"
+    ),
+    re.compile(
+        r"(?i)\b(?:[A-Z0-9_]*_)?(?:"
+        + r"pass" + r"word|pass" + r"wd|"
+        + r"api_" + r"key|api-" + r"key|api" + r"key|"
+        + r"access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en|"
+        + r"client_" + r"sec" + r"ret|"
+        + r"tok" + r"en|sec" + r"ret"
+        + r")\s*(?<![=!<>])=(?!=)\s*(?!['\"]?\[REDACTED\])(?:\"[^\"]{3,}\"|'[^']{3,}'|[^\s,;\"']{3,})"
+    ),
 ]
 
 MAX_LIST = 25
+
+
+def sanitized_git_env() -> dict[str, str]:
+  env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+  env["GIT_TERMINAL_PROMPT"] = "0"
+  env["GIT_NO_LAZY_FETCH"] = "1"
+  return env
 
 
 def run_cmd(
@@ -90,8 +133,9 @@ def run_cmd(
     cwd: Path,
     timeout: int = 25,
     extra_env: dict[str, str] | None = None,
+    base_env: dict[str, str] | None = None,
 ) -> tuple[int, str, str]:
-  env = os.environ.copy()
+  env = base_env.copy() if base_env is not None else os.environ.copy()
   if extra_env:
     env.update(extra_env)
   try:
@@ -114,33 +158,217 @@ def run_cmd(
 
 def git_cmd(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, str]:
   return run_cmd(
-      ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", *args],
+      [*GIT_SAFE_PREFIX, *args],
       cwd=cwd,
       timeout=timeout,
+      base_env=sanitized_git_env(),
   )
 
 
-def load_redact_patterns(redact_file: str | None) -> list[re.Pattern[str]]:
-  patterns = list(BUILTIN_REDACT_PATTERNS)
-  if redact_file:
-    p = Path(redact_file).expanduser()
-    if p.is_file():
-      for line in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-          continue
-        try:
-          patterns.append(re.compile(line))
-        except re.error:
-          patterns.append(re.compile(re.escape(line)))
-  return patterns
+def _is_within(path: Path, base: Path) -> bool:
+  try:
+    path.relative_to(base)
+    return True
+  except ValueError:
+    return False
+
+
+def _collect_homes() -> list[Path]:
+  homes: list[Path] = []
+  candidates = [Path.home()]
+  try:
+    import pwd
+    candidates.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
+  except Exception:
+    pass
+  for cand in candidates:
+    try:
+      resolved = cand.expanduser().resolve()
+      if resolved not in homes:
+        homes.append(resolved)
+    except OSError:
+      pass
+  return homes
+
+
+def _find_symlink_component(raw_path: Path, checked_roots: list[Path]) -> Path | None:
+  cur = Path(raw_path.anchor) if raw_path.is_absolute() else Path.cwd()
+  for part in raw_path.parts:
+    if part == raw_path.anchor:
+      continue
+    cur = cur / part
+    if part != ".." and cur.is_symlink():
+      if len(cur.parts) > 2 or any(_is_within(cur, r) for r in checked_roots):
+        return cur
+  raw_abs = Path(os.path.abspath(str(raw_path)))
+  if raw_abs.is_symlink():
+    return raw_abs
+  for anc in raw_abs.parents:
+    if anc == anc.parent:
+      break
+    if anc.is_symlink():
+      if len(anc.parts) > 2 or any(_is_within(anc, r) for r in checked_roots):
+        return anc
+  return None
+
+
+def validate_state_dir(
+    raw_state_dir: str,
+    root: Path,
+    git_top: Path | None = None,
+) -> tuple[Path | None, str | None]:
+  raw_path = Path(raw_state_dir).expanduser()
+  repo_bases = [root.resolve()]
+  if git_top is not None and git_top.resolve() not in repo_bases:
+    repo_bases.append(git_top.resolve())
+  homes = _collect_homes()
+  bad_sym = _find_symlink_component(raw_path, homes + repo_bases)
+  if bad_sym is not None:
+    return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
+
+  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  for base in repo_bases:
+    if _is_within(state_dir, base):
+      return None, (
+          f"Refusing --state-dir inside audited repository: "
+          f"{state_dir} is inside {base}"
+      )
+
+  for h in homes:
+    if _is_within(state_dir, (h / ".gemini").resolve()):
+      return None, f"Refusing --state-dir inside sensitive Gemini directory: {state_dir}"
+    if _is_within(state_dir, (h / ".config" / "sh-agent").resolve()):
+      return None, f"Refusing --state-dir inside sensitive config directory: {state_dir}"
+    fyr_dir = (h / ".config" / "fyr").resolve()
+    fyr_audit_dir = (fyr_dir / "audit").resolve()
+    if _is_within(state_dir, fyr_dir):
+      if not (_is_within(state_dir, fyr_audit_dir) and state_dir != fyr_audit_dir):
+        return None, (
+            f"Refusing --state-dir inside protected fyr config directory "
+            f"(only strict descendants of {fyr_audit_dir} are permitted): {state_dir}"
+        )
+  return state_dir, None
+
+
+def ensure_private_dir(path: Path) -> None:
+  if path.is_symlink():
+    raise OSError(f"Refusing symlinked directory: {path}")
+  path.mkdir(mode=0o700, parents=True, exist_ok=True)
+  flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+  dfd = os.open(str(path), flags)
+  try:
+    os.fchmod(dfd, 0o700)
+  finally:
+    os.close(dfd)
+
+
+def write_private_file(path: Path, text: str) -> int:
+  if path.is_symlink():
+    raise OSError(f"Refusing symlinked target file: {path}")
+  flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+  fd = os.open(str(path), flags, 0o600)
+  try:
+    os.fchmod(fd, 0o600)
+    data = text.encode("utf-8", errors="replace")
+    with os.fdopen(fd, "wb") as fh:
+      fd = -1
+      fh.write(data)
+    return len(data)
+  finally:
+    if fd >= 0:
+      os.close(fd)
+
+
+def redact_pem_blocks(text: str) -> str:
+  if not PEM_BEGIN_RE.search(text):
+    return text
+  out: list[str] = []
+  in_pem = False
+  for line in text.splitlines(keepends=True):
+    eol = "\n" if line.endswith("\n") else ""
+    if not in_pem:
+      pos = 0
+      emitted: list[str] = []
+      while True:
+        m = PEM_BEGIN_RE.search(line, pos)
+        if not m:
+          emitted.append(line[pos:])
+          break
+        emitted.append(line[pos:m.start()])
+        m_end = PEM_END_RE.search(line, m.end())
+        if m_end:
+          emitted.append("[REDACTED]")
+          pos = m_end.end()
+        else:
+          emitted.append("[REDACTED]" + eol)
+          in_pem = True
+          break
+      out.append("".join(emitted))
+    else:
+      m_end = PEM_END_RE.search(line)
+      if m_end:
+        in_pem = False
+        suffix = line[m_end.end():]
+        if suffix.strip():
+          out.append(suffix)
+  return "".join(out)
+
+
+def load_redact_patterns(
+    redact_file: str | None,
+) -> tuple[list[re.Pattern[str]], str | None]:
+  patterns = list(BUILTIN_SECRET_PATTERNS)
+  if not redact_file:
+    return patterns, None
+  rp = Path(redact_file).expanduser()
+  if rp.is_symlink():
+    return [], f"Refusing symlinked --redact-file: {redact_file!r}"
+  try:
+    st = rp.stat()
+  except OSError as exc:
+    return [], f"Cannot read --redact-file {redact_file!r}: {exc}"
+  if not rp.is_file():
+    return [], f"--redact-file is not a regular file: {redact_file!r}"
+  if st.st_size > MAX_REDACT_FILE_BYTES:
+    return [], f"--redact-file exceeds {MAX_REDACT_FILE_BYTES} byte limit ({st.st_size} bytes)"
+  try:
+    raw_bytes = rp.read_bytes()
+  except OSError as exc:
+    return [], f"Cannot read --redact-file {redact_file!r}: {exc}"
+  if len(raw_bytes) > MAX_REDACT_FILE_BYTES:
+    return [], f"--redact-file exceeds {MAX_REDACT_FILE_BYTES} byte limit"
+  lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
+  if len(lines) > MAX_REDACT_LINES:
+    return [], f"--redact-file exceeds {MAX_REDACT_LINES} line limit ({len(lines)} lines)"
+  for idx, raw_line in enumerate(lines, start=1):
+    line = raw_line.strip()
+    if not line or line.startswith("#"):
+      continue
+    if len(line) > MAX_REDACT_LINE_LEN:
+      return [], f"--redact-file line {idx} exceeds {MAX_REDACT_LINE_LEN} char limit"
+    patterns.append(re.compile(re.escape(line)))
+  return patterns, None
 
 
 def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
-  out = text
+  out = redact_pem_blocks(text)
   for pat in patterns:
     out = pat.sub("[REDACTED]", out)
   return out
+
+
+def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
+  if isinstance(obj, str):
+    return redact_text(obj, patterns)
+  if isinstance(obj, list):
+    return [redact_obj(item, patterns) for item in obj]
+  if isinstance(obj, dict):
+    return {k: redact_obj(v, patterns) for k, v in obj.items()}
+  return obj
+
+
+def _clean_header_field(val: str) -> str:
+  return re.sub(r"[\r\n\x00]+", " ", val).strip()
 
 
 def save_evidence(
@@ -153,25 +381,30 @@ def save_evidence(
     head_sha: str | None,
     redact_patterns: list[re.Pattern[str]],
 ) -> dict[str, Any]:
-  evidence_dir.mkdir(parents=True, exist_ok=True)
+  if not SAFE_ID_RE.match(evidence_id) or ".." in evidence_id:
+    raise ValueError(f"Invalid evidence_id: {evidence_id!r}")
+  ensure_private_dir(evidence_dir)
   path = evidence_dir / f"{evidence_id}.txt"
   clean_content = redact_text(content, redact_patterns)
   clean_summary = redact_text(summary, redact_patterns)
+  safe_cmd = redact_text(_clean_header_field(command), redact_patterns)
+  safe_sha = redact_text(_clean_header_field(head_sha or "unknown"), redact_patterns)
+  safe_auth = _clean_header_field(authority)
   header = (
       f"evidence_id: {evidence_id}\n"
       f"evidence_kind: raw\n"
-      f"authority: {authority}\n"
-      f"head_sha: {head_sha or 'unknown'}\n"
-      f"command: {command}\n"
+      f"authority: {safe_auth}\n"
+      f"head_sha: {safe_sha}\n"
+      f"command: {safe_cmd}\n"
       f"captured_at: {datetime.now(timezone.utc).isoformat()}\n"
       "---\n"
   )
-  path.write_text(header + clean_content, encoding="utf-8", errors="replace")
+  nbytes = write_private_file(path, header + clean_content)
   return {
       "evidence_id": evidence_id,
-      "authority": authority,
+      "authority": safe_auth,
       "path": str(path),
-      "bytes": path.stat().st_size,
+      "bytes": nbytes,
       "summary": clean_summary,
   }
 
@@ -244,7 +477,9 @@ def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None
   ig_hash = hashlib.sha256("\0".join(sorted(ignored)).encode("utf-8")).hexdigest()
 
   # Hash working-tree diff content (catches mutations inside already-dirty tracked files)
-  rc_diff, diff_out, _ = git_cmd(["diff", "HEAD"], root)
+  rc_diff, diff_out, diff_err = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "HEAD"], root)
+  if head_sha and rc_diff != 0:
+    return {"is_git": True, "head_sha": head_sha, "error": f"git diff HEAD failed (rc={rc_diff}): {diff_err.strip()}"}
   diff_hash = (
       hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
       if rc_diff == 0
@@ -310,8 +545,8 @@ def collect_git_info(
     info["recent_commits_error"] = log_err.strip()
 
   if mode == "diff":
-    rc_d, d_names, _ = git_cmd(["diff", "--name-only", "HEAD"], root)
-    rc_s, d_stat, _ = git_cmd(["diff", "--stat", "HEAD"], root)
+    rc_d, d_names, _ = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD"], root)
+    rc_s, d_stat, _ = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"], root)
     changed = [l.strip() for l in d_names.splitlines() if l.strip()] if rc_d == 0 else []
     info["diff_changed_files_count"] = len(changed)
     info["diff_changed_files"] = changed[:MAX_LIST]
@@ -320,7 +555,7 @@ def collect_git_info(
           evidence_dir,
           "diff-stat",
           "static-tool",
-          "git diff --stat HEAD",
+          "git diff --no-ext-diff --no-textconv --stat HEAD",
           d_stat or "(no diff vs HEAD)",
           f"{len(changed)} modified file(s) vs HEAD",
           info.get("head_sha"),
@@ -328,6 +563,8 @@ def collect_git_info(
       )
 
   ledger_path = state_dir / "coverage-ledger.json"
+  if ledger_path.is_symlink():
+    return info, f"Refusing symlinked coverage-ledger.json: {ledger_path}"
   if ledger_path.exists():
     try:
       ledger = json.loads(ledger_path.read_text(encoding="utf-8", errors="replace"))
@@ -347,7 +584,14 @@ def collect_git_info(
             info["delta_error"] = f"Invalid previous_audited_sha format: {prev_sha!r}"
           else:
             rc_d, diff_out, diff_err = git_cmd(
-                ["diff", "--name-only", "--end-of-options", f"{prev_sha}..HEAD"],
+                [
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--name-only",
+                    "--end-of-options",
+                    f"{prev_sha}..HEAD",
+                ],
                 root,
             )
             if rc_d == 0:
@@ -535,10 +779,18 @@ def check_markdown_links(root: Path, path: Path, text: str) -> list[dict[str, An
       clean = unquote(target.split("#", 1)[0].split("?", 1)[0])
       if not clean:
         continue
+      root_resolved = root.resolve()
       if clean.startswith("/"):
-        resolved = (root / clean.lstrip("/")).resolve()
+        candidate = Path(os.path.normpath(str(root_resolved / clean.lstrip("/"))))
       else:
-        resolved = (path.parent / clean).resolve()
+        candidate = Path(os.path.normpath(str(path.parent / clean)))
+      if not _is_within(candidate, root_resolved):
+        broken.append({"doc": rel, "line": lineno, "target": target, "reason": "escapes_repo_root"})
+        continue
+      resolved = candidate.resolve()
+      if not _is_within(resolved, root_resolved):
+        broken.append({"doc": rel, "line": lineno, "target": target, "reason": "escapes_repo_root"})
+        continue
       if resolved.exists():
         continue
       broken.append({"doc": rel, "line": lineno, "target": target})
@@ -738,15 +990,35 @@ def collect_guardrails(root: Path, files: list[Path]) -> dict[str, Any]:
   return result
 
 
+def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
+  found = shutil.which(name)
+  if not found:
+    return None
+  raw_p = Path(found).expanduser()
+  try:
+    resolved = raw_p.resolve()
+  except OSError:
+    return None
+  raw_abs = Path(os.path.abspath(str(raw_p)))
+  for base in forbidden_bases:
+    if _is_within(resolved, base) or _is_within(raw_abs, base):
+      return None
+  return found
+
+
 def run_native_tools(
     root: Path,
     files: list[Path],
     evidence_dir: Path,
     head_sha: str | None,
     redact_patterns: list[re.Pattern[str]],
+    git_top: Path | None = None,
 ) -> dict[str, Any]:
   tools_run: list[dict[str, Any]] = []
   tools_missing: list[str] = []
+  forbidden_bases = [root.resolve()]
+  if git_top is not None and git_top.resolve() not in forbidden_bases:
+    forbidden_bases.append(git_top.resolve())
 
   go_dirs = sorted({p.parent for p in files if p.name == "go.mod"})[:5]
   py_dirs = sorted({
@@ -767,6 +1039,8 @@ def run_native_tools(
       is_leak_scanner: bool = False,
   ) -> None:
     combined = (out + ("\n" + err if err else "")).strip()
+    if is_leak_scanner and combined:
+      combined = GITLEAKS_LINE_RE.sub(r"\1[REDACTED]", combined)
     lines = [l for l in combined.splitlines() if l.strip()]
     status = "ok" if rc == 0 else ("tool_error" if rc in {124, 127} else "findings")
     if is_leak_scanner:
@@ -789,46 +1063,47 @@ def run_native_tools(
     tools_run.append(handle)
 
   if go_dirs:
-    if shutil.which("go"):
+    go_bin = resolve_host_tool("go", forbidden_bases)
+    if go_bin:
       for idx, d in enumerate(go_dirs):
-        cmd = ["go", "vet", "./..."]
+        cmd = [go_bin, "vet", "./..."]
         rc, out, err = run_cmd(
             cmd, d, timeout=30,
             extra_env={"GOFLAGS": "-mod=readonly", "GOTOOLCHAIN": "local"},
         )
         suffix = f"-{idx}" if len(go_dirs) > 1 else ""
-        record_tool(f"native-go_vet{suffix}", cmd, d, rc, out, err)
+        record_tool(f"native-go_vet{suffix}", ["go", "vet", "./..."], d, rc, out, err)
     else:
       tools_missing.append("go (stack-native)")
 
   if py_dirs:
-    if shutil.which("ruff"):
+    ruff_bin = resolve_host_tool("ruff", forbidden_bases)
+    if ruff_bin:
       for idx, d in enumerate(py_dirs):
-        cmd = ["ruff", "check", "--no-fix", "--no-cache", "."]
+        cmd = [ruff_bin, "check", "--no-fix", "--no-cache", "."]
         rc, out, err = run_cmd(cmd, d, timeout=30)
         suffix = f"-{idx}" if len(py_dirs) > 1 else ""
-        record_tool(f"native-ruff_check{suffix}", cmd, d, rc, out, err)
+        record_tool(f"native-ruff_check{suffix}", ["ruff", "check", "--no-fix", "--no-cache", "."], d, rc, out, err)
     else:
       tools_missing.append("ruff (stack-native)")
 
   if ts_dirs:
-    for idx, d in enumerate(ts_dirs):
-      local_tsc = d / "node_modules" / ".bin" / "tsc"
-      tsc_bin = str(local_tsc) if local_tsc.is_file() else shutil.which("tsc")
-      if not tsc_bin:
-        if "tsc (stack-native)" not in tools_missing:
-          tools_missing.append("tsc (stack-native)")
-        continue
-      cmd = [tsc_bin, "--noEmit", "--incremental", "false", "--composite", "false"]
-      rc, out, err = run_cmd(cmd, d, timeout=30)
-      suffix = f"-{idx}" if len(ts_dirs) > 1 else ""
-      record_tool(f"native-tsc_noemit{suffix}", cmd, d, rc, out, err)
+    tsc_bin = resolve_host_tool("tsc", forbidden_bases)
+    if tsc_bin:
+      for idx, d in enumerate(ts_dirs):
+        cmd = [tsc_bin, "--noEmit", "--incremental", "false", "--composite", "false"]
+        rc, out, err = run_cmd(cmd, d, timeout=30)
+        suffix = f"-{idx}" if len(ts_dirs) > 1 else ""
+        record_tool(f"native-tsc_noemit{suffix}", ["tsc", "--noEmit", "--incremental", "false", "--composite", "false"], d, rc, out, err)
+    else:
+      tools_missing.append("tsc (stack-native)")
 
   if js_files:
-    if shutil.which("node"):
+    node_bin = resolve_host_tool("node", forbidden_bases)
+    if node_bin:
       failures: list[str] = []
       for jf in js_files:
-        rc, out, err = run_cmd(["node", "--check", str(jf)], root, timeout=10)
+        rc, out, err = run_cmd([node_bin, "--check", "--", str(jf)], root, timeout=10)
         if rc != 0:
           failures.append(f"{jf.relative_to(root).as_posix()}: {(err or out).strip()}")
       record_tool(
@@ -843,17 +1118,19 @@ def run_native_tools(
       tools_missing.append("node (stack-native)")
 
   if sh_files:
-    if shutil.which("shellcheck"):
-      cmd = ["shellcheck", "-S", "warning", *[str(p.relative_to(root)) for p in sh_files]]
+    shellcheck_bin = resolve_host_tool("shellcheck", forbidden_bases)
+    if shellcheck_bin:
+      cmd = [shellcheck_bin, "-S", "warning", "--", *[str(p.relative_to(root)) for p in sh_files]]
       rc, out, err = run_cmd(cmd, root, timeout=30)
       record_tool("native-shellcheck", ["shellcheck", "-S", "warning", f"({len(sh_files)} files)"], root, rc, out, err)
     else:
       tools_missing.append("shellcheck (optional)")
 
-  if shutil.which("gitleaks"):
-    cmd = ["gitleaks", "detect", "--no-git", "--redact", "--no-banner"]
+  gitleaks_bin = resolve_host_tool("gitleaks", forbidden_bases)
+  if gitleaks_bin:
+    cmd = [gitleaks_bin, "detect", "--no-git", "--redact", "--no-banner"]
     rc, out, err = run_cmd(cmd, root, timeout=30)
-    record_tool("native-gitleaks_detect", cmd, root, rc, out, err, is_leak_scanner=True)
+    record_tool("native-gitleaks_detect", ["gitleaks", "detect", "--no-git", "--redact", "--no-banner"], root, rc, out, err, is_leak_scanner=True)
   else:
     tools_missing.append("gitleaks (optional)")
 
@@ -883,7 +1160,7 @@ def main() -> int:
   parser.add_argument(
       "--redact-file",
       default=None,
-      help="Optional file with one regex/literal per line to redact from evidence",
+      help="Optional file with one fixed literal per line to redact from evidence",
   )
   args = parser.parse_args()
 
@@ -898,35 +1175,36 @@ def main() -> int:
     return 2
 
   if args.state_dir:
-    state_dir = Path(args.state_dir).expanduser().resolve()
+    raw_state_dir = args.state_dir
   elif os.environ.get("PROJECT_AUDIT_STATE_DIR"):
-    state_dir = Path(os.environ["PROJECT_AUDIT_STATE_DIR"]).expanduser().resolve()
+    raw_state_dir = os.environ["PROJECT_AUDIT_STATE_DIR"]
   else:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", root.name).strip("-") or "repo"
     h = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:8]
-    xdg = os.environ.get("XDG_CACHE_HOME")
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
     if xdg:
       cache_base = Path(xdg).expanduser() / "project-audit"
-    elif (Path.home() / ".gemini").is_dir():
-      cache_base = Path.home() / ".gemini" / "cache" / "project-audit"
     else:
       cache_base = Path.home() / ".cache" / "project-audit"
-    state_dir = (cache_base / f"{slug}-{h}").resolve()
+    raw_state_dir = str(cache_base / f"{slug}-{h}")
 
-  # H2: Refuse state_dir inside the audited repo (or its git toplevel)
-  for forbidden_base in [root, *([git_top] if git_top else [])]:
-    try:
-      state_dir.relative_to(forbidden_base)
-      print(json.dumps({
-          "error": f"Refusing --state-dir inside audited repository: {state_dir} is inside {forbidden_base}"
-      }))
-      return 2
-    except ValueError:
-      pass
+  state_dir, state_err = validate_state_dir(raw_state_dir, root=root, git_top=git_top)
+  if state_err or state_dir is None:
+    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
+    return 2
+
+  redact_patterns, pat_err = load_redact_patterns(args.redact_file)
+  if pat_err:
+    print(json.dumps({"error": pat_err}))
+    return 2
 
   evidence_dir = state_dir / "evidence"
-  evidence_dir.mkdir(parents=True, exist_ok=True)
-  redact_patterns = load_redact_patterns(args.redact_file)
+  try:
+    ensure_private_dir(state_dir)
+    ensure_private_dir(evidence_dir)
+  except OSError as exc:
+    print(json.dumps({"error": f"Cannot prepare state_dir safely: {exc}"}))
+    return 2
 
   files, skipped_count, enum_err = enumerate_files(root, is_git)
   if enum_err:
@@ -954,7 +1232,7 @@ def main() -> int:
   else:
     code_docs = collect_code_and_docs(root, files)
     native = (
-        run_native_tools(root, files, evidence_dir, head_sha, redact_patterns)
+        run_native_tools(root, files, evidence_dir, head_sha, redact_patterns, git_top=git_top)
         if args.native_tools
         else {
             "tools_run": [],
@@ -978,10 +1256,12 @@ def main() -> int:
   }
 
   summary_path = state_dir / "preflight-summary.json"
-  summary_path.write_text(
-      redact_text(json.dumps(payload, indent=2), redact_patterns),
-      encoding="utf-8",
-  )
+  redacted_payload = redact_obj(payload, redact_patterns)
+  try:
+    write_private_file(summary_path, json.dumps(redacted_payload, indent=2))
+  except OSError as exc:
+    print(json.dumps({"error": f"Failed writing preflight-summary.json: {exc}"}))
+    return 2
 
   # Compact digest on stdout (<= 2 KB) so preflight itself doesn't waste tokens
   digest = {

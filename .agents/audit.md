@@ -14,7 +14,7 @@ public_saas: false
 
 ## Do-No-Harm Boundaries (Binding)
 
-- Live binary & real-home parity (`ADR-505`): never mutate real `$HOME` (`~/.config/fyr`, `~/.gemini/config`) or overwrite an installed `fyr` binary during an audit. Compare installed `fyr version` against `HEAD` read-only.
+- Live binary & real-home parity (`ADR-505`): never mutate live `~/.config/fyr/{brain.db,metrics.db,state.json,work,auto,eval}` or `~/.gemini/config`, or overwrite an installed `fyr` binary during an audit; read-only audit cache uses an external `--state-dir` or the `~/.config/fyr/audit/<slug>-<h>/` carve-out. Compare installed `fyr version` against `HEAD` read-only.
 - Scratch `--home` and dry-run first: any `fyr` write probe must pass `--home .agents/scratch/<name>` (`cmd/fyr/realhome_guard.go`); prefer `--dry-run` on `fyr install` and `fyr update`.
 - Side-effecting commands never to invoke during audit: real-home `fyr install`, `fyr uninstall`, `fyr auto`, `fyr dream`, `fyr record add`, `fyr memory add`, `fyr eval` without scratch isolation, or any systemd/launchd timer setup.
 - Temp & cache paths: store all audit state and Python bytecode strictly in external `<state_dir>` (never `/tmp`, never inside the audited checkout).
