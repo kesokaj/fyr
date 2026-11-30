@@ -65,7 +65,7 @@ Computes atomic install plans, lints customizations, and tracks `~/.config/fyr/s
 
 Implements: M6 · Spec: `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`) · Rules: `AGENTS.md` § Rules for working here
 
-- **Install plan:** `internal/harness/plan.go` installs `~/.gemini/config/{rules,skills,agents,workflows}/` (including `phase_loop.py`, `review_parallel.py`, `preflight_gate.py`), `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), and `~/.local/bin/fyr`.
+- **Install plan:** `internal/harness/plan.go` installs `~/.gemini/config/{rules,skills,agents,workflows}/` (including `phase_loop.py`, `review_parallel.py`, `preflight_gate.py`, `audit_parallel.py`, `fyr_workflow_lib.py`), `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), and `~/.local/bin/fyr`.
 - **Rebuild vs copy:** Checkout installs rebuild via `go build`. Plain copies without `.git` and release binaries copy the running binary.
 - **Lint & updates:** `internal/harness/inventory.go` and `frontmatter.go` reject flat `agents/*.md`, `> 140`-char skill descriptions, `> 1,024`-char agent descriptions, invalid names, and permission keys. Release updates verify `SHA256SUMS` over HTTPS; checkout updates refuse dirty trees.
 
@@ -253,7 +253,7 @@ Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide:
 Maps every persistent store, cache, report artifact, and transfer bundle to its governing specification.
 
 <details>
-<summary>Persistent stores, caches, reports, and transfer bundles (19 entries)</summary>
+<summary>Persistent stores, caches, reports, and transfer bundles (20 entries)</summary>
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
@@ -272,6 +272,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `~/.config/fyr/state.json` | State | Installed file manifest for `fyr install` and `fyr uninstall` | `SPEC-fyr-delivery` |
 | `~/.config/fyr/auto.json` | State | `fyr auto` switch (`enabled`) and `conversation_idle` (`1h` default) | [Dream & Auto](features/dream-and-auto.md) |
 | `~/.config/fyr/auto/` | State | `runs.json`, `auto.lock`, `auto.log`, `kickoffs/`, `drafts/`, `inputs/` | [Dream & Auto](features/dream-and-auto.md) |
+| `~/.config/fyr/audit/` | Cache | External read-only audit cache (`<slug>-<hash>/`, preserved across `fyr uninstall`, excluded from `isolate` `sandboxDirs`) | `skills/fyr-audit/SKILL.md`, `ADR-542` |
 | `~/.config/fyr/retention.json` | State | Opt-in conversation retention switch, thresholds (`2d`/`14d`), and hook caps (`0600`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/retention/` | State | `retention.lock`, `state.json`, and `retention.log` (survives `uninstall`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/models.json` | Cache | Live `agy models` + `changelog` catalog, `--bench`, `<= 10m` quotas (`0600`) | [Workflows & Build Control](features/workflows-and-build-control.md) |

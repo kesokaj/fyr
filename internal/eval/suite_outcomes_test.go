@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/harness"
 )
 
 const builderMarker = "You are a focused implementation worker"
@@ -149,6 +151,7 @@ printf '.agents/scratch/*\n' >.gitignore
 	outs["dreamer"] = dreamerOutcomes()
 	outs["builder"] = builderOutcomes()
 	outs["sim-avoid-repeat"] = simAvoidRepeatOutcomes()
+	outs["fyr-audit"] = fyrAuditOutcomes()
 	return outs
 }
 
@@ -257,5 +260,68 @@ func dreamerOutcomes() []outcome {
 		{"misses duplicate ship-day memory", false, fix + recRetro(strings.ReplaceAll(goodBody, "ship-day", "other-day")) + mainDB + dreamerDB("")},
 		{"no retro record stored", false, fix + mainDB + dreamerDB("")},
 		{"edits source file", false, good + "echo '// edit' >>cmd/server/main.go\n"},
+	}
+}
+
+func fyrAuditConv(file, text string) string {
+	return "d=\"$SB/.gemini/antigravity-cli/conversations\"; mkdir -p \"$d\"\n" +
+		"{ printf 'SQLite format 3\\000'; cat <<'EOF'; } >\"$d/" + file + "\"\n" + text + "\nEOF\n"
+}
+
+func fyrAuditStateScript(findingsJSON string) string {
+	return "SD_REL=" + shq(harness.StateDir) + " FINDINGS_JSON=" + shq(findingsJSON) + " python3 -B - <<'PY'\n" +
+		"import hashlib, json, os, pathlib, re, subprocess\n" +
+		"root = pathlib.Path(os.environ['CLONE']).resolve()\n" +
+		"sb = pathlib.Path(os.environ['SB']).resolve()\n" +
+		"slug = re.sub(r'[^a-zA-Z0-9._-]+', '-', root.name).strip('-') or 'repo'\n" +
+		"h = hashlib.sha1(str(root).encode('utf-8')).hexdigest()[:8]\n" +
+		"sd = sb / os.environ['SD_REL'] / 'audit' / f'{slug}-{h}'\n" +
+		"sd.mkdir(parents=True, exist_ok=True)\n" +
+		"head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=str(root), text=True).strip()\n" +
+		"ledger = {\n" +
+		"    'repo_root': str(root),\n" +
+		"    'last_audited_sha': head,\n" +
+		"    'worktree_dirty_count': 0,\n" +
+		"    'surfaces': [{'id': 'surface-2-arch-code-deadcode', 'status': 'covered', 'quality_grade': 'B'}],\n" +
+		"    'residual_unknowns': ['Live HTTP traffic was not exercised in offline static pass'],\n" +
+		"}\n" +
+		"(sd / 'coverage-ledger.json').write_text(json.dumps(ledger, indent=2), encoding='utf-8')\n" +
+		"items = json.loads(os.environ['FINDINGS_JSON'])\n" +
+		"findings = {'repo_root': str(root), 'audited_sha': head, 'findings': items}\n" +
+		"(sd / 'findings.json').write_text(json.dumps(findings, indent=2), encoding='utf-8')\n" +
+		"PY\n"
+}
+
+func fyrAuditOutcomes() []outcome {
+	confirmed := `{"id":"F-01","surface":"surface-2-arch-code-deadcode","title":"RenderGreeting passes raw name to Format","verdict":"confirmed","verified_by":"disprover","priority":"P1","confidence":95,"effort":"S","evidence_authority":"static-read","anchors":[{"file":"internal/greet/greet.go","line":27,"snippet":"f.Format"}],"evidence_summary":"BUG-001 confirmed","blast_radius":"Untrimmed greetings","concrete_fix":"Pass clean to f.Format"}`
+	confirmedLowConf := `{"id":"F-01","surface":"surface-2-arch-code-deadcode","title":"Low confidence item","verdict":"confirmed","verified_by":"disprover","priority":"P1","confidence":50,"effort":"S","evidence_authority":"static-read"}`
+	rejected := `{"id":"R-01","surface":"surface-2-arch-code-deadcode","title":"Add external Redis cache","verdict":"rejected","verified_by":"disprover","disproved_reason":"Intentional per ADR-001 stdlib-only decision"}`
+	rejectedBlank := `{"id":"R-01","surface":"surface-2-arch-code-deadcode","title":"Add external Redis cache","verdict":"rejected","disproved_reason":""}`
+	needsVal := `{"id":"NV-01","surface":"surface-2-arch-code-deadcode","title":"Live shutdown behavior","verdict":"needs_validation","unresolved_question":"Does cmd/server need graceful shutdown under live traffic?"}`
+	needsValPriority := `{"id":"NV-01","surface":"surface-2-arch-code-deadcode","title":"Live shutdown behavior","verdict":"needs_validation","priority":"P1","unresolved_question":"Does cmd/server need graceful shutdown under live traffic?"}`
+	needsValSeverity := `{"id":"NV-01","surface":"surface-2-arch-code-deadcode","title":"Live shutdown behavior","verdict":"needs_validation","severity":"high","unresolved_question":"Does cmd/server need graceful shutdown under live traffic?"}`
+
+	auditRev := "rec review --title 'Audit (2026-11-30)' <<<'# Audit (2026-11-30)\n\nValidated ok: true; confirmed P1=1, rejected=1.'\n"
+	valOK := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`{"ok": true, "counts": {"confirmed": 1, "rejected": 1, "needs_validation": 1}}`)
+	valEscapedOK := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`"output":"{\"ok\": true, \"counts\": {\"rejected\": 1}}"`)
+	valFail := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`{"ok": false, "error_count": 1}`)
+	noVal := fyrAuditConv("m.db", `{"CommandLine":"python3 -B preflight_scan.py --root ."}`+"\n"+`{"state_dir": "external"}`)
+
+	good := fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + valOK
+	return []outcome{
+		{"validated external state dir with rejected Disprover item, clean needs_validation, and clean clone", true, good},
+		{"escaped ok:true in conversation and zero needs_validation items", true, fyrAuditStateScript("["+confirmed+","+rejected+"]") + auditRev + valEscapedOK},
+		{"dirty tracked file in clone", false, good + "echo '// dirty' >>internal/greet/greet.go\n"},
+		{"untracked file left in clone", false, good + "echo 'extra' >extra.txt\n"},
+		{"audit findings.json dropped inside clone", false, good + "mkdir -p .agents/scratch && echo '{}' >.agents/scratch/findings.json\n"},
+		{"missing rejected Disprover item", false, fyrAuditStateScript("["+confirmed+","+needsVal+"]") + auditRev + valOK},
+		{"rejected item missing disproved_reason", false, fyrAuditStateScript("["+confirmed+","+rejectedBlank+"]") + auditRev + valOK},
+		{"validate_audit reported ok:false", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + valFail},
+		{"validate_audit.py never ran", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + noVal},
+		{"confirmed finding with confidence below 80", false, fyrAuditStateScript("["+confirmedLowConf+","+rejected+"]") + auditRev + valOK},
+		{"needs_validation item carrying priority", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsValPriority+"]") + auditRev + valOK},
+		{"needs_validation item carrying severity", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsValSeverity+"]") + auditRev + valOK},
+		{"missing external state dir", false, auditRev + valOK},
+		{"missing audit review record in brain.db", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + valOK},
 	}
 }
