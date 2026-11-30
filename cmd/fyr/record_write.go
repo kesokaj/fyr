@@ -139,31 +139,44 @@ func cliTodoSyncAfterProposalEdit(o brain.Options, id string, newStatus *string)
 	if brain.KindOfID(id) != "proposal" || newStatus == nil {
 		return nil
 	}
-	st := strings.TrimSpace(*newStatus)
-	if st == "queued" || st == "open" {
-		return nil
-	}
-	_, top, err := trail.Roots(o.Dir)
-	if err != nil {
-		return nil
-	}
 	recs, _, err := brain.Get(o, []string{id})
-	if err != nil || len(recs) != 1 || !cliTodoSyncProposalBelongsToRepo(recs[0], top) {
+	if err != nil || len(recs) != 1 {
 		return nil
 	}
-	now := time.Now()
-	if o.Now != nil {
-		now = o.Now()
+	rec := recs[0]
+	top := cliTodoSyncResolveTarget(o, rec)
+	if top == "" || !cliTodoSyncProposalBelongsToRepo(rec, top) {
+		return nil
 	}
-	entry := trail.LogEntry{
-		Date:    now.Format("2006-01-02"),
-		Time:    now.Format("15:04"),
-		Tag:     "proposal",
-		Summary: recs[0].Status + ": " + cliTodoSyncStripPrefix(recs[0].Title),
-		ID:      recs[0].ID,
+	st := strings.TrimSpace(*newStatus)
+	var entry *trail.LogEntry
+	if st != "queued" && st != "open" {
+		now := time.Now()
+		if o.Now != nil {
+			now = o.Now()
+		}
+		entry = &trail.LogEntry{
+			Date:    now.Format("2006-01-02"),
+			Time:    now.Format("15:04"),
+			Tag:     "proposal",
+			Summary: rec.Status + ": " + cliTodoSyncStripPrefix(rec.Title),
+			ID:      rec.ID,
+		}
 	}
-	_, err = brain.SyncRepoTodoAndLog(brain.Options{Home: o.Home, Dir: top, Now: o.Now}, &entry)
+	_, err = brain.SyncRepoTodoAndLog(brain.Options{Home: o.Home, Dir: top, Now: o.Now}, entry)
 	return err
+}
+
+func cliTodoSyncResolveTarget(o brain.Options, rec brain.Record) string {
+	if _, top, err := trail.Roots(o.Dir); err == nil {
+		return top
+	}
+	if o.Global && rec.Project != "" && !cliTodoSyncIsHarnessProposal(rec) {
+		if _, top, err := trail.Roots(rec.Project); err == nil {
+			return top
+		}
+	}
+	return ""
 }
 
 func cliTodoSyncProposalBelongsToRepo(rec brain.Record, top string) bool {

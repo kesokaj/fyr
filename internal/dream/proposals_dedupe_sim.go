@@ -17,6 +17,7 @@ const (
 	appliedSkillCooldown      = 7 * 24 * time.Hour
 	closedProposalCooldown    = 14 * 24 * time.Hour
 	proposalSimilarityMinimum = 0.65
+	memoryDescJaccardMinimum  = 0.55
 )
 
 var dreamDedupePrefixes = []string{
@@ -129,8 +130,9 @@ func MatchesActiveMemory(home, project, target, title string, now time.Time) (st
 }
 
 type dreamMemoryEntry struct {
-	id        string
-	matchText string
+	id   string
+	slug string
+	desc string
 }
 
 func dreamDedupeStripPrefix(title string) string {
@@ -145,11 +147,56 @@ func dreamDedupeStripPrefix(title string) string {
 
 func dreamDedupeMatchMemoryList(title string, mems []dreamMemoryEntry) (string, bool) {
 	for _, m := range mems {
-		if ProposalTitlesMatch(title, m.matchText) {
+		if dreamMemoryMatch(title, m) {
 			return m.id, true
 		}
 	}
 	return "", false
+}
+
+func dreamMemoryMatch(title string, m dreamMemoryEntry) bool {
+	stripped := dreamDedupeStripPrefix(title)
+	if stripped != "" {
+		if stripped == strings.ToLower(strings.TrimSpace(m.desc)) ||
+			(m.slug != "" && stripped == strings.ToLower(strings.TrimSpace(m.slug))) {
+			return true
+		}
+	}
+	ta := trail.NormalizeProposalTokens(title)
+	if len(ta) < 3 {
+		return false
+	}
+	if ts := trail.NormalizeProposalTokens(m.slug); len(ts) >= 3 {
+		inter := dreamTokenIntersection(ta, ts)
+		if inter >= 3 && float64(inter)/float64(min(len(ta), len(ts))) >= proposalSimilarityMinimum {
+			return true
+		}
+	}
+	if td := trail.NormalizeProposalTokens(m.desc); len(td) >= 3 {
+		inter := dreamTokenIntersection(ta, td)
+		union := len(ta) + len(td) - inter
+		if inter >= 3 && float64(inter)/float64(union) >= memoryDescJaccardMinimum {
+			return true
+		}
+	}
+	return false
+}
+
+func dreamTokenIntersection(a, b []string) int {
+	inter := 0
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] == b[j]:
+			inter++
+			i++
+			j++
+		case a[i] < b[j]:
+			i++
+		default:
+			j++
+		}
+	}
+	return inter
 }
 
 func dreamDedupeActiveMemories(home, project string, now time.Time) (globalMems, projMems []dreamMemoryEntry) {
@@ -165,12 +212,12 @@ func dreamDedupeActiveMemories(home, project string, now time.Time) (globalMems,
 	for _, r := range recs {
 		if r.Scope == "" {
 			if dreamDedupeMemoryActive(r, "", now) {
-				globalMems = append(globalMems, dreamMemoryEntry{id: r.ID, matchText: dreamDedupeMemoryText(r)})
+				globalMems = append(globalMems, dreamNewMemoryEntry(r))
 			}
 			continue
 		}
 		if dreamDedupeProjectMatches(r, home, project, projRepoID) && dreamDedupeMemoryActive(r, dreamDedupeMemoryTop(project, r.Scope), now) {
-			projMems = append(projMems, dreamMemoryEntry{id: r.ID, matchText: dreamDedupeMemoryText(r)})
+			projMems = append(projMems, dreamNewMemoryEntry(r))
 		}
 	}
 	return globalMems, projMems
@@ -224,12 +271,12 @@ func dreamDedupeMemoryActive(r brain.Record, top string, now time.Time) bool {
 	return brain.ComputeMemoryValidity(top, r, 0, now) >= brain.MinActiveValidity
 }
 
-func dreamDedupeMemoryText(r brain.Record) string {
-	slug := strings.TrimPrefix(r.ID, "MEMORY-")
-	if slug == "" {
-		return r.Title
+func dreamNewMemoryEntry(r brain.Record) dreamMemoryEntry {
+	slug := ""
+	if strings.HasPrefix(r.ID, "MEMORY-") {
+		slug = strings.TrimPrefix(r.ID, "MEMORY-")
 	}
-	return slug + " " + r.Title
+	return dreamMemoryEntry{id: r.ID, slug: slug, desc: r.Title}
 }
 
 func (c *appliedDedupeContext) shouldSuppressApplied(rec brain.Record, sha, origSignal string) bool {

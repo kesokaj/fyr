@@ -1,11 +1,14 @@
 package dream
 
 import (
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -55,31 +58,107 @@ func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.L
 	return todoSyncWriteAndCommit(home, top, headBefore, now, logEntry)
 }
 
+type todoSyncSnapshot struct {
+	existed bool
+	perm    os.FileMode
+	data    []byte
+}
+
 func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntry *trail.LogEntry) (TodoLogSyncResult, error) {
+	snaps := todoSyncCaptureSnapshots(top, []string{"TODO.md", "LOG.md"})
 	syncRes, err := brain.SyncRepoTodoAndLog(brain.Options{
 		Home: home,
 		Dir:  top,
 		Now:  func() time.Time { return now },
 	}, logEntry)
 	if err != nil {
+		todoSyncRestoreSnapshots(top, snaps, []string{"TODO.md", "LOG.md"})
 		return TodoLogSyncResult{Root: top}, err
 	}
-	if syncRes.Skipped != "" {
+	paths := todoSyncChangedPaths(syncRes)
+	if syncRes.Skipped != "" || len(paths) == 0 {
 		return TodoLogSyncResult{Root: top, Skipped: syncRes.Skipped}, nil
 	}
-	paths := todoSyncChangedPaths(syncRes)
-	if len(paths) == 0 {
-		return TodoLogSyncResult{Root: top}, nil
-	}
 	if skip := todoSyncVerifyBeforeCommit(top, headBefore, paths); skip != "" {
-		return TodoLogSyncResult{
-			Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged, Skipped: skip,
-		}, nil
+		todoSyncRestoreSnapshots(top, snaps, paths)
+		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
-	if err := todoSyncCommitPaths(top, paths); err != nil {
-		return TodoLogSyncResult{Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged}, err
+	if err := todoSyncCommitPaths(top, headBefore, paths); err != nil {
+		todoSyncRollbackIndexAndFiles(top, snaps, paths)
+		return TodoLogSyncResult{Root: top}, err
 	}
 	return TodoLogSyncResult{Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged, Committed: true}, nil
+}
+
+func todoSyncCaptureSnapshots(top string, names []string) map[string]todoSyncSnapshot {
+	out := make(map[string]todoSyncSnapshot, len(names))
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return out
+	}
+	defer fsRoot.Close()
+	for _, name := range names {
+		fi, err := fsRoot.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			out[name] = todoSyncSnapshot{existed: false}
+			continue
+		}
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		f, err := fsRoot.Open(name)
+		if err != nil {
+			continue
+		}
+		data, rerr := io.ReadAll(f)
+		_ = f.Close()
+		if rerr == nil {
+			out[name] = todoSyncSnapshot{existed: true, perm: fi.Mode().Perm(), data: data}
+		}
+	}
+	return out
+}
+
+func todoSyncRestoreSnapshots(top string, snaps map[string]todoSyncSnapshot, paths []string) {
+	if len(snaps) == 0 {
+		return
+	}
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return
+	}
+	defer fsRoot.Close()
+	for _, p := range paths {
+		snap, ok := snaps[p]
+		if !ok {
+			continue
+		}
+		if !snap.existed {
+			_ = fsRoot.Remove(p)
+			continue
+		}
+		perm := snap.perm
+		if perm == 0 {
+			perm = 0o644
+		}
+		f, err := fsRoot.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+		if err != nil {
+			continue
+		}
+		_, _ = f.Write(snap.data)
+		_ = f.Close()
+	}
+}
+
+func todoSyncRollbackIndexAndFiles(top string, snaps map[string]todoSyncSnapshot, paths []string) {
+	for _, p := range paths {
+		if _, err := todoSyncGitBytes(top, nil, "cat-file", "-e", "HEAD:"+p); err == nil {
+			_, _ = todoSyncGitBytes(top, nil, "reset", "-q", "HEAD", "--", p)
+		} else {
+			_, _ = todoSyncGitBytes(top, nil, "update-index", "--force-remove", "--", p)
+		}
+	}
+	todoSyncRestoreSnapshots(top, snaps, paths)
 }
 
 func todoSyncChangedPaths(res brain.TodoSyncResult) []string {
@@ -173,10 +252,72 @@ func todoSyncVerifyBeforeCommit(top, headBefore string, paths []string) string {
 	if err != nil || headNow != headBefore {
 		return "checkout moved"
 	}
-	if !todoSyncIndexEmpty(top) || !todoSyncUntrackedAllowed(top, paths) {
+	if !todoSyncIndexEmpty(top) || !todoSyncUntrackedAllowed(top, paths) || !todoSyncOtherTrackedClean(top, paths) {
 		return "checkout moved"
 	}
 	return todoSyncVerifyRegularPaths(top, paths)
+}
+
+func todoSyncOtherTrackedClean(top string, skipPaths []string) bool {
+	tree, err := todoSyncGitBytes(top, nil, "ls-tree", "-r", "-z", "--full-tree", "HEAD")
+	if err != nil {
+		return false
+	}
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return false
+	}
+	defer fsRoot.Close()
+	checkPaths, wantBlobs, ok := todoSyncCollectTracked(fsRoot, tree, skipPaths)
+	if !ok {
+		return false
+	}
+	return todoSyncCheckHashesNoFilter(top, checkPaths, wantBlobs)
+}
+
+func todoSyncCollectTracked(fsRoot *os.Root, tree []byte, skipPaths []string) (paths, blobs []string, ok bool) {
+	for _, rec := range strings.Split(string(tree), "\x00") {
+		meta, p, cut := strings.Cut(rec, "\t")
+		f := strings.Fields(meta)
+		if !cut || len(f) != 3 || slices.Contains(skipPaths, p) || f[0] == "160000" {
+			continue
+		}
+		info, err := fsRoot.Lstat(filepath.FromSlash(p))
+		if err != nil {
+			return nil, nil, false
+		}
+		if f[0] == "120000" {
+			if info.Mode()&os.ModeSymlink == 0 {
+				return nil, nil, false
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || strings.ContainsAny(p, "\n\r") || strings.HasPrefix(p, `"`) {
+			return nil, nil, false
+		}
+		paths, blobs = append(paths, p), append(blobs, f[2])
+	}
+	return paths, blobs, true
+}
+
+func todoSyncCheckHashesNoFilter(top string, paths, wantBlobs []string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+	out, err := todoSyncGitStdin(top, strings.NewReader(strings.Join(paths, "\n")+"\n"), "hash-object", "--no-filters", "--stdin-paths")
+	if err != nil {
+		return false
+	}
+	got := strings.Fields(string(bytes.TrimSpace(out)))
+	if len(got) != len(paths) {
+		return false
+	}
+	for i := range paths {
+		if got[i] != wantBlobs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func todoSyncVerifyRegularPaths(top string, paths []string) string {
@@ -211,10 +352,11 @@ func todoSyncUntrackedAllowed(top string, allowed []string) bool {
 	return true
 }
 
-func todoSyncCommitPaths(top string, paths []string) error {
-	addArgs := append([]string{"add", "--"}, paths...)
-	if _, err := todoSyncGitBytes(top, nil, addArgs...); err != nil {
-		return err
+func todoSyncCommitPaths(top, headBefore string, paths []string) error {
+	for _, p := range paths {
+		if err := todoSyncStagePathNoFilter(top, p); err != nil {
+			return err
+		}
 	}
 	stagedOut, err := todoSyncGitBytes(top, nil, "diff-index", "--cached", "--name-only", "-z", "HEAD")
 	if err != nil {
@@ -222,6 +364,10 @@ func todoSyncCommitPaths(top string, paths []string) error {
 	}
 	if !todoSyncStagedOnly(stagedOut, paths) {
 		return errors.New("unexpected paths staged for TODO/LOG sync")
+	}
+	treeOut, err := todoSyncGitBytes(top, nil, "write-tree")
+	if err != nil {
+		return err
 	}
 	userName := cmp.Or(todoSyncGitConfig(top, "user.name"), "fyr")
 	userEmail := cmp.Or(todoSyncGitConfig(top, "user.email"), "fyr@localhost")
@@ -231,9 +377,63 @@ func todoSyncCommitPaths(top string, paths []string) error {
 		"GIT_COMMITTER_NAME=" + userName,
 		"GIT_COMMITTER_EMAIL=" + userEmail,
 	}
-	commitArgs := append([]string{"commit", "--no-verify", "-m", todoSyncCommitSubject, "--"}, paths...)
-	_, err = todoSyncGitBytes(top, env, commitArgs...)
+	commitOut, err := todoSyncGitBytes(top, env, "commit-tree", strings.TrimSpace(string(treeOut)), "-p", headBefore, "-m", todoSyncCommitSubject)
+	if err != nil {
+		return err
+	}
+	commitOID := strings.TrimSpace(string(commitOut))
+	_, err = todoSyncGitBytes(top, env, "update-ref", "-m", "commit: "+todoSyncCommitSubject, "refs/heads/main", commitOID, headBefore)
 	return err
+}
+
+func todoSyncStagePathNoFilter(top, p string) error {
+	if _, err := todoSyncGitBytes(top, nil, "ls-files", "--error-unmatch", "--", p); err != nil {
+		if ignored, ierr := todoSyncPathIgnored(top, p); ierr != nil {
+			return ierr
+		} else if ignored {
+			return fmt.Errorf("git stage %s: path is ignored", p)
+		}
+	}
+	fsRoot, err := os.OpenRoot(top)
+	if err != nil {
+		return err
+	}
+	defer fsRoot.Close()
+	f, err := fsRoot.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s is not a regular file", trail.ErrStampNotRegular, p)
+	}
+	mode := "100644"
+	if fi.Mode()&0o111 != 0 {
+		mode = "100755"
+	}
+	oidOut, err := todoSyncGitStdin(top, f, "hash-object", "--no-filters", "-w", "--stdin")
+	if err != nil {
+		return err
+	}
+	oid := strings.TrimSpace(string(oidOut))
+	_, err = todoSyncGitBytes(top, nil, "update-index", "--add", "--cacheinfo", mode+","+oid+","+p)
+	return err
+}
+
+func todoSyncPathIgnored(top, p string) (bool, error) {
+	_, err := todoSyncGitBytes(top, nil, "check-ignore", "-q", "--", p)
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
 }
 
 func todoSyncStagedOnly(stagedOut []byte, allowed []string) bool {
@@ -261,14 +461,25 @@ func todoSyncGitLine(top string, args ...string) (string, error) {
 }
 
 func todoSyncGitBytes(top string, extraEnv []string, args ...string) ([]byte, error) {
+	return todoSyncGitRun(top, nil, extraEnv, args...)
+}
+
+func todoSyncGitStdin(top string, stdin io.Reader, args ...string) ([]byte, error) {
+	return todoSyncGitRun(top, stdin, nil, args...)
+}
+
+func todoSyncGitRun(top string, stdin io.Reader, extraEnv []string, args ...string) ([]byte, error) {
 	base := []string{
 		"--no-replace-objects",
 		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.attributesFile=",
 		"-c", "core.commitGraph=false",
 		"-c", "commit.gpgsign=false",
 		"-c", "tag.gpgSign=false",
 	}
+	base = append(base, todoSyncFilterOverrideArgs(top)...)
 	cmd := trail.Command(top, append(base, args...)...)
+	cmd.Stdin = stdin
 	cmd.Env = append(append(cmd.Env, "GIT_GRAFT_FILE="+os.DevNull, "GIT_TERMINAL_PROMPT=0"), extraEnv...)
 	out, err := cmd.Output()
 	if err != nil {
@@ -277,7 +488,27 @@ func todoSyncGitBytes(top string, extraEnv []string, args ...string) ([]byte, er
 		if errors.As(err, &ee) {
 			stderr = strings.TrimSpace(string(ee.Stderr))
 		}
-		return out, fmt.Errorf("git %s: %v: %s", strings.Join(args, " "), err, stderr)
+		return out, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, stderr)
 	}
 	return out, nil
+}
+
+func todoSyncFilterOverrideArgs(top string) []string {
+	out, err := trail.Command(top, "--no-replace-objects", "config", "--name-only", "--get-regexp", `^filter\..*\.(clean|process|smudge|required)$`).Output()
+	if err != nil && len(out) == 0 {
+		return nil
+	}
+	var args []string
+	for _, raw := range strings.Split(string(out), "\n") {
+		k := strings.TrimSpace(raw)
+		if k == "" {
+			continue
+		}
+		if strings.HasSuffix(strings.ToLower(k), ".required") {
+			args = append(args, "-c", k+"=false")
+		} else {
+			args = append(args, "-c", k+"=")
+		}
+	}
+	return args
 }

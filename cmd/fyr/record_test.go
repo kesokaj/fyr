@@ -565,6 +565,22 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo after edit: out=%q err=%v", out, err)
 	}
 
+	// 4a. Reopen rejected proposal via record edit: restores TODO.md without writing a closure LOG.md entry.
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "queued", "--global", "--home", home); err != nil {
+		t.Fatalf("reopen proposal: %q %v", out, err)
+	}
+	todoReopened, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
+	if !strings.Contains(string(todoReopened), propID) {
+		t.Fatalf("reopened proposal missing from TODO.md:\n%s", string(todoReopened))
+	}
+	logReopened, _ := os.ReadFile(filepath.Join(root, "LOG.md"))
+	if count := strings.Count(string(logReopened), "[proposal]"); count != 1 {
+		t.Fatalf("reopen wrote unexpected [proposal] log entry (count=%d):\n%s", count, string(logReopened))
+	}
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
+		t.Fatalf("re-reject proposal: %q %v", out, err)
+	}
+
 	// 4b. Direct brain.Edit closure clears TODO.md on subsequent sync-todo (TODO.md updated).
 	prop2ID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Second rule.\n",
 		"record", "add", "proposal", "--global", "--project", root, "--title", "Dream, project — second rule", "--home", home)

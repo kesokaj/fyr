@@ -120,10 +120,15 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 			Body:  "Target: project   Kind: rule   File: AGENTS.md\n\n    Enforce ranged reads.\n",
 		}, 0)
 
-		// Unrelated proposal (similarity < 0.65) stays kept.
+		// Unrelated proposal (similarity < 0.65) stays kept, including short 4-token
+		// titles sharing common words from a long MEMORY-* description paragraph.
 		assertDedupeKept(t, home, proj, brain.Proposal{
 			Title: "Dream, project — Add timeout metrics for database migration scripts",
 			Body:  "Target: project   Kind: rule   File: AGENTS.md\n\n    Log slow migrations.\n",
+		}, 1)
+		assertDedupeKept(t, home, proj, brain.Proposal{
+			Title: "Dream, project — Review builds on markdown files",
+			Body:  "Target: project   Kind: rule   File: AGENTS.md\n\n    Check markdown lint.\n",
 		}, 1)
 	})
 
@@ -210,6 +215,17 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		assertDedupeKept(t, home, proj, brain.Proposal{
 			Title: "Dream, harness — go",
 			Body:  "Target: harness\n\n    go\n",
+		}, 1)
+
+		// Distinct ActionScope keeps same-Signal proposals separate in dream dedup.
+		seedDreamProposal(t, home, proj,
+			"Dream, harness — Fix structural regression in code files",
+			"Target: harness\nSignal: sig:global:struct_reg\nActionScope: propose_only\n\n    Propose only.\n",
+			"queued", refNow.Add(-time.Hour),
+		)
+		assertDedupeKept(t, home, proj, brain.Proposal{
+			Title: "Dream, harness — Fix structural regression in code files",
+			Body:  "Target: harness   Kind: skill   File: skills/struct/SKILL.md\nSignal: sig:global:struct_reg\nActionScope: auto_skill\n\n    Skill edit.\n",
 		}, 1)
 	})
 }
@@ -441,6 +457,63 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		}
 		if logText := read(t, filepath.Join(conf, "dream.log")); !strings.Contains(logText, "todo-sync") {
 			t.Errorf("dream.log missing per-project todo-sync error:\n%s", logText)
+		}
+	})
+
+	t.Run("git-clean-filter-not-executed-and-commit-error-rolls-back", func(t *testing.T) {
+		home := t.TempDir()
+		repo := initDreamSyncRepo(t, true)
+		pwned := filepath.Join(repo, "PWNED")
+		if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.md filter=evil\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repo, "git", "add", ".gitattributes")
+		run(t, repo, "git", "commit", "-q", "-m", "add gitattributes")
+		run(t, repo, "git", "config", "filter.evil.clean", "sh -c 'touch "+pwned+"; exit 1'")
+
+		seedDreamProposal(t, home, repo,
+			"Dream, project — Avoid executing repo clean filters",
+			"Target: project   Kind: rule   File: AGENTS.md\n\n    Use hash-object --no-filters.\n",
+			"queued", refNow,
+		)
+		res, err := SyncCleanMainTodoAndLog(home, repo, refNow, &trail.LogEntry{
+			Date: "2026-11-30", Time: "10:05", Tag: "dream", Summary: "filter bypass check", ID: "PROPOSAL-filter",
+		})
+		if err != nil || !res.Committed {
+			t.Fatalf("SyncCleanMainTodoAndLog with repo clean filter failed: res=%+v err=%v", res, err)
+		}
+		if _, statErr := os.Stat(pwned); !os.IsNotExist(statErr) {
+			t.Fatalf("repo clean filter executed during sync: %s exists", pwned)
+		}
+
+		// Ignored LOG.md aborts staging and rolls back TODO.md + LOG.md cleanly.
+		repoIgn := initDreamSyncRepo(t, true)
+		if err := os.WriteFile(filepath.Join(repoIgn, ".gitignore"), []byte("LOG.md\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		run(t, repoIgn, "git", "add", ".gitignore")
+		run(t, repoIgn, "git", "commit", "-q", "-m", "ignore LOG.md")
+		todoOrig, _ := os.ReadFile(filepath.Join(repoIgn, "TODO.md"))
+		seedDreamProposal(t, home, repoIgn,
+			"Dream, project — Rollback on ignored LOG.md",
+			"Target: project   Kind: rule   File: AGENTS.md\n\n    Rollback.\n",
+			"queued", refNow,
+		)
+		resIgn, errIgn := SyncCleanMainTodoAndLog(home, repoIgn, refNow, &trail.LogEntry{
+			Date: "2026-11-30", Time: "10:05", Tag: "dream", Summary: "ignored log rollback", ID: "PROPOSAL-ign",
+		})
+		if errIgn == nil || resIgn.Committed {
+			t.Fatalf("expected staging error for ignored LOG.md, got res=%+v err=%v", resIgn, errIgn)
+		}
+		todoAfterRollback, _ := os.ReadFile(filepath.Join(repoIgn, "TODO.md"))
+		if !bytes.Equal(todoOrig, todoAfterRollback) {
+			t.Errorf("TODO.md not rolled back after commit failure:\n%s", string(todoAfterRollback))
+		}
+		if _, err := os.Stat(filepath.Join(repoIgn, "LOG.md")); !os.IsNotExist(err) {
+			t.Errorf("newly created LOG.md not removed after commit failure")
+		}
+		if dirty, derr := trail.Dirty(repoIgn); derr != nil || dirty {
+			t.Errorf("repo dirty after rollback: dirty=%v err=%v", dirty, derr)
 		}
 	})
 }

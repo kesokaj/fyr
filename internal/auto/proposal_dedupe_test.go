@@ -347,6 +347,15 @@ func TestProposalDedupeClosedAndMemory(t *testing.T) {
 		}); err != nil || !created {
 			t.Fatalf("low-validity memory suppressed proposal: created=%v err=%v", created, err)
 		}
+		// Unrelated short 4-token title sharing common words with long MEMORY-* description stays kept.
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Review builds on markdown files",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Check markdown.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("unrelated short proposal false-suppressed by long memory description: created=%v err=%v", created, err)
+		}
 	})
 
 	t.Run("rejected-applied-sim-and-open-dream-dedup", func(t *testing.T) {
