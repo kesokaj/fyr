@@ -9,6 +9,7 @@ argument-hint: "[target] [--code|--security|--simplify|--docs|--prompts|--tests|
 - **Never self-review or edit without `--fix`:** Parse one scope class, check for shadowing project review agents, dispatch independent read-only subagents in parallel (`review_parallel.py` for 2+ lenses), and merge findings FAIL-first.
 - **Cross-family & guarded `pro`:** `PreToolUse` upgrades guarded lenses (`reviewer`, `security`, `verifier`) on fast/orchestrator turns; `review_parallel.py` routes cross-family via `fyr models --pick judge --json`; `--code` and `--docs` share one dispatch.
 - **Fix loop (`--fix`):** Main agent applies edits (capped at 2 rounds); security medium+ findings require Round 2 resume; every acted report gets `## Outcome`.
+- **Routing:** Use `/fyr-review` for diffs, PRs, named paths, `--fix`, `--judge`, and `--resume`; use `/fyr-audit` for whole-repo deep audits with adaptive depth, Harness Pack, and cross-family Disprover.
 - **References:** Load `references/lens-briefs.md` (verbatim `--docs`, `--prompts`, `--resume` briefs & `review_parallel.py` args) and `references/fix-and-record.md` (rounds, rebuttals, `## Outcome`, `--fix` loop).
 
 ```

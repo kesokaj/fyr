@@ -61,20 +61,25 @@ func TestPushStepsRunTheTrailerCheck(t *testing.T) {
 
 // TestWorkflowSkillsCarryNoStaleNames pins structural format contracts (ADR-062
 // agent paths, one Session form, folded feedback-log retirement under ADR-537 D6,
-// and research/spec/requirements ownership boundaries).
+// retired fyr-harness-audit under ADR-542, and research/spec/requirements
+// ownership boundaries).
 func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
 	if _, err := os.Stat("skills/fyr-feedback-log/SKILL.md"); !os.IsNotExist(err) {
 		t.Errorf("skills/fyr-feedback-log/SKILL.md must be removed after folding into fyr-project-memory (err=%v)", err)
 	}
+	if _, err := os.Stat("skills/fyr-harness-audit/SKILL.md"); !os.IsNotExist(err) {
+		t.Errorf("skills/fyr-harness-audit/SKILL.md must be removed after retiring into fyr-audit (err=%v)", err)
+	}
 	gone := map[string][]string{
-		"skills/fyr-retro/SKILL.md":                    {"`agents/<name>.md`", "`.agents/agents/<name>.md`", "fyr-feedback-log"},
-		"skills/fyr-harness-audit/references/areas.md": {"derive.go", "`agents/*.md`", "fyr-feedback-log"},
-		"skills/fyr-handoff/SKILL.md":                  {"Resume Protocol", "either vendor", "Session ID", "fyr-feedback-log"},
-		"skills/fyr-dream/SKILL.md":                    {"fyr-feedback-log"},
-		"skills/fyr-project-memory/SKILL.md":           {"fyr-feedback-log"},
-		"context/AGENTS.md":                            {"fyr-feedback-log"},
-		"README.md":                                    {"fyr-feedback-log"},
-		"features/workflows-and-build-control.md":      {"fyr-feedback-log"},
+		"skills/fyr-retro/SKILL.md":                   {"`agents/<name>.md`", "`.agents/agents/<name>.md`", "fyr-feedback-log"},
+		"skills/fyr-audit/references/harness-pack.md": {"derive.go", "`agents/*.md`", "fyr-feedback-log", "fyr-harness-audit"},
+		"skills/fyr-handoff/SKILL.md":                 {"Resume Protocol", "either vendor", "Session ID", "fyr-feedback-log"},
+		"skills/fyr-dream/SKILL.md":                   {"fyr-feedback-log"},
+		"skills/fyr-project-memory/SKILL.md":          {"fyr-feedback-log"},
+		"skills/fyr-review/SKILL.md":                  {"fyr-harness-audit"},
+		"context/AGENTS.md":                           {"fyr-feedback-log"},
+		"README.md":                                   {"fyr-feedback-log"},
+		"features/workflows-and-build-control.md":     {"fyr-feedback-log"},
 	}
 	for path, words := range gone {
 		text := readSkill(t, path)
@@ -111,6 +116,9 @@ func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
 	}
 	if !strings.Contains(readSkill(t, "skills/fyr-retro/SKILL.md"), "<name>/agent.md") {
 		t.Error("retro's subagent row does not name <name>/agent.md")
+	}
+	if !strings.Contains(readSkill(t, "skills/fyr-review/SKILL.md"), "/fyr-audit") {
+		t.Error("skills/fyr-review/SKILL.md missing routing note distinguishing /fyr-review from /fyr-audit")
 	}
 }
 
@@ -549,6 +557,9 @@ func TestV910SkillDietNoSecretPatterns(t *testing.T) {
 		"skills/fyr-retro/references/sources-and-harness.md",
 		"skills/fyr-retro/references/record-and-apply.md",
 		"skills/fyr-project-memory/SKILL.md",
+		"skills/fyr-audit/SKILL.md",
+		"skills/fyr-audit/references/harness-pack.md",
+		"skills/project-audit/SKILL.md",
 		"skills/golang/SKILL.md",
 		"skills_text_test.go",
 	}

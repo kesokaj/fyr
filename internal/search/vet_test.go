@@ -573,7 +573,7 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		}
 	}
 
-	// 3. Dynamic coverage of all 34 installed skills + synthetic 35th skill.
+	// 3. Dynamic coverage of all 35 installed skills + synthetic 36th skill.
 	probes := []struct {
 		want   string
 		prompt string
@@ -589,13 +589,13 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		{"frontend-slate-ui", "Build Angular 20 UI with SlateUI directives and ng-primitives Signals", IntentTask, []string{"app.component.ts"}},
 		{"frontend-ui-economist", "Design an editorial plain HTML SVG chart report with white-space checks", IntentTask, []string{"report.html"}},
 		{"frontend-ui-modern", "Build a modern React Tailwind shadcn dashboard mockup", IntentTask, []string{"App.tsx"}},
+		{"fyr-audit", "Run /fyr-audit --reaudit with Harness Pack and cross-family Disprover", IntentReview, nil},
 		{"fyr-auto", "This is a Kickoff written by fyr auto: follow unattended worker risk rubric and drafts JSONL", IntentTask, nil},
 		{"fyr-bug", "Fix failing parser crash with goldfish diagnosis and BUG record", IntentBug, nil},
 		{"fyr-dream", "Run /fyr-dream interactive memory consolidation and assign verdicts", IntentTask, nil},
 		{"fyr-feature", "Plan phased feature recon with cold-reader check and interview", IntentFeature, nil},
 		{"fyr-project-memory", "No, always record operator corrections as global feedback records", IntentCorrection, nil},
 		{"fyr-handoff", "Wrap up with /fyr-handoff immutable handoff and Kickoff", IntentTask, nil},
-		{"fyr-harness-audit", "Run /fyr-harness-audit area by area with --reaudit", IntentTask, nil},
 		{"fyr-init-project", "Scaffold a fyr project with /fyr-init-project root docs and seed guides", IntentTask, nil},
 		{"fyr-preflight", "Run /fyr-preflight release gate and SHIP/NO-SHIP report", IntentRelease, nil},
 		{"fyr-project-memory", "Remember this durable operator preference via fyr memory add", IntentTask, nil},
@@ -611,6 +611,7 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		{"json-api-style", "Design Google AIP JSON API with lowerCamelCase keys RFC 3339 timestamps and pageToken", IntentTask, nil},
 		{"mermaid-syntax", "Fix Mermaid v11 flowchart and sequence diagram quoting and escaping", IntentTask, nil},
 		{"operate-gcp", "Write Cloud Run runbooks for rollback Cloud Logging alerts and queues", IntentTask, nil},
+		{"project-audit", "Run portable read-only /project-audit across 8 lenses with mechanical JSON validator", IntentReview, nil},
 		{"review-standards", "Check Go and TypeScript dead code flow layout simplicity and decoupling checklist", IntentReview, []string{"internal/svc/svc.go"}},
 		{"terraform", "Write Google Cloud Terraform OpenTofu HCL for Secret Manager IAM and GCS state", IntentTask, []string{"infra/main.tf"}},
 		{"testing-strategy", "Plan unit integration API e2e container smoke test tiers and GUIDE-testing", IntentTask, nil},

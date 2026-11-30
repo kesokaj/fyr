@@ -285,7 +285,7 @@ Verification uses `go test -race`, size and lint pins, and three root-package co
 
 - `TestFunctionLength` caps non-test functions at `50` lines (`rules/code-modularity.md`), excluding explicit `longFuncs` exceptions.
 - `TestGitTestPackagesDropGitVariables` ensures every test package calling `git` strips `GIT_*` in `TestMain`.
-- `TestAreasRunPatternsExist` verifies every `-run` pattern in `skills/fyr-harness-audit/references/areas.md` matches a real test.
+- `TestAreasRunPatternsExist` verifies every `-run` pattern in `skills/fyr-audit/references/harness-pack.md` matches a real test.
 
 Behavioural tests run as sandboxed `fyr eval` rows. See `GUIDE-testing` (`fyr record get GUIDE-testing`) and `AGENTS.md` § Setup commands.
 
