@@ -8,7 +8,18 @@
 
 ## Now
 
+**Active plan:** `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` — Wave 1 (Phases 1 & 2)
+
+- [ ] Phase 1 Task 1: Write failing `internal/harness/project_audit_test.go` — verify: unit, `go test -race ./internal/harness -run TestProjectAudit`, who: AI
+- [ ] Phase 1 Task 2: Create `.agents/audit.md`, extract `project-audit-skill.zip` into `skills/project-audit/` with 4 C1 edits, and document in `skills/VENDORED.md` `## Notes` — verify: unit, `go test -race ./internal/harness -run 'TestProjectAudit|TestNoTmpInHarnessProse|TestSkillLinksResolve|TestVendoredRowsCarryAPin|TestSkillListingBudget|TestLint' && go test -race . -run 'TestSkillFrontmatterDescriptionsUnder140Chars|TestV910SkillDietBudget' && PATH="$HOME/.local/bin:$PATH" fyr check`, who: AI
+- [ ] Phase 2 Task 1: Write failing tests in `internal/vet/vet_test.go`, `internal/isolate/guard_test.go`, `workflows_test.go`, and `internal/search/hook_workflow_test.go` — verify: unit, `go test -race ./internal/vet -run TestClassifyIntent && go test -race ./internal/isolate -run TestGuard && go test -race . -run TestWorkflowAuditParallel`, who: AI
+- [ ] Phase 2 Task 2: Update `internal/vet/intent.go:69`, `internal/isolate/guard.go:158` (`sandboxDirs`), and implement `workflows/audit_parallel.py` — verify: unit, `go test -race ./internal/vet -run TestClassifyIntent && go test -race ./internal/isolate -run TestGuard && go test -race ./internal/search -run 'TestPreToolUseRealWorkflowScriptsAllowedOnProAndFast|TestV910Workflow' && go test -race . -run 'TestWorkflowScripts|TestWorkflowAuditParallel'`, who: AI
+
 ## Next
+
+- Phase 3a (Wave 2, after Phases 1 & 2) — Create universal `skills/fyr-audit/`, `references/harness-pack.md`, adapted scripts, and `internal/harness/fyr_audit_test.go`
+- Phase 3b (Wave 3, after Phase 3a) — Retire `skills/fyr-harness-audit/` & `TestAreasPackageParity`, update `skills/fyr-review/SKILL.md`, `areas_test.go`, `skills_text_test.go`, and `internal/search/vet_test.go`
+- Phase 4 (Wave 4, after Phase 3b) — Update `TDD.md`, `features/workflows-and-build-control.md`, `.agents/eval/GUIDE-eval.md`, `internal/eval/suite_outcomes_test.go`, `TODO.md`, and run E2E smoke + budget verification
 
 ## Backlog
 
