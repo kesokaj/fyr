@@ -12,13 +12,13 @@
 
 ## Backlog
 
-- 2026-11-30 — [operator] Update remote Mac host to `v9.16.2` (`fyr update`, `fyr status`, `TEST-2026-09-04-verify-mac-real-home` per `DEPLOY-remote`).
+- 2026-11-30 — [operator] Update remote Mac host to `v9.17.0` (`fyr update`, `fyr status`, `TEST-2026-09-04-verify-mac-real-home` per `DEPLOY-remote`).
 - 2026-11-30 — Harden `not_examined` fail-closed validation in `workflows/preflight_gate.py:271-298` (`_validate_stage_result`, `_stage_blocked`) (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
 - 2026-11-30 — Optionally align `skills/terraform/assets/example/main.tf:41-45` with `deletion_policy = "ABANDON"` and `create_before_destroy = true` from `resources-gcp.md` (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
-- 2026-11-30 — [operator] Run `/fyr-preflight` (release cut) once Phase 4b and remaining `TODO.md` items finish (source: operator reminder 2026-11-30).
 - 2026-11-30 — [left: operator] Update headless gate rule in `skills/fyr-feature/SKILL.md:20` to name `TODO.md` `Backlog` alongside handoff `Next Steps` (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-3-v9-16-2-226b2`).
 - 2026-11-30 — [left: operator] Add `/LOG` to `skills/fyr-init-project/SKILL.md:3` frontmatter description (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-4-v9-16-2-226b2`).
 - 2026-11-30 — [left: operator] Split missing-`LOG.md` condition in `skills/fyr-preflight/references/ship-procedure.md:16` and qualify `handoff Next Steps` in `skills/fyr-preflight/SKILL.md:76` (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-4-v9-16-2-226b2`).
+- 2026-11-30 — [left: operator] Parameterize flag name (`OpenInputFile`) in `internal/brain/file_io.go` and `readTitleFile` (`cmd/fyr/record_write.go:326-328`) so `--title-file` refusals print `--title-file` instead of `--body-file` (source: `REVIEW-2026-11-30-2019-preflight-reviewer-v9-17-0-r2-226b2017-15306d40`).
 
 ## Auto / Proposals
 

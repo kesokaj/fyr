@@ -4,6 +4,7 @@
 
 ## 2026-11-30
 
+- 20:20 · [release] Released v9.17.0 — ADR-541 unified TODO.md single work index, LOG.md activity ledger, proposal dedup, and preflight hardening (CHANGE-2026-11-30-2020-release-v9-17-0)
 - 18:06 · [session] Handoff — 2026-11-30 — ADR-541 Complete (HANDOFF-2026-11-30-1805-adr-541-complete)
 - 14:09 · [session] ADR-541 Phase 3 landed: fyr check TODO.md sync parity, redaction hardening, and PRD test pins (HANDOFF-2026-11-30-1409-adr-541-phase-3-landed-ready-for-phase-4a)
 - 13:39 · [session] ADR-541 Phase 2 landed: proposal dedup hardening and auto/dream/close TODO/LOG sync wiring (HANDOFF-2026-11-30-1339-adr-541-phase-2-landed-ready-for-phase-3)
