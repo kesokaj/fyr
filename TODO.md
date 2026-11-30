@@ -34,6 +34,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-11-30 · [harness/skill] skills/fyr-harness-audit/SKILL.md (4bf7a1f1…) (PROPOSAL-2026-11-30-2203-dream-harness-skills-fyr-harness-audit-skill-md)
 - 2026-11-30 · [harness/rule] Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)
 - 2026-11-30 · [harness/skill] skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
 - 2026-11-30 · [harness/procedure] Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)
