@@ -596,4 +596,67 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("harness proposal missing from TODO.md:\n%s", string(todoH))
 		}
 	})
+
+	t.Run("redacts secret tokens in Kind, Tag, and ID fields", func(t *testing.T) {
+		home, dir := t.TempDir(), repo(t)
+		if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tokKind := "gh" + "p_FAKEKINDSECRET1234"
+		tokUpperKind := "AK" + "IAIOSFODNN7EXAMPLE"
+		tokID := "gh" + "p_fakeidsecret12345"
+		tokTag := "dckr_" + "pat_FAKETAGSECRET123"
+		badPropID := "PROPOSAL-2026-11-30-" + tokID
+		g := Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return fixed }}
+		if _, err := Add(g, AddInput{
+			Kind:    "proposal",
+			ID:      badPropID,
+			Title:   "Auto, project — safe summary",
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: " + tokKind + "\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add badPropID: %v", err)
+		}
+		if _, err := Add(g, AddInput{
+			Kind:    "proposal",
+			ID:      "PROPOSAL-2026-11-30-upper-kind",
+			Title:   "Auto, project — upper kind secret",
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: " + tokUpperKind + "\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add upper-kind proposal: %v", err)
+		}
+		entry := &trail.LogEntry{
+			Date:    "2026-11-30",
+			Time:    "15:05",
+			Tag:     tokTag,
+			Summary: "safe summary",
+			ID:      "HANDOFF-" + tokID,
+		}
+		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, entry)
+		if err != nil {
+			t.Fatalf("SyncRepoTodoAndLog: %v", err)
+		}
+		if !res.TodoChanged || !res.LogChanged {
+			t.Fatalf("expected TodoChanged and LogChanged, got %+v", res)
+		}
+		todoText, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
+		for _, leak := range []string{tokKind, tokUpperKind, strings.ToLower(tokUpperKind), tokID} {
+			if strings.Contains(string(todoText), leak) {
+				t.Fatalf("TODO.md leaked %q:\n%s", leak, string(todoText))
+			}
+		}
+		if !strings.Contains(string(todoText), "[project/[redacted by fyr]]") || !strings.Contains(string(todoText), "([redacted by fyr])") {
+			t.Fatalf("TODO.md missing redacted placeholders:\n%s", string(todoText))
+		}
+		logText, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
+		for _, leak := range []string{tokTag, tokID} {
+			if strings.Contains(string(logText), leak) {
+				t.Fatalf("LOG.md leaked %q:\n%s", leak, string(logText))
+			}
+		}
+		if !strings.Contains(string(logText), "[[redacted by fyr]] safe summary ([redacted by fyr])") {
+			t.Fatalf("LOG.md missing redacted placeholders:\n%s", string(logText))
+		}
+	})
 }

@@ -41,7 +41,7 @@ func testStyleTrack1Scope(t *testing.T) {
 		"docs/sub/deep.md":       "Items, etc.\n",
 		"features/f.md":          "A seamless flow.\n",
 		"docs/skip/.fyr-noindex": "", "docs/skip/ignored.md": "A seamless ignored doc.\n",
-		"PRD.md": "# PRD\n\nA seamless requirement, e.g., R1.\n", "TODO.md": "# TODO\n\nA seamless task, etc.\n",
+		"PRD.md": "# PRD\n\nA seamless requirement, e.g., R1.\n", "TODO.md": "# TODO\n\nA seamless task for PLAN-1, etc.\n",
 		"AGENTS.md":            "# AGENTS\n\nA seamless rule, e.g., check.\n",
 		"skills/own/SKILL.md":  "---\nname: own\ndescription: own skill\n---\nA seamless skill.\n",
 		"skills/VENDORED.md":   "| Skill | Publisher |\n|---|---|\n| vend | ext |\n",

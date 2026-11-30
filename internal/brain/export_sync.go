@@ -404,7 +404,9 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	var logChanged bool
 	if logEntry != nil {
 		entryCopy := *logEntry
+		entryCopy.Tag = redact.Redact(entryCopy.Tag)
 		entryCopy.Summary = redact.Redact(entryCopy.Summary)
+		entryCopy.ID = redact.Redact(entryCopy.ID)
 		logChanged, err = trail.PrependLogEntry(top, entryCopy)
 		if err != nil {
 			return TodoSyncResult{}, syncTodoRefuseWrap(err)
@@ -512,10 +514,10 @@ func syncTodoMapEntries(recs []Record) []trail.TodoProposalEntry {
 		target, kind := syncTodoProposalTargetKind(r)
 		entries = append(entries, trail.TodoProposalEntry{
 			Date:    r.Date,
-			Target:  target,
-			Kind:    kind,
+			Target:  redact.Redact(target),
+			Kind:    redact.Redact(kind),
 			Summary: redact.Redact(syncTodoStripPrefix(r.Title)),
-			ID:      r.ID,
+			ID:      redact.Redact(r.ID),
 		})
 	}
 	return entries
@@ -560,7 +562,10 @@ func syncTodoParseHeaderLine(line string) (target, kind string) {
 				target = v
 			}
 		case "kind:":
-			if v := strings.ToLower(fields[i+1]); v != "" && !strings.HasSuffix(v, ":") {
+			raw := fields[i+1]
+			if red := redact.Redact(raw); red != raw {
+				kind = red
+			} else if v := strings.ToLower(raw); v != "" && !strings.HasSuffix(v, ":") {
 				kind = v
 			}
 		}

@@ -7,16 +7,14 @@
 
 ## Now
 
-**Phase 3 — Deterministic `fyr check` Enforcement and `PRD.md` Test Pins** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
+**Phase 4a — Harness Skills, Templates, Living Docs, `LOG.md` Seed & Proposal Triage** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
 
-- [ ] Write failing unit tests `TestTodoSyncCheck` in `internal/check/todo_sync_test.go` (missing open `PLAN-*` error, missing open `BUG-*` error, missing open repo `PROPOSAL-*` advisory note, `LOG.md` prose-style exemption, empty clean state, non-existent `brain.db` never created)
-- [ ] Implement `internal/check/todo_sync.go` + update `internal/check/check.go` (`notInRuleA` + `todo-sync` rule + advisory `todo-proposal-sync:` notes per D6/D9)
-- [ ] Pin the new Phase 1–3 test names inside `PRD.md` `enforced by:` comments (`R0`, `R3`, `R7`, `R8`) and run `fyr check`
-- [ ] Checkpoint — expect: Deterministic `fyr check` parity enforcement and `PRD.md` trace pins green
+- [ ] Update `skills/fyr-init-project/{SKILL.md,assets/TODO.md}`, add `skills/fyr-init-project/assets/LOG.md`, update `init_project_test.go`, and update `context/AGENTS.md`, `skills/fyr-handoff/SKILL.md`, `skills/fyr-preflight/references/ship-procedure.md`, and `skills/fyr-feature/SKILL.md` so all continuations, `left: operator`, undone `who: user`, and `[operator]` release updates live in `TODO.md` (keeping `size_test.go` caps intact)
+- [ ] Update `README.md`, `SDD.md`, `TDD.md`, `docs/cli-reference.md`, `GUIDE-testing`, and `SPEC-fyr-delivery`; seed root `LOG.md` with recent `v9.16.x` history; triage and close the `10:05`/`11:02` duplicate global `PROPOSAL-*` records (per D12); sync root `TODO.md`
+- [ ] Checkpoint — expect: Skills, context, docs, `LOG.md`, and `TODO.md` complete and passing ratchets
 
 ## Next
 
-- Phase 4a — Harness Skills, Templates, Living Docs, `LOG.md` Seed & Proposal Triage (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 - Phase 4b — Full Verification, Reviews, Real-Home Install, Sequential Evals & Smokes (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 
 ## Backlog

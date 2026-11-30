@@ -1,9 +1,10 @@
 // Package check is `fyr check`: a read-only drift check of a git checkout's
 // docs, specs, requirements and R → M → T traces against the running binary and the tree
 // (ADR-064, spec SPEC-fyr-check). It reads files, git and the checkout's
-// .agents/trail.jsonl, and writes nothing: no index, no brain store, no
-// state directory. It opens no SQLite database: internal/brain is imported
-// for ReadTrail alone, so the driver's direct users stay the three R4 names.
+// .agents/trail.jsonl (plus read-only brain.db queries without creating it),
+// and writes nothing: no index, no brain store, no state directory.
+// internal/brain is imported for read-only helpers, keeping direct sqlite
+// users confined to the three R4 names.
 package check
 
 import (
@@ -35,7 +36,7 @@ type Vocabulary map[string]VerbSpec
 type Finding struct {
 	Where string // repo-relative path or record ID
 	Line  int    // 1-based; 0 when the rule has none
-	Rule  string // verb subverb flag flag-undoc path line anchor budget frontmatter test-ref docs-style spec-stale spec-unlinked spec-structure requirement trace
+	Rule  string // verb subverb flag flag-undoc path line anchor budget frontmatter test-ref docs-style todo-sync spec-stale spec-unlinked spec-structure requirement trace
 	Text  string
 }
 
@@ -60,8 +61,8 @@ func (r refusal) Is(target error) bool { return target == ErrRefused }
 var livingKinds = map[string]bool{"spec": true, "guide": true, "deploy": true}
 
 // notInRuleA are root files that name what is not built yet (plan D6;
-// PLAN.md item 38).
-var notInRuleA = map[string]bool{"ROADMAP.md": true, "TODO.md": true, "PLAN.md": true}
+// PLAN.md item 38) or historical activity logs (ADR-541 D4/D6).
+var notInRuleA = map[string]bool{"ROADMAP.md": true, "TODO.md": true, "PLAN.md": true, "LOG.md": true}
 
 // vendoredRow is a table row of skills/VENDORED.md naming a vendored skill
 // or catalog, read as restatement-grep.sh reads it (plan D5).
@@ -97,7 +98,8 @@ func Run(dir string, v Vocabulary, home ...string) (Report, error) {
 	}
 	defer k.root.Close()
 	var rep Report
-	recs, ok, err := brain.ReadScope(firstString(home), top)
+	homeDir := firstString(home)
+	recs, ok, err := brain.ReadScope(homeDir, top)
 	if err != nil {
 		return Report{}, refusal{err.Error()}
 	}
@@ -107,7 +109,7 @@ func Run(dir string, v Vocabulary, home ...string) (Report, error) {
 	living, specs := livingAndSpecs(recs)
 	docsFiles := k.docsFiles()
 	k.runDocsAndSpecRules(&rep, docsFiles, living, specs, v)
-	k.rootDocsRules(&rep, recs, ok)
+	k.rootDocsRules(&rep, recs, ok, homeDir)
 	// A drift check that read fewer files than it names says so: a clean
 	// result is otherwise no sign (IN53 of the 2026-10-27 audit).
 	if n := len(k.skipped); n > 0 {
@@ -161,8 +163,8 @@ func livingAndSpecs(recs []brain.Record) (living, specs []brain.Record) {
 	return living, specs
 }
 
-// rootDocsRules adds rules (c) and (d), which read the root documents, to rep.
-func (k *checker) rootDocsRules(rep *Report, recs []brain.Record, ok bool) {
+// rootDocsRules adds rules (c), (d), and todo-sync parity, which read the root documents, to rep.
+func (k *checker) rootDocsRules(rep *Report, recs []brain.Record, ok bool, home string) {
 	reqs, notes := k.requirementsRule(recs, ok)
 	rep.Findings = append(rep.Findings, reqs...)
 	rep.Notes = append(rep.Notes, notes...)
@@ -170,6 +172,9 @@ func (k *checker) rootDocsRules(rep *Report, recs []brain.Record, ok bool) {
 	rep.Findings = append(rep.Findings, traces...)
 	rep.Notes = append(rep.Notes, notes...)
 	rep.Findings = append(rep.Findings, k.specRefsFindings(recs, ok)...)
+	todoFindings, todoNotes := k.todoSyncRule(recs, home)
+	rep.Findings = append(rep.Findings, todoFindings...)
+	rep.Notes = append(rep.Notes, todoNotes...)
 }
 
 // docsFiles is the docs set's files (Interfaces § The docs set): every
@@ -283,7 +288,7 @@ func (k *checker) docsRule(files []string, living []brain.Record, v Vocabulary) 
 // ruleOrder puts rule (a)'s findings first, then (b)'s, (c)'s and (d)'s.
 var ruleOrder = map[string]int{
 	"verb": 0, "subverb": 0, "flag": 0, "flag-undoc": 0,
-	"path": 0, "line": 0, "anchor": 0, "budget": 0, "frontmatter": 0, "test-ref": 0, "docs-style": 0,
+	"path": 0, "line": 0, "anchor": 0, "budget": 0, "frontmatter": 0, "test-ref": 0, "docs-style": 0, "todo-sync": 0,
 	"spec-stale": 1, "spec-unlinked": 1, "spec-structure": 1, "requirement": 2, "trace": 3,
 }
 
