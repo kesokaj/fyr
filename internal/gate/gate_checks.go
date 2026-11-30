@@ -72,7 +72,10 @@ func isSecretFilename(rel string) bool {
 	if base == ".env" || strings.HasPrefix(base, ".env.") {
 		return true
 	}
-	if base == ".credentials.json" || base == "antigravity-oauth-token" {
+	if base == ".credentials.json" || base == "antigravity-oauth-token" || base == "application_default_credentials.json" {
+		return true
+	}
+	if (strings.Contains(base, "service-account") || strings.Contains(base, "service_account")) && strings.HasSuffix(base, ".json") {
 		return true
 	}
 	switch base {

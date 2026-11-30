@@ -59,7 +59,7 @@ For each finding draft the exact diff (or full new file) and the **why**. Any ru
 
 ## Step 4: Project retro record
 
-Draft `.agents/scratch/retro-<stamp>.md` using the template in `references/record-and-apply.md` (carrying `Session: <first 8 chars of the conversation id>`) and store via `fyr record add retro --title "Retro — <project name> (<date>)" --body-file .agents/scratch/retro-<stamp>.md`. Keep project proposals in full; write harness proposals as pointers only (title, target, one-line why, status, `PROPOSAL-ID`).
+Draft `.agents/scratch/retro-<stamp>.md` using the template in `references/record-and-apply.md` (carrying `Session: <first 8 chars of the conversation id>`) and store via `fyr record add retro --title "Retro — <project name> (<date>)" --body-file .agents/scratch/retro-<stamp>.md`. Reserve the `Retro — ` title prefix exclusively for full consolidation retros (it moves the evidence cursor); ad-hoc or telemetry-only analyses must use another prefix. Keep project proposals in full; write harness proposals as pointers only (title, target, one-line why, status, `PROPOSAL-ID`).
 
 ## Step 5: Harness proposals and global index
 

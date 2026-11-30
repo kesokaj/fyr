@@ -337,3 +337,21 @@ func assertIntentStampRegularReplacedBySymlink(t *testing.T, repo string, baseSt
 		t.Fatal("expected false when regular file replaced with symlink")
 	}
 }
+
+func TestIntentStampMatchSymlinkFailsClosedOnReadlinkError(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("readlink failed")
+	failRead := func(string) (string, error) { return "", boom }
+	for _, want := range []string{"SYMLINK", "SYMLINK:" + testSHA256Bytes([]byte("a.go"))} {
+		if intentStampMatchSymlink(failRead, "link.go", want) {
+			t.Errorf("intentStampMatchSymlink(err, %q) = true, want false", want)
+		}
+	}
+	okRead := func(string) (string, error) { return "a.go", nil }
+	if !intentStampMatchSymlink(okRead, "link.go", "SYMLINK:"+testSHA256Bytes([]byte("a.go"))) {
+		t.Error("expected matching symlink target to return true")
+	}
+	if intentStampMatchSymlink(okRead, "link.go", "SYMLINK:"+testSHA256Bytes([]byte("other.go"))) {
+		t.Error("expected mismatched symlink target to return false")
+	}
+}

@@ -24,7 +24,6 @@ const (
 	maxIntentSmallGitB  = 64 << 10
 	maxIntentSymrefHops = 5
 	intentDeletedMarker = "DELETED"
-	intentSymlinkMarker = "SYMLINK"
 	intentSymlinkPrefix = "SYMLINK:"
 )
 
@@ -199,12 +198,7 @@ func intentStampMatchTouchedEntry(fsRoot *os.Root, root string, tf IntentTouched
 		return false
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		got := intentSymlinkMarker
-		if target, lErr := os.Readlink(filepath.Join(root, local)); lErr == nil {
-			sum := sha256.Sum256([]byte(target))
-			got = intentSymlinkPrefix + hex.EncodeToString(sum[:])
-		}
-		return got == tf.SHA256
+		return intentStampMatchSymlink(os.Readlink, filepath.Join(root, local), tf.SHA256)
 	}
 	if !fi.Mode().IsRegular() {
 		return false
@@ -219,6 +213,15 @@ func intentStampMatchTouchedEntry(fsRoot *os.Root, root string, tf IntentTouched
 	}
 	sum, ok := intentStampSHA256Reader(f)
 	return ok && sum == tf.SHA256
+}
+
+func intentStampMatchSymlink(readlink func(string) (string, error), path, want string) bool {
+	target, err := readlink(path)
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256([]byte(target))
+	return intentSymlinkPrefix+hex.EncodeToString(sum[:]) == want
 }
 
 func intentStampSHA256Reader(r io.Reader) (string, bool) {

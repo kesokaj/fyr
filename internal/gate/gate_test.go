@@ -279,9 +279,20 @@ func TestGateChecksAndMustFail(t *testing.T) {
 			t.Fatalf("expected mode 160000 finding, err=%v findings=%+v", errLink, repLink.Findings)
 		}
 
-		for _, name := range []string{".env", ".credentials.json", "antigravity-oauth-token", "id_rsa", "prod.tfstate", "dev.tfvars", "cert.pem", "store.p12"} {
+		for _, name := range []string{
+			".env", ".credentials.json", "antigravity-oauth-token", "id_rsa",
+			"prod.tfstate", "dev.tfvars", "cert.pem", "store.p12",
+			"application_default_credentials.json", "service-account.json",
+			"gcp-service-account-prod.json", "Service-Account-Key.JSON",
+			"gcp_service_account.json", "service_account_key.json",
+		} {
 			if !isSecretFilename("sub/" + name) {
 				t.Errorf("isSecretFilename(%q) = false, want true", name)
+			}
+		}
+		for _, benign := range []string{"service-account.md", "service_account.md", "account.json", "credentials-doc.md"} {
+			if isSecretFilename("sub/" + benign) {
+				t.Errorf("isSecretFilename(%q) = true, want false", benign)
 			}
 		}
 

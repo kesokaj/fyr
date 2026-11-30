@@ -566,3 +566,49 @@ func TestEnsureNeedlesAndMaskedTable(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactNumericTokenCountNearMisses(t *testing.T) {
+	t.Parallel()
+	benign := []string{
+		"Est" + "Tokens=300000",
+		"Est" + "Tokens: 123456",
+		"input_" + "tokens: 245000",
+		"cache_read_" + "tokens=180000",
+		"cacheRead" + "Tokens=180000",
+		"lastActual" + "Tokens: 507768",
+		"max_" + "tokens=200000",
+		"last_actual_" + "tokens: 507768",
+		`{"est_` + `tokens":300000}`,
+		"bypass=true",
+		"compass: enabled",
+		"surpass=1000",
+	}
+	for _, s := range benign {
+		if got := Redact(s); got != s {
+			t.Errorf("Redact(%q) = %q, want unredacted", s, got)
+		}
+	}
+	mustRedact := []string{
+		"Est" + `Tokens="300000"`,
+		"Est" + "Tokens=abc12345",
+		"tok" + "en=123456",
+		"tok" + "ens=123456",
+		"auth" + "Token=12345678",
+		"csrf" + "Token=abc12345",
+		"GITHUB_" + "TOKEN=FAKEVALUE",
+		"max_tokens_" + "secret=123456",
+		"api_est_" + "tokens=123456",
+		"session_" + "tokens=123456",
+		"est_" + "tokens=1234567890",
+		"my" + "Password=letmein",
+		"DB_" + "PASS=letmein",
+		"MYSQL_" + "PWD=letmein",
+		`log\n` + "tok" + "en=abc12345",
+		"--pass" + "word letmein",
+	}
+	for _, s := range mustRedact {
+		if got := Redact(s); got == s {
+			t.Errorf("Redact(%q) did not redact, want redacted", s)
+		}
+	}
+}

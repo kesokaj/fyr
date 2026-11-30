@@ -734,3 +734,17 @@ func TestCheckIntentStagedRevertedAndScopeCache(t *testing.T) {
 		}
 	})
 }
+
+func TestIntentDigestSymlinkFailsClosedOnReadlinkError(t *testing.T) {
+	t.Parallel()
+	boom := errors.New("readlink failed")
+	gotErr := intentDigestSymlink(func(string) (string, error) { return "", boom }, "link.go")
+	if !strings.HasPrefix(gotErr, "ERR:") || gotErr == "SYMLINK" {
+		t.Fatalf("intentDigestSymlink(err) = %q, want ERR: prefix", gotErr)
+	}
+	gotOK := intentDigestSymlink(func(string) (string, error) { return "a.go", nil }, "link.go")
+	wantOK := "SYMLINK:" + intentSHA256Hex("a.go")
+	if gotOK != wantOK {
+		t.Fatalf("intentDigestSymlink(ok) = %q, want %q", gotOK, wantOK)
+	}
+}

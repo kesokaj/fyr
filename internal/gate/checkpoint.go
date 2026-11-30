@@ -75,7 +75,10 @@ func SaveCheckpoint(opts CheckpointSaveOptions) (CheckpointResult, error) {
 	if err != nil {
 		return CheckpointResult{}, err
 	}
-	convID := checkpointResolveConvID(top, opts.ConvID)
+	convID, err := checkpointResolveConvID(top, opts.ConvID)
+	if err != nil {
+		return CheckpointResult{}, err
+	}
 	return checkpointBuildAndSave(ctx, top, baseRef, convID, opts)
 }
 
@@ -129,7 +132,10 @@ func ShowCheckpoint(root, convID string) (CheckpointResult, error) {
 	if err := checkpointWrapScratchErr(trail.CheckScratchNoSymlinks(top)); err != nil {
 		return CheckpointResult{}, err
 	}
-	resolved := checkpointResolveConvID(top, convID)
+	resolved, err := checkpointResolveConvID(top, convID)
+	if err != nil {
+		return CheckpointResult{}, err
+	}
 	ledgerPath := trail.CompactLedgerPath(top, resolved)
 	data, found, err := trail.ReadCompactLedger(top, resolved)
 	if err != nil {
@@ -153,7 +159,10 @@ func ClearCheckpoint(root, convID string) (CheckpointResult, error) {
 	if err := checkpointWrapScratchErr(trail.CheckScratchNoSymlinks(top)); err != nil {
 		return CheckpointResult{}, err
 	}
-	resolved := checkpointResolveConvID(top, convID)
+	resolved, err := checkpointResolveConvID(top, convID)
+	if err != nil {
+		return CheckpointResult{}, err
+	}
 	ledgerPath := trail.CompactLedgerPath(top, resolved)
 	_, lerr := os.Lstat(ledgerPath)
 	existed := lerr == nil
@@ -190,14 +199,17 @@ func checkpointValidateConvID(convID string) error {
 	return nil
 }
 
-func checkpointResolveConvID(top, explicit string) string {
+func checkpointResolveConvID(top, explicit string) (string, error) {
 	if id := strings.TrimSpace(explicit); id != "" {
-		return id
+		return id, nil
 	}
 	if id := strings.TrimSpace(search.LatestConversationID(top)); id != "" {
-		return id
+		if err := checkpointValidateConvID(id); err != nil {
+			return "", err
+		}
+		return id, nil
 	}
-	return "default"
+	return "default", nil
 }
 
 func checkpointResolveExistingRoot(dir string) (string, error) {

@@ -45,7 +45,7 @@ The plan's Verification section (the `fyr-feature` skill Step 2) names the tiers
 
 ## What "covered" means
 
-A test is evidence once it has failed for the right reason: written first and run bare before the code (red), then green after; a change to existing behaviour gets a must-fail mutation (`review-standards` § 2: a unique target, restored from a saved copy, the mutated code compiled and a NAMED test failed). "Covered" in a report names the tiers that ran and the tiers that did not; a claim of coverage that names nothing uncovered is read as unverified. Changed code without a covering test is a FAIL in the verifier's log, reported, never hidden.
+A test is evidence once it has failed for the right reason: written first and run bare before the code (red), then green after; a change to existing behaviour gets a must-fail mutation (`review-standards` § 2: a unique target, restored from a saved copy, the mutated code compiled and a NAMED test failed). Refusal and security tests must assert non-empty output or response text alongside exit codes and clean-diff checks so silent or empty runs cannot pass. "Covered" in a report names the tiers that ran and the tiers that did not; a claim of coverage that names nothing uncovered is read as unverified. Changed code without a covering test is a FAIL in the verifier's log, reported, never hidden.
 
 ## The project's testing guide
 

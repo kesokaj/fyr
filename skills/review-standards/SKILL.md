@@ -23,7 +23,9 @@ Lens reference (not a language; loaded only when `/fyr-review --prompts` names i
 - [ ] Commented-out code blocks — version control remembers; the file must not.
 - [ ] Unreachable branches: conditions that can never be true, code after unconditional return/throw, feature flags that no longer vary.
 - [ ] Leftover debug output and temporary scaffolding added for the change (prints, `console.log`, debug logs).
-- [ ] Verdict is always "delete", with the evidence (no callers, no references). Never suggest wrapping dead code in a comment or a TODO.
+- [ ] **Chesterton's Fence deletion triage:** Before flagging deletion, check build tags (e.g. `//go:build darwin`), reflection/template/installer callers, `git log` history, and ADRs, then classify as `Safe Delete`, `Deprecate First`, or `Keep`.
+- [ ] Keep code deletions in dedicated deletion-only commits separate from behavioral changes.
+- [ ] Verdict for confirmed dead code (after Chesterton's Fence triage) is always "delete", with the evidence (no callers, no references). Never suggest wrapping dead code in a comment or a TODO.
 
 ## 2. Flow tracing — every changed function, caller to callee
 

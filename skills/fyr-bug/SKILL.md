@@ -40,6 +40,8 @@ Dispatch the `explorer` agent with **only the symptom and the repro** — not yo
 
 > Independent diagnosis. Symptom: … Repro: … Investigate the codebase (starting with `fyr search --slice`, `--affected`, and `--path`) and rank the top one to three candidate root causes by likelihood, each with `path:start-end (Symbol)` (file:line), the evidence for it, and what would falsify it. Do not propose a fix. End with `diagnosis complete`.
 
+For sandbox isolation or credential-leak failures, instruct `explorer` to inspect all subdirectories (including build caches such as `tmp/go-build*/b*/`).
+
 Compare with your hypothesis. Agreement: proceed. Disagreement: read its evidence and re-investigate before choosing; if it was right, update the problem note and say so. Skip the dispatch only when the location is mechanically obvious (a one-to-three-line fix in a clearly identified place).
 
 **Escalate to `/fyr-feature` when scope grows:** if Step 2's diagnosis (or Step 4 implementation) shows that fixing the root cause requires more than one phase, an architectural/interface/schema redesign, or a `PRD.md`/ADR decision, stop `/fyr-bug` before making multi-phase edits, store the open `BUG-NNN` record capturing the symptom, repro, and diagnosed root cause (`owner: main`), and hand off to `/fyr-feature` referencing that `BUG-NNN` record so it runs the phased `PLAN-*`, cold-reader check, and pre-build interview (moving `BUG-NNN` to `--status fixed` or `--status graduated` once `/fyr-feature` lands the covering test and fix).

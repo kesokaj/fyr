@@ -86,7 +86,37 @@ func initNeedles() {
 // the name a redaction records, never the matched text.
 // secretRe is the "secret assignment" needle, named so its accept function
 // can read its groups by name.
-var secretRe = regexp.MustCompile(`(?i)(?P<flag>--)?(?P<key>(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key)[a-z0-9_-]*)["']?\s*(?P<sep>[:=]|\s)\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>\S*))`)
+var secretRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9]|\\[nrt])(?P<flag>--)?(?P<key>(?:[a-z0-9_][a-z0-9_-]*[_-])?(?:pass|pwd)[a-z0-9_-]*|(?:[a-z0-9_][a-z0-9_-]*)?(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key)[a-z0-9_-]*)["']?\s*(?P<sep>[:=]|\s)\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>\S*))`)
+
+var numericTokenCountPrefixes = map[string]bool{
+	"est": true, "input": true, "output": true, "max": true, "min": true,
+	"total": true, "actual": true, "cache": true, "cache_read": true,
+	"cacheread": true, "cache_write": true, "cachewrite": true, "cached": true,
+	"prompt": true, "completion": true, "context": true, "budget": true,
+	"used": true, "limit": true, "num": true, "count": true, "window": true,
+	"last_actual": true, "lastactual": true, "turn": true, "peak": true,
+}
+
+func isTokenCountDigits(s string) bool {
+	if s == "" || len(s) > 9 {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNumericTokenCountKey(key string) bool {
+	prefix, ok := strings.CutSuffix(key, "tokens")
+	if !ok {
+		return false
+	}
+	prefix = strings.TrimRight(prefix, "_-")
+	return numericTokenCountPrefixes[prefix]
+}
 
 var keywordNeedles = []struct {
 	pattern string
@@ -121,6 +151,9 @@ var keywordNeedles = []struct {
 		key := strings.ToLower(g("key"))
 		if strings.Contains(key, "pass") || strings.Contains(key, "pwd") || strings.Contains(key, "secret") {
 			return len(v) >= 4
+		}
+		if !strings.Contains(key, "api") && isNumericTokenCountKey(key) && isTokenCountDigits(strings.TrimRight(v, "}]")) {
+			return false
 		}
 		return len(v) >= 8 || len(v) >= 6 && strings.ContainsAny(v, "0123456789")
 	}},

@@ -34,7 +34,7 @@ Each criterion is a yes/no outcome that still holds if Interfaces were built ano
 <a phase is what one fresh session, reading only this plan and the files it names, finishes and verifies, checkpoint included; a phase that would not be is split here>
 - [ ] Cold-reader check — one report (<REVIEW- ID>), every item answered by a D-row, a rebuttal or the pre-build interview; or `[-]` skipped: one phase, under 5 files; or the user's same-turn override quoted with its date
 ### Phase 1 — <name> (one session; dependency order: data model and migrations → services → API → UI → e2e)
-files: <required on multi-phase plans (optional on single-phase): comma-separated repo-relative files, directories ending in `/`, record IDs>
+files: <required on multi-phase plans (optional on single-phase): comma-separated repo-relative files or directories ending in `/` (never record IDs)>
 model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick builder` or `auto`; omit on single-phase or `workers: no` plans>
 base-check: <required on multi-phase `workers: yes` worker phases: shell command failing on HEAD and exiting 0 after build; omit on single-phase or `workers: no` plans>
 judge: <required on multi-phase `workers: yes` worker phases: one-line semantic acceptance criterion; omit on single-phase or `workers: no` plans>
@@ -43,7 +43,7 @@ judge-model: <required on multi-phase `workers: yes` worker phases: bare model I
 - [ ] …
 - [ ] Checkpoint — expect: <observable end state of the phase> — evidence: <command and exit status>, <date>
 ### Phase 2 — … (after: Phase 1)
-files: <required on multi-phase plans: comma-separated repo-relative files, directories ending in `/`, record IDs>
+files: <required on multi-phase plans: comma-separated repo-relative files or directories ending in `/` (never record IDs)>
 model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick builder`, or `auto`>
 base-check: <required on multi-phase `workers: yes` worker phases: shell command failing on HEAD and exiting 0 after build>
 judge: <required on multi-phase `workers: yes` worker phases: one-line semantic acceptance criterion>
@@ -62,7 +62,7 @@ Rejected: <alternative> — <why>
 ## Phase headers and scope rules
 
 - **Dependencies (`after:`):** End a phase header with `(after: Phase n[, m])`, or `(after: none)` for no predecessor; omitted `after:` waits for the previous phase.
-- **Worker scope (`files:`):** Required on every worker phase (only `who: AI` boxes) in a multi-phase plan (optional on single-phase or manual/closing phases). Use comma-separated repo-relative files, directories ending in `/`, or record IDs (never `.agents/trail.jsonl`, absolute paths, `.`, `..`, or empty segments). Two phases intersect when entries are equal or a `dir/` entry prefixes another.
+- **Worker scope (`files:`):** Required on every worker phase (only `who: AI` boxes) in a multi-phase plan (optional on single-phase or manual/closing phases). Use comma-separated repo-relative files or directories ending in `/` (never record IDs, `.agents/trail.jsonl`, absolute paths, `.`, `..`, or empty segments). Two phases intersect when entries are equal or a `dir/` entry prefixes another.
 - **Worker headers (`workers: yes`):** Default whenever 2+ phases have only `who: AI` boxes. Populate `model:`, `base-check:`, `judge:`, and `judge-model:` on every worker phase so `/fyr-swarm` copies `files:`, `model:`, and `base-check:` into briefs and passes `judge:`/`judge-model:` to `fyr gate --judge` and `fyr land --judge`. Resolve bare IDs via `fyr models --pick builder` / `--pick judge` (or `auto`; `fyr models --refresh` refreshes `~/.config/fyr/models.json`; `rules/agy-dispatch.md` quota fallback applies). Set `base-check:` to a command failing on `HEAD` and exiting 0 after build, and `judge:` to an implementation-independent one-line criterion. On single-phase or `workers: no` plans, omit all four lines and skip `fyr models`.
 - **TODO.md & task hygiene:** Point `TODO.md` Now at the active phase (name, plan ID, goal, boxes); the plan wins on conflict. Keep Scope In strictly to requested work. Settle interface ambiguities with ONE shape in a D-row and put alternatives under `Rejected:` ("simplest reading" = fewest surfaces). Collapse co-traveling inputs (secret dirs, host connection bundles) into one input rather than per-field flags. Tasks altering commands, flags, endpoints, config keys, or deploy steps end `— docs: <file>` and tick only when that doc updates. Dropped boxes end `- [-] <task> — dropped: <why> | superseded by <plan § task> | moved to TODO.md Backlog (<date>)`.
 

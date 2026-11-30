@@ -174,10 +174,7 @@ func intentDigestFile(fsRoot *os.Root, top, rel string) string {
 		return "ERR:" + err.Error()
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		if target, lErr := os.Readlink(filepath.Join(top, local)); lErr == nil {
-			return "SYMLINK:" + intentSHA256Hex(target)
-		}
-		return "SYMLINK"
+		return intentDigestSymlink(os.Readlink, filepath.Join(top, local))
 	}
 	if !fi.Mode().IsRegular() {
 		return "MODE:" + fi.Mode().Type().String()
@@ -193,11 +190,17 @@ func intentDigestFile(fsRoot *os.Root, top, rel string) string {
 	return "ERR:read"
 }
 
+func intentDigestSymlink(readlink func(string) (string, error), path string) string {
+	target, err := readlink(path)
+	if err != nil {
+		return "ERR:" + err.Error()
+	}
+	return "SYMLINK:" + intentSHA256Hex(target)
+}
+
 func intentDirtyDiffArgs(subcmd string, extra, tailArgs []string) []string {
-	args := []string{"--no-optional-locks", "-c", "core.quotePath=false", subcmd}
-	args = append(args, extra...)
-	args = append(args, "-M", "--no-color", "--no-ext-diff")
-	return append(args, tailArgs...)
+	args := append([]string{"--no-optional-locks", "-c", "core.quotePath=false", subcmd}, extra...)
+	return append(append(args, "-M", "--no-color", "--no-ext-diff"), tailArgs...)
 }
 
 func intentJoinDirtySections(staged, unstaged []byte) string {

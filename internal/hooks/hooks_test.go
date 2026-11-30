@@ -595,3 +595,66 @@ func TestScanTranscriptChunksReaderErrorsAndEOF(t *testing.T) {
 		t.Fatalf("exact curBytes with final (n, io.EOF) = (%+v, ok=%v)", got, ok)
 	}
 }
+
+func TestHandlePreInvocationStoreDegradedZeroIndexed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// Pre-initialize minimal git dir so guard.EnsureHookProjectReady passes quickly.
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storeErr := errors.New("boom store")
+	deps := Deps{
+		OpenLedgerStore: func(string) (*Store, string, error) {
+			return nil, "", storeErr
+		},
+	}
+
+	var out0 bytes.Buffer
+	if err := handlePreInvocation(context.Background(), deps, Options{Home: t.TempDir()}, dir, HookInput{
+		InvocationNum: 0,
+		LastUserInput: "hello",
+	}, &out0); err != nil {
+		t.Fatalf("InvocationNum=0 err = %v", err)
+	}
+	if !strings.Contains(out0.String(), "STORE_DEGRADED") {
+		t.Fatalf("InvocationNum=0 output = %q, want STORE_DEGRADED banner", out0.String())
+	}
+
+	var out1NoCont bytes.Buffer
+	if err := handlePreInvocation(context.Background(), deps, Options{Home: t.TempDir()}, dir, HookInput{
+		InvocationNum: 1,
+		LastUserInput: "hello",
+	}, &out1NoCont); err != nil {
+		t.Fatalf("InvocationNum=1 (no continuation) err = %v", err)
+	}
+	if !strings.Contains(out1NoCont.String(), "STORE_DEGRADED") {
+		t.Fatalf("InvocationNum=1 (no continuation) output = %q, want STORE_DEGRADED", out1NoCont.String())
+	}
+
+	var out1Cont bytes.Buffer
+	if err := handlePreInvocation(context.Background(), deps, Options{Home: t.TempDir()}, dir, HookInput{
+		InvocationNum:      1,
+		ContinuationActive: true,
+		LastUserInput:      "hello",
+	}, &out1Cont); err != nil {
+		t.Fatalf("InvocationNum=1 (ContinuationActive) err = %v", err)
+	}
+	if strings.Contains(out1Cont.String(), "STORE_DEGRADED") {
+		t.Fatalf("InvocationNum=1 (ContinuationActive) output = %q, want empty without STORE_DEGRADED", out1Cont.String())
+	}
+
+	var out2 bytes.Buffer
+	if err := handlePreInvocation(context.Background(), deps, Options{Home: t.TempDir()}, dir, HookInput{
+		InvocationNum: 2,
+		LastUserInput: "hello",
+	}, &out2); err != nil {
+		t.Fatalf("InvocationNum=2 err = %v", err)
+	}
+	if strings.Contains(out2.String(), "STORE_DEGRADED") {
+		t.Fatalf("InvocationNum=2 output = %q, want empty without STORE_DEGRADED", out2.String())
+	}
+}

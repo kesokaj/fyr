@@ -451,3 +451,34 @@ func TestCheckpointCompareRecordDesc(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckpointRejectsPoisonedDBConvID(t *testing.T) {
+	t.Parallel()
+	repo := initTestGoRepo(t)
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "add gitignore")
+	if _, err := search.StampPlannedCompact(repo, "ok-conv", 1764430000); err != nil {
+		t.Fatalf("StampPlannedCompact init: %v", err)
+	}
+	dbPath := filepath.Join(repo, ".agents", "scratch", "search.db")
+	db, err := sql.Open("sqlite", sqliteutil.DSN(dbPath))
+	if err != nil {
+		t.Fatalf("open search.db: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE session_meta SET conversation_id = '../escape' WHERE conversation_id = 'ok-conv'`); err != nil {
+		_ = db.Close()
+		t.Fatalf("poison session_meta: %v", err)
+	}
+	_ = db.Close()
+
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, Home: t.TempDir(), Next: "x", Now: fixedNow}); !errors.Is(err, ErrRefused) {
+		t.Errorf("SaveCheckpoint with poisoned DB convID err = %v, want ErrRefused", err)
+	}
+	if _, err := ShowCheckpoint(repo, ""); !errors.Is(err, ErrRefused) {
+		t.Errorf("ShowCheckpoint with poisoned DB convID err = %v, want ErrRefused", err)
+	}
+	if _, err := ClearCheckpoint(repo, ""); !errors.Is(err, ErrRefused) {
+		t.Errorf("ClearCheckpoint with poisoned DB convID err = %v, want ErrRefused", err)
+	}
+}

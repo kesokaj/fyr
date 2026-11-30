@@ -25,7 +25,7 @@ func handlePreInvocation(ctx context.Context, d Deps, o Options, dir string, in 
 		if ctx.Err() != nil {
 			return err
 		}
-		if in.InvocationNum > 1 {
+		if isMidTurnContinuation(in) || in.InvocationNum > 1 {
 			writePreInvocation(out, "", "")
 			return nil
 		}
