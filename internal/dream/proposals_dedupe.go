@@ -8,63 +8,95 @@ import (
 )
 
 type proposalMeta struct {
-	normTitle string
-	target    string
-	kind      string
-	file      string
-	sessionID string
-	signalID  string
-	draftKey  string
+	rawTitle    string
+	normTitle   string
+	target      string
+	kind        string
+	file        string
+	sessionID   string
+	signalID    string
+	actionScope string
+	draftKey    string
+}
+
+type dreamIndexedProposal struct {
+	rawTitle    string
+	normTitle   string
+	actionScope string
+	signalID    string
+}
+
+type dreamIndexedProjectProposal struct {
+	project string
+	entry   dreamIndexedProposal
 }
 
 type proposalIndex struct {
-	harnessTitles map[string]bool
-	projectTitles map[string][]string
-	sessions      map[string]bool
-	signals       map[string]bool
-	skillTargets  map[string]bool
-	drafts        map[string]bool
+	harnessEntries  []dreamIndexedProposal
+	projectEntries  []dreamIndexedProjectProposal
+	sessions        map[string]bool
+	signals         map[string]bool
+	skillTargets    map[string]bool
+	drafts          map[string]bool
+	globalMemories  []dreamMemoryEntry
+	projectMemories []dreamMemoryEntry
 }
 
 func newProposalIndex() *proposalIndex {
 	return &proposalIndex{
-		harnessTitles: map[string]bool{},
-		projectTitles: map[string][]string{},
-		sessions:      map[string]bool{},
-		signals:       map[string]bool{},
-		skillTargets:  map[string]bool{},
-		drafts:        map[string]bool{},
+		sessions:     map[string]bool{},
+		signals:      map[string]bool{},
+		skillTargets: map[string]bool{},
+		drafts:       map[string]bool{},
 	}
 }
 
 func parseProposalMeta(title, body string) proposalMeta {
-	m := proposalMeta{normTitle: strings.ToLower(strings.Join(strings.Fields(title), " ")), target: "project"}
+	m := proposalMeta{
+		rawTitle:  title,
+		normTitle: dreamDedupeStripPrefix(title),
+		target:    "project",
+	}
 	if strings.HasPrefix(title, "Dream, harness — draft skills for ") {
 		m.target = "harness"
-		var lines []string
-		for _, ln := range strings.Split(body, "\n") {
-			if strings.HasPrefix(ln, "Draft skill") {
-				lines = append(lines, ln)
-			}
-		}
-		m.draftKey = m.normTitle + "\n" + strings.Join(lines, "\n")
+		m.draftKey = dreamDedupeDraftKey(title, body)
 		return m
 	}
-	if strings.HasPrefix(title, "Dream, harness") {
+	lowTitle := strings.ToLower(strings.TrimSpace(title))
+	if strings.HasPrefix(lowTitle, "dream, harness") || strings.HasPrefix(lowTitle, "auto, harness") {
 		m.target = "harness"
 	}
 	for _, ln := range strings.Split(body, "\n") {
-		if strings.HasPrefix(ln, "Target: ") {
-			parseTargetLine(ln, &m)
-		} else if rest, ok := strings.CutPrefix(ln, "Signal: "); ok {
-			m.signalID = cleanSignalID(rest)
-		} else if rest, ok := strings.CutPrefix(ln, "Evidence: conversation "); ok {
-			if fs := strings.Fields(rest); len(fs) > 0 {
-				m.sessionID = fs[0]
-			}
-		}
+		dreamDedupeParseBodyLine(ln, &m)
 	}
 	return m
+}
+
+func dreamDedupeDraftKey(title, body string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	var lines []string
+	for _, ln := range strings.Split(body, "\n") {
+		if strings.HasPrefix(ln, "Draft skill") {
+			lines = append(lines, ln)
+		}
+	}
+	return norm + "\n" + strings.Join(lines, "\n")
+}
+
+func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
+	switch {
+	case strings.HasPrefix(ln, "Target: "):
+		parseTargetLine(ln, m)
+	case strings.HasPrefix(ln, "Signal: "):
+		m.signalID = cleanSignalID(strings.TrimPrefix(ln, "Signal: "))
+	case strings.HasPrefix(ln, "ActionScope: "):
+		m.actionScope = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ln, "ActionScope: ")))
+	case strings.HasPrefix(ln, "Evidence: conversation "):
+		rest := strings.TrimPrefix(ln, "Evidence: conversation ")
+		if fs := strings.Fields(rest); len(fs) > 0 {
+			m.sessionID = fs[0]
+		}
+	}
 }
 
 func parseTargetLine(ln string, m *proposalMeta) {
@@ -96,14 +128,34 @@ func (idx *proposalIndex) add(project string, m proposalMeta) {
 	if m.signalID != "" {
 		idx.signals[m.signalID] = true
 	}
-	if m.target == "harness" {
-		idx.harnessTitles[m.normTitle] = true
-		if m.kind == "skill" && m.file != "" {
-			idx.skillTargets[m.file] = true
-		}
+	if m.target == "harness" && m.kind == "skill" && m.file != "" {
+		idx.skillTargets[m.file] = true
+	}
+	idx.addTitleEntry(project, m)
+}
+
+func (idx *proposalIndex) addRejected(project string, m proposalMeta) {
+	if m.draftKey != "" {
 		return
 	}
-	idx.projectTitles[m.normTitle] = append(idx.projectTitles[m.normTitle], project)
+	if m.sessionID != "" {
+		idx.sessions[m.sessionID] = true
+	}
+	idx.addTitleEntry(project, m)
+}
+
+func (idx *proposalIndex) addTitleEntry(project string, m proposalMeta) {
+	entry := dreamIndexedProposal{
+		rawTitle:    m.rawTitle,
+		normTitle:   m.normTitle,
+		actionScope: m.actionScope,
+		signalID:    m.signalID,
+	}
+	if m.target == "harness" {
+		idx.harnessEntries = append(idx.harnessEntries, entry)
+		return
+	}
+	idx.projectEntries = append(idx.projectEntries, dreamIndexedProjectProposal{project: project, entry: entry})
 }
 
 func (idx *proposalIndex) addSignalsFromText(text string) {
@@ -125,17 +177,48 @@ func (idx *proposalIndex) seen(project string, m proposalMeta) bool {
 		return true
 	}
 	if m.target == "harness" {
-		if m.kind == "skill" && m.file != "" && idx.skillTargets[m.file] {
+		return idx.seenHarness(m)
+	}
+	return idx.seenProject(project, m)
+}
+
+func (idx *proposalIndex) seenHarness(m proposalMeta) bool {
+	if m.kind == "skill" && m.file != "" && idx.skillTargets[m.file] {
+		return true
+	}
+	for _, e := range idx.harnessEntries {
+		if dreamDedupeEntriesCompatible(e, m) && ProposalTitlesMatch(m.rawTitle, e.rawTitle) {
 			return true
 		}
-		return idx.harnessTitles[m.normTitle]
 	}
-	for _, p := range idx.projectTitles[m.normTitle] {
-		if p == project || trail.SameDir(p, project) {
+	_, matchedMem := dreamDedupeMatchMemoryList(m.rawTitle, idx.globalMemories)
+	return matchedMem
+}
+
+func (idx *proposalIndex) seenProject(project string, m proposalMeta) bool {
+	for _, pe := range idx.projectEntries {
+		if pe.project != project && !trail.SameDir(pe.project, project) {
+			continue
+		}
+		if dreamDedupeEntriesCompatible(pe.entry, m) && ProposalTitlesMatch(m.rawTitle, pe.entry.rawTitle) {
 			return true
 		}
 	}
-	return false
+	if _, ok := dreamDedupeMatchMemoryList(m.rawTitle, idx.projectMemories); ok {
+		return true
+	}
+	_, ok := dreamDedupeMatchMemoryList(m.rawTitle, idx.globalMemories)
+	return ok
+}
+
+func dreamDedupeEntriesCompatible(e dreamIndexedProposal, m proposalMeta) bool {
+	if e.actionScope != "" && m.actionScope != "" && e.actionScope != m.actionScope {
+		return false
+	}
+	if e.signalID != "" && m.signalID != "" && e.signalID != m.signalID {
+		return false
+	}
+	return true
 }
 
 func dedupeProposals(home, project string, ps []brain.Proposal) ([]brain.Proposal, error) {
@@ -169,15 +252,17 @@ func loadExistingProposals(home, project string, idx *proposalIndex) error {
 	ctx := newAppliedDedupeContext(home, dedupeNow())
 	for _, rec := range recs {
 		m := parseProposalMeta(rec.Title, rec.Body)
-		if rec.Status == "queued" || rec.Status == "open" {
+		switch {
+		case rec.Status == "queued" || rec.Status == "open":
 			idx.addSignalsFromText(rec.Body)
 			idx.add(rec.Project, m)
-			continue
-		}
-		if isAppliedStatus(rec.Status) {
+		case isAppliedStatus(rec.Status):
 			idx.addApplied(rec, m, ctx)
+		case rec.Status == "rejected" && withinProposalCooldown(rec, ctx.now, closedProposalCooldown):
+			idx.addRejected(rec.Project, m)
 		}
 	}
+	idx.globalMemories, idx.projectMemories = dreamDedupeActiveMemories(home, project, ctx.now)
 	if project != "" && project != home {
 		if openRecs, err := brain.List(brain.Options{Home: home, Dir: project}, brain.ListFilter{Open: true}); err == nil {
 			for _, rec := range openRecs {

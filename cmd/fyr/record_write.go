@@ -5,10 +5,13 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/gate"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // recordAdd serves `record add`: the new record's ID, and the redactor
@@ -114,8 +117,106 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 			title = *in.Title
 		}
 		warnRedactable("", title, seen.String())
+		err = cliTodoSyncAfterProposalEdit(o, id, in.Status)
 	}
 	return recordErr(c, err)
+}
+
+func cliTodoSyncAfterClose(c *runtimeCtx, wd string, rep gate.CloseReport) error {
+	now := time.Now()
+	entry := trail.LogEntry{
+		Date:    now.Format("2006-01-02"),
+		Time:    now.Format("15:04"),
+		Tag:     "session",
+		Summary: rep.Title,
+		ID:      rep.ID,
+	}
+	_, err := brain.SyncRepoTodoAndLog(brain.Options{Home: c.home, Dir: wd}, &entry)
+	return err
+}
+
+func cliTodoSyncAfterProposalEdit(o brain.Options, id string, newStatus *string) error {
+	if brain.KindOfID(id) != "proposal" || newStatus == nil {
+		return nil
+	}
+	st := strings.TrimSpace(*newStatus)
+	if st == "queued" || st == "open" {
+		return nil
+	}
+	_, top, err := trail.Roots(o.Dir)
+	if err != nil {
+		return nil
+	}
+	recs, _, err := brain.Get(o, []string{id})
+	if err != nil || len(recs) != 1 || !cliTodoSyncProposalBelongsToRepo(recs[0], top) {
+		return nil
+	}
+	now := time.Now()
+	if o.Now != nil {
+		now = o.Now()
+	}
+	entry := trail.LogEntry{
+		Date:    now.Format("2006-01-02"),
+		Time:    now.Format("15:04"),
+		Tag:     "proposal",
+		Summary: recs[0].Status + ": " + cliTodoSyncStripPrefix(recs[0].Title),
+		ID:      recs[0].ID,
+	}
+	_, err = brain.SyncRepoTodoAndLog(brain.Options{Home: o.Home, Dir: top, Now: o.Now}, &entry)
+	return err
+}
+
+func cliTodoSyncProposalBelongsToRepo(rec brain.Record, top string) bool {
+	if cliTodoSyncIsHarnessProposal(rec) {
+		return trail.HasHarnessTree(top)
+	}
+	if rec.Project == "" {
+		return false
+	}
+	if trail.SameDir(rec.Project, top) {
+		return true
+	}
+	repoID := brain.ResolveRepoID(top)
+	if repoID == "" {
+		return false
+	}
+	return brain.ResolveRepoID(rec.Project) == repoID || (rec.RepoID != "" && rec.RepoID == repoID)
+}
+
+func cliTodoSyncIsHarnessProposal(rec brain.Record) bool {
+	low := strings.ToLower(strings.TrimSpace(rec.Title))
+	if strings.HasPrefix(low, "dream, harness") || strings.HasPrefix(low, "auto, harness") {
+		return true
+	}
+	for _, raw := range strings.Split(rec.Body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			break
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "target:") && strings.EqualFold(fields[1], "harness") {
+			return true
+		}
+	}
+	return false
+}
+
+func cliTodoSyncStripPrefix(title string) string {
+	trimmed := strings.TrimSpace(title)
+	low := strings.ToLower(trimmed)
+	for _, pref := range []string{
+		"dream, harness —", "dream, harness -",
+		"dream, project —", "dream, project -",
+		"auto, harness —", "auto, harness -",
+		"auto, project —", "auto, project -",
+	} {
+		if strings.HasPrefix(low, pref) && len(trimmed) >= len(pref) {
+			if rest := strings.TrimSpace(trimmed[len(pref):]); rest != "" {
+				return rest
+			}
+		}
+	}
+	return trimmed
 }
 
 func (c *runtimeCtx) resolveRecordEditInput(in *brain.EditInput, seen *strings.Builder, set map[string]bool) (func(), error) {

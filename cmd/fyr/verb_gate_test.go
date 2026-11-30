@@ -566,3 +566,79 @@ func TestV910CloseBlockingPipeFailFastAndDelayed(t *testing.T) {
 		t.Fatalf("delayed blocking pipe handoff body corrupted: err=%v recs=%+v", gerr, recs)
 	}
 }
+
+func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
+	home := t.TempDir()
+	repo := initCLITestRepo(t)
+	writeCLITestFile(t, filepath.Join(repo, "TODO.md"), "# TODO\n\n## Now\n\n- [ ] Active work\n\n## Next\n\n## Backlog\n")
+	runGitCLI(t, repo, "add", "TODO.md")
+	runGitCLI(t, repo, "commit", "-q", "-m", "add TODO")
+
+	if outStr, errStr, code := runCLIWithErr("verify", "--home", home, "--dir", repo); code != 0 {
+		t.Fatalf("verify: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	propID, err := brain.Add(brain.Options{Home: home, Global: true}, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: repo,
+		Title: "Dream, project — Add context check",
+		Body:  strings.NewReader("Target: project   Kind: rule   File: AGENTS.md\n\n    Check context.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	headBefore := runGitCLI(t, repo, "rev-parse", "HEAD")
+	bodyPath := filepath.Join(t.TempDir(), "handoff.md")
+	writeCLITestFile(t, bodyPath, "Closed session cleanly.\n")
+	ghTok := "gh" + "p_" + strings.Repeat("Z9y8X7w6V5", 4)[:36]
+	outStr, errStr, code := runCLIWithErr("close", "--home", home, "--dir", repo,
+		"--title", "Handoff with "+ghTok, "--body-file", bodyPath)
+	if code != 0 || !strings.HasPrefix(strings.TrimSpace(outStr), "HANDOFF-") {
+		t.Fatalf("close failed: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	handoffID := strings.TrimSpace(outStr)
+
+	// 1. TODO.md synced open proposal while keeping ## Now exact.
+	todoBytes, err := os.ReadFile(filepath.Join(repo, "TODO.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(todoBytes), "- [ ] Active work") || !strings.Contains(string(todoBytes), propID) {
+		t.Errorf("TODO.md not synced on close:\n%s", string(todoBytes))
+	}
+
+	// 2. LOG.md contains redacted [session] entry for handoffID.
+	logBytes, err := os.ReadFile(filepath.Join(repo, "LOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logText := string(logBytes)
+	if strings.Contains(logText, ghTok) {
+		t.Errorf("LOG.md leaked secret token:\n%s", logText)
+	}
+	if !strings.Contains(logText, "[session]") || !strings.Contains(logText, "[redacted by fyr]") || !strings.Contains(logText, handoffID) {
+		t.Errorf("LOG.md missing expected [session] redacted entry for %s:\n%s", handoffID, logText)
+	}
+
+	// 3. Interactive close never auto-commits (D10).
+	if headAfter := runGitCLI(t, repo, "rev-parse", "HEAD"); headAfter != headBefore {
+		t.Errorf("close unexpectedly auto-committed: %s -> %s", headBefore, headAfter)
+	}
+
+	// 4. Symlinked LOG.md fails closed without modifying target.
+	symTarget := filepath.Join(t.TempDir(), "outside-log.md")
+	writeCLITestFile(t, symTarget, "keep-untouched\n")
+	if err := os.Remove(filepath.Join(repo, "LOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symTarget, filepath.Join(repo, "LOG.md")); err != nil {
+		t.Fatal(err)
+	}
+	_, errStr, code = runCLIWithErr("close", "--home", home, "--dir", repo, "--title", "symlink-refusal", "--body-file", bodyPath)
+	if code == 0 {
+		t.Fatalf("close succeeded despite symlinked LOG.md")
+	}
+	if got, _ := os.ReadFile(symTarget); string(got) != "keep-untouched\n" {
+		t.Errorf("symlink target modified: %q", string(got))
+	}
+	_ = errStr
+}

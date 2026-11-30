@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // Run is what the timer runs: G1, then G2 past a dry run, then the sweep. A
@@ -242,6 +243,7 @@ type run struct {
 	installPending    bool
 	haltReason        string
 	sweepCache        *projectPassCache
+	autoLogs          map[string]*trail.LogEntry
 }
 
 func (r *run) setHaltReason(reason string) {

@@ -10,8 +10,10 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 var (
@@ -33,17 +35,22 @@ func (r *run) invalidateProposalCache() {
 
 func (r *run) upsertProposal(spec proposalSpec) (id string, created bool, err error) {
 	g := brain.Options{Home: r.o.Home, Global: true, Now: r.o.Now}
+	cand := brain.Record{Title: spec.Title, Body: spec.Body, Project: spec.Project}
 	key := spec.CustomKey
 	if key == "" {
-		key = proposalDedupeKey(brain.Record{Title: spec.Title, Body: spec.Body, Project: spec.Project})
+		key = proposalDedupeKey(cand)
 	}
-	if match, ok := r.findOpenProposalByKey(g, key, spec.Derived); ok {
+	all, hasDB := autoDedupeAllProposals(r.o.Home, g)
+	if match, ok := autoDedupeMergeableOpen(all, cand, key, spec.CustomKey == "", spec.Derived); ok {
 		merged := mergeRecurringProposalBody(match.Body, spec, r.o.now())
 		if err := brain.Edit(g, brain.EditInput{ID: match.ID, Body: strings.NewReader(redact.Redact(merged))}); err != nil {
 			return "", false, err
 		}
 		r.invalidateProposalCache()
 		return match.ID, false, nil
+	}
+	if suppressID, ok := r.autoDedupeSuppressed(all, cand, key, spec, hasDB); ok {
+		return suppressID, false, nil
 	}
 	id, err = brain.Add(g, brain.AddInput{
 		Kind: "proposal", Status: "queued", Title: spec.Title, Project: spec.Project,
@@ -53,26 +60,182 @@ func (r *run) upsertProposal(spec proposalSpec) (id string, created bool, err er
 		return "", false, err
 	}
 	r.invalidateProposalCache()
+	r.noteAutoProposalLog(spec, id)
 	return id, true, nil
 }
 
-func (r *run) findOpenProposalByKey(g brain.Options, key string, derivedOnly bool) (brain.Record, bool) {
-	if key == "" || !brainDBExists(r.o.Home) {
-		return brain.Record{}, false
+func (r *run) noteAutoProposalLog(spec proposalSpec, id string) {
+	root := r.autoSyncProposalRoot(spec)
+	if root == "" {
+		return
 	}
-	open, err := brain.List(g, brain.ListFilter{Kind: "proposal", Open: true})
+	if r.autoLogs == nil {
+		r.autoLogs = map[string]*trail.LogEntry{}
+	}
+	if _, exists := r.autoLogs[root]; exists {
+		return
+	}
+	now := r.o.now()
+	r.autoLogs[root] = &trail.LogEntry{
+		Date:    now.Format("2006-01-02"),
+		Time:    now.Format("15:04"),
+		Tag:     "auto",
+		Summary: "queued " + autoSyncStripPrefix(spec.Title),
+		ID:      id,
+	}
+}
+
+func (r *run) autoSyncProposalRoot(spec proposalSpec) string {
+	cand := brain.Record{Title: spec.Title, Body: spec.Body, Project: spec.Project}
+	if proposalScopeKey(cand) == "harness" {
+		if r.o.Repo != "" {
+			return filepath.Clean(r.o.Repo)
+		}
+		if spec.Project != "" && trail.HasHarnessTree(spec.Project) {
+			return filepath.Clean(spec.Project)
+		}
+		return ""
+	}
+	if spec.Project == "" || spec.Project == globalWorkspace {
+		return ""
+	}
+	return filepath.Clean(spec.Project)
+}
+
+func autoSyncStripPrefix(title string) string {
+	trimmed := strings.TrimSpace(title)
+	low := strings.ToLower(trimmed)
+	for _, pref := range []string{
+		"auto, harness —", "auto, harness -",
+		"auto, project —", "auto, project -",
+		"dream, harness —", "dream, harness -",
+		"dream, project —", "dream, project -",
+	} {
+		if strings.HasPrefix(low, pref) && len(trimmed) >= len(pref) {
+			if rest := strings.TrimSpace(trimmed[len(pref):]); rest != "" {
+				return rest
+			}
+		}
+	}
+	return trimmed
+}
+
+func autoDedupeAllProposals(home string, g brain.Options) ([]brain.Record, bool) {
+	if !brainDBExists(home) {
+		return nil, false
+	}
+	all, err := brain.List(g, brain.ListFilter{Kind: "proposal"})
 	if err != nil {
-		return brain.Record{}, false
+		return nil, true
 	}
-	for _, rec := range open {
+	return all, true
+}
+
+func autoDedupeMergeableOpen(all []brain.Record, cand brain.Record, key string, allowFuzzy, derivedOnly bool) (brain.Record, bool) {
+	for _, rec := range all {
+		if rec.Status != "queued" && rec.Status != "open" {
+			continue
+		}
 		if derivedOnly && !isDerivedProposal(rec) {
 			continue
 		}
-		if proposalDedupeKey(rec) == key {
+		if key != "" && proposalDedupeKey(rec) == key {
+			return rec, true
+		}
+		if allowFuzzy && autoDedupeFuzzyMatch(cand, rec) {
 			return rec, true
 		}
 	}
 	return brain.Record{}, false
+}
+
+func (r *run) autoDedupeSuppressed(all []brain.Record, cand brain.Record, key string, spec proposalSpec, hasDB bool) (string, bool) {
+	if spec.CustomKey != "" {
+		return "", false
+	}
+	if spec.Derived {
+		if id, ok := autoDedupeMatchOpenDream(all, cand, key); ok {
+			return id, true
+		}
+	}
+	target := autoDedupeTargetOf(cand)
+	if id, ok := autoDedupeMatchClosed(r.o.Home, r.o.now(), all, cand, key, target); ok {
+		return id, true
+	}
+	if hasDB {
+		return dream.MatchesActiveMemory(r.o.Home, spec.Project, target, spec.Title, r.o.now())
+	}
+	return "", false
+}
+
+func autoDedupeMatchOpenDream(all []brain.Record, cand brain.Record, key string) (string, bool) {
+	for _, rec := range all {
+		if rec.Status != "queued" && rec.Status != "open" {
+			continue
+		}
+		if autoDedupeIsDreamTitle(rec.Title) && autoDedupeProposalMatch(cand, rec, key) {
+			return rec.ID, true
+		}
+	}
+	return "", false
+}
+
+func autoDedupeMatchClosed(home string, now time.Time, all []brain.Record, cand brain.Record, key, target string) (string, bool) {
+	for _, rec := range all {
+		if !autoDedupeIsClosedStatus(rec.Status) {
+			continue
+		}
+		if autoDedupeProposalMatch(cand, rec, key) && dream.ShouldSuppressClosedProposal(home, now, rec, target) {
+			return rec.ID, true
+		}
+	}
+	return "", false
+}
+
+func autoDedupeProposalMatch(cand, rec brain.Record, key string) bool {
+	if key != "" && proposalDedupeKey(rec) == key {
+		return autoDedupeSameScopeCompatible(cand, rec)
+	}
+	return autoDedupeFuzzyMatch(cand, rec)
+}
+
+func autoDedupeFuzzyMatch(cand, rec brain.Record) bool {
+	return autoDedupeSameScopeCompatible(cand, rec) && dream.ProposalTitlesMatch(cand.Title, rec.Title)
+}
+
+func autoDedupeSameScopeCompatible(a, b brain.Record) bool {
+	if proposalScopeKey(a) != proposalScopeKey(b) {
+		return false
+	}
+	asA, asB := proposalActionScopeHeader(a), proposalActionScopeHeader(b)
+	if asA != "" && asB != "" && asA != asB {
+		return false
+	}
+	sigA, sigB := autoDedupeSignalID(a), autoDedupeSignalID(b)
+	return sigA == "" || sigB == "" || sigA == sigB
+}
+
+func autoDedupeSignalID(rec brain.Record) string {
+	sig, _ := extractProposalAttribution(rec)
+	if sig != "" {
+		return sig
+	}
+	return firstSignalID(rec.Title)
+}
+
+func autoDedupeTargetOf(rec brain.Record) string {
+	if proposalScopeKey(rec) == "harness" {
+		return "harness"
+	}
+	return "project"
+}
+
+func autoDedupeIsDreamTitle(title string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(title)), "dream, ")
+}
+
+func autoDedupeIsClosedStatus(status string) bool {
+	return status == "rejected" || status == "applied" || strings.HasPrefix(status, "applied:")
 }
 
 func brainDBExists(home string) bool {

@@ -14,6 +14,7 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 type plannedDraft struct {
@@ -53,8 +54,10 @@ func (o Options) writeCounts(conf string, c Collected, r response, cli string, t
 	if hasWrapper && nProps > 0 && ps[nProps-1].Title == wrapperTitle {
 		nProps--
 	}
+	var ids []string
 	if len(ps) > 0 {
-		if _, err := propose(o.Home, proj, ps, t0); err != nil {
+		ids, err = propose(o.Home, proj, ps, t0)
+		if err != nil {
 			return 0, 0, err
 		}
 	}
@@ -64,7 +67,114 @@ func (o Options) writeCounts(conf string, c Collected, r response, cli string, t
 	if err := commitDrafts(plan); err != nil {
 		return 0, 0, err
 	}
+	if len(ps) > 0 && !o.DryRun {
+		o.syncDreamTodoAndLog(conf, proj, ps, ids, t0)
+	}
 	return nProps, len(ratings), nil
+}
+
+type dreamSyncBatch struct {
+	root       string
+	firstID    string
+	firstTitle string
+	count      int
+}
+
+func (o Options) syncDreamTodoAndLog(conf, proj string, ps []brain.Proposal, ids []string, t0 time.Time) {
+	batches := o.dreamSyncBatches(proj, ps, ids)
+	if len(batches) == 0 {
+		return
+	}
+	logf := func(string) {}
+	if conf != "" {
+		logf = logger(filepath.Join(conf, "dream.log"), o.Now)
+	}
+	for _, b := range batches {
+		var entry *trail.LogEntry
+		if b.firstID != "" {
+			entry = &trail.LogEntry{
+				Date:    t0.Format("2006-01-02"),
+				Time:    t0.Format("15:04"),
+				Tag:     "dream",
+				Summary: dreamSyncLogSummary(b.firstTitle, b.count),
+				ID:      b.firstID,
+			}
+		}
+		res, err := SyncCleanMainTodoAndLog(o.Home, b.root, t0, entry)
+		dreamSyncLogOutcome(logf, o.Home, b.root, res, err)
+	}
+}
+
+func (o Options) dreamSyncBatches(proj string, ps []brain.Proposal, ids []string) []*dreamSyncBatch {
+	var batches []*dreamSyncBatch
+	for i, p := range ps {
+		root := o.dreamSyncTargetRoot(proj, p)
+		if root == "" {
+			continue
+		}
+		id := ""
+		if i < len(ids) {
+			id = ids[i]
+		}
+		batches = appendDreamSyncBatch(batches, root, id, p.Title)
+	}
+	return batches
+}
+
+func (o Options) dreamSyncTargetRoot(proj string, p brain.Proposal) string {
+	meta := parseProposalMeta(p.Title, p.Body)
+	if meta.target == "harness" {
+		if o.HarnessRepo != "" {
+			return o.HarnessRepo
+		}
+		if trail.HasHarnessTree(proj) {
+			return proj
+		}
+		return ""
+	}
+	if proj == "" || proj == o.Home || proj == search.GlobalWorkspace {
+		return ""
+	}
+	return proj
+}
+
+func appendDreamSyncBatch(batches []*dreamSyncBatch, root, id, title string) []*dreamSyncBatch {
+	for _, b := range batches {
+		if b.root == root || trail.SameDir(b.root, root) {
+			b.count++
+			if b.firstID == "" && id != "" {
+				b.firstID = id
+				b.firstTitle = title
+			}
+			return batches
+		}
+	}
+	return append(batches, &dreamSyncBatch{root: root, firstID: id, firstTitle: title, count: 1})
+}
+
+func dreamSyncLogSummary(firstTitle string, count int) string {
+	short := dreamDedupeStripPrefix(firstTitle)
+	if short == "" {
+		short = strings.TrimSpace(firstTitle)
+	}
+	if count <= 1 {
+		return "queued " + short
+	}
+	return fmt.Sprintf("queued %d proposals (%s)", count, short)
+}
+
+func dreamSyncLogOutcome(logf func(string), home, root string, res TodoLogSyncResult, err error) {
+	if err != nil {
+		logf(root + " todo-sync error: " + scrub(err.Error(), home))
+		return
+	}
+	if res.Committed {
+		logf(root + " todo-sync committed TODO/LOG")
+		return
+	}
+	if res.Skipped != "" && res.Skipped != "no TODO.md" && res.Skipped != "not a git checkout" && res.Skipped != "no checkout" {
+		logf(root + " todo-sync skipped: " + res.Skipped)
+	}
 }
 
 func proposalProject(o Options, root string) string {

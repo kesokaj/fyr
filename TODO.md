@@ -7,16 +7,15 @@
 
 ## Now
 
-**Phase 2 — Proposal Dedup Hardening and `auto`/`dream`/`close` Wiring** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
+**Phase 3 — Deterministic `fyr check` Enforcement and `PRD.md` Test Pins** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
 
-- [ ] Write failing regression tests for duplicate closed/memory proposals (`TestProposalDedupeClosedAndMemory` reproducing `10:05` `PROPOSAL-2026-11-30-1005-*` vs `MEMORY-preflight-gate-directory-sharding`) and clean-vs-dirty git sync (`TestTodoLogSyncCleanVsDirtyGitBehavior`: clean `main`, dirty tree, non-`main` branch, symlink, no-checkout)
-- [ ] Harden `internal/auto/proposal_dedupe.go` and `internal/dream/proposals_dedupe.go` (normalize `Dream,`/`Auto,` prefixes, overlap coefficient `>= 0.65` against open/cooled-down `rejected`/`applied:*` proposals preserving SIM unlocks, and active `MEMORY-*` cards)
-- [ ] Implement `internal/dream/todo_log_sync.go` and wire clean-`main` `TODO.md` + `LOG.md` sync into `fyr dream` (`proposals_write.go`), `fyr auto` (`apply.go`, `run_sweep.go`), `fyr close` (`cmd/fyr/verb_gate.go`), and `fyr record edit` (`cmd/fyr/record_write.go`) on proposal status closure
-- [ ] Checkpoint — expect: Deduplication blocks duplicate churn and `close`/`dream`/`auto` sync cleanly per `D1`/`D2`/`D5`
+- [ ] Write failing unit tests `TestTodoSyncCheck` in `internal/check/todo_sync_test.go` (missing open `PLAN-*` error, missing open `BUG-*` error, missing open repo `PROPOSAL-*` advisory note, `LOG.md` prose-style exemption, empty clean state, non-existent `brain.db` never created)
+- [ ] Implement `internal/check/todo_sync.go` + update `internal/check/check.go` (`notInRuleA` + `todo-sync` rule + advisory `todo-proposal-sync:` notes per D6/D9)
+- [ ] Pin the new Phase 1–3 test names inside `PRD.md` `enforced by:` comments (`R0`, `R3`, `R7`, `R8`) and run `fyr check`
+- [ ] Checkpoint — expect: Deterministic `fyr check` parity enforcement and `PRD.md` trace pins green
 
 ## Next
 
-- Phase 3 — Deterministic `fyr check` Enforcement and `PRD.md` Test Pins (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 - Phase 4a — Harness Skills, Templates, Living Docs, `LOG.md` Seed & Proposal Triage (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 - Phase 4b — Full Verification, Reviews, Real-Home Install, Sequential Evals & Smokes (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 

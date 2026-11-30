@@ -36,6 +36,7 @@ func (r *run) sweep() {
 	if !r.dry {
 		r.consolidateProposals()
 		r.syncSIMFromLatestDigest()
+		r.syncSweepTodoAndLog(targets)
 	}
 	if reached > 0 && !r.dry {
 		if !r.again("the machine's checks") {
@@ -287,4 +288,65 @@ func gateClean(root string) string {
 		return stop("the tree is dirty")
 	}
 	return ""
+}
+
+func (r *run) syncSweepTodoAndLog(targets []dream.Target) {
+	if r.dry || (!brainDBExists(r.o.Home) && len(r.autoLogs) == 0) {
+		return
+	}
+	roots := r.autoSyncCollectRoots(targets)
+	now := r.o.now()
+	for _, root := range roots {
+		entry := r.autoSyncLookupLog(root)
+		res, err := dream.SyncCleanMainTodoAndLog(r.o.Home, root, now, entry)
+		if err != nil {
+			r.failed = true
+			r.say(short(root) + ": todo-sync error: " + oneLine(err.Error()))
+			continue
+		}
+		if res.Committed {
+			r.say(short(root) + ": todo-sync: committed TODO/LOG")
+			continue
+		}
+		if res.Skipped != "" && res.Skipped != "no TODO.md" && res.Skipped != "not a git checkout" && res.Skipped != "no checkout" {
+			r.say(short(root) + ": todo-sync: skipped (" + res.Skipped + ")")
+		}
+	}
+}
+
+func (r *run) autoSyncCollectRoots(targets []dream.Target) []string {
+	var roots []string
+	for _, t := range targets {
+		if t.Skip == "" && t.Root != globalWorkspace {
+			roots = autoSyncAppendRoot(roots, t.Root)
+		}
+	}
+	if r.o.Repo != "" {
+		roots = autoSyncAppendRoot(roots, r.o.Repo)
+	}
+	for k := range r.autoLogs {
+		roots = autoSyncAppendRoot(roots, k)
+	}
+	return roots
+}
+
+func autoSyncAppendRoot(roots []string, cand string) []string {
+	if strings.TrimSpace(cand) == "" || cand == globalWorkspace {
+		return roots
+	}
+	for _, existing := range roots {
+		if existing == cand || trail.SameDir(existing, cand) {
+			return roots
+		}
+	}
+	return append(roots, cand)
+}
+
+func (r *run) autoSyncLookupLog(root string) *trail.LogEntry {
+	for k, entry := range r.autoLogs {
+		if k == root || trail.SameDir(k, root) {
+			return entry
+		}
+	}
+	return nil
 }

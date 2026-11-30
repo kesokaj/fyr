@@ -542,16 +542,49 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo --json repeat decode: err=%v res=%+v out=%q", jerr, jsonRes, out)
 	}
 
-	// 4. Reject proposal and re-sync: clears fenced block cleanly.
+	// 4. Reject proposal via CLI record edit: updates TODO.md and prepends [proposal] to LOG.md without auto-committing.
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
 		t.Fatalf("reject proposal: %q %v", out, err)
 	}
+	todoAfterEdit, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
+	if strings.Contains(string(todoAfterEdit), propID) {
+		t.Fatalf("rejected proposal remained in TODO.md after record edit:\n%s", string(todoAfterEdit))
+	}
+	logAfterEdit, err := os.ReadFile(filepath.Join(root, "LOG.md"))
+	if err != nil {
+		t.Fatalf("missing LOG.md after proposal closure edit: %v", err)
+	}
+	if !strings.Contains(string(logAfterEdit), "[proposal]") || !strings.Contains(string(logAfterEdit), "rejected: run go vet first ("+propID+")") {
+		t.Fatalf("unexpected LOG.md after proposal closure edit:\n%s", string(logAfterEdit))
+	}
+	if cntOut, cntErr := exec.Command("git", "-C", root, "rev-list", "--all", "--count").CombinedOutput(); cntErr != nil || strings.TrimSpace(string(cntOut)) != "0" {
+		t.Fatalf("record edit unexpectedly committed: out=%q err=%v", string(cntOut), cntErr)
+	}
+	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
+	if err != nil || out != "sync-todo: 0 open proposals (TODO.md unchanged)\n" {
+		t.Fatalf("sync-todo after edit: out=%q err=%v", out, err)
+	}
+
+	// 4b. Direct brain.Edit closure clears TODO.md on subsequent sync-todo (TODO.md updated).
+	prop2ID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Second rule.\n",
+		"record", "add", "proposal", "--global", "--project", root, "--title", "Dream, project — second rule", "--home", home)
+	if err != nil {
+		t.Fatalf("add prop2: %q %v", prop2ID, err)
+	}
+	prop2ID = strings.TrimSpace(prop2ID)
+	if _, err := recordCmd(t, "", "record", "sync-todo", "--home", home); err != nil {
+		t.Fatalf("sync-todo prop2: %v", err)
+	}
+	rejected := "rejected"
+	if err := brain.Edit(brain.Options{Home: home, Global: true}, brain.EditInput{ID: prop2ID, Status: &rejected}); err != nil {
+		t.Fatalf("direct brain.Edit: %v", err)
+	}
 	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
 	if err != nil || out != "sync-todo: 0 open proposals (TODO.md updated)\n" {
-		t.Fatalf("sync-todo after reject: out=%q err=%v", out, err)
+		t.Fatalf("sync-todo after direct brain.Edit reject: out=%q err=%v", out, err)
 	}
 	todoAfter, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
-	if strings.Contains(string(todoAfter), propID) {
+	if strings.Contains(string(todoAfter), prop2ID) {
 		t.Fatalf("rejected proposal remained in TODO.md:\n%s", string(todoAfter))
 	}
 

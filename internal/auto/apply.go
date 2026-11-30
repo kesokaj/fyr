@@ -125,6 +125,7 @@ func (r *run) applyWithHook(root string, t Task, k Kickoff, runnerWhy string) (s
 		r.appliedSHA = "applied-mock"
 		r.appliedAny = true
 		r.appliedSignalID, r.appliedReportDate = t.SignalID, t.ReportDate
+		r.noteAutoAppliedLog(root, t, isolate.WorkerResult{}, r.appliedSHA)
 		msg := withRunner(fmt.Sprintf("PASS; applied, branch %s deleted", k.Branch), runnerWhy)
 		return msg, []Finding{{"worker", t.Class, k.Branch, msg}}
 	}
@@ -186,8 +187,27 @@ func (r *run) applyInWorktree(root string, t Task, k Kickoff, runner, runnerWhy 
 	if err := deleteBranch(root, k.Branch); err != nil {
 		return r.applyFail(runnerWhy, k.Branch, "branch delete: "+err.Error())
 	}
+	r.noteAutoAppliedLog(root, t, res, r.appliedSHA)
 	msg := withRunner(fmt.Sprintf("PASS; applied %s (revert: git revert %s), branch %s deleted", r.appliedSHA, r.appliedSHA, k.Branch), runnerWhy)
 	return msg, []Finding{{"worker", t.Class, k.Branch, msg}}
+}
+
+func (r *run) noteAutoAppliedLog(root string, t Task, res isolate.WorkerResult, sha string) {
+	clean := filepath.Clean(root)
+	if clean == "" || clean == "." {
+		return
+	}
+	if r.autoLogs == nil {
+		r.autoLogs = map[string]*trail.LogEntry{}
+	}
+	now := r.o.now()
+	r.autoLogs[clean] = &trail.LogEntry{
+		Date:    now.Format("2006-01-02"),
+		Time:    now.Format("15:04"),
+		Tag:     "auto",
+		Summary: fmt.Sprintf("applied %s (%s): %s", t.Class, sha, commitOneLine(t, res)),
+		ID:      cmp.Or(t.ID, r.pendingReportID, "AUTO-"+sha),
+	}
 }
 
 func appliedTouchesSkills(root, base, head string) bool {

@@ -2,13 +2,19 @@ package auto
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 func TestDraftsProposalDeduplicatesStillRegressingInPlace(t *testing.T) {
@@ -229,4 +235,389 @@ func TestSweepConsolidatesDuplicatesAndRetiresStaleStillRegressingWithoutDeletin
 			t.Errorf("retired proposal %s = %+v (err=%v), want status=rejected with Auto-consolidated note", retiredID, recs, err)
 		}
 	}
+}
+
+func setAutoRecordColumn(t *testing.T, home, id, col, val string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", brain.Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE records SET `+col+` = ? WHERE id = ?`, val, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProposalDedupeClosedAndMemory(t *testing.T) {
+	t.Parallel()
+
+	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+	seedProposal := func(home, proj, title, body, status string, when time.Time) string {
+		t.Helper()
+		addStatus := status
+		if strings.HasPrefix(status, "applied:") {
+			addStatus = "queued"
+		}
+		id, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return when }}, brain.AddInput{
+			Kind: "proposal", Status: addStatus, Title: title, Project: proj, Body: strings.NewReader(body),
+		})
+		if err != nil {
+			t.Fatalf("seed proposal %q: %v", title, err)
+		}
+		if strings.HasPrefix(status, "applied:") {
+			setAutoRecordColumn(t, home, id, "status", status)
+		}
+		return id
+	}
+
+	t.Run("active-memory-suppresses-1005-churn-while-retired-and-low-validity-do-not", func(t *testing.T) {
+		home := t.TempDir()
+		root := initGitRepo(t)
+		memID, err := brain.MemoryAdd(
+			brain.Options{Home: home, Dir: root, Now: func() time.Time { return refNow.Add(-2 * time.Hour) }},
+			brain.MemoryEntry{
+				Type:        "procedural",
+				Name:        "preflight-gate-directory-sharding",
+				Description: "In workflows/preflight_gate.py, preflight gate review and security subagents are automatically partitioned into directory-based shards (at most 20 files per shard) when base..HEAD diff exceeds 20 files. Non-first shards without markdown files run with --code, and workers in these shards must avoid running tests or builds.",
+				Provenance:  "derived",
+			},
+			strings.NewReader("Directory sharding memory."),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retID, err := brain.MemoryAdd(
+			brain.Options{Home: home, Dir: root, Now: func() time.Time { return refNow.Add(-2 * time.Hour) }},
+			brain.MemoryEntry{
+				Type:        "procedural",
+				Name:        "retired-fastpath",
+				Description: "Optimize PreInvocation hook latency fast-paths in internal/search to avoid full transcript copies",
+				Provenance:  "derived",
+			},
+			strings.NewReader("Retired."),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		retired := "retired"
+		if err := brain.Edit(brain.Options{Home: home, Dir: root, Now: func() time.Time { return refNow }}, brain.EditInput{ID: retID, Status: &retired}); err != nil {
+			t.Fatal(err)
+		}
+		lowID, err := brain.MemoryAdd(
+			brain.Options{Home: home, Dir: root, Now: func() time.Time { return refNow.Add(-2 * time.Hour) }},
+			brain.MemoryEntry{
+				Type:        "procedural",
+				Name:        "low-validity-add",
+				Description: "Exempt git add with explicit pathspec and forbid git add all or dot in pre-commit hooks",
+				Provenance:  "derived",
+			},
+			strings.NewReader("Low validity."),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setAutoRecordColumn(t, home, lowID, "validity", "0.25")
+
+		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
+		gotID, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Update preflight gate review and security subagent directory sharding with --code",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Sharding rule.\n",
+			Derived: true,
+		})
+		if err != nil || created || gotID != memID || r.st.OpenAsks != 0 {
+			t.Fatalf("active memory suppression: gotID=%q want=%q created=%v openAsks=%d err=%v", gotID, memID, created, r.st.OpenAsks, err)
+		}
+
+		// Retired and low-validity memories do NOT suppress.
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Optimize PreInvocation hook latency fast-paths in internal/search",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Fast-path.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("retired memory suppressed proposal: created=%v err=%v", created, err)
+		}
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Exempt git add with explicit pathspec and forbid git add all or dot",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Explicit pathspec.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("low-validity memory suppressed proposal: created=%v err=%v", created, err)
+		}
+	})
+
+	t.Run("rejected-applied-sim-and-open-dream-dedup", func(t *testing.T) {
+		home := t.TempDir()
+		root := initGitRepo(t)
+		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
+
+		// 1. Rejected within 14d suppresses without inserting; >= 14d unlocks.
+		rejRecent := seedProposal(home, root,
+			"Dream, project — Auto-shard preflight gate review and security subagents by directory for large diffs",
+			"Target: project\n\n    Auto shard.\n", "rejected", refNow.Add(-13*24*time.Hour),
+		)
+		id1, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Update preflight gate review and security subagent directory sharding with --code",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Directory sharding.\n",
+			Derived: true,
+		})
+		if err != nil || created || id1 != rejRecent {
+			t.Fatalf("recent rejected did not suppress: id=%q want=%q created=%v err=%v", id1, rejRecent, created, err)
+		}
+
+		seedProposal(home, root,
+			"Dream, project — Configure cloud run concurrency flags for staging",
+			"Target: project\n\n    Set concurrency.\n", "rejected", refNow.Add(-14*24*time.Hour),
+		)
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Configure cloud run concurrency flags for staging deployment",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Set concurrency.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("expired rejected (14d) still suppressed: created=%v err=%v", created, err)
+		}
+
+		// 2. Project applied:<sha> suppresses for 14d and unlocks at >= 14d.
+		appProj := seedProposal(home, root,
+			"Dream, project — Preflight gate documentation for directory auto-sharding over 20 files",
+			"Target: project\n\n    Doc sharding.\n", "applied:3b263323", refNow.Add(-10*24*time.Hour),
+		)
+		id2, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Document preflight gate directory auto-sharding over 20 files",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Doc sharding.\n",
+			Derived: true,
+		})
+		if err != nil || created || id2 != appProj {
+			t.Fatalf("recent applied project did not suppress: id=%q want=%q created=%v err=%v", id2, appProj, created, err)
+		}
+		seedProposal(home, root,
+			"Dream, project — Prune expired local artifact directories weekly",
+			"Target: project\n\n    Prune.\n", "applied:deadbeef", refNow.Add(-14*24*time.Hour),
+		)
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, project — Prune expired local artifact directories weekly on linux",
+			Body:    "Target: project\nClass: retro-lite\nProvenance: derived\n\n    Prune.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("expired applied project (14d) suppressed: created=%v err=%v", created, err)
+		}
+
+		// 3. Harness applied:<sha> suppresses under 7d, unlocks at >= 7d or on SIM still_regressing.
+		appHarn := seedProposal(home, root,
+			"Dream, harness — Cap parallel builder slice size to prevent budget exhaust",
+			"Target: harness\n\n    Cap slice.\n", "applied:3b263323", refNow.Add(-6*24*time.Hour),
+		)
+		id3, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, harness — Cap parallel builder slice size to avoid budget exhaustion",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\n\n    Cap slice.\n",
+			Derived: true,
+		})
+		if err != nil || created || id3 != appHarn {
+			t.Fatalf("recent applied harness did not suppress: id=%q want=%q created=%v err=%v", id3, appHarn, created, err)
+		}
+		appHarnSim := seedProposal(home, root,
+			"Dream, harness — Tighten watchdog timeout recovery guidance",
+			"Target: harness\nSignal: sig:global:wd_timeout\n\n    Watchdog.\n", "applied:1122334", refNow.Add(-24*time.Hour),
+		)
+		if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "watchdog timeout", MechanismClass: "prompt_guidance", SourceKind: "auto_harness_edit",
+			ProposalID: appHarnSim, CommitSHA: "1122334", PolicyModel: "gemini-4-neon-high",
+			What: "tighten watchdog", EvalVerdict: "kept", FieldStatus: "still_regressing", Provenance: "derived", Now: refNow,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, harness — Tighten watchdog timeout recovery guidance",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\n\n    Retry watchdog.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("SIM still_regressing did not unlock harness applied proposal: created=%v err=%v", created, err)
+		}
+
+		// 4. Existing open "Dream, ..." proposal suppresses WITHOUT mutating Dream proposal body.
+		dreamOrigBody := "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: rule   File: rules/git.md\n\n    Original dream body."
+		dreamID := seedProposal(home, root,
+			"Dream, harness — Enforce ranged reads and honor read-ledger hints",
+			dreamOrigBody, "queued", refNow.Add(-time.Hour),
+		)
+		id4, created, err := r.upsertProposal(proposalSpec{
+			Project:    root,
+			Title:      "Auto, harness — Enforce ranged reads and honor read-ledger hints across sessions",
+			Body:       "Target: harness\nClass: retro-lite\nProvenance: derived\n\n    Should not mutate dream.\n",
+			UpdateBody: "Should not mutate dream.",
+			Derived:    true,
+		})
+		if err != nil || created || id4 != dreamID {
+			t.Fatalf("open dream proposal did not suppress: id=%q want=%q created=%v err=%v", id4, dreamID, created, err)
+		}
+		recs, _, gerr := brain.Get(brain.Options{Home: home, Global: true}, []string{dreamID})
+		if gerr != nil || len(recs) != 1 || recs[0].Body != dreamOrigBody {
+			t.Fatalf("open dream proposal was mutated: err=%v body=%q", gerr, recs[0].Body)
+		}
+
+		// 5. Distinct ActionScope stays separate (must not over-dedupe).
+		seedProposal(home, root,
+			"Auto, harness — Fix structural regression in code files",
+			"Target: harness\nActionScope: propose_only\n\n    Propose only.\n", "rejected", refNow.Add(-24*time.Hour),
+		)
+		if _, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, harness — Fix structural regression in code files",
+			Body:    "Target: harness\nActionScope: auto_skill\nProvenance: derived\n\n    Skill edit.\n",
+			Derived: true,
+		}); err != nil || !created {
+			t.Fatalf("different ActionScope should not be suppressed: created=%v err=%v", created, err)
+		}
+	})
+}
+
+func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
+	t.Parallel()
+
+	t.Run("clean-main-syncs-and-commits-auto-log-while-dirty-and-non-main-skip", func(t *testing.T) {
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+
+		// Clean main repo with TODO.md and an open proposal.
+		cleanRepo := idleProject(t)
+		git(t, cleanRepo, "config", "user.name", "Auto Tester")
+		git(t, cleanRepo, "config", "user.email", "auto@example.com")
+		writeTree(t, cleanRepo, "TODO.md", "# TODO\n\n## Now\n\n- [ ] Keep human item\n\n## Next\n\n## Backlog\n")
+		git(t, cleanRepo, "add", "TODO.md")
+		git(t, cleanRepo, "commit", "-q", "-m", "add TODO")
+		git(t, cleanRepo, "push", "-q")
+		backdate(t, cleanRepo)
+
+		// Dirty main repo with TODO.md and an open proposal.
+		dirtyRepo := idleProject(t)
+		writeTree(t, dirtyRepo, "TODO.md", "# TODO\n\n## Now\n\n- [ ] Dirty repo item\n\n## Next\n\n## Backlog\n")
+		git(t, dirtyRepo, "add", "TODO.md")
+		git(t, dirtyRepo, "commit", "-q", "-m", "add TODO")
+		git(t, dirtyRepo, "push", "-q")
+		backdate(t, dirtyRepo)
+		writeTree(t, dirtyRepo, "main.go", "package main\n// dirty\n")
+
+		// Non-main branch repo with TODO.md and an open proposal.
+		branchRepo := idleProject(t)
+		writeTree(t, branchRepo, "TODO.md", "# TODO\n\n## Now\n\n- [ ] Branch repo item\n\n## Next\n\n## Backlog\n")
+		git(t, branchRepo, "add", "TODO.md")
+		git(t, branchRepo, "commit", "-q", "-m", "add TODO")
+		git(t, branchRepo, "push", "-q")
+		git(t, branchRepo, "checkout", "-q", "-b", "feat/topic")
+		backdate(t, branchRepo)
+
+		for _, rp := range []string{cleanRepo, dirtyRepo, branchRepo} {
+			if _, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return runAt.Add(-time.Hour) }}, brain.AddInput{
+				Kind: "proposal", Status: "queued", Project: rp,
+				Title: "Auto, project — Verify inputs in " + filepath.Base(rp),
+				Body:  strings.NewReader("Target: project\nClass: retro-lite\nProvenance: derived\n\n    Verify.\n"),
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Record an auto applied log entry on cleanRepo via run + sweep, exercising Run end-to-end.
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{targets: targetsOf(cleanRepo, dirtyRepo, branchRepo), usage: usageText("90%", "90%")}
+		// Also test noteAutoAppliedLog directly by simulating apply on cleanRepo inside a sweep, or run sweep directly:
+		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(line string) { out.WriteString(line + "\n") }, st: State{Date: runAt.Format("2006-01-02")}}
+		r.noteAutoAppliedLog(cleanRepo, Task{Class: ClassDistill, ID: "PROPOSAL-2026-11-01-0900-test"}, isolate.WorkerResult{}, "abc1234")
+		r.sweep()
+		if r.failed {
+			t.Fatalf("sweep failed unexpectedly:\n%s", out.String())
+		}
+
+		// cleanRepo has updated TODO.md, [auto] LOG.md, and clean git commit chore(fyr): sync TODO and LOG.
+		todoClean, _ := os.ReadFile(filepath.Join(cleanRepo, "TODO.md"))
+		if !strings.Contains(string(todoClean), "- [ ] Keep human item") || !strings.Contains(string(todoClean), "Auto / Proposals") {
+			t.Errorf("cleanRepo TODO.md not synced:\n%s", string(todoClean))
+		}
+		logClean, _ := os.ReadFile(filepath.Join(cleanRepo, "LOG.md"))
+		if !strings.Contains(string(logClean), "[auto]") || !strings.Contains(string(logClean), "abc1234") {
+			t.Errorf("cleanRepo LOG.md missing [auto] entry:\n%s", string(logClean))
+		}
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync TODO and LOG" {
+			t.Errorf("cleanRepo commit subject = %q", subj)
+		}
+		if tr := git(t, cleanRepo, "log", "-1", "--format=%(trailers)"); tr != "" {
+			t.Errorf("cleanRepo commit had trailers: %q", tr)
+		}
+		if dirty, err := trail.Dirty(cleanRepo); err != nil || dirty {
+			t.Errorf("cleanRepo dirty after sync: dirty=%v err=%v", dirty, err)
+		}
+
+		// dirtyRepo and branchRepo stayed untouched.
+		todoDirty, _ := os.ReadFile(filepath.Join(dirtyRepo, "TODO.md"))
+		if strings.Contains(string(todoDirty), "Auto / Proposals") {
+			t.Errorf("dirtyRepo TODO.md was mutated:\n%s", string(todoDirty))
+		}
+		if _, err := os.Stat(filepath.Join(dirtyRepo, "LOG.md")); !os.IsNotExist(err) {
+			t.Error("dirtyRepo LOG.md should not exist")
+		}
+		todoBranch, _ := os.ReadFile(filepath.Join(branchRepo, "TODO.md"))
+		if strings.Contains(string(todoBranch), "Auto / Proposals") {
+			t.Errorf("branchRepo TODO.md was mutated:\n%s", string(todoBranch))
+		}
+		if _, err := os.Stat(filepath.Join(branchRepo, "LOG.md")); !os.IsNotExist(err) {
+			t.Error("branchRepo LOG.md should not exist")
+		}
+	})
+
+	t.Run("symlink-refusal-isolated-per-workspace", func(t *testing.T) {
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+
+		symRepo := idleProject(t)
+		outside := filepath.Join(t.TempDir(), "outside.md")
+		if err := os.WriteFile(outside, []byte("untouched\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(symRepo, "TODO.md")); err != nil {
+			t.Fatal(err)
+		}
+
+		cleanRepo := idleProject(t)
+		writeTree(t, cleanRepo, "TODO.md", "# TODO\n\n## Now\n\n- [ ] Clean task\n\n## Next\n\n## Backlog\n")
+		git(t, cleanRepo, "add", "TODO.md")
+		git(t, cleanRepo, "commit", "-q", "-m", "add TODO")
+		git(t, cleanRepo, "push", "-q")
+		backdate(t, cleanRepo)
+		if _, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return runAt.Add(-time.Hour) }}, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: cleanRepo,
+			Title: "Auto, project — Clean repo rule",
+			Body:  strings.NewReader("Target: project\n\n    Clean.\n"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{targets: targetsOf(symRepo, cleanRepo), usage: usageText("90%", "90%")}
+		err := Run(o, false)
+		if err == nil {
+			t.Fatalf("expected non-nil error when symlink workspace failed; out=\n%s", out.String())
+		}
+		data, _ := os.ReadFile(outside)
+		if string(data) != "untouched\n" {
+			t.Errorf("symlink target mutated: %q", string(data))
+		}
+		// Other clean workspace MUST still sync and commit cleanly!
+		todoClean, _ := os.ReadFile(filepath.Join(cleanRepo, "TODO.md"))
+		if !strings.Contains(string(todoClean), "Clean repo rule") {
+			t.Errorf("cleanRepo failed to sync after earlier symlink refusal:\n%s\nout:\n%s", string(todoClean), out.String())
+		}
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync TODO and LOG" {
+			t.Errorf("cleanRepo commit subject = %q", subj)
+		}
+	})
 }

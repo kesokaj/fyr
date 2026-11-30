@@ -8,10 +8,27 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/sim"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const appliedSkillCooldown = 7 * 24 * time.Hour
+const (
+	appliedSkillCooldown      = 7 * 24 * time.Hour
+	closedProposalCooldown    = 14 * 24 * time.Hour
+	proposalSimilarityMinimum = 0.65
+)
+
+var dreamDedupePrefixes = []string{
+	"dream, harness —",
+	"dream, harness -",
+	"dream, project —",
+	"dream, project -",
+	"auto, harness —",
+	"auto, harness -",
+	"auto, project —",
+	"auto, project -",
+}
 
 // dedupeNow returns the current time for applied-proposal cooldown and 7-day
 // dominant-model checks; tests override it for deterministic time control.
@@ -56,13 +73,163 @@ func (idx *proposalIndex) addApplied(rec brain.Record, m proposalMeta, ctx *appl
 		idx.sessions[m.sessionID] = true
 	}
 	if m.target != "harness" {
-		idx.projectTitles[m.normTitle] = append(idx.projectTitles[m.normTitle], rec.Project)
+		if withinProposalCooldown(rec, ctx.now, closedProposalCooldown) {
+			idx.add(rec.Project, m)
+		}
 		return
 	}
 	if !ctx.shouldSuppressApplied(rec, appliedSHA(rec.Status), origSignal) {
 		return
 	}
 	idx.add(rec.Project, m)
+}
+
+// ProposalTitlesMatch reports whether two proposal or memory titles share
+// normalized prefix-stripped equality or overlap coefficient >= 0.65.
+func ProposalTitlesMatch(a, b string) bool {
+	ta, tb := trail.NormalizeProposalTokens(a), trail.NormalizeProposalTokens(b)
+	if len(ta) == 0 || len(tb) == 0 {
+		sa, sb := dreamDedupeStripPrefix(a), dreamDedupeStripPrefix(b)
+		return sa != "" && sa == sb
+	}
+	return trail.ProposalSimilarity(a, b) >= proposalSimilarityMinimum
+}
+
+// ShouldSuppressClosedProposal reports whether a closed (rejected or applied)
+// proposal still suppresses matching candidates under cooldown and SIM unlocks.
+func ShouldSuppressClosedProposal(home string, now time.Time, rec brain.Record, target string) bool {
+	if rec.Status == "rejected" {
+		return withinProposalCooldown(rec, now, closedProposalCooldown)
+	}
+	if !isAppliedStatus(rec.Status) {
+		return false
+	}
+	if target != "harness" {
+		return withinProposalCooldown(rec, now, closedProposalCooldown)
+	}
+	m := parseProposalMeta(rec.Title, rec.Body)
+	origSignal := m.signalID
+	if origSignal == "" {
+		origSignal = firstSignalInText(rec.Title + "\n" + rec.Body)
+	}
+	return newAppliedDedupeContext(home, now).shouldSuppressApplied(rec, appliedSHA(rec.Status), origSignal)
+}
+
+// MatchesActiveMemory returns the first active MEMORY-* card ID whose slug and
+// title match title in the global scope or (for project proposals) project scope.
+func MatchesActiveMemory(home, project, target, title string, now time.Time) (string, bool) {
+	globalMems, projMems := dreamDedupeActiveMemories(home, project, now)
+	if id, ok := dreamDedupeMatchMemoryList(title, globalMems); ok {
+		return id, true
+	}
+	if target == "project" {
+		return dreamDedupeMatchMemoryList(title, projMems)
+	}
+	return "", false
+}
+
+type dreamMemoryEntry struct {
+	id        string
+	matchText string
+}
+
+func dreamDedupeStripPrefix(title string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(title), " "))
+	for _, pref := range dreamDedupePrefixes {
+		if rest, ok := strings.CutPrefix(norm, pref); ok {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return norm
+}
+
+func dreamDedupeMatchMemoryList(title string, mems []dreamMemoryEntry) (string, bool) {
+	for _, m := range mems {
+		if ProposalTitlesMatch(title, m.matchText) {
+			return m.id, true
+		}
+	}
+	return "", false
+}
+
+func dreamDedupeActiveMemories(home, project string, now time.Time) (globalMems, projMems []dreamMemoryEntry) {
+	if !brainDBExists(home) {
+		return nil, nil
+	}
+	dir := dreamDedupeListDir(home, project)
+	recs, err := brain.List(brain.Options{Home: home, Dir: dir, Now: func() time.Time { return now }}, brain.ListFilter{Kind: "memory", All: true})
+	if err != nil {
+		return nil, nil
+	}
+	projRepoID := dreamDedupeRepoID(home, project)
+	for _, r := range recs {
+		if r.Scope == "" {
+			if dreamDedupeMemoryActive(r, "", now) {
+				globalMems = append(globalMems, dreamMemoryEntry{id: r.ID, matchText: dreamDedupeMemoryText(r)})
+			}
+			continue
+		}
+		if dreamDedupeProjectMatches(r, home, project, projRepoID) && dreamDedupeMemoryActive(r, dreamDedupeMemoryTop(project, r.Scope), now) {
+			projMems = append(projMems, dreamMemoryEntry{id: r.ID, matchText: dreamDedupeMemoryText(r)})
+		}
+	}
+	return globalMems, projMems
+}
+
+func dreamDedupeListDir(home, project string) string {
+	if project != "" && project != search.GlobalWorkspace {
+		if info, err := os.Stat(project); err == nil && info.IsDir() {
+			return project
+		}
+	}
+	return home
+}
+
+func dreamDedupeRepoID(home, project string) string {
+	if project == "" || project == home || project == search.GlobalWorkspace {
+		return ""
+	}
+	return brain.ResolveRepoID(project)
+}
+
+func dreamDedupeProjectMatches(r brain.Record, home, project, projRepoID string) bool {
+	if project == "" || project == home || project == search.GlobalWorkspace {
+		return false
+	}
+	if r.Scope == project || trail.SameDir(r.Scope, project) {
+		return true
+	}
+	return projRepoID != "" && r.RepoID == projRepoID
+}
+
+func dreamDedupeMemoryTop(project, scope string) string {
+	for _, cand := range []string{project, scope} {
+		if cand == "" {
+			continue
+		}
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return cand
+		}
+	}
+	return ""
+}
+
+func dreamDedupeMemoryActive(r brain.Record, top string, now time.Time) bool {
+	if r.Status != "" && r.Status != "closed" {
+		return false
+	}
+	if r.Validity < brain.MinActiveValidity {
+		return false
+	}
+	return brain.ComputeMemoryValidity(top, r, 0, now) >= brain.MinActiveValidity
+}
+
+func dreamDedupeMemoryText(r brain.Record) string {
+	slug := strings.TrimPrefix(r.ID, "MEMORY-")
+	if slug == "" {
+		return r.Title
+	}
+	return slug + " " + r.Title
 }
 
 func (c *appliedDedupeContext) shouldSuppressApplied(rec brain.Record, sha, origSignal string) bool {
@@ -80,11 +247,15 @@ func (c *appliedDedupeContext) shouldSuppressApplied(rec brain.Record, sha, orig
 }
 
 func withinAppliedCooldown(rec brain.Record, now time.Time) bool {
+	return withinProposalCooldown(rec, now, appliedSkillCooldown)
+}
+
+func withinProposalCooldown(rec brain.Record, now time.Time, window time.Duration) bool {
 	appliedAt, ok := parseAppliedTime(rec)
 	if !ok {
 		return false
 	}
-	return now.Sub(appliedAt) < appliedSkillCooldown
+	return now.Sub(appliedAt) < window
 }
 
 func parseAppliedTime(rec brain.Record) (time.Time, bool) {

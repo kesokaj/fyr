@@ -237,6 +237,9 @@ func runClose(c *runtimeCtx) error {
 		return gateErrCode(c.cmd, err)
 	}
 	warnRedactable(o.closeID, o.closeTitle, bodyText)
+	if err := cliTodoSyncAfterClose(c, wd, rep); err != nil {
+		return gateErrCode(c.cmd, err)
+	}
 	if o.jsonOut {
 		return writeJSONLine(c.out, rep)
 	}
