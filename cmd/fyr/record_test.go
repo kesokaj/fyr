@@ -268,7 +268,7 @@ func TestHelpListsRecord(t *testing.T) {
 	if err := run([]string{"help", "record"}, &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"usage: fyr record add ", "\n       fyr record get ", "\n       fyr record edit ", "\n       fyr record list ", "\n       fyr record export", "\n       fyr record sync", "\n       fyr record import "} {
+	for _, want := range []string{"usage: fyr record add ", "\n       fyr record get ", "\n       fyr record edit ", "\n       fyr record list ", "\n       fyr record export", "\n       fyr record sync", "\n       fyr record sync-todo ", "\n       fyr record import "} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help lacks %q", want)
 		}
@@ -481,5 +481,97 @@ func TestSortRecordListStrictWeakOrderAndUTC(t *testing.T) {
 	}
 	if got := recordUpdatedDay(brain.Record{Updated: "2026-11-19T23:30:00-05:00"}); got != "2026-11-20" {
 		t.Fatalf("recordUpdatedDay non-UTC = %q, want 2026-11-20", got)
+	}
+}
+
+func TestRecordSyncTodo(t *testing.T) {
+	root := recordRepo(t)
+	home := t.TempDir()
+	decoy := t.TempDir()
+	t.Setenv("HOME", decoy)
+
+	// 1. Missing TODO.md skips cleanly in text and --json modes.
+	out, err := recordCmd(t, "", "record", "sync-todo", "--home", home)
+	if err != nil || out != "sync-todo: skipped (no TODO.md)\n" {
+		t.Fatalf("sync-todo missing TODO.md: out=%q err=%v", out, err)
+	}
+	out, err = recordCmd(t, "", "record", "sync-todo", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("sync-todo --json missing TODO.md: out=%q err=%v", out, err)
+	}
+	var skipRes brain.TodoSyncResult
+	if jerr := json.Unmarshal([]byte(out), &skipRes); jerr != nil || skipRes.Skipped != "no TODO.md" {
+		t.Fatalf("sync-todo --json skip decode: err=%v res=%+v out=%q", jerr, skipRes, out)
+	}
+
+	// 2. Add a queued proposal for this repo and project into TODO.md.
+	if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n## Now\n\n- [ ] Active task\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	propID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Verify before commit.\n",
+		"record", "add", "proposal", "--global", "--project", root, "--title", "Dream, project — run go vet first", "--home", home)
+	if err != nil {
+		t.Fatalf("add proposal: %q %v", propID, err)
+	}
+	propID = strings.TrimSpace(propID)
+
+	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
+	if err != nil || out != "sync-todo: 1 open proposals (TODO.md updated)\n" {
+		t.Fatalf("sync-todo add: out=%q err=%v", out, err)
+	}
+	todoBytes, err := os.ReadFile(filepath.Join(root, "TODO.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	todoText := string(todoBytes)
+	if !strings.Contains(todoText, "[project/rule] run go vet first ("+propID+")") || !strings.Contains(todoText, "- [ ] Active task") {
+		t.Fatalf("unexpected TODO.md:\n%s", todoText)
+	}
+
+	// 3. Repeat sync-todo reports unchanged (text and --json).
+	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
+	if err != nil || out != "sync-todo: 1 open proposals (TODO.md unchanged)\n" {
+		t.Fatalf("sync-todo repeat: out=%q err=%v", out, err)
+	}
+	out, err = recordCmd(t, "", "record", "sync-todo", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("sync-todo repeat --json: %q %v", out, err)
+	}
+	var jsonRes brain.TodoSyncResult
+	if jerr := json.Unmarshal([]byte(out), &jsonRes); jerr != nil || jsonRes.TodoChanged || jsonRes.ProposalCount != 1 {
+		t.Fatalf("sync-todo --json repeat decode: err=%v res=%+v out=%q", jerr, jsonRes, out)
+	}
+
+	// 4. Reject proposal and re-sync: clears fenced block cleanly.
+	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
+		t.Fatalf("reject proposal: %q %v", out, err)
+	}
+	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
+	if err != nil || out != "sync-todo: 0 open proposals (TODO.md updated)\n" {
+		t.Fatalf("sync-todo after reject: out=%q err=%v", out, err)
+	}
+	todoAfter, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
+	if strings.Contains(string(todoAfter), propID) {
+		t.Fatalf("rejected proposal remained in TODO.md:\n%s", string(todoAfter))
+	}
+
+	// 5. --global and extra args are usage errors (exit 2).
+	if out, err := recordCmd(t, "", "record", "sync-todo", "--global", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--global") {
+		t.Errorf("sync-todo --global: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+	if out, err := recordCmd(t, "", "record", "sync-todo", "extra", "--home", home); exitOf(err) != 2 {
+		t.Errorf("sync-todo extra arg: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+
+	// 6. Real-home guard refuses dev build without --home (exit 2, BUG-507).
+	guardHome(t, "")
+	if out, err := guardFor(t, "record", "sync-todo"); !isGuardRefusal(err, out) {
+		t.Errorf("sync-todo without --home: exit %d (%v) out=%q, want BUG-507 refusal", exitOf(err), err, out)
+	}
+	if out, err := recordCmd(t, "", "record", "sync-todo"); !isGuardRefusal(err, out) {
+		t.Errorf("run(record sync-todo) without --home: exit %d (%v) out=%q, want BUG-507 refusal", exitOf(err), err, out)
+	}
+	if entries, _ := os.ReadDir(decoy); len(entries) != 0 {
+		t.Errorf("real home decoy was touched: %v", entries)
 	}
 }

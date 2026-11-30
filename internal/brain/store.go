@@ -374,9 +374,13 @@ func (s *store) tx(fn func(c *sql.Conn) error) error {
 
 // refusal is input or state the store will not take: the CLI prints it and
 // exits 1.
-type refusal struct{ msg string }
+type refusal struct {
+	msg string
+	err error
+}
 
 func (r *refusal) Error() string { return r.msg }
+func (r *refusal) Unwrap() error { return r.err }
 
 func refuse(format string, a ...any) error { return &refusal{msg: fmt.Sprintf(format, a...)} }
 

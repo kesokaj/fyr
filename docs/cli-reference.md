@@ -763,6 +763,7 @@ usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
                        [--global [--project ROOT]] [--all]
        fyr record export
        fyr record sync
+       fyr record sync-todo [--json]
        fyr record import [--dry-run] [<docs-root>]
        fyr record import --global [--dry-run]
 ```
@@ -800,7 +801,7 @@ This subcommand takes only global flags.
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr record get --global` | — | the global scope instead of this project's |
-| `fyr record get --json` | — | get, list: print records as JSON |
+| `fyr record get --json` | — | get, list, sync-todo: print output as JSON |
 | `fyr record get --out` | `FILE` | get: write the record's body to FILE under .agents/scratch/ |
 
 #### `fyr record import`
@@ -816,7 +817,7 @@ This subcommand takes only global flags.
 |---|---|---|
 | `fyr record list --all` | — | list: every scope, each line ending in its scope |
 | `fyr record list --global` | — | the global scope instead of this project's |
-| `fyr record list --json` | — | get, list: print records as JSON |
+| `fyr record list --json` | — | get, list, sync-todo: print output as JSON |
 | `fyr record list --kind` | `K` | list: only records of kind K |
 | `fyr record list --limit` | `N` | list: print at most N records |
 | `fyr record list --open` | — | list: only open records (open plans and bugs, current specs, deploy docs and guides, queued proposals) |
@@ -825,6 +826,12 @@ This subcommand takes only global flags.
 #### `fyr record sync`
 
 This subcommand takes only global flags.
+
+#### `fyr record sync-todo`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr record sync-todo --json` | — | get, list, sync-todo: print output as JSON |
 
 ### `fyr render`
 

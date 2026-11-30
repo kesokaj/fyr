@@ -171,6 +171,7 @@ var coreVerbPages = map[string]verbPage{
 			"                       [--global [--project ROOT]] [--all]",
 			"       fyr record export",
 			"       fyr record sync",
+			"       fyr record sync-todo [--json]",
 			"       fyr record import [--dry-run] [<docs-root>]",
 			"       fyr record import --global [--dry-run]",
 		},
@@ -183,7 +184,8 @@ var coreVerbPages = map[string]verbPage{
 			"(provenance P) on memory and feedback), writes one body under .agents/scratch/",
 			"with --out, or prints JSON with --json. export writes .agents/trail.jsonl on",
 			"demand; sync loads .agents/trail.jsonl into the store and its FTS index;",
-			"import migrates a file-era trail. Exit 0, 1 a refusal, 2 a usage error.",
+			"sync-todo projects open proposals into TODO.md; import migrates a file-era",
+			"trail. Exit 0, 1 a refusal, 2 a usage error.",
 		},
 	},
 	"memory": {

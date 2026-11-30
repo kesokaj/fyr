@@ -57,7 +57,7 @@ func registerRecordFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.global, "global", false, "the global scope instead of this project's")
 	c.fs.BoolVar(&o.body, "body", false, "edit: read the new body on stdin")
 	c.fs.BoolVar(&o.jsonIn, "json-in", false, "add, edit: read JSON payload from stdin")
-	c.fs.BoolVar(&o.jsonOut, "json", false, "get, list: print records as JSON")
+	c.fs.BoolVar(&o.jsonOut, "json", false, "get, list, sync-todo: print output as JSON")
 	c.fs.StringVar(&o.kind, "kind", "", "list: only records of kind `K`")
 	c.fs.IntVar(&o.limit, "limit", 0, "list: print at most `N` records")
 	c.fs.BoolVar(&o.open, "open", false, "list: only open records (open plans and bugs, current specs, deploy docs and guides, queued proposals)")
@@ -69,16 +69,17 @@ func registerRecordFlags(c *runtimeCtx) {
 // --repo: one it does not take is a usage error, never parsed and ignored
 // (IN5's rule, per subverb).
 var recordFlags = map[string]map[string]bool{
-	"add":    {"title": true, "title-file": true, "body-file": true, "status": true, "id": true, "project": true, "global": true, "json-in": true},
-	"get":    {"global": true, "out": true, "json": true},
-	"edit":   {"status": true, "title": true, "body": true, "body-file": true, "global": true, "json-in": true},
-	"list":   {"kind": true, "open": true, "project": true, "all": true, "global": true, "limit": true, "json": true},
-	"export": {},
-	"sync":   {},
-	"import": {"dry-run": true, "global": true},
+	"add":       {"title": true, "title-file": true, "body-file": true, "status": true, "id": true, "project": true, "global": true, "json-in": true},
+	"get":       {"global": true, "out": true, "json": true},
+	"edit":      {"status": true, "title": true, "body": true, "body-file": true, "global": true, "json-in": true},
+	"list":      {"kind": true, "open": true, "project": true, "all": true, "global": true, "limit": true, "json": true},
+	"export":    {},
+	"sync":      {},
+	"sync-todo": {"json": true},
+	"import":    {"dry-run": true, "global": true},
 }
 
-// runRecord serves `record add|get|edit|list|export|sync|import` (spec
+// runRecord serves `record add|get|edit|list|export|sync|sync-todo|import` (spec
 // the record SPEC-fyr-record); it needs no harness tree. Exit 0 with
 // or without output, 1 a refusal, 2 a usage error, the reason on the writer.
 func runRecord(c *runtimeCtx) error {
@@ -103,6 +104,9 @@ func runRecord(c *runtimeCtx) error {
 }
 
 func dispatchRecord(c *runtimeCtx, o brain.Options, sub string, rest []string, set map[string]bool) error {
+	if handled, err := dispatchRecordZeroArg(c, o, sub, rest, set); handled {
+		return err
+	}
 	switch sub {
 	case "add":
 		if len(rest) == 1 {
@@ -116,24 +120,29 @@ func dispatchRecord(c *runtimeCtx, o brain.Options, sub string, rest []string, s
 		if len(rest) == 1 {
 			return recordEdit(c, o, rest[0], set)
 		}
-	case "list":
-		if len(rest) == 0 {
-			return recordList(c, o, set)
-		}
-	case "export":
-		if len(rest) == 0 {
-			return recordExport(c, o)
-		}
-	case "sync":
-		if len(rest) == 0 {
-			return recordSync(c, o)
-		}
 	case "import":
 		if len(rest) <= 1 && (!recordOptsOf(c).global || len(rest) == 0) {
 			return recordImport(c, o, rest)
 		}
 	}
 	return usageErr(c.out, "record", "")
+}
+
+func dispatchRecordZeroArg(c *runtimeCtx, o brain.Options, sub string, rest []string, set map[string]bool) (bool, error) {
+	if len(rest) != 0 {
+		return false, nil
+	}
+	switch sub {
+	case "list":
+		return true, recordList(c, o, set)
+	case "export":
+		return true, recordExport(c, o)
+	case "sync":
+		return true, recordSync(c, o)
+	case "sync-todo":
+		return true, recordSyncTodo(c, o)
+	}
+	return false, nil
 }
 
 // unknownRecordSub is the reason line for a subverb record does not have; a

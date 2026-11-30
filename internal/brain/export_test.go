@@ -3,12 +3,15 @@ package brain
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 func parseTrail(data []byte) ([]Record, error) {
@@ -441,4 +444,156 @@ func TestExportFromScope(t *testing.T) {
 	if _, err := Export(Options{Home: home, Dir: symDest, Repo: src}); !IsRefusal(err) {
 		t.Errorf("Export(symlink .agents) err = %v, want refusal", err)
 	}
+}
+
+func TestSyncRepoTodoAndLog(t *testing.T) {
+	t.Parallel()
+
+	t.Run("OpenRepoProposals never creates brain.db", func(t *testing.T) {
+		dir, home := repo(t), t.TempDir()
+		recs, err := OpenRepoProposals(home, dir)
+		if err != nil || len(recs) != 0 {
+			t.Fatalf("OpenRepoProposals empty home = (%+v, %v)", recs, err)
+		}
+		if _, err := os.Lstat(Path(home)); !os.IsNotExist(err) {
+			t.Fatalf("OpenRepoProposals created brain.db: %v", err)
+		}
+		if recs, err := OpenRepoProposals("", dir); err != nil || len(recs) != 0 {
+			t.Fatalf("OpenRepoProposals empty string home = (%+v, %v)", recs, err)
+		}
+	})
+
+	t.Run("missing TODO.md, non-git dir, --global, and symlink/dir refusals", func(t *testing.T) {
+		dir, home := repo(t), t.TempDir()
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir, Global: true}, nil); !IsUsage(err) {
+			t.Errorf("--global err = %v, want usage error", err)
+		}
+		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, nil)
+		if err != nil || res.Skipped != "no TODO.md" {
+			t.Errorf("missing TODO.md = (%+v, %v), want Skipped='no TODO.md'", res, err)
+		}
+		plain := t.TempDir()
+		res, err = SyncRepoTodoAndLog(Options{Home: home, Dir: plain}, nil)
+		if err != nil || res.Skipped != "not a git checkout" {
+			t.Errorf("non-git dir = (%+v, %v), want Skipped='not a git checkout'", res, err)
+		}
+
+		symDir := repo(t)
+		target := filepath.Join(t.TempDir(), "outside.md")
+		if err := os.WriteFile(target, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(symDir, "TODO.md")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: symDir}, nil); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+			t.Errorf("symlink TODO.md err = %v, want refusal wrapping ErrStampSymlink", err)
+		}
+		if b, _ := os.ReadFile(target); string(b) != "keep" {
+			t.Errorf("symlink target modified: %q", string(b))
+		}
+
+		nonRegDir := repo(t)
+		if err := os.Mkdir(filepath.Join(nonRegDir, "TODO.md"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: nonRegDir}, nil); !IsRefusal(err) || !errors.Is(err, trail.ErrStampNotRegular) {
+			t.Errorf("dir TODO.md err = %v, want refusal wrapping ErrStampNotRegular", err)
+		}
+	})
+
+	t.Run("filtering by project, repoID, harness tree, and secret redaction", func(t *testing.T) {
+		home := t.TempDir()
+		cloneA := repo(t)
+		cloneB := repo(t)
+		other := repo(t)
+		git(t, cloneA, "remote", "add", "origin", "https://github.com/example/shared-repo.git")
+		git(t, cloneB, "remote", "add", "origin", "git@github.com:example/shared-repo.git")
+		git(t, other, "remote", "add", "origin", "https://github.com/example/other-repo.git")
+
+		token := "dckr_" + "pat_FAKEVALUEFAKEVALUE"
+		g := Options{Home: home, Dir: cloneA, Global: true, Now: func() time.Time { return fixed }}
+
+		// 1. Project proposal for cloneA with secret in title.
+		idProjA := add(t, g, "proposal", "Dream, project — use token "+token, "Target: project   Kind: rule   File: AGENTS.md\n\n    Indented\n    Target: harness\n", "project", cloneA)
+		// 2. Project proposal for cloneB (same repoID as cloneA), no Kind header -> fallback "proposal".
+		idProjB := add(t, g, "proposal", "Auto, project — sync shared check", "Target: project\n\n    Body\n", "project", cloneB)
+		// 3. Project proposal for unrelated repo -> excluded.
+		_ = add(t, g, "proposal", "Dream, project — unrelated", "Target: project   Kind: rule   File: AGENTS.md\n\n    Body\n", "project", other)
+		// 4. Project proposal with empty Project -> excluded.
+		_ = add(t, g, "proposal", "Dream, project — orphan", "Target: project   Kind: rule   File: AGENTS.md\n\n    Body\n")
+		// 5. Harness proposal -> excluded on non-harness cloneA, included on harness repo.
+		idHarness := add(t, g, "proposal", "Dream, harness — tighten golang skill", "Target: harness   Kind: skill   File: skills/golang/SKILL.md\n\n    Body\n", "project", other)
+		// 6. Rejected proposal for cloneA -> excluded.
+		_ = add(t, g, "proposal", "Dream, project — rejected item", "Target: project   Kind: rule\n\n    Body\n", "project", cloneA, "status", "rejected")
+
+		if err := os.WriteFile(filepath.Join(cloneA, "TODO.md"), []byte("## Now\n\n- [ ] Task\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		logEntry := &trail.LogEntry{
+			Date:    "2026-11-30",
+			Time:    "15:00",
+			Tag:     "close",
+			Summary: "closed with secret " + token,
+			ID:      "HANDOFF-2026-11-30-1500-x",
+		}
+		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: cloneA}, logEntry)
+		if err != nil {
+			t.Fatalf("SyncRepoTodoAndLog cloneA: %v", err)
+		}
+		if !res.TodoChanged || !res.LogChanged || res.ProposalCount != 2 {
+			t.Fatalf("cloneA res = %+v, want TodoChanged=true LogChanged=true ProposalCount=2", res)
+		}
+		todoBytes, _ := os.ReadFile(filepath.Join(cloneA, "TODO.md"))
+		todoText := string(todoBytes)
+		if strings.Contains(todoText, token) {
+			t.Fatalf("secret leaked into TODO.md:\n%s", todoText)
+		}
+		if !strings.Contains(todoText, "[redacted by fyr]") || !strings.Contains(todoText, "[project/rule]") || !strings.Contains(todoText, "[project/proposal]") {
+			t.Fatalf("unexpected TODO.md content:\n%s", todoText)
+		}
+		if !strings.Contains(todoText, "("+idProjA+")") || !strings.Contains(todoText, "("+idProjB+")") || strings.Contains(todoText, "("+idHarness+")") {
+			t.Fatalf("TODO.md proposal filtering mismatch:\n%s", todoText)
+		}
+		if strings.Contains(todoText, "Dream, project —") || strings.Contains(todoText, "Auto, project —") {
+			t.Fatalf("TODO.md retained proposal prefix:\n%s", todoText)
+		}
+
+		logBytes, _ := os.ReadFile(filepath.Join(cloneA, "LOG.md"))
+		logText := string(logBytes)
+		if strings.Contains(logText, token) || !strings.Contains(logText, "[redacted by fyr]") {
+			t.Fatalf("LOG.md secret redaction failed:\n%s", logText)
+		}
+
+		// Repeat call is idempotent.
+		res2, err := SyncRepoTodoAndLog(Options{Home: home, Dir: cloneA}, logEntry)
+		if err != nil {
+			t.Fatalf("repeat SyncRepoTodoAndLog: %v", err)
+		}
+		if res2.TodoChanged || res2.LogChanged || res2.ProposalCount != 2 {
+			t.Fatalf("repeat res = %+v, want TodoChanged=false LogChanged=false ProposalCount=2", res2)
+		}
+
+		// Harness checkout receives harness proposals too.
+		if err := os.MkdirAll(filepath.Join(cloneA, "context"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cloneA, "context", "AGENTS.md"), []byte("# AGENTS\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(cloneA, "skills"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		resH, err := SyncRepoTodoAndLog(Options{Home: home, Dir: cloneA}, nil)
+		if err != nil {
+			t.Fatalf("harness SyncRepoTodoAndLog: %v", err)
+		}
+		if !resH.TodoChanged || resH.LogChanged || resH.ProposalCount != 3 {
+			t.Fatalf("harness res = %+v, want TodoChanged=true LogChanged=false ProposalCount=3", resH)
+		}
+		todoH, _ := os.ReadFile(filepath.Join(cloneA, "TODO.md"))
+		if !strings.Contains(string(todoH), "[harness/skill] tighten golang skill ("+idHarness+")") {
+			t.Fatalf("harness proposal missing from TODO.md:\n%s", string(todoH))
+		}
+	})
 }

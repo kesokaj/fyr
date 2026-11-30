@@ -366,6 +366,30 @@ func recordSync(c *runtimeCtx, o brain.Options) error {
 	return recordErr(c, err)
 }
 
+// recordSyncTodo serves `record sync-todo`: projects open repository proposals
+// into TODO.md and prints text or JSON output.
+func recordSyncTodo(c *runtimeCtx, o brain.Options) error {
+	res, err := brain.SyncRepoTodoAndLog(o, nil)
+	if err != nil {
+		return recordErr(c, err)
+	}
+	if recordOptsOf(c).jsonOut {
+		res.Root = search.Printable(res.Root)
+		res.Skipped = search.Printable(res.Skipped)
+		return recordErr(c, writeVerbJSON(c.out, res))
+	}
+	if res.Skipped != "" {
+		fmt.Fprintf(c.out, "sync-todo: skipped (%s)\n", search.Printable(res.Skipped))
+		return nil
+	}
+	state := "TODO.md unchanged"
+	if res.TodoChanged {
+		state = "TODO.md updated"
+	}
+	fmt.Fprintf(c.out, "sync-todo: %d open proposals (%s)\n", res.ProposalCount, state)
+	return nil
+}
+
 // recordImport serves `record import`: the project's trail, or with
 // --global the home's old logs.
 func recordImport(c *runtimeCtx, o brain.Options, rest []string) error {

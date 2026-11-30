@@ -6,13 +6,16 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -330,4 +333,262 @@ func syncScopeTx(c *sql.Conn, scope, repoID, sha string, recs []Record) error {
 		}
 	}
 	return setExportSHA(c, scope, sha)
+}
+
+// TodoSyncResult reports the outcome of syncing open proposals and an optional
+// activity log entry into a repository's TODO.md and LOG.md.
+type TodoSyncResult struct {
+	Root          string `json:"root"`
+	TodoChanged   bool   `json:"todoChanged"`
+	LogChanged    bool   `json:"logChanged"`
+	ProposalCount int    `json:"proposalCount"`
+	Skipped       string `json:"skipped,omitempty"`
+}
+
+// OpenRepoProposals returns queued global proposals relevant to root from
+// brain.db read-only without creating brain.db.
+func OpenRepoProposals(home, root string) ([]Record, error) {
+	if strings.TrimSpace(home) == "" {
+		return nil, nil
+	}
+	scope, top := scopeAndTop(root)
+	st, ver, err := openStoreReadOnly(home)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer st.close()
+	if ver < 1 {
+		return nil, nil
+	}
+	q := `SELECT ` + selectRecordCols(ver) + ` FROM records WHERE scope = '' AND kind = 'proposal' AND status = 'queued' ORDER BY date DESC, updated DESC, id DESC`
+	rows, err := st.db.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all, err := scanRecordsRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	return syncTodoFilterProposals(all, scope, top), nil
+}
+
+// SyncRepoTodoAndLog projects open repository proposals into TODO.md and
+// optionally prepends a redacted logEntry to LOG.md.
+func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, error) {
+	if o.Global {
+		return TodoSyncResult{}, usage("fyr record sync-todo takes no --global")
+	}
+	if strings.TrimSpace(o.Dir) == "" {
+		return TodoSyncResult{}, refuse("project directory is required")
+	}
+	top, skipped, err := syncTodoResolveTop(o.Dir)
+	if err != nil {
+		return TodoSyncResult{}, err
+	}
+	if skipped != "" {
+		return TodoSyncResult{Root: top, Skipped: skipped}, nil
+	}
+	recs, err := OpenRepoProposals(o.Home, top)
+	if err != nil {
+		return TodoSyncResult{}, err
+	}
+	entries := syncTodoMapEntries(recs)
+	todoChanged, err := trail.ReplaceTodoProposalsBlock(top, entries)
+	if err != nil {
+		return TodoSyncResult{}, syncTodoRefuseWrap(err)
+	}
+	var logChanged bool
+	if logEntry != nil {
+		entryCopy := *logEntry
+		entryCopy.Summary = redact.Redact(entryCopy.Summary)
+		logChanged, err = trail.PrependLogEntry(top, entryCopy)
+		if err != nil {
+			return TodoSyncResult{}, syncTodoRefuseWrap(err)
+		}
+	}
+	return TodoSyncResult{
+		Root:          top,
+		TodoChanged:   todoChanged,
+		LogChanged:    logChanged,
+		ProposalCount: len(entries),
+	}, nil
+}
+
+func syncTodoResolveTop(dir string) (top, skipped string, err error) {
+	_, top, err = trail.Roots(dir)
+	if err != nil {
+		if errors.Is(err, trail.ErrNotCheckout) {
+			absDir := syncTodoCleanAbs(dir)
+			if _, ferr := syncTodoCheckFile(absDir); ferr != nil {
+				return "", "", ferr
+			}
+			return absDir, "not a git checkout", nil
+		}
+		return "", "", refuse("%v", err)
+	}
+	exists, err := syncTodoCheckFile(top)
+	if err != nil {
+		return "", "", err
+	}
+	if !exists {
+		return top, "no TODO.md", nil
+	}
+	return top, "", nil
+}
+
+func syncTodoCleanAbs(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return filepath.Clean(dir)
+	}
+	return filepath.Clean(abs)
+}
+
+func syncTodoCheckFile(root string) (bool, error) {
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return false, refuse("%v", err)
+	}
+	defer fsRoot.Close()
+	fi, err := fsRoot.Lstat("TODO.md")
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return false, syncTodoRefuseWrap(fmt.Errorf("%w: TODO.md is a symlink", trail.ErrStampSymlink))
+	}
+	if !fi.Mode().IsRegular() {
+		return false, syncTodoRefuseWrap(fmt.Errorf("%w: TODO.md is not a regular file", trail.ErrStampNotRegular))
+	}
+	return true, nil
+}
+
+func syncTodoRefuseWrap(err error) error {
+	return &refusal{msg: err.Error(), err: err}
+}
+
+func syncTodoFilterProposals(all []Record, scope, top string) []Record {
+	hasHarness := trail.HasHarnessTree(top)
+	repoID := ResolveRepoID(scope)
+	var out []Record
+	for _, r := range all {
+		target, _ := syncTodoProposalTargetKind(r)
+		if target == "harness" {
+			if hasHarness {
+				out = append(out, r)
+			}
+			continue
+		}
+		if syncTodoProjectMatch(r, scope, repoID) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func syncTodoProjectMatch(r Record, scope, repoID string) bool {
+	if r.Project == "" {
+		return false
+	}
+	if trail.SameDir(r.Project, scope) {
+		return true
+	}
+	if repoID == "" {
+		return false
+	}
+	return ResolveRepoID(r.Project) == repoID || (r.RepoID != "" && r.RepoID == repoID)
+}
+
+func syncTodoMapEntries(recs []Record) []trail.TodoProposalEntry {
+	entries := make([]trail.TodoProposalEntry, 0, len(recs))
+	for _, r := range recs {
+		target, kind := syncTodoProposalTargetKind(r)
+		entries = append(entries, trail.TodoProposalEntry{
+			Date:    r.Date,
+			Target:  target,
+			Kind:    kind,
+			Summary: redact.Redact(syncTodoStripPrefix(r.Title)),
+			ID:      r.ID,
+		})
+	}
+	return entries
+}
+
+func syncTodoProposalTargetKind(r Record) (target, kind string) {
+	target = "project"
+	kind = "proposal"
+	lowTitle := strings.ToLower(strings.TrimSpace(r.Title))
+	if strings.HasPrefix(lowTitle, "dream, harness") || strings.HasPrefix(lowTitle, "auto, harness") {
+		target = "harness"
+	}
+	for _, raw := range strings.Split(r.Body, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			break
+		}
+		bt, bk := syncTodoParseHeaderLine(line)
+		if bt == "harness" {
+			target = "harness"
+		}
+		if bk != "" {
+			kind = bk
+		}
+	}
+	return target, kind
+}
+
+func syncTodoParseHeaderLine(line string) (target, kind string) {
+	fields := strings.Fields(line)
+	if len(fields) < 2 {
+		return "", ""
+	}
+	first := strings.ToLower(fields[0])
+	if first != "target:" && first != "kind:" {
+		return "", ""
+	}
+	for i := 0; i+1 < len(fields); i++ {
+		switch strings.ToLower(fields[i]) {
+		case "target:":
+			if v := strings.ToLower(fields[i+1]); v == "harness" || v == "project" {
+				target = v
+			}
+		case "kind:":
+			if v := strings.ToLower(fields[i+1]); v != "" && !strings.HasSuffix(v, ":") {
+				kind = v
+			}
+		}
+	}
+	return target, kind
+}
+
+var syncTodoTitlePrefixes = []string{
+	"dream, harness —",
+	"dream, harness -",
+	"dream, project —",
+	"dream, project -",
+	"auto, harness —",
+	"auto, harness -",
+	"auto, project —",
+	"auto, project -",
+}
+
+func syncTodoStripPrefix(title string) string {
+	trimmed := strings.TrimSpace(title)
+	low := strings.ToLower(trimmed)
+	for _, pref := range syncTodoTitlePrefixes {
+		if strings.HasPrefix(low, pref) && len(trimmed) >= len(pref) {
+			if rest := strings.TrimSpace(trimmed[len(pref):]); rest != "" {
+				return rest
+			}
+			break
+		}
+	}
+	return trimmed
 }
