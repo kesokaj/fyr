@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-01
+
+- 00:08 · [auto] queued Standardize non-shell home directory expansion in subprocess callers (PROPOSAL-2026-12-01-0008-auto-project-standardize-non-shell-home-director)
+
 ## 2026-11-30
 
 - 22:03 · [dream] queued skills/fyr-harness-audit/skill.md (4bf7a1f1…) (PROPOSAL-2026-11-30-2203-dream-harness-skills-fyr-harness-audit-skill-md)
