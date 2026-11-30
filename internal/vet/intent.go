@@ -66,7 +66,7 @@ func classifySlashPrefix(low string) (IntentMode, bool) {
 	switch first {
 	case "/fyr-preflight", "/preflight":
 		return IntentRelease, true
-	case "/fyr-review", "/review", "/fyr-harness-audit", "/harness-audit":
+	case "/fyr-review", "/review", "/fyr-audit", "/audit", "/project-audit", "/fyr-harness-audit", "/harness-audit":
 		return IntentReview, true
 	case "/fyr-bug", "/bug":
 		return IntentBug, true

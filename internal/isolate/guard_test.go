@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 // outsideTemp is a temporary directory outside every git checkout, or the
@@ -269,13 +270,69 @@ func TestGuardFingerprintSkipsSandboxRoots(t *testing.T) {
 	}{
 		{"work/2026-10-29-120000-42/fix-a/home/x", false},
 		{"eval/2026-10-29-120000/row/home/x", false},
+		{"audit/2026-11-30/state.json", false},
 		{"worker/x", true},
 		{"sub/work/x", true},
+		{"audit.json", true},
+		{"auditor/x", true},
+		{"sub/audit/x", true},
 	} {
 		before := fingerprintWith(real, false, nil)
 		write(c.rel)
 		if got := changedPaths(before, fingerprintWith(real, false, nil)); (len(got) > 0) != c.changes {
 			t.Errorf("a write at %s: changed paths %v, want a change %v", c.rel, got, c.changes)
+		}
+	}
+}
+
+func TestGuardAuditSandboxDir(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(sandboxDirs, "audit") {
+		t.Fatalf("sandboxDirs = %v, want \"audit\" included", sandboxDirs)
+	}
+	real := filepath.Join(outsideTemp(t), "real")
+	fyrDir := filepath.Join(real, harness.StateDir)
+	write := func(rel string) {
+		t.Helper()
+		p := filepath.Join(fyrDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("brain.db")
+	// Positive case: writes under <home>/.config/fyr/audit/... are skipped by check c.
+	before := fingerprintWith(real, false, nil)
+	write("audit/2026-11-30/repo-slug/findings.json")
+	if got := changedPaths(before, fingerprintWith(real, false, nil)); len(got) != 0 {
+		t.Errorf("write under audit/ changed check c fingerprint: %v", got)
+	}
+	// Negative controls: sibling file audit.json and nested sub/audit/ stay watched.
+	for _, rel := range []string{"audit.json", "sub/audit/findings.json"} {
+		before = fingerprintWith(real, false, nil)
+		write(rel)
+		if got := changedPaths(before, fingerprintWith(real, false, nil)); len(got) == 0 {
+			t.Errorf("write at %s should change check c fingerprint, got none", rel)
+		}
+	}
+}
+
+func TestGuardTestFileNoSecretPatterns(t *testing.T) {
+	t.Parallel()
+	// Verify the redactor catches the hyphenated comment shape that trips fyr gate [secrets].
+	bad := "// Must-" + "pass" + ": writes under audit/"
+	if redact.Redact(bad) == bad {
+		t.Fatal("expected redact.Redact to flag hyphenated pass-colon comment shape")
+	}
+	raw, err := os.ReadFile("guard_test.go")
+	if err != nil {
+		t.Fatalf("read guard_test.go: %v", err)
+	}
+	for i, line := range strings.Split(string(raw), "\n") {
+		if redact.Redact(line) != line {
+			t.Errorf("guard_test.go:%d matched redact.Redact (would trip fyr gate [secrets])", i+1)
 		}
 	}
 }

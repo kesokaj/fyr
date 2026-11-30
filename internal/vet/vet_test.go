@@ -196,3 +196,32 @@ func TestHistoryStoreRoundTripAndIngest(t *testing.T) {
 		t.Fatalf("ReadHistoryForIngest = (%+v, %v)", ingested, err)
 	}
 }
+
+func TestClassifyIntentAuditSlashPrefixes(t *testing.T) {
+	t.Parallel()
+	// Must-pass: all audit and review slash prefixes classify as IntentReview.
+	for _, tc := range []struct {
+		prompt string
+		want   IntentMode
+	}{
+		{"/fyr-audit", IntentReview},
+		{"/fyr-audit internal/vet", IntentReview},
+		{"run /audit", IntentReview},
+		{"/audit --scope full", IntentReview},
+		{"/project-audit", IntentReview},
+		{"/Project-Audit cmd/fyr", IntentReview},
+		{"/fyr-harness-audit", IntentReview},
+		{"/harness-audit area-1", IntentReview},
+		// Negative controls: non-audit prompts and unmatched slash prefixes must not classify as IntentReview.
+		{"/unknown-audit-cmd", IntentTask},
+		{"/audit-extra", IntentTask},
+		{"/fyr-bug nil pointer panic", IntentBug},
+		{"update internal/vet/intent.go", IntentTrivial},
+		{"refactor slash prefix routing across vet and search", IntentTask},
+		{"implement new cache layer", IntentFeature},
+	} {
+		if got := ClassifyIntent(tc.prompt, 0); got != tc.want {
+			t.Errorf("ClassifyIntent(%q, 0) = %q, want %q", tc.prompt, got, tc.want)
+		}
+	}
+}

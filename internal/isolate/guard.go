@@ -140,8 +140,8 @@ func WithoutGit(env []string) []string {
 }
 
 // watched are the real home's paths check c fingerprints: fyr's state
-// directory less its sandboxDirs, eval/, work/, sandbox/, dev/ and auto/,
-// but with work/'s three fixed files, agy-linux, config.json and
+// directory less its sandboxDirs, eval/, work/, sandbox/, dev/, auto/ and
+// audit/, but with work/'s three fixed files, agy-linux, config.json and
 // antigravity-oauth-token (fingerprintWorkDir, ADR-503); the old state
 // directory; and the CLI's installed customizations and settings, which a
 // grant written there would outlive the run in. The CLI's own token and its
@@ -152,10 +152,11 @@ var watched = []string{harness.StateDir, harness.OldStateDir, ".gemini/config", 
 // sandboxDirs are the state directory's children check c skips: Root's
 // verbs, holding the sandboxes and the work runs' locks and pid files
 // (eval/, work/, sandbox/: D8, PLAN-2026-10-29-workers D10 and D9 of
-// PLAN-2026-11-02-1806-fyr-speed), dev homes (dev/) and auto's run data
-// (auto/: the fyr auto plan's D6). Matched as a whole top-level name, so
-// auto.json, beside auto/, is not one of them and stays watched.
-var sandboxDirs = []string{"eval", "work", "sandbox", "dev", "auto"}
+// PLAN-2026-11-02-1806-fyr-speed), dev homes (dev/), auto's run data
+// (auto/: the fyr auto plan's D6) and audit state (audit/: ADR-542).
+// Matched as a whole top-level name, so auto.json and audit.json, beside
+// auto/ and audit/, are not in it and stay watched.
+var sandboxDirs = []string{"eval", "work", "sandbox", "dev", "auto", "audit"}
 
 // storeFile, storeNames, storeTemps, atomicTemp, reportHTMLFile and
 // reportTempFile are the state directory's entries the operator's own
