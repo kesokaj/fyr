@@ -7,19 +7,18 @@
 
 ## Now
 
-**Phase 1 — Pure-Go `TODO.md` & `LOG.md` Engine and CLI Sync** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
+**Phase 2 — Proposal Dedup Hardening and `auto`/`dream`/`close` Wiring** (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`, `ADR-541`):
 
-- [x] Cold-reader check — one report (`REVIEW-2026-11-30-1211-cold-reader-review-plan-unified-todo-md-log-md-2`), every item answered by `D6`–`D14`
-- [ ] Write failing unit tests in `internal/trail/todo_log_test.go` (fenced `Auto / Proposals` insert/update/clear, byte-exact preservation of `Now`/`Next`/`Backlog`, missing-marker append, `LOG.md` reverse-chronological prepend/dedup/240-rune cap, `O_NOFOLLOW` symlink refusal, `HasHarnessTree`, `ProposalSimilarity`)
-- [ ] Implement `internal/trail/todo_log.go` (`ReplaceTodoProposalsBlock`, `PrependLogEntry`, `HasHarnessTree`, `ProposalSimilarity`) keeping functions `<= 50` LOC and leaf stdlib-only imports (`arch_fitness_test.go`)
-- [ ] Extend `internal/brain/export_sync.go` (`SyncRepoTodoAndLog`, `OpenRepoProposals`, `redact.Redact`) and wire `fyr record sync-todo [--json]` in `cmd/fyr/record.go`, `record_write.go`, `help_text.go`, regenerating `docs/cli-reference.md` (`--home` guard intact, no new top-level files in `cmd/fyr` or `internal/brain`)
-- [ ] Checkpoint — expect: Pure-Go `TODO.md`/`LOG.md` projection + `fyr record sync-todo` green under `-race` and ratchets
+- [ ] Write failing regression tests for duplicate closed/memory proposals (`TestProposalDedupeClosedAndMemory` reproducing `10:05` `PROPOSAL-2026-11-30-1005-*` vs `MEMORY-preflight-gate-directory-sharding`) and clean-vs-dirty git sync (`TestTodoLogSyncCleanVsDirtyGitBehavior`: clean `main`, dirty tree, non-`main` branch, symlink, no-checkout)
+- [ ] Harden `internal/auto/proposal_dedupe.go` and `internal/dream/proposals_dedupe.go` (normalize `Dream,`/`Auto,` prefixes, overlap coefficient `>= 0.65` against open/cooled-down `rejected`/`applied:*` proposals preserving SIM unlocks, and active `MEMORY-*` cards)
+- [ ] Implement `internal/dream/todo_log_sync.go` and wire clean-`main` `TODO.md` + `LOG.md` sync into `fyr dream` (`proposals_write.go`), `fyr auto` (`apply.go`, `run_sweep.go`), `fyr close` (`cmd/fyr/verb_gate.go`), and `fyr record edit` (`cmd/fyr/record_write.go`) on proposal status closure
+- [ ] Checkpoint — expect: Deduplication blocks duplicate churn and `close`/`dream`/`auto` sync cleanly per `D1`/`D2`/`D5`
 
 ## Next
 
-- Phase 2 — Proposal Dedup Hardening and `auto`/`dream`/`close` Wiring (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 - Phase 3 — Deterministic `fyr check` Enforcement and `PRD.md` Test Pins (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 - Phase 4a — Harness Skills, Templates, Living Docs, `LOG.md` Seed & Proposal Triage (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
+- Phase 4b — Full Verification, Reviews, Real-Home Install, Sequential Evals & Smokes (`PLAN-2026-11-30-1122-plan-unified-todo-md-single-work-index-log-md-ac`).
 
 ## Backlog
 
