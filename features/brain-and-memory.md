@@ -24,6 +24,7 @@ Five boundaries keep the store clean:
 3. **One-call writes:** `fyr record add` and `fyr memory add` accept stdin headers, `--body-file`, or `--json-in` (`internal/brain/stdin_doc.go`). Legacy file-era checks fire only when real trail files (`PLAN-*`, `ADR-*`, `BUG-*`, `CHANGE-*`, `HANDOFF-*`) exist without `.agents/trail.jsonl`.
 4. **Isolated SIM ledger (`brain.db` v5):** Records carry canonical `repo_id`. Global SIM tables (`sim_problems`, `sim_aliases`, `sim_attempts`, `sim_fts`) stay isolated from `fyr resume`, `fyr memory show`, hooks, and `.agents/trail.jsonl`. `fyr state export --include-memory` optionally bundles memory and SIM.
 5. **Per-scope spec reads:** `ListCurrentSpecsCtx` (`internal/brain/turn_specs.go`) reads `SPEC-*` rows read-only per scope. It falls back to `.agents/trail.jsonl` only when `brain.db` has no specs for that scope.
+6. **Deterministic `TODO.md` and `LOG.md` projection:** `fyr record sync-todo` (`SyncRepoTodoAndLog`) projects open proposals to `TODO.md` and prepends redacted `LOG.md` entries. Proposal-closing `fyr record edit` prepends `[proposal]` entries.
 
 ## Seven-step session resume
 

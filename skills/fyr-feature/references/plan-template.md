@@ -68,7 +68,7 @@ Rejected: <alternative> — <why>
 
 ## Structural decisions and ADRs
 
-A decision is structural when a later reader could not infer it from code alone and reversing it touches multiple surfaces (delivery path, storage shape, dependency, trust boundary, emitted vendor key, requirement wording). Surface known structural decisions in Step 3's pre-build interview and store both a D-row and an `adr` record (`fyr record add adr --title "<title>" --body-file <path>`, printing `ADR-NNN`) before build starts. Mid-build discoveries after `go` become dated D-rows (`by: implementer` or `by: lead`) with the closed-set `adr` or `PRD.md` edit deferred to the closing handoff's `Next Steps`.
+A decision is structural when a later reader could not infer it from code alone and reversing it touches multiple surfaces (delivery path, storage shape, dependency, trust boundary, emitted vendor key, requirement wording). Surface known structural decisions in Step 3's pre-build interview and store both a D-row and an `adr` record (`fyr record add adr --title "<title>" --body-file <path>`, printing `ADR-NNN`) before build starts. Mid-build discoveries after `go` become dated D-rows (`by: implementer` or `by: lead`) with the closed-set `adr` or `PRD.md` edit queued in `TODO.md` `Backlog` (summarized in the closing handoff's `Next Steps`).
 
 ```markdown
 ## ADR-NNN: <Title>     (YYYY-MM-DD) — Accepted

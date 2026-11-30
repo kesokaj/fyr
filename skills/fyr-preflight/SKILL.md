@@ -54,7 +54,7 @@ Inspect and report each (`references/verification-and-gates.md`):
 - No future-dated records (`fyr record list`).
 - No `TEST-` ID present at `<base>` was deleted (logs are superseded, never removed).
 - No `CHANGE-` or `ADR-` record (except `superseded:ADR-NNN` status) was rewritten since `<base>`.
-- `TODO.md` lag since `<base>` is report-only.
+- `TODO.md` general backlog lag since `<base>` is report-only (`fyr check` enforces `todo-sync` on open `PLAN-*`/`BUG-*` and emits advisory `todo-proposal-sync:` notes).
 
 ## Step 4: Docs freshness
 
@@ -73,10 +73,10 @@ Blocking conditions (never restate failure as success): any unmet Step 2 verific
 ## Step 6: Ship or stop
 
 - **NO-SHIP:** Stop, report blocking findings, gate report ID, and any Step 1 pre-gate commit SHA. Never override (`references/ship-procedure.md`).
-- **SHIP:** Resolve or explicitly accept non-blocking findings (`left: operator` -> `Next Steps`), run the bridge check (`references/ship-procedure.md`), then execute one clean release commit:
-  1. Write the release entry (`date +%F-%H%M`) and scratch release notes (`New features`, `Improvements and optimisation`, `Fixes`, `Other updates`, install/update), print them in chat, and proceed.
+- **SHIP:** Resolve or explicitly accept non-blocking findings (`left: operator` -> `TODO.md` `Backlog` + `Next Steps`), run the bridge check (`references/ship-procedure.md`), then execute one clean release commit:
+  1. Write the release entry (`date +%F-%H%M`), scratch release notes (`New features`, `Improvements and optimisation`, `Fixes`, `Other updates`, install/update), and `[release]` `LOG.md` prepend + `[operator]` remote host rows in `TODO.md` `Backlog` when applicable; print notes in chat and proceed.
   2. Bump the version only where the repo already tracks one.
-  3. Re-run the Step 1 secret scan on the staged diff, commit version bump / tracked `.agents/trail.jsonl`, and create an annotated tag on HEAD (`git tag -a <tag> -m "<tag>"`, verifying `git cat-file -t <tag> = tag` and `git rev-parse <tag>^{commit} = HEAD`).
+  3. Re-run the Step 1 secret scan on the staged diff, commit version bump, `LOG.md`/`TODO.md` (when modified), and tracked `.agents/trail.jsonl`, and create an annotated tag on HEAD (`git tag -a <tag> -m "<tag>"`, verifying `git cat-file -t <tag> = tag` and `git rev-parse <tag>^{commit} = HEAD`).
   4. Run the trailer check first by its installed path: `bash <handoff skill directory>/scripts/check-trailers.sh` (`~/.gemini/config/skills/fyr-handoff` or `.agents/skills/fyr-handoff`, whichever exists first). Stop on any non-zero exit before pushing (reword and re-tag locally). Then plain `git push` branch and tag (never `--force`).
   5. Build, verify, and upload any deploy-record release artifacts from the tagged clean tree one asset call at a time (`references/ship-procedure.md`).
   6. Deploy strictly per `DEPLOY-gcp` (`cloud-run-deploy` + pending `data-gcp` migration jobs before live traffic), `DEPLOY-remote`, or `DEPLOY-local`; stop after push if deploy or rollback docs are missing.

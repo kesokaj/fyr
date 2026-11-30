@@ -7,7 +7,7 @@ argument-hint: "[feature description or #issue]"
 # Feature workflow
 
 - **Design -> cold-read -> single interview -> phased build -> e2e:** One `ask_question` pre-build interview settles scope, `Open:` rows, models, and `PRD.md`/ADR approvals (`ADR-517`); after `go`, build never stops to ask.
-- **Autonomy & deferral:** Settle mid-build ambiguities as dated `D-row`s (`by: implementer`/`by: lead`); defer closed-set items (secrets, unapproved `PRD.md`/ADR, releases, deploys, real-home installs) to handoff `Next Steps`.
+- **Autonomy & deferral:** Settle mid-build ambiguities as dated `D-row`s (`by: implementer`/`by: lead`); queue closed-set items (secrets, unapproved `PRD.md`/ADR, releases, deploys, real-home installs) in `TODO.md` `Backlog` (summarized in `Next Steps`).
 - **Red-first & single handoff:** Write failing tests first; run bare verification before checkpoints; close with a single `handoff` record (`change` optional per `PRD.md` R7).
 - **References:** Load `references/plan-template.md` (plan/ADR templates, worker headers) and `references/cold-reader-and-gates.md` (verbatim cold-reader brief, gate waivers, report format).
 
@@ -15,7 +15,7 @@ argument-hint: "[feature description or #issue]"
 
 ## Gates that need the user
 
-Only one point waits for the operator: Step 3's **pre-build interview** (`ask_question` UI popup after recon, plan draft, and cold-reader check). Once `go` is given, build never pauses to ask — mid-build ambiguities, interface edges, and a two-round review cap (`fyr-review` Step 5) become dated `D-row`s surfaced in the **Autonomous Decisions Log**, while newly discovered closed-set items go to the closing handoff's `Next Steps`. Only a worker gate or safety `FAIL` stops a lead loop early.
+Only one point waits for the operator: Step 3's **pre-build interview** (`ask_question` UI popup after recon, plan draft, and cold-reader check). Once `go` is given, build never pauses to ask — mid-build ambiguities, interface edges, and a two-round review cap (`fyr-review` Step 5) become dated `D-row`s surfaced in the **Autonomous Decisions Log**, while newly found closed-set items go to `TODO.md` `Backlog` + closing handoff `Next Steps`. Only a worker gate or safety `FAIL` stops a lead loop early.
 
 **The gate rule** (also referenced by standalone `fyr-bug` and `fyr-review` invocations): a gate holds unless the user's own words in the same turn waive it; print-mode or no-reply runs record recommended options in handoff `Next Steps` and stop before code. Full waiver and headless rules: `references/cold-reader-and-gates.md`.
 
@@ -68,7 +68,7 @@ Dispatch `reviewer` with **only the plan file**, nothing from the conversation, 
 
 Implement tasks in order. For test-verified tasks, write the failing test first and run it bare to verify red for the intended reason (`review-standards` § 2, including must-fail mutations); add zero-value stubs first in compiled languages so compile errors do not stand in for red. After each task, run its named verify command and tick the box only when output matches `expect:`.
 
-- Track mid-phase stops, blockers, bugs, and follow-ups in the plan without pausing to ask (`references/cold-reader-and-gates.md`). Settle unstated details by simplest reading as dated D-rows (`by: implementer`); defer newly found closed-set items to `Next Steps`.
+- Track mid-phase stops, blockers, bugs, and follow-ups in the plan without pausing to ask (`references/cold-reader-and-gates.md`). Settle unstated details by simplest reading as dated D-rows (`by: implementer`); queue newly found closed-set items in `TODO.md` `Backlog` (summarized in `Next Steps`).
 - **Mid-flight drift self-checks:** Run `fyr check-intent --json` on dirty working trees when scope feels uncertain; Tier 1 hooks emit `[MID_FLIGHT_COMPASS]` alerts, enforce `[CHURN_BREAKER]` and worker-only `[LEASE_DRIFT]`, and continue `Stop` on live `DRIFT`/`BLOCKED` stamps.
 - **Phase checkpoint:** Run the project's full test command **bare as its own tool call** and read its exit status (never pipe into `tail && git commit`). Copy observed evidence onto the Checkpoint box and tick only if it meets `expect:`. To continue multi-phase delivery in the same conversation when `[PRE_COMPACT_DUE]` or `TokenKnee` fires, run `fyr checkpoint save --next "<next>"` and end the turn with `/compact <focus + next>` (rehydrated via `[FYR_COMPACT_REHYDRATE]`); otherwise run `/fyr-handoff` with the next phase's Kickoff — a single `handoff` record (`change` optional per `PRD.md` R7) that updates `TODO.md`, commits, pushes and runs `fyr metrics ingest` once, and ends the session (`rules/session-sizing.md`).
 
@@ -81,9 +81,9 @@ Prove the finished feature end to end (`references/cold-reader-and-gates.md`): c
 `documentation` has no shell: attach `fyr search --refs <path>` output for each changed path. Follow DoD steps 1–3 (subagent budget 30 tool calls, 15 for verifier re-runs, repeating `"write the artifact early, then update it"`):
 
 1. **Verify:** Run `fyr verify` (plus `verifier` after review fixes when browser, container, or live local HTTP e2e is owed).
-2. **Review & Security:** Dispatch `reviewer` (diff only; `--code --docs` when an interface, command, or deploy step changed) and `security` when due. Any fix reversing a `D-row`, default, or Failure-modes row writes a superseding `D-row` (`supersedes D<n>`). At the two-round cap, settle in-scope findings via dated D-row (`by: implementer`/`by: lead`) and defer closed-set residue to `Next Steps`.
+2. **Review & Security:** Dispatch `reviewer` (diff only; `--code --docs` when an interface, command, or deploy step changed) and `security` when due. Any fix reversing a `D-row`, default, or Failure-modes row writes a superseding `D-row` (`supersedes D<n>`). At the two-round cap, settle in-scope findings via dated D-row (`by: implementer`/`by: lead`) and queue closed-set residue in `TODO.md` `Backlog` + `Next Steps`.
 3. **Docs & Trail (`PRD.md` R7):** Update docs if behavior, interfaces, plan, or deploy paths changed (self-edit up to 30 lines, else `documentation` per `docs-ste100-80`). Record the summary, commit range, files/symbols touched, agents dispatched, and verification commands in the closing single `handoff` record (`change` optional; no mandatory separate per-task `change` record). Store a `bug` record only for escaped failures (`fyr-bug` Step 0).
-4. **Close Plan & Hand Off:** Close the plan (`[ ]` -> `[x]` or `[-]`; undone `who: user` boxes move to `Next Steps`) and clear `TODO.md` Now. Then take the matching close path:
+4. **Close Plan & Hand Off:** Close the plan (`[ ]` -> `[x]` or `[-]`; undone `who: user` boxes -> `TODO.md` `Backlog` + `Next Steps`), clear `TODO.md` Now, and run `fyr record sync-todo`. Then take the matching close path:
    - **Single task** (no phase checkpoint or handoff request): commit and push first, then store the single `handoff` record with `fyr close` when `.agents/scratch/verify.stamp` exists (or `fyr record add handoff` when `fyr verify` did not run), skipping `/fyr-handoff`, Kickoff blocks, and `fyr metrics ingest`.
    - **Phase checkpoint or feature handoff:** run `/fyr-handoff` (which updates `TODO.md`, stores the single `handoff` record, commits, pushes and runs `fyr metrics ingest` once for the conversation).
 5. **Report in chat:** Check `git describe --tags --abbrev=0` or `fyr version` live; report verdict, phases, tests, cold-read/review/e2e outcomes, **Autonomous Decisions Log**, deferred closed-set items, and fenced `Next prompt:` (`references/cold-reader-and-gates.md`).

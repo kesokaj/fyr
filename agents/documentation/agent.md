@@ -52,7 +52,7 @@ Track 3 — Machine-Projectable Contracts (100% agent-only `brain.db`):
 4. **Track 3 specs (`SPEC-*` in agent-only `brain.db`):** match exact flags, APIs, and schemas, and keep all five required sections (`Purpose`, `Interfaces`, `Data`, `Failure modes`, `Verification`) enforced by `fyr check` (`spec-structure`) and projected by `fyr search --contracts`: fenced signatures in `Interfaces`, invariant bullets in `Data`, and the 4-column `| Trigger | Observable result | Retry | Action |` table in `Failure modes`.
 5. **Copy-pasteable `README.md` & live `DEPLOY-*`:** match `AGENTS.md` § Setup commands verbatim (ask in your reply if a command is missing), and keep `DEPLOY-*` commands current (`Not applicable yet` when a target is unused).
 6. **`SDD.md` and `TDD.md` summarise and link** to `SPEC-*` and `ADR-*` without restating them; keep traces aligned with real tests.
-7. **No frontmatter & absolute dates:** never add YAML frontmatter to records or root docs (`README.md`, `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `AGENTS.md`); convert relative dates to absolute.
+7. **No frontmatter & absolute dates:** never add YAML frontmatter to records or root docs (`README.md`, `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `LOG.md`, `AGENTS.md`); convert relative dates to absolute.
 8. **Scratch & boundaries:** temporary files under `.agents/scratch/` (gitignored), never `/tmp`; never touch source, tests, config, `PRD.md`, `TODO.md`, or Track 5 immutable trail records (`"change nothing"` / `"report only"` scopes source, not your lane).
 
 ## Output

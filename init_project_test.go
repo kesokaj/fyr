@@ -46,8 +46,9 @@ func TestInitProjectRootDocs(t *testing.T) {
 			"## Cross-cutting", "## Deployment", "## Risks", "## Trace", "```mermaid"},
 		"TDD.md": {"](PRD.md)", "](SDD.md)", "## T1 — ", "Implements: M1", "SPEC-", "## Data model", "## Testing strategy",
 			"GUIDE-testing", "## Build, run and deploy", "DEPLOY-", "## Trace"},
-		"TODO.md":   {"## Now", "## Next", "## Backlog", "→ T", "(added YYYY-MM-DD, "},
-		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`"},
+		"TODO.md":   {"## Now", "## Next", "## Backlog", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->", "[operator]", "→ T", "(added YYYY-MM-DD, "},
+		"LOG.md":    {"# LOG", "Reverse-chronological activity ledger", "[session]", "[release]"},
+		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`LOG.md`"},
 	}
 	for name, needles := range want {
 		data, err := os.ReadFile(dir + name)
@@ -56,12 +57,15 @@ func TestInitProjectRootDocs(t *testing.T) {
 			continue
 		}
 		text := string(data)
+		if strings.HasPrefix(text, "---\n") {
+			t.Errorf("%s%s must not carry YAML frontmatter", dir, name)
+		}
 		for _, n := range needles {
 			if !strings.Contains(text, n) {
 				t.Errorf("%s%s lacks %q", dir, name, n)
 			}
 		}
-		for _, old := range []string{"REQUIREMENTS", "ROADMAP", "Empty (this title and note only)"} {
+		for _, old := range []string{"REQUIREMENTS", "ROADMAP", "Empty (this title and note only)", "goes in the newest handoff's Next Steps"} {
 			if strings.Contains(text, old) {
 				t.Errorf("%s%s still names %q", dir, name, old)
 			}
@@ -72,6 +76,13 @@ func TestInitProjectRootDocs(t *testing.T) {
 				t.Errorf("%s%s: mermaid block %d opens %q, want a flowchart or a sequenceDiagram", dir, name, i+1, first)
 			}
 		}
+	}
+	skillBytes, err := os.ReadFile("skills/fyr-init-project/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(skillBytes), "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md LOG.md; do") {
+		t.Error("skills/fyr-init-project/SKILL.md Step 3 loop does not copy LOG.md")
 	}
 }
 

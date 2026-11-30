@@ -63,7 +63,7 @@ gcloud run services update-traffic ${SERVICE} --region ${REGION} --to-revisions 
 
 ## Operator steps
 
-Record standing manual procedures here: one-time `gcloud-setup` login and ADC, one-time database grants (`data-gcp` skill — `postgres` password and owner grant), and the monthly dependency and base-image check from § Operate. Never store pending tasks here; put those in the newest handoff's Next Steps.
+Record standing manual procedures here: one-time `gcloud-setup` login and ADC, one-time database grants (`data-gcp` skill — `postgres` password and owner grant), and the monthly dependency and base-image check from § Operate. Never store pending tasks here; put those as dated rows in `TODO.md` `## Backlog` (with handoff `Next Steps` summarizing `TODO.md`).
 
 ## Operate
 

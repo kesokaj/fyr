@@ -20,7 +20,7 @@ go mod download   # offline cache (R4)
 
 ## Layout
 
-- Root docs: `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `README.md`
+- Root docs: `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `LOG.md`, `README.md`
 - Harness: `context/`, `rules/`, `commands/`, `agents/<name>/agent.md` (`ADR-062`), `skills/<name>/`, `embed.go`, `*_test.go` (`.agents/skills`)
 - Code & local: `cmd/fyr`, `internal/` (`SDD.md` § Components, `TDD.md`), `.agents/{rules,eval}/` (`GUIDE-eval.md`, `fixture.sh`), `.agents/scratch/` (never `/tmp`)
 

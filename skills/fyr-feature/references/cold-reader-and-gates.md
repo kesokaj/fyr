@@ -4,11 +4,11 @@ Reference for `skills/fyr-feature/SKILL.md` Steps 3–6.
 
 ## Gate rule (waivers and headless runs)
 
-For the pre-build interview and standalone invocations of skills that cite this gate rule (`fyr-bug`, `fyr-review`; inside a `fyr-feature` build, `/fyr-swarm`, or handed Kickoff, `ADR-517` overrides mid-build/review-cap asks by settling in-scope items as D-rows and deferring closed-set items to `Next Steps`):
+For the pre-build interview and standalone invocations of skills that cite this gate rule (`fyr-bug`, `fyr-review`; inside a `fyr-feature` build, `/fyr-swarm`, or handed Kickoff, `ADR-517` overrides mid-build/review-cap asks by settling in-scope items as D-rows and queueing closed-set items in `TODO.md` `Backlog`, summarized in `Next Steps`):
 
 - A gate holds unless the operator's own words in the **same turn** waive it (invocation arguments count, e.g. `"The scope is confirmed as written; do not ask me anything"`). A bare invocation or waiver from an earlier plan/session never waives a gate.
-- When waived in the invocation turn, settle recommended defaults as dated D-rows (`by: planner`), defer any closed-set item (secrets, unapproved `PRD.md` edits, new structural ADRs, `who: user` boxes, releases, deploys, unapproved real-home installs) to handoff `Next Steps`, and tick the cold-read box without asking.
-- When no reply can arrive at an unwaived gate (a print-mode run like `agy -p`, or a user who said they will not answer), write the questions with recommended options into the handoff's `Next Steps` (creating the handoff if absent) and stop before editing source.
+- When waived in the invocation turn, settle recommended defaults as dated D-rows (`by: planner`), queue any closed-set item (secrets, unapproved `PRD.md` edits, new structural ADRs, `who: user` boxes, releases, deploys, unapproved real-home installs) in `TODO.md` `Backlog` (summarized in handoff `Next Steps`), and tick the cold-read box without asking.
+- When no reply can arrive at an unwaived gate (a print-mode run like `agy -p`, or a user who said they will not answer), record the questions with recommended options in `TODO.md` `Backlog` and handoff `Next Steps` (creating the handoff if absent) and stop before editing source.
 
 ## Verbatim cold-reader dispatch brief (Step 3)
 

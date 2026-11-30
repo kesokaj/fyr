@@ -46,7 +46,8 @@ Do NOT duplicate content that already exists elsewhere. Instead, reference these
 | Implementation plans | `plan` records (`fyr record list --open --kind plan`) |
 | Testing guide | `GUIDE-testing` |
 | Deploy guides | `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` |
-| Deferred work | the active plan's Follow-ups, or `TODO.md` Backlog when no plan is active |
+| Pending work & queues | `TODO.md` (single pending-work index: `Now`, `Next`, `Backlog` incl. `[operator]` actions, fenced `Auto / Proposals`) |
+| Activity ledger | `LOG.md` (reverse-chronological entries managed deterministically by `fyr`) |
 | Requirements | `PRD.md` |
 | Retro and dream records (project scope) | `retro` records |
 | Harness-scope retro proposals (queue) | global `proposal` records (`fyr record list --global --kind proposal --open`) |
@@ -61,7 +62,7 @@ The handoff records the remainder — it is never a substitute for rows already 
 
 1. Run `date +%F` and use that date everywhere below, and `date +%F-%H%M` for the handoff's draft name (Step 5) — never a date from memory.
 2. Closing writes one `handoff` record embedding the verification digest (Step 6, via `fyr close` or `fyr record add handoff`, citing commit range, `path:start-end (Symbol)`, and agents dispatched) rather than a mandatory per-task `change` record; `fyr record add change` is optional (only if a standalone changelog note is requested), while `adr` on structural choices and `bug` on escaped failures remain due before closing.
-3. Bring `TODO.md` current yourself (skipped in worker mode, § The worker-mode Kickoff) (Definition of Done step 2): Now names the active phase (its name, plan ID and goal) and mirrors its boxes, ticked in the commit that ticks the plan, and is empty when no plan is open — on a conflict the plan record wins; Next holds at most three phases, one line each; a deferred idea worth keeping goes to Backlog, one line, dated, with its source. Anything the operator must do — other than a standing procedure the deploy guide already records (Step 4's Next Steps rule) — goes in this handoff's Next Steps, never in `TODO.md`.
+3. Bring `TODO.md` current yourself (skipped in worker mode, § The worker-mode Kickoff) (Definition of Done step 2): `TODO.md` is the single pending-work index (`ADR-541`; empty = zero remaining work). `Now` names the active phase (its name, plan ID and goal) and mirrors its boxes, ticked in the commit that ticks the plan, and is empty when no plan is open — on a conflict the plan record wins; `Next` holds at most three phases, one line each; `Backlog` holds deferred ideas, open `BUG-*`, `left: operator` findings, undone `who: user` tasks, handoff continuations, and `[operator]` per-machine updates, one line each, dated, with their source. Run `fyr record sync-todo` (non-worker mode) to refresh fenced `## Auto / Proposals`. `## Next Steps` in this handoff summarizes `TODO.md` and never holds an independent hidden queue.
 4. Only then write the handoff (Step 4).
 
 ## Step 4: Write the Handoff Document
@@ -148,8 +149,8 @@ Done when: <the phase's Checkpoint expect, verbatim>. Then write the handoff wit
 - **Reference, don't repeat.** If a spec or plan exists, link to it — don't paste its contents.
 - **Redact sensitive data.** Strip API keys, passwords, tokens, PII, and anything from `~/.zsh_secrets` or `.env` files. Replace with `<REDACTED>`.
 - **Include the branch and commit state.** The next agent needs to know where the code stands.
-- **Next Steps never repeat a standing procedure.** A step the project's deploy record records as a by-hand procedure (its § Operator steps: an update at each place, a smoke check after it) is the guide's and the operator's; listing it reads as a question. Point at the guide once when the release changed what those steps pick up; otherwise say nothing. A coordinator's closing handoff (`fyr-swarm` skill) lists any real-home install it deferred, for the final tree, as one line for the operator.
-- **Next Steps never carry an item twice.** An item the previous handoff's Next Steps already held is done in this session, or put to the operator as one line with a recommendation and its answer recorded. A second handoff listing the same open item is a session that left work waiting.
+- **Next Steps summarize `TODO.md` and never repeat a standing procedure.** A step the project's deploy record records as a by-hand procedure (its § Operator steps: an update at each place, a smoke check after it) is the guide's and the operator's; listing it reads as a question. Point at the guide once when the release changed what those steps pick up; otherwise say nothing. Put any deferred operator update (per-machine host sync, `left: operator` finding, undone `who: user` task, or a coordinator's deferred real-home install in `fyr-swarm`) into `TODO.md` `## Backlog` prefixed `[operator]` first, then summarize `TODO.md` in `## Next Steps` without creating an independent hidden queue (`ADR-541`).
+- **Next Steps never carry an item twice.** An item the previous handoff's Next Steps already held is done in this session, or put to the operator as one line with a recommendation and its answer recorded (and tracked in `TODO.md`). A second handoff listing the same open item is a session that left work waiting.
 
 ### The worker-mode Kickoff
 
@@ -169,7 +170,7 @@ A handoff is done when a fresh reader can resume from it. Run the resume order a
 
 1. The status and the single next step as the trail states them.
 2. Any named file or record ID that does not exist (`fyr record get` refuses it).
-3. Any contradiction between the handoff, `TODO.md` and the plan.
+3. Any contradiction between the handoff, `TODO.md` and the plan (and every open `PLAN-*`, open `BUG-*`, and `## Next Steps` item appears in `TODO.md`).
 4. Any open plan (`fyr record list --open --kind plan`: a plan is open while it holds an unticked box outside its fenced blocks) that `TODO.md` Now does not name.
 5. Any commit since the previous handoff that changed source or doc paths (anything other than an on-demand `.agents/trail.jsonl` export) not covered by this handoff's `## Completed` summary (or an optional `change` record).
 6. Anything still left to guess.
@@ -179,7 +180,7 @@ Fix what comes back at the source (plan, `TODO.md`, the draft) before locking th
 ## Step 6: Commit, push, store handoff, and ingest once
 
 1. **Commit and push first:** Stage the conversation's and Step 3's changes by name, read `git diff --cached --stat`, then commit in a separate call (`git commit -m "<phase, task or handoff summary>"`) when there are staged changes — one commit, one push and one `fyr metrics ingest` per conversation, never a second set after a checkpoint commit. Before the push, run the trailer check, `bash <handoff skill directory>/scripts/check-trailers.sh` (the skill directory: `~/.gemini/config/skills/fyr-handoff` or the project's `.agents/skills/fyr-handoff`, the first that exists): exit 1 names each unpushed commit whose message carries a `Claude-Session:` or `Co-Authored-By:` line, and any non-zero exit stops the push until those commits are reworded. Then push, except in worker mode (§ The worker-mode Kickoff), which neither pushes nor ingests.
-2. **Store the immutable handoff record (after commit+push):** Confirm `## Environment State` in `.agents/scratch/handoff-<stamp>.md` matches the committed tree, then store it with the ID chosen for the Kickoff (`fyr close` when `fyr verify` wrote a fresh `.agents/scratch/verify.stamp` on the current tree — `fyr close` only appends `## Verification Digest` and writes the handoff record without committing, pushing, or ingesting; otherwise `fyr record add handoff` when `fyr verify` did not run):
+2. **Store the immutable handoff record (after commit+push):** Confirm `## Environment State` in `.agents/scratch/handoff-<stamp>.md` matches the committed tree, then store it with the ID chosen for the Kickoff (`fyr close` when `fyr verify` wrote a fresh `.agents/scratch/verify.stamp` on the current tree — `fyr close` embeds `## Verification Digest`, creates the handoff record, syncs fenced `TODO.md` `## Auto / Proposals`, and prepends a `[session]` entry to `LOG.md` without auto-committing (`ADR-541`); commit and push any updated `TODO.md`/`LOG.md` before finishing if modified after Step 6.1; otherwise `fyr record add handoff` when `fyr verify` did not run):
 
 ```bash
 fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md

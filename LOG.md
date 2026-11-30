@@ -1,0 +1,17 @@
+# LOG
+
+<!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
+
+## 2026-11-30
+
+- 14:09 · [session] ADR-541 Phase 3 landed: fyr check TODO.md sync parity, redaction hardening, and PRD test pins (HANDOFF-2026-11-30-1409-adr-541-phase-3-landed-ready-for-phase-4a)
+- 13:39 · [session] ADR-541 Phase 2 landed: proposal dedup hardening and auto/dream/close TODO/LOG sync wiring (HANDOFF-2026-11-30-1339-adr-541-phase-2-landed-ready-for-phase-3)
+- 12:39 · [session] ADR-541 Phase 1 landed: pure-Go TODO/LOG engine and fyr record sync-todo CLI (HANDOFF-2026-11-30-1239-adr-541-phase-1-landed-ready-for-phase-2)
+- 11:24 · [session] Approved ADR-541 unified TODO.md work index and LOG.md activity ledger plan (HANDOFF-2026-11-30-1124-handoff-2026-11-30-adr-541-approved-ready-for-ph)
+- 10:34 · [release] Released v9.16.2: bounded transcript tail redaction, symlink/reftable hardening, and 23 triaged skill updates (CHANGE-2026-11-30-1034-release-v9-16-2)
+- 07:36 · [session] Triaged 99 global proposals and landed redaction, guard, and skill hardening (HANDOFF-2026-11-30-0736-proposal-triage-and-polish)
+
+## 2026-11-29
+
+- 23:51 · [release] Released v9.16.1: reftable rehydration, checkpoint hardening, and preflight directory auto-sharding (HANDOFF-2026-11-29-2351-handoff-2026-11-29-v9-16-1-polish-clean-slate-hy)
+- 22:10 · [release] Released v9.16.0: ADR-540 controlled pre-compaction, fyr checkpoint, and search.db v14 (CHANGE-2026-11-29-2210-release-v9-16-0)

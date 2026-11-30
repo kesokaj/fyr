@@ -89,8 +89,8 @@ Follow these seven steps in order:
    - If `workers: yes`, stay in the session and launch Wave 1 as the `/fyr-swarm` coordinator.
 6. **Build autonomously within boundaries:**
    - When a minor choice arises mid-phase, decide it and append a `D-row` (`by: implementer`) under `## Decisions`.
-   - Defer closed-set items to `Next Steps` (`who: user`, `Open:` rows, unapproved `PRD.md`, releases, deploys, or real-home installs).
-7. **Checkpoint the phase:** Confirm the phase `**Checkpoint:**` check, tick `PLAN-*`, log `change`, update `TODO.md`, commit, push, and run `/fyr-handoff`. Copy verbatim `## Kickoff` blocks from [`skills/fyr-handoff/SKILL.md`](skills/fyr-handoff/SKILL.md).
+   - Queue closed-set items in `TODO.md` `Backlog` and summarize them in `Next Steps`.
+7. **Checkpoint the phase:** Confirm the phase `**Checkpoint:**` check, tick `PLAN-*`, update `TODO.md`, commit, push, and run `/fyr-handoff`. Copy verbatim `## Kickoff` blocks from [`skills/fyr-handoff/SKILL.md`](skills/fyr-handoff/SKILL.md). (`change` is optional per `PRD.md` R7.)
 
 ## 4. Feature to Finish
 
@@ -103,7 +103,7 @@ Use single-track execution for tightly coupled edits (`1`–`6` files), one phas
 1. **Write a failing test first:** Reproduce the behavior, including must-pass and must-fail cases for validators or guards. Confirm it fails as expected.
 2. **Make the smallest passing edit:** Follow [`rules/code-modularity.md`](rules/code-modularity.md) and skip unrelated refactors.
 3. **Verify and tick progress:** Run the task's `verify:` check and tick `- [x]` in `PLAN-*` with `fyr record edit`.
-4. **Close the phase:** Run `fyr verify`, record `change`, update `TODO.md`, and run `/fyr-handoff` when phases remain.
+4. **Close the phase:** Run `fyr verify`, update `TODO.md`, run `fyr record sync-todo`, and run `/fyr-handoff` when phases remain.
 
 ### 4.2 Parallel swarm (`workers: yes`)
 
@@ -155,13 +155,13 @@ flowchart LR
 1. **Dispatch `reviewer`:** Pass the diff only when changes reach `50+` lines, touch `5+` files, or fix a bug. Add `--docs` for interface, CLI, or deploy changes, or run [`workflows/review_parallel.py`](workflows/review_parallel.py) for multi-lens sweeps.
 2. **Dispatch `security`:** Run `security` on any diff touching auth, crypto, credentials, IAM, parsing, allowlists, or dependencies. Fix confirmed issues (max `2` rounds) and log outcomes on the `review` record.
 3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 30`-line edits directly; dispatch `documentation` for larger edits.
-4. **Sync trail and `TODO.md`:** Record `change` and any `adr` or `bug` (never rewrite `change` or `adr`). Tick `PLAN-*`, sync `TODO.md`, and run `fyr git-check` after write subagents.
+4. **Sync trail and `TODO.md`:** Optionally record `change`, store any `adr` or `bug`, tick `PLAN-*`, sync `TODO.md` (`fyr record sync-todo`), and run `fyr git-check`.
 
 ### Step 3: Close
 
 1. **Export, stage, commit, and push:** If `.agents/trail.jsonl` is tracked, run `fyr record export` first. Inspect `git diff --numstat` and `git diff --cached --stat`, then stage files by name (never `git add -A`). Abort on credential files (`.env*`, `*.pem`, `*.key`, `*.tfvars`, `*.tfstate`), commit with zero trailers, and push.
 2. **Choose the close command:**
-   - **Single self-contained task:** Run `fyr close --title <title> --body-file <path>` when `.agents/scratch/verify.stamp` is fresh. If `verify.stamp` was skipped on a Trivial edit or test override, run `fyr record add handoff`.
+   - **Single self-contained task:** Run `fyr close --title <title> --body-file <path>` when `.agents/scratch/verify.stamp` is fresh (also syncs `TODO.md` and prepends `LOG.md`). If `verify.stamp` was skipped, run `fyr record add handoff`.
    - **In-session compaction (`[PRE_COMPACT_DUE]` or `TokenKnee`):** Run `fyr checkpoint save --next "<next>"` and `/compact <focus + next>` to continue here.
    - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Commit, push, and run `fyr metrics ingest` once.
 
@@ -174,6 +174,6 @@ flowchart LR
 | **2a** | `reviewer` | `50+` lines, `5+` files, or `/fyr-bug` fix | `reviewer` | `REVIEW-*` record |
 | **2b** | `security` | Auth, crypto, credentials, IAM, parsing, allowlists, deps | `security` | `REVIEW-*` record |
 | **2c** | Living docs + `fyr check` | Behavior, interface, plan, or deploy changed | Main (`<= 30` L) / `documentation` | Updated docs (`0` findings) |
-| **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `CHANGE-*`, `PLAN-*`, `TODO.md` |
+| **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `PLAN-*`, `TODO.md`, `LOG.md` |
 | **3a** | Stage, check trailers, push | Clean tracked diff ready to land | Main agent | Zero-trailer remote commit |
 | **3b** | `fyr close` / `/fyr-handoff` | Single task (`close`) or checkpoint (`handoff`) | Main agent | Immutable `HANDOFF-*` record |

@@ -124,7 +124,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
 | `fyr resume` | Print the seven-step read-only resume and daily health brief |
 | `fyr search <words>` | Search `brain.db` and AST graph (`--slice`, `--contracts`, `--skeleton`, `--affected`, `--map`) |
-| `fyr record add` / `get` / `edit` / `list` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) |
+| `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run `gofmt`, `go vet ./...`, `go test -race ./...`, `fyr check`, and write `verify.stamp` |
 | `fyr report` | Render scorecards, diagnostics, and `--daily-digest` in HTML, `--md`, `--json`, or `--web` |
@@ -248,7 +248,7 @@ Global defaults target Go, TypeScript/Tailwind, and Google Cloud, while project 
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M28`), [`TDD.md`](TDD.md) (`T1`–`T28`), and [`TODO.md`](TODO.md). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M28`), [`TDD.md`](TDD.md) (`T1`–`T28`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

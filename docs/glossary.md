@@ -38,6 +38,6 @@ These terms govern hook gates, worker leases, and component IDs.
 |---|---|
 | Track 1 | Git human docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `docs/`, `features/`), checked for STE (~80%). |
 | Track 2 | Agent files (`AGENTS.md`, `context/`, `rules/`, `skills/`, `agents/`) and SQLite stores (`brain.db`, `search.db`, `metrics.db`). |
-| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
+| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `LOG.md` ledger, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
 | Track 4 | Ephemeral projections (`fyr search --slice`, `--contracts`, `--skeleton`), never committed. |
 | Track 5 | Immutable trail in `brain.db` (`change`, `adr`, `handoff`, `review`, `retro`, `bug`, `testing`). |

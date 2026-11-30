@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-11-29 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-11-30 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -75,7 +75,7 @@ Stores project trails, global queues, validity-scored memory, and the isolated S
 
 Implements: M7 · Spec: `SPEC-fyr-record`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Brain Store, Trail & Memory](features/brain-and-memory.md)
 
-- **Trail & resume:** `fyr record` handles `add`, `get`, `edit`, `list`, `export`, `sync`, and `import` with single-call stdin headers, `--body-file`, or `--json-in` (`internal/brain/stdin_doc.go`). `brain.Resume` prints the read-only seven-step snapshot with `.agents/trail.jsonl` fallback and a fail-open daily health brief (`internal/brain/resume_daily.go`).
+- **Trail & resume:** `fyr record` handles `add`, `get`, `edit`, `list`, `export`, `sync`, `sync-todo`, and `import` (`internal/brain/stdin_doc.go`, `export_sync.go`). `SyncRepoTodoAndLog` and `OpenRepoProposals` project open proposals to `TODO.md` and prepend redacted `LOG.md` entries. `brain.Resume` prints the read-only seven-step snapshot with `.agents/trail.jsonl` fallback and a daily health brief (`internal/brain/resume_daily.go`).
 - **Read-only loaders:** `ListTurnRecordsCtx`, `SearchTurnRecordsCtx`, `LoadTurnDataCtx`, and `ListCurrentSpecsCtx` (`internal/brain/turn_records.go`, `turn_specs.go`) query active records per scope without creating `brain.db`.
 - **Memory & operator guard:** `fyr memory` stores `semantic`, `procedural`, and `episodic` cards across project and `--global` scopes. `ComputeMemoryValidity` (`internal/brain/validity.go`) scores cards in `0.00–1.00` using provenance, content-hash staleness (`-0.45`), contradictions (`-0.25`, max `3`), and age decay (`0.35` floor). `operator` provenance cards (`1.00` base) reject automated overwrite, retirement, superseding, or downgrade.
 - **SIM ledger (`internal/sim`, `brain.db` v5):** Keeps `sim_*` tables isolated from `fyr resume`, `fyr memory show`, hooks, and `.agents/trail.jsonl`. Shared SQLite helpers live in `internal/sqliteutil`; invalid trail lines abort import.
@@ -115,7 +115,7 @@ Discovers all Antigravity workspaces, redacts stale conversations, rates session
 Implements: M11 · Spec: `SPEC-fyr-sim` · Guide: [Dream Consolidation & Auto Mode](features/dream-and-auto.md)
 
 - **Discovery:** `internal/dream/targets.go` unions `search.db`, `brain.db`, `conversation_summaries.db`, and `HarnessRepo`. `IsEphemeralPath` and `IsRefusedWorkspace` (`internal/dream/ephemeral.go`) drop system roots, worktrees, and sandboxes.
-- **Execution & outputs:** Scrubs sliding-window `(since, cutoff]` transcripts, diagnostics, daily digests, hidden-coupling hints, and bounded `<= 6 KiB` SIM slices through M12 before invoking `agy --mode plan`. Real runs write `session_ratings`, call `RecordBackgroundRun`, and queue `target: harness` proposals when scores are `<= 3` or skill actions trigger.
+- **Execution & outputs:** Scrubs sliding-window transcripts, digests, coupling hints, and `<= 6 KiB` SIM slices through M12 before `agy --mode plan`. Deduplicates against closed proposals and active memory; syncs clean-`main` `TODO.md` and `LOG.md`. Real runs write `session_ratings`, call `RecordBackgroundRun`, and queue proposals.
 - **Errors & dependencies:** Ingest errors do not abort runs; any model tool call aborts without writing proposals. Depends on M10, M12, and headless `agy`.
 
 ## T12 — The redactor
@@ -143,7 +143,7 @@ Runs read-only drift, dual-track docs style, spec, requirement, trace, and post-
 
 Implements: M14 · Spec: `SPEC-fyr-docs-harness` · Guide: [Workflows & Build Control](features/workflows-and-build-control.md)
 
-- **Checks (`fyr check`):** Validates CLI flags against AST-scanned `cmd/fyr/*.go`, paths, `#anchor`/`§` refs, context/`AGENTS.md` budgets, skill frontmatter, `test-ref` citations, Track 1 `docs-style` and `>= 80%` STE notes, `guide`/`deploy` safety, `SPEC-*` freshness and 5 headings, `PRD.md` enforcement sites, and `PRD -> SDD -> TDD` traces.
+- **Checks (`fyr check`):** Validates flags, paths, anchors, budgets, frontmatter, `SPEC-*`, traces, Track 1 style, and `TODO.md` sync parity. `todo-sync` (`internal/check/todo_sync.go`) fails on missing open `PLAN-*`/`BUG-*`, warns on unsynced proposals, and exempts `LOG.md` from style rules.
 - **Git check & errors:** `fyr git-check` runs read-only status, unpushed branch, and tag checks. `fyr check` exits `1` on findings; `fyr git-check` exits `2` outside git. Reads trails via `brain.ReadScope` and `trail.Command` without SQLite.
 
 ## T15 — Trail git reads
@@ -154,7 +154,7 @@ Implements: M15 · Spec: none (internal helper shared by M7–M8, M10–M11, and
 
 - **Interfaces:** `trail.Command` runs git with `GIT_*` stripped and provides `Dates`, `Log`, `DocsRoot`, `Roots`, and `NoIndexMarkers`. Stdlib only; no SQLite.
 - **Intent stamps (`internal/trail/intent_stamp.go`):** Provides symlink-safe `IntentStamp`, `ReadIntentStamp`, `WriteIntentStamp`, and pure-Go `IsIntentStampLiveOnDisk` freshness checks.
-- **Lease matcher (`internal/trail/lease.go`):** Provides shared `ParseLease` and `MatchesAnyLease` helpers for `Files:` globs and directories.
+- **Lease & TODO/LOG helpers (`internal/trail/{lease,todo_log,todo_log_sim}.go`):** Provides `ParseLease`, `MatchesAnyLease`, `HasHarnessTree`, `ProposalSimilarity`, `ReplaceTodoProposalsBlock`, and `PrependLogEntry` with `O_NOFOLLOW` symlink checks.
 
 ## T19 — Auto
 
@@ -165,7 +165,7 @@ Implements: M19 · Spec: `SPEC-fyr-sim` · Guide: [Dream Consolidation & Auto Mo
 - **Config & state:** `auto.json` (`0600`, `<= 4 KiB`) stores `enabled` and `conversation_idle` (`1h`, `5m–7d`). `auto/` (`0700`, `O_NOFOLLOW`) holds `auto.lock`, `auto.log` (`30d` prune), `runs.json` (`0d` ephemeral / `7d` gone prune), `kickoffs/`, `drafts/`, and `inputs/`. `internal/dream` manages `fyr-auto` / `com.fyr.auto` and removes legacy `fyr-dream`.
 - **Gates (`G1`–`G9`):** Enforces `G1` switch, `G2` lock, `G3` AC power, `G8` clean git tree (git tasks only), and `G9` quota (`< 4`/day, `4h` cooldown unless `--force`, pool `>= 50%` 5h / `>= 30%` week). `G4`–`G7` are retired.
 - **Workers & rubric:** `DraftsOnly` classes (`memory-consolidation`, `retro-lite`, `memory-candidates`, `missing-skill`) run on any root over `SessionDigest`; clean checkouts add `distill` and harness `harness-edit` (slot 4 reserved for high-severity `auto_skill`). Workers run via M22 `isolate.RunWorker` (`30m`, fail-closed); `rubric.go` denies edits outside `skills/` and checks `auto.json`/`runs.json` digests.
-- **Drafts, SIM & eval gate:** Drafts scrub through M12 and follow per-class allowlists and the `operator` guard. Harness edits run a `k=3` eval gate (`<= 24` sessions) across target, regression, and `holdout.md` rows, squash-verifying locally without pushing or installing. Stage A and `SyncSIMFieldOutcomes` update SIM.
+- **Drafts, SIM & eval gate:** Drafts scrub through M12 and follow per-class allowlists. Clean-main sweeps deduplicate against closed proposals and memories, sync `TODO.md`/`LOG.md`, and run `k=3` eval gates (`<= 24` sessions). Stage A and `SyncSIMFieldOutcomes` update SIM.
 
 ## T20 — Deterministic gates
 
@@ -177,7 +177,7 @@ Implements: M20 · Spec: `SPEC-fyr-delivery`
 - **Checkpoints (`internal/gate/checkpoint.go`, `internal/trail/compact_ledger.go`):** `gate.SaveCheckpoint`, `ShowCheckpoint`, and `ClearCheckpoint` manage redacted `0600` compact-recovery ledgers (`<= 2048 B`). Saving arms `planned_compact_gen` in `search.db`.
 - **Intent checks (`internal/gate/intent_check.go`, `internal/gate/intent_prompt.go`, `internal/gate/intent_snapshot.go`):** `gate.CheckIntent` caches dirty-tree verdicts in `.agents/scratch/intent-check.stamp`. `--base`/`--target` branch runs write no stamp.
 - **Intent payloads & metrics:** Prompts cap diffs at `96 KiB` and total input below `120 KiB`. `RecordVerdict` writes `metrics.db` `judge_verdicts` via callback.
-- **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` reads `<= 1 MiB` and writes one `handoff` record embedding `## Verification Digest`.
+- **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` writes one `handoff` record embedding `## Verification Digest`, and CLI `fyr close` syncs `TODO.md`/`LOG.md`.
 - **Errors & dependencies:** Refusals wrap `gate.ErrRefused` (exit `2`); failures wrap `gate.ErrFailed` (exit `1`). Persists judge verdicts via callback without SQLite.
 
 ## T21 — Models catalog and quota picker
@@ -253,10 +253,12 @@ Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide:
 Maps every persistent store, cache, report artifact, and transfer bundle to its governing specification.
 
 <details>
-<summary>Persistent stores, caches, reports, and transfer bundles (17 entries)</summary>
+<summary>Persistent stores, caches, reports, and transfer bundles (19 entries)</summary>
 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
+| `TODO.md` | Contract | Single pending-work index (`Now`, `Next`, `Backlog`, fenced `## Auto / Proposals`) | `PRD.md` R7, `ADR-541` |
+| `LOG.md` | Ledger | Deterministic reverse-chronological activity ledger (`[session]`, `[auto]`, `[dream]`, `[proposal]`, `[release]`) | `PRD.md` R7, `ADR-541` |
 | `~/.config/fyr/brain.db` | Store | Project trail (`repo_id`), memory, global queues, and SIM ledger (`v5`) | `SPEC-fyr-record`, `SPEC-fyr-sim` |
 | `.agents/trail.jsonl` | Export | Project trail NDJSON snapshot (`fyr record export` / `sync`) | `SPEC-fyr-record` |
 | `~/.config/fyr/metrics.db` | Store | Shape-only sessions, trials, vets, waves, ratings, verdicts, digests, orchestration (`v14`) | `SPEC-fyr-metrics`, `SPEC-fyr-sim` |
@@ -304,17 +306,17 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M2 | T2 | `TestSkillListingBudget`, `TestSkillFrontmatterDescriptionsUnder140Chars` |
 | M3 | T3 | `TestAgentsInstallAsWritten`, `TestKnownToolsAreTheDerivedNames` |
 | M4 | T4 | `TestEmbedHoldsOnlyTrackedFiles`, `TestFilesMatchTree` |
-| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB`, `TestVerbCheckIntentExitsJSONTextCacheAndGuards` |
+| M5 | T5 | `TestHarnessMap`, `TestVocabularyVerbsAndFlags`, `TestCLIDocsFresh`, `TestConversationsFullLifecycle`, `TestSessionStartRetentionPathAAndPathB`, `TestVerbCheckIntentExitsJSONTextCacheAndGuards`, `TestRecordSyncTodo`, `TestCloseWritesLogAndSyncsTodo` |
 | M6 | T6 | `TestInstallStatusResyncUninstall`, `TestLintPermissionKeysByKind` |
-| M7 | T7 | `TestAddGetEditList`, `TestComputeMemoryValidity`, `TestSIMLedger` |
+| M7 | T7 | `TestAddGetEditList`, `TestComputeMemoryValidity`, `TestSIMLedger`, `TestSyncRepoTodoAndLog` |
 | M8 | T8 | `TestSearchRanksARecordAboveAFile`, `TestBuildContextSliceAndBudget`, `TestRunHookPreToolUseAndStop`, `TestConversationWorkspaceRootResolution`, `TestListOrphanChildConversations`, `TestListLocalRetentionRows`, `TestSchemaV12ToV13InPlaceUpgrade`, `TestSchemaV13ToV14InPlaceUpgrade`, `TestScanTranscriptStateExactTokensResetAndColdRebuild`, `TestMidTurnPreCompactDue`, `TestChurnBreakerSameFileAndReset`, `TestChurnBreakerEditFailThrash`, `TestWorkerLeaseDrift`, `TestMidTurnCompassIntentDriftAndBounds`, `TestMidTurnCompassScopeAndMilestone`, `TestStopIntentDriftLifecycle` |
 | M10 | T10 | `TestAgyIngestShape`, `TestTrajectoriesLineageAndAnomalies`, `TestCompactionPlannedVsEmergency`, `TestOrchestrationRunsCRUD`, `TestIngestedThroughLookupAndReadOnly` |
-| M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration`, `TestProjectWatermarkLookupAndNormalization` |
+| M11 | T11 | `TestRunIngestsMetricsFirst`, `TestAllConversationsRatedWithoutRegistration`, `TestProjectWatermarkLookupAndNormalization`, `TestProposalDedupeClosedAndMemory`, `TestTodoLogSyncCleanVsDirtyGitBehavior` |
 | M12 | T12 | `TestRedactShapes`, `TestEveryNeedleHasAShapeAndANearMiss` |
 | M13 | T13 | `TestSuiteHarness`, `TestSuiteChecks`, `TestEvalRefusesItsHome` |
-| M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestDocsStyleAndAgentsBudget` |
-| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop`, `TestIntentStampReadWriteAndRefusals`, `TestIntentStampLiveOnDisk`, `TestLeaseParseNormalizeAndMatch` |
-| M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate`, `TestAutoEnabledMissingValidAndCorrupt`, `TestProjectRetroWatermarkMissingValidAndCorrupt` |
+| M14 | T14 | `TestDocsRuleVerbs`, `TestTracesRule`, `TestDocsStyleAndAgentsBudget`, `TestTodoSyncCheck` |
+| M15 | T15 | `TestCommandIgnoresRepositoryVariables`, `TestRootIsTheWorkTreeTop`, `TestIntentStampReadWriteAndRefusals`, `TestIntentStampLiveOnDisk`, `TestLeaseParseNormalizeAndMatch`, `TestReplaceTodoProposalsBlock`, `TestPrependLogEntry`, `TestHasHarnessTree`, `TestNormalizeProposalTokensAndSimilarity` |
+| M19 | T19 | `TestAutoOnWritesTheConfigAndTheTimer`, `TestKickoffRubricAndAsks`, `TestEvalGate`, `TestAutoEnabledMissingValidAndCorrupt`, `TestProjectRetroWatermarkMissingValidAndCorrupt`, `TestProposalDedupeClosedAndMemory`, `TestTodoLogSyncCleanVsDirtyGitBehavior` |
 | M20 | T20 | `TestVerifyHappyAndMustFail`, `TestGateChecksAndMustFail`, `TestLandAndCloseE2E`, `TestSaveCheckpointAutoHarvestAndStamp`, `TestCheckpointCLISaveShowClearAndJSON`, `TestCheckIntentResolutionAndTier`, `TestCheckIntentCleanCacheAndForce`, `TestCheckIntentBranchIsolationVerdictsAndRefusals` |
 | M21 | T21 | `TestModelsPackageDeps`, `TestModelCatalogRefreshAndRoute`, `TestEffectiveContextBudgetAndKnee` |
 | M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestRunJudgePrintConfined`, `TestRunJudgePrintCustomSchema`, `TestParseIntentVerdict` |
