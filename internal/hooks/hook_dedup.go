@@ -14,7 +14,8 @@ const hookDedupSentinelLine = -4
 // MarkSessionSentinelOnceCtx records sentinel in read_ledger (start_line = -4,
 // isolated from read/write/co-activity rows) for (convID, genID) using ctx and
 // returns (true, nil) only on the first sighting in that compaction generation.
-// Context cancellation and database errors return (false, err).
+// Pre-exec context cancellation and database errors return (false, err); once
+// INSERT OR IGNORE commits, RowsAffected is trusted directly.
 func MarkSessionSentinelOnceCtx(ctx context.Context, db *sql.DB, convID string, genID, turnNum int, sentinel string) (bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -31,9 +32,6 @@ func MarkSessionSentinelOnceCtx(ctx context.Context, db *sql.DB, convID string, 
 		convID, genID, sentinel, hookDedupSentinelLine, hookDedupSentinelLine, max(1, turnNum), time.Now().Unix(),
 	)
 	if err != nil {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()

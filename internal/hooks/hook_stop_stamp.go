@@ -5,22 +5,22 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/kesokaj/fyr/internal/hooks/guard"
-	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
 const (
 	// VerifyStampRelPath is the workspace-relative path of the verification stamp.
-	VerifyStampRelPath  = trail.VerifyStampRelPath
-	stopNudgeStampRel   = ".agents/scratch/stop-nudge.stamp"
-	maxVerifyStampBytes = 4096
+	VerifyStampRelPath   = trail.VerifyStampRelPath
+	stopNudgeStampRel    = ".agents/scratch/stop-nudge.stamp"
+	maxVerifyStampBytes  = 4096
+	maxStopNudgeErrBytes = 120
 )
 
 type stopNudgeDoc struct {
@@ -29,223 +29,32 @@ type stopNudgeDoc struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-var readOnlyStopRoles = []string{
-	"reviewer",
-	"security",
-	"explorer",
-	"research",
-	"judge",
-	"dreamer",
-	"verifier",
+type stopNudgeTelemetryWriterCtx struct{}
+
+func withStopNudgeTelemetryWriter(ctx context.Context, w io.Writer) context.Context {
+	return context.WithValue(stopCtx(ctx), stopNudgeTelemetryWriterCtx{}, w)
 }
 
-func isASCIIDigits(s string) bool {
-	if s == "" {
-		return false
+func stopNudgeTelemetryWriter(ctx context.Context) io.Writer {
+	if w, ok := stopCtx(ctx).Value(stopNudgeTelemetryWriterCtx{}).(io.Writer); ok && w != nil {
+		return w
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return os.Stderr
 }
 
-func isReadOnlyStopRole(role string) bool {
-	r := strings.ToLower(strings.TrimSpace(role))
-	if r == "" {
-		return false
+func logStopNudgeDBError(ctx context.Context, stage string, err error) {
+	w := stopNudgeTelemetryWriter(ctx)
+	if w == nil {
+		return
 	}
-	for _, base := range readOnlyStopRoles {
-		if r == base {
-			return true
-		}
-		if rest, ok := strings.CutPrefix(r, base+"-"); ok && isASCIIDigits(strings.TrimPrefix(rest, "s")) {
-			return true
-		}
-	}
-	return false
-}
-
-func stopCtx(ctx context.Context) context.Context {
-	if ctx != nil {
-		return ctx
-	}
-	return context.Background()
-}
-
-func evaluateStopStamp(ctx context.Context, d Deps, home, dir string, in HookInput) (bool, string) {
-	ctx = stopCtx(ctx)
-	if ctx.Err() != nil {
-		return false, ""
-	}
-	if HooksDisabledForHome(home, dir) || in.ContinuationActive || in.ExecutionNum > 0 {
-		return false, ""
-	}
-	if strings.TrimSpace(in.Error) != "" || !isNormalStopTermination(in.TerminationReason) {
-		return false, ""
-	}
-	root, _, ok := guard.FindGitRootFast(dir)
-	if !ok || HooksDisabled(root) || trail.CheckScratchNoSymlinks(root) != nil {
-		return false, ""
-	}
-	convID := strings.TrimSpace(in.ConversationID)
-	if convID == "" {
-		convID = "_default"
-	}
-	if shouldContinue, reason := stopIntentEvaluateVerify(ctx, d, root, convID); shouldContinue {
-		return true, reason
-	}
-	return stopIntentEvaluateDrift(ctx, d, root, convID)
-}
-
-func stopIntentEvaluateVerify(ctx context.Context, d Deps, root, convID string) (bool, string) {
-	ctx = stopCtx(ctx)
-	if ctx.Err() != nil {
-		return false, ""
-	}
-	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
-	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
-		return false, ""
-	}
-	if ctx.Err() != nil {
-		return false, ""
-	}
-	db, closeDB := stopIntentOpenLedgerDB(d, root)
-	defer closeDB()
-	role := stopEffectiveRole(ctx, db, convID)
-	if ctx.Err() != nil {
-		return false, ""
-	}
-	if !stopSessionRequiresVerify(ctx, d, root, convID, role, state.DirtyGo, db) {
-		return false, ""
-	}
-	if !markStopNudgeOnceWithDB(ctx, root, convID, state.TreeSHA256, db) {
-		return false, ""
-	}
-	return true, formatVerifyStampReason(state.DirtyGo, state.TreeSHA256)
-}
-
-func stopEffectiveRole(ctx context.Context, db *sql.DB, convID string) string {
-	ctx = stopCtx(ctx)
-	if role := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName); role != "" {
-		return role
-	}
-	return stopSessionRoleFromDB(ctx, db, convID)
-}
-
-func stopSessionRequiresVerify(ctx context.Context, d Deps, root, convID, role string, dirtyGo []string, db *sql.DB) bool {
-	if isReadOnlyStopRole(role) {
-		return sessionWroteDirtyGoWithDB(ctx, d, root, convID, dirtyGo, db)
-	}
-	return sessionTouchedDirtyGoWithDB(ctx, d, root, convID, dirtyGo, db)
-}
-
-func stopSessionRoleFromDB(ctx context.Context, db *sql.DB, convID string) string {
-	ctx = stopCtx(ctx)
-	if db == nil || convID == "" || convID == "_default" || ctx.Err() != nil {
-		return ""
-	}
-	const q = `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`
-	var role string
-	if err := db.QueryRowContext(ctx, q, convID).Scan(&role); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(role)
-}
-
-func stopIntentEvaluateDrift(ctx context.Context, d Deps, root, convID string) (bool, string) {
-	ctx = stopCtx(ctx)
-	if ctx.Err() != nil {
-		return false, ""
-	}
-	// Check ctx role before disk/DB reads so read-only subagents fast-path out;
-	// consult session_meta.agent_role only after confirming a live DRIFT/BLOCKED stamp.
-	ctxRole := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName)
-	if isReadOnlyStopRole(ctxRole) {
-		return false, ""
-	}
-	st, err := trail.ReadIntentStamp(root)
+	msg := ""
 	if err != nil {
-		return false, ""
+		msg = compassSanitizeText(err.Error(), maxStopNudgeErrBytes)
 	}
-	verdict := strings.ToUpper(strings.TrimSpace(st.Verdict))
-	if verdict != "DRIFT" && verdict != "BLOCKED" {
-		return false, ""
+	if msg == "" {
+		msg = "unknown error"
 	}
-	db, closeDB := stopIntentOpenLedgerDB(d, root)
-	defer closeDB()
-	if ctxRole == "" && isReadOnlyStopRole(stopSessionRoleFromDB(ctx, db, convID)) {
-		return false, ""
-	}
-	if !isIntentStampLiveForSession(ctx, root, st, db, convID) || !markStopNudgeOnceWithDB(ctx, root, convID, "intent:"+st.TreeSHA256, db) {
-		return false, ""
-	}
-	return true, formatIntentDriftStopReason(st)
-}
-
-func stopIntentOpenLedgerDB(d Deps, root string) (*sql.DB, func()) {
-	if d.ProjectDB == nil || d.OpenLedgerStore == nil {
-		return nil, func() {}
-	}
-	if fi, err := os.Lstat(d.ProjectDB(root)); err != nil || !fi.Mode().IsRegular() {
-		return nil, func() {}
-	}
-	st, _, err := d.OpenLedgerStore(root)
-	if err != nil || st == nil {
-		return nil, func() {}
-	}
-	if st.SQLDB == nil {
-		st.Close()
-		return nil, func() {}
-	}
-	return st.SQLDB, func() { st.Close() }
-}
-
-func formatIntentDriftStopReason(st trail.IntentStamp) string {
-	verdict := strings.ToUpper(strings.TrimSpace(telemetry.Printable(st.Verdict)))
-	if verdict != "DRIFT" && verdict != "BLOCKED" {
-		verdict = "DRIFT"
-	}
-	summary := compassSanitizeText(st.Summary, 160)
-	correction := compassSanitizeText(st.CourseCorrection, 160)
-	var b strings.Builder
-	fmt.Fprintf(&b, "[INTENT_DRIFT] live %s verdict=%s (untrusted summary only)", trail.IntentStampRelPath, verdict)
-	if summary != "" {
-		fmt.Fprintf(&b, ": %s", summary)
-	}
-	if correction != "" {
-		fmt.Fprintf(&b, "; fix: %s", correction)
-	}
-	b.WriteString("; remediate drift and re-run fyr check-intent before finishing.")
-	return telemetry.TruncateBytesUTF8(b.String(), compassMaxBytes)
-}
-
-func verifyStampMatchesTree(root, treeSHA string) bool {
-	st, err := trail.ReadVerifyStamp(root)
-	if err != nil {
-		return false
-	}
-	sum := strings.TrimSpace(st.TreeSHA256)
-	if sum == "" {
-		sum = strings.TrimSpace(st.TreeSHA256Sn)
-	}
-	return sum != "" && strings.EqualFold(sum, treeSHA)
-}
-
-func formatVerifyStampReason(dirtyGo []string, treeSHA string) string {
-	sample := telemetry.CleanPrintableSlice(dirtyGo, 80)
-	extra := ""
-	if len(sample) > 3 {
-		extra = fmt.Sprintf(" (+%d more)", len(sample)-3)
-		sample = sample[:3]
-	}
-	shortHash := treeSHA
-	if len(shortHash) > 12 {
-		shortHash = shortHash[:12]
-	}
-	return fmt.Sprintf("[VERIFY_STAMP] dirty Go files (%s%s) lack a matching %s for tree %s; ensure go vet ./... && go test -race ./... pass (or commit verified changes) before finishing.",
-		strings.Join(sample, ", "), extra, VerifyStampRelPath, shortHash)
+	_, _ = fmt.Fprintf(w, "fyr: stop_nudge_db_fallback stage=%s fallback=file_stamp err=%q\n", stage, msg)
 }
 
 func stopDirtySet(dirtyGo []string) map[string]bool {
@@ -348,12 +157,6 @@ func ledgerRowTouchedDirty(d Deps, root, resolved, sha string, startLine int, di
 	return cur != "" && cur != sha
 }
 
-func isNormalStopTermination(reason string) bool {
-	trimmed := strings.ToUpper(strings.TrimSpace(reason))
-	trimmed = strings.TrimPrefix(trimmed, "EXECUTOR_TERMINATION_REASON_")
-	return trimmed == "" || trimmed == "NO_TOOL_CALL"
-}
-
 func stopVerifySentinel(treeSHA string) string {
 	short := strings.ToLower(strings.TrimSpace(treeSHA))
 	if len(short) > 16 {
@@ -368,12 +171,40 @@ func markStopNudgeOnceWithDB(ctx context.Context, root, convID, treeSHA string, 
 		return false
 	}
 	if db != nil {
-		genID, turnCount, err := readledger.CurrentGenerationCtx(ctx, db, convID)
-		if err != nil {
+		marked, handled := markStopNudgeInDB(ctx, db, convID, treeSHA)
+		if handled {
+			return marked
+		}
+		if ctx.Err() != nil {
 			return false
 		}
-		marked, err := MarkSessionSentinelOnceCtx(ctx, db, convID, genID, turnCount, stopVerifySentinel(treeSHA))
-		return err == nil && marked
+	}
+	return markStopNudgeInFile(ctx, root, convID, treeSHA)
+}
+
+func markStopNudgeInDB(ctx context.Context, db *sql.DB, convID, treeSHA string) (marked, handled bool) {
+	genID, turnCount, err := readledger.CurrentGenerationCtx(ctx, db, convID)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, true
+		}
+		logStopNudgeDBError(ctx, "current_generation", err)
+		return false, false
+	}
+	marked, err = MarkSessionSentinelOnceCtx(ctx, db, convID, genID, turnCount, stopVerifySentinel(treeSHA))
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, true
+		}
+		logStopNudgeDBError(ctx, "mark_sentinel", err)
+		return false, false
+	}
+	return marked, true
+}
+
+func markStopNudgeInFile(ctx context.Context, root, convID, treeSHA string) bool {
+	if ctx.Err() != nil {
+		return false
 	}
 	nudgePath := filepath.Join(root, filepath.FromSlash(stopNudgeStampRel))
 	if data, ok := readSmallRegularFile(nudgePath, maxVerifyStampBytes); ok {

@@ -316,7 +316,7 @@ func TestCompassPreCompactEdgeCases(t *testing.T) {
 
 func TestHooksFilesNoAddedSecretPatterns(t *testing.T) {
 	t.Parallel()
-	for _, rel := range []string{"hook_compass.go", "hooks_test.go"} {
+	for _, rel := range []string{"hook_compass.go", "hook_dedup.go", "hook_stop_policy.go", "hook_stop_stamp.go", "hooks_test.go"} {
 		data, err := os.ReadFile(rel)
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)
@@ -676,6 +676,8 @@ type stopStampMockDB struct {
 	execCalls    int
 	queryErr     error
 	execErr      error
+	onQuery      func()
+	onExec       func()
 	gens         map[string][2]int // optional convID -> {genID, turnCount}
 }
 
@@ -703,11 +705,18 @@ func (m *stopStampMockDB) Begin() (driver.Tx, error)                    { return
 
 func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.queryCalls++
-	if m.queryErr != nil {
-		return nil, m.queryErr
+	onQuery := m.onQuery
+	queryErr := m.queryErr
+	m.mu.Unlock()
+	if onQuery != nil {
+		onQuery()
 	}
+	if queryErr != nil {
+		return nil, queryErr
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	switch {
 	case strings.Contains(query, "COALESCE(agent_role") && len(args) >= 1:
 		role, ok := m.roles[fmt.Sprint(args[0].Value)]
@@ -749,20 +758,27 @@ func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []d
 
 func (m *stopStampMockDB) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.execCalls++
-	if m.execErr != nil {
-		return nil, m.execErr
-	}
-	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
+	onExec := m.onExec
+	execErr := m.execErr
+	var res driver.Result = driver.RowsAffected(1)
+	if execErr == nil && strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
 		if m.sentinels[key] {
-			return driver.RowsAffected(0), nil
+			res = driver.RowsAffected(0)
+		} else {
+			m.sentinels[key] = true
+			m.sentinelHits++
 		}
-		m.sentinels[key] = true
-		m.sentinelHits++
 	}
-	return driver.RowsAffected(1), nil
+	m.mu.Unlock()
+	if onExec != nil {
+		onExec()
+	}
+	if execErr != nil {
+		return nil, execErr
+	}
+	return res, nil
 }
 
 type stopStampMultiRows struct {
@@ -1241,13 +1257,61 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 		t.Errorf("stop sentinel keys missing: gen2=%v noMeta=%v", hasGen2Key, hasNoMetaKey)
 	}
 
-	// DB errors propagate from MarkSessionSentinelOnceCtx and fail open on Stop dedup.
-	errMock := &stopStampMockDB{queryErr: errors.New("db query boom")}
-	errDB := newStopStampMockDB(t, errMock)
-	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", errDB) {
-		t.Errorf("query-error markStopNudgeOnceWithDB = true, want false (fail-open)")
+	// Post-ExecContext cancellation after a committed INSERT OR IGNORE still reports RowsAffected accurately.
+	postCtx1, postCancel1 := context.WithCancel(context.Background())
+	postMock := &stopStampMockDB{onExec: postCancel1}
+	postDB := newStopStampMockDB(t, postMock)
+	if marked, err := MarkSessionSentinelOnceCtx(postCtx1, postDB, "conv-post", 1, 1, "sent-post"); err != nil || !marked {
+		t.Errorf("committed insert with post-Exec cancel = (%v, %v), want (true, nil)", marked, err)
 	}
-	execErrMock := &stopStampMockDB{execErr: errors.New("db exec boom")}
+	postCtx2, postCancel2 := context.WithCancel(context.Background())
+	postMock.mu.Lock()
+	postMock.onExec = postCancel2
+	postMock.mu.Unlock()
+	if marked, err := MarkSessionSentinelOnceCtx(postCtx2, postDB, "conv-post", 1, 2, "sent-post"); err != nil || marked {
+		t.Errorf("committed duplicate with post-Exec cancel = (%v, %v), want (false, nil)", marked, err)
+	}
+
+	// DB errors propagate from MarkSessionSentinelOnceCtx; on live ctx, Stop dedup logs redacted
+	// telemetry and falls back to .agents/scratch/stop-nudge.stamp so the first nudge fires once
+	// and repeats dedup cleanly without polluting Stop JSON stdout.
+	synthMarker := "gh" + "p_" + strings.Repeat("a", 36)
+	longProse := strings.Repeat("raw-prose ", 30)
+	qErrDir := t.TempDir()
+	var qLog bytes.Buffer
+	qCtx := withStopNudgeTelemetryWriter(context.Background(), &qLog)
+	errMock := &stopStampMockDB{queryErr: errors.New("db query boom " + synthMarker + "\n" + longProse)}
+	errDB := newStopStampMockDB(t, errMock)
+	if !markStopNudgeOnceWithDB(qCtx, qErrDir, "conv-qerr", "deadbeef", errDB) {
+		t.Errorf("first query-error markStopNudgeOnceWithDB = false, want true (file-stamp fallback)")
+	}
+	if _, err := os.Stat(filepath.Join(qErrDir, filepath.FromSlash(stopNudgeStampRel))); err != nil {
+		t.Errorf("query-error fallback did not write stop-nudge.stamp: %v", err)
+	}
+	if markStopNudgeOnceWithDB(qCtx, qErrDir, "conv-qerr", "deadbeef", errDB) {
+		t.Errorf("second query-error markStopNudgeOnceWithDB = true, want false (file-stamp dedup)")
+	}
+	qTele := qLog.String()
+	if !strings.Contains(qTele, "stop_nudge_db_fallback") || !strings.Contains(qTele, "stage=current_generation") || !strings.Contains(qTele, "fallback=file_stamp") {
+		t.Errorf("query-error telemetry missing expected fields: %q", qTele)
+	}
+	if strings.Contains(qTele, synthMarker) {
+		t.Errorf("query-error telemetry leaked redacted marker: %q", qTele)
+	}
+	if !strings.Contains(qTele, "[redacted by fyr]") {
+		t.Errorf("query-error telemetry missing redaction placeholder: %q", qTele)
+	}
+	if strings.Contains(qTele, strings.Repeat("raw-prose ", 20)) {
+		t.Errorf("query-error telemetry did not bound verbose error prose: %q", qTele)
+	}
+	if lines := strings.Split(strings.TrimSuffix(qTele, "\n"), "\n"); len(lines) != 2 {
+		t.Errorf("query-error telemetry lines = %d, want 2 single-line entries: %q", len(lines), qTele)
+	}
+
+	eErrDir := t.TempDir()
+	var eLog bytes.Buffer
+	eCtx := withStopNudgeTelemetryWriter(context.Background(), &eLog)
+	execErrMock := &stopStampMockDB{execErr: errors.New("db exec boom \x1b[31m" + synthMarker)}
 	execErrDB := newStopStampMockDB(t, execErrMock)
 	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), execErrDB, "conv-err", 0, 1, "s"); marked || err == nil {
 		t.Errorf("exec-error MarkSessionSentinelOnceCtx = (%v, %v), want (false, err)", marked, err)
@@ -1255,8 +1319,60 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	if !MarkSessionSentinelOnce(execErrDB, "conv-err", 0, 1, "s") {
 		t.Errorf("exec-error legacy MarkSessionSentinelOnce = false, want true (fail-open)")
 	}
-	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", execErrDB) {
-		t.Errorf("exec-error markStopNudgeOnceWithDB = true, want false (prevent repeat loop)")
+	if !markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
+		t.Errorf("first exec-error markStopNudgeOnceWithDB = false, want true (file-stamp fallback)")
+	}
+	if markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
+		t.Errorf("second exec-error markStopNudgeOnceWithDB = true, want false (file-stamp dedup)")
+	}
+	if !markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "cafebabe", execErrDB) {
+		t.Errorf("new-tree exec-error markStopNudgeOnceWithDB = false, want true")
+	}
+	eTele := eLog.String()
+	if !strings.Contains(eTele, "stage=mark_sentinel") || strings.Contains(eTele, synthMarker) || strings.Contains(eTele, "\x1b") {
+		t.Errorf("exec-error telemetry invalid/unredacted: %q", eTele)
+	}
+
+	// End-to-end handleStopHook keeps JSON stdout clean while falling back and deduplicating via stamp file.
+	stopDir, stopDBFile := initDirtyGoRepoForStopTest(t)
+	stopHome := t.TempDir()
+	var stopLog bytes.Buffer
+	stopCtx := withStopNudgeTelemetryWriter(context.Background(), &stopLog)
+	stopErrMock := &stopStampMockDB{execErr: errors.New("sqlite locked " + synthMarker)}
+	stopErrDB := newStopStampMockDB(t, stopErrMock)
+	stopDeps := makeStopTestDeps(stopDir, stopDBFile, stopErrDB)
+	d1 := runStopHookDecision(t, stopCtx, stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
+	if d1.Decision != "continue" || !strings.Contains(d1.Reason, "[VERIFY_STAMP]") {
+		t.Errorf("end-to-end DB-error 1st Stop = %+v, want continue + [VERIFY_STAMP]", d1)
+	}
+	d2 := runStopHookDecision(t, stopCtx, stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
+	if d2.Decision != "allow" {
+		t.Errorf("end-to-end DB-error 2nd Stop = %+v, want allow (file-stamp dedup)", d2)
+	}
+	if !strings.Contains(stopLog.String(), "stage=mark_sentinel") || strings.Contains(stopLog.String(), synthMarker) {
+		t.Errorf("end-to-end DB-error telemetry invalid: %q", stopLog.String())
+	}
+
+	// Context canceled during DB error returns false immediately without telemetry or file I/O.
+	cancelDir := t.TempDir()
+	var cancelLog bytes.Buffer
+	midQCtx, midQCancel := context.WithCancel(withStopNudgeTelemetryWriter(context.Background(), &cancelLog))
+	midQMock := &stopStampMockDB{queryErr: errors.New("driver query interrupted"), onQuery: midQCancel}
+	midQDB := newStopStampMockDB(t, midQMock)
+	if markStopNudgeOnceWithDB(midQCtx, cancelDir, "conv-midq", "deadbeef", midQDB) {
+		t.Errorf("mid-query canceled markStopNudgeOnceWithDB = true, want false")
+	}
+	midECtx, midECancel := context.WithCancel(withStopNudgeTelemetryWriter(context.Background(), &cancelLog))
+	midEMock := &stopStampMockDB{execErr: errors.New("driver exec interrupted"), onExec: midECancel}
+	midEDB := newStopStampMockDB(t, midEMock)
+	if markStopNudgeOnceWithDB(midECtx, cancelDir, "conv-mide", "deadbeef", midEDB) {
+		t.Errorf("mid-exec canceled markStopNudgeOnceWithDB = true, want false")
+	}
+	if cancelLog.Len() != 0 {
+		t.Errorf("canceled DB-error path emitted unexpected telemetry: %q", cancelLog.String())
+	}
+	if _, err := os.Stat(filepath.Join(cancelDir, filepath.FromSlash(stopNudgeStampRel))); !os.IsNotExist(err) {
+		t.Errorf("canceled DB-error path wrote stop-nudge.stamp unexpectedly")
 	}
 }
 
