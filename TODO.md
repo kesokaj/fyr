@@ -12,6 +12,13 @@
 
 ## Backlog
 
+- 2026-12-01 — [left: operator] Split `internal/redact/blocks.go` (`673` LOC > `600`-LOC ceiling) into cohesive orphan-PEM, classifier, and JSONL-walker files (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Log `_log_redacted` and surface `"home_error"` when `fyr_home`/`home` is invalid in `workflows/audit_parallel.py:913-925` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Re-check latest-per-project protection after empty-`updateTime` `RunIngest` refresh in `internal/conversations/{policy,readiness}.go` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Tighten `isReadOnlyStopRole` prefix matching, deduplicate sentinel/generation DB helpers (`MarkSessionSentinelOnceCtx`/`CurrentGenerationCtx`), and normalize `ctx` once in `internal/hooks/hook_stop_stamp.go` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Guard `Path(f_root).expanduser().resolve()` in `skills/fyr-audit/scripts/validate_audit.py:738-757` (`_digest_blocking_errors`) to match `project-audit` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Harden Python workflows: reuse `fyr_workflow_lib` helpers in `workflows/phase_loop.py`, add differential `normalize_fyr_home` parity test, run `_validate_stage_result` on native `agent()` results in `workflows/preflight_gate.py`, and append non-downgrade clause to `skills/fyr-preflight/references/verification-and-gates.md:22` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
+- 2026-12-01 — [left: operator] Advisory docs polish: document auto-off empty-`updateTime` defer carve-out in `SPEC-fyr-conversations` rows 75/89, note `--home ~`, Stop read-only allow-list, and 128-line orphan-PEM lookback in `TDD.md`, and add post-cutover disable comment in `skills/terraform/assets/example/main.tf` (source: `REVIEW-2026-12-01-1459-preflight-v9-18-1`).
 - 2026-12-01 — Implement Wave 2 pure-Go `±2`-line symbol citation verification in `internal/check/` (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8, `ADR-542`).
 
 ## Auto / Proposals
