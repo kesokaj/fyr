@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -823,26 +824,59 @@ func fyrHomeParityCases(homeVal string) []fyrHomeParityCase {
 	}
 }
 
-func assertGoFyrHomeParity(t *testing.T, cases []fyrHomeParityCase) {
+var (
+	fyrParityBinOnce sync.Once
+	fyrParityBinPath string
+	fyrParityBinRoot string
+	fyrParityBinErr  error
+)
+
+// cachedFyrParityBin builds ./cmd/fyr once per test process so repeated parity
+// checks (including -count=N) reuse the compiled binary without redundant go
+// build invocations.
+func cachedFyrParityBin(t *testing.T) (bin, repoRoot string) {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
 		t.Skip("go not installed")
 	}
-	if os.Getenv("GOCACHE") == "" {
-		if cacheDir, err := os.UserCacheDir(); err == nil {
-			if st, err := os.Stat(filepath.Join(cacheDir, "go-build")); err == nil && st.IsDir() {
-				t.Setenv("GOCACHE", filepath.Join(cacheDir, "go-build"))
+	fyrParityBinOnce.Do(func() {
+		fyrParityBinRoot, fyrParityBinErr = os.Getwd()
+		if fyrParityBinErr != nil {
+			return
+		}
+		dir, err := os.MkdirTemp("", "fyr-home-parity-bin-*")
+		if err != nil {
+			fyrParityBinErr = err
+			return
+		}
+		fyrParityBinPath = filepath.Join(dir, "fyr")
+		cmd := exec.Command("go", "build", "-o", fyrParityBinPath, "./cmd/fyr")
+		if os.Getenv("GOCACHE") == "" {
+			if cacheDir, err := os.UserCacheDir(); err == nil {
+				goCache := filepath.Join(cacheDir, "go-build")
+				if st, err := os.Stat(goCache); err == nil && st.IsDir() {
+					cmd.Env = append(os.Environ(), "GOCACHE="+goCache)
+				}
 			}
 		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			_ = os.RemoveAll(dir)
+			fyrParityBinPath = ""
+			fyrParityBinErr = fmt.Errorf("go build ./cmd/fyr: %w\n%s", err, out)
+		}
+	})
+	if fyrParityBinErr != nil {
+		t.Fatal(fyrParityBinErr)
 	}
-	fyrBin := filepath.Join(t.TempDir(), "fyr")
-	if out, err := exec.Command("go", "build", "-o", fyrBin, "./cmd/fyr").CombinedOutput(); err != nil {
-		t.Fatalf("go build ./cmd/fyr: %v\n%s", err, out)
+	return fyrParityBinPath, fyrParityBinRoot
+}
+
+func assertGoFyrHomeParity(t *testing.T, cases []fyrHomeParityCase) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping Go ./cmd/fyr build parity check in -short mode")
 	}
-	repoRoot, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
+	fyrBin, repoRoot := cachedFyrParityBin(t)
 	workDir := t.TempDir()
 	for _, tc := range cases {
 		if !tc.CheckGo {
@@ -881,6 +915,76 @@ func assertGoFyrHomeParity(t *testing.T, cases []fyrHomeParityCase) {
 	}
 }
 
+const pyWorkflowHomeParity = `
+import ast, asyncio, importlib.util, json, os, sys
+sys.dont_write_bytecode = True
+lib_path, phase_path, bin_dir, argv_log, raw_cases = sys.argv[1:6]
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+tree = ast.parse(open(phase_path, encoding="utf-8").read(), phase_path)
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+pl_ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), phase_path, "exec"), pl_ns)
+assert "_normalize_fyr_home" not in pl_ns and "normalize_fyr_home" not in pl_ns, "phase_loop.py must delegate normalize_fyr_home to _wf"
+pl_wf = pl_ns["_wf"]
+assert os.path.realpath(getattr(pl_wf, "__file__", "")) == os.path.realpath(lib_path), (
+    f"phase_loop.py _wf loaded {getattr(pl_wf, '__file__', None)!r}, want {lib_path!r}"
+)
+assert os.path.realpath(getattr(wf, "__file__", "")) == os.path.realpath(getattr(pl_wf, "__file__", "")), (
+    "phase_loop.py _wf and fyr_workflow_lib must reference the same module file"
+)
+assert callable(getattr(pl_wf, "normalize_fyr_home", None)), "phase_loop.py _wf missing normalize_fyr_home"
+delegated_calls = [
+    n for n in ast.walk(tree)
+    if isinstance(n, ast.Call)
+    and isinstance(n.func, ast.Attribute)
+    and isinstance(n.func.value, ast.Name)
+    and n.func.value.id == "_wf"
+    and n.func.attr == "normalize_fyr_home"
+]
+assert len(delegated_calls) >= 2, f"expected phase_loop.py to delegate to _wf.normalize_fyr_home, found {len(delegated_calls)} call(s)"
+
+def reset_log():
+    if os.path.exists(argv_log):
+        os.unlink(argv_log)
+
+def read_log():
+    return open(argv_log, "r", encoding="utf-8").read() if os.path.exists(argv_log) else ""
+
+base_path = bin_dir + os.pathsep + os.environ.get("PATH", "")
+for tc in json.loads(raw_cases):
+    name, mode, home_env, raw = tc["name"], tc["home_mode"], tc["home_env"], tc["raw"]
+    want, want_err, err_sub = tc["want"], tc["want_err"], tc["err_substr"]
+    fake_env = {"PATH": base_path}
+    if mode == "set":
+        fake_env["HOME"] = home_env
+    elif mode == "empty":
+        fake_env["HOME"] = ""
+    orig_env = wf.os.environ
+    try:
+        wf.os.environ = fake_env
+        got_lib, err_lib = wf.normalize_fyr_home(raw)
+        if want_err:
+            assert got_lib is None and err_lib and (not err_sub or err_sub in err_lib), f"{name}: want err containing {err_sub!r}, got {(got_lib, err_lib)!r}"
+            if "\x00" not in home_env and "\x00" not in raw:
+                reset_log()
+                rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": raw})
+                assert rt["enabled"] is False and rt["reason"], f"{name}: route should fail closed: {rt!r}"
+                assert read_log() == "", f"{name}: route invoked fyr: {read_log()!r}"
+                asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": raw}, {"id": "r1"}))
+                assert read_log() == "", f"{name}: record_orchestration_run invoked fyr: {read_log()!r}"
+        else:
+            assert err_lib is None and got_lib == want, f"{name}: got {(got_lib, err_lib)!r}, want {(want, None)!r}"
+    finally:
+        wf.os.environ = orig_env
+`
+
 func assertPythonWorkflowHomeParity(t *testing.T, cases []fyrHomeParityCase) {
 	t.Helper()
 	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
@@ -910,64 +1014,7 @@ cat > /dev/null
 exit 0`)
 	writeFakeBin(t, binDir, "agy", `echo ok`)
 
-	const pyParity = `
-import ast, asyncio, importlib.util, json, os, sys
-sys.dont_write_bytecode = True
-lib_path, phase_path, bin_dir, argv_log, raw_cases = sys.argv[1:6]
-spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
-wf = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(wf)
-
-tree = ast.parse(open(phase_path, encoding="utf-8").read(), phase_path)
-defs = [
-    n for n in tree.body
-    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
-    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
-]
-pl_ns = {}
-exec(compile(ast.Module(body=defs, type_ignores=[]), phase_path, "exec"), pl_ns)
-assert "_normalize_fyr_home" not in pl_ns, "phase_loop.py must delegate normalize_fyr_home to _wf"
-pl_wf = pl_ns["_wf"]
-
-def reset_log():
-    if os.path.exists(argv_log):
-        os.unlink(argv_log)
-
-def read_log():
-    return open(argv_log, "r", encoding="utf-8").read() if os.path.exists(argv_log) else ""
-
-base_path = bin_dir + os.pathsep + os.environ.get("PATH", "")
-for tc in json.loads(raw_cases):
-    name, mode, home_env, raw = tc["name"], tc["home_mode"], tc["home_env"], tc["raw"]
-    want, want_err, err_sub = tc["want"], tc["want_err"], tc["err_substr"]
-    fake_env = {"PATH": base_path}
-    if mode == "set":
-        fake_env["HOME"] = home_env
-    elif mode == "empty":
-        fake_env["HOME"] = ""
-    orig_wf_env, orig_pl_env = wf.os.environ, pl_wf.os.environ
-    try:
-        wf.os.environ = fake_env
-        pl_wf.os.environ = fake_env
-        got_lib, err_lib = wf.normalize_fyr_home(raw)
-        got_pl, err_pl = pl_wf.normalize_fyr_home(raw)
-        assert (got_lib, err_lib) == (got_pl, err_pl), f"{name}: lib={(got_lib, err_lib)!r} != phase_loop={(got_pl, err_pl)!r}"
-        if want_err:
-            assert got_lib is None and err_lib and (not err_sub or err_sub in err_lib), f"{name}: want err containing {err_sub!r}, got {(got_lib, err_lib)!r}"
-            if "\x00" not in home_env and "\x00" not in raw:
-                reset_log()
-                rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": raw})
-                assert rt["enabled"] is False and rt["reason"], f"{name}: route should fail closed: {rt!r}"
-                assert read_log() == "", f"{name}: route invoked fyr: {read_log()!r}"
-                asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": raw}, {"id": "r1"}))
-                assert read_log() == "", f"{name}: record_orchestration_run invoked fyr: {read_log()!r}"
-        else:
-            assert err_lib is None and got_lib == want, f"{name}: got {(got_lib, err_lib)!r}, want {(want, None)!r}"
-    finally:
-        wf.os.environ = orig_wf_env
-        pl_wf.os.environ = orig_pl_env
-`
-	if out, err := exec.Command("python3", "-B", "-c", pyParity, absLib, absPhase, binDir, argvLog, string(casesJSON)).CombinedOutput(); err != nil {
+	if out, err := exec.Command("python3", "-B", "-c", pyWorkflowHomeParity, absLib, absPhase, binDir, argvLog, string(casesJSON)).CombinedOutput(); err != nil {
 		t.Fatalf("shared Python fyr_home parity check failed: %v\n%s", err, out)
 	}
 }
@@ -981,7 +1028,9 @@ func TestWorkflowFyrHomeNormalizationParity(t *testing.T) {
 		homeVal := filepath.Join(t.TempDir(), "home-x")
 		cases := fyrHomeParityCases(homeVal)
 		assertPythonWorkflowHomeParity(t, cases)
-		assertGoFyrHomeParity(t, cases)
+		t.Run("Go expandHomeFlag CLI parity", func(t *testing.T) {
+			assertGoFyrHomeParity(t, cases)
+		})
 	})
 
 	t.Run("audit_parallel routes fyr_home and home through normalize_fyr_home", func(t *testing.T) {
@@ -1149,4 +1198,93 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 			t.Fatalf("~otheruser run unexpectedly set output.home_error: %+v", resOther.Output)
 		}
 	})
+}
+
+const pyPreflightLoaderCheck = `
+import ast, os, sys
+script_path, compile_name, expected_lib, expect_err = sys.argv[1:5]
+tree = ast.parse(open(script_path, encoding="utf-8").read(), script_path)
+body = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom))
+    or (isinstance(n, ast.FunctionDef) and n.name == "_load_workflow_lib")
+    or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_wf" for t in n.targets))
+]
+code = compile(ast.Module(body=body, type_ignores=[]), compile_name, "exec")
+before = list(sys.path)
+sys.dont_write_bytecode = False
+ns = {}
+try:
+    if expect_err == "symlink":
+        try:
+            exec(code, ns)
+        except ImportError:
+            assert sys.path == before, f"sys.path mutated on symlink error: before={before!r} after={sys.path!r}"
+            assert sys.dont_write_bytecode is True
+        else:
+            raise AssertionError("expected ImportError for symlinked fyr_workflow_lib.py")
+    else:
+        exec(code, ns)
+        assert sys.path == before, f"sys.path mutated by preflight_gate loader: before={before!r} after={sys.path!r}"
+        assert sys.dont_write_bytecode is True, "loader must set sys.dont_write_bytecode = True"
+        wf = ns["_wf"]
+        assert os.path.realpath(getattr(wf, "__file__", "")) == os.path.realpath(expected_lib), f"loaded {getattr(wf, '__file__', None)!r}, want {expected_lib!r}"
+        assert hasattr(wf, "normalize_fyr_home"), "loaded module missing normalize_fyr_home"
+        assert not os.path.exists(os.path.join(os.path.dirname(expected_lib), "__pycache__")), "unexpected __pycache__ created"
+finally:
+    sys.dont_write_bytecode = True
+`
+
+func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	base := t.TempDir()
+	sibDir, homeDir, emptyHome := filepath.Join(base, "sib"), filepath.Join(base, "home"), filepath.Join(base, "empty-home")
+	instDir := filepath.Join(homeDir, ".gemini", "config", "workflows")
+	poisonDir, symDir := filepath.Join(base, "poison"), filepath.Join(base, "sym")
+	for _, d := range []string{sibDir, instDir, emptyHome, filepath.Join(poisonDir, "workflows"), symDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preflightSrc, err := os.ReadFile("workflows/preflight_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for dst, data := range map[string][]byte{
+		filepath.Join(sibDir, "preflight_gate.py"):                preflightSrc,
+		filepath.Join(sibDir, "fyr_workflow_lib.py"):              libSrc,
+		filepath.Join(instDir, "fyr_workflow_lib.py"):             libSrc,
+		filepath.Join(symDir, "preflight_gate.py"):                preflightSrc,
+		filepath.Join(poisonDir, "fyr_workflow_lib.py"):           []byte("raise RuntimeError('cwd hijack loaded')\n"),
+		filepath.Join(poisonDir, "workflows/fyr_workflow_lib.py"): []byte("raise RuntimeError('cwd hijack loaded')\n"),
+	} {
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(sibDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, script, compileName, wantLib, home, expectErr string
+	}{
+		{"sibling load without sys.path mutation", filepath.Join(sibDir, "preflight_gate.py"), filepath.Join(sibDir, "preflight_gate.py"), filepath.Join(sibDir, "fyr_workflow_lib.py"), emptyHome, ""},
+		{"inline fallback load without sys.path mutation", filepath.Join(sibDir, "preflight_gate.py"), "<inline>", filepath.Join(instDir, "fyr_workflow_lib.py"), homeDir, ""},
+		{"symlinked sibling refused without sys.path mutation", filepath.Join(symDir, "preflight_gate.py"), filepath.Join(symDir, "preflight_gate.py"), "", emptyHome, "symlink"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("python3", "-B", "-c", pyPreflightLoaderCheck, tc.script, tc.compileName, tc.wantLib, tc.expectErr)
+			cmd.Dir = poisonDir
+			cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": tc.home})
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%s failed: %v\n%s", tc.name, err, out)
+			}
+		})
+	}
 }

@@ -48,6 +48,13 @@ def clamp_timeout(raw, default=300):
 
 
 def _excluded_bin_bases(roots):
+    """Return workspace roots and enclosing git-repo bases excluded from binary lookup.
+
+    Note: if $HOME/.git exists (a dotfiles repository in $HOME), walking upward
+    from any workspace under $HOME adds $HOME to excluded git-repo bases and
+    intentionally excludes binaries under $HOME (such as ~/.local/bin/{fyr,agy})
+    for untrusted-repo binary isolation.
+    """
     bases = set()
     for r in roots:
         if not r or not isinstance(r, str) or any(ch in r for ch in ("\x00", "\r", "\n")):
@@ -82,6 +89,12 @@ def _is_bin_excluded(bin_path, roots):
 
 
 def resolve_bin(name, root=None):
+    """Resolve an executable on PATH or ~/.local/bin, excluding repo/workspace trees.
+
+    See _excluded_bin_bases: if $HOME/.git exists (a dotfiles repository in $HOME),
+    binaries under $HOME (such as ~/.local/bin/{fyr,agy}) are intentionally
+    excluded for untrusted-repo binary isolation.
+    """
     roots = []
     if isinstance(root, (list, tuple, set)):
         roots.extend(root)

@@ -1,5 +1,6 @@
 """Run /fyr-preflight release gate checks in parallel via run_workflow with cross-family routing."""
 
+import importlib.util
 import json
 import os
 import re
@@ -55,17 +56,19 @@ def _load_workflow_lib():
         if os.path.islink(cand_dir) or os.path.islink(lib_path):
             raise ImportError(f"refusing symlinked workflow library: {lib_path}")
         if os.path.isfile(lib_path):
-            if not sys.path or sys.path[0] != cand_dir:
-                sys.path.insert(0, cand_dir)
-            import fyr_workflow_lib
-            return fyr_workflow_lib
+            spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
     inst_dir = os.path.expanduser("~/.gemini/config/workflows")
     lib_path = os.path.join(inst_dir, "fyr_workflow_lib.py")
     if not os.path.islink(inst_dir) and os.path.isfile(lib_path) and not os.path.islink(lib_path):
-        if not sys.path or sys.path[0] != inst_dir:
-            sys.path.insert(0, inst_dir)
-        import fyr_workflow_lib
-        return fyr_workflow_lib
+        spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
     raise ImportError(f"fyr_workflow_lib.py not found in {inst_dir} (or symlink refused)")
 
 
