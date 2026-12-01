@@ -552,6 +552,18 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
   return None, ev_kind
 
 
+def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
+  if not isinstance(raw_root, str) or not raw_root.strip():
+    return f"{label} 'repo_root' must be a non-empty string"
+  try:
+    parsed = Path(raw_root).expanduser().resolve()
+  except (OSError, ValueError) as exc:
+    return f"{label} invalid repo_root={raw_root!r}: {exc}"
+  if parsed != root.resolve():
+    return f"{label} repo_root={raw_root!r} does not match --root={str(root)!r}"
+  return None
+
+
 def validate_ledger(
     root: Path, ledger_path: Path
 ) -> tuple[list[str], set[str], str | None]:
@@ -565,13 +577,8 @@ def validate_ledger(
     if key not in data:
       errors.append(f"coverage-ledger.json missing required top-level key '{key}'")
 
-  ledger_root = data.get("repo_root")
-  if not isinstance(ledger_root, str) or not ledger_root.strip():
-    errors.append("coverage-ledger.json 'repo_root' must be a non-empty string")
-  elif Path(ledger_root).expanduser().resolve() != root.resolve():
-    errors.append(
-        f"coverage-ledger.json repo_root={ledger_root!r} does not match --root={str(root)!r}"
-    )
+  if root_err := _check_repo_root("coverage-ledger.json", data.get("repo_root"), root):
+    errors.append(root_err)
 
   ledger_sha = data.get("last_audited_sha")
   if ledger_sha is not None and (not isinstance(ledger_sha, str) or not ledger_sha.strip()):
@@ -747,13 +754,8 @@ def validate_findings(
   if err or data is None:
     return [err or "unreadable findings"], warnings, counts, None
 
-  f_root = data.get("repo_root")
-  if not isinstance(f_root, str) or not f_root.strip():
-    errors.append("findings.json 'repo_root' must be a non-empty string")
-  elif Path(f_root).expanduser().resolve() != root.resolve():
-    errors.append(
-        f"findings.json repo_root={f_root!r} does not match --root={str(root)!r}"
-    )
+  if root_err := _check_repo_root("findings.json", data.get("repo_root"), root):
+    errors.append(root_err)
 
   errors.extend(_validate_audited_sha(data, state_dir, ledger_sha))
 
@@ -1085,6 +1087,30 @@ def scan_state_dir_redaction(
   return errors
 
 
+def _digest_blocking_errors(
+    root: Path,
+    state_dir: Path,
+    findings_data: dict[str, Any] | None,
+    redact_errors: list[str],
+) -> list[str]:
+  errors: list[str] = list(redact_errors)
+  findings_path = state_dir / "findings.json"
+  if findings_data is None:
+    if findings_path.exists() or findings_path.is_symlink():
+      errors.append(f"Unreadable or invalid findings.json in {state_dir}")
+  elif err := _check_repo_root("findings.json", findings_data.get("repo_root"), root):
+    errors.append(err)
+  ledger_path = state_dir / "coverage-ledger.json"
+  if ledger_path.exists() or ledger_path.is_symlink():
+    ldata, lerr = load_json_dict(ledger_path, "coverage-ledger.json")
+    if lerr:
+      errors.append(lerr)
+    elif ldata is not None:
+      if err := _check_repo_root("coverage-ledger.json", ldata.get("repo_root"), root):
+        errors.append(err)
+  return errors
+
+
 def print_digest(findings_data: dict[str, Any] | None) -> None:
   if not findings_data or not isinstance(findings_data.get("findings"), list):
     return
@@ -1160,14 +1186,11 @@ def main() -> int:
   redact_errors = scan_state_dir_redaction(state_dir, redact_patterns, redact_resolved)
 
   if args.digest:
-    root_errors = [
-        e for e in (ledger_errors + finding_errors + fp_errors)
-        if "repo_root" in e
-    ]
-    digest_errors = root_errors + redact_errors
+    digest_errors = _digest_blocking_errors(root, state_dir, findings_data, redact_errors)
     if digest_errors:
       print(json.dumps({
           "ok": False,
+          "error": digest_errors[0],
           "error_count": len(digest_errors),
           "errors": digest_errors,
       }, indent=2))

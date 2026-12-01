@@ -9,7 +9,10 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import time
+
+sys.dont_write_bytecode = True
 
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
@@ -174,13 +177,28 @@ def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None):
     return res
 
 
+def normalize_fyr_home(raw):
+    if raw is None:
+        return "", None
+    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
+        return None, "invalid fyr_home"
+    fyr_home = raw.strip()
+    if not fyr_home:
+        return "", None
+    if fyr_home.startswith("-"):
+        return None, "invalid fyr_home"
+    expanded = os.path.expanduser(fyr_home)
+    if any(ch in expanded for ch in ("\x00", "\r", "\n")) or expanded.startswith("-"):
+        return None, "invalid fyr_home"
+    return expanded, None
+
+
 def _pick_judge_model(fyr_bin, caller_fam, args_dict):
     cmd = [fyr_bin, "models", "--pick", "judge", "--json", "--caller-family", caller_fam]
-    raw_home = str(args_dict.get("fyr_home") or "")
-    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
-        return None, "invalid fyr_home"
-    fyr_home = raw_home.strip()
-    if fyr_home and not fyr_home.startswith("-"):
+    fyr_home, home_err = normalize_fyr_home(args_dict.get("fyr_home"))
+    if home_err:
+        return None, home_err
+    if fyr_home:
         cmd.append(f"--home={fyr_home}")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=PICK_TIMEOUT_SEC, check=False, env=headless_env())
@@ -450,11 +468,10 @@ async def record_orchestration_run(args_dict, payload, conversation_id=""):
     if not fyr_bin:
         return
     cmd = [fyr_bin, "metrics", "record-run", "--json-in"]
-    raw_home = str(args_dict.get("fyr_home") or "")
-    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+    fyr_home, home_err = normalize_fyr_home(args_dict.get("fyr_home"))
+    if home_err:
         return
-    fyr_home = raw_home.strip()
-    if fyr_home and not fyr_home.startswith("-"):
+    if fyr_home:
         cmd.append(f"--home={fyr_home}")
     try:
         proc = await asyncio.create_subprocess_exec(

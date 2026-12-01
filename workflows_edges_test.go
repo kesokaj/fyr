@@ -580,3 +580,126 @@ assert ns["_changed_files_in_range"]("", "HEAD") == [] and ns["_changed_files_in
 		}
 	})
 }
+
+func TestWorkflowPreflightGateNotExaminedContract(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	const pyValidateCheck = `
+import ast, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+wanted = {"STAGE_SCHEMA", "_VALID_STAGES", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
+body = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
+]
+ns = {}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+
+spec = {"stage": "reviewer", "type_name": "reviewer", "artifact": ".agents/scratch/agents/reviewer-today-preflight-v1.md"}
+base = {
+    "stage": "reviewer", "agent": "reviewer", "status": "COMPLETE", "verdict": "APPROVE",
+    "blocking": False, "artifact_path": ".agents/scratch/agents/reviewer-today-preflight-v1.md",
+    "summary": "all checks ok",
+}
+
+# Must-fail: omitted, null, empty, whitespace-only, and non-string not_examined must be rejected.
+bad_cases = [
+    ("omitted", dict(base)),
+    ("null", {**base, "not_examined": None}),
+    ("empty", {**base, "not_examined": ""}),
+    ("whitespace", {**base, "not_examined": "  \t\n  "}),
+    ("int", {**base, "not_examined": 123}),
+    ("bool", {**base, "not_examined": False}),
+    ("list", {**base, "not_examined": ["docs/a.md"]}),
+    ("dict", {**base, "not_examined": {"file": "docs/a.md"}}),
+]
+for label, payload in bad_cases:
+    res, err = ns["_validate_stage_result"](payload, spec)
+    assert res is None and err and "not_examined" in err, f"{label}: want rejection mentioning not_examined, got res={res!r} err={err!r}"
+
+# Valid non-empty string disclosures (both "none" and explicit non-blocking disclosures) succeed in _validate_stage_result and _stage_blocked.
+valid_cases = [
+    ("reviewer", "COMPLETE", "APPROVE", "none", "none"),
+    ("reviewer", "COMPLETE", "APPROVE_WITH_NITS", "  docs/unchanged.md (outside shard 1/2)  ", "docs/unchanged.md (outside shard 1/2)"),
+    ("security", "COMPLETE", "CLEAR", "unmodified fixtures (outside shard 2/2)", "unmodified fixtures (outside shard 2/2)"),
+    ("verifier", "PASS", "PASS", "cloud deploy tier not owed for docs-only delta", "cloud deploy tier not owed for docs-only delta"),
+]
+for stage, status, verdict, raw_ne, want_ne in valid_cases:
+    st_spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-preflight-v1.md"}
+    payload = {
+        "stage": stage, "agent": stage, "status": status, "verdict": verdict,
+        "blocking": False, "artifact_path": st_spec["artifact"],
+        "not_examined": raw_ne, "summary": "verified",
+    }
+    res, err = ns["_validate_stage_result"](payload, st_spec)
+    assert err is None and res is not None, f"{stage}/{verdict}: unexpected rejection err={err!r}"
+    assert res["not_examined"] == want_ne, f"{stage}/{verdict}: not_examined={res['not_examined']!r}, want {want_ne!r}"
+    assert ns["_stage_blocked"](res) is False, f"{stage}/{verdict} with valid non-empty not_examined must not block: {res!r}"
+
+# Valid non-empty not_examined with blocking=True still blocks.
+res_blk, err_blk = ns["_validate_stage_result"]({**base, "blocking": True, "not_examined": "skipped auth.go"}, spec)
+assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk) is True
+`
+	if out, err := exec.Command("python3", "-B", "-c", pyValidateCheck, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+		t.Fatalf("preflight_gate not_examined contract check failed: %v\n%s", err, out)
+	}
+
+	// End-to-end headless cross-family check: omitted/whitespace not_examined triggers native fallback,
+	// whereas valid non-empty disclosure succeeds without fallback and yields SHIP.
+	const pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"anthropic pool healthy"}\n'`
+	for _, tc := range []struct {
+		name      string
+		stageArg  string
+		agyBody   string
+		wantCalls int
+		wantArt   string
+	}{
+		{
+			name:      "omitted not_examined falls back to native pro",
+			stageArg:  "reviewer",
+			agyBody:   `printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","summary":"missing not_examined"}}\n'`,
+			wantCalls: 1,
+		},
+		{
+			name:      "whitespace not_examined falls back to native pro",
+			stageArg:  "reviewer",
+			agyBody:   `printf '{"conversation_id":"p2","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","not_examined":"   ","summary":"blank not_examined"}}\n'`,
+			wantCalls: 1,
+		},
+		{
+			name:      "valid non-empty security disclosure passes without fallback",
+			stageArg:  "security",
+			agyBody:   `printf '{"conversation_id":"p3","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"security","agent":"security","status":"COMPLETE","verdict":"CLEAR","blocking":false,"artifact_path":".agents/scratch/agents/security-2026-12-01-preflight-v9.9.0.md","not_examined":"docs/archive.md (outside shard)","summary":"security clear"}}\n'`,
+			wantCalls: 0,
+			wantArt:   "docs/archive.md (outside shard)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+			writeFakeBin(t, binDir, "fyr", pickClaude)
+			writeFakeBin(t, binDir, "agy", tc.agyBody)
+			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-01",
+				"run_reviewer": tc.stageArg == "reviewer",
+				"run_security": tc.stageArg == "security",
+				"run_verifier": false,
+				"cross_family": true,
+			}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+			if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != tc.wantCalls {
+				t.Fatalf("%s: gate=%v calls=%d (want SHIP, %d): %+v", tc.name, res.Output["gate_verdict"], len(res.Calls), tc.wantCalls, res.Calls)
+			}
+			if tc.wantArt != "" {
+				artPath := filepath.Join(workDir, ".agents", "scratch", "agents", tc.stageArg+"-2026-12-01-preflight-v9.9.0.md")
+				raw, err := os.ReadFile(artPath)
+				if err != nil || !strings.Contains(string(raw), tc.wantArt) {
+					t.Fatalf("%s: artifact %s missing %q (err=%v): %q", tc.name, artPath, tc.wantArt, err, raw)
+				}
+			}
+		})
+	}
+}

@@ -1794,3 +1794,207 @@ func TestProjectAuditR3RedactionAtomicAndFingerprintParity(t *testing.T) {
 		}
 	}
 }
+
+func assertProjectAuditDigestFailClosed(t *testing.T, scriptDir, repo, stateDir string, env []string, label, wantSubstr string) {
+	t.Helper()
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir, "--digest")
+	if code != 1 {
+		t.Fatalf("%s: --digest want exit 1 (fail closed), got code=%d\nstdout=%s\nstderr=%s", label, code, out, errs)
+	}
+	var parsed struct {
+		OK         *bool    `json:"ok"`
+		Error      string   `json:"error"`
+		ErrorCount int      `json:"error_count"`
+		Errors     []string `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(out), &parsed); err != nil {
+		t.Fatalf("%s: --digest output not valid JSON: %v\nstdout=%s", label, err, out)
+	}
+	if parsed.OK == nil || *parsed.OK {
+		t.Fatalf("%s: --digest want ok=false, got %+v\nstdout=%s", label, parsed, out)
+	}
+	if parsed.Error == "" || parsed.ErrorCount < 1 || len(parsed.Errors) != parsed.ErrorCount {
+		t.Fatalf("%s: --digest missing structured error fields: %+v", label, parsed)
+	}
+	if strings.Contains(out, "Add lacks overflow guard") {
+		t.Fatalf("%s: --digest leaked finding title despite blocking error:\n%s", label, out)
+	}
+	if wantSubstr != "" && !strings.Contains(strings.Join(parsed.Errors, "\n"), wantSubstr) {
+		t.Fatalf("%s: --digest errors %v missing %q", label, parsed.Errors, wantSubstr)
+	}
+}
+
+func TestProjectAuditDigestBlockingParity(t *testing.T) {
+	t.Parallel()
+	for _, bin := range []string{"python3", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not on PATH", bin)
+		}
+	}
+	scriptDir := filepath.Join(projectAuditDir(t), "scripts")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	repo, sha, env := initAuditFixtureRepo(t)
+	otherRepo, _, _ := initAuditFixtureRepo(t)
+
+	// 1. First audit succeeds when findings.json does not exist yet (empty state_dir and ledger-only state_dir).
+	emptyState := t.TempDir()
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", emptyState, "--digest"); code != 0 || strings.TrimSpace(out) != "" {
+		t.Fatalf("first audit empty state --digest: want exit 0 + empty stdout, got code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	ledgerOnlyState := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ledgerOnlyState, "coverage-ledger.json"), []byte(makeAuditLedgerJSON(t, repo, sha)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", ledgerOnlyState, "--digest"); code != 0 || strings.TrimSpace(out) != "" {
+		t.Fatalf("first audit ledger-only --digest: want exit 0 + empty stdout, got code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+
+	// 2. Must-fail cases on findings.json (malformed, non-object, symlinked, unreadable/dir, missing/mismatched repo_root).
+	findingsCases := []struct {
+		name string
+		prep func(t *testing.T, stateDir string)
+		want string
+	}{
+		{"malformed_findings_json", func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte("{not-json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json"},
+		{"non_object_findings_json", func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte("[]"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json"},
+		{"symlinked_findings_json", func(t *testing.T, sd string) {
+			target := filepath.Join(t.TempDir(), "real-findings.json")
+			if err := os.WriteFile(target, []byte(makeAuditFindingsJSON(t, repo, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(sd, "findings.json"))
+			if err := os.Symlink(target, filepath.Join(sd, "findings.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json"},
+		{"broken_symlink_findings_json", func(t *testing.T, sd string) {
+			_ = os.Remove(filepath.Join(sd, "findings.json"))
+			if err := os.Symlink(filepath.Join(t.TempDir(), "missing.json"), filepath.Join(sd, "findings.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json"},
+		{"directory_as_findings_json", func(t *testing.T, sd string) {
+			_ = os.Remove(filepath.Join(sd, "findings.json"))
+			if err := os.Mkdir(filepath.Join(sd, "findings.json"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json"},
+		{"missing_repo_root_in_findings", func(t *testing.T, sd string) {
+			raw := `{"audited_sha":"` + sha + `","findings":[]}`
+			if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json 'repo_root'"},
+		{"mismatched_repo_root_in_findings", func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte(makeAuditFindingsJSON(t, otherRepo, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json repo_root"},
+		{"nul_byte_repo_root_in_findings", func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte(makeAuditFindingsJSON(t, repo+"\x00evil", sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "findings.json invalid repo_root"},
+	}
+	for _, tc := range findingsCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sd := t.TempDir()
+			seedValidAuditState(t, scriptDir, repo, sha, sd, env)
+			tc.prep(t, sd)
+			assertProjectAuditDigestFailClosed(t, scriptDir, repo, sd, env, tc.name, tc.want)
+		})
+	}
+
+	// 3. Must-fail cases on coverage-ledger.json (malformed, non-object, symlinked, missing/mismatched repo_root, even when findings.json absent).
+	ledgerCases := []struct {
+		name           string
+		removeFindings bool
+		prep           func(t *testing.T, stateDir string)
+		want           string
+	}{
+		{"malformed_ledger_with_findings", false, func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte("{bad"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json"},
+		{"malformed_ledger_first_audit", true, func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte("{bad"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json"},
+		{"non_object_ledger", false, func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte("[]"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json"},
+		{"symlinked_ledger", false, func(t *testing.T, sd string) {
+			target := filepath.Join(t.TempDir(), "real-ledger.json")
+			if err := os.WriteFile(target, []byte(makeAuditLedgerJSON(t, repo, sha)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_ = os.Remove(filepath.Join(sd, "coverage-ledger.json"))
+			if err := os.Symlink(target, filepath.Join(sd, "coverage-ledger.json")); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json"},
+		{"missing_repo_root_in_ledger", true, func(t *testing.T, sd string) {
+			raw := `{"last_audited_sha":"` + sha + `","surfaces":[],"residual_unknowns":[]}`
+			if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte(raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json 'repo_root'"},
+		{"mismatched_repo_root_in_ledger", true, func(t *testing.T, sd string) {
+			if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte(makeAuditLedgerJSON(t, otherRepo, sha)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "coverage-ledger.json repo_root"},
+	}
+	for _, tc := range ledgerCases {
+		t.Run(tc.name, func(t *testing.T) {
+			sd := t.TempDir()
+			seedValidAuditState(t, scriptDir, repo, sha, sd, env)
+			if tc.removeFindings {
+				if err := os.Remove(filepath.Join(sd, "findings.json")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tc.prep(t, sd)
+			assertProjectAuditDigestFailClosed(t, scriptDir, repo, sd, env, tc.name, tc.want)
+		})
+	}
+
+	// 4. Unreadable findings.json and coverage-ledger.json (mode 0000 when non-root).
+	if os.Geteuid() != 0 {
+		for _, fname := range []string{"findings.json", "coverage-ledger.json"} {
+			t.Run("unreadable_"+fname, func(t *testing.T) {
+				sd := t.TempDir()
+				seedValidAuditState(t, scriptDir, repo, sha, sd, env)
+				p := filepath.Join(sd, fname)
+				if err := os.Chmod(p, 0o000); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
+				assertProjectAuditDigestFailClosed(t, scriptDir, repo, sd, env, "unreadable "+fname, fname)
+			})
+		}
+	}
+
+	// 5. Redaction scan hit fails closed on --digest even when findings.json does not exist yet.
+	t.Run("redaction_hit_first_audit", func(t *testing.T) {
+		sd := t.TempDir()
+		awsKey := "AK" + "IA" + "0123456789ABCDEF"
+		if err := os.WriteFile(filepath.Join(sd, "leak.txt"), []byte(awsKey+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertProjectAuditDigestFailClosed(t, scriptDir, repo, sd, env, "redaction_hit_first_audit", "Redaction failure")
+	})
+}

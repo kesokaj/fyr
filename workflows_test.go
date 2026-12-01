@@ -492,7 +492,7 @@ func TestWorkflowScriptsNoSecretPatterns(t *testing.T) {
 	if len(paths) == 0 {
 		t.Fatal("no workflows/*.py files found")
 	}
-	paths = append(paths, "workflows_test.go")
+	paths = append(paths, "workflows_test.go", "workflows_edges_test.go", "workflows_phase_loop_test.go")
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		if err != nil {
@@ -2436,6 +2436,43 @@ for bad_home in ("/tmp/bad\x00home", "/tmp/bad\nhome", "/tmp/bad\rhome", "/tmp/b
     reset_log()
     asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": bad_home}, {"id": "run-bad"}))
     assert read_log() == "", f"record_orchestration_run invoked fyr for bad fyr_home {bad_home!r}: {read_log()!r}"
+
+# 5. Leading '-' flags in fyr_home must be rejected cleanly without real-home fallback.
+for flag_home in ("-x", "--home=evil", "  --bad"):
+    reset_log()
+    picked, err = wf._pick_judge_model(fyr_bin, "gemini", {"fyr_home": flag_home})
+    assert picked is None and err, f"_pick_judge_model must reject flag-like fyr_home {flag_home!r}, got {(picked, err)!r}"
+    assert read_log() == "", f"_pick_judge_model invoked fyr for flag-like fyr_home {flag_home!r}: {read_log()!r}"
+
+    reset_log()
+    asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": flag_home}, {"id": "run-flag"}))
+    assert read_log() == "", f"record_orchestration_run invoked fyr for flag-like fyr_home {flag_home!r}: {read_log()!r}"
+
+# 6. Tilde ~/... in fyr_home must expand via os.path.expanduser in both _pick_judge_model and record_orchestration_run.
+open(pick_resp, "w", encoding="utf-8").write(json.dumps({
+    "model": "claude-opus-5-5-high", "reason": "pool ok", "fallback_reason": "", "family": "anthropic",
+}))
+want_expanded = os.path.join(os.environ["HOME"], "scratch", "fyr-home")
+reset_log()
+rt_tilde = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": "  ~/scratch/fyr-home  "})
+assert rt_tilde["enabled"] is True, f"tilde fyr_home route failed: {rt_tilde!r}"
+logged_pick = read_log()
+assert f"--home={want_expanded}" in logged_pick and "--home=~/" not in logged_pick, f"_pick_judge_model did not expand ~: {logged_pick!r}"
+
+reset_log()
+asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": "~/scratch/fyr-home"}, {"id": "run-tilde"}))
+logged_rec_tilde = read_log()
+assert f"--home={want_expanded}" in logged_rec_tilde and "--home=~/" not in logged_rec_tilde, f"record_orchestration_run did not expand ~: {logged_rec_tilde!r}"
+
+# 7. Expanded HOME with control char or leading '-' must also be rejected cleanly.
+orig_home = os.environ["HOME"]
+try:
+    for bad_env_home in ("-evil-home", "/bad\nhome"):
+        os.environ["HOME"] = bad_env_home
+        val, err = wf.normalize_fyr_home("~/scratch")
+        assert val is None and err, f"normalize_fyr_home must reject bad expanded HOME {bad_env_home!r}: {(val, err)!r}"
+finally:
+    os.environ["HOME"] = orig_home
 `
 		cmd := exec.Command("python3", "-B", "-c", pyNoneAndControlTest, absLib, binDir, argvLog, pickRespFile)
 		cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": t.TempDir()})

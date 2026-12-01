@@ -261,6 +261,10 @@ def _validate_stage_result(payload, spec):
     summary = str(payload.get("summary") or "").strip()
     if not summary:
         return None, "empty summary"
+    raw_not_examined = payload.get("not_examined")
+    if not isinstance(raw_not_examined, str) or not raw_not_examined.strip():
+        return None, "empty or non-string not_examined"
+    not_examined = raw_not_examined.strip()
     return {
         "stage": spec["stage"],
         "agent": spec["type_name"],
@@ -268,7 +272,7 @@ def _validate_stage_result(payload, spec):
         "verdict": verdict,
         "blocking": blocking,
         "artifact_path": _wf.safe_artifact_rel(payload.get("artifact_path"), spec["artifact"]),
-        "not_examined": str(payload.get("not_examined") or "").strip() or "none",
+        "not_examined": not_examined,
         "summary": summary,
     }, None
 

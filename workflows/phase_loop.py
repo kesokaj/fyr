@@ -1,7 +1,9 @@
 """Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
 
-import asyncio, hashlib, json, os, re, shutil, time
+import asyncio, hashlib, json, os, re, shutil, sys, time
 from datetime import datetime, timezone
+
+sys.dont_write_bytecode = True
 
 _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC, _DEFAULT_BUILDER_CALL_CAP = 1800, 300, 120
 _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -256,6 +258,21 @@ def _patterns_overlap(pat_a, pat_b):
         return [p.split("/")] if _has_glob(p) else [p.split("/"), p.split("/") + ["**"]]
     return any(_segs_overlap(fa, fb) for fa in forms(pat_a) for fb in forms(pat_b))
 
+def _normalize_fyr_home(raw):
+    if raw is None:
+        return ""
+    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
+        raise ValueError("invalid fyr_home")
+    fyr_home = raw.strip()
+    if not fyr_home:
+        return ""
+    if fyr_home.startswith("-"):
+        raise ValueError("invalid fyr_home")
+    expanded = os.path.expanduser(fyr_home)
+    if any(ch in expanded for ch in ("\x00", "\r", "\n")) or expanded.startswith("-"):
+        raise ValueError("invalid fyr_home")
+    return expanded
+
 def _validate_intent_tier(raw):
     if raw is None:
         return ""
@@ -358,7 +375,11 @@ async def _exec_fyr_json(cli_args, cfg):
     fyr_bin = _resolve_bin("fyr")
     if not fyr_bin:
         return None, 127, "fyr binary not found on PATH"
-    cmd = [fyr_bin, *cli_args] + ([f"--home={cfg['fyr_home']}"] if cfg["fyr_home"] else [])
+    try:
+        fyr_home = _normalize_fyr_home(cfg.get("fyr_home"))
+    except ValueError as exc:
+        return None, 2, str(exc)
+    cmd = [fyr_bin, *cli_args] + ([f"--home={fyr_home}"] if fyr_home else [])
     try:
         proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_cli_env())
     except OSError as exc:
@@ -673,7 +694,11 @@ async def _record_orchestration_run(cfg, overall_status, slice_results, landed, 
         "worker_model": cfg.get("worker_model", ""), "judge_model": cfg.get("judge_model", ""), "verdict": overall_status,
     }
     payload["passed"] = ok_n
-    cmd = [fyr_bin, "metrics", "record-run", "--json-in"] + ([f"--home={cfg['fyr_home']}"] if cfg["fyr_home"] else [])
+    try:
+        fyr_home = _normalize_fyr_home(cfg.get("fyr_home"))
+    except ValueError:
+        return
+    cmd = [fyr_bin, "metrics", "record-run", "--json-in"] + ([f"--home={fyr_home}"] if fyr_home else [])
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=_cli_env())
@@ -691,7 +716,7 @@ phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").str
 phase_slug, date = _safe_slug(phase_name, "phase"), _safe_slug(args.get("date"), "today")
 check_intent, intent_tier = _as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
 slices = _validate_slices(args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD", _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent)
-raw_home = str(args.get("fyr_home", "")).strip()
+fyr_home = _normalize_fyr_home(args.get("fyr_home"))
 cfg = {
     "plan_id": plan_id, "phase_name": phase_name, "date": date, "max_rounds": _clamp_int(args.get("max_rounds"), 1, 2, 2),
     "run_reviewer": _as_bool(args.get("run_reviewer"), False), "run_security": _as_bool(args.get("run_security"), False),
@@ -700,7 +725,7 @@ cfg = {
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
     "check_intent": check_intent, "intent_tier": intent_tier,
     "judge_model": str(args.get("judge_model", "")).strip(), "worker_model": str(args.get("worker_model", "")).strip(),
-    "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": "" if raw_home.startswith("-") else raw_home,
+    "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": fyr_home,
     "cli_timeout_sec": _clamp_int(args.get("cli_timeout_sec"), 30, _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC),
     "builder_call_cap": _clamp_int(args.get("builder_call_cap"), 10, 500, _DEFAULT_BUILDER_CALL_CAP), "mocks": _load_env_mocks(),
 }

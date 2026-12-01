@@ -593,3 +593,125 @@ with tempfile.TemporaryDirectory() as td:
 		}
 	})
 }
+
+func TestWorkflowScriptsPhaseLoopFyrHomeNormalization(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	sliceOne := []map[string]any{
+		{"id": "slice-a", "branch": "work/slice-a", "goal": "update alpha", "files": []string{"internal/alpha/*.go"}},
+	}
+
+	t.Run("tilde expansion across gate land verify and record-run", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		argvLog := filepath.Join(workDir, "fyr-argv.log")
+		fyrBody := `printf '%s\n' "$*" >> "` + argvLog + `"
+if [ "$1" = "metrics" ]; then
+  cat > /dev/null
+  exit 0
+fi
+if [ "$1" = "land" ]; then
+  printf '{"ok":true,"landCommit":"abc1234"}\n'
+  exit 0
+fi
+printf '{"ok":true}\n'`
+		writeFakeBin(t, binDir, "fyr", fyrBody)
+
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":    "PLAN-tilde",
+			"phase_name": "Wave 1",
+			"slices":     sliceOne,
+			"exec_cli":   true,
+			"fyr_home":   "  ~/scratch/phase-home  ",
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status=%v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		rawLog, err := os.ReadFile(argvLog)
+		if err != nil {
+			t.Fatalf("read fyr argv log: %v", err)
+		}
+		logText := string(rawLog)
+		wantFlag := "--home=" + filepath.Join(homeDir, "scratch", "phase-home")
+		for _, subcmd := range []string{"gate", "land", "verify", "metrics record-run"} {
+			matched := false
+			for _, ln := range strings.Split(strings.TrimSpace(logText), "\n") {
+				if strings.Contains(ln, subcmd) && strings.Contains(ln, wantFlag) && !strings.Contains(ln, "--home=~/") {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Errorf("expected %q invocation with %s (expanded ~), log:\n%s", subcmd, wantFlag, logText)
+			}
+		}
+	})
+
+	t.Run("fyr_home None omits --home flag instead of passing --home=None", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		argvLog := filepath.Join(workDir, "fyr-argv.log")
+		fyrBody := `printf '%s\n' "$*" >> "` + argvLog + `"
+if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
+printf '{"ok":true,"landCommit":"abc1234"}\n'`
+		writeFakeBin(t, binDir, "fyr", fyrBody)
+
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":    "PLAN-none",
+			"phase_name": "Wave 1",
+			"slices":     sliceOne,
+			"exec_cli":   true,
+			"fyr_home":   nil,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status=%v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		rawLog, err := os.ReadFile(argvLog)
+		if err != nil {
+			t.Fatalf("read fyr argv log: %v", err)
+		}
+		if strings.Contains(string(rawLog), "--home") {
+			t.Fatalf("fyr_home=nil should omit --home, got:\n%s", rawLog)
+		}
+	})
+
+	t.Run("control chars and leading dash flags rejected before invoking fyr", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			val  string
+		}{
+			{"embedded_nul", "scratch/bad\x00home"},
+			{"embedded_lf", "scratch/bad\nhome"},
+			{"trailing_lf", "scratch/bad\n"},
+			{"embedded_cr", "scratch/bad\rhome"},
+			{"leading_dash", "-evil"},
+			{"leading_double_dash", "--home=evil"},
+			{"spaced_leading_dash", "  -flag"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+					"dry_run":  true,
+					"slices":   sliceOne,
+					"fyr_home": tc.val,
+				})
+				if !strings.Contains(errOut, "fyr_home") {
+					t.Fatalf("%s: expected fyr_home validation error, got:\n%s", tc.name, errOut)
+				}
+			})
+		}
+	})
+}
