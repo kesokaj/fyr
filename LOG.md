@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 01:27 · [session] Handoff — 2026-12-01 — Dual-Track Audit Upgrade Complete (ADR-542) (HANDOFF-2026-12-01-0122-dual-track-audit-upgrade-complete)
 - 00:08 · [auto] queued Standardize non-shell home directory expansion in subprocess callers (PROPOSAL-2026-12-01-0008-auto-project-standardize-non-shell-home-director)
 
 ## 2026-11-30
