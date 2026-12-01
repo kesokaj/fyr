@@ -58,3 +58,78 @@ func TestRecordAddTitleFile(t *testing.T) {
 		t.Errorf("edit takes no --title-file: exit %d %q", exitOf(err), out)
 	}
 }
+
+// --title-file usage and refusal errors must name "--title-file" and never
+// leak "--body-file", while --body-file errors stay unchanged.
+func TestRecordAddTitleFileRefusalMessages(t *testing.T) {
+	recordRepo(t)
+	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	dir := t.TempDir()
+
+	good := filepath.Join(dir, "good.txt")
+	if err := os.WriteFile(good, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(dir, "sym.txt")
+	if err := os.Symlink(good, sym); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(dir, "missing.txt")
+
+	titleCases := []struct {
+		name     string
+		path     string
+		wantExit int
+		wantSub  string
+	}{
+		{name: "empty path", path: "", wantExit: 2, wantSub: "--title-file needs a path"},
+		{name: "missing file", path: missing, wantExit: 1, wantSub: "--title-file " + missing},
+		{name: "directory", path: dir, wantExit: 1, wantSub: "--title-file " + dir + " is not a regular file"},
+		{name: "symlink", path: sym, wantExit: 1, wantSub: "--title-file " + sym + " is a symlink"},
+	}
+	for _, tc := range titleCases {
+		t.Run("title-file/"+tc.name, func(t *testing.T) {
+			out, err := recordCmd(t, "body\n", "record", "add", "change", "--title-file", tc.path, "--home", home)
+			if exitOf(err) != tc.wantExit {
+				t.Errorf("exit = %d, want %d (err=%v, out=%q)", exitOf(err), tc.wantExit, err, out)
+			}
+			if !strings.Contains(out, tc.wantSub) {
+				t.Errorf("out = %q, want substring %q", out, tc.wantSub)
+			}
+			if strings.Contains(out, "--body-file") {
+				t.Errorf("out = %q, must not mention --body-file", out)
+			}
+		})
+	}
+
+	bodyCases := []struct {
+		name     string
+		path     string
+		wantExit int
+		wantSub  string
+	}{
+		{name: "empty path", path: "", wantExit: 2, wantSub: "--body-file needs a path"},
+		{name: "missing file", path: missing, wantExit: 1, wantSub: "--body-file " + missing},
+		{name: "directory", path: dir, wantExit: 1, wantSub: "--body-file " + dir + " is not a regular file"},
+		{name: "symlink", path: sym, wantExit: 1, wantSub: "--body-file " + sym + " is a symlink"},
+	}
+	for _, tc := range bodyCases {
+		t.Run("body-file/"+tc.name, func(t *testing.T) {
+			out, err := recordCmd(t, "", "record", "add", "change", "--title", "t", "--body-file", tc.path, "--home", home)
+			if exitOf(err) != tc.wantExit {
+				t.Errorf("exit = %d, want %d (err=%v, out=%q)", exitOf(err), tc.wantExit, err, out)
+			}
+			if !strings.Contains(out, tc.wantSub) {
+				t.Errorf("out = %q, want substring %q", out, tc.wantSub)
+			}
+			if strings.Contains(out, "--title-file") {
+				t.Errorf("out = %q, must not mention --title-file", out)
+			}
+		})
+	}
+
+	if out, _ := recordCmd(t, "", "record", "list", "--kind", "change", "--home", home); strings.TrimSpace(out) != "" {
+		t.Errorf("refused adds stored a record: %q", out)
+	}
+}

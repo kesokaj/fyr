@@ -120,16 +120,14 @@ func (c *runtimeCtx) warnIgnoredRepo(v verb) {
 	}
 }
 
-// resolveHome sets c.home: --home, else the user's home, made absolute.
+// resolveHome sets c.home: --home (expanding leading ~ or ~/ via
+// os.UserHomeDir), else the user's home, made absolute.
 func (c *runtimeCtx) resolveHome() error {
-	c.home = c.homeFlag
-	if c.home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		c.home = h
+	h, err := expandHomeFlag(c.homeFlag)
+	if err != nil {
+		return err
 	}
+	c.home = h
 	// Absolute before anything runs: the checkout path rebuilds and runs the
 	// build's install with cmd.Dir = repo, so a relative --home would land
 	// inside the repository on a real install and under the invoking
@@ -138,6 +136,27 @@ func (c *runtimeCtx) resolveHome() error {
 		c.home = abs
 	}
 	return nil
+}
+
+// expandHomeFlag expands an empty --home or a leading "~", "~/" or
+// "~" + os.PathSeparator via os.UserHomeDir. "~otheruser" stays unexpanded
+// rather than guessing another account's home directory.
+func expandHomeFlag(raw string) (string, error) {
+	if raw == "" || raw == "~" {
+		return os.UserHomeDir()
+	}
+	rest, ok := strings.CutPrefix(raw, "~/")
+	if !ok {
+		rest, ok = strings.CutPrefix(raw, "~"+string(os.PathSeparator))
+	}
+	if !ok {
+		return raw, nil
+	}
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(h, rest), nil
 }
 
 // updateFromZipFlag runs `update --from-zip`; zip is false when this is not

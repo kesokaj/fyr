@@ -245,3 +245,122 @@ func TestRealHomeGuardRunWritesNothing(t *testing.T) {
 		t.Errorf("the old state directory moved: %v", err)
 	}
 }
+
+// resolveHome expands a leading "~" or "~/" (and "~" + PathSeparator) via
+// os.UserHomeDir before filepath.Abs so non-shell --home=~ or --home=~/sub
+// never creates ./~ in cwd; ~otheruser stays unexpanded.
+func TestResolveHomeTildeExpansion(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	cases := []struct {
+		name     string
+		homeFlag string
+		want     string
+	}{
+		{name: "empty defaults to HOME", homeFlag: "", want: home},
+		{name: "bare tilde", homeFlag: "~", want: home},
+		{name: "tilde slash", homeFlag: "~/", want: home},
+		{name: "tilde sub", homeFlag: "~/sub", want: filepath.Join(home, "sub")},
+		{name: "tilde nested", homeFlag: "~/a/b", want: filepath.Join(home, "a", "b")},
+		{name: "tilde os sep sub", homeFlag: "~" + string(os.PathSeparator) + "sub", want: filepath.Join(home, "sub")},
+		{name: "tilde otheruser unexpanded", homeFlag: "~other", want: filepath.Join(cwd, "~other")},
+		{name: "tilde otheruser sub unexpanded", homeFlag: "~other/sub", want: filepath.Join(cwd, "~other", "sub")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			c := newCtx("record", allVerbs()["record"], &out)
+			c.homeFlag = tc.homeFlag
+			if err := c.resolveHome(); err != nil {
+				t.Fatalf("resolveHome(%q) error: %v", tc.homeFlag, err)
+			}
+			if c.home != tc.want {
+				t.Errorf("resolveHome(%q) = %q, want %q", tc.homeFlag, c.home, tc.want)
+			}
+			if c.homeFlag != tc.homeFlag {
+				t.Errorf("resolveHome mutated homeFlag: got %q, want %q", c.homeFlag, tc.homeFlag)
+			}
+		})
+	}
+	if _, err := os.Lstat(filepath.Join(cwd, "~")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("cwd/~ unexpectedly exists after resolveHome: %v", err)
+	}
+}
+
+// Non-shell --home=~ and --home=~/sub through run() expand via HOME without
+// creating ./~ in cwd, while preserving ADR-505 guard semantics (explicit
+// --home passes; unflagged dev build still refuses; eval catches expanded ~).
+func TestResolveHomeTildeGuardAndNoCwdTilde(t *testing.T) {
+	home := guardHome(t, "")
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+
+	// Unflagged dev build is still refused under ADR-505.
+	if out, err := guardFor(t, "record", "list"); !isGuardRefusal(err, out) {
+		t.Errorf("unflagged dev build: err = %v, out %q; want BUG-507 refusal", err, out)
+	}
+
+	// Explicit --home=~ and --home=~/sub resolve under HOME and pass the
+	// explicit-home opt-in of refuseRealHomeWrite (ADR-505).
+	for _, tc := range []struct {
+		flag string
+		want string
+	}{
+		{flag: "--home=~", want: home},
+		{flag: "--home=~/sub", want: filepath.Join(home, "sub")},
+	} {
+		var out bytes.Buffer
+		c := newCtx("record", allVerbs()["record"], &out)
+		if stop, err := c.parse(allVerbs()["record"], []string{"list", tc.flag}); stop {
+			t.Fatalf("%s: parse stopped: %v %s", tc.flag, err, out.String())
+		}
+		if err := c.resolveGuardedHome(); err != nil {
+			t.Fatalf("%s: resolveGuardedHome: %v (%s)", tc.flag, err, out.String())
+		}
+		if c.home != tc.want {
+			t.Errorf("%s: c.home = %q, want %q", tc.flag, c.home, tc.want)
+		}
+	}
+
+	// evalHomeRefused sees the expanded real home for --home=~.
+	var evalOut bytes.Buffer
+	ce := newCtx("eval", allVerbs()["eval"], &evalOut)
+	if stop, err := ce.parse(allVerbs()["eval"], []string{"--home=~"}); stop {
+		t.Fatalf("eval parse stopped: %v %s", err, evalOut.String())
+	}
+	if err := ce.resolveHome(); err != nil {
+		t.Fatalf("eval resolveHome: %v", err)
+	}
+	if why := evalHomeRefused(ce.homeFlag, ce.home); why == "" {
+		t.Errorf("evalHomeRefused(--home=~ -> %q) = empty, want real-home refusal", ce.home)
+	}
+
+	// End-to-end through run(): --home=~/sub and --home=~ must not create ./~ in cwd.
+	for _, flag := range []string{"--home=~/sub", "--home=~"} {
+		var out bytes.Buffer
+		if err := run([]string{"record", "list", "--global", flag}, &out); err != nil {
+			t.Errorf("run record list --global %s: %v (%s)", flag, err, out.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(cwd, "~")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("cwd/~ created by run with --home=~/sub or --home=~: %v", err)
+	}
+}
+
+// Must-fail: when HOME is unset, leading-tilde --home fails closed rather than
+// falling back to a literal ./~ path.
+func TestResolveHomeTildeUnsetHomeFails(t *testing.T) {
+	t.Setenv("HOME", "")
+	t.Chdir(t.TempDir())
+	for _, hf := range []string{"~", "~/sub"} {
+		var out bytes.Buffer
+		c := newCtx("record", allVerbs()["record"], &out)
+		c.homeFlag = hf
+		if err := c.resolveHome(); err == nil {
+			t.Errorf("resolveHome(%q) with unset HOME = %q, nil; want error", hf, c.home)
+		}
+	}
+}

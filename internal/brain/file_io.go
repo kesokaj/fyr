@@ -8,37 +8,48 @@ import (
 	"strings"
 )
 
-// OpenBodyFile opens a --body-file path for reading: Lstat and O_NOFOLLOW
-// refuse a symlink, a directory, a FIFO or any other non-regular file, and
-// Stat on the opened descriptor checks that the file was not swapped.
-func OpenBodyFile(path string) (*os.File, error) {
+// OpenInputFile opens an input file flag's path for reading: Lstat and
+// O_NOFOLLOW refuse a symlink, a directory, a FIFO or any other non-regular
+// file, and Stat on the opened descriptor checks that the file was not swapped.
+// flagName labels every usage and refusal error, defaulting to "--body-file"
+// when empty so callers without a distinct flag keep the historical wording.
+func OpenInputFile(flagName, path string) (*os.File, error) {
+	if flagName == "" {
+		flagName = "--body-file"
+	}
 	if path == "" {
-		return nil, usage("--body-file needs a path")
+		return nil, usage("%s needs a path", flagName)
 	}
 	fi, err := os.Lstat(path)
 	if err != nil {
-		return nil, refuse("--body-file %s: %v", path, err)
+		return nil, refuse("%s %s: %v", flagName, path, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, refuse("--body-file %s is a symlink", path)
+		return nil, refuse("%s %s is a symlink", flagName, path)
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, refuse("--body-file %s is not a regular file", path)
+		return nil, refuse("%s %s is not a regular file", flagName, path)
 	}
 	f, err := openNonBlocking(path)
 	if err != nil {
-		return nil, refuse("--body-file %s: %v", path, err)
+		return nil, refuse("%s %s: %v", flagName, path, err)
 	}
 	fi2, err := f.Stat()
 	if err != nil {
 		f.Close()
-		return nil, refuse("--body-file %s: %v", path, err)
+		return nil, refuse("%s %s: %v", flagName, path, err)
 	}
 	if !fi2.Mode().IsRegular() || !os.SameFile(fi, fi2) {
 		f.Close()
-		return nil, refuse("--body-file %s is not the same regular file", path)
+		return nil, refuse("%s %s is not the same regular file", flagName, path)
 	}
 	return f, nil
+}
+
+// OpenBodyFile opens a --body-file path for reading, delegating to
+// OpenInputFile("--body-file", path).
+func OpenBodyFile(path string) (*os.File, error) {
+	return OpenInputFile("--body-file", path)
 }
 
 // RefusePipedBodyFile is the refusal when --body-file is given together with

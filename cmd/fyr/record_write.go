@@ -45,15 +45,8 @@ func (c *runtimeCtx) resolveRecordAddInput(set map[string]bool) (io.Reader, func
 		applyRecordStdinDoc(opts, doc, set)
 		return strings.NewReader(doc.Body), noop, nil
 	}
-	if opts.titleFile != "" {
-		if opts.title != "" {
-			return nil, noop, usageErr(c.out, "record", "fyr record add takes --title or --title-file, not both")
-		}
-		t, err := readTitleFile(opts.titleFile)
-		if err != nil {
-			return nil, noop, recordErr(c, err)
-		}
-		opts.title = t
+	if err := c.resolveRecordAddTitle(opts, set); err != nil {
+		return nil, noop, err
 	}
 	body, closeBody, err := openBodyReader(opts.bodyFile, set["body-file"])
 	if err != nil {
@@ -69,6 +62,21 @@ func (c *runtimeCtx) resolveRecordAddInput(set map[string]bool) (io.Reader, func
 		body = rest
 	}
 	return body, closeBody, nil
+}
+
+func (c *runtimeCtx) resolveRecordAddTitle(opts *recordOpts, set map[string]bool) error {
+	if !set["title-file"] && opts.titleFile == "" {
+		return nil
+	}
+	if set["title"] || opts.title != "" {
+		return usageErr(c.out, "record", "fyr record add takes --title or --title-file, not both")
+	}
+	t, err := readTitleFile(opts.titleFile)
+	if err != nil {
+		return recordErr(c, err)
+	}
+	opts.title = t
+	return nil
 }
 
 func applyRecordStdinDoc(opts *recordOpts, doc brain.RecordStdinDoc, set map[string]bool) {
@@ -324,7 +332,7 @@ const maxTitleFile = 4 << 10
 // records never passes through a shell (ADR-501). Every other check is the
 // store's, as for --title.
 func readTitleFile(path string) (string, error) {
-	f, err := brain.OpenBodyFile(path)
+	f, err := brain.OpenInputFile("--title-file", path)
 	if err != nil {
 		return "", err
 	}
