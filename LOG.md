@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 09:18 · [release] Released v9.18.0 — ADR-542 Dual-Track Audit Architecture (fyr-audit, project-audit, audit_parallel.py) and R1–R4 hardening (CHANGE-2026-12-01-0918-release-v9-18-0)
 - 08:07 · [auto] queued Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
 - 04:11 · [auto] queued Enforce pre-knee compaction checkpoints and tighter subagent scope (PROPOSAL-2026-12-01-0411-auto-harness-enforce-pre-knee-compaction-checkpo)
 - 01:27 · [session] Handoff — 2026-12-01 — Dual-Track Audit Upgrade Complete (ADR-542) (HANDOFF-2026-12-01-0122-dual-track-audit-upgrade-complete)

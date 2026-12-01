@@ -12,9 +12,9 @@
 
 ## Backlog
 
-- 2026-12-01 — [operator] Install clean `main` build into real home on `dave` (`fyr install`, `fyr status`, `TEST-2026-09-03-verify-real-home` per `DEPLOY-local`) and update remote Mac host once released (`DEPLOY-remote`) (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8).
+- 2026-12-01 — [operator] Update remote Mac host to `v9.18.0` (`fyr update`, `fyr status`, `TEST-2026-09-04-verify-mac-real-home` per `DEPLOY-remote`).
+- 2026-12-01 — [left: operator] Align `skills/project-audit/scripts/validate_audit.py:1162-1176` `--digest` error filter with `fyr-audit` `_digest_blocking_errors` for missing/symlinked `findings.json` (source: `REVIEW-2026-12-01-0850-preflight-security-v9-18-0-r4-b34fae3a-80a3d1ac`).
 - 2026-12-01 — Implement Wave 2 pure-Go `±2`-line symbol citation verification in `internal/check/` (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8, `ADR-542`).
-- 2026-11-30 — [operator] Update remote Mac host to `v9.17.0` (`fyr update`, `fyr status`, `TEST-2026-09-04-verify-mac-real-home` per `DEPLOY-remote`).
 - 2026-11-30 — Harden `not_examined` fail-closed validation in `workflows/preflight_gate.py:271-298` (`_validate_stage_result`, `_stage_blocked`) (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
 - 2026-11-30 — Optionally align `skills/terraform/assets/example/main.tf:41-45` with `deletion_policy = "ABANDON"` and `create_before_destroy = true` from `resources-gcp.md` (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
 - 2026-11-30 — [left: operator] Update headless gate rule in `skills/fyr-feature/SKILL.md:20` to name `TODO.md` `Backlog` alongside handoff `Next Steps` (source: `REVIEW-2026-11-30-1813-preflight-reviewer-v9-17-0-shard-3-v9-16-2-226b2`).
