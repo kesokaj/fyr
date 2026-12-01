@@ -3,7 +3,7 @@
 Role equivalent: Data / Analytics Engineer.
 Dispatch on a dedicated read-only data/provenance subagent if available; otherwise use a generic read-only subagent.
 Enable whenever the repo queries databases/upstreams, computes metrics/ratios/deltas, runs pipelines/spreadsheets, or displays analytical claims.
-Output: **candidates only** matching `references/schemas.md`. Every probe with authority other than `static-read` MUST save output via `scripts/save_evidence.py` and cite its `evidence_id`.
+Output: **candidates only** matching `references/schemas.md`. Every probe with authority other than `static-read` MUST save output via `scripts/save_evidence.py --root <repo_root> --state-dir <state_dir>` and cite its `evidence_id`.
 
 ## Checks
 

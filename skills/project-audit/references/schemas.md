@@ -28,7 +28,7 @@ coordinator MUST use these exact enum literals.
   "concrete_fix": "Specific change"
 }
 ```
-*(Any authority other than `"static-read"` MUST save its raw probe output via `scripts/save_evidence.py` and cite a safe `evidence_id`.)*
+*(Any authority other than `"static-read"` MUST save its raw probe output via `scripts/save_evidence.py --root <repo_root> --state-dir <state_dir>` and cite a safe `evidence_id`.)*
 
 ## `findings.json` Record Examples (One Per Verdict)
 ```json

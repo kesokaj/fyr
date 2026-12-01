@@ -30,6 +30,8 @@ import json
 import math
 import os
 import re
+import shutil
+import stat
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -48,20 +50,35 @@ VALID_AUTHORITIES = {
 }
 VALID_VERIFIED_BY = {"hunter", "disprover"}
 SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
-GIT_SAFE_PREFIX = [
-    "git",
+GIT_SAFE_FLAGS = [
     "--no-optional-locks",
     "-c", "core.fsmonitor=false",
+    "-c", "core.pager=cat",
     "-c", "diff.external=",
     "-c", "core.hooksPath=/dev/null",
     "-c", "log.showSignature=false",
+    "-c", "status.submoduleSummary=false",
 ]
+GIT_FILTER_KEY_RE = r"^filter\..*\.(clean|smudge|process)$"
 MAX_REDACT_FILE_BYTES = 64 * 1024
 MAX_REDACT_LINES = 200
 MAX_REDACT_LINE_LEN = 512
 
 PEM_BEGIN_RE = re.compile(
     r"-----BEG" + r"IN (?:[A-Z0-9 ]+ )?PRIV" + r"ATE KEY(?: BLOCK)?-----"
+)
+PEM_END_RE = re.compile(
+    r"-----E" + r"ND (?:[A-Z0-9 ]+ )?PRIV" + r"ATE KEY(?: BLOCK)?-----"
+)
+_JSON_KV_KEY = (
+    r"(?:[A-Za-z0-9_]*_)?"
+    + r"(?:"
+    + r"pass" + r"(?:word|wd|phrase)"
+    + r"|api[_-]?" + r"key"
+    + r"|access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en"
+    + r"|client_" + r"sec" + r"ret"
+    + r"|tok" + r"en|sec" + r"ret"
+    + r")"
 )
 BUILTIN_SECRET_PATTERNS = [
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
@@ -88,27 +105,125 @@ BUILTIN_SECRET_PATTERNS = [
         + r"tok" + r"en|sec" + r"ret"
         + r")\s*(?<![=!<>])=(?!=)\s*(?!['\"]?\[REDACTED\])(?:\"[^\"]{3,}\"|'[^']{3,}'|[^\s,;\"']{3,})"
     ),
+    re.compile(
+        r"(?i)(?<![A-Za-z0-9_])[\"']"
+        + _JSON_KV_KEY
+        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"
+    ),
 ]
 
 
 def sanitized_git_env() -> dict[str, str]:
   env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+  env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+  env["GIT_CONFIG_NOSYSTEM"] = "1"
   env["GIT_TERMINAL_PROMPT"] = "0"
   env["GIT_NO_LAZY_FETCH"] = "1"
   return env
 
 
-def git_run(args: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
+def _is_within(path: Path, base: Path) -> bool:
+  try:
+    path.relative_to(base)
+    return True
+  except ValueError:
+    return False
+
+
+def _git_forbidden_bases(cwd: Path, extra_bases: list[Path] | None = None) -> list[Path]:
+  bases: list[Path] = []
+  resolved = cwd.resolve()
+  bases.append(resolved)
+  cur = resolved
+  for _ in range(64):
+    if (cur / ".git").exists():
+      if cur not in bases:
+        bases.append(cur)
+      break
+    if cur.parent == cur:
+      break
+    cur = cur.parent
+  if extra_bases:
+    for b in extra_bases:
+      rb = b.resolve()
+      if rb not in bases:
+        bases.append(rb)
+  return bases
+
+
+def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
+  found = shutil.which(name)
+  if not found:
+    return None
+  raw_p = Path(found).expanduser()
+  try:
+    resolved = raw_p.resolve()
+  except OSError:
+    return None
+  raw_abs = Path(os.path.abspath(str(raw_p)))
+  for base in forbidden_bases:
+    if _is_within(resolved, base) or _is_within(raw_abs, base):
+      return None
+  return found
+
+
+def discover_git_filter_overrides(
+    git_bin: str, cwd: Path, env: dict[str, str], timeout: int = 15
+) -> tuple[list[str], str | None]:
   try:
     proc = subprocess.run(
-        [*GIT_SAFE_PREFIX, *args],
+        [
+            git_bin,
+            "--no-optional-locks",
+            "config",
+            "--local",
+            "--includes",
+            "--name-only",
+            "--get-regexp",
+            GIT_FILTER_KEY_RE,
+        ],
         cwd=str(cwd),
         capture_output=True,
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
         check=False,
-        env=sanitized_git_env(),
+        env=env,
+    )
+  except (OSError, subprocess.TimeoutExpired) as exc:
+    return [], f"git filter config discovery failed: {exc}"
+  if proc.returncode == 1:
+    return [], None
+  if proc.returncode != 0:
+    return [], f"git filter config discovery failed (rc={proc.returncode}): {proc.stderr.strip()}"
+  overrides: list[str] = []
+  for key in sorted(set(k.strip() for k in proc.stdout.splitlines() if k.strip())):
+    overrides.extend(["-c", f"{key}="])
+  return overrides, None
+
+
+def git_run(args: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
+  git_bin = resolve_host_tool("git", _git_forbidden_bases(cwd))
+  if not git_bin:
+    return 127, ""
+  env = sanitized_git_env()
+  extra_flags: list[str] = []
+  if args and args[0] in {"status", "diff"}:
+    extra_flags, ferr = discover_git_filter_overrides(
+        git_bin, cwd, env, timeout=min(timeout, 15)
+    )
+    if ferr:
+      return 128, ""
+  try:
+    proc = subprocess.run(
+        [git_bin, *GIT_SAFE_FLAGS, *extra_flags, *args],
+        cwd=str(cwd),
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+        env=env,
     )
     return proc.returncode, proc.stdout
   except (OSError, subprocess.TimeoutExpired):
@@ -120,14 +235,6 @@ def detect_git_top(root: Path) -> Path | None:
   if rc == 0 and out.strip():
     return Path(out.strip()).resolve()
   return None
-
-
-def _is_within(path: Path, base: Path) -> bool:
-  try:
-    path.relative_to(base)
-    return True
-  except ValueError:
-    return False
 
 
 def _collect_homes() -> list[Path]:
@@ -148,24 +255,83 @@ def _collect_homes() -> list[Path]:
   return homes
 
 
-def _find_symlink_component(raw_path: Path, checked_roots: list[Path]) -> Path | None:
-  cur = Path(raw_path.anchor) if raw_path.is_absolute() else Path.cwd()
-  for part in raw_path.parts:
-    if part == raw_path.anchor:
+def _os_ancestor_symlinks() -> set[Path]:
+  allowed: set[Path] = set()
+  if sys.platform == "darwin":
+    try:
+      for entry in Path("/").iterdir():
+        if entry.is_symlink() and os.readlink(entry).lstrip("/").startswith("private/"):
+          allowed.add(entry)
+    except OSError:
+      pass
+  return allowed
+
+
+def _find_symlink_component(raw_path: Path) -> Path | None:
+  os_allowed = _os_ancestor_symlinks()
+  full = raw_path if raw_path.is_absolute() else (Path(os.getcwd()) / raw_path)
+  parts = full.parts
+  if not parts:
+    return raw_path
+  cur = Path(parts[0])
+  for idx, part in enumerate(parts[1:], start=1):
+    is_leaf = idx == len(parts) - 1
+    if part == ".":
+      continue
+    if part == "..":
+      cur = cur.parent
       continue
     cur = cur / part
-    if part != ".." and cur.is_symlink():
-      if len(cur.parts) > 2 or any(_is_within(cur, r) for r in checked_roots):
-        return cur
-  raw_abs = Path(os.path.abspath(str(raw_path)))
-  if raw_abs.is_symlink():
-    return raw_abs
-  for anc in raw_abs.parents:
+    if cur.is_symlink() and (is_leaf or cur not in os_allowed):
+      return cur
+  norm = Path(os.path.abspath(str(full)))
+  if norm.is_symlink():
+    return norm
+  for anc in norm.parents:
     if anc == anc.parent:
       break
-    if anc.is_symlink():
-      if len(anc.parts) > 2 or any(_is_within(anc, r) for r in checked_roots):
-        return anc
+    if anc.is_symlink() and anc not in os_allowed:
+      return anc
+  return None
+
+
+def _check_home_state_dir(state_dir: Path, h: Path) -> str | None:
+  if _is_within(h, state_dir):
+    return f"Refusing --state-dir equal to or ancestor of home directory: {state_dir}"
+  gemini_raw = h / ".gemini"
+  for gd in (gemini_raw, gemini_raw.resolve()):
+    if _is_within(state_dir, gd) or _is_within(gd, state_dir):
+      return f"Refusing --state-dir inside sensitive Gemini directory: {state_dir}"
+  old_raw = h / ".config" / "sh-agent"
+  for oc in (old_raw, old_raw.resolve()):
+    if _is_within(state_dir, oc) or _is_within(oc, state_dir):
+      return f"Refusing --state-dir inside sensitive config directory: {state_dir}"
+  fyr_raw = h / ".config" / "fyr"
+  fyr_dir = fyr_raw.resolve()
+  if _is_within(fyr_raw, state_dir) or _is_within(fyr_dir, state_dir):
+    return f"Refusing --state-dir equal to or ancestor of fyr config directory: {state_dir}"
+  if not (_is_within(state_dir, fyr_dir) or _is_within(state_dir, fyr_raw)):
+    return None
+  if _find_symlink_component(fyr_raw) is not None:
+    return f"Refusing --state-dir inside symlinked fyr config directory: {state_dir}"
+  raw_audit = fyr_dir / "audit"
+  if raw_audit.is_symlink():
+    return (
+        f"Refusing --state-dir inside fyr config directory while "
+        f"{raw_audit} is a symlink: {state_dir}"
+    )
+  try:
+    rel = state_dir.relative_to(raw_audit)
+  except ValueError:
+    return (
+        f"Refusing --state-dir inside protected fyr config directory "
+        f"(only direct audit/<subdir> under {raw_audit} is permitted): {state_dir}"
+    )
+  if len(rel.parts) != 1:
+    return (
+        f"Refusing --state-dir inside protected fyr config directory "
+        f"(exact depth audit/<subdir> required under {raw_audit}): {state_dir}"
+    )
   return None
 
 
@@ -173,40 +339,79 @@ def validate_state_dir(
     raw_state_dir: str,
     root: Path,
 ) -> tuple[Path | None, str | None]:
+  if not raw_state_dir or not raw_state_dir.strip():
+    return None, "Empty --state-dir"
   raw_path = Path(raw_state_dir).expanduser()
-  repo_bases = [root.resolve()]
+  bad_sym = _find_symlink_component(raw_path)
+  if bad_sym is not None:
+    return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
+
+  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  if state_dir == state_dir.parent:
+    return None, f"Refusing filesystem root as --state-dir: {state_dir}"
+
+  repo_bases = _git_forbidden_bases(root)
   if root.is_dir():
     git_top = detect_git_top(root)
     if git_top is not None and git_top not in repo_bases:
       repo_bases.append(git_top)
 
-  homes = _collect_homes()
-  bad_sym = _find_symlink_component(raw_path, homes + repo_bases)
-  if bad_sym is not None:
-    return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
-
-  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
   for base in repo_bases:
     if _is_within(state_dir, base):
       return None, (
           f"Refusing --state-dir inside audited repository: "
           f"{state_dir} is inside {base}"
       )
+    if _is_within(base, state_dir):
+      return None, (
+          f"Refusing --state-dir equal to or ancestor of audited repository: "
+          f"{state_dir} contains {base}"
+      )
 
-  for h in homes:
-    if _is_within(state_dir, (h / ".gemini").resolve()):
-      return None, f"Refusing --state-dir inside sensitive Gemini directory: {state_dir}"
-    if _is_within(state_dir, (h / ".config" / "sh-agent").resolve()):
-      return None, f"Refusing --state-dir inside sensitive config directory: {state_dir}"
-    fyr_dir = (h / ".config" / "fyr").resolve()
-    fyr_audit_dir = (fyr_dir / "audit").resolve()
-    if _is_within(state_dir, fyr_dir):
-      if not (_is_within(state_dir, fyr_audit_dir) and state_dir != fyr_audit_dir):
-        return None, (
-            f"Refusing --state-dir inside protected fyr config directory "
-            f"(only strict descendants of {fyr_audit_dir} are permitted): {state_dir}"
-        )
+  for h in _collect_homes():
+    err = _check_home_state_dir(state_dir, h)
+    if err:
+      return None, err
   return state_dir, None
+
+
+def _read_regular_file_nofollow(
+    raw_file: str,
+    flag_name: str,
+    max_bytes: int | None = None,
+) -> tuple[bytes | None, Path | None, str | None]:
+  if not raw_file or not raw_file.strip():
+    return None, None, f"Empty {flag_name} path"
+  rp = Path(raw_file).expanduser()
+  bad_sym = _find_symlink_component(rp)
+  if bad_sym is not None:
+    return None, None, f"Refusing symlinked {flag_name} or ancestor: {bad_sym}"
+  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+  try:
+    fd = os.open(str(rp), flags)
+  except OSError as exc:
+    return None, None, f"Cannot read {flag_name} {raw_file!r}: {exc}"
+  try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+      return None, None, f"{flag_name} is not a regular file: {raw_file!r}"
+    if max_bytes is not None and st.st_size > max_bytes:
+      return None, None, f"{flag_name} exceeds {max_bytes} byte limit ({st.st_size} bytes)"
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+      chunk = os.read(fd, 8192)
+      if not chunk:
+        break
+      total += len(chunk)
+      if max_bytes is not None and total > max_bytes:
+        return None, None, f"{flag_name} exceeds {max_bytes} byte limit"
+      chunks.append(chunk)
+    return b"".join(chunks), rp.resolve(), None
+  except OSError as exc:
+    return None, None, f"Cannot read {flag_name} {raw_file!r}: {exc}"
+  finally:
+    os.close(fd)
 
 
 def load_redact_patterns(
@@ -215,34 +420,22 @@ def load_redact_patterns(
   patterns = list(BUILTIN_SECRET_PATTERNS)
   if not redact_file:
     return patterns, None, None
-  rp = Path(redact_file).expanduser()
-  if rp.is_symlink():
-    return [], None, f"Refusing symlinked --redact-file: {redact_file!r}"
-  try:
-    st = rp.stat()
-  except OSError as exc:
-    return [], None, f"Cannot read --redact-file {redact_file!r}: {exc}"
-  if not rp.is_file():
-    return [], None, f"--redact-file is not a regular file: {redact_file!r}"
-  if st.st_size > MAX_REDACT_FILE_BYTES:
-    return [], None, f"--redact-file exceeds {MAX_REDACT_FILE_BYTES} byte limit ({st.st_size} bytes)"
-  try:
-    raw_bytes = rp.read_bytes()
-  except OSError as exc:
-    return [], None, f"Cannot read --redact-file {redact_file!r}: {exc}"
-  if len(raw_bytes) > MAX_REDACT_FILE_BYTES:
-    return [], None, f"--redact-file exceeds {MAX_REDACT_FILE_BYTES} byte limit"
+  raw_bytes, resolved, read_err = _read_regular_file_nofollow(
+      redact_file, "--redact-file", max_bytes=MAX_REDACT_FILE_BYTES
+  )
+  if read_err or raw_bytes is None:
+    return [], None, read_err or f"Cannot read --redact-file {redact_file!r}"
   lines = raw_bytes.decode("utf-8", errors="replace").splitlines()
   if len(lines) > MAX_REDACT_LINES:
     return [], None, f"--redact-file exceeds {MAX_REDACT_LINES} line limit ({len(lines)} lines)"
   for idx, raw_line in enumerate(lines, start=1):
+    if len(raw_line) > MAX_REDACT_LINE_LEN:
+      return [], None, f"--redact-file line {idx} exceeds {MAX_REDACT_LINE_LEN} char limit"
     line = raw_line.strip()
     if not line or line.startswith("#"):
       continue
-    if len(line) > MAX_REDACT_LINE_LEN:
-      return [], None, f"--redact-file line {idx} exceeds {MAX_REDACT_LINE_LEN} char limit"
     patterns.append(re.compile(re.escape(line)))
-  return patterns, rp.resolve(), None
+  return patterns, resolved, None
 
 
 def load_json_dict(path: Path, label: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -582,6 +775,14 @@ def verify_readonly_fingerprint(
     errors.append(f"Corrupt or unreadable preflight-summary.json: {err}")
     return errors, warnings
 
+  pf_root = pf.get("repo_root")
+  if isinstance(pf_root, str) and pf_root.strip():
+    if Path(pf_root).expanduser().resolve() != root.resolve():
+      errors.append(
+          f"preflight-summary.json repo_root={pf_root!r} does not match --root={str(root)!r}"
+      )
+      return errors, warnings
+
   fp = pf.get("workspace_fingerprint")
   if not isinstance(fp, dict) or not isinstance(fp.get("is_git"), bool):
     errors.append("Corrupt preflight-summary.json: missing valid workspace_fingerprint")
@@ -667,6 +868,14 @@ def verify_readonly_fingerprint(
   return errors, warnings
 
 
+CORE_AUDIT_EXTS = {".json", ".md", ".txt", ".log"}
+
+
+def _is_core_audit_file(rel: str, fp: Path) -> bool:
+  ext = fp.suffix.lower()
+  return (rel.startswith("evidence/") and ext == ".txt") or ext in CORE_AUDIT_EXTS
+
+
 def is_binary_bytes(data: bytes) -> bool:
   sample = data[:8192]
   if b"\x00" in sample:
@@ -682,7 +891,7 @@ def scan_state_dir_redaction(
     patterns: list[re.Pattern[str]],
     redact_resolved: Path | None,
 ) -> list[str]:
-  all_patterns = [PEM_BEGIN_RE, *patterns]
+  all_patterns = [PEM_BEGIN_RE, PEM_END_RE, *patterns]
   errors: list[str] = []
   if not state_dir.is_dir():
     return errors
@@ -704,20 +913,43 @@ def scan_state_dir_redaction(
       if fp.is_symlink():
         errors.append(f"Refusing symlinked file in state_dir: {rel}")
         continue
-      if not fp.is_file():
+      if rel.startswith("pyc/") and fp.suffix.lower() == ".pyc":
         continue
       if redact_resolved and fp.resolve() == redact_resolved:
         continue
+      flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
       try:
-        raw_bytes = fp.read_bytes()
+        fd = os.open(str(fp), flags)
       except OSError as exc:
         errors.append(f"Unreadable file in state_dir ({rel}): {exc}")
         continue
-      if is_binary_bytes(raw_bytes):
+      try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+          errors.append(f"Refusing non-regular file in state_dir: {rel}")
+          continue
+        chunks: list[bytes] = []
+        while True:
+          chunk = os.read(fd, 65536)
+          if not chunk:
+            break
+          chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+      except OSError as exc:
+        errors.append(f"Unreadable file in state_dir ({rel}): {exc}")
         continue
-      text = raw_bytes.decode("utf-8", errors="replace")
+      finally:
+        os.close(fd)
+
+      if not _is_core_audit_file(rel, fp) and is_binary_bytes(raw_bytes):
+        errors.append(f"Unexpected binary file in state_dir: {rel}")
+      decoded = raw_bytes.decode("utf-8", errors="replace")
+      text_spaced = decoded.replace("\x00", " ")
+      text_stripped = decoded.replace("\x00", "")
       for idx, pat in enumerate(all_patterns):
-        if pat.search(text):
+        if pat.search(text_spaced) or (
+            text_stripped != text_spaced and pat.search(text_stripped)
+        ):
           errors.append(f"Redaction failure: sensitive pattern #{idx + 1} matched in {rel}")
   return errors
 
@@ -794,6 +1026,18 @@ def main() -> int:
   redact_errors = scan_state_dir_redaction(state_dir, redact_patterns, redact_resolved)
 
   if args.digest:
+    root_errors = [
+        e for e in (ledger_errors + finding_errors + fp_errors)
+        if "repo_root" in e
+    ]
+    digest_errors = root_errors + redact_errors
+    if digest_errors:
+      print(json.dumps({
+          "ok": False,
+          "error_count": len(digest_errors),
+          "errors": digest_errors,
+      }, indent=2))
+      return 1
     print_digest(findings_data)
     return 0
 
