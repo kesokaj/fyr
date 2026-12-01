@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 14:05 · [dream] queued 7 proposals (run fyr verify before dispatching pre-commit review subagents on dirty go trees) (PROPOSAL-2026-12-01-1405-dream-harness-run-fyr-verify-before-dispatching)
 - 13:29 · [proposal] applied:d74ee576: Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)
 - 13:29 · [proposal] applied:6177ee58: Clarify sharded preflight security verdict handling for out-of-shard findings (PROPOSAL-2026-12-01-0411-auto-harness-clarify-sharded-preflight-security)
 - 13:29 · [proposal] applied:b8267872: Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)
