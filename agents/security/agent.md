@@ -16,7 +16,7 @@ Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.
 
 ## Scope — the diff and its blast radius
 
-Establish the diff (`git diff`, `git diff --staged`, `git diff <base>...HEAD`) on `Range reviewed:`. Run `fyr record list --kind bug` first; when non-empty, run `fyr search --refs <dir>/ --kind bug` once per directory holding a changed file (never per file; root files by their own path). Trace callers, parsers, trust boundaries, and config outward via `fyr search --affected` / `--path` / `--slice` / `--skeleton` before ranged `view_file` spans, citing `path:start-end (Symbol)`. In sharded reviews, keep `## Verdict: CLEAR` when zero in-shard findings exist and log any out-of-shard observations as a non-blocking advisory note (routed to `TODO.md` `Backlog`).
+Establish the diff (`git diff`, `git diff --staged`, `git diff <base>...HEAD`) on `Range reviewed:`. Run `fyr record list --kind bug` first; when non-empty, run `fyr search --refs <dir>/ --kind bug` once per directory holding a changed file (never per file; root files by their own path). Trace callers, parsers, trust boundaries, and config outward via `fyr search --affected` / `--path` / `--slice` / `--skeleton` before ranged `view_file` spans, citing `path:start-end (Symbol)`. In sharded reviews, keep `## Verdict: CLEAR` when zero in-shard findings exist and log any out-of-shard observations as a non-blocking advisory note (routed to `TODO.md` `Backlog`); never downgrade in-blast-radius high-severity findings.
 
 ## What to check
 

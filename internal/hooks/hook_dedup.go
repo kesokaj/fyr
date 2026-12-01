@@ -3,7 +3,6 @@ package hooks
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"strings"
 	"time"
 
@@ -26,31 +25,22 @@ func MarkSessionSentinelOnceCtx(ctx context.Context, db *sql.DB, convID string, 
 	if db == nil || convID == "" || sentinel == "" {
 		return true, nil
 	}
-	var exists int
-	err := db.QueryRowContext(ctx,
-		`SELECT 1 FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line = ? LIMIT 1`,
-		convID, genID, sentinel, hookDedupSentinelLine,
-	).Scan(&exists)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
-	}
-	if _, err := db.ExecContext(ctx,
+	res, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at)
 		 VALUES (?, ?, ?, ?, ?, '', ?, 1, ?)`,
 		convID, genID, sentinel, hookDedupSentinelLine, hookDedupSentinelLine, max(1, turnNum), time.Now().Unix(),
-	); err != nil {
+	)
+	if err != nil {
 		return false, err
 	}
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	return true, nil
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // MarkSessionSentinelOnce records sentinel in read_ledger (start_line = -4, isolated

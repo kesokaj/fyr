@@ -29,6 +29,7 @@ func retPrepareReadiness(
 	o PruneOptions,
 	top []Conversation,
 	now time.Time,
+	archiveAfter, deleteAfter time.Duration,
 	sum *PruneSummary,
 ) retReadinessState {
 	var rs retReadinessState
@@ -48,7 +49,7 @@ func retPrepareReadiness(
 		return rs
 	}
 	rs.autoOn = autoOn
-	if !o.DryRun && retAnyValidEmptyUpdateTime(top, now) {
+	if !o.DryRun && retNeedsPrePartitionIngest(o.Home, top, now, archiveAfter, deleteAfter, o.Store) {
 		retEnsureIngestOnce(o.Home, o.Store, &rs, sum)
 	}
 	return rs

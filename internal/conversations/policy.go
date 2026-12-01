@@ -45,12 +45,37 @@ func retHasEmptyUpdateTime(c Conversation) bool {
 	return strings.TrimSpace(c.State.UpdateTime) == ""
 }
 
-func retAnyValidEmptyUpdateTime(top []Conversation, now time.Time) bool {
+func retIsCandidateAge(c Conversation, age, archiveAfter, deleteAfter time.Duration) bool {
+	if c.Annotations.Archived {
+		return deleteAfter > 0 && age >= deleteAfter
+	}
+	return age >= archiveAfter
+}
+
+func retNeedsPrePartitionIngest(
+	home string,
+	top []Conversation,
+	now time.Time,
+	archiveAfter, deleteAfter time.Duration,
+	store ReadinessStore,
+) bool {
+	minAge := archiveAfter
+	if deleteAfter > 0 && (minAge <= 0 || deleteAfter < minAge) {
+		minAge = deleteAfter
+	}
+	var hasCandidateAge, hasStaleEmptyUT bool
 	for _, c := range top {
-		if ValidateConvID(c.ID) != nil || !retHasEmptyUpdateTime(c) {
+		if ValidateConvID(c.ID) != nil {
 			continue
 		}
-		if _, ok := retParseUpdateTime(c.Metadata.CreateTime, now); ok {
+		ut, ok := retEffectiveUpdateTime(home, c, now, store)
+		if !ok {
+			continue
+		}
+		age := now.Sub(ut)
+		hasCandidateAge = hasCandidateAge || retIsCandidateAge(c, age, archiveAfter, deleteAfter)
+		hasStaleEmptyUT = hasStaleEmptyUT || (retHasEmptyUpdateTime(c) && age >= minAge)
+		if hasCandidateAge && hasStaleEmptyUT {
 			return true
 		}
 	}

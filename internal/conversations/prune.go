@@ -176,7 +176,7 @@ func (p *retPruner) run(ctx context.Context) (PruneSummary, error) {
 
 	archAfter, _ := ParseSpan(p.cfg.ArchiveAfter)
 	delAfter, _ := ParseSpan(p.cfg.DeleteAfter)
-	p.rs = retPrepareReadiness(p.o, top, p.now, &p.sum)
+	p.rs = retPrepareReadiness(p.o, top, p.now, archAfter, delAfter, &p.sum)
 	s1, s2 := retPartitionCandidates(p.o, top, p.now, p.currentRootID, archAfter, delAfter, &p.sum)
 	r1, r2 := retFilterReady(p.o, s1, s2, &p.rs, &p.sum)
 

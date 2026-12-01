@@ -1778,4 +1778,40 @@ func testFyrAuditDigestUnresolvableRepoRoot(t *testing.T, scriptDir string) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("direct _digest_blocking_errors check failed: %v\n%s", err, out)
 	}
+
+	// _resolve_home_dir / --home fail-closed checks + _check_repo_root unresolvable root guard.
+	homeDir := evalTempDir(t)
+	badHomeCases := []struct {
+		name    string
+		homeEnv string
+		cliHome string
+	}{
+		{"empty_home_env_no_flag", "", ""},
+		{"empty_home_env_tilde", "", "~/audit"},
+		{"tilde_other_user", homeDir, "~nosuchuser_fyr_test"},
+		{"root_dir_home", homeDir, "/"},
+	}
+	for _, tc := range badHomeCases {
+		t.Run("home_fail_closed_"+tc.name, func(t *testing.T) {
+			var testEnv []string
+			for _, kv := range cleanEnv {
+				if !strings.HasPrefix(kv, "HOME=") {
+					testEnv = append(testEnv, kv)
+				}
+			}
+			testEnv = append(testEnv, "HOME="+tc.homeEnv)
+			cliArgs := []string{"--root", repo}
+			if tc.cliHome != "" {
+				cliArgs = append(cliArgs, "--home", tc.cliHome)
+			}
+			out, errs, code := runPyAudit(t, testEnv, "", validate, cliArgs...)
+			if code != 2 || strings.Contains(errs, "Traceback") {
+				t.Fatalf("%s: want exit 2 without traceback, got code=%d\nstdout=%s\nstderr=%s", tc.name, code, out, errs)
+			}
+			res := parseValidateResult(t, out)
+			if res.OK || len(res.Errors) == 0 {
+				t.Fatalf("%s: want structured ok=false error, got %+v", tc.name, res)
+			}
+		})
+	}
 }

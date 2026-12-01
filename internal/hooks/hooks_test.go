@@ -468,6 +468,9 @@ func (r *hookSQLRecorder) ExecContext(_ context.Context, query string, args []dr
 	case strings.Contains(query, "INTO read_ledger") && len(args) >= 3:
 		convID := fmt.Sprint(args[0].Value)
 		key := fmt.Sprintf("%s|%v|%v", convID, args[1].Value, args[2].Value)
+		if r.sentinels[key] {
+			return driver.RowsAffected(0), nil
+		}
 		r.sentinels[key] = true
 		r.sentinelConvs = append(r.sentinelConvs, convID)
 	case strings.Contains(query, "INTO vet_history") && len(args) >= 1:
@@ -753,6 +756,9 @@ func (m *stopStampMockDB) ExecContext(_ context.Context, query string, args []dr
 	}
 	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
+		if m.sentinels[key] {
+			return driver.RowsAffected(0), nil
+		}
 		m.sentinels[key] = true
 		m.sentinelHits++
 	}
@@ -1238,12 +1244,6 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	// DB errors propagate from MarkSessionSentinelOnceCtx and fail open on Stop dedup.
 	errMock := &stopStampMockDB{queryErr: errors.New("db query boom")}
 	errDB := newStopStampMockDB(t, errMock)
-	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), errDB, "conv-err", 0, 1, "s"); marked || err == nil {
-		t.Errorf("query-error MarkSessionSentinelOnceCtx = (%v, %v), want (false, err)", marked, err)
-	}
-	if !MarkSessionSentinelOnce(errDB, "conv-err", 0, 1, "s") {
-		t.Errorf("query-error legacy MarkSessionSentinelOnce = false, want true (fail-open)")
-	}
 	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", errDB) {
 		t.Errorf("query-error markStopNudgeOnceWithDB = true, want false (fail-open)")
 	}
@@ -1251,6 +1251,9 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	execErrDB := newStopStampMockDB(t, execErrMock)
 	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), execErrDB, "conv-err", 0, 1, "s"); marked || err == nil {
 		t.Errorf("exec-error MarkSessionSentinelOnceCtx = (%v, %v), want (false, err)", marked, err)
+	}
+	if !MarkSessionSentinelOnce(execErrDB, "conv-err", 0, 1, "s") {
+		t.Errorf("exec-error legacy MarkSessionSentinelOnce = false, want true (fail-open)")
 	}
 	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", execErrDB) {
 		t.Errorf("exec-error markStopNudgeOnceWithDB = true, want false (prevent repeat loop)")

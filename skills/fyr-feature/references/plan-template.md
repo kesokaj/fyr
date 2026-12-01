@@ -32,7 +32,7 @@ Each criterion is a yes/no outcome that still holds if Interfaces were built ano
 
 ## Phases
 <a phase is what one fresh session, reading only this plan and the files it names, finishes and verifies, checkpoint included; a phase that would not be is split here>
-- [ ] Cold-reader check — one report (<REVIEW- ID>), every item answered by a D-row, a rebuttal or the pre-build interview; or `[-]` skipped: one phase, under 5 files; or the user's same-turn override quoted with its date
+- [ ] Cold-reader check — verify: reviewer report (<REVIEW- ID>), who: AI — expect: every item answered by a D-row, a rebuttal or the pre-build interview; or `[-]` skipped: one phase, under 5 files; or the user's same-turn override quoted with its date
 ### Phase 1 — <name> (one session; dependency order: data model and migrations → services → API → UI → e2e)
 files: <required on multi-phase plans (optional on single-phase): comma-separated repo-relative files or directories ending in `/` (never record IDs)>
 model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick builder` or `auto`; omit on single-phase or `workers: no` plans>
@@ -41,7 +41,7 @@ judge: <required on multi-phase `workers: yes` worker phases: one-line semantic 
 judge-model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick judge` or `auto`; omit on single-phase or `workers: no` plans>
 - [ ] <task> — verify: <tier, command, who: AI | user | both> — expect: <what it prints or returns when done; an empty result names its positive control>
 - [ ] …
-- [ ] Checkpoint — expect: <observable end state of the phase> — evidence: <command and exit status>, <date>
+- [ ] Checkpoint — verify: <full test cmd>, who: AI — expect: <observable end state of the phase> — evidence: <command and exit status>, <date>
 ### Phase 2 — … (after: Phase 1)
 files: <required on multi-phase plans: comma-separated repo-relative files or directories ending in `/` (never record IDs)>
 model: <required on multi-phase `workers: yes` worker phases: bare model ID from `fyr models --pick builder`, or `auto`>

@@ -589,5 +589,23 @@ func TestPruneEmptyUpdateTimePrePartitionRefresh(t *testing.T) {
 				t.Fatalf("ingestCalls = %d, want 0 for invalid empty-updateTime conversations", st.ingestCalls)
 			}
 		})
+
+		t.Run("fresh empty-updateTime without stale empty candidates skips pre-partition RunIngest", func(t *testing.T) {
+			t.Parallel()
+			fresh := now.Add(-1 * time.Hour)
+			cli := &fakeClient{top: []Conversation{
+				makeEmptyUpdateConv("conv-new", "proj1", fresh, false),
+			}}
+			st := &fakeStore{autoOn: false, ingestErr: errors.New("should not run")}
+			sum, err := Prune(context.Background(), PruneOptions{
+				Home: t.TempDir(), Client: cli, Store: st, Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+			}
+			if st.ingestCalls != 0 || sum.Protected["latest-in-project"] != 1 {
+				t.Fatalf("ingestCalls=%d sum=%+v, want 0 ingest calls and fresh conv protected", st.ingestCalls, sum)
+			}
+		})
 	})
 }

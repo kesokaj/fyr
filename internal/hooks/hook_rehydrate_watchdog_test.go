@@ -148,8 +148,12 @@ func (s *watchdogThrashStub) ExecContext(_ context.Context, query string, args [
 	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
 		s.mu.Lock()
+		existed := s.sentinels[key]
 		s.sentinels[key] = true
 		s.mu.Unlock()
+		if existed {
+			return driver.RowsAffected(0), nil
+		}
 	}
 	return driver.RowsAffected(1), nil
 }

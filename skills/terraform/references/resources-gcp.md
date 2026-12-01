@@ -87,7 +87,7 @@ resource "google_secret_manager_secret_version" "db_url" {
   secret                 = google_secret_manager_secret.db_url.id
   secret_data_wo         = var.db_url # write-only: never written to state; the variable is `sensitive = true` AND `ephemeral = true`, or the plan file holds it in clear
   secret_data_wo_version = "1"        # a string, required with secret_data_wo (provider 8.0)
-  deletion_policy        = "ABANDON"  # keep prior versions enabled while canary/pinned Cloud Run revisions drain; disable out-of-band after cutover
+  deletion_policy        = "ABANDON"  # keep prior versions enabled while canary/pinned Cloud Run revisions drain; disable out-of-band after cutover (use "DISABLE" for compromise rotations)
 
   lifecycle {
     create_before_destroy = true
@@ -102,7 +102,7 @@ resource "google_secret_manager_secret_iam_member" "run_reads_db_url" {
 }
 ```
 
-- `secret_id` and `replication` are the only required arguments of the secret. `secret_data` (plaintext in state) and `secret_data_wo` are mutually exclusive; write-only arguments need Terraform 1.11 or later. `deletion_policy` is one of `DELETE`, `DISABLE`, `ABANDON`, `PREVENT` — pair `lifecycle { create_before_destroy = true }` with `deletion_policy = "ABANDON"` when `ignore_changes = [..., traffic, ...]` keeps canary or pinned Cloud Run revisions active (disable superseded versions out-of-band after traffic drains); `deletion_policy = "DISABLE"` is zero-downtime only when 100% of traffic shifts to the new revision during `apply`.
+- `secret_id` and `replication` are the only required arguments of the secret. `secret_data` (plaintext in state) and `secret_data_wo` are mutually exclusive; write-only arguments need Terraform 1.11 or later. `deletion_policy` is one of `DELETE`, `DISABLE`, `ABANDON`, `PREVENT` — pair `lifecycle { create_before_destroy = true }` with `deletion_policy = "ABANDON"` when `ignore_changes = [..., traffic, ...]` keeps canary or pinned Cloud Run revisions active (disable superseded versions out-of-band with `gcloud secrets versions disable <old> --secret=<secret_id>` after traffic drains); use `deletion_policy = "DISABLE"` for compromise rotations needing immediate revocation, or when 100% of traffic shifts to the new revision during `apply`.
 - Bump `secret_data_wo_version` to rotate: the provider writes a new version only when that string changes.
 - The alternative that keeps values out of HCL entirely: create only the secret here and add versions with `gcloud secrets versions add NAME --data-file=-`; the service then pins the version NUMBER that command prints (`version = "3"`), never a floating alias.
 - https://registry.terraform.io/providers/hashicorp/google/latest/docs/resources/secret_manager_secret , `…/secret_manager_secret_version` , `…/secret_manager_secret_iam`

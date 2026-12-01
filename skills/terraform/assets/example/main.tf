@@ -43,7 +43,7 @@ resource "google_secret_manager_secret_version" "app" {
   secret_data_wo         = var.app_secret
   secret_data_wo_version = "1"
   deletion_policy        = "ABANDON" # keep prior versions enabled while canary/pinned Cloud Run revisions drain
-  # After cutover, disable superseded versions out-of-band: `gcloud secrets versions disable <old>` (targeting this secret).
+  # After cutover, disable superseded versions out-of-band: `gcloud secrets versions disable <old> --secret=<secret_id>`.
   # For compromise rotations requiring immediate revocation, use deletion_policy = "DISABLE".
 
   lifecycle {

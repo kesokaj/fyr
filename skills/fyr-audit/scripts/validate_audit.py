@@ -171,14 +171,69 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
   return None, ev_kind
 
 
+def _resolve_home_dir(raw_home: str | None) -> tuple[Path | None, str | None]:
+  def _valid_env_home() -> tuple[str | None, str | None]:
+    env_home = os.environ.get("HOME", "")
+    if any(ch in env_home for ch in ("\x00", "\r", "\n")):
+      return None, "Invalid HOME environment variable"
+    stripped_env = env_home.strip()
+    if not stripped_env:
+      return None, "HOME is unset or empty"
+    if stripped_env.startswith("-"):
+      return None, f"Invalid HOME {env_home!r}"
+    return stripped_env, None
+
+  if raw_home is not None and raw_home != "":
+    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+      return None, f"Invalid --home {raw_home!r}: contains control character"
+    stripped = raw_home.strip()
+    if not stripped or stripped.startswith("-"):
+      return None, f"Invalid --home {raw_home!r}"
+    if stripped.startswith("~") and stripped != "~" and not stripped.startswith(("~/", "~" + os.sep)):
+      return None, f"Invalid --home {raw_home!r}: ~user expansion is disallowed"
+    if stripped == "~" or stripped.startswith(("~/", "~" + os.sep)):
+      env_home, err = _valid_env_home()
+      if err or env_home is None:
+        return None, f"Invalid --home {raw_home!r}: {err}"
+      rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
+      cand = Path(env_home) / rest if rest else Path(env_home)
+    else:
+      cand = Path(stripped)
+  else:
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, f"Invalid --home: {err}"
+    cand = Path(env_home)
+  try:
+    resolved = cand.resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --home {raw_home!r}: {exc}"
+  if resolved == Path(resolved.anchor):
+    return None, f"Invalid --home {raw_home!r}: cannot be filesystem root"
+  return resolved, None
+
+
 def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
   if not isinstance(raw_root, str) or not raw_root.strip():
     return f"{label} 'repo_root' must be a non-empty string"
+  stripped = raw_root.strip()
+  if any(ch in raw_root for ch in ("\x00", "\r", "\n")) or (
+      stripped.startswith("~") and stripped != "~" and not stripped.startswith(("~/", "~" + os.sep))
+  ):
+    return f"{label} invalid repo_root={raw_root!r}: disallowed characters or ~user expansion"
   try:
-    parsed = Path(raw_root).expanduser().resolve()
+    if stripped == "~" or stripped.startswith(("~/", "~" + os.sep)):
+      env_home = os.environ.get("HOME", "")
+      if any(ch in env_home for ch in ("\x00", "\r", "\n")) or not env_home.strip():
+        return f"{label} invalid repo_root={raw_root!r}: HOME is unset or empty"
+      rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
+      parsed = (Path(env_home.strip()) / rest if rest else Path(env_home.strip())).resolve()
+    else:
+      parsed = Path(stripped).resolve()
+    expected = root.resolve()
   except (OSError, ValueError, RuntimeError) as exc:
     return f"{label} invalid repo_root={raw_root!r}: {exc}"
-  if parsed != root.resolve():
+  if parsed != expected:
     return f"{label} repo_root={raw_root!r} does not match --root={str(root)!r}"
   return None
 
@@ -568,11 +623,9 @@ def verify_readonly_fingerprint(
     )
     return errors, warnings
 
-  pf_root = pf.get("repo_root")
-  if isinstance(pf_root, str) and pf_root.strip():
-    if root_err := _check_repo_root("preflight-summary.json", pf_root, root):
-      errors.append(root_err)
-      return errors, warnings
+  if root_err := _check_repo_root("preflight-summary.json", pf.get("repo_root"), root):
+    errors.append(root_err)
+    return errors, warnings
 
   fp = pf.get("workspace_fingerprint")
   if not isinstance(fp, dict) or not isinstance(fp.get("is_git"), bool):
@@ -832,10 +885,9 @@ def main() -> int:
         "counts": {},
     }))
     return 1
-  try:
-    home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
-  except (OSError, ValueError, RuntimeError) as exc:
-    msg = f"Invalid --home {args.home!r}: {exc}"
+  home_dir, home_err = _resolve_home_dir(args.home)
+  if home_err or home_dir is None:
+    msg = home_err or f"Invalid --home {args.home!r}"
     print(json.dumps({"ok": False, "error": msg, "error_count": 1, "errors": [msg]}))
     return 2
   patterns, redact_resolved, redact_err = audit_guard.load_redact_patterns(args.redact_file)
