@@ -176,7 +176,10 @@ def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None):
 
 def _pick_judge_model(fyr_bin, caller_fam, args_dict):
     cmd = [fyr_bin, "models", "--pick", "judge", "--json", "--caller-family", caller_fam]
-    fyr_home = str(args_dict.get("fyr_home", "")).strip()
+    raw_home = str(args_dict.get("fyr_home") or "")
+    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+        return None, "invalid fyr_home"
+    fyr_home = raw_home.strip()
     if fyr_home and not fyr_home.startswith("-"):
         cmd.append(f"--home={fyr_home}")
     try:
@@ -214,10 +217,10 @@ def resolve_cross_family_route(args_dict, conversation_id=""):
     picked, err = _pick_judge_model(fyr_bin, caller_fam, args_dict)
     if err:
         return make_route(False, reason=err)
-    model_id = str(picked.get("model", "")).strip()
-    reason = str(picked.get("reason", "")).strip()
-    fb_reason = str(picked.get("fallback_reason", "")).strip()
-    picked_fam = str(picked.get("family", "")).strip()
+    model_id = str(picked.get("model") or "").strip()
+    reason = str(picked.get("reason") or "").strip()
+    fb_reason = str(picked.get("fallback_reason") or "").strip()
+    picked_fam = str(picked.get("family") or "").strip()
     if not is_cross_family_model(model_id, caller_fam, picked_fam):
         return make_route(False, model_id or None, f"fallback-{caller_fam}", fb_reason or reason or f"non-cross-family pick {model_id!r}")
     if not agy_bin:
@@ -447,7 +450,10 @@ async def record_orchestration_run(args_dict, payload, conversation_id=""):
     if not fyr_bin:
         return
     cmd = [fyr_bin, "metrics", "record-run", "--json-in"]
-    fyr_home = str(args_dict.get("fyr_home", "")).strip()
+    raw_home = str(args_dict.get("fyr_home") or "")
+    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+        return
+    fyr_home = raw_home.strip()
     if fyr_home and not fyr_home.startswith("-"):
         cmd.append(f"--home={fyr_home}")
     try:

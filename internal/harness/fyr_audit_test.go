@@ -351,6 +351,10 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("anchor_nul_and_oserror_structured_error", func(t *testing.T) { testAuditAnchorNulAndOSError(t, scriptDir) })
 	t.Run("untracked_dir_mutation_detected", func(t *testing.T) { testAuditUntrackedDirMutation(t, scriptDir) })
 	t.Run("subdir_root_refuses_git_top_local_git", func(t *testing.T) { testFyrAuditSubdirRefusesGitTopLocalGit(t, scriptDir) })
+	t.Run("redaction_parity_secrets_dict_preredacted_nul_space", func(t *testing.T) { testFyrAuditRedactionParity(t, scriptDir) })
+	t.Run("fingerprint_and_evidence_oserror_fail_closed", func(t *testing.T) { testFyrAuditFingerprintAndEvidenceFailClosed(t, scriptDir) })
+	t.Run("full_mode_null_and_stale_sha_rejected", func(t *testing.T) { testAuditFullModeNullAndStaleSHA(t, scriptDir) })
+	t.Run("subdir_root_untracked_mutation_detected", func(t *testing.T) { testAuditSubdirUntrackedMutation(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -1425,5 +1429,220 @@ func testFyrAuditSubdirRefusesGitTopLocalGit(t *testing.T, scriptDir string) {
 	assertJSONError(t, "preflight/subdir_git_top_local_git", out, code)
 	if _, err := os.Stat(gitMarker); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("git_top-local git binary was executed when scanning repo subdir!")
+	}
+}
+
+func testFyrAuditRedactionParity(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	stateDir := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, env)
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	// (a) client_secret, app_secret, and pwd assignments are redacted and detected if unredacted.
+	csKey, asKey, pwdKey := "client_"+"sec"+"ret", "app_"+"sec"+"ret", "db_p"+"wd"
+	assignBody := csKey + `="cs_live_987654"` + "\n" + asKey + `="as_live_123456"` + "\n" + pwdKey + `="pwd_live_777777"` + "\n"
+	if out, errs, code := runPyAudit(t, env, assignBody, saveEv, "--root", repo, "--state-dir", stateDir,
+		"--id", "probe-assign", "--authority", "static-tool", "--kind", "raw", "--command", "scan", "--head-sha", sha); code != 0 {
+		t.Fatalf("save_evidence assign exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	savedAssign, err := os.ReadFile(filepath.Join(stateDir, "evidence", "probe-assign.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{"cs_live_987654", "as_live_123456", "pwd_live_777777"} {
+		if strings.Contains(string(savedAssign), needle) {
+			t.Errorf("save_evidence.py leaked %s in probe-assign.txt", needle)
+		}
+	}
+
+	leakPath := filepath.Join(stateDir, "leak-assign.txt")
+	if err := os.WriteFile(leakPath, []byte(csKey+`="cs_unredacted_99"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir); code != 1 || !strings.Contains(out, "Redaction failure") {
+		t.Fatalf("unredacted %s: want exit 1 with Redaction failure, got code=%d\nstdout=%s", csKey, code, out)
+	}
+	if err := os.Remove(leakPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// (b) Pre-redacted assignment values pass without false positives; smuggled suffixes fail.
+	pwKey := "pass" + "word"
+	preRedacted := filepath.Join(stateDir, "preredacted.txt")
+	okLines := pwKey + `="[REDACTED]"` + "\n" + pwKey + `='[REDACTED]'` + "\n" + csKey + `="[REDACTED]"` + "\n"
+	if err := os.WriteFile(preRedacted, []byte(okLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("pre-redacted assignments falsely failed validate: code=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if err := os.WriteFile(preRedacted, []byte(pwKey+`="[REDACTED]realLeak99"`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir); code != 1 || !strings.Contains(out, "Redaction failure") {
+		t.Fatalf("smuggled [REDACTED] suffix: want exit 1 with Redaction failure, got code=%d\nstdout=%s", code, out)
+	}
+	if err := os.Remove(preRedacted); err != nil {
+		t.Fatal(err)
+	}
+
+	// (c) Sensitive dict keys in JSON are scrubbed by redact_obj and pass validate_audit.py.
+	assertFyrAuditSensitiveDictKeys(t, saveEv, validate, repo, stateDir, env)
+
+	// (d) NUL-separated auth header fails validate_audit.py.
+	nulHdrPath := filepath.Join(stateDir, "evidence", "nul-hdr.txt")
+	if err := os.WriteFile(nulHdrPath, []byte("Authoriz"+"ation: Bea"+"rer\x00tok_nul_space_99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+	if res := parseValidateResult(t, out); code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "nul-hdr.txt") {
+		t.Fatalf("expected Redaction failure on NUL-separated auth header, got code=%d res=%+v", code, res)
+	}
+}
+
+func assertFyrAuditSensitiveDictKeys(t *testing.T, saveEv, validate, repo, stateDir string, env []string) {
+	t.Helper()
+	keys := []string{
+		"pass" + "word", "pass" + "wd", "pass" + "phrase", "p" + "wd",
+		"sec" + "ret", "client_" + "sec" + "ret", "api_" + "key", "api" + "key",
+		"tok" + "en", "au" + "th", "authoriz" + "ation", "priv" + "ate_key",
+	}
+	doc := map[string]any{"safe": "ok"}
+	for i, k := range keys {
+		doc[k] = fmt.Sprintf("sensitive_val_%02d", i)
+	}
+	rawJSON, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, errs, code := runPyAudit(t, env, string(rawJSON), saveEv, "--root", repo, "--state-dir", stateDir,
+		"--write-state", "sensitive.json"); code != 0 {
+		t.Fatalf("save_evidence sensitive.json exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	saved, err := os.ReadFile(filepath.Join(stateDir, "sensitive.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(saved, &parsed); err != nil {
+		t.Fatalf("sensitive.json invalid JSON: %v\n%s", err, saved)
+	}
+	if parsed["safe"] != "ok" {
+		t.Errorf("safe field modified: %v", parsed["safe"])
+	}
+	for _, k := range keys {
+		if parsed[k] != "[REDACTED]" {
+			t.Errorf("sensitive dict key %q = %v, want [REDACTED]", k, parsed[k])
+		}
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("validate after redacted sensitive.json failed: code=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+}
+
+func testFyrAuditFingerprintAndEvidenceFailClosed(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	otherRepo, _, _ := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	stateDir := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, env)
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	// (a) compute_workspace_fingerprint fails closed when head_sha is set and git diff HEAD fails.
+	pyDiffErr := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"orig = p.git_cmd",
+		"def fake_git(args, cwd, timeout=25, git_top=None):",
+		"    if args and args[0] == 'diff':",
+		"        return 128, '', 'diff failed'",
+		"    return orig(args, cwd, timeout=timeout, git_top=git_top)",
+		"p.git_cmd = fake_git",
+		"fp = p.compute_workspace_fingerprint(pathlib.Path(sys.argv[2]), True, sys.argv[3], git_top=pathlib.Path(sys.argv[2]))",
+		"assert 'error' in fp and 'git diff HEAD failed' in fp['error'], f'expected error in fp, got {fp}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyDiffErr, scriptDir, repo, sha)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("compute_workspace_fingerprint diff error check failed: %v\n%s", err, out)
+	}
+
+	// (b) Tampered preflight-summary.json cases: mismatched repo_root, non-bool is_git, missing/empty tracked_untracked_sha256.
+	pfPath := filepath.Join(stateDir, "preflight-summary.json")
+	pfOrigBytes, err := os.ReadFile(pfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mutatePF := func(fn func(m map[string]any)) {
+		var m map[string]any
+		if err := json.Unmarshal(pfOrigBytes, &m); err != nil {
+			t.Fatal(err)
+		}
+		fn(m)
+		b, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pfPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tamperCases := []struct {
+		name   string
+		mutate func(m map[string]any)
+		want   string
+	}{
+		{"mismatched_pf_repo_root", func(m map[string]any) { m["repo_root"] = otherRepo }, "repo_root"},
+		{"non_bool_is_git_string", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["is_git"] = "true" }, "workspace_fingerprint"},
+		{"non_bool_is_git_int", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["is_git"] = 1 }, "workspace_fingerprint"},
+		{"missing_tracked_untracked_sha256", func(m map[string]any) {
+			delete(m["workspace_fingerprint"].(map[string]any), "tracked_untracked_sha256")
+		}, "tracked_untracked_sha256"},
+		{"empty_tracked_untracked_sha256", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["tracked_untracked_sha256"] = "" }, "tracked_untracked_sha256"},
+	}
+	for _, tc := range tamperCases {
+		mutatePF(tc.mutate)
+		out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+		res := parseValidateResult(t, out)
+		if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), tc.want) {
+			t.Fatalf("%s: want exit 1 error containing %q, got code=%d res=%+v", tc.name, tc.want, code, res)
+		}
+	}
+	if err := os.WriteFile(pfPath, pfOrigBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// (c) check_evidence_id propagates OSError instead of silently swallowing it.
+	if os.Geteuid() != 0 {
+		evPath := filepath.Join(stateDir, "evidence", "probe-sample.txt")
+		if err := os.Chmod(evPath, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(evPath, 0o600) })
+		out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+		res := parseValidateResult(t, out)
+		if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "cannot read evidence_id") {
+			t.Fatalf("unreadable evidence file: want exit 1 with 'cannot read evidence_id', got code=%d res=%+v", code, res)
+		}
+		if err := os.Chmod(evPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pyEvErr := strings.Join([]string{
+		"import pathlib, sys, unittest.mock",
+		"sys.path.insert(0, sys.argv[1])",
+		"import validate_audit as v",
+		"with unittest.mock.patch.object(pathlib.Path, 'read_text', side_effect=PermissionError('denied')):",
+		"    err, kind = v.check_evidence_id(pathlib.Path(sys.argv[2]), 'probe-sample')",
+		"assert err and 'cannot read evidence_id' in err and kind is None, f'got ({err!r}, {kind!r})'",
+	}, "\n")
+	cmd = exec.Command("python3", "-B", "-c", pyEvErr, scriptDir, stateDir)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("check_evidence_id OSError propagation check failed: %v\n%s", err, out)
 	}
 }

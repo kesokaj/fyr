@@ -238,17 +238,24 @@ def compute_workspace_fingerprint(
   tu_hash = hashlib.sha256("\0".join(sorted(tracked_or_untracked)).encode("utf-8")).hexdigest()
   ig_hash = hashlib.sha256("\0".join(sorted(ignored)).encode("utf-8")).hexdigest()
 
-  rc_diff, diff_out, _ = git_cmd(
+  rc_diff, diff_out, diff_err = git_cmd(
       ["diff", "--no-ext-diff", "--no-textconv", "HEAD"], root, git_top=git_top
   )
+  if head_sha and rc_diff != 0:
+    return {
+        "is_git": True,
+        "head_sha": head_sha,
+        "error": f"git diff HEAD failed (rc={rc_diff}): {diff_err.strip()}",
+    }
   diff_hash = (
       hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
       if rc_diff == 0
       else None
   )
+  untracked_base = git_top or root
   ut_hasher = hashlib.sha256()
   for rel in sorted(untracked_paths):
-    p = root / rel
+    p = untracked_base / rel
     ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
     if p.is_file() and not p.is_symlink():
       try:

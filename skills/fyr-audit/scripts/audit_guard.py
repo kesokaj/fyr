@@ -35,7 +35,14 @@ _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_]*_)?"
     + r"(?:pass" + r"(?:word|wd|phrase)"
     + r"|api[_-]?" + r"key"
-    + r"|tok" + r"en)"
+    + r"|tok" + r"en"
+    + r"|(?:client_|app_)?" + r"sec" + r"ret"
+    + r"|p" + r"wd)"
+)
+SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:"
+    + _ASSIGN_KEY
+    + r"|(?:[A-Za-z0-9_]*_)?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
 )
 
 BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [
@@ -49,20 +56,23 @@ BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
     re.compile(
         r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear"
-        + r"er\s+[A-Za-z0-9._\-~+/]+=*"
+        + r"er\s+(?!\[REDACTED\])[A-Za-z0-9._\-~+/]+=*"
     ),
     re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:[^/\s@\"'<>]+@"),
+    re.compile(
+        r"[A-Za-z][A-Za-z0-9+.\-]*:"
+        + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"
+    ),
     re.compile(
         r"(?i)(?<![A-Za-z0-9_])"
         + _ASSIGN_KEY
-        + r"\s*=\s*"
+        + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
         + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
     ),
     re.compile(
         r"(?i)(?<![A-Za-z0-9_])[\"']"
         + _ASSIGN_KEY
-        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"
+        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"
     ),
 ]
 
@@ -124,7 +134,16 @@ def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
     out: dict[Any, Any] = {}
     for k, v in obj.items():
       rk = redact_text(k, patterns) if isinstance(k, str) else k
-      rv = redact_obj(v, patterns)
+      if (
+          isinstance(k, str)
+          and SENSITIVE_KEY_RE.match(k)
+          and isinstance(v, str)
+          and v
+          and v != "[REDACTED]"
+      ):
+        rv: Any = "[REDACTED]"
+      else:
+        rv = redact_obj(v, patterns)
       if rk in out and type(out[rk]) is int and type(rv) is int:
         out[rk] = out[rk] + rv
       else:
@@ -134,9 +153,16 @@ def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
 
 
 def find_secret_matches(text: str, patterns: list[re.Pattern[str]]) -> list[int]:
-  variants = [text, text.replace("\x00", "")] if "\x00" in text else [text]
+  variants = (
+      [text, text.replace("\x00", ""), text.replace("\x00", " ")]
+      if "\x00" in text
+      else [text]
+  )
   hits: list[int] = []
-  if any("-----" in v and KEY_BLOCK_OPEN_RE.search(v) for v in variants):
+  if any(
+      "-----" in v and (KEY_BLOCK_OPEN_RE.search(v) or KEY_BLOCK_CLOSE_RE.search(v))
+      for v in variants
+  ):
     hits.append(1)
   for idx, pat in enumerate(patterns, start=2):
     if any(pat.search(v) for v in variants):

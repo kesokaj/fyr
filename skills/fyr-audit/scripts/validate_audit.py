@@ -166,8 +166,8 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
         break
       if line.startswith("evidence_kind:"):
         ev_kind = line.split(":", 1)[1].strip()
-  except OSError:
-    pass
+  except OSError as exc:
+    return f"cannot read evidence_id {ev_id!r}: {exc}", None
   return None, ev_kind
 
 
@@ -291,6 +291,51 @@ def _preflight_head_sha(state_dir: Path) -> tuple[str | None, bool | None]:
   return None, is_git
 
 
+def _validate_full_mode_sha(
+    f_sha: Any,
+    ledger_sha: str | None,
+    pf_head_sha: str | None,
+) -> list[str]:
+  if pf_head_sha:
+    errs: list[str] = []
+    if not isinstance(ledger_sha, str) or not SHA_RE.match(ledger_sha):
+      errs.append(
+          f"coverage-ledger.json 'last_audited_sha' must be a valid SHA in full mode for a git repo, got {ledger_sha!r}"
+      )
+    if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+      errs.append(
+          f"findings.json 'audited_sha' must be a valid SHA in full mode for a git repo, got {f_sha!r}"
+      )
+    if errs:
+      return errs
+    if f_sha != ledger_sha:
+      errs.append(
+          f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+      )
+    if ledger_sha != pf_head_sha:
+      errs.append(
+          f"SHA mismatch (full mode): ledger last_audited_sha={ledger_sha!r} != preflight head_sha={pf_head_sha!r}"
+      )
+    if f_sha != pf_head_sha:
+      errs.append(
+          f"SHA mismatch (full mode): findings.json audited_sha={f_sha!r} != preflight head_sha={pf_head_sha!r}"
+      )
+    return errs
+  if ledger_sha and f_sha != ledger_sha:
+    return [
+        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+    ]
+  if not ledger_sha and f_sha is not None:
+    if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+      return [
+          f"findings.json 'audited_sha' must be null or a valid SHA in full mode, got {f_sha!r}"
+      ]
+    return [
+        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+    ]
+  return []
+
+
 def _validate_audited_sha(
     data: dict[str, Any], state_dir: Path, ledger_sha: str | None
 ) -> list[str]:
@@ -305,14 +350,10 @@ def _validate_audited_sha(
     ]
 
   f_sha = data.get("audited_sha")
-  if mode == "full":
-    if ledger_sha and f_sha != ledger_sha:
-      return [
-          f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
-      ]
-    return []
-
   pf_head_sha, pf_is_git = _preflight_head_sha(state_dir)
+  if mode == "full":
+    return _validate_full_mode_sha(f_sha, ledger_sha, pf_head_sha)
+
   if pf_head_sha:
     if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
       return [
@@ -525,9 +566,17 @@ def verify_readonly_fingerprint(
     )
     return errors, warnings
 
+  pf_root = pf.get("repo_root")
+  if isinstance(pf_root, str) and pf_root.strip():
+    if Path(pf_root).expanduser().resolve() != root.resolve():
+      errors.append(
+          f"preflight-summary.json repo_root={pf_root!r} does not match --root={str(root)!r}"
+      )
+      return errors, warnings
+
   fp = pf.get("workspace_fingerprint")
-  if not isinstance(fp, dict):
-    errors.append("preflight-summary.json missing 'workspace_fingerprint' object")
+  if not isinstance(fp, dict) or not isinstance(fp.get("is_git"), bool):
+    errors.append("Corrupt preflight-summary.json: missing valid workspace_fingerprint")
     return errors, warnings
   if fp.get("error"):
     errors.append(f"preflight workspace_fingerprint recorded error: {fp.get('error')}")
@@ -538,17 +587,20 @@ def verify_readonly_fingerprint(
           "preflight workspace_fingerprint reports is_git=false inside a git repository"
       )
     return errors, warnings
+  if not isinstance(fp.get("tracked_untracked_sha256"), str) or not fp.get("tracked_untracked_sha256"):
+    errors.append("Corrupt preflight-summary.json: missing tracked_untracked_sha256")
+    return errors, warnings
 
   rc_sha, cur_sha_raw, err_sha = audit_guard.git_run(
       ["rev-parse", "HEAD"], root, timeout=20, git_top=git_top
   )
-  if rc_sha != 0:
+  cur_sha = cur_sha_raw.strip() if rc_sha == 0 else None
+  if fp.get("head_sha") and rc_sha != 0:
     errors.append(
         f"Read-only fingerprint check failed: git rev-parse HEAD failed (rc={rc_sha}): {err_sha.strip()}"
     )
     return errors, warnings
-  cur_sha = cur_sha_raw.strip()
-  if fp.get("head_sha") and cur_sha != fp.get("head_sha"):
+  if cur_sha != fp.get("head_sha"):
     errors.append(
         f"Read-only violation: HEAD changed during audit ({fp.get('head_sha')} -> {cur_sha})"
     )
@@ -571,7 +623,7 @@ def verify_readonly_fingerprint(
   cur_tu = hashlib.sha256("\0".join(sorted(tu)).encode("utf-8")).hexdigest()
   cur_ig = hashlib.sha256("\0".join(sorted(ig)).encode("utf-8")).hexdigest()
 
-  if fp.get("tracked_untracked_sha256") and cur_tu != fp.get("tracked_untracked_sha256"):
+  if cur_tu != fp.get("tracked_untracked_sha256"):
     errors.append(
         "Read-only violation: tracked or untracked workspace file list changed since preflight scan"
     )
@@ -595,9 +647,10 @@ def verify_readonly_fingerprint(
         )
 
   if fp.get("untracked_contents_sha256"):
+    untracked_base = git_top or audit_guard.detect_git_top(root) or root
     ut_hasher = hashlib.sha256()
     for rel in sorted(ut_paths):
-      p = root / rel
+      p = untracked_base / rel
       ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
       if p.is_file() and not p.is_symlink():
         try:

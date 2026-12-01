@@ -348,6 +348,7 @@ def _check_home_state_dir(state_dir: Path, h: Path) -> str | None:
 def validate_state_dir(
     raw_state_dir: str,
     root: Path,
+    git_top: Path | None = None,
 ) -> tuple[Path | None, str | None]:
   if not raw_state_dir or not raw_state_dir.strip():
     return None, "Empty --state-dir"
@@ -362,9 +363,9 @@ def validate_state_dir(
 
   repo_bases = _git_forbidden_bases(root)
   if root.is_dir():
-    git_top = detect_git_top(root)
-    if git_top is not None and git_top not in repo_bases:
-      repo_bases.append(git_top)
+    resolved_top = git_top if git_top is not None else detect_git_top(root)
+    if resolved_top is not None and resolved_top not in repo_bases:
+      repo_bases.append(resolved_top)
 
   for base in repo_bases:
     if _is_within(state_dir, base):
@@ -636,6 +637,51 @@ def _preflight_head_sha(state_dir: Path) -> tuple[str | None, bool | None]:
   return None, is_git
 
 
+def _validate_full_mode_sha(
+    f_sha: Any,
+    ledger_sha: str | None,
+    pf_head_sha: str | None,
+) -> list[str]:
+  if pf_head_sha:
+    errs: list[str] = []
+    if not isinstance(ledger_sha, str) or not SHA_RE.match(ledger_sha):
+      errs.append(
+          f"coverage-ledger.json 'last_audited_sha' must be a valid SHA in full mode for a git repo, got {ledger_sha!r}"
+      )
+    if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+      errs.append(
+          f"findings.json 'audited_sha' must be a valid SHA in full mode for a git repo, got {f_sha!r}"
+      )
+    if errs:
+      return errs
+    if f_sha != ledger_sha:
+      errs.append(
+          f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+      )
+    if ledger_sha != pf_head_sha:
+      errs.append(
+          f"SHA mismatch (full mode): ledger last_audited_sha={ledger_sha!r} != preflight head_sha={pf_head_sha!r}"
+      )
+    if f_sha != pf_head_sha:
+      errs.append(
+          f"SHA mismatch (full mode): findings.json audited_sha={f_sha!r} != preflight head_sha={pf_head_sha!r}"
+      )
+    return errs
+  if ledger_sha and f_sha != ledger_sha:
+    return [
+        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+    ]
+  if not ledger_sha and f_sha is not None:
+    if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+      return [
+          f"findings.json 'audited_sha' must be null or a valid SHA in full mode, got {f_sha!r}"
+      ]
+    return [
+        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+    ]
+  return []
+
+
 def _validate_audited_sha(
     data: dict[str, Any], state_dir: Path, ledger_sha: str | None
 ) -> list[str]:
@@ -650,14 +696,10 @@ def _validate_audited_sha(
     ]
 
   f_sha = data.get("audited_sha")
-  if mode == "full":
-    if ledger_sha and f_sha != ledger_sha:
-      return [
-          f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
-      ]
-    return []
-
   pf_head_sha, pf_is_git = _preflight_head_sha(state_dir)
+  if mode == "full":
+    return _validate_full_mode_sha(f_sha, ledger_sha, pf_head_sha)
+
   if pf_head_sha:
     if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
       return [
@@ -841,7 +883,7 @@ def validate_findings(
 
 
 def verify_readonly_fingerprint(
-    root: Path, state_dir: Path, ledger_path: Path
+    root: Path, state_dir: Path, ledger_path: Path, git_top: Path | None = None
 ) -> tuple[list[str], list[str]]:
   errors: list[str] = []
   warnings: list[str] = []
@@ -922,9 +964,10 @@ def verify_readonly_fingerprint(
         )
 
   if fp.get("untracked_contents_sha256"):
+    untracked_base = git_top or detect_git_top(root) or root
     ut_hasher = hashlib.sha256()
     for rel in sorted(ut_paths):
-      p = root / rel
+      p = untracked_base / rel
       ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
       if p.is_file() and not p.is_symlink():
         try:
@@ -1085,7 +1128,8 @@ def main() -> int:
   args = parser.parse_args()
 
   root = Path(args.root).expanduser().resolve()
-  state_dir, state_err = validate_state_dir(args.state_dir, root=root)
+  git_top = detect_git_top(root) if root.is_dir() else None
+  state_dir, state_err = validate_state_dir(args.state_dir, root=root, git_top=git_top)
   if state_err or state_dir is None:
     msg = state_err or "Invalid --state-dir"
     print(json.dumps({"ok": False, "error": msg, "error_count": 1, "errors": [msg], "warnings": [], "counts": {}}))
@@ -1105,7 +1149,9 @@ def main() -> int:
   fp_errors, fp_warnings = (
       ([], [])
       if args.skip_fingerprint
-      else verify_readonly_fingerprint(root, state_dir, state_dir / "coverage-ledger.json")
+      else verify_readonly_fingerprint(
+          root, state_dir, state_dir / "coverage-ledger.json", git_top=git_top
+      )
   )
   redact_errors = scan_state_dir_redaction(state_dir, redact_patterns, redact_resolved)
 

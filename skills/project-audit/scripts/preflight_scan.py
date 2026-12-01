@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -424,21 +425,50 @@ def ensure_private_dir(path: Path) -> None:
     os.close(dfd)
 
 
+def _open_private_temp(path: Path) -> tuple[int, Path]:
+  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+  for _ in range(5):
+    cand = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    try:
+      return os.open(str(cand), flags, 0o600), cand
+    except FileExistsError:
+      continue
+  raise OSError(f"Cannot allocate unique temp file for {path}")
+
+
 def write_private_file(path: Path, text: str) -> int:
-  if path.is_symlink():
-    raise OSError(f"Refusing symlinked target file: {path}")
-  flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-  fd = os.open(str(path), flags, 0o600)
+  bad_sym = _find_symlink_component(path)
+  if bad_sym is not None:
+    raise OSError(f"Refusing symlinked target or ancestor: {bad_sym}")
+  fd, tmp_path = _open_private_temp(path)
   try:
-    os.fchmod(fd, 0o600)
-    data = text.encode("utf-8", errors="replace")
-    with os.fdopen(fd, "wb") as fh:
-      fd = -1
-      fh.write(data)
+    try:
+      if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+      data = text.encode("utf-8", errors="replace")
+      with os.fdopen(fd, "wb") as fh:
+        fd = -1
+        fh.write(data)
+    finally:
+      if fd >= 0:
+        os.close(fd)
+    try:
+      st = os.lstat(path)
+      if stat.S_ISLNK(st.st_mode):
+        raise OSError(f"Refusing symlinked target file: {path}")
+      if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"Refusing non-regular target file: {path}")
+    except FileNotFoundError:
+      pass
+    os.replace(str(tmp_path), str(path))
+    tmp_path = None
     return len(data)
   finally:
-    if fd >= 0:
-      os.close(fd)
+    if tmp_path is not None:
+      try:
+        os.unlink(str(tmp_path))
+      except OSError:
+        pass
 
 
 def redact_pem_blocks(text: str) -> str:
@@ -670,7 +700,9 @@ def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | No
   return files, skipped, None
 
 
-def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None) -> dict[str, Any]:
+def compute_workspace_fingerprint(
+    root: Path, is_git: bool, head_sha: str | None, git_top: Path | None = None
+) -> dict[str, Any]:
   if not is_git:
     return {"is_git": False, "head_sha": None}
   rc, out, err = git_cmd(["status", "--porcelain", "-uall", "--ignored", "-z"], root)
@@ -701,9 +733,10 @@ def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None
       else None
   )
   # Hash untracked non-ignored file contents (catches edits inside already-untracked WIP files)
+  untracked_base = git_top or root
   ut_hasher = hashlib.sha256()
   for rel in sorted(untracked_paths):
-    p = root / rel
+    p = untracked_base / rel
     ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
     if p.is_file() and not p.is_symlink():
       try:
@@ -1432,7 +1465,7 @@ def main() -> int:
     return 2
 
   head_sha = git_info.get("head_sha")
-  fingerprint = compute_workspace_fingerprint(root, is_git, head_sha)
+  fingerprint = compute_workspace_fingerprint(root, is_git, head_sha, git_top=git_top)
   context_tax = collect_context_tax(root, files)
   guardrails = collect_guardrails(root, files)
 

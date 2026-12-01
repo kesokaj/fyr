@@ -91,7 +91,7 @@ _PRIV_KEY = "PRIV" + "ATE KEY"
 _PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
 _PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
 _ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_]*_)?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
+    r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
     + r"|(?:client_)?" + r"sec" + r"ret|p" + r"wd)"
 )
 _REDACT_PATTERNS = (
@@ -110,8 +110,9 @@ _REDACT_PATTERNS = (
     re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+[A-Za-z0-9._\-~+/]+=*"),
     re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
     re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:[^/\s@\"'<>]+@"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_])" + _ASSIGN_KEY + r"\s*=\s*(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!['\"]?\[REDACTED\])(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
     re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!['\"]?\[REDACTED\])(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
 )
 
 def _os_ancestor_symlinks():
@@ -557,7 +558,7 @@ def _context_block(ctx, artifact_path=""):
     if meta:
         blocks.append(f"Context metadata:\n{_fence_data('context_metadata', chr(10).join(meta))}")
     if ctx.get("project_card"):
-        blocks.append(f"Project card:\n{_fence_data('project_card', ctx['project_card'])}")
+        blocks.append(f"Project card:\n{_fence_data('project_card', _redact_text(ctx['project_card'], ctx.get('redact_patterns', ())))}")
     return ("\n\n".join(blocks) + "\n\n") if blocks else ""
 
 def _parse_json_list(raw, label):
@@ -623,9 +624,10 @@ def _build_hunter_dispatch(group, ctx, rejected_digest, used_slugs):
     role = f"Audit hunter ({type_name}): {slug} ({ctx['scope_slug']})"
     artifact = os.path.join(ctx["agents_dir"], f"{type_name}-{ctx['date']}-{ctx['scope_slug']}-audit-{slug}.md") if ctx["agents_dir"] else ""
     files_text = "\n".join(f"- {_single_line(p)}" for p in group["lens_files"]) if group["lens_files"] else "- (none specified)"
+    pats = ctx.get("redact_patterns", ())
     group_block = f"Target group:\n{_fence_data('group_id', _single_line(group['group_id']))}\n\nLens files:\n{_fence_data('lens_files', files_text)}\n\n"
-    scope_block = f"{_fence_data('scope_note', group['scope_note'])}\n\n" if group["scope_note"] else ""
-    digest_block = f"Previously rejected findings (do not re-propose without new primary evidence):\n{_fence_data('rejected_digest', rejected_digest)}\n\n" if rejected_digest else ""
+    scope_block = f"{_fence_data('scope_note', _redact_text(group['scope_note'], pats))}\n\n" if group["scope_note"] else ""
+    digest_block = f"Previously rejected findings (do not re-propose without new primary evidence):\n{_fence_data('rejected_digest', _redact_text(rejected_digest, pats))}\n\n" if rejected_digest else ""
     constraints, finish_line = _artifact_constraints(artifact, "HUNTER_RESULT_SCHEMA")
     body = (
         f"Project audit hunter task ({type_name}) on {ctx['date']} (scope: {ctx['scope_slug']}).\n\n"
@@ -643,10 +645,12 @@ def _build_disprover_dispatch(candidates, ctx):
     role = f"Audit disprover: disprover ({ctx['scope_slug']})"
     artifact = os.path.join(ctx["agents_dir"], f"reviewer-{ctx['date']}-{ctx['scope_slug']}-audit-disprover.md") if ctx["agents_dir"] else ""
     constraints, finish_line = _artifact_constraints(artifact, "DISPROVER_RESULT_SCHEMA")
+    pats = ctx.get("redact_patterns", ())
+    cands_text = _redact_text(json.dumps(_redact_value(candidates, pats), indent=2), pats)
     body = (
         f"Project audit disprover pass on {ctx['date']} (scope: {ctx['scope_slug']}).\n\n"
         f"{_UNTRUSTED_DATA_FRAMING}\n\n{_context_block(ctx, artifact)}"
-        f"Candidates to verify or disprove:\n{_fence_data('candidates_json', json.dumps(candidates, indent=2))}\n\n"
+        f"Candidates to verify or disprove:\n{_fence_data('candidates_json', cands_text)}\n\n"
         "Instructions:\n- Inspect primary code, tests, config, and evidence for every candidate and attempt to falsify it.\n"
         "- Assign each candidate a verdict in {confirmed, needs_validation, rejected, resolved} with verified_by=\"disprover\".\n\n"
         f"{constraints}"
@@ -753,6 +757,8 @@ def _validate_verdict(raw):
         return None, f"invalid disprover verdict {raw_v!r}"
     if verified_by != "disprover":
         return None, f"invalid verified_by {raw_vb!r}"
+    if verdict == "confirmed" and conf < 80:
+        return None, f"confirmed verdict confidence must be 80..100, got {conf!r}"
     opt = {}
     for k in ("disproved_reason", "unresolved_question", "resolved_sha"):
         v = raw.get(k)
@@ -905,12 +911,13 @@ scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_s
 raw_project_root = str(args.get("project_root") or args.get("cwd") or "").strip()
 raw_cwd, raw_state_dir = str(args.get("cwd") or "").strip(), str(args.get("state_dir") or "").strip()
 agents_dir = _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, explicit_home_raw)
+redact_patterns = _parse_redact_literals(args.get("redact_literals"))
 ctx = {
     "scope_slug": scope_slug, "date": date, "project_root": _single_line(raw_project_root),
     "state_dir": _single_line(raw_state_dir) if agents_dir else "", "agents_dir": agents_dir,
     "headless_cwd": _resolve_headless_cwd(raw_cwd, raw_project_root),
-    "redact_patterns": _parse_redact_literals(args.get("redact_literals")),
-    "project_card": _serialize_opt(args.get("project_card")),
+    "redact_patterns": redact_patterns,
+    "project_card": _serialize_opt(_redact_value(args.get("project_card"), redact_patterns)),
     "invariants_path": _single_line(args.get("invariants_path")),
     "evidence_ids": _format_evidence_ids(args.get("evidence_ids")), "cwd": _single_line(raw_cwd),
 }
@@ -919,7 +926,8 @@ route = _wf.resolve_cross_family_route(wf_args, conversation_id=_CONVERSATION_ID
 
 if audit_phase == "hunters":
     used_slugs = set()
-    dispatches = [_build_hunter_dispatch(g, ctx, _serialize_opt(args.get("rejected_digest")), used_slugs) for g in _parse_lens_groups(args.get("lens_groups"))]
+    rejected_digest = _serialize_opt(_redact_value(args.get("rejected_digest"), redact_patterns))
+    dispatches = [_build_hunter_dispatch(g, ctx, rejected_digest, used_slugs) for g in _parse_lens_groups(args.get("lens_groups"))]
     phase("Dispatch audit hunters")
     _log_redacted(_wf.routing_log_line(route))
     results = await parallel(dispatches, _run_hunter)

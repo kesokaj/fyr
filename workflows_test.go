@@ -1877,9 +1877,12 @@ assert bad_h is None and err_bh, f"hunter candidate_count mismatch accepted ({ba
 
 vv = ns["_validate_verdict"]
 for ok_v in (
-    {"id": "F-1", "verdict": "confirmed", "confidence": 0, "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": 80, "verified_by": "disprover"},
     {"id": "F-2", "verdict": "confirmed", "confidence": 95.5, "verified_by": "disprover", "disproved_reason": None, "unresolved_question": None},
+    {"id": "F-3", "verdict": "confirmed", "confidence": 100, "verified_by": "disprover"},
     {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover", "disproved_reason": "guarded"},
+    {"id": "R-0", "verdict": "rejected", "confidence": 0, "verified_by": "disprover", "disproved_reason": "zero conf rejected"},
+    {"id": "NV-0", "verdict": "needs_validation", "confidence": 0, "verified_by": "disprover", "unresolved_question": "needs live check"},
     {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover", "unresolved_question": "needs live check"},
     {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover", "resolved_sha": "abcdef1234"},
 ):
@@ -1887,6 +1890,9 @@ for ok_v in (
     assert ev is None and cv["confidence"] == ok_v["confidence"] and type(cv["confidence"]) is type(ok_v["confidence"]), (ok_v, cv, ev)
 
 for idx, bad_v in enumerate((
+    {"id": "F-0", "verdict": "confirmed", "confidence": 0, "verified_by": "disprover"},
+    {"id": "F-79", "verdict": "confirmed", "confidence": 79, "verified_by": "disprover"},
+    {"id": "F-79f", "verdict": "confirmed", "confidence": 79.9, "verified_by": "disprover"},
     {"id": "F-1", "verdict": "confirmed", "confidence": "90", "verified_by": "disprover"},
     {"id": "F-1", "verdict": "confirmed", "confidence": True, "verified_by": "disprover"},
     {"id": "F-1", "verdict": "confirmed", "confidence": float("nan"), "verified_by": "disprover"},
@@ -1895,6 +1901,7 @@ for idx, bad_v in enumerate((
     {"id": "F-1", "verdict": "confirmed", "confidence": 90, "verified_by": "hunter"},
     {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover"},
     {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover", "disproved_reason": ""},
+    {"id": "NV-0-bad", "verdict": "needs_validation", "confidence": 0, "verified_by": "disprover"},
     {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover"},
     {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover", "unresolved_question": "   "},
     {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover"},
@@ -2334,6 +2341,297 @@ finally:
 		}
 		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 			t.Fatalf("trojan repo-local binary was executed (found sentinel %s)", sentinel)
+		}
+	})
+
+	t.Run("fyr_workflow_lib None coalescing and fyr_home control char rejection", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		binDir := filepath.Join(base, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		argvLog := filepath.Join(base, "fyr-argv.log")
+		pickRespFile := filepath.Join(base, "pick-resp.json")
+		fyrBody := `printf '%s\n' "$*" >> "` + argvLog + `"
+if [ "$1" = "models" ]; then
+  cat "` + pickRespFile + `"
+  exit 0
+fi
+if [ "$1" = "metrics" ]; then
+  cat > /dev/null
+  exit 0
+fi
+exit 2`
+		writeFakeBin(t, binDir, "fyr", fyrBody)
+		writeFakeBin(t, binDir, "agy", `echo ok`)
+
+		const pyNoneAndControlTest = `
+import asyncio, importlib.util, json, os, sys
+sys.dont_write_bytecode = True
+lib_path, bin_dir, argv_log, pick_resp = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+fyr_bin = os.path.join(bin_dir, "fyr")
+
+def reset_log():
+    if os.path.exists(argv_log):
+        os.unlink(argv_log)
+
+def read_log():
+    return open(argv_log, "r", encoding="utf-8").read() if os.path.exists(argv_log) else ""
+
+# 1. fyr_home=None must coalesce to "" (never pass --home=None) in both _pick_judge_model and record_orchestration_run.
+open(pick_resp, "w", encoding="utf-8").write(json.dumps({
+    "model": "claude-opus-5-5-high", "reason": "pool ok", "fallback_reason": None, "family": None,
+}))
+reset_log()
+rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": None})
+assert rt["enabled"] is True and rt["model"] == "claude-opus-5-5-high", f"unexpected route: {rt!r}"
+logged = read_log()
+assert "--home" not in logged, f"fyr_home=None passed --home flag: {logged!r}"
+
+reset_log()
+asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": None}, {"id": "run-none"}))
+logged_rec = read_log()
+assert "metrics record-run --json-in" in logged_rec, f"record_orchestration_run did not invoke fyr: {logged_rec!r}"
+assert "--home" not in logged_rec, f"record_orchestration_run passed --home for fyr_home=None: {logged_rec!r}"
+
+# 2. fallback_reason=None and family=None must coalesce to "" so reason is preserved (not literal "None").
+open(pick_resp, "w", encoding="utf-8").write(json.dumps({
+    "model": "gemini-4-carbon-high", "reason": "anthropic quota low", "fallback_reason": None, "family": None,
+}))
+rt_fb = wf.resolve_cross_family_route({"cross_family": True})
+assert rt_fb["enabled"] is False, f"expected fallback route: {rt_fb!r}"
+assert rt_fb["reason"] == "anthropic quota low", f"fallback_reason=None clobbered reason with {rt_fb['reason']!r}"
+
+# 3. model=None must coalesce to "" (never treated as cross-family model "None").
+open(pick_resp, "w", encoding="utf-8").write(json.dumps({
+    "model": None, "reason": "no judge available", "fallback_reason": None, "family": None,
+}))
+rt_none = wf.resolve_cross_family_route({"cross_family": True})
+assert rt_none["enabled"] is False and rt_none["model"] is None and rt_none["reason"] == "no judge available", f"bad model=None route: {rt_none!r}"
+
+# 4. Embedded NUL, LF, and CR in fyr_home must be rejected cleanly before subprocess invocation (no ValueError, no real-home fallback).
+for bad_home in ("/tmp/bad\x00home", "/tmp/bad\nhome", "/tmp/bad\rhome", "/tmp/bad\n"):
+    reset_log()
+    picked, err = wf._pick_judge_model(fyr_bin, "gemini", {"fyr_home": bad_home})
+    assert picked is None and err, f"_pick_judge_model must reject {bad_home!r}, got {(picked, err)!r}"
+    assert read_log() == "", f"_pick_judge_model invoked fyr for bad fyr_home {bad_home!r}: {read_log()!r}"
+
+    reset_log()
+    rt_bad = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": bad_home})
+    assert rt_bad["enabled"] is False and rt_bad["reason"], f"resolve_cross_family_route must fail closed for {bad_home!r}: {rt_bad!r}"
+    assert read_log() == "", f"resolve_cross_family_route invoked fyr for bad fyr_home {bad_home!r}: {read_log()!r}"
+
+    reset_log()
+    asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": bad_home}, {"id": "run-bad"}))
+    assert read_log() == "", f"record_orchestration_run invoked fyr for bad fyr_home {bad_home!r}: {read_log()!r}"
+`
+		cmd := exec.Command("python3", "-B", "-c", pyNoneAndControlTest, absLib, binDir, argvLog, pickRespFile)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": t.TempDir()})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fyr_workflow_lib None/control-char test failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("unquoted YAML/header redaction and prompt-input redaction before fencing", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Direct unit test of _redact_text on YAML/HTTP-header secret shapes and non-secret exclusions.
+		yamlApiKey := "api_" + "key: yaml_key_998877"
+		yamlClientSec := "client_" + "sec" + "ret: yaml_cs_445566"
+		hdrApiKey := "X-API-" + "Key: hdr_key_776655"
+		yamlQuotedPw := "db_pass" + "word: \"yaml_quoted_pw\""
+		yamlSingleTok := "access_tok" + "en: 'yaml_single_tok'"
+		yamlB64Tok := "auth_tok" + "en: base64val1234=="
+		safeTrue := "api_" + "key: true"
+		safeFalse := "client_" + "sec" + "ret: false"
+		safeNull := "access_tok" + "en: null"
+		safeNone := "pass" + "word: none"
+		safeRedacted := "api_" + "key: [REDACTED]"
+		safeQuotedRedacted := "client_" + "sec" + "ret: \"[REDACTED]\""
+		safeCrossLine := "tok" + "en:\nNextLineSafe"
+
+		const pyYamlRedactTest = `
+import ast, re, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+keep = []
+for n in tree.body:
+    if isinstance(n, ast.Assign):
+        names = [t.id for t in n.targets if isinstance(t, ast.Name)]
+        if any(name in ("_PEM_BEG", "_PEM_END", "_PRIV_KEY", "_PEM_OPEN_RE", "_PEM_CLOSE_RE", "_ASSIGN_KEY", "_REDACT_PATTERNS") for name in names):
+            keep.append(n)
+    elif isinstance(n, ast.FunctionDef) and n.name in ("_redact_key_blocks", "_redact_text"):
+        keep.append(n)
+ns = {"re": re}
+exec(compile(ast.Module(body=keep, type_ignores=[]), sys.argv[1], "exec"), ns)
+rt = ns["_redact_text"]
+
+must_redact = [
+    (sys.argv[2], "yaml_key_998877"),
+    (sys.argv[3], "yaml_cs_445566"),
+    (sys.argv[4], "hdr_key_776655"),
+    (sys.argv[5], "yaml_quoted_pw"),
+    (sys.argv[6], "yaml_single_tok"),
+    (sys.argv[7], "base64val1234=="),
+]
+for raw, needle in must_redact:
+    got = rt(raw)
+    assert needle not in got and "[REDACTED]" in got, f"expected {raw!r} redacted, got {got!r}"
+
+must_keep = sys.argv[8:]
+for raw in must_keep:
+    got = rt(raw)
+    assert got == raw, f"over-redacted safe YAML/text {raw!r} -> {got!r}"
+`
+		if out, err := exec.Command(
+			"python3", "-B", "-c", pyYamlRedactTest, absAudit,
+			yamlApiKey, yamlClientSec, hdrApiKey, yamlQuotedPw, yamlSingleTok, yamlB64Tok,
+			safeTrue, safeFalse, safeNull, safeNone, safeRedacted, safeQuotedRedacted, safeCrossLine,
+		).CombinedOutput(); err != nil {
+			t.Fatalf("YAML/header redaction unit test failed: %v\n%s", err, out)
+		}
+
+		// 2. End-to-end prompt-input redaction before fencing (hunters native + headless, disprover native + headless).
+		promptLit := "CORP_PROMPT_LIT_4242"
+		stripeLive := "sk_" + "live_" + "1234567890abcdef1234"
+		pcSecret := "api_" + "key: yaml_pc_112233"
+		snSecret := "client_" + "sec" + "ret: yaml_sn_445566"
+		dpSecret := "api_" + "key: yaml_dp_778899"
+		candSecret := "client_" + "sec" + "ret: yaml_cand_334455"
+		escapedPw := "pass" + "word=\"escaped_pw_9988\""
+
+		candJSON, _ := json.Marshal(sampleCand)
+		hCapFile := filepath.Join(t.TempDir(), "hunter-headless-prompt.txt")
+		agyHunter := `printf '%s' "$2" > "` + hCapFile + `"
+printf '{"conversation_id":"hp1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"code","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"ok"}}\n'`
+		hOpts := newEnv(t, pickClaude, agyHunter)
+		hOpts.mocks = map[string]map[string]any{
+			"explorer": {"group_id": "inv", "agent": "explorer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+		}
+		hRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"project_card":    "Repo card\n" + pcSecret + "\n" + safeNull + "\n" + promptLit,
+			"rejected_digest": "Prev finding " + stripeLive + " " + promptLit,
+			"redact_literals": []string{promptLit},
+			"lens_groups": []map[string]any{
+				{"id": "inv", "agent": "explorer", "lens_files": []string{"lenses/inv.md"}, "scope_note": "Focus: " + snSecret + " " + promptLit},
+				{"id": "code", "agent": "reviewer", "lens_files": []string{"lenses/code.md"}, "scope_note": "Focus: " + snSecret + " " + promptLit},
+			},
+			"cross_family": true,
+			"cwd":          hOpts.workDir,
+			"project_root": hOpts.workDir,
+		}, hOpts)
+		if hRes.Output["status"] != "PASS" || len(hRes.Prompts) != 1 {
+			t.Fatalf("hunters prompt-redaction run failed: status=%v prompts=%d", hRes.Output["status"], len(hRes.Prompts))
+		}
+		hHeadlessRaw, err := os.ReadFile(hCapFile)
+		if err != nil {
+			t.Fatalf("read captured headless hunter prompt: %v", err)
+		}
+		for label, promptText := range map[string]string{
+			"native explorer hunter":   hRes.Prompts[0],
+			"headless reviewer hunter": string(hHeadlessRaw),
+		} {
+			for _, secret := range []string{"yaml_pc_112233", "yaml_sn_445566", stripeLive, promptLit} {
+				if strings.Contains(promptText, secret) {
+					t.Errorf("%s prompt leaked unredacted input %q:\n%s", label, secret, promptText)
+				}
+			}
+			if !strings.Contains(promptText, "[REDACTED]") {
+				t.Errorf("%s prompt missing [REDACTED] marker:\n%s", label, promptText)
+			}
+			if !strings.Contains(promptText, safeNull) {
+				t.Errorf("%s prompt over-redacted safe %q:\n%s", label, safeNull, promptText)
+			}
+		}
+
+		// Disprover prompt redaction (both headless cross-family and native fallback).
+		dirtyCand := map[string]any{
+			"surface":            "surface-3-security",
+			"title":              "Check leak " + promptLit,
+			"proposed_priority":  "P1",
+			"confidence":         90,
+			"effort":             "S",
+			"evidence_authority": "static-read",
+			"evidence_id":        nil,
+			"anchors":            []map[string]any{{"file": "pkg/a.go", "line": 10, "snippet": escapedPw}},
+			"evidence_summary":   candSecret + " " + stripeLive + " " + promptLit,
+			"blast_radius":       "high",
+			"concrete_fix":       "rotate",
+		}
+		verdictJSON, _ := json.Marshal(sampleVerdict)
+		dCapFile := filepath.Join(t.TempDir(), "disprover-headless-prompt.txt")
+		agyDisp := `printf '%s' "$2" > "` + dCapFile + `"
+printf '{"conversation_id":"dp1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"ok"}}\n'`
+		dOpts := newEnv(t, pickClaude, agyDisp)
+		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"project_card":    "Disprover card\n" + dpSecret + "\n" + promptLit,
+			"candidates_json": []any{dirtyCand},
+			"redact_literals": []string{promptLit},
+			"cross_family":    true,
+			"cwd":             dOpts.workDir,
+			"project_root":    dOpts.workDir,
+		}, dOpts)
+		if dRes.Output["status"] != "PASS" {
+			t.Fatalf("headless disprover prompt-redaction status = %v, want PASS", dRes.Output["status"])
+		}
+		dHeadlessRaw, err := os.ReadFile(dCapFile)
+		if err != nil {
+			t.Fatalf("read captured headless disprover prompt: %v", err)
+		}
+
+		dnOpts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		dnOpts.mocks = map[string]map[string]any{
+			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": 0, "summary": "ok"},
+		}
+		dnRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"project_card":    "Disprover card\n" + dpSecret + "\n" + promptLit,
+			"candidates_json": []any{dirtyCand},
+			"redact_literals": []string{promptLit},
+			"cross_family":    true,
+		}, dnOpts)
+		if dnRes.Output["status"] != "PASS" || len(dnRes.Prompts) != 1 {
+			t.Fatalf("native disprover prompt-redaction failed: status=%v prompts=%d", dnRes.Output["status"], len(dnRes.Prompts))
+		}
+		for label, promptText := range map[string]string{
+			"headless disprover": string(dHeadlessRaw),
+			"native disprover":   dnRes.Prompts[0],
+		} {
+			for _, secret := range []string{"yaml_dp_778899", "yaml_cand_334455", "escaped_pw_9988", stripeLive, promptLit} {
+				if strings.Contains(promptText, secret) {
+					t.Errorf("%s prompt leaked unredacted input %q:\n%s", label, secret, promptText)
+				}
+			}
+			if !strings.Contains(promptText, "[REDACTED]") {
+				t.Errorf("%s prompt missing [REDACTED] marker:\n%s", label, promptText)
+			}
 		}
 	})
 

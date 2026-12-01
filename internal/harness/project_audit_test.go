@@ -113,6 +113,11 @@ func initAuditFixtureRepo(t *testing.T) (string, string, []string) {
 
 func makeAuditLedgerJSON(t *testing.T, repo, sha string) string {
 	t.Helper()
+	return makeAuditLedgerWithAnySHAJSON(t, repo, sha)
+}
+
+func makeAuditLedgerWithAnySHAJSON(t *testing.T, repo string, sha any) string {
+	t.Helper()
 	doc := map[string]any{
 		"repo_root":            repo,
 		"last_audited_sha":     sha,
@@ -142,6 +147,11 @@ func makeAuditFindingsJSON(t *testing.T, repo, sha string, findings []map[string
 }
 
 func makeAuditFindingsWithModeJSON(t *testing.T, repo, sha, mode string, findings []map[string]any) string {
+	t.Helper()
+	return makeAuditFindingsWithAnySHAJSON(t, repo, sha, mode, findings)
+}
+
+func makeAuditFindingsWithAnySHAJSON(t *testing.T, repo string, sha any, mode string, findings []map[string]any) string {
 	t.Helper()
 	doc := map[string]any{
 		"repo_root":   repo,
@@ -357,6 +367,9 @@ func TestProjectAuditScriptsBehavior(t *testing.T) {
 	t.Run("diff_and_workflow_mode_sha_validation", func(t *testing.T) { testAuditDiffWorkflowModeSHA(t, scriptDir) })
 	t.Run("anchor_nul_and_oserror_structured_error", func(t *testing.T) { testAuditAnchorNulAndOSError(t, scriptDir) })
 	t.Run("untracked_dir_mutation_detected", func(t *testing.T) { testAuditUntrackedDirMutation(t, scriptDir) })
+	t.Run("full_mode_null_and_stale_sha_rejected", func(t *testing.T) { testAuditFullModeNullAndStaleSHA(t, scriptDir) })
+	t.Run("subdir_root_untracked_mutation_detected", func(t *testing.T) { testAuditSubdirUntrackedMutation(t, scriptDir) })
+	t.Run("write_private_file_atomic_replace", func(t *testing.T) { testProjectAuditWritePrivateFileAtomic(t, scriptDir) })
 }
 
 func testProjectAuditHappyPath(t *testing.T, scriptDir string) {
@@ -1412,6 +1425,184 @@ func testAuditUntrackedDirMutation(t *testing.T, scriptDir string) {
 	}
 	if res := parseValidateResult(t, out); res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "Read-only violation") {
 		t.Fatalf("expected Read-only violation on untracked dir addition, got %+v", res)
+	}
+}
+
+func testAuditFullModeNullAndStaleSHA(t *testing.T, scriptDir string) {
+	repo, shaA, baseEnv := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	stateDir := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, shaA, stateDir, env)
+
+	shaB := commitAuditFixtureChange(t, repo, baseEnv, "README.md", "# Sample v2\n", "second commit")
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	if out, errs, code := runPyAudit(t, env, "", preflight, "--root", repo, "--state-dir", stateDir, "--mode", "full"); code != 0 {
+		t.Fatalf("preflight at commit B exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+
+	failCases := []struct {
+		name      string
+		ledgerSHA any
+		findSHA   any
+		mode      string
+	}{
+		{"null_both_omitted_mode", nil, nil, ""},
+		{"null_both_explicit_full", nil, nil, "full"},
+		{"null_ledger_valid_findings", nil, shaB, "full"},
+		{"valid_ledger_null_findings", shaB, nil, "full"},
+		{"stale_both_explicit_full", shaA, shaA, "full"},
+		{"stale_both_omitted_mode", shaA, shaA, ""},
+	}
+	for _, tc := range failCases {
+		if out, errs, code := runPyAudit(t, env, makeAuditLedgerWithAnySHAJSON(t, repo, tc.ledgerSHA), saveEv,
+			"--root", repo, "--state-dir", stateDir, "--write-state", "coverage-ledger.json"); code != 0 {
+			t.Fatalf("%s: save ledger exit=%d\nstdout=%s\nstderr=%s", tc.name, code, out, errs)
+		}
+		payload := makeAuditFindingsWithAnySHAJSON(t, repo, tc.findSHA, tc.mode, baseValidFindings("return a + b"))
+		if out, errs, code := runPyAudit(t, env, payload, saveEv,
+			"--root", repo, "--state-dir", stateDir, "--write-state", "findings.json"); code != 0 {
+			t.Fatalf("%s: save findings exit=%d\nstdout=%s\nstderr=%s", tc.name, code, out, errs)
+		}
+		out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+		if code != 1 || parseValidateResult(t, out).OK {
+			t.Fatalf("%s: want exit 1 ok:false on git repo, got code=%d\nstdout=%s", tc.name, code, out)
+		}
+	}
+
+	// Matching current HEAD SHA B passes in full mode.
+	if out, errs, code := runPyAudit(t, env, makeAuditLedgerJSON(t, repo, shaB), saveEv,
+		"--root", repo, "--state-dir", stateDir, "--write-state", "coverage-ledger.json"); code != 0 {
+		t.Fatalf("save matching ledger exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, makeAuditFindingsWithModeJSON(t, repo, shaB, "full", baseValidFindings("return a + b")), saveEv,
+		"--root", repo, "--state-dir", stateDir, "--write-state", "findings.json"); code != 0 {
+		t.Fatalf("save matching findings exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("matching HEAD B full mode: want exit 0 ok:true, got code=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+
+	// Non-git repo still allows null last_audited_sha and null audited_sha.
+	assertNonGitNullSHAAllowed(t, scriptDir, env)
+}
+
+func assertNonGitNullSHAAllowed(t *testing.T, scriptDir string, env []string) {
+	t.Helper()
+	nonGit := evalTempDir(t)
+	if err := os.MkdirAll(filepath.Join(nonGit, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sampleSrc := "package sample\n\n// Add returns the sum of two ints.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n"
+	if err := os.WriteFile(filepath.Join(nonGit, "pkg", "sample.go"), []byte(sampleSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := evalTempDir(t)
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	if out, errs, code := runPyAudit(t, env, "", preflight, "--root", nonGit, "--state-dir", stateDir, "--mode", "full"); code != 0 {
+		t.Fatalf("non-git preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, "ok\n", saveEv, "--root", nonGit, "--state-dir", stateDir,
+		"--id", "probe-sample", "--authority", "fixture-test", "--kind", "raw", "--command", "go test ./...", "--head-sha", "unknown"); code != 0 {
+		t.Fatalf("non-git save evidence exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, makeAuditLedgerWithAnySHAJSON(t, nonGit, nil), saveEv,
+		"--root", nonGit, "--state-dir", stateDir, "--write-state", "coverage-ledger.json"); code != 0 {
+		t.Fatalf("non-git save ledger exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, makeAuditFindingsWithAnySHAJSON(t, nonGit, nil, "full", baseValidFindings("return a + b")), saveEv,
+		"--root", nonGit, "--state-dir", stateDir, "--write-state", "findings.json"); code != 0 {
+		t.Fatalf("non-git save findings exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", nonGit, "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("non-git null SHA full mode: want exit 0 ok:true, got code=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+}
+
+func testAuditSubdirUntrackedMutation(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	env := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	subRoot := filepath.Join(repo, "pkg")
+	wipPath := filepath.Join(subRoot, "wip.txt")
+	if err := os.WriteFile(wipPath, []byte("initial subdir wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stateDir := evalTempDir(t)
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	if out, errs, code := runPyAudit(t, env, "", preflight, "--root", subRoot, "--state-dir", stateDir, "--mode", "full"); code != 0 {
+		t.Fatalf("subdir preflight exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, "ok\n", saveEv, "--root", subRoot, "--state-dir", stateDir,
+		"--id", "probe-sample", "--authority", "fixture-test", "--kind", "raw", "--command", "go test ./...", "--head-sha", sha); code != 0 {
+		t.Fatalf("subdir save evidence exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, makeAuditLedgerJSON(t, subRoot, sha), saveEv,
+		"--root", subRoot, "--state-dir", stateDir, "--write-state", "coverage-ledger.json"); code != 0 {
+		t.Fatalf("subdir save ledger exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	findings := baseValidFindings("return a + b")
+	findings[0]["anchors"] = []map[string]any{{"file": "sample.go", "line": 4, "snippet": "return a + b"}}
+	if out, errs, code := runPyAudit(t, env, makeAuditFindingsJSON(t, subRoot, sha, findings), saveEv,
+		"--root", subRoot, "--state-dir", stateDir, "--write-state", "findings.json"); code != 0 {
+		t.Fatalf("subdir save findings exit=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	if out, errs, code := runPyAudit(t, env, "", validate, "--root", subRoot, "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("subdir baseline validate failed: code=%d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+
+	// Mutate pre-existing untracked file inside audited subdir; must be caught!
+	if err := os.WriteFile(wipPath, []byte("mutated subdir wip\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := runPyAudit(t, env, "", validate, "--root", subRoot, "--state-dir", stateDir)
+	if code != 1 {
+		t.Fatalf("subdir untracked file mutation: want exit 1, got %d\nstdout=%s", code, out)
+	}
+	if res := parseValidateResult(t, out); res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "Read-only violation") {
+		t.Fatalf("expected Read-only violation on subdir untracked edit, got %+v", res)
+	}
+}
+
+func testProjectAuditWritePrivateFileAtomic(t *testing.T, scriptDir string) {
+	tmpDir := evalTempDir(t)
+	pyCode := strings.Join([]string{
+		"import os, pathlib, stat, sys",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"d = pathlib.Path(sys.argv[2])",
+		"tgt = d / 'summary.json'",
+		"n1 = p.write_private_file(tgt, 'v1\\n')",
+		"assert n1 == 3 and tgt.read_text() == 'v1\\n'",
+		"st1 = os.stat(tgt)",
+		"assert stat.S_IMODE(st1.st_mode) == 0o600",
+		"n2 = p.write_private_file(tgt, 'v2-updated\\n')",
+		"assert n2 == 11 and tgt.read_text() == 'v2-updated\\n'",
+		"st2 = os.stat(tgt)",
+		"assert stat.S_IMODE(st2.st_mode) == 0o600",
+		"assert st2.st_ino != st1.st_ino, f'expected atomic replace new inode, got same {st1.st_ino}'",
+		"assert sorted(x.name for x in d.iterdir()) == ['summary.json']",
+		"other = d / 'real.txt'",
+		"other.write_text('keep\\n')",
+		"sym = d / 'sym.json'",
+		"sym.symlink_to(other)",
+		"try:",
+		"    p.write_private_file(sym, 'evil\\n')",
+		"    raise SystemExit('expected OSError on symlink')",
+		"except OSError:",
+		"    pass",
+		"assert other.read_text() == 'keep\\n'",
+		"assert not any('.tmp.' in x.name for x in d.iterdir())",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, tmpDir)
+	cmd.Env = auditFixtureEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("write_private_file atomic test failed: %v\n%s", err, out)
 	}
 }
 
