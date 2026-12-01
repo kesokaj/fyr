@@ -12,7 +12,6 @@
 
 ## Backlog
 
-- 2026-12-01 — [operator] Update remote Mac host to `v9.18.0` (`fyr update`, `fyr status`, `TEST-2026-09-04-verify-mac-real-home` per `DEPLOY-remote`).
 - 2026-12-01 — [left: operator] Align `skills/project-audit/scripts/validate_audit.py:1162-1176` `--digest` error filter with `fyr-audit` `_digest_blocking_errors` for missing/symlinked `findings.json` (source: `REVIEW-2026-12-01-0850-preflight-security-v9-18-0-r4-b34fae3a-80a3d1ac`).
 - 2026-12-01 — Implement Wave 2 pure-Go `±2`-line symbol citation verification in `internal/check/` (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8, `ADR-542`).
 - 2026-11-30 — Harden `not_examined` fail-closed validation in `workflows/preflight_gate.py:271-298` (`_validate_stage_result`, `_stage_blocked`) (source: `REVIEW-2026-11-30-1033-preflight-v9-16-2`).
@@ -26,16 +25,9 @@
 
 <!-- fyr:auto-proposals:start -->
 - 2026-12-01 · [harness/proposal] Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
-- 2026-12-01 · [harness/proposal] Fix SessionDigest parser leaking tool headers and User-Agent strings (PROPOSAL-2026-12-01-0807-auto-harness-fix-sessiondigest-parser-leaking-to)
-- 2026-12-01 · [project/proposal] Harden secret redaction across tail truncation, lowercasing, and todo_sync (PROPOSAL-2026-12-01-0411-auto-project-harden-secret-redaction-across-tail)
 - 2026-12-01 · [project/proposal] Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
 - 2026-12-01 · [project/proposal] Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)
-- 2026-12-01 · [harness/proposal] Enforce pre-knee compaction checkpoints and tighter subagent scope (PROPOSAL-2026-12-01-0411-auto-harness-enforce-pre-knee-compaction-checkpo)
-- 2026-12-01 · [harness/proposal] Curb forbidden git add and chained test-commit shell patterns in skills (PROPOSAL-2026-12-01-0411-auto-harness-curb-forbidden-git-add-and-chained)
 - 2026-12-01 · [harness/proposal] Clarify sharded preflight security verdict handling for out-of-shard findings (PROPOSAL-2026-12-01-0411-auto-harness-clarify-sharded-preflight-security)
 - 2026-12-01 · [project/proposal] Standardize non-shell home directory expansion in subprocess callers (PROPOSAL-2026-12-01-0008-auto-project-standardize-non-shell-home-director)
-- 2026-12-01 · [harness/proposal] Enforce ranged reads and consult read-ledger hints across agent turns (PROPOSAL-2026-12-01-0008-auto-harness-enforce-ranged-reads-and-consult-re)
-- 2026-11-30 · [harness/rule] Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)
-- 2026-11-30 · [harness/skill] skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
 - 2026-11-30 · [harness/procedure] Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)
 <!-- fyr:auto-proposals:end -->

@@ -4,6 +4,12 @@
 
 ## 2026-12-01
 
+- 10:22 · [proposal] rejected: skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
+- 10:22 · [proposal] rejected: Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)
+- 10:22 · [proposal] rejected: Enforce ranged reads and consult read-ledger hints across agent turns (PROPOSAL-2026-12-01-0008-auto-harness-enforce-ranged-reads-and-consult-re)
+- 10:22 · [proposal] rejected: Curb forbidden git add and chained test-commit shell patterns in skills (PROPOSAL-2026-12-01-0411-auto-harness-curb-forbidden-git-add-and-chained)
+- 10:22 · [proposal] rejected: Harden secret redaction across tail truncation, lowercasing, and todo_sync (PROPOSAL-2026-12-01-0411-auto-project-harden-secret-redaction-across-tail)
+- 10:22 · [proposal] rejected: Fix SessionDigest parser leaking tool headers and User-Agent strings (PROPOSAL-2026-12-01-0807-auto-harness-fix-sessiondigest-parser-leaking-to)
 - 09:18 · [release] Released v9.18.0 — ADR-542 Dual-Track Audit Architecture (fyr-audit, project-audit, audit_parallel.py) and R1–R4 hardening (CHANGE-2026-12-01-0918-release-v9-18-0)
 - 08:07 · [auto] queued Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
 - 04:11 · [auto] queued Enforce pre-knee compaction checkpoints and tighter subagent scope (PROPOSAL-2026-12-01-0411-auto-harness-enforce-pre-knee-compaction-checkpo)
