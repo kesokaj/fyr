@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/procedure] Stop queueing remote Mac host updates in TODO.md via DEPLOY-remote and ADR-541 memory (PROPOSAL-2026-12-01-2203-dream-project-stop-queueing-remote-mac-host-upda)
+- 2026-12-01 · [project/memory] Run root-package ratchet tests inside Go builder slices before fyr gate (PROPOSAL-2026-12-01-2203-dream-project-run-root-package-ratchet-tests-ins)
+- 2026-12-01 · [project/memory] docs/cli-reference.md is generated from cmd/fyr/help_text.go via tests (PROPOSAL-2026-12-01-2203-dream-project-docs-cli-reference-md-is-generated)
+- 2026-12-01 · [harness/procedure] Account for file line/chunk counts in preflight review sharding and read scope (PROPOSAL-2026-12-01-2203-dream-harness-account-for-file-line-chunk-counts)
 - 2026-12-01 · [project/procedure] Shard preflight review and security workers by line budget as well as file count (PROPOSAL-2026-12-01-2108-dream-project-shard-preflight-review-and-securit)
 - 2026-12-01 · [project/memory] Keep security, redaction, and fingerprint hardening synchronized across all audit scripts (PROPOSAL-2026-12-01-2108-dream-project-keep-security-redaction-and-finger)
 - 2026-12-01 · [project/memory] Check fyr-auto.timer before preflight gates and isolated fyr eval on dave (PROPOSAL-2026-12-01-2108-dream-project-check-fyr-auto-timer-before-prefli)

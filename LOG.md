@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 22:03 · [dream] queued 4 proposals (stop queueing remote mac host updates in todo.md via deploy-remote and adr-541 memory) (PROPOSAL-2026-12-01-2203-dream-project-stop-queueing-remote-mac-host-upda)
 - 21:46 · [release] Released v9.18.3 — Wave 3 stop-hook fallback & split, protected-thread ingest gate, and audit/workflow hardening (CHANGE-2026-12-01-2146-release-v9-18-3)
 - 21:08 · [dream] queued 3 proposals (keep security, redaction, and fingerprint hardening synchronized across all audit scripts) (PROPOSAL-2026-12-01-2108-dream-project-keep-security-redaction-and-finger)
 - 21:01 · [session] Handoff — 2026-12-01 — Post-v9.18.2 Wave 3 Swarm Complete (HANDOFF-2026-12-01-2100-post-v9-18-2-wave-3-swarm-complete)
