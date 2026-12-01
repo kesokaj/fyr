@@ -356,6 +356,8 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("full_mode_null_and_stale_sha_rejected", func(t *testing.T) { testAuditFullModeNullAndStaleSHA(t, scriptDir) })
 	t.Run("subdir_root_untracked_mutation_detected", func(t *testing.T) { testAuditSubdirUntrackedMutation(t, scriptDir) })
 	t.Run("digest_unresolvable_repo_root_structured_error", func(t *testing.T) { testFyrAuditDigestUnresolvableRepoRoot(t, scriptDir) })
+	t.Run("validate_cli_error_envelope_and_tilde_normalization", func(t *testing.T) { testFyrAuditValidateCLIEnvelope(t, scriptDir) })
+	t.Run("validate_redacts_cli_errors_and_results", func(t *testing.T) { testFyrAuditValidateRedactsOutputs(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -1813,5 +1815,220 @@ func testFyrAuditDigestUnresolvableRepoRoot(t *testing.T, scriptDir string) {
 				t.Fatalf("%s: want structured ok=false error, got %+v", tc.name, res)
 			}
 		})
+	}
+}
+
+func assertValidateErrorEnvelope(t *testing.T, label, stdout, stderr string, gotCode, wantCode int, wantSubstr string) map[string]any {
+	t.Helper()
+	if gotCode != wantCode {
+		t.Fatalf("%s: want exit %d, got %d\nstdout=%s\nstderr=%s", label, wantCode, gotCode, stdout, stderr)
+	}
+	if strings.Contains(stdout, "Traceback") || strings.Contains(stderr, "Traceback") {
+		t.Fatalf("%s: leaked Python traceback\nstdout=%s\nstderr=%s", label, stdout, stderr)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+		t.Fatalf("%s: expected JSON envelope, parse err=%v\nraw=%s", label, err, stdout)
+	}
+	okVal, hasOK := obj["ok"].(bool)
+	errStr, hasErr := obj["error"].(string)
+	errCnt, hasCnt := obj["error_count"].(float64)
+	errsVal, hasErrs := obj["errors"].([]any)
+	warnsVal, hasWarns := obj["warnings"].([]any)
+	countsVal, hasCounts := obj["counts"].(map[string]any)
+	if !hasOK || okVal || !hasErr || strings.TrimSpace(errStr) == "" || !hasCnt || int(errCnt) < 1 || !hasErrs || len(errsVal) != int(errCnt) || errsVal[0] != errStr {
+		t.Fatalf("%s: invalid error envelope fields: %s", label, stdout)
+	}
+	if !hasWarns || len(warnsVal) != 0 || !hasCounts || len(countsVal) != 0 {
+		t.Fatalf("%s: want warnings=[] and counts={}, got warnings=%#v counts=%#v\nraw=%s", label, obj["warnings"], obj["counts"], stdout)
+	}
+	if wantSubstr != "" && !strings.Contains(errStr, wantSubstr) {
+		t.Fatalf("%s: error %q missing %q", label, errStr, wantSubstr)
+	}
+	return obj
+}
+
+func testFyrAuditValidateCLIEnvelope(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := envWithKey(envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+	ctrlHomeEnv := envWithKey(cleanEnv, "HOME", tmpHome+"\nctrl")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+
+	// Must-pass baseline: tilde expansion for --root and --home with a valid HOME succeeds.
+	parentEnv := envWithKey(cleanEnv, "HOME", filepath.Dir(repo))
+	tildeRoot := "~/" + filepath.Base(repo)
+	if out, errs, code := runPyAudit(t, parentEnv, "", validate, "--root", tildeRoot, "--home", "~", "--state-dir", stateDir); code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("valid tilde --root/--home failed: code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+
+	cases := []struct {
+		name     string
+		env      []string
+		args     []string
+		wantCode int
+		wantSub  string
+	}{
+		{"invalid_home_tilde_user", cleanEnv, []string{"--root", repo, "--home", "~nosuchuser_fyr_test", "--state-dir", stateDir}, 2, "--home"},
+		{"invalid_home_ctrl_flag", cleanEnv, []string{"--root", repo, "--home", tmpHome + "\nbad", "--state-dir", stateDir}, 2, "--home"},
+		{"invalid_home_ctrl_env", ctrlHomeEnv, []string{"--root", repo, "--state-dir", stateDir}, 2, "HOME"},
+		{"invalid_home_empty_flag", cleanEnv, []string{"--root", repo, "--home", "", "--state-dir", stateDir}, 2, "--home"},
+		{"invalid_root_tilde_user", cleanEnv, []string{"--root", "~nosuchuser_fyr_test", "--state-dir", stateDir}, 1, "--root"},
+		{"invalid_root_tilde_existing_user", cleanEnv, []string{"--root", "~root", "--state-dir", stateDir}, 1, "--root"},
+		{"invalid_root_tilde_user_digest", cleanEnv, []string{"--root", "~nosuchuser_fyr_test", "--state-dir", stateDir, "--digest"}, 1, "--root"},
+		{"invalid_root_ctrl_home", ctrlHomeEnv, []string{"--root", "~/repo", "--state-dir", stateDir}, 1, "--root"},
+		{"invalid_root_ctrl_flag", cleanEnv, []string{"--root", repo + "\nbad", "--state-dir", stateDir}, 1, "--root"},
+		{"invalid_root_blank", cleanEnv, []string{"--root", "   ", "--state-dir", stateDir}, 1, "--root"},
+		{"invalid_redact_missing", cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", filepath.Join(tmpHome, "missing.txt")}, 2, "--redact-file"},
+		{"invalid_redact_tilde_user", cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", "~nosuchuser_fyr_test/redact.txt"}, 2, "--redact-file"},
+		{"invalid_redact_ctrl_home", ctrlHomeEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--redact-file", "~/redact.txt"}, 2, "--redact-file"},
+		{"invalid_state_inside_repo", cleanEnv, []string{"--root", repo, "--state-dir", filepath.Join(repo, "inside")}, 2, "--state-dir"},
+		{"invalid_state_tilde_user", cleanEnv, []string{"--root", repo, "--state-dir", "~nosuchuser_fyr_test/state"}, 2, "--state-dir"},
+		{"invalid_state_ctrl_home", ctrlHomeEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", "~/state"}, 2, "--state-dir"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, errs, code := runPyAudit(t, tc.env, "", validate, tc.args...)
+			assertValidateErrorEnvelope(t, tc.name, out, errs, code, tc.wantCode, tc.wantSub)
+		})
+	}
+	assertFyrAuditTildeUnitAndPFRepoRoot(t, scriptDir, repo, sha, cleanEnv)
+}
+
+func assertFyrAuditTildeUnitAndPFRepoRoot(t *testing.T, scriptDir, repo, sha string, cleanEnv []string) {
+	t.Helper()
+	// Shared _expand_tilde rejects NUL bytes, control chars, ~otheruser, and invalid HOME cleanly.
+	pyTilde := strings.Join([]string{
+		"import os, pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import validate_audit as v",
+		"p, err = v._expand_tilde(sys.argv[2] + '\\x00bad')",
+		"assert p is None and err, f'expected NUL error: {(p, err)!r}'",
+		"p, err = v._expand_tilde('~nosuchuser_fyr_test/sub')",
+		"assert p is None and err, f'expected ~user error: {(p, err)!r}'",
+		"os.environ['HOME'] = '/bad\\x07home'",
+		"p, err = v._expand_tilde('~/sub')",
+		"assert p is None and err, f'expected ctrl HOME error: {(p, err)!r}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyTilde, scriptDir, repo)
+	cmd.Env = cleanEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("_expand_tilde unit check failed: %v\n%s", err, out)
+	}
+
+	// Missing repo_root in preflight-summary.json must fail closed.
+	sd := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sd, cleanEnv)
+	pfPath := filepath.Join(sd, "preflight-summary.json")
+	rawPF, err := os.ReadFile(pfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pf map[string]any
+	if err := json.Unmarshal(rawPF, &pf); err != nil {
+		t.Fatal(err)
+	}
+	delete(pf, "repo_root")
+	mutated, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pfPath, mutated, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "validate_audit.py"), "--root", repo, "--state-dir", sd)
+	if code != 1 || strings.Contains(errs, "Traceback") {
+		t.Fatalf("missing preflight repo_root: want exit 1 without traceback, got code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+	if res := parseValidateResult(t, out); res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), "preflight-summary.json 'repo_root'") {
+		t.Fatalf("missing preflight repo_root: want fail-closed error, got %+v", res)
+	}
+}
+
+func testFyrAuditValidateRedactsOutputs(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := envWithKey(envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+
+	awsKey := "AK" + "IA" + "0123456789ABCDEF"
+	customLit := "ACME_CUSTOM_REDACT_942"
+	rf := filepath.Join(tmpHome, "redact.txt")
+	if err := os.WriteFile(rf, []byte(customLit+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cliCases := []struct {
+		name     string
+		args     []string
+		wantCode int
+		needles  []string
+	}{
+		{"pre_redact_root", []string{"--root", "~nosuchuser/" + awsKey, "--state-dir", stateDir}, 1, []string{awsKey}},
+		{"pre_redact_home", []string{"--root", repo, "--home", "~nosuchuser/" + awsKey, "--state-dir", stateDir}, 2, []string{awsKey}},
+		{"pre_redact_file", []string{"--root", repo, "--state-dir", stateDir, "--redact-file", filepath.Join(tmpHome, awsKey, "missing.txt")}, 2, []string{awsKey}},
+		{"post_redact_state_dir", []string{"--root", repo, "--redact-file", rf, "--state-dir", filepath.Join(repo, awsKey+"-"+customLit)}, 2, []string{awsKey, customLit}},
+	}
+	for _, tc := range cliCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, errs, code := runPyAudit(t, cleanEnv, "", validate, tc.args...)
+			assertValidateErrorEnvelope(t, tc.name, out, errs, code, tc.wantCode, "[REDACTED]")
+			for _, needle := range tc.needles {
+				if strings.Contains(out, needle) {
+					t.Fatalf("%s: leaked unredacted value in stdout:\n%s", tc.name, out)
+				}
+			}
+		})
+	}
+	assertFyrAuditValidateRedactsResults(t, scriptDir, repo, sha, rf, awsKey, customLit, cleanEnv)
+}
+
+func assertFyrAuditValidateRedactsResults(t *testing.T, scriptDir, repo, sha, rf, awsKey, customLit string, cleanEnv []string) {
+	t.Helper()
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	// Normal validation result redacts built-in and custom --redact-file literals in errors.
+	sdNormal := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sdNormal, cleanEnv)
+	badSnippet := "missing " + awsKey + " " + customLit
+	if err := os.WriteFile(filepath.Join(sdNormal, "findings.json"),
+		[]byte(makeAuditFindingsJSON(t, repo, sha, baseValidFindings(badSnippet))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", sdNormal, "--redact-file", rf)
+	if code != 1 || strings.Contains(errs, "Traceback") {
+		t.Fatalf("normal validation redact: want exit 1 without traceback, got code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+	if res := parseValidateResult(t, out); res.OK || !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("normal validation redact: want ok=false with [REDACTED], got %+v\nraw=%s", res, out)
+	}
+	for _, needle := range []string{awsKey, customLit} {
+		if strings.Contains(out, needle) {
+			t.Fatalf("normal validation leaked unredacted value in stdout:\n%s", out)
+		}
+	}
+
+	// --digest blocking error emits consistent envelope and redacts built-in + custom literals.
+	sdDigest := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sdDigest, cleanEnv)
+	badRoot := "~nosuchuser/" + awsKey + "/" + customLit
+	if err := os.WriteFile(filepath.Join(sdDigest, "findings.json"),
+		[]byte(makeAuditFindingsJSON(t, badRoot, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", sdDigest, "--redact-file", rf, "--digest")
+	assertValidateErrorEnvelope(t, "digest_redacted_error", out, errs, code, 1, "")
+	if !strings.Contains(out, "[REDACTED]") {
+		t.Fatalf("--digest error missing [REDACTED] marker:\n%s", out)
+	}
+	for _, needle := range []string{awsKey, customLit} {
+		if strings.Contains(out, needle) || strings.Contains(errs, needle) {
+			t.Fatalf("--digest error leaked unredacted value:\nstdout=%s\nstderr=%s", out, errs)
+		}
 	}
 }

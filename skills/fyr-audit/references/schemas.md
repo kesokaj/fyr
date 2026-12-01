@@ -30,6 +30,12 @@ Exact contract validated by `scripts/validate_audit.py`. Hunters, the Disprover,
 
 *(Required keys per item: non-empty `id` and `agent` in `{"explorer", "reviewer", "security"}`; optional `lens_files` list of strings and `scope_note` string.)*
 
+## Workflow Output Notes (`workflows/audit_parallel.py`)
+
+`workflows/audit_parallel.py` emits a redacted JSON summary for both `"hunters"` and `"disprover"` phases.
+
+- `home_error` *(optional string)*: Present only when `args.fyr_home` or `args.home` fails `normalize_fyr_home` validation. When set, external artifact writes (`agents_dir`) are disabled and the validation message is included at the top level of the workflow output JSON.
+
 ## Phase 2 Hunter Candidate Shape
 
 ```json
@@ -147,3 +153,30 @@ Exact contract validated by `scripts/validate_audit.py`. Hunters, the Disprover,
   "residual_unknowns": ["Explicit list of unexamined runtime paths or caps"]
 }
 ```
+
+## `preflight-summary.json` Required Fields (Fail-Closed)
+
+`scripts/validate_audit.py` enforces read-only workspace verification against `<state_dir>/preflight-summary.json` unless `--skip-fingerprint` is passed:
+
+- `repo_root` *(strictly required non-empty string)*: MUST normalize to the same resolved path as `--root` (fail-closed; missing, empty, non-string, `~otheruser`, control-char/NUL, unresolvable, or mismatched values fail validation).
+- `workspace_fingerprint` *(required object)*: MUST carry boolean `is_git` and no non-empty `error`. When `is_git` is `true`, non-empty `tracked_untracked_sha256` and `untracked_contents_sha256` are required, plus `worktree_diff_sha256` whenever `head_sha` is set.
+
+## `validate_audit.py` JSON Envelope
+
+All validation failures and CLI errors (`--root`, `--home`, `--redact-file`, `--state-dir`, and `--digest` blocking errors) emit a consistent JSON envelope on stdout without Python tracebacks:
+
+```json
+{
+  "ok": false,
+  "error": "<first error message>",
+  "error_count": 1,
+  "errors": ["<error messages>"],
+  "warnings": [],
+  "counts": {}
+}
+```
+
+- Passing runs (`ok: true`, exit `0`) emit `ok`, `error_count` (`0`), `errors` (`[]`), `warnings`, and `counts` (omitting `error`).
+- Exit codes: `0` pass; `1` validation, `--digest`, or `--root` failure; `2` CLI configuration or ADR-505 confinement error (`--home`, `--redact-file`, `--state-dir`).
+- Path normalization for `--root`, `--home`, and JSON `repo_root` shares one `_expand_tilde` and path-normalization helper that rejects `~otheruser` expansion, ASCII control characters/NUL bytes, and unset or invalid `HOME`.
+- Every emitted JSON payload (CLI errors, validation results, and `--digest` output) is passed through `audit_guard.redact_obj` (built-in secret patterns before `--redact-file` loads; merged built-in and `--redact-file` fixed literals afterward).

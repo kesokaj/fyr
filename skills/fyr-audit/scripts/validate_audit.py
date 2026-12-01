@@ -171,65 +171,86 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
   return None, ev_kind
 
 
-def _resolve_home_dir(raw_home: str | None) -> tuple[Path | None, str | None]:
-  def _valid_env_home() -> tuple[str | None, str | None]:
-    env_home = os.environ.get("HOME", "")
-    if any(ch in env_home for ch in ("\x00", "\r", "\n")):
-      return None, "Invalid HOME environment variable"
-    stripped_env = env_home.strip()
-    if not stripped_env:
-      return None, "HOME is unset or empty"
-    if stripped_env.startswith("-"):
-      return None, f"Invalid HOME {env_home!r}"
-    return stripped_env, None
+def _has_control_chars(value: str) -> bool:
+  return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
 
-  if raw_home is not None and raw_home != "":
-    if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
-      return None, f"Invalid --home {raw_home!r}: contains control character"
-    stripped = raw_home.strip()
-    if not stripped or stripped.startswith("-"):
-      return None, f"Invalid --home {raw_home!r}"
-    if stripped.startswith("~") and stripped != "~" and not stripped.startswith(("~/", "~" + os.sep)):
-      return None, f"Invalid --home {raw_home!r}: ~user expansion is disallowed"
-    if stripped == "~" or stripped.startswith(("~/", "~" + os.sep)):
-      env_home, err = _valid_env_home()
-      if err or env_home is None:
-        return None, f"Invalid --home {raw_home!r}: {err}"
-      rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
-      cand = Path(env_home) / rest if rest else Path(env_home)
-    else:
-      cand = Path(stripped)
+
+def _valid_env_home() -> tuple[str | None, str | None]:
+  env_home = os.environ.get("HOME", "")
+  if _has_control_chars(env_home):
+    return None, "Invalid HOME environment variable"
+  stripped_env = env_home.strip()
+  if not stripped_env:
+    return None, "HOME is unset or empty"
+  if stripped_env.startswith(("-", "~")):
+    return None, f"Invalid HOME {env_home!r}"
+  return stripped_env, None
+
+
+def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
+  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
+  if _has_control_chars(raw_path):
+    return None, "contains control character"
+  stripped = raw_path.strip()
+  if not stripped:
+    return None, "path is empty"
+  if stripped.startswith("~"):
+    if stripped != "~" and not stripped.startswith(("~/", "~" + os.sep)):
+      return None, "~user expansion is disallowed"
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, err or "HOME is unset or empty"
+    rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
+    return (Path(env_home) / rest if rest else Path(env_home)), None
+  return Path(stripped), None
+
+
+def _normalize_path(
+    raw_path: str, *, reject_leading_dash: bool = False
+) -> tuple[Path | None, str | None]:
+  cand, err = _expand_tilde(raw_path)
+  if err or cand is None:
+    return None, err or "invalid path"
+  if reject_leading_dash and raw_path.strip().startswith("-"):
+    return None, "must not start with '-'"
+  try:
+    return cand.resolve(), None
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, str(exc)
+
+
+def _resolve_root_dir(raw_root: str) -> tuple[Path | None, str | None]:
+  resolved, err = _normalize_path(raw_root)
+  if err or resolved is None:
+    return None, f"Invalid --root {raw_root!r}: {err}"
+  return resolved, None
+
+
+def _resolve_home_dir(raw_home: str | None) -> tuple[Path | None, str | None]:
+  if raw_home is not None:
+    resolved, err = _normalize_path(raw_home, reject_leading_dash=True)
+    if err or resolved is None:
+      return None, f"Invalid --home {raw_home!r}: {err}"
   else:
     env_home, err = _valid_env_home()
     if err or env_home is None:
       return None, f"Invalid --home: {err}"
-    cand = Path(env_home)
-  try:
-    resolved = cand.resolve()
-  except (OSError, ValueError, RuntimeError) as exc:
-    return None, f"Invalid --home {raw_home!r}: {exc}"
+    resolved, err = _normalize_path(env_home, reject_leading_dash=True)
+    if err or resolved is None:
+      return None, f"Invalid --home: {err}"
   if resolved == Path(resolved.anchor):
-    return None, f"Invalid --home {raw_home!r}: cannot be filesystem root"
+    label = f"Invalid --home {raw_home!r}" if raw_home is not None else "Invalid --home"
+    return None, f"{label}: cannot be filesystem root"
   return resolved, None
 
 
 def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
   if not isinstance(raw_root, str) or not raw_root.strip():
     return f"{label} 'repo_root' must be a non-empty string"
-  stripped = raw_root.strip()
-  if any(ch in raw_root for ch in ("\x00", "\r", "\n")) or (
-      stripped.startswith("~") and stripped != "~" and not stripped.startswith(("~/", "~" + os.sep))
-  ):
-    return f"{label} invalid repo_root={raw_root!r}: disallowed characters or ~user expansion"
+  parsed, err = _normalize_path(raw_root)
+  if err or parsed is None:
+    return f"{label} invalid repo_root={raw_root!r}: {err}"
   try:
-    if stripped == "~" or stripped.startswith(("~/", "~" + os.sep)):
-      env_home = os.environ.get("HOME", "")
-      if any(ch in env_home for ch in ("\x00", "\r", "\n")) or not env_home.strip():
-        return f"{label} invalid repo_root={raw_root!r}: HOME is unset or empty"
-      rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
-      parsed = (Path(env_home.strip()) / rest if rest else Path(env_home.strip())).resolve()
-    else:
-      parsed = Path(stripped).resolve()
     expected = root.resolve()
   except (OSError, ValueError, RuntimeError) as exc:
     return f"{label} invalid repo_root={raw_root!r}: {exc}"
@@ -846,15 +867,83 @@ def print_digest(
   out: dict[str, Any] = {"digest": lines, "rejected": rejected}
   if prev_lines:
     out["previous_findings"] = prev_lines
-  print(json.dumps(audit_guard.redact_obj(out, patterns), indent=2))
+  _emit_json(out, patterns, indent=2)
 
 
-def main() -> int:
-  os.umask(0o077)
+def _error_envelope(
+    errors: list[str],
+    warnings: list[str] | None = None,
+    counts: dict[str, int] | None = None,
+) -> dict[str, Any]:
+  return {
+      "ok": False,
+      "error": errors[0] if errors else "Validation failed",
+      "error_count": len(errors),
+      "errors": errors,
+      "warnings": [] if warnings is None else warnings,
+      "counts": {} if counts is None else counts,
+  }
+
+
+def _emit_json(
+    payload: dict[str, Any],
+    patterns: list[re.Pattern[str]],
+    *,
+    indent: int | None = None,
+) -> None:
+  print(json.dumps(audit_guard.redact_obj(payload, patterns), indent=indent))
+
+
+def _prepare_redact_patterns(
+    raw_redact_file: str | None,
+) -> tuple[list[re.Pattern[str]] | None, Path | None, str | None]:
+  if raw_redact_file is None:
+    return list(audit_guard.BUILTIN_REDACT_PATTERNS), None, None
+  expanded, err = _expand_tilde(raw_redact_file)
+  if err or expanded is None:
+    return None, None, f"Invalid --redact-file {raw_redact_file!r}: {err}"
+  try:
+    return audit_guard.load_redact_patterns(str(expanded))
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid --redact-file {raw_redact_file!r}: {exc}"
+
+
+def _resolve_state_dir(
+    args: argparse.Namespace,
+    root: Path,
+    home_dir: Path,
+    git_top: Path | None,
+) -> tuple[Path | None, str | None]:
+  if args.state_dir is not None:
+    raw_state_dir = args.state_dir
+  elif os.environ.get("FYR_AUDIT_STATE_DIR"):
+    raw_state_dir = os.environ["FYR_AUDIT_STATE_DIR"]
+  else:
+    raw_state_dir = str(default_state_dir(root, home_dir))
+  expanded, err = _expand_tilde(raw_state_dir)
+  if err or expanded is None:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {err}"
+  try:
+    return audit_guard.validate_state_dir(
+        str(expanded),
+        home_dir,
+        root=root,
+        git_top=git_top,
+        explicit_home=bool(args.home),
+    )
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
+
+
+def _parse_args() -> argparse.Namespace:
   parser = argparse.ArgumentParser(description="Validate fyr-audit JSON artifacts")
   parser.add_argument("--root", required=True, help="Audited repository root")
   parser.add_argument("--state-dir", default=None, help="Audit state directory")
-  parser.add_argument("--home", default=None, help="Optional home directory for default state-dir derivation")
+  parser.add_argument(
+      "--home",
+      default=None,
+      help="Optional home directory for default state-dir derivation",
+  )
   parser.add_argument(
       "--redact-file",
       default=None,
@@ -870,46 +959,17 @@ def main() -> int:
       action="store_true",
       help="Print compact findings + rejected digest instead of validation JSON",
   )
-  args = parser.parse_args()
+  return parser.parse_args()
 
-  try:
-    root = Path(args.root).expanduser().resolve()
-  except (OSError, ValueError, RuntimeError) as exc:
-    msg = f"Invalid --root {args.root!r}: {exc}"
-    print(json.dumps({
-        "ok": False,
-        "error": msg,
-        "error_count": 1,
-        "errors": [msg],
-        "warnings": [],
-        "counts": {},
-    }))
-    return 1
-  home_dir, home_err = _resolve_home_dir(args.home)
-  if home_err or home_dir is None:
-    msg = home_err or f"Invalid --home {args.home!r}"
-    print(json.dumps({"ok": False, "error": msg, "error_count": 1, "errors": [msg]}))
-    return 2
-  patterns, redact_resolved, redact_err = audit_guard.load_redact_patterns(args.redact_file)
-  if redact_err or patterns is None:
-    print(json.dumps({"error": redact_err or "Invalid --redact-file"}))
-    return 2
 
-  if args.state_dir:
-    raw_state_dir = args.state_dir
-  elif os.environ.get("FYR_AUDIT_STATE_DIR"):
-    raw_state_dir = os.environ["FYR_AUDIT_STATE_DIR"]
-  else:
-    raw_state_dir = str(default_state_dir(root, home_dir))
-
-  git_top = audit_guard.detect_git_top(root) if root.is_dir() else None
-  state_dir, state_err = audit_guard.validate_state_dir(
-      raw_state_dir, home_dir, root=root, git_top=git_top, explicit_home=bool(args.home)
-  )
-  if state_err or state_dir is None:
-    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
-    return 2
-
+def _run_validation_checks(
+    root: Path,
+    state_dir: Path,
+    git_top: Path | None,
+    skip_fingerprint: bool,
+    patterns: list[re.Pattern[str]],
+    redact_resolved: Path | None,
+) -> tuple[list[str], list[str], list[str], dict[str, int], dict[str, Any] | None]:
   ledger_errors, surface_ids, ledger_sha = validate_ledger(
       root, state_dir / "coverage-ledger.json"
   )
@@ -918,28 +978,54 @@ def main() -> int:
   )
   fp_errors, fp_warnings = (
       ([], [])
-      if args.skip_fingerprint
+      if skip_fingerprint
       else verify_readonly_fingerprint(
           root, state_dir, state_dir / "coverage-ledger.json", git_top=git_top
       )
   )
   redact_errors = scan_state_dir_redaction(state_dir, patterns, redact_resolved)
+  all_errors = ledger_errors + finding_errors + fp_errors + redact_errors
+  all_warnings = finding_warnings + fp_warnings
+  return all_errors, all_warnings, redact_errors, counts, findings_data
 
+
+def main() -> int:
+  os.umask(0o077)
+  args = _parse_args()
+  builtin_patterns = audit_guard.BUILTIN_REDACT_PATTERNS
+
+  root, root_err = _resolve_root_dir(args.root)
+  if root_err or root is None:
+    _emit_json(_error_envelope([root_err or f"Invalid --root {args.root!r}"]), builtin_patterns)
+    return 1
+
+  home_dir, home_err = _resolve_home_dir(args.home)
+  if home_err or home_dir is None:
+    _emit_json(_error_envelope([home_err or f"Invalid --home {args.home!r}"]), builtin_patterns)
+    return 2
+
+  patterns, redact_resolved, redact_err = _prepare_redact_patterns(args.redact_file)
+  if redact_err or patterns is None:
+    _emit_json(_error_envelope([redact_err or "Invalid --redact-file"]), builtin_patterns)
+    return 2
+
+  git_top = audit_guard.detect_git_top(root) if root.is_dir() else None
+  state_dir, state_err = _resolve_state_dir(args, root, home_dir, git_top)
+  if state_err or state_dir is None:
+    _emit_json(_error_envelope([state_err or "Invalid --state-dir"]), patterns)
+    return 2
+
+  all_errors, all_warnings, redact_errors, counts, findings_data = _run_validation_checks(
+      root, state_dir, git_top, args.skip_fingerprint, patterns, redact_resolved
+  )
   if args.digest:
     digest_errors = _digest_blocking_errors(root, state_dir, findings_data, redact_errors)
     if digest_errors:
-      print(json.dumps({
-          "ok": False,
-          "error": digest_errors[0],
-          "error_count": len(digest_errors),
-          "errors": digest_errors,
-      }, indent=2))
+      _emit_json(_error_envelope(digest_errors), patterns, indent=2)
       return 1
     print_digest(findings_data, patterns)
     return 0
 
-  all_errors = ledger_errors + finding_errors + fp_errors + redact_errors
-  all_warnings = finding_warnings + fp_warnings
   result: dict[str, Any] = {
       "ok": len(all_errors) == 0,
       "counts": counts,
@@ -949,7 +1035,7 @@ def main() -> int:
   }
   if all_errors:
     result["error"] = all_errors[0]
-  print(json.dumps(result, indent=2))
+  _emit_json(result, patterns, indent=2)
   return 0 if result["ok"] else 1
 
 
