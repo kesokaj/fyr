@@ -658,3 +658,220 @@ func TestHandlePreInvocationStoreDegradedZeroIndexed(t *testing.T) {
 		t.Fatalf("InvocationNum=2 output = %q, want empty without STORE_DEGRADED", out2.String())
 	}
 }
+
+type stopStampMockDB struct {
+	mu           sync.Mutex
+	roles        map[string]string
+	readRows     map[string][][3]any // convID -> {resolved_path, start_line, sha256}
+	totalReads   int
+	sentinels    map[string]bool
+	sentinelHits int
+}
+
+func newStopStampMockDB(t *testing.T, m *stopStampMockDB) *sql.DB {
+	t.Helper()
+	if m.roles == nil {
+		m.roles = map[string]string{}
+	}
+	if m.readRows == nil {
+		m.readRows = map[string][][3]any{}
+	}
+	if m.sentinels == nil {
+		m.sentinels = map[string]bool{}
+	}
+	db := sql.OpenDB(m)
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func (m *stopStampMockDB) Connect(context.Context) (driver.Conn, error) { return m, nil }
+func (m *stopStampMockDB) Driver() driver.Driver                        { return nil }
+func (m *stopStampMockDB) Prepare(string) (driver.Stmt, error)          { return nil, errors.New("unused") }
+func (m *stopStampMockDB) Close() error                                 { return nil }
+func (m *stopStampMockDB) Begin() (driver.Tx, error)                    { return nil, errors.New("unused") }
+
+func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case strings.Contains(query, "COALESCE(agent_role") && len(args) >= 1:
+		role, ok := m.roles[fmt.Sprint(args[0].Value)]
+		if !ok {
+			return &hookSQLRows{}, nil
+		}
+		return &hookSQLRows{rows: [][]driver.Value{{role}}}, nil
+	case strings.Contains(query, "SELECT COUNT(*) FROM read_ledger"):
+		return &hookSQLRows{rows: [][]driver.Value{{int64(m.totalReads)}}}, nil
+	case strings.Contains(query, "SELECT resolved_path, start_line, sha256 FROM read_ledger") && len(args) >= 1:
+		entries := m.readRows[fmt.Sprint(args[0].Value)]
+		rows := make([][]driver.Value, 0, len(entries))
+		for _, e := range entries {
+			rows = append(rows, []driver.Value{e[0], e[1], e[2]})
+		}
+		return &stopStampMultiRows{cols: []string{"resolved_path", "start_line", "sha256"}, rows: rows}, nil
+	case strings.Contains(query, "SELECT generation_id, turn_count FROM session_meta"):
+		return &stopStampMultiRows{cols: []string{"generation_id", "turn_count"}, rows: [][]driver.Value{{int64(0), int64(1)}}}, nil
+	case strings.Contains(query, "FROM read_ledger") && len(args) >= 3:
+		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
+		if m.sentinels[key] {
+			return &hookSQLRows{rows: [][]driver.Value{{int64(1)}}}, nil
+		}
+		return &hookSQLRows{}, nil
+	}
+	return &hookSQLRows{}, nil
+}
+
+func (m *stopStampMockDB) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
+		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
+		m.sentinels[key] = true
+		m.sentinelHits++
+	}
+	return driver.RowsAffected(1), nil
+}
+
+type stopStampMultiRows struct {
+	cols []string
+	rows [][]driver.Value
+	idx  int
+}
+
+func (r *stopStampMultiRows) Columns() []string { return r.cols }
+func (r *stopStampMultiRows) Close() error      { return nil }
+func (r *stopStampMultiRows) Next(dest []driver.Value) error {
+	if r.idx >= len(r.rows) {
+		return io.EOF
+	}
+	copy(dest, r.rows[r.idx])
+	r.idx++
+	return nil
+}
+
+func initDirtyGoRepoForStopTest(t *testing.T) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbFile := filepath.Join(dir, ".agents", "scratch", "search.db")
+	if err := os.MkdirAll(filepath.Dir(dbFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbFile, []byte("mock-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, dbFile
+}
+
+func runStopHookDecision(t *testing.T, ctx context.Context, d Deps, home, dir string, in HookInput) HookDecisionOutput {
+	t.Helper()
+	var out bytes.Buffer
+	if err := handleStopHook(ctx, d, Options{Home: home}, dir, in, &out); err != nil {
+		t.Fatalf("handleStopHook: %v", err)
+	}
+	var dec HookDecisionOutput
+	if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+		t.Fatalf("unmarshal stop decision %q: %v", out.String(), err)
+	}
+	return dec
+}
+
+func TestStopHookAuditSubagentBypassAndWriteDedup(t *testing.T) {
+	t.Parallel()
+	dir, dbFile := initDirtyGoRepoForStopTest(t)
+	home := t.TempDir()
+	auditRoles := []string{"reviewer", "security", "explorer", "research", "dreamer", "verifier"}
+
+	// 1. Audit roles supplied via ctx hookSubagentMeta bypass verify stamp even with no ledger DB.
+	for _, role := range auditRoles {
+		ctx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: role, ParentConversationID: "parent-1"})
+		dec := runStopHookDecision(t, ctx, Deps{}, home, dir, HookInput{ConversationID: "conv-ctx-" + role})
+		if dec.Decision != "allow" || strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("ctx audit role %q blocked on dirty Go tree: %+v", role, dec)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(stopNudgeStampRel))); !os.IsNotExist(err) {
+		t.Errorf("audit subagent Stop created stop-nudge.stamp unexpectedly")
+	}
+
+	// 2. Audit roles stored in session_meta.agent_role bypass when read_ledger is empty OR
+	// when another session mutated a Go file the audit subagent read.
+	mock := &stopStampMockDB{
+		roles: map[string]string{
+			"conv-main":     "main",
+			"conv-builder":  "builder",
+			"conv-wf-build": "workflow-builder-1",
+			"conv-rev-mut":  "reviewer",
+		},
+		readRows: map[string][][3]any{
+			"conv-rev-mut": {{filepath.Join(dir, "main.go"), int64(1), "stale-sha-before-other-session-edit"}},
+		},
+	}
+	for _, role := range auditRoles {
+		mock.roles["conv-db-"+role] = role
+	}
+	db := newStopStampMockDB(t, mock)
+	deps := Deps{
+		ProjectDB: func(string) string { return dbFile },
+		OpenLedgerStore: func(string) (*Store, string, error) {
+			return &Store{SQLDB: db, CloseFn: func() error { return nil }}, dir, nil
+		},
+		RelPathInRepo: func(root, p string) string {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return ""
+			}
+			return filepath.ToSlash(rel)
+		},
+	}
+	for _, role := range auditRoles {
+		dec := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-db-" + role})
+		if dec.Decision != "allow" || strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("session_meta audit role %q (empty read_ledger) blocked: %+v", role, dec)
+		}
+	}
+	mock.totalReads = 1
+	if dec := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-rev-mut"}); dec.Decision != "allow" {
+		t.Errorf("reviewer with externally mutated read_ledger file blocked: %+v", dec)
+	}
+
+	// 3. Write-capable (builder, workflow-builder-1) and main sessions still fire once, then deduplicate.
+	mock.totalReads = 0
+	for _, tc := range []struct {
+		name   string
+		convID string
+		ctx    context.Context
+	}{
+		{"main", "conv-main", context.Background()},
+		{"builder-db", "conv-builder", context.Background()},
+		{"workflow-builder-db", "conv-wf-build", context.Background()},
+		{"builder-ctx", "conv-builder-ctx", withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: "builder", ParentConversationID: "parent-1"})},
+	} {
+		d1 := runStopHookDecision(t, tc.ctx, deps, home, dir, HookInput{ConversationID: tc.convID})
+		if d1.Decision != "continue" || !strings.Contains(d1.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("%s 1st Stop = %+v, want continue + [VERIFY_STAMP]", tc.name, d1)
+		}
+		d2 := runStopHookDecision(t, tc.ctx, deps, home, dir, HookInput{ConversationID: tc.convID})
+		if d2.Decision != "allow" {
+			t.Errorf("%s 2nd Stop = %+v, want allow (single-fire dedup)", tc.name, d2)
+		}
+	}
+
+	// 4. Fallback stamp-file single-fire deduplication without ledger DB stays intact for main.
+	dFile1 := runStopHookDecision(t, context.Background(), Deps{}, home, dir, HookInput{ConversationID: "conv-file-main"})
+	if dFile1.Decision != "continue" || !strings.Contains(dFile1.Reason, "[VERIFY_STAMP]") {
+		t.Fatalf("main fallback 1st Stop = %+v, want continue + [VERIFY_STAMP]", dFile1)
+	}
+	dFile2 := runStopHookDecision(t, context.Background(), Deps{}, home, dir, HookInput{ConversationID: "conv-file-main"})
+	if dFile2.Decision != "allow" {
+		t.Fatalf("main fallback 2nd Stop = %+v, want allow", dFile2)
+	}
+}

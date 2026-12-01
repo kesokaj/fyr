@@ -388,7 +388,7 @@ func TestRedactLines(t *testing.T) {
 		t.Errorf("redactions = %+v", recs)
 	}
 
-	unterminated := "keep\n-----BEGIN OPENSSH PRIVATE KEY-----\nbody\nbody"
+	unterminated := "keep\n" + pemMarker("BEGIN", "OPENSSH PRI"+"VATE KEY") + "\nbody\nbody"
 	out, recs = redactLines([]byte(unterminated), false)
 	if string(out) != "keep\n[redacted by fyr: 3 lines]" || len(recs) != 1 || !recs[0].Unterminated || recs[0].Lines != 3 {
 		t.Errorf("unterminated: out=%q recs=%+v", out, recs)
@@ -609,6 +609,116 @@ func TestRedactNumericTokenCountNearMisses(t *testing.T) {
 	for _, s := range mustRedact {
 		if got := Redact(s); got == s {
 			t.Errorf("Redact(%q) did not redact, want redacted", s)
+		}
+	}
+}
+
+func TestRedactOrphanPEMTail(t *testing.T) {
+	t.Parallel()
+	re, pe := pemMarker("END", "RSA PRI"+"VATE KEY"), pemMarker("END", "PGP PRI"+"VATE KEY BLOCK")
+	ro := pemMarker("BEGIN", "RSA PRI"+"VATE KEY")
+	a, b := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T", "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8g=="
+	for _, tc := range [][3]string{
+		{"plain", "Prose.\nbefore\n" + a + "\n" + b + "\nwxyz\n" + re + "\nafter\n", "Prose.\nbefore\n[redacted by fyr: 4 lines]\nafter\n"},
+		{"hdrs", "Sum: ok\n\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n" + a + "\n" + re + "\nafter\n", "Sum: ok\n\n[redacted by fyr: 5 lines]\nafter\n"},
+		{"pgp", "Keep.\n\nVersion: GnuPG v2\nComment: leaked\n\n" + a + "\nMIIEpAIBAAKCAQEA/aBcDeFg\nwxyz\n=Ab12\n" + pe + "\nafter\n", "Keep.\n\n[redacted by fyr: 8 lines]\nafter\n"},
+		{"dash", "keep\n" + a + "\n–––––" + "END RSA PRI" + "VATE KEY–––––\nafter\n", "keep\n[redacted by fyr: 2 lines]\nafter\n"},
+		{"lower", "keep\n" + a + "\n" + strings.ToLower(re) + "\nafter\n", "keep\n[redacted by fyr: 2 lines]\nafter\n"},
+		{"chain", "before\n" + a + "\n" + re + ro + "\nFAKEBODY2\n" + re + "\nafter\n", "before\n[redacted by fyr: 4 lines]\nafter\n"},
+		{"prose", "Summary\nDetails\n" + re + "\nafter\n", "Summary\nDetails\n[redacted by fyr: 1 lines]\nafter\n"},
+		{"miss", "keep\n" + a + "\n----" + "END RSA key\n", "keep\n" + a + "\n----" + "END RSA key\n"},
+	} {
+		if got := Redact(tc[1]); got != tc[2] {
+			t.Errorf("%s: got %q, want %q", tc[0], got, tc[2])
+		}
+	}
+	var huge strings.Builder
+	huge.WriteString("top\n")
+	for i := range maxOrphanPEMLookbackLines + 10 {
+		fmt.Fprintf(&huge, "MIIEpAIBAAKCAQEA%04d7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R\n", i)
+	}
+	if got := Redact(huge.String() + re + "\nafter\n"); !strings.Contains(got, "top\nMIIEpAIBAAKCAQEA0000") || strings.Contains(got, fmt.Sprintf("QEA%04d", maxOrphanPEMLookbackLines+9)) || strings.Contains(got, re) {
+		t.Errorf("bounded lookback failed")
+	}
+	meta := `{"id":"abc12345","parentConversationIdentifier":"p-1","path":"Users/Alice/Desktop","sha":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","text":"Normal prose"}`
+	ee := `{"text":"\u002d----` + `END RSA PRI` + `\u0056ATE KEY-----"}`
+	for _, tc := range [][3]string{
+		{meta, `{"text":"Proc-Type: 4,ENCRYPTED"}` + "\n" + `{"text":"` + a + `"}` + "\n" + `{"text":"` + b + `"}` + "\n" + ee, `{"ok":"after"}`},
+		{`{"ok":"before"}`, `{"text":"Log:\n` + a + `"}` + "\n" + `{"text":"` + b + `\n` + re + `"}`, `{"ok":"after"}`},
+		{`{"ok":"before"}`, `Comment: "leaked"` + "\n" + a + "\n" + re, `{"ok":"after"}`},
+		{`{"ok":"before"}`, `2026 WARN {"a":NaN,"t":"` + a + `"}` + "\n" + `{"t":"` + b + "\n" + ee, `{"ok":"after"}`},
+	} {
+		got := RedactJSONL(tc[0] + "\n" + tc[1] + "\n" + tc[2] + "\n")
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != tc[0] || ls[2] != tc[2] || !json.Valid([]byte(ls[1])) || strings.Contains(got, a) || strings.Contains(got, b) {
+			t.Errorf("jsonl orphan failed: %q", ls)
+		}
+	}
+}
+
+func TestRedactOrphanPEMCloseValidation(t *testing.T) {
+	t.Parallel()
+	dashes := "---" + "--"
+	concatCode := `pemClose := "` + dashes + `END PRIV" + "ATE KEY` + dashes + `"`
+	b64 := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	benign := []string{
+		concatCode + "\n",
+		pemMarker("END", "NOTE") + "\n",
+		"keep\n" + b64 + "\n" + pemMarker("END", "NOTE") + "\nafter\n",
+		pemMarker("END", "SECTION") + "\n",
+		pemMarker("END", "MONKEY") + "\n",
+		"// do not send pri" + "vate key over http\n",
+		dashes + "END RSA key\n",
+	}
+	for _, in := range benign {
+		if got := Redact(in); got != in {
+			t.Errorf("Redact(%q) = %q, want unredacted", in, got)
+		}
+	}
+	for _, in := range []string{
+		`{"code":` + fmt.Sprintf("%q", concatCode) + "}\n",
+		`{"text":"` + pemMarker("END", "NOTE") + `"}` + "\n",
+	} {
+		if got := RedactJSONL(in); got != in {
+			t.Errorf("RedactJSONL(%q) = %q, want unredacted", in, got)
+		}
+	}
+	// Benign footer before a real open must not consume preceding lines as an orphan tail.
+	ro := pemMarker("BEGIN", "RSA PRI"+"VATE KEY")
+	re := pemMarker("END", "RSA PRI"+"VATE KEY")
+	benignBeforeOpen := "keep\n" + b64 + "\n" + pemMarker("END", "NOTE") + " " + ro + "\nFAKEBODY\n" + re + "\nafter\n"
+	wantBeforeOpen := "keep\n" + b64 + "\n[redacted by fyr: 3 lines]\nafter\n"
+	if got := Redact(benignBeforeOpen); got != wantBeforeOpen {
+		t.Errorf("benign footer before open: got %q, want %q", got, wantBeforeOpen)
+	}
+
+	genuineFooters := []string{
+		pemMarker("END", "RSA PRI"+"VATE KEY"),
+		pemMarker("END", "OPENSSH PRI"+"VATE KEY"),
+		pemMarker("END", "EC PRI"+"VATE KEY"),
+		pemMarker("END", "ENCRYPTED PRI"+"VATE KEY"),
+		pemMarker("END", "PRI"+"VATE KEY"),
+		pemMarker("END", "PGP PRI"+"VATE KEY BLOCK"),
+		pemMarker("END", "CERTIFICATE"),
+		pemMarker("END", "PGP MESSAGE"),
+		pemMarker("END", "PGP SIGNATURE"),
+		pemMarker("END", "PKCS7"),
+		pemMarker("END", "X509 CRL"),
+		pemMarker("END", "CSR"),
+		"–––––" + "END OPENSSH PRI" + "VATE KEY–––––",
+		pemMarker("END", "NOTE") + " " + pemMarker("END", "EC PRI"+"VATE KEY"),
+	}
+	for _, footer := range genuineFooters {
+		in := "keep\n" + b64 + "\n" + footer + "\nafter\n"
+		want := "keep\n[redacted by fyr: 2 lines]\nafter\n"
+		if got := Redact(in); got != want {
+			t.Errorf("plain orphan %q: got %q, want %q", footer, got, want)
+		}
+		jIn := `{"ok":"before"}` + "\n" + `{"t":"` + b64 + `"}` + "\n" + fmt.Sprintf(`{"t":%q}`, footer) + "\n" + `{"ok":"after"}` + "\n"
+		jOut := RedactJSONL(jIn)
+		ls := strings.Split(strings.TrimSuffix(jOut, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != `{"ok":"before"}` || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(jOut, b64) {
+			t.Errorf("jsonl orphan %q: got %q", footer, ls)
 		}
 	}
 }

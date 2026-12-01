@@ -302,7 +302,7 @@ func marker(text string, jsonl bool) string {
 func redactLines(data []byte, jsonl bool) ([]byte, []redaction) {
 	ensureNeedles()
 	lines := strings.SplitAfter(string(data), "\n")
-	var out strings.Builder
+	out := make([]emittedLine, 0, len(lines))
 	var recs []redaction
 	for i := 0; i < len(lines); i++ {
 		raw := lines[i]
@@ -310,18 +310,17 @@ func redactLines(data []byte, jsonl bool) ([]byte, []redaction) {
 			continue
 		}
 		body := strings.TrimSuffix(raw, "\n")
-		var dec string
-		if jsonl && !blockOpen.MatchString(body) {
-			dec = decoded(body)
-		}
-		if blockOpen.MatchString(body) || (jsonl && blockOpen.MatchString(dec)) {
-			end, closed := blockEnd(lines, i, jsonl)
-			rec := redaction{Line: i + 1, Pattern: beginNeedle, Lines: end - i + 1, Unterminated: !closed}
-			last := lines[end]
-			out.WriteString(marker(fmt.Sprintf("[redacted by fyr: %d lines]", rec.Lines), jsonl))
-			out.WriteString(last[len(strings.TrimSuffix(last, "\n")):])
+		dec, openLoc, decOpen := matchBlockOpenLine(body, jsonl)
+		if openLoc != nil {
+			var rec redaction
+			i, out, rec = redactOpenBlock(lines, i, body, dec, openLoc, decOpen, jsonl, out)
 			recs = append(recs, rec)
-			i = end
+			continue
+		}
+		if hasOrphanPEMClose(body) || (jsonl && hasOrphanPEMClose(dec)) {
+			var rec redaction
+			out, rec = redactOrphanBlock(i, raw, body, jsonl, out)
+			recs = append(recs, rec)
 			continue
 		}
 		n, ok := needleIn(body)
@@ -329,13 +328,149 @@ func redactLines(data []byte, jsonl bool) ([]byte, []redaction) {
 			n, ok = needleIn(dec)
 		}
 		if ok {
-			out.WriteString(marker(redactedValue, jsonl) + raw[len(body):])
+			out = append(out, emittedLine{raw: marker(redactedValue, jsonl) + raw[len(body):], redacted: true})
 			recs = append(recs, redaction{Line: i + 1, Pattern: n})
 			continue
 		}
-		out.WriteString(raw)
+		out = append(out, emittedLine{raw: raw, origIdx: i})
 	}
-	return []byte(out.String()), recs
+	var sb strings.Builder
+	sb.Grow(len(data))
+	for _, entry := range out {
+		sb.WriteString(entry.raw)
+	}
+	return []byte(sb.String()), recs
+}
+
+func matchBlockOpenLine(body string, jsonl bool) (string, []int, bool) {
+	if openLoc := blockOpen.FindStringIndex(body); openLoc != nil || !jsonl {
+		return "", openLoc, false
+	}
+	dec := decoded(body)
+	openLoc := blockOpen.FindStringIndex(dec)
+	return dec, openLoc, openLoc != nil
+}
+
+func redactOpenBlock(lines []string, i int, body, dec string, openLoc []int, decOpen, jsonl bool, out []emittedLine) (int, []emittedLine, redaction) {
+	target := body
+	if decOpen {
+		target = dec
+	}
+	firstLine, tailCount := i+1, 0
+	if hasOrphanPEMClose(target[:openLoc[0]]) {
+		tailStart := orphanPEMTailStart(out, jsonl)
+		if tailStart < len(out) {
+			firstLine = out[tailStart].origIdx + 1
+			tailCount = len(out) - tailStart
+			out = out[:tailStart]
+		}
+	}
+	end, closed := blockEnd(lines, i, jsonl)
+	rec := redaction{Line: firstLine, Pattern: beginNeedle, Lines: tailCount + (end - i + 1), Unterminated: !closed}
+	last := lines[end]
+	text := marker(fmt.Sprintf("[redacted by fyr: %d lines]", rec.Lines), jsonl) + last[len(strings.TrimSuffix(last, "\n")):]
+	return end, append(out, emittedLine{raw: text, redacted: true}), rec
+}
+
+const pemDashes = "-----"
+
+var orphanPEMCloseSuffixes = []string{
+	"KEY",
+	"KEY BLOCK",
+	"CERTIFICATE",
+	"CERTIFICATE REQUEST",
+	"PGP MESSAGE",
+	"PGP SIGNATURE",
+	"PKCS7",
+	"X509 CRL",
+	"CSR",
+}
+
+// hasOrphanPEMClose reports whether line contains a genuine PEM key/block
+// footer (dash-bounded with an alphanumeric/space PEM label or a clean
+// dash-rewritten footer matching prefixNeedles[1]), rejecting code
+// concatenation and unrelated prose markers matched by blockClose.
+func hasOrphanPEMClose(line string) bool {
+	ensureNeedles()
+	for off := 0; off < len(line); {
+		loc := blockClose.FindStringIndex(line[off:])
+		if loc == nil {
+			return false
+		}
+		start, end := off+loc[0], off+loc[1]
+		m := line[start:end]
+		if hasOrphanCloseBoundary(line, start, m) && isOrphanPEMCloseMatch(m) {
+			return true
+		}
+		off = start + 3
+	}
+	return false
+}
+
+func hasOrphanCloseBoundary(line string, start int, m string) bool {
+	return strings.HasPrefix(m, pemDashes) || start == 0 || !isPEMAlnum(line[start-1])
+}
+
+func isOrphanPEMCloseMatch(m string) bool {
+	upper := strings.ToUpper(m)
+	bounded := strings.HasPrefix(upper, pemDashes) && strings.HasSuffix(upper, pemDashes)
+	inner := strings.TrimPrefix(upper, pemDashes)
+	if bounded {
+		inner = strings.TrimSuffix(inner, pemDashes)
+	}
+	label, ok := strings.CutPrefix(inner, "END ")
+	if !ok {
+		return false
+	}
+	label = strings.TrimSpace(label)
+	if !isPEMLabelChars(label) {
+		return false
+	}
+	if hasPEMCloseSuffix(label, prefixNeedles[1]) {
+		return true
+	}
+	return bounded && isOrphanPEMCloseLabel(label)
+}
+
+func isPEMLabelChars(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if c := s[i]; !isPEMAlnum(c) && c != ' ' {
+			return false
+		}
+	}
+	return true
+}
+
+func isPEMAlnum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}
+
+func isOrphanPEMCloseLabel(label string) bool {
+	for _, suffix := range orphanPEMCloseSuffixes {
+		if hasPEMCloseSuffix(label, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPEMCloseSuffix(label, suffix string) bool {
+	return label == suffix || strings.HasSuffix(label, " "+suffix)
+}
+
+func redactOrphanBlock(i int, raw, body string, jsonl bool, out []emittedLine) ([]emittedLine, redaction) {
+	tailStart := orphanPEMTailStart(out, jsonl)
+	firstLine := i + 1
+	if tailStart < len(out) {
+		firstLine = out[tailStart].origIdx + 1
+	}
+	rec := redaction{Line: firstLine, Pattern: "orphan block end", Lines: (len(out) - tailStart) + 1}
+	out = out[:tailStart]
+	text := marker(fmt.Sprintf("[redacted by fyr: %d lines]", rec.Lines), jsonl) + raw[len(body):]
+	return append(out, emittedLine{raw: text, redacted: true}), rec
 }
 
 // Redact removes from text every line that carries a needle and every key

@@ -29,7 +29,7 @@ type stopNudgeDoc struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-func evaluateStopStamp(d Deps, home, dir string, in HookInput) (bool, string) {
+func evaluateStopStamp(ctx context.Context, d Deps, home, dir string, in HookInput) (bool, string) {
 	if HooksDisabledForHome(home, dir) || in.ContinuationActive || in.ExecutionNum > 0 {
 		return false, ""
 	}
@@ -44,21 +44,51 @@ func evaluateStopStamp(d Deps, home, dir string, in HookInput) (bool, string) {
 	if convID == "" {
 		convID = "_default"
 	}
-	if shouldContinue, reason := stopIntentEvaluateVerify(d, root, convID); shouldContinue {
+	if shouldContinue, reason := stopIntentEvaluateVerify(ctx, d, root, convID); shouldContinue {
 		return true, reason
 	}
 	return stopIntentEvaluateDrift(d, root, convID)
 }
 
-func stopIntentEvaluateVerify(d Deps, root, convID string) (bool, string) {
+func stopIntentEvaluateVerify(ctx context.Context, d Deps, root, convID string) (bool, string) {
+	ctxRole := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName)
+	if IsAuditSubagentRole(ctxRole) {
+		return false, ""
+	}
 	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
 	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
 		return false, ""
 	}
-	if !sessionTouchedDirtyGo(d, root, convID, state.DirtyGo) || !markStopNudgeOnce(d, root, convID, state.TreeSHA256) {
+	db, closeDB := stopIntentOpenLedgerDB(d, root)
+	defer closeDB()
+	if !IsBuilderSubagentRole(ctxRole) && IsAuditSubagentRole(stopSessionRoleFromDB(ctx, db, convID)) {
+		return false, ""
+	}
+	if !sessionTouchedDirtyGoWithDB(d, root, convID, state.DirtyGo, db) || !markStopNudgeOnceWithDB(root, convID, state.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatVerifyStampReason(state.DirtyGo, state.TreeSHA256)
+}
+
+func stopSessionRoleFromDB(ctx context.Context, db *sql.DB, convID string) string {
+	if db == nil || convID == "" || convID == "_default" {
+		return ""
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ""
+	}
+	const q = `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`
+	var role string
+	var err error
+	if ctx != nil {
+		err = db.QueryRowContext(ctx, q, convID).Scan(&role)
+	} else {
+		err = db.QueryRow(q, convID).Scan(&role)
+	}
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(role)
 }
 
 func stopIntentEvaluateDrift(d Deps, root, convID string) (bool, string) {
@@ -71,9 +101,8 @@ func stopIntentEvaluateDrift(d Deps, root, convID string) (bool, string) {
 		return false, ""
 	}
 	db, closeDB := stopIntentOpenLedgerDB(d, root)
-	live := isIntentStampLiveForSession(context.Background(), root, st, db, convID)
-	closeDB()
-	if !live || !markStopNudgeOnce(d, root, convID, "intent:"+st.TreeSHA256) {
+	defer closeDB()
+	if !isIntentStampLiveForSession(context.Background(), root, st, db, convID) || !markStopNudgeOnceWithDB(root, convID, "intent:"+st.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatIntentDriftStopReason(st)
@@ -88,6 +117,10 @@ func stopIntentOpenLedgerDB(d Deps, root string) (*sql.DB, func()) {
 	}
 	st, _, err := d.OpenLedgerStore(root)
 	if err != nil || st == nil {
+		return nil, func() {}
+	}
+	if st.SQLDB == nil {
+		st.Close()
 		return nil, func() {}
 	}
 	return st.SQLDB, func() { st.Close() }
@@ -139,27 +172,19 @@ func formatVerifyStampReason(dirtyGo []string, treeSHA string) string {
 		strings.Join(sample, ", "), extra, VerifyStampRelPath, shortHash)
 }
 
-func sessionTouchedDirtyGo(d Deps, root, convID string, dirtyGo []string) bool {
-	if d.ProjectDB == nil || d.OpenLedgerStore == nil {
+func sessionTouchedDirtyGoWithDB(d Deps, root, convID string, dirtyGo []string, db *sql.DB) bool {
+	if db == nil {
 		return true
 	}
-	if fi, err := os.Lstat(d.ProjectDB(root)); err != nil || !fi.Mode().IsRegular() {
-		return true
-	}
-	st, _, err := d.OpenLedgerStore(root)
-	if err != nil || st == nil {
-		return true
-	}
-	defer st.Close()
 	var total int
-	if err := st.SQLDB.QueryRow(`SELECT COUNT(*) FROM read_ledger`).Scan(&total); err != nil || total == 0 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM read_ledger`).Scan(&total); err != nil || total == 0 {
 		return true
 	}
 	dirty := make(map[string]bool, len(dirtyGo))
 	for _, rel := range dirtyGo {
 		dirty[rel] = true
 	}
-	rows, err := st.SQLDB.Query(`SELECT resolved_path, start_line, sha256 FROM read_ledger WHERE conversation_id = ?`, convID)
+	rows, err := db.Query(`SELECT resolved_path, start_line, sha256 FROM read_ledger WHERE conversation_id = ?`, convID)
 	if err != nil {
 		return true
 	}
@@ -198,30 +223,18 @@ func isNormalStopTermination(reason string) bool {
 	return trimmed == "" || trimmed == "NO_TOOL_CALL"
 }
 
-func markStopNudgeInStore(d Deps, root, convID, treeSHA string) (marked, handled bool) {
-	if d.ProjectDB == nil || d.OpenLedgerStore == nil {
-		return false, false
-	}
-	fi, err := os.Lstat(d.ProjectDB(root))
-	if err != nil || !fi.Mode().IsRegular() {
-		return false, false
-	}
-	st, _, err := d.OpenLedgerStore(root)
-	if err != nil || st == nil {
-		return false, false
-	}
-	defer st.Close()
-	genID, turnCount := readledger.CurrentGeneration(st.SQLDB, convID)
+func markStopNudgeInDB(db *sql.DB, convID, treeSHA string) bool {
+	genID, turnCount := readledger.CurrentGeneration(db, convID)
 	short := strings.ToLower(strings.TrimSpace(treeSHA))
 	if len(short) > 16 {
 		short = short[:16]
 	}
-	return MarkSessionSentinelOnce(st.SQLDB, convID, genID, turnCount, "stop_verify:"+short), true
+	return MarkSessionSentinelOnce(db, convID, genID, turnCount, "stop_verify:"+short)
 }
 
-func markStopNudgeOnce(d Deps, root, convID, treeSHA string) bool {
-	if marked, handled := markStopNudgeInStore(d, root, convID, treeSHA); handled {
-		return marked
+func markStopNudgeOnceWithDB(root, convID, treeSHA string, db *sql.DB) bool {
+	if db != nil {
+		return markStopNudgeInDB(db, convID, treeSHA)
 	}
 	nudgePath := filepath.Join(root, filepath.FromSlash(stopNudgeStampRel))
 	if data, ok := readSmallRegularFile(nudgePath, maxVerifyStampBytes); ok {

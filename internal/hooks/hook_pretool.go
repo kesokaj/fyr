@@ -454,7 +454,7 @@ func handleStopHook(ctx context.Context, d Deps, o Options, dir string, in HookI
 	if d.RecordStopCoActivity != nil {
 		coErr = d.RecordStopCoActivity(dir, in.ConversationID)
 	}
-	if shouldContinue, reason := evaluateStopStamp(d, o.Home, dir, in); shouldContinue {
+	if shouldContinue, reason := evaluateStopStamp(ctx, d, o.Home, dir, in); shouldContinue {
 		return writeDecision(out, "continue", reason)
 	}
 	if coErr != nil && !errors.Is(coErr, guard.ErrNotCheckout) {
