@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 17:03 · [dream] queued 6 proposals (use wc -l and explicit line ranges for large files in budgeted review subagents) (PROPOSAL-2026-12-01-1703-dream-harness-use-wc-l-and-explicit-line-ranges)
 - 16:01 · [dream] queued 4 proposals (assign repo-wide dependency vulnerability scans once in sharded preflight security audits) (PROPOSAL-2026-12-01-1601-dream-harness-assign-repo-wide-dependency-vulner)
 - 15:32 · [proposal] rejected: skills/fyr-feature/SKILL.md (8e843641…) (PROPOSAL-2026-12-01-1310-dream-harness-skills-fyr-feature-skill-md-8e8436)
 - 15:32 · [proposal] rejected: skills/fyr-review/SKILL.md (d6ac52ab…) (PROPOSAL-2026-12-01-1405-dream-harness-skills-fyr-review-skill-md-d6ac52a)
