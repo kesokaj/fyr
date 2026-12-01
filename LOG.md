@@ -4,6 +4,10 @@
 
 ## 2026-12-01
 
+- 13:29 · [proposal] applied:d74ee576: Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)
+- 13:29 · [proposal] applied:6177ee58: Clarify sharded preflight security verdict handling for out-of-shard findings (PROPOSAL-2026-12-01-0411-auto-harness-clarify-sharded-preflight-security)
+- 13:29 · [proposal] applied:b8267872: Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)
+- 13:29 · [proposal] applied:937c70de: Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
 - 13:10 · [dream] queued 5 proposals (serialize go verification runs during phase gates to prevent cache contention and stop-hook thrashing) (PROPOSAL-2026-12-01-1310-dream-harness-serialize-go-verification-runs-dur)
 - 12:06 · [dream] queued assert raw json wire keys in external http/rpc client mock tests (PROPOSAL-2026-12-01-1206-dream-harness-assert-raw-json-wire-keys-in-exter)
 - 10:22 · [proposal] rejected: skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
