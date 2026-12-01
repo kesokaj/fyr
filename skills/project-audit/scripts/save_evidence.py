@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -56,41 +57,44 @@ _JSON_KV_KEY = (
     + r"(?:"
     + r"pass" + r"(?:word|wd|phrase)"
     + r"|api[_-]?" + r"key"
-    + r"|access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en"
-    + r"|client_" + r"sec" + r"ret"
-    + r"|tok" + r"en|sec" + r"ret"
+    + r"|tok" + r"en"
+    + r"|(?:client_|app_)?" + r"sec" + r"ret"
+    + r"|p" + r"wd"
     + r")"
 )
-SENSITIVE_KEY_RE = re.compile(r"(?i)^" + _JSON_KV_KEY + r"$")
+SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:"
+    + _JSON_KV_KEY
+    + r"|(?:[A-Za-z0-9_]*_)?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+)
 BUILTIN_SECRET_PATTERNS = [
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{20,}"),
+    re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{10,}"),
     re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
     re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
     re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
     re.compile(
-        r"(?i)\bauthoriz" + r"ation\s*:\s*bea" + r"rer\s+(?!\[REDACTED\])[A-Za-z0-9._\-~+/]+=*"
+        r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear"
+        + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"
     ),
-    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{8,}"),
     re.compile(
-        r"\b[a-zA-Z][a-zA-Z0-9+.\-]*:" + r"//[^/\s:@]*:(?!\[REDACTED\])[^/\s@]+@[^\s/\"']+"
+        r"[A-Za-z][A-Za-z0-9+.\-]*:"
+        + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"
     ),
     re.compile(
-        r"(?i)\b(?:[A-Z0-9_]*_)?(?:"
-        + r"pass" + r"word|pass" + r"wd|"
-        + r"api_" + r"key|api-" + r"key|api" + r"key|"
-        + r"access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en|"
-        + r"client_" + r"sec" + r"ret|"
-        + r"tok" + r"en|sec" + r"ret"
-        + r")\s*(?<![=!<>])=(?!=)\s*(?!['\"]?\[REDACTED\])(?:\"[^\"]{3,}\"|'[^']{3,}'|[^\s,;\"']{3,})"
+        r"(?i)(?<![A-Za-z0-9_])"
+        + _JSON_KV_KEY
+        + r"\s*(?<![=!<>])=(?!=)\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
     ),
     re.compile(
         r"(?i)(?<![A-Za-z0-9_])[\"']"
         + _JSON_KV_KEY
-        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"
+        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"
     ),
 ]
 
@@ -321,25 +325,54 @@ def ensure_private_dir(path: Path) -> None:
     os.close(dfd)
 
 
+def _open_private_temp(path: Path) -> tuple[int, Path]:
+  flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+  for _ in range(5):
+    cand = path.parent / f".{path.name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    try:
+      return os.open(str(cand), flags, 0o600), cand
+    except FileExistsError:
+      continue
+  raise OSError(f"Cannot allocate unique temp file for {path}")
+
+
 def write_private_file(path: Path, text: str) -> int:
-  if path.is_symlink():
-    raise OSError(f"Refusing symlinked target file: {path}")
-  flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
-  fd = os.open(str(path), flags, 0o600)
+  bad_sym = _find_symlink_component(path)
+  if bad_sym is not None:
+    raise OSError(f"Refusing symlinked target or ancestor: {bad_sym}")
+  fd, tmp_path = _open_private_temp(path)
   try:
-    os.fchmod(fd, 0o600)
-    data = text.encode("utf-8", errors="replace")
-    with os.fdopen(fd, "wb") as fh:
-      fd = -1
-      fh.write(data)
+    try:
+      if hasattr(os, "fchmod"):
+        os.fchmod(fd, 0o600)
+      data = text.encode("utf-8", errors="replace")
+      with os.fdopen(fd, "wb") as fh:
+        fd = -1
+        fh.write(data)
+    finally:
+      if fd >= 0:
+        os.close(fd)
+    try:
+      st = os.lstat(path)
+      if stat.S_ISLNK(st.st_mode):
+        raise OSError(f"Refusing symlinked target file: {path}")
+      if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"Refusing non-regular target file: {path}")
+    except FileNotFoundError:
+      pass
+    os.replace(str(tmp_path), str(path))
+    tmp_path = None
     return len(data)
   finally:
-    if fd >= 0:
-      os.close(fd)
+    if tmp_path is not None:
+      try:
+        os.unlink(str(tmp_path))
+      except OSError:
+        pass
 
 
 def redact_pem_blocks(text: str) -> str:
-  if not PEM_BEGIN_RE.search(text):
+  if "-----" not in text:
     return text
   out: list[str] = []
   in_pem = False
@@ -370,7 +403,7 @@ def redact_pem_blocks(text: str) -> str:
     joined = "".join(emitted)
     if not started_in_pem or joined.strip():
       out.append(joined + eol)
-  return "".join(out)
+  return PEM_END_RE.sub("[REDACTED]", "".join(out))
 
 
 def _read_regular_file_nofollow(

@@ -56,7 +56,7 @@ BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
     re.compile(
         r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear"
-        + r"er\s+(?!\[REDACTED\])[A-Za-z0-9._\-~+/]+=*"
+        + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"
     ),
     re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
     re.compile(
@@ -67,7 +67,7 @@ BUILTIN_REDACT_PATTERNS: list[re.Pattern[str]] = [
         r"(?i)(?<![A-Za-z0-9_])"
         + _ASSIGN_KEY
         + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
-        + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
+        + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
     ),
     re.compile(
         r"(?i)(?<![A-Za-z0-9_])[\"']"
@@ -113,7 +113,7 @@ def redact_key_blocks(text: str) -> str:
       out.append("".join(parts) + eol)
     elif not in_block and not body:
       out.append(eol)
-  return "".join(out)
+  return KEY_BLOCK_CLOSE_RE.sub("[REDACTED]", "".join(out))
 
 
 def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:

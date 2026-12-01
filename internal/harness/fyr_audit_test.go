@@ -1603,6 +1603,14 @@ func testFyrAuditFingerprintAndEvidenceFailClosed(t *testing.T, scriptDir string
 			delete(m["workspace_fingerprint"].(map[string]any), "tracked_untracked_sha256")
 		}, "tracked_untracked_sha256"},
 		{"empty_tracked_untracked_sha256", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["tracked_untracked_sha256"] = "" }, "tracked_untracked_sha256"},
+		{"missing_worktree_diff_sha256", func(m map[string]any) {
+			delete(m["workspace_fingerprint"].(map[string]any), "worktree_diff_sha256")
+		}, "worktree_diff_sha256"},
+		{"empty_worktree_diff_sha256", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["worktree_diff_sha256"] = "" }, "worktree_diff_sha256"},
+		{"missing_untracked_contents_sha256", func(m map[string]any) {
+			delete(m["workspace_fingerprint"].(map[string]any), "untracked_contents_sha256")
+		}, "untracked_contents_sha256"},
+		{"empty_untracked_contents_sha256", func(m map[string]any) { m["workspace_fingerprint"].(map[string]any)["untracked_contents_sha256"] = "" }, "untracked_contents_sha256"},
 	}
 	for _, tc := range tamperCases {
 		mutatePF(tc.mutate)
@@ -1644,5 +1652,28 @@ func testFyrAuditFingerprintAndEvidenceFailClosed(t *testing.T, scriptDir string
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("check_evidence_id OSError propagation check failed: %v\n%s", err, out)
+	}
+
+	// (d) audit_guard catches bearer-header [REDACTED] suffix smuggling and orphan PEM close markers.
+	pyRedactParity := strings.Join([]string{
+		"import sys",
+		"sys.path.insert(0, sys.argv[1])",
+		"import audit_guard as g",
+		"smug = 'Auth' + 'orization: Bear' + 'er [REDACTED]smuggledTok99'",
+		"assert g.find_secret_matches(smug, g.BUILTIN_REDACT_PATTERNS), 'bearer-header suffix smuggling missed'",
+		"assert 'smuggledTok99' not in g.redact_text(smug, g.BUILTIN_REDACT_PATTERNS)",
+		"clean_b = 'Auth' + 'orization: Bear' + 'er [REDACTED] ok'",
+		"assert not g.find_secret_matches(clean_b, g.BUILTIN_REDACT_PATTERNS), 'clean bearer-header false positive'",
+		"unq = 'pass' + 'word=[REDACTED]unqLeak99'",
+		"assert g.find_secret_matches(unq, g.BUILTIN_REDACT_PATTERNS), 'unquoted suffix smuggling missed'",
+		"assert 'unqLeak99' not in g.redact_text(unq, g.BUILTIN_REDACT_PATTERNS)",
+		"orphan = 'prefix -----E' + 'ND PRIV' + 'ATE KEY----- suffix'",
+		"red_orphan = g.redact_text(orphan, g.BUILTIN_REDACT_PATTERNS)",
+		"assert 'PRIV' + 'ATE KEY' not in red_orphan and '[REDACTED]' in red_orphan, f'orphan PEM not redacted: {red_orphan!r}'",
+	}, "\n")
+	cmd = exec.Command("python3", "-B", "-c", pyRedactParity, scriptDir)
+	cmd.Env = env
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("audit_guard R3 redaction parity check failed: %v\n%s", err, out)
 	}
 }

@@ -92,7 +92,12 @@ _PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r
 _PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
-    + r"|(?:client_)?" + r"sec" + r"ret|p" + r"wd)"
+    + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
+)
+_SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:"
+    + _ASSIGN_KEY
+    + r"|(?:[A-Za-z0-9_-]{0,48}[_-])?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
 )
 _REDACT_PATTERNS = (
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
@@ -107,12 +112,12 @@ _REDACT_PATTERNS = (
     re.compile(r"\bhf" + r"_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bdckr" + r"_(?:pat|oat)_[A-Za-z0-9_\-]{15,}"),
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+[A-Za-z0-9._\-~+/]+=*"),
+    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"),
     re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:[^/\s@\"'<>]+@"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!['\"]?\[REDACTED\])(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!['\"]?\[REDACTED\])(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
+    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
 )
 
 def _os_ancestor_symlinks():
@@ -211,7 +216,7 @@ def _redact_key_blocks(text):
         if m_close is None:
             break
         pos = m_close.end()
-    return "".join(out)
+    return _PEM_CLOSE_RE.sub("[REDACTED]", "".join(out))
 
 def _parse_redact_literals(raw):
     if raw is None or raw == "":
@@ -245,10 +250,14 @@ def _redact_value(val, extra_patterns=()):
     if isinstance(val, (list, tuple)):
         return [_redact_value(item, extra_patterns) for item in val]
     if isinstance(val, dict):
-        return {
-            (_redact_text(k, extra_patterns) if isinstance(k, str) else k): _redact_value(v, extra_patterns)
-            for k, v in val.items()
-        }
+        out = {}
+        for k, v in val.items():
+            rk = _redact_text(k, extra_patterns) if isinstance(k, str) else k
+            if isinstance(k, str) and _SENSITIVE_KEY_RE.match(k) and isinstance(v, str) and v and v != "[REDACTED]":
+                out[rk] = "[REDACTED]"
+            else:
+                out[rk] = _redact_value(v, extra_patterns)
+        return out
     return val
 
 def _is_within(path, root):
@@ -625,7 +634,7 @@ def _build_hunter_dispatch(group, ctx, rejected_digest, used_slugs):
     artifact = os.path.join(ctx["agents_dir"], f"{type_name}-{ctx['date']}-{ctx['scope_slug']}-audit-{slug}.md") if ctx["agents_dir"] else ""
     files_text = "\n".join(f"- {_single_line(p)}" for p in group["lens_files"]) if group["lens_files"] else "- (none specified)"
     pats = ctx.get("redact_patterns", ())
-    group_block = f"Target group:\n{_fence_data('group_id', _single_line(group['group_id']))}\n\nLens files:\n{_fence_data('lens_files', files_text)}\n\n"
+    group_block = f"Target group:\n{_fence_data('group_id', _redact_text(_single_line(group['group_id']), pats))}\n\nLens files:\n{_fence_data('lens_files', _redact_text(files_text, pats))}\n\n"
     scope_block = f"{_fence_data('scope_note', _redact_text(group['scope_note'], pats))}\n\n" if group["scope_note"] else ""
     digest_block = f"Previously rejected findings (do not re-propose without new primary evidence):\n{_fence_data('rejected_digest', _redact_text(rejected_digest, pats))}\n\n" if rejected_digest else ""
     constraints, finish_line = _artifact_constraints(artifact, "HUNTER_RESULT_SCHEMA")

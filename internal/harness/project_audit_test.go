@@ -1666,9 +1666,131 @@ func TestProjectAuditProseContracts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"D20", "Round 2"} {
+	for _, want := range []string{"D20", "Round 2", "Round 3–4"} {
 		if !strings.Contains(string(vendoredMD), want) {
 			t.Errorf("skills/VENDORED.md missing %q hardening documentation", want)
+		}
+	}
+}
+
+func TestProjectAuditR3RedactionAtomicAndFingerprintParity(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := projectAuditDir(t)
+	scriptDir := filepath.Join(dir, "scripts")
+	tmpDir := t.TempDir()
+
+	// (a) Redaction parity across preflight_scan, save_evidence, and validate_audit + atomic save_evidence.write_private_file.
+	pyParity := strings.Join([]string{
+		"import os, pathlib, stat, sys",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p, save_evidence as s, validate_audit as v",
+		"samples = [",
+		"    'pass' + 'word=\"[REDACTED]realLeak99\"',",
+		"    'pass' + 'word=[REDACTED]unqLeak99',",
+		"    '\"api_' + 'key\": \"[REDACTED]liveKey99\"',",
+		"    'app_' + 'sec' + 'ret=superSecretVal99',",
+		"    'p' + 'wd=myPwdVal99',",
+		"    'Auth' + 'orization: Bear' + 'er [REDACTED]smugTok99',",
+		"    'https:' + '//u:' + '[REDACTED]leakPass99@example.com/a',",
+		"]",
+		"clean_samples = [",
+		"    'pass' + 'word=\"[REDACTED]\"',",
+		"    'pass' + 'word=[REDACTED]',",
+		"    '\"api_' + 'key\": \"[REDACTED]\"',",
+		"    'Auth' + 'orization: Bear' + 'er [REDACTED] ok',",
+		"    'https:' + '//u:' + '[REDACTED]@example.com/a',",
+		"]",
+		"for mod_name, mod in (('preflight_scan', p), ('save_evidence', s)):",
+		"    for sample in samples:",
+		"        red = mod.redact_text(sample, mod.BUILTIN_SECRET_PATTERNS)",
+		"        for needle in ('realLeak99', 'unqLeak99', 'liveKey99', 'superSecretVal99', 'myPwdVal99', 'smugTok99', 'leakPass99'):",
+		"            assert needle not in red, f'{mod_name} leaked {needle} in {red!r}'",
+		"    obj = mod.redact_obj({'auth' + 'orization': 'Bas' + 'ic xyz', 'priv' + 'ate_key': 'k1', 'app_' + 'sec' + 'ret': 's1', 'p' + 'wd': 'p1'}, mod.BUILTIN_SECRET_PATTERNS)",
+		"    for k, val in obj.items():",
+		"        assert val == '[REDACTED]', f'{mod_name} SENSITIVE_KEY_RE missed {k}={val!r}'",
+		"    orphan = 'x -----E' + 'ND PRIV' + 'ATE KEY----- y'",
+		"    assert 'PRIV' + 'ATE KEY' not in mod.redact_text(orphan, mod.BUILTIN_SECRET_PATTERNS)",
+		"for sample in samples:",
+		"    assert any(pat.search(sample) for pat in v.BUILTIN_SECRET_PATTERNS), f'validate_audit missed {sample!r}'",
+		"for sample in clean_samples:",
+		"    assert not any(pat.search(sample) for pat in v.BUILTIN_SECRET_PATTERNS), f'validate_audit false positive {sample!r}'",
+		"d = pathlib.Path(sys.argv[2])",
+		"target = d / 'ev.txt'",
+		"s.write_private_file(target, 'first\\n')",
+		"assert stat.S_IMODE(target.stat().st_mode) == 0o600",
+		"s.write_private_file(target, 'second\\n')",
+		"assert target.read_text() == 'second\\n'",
+		"other = d / 'other.txt'",
+		"other.write_text('keep\\n')",
+		"sym = d / 'sym.txt'",
+		"sym.symlink_to(other)",
+		"try:",
+		"    s.write_private_file(sym, 'evil\\n')",
+		"    raise SystemExit('expected OSError on symlink')",
+		"except OSError:",
+		"    pass",
+		"assert other.read_text() == 'keep\\n'",
+		"assert not any('.tmp.' in x.name for x in d.iterdir())",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyParity, scriptDir, tmpDir)
+	cmd.Env = auditFixtureEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("project-audit R3 redaction/atomic parity failed: %v\n%s", err, out)
+	}
+
+	// (b) validate_audit verify_readonly_fingerprint fails closed on head_sha:null, non-str tracked_untracked_sha256, and missing diff/untracked hashes.
+	repo, sha, env := initAuditFixtureRepo(t)
+	stateDir := filepath.Join(t.TempDir(), "state")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, env)
+	pfPath := filepath.Join(stateDir, "preflight-summary.json")
+	pfOrig, err := os.ReadFile(pfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tamperCases := []struct {
+		name   string
+		mutate func(m map[string]any)
+		want   string
+	}{
+		{"null_head_sha", func(m map[string]any) {
+			m["head_sha"] = nil
+			m["workspace_fingerprint"].(map[string]any)["head_sha"] = nil
+		}, "HEAD changed"},
+		{"non_str_tracked_untracked", func(m map[string]any) {
+			m["workspace_fingerprint"].(map[string]any)["tracked_untracked_sha256"] = 123
+		}, "tracked_untracked_sha256"},
+		{"missing_worktree_diff_sha256", func(m map[string]any) {
+			delete(m["workspace_fingerprint"].(map[string]any), "worktree_diff_sha256")
+		}, "worktree_diff_sha256"},
+		{"missing_untracked_contents_sha256", func(m map[string]any) {
+			delete(m["workspace_fingerprint"].(map[string]any), "untracked_contents_sha256")
+		}, "untracked_contents_sha256"},
+	}
+	for _, tc := range tamperCases {
+		var m map[string]any
+		if err := json.Unmarshal(pfOrig, &m); err != nil {
+			t.Fatal(err)
+		}
+		tc.mutate(m)
+		b, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pfPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, _, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", stateDir)
+		res := parseValidateResult(t, out)
+		if code != 1 || res.OK || !strings.Contains(strings.Join(res.Errors, "\n"), tc.want) {
+			t.Fatalf("%s: want exit 1 error containing %q, got code=%d res=%+v", tc.name, tc.want, code, res)
 		}
 	}
 }

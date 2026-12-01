@@ -2635,6 +2635,96 @@ printf '{"conversation_id":"dp1","status":"SUCCESS","denied_actions":[],"structu
 		}
 	})
 
+	t.Run("R3 redaction parity (smuggled REDACTED suffix, sensitive dict keys, orphan PEM close, group_id/lens_files)", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		const pyR3 = `
+import ast, os, re, sys
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    src = f.read()
+tree = ast.parse(src, sys.argv[1])
+ns = {"os": os, "re": re}
+keep_assign = {
+    "_PEM_BEG", "_PEM_END", "_PRIV_KEY", "_PEM_OPEN_RE", "_PEM_CLOSE_RE",
+    "_ASSIGN_KEY", "_SENSITIVE_KEY_RE", "_REDACT_PATTERNS",
+}
+keep_fn = {"_redact_key_blocks", "_redact_text", "_redact_value"}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        names = {t.id for t in node.targets if isinstance(t, ast.Name)}
+        if names & keep_assign:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), sys.argv[1], "exec"), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in keep_fn:
+        exec(compile(ast.Module(body=[node], type_ignores=[]), sys.argv[1], "exec"), ns)
+
+redact_text = ns["_redact_text"]
+redact_value = ns["_redact_value"]
+smuggled = [
+    'pass' + 'word="[REDACTED]realLeak99"',
+    'pass' + 'word=[REDACTED]unqLeak99',
+    '"client_' + 'sec' + 'ret": "[REDACTED]liveSec99"',
+    'api_' + 'key: "[REDACTED]yamlLeak99"',
+    'api_' + 'key: [REDACTED]yamlUnq99',
+    'app_' + 'sec' + 'ret=appLeak99',
+    'Auth' + 'orization: Bear' + 'er [REDACTED]tokLeak99',
+    'https:' + '//u:' + '[REDACTED]uriLeak99@example.com/p',
+]
+for s in smuggled:
+    out = redact_text(s)
+    for needle in ("realLeak99", "unqLeak99", "liveSec99", "yamlLeak99", "yamlUnq99", "appLeak99", "tokLeak99", "uriLeak99"):
+        assert needle not in out, f"smuggled secret survived: {s!r} -> {out!r}"
+
+for clean in ('pass' + 'word="[REDACTED]"', '"api_' + 'key": "[REDACTED]"', 'api_' + 'key: [REDACTED]'):
+    out = redact_text(clean)
+    assert out == clean, f"clean redacted text modified: {clean!r} -> {out!r}"
+
+orphan = "before -----E" + "ND PRIV" + "ATE KEY----- after"
+out_orphan = redact_text(orphan)
+assert ("PRIV" + "ATE KEY") not in out_orphan and "[REDACTED]" in out_orphan, f"orphan PEM close survived: {out_orphan!r}"
+
+scrubbed = redact_value({
+    "auth" + "orization": "Bas" + "ic abcd",
+    "priv" + "ate_key": "x1",
+    "app_" + "sec" + "ret": "s1",
+    "normal": "keep",
+})
+assert scrubbed["auth" + "orization"] == "[REDACTED]"
+assert scrubbed["priv" + "ate_key"] == "[REDACTED]"
+assert scrubbed["app_" + "sec" + "ret"] == "[REDACTED]"
+assert scrubbed["normal"] == "keep"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyR3, script).CombinedOutput(); err != nil {
+			t.Fatalf("audit_parallel.py R3 redaction parity failed: %v\n%s", err, out)
+		}
+
+		lit := "SECRET_GROUP_LIT_7741"
+		opts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		opts.mocks = map[string]map[string]any{
+			"reviewer": {"group_id": "g", "agent": "reviewer", "status": "COMPLETE", "artifact_path": "", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+		}
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-12-01",
+			"project_card":    "card",
+			"redact_literals": []string{lit},
+			"lens_groups": []any{
+				map[string]any{
+					"id":         "grp-" + lit,
+					"agent":      "reviewer",
+					"lens_files": []string{"lens-" + lit + ".md"},
+				},
+			},
+		}, opts)
+		if res.Output["status"] != "PASS" || len(res.Prompts) != 1 {
+			t.Fatalf("hunter group_id/lens_files redaction run failed: status=%v prompts=%d", res.Output["status"], len(res.Prompts))
+		}
+		if strings.Contains(res.Prompts[0], lit) {
+			t.Errorf("hunter prompt leaked group_id/lens_files literal %q:\n%s", lit, res.Prompts[0])
+		}
+	})
+
 	t.Run("AST function length and literal model args", func(t *testing.T) {
 		if _, err := exec.LookPath("python3"); err != nil {
 			t.Skip("python3 not installed")

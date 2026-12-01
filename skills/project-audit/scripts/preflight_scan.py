@@ -101,41 +101,44 @@ _JSON_KV_KEY = (
     + r"(?:"
     + r"pass" + r"(?:word|wd|phrase)"
     + r"|api[_-]?" + r"key"
-    + r"|access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en"
-    + r"|client_" + r"sec" + r"ret"
-    + r"|tok" + r"en|sec" + r"ret"
+    + r"|tok" + r"en"
+    + r"|(?:client_|app_)?" + r"sec" + r"ret"
+    + r"|p" + r"wd"
     + r")"
 )
-SENSITIVE_KEY_RE = re.compile(r"(?i)^" + _JSON_KV_KEY + r"$")
+SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:"
+    + _JSON_KV_KEY
+    + r"|(?:[A-Za-z0-9_]*_)?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+)
 BUILTIN_SECRET_PATTERNS = [
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{20,}"),
+    re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{10,}"),
     re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
     re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
     re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
     re.compile(
-        r"(?i)\bauthoriz" + r"ation\s*:\s*bea" + r"rer\s+(?!\[REDACTED\])[A-Za-z0-9._\-~+/]+=*"
+        r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear"
+        + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"
     ),
-    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{8,}\b"),
+    re.compile(r"\bey" + r"J[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{8,}"),
     re.compile(
-        r"\b[a-zA-Z][a-zA-Z0-9+.\-]*:" + r"//[^/\s:@]*:(?!\[REDACTED\])[^/\s@]+@[^\s/\"']+"
+        r"[A-Za-z][A-Za-z0-9+.\-]*:"
+        + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"
     ),
     re.compile(
-        r"(?i)\b(?:[A-Z0-9_]*_)?(?:"
-        + r"pass" + r"word|pass" + r"wd|"
-        + r"api_" + r"key|api-" + r"key|api" + r"key|"
-        + r"access_" + r"tok" + r"en|auth_" + r"tok" + r"en|refresh_" + r"tok" + r"en|"
-        + r"client_" + r"sec" + r"ret|"
-        + r"tok" + r"en|sec" + r"ret"
-        + r")\s*(?<![=!<>])=(?!=)\s*(?!['\"]?\[REDACTED\])(?:\"[^\"]{3,}\"|'[^']{3,}'|[^\s,;\"']{3,})"
+        r"(?i)(?<![A-Za-z0-9_])"
+        + _JSON_KV_KEY
+        + r"\s*(?<![=!<>])=(?!=)\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        + r"(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"
     ),
     re.compile(
         r"(?i)(?<![A-Za-z0-9_])[\"']"
         + _JSON_KV_KEY
-        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"
+        + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"
     ),
 ]
 
@@ -472,7 +475,7 @@ def write_private_file(path: Path, text: str) -> int:
 
 
 def redact_pem_blocks(text: str) -> str:
-  if not PEM_BEGIN_RE.search(text):
+  if "-----" not in text:
     return text
   out: list[str] = []
   in_pem = False
@@ -503,7 +506,7 @@ def redact_pem_blocks(text: str) -> str:
     joined = "".join(emitted)
     if not started_in_pem or joined.strip():
       out.append(joined + eol)
-  return "".join(out)
+  return PEM_END_RE.sub("[REDACTED]", "".join(out))
 
 
 def _read_regular_file_nofollow(

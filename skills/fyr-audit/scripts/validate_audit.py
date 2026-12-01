@@ -590,6 +590,9 @@ def verify_readonly_fingerprint(
   if not isinstance(fp.get("tracked_untracked_sha256"), str) or not fp.get("tracked_untracked_sha256"):
     errors.append("Corrupt preflight-summary.json: missing tracked_untracked_sha256")
     return errors, warnings
+  if not isinstance(fp.get("untracked_contents_sha256"), str) or not fp.get("untracked_contents_sha256"):
+    errors.append("Corrupt preflight-summary.json: missing untracked_contents_sha256")
+    return errors, warnings
 
   rc_sha, cur_sha_raw, err_sha = audit_guard.git_run(
       ["rev-parse", "HEAD"], root, timeout=20, git_top=git_top
@@ -628,40 +631,42 @@ def verify_readonly_fingerprint(
         "Read-only violation: tracked or untracked workspace file list changed since preflight scan"
     )
 
-  if fp.get("worktree_diff_sha256"):
-    rc_diff, diff_out, err_diff = audit_guard.git_run(
-        ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
-        root,
-        timeout=20,
-        git_top=git_top,
-    )
-    if rc_diff != 0:
-      errors.append(
-          f"Read-only fingerprint check failed: git diff HEAD failed (rc={rc_diff}): {err_diff.strip()}"
-      )
+  if fp.get("head_sha"):
+    if not isinstance(fp.get("worktree_diff_sha256"), str) or not fp.get("worktree_diff_sha256"):
+      errors.append("Corrupt preflight-summary.json: missing worktree_diff_sha256")
     else:
-      cur_diff = hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
-      if cur_diff != fp.get("worktree_diff_sha256"):
-        errors.append(
-            "Read-only violation: working-tree diff contents changed since preflight scan (edit inside dirty tracked file)"
-        )
-
-  if fp.get("untracked_contents_sha256"):
-    untracked_base = git_top or audit_guard.detect_git_top(root) or root
-    ut_hasher = hashlib.sha256()
-    for rel in sorted(ut_paths):
-      p = untracked_base / rel
-      ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
-      if p.is_file() and not p.is_symlink():
-        try:
-          ut_hasher.update(p.read_bytes())
-        except OSError:
-          ut_hasher.update(b"<unreadable>")
-      ut_hasher.update(b"\0")
-    if ut_hasher.hexdigest() != fp.get("untracked_contents_sha256"):
-      errors.append(
-          "Read-only violation: untracked WIP file contents changed since preflight scan"
+      rc_diff, diff_out, err_diff = audit_guard.git_run(
+          ["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+          root,
+          timeout=20,
+          git_top=git_top,
       )
+      if rc_diff != 0:
+        errors.append(
+            f"Read-only fingerprint check failed: git diff HEAD failed (rc={rc_diff}): {err_diff.strip()}"
+        )
+      else:
+        cur_diff = hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
+        if cur_diff != fp.get("worktree_diff_sha256"):
+          errors.append(
+              "Read-only violation: working-tree diff contents changed since preflight scan (edit inside dirty tracked file)"
+          )
+
+  untracked_base = git_top or audit_guard.detect_git_top(root) or root
+  ut_hasher = hashlib.sha256()
+  for rel in sorted(ut_paths):
+    p = untracked_base / rel
+    ut_hasher.update(rel.encode("utf-8", errors="replace") + b"\0")
+    if p.is_file() and not p.is_symlink():
+      try:
+        ut_hasher.update(p.read_bytes())
+      except OSError:
+        ut_hasher.update(b"<unreadable>")
+    ut_hasher.update(b"\0")
+  if ut_hasher.hexdigest() != fp.get("untracked_contents_sha256"):
+    errors.append(
+        "Read-only violation: untracked WIP file contents changed since preflight scan"
+    )
 
   if fp.get("ignored_sha256") and cur_ig != fp.get("ignored_sha256"):
     warnings.append(
