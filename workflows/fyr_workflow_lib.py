@@ -108,13 +108,14 @@ def cross_family_enabled(args_dict, conversation_id=""):
 
 
 def headless_env():
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     local_bin = os.path.expanduser("~/.local/bin")
     cur_path = env.get("PATH", "")
     parts = cur_path.split(os.pathsep) if cur_path else []
     if local_bin and local_bin not in parts:
         env["PATH"] = (cur_path + os.pathsep + local_bin) if cur_path else local_bin
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
     return env
 
 
@@ -245,7 +246,7 @@ def ensure_artifact_file(artifact_rel, body):
         fh.write(body)
 
 
-async def _exec_agy_headless(prompt_text, schema, route, timeout_sec):
+async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
     if len(prompt_text.encode("utf-8")) >= MAX_HEADLESS_PROMPT_BYTES:
         return None, "headless prompt exceeds 120 KiB safety cap"
     cmd = [
@@ -253,9 +254,14 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec):
         "--disable-slash-commands", "--output-format", "json",
         "--json-schema", json.dumps(schema), "--print-timeout", f"{timeout_sec}s",
     ]
+    run_cwd = None
+    if isinstance(cwd, str):
+        cand = cwd.strip()
+        if cand and not any(ch in cand for ch in ("\n", "\r", "\x00")) and os.path.isdir(cand):
+            run_cwd = cand
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=headless_env(),
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=headless_env(), cwd=run_cwd,
         )
     except OSError as exc:
         return None, f"spawn agy failed: {exc}"
@@ -278,8 +284,8 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec):
     return stdout_s, None
 
 
-async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, validate_fn, render_artifact_fn):
-    stdout_s, err = await _exec_agy_headless(prompt_text, schema, route, timeout_sec)
+async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, validate_fn, render_artifact_fn=None, cwd=None):
+    stdout_s, err = await _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=cwd)
     if err:
         return None, err
     unwrapped, err = unwrap_agy_json(stdout_s)
@@ -288,7 +294,8 @@ async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, val
     validated, err = validate_fn(unwrapped)
     if err:
         return None, err
-    ensure_artifact_file(validated["artifact_path"], render_artifact_fn(validated))
+    if render_artifact_fn is not None:
+        ensure_artifact_file(validated["artifact_path"], render_artifact_fn(validated))
     return validated, None
 
 

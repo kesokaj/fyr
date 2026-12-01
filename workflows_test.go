@@ -164,6 +164,7 @@ type workflowExecOpts struct {
 	pathPrefix     string
 	homeDir        string
 	conversationID string
+	extraEnv       map[string]string
 }
 
 func runWorkflowScript(t *testing.T, script string, args map[string]any) workflowRunResult {
@@ -230,6 +231,9 @@ func runWorkflowScriptWithOpts(t *testing.T, script string, args map[string]any,
 	}
 	if opts.homeDir != "" {
 		ov["HOME"] = opts.homeDir
+	}
+	for k, v := range opts.extraEnv {
+		ov[k] = v
 	}
 	cmd.Env = overrideEnv(os.Environ(), ov)
 	out, err := cmd.CombinedOutput()
@@ -1183,6 +1187,598 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 					t.Fatalf("%s: unexpected telemetry row: %+v", tc.name, rec)
 				}
 			})
+		}
+	})
+
+	t.Run("strict ADR-505 state_dir allowlist, ancestor/git_top/real-home/symlink refusal, and prompt clearing", func(t *testing.T) {
+		baseTmp := t.TempDir()
+		realHome := filepath.Join(baseTmp, "real-home")
+		scratchHome := filepath.Join(baseTmp, "scratch-home")
+		repoTop := filepath.Join(baseTmp, "git-repo")
+		repoSub := filepath.Join(repoTop, "pkg", "sub")
+		cfgRoot := ".config"
+		fyrCfg := func(h string, elem ...string) string {
+			return filepath.Join(append([]string{h, cfgRoot, "fyr"}, elem...)...)
+		}
+		oldCfg := func(h string, elem ...string) string {
+			return filepath.Join(append([]string{h, cfgRoot, "sh-agent"}, elem...)...)
+		}
+		for _, d := range []string{
+			fyrCfg(realHome, "audit"),
+			fyrCfg(realHome, "proposals"),
+			filepath.Join(realHome, ".gemini", "cache"),
+			oldCfg(realHome),
+			fyrCfg(scratchHome, "audit"),
+			repoSub,
+		} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not installed")
+		}
+		gitInit := exec.Command("git", "init", "-q", repoTop)
+		if out, err := gitInit.CombinedOutput(); err != nil {
+			t.Fatalf("git init failed: %v\n%s", err, out)
+		}
+
+		// Symlinked fyr/audit home for symlink test.
+		symAuditHome := filepath.Join(baseTmp, "sym-audit-home")
+		symAuditTarget := filepath.Join(baseTmp, "sym-audit-target")
+		if err := os.MkdirAll(fyrCfg(symAuditHome), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(symAuditTarget, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(symAuditTarget, fyrCfg(symAuditHome, "audit")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+
+		runRejectCase := func(t *testing.T, name, homeEnv, explicitHome, explicitFyrHome, projRoot, cwdArg, stateDir string) {
+			t.Helper()
+			binDir := t.TempDir()
+			writeFakeBin(t, binDir, "fyr", pickGemini)
+			writeFakeBin(t, binDir, "agy", `echo "unexpected agy" >&2; exit 99`)
+			args := map[string]any{
+				"phase":        "hunters",
+				"scope_slug":   "demo",
+				"date":         "2026-11-30",
+				"state_dir":    stateDir,
+				"project_root": projRoot,
+				"cwd":          cwdArg,
+				"lens_groups":  []map[string]any{lensGroups[1]},
+				"cross_family": true,
+			}
+			if explicitHome != "" {
+				args["home"] = explicitHome
+			}
+			if explicitFyrHome != "" {
+				args["fyr_home"] = explicitFyrHome
+			}
+			res := runWorkflowScriptWithOpts(t, script, args, workflowExecOpts{
+				workDir:    projRoot,
+				pathPrefix: binDir,
+				homeDir:    homeEnv,
+				mocks: map[string]map[string]any{
+					"reviewer": {"group_id": "code", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+				},
+			})
+			if len(res.Prompts) != 1 {
+				t.Fatalf("%s: expected 1 prompt, got %d", name, len(res.Prompts))
+			}
+			if strings.Contains(res.Prompts[0], "- state_dir:") || strings.Contains(res.Prompts[0], "- artifact_path:") {
+				t.Errorf("%s: rejected state_dir %q leaked metadata into prompt:\n%s", name, stateDir, res.Prompts[0])
+			}
+			if !strings.HasPrefix(projRoot, stateDir) && strings.Contains(res.Prompts[0], stateDir) {
+				t.Errorf("%s: rejected state_dir %q leaked into prompt body:\n%s", name, stateDir, res.Prompts[0])
+			}
+			if !strings.Contains(strings.ToLower(res.Prompts[0]), "structured json only") {
+				t.Errorf("%s: rejected state_dir did not fall back to JSON-only prompt:\n%s", name, res.Prompts[0])
+			}
+			units := res.Output["results"].([]any)
+			if ap, _ := units[0].(map[string]any)["artifact_path"].(string); ap != "" {
+				t.Errorf("%s: rejected state_dir produced non-empty artifact_path %q", name, ap)
+			}
+		}
+
+		for _, tc := range []struct {
+			name, homeEnv, explicitHome, explicitFyrHome, projRoot, cwdArg, stateDir string
+		}{
+			{"bare fyr/audit", realHome, "", "", repoSub, repoSub, fyrCfg(realHome, "audit")},
+			{"fyr/proposals", realHome, "", "", repoSub, repoSub, fyrCfg(realHome, "proposals")},
+			{"fyr/audit nested too deep", realHome, "", "", repoSub, repoSub, fyrCfg(realHome, "audit", "slug-1234", "extra")},
+			{"gemini/cache", realHome, "", "", repoSub, repoSub, filepath.Join(realHome, ".gemini", "cache")},
+			{"sh-agent", realHome, "", "", repoSub, repoSub, oldCfg(realHome, "x")},
+			{"real-home fyr/audit/<slug> with explicit scratch home", realHome, scratchHome, "", repoSub, repoSub, fyrCfg(realHome, "audit", "slug-12345678")},
+			{"real-home fyr/audit/<slug> with explicit scratch fyr_home", realHome, "", scratchHome, repoSub, repoSub, fyrCfg(realHome, "audit", "slug-12345678")},
+			{"ancestor home (~)", realHome, "", "", repoSub, repoSub, realHome},
+			{"ancestor parent of repo", realHome, "", "", repoSub, repoSub, baseTmp},
+			{"ancestor filesystem root", realHome, "", "", repoSub, repoSub, "/"},
+			{"ancestor .config", realHome, "", "", repoSub, repoSub, filepath.Join(realHome, cfgRoot)},
+			{"inside git_top when project_root is subdir", realHome, "", "", repoSub, "", filepath.Join(repoTop, "state-inside-git")},
+			{"symlinked fyr/audit subdir", symAuditHome, "", "", repoSub, repoSub, fyrCfg(symAuditHome, "audit", "slug-12345678")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				runRejectCase(t, tc.name, tc.homeEnv, tc.explicitHome, tc.explicitFyrHome, tc.projRoot, tc.cwdArg, tc.stateDir)
+			})
+		}
+
+		// Allowed cases: strict <home>/<StateDir>/audit/<subdir> is permitted (including under explicit scratch home).
+		for _, tc := range []struct {
+			name, explicitHome, stateDir string
+		}{
+			{"default home audit/<subdir>", "", fyrCfg(realHome, "audit", "slug-12345678")},
+			{"explicit scratch home audit/<subdir>", scratchHome, fyrCfg(scratchHome, "audit", "slug-12345678")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir := t.TempDir()
+				writeFakeBin(t, binDir, "fyr", pickGemini)
+				writeFakeBin(t, binDir, "agy", `echo "unexpected agy" >&2; exit 99`)
+				args := map[string]any{
+					"phase":        "hunters",
+					"scope_slug":   "demo",
+					"date":         "2026-11-30",
+					"state_dir":    tc.stateDir,
+					"project_root": repoSub,
+					"cwd":          repoSub,
+					"lens_groups":  []map[string]any{lensGroups[1]},
+					"cross_family": true,
+				}
+				if tc.explicitHome != "" {
+					args["home"] = tc.explicitHome
+				}
+				res := runWorkflowScriptWithOpts(t, script, args, workflowExecOpts{
+					workDir:    repoSub,
+					pathPrefix: binDir,
+					homeDir:    realHome,
+					mocks: map[string]map[string]any{
+						"reviewer": {"group_id": "code", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+					},
+				})
+				wantDir := filepath.Join(tc.stateDir, "agents")
+				units := res.Output["results"].([]any)
+				if ap, _ := units[0].(map[string]any)["artifact_path"].(string); filepath.Dir(ap) != wantDir {
+					t.Fatalf("%s: artifact_path = %q, want under %q", tc.name, ap, wantDir)
+				}
+			})
+		}
+
+		// Verify _is_realpath_clean never harvests TMPDIR/HOME/cwd user symlinks and only allows macOS root private/* symlinks.
+		symBase := t.TempDir()
+		realSub := filepath.Join(symBase, "real")
+		linkSub := filepath.Join(symBase, "link")
+		if err := os.MkdirAll(realSub, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realSub, linkSub); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		const pySymCheck = `
+import ast, os, sys, types
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_os_ancestor_symlinks", "_is_realpath_clean")]
+assert len(funcs) == 2, f"expected _os_ancestor_symlinks and _is_realpath_clean, got {[f.name for f in funcs]}"
+mod = ast.Module(body=funcs, type_ignores=[])
+ns = {"os": os, "sys": sys}
+exec(compile(mod, sys.argv[1], "exec"), ns)
+link_child = os.path.join(sys.argv[2], "child")
+assert ns["_is_realpath_clean"](link_child) is False, f"must refuse user symlink in HOME/TMPDIR/cwd: {link_child}"
+assert ns["_is_realpath_clean"](sys.argv[2]) is False, f"must refuse leaf symlink: {sys.argv[2]}"
+
+# Simulate macOS (darwin) root OS symlink /var -> private/var while still refusing leaf/user symlinks.
+fake_sys = types.SimpleNamespace(platform="darwin")
+fake_os = types.SimpleNamespace(
+    sep="/",
+    listdir=lambda d: ["var", "custom"] if d == "/" else [],
+    readlink=lambda p: "private/var" if p == "/var" else "/opt/other",
+    path=types.SimpleNamespace(
+        isabs=os.path.isabs,
+        abspath=os.path.abspath,
+        dirname=os.path.dirname,
+        join=os.path.join,
+        islink=lambda p: p in ("/var", "/custom", "/var/folders/x/user_link"),
+        realpath=lambda p: (
+            "/private/var/folders/x/real_target/child" if p.startswith("/var/folders/x/user_link")
+            else ("/private" + p if p == "/var" or p.startswith("/var/") else p)
+        ),
+    ),
+)
+ns_mac = {"os": fake_os, "sys": fake_sys}
+exec(compile(mod, sys.argv[1], "exec"), ns_mac)
+assert ns_mac["_os_ancestor_symlinks"]() == {"/var"}, f"unexpected darwin allowed: {ns_mac['_os_ancestor_symlinks']()}"
+assert ns_mac["_is_realpath_clean"]("/var/folders/x/state") is True, "darwin /var/folders/... must be clean"
+assert ns_mac["_is_realpath_clean"]("/var") is False, "darwin leaf /var symlink must be refused"
+assert ns_mac["_is_realpath_clean"]("/var/folders/x/user_link/child") is False, "darwin user symlink under /var must be refused"
+assert ns_mac["_is_realpath_clean"]("/custom/child") is False, "darwin non-private root symlink must be refused"
+`
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("python3", "-B", "-c", pySymCheck, absAudit, linkSub)
+		cmd.Dir = linkSub
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": linkSub, "TMPDIR": linkSub})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("_is_realpath_clean symlink policy check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("secret redaction parity with audit_guard, PGP/same-line PEM, and redact_literals", func(t *testing.T) {
+		pgpOpen := "-----BEG" + "IN PGP PRIV" + "ATE KEY BLOCK-----"
+		pgpClose := "-----E" + "ND PGP PRIV" + "ATE KEY BLOCK-----"
+		pemOpen := "-----BEG" + "IN PRIV" + "ATE KEY-----"
+		pemClose := "-----E" + "ND PRIV" + "ATE KEY-----"
+
+		ya29Tok := "ya" + "29.a0AfH6SMBx1234567890"
+		asiaKey := "AS" + "IAIOSFODNN7EXAMPLE"
+		glpatTok := "gl" + "pat-abc123def456ghi789"
+		xoxbTok := "xo" + "xb-1234567890-abcdefghij"
+		jwtTok := "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+		urlCred := "https:" + "//alice:" + "s3cr3tval@example.com/repo"
+		pwAssign := "pass" + "word=supersecret123"
+		jsonKey := "\"" + "api_" + "key\": \"k9x8v7c6b5n4m3\""
+		litSecret := "corp.custom+lit[42](secret)"
+
+		summaryWithAll := strings.Join([]string{
+			"pgp: " + pgpOpen + "\nPGP_SECRET_BODY_LINE\n" + pgpClose,
+			"sameline1: " + pemOpen + "\nPEM_BODY_ONE\n" + pemClose + " " + pemOpen + "\nPEM_BODY_TWO_MUST_NOT_LEAK\n" + pemClose,
+			"sameline2: " + pemOpen + "INLINE_BODY_A" + pemClose + " mid " + pemOpen + "\nPEM_BODY_THREE_MUST_NOT_LEAK\n" + pemClose,
+			"ya29: " + ya29Tok,
+			"asia: " + asiaKey,
+			"glpat: " + glpatTok,
+			"xoxb: " + xoxbTok,
+			"jwt: " + jwtTok,
+			"url: " + urlCred,
+			"pw: " + pwAssign,
+			"json: {" + jsonKey + "}",
+			"lit: " + litSecret,
+		}, "\n")
+
+		envelope, err := json.Marshal(map[string]any{
+			"conversation_id": "d-redact",
+			"status":          "SUCCESS",
+			"denied_actions":  []any{},
+			"structured_output": map[string]any{
+				"verdicts":               []any{sampleVerdict},
+				"artifact_path":          "",
+				"confirmed_count":        1,
+				"rejected_count":         0,
+				"needs_validation_count": 0,
+				"summary":                summaryWithAll,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envFile := filepath.Join(t.TempDir(), "envelope.json")
+		if err := os.WriteFile(envFile, envelope, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		opts := newEnv(t, pickClaude, `cat "`+envFile+`"`)
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "redact-full")
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       stateDir,
+			"candidates_json": []any{sampleCand},
+			"redact_literals": []string{litSecret},
+			"cross_family":    true,
+		}, opts)
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS", res.Output["status"])
+		}
+		artPath := filepath.Join(stateDir, "agents", "reviewer-2026-11-30-demo-audit-disprover.md")
+		raw, err := os.ReadFile(artPath)
+		if err != nil {
+			t.Fatalf("read artifact: %v", err)
+		}
+		body := string(raw)
+		for _, leaked := range []string{
+			"PGP_SECRET_BODY_LINE",
+			"PEM_BODY_ONE",
+			"PEM_BODY_TWO_MUST_NOT_LEAK",
+			"INLINE_BODY_A",
+			"PEM_BODY_THREE_MUST_NOT_LEAK",
+			ya29Tok,
+			asiaKey,
+			glpatTok,
+			xoxbTok,
+			jwtTok,
+			"s3cr3tval",
+			"supersecret123",
+			"k9x8v7c6b5n4m3",
+			litSecret,
+		} {
+			if strings.Contains(body, leaked) {
+				t.Errorf("external artifact leaked unredacted secret %q:\n%s", leaked, body)
+			}
+		}
+
+		// Bounds check on redact_literals: >200 entries or >512 chars must fail with ValueError.
+		tooMany := make([]string, 201)
+		for i := range tooMany {
+			tooMany[i] = "tok"
+		}
+		outMany := runWorkflowScriptExpectError(t, script, map[string]any{
+			"phase":           "disprover",
+			"candidates_json": []any{sampleCand},
+			"redact_literals": tooMany,
+		})
+		if !strings.Contains(outMany, "ValueError") {
+			t.Errorf("redact_literals >200 entries expected ValueError, got:\n%s", outMany)
+		}
+		outLong := runWorkflowScriptExpectError(t, script, map[string]any{
+			"phase":           "disprover",
+			"candidates_json": []any{sampleCand},
+			"redact_literals": []string{strings.Repeat("x", 513)},
+		})
+		if !strings.Contains(outLong, "ValueError") {
+			t.Errorf("redact_literals >512 char entry expected ValueError, got:\n%s", outLong)
+		}
+	})
+
+	t.Run("concurrent parallel hunters and atomic artifact write without race or truncation", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		candJSON, _ := json.Marshal(sampleCand)
+		agyBody := `printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"g","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"concurrent hunter ok"}}\n'`
+		opts := newEnv(t, pickClaude, agyBody)
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "concurrent-demo")
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Real asyncio.gather parallel hunters writing to brand-new agents_dir.
+		const gatherRunner = `
+import ast, asyncio, contextlib, io, json, sys
+sys.dont_write_bytecode = True
+script_path, args_json = sys.argv[1], sys.argv[2]
+src = open(script_path, "r", encoding="utf-8").read()
+async def _parallel(items, fn):
+    return list(await asyncio.gather(*(fn(x) for x in items)))
+async def _agent(*_a, **_kw):
+    raise AssertionError("unexpected native fallback")
+ns = {"__name__": "__main__", "args": json.loads(args_json), "phase": lambda _n: None, "log": lambda _m: None, "agent": _agent, "parallel": _parallel}
+code = compile(src, script_path, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    ret = eval(code, ns)
+    if asyncio.iscoroutine(ret):
+        asyncio.run(ret)
+print(buf.getvalue())
+`
+		argsBytes, _ := json.Marshal(map[string]any{
+			"phase":      "hunters",
+			"scope_slug": "demo",
+			"date":       "2026-11-30",
+			"state_dir":  stateDir,
+			"lens_groups": []map[string]any{
+				{"id": "code", "agent": "reviewer", "lens_files": []string{"lenses/code.md"}, "scope_note": "core"},
+				{"id": "sec", "agent": "security", "lens_files": []string{"lenses/security.md"}, "scope_note": "sec"},
+			},
+			"cross_family": true,
+			"cwd":          opts.workDir,
+			"project_root": opts.workDir,
+		})
+		cmd := exec.Command("python3", "-B", "-c", gatherRunner, absAudit, string(argsBytes))
+		cmd.Dir = opts.workDir
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{
+			"HOME": opts.homeDir,
+			"PATH": opts.pathPrefix + string(os.PathListSeparator) + os.Getenv("PATH"),
+		})
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("concurrent asyncio.gather run failed: %v\n%s", err, out)
+		}
+		agentsDir := filepath.Join(stateDir, "agents")
+		for _, fname := range []string{
+			"reviewer-2026-11-30-demo-audit-code.md",
+			"security-2026-11-30-demo-audit-sec.md",
+		} {
+			p := filepath.Join(agentsDir, fname)
+			data, err := os.ReadFile(p)
+			if err != nil || len(data) == 0 {
+				t.Fatalf("expected non-empty concurrent artifact %s: err=%v len=%d", p, err, len(data))
+			}
+		}
+
+		// 2. Deterministic multi-threaded barrier race on _mkdir_0700_no_symlink & _write_external_artifact.
+		raceState := filepath.Join(opts.homeDir, "audit-state", "barrier-race")
+		const raceRunner = `
+import ast, errno, os, re, stat, sys, threading
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+agents_dir = sys.argv[2]
+tree = ast.parse(src, sys.argv[1])
+keep = []
+for n in tree.body:
+    if isinstance(n, ast.Assign):
+        targets = [t.id for t in n.targets if isinstance(t, ast.Name)]
+        if any(t.startswith("_") and not t.startswith("_wf") and not t.startswith("_CONVERSATION") for t in targets):
+            keep.append(n)
+    elif isinstance(n, ast.FunctionDef) and n.name in (
+        "_os_ancestor_symlinks", "_is_realpath_clean", "_redact_key_blocks", "_redact_text",
+        "_mkdir_0700_no_symlink", "_write_temp_file", "_place_artifact_atomic", "_open_artifact_fd", "_write_external_artifact",
+    ):
+        keep.append(n)
+mod = ast.Module(body=keep, type_ignores=[])
+errors = []
+ns = {"errno": errno, "os": os, "re": re, "stat": stat, "sys": sys, "log": lambda msg: errors.append(msg)}
+exec(compile(mod, sys.argv[1], "exec"), ns)
+
+orig_mkdir = os.mkdir
+mkdir_barrier = threading.Barrier(2)
+def racing_mkdir(path, mode=0o777):
+    if path == os.path.dirname(agents_dir):
+        mkdir_barrier.wait(timeout=5)
+    return orig_mkdir(path, mode)
+os.mkdir = racing_mkdir
+
+files = [os.path.join(agents_dir, "reviewer-2026-11-30-demo-audit-a.md"), os.path.join(agents_dir, "security-2026-11-30-demo-audit-b.md")]
+threads = [threading.Thread(target=ns["_write_external_artifact"], args=(agents_dir, f, f"body for {os.path.basename(f)}\n")) for f in files]
+for th in threads: th.start()
+for th in threads: th.join(timeout=10)
+os.mkdir = orig_mkdir
+
+assert not errors, f"concurrent mkdir logged errors (dropped artifact): {errors}"
+for f in files:
+    assert os.path.isfile(f) and os.path.getsize(f) > 0, f"missing artifact after concurrent mkdir race: {f}"
+
+# Also verify existing non-empty file is never truncated and zero .tmp leftovers remain.
+ns["_write_external_artifact"](agents_dir, files[0], "OVERWRITE_ATTEMPT\n")
+got = open(files[0], "r", encoding="utf-8").read()
+assert "OVERWRITE_ATTEMPT" not in got and "body for" in got, f"existing artifact clobbered: {got!r}"
+leftovers = [name for name in os.listdir(agents_dir) if name.endswith(".tmp")]
+assert not leftovers, f"leftover temp files: {leftovers}"
+`
+		raceCmd := exec.Command("python3", "-B", "-c", raceRunner, absAudit, filepath.Join(raceState, "agents"))
+		if out, err := raceCmd.CombinedOutput(); err != nil {
+			t.Fatalf("concurrent mkdir/artifact race test failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("model-supplied artifact_path is pinned to expected_path", func(t *testing.T) {
+		candJSON, _ := json.Marshal(sampleCand)
+		opts := newEnv(t, pickClaude, `true`)
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "pin-demo")
+		agentsDir := filepath.Join(stateDir, "agents")
+		hijackTarget := filepath.Join(agentsDir, "reviewer-2026-11-30-demo-audit-code.md")
+		wantSecPath := filepath.Join(agentsDir, "security-2026-11-30-demo-audit-sec.md")
+
+		// Headless security hunter tries to redirect artifact_path to reviewer's filename.
+		agyBody := `printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"sec","agent":"security","status":"COMPLETE","artifact_path":"` + hijackTarget + `","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"hijack attempt"}}\n'`
+		writeFakeBin(t, opts.pathPrefix, "agy", agyBody)
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":        "hunters",
+			"scope_slug":   "demo",
+			"date":         "2026-11-30",
+			"state_dir":    stateDir,
+			"lens_groups":  []map[string]any{lensGroups[2]},
+			"cross_family": true,
+			"cwd":          opts.workDir,
+			"project_root": opts.workDir,
+		}, opts)
+		units := res.Output["results"].([]any)
+		gotPath, _ := units[0].(map[string]any)["artifact_path"].(string)
+		if gotPath != wantSecPath {
+			t.Fatalf("headless hunter artifact_path = %q, want pinned %q", gotPath, wantSecPath)
+		}
+		if _, err := os.Stat(wantSecPath); err != nil {
+			t.Fatalf("expected pinned artifact at %s: %v", wantSecPath, err)
+		}
+		if _, err := os.Stat(hijackTarget); !os.IsNotExist(err) {
+			t.Fatalf("hijacked sibling artifact %s must NOT be created (err=%v)", hijackTarget, err)
+		}
+
+		// Native fallback hunter also ignores model-supplied sibling artifact_path.
+		fbOpts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		fbState := filepath.Join(fbOpts.homeDir, "audit-state", "pin-native")
+		fbAgents := filepath.Join(fbState, "agents")
+		fbHijack := filepath.Join(fbAgents, "reviewer-2026-11-30-demo-audit-code.md")
+		fbWant := filepath.Join(fbAgents, "security-2026-11-30-demo-audit-sec.md")
+		fbOpts.mocks = map[string]map[string]any{
+			"security": {"group_id": "sec", "agent": "security", "status": "COMPLETE", "artifact_path": fbHijack, "candidate_count": 0, "candidates": []any{}, "summary": "native hijack"},
+		}
+		fbRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":        "hunters",
+			"scope_slug":   "demo",
+			"date":         "2026-11-30",
+			"state_dir":    fbState,
+			"lens_groups":  []map[string]any{lensGroups[2]},
+			"cross_family": true,
+		}, fbOpts)
+		fbUnits := fbRes.Output["results"].([]any)
+		if got, _ := fbUnits[0].(map[string]any)["artifact_path"].(string); got != fbWant {
+			t.Fatalf("native hunter artifact_path = %q, want pinned %q", got, fbWant)
+		}
+	})
+
+	t.Run("headless agy propagates cwd and strips inherited GIT_* env", func(t *testing.T) {
+		candJSON, _ := json.Marshal(sampleCand)
+		verdictJSON, _ := json.Marshal(sampleVerdict)
+		targetCwd := t.TempDir()
+		capFile := filepath.Join(t.TempDir(), "agy-env-cwd.txt")
+		agyBody := `{
+  printf 'WORKDIR=%s\n' "$(pwd)"
+  printf 'GIT_DIR=%s\n' "${GIT_DIR:-}"
+  printf 'GIT_WORK_TREE=%s\n' "${GIT_WORK_TREE:-}"
+  printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}"
+  printf 'GIT_NO_LAZY_FETCH=%s\n' "${GIT_NO_LAZY_FETCH:-}"
+} > "` + capFile + `"
+printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"summary":"env ok"}}\n'`
+		opts := newEnv(t, pickClaude, agyBody)
+		opts.extraEnv = map[string]string{
+			"GIT_DIR":       "/poison/git-dir",
+			"GIT_WORK_TREE": "/poison/work-tree",
+		}
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"candidates_json": []any{sampleCand},
+			"cwd":             targetCwd,
+			"project_root":    opts.workDir,
+			"cross_family":    true,
+		}, opts)
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS", res.Output["status"])
+		}
+		raw, err := os.ReadFile(capFile)
+		if err != nil {
+			t.Fatalf("read captured env/cwd: %v", err)
+		}
+		got := string(raw)
+		wantRealCwd, err := filepath.EvalSymlinks(targetCwd)
+		if err != nil {
+			wantRealCwd = targetCwd
+		}
+		if !strings.Contains(got, "WORKDIR="+wantRealCwd+"\n") && !strings.Contains(got, "WORKDIR="+targetCwd+"\n") {
+			t.Errorf("headless agy did not run in args.cwd %q:\n%s", targetCwd, got)
+		}
+		if !strings.Contains(got, "GIT_DIR=\n") {
+			t.Errorf("headless agy inherited GIT_DIR:\n%s", got)
+		}
+		if !strings.Contains(got, "GIT_WORK_TREE=\n") {
+			t.Errorf("headless agy inherited GIT_WORK_TREE:\n%s", got)
+		}
+		if !strings.Contains(got, "GIT_TERMINAL_PROMPT=0\n") || !strings.Contains(got, "GIT_NO_LAZY_FETCH=1\n") {
+			t.Errorf("headless agy missing GIT_TERMINAL_PROMPT=0 or GIT_NO_LAZY_FETCH=1:\n%s", got)
+		}
+
+		// Also verify fallback to args.project_root when args.cwd is omitted (hunters phase).
+		projTarget := t.TempDir()
+		capFile2 := filepath.Join(t.TempDir(), "agy-proj-cwd.txt")
+		agyBody2 := `printf 'WORKDIR=%s\n' "$(pwd)" > "` + capFile2 + `"
+printf '{"conversation_id":"env2","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"code","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"ok"}}\n'`
+		opts2 := newEnv(t, pickClaude, agyBody2)
+		res2 := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":        "hunters",
+			"scope_slug":   "demo",
+			"date":         "2026-11-30",
+			"lens_groups":  []map[string]any{lensGroups[1]},
+			"project_root": projTarget,
+			"cross_family": true,
+		}, opts2)
+		if res2.Output["status"] != "PASS" {
+			t.Fatalf("hunters project_root cwd status = %v, want PASS", res2.Output["status"])
+		}
+		raw2, err := os.ReadFile(capFile2)
+		if err != nil {
+			t.Fatalf("read captured project_root cwd: %v", err)
+		}
+		wantProjReal, err := filepath.EvalSymlinks(projTarget)
+		if err != nil {
+			wantProjReal = projTarget
+		}
+		if !strings.Contains(string(raw2), "WORKDIR="+wantProjReal+"\n") && !strings.Contains(string(raw2), "WORKDIR="+projTarget+"\n") {
+			t.Errorf("headless agy did not fall back to args.project_root %q:\n%s", projTarget, string(raw2))
 		}
 	})
 

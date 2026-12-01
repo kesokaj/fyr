@@ -1,10 +1,12 @@
 """Run dual-track /project-audit hunters and disprover via run_workflow with cross-family routing."""
 
+import errno
 import importlib.util
 import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import time
 
@@ -63,23 +65,67 @@ _ROLE_PREAMBLES = {
     "disprover": "You are an independent audit disprover. Verify each candidate against primary code/evidence and try to falsify it. Report only: never edit source, tests, docs, or config; never write files inside the audited repository.",
 }
 _FENCE = f"====={os.urandom(8).hex()}====="
-_PEM_OPEN_RE = re.compile(r"-----BEG" + r"IN [A-Z0-9 ]*PRIV" + r"ATE KEY-----")
-_PEM_CLOSE_RE = re.compile(r"-----END [A-Z0-9 ]*PRIV" + r"ATE KEY-----")
+_MAX_REDACT_LITERALS = 200
+_MAX_REDACT_LITERAL_CHARS = 512
+_PEM_BEG = "-----BEG" + "IN "
+_PEM_END = "-----E" + "ND "
+_PRIV_KEY = "PRIV" + "ATE KEY"
+_PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_ASSIGN_KEY = r"(?:[A-Za-z0-9_]*_)?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en)"
 _REDACT_PATTERNS = (
-    (re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"), "[REDACTED]"),
-    (re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bsk" + r"-(?:ant-|proj-|svcacct-|admin-)?[A-Za-z0-9\-_]{20,}\b"), "[REDACTED]"),
-    (re.compile(r"\bAK" + r"IA[0-9A-Z]{16}\b"), "[REDACTED]"),
-    (re.compile(r"(?i)\b(author" + r"ization\s*:\s*bear" + r"er\s+)[A-Za-z0-9._\-~+/]+=*"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)\b(bear" + r"er\s+)[A-Za-z0-9._\-~+/]{16,}=*"), r"\1[REDACTED]"),
+    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
+    re.compile(r"\bya" + r"29\.[0-9A-Za-z\-_.]{10,}"),
+    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
+    re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
+    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+[A-Za-z0-9._\-~+/]+=*"),
+    re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:[^/\s@\"'<>]+@"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])" + _ASSIGN_KEY + r"\s*=\s*(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\])[^\"'\n]{4,}[\"']"),
 )
 
+def _os_ancestor_symlinks():
+    if sys.platform != "darwin":
+        return set()
+    allowed = set()
+    try:
+        for name in os.listdir("/"):
+            entry = os.path.join("/", name)
+            if os.path.islink(entry) and os.readlink(entry).lstrip("/").startswith("private/"):
+                allowed.add(entry)
+    except OSError:
+        pass
+    return allowed
+
 def _is_realpath_clean(path):
-    if not path or not os.path.isabs(path):
+    if not path or not isinstance(path, str) or any(ch in path for ch in ("\x00", "\r", "\n")):
         return False
-    ap = os.path.abspath(path)
-    return not os.path.islink(ap) and os.path.realpath(ap) == ap
+    if not os.path.isabs(path):
+        return False
+    os_allowed = _os_ancestor_symlinks()
+    parts = [p for p in path.split(os.sep) if p and p != "."]
+    cur = os.sep
+    for idx, part in enumerate(parts):
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur) and (idx == len(parts) - 1 or cur not in os_allowed):
+            return False
+    if os.path.islink(cur):
+        return False
+    ap, rp = os.path.abspath(path), os.path.realpath(path)
+    if rp == ap:
+        return True
+    for root_link in os_allowed:
+        if ap.startswith(root_link + os.sep) and rp == os.path.realpath(root_link) + ap[len(root_link):]:
+            return True
+    return False
 
 def _load_lib_at(lib_path):
     if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
@@ -123,20 +169,49 @@ def _fence_data(label, text):
     safe = str(text or "").replace(_FENCE, "[fence-redacted]")
     return f"{_FENCE} BEGIN UNTRUSTED DATA ({label}) {_FENCE}\n{safe}\n{_FENCE} END UNTRUSTED DATA {_FENCE}"
 
-def _redact_text(text):
-    out, in_pem = [], False
-    for line in str(text or "").splitlines():
-        if _PEM_OPEN_RE.search(line):
-            in_pem = not _PEM_CLOSE_RE.search(line)
-            out.append("[REDACTED]")
-            continue
-        if in_pem:
-            in_pem = not _PEM_CLOSE_RE.search(line)
-            continue
-        for pat, repl in _REDACT_PATTERNS:
-            line = pat.sub(repl, line)
-        out.append(line)
-    return "\n".join(out) + ("\n" if str(text or "").endswith("\n") else "")
+def _redact_key_blocks(text):
+    s = str(text or "")
+    if "-----" not in s:
+        return s
+    out, pos, n = [], 0, len(s)
+    while pos < n:
+        m_open = _PEM_OPEN_RE.search(s, pos)
+        if m_open is None:
+            out.append(s[pos:])
+            break
+        out.append(s[pos:m_open.start()])
+        out.append("[REDACTED]")
+        m_close = _PEM_CLOSE_RE.search(s, m_open.end())
+        if m_close is None:
+            break
+        pos = m_close.end()
+    return "".join(out)
+
+def _parse_redact_literals(raw):
+    if raw is None or raw == "":
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError("args.redact_literals must be a list of strings")
+    if len(raw) > _MAX_REDACT_LITERALS:
+        raise ValueError(f"args.redact_literals exceeds {_MAX_REDACT_LITERALS} entry cap")
+    out = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str):
+            raise ValueError(f"args.redact_literals[{idx}] must be a string")
+        if len(item) > _MAX_REDACT_LITERAL_CHARS:
+            raise ValueError(f"args.redact_literals[{idx}] exceeds {_MAX_REDACT_LITERAL_CHARS} char cap")
+        entry = item.strip()
+        if entry:
+            out.append(re.compile(re.escape(entry)))
+    return tuple(out)
+
+def _redact_text(text, extra_patterns=()):
+    out = _redact_key_blocks(text)
+    for pat in _REDACT_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    for pat in extra_patterns:
+        out = pat.sub("[REDACTED]", out)
+    return out
 
 def _is_within(path, root):
     if not path or not root:
@@ -147,30 +222,88 @@ def _is_within(path, root):
     except ValueError:
         return False
 
-def _resolve_agents_dir(raw_state_dir, project_root, cwd, homes):
+def _detect_git_top(root):
+    if not root or not os.path.isdir(root):
+        return ""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_NO_LAZY_FETCH"] = "1"
+    cmd = [
+        "git", "--no-optional-locks",
+        "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "rev-parse", "--show-toplevel",
+    ]
+    try:
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=15, check=False, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return os.path.realpath(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else ""
+
+def _check_home_confinement(state_real, base_home, allow_audit_subdir):
+    home_real = os.path.realpath(base_home)
+    fyr_cfg = os.path.realpath(os.path.join(home_real, ".config", "fyr"))
+    gemini_dir = os.path.realpath(os.path.join(home_real, ".gemini"))
+    old_cfg = os.path.realpath(os.path.join(home_real, ".config", "sh-agent"))
+    if any(_is_within(p, state_real) for p in (home_real, fyr_cfg, gemini_dir, old_cfg)):
+        return False
+    if _is_within(state_real, gemini_dir) or _is_within(state_real, old_cfg):
+        return False
+    if _is_within(state_real, fyr_cfg):
+        if not allow_audit_subdir:
+            return False
+        raw_audit = os.path.join(home_real, ".config", "fyr", "audit")
+        if os.path.islink(raw_audit) or os.path.islink(os.path.join(fyr_cfg, "audit")):
+            return False
+        rel = os.path.relpath(state_real, fyr_cfg)
+        parts = () if rel == "." else tuple(rel.split(os.sep))
+        if len(parts) != 2 or parts[0] != "audit":
+            return False
+    return True
+
+def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
     raw = str(raw_state_dir or "").strip()
     if not raw or any(ch in raw for ch in ("\n", "\r", "\x00")):
         return ""
     expanded = os.path.expanduser(raw)
     if not _is_realpath_clean(expanded):
         return ""
-    state_abs = os.path.abspath(expanded)
-    if state_abs == os.path.sep:
+    state_abs, state_real = os.path.abspath(expanded), os.path.realpath(expanded)
+    if state_abs == os.path.sep or state_real == os.path.sep:
         return ""
-    for base in (project_root, cwd, os.getcwd()):
-        if base and not any(ch in base for ch in ("\n", "\r", "\x00")) and _is_within(state_abs, base):
-            return ""
-    for h in homes:
-        if not h:
-            continue
-        h_abs = os.path.abspath(os.path.expanduser(h))
-        fyr_cfg = os.path.join(h_abs, ".config", "fyr")
-        blocked = [os.path.join(h_abs, ".gemini", "config"), os.path.join(h_abs, ".gemini", "antigravity-cli"), os.path.join(h_abs, ".config", "sh-agent")]
-        blocked.extend(os.path.join(fyr_cfg, d) for d in ("auto", "work", "eval", "dev", "sandbox", "retention", "reports"))
-        if state_abs == fyr_cfg or any(_is_within(state_abs, cfg) for cfg in blocked):
+    repo_cands = [p for p in (project_root, cwd) if p and not any(ch in p for ch in ("\n", "\r", "\x00"))]
+    if not repo_cands:
+        repo_cands = [os.getcwd()]
+    repo_bases = []
+    for base in repo_cands:
+        b_real = os.path.realpath(os.path.expanduser(base))
+        repo_bases.append(b_real)
+        gtop = _detect_git_top(b_real) if os.path.isdir(b_real) else ""
+        if gtop:
+            repo_bases.append(gtop)
+    if any(_is_within(state_real, b) or _is_within(b, state_real) for b in repo_bases):
+        return ""
+    real_home = os.path.realpath(os.path.expanduser("~"))
+    exp_h = str(explicit_home_raw or "").strip()
+    if exp_h and any(ch in exp_h for ch in ("\n", "\r", "\x00")):
+        return ""
+    home_resolved = os.path.realpath(os.path.expanduser(exp_h)) if exp_h else real_home
+    if not _check_home_confinement(state_real, home_resolved, allow_audit_subdir=True):
+        return ""
+    if exp_h and home_resolved != real_home:
+        if not _check_home_confinement(state_real, real_home, allow_audit_subdir=False):
             return ""
     agents_dir = os.path.join(state_abs, "agents")
     return agents_dir if _is_realpath_clean(agents_dir) else ""
+
+def _resolve_headless_cwd(raw_cwd, raw_project_root):
+    for raw in (raw_cwd, raw_project_root):
+        s = str(raw or "").strip()
+        if not s or any(ch in s for ch in ("\n", "\r", "\x00")):
+            continue
+        expanded = os.path.expanduser(s)
+        if os.path.isdir(expanded):
+            return os.path.abspath(expanded)
+    return None
 
 def _mkdir_0700_no_symlink(target_dir):
     if not _is_realpath_clean(target_dir):
@@ -185,27 +318,86 @@ def _mkdir_0700_no_symlink(target_dir):
     if not _is_realpath_clean(cur) or not os.path.isdir(cur):
         raise OSError(f"refusing invalid ancestor directory: {cur}")
     for d in reversed(missing):
-        os.mkdir(d, 0o700)
-    st = os.lstat(target_dir)
-    if not stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
-        raise OSError(f"not a real directory: {target_dir}")
-    os.chmod(target_dir, 0o700)
-
-def _open_artifact_fd(artifact_path):
-    nofollow = getattr(os, "O_NOFOLLOW", 0)
+        try:
+            os.mkdir(d, 0o700)
+        except FileExistsError:
+            if not _is_realpath_clean(d) or not os.path.isdir(d):
+                raise OSError(f"refusing invalid directory: {d}")
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(target_dir, flags)
     try:
-        return os.open(artifact_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
-    except FileExistsError:
-        st = os.lstat(artifact_path)
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > 0:
-            return None
-        fd = os.open(artifact_path, os.O_WRONLY | os.O_TRUNC | nofollow, 0o600)
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            os.close(fd)
-            return None
-        return fd
+        if not stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(f"not a real directory: {target_dir}")
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o700)
+        else:
+            os.chmod(target_dir, 0o700)
+    finally:
+        os.close(fd)
 
-def _write_external_artifact(agents_dir, artifact_path, body):
+def _write_temp_file(agents_dir, base, content):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    tmp_path = os.path.join(agents_dir, f".{base}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    try:
+        with fh:
+            fh.write(content)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return tmp_path
+
+def _place_artifact_atomic(tmp_path, artifact_path):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    moved = False
+    try:
+        try:
+            os.link(tmp_path, artifact_path)
+            return
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV):
+                raise
+            if not os.path.lexists(artifact_path):
+                os.replace(tmp_path, artifact_path)
+                moved = True
+                return
+        ro_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+        try:
+            ex_fd = os.open(artifact_path, ro_flags)
+        except OSError:
+            return
+        try:
+            st = os.fstat(ex_fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 0:
+                return
+        finally:
+            os.close(ex_fd)
+        os.replace(tmp_path, artifact_path)
+        moved = True
+    finally:
+        if not moved:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+def _write_external_artifact(agents_dir, artifact_path, body, extra_patterns=()):
     if not agents_dir or not artifact_path or os.path.dirname(artifact_path) != agents_dir:
         return
     base = os.path.basename(artifact_path)
@@ -217,31 +409,16 @@ def _write_external_artifact(agents_dir, artifact_path, body):
         _mkdir_0700_no_symlink(agents_dir)
         if not _is_realpath_clean(agents_dir):
             return
-        fd = _open_artifact_fd(artifact_path)
-        if fd is None:
-            return
-        try:
-            os.fchmod(fd, 0o600)
-            fh = os.fdopen(fd, "w", encoding="utf-8")
-        except Exception:
-            os.close(fd)
-            raise
-        with fh:
-            fh.write(_redact_text(body))
+        tmp_path = _write_temp_file(agents_dir, base, _redact_text(body, extra_patterns))
+        _place_artifact_atomic(tmp_path, artifact_path)
     except OSError as exc:
         log(f"[artifact] skipped external write ({exc})")
     finally:
         os.umask(old_umask)
 
-def _safe_external_artifact_path(candidate, expected_path, agents_dir):
+def _safe_external_artifact_path(_candidate, expected_path, agents_dir):
     if not expected_path or not agents_dir:
         return ""
-    cand = str(candidate or "").strip()
-    if cand and _is_realpath_clean(cand):
-        norm = os.path.abspath(cand)
-        base = os.path.basename(norm)
-        if os.path.dirname(norm) == agents_dir and _SAFE_MD_NAME_RE.match(base) and ".." not in base:
-            return norm
     return expected_path
 
 def _serialize_opt(raw):
@@ -475,15 +652,15 @@ async def _try_headless(prompt_text, schema, validate_fn, render_fn, label):
     if not route["enabled"]:
         return None
     try:
-        stdout_s, err = await _wf._exec_agy_headless(prompt_text, schema, route, headless_timeout_sec)
-        unwrapped, err = (None, err) if err else _wf.unwrap_agy_json(stdout_s)
-        res, err = (None, err) if err else validate_fn(unwrapped)
+        res, err = await _wf.run_headless_cross_family(
+            prompt_text, schema, route, headless_timeout_sec, validate_fn, None, cwd=ctx["headless_cwd"],
+        )
     except Exception as exc:
         res, err = None, str(exc)
     if res is None:
         log(f"[{label}] cross-family {route['model']} failed ({err}); falling back to native pro")
         return None
-    _write_external_artifact(ctx["agents_dir"], res["artifact_path"], render_fn(res))
+    _write_external_artifact(ctx["agents_dir"], res["artifact_path"], render_fn(res), ctx["redact_patterns"])
     return res
 
 async def _run_hunter(item):
@@ -533,17 +710,23 @@ audit_phase = str(args.get("phase") or "").strip().lower()
 if audit_phase not in _VALID_PHASES:
     raise ValueError(f"args.phase must be one of {_VALID_PHASES}, got {audit_phase!r}")
 wf_args = dict(args)
-if not str(wf_args.get("fyr_home") or "").strip():
-    raw_home = str(args.get("home") or "").strip()
-    if raw_home and not raw_home.startswith("-"):
-        wf_args["fyr_home"] = raw_home
+raw_fyr_home = str(args.get("fyr_home") or "").strip()
+raw_arg_home = str(args.get("home") or "").strip()
+explicit_home_raw = (
+    raw_fyr_home if (raw_fyr_home and not raw_fyr_home.startswith("-"))
+    else (raw_arg_home if (raw_arg_home and not raw_arg_home.startswith("-")) else "")
+)
+if explicit_home_raw and not str(wf_args.get("fyr_home") or "").strip():
+    wf_args["fyr_home"] = explicit_home_raw
 scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_slug(args.get("date"), "today")
 raw_project_root = str(args.get("project_root") or args.get("cwd") or "").strip()
 raw_cwd, raw_state_dir = str(args.get("cwd") or "").strip(), str(args.get("state_dir") or "").strip()
-agents_dir = _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, [os.path.expanduser("~"), str(wf_args.get("fyr_home") or "").strip()])
+agents_dir = _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, explicit_home_raw)
 ctx = {
     "scope_slug": scope_slug, "date": date, "project_root": _single_line(raw_project_root),
-    "state_dir": _single_line(raw_state_dir), "agents_dir": agents_dir,
+    "state_dir": _single_line(raw_state_dir) if agents_dir else "", "agents_dir": agents_dir,
+    "headless_cwd": _resolve_headless_cwd(raw_cwd, raw_project_root),
+    "redact_patterns": _parse_redact_literals(args.get("redact_literals")),
     "project_card": _serialize_opt(args.get("project_card")),
     "invariants_path": _single_line(args.get("invariants_path")),
     "evidence_ids": _format_evidence_ids(args.get("evidence_ids")), "cwd": _single_line(raw_cwd),
