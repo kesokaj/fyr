@@ -503,7 +503,7 @@ func TestRunHookPreInvocationAutoInitsUnindexedDir(t *testing.T) {
 	callPreInv := func(convID, prompt string) string {
 		inJSON, _ := json.Marshal(map[string]any{"conversationId": convID, "workspacePaths": []string{rawDir}, "invocationNum": 1, "lastUserInput": prompt})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: 10 * time.Second}, &out); err != nil {
 			t.Fatalf("pre-invocation(%s): %v", convID, err)
 		}
 		var resp PreInvocationOutput

@@ -552,3 +552,36 @@ func TestTodoLogSanitizeStripsHTMLCommentTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestTodoLogSanitizeStripsZeroWidthChars(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"zwsp", "alpha\u200bbeta", "alphabeta"},
+		{"zwnj", "alpha\u200cbeta", "alphabeta"},
+		{"zwj", "alpha\u200dbeta", "alphabeta"},
+		{"bom-feff", "\ufeffalpha\ufeffbeta", "alphabeta"},
+		{"zwsp-split-open", "Keep <!\u200b-- hidden", "Keep hidden"},
+		{"zwsp-split-close", "Keep -\u200b-> end", "Keep end"},
+		{"zwnj-zwj-split-pair", "Keep <!\u200c-- mid -\u200d-> tail", "Keep mid tail"},
+		{"bom-split-pair", "Keep <!\ufeff-- mid -\ufeff-> end", "Keep mid end"},
+		{"mixed-zw-split", "Keep <!\u200b\u200c-\u200d- mid -\ufeff-\u200b> tail", "Keep mid tail"},
+		{"nested-zw-markers", "Keep <!--\u200b<!--mid-\u200c->-\u200d-> tail", "Keep mid tail"},
+		{"benign-unicode", "Keep café — 日本語 42", "Keep café — 日本語 42"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := todoLogSanitizeLine(tc.in)
+			if got != tc.want {
+				t.Fatalf("todoLogSanitizeLine(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if strings.ContainsAny(got, "\u200b\u200c\u200d\ufeff") || strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
+				t.Fatalf("todoLogSanitizeLine(%q) retained forbidden token: %q", tc.in, got)
+			}
+		})
+	}
+}
