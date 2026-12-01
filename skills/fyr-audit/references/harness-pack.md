@@ -36,7 +36,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 - **Baseline (Phase 0):**
   - `go test ./internal/harness -run 'TestVendored' -v`
   - `go test . -run TestModernOverrides -v`
-  - When an upstream clone is on disk, verify each `skills/VENDORED.md` pin via `git archive <pin> <path> | tar -x` into `.agents/scratch/` and `diff -r`; otherwise mark `pin not re-checked`.
+  - When an upstream clone is on disk, verify each `skills/VENDORED.md` pin via `git archive <pin> <path> | tar -x` into `<scratch_root>/vendored` (outside the audited repo) and `diff -r`; otherwise mark `pin not re-checked`.
 - **Invariants & Checks:**
   - Audit vendored skills as immutable data (provenance, pins, licenses, override notes; never edit in place).
   - Verify stack alignment (Go, TypeScript/React/Angular, GCP), pinned/verified install commands, zero leaked credentials or machine-wide mutations, and mark unverified external API/version claims `unverified: needs <source>`.

@@ -159,30 +159,34 @@ var watched = []string{harness.StateDir, harness.OldStateDir, ".gemini/config", 
 // auditStoreEntry with strict <slug>-<8hex> and non-symlink checks.
 var sandboxDirs = []string{"eval", "work", "sandbox", "dev", "auto"}
 
-// storeFile, storeNames, storeTemps, atomicTemp, reportHTMLFile,
-// reportTempFile and auditSlugDir are the state directory's entries the
-// operator's own sessions, the metrics ingest/report writers, /fyr-audit
-// runs and the dream write, which Config.SkipStores leaves out (D45 of
-// PLAN-2026-10-29-workers, as D64 and D70 amend it, ADR-506 for eval, where
-// Config.BrainWatch still watches brain.db by mode and per-scope digest, and
-// ADR-542 for audit/): a worker or eval trial that runs beside those writers
-// would otherwise fail check c falsely. Each is a writer's exact name, never
-// a bare prefix or whole reports/ or audit/ subtree, so unknown files,
-// subdirectories or symlinks (including inside reports/ and audit/) stay
-// watched (the Phase 3 security review, finding 4). Under reports/, only
-// regular files matching latest-daily-digest.json, YYYY-MM-DD(-HHMM|-daily)-metrics.html
-// or .fyr-<digits> (WriteAtomic temp files) are skipped. Under audit/, only
-// the audit/ dir, valid <slug>-<8hex> subdirs, evidence/ and agents/ subdirs,
-// and regular files directly inside them are skipped. state.json is not
-// one of them: only an install writes it, and the lead installs nothing while
-// workers run.
+// storeFile, storeFileNames, storeDirNames, storeTemps, atomicTemp,
+// reportHTMLFile, reportTempFile and auditSlugDir are the state directory's
+// entries the operator's own sessions, the metrics ingest/report writers,
+// /fyr-audit runs and the dream write, which Config.SkipStores leaves out
+// (D45 of PLAN-2026-10-29-workers, as D64 and D70 amend it, ADR-506 for eval,
+// where Config.BrainWatch still watches brain.db by mode and per-scope digest,
+// and ADR-542 for audit/): a worker or eval trial that runs beside those
+// writers would otherwise fail check c falsely. Each is a writer's exact name
+// and expected file type (regular file or directory), never a bare prefix,
+// symlink, special file, or whole reports/ or audit/ subtree, so unknown
+// files, wrong-kind entries, subdirectories or symlinks (including inside
+// reports/ and audit/) stay watched (the Phase 3 security review, finding 4).
+// Under reports/, only regular files matching latest-daily-digest.json,
+// YYYY-MM-DD(-HHMM|-daily)-metrics.html or .fyr-<digits> (WriteAtomic temp
+// files) are skipped. Under audit/, only the audit/ dir, valid <slug>-<8hex>
+// subdirs, evidence/ and agents/ subdirs, and regular files directly inside
+// them are skipped. state.json is not one of them: only an install writes it,
+// and the lead installs nothing while workers run.
 var (
-	// the three stores and their SQLite companions
+	// the three stores and their SQLite companions (regular files)
 	storeFile = regexp.MustCompile(`^(brain|search|metrics)\.db(-wal|-shm|-journal)?$`)
-	// the dream's log, lock and state, and the directories it writes
-	storeNames = []string{"dream.log", "dream.lock", "dream-state.json", "dream-failed", "dream-work", "proposals"}
-	// os.MkdirTemp's and WriteAtomic's names: a writer's prefix, then digits
+	// top-level regular store/cache files (dream log/lock/state and models cache)
+	storeFileNames = []string{"dream.log", "dream.lock", "dream-state.json", "models.json"}
+	// top-level directories dream writes
+	storeDirNames = []string{"dream-failed", "dream-work", "proposals"}
+	// os.MkdirTemp's directory names: a writer's prefix, then digits
 	storeTemps = regexp.MustCompile(`^(dream-agy-home-|dream-agy-|dream-projects-|dream-metrics-|dream-brain-|dream-coupling-|metrics-agy-)[0-9]+$`)
+	// WriteAtomic's temporary regular file names: .fyr- followed by digits
 	atomicTemp = regexp.MustCompile(`^\.fyr-[0-9]+$`)
 	// metrics HTML reports and WriteAtomic temp files inside reports/
 	reportHTMLFile = regexp.MustCompile(`^reports/[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{4}|-daily)-metrics\.html$`)
@@ -192,17 +196,23 @@ var (
 )
 
 // storeEntry reports whether rel, relative to the state directory, is one
-// of the top-level entries SkipStores leaves out: SQLite stores, dream state
-// and temp dirs, regular models.json refreshes (BUG-543), and WriteAtomic's
-// temporary names as files only. Exact regular files under reports/ and
-// audit/ are matched separately by reportStoreEntry and auditStoreEntry so
-// unknown children and symlinks stay watched.
+// of the top-level entries SkipStores leaves out with its expected entry kind:
+// regular SQLite stores, dream state files, models.json refreshes (BUG-543),
+// and WriteAtomic temp files; or real dream/temp directories. Symlinks,
+// special files, and wrong-kind entries return false so they stay watched.
+// Exact regular files under reports/ and audit/ are matched separately by
+// reportStoreEntry and auditStoreEntry so unknown children and symlinks stay watched.
 func storeEntry(rel string, mode fs.FileMode) bool {
-	if strings.ContainsRune(rel, filepath.Separator) {
+	if strings.ContainsRune(rel, filepath.Separator) || mode&fs.ModeSymlink != 0 {
 		return false
 	}
-	dir := mode.IsDir()
-	return storeFile.MatchString(rel) || slices.Contains(storeNames, rel) || storeTemps.MatchString(rel) || (mode.IsRegular() && rel == "models.json") || (!dir && atomicTemp.MatchString(rel))
+	if mode.IsRegular() {
+		return storeFile.MatchString(rel) || slices.Contains(storeFileNames, rel) || atomicTemp.MatchString(rel)
+	}
+	if mode.IsDir() {
+		return slices.Contains(storeDirNames, rel) || storeTemps.MatchString(rel)
+	}
+	return false
 }
 
 // reportStoreEntry reports whether slash-normalized rel, relative to the state

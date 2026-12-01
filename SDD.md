@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-11-30 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-01 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense rational architecture readable in ten minutes. Detailed surface contracts live in SPEC-* records (`fyr record get <ID>`), and rationale lives in ADR-* records (`fyr record list --kind adr`). Components are M1–M28; each maps to PRD requirements and to TDD sections. -->
 

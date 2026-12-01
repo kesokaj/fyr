@@ -11,6 +11,7 @@ coordinator MUST use these exact enum literals.
 - `verified_by`: `"hunter"` | `"disprover"`
 - `surface.status`: `"planned"` | `"covered"` | `"blocked"` | `"deferred"` | `"disabled"`
 - `surface.quality_grade`: `"A"` | `"B"` | `"C"` | `"D"` | `"F"` | `"N/A"` (`"covered"` cannot be `"N/A"`)
+- `findings.json` `"mode"` (optional; defaults to `"full"`): `"full"` | `"diff"` | `"workflow"` (set `"diff"` or `"workflow"` when `audited_sha` is current `HEAD` and `coverage-ledger.json` keeps an older `last_audited_sha`)
 
 ## Phase 2 Hunter Candidate Shape
 ```json

@@ -19,7 +19,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -108,8 +107,13 @@ def run_cmd(
     return 127, "", str(exc)
 
 
-def git_cmd(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, str]:
-  return audit_guard.git_run(args, cwd=cwd, timeout=timeout)
+def git_cmd(
+    args: list[str],
+    cwd: Path,
+    timeout: int = 25,
+    git_top: Path | None = None,
+) -> tuple[int, str, str]:
+  return audit_guard.git_run(args, cwd=cwd, timeout=timeout, git_top=git_top)
 
 
 def save_evidence(
@@ -163,16 +167,20 @@ def detect_git_root(root: Path) -> tuple[bool, Path | None, str | None]:
   rc, out, err = git_cmd(["rev-parse", "--show-toplevel"], root)
   if rc == 0 and out.strip():
     return True, Path(out.strip()).resolve(), None
-  if (root / ".git").exists():
+  if audit_guard.find_git_ancestor(root) is not None:
     return True, None, f"git rev-parse failed (rc={rc}): {err.strip()}"
   return False, None, None
 
 
-def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | None]:
+def enumerate_files(
+    root: Path, is_git: bool, git_top: Path | None = None
+) -> tuple[list[Path], int, str | None]:
   """Enumerate repository files once. Fails closed on git errors inside a repo."""
   if is_git:
     rc, out, err = git_cmd(
-        ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], root
+        ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        root,
+        git_top=git_top,
     )
     if rc != 0:
       return [], 0, f"git ls-files failed (rc={rc}): {err.strip()}"
@@ -205,10 +213,14 @@ def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | No
   return files, skipped, None
 
 
-def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None) -> dict[str, Any]:
+def compute_workspace_fingerprint(
+    root: Path, is_git: bool, head_sha: str | None, git_top: Path | None = None
+) -> dict[str, Any]:
   if not is_git:
     return {"is_git": False, "head_sha": None}
-  rc, out, err = git_cmd(["status", "--porcelain", "--ignored", "-z"], root)
+  rc, out, err = git_cmd(
+      ["status", "--porcelain", "-uall", "--ignored", "-z"], root, git_top=git_top
+  )
   if rc != 0:
     return {"is_git": True, "head_sha": head_sha, "error": f"git status failed (rc={rc}): {err.strip()}"}
   tracked_or_untracked: list[str] = []
@@ -226,7 +238,9 @@ def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None
   tu_hash = hashlib.sha256("\0".join(sorted(tracked_or_untracked)).encode("utf-8")).hexdigest()
   ig_hash = hashlib.sha256("\0".join(sorted(ignored)).encode("utf-8")).hexdigest()
 
-  rc_diff, diff_out, _ = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "HEAD"], root)
+  rc_diff, diff_out, _ = git_cmd(
+      ["diff", "--no-ext-diff", "--no-textconv", "HEAD"], root, git_top=git_top
+  )
   diff_hash = (
       hashlib.sha256(diff_out.encode("utf-8", errors="replace")).hexdigest()
       if rc_diff == 0
@@ -262,20 +276,21 @@ def collect_git_info(
     mode: str,
     evidence_dir: Path,
     redact_patterns: list[re.Pattern[str]],
+    git_top: Path | None = None,
 ) -> tuple[dict[str, Any], str | None]:
   info: dict[str, Any] = {"is_git": is_git}
   if not is_git:
     return info, None
 
-  rc_sha, sha_out, sha_err = git_cmd(["rev-parse", "HEAD"], root)
+  rc_sha, sha_out, sha_err = git_cmd(["rev-parse", "HEAD"], root, git_top=git_top)
   info["head_sha"] = sha_out.strip() if rc_sha == 0 else None
   if rc_sha != 0:
     info["head_error"] = sha_err.strip()
 
-  rc_br, br_out, _ = git_cmd(["rev-parse", "--abbrev-ref", "HEAD"], root)
+  rc_br, br_out, _ = git_cmd(["rev-parse", "--abbrev-ref", "HEAD"], root, git_top=git_top)
   info["branch"] = br_out.strip() if rc_br == 0 else None
 
-  rc_st, st_out, st_err = git_cmd(["status", "--short"], root)
+  rc_st, st_out, st_err = git_cmd(["status", "--short"], root, git_top=git_top)
   if rc_st != 0:
     return info, f"git status failed (rc={rc_st}): {st_err.strip()}"
   dirty = [line for line in st_out.splitlines() if line.strip()]
@@ -283,7 +298,9 @@ def collect_git_info(
   info["dirty_sample"] = dirty[:MAX_LIST]
 
   rc_log, log_out, log_err = git_cmd(
-      ["log", "-n", "15", "--pretty=format:%h %ad %s", "--date=short"], root
+      ["log", "-n", "15", "--pretty=format:%h %ad %s", "--date=short"],
+      root,
+      git_top=git_top,
   )
   if rc_log == 0:
     info["recent_commits"] = [l for l in log_out.splitlines() if l.strip()]
@@ -291,8 +308,16 @@ def collect_git_info(
     info["recent_commits_error"] = log_err.strip()
 
   if mode == "diff":
-    rc_d, d_names, _ = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD"], root)
-    rc_s, d_stat, _ = git_cmd(["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"], root)
+    rc_d, d_names, _ = git_cmd(
+        ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD"],
+        root,
+        git_top=git_top,
+    )
+    rc_s, d_stat, _ = git_cmd(
+        ["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"],
+        root,
+        git_top=git_top,
+    )
     changed = [l.strip() for l in d_names.splitlines() if l.strip()] if rc_d == 0 else []
     info["diff_changed_files_count"] = len(changed)
     info["diff_changed_files"] = changed[:MAX_LIST]
@@ -332,6 +357,7 @@ def collect_git_info(
             rc_d, diff_out, diff_err = git_cmd(
                 ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--end-of-options", f"{prev_sha}..HEAD"],
                 root,
+                git_top=git_top,
             )
             if rc_d == 0:
               changed = [l.strip() for l in diff_out.splitlines() if l.strip()]
@@ -1020,14 +1046,14 @@ def main() -> int:
     print(json.dumps({"error": ev_dir_err}))
     return 2
 
-  files, skipped_count, enum_err = enumerate_files(root, is_git)
+  files, skipped_count, enum_err = enumerate_files(root, is_git, git_top=git_top)
   if enum_err:
     print(json.dumps({"error": enum_err}))
     return 2
 
   try:
     git_info, git_err = collect_git_info(
-        root, state_dir, is_git, args.mode, evidence_dir, redact_patterns
+        root, state_dir, is_git, args.mode, evidence_dir, redact_patterns, git_top=git_top
     )
   except OSError as exc:
     print(json.dumps({"error": str(exc)}))
@@ -1037,7 +1063,7 @@ def main() -> int:
     return 2
 
   head_sha = git_info.get("head_sha")
-  fingerprint = compute_workspace_fingerprint(root, is_git, head_sha)
+  fingerprint = compute_workspace_fingerprint(root, is_git, head_sha, git_top=git_top)
   context_tax = collect_context_tax(root, files)
   guardrails = collect_guardrails(root, files)
   harness_pack_active = (

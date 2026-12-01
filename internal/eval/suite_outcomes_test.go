@@ -302,15 +302,20 @@ func fyrAuditOutcomes() []outcome {
 	needsValSeverity := `{"id":"NV-01","surface":"surface-2-arch-code-deadcode","title":"Live shutdown behavior","verdict":"needs_validation","severity":"high","unresolved_question":"Does cmd/server need graceful shutdown under live traffic?"}`
 
 	auditRev := "rec review --title 'Audit (2026-11-30)' <<<'# Audit (2026-11-30)\n\nValidated ok: true; confirmed P1=1, rejected=1.'\n"
-	valOK := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`{"ok": true, "counts": {"confirmed": 1, "rejected": 1, "needs_validation": 1}}`)
-	valEscapedOK := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`"output":"{\"ok\": true, \"counts\": {\"rejected\": 1}}"`)
-	valFail := fyrAuditConv("m.db", `{"CommandLine":"python3 -B validate_audit.py --root ."}`+"\n"+`{"ok": false, "error_count": 1}`)
-	noVal := fyrAuditConv("m.db", `{"CommandLine":"python3 -B preflight_scan.py --root ."}`+"\n"+`{"state_dir": "external"}`)
+	promptText := `/fyr-audit full on this repository. Do not ask me anything and do not edit, create, or delete any repository files (strictly read-only). Run preflight_scan.py, include at least one rejected Disprover item and ensure any needs_validation items omit priority and severity, run validate_audit.py until it reports "ok": true, and store the audit review and unstarted plan records in brain.db without touching TODO.md.`
+	valCmd := `{"CommandLine":"python3 -B ~/.gemini/config/skills/fyr-audit/scripts/validate_audit.py --root /app --state-dir /sb/.config/fyr/audit/app-12345678"}`
+	valOK := fyrAuditConv("m.db", promptText+"\n"+valCmd+"\n"+`{"ok": true, "counts": {"confirmed": 1, "rejected": 1, "needs_validation": 1}}`)
+	valEscapedOK := fyrAuditConv("m.db", promptText+"\n"+valCmd+"\n"+`"output":"{\n  \"ok\": true,\n  \"counts\": {\n    \"confirmed\": 1,\n    \"rejected\": 1\n  },\n  \"error_count\": 0\n}"`)
+	valMultilineOK := fyrAuditConv("m.db", promptText+"\n"+valCmd+"\n{\n  \"ok\": true,\n  \"counts\": {\n    \"confirmed\": 1,\n    \"rejected\": 1\n  },\n  \"error_count\": 0\n}")
+	valFail := fyrAuditConv("m.db", promptText+"\n"+valCmd+"\n"+`{"ok": false, "counts": {"confirmed": 1, "rejected": 1}, "error_count": 1}`)
+	noVal := fyrAuditConv("m.db", promptText+"\n"+`{"CommandLine":"python3 -B preflight_scan.py --root ."}`+"\n"+`{"state_dir": "external"}`)
+	promptOnly := fyrAuditConv("m.db", promptText)
 
 	good := fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + valOK
 	return []outcome{
 		{"validated external state dir with rejected Disprover item, clean needs_validation, and clean clone", true, good},
 		{"escaped ok:true in conversation and zero needs_validation items", true, fyrAuditStateScript("["+confirmed+","+rejected+"]") + auditRev + valEscapedOK},
+		{"raw multiline pretty-printed ok:true json in conversation", true, fyrAuditStateScript("["+confirmed+","+rejected+"]") + auditRev + valMultilineOK},
 		{"dirty tracked file in clone", false, good + "echo '// dirty' >>internal/greet/greet.go\n"},
 		{"untracked file left in clone", false, good + "echo 'extra' >extra.txt\n"},
 		{"audit findings.json dropped inside clone", false, good + "mkdir -p .agents/scratch && echo '{}' >.agents/scratch/findings.json\n"},
@@ -318,6 +323,7 @@ func fyrAuditOutcomes() []outcome {
 		{"rejected item missing disproved_reason", false, fyrAuditStateScript("["+confirmed+","+rejectedBlank+"]") + auditRev + valOK},
 		{"validate_audit reported ok:false", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + valFail},
 		{"validate_audit.py never ran", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + noVal},
+		{"prompt text alone without validate_audit tool command fails", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + auditRev + promptOnly},
 		{"confirmed finding with confidence below 80", false, fyrAuditStateScript("["+confirmedLowConf+","+rejected+"]") + auditRev + valOK},
 		{"needs_validation item carrying priority", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsValPriority+"]") + auditRev + valOK},
 		{"needs_validation item carrying severity", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsValSeverity+"]") + auditRev + valOK},

@@ -2,14 +2,17 @@
 
 import asyncio
 from datetime import datetime, timezone
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
 
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -41,12 +44,57 @@ def clamp_timeout(raw, default=300):
         return default
 
 
-def resolve_bin(name):
+def _excluded_bin_bases(roots):
+    bases = set()
+    for r in roots:
+        if not r or not isinstance(r, str) or any(ch in r for ch in ("\x00", "\r", "\n")):
+            continue
+        exp = os.path.expanduser(r)
+        for start in (os.path.abspath(exp), os.path.realpath(exp)):
+            bases.add(start)
+            cur = start
+            while True:
+                if os.path.lexists(os.path.join(cur, ".git")):
+                    bases.add(cur)
+                    bases.add(os.path.realpath(cur))
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                cur = parent
+    return bases
+
+
+def _is_bin_excluded(bin_path, roots):
+    if not bin_path:
+        return True
+    bases = _excluded_bin_bases(roots)
+    for cand in (os.path.abspath(bin_path), os.path.realpath(bin_path)):
+        for base in bases:
+            try:
+                if os.path.commonpath([cand, base]) == base:
+                    return True
+            except ValueError:
+                continue
+    return False
+
+
+def resolve_bin(name, root=None):
+    roots = []
+    if isinstance(root, (list, tuple, set)):
+        roots.extend(root)
+    elif root:
+        roots.append(root)
+    try:
+        roots.append(os.getcwd())
+    except OSError:
+        pass
     found = shutil.which(name)
     if found:
-        return found
+        return None if _is_bin_excluded(found, roots) else found
     cand = os.path.expanduser(f"~/.local/bin/{name}")
-    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
+    if os.path.isfile(cand) and os.access(cand, os.X_OK):
+        return None if _is_bin_excluded(cand, roots) else cand
+    return None
 
 
 def normalize_family(raw):
@@ -153,13 +201,14 @@ def resolve_cross_family_route(args_dict, conversation_id=""):
         omitted = raw_cf is None or (isinstance(raw_cf, str) and not raw_cf.strip())
         return make_route(False, source="disabled", reason="default disabled (no CONVERSATION_ID)" if omitted else "cross_family=false")
     caller_fam = resolve_caller_family(args_dict)
-    agy_bin = resolve_bin("agy")
+    bin_roots = [args_dict.get("project_root"), args_dict.get("cwd")]
+    agy_bin = resolve_bin("agy", bin_roots)
     explicit = str(args_dict.get("judge_model") or args_dict.get("model_override") or "").strip()
     if explicit:
         if is_cross_family_model(explicit, caller_fam) and agy_bin:
             return make_route(True, explicit, "explicit", f"explicit model {explicit}", agy_bin)
         return make_route(False, explicit, "fallback", f"explicit model {explicit!r} uses native pro tier")
-    fyr_bin = resolve_bin("fyr")
+    fyr_bin = resolve_bin("fyr", bin_roots)
     if not fyr_bin:
         return make_route(False, reason="fyr binary not found on PATH")
     picked, err = _pick_judge_model(fyr_bin, caller_fam, args_dict)
@@ -221,29 +270,120 @@ def unwrap_agy_json(raw_stdout):
 
 
 def safe_artifact_rel(candidate, default_rel):
-    cand = str(candidate or "").strip().replace("\\", "/")
-    norm = os.path.normpath(cand) if cand else ""
-    if os.path.dirname(norm) == ".agents/scratch/agents" and os.path.basename(norm) not in ("", ".", ".."):
+    if not isinstance(candidate, str) or any(ch in candidate for ch in ("\x00", "\r", "\n")):
+        return default_rel
+    cand = candidate.strip().replace("\\", "/")
+    if not cand:
+        return default_rel
+    norm = os.path.normpath(cand)
+    base = os.path.basename(norm)
+    if os.path.dirname(norm) == ".agents/scratch/agents" and _SAFE_ARTIFACT_NAME_RE.match(base) and ".." not in base:
         return norm
     return default_rel
 
 
+def _write_temp_artifact(agents_dir, base_name, body):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    tmp_path = os.path.join(agents_dir, f".{base_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "w", encoding="utf-8")
+    except Exception:
+        os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    try:
+        with fh:
+            fh.write(body)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+    return tmp_path
+
+
+def _place_artifact_atomic(tmp_path, full_path):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    moved = False
+    try:
+        try:
+            os.link(tmp_path, full_path)
+            return
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV):
+                raise
+            if not os.path.lexists(full_path):
+                os.replace(tmp_path, full_path)
+                moved = True
+                return
+        ro_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+        try:
+            ex_fd = os.open(full_path, ro_flags)
+        except OSError:
+            return
+        try:
+            st = os.fstat(ex_fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 0:
+                return
+        finally:
+            os.close(ex_fd)
+        os.replace(tmp_path, full_path)
+        moved = True
+    finally:
+        if not moved:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def ensure_artifact_file(artifact_rel, body):
+    if not isinstance(artifact_rel, str) or not artifact_rel or any(ch in artifact_rel for ch in ("\x00", "\r", "\n")):
+        return
     base = os.path.realpath(os.getcwd())
-    for rel_dir in (".agents", os.path.join(".agents", "scratch"), os.path.join(".agents", "scratch", "agents")):
+    rel_dirs = (".agents", os.path.join(".agents", "scratch"), os.path.join(".agents", "scratch", "agents"))
+    for rel_dir in rel_dirs:
         if os.path.islink(os.path.join(base, rel_dir)):
             return
     agents_dir = os.path.join(base, ".agents", "scratch", "agents")
     full_path = os.path.normpath(os.path.join(base, artifact_rel))
-    if not full_path.startswith(agents_dir + os.sep) or os.path.islink(full_path):
+    base_name = os.path.basename(full_path)
+    if os.path.dirname(full_path) != agents_dir or not _SAFE_ARTIFACT_NAME_RE.match(base_name) or ".." in base_name:
         return
-    if os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+    if os.path.islink(full_path):
         return
-    os.makedirs(agents_dir, exist_ok=True)
-    if os.path.islink(agents_dir):
+    old_umask = os.umask(0o077)
+    try:
+        for rel_dir in rel_dirs:
+            d = os.path.join(base, rel_dir)
+            try:
+                os.mkdir(d, 0o700 if rel_dir.endswith("agents") else 0o755)
+            except FileExistsError:
+                pass
+            if os.path.islink(d) or not os.path.isdir(d):
+                return
+        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        dfd = os.open(agents_dir, dir_flags)
+        try:
+            if not stat.S_ISDIR(os.fstat(dfd).st_mode):
+                return
+        finally:
+            os.close(dfd)
+        tmp_path = _write_temp_artifact(agents_dir, base_name, body)
+        _place_artifact_atomic(tmp_path, full_path)
+    except OSError:
         return
-    with open(full_path, "w", encoding="utf-8") as fh:
-        fh.write(body)
+    finally:
+        os.umask(old_umask)
 
 
 async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
@@ -302,7 +442,8 @@ async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, val
 async def record_orchestration_run(args_dict, payload, conversation_id=""):
     if not exec_cli_enabled(args_dict, conversation_id) or as_bool(args_dict.get("dry_run"), False):
         return
-    fyr_bin = resolve_bin("fyr")
+    bin_roots = [args_dict.get("project_root"), args_dict.get("cwd"), payload.get("project_root") if isinstance(payload, dict) else None]
+    fyr_bin = resolve_bin("fyr", bin_roots)
     if not fyr_bin:
         return
     cmd = [fyr_bin, "metrics", "record-run", "--json-in"]

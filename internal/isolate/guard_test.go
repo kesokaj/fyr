@@ -1,6 +1,7 @@
 package isolate
 
 import (
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -453,5 +454,119 @@ func TestGuardSkipStoresDreamCouplingAndReports(t *testing.T) {
 				t.Errorf("write %s (SkipStores=%v): changed paths %v, want %q", tc.rel, tc.skipStores, got, wantKey)
 			}
 		})
+	}
+}
+
+func TestGuardStoreEntryHardening(t *testing.T) {
+	t.Parallel()
+	tmp := outsideTemp(t)
+	linkFileTarget := filepath.Join(tmp, "link-file-target")
+	if err := os.WriteFile(linkFileTarget, []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDirTarget := filepath.Join(tmp, "link-dir-target")
+	if err := os.MkdirAll(linkDirTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(linkDirTarget, "inside.txt"), []byte("linked"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name       string
+		rel        string
+		kind       string // "file", "dir", "filelink", "dirlink"
+		wantChange bool
+	}{
+		// Legitimate regular store files remain skipped under SkipStores=true.
+		{"skip regular search.db", "search.db", "file", false},
+		{"skip regular metrics.db", "metrics.db", "file", false},
+		{"skip regular metrics.db-wal", "metrics.db-wal", "file", false},
+		{"skip regular brain.db", "brain.db", "file", false},
+		{"skip regular dream.log", "dream.log", "file", false},
+		{"skip regular dream.lock", "dream.lock", "file", false},
+		{"skip regular dream-state.json", "dream-state.json", "file", false},
+		{"skip regular models.json", "models.json", "file", false},
+		{"skip regular atomic temp .fyr-1", ".fyr-1", "file", false},
+		// Legitimate store directories remain skipped under SkipStores=true.
+		{"skip real proposals dir", "proposals", "dir", false},
+		{"skip real dream-work dir", "dream-work", "dir", false},
+		{"skip real dream-failed dir", "dream-failed", "dir", false},
+		{"skip real dream-agy-home temp dir", "dream-agy-home-42", "dir", false},
+		{"skip real metrics-agy temp dir", "metrics-agy-99", "dir", false},
+		// Symlinks at allowlisted store paths are detected even with SkipStores=true.
+		{"watch symlink search.db", "search.db", "filelink", true},
+		{"watch symlink metrics.db", "metrics.db", "filelink", true},
+		{"watch symlink brain.db", "brain.db", "filelink", true},
+		{"watch symlink dream.log", "dream.log", "filelink", true},
+		{"watch symlink dream.lock", "dream.lock", "filelink", true},
+		{"watch symlink dream-state.json", "dream-state.json", "filelink", true},
+		{"watch symlink models.json", "models.json", "filelink", true},
+		{"watch symlink .fyr-1", ".fyr-1", "filelink", true},
+		{"watch symlink proposals dir", "proposals", "dirlink", true},
+		{"watch symlink dream-work dir", "dream-work", "dirlink", true},
+		{"watch symlink dream-failed dir", "dream-failed", "dirlink", true},
+		{"watch symlink dream-coupling temp dir", "dream-coupling-123", "dirlink", true},
+		// Wrong-kind entries at allowlisted store paths are detected even with SkipStores=true.
+		{"watch dir named search.db", "search.db", "dir", true},
+		{"watch dir named dream.log", "dream.log", "dir", true},
+		{"watch dir named .fyr-1", ".fyr-1", "dir", true},
+		{"watch file named proposals", "proposals", "file", true},
+		{"watch file named dream-work", "dream-work", "file", true},
+		{"watch file named dream-failed", "dream-failed", "file", true},
+		{"watch file named dream-coupling-123", "dream-coupling-123", "file", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			real := filepath.Join(tmp, strings.ReplaceAll(tc.name, " ", "_"))
+			fyrDir := filepath.Join(real, harness.StateDir)
+			if err := os.MkdirAll(fyrDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			before := fingerprintWith(real, true, nil)
+			target := filepath.Join(fyrDir, tc.rel)
+			switch tc.kind {
+			case "file":
+				if err := os.WriteFile(target, []byte("payload"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "dir":
+				if err := os.MkdirAll(target, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(target, "child.txt"), []byte("payload"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "filelink":
+				if err := os.Symlink(linkFileTarget, target); err != nil {
+					t.Fatal(err)
+				}
+			case "dirlink":
+				if err := os.Symlink(linkDirTarget, target); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := changedPaths(before, fingerprintWith(real, true, nil))
+			wantKey := filepath.FromSlash(harness.StateDir + "/" + tc.rel)
+			if !tc.wantChange {
+				if len(got) != 0 {
+					t.Errorf("%s (%s): changed paths %v, want none", tc.rel, tc.kind, got)
+				}
+				return
+			}
+			if !slices.Contains(got, wantKey) {
+				t.Errorf("%s (%s): changed paths %v, want %q", tc.rel, tc.kind, got, wantKey)
+			}
+		})
+	}
+
+	// Special file modes (FIFO, socket, device, symlink) are never skipped.
+	for _, m := range []fs.FileMode{fs.ModeSymlink, fs.ModeNamedPipe, fs.ModeSocket, fs.ModeDevice, fs.ModeCharDevice, fs.ModeSymlink | fs.ModeDir} {
+		for _, name := range []string{"search.db", "metrics.db", "dream.log", "models.json", ".fyr-1", "proposals", "dream-work", "dream-coupling-1"} {
+			if storeEntry(name, m) {
+				t.Errorf("storeEntry(%q, %v) = true, want false for non-regular/non-dir mode", name, m)
+			}
+		}
 	}
 }

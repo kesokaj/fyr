@@ -57,7 +57,7 @@ Five Python files under `workflows/` coordinate parallel `run_workflow` subagent
 - **`workflows/preflight_gate.py`:** Shards `reviewer` and `security` (`<= 20` files each) on large diffs; non-Markdown shards run `--code` without builds.
 - **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs up to `2` `DefectPacket` rounds, and lands passing slices via `fyr land`.
 - **Intent gating (`phase_loop.py`):** Opt-in `check_intent` runs `fyr check-intent` (`--intent-file` over `2,048` bytes), skips duplicate judging, and feeds `DRIFT` to Round 2.
-- **`workflows/audit_parallel.py`:** Runs read-only `/fyr-audit` hunters (`phase="hunters"`) and a cross-family disprover (`phase="disprover"`), writing artifacts under `<state_dir>/agents/`.
+- **`workflows/audit_parallel.py`:** Runs dual-track `/project-audit` and `/fyr-audit` hunters (`phase="hunters"`) and a cross-family disprover (`phase="disprover"`), writing artifacts under `<state_dir>/agents/`.
 
 `PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the dual-root `~/.gemini/config/workflows/*.py` allowlist), and `swarm` workers. It keeps guarded roles on capable models, emits `[CROSS_FAMILY_NOTICE]` on tier enums, and lets `security` and `builder` inherit the session model.
 

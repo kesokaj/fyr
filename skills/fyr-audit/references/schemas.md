@@ -12,6 +12,23 @@ Exact contract validated by `scripts/validate_audit.py`. Hunters, the Disprover,
 - `previous_findings[].now` (optional `--reaudit` array): `"fixed"` | `"partly"` | `"open"` | `"struck"`
 - `surface.status`: `"planned"` | `"covered"` | `"blocked"` | `"deferred"` | `"disabled"`
 - `surface.quality_grade`: `"A"` | `"B"` | `"C"` | `"D"` | `"F"` | `"N/A"` (`"covered"` cannot be `"N/A"`)
+- `findings.json` `"mode"` (optional; defaults to `"full"`): `"full"` | `"diff"` | `"workflow"` (set `"diff"` or `"workflow"` when `audited_sha` is current `HEAD` and `coverage-ledger.json` keeps an older `last_audited_sha`)
+
+## Workflow `lens_groups` Item Shape (`audit_parallel.py`, `phase: "hunters"`)
+
+```json
+{
+  "id": "core-code-tests",
+  "agent": "reviewer",
+  "lens_files": [
+    "references/lens-2-arch-code-deadcode.md",
+    "references/lens-3-test-reality.md"
+  ],
+  "scope_note": "Focus on changed packages and test reality"
+}
+```
+
+*(Required keys per item: non-empty `id` and `agent` in `{"explorer", "reviewer", "security"}`; optional `lens_files` list of strings and `scope_note` string.)*
 
 ## Phase 2 Hunter Candidate Shape
 

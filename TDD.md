@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-11-30 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-01 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -197,7 +197,7 @@ Confines evals, cross-family judges, and autonomous workers using Linux Landlock
 Implements: M22 · Spec: `SPEC-fyr-eval` · Guides: [Eval & Isolation](features/eval-and-isolation.md), [Dream & Auto](features/dream-and-auto.md)
 
 - **Confinement:** Linux uses Landlock ABI v3–v5 with `CLONE_NEWUSER|CLONE_NEWNS|CLONE_NEWPID` (plus `CLONE_NEWNET` when `Network: false`) and private `/proc` + `/dev/pts`. macOS uses Seatbelt `sandbox-exec` with `pseudo-tty` and blocked host Mach services. Fails closed when unavailable.
-- **Runners & subpackages:** Splits `ACPClient` (`internal/isolate/acp`), credential scans (`internal/isolate/creds`), and `RunWorker` (`internal/isolate/worker`) from core confinement. Also provides `Box`, `Command`, and `RunJudgePrint` with `OutsideCheckout`, OAuth (`0600`), and post-run checks. `RunJudgePrint` supports `JudgeExecOptions.JSONSchema`, `IntentVerdictSchema`, and strict `ParseIntentVerdict`.
+- **Runners & subpackages:** Splits `ACPClient` (`internal/isolate/acp`), credential scans (`internal/isolate/creds`), and `RunWorker` (`internal/isolate/worker`) from core confinement. Also provides `Box`, `Command`, and `RunJudgePrint` with `OutsideCheckout`, OAuth (`0600`), and post-run checks. `RunJudgePrint` supports `JudgeExecOptions.JSONSchema`, `IntentVerdictSchema`, and strict `ParseIntentVerdict`. Under `SkipStores`, `auditStoreEntry` skips non-symlink `~/.config/fyr/audit/<slug>-<8hex>` working state while keeping symlinks and stray entries watched.
 - **Dependencies:** `internal/harness`, `internal/models`, and `internal/trail` (`TestIsolatePackageDeps`; stdlib and raw Linux syscalls only; no SQLite).
 
 ## T23 — Out-of-band hang inspector (`internal/watch`)
@@ -272,7 +272,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `~/.config/fyr/state.json` | State | Installed file manifest for `fyr install` and `fyr uninstall` | `SPEC-fyr-delivery` |
 | `~/.config/fyr/auto.json` | State | `fyr auto` switch (`enabled`) and `conversation_idle` (`1h` default) | [Dream & Auto](features/dream-and-auto.md) |
 | `~/.config/fyr/auto/` | State | `runs.json`, `auto.lock`, `auto.log`, `kickoffs/`, `drafts/`, `inputs/` | [Dream & Auto](features/dream-and-auto.md) |
-| `~/.config/fyr/audit/` | Cache | External read-only audit cache (`<slug>-<hash>/`, preserved across `fyr uninstall`, skipped under `isolate` `SkipStores` with `<slug>-<8hex>` and symlink checks) | `skills/fyr-audit/SKILL.md`, `ADR-542` |
+| `~/.config/fyr/audit/` | Cache | External read-only audit cache (`<slug>-<hash>/`, preserved across `fyr uninstall`, skipped under `isolate` `SkipStores` with `<slug>-<8hex>` and symlink checks) | `skills/fyr-audit/SKILL.md`, `SPEC-fyr-delivery`, `ADR-542` |
 | `~/.config/fyr/retention.json` | State | Opt-in conversation retention switch, thresholds (`2d`/`14d`), and hook caps (`0600`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/retention/` | State | `retention.lock`, `state.json`, and `retention.log` (survives `uninstall`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/models.json` | Cache | Live `agy models` + `changelog` catalog, `--bench`, `<= 10m` quotas (`0600`) | [Workflows & Build Control](features/workflows-and-build-control.md) |

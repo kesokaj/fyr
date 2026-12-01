@@ -49,6 +49,8 @@ VALID_AUTHORITIES = {
     "live-data",
 }
 VALID_VERIFIED_BY = {"hunter", "disprover"}
+VALID_MODES = {"full", "diff", "workflow"}
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
 SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 GIT_SAFE_FLAGS = [
     "--no-optional-locks",
@@ -475,19 +477,25 @@ def check_file_anchor(root: Path, anchor: Any) -> str | None:
   rel_path = anchor.get("file")
   if not isinstance(rel_path, str) or not rel_path.strip():
     return "missing or non-string anchor 'file'"
+  if "\x00" in rel_path:
+    return f"invalid anchor 'file' containing NUL byte: {rel_path!r}"
   line = anchor.get("line")
   if not is_strict_int(line) or line < 1:
     return f"anchor 'line' must be a positive integer for {rel_path}, got {line!r}"
 
-  full = (root / rel_path).resolve()
   try:
-    full.relative_to(root.resolve())
-  except ValueError:
-    return f"path escapes repo root: {rel_path}"
-  if not full.exists():
-    return f"file does not exist: {rel_path}"
-  if not full.is_file():
-    return f"anchor path is not a regular file: {rel_path}"
+    resolved_root = root.resolve()
+    full = (root / rel_path).resolve()
+    try:
+      full.relative_to(resolved_root)
+    except ValueError:
+      return f"path escapes repo root: {rel_path}"
+    if not full.exists():
+      return f"file does not exist: {rel_path}"
+    if not full.is_file():
+      return f"anchor path is not a regular file: {rel_path}"
+  except (OSError, ValueError) as exc:
+    return f"invalid anchor path {rel_path!r}: {exc}"
 
   try:
     lines = full.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -603,6 +611,78 @@ def validate_ledger(
   return errors, surface_ids, ledger_sha if isinstance(ledger_sha, str) else None
 
 
+def _preflight_head_sha(state_dir: Path) -> tuple[str | None, bool | None]:
+  """Return (head_sha, is_git) from preflight-summary.json if readable."""
+  pf_path = state_dir / "preflight-summary.json"
+  if pf_path.is_symlink() or not pf_path.is_file():
+    return None, None
+  pf, err = load_json_dict(pf_path, "preflight-summary.json")
+  if err or not pf:
+    return None, None
+  fp = pf.get("workspace_fingerprint")
+  is_git = (
+      fp.get("is_git")
+      if isinstance(fp, dict) and isinstance(fp.get("is_git"), bool)
+      else None
+  )
+  git_info = pf.get("git")
+  for cand in (
+      pf.get("head_sha"),
+      fp.get("head_sha") if isinstance(fp, dict) else None,
+      git_info.get("head_sha") if isinstance(git_info, dict) else None,
+  ):
+    if isinstance(cand, str) and cand.strip():
+      return cand.strip(), is_git
+  return None, is_git
+
+
+def _validate_audited_sha(
+    data: dict[str, Any], state_dir: Path, ledger_sha: str | None
+) -> list[str]:
+  raw_mode = data.get("mode")
+  if raw_mode is None:
+    mode = "full"
+  elif isinstance(raw_mode, str) and raw_mode in VALID_MODES:
+    mode = raw_mode
+  else:
+    return [
+        f"findings.json 'mode' must be one of {sorted(VALID_MODES)}, got {raw_mode!r}"
+    ]
+
+  f_sha = data.get("audited_sha")
+  if mode == "full":
+    if ledger_sha and f_sha != ledger_sha:
+      return [
+          f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
+      ]
+    return []
+
+  pf_head_sha, pf_is_git = _preflight_head_sha(state_dir)
+  if pf_head_sha:
+    if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+      return [
+          f"findings.json 'audited_sha' must be a valid SHA in {mode} mode, got {f_sha!r}"
+      ]
+    if f_sha != pf_head_sha:
+      return [
+          f"SHA mismatch ({mode} mode): findings.json audited_sha={f_sha!r} != preflight head_sha={pf_head_sha!r}"
+      ]
+    return []
+
+  if pf_is_git is False:
+    if f_sha is not None and (not isinstance(f_sha, str) or not SHA_RE.match(f_sha)):
+      return [
+          f"findings.json 'audited_sha' must be null or a valid SHA in {mode} mode, got {f_sha!r}"
+      ]
+    return []
+
+  if not isinstance(f_sha, str) or not SHA_RE.match(f_sha):
+    return [
+        f"findings.json 'audited_sha' must be a non-empty valid SHA in {mode} mode, got {f_sha!r}"
+    ]
+  return []
+
+
 def validate_findings(
     root: Path,
     state_dir: Path,
@@ -634,11 +714,7 @@ def validate_findings(
         f"findings.json repo_root={f_root!r} does not match --root={str(root)!r}"
     )
 
-  f_sha = data.get("audited_sha")
-  if ledger_sha and f_sha != ledger_sha:
-    errors.append(
-        f"SHA mismatch: findings.json audited_sha={f_sha!r} != ledger last_audited_sha={ledger_sha!r}"
-    )
+  errors.extend(_validate_audited_sha(data, state_dir, ledger_sha))
 
   items = data.get("findings")
   if not isinstance(items, list):
@@ -818,7 +894,7 @@ def verify_readonly_fingerprint(
         f"Read-only violation: HEAD changed during audit ({fp.get('head_sha')} -> {cur_sha})"
     )
 
-  rc_st, out = git_run(["status", "--porcelain", "--ignored", "-z"], root)
+  rc_st, out = git_run(["status", "--porcelain", "-uall", "--ignored", "-z"], root)
   if rc_st != 0:
     errors.append("Read-only fingerprint check failed: could not recompute git status")
     return errors, warnings

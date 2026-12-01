@@ -223,15 +223,26 @@ def _hardened_git_env() -> dict[str, str]:
   return env
 
 
-def _resolve_git_bin(cwd: Path) -> tuple[str | None, str | None]:
-  git_bin, in_repo = resolve_external_tool("git", cwd, None)
+def find_git_ancestor(cwd: Path) -> Path | None:
+  cur = cwd.resolve()
+  for _ in range(64):
+    if (cur / ".git").exists():
+      return cur
+    if cur.parent == cur:
+      break
+    cur = cur.parent
+  return None
+
+
+def _resolve_git_bin(
+    cwd: Path, git_top: Path | None = None
+) -> tuple[str | None, str | None]:
+  effective_top = git_top if git_top is not None else find_git_ancestor(cwd)
+  git_bin, in_repo = resolve_external_tool("git", cwd, effective_top)
   if git_bin:
     return git_bin, None
   if in_repo:
     return None, "Refusing repo-local git binary"
-  found = shutil.which("git")
-  if found and not is_inside_repo(found, cwd, None):
-    return found, None
   return None, "git executable not found on PATH"
 
 
@@ -273,9 +284,14 @@ def _discover_git_filter_overrides(
   return overrides, 0, ""
 
 
-def git_run(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, str]:
+def git_run(
+    args: list[str],
+    cwd: Path,
+    timeout: int = 25,
+    git_top: Path | None = None,
+) -> tuple[int, str, str]:
   """Run git with stripped GIT_* env, external binary, and neutralized filters."""
-  git_bin, bin_err = _resolve_git_bin(cwd)
+  git_bin, bin_err = _resolve_git_bin(cwd, git_top=git_top)
   if bin_err or not git_bin:
     return 127, "", bin_err or "git executable not found"
   env = _hardened_git_env()
@@ -415,7 +431,7 @@ def _check_repo_confinement(state_dir: Path, root: Path | None, git_top: Path | 
     resolved_root = root.resolve()
     bases.append(resolved_root)
     if git_top is None and resolved_root.is_dir():
-      git_top = detect_git_top(resolved_root)
+      git_top = detect_git_top(resolved_root) or find_git_ancestor(resolved_root)
   if git_top is not None:
     resolved_top = git_top.resolve()
     if resolved_top not in bases:
@@ -587,11 +603,18 @@ def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
 
 
 def is_inside_repo(bin_path: str, root: Path, git_top: Path | None) -> bool:
-  resolved = Path(bin_path).resolve()
+  raw_p = Path(bin_path).expanduser()
+  try:
+    resolved = raw_p.resolve()
+  except OSError:
+    return True
+  raw_abs = Path(os.path.abspath(str(raw_p)))
   bases = [root.resolve()]
   if git_top is not None:
     bases.append(git_top.resolve())
-  return any(_is_relative_to(resolved, b) for b in bases)
+  return any(
+      _is_relative_to(resolved, b) or _is_relative_to(raw_abs, b) for b in bases
+  )
 
 
 def resolve_external_tool(

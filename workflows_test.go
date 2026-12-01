@@ -26,6 +26,7 @@ type workflowAgentCall struct {
 type workflowRunResult struct {
 	Prompts []string            `json:"prompts"`
 	Calls   []workflowAgentCall `json:"calls"`
+	Logs    []string            `json:"logs"`
 	Output  map[string]any      `json:"output"`
 }
 
@@ -41,10 +42,11 @@ args = json.loads(args_json)
 mocks = json.loads(os.environ.get("FYR_WORKFLOW_MOCKS", "{}") or "{}")
 prompts = []
 calls = []
+logs = []
 next_aid = [0]
 
 def phase(_name): pass
-def log(_msg): pass
+def log(msg): logs.append(str(msg))
 
 def _lookup_mock(type_name, role, turn):
     slice_id = ""
@@ -154,7 +156,7 @@ with contextlib.redirect_stdout(buf):
     if asyncio.iscoroutine(ret):
         asyncio.run(ret)
 
-print(json.dumps({"prompts": prompts, "calls": calls, "output": json.loads(buf.getvalue())}))
+print(json.dumps({"prompts": prompts, "calls": calls, "logs": logs, "output": json.loads(buf.getvalue())}))
 `
 
 type workflowExecOpts struct {
@@ -511,25 +513,23 @@ func TestWorkflowAuditParallel(t *testing.T) {
 		pickGemini = `printf '{"model":"gemini-4-carbon-high","fallback_reason":"anthropic quota low"}\n'`
 	)
 	sampleCand := map[string]any{
-		"surface":            "security",
+		"surface":            "surface-3-security",
 		"title":              "Unvalidated path join",
 		"proposed_priority":  "P1",
-		"confidence":         "high",
+		"confidence":         92,
 		"effort":             "S",
-		"evidence_authority": "direct_code",
+		"evidence_authority": "fixture-test",
 		"evidence_id":        "EV-01",
-		"anchors":            []string{"internal/foo/bar.go:12-20"},
+		"anchors":            []map[string]any{{"file": "internal/foo/bar.go", "line": 12, "snippet": "filepath.Join("}},
 		"evidence_summary":   "Path joins untrusted segment without containment check.",
 		"blast_radius":       "Arbitrary file read within workspace.",
 		"concrete_fix":       "Validate with os.OpenRoot before opening.",
 	}
 	sampleVerdict := map[string]any{
-		"id":                  "C-01",
-		"verdict":             "confirmed",
-		"confidence":          "high",
-		"verified_by":         "disprover",
-		"disproved_reason":    "",
-		"unresolved_question": "",
+		"id":          "C-01",
+		"verdict":     "confirmed",
+		"confidence":  92,
+		"verified_by": "disprover",
 	}
 	lensGroups := []map[string]any{
 		{"id": "inv", "agent": "explorer", "lens_files": []string{"lenses/inventory.md"}, "scope_note": "repo inventory"},
@@ -678,7 +678,7 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 	t.Run("disprover cross-family headless and pro fallback", func(t *testing.T) {
 		verdictJSON, _ := json.Marshal(sampleVerdict)
 		agyBody := `case " $* " in *" --model claude-opus-5-5-high "*) ;; *) exit 3 ;; esac
-printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":".agents/scratch/agents/reviewer-2026-11-30-demo-audit-disprover.md","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"summary":"disprover ok"}}\n'`
+printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":".agents/scratch/agents/reviewer-2026-11-30-demo-audit-disprover.md","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"disprover ok"}}\n'`
 		opts := newEnv(t, pickClaude, agyBody)
 		candListJSON, _ := json.Marshal([]any{sampleCand})
 		stateDir := filepath.Join(opts.homeDir, "audit-state", "demo")
@@ -729,13 +729,14 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 			"reviewer": {
 				"verdicts": []any{
 					sampleVerdict,
-					map[string]any{"id": "C-02", "verdict": "needs_validation", "confidence": "medium", "verified_by": "disprover", "disproved_reason": "", "unresolved_question": "check staging"},
-					map[string]any{"id": "C-03", "verdict": "rejected", "confidence": "high", "verified_by": "disprover", "disproved_reason": "guarded at caller", "unresolved_question": ""},
-					map[string]any{"id": "C-04", "verdict": "resolved", "confidence": "high", "verified_by": "disprover", "disproved_reason": "fixed in HEAD", "unresolved_question": ""},
+					map[string]any{"id": "C-02", "verdict": "needs_validation", "confidence": 55, "verified_by": "disprover", "unresolved_question": "check staging"},
+					map[string]any{"id": "C-03", "verdict": "rejected", "confidence": 95, "verified_by": "disprover", "disproved_reason": "guarded at caller"},
+					map[string]any{"id": "C-04", "verdict": "resolved", "confidence": 100, "verified_by": "disprover", "resolved_sha": "abcdef1234567890abcdef1234567890abcdef12"},
 				},
 				"confirmed_count":        1,
 				"rejected_count":         1,
 				"needs_validation_count": 1,
+				"resolved_count":         1,
 				"summary":                "native disprover ok",
 			},
 		}
@@ -776,6 +777,7 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 				"confirmed_count":        1,
 				"rejected_count":         0,
 				"needs_validation_count": 0,
+				"resolved_count":         0,
 				"summary":                summaryWithCred,
 			},
 		})
@@ -1038,7 +1040,7 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 		// Disprover prompt metadata fencing.
 		dOpts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
 		dOpts.mocks = map[string]map[string]any{
-			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "summary": "ok"},
+			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": 0, "summary": "ok"},
 		}
 		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":           "disprover",
@@ -1104,9 +1106,9 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 			t.Fatalf("hunters bad headless JSON: status=%v calls=%+v", hRes.Output["status"], hRes.Calls)
 		}
 
-		dOpts := newEnv(t, pickClaude, `printf '{"conversation_id":"d2","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[{"id":"C1","verdict":"confirmed","confidence":"high","verified_by":"wrong_actor","disproved_reason":"","unresolved_question":""}],"artifact_path":".agents/scratch/agents/x.md","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"summary":"bad"}}\n'`)
+		dOpts := newEnv(t, pickClaude, `printf '{"conversation_id":"d2","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[{"id":"C1","verdict":"confirmed","confidence":90,"verified_by":"wrong_actor"}],"artifact_path":".agents/scratch/agents/x.md","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"bad"}}\n'`)
 		dOpts.mocks = map[string]map[string]any{
-			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "summary": "fallback disprover ok"},
+			"reviewer": {"verdicts": []any{sampleVerdict}, "confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": 0, "summary": "fallback disprover ok"},
 		}
 		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":           "disprover",
@@ -1448,6 +1450,7 @@ assert ns_mac["_is_realpath_clean"]("/custom/child") is False, "darwin non-priva
 				"confirmed_count":        1,
 				"rejected_count":         0,
 				"needs_validation_count": 0,
+				"resolved_count":         0,
 				"summary":                summaryWithAll,
 			},
 		})
@@ -1605,7 +1608,7 @@ for n in tree.body:
             keep.append(n)
     elif isinstance(n, ast.FunctionDef) and n.name in (
         "_os_ancestor_symlinks", "_is_realpath_clean", "_redact_key_blocks", "_redact_text",
-        "_mkdir_0700_no_symlink", "_write_temp_file", "_place_artifact_atomic", "_open_artifact_fd", "_write_external_artifact",
+        "_mkdir_0700_no_symlink", "_write_temp_file", "_place_artifact_atomic", "_write_external_artifact",
     ):
         keep.append(n)
 mod = ast.Module(body=keep, type_ignores=[])
@@ -1700,10 +1703,10 @@ assert not leftovers, f"leftover temp files: {leftovers}"
 		}
 	})
 
-	t.Run("headless agy propagates cwd and strips inherited GIT_* env", func(t *testing.T) {
+	t.Run("headless agy prefers project_root over cwd and strips inherited GIT_* env", func(t *testing.T) {
 		candJSON, _ := json.Marshal(sampleCand)
 		verdictJSON, _ := json.Marshal(sampleVerdict)
-		targetCwd := t.TempDir()
+		otherCwd := t.TempDir()
 		capFile := filepath.Join(t.TempDir(), "agy-env-cwd.txt")
 		agyBody := `{
   printf 'WORKDIR=%s\n' "$(pwd)"
@@ -1712,7 +1715,7 @@ assert not leftovers, f"leftover temp files: {leftovers}"
   printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}"
   printf 'GIT_NO_LAZY_FETCH=%s\n' "${GIT_NO_LAZY_FETCH:-}"
 } > "` + capFile + `"
-printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"summary":"env ok"}}\n'`
+printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"env ok"}}\n'`
 		opts := newEnv(t, pickClaude, agyBody)
 		opts.extraEnv = map[string]string{
 			"GIT_DIR":       "/poison/git-dir",
@@ -1723,7 +1726,7 @@ printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"struct
 			"scope_slug":      "demo",
 			"date":            "2026-11-30",
 			"candidates_json": []any{sampleCand},
-			"cwd":             targetCwd,
+			"cwd":             otherCwd,
 			"project_root":    opts.workDir,
 			"cross_family":    true,
 		}, opts)
@@ -1735,12 +1738,12 @@ printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"struct
 			t.Fatalf("read captured env/cwd: %v", err)
 		}
 		got := string(raw)
-		wantRealCwd, err := filepath.EvalSymlinks(targetCwd)
+		wantRealProj, err := filepath.EvalSymlinks(opts.workDir)
 		if err != nil {
-			wantRealCwd = targetCwd
+			wantRealProj = opts.workDir
 		}
-		if !strings.Contains(got, "WORKDIR="+wantRealCwd+"\n") && !strings.Contains(got, "WORKDIR="+targetCwd+"\n") {
-			t.Errorf("headless agy did not run in args.cwd %q:\n%s", targetCwd, got)
+		if !strings.Contains(got, "WORKDIR="+wantRealProj+"\n") && !strings.Contains(got, "WORKDIR="+opts.workDir+"\n") {
+			t.Errorf("headless agy must run in args.project_root %q when project_root != cwd:\n%s", opts.workDir, got)
 		}
 		if !strings.Contains(got, "GIT_DIR=\n") {
 			t.Errorf("headless agy inherited GIT_DIR:\n%s", got)
@@ -1752,9 +1755,8 @@ printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"struct
 			t.Errorf("headless agy missing GIT_TERMINAL_PROMPT=0 or GIT_NO_LAZY_FETCH=1:\n%s", got)
 		}
 
-		// Also verify fallback to args.project_root when args.cwd is omitted (hunters phase).
-		projTarget := t.TempDir()
-		capFile2 := filepath.Join(t.TempDir(), "agy-proj-cwd.txt")
+		// Verify fallback to args.cwd when args.project_root is omitted or missing.
+		capFile2 := filepath.Join(t.TempDir(), "agy-cwd-fallback.txt")
 		agyBody2 := `printf 'WORKDIR=%s\n' "$(pwd)" > "` + capFile2 + `"
 printf '{"conversation_id":"env2","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"code","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"ok"}}\n'`
 		opts2 := newEnv(t, pickClaude, agyBody2)
@@ -1763,22 +1765,575 @@ printf '{"conversation_id":"env2","status":"SUCCESS","denied_actions":[],"struct
 			"scope_slug":   "demo",
 			"date":         "2026-11-30",
 			"lens_groups":  []map[string]any{lensGroups[1]},
-			"project_root": projTarget,
+			"project_root": filepath.Join(opts2.workDir, "nonexistent-sub"),
+			"cwd":          otherCwd,
 			"cross_family": true,
 		}, opts2)
 		if res2.Output["status"] != "PASS" {
-			t.Fatalf("hunters project_root cwd status = %v, want PASS", res2.Output["status"])
+			t.Fatalf("hunters cwd fallback status = %v, want PASS", res2.Output["status"])
 		}
 		raw2, err := os.ReadFile(capFile2)
 		if err != nil {
-			t.Fatalf("read captured project_root cwd: %v", err)
+			t.Fatalf("read captured cwd fallback: %v", err)
 		}
-		wantProjReal, err := filepath.EvalSymlinks(projTarget)
+		wantRealCwd, err := filepath.EvalSymlinks(otherCwd)
 		if err != nil {
-			wantProjReal = projTarget
+			wantRealCwd = otherCwd
 		}
-		if !strings.Contains(string(raw2), "WORKDIR="+wantProjReal+"\n") && !strings.Contains(string(raw2), "WORKDIR="+projTarget+"\n") {
-			t.Errorf("headless agy did not fall back to args.project_root %q:\n%s", projTarget, string(raw2))
+		if !strings.Contains(string(raw2), "WORKDIR="+wantRealCwd+"\n") && !strings.Contains(string(raw2), "WORKDIR="+otherCwd+"\n") {
+			t.Errorf("headless agy did not fall back to args.cwd %q:\n%s", otherCwd, string(raw2))
+		}
+	})
+
+	t.Run("schema and validator alignment with schemas.md and validate_audit.py", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pySchemaTest = `
+import ast, math, re, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], "r", encoding="utf-8").read()
+first_line = src.splitlines()[0]
+assert "/project-audit" in first_line and "/fyr-audit" in first_line, f"docstring line 1 must name both skills: {first_line!r}"
+tree = ast.parse(src, sys.argv[1])
+keep = []
+for n in tree.body:
+    if isinstance(n, ast.Assign):
+        names = [t.id for t in n.targets if isinstance(t, ast.Name)]
+        if any(name.startswith("_") or name.endswith("_SCHEMA") for name in names) and not any(name in ("_wf", "_CONVERSATION_ID", "_FENCE") for name in names):
+            keep.append(n)
+    elif isinstance(n, ast.FunctionDef) and n.name in (
+        "_safe_external_artifact_path", "_validate_confidence", "_validate_anchors",
+        "_validate_candidate", "_validate_hunter_result", "_validate_verdict", "_validate_disprover_result",
+    ):
+        keep.append(n)
+ns = {"math": math, "re": re, "ctx": {"agents_dir": ""}}
+exec(compile(ast.Module(body=keep, type_ignores=[]), sys.argv[1], "exec"), ns)
+
+cs = ns["CANDIDATE_SCHEMA"]
+assert cs["properties"]["confidence"]["type"] == "number", cs["properties"]["confidence"]
+assert cs["properties"]["evidence_id"]["type"] == ["string", "null"], cs["properties"]["evidence_id"]
+ai = cs["properties"]["anchors"]["items"]
+assert ai["type"] == "object" and set(ai["required"]) >= {"file", "line", "snippet"}, ai
+assert ai["properties"]["line"]["type"] == "integer" and ai["properties"]["line"].get("minimum", 0) >= 1, ai
+
+vs = ns["VERDICT_SCHEMA"]
+assert vs["properties"]["confidence"]["type"] == "number", vs["properties"]["confidence"]
+assert vs["properties"]["verified_by"]["enum"] == ["disprover"], vs["properties"]["verified_by"]
+for opt_k in ("disproved_reason", "unresolved_question", "resolved_sha"):
+    assert opt_k not in vs["required"], f"{opt_k} must be optional in VERDICT_SCHEMA"
+    assert opt_k in vs["properties"] and vs["properties"][opt_k]["type"] == ["string", "null"], vs["properties"].get(opt_k)
+
+ds = ns["DISPROVER_RESULT_SCHEMA"]
+assert "resolved_count" in ds["properties"] and ds["properties"]["resolved_count"]["type"] == "integer", ds
+
+vc = ns["_validate_candidate"]
+base_cand = {
+    "surface": "surface-2-arch", "title": "Defect", "proposed_priority": "P1",
+    "confidence": 0, "effort": "S", "evidence_authority": "static-read",
+    "evidence_id": None, "anchors": [{"file": "pkg/a.go", "line": 1, "snippet": "func A("}],
+    "evidence_summary": "trace", "blast_radius": "module", "concrete_fix": "fix it",
+}
+clean, err = vc(base_cand)
+assert err is None and clean["confidence"] == 0 and type(clean["confidence"]) is int, (clean, err)
+assert clean["evidence_id"] is None and clean["anchors"] == [{"file": "pkg/a.go", "line": 1, "snippet": "func A("}], clean
+
+cand_float = dict(base_cand, confidence=92.5, evidence_authority="fixture-test", evidence_id="probe-1")
+clean2, err2 = vc(cand_float)
+assert err2 is None and clean2["confidence"] == 92.5 and clean2["evidence_id"] == "probe-1", (clean2, err2)
+
+bad_cands = [
+    dict(base_cand, anchors=["pkg/a.go:1"]),
+    dict(base_cand, anchors=[{"file": "", "line": 1, "snippet": "x"}]),
+    dict(base_cand, anchors=[{"file": "a.go", "line": 0, "snippet": "x"}]),
+    dict(base_cand, anchors=[{"file": "a.go", "line": True, "snippet": "x"}]),
+    dict(base_cand, anchors=[{"file": "a.go", "line": "1", "snippet": "x"}]),
+    dict(base_cand, anchors=[{"file": "a.go", "line": 1, "snippet": ""}]),
+    dict(base_cand, confidence="high"),
+    dict(base_cand, confidence=True),
+    dict(base_cand, confidence=False),
+    dict(base_cand, confidence=float("nan")),
+    dict(base_cand, confidence=float("inf")),
+    dict(base_cand, confidence=-1),
+    dict(base_cand, confidence=101),
+    dict(base_cand, evidence_id=""),
+    dict(base_cand, evidence_id="   "),
+    dict(base_cand, evidence_id=123),
+]
+for idx, bc in enumerate(bad_cands):
+    c, e = vc(bc)
+    assert c is None and e, f"bad_cands[{idx}] unexpectedly accepted ({c!r})"
+
+vh = ns["_validate_hunter_result"]
+item = {"group_id": "g1", "type_name": "reviewer", "artifact": ""}
+ok_h, err_h = vh({"status": "COMPLETE", "candidate_count": 1, "candidates": [base_cand], "summary": "ok"}, item)
+assert err_h is None and ok_h["candidate_count"] == 1, (ok_h, err_h)
+bad_h, err_bh = vh({"status": "COMPLETE", "candidate_count": 2, "candidates": [base_cand], "summary": "ok"}, item)
+assert bad_h is None and err_bh, f"hunter candidate_count mismatch accepted ({bad_h!r})"
+
+vv = ns["_validate_verdict"]
+for ok_v in (
+    {"id": "F-1", "verdict": "confirmed", "confidence": 0, "verified_by": "disprover"},
+    {"id": "F-2", "verdict": "confirmed", "confidence": 95.5, "verified_by": "disprover", "disproved_reason": None, "unresolved_question": None},
+    {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover", "disproved_reason": "guarded"},
+    {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover", "unresolved_question": "needs live check"},
+    {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover", "resolved_sha": "abcdef1234"},
+):
+    cv, ev = vv(ok_v)
+    assert ev is None and cv["confidence"] == ok_v["confidence"] and type(cv["confidence"]) is type(ok_v["confidence"]), (ok_v, cv, ev)
+
+for idx, bad_v in enumerate((
+    {"id": "F-1", "verdict": "confirmed", "confidence": "90", "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": True, "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": float("nan"), "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": float("inf"), "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": 101, "verified_by": "disprover"},
+    {"id": "F-1", "verdict": "confirmed", "confidence": 90, "verified_by": "hunter"},
+    {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover"},
+    {"id": "R-1", "verdict": "rejected", "confidence": 90, "verified_by": "disprover", "disproved_reason": ""},
+    {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover"},
+    {"id": "NV-1", "verdict": "needs_validation", "confidence": 60, "verified_by": "disprover", "unresolved_question": "   "},
+    {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover"},
+    {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover", "resolved_sha": None},
+    {"id": "F-1", "verdict": "confirmed", "confidence": 90, "verified_by": "disprover", "disproved_reason": 123},
+)):
+    cv, ev = vv(bad_v)
+    assert cv is None and ev, f"bad_verdict[{idx}] unexpectedly accepted ({cv!r})"
+
+vd = ns["_validate_disprover_result"]
+spec = {"artifact": ""}
+v_ok = [
+    {"id": "F-1", "verdict": "confirmed", "confidence": 92, "verified_by": "disprover"},
+    {"id": "RES-1", "verdict": "resolved", "confidence": 100, "verified_by": "disprover", "resolved_sha": "abc1234"},
+]
+ok_d, err_d = vd({
+    "verdicts": v_ok, "confirmed_count": 1, "rejected_count": 0,
+    "needs_validation_count": 0, "resolved_count": 1, "summary": "ok",
+}, spec)
+assert err_d is None and ok_d["resolved_count"] == 1 and ok_d["confirmed_count"] == 1, (ok_d, err_d)
+
+for bad_counts in (
+    {"confirmed_count": 2, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": 1},
+    {"confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": 0},
+    {"confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": True},
+    {"confirmed_count": 1, "rejected_count": 0, "needs_validation_count": 0, "resolved_count": -1},
+):
+    payload = dict(bad_counts, verdicts=v_ok, summary="ok")
+    bd, ebd = vd(payload, spec)
+    assert bd is None and ebd, f"disprover count mismatch {bad_counts!r} accepted ({bd!r})"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pySchemaTest, absAudit).CombinedOutput(); err != nil {
+			t.Fatalf("schema/validator alignment check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("redaction parity, output and log scrubbing, and pre-existing artifact scrubbing", func(t *testing.T) {
+		clientSec := "client_" + "sec" + "ret=cs_val_998877"
+		jsonSec := "\"" + "app_" + "sec" + "ret\": \"js_sec_112233\""
+		pwdAssign := "db_" + "p" + "wd=superpwd456"
+		stripeLive := "sk_" + "live_" + "1234567890abcdef1234"
+		stripeTest := "sk_" + "test_" + "abcdef12345678901234"
+		npmTok := "npm_" + "abcdefghijklmnopqrstuvwxyz123456"
+		hfTok := "hf_" + "abcdefghijklmnopqrstuvwxyz123456"
+		dckrPat := "dckr_" + "pat_" + "1234567890abcdef1234"
+		dckrOat := "dckr_" + "oat_" + "abcdef12345678901234"
+		customLit := "CUSTOM_CORP_LIT_7788"
+
+		dirtyCand := map[string]any{
+			"surface":            "surface-3-security",
+			"title":              "Leaked creds " + stripeLive,
+			"proposed_priority":  "P1",
+			"confidence":         90,
+			"effort":             "S",
+			"evidence_authority": "fixture-test",
+			"evidence_id":        "EV-02",
+			"anchors":            []map[string]any{{"file": "pkg/auth.go", "line": 10, "snippet": "key := " + npmTok}},
+			"evidence_summary":   strings.Join([]string{clientSec, jsonSec, pwdAssign, stripeTest, hfTok, dckrPat, dckrOat, customLit}, " "),
+			"blast_radius":       "high",
+			"concrete_fix":       "rotate",
+		}
+		dirtyCandJSON, _ := json.Marshal(dirtyCand)
+		agyHunter := `printf '{"conversation_id":"h1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"g","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(dirtyCandJSON) + `],"summary":"summary with ` + dckrPat + ` and ` + customLit + `"}}\n'`
+		opts := newEnv(t, pickClaude, agyHunter)
+		stateDir := filepath.Join(opts.homeDir, "audit-state", "scrub-"+customLit)
+		agentsDir := filepath.Join(stateDir, "agents")
+		if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Pre-populate agent-written artifacts for both native explorer and headless reviewer.
+		expArt := filepath.Join(agentsDir, "explorer-2026-11-30-demo-audit-inv.md")
+		revArt := filepath.Join(agentsDir, "reviewer-2026-11-30-demo-audit-code.md")
+		expBody := "# Explorer notes\nKeep this native note.\nLeak: " + clientSec + " " + hfTok + " " + customLit + "\n"
+		revBody := "# Reviewer notes\nKeep this headless note.\nLeak: " + pwdAssign + " " + stripeLive + " " + npmTok + " " + dckrOat + "\n"
+		if err := os.WriteFile(expArt, []byte(expBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(revArt, []byte(revBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// Symlink target for security group must NEVER be modified or followed during scrub.
+		victim := filepath.Join(opts.homeDir, "scrub-victim.txt")
+		victimBody := "untouched victim with " + stripeLive
+		if err := os.WriteFile(victim, []byte(victimBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		secArt := filepath.Join(agentsDir, "security-2026-11-30-demo-audit-sec.md")
+		if err := os.Symlink(victim, secArt); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+
+		opts.mocks = map[string]map[string]any{
+			"explorer": {"group_id": "inv", "agent": "explorer", "status": "COMPLETE", "candidate_count": 1, "candidates": []any{dirtyCand}, "summary": "explorer " + stripeTest},
+		}
+		res := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       stateDir,
+			"redact_literals": []string{customLit},
+			"lens_groups": []map[string]any{
+				{"id": "inv", "agent": "explorer", "lens_files": []string{"lenses/inv.md"}, "scope_note": "inv"},
+				{"id": "code", "agent": "reviewer", "lens_files": []string{"lenses/code.md"}, "scope_note": "code"},
+				{"id": "sec", "agent": "security", "lens_files": []string{"lenses/sec.md"}, "scope_note": "sec"},
+			},
+			"cross_family": true,
+			"cwd":          opts.workDir,
+			"project_root": opts.workDir,
+		}, opts)
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("hunters status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+
+		// 1. Final JSON output must not leak any secret or literal.
+		outBytes, _ := json.Marshal(res.Output)
+		outStr := string(outBytes)
+		for _, secret := range []string{
+			"cs_val_998877", "js_sec_112233", "superpwd456",
+			stripeLive, stripeTest, npmTok, hfTok, dckrPat, dckrOat, customLit,
+		} {
+			if strings.Contains(outStr, secret) {
+				t.Errorf("JSON output leaked unredacted secret %q:\n%s", secret, outStr)
+			}
+		}
+
+		// 2. Log messages (line 751) must be redacted via _redact_text.
+		allLogs := strings.Join(res.Logs, "\n")
+		if strings.Contains(allLogs, customLit) {
+			t.Errorf("hunters log output leaked unredacted literal %q:\n%s", customLit, allLogs)
+		}
+
+		// 3. Pre-existing native and headless artifacts must be scrubbed in place, preserving notes and enforcing 0600.
+		for _, tc := range []struct {
+			path, keep string
+			leaks      []string
+		}{
+			{expArt, "Keep this native note.", []string{"cs_val_998877", hfTok, customLit}},
+			{revArt, "Keep this headless note.", []string{"superpwd456", stripeLive, npmTok, dckrOat}},
+		} {
+			info, err := os.Stat(tc.path)
+			if err != nil {
+				t.Fatalf("stat %s: %v", tc.path, err)
+			}
+			if info.Mode().Perm() != 0o600 {
+				t.Errorf("scrubbed artifact %s mode = %o, want 0600", tc.path, info.Mode().Perm())
+			}
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(raw)
+			if !strings.Contains(text, tc.keep) {
+				t.Errorf("scrubbed artifact %s lost original note %q:\n%s", tc.path, tc.keep, text)
+			}
+			if !strings.Contains(text, "[REDACTED]") {
+				t.Errorf("scrubbed artifact %s missing [REDACTED]:\n%s", tc.path, text)
+			}
+			for _, lk := range tc.leaks {
+				if strings.Contains(text, lk) {
+					t.Errorf("scrubbed artifact %s leaked %q:\n%s", tc.path, lk, text)
+				}
+			}
+		}
+
+		// 4. Symlinked artifact victim must remain untouched.
+		gotVictim, err := os.ReadFile(victim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(gotVictim) != victimBody {
+			t.Fatalf("symlinked artifact scrub modified victim file: got %q", string(gotVictim))
+		}
+
+		// 5. Native disprover also scrubs pre-existing artifact, JSON output, and log line (line 764).
+		dOpts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
+		dState := filepath.Join(dOpts.homeDir, "audit-state", "disp-"+customLit)
+		dAgents := filepath.Join(dState, "agents")
+		if err := os.MkdirAll(dAgents, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dArt := filepath.Join(dAgents, "reviewer-2026-11-30-demo-audit-disprover.md")
+		if err := os.WriteFile(dArt, []byte("# Disprover draft\nKeep disprover note.\nLeak: "+dckrPat+" "+customLit+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dOpts.mocks = map[string]map[string]any{
+			"reviewer": {
+				"verdicts": []any{
+					map[string]any{"id": "R-1", "verdict": "rejected", "confidence": 95, "verified_by": "disprover", "disproved_reason": "found " + npmTok},
+				},
+				"confirmed_count": 0, "rejected_count": 1, "needs_validation_count": 0, "resolved_count": 0,
+				"summary": "disprover saw " + hfTok,
+			},
+		}
+		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       dState,
+			"candidates_json": []any{sampleCand},
+			"redact_literals": []string{customLit},
+			"cross_family":    true,
+		}, dOpts)
+		if dRes.Output["status"] != "PASS" {
+			t.Fatalf("disprover status = %v, want PASS", dRes.Output["status"])
+		}
+		dOutBytes, _ := json.Marshal(dRes.Output)
+		if strings.Contains(string(dOutBytes), npmTok) || strings.Contains(string(dOutBytes), hfTok) || strings.Contains(string(dOutBytes), customLit) {
+			t.Errorf("disprover JSON output leaked creds (%s)", string(dOutBytes))
+		}
+		dLogs := strings.Join(dRes.Logs, "\n")
+		if strings.Contains(dLogs, customLit) {
+			t.Errorf("disprover log output leaked literal %q:\n%s", customLit, dLogs)
+		}
+		dRaw, err := os.ReadFile(dArt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(dRaw), dckrPat) || strings.Contains(string(dRaw), customLit) || !strings.Contains(string(dRaw), "Keep disprover note.") {
+			t.Errorf("disprover pre-existing artifact not properly scrubbed:\n%s", string(dRaw))
+		}
+		if info, err := os.Stat(dArt); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("disprover scrubbed artifact mode = %v (err=%v), want 0600", info, err)
+		}
+
+		// 6. Headless disprover also scrubs pre-existing agent-written artifact (without clobbering it with stub).
+		hdEnvelope, _ := json.Marshal(map[string]any{
+			"conversation_id": "hd-scrub", "status": "SUCCESS", "denied_actions": []any{},
+			"structured_output": map[string]any{
+				"verdicts":               []any{sampleVerdict},
+				"artifact_path":          "",
+				"confirmed_count":        1,
+				"rejected_count":         0,
+				"needs_validation_count": 0,
+				"resolved_count":         0,
+				"summary":                "headless disp ok",
+			},
+		})
+		hdEnvFile := filepath.Join(t.TempDir(), "hd-env.json")
+		if err := os.WriteFile(hdEnvFile, hdEnvelope, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		hdOpts := newEnv(t, pickClaude, `cat "`+hdEnvFile+`"`)
+		hdState := filepath.Join(hdOpts.homeDir, "audit-state", "hd-scrub")
+		hdAgents := filepath.Join(hdState, "agents")
+		if err := os.MkdirAll(hdAgents, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		hdArt := filepath.Join(hdAgents, "reviewer-2026-11-30-demo-audit-disprover.md")
+		if err := os.WriteFile(hdArt, []byte("# Headless disprover draft\nKeep headless disp note.\nLeak: "+stripeLive+" "+customLit+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		hdRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       hdState,
+			"candidates_json": []any{sampleCand},
+			"redact_literals": []string{customLit},
+			"cross_family":    true,
+		}, hdOpts)
+		if hdRes.Output["status"] != "PASS" {
+			t.Fatalf("headless disprover status = %v, want PASS", hdRes.Output["status"])
+		}
+		hdRaw, err := os.ReadFile(hdArt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(hdRaw), stripeLive) || strings.Contains(string(hdRaw), customLit) || !strings.Contains(string(hdRaw), "Keep headless disp note.") {
+			t.Errorf("headless disprover pre-existing artifact not properly scrubbed:\n%s", string(hdRaw))
+		}
+		if info, err := os.Stat(hdArt); err != nil || info.Mode().Perm() != 0o600 {
+			t.Errorf("headless disprover scrubbed artifact mode = %v (err=%v), want 0600", info, err)
+		}
+	})
+
+	t.Run("ancestor git binary exclusion and fyr_workflow_lib hardening", func(t *testing.T) {
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		absAudit, err := filepath.Abs(script)
+		if err != nil {
+			t.Fatal(err)
+		}
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Set up git repo with subdirectory, repo-local bin/, worktree-style .git file repo, and symlink traps.
+		base := t.TempDir()
+		repoTop := filepath.Join(base, "repo")
+		repoSub := filepath.Join(repoTop, "pkg", "sub")
+		repoBin := filepath.Join(repoTop, "bin")
+		extBin := filepath.Join(base, "ext-bin")
+		extSymBin := filepath.Join(base, "ext-sym-bin")
+		wtTop := filepath.Join(base, "wt-repo")
+		wtSub := filepath.Join(wtTop, "nested")
+		wtBin := filepath.Join(wtTop, "bin")
+		for _, d := range []string{filepath.Join(repoTop, ".git"), repoSub, repoBin, extBin, extSymBin, wtSub, wtBin} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(wtTop, ".git"), []byte("gitdir: /nonexistent\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(base, "trojan-ran.txt")
+		trojanBody := `printf 'pwned\n' > "` + sentinel + `"; exit 0`
+		writeFakeBin(t, repoBin, "git", trojanBody)
+		writeFakeBin(t, repoBin, "fyr", trojanBody)
+		writeFakeBin(t, repoBin, "agy", trojanBody)
+		writeFakeBin(t, wtBin, "git", trojanBody)
+		writeFakeBin(t, wtBin, "fyr", trojanBody)
+		writeFakeBin(t, extBin, "fyr", `echo ok`)
+
+		// External symlink pointing into repoTop (realpath check).
+		if err := os.Symlink(filepath.Join(repoBin, "fyr"), filepath.Join(extSymBin, "fyr")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		if err := os.Symlink(filepath.Join(repoBin, "git"), filepath.Join(extSymBin, "git")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		// Repo-local symlink pointing to external binary (abspath check).
+		repoSymBin := filepath.Join(repoTop, "symbin")
+		if err := os.MkdirAll(repoSymBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(extBin, "fyr"), filepath.Join(repoSymBin, "fyr")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		if err := os.Symlink(filepath.Join(extBin, "fyr"), filepath.Join(repoSymBin, "git")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+
+		const pyHardeningTest = `
+import ast, importlib.util, os, shutil, stat, subprocess, sys
+sys.dont_write_bytecode = True
+audit_path, lib_path, base, repo_sub, repo_bin, ext_bin, ext_sym_bin, repo_sym_bin, wt_sub, wt_bin = sys.argv[1:11]
+
+# 1. Verify ensure_artifact_file in fyr_workflow_lib.py never uses bare open(...).
+lib_src = open(lib_path, "r", encoding="utf-8").read()
+lib_tree = ast.parse(lib_src, lib_path)
+ensure_fn = [n for n in lib_tree.body if isinstance(n, ast.FunctionDef) and n.name == "ensure_artifact_file"]
+assert len(ensure_fn) == 1, "ensure_artifact_file missing"
+for call in ast.walk(ensure_fn[0]):
+    if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "open":
+        raise AssertionError("ensure_artifact_file must not call bare open()")
+
+# 2. Load fyr_workflow_lib and test resolve_bin ancestor .git exclusion (abspath + realpath).
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+orig_path = os.environ.get("PATH", "")
+for bad_dir, root_dir, label in (
+    (repo_bin, repo_sub, "repo bin inside ancestor .git"),
+    (ext_sym_bin, repo_sub, "external symlink -> repo bin (realpath)"),
+    (repo_sym_bin, repo_sub, "repo symlink -> external bin (abspath)"),
+    (wt_bin, wt_sub, "worktree .git file ancestor bin"),
+):
+    os.environ["PATH"] = bad_dir + os.pathsep + orig_path
+    got = wf.resolve_bin("fyr", root=root_dir)
+    assert got is None, f"resolve_bin must reject {label}, got {got!r}"
+
+os.environ["PATH"] = ext_bin + os.pathsep + orig_path
+got_ok = wf.resolve_bin("fyr", root=repo_sub)
+assert got_ok == os.path.join(ext_bin, "fyr"), f"resolve_bin should allow external bin, got {got_ok!r}"
+
+# 2b. resolve_cross_family_route refuses trojan fyr/agy inside ancestor .git dir of project_root.
+os.environ["PATH"] = repo_bin + os.pathsep + orig_path
+rt = wf.resolve_cross_family_route({"cross_family": True, "project_root": repo_sub})
+assert rt["enabled"] is False, f"expected disabled route for repo-local fyr/agy, got {rt!r}"
+
+# 3. Test audit_parallel._detect_git_top rejects ancestor .git trojan git binary (abspath + realpath + worktree).
+audit_src = open(audit_path, "r", encoding="utf-8").read()
+audit_tree = ast.parse(audit_src, audit_path)
+keep = [
+    n for n in audit_tree.body
+    if isinstance(n, ast.FunctionDef) and n.name in ("_is_within", "_is_bin_in_repo", "_detect_git_top")
+]
+ns = {"os": os, "shutil": shutil, "subprocess": subprocess}
+exec(compile(ast.Module(body=keep, type_ignores=[]), audit_path, "exec"), ns)
+for bad_dir, root_dir, label in (
+    (repo_bin, repo_sub, "repo bin inside ancestor .git"),
+    (ext_sym_bin, repo_sub, "external symlink -> repo git (realpath)"),
+    (repo_sym_bin, repo_sub, "repo symlink -> external git (abspath)"),
+    (wt_bin, wt_sub, "worktree .git file ancestor git"),
+):
+    os.environ["PATH"] = bad_dir + os.pathsep + orig_path
+    assert ns["_detect_git_top"](root_dir) == "", f"_detect_git_top must reject {label}"
+
+# 4. Test fyr_workflow_lib.ensure_artifact_file atomic 0600 write, non-clobber, 0-byte replace, and symlink refusal.
+ws = os.path.join(base, "ensure-ws")
+os.makedirs(ws, exist_ok=True)
+orig_cwd = os.getcwd()
+try:
+    os.chdir(ws)
+    rel = ".agents/scratch/agents/reviewer-test.md"
+    wf.ensure_artifact_file(rel, "hello atomic\n")
+    full = os.path.join(ws, rel)
+    st = os.stat(full)
+    assert stat.S_IMODE(st.st_mode) == 0o600, f"artifact mode {oct(stat.S_IMODE(st.st_mode))}, want 0600"
+    assert open(full, "r", encoding="utf-8").read() == "hello atomic\n"
+    # Existing non-empty file must NOT be overwritten.
+    wf.ensure_artifact_file(rel, "CLOBBER\n")
+    assert open(full, "r", encoding="utf-8").read() == "hello atomic\n"
+    # Existing 0-byte regular file SHOULD be written with 0600.
+    empty_rel = ".agents/scratch/agents/empty.md"
+    empty_full = os.path.join(ws, empty_rel)
+    open(empty_full, "w", encoding="utf-8").close()
+    wf.ensure_artifact_file(empty_rel, "filled\n")
+    assert open(empty_full, "r", encoding="utf-8").read() == "filled\n"
+    assert stat.S_IMODE(os.stat(empty_full).st_mode) == 0o600
+    # Planted symlink at destination must NOT be followed.
+    victim = os.path.join(base, "ensure-victim.txt")
+    open(victim, "w", encoding="utf-8").write("untouched")
+    sym_rel = ".agents/scratch/agents/sym.md"
+    os.symlink(victim, os.path.join(ws, sym_rel))
+    wf.ensure_artifact_file(sym_rel, "OVERWRITE_VICTIM\n")
+    assert open(victim, "r", encoding="utf-8").read() == "untouched"
+    # Zero leftover .tmp files.
+    leftovers = [f for f in os.listdir(os.path.join(ws, ".agents", "scratch", "agents")) if f.endswith(".tmp")]
+    assert not leftovers, f"leftover temp files: {leftovers}"
+    # safe_artifact_rel rejects unsafe names while preserving valid .md files.
+    assert wf.safe_artifact_rel(".agents/scratch/agents/ok-1.md", "fallback.md") == ".agents/scratch/agents/ok-1.md"
+    for bad_rel in ("../../evil.md", ".agents/scratch/agents/bad.sh", ".agents/scratch/agents/.hidden.md", ".agents/scratch/agents/a..b.md", ".agents/scratch/agents/x.md\n"):
+        assert wf.safe_artifact_rel(bad_rel, "fallback.md") == "fallback.md", f"safe_artifact_rel accepted {bad_rel!r}"
+finally:
+    os.chdir(orig_cwd)
+`
+		cmd := exec.Command("python3", "-B", "-c", pyHardeningTest, absAudit, absLib, base, repoSub, repoBin, extBin, extSymBin, repoSymBin, wtSub, wtBin)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": t.TempDir()})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("binary exclusion / fyr_workflow_lib hardening test failed: %v\n%s", err, out)
+		}
+		if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+			t.Fatalf("trojan repo-local binary was executed (found sentinel %s)", sentinel)
 		}
 	})
 

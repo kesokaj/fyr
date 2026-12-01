@@ -142,6 +142,8 @@ func assertFyrAuditSkillMeta(t *testing.T, dir string) {
 		"Tier 1 Core Security",
 		"fyr-audit-scratch",
 		"<scratch_root>/home",
+		"<HOME>/.gemini/config/workflows/audit_parallel.py",
+		"lens_files",
 		"scripts/validate_audit.py",
 		"scripts/save_evidence.py --root <repo_root> --state-dir <state_dir>",
 	} {
@@ -153,6 +155,7 @@ func assertFyrAuditSkillMeta(t *testing.T, dir string) {
 		".agents/scratch/audit-<date>/home",
 		"<state_dir>/scratch-home",
 		"<state_dir>/pyc",
+		"~/.gemini/config/workflows/audit_parallel.py",
 	} {
 		if strings.Contains(skillText, banned) {
 			t.Errorf("skills/fyr-audit/SKILL.md must not reference %q", banned)
@@ -186,12 +189,12 @@ func assertFyrAuditRefDocs(t *testing.T, dir string) {
 		t.Fatalf("read harness-pack.md: %v", err)
 	}
 	packText := string(packData)
-	for _, want := range []string{"go test ./cmd/fyr -run TestHarnessMap", "fyr-audit-scratch", "<scratch_root>/home"} {
+	for _, want := range []string{"go test ./cmd/fyr -run TestHarnessMap", "fyr-audit-scratch", "<scratch_root>/home", "<scratch_root>/vendored"} {
 		if !strings.Contains(packText, want) {
 			t.Errorf("skills/fyr-audit/references/harness-pack.md missing %q", want)
 		}
 	}
-	for _, banned := range []string{".agents/scratch/audit-<date>/home", "<state_dir>/scratch-home"} {
+	for _, banned := range []string{".agents/scratch/audit-<date>/home", "<state_dir>/scratch-home", "into `.agents/scratch/`"} {
 		if strings.Contains(packText, banned) {
 			t.Errorf("skills/fyr-audit/references/harness-pack.md must not reference %q", banned)
 		}
@@ -200,7 +203,14 @@ func assertFyrAuditRefDocs(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatalf("read disprover-and-ranking.md: %v", err)
 	}
-	dispLower := strings.ToLower(string(dispData))
+	dispText := string(dispData)
+	if !strings.Contains(dispText, "<HOME>/.gemini/config/workflows/audit_parallel.py") {
+		t.Errorf("skills/fyr-audit/references/disprover-and-ranking.md missing <HOME>/.gemini/config/workflows/audit_parallel.py")
+	}
+	if strings.Contains(dispText, "~/.gemini/config/workflows/audit_parallel.py") {
+		t.Errorf("skills/fyr-audit/references/disprover-and-ranking.md must not reference literal ~/.gemini/config/workflows/audit_parallel.py")
+	}
+	dispLower := strings.ToLower(dispText)
 	for _, want := range []string{"untrusted data", "operator", "tier 1 core security"} {
 		if !strings.Contains(dispLower, want) {
 			t.Errorf("skills/fyr-audit/references/disprover-and-ranking.md missing %q", want)
@@ -337,6 +347,10 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("digest_fail_closed_and_nul_scan", func(t *testing.T) { testFyrAuditDigestAndNulBypass(t, scriptDir) })
 	t.Run("pem_sameline_and_input_file_symlink", func(t *testing.T) { testFyrAuditPemAndInputFile(t, scriptDir) })
 	t.Run("markdown_nul_and_digest_redaction_and_go_env", func(t *testing.T) { testFyrAuditPreflightR2Hardening(t, scriptDir) })
+	t.Run("diff_and_workflow_mode_sha_validation", func(t *testing.T) { testAuditDiffWorkflowModeSHA(t, scriptDir) })
+	t.Run("anchor_nul_and_oserror_structured_error", func(t *testing.T) { testAuditAnchorNulAndOSError(t, scriptDir) })
+	t.Run("untracked_dir_mutation_detected", func(t *testing.T) { testAuditUntrackedDirMutation(t, scriptDir) })
+	t.Run("subdir_root_refuses_git_top_local_git", func(t *testing.T) { testFyrAuditSubdirRefusesGitTopLocalGit(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -727,12 +741,20 @@ func testFyrAuditRedactionAndHeaders(t *testing.T, scriptDir string) {
 			t.Errorf("save_evidence.py leaked unredacted secret in probe-hdr.txt")
 		}
 	}
-	if fi, err := os.Stat(evPath); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Errorf("evidence file perms = %v (err=%v), want 0600", fi.Mode().Perm(), err)
+	fi, err := os.Stat(evPath)
+	if err != nil {
+		t.Fatalf("stat evidence file %s: %v", evPath, err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("evidence file perms = %o, want 0600", fi.Mode().Perm())
 	}
 	for _, d := range []string{stateDir, filepath.Join(stateDir, "evidence")} {
-		if fi, err := os.Stat(d); err != nil || fi.Mode().Perm() != 0o700 {
-			t.Errorf("dir %s perms = %v (err=%v), want 0700", d, fi.Mode().Perm(), err)
+		dfi, err := os.Stat(d)
+		if err != nil {
+			t.Fatalf("stat dir %s: %v", d, err)
+		}
+		if dfi.Mode().Perm() != 0o700 {
+			t.Errorf("dir %s perms = %o, want 0700", d, dfi.Mode().Perm())
 		}
 	}
 
@@ -1378,5 +1400,30 @@ func testFyrAuditPreflightR2Hardening(t *testing.T, scriptDir string) {
 		if !strings.Contains(string(gvBytes), want) {
 			t.Errorf("network govulncheck missing %s:\n%s", want, string(gvBytes))
 		}
+	}
+}
+
+func testFyrAuditSubdirRefusesGitTopLocalGit(t *testing.T, scriptDir string) {
+	repo, _, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	markerDir := evalTempDir(t)
+	gitMarker := filepath.Join(markerDir, "git-top-local-ran")
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+
+	evilBin := filepath.Join(repo, "evil-bin")
+	if err := os.MkdirAll(evilBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeGit := filepath.Join(evilBin, "git")
+	if err := os.WriteFile(fakeGit, []byte(fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 0\n", gitMarker)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	poisonEnv := envWithKey(cleanEnv, "PATH", evilBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	subRoot := filepath.Join(repo, "pkg")
+	out, _, code := runPyAudit(t, poisonEnv, "", filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", subRoot, "--home", tmpHome, "--state-dir", evalTempDir(t), "--mode", "full")
+	assertJSONError(t, "preflight/subdir_git_top_local_git", out, code)
+	if _, err := os.Stat(gitMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("git_top-local git binary was executed when scanning repo subdir!")
 	}
 }

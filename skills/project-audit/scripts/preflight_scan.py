@@ -673,7 +673,7 @@ def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | No
 def compute_workspace_fingerprint(root: Path, is_git: bool, head_sha: str | None) -> dict[str, Any]:
   if not is_git:
     return {"is_git": False, "head_sha": None}
-  rc, out, err = git_cmd(["status", "--porcelain", "--ignored", "-z"], root)
+  rc, out, err = git_cmd(["status", "--porcelain", "-uall", "--ignored", "-z"], root)
   if rc != 0:
     return {"is_git": True, "head_sha": head_sha, "error": f"git status failed (rc={rc}): {err.strip()}"}
   tracked_or_untracked: list[str] = []
