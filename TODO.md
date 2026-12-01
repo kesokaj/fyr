@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/proposal] Update fyr auto docs to remove stale DraftsOnly claim for missing-skill (PROPOSAL-2026-12-02-0007-auto-project-update-fyr-auto-docs-to-remove-stal)
+- 2026-12-02 · [project/proposal] Track pre-tool read deduplication by file and line range rather than whole file (PROPOSAL-2026-12-02-0007-auto-project-track-pre-tool-read-deduplication-b)
+- 2026-12-02 · [harness/proposal] Graduate swarm slice sizing and large-diff judge model selection into fyr-swarm (PROPOSAL-2026-12-02-0007-auto-harness-graduate-swarm-slice-sizing-and-lar)
+- 2026-12-02 · [harness/proposal] Graduate recurring review and preflight rules into reviewer and security checklists (PROPOSAL-2026-12-02-0007-auto-harness-graduate-recurring-review-and-prefl)
 - 2026-12-02 · [project/memory] Use --body-file scratch files when record bodies mention restricted shell commands (PROPOSAL-2026-12-02-0002-dream-project-use-body-file-scratch-files-when-r)
 - 2026-12-02 · [project/memory] Update MEMORY-non-shell-fyr-home-tilde-expansion for v9.18.1 expandHomeFlag behavior (PROPOSAL-2026-12-02-0002-dream-project-update-memory-non-shell-fyr-home-t)
 - 2026-12-02 · [project/memory] Python AST checks on workflows/*.py require PyCF_ALLOW_TOP_LEVEL_AWAIT (PROPOSAL-2026-12-02-0002-dream-project-python-ast-checks-on-workflows-py)
