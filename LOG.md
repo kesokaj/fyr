@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 21:46 · [release] Released v9.18.3 — Wave 3 stop-hook fallback & split, protected-thread ingest gate, and audit/workflow hardening (CHANGE-2026-12-01-2146-release-v9-18-3)
 - 21:08 · [dream] queued 3 proposals (keep security, redaction, and fingerprint hardening synchronized across all audit scripts) (PROPOSAL-2026-12-01-2108-dream-project-keep-security-redaction-and-finger)
 - 21:01 · [session] Handoff — 2026-12-01 — Post-v9.18.2 Wave 3 Swarm Complete (HANDOFF-2026-12-01-2100-post-v9-18-2-wave-3-swarm-complete)
 - 20:05 · [dream] queued 5 proposals (anchor eval conversations/*.db greps to tool output, not prompt text) (PROPOSAL-2026-12-01-2005-dream-project-anchor-eval-conversations-db-greps)
