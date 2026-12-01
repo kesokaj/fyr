@@ -41,16 +41,30 @@ func retParseUpdateTime(raw string, now time.Time) (time.Time, bool) {
 	return t, true
 }
 
+func retHasEmptyUpdateTime(c Conversation) bool {
+	return strings.TrimSpace(c.State.UpdateTime) == ""
+}
+
 func retEffectiveUpdateTime(home string, c Conversation, now time.Time, store ReadinessStore) (time.Time, bool) {
-	if strings.TrimSpace(c.State.UpdateTime) != "" {
+	if !retHasEmptyUpdateTime(c) {
 		return retParseUpdateTime(c.State.UpdateTime, now)
 	}
 	ct, ok := retParseUpdateTime(c.Metadata.CreateTime, now)
 	if !ok {
 		return time.Time{}, false
 	}
-	if store != nil {
-		if ing, err := store.IngestedThrough(home, c.ID); err == nil && retValidTimestamp(ing, now) && ing.After(ct) {
+	if store == nil {
+		return ct, true
+	}
+	ing, err := store.IngestedThrough(home, c.ID)
+	if err != nil {
+		return time.Time{}, false
+	}
+	if !ing.IsZero() {
+		if !retValidTimestamp(ing, now) {
+			return time.Time{}, false
+		}
+		if ing.After(ct) {
 			return ing, true
 		}
 	}

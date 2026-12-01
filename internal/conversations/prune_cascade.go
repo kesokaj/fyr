@@ -102,14 +102,8 @@ func (p *retPruner) processOrphan(ctx context.Context, id string, delAfter time.
 	if reason != "" || p.now.Sub(ut) < delAfter {
 		return
 	}
-	if !p.orphanIngested(c.ID, ut) {
-		p.sum.addDeferred("awaiting-ingest")
+	if !p.orphanReady(c, ut, delAfter) {
 		return
-	}
-	if strings.TrimSpace(c.State.UpdateTime) == "" {
-		if refreshed, ok := retEffectiveUpdateTime(p.o.Home, c, p.now, p.o.Store); !ok || p.now.Sub(refreshed) < delAfter {
-			return
-		}
 	}
 	if p.deleteCapReached() {
 		p.sum.addDeferred("cap-reached")
@@ -126,6 +120,26 @@ func (p *retPruner) processOrphan(ctx context.Context, id string, delAfter time.
 	p.deletedIDs[c.ID] = true
 }
 
+func (p *retPruner) orphanReady(c Conversation, ut time.Time, delAfter time.Duration) bool {
+	if retHasEmptyUpdateTime(c) && !(p.o.Force && !p.o.FromHook) && !p.o.DryRun {
+		retEnsureIngestOnce(p.o.Home, p.o.Store, &p.rs, &p.sum)
+		if p.rs.ingestErr != nil {
+			p.sum.addDeferred("awaiting-ingest")
+			return false
+		}
+		refreshed, ok := retEffectiveUpdateTime(p.o.Home, c, p.now, p.o.Store)
+		if !ok || p.now.Sub(refreshed) < delAfter {
+			return false
+		}
+		ut = refreshed
+	}
+	if !p.orphanIngested(c.ID, ut) {
+		p.sum.addDeferred("awaiting-ingest")
+		return false
+	}
+	return true
+}
+
 func (p *retPruner) orphanIngested(id string, ut time.Time) bool {
 	if p.o.Force && !p.o.FromHook {
 		return true
@@ -133,7 +147,7 @@ func (p *retPruner) orphanIngested(id string, ut time.Time) bool {
 	if retIsIngested(p.o.Home, p.o.Store, id, ut) {
 		return true
 	}
-	if p.rs.autoOn || p.o.DryRun {
+	if p.rs.autoOn || p.o.DryRun || p.rs.ingestAttempted {
 		return false
 	}
 	retEnsureIngestOnce(p.o.Home, p.o.Store, &p.rs, &p.sum)

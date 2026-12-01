@@ -357,16 +357,16 @@ func TestPruneEmptyUpdateTimeFallback(t *testing.T) {
 				wantDel:  1,
 			},
 			{
-				name:     "empty updateTime + aged createTime + future IngestedThrough ignored -> archived",
-				conv:     makeRaw("c8", "p", "", d3.Format(time.RFC3339), false),
-				ingested: map[string]time.Time{"c8": now.Add(10 * time.Minute)},
-				wantArch: 1,
+				name:        "empty updateTime + aged createTime + future IngestedThrough -> invalid-timestamp",
+				conv:        makeRaw("c8", "p", "", d3.Format(time.RFC3339), false),
+				ingested:    map[string]time.Time{"c8": now.Add(10 * time.Minute)},
+				wantInvalid: 1,
 			},
 			{
-				name:     "empty updateTime + aged createTime + pre-1970 IngestedThrough ignored -> archived",
-				conv:     makeRaw("c8b", "p", "", d3.Format(time.RFC3339), false),
-				ingested: map[string]time.Time{"c8b": time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)},
-				wantArch: 1,
+				name:        "empty updateTime + aged createTime + pre-1970 IngestedThrough -> invalid-timestamp",
+				conv:        makeRaw("c8b", "p", "", d3.Format(time.RFC3339), false),
+				ingested:    map[string]time.Time{"c8b": time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)},
+				wantInvalid: 1,
 			},
 			{
 				name:    "empty updateTime + aged createTime + nil store with Force -> deleted",
@@ -528,6 +528,376 @@ func TestPruneEmptyUpdateTimeFallback(t *testing.T) {
 		}
 		if sum.OrphansDeleted != 1 || len(cli.deleted) != 1 || cli.deleted[0] != "orph-old" {
 			t.Fatalf("sum=%+v deleted=%v, want only orph-old deleted", sum, cli.deleted)
+		}
+	})
+}
+
+type ingestedErrStore struct {
+	*fakeStore
+	ingestedErr map[string]error
+}
+
+func (s *ingestedErrStore) IngestedThrough(home, id string) (time.Time, error) {
+	if err := s.ingestedErr[id]; err != nil {
+		return time.Time{}, err
+	}
+	return s.fakeStore.IngestedThrough(home, id)
+}
+
+func TestPruneEmptyUpdateTimeStaleIngestAndFailClosed(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	d18 := now.Add(-18 * 24 * time.Hour)
+	d19 := now.Add(-19 * 24 * time.Hour)
+	d20 := now.Add(-20 * 24 * time.Hour)
+	recent := now.Add(-time.Hour)
+
+	makeEmpty := func(id string, archived bool) Conversation {
+		return Conversation{
+			ID:          id,
+			Metadata:    Metadata{ProjectID: "p", CreateTime: d20.Format(time.RFC3339)},
+			Annotations: Annotations{Archived: archived},
+			State:       ConvState{RunState: "RUN_STATE_IDLE"},
+		}
+	}
+
+	t.Run("stale pre-cutoff IngestedThrough refreshes via RunIngest", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name            string
+			autoOn          bool
+			dryRun          bool
+			archived        bool
+			orphan          bool
+			afterIngest     time.Time
+			dreamWM         time.Time
+			ingestErr       error
+			wantIngestCalls int
+			wantArch        int
+			wantDel         int
+			wantOrph        int
+			wantDeferredKey string
+			wantDeferredVal int
+			wantErr         bool
+		}{
+			{
+				name:            "stage2 auto-off refreshes and blocks delete",
+				archived:        true,
+				afterIngest:     recent,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "stage1 auto-off refreshes and blocks archive",
+				archived:        false,
+				afterIngest:     recent,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "auto-on stage2 refreshes and blocks delete",
+				autoOn:          true,
+				archived:        true,
+				afterIngest:     recent,
+				dreamWM:         now,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "auto-on stage1 refreshes and blocks archive",
+				autoOn:          true,
+				archived:        false,
+				afterIngest:     recent,
+				dreamWM:         now,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "processOrphan auto-off refreshes and blocks delete",
+				orphan:          true,
+				archived:        true,
+				afterIngest:     recent,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "processOrphan auto-on refreshes and blocks delete",
+				autoOn:          true,
+				orphan:          true,
+				archived:        true,
+				afterIngest:     recent,
+				wantIngestCalls: 1,
+			},
+			{
+				name:            "auto-on refreshed aged timestamp re-checks dream watermark",
+				autoOn:          true,
+				archived:        true,
+				afterIngest:     d18,
+				dreamWM:         d19,
+				wantIngestCalls: 1,
+				wantDeferredKey: "awaiting-dream",
+				wantDeferredVal: 1,
+			},
+			{
+				name:            "stage1 auto-off RunIngest error defers awaiting-ingest",
+				archived:        false,
+				ingestErr:       errors.New("db locked"),
+				wantIngestCalls: 1,
+				wantDeferredKey: "awaiting-ingest",
+				wantDeferredVal: 1,
+				wantErr:         true,
+			},
+			{
+				name:            "stage2 auto-off RunIngest error defers awaiting-ingest",
+				archived:        true,
+				ingestErr:       errors.New("db locked"),
+				wantIngestCalls: 1,
+				wantDeferredKey: "awaiting-ingest",
+				wantDeferredVal: 1,
+				wantErr:         true,
+			},
+			{
+				name:            "auto-on RunIngest error defers awaiting-ingest",
+				autoOn:          true,
+				archived:        true,
+				dreamWM:         now,
+				ingestErr:       errors.New("db locked"),
+				wantIngestCalls: 1,
+				wantDeferredKey: "awaiting-ingest",
+				wantDeferredVal: 1,
+				wantErr:         true,
+			},
+			{
+				name:            "processOrphan RunIngest error defers awaiting-ingest",
+				orphan:          true,
+				archived:        true,
+				ingestErr:       errors.New("db locked"),
+				wantIngestCalls: 1,
+				wantDeferredKey: "awaiting-ingest",
+				wantDeferredVal: 1,
+				wantErr:         true,
+			},
+			{
+				name:            "dry-run stage2 auto-off never calls RunIngest",
+				dryRun:          true,
+				archived:        true,
+				afterIngest:     recent,
+				wantIngestCalls: 0,
+				wantDel:         1,
+			},
+			{
+				name:            "dry-run stage1 auto-off never calls RunIngest",
+				dryRun:          true,
+				archived:        false,
+				afterIngest:     recent,
+				wantIngestCalls: 0,
+				wantArch:        1,
+			},
+			{
+				name:            "dry-run auto-on never calls RunIngest",
+				autoOn:          true,
+				dryRun:          true,
+				archived:        true,
+				afterIngest:     recent,
+				dreamWM:         now,
+				wantIngestCalls: 0,
+				wantDel:         1,
+			},
+			{
+				name:            "dry-run processOrphan never calls RunIngest",
+				dryRun:          true,
+				orphan:          true,
+				archived:        true,
+				afterIngest:     recent,
+				wantIngestCalls: 0,
+				wantOrph:        1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				const targetID = "target-conv"
+				cli := &fakeClient{top: []Conversation{makeConv("anchor", "p", now, false)}}
+				st := &fakeStore{
+					autoOn:    tc.autoOn,
+					ingested:  map[string]time.Time{targetID: d19},
+					ingestErr: tc.ingestErr,
+					roots: map[string]struct {
+						root      string
+						exists    bool
+						ephemeral bool
+					}{
+						targetID: {"/ws/p", true, false},
+					},
+					dreamWM: map[string]time.Time{"/ws/p": tc.dreamWM},
+					retroWM: map[string]struct {
+						retro   time.Time
+						pending bool
+						mem     time.Time
+					}{
+						"/ws/p": {retro: now},
+					},
+				}
+				if !tc.afterIngest.IsZero() {
+					st.afterIngest = map[string]time.Time{targetID: tc.afterIngest}
+				}
+				if tc.orphan {
+					cli.byID = map[string]Conversation{targetID: makeEmpty(targetID, tc.archived)}
+					st.orphans = []string{targetID}
+				} else {
+					cli.top = append(cli.top, makeEmpty(targetID, tc.archived))
+				}
+
+				sum, err := Prune(context.Background(), PruneOptions{
+					Home:   t.TempDir(),
+					Client: cli,
+					Store:  st,
+					Now:    func() time.Time { return now },
+					DryRun: tc.dryRun,
+				})
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("err = %v, wantErr=%v (sum=%+v)", err, tc.wantErr, sum)
+				}
+				if st.ingestCalls != tc.wantIngestCalls {
+					t.Fatalf("ingestCalls = %d, want %d (sum=%+v)", st.ingestCalls, tc.wantIngestCalls, sum)
+				}
+				if sum.Archived != tc.wantArch || sum.Deleted != tc.wantDel || sum.OrphansDeleted != tc.wantOrph {
+					t.Fatalf("sum = %+v, want archived=%d deleted=%d orphans=%d",
+						sum, tc.wantArch, tc.wantDel, tc.wantOrph)
+				}
+				if tc.wantDeferredKey != "" && sum.Deferred[tc.wantDeferredKey] != tc.wantDeferredVal {
+					t.Fatalf("deferred[%q] = %d, want %d (all=%+v)",
+						tc.wantDeferredKey, sum.Deferred[tc.wantDeferredKey], tc.wantDeferredVal, sum.Deferred)
+				}
+			})
+		}
+	})
+
+	t.Run("IngestedThrough error or invalid timestamp fails closed", func(t *testing.T) {
+		t.Parallel()
+		futureTS := now.Add(10 * time.Minute)
+		pre1970 := time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)
+
+		cases := []struct {
+			name        string
+			archived    bool
+			orphan      bool
+			force       bool
+			ingestedTS  time.Time
+			ingestedErr error
+			wantArch    int
+			wantDel     int
+			wantOrph    int
+			wantInvalid int
+		}{
+			{
+				name:        "IngestedThrough error + auto-off stage1 -> invalid-timestamp",
+				archived:    false,
+				ingestedErr: errors.New("sqlite busy"),
+				wantInvalid: 1,
+			},
+			{
+				name:        "IngestedThrough error + auto-off stage2 -> invalid-timestamp",
+				archived:    true,
+				ingestedErr: errors.New("sqlite busy"),
+				wantInvalid: 1,
+			},
+			{
+				name:        "IngestedThrough error + force stage1 -> invalid-timestamp",
+				archived:    false,
+				force:       true,
+				ingestedErr: errors.New("sqlite busy"),
+				wantInvalid: 1,
+			},
+			{
+				name:        "IngestedThrough error + force stage2 -> invalid-timestamp",
+				archived:    true,
+				force:       true,
+				ingestedErr: errors.New("sqlite busy"),
+				wantInvalid: 1,
+			},
+			{
+				name:        "IngestedThrough error + force orphan -> zero orphan delete",
+				orphan:      true,
+				archived:    true,
+				force:       true,
+				ingestedErr: errors.New("sqlite busy"),
+			},
+			{
+				name:        "future-skewed IngestedThrough + auto-off stage1 -> invalid-timestamp",
+				archived:    false,
+				ingestedTS:  futureTS,
+				wantInvalid: 1,
+			},
+			{
+				name:        "future-skewed IngestedThrough + force stage2 -> invalid-timestamp",
+				archived:    true,
+				force:       true,
+				ingestedTS:  futureTS,
+				wantInvalid: 1,
+			},
+			{
+				name:       "future-skewed IngestedThrough + force orphan -> zero orphan delete",
+				orphan:     true,
+				archived:   true,
+				force:      true,
+				ingestedTS: futureTS,
+			},
+			{
+				name:        "pre-1970 IngestedThrough + force stage2 -> invalid-timestamp",
+				archived:    true,
+				force:       true,
+				ingestedTS:  pre1970,
+				wantInvalid: 1,
+			},
+			{
+				name:     "zero IngestedThrough (un-ingested) + auto-off stage1 -> archived",
+				archived: false,
+				wantArch: 1,
+			},
+			{
+				name:     "zero IngestedThrough (un-ingested) + force stage2 -> deleted",
+				archived: true,
+				force:    true,
+				wantDel:  1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				const targetID = "bad-ing-conv"
+				cli := &fakeClient{top: []Conversation{makeConv("anchor", "p", now, false)}}
+				base := &fakeStore{
+					autoOn:   false,
+					ingested: map[string]time.Time{},
+				}
+				if !tc.ingestedTS.IsZero() {
+					base.ingested[targetID] = tc.ingestedTS
+				}
+				st := &ingestedErrStore{fakeStore: base, ingestedErr: map[string]error{}}
+				if tc.ingestedErr != nil {
+					st.ingestedErr[targetID] = tc.ingestedErr
+				}
+				if tc.orphan {
+					cli.byID = map[string]Conversation{targetID: makeEmpty(targetID, tc.archived)}
+					base.orphans = []string{targetID}
+				} else {
+					cli.top = append(cli.top, makeEmpty(targetID, tc.archived))
+				}
+
+				sum, err := Prune(context.Background(), PruneOptions{
+					Home:   t.TempDir(),
+					Client: cli,
+					Store:  st,
+					Now:    func() time.Time { return now },
+					Force:  tc.force,
+				})
+				if err != nil {
+					t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+				}
+				if sum.Archived != tc.wantArch || sum.Deleted != tc.wantDel ||
+					sum.OrphansDeleted != tc.wantOrph || sum.Protected["invalid-timestamp"] != tc.wantInvalid {
+					t.Fatalf("sum = %+v, want archived=%d deleted=%d orphans=%d invalid-timestamp=%d",
+						sum, tc.wantArch, tc.wantDel, tc.wantOrph, tc.wantInvalid)
+				}
+			})
 		}
 	})
 }

@@ -2,7 +2,6 @@ package conversations
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -50,22 +49,84 @@ func retFilterReady(
 	}
 	rs.autoOn = autoOn
 	if autoOn {
-		r1 := retFilterAutoOn(o.Home, o.Store, stage1, sum)
-		r2 := retFilterAutoOn(o.Home, o.Store, stage2, sum)
+		r1 := retFilterAutoOn(o, stage1, &rs, sum)
+		r2 := retFilterAutoOn(o, stage2, &rs, sum)
 		return r1, r2, rs
 	}
+	r1 := retFilterAutoOffStage1(o, stage1, &rs, sum)
 	r2 := retFilterAutoOffStage2(o, stage2, &rs, sum)
-	return stage1, r2, rs
+	return r1, r2, rs
 }
 
-func retFilterAutoOn(home string, store ReadinessStore, cands []retCandidate, sum *PruneSummary) []retCandidate {
+func retAnyEmptyUpdateTime(cands []retCandidate) bool {
+	for _, c := range cands {
+		if retHasEmptyUpdateTime(c.conv) {
+			return true
+		}
+	}
+	return false
+}
+
+func retRefreshEmptyUpdateTime(
+	o PruneOptions,
+	c retCandidate,
+	rs *retReadinessState,
+	sum *PruneSummary,
+) (retCandidate, bool) {
+	if o.DryRun || !retHasEmptyUpdateTime(c.conv) {
+		return c, true
+	}
+	if rs.ingestErr != nil {
+		sum.addDeferred("awaiting-ingest")
+		return c, false
+	}
+	refreshed, ok := retEffectiveUpdateTime(o.Home, c.conv, c.now, o.Store)
+	if !ok || (c.minAge > 0 && c.now.Sub(refreshed) < c.minAge) {
+		return c, false
+	}
+	c.updateTime = refreshed
+	return c, true
+}
+
+func retFilterAutoOn(
+	o PruneOptions,
+	cands []retCandidate,
+	rs *retReadinessState,
+	sum *PruneSummary,
+) []retCandidate {
+	if !o.DryRun && retAnyEmptyUpdateTime(cands) {
+		retEnsureIngestOnce(o.Home, o.Store, rs, sum)
+	}
 	var ready []retCandidate
 	for _, c := range cands {
-		if reason := retAutoOnDeferReason(home, store, c); reason != "" {
+		refreshed, keep := retRefreshEmptyUpdateTime(o, c, rs, sum)
+		if !keep {
+			continue
+		}
+		if reason := retAutoOnDeferReason(o.Home, o.Store, refreshed); reason != "" {
 			sum.addDeferred(reason)
 			continue
 		}
-		ready = append(ready, c)
+		ready = append(ready, refreshed)
+	}
+	return ready
+}
+
+func retFilterAutoOffStage1(
+	o PruneOptions,
+	cands []retCandidate,
+	rs *retReadinessState,
+	sum *PruneSummary,
+) []retCandidate {
+	if o.DryRun || !retAnyEmptyUpdateTime(cands) {
+		return cands
+	}
+	retEnsureIngestOnce(o.Home, o.Store, rs, sum)
+	var ready []retCandidate
+	for _, c := range cands {
+		if refreshed, keep := retRefreshEmptyUpdateTime(o, c, rs, sum); keep {
+			ready = append(ready, refreshed)
+		}
 	}
 	return ready
 }
@@ -95,6 +156,13 @@ func retAutoOnDeferReason(home string, store ReadinessStore, c retCandidate) str
 	return ""
 }
 
+func retNeedsStage2Ingest(o PruneOptions, c retCandidate) bool {
+	if !o.DryRun && retHasEmptyUpdateTime(c.conv) {
+		return true
+	}
+	return !retIsIngested(o.Home, o.Store, c.conv.ID, c.updateTime)
+}
+
 func retFilterAutoOffStage2(
 	o PruneOptions,
 	cands []retCandidate,
@@ -103,10 +171,10 @@ func retFilterAutoOffStage2(
 ) []retCandidate {
 	var ready, needIngest []retCandidate
 	for _, c := range cands {
-		if retIsIngested(o.Home, o.Store, c.conv.ID, c.updateTime) {
-			ready = append(ready, c)
-		} else {
+		if retNeedsStage2Ingest(o, c) {
 			needIngest = append(needIngest, c)
+		} else {
+			ready = append(ready, c)
 		}
 	}
 	if len(needIngest) == 0 {
@@ -119,6 +187,15 @@ func retFilterAutoOffStage2(
 		return ready
 	}
 	retEnsureIngestOnce(o.Home, o.Store, rs, sum)
+	return retCollectStage2AfterIngest(o, ready, needIngest, rs, sum)
+}
+
+func retCollectStage2AfterIngest(
+	o PruneOptions,
+	ready, needIngest []retCandidate,
+	rs *retReadinessState,
+	sum *PruneSummary,
+) []retCandidate {
 	for _, c := range needIngest {
 		if rs.ingestErr != nil {
 			sum.addDeferred("awaiting-ingest")
@@ -135,7 +212,7 @@ func retFilterAutoOffStage2(
 
 func retReadyAfterIngest(o PruneOptions, c retCandidate) (ready, awaiting bool) {
 	ut := c.updateTime
-	if strings.TrimSpace(c.conv.State.UpdateTime) == "" {
+	if retHasEmptyUpdateTime(c.conv) {
 		refreshed, ok := retEffectiveUpdateTime(o.Home, c.conv, c.now, o.Store)
 		if !ok || (c.minAge > 0 && c.now.Sub(refreshed) < c.minAge) {
 			return false, false
