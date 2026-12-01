@@ -671,6 +671,9 @@ type stopStampMockDB struct {
 	sentinelHits int
 	queryCalls   int
 	execCalls    int
+	queryErr     error
+	execErr      error
+	gens         map[string][2]int // optional convID -> {genID, turnCount}
 }
 
 func newStopStampMockDB(t *testing.T, m *stopStampMockDB) *sql.DB {
@@ -699,6 +702,9 @@ func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []d
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.queryCalls++
+	if m.queryErr != nil {
+		return nil, m.queryErr
+	}
 	switch {
 	case strings.Contains(query, "COALESCE(agent_role") && len(args) >= 1:
 		role, ok := m.roles[fmt.Sprint(args[0].Value)]
@@ -716,6 +722,17 @@ func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []d
 		}
 		return &stopStampMultiRows{cols: []string{"resolved_path", "start_line", "sha256"}, rows: rows}, nil
 	case strings.Contains(query, "SELECT generation_id, turn_count FROM session_meta"):
+		if m.gens != nil {
+			conv := ""
+			if len(args) >= 1 {
+				conv = fmt.Sprint(args[0].Value)
+			}
+			pair, ok := m.gens[conv]
+			if !ok {
+				return &hookSQLRows{}, nil
+			}
+			return &stopStampMultiRows{cols: []string{"generation_id", "turn_count"}, rows: [][]driver.Value{{int64(pair[0]), int64(pair[1])}}}, nil
+		}
 		return &stopStampMultiRows{cols: []string{"generation_id", "turn_count"}, rows: [][]driver.Value{{int64(0), int64(1)}}}, nil
 	case strings.Contains(query, "FROM read_ledger") && len(args) >= 3:
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
@@ -731,6 +748,9 @@ func (m *stopStampMockDB) ExecContext(_ context.Context, query string, args []dr
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.execCalls++
+	if m.execErr != nil {
+		return nil, m.execErr
+	}
 	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
 		m.sentinels[key] = true
@@ -950,7 +970,7 @@ func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
 			"conv-unk-db":     "unknown",
 			"conv-rev-db":     "reviewer",
 			"conv-rev-s1":     "reviewer-s1",
-			"conv-sec-s2":     "security shard 2",
+			"conv-sec-s2":     "security-2",
 			"conv-judge-db":   "judge",
 			"conv-rev-wrote":  "reviewer",
 			"conv-rev-pend":   "reviewer",
@@ -969,8 +989,11 @@ func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
 	db := newStopStampMockDB(t, mock)
 	deps := makeStopTestDeps(dir, dbFile, db)
 
-	// (a) Write-capable and unknown roles MUST be nudged with [VERIFY_STAMP] via ctx and via DB.
-	for _, role := range []string{"worker", "worker-1", "implementer", "documentation", "builder", "coder", "main", "unknown"} {
+	// (a) Write-capable, compound, malformed, and unknown roles MUST be nudged with [VERIFY_STAMP] via ctx and via DB.
+	for _, role := range []string{
+		"worker", "worker-1", "implementer", "documentation", "builder", "coder", "main", "unknown",
+		"verifier-fixer", "research-builder", "reviewer writer", "security shard 2", "reviewer-", "reviewer-s",
+	} {
 		ctx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: role, ParentConversationID: "parent-1"})
 		dec := runStopHookDecision(t, ctx, deps, home, dir, HookInput{ConversationID: "conv-ctx-write-" + role})
 		if dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
@@ -984,8 +1007,8 @@ func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
 		}
 	}
 
-	// (b) Narrow allow-listed read-only roles (no Go edits) bypass BOTH [VERIFY_STAMP] AND [INTENT_DRIFT].
-	for _, role := range []string{"reviewer", "reviewer-s1", "security shard 2", "judge"} {
+	// (b) Narrow allow-listed read-only roles (exact or numbered shard, no Go edits) bypass BOTH [VERIFY_STAMP] AND [INTENT_DRIFT].
+	for _, role := range []string{"reviewer", "reviewer-s1", "security-2", "judge"} {
 		ctx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: role, ParentConversationID: "parent-1"})
 		dec := runStopHookDecision(t, ctx, deps, home, dir, HookInput{ConversationID: "conv-ctx-ro-" + role})
 		if dec.Decision != "allow" || strings.Contains(dec.Reason, "[VERIFY_STAMP]") || strings.Contains(dec.Reason, "[INTENT_DRIFT]") {
@@ -1052,5 +1075,219 @@ func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(stopNudgeStampRel))); !os.IsNotExist(err) {
 		t.Errorf("canceled ctx wrote stop-nudge.stamp unexpectedly")
+	}
+}
+
+func TestIsReadOnlyStopRole(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		role string
+		want bool
+	}{
+		// Canonical exact matches and case/whitespace normalization.
+		{"reviewer", true},
+		{"security", true},
+		{"explorer", true},
+		{"research", true},
+		{"judge", true},
+		{"dreamer", true},
+		{"verifier", true},
+		{" Reviewer ", true},
+		{"SECURITY", true},
+		{"\tJudge\n", true},
+		// Strictly numbered shard suffixes: -s<digits> and -<digits> (ASCII 0-9).
+		{"reviewer-s1", true},
+		{"reviewer-s02", true},
+		{"reviewer-s123", true},
+		{"REVIEWER-S3", true},
+		{"security-0", true},
+		{"security-2", true},
+		{"security-42", true},
+		{"explorer-s9", true},
+		{"research-s0", true},
+		{"judge-3", true},
+		{"dreamer-1", true},
+		{"verifier-2", true},
+		// Rejected compound write roles, malformed suffixes, spaces, and non-ASCII digits.
+		{"", false},
+		{"   ", false},
+		{"builder", false},
+		{"worker", false},
+		{"worker-1", false},
+		{"main", false},
+		{"verifier-fixer", false},
+		{"research-builder", false},
+		{"reviewer writer", false},
+		{"security shard 2", false},
+		{"reviewer-writer", false},
+		{"judge-fixer", false},
+		{"explorer-agent", false},
+		{"reviewer-", false},
+		{"reviewer-s", false},
+		{"reviewer-ss1", false},
+		{"reviewer-s-1", false},
+		{"reviewer-+1", false},
+		{"reviewer--1", false},
+		{"reviewer-s1a", false},
+		{"reviewer-1a", false},
+		{"reviewer-1-fixer", false},
+		{"reviewer-s1-fixer", false},
+		{"reviewer- 1", false},
+		{"reviewer -1", false},
+		{"reviewer_1", false},
+		{"reviewer1", false},
+		{"my-reviewer", false},
+		{"reviewer-shard1", false},
+		{"reviewer-\u0661", false},
+		{"reviewer-s\uff11", false},
+	}
+	for _, tc := range cases {
+		if got := isReadOnlyStopRole(tc.role); got != tc.want {
+			t.Errorf("isReadOnlyStopRole(%q) = %v, want %v", tc.role, got, tc.want)
+		}
+	}
+}
+
+func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
+	t.Parallel()
+	mock := &stopStampMockDB{
+		gens: map[string][2]int{
+			"conv-gen2": {2, 4},
+		},
+	}
+	db := newStopStampMockDB(t, mock)
+
+	// First sighting marks; second sighting deduplicates; next generation re-arms.
+	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), db, "conv-a", 1, 2, "sent-1"); err != nil || !marked {
+		t.Fatalf("first MarkSessionSentinelOnceCtx = (%v, %v), want (true, nil)", marked, err)
+	}
+	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), db, "conv-a", 1, 3, "sent-1"); err != nil || marked {
+		t.Fatalf("second MarkSessionSentinelOnceCtx = (%v, %v), want (false, nil)", marked, err)
+	}
+	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), db, "conv-a", 2, 1, "sent-1"); err != nil || !marked {
+		t.Fatalf("next-gen MarkSessionSentinelOnceCtx = (%v, %v), want (true, nil)", marked, err)
+	}
+	// Nil ctx normalizes cleanly; nil DB or empty args fail open on live ctx.
+	if marked, err := MarkSessionSentinelOnceCtx(nil, db, "conv-nilctx", 0, 1, "sent-nil"); err != nil || !marked {
+		t.Fatalf("nil-ctx MarkSessionSentinelOnceCtx = (%v, %v), want (true, nil)", marked, err)
+	}
+	for _, tc := range []struct {
+		name     string
+		db       *sql.DB
+		convID   string
+		sentinel string
+	}{
+		{"nil db", nil, "conv-a", "s"},
+		{"empty convID", db, "", "s"},
+		{"empty sentinel", db, "conv-a", ""},
+	} {
+		if marked, err := MarkSessionSentinelOnceCtx(context.Background(), tc.db, tc.convID, 0, 1, tc.sentinel); err != nil || !marked {
+			t.Errorf("%s: MarkSessionSentinelOnceCtx = (%v, %v), want (true, nil)", tc.name, marked, err)
+		}
+	}
+	// MarkSessionSentinelOnce delegates with context.Background().
+	if !MarkSessionSentinelOnce(db, "conv-wrap", 0, 1, "sent-wrap") {
+		t.Errorf("first MarkSessionSentinelOnce = false, want true")
+	}
+	if MarkSessionSentinelOnce(db, "conv-wrap", 0, 1, "sent-wrap") {
+		t.Errorf("second MarkSessionSentinelOnce = true, want false")
+	}
+
+	// Pre-canceled and expired contexts short-circuit with zero DB calls.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	expiredCtx, expireCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	mock.mu.Lock()
+	qBefore, eBefore := mock.queryCalls, mock.execCalls
+	mock.mu.Unlock()
+	if marked, err := MarkSessionSentinelOnceCtx(canceledCtx, db, "conv-c", 0, 1, "sent-c"); marked || !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled MarkSessionSentinelOnceCtx = (%v, %v), want (false, context.Canceled)", marked, err)
+	}
+	if marked, err := MarkSessionSentinelOnceCtx(canceledCtx, nil, "conv-c", 0, 1, "sent-c"); marked || !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled nil-db MarkSessionSentinelOnceCtx = (%v, %v), want (false, context.Canceled)", marked, err)
+	}
+	if marked, err := MarkSessionSentinelOnceCtx(expiredCtx, db, "conv-e", 0, 1, "sent-e"); marked || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expired MarkSessionSentinelOnceCtx = (%v, %v), want (false, context.DeadlineExceeded)", marked, err)
+	}
+	mock.mu.Lock()
+	qAfter, eAfter := mock.queryCalls, mock.execCalls
+	mock.mu.Unlock()
+	if qAfter != qBefore || eAfter != eBefore {
+		t.Errorf("canceled/expired ctx touched DB: queries %d->%d, execs %d->%d", qBefore, qAfter, eBefore, eAfter)
+	}
+
+	// Single-fire Stop dedup uses CurrentGenerationCtx (both populated and missing session_meta rows).
+	dir := t.TempDir()
+	for _, convID := range []string{"conv-gen2", "conv-no-meta"} {
+		if !markStopNudgeOnceWithDB(context.Background(), dir, convID, "0123456789abcdef9999", db) {
+			t.Errorf("first markStopNudgeOnceWithDB(%s) = false, want true", convID)
+		}
+		if markStopNudgeOnceWithDB(context.Background(), dir, convID, "0123456789abcdef9999", db) {
+			t.Errorf("second markStopNudgeOnceWithDB(%s) = true, want false", convID)
+		}
+	}
+	mock.mu.Lock()
+	hasGen2Key := mock.sentinels["conv-gen2|2|stop_verify:0123456789abcdef"]
+	hasNoMetaKey := mock.sentinels["conv-no-meta|0|stop_verify:0123456789abcdef"]
+	mock.mu.Unlock()
+	if !hasGen2Key || !hasNoMetaKey {
+		t.Errorf("stop sentinel keys missing: gen2=%v noMeta=%v", hasGen2Key, hasNoMetaKey)
+	}
+
+	// DB errors propagate from MarkSessionSentinelOnceCtx and fail open on Stop dedup.
+	errMock := &stopStampMockDB{queryErr: errors.New("db query boom")}
+	errDB := newStopStampMockDB(t, errMock)
+	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), errDB, "conv-err", 0, 1, "s"); marked || err == nil {
+		t.Errorf("query-error MarkSessionSentinelOnceCtx = (%v, %v), want (false, err)", marked, err)
+	}
+	if !MarkSessionSentinelOnce(errDB, "conv-err", 0, 1, "s") {
+		t.Errorf("query-error legacy MarkSessionSentinelOnce = false, want true (fail-open)")
+	}
+	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", errDB) {
+		t.Errorf("query-error markStopNudgeOnceWithDB = true, want false (fail-open)")
+	}
+	execErrMock := &stopStampMockDB{execErr: errors.New("db exec boom")}
+	execErrDB := newStopStampMockDB(t, execErrMock)
+	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), execErrDB, "conv-err", 0, 1, "s"); marked || err == nil {
+		t.Errorf("exec-error MarkSessionSentinelOnceCtx = (%v, %v), want (false, err)", marked, err)
+	}
+	if markStopNudgeOnceWithDB(context.Background(), dir, "conv-err", "deadbeef", execErrDB) {
+		t.Errorf("exec-error markStopNudgeOnceWithDB = true, want false (prevent repeat loop)")
+	}
+}
+
+func TestSessionWroteDirtyGoWithDBFailOpenAndNilCtx(t *testing.T) {
+	t.Parallel()
+	dir, _ := initDirtyGoRepoForStopTest(t)
+	home := t.TempDir()
+
+	// Intentional fail-open for canonical read-only roles when db == nil (PRD R3).
+	if sessionWroteDirtyGoWithDB(context.Background(), Deps{}, dir, "conv-ro", []string{"main.go"}, nil) {
+		t.Errorf("sessionWroteDirtyGoWithDB(db=nil) = true, want false (intentional fail-open)")
+	}
+	if sessionWroteDirtyGoWithDB(nil, Deps{}, dir, "conv-ro", []string{"main.go"}, nil) {
+		t.Errorf("sessionWroteDirtyGoWithDB(nil ctx, db=nil) = true, want false")
+	}
+	// Contrast: write-capable / unknown roles remain fail-closed when db == nil.
+	if !sessionTouchedDirtyGoWithDB(context.Background(), Deps{}, dir, "conv-w", []string{"main.go"}, nil) {
+		t.Errorf("sessionTouchedDirtyGoWithDB(db=nil) = false, want true (fail-closed)")
+	}
+	if !sessionTouchedDirtyGoWithDB(nil, Deps{}, dir, "conv-w", []string{"main.go"}, nil) {
+		t.Errorf("sessionTouchedDirtyGoWithDB(nil ctx, db=nil) = false, want true")
+	}
+
+	// Without a ledger DB: canonical numbered shard read-only role fails open; compound write role is nudged.
+	roCtx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: "reviewer-s2", ParentConversationID: "parent-1"})
+	if dec := runStopHookDecision(t, roCtx, Deps{}, home, dir, HookInput{ConversationID: "conv-nodb-ro"}); dec.Decision != "allow" {
+		t.Errorf("reviewer-s2 with db=nil = %+v, want allow (intentional fail-open)", dec)
+	}
+	compoundCtx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: "verifier-fixer", ParentConversationID: "parent-1"})
+	if dec := runStopHookDecision(t, compoundCtx, Deps{}, home, dir, HookInput{ConversationID: "conv-nodb-compound"}); dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+		t.Errorf("verifier-fixer with db=nil = %+v, want continue + [VERIFY_STAMP]", dec)
+	}
+	// Direct entry points accept nil ctx safely without panicking.
+	if cont, reason := evaluateStopStamp(nil, Deps{}, home, dir, HookInput{ConversationID: "conv-nil-entry"}); !cont || !strings.Contains(reason, "[VERIFY_STAMP]") {
+		t.Errorf("evaluateStopStamp(nil ctx) = (%v, %q), want (true, [VERIFY_STAMP])", cont, reason)
 	}
 }

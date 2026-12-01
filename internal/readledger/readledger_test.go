@@ -570,7 +570,7 @@ func TestSessionStateCompactionFields(t *testing.T) {
 
 func TestReadLedgerFilesCleanOfSecretPatterns(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"ledger.go", "readledger_test.go"} {
+	for _, name := range []string{"ledger.go", "readledger_test.go", "ledger_test.go"} {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)

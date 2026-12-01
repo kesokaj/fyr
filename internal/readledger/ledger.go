@@ -2,9 +2,11 @@ package readledger
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -102,13 +104,37 @@ func CanonicalizePath(cwd, targetPath string) string {
 	return filepath.ToSlash(p)
 }
 
+// CurrentGenerationCtx reads the compaction generation and turn count for convID
+// using ctx. Missing session_meta rows and nil db return (0, 1, nil); context
+// cancellation and database query errors return (0, 1, err).
+func CurrentGenerationCtx(ctx context.Context, db *sql.DB, convID string) (int, int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, 1, err
+	}
+	if db == nil {
+		return 0, 1, nil
+	}
+	var genID, turnCount int
+	err := db.QueryRowContext(ctx, `SELECT generation_id, turn_count FROM session_meta WHERE conversation_id = ?`, convID).Scan(&genID, &turnCount)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
+			return 0, 1, nil
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, 1, ctxErr
+		}
+		return 0, 1, err
+	}
+	return genID, max(1, turnCount), nil
+}
+
 // CurrentGeneration reads the compaction generation and turn count for conversationID.
 func CurrentGeneration(db *sql.DB, conversationID string) (int, int) {
-	var genID, turnCount int
-	if err := db.QueryRow(`SELECT generation_id, turn_count FROM session_meta WHERE conversation_id = ?`, conversationID).Scan(&genID, &turnCount); err != nil {
-		return 0, 1
-	}
-	return genID, max(1, turnCount)
+	genID, turnCount, _ := CurrentGenerationCtx(context.Background(), db, conversationID)
+	return genID, turnCount
 }
 
 // ParseCapsulePivots extracts Hop-0 and full-body Hop-1 file ranges from a rendered slice capsule.

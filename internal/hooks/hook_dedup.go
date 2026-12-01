@@ -1,7 +1,9 @@
 package hooks
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"strings"
 	"time"
 
@@ -10,27 +12,56 @@ import (
 
 const hookDedupSentinelLine = -4
 
-// MarkSessionSentinelOnce records sentinel in read_ledger (start_line = -4, isolated
-// from read/write/co-activity rows) for (conversationID, generationID) and
-// returns true only on the first sighting in that compaction generation.
-func MarkSessionSentinelOnce(db *sql.DB, convID string, genID, turnNum int, sentinel string) bool {
+// MarkSessionSentinelOnceCtx records sentinel in read_ledger (start_line = -4,
+// isolated from read/write/co-activity rows) for (convID, genID) using ctx and
+// returns (true, nil) only on the first sighting in that compaction generation.
+// Context cancellation and database errors return (false, err).
+func MarkSessionSentinelOnceCtx(ctx context.Context, db *sql.DB, convID string, genID, turnNum int, sentinel string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if db == nil || convID == "" || sentinel == "" {
-		return true
+		return true, nil
 	}
 	var exists int
-	err := db.QueryRow(
+	err := db.QueryRowContext(ctx,
 		`SELECT 1 FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line = ? LIMIT 1`,
 		convID, genID, sentinel, hookDedupSentinelLine,
 	).Scan(&exists)
 	if err == nil {
-		return false
+		return false, nil
 	}
-	_, _ = db.Exec(
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if _, err := db.ExecContext(ctx,
 		`INSERT OR IGNORE INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at)
 		 VALUES (?, ?, ?, ?, ?, '', ?, 1, ?)`,
 		convID, genID, sentinel, hookDedupSentinelLine, hookDedupSentinelLine, max(1, turnNum), time.Now().Unix(),
-	)
-	return true
+	); err != nil {
+		return false, err
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// MarkSessionSentinelOnce records sentinel in read_ledger (start_line = -4, isolated
+// from read/write/co-activity rows) for (conversationID, generationID) and
+// returns true only on the first sighting in that compaction generation.
+func MarkSessionSentinelOnce(db *sql.DB, convID string, genID, turnNum int, sentinel string) bool {
+	marked, err := MarkSessionSentinelOnceCtx(context.Background(), db, convID, genID, turnNum, sentinel)
+	if err != nil {
+		return true
+	}
+	return marked
 }
 
 // filterSessionDedupTurn strips records and skills already injected earlier in
