@@ -24,6 +24,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [harness/procedure] Assert raw JSON wire keys in external HTTP/RPC client mock tests (PROPOSAL-2026-12-01-1206-dream-harness-assert-raw-json-wire-keys-in-exter)
 - 2026-12-01 · [harness/proposal] Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
 - 2026-12-01 · [project/proposal] Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
 - 2026-12-01 · [project/proposal] Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)
