@@ -535,6 +535,13 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 				}
 			}
 		}
+		refDoc, err := os.ReadFile(filepath.Join("skills", "fyr-preflight", "references", "verification-and-gates.md"))
+		if err != nil {
+			t.Fatalf("read verification-and-gates.md: %v", err)
+		}
+		if !strings.Contains(string(refDoc), "never downgrade in-blast-radius high-severity findings") {
+			t.Errorf("skills/fyr-preflight/references/verification-and-gates.md missing sharded security blast-radius clause")
+		}
 	})
 
 	t.Run("mocked shard failure yields NO-SHIP and skips verifier", func(t *testing.T) {
@@ -720,41 +727,207 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 			}
 		})
 	}
+
+	t.Run("native agent fallback passes through _validate_stage_result and fails closed", func(t *testing.T) {
+		badNativeCases := []struct {
+			name string
+			mock map[string]any
+		}{
+			{"omitted not_examined", map[string]any{"not_examined": nil}},
+			{"empty not_examined", map[string]any{"not_examined": ""}},
+			{"whitespace not_examined", map[string]any{"not_examined": "  \t\n "}},
+			{"non-string not_examined", map[string]any{"not_examined": 123}},
+			{"invalid verdict", map[string]any{"verdict": "SHIP_IT"}},
+			{"empty summary", map[string]any{"summary": "   "}},
+			{"non-bool blocking", map[string]any{"blocking": "false"}},
+			{"non-object payload", map[string]any{"__raw__": "not-a-dict"}},
+		}
+		for _, tc := range badNativeCases {
+			t.Run("direct/"+tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+					"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": true,
+				}, workflowExecOpts{
+					workDir: t.TempDir(), homeDir: t.TempDir(),
+					mocks: map[string]map[string]any{
+						"reviewer": tc.mock,
+						"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
+					},
+				})
+				if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 1 {
+					t.Fatalf("%s: gate=%v calls=%d (want NO-SHIP, 1): %+v", tc.name, res.Output["gate_verdict"], len(res.Calls), res.Output)
+				}
+				stages, _ := res.Output["stages"].([]any)
+				st0, _ := stages[0].(map[string]any)
+				if st0["blocking"] != true || st0["verdict"] != "BLOCKED" {
+					t.Fatalf("%s: expected fail-closed BLOCKED stage, got %+v", tc.name, st0)
+				}
+			})
+		}
+
+		// Cross-family headless rejection falling back to an invalid native result must also fail closed (NO-SHIP).
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		writeFakeBin(t, binDir, "fyr", pickClaude)
+		writeFakeBin(t, binDir, "agy", `printf '{"conversation_id":"p4","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","not_examined":"","summary":"blank"}}\n'`)
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-01",
+			"run_reviewer": true, "run_security": false, "run_verifier": true, "cross_family": true,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			mocks: map[string]map[string]any{
+				"reviewer": {"not_examined": ""},
+				"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
+			},
+		})
+		if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 1 {
+			t.Fatalf("headless->native invalid fallback: gate=%v calls=%d (want NO-SHIP, 1): %+v", res.Output["gate_verdict"], len(res.Calls), res.Output)
+		}
+	})
 }
 
-func TestWorkflowFyrHomeNormalizationParity(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("python3 not installed")
-	}
+type fyrHomeParityCase struct {
+	Name      string `json:"name"`
+	HomeMode  string `json:"home_mode"` // "set", "empty", "unset"
+	HomeEnv   string `json:"home_env"`
+	Raw       string `json:"raw"`
+	Want      string `json:"want"`
+	WantErr   bool   `json:"want_err"`
+	ErrSubstr string `json:"err_substr"`
+	CheckGo   bool   `json:"check_go"`
+}
 
-	t.Run("fyr_workflow_lib normalize_fyr_home matches Go expandHomeFlag and fails closed", func(t *testing.T) {
-		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+func fyrHomeParityCases(homeVal string) []fyrHomeParityCase {
+	return []fyrHomeParityCase{
+		{Name: "tilde", HomeMode: "set", HomeEnv: homeVal, Raw: "~", Want: homeVal, CheckGo: true},
+		{Name: "tilde_slash", HomeMode: "set", HomeEnv: homeVal, Raw: "~/", Want: homeVal, CheckGo: true},
+		{Name: "tilde_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~/sub", Want: filepath.Join(homeVal, "sub"), CheckGo: true},
+		{Name: "tilde_padded", HomeMode: "set", HomeEnv: homeVal, Raw: "  ~/sub/nested  ", Want: filepath.Join(homeVal, "sub", "nested")},
+		{Name: "tilde_double_slash", HomeMode: "set", HomeEnv: homeVal, Raw: "~//sub", Want: filepath.Join(homeVal, "sub"), CheckGo: true},
+		{Name: "otheruser_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
+		{Name: "root_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~root/sub", Want: "~root/sub", CheckGo: true},
+		{Name: "otheruser_bare", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser", Want: "~otheruser", CheckGo: true},
+		{Name: "empty_home_tilde", HomeMode: "empty", Raw: "~", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "empty_home_tilde_slash", HomeMode: "empty", Raw: "~/", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "empty_home_tilde_sub", HomeMode: "empty", Raw: "~/sub", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "empty_home_otheruser", HomeMode: "empty", Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
+		{Name: "unset_home_tilde", HomeMode: "unset", Raw: "~", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "unset_home_tilde_slash", HomeMode: "unset", Raw: "~/", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "unset_home_tilde_sub", HomeMode: "unset", Raw: "~/sub", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
+		{Name: "unset_home_otheruser", HomeMode: "unset", Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
+		{Name: "bad_home_lf", HomeMode: "set", HomeEnv: homeVal + "\n", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_home_cr", HomeMode: "set", HomeEnv: homeVal + "\r", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_home_dash", HomeMode: "set", HomeEnv: "-bad", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_home_nul", HomeMode: "set", HomeEnv: homeVal + "\x00", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_raw_dash", HomeMode: "set", HomeEnv: homeVal, Raw: "-evil", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_raw_lf", HomeMode: "set", HomeEnv: homeVal, Raw: "scratch/bad\n", WantErr: true, ErrSubstr: "fyr_home"},
+		{Name: "bad_raw_nul", HomeMode: "set", HomeEnv: homeVal, Raw: "scratch/bad\x00x", WantErr: true, ErrSubstr: "fyr_home"},
+	}
+}
+
+func assertGoFyrHomeParity(t *testing.T, cases []fyrHomeParityCase) {
+	t.Helper()
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go not installed")
+	}
+	if os.Getenv("GOCACHE") == "" {
+		if cacheDir, err := os.UserCacheDir(); err == nil {
+			if st, err := os.Stat(filepath.Join(cacheDir, "go-build")); err == nil && st.IsDir() {
+				t.Setenv("GOCACHE", filepath.Join(cacheDir, "go-build"))
+			}
+		}
+	}
+	fyrBin := filepath.Join(t.TempDir(), "fyr")
+	if out, err := exec.Command("go", "build", "-o", fyrBin, "./cmd/fyr").CombinedOutput(); err != nil {
+		t.Fatalf("go build ./cmd/fyr: %v\n%s", err, out)
+	}
+	repoRoot, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	workDir := t.TempDir()
+	for _, tc := range cases {
+		if !tc.CheckGo {
+			continue
+		}
+		cmd := exec.Command(fyrBin, "install", "--dry-run", "--json", "--repo", repoRoot, "--home="+tc.Raw)
+		cmd.Dir = workDir
+		env := overrideEnv(os.Environ(), map[string]string{"HOME": "", "FYR_REBUILT": "1"})
+		if tc.HomeMode == "set" {
+			env = append(env, "HOME="+tc.HomeEnv)
+		} else if tc.HomeMode == "empty" {
+			env = append(env, "HOME=")
+		}
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if tc.WantErr {
+			if err == nil {
+				t.Fatalf("Go fyr %s: expected error for raw=%q mode=%s, got ok:\n%s", tc.Name, tc.Raw, tc.HomeMode, out)
+			}
+			continue
+		}
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("Go fyr %s: unexpected error for raw=%q: %v\n%s", tc.Name, tc.Raw, err, out)
 		}
-		base := t.TempDir()
-		binDir := filepath.Join(base, "bin")
-		if err := os.MkdirAll(binDir, 0o755); err != nil {
-			t.Fatal(err)
+		var obj map[string]any
+		if err := json.Unmarshal(out, &obj); err != nil {
+			t.Fatalf("Go fyr %s: decode JSON: %v\n%s", tc.Name, err, out)
 		}
-		argvLog := filepath.Join(base, "fyr-argv.log")
-		writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
+		wantAbs := tc.Want
+		if !filepath.IsAbs(wantAbs) {
+			wantAbs = filepath.Join(workDir, wantAbs)
+		}
+		if got, _ := obj["home"].(string); got != wantAbs {
+			t.Fatalf("Go fyr %s: home=%q, want %q", tc.Name, got, wantAbs)
+		}
+	}
+}
+
+func assertPythonWorkflowHomeParity(t *testing.T, cases []fyrHomeParityCase) {
+	t.Helper()
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absPhase, err := filepath.Abs("workflows/phase_loop.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	casesJSON, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	argvLog := filepath.Join(base, "fyr-argv.log")
+	writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
 if [ "$1" = "models" ]; then
   printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'
   exit 0
 fi
 cat > /dev/null
 exit 0`)
-		writeFakeBin(t, binDir, "agy", `echo ok`)
+	writeFakeBin(t, binDir, "agy", `echo ok`)
 
-		const pyCheck = `
-import asyncio, importlib.util, os, sys
+	const pyParity = `
+import ast, asyncio, importlib.util, json, os, sys
 sys.dont_write_bytecode = True
-lib_path, bin_dir, argv_log = sys.argv[1:4]
+lib_path, phase_path, bin_dir, argv_log, raw_cases = sys.argv[1:6]
 spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
 wf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wf)
-os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+
+tree = ast.parse(open(phase_path, encoding="utf-8").read(), phase_path)
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+pl_ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), phase_path, "exec"), pl_ns)
+assert "_normalize_fyr_home" not in pl_ns, "phase_loop.py must delegate normalize_fyr_home to _wf"
+pl_wf = pl_ns["_wf"]
 
 def reset_log():
     if os.path.exists(argv_log):
@@ -763,62 +936,62 @@ def reset_log():
 def read_log():
     return open(argv_log, "r", encoding="utf-8").read() if os.path.exists(argv_log) else ""
 
-# 1. Valid HOME=/tmp/x expands ~ and ~/sub (and ~//sub) while leaving ~otheruser/sub unexpanded.
-os.environ["HOME"] = "/tmp/x"
-for raw, want in [
-    ("~", "/tmp/x"),
-    ("~/", "/tmp/x"),
-    ("~/sub", "/tmp/x/sub"),
-    ("  ~/sub/nested  ", "/tmp/x/sub/nested"),
-    ("~//sub", "/tmp/x/sub"),
-    ("~otheruser/sub", "~otheruser/sub"),
-    ("~root/sub", "~root/sub"),
-    ("~otheruser", "~otheruser"),
-]:
-    got, err = wf.normalize_fyr_home(raw)
-    assert err is None and got == want, f"HOME=/tmp/x raw={raw!r}: got {(got, err)!r}, want {(want, None)!r}"
-
-# 2. HOME="" and unset HOME must fail closed on ~ and ~/sub (never /, /sub, or /etc/passwd).
-for mode in ("empty", "unset"):
-    if mode == "empty":
-        os.environ["HOME"] = ""
-    else:
-        os.environ.pop("HOME", None)
-    for raw in ("~", "~/", "~/sub"):
-        got, err = wf.normalize_fyr_home(raw)
-        assert got is None and err and "HOME" in err, f"{mode} HOME raw={raw!r}: want fail-closed error, got {(got, err)!r}"
-        reset_log()
-        rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": raw})
-        assert rt["enabled"] is False and "HOME" in rt["reason"], f"{mode} HOME route raw={raw!r}: {rt!r}"
-        assert read_log() == "", f"{mode} HOME invoked fyr for raw={raw!r}: {read_log()!r}"
-        asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": raw}, {"id": "run-empty"}))
-        assert read_log() == "", f"{mode} HOME record_orchestration_run invoked fyr for raw={raw!r}: {read_log()!r}"
-    # ~otheruser/sub does not need HOME and stays unexpanded.
-    got_other, err_other = wf.normalize_fyr_home("~otheruser/sub")
-    assert err_other is None and got_other == "~otheruser/sub", f"{mode} HOME ~otheruser/sub: {(got_other, err_other)!r}"
-
-# 3. Trailing control char or leading '-' in HOME must be rejected before strip().
-for bad_home in ("/tmp/x\n", "/tmp/x\r", "-bad"):
-    os.environ["HOME"] = bad_home
-    got, err = wf.normalize_fyr_home("~/sub")
-    assert got is None and err, f"bad HOME={bad_home!r}: want rejection, got {(got, err)!r}"
-orig_env = wf.os.environ
-try:
-    wf.os.environ = {"HOME": "/tmp/x\x00"}
-    got, err = wf.normalize_fyr_home("~/sub")
-    assert got is None and err, f"nul HOME: want rejection, got {(got, err)!r}"
-finally:
-    wf.os.environ = orig_env
+base_path = bin_dir + os.pathsep + os.environ.get("PATH", "")
+for tc in json.loads(raw_cases):
+    name, mode, home_env, raw = tc["name"], tc["home_mode"], tc["home_env"], tc["raw"]
+    want, want_err, err_sub = tc["want"], tc["want_err"], tc["err_substr"]
+    fake_env = {"PATH": base_path}
+    if mode == "set":
+        fake_env["HOME"] = home_env
+    elif mode == "empty":
+        fake_env["HOME"] = ""
+    orig_wf_env, orig_pl_env = wf.os.environ, pl_wf.os.environ
+    try:
+        wf.os.environ = fake_env
+        pl_wf.os.environ = fake_env
+        got_lib, err_lib = wf.normalize_fyr_home(raw)
+        got_pl, err_pl = pl_wf.normalize_fyr_home(raw)
+        assert (got_lib, err_lib) == (got_pl, err_pl), f"{name}: lib={(got_lib, err_lib)!r} != phase_loop={(got_pl, err_pl)!r}"
+        if want_err:
+            assert got_lib is None and err_lib and (not err_sub or err_sub in err_lib), f"{name}: want err containing {err_sub!r}, got {(got_lib, err_lib)!r}"
+            if "\x00" not in home_env and "\x00" not in raw:
+                reset_log()
+                rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": raw})
+                assert rt["enabled"] is False and rt["reason"], f"{name}: route should fail closed: {rt!r}"
+                assert read_log() == "", f"{name}: route invoked fyr: {read_log()!r}"
+                asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": raw}, {"id": "r1"}))
+                assert read_log() == "", f"{name}: record_orchestration_run invoked fyr: {read_log()!r}"
+        else:
+            assert err_lib is None and got_lib == want, f"{name}: got {(got_lib, err_lib)!r}, want {(want, None)!r}"
+    finally:
+        wf.os.environ = orig_wf_env
+        pl_wf.os.environ = orig_pl_env
 `
-		cmd := exec.Command("python3", "-B", "-c", pyCheck, absLib, binDir, argvLog)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("fyr_workflow_lib normalize_fyr_home parity check failed: %v\n%s", err, out)
-		}
+	if out, err := exec.Command("python3", "-B", "-c", pyParity, absLib, absPhase, binDir, argvLog, string(casesJSON)).CombinedOutput(); err != nil {
+		t.Fatalf("shared Python fyr_home parity check failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkflowFyrHomeNormalizationParity(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("shared differential parity across fyr_workflow_lib phase_loop and Go expandHomeFlag", func(t *testing.T) {
+		homeVal := filepath.Join(t.TempDir(), "home-x")
+		cases := fyrHomeParityCases(homeVal)
+		assertPythonWorkflowHomeParity(t, cases)
+		assertGoFyrHomeParity(t, cases)
 	})
 
 	t.Run("audit_parallel routes fyr_home and home through normalize_fyr_home", func(t *testing.T) {
 		lensGroups := []map[string]any{{
 			"id": "code", "agent": "reviewer", "lens_files": []string{"lenses/02.md"}, "scope_note": "check",
+		}}
+		candidates := []map[string]any{{
+			"id": "C-01", "lens": "02", "severity": "P1", "confidence": "high",
+			"title": "demo", "anchors": []map[string]any{{"file": "main.go", "line": 1}},
+			"claim": "demo claim",
 		}}
 		runAuditWithHomeEnv := func(t *testing.T, extraArgs map[string]any, homeVal *string) (workflowRunResult, string) {
 			t.Helper()
@@ -832,6 +1005,7 @@ finally:
 			}
 			argvLog := filepath.Join(base, "fyr-argv.log")
 			writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
+if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
 printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 			writeFakeBin(t, binDir, "agy", `echo "unexpected agy" >&2; exit 99`)
 			args := map[string]any{
@@ -842,6 +1016,7 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 				"cwd":          workDir,
 				"lens_groups":  lensGroups,
 				"cross_family": true,
+				"exec_cli":     true,
 			}
 			for k, v := range extraArgs {
 				args[k] = v
@@ -854,12 +1029,19 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 			if err != nil {
 				t.Fatal(err)
 			}
-			rawMocks, err := json.Marshal(map[string]any{
-				"reviewer": map[string]any{
-					"group_id": "code", "agent": "reviewer", "status": "COMPLETE",
-					"candidate_count": 0, "candidates": []any{}, "summary": "ok",
-				},
-			})
+			mockReviewer := map[string]any{
+				"group_id": "code", "agent": "reviewer", "status": "COMPLETE",
+				"candidate_count": 0, "candidates": []any{}, "summary": "ok",
+			}
+			if args["phase"] == "disprover" {
+				mockReviewer = map[string]any{
+					"status": "COMPLETE", "confirmed_count": 0, "rejected_count": 1,
+					"needs_validation_count": 0, "resolved_count": 0,
+					"verdicts": []map[string]any{{"id": "C-01", "verdict": "rejected", "confidence": "high", "reason": "false positive"}},
+					"summary":  "disproved",
+				}
+			}
+			rawMocks, err := json.Marshal(map[string]any{"reviewer": mockReviewer})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -888,24 +1070,42 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 		}
 
 		emptyHome := ""
-		validHome := "/tmp/x"
+		validHome := t.TempDir()
 
-		// 1. HOME="" and unset HOME fail closed on fyr_home="~/sub" and home="~/sub" (zero fyr calls, state_dir rejected).
-		stateDir := filepath.Join(t.TempDir(), "state")
+		// 1. Invalid fyr_home/home fails closed across hunters and disprover with redacted warning, home_error in JSON, and zero real-HOME writes.
 		for _, tc := range []struct {
-			name    string
-			args    map[string]any
-			homeEnv *string
+			name        string
+			args        map[string]any
+			homeEnv     *string
+			wantErrSub  string
+			redactToken string
 		}{
-			{"empty HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub", "state_dir": stateDir}, &emptyHome},
-			{"unset HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub", "state_dir": stateDir}, nil},
-			{"empty HOME home=~/sub", map[string]any{"home": "~/sub", "state_dir": stateDir}, &emptyHome},
-			{"invalid dash fyr_home does not fall back to valid home", map[string]any{"fyr_home": "-evil", "home": "/tmp/ok", "state_dir": stateDir}, &validHome},
+			{"hunters empty HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub"}, &emptyHome, "HOME", ""},
+			{"hunters unset HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub"}, nil, "HOME", ""},
+			{"hunters empty HOME home=~/sub", map[string]any{"home": "~/sub"}, &emptyHome, "HOME", ""},
+			{"hunters invalid dash fyr_home does not fall back to valid home", map[string]any{"fyr_home": "-evil", "home": "/tmp/ok"}, &validHome, "invalid fyr_home", ""},
+			{"hunters redacted warning hides literal", map[string]any{"fyr_home": "~/sub", "redact_literals": []string{"HOME is unset or empty"}}, &emptyHome, "[REDACTED]", "HOME is unset or empty"},
+			{"disprover empty HOME fyr_home=~/sub", map[string]any{"phase": "disprover", "candidates_json": candidates, "fyr_home": "~/sub"}, &emptyHome, "HOME", ""},
+			{"disprover invalid dash home", map[string]any{"phase": "disprover", "candidates_json": candidates, "home": "-evil"}, &validHome, "invalid fyr_home", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				res, logged := runAuditWithHomeEnv(t, tc.args, tc.homeEnv)
+				stateDir := filepath.Join(t.TempDir(), "state")
+				callArgs := map[string]any{"state_dir": stateDir}
+				for k, v := range tc.args {
+					callArgs[k] = v
+				}
+				res, logged := runAuditWithHomeEnv(t, callArgs, tc.homeEnv)
 				if logged != "" {
 					t.Fatalf("%s: expected zero fyr invocations, got:\n%s", tc.name, logged)
+				}
+				if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+					t.Fatalf("%s: fail-closed run unexpectedly created stateDir %s", tc.name, stateDir)
+				}
+				if tc.homeEnv == &validHome {
+					entries, err := os.ReadDir(validHome)
+					if err != nil || len(entries) != 0 {
+						t.Fatalf("%s: unexpected writes under HOME %s: err=%v entries=%v", tc.name, validHome, err, entries)
+					}
 				}
 				routing, _ := res.Output["model_routing"].(map[string]any)
 				if routing["enabled"] != false {
@@ -915,17 +1115,38 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 				if ap, _ := units[0].(map[string]any)["artifact_path"].(string); ap != "" {
 					t.Fatalf("%s: expected fail-closed empty artifact_path, got %q", tc.name, ap)
 				}
+				homeErr, _ := res.Output["home_error"].(string)
+				if homeErr == "" || !strings.Contains(homeErr, tc.wantErrSub) {
+					t.Fatalf("%s: expected output.home_error containing %q, got %q (output=%+v)", tc.name, tc.wantErrSub, homeErr, res.Output)
+				}
+				joinedLogs := strings.Join(res.Logs, "\n")
+				if !strings.Contains(joinedLogs, "invalid fyr_home/home:") || !strings.Contains(joinedLogs, tc.wantErrSub) {
+					t.Fatalf("%s: expected warning log 'invalid fyr_home/home: ...' containing %q, got logs=%v", tc.name, tc.wantErrSub, res.Logs)
+				}
+				if tc.redactToken != "" && (strings.Contains(joinedLogs, tc.redactToken) || strings.Contains(homeErr, tc.redactToken)) {
+					t.Fatalf("%s: failed to redact %q from logs=%v or home_error=%q", tc.name, tc.redactToken, res.Logs, homeErr)
+				}
 			})
 		}
 
-		// 2. Valid HOME=/tmp/x expands fyr_home="~/sub" -> --home=/tmp/x/sub, and ~otheruser/sub stays unexpanded.
-		_, logValid := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~/sub"}, &validHome)
-		if !strings.Contains(logValid, "--home=/tmp/x/sub") {
-			t.Fatalf("expected --home=/tmp/x/sub in fyr argv, got:\n%s", logValid)
+		// 2. Valid HOME expands fyr_home="~/sub" -> --home=<HOME>/sub, ~otheruser/sub stays unexpanded, and home_error is omitted.
+		resValid, logValid := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~/sub"}, &validHome)
+		wantFlag := "--home=" + filepath.Join(validHome, "sub")
+		if !strings.Contains(logValid, wantFlag) {
+			t.Fatalf("expected %s in fyr argv, got:\n%s", wantFlag, logValid)
 		}
-		_, logOther := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~otheruser/sub"}, &validHome)
+		if _, hasErr := resValid.Output["home_error"]; hasErr {
+			t.Fatalf("valid run unexpectedly set output.home_error: %+v", resValid.Output)
+		}
+		if strings.Contains(strings.Join(resValid.Logs, "\n"), "invalid fyr_home/home:") {
+			t.Fatalf("valid run unexpectedly logged invalid fyr_home/home warning: %v", resValid.Logs)
+		}
+		resOther, logOther := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~otheruser/sub"}, &validHome)
 		if !strings.Contains(logOther, "--home=~otheruser/sub") {
 			t.Fatalf("expected unexpanded --home=~otheruser/sub in fyr argv, got:\n%s", logOther)
+		}
+		if _, hasErr := resOther.Output["home_error"]; hasErr {
+			t.Fatalf("~otheruser run unexpectedly set output.home_error: %+v", resOther.Output)
 		}
 	})
 }

@@ -1,6 +1,6 @@
 """Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
 
-import asyncio, hashlib, json, os, re, shutil, sys, time
+import asyncio, hashlib, importlib.util, json, os, re, sys, time
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
@@ -34,42 +34,45 @@ AUDIT_SCHEMA = {
     "required": ["role", "verdict", "blocking", "artifact_path", "summary"],
 }
 
-def _safe_slug(raw, fallback):
-    return re.sub(r"\.{2,}", "-", re.sub(r"[^A-Za-z0-9._-]+", "-", str(raw or "").strip())).strip(".-") or fallback
+def _load_workflow_lib():
+    sys.dont_write_bytecode = True
+    src_file = globals().get("__file__")
+    if not src_file:
+        try:
+            co_file = sys._getframe(1).f_code.co_filename
+            if co_file and not co_file.startswith("<"):
+                src_file = co_file
+        except (AttributeError, ValueError):
+            src_file = ""
+    if src_file:
+        cand_dir = os.path.dirname(os.path.abspath(src_file))
+        lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
+        if os.path.islink(cand_dir) or os.path.islink(lib_path):
+            raise ImportError(f"refusing symlinked workflow library: {lib_path}")
+        if os.path.isfile(lib_path):
+            spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    lib_path = os.path.join(inst_dir, "fyr_workflow_lib.py")
+    if not os.path.islink(inst_dir) and os.path.isfile(lib_path) and not os.path.islink(lib_path):
+        spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ImportError(f"fyr_workflow_lib.py not found in {inst_dir} (or symlink refused)")
 
-def _as_bool(raw, default=False):
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        return raw
-    if isinstance(raw, str):
-        norm = raw.strip().lower()
-        if norm in ("false", "0", "no", "off", ""):
-            return False
-        if norm in ("true", "1", "yes", "on"):
-            return True
-    return bool(raw)
+_wf = _load_workflow_lib()
+_CONVERSATION_ID = str(globals().get("CONVERSATION_ID") or "").strip()
 
 def _clamp_int(raw, lo, hi, default):
     try:
         return max(lo, min(hi, int(raw)))
     except (TypeError, ValueError):
         return default
-
-def _resolve_bin(name):
-    found = shutil.which(name)
-    if found:
-        return found
-    cand = os.path.expanduser(f"~/.local/bin/{name}")
-    return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None
-
-def _cli_env():
-    env, local_bin = dict(os.environ), os.path.expanduser("~/.local/bin")
-    cur = env.get("PATH", "")
-    if local_bin and local_bin not in (cur.split(os.pathsep) if cur else []):
-        env["PATH"] = (cur + os.pathsep + local_bin) if cur else local_bin
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    return env
 
 def _load_env_mocks():
     if str(globals().get("CONVERSATION_ID") or "").strip():
@@ -85,7 +88,7 @@ def _flag_default_live(args_dict, key):
     raw = args_dict.get(key)
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return bool(str(globals().get("CONVERSATION_ID") or "").strip())
-    return _as_bool(raw, False)
+    return _wf.as_bool(raw, False)
 
 def _is_valid_branch_ref(raw, expected_branch=None):
     b = str(raw or "").strip()
@@ -258,33 +261,6 @@ def _patterns_overlap(pat_a, pat_b):
         return [p.split("/")] if _has_glob(p) else [p.split("/"), p.split("/") + ["**"]]
     return any(_segs_overlap(fa, fb) for fa in forms(pat_a) for fb in forms(pat_b))
 
-def _normalize_fyr_home(raw):
-    if raw is None:
-        return ""
-    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
-        raise ValueError("invalid fyr_home")
-    fyr_home = raw.strip()
-    if not fyr_home:
-        return ""
-    if fyr_home.startswith("-"):
-        raise ValueError("invalid fyr_home")
-    if fyr_home == "~" or fyr_home.startswith(("~/", "~" + os.sep)):
-        raw_home = os.environ.get("HOME", "")
-        if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
-            raise ValueError("invalid fyr_home")
-        home_env = raw_home.strip()
-        if not home_env:
-            raise ValueError("cannot expand ~ in fyr_home: HOME is unset or empty")
-        if home_env.startswith("-"):
-            raise ValueError("invalid fyr_home")
-        rest = fyr_home[2:].lstrip("/" + os.sep) if len(fyr_home) > 1 else ""
-        expanded = os.path.join(home_env, rest) if rest else home_env
-    else:
-        expanded = fyr_home
-    if any(ch in expanded for ch in ("\x00", "\r", "\n")) or expanded.startswith("-"):
-        raise ValueError("invalid fyr_home")
-    return expanded
-
 def _validate_intent_tier(raw):
     if raw is None:
         return ""
@@ -302,14 +278,14 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
     for idx, raw in enumerate(raw_slices):
         if not isinstance(raw, dict):
             raise ValueError(f"slice[{idx}] must be an object")
-        sid = _safe_slug(raw.get("id"), "")
+        sid = _wf.safe_slug(raw.get("id"), "")
         if not sid or sid in seen_ids:
             raise ValueError(f"invalid or duplicate slice id at index {idx}: {sid!r}")
         seen_ids.add(sid)
         goal, files = str(raw.get("goal", "")).strip(), _normalize_files(raw.get("files"))
         if not goal or not files:
             raise ValueError(f"slice {sid!r} requires non-empty goal and files lease")
-        branch = str(raw.get("branch") or "").strip() or f"work/{_safe_slug(f'{phase_slug}-{sid}', sid)}"
+        branch = str(raw.get("branch") or "").strip() or f"work/{_wf.safe_slug(f'{phase_slug}-{sid}', sid)}"
         base_ref = str(raw.get("base_ref") or default_base).strip() or "HEAD"
         if not _is_valid_branch_ref(branch) or base_ref.startswith("-") or not _BRANCH_REF_RE.match(base_ref):
             raise ValueError(f"slice {sid!r} has invalid branch/base ref: {branch!r} / {base_ref!r}")
@@ -384,16 +360,15 @@ def _audit_spec(role_kind, s, branch, date, round_num):
     return {"role_kind": role_kind, "role": f"{role_kind.title()}: {s['id']} (r{round_num})", "prompt": prompt}
 
 async def _exec_fyr_json(cli_args, cfg):
-    fyr_bin = _resolve_bin("fyr")
+    fyr_bin = _wf.resolve_bin("fyr")
     if not fyr_bin:
         return None, 127, "fyr binary not found on PATH"
-    try:
-        fyr_home = _normalize_fyr_home(cfg.get("fyr_home"))
-    except ValueError as exc:
-        return None, 2, str(exc)
+    fyr_home, home_err = _wf.normalize_fyr_home(cfg.get("fyr_home"))
+    if home_err:
+        return None, 2, home_err
     cmd = [fyr_bin, *cli_args] + ([f"--home={fyr_home}"] if fyr_home else [])
     try:
-        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_cli_env())
+        proc = await asyncio.create_subprocess_exec(*cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_wf.headless_env())
     except OSError as exc:
         return None, 127, f"spawn failed: {exc}"
     try:
@@ -467,7 +442,7 @@ def _write_intent_file(slice_id, round_num, text):
         if os.path.islink(d):
             return "", f"refusing symlink scratch dir: {d}"
     os.makedirs(os.path.join(".agents", "scratch"), exist_ok=True)
-    path = f".agents/scratch/intent-{_safe_slug(slice_id, 'slice')}-r{round_num}.txt"
+    path = f".agents/scratch/intent-{_wf.safe_slug(slice_id, 'slice')}-r{round_num}.txt"
     if os.path.islink(path):
         return "", f"refusing symlink intent file: {path}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
@@ -518,7 +493,7 @@ async def _run_fyr_check_intent(s, branch, round_num, cfg):
         parsed, rc, err_tail = await _exec_fyr_json(cli_args, cfg)
         if isinstance(parsed, dict):
             verdict = str(parsed.get("verdict") or "").strip().upper() or "BLOCKED"
-            ok = (rc == 0) and (verdict == "ALIGNED") and (_as_bool(parsed.get("ok"), True) if parsed.get("ok") is not None else True)
+            ok = (rc == 0) and (verdict == "ALIGNED") and (_wf.as_bool(parsed.get("ok"), True) if parsed.get("ok") is not None else True)
             return {**parsed, "verdict": verdict, "ok": ok}
         return {"ok": False, "verdict": "BLOCKED", "summary": err_tail or f"fyr check-intent failed (exit {rc})"}
     finally:
@@ -596,7 +571,7 @@ def _extract_intent_defects(res):
         return ["[intent] invalid check-intent response"], ["intent"]
     verdict = str(res.get("verdict") or "").strip().upper()
     raw_ok = res.get("ok")
-    ok = _as_bool(raw_ok, verdict == "ALIGNED") if raw_ok is not None else (verdict == "ALIGNED")
+    ok = _wf.as_bool(raw_ok, verdict == "ALIGNED") if raw_ok is not None else (verdict == "ALIGNED")
     if ok and verdict == "ALIGNED":
         return [], []
     findings = []
@@ -617,7 +592,7 @@ def _extract_intent_defects(res):
     return findings, ["intent"]
 
 async def _check_round_gates(s, b_res, branch, round_num, cfg):
-    if str(b_res.get("status", "")).strip().upper() != "DONE" or not _as_bool(b_res.get("verify_ok"), False):
+    if str(b_res.get("status", "")).strip().upper() != "DONE" or not _wf.as_bool(b_res.get("verify_ok"), False):
         return [], [f"[builder] {str(b_res.get('summary') or 'builder verification failed').strip()}"], ["builder"]
     lease_hits, findings, sources = _extract_gate_defects(await _run_fyr_gate(s, branch, round_num, cfg))
     if lease_hits or findings:
@@ -693,47 +668,31 @@ def _extract_cli_failure_detail(res, fallback):
             return "; ".join((lh + oth)[:3])
     return str(res.get("error") or "").strip() or fallback
 
-async def _record_orchestration_run(cfg, overall_status, slice_results, landed, ok_slices, total_slices, run_start):
-    fyr_bin = _resolve_bin("fyr") if (cfg["exec_cli"] and not cfg["dry_run"]) else None
-    if not fyr_bin:
-        return
+def _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, total_slices, run_start):
     ok_n = sum(1 for item in landed if item.get("ok")) if cfg["land"] else len(ok_slices)
-    payload = {
-        "id": f"phase-loop-{_safe_slug(cfg['plan_id'] or cfg['phase_name'], 'run')[:48]}-{time.time_ns()}",
+    row = {
+        "id": f"phase-loop-{_wf.safe_slug(cfg['plan_id'] or cfg['phase_name'], 'run')[:48]}-{time.time_ns()}",
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": "phase_loop", "project_root": os.getcwd(),
         "status": overall_status, "units": total_slices, "defect_rounds": sum(len(r.get("defect_packets") or []) for r in slice_results),
         "failed": max(0, total_slices - ok_n), "duration_ms": max(0, int((time.monotonic() - run_start) * 1000)),
         "worker_model": cfg.get("worker_model", ""), "judge_model": cfg.get("judge_model", ""), "verdict": overall_status,
     }
-    payload["passed"] = ok_n
-    try:
-        fyr_home = _normalize_fyr_home(cfg.get("fyr_home"))
-    except ValueError:
-        return
-    cmd = [fyr_bin, "metrics", "record-run", "--json-in"] + ([f"--home={fyr_home}"] if fyr_home else [])
-    proc = None
-    try:
-        proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=_cli_env())
-        await asyncio.wait_for(proc.communicate(input=json.dumps(payload).encode("utf-8")), timeout=min(15, cfg["cli_timeout_sec"]))
-    except Exception:
-        if proc is not None and proc.returncode is None:
-            try:
-                proc.kill()
-                await proc.communicate()
-            except OSError:
-                pass
+    row["passed"] = ok_n
+    return row
 
 run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
-phase_slug, date = _safe_slug(phase_name, "phase"), _safe_slug(args.get("date"), "today")
-check_intent, intent_tier = _as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
+phase_slug, date = _wf.safe_slug(phase_name, "phase"), _wf.safe_slug(args.get("date"), "today")
+check_intent, intent_tier = _wf.as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
 slices = _validate_slices(args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD", _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent)
-fyr_home = _normalize_fyr_home(args.get("fyr_home"))
+fyr_home, home_err = _wf.normalize_fyr_home(args.get("fyr_home"))
+if home_err:
+    raise ValueError(home_err)
 cfg = {
     "plan_id": plan_id, "phase_name": phase_name, "date": date, "max_rounds": _clamp_int(args.get("max_rounds"), 1, 2, 2),
-    "run_reviewer": _as_bool(args.get("run_reviewer"), False), "run_security": _as_bool(args.get("run_security"), False),
-    "run_verifier": _as_bool(args.get("run_verifier"), False), "land": _as_bool(args.get("land"), True),
-    "land_partial": _as_bool(args.get("land_partial"), False), "dry_run": _as_bool(args.get("dry_run"), False),
+    "run_reviewer": _wf.as_bool(args.get("run_reviewer"), False), "run_security": _wf.as_bool(args.get("run_security"), False),
+    "run_verifier": _wf.as_bool(args.get("run_verifier"), False), "land": _wf.as_bool(args.get("land"), True),
+    "land_partial": _wf.as_bool(args.get("land_partial"), False), "dry_run": _wf.as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
     "check_intent": check_intent, "intent_tier": intent_tier,
     "judge_model": str(args.get("judge_model", "")).strip(), "worker_model": str(args.get("worker_model", "")).strip(),
@@ -770,5 +729,6 @@ else:
     for r in slice_results:
         log(f"[{r['slice_id']}] status={r['status']} rounds={r['rounds']} branch={r['branch']}")
     if not any(str(e.get("reason", "")).startswith("invalid branch ref from builder") for e in escalations):
-        await _record_orchestration_run(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start)
+        row = _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start)
+        await _wf.record_orchestration_run(cfg, row, conversation_id=_CONVERSATION_ID)
     print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations}, indent=2))

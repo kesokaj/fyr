@@ -355,6 +355,7 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("fingerprint_and_evidence_oserror_fail_closed", func(t *testing.T) { testFyrAuditFingerprintAndEvidenceFailClosed(t, scriptDir) })
 	t.Run("full_mode_null_and_stale_sha_rejected", func(t *testing.T) { testAuditFullModeNullAndStaleSHA(t, scriptDir) })
 	t.Run("subdir_root_untracked_mutation_detected", func(t *testing.T) { testAuditSubdirUntrackedMutation(t, scriptDir) })
+	t.Run("digest_unresolvable_repo_root_structured_error", func(t *testing.T) { testFyrAuditDigestUnresolvableRepoRoot(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -1675,5 +1676,106 @@ func testFyrAuditFingerprintAndEvidenceFailClosed(t *testing.T, scriptDir string
 	cmd.Env = env
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("audit_guard R3 redaction parity check failed: %v\n%s", err, out)
+	}
+}
+
+func testFyrAuditDigestUnresolvableRepoRoot(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	// Must-pass baseline: valid state_dir --digest exits 0 and prints F-01.
+	cleanSD := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, cleanSD, cleanEnv)
+	out, errs, code := runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", cleanSD, "--digest")
+	if code != 0 || !strings.Contains(out, "F-01") {
+		t.Fatalf("clean --digest baseline failed: code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+
+	// Must-fail: unresolvable repo_root (~nosuchuser_fyr_test and embedded NUL) in findings.json and coverage-ledger.json.
+	badRoots := []struct {
+		label string
+		val   string
+	}{
+		{"unknown_tilde_user", "~nosuchuser_fyr_test"},
+		{"embedded_nul", repo + "\x00evil"},
+	}
+	for _, br := range badRoots {
+		for _, target := range []struct {
+			name           string
+			removeFindings bool
+			wantSubstr     string
+			mutate         func(t *testing.T, sd, badRoot string)
+		}{
+			{
+				name:       "findings_" + br.label,
+				wantSubstr: "findings.json invalid repo_root",
+				mutate: func(t *testing.T, sd, badRoot string) {
+					if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte(makeAuditFindingsJSON(t, badRoot, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name:       "ledger_" + br.label,
+				wantSubstr: "coverage-ledger.json invalid repo_root",
+				mutate: func(t *testing.T, sd, badRoot string) {
+					if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte(makeAuditLedgerJSON(t, badRoot, sha)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+			{
+				name:           "ledger_only_" + br.label,
+				removeFindings: true,
+				wantSubstr:     "coverage-ledger.json invalid repo_root",
+				mutate: func(t *testing.T, sd, badRoot string) {
+					if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte(makeAuditLedgerJSON(t, badRoot, sha)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				},
+			},
+		} {
+			t.Run(target.name, func(t *testing.T) {
+				sd := evalTempDir(t)
+				seedValidAuditState(t, scriptDir, repo, sha, sd, cleanEnv)
+				if target.removeFindings {
+					if err := os.Remove(filepath.Join(sd, "findings.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				target.mutate(t, sd, br.val)
+				for _, modeArgs := range [][]string{{"--digest"}, nil} {
+					cliArgs := append([]string{"--root", repo, "--state-dir", sd}, modeArgs...)
+					out, errs, code := runPyAudit(t, cleanEnv, "", validate, cliArgs...)
+					label := target.name + " " + strings.Join(modeArgs, " ")
+					assertStructuredValidateFailNoTraceback(t, label, out, errs, code, target.wantSubstr)
+					if strings.Contains(errs, "ValueError") || strings.Contains(out, "Add lacks overflow guard") {
+						t.Fatalf("%s: leaked ValueError or finding title:\nstdout=%s\nstderr=%s", label, out, errs)
+					}
+				}
+			})
+		}
+	}
+
+	// Direct unit call of _digest_blocking_errors ensures _digest_blocking_errors itself handles unresolvable f_root and l_root.
+	pyDigestDirect := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import validate_audit as v",
+		"root, sd = pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])",
+		"for bad in ('~nosuchuser_fyr_test', sys.argv[2] + '\\x00evil'):",
+		"    errs = v._digest_blocking_errors(root, sd, {'repo_root': bad}, [])",
+		"    assert any('findings.json invalid repo_root' in e for e in errs), f'bad={bad!r}: {errs!r}'",
+		"    (sd / 'coverage-ledger.json').write_text('{\"repo_root\": ' + __import__('json').dumps(bad) + '}', encoding='utf-8')",
+		"    errs2 = v._digest_blocking_errors(root, sd, {'repo_root': sys.argv[2]}, [])",
+		"    assert any('coverage-ledger.json invalid repo_root' in e for e in errs2), f'ledger bad={bad!r}: {errs2!r}'",
+	}, "\n")
+	directSD := evalTempDir(t)
+	cmd := exec.Command("python3", "-B", "-c", pyDigestDirect, scriptDir, repo, directSD)
+	cmd.Env = cleanEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("direct _digest_blocking_errors check failed: %v\n%s", err, out)
 	}
 }

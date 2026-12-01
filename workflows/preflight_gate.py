@@ -258,6 +258,9 @@ def _verifier_spec(scope_text, version, date, verify_tiers):
 def _validate_stage_result(payload, spec):
     if not isinstance(payload, dict):
         return None, "result is not an object"
+    stage = _norm_token(payload.get("stage")).lower()
+    if stage != spec["stage"]:
+        return None, f"invalid stage {payload.get('stage')!r}"
     status = _norm_token(payload.get("status"))
     if status not in _VALID_STATUSES:
         return None, f"invalid status {status!r}"
@@ -284,6 +287,19 @@ def _validate_stage_result(payload, spec):
         "not_examined": not_examined,
         "summary": summary,
     }, None
+
+
+def _stage_error_result(spec, reason):
+    return {
+        "stage": spec["stage"],
+        "agent": spec["type_name"],
+        "status": "BLOCKED",
+        "verdict": "BLOCKED",
+        "blocking": True,
+        "artifact_path": spec["artifact"],
+        "not_examined": f"invalid native result: {reason}",
+        "summary": f"native {spec['stage']} result invalid: {reason}",
+    }
 
 
 def _render_stage_artifact(spec, model_id, result):
@@ -356,10 +372,15 @@ async def _run_stage(spec):
         if res is not None:
             return res
         log(f"[{spec['stage']}] cross-family {route['model']} failed ({err}); falling back to native pro")
-    return await agent(
+    raw = await agent(
         spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
         type_name=spec["type_name"], workspace="inherit", model="pro",
     )
+    validated, err = _validate_stage_result(raw, spec)
+    if validated is None:
+        log(f"[{spec['stage']}] native invalid result ({err}); failing closed")
+        return _stage_error_result(spec, err)
+    return validated
 
 
 log(_wf.routing_log_line(route))

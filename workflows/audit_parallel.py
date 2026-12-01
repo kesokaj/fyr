@@ -933,6 +933,8 @@ ctx = {
     "invariants_path": _single_line(args.get("invariants_path")),
     "evidence_ids": _format_evidence_ids(args.get("evidence_ids")), "cwd": _single_line(raw_cwd),
 }
+if home_err:
+    _log_redacted(f"invalid fyr_home/home: {home_err}")
 headless_timeout_sec = _wf.clamp_timeout(args.get("headless_timeout_sec"))
 route = _wf.resolve_cross_family_route(wf_args, conversation_id=_CONVERSATION_ID)
 
@@ -970,6 +972,9 @@ else:
         "model_routing": _wf.routing_summary(route), "result": disprover_res, "results": results,
         "verdicts": disprover_res.get("verdicts", []),
     }
+
+if home_err:
+    output["home_error"] = home_err
 
 run_row = _wf.make_run_row(
     f"audit-parallel-{audit_phase}-{scope_slug[:40]}-{time.time_ns()}", "audit_parallel",

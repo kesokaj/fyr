@@ -326,8 +326,8 @@ else:
 		t.Fatalf("ast.parse(mode='exec') check failed: %v\n%s", err, out)
 	}
 
-	// Verify preflight_gate.py, review_parallel.py, and audit_parallel.py delegate shared helpers to fyr_workflow_lib.
-	for _, script := range []string{"workflows/preflight_gate.py", "workflows/review_parallel.py", "workflows/audit_parallel.py"} {
+	// Verify preflight_gate.py, review_parallel.py, audit_parallel.py, and phase_loop.py delegate shared helpers to fyr_workflow_lib.
+	for _, script := range []string{"workflows/preflight_gate.py", "workflows/review_parallel.py", "workflows/audit_parallel.py", "workflows/phase_loop.py"} {
 		raw, err := os.ReadFile(script)
 		if err != nil {
 			t.Fatal(err)
@@ -341,6 +341,9 @@ else:
 			"def _unwrap_agy_json(",
 			"async def _record_orchestration_run(",
 			"async def _run_headless_cross_family(",
+			"def _normalize_fyr_home(",
+			"def _resolve_bin(",
+			"def _cli_env(",
 		} {
 			if strings.Contains(src, dupDef) {
 				t.Errorf("%s still defines duplicated helper %q instead of using fyr_workflow_lib", script, dupDef)
@@ -355,7 +358,7 @@ else:
 	if err := os.MkdirAll(instDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"fyr_workflow_lib.py", "preflight_gate.py", "review_parallel.py", "audit_parallel.py"} {
+	for _, name := range []string{"fyr_workflow_lib.py", "preflight_gate.py", "review_parallel.py", "audit_parallel.py", "phase_loop.py"} {
 		data, err := os.ReadFile(filepath.Join("workflows", name))
 		if err != nil {
 			t.Fatal(err)
@@ -406,6 +409,15 @@ else:
 		if len(aud.Calls) != 1 || aud.Calls[0].TypeName != "reviewer" {
 			t.Fatalf("installed audit_parallel calls = %+v, want 1 reviewer call", aud.Calls)
 		}
+		pl := runWorkflowScriptWithOpts(t, filepath.Join(instDir, "phase_loop.py"), map[string]any{
+			"dry_run": true,
+			"slices": []map[string]any{
+				{"id": "s1", "goal": "demo", "files": []string{"internal/a/*.go"}},
+			},
+		}, workflowExecOpts{workDir: poisonWork, homeDir: homeDir})
+		if pl.Output["status"] != "DRY_RUN" {
+			t.Fatalf("installed phase_loop status = %v, want DRY_RUN", pl.Output["status"])
+		}
 	})
 
 	t.Run("inline exec resolves installed lib from HOME and ignores cwd poison", func(t *testing.T) {
@@ -432,6 +444,7 @@ print(buf.getvalue())
 			{filepath.Join(instDir, "preflight_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
 			{filepath.Join(instDir, "review_parallel.py"), `{"scope_text":"git diff HEAD","lenses":["code"]}`, "results"},
 			{filepath.Join(instDir, "audit_parallel.py"), `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`, "results"},
+			{filepath.Join(instDir, "phase_loop.py"), `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`, "status"},
 		} {
 			cmd := exec.Command("python3", "-B", "-c", inlineRunner, tc.script, tc.argsJSON)
 			cmd.Dir = poisonWork
@@ -458,6 +471,7 @@ print(buf.getvalue())
 		for _, tc := range []struct{ script, argsJSON string }{
 			{filepath.Join(instDir, "preflight_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`},
 			{filepath.Join(instDir, "audit_parallel.py"), `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`},
+			{filepath.Join(instDir, "phase_loop.py"), `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`},
 		} {
 			cmd := exec.Command("python3", "-B", "-c", inlineRunner, tc.script, tc.argsJSON)
 			cmd.Dir = poisonWork

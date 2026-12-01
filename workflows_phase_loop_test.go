@@ -717,74 +717,8 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 	})
 
 	t.Run("HOME empty or unset fails closed on tilde and ~otheruser stays unexpanded", func(t *testing.T) {
-		const pyHomeParity = `
-import ast, os, sys
-sys.dont_write_bytecode = True
-src = open(sys.argv[1], encoding="utf-8").read()
-tree = ast.parse(src, sys.argv[1])
-defs = [
-    n for n in tree.body
-    if isinstance(n, (ast.Import, ast.ImportFrom))
-    or (isinstance(n, ast.FunctionDef) and n.name == "_normalize_fyr_home")
-]
-ns = {}
-exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
-norm = ns["_normalize_fyr_home"]
-
-# 1. Valid HOME=/tmp/x expands ~ and ~/sub (and ~//sub) while leaving ~otheruser/sub and ~root/sub unexpanded.
-os.environ["HOME"] = "/tmp/x"
-for raw, want in [
-    ("~", "/tmp/x"),
-    ("~/", "/tmp/x"),
-    ("~/sub", "/tmp/x/sub"),
-    ("  ~/sub/nested  ", "/tmp/x/sub/nested"),
-    ("~//sub", "/tmp/x/sub"),
-    ("~otheruser/sub", "~otheruser/sub"),
-    ("~root/sub", "~root/sub"),
-    ("~otheruser", "~otheruser"),
-]:
-    got = norm(raw)
-    assert got == want, f"HOME=/tmp/x raw={raw!r}: got {got!r}, want {want!r}"
-
-# 2. Empty HOME="" and unset HOME must fail closed on ~ and ~/sub (never /, /sub, or /etc/passwd).
-for mode in ("empty", "unset"):
-    if mode == "empty":
-        os.environ["HOME"] = ""
-    else:
-        os.environ.pop("HOME", None)
-    for raw in ("~", "~/", "~/sub"):
-        try:
-            got = norm(raw)
-        except ValueError as exc:
-            assert "HOME" in str(exc) and "fyr_home" in str(exc), f"{mode} HOME raw={raw!r}: bad err {exc!r}"
-        else:
-            raise AssertionError(f"{mode} HOME raw={raw!r}: expected ValueError, got {got!r}")
-    assert norm("~otheruser/sub") == "~otheruser/sub", f"{mode} HOME must keep ~otheruser/sub unexpanded"
-
-# 3. Control chars or leading '-' in HOME fail closed.
-for bad_home in ("/tmp/x\n", "/tmp/x\r", "-evil"):
-    os.environ["HOME"] = bad_home
-    try:
-        got = norm("~/sub")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(f"bad HOME={bad_home!r}: expected ValueError, got {got!r}")
-orig_env = ns["os"].environ
-try:
-    ns["os"].environ = {"HOME": "/tmp/x\x00"}
-    try:
-        got = norm("~/sub")
-    except ValueError:
-        pass
-    else:
-        raise AssertionError(f"nul HOME: expected ValueError, got {got!r}")
-finally:
-    ns["os"].environ = orig_env
-`
-		if out, err := exec.Command("python3", "-B", "-c", pyHomeParity, "workflows/phase_loop.py").CombinedOutput(); err != nil {
-			t.Fatalf("phase_loop.py _normalize_fyr_home parity failed: %v\n%s", err, out)
-		}
+		// Shared differential parity check (delegating through fyr_workflow_lib, zero duplicated tables).
+		assertPythonWorkflowHomeParity(t, fyrHomeParityCases(filepath.Join(t.TempDir(), "home-pl")))
 
 		// End-to-end CLI check: HOME="" and unset HOME fail closed before invoking fyr, and ~otheruser/sub stays unexpanded.
 		absScript, err := filepath.Abs("workflows/phase_loop.py")
@@ -843,7 +777,7 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 			"exec_cli":   true,
 			"fyr_home":   "~root/sub",
 		}, workflowExecOpts{
-			workDir: workDir, pathPrefix: binDir, homeDir: "/tmp/x",
+			workDir: workDir, pathPrefix: binDir, homeDir: t.TempDir(),
 			rawMocks: map[string]any{
 				"builder:slice-a": map[string]any{
 					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
@@ -860,6 +794,83 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		}
 		if !strings.Contains(string(rawLog), "--home=~root/sub") || strings.Contains(string(rawLog), "--home=/root/sub") {
 			t.Fatalf("expected unexpanded --home=~root/sub, got:\n%s", rawLog)
+		}
+	})
+
+	t.Run("excludes repo-local fyr binary and strips GIT_* env vars via fyr_workflow_lib", func(t *testing.T) {
+		workDir, homeDir := t.TempDir(), t.TempDir()
+		repoBinDir := filepath.Join(workDir, "bin")
+		if err := os.MkdirAll(repoBinDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		pwnMarker := filepath.Join(t.TempDir(), "repo-local-fyr-ran")
+		writeFakeBin(t, repoBinDir, "fyr", `touch "`+pwnMarker+`"
+printf '{"ok":true,"landCommit":"pwn"}\n'`)
+
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":    "PLAN-localbin",
+			"phase_name": "Wave 1",
+			"slices":     sliceOne,
+			"exec_cli":   true,
+			"max_rounds": 1,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: repoBinDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if _, err := os.Stat(pwnMarker); !os.IsNotExist(err) {
+			t.Fatalf("phase_loop executed repo-local fyr binary! marker=%s", pwnMarker)
+		}
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("repo-local fyr binary should fail closed (ESCALATE), got %+v", res.Output)
+		}
+
+		// Valid external fyr receives GIT_*-stripped env with GIT_TERMINAL_PROMPT=0 and GIT_NO_LAZY_FETCH=1.
+		extBinDir := t.TempDir()
+		envDump := filepath.Join(t.TempDir(), "fyr.env")
+		writeFakeBin(t, extBinDir, "fyr", `env > "`+envDump+`"
+if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
+printf '{"ok":true,"landCommit":"abc1234"}\n'`)
+		okRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":    "PLAN-gitenv",
+			"phase_name": "Wave 1",
+			"slices":     sliceOne,
+			"exec_cli":   true,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: extBinDir, homeDir: homeDir,
+			extraEnv: map[string]string{
+				"GIT_DIR":         "/tmp/evil-git-dir",
+				"GIT_SSH_COMMAND": "evil-ssh",
+				"GIT_WORK_TREE":   "/tmp/evil-wt",
+			},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if okRes.Output["status"] != "PASS" {
+			t.Fatalf("status=%v, want PASS (%+v)", okRes.Output["status"], okRes.Output)
+		}
+		rawEnv, err := os.ReadFile(envDump)
+		if err != nil {
+			t.Fatalf("read envDump: %v", err)
+		}
+		envText := string(rawEnv)
+		for _, bad := range []string{"GIT_DIR=", "GIT_SSH_COMMAND=", "GIT_WORK_TREE="} {
+			if strings.Contains(envText, bad) {
+				t.Errorf("phase_loop leaked %s to fyr subprocess:\n%s", bad, envText)
+			}
+		}
+		for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"} {
+			if !strings.Contains(envText, want) {
+				t.Errorf("phase_loop missing %s in fyr subprocess env:\n%s", want, envText)
+			}
 		}
 	})
 }
