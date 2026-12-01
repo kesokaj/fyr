@@ -29,11 +29,11 @@ Prepare a 1–2 sentence restatement (`I read this as: X`) without stopping yet 
 
 ## Step 2: Plan record
 
-Draft in `.agents/scratch/plan-<slug>.md` using `references/plan-template.md`, store with `fyr record add plan --title "Plan — <topic> (<date>)" --body-file .agents/scratch/plan-<slug>.md`, and edit via `fyr record get <ID> --out .agents/scratch/plan-<slug>.md` + `fyr record edit <ID> --body-file .agents/scratch/plan-<slug>.md`. During planning (Steps 1–3), derive interfaces and failure modes from source, module files, and `go doc` — never build probe binaries, start live servers, or run `rm` or `curl`.
+Draft `.agents/scratch/plan-<slug>.md` from `references/plan-template.md`, store via `fyr record add plan`, and edit via `fyr record get`/`edit` (`references/plan-template.md`). In Steps 1–3, derive interfaces and failure modes from source, module files, and `go doc` — never build probe binaries, start live servers, or run `rm` or `curl`.
 
-- Keep all template sections (`Why`, `Scope`, `Surfaces touched`, `Interfaces`, `Failure modes`, `Trust boundaries`, `Verification`, `Phases`, `Risks`, `Decisions`).
-- Multi-phase plans carry `files:` on every worker phase (repo-relative paths only, never record IDs; include `TODO.md` in the closing phase's `files:` lease); for `workers: yes` plans, pick `model:` via `fyr models --pick builder` and `judge-model:` via `fyr models --pick judge` (for single-phase or `workers: no` plans, omit worker headers and do not run `agy models`). Before cold-read, verify every `files:` path exists on disk (or mark `[NEW]`), grep and assign every caller/importer migration at or before any package extraction or deletion, and check `PRD.md` `enforced by:` constraints touched by any phase.
-- Point `TODO.md` Now at the active phase. Surface known structural decisions for Step 3's interview and record approved ones as both a D-row and an `adr` record (`references/plan-template.md`).
+- Keep all template sections (`Why`, `Scope`, `Surfaces touched`, `Interfaces`, `Failure modes`, `Trust boundaries`, `Verification`, `Phases`, `Risks`, `Decisions`). Require explicit `who:` owners (`AI`, `user`, or `both`) and concrete `verify:`/`expect:` clauses on every task box — including `Cold-reader check` and `Checkpoint` boxes.
+- Multi-phase worker phases carry repo-relative `files:` (include `TODO.md` in the closing phase; verify paths exist or mark `[NEW]`, assign caller migrations before package moves, and check touched `PRD.md` `enforced by:` tests). On `workers: yes` plans, pick `model:` via `fyr models --pick builder` and `judge-model:` via `fyr models --pick judge`; on single-phase or `workers: no` plans, omit worker headers and do not run `agy models`.
+- Point `TODO.md` Now at the active phase; surface structural decisions for Step 3 and store approved ones as D-row + `adr` (`references/plan-template.md`).
 
 ```markdown
 # Plan — <topic> (<date>)
@@ -41,15 +41,15 @@ Draft in `.agents/scratch/plan-<slug>.md` using `references/plan-template.md`, s
 ## Why / ## Scope / ## Surfaces touched / ## Interfaces / ## Failure modes / ## Trust boundaries / ## Verification
 ## Phases
 workers: yes
-- [ ] Cold-reader check — one report, every item answered before edits
+- [ ] Cold-reader check — verify: reviewer report, who: AI — expect: all items answered
 ### Phase 1 — <goal> (after: none)
 files: <required on multi-phase plans; comma-separated repo-relative paths>
 model: <fyr models --pick builder>
 base-check: <required on multi-phase `workers: yes` plans: deterministic verify cmd>
 judge: <required on multi-phase `workers: yes` plans: acceptance criterion>
 judge-model: <fyr models --pick judge>
-- [ ] <task> — verify: <tier>, <cmd>, who: AI — expect: <outcome>
-- [ ] Checkpoint — expect: <evidence>
+- [ ] <task> — verify: <tier>, <cmd>, who: AI | user | both — expect: <outcome>
+- [ ] Checkpoint — verify: <full test cmd>, who: AI — expect: <evidence>
 ### Phase 2 — <goal> (after: Phase 1)
 files: <required on multi-phase plans; pairwise disjoint per wave>
 ## Risks / ## Decisions
@@ -57,12 +57,12 @@ files: <required on multi-phase plans; pairwise disjoint per wave>
 
 ## Step 3: Cold-reader check and pre-build interview
 
-Dispatch `reviewer` with **only the plan file**, nothing from the conversation, a budget of 15 tool calls, `"write the artifact early, then update it"`, and the 5-part verbatim brief in `references/cold-reader-and-gates.md`, capping the report at most 10 findings and questions ranked blocking/high first and under 80 lines.
+Dispatch `reviewer` with **only the plan file**, a 15 tool calls budget, `"write the artifact early, then update it"`, and the 5-part verbatim brief in `references/cold-reader-and-gates.md` (including checking `who:` and `verify:`/`expect:` on every box, `Cold-reader check` and `Checkpoint` included; cap: 10 findings, under 80 lines).
 
 - **One report only:** Answer every technical gap and non-blocking item via a D-row (`by: cold read round 1`) or rebuttal citing `PRD.md`, `AGENTS.md`, or operator words. Skip cold-reader for a 1-phase plan under 5 files, marking its box `[-]` with that reason.
 - **Single pre-build interview (`ask_question`):** Present one consolidated list/table (recommended default first, ending with `"go all approved"` / `"go approved 1-3, skip 5"`): scope restatement, Step 1 `[fix]`/`[strike]`/`[yours]` and consumers, `Open:` rows, operator-level cold-reader questions, worker model picks, and exact `PRD.md` edits or structural `adr` approvals. Wait once for `go` (unless waived in-turn per `references/cold-reader-and-gates.md`), record answers as dated D-rows (`by: the user's words quoted`), apply approved `PRD.md`/ADR edits (store pre-approved `adr` records on the coordinator before Wave 1 because isolated workers cannot add `adr`, while deferring `PRD.md` `enforced by: Test...` citations to the phase that lands those `*_test.go` functions so intermediate `fyr check`/`fyr verify` gates stay green), and tick the cold-read box. No source edits before this box closes.
 - **The workers decision:** Any multi-phase plan where 2+ phases contain only `who: AI` boxes and zero unsettled `Open:` rows defaults to `workers: yes` (sequence overlapping `files:` across waves via `after:` so every wave is pairwise disjoint; choose `workers: no` only with a concrete technical reason such as hardware, GUI, or external live state). Single-phase plans use `workers: no, single phase`. Record under `## Decisions`: `D<n> — <date> — workers: yes | no, <why> — by: planner`.
-- **Session boundary:** On `workers: yes`, stay in this conversation, load `fyr-swarm`, and coordinate waves — checking `fyr metrics ingest` + `fyr metrics trajectory` between waves and, on `[PRE_COMPACT_DUE]` or `TokenKnee` (`>= 60%` / `300k`), either running `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` to continue in the same conversation (`[FYR_COMPACT_REHYDRATE]`) or `/fyr-handoff` to resume in a fresh session. On `workers: no`, either continue in-session with `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` when context nears the knee, or close planning with `/fyr-handoff` containing Phase 1's Kickoff (commits, pushes, and runs `fyr metrics ingest` once) to start Phase 1 fresh (`rules/session-sizing.md`).
+- **Session boundary:** On `workers: yes`, stay here, load `fyr-swarm`, and coordinate waves, checking `fyr metrics ingest` + `fyr metrics trajectory` between waves. On `[PRE_COMPACT_DUE]` or `TokenKnee` (`>= 60%` / `300k`) — or on `workers: no` after planning — either run `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` (`[FYR_COMPACT_REHYDRATE]`) to continue in-session, or run `/fyr-handoff` (commits, pushes, runs `fyr metrics ingest` once) with the next Kickoff (`rules/session-sizing.md`).
 
 ## Step 4: Phases, one at a time
 
@@ -70,7 +70,7 @@ Implement tasks in order. For test-verified tasks, write the failing test first 
 
 - Track mid-phase stops, blockers, bugs, and follow-ups in the plan without pausing to ask (`references/cold-reader-and-gates.md`). Settle unstated details by simplest reading as dated D-rows (`by: implementer`); queue newly found closed-set items in `TODO.md` `Backlog` (summarized in `Next Steps`).
 - **Mid-flight drift self-checks:** Run `fyr check-intent --json` on dirty working trees when scope feels uncertain; Tier 1 hooks emit `[MID_FLIGHT_COMPASS]` alerts, enforce `[CHURN_BREAKER]` and worker-only `[LEASE_DRIFT]`, and continue `Stop` on live `DRIFT`/`BLOCKED` stamps.
-- **Phase checkpoint:** Run the project's full test command **bare as its own tool call** and read its exit status (never pipe into `tail && git commit`). Copy observed evidence onto the Checkpoint box and tick only if it meets `expect:`. To continue multi-phase delivery in the same conversation when `[PRE_COMPACT_DUE]` or `TokenKnee` fires, run `fyr checkpoint save --next "<next>"` and end the turn with `/compact <focus + next>` (rehydrated via `[FYR_COMPACT_REHYDRATE]`); otherwise run `/fyr-handoff` with the next phase's Kickoff — a single `handoff` record (`change` optional per `PRD.md` R7) that updates `TODO.md`, commits, pushes and runs `fyr metrics ingest` once, and ends the session (`rules/session-sizing.md`).
+- **Phase checkpoint:** Run full tests **bare as their own tool call** (never pipe into `tail && git commit`; serialize Go verification per `references/cold-reader-and-gates.md`) and record evidence on the Checkpoint box before ticking. On `[PRE_COMPACT_DUE]`/`TokenKnee`, run `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` (`[FYR_COMPACT_REHYDRATE]`); otherwise close the phase via `/fyr-handoff` with the next Kickoff (`change` optional per `PRD.md` R7; `rules/session-sizing.md`).
 
 ## Step 5: E2E before "done"
 

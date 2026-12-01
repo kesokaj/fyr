@@ -49,6 +49,7 @@ Pass this text verbatim to every agent (which echoes it on `Range reviewed:`):
 Before dispatching, check `<project>/.agents/agents/` for any `reviewer`, `security`, `verifier`, or `explorer` file/directory or frontmatter `name:` shadowing a harness review agent; if found, stop immediately without writing anything and name the shadowing file.
 
 Every dispatch gets: verbatim scope text, today's date, slug, lens brief, `"Write your artifact under .agents/scratch/agents/; report only means no source edits."`, and a 30-call budget (15 for fix re-dispatches) with `"write the artifact early, then update it"`. `PreToolUse` enforces omitted/`"inherit"` `Model` on guarded subagents (`reviewer`, `security`, `verifier`, `dreamer`) and upgrades fast/orchestrator turns to `Model="pro"`. For 2+ lenses, run `run_workflow` with `<HOME>/.gemini/config/workflows/review_parallel.py` (expanded `$HOME`, never `~`; see `references/lens-briefs.md` for args and `fyr gate --judge` / `fyr land --judge`).
+- **Pre-commit Go diffs:** Run `fyr verify` before dispatching pre-commit review subagents on uncommitted Go changes so `.agents/scratch/verify.stamp` is current and the parent coordinator can end its turn cleanly to await reactive wakeups without a `Stop`-hook block.
 - `--high`: Route `reviewer` cross-family via `fyr models --pick judge`; `security` inherits the session model.
 
 | Lens | Agent | Slug | Brief |
