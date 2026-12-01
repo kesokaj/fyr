@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 23:07 · [dream] queued 5 proposals (update --home and fyr_home tilde expansion memory to reflect go/python fail-closed parity) (PROPOSAL-2026-12-01-2307-dream-project-update-home-and-fyr-home-tilde-exp)
 - 22:03 · [dream] queued 4 proposals (stop queueing remote mac host updates in todo.md via deploy-remote and adr-541 memory) (PROPOSAL-2026-12-01-2203-dream-project-stop-queueing-remote-mac-host-upda)
 - 21:46 · [release] Released v9.18.3 — Wave 3 stop-hook fallback & split, protected-thread ingest gate, and audit/workflow hardening (CHANGE-2026-12-01-2146-release-v9-18-3)
 - 21:08 · [dream] queued 3 proposals (keep security, redaction, and fingerprint hardening synchronized across all audit scripts) (PROPOSAL-2026-12-01-2108-dream-project-keep-security-redaction-and-finger)

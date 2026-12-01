@@ -22,6 +22,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] Update --home and fyr_home tilde expansion memory to reflect Go/Python fail-closed parity (PROPOSAL-2026-12-01-2307-dream-project-update-home-and-fyr-home-tilde-exp)
+- 2026-12-01 · [project/memory] Regenerate docs/cli-reference.md via cmd/fyr/docgen_test.go instead of hand-editing (PROPOSAL-2026-12-01-2307-dream-project-regenerate-docs-cli-reference-md-v)
+- 2026-12-01 · [project/memory] Keep paired Python twins in validate_audit.py and workflows/ in sync (PROPOSAL-2026-12-01-2307-dream-project-keep-paired-python-twins-in-valida)
+- 2026-12-01 · [harness/skill] skills/fyr-swarm/SKILL.md (a6b2e686…) (PROPOSAL-2026-12-01-2307-dream-harness-skills-fyr-swarm-skill-md-a6b2e686)
+- 2026-12-01 · [harness/procedure] Prefer phase_loop.py check_intent=true over fyr gate --judge for scoped worktree slices (PROPOSAL-2026-12-01-2307-dream-harness-prefer-phase-loop-py-check-intent)
 - 2026-12-01 · [project/procedure] Stop queueing remote Mac host updates in TODO.md via DEPLOY-remote and ADR-541 memory (PROPOSAL-2026-12-01-2203-dream-project-stop-queueing-remote-mac-host-upda)
 - 2026-12-01 · [project/memory] Run root-package ratchet tests inside Go builder slices before fyr gate (PROPOSAL-2026-12-01-2203-dream-project-run-root-package-ratchet-tests-ins)
 - 2026-12-01 · [project/memory] docs/cli-reference.md is generated from cmd/fyr/help_text.go via tests (PROPOSAL-2026-12-01-2203-dream-project-docs-cli-reference-md-is-generated)
