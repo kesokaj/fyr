@@ -24,6 +24,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [harness/skill] skills/fyr-preflight/references/verification-and-gates.md (4796bc4b…) (PROPOSAL-2026-12-01-1601-dream-harness-skills-fyr-preflight-references-ve)
+- 2026-12-01 · [harness/procedure] Check preflight-before-mutate ordering and symmetric security boundaries in Go reviews (PROPOSAL-2026-12-01-1601-dream-harness-check-preflight-before-mutate-orde)
+- 2026-12-01 · [harness/procedure] Batch discovery, split diffs by package, and use ranged reads in budgeted sharded reviews (PROPOSAL-2026-12-01-1601-dream-harness-batch-discovery-split-diffs-by-pac)
+- 2026-12-01 · [harness/procedure] Assign repo-wide dependency vulnerability scans once in sharded preflight security audits (PROPOSAL-2026-12-01-1601-dream-harness-assign-repo-wide-dependency-vulner)
 - 2026-12-01 · [project/memory] fyr record sync-todo updates only TODO.md while LOG.md is written by close, proposal-closing edits, auto, and dream (PROPOSAL-2026-12-01-1510-dream-project-fyr-record-sync-todo-updates-only)
 - 2026-12-01 · [project/memory] Close PLAN records by ticking all checklist boxes rather than passing --status to fyr record edit (PROPOSAL-2026-12-01-1510-dream-project-close-plan-records-by-ticking-all)
 - 2026-12-01 · [harness/procedure] Ensure fyr-review subagent shells prepend ~/.local/bin to PATH before invoking fyr (PROPOSAL-2026-12-01-1510-dream-harness-ensure-fyr-review-subagent-shells)
