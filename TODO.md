@@ -25,6 +25,12 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/proposal] Harden secret redaction across tail truncation, lowercasing, and todo_sync (PROPOSAL-2026-12-01-0411-auto-project-harden-secret-redaction-across-tail)
+- 2026-12-01 · [project/proposal] Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
+- 2026-12-01 · [project/proposal] Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)
+- 2026-12-01 · [harness/proposal] Enforce pre-knee compaction checkpoints and tighter subagent scope (PROPOSAL-2026-12-01-0411-auto-harness-enforce-pre-knee-compaction-checkpo)
+- 2026-12-01 · [harness/proposal] Curb forbidden git add and chained test-commit shell patterns in skills (PROPOSAL-2026-12-01-0411-auto-harness-curb-forbidden-git-add-and-chained)
+- 2026-12-01 · [harness/proposal] Clarify sharded preflight security verdict handling for out-of-shard findings (PROPOSAL-2026-12-01-0411-auto-harness-clarify-sharded-preflight-security)
 - 2026-12-01 · [project/proposal] Standardize non-shell home directory expansion in subprocess callers (PROPOSAL-2026-12-01-0008-auto-project-standardize-non-shell-home-director)
 - 2026-12-01 · [harness/proposal] Enforce ranged reads and consult read-ledger hints across agent turns (PROPOSAL-2026-12-01-0008-auto-harness-enforce-ranged-reads-and-consult-re)
 - 2026-11-30 · [harness/rule] Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)
