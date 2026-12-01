@@ -16,6 +16,12 @@ type retCandidate struct {
 	conv       Conversation
 	updateTime time.Time
 	stage      int // 1 = archive, 2 = delete
+	now        time.Time
+	minAge     time.Duration
+}
+
+func retValidTimestamp(t, now time.Time) bool {
+	return !t.IsZero() && t.Unix() >= 0 && !t.After(now.Add(retFutureSkewMax))
 }
 
 func retParseUpdateTime(raw string, now time.Time) (time.Time, bool) {
@@ -29,10 +35,26 @@ func retParseUpdateTime(raw string, now time.Time) (time.Time, bool) {
 			return time.Time{}, false
 		}
 	}
-	if t.Unix() < 0 || t.After(now.Add(retFutureSkewMax)) {
+	if !retValidTimestamp(t, now) {
 		return time.Time{}, false
 	}
 	return t, true
+}
+
+func retEffectiveUpdateTime(home string, c Conversation, now time.Time, store ReadinessStore) (time.Time, bool) {
+	if strings.TrimSpace(c.State.UpdateTime) != "" {
+		return retParseUpdateTime(c.State.UpdateTime, now)
+	}
+	ct, ok := retParseUpdateTime(c.Metadata.CreateTime, now)
+	if !ok {
+		return time.Time{}, false
+	}
+	if store != nil {
+		if ing, err := store.IngestedThrough(home, c.ID); err == nil && retValidTimestamp(ing, now) && ing.After(ct) {
+			return ing, true
+		}
+	}
+	return ct, true
 }
 
 func retParseCreateTime(raw string) time.Time {
@@ -66,11 +88,11 @@ func retIsCurrentSession(c Conversation, currentID, currentRootID string) bool {
 	return c.ID == currentRootID || c.Metadata.RootConversationID == currentRootID
 }
 
-func retSafetyReason(c Conversation, now time.Time, currentID, currentRootID string) (time.Time, string) {
+func retSafetyReason(home string, c Conversation, now time.Time, currentID, currentRootID string, store ReadinessStore) (time.Time, string) {
 	if err := ValidateConvID(c.ID); err != nil {
 		return time.Time{}, "invalid-id"
 	}
-	ut, ok := retParseUpdateTime(c.State.UpdateTime, now)
+	ut, ok := retEffectiveUpdateTime(home, c, now, store)
 	if !ok {
 		return time.Time{}, "invalid-timestamp"
 	}
@@ -115,7 +137,7 @@ func retPickLatestPerGroup(home string, top []Conversation, now time.Time, store
 		if ValidateConvID(c.ID) != nil {
 			continue
 		}
-		ut, ok := retParseUpdateTime(c.State.UpdateTime, now)
+		ut, ok := retEffectiveUpdateTime(home, c, now, store)
 		if !ok {
 			continue
 		}
@@ -153,7 +175,7 @@ func retPartitionCandidates(
 ) (stage1, stage2 []retCandidate) {
 	latestIDs := retPickLatestPerGroup(o.Home, top, now, o.Store)
 	for _, c := range top {
-		ut, reason := retSafetyReason(c, now, o.CurrentConvID, currentRootID)
+		ut, reason := retSafetyReason(o.Home, c, now, o.CurrentConvID, currentRootID, o.Store)
 		if reason != "" {
 			sum.addProtected(reason)
 			continue
@@ -164,9 +186,9 @@ func retPartitionCandidates(
 		}
 		age := now.Sub(ut)
 		if deleteAfter > 0 && c.Annotations.Archived && age >= deleteAfter {
-			stage2 = append(stage2, retCandidate{conv: c, updateTime: ut, stage: 2})
+			stage2 = append(stage2, retCandidate{conv: c, updateTime: ut, stage: 2, now: now, minAge: deleteAfter})
 		} else if !c.Annotations.Archived && age >= archiveAfter {
-			stage1 = append(stage1, retCandidate{conv: c, updateTime: ut, stage: 1})
+			stage1 = append(stage1, retCandidate{conv: c, updateTime: ut, stage: 1, now: now, minAge: archiveAfter})
 		}
 	}
 	retSortCandidates(stage1)

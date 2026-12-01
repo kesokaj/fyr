@@ -287,3 +287,247 @@ func TestPruneReviewRegressions(t *testing.T) {
 		}
 	})
 }
+
+func TestPruneEmptyUpdateTimeFallback(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	d3 := now.Add(-72 * time.Hour)
+	d19 := now.Add(-19 * 24 * time.Hour)
+	d20 := now.Add(-20 * 24 * time.Hour)
+
+	makeRaw := func(id, proj, updateRaw, createRaw string, archived bool) Conversation {
+		return Conversation{
+			ID:          id,
+			Metadata:    Metadata{ProjectID: proj, CreateTime: createRaw},
+			Annotations: Annotations{Archived: archived},
+			State:       ConvState{RunState: "RUN_STATE_IDLE", UpdateTime: updateRaw},
+		}
+	}
+
+	t.Run("eligibility and fail-closed table", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			conv        Conversation
+			ingested    map[string]time.Time
+			afterIngest map[string]time.Time
+			nilSt       bool
+			wantArch    int
+			wantDel     int
+			wantInvalid int
+		}{
+			{
+				name:     "empty updateTime + aged createTime archived -> deleted",
+				conv:     makeRaw("c1", "p", "", d20.Format(time.RFC3339), true),
+				ingested: map[string]time.Time{"c1": d20},
+				wantDel:  1,
+			},
+			{
+				name:     "whitespace updateTime + aged createTime unarchived -> archived",
+				conv:     makeRaw("c2", "p", "   ", d3.Format(time.RFC3339Nano), false),
+				wantArch: 1,
+			},
+			{
+				name:     "empty updateTime + recent createTime -> not pruned",
+				conv:     makeRaw("c3", "p", "", now.Add(-time.Hour).Format(time.RFC3339), false),
+				wantArch: 0,
+			},
+			{
+				name:     "empty updateTime + aged createTime + newer IngestedThrough prevents premature delete",
+				conv:     makeRaw("c4", "p", "", d20.Format(time.RFC3339), true),
+				ingested: map[string]time.Time{"c4": now.Add(-time.Hour)},
+				wantDel:  0,
+			},
+			{
+				name:     "empty updateTime + aged createTime + newer IngestedThrough prevents premature archive",
+				conv:     makeRaw("c5", "p", "", d20.Format(time.RFC3339), false),
+				ingested: map[string]time.Time{"c5": now.Add(-time.Hour)},
+				wantArch: 0,
+			},
+			{
+				name:        "empty updateTime + aged createTime + newer afterIngest prevents premature delete",
+				conv:        makeRaw("c6", "p", "", d20.Format(time.RFC3339), true),
+				afterIngest: map[string]time.Time{"c6": now.Add(-time.Hour)},
+				wantDel:     0,
+			},
+			{
+				name:     "empty updateTime + aged createTime + older-than-cutoff newer IngestedThrough -> deleted",
+				conv:     makeRaw("c7", "p", "", d20.Format(time.RFC3339), true),
+				ingested: map[string]time.Time{"c7": d19},
+				wantDel:  1,
+			},
+			{
+				name:     "empty updateTime + aged createTime + future IngestedThrough ignored -> archived",
+				conv:     makeRaw("c8", "p", "", d3.Format(time.RFC3339), false),
+				ingested: map[string]time.Time{"c8": now.Add(10 * time.Minute)},
+				wantArch: 1,
+			},
+			{
+				name:     "empty updateTime + aged createTime + pre-1970 IngestedThrough ignored -> archived",
+				conv:     makeRaw("c8b", "p", "", d3.Format(time.RFC3339), false),
+				ingested: map[string]time.Time{"c8b": time.Date(1969, 12, 31, 23, 59, 59, 0, time.UTC)},
+				wantArch: 1,
+			},
+			{
+				name:    "empty updateTime + aged createTime + nil store with Force -> deleted",
+				conv:    makeRaw("c8c", "p", "", d20.Format(time.RFC3339), true),
+				nilSt:   true,
+				wantDel: 1,
+			},
+			{
+				name:        "empty updateTime + missing createTime -> invalid-timestamp",
+				conv:        makeRaw("c9", "p", "", "", true),
+				ingested:    map[string]time.Time{"c9": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "empty updateTime + malformed createTime -> invalid-timestamp",
+				conv:        makeRaw("c10", "p", "", "not-a-timestamp", true),
+				ingested:    map[string]time.Time{"c10": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "empty updateTime + pre-1970 createTime -> invalid-timestamp",
+				conv:        makeRaw("c11", "p", "", "1969-12-31T23:59:59Z", true),
+				ingested:    map[string]time.Time{"c11": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "empty updateTime + zero-year createTime -> invalid-timestamp",
+				conv:        makeRaw("c12", "p", "", "0001-01-01T00:00:00Z", true),
+				ingested:    map[string]time.Time{"c12": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "empty updateTime + future createTime (>5m skew) -> invalid-timestamp",
+				conv:        makeRaw("c13", "p", "", now.Add(6*time.Minute).Format(time.RFC3339), true),
+				ingested:    map[string]time.Time{"c13": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "non-empty malformed updateTime + valid createTime -> fail-closed NO fallback",
+				conv:        makeRaw("c14", "p", "not-a-time", d20.Format(time.RFC3339), true),
+				ingested:    map[string]time.Time{"c14": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "non-empty pre-1970 updateTime + valid createTime -> fail-closed NO fallback",
+				conv:        makeRaw("c15", "p", "1969-12-31T23:59:59Z", d20.Format(time.RFC3339), true),
+				ingested:    map[string]time.Time{"c15": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "non-empty zero-year updateTime + valid createTime -> fail-closed NO fallback",
+				conv:        makeRaw("c16", "p", "0001-01-01T00:00:00Z", d20.Format(time.RFC3339), true),
+				ingested:    map[string]time.Time{"c16": d20},
+				wantInvalid: 1,
+			},
+			{
+				name:        "non-empty future updateTime + valid createTime -> fail-closed NO fallback",
+				conv:        makeRaw("c17", "p", now.Add(6*time.Minute).Format(time.RFC3339), d20.Format(time.RFC3339), true),
+				ingested:    map[string]time.Time{"c17": d20},
+				wantInvalid: 1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				cli := &fakeClient{
+					top: []Conversation{makeConv("anchor-latest", "p", now, false), tc.conv},
+				}
+				var store ReadinessStore = &fakeStore{
+					autoOn:      false,
+					ingested:    tc.ingested,
+					afterIngest: tc.afterIngest,
+				}
+				if tc.nilSt {
+					store = nil
+				}
+				sum, err := Prune(context.Background(), PruneOptions{
+					Home: t.TempDir(), Client: cli, Store: store, Now: func() time.Time { return now }, Force: tc.nilSt,
+				})
+				if err != nil {
+					t.Fatalf("Prune: %v", err)
+				}
+				if sum.Archived != tc.wantArch || sum.Deleted != tc.wantDel || sum.Protected["invalid-timestamp"] != tc.wantInvalid {
+					t.Fatalf("sum = %+v, want archived=%d deleted=%d invalid-timestamp=%d",
+						sum, tc.wantArch, tc.wantDel, tc.wantInvalid)
+				}
+			})
+		}
+	})
+
+	t.Run("latest-in-project grouping with fallback and IngestedThrough", func(t *testing.T) {
+		t.Parallel()
+		// p1: fallback createTime (now-1h) beats older regular updateTime (d3).
+		p1Fallback := makeRaw("p1-fb", "p1", "", now.Add(-time.Hour).Format(time.RFC3339), false)
+		p1Older := makeConv("p1-old", "p1", d3, false)
+		// p2: fallback aged createTime (d20) bounded by newer IngestedThrough (now-1h) wins latest-in-project.
+		p2Fallback := makeRaw("p2-fb", "p2", "", d20.Format(time.RFC3339), false)
+		p2Older := makeConv("p2-old", "p2", d3, false)
+		// p3: malformed non-empty updateTime with recent createTime must NOT steal latest-in-project.
+		p3Bad := makeRaw("p3-bad", "p3", "bogus", now.Format(time.RFC3339), false)
+		p3Latest := makeConv("p3-latest", "p3", d3, false)
+		p3Older := makeConv("p3-older", "p3", d3.Add(-time.Hour), false)
+
+		cli := &fakeClient{
+			top: []Conversation{p1Fallback, p1Older, p2Fallback, p2Older, p3Bad, p3Latest, p3Older},
+		}
+		st := &fakeStore{
+			autoOn:   false,
+			ingested: map[string]time.Time{"p2-fb": now.Add(-time.Hour)},
+		}
+		sum, err := Prune(context.Background(), PruneOptions{
+			Home: t.TempDir(), Client: cli, Store: st, Now: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Prune: %v", err)
+		}
+		if sum.Archived != 3 || sum.Protected["latest-in-project"] != 3 || sum.Protected["invalid-timestamp"] != 1 {
+			t.Fatalf("sum = %+v, archived=%v", sum, cli.archived)
+		}
+		gotArch := map[string]bool{}
+		for _, id := range cli.archived {
+			gotArch[id] = true
+		}
+		for _, want := range []string{"p1-old", "p2-old", "p3-older"} {
+			if !gotArch[want] {
+				t.Errorf("expected %s to be archived; got %v", want, cli.archived)
+			}
+		}
+	})
+
+	t.Run("orphans apply fallback and post-ingest freshness bound", func(t *testing.T) {
+		t.Parallel()
+		orphOld := makeRaw("orph-old", "p", "", d20.Format(time.RFC3339), true)
+		orphRecentIng := makeRaw("orph-recent", "p", "", d20.Format(time.RFC3339), true)
+		orphAfterIng := makeRaw("orph-after", "p", "", d20.Format(time.RFC3339), true)
+		orphBad := makeRaw("orph-bad", "p", "bad-ts", d20.Format(time.RFC3339), true)
+
+		cli := &fakeClient{
+			top: []Conversation{makeConv("anchor", "p", now, false)},
+			byID: map[string]Conversation{
+				"orph-old":    orphOld,
+				"orph-recent": orphRecentIng,
+				"orph-after":  orphAfterIng,
+				"orph-bad":    orphBad,
+			},
+		}
+		st := &fakeStore{
+			autoOn:      false,
+			ingested:    map[string]time.Time{"orph-old": d20, "orph-recent": now.Add(-time.Hour), "orph-bad": d20},
+			afterIngest: map[string]time.Time{"orph-after": now.Add(-time.Hour)},
+			orphans:     []string{"orph-old", "orph-recent", "orph-after", "orph-bad"},
+		}
+		sum, err := Prune(context.Background(), PruneOptions{
+			Home: t.TempDir(), Client: cli, Store: st, Now: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("Prune: %v", err)
+		}
+		if sum.OrphansDeleted != 1 || len(cli.deleted) != 1 || cli.deleted[0] != "orph-old" {
+			t.Fatalf("sum=%+v deleted=%v, want only orph-old deleted", sum, cli.deleted)
+		}
+	})
+}

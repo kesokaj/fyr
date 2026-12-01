@@ -98,13 +98,18 @@ func (p *retPruner) processOrphan(ctx context.Context, id string, delAfter time.
 		p.recordIDErr("get orphan", id, err)
 		return
 	}
-	ut, reason := retSafetyReason(c, p.now, p.o.CurrentConvID, p.currentRootID)
+	ut, reason := retSafetyReason(p.o.Home, c, p.now, p.o.CurrentConvID, p.currentRootID, p.o.Store)
 	if reason != "" || p.now.Sub(ut) < delAfter {
 		return
 	}
 	if !p.orphanIngested(c.ID, ut) {
 		p.sum.addDeferred("awaiting-ingest")
 		return
+	}
+	if strings.TrimSpace(c.State.UpdateTime) == "" {
+		if refreshed, ok := retEffectiveUpdateTime(p.o.Home, c, p.now, p.o.Store); !ok || p.now.Sub(refreshed) < delAfter {
+			return
+		}
 	}
 	if p.deleteCapReached() {
 		p.sum.addDeferred("cap-reached")

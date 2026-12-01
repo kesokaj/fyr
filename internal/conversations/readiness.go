@@ -2,6 +2,7 @@ package conversations
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -119,13 +120,32 @@ func retFilterAutoOffStage2(
 	}
 	retEnsureIngestOnce(o.Home, o.Store, rs, sum)
 	for _, c := range needIngest {
-		if rs.ingestErr == nil && retIsIngested(o.Home, o.Store, c.conv.ID, c.updateTime) {
+		if rs.ingestErr != nil {
+			sum.addDeferred("awaiting-ingest")
+			continue
+		}
+		if ok, awaiting := retReadyAfterIngest(o, c); ok {
 			ready = append(ready, c)
-		} else {
+		} else if awaiting {
 			sum.addDeferred("awaiting-ingest")
 		}
 	}
 	return ready
+}
+
+func retReadyAfterIngest(o PruneOptions, c retCandidate) (ready, awaiting bool) {
+	ut := c.updateTime
+	if strings.TrimSpace(c.conv.State.UpdateTime) == "" {
+		refreshed, ok := retEffectiveUpdateTime(o.Home, c.conv, c.now, o.Store)
+		if !ok || (c.minAge > 0 && c.now.Sub(refreshed) < c.minAge) {
+			return false, false
+		}
+		ut = refreshed
+	}
+	if retIsIngested(o.Home, o.Store, c.conv.ID, ut) {
+		return true, false
+	}
+	return false, true
 }
 
 func retEnsureIngestOnce(home string, store ReadinessStore, rs *retReadinessState, sum *PruneSummary) {

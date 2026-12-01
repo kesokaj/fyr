@@ -97,11 +97,11 @@ type HTTPClient struct {
 }
 
 type retIDReq struct {
-	ID string `json:"id"`
+	ID string `json:"conversationId"`
 }
 
 type retArchiveReq struct {
-	ID          string          `json:"id"`
+	ID          string          `json:"conversationId"`
 	Annotations retArchiveAnnot `json:"annotations"`
 }
 

@@ -26,8 +26,27 @@ type mockConvService struct {
 	mu       sync.Mutex
 	csrf     string
 	convs    map[string]conversations.Conversation
+	got      []string
 	archived []string
 	deleted  []string
+}
+
+func decodeMockConvID(w http.ResponseWriter, r *http.Request) (string, map[string]json.RawMessage, bool) {
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		http.Error(w, `{"code":"invalid_argument","message":"invalid json"}`, http.StatusBadRequest)
+		return "", nil, false
+	}
+	if _, hasID := raw["id"]; hasID {
+		http.Error(w, `{"code":"invalid_argument","message":"unexpected id key; conversationId is required"}`, http.StatusBadRequest)
+		return "", nil, false
+	}
+	var id string
+	if val, ok := raw["conversationId"]; !ok || json.Unmarshal(val, &id) != nil || strings.TrimSpace(id) == "" {
+		http.Error(w, `{"code":"invalid_argument","message":"conversation_id is required"}`, http.StatusBadRequest)
+		return "", nil, false
+	}
+	return id, raw, true
 }
 
 func newMockConvService(t *testing.T, csrf string, list []conversations.Conversation) (*mockConvService, *httptest.Server) {
@@ -65,42 +84,41 @@ func (m *mockConvService) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(conversations.ListResponse{Conversations: out})
 	case "GetConversation":
-		var req struct {
-			ID string `json:"id"`
+		if id, _, ok := decodeMockConvID(w, r); ok {
+			m.got = append(m.got, id)
+			if c, exists := m.convs[id]; !exists {
+				http.Error(w, `{"code":"not_found","message":"missing"}`, http.StatusNotFound)
+			} else {
+				_ = json.NewEncoder(w).Encode(c)
+			}
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		c, ok := m.convs[req.ID]
-		if !ok {
-			http.Error(w, `{"code":"not_found","message":"missing"}`, http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(c)
 	case "UpdateConversation":
-		var req struct {
-			ID          string `json:"id"`
-			Annotations struct {
-				Archived bool `json:"archived"`
-			} `json:"annotations"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		c, ok := m.convs[req.ID]
+		id, raw, ok := decodeMockConvID(w, r)
 		if !ok {
+			return
+		}
+		var ann struct {
+			Archived bool `json:"archived"`
+		}
+		if err := json.Unmarshal(raw["annotations"], &ann); err != nil {
+			http.Error(w, `{"code":"invalid_argument","message":"invalid annotations"}`, http.StatusBadRequest)
+			return
+		}
+		c, exists := m.convs[id]
+		if !exists {
 			http.Error(w, `{"code":"not_found","message":"missing"}`, http.StatusNotFound)
 			return
 		}
-		c.Annotations.Archived = req.Annotations.Archived
-		m.convs[req.ID] = c
-		m.archived = append(m.archived, req.ID)
+		c.Annotations.Archived = ann.Archived
+		m.convs[id] = c
+		m.archived = append(m.archived, id)
 		_ = json.NewEncoder(w).Encode(c)
 	case "DeleteConversation":
-		var req struct {
-			ID string `json:"id"`
+		if id, _, ok := decodeMockConvID(w, r); ok {
+			delete(m.convs, id)
+			m.deleted = append(m.deleted, id)
+			_, _ = w.Write([]byte(`{}`))
 		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		delete(m.convs, req.ID)
-		m.deleted = append(m.deleted, req.ID)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`))
 	default:
 		http.Error(w, `{"code":"unimplemented","message":"unknown"}`, http.StatusNotFound)
 	}
@@ -205,6 +223,7 @@ func TestConversationsFullLifecycle(t *testing.T) {
 	})
 	t.Setenv(convEnvLSAddr, strings.TrimPrefix(srv.URL, "http://"))
 	t.Setenv(convEnvLSCSRF, "test-csrf-val")
+	t.Setenv(convEnvConvID, "keep-latest")
 
 	// 1. empty log wording before any prune
 	out, code := runConvCmd(t, "conversations", "log", "--home", home)
@@ -256,8 +275,8 @@ func TestConversationsFullLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &pRes); err != nil || !pRes.OK || pRes.Summary.Archived != 1 || pRes.Summary.Deleted != 1 || pRes.Summary.ChildrenDeleted != 1 {
 		t.Fatalf("prune --json payload: err=%v res=%+v", err, pRes)
 	}
-	if len(mock.archived) != 1 || mock.archived[0] != "stale-arch" || len(mock.deleted) != 2 {
-		t.Fatalf("HTTP mutations mismatch: archived=%v deleted=%v", mock.archived, mock.deleted)
+	if len(mock.got) == 0 || mock.got[0] != "keep-latest" || len(mock.archived) != 1 || mock.archived[0] != "stale-arch" || len(mock.deleted) != 2 {
+		t.Fatalf("HTTP mutations mismatch: got=%v archived=%v deleted=%v", mock.got, mock.archived, mock.deleted)
 	}
 
 	// 5. log (text + json)

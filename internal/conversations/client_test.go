@@ -61,6 +61,28 @@ func TestValidateConvID(t *testing.T) {
 	}
 }
 
+func decodeStrictConvID(w http.ResponseWriter, r *http.Request) (string, map[string]json.RawMessage, bool) {
+	var raw map[string]json.RawMessage
+	if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"invalid_argument","message":"invalid json"}`))
+		return "", nil, false
+	}
+	if _, hasID := raw["id"]; hasID {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"invalid_argument","message":"unexpected id key; conversationId is required"}`))
+		return "", nil, false
+	}
+	val, ok := raw["conversationId"]
+	var id string
+	if !ok || json.Unmarshal(val, &id) != nil || strings.TrimSpace(id) == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":"invalid_argument","message":"conversation_id is required"}`))
+		return "", nil, false
+	}
+	return id, raw, true
+}
+
 func TestHTTPClientContractAndErrors(t *testing.T) {
 	t.Parallel()
 
@@ -92,41 +114,50 @@ func TestHTTPClientContractAndErrors(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(resp)
 		case "/product.v1.ConversationService/GetConversation":
-			var req retIDReq
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if req.ID == "missing" {
+			id, _, ok := decodeStrictConvID(w, r)
+			if !ok {
+				return
+			}
+			if id == "missing" {
 				w.WriteHeader(http.StatusNotFound)
 				_ = json.NewEncoder(w).Encode(retConnectErr{Code: "not_found", Message: "gone"})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(Conversation{
-				ID:       req.ID,
+				ID:       id,
 				Metadata: Metadata{RootConversationID: "root-1"},
 			})
 		case "/product.v1.ConversationService/UpdateConversation":
-			var req retArchiveReq
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			if !req.Annotations.Archived {
+			id, raw, ok := decodeStrictConvID(w, r)
+			if !ok {
+				return
+			}
+			var ann struct {
+				Archived bool `json:"archived"`
+			}
+			if err := json.Unmarshal(raw["annotations"], &ann); err != nil || !ann.Archived {
 				http.Error(w, "expected archived true", http.StatusBadRequest)
 				return
 			}
-			sawArchiveID = req.ID
+			sawArchiveID = id
 			_, _ = w.Write([]byte(`{}`))
 		case "/product.v1.ConversationService/DeleteConversation":
-			var req retIDReq
-			_ = json.NewDecoder(r.Body).Decode(&req)
-			deletedIDs = append(deletedIDs, req.ID)
-			if req.ID == "already-gone-404" {
+			id, _, ok := decodeStrictConvID(w, r)
+			if !ok {
+				return
+			}
+			deletedIDs = append(deletedIDs, id)
+			if id == "already-gone-404" {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = w.Write([]byte(`{"code":"not_found"}`))
 				return
 			}
-			if req.ID == "already-gone-connect" {
+			if id == "already-gone-connect" {
 				w.WriteHeader(http.StatusBadRequest)
 				_ = json.NewEncoder(w).Encode(retConnectErr{Code: "not_found", Message: "absent"})
 				return
 			}
-			if req.ID == "echo-csrf-err" {
+			if id == "echo-csrf-err" {
 				w.WriteHeader(http.StatusInternalServerError)
 				_ = json.NewEncoder(w).Encode(retConnectErr{Code: "err_" + wantCSRF, Message: "boom " + wantCSRF})
 				return
@@ -253,5 +284,30 @@ func TestHTTPClientRefusesRedirects(t *testing.T) {
 	}
 	if targetHit {
 		t.Fatal("redirect target was contacted; HTTPClient followed 302 redirect")
+	}
+}
+
+func TestDecodeStrictConvIDRejectsLegacyAndMissing(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"valid conversationId", `{"conversationId":"c1"}`, true},
+		{"legacy id key rejected", `{"id":"c1"}`, false},
+		{"both id and conversationId rejected", `{"id":"c1","conversationId":"c1"}`, false},
+		{"missing conversationId rejected", `{}`, false},
+		{"empty conversationId rejected", `{"conversationId":"   "}`, false},
+	} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+		_, _, ok := decodeStrictConvID(rec, req)
+		if ok != tc.want {
+			t.Errorf("%s: ok=%v want %v (status=%d body=%s)", tc.name, ok, tc.want, rec.Code, rec.Body.String())
+		}
+		if !tc.want && (rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_argument")) {
+			t.Errorf("%s: got status=%d body=%s, want 400 invalid_argument", tc.name, rec.Code, rec.Body.String())
+		}
 	}
 }
