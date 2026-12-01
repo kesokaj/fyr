@@ -17,6 +17,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] Use python3 -B when running repo Python scripts and probes (PROPOSAL-2026-12-01-1801-dream-project-use-python3-b-when-running-repo-py)
+- 2026-12-01 · [project/memory] phase_loop.py branch-name fyr gate --judge reads main's stale verify.stamp (PROPOSAL-2026-12-01-1801-dream-project-phase-loop-py-branch-name-fyr-gate)
+- 2026-12-01 · [project/memory] Keep audit security guards in parity across fyr-audit, project-audit, audit_parallel.py, and isolate/guard.go (PROPOSAL-2026-12-01-1801-dream-project-keep-audit-security-guards-in-pari)
+- 2026-12-01 · [harness/procedure] Add untrusted-repo git isolation and structured JSON/PEM redaction checklist to fyr-review (PROPOSAL-2026-12-01-1801-dream-harness-add-untrusted-repo-git-isolation-a)
 - 2026-12-01 · [project/memory] Register new ~/.config/fyr/ state directories in internal/isolate/guard.go sandboxDirs (PROPOSAL-2026-12-01-1703-dream-project-register-new-config-fyr-state-dire)
 - 2026-12-01 · [project/memory] Pair GUIDE-eval.md row edits with internal/eval/suite_outcomes_test.go (PROPOSAL-2026-12-01-1703-dream-project-pair-guide-eval-md-row-edits-with)
 - 2026-12-01 · [project/memory] ADR-542 Dual-Track Audit skill ownership and external state store (PROPOSAL-2026-12-01-1703-dream-project-adr-542-dual-track-audit-skill-own)

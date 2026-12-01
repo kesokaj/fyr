@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 18:01 · [dream] queued 4 proposals (use python3 -b when running repo python scripts and probes) (PROPOSAL-2026-12-01-1801-dream-project-use-python3-b-when-running-repo-py)
 - 17:44 · [session] Handoff — 2026-12-01 — Post-v9.18.1 Wave 2 Swarm Complete (HANDOFF-2026-12-01-1744-handoff-2026-12-01-post-v9-18-1-wave-2-swarm-com)
 - 17:30 · [proposal] applied:a0aaa4c0: Check Checkpoint and Cold-reader boxes for who: owners and verify:/expect: clauses in fyr-feature (PROPOSAL-2026-12-01-1310-dream-harness-check-checkpoint-and-cold-reader-b)
 - 17:03 · [dream] queued 6 proposals (use wc -l and explicit line ranges for large files in budgeted review subagents) (PROPOSAL-2026-12-01-1703-dream-harness-use-wc-l-and-explicit-line-ranges)
