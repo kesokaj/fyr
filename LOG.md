@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 13:10 · [dream] queued 5 proposals (serialize go verification runs during phase gates to prevent cache contention and stop-hook thrashing) (PROPOSAL-2026-12-01-1310-dream-harness-serialize-go-verification-runs-dur)
 - 12:06 · [dream] queued assert raw json wire keys in external http/rpc client mock tests (PROPOSAL-2026-12-01-1206-dream-harness-assert-raw-json-wire-keys-in-exter)
 - 10:22 · [proposal] rejected: skills/conversations/SKILL.md (55a48056…) (PROPOSAL-2026-11-30-1505-dream-harness-skills-conversations-skill-md-55a4)
 - 10:22 · [proposal] rejected: Use ranged reads and honor read-ledger hints to reduce redundant reads (PROPOSAL-2026-11-30-1505-dream-harness-use-ranged-reads-and-honor-read-le)

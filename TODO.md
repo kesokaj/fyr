@@ -24,6 +24,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] Use trail.Dirty instead of git status for programmatic repo cleanliness checks (BUG-164) (PROPOSAL-2026-12-01-1310-dream-project-use-trail-dirty-instead-of-git-sta)
+- 2026-12-01 · [project/memory] Respect the 35-prod-file package ceiling and internal/trail stdlib-only leaf constraint (PROPOSAL-2026-12-01-1310-dream-project-respect-the-35-prod-file-package-c)
+- 2026-12-01 · [harness/skill] skills/fyr-feature/SKILL.md (8e843641…) (PROPOSAL-2026-12-01-1310-dream-harness-skills-fyr-feature-skill-md-8e8436)
+- 2026-12-01 · [harness/procedure] Serialize Go verification runs during phase gates to prevent cache contention and stop-hook thrashing (PROPOSAL-2026-12-01-1310-dream-harness-serialize-go-verification-runs-dur)
+- 2026-12-01 · [harness/procedure] Check Checkpoint and Cold-reader boxes for who: owners and verify:/expect: clauses in fyr-feature (PROPOSAL-2026-12-01-1310-dream-harness-check-checkpoint-and-cold-reader-b)
 - 2026-12-01 · [harness/procedure] Assert raw JSON wire keys in external HTTP/RPC client mock tests (PROPOSAL-2026-12-01-1206-dream-harness-assert-raw-json-wire-keys-in-exter)
 - 2026-12-01 · [harness/proposal] Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
 - 2026-12-01 · [project/proposal] Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
