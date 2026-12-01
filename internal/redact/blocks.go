@@ -284,21 +284,34 @@ func classifyJSONLPEMLine(raw string) pemLineKind {
 	if !isJSON {
 		return classifyPlainLine(trimmed, false)
 	}
-	best := pemLineNone
+	return classifyJSONLValues(vals)
+}
+
+func classifyJSONLValues(vals []string) pemLineKind {
+	best, bestStrong := pemLineNone, pemLineNone
 	hasProse := false
 	for _, v := range vals {
 		k := classifyPEMValue(v, true)
-		if k > best {
-			best = k
-		}
+		best = max(best, k)
 		if k == pemLineNone && strings.ContainsAny(strings.TrimSpace(v), " \t") {
 			hasProse = true
 		}
+		if k >= pemLineHeaderPartial && (k != pemLineBase64 || isStrongJSONLProsePEMValue(v)) {
+			bestStrong = max(bestStrong, k)
+		}
 	}
-	if best == pemLineShortTail && hasProse {
-		return pemLineNone
+	if hasProse {
+		return bestStrong
 	}
 	return best
+}
+
+func isStrongJSONLProsePEMValue(v string) bool {
+	if strings.Contains(v, "\n") {
+		return true
+	}
+	s := strings.TrimSpace(v)
+	return isPGPChecksum(s) || len(s) >= 24 || (len(s) >= 16 && strings.HasSuffix(s, "="))
 }
 
 func classifyPEMValue(v string, strictJSONL bool) pemLineKind {
@@ -313,7 +326,8 @@ func classifyPEMValue(v string, strictJSONL bool) pemLineKind {
 	if last < 0 {
 		return pemLineBlank
 	}
-	tailKind := classifyPlainLine(strings.TrimSpace(sub[last]), strictJSONL)
+	lastTrim := strings.TrimSpace(sub[last])
+	tailKind := classifyPlainLine(lastTrim, strictJSONL)
 	if tailKind == pemLineShortTail && last > 0 {
 		prevKind := classifyPlainLine(strings.TrimSpace(sub[last-1]), strictJSONL)
 		if prevKind == pemLineBase64 || prevKind == pemLineHeader {
@@ -323,7 +337,7 @@ func classifyPEMValue(v string, strictJSONL bool) pemLineKind {
 	if tailKind != pemLineBase64 && tailKind != pemLineHeader {
 		return pemLineNone
 	}
-	allPEM := allSubLinesPEM(sub[:last], strictJSONL)
+	allPEM := allSubLinesPEM(sub[:last], strictJSONL, isPGPChecksum(lastTrim))
 	if tailKind == pemLineBase64 {
 		if allPEM {
 			return pemLineBase64
@@ -336,16 +350,20 @@ func classifyPEMValue(v string, strictJSONL bool) pemLineKind {
 	return pemLineHeaderPartial
 }
 
-func allSubLinesPEM(sub []string, strictJSONL bool) bool {
-	for _, line := range sub {
+func allSubLinesPEM(sub []string, strictJSONL, lastIsPGP bool) bool {
+	for i, line := range sub {
 		s := strings.TrimSpace(line)
 		if s == "" {
 			continue
 		}
 		k := classifyPlainLine(s, strictJSONL)
-		if k != pemLineBase64 && k != pemLineHeader {
-			return false
+		if k == pemLineBase64 || k == pemLineHeader {
+			continue
 		}
+		if k == pemLineShortTail && lastIsPGP && i == len(sub)-1 {
+			continue
+		}
+		return false
 	}
 	return true
 }
@@ -375,7 +393,21 @@ func redactPEMHeaderLine(s string) bool {
 }
 
 func isShortPEMBase64Tail(s string) bool {
-	return len(s) >= 4 && len(s) <= 76 && isValidBase64Token(s)
+	if len(s) < 4 || len(s) > 76 || !isValidBase64Token(s) {
+		return false
+	}
+	if s[0] == '/' && !strings.HasSuffix(s, "=") {
+		return false
+	}
+	return !isSlashDateOrLowerPath(s)
+}
+
+func isSlashDateOrLowerPath(s string) bool {
+	if !strings.ContainsRune(s, '/') {
+		return false
+	}
+	cl := scanBase64Classes(s)
+	return !cl.hasLetter() || (!cl.upper && strings.Count(s, "/") >= 2)
 }
 
 func isStrongPEMBase64(s string, strictJSONL bool) bool {
@@ -386,11 +418,14 @@ func isStrongPEMBase64(s string, strictJSONL bool) bool {
 		return false
 	}
 	cl := scanBase64Classes(s)
-	if cl.eq || cl.plus {
-		return cl.hasAlnum()
+	if s[0] == '/' {
+		return cl.eq && len(s) >= 16 && cl.upper && cl.lower && cl.digit
 	}
-	if cl.slash {
-		return isStrongSlashBase64(len(s), cl)
+	if cl.eq {
+		return isStrongEqBase64(len(s), cl, strictJSONL)
+	}
+	if cl.slash || cl.plus {
+		return isStrongSymbolBase64(len(s), cl)
 	}
 	if isPureLowerHex(s) {
 		return false
@@ -398,21 +433,36 @@ func isStrongPEMBase64(s string, strictJSONL bool) bool {
 	return isStrongAlnumBase64(len(s), cl, strictJSONL)
 }
 
-func isStrongSlashBase64(n int, cl base64Classes) bool {
-	if cl.digit || n >= 48 {
+func isStrongEqBase64(n int, cl base64Classes, strictJSONL bool) bool {
+	if n >= 16 && cl.hasLetter() {
 		return true
 	}
-	return n >= 16 && n%4 == 0 && cl.upper && cl.lower && cl.adjUpper
+	if n >= 8 && cl.upper && cl.lower && cl.digit {
+		return true
+	}
+	return !strictJSONL && !cl.slash && !cl.plus && cl.hasAlnum()
+}
+
+func isStrongSymbolBase64(n int, cl base64Classes) bool {
+	if !cl.upper || !cl.lower || (!cl.adjUpper && !cl.midSegUpper) {
+		return false
+	}
+	if n >= 24 {
+		return true
+	}
+	return n >= 16 && n%4 == 0 && cl.digit
 }
 
 func isStrongAlnumBase64(n int, cl base64Classes, strictJSONL bool) bool {
 	switch {
 	case n >= 32:
 		return cl.hasLetter()
+	case n >= 24 && strictJSONL:
+		return cl.upper && cl.lower
 	case n >= 16:
 		return isStrongMediumBase64(cl, strictJSONL)
 	case strictJSONL:
-		return n >= 8 && n%4 == 0 && cl.upper && cl.lower && cl.digit && cl.innerUpper
+		return false
 	case n >= 8:
 		return (cl.innerUpper && cl.lower) || (cl.digit && cl.hasLetter())
 	default:
@@ -421,13 +471,13 @@ func isStrongAlnumBase64(n int, cl base64Classes, strictJSONL bool) bool {
 }
 
 func isStrongMediumBase64(cl base64Classes, strictJSONL bool) bool {
+	if strictJSONL {
+		return cl.upper && cl.lower && (cl.digit || cl.adjUpper)
+	}
 	if cl.upper && cl.lower {
 		return true
 	}
-	if !cl.digit {
-		return false
-	}
-	return cl.upper || (!strictJSONL && cl.lower)
+	return cl.digit && cl.hasLetter()
 }
 
 func isValidBase64Token(s string) bool {
@@ -455,7 +505,7 @@ func isAllBase64Data(s string) bool {
 }
 
 type base64Classes struct {
-	upper, lower, innerUpper, adjUpper, digit, plus, slash, eq bool
+	upper, lower, innerUpper, midSegUpper, adjUpper, digit, plus, slash, eq bool
 }
 
 func (c base64Classes) hasAlnum() bool  { return c.upper || c.lower || c.digit }
@@ -470,12 +520,9 @@ func scanBase64Classes(s string) base64Classes {
 		switch {
 		case isUpper:
 			cl.upper = true
-			if i > 0 {
-				cl.innerUpper = true
-			}
-			if prevUpper {
-				cl.adjUpper = true
-			}
+			cl.innerUpper = cl.innerUpper || i > 0
+			cl.midSegUpper = cl.midSegUpper || (i > 0 && s[i-1] != '/' && s[i-1] != '+')
+			cl.adjUpper = cl.adjUpper || prevUpper
 		case c >= 'a' && c <= 'z':
 			cl.lower = true
 		case c >= '0' && c <= '9':

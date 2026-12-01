@@ -352,12 +352,8 @@ func matchBlockOpenLine(body string, jsonl bool) (string, []int, bool) {
 }
 
 func redactOpenBlock(lines []string, i int, body, dec string, openLoc []int, decOpen, jsonl bool, out []emittedLine) (int, []emittedLine, redaction) {
-	target := body
-	if decOpen {
-		target = dec
-	}
 	firstLine, tailCount := i+1, 0
-	if hasOrphanPEMClose(target[:openLoc[0]]) {
+	if hasOrphanPEMCloseBeforeOpen(body, dec, openLoc, decOpen, jsonl) {
 		tailStart := orphanPEMTailStart(out, jsonl)
 		if tailStart < len(out) {
 			firstLine = out[tailStart].origIdx + 1
@@ -370,6 +366,24 @@ func redactOpenBlock(lines []string, i int, body, dec string, openLoc []int, dec
 	last := lines[end]
 	text := marker(fmt.Sprintf("[redacted by fyr: %d lines]", rec.Lines), jsonl) + last[len(strings.TrimSuffix(last, "\n")):]
 	return end, append(out, emittedLine{raw: text, redacted: true}), rec
+}
+
+func hasOrphanPEMCloseBeforeOpen(body, dec string, openLoc []int, decOpen, jsonl bool) bool {
+	if decOpen {
+		return hasOrphanPEMClose(dec[:openLoc[0]])
+	}
+	prefix := body[:openLoc[0]]
+	if hasOrphanPEMClose(prefix) {
+		return true
+	}
+	if !jsonl {
+		return false
+	}
+	fullDec := decoded(body)
+	if decOpenLoc := blockOpen.FindStringIndex(fullDec); decOpenLoc != nil && hasOrphanPEMClose(fullDec[:decOpenLoc[0]]) {
+		return true
+	}
+	return hasOrphanPEMClose(decoded(prefix))
 }
 
 const pemDashes = "-----"

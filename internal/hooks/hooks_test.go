@@ -3,8 +3,10 @@ package hooks
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/symgraph"
+	"github.com/kesokaj/fyr/internal/trail"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
@@ -666,6 +669,8 @@ type stopStampMockDB struct {
 	totalReads   int
 	sentinels    map[string]bool
 	sentinelHits int
+	queryCalls   int
+	execCalls    int
 }
 
 func newStopStampMockDB(t *testing.T, m *stopStampMockDB) *sql.DB {
@@ -693,6 +698,7 @@ func (m *stopStampMockDB) Begin() (driver.Tx, error)                    { return
 func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.queryCalls++
 	switch {
 	case strings.Contains(query, "COALESCE(agent_role") && len(args) >= 1:
 		role, ok := m.roles[fmt.Sprint(args[0].Value)]
@@ -724,6 +730,7 @@ func (m *stopStampMockDB) QueryContext(_ context.Context, query string, args []d
 func (m *stopStampMockDB) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.execCalls++
 	if strings.Contains(query, "INTO read_ledger") && len(args) >= 3 {
 		key := fmt.Sprintf("%v|%v|%v", args[0].Value, args[1].Value, args[2].Value)
 		m.sentinels[key] = true
@@ -873,5 +880,177 @@ func TestStopHookAuditSubagentBypassAndWriteDedup(t *testing.T) {
 	dFile2 := runStopHookDecision(t, context.Background(), Deps{}, home, dir, HookInput{ConversationID: "conv-file-main"})
 	if dFile2.Decision != "allow" {
 		t.Fatalf("main fallback 2nd Stop = %+v, want allow", dFile2)
+	}
+}
+
+func writeLiveDriftStampForStopTest(t *testing.T, dir string) {
+	t.Helper()
+	headSHA := strings.Repeat("a", 40)
+	refsDir := filepath.Join(dir, ".git", "refs", "heads")
+	if err := os.MkdirAll(refsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(refsDir, "main"), []byte(headSHA+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	emptyIdx := []byte{'D', 'I', 'R', 'C', 0, 0, 0, 2, 0, 0, 0, 0}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "index"), emptyIdx, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idxSum := sha256.Sum256(emptyIdx)
+	st := trail.IntentStamp{
+		Verdict:          "DRIFT",
+		Confidence:       "high",
+		Summary:          "other session drifted",
+		CourseCorrection: "align with plan",
+		Head:             headSHA,
+		GitIndexSHA256:   hex.EncodeToString(idxSum[:]),
+		TreeSHA256:       strings.Repeat("b", 64),
+		IntentSHA256:     strings.Repeat("c", 64),
+		UpdatedAt:        "2026-12-01T12:00:00Z",
+		UpdatedAtMS:      1796126400000,
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stampPath := filepath.Join(dir, filepath.FromSlash(trail.IntentStampRelPath))
+	if err := WriteScratchStampAtomic(stampPath, append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func makeStopTestDeps(dir, dbFile string, db *sql.DB) Deps {
+	return Deps{
+		ProjectDB: func(string) string { return dbFile },
+		OpenLedgerStore: func(string) (*Store, string, error) {
+			return &Store{SQLDB: db, CloseFn: func() error { return nil }}, dir, nil
+		},
+		RelPathInRepo: func(root, p string) string {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return ""
+			}
+			return filepath.ToSlash(rel)
+		},
+	}
+}
+
+func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
+	t.Parallel()
+	dir, dbFile := initDirtyGoRepoForStopTest(t)
+	writeLiveDriftStampForStopTest(t, dir)
+	home := t.TempDir()
+
+	mock := &stopStampMockDB{
+		roles: map[string]string{
+			"conv-worker-db":  "worker",
+			"conv-impl-db":    "implementer",
+			"conv-docs-db":    "documentation",
+			"conv-unk-db":     "unknown",
+			"conv-rev-db":     "reviewer",
+			"conv-rev-s1":     "reviewer-s1",
+			"conv-sec-s2":     "security shard 2",
+			"conv-judge-db":   "judge",
+			"conv-rev-wrote":  "reviewer",
+			"conv-rev-pend":   "reviewer",
+			"conv-rev-zero":   "reviewer",
+			"conv-rev-doc":    "reviewer",
+			"conv-main-drift": "main",
+		},
+		readRows: map[string][][3]any{
+			"conv-rev-wrote": {{filepath.Join(dir, "main.go"), int64(-1), ""}},
+			"conv-rev-pend":  {{filepath.Join(dir, "main.go"), int64(readledger.PendingLine), "post-sha"}},
+			"conv-rev-zero":  {{filepath.Join(dir, "main.go"), int64(0), ""}},
+			"conv-rev-doc":   {{filepath.Join(dir, "README.md"), int64(-1), ""}},
+			"conv-rev-ctx-w": {{filepath.Join(dir, "main.go"), int64(-1), ""}},
+		},
+	}
+	db := newStopStampMockDB(t, mock)
+	deps := makeStopTestDeps(dir, dbFile, db)
+
+	// (a) Write-capable and unknown roles MUST be nudged with [VERIFY_STAMP] via ctx and via DB.
+	for _, role := range []string{"worker", "worker-1", "implementer", "documentation", "builder", "coder", "main", "unknown"} {
+		ctx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: role, ParentConversationID: "parent-1"})
+		dec := runStopHookDecision(t, ctx, deps, home, dir, HookInput{ConversationID: "conv-ctx-write-" + role})
+		if dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("ctx role %q = %+v, want continue + [VERIFY_STAMP]", role, dec)
+		}
+	}
+	for _, convID := range []string{"conv-worker-db", "conv-impl-db", "conv-docs-db", "conv-unk-db"} {
+		dec := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: convID})
+		if dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("db role conv %q = %+v, want continue + [VERIFY_STAMP]", convID, dec)
+		}
+	}
+
+	// (b) Narrow allow-listed read-only roles (no Go edits) bypass BOTH [VERIFY_STAMP] AND [INTENT_DRIFT].
+	for _, role := range []string{"reviewer", "reviewer-s1", "security shard 2", "judge"} {
+		ctx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: role, ParentConversationID: "parent-1"})
+		dec := runStopHookDecision(t, ctx, deps, home, dir, HookInput{ConversationID: "conv-ctx-ro-" + role})
+		if dec.Decision != "allow" || strings.Contains(dec.Reason, "[VERIFY_STAMP]") || strings.Contains(dec.Reason, "[INTENT_DRIFT]") {
+			t.Errorf("ctx read-only role %q blocked despite no Go edits: %+v", role, dec)
+		}
+	}
+	for _, convID := range []string{"conv-rev-db", "conv-rev-s1", "conv-sec-s2", "conv-judge-db", "conv-rev-doc"} {
+		dec := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: convID})
+		if dec.Decision != "allow" || strings.Contains(dec.Reason, "[VERIFY_STAMP]") || strings.Contains(dec.Reason, "[INTENT_DRIFT]") {
+			t.Errorf("db read-only conv %q blocked despite no Go edits: %+v", convID, dec)
+		}
+	}
+	// Verify the live DRIFT stamp genuinely fires for a non-read-only session once verify stamp is deduplicated.
+	dMain1 := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-main-drift"})
+	if dMain1.Decision != "continue" || !strings.Contains(dMain1.Reason, "[VERIFY_STAMP]") {
+		t.Fatalf("main 1st stop = %+v, want [VERIFY_STAMP]", dMain1)
+	}
+	dMain2 := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-main-drift"})
+	if dMain2.Decision != "continue" || !strings.Contains(dMain2.Reason, "[INTENT_DRIFT]") {
+		t.Fatalf("main 2nd stop = %+v, want [INTENT_DRIFT] on live DRIFT stamp", dMain2)
+	}
+
+	// (c) A session claiming "reviewer" that recorded a write_or_edit on a dirty .go file IS nudged with [VERIFY_STAMP].
+	for _, convID := range []string{"conv-rev-wrote", "conv-rev-pend", "conv-rev-zero"} {
+		dec := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: convID})
+		if dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+			t.Errorf("db reviewer with dirty Go write (%s) = %+v, want continue + [VERIFY_STAMP]", convID, dec)
+		}
+	}
+	revCtx := withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: "reviewer", ParentConversationID: "parent-1"})
+	if dec := runStopHookDecision(t, revCtx, deps, home, dir, HookInput{ConversationID: "conv-rev-ctx-w"}); dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+		t.Errorf("ctx reviewer with dirty Go write = %+v, want continue + [VERIFY_STAMP]", dec)
+	}
+
+	// (d) Canceled ctx returns fail-open immediately without touching DB or writing stop-nudge.stamp.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mock.mu.Lock()
+	qBefore, eBefore := mock.queryCalls, mock.execCalls
+	mock.mu.Unlock()
+	if cont, reason := evaluateStopStamp(canceledCtx, deps, home, dir, HookInput{ConversationID: "conv-canceled"}); cont || reason != "" {
+		t.Errorf("evaluateStopStamp(canceledCtx) = (%v, %q), want (false, \"\")", cont, reason)
+	}
+	if cont, reason := stopIntentEvaluateVerify(canceledCtx, deps, dir, "conv-canceled"); cont || reason != "" {
+		t.Errorf("stopIntentEvaluateVerify(canceledCtx) = (%v, %q), want (false, \"\")", cont, reason)
+	}
+	if cont, reason := stopIntentEvaluateDrift(canceledCtx, deps, dir, "conv-canceled"); cont || reason != "" {
+		t.Errorf("stopIntentEvaluateDrift(canceledCtx) = (%v, %q), want (false, \"\")", cont, reason)
+	}
+	if sessionTouchedDirtyGoWithDB(canceledCtx, deps, dir, "conv-canceled", []string{"main.go"}, db) {
+		t.Errorf("sessionTouchedDirtyGoWithDB(canceledCtx) = true, want false")
+	}
+	if sessionWroteDirtyGoWithDB(canceledCtx, deps, dir, "conv-rev-wrote", []string{"main.go"}, db) {
+		t.Errorf("sessionWroteDirtyGoWithDB(canceledCtx) = true, want false")
+	}
+	if markStopNudgeOnceWithDB(canceledCtx, dir, "conv-canceled", "deadbeef", db) {
+		t.Errorf("markStopNudgeOnceWithDB(canceledCtx) = true, want false")
+	}
+	mock.mu.Lock()
+	qAfter, eAfter := mock.queryCalls, mock.execCalls
+	mock.mu.Unlock()
+	if qAfter != qBefore || eAfter != eBefore {
+		t.Errorf("canceled ctx executed DB calls: queries %d->%d, execs %d->%d", qBefore, qAfter, eBefore, eAfter)
+	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(stopNudgeStampRel))); !os.IsNotExist(err) {
+		t.Errorf("canceled ctx wrote stop-nudge.stamp unexpectedly")
 	}
 }

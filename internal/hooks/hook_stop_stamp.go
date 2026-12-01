@@ -29,7 +29,40 @@ type stopNudgeDoc struct {
 	UpdatedAt      string `json:"updatedAt"`
 }
 
+var readOnlyStopRoles = []string{
+	"reviewer",
+	"security",
+	"explorer",
+	"research",
+	"judge",
+	"dreamer",
+	"verifier",
+}
+
+func isReadOnlyStopRole(role string) bool {
+	r := strings.ToLower(strings.TrimSpace(role))
+	if r == "" {
+		return false
+	}
+	for _, base := range readOnlyStopRoles {
+		if r == base || strings.HasPrefix(r, base+"-") || strings.HasPrefix(r, base+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+func stopCtx(ctx context.Context) context.Context {
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
 func evaluateStopStamp(ctx context.Context, d Deps, home, dir string, in HookInput) (bool, string) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, ""
+	}
 	if HooksDisabledForHome(home, dir) || in.ContinuationActive || in.ExecutionNum > 0 {
 		return false, ""
 	}
@@ -47,51 +80,69 @@ func evaluateStopStamp(ctx context.Context, d Deps, home, dir string, in HookInp
 	if shouldContinue, reason := stopIntentEvaluateVerify(ctx, d, root, convID); shouldContinue {
 		return true, reason
 	}
-	return stopIntentEvaluateDrift(d, root, convID)
+	return stopIntentEvaluateDrift(ctx, d, root, convID)
 }
 
 func stopIntentEvaluateVerify(ctx context.Context, d Deps, root, convID string) (bool, string) {
-	ctxRole := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName)
-	if IsAuditSubagentRole(ctxRole) {
+	if ctx != nil && ctx.Err() != nil {
 		return false, ""
 	}
 	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
 	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
 		return false, ""
 	}
-	db, closeDB := stopIntentOpenLedgerDB(d, root)
-	defer closeDB()
-	if !IsBuilderSubagentRole(ctxRole) && IsAuditSubagentRole(stopSessionRoleFromDB(ctx, db, convID)) {
+	if ctx != nil && ctx.Err() != nil {
 		return false, ""
 	}
-	if !sessionTouchedDirtyGoWithDB(d, root, convID, state.DirtyGo, db) || !markStopNudgeOnceWithDB(root, convID, state.TreeSHA256, db) {
+	db, closeDB := stopIntentOpenLedgerDB(d, root)
+	defer closeDB()
+	role := stopEffectiveRole(ctx, db, convID)
+	if ctx != nil && ctx.Err() != nil {
+		return false, ""
+	}
+	if !stopSessionRequiresVerify(ctx, d, root, convID, role, state.DirtyGo, db) {
+		return false, ""
+	}
+	if !markStopNudgeOnceWithDB(ctx, root, convID, state.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatVerifyStampReason(state.DirtyGo, state.TreeSHA256)
 }
 
-func stopSessionRoleFromDB(ctx context.Context, db *sql.DB, convID string) string {
-	if db == nil || convID == "" || convID == "_default" {
-		return ""
+func stopEffectiveRole(ctx context.Context, db *sql.DB, convID string) string {
+	if role := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName); role != "" {
+		return role
 	}
-	if ctx != nil && ctx.Err() != nil {
+	return stopSessionRoleFromDB(ctx, db, convID)
+}
+
+func stopSessionRequiresVerify(ctx context.Context, d Deps, root, convID, role string, dirtyGo []string, db *sql.DB) bool {
+	if isReadOnlyStopRole(role) {
+		return sessionWroteDirtyGoWithDB(ctx, d, root, convID, dirtyGo, db)
+	}
+	return sessionTouchedDirtyGoWithDB(ctx, d, root, convID, dirtyGo, db)
+}
+
+func stopSessionRoleFromDB(ctx context.Context, db *sql.DB, convID string) string {
+	if db == nil || convID == "" || convID == "_default" || (ctx != nil && ctx.Err() != nil) {
 		return ""
 	}
 	const q = `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`
 	var role string
-	var err error
-	if ctx != nil {
-		err = db.QueryRowContext(ctx, q, convID).Scan(&role)
-	} else {
-		err = db.QueryRow(q, convID).Scan(&role)
-	}
-	if err != nil {
+	if err := db.QueryRowContext(stopCtx(ctx), q, convID).Scan(&role); err != nil {
 		return ""
 	}
 	return strings.TrimSpace(role)
 }
 
-func stopIntentEvaluateDrift(d Deps, root, convID string) (bool, string) {
+func stopIntentEvaluateDrift(ctx context.Context, d Deps, root, convID string) (bool, string) {
+	if ctx != nil && ctx.Err() != nil {
+		return false, ""
+	}
+	ctxRole := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName)
+	if isReadOnlyStopRole(ctxRole) {
+		return false, ""
+	}
 	st, err := trail.ReadIntentStamp(root)
 	if err != nil {
 		return false, ""
@@ -102,7 +153,10 @@ func stopIntentEvaluateDrift(d Deps, root, convID string) (bool, string) {
 	}
 	db, closeDB := stopIntentOpenLedgerDB(d, root)
 	defer closeDB()
-	if !isIntentStampLiveForSession(context.Background(), root, st, db, convID) || !markStopNudgeOnceWithDB(root, convID, "intent:"+st.TreeSHA256, db) {
+	if ctxRole == "" && isReadOnlyStopRole(stopSessionRoleFromDB(ctx, db, convID)) {
+		return false, ""
+	}
+	if !isIntentStampLiveForSession(ctx, root, st, db, convID) || !markStopNudgeOnceWithDB(ctx, root, convID, "intent:"+st.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatIntentDriftStopReason(st)
@@ -172,42 +226,88 @@ func formatVerifyStampReason(dirtyGo []string, treeSHA string) string {
 		strings.Join(sample, ", "), extra, VerifyStampRelPath, shortHash)
 }
 
-func sessionTouchedDirtyGoWithDB(d Deps, root, convID string, dirtyGo []string, db *sql.DB) bool {
-	if db == nil {
-		return true
-	}
-	var total int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM read_ledger`).Scan(&total); err != nil || total == 0 {
-		return true
-	}
+func stopDirtySet(dirtyGo []string) map[string]bool {
 	dirty := make(map[string]bool, len(dirtyGo))
 	for _, rel := range dirtyGo {
 		dirty[rel] = true
 	}
-	rows, err := db.Query(`SELECT resolved_path, start_line, sha256 FROM read_ledger WHERE conversation_id = ?`, convID)
+	return dirty
+}
+
+func stopRelPath(d Deps, root, resolved string) string {
+	if d.RelPathInRepo != nil {
+		return d.RelPathInRepo(root, resolved)
+	}
+	return readledger.RelDisplayPath(root, resolved)
+}
+
+func isLedgerWriteRow(startLine int, sha string) bool {
+	return startLine == -1 || startLine == readledger.PendingLine || (startLine == 0 && sha == "")
+}
+
+func scanStopLedgerRows(ctx context.Context, db *sql.DB, convID string, match func(resolved, sha string, startLine int) bool) (bool, bool) {
+	rows, err := db.QueryContext(stopCtx(ctx), `SELECT resolved_path, start_line, sha256 FROM read_ledger WHERE conversation_id = ?`, convID)
 	if err != nil {
-		return true
+		return false, false
 	}
 	defer rows.Close()
 	for rows.Next() {
+		if ctx != nil && ctx.Err() != nil {
+			return false, false
+		}
 		var resolved, sha string
 		var startLine int
 		if rows.Scan(&resolved, &startLine, &sha) != nil {
 			continue
 		}
-		if ledgerRowTouchedDirty(d, root, resolved, sha, startLine, dirty) {
-			return true
+		if match(resolved, sha, startLine) {
+			return true, true
 		}
 	}
-	return false
+	return false, true
+}
+
+func sessionWroteDirtyGoWithDB(ctx context.Context, d Deps, root, convID string, dirtyGo []string, db *sql.DB) bool {
+	if db == nil || (ctx != nil && ctx.Err() != nil) {
+		return false
+	}
+	dirty := stopDirtySet(dirtyGo)
+	matched, _ := scanStopLedgerRows(ctx, db, convID, func(resolved, sha string, startLine int) bool {
+		return dirty[stopRelPath(d, root, resolved)] && isLedgerWriteRow(startLine, sha)
+	})
+	return matched
+}
+
+func sessionTouchedDirtyGoWithDB(ctx context.Context, d Deps, root, convID string, dirtyGo []string, db *sql.DB) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if db == nil {
+		return true
+	}
+	var total int
+	if err := db.QueryRowContext(stopCtx(ctx), `SELECT COUNT(*) FROM read_ledger`).Scan(&total); err != nil {
+		return ctx == nil || ctx.Err() == nil
+	}
+	if total == 0 {
+		return true
+	}
+	dirty := stopDirtySet(dirtyGo)
+	matched, ok := scanStopLedgerRows(ctx, db, convID, func(resolved, sha string, startLine int) bool {
+		return ledgerRowTouchedDirty(d, root, resolved, sha, startLine, dirty)
+	})
+	if !ok {
+		return ctx == nil || ctx.Err() == nil
+	}
+	return matched
 }
 
 func ledgerRowTouchedDirty(d Deps, root, resolved, sha string, startLine int, dirty map[string]bool) bool {
-	rel := d.RelPathInRepo(root, resolved)
+	rel := stopRelPath(d, root, resolved)
 	if !dirty[rel] {
 		return false
 	}
-	if startLine == -1 || (startLine == 0 && sha == "") {
+	if isLedgerWriteRow(startLine, sha) {
 		return true
 	}
 	if sha == "" {
@@ -223,18 +323,55 @@ func isNormalStopTermination(reason string) bool {
 	return trimmed == "" || trimmed == "NO_TOOL_CALL"
 }
 
-func markStopNudgeInDB(db *sql.DB, convID, treeSHA string) bool {
-	genID, turnCount := readledger.CurrentGeneration(db, convID)
+func stopQueryGeneration(ctx context.Context, db *sql.DB, convID string) (int, int) {
+	var genID, turnCount int
+	if err := db.QueryRowContext(stopCtx(ctx), `SELECT generation_id, turn_count FROM session_meta WHERE conversation_id = ?`, convID).Scan(&genID, &turnCount); err != nil {
+		return 0, 1
+	}
+	return genID, max(1, turnCount)
+}
+
+func markStopNudgeInDB(ctx context.Context, db *sql.DB, convID, treeSHA string) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	if db == nil || convID == "" {
+		return true
+	}
 	short := strings.ToLower(strings.TrimSpace(treeSHA))
 	if len(short) > 16 {
 		short = short[:16]
 	}
-	return MarkSessionSentinelOnce(db, convID, genID, turnCount, "stop_verify:"+short)
+	sentinel := "stop_verify:" + short
+	genID, turnCount := stopQueryGeneration(ctx, db, convID)
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	qctx := stopCtx(ctx)
+	var exists int
+	if err := db.QueryRowContext(qctx,
+		`SELECT 1 FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line = ? LIMIT 1`,
+		convID, genID, sentinel, hookDedupSentinelLine,
+	).Scan(&exists); err == nil {
+		return false
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
+	_, _ = db.ExecContext(qctx,
+		`INSERT OR IGNORE INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at)
+		 VALUES (?, ?, ?, ?, ?, '', ?, 1, ?)`,
+		convID, genID, sentinel, hookDedupSentinelLine, hookDedupSentinelLine, max(1, turnCount), time.Now().Unix(),
+	)
+	return ctx == nil || ctx.Err() == nil
 }
 
-func markStopNudgeOnceWithDB(root, convID, treeSHA string, db *sql.DB) bool {
+func markStopNudgeOnceWithDB(ctx context.Context, root, convID, treeSHA string, db *sql.DB) bool {
+	if ctx != nil && ctx.Err() != nil {
+		return false
+	}
 	if db != nil {
-		return markStopNudgeInDB(db, convID, treeSHA)
+		return markStopNudgeInDB(ctx, db, convID, treeSHA)
 	}
 	nudgePath := filepath.Join(root, filepath.FromSlash(stopNudgeStampRel))
 	if data, ok := readSmallRegularFile(nudgePath, maxVerifyStampBytes); ok {
@@ -242,6 +379,9 @@ func markStopNudgeOnceWithDB(root, convID, treeSHA string, db *sql.DB) bool {
 		if json.Unmarshal(data, &prev) == nil && prev.ConversationID == convID && strings.EqualFold(prev.TreeSHA256, treeSHA) {
 			return false
 		}
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return false
 	}
 	payload, err := json.Marshal(stopNudgeDoc{
 		ConversationID: convID,

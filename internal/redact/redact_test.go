@@ -722,3 +722,112 @@ func TestRedactOrphanPEMCloseValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactJSONLEscapedOrphanFooterBeforeRawOpen(t *testing.T) {
+	t.Parallel()
+	ro := pemMarker("BEGIN", "RSA PRI"+"VATE KEY")
+	re := pemMarker("END", "RSA PRI"+"VATE KEY")
+	b64 := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	escDash := `\u002d----` + "END RSA PRI" + "VATE KEY-----"
+	escCert := `\u002d----` + "END CERTI" + "FICATE-----"
+	escPriv := "---" + "--END RSA PRI" + `\u0056` + "ATE KEY-----"
+
+	cases := []struct {
+		name string
+		mid  string
+	}{
+		{"escaped-dash-in-json", `{"t":"` + escDash + `\n` + ro + `"}`},
+		{"escaped-cert-dash-in-json", `{"t":"` + escCert + `\n` + ro + `"}`},
+		{"escaped-priv-in-json", `{"t":"` + escPriv + `\n` + ro + `"}`},
+		{"escaped-dash-before-unquoted-open", `{"t":"` + escDash + `"} ` + ro},
+		{"escaped-cert-dash-before-unquoted-open", `{"t":"` + escCert + `"} ` + ro},
+		{"escaped-priv-before-unquoted-open", `{"t":"` + escPriv + `"} ` + ro},
+	}
+	for _, tc := range cases {
+		in := strings.Join([]string{
+			`{"ok":"before"}`,
+			`{"t":"` + b64 + `"}`,
+			tc.mid,
+			`{"t":"SECONDKEYBODY"}`,
+			`{"t":"` + re + `"}`,
+			`{"ok":"after"}`,
+			"",
+		}, "\n")
+		got := RedactJSONL(in)
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != `{"ok":"before"}` || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(got, b64) || strings.Contains(got, "SECONDKEYBODY") {
+			t.Errorf("%s: leaked or corrupted output: %q", tc.name, ls)
+		}
+	}
+}
+
+func TestRedactOrphanPEMBenignMetadataAndPGPShortTail(t *testing.T) {
+	t.Parallel()
+	re := pemMarker("END", "RSA PRI"+"VATE KEY")
+	pe := pemMarker("END", "PGP PRI"+"VATE KEY BLOCK")
+	b64 := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+
+	// Benign JSONL metadata lines above an orphan footer must NOT be redacted.
+	benignLines := []string{
+		`{"path":"/home/kesokaj/Workspace/fyr/internal/conversations"}`,
+		`{"route":"api/v1/users"}`,
+		`{"date":"2026/12/01"}`,
+		`{"expr":"foo+bar"}`,
+		`{"id":"Ab12Cd34","event":"PreInvocationHook","path":"/home/kesokaj/Workspace/fyr/internal/conversations","text":"Normal prose line"}`,
+		`{"route":"api/v1/users","date":"2026/12/01","expr":"foo+bar","note":"Benign summary"}`,
+	}
+	for _, benign := range benignLines {
+		in := `{"ok":"top"}` + "\n" + benign + "\n" + `{"t":"` + re + `"}` + "\n" + `{"ok":"after"}` + "\n"
+		got := RedactJSONL(in)
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 4 || ls[0] != `{"ok":"top"}` || ls[1] != benign || ls[3] != `{"ok":"after"}` || !json.Valid([]byte(ls[2])) {
+			t.Errorf("benign metadata %q over-redacted: %q", benign, ls)
+		}
+	}
+
+	// Legitimate short base64 final tail preceded by a real PEM body line MUST still be redacted.
+	shortTailIn := strings.Join([]string{
+		`{"ok":"before"}`,
+		`{"t":"` + b64 + `"}`,
+		`{"t":"wxyz"}`,
+		`{"t":"` + re + `"}`,
+		`{"ok":"after"}`,
+		"",
+	}, "\n")
+	shortTailOut := RedactJSONL(shortTailIn)
+	lsShort := strings.Split(strings.TrimSuffix(shortTailOut, "\n"), "\n")
+	if len(lsShort) != 3 || lsShort[0] != `{"ok":"before"}` || lsShort[2] != `{"ok":"after"}` || strings.Contains(shortTailOut, b64) || strings.Contains(shortTailOut, "wxyz") {
+		t.Errorf("legitimate short tail failed: %q", lsShort)
+	}
+
+	// Leading '/' base64 with '=' padding and multi-class entropy is still redacted.
+	slashB64 := "/9j/4AAQSkZJRgABAQ=="
+	slashIn := `{"ok":"before"}` + "\n" + `{"t":"` + slashB64 + `"}` + "\n" + `{"t":"` + re + `"}` + "\n" + `{"ok":"after"}` + "\n"
+	slashOut := RedactJSONL(slashIn)
+	if strings.Contains(slashOut, slashB64) || !strings.Contains(slashOut, `{"ok":"before"}`) {
+		t.Errorf("leading-slash padded base64 leaked: %q", slashOut)
+	}
+
+	// Multiline JSON value with short tail immediately before PGP checksum (=xxxx) keeps lookback intact.
+	for _, tc := range []struct {
+		name string
+		val  string
+	}{
+		{"body-shorttail-pgp", `MIIEpAIBAAKCAQEA/aBcDeFg\nwxyz\n=Ab12`},
+		{"shorttail-pgp", `wxyz\n=Ab12`},
+	} {
+		in := strings.Join([]string{
+			`{"ok":"before"}`,
+			`{"t":"` + b64 + `"}`,
+			`{"t":"` + tc.val + `"}`,
+			`{"t":"` + pe + `"}`,
+			`{"ok":"after"}`,
+			"",
+		}, "\n")
+		got := RedactJSONL(in)
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != `{"ok":"before"}` || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(got, b64) || strings.Contains(got, "wxyz") {
+			t.Errorf("%s: multiline PGP lookback halted early: %q", tc.name, ls)
+		}
+	}
+}
