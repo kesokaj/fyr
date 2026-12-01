@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 19:03 · [release] Released v9.18.2 — Wave 2 redact split, conversations refresh, and hook/workflow hardening (CHANGE-2026-12-01-1903-release-v9-18-2)
 - 18:01 · [dream] queued 4 proposals (use python3 -b when running repo python scripts and probes) (PROPOSAL-2026-12-01-1801-dream-project-use-python3-b-when-running-repo-py)
 - 17:44 · [session] Handoff — 2026-12-01 — Post-v9.18.1 Wave 2 Swarm Complete (HANDOFF-2026-12-01-1744-handoff-2026-12-01-post-v9-18-1-wave-2-swarm-com)
 - 17:30 · [proposal] applied:a0aaa4c0: Check Checkpoint and Cold-reader boxes for who: owners and verify:/expect: clauses in fyr-feature (PROPOSAL-2026-12-01-1310-dream-harness-check-checkpoint-and-cold-reader-b)

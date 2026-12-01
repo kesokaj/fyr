@@ -13,6 +13,12 @@
 ## Backlog
 
 - 2026-12-01 — Implement Wave 2 pure-Go `±2`-line symbol citation verification in `internal/check/` (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8, `ADR-542`).
+- 2026-12-01 — Stop-hook DB-error fallback & sentinel dedup cleanup: fall back to file-stamp + log telemetry on ledger DB error in `markStopNudgeOnceWithDB` (`internal/hooks/hook_stop_stamp.go:365-376`) and drop post-`Exec` `ctx.Err()` check in `MarkSessionSentinelOnceCtx` (`internal/hooks/hook_dedup.go:18-44`) (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #1).
+- 2026-12-01 — Gate `retNeedsPrePartitionIngest` (`internal/conversations/policy.go:55-83`) to ignore protected conversations (`retSafetyReason`) so stale empty-`updateTime` protected threads do not over-trigger `RunIngest` (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #2).
+- 2026-12-01 — `fyr-audit` `validate_audit.py` parity & redaction cleanup: restore optional `preflight-summary.json` `repo_root` compatibility for older `--reaudit` state dirs (or document tightening in `references/schemas.md`), include `warnings`/`counts` on invalid `--home` JSON output, share one `_expand_tilde` helper across `--home`/`--root`/`repo_root`, and redact validation error payloads (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #3).
+- 2026-12-01 — Workflow test & loader cleanup: clarify `assertPythonWorkflowHomeParity`, gate `assertGoFyrHomeParity` `go build` on `-short` or reuse a built binary (`workflows_edges_test.go`), harmonize `_load_workflow_lib` across `phase_loop.py`/`preflight_gate.py`, and document dotfiles-`$HOME` git exclusion in `fyr_workflow_lib` (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #4).
+- 2026-12-01 — Stabilize timing-sensitive `TestRunHookPreInvocationAutoInitsUnindexedDir` (`internal/search/hook_test.go:493-520`) against concurrent CPU-load deadline expiry (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #5).
+- 2026-12-01 — Docs, modularity & sanitizer polish: split `internal/hooks/hook_stop_stamp.go` (`447` LOC) when next touched; document `readOnlyStopRoles` suffix grammar + no-DB fail-open matrix in `TDD.md:92`, verify `PREVENT` value in `skills/terraform/references/resources-gcp.md:105`, document `audit_parallel.py` `home_error` key, and strip zero-width chars (`U+200B–U+200D`, `U+FEFF`) in `internal/trail/todo_log.go:535-554` (`left: operator`, source: `REVIEW-2026-12-01-1902-preflight-v9-18-2` #6).
 
 ## Auto / Proposals
 
