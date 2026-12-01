@@ -159,7 +159,7 @@ def _read_redact_file_bytes(raw_path: Path, label: str) -> tuple[bytes | None, s
   sym_err = reject_symlink_components(raw_path)
   if sym_err:
     return None, sym_err
-  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+  flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
   try:
     fd = os.open(str(raw_path), flags)
   except OSError as exc:
@@ -239,8 +239,8 @@ def _discover_git_filter_overrides(
     git_bin: str, cwd: Path, env: dict[str, str], timeout: int
 ) -> tuple[list[str] | None, int, str]:
   cfg_cmd = [
-      git_bin, "--no-optional-locks", "config", "--local", "--includes",
-      "--name-only", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$",
+      git_bin, "--no-optional-locks", "config", "--includes",
+      "--name-only", "-z", "--get-regexp", r"^filter\..*\.(clean|smudge|process)$",
   ]
   try:
     proc = subprocess.run(
@@ -260,8 +260,8 @@ def _discover_git_filter_overrides(
   overrides: list[str] = []
   seen_keys: set[str] = set()
   seen_prefixes: set[str] = set()
-  for key in (line.strip() for line in proc.stdout.splitlines() if line.strip()):
-    if "=" in key or "\x00" in key:
+  for key in (entry.strip() for entry in proc.stdout.split("\x00") if entry.strip()):
+    if "=" in key or "\n" in key or "\r" in key:
       return None, 128, f"Refusing unsafe git filter config key: {key!r}"
     if key not in seen_keys:
       seen_keys.add(key)
@@ -303,6 +303,7 @@ def git_run(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, st
       "-c", "log.showSignature=false",
       "-c", "core.pager=cat",
       "-c", "status.submoduleSummary=false",
+      "-c", "diff.ignoreSubmodules=all",
       *filter_overrides,
       *safe_args,
   ]

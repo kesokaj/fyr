@@ -1060,7 +1060,7 @@ func testFyrAuditGitFilterNeutralized(t *testing.T, scriptDir string) {
 	cleanMarker := filepath.Join(markerDir, "filter-clean-ran")
 	cleanEnv := envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR")
 
-	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("* filter=evil\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("*.go filter=evil\nREADME.md filter=evilwt\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runGit := func(args ...string) string {
@@ -1073,20 +1073,29 @@ func testFyrAuditGitFilterNeutralized(t *testing.T, scriptDir string) {
 		return strings.TrimSpace(string(out))
 	}
 	runGit("add", ".gitattributes")
-	runGit("commit", "-q", "-m", "add gitattributes filter")
+	runGit("commit", "-q", "-m", "add gitattributes filters")
 	sha := runGit("rev-parse", "HEAD")
 	runGit("config", "filter.evil.clean", fmt.Sprintf("touch %q; cat", cleanMarker))
 	runGit("config", "filter.evil.required", "true")
+	wtMarker := filepath.Join(markerDir, "filter-wt-clean-ran")
+	runGit("config", "extensions.worktreeConfig", "true")
+	runGit("config", "--worktree", "filter.evilwt.clean", fmt.Sprintf("touch %q; cat", wtMarker))
+	runGit("config", "--worktree", "filter.evilwt.required", "true")
 
-	// Make a tracked file stat-dirty so git status/diff inspects content via clean filter unless neutralized.
+	// Make tracked files stat-dirty so git status/diff inspects content via clean filters unless neutralized.
 	oldTime := time.Now().Add(-2 * time.Hour)
-	if err := os.Chtimes(filepath.Join(repo, "pkg", "sample.go"), oldTime, oldTime); err != nil {
-		t.Fatal(err)
+	for _, rel := range []string{filepath.Join("pkg", "sample.go"), "README.md"} {
+		if err := os.Chtimes(filepath.Join(repo, rel), oldTime, oldTime); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
 	if _, err := os.Stat(cleanMarker); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("malicious git filter.evil.clean executed during preflight_scan.py!")
+	}
+	if _, err := os.Stat(wtMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("malicious worktree git filter.evilwt.clean executed during preflight_scan.py!")
 	}
 	out, errs, code := runPyAudit(t, cleanEnv, "", filepath.Join(scriptDir, "validate_audit.py"),
 		"--root", repo, "--home", tmpHome, "--state-dir", stateDir)
@@ -1095,6 +1104,9 @@ func testFyrAuditGitFilterNeutralized(t *testing.T, scriptDir string) {
 	}
 	if _, err := os.Stat(cleanMarker); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("malicious git filter.evil.clean executed during validate_audit.py!")
+	}
+	if _, err := os.Stat(wtMarker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("malicious worktree git filter.evilwt.clean executed during validate_audit.py!")
 	}
 
 	// Repo-local git binary on PATH must be refused (exit 2 / 127), never executed.

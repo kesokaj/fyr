@@ -81,6 +81,7 @@ GIT_SAFE_FLAGS = [
     "-c", "core.hooksPath=/dev/null",
     "-c", "log.showSignature=false",
     "-c", "status.submoduleSummary=false",
+    "-c", "diff.ignoreSubmodules=all",
 ]
 GIT_FILTER_KEY_RE = r"^filter\..*\.(clean|smudge|process)$"
 MAX_REDACT_FILE_BYTES = 64 * 1024
@@ -230,9 +231,9 @@ def discover_git_filter_overrides(
           git_bin,
           "--no-optional-locks",
           "config",
-          "--local",
           "--includes",
           "--name-only",
+          "-z",
           "--get-regexp",
           GIT_FILTER_KEY_RE,
       ],
@@ -245,8 +246,15 @@ def discover_git_filter_overrides(
   if rc != 0:
     return [], f"git filter config discovery failed (rc={rc}): {err.strip()}"
   overrides: list[str] = []
-  for key in sorted(set(k.strip() for k in out.splitlines() if k.strip())):
+  seen_prefixes: set[str] = set()
+  for key in sorted(set(k.strip() for k in out.split("\x00") if k.strip())):
+    if "=" in key or "\n" in key or "\r" in key:
+      return [], f"Refusing unsafe git filter config key: {key!r}"
     overrides.extend(["-c", f"{key}="])
+    prefix = key.rsplit(".", 1)[0]
+    if prefix not in seen_prefixes:
+      seen_prefixes.add(prefix)
+      overrides.extend(["-c", f"{prefix}.required=false"])
   return overrides, None
 
 

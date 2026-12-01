@@ -581,7 +581,7 @@ def scan_state_dir_redaction(
         continue
       in_pyc = rel == "pyc" or rel.startswith("pyc/")
       if has_nul:
-        if in_pyc:
+        if in_pyc and fpath.suffix.lower() == ".pyc":
           continue
         if not _is_core_audit_file(rel, fpath.suffix.lower()):
           errors.append(f"Unexpected binary file inside state_dir: {rel}")

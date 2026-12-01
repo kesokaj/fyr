@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -225,11 +226,16 @@ def _is_within(path, root):
 def _detect_git_top(root):
     if not root or not os.path.isdir(root):
         return ""
+    git_bin = shutil.which("git")
+    if not git_bin or _is_within(git_bin, root):
+        return ""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     cmd = [
-        "git", "--no-optional-locks",
+        git_bin, "--no-optional-locks",
         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
         "rev-parse", "--show-toplevel",
     ]
@@ -241,7 +247,8 @@ def _detect_git_top(root):
 
 def _check_home_confinement(state_real, base_home, allow_audit_subdir):
     home_real = os.path.realpath(base_home)
-    fyr_cfg = os.path.realpath(os.path.join(home_real, ".config", "fyr"))
+    raw_fyr_cfg = os.path.join(home_real, ".config", "fyr")
+    fyr_cfg = os.path.realpath(raw_fyr_cfg)
     gemini_dir = os.path.realpath(os.path.join(home_real, ".gemini"))
     old_cfg = os.path.realpath(os.path.join(home_real, ".config", "sh-agent"))
     if any(_is_within(p, state_real) for p in (home_real, fyr_cfg, gemini_dir, old_cfg)):
@@ -249,7 +256,7 @@ def _check_home_confinement(state_real, base_home, allow_audit_subdir):
     if _is_within(state_real, gemini_dir) or _is_within(state_real, old_cfg):
         return False
     if _is_within(state_real, fyr_cfg):
-        if not allow_audit_subdir:
+        if not allow_audit_subdir or os.path.islink(raw_fyr_cfg):
             return False
         raw_audit = os.path.join(home_real, ".config", "fyr", "audit")
         if os.path.islink(raw_audit) or os.path.islink(os.path.join(fyr_cfg, "audit")):
@@ -716,7 +723,7 @@ explicit_home_raw = (
     raw_fyr_home if (raw_fyr_home and not raw_fyr_home.startswith("-"))
     else (raw_arg_home if (raw_arg_home and not raw_arg_home.startswith("-")) else "")
 )
-if explicit_home_raw and not str(wf_args.get("fyr_home") or "").strip():
+if explicit_home_raw and (not raw_fyr_home or raw_fyr_home.startswith("-")):
     wf_args["fyr_home"] = explicit_home_raw
 scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_slug(args.get("date"), "today")
 raw_project_root = str(args.get("project_root") or args.get("cwd") or "").strip()

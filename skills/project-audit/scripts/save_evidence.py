@@ -39,6 +39,7 @@ GIT_SAFE_FLAGS = [
     "-c", "core.hooksPath=/dev/null",
     "-c", "log.showSignature=false",
     "-c", "status.submoduleSummary=false",
+    "-c", "diff.ignoreSubmodules=all",
 ]
 MAX_REDACT_FILE_BYTES = 64 * 1024
 MAX_REDACT_LINES = 200
