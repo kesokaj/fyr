@@ -25,6 +25,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [harness/proposal] Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
+- 2026-12-01 · [harness/proposal] Fix SessionDigest parser leaking tool headers and User-Agent strings (PROPOSAL-2026-12-01-0807-auto-harness-fix-sessiondigest-parser-leaking-to)
 - 2026-12-01 · [project/proposal] Harden secret redaction across tail truncation, lowercasing, and todo_sync (PROPOSAL-2026-12-01-0411-auto-project-harden-secret-redaction-across-tail)
 - 2026-12-01 · [project/proposal] Fix SessionDigest request, outcome, and zero-failure error extraction (PROPOSAL-2026-12-01-0411-auto-project-fix-sessiondigest-request-outcome-a)
 - 2026-12-01 · [project/proposal] Exempt read-only subagents from dirty-tree stop blocks and prevent retry bypass (PROPOSAL-2026-12-01-0411-auto-project-exempt-read-only-subagents-from-dir)

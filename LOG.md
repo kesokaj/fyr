@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 08:07 · [auto] queued Remediate persistent structural regression in large files and co-edits (PROPOSAL-2026-12-01-0807-auto-harness-remediate-persistent-structural-reg)
 - 04:11 · [auto] queued Enforce pre-knee compaction checkpoints and tighter subagent scope (PROPOSAL-2026-12-01-0411-auto-harness-enforce-pre-knee-compaction-checkpo)
 - 01:27 · [session] Handoff — 2026-12-01 — Dual-Track Audit Upgrade Complete (ADR-542) (HANDOFF-2026-12-01-0122-dual-track-audit-upgrade-complete)
 - 00:08 · [auto] queued Standardize non-shell home directory expansion in subprocess callers (PROPOSAL-2026-12-01-0008-auto-project-standardize-non-shell-home-director)
