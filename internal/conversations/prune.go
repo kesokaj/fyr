@@ -176,11 +176,11 @@ func (p *retPruner) run(ctx context.Context) (PruneSummary, error) {
 
 	archAfter, _ := ParseSpan(p.cfg.ArchiveAfter)
 	delAfter, _ := ParseSpan(p.cfg.DeleteAfter)
+	p.rs = retPrepareReadiness(p.o, top, p.now, &p.sum)
 	s1, s2 := retPartitionCandidates(p.o, top, p.now, p.currentRootID, archAfter, delAfter, &p.sum)
-	r1, r2, rs := retFilterReady(p.o, s1, s2, &p.sum)
-	p.rs = rs
+	r1, r2 := retFilterReady(p.o, s1, s2, &p.rs, &p.sum)
 
-	if !rs.abortedCorrupt {
+	if !p.rs.abortedCorrupt {
 		p.runStage1(ctx, r1)
 		p.runStage2(ctx, r2)
 		if delAfter > 0 && p.o.Store != nil {

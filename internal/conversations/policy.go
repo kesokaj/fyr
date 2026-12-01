@@ -45,6 +45,18 @@ func retHasEmptyUpdateTime(c Conversation) bool {
 	return strings.TrimSpace(c.State.UpdateTime) == ""
 }
 
+func retAnyValidEmptyUpdateTime(top []Conversation, now time.Time) bool {
+	for _, c := range top {
+		if ValidateConvID(c.ID) != nil || !retHasEmptyUpdateTime(c) {
+			continue
+		}
+		if _, ok := retParseUpdateTime(c.Metadata.CreateTime, now); ok {
+			return true
+		}
+	}
+	return false
+}
+
 func retEffectiveUpdateTime(home string, c Conversation, now time.Time, store ReadinessStore) (time.Time, bool) {
 	if !retHasEmptyUpdateTime(c) {
 		return retParseUpdateTime(c.State.UpdateTime, now)

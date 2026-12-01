@@ -18,44 +18,67 @@ type ReadinessStore interface {
 }
 
 type retReadinessState struct {
-	autoOn          bool
-	abortedCorrupt  bool
-	ingestAttempted bool
-	ingestErr       error
+	autoOn            bool
+	abortedCorrupt    bool
+	autoConfigCorrupt bool
+	ingestAttempted   bool
+	ingestErr         error
+}
+
+func retPrepareReadiness(
+	o PruneOptions,
+	top []Conversation,
+	now time.Time,
+	sum *PruneSummary,
+) retReadinessState {
+	var rs retReadinessState
+	if o.Force && !o.FromHook {
+		return rs
+	}
+	if o.Store == nil {
+		sum.addError("readiness store is required without --force")
+		rs.abortedCorrupt = true
+		return rs
+	}
+	autoOn, err := o.Store.AutoEnabled(o.Home)
+	if err != nil {
+		rs.abortedCorrupt = true
+		rs.autoConfigCorrupt = true
+		sum.addError(fmt.Sprintf("auto config: %v", err))
+		return rs
+	}
+	rs.autoOn = autoOn
+	if !o.DryRun && retAnyValidEmptyUpdateTime(top, now) {
+		retEnsureIngestOnce(o.Home, o.Store, &rs, sum)
+	}
+	return rs
 }
 
 func retFilterReady(
 	o PruneOptions,
 	stage1, stage2 []retCandidate,
+	rs *retReadinessState,
 	sum *PruneSummary,
-) ([]retCandidate, []retCandidate, retReadinessState) {
-	var rs retReadinessState
+) ([]retCandidate, []retCandidate) {
 	if o.Force && !o.FromHook {
-		return stage1, stage2, rs
+		return stage1, stage2
 	}
-	if o.Store == nil {
-		sum.addError("readiness store is required without --force")
-		rs.abortedCorrupt = true
-		return nil, nil, rs
-	}
-	autoOn, err := o.Store.AutoEnabled(o.Home)
-	if err != nil {
-		rs.abortedCorrupt = true
-		sum.addError(fmt.Sprintf("auto config: %v", err))
-		for range len(stage1) + len(stage2) {
-			sum.addDeferred("auto-config-corrupt")
+	if rs.abortedCorrupt {
+		if rs.autoConfigCorrupt {
+			for range len(stage1) + len(stage2) {
+				sum.addDeferred("auto-config-corrupt")
+			}
 		}
-		return nil, nil, rs
+		return nil, nil
 	}
-	rs.autoOn = autoOn
-	if autoOn {
-		r1 := retFilterAutoOn(o, stage1, &rs, sum)
-		r2 := retFilterAutoOn(o, stage2, &rs, sum)
-		return r1, r2, rs
+	if rs.autoOn {
+		r1 := retFilterAutoOn(o, stage1, rs, sum)
+		r2 := retFilterAutoOn(o, stage2, rs, sum)
+		return r1, r2
 	}
-	r1 := retFilterAutoOffStage1(o, stage1, &rs, sum)
-	r2 := retFilterAutoOffStage2(o, stage2, &rs, sum)
-	return r1, r2, rs
+	r1 := retFilterAutoOffStage1(o, stage1, rs, sum)
+	r2 := retFilterAutoOffStage2(o, stage2, rs, sum)
+	return r1, r2
 }
 
 func retAnyEmptyUpdateTime(cands []retCandidate) bool {
