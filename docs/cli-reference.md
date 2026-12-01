@@ -377,6 +377,8 @@ usage: fyr conversations on [--archive-after D] [--delete-after D]
 
 #### `fyr conversations prune`
 
+Manual `fyr conversations prune` requires an active Antigravity agent shell with `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` populated.
+
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr conversations prune --dry-run` | — | print what would change, change nothing |

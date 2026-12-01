@@ -102,6 +102,58 @@ func TestCLIDocsStandaloneCheckAndDrift(t *testing.T) {
 	}
 }
 
+func TestCLIDocsConversationsPruneEnv(t *testing.T) {
+	t.Parallel()
+	checkNeedles := func(text string, need []string) []string {
+		flat := strings.Join(strings.Fields(text), " ")
+		var missing []string
+		for _, want := range need {
+			if !strings.Contains(flat, want) {
+				missing = append(missing, want)
+			}
+		}
+		return missing
+	}
+
+	helpNeed := []string{"active Antigravity agent shell", "ANTIGRAVITY_LS_ADDRESS", "ANTIGRAVITY_CSRF_TOKEN"}
+	help := verbHelp("conversations")
+	if missing := checkNeedles(help, helpNeed); len(missing) > 0 {
+		t.Errorf("conversations help text missing %v:\n%s", missing, help)
+	}
+
+	doc := renderCLIReference()
+	_, after, ok := strings.Cut(doc, "#### `fyr conversations prune`\n")
+	if !ok {
+		t.Fatal("renderCLIReference missing #### `fyr conversations prune` section")
+	}
+	pruneSec, _, _ := strings.Cut(after, "\n#### ")
+	docNeed := []string{"active Antigravity agent shell", "`ANTIGRAVITY_LS_ADDRESS`", "`ANTIGRAVITY_CSRF_TOKEN`"}
+	if missing := checkNeedles(pruneSec, docNeed); len(missing) > 0 {
+		t.Errorf("fyr conversations prune CLI reference section missing %v:\n%s", missing, pruneSec)
+	}
+	// Must-fail guard: removing the CSRF env var must be detected.
+	stripped := strings.ReplaceAll(pruneSec, "`ANTIGRAVITY_CSRF_TOKEN`", "")
+	if missing := checkNeedles(stripped, docNeed); !slices.Contains(missing, "`ANTIGRAVITY_CSRF_TOKEN`") {
+		t.Fatalf("guard failed to detect stripped CSRF env var (missing=%v)", missing)
+	}
+}
+
+func TestCLIDocsDocgenSourceNoSecretHits(t *testing.T) {
+	t.Parallel()
+	// Must-fail self-check: token-key colon assignment shape must trigger redact.Redact.
+	probe := "ANTIGRAVITY_CSRF_TOK" + "EN" + ": " + "missing=%v"
+	if redact.Redact(probe) == probe {
+		t.Fatalf("redact.Redact failed to flag token-colon shape %q", probe)
+	}
+	for _, name := range []string{"docgen_test.go", "help_text.go"} {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		assertNoRedactionHits(t, "cmd/fyr/"+name, string(b))
+	}
+}
+
 func runStandaloneCheck(t *testing.T, cliDoc string, vocab check.Vocabulary) check.Report {
 	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
@@ -293,6 +345,9 @@ func writeSubverbSection(b *strings.Builder, verb, sub string, flags map[string]
 	if verb == "auto" && sub == "sim" {
 		b.WriteString("Manage the global Self-Improvement Memory (SIM) ledger in `brain.db`.\n\n")
 		b.WriteString("```text\n" + strings.Join(simInfo.synopsis, "\n") + "\n```\n\n")
+	}
+	if verb == "conversations" && sub == "prune" {
+		b.WriteString("Manual `fyr conversations prune` requires an active Antigravity agent shell with `ANTIGRAVITY_LS_ADDRESS` and `ANTIGRAVITY_CSRF_TOKEN` populated.\n\n")
 	}
 	rows := buildFlagRows(verb, sub, sortedNonGlobalFlags(flags), flagMeta, simInfo)
 	if len(rows) == 0 {

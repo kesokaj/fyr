@@ -1,6 +1,6 @@
 ---
 name: fyr-init-project
-description: "Scaffold a fyr project (/fyr-init-project): .agents/, root docs (AGENTS/PRD/SDD/TDD/TODO), seed guides, and run fyr index."
+description: "Scaffold a fyr project (/fyr-init-project): .agents/, root docs (AGENTS/PRD/SDD/TDD/TODO/LOG), seed guides, and run fyr index."
 ---
 
 # Init Project Workflow

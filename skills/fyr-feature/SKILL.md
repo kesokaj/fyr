@@ -17,7 +17,7 @@ argument-hint: "[feature description or #issue]"
 
 Only one point waits for the operator: Step 3's **pre-build interview** (`ask_question` UI popup after recon, plan draft, and cold-reader check). Once `go` is given, build never pauses to ask — mid-build ambiguities, interface edges, and a two-round review cap (`fyr-review` Step 5) become dated `D-row`s surfaced in the **Autonomous Decisions Log**, while newly found closed-set items go to `TODO.md` `Backlog` + closing handoff `Next Steps`. Only a worker gate or safety `FAIL` stops a lead loop early.
 
-**The gate rule** (also referenced by standalone `fyr-bug` and `fyr-review` invocations): a gate holds unless the user's own words in the same turn waive it; print-mode or no-reply runs record recommended options in handoff `Next Steps` and stop before code. Full waiver and headless rules: `references/cold-reader-and-gates.md`.
+**The gate rule** (also referenced by standalone `fyr-bug` and `fyr-review` invocations): a gate holds unless the user's own words in the same turn waive it; print-mode or no-reply runs record recommended options in `TODO.md` `Backlog` and handoff `Next Steps` and stop before code. Full waiver and headless rules: `references/cold-reader-and-gates.md`.
 
 ## Step 1: Scope
 

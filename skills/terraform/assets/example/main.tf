@@ -42,6 +42,11 @@ resource "google_secret_manager_secret_version" "app" {
   secret                 = google_secret_manager_secret.app.id
   secret_data_wo         = var.app_secret
   secret_data_wo_version = "1"
+  deletion_policy        = "ABANDON" # keep prior versions enabled while canary/pinned Cloud Run revisions drain; disable out-of-band after cutover
+
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "google_secret_manager_secret_iam_member" "run_reads_app" {

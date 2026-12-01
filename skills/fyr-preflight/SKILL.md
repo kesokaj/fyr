@@ -73,7 +73,7 @@ Blocking conditions (never restate failure as success): any unmet Step 2 verific
 ## Step 6: Ship or stop
 
 - **NO-SHIP:** Stop, report blocking findings, gate report ID, and any Step 1 pre-gate commit SHA. Never override (`references/ship-procedure.md`).
-- **SHIP:** Resolve or explicitly accept non-blocking findings (`left: operator` -> `TODO.md` `Backlog` + `Next Steps`), run the bridge check (`references/ship-procedure.md`), then execute one clean release commit:
+- **SHIP:** Resolve or explicitly accept non-blocking findings (`left: operator` -> `TODO.md` `Backlog` + handoff `Next Steps`), run the bridge check (`references/ship-procedure.md`), then execute one clean release commit:
   1. Write the release entry (`date +%F-%H%M`), scratch release notes (`New features`, `Improvements and optimisation`, `Fixes`, `Other updates`, install/update), and `[release]` `LOG.md` prepend + `[operator]` remote host rows in `TODO.md` `Backlog` when applicable; print notes in chat and proceed.
   2. Bump the version only where the repo already tracks one.
   3. Re-run the Step 1 secret scan on the staged diff, commit version bump, `LOG.md`/`TODO.md` (when modified), and tracked `.agents/trail.jsonl`, and create an annotated tag on HEAD (`git tag -a <tag> -m "<tag>"`, verifying `git cat-file -t <tag> = tag` and `git rev-parse <tag>^{commit} = HEAD`).
