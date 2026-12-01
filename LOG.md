@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-02
+
+- 00:02 · [dream] queued 4 proposals (update memory-non-shell-fyr-home-tilde-expansion for v9.18.1 expandhomeflag behavior) (PROPOSAL-2026-12-02-0002-dream-project-update-memory-non-shell-fyr-home-t)
+
 ## 2026-12-01
 
 - 23:07 · [dream] queued 5 proposals (update --home and fyr_home tilde expansion memory to reflect go/python fail-closed parity) (PROPOSAL-2026-12-01-2307-dream-project-update-home-and-fyr-home-tilde-exp)

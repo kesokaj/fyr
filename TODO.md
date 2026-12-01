@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Use --body-file scratch files when record bodies mention restricted shell commands (PROPOSAL-2026-12-02-0002-dream-project-use-body-file-scratch-files-when-r)
+- 2026-12-02 · [project/memory] Update MEMORY-non-shell-fyr-home-tilde-expansion for v9.18.1 expandHomeFlag behavior (PROPOSAL-2026-12-02-0002-dream-project-update-memory-non-shell-fyr-home-t)
+- 2026-12-02 · [project/memory] Python AST checks on workflows/*.py require PyCF_ALLOW_TOP_LEVEL_AWAIT (PROPOSAL-2026-12-02-0002-dream-project-python-ast-checks-on-workflows-py)
+- 2026-12-02 · [project/memory] Proposal applied status requires a 7 to 40 hex commit SHA (PROPOSAL-2026-12-02-0002-dream-project-proposal-applied-status-requires-a)
 - 2026-12-01 · [project/memory] Update --home and fyr_home tilde expansion memory to reflect Go/Python fail-closed parity (PROPOSAL-2026-12-01-2307-dream-project-update-home-and-fyr-home-tilde-exp)
 - 2026-12-01 · [project/memory] Regenerate docs/cli-reference.md via cmd/fyr/docgen_test.go instead of hand-editing (PROPOSAL-2026-12-01-2307-dream-project-regenerate-docs-cli-reference-md-v)
 - 2026-12-01 · [project/memory] Keep paired Python twins in validate_audit.py and workflows/ in sync (PROPOSAL-2026-12-01-2307-dream-project-keep-paired-python-twins-in-valida)
