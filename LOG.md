@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 15:10 · [dream] queued 3 proposals (ensure fyr-review subagent shells prepend ~/.local/bin to path before invoking fyr) (PROPOSAL-2026-12-01-1510-dream-harness-ensure-fyr-review-subagent-shells)
 - 14:59 · [release] Released v9.18.1 — P0 fyr conversations wire-key/empty-updateTime fix (BUG-567) and Wave 1 hardening (CHANGE-2026-12-01-1459-release-v9-18-1)
 - 14:05 · [dream] queued 7 proposals (run fyr verify before dispatching pre-commit review subagents on dirty go trees) (PROPOSAL-2026-12-01-1405-dream-harness-run-fyr-verify-before-dispatching)
 - 13:29 · [proposal] applied:d74ee576: Document loopback environment requirement for fyr conversations prune (PROPOSAL-2026-11-30-1505-dream-harness-document-loopback-environment-requ)

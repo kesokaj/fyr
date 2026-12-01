@@ -24,6 +24,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] fyr record sync-todo updates only TODO.md while LOG.md is written by close, proposal-closing edits, auto, and dream (PROPOSAL-2026-12-01-1510-dream-project-fyr-record-sync-todo-updates-only)
+- 2026-12-01 · [project/memory] Close PLAN records by ticking all checklist boxes rather than passing --status to fyr record edit (PROPOSAL-2026-12-01-1510-dream-project-close-plan-records-by-ticking-all)
+- 2026-12-01 · [harness/procedure] Ensure fyr-review subagent shells prepend ~/.local/bin to PATH before invoking fyr (PROPOSAL-2026-12-01-1510-dream-harness-ensure-fyr-review-subagent-shells)
 - 2026-12-01 · [project/memory] Use symmetric Jaccard for prose memory dedup and scope-check signal index lookups (PROPOSAL-2026-12-01-1405-dream-project-use-symmetric-jaccard-for-prose-me)
 - 2026-12-01 · [project/memory] Stage new test files before fyr check validates PRD.md enforced-by pins (PROPOSAL-2026-12-01-1405-dream-project-stage-new-test-files-before-fyr-ch)
 - 2026-12-01 · [project/memory] Preserve filter-free git plumbing in internal/dream/todo_log_sync.go (PROPOSAL-2026-12-01-1405-dream-project-preserve-filter-free-git-plumbing)
