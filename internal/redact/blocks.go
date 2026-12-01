@@ -300,25 +300,32 @@ func classifyJSONLValues(vals []string) pemLineKind {
 			bestStrong = max(bestStrong, k)
 		}
 	}
-	if hasProse {
+	if !hasProse {
+		return best
+	}
+	if bestStrong != pemLineNone {
 		return bestStrong
 	}
-	return best
+	if best == pemLineShortTail || best == pemLineBase64 {
+		return pemLineShortTail
+	}
+	return pemLineNone
 }
 
 func isStrongJSONLProsePEMValue(v string) bool {
-	if strings.Contains(v, "\n") {
+	s := strings.TrimSpace(v)
+	if strings.Contains(s, "\n") {
 		return true
 	}
-	s := strings.TrimSpace(v)
 	return isPGPChecksum(s) || len(s) >= 24 || (len(s) >= 16 && strings.HasSuffix(s, "="))
 }
 
 func classifyPEMValue(v string, strictJSONL bool) pemLineKind {
-	if !strings.Contains(v, "\n") {
-		return classifyPlainLine(strings.TrimSpace(v), strictJSONL)
+	trimmed := strings.TrimRight(v, "\r\n")
+	if !strings.Contains(trimmed, "\n") {
+		return classifyPlainLine(strings.TrimSpace(trimmed), strictJSONL)
 	}
-	sub := strings.Split(strings.TrimRight(v, "\r\n"), "\n")
+	sub := strings.Split(trimmed, "\n")
 	last := len(sub) - 1
 	for last >= 0 && strings.TrimSpace(sub[last]) == "" {
 		last--
@@ -396,17 +403,27 @@ func isShortPEMBase64Tail(s string) bool {
 	if len(s) < 4 || len(s) > 76 || !isValidBase64Token(s) {
 		return false
 	}
-	if s[0] == '/' && !strings.HasSuffix(s, "=") {
-		return false
+	cl := scanBase64Classes(s)
+	if s[0] == '/' {
+		return isLeadingSlashTail(s, cl)
 	}
-	return !isSlashDateOrLowerPath(s)
+	return !isSlashDateOrLowerPath(s, cl)
 }
 
-func isSlashDateOrLowerPath(s string) bool {
-	if !strings.ContainsRune(s, '/') {
+func isLeadingSlashTail(s string, cl base64Classes) bool {
+	if cl.eq {
+		return cl.hasAlnum()
+	}
+	if !cl.upper || !cl.lower || !cl.digit {
 		return false
 	}
-	cl := scanBase64Classes(s)
+	return strings.Count(s, "/") == 1 || cl.plus || (len(s) >= 16 && hasUpperAfterLowerOrDigit(s))
+}
+
+func isSlashDateOrLowerPath(s string, cl base64Classes) bool {
+	if !cl.slash {
+		return false
+	}
 	return !cl.hasLetter() || (!cl.upper && strings.Count(s, "/") >= 2)
 }
 
@@ -419,7 +436,7 @@ func isStrongPEMBase64(s string, strictJSONL bool) bool {
 	}
 	cl := scanBase64Classes(s)
 	if s[0] == '/' {
-		return cl.eq && len(s) >= 16 && cl.upper && cl.lower && cl.digit
+		return isStrongLeadingSlashBase64(s, cl)
 	}
 	if cl.eq {
 		return isStrongEqBase64(len(s), cl, strictJSONL)
@@ -431,6 +448,29 @@ func isStrongPEMBase64(s string, strictJSONL bool) bool {
 		return false
 	}
 	return isStrongAlnumBase64(len(s), cl, strictJSONL)
+}
+
+func isStrongLeadingSlashBase64(s string, cl base64Classes) bool {
+	if !cl.upper || !cl.lower || !cl.digit {
+		return false
+	}
+	if cl.eq {
+		return len(s) >= 16
+	}
+	return len(s) >= 48 && (cl.plus || hasUpperAfterLowerOrDigit(s))
+}
+
+func hasUpperAfterLowerOrDigit(s string) bool {
+	for i := 1; i < len(s); i++ {
+		if s[i] < 'A' || s[i] > 'Z' {
+			continue
+		}
+		p := s[i-1]
+		if (p >= 'a' && p <= 'z') || (p >= '0' && p <= '9') {
+			return true
+		}
+	}
+	return false
 }
 
 func isStrongEqBase64(n int, cl base64Classes, strictJSONL bool) bool {

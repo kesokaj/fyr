@@ -831,3 +831,131 @@ func TestRedactOrphanPEMBenignMetadataAndPGPShortTail(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactOrphanPEMLeadingSlashBase64(t *testing.T) {
+	t.Parallel()
+	re := pemMarker("END", "RSA PRI"+"VATE KEY")
+	upper := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+	slashLine := "/7xK9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8pQ0rS2tU4vW6xY8zA"
+	lower := "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8g=="
+	unixFile := "/home/kesokaj/Workspace/fyr/internal/conversations/client_test.go"
+	unixDir := "/home/kesokaj/Workspace/fyr/internal/conversations"
+	unixVar := "/var/log/app/2026/service/v1/output"
+
+	for _, prefix := range []string{unixFile, unixDir, unixVar} {
+		in := strings.Join([]string{prefix, upper, slashLine, lower, re, "after", ""}, "\n")
+		want := prefix + "\n[redacted by fyr: 4 lines]\nafter\n"
+		if got := Redact(in); got != want {
+			t.Errorf("plain leading-slash interior (prefix=%q): got %q, want %q", prefix, got, want)
+		}
+	}
+
+	jsonlCases := []struct {
+		name  string
+		first string
+		mid   []string
+	}{
+		{
+			name:  "jsonl-plain-interior",
+			first: `{"path":"` + unixFile + `"}`,
+			mid:   []string{`{"t":"` + upper + `"}`, `{"t":"` + slashLine + `"}`, `{"t":"` + lower + `"}`, `{"t":"` + re + `"}`},
+		},
+		{
+			name:  "jsonl-prose-interior",
+			first: `{"path":"` + unixDir + `","note":"keep path"}`,
+			mid:   []string{`{"msg":"stdout line","t":"` + upper + `"}`, `{"msg":"stdout line","t":"` + slashLine + `"}`, `{"msg":"stdout line","t":"` + lower + `"}`, `{"msg":"stdout line","t":"` + re + `"}`},
+		},
+		{
+			name:  "jsonl-multiline-interior",
+			first: `{"ok":"before"}`,
+			mid:   []string{`{"t":"` + upper + `"}`, `{"t":"` + slashLine + `\n` + lower + `"}`, `{"t":"` + re + `"}`},
+		},
+	}
+	for _, tc := range jsonlCases {
+		rows := append([]string{tc.first}, tc.mid...)
+		rows = append(rows, `{"ok":"after"}`, "")
+		got := RedactJSONL(strings.Join(rows, "\n"))
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != tc.first || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(got, upper) || strings.Contains(got, slashLine) || strings.Contains(got, lower) {
+			t.Errorf("%s: leaked or corrupted output: %q", tc.name, ls)
+		}
+	}
+
+	for _, tail := range []string{"/9kA==", "/Ab3xYz9", "/7xK9mN2pQ4rS6tU8vW0xY2zA4bC6/E8fG0h"} {
+		plainIn := unixFile + "\n" + upper + "\n" + tail + "\n" + re + "\nafter\n"
+		plainWant := unixFile + "\n[redacted by fyr: 3 lines]\nafter\n"
+		if got := Redact(plainIn); got != plainWant {
+			t.Errorf("plain leading-slash short tail %q: got %q, want %q", tail, got, plainWant)
+		}
+		jIn := strings.Join([]string{`{"ok":"before"}`, `{"msg":"tool stdout","t":"` + upper + `"}`, `{"msg":"tool stdout","t":"` + tail + `"}`, `{"t":"` + re + `"}`, `{"ok":"after"}`, ""}, "\n")
+		jGot := RedactJSONL(jIn)
+		ls := strings.Split(strings.TrimSuffix(jGot, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != `{"ok":"before"}` || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(jGot, upper) || strings.Contains(jGot, tail) {
+			t.Errorf("jsonl leading-slash short tail %q: got %q", tail, ls)
+		}
+	}
+
+	for _, benignPath := range []string{unixFile, unixDir, unixVar, "/Users/Alice/v2", "/Users/Alice/Workspace/2026/fyr/internal/conversations"} {
+		plainIn := "keep\n" + benignPath + "\n" + re + "\nafter\n"
+		plainWant := "keep\n" + benignPath + "\n[redacted by fyr: 1 lines]\nafter\n"
+		if got := Redact(plainIn); got != plainWant {
+			t.Errorf("plain benign unix path %q over-redacted: got %q, want %q", benignPath, got, plainWant)
+		}
+		jLine := `{"path":"` + benignPath + `"}`
+		jIn := `{"ok":"top"}` + "\n" + jLine + "\n" + `{"t":"` + re + `"}` + "\n" + `{"ok":"after"}` + "\n"
+		jGot := RedactJSONL(jIn)
+		ls := strings.Split(strings.TrimSuffix(jGot, "\n"), "\n")
+		if len(ls) != 4 || ls[1] != jLine {
+			t.Errorf("jsonl benign unix path %q over-redacted: %q", benignPath, ls)
+		}
+	}
+}
+
+func TestRedactOrphanPEMProseJSONLShortTail(t *testing.T) {
+	t.Parallel()
+	re := pemMarker("END", "RSA PRI"+"VATE KEY")
+	upper := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
+
+	for _, tc := range []struct {
+		name string
+		tail string
+	}{
+		{"padded-8", "Ab3xYz=="},
+		{"unpadded-12", "Ab3xYz9kLmNo"},
+		{"unpadded-12-nl", `Ab3xYz9kLmNo\n`},
+		{"padded-8-nl", `Ab3xYz==\n`},
+		{"unpadded-4", "wxyz"},
+		{"unpadded-20", "Ab3xYz9kLmNoPqRsTuVw"},
+	} {
+		in := strings.Join([]string{
+			`{"ok":"before"}`,
+			`{"msg":"tool stdout","t":"` + upper + `"}`,
+			`{"msg":"tool stdout","t":"` + tc.tail + `"}`,
+			`{"msg":"tool stdout","t":"` + re + `"}`,
+			`{"ok":"after"}`,
+			"",
+		}, "\n")
+		got := RedactJSONL(in)
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 3 || ls[0] != `{"ok":"before"}` || ls[2] != `{"ok":"after"}` || !json.Valid([]byte(ls[1])) || strings.Contains(got, upper) || strings.Contains(got, tc.tail) {
+			t.Errorf("%s: prose JSONL short tail leaked: %q", tc.name, ls)
+		}
+	}
+
+	benignProse := []string{
+		`{"note":"build ok","tag":"foo+bar"}`,
+		`{"note":"build ok","date":"2026/12/01","route":"api/v1/users"}`,
+		`{"note":"build ok","path":"/home/kesokaj/Workspace/fyr/internal/conversations"}`,
+		`{"note":"build ok","tag":"Ab3xYz=="}`,
+		`{"note":"build ok","tag":"Ab3xYz==\n"}`,
+		`{"note":"build ok","tag":"Ab3xYz9kLmNo"}`,
+	}
+	for _, benign := range benignProse {
+		in := `{"ok":"top"}` + "\n" + benign + "\n" + `{"t":"` + re + `"}` + "\n" + `{"ok":"after"}` + "\n"
+		got := RedactJSONL(in)
+		ls := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
+		if len(ls) != 4 || ls[0] != `{"ok":"top"}` || ls[1] != benign || ls[3] != `{"ok":"after"}` || !json.Valid([]byte(ls[2])) {
+			t.Errorf("benign prose JSONL %q over-redacted: %q", benign, ls)
+		}
+	}
+}
