@@ -23,6 +23,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] workflows_test.go AST-extracts named helpers from workflows/audit_parallel.py (PROPOSAL-2026-12-01-2005-dream-project-workflows-test-go-ast-extracts-nam)
+- 2026-12-01 · [project/memory] Weight preflight_gate.py shards by line/byte volume and include PATH preamble (PROPOSAL-2026-12-01-2005-dream-project-weight-preflight-gate-py-shards-by)
+- 2026-12-01 · [project/memory] PreToolUse read-ledger deduplication blocks second-range reads on large files (PROPOSAL-2026-12-01-2005-dream-project-pretooluse-read-ledger-deduplicati)
+- 2026-12-01 · [project/rule] Anchor eval conversations/*.db greps to tool output, not prompt text (PROPOSAL-2026-12-01-2005-dream-project-anchor-eval-conversations-db-greps)
+- 2026-12-01 · [harness/procedure] Cross-check skill prompt JSON schemas and ScriptPath expansion against workflow callees (PROPOSAL-2026-12-01-2005-dream-harness-cross-check-skill-prompt-json-sche)
 - 2026-12-01 · [project/memory] Keep standalone dual-track audit schemas, redaction, and validators in sync (PROPOSAL-2026-12-01-1910-dream-project-keep-standalone-dual-track-audit-s)
 - 2026-12-01 · [project/memory] Avoid prompt-matching literal assertions in GUIDE-eval.md transcript checks (PROPOSAL-2026-12-01-1910-dream-project-avoid-prompt-matching-literal-asse)
 - 2026-12-01 · [harness/skill] skills/fyr-preflight/SKILL.md (cd12ba50…) (PROPOSAL-2026-12-01-1910-dream-harness-skills-fyr-preflight-skill-md-cd12)
