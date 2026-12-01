@@ -1,6 +1,7 @@
 package fyr
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -452,6 +453,9 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			if !strings.Contains(c.Prompt, forbidGoTest) {
 				t.Errorf("%s prompt missing %q", c.TypeName, forbidGoTest)
 			}
+			if c.TypeName == "security" && strings.Contains(c.Prompt, "out-of-shard observations") {
+				t.Errorf("unsharded security prompt unexpectedly included sharded verdict parity note:\n%s", c.Prompt)
+			}
 		}
 	})
 
@@ -516,6 +520,20 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 		}
 		if !strings.Contains(revCalls[0].Prompt, "## Docs lens") || strings.Contains(revCalls[len(revCalls)-1].Prompt, "## Docs lens") {
 			t.Errorf("expected --docs lens on shard 1/md shards only")
+		}
+		for _, sc := range secCalls {
+			for _, want := range []string{
+				"Verdict: CLEAR",
+				"out-of-shard observations",
+				"non-blocking advisory note",
+				"TODO.md",
+				"Backlog",
+				"never downgrade in-blast-radius high-severity findings",
+			} {
+				if !strings.Contains(sc.Prompt, want) {
+					t.Errorf("sharded security (%s) prompt missing %q:\n%s", sc.Role, want, sc.Prompt)
+				}
+			}
 		}
 	})
 
@@ -702,4 +720,212 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 			}
 		})
 	}
+}
+
+func TestWorkflowFyrHomeNormalizationParity(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("fyr_workflow_lib normalize_fyr_home matches Go expandHomeFlag and fails closed", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		binDir := filepath.Join(base, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		argvLog := filepath.Join(base, "fyr-argv.log")
+		writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
+if [ "$1" = "models" ]; then
+  printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'
+  exit 0
+fi
+cat > /dev/null
+exit 0`)
+		writeFakeBin(t, binDir, "agy", `echo ok`)
+
+		const pyCheck = `
+import asyncio, importlib.util, os, sys
+sys.dont_write_bytecode = True
+lib_path, bin_dir, argv_log = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+
+def reset_log():
+    if os.path.exists(argv_log):
+        os.unlink(argv_log)
+
+def read_log():
+    return open(argv_log, "r", encoding="utf-8").read() if os.path.exists(argv_log) else ""
+
+# 1. Valid HOME=/tmp/x expands ~ and ~/sub (and ~//sub) while leaving ~otheruser/sub unexpanded.
+os.environ["HOME"] = "/tmp/x"
+for raw, want in [
+    ("~", "/tmp/x"),
+    ("~/", "/tmp/x"),
+    ("~/sub", "/tmp/x/sub"),
+    ("  ~/sub/nested  ", "/tmp/x/sub/nested"),
+    ("~//sub", "/tmp/x/sub"),
+    ("~otheruser/sub", "~otheruser/sub"),
+    ("~root/sub", "~root/sub"),
+    ("~otheruser", "~otheruser"),
+]:
+    got, err = wf.normalize_fyr_home(raw)
+    assert err is None and got == want, f"HOME=/tmp/x raw={raw!r}: got {(got, err)!r}, want {(want, None)!r}"
+
+# 2. HOME="" and unset HOME must fail closed on ~ and ~/sub (never /, /sub, or /etc/passwd).
+for mode in ("empty", "unset"):
+    if mode == "empty":
+        os.environ["HOME"] = ""
+    else:
+        os.environ.pop("HOME", None)
+    for raw in ("~", "~/", "~/sub"):
+        got, err = wf.normalize_fyr_home(raw)
+        assert got is None and err and "HOME" in err, f"{mode} HOME raw={raw!r}: want fail-closed error, got {(got, err)!r}"
+        reset_log()
+        rt = wf.resolve_cross_family_route({"cross_family": True, "fyr_home": raw})
+        assert rt["enabled"] is False and "HOME" in rt["reason"], f"{mode} HOME route raw={raw!r}: {rt!r}"
+        assert read_log() == "", f"{mode} HOME invoked fyr for raw={raw!r}: {read_log()!r}"
+        asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": raw}, {"id": "run-empty"}))
+        assert read_log() == "", f"{mode} HOME record_orchestration_run invoked fyr for raw={raw!r}: {read_log()!r}"
+    # ~otheruser/sub does not need HOME and stays unexpanded.
+    got_other, err_other = wf.normalize_fyr_home("~otheruser/sub")
+    assert err_other is None and got_other == "~otheruser/sub", f"{mode} HOME ~otheruser/sub: {(got_other, err_other)!r}"
+
+# 3. Trailing control char or leading '-' in HOME must be rejected before strip().
+for bad_home in ("/tmp/x\n", "/tmp/x\r", "-bad"):
+    os.environ["HOME"] = bad_home
+    got, err = wf.normalize_fyr_home("~/sub")
+    assert got is None and err, f"bad HOME={bad_home!r}: want rejection, got {(got, err)!r}"
+orig_env = wf.os.environ
+try:
+    wf.os.environ = {"HOME": "/tmp/x\x00"}
+    got, err = wf.normalize_fyr_home("~/sub")
+    assert got is None and err, f"nul HOME: want rejection, got {(got, err)!r}"
+finally:
+    wf.os.environ = orig_env
+`
+		cmd := exec.Command("python3", "-B", "-c", pyCheck, absLib, binDir, argvLog)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("fyr_workflow_lib normalize_fyr_home parity check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("audit_parallel routes fyr_home and home through normalize_fyr_home", func(t *testing.T) {
+		lensGroups := []map[string]any{{
+			"id": "code", "agent": "reviewer", "lens_files": []string{"lenses/02.md"}, "scope_note": "check",
+		}}
+		runAuditWithHomeEnv := func(t *testing.T, extraArgs map[string]any, homeVal *string) (workflowRunResult, string) {
+			t.Helper()
+			base := t.TempDir()
+			binDir, workDir := filepath.Join(base, "bin"), filepath.Join(base, "repo")
+			if err := os.MkdirAll(binDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(workDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			argvLog := filepath.Join(base, "fyr-argv.log")
+			writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
+printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
+			writeFakeBin(t, binDir, "agy", `echo "unexpected agy" >&2; exit 99`)
+			args := map[string]any{
+				"phase":        "hunters",
+				"scope_slug":   "demo",
+				"date":         "2026-12-01",
+				"project_root": workDir,
+				"cwd":          workDir,
+				"lens_groups":  lensGroups,
+				"cross_family": true,
+			}
+			for k, v := range extraArgs {
+				args[k] = v
+			}
+			absScript, err := filepath.Abs("workflows/audit_parallel.py")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawArgs, err := json.Marshal(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawMocks, err := json.Marshal(map[string]any{
+				"reviewer": map[string]any{
+					"group_id": "code", "agent": "reviewer", "status": "COMPLETE",
+					"candidate_count": 0, "candidates": []any{}, "summary": "ok",
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command("python3", "-B", "-c", pyWorkflowHarness, absScript, string(rawArgs))
+			cmd.Dir = workDir
+			env := overrideEnv(os.Environ(), map[string]string{
+				"HOME":                     "",
+				"PATH":                     binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+				"FYR_WORKFLOW_MOCKS":       string(rawMocks),
+				"FYR_TEST_CONVERSATION_ID": "",
+			})
+			if homeVal != nil {
+				env = append(env, "HOME="+*homeVal)
+			}
+			cmd.Env = env
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("audit_parallel.py failed: %v\n%s", err, out)
+			}
+			var res workflowRunResult
+			if err := json.Unmarshal(out, &res); err != nil {
+				t.Fatalf("decode output: %v\n%s", err, out)
+			}
+			logBytes, _ := os.ReadFile(argvLog)
+			return res, string(logBytes)
+		}
+
+		emptyHome := ""
+		validHome := "/tmp/x"
+
+		// 1. HOME="" and unset HOME fail closed on fyr_home="~/sub" and home="~/sub" (zero fyr calls, state_dir rejected).
+		stateDir := filepath.Join(t.TempDir(), "state")
+		for _, tc := range []struct {
+			name    string
+			args    map[string]any
+			homeEnv *string
+		}{
+			{"empty HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub", "state_dir": stateDir}, &emptyHome},
+			{"unset HOME fyr_home=~/sub", map[string]any{"fyr_home": "~/sub", "state_dir": stateDir}, nil},
+			{"empty HOME home=~/sub", map[string]any{"home": "~/sub", "state_dir": stateDir}, &emptyHome},
+			{"invalid dash fyr_home does not fall back to valid home", map[string]any{"fyr_home": "-evil", "home": "/tmp/ok", "state_dir": stateDir}, &validHome},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res, logged := runAuditWithHomeEnv(t, tc.args, tc.homeEnv)
+				if logged != "" {
+					t.Fatalf("%s: expected zero fyr invocations, got:\n%s", tc.name, logged)
+				}
+				routing, _ := res.Output["model_routing"].(map[string]any)
+				if routing["enabled"] != false {
+					t.Fatalf("%s: expected disabled routing, got %+v", tc.name, routing)
+				}
+				units, _ := res.Output["results"].([]any)
+				if ap, _ := units[0].(map[string]any)["artifact_path"].(string); ap != "" {
+					t.Fatalf("%s: expected fail-closed empty artifact_path, got %q", tc.name, ap)
+				}
+			})
+		}
+
+		// 2. Valid HOME=/tmp/x expands fyr_home="~/sub" -> --home=/tmp/x/sub, and ~otheruser/sub stays unexpanded.
+		_, logValid := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~/sub"}, &validHome)
+		if !strings.Contains(logValid, "--home=/tmp/x/sub") {
+			t.Fatalf("expected --home=/tmp/x/sub in fyr argv, got:\n%s", logValid)
+		}
+		_, logOther := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~otheruser/sub"}, &validHome)
+		if !strings.Contains(logOther, "--home=~otheruser/sub") {
+			t.Fatalf("expected unexpanded --home=~otheruser/sub in fyr argv, got:\n%s", logOther)
+		}
+	})
 }

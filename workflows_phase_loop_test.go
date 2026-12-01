@@ -1,6 +1,7 @@
 package fyr
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -712,6 +713,153 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 					t.Fatalf("%s: expected fyr_home validation error, got:\n%s", tc.name, errOut)
 				}
 			})
+		}
+	})
+
+	t.Run("HOME empty or unset fails closed on tilde and ~otheruser stays unexpanded", func(t *testing.T) {
+		const pyHomeParity = `
+import ast, os, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom))
+    or (isinstance(n, ast.FunctionDef) and n.name == "_normalize_fyr_home")
+]
+ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+norm = ns["_normalize_fyr_home"]
+
+# 1. Valid HOME=/tmp/x expands ~ and ~/sub (and ~//sub) while leaving ~otheruser/sub and ~root/sub unexpanded.
+os.environ["HOME"] = "/tmp/x"
+for raw, want in [
+    ("~", "/tmp/x"),
+    ("~/", "/tmp/x"),
+    ("~/sub", "/tmp/x/sub"),
+    ("  ~/sub/nested  ", "/tmp/x/sub/nested"),
+    ("~//sub", "/tmp/x/sub"),
+    ("~otheruser/sub", "~otheruser/sub"),
+    ("~root/sub", "~root/sub"),
+    ("~otheruser", "~otheruser"),
+]:
+    got = norm(raw)
+    assert got == want, f"HOME=/tmp/x raw={raw!r}: got {got!r}, want {want!r}"
+
+# 2. Empty HOME="" and unset HOME must fail closed on ~ and ~/sub (never /, /sub, or /etc/passwd).
+for mode in ("empty", "unset"):
+    if mode == "empty":
+        os.environ["HOME"] = ""
+    else:
+        os.environ.pop("HOME", None)
+    for raw in ("~", "~/", "~/sub"):
+        try:
+            got = norm(raw)
+        except ValueError as exc:
+            assert "HOME" in str(exc) and "fyr_home" in str(exc), f"{mode} HOME raw={raw!r}: bad err {exc!r}"
+        else:
+            raise AssertionError(f"{mode} HOME raw={raw!r}: expected ValueError, got {got!r}")
+    assert norm("~otheruser/sub") == "~otheruser/sub", f"{mode} HOME must keep ~otheruser/sub unexpanded"
+
+# 3. Control chars or leading '-' in HOME fail closed.
+for bad_home in ("/tmp/x\n", "/tmp/x\r", "-evil"):
+    os.environ["HOME"] = bad_home
+    try:
+        got = norm("~/sub")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"bad HOME={bad_home!r}: expected ValueError, got {got!r}")
+orig_env = ns["os"].environ
+try:
+    ns["os"].environ = {"HOME": "/tmp/x\x00"}
+    try:
+        got = norm("~/sub")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"nul HOME: expected ValueError, got {got!r}")
+finally:
+    ns["os"].environ = orig_env
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyHomeParity, "workflows/phase_loop.py").CombinedOutput(); err != nil {
+			t.Fatalf("phase_loop.py _normalize_fyr_home parity failed: %v\n%s", err, out)
+		}
+
+		// End-to-end CLI check: HOME="" and unset HOME fail closed before invoking fyr, and ~otheruser/sub stays unexpanded.
+		absScript, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			name    string
+			fyrHome string
+			setHome bool
+			homeVal string
+		}{
+			{"empty HOME with ~", "~", true, ""},
+			{"empty HOME with ~/sub", "~/sub", true, ""},
+			{"unset HOME with ~", "~", false, ""},
+			{"unset HOME with ~/sub", "~/sub", false, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rawArgs, err := json.Marshal(map[string]any{
+					"dry_run":  true,
+					"slices":   sliceOne,
+					"fyr_home": tc.fyrHome,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cmd := exec.Command("python3", "-B", "-c", pyWorkflowHarness, absScript, string(rawArgs))
+				env := overrideEnv(os.Environ(), map[string]string{
+					"HOME":                     "",
+					"FYR_WORKFLOW_MOCKS":       "",
+					"FYR_TEST_CONVERSATION_ID": "",
+				})
+				if tc.setHome {
+					env = append(env, "HOME="+tc.homeVal)
+				}
+				cmd.Env = env
+				out, err := cmd.CombinedOutput()
+				if err == nil {
+					t.Fatalf("%s unexpectedly succeeded:\n%s", tc.name, out)
+				}
+				if !strings.Contains(string(out), "HOME") || !strings.Contains(string(out), "fyr_home") {
+					t.Fatalf("%s: expected fail-closed HOME/fyr_home error, got:\n%s", tc.name, out)
+				}
+			})
+		}
+
+		binDir, workDir := t.TempDir(), t.TempDir()
+		argvLog := filepath.Join(workDir, "fyr-other-argv.log")
+		writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
+if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
+printf '{"ok":true,"landCommit":"abc1234"}\n'`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":    "PLAN-otheruser",
+			"phase_name": "Wave 1",
+			"slices":     sliceOne,
+			"exec_cli":   true,
+			"fyr_home":   "~root/sub",
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: "/tmp/x",
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status=%v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		rawLog, err := os.ReadFile(argvLog)
+		if err != nil {
+			t.Fatalf("read argv log: %v", err)
+		}
+		if !strings.Contains(string(rawLog), "--home=~root/sub") || strings.Contains(string(rawLog), "--home=/root/sub") {
+			t.Fatalf("expected unexpanded --home=~root/sub, got:\n%s", rawLog)
 		}
 	})
 }

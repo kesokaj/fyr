@@ -157,10 +157,10 @@ def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
   if not found:
     return None
-  raw_p = Path(found).expanduser()
   try:
+    raw_p = Path(found).expanduser()
     resolved = raw_p.resolve()
-  except OSError:
+  except (OSError, ValueError, RuntimeError):
     return None
   raw_abs = Path(os.path.abspath(str(raw_p)))
   for base in forbidden_bases:
@@ -248,7 +248,11 @@ def detect_git_top(root: Path) -> Path | None:
 
 def _collect_homes() -> list[Path]:
   homes: list[Path] = []
-  candidates = [Path.home()]
+  candidates: list[Path] = []
+  try:
+    candidates.append(Path.home())
+  except (OSError, RuntimeError):
+    pass
   try:
     import pwd
     candidates.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
@@ -259,7 +263,7 @@ def _collect_homes() -> list[Path]:
       resolved = cand.expanduser().resolve()
       if resolved not in homes:
         homes.append(resolved)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
       pass
   return homes
 
@@ -351,12 +355,18 @@ def validate_state_dir(
 ) -> tuple[Path | None, str | None]:
   if not raw_state_dir or not raw_state_dir.strip():
     return None, "Empty --state-dir"
-  raw_path = Path(raw_state_dir).expanduser()
-  bad_sym = _find_symlink_component(raw_path)
+  try:
+    raw_path = Path(raw_state_dir).expanduser()
+    bad_sym = _find_symlink_component(raw_path)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if bad_sym is not None:
     return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
 
-  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  try:
+    state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if state_dir == state_dir.parent:
     return None, f"Refusing filesystem root as --state-dir: {state_dir}"
 
@@ -392,8 +402,11 @@ def _read_regular_file_nofollow(
 ) -> tuple[bytes | None, Path | None, str | None]:
   if not raw_file or not raw_file.strip():
     return None, None, f"Empty {flag_name} path"
-  rp = Path(raw_file).expanduser()
-  bad_sym = _find_symlink_component(rp)
+  try:
+    rp = Path(raw_file).expanduser()
+    bad_sym = _find_symlink_component(rp)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exc}"
   if bad_sym is not None:
     return None, None, f"Refusing symlinked {flag_name} or ancestor: {bad_sym}"
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -557,7 +570,7 @@ def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
     return f"{label} 'repo_root' must be a non-empty string"
   try:
     parsed = Path(raw_root).expanduser().resolve()
-  except (OSError, ValueError) as exc:
+  except (OSError, ValueError, RuntimeError) as exc:
     return f"{label} invalid repo_root={raw_root!r}: {exc}"
   if parsed != root.resolve():
     return f"{label} repo_root={raw_root!r} does not match --root={str(root)!r}"
@@ -904,10 +917,8 @@ def verify_readonly_fingerprint(
 
   pf_root = pf.get("repo_root")
   if isinstance(pf_root, str) and pf_root.strip():
-    if Path(pf_root).expanduser().resolve() != root.resolve():
-      errors.append(
-          f"preflight-summary.json repo_root={pf_root!r} does not match --root={str(root)!r}"
-      )
+    if root_err := _check_repo_root("preflight-summary.json", pf_root, root):
+      errors.append(root_err)
       return errors, warnings
 
   fp = pf.get("workspace_fingerprint")
@@ -1157,7 +1168,19 @@ def main() -> int:
   )
   args = parser.parse_args()
 
-  root = Path(args.root).expanduser().resolve()
+  try:
+    root = Path(args.root).expanduser().resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    msg = f"Invalid --root {args.root!r}: {exc}"
+    print(json.dumps({
+        "ok": False,
+        "error": msg,
+        "error_count": 1,
+        "errors": [msg],
+        "warnings": [],
+        "counts": {},
+    }))
+    return 1
   git_top = detect_git_top(root) if root.is_dir() else None
   state_dir, state_err = validate_state_dir(args.state_dir, root=root, git_top=git_top)
   if state_err or state_dir is None:
@@ -1200,13 +1223,15 @@ def main() -> int:
 
   all_errors = ledger_errors + finding_errors + fp_errors + redact_errors
   all_warnings = finding_warnings + fp_warnings
-  result = {
+  result: dict[str, Any] = {
       "ok": len(all_errors) == 0,
       "counts": counts,
       "error_count": len(all_errors),
       "errors": all_errors,
       "warnings": all_warnings,
   }
+  if all_errors:
+    result["error"] = all_errors[0]
   print(json.dumps(result, indent=2))
   return 0 if result["ok"] else 1
 

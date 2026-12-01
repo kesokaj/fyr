@@ -12,6 +12,8 @@ import subprocess
 import sys
 import time
 
+sys.dont_write_bytecode = True
+
 _VALID_PHASES = ("hunters", "disprover")
 _VALID_HUNTER_AGENTS = ("explorer", "reviewer", "security")
 _VALID_HUNTER_STATUSES = ("COMPLETE", "PARTIAL", "BLOCKED", "ERROR")
@@ -363,7 +365,7 @@ def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
     exp_h = str(explicit_home_raw or "").strip()
     if exp_h and any(ch in exp_h for ch in ("\n", "\r", "\x00")):
         return ""
-    home_resolved = os.path.realpath(os.path.expanduser(exp_h)) if exp_h else real_home
+    home_resolved = os.path.realpath(exp_h) if exp_h else real_home
     if not _check_home_confinement(state_real, home_resolved, allow_audit_subdir=True):
         return ""
     if exp_h and home_resolved != real_home:
@@ -908,18 +910,19 @@ audit_phase = str(args.get("phase") or "").strip().lower()
 if audit_phase not in _VALID_PHASES:
     raise ValueError(f"args.phase must be one of {_VALID_PHASES}, got {audit_phase!r}")
 wf_args = dict(args)
-raw_fyr_home = str(args.get("fyr_home") or "").strip()
-raw_arg_home = str(args.get("home") or "").strip()
-explicit_home_raw = (
-    raw_fyr_home if (raw_fyr_home and not raw_fyr_home.startswith("-"))
-    else (raw_arg_home if (raw_arg_home and not raw_arg_home.startswith("-")) else "")
-)
-if explicit_home_raw and (not raw_fyr_home or raw_fyr_home.startswith("-")):
-    wf_args["fyr_home"] = explicit_home_raw
+raw_fyr_home, raw_arg_home = args.get("fyr_home"), args.get("home")
+fyr_home, fyr_home_err = _wf.normalize_fyr_home(raw_fyr_home)
+arg_home, arg_home_err = _wf.normalize_fyr_home(raw_arg_home)
+home_err = fyr_home_err or ("" if fyr_home else arg_home_err)
+explicit_home = "" if home_err else (fyr_home or arg_home)
+if home_err:
+    wf_args["fyr_home"] = raw_fyr_home if fyr_home_err else raw_arg_home
+elif explicit_home:
+    wf_args["fyr_home"] = explicit_home
 scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_slug(args.get("date"), "today")
 raw_project_root = str(args.get("project_root") or args.get("cwd") or "").strip()
 raw_cwd, raw_state_dir = str(args.get("cwd") or "").strip(), str(args.get("state_dir") or "").strip()
-agents_dir = _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, explicit_home_raw)
+agents_dir = "" if home_err else _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, explicit_home)
 redact_patterns = _parse_redact_literals(args.get("redact_literals"))
 ctx = {
     "scope_slug": scope_slug, "date": date, "project_root": _single_line(raw_project_root),

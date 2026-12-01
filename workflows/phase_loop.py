@@ -268,7 +268,19 @@ def _normalize_fyr_home(raw):
         return ""
     if fyr_home.startswith("-"):
         raise ValueError("invalid fyr_home")
-    expanded = os.path.expanduser(fyr_home)
+    if fyr_home == "~" or fyr_home.startswith(("~/", "~" + os.sep)):
+        raw_home = os.environ.get("HOME", "")
+        if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+            raise ValueError("invalid fyr_home")
+        home_env = raw_home.strip()
+        if not home_env:
+            raise ValueError("cannot expand ~ in fyr_home: HOME is unset or empty")
+        if home_env.startswith("-"):
+            raise ValueError("invalid fyr_home")
+        rest = fyr_home[2:].lstrip("/" + os.sep) if len(fyr_home) > 1 else ""
+        expanded = os.path.join(home_env, rest) if rest else home_env
+    else:
+        expanded = fyr_home
     if any(ch in expanded for ch in ("\x00", "\r", "\n")) or expanded.startswith("-"):
         raise ValueError("invalid fyr_home")
     return expanded

@@ -18,6 +18,7 @@ import (
 
 type validateAuditResult struct {
 	OK         bool           `json:"ok"`
+	Error      string         `json:"error,omitempty"`
 	ErrorCount int            `json:"error_count"`
 	Errors     []string       `json:"errors"`
 	Warnings   []string       `json:"warnings"`
@@ -370,6 +371,7 @@ func TestProjectAuditScriptsBehavior(t *testing.T) {
 	t.Run("full_mode_null_and_stale_sha_rejected", func(t *testing.T) { testAuditFullModeNullAndStaleSHA(t, scriptDir) })
 	t.Run("subdir_root_untracked_mutation_detected", func(t *testing.T) { testAuditSubdirUntrackedMutation(t, scriptDir) })
 	t.Run("write_private_file_atomic_replace", func(t *testing.T) { testProjectAuditWritePrivateFileAtomic(t, scriptDir) })
+	t.Run("unknown_tilde_user_root_structured_error", func(t *testing.T) { testAuditUnknownTildeUserRoot(t, scriptDir) })
 }
 
 func testProjectAuditHappyPath(t *testing.T, scriptDir string) {
@@ -1997,4 +1999,102 @@ func TestProjectAuditDigestBlockingParity(t *testing.T) {
 		}
 		assertProjectAuditDigestFailClosed(t, scriptDir, repo, sd, env, "redaction_hit_first_audit", "Redaction failure")
 	})
+}
+
+func assertStructuredValidateFailNoTraceback(t *testing.T, label, out, errs string, code int, wantSubstr string) {
+	t.Helper()
+	if code != 1 {
+		t.Fatalf("%s: want exit 1, got code=%d\nstdout=%s\nstderr=%s", label, code, out, errs)
+	}
+	if strings.Contains(out, "Traceback") || strings.Contains(errs, "Traceback") || strings.Contains(errs, "RuntimeError") {
+		t.Fatalf("%s: leaked Python traceback:\nstdout=%s\nstderr=%s", label, out, errs)
+	}
+	res := parseValidateResult(t, out)
+	if res.OK || res.Error == "" || res.ErrorCount < 1 || len(res.Errors) != res.ErrorCount {
+		t.Fatalf("%s: want structured ok=false JSON with error/errors, got %+v\nraw=%s", label, res, out)
+	}
+	if wantSubstr != "" && !strings.Contains(strings.Join(res.Errors, "\n"), wantSubstr) {
+		t.Fatalf("%s: errors %v missing %q", label, res.Errors, wantSubstr)
+	}
+}
+
+func testAuditUnknownTildeUserRoot(t *testing.T, scriptDir string) {
+	const badTilde = "~nonexistent_user_xyz_99"
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	repo, sha, env := initAuditFixtureRepo(t)
+
+	// 1. CLI --root with unknown ~user must exit 1 with structured JSON (normal and --digest), never RuntimeError traceback.
+	for _, extraArgs := range [][]string{nil, {"--digest"}} {
+		sd := t.TempDir()
+		seedValidAuditState(t, scriptDir, repo, sha, sd, env)
+		cliArgs := append([]string{"--root", badTilde, "--state-dir", sd}, extraArgs...)
+		out, errs, code := runPyAudit(t, env, "", validate, cliArgs...)
+		assertStructuredValidateFailNoTraceback(t, "--root "+strings.Join(extraArgs, " "), out, errs, code, "--root")
+	}
+
+	// 2. Unknown ~user in coverage-ledger.json, findings.json, and preflight-summary.json repo_root must produce structured JSON exit 1.
+	cases := []struct {
+		name      string
+		checkDig  bool
+		wantError string
+		mutate    func(t *testing.T, sd string)
+	}{
+		{
+			name:      "ledger_repo_root",
+			checkDig:  true,
+			wantError: "coverage-ledger.json invalid repo_root",
+			mutate: func(t *testing.T, sd string) {
+				if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"), []byte(makeAuditLedgerJSON(t, badTilde, sha)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:      "findings_repo_root",
+			checkDig:  true,
+			wantError: "findings.json invalid repo_root",
+			mutate: func(t *testing.T, sd string) {
+				if err := os.WriteFile(filepath.Join(sd, "findings.json"), []byte(makeAuditFindingsJSON(t, badTilde, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:      "preflight_summary_repo_root",
+			checkDig:  false,
+			wantError: "preflight-summary.json invalid repo_root",
+			mutate: func(t *testing.T, sd string) {
+				pfPath := filepath.Join(sd, "preflight-summary.json")
+				raw, err := os.ReadFile(pfPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var m map[string]any
+				if err := json.Unmarshal(raw, &m); err != nil {
+					t.Fatal(err)
+				}
+				m["repo_root"] = badTilde
+				b, err := json.MarshalIndent(m, "", "  ")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(pfPath, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sd := t.TempDir()
+			seedValidAuditState(t, scriptDir, repo, sha, sd, env)
+			tc.mutate(t, sd)
+			out, errs, code := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", sd)
+			assertStructuredValidateFailNoTraceback(t, tc.name, out, errs, code, tc.wantError)
+			if tc.checkDig {
+				outD, errsD, codeD := runPyAudit(t, env, "", validate, "--root", repo, "--state-dir", sd, "--digest")
+				assertStructuredValidateFailNoTraceback(t, tc.name+" --digest", outD, errsD, codeD, tc.wantError)
+			}
+		})
+	}
 }
