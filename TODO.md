@@ -18,6 +18,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/procedure] Shard preflight review and security workers by line budget as well as file count (PROPOSAL-2026-12-01-2108-dream-project-shard-preflight-review-and-securit)
+- 2026-12-01 · [project/memory] Keep security, redaction, and fingerprint hardening synchronized across all audit scripts (PROPOSAL-2026-12-01-2108-dream-project-keep-security-redaction-and-finger)
+- 2026-12-01 · [project/memory] Check fyr-auto.timer before preflight gates and isolated fyr eval on dave (PROPOSAL-2026-12-01-2108-dream-project-check-fyr-auto-timer-before-prefli)
 - 2026-12-01 · [project/memory] workflows_test.go AST-extracts named helpers from workflows/audit_parallel.py (PROPOSAL-2026-12-01-2005-dream-project-workflows-test-go-ast-extracts-nam)
 - 2026-12-01 · [project/memory] Weight preflight_gate.py shards by line/byte volume and include PATH preamble (PROPOSAL-2026-12-01-2005-dream-project-weight-preflight-gate-py-shards-by)
 - 2026-12-01 · [project/memory] PreToolUse read-ledger deduplication blocks second-range reads on large files (PROPOSAL-2026-12-01-2005-dream-project-pretooluse-read-ledger-deduplicati)
