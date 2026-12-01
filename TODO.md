@@ -23,6 +23,12 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-01 · [project/memory] Keep standalone dual-track audit schemas, redaction, and validators in sync (PROPOSAL-2026-12-01-1910-dream-project-keep-standalone-dual-track-audit-s)
+- 2026-12-01 · [project/memory] Avoid prompt-matching literal assertions in GUIDE-eval.md transcript checks (PROPOSAL-2026-12-01-1910-dream-project-avoid-prompt-matching-literal-asse)
+- 2026-12-01 · [harness/skill] skills/fyr-preflight/SKILL.md (cd12ba50…) (PROPOSAL-2026-12-01-1910-dream-harness-skills-fyr-preflight-skill-md-cd12)
+- 2026-12-01 · [harness/procedure] Scope repo-wide --docs lens to one shard in sharded preflight reviews (PROPOSAL-2026-12-01-1910-dream-harness-scope-repo-wide-docs-lens-to-one-s)
+- 2026-12-01 · [harness/procedure] Provide installed fyr binary PATH in preflight shard prompts and forbid go run fallback (PROPOSAL-2026-12-01-1910-dream-harness-provide-installed-fyr-binary-path)
+- 2026-12-01 · [harness/procedure] Pre-size review shard files and read large files in strictly non-overlapping slices (PROPOSAL-2026-12-01-1910-dream-harness-pre-size-review-shard-files-and-re)
 - 2026-12-01 · [project/memory] Use python3 -B when running repo Python scripts and probes (PROPOSAL-2026-12-01-1801-dream-project-use-python3-b-when-running-repo-py)
 - 2026-12-01 · [project/memory] phase_loop.py branch-name fyr gate --judge reads main's stale verify.stamp (PROPOSAL-2026-12-01-1801-dream-project-phase-loop-py-branch-name-fyr-gate)
 - 2026-12-01 · [project/memory] Keep audit security guards in parity across fyr-audit, project-audit, audit_parallel.py, and isolate/guard.go (PROPOSAL-2026-12-01-1801-dream-project-keep-audit-security-guards-in-pari)
