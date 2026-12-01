@@ -4,6 +4,7 @@
 
 ## 2026-12-01
 
+- 21:01 · [session] Handoff — 2026-12-01 — Post-v9.18.2 Wave 3 Swarm Complete (HANDOFF-2026-12-01-2100-post-v9-18-2-wave-3-swarm-complete)
 - 20:05 · [dream] queued 5 proposals (anchor eval conversations/*.db greps to tool output, not prompt text) (PROPOSAL-2026-12-01-2005-dream-project-anchor-eval-conversations-db-greps)
 - 19:10 · [dream] queued 6 proposals (pre-size review shard files and read large files in strictly non-overlapping slices) (PROPOSAL-2026-12-01-1910-dream-harness-pre-size-review-shard-files-and-re)
 - 19:03 · [release] Released v9.18.2 — Wave 2 redact split, conversations refresh, and hook/workflow hardening (CHANGE-2026-12-01-1903-release-v9-18-2)
