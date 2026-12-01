@@ -4,6 +4,15 @@
 
 ## 2026-12-01
 
+- 15:32 · [proposal] rejected: skills/fyr-feature/SKILL.md (8e843641…) (PROPOSAL-2026-12-01-1310-dream-harness-skills-fyr-feature-skill-md-8e8436)
+- 15:32 · [proposal] rejected: skills/fyr-review/SKILL.md (d6ac52ab…) (PROPOSAL-2026-12-01-1405-dream-harness-skills-fyr-review-skill-md-d6ac52a)
+- 15:32 · [proposal] rejected: Mask inline backtick spans before stripping HTML comments in markdown scanners (PROPOSAL-2026-12-01-1405-dream-project-mask-inline-backtick-spans-before)
+- 15:32 · [proposal] rejected: Use symmetric Jaccard for prose memory dedup and scope-check signal index lookups (PROPOSAL-2026-12-01-1405-dream-project-use-symmetric-jaccard-for-prose-me)
+- 15:32 · [proposal] applied:89723d81: Respect the 35-prod-file package ceiling and internal/trail stdlib-only leaf constraint (PROPOSAL-2026-12-01-1310-dream-project-respect-the-35-prod-file-package-c)
+- 15:32 · [proposal] applied:89723d81: Use trail.Dirty instead of git status for programmatic repo cleanliness checks (BUG-164) (PROPOSAL-2026-12-01-1310-dream-project-use-trail-dirty-instead-of-git-sta)
+- 15:32 · [proposal] applied:89723d81: Include open PLAN and BUG IDs in test fixtures that write TODO.md (PROPOSAL-2026-12-01-1405-dream-project-include-open-plan-and-bug-ids-in-t)
+- 15:32 · [proposal] applied:89723d81: Preserve filter-free git plumbing in internal/dream/todo_log_sync.go (PROPOSAL-2026-12-01-1405-dream-project-preserve-filter-free-git-plumbing)
+- 15:32 · [proposal] applied:89723d81: Stage new test files before fyr check validates PRD.md enforced-by pins (PROPOSAL-2026-12-01-1405-dream-project-stage-new-test-files-before-fyr-ch)
 - 15:10 · [dream] queued 3 proposals (ensure fyr-review subagent shells prepend ~/.local/bin to path before invoking fyr) (PROPOSAL-2026-12-01-1510-dream-harness-ensure-fyr-review-subagent-shells)
 - 14:59 · [release] Released v9.18.1 — P0 fyr conversations wire-key/empty-updateTime fix (BUG-567) and Wave 1 hardening (CHANGE-2026-12-01-1459-release-v9-18-1)
 - 14:05 · [dream] queued 7 proposals (run fyr verify before dispatching pre-commit review subagents on dirty go trees) (PROPOSAL-2026-12-01-1405-dream-harness-run-fyr-verify-before-dispatching)
