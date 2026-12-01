@@ -23,7 +23,9 @@ func TestMain(m *testing.M) {
 	// never reaches a fixture commit (the v5.0.0 gate's security review).
 	os.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupCachedFyrParityBin()
+	os.Exit(code)
 }
 
 // TestGitTestPackagesDropGitVariables pins the rule above for every package:

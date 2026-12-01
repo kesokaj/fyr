@@ -571,6 +571,8 @@ func TestTodoLogSanitizeStripsZeroWidthChars(t *testing.T) {
 		{"bom-split-pair", "Keep <!\ufeff-- mid -\ufeff-> end", "Keep mid end"},
 		{"mixed-zw-split", "Keep <!\u200b\u200c-\u200d- mid -\ufeff-\u200b> tail", "Keep mid tail"},
 		{"nested-zw-markers", "Keep <!--\u200b<!--mid-\u200c->-\u200d-> tail", "Keep mid tail"},
+		{"word-joiner-and-soft-hyphen", "Keep\u2060 soft\u00ad joiner", "Keep soft joiner"},
+		{"unicode-tag-smuggling", "Keep \U000e0041\U000e0042hidden tag", "Keep hidden tag"},
 		{"benign-unicode", "Keep café — 日本語 42", "Keep café — 日本語 42"},
 	}
 	for _, tc := range cases {
@@ -579,7 +581,7 @@ func TestTodoLogSanitizeStripsZeroWidthChars(t *testing.T) {
 			if got != tc.want {
 				t.Fatalf("todoLogSanitizeLine(%q) = %q, want %q", tc.in, got, tc.want)
 			}
-			if strings.ContainsAny(got, "\u200b\u200c\u200d\ufeff") || strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
+			if strings.ContainsAny(got, "\u200b\u200c\u200d\ufeff\u2060\u00ad\U000e0041") || strings.Contains(got, "<!--") || strings.Contains(got, "-->") {
 				t.Fatalf("todoLogSanitizeLine(%q) retained forbidden token: %q", tc.in, got)
 			}
 		})

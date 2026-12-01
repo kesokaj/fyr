@@ -178,5 +178,5 @@ All validation failures and CLI errors (`--root`, `--home`, `--redact-file`, `--
 
 - Passing runs (`ok: true`, exit `0`) emit `ok`, `error_count` (`0`), `errors` (`[]`), `warnings`, and `counts` (omitting `error`).
 - Exit codes: `0` pass; `1` validation, `--digest`, or `--root` failure; `2` CLI configuration or ADR-505 confinement error (`--home`, `--redact-file`, `--state-dir`).
-- Path normalization for `--root`, `--home`, and JSON `repo_root` shares one `_expand_tilde` and path-normalization helper that rejects `~otheruser` expansion, ASCII control characters/NUL bytes, and unset or invalid `HOME`.
+- Path normalization for `--root`, `--home`, `--state-dir`, `--redact-file`, and JSON `repo_root` shares one `_expand_tilde` and path-normalization helper that rejects empty explicit flag values (e.g. `--home ""` or `--state-dir ""` fail closed with exit `2` instead of falling back to `$HOME` or default state dir), `~otheruser` expansion, ASCII control characters/NUL bytes, and unset or invalid `HOME`.
 - Every emitted JSON payload (CLI errors, validation results, and `--digest` output) is passed through `audit_guard.redact_obj` (built-in secret patterns before `--redact-file` loads; merged built-in and `--redact-file` fixed literals afterward).

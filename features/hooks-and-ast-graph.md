@@ -160,7 +160,7 @@ flowchart LR
 
 ## Stop verification nudge and co-activity
 
-When a turn ends normally, `handleStopHook` (`internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
+When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
 
 ## Repository constellation and web preview (`fyr graph`)
 

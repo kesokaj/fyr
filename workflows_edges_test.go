@@ -826,14 +826,23 @@ func fyrHomeParityCases(homeVal string) []fyrHomeParityCase {
 
 var (
 	fyrParityBinOnce sync.Once
+	fyrParityBinDir  string
 	fyrParityBinPath string
 	fyrParityBinRoot string
 	fyrParityBinErr  error
 )
 
-// cachedFyrParityBin builds ./cmd/fyr once per test process so repeated parity
-// checks (including -count=N) reuse the compiled binary without redundant go
-// build invocations.
+func cleanupCachedFyrParityBin() {
+	if fyrParityBinDir != "" {
+		_ = os.RemoveAll(fyrParityBinDir)
+		fyrParityBinDir = ""
+	}
+}
+
+// cachedFyrParityBin builds ./cmd/fyr once per test process under
+// .agents/scratch/ (cleaned up in TestMain) so repeated parity checks
+// (including -count=N) reuse the compiled binary without redundant go build
+// invocations or /tmp leaks.
 func cachedFyrParityBin(t *testing.T) (bin, repoRoot string) {
 	t.Helper()
 	if _, err := exec.LookPath("go"); err != nil {
@@ -844,11 +853,17 @@ func cachedFyrParityBin(t *testing.T) (bin, repoRoot string) {
 		if fyrParityBinErr != nil {
 			return
 		}
-		dir, err := os.MkdirTemp("", "fyr-home-parity-bin-*")
+		scratchBase := filepath.Join(fyrParityBinRoot, ".agents", "scratch")
+		if err := os.MkdirAll(scratchBase, 0o755); err != nil {
+			fyrParityBinErr = err
+			return
+		}
+		dir, err := os.MkdirTemp(scratchBase, "fyr-home-parity-bin-*")
 		if err != nil {
 			fyrParityBinErr = err
 			return
 		}
+		fyrParityBinDir = dir
 		fyrParityBinPath = filepath.Join(dir, "fyr")
 		cmd := exec.Command("go", "build", "-o", fyrParityBinPath, "./cmd/fyr")
 		if os.Getenv("GOCACHE") == "" {
@@ -861,6 +876,7 @@ func cachedFyrParityBin(t *testing.T) (bin, repoRoot string) {
 		}
 		if out, err := cmd.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dir)
+			fyrParityBinDir = ""
 			fyrParityBinPath = ""
 			fyrParityBinErr = fmt.Errorf("go build ./cmd/fyr: %w\n%s", err, out)
 		}
@@ -1248,19 +1264,13 @@ func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	preflightSrc, err := os.ReadFile("workflows/preflight_gate.py")
-	if err != nil {
-		t.Fatal(err)
-	}
 	libSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for dst, data := range map[string][]byte{
-		filepath.Join(sibDir, "preflight_gate.py"):                preflightSrc,
 		filepath.Join(sibDir, "fyr_workflow_lib.py"):              libSrc,
 		filepath.Join(instDir, "fyr_workflow_lib.py"):             libSrc,
-		filepath.Join(symDir, "preflight_gate.py"):                preflightSrc,
 		filepath.Join(poisonDir, "fyr_workflow_lib.py"):           []byte("raise RuntimeError('cwd hijack loaded')\n"),
 		filepath.Join(poisonDir, "workflows/fyr_workflow_lib.py"): []byte("raise RuntimeError('cwd hijack loaded')\n"),
 	} {
@@ -1271,20 +1281,31 @@ func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
 	if err := os.Symlink(filepath.Join(sibDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name, script, compileName, wantLib, home, expectErr string
-	}{
-		{"sibling load without sys.path mutation", filepath.Join(sibDir, "preflight_gate.py"), filepath.Join(sibDir, "preflight_gate.py"), filepath.Join(sibDir, "fyr_workflow_lib.py"), emptyHome, ""},
-		{"inline fallback load without sys.path mutation", filepath.Join(sibDir, "preflight_gate.py"), "<inline>", filepath.Join(instDir, "fyr_workflow_lib.py"), homeDir, ""},
-		{"symlinked sibling refused without sys.path mutation", filepath.Join(symDir, "preflight_gate.py"), filepath.Join(symDir, "preflight_gate.py"), "", emptyHome, "symlink"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cmd := exec.Command("python3", "-B", "-c", pyPreflightLoaderCheck, tc.script, tc.compileName, tc.wantLib, tc.expectErr)
-			cmd.Dir = poisonDir
-			cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": tc.home})
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s failed: %v\n%s", tc.name, err, out)
+	for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py"} {
+		scriptSrc, err := os.ReadFile(filepath.Join("workflows", scriptName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, dst := range []string{filepath.Join(sibDir, scriptName), filepath.Join(symDir, scriptName)} {
+			if err := os.WriteFile(dst, scriptSrc, 0o644); err != nil {
+				t.Fatal(err)
 			}
-		})
+		}
+		for _, tc := range []struct {
+			name, script, compileName, wantLib, home, expectErr string
+		}{
+			{scriptName + " sibling load without sys.path mutation", filepath.Join(sibDir, scriptName), filepath.Join(sibDir, scriptName), filepath.Join(sibDir, "fyr_workflow_lib.py"), emptyHome, ""},
+			{scriptName + " inline fallback load without sys.path mutation", filepath.Join(sibDir, scriptName), "<inline>", filepath.Join(instDir, "fyr_workflow_lib.py"), homeDir, ""},
+			{scriptName + " symlinked sibling refused without sys.path mutation", filepath.Join(symDir, scriptName), filepath.Join(symDir, scriptName), "", emptyHome, "symlink"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := exec.Command("python3", "-B", "-c", pyPreflightLoaderCheck, tc.script, tc.compileName, tc.wantLib, tc.expectErr)
+				cmd.Dir = poisonDir
+				cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": tc.home})
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%s failed: %v\n%s", tc.name, err, out)
+				}
+			})
+		}
 	}
 }

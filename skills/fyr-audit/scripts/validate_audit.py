@@ -929,7 +929,7 @@ def _resolve_state_dir(
         home_dir,
         root=root,
         git_top=git_top,
-        explicit_home=bool(args.home),
+        explicit_home=args.home is not None,
     )
   except (OSError, ValueError, RuntimeError) as exc:
     return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"

@@ -1884,6 +1884,7 @@ func testFyrAuditValidateCLIEnvelope(t *testing.T, scriptDir string) {
 		{"invalid_redact_missing", cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", filepath.Join(tmpHome, "missing.txt")}, 2, "--redact-file"},
 		{"invalid_redact_tilde_user", cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", "~nosuchuser_fyr_test/redact.txt"}, 2, "--redact-file"},
 		{"invalid_redact_ctrl_home", ctrlHomeEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--redact-file", "~/redact.txt"}, 2, "--redact-file"},
+		{"invalid_state_empty_flag", cleanEnv, []string{"--root", repo, "--state-dir", ""}, 2, "--state-dir"},
 		{"invalid_state_inside_repo", cleanEnv, []string{"--root", repo, "--state-dir", filepath.Join(repo, "inside")}, 2, "--state-dir"},
 		{"invalid_state_tilde_user", cleanEnv, []string{"--root", repo, "--state-dir", "~nosuchuser_fyr_test/state"}, 2, "--state-dir"},
 		{"invalid_state_ctrl_home", ctrlHomeEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", "~/state"}, 2, "--state-dir"},

@@ -540,7 +540,7 @@ func todoLogSanitizeLine(s string) string {
 		switch {
 		case r == '\r' || r == '\n' || r == '\t' || r == '\u2028' || r == '\u2029':
 			b.WriteByte(' ')
-		case unicode.IsControl(r) || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0xfeff:
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
 			continue
 		default:
 			b.WriteRune(r)
