@@ -901,3 +901,301 @@ func TestPruneEmptyUpdateTimeStaleIngestAndFailClosed(t *testing.T) {
 		}
 	})
 }
+
+func TestPrunePrePartitionIngestSkipsProtected(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	d2p5 := now.Add(-60*time.Hour + 250*time.Millisecond)
+	d3 := now.Add(-72*time.Hour + 500*time.Millisecond)
+	d4 := now.Add(-96*time.Hour + 100*time.Millisecond)
+	d5 := now.Add(-120*time.Hour + 100*time.Millisecond)
+	d16 := now.Add(-16*24*time.Hour + 250*time.Millisecond)
+	d19 := now.Add(-19*24*time.Hour + 500*time.Millisecond)
+	d22 := now.Add(-22*24*time.Hour + 100*time.Millisecond)
+	d25 := now.Add(-25*24*time.Hour + 100*time.Millisecond)
+
+	t.Run("protected stale empty-updateTime conversations skip RunIngest", func(t *testing.T) {
+		t.Parallel()
+		makeProt := func(mod func(*Conversation)) Conversation {
+			c := makeEmptyUpdateConv("prot-empty", "proj1", d5, false)
+			mod(&c)
+			return c
+		}
+		curChildRoot := makeConv("cur-child", "proj1", now, false)
+		curChildRoot.Metadata.RootConversationID = "prot-empty"
+		curChildSibling := makeConv("cur-child", "proj1", now, false)
+		curChildSibling.Metadata.RootConversationID = "root-shared"
+
+		cases := []struct {
+			name          string
+			conv          Conversation
+			currentConvID string
+			currentRootID string
+			resolvedRoot  string
+			byID          map[string]Conversation
+			ingested      map[string]time.Time
+			wantReason    string
+		}{
+			{
+				name:       "pinned",
+				conv:       makeProt(func(c *Conversation) { c.Annotations.Pinned = true }),
+				wantReason: "pinned",
+			},
+			{
+				name:       "starred",
+				conv:       makeProt(func(c *Conversation) { c.Annotations.Starred = true }),
+				wantReason: "starred",
+			},
+			{
+				name:       "keep-tag annotations",
+				conv:       makeProt(func(c *Conversation) { c.Annotations.Tags = []string{"Keep"} }),
+				wantReason: "keep-tag",
+			},
+			{
+				name:       "keep-tag metadata no-prune",
+				conv:       makeProt(func(c *Conversation) { c.Metadata.Tags = []string{"NO-PRUNE"} }),
+				wantReason: "keep-tag",
+			},
+			{
+				name:       "running",
+				conv:       makeProt(func(c *Conversation) { c.State.RunState = "RUN_STATE_RUNNING" }),
+				wantReason: "running",
+			},
+			{
+				name:          "current-session direct ID",
+				conv:          makeProt(func(*Conversation) {}),
+				currentConvID: "prot-empty",
+				wantReason:    "current-session",
+			},
+			{
+				name:          "current-session explicit root ID",
+				conv:          makeProt(func(*Conversation) {}),
+				currentRootID: "prot-empty",
+				resolvedRoot:  "prot-empty",
+				wantReason:    "current-session",
+			},
+			{
+				name:          "current-session resolved root ID",
+				conv:          makeProt(func(*Conversation) {}),
+				currentConvID: "cur-child",
+				resolvedRoot:  "prot-empty",
+				byID:          map[string]Conversation{"cur-child": curChildRoot},
+				wantReason:    "current-session",
+			},
+			{
+				name: "current-session resolved sibling root ID",
+				conv: makeProt(func(c *Conversation) {
+					c.Metadata.RootConversationID = "root-shared"
+				}),
+				currentConvID: "cur-child",
+				resolvedRoot:  "root-shared",
+				byID:          map[string]Conversation{"cur-child": curChildSibling},
+				wantReason:    "current-session",
+			},
+			{
+				name:       "invalid-id",
+				conv:       makeEmptyUpdateConv("../escape", "proj1", d5, false),
+				wantReason: "invalid-id",
+			},
+			{
+				name:       "invalid-timestamp malformed createTime",
+				conv:       makeProt(func(c *Conversation) { c.Metadata.CreateTime = "not-a-time" }),
+				wantReason: "invalid-timestamp",
+			},
+			{
+				name:       "invalid-timestamp future ingestedThrough",
+				conv:       makeProt(func(*Conversation) {}),
+				ingested:   map[string]time.Time{"prot-empty": now.Add(10 * time.Minute)},
+				wantReason: "invalid-timestamp",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				top := []Conversation{
+					makeConv("conv-latest", "proj1", d3, false),
+					makeConv("conv-old", "proj1", d4, false),
+					tc.conv,
+				}
+				cli := &fakeClient{top: top, byID: tc.byID}
+				st := &fakeStore{
+					autoOn:    false,
+					ingested:  tc.ingested,
+					ingestErr: errors.New("unexpected RunIngest"),
+				}
+				opts := PruneOptions{
+					Home:          t.TempDir(),
+					Client:        cli,
+					Store:         st,
+					Now:           func() time.Time { return now },
+					CurrentConvID: tc.currentConvID,
+					CurrentRootID: tc.currentRootID,
+				}
+				if retNeedsPrePartitionIngest(opts, top, now, tc.resolvedRoot, 72*time.Hour, 14*24*time.Hour) {
+					t.Fatal("retNeedsPrePartitionIngest = true, want false")
+				}
+				sum, err := Prune(context.Background(), opts)
+				if err != nil {
+					t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+				}
+				if st.ingestCalls != 0 {
+					t.Fatalf("ingestCalls = %d, want 0 (sum=%+v)", st.ingestCalls, sum)
+				}
+				if sum.Archived != 1 || len(cli.archived) != 1 || cli.archived[0] != "conv-old" {
+					t.Fatalf("archived=%v sum=%+v, want [conv-old]", cli.archived, sum)
+				}
+				if sum.Protected[tc.wantReason] != 1 || sum.Protected["latest-in-project"] != 1 {
+					t.Fatalf("protected = %+v, want %s=1 and latest-in-project=1", sum.Protected, tc.wantReason)
+				}
+			})
+		}
+	})
+
+	t.Run("protected candidate-age thread does not pair with non-candidate stale empty-updateTime", func(t *testing.T) {
+		t.Parallel()
+		cPinned := makeConv("conv-pin", "proj1", d4, false)
+		cPinned.Annotations.Pinned = true
+		cArchNotDel := makeEmptyUpdateConv("conv-arch-young", "proj1", d5, true)
+		top := []Conversation{cPinned, cArchNotDel}
+		cli := &fakeClient{top: top}
+		st := &fakeStore{autoOn: false, ingestErr: errors.New("unexpected RunIngest")}
+		opts := PruneOptions{
+			Home:   t.TempDir(),
+			Client: cli,
+			Store:  st,
+			Now:    func() time.Time { return now },
+		}
+		if retNeedsPrePartitionIngest(opts, top, now, "", 72*time.Hour, 14*24*time.Hour) {
+			t.Fatal("retNeedsPrePartitionIngest = true, want false")
+		}
+		sum, err := Prune(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+		}
+		if st.ingestCalls != 0 || sum.Archived != 0 || sum.Deleted != 0 {
+			t.Fatalf("ingestCalls=%d sum=%+v, want 0 ingest calls and zero mutations", st.ingestCalls, sum)
+		}
+	})
+
+	t.Run("from-hook with protected stale empty-updateTime skips RunIngest", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		cfg := DefaultConfig()
+		cfg.Enabled = true
+		if err := SaveConfig(home, cfg); err != nil {
+			t.Fatal(err)
+		}
+		cPin := makeEmptyUpdateConv("prot-pin", "proj1", d5, false)
+		cPin.Annotations.Pinned = true
+		top := []Conversation{
+			makeConv("conv-latest", "proj1", d3, false),
+			makeConv("conv-old", "proj1", d4, false),
+			cPin,
+		}
+		cli := &fakeClient{top: top}
+		st := &fakeStore{autoOn: false, ingestErr: errors.New("unexpected RunIngest")}
+		sum, err := Prune(context.Background(), PruneOptions{
+			Home: home, Client: cli, Store: st, Now: func() time.Time { return now }, FromHook: true,
+		})
+		if err != nil {
+			t.Fatalf("Prune(from-hook): %v (sum=%+v)", err, sum)
+		}
+		if st.ingestCalls != 0 || sum.Archived != 1 || sum.Protected["pinned"] != 1 {
+			t.Fatalf("ingestCalls=%d sum=%+v, want ingestCalls=0 archived=1 pinned=1", st.ingestCalls, sum)
+		}
+	})
+
+	t.Run("unprotected stale empty-updateTime with candidate-age triggers RunIngest across stages", func(t *testing.T) {
+		t.Parallel()
+		makeReadyStore := func(autoOn bool, ingested, afterIngest map[string]time.Time) *fakeStore {
+			return &fakeStore{
+				autoOn:      autoOn,
+				ingested:    ingested,
+				afterIngest: afterIngest,
+				roots: map[string]struct {
+					root      string
+					exists    bool
+					ephemeral bool
+				}{
+					"conv-a": {"/ws/proj1", true, false},
+					"conv-b": {"/ws/proj1", true, false},
+				},
+				dreamWM: map[string]time.Time{"/ws/proj1": now},
+				retroWM: map[string]struct {
+					retro   time.Time
+					pending bool
+					mem     time.Time
+				}{"/ws/proj1": {retro: now}},
+			}
+		}
+
+		for _, autoOn := range []bool{false, true} {
+			mode := map[bool]string{false: "auto-off", true: "auto-on"}[autoOn]
+
+			t.Run("stage1 "+mode, func(t *testing.T) {
+				t.Parallel()
+				cPin := makeEmptyUpdateConv("conv-pin", "proj1", d5, false)
+				cPin.Annotations.Pinned = true
+				top := []Conversation{
+					makeConv("conv-a", "proj1", d3, false),
+					cPin,
+					makeEmptyUpdateConv("conv-b", "proj1", d5, false),
+				}
+				cli := &fakeClient{top: top}
+				st := makeReadyStore(autoOn,
+					map[string]time.Time{"conv-a": d3, "conv-b": d5},
+					map[string]time.Time{"conv-b": d2p5},
+				)
+				opts := PruneOptions{
+					Home: t.TempDir(), Client: cli, Store: st, Now: func() time.Time { return now },
+				}
+				if !retNeedsPrePartitionIngest(opts, top, now, "", 72*time.Hour, 14*24*time.Hour) {
+					t.Fatal("retNeedsPrePartitionIngest = false, want true")
+				}
+				sum, err := Prune(context.Background(), opts)
+				if err != nil {
+					t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+				}
+				if st.ingestCalls != 1 || sum.Archived != 1 || sum.Protected["latest-in-project"] != 1 || sum.Protected["pinned"] != 1 {
+					t.Fatalf("ingestCalls=%d sum=%+v, want ingestCalls=1 archived=1 latest=1 pinned=1", st.ingestCalls, sum)
+				}
+				if len(cli.archived) != 1 || cli.archived[0] != "conv-a" {
+					t.Fatalf("archived = %v, want [conv-a] (conv-b must win latest-in-project)", cli.archived)
+				}
+			})
+
+			t.Run("stage2 "+mode, func(t *testing.T) {
+				t.Parallel()
+				cPin := makeEmptyUpdateConv("conv-pin", "proj1", d25, true)
+				cPin.Annotations.Pinned = true
+				top := []Conversation{
+					makeConv("conv-a", "proj1", d19, true),
+					cPin,
+					makeEmptyUpdateConv("conv-b", "proj1", d25, true),
+				}
+				cli := &fakeClient{top: top}
+				st := makeReadyStore(autoOn,
+					map[string]time.Time{"conv-a": d19, "conv-b": d22},
+					map[string]time.Time{"conv-b": d16},
+				)
+				opts := PruneOptions{
+					Home: t.TempDir(), Client: cli, Store: st, Now: func() time.Time { return now },
+				}
+				if !retNeedsPrePartitionIngest(opts, top, now, "", 72*time.Hour, 14*24*time.Hour) {
+					t.Fatal("retNeedsPrePartitionIngest = false, want true")
+				}
+				sum, err := Prune(context.Background(), opts)
+				if err != nil {
+					t.Fatalf("Prune: %v (sum=%+v)", err, sum)
+				}
+				if st.ingestCalls != 1 || sum.Deleted != 1 || sum.Protected["latest-in-project"] != 1 || sum.Protected["pinned"] != 1 {
+					t.Fatalf("ingestCalls=%d sum=%+v, want ingestCalls=1 deleted=1 latest=1 pinned=1", st.ingestCalls, sum)
+				}
+				if len(cli.deleted) != 1 || cli.deleted[0] != "conv-a" {
+					t.Fatalf("deleted = %v, want [conv-a] (conv-b must win latest-in-project)", cli.deleted)
+				}
+			})
+		}
+	})
+}

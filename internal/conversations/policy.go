@@ -53,11 +53,11 @@ func retIsCandidateAge(c Conversation, age, archiveAfter, deleteAfter time.Durat
 }
 
 func retNeedsPrePartitionIngest(
-	home string,
+	o PruneOptions,
 	top []Conversation,
 	now time.Time,
+	currentRootID string,
 	archiveAfter, deleteAfter time.Duration,
-	store ReadinessStore,
 ) bool {
 	minAge := archiveAfter
 	if deleteAfter > 0 && (minAge <= 0 || deleteAfter < minAge) {
@@ -65,11 +65,8 @@ func retNeedsPrePartitionIngest(
 	}
 	var hasCandidateAge, hasStaleEmptyUT bool
 	for _, c := range top {
-		if ValidateConvID(c.ID) != nil {
-			continue
-		}
-		ut, ok := retEffectiveUpdateTime(home, c, now, store)
-		if !ok {
+		ut, reason := retSafetyReason(o.Home, c, now, o.CurrentConvID, currentRootID, o.Store)
+		if reason != "" {
 			continue
 		}
 		age := now.Sub(ut)
