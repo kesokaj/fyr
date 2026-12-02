@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 11:03 · [dream] queued pin python workflow ast-extraction and audit test-import invariants (PROPOSAL-2026-12-02-1103-dream-project-pin-python-workflow-ast-extraction)
 - 10:06 · [dream] queued stage new embedded harness files before running root package tests (PROPOSAL-2026-12-02-1006-dream-project-stage-new-embedded-harness-files-b)
 - 09:03 · [dream] queued filter non-ast docs, rules, and ledger files from hidden-coupling metrics (PROPOSAL-2026-12-02-0903-dream-project-filter-non-ast-docs-rules-and-ledg)
 - 08:07 · [proposal] rejected: Match stripped env keys by line prefix in tests run under Antigravity shells (PROPOSAL-2026-12-02-0307-dream-project-match-stripped-env-keys-by-line-pr)
