@@ -17,6 +17,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Keep shell tokenizer, line-continuation, and quoting rules synchronized across internal/hooks/guard and internal/readledger (PROPOSAL-2026-12-02-1902-dream-project-keep-shell-tokenizer-line-continua)
+- 2026-12-02 · [project/memory] Distinguish LossyPipe from MeasureOnly in internal/readledger pipeline evaluation (PROPOSAL-2026-12-02-1902-dream-project-distinguish-lossypipe-from-measure)
+- 2026-12-02 · [harness/procedure] Add shell-guard parser bypass and Python tool-path/regex-anchor checks to security-checklist.md (PROPOSAL-2026-12-02-1902-dream-harness-add-shell-guard-parser-bypass-and)
 - 2026-12-02 · [project/memory] skills/project-audit/scripts intentionally duplicates helpers inline under a fixed-file-count test constraint (PROPOSAL-2026-12-02-1806-dream-project-skills-project-audit-scripts-inten)
 - 2026-12-02 · [harness/procedure] Validate and return absolute paths from shutil.which without expanduser before untrusted-cwd subprocess calls (PROPOSAL-2026-12-02-1806-dream-harness-validate-and-return-absolute-paths)
 - 2026-12-02 · [harness/procedure] Use git grep or fyr search instead of assuming external search binaries in review subagents (PROPOSAL-2026-12-02-1806-dream-harness-use-git-grep-or-fyr-search-instead)
