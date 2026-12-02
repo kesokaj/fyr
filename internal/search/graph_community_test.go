@@ -441,3 +441,92 @@ func hasSeedSymbolName(syms []RankedSymbol, name string) bool {
 	}
 	return false
 }
+
+func TestHiddenCouplingExcludesNonCodeDocsAndDataFiles(t *testing.T) {
+	t.Parallel()
+	root := newRepo(t)
+	home := t.TempDir()
+	writeFile(t, root, "go.mod", "module example.com/filter\n\ngo 1.24\n")
+	writeFile(t, root, "pkg/a/a.go", "package a\nfunc Alpha() {}\n")
+	writeFile(t, root, "pkg/b/b.go", "package b\nfunc Beta() {}\n")
+	writeFile(t, root, "scripts/x.py", "def run_x():\n    return 1\n")
+	writeFile(t, root, "scripts/y.py", "def run_y():\n    return 2\n")
+	writeFile(t, root, "web/a.ts", "export function viewA() { return 1; }\n")
+	writeFile(t, root, "web/b.ts", "export function viewB() { return 2; }\n")
+	writeFile(t, root, "PRD.md", "# PRD\n")
+	writeFile(t, root, "TODO.md", "# TODO\n")
+	writeFile(t, root, "LOG.md", "# LOG\n")
+	writeFile(t, root, ".agents/rules/x.md", "# Rule\n")
+	writeFile(t, root, "skills/a/SKILL.md", "# Skill\n")
+	writeFile(t, root, ".agents/trail.jsonl", "{}\n")
+	writeFile(t, root, "package.json", "{}\n")
+	writeFile(t, root, "config.json", "{}\n")
+	commitAll(t, root, "seed coupling filter repo")
+	if err := Index(Options{Dir: root, Home: home}, io.Discard); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	db := openDB(t, root)
+	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
+		('PRD.md', 'TODO.md', 'co_modified', 8, 100),
+		('TODO.md', 'LOG.md', 'co_read', 7, 100),
+		('.agents/rules/x.md', 'skills/a/SKILL.md', 'co_modified', 6, 100),
+		('.agents/trail.jsonl', 'package.json', 'co_modified', 5, 100),
+		('config.json', 'PRD.md', 'co_read', 5, 100),
+		('pkg/a/a.go', 'TODO.md', 'co_modified', 9, 100),
+		('pkg/a/a.go', 'package.json', 'co_read', 9, 100),
+		('pkg/a/a.go', 'pkg/b/b.go', 'co_modified', 5, 100),
+		('scripts/x.py', 'scripts/y.py', 'co_read', 4, 100),
+		('web/a.ts', 'web/b.ts', 'co_modified', 3, 100)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	var rawCount int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM co_activity`).Scan(&rawCount); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if rawCount != 10 {
+		t.Fatalf("raw co_activity rows = %d, want 10", rawCount)
+	}
+
+	sig, err := ReadStructuralSignals(projectDB(root), root)
+	if err != nil {
+		t.Fatalf("ReadStructuralSignals: %v", err)
+	}
+	if sig.HiddenCouplingPairs != 3 || sig.HiddenCouplingEditPairs != 2 || sig.HiddenCouplingReadPairs != 1 {
+		t.Fatalf("structural signals = %+v, want total=3 edit=2 read=1", sig)
+	}
+
+	hints, err := ReadHiddenCouplingHints(projectDB(root), root, 3, 20)
+	if err != nil {
+		t.Fatalf("ReadHiddenCouplingHints: %v", err)
+	}
+	if len(hints) != 3 {
+		t.Fatalf("ReadHiddenCouplingHints = %+v, want 3 code pairs", hints)
+	}
+	wantPairs := map[[2]string]string{
+		{"pkg/a/a.go", "pkg/b/b.go"}:     "co_modified",
+		{"scripts/x.py", "scripts/y.py"}: "co_read",
+		{"web/a.ts", "web/b.ts"}:         "co_modified",
+	}
+	for _, h := range hints {
+		if wantKind, ok := wantPairs[[2]string{h.FileA, h.FileB}]; !ok || h.Kind != wantKind {
+			t.Errorf("unexpected hidden coupling hint: %+v", h)
+		}
+	}
+
+	snap, err := LoadGraphSnapshot(Options{Dir: root, Home: home}, GraphOptions{IncludeDocs: true})
+	if err != nil {
+		t.Fatalf("LoadGraphSnapshot: %v", err)
+	}
+	if len(snap.HiddenCoupling) != 3 {
+		t.Fatalf("GraphSnapshot.HiddenCoupling = %+v, want 3 code pairs", snap.HiddenCoupling)
+	}
+	for _, h := range snap.HiddenCoupling {
+		if _, ok := wantPairs[[2]string{h.FileA, h.FileB}]; !ok {
+			t.Errorf("unexpected GraphSnapshot.HiddenCoupling entry: %+v", h)
+		}
+	}
+}

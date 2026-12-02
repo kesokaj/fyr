@@ -257,3 +257,136 @@ func TestGraphRankReverseBlastAndBoundedHelpers(t *testing.T) {
 		t.Errorf("unexpected priority partition: prio=%v other=%v", prio, other)
 	}
 }
+
+func TestExtractAndResolvePythonImportsAndASTPairs(t *testing.T) {
+	t.Parallel()
+
+	pySrc := `import os, json, sibling_mod as sm
+from . import rel_mod
+from ..shared import helper_fn
+# importlib.util.spec_from_file_location("commented_out", lib_path)
+
+class Runner:
+    def run(self):
+        spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+        bad = importlib.util.spec_from_file_location("../escape", lib_path)
+        return spec, bad
+
+def _load_workflow_lib():
+    return sm.call_me()
+`
+	syms, refs := ExtractSymbolsAndRefs("workflows/phase_loop.py", pySrc)
+	symKinds := map[string]string{}
+	for _, s := range syms {
+		symKinds[s.Name] = s.Kind
+	}
+	if symKinds["Runner"] != "class" || symKinds["run"] != "method" || symKinds["_load_workflow_lib"] != "func" {
+		t.Fatalf("unexpected Python symbols: %+v", syms)
+	}
+	impPkgs := map[string]bool{}
+	for _, r := range refs {
+		if r.Kind == "import" {
+			impPkgs[r.ToPkg] = true
+		}
+	}
+	for _, want := range []string{"sibling_mod", ".rel_mod", "..shared", "fyr_workflow_lib"} {
+		if !impPkgs[want] {
+			t.Errorf("missing Python import ref ToPkg=%q in %+v", want, refs)
+		}
+	}
+	for _, forbid := range []string{"commented_out", "../escape"} {
+		if impPkgs[forbid] {
+			t.Errorf("forbidden Python import ref ToPkg=%q emitted in %+v", forbid, refs)
+		}
+	}
+
+	pkgSet := map[string]bool{"workflows": true, "pkg": true, "pkg/sub": true, "pkg/pkg2": true}
+	fileByStem := map[string]string{
+		"workflows/fyr_workflow_lib.py": "workflows/fyr_workflow_lib.py",
+		"workflows/stem_only":           "workflows/stem_only.py",
+		"pkg/shared.py":                 "pkg/shared.py",
+		"pkg/pkg2/util.py":              "pkg/pkg2/util.py",
+		"pkg/sub/__init__.py":           "pkg/sub/__init__.py",
+	}
+	passCases := []struct {
+		from, toPkg, wantPkg, wantFile string
+	}{
+		{"workflows/phase_loop.py", "fyr_workflow_lib", "workflows", "workflows/fyr_workflow_lib.py"},
+		{"workflows/phase_loop.py", ".fyr_workflow_lib", "workflows", "workflows/fyr_workflow_lib.py"},
+		{"workflows/phase_loop.py", "stem_only", "workflows", "workflows/stem_only.py"},
+		{"pkg/sub/a.py", "..shared", "pkg", "pkg/shared.py"},
+		{"pkg/sub/a.py", "..pkg2.util", "pkg/pkg2", "pkg/pkg2/util.py"},
+		{"pkg/sub/a.py", "workflows.fyr_workflow_lib", "workflows", "workflows/fyr_workflow_lib.py"},
+		{"pkg/sub/a.py", ".", "pkg/sub", "pkg/sub/__init__.py"},
+	}
+	for _, tc := range passCases {
+		pkg, f, ok := ResolveImportTarget(tc.from, tc.toPkg, nil, pkgSet, fileByStem)
+		if !ok || pkg != tc.wantPkg || f != tc.wantFile {
+			t.Errorf("ResolveImportTarget(%q, %q) = (%q, %q, %v), want (%q, %q, true)", tc.from, tc.toPkg, pkg, f, ok, tc.wantPkg, tc.wantFile)
+		}
+	}
+	failCases := []struct{ from, toPkg string }{
+		{"workflows/phase_loop.py", "os"},
+		{"workflows/phase_loop.py", "importlib.util"},
+		{"workflows/phase_loop.py", "nonexistent"},
+		{"workflows/phase_loop.py", ".missing"},
+		{"workflows/phase_loop.py", "../escape"},
+		{"workflows/phase_loop.py", "../../etc/passwd"},
+		{"workflows/phase_loop.py", "/etc/passwd"},
+		{"workflows/phase_loop.py", "./../secret"},
+		{"workflows/phase_loop.py", "...escape"},
+		{"app.py", "..escape"},
+		{"workflows/phase_loop.py", "a..b"},
+		{"workflows/phase_loop.py", `foo\bar`},
+		{"workflows/fyr_workflow_lib.py", "fyr_workflow_lib"},
+	}
+	for _, tc := range failCases {
+		if pkg, f, ok := ResolveImportTarget(tc.from, tc.toPkg, nil, pkgSet, fileByStem); ok {
+			t.Errorf("ResolveImportTarget(%q, %q) unexpectedly resolved to (%q, %q)", tc.from, tc.toPkg, pkg, f)
+		}
+	}
+
+	// Verify CollectUndirectedASTFilePairs links workflow callers to fyr_workflow_lib.py.
+	pyFiles := map[string]string{
+		"workflows/fyr_workflow_lib.py": "def helper():\n    return 1\n",
+		"workflows/phase_loop.py":       "import importlib.util\nspec = importlib.util.spec_from_file_location(\"fyr_workflow_lib\", lib_path)\n",
+		"workflows/review_parallel.py":  "from . import fyr_workflow_lib\n",
+		"workflows/sibling.py":          "import fyr_workflow_lib\n",
+		"workflows/isolated.py":         "import os, json\nbad = importlib.util.spec_from_file_location(\"../escape\", lib_path)\n",
+	}
+	var files []FileMeta
+	var gSyms []RankedSymbol
+	var rawRefs []RawSymRef
+	for p, src := range pyFiles {
+		oid := "oid-" + p
+		files = append(files, FileMeta{Path: p, OID: oid, Pkg: CanonicalPkgDir(p), LineCount: 10})
+		sRows, rRows := ExtractSymbolsAndRefs(p, src)
+		for _, sr := range sRows {
+			gSyms = append(gSyms, RankedSymbol{
+				Idx: len(gSyms), Path: p, OID: oid, Name: sr.Name, Recv: sr.Recv,
+				Kind: sr.Kind, Pkg: sr.Pkg, StartLine: sr.StartLine, EndLine: sr.EndLine,
+				Sig: sr.Sig, Exported: sr.Exported != 0,
+			})
+		}
+		for _, rr := range rRows {
+			rawRefs = append(rawRefs, RawSymRef{
+				Path: p, OID: oid, FromSym: rr.FromSym, ToPkg: rr.ToPkg, ToName: rr.ToName,
+				Kind: rr.Kind, Confidence: rr.Confidence, Weight: rr.Weight, Line: rr.Line,
+			})
+		}
+	}
+	g := NewGraphWithMeta(gSyms, files, nil)
+	populateSymGraphRefs(g, rawRefs)
+	pairs := g.CollectUndirectedASTFilePairs()
+	for _, caller := range []string{"workflows/phase_loop.py", "workflows/review_parallel.py", "workflows/sibling.py"} {
+		pair := [2]string{"workflows/fyr_workflow_lib.py", caller}
+		if !pairs[pair] {
+			t.Errorf("CollectUndirectedASTFilePairs missing %v; got %+v", pair, pairs)
+		}
+	}
+	for pair := range pairs {
+		if pair[0] == "workflows/isolated.py" || pair[1] == "workflows/isolated.py" {
+			t.Errorf("isolated.py unexpectedly linked in %v", pair)
+		}
+	}
+}

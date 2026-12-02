@@ -7,6 +7,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 type hiddenCouplingSummary struct {
@@ -70,10 +71,7 @@ func scanCoActivityByPairKind(db *sql.DB, repoRoot string, minCount int) (map[pa
 			continue
 		}
 		ra, rb := normalizeRepoRel(repoRoot, canonRoot, a), normalizeRepoRel(repoRoot, canonRoot, b)
-		if ra == "" || rb == "" || ra == rb || isExcludedASTPath(ra) || isExcludedASTPath(rb) {
-			continue
-		}
-		if harness.SecretShaped(path.Base(ra)) || harness.SecretShaped(path.Base(rb)) {
+		if ra == rb || !keepCouplingPath(ra) || !keepCouplingPath(rb) {
 			continue
 		}
 		if ra > rb {
@@ -91,6 +89,13 @@ func scanCoActivityByPairKind(db *sql.DB, repoRoot string, minCount int) (map[pa
 		}
 	}
 	return best, allPairs
+}
+
+func keepCouplingPath(p string) bool {
+	if p == "" || isExcludedASTPath(p) || !symgraph.IsCodePath(p) || symgraph.IsDocPath(p) {
+		return false
+	}
+	return !harness.SecretShaped(path.Base(p))
 }
 
 func queryHiddenCouplingPairs(db *sql.DB, repoRoot string, minCount int, astLinked map[[2]string]bool) []HiddenCouplingHint {

@@ -315,3 +315,46 @@ func TestCoActivityIgnoresPreExistingDirtyReadOnlyAndCapsBulk(t *testing.T) {
 		t.Fatalf("activeCoChangeHints SQL filter = %+v, want only alpha <-> beta", hints)
 	}
 }
+
+func TestWorkflowPySpecFromFileLocationClearsHiddenCoupling(t *testing.T) {
+	t.Parallel()
+	dir := newRepo(t)
+	home := t.TempDir()
+	writeFile(t, dir, "workflows/fyr_workflow_lib.py", "def run_cli(cmd):\n    return cmd\n")
+	writeFile(t, dir, "workflows/phase_loop.py", `import importlib.util, os
+
+def _load_workflow_lib():
+    lib_path = os.path.join(os.path.dirname(__file__), "fyr_workflow_lib.py")
+    spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+    return spec
+`)
+	writeFile(t, dir, "workflows/unlinked.py", "import os\n\ndef standalone():\n    return os.getcwd()\n")
+	commitAll(t, dir, "seed python workflow repo")
+	if err := Index(Options{Dir: dir, Home: home}, io.Discard); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	db := openDB(t, dir)
+	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
+		('workflows/fyr_workflow_lib.py', 'workflows/phase_loop.py', 'co_modified', 6, 100),
+		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, 100)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	hints, err := ReadHiddenCouplingHints(projectDB(dir), dir, 3, 10)
+	if err != nil {
+		t.Fatalf("ReadHiddenCouplingHints: %v", err)
+	}
+	if len(hints) != 1 || hints[0].FileA != "workflows/fyr_workflow_lib.py" || hints[0].FileB != "workflows/unlinked.py" {
+		t.Fatalf("hints = %+v, want only fyr_workflow_lib.py <-> unlinked.py", hints)
+	}
+	sig, err := ReadStructuralSignals(projectDB(dir), dir)
+	if err != nil {
+		t.Fatalf("ReadStructuralSignals: %v", err)
+	}
+	if sig.HiddenCouplingPairs != 1 || sig.HiddenCouplingEditPairs != 1 {
+		t.Fatalf("signals = %+v, want 1 hidden edit pair", sig)
+	}
+}

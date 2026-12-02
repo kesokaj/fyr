@@ -143,7 +143,6 @@ var (
 	goTypeLineRe = regexp.MustCompile(`^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface|[A-Za-z0-9_.*\[\]]+)`)
 	callIdentRe  = regexp.MustCompile(`(?:([A-Za-z_][A-Za-z0-9_]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	tsDeclRe     = regexp.MustCompile(`^\s*(export\s+)?(?:default\s+)?(?:async\s+)?(function|class|interface|type|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
-	pyDeclRe     = regexp.MustCompile(`^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	shDeclRe     = regexp.MustCompile(`^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(?:\(\s*\))?\s*\{?|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)\s*\{)`)
 	codeSkip     = map[string]bool{
 		"if": true, "for": true, "while": true, "switch": true, "catch": true,
@@ -218,37 +217,6 @@ func parseGoFallback(text, pkgName string) ([]SymbolRow, []SymRefRow) {
 		}
 	}
 	return syms, refs
-}
-
-func extractPySymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
-	if IsExcludedASTPath(filePath) {
-		return nil, nil
-	}
-	pkg := CanonicalPkgDir(filePath)
-	lines := SplitLines(text)
-	var syms []SymbolRow
-	var refs []SymRefRow
-	curClass, curSym := "", "<module>"
-	for i, l := range lines {
-		if m := pyDeclRe.FindStringSubmatch(l); m != nil {
-			indent, kw, name := m[1], m[2], m[3]
-			kind, recv := "func", ""
-			if kw == "class" {
-				kind, curClass, curSym = "class", name, name
-			} else if len(indent) > 0 && curClass != "" {
-				kind, recv, curSym = "method", curClass, curClass+"."+name
-			} else {
-				curClass, curSym = "", name
-			}
-			syms = append(syms, SymbolRow{
-				Name: name, Recv: recv, Kind: kind, Pkg: pkg, StartLine: i + 1, EndLine: i + 1,
-				Sig: strings.TrimSpace(l), Exported: boolToInt(!strings.HasPrefix(name, "_")), BodyHash: HashString(l),
-			})
-			continue
-		}
-		refs = append(refs, scanLineCalls(strings.TrimSpace(l), curSym, i+1, codeSkip)...)
-	}
-	return syms, DedupSymRefs(refs)
 }
 
 func extractShSymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {

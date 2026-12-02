@@ -57,6 +57,10 @@ func isTSSource(p string) bool {
 	return false
 }
 
+func isPySource(p string) bool {
+	return strings.ToLower(path.Ext(p)) == ".py"
+}
+
 func IsTestPath(p string) bool {
 	low := strings.ToLower(strings.ReplaceAll(p, "\\", "/"))
 	base := path.Base(low)
@@ -255,6 +259,9 @@ func ResolveImportTarget(fromPath, toPkg string, goMods map[string]string, pkgSe
 	}
 	if isTSSource(fromPath) {
 		return resolveTSImportTarget(toPkg, pkgSet, fileByStem)
+	}
+	if isPySource(fromPath) {
+		return resolvePyImportTarget(fromPath, toPkg, fileByStem)
 	}
 	if pkgSet[toPkg] {
 		return toPkg, "", true

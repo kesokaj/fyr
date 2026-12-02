@@ -978,7 +978,7 @@ func TestScanTranscriptStateExactTokensResetAndColdRebuild(t *testing.T) {
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: 10 * time.Second}, &out); err != nil {
 			t.Fatalf("pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput
