@@ -26,4 +26,5 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Filter non-AST docs, rules, and ledger files from hidden-coupling metrics (PROPOSAL-2026-12-02-0903-dream-project-filter-non-ast-docs-rules-and-ledg)
 <!-- fyr:auto-proposals:end -->

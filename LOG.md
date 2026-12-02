@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 09:03 · [dream] queued filter non-ast docs, rules, and ledger files from hidden-coupling metrics (PROPOSAL-2026-12-02-0903-dream-project-filter-non-ast-docs-rules-and-ledg)
 - 08:07 · [proposal] rejected: Match stripped env keys by line prefix in tests run under Antigravity shells (PROPOSAL-2026-12-02-0307-dream-project-match-stripped-env-keys-by-line-pr)
 - 08:07 · [proposal] rejected: Load fyr_workflow_lib via spec_from_file_location without mutating sys.path or sys.modules (PROPOSAL-2026-12-02-0307-dream-project-load-fyr-workflow-lib-via-spec-fro)
 - 08:07 · [proposal] rejected: Keep validate_audit.py, audit_parallel.py, and schemas.md contract-synced via parity tests (PROPOSAL-2026-12-02-0307-dream-project-keep-validate-audit-py-audit-paral)
