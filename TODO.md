@@ -17,6 +17,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [harness/skill] skills/review-standards/SKILL.md (0fe9639e…) (PROPOSAL-2026-12-02-2302-dream-harness-skills-review-standards-skill-md-0)
+- 2026-12-02 · [harness/procedure] Security shard upfront wc -l and <=400-line read planning (PROPOSAL-2026-12-02-2302-dream-harness-security-shard-upfront-wc-l-and-40)
+- 2026-12-02 · [harness/procedure] Prefer git grep -n over rg in bounded-budget review subagent shells (PROPOSAL-2026-12-02-2302-dream-harness-prefer-git-grep-n-over-rg-in-bound)
+- 2026-12-02 · [harness/procedure] Do not downgrade concrete guard parser-differential bypasses to APPROVE_WITH_NITS (PROPOSAL-2026-12-02-2302-dream-harness-do-not-downgrade-concrete-guard-pa)
 - 2026-12-02 · [project/memory] Keep inline _load_workflow_lib bootstrap guards and tests in parity across all workflows/*.py scripts (PROPOSAL-2026-12-02-2201-dream-project-keep-inline-load-workflow-lib-boot)
 - 2026-12-02 · [project/memory] skills/project-audit/scripts standalone zero-dependency helper parity and _collect_homes denylist (PROPOSAL-2026-12-02-2102-dream-project-skills-project-audit-scripts-stand)
 - 2026-12-02 · [harness/skill] skills/fyr-review/SKILL.md (1f7610ec…) (PROPOSAL-2026-12-02-2102-dream-harness-skills-fyr-review-skill-md-1f7610e)
