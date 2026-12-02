@@ -17,6 +17,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Keep inline _load_workflow_lib bootstrap guards and tests in parity across all workflows/*.py scripts (PROPOSAL-2026-12-02-2201-dream-project-keep-inline-load-workflow-lib-boot)
 - 2026-12-02 · [project/memory] skills/project-audit/scripts standalone zero-dependency helper parity and _collect_homes denylist (PROPOSAL-2026-12-02-2102-dream-project-skills-project-audit-scripts-stand)
 - 2026-12-02 · [harness/skill] skills/fyr-review/SKILL.md (1f7610ec…) (PROPOSAL-2026-12-02-2102-dream-harness-skills-fyr-review-skill-md-1f7610e)
 - 2026-12-02 · [harness/skill] skills/fyr-preflight/SKILL.md (f1739cce…) (PROPOSAL-2026-12-02-2102-dream-harness-skills-fyr-preflight-skill-md-f173)

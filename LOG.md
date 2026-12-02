@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 22:01 · [dream] queued keep inline _load_workflow_lib bootstrap guards and tests in parity across all workflows/*.py scripts (PROPOSAL-2026-12-02-2201-dream-project-keep-inline-load-workflow-lib-boot)
 - 21:02 · [dream] queued 5 proposals (scope sharded review diffs and separate bug queries to avoid truncation and budget burn) (PROPOSAL-2026-12-02-2102-dream-harness-scope-sharded-review-diffs-and-sep)
 - 20:09 · [dream] queued 2 proposals (prime preflight shard briefs with resolved standards paths and batched wc -l ranged reads) (PROPOSAL-2026-12-02-2009-dream-harness-prime-preflight-shard-briefs-with)
 - 19:02 · [dream] queued 3 proposals (add shell-guard parser bypass and python tool-path/regex-anchor checks to security-checklist.md) (PROPOSAL-2026-12-02-1902-dream-harness-add-shell-guard-parser-bypass-and)
