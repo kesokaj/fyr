@@ -22,6 +22,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] retNeedsPrePartitionIngest intentionally filters retSafetyReason only, not retPickLatestPerGroup (PROPOSAL-2026-12-02-0504-dream-project-retneedsprepartitioningest-intenti)
 - 2026-12-02 · [project/memory] retNeedsPrePartitionIngest intentionally does not pre-filter latest-in-project (PROPOSAL-2026-12-02-0407-dream-project-retneedsprepartitioningest-intenti)
 - 2026-12-02 · [project/memory] fyr-audit SKILL.md diet budget ceiling and ADR-542 D1 project-audit validator pin (PROPOSAL-2026-12-02-0407-dream-project-fyr-audit-skill-md-diet-budget-cei)
 - 2026-12-02 · [harness/proposal] Verify CLI tool and helper-script paths up front in preflight and handoff skills (PROPOSAL-2026-12-02-0313-auto-harness-verify-cli-tool-and-helper-script-p)
