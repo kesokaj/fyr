@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 04:07 · [dream] queued 2 proposals (fyr-audit skill.md diet budget ceiling and adr-542 d1 project-audit validator pin) (PROPOSAL-2026-12-02-0407-dream-project-fyr-audit-skill-md-diet-budget-cei)
 - 03:13 · [auto] queued Verify CLI tool and helper-script paths up front in preflight and handoff skills (PROPOSAL-2026-12-02-0313-auto-harness-verify-cli-tool-and-helper-script-p)
 - 03:07 · [dream] queued 6 proposals (account for dotfiles $home/.git excluding ~/.local/bin/{fyr,agy} in workflow resolve_bin) (PROPOSAL-2026-12-02-0307-dream-project-account-for-dotfiles-home-git-excl)
 - 02:09 · [dream] queued 4 proposals (wait for idle fyr-auto.service and allow 900s verifier timeout in preflight gates) (PROPOSAL-2026-12-02-0209-dream-harness-wait-for-idle-fyr-auto-service-and)
