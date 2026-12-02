@@ -22,6 +22,12 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Match stripped env keys by line prefix in tests run under Antigravity shells (PROPOSAL-2026-12-02-0307-dream-project-match-stripped-env-keys-by-line-pr)
+- 2026-12-02 · [project/memory] Load fyr_workflow_lib via spec_from_file_location without mutating sys.path or sys.modules (PROPOSAL-2026-12-02-0307-dream-project-load-fyr-workflow-lib-via-spec-fro)
+- 2026-12-02 · [project/memory] Keep validate_audit.py, audit_parallel.py, and schemas.md contract-synced via parity tests (PROPOSAL-2026-12-02-0307-dream-project-keep-validate-audit-py-audit-paral)
+- 2026-12-02 · [project/memory] Keep skills/project-audit/scripts/validate_audit.py frozen (ADR-542 D1) and place fyr-audit schema docs in references/schemas.md (PROPOSAL-2026-12-02-0307-dream-project-keep-skills-project-audit-scripts)
+- 2026-12-02 · [project/memory] Keep retNeedsPrePartitionIngest conservative for latest-in-project threads (PROPOSAL-2026-12-02-0307-dream-project-keep-retneedsprepartitioningest-co)
+- 2026-12-02 · [project/memory] Account for dotfiles $HOME/.git excluding ~/.local/bin/{fyr,agy} in workflow resolve_bin (PROPOSAL-2026-12-02-0307-dream-project-account-for-dotfiles-home-git-excl)
 - 2026-12-02 · [project/memory] Set explicit Options.HookDeadline in internal/search parallel hook tests (PROPOSAL-2026-12-02-0209-dream-project-set-explicit-options-hookdeadline)
 - 2026-12-02 · [project/memory] [redacted by fyr] (PROPOSAL-2026-12-02-0209-dream-project-redacted-by-fyr)
 - 2026-12-02 · [project/memory] Order agy CLI flags before -p and avoid pipefail head SIGPIPE in real-home smoke scripts (PROPOSAL-2026-12-02-0209-dream-project-order-agy-cli-flags-before-p-and-a)
