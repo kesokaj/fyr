@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Workflow fyr_workflow_lib excludes git-ancestor fyr binaries and appends ~/.local/bin to PATH (PROPOSAL-2026-12-02-0108-dream-project-workflow-fyr-workflow-lib-excludes)
+- 2026-12-02 · [project/memory] Account for hourly fyr-auto.timer main sync commits during /fyr-preflight (PROPOSAL-2026-12-02-0108-dream-project-account-for-hourly-fyr-auto-timer)
+- 2026-12-02 · [harness/skill] skills/review-standards/SKILL.md (0b179cec…) (PROPOSAL-2026-12-02-0108-dream-harness-skills-review-standards-skill-md-0)
+- 2026-12-02 · [harness/rule] Reject Python Path.expanduser and Path.home on CLI or untrusted paths (PROPOSAL-2026-12-02-0108-dream-harness-reject-python-path-expanduser-and)
 - 2026-12-02 · [project/proposal] Update fyr auto docs to remove stale DraftsOnly claim for missing-skill (PROPOSAL-2026-12-02-0007-auto-project-update-fyr-auto-docs-to-remove-stal)
 - 2026-12-02 · [project/proposal] Track pre-tool read deduplication by file and line range rather than whole file (PROPOSAL-2026-12-02-0007-auto-project-track-pre-tool-read-deduplication-b)
 - 2026-12-02 · [harness/proposal] Graduate swarm slice sizing and large-diff judge model selection into fyr-swarm (PROPOSAL-2026-12-02-0007-auto-harness-graduate-swarm-slice-sizing-and-lar)

@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 01:08 · [dream] queued 4 proposals (reject python path.expanduser and path.home on cli or untrusted paths) (PROPOSAL-2026-12-02-0108-dream-harness-reject-python-path-expanduser-and)
 - 00:07 · [auto] queued Graduate recurring review and preflight rules into reviewer and security checklists (PROPOSAL-2026-12-02-0007-auto-harness-graduate-recurring-review-and-prefl)
 - 00:02 · [dream] queued 4 proposals (update memory-non-shell-fyr-home-tilde-expansion for v9.18.1 expandhomeflag behavior) (PROPOSAL-2026-12-02-0002-dream-project-update-memory-non-shell-fyr-home-t)
 
