@@ -22,6 +22,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [harness/proposal] Verify CLI tool and helper-script paths up front in preflight and handoff skills (PROPOSAL-2026-12-02-0313-auto-harness-verify-cli-tool-and-helper-script-p)
+- 2026-12-02 · [harness/proposal] Graduate Go time layout, GFM pipe escaping, fail-closed workflow, and empty-diff review memories (PROPOSAL-2026-12-02-0313-auto-harness-graduate-go-time-layout-gfm-pipe-es)
+- 2026-12-02 · [harness/proposal] Batch trail lookups instead of chained echo/export and repeated fyr record calls (PROPOSAL-2026-12-02-0313-auto-harness-batch-trail-lookups-instead-of-chai)
 - 2026-12-02 · [project/memory] Match stripped env keys by line prefix in tests run under Antigravity shells (PROPOSAL-2026-12-02-0307-dream-project-match-stripped-env-keys-by-line-pr)
 - 2026-12-02 · [project/memory] Load fyr_workflow_lib via spec_from_file_location without mutating sys.path or sys.modules (PROPOSAL-2026-12-02-0307-dream-project-load-fyr-workflow-lib-via-spec-fro)
 - 2026-12-02 · [project/memory] Keep validate_audit.py, audit_parallel.py, and schemas.md contract-synced via parity tests (PROPOSAL-2026-12-02-0307-dream-project-keep-validate-audit-py-audit-paral)
