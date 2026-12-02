@@ -35,11 +35,11 @@ At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`
 
 `fyr index` maintains a derived symbol and FTS5 cache in `.agents/scratch/search.db`. Warm `PreInvocation` stays under `80 ms` and mid-turn dedup under `15 ms` via `git_warm_sig` and incremental `applyDirtyPaths` (`internal/search/reconcile.go`). Compaction detection (`scanTranscriptCheckpoint`), parallel slice assembly (`<= 120 ms`), lightweight subagent routing, and timeout fallback stamps (`internal/hooks/hook_deadline.go`) protect latency.
 
-Go `go/ast`, a TypeScript/TSX scanner (`internal/symgraph/symbols_ts.go`), and a Markdown heading extractor (`internal/symgraph/symbols_md.go`) populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). The indexer resolves Go `go.mod` aliases and TS/TSX imports, normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide, and skips generated Go files plus docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
+Go `go/ast`, TypeScript/TSX (`internal/symgraph/symbols_ts.go`), Python (`internal/symgraph/symbols_py.go`), and Markdown (`internal/symgraph/symbols_md.go`) extractors populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). The indexer resolves Go `go.mod` aliases, TS/TSX imports, and Python imports (`resolvePyImportTarget`). It normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide. Indexing skips generated Go files and omits docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
 
 ```mermaid
 flowchart LR
-    repoFiles["Tracked repo files\n(Go, TS/TSX, optional MD)"] --> indexer["fyr index\n(git reconcile)"]
+    repoFiles["Tracked repo files\n(Go, TS/TSX, Python, optional MD)"] --> indexer["fyr index\n(git reconcile)"]
     indexer --> ftsIndex["FTS5 index\n(heading, body, tokens)"]
     indexer --> astGraph["AST graph\n(imports, Tarjan, Louvain)"]
     ftsIndex --> queryEngine["fyr search / PreInvocation"]
@@ -86,7 +86,7 @@ Six deterministic mechanics keep enriched turns concise and Coordinator-aligned:
 
 ## Read deduplication and file clamping
 
-On `pre-tool-use`, dual-gate clamping and a SHA-256 read ledger prevent full-file bloat and duplicate reads (`internal/hooks/hook_clamp.go`, `internal/search/read_ledger.go`).
+On `pre-tool-use`, dual-gate clamping and a SHA-256 read ledger prevent full-file bloat and duplicate reads (`internal/hooks/hook_clamp.go`, `internal/readledger/`).
 
 ```mermaid
 stateDiagram-v2
