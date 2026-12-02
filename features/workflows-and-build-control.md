@@ -54,7 +54,7 @@ Five Python files under `workflows/` coordinate parallel `run_workflow` subagent
 
 - **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` cross-family routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`.
 - **`workflows/review_parallel.py`:** Runs requested `/fyr-review` lenses concurrently across read-only reviewers and merges structured JSON verdicts.
-- **`workflows/preflight_gate.py`:** Shards `reviewer` and `security` (`<= 20` files each) on large diffs; non-Markdown shards run `--code` without builds.
+- **`workflows/preflight_gate.py`:** Shards `reviewer` and `security` (`<= 20` files each) on large diffs; assigns range-wide `--docs` to one primary docs shard (first Track 1 living-doc shard, else first harness-Markdown shard, else shard 1) and repo-wide dependency vulnerability scans once to security shard 1, annotating prompts with `Resolved SHAs` and exact stage verdict enums without builds.
 - **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs up to `2` `DefectPacket` rounds, and lands passing slices via `fyr land`.
 - **Intent gating (`phase_loop.py`):** Opt-in `check_intent` runs `fyr check-intent` (`--intent-file` over `2,048` bytes), skips duplicate judging, and feeds `DRIFT` to Round 2.
 - **`workflows/audit_parallel.py`:** Runs dual-track `/project-audit` and `/fyr-audit` hunters (`phase="hunters"`) and a cross-family disprover (`phase="disprover"`), writing artifacts under `<state_dir>/agents/`.

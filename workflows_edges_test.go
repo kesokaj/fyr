@@ -520,7 +520,19 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			}
 		}
 		if !strings.Contains(revCalls[0].Prompt, "## Docs lens") || strings.Contains(revCalls[len(revCalls)-1].Prompt, "## Docs lens") {
-			t.Errorf("expected --docs lens on shard 1/md shards only")
+			t.Errorf("expected range-wide --docs lens on primary living-docs shard only")
+		}
+		for _, rc := range revCalls {
+			for _, want := range []string{
+				`"$HOME/.local/bin/fyr"`,
+				"never fall back to `go run ./cmd/fyr`",
+				"APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES|BLOCKED",
+				"Resolved SHAs:",
+			} {
+				if !strings.Contains(rc.Prompt, want) {
+					t.Errorf("sharded reviewer (%s) prompt missing %q", rc.Role, want)
+				}
+			}
 		}
 		for _, sc := range secCalls {
 			for _, want := range []string{
@@ -530,10 +542,21 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 				"TODO.md",
 				"Backlog",
 				"never downgrade in-blast-radius high-severity findings",
+				`"$HOME/.local/bin/fyr"`,
+				"never fall back to `go run ./cmd/fyr`",
+				"CLEAR|FINDINGS|BLOCKED",
+				"Resolved SHAs:",
 			} {
 				if !strings.Contains(sc.Prompt, want) {
 					t.Errorf("sharded security (%s) prompt missing %q:\n%s", sc.Role, want, sc.Prompt)
 				}
+			}
+			if strings.Contains(sc.Role, "shard 1/") {
+				if !strings.Contains(sc.Prompt, "shard 1 owns any repo-wide dependency vulnerability scan") {
+					t.Errorf("shard 1 security prompt missing dependency scan ownership note")
+				}
+			} else if !strings.Contains(sc.Prompt, "do NOT re-run repo-wide dependency vulnerability scans") {
+				t.Errorf("non-shard-1 security prompt (%s) missing dependency scan skip note", sc.Role)
 			}
 		}
 		refDoc, err := os.ReadFile(filepath.Join("skills", "fyr-preflight", "references", "verification-and-gates.md"))
@@ -577,6 +600,27 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 		}
 	})
 
+	t.Run("end-to-end docs shard picker selects shard 2 when Track 1 docs sort after code", func(t *testing.T) {
+		var filesS2 []string
+		for i := 1; i <= 20; i++ {
+			filesS2 = append(filesS2, fmt.Sprintf("cmd/fyr/c%02d.go", i))
+		}
+		filesS2 = append(filesS2, "features/guide.md", "skills/demo/SKILL.md")
+		repoS2 := initTestGitRange(t, filesS2)
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{workDir: repoS2})
+		if len(res.Calls) != 2 {
+			t.Fatalf("expected 2 reviewer shards, got %d", len(res.Calls))
+		}
+		if strings.Contains(res.Calls[0].Prompt, "## Docs lens") {
+			t.Errorf("shard 1 (code-only) unexpectedly received --docs lens")
+		}
+		if !strings.Contains(res.Calls[1].Prompt, "## Docs lens") || !strings.Contains(res.Calls[1].Prompt, "FULL release range") {
+			t.Errorf("shard 2 (Track 1 living docs) missing range-wide ## Docs lens")
+		}
+	})
+
 	t.Run("unsafe git refs and shard helper boundaries", func(t *testing.T) {
 		for _, badRef := range []string{"--output=pwn", "v1.0.0..HEAD", "v1.0.0 HEAD"} {
 			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
@@ -600,6 +644,15 @@ assert ns["_build_file_shards"]([f"a/f{i}.go" for i in range(20)]) == []
 split = ns["_build_file_shards"]([f"internal/gate/f{i:02d}.go" for i in range(25)])
 assert [len(s["files"]) for s in split] == [20, 5] and [s["index"] for s in split] == [1, 2]
 assert ns["_changed_files_in_range"]("", "HEAD") == [] and ns["_changed_files_in_range"]("v1.0.0", "HEAD\x00x") == []
+# Living-docs shard picker: selects Track 1 living docs first, then harness Markdown, else shard 1; ignores .agents/ and AGENTS.md.
+s_living = [{"index": 1, "total": 2, "label": ".agents", "files": [".agents/rules/x.md", "AGENTS.md"]}, {"index": 2, "total": 2, "label": "docs", "files": ["docs/guide.md"]}]
+assert ns["_pick_docs_shard_index"](s_living) == 2
+s_harness = [{"index": 1, "total": 2, "label": "cmd", "files": ["cmd/fyr/main.go"]}, {"index": 2, "total": 2, "label": "skills", "files": ["skills/a/SKILL.md"]}]
+assert ns["_pick_docs_shard_index"](s_harness) == 2
+s_code_only = [{"index": 1, "total": 2, "label": "cmd", "files": ["cmd/fyr/main.go"]}, {"index": 2, "total": 2, "label": "internal", "files": ["internal/a/b.go"]}]
+assert ns["_pick_docs_shard_index"](s_code_only) == 1
+assert ns["_is_living_doc"]("README.md") and ns["_is_living_doc"]("Workflow.md") and ns["_is_living_doc"]("features/x.md")
+assert not ns["_is_living_doc"]("AGENTS.md") and not ns["_is_living_doc"](".agents/rules/x.md") and not ns["_is_living_doc"]("skills/fyr-review/SKILL.md")
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyHelpers, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
 			t.Fatalf("helper check failed: %v\n%s", err, out)

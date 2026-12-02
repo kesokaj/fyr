@@ -10,7 +10,7 @@ argument-hint: "[target] [--code|--security|--simplify|--docs|--prompts|--tests|
 - **Cross-family & guarded `pro`:** `PreToolUse` upgrades guarded lenses (`reviewer`, `security`, `verifier`) on fast/orchestrator turns; `review_parallel.py` routes cross-family via `fyr models --pick judge --json`; `--code` and `--docs` share one dispatch.
 - **Fix loop (`--fix`):** Main agent applies edits (capped at 2 rounds); security medium+ findings require Round 2 resume; every acted report gets `## Outcome`.
 - **Routing:** Use `/fyr-review` for diffs, PRs, named paths, `--fix`, `--judge`, and `--resume`; use `/fyr-audit` for whole-repo deep audits with adaptive depth, Harness Pack, and cross-family Disprover.
-- **References:** Load `references/lens-briefs.md` (verbatim `--docs`, `--prompts`, `--resume` briefs & `review_parallel.py` args) and `references/fix-and-record.md` (rounds, rebuttals, `## Outcome`, `--fix` loop).
+- **References:** Load `references/lens-briefs.md` (verbatim `--docs`, `--prompts`, `--resume` briefs & `review_parallel.py` args), `references/security-checklist.md` (untrusted-repo `git` isolation & recursive JSON/PEM redaction checks for `--security`), and `references/fix-and-record.md` (rounds, rebuttals, `## Outcome`, `--fix` loop).
 
 ```
 /fyr-review                          # working tree, code lens
@@ -37,7 +37,7 @@ Non-flag tokens define the scope: `#<digits>` = PR (requires `gh` on PATH), `..`
 
 Pass this text verbatim to every agent (which echoes it on `Range reviewed:`):
 - **Working tree:** `Scope: working tree — changed files: <git diff HEAD --name-only>; untracked, not ignored: <untracked from git status --porcelain, minus .agents/scratch/>; read the diff with git diff HEAD -- <files> and read each untracked file whole.` (Empty lists -> `"nothing to review"`, stop.)
-- **Range:** `Scope: commits <a>..<b> (git log <a>..<b>); the diff is git diff <a>...<b>.`
+- **Range:** `Scope: commits <a>..<b> (git log <a>..<b>); the diff is git diff <a>...<b>.` Query exact SHAs via `git rev-parse` or pass verified short SHAs verbatim (never manually expand short SHAs to 40 chars); if a target range fails to resolve or `git diff` is unexpectedly empty on a clean/detached `HEAD`, fail closed (`BLOCKED`, `blocking: true`) rather than guessing `HEAD~1..HEAD` or issuing `APPROVE`.
 - **PR:** `Scope: PR #<n> — files: <gh pr diff <n> --name-only>; the diff is gh pr diff <n>.` (`--fix` requires the PR branch checked out.)
 - **Paths:** `Scope: the named files as they are in the working tree, read whole — not a diff: <paths>.`
 - **`--project`:** `Scope: the whole repository at HEAD (<git rev-parse --short HEAD>), no diff.`
@@ -48,14 +48,14 @@ Pass this text verbatim to every agent (which echoes it on `Range reviewed:`):
 
 Before dispatching, check `<project>/.agents/agents/` for any `reviewer`, `security`, `verifier`, or `explorer` file/directory or frontmatter `name:` shadowing a harness review agent; if found, stop immediately without writing anything and name the shadowing file.
 
-Every dispatch gets: verbatim scope text, today's date, slug, lens brief, `"Write your artifact under .agents/scratch/agents/; report only means no source edits."`, and a 30-call budget (15 for fix re-dispatches) with `"write the artifact early, then update it"`. `PreToolUse` enforces omitted/`"inherit"` `Model` on guarded subagents (`reviewer`, `security`, `verifier`, `dreamer`) and upgrades fast/orchestrator turns to `Model="pro"`. For 2+ lenses, run `run_workflow` with `<HOME>/.gemini/config/workflows/review_parallel.py` (expanded `$HOME`, never `~`; see `references/lens-briefs.md` for args and `fyr gate --judge` / `fyr land --judge`).
+Every dispatch gets: verbatim scope text, today's date, slug, lens brief, `"Write your artifact under .agents/scratch/agents/; report only means no source edits."`, and a 30-call budget (15 for fix re-dispatches) with `"write the artifact early, then update it"`. Subagents follow `review-standards` § 9: invoke `"$HOME/.local/bin/fyr"` by absolute path (avoiding `PATH` shadowing of system `git`/`go`), run upfront `wc -l` + `git diff --stat`, and plan sufficient first-read ranges (`<= 400–650` lines) or strictly non-overlapping `<= 800`-line slices because `PreToolUse` read-deduplication tracks file identity. `PreToolUse` enforces omitted/`"inherit"` `Model` on guarded subagents (`reviewer`, `security`, `verifier`, `dreamer`) and upgrades fast/orchestrator turns to `Model="pro"`. For 2+ lenses, run `run_workflow` with `<HOME>/.gemini/config/workflows/review_parallel.py` (expanded `$HOME`, never `~`; see `references/lens-briefs.md` for args and `fyr gate --judge` / `fyr land --judge`).
 - **Pre-commit Go diffs:** Run `fyr verify` before dispatching pre-commit review subagents on uncommitted Go changes so `.agents/scratch/verify.stamp` is current and the parent coordinator can end its turn cleanly to await reactive wakeups without a `Stop`-hook block.
 - `--high`: Route `reviewer` cross-family via `fyr models --pick judge`; `security` inherits the session model.
 
 | Lens | Agent | Slug | Brief |
 |---|---|---|---|
 | `--code` | `reviewer` | `<scope>-code` | `"Review the scope against review-standards, criteria 1–6 and the rules in §§ 7–8; correctness, security, and rule findings only."` |
-| `--security` | `security` | `<scope>` | `"Defensive review of the scope and its blast radius."` (`--project`: `"every trust boundary in the repository, not a diff's blast radius."`) |
+| `--security` | `security` | `<scope>` | `"Defensive review of the scope and its blast radius (apply references/security-checklist.md on untrusted-repo git or redaction paths)."` (`--project`: `"every trust boundary in the repository, not a diff's blast radius."`) |
 | `--simplify` | `reviewer` | `<scope>-simplify` | `"Keep your report template; findings come only from criteria 1, 5 and 6 (dead code, simplicity, decoupling) plus reuse and efficiency; write not in this lens on criteria 2, 3 and 4; propose the shorter version for each finding; style is not a finding."` |
 | `--docs` | `reviewer` | `<scope>-docs` | Verbatim Docs brief in `references/lens-briefs.md` (with `--code`, bundle as ONE dispatch `<scope>-code-docs` under `## Docs lens`; `--project` activates item 9). Do not treat `fyr check` exit `0` as proof of symbol identity on `path:start-end` citations — `fyr check` checks line bounds against file length only, so verify moved/edited declarations cited by `TDD.md` or `SPEC-*`. |
 | `--prompts` | `reviewer` | `<scope>-prompts` | Verbatim Prompts brief in `references/lens-briefs.md` (`--project`: `"every instruction file in the repository."`). |
