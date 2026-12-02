@@ -1701,3 +1701,40 @@ func TestIsReadOnlyStopRoleNonASCIIZeroAlloc(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkStopNudgeInFileCapsTotalStampBytes(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	base := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	step := 0
+	deps := Deps{Now: func() time.Time {
+		step++
+		return base.Add(time.Duration(step) * time.Second)
+	}}
+	for i := 0; i < 8; i++ {
+		longConv := fmt.Sprintf("conv-%d-%s", i, strings.Repeat("x", 700))
+		if !markStopNudgeInFile(context.Background(), deps, root, longConv, fmt.Sprintf("sha-%d", i)) {
+			t.Fatalf("entry %d should record on first mark", i)
+		}
+	}
+	stampPath := filepath.Join(root, filepath.FromSlash(stopNudgeStampRel))
+	fi, err := os.Lstat(stampPath)
+	if err != nil {
+		t.Fatalf("lstat stamp: %v", err)
+	}
+	if fi.Size() > maxVerifyStampBytes {
+		t.Fatalf("stamp size = %d, want <= %d", fi.Size(), maxVerifyStampBytes)
+	}
+	newestConv := fmt.Sprintf("conv-7-%s", strings.Repeat("x", 700))
+	if markStopNudgeInFile(context.Background(), deps, root, newestConv, "sha-7") {
+		t.Fatalf("newest entry should still be deduplicated after byte-cap trim")
+	}
+	var errBuf bytes.Buffer
+	deps.Stderr = &errBuf
+	if markStopNudgeInFile(context.Background(), deps, root, strings.Repeat("z", maxVerifyStampBytes+100), "sha-oversize") {
+		t.Fatalf("single entry exceeding maxVerifyStampBytes should fail open (return false)")
+	}
+	if !strings.Contains(errBuf.String(), "stop_nudge_file_write_error") {
+		t.Fatalf("oversized single entry should log telemetry, got %q", errBuf.String())
+	}
+}

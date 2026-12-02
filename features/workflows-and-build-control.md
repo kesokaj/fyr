@@ -52,7 +52,7 @@ flowchart TD
 
 Five Python files under `workflows/` coordinate parallel `run_workflow` subagents with shared routing and telemetry:
 
-- **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` cross-family routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`. Binary lookup excludes enclosing git repositories (including a dotfiles `$HOME/.git`) and reports git-repo exclusion instead of missing `PATH` binaries.
+- **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` cross-family routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`. Binary lookup excludes enclosing git repositories (including a dotfiles `$HOME/.git`) and reports git-repo exclusion instead of missing `PATH` binaries; `headless_env()` appends validated outside-repo, non-symlink-escaped `GOPATH/bin` (or `~/go/bin`), `/usr/local/go/bin`, and `~/.local/bin` to `PATH`.
 - **`workflows/review_parallel.py`:** Runs requested `/fyr-review` lenses concurrently across read-only reviewers and merges structured JSON verdicts.
 - **`workflows/preflight_gate.py`:** Shards `reviewer` and `security` (`<= 20` files or `96 KiB` regular-file bytes each) on large diffs; assigns range-wide `--docs` to one primary docs shard (first Track 1 living-doc shard, else first harness-Markdown shard, else shard 1) and repo-wide dependency vulnerability scans once to security shard 1, annotating prompts with `Resolved SHAs` and exact stage verdict enums without builds.
 - **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs up to `2` `DefectPacket` rounds, and lands passing slices via `fyr land`.

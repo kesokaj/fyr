@@ -273,7 +273,7 @@ func markStopNudgeInFile(ctx context.Context, d Deps, root, convID, key string) 
 		UpdatedAt:      d.now().UTC().Format(time.RFC3339),
 	})
 	entries = trimStopNudgeEntries(entries, maxStopNudgeEntries)
-	payload, err := json.Marshal(stopNudgeDoc{Entries: entries})
+	payload, err := marshalBoundedStopNudge(entries)
 	if err != nil {
 		logStopNudgeTelemetry(d.stderr(), "stop_nudge_file_write_error", "marshal_stamp", "action=fail_open", err)
 		return false
@@ -283,6 +283,19 @@ func markStopNudgeInFile(ctx context.Context, d Deps, root, convID, key string) 
 		return false
 	}
 	return true
+}
+
+func marshalBoundedStopNudge(entries []stopNudgeEntry) ([]byte, error) {
+	for {
+		payload, err := json.Marshal(stopNudgeDoc{Entries: entries})
+		if err != nil || len(payload)+1 <= maxVerifyStampBytes {
+			return payload, err
+		}
+		if len(entries) <= 1 {
+			return nil, fmt.Errorf("stop nudge stamp exceeds %d bytes", maxVerifyStampBytes)
+		}
+		entries = trimStopNudgeEntries(entries, len(entries)-1)
+	}
 }
 
 func readSmallRegularFile(path string, maxBytes int64) ([]byte, bool) {

@@ -512,19 +512,50 @@ func TestCheckInteractiveBashGuardChainedCommitListSep(t *testing.T) {
 		`go test ./... && true || (git commit -m x)`,
 		`go test ./... && true || echo $(git commit -m x)`,
 		`go test ./... && sleep 1 & git commit -m x`,
+		"git add a.go\ngit commit -m x",
+		"go test ./...\ngit commit -m x",
+		"go test ./... && true\ngit commit -m x",
+		`git add a.go & git commit -m x`,
+		`cd /repo && git commit -m x`,
 	}
 	for _, cmd := range denies {
 		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
-		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "git diff --cached --stat") || !strings.Contains(reason, "own") || ow != nil {
-			t.Errorf("chained commit %q: reason=%q ow=%v, want [GIT_SAFETY] deny", cmd, reason, ow)
+		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "git diff --cached --stat") || !strings.Contains(reason, "git -C") || ow != nil {
+			t.Errorf("chained commit %q: reason=%q ow=%v, want [GIT_SAFETY] deny with git -C hint", cmd, reason, ow)
+		}
+	}
+
+	broadAddDenies := []string{
+		`git add --no-ignore-removal`,
+		`git add --no-ignore-r`,
+		`git add --al`,
+		`git add --a`,
+		`git add '*'`,
+		`git add '**'`,
+		`git add './*'`,
+		`git add ':/*'`,
+		`git add ':(glob)**'`,
+		`git add ':(top)*'`,
+		`git add ..`,
+		`git add ../`,
+		`git add ../..`,
+	}
+	for _, cmd := range broadAddDenies {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "broad git add") || ow != nil {
+			t.Errorf("broad add %q: reason=%q ow=%v, want [GIT_SAFETY] deny", cmd, reason, ow)
 		}
 	}
 
 	allows := []string{
 		`git commit -m x`,
-		"go test ./...\ngit commit -m x",
-		"go test ./... && true\ngit commit -m x",
+		"# comment\ngit commit -m x",
 		`false || git commit -m x`,
+		`git add --ignore-errors a.go`,
+		`git add --ignore-missing a.go`,
+		`git add '*.go'`,
+		`git add internal/hooks/*.go`,
+		`git add ../foo.go`,
 	}
 	for _, cmd := range allows {
 		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})

@@ -105,7 +105,7 @@ stateDiagram-v2
 
 - **Dual-gate clamping:** First unranged reads of `>= 400` lines or `>= 16,384` bytes receive a `[CLAMPED]` denial with a `60`-line skeleton. A `-5` sentinel (`clampOnceSentinelLine`) permits ranged reads or an explicit retry.
 - **Out-of-root bypass:** `PreToolUse` `read_file` passes through immediately for paths outside the workspace root or in unindexed directories.
-- **SHA-256 read ledger:** Tracks `800`-line / `46,080`-byte windows per generation. `ParseBashFileReads` (`internal/search/read_ledger.go`) enforces `[CLAMPED]` and `[UNCHANGED]` across 18 Bash read patterns and read-only pipes. Edits keep `-5` sentinels, invalidate overlapping spans, and require a prior read before modifying existing files.
+- **SHA-256 read ledger:** Tracks `800`-line / `46,080`-byte windows per generation (`StartLine > 0` counts as an explicit ranged read). `ParseBashFileReads` (`internal/readledger/`) enforces `[CLAMPED]` and `[UNCHANGED]` across 18 Bash read patterns and read-only pipes: lossy summarizing pipes (`wc`, `grep`, `rg`, `cut`, `awk`, `jq`, `sort`, `uniq`) never stamp `read_ledger`, and `wc` (`MeasureOnly`) also skips `[CLAMPED]` and `[UNCHANGED]`. Edits keep `-5` sentinels, invalidate overlapping spans, and require a prior read before modifying existing files.
 
 ## Coordinator write guard and worker JIT capsules
 
@@ -138,7 +138,7 @@ flowchart LR
 flowchart LR
     preCall["PreToolUse"] --> bashGuard["checkInteractiveBashGuard"]
     preCall --> watchPre["evaluateWatchdogPre"]
-    bashGuard -- "Interactive or net git" --> bashOut["Deny INTERACTIVE_STDIN or\nGIT_TERMINAL_PROMPT=0"]
+    bashGuard -- "Interactive, git safety, or net git" --> bashOut["Deny INTERACTIVE_STDIN, GIT_SAFETY,\nor GIT_TERMINAL_PROMPT=0"]
     watchPre --> ringDB[("search.db v13\nwatchdog_ring + session_meta")]
     ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
     postCall["PostToolUse"] --> postMark["wdMarkPostToolCtx\n(completed=1); returns {}"]
@@ -148,6 +148,7 @@ flowchart LR
 | Breaker / Hook | Implementation | Behavior |
 |---|---|---|
 | `[INTERACTIVE_STDIN]` | `internal/hooks/guard/hook_bash_guard.go` | Blocks interactive stdin (`read -p`, `ssh` without `-o BatchMode=yes` + command) and prepends `export GIT_TERMINAL_PROMPT=0; ` on network `git` calls |
+| `[GIT_SAFETY]` | `internal/hooks/guard/hook_bash_git.go` | Denies broad `git add` (`-A`, `--all`, `--no-ignore-removal`, `.`, `..`, `*`, `:/`, `:(top)`) and chained `git commit` (`&&`, `;`, newline, `&`, including `||` continuations) |
 | `[KICKOFF_GUARD]` | `internal/hooks/guard/hook_pretool_ask.go` | Denies mid-build `ask_question` calls during Kickoff or worker turns unless citing a `PRD.md`/ADR conflict, Re-plan trigger, or quota exhaustion |
 | `[SEARCH_NUDGE]` | `internal/hooks/guard/hook_pretool_nudge.go` | Emits one allow-with-notice nudge per turn steering indexed symbol greps toward `fyr search --refs` or `--slice` |
 | `[POLL_LOOP]` | `internal/hooks/hook_watchdog.go` | Breaks repeated polling tool-call loops tracked in `watchdog_ring` |

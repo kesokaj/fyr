@@ -327,7 +327,7 @@ func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items [
 
 func checkBashUnrangedClamps(ctx context.Context, d Deps, rawConvID string, items []resolvedBashRead) string {
 	for _, it := range items {
-		if !it.unranged || it.read.LossyPipe || it.read.MeasureOnly {
+		if !it.unranged || it.read.MeasureOnly {
 			continue
 		}
 		if dec, clamped := checkUnrangedClampWithStore(ctx, d, it.st, it.root, rawConvID, it.snap, nil); clamped {

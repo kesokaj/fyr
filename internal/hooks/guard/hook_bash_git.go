@@ -6,13 +6,17 @@ import (
 )
 
 func isChainedCommitSep(sep string) bool {
-	return sep == "&&" || sep == ";"
+	return sep == "&&" || sep == ";" || sep == "\n" || sep == "&"
+}
+
+func chainedCommitSepLabel(sep string) string {
+	if sep == "\n" {
+		return "newline"
+	}
+	return sep
 }
 
 func nextListSep(curListSep, segPrevSep string) string {
-	if segPrevSep == "\n" {
-		return ""
-	}
 	if isChainedCommitSep(segPrevSep) {
 		return segPrevSep
 	}
@@ -72,7 +76,7 @@ func checkGitSafetySegment(cmd string, args []string, chainSep string) string {
 		return checkBroadGitAdd(subArgs)
 	case "commit":
 		if isChainedCommitSep(chainSep) {
-			return "[GIT_SAFETY] chaining git commit via " + chainSep + " is forbidden; verify changes first, inspect git diff --cached --stat, and run git commit in its own command"
+			return "[GIT_SAFETY] chaining git commit via " + chainedCommitSepLabel(chainSep) + " is forbidden; verify changes first, inspect git diff --cached --stat, and run git commit in its own command (use git -C <dir> commit for another directory)"
 		}
 	}
 	return ""
@@ -115,7 +119,7 @@ func checkBroadGitAddPathspecs(args []string) string {
 }
 
 func checkBroadGitAddFlag(a string) (string, bool) {
-	if a == "--all" {
+	if (len(a) >= 3 && strings.HasPrefix("--all", a)) || (len(a) >= 13 && strings.HasPrefix("--no-ignore-removal", a)) {
 		return broadGitAddReason(a), false
 	}
 	if a == "--chmod" || a == "--pathspec-from-file" {
@@ -135,7 +139,7 @@ func isBroadGitAddPathspec(raw string) bool {
 	if strings.HasPrefix(p, ":") {
 		return isBroadGitMagicPathspec(p)
 	}
-	return cleanGitPathspec(p) == "."
+	return isBroadCleanedPathspec(cleanGitPathspec(p))
 }
 
 func isBroadGitMagicPathspec(p string) bool {
@@ -148,10 +152,10 @@ func isBroadGitMagicPathspec(p string) bool {
 			return true
 		}
 		cleaned := cleanGitPathspec(rest)
-		return cleaned == "." || cleaned == "/"
+		return cleaned == "/" || isBroadCleanedPathspec(cleaned)
 	}
 	if rest, ok := strings.CutPrefix(p, "::"); ok {
-		return rest != "" && cleanGitPathspec(rest) == "."
+		return rest != "" && isBroadCleanedPathspec(cleanGitPathspec(rest))
 	}
 	return false
 }
@@ -171,7 +175,22 @@ func isBroadGitLongMagicPathspec(p string) bool {
 		return hasTop
 	}
 	cleaned := cleanGitPathspec(rest)
-	return cleaned == "." || (cleaned == "/" && hasTop)
+	return isBroadCleanedPathspec(cleaned) || (cleaned == "/" && hasTop)
+}
+
+func isBroadCleanedPathspec(cleaned string) bool {
+	if cleaned == "." || cleaned == ".." || cleaned == "*" || cleaned == "**" || cleaned == "/*" || cleaned == "/**" {
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(cleaned, "/"), "/")
+	allBroad := len(parts) > 0
+	for _, seg := range parts {
+		if seg != ".." && seg != "*" && seg != "**" {
+			allBroad = false
+			break
+		}
+	}
+	return allBroad
 }
 
 func hasGitMagicKeyword(magic, want string) bool {

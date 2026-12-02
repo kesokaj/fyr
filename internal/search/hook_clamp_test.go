@@ -466,15 +466,25 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 		if d := callTool("conv-lossy-unread", "read_file", map[string]any{"Path": "unread.json"}); d.Decision != "allow" {
 			t.Fatalf("follow-up read_file unread.json = %+v, want allow", d)
 		}
-		// Unread >400-line file piped to grep or wc neither clamps nor burns clamp-once sentinel.
-		if d := callTool("conv-lossy-big", "run_command", map[string]any{"CommandLine": "cat session_doc.go | grep pat"}); d.Decision != "allow" {
-			t.Fatalf("cat big | grep pat = %+v, want allow", d)
+		// Unranged >400-line file piped through non-wc lossy filters stays [CLAMPED] (no clamp bypass),
+		// while wc (MeasureOnly) and ranged lossy pipes are allowed without stamping read_ledger.
+		for _, cmd := range []string{
+			"cat session_doc.go | sort",
+			"cat session_doc.go | awk '{print}'",
+			"cat session_doc.go | grep pat",
+		} {
+			if d := callTool("conv-lossy-big-"+cmd, "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+				t.Fatalf("%q on unread >400-line file = %+v, want deny [CLAMPED]", cmd, d)
+			}
 		}
 		if d := callTool("conv-lossy-big", "run_command", map[string]any{"CommandLine": "cat session_doc.go | wc -l"}); d.Decision != "allow" {
 			t.Fatalf("cat big | wc -l = %+v, want allow", d)
 		}
+		if d := callTool("conv-lossy-big", "run_command", map[string]any{"CommandLine": "sed -n '651,$p' session_doc.go | grep pat"}); d.Decision != "allow" {
+			t.Fatalf("ranged sed | grep pat = %+v, want allow", d)
+		}
 		if d := callTool("conv-lossy-big", "read_file", map[string]any{"Path": "session_doc.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
-			t.Fatalf("unranged read_file after lossy big pipes = %+v, want deny [CLAMPED]", d)
+			t.Fatalf("unranged read_file after wc + ranged lossy pipes = %+v, want deny [CLAMPED]", d)
 		}
 	})
 }
