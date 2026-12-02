@@ -1724,16 +1724,17 @@ assert not leftovers, f"leftover temp files: {leftovers}"
 		capFile := filepath.Join(t.TempDir(), "agy-env-cwd.txt")
 		agyBody := `{
   printf 'WORKDIR=%s\n' "$(pwd)"
-  printf 'GIT_DIR=%s\n' "${GIT_DIR:-}"
-  printf 'GIT_WORK_TREE=%s\n' "${GIT_WORK_TREE:-}"
+  printf 'GIT_DIR=%s\n' "${GIT_DIR+set:$GIT_DIR}"
+  printf 'GIT_WORK_TREE=%s\n' "${GIT_WORK_TREE+set:$GIT_WORK_TREE}"
   printf 'GIT_TERMINAL_PROMPT=%s\n' "${GIT_TERMINAL_PROMPT:-}"
   printf 'GIT_NO_LAZY_FETCH=%s\n' "${GIT_NO_LAZY_FETCH:-}"
 } > "` + capFile + `"
 printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"env ok"}}\n'`
 		opts := newEnv(t, pickClaude, agyBody)
 		opts.extraEnv = map[string]string{
-			"GIT_DIR":       "/poison/git-dir",
-			"GIT_WORK_TREE": "/poison/work-tree",
+			"GIT_DIR":                     "/poison/git-dir",
+			"GIT_WORK_TREE":               "/poison/work-tree",
+			"ANTIGRAVITY_SOURCE_METADATA": "cmd GIT_DIR=/tmp/x\nGIT_WORK_TREE=/tmp/y",
 		}
 		res := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":           "disprover",
@@ -1752,21 +1753,32 @@ printf '{"conversation_id":"env1","status":"SUCCESS","denied_actions":[],"struct
 			t.Fatalf("read captured env/cwd: %v", err)
 		}
 		got := string(raw)
+		hasExactLine := func(text, want string) bool {
+			for _, ln := range strings.Split(text, "\n") {
+				if ln == want {
+					return true
+				}
+			}
+			return false
+		}
 		wantRealProj, err := filepath.EvalSymlinks(opts.workDir)
 		if err != nil {
 			wantRealProj = opts.workDir
 		}
-		if !strings.Contains(got, "WORKDIR="+wantRealProj+"\n") && !strings.Contains(got, "WORKDIR="+opts.workDir+"\n") {
+		if !hasExactLine(got, "WORKDIR="+wantRealProj) && !hasExactLine(got, "WORKDIR="+opts.workDir) {
 			t.Errorf("headless agy must run in args.project_root %q when project_root != cwd:\n%s", opts.workDir, got)
 		}
-		if !strings.Contains(got, "GIT_DIR=\n") {
+		if !hasExactLine(got, "GIT_DIR=") {
 			t.Errorf("headless agy inherited GIT_DIR:\n%s", got)
 		}
-		if !strings.Contains(got, "GIT_WORK_TREE=\n") {
+		if !hasExactLine(got, "GIT_WORK_TREE=") {
 			t.Errorf("headless agy inherited GIT_WORK_TREE:\n%s", got)
 		}
-		if !strings.Contains(got, "GIT_TERMINAL_PROMPT=0\n") || !strings.Contains(got, "GIT_NO_LAZY_FETCH=1\n") {
+		if !hasExactLine(got, "GIT_TERMINAL_PROMPT=0") || !hasExactLine(got, "GIT_NO_LAZY_FETCH=1") {
 			t.Errorf("headless agy missing GIT_TERMINAL_PROMPT=0 or GIT_NO_LAZY_FETCH=1:\n%s", got)
+		}
+		if hasExactLine("ANTIGRAVITY_SOURCE_METADATA=cmd GIT_DIR=\nGIT_DIR=set:/tmp/leak\n", "GIT_DIR=") {
+			t.Errorf("exact line matcher must reject substring-only GIT_DIR= match")
 		}
 
 		// Verify fallback to args.cwd when args.project_root is omitted or missing.

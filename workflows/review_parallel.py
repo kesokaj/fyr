@@ -7,6 +7,8 @@ import re
 import sys
 import time
 
+sys.dont_write_bytecode = True
+
 RESULT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -101,20 +103,19 @@ def _load_workflow_lib():
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
+    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    candidates = []
     if src_file:
-        cand_dir = os.path.dirname(os.path.abspath(src_file))
+        candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
+    candidates.append((inst_dir, False))
+    for cand_dir, fail_on_link in candidates:
         lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
         if os.path.islink(cand_dir) or os.path.islink(lib_path):
-            raise ImportError(f"refusing symlinked workflow library: {lib_path}")
-        if os.path.isfile(lib_path):
-            spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
-            if spec is not None and spec.loader is not None:
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                return mod
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
-    lib_path = os.path.join(inst_dir, "fyr_workflow_lib.py")
-    if not os.path.islink(inst_dir) and os.path.isfile(lib_path) and not os.path.islink(lib_path):
+            if fail_on_link:
+                raise ImportError(f"refusing symlinked workflow library: {lib_path}")
+            continue
+        if not os.path.isfile(lib_path):
+            continue
         spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
         if spec is not None and spec.loader is not None:
             mod = importlib.util.module_from_spec(spec)
@@ -210,6 +211,25 @@ def _validate_review_result(payload, item):
     }, None
 
 
+def _review_error_result(item, reason):
+    return {
+        "lens": item["lens"],
+        "agent": item["type_name"],
+        "verdict": "BLOCKED",
+        "artifact_path": item["artifact"],
+        "high_findings": 0,
+        "summary": f"native {item['type_name']} result invalid: {reason}",
+    }
+
+
+def _finalize_native_review(raw, item):
+    validated, err = _validate_review_result(raw, item)
+    if validated is None:
+        log(f"[{item['lens']}] native invalid result ({err}); failing closed")
+        return _review_error_result(item, err)
+    return validated
+
+
 def _render_review_artifact(item, model_id, result):
     status_line = f"## Status: {result['verdict']}" if item["lens"] == "tests" and result["verdict"] in ("PASS", "FAIL", "BLOCKED") else "## Status: COMPLETE"
     return (
@@ -242,10 +262,16 @@ dispatches = [_build_dispatch(lens, scope_text, scope_slug, date, judge_criterio
 
 async def _run_one(item):
     if item["type_name"] == "explorer":
-        return await agent(
-            item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
-            type_name="explorer", workspace="inherit", model="flash",
-        )
+        try:
+            raw = await agent(
+                item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
+                type_name="explorer", workspace="inherit", model="flash",
+            )
+        except Exception as exc:
+            reason = str(exc) or type(exc).__name__
+            log(f"[{item['lens']}] native explorer raised ({reason}); failing closed")
+            return _review_error_result(item, reason)
+        return _finalize_native_review(raw, item)
     if route["enabled"]:
         res, err = await _wf.run_headless_cross_family(
             item["headless_prompt"], RESULT_SCHEMA, route, headless_timeout_sec,
@@ -255,10 +281,16 @@ async def _run_one(item):
         if res is not None:
             return res
         log(f"[{item['lens']}] cross-family {route['model']} failed ({err}); falling back to native pro")
-    return await agent(
-        item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
-        type_name=item["type_name"], workspace="inherit", model="pro",
-    )
+    try:
+        raw = await agent(
+            item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
+            type_name=item["type_name"], workspace="inherit", model="pro",
+        )
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        log(f"[{item['lens']}] native {item['type_name']} raised ({reason}); failing closed")
+        return _review_error_result(item, reason)
+    return _finalize_native_review(raw, item)
 
 
 phase("Dispatch review lenses")

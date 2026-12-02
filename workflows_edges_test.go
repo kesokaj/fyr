@@ -218,6 +218,123 @@ func TestWorkflowScriptsReviewParallelEdges(t *testing.T) {
 		t.Fatalf("mixed explorer+security models = %+v, want [flash, pro]", mixed.Calls)
 	}
 
+	// Valid native explorer + reviewer responses pass _validate_review_result, sanitize artifact_path, and record PASS telemetry.
+	t.Run("valid native responses pass validation and sanitize unsafe artifact_path", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "review-pass-run.json")
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "`+recPath+`"; exit 0; fi; exit 2`)
+		okRes := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text": "git diff HEAD",
+			"scope_slug": "demo",
+			"date":       "2026-12-02",
+			"lenses":     []string{"project", "code"},
+			"exec_cli":   true,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			mocks: map[string]map[string]any{
+				"explorer": {"verdict": "APPROVE", "high_findings": 0, "artifact_path": "../../evil.md", "summary": "explorer clean"},
+				"reviewer": {"verdict": "APPROVE_WITH_NITS", "high_findings": 0, "artifact_path": "../../evil2.md", "summary": "reviewer clean"},
+			},
+		})
+		results, _ := okRes.Output["results"].([]any)
+		if len(results) != 2 {
+			t.Fatalf("got %d results, want 2", len(results))
+		}
+		for i, wantArt := range []string{
+			".agents/scratch/agents/explorer-2026-12-02-demo-project.md",
+			".agents/scratch/agents/reviewer-2026-12-02-demo-code.md",
+		} {
+			item, _ := results[i].(map[string]any)
+			if item["artifact_path"] != wantArt {
+				t.Errorf("result[%d].artifact_path = %v, want %q", i, item["artifact_path"], wantArt)
+			}
+		}
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatalf("read recorded telemetry: %v", err)
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(rawRec, &rec); err != nil {
+			t.Fatalf("decode telemetry: %v", err)
+		}
+		if rec["status"] != "PASS" || int(rec["failed"].(float64)) != 0 || int(rec["passed"].(float64)) != 2 {
+			t.Fatalf("unexpected PASS telemetry: %+v", rec)
+		}
+	})
+
+	// Native agent exceptions and invalid/non-dict payloads fail closed with structured BLOCKED dicts and FAIL telemetry.
+	t.Run("native reviewer and explorer exceptions and invalid payloads fail closed", func(t *testing.T) {
+		const pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"anthropic pool healthy"}\n'`
+		for _, tc := range []struct {
+			name        string
+			lens        string
+			agentType   string
+			crossFamily bool
+			mock        map[string]any
+		}{
+			{"reviewer invalid verdict", "code", "reviewer", false, map[string]any{"verdict": "SHIP_IT"}},
+			{"reviewer negative high_findings", "code", "reviewer", false, map[string]any{"high_findings": -1}},
+			{"reviewer bool high_findings", "code", "reviewer", false, map[string]any{"high_findings": true}},
+			{"reviewer empty summary", "code", "reviewer", false, map[string]any{"summary": "   "}},
+			{"reviewer non-dict payload", "code", "reviewer", false, map[string]any{"__raw__": "not-a-dict"}},
+			{"reviewer exception", "code", "reviewer", false, map[string]any{"__raise__": "native reviewer boom"}},
+			{"headless fallback to invalid native reviewer", "code", "reviewer", true, map[string]any{"verdict": "BOGUS"}},
+			{"headless fallback to raising native reviewer", "code", "reviewer", true, map[string]any{"__raise__": "fallback boom"}},
+			{"explorer invalid payload", "project", "explorer", false, map[string]any{"__raw__": []any{"bad"}}},
+			{"explorer exception", "project", "explorer", false, map[string]any{"__raise__": "native explorer boom"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				recPath := filepath.Join(workDir, "review-fail-run.json")
+				fyrBody := `if [ "$1" = "models" ]; then ` + pickClaude + `; exit 0; fi
+if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "` + recPath + `"; exit 0; fi
+exit 2`
+				writeFakeBin(t, binDir, "fyr", fyrBody)
+				writeFakeBin(t, binDir, "agy", `echo "headless fail" >&2; exit 1`)
+				res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+					"scope_text":   "git diff HEAD",
+					"scope_slug":   "demo",
+					"date":         "2026-12-02",
+					"lenses":       []string{tc.lens},
+					"cross_family": tc.crossFamily,
+					"exec_cli":     true,
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					mocks: map[string]map[string]any{tc.agentType: tc.mock},
+				})
+				results, _ := res.Output["results"].([]any)
+				if len(results) != 1 {
+					t.Fatalf("%s: got %d results, want 1 (%+v)", tc.name, len(results), res.Output)
+				}
+				unit, _ := results[0].(map[string]any)
+				if unit["verdict"] != "BLOCKED" || unit["lens"] != tc.lens || unit["agent"] != tc.agentType {
+					t.Fatalf("%s: expected fail-closed BLOCKED dict, got %+v", tc.name, unit)
+				}
+				if hf, ok := unit["high_findings"].(float64); !ok || int(hf) != 0 {
+					t.Fatalf("%s: high_findings = %v, want 0", tc.name, unit["high_findings"])
+				}
+				if summary, _ := unit["summary"].(string); strings.TrimSpace(summary) == "" {
+					t.Fatalf("%s: expected non-empty error summary, got %+v", tc.name, unit)
+				}
+				wantArt := fmt.Sprintf(".agents/scratch/agents/%s-2026-12-02-demo-%s.md", tc.agentType, tc.lens)
+				if unit["artifact_path"] != wantArt {
+					t.Fatalf("%s: artifact_path = %v, want %q", tc.name, unit["artifact_path"], wantArt)
+				}
+				rawRec, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("%s: record_orchestration_run not called: %v", tc.name, err)
+				}
+				var rec map[string]any
+				if err := json.Unmarshal(rawRec, &rec); err != nil {
+					t.Fatalf("%s: decode telemetry: %v", tc.name, err)
+				}
+				if rec["kind"] != "review_parallel" || rec["status"] != "FAIL" || int(rec["failed"].(float64)) != 1 || int(rec["passed"].(float64)) != 0 {
+					t.Fatalf("%s: unexpected FAIL telemetry: %+v", tc.name, rec)
+				}
+			})
+		}
+	})
+
 	// AST check: _build_dispatch has < 50 lines and every agent(...) call in _run_one passes literal model="flash" or model="pro".
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
@@ -631,13 +748,14 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			}
 		}
 		const pyHelpers = `
-import ast, sys
+import ast, os, sys, tempfile
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1])
-body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SHARD_FILE_THRESHOLD" for t in n.targets))]
+body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ("SHARD_FILE_THRESHOLD", "SHARD_BYTE_THRESHOLD") for t in n.targets))]
 ns = {}
 exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
 ns["_wf"] = ns["_load_workflow_lib"]()
+assert ns["SHARD_BYTE_THRESHOLD"] == 96 * 1024, f"SHARD_BYTE_THRESHOLD={ns.get('SHARD_BYTE_THRESHOLD')!r}"
 assert ns["_dir_bucket"]("README.md") == "root" and ns["_dir_bucket"](r"docs\g.md") == "docs"
 assert ns["_dir_bucket"](r"internal\gate\sub\a.go") == "internal/gate"
 assert ns["_build_file_shards"]([f"a/f{i}.go" for i in range(20)]) == []
@@ -653,9 +771,75 @@ s_code_only = [{"index": 1, "total": 2, "label": "cmd", "files": ["cmd/fyr/main.
 assert ns["_pick_docs_shard_index"](s_code_only) == 1
 assert ns["_is_living_doc"]("README.md") and ns["_is_living_doc"]("Workflow.md") and ns["_is_living_doc"]("features/x.md")
 assert not ns["_is_living_doc"]("AGENTS.md") and not ns["_is_living_doc"](".agents/rules/x.md") and not ns["_is_living_doc"]("skills/fyr-review/SKILL.md")
+
+# Byte-weighted sharding: regular files trigger when total > byte_limit, symlinks/dirs/missing have 0 weight, oversized files get 1-file shards.
+old_cwd = os.getcwd()
+with tempfile.TemporaryDirectory() as td:
+    os.chdir(td)
+    try:
+        os.makedirs("pkg", exist_ok=True)
+        os.makedirs("docs", exist_ok=True)
+        os.makedirs("subdir", exist_ok=True)
+        for rel, size in (
+            ("pkg/a.go", 400),
+            ("pkg/b.go", 400),
+            ("pkg/c.go", 400),
+            ("pkg/huge.go", 1500),
+            ("docs/guide.md", 200),
+            ("pkg/exact1.go", 500),
+            ("pkg/exact2.go", 500),
+        ):
+            with open(rel, "wb") as fh:
+                fh.write(b"x" * size)
+        os.symlink("pkg/huge.go", "pkg/sym_huge.go")
+        os.symlink("pkg", "symdir")
+
+        # Exact byte_limit boundary stays unsharded (<= byte_limit).
+        assert ns["_build_file_shards"](["pkg/exact1.go", "pkg/exact2.go"], byte_limit=1000) == []
+        # 1 byte over triggers sharding into 2 shards.
+        over = ns["_build_file_shards"](["pkg/exact1.go", "pkg/exact2.go"], byte_limit=999)
+        assert [s["files"] for s in over] == [["pkg/exact1.go"], ["pkg/exact2.go"]], over
+        # Symlink to huge file, symlinked parent dir, directory, and missing path all have 0 weight -> stay unsharded.
+        assert ns["_build_file_shards"](["pkg/sym_huge.go", "symdir/huge.go", "subdir", "pkg/missing.go"], byte_limit=100) == []
+        # 3 regular files totaling 1200 B > 1000 B (count 3 <= 20) shard greedily into [a, b] and [c].
+        w_shards = ns["_build_file_shards"](["pkg/a.go", "pkg/b.go", "pkg/c.go"], byte_limit=1000)
+        assert [s["files"] for s in w_shards] == [["pkg/a.go", "pkg/b.go"], ["pkg/c.go"]], w_shards
+        assert all(set(s.keys()) == {"index", "total", "label", "files"} for s in w_shards)
+        # Single oversized file alone produces 1-file shard without infinite loop.
+        solo = ns["_build_file_shards"](["pkg/huge.go"], byte_limit=1000)
+        assert len(solo) == 1 and solo[0]["files"] == ["pkg/huge.go"] and solo[0]["index"] == 1 and solo[0]["total"] == 1, solo
+        # Oversized file mixed with small files gets its own 1-file shard and works with _pick_docs_shard_index.
+        mixed = ns["_build_file_shards"](["pkg/a.go", "pkg/huge.go", "docs/guide.md"], byte_limit=1000)
+        assert any(s["files"] == ["pkg/huge.go"] for s in mixed), f"huge.go not isolated in own 1-file shard: {mixed}"
+        assert sum(len(s["files"]) for s in mixed) == 3
+        docs_idx = ns["_pick_docs_shard_index"](mixed)
+        assert any(s["index"] == docs_idx and "docs/guide.md" in s["files"] for s in mixed), (docs_idx, mixed)
+    finally:
+        os.chdir(old_cwd)
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyHelpers, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
 			t.Fatalf("helper check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("under 20 files but over 96 KiB regular-file bytes triggers end-to-end sharding", func(t *testing.T) {
+		bigFiles := []string{"internal/big/a.go", "internal/big/b.go", "internal/big/c.go"}
+		repoBig := initTestGitRange(t, bigFiles)
+		payload := strings.Repeat("x", 40*1024) + "\n"
+		for _, rel := range bigFiles {
+			if err := os.WriteFile(filepath.Join(repoBig, filepath.FromSlash(rel)), []byte(payload), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{workDir: repoBig})
+		scFloat, ok := res.Output["shard_count"].(float64)
+		if !ok || int(scFloat) < 2 || res.Output["gate_verdict"] != "SHIP" {
+			t.Fatalf("byte-weighted sharding: shard_count=%v gate_verdict=%v, want >=2 and SHIP", res.Output["shard_count"], res.Output["gate_verdict"])
+		}
+		if len(res.Calls) != int(scFloat) {
+			t.Fatalf("expected %d reviewer shard calls, got %d", int(scFloat), len(res.Calls))
 		}
 	})
 }
@@ -1269,14 +1453,21 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 	})
 }
 
-const pyPreflightLoaderCheck = `
+const pyWorkflowLibLoaderCheck = `
 import ast, os, sys
 script_path, compile_name, expected_lib, expect_err = sys.argv[1:5]
 tree = ast.parse(open(script_path, encoding="utf-8").read(), script_path)
+loader_fn = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_load_workflow_lib"]
+assert len(loader_fn) == 1, f"{script_path}: expected 1 _load_workflow_lib, got {len(loader_fn)}"
+spec_calls = [
+    n for n in ast.walk(loader_fn[0])
+    if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "spec_from_file_location"
+]
+assert len(spec_calls) == 1, f"{script_path}: _load_workflow_lib must have 1 spec_from_file_location call, got {len(spec_calls)}"
 body = [
     n for n in tree.body
     if isinstance(n, (ast.Import, ast.ImportFrom))
-    or (isinstance(n, ast.FunctionDef) and n.name == "_load_workflow_lib")
+    or (isinstance(n, ast.FunctionDef) and n.name in ("_os_ancestor_symlinks", "_is_realpath_clean", "_load_workflow_lib"))
     or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "_wf" for t in n.targets))
 ]
 code = compile(ast.Module(body=body, type_ignores=[]), compile_name, "exec")
@@ -1294,7 +1485,7 @@ try:
             raise AssertionError("expected ImportError for symlinked fyr_workflow_lib.py")
     else:
         exec(code, ns)
-        assert sys.path == before, f"sys.path mutated by preflight_gate loader: before={before!r} after={sys.path!r}"
+        assert sys.path == before, f"sys.path mutated by workflow loader: before={before!r} after={sys.path!r}"
         assert sys.dont_write_bytecode is True, "loader must set sys.dont_write_bytecode = True"
         wf = ns["_wf"]
         assert os.path.realpath(getattr(wf, "__file__", "")) == os.path.realpath(expected_lib), f"loaded {getattr(wf, '__file__', None)!r}, want {expected_lib!r}"
@@ -1304,7 +1495,7 @@ finally:
     sys.dont_write_bytecode = True
 `
 
-func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
+func TestWorkflowLibLoaderNoSysPathMutation(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1334,7 +1525,7 @@ func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
 	if err := os.Symlink(filepath.Join(sibDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")); err != nil {
 		t.Fatal(err)
 	}
-	for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py"} {
+	for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
 		scriptSrc, err := os.ReadFile(filepath.Join("workflows", scriptName))
 		if err != nil {
 			t.Fatal(err)
@@ -1352,7 +1543,7 @@ func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
 			{scriptName + " symlinked sibling refused without sys.path mutation", filepath.Join(symDir, scriptName), filepath.Join(symDir, scriptName), "", emptyHome, "symlink"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				cmd := exec.Command("python3", "-B", "-c", pyPreflightLoaderCheck, tc.script, tc.compileName, tc.wantLib, tc.expectErr)
+				cmd := exec.Command("python3", "-B", "-c", pyWorkflowLibLoaderCheck, tc.script, tc.compileName, tc.wantLib, tc.expectErr)
 				cmd.Dir = poisonDir
 				cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": tc.home})
 				if out, err := cmd.CombinedOutput(); err != nil {
@@ -1360,5 +1551,217 @@ func TestWorkflowPreflightGateLoaderNoSysPathMutation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestWorkflowResolveBinDiagnosticAndHeadlessEnv(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	// 1. $HOME/.git dotfiles repository setup.
+	dotHome := filepath.Join(base, "dot-home")
+	dotLocalBin := filepath.Join(dotHome, ".local", "bin")
+	dotGoBin := filepath.Join(dotHome, "go", "bin")
+	dotProj := filepath.Join(dotHome, "work", "app")
+	// 2. Normal home (no $HOME/.git) and separate repo setup.
+	cleanHome := filepath.Join(base, "clean-home")
+	cleanLocalBin := filepath.Join(cleanHome, ".local", "bin")
+	cleanGoBin := filepath.Join(cleanHome, "go", "bin")
+	gp1Bin := filepath.Join(base, "gp1", "bin")
+	gp2Bin := filepath.Join(base, "gp2", "bin")
+	extBin := filepath.Join(base, "ext-bin")
+	repoTop := filepath.Join(base, "repo")
+	repoSub := filepath.Join(repoTop, "pkg", "sub")
+	repoToolsBin := filepath.Join(repoTop, "tools", "bin")
+	symEscapeTarget := filepath.Join(base, "sym-escape-target")
+	for _, d := range []string{
+		filepath.Join(dotHome, ".git"), dotLocalBin, dotGoBin, filepath.Join(dotProj, ".git"),
+		cleanLocalBin, cleanGoBin, gp1Bin, gp2Bin, extBin,
+		filepath.Join(repoTop, ".git"), repoSub, repoToolsBin, symEscapeTarget,
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFakeBin(t, dotLocalBin, "fyr", `printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
+	writeFakeBin(t, dotLocalBin, "agy", `echo ok`)
+	writeFakeBin(t, extBin, "fyr", `printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
+	writeFakeBin(t, repoToolsBin, "fyr", `echo trojan`)
+
+	// Symlink traps for headless_env().
+	symHome := filepath.Join(base, "sym-home")
+	if err := os.MkdirAll(filepath.Join(symHome, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repoToolsBin, filepath.Join(symHome, ".local", "bin")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if err := os.Symlink(symEscapeTarget, filepath.Join(symHome, "go")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if err := os.MkdirAll(filepath.Join(symEscapeTarget, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	symGP := filepath.Join(base, "sym-gp")
+	if err := os.Symlink(filepath.Join(repoTop, "tools"), symGP); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	fileHome := filepath.Join(base, "file-home")
+	if err := os.MkdirAll(filepath.Join(fileHome, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fileHome, ".local", "bin"), []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	const pyDiagAndEnv = `
+import ast, importlib.util, os, sys
+sys.dont_write_bytecode = True
+lib_path, base, dot_home, dot_proj, clean_home, gp1, gp2, ext_bin, repo_top, repo_sub, sym_home, sym_gp, file_home = sys.argv[1:14]
+
+# 1. Pure-Python AST check: headless_env and its helpers must not call subprocess.
+tree = ast.parse(open(lib_path, encoding="utf-8").read(), lib_path)
+fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+assert "headless_env" in fns, "missing headless_env"
+for name in ("headless_env", "_candidate_tool_dirs", "_is_clean_dir_under", "_env_home"):
+    fn = fns.get(name)
+    if fn is None:
+        continue
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and node.id == "subprocess":
+            raise AssertionError(f"{name} must be pure Python without subprocess")
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# 2. $HOME/.git diagnostic: resolve_bin still returns str|None; companion helper + resolve_cross_family_route emit git-repo exclusion.
+orig_env = dict(os.environ)
+try:
+    os.environ["HOME"] = dot_home
+    # 2a. ~/.local/bin not on PATH (fallback candidate excluded by $HOME/.git).
+    os.environ["PATH"] = "/nonexistent-bin-dir"
+    assert wf.resolve_bin("fyr", root=dot_proj) is None
+    p_fyr, r_fyr = wf.resolve_bin_with_reason("fyr", root=dot_proj)
+    assert p_fyr is None and "git-repo" in r_fyr and "$HOME/.git" in r_fyr and "not found on PATH" not in r_fyr, (p_fyr, r_fyr)
+    rt = wf.resolve_cross_family_route({"cross_family": True, "project_root": dot_proj})
+    assert rt["enabled"] is False and "git-repo" in rt["reason"] and "$HOME/.git" in rt["reason"] and "not found on PATH" not in rt["reason"], rt
+
+    # 2b. ~/.local/bin ON PATH (shutil.which candidate excluded by $HOME/.git).
+    os.environ["PATH"] = os.path.join(dot_home, ".local", "bin")
+    p_fyr2, r_fyr2 = wf.resolve_bin_with_reason("fyr", root=dot_proj)
+    assert p_fyr2 is None and "git-repo" in r_fyr2 and "$HOME/.git" in r_fyr2, (p_fyr2, r_fyr2)
+
+    # 2c. Valid external fyr + $HOME/.git-excluded agy surfaces distinct agy git-repo exclusion in route.
+    os.environ["PATH"] = ext_bin
+    rt_agy = wf.resolve_cross_family_route({"cross_family": True, "project_root": dot_proj})
+    assert rt_agy["enabled"] is False and "agy" in rt_agy["reason"] and "git-repo" in rt_agy["reason"] and "not found on PATH" not in rt_agy["reason"], rt_agy
+
+    # 2d. Explicit cross-family judge_model with $HOME/.git-excluded agy surfaces git-repo exclusion.
+    rt_exp = wf.resolve_cross_family_route({"cross_family": True, "project_root": dot_proj, "judge_model": "claude-opus-5-5-high"})
+    assert rt_exp["enabled"] is False and "agy" in rt_exp["reason"] and "git-repo" in rt_exp["reason"], rt_exp
+
+    # 2e. Repo-local trojan fyr on PATH surfaces git-repo exclusion (not $HOME/.git, not "not found on PATH").
+    os.environ["HOME"] = clean_home
+    os.environ["PATH"] = os.path.join(repo_top, "tools", "bin")
+    p_repo, r_repo = wf.resolve_bin_with_reason("fyr", root=repo_sub)
+    assert p_repo is None and "git-repo" in r_repo and "$HOME/.git" not in r_repo and "not found on PATH" not in r_repo, (p_repo, r_repo)
+
+    # 2f. Truly missing binary still reports "not found on PATH".
+    os.environ["HOME"] = os.path.join(base, "no-such-home")
+    os.environ["PATH"] = "/nonexistent-bin-dir"
+    p_miss, r_miss = wf.resolve_bin_with_reason("fyr", root=repo_sub)
+    assert p_miss is None and r_miss == "fyr binary not found on PATH", (p_miss, r_miss)
+    rt_miss = wf.resolve_cross_family_route({"cross_family": True, "project_root": repo_sub})
+    assert rt_miss["enabled"] is False and rt_miss["reason"] == "fyr binary not found on PATH", rt_miss
+
+    # 2g. Valid external binary returns (path, "").
+    os.environ["PATH"] = ext_bin
+    p_ok, r_ok = wf.resolve_bin_with_reason("fyr", root=repo_sub)
+    assert p_ok == os.path.join(ext_bin, "fyr") and r_ok == "", (p_ok, r_ok)
+    assert wf.resolve_bin("fyr", root=repo_sub) == p_ok
+finally:
+    os.environ.clear()
+    os.environ.update(orig_env)
+
+# 3. Pure-Python headless_env(base_env, repo_root):
+# 3a. Appends existing ~/go/bin and ~/.local/bin AFTER system PATH without mutating base_env.
+sys_path = "/usr/bin" + os.pathsep + "/bin"
+base_in = {
+    "PATH": sys_path,
+    "HOME": clean_home,
+    "GIT_DIR": "/evil/git",
+    "GIT_WORK_TREE": "/evil/wt",
+    "ANTIGRAVITY_SOURCE_METADATA": "cmd GIT_DIR=/tmp/x\nGIT_WORK_TREE=/tmp/y",
+}
+base_copy = dict(base_in)
+out_env = wf.headless_env(base_env=base_in, repo_root=repo_sub)
+assert base_in == base_copy, "headless_env mutated base_env"
+parts = out_env["PATH"].split(os.pathsep)
+assert parts[:2] == ["/usr/bin", "/bin"], f"system PATH shadowed: {parts!r}"
+assert os.path.join(clean_home, "go", "bin") in parts[2:], f"missing ~/go/bin: {parts!r}"
+assert os.path.join(clean_home, ".local", "bin") in parts[2:], f"missing ~/.local/bin: {parts!r}"
+if os.path.isdir("/usr/local/go/bin") and not os.path.islink("/usr/local/go/bin"):
+    assert "/usr/local/go/bin" in parts[2:], f"missing /usr/local/go/bin: {parts!r}"
+assert "GIT_DIR" not in out_env and "GIT_WORK_TREE" not in out_env
+assert out_env["GIT_TERMINAL_PROMPT"] == "0" and out_env["GIT_NO_LAZY_FETCH"] == "1"
+assert out_env["ANTIGRAVITY_SOURCE_METADATA"] == base_in["ANTIGRAVITY_SOURCE_METADATA"]
+
+# 3b. Multi-entry GOPATH appends valid external <GOPATH>/bin entries and rejects in-repo/relative/nonexistent/symlink entries.
+multi_gp = os.pathsep.join([
+    gp1,
+    os.path.join(repo_top, "tools"),
+    "relative/gopath",
+    os.path.join(base, "missing-gp"),
+    sym_gp,
+    gp2,
+])
+gp_env = wf.headless_env(base_env={"PATH": sys_path, "HOME": clean_home, "GOPATH": multi_gp}, repo_root=repo_sub)
+gp_parts = gp_env["PATH"].split(os.pathsep)
+assert gp_parts[:2] == ["/usr/bin", "/bin"], gp_parts
+assert os.path.join(gp1, "bin") in gp_parts[2:], gp_parts
+assert os.path.join(gp2, "bin") in gp_parts[2:], gp_parts
+assert os.path.join(repo_top, "tools", "bin") not in gp_parts, f"in-repo GOPATH/bin leaked: {gp_parts!r}"
+assert os.path.join(sym_gp, "bin") not in gp_parts, f"symlinked GOPATH/bin leaked: {gp_parts!r}"
+assert os.path.join(clean_home, "go", "bin") not in gp_parts, f"~/go/bin should not be added when GOPATH is set: {gp_parts!r}"
+
+# 3c. Symlinked ~/.local/bin and ~/go, non-dir ~/.local/bin, and nonexistent dirs are never added.
+sym_env = wf.headless_env(base_env={"PATH": sys_path, "HOME": sym_home}, repo_root=repo_sub)
+sym_parts = sym_env["PATH"].split(os.pathsep)
+assert os.path.join(sym_home, ".local", "bin") not in sym_parts, f"symlinked ~/.local/bin leaked: {sym_parts!r}"
+assert os.path.join(sym_home, "go", "bin") not in sym_parts, f"symlink-escaped ~/go/bin leaked: {sym_parts!r}"
+
+file_env = wf.headless_env(base_env={"PATH": sys_path, "HOME": file_home}, repo_root=repo_sub)
+file_parts = file_env["PATH"].split(os.pathsep)
+assert os.path.join(file_home, ".local", "bin") not in file_parts, f"non-dir ~/.local/bin leaked: {file_parts!r}"
+
+# 3d. $HOME/.git excludes ~/.local/bin and ~/go/bin in headless_env when repo_root is under $HOME.
+dot_env = wf.headless_env(base_env={"PATH": sys_path, "HOME": dot_home}, repo_root=dot_proj)
+dot_parts = dot_env["PATH"].split(os.pathsep)
+assert os.path.join(dot_home, ".local", "bin") not in dot_parts, f"$HOME/.git ~/.local/bin leaked: {dot_parts!r}"
+assert os.path.join(dot_home, "go", "bin") not in dot_parts, f"$HOME/.git ~/go/bin leaked: {dot_parts!r}"
+
+# 3e. Default repo_root=None uses os.getcwd() (excluding cwd-contained GOPATH/bin).
+old_cwd = os.getcwd()
+try:
+    os.chdir(repo_sub)
+    cwd_env = wf.headless_env(base_env={"PATH": sys_path, "HOME": clean_home, "GOPATH": os.path.join(repo_top, "tools")})
+    assert os.path.join(repo_top, "tools", "bin") not in cwd_env["PATH"].split(os.pathsep)
+finally:
+    os.chdir(old_cwd)
+`
+	cmd := exec.Command(
+		"python3", "-B", "-c", pyDiagAndEnv,
+		absLib, base, dotHome, dotProj, cleanHome,
+		filepath.Join(base, "gp1"), filepath.Join(base, "gp2"),
+		extBin, repoTop, repoSub, symHome, symGP, fileHome,
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("resolve_bin diagnostic / headless_env test failed: %v\n%s", err, out)
 	}
 }

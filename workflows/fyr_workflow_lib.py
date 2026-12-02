@@ -74,27 +74,38 @@ def _excluded_bin_bases(roots):
     return bases
 
 
-def _is_bin_excluded(bin_path, roots):
-    if not bin_path:
-        return True
-    bases = _excluded_bin_bases(roots)
-    for cand in (os.path.abspath(bin_path), os.path.realpath(bin_path)):
-        for base in bases:
+def _find_excluded_base(path, bases, check_contains=False):
+    if not path:
+        return ""
+    ordered = sorted(bases, key=len, reverse=True)
+    for cand in (os.path.abspath(path), os.path.realpath(path)):
+        for base in ordered:
             try:
-                if os.path.commonpath([cand, base]) == base:
-                    return True
+                cp = os.path.commonpath([cand, base])
+                if cp == base or (check_contains and cp == cand):
+                    return base
             except ValueError:
                 continue
-    return False
+    return ""
 
 
-def resolve_bin(name, root=None):
-    """Resolve an executable on PATH or ~/.local/bin, excluding repo/workspace trees.
+def _is_bin_excluded(bin_path, roots):
+    return bool(not bin_path or _find_excluded_base(bin_path, _excluded_bin_bases(roots)))
 
-    See _excluded_bin_bases: if $HOME/.git exists (a dotfiles repository in $HOME),
-    binaries under $HOME (such as ~/.local/bin/{fyr,agy}) are intentionally
-    excluded for untrusted-repo binary isolation.
-    """
+
+def _format_excluded_bin_reason(name, cand, base):
+    has_git = os.path.lexists(os.path.join(base, ".git")) or os.path.lexists(os.path.join(os.path.realpath(base), ".git"))
+    home_abs = _env_home(os.environ)
+    home_real = os.path.realpath(home_abs) if home_abs else ""
+    if has_git and home_real and os.path.realpath(base) == home_real:
+        return f"{name} binary excluded by git-repo isolation ($HOME/.git encloses {cand})"
+    if has_git:
+        return f"{name} binary excluded by git-repo isolation (enclosing git repo {base})"
+    return f"{name} binary excluded by workspace/git-repo isolation ({base})"
+
+
+def resolve_bin_with_reason(name, root=None):
+    """Resolve an executable on PATH or ~/.local/bin, returning (path, reason)."""
     roots = []
     if isinstance(root, (list, tuple, set)):
         roots.extend(root)
@@ -104,13 +115,27 @@ def resolve_bin(name, root=None):
         roots.append(os.getcwd())
     except OSError:
         pass
+    bases = _excluded_bin_bases(roots)
     found = shutil.which(name)
     if found:
-        return None if _is_bin_excluded(found, roots) else found
+        base = _find_excluded_base(found, bases)
+        return (None, _format_excluded_bin_reason(name, found, base)) if base else (found, "")
     cand = os.path.expanduser(f"~/.local/bin/{name}")
-    if os.path.isfile(cand) and os.access(cand, os.X_OK):
-        return None if _is_bin_excluded(cand, roots) else cand
-    return None
+    if "\x00" not in cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+        base = _find_excluded_base(cand, bases)
+        return (None, _format_excluded_bin_reason(name, cand, base)) if base else (cand, "")
+    return None, f"{name} binary not found on PATH"
+
+
+def resolve_bin(name, root=None):
+    """Resolve an executable on PATH or ~/.local/bin, excluding repo/workspace trees.
+
+    See _excluded_bin_bases: if $HOME/.git exists (a dotfiles repository in $HOME),
+    binaries under $HOME (such as ~/.local/bin/{fyr,agy}) are intentionally
+    excluded for untrusted-repo binary isolation.
+    """
+    path, _ = resolve_bin_with_reason(name, root=root)
+    return path
 
 
 def normalize_family(raw):
@@ -171,13 +196,88 @@ def cross_family_enabled(args_dict, conversation_id=""):
     return _runtime_flag_enabled(args_dict, "cross_family", conversation_id)
 
 
-def headless_env():
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    local_bin = os.path.expanduser("~/.local/bin")
-    cur_path = env.get("PATH", "")
-    parts = cur_path.split(os.pathsep) if cur_path else []
-    if local_bin and local_bin not in parts:
-        env["PATH"] = (cur_path + os.pathsep + local_bin) if cur_path else local_bin
+def _env_home(env):
+    raw = env.get("HOME")
+    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
+        return ""
+    home = raw.strip()
+    return os.path.abspath(home) if home and not home.startswith("-") and os.path.isabs(home) else ""
+
+
+def _is_clean_dir_under(cand, anchor):
+    if not cand or not os.path.isabs(cand) or any(ch in cand for ch in ("\x00", "\r", "\n")):
+        return False
+    if os.path.islink(cand) or not os.path.isdir(cand):
+        return False
+    if anchor:
+        if os.path.islink(anchor) or not os.path.isdir(anchor):
+            return False
+        cur, stop = os.path.abspath(cand), os.path.abspath(anchor)
+        while True:
+            if os.path.islink(cur):
+                return False
+            if cur == stop:
+                break
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
+        try:
+            if os.path.commonpath([os.path.realpath(cand), os.path.realpath(anchor)]) != os.path.realpath(anchor):
+                return False
+        except ValueError:
+            return False
+    return True
+
+
+def _candidate_tool_dirs(env):
+    cands, home_abs = [], _env_home(env)
+    raw_gopath = env.get("GOPATH")
+    if isinstance(raw_gopath, str) and raw_gopath.strip():
+        for entry in raw_gopath.split(os.pathsep):
+            part = entry.strip()
+            if not part or any(ch in part for ch in ("\x00", "\r", "\n")):
+                continue
+            from_home = part == "~" or part.startswith(("~/", "~" + os.sep))
+            if from_home:
+                if not home_abs:
+                    continue
+                rest = part[2:].lstrip("/" + os.sep) if len(part) > 1 else ""
+                part = os.path.join(home_abs, rest) if rest else home_abs
+            if os.path.isabs(part):
+                norm = os.path.abspath(part)
+                cands.append((os.path.join(norm, "bin"), home_abs if from_home else norm))
+    elif home_abs:
+        cands.append((os.path.join(home_abs, "go", "bin"), home_abs))
+    cands.append(("/usr/local/go/bin", ""))
+    if home_abs:
+        cands.append((os.path.join(home_abs, ".local", "bin"), home_abs))
+    return cands
+
+
+def headless_env(base_env=None, repo_root=None):
+    src = os.environ if base_env is None else base_env
+    env = {k: v for k, v in src.items() if not k.startswith("GIT_")}
+    roots = [r for r in repo_root if r] if isinstance(repo_root, (list, tuple, set)) else ([repo_root] if repo_root else [])
+    if not roots:
+        try:
+            roots.append(os.getcwd())
+        except OSError:
+            pass
+    excluded = _excluded_bin_bases(roots)
+    cur_path = str(env.get("PATH") or "")
+    parts = [p for p in cur_path.split(os.pathsep) if p] if cur_path else []
+    seen, seen_real = set(parts), {os.path.realpath(p) for p in parts if os.path.isdir(p)}
+    for cand, anchor in _candidate_tool_dirs(env):
+        if not _is_clean_dir_under(cand, anchor) or _find_excluded_base(cand, excluded, check_contains=True):
+            continue
+        cand_abs, cand_real = os.path.abspath(cand), os.path.realpath(cand)
+        if cand_abs not in seen and cand_real not in seen_real:
+            parts.append(cand_abs)
+            seen.add(cand_abs)
+            seen_real.add(cand_real)
+    if parts:
+        env["PATH"] = os.pathsep.join(parts)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     return env
@@ -226,7 +326,10 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict):
     if fyr_home:
         cmd.append(f"--home={fyr_home}")
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=PICK_TIMEOUT_SEC, check=False, env=headless_env())
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=PICK_TIMEOUT_SEC, check=False,
+            env=headless_env(repo_root=[args_dict.get("project_root"), args_dict.get("cwd")]),
+        )
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"fyr models --pick judge failed: {exc}"
     if proc.returncode != 0:
@@ -248,15 +351,17 @@ def resolve_cross_family_route(args_dict, conversation_id=""):
         return make_route(False, source="disabled", reason="default disabled (no CONVERSATION_ID)" if omitted else "cross_family=false")
     caller_fam = resolve_caller_family(args_dict)
     bin_roots = [args_dict.get("project_root"), args_dict.get("cwd")]
-    agy_bin = resolve_bin("agy", bin_roots)
+    agy_bin, agy_err = resolve_bin_with_reason("agy", bin_roots)
     explicit = str(args_dict.get("judge_model") or args_dict.get("model_override") or "").strip()
     if explicit:
-        if is_cross_family_model(explicit, caller_fam) and agy_bin:
-            return make_route(True, explicit, "explicit", f"explicit model {explicit}", agy_bin)
+        if is_cross_family_model(explicit, caller_fam):
+            if agy_bin:
+                return make_route(True, explicit, "explicit", f"explicit model {explicit}", agy_bin)
+            return make_route(False, explicit, "fallback", agy_err)
         return make_route(False, explicit, "fallback", f"explicit model {explicit!r} uses native pro tier")
-    fyr_bin = resolve_bin("fyr", bin_roots)
+    fyr_bin, fyr_err = resolve_bin_with_reason("fyr", bin_roots)
     if not fyr_bin:
-        return make_route(False, reason="fyr binary not found on PATH")
+        return make_route(False, reason=fyr_err)
     picked, err = _pick_judge_model(fyr_bin, caller_fam, args_dict)
     if err:
         return make_route(False, reason=err)
@@ -267,7 +372,7 @@ def resolve_cross_family_route(args_dict, conversation_id=""):
     if not is_cross_family_model(model_id, caller_fam, picked_fam):
         return make_route(False, model_id or None, f"fallback-{caller_fam}", fb_reason or reason or f"non-cross-family pick {model_id!r}")
     if not agy_bin:
-        return make_route(False, model_id, "fallback", "agy binary not found on PATH")
+        return make_route(False, model_id, "fallback", agy_err)
     return make_route(True, model_id, "fyr-models-pick", reason or f"picked {model_id}", agy_bin)
 
 
@@ -447,7 +552,7 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
             run_cwd = cand
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=headless_env(), cwd=run_cwd,
+            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=headless_env(repo_root=run_cwd), cwd=run_cwd,
         )
     except OSError as exc:
         return None, f"spawn agy failed: {exc}"
@@ -500,7 +605,7 @@ async def record_orchestration_run(args_dict, payload, conversation_id=""):
         cmd.append(f"--home={fyr_home}")
     try:
         proc = await asyncio.create_subprocess_exec(
-            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=headless_env(),
+            *cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, env=headless_env(repo_root=bin_roots),
         )
         try:
             await asyncio.wait_for(proc.communicate(input=json.dumps(payload).encode("utf-8")), timeout=PICK_TIMEOUT_SEC)

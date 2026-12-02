@@ -160,16 +160,6 @@ def _is_realpath_clean(path):
             return True
     return False
 
-def _load_lib_at(lib_path):
-    if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
-        return None
-    spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
-    if spec is None or spec.loader is None:
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
 def _load_workflow_lib():
     sys.dont_write_bytecode = True
     src_file = globals().get("__file__") or ""
@@ -190,8 +180,12 @@ def _load_workflow_lib():
     if _is_realpath_clean(inst_dir):
         candidates.append(os.path.join(os.path.abspath(inst_dir), "fyr_workflow_lib.py"))
     for lib_path in candidates:
-        mod = _load_lib_at(lib_path)
-        if mod is not None:
+        if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
+            continue
+        spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+        if spec is not None and spec.loader is not None:
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
             return mod
     raise ImportError("fyr_workflow_lib.py not found in verified paths (or symlink refused)")
 

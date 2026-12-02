@@ -829,12 +829,18 @@ printf '{"ok":true,"landCommit":"pwn"}\n'`)
 			t.Fatalf("repo-local fyr binary should fail closed (ESCALATE), got %+v", res.Output)
 		}
 
-		// Valid external fyr receives GIT_*-stripped env with GIT_TERMINAL_PROMPT=0 and GIT_NO_LAZY_FETCH=1.
+		// Valid external fyr receives GIT_*-stripped env with GIT_TERMINAL_PROMPT=0 and GIT_NO_LAZY_FETCH=1,
+		// checked via exact JSON env-key inspection immune to multiline values such as ANTIGRAVITY_SOURCE_METADATA.
+		pyBin, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip("python3 not installed")
+		}
 		extBinDir := t.TempDir()
-		envDump := filepath.Join(t.TempDir(), "fyr.env")
-		writeFakeBin(t, extBinDir, "fyr", `env > "`+envDump+`"
+		envDump := filepath.Join(t.TempDir(), "fyr.env.json")
+		writeFakeBin(t, extBinDir, "fyr", `"`+pyBin+`" -B -c 'import json, os, sys; open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(dict(os.environ)))' "`+envDump+`"
 if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
 printf '{"ok":true,"landCommit":"abc1234"}\n'`)
+		const metaVal = "cmd GIT_DIR=/tmp/x\nGIT_WORK_TREE=/tmp/y"
 		okRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
 			"plan_id":    "PLAN-gitenv",
 			"phase_name": "Wave 1",
@@ -843,9 +849,10 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		}, workflowExecOpts{
 			workDir: workDir, pathPrefix: extBinDir, homeDir: homeDir,
 			extraEnv: map[string]string{
-				"GIT_DIR":         "/tmp/evil-git-dir",
-				"GIT_SSH_COMMAND": "evil-ssh",
-				"GIT_WORK_TREE":   "/tmp/evil-wt",
+				"GIT_DIR":                     "/tmp/evil-git-dir",
+				"GIT_SSH_COMMAND":             "evil-ssh",
+				"GIT_WORK_TREE":               "/tmp/evil-wt",
+				"ANTIGRAVITY_SOURCE_METADATA": metaVal,
 			},
 			rawMocks: map[string]any{
 				"builder:slice-a": map[string]any{
@@ -861,16 +868,41 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		if err != nil {
 			t.Fatalf("read envDump: %v", err)
 		}
-		envText := string(rawEnv)
-		for _, bad := range []string{"GIT_DIR=", "GIT_SSH_COMMAND=", "GIT_WORK_TREE="} {
-			if strings.Contains(envText, bad) {
-				t.Errorf("phase_loop leaked %s to fyr subprocess:\n%s", bad, envText)
-			}
+		var envMap map[string]string
+		if err := json.Unmarshal(rawEnv, &envMap); err != nil {
+			t.Fatalf("decode envDump JSON: %v\n%s", err, rawEnv)
 		}
-		for _, want := range []string{"GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"} {
-			if !strings.Contains(envText, want) {
-				t.Errorf("phase_loop missing %s in fyr subprocess env:\n%s", want, envText)
-			}
+		if gotMeta := envMap["ANTIGRAVITY_SOURCE_METADATA"]; gotMeta != metaVal {
+			t.Fatalf("ANTIGRAVITY_SOURCE_METADATA = %q, want %q", gotMeta, metaVal)
+		}
+		if errs := validateHeadlessGitEnv(envMap); len(errs) != 0 {
+			t.Fatalf("phase_loop env validation failed: %v (env=%+v)", errs, envMap)
+		}
+		// Must-fail self-check: exact key inspection rejects a real GIT_DIR key leak while allowing multiline metadata.
+		leaked := map[string]string{
+			"GIT_DIR":                     "/tmp/leak",
+			"GIT_TERMINAL_PROMPT":         "0",
+			"GIT_NO_LAZY_FETCH":           "1",
+			"ANTIGRAVITY_SOURCE_METADATA": metaVal,
+		}
+		if errs := validateHeadlessGitEnv(leaked); len(errs) == 0 {
+			t.Fatalf("validateHeadlessGitEnv failed to catch real GIT_DIR key leak")
 		}
 	})
+}
+
+func validateHeadlessGitEnv(envMap map[string]string) []string {
+	var errs []string
+	for k := range envMap {
+		if strings.HasPrefix(k, "GIT_") && k != "GIT_TERMINAL_PROMPT" && k != "GIT_NO_LAZY_FETCH" {
+			errs = append(errs, "leaked "+k)
+		}
+	}
+	if envMap["GIT_TERMINAL_PROMPT"] != "0" {
+		errs = append(errs, "missing GIT_TERMINAL_PROMPT=0")
+	}
+	if envMap["GIT_NO_LAZY_FETCH"] != "1" {
+		errs = append(errs, "missing GIT_NO_LAZY_FETCH=1")
+	}
+	return errs
 }

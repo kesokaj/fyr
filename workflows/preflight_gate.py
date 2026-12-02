@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -11,6 +12,7 @@ import time
 sys.dont_write_bytecode = True
 
 SHARD_FILE_THRESHOLD = 20
+SHARD_BYTE_THRESHOLD = 96 * 1024
 
 STAGE_SCHEMA = {
     "type": "object",
@@ -50,20 +52,19 @@ def _load_workflow_lib():
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
+    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    candidates = []
     if src_file:
-        cand_dir = os.path.dirname(os.path.abspath(src_file))
+        candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
+    candidates.append((inst_dir, False))
+    for cand_dir, fail_on_link in candidates:
         lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
         if os.path.islink(cand_dir) or os.path.islink(lib_path):
-            raise ImportError(f"refusing symlinked workflow library: {lib_path}")
-        if os.path.isfile(lib_path):
-            spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
-            if spec is not None and spec.loader is not None:
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                return mod
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
-    lib_path = os.path.join(inst_dir, "fyr_workflow_lib.py")
-    if not os.path.islink(inst_dir) and os.path.isfile(lib_path) and not os.path.islink(lib_path):
+            if fail_on_link:
+                raise ImportError(f"refusing symlinked workflow library: {lib_path}")
+            continue
+        if not os.path.isfile(lib_path):
+            continue
         spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
         if spec is not None and spec.loader is not None:
             mod = importlib.util.module_from_spec(spec)
@@ -150,27 +151,78 @@ def _dir_bucket(path):
     return "root"
 
 
-def _build_file_shards(files, limit=None):
+def _file_byte_weight(path):
+    if not isinstance(path, str) or not path or any(ch in path for ch in ("\x00", "\r", "\n")):
+        return 0
+    if not os.path.isabs(path):
+        norm = os.path.normpath(path)
+        parts = norm.split(os.sep)
+        if ".." in parts:
+            return 0
+        cur = ""
+        for part in parts:
+            if not part or part == ".":
+                continue
+            cur = os.path.join(cur, part) if cur else part
+            if os.path.islink(cur):
+                return 0
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    return st.st_size if stat.S_ISREG(st.st_mode) else 0
+
+
+def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
+    chunks, cur_files, cur_bytes = [], [], 0
+    for path in bfiles:
+        sz = weights[path]
+        if sz > blim:
+            if cur_files:
+                chunks.append((bucket, cur_files, cur_bytes))
+                cur_files, cur_bytes = [], 0
+            chunks.append((bucket, [path], sz))
+            continue
+        if cur_files and (len(cur_files) + 1 > lim or cur_bytes + sz > blim):
+            chunks.append((bucket, cur_files, cur_bytes))
+            cur_files, cur_bytes = [], 0
+        cur_files.append(path)
+        cur_bytes += sz
+    if cur_files:
+        chunks.append((bucket, cur_files, cur_bytes))
+    return chunks
+
+
+def _build_file_shards(files, limit=None, byte_limit=None):
     lim = SHARD_FILE_THRESHOLD if limit is None else int(limit)
+    blim = SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit)
     ordered = sorted({f for f in files if f})
-    if lim < 1 or len(ordered) <= lim:
+    if lim < 1 or blim < 1 or not ordered:
+        return []
+    weights = {path: _file_byte_weight(path) for path in ordered}
+    if len(ordered) <= lim and sum(weights.values()) <= blim:
         return []
     buckets = {}
     for path in ordered:
         buckets.setdefault(_dir_bucket(path), []).append(path)
     chunks = []
     for bucket in sorted(buckets):
-        bfiles = buckets[bucket]
-        for off in range(0, len(bfiles), lim):
-            chunks.append((bucket, bfiles[off : off + lim]))
-    packed, cur_labels, cur_files = [], [], []
-    for bucket, cfiles in chunks:
-        if cur_files and len(cur_files) + len(cfiles) > lim:
+        chunks.extend(_split_bucket_chunks(bucket, buckets[bucket], weights, lim, blim))
+    packed, cur_labels, cur_files, cur_bytes = [], [], [], 0
+    for bucket, cfiles, cbytes in chunks:
+        if cbytes > blim:
+            if cur_files:
+                packed.append((cur_labels, cur_files))
+                cur_labels, cur_files, cur_bytes = [], [], 0
+            packed.append(([bucket], cfiles))
+            continue
+        if cur_files and (len(cur_files) + len(cfiles) > lim or cur_bytes + cbytes > blim):
             packed.append((cur_labels, cur_files))
-            cur_labels, cur_files = [], []
+            cur_labels, cur_files, cur_bytes = [], [], 0
         if bucket not in cur_labels:
             cur_labels.append(bucket)
         cur_files.extend(cfiles)
+        cur_bytes += cbytes
     if cur_files:
         packed.append((cur_labels, cur_files))
     total = len(packed)

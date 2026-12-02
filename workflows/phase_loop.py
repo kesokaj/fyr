@@ -44,20 +44,19 @@ def _load_workflow_lib():
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
+    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    candidates = []
     if src_file:
-        cand_dir = os.path.dirname(os.path.abspath(src_file))
+        candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
+    candidates.append((inst_dir, False))
+    for cand_dir, fail_on_link in candidates:
         lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
         if os.path.islink(cand_dir) or os.path.islink(lib_path):
-            raise ImportError(f"refusing symlinked workflow library: {lib_path}")
-        if os.path.isfile(lib_path):
-            spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
-            if spec is not None and spec.loader is not None:
-                mod = importlib.util.module_from_spec(spec)
-                spec.loader.exec_module(mod)
-                return mod
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
-    lib_path = os.path.join(inst_dir, "fyr_workflow_lib.py")
-    if not os.path.islink(inst_dir) and os.path.isfile(lib_path) and not os.path.islink(lib_path):
+            if fail_on_link:
+                raise ImportError(f"refusing symlinked workflow library: {lib_path}")
+            continue
+        if not os.path.isfile(lib_path):
+            continue
         spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
         if spec is not None and spec.loader is not None:
             mod = importlib.util.module_from_spec(spec)
@@ -360,9 +359,9 @@ def _audit_spec(role_kind, s, branch, date, round_num):
     return {"role_kind": role_kind, "role": f"{role_kind.title()}: {s['id']} (r{round_num})", "prompt": prompt}
 
 async def _exec_fyr_json(cli_args, cfg):
-    fyr_bin = _wf.resolve_bin("fyr")
+    fyr_bin, fyr_err = _wf.resolve_bin_with_reason("fyr")
     if not fyr_bin:
-        return None, 127, "fyr binary not found on PATH"
+        return None, 127, fyr_err
     fyr_home, home_err = _wf.normalize_fyr_home(cfg.get("fyr_home"))
     if home_err:
         return None, 2, home_err
