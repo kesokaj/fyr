@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 18:06 · [dream] queued 5 proposals (use git grep or fyr search instead of assuming external search binaries in review subagents) (PROPOSAL-2026-12-02-1806-dream-harness-use-git-grep-or-fyr-search-instead)
 - 17:05 · [dream] queued 7 proposals (align preflight shard verdict enums, docs-shard budget, and sharding thresholds) (PROPOSAL-2026-12-02-1705-dream-harness-align-preflight-shard-verdict-enum)
 - 16:09 · [dream] queued 2 proposals (default review and security subagents to git grep for repo symbol lookups) (PROPOSAL-2026-12-02-1609-dream-harness-default-review-and-security-subage)
 - 15:03 · [dream] queued handle cross-language go-python and subprocess script pairs in hidden_coupling (PROPOSAL-2026-12-02-1503-dream-project-handle-cross-language-go-python-an)

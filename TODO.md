@@ -17,6 +17,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] skills/project-audit/scripts intentionally duplicates helpers inline under a fixed-file-count test constraint (PROPOSAL-2026-12-02-1806-dream-project-skills-project-audit-scripts-inten)
+- 2026-12-02 · [harness/procedure] Validate and return absolute paths from shutil.which without expanduser before untrusted-cwd subprocess calls (PROPOSAL-2026-12-02-1806-dream-harness-validate-and-return-absolute-paths)
+- 2026-12-02 · [harness/procedure] Use git grep or fyr search instead of assuming external search binaries in review subagents (PROPOSAL-2026-12-02-1806-dream-harness-use-git-grep-or-fyr-search-instead)
+- 2026-12-02 · [harness/skill] skills/fyr-review/references/security-checklist.md (da42a791…) (PROPOSAL-2026-12-02-1806-dream-harness-skills-fyr-review-references-secur)
+- 2026-12-02 · [harness/procedure] Check Python validation regexes for $ vs \Z trailing-newline bypasses (PROPOSAL-2026-12-02-1806-dream-harness-check-python-validation-regexes-fo)
 - 2026-12-02 · [harness/procedure] Sync parallel security brief and resolve security-checklist.md via installed path (PROPOSAL-2026-12-02-1705-dream-harness-sync-parallel-security-brief-and-r)
 - 2026-12-02 · [harness/skill] skills/review-standards/references/go-review.md (4512e345…) (PROPOSAL-2026-12-02-1705-dream-harness-skills-review-standards-references)
 - 2026-12-02 · [harness/skill] skills/fyr-preflight/references/verification-and-gates.md (d6b5881a…) (PROPOSAL-2026-12-02-1705-dream-harness-skills-fyr-preflight-references-ve)
