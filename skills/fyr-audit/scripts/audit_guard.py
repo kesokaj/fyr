@@ -181,6 +181,83 @@ def sanitize_header_value(value: str, patterns: list[re.Pattern[str]]) -> str:
   return re.sub(r"[\r\n\x00]+", " ", redact_text(cleaned, patterns))
 
 
+def _has_control_chars(value: str) -> bool:
+  return any(
+      ord(ch) < 0x20
+      or ord(ch) == 0x7F
+      or 0x80 <= ord(ch) <= 0x9F
+      or ch in ("\u2028", "\u2029")
+      for ch in value
+  )
+
+
+def _valid_env_home() -> tuple[str | None, str | None]:
+  env_home = os.environ.get("HOME", "")
+  if _has_control_chars(env_home):
+    return None, "Invalid HOME environment variable"
+  if not env_home.strip():
+    return None, "HOME is unset or empty"
+  if env_home.strip().startswith(("-", "~")):
+    return None, f"Invalid HOME {env_home!r}"
+  return env_home, None
+
+
+def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
+  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
+  if _has_control_chars(raw_path):
+    return None, "contains control character"
+  if raw_path.strip() == "":
+    return None, "path is empty"
+  if raw_path.startswith("~"):
+    if raw_path != "~" and not raw_path.startswith(("~/", "~" + os.sep)):
+      return None, "~user expansion is disallowed"
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, err or "HOME is unset or empty"
+    rest = raw_path[2:].lstrip("/" + os.sep) if len(raw_path) > 1 else ""
+    return (Path(env_home) / rest if rest else Path(env_home)), None
+  return Path(raw_path), None
+
+
+def _normalize_path(
+    raw_path: str, *, reject_leading_dash: bool = False
+) -> tuple[Path | None, str | None]:
+  cand, err = _expand_tilde(raw_path)
+  if err or cand is None:
+    return None, err or "invalid path"
+  if reject_leading_dash and raw_path.lstrip().startswith("-"):
+    return None, "must not start with '-'"
+  try:
+    return cand.resolve(), None
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, str(exc)
+
+
+def resolve_root_dir(raw_root: str) -> tuple[Path | None, str | None]:
+  resolved, err = _normalize_path(raw_root)
+  if err or resolved is None:
+    return None, f"Invalid --root {raw_root!r}: {err}"
+  return resolved, None
+
+
+def resolve_home_dir(raw_home: str | None) -> tuple[Path | None, str | None]:
+  if raw_home is not None:
+    resolved, err = _normalize_path(raw_home, reject_leading_dash=True)
+    if err or resolved is None:
+      return None, f"Invalid --home {raw_home!r}: {err}"
+  else:
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, f"Invalid --home: {err}"
+    resolved, err = _normalize_path(env_home, reject_leading_dash=True)
+    if err or resolved is None:
+      return None, f"Invalid --home: {err}"
+  if resolved == Path(resolved.anchor):
+    label = f"Invalid --home {raw_home!r}" if raw_home is not None else "Invalid --home"
+    return None, f"{label}: cannot be filesystem root"
+  return resolved, None
+
+
 def _read_redact_file_bytes(raw_path: Path, label: str) -> tuple[bytes | None, str | None]:
   sym_err = reject_symlink_components(raw_path)
   if sym_err:
@@ -220,10 +297,13 @@ def load_redact_patterns(
   patterns = list(BUILTIN_REDACT_PATTERNS)
   if redact_file is None:
     return patterns, None, None
-  if not redact_file.strip():
-    return None, None, "Empty --redact-file path"
-  raw_path = Path(redact_file).expanduser()
-  raw_bytes, read_err = _read_redact_file_bytes(raw_path, redact_file)
+  raw_path, exp_err = _expand_tilde(redact_file)
+  if exp_err or raw_path is None:
+    return None, None, f"Invalid --redact-file {redact_file!r}: {exp_err}"
+  try:
+    raw_bytes, read_err = _read_redact_file_bytes(raw_path, redact_file)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid --redact-file {redact_file!r}: {exc}"
   if read_err or raw_bytes is None:
     return None, None, read_err or "Cannot read --redact-file"
 
@@ -237,7 +317,11 @@ def load_redact_patterns(
     if not entry or entry.startswith("#"):
       continue
     patterns.append(re.compile(re.escape(entry)))
-  return patterns, raw_path.resolve(), None
+  try:
+    resolved = raw_path.resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid --redact-file {redact_file!r}: {exc}"
+  return patterns, resolved, None
 
 
 def _hardened_git_env() -> dict[str, str]:
@@ -369,8 +453,9 @@ def git_run(
 
 def detect_git_top(root: Path) -> Path | None:
   rc, out, _ = git_run(["rev-parse", "--show-toplevel"], root, timeout=15)
-  if rc == 0 and out.strip():
-    return Path(out.strip()).resolve()
+  top = out.rstrip("\r\n")
+  if rc == 0 and top:
+    return Path(top).resolve()
   return None
 
 
@@ -477,13 +562,16 @@ def validate_state_dir(
     git_top: Path | None = None,
     explicit_home: bool = False,
 ) -> tuple[Path | None, str | None]:
-  if not raw_state_dir or not raw_state_dir.strip():
-    return None, "Empty --state-dir"
-  raw_path = Path(raw_state_dir).expanduser()
-  sym_err = reject_symlink_components(raw_path)
-  if sym_err:
-    return None, sym_err
-  state_dir = raw_path.resolve()
+  raw_path, exp_err = _expand_tilde(raw_state_dir)
+  if exp_err or raw_path is None:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exp_err}"
+  try:
+    sym_err = reject_symlink_components(raw_path)
+    if sym_err:
+      return None, sym_err
+    state_dir = raw_path.resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if state_dir == state_dir.parent:
     return None, f"Refusing filesystem root as --state-dir: {state_dir}"
 
@@ -492,7 +580,13 @@ def validate_state_dir(
     return None, repo_err
 
   home_resolved = home_dir.resolve()
-  real_home = Path.home().resolve()
+  env_home_raw = os.environ.get("HOME", "")
+  if env_home_raw and _has_control_chars(env_home_raw):
+    return None, "Invalid HOME environment variable"
+  try:
+    real_home = Path.home().resolve()
+  except (OSError, ValueError, RuntimeError):
+    return None, "Unable to resolve real HOME directory"
   err = _check_home_confinement(state_dir, home_resolved, allow_audit_subdir=True, label="home")
   if err:
     return None, err
@@ -629,10 +723,10 @@ def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
 
 
 def is_inside_repo(bin_path: str, root: Path, git_top: Path | None) -> bool:
-  raw_p = Path(bin_path).expanduser()
   try:
+    raw_p = Path(bin_path).expanduser()
     resolved = raw_p.resolve()
-  except OSError:
+  except (OSError, ValueError, RuntimeError):
     return True
   raw_abs = Path(os.path.abspath(str(raw_p)))
   bases = [root.resolve()]

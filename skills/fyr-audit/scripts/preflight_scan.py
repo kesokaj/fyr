@@ -163,10 +163,17 @@ def save_evidence(
   }
 
 
+def _fail(msg: str, patterns: list[re.Pattern[str]] | None = None) -> int:
+  active = audit_guard.BUILTIN_REDACT_PATTERNS if patterns is None else patterns
+  print(json.dumps(audit_guard.redact_obj({"error": msg}, active)))
+  return 2
+
+
 def detect_git_root(root: Path) -> tuple[bool, Path | None, str | None]:
   rc, out, err = git_cmd(["rev-parse", "--show-toplevel"], root)
-  if rc == 0 and out.strip():
-    return True, Path(out.strip()).resolve(), None
+  top = out.rstrip("\r\n")
+  if rc == 0 and top:
+    return True, Path(top).resolve(), None
   if audit_guard.find_git_ancestor(root) is not None:
     return True, None, f"git rev-parse failed (rc={rc}): {err.strip()}"
   return False, None, None
@@ -350,11 +357,17 @@ def collect_git_info(
         info["previous_ledger_error"] = "Prior coverage-ledger.json is not a JSON object"
       else:
         prior_root = ledger.get("repo_root")
-        if prior_root and Path(prior_root).resolve() != root.resolve():
-          return info, (
-              f"state_dir collision: prior ledger repo_root={prior_root!r} "
-              f"does not match --root={str(root)!r}"
-          )
+        if prior_root is not None:
+          if not isinstance(prior_root, str) or not prior_root.strip():
+            return info, "Prior coverage-ledger.json 'repo_root' must be a non-empty string"
+          parsed_prior, prior_err = audit_guard._normalize_path(prior_root)
+          if prior_err or parsed_prior is None:
+            return info, f"Prior coverage-ledger.json invalid repo_root={prior_root!r}: {prior_err}"
+          if parsed_prior != root.resolve():
+            return info, (
+                f"state_dir collision: prior ledger repo_root={prior_root!r} "
+                f"does not match --root={str(root)!r}"
+            )
         prev_sha = ledger.get("last_audited_sha")
         info["previous_audited_sha"] = prev_sha
         if prev_sha and info["head_sha"] and prev_sha != info["head_sha"]:
@@ -802,7 +815,12 @@ def resolve_fyr_bin(home_dir: Path, root: Path, git_top: Path | None) -> str | N
   found, _ = audit_guard.resolve_external_tool("fyr", root, git_top)
   if found:
     return found
-  for base in (home_dir, Path.home()):
+  bases = [home_dir]
+  try:
+    bases.append(Path.home())
+  except (OSError, ValueError, RuntimeError):
+    pass
+  for base in bases:
     cand = base / ".local" / "bin" / "fyr"
     if (
         cand.is_file()
@@ -1011,23 +1029,24 @@ def main() -> int:
   )
   args = parser.parse_args()
 
-  root = Path(args.root).expanduser().resolve()
+  root, root_err = audit_guard.resolve_root_dir(args.root)
+  if root_err or root is None:
+    return _fail(root_err or f"Invalid --root {args.root!r}")
   if not root.is_dir():
-    print(json.dumps({"error": f"Repository root not found: {root}"}))
-    return 2
+    return _fail(f"Repository root not found: {root}")
 
   redact_patterns, _, redact_err = audit_guard.load_redact_patterns(args.redact_file)
   if redact_err or redact_patterns is None:
-    print(json.dumps({"error": redact_err or "Invalid --redact-file"}))
-    return 2
+    return _fail(redact_err or "Invalid --redact-file")
 
   is_git, git_top, git_detect_err = detect_git_root(root)
   if git_detect_err:
-    print(json.dumps({"error": git_detect_err}))
-    return 2
+    return _fail(git_detect_err, redact_patterns)
 
-  home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
-  if args.state_dir:
+  home_dir, home_err = audit_guard.resolve_home_dir(args.home)
+  if home_err or home_dir is None:
+    return _fail(home_err or f"Invalid --home {args.home!r}", redact_patterns)
+  if args.state_dir is not None:
     raw_state_dir = args.state_dir
   elif os.environ.get("FYR_AUDIT_STATE_DIR"):
     raw_state_dir = os.environ["FYR_AUDIT_STATE_DIR"]
@@ -1037,37 +1056,31 @@ def main() -> int:
     raw_state_dir = str(home_dir / ".config" / "fyr" / "audit" / f"{slug}-{h}")
 
   state_dir, state_err = audit_guard.validate_state_dir(
-      raw_state_dir, home_dir, root, git_top, explicit_home=bool(args.home)
+      raw_state_dir, home_dir, root, git_top, explicit_home=args.home is not None
   )
   if state_err or state_dir is None:
-    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
-    return 2
+    return _fail(state_err or "Invalid --state-dir", redact_patterns)
 
   dir_err = audit_guard.ensure_secure_dir(state_dir)
   if dir_err:
-    print(json.dumps({"error": dir_err}))
-    return 2
+    return _fail(dir_err, redact_patterns)
   evidence_dir = state_dir / "evidence"
   ev_dir_err = audit_guard.ensure_secure_dir(evidence_dir)
   if ev_dir_err:
-    print(json.dumps({"error": ev_dir_err}))
-    return 2
+    return _fail(ev_dir_err, redact_patterns)
 
   files, skipped_count, enum_err = enumerate_files(root, is_git, git_top=git_top)
   if enum_err:
-    print(json.dumps({"error": enum_err}))
-    return 2
+    return _fail(enum_err, redact_patterns)
 
   try:
     git_info, git_err = collect_git_info(
         root, state_dir, is_git, args.mode, evidence_dir, redact_patterns, git_top=git_top
     )
   except OSError as exc:
-    print(json.dumps({"error": str(exc)}))
-    return 2
+    return _fail(str(exc), redact_patterns)
   if git_err:
-    print(json.dumps({"error": git_err}))
-    return 2
+    return _fail(git_err, redact_patterns)
 
   head_sha = git_info.get("head_sha")
   fingerprint = compute_workspace_fingerprint(root, is_git, head_sha, git_top=git_top)
@@ -1091,7 +1104,7 @@ def main() -> int:
       native = (
           run_native_tools(
               root, git_top, files, evidence_dir, head_sha, redact_patterns,
-              home_dir, explicit_home=bool(args.home),
+              home_dir, explicit_home=args.home is not None,
               allow_network_govulncheck=args.allow_network_govulncheck,
           )
           if args.native_tools
@@ -1101,8 +1114,7 @@ def main() -> int:
           }
       )
     except OSError as exc:
-      print(json.dumps({"error": str(exc)}))
-      return 2
+      return _fail(str(exc), redact_patterns)
 
   payload = {
       "scanned_at": datetime.now(timezone.utc).isoformat(),
@@ -1122,15 +1134,13 @@ def main() -> int:
 
   summary_path = state_dir / "preflight-summary.json"
   if summary_path.is_symlink():
-    print(json.dumps({"error": f"Refusing symlinked summary file: {summary_path}"}))
-    return 2
+    return _fail(f"Refusing symlinked summary file: {summary_path}", redact_patterns)
   redacted_payload = audit_guard.redact_obj(payload, redact_patterns)
   _, write_err = audit_guard.write_private_text(
       summary_path, json.dumps(redacted_payload, indent=2)
   )
   if write_err:
-    print(json.dumps({"error": write_err}))
-    return 2
+    return _fail(write_err, redact_patterns)
 
   digest = {
       "state_dir": str(state_dir),

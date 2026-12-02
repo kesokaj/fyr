@@ -83,6 +83,11 @@ _JSON_KV_KEY = (
     + r"|p" + r"wd"
     + r")"
 )
+SENSITIVE_KEY_RE = re.compile(
+    r"(?i)^(?:"
+    + _JSON_KV_KEY
+    + r"|(?:[A-Za-z0-9_]*_)?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+)
 BUILTIN_SECRET_PATTERNS = [
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
     re.compile(r"\bya" + r"29\.[0-9A-Za-z._\-]{10,}"),
@@ -113,6 +118,151 @@ BUILTIN_SECRET_PATTERNS = [
         + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"
     ),
 ]
+
+
+def _has_control_chars(value: str) -> bool:
+  return any(
+      ord(ch) < 0x20
+      or ord(ch) == 0x7F
+      or 0x80 <= ord(ch) <= 0x9F
+      or ch in ("\u2028", "\u2029")
+      for ch in value
+  )
+
+
+def _valid_env_home() -> tuple[str | None, str | None]:
+  env_home = os.environ.get("HOME", "")
+  if _has_control_chars(env_home):
+    return None, "Invalid HOME environment variable"
+  if not env_home.strip():
+    return None, "HOME is unset or empty"
+  if env_home.strip().startswith(("-", "~")):
+    return None, f"Invalid HOME {env_home!r}"
+  return env_home, None
+
+
+def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
+  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
+  if _has_control_chars(raw_path):
+    return None, "contains control character"
+  if raw_path.strip() == "":
+    return None, "path is empty"
+  if raw_path.startswith("~"):
+    if raw_path != "~" and not raw_path.startswith(("~/", "~" + os.sep)):
+      return None, "~user expansion is disallowed"
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, err or "HOME is unset or empty"
+    rest = raw_path[2:].lstrip("/" + os.sep) if len(raw_path) > 1 else ""
+    return (Path(env_home) / rest if rest else Path(env_home)), None
+  return Path(raw_path), None
+
+
+def _normalize_path(
+    raw_path: str, *, reject_leading_dash: bool = False
+) -> tuple[Path | None, str | None]:
+  cand, err = _expand_tilde(raw_path)
+  if err or cand is None:
+    return None, err or "invalid path"
+  if reject_leading_dash and raw_path.lstrip().startswith("-"):
+    return None, "must not start with '-'"
+  try:
+    return cand.resolve(), None
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, str(exc)
+
+
+def redact_pem_blocks(text: str) -> str:
+  if "-----" not in text:
+    return text
+  out: list[str] = []
+  in_pem = False
+  for line in text.splitlines(keepends=True):
+    eol = "\r\n" if line.endswith("\r\n") else ("\n" if line.endswith("\n") else "")
+    body = line[:-len(eol)] if eol else line
+    started_in_pem = in_pem
+    pos = 0
+    emitted: list[str] = []
+    while pos <= len(body):
+      if in_pem:
+        m_end = PEM_END_RE.search(body, pos)
+        if not m_end:
+          break
+        in_pem = False
+        pos = m_end.end()
+        continue
+      m_beg = PEM_BEGIN_RE.search(body, pos)
+      if not m_beg:
+        tail = body[pos:]
+        if tail or not started_in_pem:
+          emitted.append(tail)
+        break
+      emitted.append(body[pos:m_beg.start()])
+      emitted.append("[REDACTED]")
+      in_pem = True
+      pos = m_beg.end()
+    joined = "".join(emitted)
+    if not started_in_pem or joined.strip():
+      out.append(joined + eol)
+  return PEM_END_RE.sub("[REDACTED]", "".join(out))
+
+
+def redact_text(text: str, patterns: list[re.Pattern[str]]) -> str:
+  out = redact_pem_blocks(text)
+  for pat in patterns:
+    out = pat.sub("[REDACTED]", out)
+  return out
+
+
+def redact_obj(obj: Any, patterns: list[re.Pattern[str]]) -> Any:
+  if isinstance(obj, str):
+    return redact_text(obj, patterns)
+  if isinstance(obj, list):
+    return [redact_obj(item, patterns) for item in obj]
+  if isinstance(obj, dict):
+    out: dict[Any, Any] = {}
+    for k, v in obj.items():
+      rk = redact_text(k, patterns) if isinstance(k, str) else k
+      if (
+          isinstance(k, str)
+          and SENSITIVE_KEY_RE.match(k)
+          and isinstance(v, str)
+          and v
+          and v != "[REDACTED]"
+      ):
+        rv: Any = "[REDACTED]"
+      else:
+        rv = redact_obj(v, patterns)
+      if rk in out and type(out[rk]) is int and type(rv) is int:
+        out[rk] = out[rk] + rv
+      else:
+        out[rk] = rv
+    return out
+  return obj
+
+
+def _error_envelope(
+    errors: list[str],
+    warnings: list[str] | None = None,
+    counts: dict[str, int] | None = None,
+) -> dict[str, Any]:
+  return {
+      "ok": False,
+      "error": errors[0] if errors else "Validation failed",
+      "error_count": len(errors),
+      "errors": errors,
+      "warnings": [] if warnings is None else warnings,
+      "counts": {} if counts is None else counts,
+  }
+
+
+def _emit_json(
+    payload: dict[str, Any],
+    patterns: list[re.Pattern[str]],
+    *,
+    indent: int | None = None,
+) -> None:
+  print(json.dumps(redact_obj(payload, patterns), indent=indent))
 
 
 def sanitized_git_env() -> dict[str, str]:
@@ -241,18 +391,21 @@ def git_run(args: list[str], cwd: Path, timeout: int = 20) -> tuple[int, str]:
 
 def detect_git_top(root: Path) -> Path | None:
   rc, out = git_run(["rev-parse", "--show-toplevel"], root, timeout=15)
-  if rc == 0 and out.strip():
-    return Path(out.strip()).resolve()
+  top = out.rstrip("\r\n")
+  if rc == 0 and top:
+    return Path(top).resolve()
   return None
 
 
 def _collect_homes() -> list[Path]:
   homes: list[Path] = []
   candidates: list[Path] = []
-  try:
-    candidates.append(Path.home())
-  except (OSError, RuntimeError):
-    pass
+  env_home = os.environ.get("HOME", "")
+  if not _has_control_chars(env_home):
+    try:
+      candidates.append(Path.home())
+    except (OSError, ValueError, RuntimeError):
+      pass
   try:
     import pwd
     candidates.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
@@ -353,10 +506,10 @@ def validate_state_dir(
     root: Path,
     git_top: Path | None = None,
 ) -> tuple[Path | None, str | None]:
-  if not raw_state_dir or not raw_state_dir.strip():
-    return None, "Empty --state-dir"
+  raw_path, exp_err = _expand_tilde(raw_state_dir)
+  if exp_err or raw_path is None:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exp_err}"
   try:
-    raw_path = Path(raw_state_dir).expanduser()
     bad_sym = _find_symlink_component(raw_path)
   except (OSError, ValueError, RuntimeError) as exc:
     return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
@@ -400,10 +553,10 @@ def _read_regular_file_nofollow(
     flag_name: str,
     max_bytes: int | None = None,
 ) -> tuple[bytes | None, Path | None, str | None]:
-  if not raw_file or not raw_file.strip():
-    return None, None, f"Empty {flag_name} path"
+  rp, exp_err = _expand_tilde(raw_file)
+  if exp_err or rp is None:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exp_err}"
   try:
-    rp = Path(raw_file).expanduser()
     bad_sym = _find_symlink_component(rp)
   except (OSError, ValueError, RuntimeError) as exc:
     return None, None, f"Invalid {flag_name} {raw_file!r}: {exc}"
@@ -441,7 +594,7 @@ def load_redact_patterns(
     redact_file: str | None,
 ) -> tuple[list[re.Pattern[str]], Path | None, str | None]:
   patterns = list(BUILTIN_SECRET_PATTERNS)
-  if not redact_file:
+  if redact_file is None:
     return patterns, None, None
   raw_bytes, resolved, read_err = _read_regular_file_nofollow(
       redact_file, "--redact-file", max_bytes=MAX_REDACT_FILE_BYTES
@@ -568,11 +721,14 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
 def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
   if not isinstance(raw_root, str) or not raw_root.strip():
     return f"{label} 'repo_root' must be a non-empty string"
+  parsed, err = _normalize_path(raw_root)
+  if err or parsed is None:
+    return f"{label} invalid repo_root={raw_root!r}: {err}"
   try:
-    parsed = Path(raw_root).expanduser().resolve()
+    expected = root.resolve()
   except (OSError, ValueError, RuntimeError) as exc:
     return f"{label} invalid repo_root={raw_root!r}: {exc}"
-  if parsed != root.resolve():
+  if parsed != expected:
     return f"{label} repo_root={raw_root!r} does not match --root={str(root)!r}"
   return None
 
@@ -915,11 +1071,9 @@ def verify_readonly_fingerprint(
     errors.append(f"Corrupt or unreadable preflight-summary.json: {err}")
     return errors, warnings
 
-  pf_root = pf.get("repo_root")
-  if isinstance(pf_root, str) and pf_root.strip():
-    if root_err := _check_repo_root("preflight-summary.json", pf_root, root):
-      errors.append(root_err)
-      return errors, warnings
+  if root_err := _check_repo_root("preflight-summary.json", pf.get("repo_root"), root):
+    errors.append(root_err)
+    return errors, warnings
 
   fp = pf.get("workspace_fingerprint")
   if not isinstance(fp, dict) or not isinstance(fp.get("is_git"), bool):
@@ -1122,7 +1276,10 @@ def _digest_blocking_errors(
   return errors
 
 
-def print_digest(findings_data: dict[str, Any] | None) -> None:
+def print_digest(
+    findings_data: dict[str, Any] | None,
+    patterns: list[re.Pattern[str]] | None = None,
+) -> None:
   if not findings_data or not isinstance(findings_data.get("findings"), list):
     return
   lines: list[str] = []
@@ -1144,7 +1301,8 @@ def print_digest(findings_data: dict[str, Any] | None) -> None:
       rejected.append(f"{fid} | {title} | reason: {f.get('disproved_reason', '')}")
     else:
       lines.append(f"{fid} | {v} | {pr} | {a0} | {title}")
-  print(json.dumps({"digest": lines, "rejected": rejected}, indent=2))
+  active = BUILTIN_SECRET_PATTERNS if patterns is None else patterns
+  _emit_json({"digest": lines, "rejected": rejected}, active, indent=2)
 
 
 def main() -> int:
@@ -1168,29 +1326,22 @@ def main() -> int:
   )
   args = parser.parse_args()
 
-  try:
-    root = Path(args.root).expanduser().resolve()
-  except (OSError, ValueError, RuntimeError) as exc:
-    msg = f"Invalid --root {args.root!r}: {exc}"
-    print(json.dumps({
-        "ok": False,
-        "error": msg,
-        "error_count": 1,
-        "errors": [msg],
-        "warnings": [],
-        "counts": {},
-    }))
+  root, root_err = _normalize_path(args.root)
+  if root_err or root is None:
+    msg = f"Invalid --root {args.root!r}: {root_err or 'invalid path'}"
+    _emit_json(_error_envelope([msg]), BUILTIN_SECRET_PATTERNS)
     return 1
+
+  redact_patterns, redact_resolved, pat_err = load_redact_patterns(args.redact_file)
+  if pat_err:
+    _emit_json(_error_envelope([pat_err]), BUILTIN_SECRET_PATTERNS)
+    return 2
+
   git_top = detect_git_top(root) if root.is_dir() else None
   state_dir, state_err = validate_state_dir(args.state_dir, root=root, git_top=git_top)
   if state_err or state_dir is None:
     msg = state_err or "Invalid --state-dir"
-    print(json.dumps({"ok": False, "error": msg, "error_count": 1, "errors": [msg], "warnings": [], "counts": {}}))
-    return 2
-
-  redact_patterns, redact_resolved, pat_err = load_redact_patterns(args.redact_file)
-  if pat_err:
-    print(json.dumps({"ok": False, "error": pat_err, "error_count": 1, "errors": [pat_err], "warnings": [], "counts": {}}))
+    _emit_json(_error_envelope([msg]), redact_patterns)
     return 2
 
   ledger_errors, surface_ids, ledger_sha = validate_ledger(
@@ -1211,14 +1362,9 @@ def main() -> int:
   if args.digest:
     digest_errors = _digest_blocking_errors(root, state_dir, findings_data, redact_errors)
     if digest_errors:
-      print(json.dumps({
-          "ok": False,
-          "error": digest_errors[0],
-          "error_count": len(digest_errors),
-          "errors": digest_errors,
-      }, indent=2))
+      _emit_json(_error_envelope(digest_errors), redact_patterns, indent=2)
       return 1
-    print_digest(findings_data)
+    print_digest(findings_data, redact_patterns)
     return 0
 
   all_errors = ledger_errors + finding_errors + fp_errors + redact_errors
@@ -1232,7 +1378,7 @@ def main() -> int:
   }
   if all_errors:
     result["error"] = all_errors[0]
-  print(json.dumps(result, indent=2))
+  _emit_json(result, redact_patterns, indent=2)
   return 0 if result["ok"] else 1
 
 

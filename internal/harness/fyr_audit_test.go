@@ -358,6 +358,7 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("digest_unresolvable_repo_root_structured_error", func(t *testing.T) { testFyrAuditDigestUnresolvableRepoRoot(t, scriptDir) })
 	t.Run("validate_cli_error_envelope_and_tilde_normalization", func(t *testing.T) { testFyrAuditValidateCLIEnvelope(t, scriptDir) })
 	t.Run("validate_redacts_cli_errors_and_results", func(t *testing.T) { testFyrAuditValidateRedactsOutputs(t, scriptDir) })
+	t.Run("shared_guard_ctrl_chars_tilde_and_spaced_root", func(t *testing.T) { testFyrAuditSharedGuardParity(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -2032,4 +2033,265 @@ func assertFyrAuditValidateRedactsResults(t *testing.T, scriptDir, repo, sha, rf
 			t.Fatalf("--digest error leaked unredacted value:\nstdout=%s\nstderr=%s", out, errs)
 		}
 	}
+}
+
+func assertNoTracebackJSONError(t *testing.T, label, stdout, stderr string, code, wantCode int, wantSub string) {
+	t.Helper()
+	if code != wantCode {
+		t.Fatalf("%s: want exit %d, got %d\nstdout=%s\nstderr=%s", label, wantCode, code, stdout, stderr)
+	}
+	if strings.Contains(stdout, "Traceback") || strings.Contains(stderr, "Traceback") {
+		t.Fatalf("%s: leaked Python traceback\nstdout=%s\nstderr=%s", label, stdout, stderr)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(stdout), &obj); err != nil {
+		t.Fatalf("%s: expected JSON error on stdout, parse err=%v\nraw=%s", label, err, stdout)
+	}
+	msg, _ := obj["error"].(string)
+	if strings.TrimSpace(msg) == "" {
+		t.Fatalf("%s: JSON error missing non-empty 'error': %s", label, stdout)
+	}
+	if wantSub != "" && !strings.Contains(msg, wantSub) {
+		t.Fatalf("%s: error %q missing %q", label, msg, wantSub)
+	}
+}
+
+func initAuditFixtureRepoAt(t *testing.T, repo string) (string, []string) {
+	t.Helper()
+	pkgDir := filepath.Join(repo, "pkg")
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sampleSrc := "package sample\n\n// Add returns the sum of two ints.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Sub(a, b int) int {\n\treturn a - b\n}\n"
+	if err := os.WriteFile(filepath.Join(pkgDir, "sample.go"), []byte(sampleSrc), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Sample\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := auditFixtureEnv()
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "-q", "-b", "main")
+	runGit("add", ".")
+	runGit("commit", "-q", "-m", "initial commit")
+	return runGit("rev-parse", "HEAD"), env
+}
+
+func testFyrAuditSharedGuardParity(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := envWithKey(envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+
+	assertFyrAuditGuardUnit(t, scriptDir, tmpHome, cleanEnv)
+	assertFyrAuditControlCharsRejected(t, scriptDir, repo, sha, tmpHome, stateDir, cleanEnv)
+	assertFyrAuditPreflightAndSaveGuards(t, scriptDir, repo, tmpHome, stateDir, cleanEnv)
+	assertFyrAuditSpacedRootAndBlankRejected(t, scriptDir, tmpHome, cleanEnv)
+}
+
+func assertFyrAuditGuardUnit(t *testing.T, scriptDir, tmpHome string, cleanEnv []string) {
+	t.Helper()
+	spacedDir := filepath.Join(evalTempDir(t), " dir ")
+	if err := os.MkdirAll(spacedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	spacedRF := filepath.Join(spacedDir, "redact.txt")
+	if err := os.WriteFile(spacedRF, []byte("SPACED_LIT_99\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pyCode := strings.Join([]string{
+		"import os, pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import audit_guard as g, validate_audit as v",
+		"assert v._has_control_chars is g._has_control_chars",
+		"assert v._expand_tilde is g._expand_tilde",
+		"assert v._normalize_path is g._normalize_path",
+		"for ch in ('\\x00', '\\x1f', '\\x7f', '\\u0080', '\\u0085', '\\u009b', '\\u009f', '\\u2028', '\\u2029'):",
+		"    assert g._has_control_chars('a' + ch + 'b'), f'missed {ch!r}'",
+		"assert not g._has_control_chars(' /path/ dir ')",
+		"p, err = g._expand_tilde('   ')",
+		"assert p is None and err, f'blank not rejected: {(p, err)!r}'",
+		"p, err = g._normalize_path(sys.argv[2])",
+		"assert err is None and p == pathlib.Path(sys.argv[2]).resolve(), f'spaced path mangled: {(p, err)!r}'",
+		"pats, res, rerr = g.load_redact_patterns(sys.argv[3])",
+		"assert rerr is None and pats and res == pathlib.Path(sys.argv[3]).resolve(), f'spaced redact file failed: {(res, rerr)!r}'",
+		"for bad in ('~nosuchuser_fyr_test/r.txt', sys.argv[3] + '\\u0085', sys.argv[3] + '\\u009b', sys.argv[3] + '\\u2028', sys.argv[3] + '\\u2029', '   '):",
+		"    pats, res, rerr = g.load_redact_patterns(bad)",
+		"    assert pats is None and res is None and rerr, f'load_redact_patterns accepted {bad!r}'",
+		"for bad_home in (sys.argv[4] + '\\u0085', sys.argv[4] + '\\u2028', sys.argv[4] + '\\n'):",
+		"    os.environ['HOME'] = bad_home",
+		"    pats, res, rerr = g.load_redact_patterns('~/redact.txt')",
+		"    assert pats is None and res is None and rerr, f'load_redact_patterns accepted ctrl HOME {bad_home!r}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, spacedDir, spacedRF, tmpHome)
+	cmd.Env = cleanEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("audit_guard unit checks failed: %v\n%s", err, out)
+	}
+}
+
+func assertFyrAuditControlCharsRejected(t *testing.T, scriptDir, repo, sha, tmpHome, stateDir string, cleanEnv []string) {
+	t.Helper()
+	for _, cc := range []struct{ name, ch string }{
+		{"c1_nel", "\u0085"},
+		{"c1_csi", "\u009b"},
+		{"line_sep", "\u2028"},
+		{"para_sep", "\u2029"},
+	} {
+		t.Run("cli_"+cc.name, func(t *testing.T) {
+			assertFyrAuditCtrlCharCLI(t, scriptDir, repo, tmpHome, stateDir, cleanEnv, cc.name, cc.ch)
+		})
+		t.Run("repo_root_"+cc.name, func(t *testing.T) {
+			assertFyrAuditCtrlCharRepoRoot(t, scriptDir, repo, sha, cleanEnv, cc.name, cc.ch)
+		})
+	}
+}
+
+func assertFyrAuditCtrlCharCLI(t *testing.T, scriptDir, repo, tmpHome, stateDir string, cleanEnv []string, name, ch string) {
+	t.Helper()
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	badRoot, badHome := repo+ch+"x", tmpHome+ch+"x"
+	badRF, badSD := filepath.Join(tmpHome, "r"+ch+".txt"), filepath.Join(tmpHome, "sd"+ch)
+	ctrlEnv := envWithKey(cleanEnv, "HOME", badHome)
+
+	out, errs, code := runPyAudit(t, cleanEnv, "", validate, "--root", badRoot, "--state-dir", stateDir)
+	assertValidateErrorEnvelope(t, "validate_root_"+name, out, errs, code, 1, "--root")
+	out, errs, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--home", badHome, "--state-dir", stateDir)
+	assertValidateErrorEnvelope(t, "validate_home_"+name, out, errs, code, 2, "--home")
+	out, errs, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", stateDir, "--redact-file", badRF)
+	assertValidateErrorEnvelope(t, "validate_rf_"+name, out, errs, code, 2, "--redact-file")
+	out, errs, code = runPyAudit(t, ctrlEnv, "", validate, "--root", repo, "--state-dir", stateDir)
+	assertValidateErrorEnvelope(t, "validate_env_home_"+name, out, errs, code, 2, "HOME")
+
+	for _, tc := range []struct {
+		lbl, script, wantSub string
+		args                 []string
+	}{
+		{"preflight_root_" + name, preflight, "--root", []string{"--root", badRoot, "--state-dir", stateDir}},
+		{"preflight_home_" + name, preflight, "--home", []string{"--root", repo, "--home", badHome, "--state-dir", stateDir}},
+		{"preflight_rf_" + name, preflight, "--redact-file", []string{"--root", repo, "--state-dir", stateDir, "--redact-file", badRF}},
+		{"preflight_sd_" + name, preflight, "--state-dir", []string{"--root", repo, "--home", tmpHome, "--state-dir", badSD}},
+		{"save_root_" + name, saveEv, "--root", []string{"--root", badRoot, "--state-dir", stateDir, "--write-state", "x.md"}},
+		{"save_home_" + name, saveEv, "--home", []string{"--root", repo, "--home", badHome, "--state-dir", stateDir, "--write-state", "x.md"}},
+		{"save_rf_" + name, saveEv, "--redact-file", []string{"--root", repo, "--state-dir", stateDir, "--redact-file", badRF, "--write-state", "x.md"}},
+	} {
+		out, errs, code := runPyAudit(t, cleanEnv, "ok\n", tc.script, tc.args...)
+		assertNoTracebackJSONError(t, tc.lbl, out, errs, code, 2, tc.wantSub)
+	}
+}
+
+func assertFyrAuditCtrlCharRepoRoot(t *testing.T, scriptDir, repo, sha string, cleanEnv []string, name, ch string) {
+	t.Helper()
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	sd := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sd, cleanEnv)
+	badVal := repo + ch + "bad"
+	if err := os.WriteFile(filepath.Join(sd, "findings.json"),
+		[]byte(makeAuditFindingsJSON(t, badVal, sha, baseValidFindings("return a + b"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range [][]string{nil, {"--digest"}} {
+		args := append([]string{"--root", repo, "--state-dir", sd}, extra...)
+		out, errs, code := runPyAudit(t, cleanEnv, "", validate, args...)
+		assertStructuredValidateFailNoTraceback(t, "findings_repo_root_"+name, out, errs, code, "findings.json invalid repo_root")
+	}
+	if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"),
+		[]byte(makeAuditLedgerJSON(t, badVal, sha)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code := runPyAudit(t, cleanEnv, "", preflight, "--root", repo, "--state-dir", sd, "--mode", "workflow")
+	assertNoTracebackJSONError(t, "preflight_prior_ledger_"+name, out, errs, code, 2, "repo_root")
+}
+
+func assertFyrAuditPreflightAndSaveGuards(t *testing.T, scriptDir, repo, tmpHome, stateDir string, cleanEnv []string) {
+	t.Helper()
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	ctrlEnv := envWithKey(cleanEnv, "HOME", tmpHome+"\u0085ctrl")
+	awsKey := "AK" + "IA" + "0123456789ABCDEF"
+
+	cases := []struct {
+		name    string
+		script  string
+		env     []string
+		args    []string
+		wantSub string
+	}{
+		{"preflight_root_tilde_user", preflight, cleanEnv, []string{"--root", "~nosuchuser_fyr_test", "--state-dir", stateDir}, "--root"},
+		{"preflight_home_tilde_user", preflight, cleanEnv, []string{"--root", repo, "--home", "~nosuchuser_fyr_test", "--state-dir", stateDir}, "--home"},
+		{"preflight_rf_tilde_user", preflight, cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", "~nosuchuser_fyr_test/r.txt"}, "--redact-file"},
+		{"preflight_sd_tilde_user", preflight, cleanEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", "~nosuchuser_fyr_test/sd"}, "--state-dir"},
+		{"preflight_ctrl_home_env", preflight, ctrlEnv, []string{"--root", repo, "--state-dir", stateDir}, "HOME"},
+		{"preflight_ctrl_home_tilde_root", preflight, ctrlEnv, []string{"--root", "~/repo", "--state-dir", stateDir}, "--root"},
+		{"save_root_tilde_user", saveEv, cleanEnv, []string{"--root", "~nosuchuser_fyr_test", "--state-dir", stateDir, "--write-state", "x.md"}, "--root"},
+		{"save_home_tilde_user", saveEv, cleanEnv, []string{"--root", repo, "--home", "~nosuchuser_fyr_test", "--state-dir", stateDir, "--write-state", "x.md"}, "--home"},
+		{"save_rf_tilde_user", saveEv, cleanEnv, []string{"--root", repo, "--state-dir", stateDir, "--redact-file", "~nosuchuser_fyr_test/r.txt", "--write-state", "x.md"}, "--redact-file"},
+		{"save_sd_tilde_user", saveEv, cleanEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", "~nosuchuser_fyr_test/sd", "--write-state", "x.md"}, "--state-dir"},
+		{"save_input_tilde_user", saveEv, cleanEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--input-file", "~nosuchuser_fyr_test/in.txt", "--write-state", "x.md"}, "--input-file"},
+		{"save_ctrl_home_env", saveEv, ctrlEnv, []string{"--root", repo, "--state-dir", stateDir, "--write-state", "x.md"}, "HOME"},
+		{"save_ctrl_home_tilde_rf", saveEv, ctrlEnv, []string{"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--redact-file", "~/r.txt", "--write-state", "x.md"}, "--redact-file"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, errs, code := runPyAudit(t, tc.env, "ok\n", tc.script, tc.args...)
+			assertNoTracebackJSONError(t, tc.name, out, errs, code, 2, tc.wantSub)
+		})
+	}
+	for _, rc := range []struct {
+		name   string
+		script string
+		args   []string
+	}{
+		{"preflight_redacts_error", preflight, []string{"--root", "~nosuchuser/" + awsKey, "--state-dir", stateDir}},
+		{"save_redacts_error", saveEv, []string{"--root", "~nosuchuser/" + awsKey, "--state-dir", stateDir, "--write-state", "x.md"}},
+	} {
+		out, errs, code := runPyAudit(t, cleanEnv, "ok\n", rc.script, rc.args...)
+		assertNoTracebackJSONError(t, rc.name, out, errs, code, 2, "[REDACTED]")
+		if strings.Contains(out, awsKey) || strings.Contains(errs, awsKey) {
+			t.Fatalf("%s: leaked secret in error output:\nstdout=%s\nstderr=%s", rc.name, out, errs)
+		}
+	}
+}
+
+func assertFyrAuditSpacedRootAndBlankRejected(t *testing.T, scriptDir, tmpHome string, cleanEnv []string) {
+	t.Helper()
+	parent := evalTempDir(t)
+	spacedRepo := filepath.Join(parent, " dir ")
+	sha, repoEnv := initAuditFixtureRepoAt(t, spacedRepo)
+	env := envWithKey(envWithoutKey(repoEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+	stateDir := evalTempDir(t)
+
+	preflight := filepath.Join(scriptDir, "preflight_scan.py")
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+
+	seedValidAuditState(t, scriptDir, spacedRepo, sha, stateDir, env)
+	out, errs, code := runPyAudit(t, env, "", validate, "--root", spacedRepo, "--state-dir", stateDir)
+	if code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("spaced abs --root validate failed: code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+	out, errs, code = runPyAuditInDir(t, parent, env, "", validate, "--root", " dir ", "--state-dir", stateDir)
+	if code != 0 || !parseValidateResult(t, out).OK {
+		t.Fatalf("spaced rel --root validate failed: code=%d stdout=%s stderr=%s", code, out, errs)
+	}
+
+	out, errs, code = runPyAudit(t, env, "", preflight, "--root", "   ", "--state-dir", stateDir)
+	assertNoTracebackJSONError(t, "preflight_blank_root", out, errs, code, 2, "--root")
+	out, errs, code = runPyAudit(t, env, "ok\n", saveEv, "--root", "   ", "--state-dir", stateDir, "--write-state", "x.md")
+	assertNoTracebackJSONError(t, "save_blank_root", out, errs, code, 2, "--root")
+	out, errs, code = runPyAudit(t, env, "", validate, "--root", "   ", "--state-dir", stateDir)
+	assertValidateErrorEnvelope(t, "validate_blank_root", out, errs, code, 1, "--root")
 }

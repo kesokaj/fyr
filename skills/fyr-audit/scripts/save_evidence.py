@@ -37,16 +37,25 @@ VALID_AUTHORITIES = {
 }
 
 
-def _fail(msg: str) -> int:
-  print(json.dumps({"error": msg}))
+def _fail(msg: str, patterns: list[re.Pattern[str]] | None = None) -> int:
+  active = audit_guard.BUILTIN_REDACT_PATTERNS if patterns is None else patterns
+  print(json.dumps(audit_guard.redact_obj({"error": msg}, active)))
   return 2
 
 
 def _read_payload(input_file: str | None) -> tuple[str | None, str | None]:
-  if not input_file:
-    return sys.stdin.read(), None
-  raw_path = Path(input_file).expanduser()
-  sym_err = audit_guard.reject_symlink_components(raw_path)
+  if input_file is None:
+    try:
+      return sys.stdin.read(), None
+    except OSError as exc:
+      return None, f"Cannot read stdin: {exc}"
+  raw_path, exp_err = audit_guard._expand_tilde(input_file)
+  if exp_err or raw_path is None:
+    return None, f"Invalid --input-file {input_file!r}: {exp_err}"
+  try:
+    sym_err = audit_guard.reject_symlink_components(raw_path)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --input-file {input_file!r}: {exc}"
   if sym_err:
     return None, sym_err
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -86,14 +95,14 @@ def _write_state_file(
 ) -> int:
   raw_out = state_dir / name
   if raw_out.is_symlink():
-    return _fail(f"Refusing symlinked state file: {raw_out}")
+    return _fail(f"Refusing symlinked state file: {raw_out}", patterns)
   out_path = raw_out.resolve()
   if not audit_guard._is_relative_to(out_path, state_dir):
-    return _fail(f"State path escapes state_dir: {name!r}")
+    return _fail(f"State path escapes state_dir: {name!r}", patterns)
   clean = _redact_state_payload(name, raw, patterns)
   size, write_err = audit_guard.write_private_text(out_path, clean)
   if write_err:
-    return _fail(write_err)
+    return _fail(write_err, patterns)
   print(json.dumps({"state_file": name, "path": str(out_path), "bytes": size}))
   return 0
 
@@ -104,13 +113,13 @@ def _write_evidence_file(
   ev_dir = state_dir / "evidence"
   ev_dir_err = audit_guard.ensure_secure_dir(ev_dir)
   if ev_dir_err:
-    return _fail(ev_dir_err)
+    return _fail(ev_dir_err, patterns)
   raw_out = ev_dir / f"{args.evidence_id}.txt"
   if raw_out.is_symlink():
-    return _fail(f"Refusing symlinked evidence file: {raw_out}")
+    return _fail(f"Refusing symlinked evidence file: {raw_out}", patterns)
   out_path = raw_out.resolve()
   if not audit_guard._is_relative_to(out_path, ev_dir.resolve()):
-    return _fail(f"Evidence path escapes evidence dir: {args.evidence_id!r}")
+    return _fail(f"Evidence path escapes evidence dir: {args.evidence_id!r}", patterns)
 
   safe_id = audit_guard.sanitize_header_value(args.evidence_id, patterns)
   safe_kind = audit_guard.sanitize_header_value(args.kind, patterns)
@@ -129,7 +138,7 @@ def _write_evidence_file(
   )
   size, write_err = audit_guard.write_private_text(out_path, header + clean_body)
   if write_err:
-    return _fail(write_err)
+    return _fail(write_err, patterns)
   print(json.dumps({
       "evidence_id": args.evidence_id,
       "evidence_kind": args.kind,
@@ -188,25 +197,32 @@ def main() -> int:
   if redact_err or patterns is None:
     return _fail(redact_err or "Invalid --redact-file")
 
-  home_dir = Path(args.home).expanduser().resolve() if args.home else Path.home().resolve()
-  root_path = Path(args.root).expanduser().resolve() if args.root else Path.cwd().resolve()
+  home_dir, home_err = audit_guard.resolve_home_dir(args.home)
+  if home_err or home_dir is None:
+    return _fail(home_err or f"Invalid --home {args.home!r}", patterns)
+  if args.root is not None:
+    root_path, root_err = audit_guard.resolve_root_dir(args.root)
+    if root_err or root_path is None:
+      return _fail(root_err or f"Invalid --root {args.root!r}", patterns)
+  else:
+    root_path = Path.cwd().resolve()
   state_dir, state_err = audit_guard.validate_state_dir(
-      args.state_dir, home_dir, root=root_path, explicit_home=bool(args.home)
+      args.state_dir, home_dir, root=root_path, explicit_home=args.home is not None
   )
   if state_err or state_dir is None:
-    return _fail(state_err or "Invalid --state-dir")
+    return _fail(state_err or "Invalid --state-dir", patterns)
 
   target_err = _validate_target_args(args)
   if target_err:
-    return _fail(target_err)
+    return _fail(target_err, patterns)
 
   raw, read_err = _read_payload(args.input_file)
   if read_err or raw is None:
-    return _fail(read_err or "Failed to read input payload")
+    return _fail(read_err or "Failed to read input payload", patterns)
 
   dir_err = audit_guard.ensure_secure_dir(state_dir)
   if dir_err:
-    return _fail(dir_err)
+    return _fail(dir_err, patterns)
 
   if args.write_state:
     return _write_state_file(state_dir, args.write_state.strip(), raw, patterns)

@@ -145,6 +145,64 @@ BUILTIN_SECRET_PATTERNS = [
 MAX_LIST = 25
 
 
+def _has_control_chars(value: str) -> bool:
+  return any(
+      ord(ch) < 0x20
+      or ord(ch) == 0x7F
+      or 0x80 <= ord(ch) <= 0x9F
+      or ch in ("\u2028", "\u2029")
+      for ch in value
+  )
+
+
+def _valid_env_home() -> tuple[str | None, str | None]:
+  env_home = os.environ.get("HOME", "")
+  if _has_control_chars(env_home):
+    return None, "Invalid HOME environment variable"
+  if not env_home.strip():
+    return None, "HOME is unset or empty"
+  if env_home.strip().startswith(("-", "~")):
+    return None, f"Invalid HOME {env_home!r}"
+  return env_home, None
+
+
+def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
+  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
+  if _has_control_chars(raw_path):
+    return None, "contains control character"
+  if raw_path.strip() == "":
+    return None, "path is empty"
+  if raw_path.startswith("~"):
+    if raw_path != "~" and not raw_path.startswith(("~/", "~" + os.sep)):
+      return None, "~user expansion is disallowed"
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, err or "HOME is unset or empty"
+    rest = raw_path[2:].lstrip("/" + os.sep) if len(raw_path) > 1 else ""
+    return (Path(env_home) / rest if rest else Path(env_home)), None
+  return Path(raw_path), None
+
+
+def _normalize_path(
+    raw_path: str, *, reject_leading_dash: bool = False
+) -> tuple[Path | None, str | None]:
+  cand, err = _expand_tilde(raw_path)
+  if err or cand is None:
+    return None, err or "invalid path"
+  if reject_leading_dash and raw_path.lstrip().startswith("-"):
+    return None, "must not start with '-'"
+  try:
+    return cand.resolve(), None
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, str(exc)
+
+
+def _fail(msg: str, patterns: list[re.Pattern[str]] | None = None) -> int:
+  active = BUILTIN_SECRET_PATTERNS if patterns is None else patterns
+  print(json.dumps(redact_obj({"error": msg}, active)))
+  return 2
+
+
 def sanitized_git_env() -> dict[str, str]:
   env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
   env["GIT_CONFIG_GLOBAL"] = "/dev/null"
@@ -215,10 +273,10 @@ def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
   if not found:
     return None
-  raw_p = Path(found).expanduser()
   try:
+    raw_p = Path(found).expanduser()
     resolved = raw_p.resolve()
-  except OSError:
+  except (OSError, ValueError, RuntimeError):
     return None
   raw_abs = Path(os.path.abspath(str(raw_p)))
   for base in forbidden_bases:
@@ -284,7 +342,13 @@ def git_cmd(args: list[str], cwd: Path, timeout: int = 25) -> tuple[int, str, st
 
 def _collect_homes() -> list[Path]:
   homes: list[Path] = []
-  candidates = [Path.home()]
+  candidates: list[Path] = []
+  env_home = os.environ.get("HOME", "")
+  if not _has_control_chars(env_home):
+    try:
+      candidates.append(Path.home())
+    except (OSError, ValueError, RuntimeError):
+      pass
   try:
     import pwd
     candidates.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
@@ -295,7 +359,7 @@ def _collect_homes() -> list[Path]:
       resolved = cand.expanduser().resolve()
       if resolved not in homes:
         homes.append(resolved)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
       pass
   return homes
 
@@ -385,14 +449,20 @@ def validate_state_dir(
     root: Path,
     git_top: Path | None = None,
 ) -> tuple[Path | None, str | None]:
-  if not raw_state_dir or not raw_state_dir.strip():
-    return None, "Empty --state-dir"
-  raw_path = Path(raw_state_dir).expanduser()
-  bad_sym = _find_symlink_component(raw_path)
+  raw_path, exp_err = _expand_tilde(raw_state_dir)
+  if exp_err or raw_path is None:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exp_err}"
+  try:
+    bad_sym = _find_symlink_component(raw_path)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if bad_sym is not None:
     return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
 
-  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  try:
+    state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if state_dir == state_dir.parent:
     return None, f"Refusing filesystem root as --state-dir: {state_dir}"
 
@@ -514,10 +584,13 @@ def _read_regular_file_nofollow(
     flag_name: str,
     max_bytes: int | None = None,
 ) -> tuple[bytes | None, Path | None, str | None]:
-  if not raw_file or not raw_file.strip():
-    return None, None, f"Empty {flag_name} path"
-  rp = Path(raw_file).expanduser()
-  bad_sym = _find_symlink_component(rp)
+  rp, exp_err = _expand_tilde(raw_file)
+  if exp_err or rp is None:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exp_err}"
+  try:
+    bad_sym = _find_symlink_component(rp)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exc}"
   if bad_sym is not None:
     return None, None, f"Refusing symlinked {flag_name} or ancestor: {bad_sym}"
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -552,7 +625,7 @@ def load_redact_patterns(
     redact_file: str | None,
 ) -> tuple[list[re.Pattern[str]], str | None]:
   patterns = list(BUILTIN_SECRET_PATTERNS)
-  if not redact_file:
+  if redact_file is None:
     return patterns, None
   raw_bytes, _, read_err = _read_regular_file_nofollow(
       redact_file, "--redact-file", max_bytes=MAX_REDACT_FILE_BYTES
@@ -650,8 +723,9 @@ def save_evidence(
 
 def detect_git_root(root: Path) -> tuple[bool, Path | None, str | None]:
   rc, out, err = git_cmd(["rev-parse", "--show-toplevel"], root)
-  if rc == 0 and out.strip():
-    return True, Path(out.strip()).resolve(), None
+  top = out.rstrip("\r\n")
+  if rc == 0 and top:
+    return True, Path(top).resolve(), None
   cur = root.resolve()
   has_git_marker = False
   for _ in range(64):
@@ -823,11 +897,17 @@ def collect_git_info(
         info["previous_ledger_error"] = "Prior coverage-ledger.json is not a JSON object"
       else:
         prior_root = ledger.get("repo_root")
-        if prior_root and Path(prior_root).resolve() != root.resolve():
-          return info, (
-              f"state_dir collision: prior ledger repo_root={prior_root!r} "
-              f"does not match --root={str(root)!r}"
-          )
+        if prior_root is not None:
+          if not isinstance(prior_root, str) or not prior_root.strip():
+            return info, "Prior coverage-ledger.json 'repo_root' must be a non-empty string"
+          parsed_prior, prior_err = _normalize_path(prior_root)
+          if prior_err or parsed_prior is None:
+            return info, f"Prior coverage-ledger.json invalid repo_root={prior_root!r}: {prior_err}"
+          if parsed_prior != root.resolve():
+            return info, (
+                f"state_dir collision: prior ledger repo_root={prior_root!r} "
+                f"does not match --root={str(root)!r}"
+            )
         prev_sha = ledger.get("last_audited_sha")
         info["previous_audited_sha"] = prev_sha
         if prev_sha and info["head_sha"] and prev_sha != info["head_sha"]:
@@ -1413,59 +1493,62 @@ def main() -> int:
   )
   args = parser.parse_args()
 
-  root = Path(args.root).expanduser().resolve()
+  root, root_err = _normalize_path(args.root)
+  if root_err or root is None:
+    return _fail(f"Invalid --root {args.root!r}: {root_err or 'invalid path'}")
   if not root.is_dir():
-    print(json.dumps({"error": f"Repository root not found: {root}"}))
-    return 2
+    return _fail(f"Repository root not found: {root}")
+
+  redact_patterns, pat_err = load_redact_patterns(args.redact_file)
+  if pat_err:
+    return _fail(pat_err)
 
   is_git, git_top, git_detect_err = detect_git_root(root)
   if git_detect_err:
-    print(json.dumps({"error": git_detect_err}))
-    return 2
+    return _fail(git_detect_err, redact_patterns)
 
-  if args.state_dir:
+  if args.state_dir is not None:
     raw_state_dir = args.state_dir
   elif os.environ.get("PROJECT_AUDIT_STATE_DIR"):
     raw_state_dir = os.environ["PROJECT_AUDIT_STATE_DIR"]
   else:
     slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", root.name).strip("-") or "repo"
     h = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:8]
-    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
-    if xdg:
-      cache_base = Path(xdg).expanduser() / "project-audit"
+    xdg = os.environ.get("XDG_CACHE_HOME", "")
+    if xdg.strip():
+      xdg_path, xdg_err = _expand_tilde(xdg)
+      if xdg_err or xdg_path is None:
+        return _fail(f"Invalid XDG_CACHE_HOME {xdg!r}: {xdg_err}", redact_patterns)
+      cache_base = xdg_path / "project-audit"
     else:
-      cache_base = Path.home() / ".cache" / "project-audit"
+      if _has_control_chars(xdg):
+        return _fail(f"Invalid XDG_CACHE_HOME {xdg!r}: contains control character", redact_patterns)
+      env_home, home_err = _valid_env_home()
+      if home_err or env_home is None:
+        return _fail(f"Invalid HOME: {home_err}", redact_patterns)
+      cache_base = Path(env_home) / ".cache" / "project-audit"
     raw_state_dir = str(cache_base / f"{slug}-{h}")
 
   state_dir, state_err = validate_state_dir(raw_state_dir, root=root, git_top=git_top)
   if state_err or state_dir is None:
-    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
-    return 2
-
-  redact_patterns, pat_err = load_redact_patterns(args.redact_file)
-  if pat_err:
-    print(json.dumps({"error": pat_err}))
-    return 2
+    return _fail(state_err or "Invalid --state-dir", redact_patterns)
 
   evidence_dir = state_dir / "evidence"
   try:
     ensure_private_dir(state_dir)
     ensure_private_dir(evidence_dir)
   except OSError as exc:
-    print(json.dumps({"error": f"Cannot prepare state_dir safely: {exc}"}))
-    return 2
+    return _fail(f"Cannot prepare state_dir safely: {exc}", redact_patterns)
 
   files, skipped_count, enum_err = enumerate_files(root, is_git)
   if enum_err:
-    print(json.dumps({"error": enum_err}))
-    return 2
+    return _fail(enum_err, redact_patterns)
 
   git_info, git_err = collect_git_info(
       root, state_dir, is_git, args.mode, evidence_dir, redact_patterns
   )
   if git_err:
-    print(json.dumps({"error": git_err}))
-    return 2
+    return _fail(git_err, redact_patterns)
 
   head_sha = git_info.get("head_sha")
   fingerprint = compute_workspace_fingerprint(root, is_git, head_sha, git_top=git_top)
@@ -1509,8 +1592,7 @@ def main() -> int:
   try:
     write_private_file(summary_path, json.dumps(redacted_payload, indent=2))
   except OSError as exc:
-    print(json.dumps({"error": f"Failed writing preflight-summary.json: {exc}"}))
-    return 2
+    return _fail(f"Failed writing preflight-summary.json: {exc}", redact_patterns)
 
   # Compact digest on stdout (<= 2 KB) so preflight itself doesn't waste tokens
   digest = {

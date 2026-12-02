@@ -99,6 +99,64 @@ BUILTIN_SECRET_PATTERNS = [
 ]
 
 
+def _has_control_chars(value: str) -> bool:
+  return any(
+      ord(ch) < 0x20
+      or ord(ch) == 0x7F
+      or 0x80 <= ord(ch) <= 0x9F
+      or ch in ("\u2028", "\u2029")
+      for ch in value
+  )
+
+
+def _valid_env_home() -> tuple[str | None, str | None]:
+  env_home = os.environ.get("HOME", "")
+  if _has_control_chars(env_home):
+    return None, "Invalid HOME environment variable"
+  if not env_home.strip():
+    return None, "HOME is unset or empty"
+  if env_home.strip().startswith(("-", "~")):
+    return None, f"Invalid HOME {env_home!r}"
+  return env_home, None
+
+
+def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
+  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
+  if _has_control_chars(raw_path):
+    return None, "contains control character"
+  if raw_path.strip() == "":
+    return None, "path is empty"
+  if raw_path.startswith("~"):
+    if raw_path != "~" and not raw_path.startswith(("~/", "~" + os.sep)):
+      return None, "~user expansion is disallowed"
+    env_home, err = _valid_env_home()
+    if err or env_home is None:
+      return None, err or "HOME is unset or empty"
+    rest = raw_path[2:].lstrip("/" + os.sep) if len(raw_path) > 1 else ""
+    return (Path(env_home) / rest if rest else Path(env_home)), None
+  return Path(raw_path), None
+
+
+def _normalize_path(
+    raw_path: str, *, reject_leading_dash: bool = False
+) -> tuple[Path | None, str | None]:
+  cand, err = _expand_tilde(raw_path)
+  if err or cand is None:
+    return None, err or "invalid path"
+  if reject_leading_dash and raw_path.lstrip().startswith("-"):
+    return None, "must not start with '-'"
+  try:
+    return cand.resolve(), None
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, str(exc)
+
+
+def _fail(msg: str, patterns: list[re.Pattern[str]] | None = None) -> int:
+  active = BUILTIN_SECRET_PATTERNS if patterns is None else patterns
+  print(json.dumps(redact_obj({"error": msg}, active)))
+  return 2
+
+
 def sanitized_git_env() -> dict[str, str]:
   env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
   env["GIT_CONFIG_GLOBAL"] = "/dev/null"
@@ -141,10 +199,10 @@ def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
   if not found:
     return None
-  raw_p = Path(found).expanduser()
   try:
+    raw_p = Path(found).expanduser()
     resolved = raw_p.resolve()
-  except OSError:
+  except (OSError, ValueError, RuntimeError):
     return None
   raw_abs = Path(os.path.abspath(str(raw_p)))
   for base in forbidden_bases:
@@ -168,8 +226,9 @@ def detect_git_top(root: Path) -> Path | None:
         check=False,
         env=sanitized_git_env(),
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-      return Path(proc.stdout.strip()).resolve()
+    top = proc.stdout.rstrip("\r\n")
+    if proc.returncode == 0 and top:
+      return Path(top).resolve()
   except (OSError, subprocess.TimeoutExpired):
     pass
   return None
@@ -177,7 +236,13 @@ def detect_git_top(root: Path) -> Path | None:
 
 def _collect_homes() -> list[Path]:
   homes: list[Path] = []
-  candidates = [Path.home()]
+  candidates: list[Path] = []
+  env_home = os.environ.get("HOME", "")
+  if not _has_control_chars(env_home):
+    try:
+      candidates.append(Path.home())
+    except (OSError, ValueError, RuntimeError):
+      pass
   try:
     import pwd
     candidates.append(Path(pwd.getpwuid(os.getuid()).pw_dir))
@@ -188,7 +253,7 @@ def _collect_homes() -> list[Path]:
       resolved = cand.expanduser().resolve()
       if resolved not in homes:
         homes.append(resolved)
-    except OSError:
+    except (OSError, ValueError, RuntimeError):
       pass
   return homes
 
@@ -277,14 +342,20 @@ def validate_state_dir(
     raw_state_dir: str,
     root: Path,
 ) -> tuple[Path | None, str | None]:
-  if not raw_state_dir or not raw_state_dir.strip():
-    return None, "Empty --state-dir"
-  raw_path = Path(raw_state_dir).expanduser()
-  bad_sym = _find_symlink_component(raw_path)
+  raw_path, exp_err = _expand_tilde(raw_state_dir)
+  if exp_err or raw_path is None:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exp_err}"
+  try:
+    bad_sym = _find_symlink_component(raw_path)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if bad_sym is not None:
     return None, f"Refusing symlinked --state-dir or ancestor: {bad_sym}"
 
-  state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  try:
+    state_dir = Path(os.path.abspath(str(raw_path))).resolve()
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, f"Invalid --state-dir {raw_state_dir!r}: {exc}"
   if state_dir == state_dir.parent:
     return None, f"Refusing filesystem root as --state-dir: {state_dir}"
 
@@ -411,10 +482,13 @@ def _read_regular_file_nofollow(
     flag_name: str,
     max_bytes: int | None = None,
 ) -> tuple[bytes | None, Path | None, str | None]:
-  if not raw_file or not raw_file.strip():
-    return None, None, f"Empty {flag_name} path"
-  rp = Path(raw_file).expanduser()
-  bad_sym = _find_symlink_component(rp)
+  rp, exp_err = _expand_tilde(raw_file)
+  if exp_err or rp is None:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exp_err}"
+  try:
+    bad_sym = _find_symlink_component(rp)
+  except (OSError, ValueError, RuntimeError) as exc:
+    return None, None, f"Invalid {flag_name} {raw_file!r}: {exc}"
   if bad_sym is not None:
     return None, None, f"Refusing symlinked {flag_name} or ancestor: {bad_sym}"
   flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -447,7 +521,7 @@ def _read_regular_file_nofollow(
 
 def load_patterns(redact_file: str | None) -> tuple[list[re.Pattern[str]], str | None]:
   patterns = list(BUILTIN_SECRET_PATTERNS)
-  if not redact_file:
+  if redact_file is None:
     return patterns, None
   raw_bytes, _, read_err = _read_regular_file_nofollow(
       redact_file, "--redact-file", max_bytes=MAX_REDACT_FILE_BYTES
@@ -523,30 +597,30 @@ def main() -> int:
   args = parser.parse_args()
 
   if bool(args.evidence_id) == bool(args.write_state):
-    print(json.dumps({"error": "Specify exactly one of --id or --write-state"}))
-    return 2
+    return _fail("Specify exactly one of --id or --write-state")
 
-  root_path = Path(args.root).expanduser().resolve()
+  patterns, pat_err = load_patterns(args.redact_file)
+  if pat_err:
+    return _fail(pat_err)
+
+  root_path, root_err = _normalize_path(args.root)
+  if root_err or root_path is None:
+    return _fail(f"Invalid --root {args.root!r}: {root_err or 'invalid path'}", patterns)
   if not root_path.is_dir():
-    print(json.dumps({"error": f"Repository root not found: {root_path}"}))
-    return 2
+    return _fail(f"Repository root not found: {root_path}", patterns)
   state_dir, state_err = validate_state_dir(args.state_dir, root=root_path)
   if state_err or state_dir is None:
-    print(json.dumps({"error": state_err or "Invalid --state-dir"}))
-    return 2
+    return _fail(state_err or "Invalid --state-dir", patterns)
 
   if args.write_state:
     name = args.write_state.strip()
     if not SAFE_ID_RE.match(name) or ".." in name or "/" in name:
-      print(json.dumps({"error": f"Invalid state filename: {name!r}"}))
-      return 2
+      return _fail(f"Invalid state filename: {name!r}", patterns)
   else:
     if not args.authority or not args.command:
-      print(json.dumps({"error": "--authority and --command are required with --id"}))
-      return 2
+      return _fail("--authority and --command are required with --id", patterns)
     if not SAFE_ID_RE.match(args.evidence_id) or ".." in args.evidence_id:
-      print(json.dumps({"error": f"Invalid evidence_id: {args.evidence_id!r}"}))
-      return 2
+      return _fail(f"Invalid evidence_id: {args.evidence_id!r}", patterns)
     for field_name, field_val in (
         ("--command", args.command),
         ("--head-sha", args.head_sha),
@@ -555,26 +629,18 @@ def main() -> int:
     ):
       herr = validate_header_value(field_name, field_val)
       if herr:
-        print(json.dumps({"error": herr}))
-        return 2
+        return _fail(herr, patterns)
 
-  patterns, pat_err = load_patterns(args.redact_file)
-  if pat_err:
-    print(json.dumps({"error": pat_err}))
-    return 2
-
-  if args.input_file:
+  if args.input_file is not None:
     raw_bytes, _, in_err = _read_regular_file_nofollow(args.input_file, "--input-file")
     if in_err or raw_bytes is None:
-      print(json.dumps({"error": in_err or "Cannot read --input-file"}))
-      return 2
+      return _fail(in_err or "Cannot read --input-file", patterns)
     raw = raw_bytes.decode("utf-8", errors="replace")
   else:
     try:
       raw = sys.stdin.read()
     except OSError as exc:
-      print(json.dumps({"error": f"Cannot read input: {exc}"}))
-      return 2
+      return _fail(f"Cannot read input: {exc}", patterns)
 
   if args.write_state and args.write_state.strip().lower().endswith(".json"):
     try:
@@ -592,8 +658,7 @@ def main() -> int:
       name = args.write_state.strip()
       raw_out = state_dir / name
       if raw_out.is_symlink():
-        print(json.dumps({"error": f"Refusing symlinked state file: {raw_out}"}))
-        return 2
+        return _fail(f"Refusing symlinked state file: {raw_out}", patterns)
       out_path = raw_out.resolve()
       out_path.relative_to(state_dir)
       nbytes = write_private_file(out_path, raw)
@@ -604,8 +669,7 @@ def main() -> int:
     ensure_private_dir(ev_dir)
     raw_out = ev_dir / f"{args.evidence_id}.txt"
     if raw_out.is_symlink():
-      print(json.dumps({"error": f"Refusing symlinked evidence file: {raw_out}"}))
-      return 2
+      return _fail(f"Refusing symlinked evidence file: {raw_out}", patterns)
     out_path = raw_out.resolve()
     out_path.relative_to(ev_dir.resolve())
     safe_cmd = redact_text(args.command, patterns)
@@ -621,8 +685,7 @@ def main() -> int:
     )
     nbytes = write_private_file(out_path, header + raw)
   except (OSError, ValueError) as exc:
-    print(json.dumps({"error": f"Failed writing output safely: {exc}"}))
-    return 2
+    return _fail(f"Failed writing output safely: {exc}", patterns)
 
   print(json.dumps({
       "evidence_id": args.evidence_id,

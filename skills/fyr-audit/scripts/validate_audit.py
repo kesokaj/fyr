@@ -171,77 +171,12 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
   return None, ev_kind
 
 
-def _has_control_chars(value: str) -> bool:
-  return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
-
-
-def _valid_env_home() -> tuple[str | None, str | None]:
-  env_home = os.environ.get("HOME", "")
-  if _has_control_chars(env_home):
-    return None, "Invalid HOME environment variable"
-  stripped_env = env_home.strip()
-  if not stripped_env:
-    return None, "HOME is unset or empty"
-  if stripped_env.startswith(("-", "~")):
-    return None, f"Invalid HOME {env_home!r}"
-  return stripped_env, None
-
-
-def _expand_tilde(raw_path: str) -> tuple[Path | None, str | None]:
-  """Expand '~' or '~/...' using validated HOME; reject ~otheruser and control chars."""
-  if _has_control_chars(raw_path):
-    return None, "contains control character"
-  stripped = raw_path.strip()
-  if not stripped:
-    return None, "path is empty"
-  if stripped.startswith("~"):
-    if stripped != "~" and not stripped.startswith(("~/", "~" + os.sep)):
-      return None, "~user expansion is disallowed"
-    env_home, err = _valid_env_home()
-    if err or env_home is None:
-      return None, err or "HOME is unset or empty"
-    rest = stripped[2:].lstrip("/" + os.sep) if len(stripped) > 1 else ""
-    return (Path(env_home) / rest if rest else Path(env_home)), None
-  return Path(stripped), None
-
-
-def _normalize_path(
-    raw_path: str, *, reject_leading_dash: bool = False
-) -> tuple[Path | None, str | None]:
-  cand, err = _expand_tilde(raw_path)
-  if err or cand is None:
-    return None, err or "invalid path"
-  if reject_leading_dash and raw_path.strip().startswith("-"):
-    return None, "must not start with '-'"
-  try:
-    return cand.resolve(), None
-  except (OSError, ValueError, RuntimeError) as exc:
-    return None, str(exc)
-
-
-def _resolve_root_dir(raw_root: str) -> tuple[Path | None, str | None]:
-  resolved, err = _normalize_path(raw_root)
-  if err or resolved is None:
-    return None, f"Invalid --root {raw_root!r}: {err}"
-  return resolved, None
-
-
-def _resolve_home_dir(raw_home: str | None) -> tuple[Path | None, str | None]:
-  if raw_home is not None:
-    resolved, err = _normalize_path(raw_home, reject_leading_dash=True)
-    if err or resolved is None:
-      return None, f"Invalid --home {raw_home!r}: {err}"
-  else:
-    env_home, err = _valid_env_home()
-    if err or env_home is None:
-      return None, f"Invalid --home: {err}"
-    resolved, err = _normalize_path(env_home, reject_leading_dash=True)
-    if err or resolved is None:
-      return None, f"Invalid --home: {err}"
-  if resolved == Path(resolved.anchor):
-    label = f"Invalid --home {raw_home!r}" if raw_home is not None else "Invalid --home"
-    return None, f"{label}: cannot be filesystem root"
-  return resolved, None
+_has_control_chars = audit_guard._has_control_chars
+_valid_env_home = audit_guard._valid_env_home
+_expand_tilde = audit_guard._expand_tilde
+_normalize_path = audit_guard._normalize_path
+_resolve_root_dir = audit_guard.resolve_root_dir
+_resolve_home_dir = audit_guard.resolve_home_dir
 
 
 def _check_repo_root(label: str, raw_root: Any, root: Path) -> str | None:
@@ -897,15 +832,7 @@ def _emit_json(
 def _prepare_redact_patterns(
     raw_redact_file: str | None,
 ) -> tuple[list[re.Pattern[str]] | None, Path | None, str | None]:
-  if raw_redact_file is None:
-    return list(audit_guard.BUILTIN_REDACT_PATTERNS), None, None
-  expanded, err = _expand_tilde(raw_redact_file)
-  if err or expanded is None:
-    return None, None, f"Invalid --redact-file {raw_redact_file!r}: {err}"
-  try:
-    return audit_guard.load_redact_patterns(str(expanded))
-  except (OSError, ValueError, RuntimeError) as exc:
-    return None, None, f"Invalid --redact-file {raw_redact_file!r}: {exc}"
+  return audit_guard.load_redact_patterns(raw_redact_file)
 
 
 def _resolve_state_dir(
@@ -920,12 +847,9 @@ def _resolve_state_dir(
     raw_state_dir = os.environ["FYR_AUDIT_STATE_DIR"]
   else:
     raw_state_dir = str(default_state_dir(root, home_dir))
-  expanded, err = _expand_tilde(raw_state_dir)
-  if err or expanded is None:
-    return None, f"Invalid --state-dir {raw_state_dir!r}: {err}"
   try:
     return audit_guard.validate_state_dir(
-        str(expanded),
+        raw_state_dir,
         home_dir,
         root=root,
         git_top=git_top,
