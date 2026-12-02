@@ -47,6 +47,37 @@ def clamp_timeout(raw, default=300):
         return default
 
 
+def _has_control_chars(s):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
+
+
+def _env_home(env=None):
+    src = os.environ if env is None else env
+    raw = src.get("HOME")
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        return ""
+    home = raw.strip()
+    return os.path.abspath(home) if home and not home.startswith("-") and os.path.isabs(home) else ""
+
+
+def expand_home_path(raw, env=None):
+    """Expand only '~' or '~/...' via validated $HOME; reject '~otheruser' and invalid/unset $HOME."""
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        return None
+    s = raw.strip()
+    if not s:
+        return None
+    if not s.startswith("~"):
+        return s
+    if s != "~" and not s.startswith(("~/", "~" + os.sep)):
+        return None
+    home = _env_home(env)
+    if not home:
+        return None
+    rest = s[2:].lstrip("/" + os.sep) if len(s) > 1 else ""
+    return os.path.join(home, rest) if rest else home
+
+
 def _excluded_bin_bases(roots):
     """Return workspace roots and enclosing git-repo bases excluded from binary lookup.
 
@@ -57,9 +88,9 @@ def _excluded_bin_bases(roots):
     """
     bases = set()
     for r in roots:
-        if not r or not isinstance(r, str) or any(ch in r for ch in ("\x00", "\r", "\n")):
+        exp = expand_home_path(r)
+        if not exp:
             continue
-        exp = os.path.expanduser(r)
         for start in (os.path.abspath(exp), os.path.realpath(exp)):
             bases.add(start)
             cur = start
@@ -89,10 +120,6 @@ def _find_excluded_base(path, bases, check_contains=False):
     return ""
 
 
-def _is_bin_excluded(bin_path, roots):
-    return bool(not bin_path or _find_excluded_base(bin_path, _excluded_bin_bases(roots)))
-
-
 def _format_excluded_bin_reason(name, cand, base):
     has_git = os.path.lexists(os.path.join(base, ".git")) or os.path.lexists(os.path.join(os.path.realpath(base), ".git"))
     home_abs = _env_home(os.environ)
@@ -120,10 +147,12 @@ def resolve_bin_with_reason(name, root=None):
     if found:
         base = _find_excluded_base(found, bases)
         return (None, _format_excluded_bin_reason(name, found, base)) if base else (found, "")
-    cand = os.path.expanduser(f"~/.local/bin/{name}")
-    if "\x00" not in cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
-        base = _find_excluded_base(cand, bases)
-        return (None, _format_excluded_bin_reason(name, cand, base)) if base else (cand, "")
+    home_abs = _env_home(os.environ)
+    if home_abs and isinstance(name, str) and name and not _has_control_chars(name):
+        cand = os.path.join(home_abs, ".local", "bin", name)
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            base = _find_excluded_base(cand, bases)
+            return (None, _format_excluded_bin_reason(name, cand, base)) if base else (cand, "")
     return None, f"{name} binary not found on PATH"
 
 
@@ -196,16 +225,8 @@ def cross_family_enabled(args_dict, conversation_id=""):
     return _runtime_flag_enabled(args_dict, "cross_family", conversation_id)
 
 
-def _env_home(env):
-    raw = env.get("HOME")
-    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
-        return ""
-    home = raw.strip()
-    return os.path.abspath(home) if home and not home.startswith("-") and os.path.isabs(home) else ""
-
-
 def _is_clean_dir_under(cand, anchor):
-    if not cand or not os.path.isabs(cand) or any(ch in cand for ch in ("\x00", "\r", "\n")):
+    if not cand or not os.path.isabs(cand) or _has_control_chars(cand):
         return False
     if os.path.islink(cand) or not os.path.isdir(cand):
         return False
@@ -236,7 +257,7 @@ def _candidate_tool_dirs(env):
     if isinstance(raw_gopath, str) and raw_gopath.strip():
         for entry in raw_gopath.split(os.pathsep):
             part = entry.strip()
-            if not part or any(ch in part for ch in ("\x00", "\r", "\n")):
+            if not part or _has_control_chars(part):
                 continue
             from_home = part == "~" or part.startswith(("~/", "~" + os.sep))
             if from_home:
@@ -258,13 +279,23 @@ def _candidate_tool_dirs(env):
 def headless_env(base_env=None, repo_root=None):
     src = os.environ if base_env is None else base_env
     env = {k: v for k, v in src.items() if not k.startswith("GIT_")}
-    roots = [r for r in repo_root if r] if isinstance(repo_root, (list, tuple, set)) else ([repo_root] if repo_root else [])
+    if isinstance(repo_root, (list, tuple, set)):
+        roots = [r.strip() for r in repo_root if isinstance(r, str) and r.strip()]
+    elif isinstance(repo_root, str) and repo_root.strip():
+        roots = [repo_root.strip()]
+    else:
+        roots = []
     if not roots:
         try:
             roots.append(os.getcwd())
         except OSError:
             pass
     excluded = _excluded_bin_bases(roots)
+    if not excluded:
+        try:
+            excluded = _excluded_bin_bases([os.getcwd()])
+        except OSError:
+            pass
     cur_path = str(env.get("PATH") or "")
     parts = [p for p in cur_path.split(os.pathsep) if p] if cur_path else []
     seen, seen_real = set(parts), {os.path.realpath(p) for p in parts if os.path.isdir(p)}
@@ -293,7 +324,7 @@ def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None):
 def normalize_fyr_home(raw):
     if raw is None:
         return "", None
-    if not isinstance(raw, str) or any(ch in raw for ch in ("\x00", "\r", "\n")):
+    if not isinstance(raw, str) or _has_control_chars(raw):
         return None, "invalid fyr_home"
     fyr_home = raw.strip()
     if not fyr_home:
@@ -302,18 +333,20 @@ def normalize_fyr_home(raw):
         return None, "invalid fyr_home"
     if fyr_home == "~" or fyr_home.startswith(("~/", "~" + os.sep)):
         raw_home = os.environ.get("HOME", "")
-        if any(ch in raw_home for ch in ("\x00", "\r", "\n")):
+        if _has_control_chars(raw_home):
             return None, "invalid fyr_home"
         home_env = raw_home.strip()
         if not home_env:
             return None, "cannot expand ~ in fyr_home: HOME is unset or empty"
-        if home_env.startswith("-"):
+        if home_env.startswith("-") or not os.path.isabs(home_env):
             return None, "invalid fyr_home"
         rest = fyr_home[2:].lstrip("/" + os.sep) if len(fyr_home) > 1 else ""
         expanded = os.path.join(home_env, rest) if rest else home_env
+    elif fyr_home.startswith("~"):
+        return None, "invalid fyr_home"
     else:
         expanded = fyr_home
-    if any(ch in expanded for ch in ("\x00", "\r", "\n")) or expanded.startswith("-"):
+    if _has_control_chars(expanded) or expanded.startswith("-"):
         return None, "invalid fyr_home"
     return expanded, None
 

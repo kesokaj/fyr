@@ -34,9 +34,47 @@ AUDIT_SCHEMA = {
     "required": ["role", "verdict", "blocking", "artifact_path", "summary"],
 }
 
+def _os_ancestor_symlinks():
+    if sys.platform != "darwin":
+        return set()
+    allowed = set()
+    try:
+        for name in os.listdir("/"):
+            entry = os.path.join("/", name)
+            if os.path.islink(entry) and os.readlink(entry).lstrip("/").startswith("private/"):
+                allowed.add(entry)
+    except OSError:
+        pass
+    return allowed
+
+def _is_realpath_clean(path):
+    if not path or not isinstance(path, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return False
+    if not os.path.isabs(path):
+        return False
+    os_allowed = _os_ancestor_symlinks()
+    parts = [p for p in path.split(os.sep) if p and p != "."]
+    cur = os.sep
+    for idx, part in enumerate(parts):
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur) and (idx == len(parts) - 1 or cur not in os_allowed):
+            return False
+    if os.path.islink(cur):
+        return False
+    ap, rp = os.path.abspath(path), os.path.realpath(path)
+    if rp == ap:
+        return True
+    for root_link in os_allowed:
+        if ap.startswith(root_link + os.sep) and rp == os.path.realpath(root_link) + ap[len(root_link):]:
+            return True
+    return False
+
 def _load_workflow_lib():
     sys.dont_write_bytecode = True
-    src_file = globals().get("__file__")
+    src_file = globals().get("__file__") or ""
     if not src_file:
         try:
             co_file = sys._getframe(1).f_code.co_filename
@@ -44,14 +82,17 @@ def _load_workflow_lib():
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    raw_home = os.environ.get("HOME")
+    home_dir = raw_home.strip() if isinstance(raw_home, str) and not any(ord(c) < 32 or ord(c) == 127 for c in raw_home) else ""
+    inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows") if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir) else ""
     candidates = []
     if src_file:
         candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
-    candidates.append((inst_dir, False))
+    if inst_dir:
+        candidates.append((inst_dir, False))
     for cand_dir, fail_on_link in candidates:
         lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
-        if os.path.islink(cand_dir) or os.path.islink(lib_path):
+        if not _is_realpath_clean(cand_dir) or (os.path.lexists(lib_path) and not _is_realpath_clean(lib_path)):
             if fail_on_link:
                 raise ImportError(f"refusing symlinked workflow library: {lib_path}")
             continue
@@ -62,7 +103,7 @@ def _load_workflow_lib():
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return mod
-    raise ImportError(f"fyr_workflow_lib.py not found in {inst_dir} (or symlink refused)")
+    raise ImportError("fyr_workflow_lib.py not found in verified paths (or symlink refused)")
 
 _wf = _load_workflow_lib()
 _CONVERSATION_ID = str(globals().get("CONVERSATION_ID") or "").strip()

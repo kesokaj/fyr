@@ -1040,17 +1040,18 @@ func fyrHomeParityCases(homeVal string) []fyrHomeParityCase {
 		{Name: "tilde_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~/sub", Want: filepath.Join(homeVal, "sub"), CheckGo: true},
 		{Name: "tilde_padded", HomeMode: "set", HomeEnv: homeVal, Raw: "  ~/sub/nested  ", Want: filepath.Join(homeVal, "sub", "nested")},
 		{Name: "tilde_double_slash", HomeMode: "set", HomeEnv: homeVal, Raw: "~//sub", Want: filepath.Join(homeVal, "sub"), CheckGo: true},
-		{Name: "otheruser_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
-		{Name: "root_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~root/sub", Want: "~root/sub", CheckGo: true},
-		{Name: "otheruser_bare", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser", Want: "~otheruser", CheckGo: true},
+		{Name: "otheruser_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser/sub", WantErr: true, ErrSubstr: "invalid fyr_home"},
+		{Name: "root_sub", HomeMode: "set", HomeEnv: homeVal, Raw: "~root/sub", WantErr: true, ErrSubstr: "invalid fyr_home"},
+		{Name: "otheruser_bare", HomeMode: "set", HomeEnv: homeVal, Raw: "~otheruser", WantErr: true, ErrSubstr: "invalid fyr_home"},
 		{Name: "empty_home_tilde", HomeMode: "empty", Raw: "~", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
 		{Name: "empty_home_tilde_slash", HomeMode: "empty", Raw: "~/", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
 		{Name: "empty_home_tilde_sub", HomeMode: "empty", Raw: "~/sub", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
-		{Name: "empty_home_otheruser", HomeMode: "empty", Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
+		{Name: "empty_home_otheruser", HomeMode: "empty", Raw: "~otheruser/sub", WantErr: true, ErrSubstr: "invalid fyr_home"},
 		{Name: "unset_home_tilde", HomeMode: "unset", Raw: "~", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
 		{Name: "unset_home_tilde_slash", HomeMode: "unset", Raw: "~/", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
 		{Name: "unset_home_tilde_sub", HomeMode: "unset", Raw: "~/sub", WantErr: true, ErrSubstr: "HOME", CheckGo: true},
-		{Name: "unset_home_otheruser", HomeMode: "unset", Raw: "~otheruser/sub", Want: "~otheruser/sub", CheckGo: true},
+		{Name: "unset_home_otheruser", HomeMode: "unset", Raw: "~otheruser/sub", WantErr: true, ErrSubstr: "invalid fyr_home"},
+		{Name: "bad_home_rel", HomeMode: "set", HomeEnv: "relative/home", Raw: "~/sub", WantErr: true, ErrSubstr: "invalid fyr_home"},
 		{Name: "bad_home_lf", HomeMode: "set", HomeEnv: homeVal + "\n", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
 		{Name: "bad_home_cr", HomeMode: "set", HomeEnv: homeVal + "\r", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
 		{Name: "bad_home_dash", HomeMode: "set", HomeEnv: "-bad", Raw: "~/sub", WantErr: true, ErrSubstr: "fyr_home"},
@@ -1431,7 +1432,7 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 			})
 		}
 
-		// 2. Valid HOME expands fyr_home="~/sub" -> --home=<HOME>/sub, ~otheruser/sub stays unexpanded, and home_error is omitted.
+		// 2. Valid HOME expands fyr_home="~/sub" -> --home=<HOME>/sub and omits home_error; ~otheruser/sub fails closed.
 		resValid, logValid := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~/sub"}, &validHome)
 		wantFlag := "--home=" + filepath.Join(validHome, "sub")
 		if !strings.Contains(logValid, wantFlag) {
@@ -1443,12 +1444,22 @@ printf '{"model":"gemini-4-carbon-high","fallback_reason":"test"}\n'`)
 		if strings.Contains(strings.Join(resValid.Logs, "\n"), "invalid fyr_home/home:") {
 			t.Fatalf("valid run unexpectedly logged invalid fyr_home/home warning: %v", resValid.Logs)
 		}
-		resOther, logOther := runAuditWithHomeEnv(t, map[string]any{"fyr_home": "~otheruser/sub"}, &validHome)
-		if !strings.Contains(logOther, "--home=~otheruser/sub") {
-			t.Fatalf("expected unexpanded --home=~otheruser/sub in fyr argv, got:\n%s", logOther)
-		}
-		if _, hasErr := resOther.Output["home_error"]; hasErr {
-			t.Fatalf("~otheruser run unexpectedly set output.home_error: %+v", resOther.Output)
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{"fyr_home ~otheruser/sub", map[string]any{"fyr_home": "~otheruser/sub"}},
+			{"fyr_home ~otheruser bare", map[string]any{"fyr_home": "~otheruser"}},
+			{"home ~root/sub", map[string]any{"home": "~root/sub"}},
+		} {
+			resOther, logOther := runAuditWithHomeEnv(t, tc.args, &validHome)
+			if logOther != "" {
+				t.Fatalf("%s: expected zero fyr invocations, got:\n%s", tc.name, logOther)
+			}
+			homeErr, _ := resOther.Output["home_error"].(string)
+			if !strings.Contains(homeErr, "invalid fyr_home") {
+				t.Fatalf("%s: expected output.home_error containing 'invalid fyr_home', got %q (%+v)", tc.name, homeErr, resOther.Output)
+			}
 		}
 	})
 }
@@ -1764,4 +1775,381 @@ finally:
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("resolve_bin diagnostic / headless_env test failed: %v\n%s", err, out)
 	}
+}
+
+func TestWorkflowHardeningStrictHomePreflightAndSecurityBrief(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("no expanduser in workflows and _is_bin_excluded removed", func(t *testing.T) {
+		const pyAST = `
+import ast, glob, sys
+paths = sorted(glob.glob("workflows/*.py"))
+assert len(paths) >= 5, f"expected >= 5 workflow files, got {paths}"
+for p in paths:
+    tree = ast.parse(open(p, encoding="utf-8").read(), p)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "expanduser":
+            raise AssertionError(f"{p}:{node.lineno}: forbidden expanduser call")
+        if isinstance(node, ast.Name) and node.id == "expanduser":
+            raise AssertionError(f"{p}:{node.lineno}: forbidden expanduser reference")
+lib_tree = ast.parse(open("workflows/fyr_workflow_lib.py", encoding="utf-8").read(), "workflows/fyr_workflow_lib.py")
+lib_fns = {n.name for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
+assert "_is_bin_excluded" not in lib_fns, "dead helper _is_bin_excluded should be removed"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyAST).CombinedOutput(); err != nil {
+			t.Fatalf("workflow AST hygiene check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("strict HOME expansion in fyr_workflow_lib and audit_parallel rejects ~otheruser and unset HOME", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		absAudit, err := filepath.Abs("workflows/audit_parallel.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		homeDir := filepath.Join(base, "home")
+		repoDir := filepath.Join(base, "repo")
+		stateSub := filepath.Join(homeDir, "audit-state", "ok")
+		homeRepo := filepath.Join(homeDir, "proj")
+		repoTools := filepath.Join(repoDir, "tools", "bin")
+		for _, d := range []string{
+			filepath.Join(homeDir, ".local", "bin"),
+			filepath.Join(repoDir, ".git"),
+			repoTools,
+			stateSub,
+			homeRepo,
+		} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFakeBin(t, filepath.Join(homeDir, ".local", "bin"), "fyr", "echo ok")
+		writeFakeBin(t, repoTools, "fyr", "echo trojan")
+
+		const pyStrictHome = `
+import ast, importlib.util, os, sys
+sys.dont_write_bytecode = True
+lib_path, audit_path, home_dir, repo_dir, state_sub, home_repo, repo_tools = sys.argv[1:8]
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# 1. expand_home_path must-pass & must-fail
+assert wf.expand_home_path("~", {"HOME": home_dir}) == os.path.abspath(home_dir)
+assert wf.expand_home_path("~/", {"HOME": home_dir}) == os.path.abspath(home_dir)
+assert wf.expand_home_path("~/proj", {"HOME": home_dir}) == os.path.join(os.path.abspath(home_dir), "proj")
+assert wf.expand_home_path("/abs/ok", {}) == "/abs/ok"
+for bad in ("~otheruser", "~otheruser/sub", "~root/sub", "", "   ", "/bad\npath", "/bad\x00path", None, 123):
+    assert wf.expand_home_path(bad, {"HOME": home_dir}) is None, f"expected None for {bad!r}"
+for bad_env in ({}, {"HOME": ""}, {"HOME": "rel/home"}, {"HOME": "-evil"}, {"HOME": home_dir + "\n"}, {"HOME": home_dir + "\x00"}):
+    assert wf.expand_home_path("~", bad_env) is None, f"expected None for ~ with {bad_env!r}"
+    assert wf.expand_home_path("~/sub", bad_env) is None, f"expected None for ~/sub with {bad_env!r}"
+
+# 2. resolve_bin_with_reason must NOT fall back via pwd when HOME is unset/invalid
+orig_env = dict(os.environ)
+try:
+    os.environ["PATH"] = "/nonexistent-bin-dir"
+    os.environ.pop("HOME", None)
+    p, r = wf.resolve_bin_with_reason("fyr", root=repo_dir)
+    assert p is None and r == "fyr binary not found on PATH", f"unset HOME leaked binary: {(p, r)!r}"
+    os.environ["HOME"] = "relative/home"
+    p2, r2 = wf.resolve_bin_with_reason("fyr", root=repo_dir)
+    assert p2 is None and r2 == "fyr binary not found on PATH", f"relative HOME leaked binary: {(p2, r2)!r}"
+    os.environ["HOME"] = home_dir
+    p3, r3 = wf.resolve_bin_with_reason("fyr", root=repo_dir)
+    assert p3 == os.path.join(home_dir, ".local", "bin", "fyr") and r3 == "", (p3, r3)
+
+    # _excluded_bin_bases ignores ~otheruser without pwd lookup
+    bases = wf._excluded_bin_bases(["~otheruser/repo", "~root/repo"])
+    assert bases == set(), f"expected empty excluded bases for ~otheruser, got {bases!r}"
+
+    # headless_env filters non-string and whitespace-only repo_root and falls back to cwd exclusion
+    old_cwd = os.getcwd()
+    os.chdir(repo_dir)
+    try:
+        for bad_roots in (["   ", None, 123], "   ", 42, ["~otheruser/repo"]):
+            env_out = wf.headless_env(
+                base_env={"PATH": "/usr/bin", "HOME": home_dir, "GOPATH": os.path.dirname(repo_tools)},
+                repo_root=bad_roots,
+            )
+            assert repo_tools not in env_out["PATH"].split(os.pathsep), f"bad repo_root {bad_roots!r} bypassed cwd exclusion: {env_out['PATH']!r}"
+    finally:
+        os.chdir(old_cwd)
+
+    # 3. audit_parallel _resolve_agents_dir & _resolve_headless_cwd
+    tree = ast.parse(open(audit_path, encoding="utf-8").read(), audit_path)
+    keep_fns = {
+        "_os_ancestor_symlinks", "_is_realpath_clean", "_is_within", "_is_bin_in_repo",
+        "_detect_git_top", "_check_home_confinement", "_resolve_agents_dir", "_resolve_headless_cwd",
+    }
+    body = [
+        n for n in tree.body
+        if isinstance(n, (ast.Import, ast.ImportFrom))
+        or (isinstance(n, ast.FunctionDef) and n.name in keep_fns)
+    ]
+    ns = {"_wf": wf}
+    exec(compile(ast.Module(body=body, type_ignores=[]), audit_path, "exec"), ns)
+
+    os.environ["HOME"] = home_dir
+    assert ns["_resolve_agents_dir"]("~/audit-state/ok", repo_dir, repo_dir, "") == os.path.join(state_sub, "agents")
+    assert ns["_resolve_agents_dir"]("~otheruser/audit-state", repo_dir, repo_dir, "") == ""
+    assert ns["_resolve_agents_dir"]("~root/audit-state", repo_dir, repo_dir, "") == ""
+    assert ns["_resolve_agents_dir"](state_sub, "~otheruser/repo", "", "") == ""
+    assert ns["_resolve_headless_cwd"]("", "~/proj") == os.path.abspath(home_repo)
+    assert ns["_resolve_headless_cwd"]("~otheruser", "~root/proj") is None
+
+    for bad_home in (None, "", "rel/home", "-evil", home_dir + "\n"):
+        if bad_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = bad_home
+        assert ns["_resolve_agents_dir"]("~/audit-state/ok", repo_dir, repo_dir, "") == "", f"expected reject for ~/state with HOME={bad_home!r}"
+        assert ns["_resolve_agents_dir"](state_sub, repo_dir, repo_dir, "") == "", f"expected fail-closed confinement when HOME={bad_home!r}"
+        assert ns["_resolve_headless_cwd"]("", "~/proj") is None, f"expected None headless_cwd with HOME={bad_home!r}"
+finally:
+    os.environ.clear()
+    os.environ.update(orig_env)
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyStrictHome, absLib, absAudit, homeDir, repoDir, stateSub, homeRepo, repoTools).CombinedOutput(); err != nil {
+			t.Fatalf("strict HOME expansion test failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("_load_workflow_lib fails closed on unset/invalid HOME and ancestor dir symlinks", func(t *testing.T) {
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real-home")
+		realInst := filepath.Join(realHome, ".gemini", "config", "workflows")
+		symAncHome := filepath.Join(base, "sym-anc-home")
+		if err := os.MkdirAll(realInst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(symAncHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		libSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(realInst, "fyr_workflow_lib.py"), libSrc, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		relHomeInst := filepath.Join(base, "rel-home", ".gemini", "config", "workflows")
+		if err := os.MkdirAll(relHomeInst, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(relHomeInst, "fyr_workflow_lib.py"), libSrc, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(realHome, ".gemini"), filepath.Join(symAncHome, ".gemini")); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
+			absScript, err := filepath.Abs(filepath.Join("workflows", scriptName))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				name    string
+				setHome bool
+				homeVal string
+			}{
+				{"unset HOME", false, ""},
+				{"empty HOME", true, ""},
+				{"relative HOME with real lib", true, "rel-home"},
+				{"dash HOME", true, "-evil-home"},
+				{"control-char HOME", true, realHome + "\n"},
+				{"symlinked .gemini ancestor", true, symAncHome},
+			} {
+				t.Run(scriptName+"/"+tc.name, func(t *testing.T) {
+					cmd := exec.Command("python3", "-B", "-c", pyWorkflowLibLoaderCheck, absScript, "<inline>", "", "symlink")
+					cmd.Dir = base
+					env := overrideEnv(os.Environ(), map[string]string{"HOME": ""})
+					if tc.setHome {
+						env = append(env, "HOME="+tc.homeVal)
+					}
+					cmd.Env = env
+					if out, err := cmd.CombinedOutput(); err != nil {
+						t.Fatalf("%s/%s should fail closed with ImportError: %v\n%s", scriptName, tc.name, err, out)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("preflight_gate native agent exception fails closed, validates per-stage enums, and resolves head_sha", func(t *testing.T) {
+		// 1. Direct native exception & cross-family fallback exception fail closed, preserve sibling results, skip verifier, and record FAIL telemetry.
+		const pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"anthropic pool healthy"}\n'`
+		for _, tc := range []struct {
+			name        string
+			crossFamily bool
+		}{
+			{"direct native reviewer exception", false},
+			{"headless fallback native reviewer exception", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				recPath := filepath.Join(workDir, "preflight-exc.json")
+				fyrBody := `if [ "$1" = "models" ]; then ` + pickClaude + `; exit 0; fi
+if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "` + recPath + `"; exit 0; fi
+exit 2`
+				writeFakeBin(t, binDir, "fyr", fyrBody)
+				writeFakeBin(t, binDir, "agy", `echo "headless boom" >&2; exit 1`)
+				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+					"base_ref":     "v0.1.0",
+					"version":      "v9.9.0",
+					"date":         "2026-12-02",
+					"run_reviewer": true,
+					"run_security": true,
+					"run_verifier": true,
+					"cross_family": tc.crossFamily,
+					"exec_cli":     true,
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					mocks: map[string]map[string]any{
+						"reviewer": {"__raise__": "native reviewer crashed"},
+						"security": {"status": "COMPLETE", "verdict": "CLEAR", "blocking": false},
+						"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
+					},
+				})
+				if res.Output["gate_verdict"] != "NO-SHIP" {
+					t.Fatalf("%s: gate_verdict=%v, want NO-SHIP", tc.name, res.Output["gate_verdict"])
+				}
+				stages, _ := res.Output["stages"].([]any)
+				if len(stages) != 2 {
+					t.Fatalf("%s: expected 2 stages (reviewer + security, verifier skipped), got %d: %+v", tc.name, len(stages), stages)
+				}
+				rev, _ := stages[0].(map[string]any)
+				sec, _ := stages[1].(map[string]any)
+				if rev["status"] != "BLOCKED" || rev["verdict"] != "BLOCKED" || rev["blocking"] != true {
+					t.Fatalf("%s: expected fail-closed reviewer stage, got %+v", tc.name, rev)
+				}
+				if !strings.Contains(fmt.Sprint(rev["summary"]), "native reviewer crashed") {
+					t.Fatalf("%s: reviewer summary missing exception text: %+v", tc.name, rev)
+				}
+				if sec["stage"] != "security" || sec["verdict"] != "CLEAR" || sec["blocking"] != false {
+					t.Fatalf("%s: sibling security stage lost or altered: %+v", tc.name, sec)
+				}
+				rawRec, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("%s: telemetry not recorded: %v", tc.name, err)
+				}
+				var rec map[string]any
+				if err := json.Unmarshal(rawRec, &rec); err != nil {
+					t.Fatalf("%s: decode telemetry: %v", tc.name, err)
+				}
+				if rec["status"] != "FAIL" || rec["verdict"] != "NO-SHIP" || int(rec["failed"].(float64)) != 1 || int(rec["units"].(float64)) != 2 {
+					t.Fatalf("%s: unexpected FAIL telemetry: %+v", tc.name, rec)
+				}
+			})
+		}
+
+		// 2. Per-stage status/verdict validation rejects cross-stage enum bleed in _validate_stage_result and _stage_blocked.
+		const pyPerStageEnum = `
+import ast, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+wanted = {"STAGE_SCHEMA", "_VALID_STAGES", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
+body = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
+]
+ns = {}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+
+bad_stage_combos = [
+    ("reviewer", "COMPLETE", "CLEAR"),
+    ("reviewer", "COMPLETE", "PASS"),
+    ("reviewer", "PASS", "APPROVE"),
+    ("security", "COMPLETE", "APPROVE"),
+    ("security", "COMPLETE", "APPROVE_WITH_NITS"),
+    ("security", "COMPLETE", "PASS"),
+    ("security", "PASS", "CLEAR"),
+    ("verifier", "COMPLETE", "PASS"),
+    ("verifier", "PASS", "APPROVE"),
+    ("verifier", "PASS", "CLEAR"),
+]
+for stage, status, verdict in bad_stage_combos:
+    spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-preflight-v1.md"}
+    payload = {
+        "stage": stage, "agent": stage, "status": status, "verdict": verdict,
+        "blocking": False, "artifact_path": spec["artifact"], "not_examined": "none", "summary": "cross-stage test",
+    }
+    res, err = ns["_validate_stage_result"](payload, spec)
+    assert res is None and err, f"{stage}/{status}/{verdict} should be rejected by _validate_stage_result, got {(res, err)!r}"
+    assert ns["_stage_blocked"](payload) is True, f"{stage}/{status}/{verdict} should be blocked by _stage_blocked"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyPerStageEnum, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+			t.Fatalf("preflight_gate per-stage enum check failed: %v\n%s", err, out)
+		}
+
+		// 3. head_sha check at line 458: if scope_text already includes base_sha but NOT head_sha, Resolved SHAs must still be appended.
+		repo := initTestGitRange(t, []string{"internal/a/a.go"})
+		revParse := func(ref string) string {
+			cmd := exec.Command("git", "-C", repo, "rev-parse", "--verify", ref+"^{commit}")
+			cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git rev-parse %s: %v\n%s", ref, err, out)
+			}
+			return strings.TrimSpace(string(out))
+		}
+		baseSHA, headSHA := revParse("v1.0.0"), revParse("HEAD")
+		onlyBase := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "head_ref": "HEAD",
+			"scope_text":   "Diff from " + baseSHA + " to HEAD.",
+			"run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{workDir: repo})
+		if len(onlyBase.Prompts) != 1 || !strings.Contains(onlyBase.Prompts[0], headSHA) || !strings.Contains(onlyBase.Prompts[0], "Resolved SHAs:") {
+			t.Fatalf("scope_text with base_sha only should append head_sha %s:\n%v", headSHA, onlyBase.Prompts)
+		}
+		bothSHAs := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "head_ref": "HEAD",
+			"scope_text":   "Diff " + baseSHA + ".." + headSHA,
+			"run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{workDir: repo})
+		if len(bothSHAs.Prompts) != 1 || strings.Contains(bothSHAs.Prompts[0], "Resolved SHAs:") {
+			t.Fatalf("scope_text with both SHAs should not duplicate Resolved SHAs:\n%v", bothSHAs.Prompts)
+		}
+	})
+
+	t.Run("review_parallel LENS_BRIEFS security wires security-checklist.md", func(t *testing.T) {
+		const pyBriefCheck = `
+import ast, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+body = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "LENS_BRIEFS" for t in n.targets)]
+ns = {}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+sec = ns["LENS_BRIEFS"]["security"]
+assert "~/.gemini/config/skills/fyr-review/references/security-checklist.md" in sec, sec
+assert ".agents/skills/fyr-review/references/security-checklist.md" in sec, sec
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyBriefCheck, "workflows/review_parallel.py").CombinedOutput(); err != nil {
+			t.Fatalf("LENS_BRIEFS[security] check failed: %v\n%s", err, out)
+		}
+		res := runWorkflowScript(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text": "git diff HEAD",
+			"lenses":     []string{"security"},
+		})
+		if len(res.Prompts) != 1 {
+			t.Fatalf("got %d prompts, want 1", len(res.Prompts))
+		}
+		for _, want := range []string{
+			"~/.gemini/config/skills/fyr-review/references/security-checklist.md",
+			".agents/skills/fyr-review/references/security-checklist.md",
+		} {
+			if !strings.Contains(res.Prompts[0], want) {
+				t.Errorf("security lens prompt missing %q:\n%s", want, res.Prompts[0])
+			}
+		}
+	})
 }

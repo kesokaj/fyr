@@ -42,9 +42,49 @@ _ROLE_PREAMBLES = {
 }
 
 
+def _os_ancestor_symlinks():
+    if sys.platform != "darwin":
+        return set()
+    allowed = set()
+    try:
+        for name in os.listdir("/"):
+            entry = os.path.join("/", name)
+            if os.path.islink(entry) and os.readlink(entry).lstrip("/").startswith("private/"):
+                allowed.add(entry)
+    except OSError:
+        pass
+    return allowed
+
+
+def _is_realpath_clean(path):
+    if not path or not isinstance(path, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        return False
+    if not os.path.isabs(path):
+        return False
+    os_allowed = _os_ancestor_symlinks()
+    parts = [p for p in path.split(os.sep) if p and p != "."]
+    cur = os.sep
+    for idx, part in enumerate(parts):
+        if part == "..":
+            cur = os.path.dirname(cur)
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur) and (idx == len(parts) - 1 or cur not in os_allowed):
+            return False
+    if os.path.islink(cur):
+        return False
+    ap, rp = os.path.abspath(path), os.path.realpath(path)
+    if rp == ap:
+        return True
+    for root_link in os_allowed:
+        if ap.startswith(root_link + os.sep) and rp == os.path.realpath(root_link) + ap[len(root_link):]:
+            return True
+    return False
+
+
 def _load_workflow_lib():
     sys.dont_write_bytecode = True
-    src_file = globals().get("__file__")
+    src_file = globals().get("__file__") or ""
     if not src_file:
         try:
             co_file = sys._getframe(1).f_code.co_filename
@@ -52,14 +92,17 @@ def _load_workflow_lib():
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
+    raw_home = os.environ.get("HOME")
+    home_dir = raw_home.strip() if isinstance(raw_home, str) and not any(ord(c) < 32 or ord(c) == 127 for c in raw_home) else ""
+    inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows") if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir) else ""
     candidates = []
     if src_file:
         candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
-    candidates.append((inst_dir, False))
+    if inst_dir:
+        candidates.append((inst_dir, False))
     for cand_dir, fail_on_link in candidates:
         lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
-        if os.path.islink(cand_dir) or os.path.islink(lib_path):
+        if not _is_realpath_clean(cand_dir) or (os.path.lexists(lib_path) and not _is_realpath_clean(lib_path)):
             if fail_on_link:
                 raise ImportError(f"refusing symlinked workflow library: {lib_path}")
             continue
@@ -70,7 +113,7 @@ def _load_workflow_lib():
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             return mod
-    raise ImportError(f"fyr_workflow_lib.py not found in {inst_dir} (or symlink refused)")
+    raise ImportError("fyr_workflow_lib.py not found in verified paths (or symlink refused)")
 
 
 def _norm_token(raw):
@@ -252,17 +295,18 @@ def _no_build_constraint():
     )
 
 
+def _stage_allowed(stage):
+    return {
+        "reviewer": (("COMPLETE", "BLOCKED", "INCOMPLETE"), ("APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "BLOCKED"), "COMPLETE", ("APPROVE", "APPROVE_WITH_NITS")),
+        "security": (("COMPLETE", "BLOCKED", "INCOMPLETE"), ("CLEAR", "FINDINGS", "BLOCKED"), "COMPLETE", ("CLEAR",)),
+        "verifier": (("PASS", "FAIL", "BLOCKED"), ("PASS", "FAIL", "BLOCKED"), "PASS", ("PASS",)),
+    }.get(stage)
+
+
 def _make_stage_spec(stage, role, artifact, body):
-    stage_statuses = {
-        "reviewer": "COMPLETE|BLOCKED|INCOMPLETE",
-        "security": "COMPLETE|BLOCKED|INCOMPLETE",
-        "verifier": "PASS|FAIL|BLOCKED",
-    }.get(stage, "|".join(_VALID_STATUSES))
-    stage_verdicts = {
-        "reviewer": "APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES|BLOCKED",
-        "security": "CLEAR|FINDINGS|BLOCKED",
-        "verifier": "PASS|FAIL|BLOCKED",
-    }.get(stage, "|".join(_VALID_VERDICTS))
+    allowed = _stage_allowed(stage)
+    stage_statuses = "|".join(allowed[0]) if allowed else "|".join(_VALID_STATUSES)
+    stage_verdicts = "|".join(allowed[1]) if allowed else "|".join(_VALID_VERDICTS)
     return {
         "stage": stage,
         "type_name": stage,
@@ -374,14 +418,16 @@ def _validate_stage_result(payload, spec):
     if not isinstance(payload, dict):
         return None, "result is not an object"
     stage = _norm_token(payload.get("stage")).lower()
-    if stage != spec["stage"]:
+    allowed = _stage_allowed(stage)
+    if stage != spec["stage"] or allowed is None:
         return None, f"invalid stage {payload.get('stage')!r}"
+    allowed_statuses, allowed_verdicts, _, _ = allowed
     status = _norm_token(payload.get("status"))
-    if status not in _VALID_STATUSES:
-        return None, f"invalid status {status!r}"
+    if status not in allowed_statuses:
+        return None, f"invalid status {status!r} for stage {stage!r}"
     verdict = _norm_token(payload.get("verdict"))
-    if verdict not in _VALID_VERDICTS:
-        return None, f"invalid verdict {verdict!r}"
+    if verdict not in allowed_verdicts:
+        return None, f"invalid verdict {verdict!r} for stage {stage!r}"
     blocking = payload.get("blocking")
     if not isinstance(blocking, bool):
         return None, f"invalid blocking {blocking!r}"
@@ -429,17 +475,15 @@ def _render_stage_artifact(spec, model_id, result):
 
 def _stage_blocked(r):
     stage = _norm_token(r.get("stage")).lower()
+    allowed = _stage_allowed(stage)
+    if allowed is None or bool(r.get("blocking")):
+        return True
+    allowed_statuses, allowed_verdicts, ok_status, ok_verdicts = allowed
     status = _norm_token(r.get("status"))
     verdict = _norm_token(r.get("verdict"))
-    if stage not in _VALID_STAGES or bool(r.get("blocking")):
+    if status not in allowed_statuses or verdict not in allowed_verdicts:
         return True
-    if status in ("FAIL", "BLOCKED", "INCOMPLETE") or verdict in ("FINDINGS", "REQUEST_CHANGES", "FAIL", "BLOCKED"):
-        return True
-    if verdict not in ("APPROVE", "APPROVE_WITH_NITS", "CLEAR", "PASS"):
-        return True
-    if stage in ("reviewer", "security") and status != "COMPLETE":
-        return True
-    return stage == "verifier" and status != "PASS"
+    return status != ok_status or verdict not in ok_verdicts
 
 
 _wf = _load_workflow_lib()
@@ -455,7 +499,7 @@ if not scope_text:
     if not base_ref:
         raise ValueError("args.scope_text or args.base_ref is required")
     scope_text = f"Commits {base_ref}..{head_ref} (git log --oneline {base_ref}..{head_ref}); diff is git diff {base_ref}..{head_ref}."
-if base_sha and head_sha and base_sha not in scope_text:
+if base_sha and head_sha and (base_sha not in scope_text or head_sha not in scope_text):
     scope_text = f"{scope_text} Resolved SHAs: {base_ref}={base_sha}, {head_ref}={head_sha}."
 
 version = _wf.safe_slug(args.get("version"), "candidate")
@@ -492,10 +536,15 @@ async def _run_stage(spec):
         if res is not None:
             return res
         log(f"[{spec['stage']}] cross-family {route['model']} failed ({err}); falling back to native pro")
-    raw = await agent(
-        spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
-        type_name=spec["type_name"], workspace="inherit", model="pro",
-    )
+    try:
+        raw = await agent(
+            spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
+            type_name=spec["type_name"], workspace="inherit", model="pro",
+        )
+    except Exception as exc:
+        reason = str(exc) or type(exc).__name__
+        log(f"[{spec['stage']}] native {spec['type_name']} raised ({reason}); failing closed")
+        return _stage_error_result(spec, reason)
     validated, err = _validate_stage_result(raw, spec)
     if validated is None:
         log(f"[{spec['stage']}] native invalid result ({err}); failing closed")

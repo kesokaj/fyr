@@ -716,11 +716,11 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 		}
 	})
 
-	t.Run("HOME empty or unset fails closed on tilde and ~otheruser stays unexpanded", func(t *testing.T) {
+	t.Run("HOME empty or unset fails closed on tilde and ~otheruser is rejected", func(t *testing.T) {
 		// Shared differential parity check (delegating through fyr_workflow_lib, zero duplicated tables).
 		assertPythonWorkflowHomeParity(t, fyrHomeParityCases(filepath.Join(t.TempDir(), "home-pl")))
 
-		// End-to-end CLI check: HOME="" and unset HOME fail closed before invoking fyr, and ~otheruser/sub stays unexpanded.
+		// End-to-end CLI check: HOME=""/unset HOME on tilde and ~otheruser fail closed before invoking fyr.
 		absScript, err := filepath.Abs("workflows/phase_loop.py")
 		if err != nil {
 			t.Fatal(err)
@@ -730,13 +730,19 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 			fyrHome string
 			setHome bool
 			homeVal string
+			wantSub string
 		}{
-			{"empty HOME with ~", "~", true, ""},
-			{"empty HOME with ~/sub", "~/sub", true, ""},
-			{"unset HOME with ~", "~", false, ""},
-			{"unset HOME with ~/sub", "~/sub", false, ""},
+			{"empty HOME with ~", "~", true, "", "HOME"},
+			{"empty HOME with ~/sub", "~/sub", true, "", "HOME"},
+			{"unset HOME with ~", "~", false, "", "HOME"},
+			{"unset HOME with ~/sub", "~/sub", false, "", "HOME"},
+			{"~root/sub rejected", "~root/sub", true, t.TempDir(), "invalid fyr_home"},
+			{"~otheruser rejected", "~otheruser", true, t.TempDir(), "invalid fyr_home"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
+				binDir := t.TempDir()
+				argvLog := filepath.Join(t.TempDir(), "fyr-argv.log")
+				writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"`)
 				rawArgs, err := json.Marshal(map[string]any{
 					"dry_run":  true,
 					"slices":   sliceOne,
@@ -748,6 +754,7 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 				cmd := exec.Command("python3", "-B", "-c", pyWorkflowHarness, absScript, string(rawArgs))
 				env := overrideEnv(os.Environ(), map[string]string{
 					"HOME":                     "",
+					"PATH":                     binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 					"FYR_WORKFLOW_MOCKS":       "",
 					"FYR_TEST_CONVERSATION_ID": "",
 				})
@@ -759,41 +766,13 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 				if err == nil {
 					t.Fatalf("%s unexpectedly succeeded:\n%s", tc.name, out)
 				}
-				if !strings.Contains(string(out), "HOME") || !strings.Contains(string(out), "fyr_home") {
-					t.Fatalf("%s: expected fail-closed HOME/fyr_home error, got:\n%s", tc.name, out)
+				if !strings.Contains(string(out), tc.wantSub) || !strings.Contains(string(out), "fyr_home") {
+					t.Fatalf("%s: expected fail-closed %q/fyr_home error, got:\n%s", tc.name, tc.wantSub, out)
+				}
+				if logged, _ := os.ReadFile(argvLog); len(logged) != 0 {
+					t.Fatalf("%s: unexpectedly invoked fyr:\n%s", tc.name, logged)
 				}
 			})
-		}
-
-		binDir, workDir := t.TempDir(), t.TempDir()
-		argvLog := filepath.Join(workDir, "fyr-other-argv.log")
-		writeFakeBin(t, binDir, "fyr", `printf '%s\n' "$*" >> "`+argvLog+`"
-if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
-printf '{"ok":true,"landCommit":"abc1234"}\n'`)
-		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
-			"plan_id":    "PLAN-otheruser",
-			"phase_name": "Wave 1",
-			"slices":     sliceOne,
-			"exec_cli":   true,
-			"fyr_home":   "~root/sub",
-		}, workflowExecOpts{
-			workDir: workDir, pathPrefix: binDir, homeDir: t.TempDir(),
-			rawMocks: map[string]any{
-				"builder:slice-a": map[string]any{
-					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
-					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
-				},
-			},
-		})
-		if res.Output["status"] != "PASS" {
-			t.Fatalf("status=%v, want PASS (%+v)", res.Output["status"], res.Output)
-		}
-		rawLog, err := os.ReadFile(argvLog)
-		if err != nil {
-			t.Fatalf("read argv log: %v", err)
-		}
-		if !strings.Contains(string(rawLog), "--home=~root/sub") || strings.Contains(string(rawLog), "--home=/root/sub") {
-			t.Fatalf("expected unexpanded --home=~root/sub, got:\n%s", rawLog)
 		}
 	})
 

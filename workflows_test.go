@@ -94,7 +94,7 @@ class _AgentHandle:
             "role": self.type_name,
             "slice_id": slice_id,
             "status": "DONE" if self.type_name == "builder" else "COMPLETE",
-            "verdict": "APPROVE",
+            "verdict": "CLEAR" if self.type_name == "security" else "APPROVE",
             "blocking": False,
             "high_findings": 0,
             "branch": "",
@@ -2474,7 +2474,7 @@ for flag_home in ("-x", "--home=evil", "  --bad"):
     asyncio.run(wf.record_orchestration_run({"exec_cli": True, "fyr_home": flag_home}, {"id": "run-flag"}))
     assert read_log() == "", f"record_orchestration_run invoked fyr for flag-like fyr_home {flag_home!r}: {read_log()!r}"
 
-# 6. Tilde ~/... in fyr_home must expand via os.path.expanduser in both _pick_judge_model and record_orchestration_run.
+# 6. Tilde ~/... in fyr_home must expand via strict validated $HOME in both _pick_judge_model and record_orchestration_run.
 open(pick_resp, "w", encoding="utf-8").write(json.dumps({
     "model": "claude-opus-5-5-high", "reason": "pool ok", "fallback_reason": "", "family": "anthropic",
 }))

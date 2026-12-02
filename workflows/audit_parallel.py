@@ -136,7 +136,7 @@ def _os_ancestor_symlinks():
     return allowed
 
 def _is_realpath_clean(path):
-    if not path or not isinstance(path, str) or any(ch in path for ch in ("\x00", "\r", "\n")):
+    if not path or not isinstance(path, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
         return False
     if not os.path.isabs(path):
         return False
@@ -176,9 +176,12 @@ def _load_workflow_lib():
         if os.path.lexists(cand_lib) and not _is_realpath_clean(cand_lib):
             raise ImportError(f"refusing symlinked workflow library: {cand_lib}")
         candidates.append(cand_lib)
-    inst_dir = os.path.expanduser("~/.gemini/config/workflows")
-    if _is_realpath_clean(inst_dir):
-        candidates.append(os.path.join(os.path.abspath(inst_dir), "fyr_workflow_lib.py"))
+    raw_home = os.environ.get("HOME")
+    home_dir = raw_home.strip() if isinstance(raw_home, str) and not any(ord(c) < 32 or ord(c) == 127 for c in raw_home) else ""
+    if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir):
+        inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows")
+        if _is_realpath_clean(inst_dir):
+            candidates.append(os.path.join(inst_dir, "fyr_workflow_lib.py"))
     for lib_path in candidates:
         if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
             continue
@@ -334,30 +337,39 @@ def _check_home_confinement(state_real, base_home, allow_audit_subdir):
     return True
 
 def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
-    raw = str(raw_state_dir or "").strip()
-    if not raw or any(ch in raw for ch in ("\n", "\r", "\x00")):
-        return ""
-    expanded = os.path.expanduser(raw)
-    if not _is_realpath_clean(expanded):
+    expanded = _wf.expand_home_path(raw_state_dir)
+    if not expanded or not _is_realpath_clean(expanded):
         return ""
     state_abs, state_real = os.path.abspath(expanded), os.path.realpath(expanded)
     if state_abs == os.path.sep or state_real == os.path.sep:
         return ""
-    repo_cands = [p for p in (project_root, cwd) if p and not any(ch in p for ch in ("\n", "\r", "\x00"))]
+    repo_cands = []
+    for p in (project_root, cwd):
+        if not isinstance(p, str) or not p.strip():
+            continue
+        exp_p = _wf.expand_home_path(p)
+        if exp_p is None:
+            if p.strip().startswith("~"):
+                return ""
+            continue
+        repo_cands.append(exp_p)
     if not repo_cands:
         repo_cands = [os.getcwd()]
     repo_bases = []
     for base in repo_cands:
-        b_real = os.path.realpath(os.path.expanduser(base))
+        b_real = os.path.realpath(base)
         repo_bases.append(b_real)
         gtop = _detect_git_top(b_real) if os.path.isdir(b_real) else ""
         if gtop:
             repo_bases.append(gtop)
     if any(_is_within(state_real, b) or _is_within(b, state_real) for b in repo_bases):
         return ""
-    real_home = os.path.realpath(os.path.expanduser("~"))
+    home_env = _wf.expand_home_path("~")
+    if not home_env:
+        return ""
+    real_home = os.path.realpath(home_env)
     exp_h = str(explicit_home_raw or "").strip()
-    if exp_h and any(ch in exp_h for ch in ("\n", "\r", "\x00")):
+    if exp_h and (exp_h.startswith("~") or any(ord(ch) < 32 or ord(ch) == 127 for ch in exp_h)):
         return ""
     home_resolved = os.path.realpath(exp_h) if exp_h else real_home
     if not _check_home_confinement(state_real, home_resolved, allow_audit_subdir=True):
@@ -370,11 +382,8 @@ def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
 
 def _resolve_headless_cwd(raw_cwd, raw_project_root):
     for raw in (raw_project_root, raw_cwd):
-        s = str(raw or "").strip()
-        if not s or any(ch in s for ch in ("\n", "\r", "\x00")):
-            continue
-        expanded = os.path.expanduser(s)
-        if os.path.isdir(expanded):
+        expanded = _wf.expand_home_path(raw)
+        if expanded and os.path.isdir(expanded):
             return os.path.abspath(expanded)
     return None
 
