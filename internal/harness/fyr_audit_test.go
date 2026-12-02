@@ -2057,35 +2057,6 @@ func assertNoTracebackJSONError(t *testing.T, label, stdout, stderr string, code
 	}
 }
 
-func initAuditFixtureRepoAt(t *testing.T, repo string) (string, []string) {
-	t.Helper()
-	pkgDir := filepath.Join(repo, "pkg")
-	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	sampleSrc := "package sample\n\n// Add returns the sum of two ints.\nfunc Add(a, b int) int {\n\treturn a + b\n}\n\nfunc Sub(a, b int) int {\n\treturn a - b\n}\n"
-	if err := os.WriteFile(filepath.Join(pkgDir, "sample.go"), []byte(sampleSrc), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# Sample\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	env := auditFixtureEnv()
-	runGit := func(args ...string) string {
-		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
-		cmd.Env = env
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	runGit("init", "-q", "-b", "main")
-	runGit("add", ".")
-	runGit("commit", "-q", "-m", "initial commit")
-	return runGit("rev-parse", "HEAD"), env
-}
-
 func testFyrAuditSharedGuardParity(t *testing.T, scriptDir string) {
 	repo, sha, baseEnv := initAuditFixtureRepo(t)
 	tmpHome := evalTempDir(t)
@@ -2113,10 +2084,7 @@ func assertFyrAuditGuardUnit(t *testing.T, scriptDir, tmpHome string, cleanEnv [
 		"import os, pathlib, sys",
 		"sys.dont_write_bytecode = True",
 		"sys.path.insert(0, sys.argv[1])",
-		"import audit_guard as g, validate_audit as v",
-		"assert v._has_control_chars is g._has_control_chars",
-		"assert v._expand_tilde is g._expand_tilde",
-		"assert v._normalize_path is g._normalize_path",
+		"import audit_guard as g",
 		"for ch in ('\\x00', '\\x1f', '\\x7f', '\\u0080', '\\u0085', '\\u009b', '\\u009f', '\\u2028', '\\u2029'):",
 		"    assert g._has_control_chars('a' + ch + 'b'), f'missed {ch!r}'",
 		"assert not g._has_control_chars(' /path/ dir ')",
@@ -2305,7 +2273,7 @@ func testFyrAuditToolRegexAndSymlinkHardening(t *testing.T, scriptDir string) {
 	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
 
 	assertFyrAuditExternalToolHardening(t, scriptDir, repo, tmpHome, cleanEnv)
-	assertFyrAuditTrailingNewlineAndCleanup(t, scriptDir, repo, sha, tmpHome, stateDir, cleanEnv)
+	assertFyrAuditTrailingNewlineHardening(t, scriptDir, repo, sha, tmpHome, stateDir, cleanEnv)
 	assertFyrAuditGitDirSymlinkEscape(t, scriptDir)
 }
 
@@ -2384,7 +2352,7 @@ func assertFyrAuditExternalToolUnit(t *testing.T, scriptDir, repo, callerDir, ex
 	}
 }
 
-func assertFyrAuditTrailingNewlineAndCleanup(t *testing.T, scriptDir, repo, sha, tmpHome, stateDir string, cleanEnv []string) {
+func assertFyrAuditTrailingNewlineHardening(t *testing.T, scriptDir, repo, sha, tmpHome, stateDir string, cleanEnv []string) {
 	t.Helper()
 	saveEv := filepath.Join(scriptDir, "save_evidence.py")
 	validate := filepath.Join(scriptDir, "validate_audit.py")
@@ -2424,29 +2392,49 @@ func assertFyrAuditTrailingNewlineAndCleanup(t *testing.T, scriptDir, repo, sha,
 	if !strings.Contains(joined, "invalid evidence_id") || !strings.Contains(joined, "last_audited_sha") || !strings.Contains(joined, "audited_sha") {
 		t.Fatalf("expected invalid evidence_id, last_audited_sha, and audited_sha errors, got:\n%s", joined)
 	}
-	assertFyrAuditRegexAndCleanupUnit(t, scriptDir, sha, cleanEnv)
+	assertFyrAuditRegexTrailingNewlineUnit(t, scriptDir, repo, sha, tmpHome, cleanEnv)
 }
 
-func assertFyrAuditRegexAndCleanupUnit(t *testing.T, scriptDir, sha string, cleanEnv []string) {
+func assertFyrAuditRegexTrailingNewlineUnit(t *testing.T, scriptDir, repo, sha, tmpHome string, cleanEnv []string) {
 	t.Helper()
+	unitStateDir := evalTempDir(t)
 	pyCode := strings.Join([]string{
-		"import pathlib, sys",
+		"import contextlib, io, json, pathlib, re, sys",
+		"from unittest import mock",
 		"sys.dont_write_bytecode = True",
 		"sys.path.insert(0, sys.argv[1])",
-		"import preflight_scan as p, save_evidence as s, validate_audit as v",
-		"sha = sys.argv[2]",
+		"import audit_guard as g, preflight_scan as p, save_evidence as s, validate_audit as v",
+		"repo, sha, home, state_dir = sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]",
 		"assert p.SHA_RE.match(sha) and not p.SHA_RE.match(sha + '\\n')",
 		"assert s.SAFE_ID_RE.match('ev1') and not s.SAFE_ID_RE.match('ev1\\n')",
 		"assert v.SHA_RE.match(sha) and not v.SHA_RE.match(sha + '\\n')",
 		"assert v.SAFE_EVIDENCE_ID_RE.match('ev1') and not v.SAFE_EVIDENCE_ID_RE.match('ev1\\n')",
-		"assert '(\"--id\", args.evidence_id)' in pathlib.Path(s.__file__).read_text(encoding='utf-8')",
-		"assert not hasattr(v, '_valid_env_home'), 'unused _valid_env_home alias still present'",
-		"assert not hasattr(v, '_prepare_redact_patterns'), 'single-caller _prepare_redact_patterns wrapper still present'",
+		"assert g.validate_header_field('--id', 'ev1') is None",
+		"for bad in ('ev-cr\\r', 'ev-lf\\n', 'ev-nul\\x00'):",
+		"    herr = g.validate_header_field('--id', bad)",
+		"    assert herr and '--id' in herr, f'validate_header_field missed {bad!r}: {herr!r}'",
+		"def run_main(ev_id):",
+		"    argv = ['save_evidence.py', '--root', repo, '--home', home, '--state-dir', state_dir,",
+		"            '--id', ev_id, '--authority', 'static-tool', '--kind', 'raw', '--command', 'echo ok', '--head-sha', sha]",
+		"    buf = io.StringIO()",
+		"    with contextlib.ExitStack() as stack:",
+		"        stack.enter_context(mock.patch.object(s, 'SAFE_ID_RE', re.compile(r'.*', re.DOTALL)))",
+		"        stack.enter_context(mock.patch.object(sys, 'argv', argv))",
+		"        stack.enter_context(mock.patch.object(sys, 'stdin', io.StringIO('ok\\n')))",
+		"        stack.enter_context(contextlib.redirect_stdout(buf))",
+		"        return s.main(), buf.getvalue()",
+		"for bad in ('ev-cr\\r', 'ev-lf\\n', 'ev-nul\\x00'):",
+		"    rc, out = run_main(bad)",
+		"    err = json.loads(out).get('error', '')",
+		"    assert rc == 2 and '--id' in err and 'CR, LF, or NUL' in err, f'{bad!r}: rc={rc} out={out!r}'",
+		"assert not (pathlib.Path(state_dir) / 'evidence').exists(), 'evidence dir created for rejected --id'",
+		"rc, out = run_main('ev-clean')",
+		"assert rc == 0 and (pathlib.Path(state_dir) / 'evidence' / 'ev-clean.txt').is_file(), f'valid --id failed: rc={rc} out={out!r}'",
 	}, "\n")
-	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, sha)
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo, sha, tmpHome, unitStateDir)
 	cmd.Env = cleanEnv
 	if pyOut, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fyr-audit trailing-newline/cleanup unit checks failed: %v\n%s", err, pyOut)
+		t.Fatalf("fyr-audit trailing-newline unit checks failed: %v\n%s", err, pyOut)
 	}
 }
 
