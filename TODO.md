@@ -17,6 +17,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Update ADR-542 audit script parity contract for shared audit_guard.py helpers and project-audit Round 5 security parity (PROPOSAL-2026-12-02-1409-dream-project-update-adr-542-audit-script-parity)
+- 2026-12-02 · [project/memory] PreToolUse read_ledger stamps full file range even when bash cat stdout is truncated (PROPOSAL-2026-12-02-1409-dream-project-pretooluse-read-ledger-stamps-full)
+- 2026-12-02 · [harness/skill] skills/fyr-swarm/SKILL.md (eaf01f19…) (PROPOSAL-2026-12-02-1409-dream-harness-skills-fyr-swarm-skill-md-eaf01f19)
+- 2026-12-02 · [harness/procedure] Pass verbatim plan acceptance criteria to fyr land --judge (PROPOSAL-2026-12-02-1409-dream-harness-pass-verbatim-plan-acceptance-crit)
 - 2026-12-02 · [harness/skill] skills/agy-daemon-update/SKILL.md (b7cc6485…) (PROPOSAL-2026-12-02-1202-dream-harness-skills-agy-daemon-update-skill-md)
 - 2026-12-02 · [harness/proposal] draft skills for agy-headless-mode (PROPOSAL-2026-12-02-1202-dream-harness-draft-skills-for-agy-headless-mode)
 - 2026-12-02 · [project/memory] Pin Python workflow AST-extraction and audit test-import invariants (PROPOSAL-2026-12-02-1103-dream-project-pin-python-workflow-ast-extraction)

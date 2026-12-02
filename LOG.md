@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 14:09 · [dream] queued 4 proposals (pass verbatim plan acceptance criteria to fyr land --judge) (PROPOSAL-2026-12-02-1409-dream-harness-pass-verbatim-plan-acceptance-crit)
 - 12:02 · [dream] queued 2 proposals (skills/agy-daemon-update/skill.md (b7cc6485…)) (PROPOSAL-2026-12-02-1202-dream-harness-skills-agy-daemon-update-skill-md)
 - 11:03 · [dream] queued pin python workflow ast-extraction and audit test-import invariants (PROPOSAL-2026-12-02-1103-dream-project-pin-python-workflow-ast-extraction)
 - 10:06 · [dream] queued stage new embedded harness files before running root package tests (PROPOSAL-2026-12-02-1006-dream-project-stage-new-embedded-harness-files-b)
