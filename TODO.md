@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Record Go vs Python ~otheruser divergence in home tilde expansion (PROPOSAL-2026-12-02-2009-dream-project-record-go-vs-python-otheruser-dive)
+- 2026-12-02 · [harness/procedure] Prime preflight shard briefs with resolved standards paths and batched wc -l ranged reads (PROPOSAL-2026-12-02-2009-dream-harness-prime-preflight-shard-briefs-with)
 - 2026-12-02 · [project/memory] Keep shell tokenizer, line-continuation, and quoting rules synchronized across internal/hooks/guard and internal/readledger (PROPOSAL-2026-12-02-1902-dream-project-keep-shell-tokenizer-line-continua)
 - 2026-12-02 · [project/memory] Distinguish LossyPipe from MeasureOnly in internal/readledger pipeline evaluation (PROPOSAL-2026-12-02-1902-dream-project-distinguish-lossypipe-from-measure)
 - 2026-12-02 · [harness/procedure] Add shell-guard parser bypass and Python tool-path/regex-anchor checks to security-checklist.md (PROPOSAL-2026-12-02-1902-dream-harness-add-shell-guard-parser-bypass-and)

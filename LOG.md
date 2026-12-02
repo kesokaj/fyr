@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 20:09 · [dream] queued 2 proposals (prime preflight shard briefs with resolved standards paths and batched wc -l ranged reads) (PROPOSAL-2026-12-02-2009-dream-harness-prime-preflight-shard-briefs-with)
 - 19:02 · [dream] queued 3 proposals (add shell-guard parser bypass and python tool-path/regex-anchor checks to security-checklist.md) (PROPOSAL-2026-12-02-1902-dream-harness-add-shell-guard-parser-bypass-and)
 - 18:06 · [dream] queued 5 proposals (use git grep or fyr search instead of assuming external search binaries in review subagents) (PROPOSAL-2026-12-02-1806-dream-harness-use-git-grep-or-fyr-search-instead)
 - 17:05 · [dream] queued 7 proposals (align preflight shard verdict enums, docs-shard budget, and sharding thresholds) (PROPOSAL-2026-12-02-1705-dream-harness-align-preflight-shard-verdict-enum)
