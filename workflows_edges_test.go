@@ -752,7 +752,7 @@ import ast, os, sys, tempfile
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1])
 body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ("SHARD_FILE_THRESHOLD", "SHARD_BYTE_THRESHOLD") for t in n.targets))]
-ns = {}
+ns = {"__file__": sys.argv[1]}
 exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
 ns["_wf"] = ns["_load_workflow_lib"]()
 assert ns["SHARD_BYTE_THRESHOLD"] == 96 * 1024, f"SHARD_BYTE_THRESHOLD={ns.get('SHARD_BYTE_THRESHOLD')!r}"
@@ -817,7 +817,11 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         os.chdir(old_cwd)
 `
-		if out, err := exec.Command("python3", "-B", "-c", pyHelpers, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+		absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("python3", "-B", "-c", pyHelpers, absPreflight).CombinedOutput(); err != nil {
 			t.Fatalf("helper check failed: %v\n%s", err, out)
 		}
 	})
@@ -853,13 +857,13 @@ import ast, sys
 sys.dont_write_bytecode = True
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1])
-wanted = {"STAGE_SCHEMA", "_VALID_STAGES", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
+wanted = {"STAGE_SCHEMA", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
 body = [
     n for n in tree.body
     if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
     or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
 ]
-ns = {}
+ns = {"__file__": sys.argv[1]}
 exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
 ns["_wf"] = ns["_load_workflow_lib"]()
 
@@ -908,7 +912,11 @@ for stage, status, verdict, raw_ne, want_ne in valid_cases:
 res_blk, err_blk = ns["_validate_stage_result"]({**base, "blocking": True, "not_examined": "skipped auth.go"}, spec)
 assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk) is True
 `
-	if out, err := exec.Command("python3", "-B", "-c", pyValidateCheck, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+	absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("python3", "-B", "-c", pyValidateCheck, absPreflight).CombinedOutput(); err != nil {
 		t.Fatalf("preflight_gate not_examined contract check failed: %v\n%s", err, out)
 	}
 
@@ -2056,13 +2064,13 @@ import ast, sys
 sys.dont_write_bytecode = True
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1])
-wanted = {"STAGE_SCHEMA", "_VALID_STAGES", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
+wanted = {"STAGE_SCHEMA", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
 body = [
     n for n in tree.body
     if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
     or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
 ]
-ns = {}
+ns = {"__file__": sys.argv[1]}
 exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
 ns["_wf"] = ns["_load_workflow_lib"]()
 
@@ -2088,11 +2096,15 @@ for stage, status, verdict in bad_stage_combos:
     assert res is None and err, f"{stage}/{status}/{verdict} should be rejected by _validate_stage_result, got {(res, err)!r}"
     assert ns["_stage_blocked"](payload) is True, f"{stage}/{status}/{verdict} should be blocked by _stage_blocked"
 `
-		if out, err := exec.Command("python3", "-B", "-c", pyPerStageEnum, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+		absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("python3", "-B", "-c", pyPerStageEnum, absPreflight).CombinedOutput(); err != nil {
 			t.Fatalf("preflight_gate per-stage enum check failed: %v\n%s", err, out)
 		}
 
-		// 3. head_sha check at line 458: if scope_text already includes base_sha but NOT head_sha, Resolved SHAs must still be appended.
+		// 3. base_sha/head_sha check: if scope_text already includes base_sha but NOT head_sha, Resolved SHAs must still be appended.
 		repo := initTestGitRange(t, []string{"internal/a/a.go"})
 		revParse := func(ref string) string {
 			cmd := exec.Command("git", "-C", repo, "rev-parse", "--verify", ref+"^{commit}")

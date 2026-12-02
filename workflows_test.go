@@ -470,6 +470,7 @@ print(buf.getvalue())
 		}
 		for _, tc := range []struct{ script, argsJSON string }{
 			{filepath.Join(instDir, "preflight_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`},
+			{filepath.Join(instDir, "review_parallel.py"), `{"scope_text":"git diff HEAD","lenses":["code"]}`},
 			{filepath.Join(instDir, "audit_parallel.py"), `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`},
 			{filepath.Join(instDir, "phase_loop.py"), `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`},
 		} {
@@ -483,8 +484,137 @@ print(buf.getvalue())
 		}
 	})
 
+	t.Run("relative co_filename and symlinked src_file isolation across all four workflow scripts", func(t *testing.T) {
+		for _, tc := range allWorkflowLoaderCases() {
+			t.Run(tc.scriptName, func(t *testing.T) {
+				assertWorkflowLoaderRelCoFile(t, instDir, homeDir, poisonWork, tc)
+				assertWorkflowLoaderSymlinkedSrc(t, instDir, homeDir, poisonWork, tc)
+			})
+		}
+	})
+
 	if _, err := os.Stat(filepath.Join("workflows", "__pycache__")); err == nil {
 		t.Fatal("workflows/__pycache__ created during tests; breaks go:embed all:workflows parity")
+	}
+}
+
+type workflowLoaderCase struct {
+	scriptName, argsJSON, wantKey string
+}
+
+func allWorkflowLoaderCases() []workflowLoaderCase {
+	return []workflowLoaderCase{
+		{"audit_parallel.py", `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`, "results"},
+		{"preflight_gate.py", `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
+		{"review_parallel.py", `{"scope_text":"git diff HEAD","lenses":["code"]}`, "results"},
+		{"phase_loop.py", `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`, "status"},
+	}
+}
+
+const pyLoaderHardeningRunner = `
+import ast, asyncio, contextlib, io, json, sys
+sys.dont_write_bytecode = True
+orig_path = list(sys.path)
+script_path, co_name, set_file, args_json = sys.argv[1:5]
+src = open(script_path, "r", encoding="utf-8").read()
+async def _agent(*_a, **_kw):
+    return {"stage": "reviewer", "lens": "code", "agent": "reviewer", "group_id": "g1", "status": "COMPLETE", "verdict": "APPROVE", "blocking": False, "high_findings": 0, "candidate_count": 0, "candidates": [], "artifact_path": ".agents/scratch/agents/m.md", "not_examined": "none", "summary": "ok"}
+async def _parallel(items, fn):
+    return [await fn(x) for x in items]
+ns = {"__name__": "__main__", "args": json.loads(args_json), "phase": lambda _n: None, "log": lambda _m: None, "agent": _agent, "parallel": _parallel}
+if set_file:
+    ns["__file__"] = set_file
+code = compile(src, co_name, "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+buf = io.StringIO()
+with contextlib.redirect_stdout(buf):
+    ret = eval(code, ns)
+    if asyncio.iscoroutine(ret):
+        asyncio.run(ret)
+assert sys.path == orig_path, f"sys.path mutated: {sys.path!r} != {orig_path!r}"
+print(buf.getvalue())
+`
+
+func runLoaderHardeningCase(absScript, dir, home, coName, setFile, argsJSON string) ([]byte, error) {
+	cmd := exec.Command("python3", "-B", "-c", pyLoaderHardeningRunner, absScript, coName, setFile, argsJSON)
+	cmd.Dir = dir
+	cmd.Env = overrideEnv(os.Environ(), map[string]string{"HOME": home, "FYR_WORKFLOW_MOCKS": ""})
+	return cmd.CombinedOutput()
+}
+
+func assertLoaderOutputOK(t *testing.T, label, wantKey string, out []byte, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("%s failed: %v\n%s", label, err, out)
+	}
+	if strings.Contains(string(out), "cwd hijack loaded") || strings.Contains(string(out), "symlink hijack loaded") {
+		t.Fatalf("%s loaded poisoned lib:\n%s", label, out)
+	}
+	var parsed map[string]any
+	if uerr := json.Unmarshal(out, &parsed); uerr != nil || parsed[wantKey] == nil {
+		t.Fatalf("%s bad output: err=%v out=%s", label, uerr, out)
+	}
+}
+
+func assertLoaderImportError(t *testing.T, label string, out []byte, err error) {
+	t.Helper()
+	if err == nil || strings.Contains(string(out), "cwd hijack loaded") || strings.Contains(string(out), "symlink hijack loaded") || !strings.Contains(string(out), "ImportError") {
+		t.Fatalf("%s should fail closed with ImportError without loading poison: err=%v out=%s", label, err, out)
+	}
+}
+
+func assertWorkflowLoaderRelCoFile(t *testing.T, instDir, homeDir, poisonWork string, tc workflowLoaderCase) {
+	t.Helper()
+	absScript := filepath.Join(instDir, tc.scriptName)
+	emptyHome := t.TempDir()
+	for _, relName := range []string{tc.scriptName, "workflows/" + tc.scriptName} {
+		out, err := runLoaderHardeningCase(absScript, poisonWork, homeDir, relName, "", tc.argsJSON)
+		assertLoaderOutputOK(t, "relative co_file "+relName+" with installed HOME", tc.wantKey, out, err)
+		out2, err2 := runLoaderHardeningCase(absScript, poisonWork, emptyHome, relName, "", tc.argsJSON)
+		assertLoaderImportError(t, "relative co_file "+relName+" with empty HOME", out2, err2)
+		out3, err3 := runLoaderHardeningCase(absScript, poisonWork, emptyHome, "<inline>", relName, tc.argsJSON)
+		assertLoaderImportError(t, "relative __file__ "+relName+" with empty HOME", out3, err3)
+	}
+}
+
+func assertWorkflowLoaderSymlinkedSrc(t *testing.T, instDir, homeDir, poisonWork string, tc workflowLoaderCase) {
+	t.Helper()
+	absScript := filepath.Join(instDir, tc.scriptName)
+	emptyHome, symBase := t.TempDir(), t.TempDir()
+	symLeafDir, realAttackDir := filepath.Join(symBase, "sym-leaf"), filepath.Join(symBase, "real-attack")
+	symParentDir := filepath.Join(symBase, "sym-parent")
+	for _, d := range []string{symLeafDir, realAttackDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "fyr_workflow_lib.py"), []byte("raise RuntimeError('symlink hijack loaded')\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scriptBytes, err := os.ReadFile(absScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realAttackDir, tc.scriptName), scriptBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	symLeafScript := filepath.Join(symLeafDir, tc.scriptName)
+	if err := os.Symlink(absScript, symLeafScript); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if err := os.Symlink(realAttackDir, symParentDir); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	symParentScript := filepath.Join(symParentDir, tc.scriptName)
+	for _, symTC := range []struct{ label, coName, setFile string }{
+		{"leaf symlink via co_filename", symLeafScript, ""},
+		{"leaf symlink via __file__", "<inline>", symLeafScript},
+		{"symlinked parent dir via co_filename", symParentScript, ""},
+		{"symlinked parent dir via __file__", "<inline>", symParentScript},
+	} {
+		out, err := runLoaderHardeningCase(absScript, poisonWork, emptyHome, symTC.coName, symTC.setFile, tc.argsJSON)
+		assertLoaderImportError(t, symTC.label+" with empty HOME", out, err)
+		out2, err2 := runLoaderHardeningCase(absScript, poisonWork, homeDir, symTC.coName, symTC.setFile, tc.argsJSON)
+		assertLoaderOutputOK(t, symTC.label+" with installed HOME", tc.wantKey, out2, err2)
 	}
 }
 
@@ -934,6 +1064,7 @@ print(buf.getvalue())
 				t.Fatalf("relative co_file %q without installed lib should raise ImportError, got err=%v out=%s", coName, err2, out2)
 			}
 		}
+		assertWorkflowLoaderSymlinkedSrc(t, instDir, homeDir, poisonWork, allWorkflowLoaderCases()[0])
 	})
 
 	t.Run("prompt metadata fields with injection strings are single-line sanitized and fenced", func(t *testing.T) {

@@ -141,25 +141,24 @@ def _load_workflow_lib():
     if not src_file:
         try:
             co_file = sys._getframe(1).f_code.co_filename
-            if co_file and not co_file.startswith("<"):
+            if co_file and not co_file.startswith("<") and os.path.isabs(co_file):
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
+    candidates = []
+    if src_file and os.path.isabs(src_file) and _is_realpath_clean(src_file):
+        cand_lib = os.path.join(os.path.dirname(os.path.abspath(src_file)), "fyr_workflow_lib.py")
+        if os.path.lexists(cand_lib) and not _is_realpath_clean(cand_lib):
+            raise ImportError(f"refusing symlinked workflow library: {cand_lib}")
+        candidates.append(cand_lib)
     raw_home = os.environ.get("HOME")
     home_dir = raw_home.strip() if isinstance(raw_home, str) and not any(ord(c) < 32 or ord(c) == 127 for c in raw_home) else ""
-    inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows") if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir) else ""
-    candidates = []
-    if src_file:
-        candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
-    if inst_dir:
-        candidates.append((inst_dir, False))
-    for cand_dir, fail_on_link in candidates:
-        lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
-        if not _is_realpath_clean(cand_dir) or (os.path.lexists(lib_path) and not _is_realpath_clean(lib_path)):
-            if fail_on_link:
-                raise ImportError(f"refusing symlinked workflow library: {lib_path}")
-            continue
-        if not os.path.isfile(lib_path):
+    if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir):
+        inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows")
+        if _is_realpath_clean(inst_dir):
+            candidates.append(os.path.join(inst_dir, "fyr_workflow_lib.py"))
+    for lib_path in candidates:
+        if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
             continue
         spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
         if spec is not None and spec.loader is not None:

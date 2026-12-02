@@ -10,7 +10,11 @@ _MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
 _FORBIDDEN_TRAIL_PATH = ".agents/trail.jsonl"
-_BLOCKING_VERDICTS = frozenset({"REQUEST_CHANGES", "FINDINGS", "FAIL", "BLOCKED"})
+_PASSING_AUDIT_VERDICTS = {
+    "reviewer": frozenset({"APPROVE", "APPROVE_WITH_NITS"}),
+    "security": frozenset({"CLEAR"}),
+    "verifier": frozenset({"PASS"}),
+}
 
 BUILDER_SCHEMA = {
     "type": "object",
@@ -78,25 +82,24 @@ def _load_workflow_lib():
     if not src_file:
         try:
             co_file = sys._getframe(1).f_code.co_filename
-            if co_file and not co_file.startswith("<"):
+            if co_file and not co_file.startswith("<") and os.path.isabs(co_file):
                 src_file = co_file
         except (AttributeError, ValueError):
             src_file = ""
+    candidates = []
+    if src_file and os.path.isabs(src_file) and _is_realpath_clean(src_file):
+        cand_lib = os.path.join(os.path.dirname(os.path.abspath(src_file)), "fyr_workflow_lib.py")
+        if os.path.lexists(cand_lib) and not _is_realpath_clean(cand_lib):
+            raise ImportError(f"refusing symlinked workflow library: {cand_lib}")
+        candidates.append(cand_lib)
     raw_home = os.environ.get("HOME")
     home_dir = raw_home.strip() if isinstance(raw_home, str) and not any(ord(c) < 32 or ord(c) == 127 for c in raw_home) else ""
-    inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows") if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir) else ""
-    candidates = []
-    if src_file:
-        candidates.append((os.path.dirname(os.path.abspath(src_file)), True))
-    if inst_dir:
-        candidates.append((inst_dir, False))
-    for cand_dir, fail_on_link in candidates:
-        lib_path = os.path.join(cand_dir, "fyr_workflow_lib.py")
-        if not _is_realpath_clean(cand_dir) or (os.path.lexists(lib_path) and not _is_realpath_clean(lib_path)):
-            if fail_on_link:
-                raise ImportError(f"refusing symlinked workflow library: {lib_path}")
-            continue
-        if not os.path.isfile(lib_path):
+    if home_dir and not home_dir.startswith("-") and os.path.isabs(home_dir):
+        inst_dir = os.path.join(os.path.abspath(home_dir), ".gemini", "config", "workflows")
+        if _is_realpath_clean(inst_dir):
+            candidates.append(os.path.join(inst_dir, "fyr_workflow_lib.py"))
+    for lib_path in candidates:
+        if not _is_realpath_clean(lib_path) or not os.path.isfile(lib_path):
             continue
         spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
         if spec is not None and spec.loader is not None:
@@ -566,13 +569,37 @@ async def _run_fyr_verify(cfg):
     parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json"], cfg)
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
 
+def _safe_err_reason(exc):
+    raw = str(exc) or type(exc).__name__
+    redact_fn = getattr(_wf, "redact_text", None)
+    if callable(redact_fn):
+        raw = redact_fn(raw)
+    no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(raw))
+    clean = " ".join(no_ctrl.split()).strip()
+    return clean[:500] if clean else type(exc).__name__
+
 async def _run_audit(spec):
     rk = spec["role_kind"]
-    if rk == "reviewer":
-        return await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="pro")
-    if rk == "security":
-        return await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="security", workspace="inherit", model="pro")
-    return await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="pro")
+    try:
+        if rk == "reviewer":
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="pro")
+        elif rk == "security":
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="security", workspace="inherit", model="pro")
+        else:
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="pro")
+    except Exception as exc:
+        reason = _safe_err_reason(exc)
+        msg = f"{rk} agent raised: {reason}"
+        log_fn = globals().get("log")
+        if callable(log_fn):
+            log_fn(f"[{rk}] {msg}; failing closed")
+        return {"role": rk, "verdict": "BLOCKED", "blocking": True, "findings": [msg], "artifact_path": "", "summary": msg}
+    if isinstance(res, dict):
+        res_role = str(res.get("role") or "").strip().lower()
+        if res_role and res_role != rk:
+            msg = f"role mismatch: expected {rk}, got {res_role}"
+            return {"role": rk, "verdict": "BLOCKED", "blocking": True, "findings": [msg], "artifact_path": "", "summary": msg}
+    return res
 
 def _extract_gate_defects(gate_res):
     lease_hits, other_findings, sources = [], [], []
@@ -595,12 +622,31 @@ def _extract_gate_defects(gate_res):
 
 def _extract_audit_defects(audit_results):
     findings, sources = [], []
-    for res in audit_results:
-        role, verdict = str(res.get("role", "audit")).strip().lower(), str(res.get("verdict", "")).strip().upper()
-        if bool(res.get("blocking")) or verdict in _BLOCKING_VERDICTS:
-            sources.append(role)
-            items = [str(it).strip() for it in (res.get("findings") or []) if str(it).strip()]
-            findings.extend([f"[{role}] {it}" for it in items] or [f"[{role}] {verdict}: {str(res.get('summary', 'blocking audit')).strip()}"])
+    for res in audit_results or []:
+        if not isinstance(res, dict):
+            sources.append("audit")
+            findings.append(f"[audit] invalid non-object audit result ({type(res).__name__})")
+            continue
+        role = str(res.get("role") or "").strip().lower()
+        verdict = re.sub(r"[\s-]+", "_", str(res.get("verdict") or "").strip().upper())
+        allowed = _PASSING_AUDIT_VERDICTS.get(role)
+        if allowed is not None and verdict in allowed and not bool(res.get("blocking")):
+            continue
+        role_label = role or "audit"
+        sources.append(role_label)
+        raw_items = res.get("findings")
+        items = [str(it).strip() for it in (raw_items if isinstance(raw_items, list) else []) if str(it).strip()]
+        if items:
+            findings.extend(f"[{role_label}] {it}" for it in items)
+            continue
+        summary = str(res.get("summary") or "").strip()
+        if allowed is None:
+            reason = f"unknown audit role {role!r}"
+        elif verdict not in allowed:
+            reason = f"invalid verdict {verdict or 'EMPTY'!r} for {role_label}"
+        else:
+            reason = verdict
+        findings.append(f"[{role_label}] {reason}: {summary}" if summary else f"[{role_label}] {reason}: blocking audit")
     return findings, sources
 
 def _slice_res(s, status, branch, commit, rounds_run, packets, reason=""):
@@ -655,7 +701,14 @@ async def _run_slice(s, cfg):
         turn_prompt = _builder_round1_prompt(s)
         for round_num in range(1, cfg["max_rounds"] + 1):
             rounds_run = round_num
-            b_res = await worker(turn_prompt, BUILDER_SCHEMA)
+            try:
+                b_res = await worker(turn_prompt, BUILDER_SCHEMA)
+            except Exception as exc:
+                reason = _safe_err_reason(exc)
+                log_fn = globals().get("log")
+                if callable(log_fn):
+                    log_fn(f"[{s['id']}] builder raised ({reason}); escalating")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder agent raised: {reason}")
             if not isinstance(b_res, dict):
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "builder returned non-object result")
             b_status, raw_branch = str(b_res.get("status", "")).strip().upper(), b_res.get("branch")

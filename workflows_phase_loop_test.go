@@ -589,7 +589,11 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         os.chdir(old_cwd)
 `
-		if out, err := exec.Command("python3", "-B", "-c", pyHelperCheck, "workflows/phase_loop.py").CombinedOutput(); err != nil {
+		absPhase, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("python3", "-B", "-c", pyHelperCheck, absPhase).CombinedOutput(); err != nil {
 			t.Fatalf("helper fail-closed check failed: %v\n%s", err, out)
 		}
 	})
@@ -815,8 +819,10 @@ printf '{"ok":true,"landCommit":"pwn"}\n'`)
 			t.Skip("python3 not installed")
 		}
 		extBinDir := t.TempDir()
-		envDump := filepath.Join(t.TempDir(), "fyr.env.json")
-		writeFakeBin(t, extBinDir, "fyr", `"`+pyBin+`" -B -c 'import json, os, sys; open(sys.argv[1], "w", encoding="utf-8").write(json.dumps(dict(os.environ)))' "`+envDump+`"
+		envDump := filepath.Join(t.TempDir(), "fyr.env.jsonl")
+		writeFakeBin(t, extBinDir, "fyr", `"`+pyBin+`" -B -c 'import json, os, sys
+with open(sys.argv[1], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": sys.argv[2:], "env": dict(os.environ)}) + "\n")' "`+envDump+`" "$@"
 if [ "$1" = "metrics" ]; then cat > /dev/null; exit 0; fi
 printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		const metaVal = "cmd GIT_DIR=/tmp/x\nGIT_WORK_TREE=/tmp/y"
@@ -847,15 +853,32 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		if err != nil {
 			t.Fatalf("read envDump: %v", err)
 		}
-		var envMap map[string]string
-		if err := json.Unmarshal(rawEnv, &envMap); err != nil {
-			t.Fatalf("decode envDump JSON: %v\n%s", err, rawEnv)
+		type fyrEnvRecord struct {
+			Argv []string          `json:"argv"`
+			Env  map[string]string `json:"env"`
 		}
-		if gotMeta := envMap["ANTIGRAVITY_SOURCE_METADATA"]; gotMeta != metaVal {
-			t.Fatalf("ANTIGRAVITY_SOURCE_METADATA = %q, want %q", gotMeta, metaVal)
+		seenSubcmds := make(map[string]int)
+		for i, ln := range strings.Split(strings.TrimSpace(string(rawEnv)), "\n") {
+			var rec fyrEnvRecord
+			if err := json.Unmarshal([]byte(ln), &rec); err != nil {
+				t.Fatalf("decode envDump line %d JSON: %v\n%s", i+1, err, ln)
+			}
+			if len(rec.Argv) == 0 {
+				t.Fatalf("envDump line %d missing argv: %s", i+1, ln)
+			}
+			subcmd := rec.Argv[0]
+			seenSubcmds[subcmd]++
+			if gotMeta := rec.Env["ANTIGRAVITY_SOURCE_METADATA"]; gotMeta != metaVal {
+				t.Fatalf("%s invocation: ANTIGRAVITY_SOURCE_METADATA = %q, want %q", subcmd, gotMeta, metaVal)
+			}
+			if errs := validateHeadlessGitEnv(rec.Env); len(errs) != 0 {
+				t.Fatalf("%s invocation: phase_loop env validation failed: %v (env=%+v)", subcmd, errs, rec.Env)
+			}
 		}
-		if errs := validateHeadlessGitEnv(envMap); len(errs) != 0 {
-			t.Fatalf("phase_loop env validation failed: %v (env=%+v)", errs, envMap)
+		for _, wantSubcmd := range []string{"gate", "land", "verify", "metrics"} {
+			if seenSubcmds[wantSubcmd] == 0 {
+				t.Fatalf("expected %q invocation in envDump, saw %+v", wantSubcmd, seenSubcmds)
+			}
 		}
 		// Must-fail self-check: exact key inspection rejects a real GIT_DIR key leak while allowing multiline metadata.
 		leaked := map[string]string{
@@ -884,4 +907,222 @@ func validateHeadlessGitEnv(envMap map[string]string) []string {
 		errs = append(errs, "missing GIT_NO_LAZY_FETCH=1")
 	}
 	return errs
+}
+
+func TestWorkflowScriptsPhaseLoopAuditAndWorkerFailClosed(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	twoSlices := func() []map[string]any {
+		return []map[string]any{
+			{"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+			{"id": "slice-b", "goal": "Add beta", "files": []string{"internal/beta/*.go"}, "branch": "work/slice-b"},
+		}
+	}
+
+	t.Run("_run_audit exception fails closed, preserves sibling audits, and records telemetry", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "audit-exc-rec.json")
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "`+recPath+`"; exit 0; fi
+if [ "$1" = "gate" ]; then printf '{"ok":true,"findings":[]}\n'; exit 0; fi
+echo "unexpected fyr $*" >&2; exit 99`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-audit-exc", "phase_name": "Wave 1", "slices": twoSlices()[:1],
+			"exec_cli": true, "max_rounds": 1, "run_reviewer": true, "run_security": true,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"reviewer":        map[string]any{"__raise__": "reviewer crashed\nwith newline\x00tail"},
+				"security":        map[string]any{"role": "security", "verdict": "CLEAR", "blocking": false, "summary": "clean"},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status=%v, want ESCALATE (%+v)", res.Output["status"], res.Output)
+		}
+		var sawRev, sawSec bool
+		for _, c := range res.Calls {
+			if c.TypeName == "reviewer" {
+				sawRev = true
+			}
+			if c.TypeName == "security" {
+				sawSec = true
+			}
+		}
+		if !sawRev || !sawSec {
+			t.Fatalf("expected both reviewer and sibling security audit calls, got %+v", res.Calls)
+		}
+		slicesOut, _ := res.Output["slices"].([]any)
+		if len(slicesOut) != 1 {
+			t.Fatalf("expected 1 slice result, got %+v", slicesOut)
+		}
+		s0, _ := slicesOut[0].(map[string]any)
+		pkts, _ := s0["defect_packets"].([]any)
+		if len(pkts) != 1 {
+			t.Fatalf("expected 1 defect packet from audit exception, got %+v", s0)
+		}
+		pkt0, _ := pkts[0].(map[string]any)
+		finds, _ := pkt0["findings"].([]any)
+		if len(finds) == 0 {
+			t.Fatalf("expected non-empty defect findings, got %+v", pkt0)
+		}
+		f0, _ := finds[0].(string)
+		if !strings.Contains(f0, "[reviewer]") || !strings.Contains(f0, "reviewer crashed with newline tail") || strings.ContainsAny(f0, "\n\r\x00") {
+			t.Fatalf("expected single-line sanitized reviewer exception finding, got %q", f0)
+		}
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatalf("expected metrics record-run on audit exception: %v", err)
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != "ESCALATE" {
+			t.Fatalf("unexpected telemetry record: err=%v rec=%+v", err, rec)
+		}
+	})
+
+	t.Run("_run_slice worker exception preserves sibling slice outcome and records telemetry", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "worker-exc-rec.json")
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "`+recPath+`"; exit 0; fi
+if [ "$1" = "gate" ]; then printf '{"ok":true,"findings":[]}\n'; exit 0; fi
+echo "unexpected fyr $*" >&2; exit 99`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-worker-exc", "phase_name": "Wave 1", "slices": twoSlices(),
+			"exec_cli": true, "max_rounds": 2,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"__raise__": "builder crashed\r\nsecond line"},
+				"builder:slice-b": map[string]any{"status": "DONE", "branch": "work/slice-b", "commit": "222bbbb", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status=%v, want ESCALATE (%+v)", res.Output["status"], res.Output)
+		}
+		if landed, _ := res.Output["landed"].([]any); len(landed) != 0 {
+			t.Fatalf("expected zero landed slices when land_partial=false, got %+v", landed)
+		}
+		slicesOut, _ := res.Output["slices"].([]any)
+		if len(slicesOut) != 2 {
+			t.Fatalf("expected 2 slice results, got %+v", slicesOut)
+		}
+		sA, _ := slicesOut[0].(map[string]any)
+		sB, _ := slicesOut[1].(map[string]any)
+		reasonA, _ := sA["escalation_reason"].(string)
+		if sA["status"] != "ESCALATE" || !strings.Contains(reasonA, "builder crashed second line") || strings.ContainsAny(reasonA, "\n\r\x00") {
+			t.Fatalf("unexpected failed slice-a result: %+v", sA)
+		}
+		if sB["status"] != "PASS" || sB["commit"] != "222bbbb" {
+			t.Fatalf("sibling slice-b should complete with PASS, got %+v", sB)
+		}
+		rawRec, err := os.ReadFile(recPath)
+		if err != nil {
+			t.Fatalf("expected metrics record-run on worker exception: %v", err)
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != "ESCALATE" || int(rec["units"].(float64)) != 2 {
+			t.Fatalf("unexpected telemetry record: err=%v rec=%+v", err, rec)
+		}
+	})
+
+	t.Run("_extract_audit_defects and _run_audit allowlist and non-dict unit + end-to-end checks", func(t *testing.T) {
+		absPhase, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyAuditUnit = `
+import ast, asyncio, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+extract = ns["_extract_audit_defects"]
+
+# Allowlisted per-role verdicts with blocking=False must pass.
+ok_cases = [
+    {"role": "reviewer", "verdict": "APPROVE", "blocking": False},
+    {"role": "reviewer", "verdict": "APPROVE_WITH_NITS", "blocking": False},
+    {"role": "reviewer", "verdict": "approve-with-nits", "blocking": False},
+    {"role": "reviewer", "verdict": " approve with nits ", "blocking": False},
+    {"role": "security", "verdict": "CLEAR", "blocking": False},
+    {"role": "security", "verdict": " clear ", "blocking": False},
+    {"role": "verifier", "verdict": "PASS", "blocking": False},
+    {"role": "verifier", "verdict": "pass", "blocking": False},
+]
+f_all, s_all = extract(ok_cases)
+assert f_all == [] and s_all == [], f"valid passing cases must not block: f={f_all!r} s={s_all!r}"
+
+# Must-fail: non-dict entries, empty/unknown verdicts, cross-role verdicts, unknown roles, blocking=True, malformed findings.
+bad_cases = [
+    ("none", None),
+    ("str", "APPROVE"),
+    ("int", 42),
+    ("list", ["APPROVE"]),
+    ("empty_verdict", {"role": "reviewer", "verdict": "", "blocking": False}),
+    ("missing_verdict", {"role": "security", "blocking": False}),
+    ("unknown_verdict", {"role": "reviewer", "verdict": "LGTM", "blocking": False}),
+    ("sec_approve", {"role": "security", "verdict": "APPROVE", "blocking": False}),
+    ("sec_nits", {"role": "security", "verdict": "APPROVE_WITH_NITS", "blocking": False}),
+    ("sec_pass", {"role": "security", "verdict": "PASS", "blocking": False}),
+    ("rev_clear", {"role": "reviewer", "verdict": "CLEAR", "blocking": False}),
+    ("rev_pass", {"role": "reviewer", "verdict": "PASS", "blocking": False}),
+    ("ver_approve", {"role": "verifier", "verdict": "APPROVE", "blocking": False}),
+    ("ver_clear", {"role": "verifier", "verdict": "CLEAR", "blocking": False}),
+    ("empty_role", {"role": "", "verdict": "APPROVE", "blocking": False}),
+    ("unknown_role", {"role": "explorer", "verdict": "PASS", "blocking": False}),
+    ("blocking_true_with_approve", {"role": "reviewer", "verdict": "APPROVE", "blocking": True, "summary": "forced block"}),
+    ("blocking_request_changes", {"role": "reviewer", "verdict": "REQUEST_CHANGES", "blocking": False, "findings": ["fix x"]}),
+    ("non_list_findings", {"role": "reviewer", "verdict": "BLOCKED", "blocking": True, "findings": 123, "summary": "bad findings field"}),
+]
+for label, entry in bad_cases:
+    f, s = extract([entry])
+    assert f and s, f"{label}: must fail closed as blocking defect, got f={f!r} s={s!r}"
+
+# Direct _run_audit exception returns fail-closed blocking dict with single-line safety.
+async def boom_agent(*_a, **_kw):
+    raise RuntimeError("boom\r\nline2\x00tail")
+ns["agent"] = boom_agent
+for rk in ("reviewer", "security", "verifier"):
+    res = asyncio.run(ns["_run_audit"]({"role_kind": rk, "role": rk.title(), "prompt": "p"}))
+    assert isinstance(res, dict) and res["role"] == rk and res["verdict"] == "BLOCKED" and res["blocking"] is True, res
+    assert res["artifact_path"] == "" and res["findings"] and "boom line2 tail" in res["summary"], res
+    assert not any(ch in res["summary"] for ch in ("\n", "\r", "\x00")), res
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyAuditUnit, absPhase).CombinedOutput(); err != nil {
+			t.Fatalf("phase_loop audit allowlist/_run_audit unit check failed: %v\n%s", err, out)
+		}
+
+		// End-to-end: cross-role verdict and non-dict audit return ESCALATE; valid per-role verdicts PASS.
+		for _, tc := range []struct {
+			name     string
+			secMock  map[string]any
+			verMock  map[string]any
+			wantStat string
+		}{
+			{"cross-role security APPROVE escalates", map[string]any{"role": "security", "verdict": "APPROVE", "blocking": false, "summary": "wrong enum"}, map[string]any{"role": "verifier", "verdict": "PASS", "blocking": false}, "ESCALATE"},
+			{"spoofed role mismatch security claiming reviewer APPROVE escalates", map[string]any{"role": "reviewer", "verdict": "APPROVE", "blocking": false, "summary": "spoofed role"}, map[string]any{"role": "verifier", "verdict": "PASS", "blocking": false}, "ESCALATE"},
+			{"non-dict security result escalates", map[string]any{"__raw__": "not-an-object"}, map[string]any{"role": "verifier", "verdict": "PASS", "blocking": false}, "ESCALATE"},
+			{"valid security CLEAR and verifier PASS succeeds", map[string]any{"role": "security", "verdict": "CLEAR", "blocking": false, "summary": "ok"}, map[string]any{"role": "verifier", "verdict": "PASS", "blocking": false, "summary": "ok"}, "PASS"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"phase_name": "Wave 1", "slices": twoSlices()[:1],
+					"max_rounds": 1, "run_security": true, "run_verifier": true,
+				}, workflowExecOpts{
+					rawMocks: map[string]any{
+						"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+						"security":        tc.secMock,
+						"verifier":        tc.verMock,
+					},
+				})
+				if res.Output["status"] != tc.wantStat {
+					t.Fatalf("%s: status=%v, want %s (%+v)", tc.name, res.Output["status"], tc.wantStat, res.Output)
+				}
+			})
+		}
+	})
 }
