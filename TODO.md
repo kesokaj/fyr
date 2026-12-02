@@ -17,6 +17,13 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [harness/procedure] Sync parallel security brief and resolve security-checklist.md via installed path (PROPOSAL-2026-12-02-1705-dream-harness-sync-parallel-security-brief-and-r)
+- 2026-12-02 · [harness/skill] skills/review-standards/references/go-review.md (4512e345…) (PROPOSAL-2026-12-02-1705-dream-harness-skills-review-standards-references)
+- 2026-12-02 · [harness/skill] skills/fyr-preflight/references/verification-and-gates.md (d6b5881a…) (PROPOSAL-2026-12-02-1705-dream-harness-skills-fyr-preflight-references-ve)
+- 2026-12-02 · [harness/procedure] Require runtime non-constant construction for Go synthetic test credentials (PROPOSAL-2026-12-02-1705-dream-harness-require-runtime-non-constant-const)
+- 2026-12-02 · [harness/procedure] Require explicit lightweight --tier flag in fyr-swarm large-diff judge-model guidance (PROPOSAL-2026-12-02-1705-dream-harness-require-explicit-lightweight-tier)
+- 2026-12-02 · [harness/procedure] Path-scope diffs and use git grep in budgeted review shards (PROPOSAL-2026-12-02-1705-dream-harness-path-scope-diffs-and-use-git-grep)
+- 2026-12-02 · [harness/procedure] Align preflight shard verdict enums, docs-shard budget, and sharding thresholds (PROPOSAL-2026-12-02-1705-dream-harness-align-preflight-shard-verdict-enum)
 - 2026-12-02 · [harness/skill] skills/fyr-review/references/lens-briefs.md (74a1aa05…) (PROPOSAL-2026-12-02-1609-dream-harness-skills-fyr-review-references-lens)
 - 2026-12-02 · [harness/procedure] Default review and security subagents to git grep for repo symbol lookups (PROPOSAL-2026-12-02-1609-dream-harness-default-review-and-security-subage)
 - 2026-12-02 · [project/rule] Handle cross-language Go-Python and subprocess script pairs in hidden_coupling (PROPOSAL-2026-12-02-1503-dream-project-handle-cross-language-go-python-an)
