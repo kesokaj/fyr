@@ -353,7 +353,7 @@ func TestParseBashFileReadsNewlinesPrefixesAndReadOnlyPipes(t *testing.T) {
 		{"heredoc body ignored while following read is tracked", "cat <<'EOF'\ncat fake_inside_heredoc.go\nEOF\nhead -n 30 real.go", []BashFileRead{{Tool: "head", Path: "real.go", StartLine: 1, EndLine: 30}}},
 		{"comments and backslash line continuation", "# inspect file\nexport PATH=\"$HOME/.local/bin:$PATH\"\ncat \\\n  foo.go | sed -n '10,40p'", []BashFileRead{{Tool: "cat", Path: "foo.go", StartLine: 10, EndLine: 40}}},
 		{"quoted newline stays inside argument", "echo \"line1\ncat fake.go\"\ncat real.go", []BashFileRead{{Tool: "cat", Path: "real.go", StartLine: 1}}},
-		{"multi-command read-only sed scripts pass", "nl -ba a.go | sed -n '10p;20,30p'\ncat b.go | sed -n '1,50{=;p}'", []BashFileRead{{Tool: "nl", Path: "a.go", StartLine: 1}, {Tool: "cat", Path: "b.go", StartLine: 1}}},
+		{"multi-command read-only sed scripts pass", "nl -ba a.go | sed -n '10p;20,30p'\ncat b.go | sed -n '1,50{=;p}'", []BashFileRead{{Tool: "nl", Path: "a.go", StartLine: 1, LossyPipe: true}, {Tool: "cat", Path: "b.go", StartLine: 1, LossyPipe: true}}},
 		{"absolute read still tracked after unparseable cd", "cd \"$REPO\"\ncat /abs/a.go\ncat rel.go\ncd sub 2>/dev/null\ncat /abs/b.go", []BashFileRead{{Tool: "cat", Path: "/abs/a.go", StartLine: 1}, {Tool: "cat", Path: "/abs/b.go", StartLine: 1}}},
 	}
 	for _, tc := range cases {
@@ -627,6 +627,108 @@ func TestReadLedgerFilesCleanOfSecretPatterns(t *testing.T) {
 			if redact.Redact(line) != line {
 				t.Errorf("%s:%d matches gate secret pattern", name, i+1)
 			}
+		}
+	}
+}
+
+func TestShellTokenizerLineContinuationsAndAnsiCQuote(t *testing.T) {
+	t.Parallel()
+	tokCases := []struct {
+		name string
+		in   string
+		want []string
+	}{
+		{"unquoted_lf_midword", "ca\\\nt a.go", []string{"cat", "a.go"}},
+		{"unquoted_lf_between", "cmd \\\narg .", []string{"cmd", "arg", "."}},
+		{"unquoted_lf_spaces_both_sides", "cmd \\\n arg", []string{"cmd", "arg"}},
+		{"unquoted_crlf_midword", "ca\\\r\nt a.go", []string{"cat", "a.go"}},
+		{"unquoted_crlf_between", "cmd \\\r\narg .", []string{"cmd", "arg", "."}},
+		{"dquote_lf", "\"ca\\\nt\" a.go", []string{"cat", "a.go"}},
+		{"dquote_crlf", "cmd \"ar\\\r\ng\" .", []string{"cmd", "arg", "."}},
+		{"squote_literal", "echo 'a\\\nb'", []string{"echo", "a\\\nb"}},
+		{"ansic_continuation_literal", "echo $'a\\\nb'", []string{"echo", "a\\\nb"}},
+		{"ansic_dollar_literal", "echo $'a$b' c", []string{"echo", "a$b", "c"}},
+	}
+	for _, tc := range tokCases {
+		got := TokenizeShellSegment(tc.in)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: TokenizeShellSegment(%q) = %#v, want %#v", tc.name, tc.in, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: TokenizeShellSegment(%q)[%d] = %q, want %q", tc.name, tc.in, i, got[i], tc.want[i])
+			}
+		}
+	}
+
+	if idx, q := AdvanceShellQuote("$'a$b'", 3, '$'); idx != 3 || q != '$' {
+		t.Errorf("AdvanceShellQuote($ inside ANSI-C) = (%d, %q), want (3, '$')", idx, q)
+	}
+	if idx, q := AdvanceShellQuote("$'a$b'", 5, '$'); idx != 5 || q != 0 {
+		t.Errorf("AdvanceShellQuote(' closing ANSI-C) = (%d, %q), want (5, 0)", idx, q)
+	}
+
+	readCases := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"unquoted_lf_read", "ca\\\nt a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"unquoted_crlf_read", "ca\\\r\nt a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"dquote_lf_read", "cat \"a\\\n.go\"", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"squote_lf_preserved", "cat 'a\\\nb.go'", []BashFileRead{{Tool: "cat", Path: "a\\\nb.go", StartLine: 1}}},
+		{"ansic_dollar_chain", "echo $'a$b'; cat real.go", []BashFileRead{{Tool: "cat", Path: "real.go", StartLine: 1}}},
+		{"ansic_lf_chain", "echo $'a\\\nb'; cat real.go", []BashFileRead{{Tool: "cat", Path: "real.go", StartLine: 1}}},
+	}
+	for _, tc := range readCases {
+		got := ParseBashFileReads(tc.cmd)
+		if len(got) != len(tc.want) || got[0] != tc.want[0] {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestParseBashFileReadsLossySedHeadTailAndCatDashDash(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"sed_pattern_lossy", "cat a.go | sed -n '/func/p'", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"sed_unmapped_cat_s_lossy", "cat -s a.go | sed -n '1,10p'", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"sed_after_tail_lossy", "tail -n 50 a.go | sed -n '1,10p'", []BashFileRead{{Tool: "tail", Path: "a.go", StartLine: -50, TailLines: 50, LossyPipe: true}}},
+		{"head_unmapped_cat_s_lossy", "cat -s a.go | head -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"head_after_tr_lossy", "cat a.go | tr a-z A-Z | head -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"head_after_tail_lossy", "tail -n 50 a.go | head -n 10", []BashFileRead{{Tool: "tail", Path: "a.go", StartLine: -50, TailLines: 50, LossyPipe: true}}},
+		{"head_multifile_lossy", "cat a.go b.go | head -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}, {Tool: "cat", Path: "b.go", StartLine: 1, LossyPipe: true}}},
+		{"tail_plus_after_tail_lossy", "tail -n 50 a.go | tail -n +10", []BashFileRead{{Tool: "tail", Path: "a.go", StartLine: -50, TailLines: 50, LossyPipe: true}}},
+		{"tail_plus_unmapped_lossy", "cat -s a.go | tail -n +10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"tail_unmapped_lossy", "cat -s a.go | tail -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"tail_after_tr_lossy", "cat a.go | tr a-z A-Z | tail -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"narrowed_sed_lossless", "cat a.go | sed -n '1,10p'", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, EndLine: 10}}},
+		{"narrowed_tail_of_tail_lossless", "tail -n 50 a.go | tail -n 10", []BashFileRead{{Tool: "tail", Path: "a.go", StartLine: -10, TailLines: 10}}},
+		{"cat_dashdash_stdin_only", "cat a.go | cat --", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"cat_dashdash_dash_stdin_only", "cat a.go | cat -n -- -", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"cat_s_dashdash_unmapped", "cat a.go | cat -s -- | head -n 10", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+	}
+	for _, tc := range cases {
+		got := ParseBashFileReads(tc.cmd)
+		if len(got) != len(tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != tc.want[i] {
+				t.Errorf("%s: ParseBashFileReads(%q)[%d] = %+v, want %+v", tc.name, tc.cmd, i, got[i], tc.want[i])
+			}
+		}
+	}
+
+	for _, bad := range []string{"cat a.go | cat -- -foo", "cat a.go | cat -- -s", "cat a.go | cat -- other.go"} {
+		if got := ParseBashFileReads(bad); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty (cat -- file arg)", bad, got)
 		}
 	}
 }

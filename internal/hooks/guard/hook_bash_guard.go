@@ -2,7 +2,6 @@ package guard
 
 import (
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -83,56 +82,16 @@ func hasLeadingEnvAssign(toks []string, name string) bool {
 	return false
 }
 
-// UnwrapSegmentCommand strips leading env assignments and transparent wrapper commands.
+// UnwrapSegmentCommand strips leading env assignments, control keywords, and transparent wrapper commands.
 func UnwrapSegmentCommand(toks []string) (string, []string) {
-	for len(toks) > 0 {
-		t := strings.TrimLeft(toks[0], "({")
-		if t == "" || readledger.IsEnvAssignToken(t) || t == "export" {
-			toks = toks[1:]
-			continue
-		}
-		base := filepath.Base(t)
-		if base == "command" && len(toks) > 1 && (toks[1] == "-v" || toks[1] == "-V") {
-			return base, toks[1:]
-		}
-		if base == "command" || base == "env" || base == "exec" || base == "time" {
-			toks = UnwrapEnvOrExec(base, toks[1:])
-			continue
-		}
-		if rem, ok := unwrapPassThroughWrapper(base, toks[1:]); ok {
-			toks = rem
-			continue
-		}
-		return base, toks[1:]
-	}
-	return "", nil
+	cmd, rest, _ := unwrapSegmentCommandDetailed(toks)
+	return cmd, rest
 }
 
 // UnwrapEnvOrExec strips flags from env, exec, command, or time wrappers.
 func UnwrapEnvOrExec(kind string, toks []string) []string {
-	envVal := []string{"-u", "--unset", "-C", "--chdir"}
-	for len(toks) > 0 {
-		a := toks[0]
-		if a == "--" {
-			return toks[1:]
-		}
-		if kind == "env" {
-			if expanded, ok := expandEnvSplitArg(toks); ok {
-				toks = expanded
-				continue
-			}
-		}
-		if len(toks) > 1 && ((kind == "env" && slices.Contains(envVal, a)) || (kind == "exec" && a == "-a")) {
-			toks = toks[2:]
-			continue
-		}
-		if isIgnoredEnvExecFlag(kind, a) {
-			toks = toks[1:]
-			continue
-		}
-		return toks
-	}
-	return nil
+	rem, _ := unwrapEnvOrExecDetailed(kind, toks)
+	return rem
 }
 
 func expandEnvSplitArg(toks []string) ([]string, bool) {
@@ -159,8 +118,9 @@ func isIgnoredEnvExecFlag(kind, a string) bool {
 	case "exec":
 		return a == "-c" || a == "-l"
 	case "env":
-		envBool := []string{"-i", "-0", "--ignore-environment", "--null"}
-		return slices.Contains(envBool, a) || strings.HasPrefix(a, "--unset=") || strings.HasPrefix(a, "--chdir=")
+		envBool := []string{"-i", "-0", "-v", "--ignore-environment", "--null", "--debug", "--list-signal-handling"}
+		envPref := []string{"--unset=", "--chdir=", "--argv0=", "--block-signal", "--default-signal", "--ignore-signal"}
+		return slices.Contains(envBool, a) || hasAnyPrefix(a, envPref)
 	default:
 		return false
 	}
@@ -206,13 +166,12 @@ func checkInteractiveGitSegment(args []string) string {
 
 // SkipGitGlobalFlags skips leading git global flags and returns the subcommand and remaining args.
 func SkipGitGlobalFlags(args []string) (string, []string) {
-	valFlags := []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env"}
 	for i := 0; i < len(args); i++ {
 		if a := args[i]; !strings.HasPrefix(a, "-") || a == "-" {
 			return a, args[i+1:]
 		} else if a == "--" && i+1 < len(args) {
 			return args[i+1], args[i+2:]
-		} else if slices.Contains(valFlags, a) && i+1 < len(args) {
+		} else if slices.Contains(gitGlobalValFlags, a) && i+1 < len(args) {
 			i++
 		}
 	}

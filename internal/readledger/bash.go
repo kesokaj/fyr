@@ -8,10 +8,11 @@ import (
 )
 
 // BashFileRead describes a single-file read extracted from a shell command string.
-// LossyPipe is true when any pipeline stage discards or summarizes line content
-// (wc, grep, rg, cut, awk, jq, sort, uniq) so the read must not stamp read_ledger.
+// LossyPipe is true when any pipeline stage discards, summarizes, or unmappably
+// subsets line content (wc, grep, rg, cut, awk, jq, sort, uniq, or unnarrowed
+// sed/head/tail) so the read must not stamp read_ledger.
 // MeasureOnly is true when the pipeline passes through a pure count/measurement
-// sink (wc) that must neither stamp read_ledger nor block [UNCHANGED].
+// sink (wc) that must neither stamp read_ledger nor trigger [CLAMPED] or [UNCHANGED].
 type BashFileRead struct {
 	Tool, Path                    string
 	StartLine, EndLine, TailLines int
@@ -19,12 +20,29 @@ type BashFileRead struct {
 	MeasureOnly                   bool
 }
 
+// SkipLineContinuation reports whether s[i:] begins with a POSIX \<LF> or \<CRLF>
+// line continuation and returns the last index of that continuation sequence.
+func SkipLineContinuation(s string, i int) (int, bool) {
+	if i+1 < len(s) && s[i+1] == '\n' {
+		return i + 1, true
+	}
+	if i+2 < len(s) && s[i+1] == '\r' && s[i+2] == '\n' {
+		return i + 2, true
+	}
+	return i, false
+}
+
 // AdvanceShellQuote steps one byte inside a single-, double-, or ANSI-C ($'...') quoted shell span.
 func AdvanceShellQuote(cmd string, i int, q byte) (int, byte) {
+	if q == '"' && cmd[i] == '\\' {
+		if next, ok := SkipLineContinuation(cmd, i); ok {
+			return next, q
+		}
+	}
 	if (q == '"' || q == '$') && cmd[i] == '\\' && i+1 < len(cmd) {
 		return i + 1, q
 	}
-	if (q == '$' && cmd[i] == '\'') || cmd[i] == q {
+	if (q == '$' && cmd[i] == '\'') || (q != '$' && cmd[i] == q) {
 		return i, 0
 	}
 	return i, q
@@ -120,11 +138,22 @@ func TokenizeShellSegment(seg string) []string {
 
 func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte) {
 	ch := seg[i]
+	if q == '"' && ch == '\\' {
+		if next, ok := SkipLineContinuation(seg, i); ok {
+			return next, q
+		}
+	}
+	if q == '$' && ch == '\\' {
+		if next, ok := SkipLineContinuation(seg, i); ok {
+			cur.WriteString(seg[i : next+1])
+			return next, q
+		}
+	}
 	if (q == '"' || q == '$') && ch == '\\' && i+1 < len(seg) {
 		cur.WriteByte(seg[i+1])
 		return i + 1, q
 	}
-	if (q == '$' && ch == '\'') || ch == q {
+	if (q == '$' && ch == '\'') || (q != '$' && ch == q) {
 		return i, 0
 	}
 	cur.WriteByte(ch)
@@ -137,10 +166,17 @@ func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builde
 		return i + 1, '$', true, false
 	case ch == '\'' || ch == '"':
 		return i, ch, true, false
-	case ch == '\\' && i+1 < len(seg):
-		cur.WriteByte(seg[i+1])
-		return i + 1, 0, true, false
-	case ch == ' ' || ch == '\t' || ch == '\r':
+	case ch == '\\':
+		if next, ok := SkipLineContinuation(seg, i); ok {
+			return next, 0, inTok, false
+		}
+		if i+1 < len(seg) {
+			cur.WriteByte(seg[i+1])
+			return i + 1, 0, true, false
+		}
+		cur.WriteByte(ch)
+		return i, 0, true, false
+	case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
 		return i, 0, inTok, inTok
 	default:
 		cur.WriteByte(ch)

@@ -1,0 +1,467 @@
+package guard
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/kesokaj/fyr/internal/readledger"
+)
+
+const maxUnwrapSteps = 64
+
+func unwrapSegmentCommandDetailed(toks []string) (string, []string, bool) {
+	for steps := 0; len(toks) > 0 && steps < maxUnwrapSteps; steps++ {
+		cmd, rem, done, unparsed := stepUnwrapSegmentOnce(toks)
+		if unparsed {
+			return "", nil, true
+		}
+		if done {
+			return cmd, rem, false
+		}
+		toks = rem
+	}
+	return "", nil, len(toks) > 0
+}
+
+func stepUnwrapSegmentOnce(toks []string) (string, []string, bool, bool) {
+	rawFirst := toks[0]
+	t := strings.TrimLeft(rawFirst, "({")
+	if t == "" || readledger.IsEnvAssignToken(t) || t == "export" {
+		return "", toks[1:], false, false
+	}
+	if len(toks) == 1 && isCompoundCloseToken(t) {
+		return "", nil, true, false
+	}
+	if rem, ok, unparsed := stepCompoundOrKeywordPrefix(rawFirst, t, toks); ok || unparsed {
+		return "", rem, false, unparsed
+	}
+	return stepWrapperOrCommand(filepath.Base(t), toks[1:])
+}
+
+func stepWrapperOrCommand(base string, rest []string) (string, []string, bool, bool) {
+	if base == "command" && isCommandLookupOnly(rest) {
+		return base, rest, true, false
+	}
+	if base == "command" || base == "env" || base == "exec" || base == "time" {
+		rem, unparsed := unwrapEnvOrExecDetailed(base, rest)
+		return "", rem, false, unparsed
+	}
+	if rem, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest); ok || unparsed {
+		return "", rem, false, unparsed
+	}
+	return base, rest, true, false
+}
+
+func isCompoundCloseToken(t string) bool {
+	return t == "}" || t == ")" || t == "fi" || t == "done" || t == "esac"
+}
+
+func isLeadingCommandKeyword(t string) bool {
+	switch t {
+	case "!", "then", "else", "do", "if", "elif", "while", "until":
+		return true
+	default:
+		return false
+	}
+}
+
+func stepCompoundOrKeywordPrefix(rawFirst, t string, toks []string) ([]string, bool, bool) {
+	switch {
+	case isLeadingCommandKeyword(t):
+		return toks[1:], true, false
+	case t == "builtin":
+		rem, unparsed := unwrapGuardBuiltinTokens(toks[1:])
+		return rem, true, unparsed
+	case t == "coproc":
+		rem, unparsed := unwrapCoprocTokens(toks[1:])
+		return rem, true, unparsed
+	case t == "case":
+		rem, unparsed := unwrapCaseHeaderTokens(toks[1:])
+		return rem, true, unparsed
+	}
+	if rem, ok, unparsed := unwrapFunctionHeaderTokens(t, toks); ok || unparsed {
+		return rem, ok, unparsed
+	}
+	if strings.HasSuffix(rawFirst, ")") && !strings.HasSuffix(rawFirst, "()") {
+		if len(toks) > 1 && !isLeadingRedirectToken(toks[1]) {
+			return toks[1:], true, false
+		}
+		if len(toks) == 1 && !strings.HasPrefix(rawFirst, "(") {
+			return nil, true, false
+		}
+	}
+	return nil, false, false
+}
+
+func unwrapGuardBuiltinTokens(rest []string) ([]string, bool) {
+	if len(rest) == 0 {
+		return nil, false
+	}
+	if rest[0] == "--" {
+		return rest[1:], false
+	}
+	if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
+		return rest, true
+	}
+	return rest, false
+}
+
+func unwrapCoprocTokens(rest []string) ([]string, bool) {
+	if len(rest) == 0 {
+		return nil, true
+	}
+	if len(rest) >= 2 && isValidShellIdent(rest[0]) && startsCompoundCommand(rest[1]) {
+		return rest[1:], false
+	}
+	return rest, false
+}
+
+func unwrapCaseHeaderTokens(rest []string) ([]string, bool) {
+	if len(rest) < 2 {
+		return nil, true
+	}
+	inRel := slices.Index(rest[1:], "in")
+	if inRel < 0 {
+		return nil, true
+	}
+	afterIn := rest[inRel+2:]
+	for j, tok := range afterIn {
+		if idx := strings.LastIndexByte(tok, ')'); idx >= 0 {
+			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), false
+		}
+	}
+	return nil, false
+}
+
+func unwrapFunctionHeaderTokens(t string, toks []string) ([]string, bool, bool) {
+	if t == "function" {
+		if len(toks) < 2 || strings.HasPrefix(toks[1], "-") {
+			return nil, false, true
+		}
+		return stripFuncParensAfterName(toks[1], toks[2:]), true, false
+	}
+	if strings.HasPrefix(t, "-") {
+		return nil, false, false
+	}
+	if rem, ok := unwrapAttachedFuncHeader(t, toks[1:]); ok {
+		return rem, true, false
+	}
+	rem, ok := unwrapSpacedFuncHeader(t, toks)
+	return rem, ok, false
+}
+
+func unwrapAttachedFuncHeader(t string, rest []string) ([]string, bool) {
+	idx := strings.Index(t, "()")
+	if idx <= 0 {
+		return nil, false
+	}
+	tail := t[idx+2:]
+	if tail == "" || tail == "{" {
+		return rest, true
+	}
+	if startsCompoundCommand(tail) {
+		return prependNonEmpty(tail, rest), true
+	}
+	return nil, false
+}
+
+func unwrapSpacedFuncHeader(t string, toks []string) ([]string, bool) {
+	if len(toks) >= 2 && strings.HasPrefix(toks[1], "()") {
+		return unwrapSpacedParenPair(toks[1][2:], toks[2:])
+	}
+	if len(toks) >= 3 && strings.HasSuffix(t, "(") && len(t) > 1 && toks[1] == ")" && startsCompoundCommand(toks[2]) {
+		return toks[2:], true
+	}
+	if len(toks) >= 4 && toks[1] == "(" && toks[2] == ")" && startsCompoundCommand(toks[3]) {
+		return toks[3:], true
+	}
+	return nil, false
+}
+
+func unwrapSpacedParenPair(tail string, rest []string) ([]string, bool) {
+	if tail == "{" || (tail != "" && startsCompoundCommand(tail)) {
+		return prependNonEmpty(strings.TrimPrefix(tail, "{"), rest), true
+	}
+	if tail == "" && len(rest) >= 1 && startsCompoundCommand(rest[0]) {
+		return rest, true
+	}
+	return nil, false
+}
+
+func stripFuncParensAfterName(name string, rem []string) []string {
+	if idx := strings.Index(name, "()("); idx > 0 {
+		return prependNonEmpty(name[idx+3:], rem)
+	}
+	if strings.HasSuffix(name, "(){") || len(rem) == 0 {
+		return rem
+	}
+	if rem[0] == "()" || rem[0] == "(){" {
+		return rem[1:]
+	}
+	if tail, ok := strings.CutPrefix(rem[0], "()("); ok {
+		return prependNonEmpty(tail, rem[1:])
+	}
+	if len(rem) >= 2 && rem[0] == "(" && rem[1] == ")" {
+		return rem[2:]
+	}
+	return rem
+}
+
+func prependNonEmpty(head string, tail []string) []string {
+	if head == "" {
+		return tail
+	}
+	out := make([]string, 0, len(tail)+1)
+	out = append(out, head)
+	return append(out, tail...)
+}
+
+func isValidShellIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && c != '_' && (i == 0 || c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func startsCompoundCommand(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	if tok[0] == '{' || tok[0] == '(' {
+		return true
+	}
+	switch tok {
+	case "if", "for", "while", "until", "case", "select", "[[", "((":
+		return true
+	default:
+		return false
+	}
+}
+
+func isLeadingRedirectToken(tok string) bool {
+	i := 0
+	for i < len(tok) && tok[i] >= '0' && tok[i] <= '9' {
+		i++
+	}
+	if i < len(tok) && (tok[i] == '<' || tok[i] == '>') {
+		return true
+	}
+	return strings.HasPrefix(tok, "&>") || strings.HasPrefix(tok, "&>>")
+}
+
+func isCommandLookupOnly(args []string) bool {
+	for _, a := range args {
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" || strings.HasPrefix(a, "--") {
+			return false
+		}
+		if strings.TrimLeft(a[1:], "pVv") != "" {
+			return false
+		}
+		if strings.ContainsAny(a[1:], "vV") {
+			return true
+		}
+	}
+	return false
+}
+
+func unwrapEnvOrExecDetailed(kind string, toks []string) ([]string, bool) {
+	for len(toks) > 0 {
+		a := toks[0]
+		if a == "--" {
+			return toks[1:], false
+		}
+		next, consumed, unparsed := stepEnvOrExecToken(kind, toks)
+		if unparsed {
+			return toks, true
+		}
+		if !consumed {
+			return toks, false
+		}
+		toks = next
+	}
+	return nil, false
+}
+
+func stepEnvOrExecToken(kind string, toks []string) ([]string, bool, bool) {
+	a := toks[0]
+	if kind == "env" {
+		return stepEnvToken(toks)
+	}
+	if kind == "exec" {
+		if next, ok := stepExecShortCluster(toks); ok {
+			return next, true, false
+		}
+		if isIgnoredEnvExecFlag(kind, a) {
+			return toks[1:], true, false
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			return toks, false, true
+		}
+		return toks, false, false
+	}
+	if isIgnoredEnvExecFlag(kind, a) {
+		return toks[1:], true, false
+	}
+	if kind == "command" && len(a) > 1 && a[0] == '-' && strings.TrimLeft(a[1:], "p") == "" {
+		return toks[1:], true, false
+	}
+	if strings.HasPrefix(a, "-") && a != "-" {
+		return toks, false, true
+	}
+	return toks, false, false
+}
+
+func stepEnvToken(toks []string) ([]string, bool, bool) {
+	a := toks[0]
+	if expanded, ok := expandEnvSplitArg(toks); ok {
+		return expanded, true, false
+	}
+	if a == "-S" || a == "--split-string" {
+		return toks, false, true
+	}
+	if a == "--unset" || a == "--chdir" || a == "--argv0" {
+		if len(toks) > 1 {
+			return toks[2:], true, false
+		}
+		return toks, false, true
+	}
+	if next, ok := stepEnvShortCluster(toks); ok {
+		return next, true, false
+	}
+	if isIgnoredEnvExecFlag("env", a) {
+		return toks[1:], true, false
+	}
+	if strings.HasPrefix(a, "-") {
+		return toks, false, true
+	}
+	return toks, false, false
+}
+
+func stepEnvShortCluster(toks []string) ([]string, bool) {
+	a := toks[0]
+	if a == "-" {
+		return toks[1:], true
+	}
+	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+		return nil, false
+	}
+	cl := a[1:]
+	for j := 0; j < len(cl); j++ {
+		switch cl[j] {
+		case 'i', '0', 'v':
+			continue
+		case 'u', 'C', 'a':
+			return consumeShortFlagArg(cl[j+1:], toks)
+		case 'S':
+			return expandShortSplitCluster(cl[j+1:], toks)
+		default:
+			return nil, false
+		}
+	}
+	return toks[1:], true
+}
+
+func consumeShortFlagArg(tail string, toks []string) ([]string, bool) {
+	if tail != "" {
+		return toks[1:], true
+	}
+	if len(toks) > 1 {
+		return toks[2:], true
+	}
+	return nil, false
+}
+
+func expandShortSplitCluster(tail string, toks []string) ([]string, bool) {
+	if tail != "" {
+		return append(TokenizeShellSegment(tail), toks[1:]...), true
+	}
+	if len(toks) > 1 {
+		return append(TokenizeShellSegment(toks[1]), toks[2:]...), true
+	}
+	return nil, false
+}
+
+func stepExecShortCluster(toks []string) ([]string, bool) {
+	a := toks[0]
+	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+		return nil, false
+	}
+	cl := a[1:]
+	for j := 0; j < len(cl); j++ {
+		switch cl[j] {
+		case 'c', 'l':
+			continue
+		case 'a':
+			return consumeShortFlagArg(cl[j+1:], toks)
+		default:
+			return nil, false
+		}
+	}
+	return toks[1:], true
+}
+
+func stripRawCaseArmHeader(segText string) (string, bool) {
+	i := skipGuardHorizSpace(segText, 0)
+	if i >= len(segText) {
+		return "", false
+	}
+	if segText[i] == '(' {
+		i = skipGuardHorizSpace(segText, i+1)
+	}
+	patEnd, ok := scanCaseArmPatternEnd(segText, i)
+	if !ok {
+		return "", false
+	}
+	rest := strings.TrimSpace(segText[patEnd+1:])
+	if rest == "" || isLeadingRedirectToken(rest) {
+		return "", false
+	}
+	return rest, true
+}
+
+func scanCaseArmPatternEnd(s string, start int) (int, bool) {
+	q := byte(0)
+	sawChar := false
+	for i := start; i < len(s); i++ {
+		if q != 0 {
+			i, q = readledger.AdvanceShellQuote(s, i, q)
+			continue
+		}
+		ch := s[i]
+		switch {
+		case ch == '\\' && i+1 < len(s):
+			sawChar, i = true, i+1
+		case ch == '$' && i+1 < len(s) && s[i+1] == '\'':
+			sawChar, q, i = true, '$', i+1
+		case ch == '\'' || ch == '"':
+			sawChar, q = true, ch
+		case ch == '(':
+			return 0, false
+		case ch == ')':
+			return i, sawChar
+		case ch == ' ' || ch == '\t':
+			j := skipGuardHorizSpace(s, i)
+			if sawChar && j < len(s) && s[j] == ')' {
+				return j, true
+			}
+			return 0, false
+		default:
+			sawChar = true
+		}
+	}
+	return 0, false
+}
+
+func skipGuardHorizSpace(s string, pos int) int {
+	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
+		pos++
+	}
+	return pos
+}

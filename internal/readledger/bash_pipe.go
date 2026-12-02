@@ -72,7 +72,10 @@ func isSourceLineMapped(toks []string) bool {
 	}
 	if base == "cat" {
 		for _, a := range toks[1:] {
-			if a == "--squeeze-blank" || (strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 's')) {
+			if a == "--" {
+				break
+			}
+			if strings.HasPrefix(a, "-") && isCatSqueezeFlag(a) {
 				return false
 			}
 		}
@@ -122,15 +125,29 @@ func isStdinOnlyNL(args []string) bool {
 	return true
 }
 
+func isStdinDashTail(args []string, dashDashIdx int) bool {
+	return dashDashIdx == len(args)-1 || (dashDashIdx+1 == len(args)-1 && args[dashDashIdx+1] == "-")
+}
+
+func isCatSqueezeFlag(a string) bool {
+	return a == "--squeeze-blank" || (!strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 's'))
+}
+
 func applyStdinCatStage(cur BashFileRead, lineMapped bool, args []string) (BashFileRead, bool, bool) {
-	for _, a := range args {
+	for i, a := range args {
+		if a == "--" {
+			if isStdinDashTail(args, i) {
+				return cur, lineMapped, true
+			}
+			return BashFileRead{}, false, false
+		}
 		if a == "-" {
 			continue
 		}
 		if !strings.HasPrefix(a, "-") {
 			return BashFileRead{}, false, false
 		}
-		if a == "--squeeze-blank" || (!strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 's')) {
+		if isCatSqueezeFlag(a) {
 			lineMapped = false
 		}
 	}
@@ -147,6 +164,7 @@ func applyStdinHeadStage(cur BashFileRead, lineMapped bool, args []string) (Bash
 		return BashFileRead{}, false, false
 	}
 	if !lineMapped || cur.TailLines > 0 {
+		cur.LossyPipe = true
 		return cur, false, true
 	}
 	return refineStreamRange(cur, 1, n), true, true
@@ -163,6 +181,7 @@ func applyStdinTailStage(cur BashFileRead, lineMapped bool, args []string) (Bash
 			return BashFileRead{}, false, false
 		}
 		if !lineMapped || cur.TailLines > 0 {
+			cur.LossyPipe = true
 			return cur, false, true
 		}
 		return refineStreamRange(cur, n, 0), true, true
@@ -172,6 +191,7 @@ func applyStdinTailStage(cur BashFileRead, lineMapped bool, args []string) (Bash
 		return BashFileRead{}, false, false
 	}
 	if !lineMapped {
+		cur.LossyPipe = true
 		return cur, false, true
 	}
 	return refineStreamTail(cur, n), true, true

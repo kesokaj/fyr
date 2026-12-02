@@ -43,8 +43,13 @@ func scanShellExpansions(cmd string) (bool, []string) {
 
 func stepUnquotedExpansion(cmd string, i int, subs *[]string) (int, byte, bool) {
 	ch := cmd[i]
-	if ch == '\\' && i+1 < len(cmd) {
-		return i + 1, 0, false
+	if ch == '\\' {
+		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+			return next, 0, false
+		}
+		if i+1 < len(cmd) {
+			return i + 1, 0, false
+		}
 	}
 	if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
 		return i + 1, '$', false

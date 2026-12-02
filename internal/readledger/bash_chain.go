@@ -333,12 +333,17 @@ func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, 
 	if q == '"' && (ch == '`' || (ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(')) {
 		return i, q, false
 	}
+	if q == '"' && ch == '\\' {
+		if next, ok := SkipLineContinuation(cmd, i); ok {
+			return next, q, true
+		}
+	}
 	cur.WriteByte(ch)
 	if (q == '"' || q == '$') && ch == '\\' && i+1 < len(cmd) {
 		cur.WriteByte(cmd[i+1])
 		return i + 1, q, true
 	}
-	if (q == '$' && ch == '\'') || ch == q {
+	if (q == '$' && ch == '\'') || (q != '$' && ch == q) {
 		return i, 0, true
 	}
 	return i, q, true
@@ -374,13 +379,8 @@ func stepReadSplitBackslash(cmd string, i int, heredocs []string, cur *strings.B
 	if i+1 >= len(cmd) {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
-	if cmd[i+1] == '\n' {
-		cur.WriteByte(' ')
-		return readSplitStep{nextIdx: i + 1, heredocs: heredocs, ok: true}
-	}
-	if cmd[i+1] == '\r' && i+2 < len(cmd) && cmd[i+2] == '\n' {
-		cur.WriteByte(' ')
-		return readSplitStep{nextIdx: i + 2, heredocs: heredocs, ok: true}
+	if next, ok := SkipLineContinuation(cmd, i); ok {
+		return readSplitStep{nextIdx: next, heredocs: heredocs, ok: true}
 	}
 	cur.WriteString(cmd[i : i+2])
 	return readSplitStep{nextIdx: i + 1, heredocs: heredocs, ok: true}

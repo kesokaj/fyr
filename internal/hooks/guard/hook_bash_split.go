@@ -74,9 +74,14 @@ func stepShellSplitCharWith(cmd string, i int, heredocs []string, cur *strings.B
 
 func stepShellSplitCharSep(cmd string, i int, heredocs []string, cur *strings.Builder, matchSep func(string, int) (int, string)) (int, byte, []string, string) {
 	ch := cmd[i]
-	if ch == '\\' && i+1 < len(cmd) {
-		cur.WriteString(cmd[i : i+2])
-		return i + 1, 0, heredocs, ""
+	if ch == '\\' {
+		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+			return next, 0, heredocs, ""
+		}
+		if i+1 < len(cmd) {
+			cur.WriteString(cmd[i : i+2])
+			return i + 1, 0, heredocs, ""
+		}
 	}
 	if next, handled := stepOpaqueOrComment(cmd, i, cur); handled {
 		return next, 0, heredocs, ""
@@ -134,25 +139,50 @@ func consumeHeredocOp(cmd string, i int, heredocs []string, cur *strings.Builder
 }
 
 func stepQuotedAtom(cmd string, i int, q byte, cur *strings.Builder) (int, byte) {
-	if q == '"' && cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
-		end := scanBalancedParenAtom(cmd, i+2)
-		cur.WriteString(cmd[i:end])
-		return end - 1, q
+	if q == '"' {
+		if next, ok := stepDoubleQuotedExpansion(cmd, i, cur); ok {
+			return next, q
+		}
 	}
-	if q == '"' && cmd[i] == '`' {
-		end := scanBacktickAtom(cmd, i+1)
-		cur.WriteString(cmd[i:end])
-		return end - 1, q
+	if next, ok := stepQuotedBackslash(cmd, i, q, cur); ok {
+		return next, q
 	}
 	cur.WriteByte(cmd[i])
-	if (q == '"' || q == '$') && cmd[i] == '\\' && i+1 < len(cmd) {
-		cur.WriteByte(cmd[i+1])
-		return i + 1, q
-	}
-	if (q == '$' && cmd[i] == '\'') || cmd[i] == q {
+	if (q == '$' && cmd[i] == '\'') || (q != '$' && cmd[i] == q) {
 		return i, 0
 	}
 	return i, q
+}
+
+func stepDoubleQuotedExpansion(cmd string, i int, cur *strings.Builder) (int, bool) {
+	if cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
+		end := scanBalancedParenAtom(cmd, i+2)
+		cur.WriteString(cmd[i:end])
+		return end - 1, true
+	}
+	if cmd[i] == '`' {
+		end := scanBacktickAtom(cmd, i+1)
+		cur.WriteString(cmd[i:end])
+		return end - 1, true
+	}
+	return i, false
+}
+
+func stepQuotedBackslash(cmd string, i int, q byte, cur *strings.Builder) (int, bool) {
+	if (q != '"' && q != '$') || cmd[i] != '\\' {
+		return i, false
+	}
+	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+		if q == '$' {
+			cur.WriteString(cmd[i : next+1])
+		}
+		return next, true
+	}
+	if i+1 < len(cmd) {
+		cur.WriteString(cmd[i : i+2])
+		return i + 1, true
+	}
+	return i, false
 }
 
 func writeOpaqueAtomOrComment(cmd string, i int, cur *strings.Builder) (int, bool) {
@@ -212,8 +242,14 @@ func scanBalancedParenAtom(cmd string, pos int) int {
 func stepBalancedParenChar(cmd string, i, depth int) (int, int, byte, bool) {
 	c := cmd[i]
 	switch {
-	case c == '\\' && i+1 < len(cmd):
-		return i + 1, depth, 0, false
+	case c == '\\':
+		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+			return next, depth, 0, false
+		}
+		if i+1 < len(cmd) {
+			return i + 1, depth, 0, false
+		}
+		return i, depth, 0, false
 	case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
 		return i + 1, depth, '$', false
 	case c == '\'' || c == '"':

@@ -69,13 +69,18 @@ func applyStdinSedStage(cur BashFileRead, lineMapped bool, args []string) (BashF
 	}
 	if len(scripts) == 1 {
 		if s, e, ok := parseSedRangeScript(scripts[0]); ok {
-			if lineMapped {
+			if lineMapped && cur.TailLines == 0 {
 				return refineStreamRange(cur, s, e), true, true
 			}
+			cur.LossyPipe = true
 			return cur, false, true
 		}
 	}
-	return cur, false, allSafeReadOnlySedScripts(scripts)
+	if !allSafeReadOnlySedScripts(scripts) {
+		return BashFileRead{}, false, false
+	}
+	cur.LossyPipe = true
+	return cur, false, true
 }
 
 func parseStdinSedArgs(args []string) (bool, []string, bool) {

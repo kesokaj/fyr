@@ -43,8 +43,11 @@ func checkSegmentGuards(cmdTok string, rest []string, chainSep string) string {
 	return checkGitSafetySegment(cmdTok, rest, chainSep)
 }
 
-func inspectShellSegment(segText string, toks []string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
-	reason, segPrompt := inspectShellTokens(toks, exportedPrompt, depth, chainSep)
+func inspectShellSegment(segText, prevSep string, toks []string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
+	if rawRest, ok := stripRawCaseArmHeader(segText); ok {
+		toks = TokenizeShellSegment(rawRest)
+	}
+	reason, segPrompt := inspectShellTokens(toks, prevSep, exportedPrompt, depth, chainSep)
 	if reason != "" {
 		return reason, false
 	}
@@ -54,8 +57,12 @@ func inspectShellSegment(segText string, toks []string, exportedPrompt bool, dep
 	return "", segPrompt
 }
 
+func hasChainedSubshellMarker(segText string) bool {
+	return strings.ContainsAny(segText, "$`(")
+}
+
 func inspectChainedSubshells(segText string, depth int, chainSep string) string {
-	if !isChainedCommitSep(chainSep) || !strings.ContainsAny(segText, "$`") {
+	if !isChainedCommitSep(chainSep) || !hasChainedSubshellMarker(segText) {
 		return ""
 	}
 	for _, sub := range ExtractSubshellCmds(segText) {
