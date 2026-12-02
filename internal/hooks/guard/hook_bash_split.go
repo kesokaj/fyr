@@ -28,26 +28,39 @@ func SplitShellSegments(cmd string) []string {
 // SplitShellSegmentsWithSep splits a shell command into top-level segments,
 // recording the separator (&&, ;, \n, ||, |, |&, &) preceding each segment.
 func SplitShellSegmentsWithSep(cmd string) []ShellSegment {
+	segs, _ := SplitShellSegmentsDetailed(cmd)
+	return segs
+}
+
+// SplitShellSegmentsDetailed splits a shell command into top-level segments and
+// reports whether any malformed or unterminated heredoc construct was encountered.
+func SplitShellSegmentsDetailed(cmd string) ([]ShellSegment, bool) {
 	var out []ShellSegment
-	var heredocs []string
+	var heredocs []readledger.HeredocDelim
 	var cur strings.Builder
-	var q byte
-	pendingSep := ""
+	var q, prevLogical byte
+	pendingSep, unparsed := "", false
 	for i := 0; i < len(cmd); i++ {
 		if q != 0 {
 			i, q = stepQuotedAtom(cmd, i, q, &cur)
+			if q == 0 {
+				prevLogical = 1
+			}
 			continue
 		}
 		var sep string
-		i, q, heredocs, sep = stepShellSplitCharSep(cmd, i, heredocs, &cur, matchShellSeparatorStr)
+		i, q, heredocs, prevLogical, sep = stepShellSplitCharSep(cmd, i, prevLogical, heredocs, &cur, &unparsed, matchShellSeparatorStr)
 		if sep != "" {
 			out, pendingSep = flushGuardShellSegment(out, &cur, pendingSep, sep)
 		}
 	}
+	if len(heredocs) > 0 {
+		unparsed = true
+	}
 	if s := strings.TrimSpace(cur.String()); s != "" {
 		out = append(out, ShellSegment{Text: s, PrevSep: pendingSep})
 	}
-	return out
+	return out, unparsed
 }
 
 func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep, sep string) ([]ShellSegment, string) {
@@ -62,61 +75,93 @@ func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep
 }
 
 func stepShellSplitCharWith(cmd string, i int, heredocs []string, cur *strings.Builder, matchSep func(string, int) (int, bool)) (int, byte, []string, bool) {
-	next, q, hd, sep := stepShellSplitCharSep(cmd, i, heredocs, cur, func(s string, pos int) (int, string) {
+	specs := make([]readledger.HeredocDelim, len(heredocs))
+	for j, h := range heredocs {
+		specs[j] = readledger.HeredocDelim{Word: h, StripTabs: true}
+	}
+	prev, unparsed := byte(0), false
+	if i > 0 {
+		prev = cmd[i-1]
+	}
+	next, q, hd, _, sep := stepShellSplitCharSep(cmd, i, prev, specs, cur, &unparsed, func(s string, pos int, _ byte) (int, string) {
 		n, ok := matchSep(s, pos)
 		if !ok {
 			return n, ""
 		}
 		return n, s[pos:n]
 	})
-	return next, q, hd, sep != ""
+	outHD := make([]string, len(hd))
+	for j, h := range hd {
+		outHD[j] = h.Word
+	}
+	return next, q, outHD, sep != ""
 }
 
-func stepShellSplitCharSep(cmd string, i int, heredocs []string, cur *strings.Builder, matchSep func(string, int) (int, string)) (int, byte, []string, string) {
+func stepShellSplitCharSep(cmd string, i int, prevLogical byte, heredocs []readledger.HeredocDelim, cur *strings.Builder, unparsed *bool, matchSep func(string, int, byte) (int, string)) (int, byte, []readledger.HeredocDelim, byte, string) {
 	ch := cmd[i]
-	if ch == '\\' {
-		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
-			return next, 0, heredocs, ""
-		}
-		if i+1 < len(cmd) {
-			cur.WriteString(cmd[i : i+2])
-			return i + 1, 0, heredocs, ""
-		}
+	if next, nextPrev, handled := stepGuardSplitBackslash(cmd, i, prevLogical, cur); handled {
+		return next, 0, heredocs, nextPrev, ""
 	}
-	if next, handled := stepOpaqueOrComment(cmd, i, cur); handled {
-		return next, 0, heredocs, ""
+	if next, handled := stepOpaqueOrComment(cmd, i, prevLogical, cur); handled {
+		return next, 0, heredocs, 1, ""
 	}
-	if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
-		cur.WriteString("$'")
-		return i + 1, '$', heredocs, ""
+	if next, q, handled := stepGuardSplitQuoteStart(cmd, i, cur); handled {
+		return next, q, heredocs, 1, ""
+	}
+	if next, hd, nextPrev, ok := consumeHeredocOp(cmd, i, heredocs, cur, unparsed); ok {
+		return next, 0, hd, nextPrev, ""
+	}
+	if next, sep := matchSep(cmd, i, prevLogical); sep != "" {
+		next, heredocs, nextPrev := applyGuardSplitSep(cmd, ch, next, sep, heredocs, unparsed)
+		return next - 1, 0, heredocs, nextPrev, sep
+	}
+	cur.WriteByte(ch)
+	return i, 0, heredocs, ch, ""
+}
+
+func stepGuardSplitBackslash(cmd string, i int, prevLogical byte, cur *strings.Builder) (int, byte, bool) {
+	if cmd[i] != '\\' {
+		return i, prevLogical, false
+	}
+	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+		return next, prevLogical, true
+	}
+	if i+1 < len(cmd) {
+		cur.WriteString(cmd[i : i+2])
+		return i + 1, 1, true
+	}
+	return i, prevLogical, false
+}
+
+func stepGuardSplitQuoteStart(cmd string, i int, cur *strings.Builder) (int, byte, bool) {
+	ch := cmd[i]
+	if ch == '$' {
+		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '\'' {
+			cur.WriteString("$'")
+			return j, '$', true
+		}
 	}
 	if ch == '\'' || ch == '"' {
 		cur.WriteByte(ch)
-		return i, ch, heredocs, ""
+		return i, ch, true
 	}
-	if next, hd, ok := consumeHeredocOp(cmd, i, heredocs, cur); ok {
-		return next, 0, hd, ""
-	}
-	if next, sep := matchSep(cmd, i); sep != "" {
-		if ch == '\n' && len(heredocs) > 0 {
-			next, heredocs = readledger.SkipHeredocBodies(cmd, next, heredocs), nil
+	return i, 0, false
+}
+
+func applyGuardSplitSep(cmd string, ch byte, next int, sep string, heredocs []readledger.HeredocDelim, unparsed *bool) (int, []readledger.HeredocDelim, byte) {
+	nextPrev := sep[len(sep)-1]
+	if ch == '\n' && len(heredocs) > 0 {
+		var ok bool
+		if next, ok = readledger.SkipHeredocBodiesChecked(cmd, next, heredocs); !ok {
+			*unparsed = true
 		}
-		return next - 1, 0, heredocs, sep
+		return next, nil, '\n'
 	}
-	cur.WriteByte(ch)
-	return i, 0, heredocs, ""
+	return next, heredocs, nextPrev
 }
 
-func matchShellSeparatorStr(cmd string, i int) (int, string) {
-	next, ok := matchShellSeparator(cmd, i)
-	if !ok {
-		return next, ""
-	}
-	return next, cmd[i:next]
-}
-
-func stepOpaqueOrComment(cmd string, i int, cur *strings.Builder) (int, bool) {
-	next, handled := writeOpaqueAtomOrComment(cmd, i, cur)
+func stepOpaqueOrComment(cmd string, i int, prevLogical byte, cur *strings.Builder) (int, bool) {
+	next, handled := writeOpaqueAtomOrComment(cmd, i, prevLogical, cur)
 	if !handled {
 		return i, false
 	}
@@ -126,16 +171,26 @@ func stepOpaqueOrComment(cmd string, i int, cur *strings.Builder) (int, bool) {
 	return next - 1, true
 }
 
-func consumeHeredocOp(cmd string, i int, heredocs []string, cur *strings.Builder) (int, []string, bool) {
-	if cmd[i] != '<' || i+1 >= len(cmd) || cmd[i+1] != '<' || (i+2 < len(cmd) && cmd[i+2] == '<') {
-		return i, heredocs, false
+func consumeHeredocOp(cmd string, i int, heredocs []readledger.HeredocDelim, cur *strings.Builder, unparsed *bool) (int, []readledger.HeredocDelim, byte, bool) {
+	if cmd[i] != '<' {
+		return i, heredocs, 0, false
 	}
-	delim, next := readledger.ParseHeredocDelim(cmd, i+2)
-	if delim != "" {
-		heredocs = append(heredocs, delim)
+	j := readledger.SkipLineContinuations(cmd, i+1)
+	if j >= len(cmd) || cmd[j] != '<' {
+		return i, heredocs, 0, false
+	}
+	if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+		cur.WriteString("<<<")
+		return k, heredocs, '<', true
+	}
+	hd, next, ok := readledger.ParseHeredocDelimDetailed(cmd, j+1)
+	if !ok {
+		*unparsed = true
+		cur.WriteString("<<")
+		return j, heredocs, '<', true
 	}
 	cur.WriteString(cmd[i:next])
-	return next - 1, heredocs, true
+	return next - 1, append(heredocs, hd), 1, true
 }
 
 func stepQuotedAtom(cmd string, i int, q byte, cur *strings.Builder) (int, byte) {
@@ -155,10 +210,13 @@ func stepQuotedAtom(cmd string, i int, q byte, cur *strings.Builder) (int, byte)
 }
 
 func stepDoubleQuotedExpansion(cmd string, i int, cur *strings.Builder) (int, bool) {
-	if cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '(' {
-		end := scanBalancedParenAtom(cmd, i+2)
-		cur.WriteString(cmd[i:end])
-		return end - 1, true
+	if cmd[i] == '$' {
+		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
+			end := scanBalancedParenAtom(cmd, j+1)
+			cur.WriteString("$(")
+			cur.WriteString(cmd[j+1 : end])
+			return end - 1, true
+		}
 	}
 	if cmd[i] == '`' {
 		end := scanBacktickAtom(cmd, i+1)
@@ -185,15 +243,19 @@ func stepQuotedBackslash(cmd string, i int, q byte, cur *strings.Builder) (int, 
 	return i, false
 }
 
-func writeOpaqueAtomOrComment(cmd string, i int, cur *strings.Builder) (int, bool) {
+func writeOpaqueAtomOrComment(cmd string, i int, prevLogical byte, cur *strings.Builder) (int, bool) {
 	ch := cmd[i]
-	if ch == '#' && (i == 0 || strings.ContainsRune(" \t\n\r;|&(", rune(cmd[i-1]))) {
+	if ch == '#' && isShellCommentBoundary(prevLogical) {
 		return i, true
 	}
-	if (ch == '$' || ch == '<' || ch == '>') && i+1 < len(cmd) && cmd[i+1] == '(' {
-		end := scanBalancedParenAtom(cmd, i+2)
-		cur.WriteString(cmd[i:end])
-		return end, true
+	if ch == '$' || ch == '<' || ch == '>' {
+		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
+			end := scanBalancedParenAtom(cmd, j+1)
+			cur.WriteByte(ch)
+			cur.WriteByte('(')
+			cur.WriteString(cmd[j+1 : end])
+			return end, true
+		}
 	}
 	if ch == '`' {
 		end := scanBacktickAtom(cmd, i+1)
@@ -203,76 +265,43 @@ func writeOpaqueAtomOrComment(cmd string, i int, cur *strings.Builder) (int, boo
 	return i, false
 }
 
-func matchShellSeparator(cmd string, i int) (int, bool) {
-	c := cmd[i]
-	if c == '\n' || c == ';' {
-		return i + 1, true
-	}
-	if c == '|' && i+1 < len(cmd) && cmd[i+1] == '&' {
-		return i + 2, true
-	}
-	if c == '&' && i+1 < len(cmd) && cmd[i+1] == '>' {
-		return i, false
-	}
-	if c != '|' && (c != '&' || (i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<'))) {
-		return i, false
-	}
-	if i+1 < len(cmd) && cmd[i+1] == c {
-		return i + 2, true
-	}
-	return i + 1, true
-}
-
-func scanBalancedParenAtom(cmd string, pos int) int {
-	depth, q := 1, byte(0)
-	for i := pos; i < len(cmd); i++ {
-		if q != 0 {
-			i, q = readledger.AdvanceShellQuote(cmd, i, q)
-			continue
+func matchShellSeparatorStr(cmd string, i int, prevLogical byte) (int, string) {
+	switch c := cmd[i]; c {
+	case '\n', ';':
+		return i + 1, cmd[i : i+1]
+	case '|':
+		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && (cmd[j] == '&' || cmd[j] == '|') {
+			if cmd[j] == '&' {
+				return j + 1, "|&"
+			}
+			return j + 1, "||"
 		}
-		var done bool
-		i, depth, q, done = stepBalancedParenChar(cmd, i, depth)
-		if done {
-			return i
+		return i + 1, "|"
+	case '&':
+		j := readledger.SkipLineContinuations(cmd, i+1)
+		if (j < len(cmd) && cmd[j] == '>') || prevLogical == '>' || prevLogical == '<' {
+			return i, ""
 		}
-	}
-	return len(cmd)
-}
-
-func stepBalancedParenChar(cmd string, i, depth int) (int, int, byte, bool) {
-	c := cmd[i]
-	switch {
-	case c == '\\':
-		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
-			return next, depth, 0, false
+		if j < len(cmd) && cmd[j] == '&' {
+			return j + 1, "&&"
 		}
-		if i+1 < len(cmd) {
-			return i + 1, depth, 0, false
-		}
-		return i, depth, 0, false
-	case c == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
-		return i + 1, depth, '$', false
-	case c == '\'' || c == '"':
-		return i, depth, c, false
-	case c == '#' && (i == 0 || strings.ContainsRune(" \t\n\r;|&(", rune(cmd[i-1]))):
-		return readledger.SkipLineComment(cmd, i), depth, 0, false
-	case c == '(':
-		return i, depth + 1, 0, false
-	case c == ')':
-		if depth-1 == 0 {
-			return i + 1, 0, 0, true
-		}
-		return i, depth - 1, 0, false
+		return i + 1, "&"
 	default:
-		return i, depth, 0, false
+		return i, ""
 	}
 }
 
 func scanBacktickAtom(cmd string, pos int) int {
 	for i := pos; i < len(cmd); i++ {
-		if cmd[i] == '\\' && i+1 < len(cmd) {
-			i++
-			continue
+		if cmd[i] == '\\' {
+			if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+				i = next
+				continue
+			}
+			if i+1 < len(cmd) {
+				i++
+				continue
+			}
 		}
 		if cmd[i] == '`' {
 			return i + 1

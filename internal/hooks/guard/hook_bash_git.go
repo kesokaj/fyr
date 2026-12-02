@@ -43,18 +43,26 @@ func checkSegmentGuards(cmdTok string, rest []string, chainSep string) string {
 	return checkGitSafetySegment(cmdTok, rest, chainSep)
 }
 
-func inspectShellSegment(segText, prevSep string, toks []string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
+func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int, chainSep string) (string, bool, bool) {
+	rawSeg := segText
 	if rawRest, ok := stripRawCaseArmHeader(segText); ok {
-		toks = TokenizeShellSegment(rawRest)
+		rawSeg = rawRest
 	}
-	reason, segPrompt := inspectShellTokens(toks, prevSep, exportedPrompt, depth, chainSep)
+	toks, hasStdinRedir, redirUnparsed := tokenizeSegmentForGuard(rawSeg)
+	if redirUnparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false, false
+		}
+	}
+	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
+	reason, segPrompt := inspectShellTokens(toks, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, depth, chainSep)
 	if reason != "" {
-		return reason, false
+		return reason, false, segExported
 	}
 	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
-		return subReason, false
+		return subReason, false, segExported
 	}
-	return "", segPrompt
+	return "", segPrompt, segExported
 }
 
 func hasChainedSubshellMarker(segText string) bool {

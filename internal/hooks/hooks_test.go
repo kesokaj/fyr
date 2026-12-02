@@ -155,6 +155,36 @@ func TestWatchdogRolesAndExemptBash(t *testing.T) {
 	}
 }
 
+func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
+	t.Parallel()
+	for _, cmd := range []string{
+		"git add a.go\\\n#; git status $FOO", "git commit -m \"$\\\nFOO\"",
+		"git status && git commit -m $\\\nFOO", "git commit -m \"$\\\n(git push)\"",
+		"git commit -m $\\\n'\\''; git status $FOO", "git status <<EOF\nunterminated",
+		"2>/dev/null git push",
+	} {
+		if IsWatchdogExemptBash(map[string]any{"CommandLine": cmd}) {
+			t.Errorf("IsWatchdogExemptBash(%q) = true, want false", cmd)
+		}
+	}
+	for _, cmd := range []string{"cmd\\\n#; echo $FOO", "echo \"$\\\nFOO\"", "echo $\\\nFOO", "echo $\\\n'\\''; echo $FOO"} {
+		if !hasWatchdogShellVarOutsideSingleQuotes(cmd) {
+			t.Errorf("hasWatchdogShellVarOutsideSingleQuotes(%q) = false, want true", cmd)
+		}
+	}
+	if hasWatchdogShellVarOutsideSingleQuotes("git status \\\n# comment with $FOO\ngit diff") {
+		t.Error("logical comment $FOO treated as live var")
+	}
+	for _, cmd := range []string{
+		"git status \\\n# comment with $FOO\ngit diff", "git status && git commit -m 'literal $FOO'",
+		"git status && git commit -m $\\\n'literal $FOO'", "2>/dev/null git status",
+	} {
+		if !IsWatchdogExemptBash(map[string]any{"CommandLine": cmd}) {
+			t.Errorf("IsWatchdogExemptBash(%q) = false, want true", cmd)
+		}
+	}
+}
+
 func TestTimeoutRecorderBudgetPositive(t *testing.T) {
 	t.Parallel()
 	b := TimeoutRecorderBudget()
@@ -1643,17 +1673,18 @@ func TestStopNudgeFallback(t *testing.T) {
 					t.Fatalf("unwritable (%s) 2nd Stop decision = %+v, want allow", mode, dec2)
 				}
 				tele := stderrBuf.String()
-				if !strings.Contains(tele, "stop_nudge_file_write_error") || !strings.Contains(tele, "stage=write_stamp") || !strings.Contains(tele, "action=fail_open") {
-					t.Errorf("unwritable (%s) telemetry missing fields: %q", mode, tele)
-				}
-				if strings.Contains(tele, synthMarker) {
-					t.Errorf("unwritable (%s) telemetry leaked secret marker: %q", mode, tele)
-				}
-				if !strings.Contains(tele, "[redacted by fyr]") {
-					t.Errorf("unwritable (%s) telemetry missing redaction placeholder: %q", mode, tele)
-				}
-				if lines := strings.Split(strings.TrimSuffix(tele, "\n"), "\n"); len(lines) != 2 {
+				lines := strings.Split(strings.TrimSuffix(tele, "\n"), "\n")
+				if len(lines) != 2 {
 					t.Errorf("unwritable (%s) telemetry lines = %d, want 2 single-line entries: %q", mode, len(lines), tele)
+				}
+				markerPrefix := synthMarker[:8]
+				for idx, line := range lines {
+					if !strings.Contains(line, "stop_nudge_file_write_error") || !strings.Contains(line, "stage=write_stamp") || !strings.Contains(line, "action=fail_open") {
+						t.Errorf("unwritable (%s) telemetry line %d missing fields: %q", mode, idx, line)
+					}
+					if strings.Contains(line, synthMarker) || strings.Contains(line, markerPrefix) {
+						t.Errorf("unwritable (%s) telemetry line %d leaked secret marker: %q", mode, idx, line)
+					}
 				}
 
 				// Sustained DB error + unwritable stamp (both verify and drift) logs both errors to Deps.Stderr and fails open.
@@ -1671,13 +1702,47 @@ func TestStopNudgeFallback(t *testing.T) {
 					t.Fatalf("unwritable+db (%s) Stop decision = %+v, want allow", mode, decBoth)
 				}
 				bothTele := bothLog.String()
-				if !strings.Contains(bothTele, "stop_nudge_db_fallback") || !strings.Contains(bothTele, "stop_nudge_file_write_error") {
+				bothLines := strings.Split(strings.TrimSuffix(bothTele, "\n"), "\n")
+				sawDBFallback, sawFileWrite := false, false
+				for idx, line := range bothLines {
+					if strings.Contains(line, synthMarker) || strings.Contains(line, markerPrefix) {
+						t.Errorf("unwritable+db (%s) line %d leaked secret marker: %q", mode, idx, line)
+					}
+					if strings.Contains(line, "stop_nudge_db_fallback") {
+						sawDBFallback = true
+						if !strings.Contains(line, "[redacted by fyr]") {
+							t.Errorf("unwritable+db (%s) db fallback line %d missing redaction placeholder: %q", mode, idx, line)
+						}
+					}
+					if strings.Contains(line, "stop_nudge_file_write_error") {
+						sawFileWrite = true
+					}
+				}
+				if !sawDBFallback || !sawFileWrite {
 					t.Errorf("unwritable+db (%s) telemetry missing fallback/write errors: %q", mode, bothTele)
 				}
-				if strings.Contains(bothTele, synthMarker) || !strings.Contains(bothTele, "[redacted by fyr]") {
-					t.Errorf("unwritable+db (%s) telemetry redaction failed: %q", mode, bothTele)
-				}
 			})
+		}
+	})
+
+	t.Run("telemetry_redaction_and_truncation", func(t *testing.T) {
+		t.Parallel()
+		markerPrefix := synthMarker[:8]
+		var shortBuf, multiBuf, singleLongBuf bytes.Buffer
+		logStopNudgeTelemetry(&shortBuf, "stop_nudge_file_write_error", "write_stamp", "action=fail_open", errors.New("open /x/s-"+synthMarker+"/stop-nudge.stamp: is a directory"))
+		if out := shortBuf.String(); strings.Contains(out, synthMarker) || strings.Contains(out, markerPrefix) || !strings.Contains(out, "[redacted by fyr]") {
+			t.Errorf("short controlled redaction failed: %q", out)
+		}
+		longDir := "/var/folders/ab/cd/T" + strings.Repeat("/sub-dir", 15)
+		logStopNudgeTelemetry(&multiBuf, "stop_nudge_file_write_error", "write_stamp", "action=fail_open", errors.New("open "+longDir+"/stop-nudge.stamp: is a directory\ncontext "+synthMarker))
+		multiOut := multiBuf.String()
+		_, errField, hasErr := strings.Cut(strings.TrimSuffix(multiOut, "\n"), " err=")
+		if strings.Contains(multiOut, synthMarker) || strings.Contains(multiOut, markerPrefix) || !hasErr || !strings.HasSuffix(errField, `..."`) || len(errField)-2 > maxStopNudgeErrBytes {
+			t.Errorf("long multiline truncation/redaction failed: errField=%q full=%q", errField, multiOut)
+		}
+		logStopNudgeTelemetry(&singleLongBuf, "stop_nudge_file_write_error", "write_stamp", "action=fail_open", errors.New("open "+longDir+"/s-"+synthMarker+"/stop-nudge.stamp: is a directory"))
+		if out := singleLongBuf.String(); strings.Contains(out, synthMarker) || strings.Contains(out, markerPrefix) || !strings.Contains(out, "[redacted by fyr]") {
+			t.Errorf("long single-line redaction failed: %q", out)
 		}
 	})
 }

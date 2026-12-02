@@ -23,6 +23,9 @@ type BashFileRead struct {
 // SkipLineContinuation reports whether s[i:] begins with a POSIX \<LF> or \<CRLF>
 // line continuation and returns the last index of that continuation sequence.
 func SkipLineContinuation(s string, i int) (int, bool) {
+	if i < 0 || i >= len(s) || s[i] != '\\' {
+		return i, false
+	}
 	if i+1 < len(s) && s[i+1] == '\n' {
 		return i + 1, true
 	}
@@ -30,6 +33,18 @@ func SkipLineContinuation(s string, i int) (int, bool) {
 		return i + 2, true
 	}
 	return i, false
+}
+
+// SkipLineContinuations advances past zero or more consecutive POSIX \<LF> or \<CRLF> continuations.
+func SkipLineContinuations(s string, i int) int {
+	for i >= 0 && i < len(s) {
+		next, ok := SkipLineContinuation(s, i)
+		if !ok {
+			return i
+		}
+		i = next + 1
+	}
+	return i
 }
 
 // AdvanceShellQuote steps one byte inside a single-, double-, or ANSI-C ($'...') quoted shell span.
@@ -69,48 +84,21 @@ func SkipLineComment(cmd string, i int) int {
 
 // ParseHeredocDelim reads a heredoc delimiter starting immediately after "<<".
 func ParseHeredocDelim(cmd string, i int) (string, int) {
-	if i < len(cmd) && cmd[i] == '-' {
-		i++
+	hd, next, ok := ParseHeredocDelimDetailed(cmd, i)
+	if !ok {
+		return "", next
 	}
-	i = skipHorizontalSpace(cmd, i)
-	var d strings.Builder
-	for q := byte(0); i < len(cmd); i++ {
-		c := cmd[i]
-		switch {
-		case q != 0 && c == q:
-			q = 0
-		case q != 0:
-			d.WriteByte(c)
-		case c == '\'' || c == '"':
-			q = c
-		case c == '\\' && i+1 < len(cmd):
-			i++
-			d.WriteByte(cmd[i])
-		case strings.ContainsRune(" \t\r\n;|&<>()", rune(c)):
-			return d.String(), i
-		default:
-			d.WriteByte(c)
-		}
-	}
-	return d.String(), i
+	return hd.Word, next
 }
 
 // SkipHeredocBodies advances pos past the terminating lines of all pending heredoc delimiters.
 func SkipHeredocBodies(cmd string, pos int, delims []string) int {
-	for _, delim := range delims {
-		for pos < len(cmd) {
-			line := cmd[pos:]
-			if nl := strings.IndexByte(line, '\n'); nl < 0 {
-				pos = len(cmd)
-			} else {
-				line, pos = line[:nl], pos+nl+1
-			}
-			if strings.TrimLeft(strings.TrimSuffix(line, "\r"), "\t") == delim {
-				break
-			}
-		}
+	specs := make([]HeredocDelim, len(delims))
+	for i, d := range delims {
+		specs[i] = HeredocDelim{Word: d, StripTabs: true}
 	}
-	return pos
+	next, _ := SkipHeredocBodiesChecked(cmd, pos, specs)
+	return next
 }
 
 // TokenizeShellSegment splits one shell command segment into unquoted word tokens.
@@ -162,8 +150,12 @@ func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (in
 
 func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool) {
 	switch ch := seg[i]; {
-	case ch == '$' && i+1 < len(seg) && seg[i+1] == '\'':
-		return i + 1, '$', true, false
+	case ch == '$':
+		if j := SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '\'' {
+			return j, '$', true, false
+		}
+		cur.WriteByte(ch)
+		return i, 0, true, false
 	case ch == '\'' || ch == '"':
 		return i, ch, true, false
 	case ch == '\\':

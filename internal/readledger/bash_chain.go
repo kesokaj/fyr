@@ -13,22 +13,24 @@ type bashReadStmt struct {
 }
 
 type readSplitStep struct {
-	nextIdx  int
-	nextQ    byte
-	heredocs []string
-	addedHD  bool
-	orTrue   bool
-	didFlush bool
-	ok       bool
+	nextIdx     int
+	nextQ       byte
+	heredocs    []HeredocDelim
+	addedHD     bool
+	orTrue      bool
+	didFlush    bool
+	ok          bool
+	prevLogical byte
 }
 
 type readSplitState struct {
 	out         []bashReadStmt
-	heredocs    []string
+	heredocs    []HeredocDelim
 	cur         strings.Builder
 	stmtHeredoc bool
 	stmtOrTrue  bool
 	q           byte
+	prevLogical byte
 }
 
 func (st *readSplitState) flush() {
@@ -43,6 +45,9 @@ func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool
 	if st.q != 0 {
 		var ok bool
 		i, st.q, ok = stepReadSplitQuoted(cmd, i, st.q, &st.cur)
+		if st.q == 0 {
+			st.prevLogical = 1
+		}
 		return i, ok
 	}
 	if cmd[i] == '(' && allowSubshell && !st.stmtHeredoc && strings.TrimSpace(st.cur.String()) == "" {
@@ -52,13 +57,14 @@ func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool
 		}
 		st.out = append(st.out, bashReadStmt{text: inner, isSubshell: true})
 		st.cur.Reset()
+		st.prevLogical = ')'
 		return closeIdx, true
 	}
-	res := stepReadSplitUnquoted(cmd, i, st.heredocs, &st.cur)
+	res := stepReadSplitUnquoted(cmd, i, st.prevLogical, st.heredocs, &st.cur)
 	if !res.ok {
 		return i, false
 	}
-	st.q, st.heredocs = res.nextQ, res.heredocs
+	st.q, st.heredocs, st.prevLogical = res.nextQ, res.heredocs, res.prevLogical
 	st.stmtHeredoc = st.stmtHeredoc || res.addedHD
 	st.stmtOrTrue = st.stmtOrTrue || res.orTrue
 	if res.didFlush {
@@ -225,7 +231,7 @@ func splitBashReadStatements(cmd string, allowSubshell bool) ([]bashReadStmt, bo
 			return nil, false
 		}
 	}
-	if st.q != 0 {
+	if st.q != 0 || len(st.heredocs) > 0 {
 		return nil, false
 	}
 	st.flush()
@@ -248,7 +254,7 @@ func scanSimpleSubshellClose(cmd string, openIdx int) (int, bool) {
 	q := byte(0)
 	for i := openIdx + 1; i < len(cmd); i++ {
 		if q != 0 {
-			if q == '"' && (cmd[i] == '`' || (cmd[i] == '$' && i+1 < len(cmd) && cmd[i+1] == '(')) {
+			if q == '"' && isDoubleQuotedCmdSub(cmd, i) {
 				return 0, false
 			}
 			i, q = AdvanceShellQuote(cmd, i, q)
@@ -269,15 +275,19 @@ func scanSimpleSubshellClose(cmd string, openIdx int) (int, bool) {
 func stepSimpleSubshellUnquoted(cmd string, i int) (int, byte, bool, bool) {
 	switch ch := cmd[i]; ch {
 	case '\\':
+		if next, ok := SkipLineContinuation(cmd, i); ok {
+			return next, 0, false, true
+		}
 		if i+1 >= len(cmd) {
 			return 0, 0, false, false
 		}
 		return i + 1, 0, false, true
 	case '$':
-		if i+1 < len(cmd) && cmd[i+1] == '\'' {
-			return i + 1, '$', false, true
+		j := SkipLineContinuations(cmd, i+1)
+		if j < len(cmd) && cmd[j] == '\'' {
+			return j, '$', false, true
 		}
-		if i+1 < len(cmd) && cmd[i+1] == '(' {
+		if j < len(cmd) && cmd[j] == '(' {
 			return 0, 0, false, false
 		}
 		return i, 0, false, true
@@ -328,9 +338,20 @@ func subshellHasControlKeyword(inner string) bool {
 	return false
 }
 
+func isDoubleQuotedCmdSub(cmd string, i int) bool {
+	if cmd[i] == '`' {
+		return true
+	}
+	if cmd[i] == '$' {
+		j := SkipLineContinuations(cmd, i+1)
+		return j < len(cmd) && cmd[j] == '('
+	}
+	return false
+}
+
 func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, byte, bool) {
 	ch := cmd[i]
-	if q == '"' && (ch == '`' || (ch == '$' && i+1 < len(cmd) && cmd[i+1] == '(')) {
+	if q == '"' && isDoubleQuotedCmdSub(cmd, i) {
 		return i, q, false
 	}
 	if q == '"' && ch == '\\' {
@@ -349,44 +370,68 @@ func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, 
 	return i, q, true
 }
 
-func stepReadSplitUnquoted(cmd string, i int, heredocs []string, cur *strings.Builder) readSplitStep {
-	switch ch := cmd[i]; {
-	case ch == '\\':
-		return stepReadSplitBackslash(cmd, i, heredocs, cur)
-	case ch == '#' && (i == 0 || strings.ContainsRune(" \t\n\r;&|", rune(cmd[i-1]))):
-		return readSplitStep{nextIdx: SkipLineComment(cmd, i), heredocs: heredocs, ok: true}
-	case ch == '`' || ((ch == '$' || ch == '<' || ch == '>') && i+1 < len(cmd) && cmd[i+1] == '(') || ch == '(' || ch == ')':
-		return readSplitStep{nextIdx: i, heredocs: heredocs}
-	case ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'':
-		cur.WriteString("$'")
-		return readSplitStep{nextIdx: i + 1, nextQ: '$', heredocs: heredocs, ok: true}
-	case ch == '\'' || ch == '"':
-		cur.WriteByte(ch)
-		return readSplitStep{nextIdx: i, nextQ: ch, heredocs: heredocs, ok: true}
-	case ch == '<' && i+1 < len(cmd) && cmd[i+1] == '<' && (i+2 >= len(cmd) || cmd[i+2] != '<'):
-		delim, next := ParseHeredocDelim(cmd, i+2)
-		if delim != "" {
-			heredocs = append(heredocs, delim)
+func stepReadSplitUnquoted(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+	switch ch := cmd[i]; ch {
+	case '\\':
+		return stepReadSplitBackslash(cmd, i, prevLogical, heredocs, cur)
+	case '#':
+		if prevLogical == 0 || strings.ContainsRune(" \t\n\r;&|", rune(prevLogical)) {
+			return readSplitStep{nextIdx: SkipLineComment(cmd, i), heredocs: heredocs, ok: true, prevLogical: 1}
 		}
-		cur.WriteString(cmd[i:next])
-		return readSplitStep{nextIdx: next - 1, heredocs: heredocs, addedHD: true, ok: true}
+		return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
+	case '`', '(', ')':
+		return readSplitStep{nextIdx: i, heredocs: heredocs}
+	case '$', '<', '>':
+		return stepReadSplitSigil(cmd, i, prevLogical, heredocs, cur)
+	case '\'', '"':
+		cur.WriteByte(ch)
+		return readSplitStep{nextIdx: i, nextQ: ch, heredocs: heredocs, ok: true, prevLogical: 1}
 	default:
-		return stepReadSplitControl(cmd, i, heredocs, cur)
+		return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
 	}
 }
 
-func stepReadSplitBackslash(cmd string, i int, heredocs []string, cur *strings.Builder) readSplitStep {
+func stepReadSplitSigil(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+	ch := cmd[i]
+	j := SkipLineContinuations(cmd, i+1)
+	if j < len(cmd) && cmd[j] == '(' {
+		return readSplitStep{nextIdx: i, heredocs: heredocs}
+	}
+	if ch == '$' && j < len(cmd) && cmd[j] == '\'' {
+		cur.WriteString("$'")
+		return readSplitStep{nextIdx: j, nextQ: '$', heredocs: heredocs, ok: true, prevLogical: 1}
+	}
+	if ch == '<' && j < len(cmd) && cmd[j] == '<' {
+		return stepReadSplitHeredoc(cmd, i, j, heredocs, cur)
+	}
+	return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
+}
+
+func stepReadSplitHeredoc(cmd string, i, j int, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+	if k := SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+		cur.WriteString("<<<")
+		return readSplitStep{nextIdx: k, heredocs: heredocs, ok: true, prevLogical: '<'}
+	}
+	hd, next, ok := ParseHeredocDelimDetailed(cmd, j+1)
+	if !ok {
+		return readSplitStep{nextIdx: i, heredocs: heredocs}
+	}
+	cur.WriteString(cmd[i:next])
+	return readSplitStep{nextIdx: next - 1, heredocs: append(heredocs, hd), addedHD: true, ok: true, prevLogical: 1}
+}
+
+func stepReadSplitBackslash(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
 	if i+1 >= len(cmd) {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
 	if next, ok := SkipLineContinuation(cmd, i); ok {
-		return readSplitStep{nextIdx: next, heredocs: heredocs, ok: true}
+		return readSplitStep{nextIdx: next, heredocs: heredocs, ok: true, prevLogical: prevLogical}
 	}
 	cur.WriteString(cmd[i : i+2])
-	return readSplitStep{nextIdx: i + 1, heredocs: heredocs, ok: true}
+	return readSplitStep{nextIdx: i + 1, heredocs: heredocs, ok: true, prevLogical: 1}
 }
 
-func stepReadSplitControl(cmd string, i int, heredocs []string, cur *strings.Builder) readSplitStep {
+func stepReadSplitControl(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
 	switch ch := cmd[i]; ch {
 	case '\r', '\n':
 		next := i + 1
@@ -394,44 +439,52 @@ func stepReadSplitControl(cmd string, i int, heredocs []string, cur *strings.Bui
 			next++
 		}
 		if len(heredocs) > 0 {
-			next, heredocs = SkipHeredocBodies(cmd, next, heredocs), nil
+			var ok bool
+			if next, ok = SkipHeredocBodiesChecked(cmd, next, heredocs); !ok {
+				return readSplitStep{nextIdx: i, heredocs: heredocs}
+			}
+			heredocs = nil
 		}
-		return readSplitStep{nextIdx: next - 1, heredocs: heredocs, didFlush: true, ok: true}
+		return readSplitStep{nextIdx: next - 1, heredocs: heredocs, didFlush: true, ok: true, prevLogical: '\n'}
 	case ';':
-		return readSplitStep{nextIdx: i, heredocs: heredocs, didFlush: true, ok: true}
+		return readSplitStep{nextIdx: i, heredocs: heredocs, didFlush: true, ok: true, prevLogical: ';'}
 	case '&':
-		return stepReadSplitAmp(cmd, i, heredocs, cur)
+		return stepReadSplitAmp(cmd, i, prevLogical, heredocs, cur)
 	case '|':
 		return stepReadSplitPipe(cmd, i, heredocs, cur)
 	default:
 		cur.WriteByte(ch)
-		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true}
+		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true, prevLogical: ch}
 	}
 }
 
-func stepReadSplitAmp(cmd string, i int, heredocs []string, cur *strings.Builder) readSplitStep {
-	if i > 0 && (cmd[i-1] == '>' || cmd[i-1] == '<') {
+func stepReadSplitAmp(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+	if prevLogical == '>' || prevLogical == '<' {
 		cur.WriteByte('&')
-		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true}
+		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true, prevLogical: '&'}
 	}
-	if i+1 < len(cmd) && cmd[i+1] == '&' && (i+2 >= len(cmd) || cmd[i+2] != '&') {
-		return readSplitStep{nextIdx: i + 1, heredocs: heredocs, didFlush: true, ok: true}
+	j := SkipLineContinuations(cmd, i+1)
+	if j < len(cmd) && cmd[j] == '&' {
+		if k := SkipLineContinuations(cmd, j+1); k >= len(cmd) || cmd[k] != '&' {
+			return readSplitStep{nextIdx: j, heredocs: heredocs, didFlush: true, ok: true, prevLogical: '&'}
+		}
 	}
 	return readSplitStep{nextIdx: i, heredocs: heredocs}
 }
 
-func stepReadSplitPipe(cmd string, i int, heredocs []string, cur *strings.Builder) readSplitStep {
-	if i+1 < len(cmd) && cmd[i+1] == '|' {
-		if next, ok := matchTrailingOrTrue(cmd, i+2); ok {
-			return readSplitStep{nextIdx: next, heredocs: heredocs, orTrue: true, didFlush: true, ok: true}
+func stepReadSplitPipe(cmd string, i int, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+	j := SkipLineContinuations(cmd, i+1)
+	if j < len(cmd) && cmd[j] == '|' {
+		if next, ok := matchTrailingOrTrue(cmd, j+1); ok {
+			return readSplitStep{nextIdx: next, heredocs: heredocs, orTrue: true, didFlush: true, ok: true, prevLogical: ';'}
 		}
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
-	if i+1 < len(cmd) && cmd[i+1] == '&' {
+	if j < len(cmd) && cmd[j] == '&' {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
 	cur.WriteByte('|')
-	return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true}
+	return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true, prevLogical: '|'}
 }
 
 func matchTrailingOrTrue(cmd string, pos int) (int, bool) {
@@ -493,170 +546,4 @@ func isBenignBashPrefixStmt(stmt string) bool {
 		}
 	}
 	return true
-}
-
-// ScanUnquotedShellChars invokes onUnquoted for each unquoted, unescaped byte in s until it returns true.
-func ScanUnquotedShellChars(s string, onUnquoted func(i int, ch byte) bool) bool {
-	for i, q := 0, byte(0); i < len(s); i++ {
-		if q != 0 {
-			i, q = AdvanceShellQuote(s, i, q)
-			continue
-		}
-		switch ch := s[i]; {
-		case ch == '\\' && i+1 < len(s):
-			i++
-		case ch == '$' && i+1 < len(s) && s[i+1] == '\'':
-			q, i = '$', i+1
-		case ch == '\'' || ch == '"':
-			q = ch
-		case onUnquoted(i, ch):
-			return true
-		}
-	}
-	return false
-}
-
-func hasUnquotedChar(s, chars string) bool {
-	return ScanUnquotedShellChars(s, func(_ int, ch byte) bool { return strings.IndexByte(chars, ch) >= 0 })
-}
-
-func statementHasWriteRedirect(stmt string) bool {
-	return ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
-		if ch != '>' {
-			return false
-		}
-		t := strings.TrimSpace(strings.TrimPrefix(stmt[i+1:], ">"))
-		return !strings.HasPrefix(t, "/dev/null") && !strings.HasPrefix(t, "&1") && !strings.HasPrefix(t, "&2")
-	})
-}
-
-func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
-	hadStderrRedir := false
-	if hasUnquotedChar(stmt, "<>") {
-		cleaned, ok := stripBenignStderrRedirects(stmt)
-		if !ok {
-			return nil, false, statementHasWriteRedirect(stmt), false
-		}
-		stmt, hadStderrRedir = cleaned, true
-	}
-	if hasUnsafeReadExpansionOrGlob(stmt) {
-		return nil, hadStderrRedir, false, false
-	}
-	var stages [][]string
-	start := 0
-	badPipe := ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
-		if ch != '|' {
-			return false
-		}
-		toks := TokenizeShellSegment(strings.TrimSpace(stmt[start:i]))
-		if len(toks) == 0 {
-			return true
-		}
-		stages, start = append(stages, toks), i+1
-		return false
-	})
-	tail := TokenizeShellSegment(strings.TrimSpace(stmt[start:]))
-	if badPipe || len(tail) == 0 {
-		return nil, hadStderrRedir, false, false
-	}
-	return append(stages, tail), hadStderrRedir, false, true
-}
-
-func stripBenignStderrRedirects(stmt string) (string, bool) {
-	var b strings.Builder
-	last := 0
-	for i, q := 0, byte(0); i < len(stmt); i++ {
-		if q != 0 {
-			i, q = AdvanceShellQuote(stmt, i, q)
-			continue
-		}
-		switch ch := stmt[i]; {
-		case ch == '\\' && i+1 < len(stmt):
-			i++
-		case ch == '$' && i+1 < len(stmt) && stmt[i+1] == '\'':
-			q, i = '$', i+1
-		case ch == '\'' || ch == '"':
-			q = ch
-		case ch == '<':
-			return "", false
-		case ch == '>':
-			nextEnd, ok := matchBenignStderrRedirect(stmt, i)
-			if !ok {
-				return "", false
-			}
-			b.WriteString(stmt[last : i-1])
-			b.WriteByte(' ')
-			last, i = nextEnd, nextEnd-1
-		}
-	}
-	b.WriteString(stmt[last:])
-	return b.String(), true
-}
-
-func matchBenignStderrRedirect(stmt string, gtIdx int) (int, bool) {
-	if gtIdx < 1 || stmt[gtIdx-1] != '2' {
-		return 0, false
-	}
-	if gtIdx >= 2 && stmt[gtIdx-2] != ' ' && stmt[gtIdx-2] != '\t' && stmt[gtIdx-2] != '|' {
-		return 0, false
-	}
-	j, appendMode := gtIdx+1, false
-	if j < len(stmt) && stmt[j] == '>' {
-		j, appendMode = j+1, true
-	}
-	return matchStderrTarget(stmt, skipHorizontalSpace(stmt, j), appendMode)
-}
-
-func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
-	targets := []string{"/dev/null", "'/dev/null'", `"/dev/null"`}
-	if !appendMode {
-		targets = append(targets, "&1", "&-")
-	}
-	for _, tgt := range targets {
-		if !strings.HasPrefix(stmt[pos:], tgt) {
-			continue
-		}
-		end := pos + len(tgt)
-		if end == len(stmt) || stmt[end] == ' ' || stmt[end] == '\t' || stmt[end] == '|' {
-			return end, true
-		}
-	}
-	return 0, false
-}
-
-func hasUnsafeReadExpansionOrGlob(stmt string) bool {
-	for i, q := 0, byte(0); i < len(stmt); i++ {
-		switch ch := stmt[i]; {
-		case q == '\'' || q == '$':
-			i, q = AdvanceShellQuote(stmt, i, q)
-		case q == '"':
-			var closed, unsafe bool
-			if i, closed, unsafe = stepDoubleQuotedUnsafe(stmt, i); unsafe {
-				return true
-			}
-			if closed {
-				q = 0
-			}
-		case ch == '\\' && i+1 < len(stmt):
-			i++
-		case ch == '$' && i+1 < len(stmt) && stmt[i+1] == '\'':
-			q, i = '$', i+1
-		case ch == '\'' || ch == '"':
-			q = ch
-		case strings.IndexByte("$`*?[]", ch) >= 0:
-			return true
-		}
-	}
-	return false
-}
-
-func stepDoubleQuotedUnsafe(stmt string, i int) (int, bool, bool) {
-	ch := stmt[i]
-	if ch == '\\' && i+1 < len(stmt) {
-		return i + 1, false, false
-	}
-	if ch == '$' || ch == '`' {
-		return i, false, true
-	}
-	return i, ch == '"', false
 }

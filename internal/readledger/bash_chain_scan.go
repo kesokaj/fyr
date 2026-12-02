@@ -1,0 +1,208 @@
+package readledger
+
+import "strings"
+
+// ScanUnquotedShellChars invokes onUnquoted for each unquoted, unescaped byte in s until it returns true.
+func ScanUnquotedShellChars(s string, onUnquoted func(i int, ch byte) bool) bool {
+	for i, q := 0, byte(0); i < len(s); i++ {
+		if q != 0 {
+			i, q = AdvanceShellQuote(s, i, q)
+			continue
+		}
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(s, i); skipped {
+			i, q = next, nextQ
+			continue
+		}
+		if onUnquoted(i, s[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func stepUnquotedShellEscapeOrQuote(s string, i int) (int, byte, bool) {
+	switch ch := s[i]; ch {
+	case '\\':
+		return stepReadLedgerBackslash(s, i), 0, true
+	case '$':
+		if j, ok := tryAnsiCQuoteStart(s, i); ok {
+			return j, '$', true
+		}
+		return i, 0, false
+	case '\'', '"':
+		return i, ch, true
+	default:
+		return i, 0, false
+	}
+}
+
+func stepReadLedgerBackslash(s string, i int) int {
+	if next, ok := SkipLineContinuation(s, i); ok {
+		return next
+	}
+	if i+1 < len(s) {
+		return i + 1
+	}
+	return i
+}
+
+func tryAnsiCQuoteStart(s string, i int) (int, bool) {
+	if j := SkipLineContinuations(s, i+1); j < len(s) && s[j] == '\'' {
+		return j, true
+	}
+	return i, false
+}
+
+func hasUnquotedChar(s, chars string) bool {
+	return ScanUnquotedShellChars(s, func(_ int, ch byte) bool { return strings.IndexByte(chars, ch) >= 0 })
+}
+
+func statementHasWriteRedirect(stmt string) bool {
+	return ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
+		if ch != '>' {
+			return false
+		}
+		t := strings.TrimSpace(strings.TrimPrefix(stmt[i+1:], ">"))
+		return !strings.HasPrefix(t, "/dev/null") && !strings.HasPrefix(t, "&1") && !strings.HasPrefix(t, "&2")
+	})
+}
+
+func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
+	hadStderrRedir := false
+	if hasUnquotedChar(stmt, "<>") {
+		cleaned, ok := stripBenignStderrRedirects(stmt)
+		if !ok {
+			return nil, false, statementHasWriteRedirect(stmt), false
+		}
+		stmt, hadStderrRedir = cleaned, true
+	}
+	if hasUnsafeReadExpansionOrGlob(stmt) {
+		return nil, hadStderrRedir, false, false
+	}
+	var stages [][]string
+	start := 0
+	badPipe := ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
+		if ch != '|' {
+			return false
+		}
+		toks := TokenizeShellSegment(strings.TrimSpace(stmt[start:i]))
+		if len(toks) == 0 {
+			return true
+		}
+		stages, start = append(stages, toks), i+1
+		return false
+	})
+	tail := TokenizeShellSegment(strings.TrimSpace(stmt[start:]))
+	if badPipe || len(tail) == 0 {
+		return nil, hadStderrRedir, false, false
+	}
+	return append(stages, tail), hadStderrRedir, false, true
+}
+
+func stripBenignStderrRedirects(stmt string) (string, bool) {
+	var b strings.Builder
+	last := 0
+	for i, q := 0, byte(0); i < len(stmt); i++ {
+		if q != 0 {
+			i, q = AdvanceShellQuote(stmt, i, q)
+			continue
+		}
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i); skipped {
+			i, q = next, nextQ
+			continue
+		}
+		if stmt[i] == '<' {
+			return "", false
+		}
+		if stmt[i] == '>' {
+			nextEnd, ok := matchBenignStderrRedirect(stmt, i)
+			if !ok {
+				return "", false
+			}
+			b.WriteString(stmt[last : i-1])
+			b.WriteByte(' ')
+			last, i = nextEnd, nextEnd-1
+		}
+	}
+	b.WriteString(stmt[last:])
+	return b.String(), true
+}
+
+func matchBenignStderrRedirect(stmt string, gtIdx int) (int, bool) {
+	if gtIdx < 1 || stmt[gtIdx-1] != '2' {
+		return 0, false
+	}
+	if gtIdx >= 2 && stmt[gtIdx-2] != ' ' && stmt[gtIdx-2] != '\t' && stmt[gtIdx-2] != '|' {
+		return 0, false
+	}
+	j, appendMode := gtIdx+1, false
+	if j < len(stmt) && stmt[j] == '>' {
+		j, appendMode = j+1, true
+	}
+	return matchStderrTarget(stmt, skipHorizontalSpace(stmt, j), appendMode)
+}
+
+func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
+	targets := []string{"/dev/null", "'/dev/null'", `"/dev/null"`}
+	if !appendMode {
+		targets = append(targets, "&1", "&-")
+	}
+	for _, tgt := range targets {
+		if !strings.HasPrefix(stmt[pos:], tgt) {
+			continue
+		}
+		end := pos + len(tgt)
+		if end == len(stmt) || stmt[end] == ' ' || stmt[end] == '\t' || stmt[end] == '|' {
+			return end, true
+		}
+	}
+	return 0, false
+}
+
+func hasUnsafeReadExpansionOrGlob(stmt string) bool {
+	for i, q := 0, byte(0); i < len(stmt); i++ {
+		if q != 0 {
+			var unsafe bool
+			if i, q, unsafe = stepQuotedUnsafe(stmt, i, q); unsafe {
+				return true
+			}
+			continue
+		}
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i); skipped {
+			i, q = next, nextQ
+			continue
+		}
+		if stmt[i] == '$' || strings.IndexByte("`*?[]", stmt[i]) >= 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
+	if q == '"' {
+		next, closed, unsafe := stepDoubleQuotedUnsafe(stmt, i)
+		if closed {
+			return next, 0, unsafe
+		}
+		return next, q, unsafe
+	}
+	i, q = AdvanceShellQuote(stmt, i, q)
+	return i, q, false
+}
+
+func stepDoubleQuotedUnsafe(stmt string, i int) (int, bool, bool) {
+	ch := stmt[i]
+	if ch == '\\' {
+		if next, ok := SkipLineContinuation(stmt, i); ok {
+			return next, false, false
+		}
+		if i+1 < len(stmt) {
+			return i + 1, false, false
+		}
+	}
+	if ch == '$' || ch == '`' {
+		return i, false, true
+	}
+	return i, ch == '"', false
+}

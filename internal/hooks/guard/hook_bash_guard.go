@@ -164,18 +164,65 @@ func checkInteractiveGitSegment(args []string) string {
 	return ""
 }
 
-// SkipGitGlobalFlags skips leading git global flags and returns the subcommand and remaining args.
+// SkipGitGlobalFlags skips leading git global flags (and interspersed shell redirections)
+// and returns the subcommand and remaining args.
 func SkipGitGlobalFlags(args []string) (string, []string) {
 	for i := 0; i < len(args); i++ {
-		if a := args[i]; !strings.HasPrefix(a, "-") || a == "-" {
-			return a, args[i+1:]
-		} else if a == "--" && i+1 < len(args) {
-			return args[i+1], args[i+2:]
-		} else if slices.Contains(gitGlobalValFlags, a) && i+1 < len(args) {
-			i++
+		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(args, i)
+		if unparsed {
+			return "", nil
+		}
+		if skipped {
+			i = nextIdx - 1
+			continue
+		}
+		if sub, rest, done := matchGitSubcommandAt(args, i); done {
+			return sub, rest
+		}
+		if slices.Contains(gitGlobalValFlags, args[i]) {
+			var ok bool
+			if i, ok = consumeGitGlobalValArg(args, i); !ok {
+				return "", nil
+			}
 		}
 	}
 	return "", nil
+}
+
+func skipLeadingRedirectsAt(args []string, i int) (int, bool, bool) {
+	next, skipped, _, unparsed := skipLeadingRedirectToken(args[i:])
+	if unparsed {
+		return i, false, true
+	}
+	if !skipped {
+		return i, false, false
+	}
+	return i + len(args[i:]) - len(next), true, false
+}
+
+func matchGitSubcommandAt(args []string, i int) (string, []string, bool) {
+	a := args[i]
+	if !strings.HasPrefix(a, "-") || a == "-" {
+		return a, args[i+1:], true
+	}
+	if a == "--" && i+1 < len(args) {
+		return args[i+1], args[i+2:], true
+	}
+	return "", nil, false
+}
+
+func consumeGitGlobalValArg(args []string, i int) (int, bool) {
+	for i+1 < len(args) {
+		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(args, i+1)
+		if unparsed {
+			return i, false
+		}
+		if !skipped {
+			return i + 1, true
+		}
+		i = nextIdx - 1
+	}
+	return i, true
 }
 
 func hasNonInteractiveCommitFlag(args []string) bool {

@@ -11,8 +11,12 @@ import (
 const maxUnwrapSteps = 64
 
 func unwrapSegmentCommandDetailed(toks []string) (string, []string, bool) {
+	return unwrapSegmentCommandWithRaw(toks, "")
+}
+
+func unwrapSegmentCommandWithRaw(toks []string, rawSeg string) (string, []string, bool) {
 	for steps := 0; len(toks) > 0 && steps < maxUnwrapSteps; steps++ {
-		cmd, rem, done, unparsed := stepUnwrapSegmentOnce(toks)
+		cmd, rem, done, unparsed := stepUnwrapSegmentOnce(toks, rawSeg)
 		if unparsed {
 			return "", nil, true
 		}
@@ -24,7 +28,10 @@ func unwrapSegmentCommandDetailed(toks []string) (string, []string, bool) {
 	return "", nil, len(toks) > 0
 }
 
-func stepUnwrapSegmentOnce(toks []string) (string, []string, bool, bool) {
+func stepUnwrapSegmentOnce(toks []string, rawSeg string) (string, []string, bool, bool) {
+	if next, skipped, _, unparsed := skipLeadingRedirectToken(toks); skipped || unparsed {
+		return "", next, false, unparsed
+	}
 	rawFirst := toks[0]
 	t := strings.TrimLeft(rawFirst, "({")
 	if t == "" || readledger.IsEnvAssignToken(t) || t == "export" {
@@ -33,7 +40,7 @@ func stepUnwrapSegmentOnce(toks []string) (string, []string, bool, bool) {
 	if len(toks) == 1 && isCompoundCloseToken(t) {
 		return "", nil, true, false
 	}
-	if rem, ok, unparsed := stepCompoundOrKeywordPrefix(rawFirst, t, toks); ok || unparsed {
+	if rem, ok, unparsed := stepCompoundOrKeywordPrefix(rawFirst, t, toks, rawSeg); ok || unparsed {
 		return "", rem, false, unparsed
 	}
 	return stepWrapperOrCommand(filepath.Base(t), toks[1:])
@@ -66,7 +73,17 @@ func isLeadingCommandKeyword(t string) bool {
 	}
 }
 
-func stepCompoundOrKeywordPrefix(rawFirst, t string, toks []string) ([]string, bool, bool) {
+func stepCompoundOrKeywordPrefix(rawFirst, t string, toks []string, rawSeg string) ([]string, bool, bool) {
+	if rem, ok, unparsed := stepLeadingKeywordOrConstruct(t, toks, rawSeg); ok || unparsed {
+		return rem, ok, unparsed
+	}
+	if rem, ok, unparsed := unwrapFunctionHeaderTokens(t, toks); ok || unparsed {
+		return rem, ok, unparsed
+	}
+	return stepCaseArmClosingToken(rawFirst, toks)
+}
+
+func stepLeadingKeywordOrConstruct(t string, toks []string, rawSeg string) ([]string, bool, bool) {
 	switch {
 	case isLeadingCommandKeyword(t):
 		return toks[1:], true, false
@@ -77,21 +94,45 @@ func stepCompoundOrKeywordPrefix(rawFirst, t string, toks []string) ([]string, b
 		rem, unparsed := unwrapCoprocTokens(toks[1:])
 		return rem, true, unparsed
 	case t == "case":
-		rem, unparsed := unwrapCaseHeaderTokens(toks[1:])
+		rem, unparsed := unwrapCaseHeaderTokens(toks[1:], rawSeg)
 		return rem, true, unparsed
+	default:
+		return nil, false, false
 	}
-	if rem, ok, unparsed := unwrapFunctionHeaderTokens(t, toks); ok || unparsed {
-		return rem, ok, unparsed
+}
+
+func stepCaseArmClosingToken(rawFirst string, toks []string) ([]string, bool, bool) {
+	if !strings.HasSuffix(rawFirst, ")") || strings.HasSuffix(rawFirst, "()") {
+		return nil, false, false
 	}
-	if strings.HasSuffix(rawFirst, ")") && !strings.HasSuffix(rawFirst, "()") {
-		if len(toks) > 1 && !isLeadingRedirectToken(toks[1]) {
-			return toks[1:], true, false
-		}
-		if len(toks) == 1 && !strings.HasPrefix(rawFirst, "(") {
+	if len(toks) == 1 {
+		if !strings.HasPrefix(rawFirst, "(") {
 			return nil, true, false
 		}
+		return nil, false, false
+	}
+	rem, unparsed := skipAllLeadingRedirects(toks[1:])
+	if unparsed {
+		return nil, true, true
+	}
+	if len(rem) > 0 || !strings.HasPrefix(rawFirst, "(") {
+		return rem, true, false
 	}
 	return nil, false, false
+}
+
+func skipAllLeadingRedirects(rem []string) ([]string, bool) {
+	for len(rem) > 0 {
+		next, skipped, _, unparsed := skipLeadingRedirectToken(rem)
+		if unparsed {
+			return nil, true
+		}
+		if !skipped {
+			break
+		}
+		rem = next
+	}
+	return rem, false
 }
 
 func unwrapGuardBuiltinTokens(rest []string) ([]string, bool) {
@@ -117,7 +158,19 @@ func unwrapCoprocTokens(rest []string) ([]string, bool) {
 	return rest, false
 }
 
-func unwrapCaseHeaderTokens(rest []string) ([]string, bool) {
+func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, bool) {
+	if rawSeg != "" {
+		if body, ok, unparsed := unwrapRawCaseHeader(rawSeg); ok {
+			if unparsed {
+				return nil, true
+			}
+			if body == "" {
+				return nil, false
+			}
+			rem, _, rUnparsed := tokenizeSegmentForGuard(body)
+			return rem, rUnparsed
+		}
+	}
 	if len(rest) < 2 {
 		return nil, true
 	}
@@ -126,12 +179,15 @@ func unwrapCaseHeaderTokens(rest []string) ([]string, bool) {
 		return nil, true
 	}
 	afterIn := rest[inRel+2:]
+	if len(afterIn) == 0 {
+		return nil, false
+	}
 	for j, tok := range afterIn {
-		if idx := strings.LastIndexByte(tok, ')'); idx >= 0 {
+		if idx := strings.IndexByte(tok, ')'); idx >= 0 {
 			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), false
 		}
 	}
-	return nil, false
+	return nil, true
 }
 
 func unwrapFunctionHeaderTokens(t string, toks []string) ([]string, bool, bool) {
@@ -139,7 +195,8 @@ func unwrapFunctionHeaderTokens(t string, toks []string) ([]string, bool, bool) 
 		if len(toks) < 2 || strings.HasPrefix(toks[1], "-") {
 			return nil, false, true
 		}
-		return stripFuncParensAfterName(toks[1], toks[2:]), true, false
+		rem, unparsed := stripFuncParensAfterName(toks[1], toks[2:])
+		return rem, true, unparsed
 	}
 	if strings.HasPrefix(t, "-") {
 		return nil, false, false
@@ -189,23 +246,44 @@ func unwrapSpacedParenPair(tail string, rest []string) ([]string, bool) {
 	return nil, false
 }
 
-func stripFuncParensAfterName(name string, rem []string) []string {
-	if idx := strings.Index(name, "()("); idx > 0 {
-		return prependNonEmpty(name[idx+3:], rem)
+func stripFuncParensAfterName(name string, rem []string) ([]string, bool) {
+	if idx := strings.Index(name, "()"); idx >= 0 {
+		if idx == 0 {
+			return nil, true
+		}
+		return unwrapFuncParenTail(name[idx+2:], rem)
 	}
-	if strings.HasSuffix(name, "(){") || len(rem) == 0 {
-		return rem
+	if len(rem) == 0 {
+		return rem, false
 	}
-	if rem[0] == "()" || rem[0] == "(){" {
-		return rem[1:]
+	if tail, ok := strings.CutPrefix(rem[0], "()"); ok {
+		return unwrapFuncParenTail(tail, rem[1:])
 	}
-	if tail, ok := strings.CutPrefix(rem[0], "()("); ok {
-		return prependNonEmpty(tail, rem[1:])
+	if strings.HasSuffix(name, "(") && len(name) > 1 {
+		if tail, ok := strings.CutPrefix(rem[0], ")"); ok {
+			return unwrapFuncParenTail(tail, rem[1:])
+		}
+		return nil, true
 	}
-	if len(rem) >= 2 && rem[0] == "(" && rem[1] == ")" {
-		return rem[2:]
+	if rem[0] == "(" {
+		if len(rem) >= 2 {
+			if tail, ok := strings.CutPrefix(rem[1], ")"); ok {
+				return unwrapFuncParenTail(tail, rem[2:])
+			}
+		}
+		return nil, true
 	}
-	return rem
+	return rem, false
+}
+
+func unwrapFuncParenTail(tail string, rest []string) ([]string, bool) {
+	if tail == "" || tail == "{" {
+		return rest, false
+	}
+	if startsCompoundCommand(tail) {
+		return prependNonEmpty(strings.TrimPrefix(tail, "{"), rest), false
+	}
+	return nil, true
 }
 
 func prependNonEmpty(head string, tail []string) []string {
@@ -273,6 +351,13 @@ func isCommandLookupOnly(args []string) bool {
 
 func unwrapEnvOrExecDetailed(kind string, toks []string) ([]string, bool) {
 	for len(toks) > 0 {
+		if next, skipped, _, unparsed := skipLeadingRedirectToken(toks); skipped || unparsed {
+			if unparsed {
+				return toks, true
+			}
+			toks = next
+			continue
+		}
 		a := toks[0]
 		if a == "--" {
 			return toks[1:], false
@@ -405,63 +490,4 @@ func stepExecShortCluster(toks []string) ([]string, bool) {
 		}
 	}
 	return toks[1:], true
-}
-
-func stripRawCaseArmHeader(segText string) (string, bool) {
-	i := skipGuardHorizSpace(segText, 0)
-	if i >= len(segText) {
-		return "", false
-	}
-	if segText[i] == '(' {
-		i = skipGuardHorizSpace(segText, i+1)
-	}
-	patEnd, ok := scanCaseArmPatternEnd(segText, i)
-	if !ok {
-		return "", false
-	}
-	rest := strings.TrimSpace(segText[patEnd+1:])
-	if rest == "" || isLeadingRedirectToken(rest) {
-		return "", false
-	}
-	return rest, true
-}
-
-func scanCaseArmPatternEnd(s string, start int) (int, bool) {
-	q := byte(0)
-	sawChar := false
-	for i := start; i < len(s); i++ {
-		if q != 0 {
-			i, q = readledger.AdvanceShellQuote(s, i, q)
-			continue
-		}
-		ch := s[i]
-		switch {
-		case ch == '\\' && i+1 < len(s):
-			sawChar, i = true, i+1
-		case ch == '$' && i+1 < len(s) && s[i+1] == '\'':
-			sawChar, q, i = true, '$', i+1
-		case ch == '\'' || ch == '"':
-			sawChar, q = true, ch
-		case ch == '(':
-			return 0, false
-		case ch == ')':
-			return i, sawChar
-		case ch == ' ' || ch == '\t':
-			j := skipGuardHorizSpace(s, i)
-			if sawChar && j < len(s) && s[j] == ')' {
-				return j, true
-			}
-			return 0, false
-		default:
-			sawChar = true
-		}
-	}
-	return 0, false
-}
-
-func skipGuardHorizSpace(s string, pos int) int {
-	for pos < len(s) && (s[pos] == ' ' || s[pos] == '\t') {
-		pos++
-	}
-	return pos
 }

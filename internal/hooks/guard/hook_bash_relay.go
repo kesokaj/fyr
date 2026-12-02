@@ -24,31 +24,42 @@ func IsRelaySession() bool {
 
 func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (string, bool) {
 	if depth > maxBashInspectDepth {
-		if IsRelaySession() {
-			return "[RELAY_GUARD] nested command inspection depth limit exceeded during fyr relay session (fail-closed)", false
-		}
-		return "", false
+		return relayFailClosed("[RELAY_GUARD] nested command inspection depth limit exceeded during fyr relay session (fail-closed)"), false
 	}
-	needPromptGuard := false
-	exportedPrompt := false
-	listSep := ""
-	for _, seg := range SplitShellSegmentsWithSep(cmd) {
-		listSep = nextListSep(listSep, seg.PrevSep)
-		toks := TokenizeShellSegment(seg.Text)
-		if isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
-			exportedPrompt = true
-		}
-		chainSep := effectiveChainSep(inheritedSep, listSep)
-		reason, segPrompt := inspectShellSegment(seg.Text, seg.PrevSep, toks, exportedPrompt, depth, chainSep)
-		if reason != "" {
+	segs, splitUnparsed := SplitShellSegmentsDetailed(cmd)
+	if splitUnparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] malformed or unterminated heredoc denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false
+		}
+	}
+	reason, needPromptGuard, exportedPrompt := inspectBashSegments(segs, depth, inheritedSep)
+	if reason != "" {
+		return reason, false
+	}
+	return inspectBashSubshells(ExtractSubshellCmds(cmd), depth, inheritedSep, exportedPrompt, needPromptGuard)
+}
+
+func inspectBashSegments(segs []ShellSegment, depth int, inheritedSep string) (string, bool, bool) {
+	needPromptGuard, exportedPrompt, listSep := false, false, ""
+	for _, seg := range segs {
+		listSep = nextListSep(listSep, seg.PrevSep)
+		reason, segPrompt, segExported := inspectShellSegment(seg.Text, seg.PrevSep, exportedPrompt, depth, effectiveChainSep(inheritedSep, listSep))
+		exportedPrompt = exportedPrompt || segExported
+		if reason != "" {
+			return reason, false, exportedPrompt
 		}
 		needPromptGuard = needPromptGuard || segPrompt
 	}
-	for _, sub := range ExtractSubshellCmds(cmd) {
-		if reason, subGuard := inspectBashCommandTreeDepth(sub, depth+1, inheritedSep); reason != "" {
+	return "", needPromptGuard, exportedPrompt
+}
+
+func inspectBashSubshells(subs []string, depth int, inheritedSep string, exportedPrompt, needPromptGuard bool) (string, bool) {
+	for _, sub := range subs {
+		reason, subGuard := inspectBashCommandTreeDepth(sub, depth+1, inheritedSep)
+		if reason != "" {
 			return reason, false
-		} else if subGuard && !exportedPrompt {
+		}
+		if subGuard && !exportedPrompt {
 			needPromptGuard = true
 		}
 	}
@@ -62,18 +73,18 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokens(toks []string, prevSep string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
+func inspectShellTokens(toks []string, rawSeg, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false
 	}
-	cmdTok, rest, unparsed := unwrapSegmentCommandDetailed(toks)
+	cmdTok, rest, unparsed := unwrapSegmentCommandWithRaw(toks, rawSeg)
 	if unparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false
 	}
 	if cmdTok == "" {
 		return "", false
 	}
-	if reason, guardPrompt, handled := inspectNestedShellTokens(cmdTok, rest, prevSep, exportedPrompt, depth, chainSep); handled {
+	if reason, guardPrompt, handled := inspectNestedShellTokens(cmdTok, rest, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep); handled {
 		return reason, guardPrompt
 	}
 	if reason := checkSegmentGuards(cmdTok, rest, chainSep); reason != "" {
@@ -81,7 +92,7 @@ func inspectShellTokens(toks []string, prevSep string, exportedPrompt bool, dept
 	}
 	if cmdTok == "sudo" {
 		if subToks := unwrapSudoCommand(rest); len(subToks) > 0 {
-			return inspectShellTokens(subToks, "", exportedPrompt, depth+1, chainSep)
+			return inspectShellTokens(subToks, "", "", exportedPrompt, hasStdinRedir, depth+1, chainSep)
 		}
 	}
 	if cmdTok == "git" && needsGitPromptGuard(rest) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
@@ -90,8 +101,8 @@ func inspectShellTokens(toks []string, prevSep string, exportedPrompt bool, dept
 	return "", false
 }
 
-func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, exportedPrompt bool, depth int, chainSep string) (string, bool, bool) {
-	nested, ok, shellUnparsed := extractNestedShellCommandDetailed(cmdTok, rest, prevSep)
+func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool, bool) {
+	nested, ok, shellUnparsed := extractNestedShellCommandDetailed(cmdTok, rest, prevSep, hasStdinRedir)
 	if shellUnparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell invocation denied during fyr relay session (fail-closed)"), false, true
 	}
@@ -101,7 +112,7 @@ func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, expo
 	}
 	if cmdTok == "xargs" {
 		if subToks := unwrapXargsCommand(rest); len(subToks) > 0 {
-			reason, needGuard := inspectShellTokens(subToks, "", exportedPrompt, depth+1, chainSep)
+			reason, needGuard := inspectShellTokens(subToks, "", "", exportedPrompt, false, depth+1, chainSep)
 			return reason, needGuard, true
 		}
 	}
@@ -206,26 +217,45 @@ func unwrapPassThroughWrapperDetailed(kind string, toks []string) ([]string, boo
 
 func skipFlagTokensDetailed(toks, valFlags, boolFlags []string, allowNegNum bool) ([]string, bool) {
 	for i := 0; i < len(toks); i++ {
-		a := toks[i]
-		if a == "--" {
-			return toks[i+1:], false
+		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(toks, i)
+		if unparsed {
+			return toks[i:], true
 		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			return toks[i:], false
-		}
-		if slices.Contains(valFlags, a) {
-			if i+1 >= len(toks) {
-				return toks[i:], true
-			}
-			i++
+		if skipped {
+			i = nextIdx - 1
 			continue
 		}
-		if slices.Contains(boolFlags, a) || hasLongValEqPrefix(a, valFlags) || hasShortValPrefix(a, valFlags) || (allowNegNum && isNegDigits(a)) {
-			continue
+		next, stop, flagUnparsed := stepWrapperFlagToken(toks, i, valFlags, boolFlags, allowNegNum)
+		if stop {
+			return toks[next:], flagUnparsed
 		}
-		return toks[i:], true
+		i = next
 	}
 	return nil, false
+}
+
+func stepWrapperFlagToken(toks []string, i int, valFlags, boolFlags []string, allowNegNum bool) (int, bool, bool) {
+	a := toks[i]
+	if a == "--" {
+		return i + 1, true, false
+	}
+	if !strings.HasPrefix(a, "-") || a == "-" {
+		return i, true, false
+	}
+	if slices.Contains(valFlags, a) {
+		if i+1 >= len(toks) {
+			return i, true, true
+		}
+		return i + 1, false, false
+	}
+	if isStandaloneWrapperFlag(a, valFlags, boolFlags, allowNegNum) {
+		return i, false, false
+	}
+	return i, true, true
+}
+
+func isStandaloneWrapperFlag(a string, valFlags, boolFlags []string, allowNegNum bool) bool {
+	return slices.Contains(boolFlags, a) || hasLongValEqPrefix(a, valFlags) || hasShortValPrefix(a, valFlags) || (allowNegNum && isNegDigits(a))
 }
 
 func hasLongValEqPrefix(tok string, valFlags []string) bool {
@@ -281,7 +311,7 @@ func unwrapSudoCommand(args []string) []string {
 	return nil
 }
 
-func extractNestedShellCommandDetailed(cmd string, rest []string, prevSep string) (string, bool, bool) {
+func extractNestedShellCommandDetailed(cmd string, rest []string, prevSep string, hasStdinRedir bool) (string, bool, bool) {
 	if cmd == "eval" {
 		nested, ok := extractEvalNestedCommand(rest)
 		return nested, ok, false
@@ -289,7 +319,7 @@ func extractNestedShellCommandDetailed(cmd string, rest []string, prevSep string
 	if !slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, cmd) {
 		return "", false, false
 	}
-	return extractPosixShellDashC(rest, prevSep)
+	return extractPosixShellDashCWithStdin(rest, prevSep, hasStdinRedir)
 }
 
 func extractEvalNestedCommand(rest []string) (string, bool) {
@@ -303,14 +333,22 @@ func extractEvalNestedCommand(rest []string) (string, bool) {
 }
 
 func extractPosixShellDashC(rest []string, prevSep string) (string, bool, bool) {
+	return extractPosixShellDashCWithStdin(rest, prevSep, false)
+}
+
+func extractPosixShellDashCWithStdin(rest []string, prevSep string, hasStdinRedir bool) (string, bool, bool) {
 	seenC, sawS := false, false
 	for i := 0; i < len(rest); i++ {
-		a := rest[i]
-		if a == "--" || a == "-" {
-			return finishPosixShellPositional(rest[i+1:], prevSep, seenC, sawS)
+		nextIdx, skipped, unparsed := skipLeadingRedirectWithStdin(rest, i, &hasStdinRedir)
+		if unparsed {
+			return "", false, true
 		}
-		if a == "" || a == "+" || (a[0] != '-' && a[0] != '+') {
-			return finishPosixShellPositional(rest[i:], prevSep, seenC, sawS)
+		if skipped {
+			i = nextIdx
+			continue
+		}
+		if posIdx, isPos := posixShellPositionalStart(rest[i], i); isPos {
+			return finishPosixShellPositional(rest[posIdx:], prevSep, seenC, sawS, hasStdinRedir)
 		}
 		next, hasC, hasS, ok := stepPosixShellOption(rest, i)
 		if !ok {
@@ -318,17 +356,51 @@ func extractPosixShellDashC(rest []string, prevSep string) (string, bool, bool) 
 		}
 		seenC, sawS, i = seenC || hasC, sawS || hasS, next
 	}
-	return "", false, !seenC && hasStdinShellSource(nil, prevSep, sawS)
+	return "", false, !seenC && hasStdinShellSource(nil, prevSep, sawS, hasStdinRedir)
 }
 
-func finishPosixShellPositional(rem []string, prevSep string, seenC, sawS bool) (string, bool, bool) {
+func skipLeadingRedirectWithStdin(toks []string, i int, hasStdinRedir *bool) (int, bool, bool) {
+	next, skipped, isStdin, unparsed := skipLeadingRedirectToken(toks[i:])
+	*hasStdinRedir = *hasStdinRedir || isStdin
+	if unparsed {
+		return i, false, true
+	}
+	if !skipped {
+		return i, false, false
+	}
+	return i + len(toks[i:]) - len(next) - 1, true, false
+}
+
+func posixShellPositionalStart(a string, i int) (int, bool) {
+	if a == "--" || a == "-" {
+		return i + 1, true
+	}
+	if a == "" || a == "+" || (a[0] != '-' && a[0] != '+') {
+		return i, true
+	}
+	return i, false
+}
+
+func finishPosixShellPositional(rem []string, prevSep string, seenC, sawS, hasStdinRedir bool) (string, bool, bool) {
+	var clean []string
+	for len(rem) > 0 {
+		if next, skipped, isStdin, unparsed := skipLeadingRedirectToken(rem); skipped || unparsed {
+			hasStdinRedir = hasStdinRedir || isStdin
+			if unparsed {
+				return "", false, true
+			}
+			rem = next
+			continue
+		}
+		clean, rem = append(clean, rem[0]), rem[1:]
+	}
 	if seenC {
-		if len(rem) > 0 {
-			return rem[0], rem[0] != "", false
+		if len(clean) > 0 {
+			return clean[0], clean[0] != "", false
 		}
 		return "", false, false
 	}
-	return "", false, hasStdinShellSource(rem, prevSep, sawS)
+	return "", false, hasStdinShellSource(clean, prevSep, sawS, hasStdinRedir)
 }
 
 func stepPosixShellOption(rest []string, i int) (int, bool, bool, bool) {
@@ -366,8 +438,8 @@ func scanPosixShellFlagCluster(a string) (bool, bool, int) {
 	return hasC, hasS, skipArgs
 }
 
-func hasStdinShellSource(rem []string, prevSep string, sawS bool) bool {
-	if sawS || prevSep == "|" || prevSep == "|&" {
+func hasStdinShellSource(rem []string, prevSep string, sawS, hasStdinRedir bool) bool {
+	if sawS || hasStdinRedir || prevSep == "|" || prevSep == "|&" {
 		return true
 	}
 	for _, a := range rem {
@@ -441,6 +513,13 @@ func checkRelayBashGuard(cmd string, args []string) string {
 
 func checkRelayGitConfigAlias(args []string) string {
 	for i := 0; i < len(args); i++ {
+		if next, skipped, _, unparsed := skipLeadingRedirectToken(args[i:]); skipped || unparsed {
+			if unparsed {
+				return "[RELAY_GUARD] malformed git redirection denied during fyr relay session (fail-closed)"
+			}
+			i += len(args[i:]) - len(next) - 1
+			continue
+		}
 		a := args[i]
 		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
 			return ""
