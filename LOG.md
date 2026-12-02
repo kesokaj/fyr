@@ -4,6 +4,7 @@
 
 ## 2026-12-02
 
+- 02:09 · [dream] queued 4 proposals (wait for idle fyr-auto.service and allow 900s verifier timeout in preflight gates) (PROPOSAL-2026-12-02-0209-dream-harness-wait-for-idle-fyr-auto-service-and)
 - 01:13 · [auto] queued Embed exact verdict enums, artifact path format, and full SHAs in preflight briefs (PROPOSAL-2026-12-02-0113-auto-harness-embed-exact-verdict-enums-artifact)
 - 01:08 · [dream] queued 4 proposals (reject python path.expanduser and path.home on cli or untrusted paths) (PROPOSAL-2026-12-02-0108-dream-harness-reject-python-path-expanduser-and)
 - 00:07 · [auto] queued Graduate recurring review and preflight rules into reviewer and security checklists (PROPOSAL-2026-12-02-0007-auto-harness-graduate-recurring-review-and-prefl)

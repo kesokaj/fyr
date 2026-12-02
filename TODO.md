@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] Set explicit Options.HookDeadline in internal/search parallel hook tests (PROPOSAL-2026-12-02-0209-dream-project-set-explicit-options-hookdeadline)
+- 2026-12-02 · [project/memory] [redacted by fyr] (PROPOSAL-2026-12-02-0209-dream-project-redacted-by-fyr)
+- 2026-12-02 · [project/memory] Order agy CLI flags before -p and avoid pipefail head SIGPIPE in real-home smoke scripts (PROPOSAL-2026-12-02-0209-dream-project-order-agy-cli-flags-before-p-and-a)
+- 2026-12-02 · [harness/procedure] Wait for idle fyr-auto.service and allow 900s verifier timeout in preflight gates (PROPOSAL-2026-12-02-0209-dream-harness-wait-for-idle-fyr-auto-service-and)
 - 2026-12-02 · [project/proposal] Prepend local bin and Go bin to PATH in preflight and review subagent shells (PROPOSAL-2026-12-02-0113-auto-project-prepend-local-bin-and-go-bin-to-pat)
 - 2026-12-02 · [project/proposal] Block git add -A, git add ., and test-chained commits in PreToolUse hook (PROPOSAL-2026-12-02-0113-auto-project-block-git-add-a-git-add-and-test-ch)
 - 2026-12-02 · [harness/proposal] Embed exact verdict enums, artifact path format, and full SHAs in preflight briefs (PROPOSAL-2026-12-02-0113-auto-harness-embed-exact-verdict-enums-artifact)
