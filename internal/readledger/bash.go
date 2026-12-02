@@ -8,9 +8,9 @@ import (
 )
 
 // BashFileRead describes a single-file read extracted from a shell command string.
-// LossyPipe is true when any pipeline stage discards, summarizes, or unmappably
-// subsets line content (wc, grep, rg, cut, awk, jq, sort, uniq, or unnarrowed
-// sed/head/tail) so the read must not stamp read_ledger.
+// LossyPipe is true when any pipeline stage discards, mutates, summarizes, or unmappably
+// subsets line content (wc, grep, rg, cut, awk, jq, sort, uniq, tr, column, expand,
+// fold, rev, or unnarrowed sed/head/tail) so the read must not stamp read_ledger.
 // MeasureOnly is true when the pipeline passes through a pure count/measurement
 // sink (wc) that must neither stamp read_ledger nor trigger [CLAMPED] or [UNCHANGED].
 type BashFileRead struct {
@@ -47,22 +47,6 @@ func SkipLineContinuations(s string, i int) int {
 	return i
 }
 
-// AdvanceShellQuote steps one byte inside a single-, double-, or ANSI-C ($'...') quoted shell span.
-func AdvanceShellQuote(cmd string, i int, q byte) (int, byte) {
-	if q == '"' && cmd[i] == '\\' {
-		if next, ok := SkipLineContinuation(cmd, i); ok {
-			return next, q
-		}
-	}
-	if (q == '"' || q == '$') && cmd[i] == '\\' && i+1 < len(cmd) {
-		return i + 1, q
-	}
-	if (q == '$' && cmd[i] == '\'') || (q != '$' && cmd[i] == q) {
-		return i, 0
-	}
-	return i, q
-}
-
 // IsEnvAssignToken reports whether tok is a valid POSIX shell VAR=value prefix assignment.
 func IsEnvAssignToken(tok string) bool {
 	eq := strings.IndexByte(tok, '=')
@@ -80,25 +64,6 @@ func SkipLineComment(cmd string, i int) int {
 		i++
 	}
 	return i
-}
-
-// ParseHeredocDelim reads a heredoc delimiter starting immediately after "<<".
-func ParseHeredocDelim(cmd string, i int) (string, int) {
-	hd, next, ok := ParseHeredocDelimDetailed(cmd, i)
-	if !ok {
-		return "", next
-	}
-	return hd.Word, next
-}
-
-// SkipHeredocBodies advances pos past the terminating lines of all pending heredoc delimiters.
-func SkipHeredocBodies(cmd string, pos int, delims []string) int {
-	specs := make([]HeredocDelim, len(delims))
-	for i, d := range delims {
-		specs[i] = HeredocDelim{Word: d, StripTabs: true}
-	}
-	next, _ := SkipHeredocBodiesChecked(cmd, pos, specs)
-	return next
 }
 
 // TokenizeShellSegment splits one shell command segment into unquoted word tokens.
@@ -126,20 +91,13 @@ func TokenizeShellSegment(seg string) []string {
 
 func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte) {
 	ch := seg[i]
-	if q == '"' && ch == '\\' {
-		if next, ok := SkipLineContinuation(seg, i); ok {
+	if next, ok := stepShellSegmentDQBrace(seg, i, q, cur); ok {
+		return next, q
+	}
+	if ch == '\\' {
+		if next, ok := stepShellSegmentQuotedBackslash(seg, i, q, cur); ok {
 			return next, q
 		}
-	}
-	if q == '$' && ch == '\\' {
-		if next, ok := SkipLineContinuation(seg, i); ok {
-			cur.WriteString(seg[i : next+1])
-			return next, q
-		}
-	}
-	if (q == '"' || q == '$') && ch == '\\' && i+1 < len(seg) {
-		cur.WriteByte(seg[i+1])
-		return i + 1, q
 	}
 	if (q == '$' && ch == '\'') || (q != '$' && ch == q) {
 		return i, 0
@@ -148,14 +106,40 @@ func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (in
 	return i, q
 }
 
+func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (int, bool) {
+	if q != '"' || seg[i] != '$' {
+		return i, false
+	}
+	j := SkipLineContinuations(seg, i+1)
+	if j >= len(seg) || seg[j] != '{' {
+		return i, false
+	}
+	end, _, _ := ScanDoubleQuotedBraceParam(seg, j+1)
+	cur.WriteString(seg[i:end])
+	return end - 1, true
+}
+
+func stepShellSegmentQuotedBackslash(seg string, i int, q byte, cur *strings.Builder) (int, bool) {
+	if q != '"' && q != '$' {
+		return i, false
+	}
+	if next, ok := SkipLineContinuation(seg, i); ok {
+		if q == '$' {
+			cur.WriteString(seg[i : next+1])
+		}
+		return next, true
+	}
+	if i+1 < len(seg) {
+		cur.WriteByte(seg[i+1])
+		return i + 1, true
+	}
+	return i, false
+}
+
 func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool) {
 	switch ch := seg[i]; {
 	case ch == '$':
-		if j := SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '\'' {
-			return j, '$', true, false
-		}
-		cur.WriteByte(ch)
-		return i, 0, true, false
+		return stepShellSegmentDollar(seg, i, cur)
 	case ch == '\'' || ch == '"':
 		return i, ch, true, false
 	case ch == '\\':
@@ -168,12 +152,27 @@ func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builde
 		}
 		cur.WriteByte(ch)
 		return i, 0, true, false
-	case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
+	case ch == ' ' || ch == '\t' || ch == '\n' || (ch == '\r' && i+1 < len(seg) && seg[i+1] == '\n'):
 		return i, 0, inTok, inTok
 	default:
 		cur.WriteByte(ch)
 		return i, 0, true, false
 	}
+}
+
+func stepShellSegmentDollar(seg string, i int, cur *strings.Builder) (int, byte, bool, bool) {
+	if j := SkipLineContinuations(seg, i+1); j < len(seg) {
+		if seg[j] == '\'' {
+			return j, '$', true, false
+		}
+		if seg[j] == '{' {
+			end, _, _ := ScanUnquotedBraceParam(seg, j+1)
+			cur.WriteString(seg[i:end])
+			return end - 1, 0, true, false
+		}
+	}
+	cur.WriteByte('$')
+	return i, 0, true, false
 }
 
 // ParseBashFileReads extracts file reads from &&, ;, and newline shell chains

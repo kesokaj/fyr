@@ -73,7 +73,13 @@ func inspectChainedSubshells(segText string, depth int, chainSep string) string 
 	if !isChainedCommitSep(chainSep) || !hasChainedSubshellMarker(segText) {
 		return ""
 	}
-	for _, sub := range ExtractSubshellCmds(segText) {
+	subs, subUnparsed := extractSubshellCmdsDetailed(segText)
+	if subUnparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] malformed or unparsed subshell construct denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason
+		}
+	}
+	for _, sub := range subs {
 		if reason, _ := inspectBashCommandTreeDepth(sub, depth+1, chainSep); reason != "" {
 			return reason
 		}
@@ -85,7 +91,7 @@ func checkGitSafetySegment(cmd string, args []string, chainSep string) string {
 	if cmd != "git" {
 		return ""
 	}
-	sub, subArgs := SkipGitGlobalFlags(args)
+	sub, subArgs := skipGitGlobalFlags(args, false)
 	switch sub {
 	case "add", "stage":
 		return checkBroadGitAdd(subArgs)

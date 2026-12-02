@@ -8,16 +8,7 @@ import (
 	"strings"
 )
 
-var (
-	awkSystemCallRe   = regexp.MustCompile(`(?i)\bsystem\s*\(`)
-	pyOpenCallRe      = regexp.MustCompile(`\bopen\s*\(\s*(?:'([^'\n\r]+)'|"([^"\n\r]+)")\s*(?:,\s*([^)]*))?\)`)
-	pyPathReadRe      = regexp.MustCompile(`\bPath\s*\(\s*(?:'([^'\n\r]+)'|"([^"\n\r]+)")\s*\)\s*\.\s*(?:read_text|read_bytes|open)\s*\(([^)]*)\)`)
-	pyModeLitRe       = regexp.MustCompile(`(?:^\s*|\bmode\s*=\s*)(?:'([^']+)'|"([^"]+)")`)
-	pyLineSliceRe     = regexp.MustCompile(`(?:readlines|splitlines)\s*\(\s*\)\s*\[\s*(\d*)\s*:\s*(\d*)\s*\]`)
-	pyOutputSinkRe    = regexp.MustCompile(`\b(?:print|sys\.stdout\.write)\s*\(`)
-	pyVerbatimReadRe  = regexp.MustCompile(`\.(?:read_text\s*\([^)]*\)|(?:read|read_bytes|readlines|splitlines)\s*\(\s*\))`)
-	pyReadCharSliceRe = regexp.MustCompile(`\.(?:read|read_text|read_bytes)\s*\([^)]*\)\s*\[`)
-)
+var awkSystemCallRe = regexp.MustCompile(`(?i)\bsystem\s*\(`)
 
 func parseBashReadPipelineMulti(stages [][]string) ([]BashFileRead, bool) {
 	first := stripLeadingEnvAssigns(stages[0])
@@ -97,9 +88,7 @@ func applyReadOnlyPipeStage(cur BashFileRead, lineMapped bool, toks []string) (B
 		return applyStdinHeadStage(cur, lineMapped, args)
 	case "tail":
 		return applyStdinTailStage(cur, lineMapped, args)
-	case "tr", "column", "expand", "fold", "rev":
-		return cur, false, isReadOnlyFilterArgs(tool, args)
-	case "wc", "grep", "rg", "cut", "jq", "awk", "sort", "uniq":
+	case "wc", "grep", "rg", "cut", "jq", "awk", "sort", "uniq", "tr", "column", "expand", "fold", "rev":
 		return applyLossyPipeFilterStage(cur, tool, args)
 	default:
 		return BashFileRead{}, false, false
@@ -282,149 +271,6 @@ func isPythonToolName(tool string) bool {
 	}
 	_, err := strconv.Atoi(tool[len("python3."):])
 	return err == nil
-}
-
-func parseBashPythonRead(args []string) ([]BashFileRead, bool) {
-	code, ok := extractPythonCodeArg(args)
-	if !ok || isUnsafePythonReadCode(code) || !isVerbatimPythonDump(code) {
-		return nil, false
-	}
-	paths, ok := extractPythonReadPaths(code)
-	if !ok || len(paths) == 0 {
-		return nil, false
-	}
-	start, end := 1, 0
-	if len(paths) == 1 {
-		start, end = parsePythonLineSlice(code)
-	}
-	out := make([]BashFileRead, 0, len(paths))
-	for _, p := range paths {
-		out = append(out, BashFileRead{Tool: "python", Path: p, StartLine: start, EndLine: end})
-	}
-	return out, true
-}
-
-func extractPythonCodeArg(args []string) (string, bool) {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		switch {
-		case a == "-c":
-			if i+1 < len(args) && strings.TrimSpace(args[i+1]) != "" {
-				return args[i+1], true
-			}
-			return "", false
-		case strings.HasPrefix(a, "-c") && len(a) > 2:
-			return a[2:], true
-		case a == "-W" || a == "-X":
-			i++
-		case slices.Contains([]string{"-u", "-B", "-S", "-E", "-I", "-s", "-O", "-OO", "-q"}, a):
-		default:
-			return "", false
-		}
-	}
-	return "", false
-}
-
-func isUnsafePythonReadCode(code string) bool {
-	scrubbed := strings.ReplaceAll(code, "sys.stdout.write(", "")
-	blocked := []string{
-		"subprocess", "os.system", "os.popen", "os.remove", "os.unlink",
-		"os.rename", "os.replace", "shutil", "write_text", "write_bytes",
-		".write(", ".writelines(", ".truncate(", "exec(", "eval(",
-		"chmod(", "rmdir(", "makedirs(", "mkdir(",
-	}
-	for _, b := range blocked {
-		if strings.Contains(scrubbed, b) {
-			return true
-		}
-	}
-	return false
-}
-
-func isVerbatimPythonDump(code string) bool {
-	if !pyOutputSinkRe.MatchString(code) || !pyVerbatimReadRe.MatchString(code) || pyReadCharSliceRe.MatchString(code) {
-		return false
-	}
-	summaryTokens := []string{
-		"len(", "sum(", "min(", "max(", "sorted(", "set(", "dict(", "any(", "all(",
-		"json.", "yaml.", "toml", "csv.", "xml.", "ast.", "re.", "regex",
-		"hashlib", "base64", "pickle", "sqlite3",
-		".count(", ".find(", ".index(", ".startswith(", ".endswith(", ".replace(",
-		".split(", ".strip(", ".lower(", ".upper(", ".keys(", ".values(", ".items(", ".get(",
-		" if ", "\nif ", ";if ", " for ", "\nfor ", ";for ", "def ", "class ", "lambda ",
-	}
-	for _, tok := range summaryTokens {
-		if strings.Contains(code, tok) {
-			return false
-		}
-	}
-	return true
-}
-
-func extractPythonReadPaths(code string) ([]string, bool) {
-	seen := map[string]bool{}
-	paths, ok := appendPythonMatches(pyOpenCallRe, code, seen, nil)
-	if !ok {
-		return nil, false
-	}
-	paths, ok = appendPythonMatches(pyPathReadRe, code, seen, paths)
-	if !ok {
-		return nil, false
-	}
-	return paths, len(paths) > 0
-}
-
-func appendPythonMatches(re *regexp.Regexp, code string, seen map[string]bool, paths []string) ([]string, bool) {
-	for _, m := range re.FindAllStringSubmatch(code, -1) {
-		p := m[1]
-		if p == "" {
-			p = m[2]
-		}
-		if !validatePythonReadMatch(p, m[3]) {
-			return nil, false
-		}
-		if !seen[p] {
-			seen[p] = true
-			paths = append(paths, p)
-		}
-	}
-	return paths, true
-}
-
-func validatePythonReadMatch(p, modeArgs string) bool {
-	if m := pyModeLitRe.FindStringSubmatch(modeArgs); len(m) == 3 {
-		mode := m[1]
-		if mode == "" {
-			mode = m[2]
-		}
-		if strings.ContainsAny(mode, "wax+") {
-			return false
-		}
-	}
-	return p != "" && p != "-" && !strings.ContainsAny(p, "$*?[\x00")
-}
-
-func parsePythonLineSlice(code string) (int, int) {
-	m := pyLineSliceRe.FindStringSubmatch(code)
-	if len(m) != 3 || (m[1] == "" && m[2] == "") {
-		return 1, 0
-	}
-	start, end := 1, 0
-	if m[1] != "" {
-		n, err := strconv.Atoi(m[1])
-		if err != nil || n < 0 {
-			return 1, 0
-		}
-		start = n + 1
-	}
-	if m[2] != "" {
-		n, err := strconv.Atoi(m[2])
-		if err != nil || n < start {
-			return 1, 0
-		}
-		end = n
-	}
-	return start, end
 }
 
 func parseBashMatchAllGrepRead(tool string, args []string) ([]BashFileRead, bool) {

@@ -163,7 +163,7 @@ func splitBashTopPipelines(cmd string) []string {
 	var cur strings.Builder
 	for i, q := 0, byte(0); i < len(cmd); i++ {
 		if q != 0 {
-			i, q = stepQuotedAtom(cmd, i, q, &cur)
+			i, q, _ = stepQuotedAtom(cmd, i, q, &cur)
 			continue
 		}
 		var flush bool

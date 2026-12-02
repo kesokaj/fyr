@@ -11,12 +11,6 @@ const maxBashInspectDepth = 6
 
 var gitGlobalValFlags = []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--exec-path", "--config-env", "--attr-source"}
 
-var posixShellBoolLongFlags = []string{
-	"--debugger", "--dump-po-strings", "--dump-strings", "--help", "--login",
-	"--noediting", "--noprofile", "--norc", "--posix", "--pretty-print",
-	"--protected", "--restricted", "--verbose", "--version", "--wordexp",
-}
-
 // IsRelaySession reports whether the current process runs inside a FYR_RELAY=1 session.
 func IsRelaySession() bool {
 	return os.Getenv("FYR_RELAY") == "1"
@@ -36,7 +30,13 @@ func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (st
 	if reason != "" {
 		return reason, false
 	}
-	return inspectBashSubshells(ExtractSubshellCmds(cmd), depth, inheritedSep, exportedPrompt, needPromptGuard)
+	subs, subUnparsed := extractSubshellCmdsDetailed(cmd)
+	if subUnparsed {
+		if r := relayFailClosed("[RELAY_GUARD] malformed or unparsed subshell construct denied during fyr relay session (fail-closed)"); r != "" {
+			return r, false
+		}
+	}
+	return inspectBashSubshells(subs, depth, inheritedSep, exportedPrompt, needPromptGuard)
 }
 
 func inspectBashSegments(segs []ShellSegment, depth int, inheritedSep string) (string, bool, bool) {
@@ -77,7 +77,7 @@ func inspectShellTokens(toks []string, rawSeg, prevSep string, exportedPrompt, h
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false
 	}
-	cmdTok, rest, unparsed := unwrapSegmentCommandWithRaw(toks, rawSeg)
+	cmdTok, rest, unparsed := unwrapSegmentCommandOpts(toks, rawSeg, false)
 	if unparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false
 	}
@@ -133,21 +133,36 @@ func checkRelayGitConfigEnvDepth(toks []string, depth int) string {
 	for i := 0; i < len(toks); i++ {
 		raw := toks[i]
 		if splitArg, ok := extractEnvSplitStringArg(toks, &i); ok {
-			if reason := checkRelayGitConfigEnvDepth(TokenizeShellSegment(splitArg), depth+1); reason != "" {
+			if reason := checkRelayGitConfigSplitArg(splitArg, depth); reason != "" {
 				return reason
 			}
 			continue
 		}
-		t := strings.TrimLeft(raw, "({")
-		eq := strings.IndexByte(t, '=')
-		if eq <= 0 {
-			continue
+		if reason := checkRelayGitConfigAssign(raw); reason != "" {
+			return reason
 		}
-		key := t[:eq]
-		if key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_GLOBAL" ||
-			key == "GIT_CONFIG_SYSTEM" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") {
-			return "[RELAY_GUARD] GIT_CONFIG_* env override is forbidden during fyr relay sessions"
-		}
+	}
+	return ""
+}
+
+func checkRelayGitConfigSplitArg(splitArg string, depth int) string {
+	splitToks, splitUnparsed := tokenizeEnvSplitString(splitArg)
+	if splitUnparsed {
+		return "[RELAY_GUARD] unparsed env -S argument denied during fyr relay session (fail-closed)"
+	}
+	return checkRelayGitConfigEnvDepth(splitToks, depth+1)
+}
+
+func checkRelayGitConfigAssign(raw string) string {
+	t := strings.TrimLeft(raw, "({")
+	eq := strings.IndexByte(t, '=')
+	if eq <= 0 {
+		return ""
+	}
+	key := t[:eq]
+	if key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_GLOBAL" ||
+		key == "GIT_CONFIG_SYSTEM" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") {
+		return "[RELAY_GUARD] GIT_CONFIG_* env override is forbidden during fyr relay sessions"
 	}
 	return ""
 }
@@ -187,22 +202,22 @@ func extractEnvSplitShortCluster(cl string, toks []string, idx *int) (string, bo
 	return "", false
 }
 
-func unwrapPassThroughWrapperDetailed(kind string, toks []string) ([]string, bool, bool) {
+func unwrapPassThroughWrapperDetailed(kind string, toks []string, stripRedirs bool) ([]string, bool, bool) {
 	switch kind {
 	case "nohup", "setsid":
-		rem, unparsed := skipFlagTokensDetailed(toks, nil, []string{"-w", "--wait", "-c", "--ctty", "-f", "--fork"}, false)
+		rem, unparsed := skipFlagTokensDetailed(toks, nil, []string{"-w", "--wait", "-c", "--ctty", "-f", "--fork"}, false, stripRedirs)
 		return rem, true, unparsed
 	case "nice":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-n", "--adjustment"}, nil, true)
+		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-n", "--adjustment"}, nil, true, stripRedirs)
 		return rem, true, unparsed
 	case "stdbuf":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-i", "-o", "-e", "--input", "--output", "--error"}, nil, false)
+		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-i", "-o", "-e", "--input", "--output", "--error"}, nil, false, stripRedirs)
 		return rem, true, unparsed
 	case "ionice":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"}, []string{"-t", "--ignore"}, false)
+		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"}, []string{"-t", "--ignore"}, false, stripRedirs)
 		return rem, true, unparsed
 	case "timeout":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-k", "-s", "--kill-after", "--signal"}, []string{"-v", "--verbose", "--preserve-status", "--foreground"}, false)
+		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-k", "-s", "--kill-after", "--signal"}, []string{"-v", "--verbose", "--preserve-status", "--foreground"}, false, stripRedirs)
 		if unparsed {
 			return rem, true, true
 		}
@@ -215,15 +230,17 @@ func unwrapPassThroughWrapperDetailed(kind string, toks []string) ([]string, boo
 	}
 }
 
-func skipFlagTokensDetailed(toks, valFlags, boolFlags []string, allowNegNum bool) ([]string, bool) {
+func skipFlagTokensDetailed(toks, valFlags, boolFlags []string, allowNegNum, stripRedirs bool) ([]string, bool) {
 	for i := 0; i < len(toks); i++ {
-		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(toks, i)
-		if unparsed {
-			return toks[i:], true
-		}
-		if skipped {
-			i = nextIdx - 1
-			continue
+		if stripRedirs {
+			nextIdx, skipped, unparsed := skipLeadingRedirectsAt(toks, i)
+			if unparsed {
+				return toks[i:], true
+			}
+			if skipped {
+				i = nextIdx - 1
+				continue
+			}
 		}
 		next, stop, flagUnparsed := stepWrapperFlagToken(toks, i, valFlags, boolFlags, allowNegNum)
 		if stop {
@@ -288,199 +305,6 @@ func hasShortValPrefix(tok string, valFlags []string) bool {
 	return false
 }
 
-func unwrapSudoCommand(args []string) []string {
-	valLong := []string{"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type"}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			return args[i+1:]
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			return args[i:]
-		}
-		if strings.HasPrefix(a, "--") {
-			if slices.Contains(valLong, a) {
-				i++
-			}
-			continue
-		}
-		if _, skipNext := scanGitShortCluster(a[1:], "", "ughpCTDrtURac", ""); skipNext {
-			i++
-		}
-	}
-	return nil
-}
-
-func extractNestedShellCommandDetailed(cmd string, rest []string, prevSep string, hasStdinRedir bool) (string, bool, bool) {
-	if cmd == "eval" {
-		nested, ok := extractEvalNestedCommand(rest)
-		return nested, ok, false
-	}
-	if !slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, cmd) {
-		return "", false, false
-	}
-	return extractPosixShellDashCWithStdin(rest, prevSep, hasStdinRedir)
-}
-
-func extractEvalNestedCommand(rest []string) (string, bool) {
-	if len(rest) == 0 {
-		return "", false
-	}
-	if rest[0] == "--" {
-		rest = rest[1:]
-	}
-	return strings.Join(rest, " "), len(rest) > 0
-}
-
-func extractPosixShellDashC(rest []string, prevSep string) (string, bool, bool) {
-	return extractPosixShellDashCWithStdin(rest, prevSep, false)
-}
-
-func extractPosixShellDashCWithStdin(rest []string, prevSep string, hasStdinRedir bool) (string, bool, bool) {
-	seenC, sawS := false, false
-	for i := 0; i < len(rest); i++ {
-		nextIdx, skipped, unparsed := skipLeadingRedirectWithStdin(rest, i, &hasStdinRedir)
-		if unparsed {
-			return "", false, true
-		}
-		if skipped {
-			i = nextIdx
-			continue
-		}
-		if posIdx, isPos := posixShellPositionalStart(rest[i], i); isPos {
-			return finishPosixShellPositional(rest[posIdx:], prevSep, seenC, sawS, hasStdinRedir)
-		}
-		next, hasC, hasS, ok := stepPosixShellOption(rest, i)
-		if !ok {
-			return "", false, true
-		}
-		seenC, sawS, i = seenC || hasC, sawS || hasS, next
-	}
-	return "", false, !seenC && hasStdinShellSource(nil, prevSep, sawS, hasStdinRedir)
-}
-
-func skipLeadingRedirectWithStdin(toks []string, i int, hasStdinRedir *bool) (int, bool, bool) {
-	next, skipped, isStdin, unparsed := skipLeadingRedirectToken(toks[i:])
-	*hasStdinRedir = *hasStdinRedir || isStdin
-	if unparsed {
-		return i, false, true
-	}
-	if !skipped {
-		return i, false, false
-	}
-	return i + len(toks[i:]) - len(next) - 1, true, false
-}
-
-func posixShellPositionalStart(a string, i int) (int, bool) {
-	if a == "--" || a == "-" {
-		return i + 1, true
-	}
-	if a == "" || a == "+" || (a[0] != '-' && a[0] != '+') {
-		return i, true
-	}
-	return i, false
-}
-
-func finishPosixShellPositional(rem []string, prevSep string, seenC, sawS, hasStdinRedir bool) (string, bool, bool) {
-	var clean []string
-	for len(rem) > 0 {
-		if next, skipped, isStdin, unparsed := skipLeadingRedirectToken(rem); skipped || unparsed {
-			hasStdinRedir = hasStdinRedir || isStdin
-			if unparsed {
-				return "", false, true
-			}
-			rem = next
-			continue
-		}
-		clean, rem = append(clean, rem[0]), rem[1:]
-	}
-	if seenC {
-		if len(clean) > 0 {
-			return clean[0], clean[0] != "", false
-		}
-		return "", false, false
-	}
-	return "", false, hasStdinShellSource(clean, prevSep, sawS, hasStdinRedir)
-}
-
-func stepPosixShellOption(rest []string, i int) (int, bool, bool, bool) {
-	a := rest[i]
-	if a == "--rcfile" || a == "--init-file" {
-		return i + 1, false, false, i+1 < len(rest)
-	}
-	if strings.HasPrefix(a, "--rcfile=") || strings.HasPrefix(a, "--init-file=") {
-		return i, false, false, true
-	}
-	if strings.HasPrefix(a, "--") {
-		return i, false, false, slices.Contains(posixShellBoolLongFlags, a)
-	}
-	hasC, hasS, skipArgs := scanPosixShellFlagCluster(a)
-	return i + skipArgs, hasC, hasS, i+skipArgs < len(rest)
-}
-
-func scanPosixShellFlagCluster(a string) (bool, bool, int) {
-	hasC, hasS, skipArgs := false, false, 0
-	isDash := a[0] == '-'
-	for j := 1; j < len(a); j++ {
-		switch a[j] {
-		case 'c':
-			if isDash {
-				hasC = true
-			}
-		case 's':
-			if isDash {
-				hasS = true
-			}
-		case 'o', 'O':
-			skipArgs++
-		}
-	}
-	return hasC, hasS, skipArgs
-}
-
-func hasStdinShellSource(rem []string, prevSep string, sawS, hasStdinRedir bool) bool {
-	if sawS || hasStdinRedir || prevSep == "|" || prevSep == "|&" {
-		return true
-	}
-	for _, a := range rem {
-		if isStdinRedirectToken(a) {
-			return true
-		}
-	}
-	return false
-}
-
-func isStdinRedirectToken(tok string) bool {
-	i := 0
-	for i < len(tok) && tok[i] >= '0' && tok[i] <= '9' {
-		i++
-	}
-	return i < len(tok) && tok[i] == '<'
-}
-
-func unwrapXargsCommand(rest []string) []string {
-	valLong := []string{"--replace", "--max-lines", "--max-args", "--max-procs", "--delimiter", "--eof", "--max-chars", "--arg-file"}
-	for i := 0; i < len(rest); i++ {
-		a := rest[i]
-		if a == "--" {
-			return rest[i+1:]
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			return rest[i:]
-		}
-		if strings.HasPrefix(a, "--") {
-			if slices.Contains(valLong, a) {
-				i++
-			}
-			continue
-		}
-		if _, skipNext := scanGitShortCluster(a[1:], "", "ILnPdEsaR", "i"); skipNext {
-			i++
-		}
-	}
-	return nil
-}
-
 func checkRelayBashGuard(cmd string, args []string) string {
 	if !IsRelaySession() {
 		return ""
@@ -491,10 +315,10 @@ func checkRelayBashGuard(cmd string, args []string) string {
 	if cmd != "git" {
 		return ""
 	}
-	if reason := checkRelayGitConfigAlias(args); reason != "" {
+	if reason := checkRelayGitConfigAliasOpts(args, false); reason != "" {
 		return reason
 	}
-	switch sub, subArgs := SkipGitGlobalFlags(args); sub {
+	switch sub, subArgs := skipGitGlobalFlags(args, false); sub {
 	case "push":
 		return "[RELAY_GUARD] git push is forbidden during fyr relay sessions (keep commits local)"
 	case "send-pack":
@@ -512,12 +336,17 @@ func checkRelayBashGuard(cmd string, args []string) string {
 }
 
 func checkRelayGitConfigAlias(args []string) string {
+	return checkRelayGitConfigAliasOpts(args, true)
+}
+
+func checkRelayGitConfigAliasOpts(args []string, stripRedirs bool) string {
 	for i := 0; i < len(args); i++ {
-		if next, skipped, _, unparsed := skipLeadingRedirectToken(args[i:]); skipped || unparsed {
-			if unparsed {
-				return "[RELAY_GUARD] malformed git redirection denied during fyr relay session (fail-closed)"
-			}
-			i += len(args[i:]) - len(next) - 1
+		nextIdx, skipped, unparsed := trySkipGitRedirect(args, i, stripRedirs)
+		if unparsed {
+			return "[RELAY_GUARD] malformed git redirection denied during fyr relay session (fail-closed)"
+		}
+		if skipped {
+			i = nextIdx
 			continue
 		}
 		a := args[i]

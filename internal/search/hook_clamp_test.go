@@ -437,11 +437,11 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 				t.Fatalf("%q after full read = %+v, want deny [UNCHANGED]", cmd, d)
 			}
 		}
-		if d := callTool("conv-lossless-pipe", "run_command", map[string]any{"CommandLine": "cat lossless.go | tr a-z A-Z"}); d.Decision != "allow" {
-			t.Fatalf("1st lossless tr pipe = %+v, want allow", d)
+		if d := callTool("conv-lossless-pipe", "run_command", map[string]any{"CommandLine": "cat lossless.go | nl -ba"}); d.Decision != "allow" {
+			t.Fatalf("1st lossless nl pipe = %+v, want allow", d)
 		}
 		if d := callTool("conv-lossless-pipe", "read_file", map[string]any{"Path": "lossless.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
-			t.Fatalf("read_file after lossless tr pipe = %+v, want deny [UNCHANGED]", d)
+			t.Fatalf("read_file after lossless nl pipe = %+v, want deny [UNCHANGED]", d)
 		}
 	})
 
@@ -452,6 +452,11 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 			"cat unread_small.go | cut -d' ' -f1",
 			"cat unread_small.go | awk '{print $1}'",
 			"cat unread_small.go | sort | uniq",
+			"cat unread_small.go | tr a-z A-Z",
+			"cat unread_small.go | column -t",
+			"cat unread_small.go | expand",
+			"cat unread_small.go | fold -w 80",
+			"cat unread_small.go | rev",
 		} {
 			if d := callTool("conv-lossy-unread", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "allow" {
 				t.Fatalf("%q on unread file = %+v, want allow", cmd, d)

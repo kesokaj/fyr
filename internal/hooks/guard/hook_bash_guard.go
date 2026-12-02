@@ -44,7 +44,7 @@ func InspectBashCommandTree(cmd string) (string, bool) {
 }
 
 func needsGitPromptGuard(rest []string) bool {
-	sub, _ := SkipGitGlobalFlags(rest)
+	sub, _ := skipGitGlobalFlags(rest, false)
 	return slices.Contains([]string{"fetch", "pull", "push", "clone", "submodule", "ls-remote"}, sub)
 }
 
@@ -84,28 +84,35 @@ func hasLeadingEnvAssign(toks []string, name string) bool {
 
 // UnwrapSegmentCommand strips leading env assignments, control keywords, and transparent wrapper commands.
 func UnwrapSegmentCommand(toks []string) (string, []string) {
-	cmd, rest, _ := unwrapSegmentCommandDetailed(toks)
+	cmd, rest, _ := unwrapSegmentCommandOpts(toks, "", true)
 	return cmd, rest
 }
 
 // UnwrapEnvOrExec strips flags from env, exec, command, or time wrappers.
 func UnwrapEnvOrExec(kind string, toks []string) []string {
-	rem, _ := unwrapEnvOrExecDetailed(kind, toks)
+	rem, _ := unwrapEnvOrExecDetailed(kind, toks, true)
 	return rem
 }
 
-func expandEnvSplitArg(toks []string) ([]string, bool) {
+func expandEnvSplitArg(toks []string) ([]string, bool, bool) {
 	a := toks[0]
+	var raw string
+	var rest []string
 	switch {
 	case (a == "-S" || a == "--split-string") && len(toks) > 1:
-		return append(TokenizeShellSegment(toks[1]), toks[2:]...), true
+		raw, rest = toks[1], toks[2:]
 	case strings.HasPrefix(a, "--split-string="):
-		return append(TokenizeShellSegment(strings.TrimPrefix(a, "--split-string=")), toks[1:]...), true
+		raw, rest = strings.TrimPrefix(a, "--split-string="), toks[1:]
 	case strings.HasPrefix(a, "-S") && len(a) > 2:
-		return append(TokenizeShellSegment(a[2:]), toks[1:]...), true
+		raw, rest = a[2:], toks[1:]
 	default:
-		return nil, false
+		return nil, false, false
 	}
+	subToks, unparsed := tokenizeEnvSplitString(raw)
+	if unparsed && IsRelaySession() {
+		return nil, true, true
+	}
+	return append(subToks, rest...), true, false
 }
 
 func isIgnoredEnvExecFlag(kind, a string) bool {
@@ -147,7 +154,7 @@ func checkInteractiveSegment(cmd string, args []string) string {
 }
 
 func checkInteractiveGitSegment(args []string) string {
-	switch sub, subArgs := SkipGitGlobalFlags(args); sub {
+	switch sub, subArgs := skipGitGlobalFlags(args, false); sub {
 	case "commit":
 		if !hasNonInteractiveCommitFlag(subArgs) {
 			return "[INTERACTIVE_STDIN] git commit without -m/-F/--file/--message/--reuse-message/-C/--reedit-message/-c/--no-edit opens an editor"
@@ -167,13 +174,17 @@ func checkInteractiveGitSegment(args []string) string {
 // SkipGitGlobalFlags skips leading git global flags (and interspersed shell redirections)
 // and returns the subcommand and remaining args.
 func SkipGitGlobalFlags(args []string) (string, []string) {
+	return skipGitGlobalFlags(args, true)
+}
+
+func skipGitGlobalFlags(args []string, stripRedirs bool) (string, []string) {
 	for i := 0; i < len(args); i++ {
-		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(args, i)
+		nextIdx, skipped, unparsed := trySkipGitRedirect(args, i, stripRedirs)
 		if unparsed {
 			return "", nil
 		}
 		if skipped {
-			i = nextIdx - 1
+			i = nextIdx
 			continue
 		}
 		if sub, rest, done := matchGitSubcommandAt(args, i); done {
@@ -181,12 +192,23 @@ func SkipGitGlobalFlags(args []string) (string, []string) {
 		}
 		if slices.Contains(gitGlobalValFlags, args[i]) {
 			var ok bool
-			if i, ok = consumeGitGlobalValArg(args, i); !ok {
+			if i, ok = consumeGitGlobalValArg(args, i, stripRedirs); !ok {
 				return "", nil
 			}
 		}
 	}
 	return "", nil
+}
+
+func trySkipGitRedirect(args []string, i int, stripRedirs bool) (int, bool, bool) {
+	if !stripRedirs {
+		return i, false, false
+	}
+	nextIdx, skipped, unparsed := skipLeadingRedirectsAt(args, i)
+	if unparsed || !skipped {
+		return i, false, unparsed
+	}
+	return nextIdx - 1, true, false
 }
 
 func skipLeadingRedirectsAt(args []string, i int) (int, bool, bool) {
@@ -211,7 +233,13 @@ func matchGitSubcommandAt(args []string, i int) (string, []string, bool) {
 	return "", nil, false
 }
 
-func consumeGitGlobalValArg(args []string, i int) (int, bool) {
+func consumeGitGlobalValArg(args []string, i int, stripRedirs bool) (int, bool) {
+	if !stripRedirs {
+		if i+1 < len(args) {
+			return i + 1, true
+		}
+		return i, true
+	}
 	for i+1 < len(args) {
 		nextIdx, skipped, unparsed := skipLeadingRedirectsAt(args, i+1)
 		if unparsed {

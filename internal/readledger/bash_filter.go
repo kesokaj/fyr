@@ -8,10 +8,10 @@ import (
 )
 
 var (
-	awkNRRangeCommaRe      = regexp.MustCompile(`^\s*F?NR\s*==\s*(\d+)\s*,\s*F?NR\s*==\s*(\d+)\s*$`)
-	awkNREqRe              = regexp.MustCompile(`^\s*F?NR\s*==\s*(\d+)\s*$`)
+	awkNRRangeCommaRe      = regexp.MustCompile(`^\s*(F?NR)\s*==\s*(\d+)\s*,\s*(F?NR)\s*==\s*(\d+)\s*$`)
+	awkNREqRe              = regexp.MustCompile(`^\s*(F?NR)\s*==\s*(\d+)\s*$`)
 	awkNRCmpRe             = regexp.MustCompile(`^\s*(?:(F?NR)\s*(>=|>|<=|<)\s*(\d+)|(\d+)\s*(>=|>|<=|<)\s*(F?NR))\s*$`)
-	awkVerbatimPrintBodyRe = regexp.MustCompile(`^print(?:\s+\$0|\s+NR(?:\s*,\s*|\s+|\s*"[^"]*"\s*|\s*,\s*"[^"]*"\s*,\s*)\$0)?$`)
+	awkVerbatimPrintBodyRe = regexp.MustCompile(`^print(?:\s+\$0|\s+F?NR(?:\s*,\s*|\s+|\s*"[^"]*"\s*|\s*,\s*"[^"]*"\s*,\s*)\$0)?$`)
 )
 
 func isUnsafeAwkArg(a string) bool {
@@ -285,7 +285,7 @@ func parseBashAwkRead(args []string) ([]BashFileRead, bool) {
 	if !ok || prog == "" || len(files) == 0 || !isSafeAwkReadProgram(prog) {
 		return nil, false
 	}
-	start, end, ok := parseAwkLineRange(prog)
+	start, end, ok := parseAwkLineRange(prog, len(files) > 1)
 	if !ok {
 		return nil, false
 	}
@@ -356,7 +356,7 @@ func isVerbatimAwkPrintBody(body string) bool {
 	return awkVerbatimPrintBodyRe.MatchString(inner)
 }
 
-func parseAwkLineRange(prog string) (int, int, bool) {
+func parseAwkLineRange(prog string, requireFNR bool) (int, int, bool) {
 	cond, body := strings.TrimSpace(prog), ""
 	if brace := strings.IndexByte(cond, '{'); brace >= 0 {
 		body = strings.TrimSpace(cond[brace:])
@@ -374,26 +374,39 @@ func parseAwkLineRange(prog string) (int, int, bool) {
 	if cond == "1" {
 		return 1, 0, true
 	}
-	if m := awkNRRangeCommaRe.FindStringSubmatch(cond); len(m) == 3 {
-		s, err1 := strconv.Atoi(m[1])
-		e, err2 := strconv.Atoi(m[2])
-		return s, e, err1 == nil && err2 == nil && s >= 1 && e >= s
+	if s, e, ok := parseAwkSimpleNRRange(cond, requireFNR); ok {
+		return s, e, true
 	}
-	if m := awkNREqRe.FindStringSubmatch(cond); len(m) == 2 {
-		n, err := strconv.Atoi(m[1])
-		return n, n, err == nil && n >= 1
-	}
-	return parseAwkNRCompound(cond)
+	return parseAwkNRCompound(cond, requireFNR)
 }
 
-func parseAwkNRCompound(cond string) (int, int, bool) {
+func parseAwkSimpleNRRange(cond string, requireFNR bool) (int, int, bool) {
+	if m := awkNRRangeCommaRe.FindStringSubmatch(cond); len(m) == 5 {
+		if requireFNR && (m[1] != "FNR" || m[3] != "FNR") {
+			return 0, 0, false
+		}
+		s, err1 := strconv.Atoi(m[2])
+		e, err2 := strconv.Atoi(m[4])
+		return s, e, err1 == nil && err2 == nil && s >= 1 && e >= s
+	}
+	if m := awkNREqRe.FindStringSubmatch(cond); len(m) == 3 {
+		if requireFNR && m[1] != "FNR" {
+			return 0, 0, false
+		}
+		n, err := strconv.Atoi(m[2])
+		return n, n, err == nil && n >= 1
+	}
+	return 0, 0, false
+}
+
+func parseAwkNRCompound(cond string, requireFNR bool) (int, int, bool) {
 	clauses := strings.Split(cond, "&&")
 	if len(clauses) == 0 || len(clauses) > 2 {
 		return 0, 0, false
 	}
 	lower, upper, hasBound := 1, 0, false
 	for _, cl := range clauses {
-		isLower, val, ok := parseAwkNRBound(cl)
+		isLower, val, ok := parseAwkNRBound(cl, requireFNR)
 		if !ok {
 			return 0, 0, false
 		}
@@ -407,9 +420,12 @@ func parseAwkNRCompound(cond string) (int, int, bool) {
 	return lower, upper, hasBound && lower >= 1 && (upper == 0 || upper >= lower)
 }
 
-func parseAwkNRBound(clause string) (bool, int, bool) {
+func parseAwkNRBound(clause string, requireFNR bool) (bool, int, bool) {
 	m := awkNRCmpRe.FindStringSubmatch(strings.TrimSpace(clause))
 	if len(m) != 7 {
+		return false, 0, false
+	}
+	if requireFNR && m[1] != "FNR" && m[6] != "FNR" {
 		return false, 0, false
 	}
 	op, n, ok := decodeAwkNRCmpMatch(m)

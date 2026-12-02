@@ -7,11 +7,17 @@ import (
 )
 
 func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
-	pos := findRawCaseKeywordPos(rawSeg)
+	pos, unparsed := findRawCaseKeywordPos(rawSeg)
+	if unparsed {
+		return "", true, true
+	}
 	if pos < 0 {
 		return "", false, false
 	}
-	i, _ := scanRawTargetWord(rawSeg, skipGuardHorizSpace(rawSeg, pos+4))
+	i, ok := scanRawTargetWord(rawSeg, skipGuardHorizSpace(rawSeg, pos+4))
+	if !ok {
+		return "", true, true
+	}
 	i = skipGuardHorizSpace(rawSeg, i)
 	if !hasRawInKeywordAt(rawSeg, i) {
 		return "", true, true
@@ -27,18 +33,22 @@ func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
 	return strings.TrimSpace(rawSeg[patEnd+1:]), true, false
 }
 
-func findRawCaseKeywordPos(rawSeg string) int {
+func findRawCaseKeywordPos(rawSeg string) (int, bool) {
 	for i, q := 0, byte(0); i < len(rawSeg); i++ {
 		if q != 0 {
-			i, q = advanceShellQuoteWithSub(rawSeg, i, q)
+			next, nextQ, u := advanceShellQuoteWithSub(rawSeg, i, q)
+			if u {
+				return -1, true
+			}
+			i, q = next, nextQ
 			continue
 		}
 		if isRawCaseKeywordAt(rawSeg, i) {
-			return i
+			return i, false
 		}
 		i, q = stepRawCaseScanUnquoted(rawSeg, i)
 	}
-	return -1
+	return -1, false
 }
 
 func stepRawCaseScanUnquoted(rawSeg string, i int) (int, byte) {
@@ -51,8 +61,14 @@ func stepRawCaseScanUnquoted(rawSeg string, i int) (int, byte) {
 	case '\'', '"':
 		return i, ch
 	case '$':
-		if i+1 < len(rawSeg) && rawSeg[i+1] == '\'' {
-			return i + 1, '$'
+		if j := readledger.SkipLineContinuations(rawSeg, i+1); j < len(rawSeg) {
+			if rawSeg[j] == '\'' {
+				return j, '$'
+			}
+			if rawSeg[j] == '{' {
+				end, _, _ := scanGuardUnquotedBraceParam(rawSeg, j+1, 0, nil)
+				return end - 1, 0
+			}
 		}
 	}
 	return i, 0
@@ -72,7 +88,13 @@ func hasRawInKeywordAt(rawSeg string, i int) bool {
 	if !strings.HasPrefix(rawSeg[i:], "in") {
 		return false
 	}
-	return i+2 >= len(rawSeg) || strings.ContainsRune(" \t\r\n", rune(rawSeg[i+2]))
+	if i+2 >= len(rawSeg) {
+		return true
+	}
+	if rawSeg[i+2] == '\r' {
+		return i+3 < len(rawSeg) && rawSeg[i+3] == '\n'
+	}
+	return strings.ContainsRune(" \t\n(", rune(rawSeg[i+2]))
 }
 
 func stripRawCaseArmHeader(segText string) (string, bool) {
@@ -100,79 +122,132 @@ func stripRawCaseArmHeader(segText string) (string, bool) {
 	return rest, true
 }
 
+type caseArmScanner struct {
+	q              byte
+	sawChar        bool
+	allowSpaces    bool
+	hasLeadingOpen bool
+	extDepth       int
+	prevExtPrefix  bool
+}
+
+func isExtglobPrefixByte(c byte) bool {
+	return c == '@' || c == '*' || c == '+' || c == '?' || c == '!'
+}
+
 func scanCaseArmPatternEnd(s string, start int, allowSpaces bool) (int, bool) {
-	q, sawChar := byte(0), false
+	sc := caseArmScanner{allowSpaces: allowSpaces}
 	for i := start; i < len(s); i++ {
-		if q != 0 {
-			i, q = advanceShellQuoteWithSub(s, i, q)
+		if sc.q != 0 {
+			next, nextQ, u := advanceShellQuoteWithSub(s, i, sc.q)
+			if u {
+				return 0, false
+			}
+			i, sc.q, sc.prevExtPrefix = next, nextQ, false
 			continue
 		}
-		resIdx, nextQ, saw, done, ok := stepCaseArmPatternByte(s, i, allowSpaces, sawChar)
+		resIdx, done, ok := sc.stepByte(s, i)
 		if done {
 			return resIdx, ok
 		}
-		i, q, sawChar = resIdx, nextQ, saw
+		i = resIdx
 	}
 	return 0, false
 }
 
-func stepCaseArmPatternByte(s string, i int, allowSpaces, sawChar bool) (int, byte, bool, bool, bool) {
+func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
 	switch ch := s[i]; ch {
 	case '\\':
-		return stepCaseArmBackslash(s, i, sawChar)
+		return sc.stepBackslash(s, i)
 	case '$', '<', '>':
-		return stepCaseArmSigil(s, i, ch)
+		return sc.stepSigil(s, i, ch)
 	case '`':
-		return scanBacktickAtom(s, i+1) - 1, 0, true, false, false
+		end, u := scanBacktickAtomChecked(s, i+1)
+		sc.sawChar, sc.prevExtPrefix = true, false
+		return end - 1, u, false
 	case '\'', '"':
-		return i, ch, true, false, false
+		sc.q, sc.sawChar, sc.prevExtPrefix = ch, true, false
+		return i, false, false
 	case '(':
-		if allowSpaces && !sawChar {
-			return i, 0, sawChar, false, false
-		}
-		return 0, 0, sawChar, true, false
+		return sc.stepOpenParen(i)
 	case ')':
-		return i, 0, sawChar, true, sawChar
+		return sc.stepCloseParen(i)
 	case ' ', '\t':
-		return stepCaseArmSpace(s, i, allowSpaces, sawChar)
+		return sc.stepSpace(s, i)
 	default:
-		return i, 0, true, false, false
+		sc.sawChar, sc.prevExtPrefix = true, isExtglobPrefixByte(ch)
+		return i, false, false
 	}
 }
 
-func stepCaseArmBackslash(s string, i int, sawChar bool) (int, byte, bool, bool, bool) {
+func (sc *caseArmScanner) stepOpenParen(i int) (int, bool, bool) {
+	if sc.allowSpaces && !sc.sawChar && !sc.hasLeadingOpen {
+		sc.hasLeadingOpen, sc.prevExtPrefix = true, false
+		return i, false, false
+	}
+	if sc.prevExtPrefix {
+		sc.extDepth++
+		sc.sawChar, sc.prevExtPrefix = true, false
+		return i, false, false
+	}
+	return 0, true, false
+}
+
+func (sc *caseArmScanner) stepCloseParen(i int) (int, bool, bool) {
+	if sc.extDepth > 0 {
+		sc.extDepth--
+		sc.prevExtPrefix = false
+		return i, false, false
+	}
+	return i, true, sc.sawChar
+}
+
+func (sc *caseArmScanner) stepBackslash(s string, i int) (int, bool, bool) {
 	if next, ok := readledger.SkipLineContinuation(s, i); ok {
-		return next, 0, sawChar, false, false
+		return next, false, false
 	}
+	sc.prevExtPrefix = false
 	if i+1 < len(s) {
-		return i + 1, 0, true, false, false
+		sc.sawChar = true
+		return i + 1, false, false
 	}
-	return i, 0, sawChar, false, false
+	return i, false, false
 }
 
-func stepCaseArmSigil(s string, i int, ch byte) (int, byte, bool, bool, bool) {
+func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) {
 	j := readledger.SkipLineContinuations(s, i+1)
+	sc.sawChar, sc.prevExtPrefix = true, false
 	if ch == '$' && j < len(s) && s[j] == '\'' {
-		return j, '$', true, false, false
+		sc.q = '$'
+		return j, false, false
+	}
+	if ch == '$' && j < len(s) && s[j] == '{' {
+		end, _, u := scanGuardUnquotedBraceParam(s, j+1, 0, nil)
+		return end - 1, u, false
 	}
 	if j < len(s) && s[j] == '(' {
-		return scanBalancedParenAtom(s, j+1) - 1, 0, true, false, false
+		end, u := scanBalancedParenAtom(s, j+1)
+		return end - 1, u, false
 	}
-	return i, 0, true, false, false
+	return i, false, false
 }
 
-func stepCaseArmSpace(s string, i int, allowSpaces, sawChar bool) (int, byte, bool, bool, bool) {
-	if allowSpaces {
-		return i, 0, sawChar, false, false
+func (sc *caseArmScanner) stepSpace(s string, i int) (int, bool, bool) {
+	sc.prevExtPrefix = false
+	if sc.allowSpaces {
+		return i, false, false
+	}
+	if sc.extDepth > 0 {
+		return 0, true, false
 	}
 	j := skipGuardHorizSpace(s, i)
-	if sawChar && j < len(s) && s[j] == ')' {
-		return j, 0, sawChar, true, true
+	if sc.sawChar && j < len(s) && s[j] == ')' {
+		return j, true, true
 	}
-	if sawChar && j < len(s) && s[j] == '|' {
-		return skipGuardHorizSpace(s, j+1) - 1, 0, sawChar, false, false
+	if sc.sawChar && j < len(s) && s[j] == '|' {
+		return skipGuardHorizSpace(s, j+1) - 1, false, false
 	}
-	return 0, 0, sawChar, true, false
+	return 0, true, false
 }
 
 func skipGuardHorizSpace(s string, pos int) int {

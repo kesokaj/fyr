@@ -70,8 +70,14 @@ func stepHeredocDelimUnquoted(cmd string, i int, saw bool, d *strings.Builder) (
 		return stepHeredocDelimDollar(cmd, i, d)
 	case '\'', '"':
 		return i, c, true, false, true
-	case ' ', '\t', '\r', '\n', ';', '|', '&', '<', '>', '(', ')':
+	case ' ', '\t', '\n', ';', '|', '&', '<', '>', '(', ')':
 		return i, 0, saw, true, true
+	case '\r':
+		if i+1 < len(cmd) && cmd[i+1] == '\n' {
+			return i, 0, saw, true, true
+		}
+		d.WriteByte(c)
+		return i, 0, true, false, true
 	case '#':
 		if !saw {
 			return i, 0, saw, true, true

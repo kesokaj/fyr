@@ -14,18 +14,26 @@ type caseFrame struct {
 }
 
 type parenScanner struct {
-	depth       int
+	wordParen   []bool
 	q           byte
 	prevLogical byte
 	cmdPos      bool
 	cases       []caseFrame
+	heredocs    []readledger.HeredocDelim
+	unparsed    bool
 }
 
-func scanBalancedParenAtom(cmd string, pos int) int {
-	sc := parenScanner{depth: 1, cmdPos: true}
+func (sc *parenScanner) depth() int {
+	return len(sc.wordParen)
+}
+
+func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
+	sc := parenScanner{wordParen: []bool{false}, cmdPos: true}
 	for i := pos; i < len(cmd); i++ {
 		if sc.q != 0 {
-			i, sc.q = advanceShellQuoteWithSub(cmd, i, sc.q)
+			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q)
+			sc.unparsed = sc.unparsed || u
+			i, sc.q = next, nextQ
 			if sc.q == 0 {
 				sc.prevLogical = 1
 				sc.markWordSeen()
@@ -34,24 +42,39 @@ func scanBalancedParenAtom(cmd string, pos int) int {
 		}
 		var done bool
 		if i, done = sc.stepUnquoted(cmd, i); done {
-			return i
+			return i, sc.unparsed || len(sc.heredocs) > 0
 		}
 	}
-	return len(cmd)
+	return len(cmd), true
 }
 
-func advanceShellQuoteWithSub(s string, i int, q byte) (int, byte) {
+func advanceShellQuoteWithSub(s string, i int, q byte) (int, byte, bool) {
 	if q == '"' {
-		if s[i] == '$' {
-			if j := readledger.SkipLineContinuations(s, i+1); j < len(s) && s[j] == '(' {
-				return scanBalancedParenAtom(s, j+1) - 1, q
-			}
-		}
-		if s[i] == '`' {
-			return scanBacktickAtom(s, i+1) - 1, q
+		if next, u, ok := advanceDoubleQuoteSub(s, i); ok {
+			return next, q, u
 		}
 	}
-	return readledger.AdvanceShellQuote(s, i, q)
+	next, nextQ := readledger.AdvanceShellQuote(s, i, q)
+	return next, nextQ, false
+}
+
+func advanceDoubleQuoteSub(s string, i int) (int, bool, bool) {
+	if s[i] == '$' {
+		j := readledger.SkipLineContinuations(s, i+1)
+		if j < len(s) && s[j] == '(' {
+			end, u := scanBalancedParenAtom(s, j+1)
+			return end - 1, u, true
+		}
+		if j < len(s) && s[j] == '{' {
+			end, _, u := scanGuardDoubleQuotedBraceParam(s, j+1, 0, nil)
+			return end - 1, u, true
+		}
+	}
+	if s[i] == '`' {
+		end, u := scanBacktickAtomChecked(s, i+1)
+		return end - 1, u, true
+	}
+	return i, false, false
 }
 
 func (sc *parenScanner) topCase() *caseFrame {
@@ -62,7 +85,7 @@ func (sc *parenScanner) topCase() *caseFrame {
 }
 
 func (sc *parenScanner) markWordSeen() {
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth {
 		if top.state == 0 {
 			top.sawSubject = true
 		} else if top.state == 2 {
@@ -76,14 +99,24 @@ func (sc *parenScanner) stepUnquoted(cmd string, i int) (int, bool) {
 	switch c := cmd[i]; c {
 	case '\\':
 		return sc.stepBackslash(cmd, i), false
-	case ' ', '\t', '\r', '\n':
+	case ' ', '\t':
 		sc.stepWhitespace(c)
+	case '\r':
+		if i+1 < len(cmd) && cmd[i+1] == '\n' {
+			sc.stepWhitespace(c)
+			return i, false
+		}
+		return sc.stepDefaultByte(cmd, i, c), false
+	case '\n':
+		return sc.stepNewline(cmd, i), false
 	case '#':
 		return sc.stepHash(cmd, i), false
 	case '`':
 		sc.prevLogical = 1
 		sc.markWordSeen()
-		return scanBacktickAtom(cmd, i+1) - 1, false
+		end, u := scanBacktickAtomChecked(cmd, i+1)
+		sc.unparsed = sc.unparsed || u
+		return end - 1, false
 	case '\'', '"':
 		sc.q, sc.prevLogical = c, 1
 		sc.markWordSeen()
@@ -113,13 +146,30 @@ func (sc *parenScanner) stepBackslash(cmd string, i int) int {
 }
 
 func (sc *parenScanner) stepWhitespace(c byte) {
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth && top.state == 0 && top.sawSubject {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 0 && top.sawSubject {
 		top.state = 1
 	}
 	if c == '\n' {
 		sc.cmdPos = true
 	}
+	if c == '\r' {
+		c = ' '
+	}
 	sc.prevLogical = c
+}
+
+func (sc *parenScanner) stepNewline(cmd string, i int) int {
+	sc.stepWhitespace('\n')
+	if len(sc.heredocs) == 0 {
+		return i
+	}
+	next, ok := readledger.SkipHeredocBodiesChecked(cmd, i+1, sc.heredocs)
+	sc.heredocs = nil
+	if !ok {
+		sc.unparsed = true
+		return len(cmd) - 1
+	}
+	return next - 1
 }
 
 func (sc *parenScanner) stepHash(cmd string, i int) int {
@@ -135,7 +185,7 @@ func (sc *parenScanner) stepHash(cmd string, i int) int {
 func (sc *parenScanner) stepAmpOrPipe(c byte) {
 	prev := sc.prevLogical
 	sc.prevLogical = c
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth && top.state == 2 && c == '|' {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 && c == '|' {
 		return
 	}
 	if !(c == '&' && (prev == '>' || prev == '<')) {
@@ -144,12 +194,14 @@ func (sc *parenScanner) stepAmpOrPipe(c byte) {
 }
 
 func (sc *parenScanner) stepOpenParen() {
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth && top.state == 2 && !top.patStarted {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 && !top.patStarted {
 		top.patStarted, sc.prevLogical = true, '('
 		return
 	}
-	sc.depth++
-	sc.cmdPos, sc.prevLogical = true, '('
+	isWord := sc.prevLogical == '@' || sc.prevLogical == '*' || sc.prevLogical == '+' || sc.prevLogical == '?' ||
+		(len(sc.wordParen) > 0 && sc.wordParen[len(sc.wordParen)-1] && sc.prevLogical == '(')
+	sc.wordParen = append(sc.wordParen, isWord)
+	sc.cmdPos, sc.prevLogical = !isWord, '('
 }
 
 func (sc *parenScanner) stepDefaultByte(cmd string, i int, c byte) int {
@@ -162,7 +214,7 @@ func (sc *parenScanner) stepDefaultByte(cmd string, i int, c byte) int {
 }
 
 func isParenWordBoundary(prev byte) bool {
-	return prev == 0 || strings.ContainsRune(" \t\r\n;|&({)", rune(prev))
+	return prev == 0 || strings.ContainsRune(" \t\n;|&({)", rune(prev))
 }
 
 func (sc *parenScanner) stepSigil(cmd string, i int) int {
@@ -172,9 +224,19 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 		sc.markWordSeen()
 		return j
 	}
+	if c == '$' && j < len(cmd) && cmd[j] == '{' {
+		end, _, u := scanGuardUnquotedBraceParam(cmd, j+1, 0, nil)
+		sc.unparsed = sc.unparsed || u
+		sc.prevLogical = 1
+		sc.markWordSeen()
+		return end - 1
+	}
+	if c == '<' && j < len(cmd) && cmd[j] == '<' {
+		return sc.stepHeredoc(cmd, j)
+	}
 	if j < len(cmd) && cmd[j] == '(' {
 		sc.markWordSeen()
-		sc.depth++
+		sc.wordParen = append(sc.wordParen, true)
 		sc.cmdPos, sc.prevLogical = true, '('
 		return j
 	}
@@ -183,9 +245,28 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 	return i
 }
 
+func (sc *parenScanner) stepHeredoc(cmd string, j int) int {
+	if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+		sc.prevLogical = '<'
+		sc.markWordSeen()
+		return k
+	}
+	hd, next, ok := readledger.ParseHeredocDelimDetailed(cmd, j+1)
+	if !ok {
+		sc.unparsed = true
+		sc.prevLogical = '<'
+		sc.markWordSeen()
+		return j
+	}
+	sc.heredocs = append(sc.heredocs, hd)
+	sc.prevLogical = 1
+	sc.markWordSeen()
+	return next - 1
+}
+
 func (sc *parenScanner) stepSemicolon(cmd string, i int) int {
 	j, top := readledger.SkipLineContinuations(cmd, i+1), sc.topCase()
-	if top != nil && sc.depth == top.baseDepth && top.state == 3 && j < len(cmd) && (cmd[j] == ';' || cmd[j] == '&') {
+	if top != nil && sc.depth() == top.baseDepth && top.state == 3 && j < len(cmd) && (cmd[j] == ';' || cmd[j] == '&') {
 		end := j
 		if cmd[j] == ';' {
 			if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '&' {
@@ -200,17 +281,32 @@ func (sc *parenScanner) stepSemicolon(cmd string, i int) int {
 }
 
 func (sc *parenScanner) stepCloseParen(i int) (int, bool) {
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth && top.state == 2 {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 {
 		top.state, sc.cmdPos, sc.prevLogical = 3, true, ')'
 		return i, false
 	}
-	if sc.depth-1 == 0 {
+	if len(sc.wordParen) <= 1 {
+		if len(sc.heredocs) > 0 {
+			sc.unparsed = true
+		}
 		return i + 1, true
 	}
 	wasEmpty := sc.prevLogical == '('
-	sc.depth--
-	sc.cmdPos, sc.prevLogical = wasEmpty, ')'
+	isWord := sc.wordParen[len(sc.wordParen)-1]
+	sc.wordParen = sc.wordParen[:len(sc.wordParen)-1]
+	if isWord {
+		sc.cmdPos, sc.prevLogical = false, 1
+	} else {
+		sc.cmdPos, sc.prevLogical = wasEmpty, ')'
+	}
 	return i, false
+}
+
+func isParenWordStop(cmd string, i int) bool {
+	if cmd[i] == '\r' {
+		return i+1 < len(cmd) && cmd[i+1] == '\n'
+	}
+	return strings.ContainsRune(" \t\n;|&()'\"`<>", rune(cmd[i]))
 }
 
 func (sc *parenScanner) stepWord(cmd string, start int) int {
@@ -226,7 +322,7 @@ func (sc *parenScanner) stepWord(cmd string, start int) int {
 			sc.markWordSeen()
 			return start
 		}
-		if strings.ContainsRune(" \t\r\n;|&()'\"`<>", rune(cmd[i])) {
+		if isParenWordStop(cmd, i) {
 			break
 		}
 		b.WriteByte(cmd[i])
@@ -243,7 +339,7 @@ func (sc *parenScanner) stepWord(cmd string, start int) int {
 }
 
 func (sc *parenScanner) applyKeywordWord(word string) {
-	if top := sc.topCase(); top != nil && sc.depth == top.baseDepth {
+	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth {
 		switch {
 		case top.state == 0:
 			top.sawSubject, sc.cmdPos = true, false
@@ -260,7 +356,7 @@ func (sc *parenScanner) applyKeywordWord(word string) {
 		}
 	}
 	if sc.cmdPos && word == "case" {
-		sc.cases, sc.cmdPos = append(sc.cases, caseFrame{baseDepth: sc.depth}), false
+		sc.cases, sc.cmdPos = append(sc.cases, caseFrame{baseDepth: sc.depth()}), false
 		return
 	}
 	switch word {
@@ -271,5 +367,5 @@ func (sc *parenScanner) applyKeywordWord(word string) {
 }
 
 func isShellCommentBoundary(prev byte) bool {
-	return prev == 0 || strings.ContainsRune(" \t\n\r;|&(", rune(prev))
+	return prev == 0 || strings.ContainsRune(" \t\n;|&()", rune(prev))
 }

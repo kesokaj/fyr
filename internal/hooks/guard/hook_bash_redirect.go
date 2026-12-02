@@ -31,7 +31,9 @@ func stripRawSegmentRedirects(seg string) (string, bool, bool) {
 	}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
-			sc.stepQuoted(seg, &i)
+			if !sc.stepQuoted(seg, &i) {
+				return "", sc.hasStdin, true
+			}
 			continue
 		}
 		next, stop, ok := sc.stepUnquoted(seg, i)
@@ -46,17 +48,29 @@ func stripRawSegmentRedirects(seg string) (string, bool, bool) {
 	return string(sc.buf), sc.hasStdin, sc.q != 0
 }
 
-func (sc *rawRedirScanner) stepQuoted(seg string, i *int) {
-	next, nextQ := advanceShellQuoteWithSub(seg, *i, sc.q)
+func (sc *rawRedirScanner) stepQuoted(seg string, i *int) bool {
+	next, nextQ, u := advanceShellQuoteWithSub(seg, *i, sc.q)
 	sc.buf = append(sc.buf, seg[*i:next+1]...)
 	*i, sc.q = next, nextQ
+	return !u
+}
+
+func (sc *rawRedirScanner) resetWord() {
+	sc.wordStart, sc.allDigits, sc.pureUnquoted = len(sc.buf), true, true
 }
 
 func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 	switch ch := seg[i]; ch {
-	case ' ', '\t', '\r', '\n':
+	case ' ', '\t', '\n', '(', ')', ';', '|':
 		sc.buf = append(sc.buf, ch)
-		sc.wordStart, sc.allDigits, sc.pureUnquoted = len(sc.buf), true, true
+		sc.resetWord()
+	case '\r':
+		sc.buf = append(sc.buf, ch)
+		if i+1 < len(seg) && seg[i+1] == '\n' {
+			sc.resetWord()
+		} else {
+			sc.allDigits = false
+		}
 	case '\\':
 		return sc.stepBackslash(seg, i), false, true
 	case '#':
@@ -69,10 +83,10 @@ func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 		sc.q, sc.allDigits, sc.pureUnquoted = ch, false, false
 		sc.buf = append(sc.buf, ch)
 	case '`':
-		end := scanBacktickAtom(seg, i+1)
+		end, u := scanBacktickAtomChecked(seg, i+1)
 		sc.buf = append(sc.buf, seg[i:end]...)
 		sc.allDigits, sc.pureUnquoted = false, false
-		return end - 1, false, true
+		return end - 1, false, !u
 	case '$', '<', '>', '&':
 		return sc.stepRedirOrAtom(seg, i)
 	default:
@@ -93,14 +107,18 @@ func (sc *rawRedirScanner) stepBackslash(seg string, i int) int {
 }
 
 func (sc *rawRedirScanner) stepRedirOrAtom(seg string, i int) (int, bool, bool) {
-	if next, matched := sc.trySubOrAnsiQuote(seg, i); matched {
-		return next, false, true
+	if next, matched, ok := sc.trySubOrAnsiQuote(seg, i); matched {
+		return next, false, ok
 	}
 	opEnd, isStdin, isOp := matchRedirectOpAt(seg, i)
 	sc.hasStdin = sc.hasStdin || isStdin
 	if !isOp {
 		sc.buf = append(sc.buf, seg[i])
-		sc.allDigits, sc.pureUnquoted = false, false
+		if seg[i] == '&' {
+			sc.resetWord()
+		} else {
+			sc.allDigits, sc.pureUnquoted = false, false
+		}
 		return i, false, true
 	}
 	sc.trimPendingFDPrefix(seg[i])
@@ -109,31 +127,38 @@ func (sc *rawRedirScanner) stepRedirOrAtom(seg string, i int) (int, bool, bool) 
 		return next, false, false
 	}
 	sc.buf = append(sc.buf, ' ')
-	sc.wordStart, sc.allDigits, sc.pureUnquoted = len(sc.buf), true, true
+	sc.resetWord()
 	return next - 1, false, true
 }
 
-func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool) {
+func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool, bool) {
 	ch := seg[i]
 	if ch != '$' && ch != '<' && ch != '>' {
-		return i, false
+		return i, false, true
 	}
 	j := readledger.SkipLineContinuations(seg, i+1)
 	if j >= len(seg) {
-		return i, false
+		return i, false, true
 	}
 	if ch == '$' && seg[j] == '\'' {
 		sc.buf = append(sc.buf, '$', '\'')
 		sc.q, sc.allDigits, sc.pureUnquoted = '$', false, false
-		return j, true
+		return j, true, true
+	}
+	if ch == '$' && seg[j] == '{' {
+		end, _, u := scanGuardUnquotedBraceParam(seg, j+1, 0, nil)
+		sc.buf = append(append(sc.buf, '$', '{'), seg[j+1:end]...)
+		sc.allDigits, sc.pureUnquoted = false, false
+		return end - 1, true, !u
 	}
 	if seg[j] == '(' {
-		end := scanBalancedParenAtom(seg, j+1)
+		end, u := scanBalancedParenAtom(seg, j+1)
+		sc.hasStdin = sc.hasStdin || ch == '<'
 		sc.buf = append(append(sc.buf, ch, '('), seg[j+1:end]...)
 		sc.allDigits, sc.pureUnquoted = false, false
-		return end - 1, true
+		return end - 1, true, !u
 	}
-	return i, false
+	return i, false, true
 }
 
 func (sc *rawRedirScanner) trimPendingFDPrefix(ch byte) {
@@ -169,10 +194,17 @@ func scanRawTargetWord(seg string, i int) (int, bool) {
 	q, saw := byte(0), false
 	for ; i < len(seg); i++ {
 		if q != 0 {
-			i, q = advanceShellQuoteWithSub(seg, i, q)
+			next, nextQ, u := advanceShellQuoteWithSub(seg, i, q)
+			if u {
+				return next, false
+			}
+			i, q = next, nextQ
 			continue
 		}
-		next, nextQ, wordSaw, done := stepRawTargetWordByte(seg, i)
+		next, nextQ, wordSaw, done, ok := stepRawTargetWordByte(seg, i)
+		if !ok {
+			return next, false
+		}
 		if done {
 			return i, saw
 		}
@@ -181,43 +213,54 @@ func scanRawTargetWord(seg string, i int) (int, bool) {
 	return i, saw && q == 0
 }
 
-func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool) {
+func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool, bool) {
 	switch ch := seg[i]; ch {
-	case ' ', '\t', '\r', '\n':
-		return i, 0, false, true
+	case ' ', '\t', '\n':
+		return i, 0, false, true, true
+	case '\r':
+		if i+1 < len(seg) && seg[i+1] == '\n' {
+			return i, 0, false, true, true
+		}
+		return i, 0, true, false, true
 	case '\\':
 		if next, ok := readledger.SkipLineContinuation(seg, i); ok {
-			return next, 0, false, false
+			return next, 0, false, false, true
 		}
-		return min(i+1, len(seg)-1), 0, true, false
+		return min(i+1, len(seg)-1), 0, true, false, true
 	case '\'', '"':
-		return i, ch, true, false
+		return i, ch, true, false, true
 	case '`':
-		return scanBacktickAtom(seg, i+1) - 1, 0, true, false
+		end, u := scanBacktickAtomChecked(seg, i+1)
+		return end - 1, 0, true, false, !u
 	case '$', '<', '>':
 		return stepRawTargetSigil(seg, i, ch)
 	case '&':
 		if j := readledger.SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '>' {
-			return i, 0, false, true
+			return i, 0, false, true, true
 		}
-		return i, 0, true, false
+		return i, 0, true, false, true
 	default:
-		return i, 0, true, false
+		return i, 0, true, false, true
 	}
 }
 
-func stepRawTargetSigil(seg string, i int, ch byte) (int, byte, bool, bool) {
+func stepRawTargetSigil(seg string, i int, ch byte) (int, byte, bool, bool, bool) {
 	j := readledger.SkipLineContinuations(seg, i+1)
 	if ch == '$' && j < len(seg) && seg[j] == '\'' {
-		return j, '$', true, false
+		return j, '$', true, false, true
+	}
+	if ch == '$' && j < len(seg) && seg[j] == '{' {
+		end, _, u := scanGuardUnquotedBraceParam(seg, j+1, 0, nil)
+		return end - 1, 0, true, false, !u
 	}
 	if j < len(seg) && seg[j] == '(' {
-		return scanBalancedParenAtom(seg, j+1) - 1, 0, true, false
+		end, u := scanBalancedParenAtom(seg, j+1)
+		return end - 1, 0, true, false, !u
 	}
 	if ch == '$' {
-		return i, 0, true, false
+		return i, 0, true, false, true
 	}
-	return i, 0, false, true
+	return i, 0, false, true, true
 }
 
 func matchRedirectOpAt(s string, i int) (int, bool, bool) {
@@ -301,7 +344,7 @@ func redirectOpStartPos(tok string) (int, bool) {
 		if c > 1 && isValidShellIdent(tok[1:c]) && c+1 < len(tok) && (tok[c+1] == '<' || tok[c+1] == '>') {
 			return c + 1, true
 		}
-		return 0, true
+		return 0, false
 	}
 	pos := 0
 	for pos < len(tok) && tok[pos] >= '0' && tok[pos] <= '9' {

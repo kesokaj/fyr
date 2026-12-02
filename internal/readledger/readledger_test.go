@@ -143,13 +143,13 @@ func TestShellTokenizersAndHeredocHelpers(t *testing.T) {
 			t.Errorf("TokenizeShellSegment[%d] = %q, want %q", i, toks[i], wantToks[i])
 		}
 	}
-	delim, next := ParseHeredocDelim("<<-'EOF' rest", 2)
-	if delim != "EOF" || next != 8 {
-		t.Errorf("ParseHeredocDelim = (%q, %d), want (\"EOF\", 8)", delim, next)
+	hd, next, ok := ParseHeredocDelimDetailed("<<-'EOF' rest", 2)
+	if !ok || hd.Word != "EOF" || !hd.StripTabs || next != 8 {
+		t.Errorf("ParseHeredocDelimDetailed = (%+v, %d, %v), want ({EOF true}, 8, true)", hd, next, ok)
 	}
 	body := "line1\n\tEOF\nafter"
-	if pos := SkipHeredocBodies(body, 0, []string{"EOF"}); body[pos:] != "after" {
-		t.Errorf("SkipHeredocBodies tail = %q, want \"after\"", body[pos:])
+	if pos, ok := SkipHeredocBodiesChecked(body, 0, []HeredocDelim{{Word: "EOF", StripTabs: true}}); !ok || body[pos:] != "after" {
+		t.Errorf("SkipHeredocBodiesChecked tail = (%q, %v), want (\"after\", true)", body[pos:], ok)
 	}
 	if end := SkipLineComment("# comment\nnext", 0); end != 8 {
 		t.Errorf("SkipLineComment = %d, want 8", end)
@@ -598,7 +598,7 @@ func TestParseBashFileReadsLossyAndMeasureOnlyPipes(t *testing.T) {
 			{Tool: "cat", Path: "g.go", StartLine: 1, LossyPipe: true},
 		}},
 		{"lossy then lossless stays lossy", "cat a.go | grep pat | head -n 5", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
-		{"lossless filters stay lossless", "cat a.go | nl -ba | tr a-z A-Z | fold -w 80 | expand | column -t | rev | cat -n", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"lossless filters stay lossless", "cat a.go | nl -ba | cat -n", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
