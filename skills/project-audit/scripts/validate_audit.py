@@ -50,8 +50,8 @@ VALID_AUTHORITIES = {
 }
 VALID_VERIFIED_BY = {"hunter", "disprover"}
 VALID_MODES = {"full", "diff", "workflow"}
-SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
+SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 GIT_SAFE_FLAGS = [
     "--no-optional-locks",
     "-c", "core.fsmonitor=false",
@@ -305,18 +305,34 @@ def _git_forbidden_bases(cwd: Path, extra_bases: list[Path] | None = None) -> li
 
 def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
-  if not found:
+  if (
+      not found
+      or _has_control_chars(found)
+      or found.startswith("~")
+      or not os.path.isabs(found)
+  ):
     return None
+  norm_abs = os.path.abspath(found)
+  raw_abs = Path(norm_abs)
   try:
-    raw_p = Path(found).expanduser()
-    resolved = raw_p.resolve()
+    resolved = Path(found).resolve()
+    resolved_norm = raw_abs.resolve()
   except (OSError, ValueError, RuntimeError):
     return None
-  raw_abs = Path(os.path.abspath(str(raw_p)))
+  candidates = (resolved, raw_abs, resolved_norm)
   for base in forbidden_bases:
-    if _is_within(resolved, base) or _is_within(raw_abs, base):
+    try:
+      resolved_base = base.resolve()
+    except (OSError, ValueError, RuntimeError):
       return None
-  return found
+    base_abs = Path(os.path.abspath(str(base)))
+    if any(
+        _is_within(cand, b)
+        for cand in candidates
+        for b in (resolved_base, base_abs)
+    ):
+      return None
+  return norm_abs
 
 
 def discover_git_filter_overrides(

@@ -359,6 +359,7 @@ func TestFyrAuditScriptsBehavior(t *testing.T) {
 	t.Run("validate_cli_error_envelope_and_tilde_normalization", func(t *testing.T) { testFyrAuditValidateCLIEnvelope(t, scriptDir) })
 	t.Run("validate_redacts_cli_errors_and_results", func(t *testing.T) { testFyrAuditValidateRedactsOutputs(t, scriptDir) })
 	t.Run("shared_guard_ctrl_chars_tilde_and_spaced_root", func(t *testing.T) { testFyrAuditSharedGuardParity(t, scriptDir) })
+	t.Run("external_tool_trailing_nl_and_git_dir_symlink_hardening", func(t *testing.T) { testFyrAuditToolRegexAndSymlinkHardening(t, scriptDir) })
 }
 
 func parsePreflightStateDir(t *testing.T, out string) string {
@@ -2294,4 +2295,206 @@ func assertFyrAuditSpacedRootAndBlankRejected(t *testing.T, scriptDir, tmpHome s
 	assertNoTracebackJSONError(t, "save_blank_root", out, errs, code, 2, "--root")
 	out, errs, code = runPyAudit(t, env, "", validate, "--root", "   ", "--state-dir", stateDir)
 	assertValidateErrorEnvelope(t, "validate_blank_root", out, errs, code, 1, "--root")
+}
+
+func testFyrAuditToolRegexAndSymlinkHardening(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := envWithKey(envWithoutKey(baseEnv, "FYR_AUDIT_STATE_DIR"), "HOME", tmpHome)
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+
+	assertFyrAuditExternalToolHardening(t, scriptDir, repo, tmpHome, cleanEnv)
+	assertFyrAuditTrailingNewlineAndCleanup(t, scriptDir, repo, sha, tmpHome, stateDir, cleanEnv)
+	assertFyrAuditGitDirSymlinkEscape(t, scriptDir)
+}
+
+func assertFyrAuditExternalToolHardening(t *testing.T, scriptDir, repo, tmpHome string, cleanEnv []string) {
+	t.Helper()
+	callerDir, extDir := evalTempDir(t), evalTempDir(t)
+	marker := filepath.Join(evalTempDir(t), "rel-git-pwned")
+	makeExec := func(p, body string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeExec(filepath.Join(callerDir, "relbin", "mytool"), "#!/bin/sh\necho caller\n")
+	makeExec(filepath.Join(callerDir, "~", "bin", "mytool"), "#!/bin/sh\necho tilde-cwd\n")
+	makeExec(filepath.Join(tmpHome, "bin", "mytool"), "#!/bin/sh\necho tilde-home\n")
+	makeExec(filepath.Join(callerDir, "relbin", "git"), "#!/bin/sh\necho caller-git\n")
+	makeExec(filepath.Join(repo, "relbin", "git"), "#!/bin/sh\ntouch '"+marker+"'\nexit 0\n")
+	extBin := filepath.Join(extDir, "bin", "mytool")
+	makeExec(extBin, "#!/bin/sh\necho ext\n")
+	if err := os.MkdirAll(filepath.Join(extDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoLinkToExt := filepath.Join(repo, "link-to-ext-tool")
+	extLinkToRepo := filepath.Join(extDir, "link-to-repo-git")
+	if err := os.Symlink(extBin, repoLinkToExt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "relbin", "git"), extLinkToRepo); err != nil {
+		t.Fatal(err)
+	}
+
+	assertFyrAuditExternalToolUnit(t, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo, cleanEnv)
+
+	relPathEnv := envWithKey(cleanEnv, "PATH", "relbin")
+	out, _, code := runPyAuditInDir(t, callerDir, relPathEnv, "",
+		filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--home", tmpHome, "--state-dir", evalTempDir(t), "--mode", "workflow")
+	if code != 2 {
+		t.Fatalf("fyr-audit relative PATH git attack: want exit 2, got %d\nstdout=%s", code, out)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("fyr-audit preflight_scan.py executed repo-local git via relative PATH! marker=%s", marker)
+	}
+}
+
+func assertFyrAuditExternalToolUnit(t *testing.T, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo string, cleanEnv []string) {
+	t.Helper()
+	pyCode := strings.Join([]string{
+		"import os, pathlib, shutil, sys, unittest.mock as mock",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import audit_guard as g",
+		"repo, caller, ext_dir, ext_bin, r2e, e2r = pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]",
+		"os.chdir(caller)",
+		"for bad in ('', 'relbin/mytool', '~/bin/mytool', '~nosuch/bin/mytool', ext_bin + '\\n', ext_bin + '\\u0085', r2e, e2r):",
+		"    assert g.is_inside_repo(bad, repo, repo) is True, f'is_inside_repo accepted {bad!r}'",
+		"assert g.is_inside_repo(ext_bin, repo, repo) is False",
+		"os.environ['PATH'] = 'relbin'",
+		"assert g.resolve_external_tool('mytool', repo, repo) == (None, True)",
+		"os.environ['PATH'] = '~/bin'",
+		"assert g.resolve_external_tool('mytool', repo, repo) == (None, True)",
+		"for bad in ('rel/mytool', '~/bin/mytool', '~nosuch/bin/mytool', ext_bin + '\\n', ext_bin + '\\u0085', r2e, e2r):",
+		"    with mock.patch.object(shutil, 'which', return_value=bad):",
+		"        assert g.resolve_external_tool('mytool', repo, repo) == (None, True), f'accepted {bad!r}'",
+		"os.environ['PATH'] = os.path.join(ext_dir, 'sub', '..', 'bin')",
+		"got, refused = g.resolve_external_tool('mytool', repo, repo)",
+		"assert refused is False and got == os.path.abspath(ext_bin), f'got {(got, refused)!r}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo)
+	cmd.Env = cleanEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fyr-audit external tool hardening unit checks failed: %v\n%s", err, out)
+	}
+}
+
+func assertFyrAuditTrailingNewlineAndCleanup(t *testing.T, scriptDir, repo, sha, tmpHome, stateDir string, cleanEnv []string) {
+	t.Helper()
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	out, errs, code := runPyAudit(t, cleanEnv, "ok\n", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--id", "ev-ok",
+		"--authority", "static-tool", "--kind", "raw", "--command", "echo ok", "--head-sha", sha)
+	if code != 0 {
+		t.Fatalf("fyr-audit save_evidence valid --id: want exit 0, got %d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "ok\n", saveEv,
+		"--root", repo, "--home", tmpHome, "--state-dir", stateDir, "--id", "ev-nl\n",
+		"--authority", "static-tool", "--kind", "raw", "--command", "echo ok", "--head-sha", sha)
+	if code != 2 {
+		t.Fatalf("fyr-audit save_evidence --id trailing newline: want exit 2, got %d\nstdout=%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "evidence", "ev-nl\n.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("fyr-audit save_evidence wrote file for --id with trailing newline")
+	}
+
+	sd := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sd, cleanEnv)
+	if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"),
+		[]byte(makeAuditLedgerJSON(t, repo, sha+"\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badFindings := baseValidFindings("return a + b")
+	badFindings[0]["evidence_id"] = "probe-sample\n"
+	if err := os.WriteFile(filepath.Join(sd, "findings.json"),
+		[]byte(makeAuditFindingsJSON(t, repo, sha+"\n", badFindings)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--home", tmpHome, "--state-dir", sd)
+	if code != 1 {
+		t.Fatalf("fyr-audit validate trailing newline SHA/evidence_id: want exit 1, got %d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	joined := strings.Join(parseValidateResult(t, out).Errors, "\n")
+	if !strings.Contains(joined, "invalid evidence_id") || !strings.Contains(joined, "last_audited_sha") || !strings.Contains(joined, "audited_sha") {
+		t.Fatalf("expected invalid evidence_id, last_audited_sha, and audited_sha errors, got:\n%s", joined)
+	}
+	assertFyrAuditRegexAndCleanupUnit(t, scriptDir, sha, cleanEnv)
+}
+
+func assertFyrAuditRegexAndCleanupUnit(t *testing.T, scriptDir, sha string, cleanEnv []string) {
+	t.Helper()
+	pyCode := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p, save_evidence as s, validate_audit as v",
+		"sha = sys.argv[2]",
+		"assert p.SHA_RE.match(sha) and not p.SHA_RE.match(sha + '\\n')",
+		"assert s.SAFE_ID_RE.match('ev1') and not s.SAFE_ID_RE.match('ev1\\n')",
+		"assert v.SHA_RE.match(sha) and not v.SHA_RE.match(sha + '\\n')",
+		"assert v.SAFE_EVIDENCE_ID_RE.match('ev1') and not v.SAFE_EVIDENCE_ID_RE.match('ev1\\n')",
+		"assert '(\"--id\", args.evidence_id)' in pathlib.Path(s.__file__).read_text(encoding='utf-8')",
+		"assert not hasattr(v, '_valid_env_home'), 'unused _valid_env_home alias still present'",
+		"assert not hasattr(v, '_prepare_redact_patterns'), 'single-caller _prepare_redact_patterns wrapper still present'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, sha)
+	cmd.Env = cleanEnv
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fyr-audit trailing-newline/cleanup unit checks failed: %v\n%s", err, pyOut)
+	}
+}
+
+func assertFyrAuditGitDirSymlinkEscape(t *testing.T, scriptDir string) {
+	t.Helper()
+	repo, _, env := initAuditFixtureRepo(t)
+	outside := evalTempDir(t)
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE_CANARY_999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"sub", "inner", "linkin"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitAuditFixtureChange(t, repo, env, "sub/secret.txt", "in-repo\n", "add sub")
+	commitAuditFixtureChange(t, repo, env, "inner/target.txt", "inner\n", "add inner")
+	commitAuditFixtureChange(t, repo, env, "linkin/target.txt", "orig\n", "add linkin")
+	commitAuditFixtureChange(t, repo, env, "keep.py", "x = 1\n", "add keep")
+	if err := os.RemoveAll(filepath.Join(repo, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "linkin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "inner"), filepath.Join(repo, "linkin")); err != nil {
+		t.Fatal(err)
+	}
+
+	pyCode := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"root = pathlib.Path(sys.argv[2]).resolve()",
+		"files, _, err = p.enumerate_files(root, True, git_top=root)",
+		"assert err is None, f'enumerate_files error: {err}'",
+		"rels = {f.relative_to(root).as_posix() for f in files}",
+		"assert 'keep.py' in rels and 'inner/target.txt' in rels, f'missing valid files: {rels}'",
+		"assert 'sub/secret.txt' not in rels, f'escaped via symlink dir: {rels}'",
+		"assert 'linkin/target.txt' not in rels, f'followed internal symlink dir: {rels}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo)
+	cmd.Env = env
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("fyr-audit git dir symlink escape check failed: %v\n%s", err, pyOut)
+	}
 }

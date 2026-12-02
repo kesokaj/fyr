@@ -57,8 +57,8 @@ VALID_AUTHORITIES = {
 }
 VALID_VERIFIED_BY = {"hunter", "disprover"}
 VALID_MODES = {"full", "diff", "workflow"}
-SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
+SAFE_EVIDENCE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 
 
 def default_state_dir(root: Path, home_dir: Path) -> Path:
@@ -172,7 +172,6 @@ def check_evidence_id(state_dir: Path, ev_id: Any) -> tuple[str | None, str | No
 
 
 _has_control_chars = audit_guard._has_control_chars
-_valid_env_home = audit_guard._valid_env_home
 _expand_tilde = audit_guard._expand_tilde
 _normalize_path = audit_guard._normalize_path
 _resolve_root_dir = audit_guard.resolve_root_dir
@@ -829,12 +828,6 @@ def _emit_json(
   print(json.dumps(audit_guard.redact_obj(payload, patterns), indent=indent))
 
 
-def _prepare_redact_patterns(
-    raw_redact_file: str | None,
-) -> tuple[list[re.Pattern[str]] | None, Path | None, str | None]:
-  return audit_guard.load_redact_patterns(raw_redact_file)
-
-
 def _resolve_state_dir(
     args: argparse.Namespace,
     root: Path,
@@ -928,7 +921,7 @@ def main() -> int:
     _emit_json(_error_envelope([home_err or f"Invalid --home {args.home!r}"]), builtin_patterns)
     return 2
 
-  patterns, redact_resolved, redact_err = _prepare_redact_patterns(args.redact_file)
+  patterns, redact_resolved, redact_err = audit_guard.load_redact_patterns(args.redact_file)
   if redact_err or patterns is None:
     _emit_json(_error_envelope([redact_err or "Invalid --redact-file"]), builtin_patterns)
     return 2

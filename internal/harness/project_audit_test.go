@@ -373,6 +373,7 @@ func TestProjectAuditScriptsBehavior(t *testing.T) {
 	t.Run("write_private_file_atomic_replace", func(t *testing.T) { testProjectAuditWritePrivateFileAtomic(t, scriptDir) })
 	t.Run("unknown_tilde_user_root_structured_error", func(t *testing.T) { testAuditUnknownTildeUserRoot(t, scriptDir) })
 	t.Run("ctrl_chars_tilde_home_and_spaced_root_parity", func(t *testing.T) { testProjectAuditGuardParity(t, scriptDir) })
+	t.Run("path_tool_trailing_nl_and_git_dir_symlink_hardening", func(t *testing.T) { testProjectAuditToolRegexAndSymlinkHardening(t, scriptDir) })
 }
 
 func testProjectAuditHappyPath(t *testing.T, scriptDir string) {
@@ -2268,4 +2269,208 @@ func assertProjectAuditSpacedRootAndBlank(t *testing.T, scriptDir, tmpHome strin
 	assertNoTracebackJSONError(t, "pa_se_blank_root", out, errs, code, 2, "--root")
 	out, errs, code = runPyAudit(t, env, "", validate, "--root", "   ", "--state-dir", stateDir)
 	assertStructuredValidateFailNoTraceback(t, "pa_val_blank_root", out, errs, code, "--root")
+}
+
+func testProjectAuditToolRegexAndSymlinkHardening(t *testing.T, scriptDir string) {
+	repo, sha, baseEnv := initAuditFixtureRepo(t)
+	tmpHome := evalTempDir(t)
+	stateDir := evalTempDir(t)
+	cleanEnv := withEnvOverrides(baseEnv, map[string]string{
+		"HOME":                    tmpHome,
+		"XDG_CACHE_HOME":          "",
+		"PROJECT_AUDIT_STATE_DIR": "",
+	})
+	seedValidAuditState(t, scriptDir, repo, sha, stateDir, cleanEnv)
+
+	assertProjectAuditHostToolHardening(t, scriptDir, repo, tmpHome, cleanEnv)
+	assertProjectAuditTrailingNewlineHardening(t, scriptDir, repo, sha, stateDir, cleanEnv)
+	assertProjectAuditGitDirSymlinkEscape(t, scriptDir)
+}
+
+func assertProjectAuditHostToolHardening(t *testing.T, scriptDir, repo, tmpHome string, cleanEnv []string) {
+	t.Helper()
+	callerDir, extDir := evalTempDir(t), evalTempDir(t)
+	marker := filepath.Join(evalTempDir(t), "rel-git-pwned")
+	makeExec := func(p, body string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeExec(filepath.Join(callerDir, "relbin", "mytool"), "#!/bin/sh\necho caller\n")
+	makeExec(filepath.Join(callerDir, "~", "bin", "mytool"), "#!/bin/sh\necho tilde-cwd\n")
+	makeExec(filepath.Join(tmpHome, "bin", "mytool"), "#!/bin/sh\necho tilde-home\n")
+	makeExec(filepath.Join(callerDir, "relbin", "git"), "#!/bin/sh\necho caller-git\n")
+	makeExec(filepath.Join(repo, "relbin", "git"), "#!/bin/sh\ntouch '"+marker+"'\nexit 0\n")
+	extBin := filepath.Join(extDir, "bin", "mytool")
+	makeExec(extBin, "#!/bin/sh\necho ext\n")
+	if err := os.MkdirAll(filepath.Join(extDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoLinkToExt := filepath.Join(repo, "link-to-ext-tool")
+	extLinkToRepo := filepath.Join(extDir, "link-to-repo-git")
+	if err := os.Symlink(extBin, repoLinkToExt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "relbin", "git"), extLinkToRepo); err != nil {
+		t.Fatal(err)
+	}
+
+	assertProjectAuditHostToolUnit(t, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo, cleanEnv)
+
+	relPathEnv := withEnvOverrides(cleanEnv, map[string]string{"PATH": "relbin"})
+	out, _, code := runProjectAuditPyInDir(t, callerDir, relPathEnv, "",
+		filepath.Join(scriptDir, "preflight_scan.py"),
+		"--root", repo, "--state-dir", evalTempDir(t), "--mode", "workflow")
+	if code != 2 {
+		t.Fatalf("relative PATH git attack: want exit 2, got %d\nstdout=%s", code, out)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("preflight_scan.py executed repo-local git via relative PATH! marker=%s", marker)
+	}
+}
+
+func assertProjectAuditHostToolUnit(t *testing.T, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo string, cleanEnv []string) {
+	t.Helper()
+	pyCode := strings.Join([]string{
+		"import os, pathlib, shutil, sys, unittest.mock as mock",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p, save_evidence as s, validate_audit as v",
+		"repo, caller, ext_dir, ext_bin, r2e, e2r = pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]",
+		"os.chdir(caller)",
+		"for name, mod in (('preflight_scan', p), ('save_evidence', s), ('validate_audit', v)):",
+		"    os.environ['PATH'] = 'relbin'",
+		"    assert mod.resolve_host_tool('mytool', [repo]) is None, f'{name} accepted relative PATH'",
+		"    os.environ['PATH'] = '~/bin'",
+		"    assert mod.resolve_host_tool('mytool', [repo]) is None, f'{name} accepted tilde PATH'",
+		"    for bad in ('rel/mytool', '~/bin/mytool', '~nosuch/bin/mytool', ext_bin + '\\n', ext_bin + '\\u0085', r2e, e2r):",
+		"        with mock.patch.object(shutil, 'which', return_value=bad):",
+		"            assert mod.resolve_host_tool('mytool', [repo]) is None, f'{name} accepted {bad!r}'",
+		"    os.environ['PATH'] = os.path.join(ext_dir, 'sub', '..', 'bin')",
+		"    got = mod.resolve_host_tool('mytool', [repo])",
+		"    assert got == os.path.abspath(ext_bin), f'{name} expected norm abs {os.path.abspath(ext_bin)!r}, got {got!r}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo, callerDir, extDir, extBin, repoLinkToExt, extLinkToRepo)
+	cmd.Env = cleanEnv
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("project-audit resolve_host_tool hardening unit checks failed: %v\n%s", err, out)
+	}
+}
+
+func assertProjectAuditTrailingNewlineHardening(t *testing.T, scriptDir, repo, sha, stateDir string, cleanEnv []string) {
+	t.Helper()
+	saveEv := filepath.Join(scriptDir, "save_evidence.py")
+	validate := filepath.Join(scriptDir, "validate_audit.py")
+	out, errs, code := runPyAudit(t, cleanEnv, "ok\n", saveEv,
+		"--root", repo, "--state-dir", stateDir, "--id", "ev-ok",
+		"--authority", "static-tool", "--kind", "raw", "--command", "echo ok", "--head-sha", sha)
+	if code != 0 {
+		t.Fatalf("save_evidence valid --id: want exit 0, got %d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	out, _, code = runPyAudit(t, cleanEnv, "ok\n", saveEv,
+		"--root", repo, "--state-dir", stateDir, "--id", "ev-nl\n",
+		"--authority", "static-tool", "--kind", "raw", "--command", "echo ok", "--head-sha", sha)
+	if code != 2 {
+		t.Fatalf("save_evidence --id trailing newline: want exit 2, got %d\nstdout=%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "evidence", "ev-nl\n.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("save_evidence wrote file for --id with trailing newline")
+	}
+
+	sd := evalTempDir(t)
+	seedValidAuditState(t, scriptDir, repo, sha, sd, cleanEnv)
+	if err := os.WriteFile(filepath.Join(sd, "coverage-ledger.json"),
+		[]byte(makeAuditLedgerJSON(t, repo, sha+"\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badFindings := baseValidFindings("return a + b")
+	badFindings[0]["evidence_id"] = "probe-sample\n"
+	if err := os.WriteFile(filepath.Join(sd, "findings.json"),
+		[]byte(makeAuditFindingsJSON(t, repo, sha+"\n", badFindings)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errs, code = runPyAudit(t, cleanEnv, "", validate, "--root", repo, "--state-dir", sd)
+	if code != 1 {
+		t.Fatalf("validate trailing newline SHA/evidence_id: want exit 1, got %d\nstdout=%s\nstderr=%s", code, out, errs)
+	}
+	joined := strings.Join(parseValidateResult(t, out).Errors, "\n")
+	if !strings.Contains(joined, "invalid evidence_id") || !strings.Contains(joined, "last_audited_sha") || !strings.Contains(joined, "audited_sha") {
+		t.Fatalf("expected invalid evidence_id, last_audited_sha, and audited_sha errors, got:\n%s", joined)
+	}
+	assertProjectAuditRegexTrailingNewlineUnit(t, scriptDir, sha, cleanEnv)
+}
+
+func assertProjectAuditRegexTrailingNewlineUnit(t *testing.T, scriptDir, sha string, cleanEnv []string) {
+	t.Helper()
+	pyCode := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p, save_evidence as s, validate_audit as v",
+		"sha = sys.argv[2]",
+		"assert p.SHA_RE.match(sha) and not p.SHA_RE.match(sha + '\\n')",
+		"assert p.SAFE_ID_RE.match('ev1') and not p.SAFE_ID_RE.match('ev1\\n')",
+		"assert s.SAFE_ID_RE.match('ev1') and not s.SAFE_ID_RE.match('ev1\\n')",
+		"assert v.SHA_RE.match(sha) and not v.SHA_RE.match(sha + '\\n')",
+		"assert v.SAFE_EVIDENCE_ID_RE.match('ev1') and not v.SAFE_EVIDENCE_ID_RE.match('ev1\\n')",
+		"assert s.validate_header_value('--id', 'ev1\\n') is not None",
+		"assert '(\"--id\", args.evidence_id)' in pathlib.Path(s.__file__).read_text(encoding='utf-8')",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, sha)
+	cmd.Env = cleanEnv
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("project-audit trailing-newline unit checks failed: %v\n%s", err, pyOut)
+	}
+}
+
+func assertProjectAuditGitDirSymlinkEscape(t *testing.T, scriptDir string) {
+	t.Helper()
+	repo, _, env := initAuditFixtureRepo(t)
+	outside := evalTempDir(t)
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("OUTSIDE_CANARY_999\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{"sub", "inner", "linkin"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitAuditFixtureChange(t, repo, env, "sub/secret.txt", "in-repo\n", "add sub")
+	commitAuditFixtureChange(t, repo, env, "inner/target.txt", "inner\n", "add inner")
+	commitAuditFixtureChange(t, repo, env, "linkin/target.txt", "orig\n", "add linkin")
+	commitAuditFixtureChange(t, repo, env, "keep.py", "x = 1\n", "add keep")
+	if err := os.RemoveAll(filepath.Join(repo, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(repo, "linkin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(repo, "inner"), filepath.Join(repo, "linkin")); err != nil {
+		t.Fatal(err)
+	}
+
+	pyCode := strings.Join([]string{
+		"import pathlib, sys",
+		"sys.dont_write_bytecode = True",
+		"sys.path.insert(0, sys.argv[1])",
+		"import preflight_scan as p",
+		"root = pathlib.Path(sys.argv[2]).resolve()",
+		"files, _, err = p.enumerate_files(root, True)",
+		"assert err is None, f'enumerate_files error: {err}'",
+		"rels = {f.relative_to(root).as_posix() for f in files}",
+		"assert 'keep.py' in rels and 'inner/target.txt' in rels, f'missing valid files: {rels}'",
+		"assert 'sub/secret.txt' not in rels, f'escaped via symlink dir: {rels}'",
+		"assert 'linkin/target.txt' not in rels, f'followed internal symlink dir: {rels}'",
+	}, "\n")
+	cmd := exec.Command("python3", "-B", "-c", pyCode, scriptDir, repo)
+	cmd.Env = env
+	if pyOut, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("project-audit git dir symlink escape check failed: %v\n%s", err, pyOut)
+	}
 }

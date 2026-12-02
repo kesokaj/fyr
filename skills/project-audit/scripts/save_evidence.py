@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 VALID_AUTHORITIES = {
     "static-read",
     "static-tool",
@@ -197,18 +197,34 @@ def _git_forbidden_bases(cwd: Path, extra_bases: list[Path] | None = None) -> li
 
 def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
-  if not found:
+  if (
+      not found
+      or _has_control_chars(found)
+      or found.startswith("~")
+      or not os.path.isabs(found)
+  ):
     return None
+  norm_abs = os.path.abspath(found)
+  raw_abs = Path(norm_abs)
   try:
-    raw_p = Path(found).expanduser()
-    resolved = raw_p.resolve()
+    resolved = Path(found).resolve()
+    resolved_norm = raw_abs.resolve()
   except (OSError, ValueError, RuntimeError):
     return None
-  raw_abs = Path(os.path.abspath(str(raw_p)))
+  candidates = (resolved, raw_abs, resolved_norm)
   for base in forbidden_bases:
-    if _is_within(resolved, base) or _is_within(raw_abs, base):
+    try:
+      resolved_base = base.resolve()
+    except (OSError, ValueError, RuntimeError):
       return None
-  return found
+    base_abs = Path(os.path.abspath(str(base)))
+    if any(
+        _is_within(cand, b)
+        for cand in candidates
+        for b in (resolved_base, base_abs)
+    ):
+      return None
+  return norm_abs
 
 
 def detect_git_top(root: Path) -> Path | None:
@@ -622,6 +638,7 @@ def main() -> int:
     if not SAFE_ID_RE.match(args.evidence_id) or ".." in args.evidence_id:
       return _fail(f"Invalid evidence_id: {args.evidence_id!r}", patterns)
     for field_name, field_val in (
+        ("--id", args.evidence_id),
         ("--command", args.command),
         ("--head-sha", args.head_sha),
         ("--authority", args.authority),

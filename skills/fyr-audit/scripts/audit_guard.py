@@ -723,27 +723,41 @@ def read_private_nonbinary(path: Path) -> tuple[str | None, bool, str | None]:
 
 
 def is_inside_repo(bin_path: str, root: Path, git_top: Path | None) -> bool:
+  if (
+      not bin_path
+      or _has_control_chars(bin_path)
+      or bin_path.startswith("~")
+      or not os.path.isabs(bin_path)
+  ):
+    return True
+  norm_abs = os.path.abspath(bin_path)
+  raw_abs = Path(norm_abs)
   try:
-    raw_p = Path(bin_path).expanduser()
-    resolved = raw_p.resolve()
+    resolved = Path(bin_path).resolve()
+    resolved_norm = raw_abs.resolve()
+    bases = [root.resolve(), Path(os.path.abspath(str(root)))]
+    if git_top is not None:
+      bases.extend([git_top.resolve(), Path(os.path.abspath(str(git_top)))])
   except (OSError, ValueError, RuntimeError):
     return True
-  raw_abs = Path(os.path.abspath(str(raw_p)))
-  bases = [root.resolve()]
-  if git_top is not None:
-    bases.append(git_top.resolve())
+  candidates = (resolved, raw_abs, resolved_norm)
   return any(
-      _is_relative_to(resolved, b) or _is_relative_to(raw_abs, b) for b in bases
+      _is_relative_to(cand, b) for cand in candidates for b in bases
   )
 
 
 def resolve_external_tool(
     name: str, root: Path, git_top: Path | None
 ) -> tuple[str | None, bool]:
-  """Resolve tool via PATH and refuse binaries inside root or git_top."""
+  """Resolve tool via PATH and refuse relative, tilde, control-char, or repo-local binaries."""
   found = shutil.which(name)
   if not found:
     return None, False
-  if is_inside_repo(found, root, git_top):
+  if (
+      _has_control_chars(found)
+      or found.startswith("~")
+      or not os.path.isabs(found)
+      or is_inside_repo(found, root, git_top)
+  ):
     return None, True
-  return found, False
+  return os.path.abspath(found), False

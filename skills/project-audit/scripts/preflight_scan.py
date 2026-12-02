@@ -72,8 +72,8 @@ BINARY_MAGICS = (
 TODO_RE = re.compile(r"\b(TODO|FIXME|HACK|XXX|NotImplementedError)\b")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 MD_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
-SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 GIT_SAFE_FLAGS = [
     "--no-optional-locks",
     "-c", "core.fsmonitor=false",
@@ -271,18 +271,34 @@ def _git_forbidden_bases(cwd: Path, extra_bases: list[Path] | None = None) -> li
 
 def resolve_host_tool(name: str, forbidden_bases: list[Path]) -> str | None:
   found = shutil.which(name)
-  if not found:
+  if (
+      not found
+      or _has_control_chars(found)
+      or found.startswith("~")
+      or not os.path.isabs(found)
+  ):
     return None
+  norm_abs = os.path.abspath(found)
+  raw_abs = Path(norm_abs)
   try:
-    raw_p = Path(found).expanduser()
-    resolved = raw_p.resolve()
+    resolved = Path(found).resolve()
+    resolved_norm = raw_abs.resolve()
   except (OSError, ValueError, RuntimeError):
     return None
-  raw_abs = Path(os.path.abspath(str(raw_p)))
+  candidates = (resolved, raw_abs, resolved_norm)
   for base in forbidden_bases:
-    if _is_within(resolved, base) or _is_within(raw_abs, base):
+    try:
+      resolved_base = base.resolve()
+    except (OSError, ValueError, RuntimeError):
       return None
-  return found
+    base_abs = Path(os.path.abspath(str(base)))
+    if any(
+        _is_within(cand, b)
+        for cand in candidates
+        for b in (resolved_base, base_abs)
+    ):
+      return None
+  return norm_abs
 
 
 def discover_git_filter_overrides(
@@ -740,6 +756,31 @@ def detect_git_root(root: Path) -> tuple[bool, Path | None, str | None]:
   return False, None, None
 
 
+def _safe_git_repo_file(
+    root: Path, root_resolved: Path, rel_path: Path
+) -> Path | None:
+  parts = rel_path.parts
+  if not parts or rel_path.is_absolute() or ".." in parts:
+    return None
+  cur = root
+  try:
+    for part in parts[:-1]:
+      if part == ".":
+        continue
+      cur = cur / part
+      if cur.is_symlink():
+        return None
+    full = root / rel_path
+    if full.is_symlink() or not full.is_file():
+      return None
+    resolved_full = full.resolve()
+  except (OSError, ValueError, RuntimeError):
+    return None
+  if not _is_within(resolved_full, root_resolved):
+    return None
+  return full
+
+
 def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | None]:
   """Enumerate repository files once. Fails closed on git errors inside a repo."""
   if is_git:
@@ -748,15 +789,19 @@ def enumerate_files(root: Path, is_git: bool) -> tuple[list[Path], int, str | No
     )
     if rc != 0:
       return [], 0, f"git ls-files failed (rc={rc}): {err.strip()}"
+    try:
+      root_resolved = root.resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+      return [], 0, f"failed resolving repo root: {exc}"
     files: list[Path] = []
     skipped = 0
     for rel in sorted(set(p for p in out.split("\0") if p)):
-      parts = Path(rel).parts
-      if any(part in GIT_SKIP_DIRS for part in parts):
+      rel_path = Path(rel)
+      if any(part in GIT_SKIP_DIRS for part in rel_path.parts):
         skipped += 1
         continue
-      full = root / rel
-      if full.is_file() and not full.is_symlink():
+      full = _safe_git_repo_file(root, root_resolved, rel_path)
+      if full is not None:
         files.append(full)
     return files, skipped, None
 

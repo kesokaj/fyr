@@ -75,7 +75,7 @@ BINARY_MAGICS = (
 TODO_RE = re.compile(r"\b(TODO|FIXME|HACK|XXX|NotImplementedError)\b")
 INLINE_CODE_RE = re.compile(r"`[^`]*`")
 MD_REF_DEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s*(\S+)")
-SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}$")
+SHA_RE = re.compile(r"^[0-9a-fA-F]{7,64}\Z")
 
 MAX_LIST = 25
 
@@ -179,6 +179,31 @@ def detect_git_root(root: Path) -> tuple[bool, Path | None, str | None]:
   return False, None, None
 
 
+def _safe_git_repo_file(
+    root: Path, root_resolved: Path, rel_path: Path
+) -> Path | None:
+  parts = rel_path.parts
+  if not parts or rel_path.is_absolute() or ".." in parts:
+    return None
+  cur = root
+  try:
+    for part in parts[:-1]:
+      if part == ".":
+        continue
+      cur = cur / part
+      if cur.is_symlink():
+        return None
+    full = root / rel_path
+    if full.is_symlink() or not full.is_file():
+      return None
+    resolved_full = full.resolve()
+  except (OSError, ValueError, RuntimeError):
+    return None
+  if not audit_guard._is_relative_to(resolved_full, root_resolved):
+    return None
+  return full
+
+
 def enumerate_files(
     root: Path, is_git: bool, git_top: Path | None = None
 ) -> tuple[list[Path], int, str | None]:
@@ -191,15 +216,19 @@ def enumerate_files(
     )
     if rc != 0:
       return [], 0, f"git ls-files failed (rc={rc}): {err.strip()}"
+    try:
+      root_resolved = root.resolve()
+    except (OSError, ValueError, RuntimeError) as exc:
+      return [], 0, f"failed resolving repo root: {exc}"
     files: list[Path] = []
     skipped = 0
     for rel in sorted(set(p for p in out.split("\0") if p)):
-      parts = Path(rel).parts
-      if any(part in GIT_SKIP_DIRS for part in parts):
+      rel_path = Path(rel)
+      if any(part in GIT_SKIP_DIRS for part in rel_path.parts):
         skipped += 1
         continue
-      full = root / rel
-      if full.is_file() and not full.is_symlink():
+      full = _safe_git_repo_file(root, root_resolved, rel_path)
+      if full is not None:
         files.append(full)
     return files, skipped, None
 
@@ -807,7 +836,7 @@ def resolve_govulncheck(cwd: Path, root: Path, git_top: Path | None) -> str | No
             and os.access(cand, os.X_OK)
             and not audit_guard.is_inside_repo(str(cand), root, git_top)
         ):
-          return str(cand)
+          return os.path.abspath(str(cand))
   return None
 
 
@@ -827,7 +856,7 @@ def resolve_fyr_bin(home_dir: Path, root: Path, git_top: Path | None) -> str | N
         and os.access(cand, os.X_OK)
         and not audit_guard.is_inside_repo(str(cand), root, git_top)
     ):
-      return str(cand)
+      return os.path.abspath(str(cand))
   return None
 
 

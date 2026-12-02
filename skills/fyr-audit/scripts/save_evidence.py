@@ -27,7 +27,7 @@ if str(_SCRIPT_DIR) not in sys.path:
   sys.path.insert(0, str(_SCRIPT_DIR))
 import audit_guard  # noqa: E402
 
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 VALID_AUTHORITIES = {
     "static-read",
     "static-tool",
@@ -176,6 +176,7 @@ def _validate_target_args(args: argparse.Namespace) -> str | None:
   if not SAFE_ID_RE.match(args.evidence_id) or ".." in args.evidence_id:
     return f"Invalid evidence_id: {args.evidence_id!r}"
   for field_name, field_val in (
+      ("--id", args.evidence_id),
       ("--command", args.command),
       ("--head-sha", args.head_sha),
       ("--authority", args.authority),
