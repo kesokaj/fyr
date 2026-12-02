@@ -22,6 +22,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/proposal] Prepend local bin and Go bin to PATH in preflight and review subagent shells (PROPOSAL-2026-12-02-0113-auto-project-prepend-local-bin-and-go-bin-to-pat)
+- 2026-12-02 · [project/proposal] Block git add -A, git add ., and test-chained commits in PreToolUse hook (PROPOSAL-2026-12-02-0113-auto-project-block-git-add-a-git-add-and-test-ch)
+- 2026-12-02 · [harness/proposal] Embed exact verdict enums, artifact path format, and full SHAs in preflight briefs (PROPOSAL-2026-12-02-0113-auto-harness-embed-exact-verdict-enums-artifact)
+- 2026-12-02 · [harness/proposal] Add symlink hashing, git flag bypass, slug traversal, and stat-order checks to review-standards (PROPOSAL-2026-12-02-0113-auto-harness-add-symlink-hashing-git-flag-bypass)
 - 2026-12-02 · [project/memory] Workflow fyr_workflow_lib excludes git-ancestor fyr binaries and appends ~/.local/bin to PATH (PROPOSAL-2026-12-02-0108-dream-project-workflow-fyr-workflow-lib-excludes)
 - 2026-12-02 · [project/memory] Account for hourly fyr-auto.timer main sync commits during /fyr-preflight (PROPOSAL-2026-12-02-0108-dream-project-account-for-hourly-fyr-auto-timer)
 - 2026-12-02 · [harness/skill] skills/review-standards/SKILL.md (0b179cec…) (PROPOSAL-2026-12-02-0108-dream-harness-skills-review-standards-skill-md-0)
