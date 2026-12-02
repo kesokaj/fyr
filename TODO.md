@@ -17,6 +17,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/rule] Handle cross-language Go-Python and subprocess script pairs in hidden_coupling (PROPOSAL-2026-12-02-1503-dream-project-handle-cross-language-go-python-an)
 - 2026-12-02 · [project/memory] Update ADR-542 audit script parity contract for shared audit_guard.py helpers and project-audit Round 5 security parity (PROPOSAL-2026-12-02-1409-dream-project-update-adr-542-audit-script-parity)
 - 2026-12-02 · [project/memory] PreToolUse read_ledger stamps full file range even when bash cat stdout is truncated (PROPOSAL-2026-12-02-1409-dream-project-pretooluse-read-ledger-stamps-full)
 - 2026-12-02 · [harness/skill] skills/fyr-swarm/SKILL.md (eaf01f19…) (PROPOSAL-2026-12-02-1409-dream-harness-skills-fyr-swarm-skill-md-eaf01f19)
