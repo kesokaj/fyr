@@ -17,6 +17,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-02 · [project/memory] skills/project-audit/scripts standalone zero-dependency helper parity and _collect_homes denylist (PROPOSAL-2026-12-02-2102-dream-project-skills-project-audit-scripts-stand)
+- 2026-12-02 · [harness/skill] skills/fyr-review/SKILL.md (1f7610ec…) (PROPOSAL-2026-12-02-2102-dream-harness-skills-fyr-review-skill-md-1f7610e)
+- 2026-12-02 · [harness/skill] skills/fyr-preflight/SKILL.md (f1739cce…) (PROPOSAL-2026-12-02-2102-dream-harness-skills-fyr-preflight-skill-md-f173)
+- 2026-12-02 · [harness/procedure] Scope sharded review diffs and separate bug queries to avoid truncation and budget burn (PROPOSAL-2026-12-02-2102-dream-harness-scope-sharded-review-diffs-and-sep)
+- 2026-12-02 · [harness/procedure] Adjust primary --docs shard budget and shard-1 govulncheck/tag verification in preflight (PROPOSAL-2026-12-02-2102-dream-harness-adjust-primary-docs-shard-budget-a)
 - 2026-12-02 · [project/memory] Record Go vs Python ~otheruser divergence in home tilde expansion (PROPOSAL-2026-12-02-2009-dream-project-record-go-vs-python-otheruser-dive)
 - 2026-12-02 · [harness/procedure] Prime preflight shard briefs with resolved standards paths and batched wc -l ranged reads (PROPOSAL-2026-12-02-2009-dream-harness-prime-preflight-shard-briefs-with)
 - 2026-12-02 · [project/memory] Keep shell tokenizer, line-continuation, and quoting rules synchronized across internal/hooks/guard and internal/readledger (PROPOSAL-2026-12-02-1902-dream-project-keep-shell-tokenizer-line-continua)
