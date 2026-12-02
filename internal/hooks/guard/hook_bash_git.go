@@ -1,0 +1,188 @@
+package guard
+
+import (
+	"path"
+	"strings"
+)
+
+func isChainedCommitSep(sep string) bool {
+	return sep == "&&" || sep == ";"
+}
+
+func nextListSep(curListSep, segPrevSep string) string {
+	if segPrevSep == "\n" {
+		return ""
+	}
+	if isChainedCommitSep(segPrevSep) {
+		return segPrevSep
+	}
+	return curListSep
+}
+
+func effectiveChainSep(inheritedSep, listSep string) string {
+	if isChainedCommitSep(listSep) {
+		return listSep
+	}
+	if isChainedCommitSep(inheritedSep) {
+		return inheritedSep
+	}
+	return ""
+}
+
+func checkSegmentGuards(cmdTok string, rest []string, chainSep string) string {
+	if reason := checkRelayBashGuard(cmdTok, rest); reason != "" {
+		return reason
+	}
+	if reason := checkInteractiveSegment(cmdTok, rest); reason != "" {
+		return reason
+	}
+	return checkGitSafetySegment(cmdTok, rest, chainSep)
+}
+
+func inspectShellSegment(segText string, toks []string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
+	reason, segPrompt := inspectShellTokens(toks, exportedPrompt, depth, chainSep)
+	if reason != "" {
+		return reason, false
+	}
+	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
+		return subReason, false
+	}
+	return "", segPrompt
+}
+
+func inspectChainedSubshells(segText string, depth int, chainSep string) string {
+	if !isChainedCommitSep(chainSep) || !strings.ContainsAny(segText, "$`") {
+		return ""
+	}
+	for _, sub := range ExtractSubshellCmds(segText) {
+		if reason, _ := inspectBashCommandTreeDepth(sub, depth+1, chainSep); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func checkGitSafetySegment(cmd string, args []string, chainSep string) string {
+	if cmd != "git" {
+		return ""
+	}
+	sub, subArgs := SkipGitGlobalFlags(args)
+	switch sub {
+	case "add", "stage":
+		return checkBroadGitAdd(subArgs)
+	case "commit":
+		if isChainedCommitSep(chainSep) {
+			return "[GIT_SAFETY] chaining git commit via " + chainSep + " is forbidden; verify changes first, inspect git diff --cached --stat, and run git commit in its own command"
+		}
+	}
+	return ""
+}
+
+func broadGitAddReason(offender string) string {
+	return "[GIT_SAFETY] broad git add (" + offender + ") is forbidden; stage explicit file paths by name and inspect git diff --cached --stat before committing"
+}
+
+func checkBroadGitAdd(args []string) string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return checkBroadGitAddPathspecs(args[i+1:])
+		}
+		if len(a) > 1 && a[0] == '-' {
+			reason, skipVal := checkBroadGitAddFlag(a)
+			if reason != "" {
+				return reason
+			}
+			if skipVal {
+				i++
+			}
+			continue
+		}
+		if isBroadGitAddPathspec(a) {
+			return broadGitAddReason(a)
+		}
+	}
+	return ""
+}
+
+func checkBroadGitAddPathspecs(args []string) string {
+	for _, a := range args {
+		if isBroadGitAddPathspec(a) {
+			return broadGitAddReason(a)
+		}
+	}
+	return ""
+}
+
+func checkBroadGitAddFlag(a string) (string, bool) {
+	if a == "--all" {
+		return broadGitAddReason(a), false
+	}
+	if a == "--chmod" || a == "--pathspec-from-file" {
+		return "", true
+	}
+	if !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'A') {
+		return broadGitAddReason(a), false
+	}
+	return "", false
+}
+
+func isBroadGitAddPathspec(raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	if strings.HasPrefix(p, ":") {
+		return isBroadGitMagicPathspec(p)
+	}
+	return cleanGitPathspec(p) == "."
+}
+
+func isBroadGitMagicPathspec(p string) bool {
+	if strings.HasPrefix(p, ":(") {
+		return isBroadGitLongMagicPathspec(p)
+	}
+	if rest, ok := strings.CutPrefix(p, ":/"); ok {
+		rest = strings.TrimPrefix(rest, ":")
+		if rest == "" {
+			return true
+		}
+		cleaned := cleanGitPathspec(rest)
+		return cleaned == "." || cleaned == "/"
+	}
+	if rest, ok := strings.CutPrefix(p, "::"); ok {
+		return rest != "" && cleanGitPathspec(rest) == "."
+	}
+	return false
+}
+
+func isBroadGitLongMagicPathspec(p string) bool {
+	end := strings.IndexByte(p, ')')
+	if end < 0 {
+		return false
+	}
+	magic := p[2:end]
+	if hasGitMagicKeyword(magic, "exclude") {
+		return false
+	}
+	rest := strings.TrimSpace(p[end+1:])
+	hasTop := hasGitMagicKeyword(magic, "top")
+	if rest == "" {
+		return hasTop
+	}
+	cleaned := cleanGitPathspec(rest)
+	return cleaned == "." || (cleaned == "/" && hasTop)
+}
+
+func hasGitMagicKeyword(magic, want string) bool {
+	for _, part := range strings.Split(magic, ",") {
+		if strings.TrimSpace(part) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanGitPathspec(p string) string {
+	return path.Clean(strings.ReplaceAll(p, "\\", "/"))
+}

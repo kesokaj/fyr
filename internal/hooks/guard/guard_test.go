@@ -423,3 +423,184 @@ func TestResolveTargetAndSymlinkSegmentPreClean(t *testing.T) {
 		t.Error("HasSymlinkSegmentUnder(loopA/../ok.txt) = false, want true")
 	}
 }
+
+func TestCheckInteractiveBashGuardGitSafety(t *testing.T) {
+	t.Parallel()
+	broadAddDenies := []string{
+		"git add -A", "git add --all", "git add -Av", "git add -vA", "git add -uA",
+		"git add -u -A", "git add -u .", "git add .", "git add ./", "git add ./.",
+		"git add .//", "git add -- .", "git add -- ./", "git add :/", "git add :/.",
+		"git add :/./", "git add :(top)", "git add :(top).", "git add a.go .", "git add a.go -A",
+		"git -C sub add .", "git --work-tree . add .", "git stage -A", "git stage .",
+		"env git add -A", "/usr/bin/git add .", `git add "."`, `sh -c "git add -A"`,
+		`bash -lc 'git add .'`, `eval "git add :/"`, "echo $(git add -A)", "(git add .)",
+		"(echo hi && git add .)", "sudo -n git add -A", "echo a | xargs git add -A",
+		"git add --chmod +x .",
+	}
+	for _, cmd := range broadAddDenies {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "git diff --cached --stat") || ow != nil {
+			t.Errorf("broad add %q: reason=%q ow=%v, want [GIT_SAFETY] deny citing git diff --cached --stat", cmd, reason, ow)
+		}
+	}
+
+	chainedCommitDenies := []string{
+		`go test ./... && git commit -m "x"`,
+		`git add a.go && git commit -m "x"`,
+		`git add a.go ; git commit -m "x"`,
+		`git add a.go && git commit -m "x" && git status`,
+		"go test ./... &&\ngit commit -m \"x\"",
+		"git add a.go;\ngit commit -m \"x\"",
+		`go test ./... && git -C repo commit -m "x"`,
+		`go test ./... && git commit -F msg.txt`,
+		`go test ./... && git commit --amend --no-edit`,
+		`sh -c "go test ./... && git commit -m x"`,
+		`bash -c 'git add a.go ; git commit -m x'`,
+		`eval "go test ./... && git commit -m x"`,
+		`sh -c "bash -c 'go test ./... && git commit -m x'"`,
+		`go test ./... && sh -c "git commit -m x"`,
+		`go test ./... && eval "git commit -m x"`,
+		`go test ./... && (git commit -m x)`,
+		`go test ./... && { git commit -m x; }`,
+		`go test ./... && sudo -n git commit -m x`,
+		`go test ./... && echo ok | git commit -F -`,
+		`go test ./... && echo $(git commit -m x)`,
+		`(go test ./... && git commit -m x)`,
+		`echo $(git add a.go && git commit -m x)`,
+	}
+	for _, cmd := range chainedCommitDenies {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "git diff --cached --stat") || !strings.Contains(reason, "own") || ow != nil {
+			t.Errorf("chained commit %q: reason=%q ow=%v, want [GIT_SAFETY] deny citing git diff --cached --stat and own command", cmd, reason, ow)
+		}
+	}
+
+	allows := []string{
+		"git add cmd/fyr/main.go", "git add .agents/trail.jsonl", "git add .gitignore",
+		"git add ./.gitignore", "git add ./cmd/fyr/main.go", "git add ./internal/hooks/deps.go",
+		"git add -- .env.example", "git add -- -A", "git add -u", "git add --update",
+		"git add -u cmd/fyr/main.go", "git add --no-all cmd/fyr/main.go",
+		"git add --chmod +x script.sh", "git add --pathspec-from-file .agents/scratch/paths.txt",
+		"git add :/cmd/fyr/main.go", "git add :/.gitignore", "git add :(top)cmd/fyr/main.go",
+		"git -C . add a.go", "git --work-tree . add a.go", "git status && git add a.go",
+		`git commit -m "chore: msg"`, "git commit -F .agents/scratch/msg.txt", `git -C repo commit -m "msg"`,
+		`git commit -m "fix: never run git add . && git commit -m x"`,
+		`git commit -m 'fix: a; git commit -m b'`, `git commit -m "msg";`,
+		"# comment\ngit commit -m \"msg\"", `echo "msg" | git commit -F -`,
+		`echo "git add . && git commit -m x"`, `echo 'git add -A; git commit -m x'`,
+		`echo ok && echo '$(git commit -m x)'`,
+		"cat <<'EOF'\ngit add .\n&& git commit -m x\nEOF",
+		"git commit -F - <<'EOF'\nchore: body mentioning git add .\nand && git commit -m x\nEOF",
+		"git commit -m \"$(cat <<'EOF'\nchore: body mentioning git add .\nand && git commit -m x\nEOF\n)\"",
+	}
+	for _, cmd := range allows {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if reason != "" || ow != nil {
+			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
+}
+
+func TestCheckInteractiveBashGuardChainedCommitListSep(t *testing.T) {
+	t.Parallel()
+	denies := []string{
+		`go test ./... && true || git commit -m x`,
+		`git add a.go ; false || git commit -m x`,
+		`sh -c "go test ./... && true || git commit -m x"`,
+		`go test ./... && true || echo ok | git commit -F -`,
+		`go test ./... && true || sh -c "git commit -m x"`,
+		`go test ./... && true || (git commit -m x)`,
+		`go test ./... && true || echo $(git commit -m x)`,
+		`go test ./... && sleep 1 & git commit -m x`,
+	}
+	for _, cmd := range denies {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[GIT_SAFETY]") || !strings.Contains(reason, "git diff --cached --stat") || !strings.Contains(reason, "own") || ow != nil {
+			t.Errorf("chained commit %q: reason=%q ow=%v, want [GIT_SAFETY] deny", cmd, reason, ow)
+		}
+	}
+
+	allows := []string{
+		`git commit -m x`,
+		"go test ./...\ngit commit -m x",
+		"go test ./... && true\ngit commit -m x",
+		`false || git commit -m x`,
+	}
+	for _, cmd := range allows {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if reason != "" || ow != nil {
+			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
+
+	fetchCmd := `git commit -m "GIT_TERMINAL_PROMPT=0" && git fetch origin`
+	reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": fetchCmd})
+	if reason != "" || ow == nil || ow["CommandLine"] != "export GIT_TERMINAL_PROMPT=0; "+fetchCmd {
+		t.Errorf("prompt-guard cmd %q: reason=%q ow=%v, want allow with GIT_TERMINAL_PROMPT=0 overwrite", fetchCmd, reason, ow)
+	}
+}
+
+func TestSplitShellSegmentsWithSep(t *testing.T) {
+	t.Parallel()
+	if got := SplitShellSegments("   "); got != nil {
+		t.Fatalf("SplitShellSegments(blank) = %#v, want nil", got)
+	}
+	cases := []struct {
+		name string
+		cmd  string
+		want []ShellSegment
+	}{
+		{
+			name: "all_operators",
+			cmd:  "a && b ; c\nd || e | f |& g & h",
+			want: []ShellSegment{
+				{Text: "a", PrevSep: ""},
+				{Text: "b", PrevSep: "&&"},
+				{Text: "c", PrevSep: ";"},
+				{Text: "d", PrevSep: "\n"},
+				{Text: "e", PrevSep: "||"},
+				{Text: "f", PrevSep: "|"},
+				{Text: "g", PrevSep: "|&"},
+				{Text: "h", PrevSep: "&"},
+			},
+		},
+		{
+			name: "continuation_after_and_and_semicolon",
+			cmd:  "go test ./... &&\n# comment\ngit add a.go;\ngit commit -m x",
+			want: []ShellSegment{
+				{Text: "go test ./...", PrevSep: ""},
+				{Text: "git add a.go", PrevSep: "&&"},
+				{Text: "git commit -m x", PrevSep: ";"},
+			},
+		},
+		{
+			name: "leading_comment_no_prev_sep",
+			cmd:  "# note\ngit commit -m x;",
+			want: []ShellSegment{{Text: "git commit -m x", PrevSep: ""}},
+		},
+		{
+			name: "heredoc_skipped_with_newline_sep",
+			cmd:  "cat <<'EOF'\na && b; git commit\nEOF\ngit commit -m x",
+			want: []ShellSegment{
+				{Text: "cat <<'EOF'", PrevSep: ""},
+				{Text: "git commit -m x", PrevSep: "\n"},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := SplitShellSegmentsWithSep(tc.cmd)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("SplitShellSegmentsWithSep(%q) = %#v, want %#v", tc.cmd, got, tc.want)
+			}
+			wantTexts := make([]string, len(tc.want))
+			for i, s := range tc.want {
+				wantTexts[i] = s.Text
+			}
+			if gotTexts := SplitShellSegments(tc.cmd); !slices.Equal(gotTexts, wantTexts) {
+				t.Fatalf("SplitShellSegments(%q) = %#v, want %#v", tc.cmd, gotTexts, wantTexts)
+			}
+		})
+	}
+}

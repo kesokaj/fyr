@@ -198,7 +198,8 @@ func TestWatchdogCircuitBreaker(t *testing.T) {
 		{"finish", map[string]any{"summary": "done"}},
 		{"send_message", map[string]any{"Recipient": "lead", "Message": "hi"}},
 		{"write_file", map[string]any{"TargetFile": filepath.Join(dir, ".agents", "scratch", "agents", "rev.md"), "CodeContent": "# R\n"}},
-		{"run_command", map[string]any{"CommandLine": "git status && git add a.go && git commit -m ok"}},
+		{"run_command", map[string]any{"CommandLine": "git status && git add a.go"}},
+		{"run_command", map[string]any{"CommandLine": "git commit -m ok"}},
 		{"run_command", map[string]any{"CommandLine": "fyr --home " + home + " git-check"}},
 	}
 	for _, tc := range exemptCases {

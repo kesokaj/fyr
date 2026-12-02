@@ -479,7 +479,8 @@ func TestV910Watchdog(t *testing.T) {
 		args map[string]any
 	}{
 		{"write_file", map[string]any{"TargetFile": filepath.Join(dir, ".agents", "scratch", "agents", "rev.md"), "CodeContent": "# Done\n"}},
-		{"run_command", map[string]any{"CommandLine": "git status && git add a.go && git commit -m ok"}},
+		{"run_command", map[string]any{"CommandLine": "git status && git add a.go"}},
+		{"run_command", map[string]any{"CommandLine": "git commit -m ok"}},
 		{"run_command", map[string]any{"CommandLine": "git checkout --detach HEAD"}},
 		{"finish", map[string]any{"summary": "done"}},
 	}

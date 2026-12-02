@@ -21,7 +21,7 @@ func ExtractBashCmdArg(args map[string]any) (string, string) {
 	return "", ""
 }
 
-// CheckInteractiveBashGuard inspects a shell tool's args for interactive/relay hazards or git prompt guards.
+// CheckInteractiveBashGuard inspects a shell tool's args for interactive/git-safety/relay hazards or git prompt guards.
 func CheckInteractiveBashGuard(args map[string]any) (string, map[string]any) {
 	key, cmd := ExtractBashCmdArg(args)
 	if key == "" {
@@ -39,9 +39,9 @@ func CheckInteractiveBashGuard(args map[string]any) (string, map[string]any) {
 	return "", nil
 }
 
-// InspectBashCommandTree analyzes a shell command tree for interactive prompts or relay violations.
+// InspectBashCommandTree analyzes a shell command tree for interactive prompts, git safety, or relay violations.
 func InspectBashCommandTree(cmd string) (string, bool) {
-	return inspectBashCommandTreeDepth(cmd, 0)
+	return inspectBashCommandTreeDepth(cmd, 0, "")
 }
 
 func needsGitPromptGuard(rest []string) bool {

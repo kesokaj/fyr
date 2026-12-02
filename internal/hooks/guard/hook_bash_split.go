@@ -6,59 +6,108 @@ import (
 	"github.com/kesokaj/fyr/internal/readledger"
 )
 
+// ShellSegment holds a top-level shell segment and the separator preceding it.
+type ShellSegment struct {
+	Text    string
+	PrevSep string
+}
+
 // SplitShellSegments splits a shell command into top-level pipeline/list segments.
 func SplitShellSegments(cmd string) []string {
-	var out, heredocs []string
+	segs := SplitShellSegmentsWithSep(cmd)
+	if len(segs) == 0 {
+		return nil
+	}
+	out := make([]string, len(segs))
+	for i, s := range segs {
+		out[i] = s.Text
+	}
+	return out
+}
+
+// SplitShellSegmentsWithSep splits a shell command into top-level segments,
+// recording the separator (&&, ;, \n, ||, |, |&, &) preceding each segment.
+func SplitShellSegmentsWithSep(cmd string) []ShellSegment {
+	var out []ShellSegment
+	var heredocs []string
 	var cur strings.Builder
 	var q byte
+	pendingSep := ""
 	for i := 0; i < len(cmd); i++ {
 		if q != 0 {
 			i, q = stepQuotedAtom(cmd, i, q, &cur)
 			continue
 		}
-		var flush bool
-		i, q, heredocs, flush = stepShellSplitCharWith(cmd, i, heredocs, &cur, matchShellSeparator)
-		if flush {
-			if s := strings.TrimSpace(cur.String()); s != "" {
-				out = append(out, s)
-			}
-			cur.Reset()
+		var sep string
+		i, q, heredocs, sep = stepShellSplitCharSep(cmd, i, heredocs, &cur, matchShellSeparatorStr)
+		if sep != "" {
+			out, pendingSep = flushGuardShellSegment(out, &cur, pendingSep, sep)
 		}
 	}
 	if s := strings.TrimSpace(cur.String()); s != "" {
-		out = append(out, s)
+		out = append(out, ShellSegment{Text: s, PrevSep: pendingSep})
 	}
 	return out
 }
 
+func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep, sep string) ([]ShellSegment, string) {
+	if s := strings.TrimSpace(cur.String()); s != "" {
+		out = append(out, ShellSegment{Text: s, PrevSep: pendingSep})
+		pendingSep = sep
+	} else if len(out) > 0 && (pendingSep == "" || pendingSep == "\n" || sep != "\n") {
+		pendingSep = sep
+	}
+	cur.Reset()
+	return out, pendingSep
+}
+
 func stepShellSplitCharWith(cmd string, i int, heredocs []string, cur *strings.Builder, matchSep func(string, int) (int, bool)) (int, byte, []string, bool) {
+	next, q, hd, sep := stepShellSplitCharSep(cmd, i, heredocs, cur, func(s string, pos int) (int, string) {
+		n, ok := matchSep(s, pos)
+		if !ok {
+			return n, ""
+		}
+		return n, s[pos:n]
+	})
+	return next, q, hd, sep != ""
+}
+
+func stepShellSplitCharSep(cmd string, i int, heredocs []string, cur *strings.Builder, matchSep func(string, int) (int, string)) (int, byte, []string, string) {
 	ch := cmd[i]
 	if ch == '\\' && i+1 < len(cmd) {
 		cur.WriteString(cmd[i : i+2])
-		return i + 1, 0, heredocs, false
+		return i + 1, 0, heredocs, ""
 	}
 	if next, handled := stepOpaqueOrComment(cmd, i, cur); handled {
-		return next, 0, heredocs, false
+		return next, 0, heredocs, ""
 	}
 	if ch == '$' && i+1 < len(cmd) && cmd[i+1] == '\'' {
 		cur.WriteString("$'")
-		return i + 1, '$', heredocs, false
+		return i + 1, '$', heredocs, ""
 	}
 	if ch == '\'' || ch == '"' {
 		cur.WriteByte(ch)
-		return i, ch, heredocs, false
+		return i, ch, heredocs, ""
 	}
 	if next, hd, ok := consumeHeredocOp(cmd, i, heredocs, cur); ok {
-		return next, 0, hd, false
+		return next, 0, hd, ""
 	}
-	if next, sep := matchSep(cmd, i); sep {
+	if next, sep := matchSep(cmd, i); sep != "" {
 		if ch == '\n' && len(heredocs) > 0 {
 			next, heredocs = readledger.SkipHeredocBodies(cmd, next, heredocs), nil
 		}
-		return next - 1, 0, heredocs, true
+		return next - 1, 0, heredocs, sep
 	}
 	cur.WriteByte(ch)
-	return i, 0, heredocs, false
+	return i, 0, heredocs, ""
+}
+
+func matchShellSeparatorStr(cmd string, i int) (int, string) {
+	next, ok := matchShellSeparator(cmd, i)
+	if !ok {
+		return next, ""
+	}
+	return next, cmd[i:next]
 }
 
 func stepOpaqueOrComment(cmd string, i int, cur *strings.Builder) (int, bool) {

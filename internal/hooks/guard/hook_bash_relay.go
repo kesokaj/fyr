@@ -16,7 +16,7 @@ func IsRelaySession() bool {
 	return os.Getenv("FYR_RELAY") == "1"
 }
 
-func inspectBashCommandTreeDepth(cmd string, depth int) (string, bool) {
+func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (string, bool) {
 	if depth > maxBashInspectDepth {
 		if IsRelaySession() {
 			return "[RELAY_GUARD] nested command inspection depth limit exceeded during fyr relay session (fail-closed)", false
@@ -25,19 +25,22 @@ func inspectBashCommandTreeDepth(cmd string, depth int) (string, bool) {
 	}
 	needPromptGuard := false
 	exportedPrompt := false
-	for _, seg := range SplitShellSegments(cmd) {
-		toks := TokenizeShellSegment(seg)
+	listSep := ""
+	for _, seg := range SplitShellSegmentsWithSep(cmd) {
+		listSep = nextListSep(listSep, seg.PrevSep)
+		toks := TokenizeShellSegment(seg.Text)
 		if isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
 			exportedPrompt = true
 		}
-		reason, segPrompt := inspectShellTokens(toks, exportedPrompt, depth)
+		chainSep := effectiveChainSep(inheritedSep, listSep)
+		reason, segPrompt := inspectShellSegment(seg.Text, toks, exportedPrompt, depth, chainSep)
 		if reason != "" {
 			return reason, false
 		}
 		needPromptGuard = needPromptGuard || segPrompt
 	}
 	for _, sub := range ExtractSubshellCmds(cmd) {
-		if reason, subGuard := inspectBashCommandTreeDepth(sub, depth+1); reason != "" {
+		if reason, subGuard := inspectBashCommandTreeDepth(sub, depth+1, inheritedSep); reason != "" {
 			return reason, false
 		} else if subGuard && !exportedPrompt {
 			needPromptGuard = true
@@ -46,7 +49,7 @@ func inspectBashCommandTreeDepth(cmd string, depth int) (string, bool) {
 	return "", needPromptGuard
 }
 
-func inspectShellTokens(toks []string, exportedPrompt bool, depth int) (string, bool) {
+func inspectShellTokens(toks []string, exportedPrompt bool, depth int, chainSep string) (string, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false
 	}
@@ -55,22 +58,19 @@ func inspectShellTokens(toks []string, exportedPrompt bool, depth int) (string, 
 		return "", false
 	}
 	if nested, ok := extractNestedShellCommand(cmdTok, rest); ok {
-		return inspectBashCommandTreeDepth(nested, depth+1)
+		return inspectBashCommandTreeDepth(nested, depth+1, chainSep)
 	}
 	if cmdTok == "xargs" {
 		if subToks := unwrapXargsCommand(rest); len(subToks) > 0 {
-			return inspectShellTokens(subToks, exportedPrompt, depth+1)
+			return inspectShellTokens(subToks, exportedPrompt, depth+1, chainSep)
 		}
 	}
-	if reason := checkRelayBashGuard(cmdTok, rest); reason != "" {
-		return reason, false
-	}
-	if reason := checkInteractiveSegment(cmdTok, rest); reason != "" {
+	if reason := checkSegmentGuards(cmdTok, rest, chainSep); reason != "" {
 		return reason, false
 	}
 	if cmdTok == "sudo" {
 		if subToks := unwrapSudoCommand(rest); len(subToks) > 0 {
-			return inspectShellTokens(subToks, exportedPrompt, depth+1)
+			return inspectShellTokens(subToks, exportedPrompt, depth+1, chainSep)
 		}
 	}
 	if cmdTok == "git" && needsGitPromptGuard(rest) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
