@@ -34,11 +34,27 @@ func isASCIIDigits(s string) bool {
 	return true
 }
 
-func isReadOnlyStopRole(role string) bool {
-	r := strings.ToLower(strings.TrimSpace(role))
-	if r == "" {
+func isNonEmptyASCII(s string) bool {
+	if s == "" {
 		return false
 	}
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
+func isReadOnlyStopRole(role string) bool {
+	if !isNonEmptyASCII(role) {
+		return false
+	}
+	trimmed := strings.TrimSpace(role)
+	if trimmed == "" {
+		return false
+	}
+	r := strings.ToLower(trimmed)
 	for _, base := range readOnlyStopRoles {
 		if r == base {
 			return true
@@ -103,7 +119,7 @@ func stopIntentEvaluateVerify(ctx context.Context, d Deps, root, convID string) 
 	if !stopSessionRequiresVerify(ctx, d, root, convID, role, state.DirtyGo, db) {
 		return false, ""
 	}
-	if !markStopNudgeOnceWithDB(ctx, root, convID, state.TreeSHA256, db) {
+	if !markStopNudgeOnceWithDB(ctx, d, root, convID, state.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatVerifyStampReason(state.DirtyGo, state.TreeSHA256)
@@ -161,7 +177,7 @@ func stopIntentEvaluateDrift(ctx context.Context, d Deps, root, convID string) (
 	if ctxRole == "" && isReadOnlyStopRole(stopSessionRoleFromDB(ctx, db, convID)) {
 		return false, ""
 	}
-	if !isIntentStampLiveForSession(ctx, root, st, db, convID) || !markStopNudgeOnceWithDB(ctx, root, convID, "intent:"+st.TreeSHA256, db) {
+	if !isIntentStampLiveForSession(ctx, root, st, db, convID) || !markStopNudgeOnceWithDB(ctx, d, root, convID, "intent:"+st.TreeSHA256, db) {
 		return false, ""
 	}
 	return true, formatIntentDriftStopReason(st)

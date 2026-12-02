@@ -1086,7 +1086,7 @@ func TestStopHookReadOnlyRoleAllowListDriftAndLedgerWrite(t *testing.T) {
 	if sessionWroteDirtyGoWithDB(canceledCtx, deps, dir, "conv-rev-wrote", []string{"main.go"}, db) {
 		t.Errorf("sessionWroteDirtyGoWithDB(canceledCtx) = true, want false")
 	}
-	if markStopNudgeOnceWithDB(canceledCtx, dir, "conv-canceled", "deadbeef", db) {
+	if markStopNudgeOnceWithDB(canceledCtx, deps, dir, "conv-canceled", "deadbeef", db) {
 		t.Errorf("markStopNudgeOnceWithDB(canceledCtx) = true, want false")
 	}
 	mock.mu.Lock()
@@ -1162,6 +1162,23 @@ func TestIsReadOnlyStopRole(t *testing.T) {
 		{"reviewer-shard1", false},
 		{"reviewer-\u0661", false},
 		{"reviewer-s\uff11", false},
+		// Non-ASCII / Unicode confusables rejected before lowercasing.
+		{"r\u0435viewer", false},
+		{"\u0440esearch", false},
+		{"s\u0435curity-1", false},
+		{"judg\u0435", false},
+		{"\u212a", false},
+		{"reviewer-\u212a", false},
+		{"ver\u212afier", false},
+		{"\uff52\uff45\uff56\uff49\uff45\uff57\uff45\uff52", false},
+		{"\uff32\uff25\uff36\uff29\uff25\uff37\uff25\uff32", false},
+		{"reviewer-\uff531", false},
+		{"\u00a0reviewer", false},
+		{"reviewer\u00a0", false},
+		{"\u2003security\u2003", false},
+		{"reviewer\u3000", false},
+		{"rev\u0130ewer", false},
+		{"\u017fecurity", false},
 	}
 	for _, tc := range cases {
 		if got := isReadOnlyStopRole(tc.role); got != tc.want {
@@ -1242,10 +1259,10 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	// Single-fire Stop dedup uses CurrentGenerationCtx (both populated and missing session_meta rows).
 	dir := t.TempDir()
 	for _, convID := range []string{"conv-gen2", "conv-no-meta"} {
-		if !markStopNudgeOnceWithDB(context.Background(), dir, convID, "0123456789abcdef9999", db) {
+		if !markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, convID, "0123456789abcdef9999", db) {
 			t.Errorf("first markStopNudgeOnceWithDB(%s) = false, want true", convID)
 		}
-		if markStopNudgeOnceWithDB(context.Background(), dir, convID, "0123456789abcdef9999", db) {
+		if markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, convID, "0123456789abcdef9999", db) {
 			t.Errorf("second markStopNudgeOnceWithDB(%s) = true, want false", convID)
 		}
 	}
@@ -1273,22 +1290,22 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	}
 
 	// DB errors propagate from MarkSessionSentinelOnceCtx; on live ctx, Stop dedup logs redacted
-	// telemetry and falls back to .agents/scratch/stop-nudge.stamp so the first nudge fires once
-	// and repeats dedup cleanly without polluting Stop JSON stdout.
+	// telemetry to Deps.Stderr and falls back to .agents/scratch/stop-nudge.stamp so the first nudge
+	// fires once and repeats dedup cleanly without polluting Stop JSON stdout.
 	synthMarker := "gh" + "p_" + strings.Repeat("a", 36)
 	longProse := strings.Repeat("raw-prose ", 30)
 	qErrDir := t.TempDir()
 	var qLog bytes.Buffer
-	qCtx := withStopNudgeTelemetryWriter(context.Background(), &qLog)
+	qDeps := Deps{Stderr: &qLog}
 	errMock := &stopStampMockDB{queryErr: errors.New("db query boom " + synthMarker + "\n" + longProse)}
 	errDB := newStopStampMockDB(t, errMock)
-	if !markStopNudgeOnceWithDB(qCtx, qErrDir, "conv-qerr", "deadbeef", errDB) {
+	if !markStopNudgeOnceWithDB(context.Background(), qDeps, qErrDir, "conv-qerr", "deadbeef", errDB) {
 		t.Errorf("first query-error markStopNudgeOnceWithDB = false, want true (file-stamp fallback)")
 	}
 	if _, err := os.Stat(filepath.Join(qErrDir, filepath.FromSlash(stopNudgeStampRel))); err != nil {
 		t.Errorf("query-error fallback did not write stop-nudge.stamp: %v", err)
 	}
-	if markStopNudgeOnceWithDB(qCtx, qErrDir, "conv-qerr", "deadbeef", errDB) {
+	if markStopNudgeOnceWithDB(context.Background(), qDeps, qErrDir, "conv-qerr", "deadbeef", errDB) {
 		t.Errorf("second query-error markStopNudgeOnceWithDB = true, want false (file-stamp dedup)")
 	}
 	qTele := qLog.String()
@@ -1310,7 +1327,7 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 
 	eErrDir := t.TempDir()
 	var eLog bytes.Buffer
-	eCtx := withStopNudgeTelemetryWriter(context.Background(), &eLog)
+	eDeps := Deps{Stderr: &eLog}
 	execErrMock := &stopStampMockDB{execErr: errors.New("db exec boom \x1b[31m" + synthMarker)}
 	execErrDB := newStopStampMockDB(t, execErrMock)
 	if marked, err := MarkSessionSentinelOnceCtx(context.Background(), execErrDB, "conv-err", 0, 1, "s"); marked || err == nil {
@@ -1319,13 +1336,13 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	if !MarkSessionSentinelOnce(execErrDB, "conv-err", 0, 1, "s") {
 		t.Errorf("exec-error legacy MarkSessionSentinelOnce = false, want true (fail-open)")
 	}
-	if !markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
+	if !markStopNudgeOnceWithDB(context.Background(), eDeps, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
 		t.Errorf("first exec-error markStopNudgeOnceWithDB = false, want true (file-stamp fallback)")
 	}
-	if markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
+	if markStopNudgeOnceWithDB(context.Background(), eDeps, eErrDir, "conv-eerr", "deadbeef", execErrDB) {
 		t.Errorf("second exec-error markStopNudgeOnceWithDB = true, want false (file-stamp dedup)")
 	}
-	if !markStopNudgeOnceWithDB(eCtx, eErrDir, "conv-eerr", "cafebabe", execErrDB) {
+	if !markStopNudgeOnceWithDB(context.Background(), eDeps, eErrDir, "conv-eerr", "cafebabe", execErrDB) {
 		t.Errorf("new-tree exec-error markStopNudgeOnceWithDB = false, want true")
 	}
 	eTele := eLog.String()
@@ -1337,15 +1354,15 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	stopDir, stopDBFile := initDirtyGoRepoForStopTest(t)
 	stopHome := t.TempDir()
 	var stopLog bytes.Buffer
-	stopCtx := withStopNudgeTelemetryWriter(context.Background(), &stopLog)
 	stopErrMock := &stopStampMockDB{execErr: errors.New("sqlite locked " + synthMarker)}
 	stopErrDB := newStopStampMockDB(t, stopErrMock)
 	stopDeps := makeStopTestDeps(stopDir, stopDBFile, stopErrDB)
-	d1 := runStopHookDecision(t, stopCtx, stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
+	stopDeps.Stderr = &stopLog
+	d1 := runStopHookDecision(t, context.Background(), stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
 	if d1.Decision != "continue" || !strings.Contains(d1.Reason, "[VERIFY_STAMP]") {
 		t.Errorf("end-to-end DB-error 1st Stop = %+v, want continue + [VERIFY_STAMP]", d1)
 	}
-	d2 := runStopHookDecision(t, stopCtx, stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
+	d2 := runStopHookDecision(t, context.Background(), stopDeps, stopHome, stopDir, HookInput{ConversationID: "conv-stop-fb"})
 	if d2.Decision != "allow" {
 		t.Errorf("end-to-end DB-error 2nd Stop = %+v, want allow (file-stamp dedup)", d2)
 	}
@@ -1356,16 +1373,17 @@ func TestMarkSessionSentinelOnceCtxAndStopDedup(t *testing.T) {
 	// Context canceled during DB error returns false immediately without telemetry or file I/O.
 	cancelDir := t.TempDir()
 	var cancelLog bytes.Buffer
-	midQCtx, midQCancel := context.WithCancel(withStopNudgeTelemetryWriter(context.Background(), &cancelLog))
+	cancelDeps := Deps{Stderr: &cancelLog}
+	midQCtx, midQCancel := context.WithCancel(context.Background())
 	midQMock := &stopStampMockDB{queryErr: errors.New("driver query interrupted"), onQuery: midQCancel}
 	midQDB := newStopStampMockDB(t, midQMock)
-	if markStopNudgeOnceWithDB(midQCtx, cancelDir, "conv-midq", "deadbeef", midQDB) {
+	if markStopNudgeOnceWithDB(midQCtx, cancelDeps, cancelDir, "conv-midq", "deadbeef", midQDB) {
 		t.Errorf("mid-query canceled markStopNudgeOnceWithDB = true, want false")
 	}
-	midECtx, midECancel := context.WithCancel(withStopNudgeTelemetryWriter(context.Background(), &cancelLog))
+	midECtx, midECancel := context.WithCancel(context.Background())
 	midEMock := &stopStampMockDB{execErr: errors.New("driver exec interrupted"), onExec: midECancel}
 	midEDB := newStopStampMockDB(t, midEMock)
-	if markStopNudgeOnceWithDB(midECtx, cancelDir, "conv-mide", "deadbeef", midEDB) {
+	if markStopNudgeOnceWithDB(midECtx, cancelDeps, cancelDir, "conv-mide", "deadbeef", midEDB) {
 		t.Errorf("mid-exec canceled markStopNudgeOnceWithDB = true, want false")
 	}
 	if cancelLog.Len() != 0 {
@@ -1408,5 +1426,278 @@ func TestSessionWroteDirtyGoWithDBFailOpenAndNilCtx(t *testing.T) {
 	// Direct entry points accept nil ctx safely without panicking.
 	if cont, reason := evaluateStopStamp(nil, Deps{}, home, dir, HookInput{ConversationID: "conv-nil-entry"}); !cont || !strings.Contains(reason, "[VERIFY_STAMP]") {
 		t.Errorf("evaluateStopStamp(nil ctx) = (%v, %q), want (true, [VERIFY_STAMP])", cont, reason)
+	}
+}
+
+func TestStopNudgeFallback(t *testing.T) {
+	t.Parallel()
+	synthMarker := "gh" + "p_" + strings.Repeat("a", 36)
+
+	t.Run("deps_stderr_default", func(t *testing.T) {
+		t.Parallel()
+		if got := (Deps{}).stderr(); got != os.Stderr {
+			t.Errorf("(Deps{}).stderr() = %v, want os.Stderr", got)
+		}
+		var buf bytes.Buffer
+		if got := (Deps{Stderr: &buf}).stderr(); got != &buf {
+			t.Errorf("(Deps{Stderr: &buf}).stderr() = %v, want &buf", got)
+		}
+	})
+
+	t.Run("coexist", func(t *testing.T) {
+		t.Parallel()
+		dir, dbFile := initDirtyGoRepoForStopTest(t)
+		writeLiveDriftStampForStopTest(t, dir)
+		home := t.TempDir()
+		var errLog bytes.Buffer
+		errMock := &stopStampMockDB{execErr: errors.New("sqlite locked " + synthMarker)}
+		errDB := newStopStampMockDB(t, errMock)
+		deps := makeStopTestDeps(dir, dbFile, errDB)
+		deps.Stderr = &errLog
+
+		d1 := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-coexist"})
+		if d1.Decision != "continue" || !strings.Contains(d1.Reason, "[VERIFY_STAMP]") {
+			t.Fatalf("1st Stop = %+v, want continue + [VERIFY_STAMP]", d1)
+		}
+		d2 := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-coexist"})
+		if d2.Decision != "continue" || !strings.Contains(d2.Reason, "[INTENT_DRIFT]") {
+			t.Fatalf("2nd Stop = %+v, want continue + [INTENT_DRIFT]", d2)
+		}
+		d3 := runStopHookDecision(t, context.Background(), deps, home, dir, HookInput{ConversationID: "conv-coexist"})
+		if d3.Decision != "allow" {
+			t.Fatalf("3rd Stop = %+v, want allow (verify and intent must coexist without re-triggering)", d3)
+		}
+		if tele := errLog.String(); !strings.Contains(tele, "stop_nudge_db_fallback") || strings.Contains(tele, synthMarker) || !strings.Contains(tele, "[redacted by fyr]") {
+			t.Errorf("coexist telemetry invalid: %q", tele)
+		}
+
+		// Direct sequence: verify -> intent -> verify -> intent.
+		directDir := t.TempDir()
+		directDeps := Deps{Stderr: &errLog}
+		if !markStopNudgeOnceWithDB(context.Background(), directDeps, directDir, "conv-d", "aaaa1111", errDB) {
+			t.Fatalf("verify 1st mark = false, want true")
+		}
+		if !markStopNudgeOnceWithDB(context.Background(), directDeps, directDir, "conv-d", "intent:aaaa1111", errDB) {
+			t.Fatalf("intent 1st mark = false, want true")
+		}
+		if markStopNudgeOnceWithDB(context.Background(), directDeps, directDir, "conv-d", "aaaa1111", errDB) {
+			t.Fatalf("verify 2nd mark after intent = true, want false")
+		}
+		if markStopNudgeOnceWithDB(context.Background(), directDeps, directDir, "conv-d", "intent:aaaa1111", errDB) {
+			t.Fatalf("intent 2nd mark = true, want false")
+		}
+	})
+
+	t.Run("bounded_cap", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		var errLog bytes.Buffer
+		baseTime := time.Date(2026, 12, 2, 11, 0, 0, 0, time.UTC)
+		step := 0
+		deps := Deps{
+			Stderr: &errLog,
+			Now: func() time.Time {
+				step++
+				return baseTime.Add(time.Duration(step) * time.Second)
+			},
+		}
+		errDB := newStopStampMockDB(t, &stopStampMockDB{execErr: errors.New("db down")})
+
+		for i := 1; i <= 10; i++ {
+			key := fmt.Sprintf("tree-%02d", i)
+			if !markStopNudgeOnceWithDB(context.Background(), deps, dir, "conv-cap", key, errDB) {
+				t.Fatalf("mark %s = false, want true", key)
+			}
+		}
+		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(stopNudgeStampRel)))
+		if err != nil {
+			t.Fatalf("read stop-nudge.stamp: %v", err)
+		}
+		var doc stopNudgeDoc
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal stop-nudge.stamp: %v", err)
+		}
+		if len(doc.Entries) != 8 {
+			t.Fatalf("entries len = %d, want 8 (raw=%s)", len(doc.Entries), string(raw))
+		}
+		// Entries 3..10 must still deduplicate.
+		for i := 3; i <= 10; i++ {
+			key := fmt.Sprintf("tree-%02d", i)
+			if markStopNudgeOnceWithDB(context.Background(), deps, dir, "conv-cap", key, errDB) {
+				t.Errorf("retained key %s re-triggered, want dedup false", key)
+			}
+		}
+		// Entry 1 was evicted so it can fire again.
+		if !markStopNudgeOnceWithDB(context.Background(), deps, dir, "conv-cap", "tree-01", errDB) {
+			t.Errorf("evicted oldest key tree-01 returned false, want true")
+		}
+
+		// Out-of-order timestamps on disk: oldest timestamp is evicted even if not at index 0.
+		ooDir := t.TempDir()
+		ooEntries := make([]stopNudgeEntry, 8)
+		for i := 0; i < 8; i++ {
+			ts := baseTime.Add(time.Duration(i+10) * time.Second)
+			if i == 4 {
+				ts = baseTime // oldest in the middle
+			}
+			ooEntries[i] = stopNudgeEntry{
+				ConversationID: "conv-oo",
+				Key:            fmt.Sprintf("k-%d", i),
+				UpdatedAt:      ts.Format(time.RFC3339),
+			}
+		}
+		ooRaw, err := json.Marshal(stopNudgeDoc{Entries: ooEntries})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := WriteScratchStampAtomic(filepath.Join(ooDir, filepath.FromSlash(stopNudgeStampRel)), append(ooRaw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+		if !markStopNudgeOnceWithDB(context.Background(), Deps{Now: func() time.Time { return baseTime.Add(time.Minute) }}, ooDir, "conv-oo", "k-new", nil) {
+			t.Fatalf("out-of-order new mark = false, want true")
+		}
+		if markStopNudgeOnceWithDB(context.Background(), Deps{}, ooDir, "conv-oo", "k-0", nil) {
+			t.Errorf("newer index-0 entry k-0 was evicted unexpectedly")
+		}
+		if !markStopNudgeOnceWithDB(context.Background(), Deps{}, ooDir, "conv-oo", "k-4", nil) {
+			t.Errorf("oldest timestamp entry k-4 was not evicted")
+		}
+
+		// Equal timestamps (tight loop within same second): FIFO eviction drops oldest inserted.
+		eqDir := t.TempDir()
+		eqDeps := Deps{Now: func() time.Time { return baseTime }}
+		for i := 1; i <= 9; i++ {
+			if !markStopNudgeOnceWithDB(context.Background(), eqDeps, eqDir, "conv-eq", fmt.Sprintf("eq-%d", i), nil) {
+				t.Fatalf("equal-ts mark eq-%d = false, want true", i)
+			}
+		}
+		if markStopNudgeOnceWithDB(context.Background(), eqDeps, eqDir, "conv-eq", "eq-2", nil) {
+			t.Errorf("equal-ts retained eq-2 re-triggered, want false")
+		}
+		if !markStopNudgeOnceWithDB(context.Background(), eqDeps, eqDir, "conv-eq", "eq-1", nil) {
+			t.Errorf("equal-ts oldest eq-1 was not evicted, want true")
+		}
+	})
+
+	t.Run("legacy", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		stampPath := filepath.Join(dir, filepath.FromSlash(stopNudgeStampRel))
+		legacy := `{"conversationId":"conv-leg","treeSha256":"deadbeef99","updatedAt":"2026-12-01T00:00:00Z"}` + "\n"
+		if err := WriteScratchStampAtomic(stampPath, []byte(legacy)); err != nil {
+			t.Fatal(err)
+		}
+		if markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, "conv-leg", "deadbeef99", nil) {
+			t.Fatalf("legacy exact match returned true, want false")
+		}
+		if markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, "conv-leg", "DEADBEEF99", nil) {
+			t.Fatalf("legacy case-insensitive match returned true, want false")
+		}
+		if !markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, "conv-leg", "intent:deadbeef99", nil) {
+			t.Fatalf("new intent key alongside legacy returned false, want true")
+		}
+		if markStopNudgeOnceWithDB(context.Background(), Deps{}, dir, "conv-leg", "deadbeef99", nil) {
+			t.Fatalf("legacy key lost after adding intent key, want false")
+		}
+	})
+
+	t.Run("unwritable", func(t *testing.T) {
+		t.Parallel()
+		for _, mode := range []string{"sym", "dir"} {
+			mode := mode
+			t.Run(mode, func(t *testing.T) {
+				t.Parallel()
+				parent := filepath.Join(t.TempDir(), "s-"+synthMarker)
+				if err := os.MkdirAll(filepath.Join(parent, ".git"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(parent, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(parent, "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				stampPath := filepath.Join(parent, filepath.FromSlash(stopNudgeStampRel))
+				if err := os.MkdirAll(filepath.Dir(stampPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if mode == "sym" {
+					if err := os.Symlink(filepath.Join(parent, "elsewhere"), stampPath); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					if err := os.Mkdir(stampPath, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var stderrBuf bytes.Buffer
+				deps := Deps{Stderr: &stderrBuf}
+				home := t.TempDir()
+				dec := runStopHookDecision(t, context.Background(), deps, home, parent, HookInput{ConversationID: "conv-unwritable"})
+				if dec.Decision != "allow" {
+					t.Fatalf("unwritable (%s) Stop decision = %+v, want allow (fail open)", mode, dec)
+				}
+				// Repeat stop also fails open (no repeat continue loop) and keeps stdout pure JSON.
+				dec2 := runStopHookDecision(t, context.Background(), deps, home, parent, HookInput{ConversationID: "conv-unwritable"})
+				if dec2.Decision != "allow" {
+					t.Fatalf("unwritable (%s) 2nd Stop decision = %+v, want allow", mode, dec2)
+				}
+				tele := stderrBuf.String()
+				if !strings.Contains(tele, "stop_nudge_file_write_error") || !strings.Contains(tele, "stage=write_stamp") || !strings.Contains(tele, "action=fail_open") {
+					t.Errorf("unwritable (%s) telemetry missing fields: %q", mode, tele)
+				}
+				if strings.Contains(tele, synthMarker) {
+					t.Errorf("unwritable (%s) telemetry leaked secret marker: %q", mode, tele)
+				}
+				if !strings.Contains(tele, "[redacted by fyr]") {
+					t.Errorf("unwritable (%s) telemetry missing redaction placeholder: %q", mode, tele)
+				}
+				if lines := strings.Split(strings.TrimSuffix(tele, "\n"), "\n"); len(lines) != 2 {
+					t.Errorf("unwritable (%s) telemetry lines = %d, want 2 single-line entries: %q", mode, len(lines), tele)
+				}
+
+				// Sustained DB error + unwritable stamp (both verify and drift) logs both errors to Deps.Stderr and fails open.
+				writeLiveDriftStampForStopTest(t, parent)
+				dbFile := filepath.Join(parent, ".agents", "scratch", "search.db")
+				if err := os.WriteFile(dbFile, []byte("mock-db"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				var bothLog bytes.Buffer
+				bothDB := newStopStampMockDB(t, &stopStampMockDB{execErr: errors.New("locked " + synthMarker)})
+				bothDeps := makeStopTestDeps(parent, dbFile, bothDB)
+				bothDeps.Stderr = &bothLog
+				decBoth := runStopHookDecision(t, context.Background(), bothDeps, home, parent, HookInput{ConversationID: "conv-unwritable-db"})
+				if decBoth.Decision != "allow" {
+					t.Fatalf("unwritable+db (%s) Stop decision = %+v, want allow", mode, decBoth)
+				}
+				bothTele := bothLog.String()
+				if !strings.Contains(bothTele, "stop_nudge_db_fallback") || !strings.Contains(bothTele, "stop_nudge_file_write_error") {
+					t.Errorf("unwritable+db (%s) telemetry missing fallback/write errors: %q", mode, bothTele)
+				}
+				if strings.Contains(bothTele, synthMarker) || !strings.Contains(bothTele, "[redacted by fyr]") {
+					t.Errorf("unwritable+db (%s) telemetry redaction failed: %q", mode, bothTele)
+				}
+			})
+		}
+	})
+}
+
+func TestIsReadOnlyStopRoleNonASCIIZeroAlloc(t *testing.T) {
+	inputs := []string{
+		"r\u0435viewer",
+		"reviewer-\u212a",
+		"\uff52\uff45\uff56\uff49\uff45\uff57\uff45\uff52",
+		"\u00a0reviewer",
+		"rev\u0130ewer",
+	}
+	for _, in := range inputs {
+		allocs := testing.AllocsPerRun(100, func() {
+			if isReadOnlyStopRole(in) {
+				t.Errorf("isReadOnlyStopRole(%q) = true, want false", in)
+			}
+		})
+		if allocs != 0 {
+			t.Errorf("isReadOnlyStopRole(%q) allocated %.0f times, want 0", in, allocs)
+		}
 	}
 }

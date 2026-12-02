@@ -202,6 +202,14 @@ type Deps struct {
 	RODSN                         func(path string) string
 	ProtoFields                   func(msg []byte) []telemetry.ProtoField
 	UsageError                    func(msg string) error
+	Stderr                        io.Writer
+}
+
+func (d Deps) stderr() io.Writer {
+	if d.Stderr != nil {
+		return d.Stderr
+	}
+	return os.Stderr
 }
 
 func (d Deps) now() time.Time {

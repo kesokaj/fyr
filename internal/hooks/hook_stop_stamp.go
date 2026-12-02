@@ -21,31 +21,26 @@ const (
 	stopNudgeStampRel    = ".agents/scratch/stop-nudge.stamp"
 	maxVerifyStampBytes  = 4096
 	maxStopNudgeErrBytes = 120
+	maxStopNudgeEntries  = 8
 )
 
-type stopNudgeDoc struct {
+type stopNudgeEntry struct {
 	ConversationID string `json:"conversationId"`
-	TreeSHA256     string `json:"treeSha256"`
+	Key            string `json:"key"`
 	UpdatedAt      string `json:"updatedAt"`
 }
 
-type stopNudgeTelemetryWriterCtx struct{}
-
-func withStopNudgeTelemetryWriter(ctx context.Context, w io.Writer) context.Context {
-	return context.WithValue(stopCtx(ctx), stopNudgeTelemetryWriterCtx{}, w)
+type stopNudgeDoc struct {
+	ConversationID string           `json:"conversationId,omitempty"`
+	TreeSHA256     string           `json:"treeSha256,omitempty"`
+	UpdatedAt      string           `json:"updatedAt,omitempty"`
+	Entries        []stopNudgeEntry `json:"entries,omitempty"`
 }
 
-func stopNudgeTelemetryWriter(ctx context.Context) io.Writer {
-	if w, ok := stopCtx(ctx).Value(stopNudgeTelemetryWriterCtx{}).(io.Writer); ok && w != nil {
-		return w
-	}
-	return os.Stderr
-}
-
-func logStopNudgeDBError(ctx context.Context, stage string, err error) {
-	w := stopNudgeTelemetryWriter(ctx)
+func logStopNudgeTelemetry(stderr io.Writer, event, stage, detail string, err error) {
+	w := stderr
 	if w == nil {
-		return
+		w = os.Stderr
 	}
 	msg := ""
 	if err != nil {
@@ -54,7 +49,7 @@ func logStopNudgeDBError(ctx context.Context, stage string, err error) {
 	if msg == "" {
 		msg = "unknown error"
 	}
-	_, _ = fmt.Fprintf(w, "fyr: stop_nudge_db_fallback stage=%s fallback=file_stamp err=%q\n", stage, msg)
+	_, _ = fmt.Fprintf(w, "fyr: %s stage=%s %s err=%q\n", event, stage, detail, msg)
 }
 
 func stopDirtySet(dirtyGo []string) map[string]bool {
@@ -165,13 +160,13 @@ func stopVerifySentinel(treeSHA string) string {
 	return "stop_verify:" + short
 }
 
-func markStopNudgeOnceWithDB(ctx context.Context, root, convID, treeSHA string, db *sql.DB) bool {
+func markStopNudgeOnceWithDB(ctx context.Context, d Deps, root, convID, key string, db *sql.DB) bool {
 	ctx = stopCtx(ctx)
 	if ctx.Err() != nil {
 		return false
 	}
 	if db != nil {
-		marked, handled := markStopNudgeInDB(ctx, db, convID, treeSHA)
+		marked, handled := markStopNudgeInDB(ctx, d.stderr(), db, convID, key)
 		if handled {
 			return marked
 		}
@@ -179,50 +174,113 @@ func markStopNudgeOnceWithDB(ctx context.Context, root, convID, treeSHA string, 
 			return false
 		}
 	}
-	return markStopNudgeInFile(ctx, root, convID, treeSHA)
+	return markStopNudgeInFile(ctx, d, root, convID, key)
 }
 
-func markStopNudgeInDB(ctx context.Context, db *sql.DB, convID, treeSHA string) (marked, handled bool) {
+func markStopNudgeInDB(ctx context.Context, stderr io.Writer, db *sql.DB, convID, key string) (marked, handled bool) {
 	genID, turnCount, err := readledger.CurrentGenerationCtx(ctx, db, convID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, true
 		}
-		logStopNudgeDBError(ctx, "current_generation", err)
+		logStopNudgeTelemetry(stderr, "stop_nudge_db_fallback", "current_generation", "fallback=file_stamp", err)
 		return false, false
 	}
-	marked, err = MarkSessionSentinelOnceCtx(ctx, db, convID, genID, turnCount, stopVerifySentinel(treeSHA))
+	marked, err = MarkSessionSentinelOnceCtx(ctx, db, convID, genID, turnCount, stopVerifySentinel(key))
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, true
 		}
-		logStopNudgeDBError(ctx, "mark_sentinel", err)
+		logStopNudgeTelemetry(stderr, "stop_nudge_db_fallback", "mark_sentinel", "fallback=file_stamp", err)
 		return false, false
 	}
 	return marked, true
 }
 
-func markStopNudgeInFile(ctx context.Context, root, convID, treeSHA string) bool {
+func readStopNudgeEntries(path string) []stopNudgeEntry {
+	data, ok := readSmallRegularFile(path, maxVerifyStampBytes)
+	if !ok {
+		return nil
+	}
+	var doc stopNudgeDoc
+	if json.Unmarshal(data, &doc) != nil {
+		return nil
+	}
+	entries := make([]stopNudgeEntry, 0, len(doc.Entries)+1)
+	for _, e := range doc.Entries {
+		if e.ConversationID != "" && e.Key != "" {
+			entries = append(entries, e)
+		}
+	}
+	if doc.ConversationID != "" && doc.TreeSHA256 != "" && !hasStopNudgeEntry(entries, doc.ConversationID, doc.TreeSHA256) {
+		entries = append(entries, stopNudgeEntry{
+			ConversationID: doc.ConversationID,
+			Key:            doc.TreeSHA256,
+			UpdatedAt:      doc.UpdatedAt,
+		})
+	}
+	return entries
+}
+
+func hasStopNudgeEntry(entries []stopNudgeEntry, convID, key string) bool {
+	for _, e := range entries {
+		if e.ConversationID == convID && strings.EqualFold(e.Key, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseStopNudgeTime(raw string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(raw))
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
+func trimStopNudgeEntries(entries []stopNudgeEntry, limit int) []stopNudgeEntry {
+	for len(entries) > limit {
+		oldest := 0
+		oldestTime := parseStopNudgeTime(entries[0].UpdatedAt)
+		for i := 1; i < len(entries); i++ {
+			if t := parseStopNudgeTime(entries[i].UpdatedAt); t.Before(oldestTime) {
+				oldest = i
+				oldestTime = t
+			}
+		}
+		entries = append(entries[:oldest], entries[oldest+1:]...)
+	}
+	return entries
+}
+
+func markStopNudgeInFile(ctx context.Context, d Deps, root, convID, key string) bool {
+	ctx = stopCtx(ctx)
 	if ctx.Err() != nil {
 		return false
 	}
 	nudgePath := filepath.Join(root, filepath.FromSlash(stopNudgeStampRel))
-	if data, ok := readSmallRegularFile(nudgePath, maxVerifyStampBytes); ok {
-		var prev stopNudgeDoc
-		if json.Unmarshal(data, &prev) == nil && prev.ConversationID == convID && strings.EqualFold(prev.TreeSHA256, treeSHA) {
-			return false
-		}
+	entries := readStopNudgeEntries(nudgePath)
+	if hasStopNudgeEntry(entries, convID, key) {
+		return false
 	}
 	if ctx.Err() != nil {
 		return false
 	}
-	payload, err := json.Marshal(stopNudgeDoc{
+	entries = append(entries, stopNudgeEntry{
 		ConversationID: convID,
-		TreeSHA256:     treeSHA,
-		UpdatedAt:      time.Now().UTC().Format(time.RFC3339),
+		Key:            key,
+		UpdatedAt:      d.now().UTC().Format(time.RFC3339),
 	})
-	if err == nil {
-		_ = WriteScratchStampAtomic(nudgePath, append(payload, '\n'))
+	entries = trimStopNudgeEntries(entries, maxStopNudgeEntries)
+	payload, err := json.Marshal(stopNudgeDoc{Entries: entries})
+	if err != nil {
+		logStopNudgeTelemetry(d.stderr(), "stop_nudge_file_write_error", "marshal_stamp", "action=fail_open", err)
+		return false
+	}
+	if err := WriteScratchStampAtomic(nudgePath, append(payload, '\n')); err != nil {
+		logStopNudgeTelemetry(d.stderr(), "stop_nudge_file_write_error", "write_stamp", "action=fail_open", err)
+		return false
 	}
 	return true
 }
