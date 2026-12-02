@@ -39,11 +39,20 @@ func parseBashReadPipelineMulti(stages [][]string) ([]BashFileRead, bool) {
 			}
 			continue
 		}
-		if _, _, stageOK := applyReadOnlyPipeStage(reads[0], false, toks); !stageOK {
+		next, _, stageOK := applyReadOnlyPipeStage(reads[0], false, toks)
+		if !stageOK {
 			return nil, false
 		}
+		propagatePipeFlags(reads, next)
 	}
 	return reads, true
+}
+
+func propagatePipeFlags(reads []BashFileRead, sample BashFileRead) {
+	for i := range reads {
+		reads[i].LossyPipe = reads[i].LossyPipe || sample.LossyPipe
+		reads[i].MeasureOnly = reads[i].MeasureOnly || sample.MeasureOnly
+	}
 }
 
 func stripLeadingEnvAssigns(toks []string) []string {
@@ -85,14 +94,10 @@ func applyReadOnlyPipeStage(cur BashFileRead, lineMapped bool, toks []string) (B
 		return applyStdinHeadStage(cur, lineMapped, args)
 	case "tail":
 		return applyStdinTailStage(cur, lineMapped, args)
-	case "grep", "rg", "cut", "wc", "tr", "jq", "column", "expand", "fold", "rev":
+	case "tr", "column", "expand", "fold", "rev":
 		return cur, false, isReadOnlyFilterArgs(tool, args)
-	case "awk":
-		return cur, false, isReadOnlyAwkArgs(args)
-	case "sort":
-		return cur, false, isReadOnlySortArgs(args)
-	case "uniq":
-		return cur, false, isReadOnlyUniqArgs(args)
+	case "wc", "grep", "rg", "cut", "jq", "awk", "sort", "uniq":
+		return applyLossyPipeFilterStage(cur, tool, args)
 	default:
 		return BashFileRead{}, false, false
 	}

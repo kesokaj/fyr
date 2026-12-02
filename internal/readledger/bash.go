@@ -8,9 +8,15 @@ import (
 )
 
 // BashFileRead describes a single-file read extracted from a shell command string.
+// LossyPipe is true when any pipeline stage discards or summarizes line content
+// (wc, grep, rg, cut, awk, jq, sort, uniq) so the read must not stamp read_ledger.
+// MeasureOnly is true when the pipeline passes through a pure count/measurement
+// sink (wc) that must neither stamp read_ledger nor block [UNCHANGED].
 type BashFileRead struct {
 	Tool, Path                    string
 	StartLine, EndLine, TailLines int
+	LossyPipe                     bool
+	MeasureOnly                   bool
 }
 
 // AdvanceShellQuote steps one byte inside a single-, double-, or ANSI-C ($'...') quoted shell span.

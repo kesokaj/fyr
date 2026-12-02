@@ -93,6 +93,28 @@ func isBlockedSortFlag(a string) bool {
 	return false
 }
 
+func applyLossyPipeFilterStage(cur BashFileRead, tool string, args []string) (BashFileRead, bool, bool) {
+	var ok bool
+	switch tool {
+	case "awk":
+		ok = isReadOnlyAwkArgs(args)
+	case "sort":
+		ok = isReadOnlySortArgs(args)
+	case "uniq":
+		ok = isReadOnlyUniqArgs(args)
+	default:
+		ok = isReadOnlyFilterArgs(tool, args)
+	}
+	if !ok {
+		return BashFileRead{}, false, false
+	}
+	cur.LossyPipe = true
+	if tool == "wc" {
+		cur.MeasureOnly = true
+	}
+	return cur, false, true
+}
+
 func isReadOnlyFilterArgs(tool string, args []string) bool {
 	switch tool {
 	case "grep", "rg":

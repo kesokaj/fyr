@@ -349,7 +349,7 @@ func TestParseBashFileReadsNewlinesPrefixesAndReadOnlyPipes(t *testing.T) {
 		{"head piped to tail narrows window", "head -n 100 foo.go | tail -n 20", []BashFileRead{{Tool: "head", Path: "foo.go", StartLine: 81, EndLine: 100}}},
 		{"cat piped to tail +N then head", "cat foo.go | tail -n +15 | head -n 20", []BashFileRead{{Tool: "cat", Path: "foo.go", StartLine: 15, EndLine: 34}}},
 		{"cat piped to tail -n N", "cat foo.go | tail -n 25", []BashFileRead{{Tool: "cat", Path: "foo.go", StartLine: -25, EndLine: 0, TailLines: 25}}},
-		{"read-only filters grep awk cut sort uniq wc tr jq column expand fold rev", "nl -ba a.go | awk '{print $1}' | grep '[0-9]' | sort | uniq | wc -l\ncat b.go | cut -f1 | tr a-z A-Z | fold -w 80 | expand | rev | column -t\ncat c.json | jq '.items' | rg foo", []BashFileRead{{Tool: "nl", Path: "a.go", StartLine: 1}, {Tool: "cat", Path: "b.go", StartLine: 1}, {Tool: "cat", Path: "c.json", StartLine: 1}}},
+		{"read-only filters grep awk cut sort uniq wc tr jq column expand fold rev", "nl -ba a.go | awk '{print $1}' | grep '[0-9]' | sort | uniq | wc -l\ncat b.go | cut -f1 | tr a-z A-Z | fold -w 80 | expand | rev | column -t\ncat c.json | jq '.items' | rg foo", []BashFileRead{{Tool: "nl", Path: "a.go", StartLine: 1, LossyPipe: true, MeasureOnly: true}, {Tool: "cat", Path: "b.go", StartLine: 1, LossyPipe: true}, {Tool: "cat", Path: "c.json", StartLine: 1, LossyPipe: true}}},
 		{"heredoc body ignored while following read is tracked", "cat <<'EOF'\ncat fake_inside_heredoc.go\nEOF\nhead -n 30 real.go", []BashFileRead{{Tool: "head", Path: "real.go", StartLine: 1, EndLine: 30}}},
 		{"comments and backslash line continuation", "# inspect file\nexport PATH=\"$HOME/.local/bin:$PATH\"\ncat \\\n  foo.go | sed -n '10,40p'", []BashFileRead{{Tool: "cat", Path: "foo.go", StartLine: 10, EndLine: 40}}},
 		{"quoted newline stays inside argument", "echo \"line1\ncat fake.go\"\ncat real.go", []BashFileRead{{Tool: "cat", Path: "real.go", StartLine: 1}}},
@@ -565,6 +565,54 @@ func TestSessionStateCompactionFields(t *testing.T) {
 		st.PlannedCompactAt != int64(1764430000) || st.PlannedCompactions != 1 ||
 		st.EmergencyCompactions != 0 {
 		t.Fatalf("SessionState fields mismatch: %+v", st)
+	}
+}
+
+func TestParseBashFileReadsLossyAndMeasureOnlyPipes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"sed tail wc -c", "sed -n '651,$p' doc.go | wc -c", []BashFileRead{{Tool: "sed", Path: "doc.go", StartLine: 651, LossyPipe: true, MeasureOnly: true}}},
+		{"sed range wc -c", "sed -n '1,650p' doc.go | wc -c", []BashFileRead{{Tool: "sed", Path: "doc.go", StartLine: 1, EndLine: 650, LossyPipe: true, MeasureOnly: true}}},
+		{"cat grep wc -l", "cat a.go | grep foo | wc -l", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true, MeasureOnly: true}}},
+		{"cat wc tr", "cat a.go | wc -c | tr -d ' '", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true, MeasureOnly: true}}},
+		{"cat wc awk", "cat a.go | wc -l | awk '{print $1}'", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true, MeasureOnly: true}}},
+		{"multi-range sed wc", "sed -n '1,10p;20,30p' a.go | wc -c", []BashFileRead{
+			{Tool: "sed", Path: "a.go", StartLine: 1, EndLine: 10, LossyPipe: true, MeasureOnly: true},
+			{Tool: "sed", Path: "a.go", StartLine: 20, EndLine: 30, LossyPipe: true, MeasureOnly: true},
+		}},
+		{"multi-file cat grep", "cat a.go b.go | grep pat", []BashFileRead{
+			{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "b.go", StartLine: 1, LossyPipe: true},
+		}},
+		{"all lossy non-wc filters", "cat a.go | grep pat\ncat b.go | rg pat\ncat c.go | cut -f1\ncat d.go | awk '{print $1}'\ncat e.json | jq '.k'\ncat f.go | sort\ncat g.go | uniq", []BashFileRead{
+			{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "b.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "c.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "d.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "e.json", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "f.go", StartLine: 1, LossyPipe: true},
+			{Tool: "cat", Path: "g.go", StartLine: 1, LossyPipe: true},
+		}},
+		{"lossy then lossless stays lossy", "cat a.go | grep pat | head -n 5", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
+		{"lossless filters stay lossless", "cat a.go | nl -ba | tr a-z A-Z | fold -w 80 | expand | column -t | rev | cat -n", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ParseBashFileReads(tc.cmd)
+			if len(got) != len(tc.want) {
+				t.Fatalf("ParseBashFileReads(%q) = %+v (len %d), want %+v", tc.cmd, got, len(got), tc.want)
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("ParseBashFileReads(%q)[%d] = %+v, want %+v", tc.cmd, i, got[i], tc.want[i])
+				}
+			}
+		})
 	}
 }
 

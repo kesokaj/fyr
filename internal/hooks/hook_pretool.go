@@ -327,7 +327,7 @@ func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items [
 
 func checkBashUnrangedClamps(ctx context.Context, d Deps, rawConvID string, items []resolvedBashRead) string {
 	for _, it := range items {
-		if !it.unranged {
+		if !it.unranged || it.read.LossyPipe || it.read.MeasureOnly {
 			continue
 		}
 		if dec, clamped := checkUnrangedClampWithStore(ctx, d, it.st, it.root, rawConvID, it.snap, nil); clamped {
@@ -341,6 +341,9 @@ func checkBashUnchangedHits(ctx context.Context, d Deps, convID string, items []
 	for _, it := range items {
 		if err := ctx.Err(); err != nil {
 			return "", err
+		}
+		if it.read.MeasureOnly {
+			continue
 		}
 		reqStart, reqEnd := readledger.NormalizeLineRange(it.read.StartLine, it.read.EndLine, it.snap.totalLines)
 		if !hasUnchangedReadHit(ctx, it.st.SQLDB, convID, it.snap.resolved, reqStart, reqEnd, it.snap.sumHex) {
@@ -357,6 +360,9 @@ func recordBashFreshReads(ctx context.Context, d Deps, convID string, items []re
 	for _, it := range items {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if it.read.LossyPipe || it.read.MeasureOnly {
+			continue
 		}
 		reqStart, reqEnd := readledger.NormalizeLineRange(it.read.StartLine, it.read.EndLine, it.snap.totalLines)
 		if !hasUnchangedReadHit(ctx, it.st.SQLDB, convID, it.snap.resolved, reqStart, reqEnd, it.snap.sumHex) {

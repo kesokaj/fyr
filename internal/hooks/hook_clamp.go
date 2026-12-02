@@ -97,9 +97,9 @@ func hasExplicitReadRange(args map[string]any) bool {
 	if args == nil {
 		return false
 	}
-	_, end := ExtractLineRangeArgs(args)
+	start, end := ExtractLineRangeArgs(args)
 	byteOffset := extractIntArg(args, "ByteOffset", "byte_offset", "byteOffset")
-	return end > 0 || byteOffset > 0
+	return start > 0 || end > 0 || byteOffset > 0
 }
 
 func checkUnrangedClampWithStore(ctx context.Context, d Deps, st *Store, root, conversationID string, snap readFileSnapshot, args map[string]any) (readledger.ReadDecision, bool) {

@@ -278,16 +278,24 @@ func TestUnrangedReadOf600LineFileDeniedWithSkeletonAndRangedRetryAllowed(t *tes
 		}
 		writeFile(t, dir, "secrets.env", secretEnv.String())
 
-		// Unbounded StartLine=1 without EndLine/Limit/ByteOffset must clamp, and sampled secrets must be redacted.
-		dUnbounded := callReadHook("conv-clamp-start1", map[string]any{"Path": "secrets.env", "StartLine": 1})
+		// Unranged reads (omitted StartLine or StartLine=0 without EndLine/Limit/ByteOffset) must clamp, and sampled secrets must be redacted.
+		dUnbounded := callReadHook("conv-clamp-unranged-secret", map[string]any{"Path": "secrets.env"})
 		if dUnbounded.Decision != "deny" || !strings.HasPrefix(dUnbounded.Reason, "[CLAMPED]\n") {
-			t.Fatalf("StartLine=1 without EndLine/Limit = %+v, want deny [CLAMPED]", dUnbounded)
+			t.Fatalf("unranged secrets.env = %+v, want deny [CLAMPED]", dUnbounded)
 		}
 		if strings.Contains(dUnbounded.Reason, secretToken) || strings.Contains(dUnbounded.Reason, "GITHUB_TOKEN="+secretToken) {
 			t.Fatalf("clamped skeleton leaked secret in deny reason: %s", dUnbounded.Reason)
 		}
 		if !strings.Contains(dUnbounded.Reason, "[redacted by fyr]") {
 			t.Fatalf("expected [redacted by fyr] in clamped non-code skeleton: %s", dUnbounded.Reason)
+		}
+		if dZeroOnly := callReadHook("conv-clamp-start0", map[string]any{"Path": "secrets.env", "StartLine": 0}); dZeroOnly.Decision != "deny" || !strings.HasPrefix(dZeroOnly.Reason, "[CLAMPED]\n") {
+			t.Fatalf("StartLine=0 without EndLine/Limit = %+v, want deny [CLAMPED]", dZeroOnly)
+		}
+
+		// Open-ended StartLine > 0 without EndLine is an explicit continuation range (not [CLAMPED]).
+		if dStart1 := callReadHook("conv-open-start1", map[string]any{"Path": "secrets.env", "StartLine": 1}); dStart1.Decision != "allow" {
+			t.Fatalf("StartLine=1 without EndLine = %+v, want allow", dStart1)
 		}
 
 		// Leading 0-valued StartLine/Offset with explicit EndLine/Limit must be treated as ranged (allow on 1st attempt).
@@ -350,5 +358,169 @@ func TestPreToolUseReadReusesStoreAndRecordsAtomicWatchdog(t *testing.T) {
 	}
 	if err := st.db.QueryRow(`SELECT COUNT(*) FROM watchdog_ring WHERE conversation_id = 'conv-reuse'`).Scan(&ringCount); err != nil || ringCount != 1 {
 		t.Fatalf("watchdog_ring count = %d, err=%v; want 1", ringCount, err)
+	}
+}
+
+func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+
+	var doc strings.Builder
+	doc.WriteString("package sample\n\n")
+	for i := 3; i <= 1382; i++ {
+		fmt.Fprintf(&doc, "// line %04d pat\n", i)
+	}
+	writeFile(t, dir, "session_doc.go", doc.String())
+	writeFile(t, dir, "small.go", "package sample\n\nfunc Small() int { return 1 }\n// pat\n")
+	writeFile(t, dir, "unread_small.go", "package sample\n\nfunc Unread() int { return 2 }\n// pat\n")
+	writeFile(t, dir, "lossless.go", "package sample\n\nfunc Lossless() int { return 3 }\n")
+	writeFile(t, dir, "unread.json", "{\"name\":\"fyr\",\"ok\":true}\n")
+	commitAll(t, dir, "add lossy pipe test fixtures")
+
+	callTool := func(conv, tool string, args map[string]any) HookDecisionOutput {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": conv,
+			"workspacePaths": []string{dir},
+			"toolCall":       map[string]any{"name": tool, "args": args},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("pre-tool-use(%s): %v", tool, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		return dec
+	}
+
+	t.Run("7cc41c08_wc_measurement_does_not_poison_unread_tail", func(t *testing.T) {
+		if d := callTool("conv-7cc41c08", "read_file", map[string]any{"Path": "session_doc.go", "StartLine": 1, "EndLine": 650}); d.Decision != "allow" {
+			t.Fatalf("read 1..650 = %+v, want allow", d)
+		}
+		if d := callTool("conv-7cc41c08", "run_command", map[string]any{"CommandLine": "sed -n '651,$p' session_doc.go | wc -c"}); d.Decision != "allow" {
+			t.Fatalf("sed 651..$ | wc -c = %+v, want allow", d)
+		}
+		if d := callTool("conv-7cc41c08", "read_file", map[string]any{"Path": "session_doc.go", "StartLine": 651, "EndLine": 1382}); d.Decision != "allow" {
+			t.Fatalf("follow-up read 651..1382 = %+v, want allow (wc must not stamp ledger)", d)
+		}
+		if d := callTool("conv-7cc41c08", "read_file", map[string]any{"Path": "session_doc.go", "StartLine": 651, "EndLine": 1382}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("repeat read 651..1382 = %+v, want deny [UNCHANGED]", d)
+		}
+	})
+
+	t.Run("wc_allowed_on_already_read_while_lossless_still_denied", func(t *testing.T) {
+		if d := callTool("conv-wc-repeat", "read_file", map[string]any{"Path": "session_doc.go", "StartLine": 1, "EndLine": 650}); d.Decision != "allow" {
+			t.Fatalf("seed 1..650 = %+v, want allow", d)
+		}
+		for _, cmd := range []string{
+			"sed -n '1,650p' session_doc.go | wc -c",
+			"sed -n '1,650p' session_doc.go | wc -l | tr -d ' '",
+		} {
+			if d := callTool("conv-wc-repeat", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "allow" {
+				t.Fatalf("%q after reading 1..650 = %+v, want allow", cmd, d)
+			}
+		}
+		if d := callTool("conv-wc-repeat", "run_command", map[string]any{"CommandLine": "sed -n '1,650p' session_doc.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("lossless repeat sed 1..650 = %+v, want deny [UNCHANGED]", d)
+		}
+
+		if d := callTool("conv-wc-full", "read_file", map[string]any{"Path": "small.go"}); d.Decision != "allow" {
+			t.Fatalf("read small.go = %+v, want allow", d)
+		}
+		if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": "cat small.go | wc -c"}); d.Decision != "allow" {
+			t.Fatalf("cat small.go | wc -c after full read = %+v, want allow", d)
+		}
+		for _, cmd := range []string{"cat small.go", "cat small.go | tr a-z A-Z", "cat small.go | grep pat"} {
+			if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+				t.Fatalf("%q after full read = %+v, want deny [UNCHANGED]", cmd, d)
+			}
+		}
+		if d := callTool("conv-lossless-pipe", "run_command", map[string]any{"CommandLine": "cat lossless.go | tr a-z A-Z"}); d.Decision != "allow" {
+			t.Fatalf("1st lossless tr pipe = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossless-pipe", "read_file", map[string]any{"Path": "lossless.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("read_file after lossless tr pipe = %+v, want deny [UNCHANGED]", d)
+		}
+	})
+
+	t.Run("lossy_filters_on_unread_file_never_block_followup_read", func(t *testing.T) {
+		for _, cmd := range []string{
+			"cat unread_small.go | grep pat",
+			"cat unread_small.go | rg pat",
+			"cat unread_small.go | cut -d' ' -f1",
+			"cat unread_small.go | awk '{print $1}'",
+			"cat unread_small.go | sort | uniq",
+		} {
+			if d := callTool("conv-lossy-unread", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "allow" {
+				t.Fatalf("%q on unread file = %+v, want allow", cmd, d)
+			}
+		}
+		if d := callTool("conv-lossy-unread", "read_file", map[string]any{"Path": "unread_small.go"}); d.Decision != "allow" {
+			t.Fatalf("follow-up read_file after lossy pipes = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossy-unread", "run_command", map[string]any{"CommandLine": "cat unread.json | jq '.name'"}); d.Decision != "allow" {
+			t.Fatalf("jq pipe on unread.json = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossy-unread", "read_file", map[string]any{"Path": "unread.json"}); d.Decision != "allow" {
+			t.Fatalf("follow-up read_file unread.json = %+v, want allow", d)
+		}
+		// Unread >400-line file piped to grep or wc neither clamps nor burns clamp-once sentinel.
+		if d := callTool("conv-lossy-big", "run_command", map[string]any{"CommandLine": "cat session_doc.go | grep pat"}); d.Decision != "allow" {
+			t.Fatalf("cat big | grep pat = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossy-big", "run_command", map[string]any{"CommandLine": "cat session_doc.go | wc -l"}); d.Decision != "allow" {
+			t.Fatalf("cat big | wc -l = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossy-big", "read_file", map[string]any{"Path": "session_doc.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+			t.Fatalf("unranged read_file after lossy big pipes = %+v, want deny [CLAMPED]", d)
+		}
+	})
+}
+
+func TestOpenEndedStartLineContinuationClampWindow(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+
+	var doc strings.Builder
+	doc.WriteString("package sample\n\nfunc Anchor() int { return 1 }\n")
+	for i := 4; i <= 1600; i++ {
+		fmt.Fprintf(&doc, "// line %04d body\n", i)
+	}
+	writeFile(t, dir, "open_end.go", doc.String())
+	commitAll(t, dir, "add open_end.go")
+
+	callRead := func(conv string, args map[string]any) HookDecisionOutput {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": conv,
+			"workspacePaths": []string{dir},
+			"toolCall":       map[string]any{"name": "read_file", "args": args},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+			t.Fatalf("pre-tool-use: %v", err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		return dec
+	}
+
+	// Unranged read still clamps with skeleton.
+	if d := callRead("conv-open-unranged", map[string]any{"Path": "open_end.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") || !strings.Contains(d.Reason, "func Anchor") {
+		t.Fatalf("unranged open_end.go = %+v, want deny [CLAMPED] with skeleton", d)
+	}
+	// Open-ended StartLine=651 (omitted EndLine) proceeds and stamps clamped 800-line window 651..1450.
+	if d := callRead("conv-open-651", map[string]any{"Path": "open_end.go", "StartLine": 651}); d.Decision != "allow" {
+		t.Fatalf("open-ended StartLine=651 = %+v, want allow (not [CLAMPED])", d)
+	}
+	if d := callRead("conv-open-651", map[string]any{"Path": "open_end.go", "StartLine": 651, "EndLine": 1450}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+		t.Fatalf("re-read of stamped clamped window 651..1450 = %+v, want deny [UNCHANGED]", d)
+	}
+	if d := callRead("conv-open-651", map[string]any{"Path": "open_end.go", "StartLine": 1451, "EndLine": 1600}); d.Decision != "allow" {
+		t.Fatalf("continuation 1451..1600 past clamped 800-line window = %+v, want allow", d)
 	}
 }
