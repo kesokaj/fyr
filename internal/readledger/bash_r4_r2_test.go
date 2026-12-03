@@ -1,0 +1,298 @@
+package readledger
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestRound4R2HeredocCRLFExactBashParity(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+
+	valid := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"crlf_exact_delim", "cat <<EOF\r\nbody\r\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"crlf_delim_ignores_bare_lf_term", "cat <<EOF\r\nbody\nEOF\ncat fake.go\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"space_before_crlf_ignores_crlf_term", "cat <<EOF \r\nbody\r\nEOF\r\ncat fake.go\nEOF\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"comment_crlf_ignores_crlf_term", "cat <<EOF #\r\nbody\r\nEOF\r\ncat fake.go\nEOF\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"ansic_cr_delim_with_crlf_comment", "cat <<$'EOF\\r' #\r\nbody\r\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"single_quoted_cr_delim_with_crlf_comment", "cat <<'EOF\r' #\r\nbody\r\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"single_quoted_delim_followed_by_crlf", "cat <<'EOF'\r\nbody\nEOF\ncat fake.go\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"tab_strip_crlf_exact", "cat <<-EOF\r\n\tbody\r\n\tEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"multi_heredoc_mixed_lf_and_crlf", "cat <<E1 <<E2\r\na\nE1\nb\r\nE2\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+	}
+	for _, tc := range valid {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	mustReject := []string{
+		"cat <<EOF\r\nbody\nEOF\ncat fake.go",
+		"cat <<EOF \r\nbody\r\nEOF\r\ncat fake.go",
+		"cat <<EOF #\r\nbody\r\nEOF\r\ncat fake.go",
+		"cat <<E1 <<E2\r\na\r\nE1\r\nb\r\nE2\r\ncat fake.go",
+		"cat <<$'EOF\\r' #\r\nbody\nEOF\ncat fake.go",
+	}
+	for _, cmd := range mustReject {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+
+	// Single-delimiter and multi-delimiter SkipHeredocBodiesChecked calls stay consistent.
+	body := "a\nE1\nb\r\nE2\r\nafter"
+	d1, d2 := HeredocDelim{Word: "E1"}, HeredocDelim{Word: "E2\r"}
+	p1, ok1 := SkipHeredocBodiesChecked(body, 0, []HeredocDelim{d1})
+	p2, ok2 := SkipHeredocBodiesChecked(body, p1, []HeredocDelim{d2})
+	pAll, okAll := SkipHeredocBodiesChecked(body, 0, []HeredocDelim{d1, d2})
+	if !ok1 || !ok2 || !okAll || p2 != pAll || body[pAll:] != "after" {
+		t.Errorf("single vs batch heredoc skip mismatch: (%d,%v)->(%d,%v) vs (%d,%v)", p1, ok1, p2, ok2, pAll, okAll)
+	}
+}
+
+func TestRound4R2CRLFContinuationDualDialectParity(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+
+	// Checked tokenizer fails closed on dialect-ambiguous \<CRLF> while unchecked preserves compatibility.
+	for _, ambig := range []string{
+		"ca\\\r\nt a.go",
+		"cmd \\\r\narg .",
+		"cat \"a\\\r\nb.go\"",
+		"echo $\\\r\n'x'",
+		"echo ${a\\\r\nb}",
+		"echo \"${a\\\r\nb}\"",
+	} {
+		if got, ok := TokenizeShellSegmentChecked(ambig); ok || got != nil {
+			t.Errorf("TokenizeShellSegmentChecked(%q) = (%#v, %v), want (nil, false)", ambig, got, ok)
+		}
+	}
+	if got, ok := TokenizeShellSegmentChecked("cat 'a\\\r\nb.go'"); !ok || !slices.Equal(got, []string{"cat", "a\\\r\nb.go"}) {
+		t.Errorf("TokenizeShellSegmentChecked(sq crlf) = (%#v, %v), want literal", got, ok)
+	}
+
+	validReads := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"posix_lf_split_catches_hidden_cmd", "echo a\\\r\ncat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"posix_lf_split_with_cd_prefix", "cd sub && echo a\\\r\ncat secret.go", []BashFileRead{catRead("sub/secret.go")}},
+		{"posix_lf_split_in_subshell", "(echo a\\\r\ncat secret.go)", []BashFileRead{catRead("secret.go")}},
+		{"posix_lf_split_after_and_and", "echo a &&\\\r\ncat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"posix_lf_split_dedups_shared_read", "cat a.go && echo b\\\r\ncat secret.go", []BashFileRead{catRead("a.go"), catRead("secret.go")}},
+		{"sq_crlf_no_duplicate", "cat 'a\\\r\nb.go'", []BashFileRead{catRead("a\\\r\nb.go")}},
+		{"dq_crlf_skipped_but_later_cmd_tracked", "echo \"a\\\r\nb\" && cat real.go", []BashFileRead{catRead("real.go")}},
+		{"crlf_cont_compat_preserved", "ca\\\r\nt a.go", []BashFileRead{catRead("a.go")}},
+	}
+	for _, tc := range validReads {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	mustReject := []string{
+		"cat \"a\\\r\nb.go\"",
+		"head -n 5 \"a\\\r\nb.go\"",
+		"echo a > b.go\\\r\ncat b.go",
+		"echo a\\\r\n> b.go && cat b.go",
+	}
+	for _, cmd := range mustReject {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+}
+
+func TestRound4R2NULBraceParamExpansionsAndAnsiCDEL(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+
+	invalidToks := []string{
+		"cat a\\\x00.go",
+		"cat \"a\\\x00.go\"",
+		"echo ${a\x00b}",
+		"echo \"${a\x00b}\"",
+		"echo ${a\\\x00b}",
+		"cat ${unclosed",
+		"cat ${a'unclosed}",
+		"cat \"${unclosed\"",
+		"cat \"${x:-don't}\"",
+		"cat a.go\\",
+		"cat $'a.go\\c\x7f'",
+	}
+	for _, bad := range invalidToks {
+		if got, ok := TokenizeShellSegmentChecked(bad); ok || got != nil {
+			t.Errorf("TokenizeShellSegmentChecked(%q) = (%#v, %v), want (nil, false)", bad, got, ok)
+		}
+	}
+
+	badHeredocs := []string{
+		"<<E\x00OF\n",
+		"<<'E\x00OF'\n",
+		"<<\"E\x00OF\"\n",
+		"<<E\\\x00OF\n",
+		"<<\"E\\\x00OF\"\n",
+		"<<$'E\\c\x7fOF'\n",
+	}
+	for _, hd := range badHeredocs {
+		if _, _, ok := ParseHeredocDelimDetailed(hd, 2); ok {
+			t.Errorf("ParseHeredocDelimDetailed(%q) ok=true, want false", hd)
+		}
+	}
+
+	mustRejectReads := []string{
+		"cat a\\\x00.go",
+		"cat \"a\\\x00.go\"",
+		"cat $'a.go\\c\x7f'",
+		"cat {a.go,b.go}",
+		"cat {a.go,/dev/null}",
+		"cat a{1,2}.go",
+		"cat a}.go",
+		"cat ~/a.go",
+		"cat ~+/a.go",
+		"cat ~-/a.go",
+		"cat \\\n~/a.go",
+		"cat a.go\\",
+	}
+	for _, cmd := range mustRejectReads {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+
+	validReads := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"midword_tilde_allowed", "cat a~b.go", []BashFileRead{catRead("a~b.go")}},
+		{"escaped_tilde_allowed", `cat \~/a.go`, []BashFileRead{catRead("~/a.go")}},
+		{"escaped_braces_allowed", `cat \{a,b\}.go`, []BashFileRead{catRead("{a,b}.go")}},
+		{"quoted_braces_and_tilde_allowed", `cat '{a,b}.go' "~/c.go"`, []BashFileRead{catRead("{a,b}.go"), catRead("~/c.go")}},
+	}
+	for _, tc := range validReads {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\x00b\"", 1); !unsafe {
+		t.Error("stepDoubleQuotedUnsafe(NUL) unsafe=false, want true")
+	}
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\x00b\"", 1); !unsafe {
+		t.Error("stepDoubleQuotedUnsafe(escaped NUL) unsafe=false, want true")
+	}
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\r\nb\"", 1); !unsafe {
+		t.Error("stepDoubleQuotedUnsafe(dq crlf) unsafe=false, want true")
+	}
+}
+
+func TestRound4R2AwkSafetyAndCoLocatedLows(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+	lossyCat := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1, LossyPipe: true} }
+	measureCat := func(p string) BashFileRead {
+		return BashFileRead{Tool: "cat", Path: p, StartLine: 1, LossyPipe: true, MeasureOnly: true}
+	}
+
+	mustReject := []string{
+		// Awk @load/@include and variable overrides.
+		`cat a.go | awk '@load "filefuncs"'`,
+		`cat a.go | awk '@LOAD "filefuncs"'`,
+		`cat a.go | awk '@ load "filefuncs"'`,
+		`cat a.go | awk '@include "evil.awk"'`,
+		`cat a.go | awk '@INCLUDE "evil.awk"'`,
+		`cat a.go | awk '@ include "evil.awk"'`,
+		`cat a.go | awk -- '@load "filefuncs"'`,
+		`awk '@load "filefuncs" {print}' a.go`,
+		`awk '@include "evil.awk" {print}' a.go`,
+		`awk -v RS=NONE 'NR==1' a.go`,
+		`awk -vRS=NONE 'NR==1' a.go`,
+		`awk --assign NR=999 'NR==1' a.go`,
+		`awk --assign=NR=999 'NR==1' a.go`,
+		`awk 'FNR==1' RS=NONE a.go`,
+		`awk 'NR>=1 && NR<=10' NR=50 a.go`,
+		`awk -- 'FNR==1' RS=NONE a.go`,
+		// rg -h / -G.
+		"rg -h '^' a.go",
+		"rg -nh '^' a.go",
+		"rg -G '^' a.go",
+		"rg -nG '^' a.go",
+		// Repeated builtin/command wrappers on unknown cd.
+		`command -p cd "$DIR" && cat a.go`,
+		`builtin builtin cd "$DIR" && cat a.go`,
+		`builtin command -p -- builtin cd "$DIR" && cat a.go`,
+		`builtin 2>/dev/null cd sub && cat a.go`,
+		// Chained TrimPrefix double-prefixed flags.
+		"bat --line-range=-r1:10 a.go",
+		"bat -r--line-range=1:10 a.go",
+		"head -n--lines=5 a.go",
+		"head --lines=-n5 a.go",
+		"tail -n--lines=5 a.go",
+		"tail --lines=-n5 a.go",
+		// /dev/null prefix write-redirect boundary.
+		"echo hi > /dev/null_copy; cat a.go",
+		"echo hi > /dev/null/foo && cat a.go",
+		"echo hi > /dev/null#x && cat a.go",
+		"echo hi >&10 && cat a.go",
+		// Pipe filter abbreviated long options, clustered -e, and jq arg bounds.
+		"cat a.go | sort --out=out.txt",
+		"cat a.go | sort --o=out.txt",
+		"cat a.go | sort --comp=sh",
+		"cat a.go | sort --files0=list.txt",
+		"cat a.go | sort --random-source=/dev/zero",
+		"cat a.go | sort -k",
+		"cat a.go | sort --key",
+		"cat a.go | wc --files0=list.txt",
+		"cat a.go | wc --fi=list.txt",
+		"cat a.go | wc --f=list.txt",
+		"cat a.go | grep -nefoo other.go",
+		"cat a.go | grep -ne foo other.go",
+		"cat a.go | grep -ne",
+		"cat a.go | grep --reg=foo other.go",
+		"cat a.go | grep -nf pats.txt",
+		"cat a.go | rg -nefoo other.go",
+		"cat a.go | jq --arg",
+		"cat a.go | jq --arg k",
+		"cat a.go | jq --argjson k",
+		"cat a.go | jq --indent",
+	}
+	for _, cmd := range mustReject {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+
+	valid := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"awk_field_sep_still_allowed", "awk -F: 'NR>=1 && NR<=10' a.go", []BashFileRead{{Tool: "awk", Path: "a.go", StartLine: 1, EndLine: 10}}},
+		{"awk_pipe_assign_still_lossy", "cat a.go | awk -v sep=: '{print $1 sep $2}'", []BashFileRead{lossyCat("a.go")}},
+		{"grep_h_and_G_still_allowed", "grep -hG '^' a.go", []BashFileRead{{Tool: "grep", Path: "a.go", StartLine: 1}}},
+		{"command_p_cd_tracks_dir", "command -p cd sub && cat a.go", []BashFileRead{catRead("sub/a.go")}},
+		{"repeated_builtin_cd_tracks_dir", "builtin command -p -- builtin cd sub && cat a.go", []BashFileRead{catRead("sub/a.go")}},
+		{"command_v_cd_not_dir_change", "command -v cd && cat a.go", []BashFileRead{catRead("a.go")}},
+		{"bat_and_head_valid_flags", "bat --line-range=2:8 a.go && head --lines=5 b.go", []BashFileRead{
+			{Tool: "bat", Path: "a.go", StartLine: 2, EndLine: 8},
+			{Tool: "head", Path: "b.go", StartLine: 1, EndLine: 5},
+		}},
+		{"benign_dev_null_boundary_allowed", "echo hi > /dev/null && cat a.go", []BashFileRead{catRead("a.go")}},
+		{"sort_safe_long_and_short_flags", "cat a.go | sort -u --numeric-sort --key=1,1", []BashFileRead{lossyCat("a.go")}},
+		{"wc_safe_long_and_short_flags", "cat a.go | wc --lines -c", []BashFileRead{measureCat("a.go")}},
+		{"grep_clustered_e_stdin_only", "cat a.go | grep -nefoo", []BashFileRead{lossyCat("a.go")}},
+		{"grep_e_with_f_in_pattern", "cat a.go | grep -efoo", []BashFileRead{lossyCat("a.go")}},
+		{"jq_valid_arg_and_indent", "cat a.go | jq --arg k v --indent 2 '.'", []BashFileRead{lossyCat("a.go")}},
+	}
+	for _, tc := range valid {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+}

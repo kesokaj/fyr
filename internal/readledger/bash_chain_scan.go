@@ -62,9 +62,33 @@ func statementHasWriteRedirect(stmt string) bool {
 		if ch != '>' {
 			return false
 		}
-		t := strings.TrimSpace(strings.TrimPrefix(stmt[i+1:], ">"))
-		return !strings.HasPrefix(t, "/dev/null") && !strings.HasPrefix(t, "&1") && !strings.HasPrefix(t, "&2")
+		t := strings.TrimLeft(strings.TrimPrefix(stmt[i+1:], ">"), " \t")
+		return !isBenignWriteRedirectTarget(t)
 	})
+}
+
+func isBenignWriteRedirectTarget(t string) bool {
+	for _, tgt := range []string{"/dev/null", "'/dev/null'", `"/dev/null"`, "&1", "&2", "&-"} {
+		if !strings.HasPrefix(t, tgt) {
+			continue
+		}
+		end := len(tgt)
+		if end == len(t) || isRedirectTargetBoundary(t, end) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRedirectTargetBoundary(s string, pos int) bool {
+	switch s[pos] {
+	case ' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')':
+		return true
+	case '\r':
+		return pos+1 < len(s) && s[pos+1] == '\n'
+	default:
+		return false
+	}
 }
 
 func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
@@ -171,7 +195,11 @@ func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
 }
 
 func hasUnsafeReadExpansionOrGlob(stmt string) bool {
+	if strings.IndexByte(stmt, 0) >= 0 {
+		return true
+	}
 	var q byte
+	atWordStart := true
 	for i := 0; i < len(stmt); i++ {
 		if q != 0 {
 			var unsafe bool
@@ -180,15 +208,41 @@ func hasUnsafeReadExpansionOrGlob(stmt string) bool {
 			}
 			continue
 		}
-		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i); skipped {
-			i, q = next, nextQ
+		if next, nextQ, nextStart, unsafe, skipped := stepUnquotedUnsafe(stmt, i, atWordStart); skipped {
+			if unsafe {
+				return true
+			}
+			i, q, atWordStart = next, nextQ, nextStart
 			continue
 		}
-		if stmt[i] == 0 || stmt[i] == '$' || strings.IndexByte("`*?[]", stmt[i]) >= 0 {
+		if isUnsafeUnquotedReadByte(stmt[i], atWordStart) {
 			return true
 		}
+		atWordStart = isReadWordBoundaryByte(stmt[i])
 	}
 	return q != 0
+}
+
+func isReadWordBoundaryByte(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '\n' || ch == '|'
+}
+
+func isUnsafeUnquotedReadByte(ch byte, atWordStart bool) bool {
+	return ch == '$' || strings.IndexByte("`*?[]{}", ch) >= 0 || (ch == '~' && atWordStart)
+}
+
+func stepUnquotedUnsafe(stmt string, i int, atWordStart bool) (int, byte, bool, bool, bool) {
+	if stmt[i] == '\\' {
+		if next, ok := SkipLineContinuation(stmt, i); ok {
+			return next, 0, atWordStart, next-i != 1, true
+		}
+		if i+1 >= len(stmt) {
+			return i, 0, false, true, true
+		}
+		return i + 1, 0, false, stmt[i+1] == 0, true
+	}
+	next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i)
+	return next, nextQ, false, false, skipped
 }
 
 func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
@@ -225,13 +279,17 @@ func stepAnsiCQuotedUnsafe(stmt string, i int) (int, byte, bool) {
 
 func stepDoubleQuotedUnsafe(stmt string, i int) (int, bool, bool) {
 	ch := stmt[i]
+	if ch == 0 {
+		return i, false, true
+	}
 	if ch == '\\' {
 		if next, ok := SkipLineContinuation(stmt, i); ok {
-			return next, false, false
+			return next, false, next-i != 1
 		}
 		if i+1 < len(stmt) {
-			return i + 1, false, false
+			return i + 1, false, stmt[i+1] == 0
 		}
+		return i, false, true
 	}
 	if ch == '$' || ch == '`' {
 		return i, false, true

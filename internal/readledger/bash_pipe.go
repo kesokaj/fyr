@@ -340,8 +340,8 @@ func stepGrepShortCluster(tool string, args []string, i int, fixed bool, maxCoun
 	cl := args[i][1:]
 	for j := 0; j < len(cl); j++ {
 		switch cl[j] {
-		case 'n', 'H', 'h', 'G', 'P', 'i', 's', 'a', 'I', 'N':
-		case 'E':
+		case 'n', 'H', 'P', 'i', 's', 'a', 'I', 'N':
+		case 'E', 'h', 'G':
 			if tool == "rg" {
 				return i, fixed, maxCount, patterns, false
 			}

@@ -37,14 +37,43 @@ func SkipLineContinuation(s string, i int) (int, bool) {
 
 // SkipLineContinuations advances past zero or more consecutive POSIX \<LF> or \<CRLF> continuations.
 func SkipLineContinuations(s string, i int) int {
+	return skipLineContsMode(s, i, true)
+}
+
+func skipLineContMode(s string, i int, allowCRLF bool) (int, bool) {
+	if allowCRLF {
+		return SkipLineContinuation(s, i)
+	}
+	if i >= 0 && i+1 < len(s) && s[i] == '\\' && s[i+1] == '\n' {
+		return i + 1, true
+	}
+	return i, false
+}
+
+func skipLineContsMode(s string, i int, allowCRLF bool) int {
 	for i >= 0 && i < len(s) {
-		next, ok := SkipLineContinuation(s, i)
+		next, ok := skipLineContMode(s, i, allowCRLF)
 		if !ok {
 			return i
 		}
 		i = next + 1
 	}
 	return i
+}
+
+func skipLineContinuationsChecked(s string, i int) (int, bool) {
+	allLF := true
+	for i >= 0 && i < len(s) {
+		next, ok := SkipLineContinuation(s, i)
+		if !ok {
+			return i, allLF
+		}
+		if next-i != 1 {
+			allLF = false
+		}
+		i = next + 1
+	}
+	return i, allLF
 }
 
 // IsEnvAssignToken reports whether tok is a valid POSIX shell VAR=value prefix assignment.
@@ -85,7 +114,7 @@ func TokenizeShellSegmentChecked(seg string) ([]string, bool) {
 func tokenizeShellSegment(seg string) ([]string, bool) {
 	var toks []string
 	var cur strings.Builder
-	inTok, allOK := false, true
+	inTok, allOK := false, strings.IndexByte(seg, 0) < 0
 	var q byte
 	for i := 0; i < len(seg); i++ {
 		if q != 0 {
@@ -94,11 +123,9 @@ func tokenizeShellSegment(seg string) ([]string, bool) {
 			allOK = allOK && stepOK
 			continue
 		}
-		if seg[i] == 0 {
-			allOK = false
-		}
-		var flush bool
-		i, q, inTok, flush = stepShellSegmentUnquoted(seg, i, inTok, &cur)
+		var flush, stepOK bool
+		i, q, inTok, flush, stepOK = stepShellSegmentUnquoted(seg, i, inTok, &cur)
+		allOK = allOK && stepOK
 		if flush {
 			toks, inTok = append(toks, cur.String()), false
 			cur.Reset()
@@ -115,8 +142,8 @@ func tokenizeShellSegment(seg string) ([]string, bool) {
 
 func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte, bool) {
 	ch := seg[i]
-	if next, ok := stepShellSegmentDQBrace(seg, i, q, cur); ok {
-		return next, q, true
+	if next, handled, braceOK := stepShellSegmentDQBrace(seg, i, q, cur); handled {
+		return next, q, braceOK
 	}
 	if ch == '\\' {
 		if q == '"' {
@@ -134,27 +161,31 @@ func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (in
 	return i, q, ch != 0
 }
 
-func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (int, bool) {
+func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (int, bool, bool) {
 	if q != '"' || seg[i] != '$' {
-		return i, false
+		return i, false, true
 	}
-	j := SkipLineContinuations(seg, i+1)
+	j, contOK := skipLineContinuationsChecked(seg, i+1)
 	if j >= len(seg) || seg[j] != '{' {
-		return i, false
+		return i, false, true
 	}
-	end, _, _ := ScanDoubleQuotedBraceParam(seg, j+1)
+	end, _, ok := ScanDoubleQuotedBraceParam(seg, j+1)
 	cur.WriteString(seg[i:end])
-	return end - 1, true
+	return end - 1, true, contOK && ok && strings.IndexByte(seg[i:end], 0) < 0
 }
 
 func stepShellSegmentDoubleQuoteBackslash(seg string, i int, cur *strings.Builder) (int, byte, bool) {
 	if next, ok := SkipLineContinuation(seg, i); ok {
-		return next, '"', true
+		return next, '"', next-i == 1
 	}
 	if i+1 >= len(seg) {
 		return i, '"', false
 	}
-	if nxt := seg[i+1]; nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
+	nxt := seg[i+1]
+	if nxt == 0 {
+		return i + 1, '"', false
+	}
+	if nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
 		cur.WriteByte(nxt)
 	} else {
 		cur.WriteString(seg[i : i+2])
@@ -162,43 +193,50 @@ func stepShellSegmentDoubleQuoteBackslash(seg string, i int, cur *strings.Builde
 	return i + 1, '"', true
 }
 
-func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool) {
+func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
 	switch ch := seg[i]; {
 	case ch == '$':
 		return stepShellSegmentDollar(seg, i, cur)
 	case ch == '\'' || ch == '"':
-		return i, ch, true, false
+		return i, ch, true, false, true
 	case ch == '\\':
-		if next, ok := SkipLineContinuation(seg, i); ok {
-			return next, 0, inTok, false
-		}
-		if i+1 < len(seg) {
-			cur.WriteByte(seg[i+1])
-			return i + 1, 0, true, false
-		}
-		cur.WriteByte(ch)
-		return i, 0, true, false
+		return stepShellSegmentUnquotedBackslash(seg, i, inTok, cur)
 	case ch == ' ' || ch == '\t' || ch == '\n' || (ch == '\r' && i+1 < len(seg) && seg[i+1] == '\n'):
-		return i, 0, inTok, inTok
+		return i, 0, inTok, inTok, true
 	default:
 		cur.WriteByte(ch)
-		return i, 0, true, false
+		return i, 0, true, false, ch != 0
 	}
 }
 
-func stepShellSegmentDollar(seg string, i int, cur *strings.Builder) (int, byte, bool, bool) {
-	if j := SkipLineContinuations(seg, i+1); j < len(seg) {
+func stepShellSegmentUnquotedBackslash(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
+	if next, ok := SkipLineContinuation(seg, i); ok {
+		return next, 0, inTok, false, next-i == 1
+	}
+	if i+1 < len(seg) {
+		if seg[i+1] == 0 {
+			return i + 1, 0, true, false, false
+		}
+		cur.WriteByte(seg[i+1])
+		return i + 1, 0, true, false, true
+	}
+	cur.WriteByte('\\')
+	return i, 0, true, false, false
+}
+
+func stepShellSegmentDollar(seg string, i int, cur *strings.Builder) (int, byte, bool, bool, bool) {
+	if j, contOK := skipLineContinuationsChecked(seg, i+1); j < len(seg) {
 		if seg[j] == '\'' {
-			return j, '$', true, false
+			return j, '$', true, false, contOK
 		}
 		if seg[j] == '{' {
-			end, _, _ := ScanUnquotedBraceParam(seg, j+1)
+			end, _, ok := ScanUnquotedBraceParam(seg, j+1)
 			cur.WriteString(seg[i:end])
-			return end - 1, 0, true, false
+			return end - 1, 0, true, false, contOK && ok && strings.IndexByte(seg[i:end], 0) < 0
 		}
 	}
 	cur.WriteByte('$')
-	return i, 0, true, false
+	return i, 0, true, false, true
 }
 
 // ParseBashFileReads extracts file reads from &&, ;, and newline shell chains
@@ -248,13 +286,21 @@ func stepTrackedBashDir(cwd string, unknown bool, toks []string) (bool, string, 
 }
 
 func unwrapBuiltinTokens(toks []string) []string {
-	if len(toks) > 1 && (toks[0] == "builtin" || toks[0] == "command") {
+	for len(toks) > 1 && (toks[0] == "builtin" || toks[0] == "command") {
+		isCommand := toks[0] == "command"
 		toks = toks[1:]
+		for isCommand && len(toks) > 1 && isCommandDefaultPathFlag(toks[0]) {
+			toks = toks[1:]
+		}
 		if len(toks) > 1 && toks[0] == "--" {
 			toks = toks[1:]
 		}
 	}
 	return toks
+}
+
+func isCommandDefaultPathFlag(tok string) bool {
+	return len(tok) > 1 && tok[0] == '-' && strings.TrimLeft(tok[1:], "p") == ""
 }
 
 func resolveTrackedCdTarget(cwd string, unknown, hasEnv bool, toks []string) (string, bool) {
@@ -321,8 +367,11 @@ func stepSimpleOrBatFlag(tool string, args []string, i, start, end int) (int, in
 		}
 		s, e, ok := parseBatLineRange(args[i+1])
 		return i + 1, s, e, ok
-	case strings.HasPrefix(a, "--line-range=") || (strings.HasPrefix(a, "-r") && len(a) > 2):
-		s, e, ok := parseBatLineRange(strings.TrimPrefix(strings.TrimPrefix(a, "--line-range="), "-r"))
+	case strings.HasPrefix(a, "--line-range="):
+		s, e, ok := parseBatLineRange(strings.TrimPrefix(a, "--line-range="))
+		return i, s, e, ok
+	case strings.HasPrefix(a, "-r") && len(a) > 2:
+		s, e, ok := parseBatLineRange(a[2:])
 		return i, s, e, ok
 	case strings.Contains("|--style|--color|--paging|--decorations|--wrap|--theme|-l|--language|", "|"+a+"|") && i+1 < len(args):
 		i++
@@ -377,8 +426,10 @@ func stepHeadOrTailCountFlag(args []string, i int, rawCount string, isTail bool)
 			return i, "", false
 		}
 		return i + 1, args[i+1], true
-	case strings.HasPrefix(a, "-n") || strings.HasPrefix(a, "--lines="):
-		return i, strings.TrimPrefix(strings.TrimPrefix(a, "-n"), "--lines="), true
+	case strings.HasPrefix(a, "-n"):
+		return i, a[2:], true
+	case strings.HasPrefix(a, "--lines="):
+		return i, strings.TrimPrefix(a, "--lines="), true
 	case isTail && (a == "-f" || a == "-F" || strings.HasPrefix(a, "--follow")):
 		return i, "", false
 	}

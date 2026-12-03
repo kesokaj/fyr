@@ -492,6 +492,24 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 			t.Fatalf("unranged read_file after wc + ranged lossy pipes = %+v, want deny [CLAMPED]", d)
 		}
 	})
+
+	t.Run("r4_r2_crlf_split_clamped_and_awk_assign_never_stamps", func(t *testing.T) {
+		if d := callTool("conv-crlf-split", "run_command", map[string]any{"CommandLine": "echo a\\\r\ncat session_doc.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+			t.Fatalf("echo a\\\\r\\ncat session_doc.go = %+v, want deny [CLAMPED]", d)
+		}
+		for _, cmd := range []string{
+			"awk -v NR=999 'NR==1' unread_small.go",
+			"awk 'FNR==1' NR=999 unread_small.go",
+			"cat \"unread_\\\r\nsmall.go\"",
+		} {
+			if d := callTool("conv-no-poison", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "allow" {
+				t.Fatalf("%q = %+v, want allow without stamping", cmd, d)
+			}
+		}
+		if d := callTool("conv-no-poison", "read_file", map[string]any{"Path": "unread_small.go"}); d.Decision != "allow" {
+			t.Fatalf("follow-up read_file unread_small.go = %+v, want allow (must not be poisoned)", d)
+		}
+	})
 }
 
 func TestOpenEndedStartLineContinuationClampWindow(t *testing.T) {

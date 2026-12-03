@@ -14,7 +14,7 @@ func TestRound4DoubleQuoteAndAnsiCTokenizer(t *testing.T) {
 	}{
 		{"dq_preserve_non_special_backslash", `cat "a\b.go" "a\nb.go"`, []string{"cat", `a\b.go`, `a\nb.go`}},
 		{"dq_unescape_four_specials", `cat "a\"b\\c\$d\` + "`" + `e"`, []string{"cat", "a\"b\\c$d`e"}},
-		{"dq_line_continuation", "cat \"a\\\nb.go\" \"c\\\r\nd.go\"", []string{"cat", "ab.go", "cd.go"}},
+		{"dq_line_continuation", "cat \"a\\\nb.go\"", []string{"cat", "ab.go"}},
 		{"ansic_simple_escapes", `echo $'\'\"\\\?\a\b\e\E\f\n\r\t\v'`, []string{"echo", "'\"\\?\a\b\x1b\x1b\f\n\r\t\v"}},
 		{"ansic_hex_and_octal", `cat $'\x61.go' $'\x9' $'\141.go' $'\61' $'\7' $'\560ush'`, []string{"cat", "a.go", "\t", "a.go", "1", "\a", "push"}},
 		{"ansic_unicode", `echo $'\u0061' $'\u41g' $'\u00e9' $'\U0001f600' $'\U0010ffff'`, []string{"echo", "a", "Ag", "é", "😀", string(rune(0x10ffff))}},
@@ -198,7 +198,7 @@ func TestRound4StreamRangesSubshellCommentsAndCoLocatedLows(t *testing.T) {
 		{"lf_heredoc_ignores_crlf_delim", "cat <<EOF\nbody\nEOF\r\ncat secret.go\nEOF\ncat real.go", []BashFileRead{catRead("real.go")}},
 		{"lf_tab_heredoc_ignores_crlf_delim", "cat <<-EOF\n\tEOF\r\ncat secret.go\n\tEOF\ncat real.go", []BashFileRead{catRead("real.go")}},
 		{"crlf_heredoc_accepts_crlf_delim", "cat <<EOF\r\nbody\r\nEOF\r\ncat real.go", []BashFileRead{catRead("real.go")}},
-		{"crlf_multi_heredoc_accepts_crlf_delim", "cat <<E1 <<E2\r\na\r\nE1\r\nb\r\nE2\r\ncat real.go", []BashFileRead{catRead("real.go")}},
+		{"crlf_multi_heredoc_matches_bash", "cat <<E1 <<E2\r\na\nE1\nb\r\nE2\r\ncat real.go", []BashFileRead{catRead("real.go")}},
 	}
 	for _, tc := range valid {
 		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
@@ -237,7 +237,10 @@ func TestRound4StreamRangesSubshellCommentsAndCoLocatedLows(t *testing.T) {
 	if _, ok := SkipHeredocBodiesChecked("body\nEOF\r\nafter", 0, []HeredocDelim{{Word: "EOF"}}); ok {
 		t.Error("SkipHeredocBodiesChecked(LF pos=0, EOF\\r\\n) ok=true, want false")
 	}
-	if pos, ok := SkipHeredocBodiesChecked("cat <<EOF\r\nbody\r\nEOF\r\nafter", 11, []HeredocDelim{{Word: "EOF"}}); !ok || pos != 22 {
-		t.Errorf("SkipHeredocBodiesChecked(CRLF intro) = (%d, %v), want (22, true)", pos, ok)
+	if _, ok := SkipHeredocBodiesChecked("cat <<EOF\r\nbody\r\nEOF\r\nafter", 11, []HeredocDelim{{Word: "EOF"}}); ok {
+		t.Error("SkipHeredocBodiesChecked(Word=EOF, EOF\\r\\n) ok=true, want false")
+	}
+	if pos, ok := SkipHeredocBodiesChecked("cat <<EOF\r\nbody\r\nEOF\r\nafter", 11, []HeredocDelim{{Word: "EOF\r"}}); !ok || pos != 22 {
+		t.Errorf("SkipHeredocBodiesChecked(Word=EOF\\r) = (%d, %v), want (22, true)", pos, ok)
 	}
 }

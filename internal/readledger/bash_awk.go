@@ -8,6 +8,7 @@ import (
 
 var (
 	awkSystemCallRe        = regexp.MustCompile(`(?i)\bsystem\s*\(`)
+	awkDirectiveRe         = regexp.MustCompile(`(?i)@\s*(?:load|include)\b`)
 	awkNRRangeCommaRe      = regexp.MustCompile(`^\s*(F?NR)\s*==\s*(\d+)\s*,\s*(F?NR)\s*==\s*(\d+)\s*$`)
 	awkNREqRe              = regexp.MustCompile(`^\s*(F?NR)\s*==\s*(\d+)\s*$`)
 	awkNRCmpRe             = regexp.MustCompile(`^\s*(?:(F?NR)\s*(>=|>|<=|<)\s*(\d+)|(\d+)\s*(>=|>|<=|<)\s*(F?NR))\s*$`)
@@ -16,7 +17,8 @@ var (
 
 func isUnsafeAwkArg(a string) bool {
 	low := strings.ToLower(a)
-	return strings.ContainsAny(a, ">|") || awkSystemCallRe.MatchString(a) || strings.Contains(low, "getline")
+	return strings.ContainsAny(a, ">|") || awkSystemCallRe.MatchString(a) ||
+		awkDirectiveRe.MatchString(a) || strings.Contains(low, "getline")
 }
 
 func isReadOnlyAwkArgs(args []string) bool {
@@ -30,7 +32,7 @@ func isReadOnlyAwkArgs(args []string) bool {
 			return len(args)-i-1 == 1 && !hasProg && args[i+1] != "-" && !isUnsafeAwkArg(args[i+1])
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			nextIdx, ok := stepSafeAwkFlag(args, i)
+			nextIdx, ok := stepSafeAwkFlag(args, i, true)
 			if !ok {
 				return false
 			}
@@ -45,12 +47,21 @@ func isReadOnlyAwkArgs(args []string) bool {
 	return hasProg
 }
 
-func stepSafeAwkFlag(args []string, i int) (int, bool) {
+func stepSafeAwkFlag(args []string, i int, allowAssign bool) (int, bool) {
 	a := args[i]
-	if a == "-F" || a == "-v" || a == "--field-separator" || a == "--assign" {
+	if a == "-F" || a == "--field-separator" {
 		return i + 1, i+1 < len(args)
 	}
-	if strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "-v") || strings.HasPrefix(a, "--field-separator=") || strings.HasPrefix(a, "--assign=") {
+	if strings.HasPrefix(a, "-F") || strings.HasPrefix(a, "--field-separator=") {
+		return i, true
+	}
+	if !allowAssign {
+		return i, false
+	}
+	if a == "-v" || a == "--assign" {
+		return i + 1, i+1 < len(args)
+	}
+	if strings.HasPrefix(a, "-v") || strings.HasPrefix(a, "--assign=") {
 		return i, true
 	}
 	return i, false
@@ -75,10 +86,10 @@ func splitAwkProgAndFiles(args []string) (string, []string, bool) {
 		a := args[i]
 		if a == "--" {
 			prog, files = splitAwkDoubleDash(prog, files, args[i+1:])
-			return prog, files, true
+			return prog, files, !hasAwkAssignOperand(files)
 		}
 		if prog == "" && strings.HasPrefix(a, "-") && len(a) > 1 {
-			nextIdx, ok := stepSafeAwkFlag(args, i)
+			nextIdx, ok := stepSafeAwkFlag(args, i, false)
 			if !ok {
 				return "", nil, false
 			}
@@ -88,10 +99,22 @@ func splitAwkProgAndFiles(args []string) (string, []string, bool) {
 		if prog == "" {
 			prog = a
 		} else {
+			if IsEnvAssignToken(a) {
+				return "", nil, false
+			}
 			files = append(files, a)
 		}
 	}
 	return prog, files, true
+}
+
+func hasAwkAssignOperand(files []string) bool {
+	for _, f := range files {
+		if IsEnvAssignToken(f) {
+			return true
+		}
+	}
+	return false
 }
 
 func splitAwkDoubleDash(prog string, files, rest []string) (string, []string) {
@@ -104,7 +127,8 @@ func splitAwkDoubleDash(prog string, files, rest []string) (string, []string) {
 func isSafeAwkReadProgram(prog string) bool {
 	low := strings.ToLower(prog)
 	if strings.Contains(prog, "|") || strings.Contains(prog, ">>") ||
-		awkSystemCallRe.MatchString(prog) || strings.Contains(low, "getline") ||
+		awkSystemCallRe.MatchString(prog) || awkDirectiveRe.MatchString(prog) ||
+		strings.Contains(low, "getline") ||
 		strings.Contains(low, "close(") || strings.Contains(low, "fflush(") {
 		return false
 	}

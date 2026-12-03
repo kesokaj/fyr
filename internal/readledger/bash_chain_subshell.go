@@ -2,13 +2,13 @@ package readledger
 
 import "strings"
 
-func extractSimpleSubshell(cmd string, openIdx int) (string, int, bool) {
+func extractSimpleSubshell(cmd string, openIdx int, allowCRLFCont bool) (string, int, bool) {
 	closeIdx, ok := scanSimpleSubshellClose(cmd, openIdx)
 	if !ok {
 		return "", 0, false
 	}
 	inner := strings.TrimSpace(cmd[openIdx+1 : closeIdx])
-	if inner == "" || !isValidSimpleSubshellFollow(cmd, closeIdx+1) || subshellHasControlKeyword(inner) {
+	if inner == "" || !isValidSimpleSubshellFollow(cmd, closeIdx+1) || subshellHasControlKeyword(inner, allowCRLFCont) {
 		return "", 0, false
 	}
 	return inner, closeIdx, true
@@ -115,8 +115,8 @@ func isValidSimpleSubshellFollow(cmd string, pos int) bool {
 	}
 }
 
-func subshellHasControlKeyword(inner string) bool {
-	stmts, ok := splitBashReadStatements(inner, false)
+func subshellHasControlKeyword(inner string, allowCRLFCont bool) bool {
+	stmts, ok := splitBashReadStatementsMode(inner, false, allowCRLFCont)
 	if !ok {
 		return true
 	}
@@ -156,7 +156,7 @@ func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, 
 		return next, q, ok
 	}
 	if q == '"' && ch == '\\' {
-		if next, ok := SkipLineContinuation(cmd, i); ok {
+		if next, ok := skipLineContMode(cmd, i, false); ok {
 			return next, q, true
 		}
 	}

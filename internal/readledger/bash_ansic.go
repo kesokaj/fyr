@@ -134,7 +134,7 @@ func decodeAnsiCControl(s string, bsIdx int, out *strings.Builder, allowNewline 
 		}
 		return bsIdx + 1, false
 	}
-	if c < 0x20 || c > 0x7f {
+	if c < 0x20 || c >= 0x7f {
 		return bsIdx + 2, false
 	}
 	ctrl := c & 0x1f

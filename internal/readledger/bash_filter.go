@@ -6,7 +6,6 @@ import (
 )
 
 func isReadOnlySortArgs(args []string) bool {
-	valFlags := []string{"-k", "-t", "-T", "-S", "--key", "--field-separator", "--temporary-directory", "--buffer-size", "--parallel", "--sort", "--batch-size"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -15,31 +14,69 @@ func isReadOnlySortArgs(args []string) bool {
 		if a == "-" {
 			continue
 		}
-		if !strings.HasPrefix(a, "-") || isBlockedSortFlag(a) {
+		if !strings.HasPrefix(a, "-") || len(a) == 1 {
 			return false
 		}
-		if slices.Contains(valFlags, a) {
-			i++
+		nextIdx, ok := stepReadOnlySortFlag(args, i)
+		if !ok {
+			return false
 		}
+		i = nextIdx
 	}
 	return true
 }
 
-func isBlockedSortFlag(a string) bool {
-	if strings.HasPrefix(a, "--") {
-		return a == "--output" || strings.HasPrefix(a, "--output=") ||
-			a == "--compress-program" || strings.HasPrefix(a, "--compress-program=") ||
-			a == "--files0-from" || strings.HasPrefix(a, "--files0-from=")
+func stepReadOnlySortFlag(args []string, i int) (int, bool) {
+	if strings.HasPrefix(args[i], "--") {
+		return stepReadOnlySortLongFlag(args, i)
 	}
-	for j := 1; j < len(a); j++ {
-		switch a[j] {
-		case 'o':
-			return true
-		case 'k', 't', 'T', 'S':
-			return false
+	return stepReadOnlySortShortCluster(args, i)
+}
+
+func stepReadOnlySortLongFlag(args []string, i int) (int, bool) {
+	a := args[i]
+	boolLongs := []string{
+		"--ignore-leading-blanks", "--dictionary-order", "--ignore-case",
+		"--general-numeric-sort", "--ignore-nonprinting", "--month-sort",
+		"--human-numeric-sort", "--numeric-sort", "--random-sort",
+		"--reverse", "--version-sort", "--check", "--debug", "--merge",
+		"--stable", "--unique", "--zero-terminated",
+	}
+	valLongs := []string{
+		"--key", "--field-separator", "--temporary-directory",
+		"--buffer-size", "--parallel", "--sort", "--batch-size",
+	}
+	if slices.Contains(boolLongs, a) || strings.HasPrefix(a, "--check=") {
+		return i, true
+	}
+	if slices.Contains(valLongs, a) {
+		return i + 1, i+1 < len(args)
+	}
+	for _, f := range valLongs {
+		if strings.HasPrefix(a, f+"=") {
+			return i, true
 		}
 	}
-	return false
+	return i, false
+}
+
+func stepReadOnlySortShortCluster(args []string, i int) (int, bool) {
+	cl := args[i][1:]
+	for j := 0; j < len(cl); j++ {
+		switch cl[j] {
+		case 'o':
+			return i, false
+		case 'k', 't', 'T', 'S':
+			if j+1 < len(cl) {
+				return i, true
+			}
+			return i + 1, i+1 < len(args)
+		case 'b', 'd', 'f', 'g', 'i', 'M', 'h', 'n', 'R', 'r', 'V', 'c', 'C', 'm', 's', 'u', 'z':
+		default:
+			return i, false
+		}
+	}
+	return i, true
 }
 
 func applyLossyPipeFilterStage(cur BashFileRead, tool string, args []string) (BashFileRead, bool, bool) {
@@ -75,7 +112,7 @@ func isReadOnlyFilterArgs(tool string, args []string) bool {
 	case "cut":
 		return isStdinPositionalBound(args, 0, []string{"-b", "-c", "-d", "-f", "--bytes", "--characters", "--delimiter", "--fields", "--output-delimiter"})
 	case "wc":
-		return isStdinNoFlagVal(args, []string{"--files0-from"})
+		return isReadOnlyWcArgs(args)
 	case "fold":
 		return isStdinPositionalBound(args, 0, []string{"-w", "--width"})
 	case "expand":
@@ -119,28 +156,70 @@ func isStdinPatternFilter(tool string, args []string) bool {
 
 func stepStdinPatternFlag(tool string, args []string, i int) (int, bool, bool) {
 	a := args[i]
-	if isBlockedPatternFlag(tool, a) {
-		return i, false, false
+	if strings.HasPrefix(a, "--") {
+		return stepStdinPatternLongFlag(tool, args, i)
 	}
-	isExpr := a == "-e" || a == "--regexp" || strings.HasPrefix(a, "--regexp=") || (len(a) > 2 && !strings.HasPrefix(a, "--") && strings.HasPrefix(a, "-e"))
-	valFlags := []string{"-e", "--regexp", "-m", "--max-count", "-A", "-B", "-C", "--after-context", "--before-context", "--context", "-g", "--glob", "-t", "--type"}
-	if slices.Contains(valFlags, a) {
-		if i+1 >= len(args) {
-			return i, isExpr, false
-		}
-		return i + 1, isExpr, true
-	}
-	return i, isExpr, true
+	return stepStdinPatternShortCluster(args, i)
 }
 
-func isBlockedPatternFlag(tool, a string) bool {
-	if a == "-f" || a == "--file" || strings.HasPrefix(a, "--file=") || (len(a) > 2 && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'f')) {
+func stepStdinPatternLongFlag(tool string, args []string, i int) (int, bool, bool) {
+	a := args[i]
+	if isBlockedPatternLongFlag(tool, a) {
+		return i, false, false
+	}
+	if a == "--regexp" {
+		return i + 1, true, i+1 < len(args)
+	}
+	if strings.HasPrefix(a, "--regexp=") {
+		return i, true, true
+	}
+	valLongs := []string{"--max-count", "--after-context", "--before-context", "--context", "--glob", "--type"}
+	if slices.Contains(valLongs, a) {
+		return i + 1, false, i+1 < len(args)
+	}
+	for _, f := range valLongs {
+		if strings.HasPrefix(a, f+"=") {
+			return i, false, true
+		}
+	}
+	boolLongs := []string{
+		"--color", "--line-number", "--ignore-case", "--fixed-strings",
+		"--extended-regexp", "--basic-regexp", "--perl-regexp", "--invert-match",
+		"--count", "--only-matching", "--word-regexp", "--line-regexp",
+		"--no-filename", "--with-filename", "--quiet", "--silent",
+		"--no-messages", "--text", "--smart-case", "--case-sensitive",
+		"--no-heading", "--no-line-number", "--vimgrep", "--json",
+		"--multiline", "--trim", "--passthru", "--passthrough",
+	}
+	return i, false, slices.Contains(boolLongs, a) || strings.HasPrefix(a, "--color=")
+}
+
+func isBlockedPatternLongFlag(tool, a string) bool {
+	if a == "--file" || strings.HasPrefix(a, "--file=") {
 		return true
 	}
-	if tool == "rg" && (a == "--pre" || strings.HasPrefix(a, "--pre=") || a == "--pre-glob" || strings.HasPrefix(a, "--pre-glob=")) {
-		return true
+	return tool == "rg" && (a == "--pre" || strings.HasPrefix(a, "--pre=") || a == "--pre-glob" || strings.HasPrefix(a, "--pre-glob="))
+}
+
+func stepStdinPatternShortCluster(args []string, i int) (int, bool, bool) {
+	cl := args[i][1:]
+	for j := 0; j < len(cl); j++ {
+		switch cl[j] {
+		case 'f':
+			return i, false, false
+		case 'e':
+			if j+1 < len(cl) {
+				return i, true, true
+			}
+			return i + 1, true, i+1 < len(args)
+		case 'm', 'A', 'B', 'C', 'g', 't':
+			if j+1 < len(cl) {
+				return i, false, true
+			}
+			return i + 1, false, i+1 < len(args)
+		}
 	}
-	return false
+	return i, false, true
 }
 
 func isStdinJqFilter(args []string) bool {
@@ -152,7 +231,7 @@ func isStdinJqFilter(args []string) bool {
 			break
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			nextIdx, ok := stepStdinJqFlag(a, i)
+			nextIdx, ok := stepStdinJqFlag(args, i)
 			if !ok {
 				return false
 			}
@@ -164,15 +243,16 @@ func isStdinJqFilter(args []string) bool {
 	return pos <= 1
 }
 
-func stepStdinJqFlag(a string, i int) (int, bool) {
+func stepStdinJqFlag(args []string, i int) (int, bool) {
+	a := args[i]
 	if isBlockedJqFlag(a) {
 		return i, false
 	}
 	if a == "--arg" || a == "--argjson" {
-		return i + 2, true
+		return i + 2, i+2 < len(args)
 	}
 	if a == "--indent" {
-		return i + 1, true
+		return i + 1, i+1 < len(args)
 	}
 	return i, true
 }
@@ -208,23 +288,28 @@ func isStdinPositionalBound(args []string, maxPos int, valFlags []string) bool {
 	return pos <= maxPos
 }
 
-func isStdinNoFlagVal(args, blockedLongs []string) bool {
+func isReadOnlyWcArgs(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			return i == len(args)-1 || (i+1 == len(args)-1 && args[i+1] == "-")
+			return isStdinDashTail(args, i)
 		}
 		if a == "-" {
 			continue
 		}
-		if !strings.HasPrefix(a, "-") {
+		if !isAllowedWcFlag(a) {
 			return false
-		}
-		for _, b := range blockedLongs {
-			if a == b || strings.HasPrefix(a, b+"=") {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func isAllowedWcFlag(a string) bool {
+	if !strings.HasPrefix(a, "-") || len(a) == 1 {
+		return false
+	}
+	if strings.HasPrefix(a, "--") {
+		return slices.Contains([]string{"--bytes", "--chars", "--lines", "--max-line-length", "--words"}, a)
+	}
+	return strings.TrimLeft(a[1:], "cmlLw") == ""
 }

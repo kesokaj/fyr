@@ -24,13 +24,14 @@ type readSplitStep struct {
 }
 
 type readSplitState struct {
-	out         []bashReadStmt
-	heredocs    []HeredocDelim
-	cur         strings.Builder
-	stmtHeredoc bool
-	stmtOrTrue  bool
-	q           byte
-	prevLogical byte
+	out           []bashReadStmt
+	heredocs      []HeredocDelim
+	cur           strings.Builder
+	stmtHeredoc   bool
+	stmtOrTrue    bool
+	allowCRLFCont bool
+	q             byte
+	prevLogical   byte
 }
 
 func (st *readSplitState) flush() {
@@ -51,7 +52,7 @@ func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool
 		return i, ok
 	}
 	if cmd[i] == '(' && allowSubshell && !st.stmtHeredoc && strings.TrimSpace(st.cur.String()) == "" {
-		inner, closeIdx, ok := extractSimpleSubshell(cmd, i)
+		inner, closeIdx, ok := extractSimpleSubshell(cmd, i, st.allowCRLFCont)
 		if !ok {
 			return i, false
 		}
@@ -60,7 +61,7 @@ func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool
 		st.prevLogical = ')'
 		return closeIdx, true
 	}
-	res := stepReadSplitUnquoted(cmd, i, st.prevLogical, st.heredocs, &st.cur)
+	res := stepReadSplitUnquoted(cmd, i, st.prevLogical, st.heredocs, st.allowCRLFCont, &st.cur)
 	if !res.ok {
 		return i, false
 	}
@@ -74,18 +75,42 @@ func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool
 }
 
 func parseBashFileReadsExtended(cmd string) []BashFileRead {
-	return parseBashFileReadsInDir(cmd, "", false, true)
+	reads := parseBashFileReadsInDir(cmd, "", false, true, true)
+	if !strings.Contains(cmd, "\\\r\n") {
+		return reads
+	}
+	posixReads := parseBashFileReadsInDir(cmd, "", false, true, false)
+	return mergeDualDialectReads(reads, posixReads)
 }
 
-func parseBashFileReadsInDir(cmd, cwd string, unknown, allowSubshell bool) []BashFileRead {
-	stmts, ok := splitBashReadStatements(cmd, allowSubshell)
+func mergeDualDialectReads(primary, secondary []BashFileRead) []BashFileRead {
+	if len(secondary) == 0 {
+		return primary
+	}
+	seen := make(map[BashFileRead]int, len(primary))
+	for _, r := range primary {
+		seen[r]++
+	}
+	out := append([]BashFileRead(nil), primary...)
+	for _, r := range secondary {
+		if seen[r] > 0 {
+			seen[r]--
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func parseBashFileReadsInDir(cmd, cwd string, unknown, allowSubshell, allowCRLFCont bool) []BashFileRead {
+	stmts, ok := splitBashReadStatementsMode(cmd, allowSubshell, allowCRLFCont)
 	if !ok {
 		return nil
 	}
 	var out []BashFileRead
 	for _, stmt := range stmts {
 		if stmt.isSubshell {
-			out = append(out, parseBashFileReadsInDir(stmt.text, cwd, unknown, false)...)
+			out = append(out, parseBashFileReadsInDir(stmt.text, cwd, unknown, false, allowCRLFCont)...)
 			continue
 		}
 		var reads []BashFileRead
@@ -188,15 +213,33 @@ func stripLeadingEnvAndRedirects(toks []string) []string {
 }
 
 func unwrapRedirectedCommandTok(toks []string) string {
-	cmdTok := trimRedirectSuffix(toks[0])
-	if (cmdTok == "builtin" || cmdTok == "command") && len(toks) > 1 {
-		toks = toks[1:]
-		if toks[0] == "--" && len(toks) > 1 {
-			toks = toks[1:]
+	for len(toks) > 1 {
+		toks = skipLeadingRedirects(toks)
+		cmdTok := trimRedirectSuffix(toks[0])
+		if cmdTok != "builtin" && cmdTok != "command" {
+			return cmdTok
 		}
-		cmdTok = trimRedirectSuffix(toks[0])
+		isCommand := cmdTok == "command"
+		toks = skipLeadingRedirects(toks[1:])
+		for isCommand && len(toks) > 1 && isCommandDefaultPathFlag(toks[0]) {
+			toks = skipLeadingRedirects(toks[1:])
+		}
+		if len(toks) > 1 && toks[0] == "--" {
+			toks = skipLeadingRedirects(toks[1:])
+		}
 	}
-	return cmdTok
+	return trimRedirectSuffix(toks[0])
+}
+
+func skipLeadingRedirects(toks []string) []string {
+	for len(toks) > 1 {
+		skip := leadingRedirectSkip(toks)
+		if skip <= 0 || skip >= len(toks) {
+			break
+		}
+		toks = toks[skip:]
+	}
+	return toks
 }
 
 func leadingRedirectSkip(toks []string) int {
@@ -224,7 +267,11 @@ func trimRedirectSuffix(tok string) string {
 }
 
 func splitBashReadStatements(cmd string, allowSubshell bool) ([]bashReadStmt, bool) {
-	var st readSplitState
+	return splitBashReadStatementsMode(cmd, allowSubshell, true)
+}
+
+func splitBashReadStatementsMode(cmd string, allowSubshell, allowCRLFCont bool) ([]bashReadStmt, bool) {
+	st := readSplitState{allowCRLFCont: allowCRLFCont}
 	for i := 0; i < len(cmd); i++ {
 		var ok bool
 		if i, ok = st.step(cmd, i, allowSubshell); !ok {
@@ -238,30 +285,30 @@ func splitBashReadStatements(cmd string, allowSubshell bool) ([]bashReadStmt, bo
 	return st.out, len(st.out) > 0
 }
 
-func stepReadSplitUnquoted(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+func stepReadSplitUnquoted(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
 	switch ch := cmd[i]; ch {
 	case '\\':
-		return stepReadSplitBackslash(cmd, i, prevLogical, heredocs, cur)
+		return stepReadSplitBackslash(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 	case '#':
 		if prevLogical == 0 || strings.ContainsRune(" \t\n;&|)", rune(prevLogical)) {
 			return readSplitStep{nextIdx: SkipLineComment(cmd, i), heredocs: heredocs, ok: true, prevLogical: 1}
 		}
-		return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
+		return stepReadSplitControl(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 	case '`', '(', ')':
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	case '$', '<', '>':
-		return stepReadSplitSigil(cmd, i, prevLogical, heredocs, cur)
+		return stepReadSplitSigil(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 	case '\'', '"':
 		cur.WriteByte(ch)
 		return readSplitStep{nextIdx: i, nextQ: ch, heredocs: heredocs, ok: true, prevLogical: 1}
 	default:
-		return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
+		return stepReadSplitControl(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 	}
 }
 
-func stepReadSplitSigil(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+func stepReadSplitSigil(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
 	ch := cmd[i]
-	j := SkipLineContinuations(cmd, i+1)
+	j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 	if j < len(cmd) && cmd[j] == '(' {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
@@ -278,17 +325,17 @@ func stepReadSplitSigil(cmd string, i int, prevLogical byte, heredocs []HeredocD
 		return readSplitStep{nextIdx: end - 1, heredocs: heredocs, ok: true, prevLogical: 1}
 	}
 	if ch == '<' && j < len(cmd) && cmd[j] == '<' {
-		return stepReadSplitHeredoc(cmd, i, j, heredocs, cur)
+		return stepReadSplitHeredoc(cmd, i, j, heredocs, allowCRLFCont, cur)
 	}
-	return stepReadSplitControl(cmd, i, prevLogical, heredocs, cur)
+	return stepReadSplitControl(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 }
 
-func stepReadSplitHeredoc(cmd string, i, j int, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
-	if k := SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+func stepReadSplitHeredoc(cmd string, i, j int, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
+	if k := skipLineContsMode(cmd, j+1, allowCRLFCont); k < len(cmd) && cmd[k] == '<' {
 		cur.WriteString("<<<")
 		return readSplitStep{nextIdx: k, heredocs: heredocs, ok: true, prevLogical: '<'}
 	}
-	hd, next, ok := ParseHeredocDelimDetailed(cmd, j+1)
+	hd, next, ok := parseHeredocDelimDetailed(cmd, j+1, allowCRLFCont)
 	if !ok {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
@@ -296,18 +343,18 @@ func stepReadSplitHeredoc(cmd string, i, j int, heredocs []HeredocDelim, cur *st
 	return readSplitStep{nextIdx: next - 1, heredocs: append(heredocs, hd), addedHD: true, ok: true, prevLogical: 1}
 }
 
-func stepReadSplitBackslash(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+func stepReadSplitBackslash(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
 	if i+1 >= len(cmd) {
 		return readSplitStep{nextIdx: i, heredocs: heredocs}
 	}
-	if next, ok := SkipLineContinuation(cmd, i); ok {
+	if next, ok := skipLineContMode(cmd, i, allowCRLFCont); ok {
 		return readSplitStep{nextIdx: next, heredocs: heredocs, ok: true, prevLogical: prevLogical}
 	}
 	cur.WriteString(cmd[i : i+2])
 	return readSplitStep{nextIdx: i + 1, heredocs: heredocs, ok: true, prevLogical: 1}
 }
 
-func stepReadSplitControl(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+func stepReadSplitControl(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
 	switch ch := cmd[i]; ch {
 	case '\r':
 		if i+1 < len(cmd) && cmd[i+1] == '\n' {
@@ -320,9 +367,9 @@ func stepReadSplitControl(cmd string, i int, prevLogical byte, heredocs []Heredo
 	case ';':
 		return readSplitStep{nextIdx: i, heredocs: heredocs, didFlush: true, ok: true, prevLogical: ';'}
 	case '&':
-		return stepReadSplitAmp(cmd, i, prevLogical, heredocs, cur)
+		return stepReadSplitAmp(cmd, i, prevLogical, heredocs, allowCRLFCont, cur)
 	case '|':
-		return stepReadSplitPipe(cmd, i, heredocs, cur)
+		return stepReadSplitPipe(cmd, i, heredocs, allowCRLFCont, cur)
 	default:
 		cur.WriteByte(ch)
 		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true, prevLogical: ch}
@@ -340,22 +387,22 @@ func stepReadSplitNewline(cmd string, i, next int, heredocs []HeredocDelim) read
 	return readSplitStep{nextIdx: next - 1, heredocs: heredocs, didFlush: true, ok: true, prevLogical: '\n'}
 }
 
-func stepReadSplitAmp(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
+func stepReadSplitAmp(cmd string, i int, prevLogical byte, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
 	if prevLogical == '>' || prevLogical == '<' {
 		cur.WriteByte('&')
 		return readSplitStep{nextIdx: i, heredocs: heredocs, ok: true, prevLogical: '&'}
 	}
-	j := SkipLineContinuations(cmd, i+1)
+	j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 	if j < len(cmd) && cmd[j] == '&' {
-		if k := SkipLineContinuations(cmd, j+1); k >= len(cmd) || cmd[k] != '&' {
+		if k := skipLineContsMode(cmd, j+1, allowCRLFCont); k >= len(cmd) || cmd[k] != '&' {
 			return readSplitStep{nextIdx: j, heredocs: heredocs, didFlush: true, ok: true, prevLogical: '&'}
 		}
 	}
 	return readSplitStep{nextIdx: i, heredocs: heredocs}
 }
 
-func stepReadSplitPipe(cmd string, i int, heredocs []HeredocDelim, cur *strings.Builder) readSplitStep {
-	j := SkipLineContinuations(cmd, i+1)
+func stepReadSplitPipe(cmd string, i int, heredocs []HeredocDelim, allowCRLFCont bool, cur *strings.Builder) readSplitStep {
+	j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 	if j < len(cmd) && cmd[j] == '|' {
 		if next, ok := matchTrailingOrTrue(cmd, j+1); ok {
 			return readSplitStep{nextIdx: next, heredocs: heredocs, orTrue: true, didFlush: true, ok: true, prevLogical: ';'}

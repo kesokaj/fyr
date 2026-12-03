@@ -81,10 +81,10 @@ func scanBraceParamDepth(cmd string, pos, depth int, inDoubleQuote bool) (int, b
 
 func stepDQBraceEscape(cmd string, i int) (int, bool) {
 	if next, ok := SkipLineContinuation(cmd, i); ok {
-		return next, true
+		return next, next-i == 1
 	}
 	if i+1 < len(cmd) {
-		return i + 1, true
+		return i + 1, cmd[i+1] != 0
 	}
 	return i, false
 }
