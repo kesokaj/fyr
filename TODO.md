@@ -26,6 +26,7 @@ Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] PreToolUse KICKOFF_GUARD and COORDINATOR_GUARD false denials on interactive resumed planning (PROPOSAL-2026-12-03-1806-dream-project-pretooluse-kickoff-guard-and-coord)
 - 2026-12-03 · [project/memory] HookInput stdin JSON uses camelCase keys and stdin agent identifier (PROPOSAL-2026-12-03-1702-dream-project-hookinput-stdin-json-uses-camelcas)
 - 2026-12-03 · [project/memory] Preserve isolate_git_config=False exclusively for fyr land in workflows/fyr_workflow_lib.py (PROPOSAL-2026-12-03-1610-dream-project-preserve-isolate-git-config-false)
 - 2026-12-03 · [project/memory] Record headless_env isolate_git_config=False exception for fyr land (PROPOSAL-2026-12-03-1503-dream-project-record-headless-env-isolate-git-co)
