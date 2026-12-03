@@ -85,7 +85,13 @@ func skipRawDBLeadingPrefix(s string, i int, allowCRLFCont bool) (int, bool) {
 		return 0, false
 	}
 	w := s[i:wEnd]
-	if isLeadingCommandKeyword(w) || w == "time" || w == "-p" || w == "--" {
+	if isLeadingCommandKeyword(w) || w == "time" {
+		return wEnd, true
+	}
+	if w == "-p" || w == "--" {
+		if next, ok := skipRawDBOptionalParens(s, wEnd, allowCRLFCont); ok {
+			return next, true
+		}
 		return wEnd, true
 	}
 	if w == "coproc" {
@@ -182,7 +188,13 @@ func stepRawFuncHeaderWord(rawSeg string, i int, allowCRLFCont bool) (int, strin
 		return 0, "", true
 	}
 	w := rawSeg[i:wEnd]
-	if isLeadingCommandKeyword(w) || w == "time" || w == "-p" || w == "--" {
+	if isLeadingCommandKeyword(w) || w == "time" {
+		return wEnd, "", false
+	}
+	if w == "-p" || w == "--" {
+		if next, ok := skipRawDBOptionalParens(rawSeg, wEnd, allowCRLFCont); ok {
+			return next, strings.TrimSpace(rawSeg[next:]), true
+		}
 		return wEnd, "", false
 	}
 	if w == "coproc" {
@@ -204,7 +216,7 @@ func stepRawFuncHeaderWord(rawSeg string, i int, allowCRLFCont bool) (int, strin
 }
 
 func isRawFuncNameWord(w string) bool {
-	return w != "" && w[0] != '-' && strings.IndexByte(w, '=') < 0
+	return w != "" && strings.IndexByte(w, '=') < 0
 }
 
 func scanRawDBKeywordWord(s string, i int) int {
@@ -222,6 +234,12 @@ func skipRawDBFuncAfterKeyword(s string, pos int, allowCRLFCont bool) (int, bool
 	}
 	if next, ok := skipRawDBOptionalParens(s, wEnd, allowCRLFCont); ok {
 		return next, true
+	}
+	if s[i:wEnd] == "--" {
+		after := skipRawCompoundPrefixSpace(s, wEnd, allowCRLFCont)
+		if !startsRawCompoundCommand(s, after, allowCRLFCont) {
+			return 0, false
+		}
 	}
 	return wEnd, true
 }
@@ -340,4 +358,170 @@ func hasDBArithOp(toks []string, allowCRLFCont bool) bool {
 		}
 	}
 	return false
+}
+
+func hasDynamicVarNameBuiltin(cmd string, args []string, argsExp []tokenExpandInfo) bool {
+	if len(args) == 0 || len(argsExp) == 0 {
+		return false
+	}
+	switch cmd {
+	case "[[", "test", "[":
+		return hasDynamicTestMinusV(args, argsExp)
+	case "printf":
+		return hasDynamicPrintfVarTarget(args, argsExp)
+	case "read":
+		return hasDynamicReadTarget(args, argsExp)
+	case "mapfile", "readarray":
+		return hasDynamicMapfileTarget(args, argsExp)
+	case "unset":
+		return hasDynamicUnsetTarget(args, argsExp)
+	case "declare", "typeset", "local", "export", "readonly":
+		return hasDynamicDeclareLHS(args, argsExp)
+	default:
+		return false
+	}
+}
+
+func hasDynamicTestMinusV(args []string, argsExp []tokenExpandInfo) bool {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-v" && expandAt(argsExp, i+1).hasAny() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDynamicPrintfVarTarget(args []string, argsExp []tokenExpandInfo) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if a == "-v" && i+1 < len(args) {
+			if expandAt(argsExp, i+1).hasAny() {
+				return true
+			}
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "-v") && len(a) > 2 && expandAt(argsExp, i).hasAny() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDynamicReadTarget(args []string, argsExp []tokenExpandInfo) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
+			break
+		}
+		nextI, dyn := stepReadFlagArg(args, argsExp, i)
+		if dyn {
+			return true
+		}
+		i = nextI
+	}
+	return hasAnyExpand(tailExpand(argsExp, len(args), len(args)-i))
+}
+
+func stepReadFlagArg(args []string, argsExp []tokenExpandInfo, i int) (int, bool) {
+	a := args[i]
+	hitA, skipVal := scanGitShortCluster(a[1:], "a", "dinNptu", "")
+	if !hitA {
+		if skipVal {
+			return i + 1, false
+		}
+		return i, false
+	}
+	if strings.HasSuffix(a, "a") && i+1 < len(args) {
+		return i + 1, expandAt(argsExp, i+1).hasAny()
+	}
+	return i, expandAt(argsExp, i).hasAny()
+}
+
+func hasDynamicMapfileTarget(args []string, argsExp []tokenExpandInfo) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
+			break
+		}
+		if _, skipVal := scanGitShortCluster(a[1:], "", "dnOsuCc", ""); skipVal {
+			i++
+		}
+	}
+	return hasAnyExpand(tailExpand(argsExp, len(args), len(args)-i))
+}
+
+func hasDynamicUnsetTarget(args []string, argsExp []tokenExpandInfo) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
+			break
+		}
+	}
+	return hasAnyExpand(tailExpand(argsExp, len(args), len(args)-i))
+}
+
+func hasDynamicDeclareLHS(args []string, argsExp []tokenExpandInfo) bool {
+	pastFlags, parenDepth := false, 0
+	for i, a := range args {
+		if parenDepth > 0 {
+			parenDepth = advanceDeclareParenDepth(a, parenDepth)
+			continue
+		}
+		if !pastFlags && isDeclareOptionToken(a) {
+			pastFlags = a == "--"
+			continue
+		}
+		pastFlags = true
+		if hasExpandBeforeByte(a, expandAt(argsExp, i).firstExp, 0) {
+			return true
+		}
+		parenDepth = startDeclareCompoundParenDepth(a)
+	}
+	return false
+}
+
+func isDeclareOptionToken(a string) bool {
+	return a == "--" || (len(a) > 1 && (a[0] == '-' || a[0] == '+') && strings.IndexByte(a, '=') < 0)
+}
+
+func advanceDeclareParenDepth(tok string, depth int) int {
+	nextDepth, _, closed := scanTokenParenClose(tok, 0, depth)
+	if closed {
+		return 0
+	}
+	return nextDepth
+}
+
+func startDeclareCompoundParenDepth(tok string) int {
+	if !isCompoundArrayAssignStart(tok) {
+		return 0
+	}
+	openPos := strings.IndexByte(tok, '(')
+	if openPos < 0 {
+		return 0
+	}
+	nextDepth, _, closed := scanTokenParenClose(tok, openPos+1, 1)
+	if closed {
+		return 0
+	}
+	return nextDepth
 }

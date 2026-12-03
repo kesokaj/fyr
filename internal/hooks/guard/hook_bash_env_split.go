@@ -267,41 +267,51 @@ func finishEnvSplitExpand(raw string, rawExp tokenExpandInfo, origToks []string,
 	return outToks, outExp, true, false
 }
 
-func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool) {
+type envUnwrapResult struct {
+	toks              []string
+	tokExp            []tokenExpandInfo
+	sawEnvSplit       bool
+	stepLimitExceeded bool
+	unparsed          bool
+}
+
+func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) envUnwrapResult {
 	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
+	sawSplit := false
 	for steps := 0; len(toks) > 0; steps++ {
 		if steps >= limit {
-			return toks, tokExp, true
+			return envUnwrapResult{toks: toks, tokExp: tokExp, sawEnvSplit: sawSplit, stepLimitExceeded: true, unparsed: true}
 		}
-		next, nextExp, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		next, nextExp, stepSplit, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		sawSplit = sawSplit || stepSplit
 		if done || unparsed {
-			return next, nextExp, unparsed
+			return envUnwrapResult{toks: next, tokExp: nextExp, sawEnvSplit: sawSplit, unparsed: unparsed}
 		}
 		toks, tokExp = next, nextExp
 	}
-	return nil, nil, false
+	return envUnwrapResult{sawEnvSplit: sawSplit}
 }
 
-func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool) {
+func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool, bool) {
 	next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
 	if unparsed {
-		return toks, tokExp, true, true
+		return toks, tokExp, false, true, true
 	}
 	if skipped {
-		return next, tailExpand(tokExp, len(toks), len(next)), false, false
+		return next, tailExpand(tokExp, len(toks), len(next)), false, false, false
 	}
 	if toks[0] == "--" {
 		if relayHasAnyExp(expandAt(tokExp, 0)) {
-			return toks, tokExp, true, true
+			return toks, tokExp, false, true, true
 		}
 		rem := toks[1:]
-		return rem, tailExpand(tokExp, len(toks), len(rem)), true, false
+		return rem, tailExpand(tokExp, len(toks), len(rem)), false, true, false
 	}
-	rem, remExp, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks, tokExp)
+	rem, remExp, sawSplit, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks, tokExp)
 	if stepUnparsed {
-		return toks, tokExp, true, true
+		return toks, tokExp, sawSplit, true, true
 	}
-	return rem, remExp, !consumed, false
+	return rem, remExp, sawSplit, !consumed, false
 }
 
 func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) {
@@ -312,30 +322,32 @@ func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) 
 	return next, skipped, unparsed
 }
 
-func stepEnvOrExecToken(kind string, toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+func stepEnvOrExecToken(kind string, toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool, bool) {
 	a, aExp := toks[0], expandAt(tokExp, 0)
 	if kind == "env" {
 		return stepEnvToken(toks, tokExp)
 	}
 	if kind == "exec" {
-		return stepExecToken(toks, tokExp, a, aExp)
+		rem, remExp, consumed, unparsed := stepExecToken(toks, tokExp, a, aExp)
+		return rem, remExp, false, consumed, unparsed
 	}
 	if isGuardEnvAssignToken(a) {
-		return stepEnvAssignToken(toks, tokExp, a, aExp)
+		rem, remExp, consumed, unparsed := stepEnvAssignToken(toks, tokExp, a, aExp)
+		return rem, remExp, false, consumed, unparsed
 	}
 	if isIgnoredEnvExecFlag(kind, a) || (kind == "command" && len(a) > 1 && a[0] == '-' && strings.TrimLeft(a[1:], "p") == "") {
 		if IsRelaySession() && aExp.hasAny() {
-			return toks, tokExp, false, true
+			return toks, tokExp, false, false, true
 		}
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, true, false
 	}
 	if strings.HasPrefix(a, "-") && a != "-" {
 		if IsRelaySession() {
-			return toks, tokExp, false, true
+			return toks, tokExp, false, false, true
 		}
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, true, false
 	}
-	return toks, tokExp, false, false
+	return toks, tokExp, false, false, false
 }
 
 func stepExecToken(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
@@ -367,30 +379,31 @@ func stepEnvAssignToken(toks []string, tokExp []tokenExpandInfo, a string, aExp 
 	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 }
 
-func stepEnvToken(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+func stepEnvToken(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool, bool) {
 	a, aExp := toks[0], expandAt(tokExp, 0)
 	if isGuardEnvAssignToken(a) {
-		return stepEnvAssignToken(toks, tokExp, a, aExp)
+		rem, remExp, consumed, unparsed := stepEnvAssignToken(toks, tokExp, a, aExp)
+		return rem, remExp, false, consumed, unparsed
 	}
 	if expanded, expandedExp, ok, unparsed := expandEnvSplitArg(toks, tokExp); ok {
-		return expanded, expandedExp, !unparsed, unparsed
+		return expanded, expandedExp, true, !unparsed, unparsed
 	}
 	if a == "-S" {
-		return toks, tokExp, false, true
+		return toks, tokExp, true, false, true
 	}
 	if next, nextExp, ok, unparsed := stepEnvLongOpt(toks, tokExp, a, aExp); ok || unparsed {
-		return next, nextExp, !unparsed, unparsed
+		return next, nextExp, false, !unparsed, unparsed
 	}
-	if next, nextExp, ok, unparsed := stepEnvShortCluster(toks, tokExp); ok || unparsed {
-		return next, nextExp, !unparsed, unparsed
+	if next, nextExp, sawSplit, ok, unparsed := stepEnvShortCluster(toks, tokExp); ok || unparsed {
+		return next, nextExp, sawSplit, !unparsed, unparsed
 	}
 	if strings.HasPrefix(a, "-") {
 		if IsRelaySession() {
-			return toks, tokExp, false, true
+			return toks, tokExp, false, false, true
 		}
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, true, false
 	}
-	return toks, tokExp, false, false
+	return toks, tokExp, false, false, false
 }
 
 func stepEnvLongOpt(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
@@ -430,16 +443,16 @@ func consumeEnvLongValOpt(toks []string, tokExp []tokenExpandInfo, a string, aEx
 	return toks[2:], tailExpand(tokExp, len(toks), len(toks)-2), true, false
 }
 
-func stepEnvShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+func stepEnvShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool, bool) {
 	a, aExp := toks[0], expandAt(tokExp, 0)
 	if a == "-" {
 		if IsRelaySession() && aExp.hasAny() {
-			return toks, tokExp, false, true
+			return toks, tokExp, false, false, true
 		}
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, true, false
 	}
 	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
-		return nil, nil, false, false
+		return nil, nil, false, false, false
 	}
 	cl := a[1:]
 	for j := 0; j < len(cl); j++ {
@@ -447,20 +460,22 @@ func stepEnvShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, []t
 		case 'i', '0', 'v':
 			continue
 		case 'u', 'C', 'a':
-			return consumeShortFlagArgChecked(cl[j+1:], j+1, toks, tokExp, aExp)
+			rem, remExp, ok, unparsed := consumeShortFlagArgChecked(cl[j+1:], j+1, toks, tokExp, aExp)
+			return rem, remExp, false, ok, unparsed
 		case 'S':
 			if IsRelaySession() && aExp.hasAny() && aExp.firstExp <= j+1 {
-				return toks, tokExp, false, true
+				return toks, tokExp, true, false, true
 			}
-			return expandShortSplitCluster(cl[j+1:], toks, tokExp)
+			rem, remExp, ok, unparsed := expandShortSplitCluster(cl[j+1:], toks, tokExp)
+			return rem, remExp, true, ok, unparsed
 		default:
-			return nil, nil, false, false
+			return nil, nil, false, false, false
 		}
 	}
 	if IsRelaySession() && aExp.hasAny() {
-		return toks, tokExp, false, true
+		return toks, tokExp, false, false, true
 	}
-	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, true, false
 }
 
 func consumeShortFlagArgChecked(tail string, flagEnd int, toks []string, tokExp []tokenExpandInfo, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {

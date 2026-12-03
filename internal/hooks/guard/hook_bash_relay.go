@@ -116,13 +116,13 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
+func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs, inDB bool, depth int, chainSep string, allowCRLFCont bool, braceOv braceOverflowInfo) (string, bool, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false, false
 	}
 	ur := unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont)
-	if ur.unparsed {
-		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false, false
+	if reason, stop := checkShellUnwrapStatus(ur); stop {
+		return reason, false, false
 	}
 	assignReason, assignGuard := inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
 	if assignReason != "" {
@@ -133,7 +133,7 @@ func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, pre
 		return reason, assignGuard || expGuard, false
 	}
 	if ur.cmd == "" {
-		return "", assignGuard, false
+		return nonRelayBraceOverflowReason(ur, braceOv), assignGuard, false
 	}
 	if ur.cmdExp.hasAny() && !(inDB && isDoubleBracketBinaryLHS(ur.cmdExp, ur.rest, ur.stripRedirs)) {
 		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
@@ -141,7 +141,30 @@ func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, pre
 		}
 	}
 	reason, guardPrompt := inspectUnwrappedCommandMode(ur, toks, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep, allowCRLFCont)
+	if reason == "" {
+		reason = nonRelayBraceOverflowReason(ur, braceOv)
+	}
 	return reason, assignGuard || guardPrompt, ur.opensDoubleBracket
+}
+
+func checkShellUnwrapStatus(ur unwrapResult) (string, bool) {
+	if ur.stepLimitExceeded {
+		if reason := relayFailClosed("[RELAY_GUARD] shell wrapper unwrap limit exceeded during fyr relay session (fail-closed)"); reason != "" {
+			return reason, true
+		}
+		return "[BASH_GUARD] [GIT_SAFETY]/[INTERACTIVE_STDIN] shell wrapper unwrap limit exceeded (fail-closed)", true
+	}
+	if ur.unparsed {
+		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), true
+	}
+	return "", false
+}
+
+func nonRelayBraceOverflowReason(ur unwrapResult, braceOv braceOverflowInfo) string {
+	if IsRelaySession() {
+		return ""
+	}
+	return checkNonRelayBraceOverflow(ur, braceOv)
 }
 
 func inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
@@ -174,7 +197,7 @@ func inspectSudoInvocation(rest []string, restExp []tokenExpandInfo, exportedPro
 		return inspectSudoShellMode(subToks, subExp, depth, chainSep)
 	}
 	if len(subToks) > 0 {
-		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, false, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, false, depth+1, chainSep, allowCRLFCont, braceOverflowInfo{})
 		return reason, needGuard
 	}
 	return "", false
@@ -225,7 +248,7 @@ func inspectXargsInvocation(rest []string, restExp []tokenExpandInfo, exportedPr
 		return reason, false, true
 	}
 	if len(subToks) > 0 {
-		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, false, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, false, depth+1, chainSep, allowCRLFCont, braceOverflowInfo{})
 		return reason, needGuard, true
 	}
 	return "", false, false

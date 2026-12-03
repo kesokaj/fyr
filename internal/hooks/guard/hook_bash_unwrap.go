@@ -13,24 +13,34 @@ type unwrapResult struct {
 	rest               []string
 	restExp            []tokenExpandInfo
 	exportArgs         []string
+	exportArgsExp      []tokenExpandInfo
 	assignToks         []string
+	braceOv            braceOverflowInfo
 	stripRedirs        bool
 	opensDoubleBracket bool
+	sawWrapper         bool
+	sawEnvSplit        bool
+	stepLimitExceeded  bool
 	unparsed           bool
 }
 
 type unwrapState struct {
-	toks           []string
-	tokExp         []tokenExpandInfo
-	rawSeg         string
-	origRawSeg     string
-	exportArgs     []string
-	assignToks     []string
-	skippedAssigns int
-	stripRedirs    bool
-	allowCRLFCont  bool
-	disallowDB     bool
-	sawFuncHeader  bool
+	toks              []string
+	tokExp            []tokenExpandInfo
+	rawSeg            string
+	origRawSeg        string
+	exportArgs        []string
+	exportArgsExp     []tokenExpandInfo
+	assignToks        []string
+	braceOv           braceOverflowInfo
+	skippedAssigns    int
+	stripRedirs       bool
+	allowCRLFCont     bool
+	disallowDB        bool
+	sawFuncHeader     bool
+	sawWrapper        bool
+	sawEnvSplit       bool
+	stepLimitExceeded bool
 }
 
 func (st *unwrapState) shiftBy(n int) {
@@ -56,15 +66,16 @@ func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg st
 	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
 	for steps := 0; len(st.toks) > 0 && steps < limit; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
-		if unparsed {
-			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
+		if st.stepLimitExceeded || unparsed {
+			return unwrapResult{cmdExp: noExpand(), braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, stepLimitExceeded: st.stepLimitExceeded, unparsed: true}
 		}
 		if done {
 			opensDB := cmd == "[[" && !st.disallowDB && st.opensUnclosedDoubleBracket()
-			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, assignToks: st.assignToks, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB}
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, exportArgsExp: st.exportArgsExp, assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit}
 		}
 	}
-	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
+	stepExceeded := len(st.toks) > 0
+	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, stepLimitExceeded: stepExceeded, unparsed: stepExceeded}
 }
 
 func (st *unwrapState) dbRawSeg() string {
@@ -138,12 +149,13 @@ func (st *unwrapState) stepLeadingAssign(t string) (bool, bool) {
 }
 
 func (st *unwrapState) consumeExportBuiltin() (string, tokenExpandInfo, bool, bool) {
+	argsExp := tailExpand(st.tokExp, len(st.toks), len(st.toks)-1)
 	if IsRelaySession() {
-		if expandAt(st.tokExp, 0).hasAny() || hasUnsafeRelayExportArg(st.toks[1:], tailExpand(st.tokExp, len(st.toks), len(st.toks)-1)) {
+		if expandAt(st.tokExp, 0).hasAny() || hasUnsafeRelayExportArg(st.toks[1:], argsExp) {
 			return "", noExpand(), false, true
 		}
 	}
-	st.exportArgs = st.toks[1:]
+	st.exportArgs, st.exportArgsExp = st.toks[1:], argsExp
 	st.toks, st.tokExp = nil, nil
 	return "", noExpand(), true, false
 }
@@ -183,15 +195,19 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 		return base, cmdExp, true, false
 	}
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
-		rem, remExp, unparsed := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
-		st.toks, st.tokExp = rem, remExp
+		res := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
+		st.toks, st.tokExp = res.toks, res.tokExp
+		st.sawWrapper = true
+		st.sawEnvSplit = st.sawEnvSplit || res.sawEnvSplit
+		st.stepLimitExceeded = st.stepLimitExceeded || res.stepLimitExceeded
 		if base != "time" {
 			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
 		}
-		return "", noExpand(), false, unparsed
+		return "", noExpand(), false, res.unparsed
 	}
 	if rem, remExp, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, restExp, st.stripRedirs); ok || unparsed {
 		st.toks, st.tokExp = rem, remExp
+		st.sawWrapper = true
 		st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
 		return "", noExpand(), false, unparsed
 	}
@@ -256,6 +272,7 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		return true, false
 	case t == "builtin":
 		rem, unparsed := unwrapGuardBuiltinTokens(st.toks[1:], tailExpand(st.tokExp, len(st.toks), len(st.toks)-1))
+		st.sawWrapper = true
 		if !unparsed {
 			st.shiftToTail(rem)
 			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
@@ -263,6 +280,7 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		return true, unparsed
 	case t == "coproc":
 		rem, unparsed := unwrapCoprocTokens(st.toks[1:])
+		st.sawWrapper = true
 		if !unparsed {
 			st.shiftToTail(rem)
 			st.rawSeg = advanceRawPastCoproc(st.rawSeg, st.allowCRLFCont)
@@ -270,7 +288,8 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		}
 		return true, unparsed
 	case t == "case":
-		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokensMode(st.toks[1:], st.dbRawSeg(), st.allowCRLFCont)
+		rem, remExp, nextRaw, unparsed, caseStrip, caseOv := unwrapCaseHeaderTokensMode(st.toks[1:], st.dbRawSeg(), st.allowCRLFCont)
+		st.braceOv = mergeBraceOverflow(st.braceOv, caseOv)
 		if !unparsed {
 			st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, nextRaw, 0
 			st.stripRedirs = st.stripRedirs || caseStrip
@@ -349,20 +368,27 @@ func unwrapCoprocTokens(rest []string) ([]string, bool) {
 
 func unwrapFunctionHeaderTokens(t string, toks []string) ([]string, bool, bool) {
 	if t == "function" {
-		if len(toks) < 2 || strings.HasPrefix(toks[1], "-") {
+		if len(toks) < 2 || toks[1] == "" {
+			return nil, false, true
+		}
+		if toks[1] == "--" && !hasFuncBodyAfterDashDash(toks[2:]) {
 			return nil, false, true
 		}
 		rem, unparsed := stripFuncParensAfterName(toks[1], toks[2:])
 		return rem, true, unparsed
-	}
-	if strings.HasPrefix(t, "-") {
-		return nil, false, false
 	}
 	if rem, ok := unwrapAttachedFuncHeader(t, toks[1:]); ok {
 		return rem, true, false
 	}
 	rem, ok := unwrapSpacedFuncHeader(t, toks)
 	return rem, ok, false
+}
+
+func hasFuncBodyAfterDashDash(rem []string) bool {
+	if len(rem) == 0 {
+		return false
+	}
+	return strings.HasPrefix(rem[0], "()") || rem[0] == "(" || startsCompoundCommand(rem[0])
 }
 
 func unwrapAttachedFuncHeader(t string, rest []string) ([]string, bool) {

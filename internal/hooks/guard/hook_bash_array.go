@@ -107,8 +107,9 @@ func (st *unwrapState) unwrapRawCompoundArrayPrefix() (bool, bool, bool) {
 		st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = nil, nil, "", 0
 		return true, false, false
 	}
-	rem, remExp, _, rUnparsed, tailStrip := tokenizeSegmentForGuardWithExpMode(tail, st.allowCRLFCont)
+	rem, remExp, _, rUnparsed, tailStrip, tailOv := tokenizeSegmentForGuardDetailedMode(tail, st.allowCRLFCont)
 	st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, tail, 0
+	st.braceOv = mergeBraceOverflow(st.braceOv, tailOv)
 	st.stripRedirs = st.stripRedirs || tailStrip
 	return true, rUnparsed && IsRelaySession(), false
 }
@@ -361,16 +362,119 @@ func (st *unwrapState) recordCompoundArrayElements(elems []string) {
 			continue
 		}
 		if key, val, ok := splitCompoundElementKeyVal(elem); ok {
-			if key != "" && (strings.IndexByte(key, '[') >= 0 || hasSubscriptExpansionSigil(key)) {
-				st.assignToks = append(st.assignToks, "_=["+key+"]")
-			}
-			if val != "" {
-				st.assignToks = append(st.assignToks, "_="+val)
-			}
+			st.recordCompoundKeyVal(key, val)
 			continue
 		}
 		st.assignToks = append(st.assignToks, "_="+elem)
 	}
+}
+
+func (st *unwrapState) recordCompoundKeyVal(key, val string) {
+	if key != "" {
+		st.assignToks = append(st.assignToks, "["+key+"]=")
+		if strings.IndexByte(key, '[') >= 0 || hasSubscriptExpansionSigil(key) {
+			st.assignToks = append(st.assignToks, "_=["+key+"]")
+		}
+	}
+	if val != "" {
+		st.assignToks = append(st.assignToks, "_="+val)
+	}
+}
+
+func hasDeclareShortFlag(args []string, flag rune) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if len(a) > 1 && a[0] == '-' && strings.IndexByte(a, '=') < 0 && strings.ContainsRune(a[1:], flag) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectDeclareCompoundElems(args []string) ([]string, []string) {
+	var elems, scalars []string
+	depth := 0
+	for _, tok := range args {
+		if depth > 0 {
+			elems, depth = stepDeclareCompoundElem(elems, tok, depth)
+			continue
+		}
+		if strings.HasPrefix(tok, "-") && strings.IndexByte(tok, '=') < 0 {
+			continue
+		}
+		if isCompoundArrayAssignStart(tok) {
+			elems, depth = startDeclareCompoundElem(elems, tok)
+			continue
+		}
+		scalars = appendDeclareScalarOperand(scalars, tok)
+	}
+	return elems, scalars
+}
+
+func stepDeclareCompoundElem(elems []string, tok string, depth int) ([]string, int) {
+	nextDepth, closePos, closed := scanTokenParenClose(tok, 0, depth)
+	if closed {
+		if tail := tok[:closePos]; tail != "" {
+			elems = append(elems, tail)
+		}
+		return elems, 0
+	}
+	if tok != "" {
+		elems = append(elems, tok)
+	}
+	return elems, nextDepth
+}
+
+func startDeclareCompoundElem(elems []string, tok string) ([]string, int) {
+	openPos := strings.IndexByte(tok, '(')
+	nextDepth, closePos, closed := scanTokenParenClose(tok, openPos+1, 1)
+	if closed {
+		if inner := tok[openPos+1 : closePos]; inner != "" {
+			elems = append(elems, inner)
+		}
+		return elems, 0
+	}
+	if head := tok[openPos+1:]; head != "" {
+		elems = append(elems, head)
+	}
+	return elems, nextDepth
+}
+
+func appendDeclareScalarOperand(scalars []string, tok string) []string {
+	if rhs, ok := splitAssignRHS(tok); ok && rhs != "" {
+		return append(scalars, rhs)
+	}
+	if strings.ContainsAny(tok, "$`") {
+		return append(scalars, tok)
+	}
+	return scalars
+}
+
+func hasDeclareCompoundSubscriptVar(args []string, allowCRLFCont bool) bool {
+	elems, _ := collectDeclareCompoundElems(args)
+	for _, elem := range elems {
+		if key, _, ok := splitCompoundElementKeyVal(elem); ok && isArithSubscriptExpr(key, allowCRLFCont) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendDeclareOperands(dst, args []string) []string {
+	elems, scalars := collectDeclareCompoundElems(args)
+	dst = append(dst, scalars...)
+	for _, elem := range elems {
+		if _, val, ok := splitCompoundElementKeyVal(elem); ok {
+			if val != "" {
+				dst = append(dst, val)
+			}
+			continue
+		}
+		dst = append(dst, elem)
+	}
+	return dst
 }
 
 func splitCompoundElementKeyVal(elem string) (string, string, bool) {

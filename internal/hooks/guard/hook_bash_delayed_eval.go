@@ -6,6 +6,8 @@ import (
 	"github.com/kesokaj/fyr/internal/readledger"
 )
 
+const maxDelayedEvalSubCmds = 256
+
 type delayedEvalTriggers struct {
 	hasArithVar    bool
 	hasIntAttr     bool
@@ -17,31 +19,44 @@ func (t delayedEvalTriggers) any() bool {
 }
 
 type delayedEvalCollector struct {
-	triggers      delayedEvalTriggers
-	rawOperands   []string
-	pipeOperands  []string
-	hasPipeRead   bool
-	subCmds       []string
-	allowCRLFCont bool
+	triggers        delayedEvalTriggers
+	rawOperands     []string
+	pipeOperands    []string
+	hasPipeRead     bool
+	hasPrintfVarFmt bool
+	subCapExceeded  bool
+	subCmds         []string
+	seenSubCmds     map[string]struct{}
+	allowCRLFCont   bool
 }
 
 // inspectDelayedEvalMode catches indirect or delayed Bash evaluations across a
-// command tree: declare/typeset/local -i, (( ... )), $(( ... )), $[ ... ], let,
-// ${arr[expr]}, arr[expr]=, ${var:expr}, [[ ... -eq/-ne/-lt/-le/-gt/-ge ... ]],
-// and ${var@P} paired with variable bindings (assignments, for/select, printf -v,
-// set --, herestrings, and piped read/mapfile/readarray).
+// command tree: declare/typeset/local -i/-n, (( ... )), $(( ... )), $[ ... ], let,
+// ${arr[expr]}, arr[expr]=, a=([expr]=), ${var:expr}, ${!var}, dynamic-name
+// subscript builtins, [[ ... -eq/-ne/-lt/-le/-gt/-ge ... ]], and ${var@P}
+// paired with variable bindings (assignments, compound arrays, for/select,
+// printf -v, set --, herestrings, heredocs, and piped/procsub read/mapfile).
 func inspectDelayedEvalMode(cmd string, segs []ShellSegment, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	c := delayedEvalCollector{allowCRLFCont: allowCRLFCont}
 	c.scanSyntax(cmd, 0)
-	if !c.triggers.any() && !strings.ContainsAny(cmd, "$`\\") {
+	if !c.triggers.any() && !c.subCapExceeded && !strings.ContainsAny(cmd, "$`\\") {
 		return "", false
 	}
-	c.collectTree(segs)
+	c.collectTree(cmd, segs)
+	if c.subCapExceeded {
+		if IsRelaySession() {
+			return "[RELAY_GUARD] delayed evaluation subshell cap exceeded during fyr relay session (fail-closed)", false
+		}
+		c.triggers.hasArithVar = true
+	}
 	if !c.triggers.any() {
 		return "", false
 	}
 	if c.triggers.hasPromptXform && IsRelaySession() {
 		return "[RELAY_GUARD] prompt transformation (@P) denied during fyr relay session (fail-closed)", false
+	}
+	if IsRelaySession() && c.hasPrintfVarFmt && c.hasAnyPrintfTriggerOperand() {
+		return "[RELAY_GUARD] formatted printf -v paired with delayed evaluation denied during fyr relay session (fail-closed)", false
 	}
 	rhsList := c.filteredOperands()
 	if len(rhsList) == 0 {
@@ -50,9 +65,9 @@ func inspectDelayedEvalMode(cmd string, segs []ShellSegment, depth int, inherite
 	return inspectDelayedEvalRHSList(rhsList, c.triggers, depth, inheritedSep, exportedPrompt, allowCRLFCont)
 }
 
-func (c *delayedEvalCollector) collectTree(segs []ShellSegment) {
+func (c *delayedEvalCollector) collectTree(cmd string, segs []ShellSegment) {
 	c.collectSegments(segs)
-	for i := 0; i < len(c.subCmds) && i < maxGuardBraceDepth*4; i++ {
+	for i := 0; i < len(c.subCmds); i++ {
 		var subSegs []ShellSegment
 		if c.allowCRLFCont {
 			subSegs, _ = SplitShellSegmentsDetailed(c.subCmds[i])
@@ -61,6 +76,34 @@ func (c *delayedEvalCollector) collectTree(segs []ShellSegment) {
 		}
 		c.collectSegments(subSegs)
 	}
+	if c.hasPipeRead {
+		c.collectAllHeredocs(cmd)
+	}
+}
+
+func (c *delayedEvalCollector) collectAllHeredocs(cmd string) {
+	c.pipeOperands = append(c.pipeOperands, extractAllHeredocBodies(cmd, c.allowCRLFCont)...)
+	for _, sub := range c.subCmds {
+		if strings.Contains(sub, "<<") {
+			c.pipeOperands = append(c.pipeOperands, extractAllHeredocBodies(sub, c.allowCRLFCont)...)
+		}
+	}
+}
+
+func (c *delayedEvalCollector) hasAnyPrintfTriggerOperand() bool {
+	for _, op := range c.rawOperands {
+		if strings.ContainsAny(op, "$`[\\") {
+			return true
+		}
+	}
+	if c.hasPipeRead {
+		for _, op := range c.pipeOperands {
+			if strings.ContainsAny(op, "$`[\\") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (c *delayedEvalCollector) filteredOperands() []string {
@@ -94,7 +137,7 @@ func (c *delayedEvalCollector) collectSegments(segs []ShellSegment) {
 			continue
 		}
 		ur := unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, c.allowCRLFCont)
-		c.recordSegmentTriggers(ur, toks, inDB)
+		c.recordSegmentTriggers(ur, toks, tokExp, inDB)
 		isPiped := i+1 < len(segs) && (segs[i+1].PrevSep == "|" || segs[i+1].PrevSep == "|&")
 		afterFor = c.collectSegmentOperands(ur, afterFor, isPiped)
 		if inDB {
@@ -105,23 +148,34 @@ func (c *delayedEvalCollector) collectSegments(segs []ShellSegment) {
 	}
 }
 
-func (c *delayedEvalCollector) recordSegmentTriggers(ur unwrapResult, toks []string, inDB bool) {
+func (c *delayedEvalCollector) recordSegmentTriggers(ur unwrapResult, toks []string, tokExp []tokenExpandInfo, inDB bool) {
 	if hasAssignSubscriptVar(ur.assignToks, c.allowCRLFCont) ||
 		hasBuiltinSubscriptVar(ur.cmd, ur.rest, c.allowCRLFCont) ||
-		(inDB && hasBuiltinSubscriptVar("[[", toks, c.allowCRLFCont)) {
+		(inDB && hasBuiltinSubscriptVar("[[", toks, c.allowCRLFCont)) ||
+		hasDynamicVarNameBuiltin(ur.cmd, ur.rest, ur.restExp) ||
+		(inDB && hasDynamicVarNameBuiltin("[[", toks, tokExp)) ||
+		(len(ur.exportArgs) > 0 && hasDynamicVarNameBuiltin("export", ur.exportArgs, ur.exportArgsExp)) {
 		c.triggers.hasArithVar = true
 	}
 	if (ur.cmd == "[[" && hasDBArithOp(ur.rest, c.allowCRLFCont)) || (inDB && hasDBArithOp(toks, c.allowCRLFCont)) {
 		c.triggers.hasArithVar = true
 	}
+	c.recordBuiltinTriggers(ur)
+}
+
+func (c *delayedEvalCollector) recordBuiltinTriggers(ur unwrapResult) {
 	switch ur.cmd {
 	case "let":
 		c.triggers.hasArithVar = true
 	case "declare", "typeset", "local":
-		if hasIntDeclareFlag(ur.rest) {
+		if hasDeclareShortFlag(ur.rest, 'i') {
 			c.triggers.hasIntAttr = true
 		}
-		if hasAssignSubscriptVar(ur.rest, c.allowCRLFCont) {
+		if hasDeclareShortFlag(ur.rest, 'n') || hasAssignSubscriptVar(ur.rest, c.allowCRLFCont) || hasDeclareCompoundSubscriptVar(ur.rest, c.allowCRLFCont) {
+			c.triggers.hasArithVar = true
+		}
+	case "readonly":
+		if hasAssignSubscriptVar(ur.rest, c.allowCRLFCont) || hasDeclareCompoundSubscriptVar(ur.rest, c.allowCRLFCont) {
 			c.triggers.hasArithVar = true
 		}
 	case "read", "mapfile", "readarray":
@@ -132,15 +186,10 @@ func (c *delayedEvalCollector) recordSegmentTriggers(ur unwrapResult, toks []str
 func (c *delayedEvalCollector) collectSegmentOperands(ur unwrapResult, afterFor, isPiped bool) bool {
 	c.rawOperands = appendSplitAssignRHS(c.rawOperands, ur.assignToks)
 	c.rawOperands = appendSplitAssignRHS(c.rawOperands, ur.exportArgs)
-	if isPiped && len(ur.rest) > 0 {
-		c.pipeOperands = append(c.pipeOperands, ur.rest...)
-		if ur.cmd == "printf" {
-			c.pipeOperands = appendDecodedPrintfArgs(c.pipeOperands, ur.rest)
-		}
-	}
+	c.collectProducerOperands(ur, isPiped)
 	switch ur.cmd {
 	case "declare", "typeset", "local", "readonly":
-		c.rawOperands = appendSplitAssignRHS(c.rawOperands, ur.rest)
+		c.rawOperands = appendDeclareOperands(c.rawOperands, ur.rest)
 	case "for", "select":
 		if len(ur.rest) >= 3 && ur.rest[1] == "in" {
 			c.rawOperands = append(c.rawOperands, ur.rest[2:]...)
@@ -152,23 +201,45 @@ func (c *delayedEvalCollector) collectSegmentOperands(ur unwrapResult, afterFor,
 			c.rawOperands = append(c.rawOperands, ur.rest...)
 		}
 	case "printf":
-		c.rawOperands = appendPrintfVarOperands(c.rawOperands, ur.rest)
+		c.collectPrintfVarOperands(ur.rest)
 	case "set":
 		c.rawOperands = appendSetPositionalOperands(c.rawOperands, ur.rest)
 	}
 	return false
 }
 
-func hasIntDeclareFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if len(a) > 1 && a[0] == '-' && strings.IndexByte(a, '=') < 0 && strings.ContainsRune(a[1:], 'i') {
-			return true
-		}
+func (c *delayedEvalCollector) collectProducerOperands(ur unwrapResult, isPiped bool) {
+	if len(ur.rest) == 0 {
+		return
 	}
-	return false
+	if !isPiped && ur.cmd != "echo" && ur.cmd != "printf" && ur.cmd != "cat" {
+		return
+	}
+	if ur.cmd == "printf" {
+		if _, hasVar := extractPrintfVarVals(ur.rest); hasVar {
+			return
+		}
+		vals := stripPrintfLeadingDashDash(ur.rest)
+		c.pipeOperands = append(c.pipeOperands, vals...)
+		c.pipeOperands = appendDecodedPrintfArgs(c.pipeOperands, vals)
+		return
+	}
+	c.pipeOperands = append(c.pipeOperands, ur.rest...)
+	if ur.cmd == "echo" {
+		c.pipeOperands = appendDecodedEchoArgs(c.pipeOperands, ur.rest)
+	}
+}
+
+func (c *delayedEvalCollector) collectPrintfVarOperands(args []string) {
+	vals, hasVar := extractPrintfVarVals(args)
+	if !hasVar {
+		return
+	}
+	c.rawOperands = append(c.rawOperands, vals...)
+	c.rawOperands = appendDecodedPrintfArgs(c.rawOperands, vals)
+	if hasPrintfFormatOrEscape(vals) {
+		c.hasPrintfVarFmt = true
+	}
 }
 
 func appendSplitAssignRHS(dst, toks []string) []string {
@@ -181,33 +252,6 @@ func appendSplitAssignRHS(dst, toks []string) []string {
 		}
 	}
 	return dst
-}
-
-func appendPrintfVarOperands(dst, args []string) []string {
-	hasVarFlag := false
-	var vals []string
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			vals = append(vals, args[i+1:]...)
-			break
-		}
-		if a == "-v" && i+1 < len(args) {
-			hasVarFlag = true
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "-v") && len(a) > 2 {
-			hasVarFlag = true
-			continue
-		}
-		vals = append(vals, a)
-	}
-	if !hasVarFlag {
-		return dst
-	}
-	dst = append(dst, vals...)
-	return appendDecodedPrintfArgs(dst, vals)
 }
 
 func appendSetPositionalOperands(dst, args []string) []string {
@@ -406,6 +450,17 @@ func (c *delayedEvalCollector) scanBacktick(cmd string, i int, inDQ bool, depth 
 }
 
 func (c *delayedEvalCollector) recordSubCmd(sub string, depth int) {
+	if _, seen := c.seenSubCmds[sub]; seen {
+		return
+	}
+	if c.seenSubCmds == nil {
+		c.seenSubCmds = make(map[string]struct{}, 8)
+	}
+	c.seenSubCmds[sub] = struct{}{}
+	if len(c.subCmds) >= maxDelayedEvalSubCmds {
+		c.subCapExceeded = true
+		return
+	}
 	c.subCmds = append(c.subCmds, sub)
 	c.scanSyntax(sub, depth+1)
 }
@@ -457,6 +512,9 @@ func (c *delayedEvalCollector) stepDollar(cmd string, i int, inDQ bool, depth in
 }
 
 func (c *delayedEvalCollector) scanBraceParam(cmd string, pos int, inDQ bool, depth int) int {
+	if isBraceIndirectParam(cmd, pos, c.allowCRLFCont) {
+		c.triggers.hasArithVar = true
+	}
 	i, afterSub := c.scanBraceParamSubscript(cmd, pos, inDQ, depth)
 	if isBracePromptTransform(cmd, i, afterSub, c.allowCRLFCont) {
 		c.triggers.hasPromptXform = true

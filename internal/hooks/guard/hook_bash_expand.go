@@ -259,6 +259,75 @@ func heredocBodyWithoutDelimLine(cmd string, bodyStart, bodyEnd int) string {
 	return ""
 }
 
+func extractAllHeredocBodies(cmd string, allowCRLFCont bool) []string {
+	if !strings.Contains(cmd, "<<") {
+		return nil
+	}
+	var bodies []string
+	var heredocs []readledger.HeredocDelim
+	var q, prev byte
+	for i := 0; i < len(cmd); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(cmd, i, q, 0, allowCRLFCont)
+			i, q = next, nextQ
+			if q == 0 {
+				prev = 1
+			}
+			continue
+		}
+		if cmd[i] == '\n' && len(heredocs) > 0 {
+			i, bodies = collectHeredocBodiesAt(cmd, i+1, heredocs, bodies)
+			heredocs, prev = nil, '\n'
+			continue
+		}
+		i, q, prev, heredocs = stepExtractHeredocUnquoted(cmd, i, prev, heredocs, allowCRLFCont)
+	}
+	return bodies
+}
+
+func stepExtractHeredocUnquoted(cmd string, i int, prev byte, heredocs []readledger.HeredocDelim, allowCRLFCont bool) (int, byte, byte, []readledger.HeredocDelim) {
+	if cmd[i] == '\\' {
+		next, nextPrev := stepExpandBackslash(cmd, i, prev, allowCRLFCont)
+		return next, 0, nextPrev, heredocs
+	}
+	if next, q, nextPrev, ok := stepExpandQuoteOrComment(cmd, i, prev, allowCRLFCont); ok {
+		return next, q, nextPrev, heredocs
+	}
+	if cmd[i] == '<' {
+		j := skipGuardLineConts(cmd, i+1, allowCRLFCont)
+		if j < len(cmd) && cmd[j] == '<' {
+			if k := skipGuardLineConts(cmd, j+1, allowCRLFCont); k < len(cmd) && cmd[k] == '<' {
+				return k, 0, '<', heredocs
+			}
+			if hd, next, ok := parseGuardHeredocDelim(cmd, j+1, allowCRLFCont); ok {
+				return next - 1, 0, 1, append(heredocs, hd)
+			}
+			return j, 0, '<', heredocs
+		}
+	}
+	return i, 0, cmd[i], heredocs
+}
+
+func collectHeredocBodiesAt(cmd string, pos int, heredocs []readledger.HeredocDelim, bodies []string) (int, []string) {
+	startPos := pos
+	delims := make([]readledger.HeredocDelim, 0, len(heredocs))
+	for _, hd := range heredocs {
+		delims = append(delims, hd)
+		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, startPos, delims)
+		if !ok {
+			if tail := cmd[pos:]; tail != "" {
+				bodies = append(bodies, tail)
+			}
+			return len(cmd) - 1, bodies
+		}
+		if body := heredocBodyWithoutDelimLine(cmd, pos, bodyEnd); body != "" {
+			bodies = append(bodies, body)
+		}
+		pos = bodyEnd
+	}
+	return pos - 1, bodies
+}
+
 func (ctx expandScanCtx) scanUnquotedHeredocBody(body string) (bool, bool) {
 	if ctx.depth+1 >= maxGuardBraceDepth {
 		return false, true

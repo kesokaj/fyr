@@ -90,8 +90,7 @@ func UnwrapSegmentCommand(toks []string) (string, []string) {
 
 // UnwrapEnvOrExec strips flags from env, exec, command, or time wrappers.
 func UnwrapEnvOrExec(kind string, toks []string) []string {
-	rem, _, _ := unwrapEnvOrExecDetailed(kind, toks, nil, true)
-	return rem
+	return unwrapEnvOrExecDetailed(kind, toks, nil, true).toks
 }
 
 func isIgnoredEnvExecFlag(kind, a string) bool {

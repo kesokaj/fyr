@@ -37,6 +37,60 @@ func detectBraceSliceStart(cmd string, pos int, afterSubscript, allowCRLFCont bo
 	return k + 1, true
 }
 
+func isBraceIndirectParam(cmd string, pos int, allowCRLFCont bool) bool {
+	k := skipGuardLineConts(cmd, pos, allowCRLFCont)
+	if k >= len(cmd) || cmd[k] != '!' {
+		return false
+	}
+	nameStart := skipGuardLineConts(cmd, k+1, allowCRLFCont)
+	end, ok := scanIndirectParamNameEnd(cmd, nameStart, allowCRLFCont)
+	if !ok || end >= len(cmd) {
+		return false
+	}
+	return !isBraceKeyOrPrefixListing(cmd, end, allowCRLFCont)
+}
+
+func scanIndirectParamNameEnd(cmd string, start int, allowCRLFCont bool) (int, bool) {
+	if start >= len(cmd) {
+		return 0, false
+	}
+	if cmd[start] >= '0' && cmd[start] <= '9' {
+		end := skipGuardLineConts(cmd, start+1, allowCRLFCont)
+		for end < len(cmd) && cmd[end] >= '0' && cmd[end] <= '9' {
+			end = skipGuardLineConts(cmd, end+1, allowCRLFCont)
+		}
+		return end, true
+	}
+	if !isIdentStartByte(cmd[start]) {
+		return 0, false
+	}
+	end := skipGuardLineConts(cmd, start+1, allowCRLFCont)
+	for end < len(cmd) && isIdentPartByte(cmd[end]) {
+		end = skipGuardLineConts(cmd, end+1, allowCRLFCont)
+	}
+	return end, true
+}
+
+func isBraceKeyOrPrefixListing(cmd string, end int, allowCRLFCont bool) bool {
+	if cmd[end] == '*' || cmd[end] == '@' {
+		after := skipGuardLineConts(cmd, end+1, allowCRLFCont)
+		return after < len(cmd) && cmd[after] == '}'
+	}
+	if cmd[end] != '[' {
+		return false
+	}
+	afterBr := skipGuardLineConts(cmd, end+1, allowCRLFCont)
+	if afterBr >= len(cmd) || (cmd[afterBr] != '@' && cmd[afterBr] != '*') {
+		return false
+	}
+	closeBr := skipGuardLineConts(cmd, afterBr+1, allowCRLFCont)
+	if closeBr >= len(cmd) || cmd[closeBr] != ']' {
+		return false
+	}
+	afterClose := skipGuardLineConts(cmd, closeBr+1, allowCRLFCont)
+	return afterClose < len(cmd) && cmd[afterClose] == '}'
+}
+
 func isBracePromptTransform(cmd string, pos int, afterSubscript, allowCRLFCont bool) bool {
 	k := skipGuardLineConts(cmd, pos, allowCRLFCont)
 	if !afterSubscript {
@@ -198,10 +252,9 @@ func parseBraceSeqInts(a, b string) (int64, int64, int, bool, bool) {
 	if errA != nil || errB != nil {
 		return 0, 0, 0, true, true
 	}
-	aNorm, bNorm := strings.TrimPrefix(a, "+"), strings.TrimPrefix(b, "+")
 	pad := 0
-	if hasBraceLeadingZero(aNorm) || hasBraceLeadingZero(bNorm) {
-		pad = max(len(aNorm), len(bNorm))
+	if hasBraceLeadingZero(a) || hasBraceLeadingZero(b) {
+		pad = max(len(a), len(b))
 	}
 	return start, end, pad, true, false
 }
@@ -226,7 +279,7 @@ func isBraceIntToken(s string) bool {
 }
 
 func hasBraceLeadingZero(s string) bool {
-	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
+	s = strings.TrimPrefix(s, "-")
 	return len(s) > 1 && s[0] == '0'
 }
 

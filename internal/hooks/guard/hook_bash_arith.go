@@ -360,16 +360,29 @@ func matchArithCompoundAt(cmd string, i, depth int, allowCRLFCont bool) (int, st
 func hasAssignSubscriptVar(toks []string, allowCRLFCont bool) bool {
 	for _, tok := range toks {
 		openIdx := strings.IndexByte(tok, '[')
-		eqIdx := strings.IndexByte(tok, '=')
-		if openIdx <= 0 || eqIdx < 0 || openIdx >= eqIdx || !isValidShellIdent(tok[:openIdx]) {
+		if openIdx < 0 {
 			continue
 		}
-		closeIdx := strings.LastIndexByte(tok[:eqIdx], ']')
-		if closeIdx > openIdx && isArithSubscriptExpr(tok[openIdx+1:closeIdx], allowCRLFCont) {
+		if openIdx > 0 && !isValidShellIdent(tok[:openIdx]) {
+			continue
+		}
+		closeIdx, ok := findAssignSubscriptClose(tok, openIdx)
+		if ok && isArithSubscriptExpr(tok[openIdx+1:closeIdx], allowCRLFCont) {
 			return true
 		}
 	}
 	return false
+}
+
+func findAssignSubscriptClose(tok string, openIdx int) (int, bool) {
+	rest := tok[openIdx+1:]
+	if idx := strings.Index(rest, "]="); idx > 0 {
+		return openIdx + 1 + idx, true
+	}
+	if idx := strings.Index(rest, "]+="); idx > 0 {
+		return openIdx + 1 + idx, true
+	}
+	return 0, false
 }
 
 func hasBuiltinSubscriptVar(cmd string, args []string, allowCRLFCont bool) bool {

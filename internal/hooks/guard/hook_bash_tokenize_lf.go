@@ -232,7 +232,7 @@ func matchBracedIFSVar(seg string, j int, allowCRLFCont bool) (int, bool) {
 
 func isIFSParamOpAt(seg string, k int) bool {
 	switch seg[k] {
-	case '-', '+', '=', '?', '#', '%', '/':
+	case '-', '+', '=', '?', '#', '%', '/', '^', ',':
 		return true
 	case ':':
 		if k+1 >= len(seg) {
@@ -240,6 +240,7 @@ func isIFSParamOpAt(seg string, k int) bool {
 		}
 		nxt := seg[k+1]
 		return nxt == '-' || nxt == '+' || nxt == '=' || nxt == '?' ||
+			nxt == ':' || nxt == '~' || nxt == '!' ||
 			nxt == ' ' || nxt == '\t' || (nxt >= '0' && nxt <= '9') ||
 			isIdentStartByte(nxt) || nxt == '(' || nxt == '$'
 	default:

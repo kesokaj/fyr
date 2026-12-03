@@ -72,12 +72,12 @@ func inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool,
 	if armReason != "" {
 		return armReason, false, false, false
 	}
-	toks, tokExp, hasStdinRedir, stripRedirs, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
+	toks, tokExp, hasStdinRedir, stripRedirs, braceOv, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
 	if redirReason != "" {
 		return redirReason, false, false, false
 	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, inDB, depth, chainSep, allowCRLFCont)
+	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, inDB, depth, chainSep, allowCRLFCont, braceOv)
 	if reason != "" {
 		return reason, false, segExported, false
 	}
@@ -111,19 +111,55 @@ func stripSegmentCaseArm(segText string, inDB, allowCRLFCont bool) (string, stri
 	return segText, ""
 }
 
-func tokenizeSegmentWithFallback(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, string) {
-	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs := tokenizeSegmentForGuardWithExpMode(rawSeg, allowCRLFCont)
+func tokenizeSegmentWithFallback(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, braceOverflowInfo, string) {
+	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs, braceOv := tokenizeSegmentForGuardDetailedMode(rawSeg, allowCRLFCont)
 	if !redirUnparsed {
-		return toks, tokExp, hasStdinRedir, stripRedirs, ""
+		return toks, tokExp, hasStdinRedir, stripRedirs, braceOv, ""
 	}
 	if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
-		return nil, nil, false, false, reason
+		return nil, nil, false, false, braceOv, reason
 	}
 	if len(toks) == 0 {
 		toks, _ = tokenizeGuardShellSegmentMode(rawSeg, allowCRLFCont)
 		tokExp, stripRedirs = nil, true
 	}
-	return toks, tokExp, hasStdinRedir, stripRedirs, ""
+	return toks, tokExp, hasStdinRedir, stripRedirs, braceOv, ""
+}
+
+func checkNonRelayBraceOverflow(ur unwrapResult, braceOv braceOverflowInfo) string {
+	ov := mergeBraceOverflow(braceOv, ur.braceOv)
+	if !ov.any {
+		return ""
+	}
+	if ov.cmd {
+		return "[BASH_GUARD] [GIT_SAFETY]/[INTERACTIVE_STDIN] complex brace expansion in command position denied (fail-closed)"
+	}
+	if isStrictBraceGuardedCmd(ur.cmd) {
+		return "[BASH_GUARD] [GIT_SAFETY]/[INTERACTIVE_STDIN] complex brace expansion in guarded command arguments denied (fail-closed)"
+	}
+	if (ur.sawWrapper || isBraceWrapperCmd(ur.cmd)) && (ov.nonEnvArg || ur.sawEnvSplit) {
+		return "[BASH_GUARD] [GIT_SAFETY]/[INTERACTIVE_STDIN] complex brace expansion in wrapper arguments denied (fail-closed)"
+	}
+	return ""
+}
+
+func isStrictBraceGuardedCmd(cmd string) bool {
+	switch cmd {
+	case "git", "eval", "sh", "bash", "dash", "zsh", "ksh", "sudo", "xargs":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBraceWrapperCmd(cmd string) bool {
+	switch cmd {
+	case "env", "command", "builtin", "exec", "nohup", "setsid",
+		"nice", "stdbuf", "ionice", "timeout", "time", "coproc":
+		return true
+	default:
+		return false
+	}
 }
 
 func hasChainedSubshellMarker(segText string) bool {

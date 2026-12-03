@@ -10,29 +10,29 @@ var bashBracketPOSIXClasses = []string{
 	"lower", "print", "punct", "space", "upper", "word", "xdigit",
 }
 
-func unwrapCaseHeaderTokensMode(rest []string, rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool) {
+func unwrapCaseHeaderTokensMode(rest []string, rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool, braceOverflowInfo) {
 	if rawSeg != "" {
-		if rem, remExp, body, unparsed, usedFallback, handled := unwrapRawCaseHeaderTokensMode(rawSeg, allowCRLFCont); handled {
-			return rem, remExp, body, unparsed, usedFallback
+		if rem, remExp, body, unparsed, usedFallback, braceOv, handled := unwrapRawCaseHeaderTokensMode(rawSeg, allowCRLFCont); handled {
+			return rem, remExp, body, unparsed, usedFallback, braceOv
 		}
 	}
 	rem, unparsed := unwrapTokenizedCaseHeader(rest)
-	return rem, nil, "", unparsed, false
+	return rem, nil, "", unparsed, false, braceOverflowInfo{}
 }
 
-func unwrapRawCaseHeaderTokensMode(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool, bool) {
+func unwrapRawCaseHeaderTokensMode(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool, braceOverflowInfo, bool) {
 	body, ok, unparsed := unwrapRawCaseHeaderMode(rawSeg, allowCRLFCont)
 	if !ok {
-		return nil, nil, "", false, false, false
+		return nil, nil, "", false, false, braceOverflowInfo{}, false
 	}
 	if unparsed && (IsRelaySession() || body == "") {
-		return nil, nil, "", true, false, true
+		return nil, nil, "", true, false, braceOverflowInfo{}, true
 	}
 	if body == "" {
-		return nil, nil, "", false, false, true
+		return nil, nil, "", false, false, braceOverflowInfo{}, true
 	}
-	rem, remExp, _, rUnparsed, usedFallback := tokenizeSegmentForGuardWithExpMode(body, allowCRLFCont)
-	return rem, remExp, body, unparsed || (rUnparsed && IsRelaySession()), usedFallback, true
+	rem, remExp, _, rUnparsed, usedFallback, braceOv := tokenizeSegmentForGuardDetailedMode(body, allowCRLFCont)
+	return rem, remExp, body, unparsed || (rUnparsed && IsRelaySession()), usedFallback, braceOv, true
 }
 
 func unwrapTokenizedCaseHeader(rest []string) ([]string, bool) {

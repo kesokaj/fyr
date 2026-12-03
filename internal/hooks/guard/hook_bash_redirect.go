@@ -3,21 +3,26 @@ package guard
 import "strings"
 
 func tokenizeSegmentForGuardMode(seg string, allowCRLFCont bool) ([]string, bool, bool) {
-	toks, _, hasStdin, unparsed, _ := tokenizeSegmentForGuardWithExpMode(seg, allowCRLFCont)
+	toks, _, hasStdin, unparsed, _, _ := tokenizeSegmentForGuardDetailedMode(seg, allowCRLFCont)
 	return toks, hasStdin, unparsed
 }
 
 func tokenizeSegmentForGuardWithExpMode(seg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, bool) {
+	toks, tokExp, hasStdin, unparsed, usedFallback, _ := tokenizeSegmentForGuardDetailedMode(seg, allowCRLFCont)
+	return toks, tokExp, hasStdin, unparsed, usedFallback
+}
+
+func tokenizeSegmentForGuardDetailedMode(seg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, bool, braceOverflowInfo) {
 	cleaned, hasStdin, _, redirUnparsed := stripRawSegmentRedirectsMode(seg, allowCRLFCont)
 	src, usedFallback := cleaned, false
 	if redirUnparsed && strings.TrimSpace(cleaned) == "" {
 		src, usedFallback = seg, true
 	}
-	src, braceOverflow := expandRawSegmentBracesMode(src, allowCRLFCont)
+	src, braceOv := expandRawSegmentBracesMode(src, allowCRLFCont)
 	toks, tokOK := tokenizeGuardShellSegmentMode(src, allowCRLFCont)
 	tokExp := scanTokenExpandOffsetsMode(src, allowCRLFCont)
-	unparsed := redirUnparsed || braceOverflow || !tokOK || len(tokExp) != len(toks)
-	return toks, tokExp, hasStdin, unparsed, usedFallback
+	unparsed := redirUnparsed || braceOv.any || !tokOK || len(tokExp) != len(toks)
+	return toks, tokExp, hasStdin, unparsed, usedFallback, braceOv
 }
 
 // HasUnquotedFileRedirect reports whether seg contains any unquoted shell
