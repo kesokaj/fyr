@@ -17,6 +17,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] internal/hooks/guard and internal/readledger share TokenizeShellSegment and lockstep allowCRLFCont threading (PROPOSAL-2026-12-03-1301-dream-project-internal-hooks-guard-and-internal)
+- 2026-12-03 · [project/memory] Cover Bash arithmetic/subscript execution surfaces and dash case-bracket divergences in internal/hooks/guard (PROPOSAL-2026-12-03-1301-dream-project-cover-bash-arithmetic-subscript-ex)
+- 2026-12-03 · [harness/rule] Move turn-0 fyr binary path and ranged-read rules into reviewer and security agent prompts (PROPOSAL-2026-12-03-1301-dream-harness-move-turn-0-fyr-binary-path-and-ra)
+- 2026-12-03 · [harness/procedure] Batch non-mutating bash and POSIX /bin/sh probes when reviewing shell parsers (PROPOSAL-2026-12-03-1301-dream-harness-batch-non-mutating-bash-and-posix)
 - 2026-12-03 · [project/memory] Thread dual-dialect CRLF continuation flag through nested readledger scanners (PROPOSAL-2026-12-03-1207-dream-project-thread-dual-dialect-crlf-continuat)
 - 2026-12-03 · [harness/procedure] Empirically verify shell-parser edge cases with inert probes during reviews (PROPOSAL-2026-12-03-1207-dream-harness-empirically-verify-shell-parser-ed)
 - 2026-12-03 · [project/memory] Guard CLI wrapper parsers must use matchGNULongOpt and fail closed in non-relay mode (PROPOSAL-2026-12-03-1105-dream-project-guard-cli-wrapper-parsers-must-use)

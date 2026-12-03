@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 13:01 · [dream] queued 4 proposals (move turn-0 fyr binary path and ranged-read rules into reviewer and security agent prompts) (PROPOSAL-2026-12-03-1301-dream-harness-move-turn-0-fyr-binary-path-and-ra)
 - 12:07 · [dream] queued 2 proposals (empirically verify shell-parser edge cases with inert probes during reviews) (PROPOSAL-2026-12-03-1207-dream-harness-empirically-verify-shell-parser-ed)
 - 11:05 · [dream] queued 2 proposals (guard cli wrapper parsers must use matchgnulongopt and fail closed in non-relay mode) (PROPOSAL-2026-12-03-1105-dream-project-guard-cli-wrapper-parsers-must-use)
 - 10:02 · [dream] queued 2 proposals (redact.redact replaces entire matching lines before downstream truncation) (PROPOSAL-2026-12-03-1002-dream-project-redact-redact-replaces-entire-matc)
