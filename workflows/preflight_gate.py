@@ -119,9 +119,25 @@ def _norm_token(raw):
 
 
 def _valid_git_ref(ref):
-    if not isinstance(ref, str) or not ref or ref.startswith("-") or ".." in ref:
+    if not isinstance(ref, str) or not ref or ref.startswith(("-", "/")) or ref.endswith(("/", ".lock")) or ".." in ref:
         return False
-    return not any(ch.isspace() or ch == "\x00" for ch in ref)
+    if any(tok in ref for tok in ("@{", "\\", "//")):
+        return False
+    return not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in ref)
+
+
+def _git_safe_flags():
+    return (
+        "--no-optional-locks",
+        "--no-pager",
+        "-c", "core.fsmonitor=false",
+        "-c", "diff.ignoreSubmodules=all",
+        "-c", "status.submoduleSummary=false",
+    )
+
+
+def _is_safe_changed_path(path):
+    return isinstance(path, str) and bool(path) and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path)
 
 
 def _resolve_commit_sha(ref):
@@ -132,7 +148,7 @@ def _resolve_commit_sha(ref):
         return ""
     try:
         proc = subprocess.run(
-            [git_bin, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+            [git_bin, *_git_safe_flags(), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
             capture_output=True, text=True, timeout=10, check=False, env=_wf.headless_env(),
         )
     except (OSError, subprocess.SubprocessError):
@@ -171,16 +187,30 @@ def _changed_files_in_range(base_ref, head_ref):
     git_bin = _wf.resolve_bin("git")
     if not git_bin:
         return []
-    cmd = [git_bin, "diff", "--name-only", f"{base_ref}..{head_ref}", "--"]
+    cmd = [
+        git_bin, *_git_safe_flags(),
+        "-c", "core.quotePath=false",
+        "diff", "--name-only", "-z", f"{base_ref}..{head_ref}", "--",
+    ]
     try:
         proc = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=15, check=False, env=_wf.headless_env(),
+            cmd, capture_output=True, timeout=15, check=False, env=_wf.headless_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return []
     if proc.returncode != 0:
         return []
-    return sorted({ln.strip() for ln in proc.stdout.splitlines() if ln.strip()})
+    safe = set()
+    for raw_entry in proc.stdout.split(b"\x00"):
+        if not raw_entry:
+            continue
+        try:
+            path = raw_entry.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        if _is_safe_changed_path(path):
+            safe.add(path)
+    return sorted(safe)
 
 
 def _dir_bucket(path):
@@ -237,7 +267,7 @@ def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
 def _build_file_shards(files, limit=None, byte_limit=None):
     lim = SHARD_FILE_THRESHOLD if limit is None else int(limit)
     blim = SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit)
-    ordered = sorted({f for f in files if f})
+    ordered = sorted({f for f in files if _is_safe_changed_path(f)})
     if lim < 1 or blim < 1 or not ordered:
         return []
     weights = {path: _file_byte_weight(path) for path in ordered}
@@ -275,9 +305,10 @@ def _build_file_shards(files, limit=None, byte_limit=None):
 
 
 def _shard_section(shard):
-    files_block = "\n".join(f"- {path}" for path in shard["files"])
+    safe_files = [path for path in shard["files"] if _is_safe_changed_path(path)]
+    files_block = "\n".join(f"- {path}" for path in safe_files)
     return (
-        f"Assigned shard {shard['index']}/{shard['total']} ({len(shard['files'])} files):\n"
+        f"Assigned shard {shard['index']}/{shard['total']} ({len(safe_files)} files):\n"
         f"{files_block}\n"
         "- Inspect ONLY the assigned files above and their direct callers/callees; "
         "leave zero assigned files under `## Not examined`.\n\n"
@@ -448,7 +479,10 @@ def _validate_stage_result(payload, spec):
     }, None
 
 
-def _stage_error_result(spec, reason):
+def _stage_error_result(spec, reason, raised=False):
+    clean_reason = _wf.safe_err_reason(reason)
+    prefix = f"native {spec['stage']} call failed" if raised else f"native {spec['stage']} result invalid"
+    not_ex_prefix = "native call failed" if raised else "invalid native result"
     return {
         "stage": spec["stage"],
         "agent": spec["type_name"],
@@ -456,8 +490,8 @@ def _stage_error_result(spec, reason):
         "verdict": "BLOCKED",
         "blocking": True,
         "artifact_path": spec["artifact"],
-        "not_examined": f"invalid native result: {reason}",
-        "summary": f"native {spec['stage']} result invalid: {reason}",
+        "not_examined": f"{not_ex_prefix}: {clean_reason}",
+        "summary": f"{prefix}: {clean_reason}",
     }
 
 
@@ -488,8 +522,18 @@ _wf = _load_workflow_lib()
 _CONVERSATION_ID = str(globals().get("CONVERSATION_ID") or "").strip()
 
 run_start = time.monotonic()
-base_ref = str(args.get("base_ref", "")).strip()
-head_ref = str(args.get("head_ref", "HEAD")).strip() or "HEAD"
+raw_base_ref = args.get("base_ref")
+raw_head_ref = args.get("head_ref")
+if raw_base_ref is not None and (not isinstance(raw_base_ref, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_base_ref)):
+    raise ValueError(f"invalid args.base_ref: {raw_base_ref!r}")
+if raw_head_ref is not None and (not isinstance(raw_head_ref, str) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in raw_head_ref)):
+    raise ValueError(f"invalid args.head_ref: {raw_head_ref!r}")
+base_ref = (raw_base_ref or "").strip()
+head_ref = (raw_head_ref or "").strip() or "HEAD"
+if base_ref and not _valid_git_ref(base_ref):
+    raise ValueError(f"invalid args.base_ref: {base_ref!r}")
+if head_ref and not _valid_git_ref(head_ref):
+    raise ValueError(f"invalid args.head_ref: {head_ref!r}")
 scope_text = str(args.get("scope_text", "")).strip()
 base_sha = _resolve_commit_sha(base_ref) if base_ref else ""
 head_sha = _resolve_commit_sha(head_ref) if head_ref else ""
@@ -533,20 +577,21 @@ async def _run_stage(spec):
         )
         if res is not None:
             return res
-        log(f"[{spec['stage']}] cross-family {route['model']} failed ({err}); falling back to native pro")
+        log(f"[{spec['stage']}] cross-family {route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
     try:
         raw = await agent(
             spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
             type_name=spec["type_name"], workspace="inherit", model="pro",
         )
     except Exception as exc:
-        reason = str(exc) or type(exc).__name__
-        log(f"[{spec['stage']}] native {spec['type_name']} raised ({reason}); failing closed")
-        return _stage_error_result(spec, reason)
+        reason = _wf.safe_err_reason(exc)
+        log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
+        return _stage_error_result(spec, reason, raised=True)
     validated, err = _validate_stage_result(raw, spec)
     if validated is None:
-        log(f"[{spec['stage']}] native invalid result ({err}); failing closed")
-        return _stage_error_result(spec, err)
+        safe_err = _wf.safe_err_reason(err)
+        log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
+        return _stage_error_result(spec, safe_err, raised=False)
     return validated
 
 

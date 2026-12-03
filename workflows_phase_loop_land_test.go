@@ -10,7 +10,12 @@ import (
 
 func TestV910WorkflowsPhaseLoopLandJudgeTrailLeaseAndDynamicFamily(t *testing.T) {
 	t.Run("phase_loop refuses .agents/trail.jsonl lease patterns and allows safe globs", func(t *testing.T) {
-		for _, bad := range []string{".agents/trail.jsonl", "./.agents/trail.jsonl", ".agents/trail.*", ".agents/*", ".agents/**", ".agents", ".agents/", "**", "**/*.jsonl"} {
+		for _, bad := range []string{
+			".agents/trail.jsonl", "./.agents/trail.jsonl", ".agents/./trail.jsonl", ".agents//trail.jsonl",
+			".agents/./**", ".AGENTS/trail.jsonl", ".AGENTS/./trail.jsonl", ".agents/TRAIL.JSONL",
+			".AGENTS", ".AGENTS/", ".AGENTS/**",
+			".agents/trail.*", ".agents/*", ".agents/**", ".agents", ".agents/", "**", "**/*.jsonl",
+		} {
 			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
 				"dry_run": true,
 				"slices":  []map[string]any{{"id": "s1", "goal": "g1", "files": []string{bad}}},

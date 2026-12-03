@@ -302,6 +302,10 @@ exit 2`
 					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
 					mocks: map[string]map[string]any{tc.agentType: tc.mock},
 				})
+				routing, _ := res.Output["model_routing"].(map[string]any)
+				if routing["enabled"] != tc.crossFamily {
+					t.Fatalf("%s: model_routing.enabled = %v, want %v (%+v)", tc.name, routing["enabled"], tc.crossFamily, routing)
+				}
 				results, _ := res.Output["results"].([]any)
 				if len(results) != 1 {
 					t.Fatalf("%s: got %d results, want 1 (%+v)", tc.name, len(results), res.Output)
@@ -419,8 +423,9 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 				"scope_text": "git diff HEAD", "lenses": []string{"code"}, "cross_family": true,
 			}, opts)
 			routing, _ := res.Output["model_routing"].(map[string]any)
-			if routing["source"] != tc.wantSource {
-				t.Fatalf("routing source = %v, want %s (%+v)", routing["source"], tc.wantSource, routing)
+			wantEnabled := tc.wantSource == "fyr-models-pick"
+			if routing["source"] != tc.wantSource || routing["enabled"] != wantEnabled {
+				t.Fatalf("routing = %+v, want source=%s enabled=%v", routing, tc.wantSource, wantEnabled)
 			}
 			if len(res.Calls) != 1 || res.Calls[0].TypeName != "reviewer" || res.Calls[0].Model != "pro" {
 				t.Fatalf("expected fallback native pro call, got %+v", res.Calls)
@@ -457,6 +462,11 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 					"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-11-21",
 					"run_reviewer": true, "run_security": false, "run_verifier": false, "cross_family": true,
 				}, opts)
+				routing, _ := res.Output["model_routing"].(map[string]any)
+				wantEnabled := tc.fyrBody == pickClaude
+				if routing["enabled"] != wantEnabled {
+					t.Fatalf("%s: model_routing.enabled = %v, want %v (%+v)", tc.name, routing["enabled"], wantEnabled, routing)
+				}
 				if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != tc.wantCalls {
 					t.Fatalf("gate=%v calls=%d (want SHIP, %d): %+v", res.Output["gate_verdict"], len(res.Calls), tc.wantCalls, res.Calls)
 				}
@@ -739,12 +749,20 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 	})
 
 	t.Run("unsafe git refs and shard helper boundaries", func(t *testing.T) {
-		for _, badRef := range []string{"--output=pwn", "v1.0.0..HEAD", "v1.0.0 HEAD"} {
-			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		for _, badRef := range []string{"--output=pwn", "v1.0.0..HEAD", "v1.0.0 HEAD", "v1.0.0\n", "v1.0.0\x1b[31m", "v1.0.0\x7f"} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/preflight_gate.py", map[string]any{
 				"base_ref": badRef, "run_reviewer": true, "run_security": false, "run_verifier": false,
-			}, workflowExecOpts{workDir: repo25})
-			if sc, ok := res.Output["shard_count"].(float64); !ok || int(sc) != 0 || len(res.Calls) != 1 {
-				t.Fatalf("badRef %q: shard_count=%v calls=%d, want 0 and 1", badRef, res.Output["shard_count"], len(res.Calls))
+			})
+			if !strings.Contains(errOut, "base_ref") {
+				t.Fatalf("badRef %q: expected fail-closed base_ref ValueError, got:\n%s", badRef, errOut)
+			}
+		}
+		for _, badHead := range []string{"--exec=pwn", "HEAD..v1.0.0", "HEAD foo", "HEAD\n", "HEAD\x07"} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/preflight_gate.py", map[string]any{
+				"scope_text": "custom scope", "head_ref": badHead, "run_reviewer": true, "run_security": false, "run_verifier": false,
+			})
+			if !strings.Contains(errOut, "head_ref") {
+				t.Fatalf("badHead %q: expected fail-closed head_ref ValueError, got:\n%s", badHead, errOut)
 			}
 		}
 		const pyHelpers = `
@@ -791,7 +809,8 @@ with tempfile.TemporaryDirectory() as td:
         ):
             with open(rel, "wb") as fh:
                 fh.write(b"x" * size)
-        os.symlink("pkg/huge.go", "pkg/sym_huge.go")
+        os.symlink("huge.go", "pkg/sym_huge.go")
+        assert os.path.exists("pkg/sym_huge.go") and os.path.realpath("pkg/sym_huge.go") == os.path.realpath("pkg/huge.go")
         os.symlink("pkg", "symdir")
 
         # Exact byte_limit boundary stays unsharded (<= byte_limit).
@@ -961,6 +980,10 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 				"run_verifier": false,
 				"cross_family": true,
 			}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+			routing, _ := res.Output["model_routing"].(map[string]any)
+			if routing["enabled"] != true {
+				t.Fatalf("%s: expected cross-family routing enabled=true, got %+v", tc.name, routing)
+			}
 			if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != tc.wantCalls {
 				t.Fatalf("%s: gate=%v calls=%d (want SHIP, %d): %+v", tc.name, res.Output["gate_verdict"], len(res.Calls), tc.wantCalls, res.Calls)
 			}
@@ -1024,6 +1047,9 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 				"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
 			},
 		})
+		if routing, _ := res.Output["model_routing"].(map[string]any); routing["enabled"] != true {
+			t.Fatalf("headless->native invalid fallback: expected model_routing.enabled=true, got %+v", routing)
+		}
 		if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 1 {
 			t.Fatalf("headless->native invalid fallback: gate=%v calls=%d (want NO-SHIP, 1): %+v", res.Output["gate_verdict"], len(res.Calls), res.Output)
 		}
@@ -1728,6 +1754,7 @@ assert os.path.join(clean_home, ".local", "bin") in parts[2:], f"missing ~/.loca
 if os.path.isdir("/usr/local/go/bin") and not os.path.islink("/usr/local/go/bin"):
     assert "/usr/local/go/bin" in parts[2:], f"missing /usr/local/go/bin: {parts!r}"
 assert "GIT_DIR" not in out_env and "GIT_WORK_TREE" not in out_env
+assert out_env["GIT_CONFIG_GLOBAL"] == os.devnull and out_env["GIT_CONFIG_NOSYSTEM"] == "1"
 assert out_env["GIT_TERMINAL_PROMPT"] == "0" and out_env["GIT_NO_LAZY_FETCH"] == "1"
 assert out_env["ANTIGRAVITY_SOURCE_METADATA"] == base_in["ANTIGRAVITY_SOURCE_METADATA"]
 
@@ -2026,6 +2053,9 @@ exit 2`
 						"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
 					},
 				})
+				if routing, _ := res.Output["model_routing"].(map[string]any); routing["enabled"] != tc.crossFamily {
+					t.Fatalf("%s: model_routing.enabled = %v, want %v (%+v)", tc.name, routing["enabled"], tc.crossFamily, routing)
+				}
 				if res.Output["gate_verdict"] != "NO-SHIP" {
 					t.Fatalf("%s: gate_verdict=%v, want NO-SHIP", tc.name, res.Output["gate_verdict"])
 				}
@@ -2162,6 +2192,397 @@ assert ".agents/skills/fyr-review/references/security-checklist.md" in sec, sec
 			if !strings.Contains(res.Prompts[0], want) {
 				t.Errorf("security lens prompt missing %q:\n%s", want, res.Prompts[0])
 			}
+		}
+	})
+}
+
+func TestWorkflowRound4Remediation(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("preflight_gate git hardening, -z parsing, control-char filtering, and ref validation", func(t *testing.T) {
+		absPre, err := filepath.Abs("workflows/preflight_gate.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pyBin, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip("python3 not installed")
+		}
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		gitLog := filepath.Join(t.TempDir(), "git-calls.jsonl")
+		fakeGit := `"` + pyBin + `" -B -c 'import json, os, sys
+argv = sys.argv[2:]
+with open(sys.argv[1], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": argv, "env": {k: v for k, v in os.environ.items() if k.startswith("GIT_")}}) + "\n")
+if "rev-parse" in argv:
+    sys.stdout.write("0123456789abcdef0123456789abcdef01234567\n")
+elif "diff" in argv:
+    out = [f"internal/pkg/file_{i:02d}.go" for i in range(21)]
+    out += ["internal/pkg/bad\nline.go", "internal/pkg/bad\x1b[31m.go", "internal/pkg/bad\x7f.go", "docs/with space.md"]
+    sys.stdout.buffer.write(("\x00".join(out) + "\x00").encode("utf-8"))
+' "` + gitLog + `" "$@"`
+		writeFakeBin(t, binDir, "git", fakeGit)
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "head_ref": "HEAD",
+			"run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			extraEnv: map[string]string{"GIT_DIR": "/evil/dir", "GIT_CONFIG_GLOBAL": "/evil/cfg"},
+		})
+		if res.Output["gate_verdict"] != "SHIP" {
+			t.Fatalf("preflight_gate with stub git failed: %+v", res.Output)
+		}
+		if sc, ok := res.Output["shard_count"].(float64); !ok || int(sc) < 2 {
+			t.Fatalf("expected >= 2 shards from 22 safe files, got %v", res.Output["shard_count"])
+		}
+		joinedPrompts := strings.Join(res.Prompts, "\n")
+		if !strings.Contains(joinedPrompts, "docs/with space.md") {
+			t.Fatalf("safe path with space dropped from prompts:\n%s", joinedPrompts)
+		}
+		for _, badTok := range []string{"bad\nline.go", "bad\x1b[31m.go", "bad\x7f.go"} {
+			if strings.Contains(joinedPrompts, badTok) {
+				t.Fatalf("control-char path %q leaked into shard prompt:\n%s", badTok, joinedPrompts)
+			}
+		}
+		rawLog, err := os.ReadFile(gitLog)
+		if err != nil {
+			t.Fatalf("read gitLog: %v", err)
+		}
+		type gitCall struct {
+			Argv []string          `json:"argv"`
+			Env  map[string]string `json:"env"`
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+		if len(lines) < 3 {
+			t.Fatalf("expected >= 3 git calls (2 rev-parse + 1 diff), got %d:\n%s", len(lines), rawLog)
+		}
+		var sawDiff bool
+		for _, ln := range lines {
+			var gc gitCall
+			if err := json.Unmarshal([]byte(ln), &gc); err != nil {
+				t.Fatalf("decode gitCall: %v", err)
+			}
+			joined := strings.Join(gc.Argv, " ")
+			for _, want := range []string{"--no-optional-locks", "--no-pager", "core.fsmonitor=false", "diff.ignoreSubmodules=all", "status.submoduleSummary=false"} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("git call missing %q: %v", want, gc.Argv)
+				}
+			}
+			if gc.Env["GIT_CONFIG_GLOBAL"] != os.DevNull || gc.Env["GIT_CONFIG_NOSYSTEM"] != "1" || gc.Env["GIT_TERMINAL_PROMPT"] != "0" || gc.Env["GIT_NO_LAZY_FETCH"] != "1" || gc.Env["GIT_DIR"] != "" {
+				t.Errorf("git call had unsafe GIT_* env: %+v", gc.Env)
+			}
+			if strings.Contains(joined, "diff --name-only -z") {
+				sawDiff = true
+				if !strings.Contains(joined, "core.quotePath=false") {
+					t.Errorf("git diff call missing core.quotePath=false: %v", gc.Argv)
+				}
+			}
+		}
+		if !sawDiff {
+			t.Fatalf("expected git diff --name-only -z call in log:\n%s", rawLog)
+		}
+
+		// Direct unit check on _valid_git_ref and _shard_section defense-in-depth.
+		const pyPreUnit = `
+import ast, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+for ok_ref in ("v1.0.0", "HEAD", "HEAD~1", "origin/main", "0123456789abcdef0123456789abcdef01234567"):
+    assert ns["_valid_git_ref"](ok_ref), ok_ref
+for bad_ref in ("", "-x", "--flag", "a..b", "a b", "a\nb", "a\rb", "a\x00b", "a\x1bb", "a\x7fb", "HEAD@{0}", "a\\b"):
+    assert not ns["_valid_git_ref"](bad_ref), bad_ref
+sec = ns["_shard_section"]({"index": 1, "total": 1, "files": ["good.go", "evil\ninject.go", "evil\x7f.go"]})
+assert "- good.go" in sec and "inject.go" not in sec and "\x7f" not in sec, sec
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyPreUnit, absPre).CombinedOutput(); err != nil {
+			t.Fatalf("preflight_gate unit check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("review_parallel per-lens verdict allowlist blocks cross-lens bleed and aligns prompts", func(t *testing.T) {
+		// 1. Prompt verification per lens.
+		for _, tc := range []struct {
+			lens       string
+			mockAgent  string
+			mockVer    string
+			wantPrompt string
+		}{
+			{"security", "security", "CLEAR", "CLEAR|FINDINGS|BLOCKED"},
+			{"tests", "verifier", "PASS", "PASS|FAIL|BLOCKED"},
+			{"code", "reviewer", "APPROVE", "APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES|BLOCKED"},
+			{"judge", "reviewer", "APPROVE", "APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES|BLOCKED"},
+			{"project", "explorer", "APPROVE", "APPROVE|APPROVE_WITH_NITS|REQUEST_CHANGES|BLOCKED"},
+		} {
+			t.Run("allow/"+tc.lens, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				recPath := filepath.Join(workDir, "rec.json")
+				writeFakeBin(t, binDir, "fyr", `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "`+recPath+`"; exit 0; fi; exit 2`)
+				res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+					"scope_text": "git diff HEAD", "lenses": []string{tc.lens}, "exec_cli": true,
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					mocks: map[string]map[string]any{
+						tc.mockAgent: {"verdict": tc.mockVer, "high_findings": 0, "summary": "clean"},
+					},
+				})
+				if len(res.Prompts) != 1 || !strings.Contains(res.Prompts[0], tc.wantPrompt) {
+					t.Fatalf("%s: prompt missing %q:\n%v", tc.lens, tc.wantPrompt, res.Prompts)
+				}
+				u := res.Output["results"].([]any)[0].(map[string]any)
+				if u["verdict"] != tc.mockVer {
+					t.Fatalf("%s: verdict=%v, want %s", tc.lens, u["verdict"], tc.mockVer)
+				}
+				rawRec, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("%s: telemetry missing: %v", tc.lens, err)
+				}
+				var rec map[string]any
+				if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != "PASS" || int(rec["failed"].(float64)) != 0 {
+					t.Fatalf("%s: expected PASS telemetry, got err=%v rec=%+v", tc.lens, err, rec)
+				}
+			})
+		}
+
+		// 2. Must-reject cross-lens verdict bleed -> BLOCKED + FAIL telemetry.
+		for _, tc := range []struct {
+			name      string
+			lens      string
+			mockAgent string
+			badVer    string
+		}{
+			{"security returns APPROVE", "security", "security", "APPROVE"},
+			{"security returns PASS", "security", "security", "PASS"},
+			{"tests returns APPROVE", "tests", "verifier", "APPROVE"},
+			{"tests returns CLEAR", "tests", "verifier", "CLEAR"},
+			{"code returns CLEAR", "code", "reviewer", "CLEAR"},
+			{"code returns PASS", "code", "reviewer", "PASS"},
+			{"judge returns PASS", "judge", "reviewer", "PASS"},
+			{"project returns CLEAR", "project", "explorer", "CLEAR"},
+		} {
+			t.Run("bleed/"+tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+				recPath := filepath.Join(workDir, "rec.json")
+				writeFakeBin(t, binDir, "fyr", `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "`+recPath+`"; exit 0; fi; exit 2`)
+				res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+					"scope_text": "git diff HEAD", "lenses": []string{tc.lens}, "exec_cli": true,
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					mocks: map[string]map[string]any{
+						tc.mockAgent: {"verdict": tc.badVer, "high_findings": 0, "summary": "wrong lens verdict"},
+					},
+				})
+				u := res.Output["results"].([]any)[0].(map[string]any)
+				if u["verdict"] != "BLOCKED" || !strings.HasPrefix(fmt.Sprint(u["summary"]), "native "+tc.mockAgent+" result invalid:") {
+					t.Fatalf("%s: expected fail-closed BLOCKED invalid result, got %+v", tc.name, u)
+				}
+				rawRec, err := os.ReadFile(recPath)
+				if err != nil {
+					t.Fatalf("%s: telemetry missing: %v", tc.name, err)
+				}
+				var rec map[string]any
+				if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != "FAIL" || int(rec["failed"].(float64)) != 1 {
+					t.Fatalf("%s: expected FAIL telemetry (failed=1), got err=%v rec=%+v", tc.name, err, rec)
+				}
+			})
+		}
+	})
+
+	t.Run("fyr_workflow_lib PATH filtering, non-absolute which rejection, and audit_parallel _detect_git_top/_resolve_agents_dir", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		absAudit, err := filepath.Abs("workflows/audit_parallel.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		homeDir := filepath.Join(base, "home")
+		repoDir := filepath.Join(base, "repo")
+		repoBin := filepath.Join(repoDir, "bin")
+		cwdDir := filepath.Join(base, "workcwd")
+		cwdRelBin := filepath.Join(cwdDir, "relbin")
+		extBin := filepath.Join(base, "ext-bin")
+		stateSub := filepath.Join(homeDir, "audit-state", "ok")
+		symToRepo := filepath.Join(base, "sym-to-repo")
+		for _, d := range []string{filepath.Join(repoDir, ".git"), repoBin, cwdRelBin, extBin, stateSub} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(repoBin, symToRepo); err != nil {
+			t.Skip("symlinks unavailable")
+		}
+		sentinel := filepath.Join(base, "rel-trojan-ran")
+		writeFakeBin(t, cwdRelBin, "git", `touch "`+sentinel+`"; echo /pwned`)
+		writeFakeBin(t, cwdRelBin, "fyr", `touch "`+sentinel+`"; echo pwned`)
+		writeFakeBin(t, repoBin, "git", `touch "`+sentinel+`"; echo /pwned`)
+		writeFakeBin(t, extBin, "fyr", `echo ok`)
+
+		const pyMedium4 = `
+import ast, importlib.util, os, shutil, subprocess, sys
+sys.dont_write_bytecode = True
+lib_path, audit_path, home_dir, repo_dir, repo_bin, cwd_dir, cwd_rel_bin, ext_bin, sym_to_repo, state_sub, sentinel = sys.argv[1:12]
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+old_cwd = os.getcwd()
+orig_env = dict(os.environ)
+try:
+    os.chdir(cwd_dir)
+    os.environ["HOME"] = home_dir
+
+    # 1. headless_env drops empty, relative, control-char, and repo/cwd-internal PATH entries, and sets GIT_CONFIG_*.
+    dirty_path = os.pathsep.join(["", ".", "./relbin", "relbin", repo_bin, cwd_rel_bin, sym_to_repo, "/bad\ndir", ext_bin, "/usr/bin"])
+    out_env = wf.headless_env(base_env={"PATH": dirty_path, "HOME": home_dir, "GIT_CONFIG_GLOBAL": "/evil"}, repo_root=repo_dir)
+    assert out_env["GIT_CONFIG_GLOBAL"] == os.devnull and out_env["GIT_CONFIG_NOSYSTEM"] == "1", out_env
+    parts = out_env["PATH"].split(os.pathsep)
+    assert parts[:2] == [ext_bin, "/usr/bin"], f"unexpected filtered PATH: {parts!r}"
+    for dropped in ("", ".", "./relbin", "relbin", repo_bin, cwd_rel_bin, sym_to_repo, "/bad\ndir"):
+        assert dropped not in parts, f"{dropped!r} should be dropped from PATH: {parts!r}"
+
+    # When all PATH entries are dropped and no tool dirs exist, PATH must be removed (not left as raw dirty or empty string).
+    bare_env = wf.headless_env(base_env={"PATH": ".:relbin", "HOME": os.path.join(home_dir, "missing")}, repo_root=repo_dir)
+    if "PATH" in bare_env:
+        assert all(os.path.isabs(p) for p in bare_env["PATH"].split(os.pathsep)), bare_env["PATH"]
+        assert "." not in bare_env["PATH"].split(os.pathsep) and "relbin" not in bare_env["PATH"].split(os.pathsep)
+
+    # 2. resolve_bin_with_reason rejects non-absolute shutil.which result from relative PATH entry.
+    os.environ["PATH"] = "relbin" + os.pathsep + ext_bin
+    p_rel, r_rel = wf.resolve_bin_with_reason("fyr", root=repo_dir)
+    assert p_rel is None and "non-absolute" in r_rel, (p_rel, r_rel)
+    os.environ["PATH"] = ext_bin
+    p_abs, r_abs = wf.resolve_bin_with_reason("fyr", root=repo_dir)
+    assert p_abs == os.path.join(ext_bin, "fyr") and r_abs == "", (p_abs, r_abs)
+
+    # 3. audit_parallel._detect_git_top rejects relative PATH trojan git (both with _wf and standalone) and _resolve_agents_dir fails closed on control-char project_root/cwd.
+    tree = ast.parse(open(audit_path, encoding="utf-8").read(), audit_path)
+    keep_fns = {
+        "_os_ancestor_symlinks", "_is_realpath_clean", "_is_within", "_is_bin_in_repo",
+        "_detect_git_top", "_check_home_confinement", "_resolve_agents_dir",
+    }
+    body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom)) or (isinstance(n, ast.FunctionDef) and n.name in keep_fns)]
+    ns_wf = {"_wf": wf}
+    exec(compile(ast.Module(body=body, type_ignores=[]), audit_path, "exec"), ns_wf)
+    ns_standalone = {"os": os, "shutil": shutil, "subprocess": subprocess}
+    exec(compile(ast.Module(body=body, type_ignores=[]), audit_path, "exec"), ns_standalone)
+
+    os.environ["PATH"] = "relbin" + os.pathsep + orig_env.get("PATH", "")
+    assert ns_wf["_detect_git_top"](repo_dir) == ""
+    assert ns_standalone["_detect_git_top"](repo_dir) == ""
+    assert not os.path.exists(sentinel), "relative PATH trojan git executed!"
+
+    # 4. _resolve_agents_dir fails closed when project_root or cwd contains control chars (never falls back to os.getcwd()).
+    assert ns_wf["_resolve_agents_dir"](state_sub, repo_dir, repo_dir, "") == os.path.join(state_sub, "agents")
+    for bad_root, bad_cwd in (
+        (repo_dir + "\n", ""),
+        (repo_dir + "\x00x", ""),
+        (repo_dir + "\x7f", ""),
+        ("\n", ""),
+        ("", repo_dir + "\n"),
+        ("", repo_dir + "\x1b[31m"),
+        (repo_dir, repo_dir + "\n"),
+    ):
+        got = ns_wf["_resolve_agents_dir"](state_sub, bad_root, bad_cwd, "")
+        assert got == "", f"expected fail-closed empty agents_dir for {(bad_root, bad_cwd)!r}, got {got!r}"
+finally:
+    os.chdir(old_cwd)
+    os.environ.clear()
+    os.environ.update(orig_env)
+`
+		cmd := exec.Command("python3", "-B", "-c", pyMedium4, absLib, absAudit, homeDir, repoDir, repoBin, cwdDir, cwdRelBin, extBin, symToRepo, stateSub, sentinel)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("Medium #4 / _resolve_agents_dir test failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("shared redact_text/safe_err_reason and distinct native exception vs invalid payload labels in preflight_gate and review_parallel", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyRedactUnit = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+sk = "sk" + "-liveSecretToken1234567890abcd"
+gh = "gh" + "p_abcdefghijklmnopqrstuvwxyz12345"
+ak = "api_" + "key=mysecret99"
+pem = "-----BEG" + "IN PRIV" + "ATE KEY-----\nMIIEvAIBADANBgkqh\n-----E" + "ND PRIV" + "ATE KEY-----"
+r = wf.safe_err_reason(RuntimeError(f"boom {sk} {gh} {ak}\n{pem}\x00" + "A" * 700))
+assert sk not in r and gh not in r and "mysecret99" not in r and "MIIEvAIBADANBgkqh" not in r, r
+assert "[REDACTED]" in r and len(r) <= 500 and not any(ord(c) < 32 or ord(c) == 127 for c in r), r
+assert wf.safe_err_reason(RuntimeError("clean failure")) == "clean failure"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyRedactUnit, absLib).CombinedOutput(); err != nil {
+			t.Fatalf("fyr_workflow_lib redact_text/safe_err_reason test failed: %v\n%s", err, out)
+		}
+
+		secret := "sk" + "-liveSecretToken1234567890abcd"
+		longNoise := strings.Repeat("X", 700)
+
+		// preflight_gate: exception -> call failed (redacted/bounded), invalid payload -> result invalid.
+		preExc := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"reviewer": {"__raise__": "boom " + secret + "\n" + longNoise},
+			},
+		})
+		stExc := preExc.Output["stages"].([]any)[0].(map[string]any)
+		if sum, ne := fmt.Sprint(stExc["summary"]), fmt.Sprint(stExc["not_examined"]); !strings.HasPrefix(sum, "native reviewer call failed: ") || !strings.HasPrefix(ne, "native call failed: ") || strings.Contains(sum, secret) || strings.Contains(ne, secret) || !strings.Contains(sum, "[REDACTED]") || len(sum) > 560 || strings.ContainsAny(sum, "\n\r\x00") {
+			t.Fatalf("preflight_gate exception stage not sanitized/labeled distinctly: %+v", stExc)
+		}
+		preInv := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "BOGUS"},
+			},
+		})
+		stInv := preInv.Output["stages"].([]any)[0].(map[string]any)
+		if sum := fmt.Sprint(stInv["summary"]); !strings.HasPrefix(sum, "native reviewer result invalid: ") {
+			t.Fatalf("preflight_gate invalid payload summary mismatch: %q", sum)
+		}
+
+		// review_parallel: exception -> call failed (redacted/bounded), invalid payload -> result invalid.
+		revExc := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text": "git diff HEAD", "lenses": []string{"code", "project"},
+		}, workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"reviewer": {"__raise__": "rev fail " + secret + "\n" + longNoise},
+				"explorer": {"__raise__": "exp fail " + secret + "\n" + longNoise},
+			},
+		})
+		for _, item := range revExc.Output["results"].([]any) {
+			u := item.(map[string]any)
+			sum := fmt.Sprint(u["summary"])
+			wantPref := fmt.Sprintf("native %s call failed: ", u["agent"])
+			if !strings.HasPrefix(sum, wantPref) || strings.Contains(sum, secret) || !strings.Contains(sum, "[REDACTED]") || len(sum) > 560 || strings.ContainsAny(sum, "\n\r\x00") {
+				t.Fatalf("review_parallel exception unit not sanitized/labeled distinctly: %+v", u)
+			}
+		}
+		revInv := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text": "git diff HEAD", "lenses": []string{"code"},
+		}, workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "BOGUS"},
+			},
+		})
+		if sum := fmt.Sprint(revInv.Output["results"].([]any)[0].(map[string]any)["summary"]); !strings.HasPrefix(sum, "native reviewer result invalid: ") {
+			t.Fatalf("review_parallel invalid payload summary mismatch: %q", sum)
 		}
 	})
 }

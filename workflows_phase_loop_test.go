@@ -773,8 +773,10 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`
 				if !strings.Contains(string(out), tc.wantSub) || !strings.Contains(string(out), "fyr_home") {
 					t.Fatalf("%s: expected fail-closed %q/fyr_home error, got:\n%s", tc.name, tc.wantSub, out)
 				}
-				if logged, _ := os.ReadFile(argvLog); len(logged) != 0 {
+				if logged, err := os.ReadFile(argvLog); err == nil {
 					t.Fatalf("%s: unexpectedly invoked fyr:\n%s", tc.name, logged)
+				} else if !os.IsNotExist(err) {
+					t.Fatalf("%s: read argvLog: %v", tc.name, err)
 				}
 			})
 		}
@@ -883,6 +885,8 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 		// Must-fail self-check: exact key inspection rejects a real GIT_DIR key leak while allowing multiline metadata.
 		leaked := map[string]string{
 			"GIT_DIR":                     "/tmp/leak",
+			"GIT_CONFIG_GLOBAL":           os.DevNull,
+			"GIT_CONFIG_NOSYSTEM":         "1",
 			"GIT_TERMINAL_PROMPT":         "0",
 			"GIT_NO_LAZY_FETCH":           "1",
 			"ANTIGRAVITY_SOURCE_METADATA": metaVal,
@@ -895,10 +899,22 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 
 func validateHeadlessGitEnv(envMap map[string]string) []string {
 	var errs []string
+	allowedGit := map[string]bool{
+		"GIT_CONFIG_GLOBAL":   true,
+		"GIT_CONFIG_NOSYSTEM": true,
+		"GIT_TERMINAL_PROMPT": true,
+		"GIT_NO_LAZY_FETCH":   true,
+	}
 	for k := range envMap {
-		if strings.HasPrefix(k, "GIT_") && k != "GIT_TERMINAL_PROMPT" && k != "GIT_NO_LAZY_FETCH" {
+		if strings.HasPrefix(k, "GIT_") && !allowedGit[k] {
 			errs = append(errs, "leaked "+k)
 		}
+	}
+	if envMap["GIT_CONFIG_GLOBAL"] != os.DevNull {
+		errs = append(errs, "missing GIT_CONFIG_GLOBAL="+os.DevNull)
+	}
+	if envMap["GIT_CONFIG_NOSYSTEM"] != "1" {
+		errs = append(errs, "missing GIT_CONFIG_NOSYSTEM=1")
 	}
 	if envMap["GIT_TERMINAL_PROMPT"] != "0" {
 		errs = append(errs, "missing GIT_TERMINAL_PROMPT=0")
@@ -1123,6 +1139,184 @@ for rk in ("reviewer", "security", "verifier"):
 					t.Fatalf("%s: status=%v, want %s (%+v)", tc.name, res.Output["status"], tc.wantStat, res.Output)
 				}
 			})
+		}
+	})
+}
+
+func TestWorkflowRound4PhaseLoopLeaseAndErrorRedaction(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absPhase, err := filepath.Abs("workflows/phase_loop.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("lease canonicalization, overlap, and out_of_lease_paths parity", func(t *testing.T) {
+		const pyLeaseChecks = `
+import ast, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+
+norm = ns["_norm_lease_path"]
+overlap = ns["_patterns_overlap"]
+out_of_lease = ns["_out_of_lease_paths"]
+
+# Must-allow canonicalizations preserving dir slash and valid globs.
+assert norm("internal/a/./foo.go") == "internal/a/foo.go"
+assert norm("internal/a//foo.go") == "internal/a/foo.go"
+assert norm("./internal/a/./foo.go") == "internal/a/foo.go"
+assert norm("dir/") == "dir/"
+assert norm("dir/./") == "dir/"
+assert norm("dir//") == "dir/"
+assert norm("dir/**") == "dir/**"
+assert norm("dir/./**") == "dir/**"
+assert norm("dir//**") == "dir/**"
+
+# Must-reject trail.jsonl variants (interior ./, //, glob, case-insensitive) and invalid/control segments.
+for bad_trail in (
+    ".agents/./trail.jsonl",
+    ".agents//trail.jsonl",
+    ".agents/./**",
+    ".AGENTS/trail.jsonl",
+    ".AGENTS/./trail.jsonl",
+    ".agents/TRAIL.JSONL",
+    ".AGENTS",
+    ".AGENTS/",
+    ".AGENTS/**",
+):
+    try:
+        got = norm(bad_trail)
+        raise AssertionError(f"expected trail refusal for {bad_trail!r}, got {got!r}")
+    except ValueError as exc:
+        assert "trail.jsonl" in str(exc), (bad_trail, str(exc))
+
+for bad_path in (
+    "",
+    "   ",
+    ".",
+    "./",
+    "./.",
+    "..",
+    "../a.go",
+    "internal/../a.go",
+    "internal/a/..",
+    "/abs/a.go",
+    "//abs/a.go",
+    "internal/a.go\n",
+    "internal/\x00a.go",
+    "internal/\x7fa.go",
+    "internal/\x1ba.go",
+):
+    try:
+        got = norm(bad_path)
+        raise AssertionError(f"expected invalid lease rejection for {bad_path!r}, got {got!r}")
+    except ValueError:
+        pass
+
+# Overlap detection normalizes interior ./ and //.
+assert overlap("internal/a/foo.go", "internal/a/./foo.go") is True
+assert overlap("internal/a/foo.go", "internal/a//foo.go") is True
+assert overlap("internal/a/./foo.go", "internal/a//foo.go") is True
+assert overlap("internal/a/./", "internal/a/foo.go") is True
+assert overlap("internal/a/./foo.go", "internal/a/./bar.go") is False
+assert overlap("internal/a//foo.go", "internal/b//foo.go") is False
+
+# _out_of_lease_paths normalizes changed_files identically and rejects bad/trail paths.
+assert out_of_lease(["internal/a/./foo.go", "internal/a//foo.go", ".agents/scratch/agents/./s1.md"], ["internal/a/foo.go"]) == []
+assert out_of_lease(["internal/a/./foo.go"], ["internal/a//foo.go"]) == []
+for bad_changed in (
+    ".agents/./trail.jsonl",
+    ".agents//trail.jsonl",
+    ".AGENTS/trail.jsonl",
+    ".",
+    "./",
+    "internal/a/../secret.go",
+    "/abs/secret.go",
+    "internal/a/foo.go\n",
+    "internal/a/\x00foo.go",
+    "internal/a/\x7ffoo.go",
+):
+    got_bad = out_of_lease([bad_changed], ["internal/a/**"])
+    assert len(got_bad) == 1, f"expected out-of-lease rejection for {bad_changed!r}, got {got_bad!r}"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyLeaseChecks, absPhase).CombinedOutput(); err != nil {
+			t.Fatalf("phase_loop lease canonicalization checks failed: %v\n%s", err, out)
+		}
+
+		// End-to-end slice validation catches overlapping interior ./ and // paths.
+		for _, pair := range [][2]string{
+			{"internal/a/foo.go", "internal/a/./foo.go"},
+			{"internal/a/foo.go", "internal/a//foo.go"},
+		} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run": true,
+				"slices": []map[string]any{
+					{"id": "s1", "goal": "g1", "files": []string{pair[0]}},
+					{"id": "s2", "goal": "g2", "files": []string{pair[1]}},
+				},
+			})
+			if !strings.Contains(errOut, "overlapping files lease") {
+				t.Fatalf("expected overlap error for %v, got:\n%s", pair, errOut)
+			}
+		}
+	})
+
+	t.Run("native builder and audit exceptions redact secrets, bound length, and label distinctly from invalid payloads", func(t *testing.T) {
+		skSecret := "sk" + "-liveSecretToken1234567890abcd"
+		ghSecret := "gh" + "p_abcdefghijklmnopqrstuvwxyz12345"
+		apiAssign := "api_" + "key=topsecret999"
+		longTail := strings.Repeat("Z", 700)
+		slices := []map[string]any{
+			{"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+		}
+
+		// 1. Builder raised exception: redacted, single-line, bounded, labeled call failed.
+		bExc := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 4", "slices": slices, "max_rounds": 1,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"__raise__": "builder auth failed " + skSecret + "\n" + apiAssign + "\n" + longTail},
+			},
+		})
+		sOut := bExc.Output["slices"].([]any)[0].(map[string]any)
+		bReason, _ := sOut["escalation_reason"].(string)
+		if !strings.HasPrefix(bReason, "native builder call failed: ") || strings.Contains(bReason, skSecret) || strings.Contains(bReason, "topsecret999") || !strings.Contains(bReason, "[REDACTED]") || len(bReason) > 560 || strings.ContainsAny(bReason, "\n\r\x00") {
+			t.Fatalf("unexpected builder exception escalation_reason: %q", bReason)
+		}
+
+		// 2. Builder non-object payload: labeled result invalid (distinct from call failed).
+		bInv := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 4", "slices": slices, "max_rounds": 1,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"__raw__": "not-a-dict"},
+			},
+		})
+		invReason, _ := bInv.Output["slices"].([]any)[0].(map[string]any)["escalation_reason"].(string)
+		if !strings.HasPrefix(invReason, "native builder result invalid:") {
+			t.Fatalf("expected distinct invalid-payload label, got: %q", invReason)
+		}
+
+		// 3. Audit raised exception: redacted, bounded, labeled call failed.
+		aExc := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 4", "slices": slices, "max_rounds": 1, "run_reviewer": true,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"reviewer":        map[string]any{"__raise__": "token leak " + ghSecret + "\n" + longTail},
+			},
+		})
+		pkts := aExc.Output["slices"].([]any)[0].(map[string]any)["defect_packets"].([]any)
+		f0 := pkts[0].(map[string]any)["findings"].([]any)[0].(string)
+		if !strings.Contains(f0, "native reviewer call failed: ") || strings.Contains(f0, ghSecret) || !strings.Contains(f0, "[REDACTED]") || len(f0) > 560 || strings.ContainsAny(f0, "\n\r\x00") {
+			t.Fatalf("unexpected audit exception finding: %q", f0)
 		}
 	})
 }

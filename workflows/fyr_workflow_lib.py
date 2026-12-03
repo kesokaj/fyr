@@ -19,6 +19,76 @@ _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024
+_PEM_BEG = "-----BEG" + "IN "
+_PEM_END = "-----E" + "ND "
+_PRIV_KEY = "PRIV" + "ATE KEY"
+_PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_ASSIGN_KEY = (
+    r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
+    + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
+)
+_REDACT_PATTERNS = (
+    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
+    re.compile(r"\bya" + r"29\.[0-9A-Za-z\-_.]{10,}"),
+    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
+    re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
+    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bsk" + r"_(?:live|test)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bnpm" + r"_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bhf" + r"_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bdckr" + r"_(?:pat|oat)_[A-Za-z0-9_\-]{15,}"),
+    re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
+    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"),
+    re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"),
+    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
+)
+
+
+def _redact_key_blocks(text):
+    s = str(text or "")
+    if "-----" not in s:
+        return s
+    out, pos, n = [], 0, len(s)
+    while pos < n:
+        m_open = _PEM_OPEN_RE.search(s, pos)
+        if m_open is None:
+            out.append(s[pos:])
+            break
+        out.append(s[pos:m_open.start()])
+        out.append("[REDACTED]")
+        m_close = _PEM_CLOSE_RE.search(s, m_open.end())
+        if m_close is None:
+            break
+        pos = m_close.end()
+    return _PEM_CLOSE_RE.sub("[REDACTED]", "".join(out))
+
+
+def redact_text(text, extra_patterns=()):
+    out = _redact_key_blocks(text)
+    for pat in _REDACT_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    for pat in extra_patterns:
+        out = pat.sub("[REDACTED]", out)
+    return out
+
+
+def safe_err_reason(exc, max_len=500):
+    fallback = type(exc).__name__ if isinstance(exc, BaseException) else "error"
+    raw = str(exc) if exc is not None else ""
+    if not raw:
+        raw = fallback
+    redacted = redact_text(raw)
+    no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(redacted))
+    clean = " ".join(no_ctrl.split()).strip()
+    if not clean:
+        return fallback
+    return clean[:max(16, int(max_len))]
 
 
 def safe_slug(raw, fallback):
@@ -133,6 +203,8 @@ def _format_excluded_bin_reason(name, cand, base):
 
 def resolve_bin_with_reason(name, root=None):
     """Resolve an executable on PATH or ~/.local/bin, returning (path, reason)."""
+    if not isinstance(name, str) or not name or _has_control_chars(name) or os.sep in name or "/" in name:
+        return None, f"invalid binary name {name!r}"
     roots = []
     if isinstance(root, (list, tuple, set)):
         roots.extend(root)
@@ -145,10 +217,12 @@ def resolve_bin_with_reason(name, root=None):
     bases = _excluded_bin_bases(roots)
     found = shutil.which(name)
     if found:
+        if not os.path.isabs(found):
+            return None, f"{name} binary excluded (non-absolute PATH entry: {found})"
         base = _find_excluded_base(found, bases)
         return (None, _format_excluded_bin_reason(name, found, base)) if base else (found, "")
     home_abs = _env_home(os.environ)
-    if home_abs and isinstance(name, str) and name and not _has_control_chars(name):
+    if home_abs:
         cand = os.path.join(home_abs, ".local", "bin", name)
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             base = _find_excluded_base(cand, bases)
@@ -285,20 +359,25 @@ def headless_env(base_env=None, repo_root=None):
         roots = [repo_root.strip()]
     else:
         roots = []
-    if not roots:
-        try:
-            roots.append(os.getcwd())
-        except OSError:
-            pass
+    try:
+        cwd_now = os.getcwd()
+        if cwd_now not in roots:
+            roots.append(cwd_now)
+    except OSError:
+        pass
     excluded = _excluded_bin_bases(roots)
-    if not excluded:
-        try:
-            excluded = _excluded_bin_bases([os.getcwd()])
-        except OSError:
-            pass
     cur_path = str(env.get("PATH") or "")
-    parts = [p for p in cur_path.split(os.pathsep) if p] if cur_path else []
-    seen, seen_real = set(parts), {os.path.realpath(p) for p in parts if os.path.isdir(p)}
+    parts, seen, seen_real = [], set(), set()
+    for p in (cur_path.split(os.pathsep) if cur_path else []):
+        if not p or _has_control_chars(p) or not os.path.isabs(p):
+            continue
+        if _find_excluded_base(p, excluded, check_contains=True):
+            continue
+        if p not in seen:
+            parts.append(p)
+            seen.add(p)
+            if os.path.isdir(p):
+                seen_real.add(os.path.realpath(p))
     for cand, anchor in _candidate_tool_dirs(env):
         if not _is_clean_dir_under(cand, anchor) or _find_excluded_base(cand, excluded, check_contains=True):
             continue
@@ -309,6 +388,10 @@ def headless_env(base_env=None, repo_root=None):
             seen_real.add(cand_real)
     if parts:
         env["PATH"] = os.pathsep.join(parts)
+    else:
+        env.pop("PATH", None)
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     return env
@@ -573,15 +656,18 @@ def ensure_artifact_file(artifact_rel, body):
 async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
     if len(prompt_text.encode("utf-8")) >= MAX_HEADLESS_PROMPT_BYTES:
         return None, "headless prompt exceeds 120 KiB safety cap"
+    agy_bin = route.get("agy_bin")
+    if not isinstance(agy_bin, str) or not os.path.isabs(agy_bin) or _has_control_chars(agy_bin):
+        return None, "invalid agy binary path"
     cmd = [
-        route["agy_bin"], "-p", prompt_text, "--model", route["model"],
+        agy_bin, "-p", prompt_text, "--model", route["model"],
         "--disable-slash-commands", "--output-format", "json",
         "--json-schema", json.dumps(schema), "--print-timeout", f"{timeout_sec}s",
     ]
     run_cwd = None
-    if isinstance(cwd, str):
+    if isinstance(cwd, str) and not _has_control_chars(cwd):
         cand = cwd.strip()
-        if cand and not any(ch in cand for ch in ("\n", "\r", "\x00")) and os.path.isdir(cand):
+        if cand and os.path.isdir(cand):
             run_cwd = cand
     try:
         proc = await asyncio.create_subprocess_exec(

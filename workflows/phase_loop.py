@@ -1,6 +1,6 @@
 """Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
 
-import asyncio, hashlib, importlib.util, json, os, re, sys, time
+import asyncio, hashlib, importlib.util, json, os, posixpath, re, sys, time
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
@@ -141,16 +141,26 @@ def _is_valid_branch_ref(raw, expected_branch=None):
         return False
     return expected_branch is None or b == expected_branch or b.startswith(expected_branch + "-")
 
-def _norm_lease_path(raw):
-    p = str(raw or "").strip().replace("\\", "/")
-    while p.startswith("./"):
-        p = p[2:]
-    had_slash = p.endswith("/")
-    stripped = p.rstrip("/")
-    if not stripped or stripped.startswith("/") or ".." in stripped.split("/"):
+def _canonicalize_rel_path(raw, preserve_dir_slash=False):
+    raw_s = "" if raw is None else str(raw)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_s):
         raise ValueError(f"invalid lease path: {raw!r}")
-    norm = (stripped + "/") if (had_slash and not _has_glob(stripped)) else stripped
-    if stripped == "." or stripped == ".agents" or _match_lease(norm, _FORBIDDEN_TRAIL_PATH):
+    p = raw_s.strip().replace("\\", "/")
+    if not p or p.startswith("/") or ".." in p.split("/"):
+        raise ValueError(f"invalid lease path: {raw!r}")
+    had_slash = p.endswith("/")
+    stripped = posixpath.normpath(p)
+    if not stripped or stripped == "." or stripped.startswith("/"):
+        raise ValueError(f"invalid lease path: {raw!r}")
+    segs = stripped.split("/")
+    if any(seg in ("", ".", "..") or any(ord(ch) < 32 or ord(ch) == 127 for ch in seg) for seg in segs):
+        raise ValueError(f"invalid lease path: {raw!r}")
+    return (stripped + "/") if (preserve_dir_slash and had_slash and not _has_glob(stripped)) else stripped
+
+def _norm_lease_path(raw):
+    norm = _canonicalize_rel_path(raw, preserve_dir_slash=True)
+    stripped = norm.rstrip("/")
+    if stripped.lower() == ".agents" or _match_lease(norm, _FORBIDDEN_TRAIL_PATH) or _match_lease(norm.lower(), _FORBIDDEN_TRAIL_PATH):
         raise ValueError(f"lease pattern {raw!r} may not match {_FORBIDDEN_TRAIL_PATH}")
     return norm
 
@@ -297,12 +307,14 @@ def _segs_overlap(sa, sb):
     return dp(0, 0)
 
 def _patterns_overlap(pat_a, pat_b):
+    norm_a = _canonicalize_rel_path(pat_a, preserve_dir_slash=True)
+    norm_b = _canonicalize_rel_path(pat_b, preserve_dir_slash=True)
     def forms(p):
         if p.endswith("/"):
             base = p[:-1].split("/")
             return [base, base + ["**"]]
         return [p.split("/")] if _has_glob(p) else [p.split("/"), p.split("/") + ["**"]]
-    return any(_segs_overlap(fa, fb) for fa in forms(pat_a) for fb in forms(pat_b))
+    return any(_segs_overlap(fa, fb) for fa in forms(norm_a) for fb in forms(norm_b))
 
 def _validate_intent_tier(raw):
     if raw is None:
@@ -351,19 +363,22 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
     return validated
 
 def _out_of_lease_paths(changed_files, lease_patterns):
+    norm_leases = [_canonicalize_rel_path(p, preserve_dir_slash=True) for p in (lease_patterns or [])]
     bad = []
     for raw in changed_files or []:
-        rel = str(raw or "").strip().replace("\\", "/")
-        while rel.startswith("./"):
-            rel = rel[2:]
-        if not rel:
+        if raw is None or (isinstance(raw, str) and not raw.strip() and not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw)):
             continue
-        if rel.startswith("/") or ".." in rel.split("/"):
+        try:
+            rel = _canonicalize_rel_path(raw, preserve_dir_slash=False)
+        except ValueError:
+            bad.append(str(raw))
+            continue
+        if rel.lower() == _FORBIDDEN_TRAIL_PATH:
             bad.append(rel)
             continue
         if rel.startswith(".agents/scratch/agents/"):
             continue
-        if not any(_match_lease(p, rel) for p in lease_patterns):
+        if not any(_match_lease(p, rel) for p in norm_leases):
             bad.append(rel)
     return bad
 
@@ -570,10 +585,10 @@ async def _run_fyr_verify(cfg):
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
 
 def _safe_err_reason(exc):
+    fn = getattr(globals().get("_wf"), "safe_err_reason", None)
+    if callable(fn):
+        return fn(exc)
     raw = str(exc) or type(exc).__name__
-    redact_fn = getattr(_wf, "redact_text", None)
-    if callable(redact_fn):
-        raw = redact_fn(raw)
     no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(raw))
     clean = " ".join(no_ctrl.split()).strip()
     return clean[:500] if clean else type(exc).__name__
@@ -589,7 +604,7 @@ async def _run_audit(spec):
             res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="pro")
     except Exception as exc:
         reason = _safe_err_reason(exc)
-        msg = f"{rk} agent raised: {reason}"
+        msg = f"native {rk} call failed: {reason}"
         log_fn = globals().get("log")
         if callable(log_fn):
             log_fn(f"[{rk}] {msg}; failing closed")
@@ -597,7 +612,7 @@ async def _run_audit(spec):
     if isinstance(res, dict):
         res_role = str(res.get("role") or "").strip().lower()
         if res_role and res_role != rk:
-            msg = f"role mismatch: expected {rk}, got {res_role}"
+            msg = f"native {rk} result invalid: role mismatch (expected {rk}, got {res_role})"
             return {"role": rk, "verdict": "BLOCKED", "blocking": True, "findings": [msg], "artifact_path": "", "summary": msg}
     return res
 
@@ -707,10 +722,10 @@ async def _run_slice(s, cfg):
                 reason = _safe_err_reason(exc)
                 log_fn = globals().get("log")
                 if callable(log_fn):
-                    log_fn(f"[{s['id']}] builder raised ({reason}); escalating")
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder agent raised: {reason}")
+                    log_fn(f"[{s['id']}] native builder call failed ({reason}); escalating")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"native builder call failed: {reason}")
             if not isinstance(b_res, dict):
-                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "builder returned non-object result")
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, "native builder result invalid: non-object result")
             b_status, raw_branch = str(b_res.get("status", "")).strip().upper(), b_res.get("branch")
             if raw_branch is not None and str(raw_branch).strip():
                 cand = str(raw_branch).strip()

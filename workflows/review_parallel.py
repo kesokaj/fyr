@@ -203,6 +203,23 @@ def _lens_brief(lens, judge_criterion, verify_tiers):
     return brief
 
 
+def _lens_allowed(lens):
+    rev = (("APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "BLOCKED"), ("APPROVE", "APPROVE_WITH_NITS"))
+    return {
+        "security": (("CLEAR", "FINDINGS", "BLOCKED"), ("CLEAR",)),
+        "tests": (("PASS", "FAIL", "BLOCKED"), ("PASS",)),
+        "code": rev,
+        "code-docs": rev,
+        "simplify": rev,
+        "docs": rev,
+        "prompts": rev,
+        "resume": rev,
+        "project": rev,
+        "judge": rev,
+        "reviewer": rev,
+    }.get(str(lens or "").strip().lower())
+
+
 def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_tiers):
     if lens not in AGENT_MAP:
         raise ValueError(f"unsupported review lens: {lens!r}")
@@ -210,6 +227,8 @@ def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_
     role = f"{role_prefix} ({scope_slug})"
     artifact = f".agents/scratch/agents/{type_name}-{date}-{scope_slug}-{lens}.md"
     brief = _lens_brief(lens, judge_criterion, verify_tiers)
+    allowed_info = _lens_allowed(lens)
+    allowed_verdicts = "|".join(allowed_info[0]) if allowed_info else "|".join(_VALID_VERDICTS)
     status_rule = (
         "start with `# Verification — <slug>` and `## Status: IN PROGRESS`, finishing "
         "with `## Status: PASS`, `FAIL`, or `BLOCKED`"
@@ -224,11 +243,14 @@ def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_
         f"- Budget: at most 30 tool calls. Write your artifact at `{artifact}`, "
         f"{status_rule}, update it as you go, and include a `## Not examined` section naming anything skipped or truncated.\n"
     )
-    prompt = body + "- After writing the completed artifact file, you MUST call the `finish` tool with JSON matching `{lens, agent, verdict, artifact_path, high_findings, summary}`."
+    prompt = body + (
+        f"- After writing the completed artifact file, you MUST call the `finish` tool with JSON matching "
+        f"`{{lens: '{lens}', agent: '{type_name}', verdict: '{allowed_verdicts}', artifact_path: '{artifact}', high_findings: <int>, summary: '<non-empty summary>'}}`."
+    )
     preamble = _ROLE_PREAMBLES.get(type_name, "")
     headless_prompt = (f"{preamble}\n\n" if preamble else "") + body + (
         f'- Return ONLY JSON matching `{{"lens": {json.dumps(lens)}, "agent": {json.dumps(type_name)}, '
-        f'"verdict": "...", "artifact_path": {json.dumps(artifact)}, "high_findings": <int>, "summary": "..."}}`.'
+        f'"verdict": "{allowed_verdicts}", "artifact_path": {json.dumps(artifact)}, "high_findings": <int>, "summary": "..."}}`.'
     )
     return {"lens": lens, "type_name": type_name, "role": role, "artifact": artifact, "prompt": prompt, "headless_prompt": headless_prompt}
 
@@ -236,9 +258,13 @@ def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_
 def _validate_review_result(payload, item):
     if not isinstance(payload, dict):
         return None, "result is not an object"
-    verdict = str(payload.get("verdict") or "").strip().upper()
-    if verdict not in _VALID_VERDICTS:
-        return None, f"invalid verdict {verdict!r}"
+    allowed_info = _lens_allowed(item.get("lens") if isinstance(item, dict) else "")
+    if allowed_info is None:
+        return None, f"unsupported lens {item.get('lens')!r}"
+    allowed_verdicts, _ = allowed_info
+    verdict = re.sub(r"[\s-]+", "_", str(payload.get("verdict") or "").strip().upper())
+    if verdict not in allowed_verdicts:
+        return None, f"invalid verdict {verdict!r} for lens {item['lens']!r}"
     raw_high = payload.get("high_findings")
     if isinstance(raw_high, bool) or not isinstance(raw_high, int) or raw_high < 0:
         return None, f"invalid high_findings {raw_high!r}"
@@ -255,23 +281,40 @@ def _validate_review_result(payload, item):
     }, None
 
 
-def _review_error_result(item, reason):
+def _review_error_result(item, reason, raised=False):
+    clean_reason = _wf.safe_err_reason(reason)
+    prefix = f"native {item['type_name']} call failed" if raised else f"native {item['type_name']} result invalid"
     return {
         "lens": item["lens"],
         "agent": item["type_name"],
         "verdict": "BLOCKED",
         "artifact_path": item["artifact"],
         "high_findings": 0,
-        "summary": f"native {item['type_name']} result invalid: {reason}",
+        "summary": f"{prefix}: {clean_reason}",
     }
 
 
 def _finalize_native_review(raw, item):
     validated, err = _validate_review_result(raw, item)
     if validated is None:
-        log(f"[{item['lens']}] native invalid result ({err}); failing closed")
-        return _review_error_result(item, err)
+        safe_err = _wf.safe_err_reason(err)
+        log(f"[{item['lens']}] native invalid result ({safe_err}); failing closed")
+        return _review_error_result(item, safe_err, raised=False)
     return validated
+
+
+def _review_result_failed(r):
+    if not isinstance(r, dict):
+        return True
+    allowed_info = _lens_allowed(r.get("lens"))
+    if allowed_info is None:
+        return True
+    _, ok_verdicts = allowed_info
+    verdict = re.sub(r"[\s-]+", "_", str(r.get("verdict") or "").strip().upper())
+    raw_high = r.get("high_findings")
+    if isinstance(raw_high, bool) or not isinstance(raw_high, int) or raw_high < 0:
+        return True
+    return verdict not in ok_verdicts or raw_high > 0
 
 
 def _render_review_artifact(item, model_id, result):
@@ -312,9 +355,9 @@ async def _run_one(item):
                 type_name="explorer", workspace="inherit", model="flash",
             )
         except Exception as exc:
-            reason = str(exc) or type(exc).__name__
-            log(f"[{item['lens']}] native explorer raised ({reason}); failing closed")
-            return _review_error_result(item, reason)
+            reason = _wf.safe_err_reason(exc)
+            log(f"[{item['lens']}] native explorer call failed ({reason}); failing closed")
+            return _review_error_result(item, reason, raised=True)
         return _finalize_native_review(raw, item)
     if route["enabled"]:
         res, err = await _wf.run_headless_cross_family(
@@ -324,16 +367,16 @@ async def _run_one(item):
         )
         if res is not None:
             return res
-        log(f"[{item['lens']}] cross-family {route['model']} failed ({err}); falling back to native pro")
+        log(f"[{item['lens']}] cross-family {route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
     try:
         raw = await agent(
             item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
             type_name=item["type_name"], workspace="inherit", model="pro",
         )
     except Exception as exc:
-        reason = str(exc) or type(exc).__name__
-        log(f"[{item['lens']}] native {item['type_name']} raised ({reason}); failing closed")
-        return _review_error_result(item, reason)
+        reason = _wf.safe_err_reason(exc)
+        log(f"[{item['lens']}] native {item['type_name']} call failed ({reason}); failing closed")
+        return _review_error_result(item, reason, raised=True)
     return _finalize_native_review(raw, item)
 
 
@@ -344,11 +387,7 @@ results = await parallel(dispatches, _run_one)
 for res in results:
     log(f"[{res.get('lens')}] {res.get('agent')}: {res.get('verdict')} (high={res.get('high_findings')}) -> {res.get('artifact_path')}")
 
-failed_n = sum(
-    1 for r in results
-    if str(r.get("verdict") or "").strip().upper() in ("REQUEST_CHANGES", "FAIL", "BLOCKED", "FINDINGS")
-    or (isinstance(r.get("high_findings"), int) and r["high_findings"] > 0)
-)
+failed_n = sum(1 for r in results if _review_result_failed(r))
 overall_status = "FAIL" if failed_n > 0 else "PASS"
 run_row = _wf.make_run_row(
     f"review-parallel-{scope_slug[:48]}-{time.time_ns()}", "review_parallel",

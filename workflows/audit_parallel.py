@@ -269,20 +269,26 @@ def _is_within(path, root):
         return False
 
 def _is_bin_in_repo(bin_path, root):
-    if not bin_path or not root:
+    if not bin_path or not isinstance(bin_path, str) or not os.path.isabs(bin_path) or not root:
         return True
+    roots = [root]
+    try:
+        roots.append(os.getcwd())
+    except OSError:
+        pass
     bases = set()
-    for start in (os.path.abspath(root), os.path.realpath(root)):
-        bases.add(start)
-        cur = start
-        while True:
-            if os.path.lexists(os.path.join(cur, ".git")):
-                bases.add(cur)
-                bases.add(os.path.realpath(cur))
-            parent = os.path.dirname(cur)
-            if parent == cur:
-                break
-            cur = parent
+    for r in roots:
+        for start in (os.path.abspath(r), os.path.realpath(r)):
+            bases.add(start)
+            cur = start
+            while True:
+                if os.path.lexists(os.path.join(cur, ".git")):
+                    bases.add(cur)
+                    bases.add(os.path.realpath(cur))
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    break
+                cur = parent
     for cand in (os.path.abspath(bin_path), os.path.realpath(bin_path)):
         for base in bases:
             try:
@@ -295,14 +301,27 @@ def _is_bin_in_repo(bin_path, root):
 def _detect_git_top(root):
     if not root or not os.path.isdir(root):
         return ""
-    git_bin = shutil.which("git")
-    if not git_bin or _is_bin_in_repo(git_bin, root):
+    wf_mod = globals().get("_wf")
+    if wf_mod is not None and callable(getattr(wf_mod, "resolve_bin", None)):
+        git_bin = wf_mod.resolve_bin("git", root)
+    else:
+        git_bin = shutil.which("git")
+    if not git_bin or not os.path.isabs(git_bin) or _is_bin_in_repo(git_bin, root):
         return ""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_NO_LAZY_FETCH"] = "1"
+    if wf_mod is not None and callable(getattr(wf_mod, "headless_env", None)):
+        env = wf_mod.headless_env(repo_root=root)
+    else:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        cur_path = str(env.get("PATH") or "")
+        safe_parts = [p for p in cur_path.split(os.pathsep) if p and os.path.isabs(p) and not _is_bin_in_repo(p, root)]
+        if safe_parts:
+            env["PATH"] = os.pathsep.join(safe_parts)
+        else:
+            env.pop("PATH", None)
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_NO_LAZY_FETCH"] = "1"
     cmd = [
         git_bin, "--no-optional-locks",
         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
@@ -345,13 +364,17 @@ def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
         return ""
     repo_cands = []
     for p in (project_root, cwd):
-        if not isinstance(p, str) or not p.strip():
+        if p is None:
+            continue
+        if not isinstance(p, str):
+            return ""
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in p):
+            return ""
+        if not p.strip():
             continue
         exp_p = _wf.expand_home_path(p)
         if exp_p is None:
-            if p.strip().startswith("~"):
-                return ""
-            continue
+            return ""
         repo_cands.append(exp_p)
     if not repo_cands:
         repo_cands = [os.getcwd()]
@@ -923,9 +946,18 @@ if home_err:
 elif explicit_home:
     wf_args["fyr_home"] = explicit_home
 scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_slug(args.get("date"), "today")
-raw_project_root = str(args.get("project_root") or args.get("cwd") or "").strip()
-raw_cwd, raw_state_dir = str(args.get("cwd") or "").strip(), str(args.get("state_dir") or "").strip()
-agents_dir = "" if home_err else _resolve_agents_dir(raw_state_dir, raw_project_root, raw_cwd, explicit_home)
+raw_project_root_arg = args.get("project_root")
+raw_cwd_arg = args.get("cwd")
+raw_state_dir_arg = args.get("state_dir")
+eff_project_root = raw_project_root_arg if raw_project_root_arg not in (None, "") else (raw_cwd_arg if raw_cwd_arg is not None else "")
+agents_dir = "" if home_err else _resolve_agents_dir(
+    "" if raw_state_dir_arg is None else raw_state_dir_arg,
+    eff_project_root,
+    "" if raw_cwd_arg is None else raw_cwd_arg,
+    explicit_home,
+)
+raw_project_root = str(eff_project_root or "").strip()
+raw_cwd, raw_state_dir = str(raw_cwd_arg or "").strip(), str(raw_state_dir_arg or "").strip()
 redact_patterns = _parse_redact_literals(args.get("redact_literals"))
 ctx = {
     "scope_slug": scope_slug, "date": date, "project_root": _single_line(raw_project_root),
