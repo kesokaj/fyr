@@ -17,6 +17,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [harness/skill] skills/golang/SKILL.md (54d3da0b…) (PROPOSAL-2026-12-03-0705-dream-harness-skills-golang-skill-md-54d3da0b-8a)
+- 2026-12-03 · [harness/procedure] Resolve shard-1 govulncheck toolchain conflict with preflight PATH constraint (PROPOSAL-2026-12-03-0705-dream-harness-resolve-shard-1-govulncheck-toolch)
+- 2026-12-03 · [harness/procedure] Ban Python Path.home() alongside os.path.expanduser in confinement checks (PROPOSAL-2026-12-03-0705-dream-harness-ban-python-path-home-alongside-os)
 - 2026-12-03 · [harness/procedure] Scope primary --docs shard diffs with --stat and exclude LOG.md/TODO.md first (PROPOSAL-2026-12-03-0601-dream-harness-scope-primary-docs-shard-diffs-wit)
 - 2026-12-03 · [harness/procedure] Peel annotated tags with ^{commit} when verifying preflight Resolved SHAs (PROPOSAL-2026-12-03-0601-dream-harness-peel-annotated-tags-with-commit-wh)
 - 2026-12-03 · [project/memory] Separate pre-dequoting redirect stripping from post-dequoted tokens and GNU env -S payloads (PROPOSAL-2026-12-03-0507-dream-project-separate-pre-dequoting-redirect-st)
