@@ -12,15 +12,18 @@ type unwrapResult struct {
 	cmdExp      tokenExpandInfo
 	rest        []string
 	restExp     []tokenExpandInfo
+	exportArgs  []string
 	stripRedirs bool
 	unparsed    bool
 }
 
 type unwrapState struct {
-	toks        []string
-	tokExp      []tokenExpandInfo
-	rawSeg      string
-	stripRedirs bool
+	toks          []string
+	tokExp        []tokenExpandInfo
+	rawSeg        string
+	exportArgs    []string
+	stripRedirs   bool
+	allowCRLFCont bool
 }
 
 func (st *unwrapState) shiftBy(n int) {
@@ -41,15 +44,15 @@ func (st *unwrapState) shiftToTail(rem []string) {
 	st.toks = rem
 }
 
-func unwrapSegmentCommandOpts(toks []string, tokExp []tokenExpandInfo, rawSeg string, stripRedirs bool) unwrapResult {
-	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, stripRedirs: stripRedirs}
+func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg string, stripRedirs, allowCRLFCont bool) unwrapResult {
+	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, stripRedirs: stripRedirs, allowCRLFCont: allowCRLFCont}
 	for steps := 0; len(st.toks) > 0 && steps < maxUnwrapSteps; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if unparsed {
 			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
 		}
 		if done {
-			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, stripRedirs: st.stripRedirs}
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, stripRedirs: st.stripRedirs}
 		}
 	}
 	return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
@@ -90,6 +93,7 @@ func (st *unwrapState) consumeExportBuiltin() (string, tokenExpandInfo, bool, bo
 			return "", noExpand(), false, true
 		}
 	}
+	st.exportArgs = st.toks[1:]
 	st.toks, st.tokExp = nil, nil
 	return "", noExpand(), true, false
 }
@@ -206,7 +210,7 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		}
 		return true, unparsed
 	case t == "case":
-		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokens(st.toks[1:], st.rawSeg)
+		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokensMode(st.toks[1:], st.rawSeg, st.allowCRLFCont)
 		if !unparsed {
 			st.toks, st.tokExp, st.rawSeg = rem, remExp, nextRaw
 			st.stripRedirs = st.stripRedirs || caseStrip

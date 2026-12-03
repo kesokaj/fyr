@@ -43,9 +43,9 @@ func checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo,
 	return checkGitSafetySegment(cmdTok, rest, chainSep, stripRedirs)
 }
 
-func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int, chainSep string) (string, bool, bool) {
+func inspectShellSegmentMode(segText, prevSep string, exportedPrompt bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
 	rawSeg := segText
-	rawRest, armOK, armUnparsed := stripRawCaseArmHeader(segText)
+	rawRest, armOK, armUnparsed := stripRawCaseArmHeaderMode(segText, allowCRLFCont)
 	if armUnparsed {
 		if reason := relayFailClosed("[RELAY_GUARD] unparsed case arm header denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
@@ -54,19 +54,19 @@ func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int
 	if armOK {
 		rawSeg = rawRest
 	}
-	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs := tokenizeSegmentForGuardWithExp(rawSeg)
+	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs := tokenizeSegmentForGuardWithExpMode(rawSeg, allowCRLFCont)
 	if redirUnparsed {
 		if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
 		}
 		if len(toks) == 0 {
-			toks = TokenizeShellSegment(rawSeg)
+			toks, _ = tokenizeGuardShellSegmentMode(rawSeg, allowCRLFCont)
 			tokExp = nil
 			stripRedirs = true
 		}
 	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt := inspectShellTokens(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep)
+	reason, segPrompt := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep, allowCRLFCont)
 	if reason != "" {
 		return reason, false, segExported
 	}

@@ -46,10 +46,6 @@ func (sc *parenScanner) inArith() bool {
 	return top == parenFrameArith || top == parenFrameArithGroup
 }
 
-func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
-	return scanBalancedParenAtomMode(cmd, pos, 0, true)
-}
-
 func scanBalancedParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (int, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), true
@@ -222,7 +218,7 @@ func (sc *parenScanner) stepOpenParen(cmd string, i int) int {
 func (sc *parenScanner) stepDefaultByte(cmd string, i int, c byte) int {
 	if c == '[' {
 		if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 {
-			closeIdx, ok, u := scanShellBracketExpr(cmd, i+1, sc.nestDepth+1)
+			closeIdx, ok, u := scanShellBracketExprMode(cmd, i+1, sc.nestDepth+1, sc.allowCRLFCont)
 			sc.unparsed = sc.unparsed || u
 			if ok {
 				sc.prevLogical = 1
@@ -251,7 +247,7 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 		return j
 	}
 	if c == '$' && j < len(cmd) && cmd[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(cmd, j+1, sc.nestDepth+1, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(cmd, j+1, sc.nestDepth+1, sc.allowCRLFCont, nil)
 		sc.unparsed = sc.unparsed || u
 		sc.prevLogical = 1
 		sc.markWordSeen()

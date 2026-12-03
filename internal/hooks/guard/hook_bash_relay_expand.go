@@ -1,10 +1,6 @@
 package guard
 
-import (
-	"strings"
-
-	"github.com/kesokaj/fyr/internal/readledger"
-)
+import "strings"
 
 type tokenExpandInfo struct {
 	firstExp    int
@@ -20,21 +16,22 @@ func (e tokenExpandInfo) hasAny() bool {
 }
 
 type wordExpandScanner struct {
-	offsets     []tokenExpandInfo
-	curLen      int
-	firstExp    int
-	hasUnquoted bool
-	inTok       bool
-	q           byte
+	offsets       []tokenExpandInfo
+	allowCRLFCont bool
+	curLen        int
+	firstExp      int
+	hasUnquoted   bool
+	inTok         bool
+	q             byte
 }
 
-// scanTokenExpandOffsets scans a redirection-stripped shell segment in lockstep
-// with readledger.TokenizeShellSegment and returns, for each token, the decoded
+// scanTokenExpandOffsetsMode scans a redirection-stripped shell segment in lockstep
+// with tokenizeGuardShellSegmentMode and returns, for each token, the decoded
 // byte offset of its first unescaped live shell expansion ($var/${...}/$(...)/`...`)
 // and whether any live expansion occurs outside double quotes (subject to IFS
 // word splitting).
-func scanTokenExpandOffsets(seg string) []tokenExpandInfo {
-	sc := wordExpandScanner{firstExp: -1}
+func scanTokenExpandOffsetsMode(seg string, allowCRLFCont bool) []tokenExpandInfo {
+	sc := wordExpandScanner{allowCRLFCont: allowCRLFCont, firstExp: -1}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
 			i = sc.stepQuoted(seg, i)
@@ -94,13 +91,13 @@ func (sc *wordExpandScanner) stepQuoted(seg string, i int) int {
 }
 
 func (sc *wordExpandScanner) stepDQDollar(seg string, i int) (int, bool) {
-	j := readledger.SkipLineContinuations(seg, i+1)
+	j := skipGuardLineConts(seg, i+1, sc.allowCRLFCont)
 	if j >= len(seg) {
 		return i, false
 	}
 	if seg[j] == '{' {
 		sc.markExpand(false)
-		end, _, _ := readledger.ScanDoubleQuotedBraceParam(seg, j+1)
+		end, _, _ := scanGuardReadledgerDQBrace(seg, j+1, sc.allowCRLFCont)
 		sc.curLen += end - i
 		return end - 1, true
 	}
@@ -111,7 +108,7 @@ func (sc *wordExpandScanner) stepDQDollar(seg string, i int) (int, bool) {
 }
 
 func (sc *wordExpandScanner) stepDQBackslash(seg string, i int) int {
-	if next, ok := readledger.SkipLineContinuation(seg, i); ok {
+	if next, ok := skipGuardLineCont(seg, i, sc.allowCRLFCont); ok {
 		return next
 	}
 	if i+1 >= len(seg) {
@@ -151,14 +148,14 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 
 func (sc *wordExpandScanner) stepUnquotedDollar(seg string, i int) int {
 	sc.inTok = true
-	if j := readledger.SkipLineContinuations(seg, i+1); j < len(seg) {
+	if j := skipGuardLineConts(seg, i+1, sc.allowCRLFCont); j < len(seg) {
 		if seg[j] == '\'' {
 			sc.q = '$'
 			return j
 		}
 		if seg[j] == '{' {
 			sc.markExpand(true)
-			end, _, _ := readledger.ScanUnquotedBraceParam(seg, j+1)
+			end, _, _ := scanGuardReadledgerUnquotedBrace(seg, j+1, sc.allowCRLFCont)
 			sc.curLen += end - i
 			return end - 1
 		}
@@ -171,7 +168,7 @@ func (sc *wordExpandScanner) stepUnquotedDollar(seg string, i int) int {
 }
 
 func (sc *wordExpandScanner) stepUnquotedBackslash(seg string, i int) int {
-	if next, ok := readledger.SkipLineContinuation(seg, i); ok {
+	if next, ok := skipGuardLineCont(seg, i, sc.allowCRLFCont); ok {
 		return next
 	}
 	sc.inTok = true

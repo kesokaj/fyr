@@ -1,18 +1,8 @@
 package guard
 
-import "github.com/kesokaj/fyr/internal/readledger"
-
-// scanDollarParenAtom scans $(...) or $((...)) starting immediately after "$(".
+// scanDollarParenAtomMode scans $(...) or $((...)) starting immediately after "$(".
 // If the construct is a valid $((...)) arithmetic expansion closing with "))",
 // bit-shift "<<" tokens inside it are not misclassified as heredocs.
-func scanDollarParenAtom(cmd string, pos int) (int, bool) {
-	return scanDollarParenAtomMode(cmd, pos, 0, true)
-}
-
-func scanDollarParenAtomDepth(cmd string, pos, depth int) (int, bool) {
-	return scanDollarParenAtomMode(cmd, pos, depth, true)
-}
-
 func scanDollarParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (int, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), true
@@ -25,13 +15,9 @@ func scanDollarParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (in
 	return scanBalancedParenAtomMode(cmd, pos, depth+1, allowCRLFCont)
 }
 
-// scanArithParenAtom attempts to scan an arithmetic ((...)) or $((...)) body
+// scanArithParenAtomMode attempts to scan an arithmetic ((...)) or $((...)) body
 // starting immediately after the second "(". It returns isArith=true only when
 // the balanced body closes with a matching "))" pair.
-func scanArithParenAtom(cmd string, start int) (int, int, bool, bool) {
-	return scanArithParenAtomMode(cmd, start, 0, true)
-}
-
 func scanArithParenAtomMode(cmd string, start, depth int, allowCRLFCont bool) (int, int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), start, false, true
@@ -61,20 +47,16 @@ func scanArithParenAtomMode(cmd string, start, depth int, allowCRLFCont bool) (i
 	return 0, 0, false, false
 }
 
-// captureGuardDollarParen scans $(...) or $((...)) starting after "$(".
+// captureGuardDollarParenMode scans $(...) or $((...)) starting after "$(".
 // Arithmetic $((...)) extracts nested command/brace/backtick expansions without
 // enqueueing the raw arithmetic expression itself as a subshell command.
-func captureGuardDollarParen(cmd string, start, depth int, subs *[]string) (int, bool, bool) {
-	return captureGuardDollarParenMode(cmd, start, depth, true, subs)
-}
-
 func captureGuardDollarParenMode(cmd string, start, depth int, allowCRLFCont bool, subs *[]string) (int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), false, true
 	}
 	if j := skipGuardLineConts(cmd, start, allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
 		if end, innerEnd, isArith, u := scanArithParenAtomMode(cmd, j+1, depth+1, allowCRLFCont); isArith {
-			_, innerU := scanArithExpansions(cmd[j+1:innerEnd], depth+1, subs)
+			_, innerU := scanArithExpansionsMode(cmd[j+1:innerEnd], depth+1, allowCRLFCont, subs)
 			return end, true, u || innerU
 		}
 	}
@@ -82,27 +64,27 @@ func captureGuardDollarParenMode(cmd string, start, depth int, allowCRLFCont boo
 	return end, true, u
 }
 
-// scanArithExpansions scans an arithmetic expression body under Bash
+// scanArithExpansionsMode scans an arithmetic expression body under Bash
 // double-quote expansion semantics: single quotes and $'...' do not suppress
 // nested command substitutions, backticks, or ${...} expansions, and backslash
 // escaping applies only to line continuations, \$, \`, and \\.
-func scanArithExpansions(body string, depth int, subs *[]string) (bool, bool) {
+func scanArithExpansionsMode(body string, depth int, allowCRLFCont bool, subs *[]string) (bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return false, true
 	}
 	hasExp, unparsed := false, false
 	for i := 0; i < len(body); i++ {
 		var exp, u bool
-		i, exp, u = stepArithExpansionByte(body, i, depth, subs)
+		i, exp, u = stepArithExpansionByte(body, i, depth, allowCRLFCont, subs)
 		hasExp, unparsed = hasExp || exp, unparsed || u
 	}
 	return hasExp, unparsed
 }
 
-func stepArithExpansionByte(body string, i, depth int, subs *[]string) (int, bool, bool) {
+func stepArithExpansionByte(body string, i, depth int, allowCRLFCont bool, subs *[]string) (int, bool, bool) {
 	switch body[i] {
 	case '\\':
-		if next, ok := readledger.SkipLineContinuation(body, i); ok {
+		if next, ok := skipGuardLineCont(body, i, allowCRLFCont); ok {
 			return next, false, false
 		}
 		if i+1 < len(body) && (body[i+1] == '$' || body[i+1] == '`' || body[i+1] == '\\') {
@@ -110,34 +92,30 @@ func stepArithExpansionByte(body string, i, depth int, subs *[]string) (int, boo
 		}
 		return i, false, false
 	case '`':
-		end, u := captureGuardBacktick(body, i+1, false, subs)
+		end, u := captureGuardBacktickMode(body, i+1, false, allowCRLFCont, subs)
 		return end - 1, true, u
 	case '$':
-		return stepArithExpansionDollar(body, i, depth, subs)
+		return stepArithExpansionDollar(body, i, depth, allowCRLFCont, subs)
 	default:
 		return i, false, false
 	}
 }
 
-func stepArithExpansionDollar(body string, i, depth int, subs *[]string) (int, bool, bool) {
-	j := readledger.SkipLineContinuations(body, i+1)
+func stepArithExpansionDollar(body string, i, depth int, allowCRLFCont bool, subs *[]string) (int, bool, bool) {
+	j := skipGuardLineConts(body, i+1, allowCRLFCont)
 	if j >= len(body) {
 		return i, false, false
 	}
 	switch body[j] {
 	case '(':
-		end, exp, u := captureGuardDollarParen(body, j+1, depth+1, subs)
+		end, exp, u := captureGuardDollarParenMode(body, j+1, depth+1, allowCRLFCont, subs)
 		return end - 1, exp, u
 	case '{':
-		end, exp, u := scanGuardDoubleQuotedBraceParam(body, j+1, depth+1, subs)
+		end, exp, u := scanGuardDoubleQuotedBraceParamMode(body, j+1, depth+1, allowCRLFCont, subs)
 		return end - 1, exp, u
 	default:
 		return i, false, false
 	}
-}
-
-func advanceShellQuoteWithSub(s string, i int, q byte, depth int) (int, byte, bool) {
-	return advanceShellQuoteWithSubMode(s, i, q, depth, true)
 }
 
 func advanceShellQuoteWithSubMode(s string, i int, q byte, depth int, allowCRLFCont bool) (int, byte, bool) {
@@ -155,7 +133,7 @@ func advanceShellQuoteWithSubMode(s string, i int, q byte, depth int, allowCRLFC
 			return min(i+1, len(s)-1), q, false
 		}
 	}
-	next, nextQ := readledger.AdvanceShellQuote(s, i, q)
+	next, nextQ := advanceGuardShellQuote(s, i, q, allowCRLFCont)
 	return next, nextQ, false
 }
 
@@ -170,7 +148,7 @@ func advanceDoubleQuoteSubMode(s string, i, depth int, allowCRLFCont bool) (int,
 			return end - 1, u, true
 		}
 		if j < len(s) && s[j] == '{' {
-			end, _, u := scanGuardDoubleQuotedBraceParam(s, j+1, depth+1, nil)
+			end, _, u := scanGuardDoubleQuotedBraceParamMode(s, j+1, depth+1, allowCRLFCont, nil)
 			return end - 1, u, true
 		}
 	}

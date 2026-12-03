@@ -69,8 +69,8 @@ func TestBashGuardRedirectionsRound2(t *testing.T) {
 		if rem := UnwrapEnvOrExec("env", []string{"2>/dev/null", "git", "add", "."}); !slices.Equal(rem, []string{"git", "add", "."}) {
 			t.Errorf("UnwrapEnvOrExec(redir) = %#v", rem)
 		}
-		if nested, ok, unparsed := extractPosixShellDashCWithStdinOpts([]string{"2>/dev/null", "-c", "git push"}, nil, "", false, true); !ok || unparsed || !slices.Equal(nested, []string{"git push"}) {
-			t.Errorf("extractPosixShellDashCWithStdinOpts(redir) = (%#v, %v, %v)", nested, ok, unparsed)
+		if nested, ok, unparsed := extractPosixShellDashC([]string{"2>/dev/null", "-c", "git push"}, nil, "", false, true); !ok || unparsed || !slices.Equal(nested, []string{"git push"}) {
+			t.Errorf("extractPosixShellDashC(redir) = (%#v, %v, %v)", nested, ok, unparsed)
 		}
 		if reason := checkRelayGitConfigAliasOpts([]string{"2>/dev/null", "-c", "alias.p=push", "p"}, nil, true); !strings.Contains(reason, "[RELAY_GUARD]") {
 			t.Errorf("checkRelayGitConfigAliasOpts(redir) = %q", reason)
@@ -311,9 +311,9 @@ func TestBashGuardRound3(t *testing.T) {
 			t.Errorf("git prompt rewrite with quoted -C = (reason=%q, ow=%v), want rewrite", reason, ow)
 		}
 		for _, raw := range []string{"(2>/dev/null git status)", "({fd}>/dev/null git status)"} {
-			toks, _, unparsed := tokenizeSegmentForGuard(raw)
+			toks, _, unparsed := tokenizeSegmentForGuardMode(raw, true)
 			if unparsed {
-				t.Fatalf("tokenizeSegmentForGuard(%q) unparsed=true", raw)
+				t.Fatalf("tokenizeSegmentForGuardMode(%q, true) unparsed=true", raw)
 			}
 			if cmd, _ := UnwrapSegmentCommand(toks); cmd != "git" {
 				t.Errorf("UnwrapSegmentCommand(%q -> %#v) = %q, want git", raw, toks, cmd)

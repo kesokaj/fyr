@@ -31,7 +31,7 @@ func extractNestedShellCommandsDetailed(cmd string, rest []string, restExp []tok
 	if !slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, cmd) {
 		return nil, false, false
 	}
-	return extractPosixShellDashCForShell(cmd, rest, restExp, prevSep, hasStdinRedir, stripRedirs)
+	return extractPosixShellDashC(rest, restExp, prevSep, hasStdinRedir, stripRedirs)
 }
 
 func extractEvalNestedCommand(rest []string, restExp []tokenExpandInfo) (string, bool, bool) {
@@ -72,11 +72,7 @@ type posixOptStep struct {
 	hardFail bool
 }
 
-func extractPosixShellDashCWithStdinOpts(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
-	return extractPosixShellDashCForShell("sh", rest, restExp, prevSep, hasStdinRedir, stripRedirs)
-}
-
-func extractPosixShellDashCForShell(shell string, rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
+func extractPosixShellDashC(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
 	r1 := extractPosixShellOneDialect(rest, restExp, prevSep, hasStdinRedir, stripRedirs, false)
 	if !r1.sawClusterO {
 		if !r1.ok {
@@ -93,17 +89,10 @@ func extractPosixShellDashCForShell(shell string, rest []string, restExp []token
 		cmds = append(cmds, r2.cmd)
 	}
 	unparsed := r1.unparsed || r2.unparsed
-	if r1.unparsed && !r1.hardFail && !r2.unparsed && r2.ok && canTrustAttachedShellO(shell, rest, stripRedirs) {
+	if r1.unparsed && !r1.hardFail && !r2.unparsed && r2.ok && allAttachedKnownShellOpts(rest, stripRedirs) {
 		unparsed = false
 	}
 	return cmds, len(cmds) > 0, unparsed
-}
-
-func canTrustAttachedShellO(shell string, rest []string, stripRedirs bool) bool {
-	if shell != "bash" {
-		return true
-	}
-	return allAttachedKnownShellOpts(rest, stripRedirs)
 }
 
 func allAttachedKnownShellOpts(rest []string, stripRedirs bool) bool {
@@ -390,7 +379,7 @@ func parseRedirectToken(tok string) (isRedir, isStdin, needNext, malformed bool)
 	if !ok {
 		return false, false, false, false
 	}
-	opEnd, stdin, ok := matchRedirectOpAt(tok, pos)
+	opEnd, stdin, ok := matchRedirectOpAtMode(tok, pos, true)
 	if !ok {
 		return false, false, false, false
 	}

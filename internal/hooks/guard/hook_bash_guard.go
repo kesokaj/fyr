@@ -84,7 +84,7 @@ func hasLeadingEnvAssign(toks []string, name string) bool {
 
 // UnwrapSegmentCommand strips leading env assignments, control keywords, and transparent wrapper commands.
 func UnwrapSegmentCommand(toks []string) (string, []string) {
-	ur := unwrapSegmentCommandOpts(toks, nil, "", true)
+	ur := unwrapSegmentCommandMode(toks, nil, "", true, true)
 	return ur.cmd, ur.rest
 }
 

@@ -65,6 +65,27 @@ func parseGuardHeredocDelim(cmd string, pos int, allowCRLF bool) (readledger.Her
 	return readledger.ParseHeredocDelimDetailedLF(cmd, pos)
 }
 
+func advanceGuardShellQuote(cmd string, i int, q byte, allowCRLF bool) (int, byte) {
+	if allowCRLF {
+		return readledger.AdvanceShellQuote(cmd, i, q)
+	}
+	return readledger.AdvanceShellQuoteLF(cmd, i, q)
+}
+
+func scanGuardReadledgerDQBrace(cmd string, pos int, allowCRLF bool) (int, bool, bool) {
+	if allowCRLF {
+		return readledger.ScanDoubleQuotedBraceParam(cmd, pos)
+	}
+	return readledger.ScanDoubleQuotedBraceParamLF(cmd, pos)
+}
+
+func scanGuardReadledgerUnquotedBrace(cmd string, pos int, allowCRLF bool) (int, bool, bool) {
+	if allowCRLF {
+		return readledger.ScanUnquotedBraceParam(cmd, pos)
+	}
+	return readledger.ScanUnquotedBraceParamLF(cmd, pos)
+}
+
 func splitShellSegmentsDetailedOpts(cmd string, allowCRLFCont bool) ([]ShellSegment, bool) {
 	var out []ShellSegment
 	var heredocs []readledger.HeredocDelim
@@ -90,14 +111,14 @@ func splitShellSegmentsDetailedOpts(cmd string, allowCRLFCont bool) ([]ShellSegm
 	if len(heredocs) > 0 || q != 0 {
 		unparsed = true
 	}
-	if s := strings.TrimSpace(cur.String()); s != "" {
+	if s := trimGuardSegmentSpace(cur.String()); s != "" {
 		out = append(out, ShellSegment{Text: s, PrevSep: pendingSep})
 	}
 	return out, unparsed
 }
 
 func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep, sep string) ([]ShellSegment, string) {
-	if s := strings.TrimSpace(cur.String()); s != "" {
+	if s := trimGuardSegmentSpace(cur.String()); s != "" {
 		out = append(out, ShellSegment{Text: s, PrevSep: pendingSep})
 		pendingSep = sep
 	} else if len(out) > 0 && (pendingSep == "" || pendingSep == "\n" || sep != "\n") {
@@ -105,6 +126,21 @@ func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep
 	}
 	cur.Reset()
 	return out, pendingSep
+}
+
+func trimGuardSegmentSpace(s string) string {
+	s = strings.TrimLeft(s, " \t\n\r\v\f")
+	for len(s) > 0 && strings.ContainsRune(" \t\n\r\v\f", rune(s[len(s)-1])) {
+		bs := 0
+		for j := len(s) - 2; j >= 0 && s[j] == '\\'; j-- {
+			bs++
+		}
+		if bs%2 == 1 {
+			break
+		}
+		s = s[:len(s)-1]
+	}
+	return s
 }
 
 func stepShellSplitCharSep(cmd string, i int, prevLogical byte, heredocs []readledger.HeredocDelim, cur *strings.Builder, unparsed *bool, allowCRLFCont bool) (int, byte, []readledger.HeredocDelim, byte, string) {
@@ -214,7 +250,7 @@ func stepQuotedAtom(cmd string, i int, q byte, cur *strings.Builder, allowCRLFCo
 			return next, q, u
 		}
 	}
-	if next, ok := stepQuotedBackslash(cmd, i, q, cur); ok {
+	if next, ok := stepQuotedBackslash(cmd, i, q, cur, allowCRLFCont); ok {
 		return next, q, false
 	}
 	cur.WriteByte(cmd[i])
@@ -234,7 +270,7 @@ func stepDoubleQuotedExpansion(cmd string, i int, cur *strings.Builder, allowCRL
 				return end - 1, u, true
 			}
 			if cmd[j] == '{' {
-				end, _, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, 0, nil)
+				end, _, u := scanGuardDoubleQuotedBraceParamMode(cmd, j+1, 0, allowCRLFCont, nil)
 				cur.WriteString("${")
 				cur.WriteString(cmd[j+1 : end])
 				return end - 1, u, true
@@ -249,11 +285,11 @@ func stepDoubleQuotedExpansion(cmd string, i int, cur *strings.Builder, allowCRL
 	return i, false, false
 }
 
-func stepQuotedBackslash(cmd string, i int, q byte, cur *strings.Builder) (int, bool) {
+func stepQuotedBackslash(cmd string, i int, q byte, cur *strings.Builder, allowCRLFCont bool) (int, bool) {
 	if q != '"' || cmd[i] != '\\' {
 		return i, false
 	}
-	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+	if next, ok := skipGuardLineCont(cmd, i, allowCRLFCont); ok {
 		return next, true
 	}
 	if i+1 < len(cmd) {
@@ -286,7 +322,7 @@ func writeOpaqueBraceOrArith(cmd string, i int, ch byte, cur *strings.Builder, u
 		return i, false
 	}
 	if ch == '$' && cmd[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(cmd, j+1, 0, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(cmd, j+1, 0, allowCRLFCont, nil)
 		*unparsed = *unparsed || u
 		cur.WriteString("${")
 		cur.WriteString(cmd[j+1 : end])
@@ -362,10 +398,6 @@ func matchAmpSeparatorStr(cmd string, i int, prevLogical byte, allowCRLFCont boo
 		return j + 1, "&&"
 	}
 	return i + 1, "&"
-}
-
-func scanBacktickAtomChecked(cmd string, pos int) (int, bool) {
-	return scanBacktickAtomCheckedMode(cmd, pos, true)
 }
 
 func scanBacktickAtomCheckedMode(cmd string, pos int, allowCRLFCont bool) (int, bool) {

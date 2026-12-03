@@ -3,13 +3,16 @@ package guard
 import (
 	"slices"
 	"strings"
-
-	"github.com/kesokaj/fyr/internal/readledger"
 )
 
-func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, []tokenExpandInfo, string, bool, bool) {
+var bashBracketPOSIXClasses = []string{
+	"alnum", "alpha", "ascii", "blank", "cntrl", "digit", "graph",
+	"lower", "print", "punct", "space", "upper", "word", "xdigit",
+}
+
+func unwrapCaseHeaderTokensMode(rest []string, rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool) {
 	if rawSeg != "" {
-		if rem, remExp, body, unparsed, usedFallback, handled := unwrapRawCaseHeaderTokens(rawSeg); handled {
+		if rem, remExp, body, unparsed, usedFallback, handled := unwrapRawCaseHeaderTokensMode(rawSeg, allowCRLFCont); handled {
 			return rem, remExp, body, unparsed, usedFallback
 		}
 	}
@@ -17,8 +20,8 @@ func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, []tokenExpa
 	return rem, nil, "", unparsed, false
 }
 
-func unwrapRawCaseHeaderTokens(rawSeg string) ([]string, []tokenExpandInfo, string, bool, bool, bool) {
-	body, ok, unparsed := unwrapRawCaseHeader(rawSeg)
+func unwrapRawCaseHeaderTokensMode(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, string, bool, bool, bool) {
+	body, ok, unparsed := unwrapRawCaseHeaderMode(rawSeg, allowCRLFCont)
 	if !ok {
 		return nil, nil, "", false, false, false
 	}
@@ -28,7 +31,7 @@ func unwrapRawCaseHeaderTokens(rawSeg string) ([]string, []tokenExpandInfo, stri
 	if body == "" {
 		return nil, nil, "", false, false, true
 	}
-	rem, remExp, _, rUnparsed, usedFallback := tokenizeSegmentForGuardWithExp(body)
+	rem, remExp, _, rUnparsed, usedFallback := tokenizeSegmentForGuardWithExpMode(body, allowCRLFCont)
 	return rem, remExp, body, unparsed || (rUnparsed && IsRelaySession()), usedFallback, true
 }
 
@@ -52,15 +55,15 @@ func unwrapTokenizedCaseHeader(rest []string) ([]string, bool) {
 	return nil, true
 }
 
-func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
-	pos, unparsed := findRawCaseKeywordPos(rawSeg)
+func unwrapRawCaseHeaderMode(rawSeg string, allowCRLFCont bool) (string, bool, bool) {
+	pos, unparsed := findRawCaseKeywordPos(rawSeg, allowCRLFCont)
 	if unparsed {
 		return "", true, true
 	}
 	if pos < 0 {
 		return "", false, false
 	}
-	i, ok := scanRawTargetWord(rawSeg, skipGuardHorizSpace(rawSeg, pos+4))
+	i, ok := scanRawTargetWordMode(rawSeg, skipGuardHorizSpace(rawSeg, pos+4), allowCRLFCont)
 	if !ok {
 		return "", true, true
 	}
@@ -72,17 +75,17 @@ func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
 	if afterIn >= len(rawSeg) {
 		return "", true, false
 	}
-	patEnd, ok, patUnparsed := scanCaseArmPatternEnd(rawSeg, afterIn, true)
+	patEnd, ok, patUnparsed := scanCaseArmPatternEndMode(rawSeg, afterIn, true, allowCRLFCont)
 	if !ok {
 		return "", true, true
 	}
 	return strings.TrimSpace(rawSeg[patEnd+1:]), true, patUnparsed
 }
 
-func findRawCaseKeywordPos(rawSeg string) (int, bool) {
+func findRawCaseKeywordPos(rawSeg string, allowCRLFCont bool) (int, bool) {
 	for i, q := 0, byte(0); i < len(rawSeg); i++ {
 		if q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(rawSeg, i, q, 0)
+			next, nextQ, u := advanceShellQuoteWithSubMode(rawSeg, i, q, 0, allowCRLFCont)
 			if u {
 				return -1, true
 			}
@@ -92,7 +95,7 @@ func findRawCaseKeywordPos(rawSeg string) (int, bool) {
 		if isRawCaseKeywordAt(rawSeg, i) {
 			return i, false
 		}
-		next, nextQ, u := stepRawCaseScanUnquoted(rawSeg, i)
+		next, nextQ, u := stepRawCaseScanUnquoted(rawSeg, i, allowCRLFCont)
 		if u {
 			return -1, true
 		}
@@ -101,45 +104,45 @@ func findRawCaseKeywordPos(rawSeg string) (int, bool) {
 	return -1, false
 }
 
-func stepRawCaseScanUnquoted(rawSeg string, i int) (int, byte, bool) {
+func stepRawCaseScanUnquoted(rawSeg string, i int, allowCRLFCont bool) (int, byte, bool) {
 	switch ch := rawSeg[i]; ch {
 	case '\\':
-		if next, ok := readledger.SkipLineContinuation(rawSeg, i); ok {
+		if next, ok := skipGuardLineCont(rawSeg, i, allowCRLFCont); ok {
 			return next, 0, false
 		}
 		return min(i+1, len(rawSeg)-1), 0, false
 	case '\'', '"':
 		return i, ch, false
 	case '`':
-		end, u := scanBacktickAtomChecked(rawSeg, i+1)
+		end, u := scanBacktickAtomCheckedMode(rawSeg, i+1, allowCRLFCont)
 		return end - 1, 0, u
 	case '$', '<', '>', '&':
-		return stepRawCaseSigilOrRedir(rawSeg, i, ch)
+		return stepRawCaseSigilOrRedir(rawSeg, i, ch, allowCRLFCont)
 	}
 	return i, 0, false
 }
 
-func stepRawCaseSigilOrRedir(rawSeg string, i int, ch byte) (int, byte, bool) {
-	j := readledger.SkipLineContinuations(rawSeg, i+1)
+func stepRawCaseSigilOrRedir(rawSeg string, i int, ch byte, allowCRLFCont bool) (int, byte, bool) {
+	j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont)
 	if ch == '$' && j < len(rawSeg) {
 		if rawSeg[j] == '\'' {
 			return j, '$', false
 		}
 		if rawSeg[j] == '{' {
-			end, _, u := scanGuardUnquotedBraceParam(rawSeg, j+1, 0, nil)
+			end, _, u := scanGuardUnquotedBraceParamMode(rawSeg, j+1, 0, allowCRLFCont, nil)
 			return end - 1, 0, u
 		}
 		if rawSeg[j] == '(' {
-			end, u := scanDollarParenAtom(rawSeg, j+1)
+			end, u := scanDollarParenAtomMode(rawSeg, j+1, 0, allowCRLFCont)
 			return end - 1, 0, u
 		}
 	}
 	if (ch == '<' || ch == '>') && j < len(rawSeg) && rawSeg[j] == '(' {
-		end, u := scanBalancedParenAtom(rawSeg, j+1)
+		end, u := scanBalancedParenAtomMode(rawSeg, j+1, 0, allowCRLFCont)
 		return end - 1, 0, u
 	}
-	if opEnd, _, isOp := matchRedirectOpAt(rawSeg, i); isOp {
-		next, ok := consumeRawRedirectTarget(rawSeg, opEnd)
+	if opEnd, _, isOp := matchRedirectOpAtMode(rawSeg, i, allowCRLFCont); isOp {
+		next, ok := consumeRawRedirectTargetMode(rawSeg, opEnd, allowCRLFCont)
 		return next - 1, 0, !ok
 	}
 	return i, 0, false
@@ -168,7 +171,7 @@ func hasRawInKeywordAt(rawSeg string, i int) bool {
 	return strings.ContainsRune(" \t\n(", rune(rawSeg[i+2]))
 }
 
-func stripRawCaseArmHeader(segText string) (string, bool, bool) {
+func stripRawCaseArmHeaderMode(segText string, allowCRLFCont bool) (string, bool, bool) {
 	i := skipGuardHorizSpace(segText, 0)
 	if i >= len(segText) {
 		return "", false, false
@@ -182,7 +185,7 @@ func stripRawCaseArmHeader(segText string) (string, bool, bool) {
 	if hasOpen {
 		i = skipGuardHorizSpace(segText, i+1)
 	}
-	patEnd, ok, patUnparsed := scanCaseArmPatternEnd(segText, i, false)
+	patEnd, ok, patUnparsed := scanCaseArmPatternEndMode(segText, i, false, allowCRLFCont)
 	if !ok {
 		return "", false, patUnparsed
 	}
@@ -191,7 +194,7 @@ func stripRawCaseArmHeader(segText string) (string, bool, bool) {
 		return "", false, patUnparsed
 	}
 	if hasOpen {
-		if toks, _, unparsed := tokenizeSegmentForGuard(rest); !unparsed && len(toks) == 0 {
+		if toks, _, unparsed := tokenizeSegmentForGuardMode(rest, allowCRLFCont); !unparsed && len(toks) == 0 {
 			return "", false, patUnparsed
 		}
 	}
@@ -202,6 +205,7 @@ type caseArmScanner struct {
 	q              byte
 	sawChar        bool
 	allowSpaces    bool
+	allowCRLFCont  bool
 	hasLeadingOpen bool
 	extDepth       int
 	prevExtPrefix  bool
@@ -212,11 +216,11 @@ func isExtglobPrefixByte(c byte) bool {
 	return c == '@' || c == '*' || c == '+' || c == '?' || c == '!'
 }
 
-func scanCaseArmPatternEnd(s string, start int, allowSpaces bool) (int, bool, bool) {
-	sc := caseArmScanner{allowSpaces: allowSpaces}
+func scanCaseArmPatternEndMode(s string, start int, allowSpaces, allowCRLFCont bool) (int, bool, bool) {
+	sc := caseArmScanner{allowSpaces: allowSpaces, allowCRLFCont: allowCRLFCont}
 	for i := start; i < len(s); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(s, i, sc.q, 0)
+			next, nextQ, u := advanceShellQuoteWithSubMode(s, i, sc.q, 0, sc.allowCRLFCont)
 			sc.unparsed = sc.unparsed || u
 			i, sc.q, sc.prevExtPrefix = next, nextQ, false
 			continue
@@ -237,7 +241,7 @@ func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
 	case '$', '<', '>':
 		return sc.stepSigil(s, i, ch)
 	case '`':
-		end, u := scanBacktickAtomChecked(s, i+1)
+		end, u := scanBacktickAtomCheckedMode(s, i+1, sc.allowCRLFCont)
 		sc.sawChar, sc.prevExtPrefix, sc.unparsed = true, false, sc.unparsed || u
 		return end - 1, false, false
 	case '\'', '"':
@@ -245,7 +249,7 @@ func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
 		return i, false, false
 	case '[':
 		sc.sawChar, sc.prevExtPrefix = true, false
-		closeIdx, ok, u := scanShellBracketExpr(s, i+1, 0)
+		closeIdx, ok, u := scanShellBracketExprMode(s, i+1, 0, sc.allowCRLFCont)
 		sc.unparsed = sc.unparsed || u
 		if ok {
 			return closeIdx, false, false
@@ -286,7 +290,7 @@ func (sc *caseArmScanner) stepCloseParen(i int) (int, bool, bool) {
 }
 
 func (sc *caseArmScanner) stepBackslash(s string, i int) (int, bool, bool) {
-	if next, ok := readledger.SkipLineContinuation(s, i); ok {
+	if next, ok := skipGuardLineCont(s, i, sc.allowCRLFCont); ok {
 		return next, false, false
 	}
 	sc.prevExtPrefix = false
@@ -298,14 +302,14 @@ func (sc *caseArmScanner) stepBackslash(s string, i int) (int, bool, bool) {
 }
 
 func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) {
-	j := readledger.SkipLineContinuations(s, i+1)
+	j := skipGuardLineConts(s, i+1, sc.allowCRLFCont)
 	sc.sawChar, sc.prevExtPrefix = true, false
 	if ch == '$' && j < len(s) && s[j] == '\'' {
 		sc.q = '$'
 		return j, false, false
 	}
 	if ch == '$' && j < len(s) && s[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(s, j+1, 0, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(s, j+1, 0, sc.allowCRLFCont, nil)
 		sc.unparsed = sc.unparsed || u
 		return end - 1, false, false
 	}
@@ -313,9 +317,9 @@ func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) 
 		var end int
 		var u bool
 		if ch == '$' {
-			end, u = scanDollarParenAtom(s, j+1)
+			end, u = scanDollarParenAtomMode(s, j+1, 0, sc.allowCRLFCont)
 		} else {
-			end, u = scanBalancedParenAtom(s, j+1)
+			end, u = scanBalancedParenAtomMode(s, j+1, 0, sc.allowCRLFCont)
 		}
 		sc.unparsed = sc.unparsed || u
 		return end - 1, false, false
@@ -348,22 +352,24 @@ func skipGuardHorizSpace(s string, pos int) int {
 	return pos
 }
 
-// scanShellBracketExpr scans a glob bracket expression [...] starting right
+// scanShellBracketExprMode scans a glob bracket expression [...] starting right
 // after '['. It honors leading '!'/'^', leading literal ']', shell quotes
-// ('...', "...", $'...'), embedded expansions, backslash escapes, and POSIX
-// classes ([:...:], [=...=], [....]). Returns (closeIdx, closed, unparsed).
-func scanShellBracketExpr(s string, start, depth int) (int, bool, bool) {
+// ('...', "...", $'...'), embedded expansions, backslash escapes, and valid
+// POSIX classes ([:class:], [=c=], [.c.]). Unquoted shell metacharacters or
+// whitespace immediately abort the bracket scan so unclosed '[' never swallows
+// shell control structure. Returns (closeIdx, closed, unparsed).
+func scanShellBracketExprMode(s string, start, depth int, allowCRLFCont bool) (int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return 0, false, true
 	}
 	pos, q, unparsed := skipBracketLeadingSpecial(s, start), byte(0), false
 	for pos < len(s) {
 		if q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(s, pos, q, depth+1)
+			next, nextQ, u := advanceShellQuoteWithSubMode(s, pos, q, depth+1, allowCRLFCont)
 			unparsed, pos, q = unparsed || u, next+1, nextQ
 			continue
 		}
-		next, nextQ, u, closed, stop := stepShellBracketByte(s, pos, depth)
+		next, nextQ, u, closed, stop := stepShellBracketByte(s, pos, depth, allowCRLFCont)
 		unparsed = unparsed || u
 		if closed {
 			return next, true, unparsed
@@ -386,19 +392,19 @@ func skipBracketLeadingSpecial(s string, pos int) int {
 	return pos
 }
 
-func stepShellBracketByte(s string, pos, depth int) (int, byte, bool, bool, bool) {
+func stepShellBracketByte(s string, pos, depth int, allowCRLFCont bool) (int, byte, bool, bool, bool) {
 	switch s[pos] {
-	case '\n':
+	case ' ', '\t', '\n', '\r', '(', ';', '|', '&', '<', '>':
 		return pos, 0, false, false, true
 	case '\\':
-		return stepShellBracketBackslash(s, pos), 0, false, false, false
+		return stepShellBracketBackslash(s, pos, allowCRLFCont), 0, false, false, false
 	case '\'', '"':
 		return pos + 1, s[pos], false, false, false
 	case '`':
-		end, u := scanBacktickAtomChecked(s, pos+1)
+		end, u := scanBacktickAtomCheckedMode(s, pos+1, allowCRLFCont)
 		return end, 0, u, false, false
 	case '$':
-		return stepShellBracketDollar(s, pos, depth)
+		return stepShellBracketDollar(s, pos, depth, allowCRLFCont)
 	case '[':
 		return stepShellBracketPOSIXClass(s, pos), 0, false, false, false
 	case ']':
@@ -408,8 +414,8 @@ func stepShellBracketByte(s string, pos, depth int) (int, byte, bool, bool, bool
 	}
 }
 
-func stepShellBracketDollar(s string, pos, depth int) (int, byte, bool, bool, bool) {
-	j := readledger.SkipLineContinuations(s, pos+1)
+func stepShellBracketDollar(s string, pos, depth int, allowCRLFCont bool) (int, byte, bool, bool, bool) {
+	j := skipGuardLineConts(s, pos+1, allowCRLFCont)
 	if j >= len(s) {
 		return pos + 1, 0, false, false, false
 	}
@@ -417,18 +423,18 @@ func stepShellBracketDollar(s string, pos, depth int) (int, byte, bool, bool, bo
 	case '\'':
 		return j + 1, '$', false, false, false
 	case '{':
-		end, _, u := scanGuardUnquotedBraceParam(s, j+1, depth+1, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(s, j+1, depth+1, allowCRLFCont, nil)
 		return end, 0, u, false, false
 	case '(':
-		end, u := scanDollarParenAtomDepth(s, j+1, depth+1)
+		end, u := scanDollarParenAtomMode(s, j+1, depth+1, allowCRLFCont)
 		return end, 0, u, false, false
 	default:
 		return pos + 1, 0, false, false, false
 	}
 }
 
-func stepShellBracketBackslash(s string, pos int) int {
-	if next, ok := readledger.SkipLineContinuation(s, pos); ok {
+func stepShellBracketBackslash(s string, pos int, allowCRLFCont bool) int {
+	if next, ok := skipGuardLineCont(s, pos, allowCRLFCont); ok {
 		return next + 1
 	}
 	if pos+1 < len(s) {
@@ -441,27 +447,37 @@ func stepShellBracketPOSIXClass(s string, pos int) int {
 	if pos+1 >= len(s) {
 		return pos + 1
 	}
-	marker := s[pos+1]
-	if marker != ':' && marker != '=' && marker != '.' {
+	switch marker := s[pos+1]; marker {
+	case ':':
+		return stepShellBracketNamedClass(s, pos)
+	case '=', '.':
+		if pos+4 < len(s) && isBracketSingleClassByte(marker, s[pos+2]) && s[pos+3] == marker && s[pos+4] == ']' {
+			return pos + 5
+		}
+		return pos + 1
+	default:
 		return pos + 1
 	}
-	for k := pos + 2; k+1 < len(s); k++ {
-		if s[k] == marker && s[k+1] == ']' {
-			if k == pos+2 {
-				return pos + 1
+}
+
+func stepShellBracketNamedClass(s string, pos int) int {
+	for k := pos + 2; k+1 < len(s) && k-(pos+2) <= 6; k++ {
+		if s[k] == ':' && s[k+1] == ']' {
+			if slices.Contains(bashBracketPOSIXClasses, s[pos+2:k]) {
+				return k + 2
 			}
-			return k + 2
+			return pos + 1
 		}
-		if !isBracketPOSIXClassByte(marker, s[k]) {
+		if s[k] < 'a' || s[k] > 'z' {
 			return pos + 1
 		}
 	}
 	return pos + 1
 }
 
-func isBracketPOSIXClassByte(marker, c byte) bool {
-	if marker == ':' {
-		return c >= 'a' && c <= 'z'
+func isBracketSingleClassByte(marker, c byte) bool {
+	if c < 0x21 || c >= 0x7f || c == marker {
+		return false
 	}
-	return c != '\n' && c != '\'' && c != '"' && c != '\\' && c != '$' && c != '`' && c != ']'
+	return !strings.ContainsRune("'\"\\$`[]();|&<>", rune(c))
 }

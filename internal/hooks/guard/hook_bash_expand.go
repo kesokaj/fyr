@@ -95,7 +95,7 @@ func (ctx expandScanCtx) stepQuoted(cmd string, i int, q, prevLogical byte) (int
 			return min(i+1, len(cmd)-1), q, prevLogical, false, false
 		}
 	}
-	if i, q = readledger.AdvanceShellQuote(cmd, i, q); q == 0 {
+	if i, q = advanceGuardShellQuote(cmd, i, q, ctx.allowCRLFCont); q == 0 {
 		prevLogical = 1
 	}
 	return i, q, prevLogical, false, false
@@ -119,8 +119,8 @@ func (ctx expandScanCtx) stepUnquoted(cmd string, i int, prevLogical byte, hered
 	if next, q, nextPrev, ok := stepExpandQuoteOrComment(cmd, i, prevLogical, ctx.allowCRLFCont); ok {
 		return next, q, nextPrev, heredocs, false, false
 	}
-	if next, exp, u, ok := ctx.tryScanArrayAssign(cmd, i, prevLogical); ok {
-		return next - 1, 0, ']', heredocs, exp, u
+	if next, nextPrev, exp, u, ok := ctx.tryScanArraySubscript(cmd, i, prevLogical); ok {
+		return next - 1, 0, nextPrev, heredocs, exp, u
 	}
 	if next, nextPrev, exp, u, ok := ctx.captureUnquotedSub(cmd, i, prevLogical); ok {
 		return next - 1, 0, nextPrev, heredocs, exp, u
@@ -132,26 +132,29 @@ func isArrayAssignBoundary(prev byte) bool {
 	return prev == 0 || strings.ContainsRune(" \t\n;|&({)", rune(prev))
 }
 
-func (ctx expandScanCtx) tryScanArrayAssign(cmd string, i int, prevLogical byte) (int, bool, bool, bool) {
+func (ctx expandScanCtx) tryScanArraySubscript(cmd string, i int, prevLogical byte) (int, byte, bool, bool, bool) {
 	if !isArrayAssignBoundary(prevLogical) || !isIdentStartByte(cmd[i]) {
-		return i, false, false, false
+		return i, prevLogical, false, false, false
 	}
 	k := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont)
 	for k < len(cmd) && isIdentPartByte(cmd[k]) {
 		k = skipGuardLineConts(cmd, k+1, ctx.allowCRLFCont)
 	}
-	if k >= len(cmd) || cmd[k] != '[' || strings.IndexByte(cmd[k+1:], '=') < 0 {
-		return i, false, false, false
+	if k >= len(cmd) || cmd[k] != '[' {
+		return i, prevLogical, false, false, false
 	}
 	var subSubs []string
-	end, subExp, subU := scanGuardBraceSubscriptOpts(cmd, k+1, ctx.depth+1, false, false, &subSubs)
-	if end <= k+1 || end > len(cmd) || cmd[end-1] != ']' || !hasArrayAssignOpAt(cmd, end, ctx.allowCRLFCont) {
-		return i, false, false, false
+	end, subExp, subU := scanGuardBraceSubscriptMode(cmd, k+1, ctx.depth+1, false, false, ctx.allowCRLFCont, &subSubs)
+	if end <= k+1 || end > len(cmd) || cmd[end-1] != ']' {
+		return i, prevLogical, false, false, false
 	}
 	if ctx.subs != nil {
-		*ctx.subs = append(*ctx.subs, subSubs...)
+		*ctx.subs = mergeUniqueStrings(*ctx.subs, subSubs)
 	}
-	return end, subExp, subU, true
+	if hasUnquotedSubscriptControl(cmd[k+1 : end-1]) {
+		return k + 1, '[', subExp, subU, true
+	}
+	return end, ']', subExp, subU, true
 }
 
 func hasArrayAssignOpAt(cmd string, pos int, allowCRLFCont bool) bool {
@@ -293,7 +296,7 @@ func (ctx expandScanCtx) stepHeredocBodyDollar(body string, i int) (int, bool, b
 		return end - 1, exp, u
 	}
 	if body[j] == '{' {
-		end, exp, u := scanGuardDoubleQuotedBraceParam(body, j+1, ctx.depth+2, ctx.subs)
+		end, exp, u := scanGuardDoubleQuotedBraceParamMode(body, j+1, ctx.depth+2, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, exp, u
 	}
 	return i, false, false
@@ -307,7 +310,7 @@ func (ctx expandScanCtx) captureDoubleQuotedSub(cmd string, i int) (int, bool, b
 				return end, exp, u, true
 			}
 			if cmd[j] == '{' {
-				end, exp, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, ctx.depth+1, ctx.subs)
+				end, exp, u := scanGuardDoubleQuotedBraceParamMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 				return end, exp, u, true
 			}
 		}
@@ -320,34 +323,43 @@ func (ctx expandScanCtx) captureDoubleQuotedSub(cmd string, i int) (int, bool, b
 }
 
 func (ctx expandScanCtx) captureUnquotedSub(cmd string, i int, prevLogical byte) (int, byte, bool, bool, bool) {
-	ch := cmd[i]
-	if ch == '$' {
-		if j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont); j < len(cmd) && cmd[j] == '{' {
-			end, exp, u := scanGuardUnquotedBraceParam(cmd, j+1, ctx.depth+1, ctx.subs)
-			return end, 1, exp, u, true
-		}
-	}
-	if ch == '$' || ch == '<' || ch == '>' {
-		if j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
-			if ch == '$' {
-				end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
-				return end, 1, exp, u, true
-			}
-			end, u := captureGuardParenSubMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
-			return end, 1, true, u, true
-		}
-	}
-	if ch == '`' {
+	switch ch := cmd[i]; ch {
+	case '$', '<', '>':
+		return ctx.captureUnquotedSigilSub(cmd, i, ch)
+	case '`':
 		end, u := captureGuardBacktickMode(cmd, i+1, false, ctx.allowCRLFCont, ctx.subs)
 		return end, 1, true, u, true
-	}
-	if ch == '(' && prevLogical != '=' {
+	case '(':
 		return ctx.captureUnquotedOpenParen(cmd, i, prevLogical)
+	default:
+		return i, 1, false, false, false
 	}
-	return i, 1, false, false, false
+}
+
+func (ctx expandScanCtx) captureUnquotedSigilSub(cmd string, i int, ch byte) (int, byte, bool, bool, bool) {
+	j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont)
+	if j >= len(cmd) {
+		return i, 1, false, false, false
+	}
+	if ch == '$' && cmd[j] == '{' {
+		end, exp, u := scanGuardUnquotedBraceParamMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+		return end, 1, exp, u, true
+	}
+	if cmd[j] != '(' {
+		return i, 1, false, false, false
+	}
+	if ch == '$' {
+		end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+		return end, 1, exp, u, true
+	}
+	end, u := captureGuardParenSubMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+	return end, 1, true, u, true
 }
 
 func (ctx expandScanCtx) captureUnquotedOpenParen(cmd string, i int, prevLogical byte) (int, byte, bool, bool, bool) {
+	if prevLogical == '=' {
+		return ctx.scanCompoundArrayLiteral(cmd, i+1)
+	}
 	if prevLogical == '@' || prevLogical == '*' || prevLogical == '+' || prevLogical == '?' {
 		end, exp, u := ctx.scanExtglobExpansions(cmd, i+1)
 		return end, 1, exp, u, true
@@ -377,7 +389,7 @@ func (ctx expandScanCtx) tryCaptureArithOpenParen(cmd string, i int) (int, bool,
 	if !isArith {
 		return 0, false, false, false
 	}
-	innerExp, innerU := scanArithExpansions(cmd[j+1:innerEnd], ctx.depth+1, ctx.subs)
+	innerExp, innerU := scanArithExpansionsMode(cmd[j+1:innerEnd], ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 	return end, innerExp, u || innerU, true
 }
 

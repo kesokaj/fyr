@@ -1,27 +1,20 @@
 package guard
 
-import (
-	"strings"
+import "strings"
 
-	"github.com/kesokaj/fyr/internal/readledger"
-)
-
-func tokenizeSegmentForGuard(seg string) ([]string, bool, bool) {
-	toks, _, hasStdin, unparsed, _ := tokenizeSegmentForGuardWithExp(seg)
+func tokenizeSegmentForGuardMode(seg string, allowCRLFCont bool) ([]string, bool, bool) {
+	toks, _, hasStdin, unparsed, _ := tokenizeSegmentForGuardWithExpMode(seg, allowCRLFCont)
 	return toks, hasStdin, unparsed
 }
 
-func tokenizeSegmentForGuardWithExp(seg string) ([]string, []tokenExpandInfo, bool, bool, bool) {
-	cleaned, hasStdin, _, redirUnparsed := stripRawSegmentRedirectsDetailed(seg)
+func tokenizeSegmentForGuardWithExpMode(seg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, bool) {
+	cleaned, hasStdin, _, redirUnparsed := stripRawSegmentRedirectsMode(seg, allowCRLFCont)
 	src, usedFallback := cleaned, false
 	if redirUnparsed && strings.TrimSpace(cleaned) == "" {
 		src, usedFallback = seg, true
 	}
-	toks, tokOK := readledger.TokenizeShellSegmentChecked(src)
-	if !tokOK {
-		toks = TokenizeShellSegment(src)
-	}
-	tokExp := scanTokenExpandOffsets(src)
+	toks, tokOK := tokenizeGuardShellSegmentMode(src, allowCRLFCont)
+	tokExp := scanTokenExpandOffsetsMode(src, allowCRLFCont)
 	unparsed := redirUnparsed || !tokOK || len(tokExp) != len(toks)
 	return toks, tokExp, hasStdin, unparsed, usedFallback
 }
@@ -29,26 +22,35 @@ func tokenizeSegmentForGuardWithExp(seg string) ([]string, []tokenExpandInfo, bo
 // HasUnquotedFileRedirect reports whether seg contains any unquoted shell
 // redirection operator (>, >>, >|, &>, <>, <, etc.) or an unparsed construct.
 func HasUnquotedFileRedirect(seg string) bool {
-	_, _, sawRedir, unparsed := stripRawSegmentRedirectsDetailed(seg)
-	return sawRedir || unparsed
+	_, _, sawRedir, unparsed := stripRawSegmentRedirectsMode(seg, true)
+	if sawRedir || unparsed {
+		return true
+	}
+	if strings.Contains(seg, "\\\r\n") {
+		_, _, lfRedir, lfUnparsed := stripRawSegmentRedirectsMode(seg, false)
+		return lfRedir || lfUnparsed
+	}
+	return false
 }
 
 type rawRedirScanner struct {
-	buf          []byte
-	hasStdin     bool
-	sawRedirect  bool
-	unparsed     bool
-	q            byte
-	wordStart    int
-	allDigits    bool
-	pureUnquoted bool
+	buf           []byte
+	allowCRLFCont bool
+	hasStdin      bool
+	sawRedirect   bool
+	unparsed      bool
+	q             byte
+	wordStart     int
+	allDigits     bool
+	pureUnquoted  bool
 }
 
-func stripRawSegmentRedirectsDetailed(seg string) (string, bool, bool, bool) {
+func stripRawSegmentRedirectsMode(seg string, allowCRLFCont bool) (string, bool, bool, bool) {
 	sc := rawRedirScanner{
-		buf:          make([]byte, 0, len(seg)),
-		allDigits:    true,
-		pureUnquoted: true,
+		buf:           make([]byte, 0, len(seg)),
+		allowCRLFCont: allowCRLFCont,
+		allDigits:     true,
+		pureUnquoted:  true,
 	}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
@@ -68,7 +70,7 @@ func stripRawSegmentRedirectsDetailed(seg string) (string, bool, bool, bool) {
 }
 
 func (sc *rawRedirScanner) stepQuoted(seg string, i *int) {
-	next, nextQ, u := advanceShellQuoteWithSub(seg, *i, sc.q, 0)
+	next, nextQ, u := advanceShellQuoteWithSubMode(seg, *i, sc.q, 0, sc.allowCRLFCont)
 	sc.buf = append(sc.buf, seg[*i:next+1]...)
 	sc.unparsed = sc.unparsed || u
 	*i, sc.q = next, nextQ
@@ -81,8 +83,8 @@ func (sc *rawRedirScanner) resetWord() {
 func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 	switch ch := seg[i]; ch {
 	case '(':
-		if j := readledger.SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '(' {
-			if end, _, isArith, u := scanArithParenAtom(seg, j+1); isArith {
+		if j := skipGuardLineConts(seg, i+1, sc.allowCRLFCont); j < len(seg) && seg[j] == '(' {
+			if end, _, isArith, u := scanArithParenAtomMode(seg, j+1, 0, sc.allowCRLFCont); isArith {
 				sc.buf = append(append(sc.buf, '(', '('), seg[j+1:end]...)
 				sc.unparsed = sc.unparsed || u
 				sc.resetWord()
@@ -113,7 +115,7 @@ func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 		sc.q, sc.allDigits, sc.pureUnquoted = ch, false, false
 		sc.buf = append(sc.buf, ch)
 	case '`':
-		end, u := scanBacktickAtomChecked(seg, i+1)
+		end, u := scanBacktickAtomCheckedMode(seg, i+1, sc.allowCRLFCont)
 		sc.buf = append(sc.buf, seg[i:end]...)
 		sc.allDigits, sc.pureUnquoted = false, false
 		return end - 1, false, !u
@@ -127,7 +129,7 @@ func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 }
 
 func (sc *rawRedirScanner) stepBackslash(seg string, i int) int {
-	if next, ok := readledger.SkipLineContinuation(seg, i); ok {
+	if next, ok := skipGuardLineCont(seg, i, sc.allowCRLFCont); ok {
 		return next
 	}
 	end := min(i+2, len(seg))
@@ -140,7 +142,7 @@ func (sc *rawRedirScanner) stepRedirOrAtom(seg string, i int) (int, bool, bool) 
 	if next, matched, ok := sc.trySubOrAnsiQuote(seg, i); matched {
 		return next, false, ok
 	}
-	opEnd, isStdin, isOp := matchRedirectOpAt(seg, i)
+	opEnd, isStdin, isOp := matchRedirectOpAtMode(seg, i, sc.allowCRLFCont)
 	sc.hasStdin = sc.hasStdin || isStdin
 	if !isOp {
 		sc.buf = append(sc.buf, seg[i])
@@ -153,7 +155,7 @@ func (sc *rawRedirScanner) stepRedirOrAtom(seg string, i int) (int, bool, bool) 
 	}
 	sc.sawRedirect = true
 	sc.trimPendingFDPrefix(seg[i])
-	next, ok := consumeRawRedirectTarget(seg, opEnd)
+	next, ok := consumeRawRedirectTargetMode(seg, opEnd, sc.allowCRLFCont)
 	if !ok {
 		return next, false, false
 	}
@@ -167,7 +169,7 @@ func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool, bool
 	if ch != '$' && ch != '<' && ch != '>' {
 		return i, false, true
 	}
-	j := readledger.SkipLineContinuations(seg, i+1)
+	j := skipGuardLineConts(seg, i+1, sc.allowCRLFCont)
 	if j >= len(seg) {
 		return i, false, true
 	}
@@ -177,7 +179,7 @@ func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool, bool
 		return j, true, true
 	}
 	if ch == '$' && seg[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(seg, j+1, 0, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(seg, j+1, 0, sc.allowCRLFCont, nil)
 		sc.buf = append(append(sc.buf, '$', '{'), seg[j+1:end]...)
 		sc.allDigits, sc.pureUnquoted = false, false
 		return end - 1, true, !u
@@ -186,9 +188,9 @@ func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool, bool
 		var end int
 		var u bool
 		if ch == '$' {
-			end, u = scanDollarParenAtom(seg, j+1)
+			end, u = scanDollarParenAtomMode(seg, j+1, 0, sc.allowCRLFCont)
 		} else {
-			end, u = scanBalancedParenAtom(seg, j+1)
+			end, u = scanBalancedParenAtomMode(seg, j+1, 0, sc.allowCRLFCont)
 		}
 		sc.hasStdin = sc.hasStdin || ch == '<'
 		sc.buf = append(append(sc.buf, ch, '('), seg[j+1:end]...)
@@ -207,13 +209,13 @@ func (sc *rawRedirScanner) trimPendingFDPrefix(ch byte) {
 	}
 }
 
-func consumeRawRedirectTarget(seg string, opEnd int) (int, bool) {
-	i := readledger.SkipLineContinuations(seg, opEnd)
+func consumeRawRedirectTargetMode(seg string, opEnd int, allowCRLFCont bool) (int, bool) {
+	i := skipGuardLineConts(seg, opEnd, allowCRLFCont)
 	if i < len(seg) && (seg[i] == '<' || seg[i] == '>') {
 		return i, false
 	}
 	for i < len(seg) {
-		if next, ok := readledger.SkipLineContinuation(seg, i); ok {
+		if next, ok := skipGuardLineCont(seg, i, allowCRLFCont); ok {
 			i = next + 1
 		} else if seg[i] == ' ' || seg[i] == '\t' {
 			i++
@@ -221,24 +223,24 @@ func consumeRawRedirectTarget(seg string, opEnd int) (int, bool) {
 			break
 		}
 	}
-	if _, _, isOp := matchRedirectOpAt(seg, i); i >= len(seg) || isOp {
+	if _, _, isOp := matchRedirectOpAtMode(seg, i, allowCRLFCont); i >= len(seg) || isOp {
 		return i, false
 	}
-	return scanRawTargetWord(seg, i)
+	return scanRawTargetWordMode(seg, i, allowCRLFCont)
 }
 
-func scanRawTargetWord(seg string, i int) (int, bool) {
+func scanRawTargetWordMode(seg string, i int, allowCRLFCont bool) (int, bool) {
 	q, saw := byte(0), false
 	for ; i < len(seg); i++ {
 		if q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(seg, i, q, 0)
+			next, nextQ, u := advanceShellQuoteWithSubMode(seg, i, q, 0, allowCRLFCont)
 			if u {
 				return next, false
 			}
 			i, q = next, nextQ
 			continue
 		}
-		next, nextQ, wordSaw, done, ok := stepRawTargetWordByte(seg, i)
+		next, nextQ, wordSaw, done, ok := stepRawTargetWordByte(seg, i, allowCRLFCont)
 		if !ok {
 			return next, false
 		}
@@ -250,7 +252,7 @@ func scanRawTargetWord(seg string, i int) (int, bool) {
 	return i, saw && q == 0
 }
 
-func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool, bool) {
+func stepRawTargetWordByte(seg string, i int, allowCRLFCont bool) (int, byte, bool, bool, bool) {
 	switch ch := seg[i]; ch {
 	case ' ', '\t', '\n', '(', ')', ';', '|', '&':
 		return i, 0, false, true, true
@@ -260,38 +262,38 @@ func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool, bool) {
 		}
 		return i, 0, true, false, true
 	case '\\':
-		if next, ok := readledger.SkipLineContinuation(seg, i); ok {
+		if next, ok := skipGuardLineCont(seg, i, allowCRLFCont); ok {
 			return next, 0, false, false, true
 		}
 		return min(i+1, len(seg)-1), 0, true, false, true
 	case '\'', '"':
 		return i, ch, true, false, true
 	case '`':
-		end, u := scanBacktickAtomChecked(seg, i+1)
+		end, u := scanBacktickAtomCheckedMode(seg, i+1, allowCRLFCont)
 		return end - 1, 0, true, false, !u
 	case '$', '<', '>':
-		return stepRawTargetSigil(seg, i, ch)
+		return stepRawTargetSigil(seg, i, ch, allowCRLFCont)
 	default:
 		return i, 0, true, false, true
 	}
 }
 
-func stepRawTargetSigil(seg string, i int, ch byte) (int, byte, bool, bool, bool) {
-	j := readledger.SkipLineContinuations(seg, i+1)
+func stepRawTargetSigil(seg string, i int, ch byte, allowCRLFCont bool) (int, byte, bool, bool, bool) {
+	j := skipGuardLineConts(seg, i+1, allowCRLFCont)
 	if ch == '$' && j < len(seg) && seg[j] == '\'' {
 		return j, '$', true, false, true
 	}
 	if ch == '$' && j < len(seg) && seg[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(seg, j+1, 0, nil)
+		end, _, u := scanGuardUnquotedBraceParamMode(seg, j+1, 0, allowCRLFCont, nil)
 		return end - 1, 0, true, false, !u
 	}
 	if j < len(seg) && seg[j] == '(' {
 		var end int
 		var u bool
 		if ch == '$' {
-			end, u = scanDollarParenAtom(seg, j+1)
+			end, u = scanDollarParenAtomMode(seg, j+1, 0, allowCRLFCont)
 		} else {
-			end, u = scanBalancedParenAtom(seg, j+1)
+			end, u = scanBalancedParenAtomMode(seg, j+1, 0, allowCRLFCont)
 		}
 		return end - 1, 0, true, false, !u
 	}
@@ -301,13 +303,13 @@ func stepRawTargetSigil(seg string, i int, ch byte) (int, byte, bool, bool, bool
 	return i, 0, false, true, true
 }
 
-func matchRedirectOpAt(s string, i int) (int, bool, bool) {
+func matchRedirectOpAtMode(s string, i int, allowCRLFCont bool) (int, bool, bool) {
 	if i < 0 || i >= len(s) {
 		return 0, false, false
 	}
-	j := readledger.SkipLineContinuations(s, i+1)
+	j := skipGuardLineConts(s, i+1, allowCRLFCont)
 	if s[i] == '&' {
-		return matchAmpRedirectOpAt(s, j)
+		return matchAmpRedirectOpAt(s, j, allowCRLFCont)
 	}
 	if s[i] != '>' && s[i] != '<' {
 		return 0, false, false
@@ -316,27 +318,27 @@ func matchRedirectOpAt(s string, i int) (int, bool, bool) {
 		return 0, false, false
 	}
 	if s[i] == '<' {
-		return matchStdinRedirectOpAt(s, i, j)
+		return matchStdinRedirectOpAt(s, i, j, allowCRLFCont)
 	}
 	return matchStdoutRedirectOpAt(s, i, j)
 }
 
-func matchAmpRedirectOpAt(s string, j int) (int, bool, bool) {
+func matchAmpRedirectOpAt(s string, j int, allowCRLFCont bool) (int, bool, bool) {
 	if j >= len(s) || s[j] != '>' {
 		return 0, false, false
 	}
-	if k := readledger.SkipLineContinuations(s, j+1); k < len(s) && s[k] == '>' {
+	if k := skipGuardLineConts(s, j+1, allowCRLFCont); k < len(s) && s[k] == '>' {
 		return k + 1, false, true
 	}
 	return j + 1, false, true
 }
 
-func matchStdinRedirectOpAt(s string, i, j int) (int, bool, bool) {
+func matchStdinRedirectOpAt(s string, i, j int, allowCRLFCont bool) (int, bool, bool) {
 	if j >= len(s) {
 		return i + 1, true, true
 	}
 	if s[j] == '<' {
-		if k := readledger.SkipLineContinuations(s, j+1); k < len(s) && (s[k] == '<' || s[k] == '-') {
+		if k := skipGuardLineConts(s, j+1, allowCRLFCont); k < len(s) && (s[k] == '<' || s[k] == '-') {
 			return k + 1, true, true
 		}
 		return j + 1, true, true

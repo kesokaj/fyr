@@ -196,23 +196,12 @@ func isGuardEnvAssignToken(tok string) bool {
 }
 
 func isGuardArrayAssignToken(tok string) bool {
-	br := strings.IndexByte(tok, '[')
-	if br <= 0 || !isValidShellIdent(tok[:br]) {
+	openIdx := strings.IndexByte(tok, '[')
+	if openIdx <= 0 || !isValidShellIdent(tok[:openIdx]) {
 		return false
 	}
-	depth := 0
-	for i := br; i < len(tok); i++ {
-		switch tok[i] {
-		case '[':
-			depth++
-		case ']':
-			if depth--; depth == 0 {
-				rest := tok[i+1:]
-				return strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "+=")
-			}
-		}
-	}
-	return false
+	rest := tok[openIdx+1:]
+	return strings.Contains(rest, "]=") || strings.Contains(rest, "]+=")
 }
 
 func envSplitStartsWithRedir(raw string, toks []string) bool {
