@@ -8,7 +8,16 @@
 
 ## Now
 
+Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`) — Wave 1 (Phases 1–3):
+- [ ] Phase 1 — Hook Wakeup, Compass & Read-Clamp Hardening (`internal/hooks/`, `internal/vet/`)
+- [ ] Phase 2 — Eval Token Telemetry (`trials.tokens`) & Sandbox Model Propagation (`internal/metrics/`, `internal/eval/`, `internal/isolate/`, `cmd/fyr/`)
+- [ ] Phase 3 — Compact `fyr resume`, Targeted `fyr record get`, and Spec Size Helper (`internal/brain/`, `cmd/fyr/`)
+
 ## Next
+
+- Phase 4 — `fyr-auto` Active-Session/Pause Guard & Model Effort Ranking (`internal/dream/`, `internal/auto/`, `internal/models/`, `cmd/fyr/`)
+- Phase 5 — Harness Guidance, Workflows & Repo Docs (`skills/`, `agents/`, `rules/`, `context/`, `workflows/`, `SDD.md`, `TDD.md`)
+- Phase 6 — Coordinator Post-Wave: Live Record Compaction, Isolated 6-Row `fyr eval` & Full DoD
 
 ## Backlog
 
