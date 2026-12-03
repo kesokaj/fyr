@@ -254,9 +254,9 @@ func decodeOctalAt(s string, pos int, allowFourDigitZeroOctal bool) (byte, int, 
 	return byte(val & 0xff), j, true
 }
 
-func appendDecodedPrintfArgs(dst, args []string) []string {
+func appendDecodedPrintfArgs(dst, args []string) ([]string, bool) {
 	if len(args) == 0 {
-		return dst
+		return dst, false
 	}
 	if strings.IndexByte(args[0], '\\') >= 0 {
 		if dec := decodeEscapeString(args[0], true, false); dec != args[0] && strings.ContainsAny(dec, "$`\\") {
@@ -271,10 +271,33 @@ func appendDecodedPrintfArgs(dst, args []string) []string {
 			dst = append(dst, dec)
 		}
 	}
-	if expanded := expandPrintfFormat(args[0], args[1:]); expanded != "" && strings.ContainsAny(expanded, "$`\\") {
+	expanded, truncated := expandPrintfFormat(args[0], args[1:])
+	if expanded != "" && strings.ContainsAny(expanded, "$`\\") {
 		dst = append(dst, expanded)
 	}
-	return dst
+	return dst, truncated
+}
+
+func appendDynamicPrintfOperands(dst, args []string, argsExp []tokenExpandInfo) ([]string, bool, bool) {
+	if !hasDynamicPrintfVarTarget(args, argsExp) {
+		return dst, false, false
+	}
+	dst = append(dst, args...)
+	hasFmt, truncated := false, false
+	for _, offset := range []int{1, 2} {
+		if offset >= len(args) {
+			continue
+		}
+		vals := stripPrintfLeadingDashDash(args[offset:])
+		if len(vals) == 0 {
+			continue
+		}
+		var trunc bool
+		dst, trunc = appendDecodedPrintfArgs(dst, vals)
+		hasFmt = hasFmt || hasPrintfFormatOrEscape(vals)
+		truncated = truncated || trunc
+	}
+	return dst, hasFmt, truncated
 }
 
 func appendDecodedEchoArgs(dst, args []string) []string {
@@ -304,24 +327,39 @@ func hasPrintfFormatOrEscape(args []string) bool {
 	return false
 }
 
-func expandPrintfFormat(fmtStr string, args []string) string {
+func expandPrintfFormat(fmtStr string, args []string) (string, bool) {
 	if fmtStr == "" {
-		return ""
+		return "", false
 	}
 	var b strings.Builder
-	argIdx := 0
-	for range maxPrintfFormatRounds {
+	argIdx, truncated := 0, false
+	for round := range maxPrintfFormatRounds {
 		startArg := argIdx
-		argIdx = runPrintfFormatPass(&b, fmtStr, args, argIdx)
-		if b.Len() >= maxPrintfExpandBytes || argIdx >= len(args) || argIdx == startArg {
+		var roundTrunc bool
+		argIdx, roundTrunc = runPrintfFormatPass(&b, fmtStr, args, argIdx)
+		truncated = truncated || roundTrunc
+		if b.Len() >= maxPrintfExpandBytes {
+			if argIdx < len(args) && argIdx > startArg {
+				truncated = true
+			}
 			break
 		}
+		if argIdx >= len(args) || argIdx == startArg {
+			break
+		}
+		if round == maxPrintfFormatRounds-1 {
+			truncated = true
+		}
 	}
-	return b.String()
+	return b.String(), truncated
 }
 
-func runPrintfFormatPass(b *strings.Builder, fmtStr string, args []string, argIdx int) int {
-	for i := 0; i < len(fmtStr) && b.Len() < maxPrintfExpandBytes; i++ {
+func runPrintfFormatPass(b *strings.Builder, fmtStr string, args []string, argIdx int) (int, bool) {
+	truncated := false
+	for i := 0; i < len(fmtStr); i++ {
+		if b.Len() >= maxPrintfExpandBytes {
+			return argIdx, true
+		}
 		if fmtStr[i] == '\\' && i+1 < len(fmtStr) {
 			if next, ok := writeDecodedEscapeAt(b, fmtStr, i+1, true, false); ok {
 				i = next - 1
@@ -329,24 +367,24 @@ func runPrintfFormatPass(b *strings.Builder, fmtStr string, args []string, argId
 			}
 		}
 		if fmtStr[i] == '%' && i+1 < len(fmtStr) {
-			nextI, nextArg := stepPrintfPercent(b, fmtStr, i, args, argIdx)
-			i, argIdx = nextI, nextArg
+			nextI, nextArg, trunc := stepPrintfPercent(b, fmtStr, i, args, argIdx)
+			i, argIdx, truncated = nextI, nextArg, truncated || trunc
 			continue
 		}
 		b.WriteByte(fmtStr[i])
 	}
-	return argIdx
+	return argIdx, truncated
 }
 
-func stepPrintfPercent(b *strings.Builder, fmtStr string, i int, args []string, argIdx int) (int, int) {
+func stepPrintfPercent(b *strings.Builder, fmtStr string, i int, args []string, argIdx int) (int, int, bool) {
 	if fmtStr[i+1] == '%' {
 		b.WriteByte('%')
-		return i + 1, argIdx
+		return i + 1, argIdx, false
 	}
-	j, prec, argIdx := parsePrintfSpec(fmtStr, i+1, args, argIdx)
+	j, prec, argIdx, precTrunc := parsePrintfSpec(fmtStr, i+1, args, argIdx)
 	if j >= len(fmtStr) {
 		b.WriteByte('%')
-		return i, argIdx
+		return i, argIdx, precTrunc
 	}
 	conv := fmtStr[j]
 	arg := ""
@@ -354,11 +392,11 @@ func stepPrintfPercent(b *strings.Builder, fmtStr string, i int, args []string, 
 		arg = args[argIdx]
 		argIdx++
 	}
-	writePrintfConvertedArg(b, conv, prec, arg)
-	return j, argIdx
+	outTrunc := writePrintfConvertedArg(b, conv, prec, arg)
+	return j, argIdx, precTrunc || outTrunc
 }
 
-func parsePrintfSpec(fmtStr string, j int, args []string, argIdx int) (int, int, int) {
+func parsePrintfSpec(fmtStr string, j int, args []string, argIdx int) (int, int, int, bool) {
 	for j < len(fmtStr) && strings.ContainsRune("-+ #0'", rune(fmtStr[j])) {
 		j++
 	}
@@ -372,40 +410,48 @@ func parsePrintfSpec(fmtStr string, j int, args []string, argIdx int) (int, int,
 			j++
 		}
 	}
-	prec := -1
+	prec, trunc := -1, false
 	if j < len(fmtStr) && fmtStr[j] == '.' {
 		j++
-		j, prec, argIdx = parsePrintfPrecision(fmtStr, j, args, argIdx)
+		j, prec, argIdx, trunc = parsePrintfPrecision(fmtStr, j, args, argIdx)
 	}
-	return j, prec, argIdx
+	return j, prec, argIdx, trunc
 }
 
-func parsePrintfPrecision(fmtStr string, j int, args []string, argIdx int) (int, int, int) {
+func parsePrintfPrecision(fmtStr string, j int, args []string, argIdx int) (int, int, int, bool) {
 	if j < len(fmtStr) && fmtStr[j] == '*' {
-		prec := -1
-		if argIdx < len(args) {
-			if n, err := strconv.Atoi(args[argIdx]); err == nil && n >= 0 {
-				prec = n
-			}
-			argIdx++
-		}
-		return j + 1, prec, argIdx
+		prec, nextArg, trunc := parsePrintfStarPrecision(args, argIdx)
+		return j + 1, prec, nextArg, trunc
 	}
 	start := j
 	for j < len(fmtStr) && fmtStr[j] >= '0' && fmtStr[j] <= '9' {
 		j++
 	}
 	if j == start {
-		return j, 0, argIdx
+		return j, 0, argIdx, false
 	}
 	n, err := strconv.Atoi(fmtStr[start:j])
 	if err != nil || n < 0 {
-		return j, -1, argIdx
+		return j, -1, argIdx, true
 	}
-	return j, n, argIdx
+	return j, n, argIdx, false
 }
 
-func writePrintfConvertedArg(b *strings.Builder, conv byte, prec int, arg string) {
+func parsePrintfStarPrecision(args []string, argIdx int) (int, int, bool) {
+	if argIdx >= len(args) {
+		return -1, argIdx, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(args[argIdx]), 0, 64)
+	if err != nil {
+		return -1, argIdx + 1, true
+	}
+	if n < 0 {
+		return -1, argIdx + 1, false
+	}
+	return int(min(n, maxPrintfExpandBytes)), argIdx + 1, false
+}
+
+func writePrintfConvertedArg(b *strings.Builder, conv byte, prec int, arg string) bool {
 	var out string
 	switch conv {
 	case 'c':
@@ -426,12 +472,14 @@ func writePrintfConvertedArg(b *strings.Builder, conv byte, prec int, arg string
 		out = arg
 	}
 	rem := maxPrintfExpandBytes - b.Len()
-	if rem > 0 {
-		if len(out) > rem {
-			out = out[:rem]
+	if len(out) > rem {
+		if rem > 0 {
+			b.WriteString(out[:rem])
 		}
-		b.WriteString(out)
+		return true
 	}
+	b.WriteString(out)
+	return false
 }
 
 func stripPrintfLeadingDashDash(args []string) []string {

@@ -85,13 +85,14 @@ func stepStripBraceLineContUnquoted(word string, i int, allowCRLFCont bool, b *s
 }
 
 type segBraceExpander struct {
-	out           strings.Builder
-	ov            braceOverflowInfo
-	maxTotal      int
-	allowCRLFCont bool
-	seenCmd       bool
-	afterFuncKw   bool
-	arrayLitDepth int
+	out             strings.Builder
+	ov              braceOverflowInfo
+	maxTotal        int
+	allowCRLFCont   bool
+	seenCmd         bool
+	afterFuncKw     bool
+	expectArrayOpen bool
+	arrayLitDepth   int
 }
 
 // expandRawSegmentBracesMode expands top-level unquoted comma and sequence brace
@@ -128,6 +129,13 @@ func expandRawSegmentBracesMode(seg string, allowCRLFCont bool) (string, braceOv
 
 func (ex *segBraceExpander) stepSep(ch byte) {
 	ex.out.WriteByte(ch)
+	if ex.expectArrayOpen {
+		ex.expectArrayOpen = false
+		if ch == '(' {
+			ex.arrayLitDepth = 1
+			return
+		}
+	}
 	if ex.arrayLitDepth > 0 {
 		if ch == '(' {
 			ex.arrayLitDepth++
@@ -173,7 +181,7 @@ func (ex *segBraceExpander) consumeLeadingPrefixWord(seg, word string, wEnd int)
 		}
 	}
 	if wEnd < len(seg) && seg[wEnd] == '(' && isRawCompoundAssignLHS(word, ex.allowCRLFCont) {
-		ex.arrayLitDepth = 1
+		ex.expectArrayOpen = true
 		ex.out.WriteString(word)
 		return true
 	}

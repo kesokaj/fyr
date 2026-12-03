@@ -365,8 +365,10 @@ func hasDynamicVarNameBuiltin(cmd string, args []string, argsExp []tokenExpandIn
 		return false
 	}
 	switch cmd {
-	case "[[", "test", "[":
-		return hasDynamicTestMinusV(args, argsExp)
+	case "[[":
+		return hasDynamicTestMinusV(args, argsExp, false)
+	case "test", "[":
+		return hasDynamicTestMinusV(args, argsExp, true)
 	case "printf":
 		return hasDynamicPrintfVarTarget(args, argsExp)
 	case "read":
@@ -382,33 +384,87 @@ func hasDynamicVarNameBuiltin(cmd string, args []string, argsExp []tokenExpandIn
 	}
 }
 
-func hasDynamicTestMinusV(args []string, argsExp []tokenExpandInfo) bool {
-	for i := 0; i+1 < len(args); i++ {
-		if args[i] == "-v" && expandAt(argsExp, i+1).hasAny() {
+func hasDynamicTestMinusV(args []string, argsExp []tokenExpandInfo, allowDynOp bool) bool {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-v" && i+1 < len(args) && expandAt(argsExp, i+1).hasAny() {
+			return true
+		}
+		if allowDynOp && isDynamicTestOpAt(args, argsExp, i) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasDynamicPrintfVarTarget(args []string, argsExp []tokenExpandInfo) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			return false
-		}
-		if a == "-v" && i+1 < len(args) {
-			if expandAt(argsExp, i+1).hasAny() {
-				return true
-			}
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, "-v") && len(a) > 2 && expandAt(argsExp, i).hasAny() {
-			return true
-		}
+func isDynamicTestOpAt(args []string, argsExp []tokenExpandInfo, i int) bool {
+	exp := expandAt(argsExp, i)
+	if !exp.hasAny() {
+		return false
+	}
+	if len(args[i]) > 1 && args[i][0] == '-' {
+		return true
+	}
+	if i > 0 && isStaticUnaryTestFlag(args[i-1], expandAt(argsExp, i-1)) {
+		return false
+	}
+	if i+1 < len(args) && !isTestBinaryOp(args[i+1]) {
+		return true
+	}
+	if exp.hasUnquoted && (i+1 == len(args) || args[i+1] == "]") {
+		return !(i > 0 && isTestCompareOp(args[i-1]))
 	}
 	return false
+}
+
+func isStaticUnaryTestFlag(tok string, exp tokenExpandInfo) bool {
+	return len(tok) == 2 && tok[0] == '-' && !exp.hasAny() && tok[1] != 'v' && tok[1] != 'a' && tok[1] != 'o'
+}
+
+func isTestBinaryOp(tok string) bool {
+	return tok == "-a" || tok == "-o" || tok == "]" || isTestCompareOp(tok)
+}
+
+func isTestCompareOp(tok string) bool {
+	switch tok {
+	case "=", "==", "!=", "<", ">",
+		"-eq", "-ne", "-lt", "-le", "-gt", "-ge",
+		"-nt", "-ot", "-ef":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasDynamicPrintfVarTarget(args []string, argsExp []tokenExpandInfo) bool {
+	for i := 0; i < len(args); i++ {
+		nextI, hit, stop := stepPrintfOptTarget(args, argsExp, i)
+		if hit {
+			return true
+		}
+		if stop {
+			return false
+		}
+		i = nextI
+	}
+	return false
+}
+
+func stepPrintfOptTarget(args []string, argsExp []tokenExpandInfo, i int) (int, bool, bool) {
+	a := args[i]
+	if a == "--" {
+		return i, false, true
+	}
+	if a == "-v" && i+1 < len(args) {
+		return i + 1, expandAt(argsExp, i+1).hasAny(), false
+	}
+	if strings.HasPrefix(a, "-v") && len(a) > 2 {
+		return i, expandAt(argsExp, i).hasAny(), false
+	}
+	exp := expandAt(argsExp, i)
+	if strings.HasPrefix(a, "-") && exp.hasAny() {
+		return i, true, true
+	}
+	return i, exp.hasUnquoted || (i+1 < len(args) && exp.hasAny()), true
 }
 
 func hasDynamicReadTarget(args []string, argsExp []tokenExpandInfo) bool {
@@ -487,6 +543,9 @@ func hasDynamicDeclareLHS(args []string, argsExp []tokenExpandInfo) bool {
 			continue
 		}
 		if !pastFlags && isDeclareOptionToken(a) {
+			if expandAt(argsExp, i).hasAny() {
+				return true
+			}
 			pastFlags = a == "--"
 			continue
 		}

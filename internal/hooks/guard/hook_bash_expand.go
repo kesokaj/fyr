@@ -226,11 +226,8 @@ func isQuotedHeredocDelimRaw(raw string, allowCRLFCont bool) bool {
 
 func (ctx expandScanCtx) processHeredocs(cmd string, pos int, heredocs []expandHeredoc) (int, bool, bool) {
 	hasExp, unparsed := false, false
-	startPos := pos
-	delims := make([]readledger.HeredocDelim, 0, len(heredocs))
 	for _, h := range heredocs {
-		delims = append(delims, h.delim)
-		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, startPos, delims)
+		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, pos, []readledger.HeredocDelim{h.delim})
 		if !ok {
 			if !h.quoted {
 				exp, _ := ctx.scanUnquotedHeredocBody(cmd[pos:])
@@ -259,9 +256,11 @@ func heredocBodyWithoutDelimLine(cmd string, bodyStart, bodyEnd int) string {
 	return ""
 }
 
-func extractAllHeredocBodies(cmd string, allowCRLFCont bool) []string {
+const maxDelayedEvalHeredocBytes = 64 * 1024
+
+func extractAllHeredocBodiesCapped(cmd string, allowCRLFCont bool, remaining *int) ([]string, bool) {
 	if !strings.Contains(cmd, "<<") {
-		return nil
+		return nil, false
 	}
 	var bodies []string
 	var heredocs []readledger.HeredocDelim
@@ -276,13 +275,17 @@ func extractAllHeredocBodies(cmd string, allowCRLFCont bool) []string {
 			continue
 		}
 		if cmd[i] == '\n' && len(heredocs) > 0 {
-			i, bodies = collectHeredocBodiesAt(cmd, i+1, heredocs, bodies)
+			var hitCap bool
+			i, bodies, hitCap = collectHeredocBodiesAt(cmd, i+1, heredocs, bodies, remaining)
 			heredocs, prev = nil, '\n'
+			if hitCap {
+				return bodies, true
+			}
 			continue
 		}
 		i, q, prev, heredocs = stepExtractHeredocUnquoted(cmd, i, prev, heredocs, allowCRLFCont)
 	}
-	return bodies
+	return bodies, false
 }
 
 func stepExtractHeredocUnquoted(cmd string, i int, prev byte, heredocs []readledger.HeredocDelim, allowCRLFCont bool) (int, byte, byte, []readledger.HeredocDelim) {
@@ -308,24 +311,36 @@ func stepExtractHeredocUnquoted(cmd string, i int, prev byte, heredocs []readled
 	return i, 0, cmd[i], heredocs
 }
 
-func collectHeredocBodiesAt(cmd string, pos int, heredocs []readledger.HeredocDelim, bodies []string) (int, []string) {
-	startPos := pos
-	delims := make([]readledger.HeredocDelim, 0, len(heredocs))
+func collectHeredocBodiesAt(cmd string, pos int, heredocs []readledger.HeredocDelim, bodies []string, remaining *int) (int, []string, bool) {
 	for _, hd := range heredocs {
-		delims = append(delims, hd)
-		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, startPos, delims)
+		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, pos, []readledger.HeredocDelim{hd})
 		if !ok {
-			if tail := cmd[pos:]; tail != "" {
-				bodies = append(bodies, tail)
-			}
-			return len(cmd) - 1, bodies
+			out, capped := appendCappedHeredocBody(bodies, cmd[pos:], remaining)
+			return len(cmd) - 1, out, capped
 		}
-		if body := heredocBodyWithoutDelimLine(cmd, pos, bodyEnd); body != "" {
-			bodies = append(bodies, body)
+		var capped bool
+		bodies, capped = appendCappedHeredocBody(bodies, heredocBodyWithoutDelimLine(cmd, pos, bodyEnd), remaining)
+		if capped {
+			return bodyEnd - 1, bodies, true
 		}
 		pos = bodyEnd
 	}
-	return pos - 1, bodies
+	return pos - 1, bodies, false
+}
+
+func appendCappedHeredocBody(bodies []string, body string, remaining *int) ([]string, bool) {
+	if body == "" {
+		return bodies, false
+	}
+	if len(body) > *remaining {
+		if *remaining > 0 {
+			bodies = append(bodies, body[:*remaining])
+			*remaining = 0
+		}
+		return bodies, true
+	}
+	*remaining -= len(body)
+	return append(bodies, body), false
 }
 
 func (ctx expandScanCtx) scanUnquotedHeredocBody(body string) (bool, bool) {

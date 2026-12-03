@@ -376,3 +376,29 @@ func matchStdoutRedirectOpAt(s string, i, j int) (int, bool, bool) {
 func isNamedFDPrefix(s string) bool {
 	return len(s) >= 3 && s[0] == '{' && s[len(s)-1] == '}' && isValidShellIdent(s[1:len(s)-1])
 }
+
+func appendHerestringOperands(dst []string, rawSeg string, allowCRLFCont bool) []string {
+	if !strings.Contains(rawSeg, "<<<") {
+		return dst
+	}
+	var q byte
+	for i := 0; i < len(rawSeg); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(rawSeg, i, q, 0, allowCRLFCont)
+			i, q = next, nextQ
+			continue
+		}
+		if rawSeg[i] == '<' && strings.HasPrefix(rawSeg[i:], "<<<") {
+			wStart := skipRawCompoundPrefixSpace(rawSeg, i+3, allowCRLFCont)
+			if wEnd, ok := scanRawTargetWordMode(rawSeg, wStart, allowCRLFCont); ok && wEnd > wStart {
+				if toks, _ := tokenizeGuardShellSegmentMode(rawSeg[wStart:wEnd], allowCRLFCont); len(toks) > 0 {
+					dst = append(dst, toks...)
+				}
+				i = wEnd - 1
+				continue
+			}
+		}
+		i, q = stepRawBraceWordByte(rawSeg, i, allowCRLFCont)
+	}
+	return dst
+}

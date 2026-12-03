@@ -54,6 +54,9 @@ func scanIndirectParamNameEnd(cmd string, start int, allowCRLFCont bool) (int, b
 	if start >= len(cmd) {
 		return 0, false
 	}
+	if cmd[start] == '@' || cmd[start] == '*' {
+		return skipGuardLineConts(cmd, start+1, allowCRLFCont), true
+	}
 	if cmd[start] >= '0' && cmd[start] <= '9' {
 		end := skipGuardLineConts(cmd, start+1, allowCRLFCont)
 		for end < len(cmd) && cmd[end] >= '0' && cmd[end] <= '9' {
@@ -362,4 +365,98 @@ func escapeBraceSeqChar(ch byte) string {
 		return "\\" + string(ch)
 	}
 	return string(ch)
+}
+
+func scanBraceParamEnd(cmd string, pos int, inDQ bool, depth int, allowCRLFCont bool) int {
+	if inDQ {
+		end, _, _ := scanGuardDoubleQuotedBraceParamMode(cmd, pos, depth+1, allowCRLFCont, nil)
+		return end
+	}
+	end, _, _ := scanGuardUnquotedBraceParamMode(cmd, pos, depth+1, allowCRLFCont, nil)
+	return end
+}
+
+func braceParamBodyEnd(cmd string, pos, end int) int {
+	if end > pos && cmd[end-1] == '}' {
+		return end - 1
+	}
+	return end
+}
+
+func delayedFailClosedReason(desc string) string {
+	if IsRelaySession() {
+		return "[RELAY_GUARD] " + desc + " denied during fyr relay session (fail-closed)"
+	}
+	return "[BASH_GUARD] [GIT_SAFETY]/[INTERACTIVE_STDIN] " + desc + " denied (fail-closed)"
+}
+
+func appendSplitAssignRHS(dst, toks []string) []string {
+	for _, tok := range toks {
+		if strings.HasPrefix(tok, "-") && strings.IndexByte(tok, '=') < 0 {
+			continue
+		}
+		if rhs, ok := splitAssignRHS(tok); ok && rhs != "" {
+			dst = append(dst, rhs)
+		}
+	}
+	return dst
+}
+
+func appendSetPositionalOperands(dst, args []string) []string {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return append(dst, args[i+1:]...)
+		}
+		if a == "-o" || a == "+o" {
+			i++
+			continue
+		}
+		if len(a) > 1 && (a[0] == '-' || a[0] == '+') {
+			continue
+		}
+		return append(dst, args[i:]...)
+	}
+	return dst
+}
+
+func inspectDelayedEvalRHSList(rhsList []string, triggers delayedEvalTriggers, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+	needGuard, hasDirectSub, hasIndirectArith := false, false, false
+	for _, rhs := range rhsList {
+		reason, subGuard, direct, indirect := inspectOneDelayedOperand(rhs, triggers.hasPromptXform, hasAnyBracket, depth, inheritedSep, exportedPrompt, allowCRLFCont)
+		if reason != "" {
+			return reason, false
+		}
+		needGuard = needGuard || subGuard
+		hasDirectSub = hasDirectSub || direct
+		hasIndirectArith = hasIndirectArith || indirect
+	}
+	if IsRelaySession() {
+		if triggers.hasPromptXform {
+			return "[RELAY_GUARD] prompt transformation (@P) denied during fyr relay session (fail-closed)", false
+		}
+		if (triggers.hasArithVar && (hasDirectSub || hasIndirectArith)) || (triggers.hasIntAttr && hasIndirectArith) {
+			return "[RELAY_GUARD] indirect delayed arithmetic evaluation denied during fyr relay session (fail-closed)", false
+		}
+	}
+	return "", needGuard
+}
+
+func inspectOneDelayedOperand(rhs string, isPrompt, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool, bool) {
+	direct := hasDelayedSubSigil(rhs)
+	indirect := hasIndirectArithDollarWithBracket(rhs, hasAnyBracket, allowCRLFCont)
+	var subs []string
+	if _, u := scanArithExpansionsMode(rhs, depth+1, allowCRLFCont, &subs); u {
+		indirect = true
+	}
+	if isPrompt && strings.IndexByte(rhs, '\\') >= 0 {
+		dec := decodePromptEscapes(rhs, false)
+		direct = direct || hasDelayedSubSigil(dec)
+		indirect = indirect || hasIndirectArithDollarWithBracket(dec, hasAnyBracket, allowCRLFCont)
+		if _, u := scanArithExpansionsMode(dec, depth+1, allowCRLFCont, &subs); u {
+			indirect = true
+		}
+	}
+	reason, subGuard := inspectBashSubshells(subs, depth, inheritedSep, exportedPrompt, false)
+	return reason, subGuard, direct, indirect
 }

@@ -408,8 +408,10 @@ func hasDelayedSubSigil(s string) bool {
 		strings.IndexByte(s, '`') >= 0
 }
 
-func hasIndirectArithDollar(s string, allowCRLFCont bool) bool {
-	hasBracket := strings.IndexByte(s, '[') >= 0
+func hasIndirectArithDollarWithBracket(s string, hasBracket, allowCRLFCont bool) bool {
+	if !hasBracket {
+		hasBracket = strings.IndexByte(s, '[') >= 0
+	}
 	for i := 0; i < len(s); i++ {
 		if s[i] != '$' {
 			continue
@@ -489,4 +491,87 @@ func hasArithDynamicToken(s string) bool {
 		}
 	}
 	return false
+}
+
+type delayedOperandSignals struct {
+	hasBracket    bool
+	hasParen      bool
+	hasBacktick   bool
+	hasDollarOrBT bool
+}
+
+func scanDelayedOperandSignals(operands []string) delayedOperandSignals {
+	var sig delayedOperandSignals
+	for _, op := range operands {
+		if strings.IndexByte(op, '[') >= 0 {
+			sig.hasBracket = true
+		}
+		if strings.IndexByte(op, '(') >= 0 {
+			sig.hasParen = true
+		}
+		if strings.IndexByte(op, '`') >= 0 {
+			sig.hasBacktick = true
+			sig.hasDollarOrBT = true
+		}
+		if strings.IndexByte(op, '$') >= 0 {
+			sig.hasDollarOrBT = true
+		}
+	}
+	return sig
+}
+
+func extractSplitSubCandidates(operands []string, limit int, allowCRLFCont bool) []string {
+	var out []string
+	seen := make(map[string]struct{}, 8)
+	for _, op := range operands {
+		if len(out) >= limit {
+			break
+		}
+		out = appendOperandSplitCandidates(out, op, seen, limit, allowCRLFCont)
+	}
+	return out
+}
+
+func appendOperandSplitCandidates(out []string, op string, seen map[string]struct{}, limit int, allowCRLFCont bool) []string {
+	if bt := strings.IndexByte(op, '`'); bt > 0 {
+		out = appendUniqueSplitCand(out, op[:bt], seen, limit)
+	}
+	for i := 0; i < len(op) && len(out) < limit; i++ {
+		if op[i] != '(' {
+			continue
+		}
+		end, _ := scanBalancedParenAtomMode(op, i+1, 0, allowCRLFCont)
+		innerEnd := end
+		if innerEnd > i+1 && innerEnd <= len(op) && op[innerEnd-1] == ')' {
+			innerEnd--
+		}
+		out = appendUniqueSplitCand(out, op[i+1:innerEnd], seen, limit)
+		if end > i {
+			i = end - 1
+		}
+	}
+	return out
+}
+
+func appendUniqueSplitCand(out []string, cand string, seen map[string]struct{}, limit int) []string {
+	cand = strings.TrimSpace(cand)
+	if cand == "" || len(out) >= limit {
+		return out
+	}
+	if _, ok := seen[cand]; ok {
+		return out
+	}
+	seen[cand] = struct{}{}
+	return append(out, cand)
+}
+
+func isDelayedEvalSynthesizer(cmd string) bool {
+	switch cmd {
+	case "awk", "gawk", "mawk", "nawk", "sed", "tr",
+		"perl", "python", "python3", "ruby", "node",
+		"jq", "xxd", "base64", "od":
+		return true
+	default:
+		return false
+	}
 }

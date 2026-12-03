@@ -393,7 +393,7 @@ func hasDeclareShortFlag(args []string, flag rune) bool {
 	return false
 }
 
-func collectDeclareCompoundElems(args []string) ([]string, []string) {
+func collectDeclareCompoundElems(args []string, allowCRLFCont bool) ([]string, []string) {
 	var elems, scalars []string
 	depth := 0
 	for _, tok := range args {
@@ -405,7 +405,7 @@ func collectDeclareCompoundElems(args []string) ([]string, []string) {
 			continue
 		}
 		if isCompoundArrayAssignStart(tok) {
-			elems, depth = startDeclareCompoundElem(elems, tok)
+			elems, depth = startDeclareCompoundElem(elems, tok, allowCRLFCont)
 			continue
 		}
 		scalars = appendDeclareScalarOperand(scalars, tok)
@@ -427,19 +427,29 @@ func stepDeclareCompoundElem(elems []string, tok string, depth int) ([]string, i
 	return elems, nextDepth
 }
 
-func startDeclareCompoundElem(elems []string, tok string) ([]string, int) {
+func startDeclareCompoundElem(elems []string, tok string, allowCRLFCont bool) ([]string, int) {
 	openPos := strings.IndexByte(tok, '(')
+	trimmedTok := strings.TrimSpace(tok)
+	if len(trimmedTok) > openPos+1 && trimmedTok[len(trimmedTok)-1] == ')' {
+		inner := trimmedTok[openPos+1 : len(trimmedTok)-1]
+		return appendSplitCompoundChunk(elems, inner, allowCRLFCont), 0
+	}
 	nextDepth, closePos, closed := scanTokenParenClose(tok, openPos+1, 1)
 	if closed {
-		if inner := tok[openPos+1 : closePos]; inner != "" {
-			elems = append(elems, inner)
-		}
-		return elems, 0
+		return appendSplitCompoundChunk(elems, tok[openPos+1:closePos], allowCRLFCont), 0
 	}
-	if head := tok[openPos+1:]; head != "" {
-		elems = append(elems, head)
+	return appendSplitCompoundChunk(elems, tok[openPos+1:], allowCRLFCont), nextDepth
+}
+
+func appendSplitCompoundChunk(elems []string, chunk string, allowCRLFCont bool) []string {
+	trimmed := strings.TrimSpace(chunk)
+	if trimmed == "" {
+		return elems
 	}
-	return elems, nextDepth
+	if parts, ok := tokenizeGuardShellSegmentMode(trimmed, allowCRLFCont); ok && len(parts) > 0 {
+		return append(elems, parts...)
+	}
+	return append(elems, trimmed)
 }
 
 func appendDeclareScalarOperand(scalars []string, tok string) []string {
@@ -453,7 +463,7 @@ func appendDeclareScalarOperand(scalars []string, tok string) []string {
 }
 
 func hasDeclareCompoundSubscriptVar(args []string, allowCRLFCont bool) bool {
-	elems, _ := collectDeclareCompoundElems(args)
+	elems, _ := collectDeclareCompoundElems(args, allowCRLFCont)
 	for _, elem := range elems {
 		if key, _, ok := splitCompoundElementKeyVal(elem); ok && isArithSubscriptExpr(key, allowCRLFCont) {
 			return true
@@ -462,8 +472,8 @@ func hasDeclareCompoundSubscriptVar(args []string, allowCRLFCont bool) bool {
 	return false
 }
 
-func appendDeclareOperands(dst, args []string) []string {
-	elems, scalars := collectDeclareCompoundElems(args)
+func appendDeclareOperands(dst, args []string, allowCRLFCont bool) []string {
+	elems, scalars := collectDeclareCompoundElems(args, allowCRLFCont)
 	dst = append(dst, scalars...)
 	for _, elem := range elems {
 		if _, val, ok := splitCompoundElementKeyVal(elem); ok {

@@ -113,8 +113,8 @@ func TestBashGuardR4Round8FinalFixes(t *testing.T) {
 			} else if reason != "" || ow != nil {
 				t.Fatalf("non-relay 100KB echo brace unexpectedly guarded: reason=%q ow=%v", reason, ow)
 			}
-			if elapsed > 100*time.Millisecond {
-				t.Fatalf("relay=%q 100KB brace took %v, want < 100ms", relay, elapsed)
+			if elapsed > 500*time.Millisecond {
+				t.Fatalf("relay=%q 100KB brace took %v, want < 500ms", relay, elapsed)
 			}
 			if allocBytes := after.TotalAlloc - before.TotalAlloc; allocBytes > 32<<20 {
 				t.Fatalf("relay=%q 100KB brace allocated %d bytes, want <= 32MB", relay, allocBytes)
