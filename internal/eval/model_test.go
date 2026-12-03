@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/isolate"
 )
 
 // TestEvalModelPlumbing verifies that Options.Model is threaded through newRow
-// into the sandbox isolate.Config so agy receives --model on every session when
-// set, and no --model flag when unset.
+// into the sandbox isolate.Config so agy receives --model and FYR_EVAL_MODEL on
+// every session when set, and neither when unset (even if set on the host).
 func TestEvalModelPlumbing(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -19,6 +21,7 @@ func TestEvalModelPlumbing(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(isolate.EvalModelEnv, "leaked-host-model")
 			r := newRig(t)
 			o := r.opts()
 			o.Model = tc.model
@@ -36,6 +39,32 @@ func TestEvalModelPlumbing(t *testing.T) {
 				raw := r.read(fmt.Sprintf("agy.args.%d", session))
 				args := strings.Split(strings.TrimSuffix(raw, "\n"), "\n")
 				assertModelArg(t, session, args, tc.model)
+				env := envMap(r.read(fmt.Sprintf("agy.env.%d", session)))
+				gotEnv, present := env[isolate.EvalModelEnv]
+				if tc.model == "" {
+					if present {
+						t.Errorf("session %d: %s=%q present when model unset", session, isolate.EvalModelEnv, gotEnv)
+					}
+				} else if !present || gotEnv != tc.model {
+					t.Errorf("session %d: %s = (%q, %v), want (%q, true)", session, isolate.EvalModelEnv, gotEnv, present, tc.model)
+				}
+			}
+		})
+	}
+}
+
+func TestEvalModelValidationRefusesInvalidAndInteractiveOnly(t *testing.T) {
+	for _, bad := range []string{"bad;model", "-leading", "gemini-pro-orchestrator"} {
+		t.Run(bad, func(t *testing.T) {
+			r := newRig(t)
+			o := r.opts()
+			o.Model = bad
+			row := named("m", "hi", "true")
+			if _, err := Run(t.Context(), o, []Row{row}); err == nil {
+				t.Fatalf("Run(Model=%q) succeeded, want validation refusal", bad)
+			}
+			if n := strings.TrimSpace(r.read("agy.n")); n != "" {
+				t.Errorf("agy ran %q times for refused model %q", n, bad)
 			}
 		})
 	}

@@ -35,6 +35,7 @@ rmdir "$REC/agy.lock"
 if [ -e "$CTL/hang" ]; then touch "$REC/started"; exec sleep 300; fi
 if [ -e "$CTL/pair" ] && [ "$n" -le 2 ]; then touch "$REC/pair.$n"; for _ in $(seq 1 300); do [ -e "$REC/pair.1" ] && [ -e "$REC/pair.2" ] && break; sleep 0.01; done; [ -e "$REC/pair.1" ] && [ -e "$REC/pair.2" ] || exit 1; fi
 if [ -d "$TPL/$n" ]; then cp -r "$TPL/$n/." "$HOME/.gemini/antigravity-cli/"; fi
+env > "$REC/agy.env.$n"
 echo "agy says ok"
 `
 
@@ -250,7 +251,7 @@ func TestEvalVerb(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("eval ok: exit %d\n%s", code, out)
 	}
-	if !regexp.MustCompile(`(?m)^eval: ok#1  PASS  agy exit 0  \d+s \(\d+s session\)  ` + regexp.QuoteMeta(filepath.Join(r.home, harness.StateDir, "eval", filepath.Base(r.project))) + `/\d{4}-\d\d-\d\d-\d{6}/ok/1$`).MatchString(out) {
+	if !regexp.MustCompile(`(?m)^eval: ok#1  PASS  agy exit 0  \d+s \(\d+s session\)  6 tok  ` + regexp.QuoteMeta(filepath.Join(r.home, harness.StateDir, "eval", filepath.Base(r.project))) + `/\d{4}-\d\d-\d\d-\d{6}/ok/1$`).MatchString(out) {
 		t.Errorf("the row line is missing or misshapen:\n%s", out)
 	}
 	m := recordIDLine.FindStringSubmatch(out)
@@ -259,7 +260,7 @@ func TestEvalVerb(t *testing.T) {
 	}
 	got := r.mustRun(nil, "record", "get", m[3], "--home", r.home)
 	for _, want := range []string{"Eval — 1 of 1 PASS at ", "testing  closed", "- fyr: ", "- project: " + r.project + " at ", "- fixture: " + r.project + " at ",
-		"- install source: " + r.harness, "; agy: agy-fake 9.9; harness: ", "| row | trial | status | cause | reasons | agy exit | seconds | session s | sandbox |", "| `ok` | 1 | PASS | - | - | 0 | "} {
+		"- install source: " + r.harness, "; agy: agy-fake 9.9; harness: ", "| row | trial | status | cause | reasons | agy exit | seconds | session s | tokens | sandbox |", "| `ok` | 1 | PASS | - | - | 0 | ", "| 6 | `"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("the record lacks %q:\n%s", want, got)
 		}
@@ -280,8 +281,8 @@ func TestEvalVerb(t *testing.T) {
 	tr := trials[0]
 	wantKey := harnessKey(harness.Source{Dir: r.harness})
 	if !regexp.MustCompile(`^\d{4}-\d\d-\d\d-\d{6}/ok/1$`).MatchString(str(tr["run"])) || tr["label"] != "eval=ok" || tr["status"] != "pass" || tr["cause"] != "" ||
-		tr["harness"] != wantKey || tr["cli"] != "agy-fake 9.9" || tr["session_seconds"] == nil || tr["started_at"] == nil {
-		t.Errorf("the trial row: %v (want harness %q)", tr, wantKey)
+		tr["harness"] != wantKey || tr["cli"] != "agy-fake 9.9" || tr["session_seconds"] == nil || tr["started_at"] == nil || tr["tokens"] != float64(6) {
+		t.Errorf("the trial row: %v (want harness %q, tokens 6)", tr, wantKey)
 	}
 	for _, x := range exported(t, r.home, "sessions") {
 		if x["run"] != tr["run"] {
@@ -313,6 +314,9 @@ func TestEvalVerbPrompt2(t *testing.T) {
 	sessions := exported(t, r.home, "sessions")
 	if len(trials) != 1 || len(sessions) != 2 {
 		t.Fatalf("%d trials and %d sessions, want 1 and 2", len(trials), len(sessions))
+	}
+	if trials[0]["tokens"] != float64(12) {
+		t.Errorf("prompt2 trial tokens = %v, want 12 (sum across both sessions)", trials[0]["tokens"])
 	}
 	for _, x := range sessions {
 		if x["run"] != trials[0]["run"] || x["outcome"] != "pass" {
@@ -525,6 +529,9 @@ func TestEvalVerbRefusals(t *testing.T) {
 			return []string{"ok"}
 		}, "eval: agy not found on PATH"},
 		"fixture not a repository": {evalSuite, true, func(r *evalRig) []string { return []string{"--fixture", r.t.TempDir(), "ok"} }, "is not a git repository"},
+		"invalid --model":          {evalSuite, true, func(*evalRig) []string { return []string{"--model", "bad;model", "ok"} }, `fyr eval: invalid --model "bad;model"`},
+		"empty --model":            {evalSuite, true, func(*evalRig) []string { return []string{"--model", "", "ok"} }, `fyr eval: invalid --model ""`},
+		"interactive-only --model": {evalSuite, true, func(*evalRig) []string { return []string{"--model", "gemini-pro-orchestrator", "ok"} }, `is interactive-only and cannot run headless`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newEvalRig(t, tc.suite, tc.commit)
@@ -655,4 +662,33 @@ func TestEvalAndDreamAutoWatchGraphOptsIsolation(t *testing.T) {
 	if !evalOptsOf(blank).list {
 		t.Error("evalOptsOf(blank) did not persist allocated struct on c.opts")
 	}
+}
+
+func TestEvalVerbModelEnvPropagation(t *testing.T) {
+	t.Run("explicit --model sets FYR_EVAL_MODEL in sandbox", func(t *testing.T) {
+		t.Setenv(fyrisolate.EvalModelEnv, "leaked-host-model")
+		r := newEvalRig(t, evalSuite, true)
+		r.template("1", "C1")
+		out, code := r.eval("--model", "gemini-4-carbon-high", "ok")
+		if code != 0 {
+			t.Fatalf("eval --model ok: exit %d\n%s", code, out)
+		}
+		env := readFile(t, filepath.Join(r.rec, "agy.env.1"))
+		if !strings.Contains(env, fyrisolate.EvalModelEnv+"=gemini-4-carbon-high\n") {
+			t.Errorf("sandbox agy env missing %s=gemini-4-carbon-high:\n%s", fyrisolate.EvalModelEnv, env)
+		}
+	})
+	t.Run("omitted --model leaves FYR_EVAL_MODEL unset", func(t *testing.T) {
+		t.Setenv(fyrisolate.EvalModelEnv, "leaked-host-model")
+		r := newEvalRig(t, evalSuite, true)
+		r.template("1", "C1")
+		out, code := r.eval("ok")
+		if code != 0 {
+			t.Fatalf("eval ok: exit %d\n%s", code, out)
+		}
+		env := readFile(t, filepath.Join(r.rec, "agy.env.1"))
+		if strings.Contains(env, fyrisolate.EvalModelEnv+"=") {
+			t.Errorf("sandbox agy env leaked %s when --model omitted:\n%s", fyrisolate.EvalModelEnv, env)
+		}
+	})
 }

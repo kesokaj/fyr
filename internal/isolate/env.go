@@ -11,15 +11,24 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
 )
+
+// EvalModelEnv is the environment variable propagated inside eval sandboxes
+// when `fyr eval --model` is set (ADR-543).
+const EvalModelEnv = "FYR_EVAL_MODEL"
+
+func isValidEvalModel(model string) bool {
+	return model != "" && modelRe.MatchString(model) && !models.IsInteractiveOnlyID(model)
+}
 
 // FyrEnv is the caller's environment for the sandbox's fyr calls, minus
 // what would choose another harness or repository (D16).
 func FyrEnv() []string {
 	var out []string
 	for _, kv := range WithoutGit(os.Environ()) {
-		if k, _, _ := strings.Cut(kv, "="); k != "FYR_REPO" && k != "FYR_CHILD" {
+		if k, _, _ := strings.Cut(kv, "="); k != "FYR_REPO" && k != "FYR_CHILD" && k != EvalModelEnv {
 			out = append(out, kv)
 		}
 	}
@@ -61,6 +70,9 @@ func (b *Box) agyEnv() []string {
 	)
 	if b.c.Zone != "" {
 		env = append(env, "TZ="+b.c.Zone)
+	}
+	if isValidEvalModel(b.c.EvalModel) {
+		env = append(env, EvalModelEnv+"="+b.c.EvalModel)
 	}
 	return env
 }

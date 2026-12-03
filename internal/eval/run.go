@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 // Options is one invocation of eval.
@@ -33,6 +34,7 @@ type Options struct {
 	Out            io.Writer
 	Now            func() time.Time
 	BrainWatch     func(dbPath, scratchDir string, scopes []string) (string, bool) // check c per-scope brain.db watch (ADR-506)
+	TrialTokens    func(Result) int64                                              // optional token reader for live trial result lines
 	HostOS         string                                                          // optional GOOS override for tests; "" uses runtime.GOOS
 	TestRO         []string
 	TestRW         []string
@@ -63,6 +65,7 @@ type Result struct {
 	SetupSeconds   int       // steps 1-8 (prepare); -1 when prepare did not complete
 	SessionSeconds int       // the agy session(s); -1 when none started
 	CheckSeconds   int       // step 13 (afterSession); -1 when not run
+	Tokens         int64     // summed tokens across all sessions in this trial
 	Dir            string    // the sandbox
 }
 
@@ -152,6 +155,9 @@ func Run(ctx context.Context, o Options, rows []Row) ([]Result, error) {
 	}
 	if o.Now == nil {
 		o.Now = time.Now
+	}
+	if err := validateEvalModel(o.Model); err != nil {
+		return nil, err
 	}
 	if err := Preflight(o); err != nil {
 		return nil, err
@@ -280,8 +286,7 @@ func runTrials(ctx context.Context, o Options, rows []Row, agy, tok, stamp strin
 		inFlight--
 		results[d.idx], outs[d.idx], done[d.idx] = d.res, d.out, true
 		for printed < launched && done[printed] {
-			fmt.Fprint(o.Out, outs[printed])
-			fmt.Fprintln(o.Out, resultLine(results[printed]))
+			printTrialResult(o, outs[printed], &results[printed])
 			printed++
 		}
 		launch()
@@ -289,9 +294,45 @@ func runTrials(ctx context.Context, o Options, rows []Row, agy, tok, stamp strin
 	return results[:launched]
 }
 
+func validateEvalModel(model string) error {
+	if model == "" {
+		return nil
+	}
+	if !models.ModelIDRe.MatchString(model) {
+		return fmt.Errorf("invalid --model %q", model)
+	}
+	if models.IsInteractiveOnlyID(model) {
+		return fmt.Errorf("--model %q is interactive-only and cannot run headless", model)
+	}
+	return nil
+}
+
+func printTrialResult(o Options, out string, r *Result) {
+	if o.TrialTokens != nil && r.Tokens == 0 {
+		tok := o.TrialTokens(*r)
+		r.Tokens = tok
+	}
+	fmt.Fprint(o.Out, out)
+	fmt.Fprintln(o.Out, resultLine(*r))
+}
+
+// FormatTokens formats a token total concisely with SI suffixes (k/M/G).
+func FormatTokens(n int64) string {
+	switch {
+	case n >= 1_000_000_000:
+		return fmt.Sprintf("%.1fG", float64(n)/1e9)
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1e6)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1e3)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
 // resultLine is a trial's line (SPEC-fyr-eval § The verb): the row and its
-// trial, the status with the cause before the reasons, and the session's
-// seconds when one started.
+// trial, the status with the cause before the reasons, the session's
+// seconds when one started, and formatted token totals when positive.
 func resultLine(r Result) string {
 	v := r.Status
 	if r.Cause != "" || len(r.Reasons) > 0 {
@@ -307,6 +348,9 @@ func resultLine(r Result) string {
 	secs := fmt.Sprintf("%ds", r.Seconds)
 	if r.SessionSeconds >= 0 {
 		secs += fmt.Sprintf(" (%ds session)", r.SessionSeconds)
+	}
+	if r.Tokens > 0 {
+		secs += "  " + FormatTokens(r.Tokens) + " tok"
 	}
 	return isolate.Printable(fmt.Sprintf("eval: %s#%d  %s  agy exit %d  %s  %s", r.Row, r.Trial, v, r.AgyExit, secs, r.Dir))
 }

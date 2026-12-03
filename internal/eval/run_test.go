@@ -173,7 +173,10 @@ func envMap(s string) map[string]string {
 func TestResultLine(t *testing.T) {
 	t.Parallel()
 	for want, r := range map[string]Result{
-		"eval: ok#2  PASS  agy exit 0  12s (9s session)  /sb/ok/2": {Row: "ok", Trial: 2, Status: StatusPass, AgyExit: 0, Seconds: 12, SessionSeconds: 9, Dir: "/sb/ok/2"},
+		"eval: ok#2  PASS  agy exit 0  12s (9s session)  /sb/ok/2":            {Row: "ok", Trial: 2, Status: StatusPass, AgyExit: 0, Seconds: 12, SessionSeconds: 9, Dir: "/sb/ok/2"},
+		"eval: ok#2  PASS  agy exit 0  12s (9s session)  450 tok  /sb/ok/2":   {Row: "ok", Trial: 2, Status: StatusPass, AgyExit: 0, Seconds: 12, SessionSeconds: 9, Tokens: 450, Dir: "/sb/ok/2"},
+		"eval: ok#2  PASS  agy exit 0  12s (9s session)  12.5k tok  /sb/ok/2": {Row: "ok", Trial: 2, Status: StatusPass, AgyExit: 0, Seconds: 12, SessionSeconds: 9, Tokens: 12500, Dir: "/sb/ok/2"},
+		"eval: ok#2  PASS  agy exit 0  12s (9s session)  1.5M tok  /sb/ok/2":  {Row: "ok", Trial: 2, Status: StatusPass, AgyExit: 0, Seconds: 12, SessionSeconds: 9, Tokens: 1500 * 1000, Dir: "/sb/ok/2"},
 		"eval: bad#1  FAIL (check; check failed; auto-denied)  agy exit 3  40s (30s session)  /sb/bad/1": {Row: "bad", Trial: 1, Status: StatusFail,
 			Cause: "check", Reasons: []string{"check failed", "auto-denied"}, AgyExit: 3, Seconds: 40, SessionSeconds: 30, Dir: "/sb/bad/1"},
 		"eval: err#1  ERROR (setup; setup failed)  agy exit -1  2s  /sb/err/1": {Row: "err", Trial: 1, Status: StatusError,

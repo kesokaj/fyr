@@ -31,6 +31,7 @@ type Config struct {
 	GitName        string                             // agy's GIT_AUTHOR_*/GIT_COMMITTER_*
 	GitEmail       string                             //
 	Model          string                             // agy --model; "" passes none
+	EvalModel      string                             // validated FYR_EVAL_MODEL env var for eval sandboxes; "" keeps it unset
 	Zone           string                             // agy's TZ, a zone name; "" passes none (workers D144)
 	Timeout        time.Duration                      // agy is killed after this
 	IdleTimeout    time.Duration                      // agy is aborted early if transcript/artifacts stall past this

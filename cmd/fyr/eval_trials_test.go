@@ -55,7 +55,7 @@ func TestEvalVerbRuns(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("eval --runs 3 ok: exit %d\n%s", code, out)
 	}
-	m := regexp.MustCompile(`(?m)^eval: ok#1  PASS  agy exit 0  \d+s \(\d+s session\)  (\S+)/ok/1$`).FindStringSubmatch(out)
+	m := regexp.MustCompile(`(?m)^eval: ok#1  PASS  agy exit 0  \d+s \(\d+s session\)  6 tok  (\S+)/ok/1$`).FindStringSubmatch(out)
 	if m == nil {
 		t.Fatalf("no line for trial 1:\n%s", out)
 	}
@@ -70,6 +70,9 @@ func TestEvalVerbRuns(t *testing.T) {
 	runs := map[any]bool{}
 	for _, tr := range exported(t, r.home, "trials") {
 		runs[tr["run"]] = true
+		if tr["tokens"] != float64(6) {
+			t.Errorf("trial %v tokens = %v, want 6", tr["run"], tr["tokens"])
+		}
 	}
 	stamp := filepath.Base(m[1])
 	for _, i := range []string{"1", "2", "3"} {
@@ -143,8 +146,8 @@ func TestEvalVerbErrorTrial(t *testing.T) {
 		t.Fatalf("%d trials rows, want 2: %v", len(trials), trials)
 	}
 	for _, tr := range trials {
-		if tr["status"] != "error" || tr["cause"] != "setup" || tr["session_seconds"] != nil {
-			t.Errorf("the trial row: %v, want error, setup, no session seconds", tr)
+		if tr["status"] != "error" || tr["cause"] != "setup" || tr["session_seconds"] != nil || tr["tokens"] != float64(0) {
+			t.Errorf("the trial row: %v, want error, setup, no session seconds, 0 tokens", tr)
 		}
 	}
 	if got := exported(t, r.home, "sessions"); len(got) != 0 {

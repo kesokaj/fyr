@@ -59,21 +59,25 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 	return nil
 }
 
-// recordEvalTrials ingests each started trial (so sessions.model can populate
-// trials.policy_model when --model was not set) and records its trials row,
-// returning true when any trial failed or failed to ingest/record.
+// recordEvalTrials ingests each started trial (so sessions.model and step
+// tokens can populate trials.policy_model and trials.tokens) and records its
+// trials row, returning true when any trial failed or failed to ingest/record.
 func recordEvalTrials(c *runtimeCtx, explicitModel, key, cli string, byID map[string]eval.Row, results []eval.Result) bool {
 	failed := false
-	for _, r := range results {
+	for i := range results {
+		r := &results[i]
 		if r.Status != eval.StatusPass {
 			failed = true
 		}
-		if err := ingestRow(c.home, r); err != nil {
+		if err := ingestRow(c.home, *r); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d ingest: %v", r.Row, r.Trial, err)))
 			failed = true
 		}
-		t := trialOf(r, byID[r.Row], key, cli)
-		t.PolicyModel = trialText(trialPolicyModel(c.home, explicitModel, r))
+		tok := trialRunTokens(c.home, r.Run)
+		r.Tokens = tok
+		t := trialOf(*r, byID[r.Row], key, cli)
+		t.PolicyModel = trialText(trialPolicyModel(c.home, explicitModel, *r))
+		t.Tokens = tok
 		if err := recordTrial(c.home, t); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d trial: %v", r.Row, r.Trial, err)))
 			failed = true
@@ -191,6 +195,27 @@ func trialPolicyModel(home, explicitModel string, r eval.Result) string {
 		return ms[0]
 	}
 	return ""
+}
+
+// trialRunTokens returns the summed token usage for run from home's metrics
+// store, or 0 when home shares real state or the store cannot be read.
+func trialRunTokens(home, run string) int64 {
+	if run == "" {
+		return 0
+	}
+	if _, shared := sharesRealState(home); shared {
+		return 0
+	}
+	s, err := metrics.Open(metrics.Path(home))
+	if err != nil {
+		return 0
+	}
+	defer s.Close()
+	n, err := s.RunTokens(run)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
 }
 
 // trialModels is the models the run's sessions name in home's store; a
@@ -447,13 +472,13 @@ func (e evalRecord) body() string {
 	if !eval.ProcsChecked {
 		b.WriteString("- the leftover-process check did not run: no /proc here (plan fyr-eval O1)\n")
 	}
-	b.WriteString("\n| row | trial | status | cause | reasons | agy exit | seconds | session s | sandbox |\n|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("\n| row | trial | status | cause | reasons | agy exit | seconds | session s | tokens | sandbox |\n|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range e.results {
 		cause, reasons, session := orDash(r.Cause), orDash(strings.Join(r.Reasons, "; ")), "-"
 		if r.SessionSeconds >= 0 {
 			session = fmt.Sprint(r.SessionSeconds)
 		}
-		fmt.Fprintf(&b, "| `%s` | %d | %s | %s | %s | %d | %d | %s | `%s` |\n", r.Row, r.Trial, r.Status, cause, strings.ReplaceAll(reasons, "|", `\|`), r.AgyExit, r.Seconds, session, r.Dir)
+		fmt.Fprintf(&b, "| `%s` | %d | %s | %s | %s | %d | %d | %s | %s | `%s` |\n", r.Row, r.Trial, r.Status, cause, strings.ReplaceAll(reasons, "|", `\|`), r.AgyExit, r.Seconds, session, evalTokensCell(r.Tokens), r.Dir)
 	}
 	b.WriteString("\n| row | n | c | errors | wilson95 | expect |\n|---|---|---|---|---|---|\n")
 	for _, rt := range e.tally.rows {
@@ -467,6 +492,13 @@ func orDash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+func evalTokensCell(n int64) string {
+	if n <= 0 {
+		return "-"
+	}
+	return eval.FormatTokens(n)
 }
 
 // gitShort is dir's HEAD as a short hash, or "unknown".

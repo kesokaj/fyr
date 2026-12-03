@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"fmt"
 	"io"
 
 	"github.com/kesokaj/fyr/internal/metrics/ingest"
@@ -28,7 +29,17 @@ func Verb(cmd string) []string { return ingest.Verb(cmd) }
 // is named in Result.Failed and the rest are still read; the error is only for
 // a store that cannot be written at all, or a Run that must not reach it.
 func Ingest(s *Store, o Options, log io.Writer) (Result, error) {
-	return ingest.Ingest(s.ingestDeps(), o, log)
+	r, err := ingest.Ingest(s.ingestDeps(), o, log)
+	if err != nil {
+		return r, err
+	}
+	if _, berr := s.BackfillTrialTokens(); berr != nil {
+		r.Failed = append(r.Failed, "trial_tokens")
+		if log != nil {
+			fmt.Fprintln(log, printable(fmt.Sprintf("metrics: trial_tokens: %v", berr)))
+		}
+	}
+	return r, nil
 }
 
 func (s *Store) ingestDeps() ingest.Deps {

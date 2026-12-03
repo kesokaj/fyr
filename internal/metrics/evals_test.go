@@ -105,7 +105,7 @@ row    v  kind        n  c  errors  pass@1  pass^3  wilson95      flip  turns  t
 broke  1  capability  2  0  1       0.00    n/a     [0.00, 0.66]  0     1.0    1.0         100/10/50            20.0       2.0       0.0         0.0      2k        -       2026-10-30  broken
 flaky  1  capability  3  3  0       1.00    1.00    [0.44, 1.00]  0     -      -           -                    -          -         -           -        -         -       2026-10-30  unstable
 old    1  capability  2  2  0       1.00    n/a     [0.34, 1.00]  0     1.0    1.5         100/11/50            20.0       2.5       0.0         0.0      2k        -       2026-10-30  history
-sat    1  capability  6  6  0       1.00    1.00    [0.61, 1.00]  0     1.0    3.0         100/10/50            20.0       4.0       33.3        1.0      2k        -       2026-10-30  saturated
+sat    1  capability  6  6  0       1.00    1.00    [0.61, 1.00]  0     1.0    3.0         117/12/58            20.0       4.0       33.3        1.0      2k        -       2026-10-30  saturated
 suite: 4 rows graded, 13 graded trials, 1 error; pass rate 0.75 [0.30, 0.95] over rows; C_out 1.00
 suite: trajectory similarity 0.80 over 3 rows with two or more sessions
 `
@@ -237,5 +237,86 @@ func TestEvalRowsVersionDefault(t *testing.T) {
 	}
 	if strings.Join(got, "; ") != "r v1 n3; r v2 n1" {
 		t.Errorf("lines = %q, want r v1 n3; r v2 n1", got)
+	}
+}
+
+// TestEvalsRollsUpWorkflowChildren verifies that 1 trial with 1 main session
+// plus 2 run_workflow children (and an optional parented subagent) reports
+// sessions=1 with the full summed tokens across parent and children.
+func TestEvalsRollsUpWorkflowChildren(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	day := evalsNow.Add(-24 * time.Hour)
+	start := day.UnixMilli()
+
+	runWF := "2026-10-30-100000/wf/1"
+	if err := s.RecordTrial(Trial{
+		Run: runWF, Label: "eval=wf", Harness: "aaa1111", Status: "pass",
+		StartedAt: day, Seconds: 45,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addSess := func(id, label, run, parent, agent string, tokIn, tokOut, cr, cw int64, tools int) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, label, outcome, run, parent_id, agent_type, started_at, ended_at)
+			VALUES (?, 'agy', ?, 'pass', ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?)`,
+			id, label, run, parent, agent, start, start+30000); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind) VALUES (?, ?, ?, 'user')`, id, id+":u", start); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tok_in, tok_out, cache_read, cache_write, context)
+			VALUES (?, ?, ?, 'generation', ?, ?, ?, ?, 4000)`, id, id+":g", start+1000, tokIn, tokOut, cr, cw); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < tools; i++ {
+			if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES (?, ?, ?, 'tool', 'Read')`,
+				id, fmt.Sprintf("%s:t%d", id, i), start+int64(2000+1000*i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	addSess("wf-main", "eval=wf", runWF, "", "", 1000, 100, 400, 100, 2)
+	addSess("wf-child-1", "eval=wf", runWF, "", "workflow-builder-111", 2000, 250, 600, 150, 4)
+	addSess("wf-child-2", "eval=wf", runWF, "", "workflow-reviewer-222", 500, 50, 200, 50, 3)
+
+	// Also verify a trial with parented child + run_workflow child rolls up to sessions=1.
+	runMix := "2026-10-30-100000/mix/1"
+	if err := s.RecordTrial(Trial{
+		Run: runMix, Label: "eval=mix", Harness: "aaa1111", Status: "pass",
+		StartedAt: day, Seconds: 45,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	addSess("mix-main", "eval=mix", runMix, "", "", 100, 20, 30, 10, 1)
+	addSess("mix-sub", "eval=mix", runMix, "mix-main", "explorer", 200, 40, 60, 20, 3)
+	addSess("mix-wf", "eval=mix", runMix, "", "workflow-builder-333", 300, 60, 90, 30, 2)
+
+	e, err := s.Evals(EvalOptions{Now: evalsNow})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRow := map[string]EvalRow{}
+	for _, r := range e.Rows {
+		byRow[r.Row] = r
+	}
+	wf := byRow["wf"]
+	if wf.Means == nil {
+		t.Fatalf("wf row missing Means: %+v", wf)
+	}
+	if wf.Means.Sessions != 1 {
+		t.Errorf("wf sessions = %d, want 1", wf.Means.Sessions)
+	}
+	if wf.Means.TokensIn != 3500 || wf.Means.TokensOut != 400 || wf.Means.TokensCache != 1500 {
+		t.Errorf("wf tokens in/out/cache = %.0f/%.0f/%.0f, want 3500/400/1500",
+			wf.Means.TokensIn, wf.Means.TokensOut, wf.Means.TokensCache)
+	}
+	if wf.Means.Turns != 1 || wf.Means.ToolCalls != 2 {
+		t.Errorf("wf main means turns=%.1f tools=%.1f, want 1.0/2.0", wf.Means.Turns, wf.Means.ToolCalls)
+	}
+	mix := byRow["mix"]
+	if mix.Means == nil || mix.Means.Sessions != 1 || mix.Means.TokensIn != 600 || mix.Means.TokensOut != 120 || mix.Means.TokensCache != 240 {
+		t.Errorf("mix means = %+v, want sessions=1 tok=600/120/240", mix.Means)
 	}
 }

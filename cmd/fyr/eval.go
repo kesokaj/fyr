@@ -166,9 +166,9 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 	}
 	o := eval.Options{
 		Root: root, Home: c.home, RealHome: realHome, Fixture: fixture, Self: self, Repo: src.Dir,
-		Model: eo.model, Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp,
-		Runner: eo.runner,
-		Out:    c.out, BrainWatch: brain.SnapshotScopes,
+		Model: eo.model, Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp, Runner: eo.runner,
+		Out: c.out, BrainWatch: brain.SnapshotScopes,
+		TrialTokens: func(r eval.Result) int64 { return evalSandboxTokens(c.home, r) },
 	}
 	if evalTestHook != nil {
 		evalTestHook(&o)
@@ -300,6 +300,22 @@ func ingestRow(home string, r eval.Result) error {
 		return fmt.Errorf("the clone was not registered, so its sessions have no record events: %w", regErr)
 	}
 	return nil
+}
+
+// evalSandboxTokens sums generation tokens from a trial's sandbox conversations
+// without touching the metrics store, skipping compromised or real-state homes.
+func evalSandboxTokens(home string, r eval.Result) int64 {
+	if r.Dir == "" {
+		return 0
+	}
+	if _, shared := sharesRealState(home); shared {
+		return 0
+	}
+	sb := filepath.Join(r.Dir, "home")
+	if !realDirs(sb, ".gemini", "antigravity-cli", "conversations") || fyrisolate.Compromised(r.Reasons) {
+		return 0
+	}
+	return metrics.SandboxTokens(home, sb)
 }
 
 // regularOrAbsent reports whether path does not exist or is a regular file

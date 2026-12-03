@@ -301,6 +301,145 @@ func TestV910RunModelsExcludesSubagents(t *testing.T) {
 	}
 }
 
+func TestRunModelsExcludesSubagents(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	for _, row := range []struct {
+		id, run, model string
+		parent, agent  any
+	}{
+		{"main-1", "r/wf/1", "gemini-4-carbon-high", nil, nil},
+		{"sub-parented", "r/wf/1", "gemini-3-flash", "main-1", "explorer"},
+		{"sub-wf-null-parent", "r/wf/1", "claude-opus-5-5-high", nil, "workflow-builder-abc"},
+		{"sub-wf-empty-parent", "r/wf/1", "gemini-3-flash-lite", "", "reviewer"},
+		{"wf-only", "r/wf/2", "claude-opus-5-5-high", nil, "workflow-builder-xyz"},
+	} {
+		if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, model, run, parent_id, agent_type) VALUES (?, 'agy', ?, ?, ?, ?)`,
+			row.id, row.model, row.run, row.parent, row.agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.RunModels([]string{"r/wf/1"})
+	if err != nil || strings.Join(got, ",") != "gemini-4-carbon-high" {
+		t.Fatalf("RunModels(r/wf/1) = (%v, %v), want [gemini-4-carbon-high]", got, err)
+	}
+	gotEmpty, err := s.RunModels([]string{"r/wf/2"})
+	if err != nil || len(gotEmpty) != 0 {
+		t.Fatalf("RunModels(workflow-only) = (%v, %v), want empty", gotEmpty, err)
+	}
+}
+
+func TestRecordTrialTokensAndBackfill(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+
+	// Must-fail: negative tokens refused.
+	neg := trialT("2026-12-03-100000/neg/1", "pass", "")
+	neg.Tokens = -1
+	if err := s.RecordTrial(neg); err == nil {
+		t.Fatal("RecordTrial accepted negative tokens")
+	}
+
+	// Direct positive tokens stored.
+	direct := trialT("2026-12-03-100000/direct/1", "pass", "")
+	direct.Tokens = 12345
+	if err := s.RecordTrial(direct); err != nil {
+		t.Fatalf("RecordTrial direct: %v", err)
+	}
+	var gotDirect int64
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, direct.Run).Scan(&gotDirect); err != nil || gotDirect != 12345 {
+		t.Fatalf("direct tokens = (%d, %v), want 12345", gotDirect, err)
+	}
+
+	// Historical 0-token trial with parent + parented child + run_workflow child.
+	wfRun := "2026-12-03-100000/wf/1"
+	if err := s.RecordTrial(trialT(wfRun, "pass", "")); err != nil {
+		t.Fatal(err)
+	}
+	// Setup-error trial with zero sessions, and fail trial with zero-token step.
+	errRun := "2026-12-03-100000/err/1"
+	if err := s.RecordTrial(trialT(errRun, "error", "setup")); err != nil {
+		t.Fatal(err)
+	}
+	zeroRun := "2026-12-03-100000/zero/1"
+	if err := s.RecordTrial(trialT(zeroRun, "fail", "check")); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := s.db.Exec(q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO sessions(id, vendor, label, run, parent_id, agent_type) VALUES
+		('m1', 'agy', 'eval=wf', ?, NULL, NULL),
+		('c1', 'agy', 'eval=wf', ?, 'm1', 'explorer'),
+		('w1', 'agy', 'eval=wf', ?, NULL, 'workflow-builder-1'),
+		('z1', 'agy', 'eval=zero', ?, NULL, NULL),
+		('other', 'agy', 'eval=other', '2026-12-03-100000/other/1', NULL, NULL),
+		('nullrun', 'agy', 'eval=wf', NULL, NULL, NULL)`, wfRun, wfRun, wfRun, zeroRun)
+	exec(`INSERT INTO steps(session_id, ext_id, kind, tok_in, cache_read, tok_out, cache_write) VALUES
+		('m1', 'm1:1', 'generation', 1000, 2000, 300, 50),
+		('m1', 'm1:2', 'tool', NULL, NULL, NULL, NULL),
+		('c1', 'c1:1', 'generation', 400, 500, 100, 0),
+		('w1', 'w1:1', 'generation', 600, 700, 200, 150),
+		('z1', 'z1:1', 'user', NULL, NULL, NULL, NULL),
+		('other', 'o:1', 'generation', 99999, 0, 0, 0),
+		('nullrun', 'n:1', 'generation', 88888, 0, 0, 0)`)
+
+	runTok, err := s.RunTokens(wfRun)
+	if err != nil || runTok != 6000 {
+		t.Fatalf("RunTokens(%s) = (%d, %v), want 6000", wfRun, runTok, err)
+	}
+	if emptyTok, err := s.RunTokens(""); err != nil || emptyTok != 0 {
+		t.Fatalf("RunTokens(\"\") = (%d, %v), want 0", emptyTok, err)
+	}
+	if missTok, err := s.RunTokens("no-such-run"); err != nil || missTok != 0 {
+		t.Fatalf("RunTokens(missing) = (%d, %v), want 0", missTok, err)
+	}
+
+	// First backfill updates only wfRun; direct, errRun, and zeroRun stay untouched.
+	updated, err := s.BackfillTrialTokens()
+	if err != nil || updated != 1 {
+		t.Fatalf("first BackfillTrialTokens() = (%d, %v), want (1, nil)", updated, err)
+	}
+	var gotWF, gotErr, gotZero int64
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, wfRun).Scan(&gotWF); err != nil || gotWF != runTok {
+		t.Fatalf("backfilled wf tokens = (%d, %v), want %d", gotWF, err, runTok)
+	}
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, direct.Run).Scan(&gotDirect); err != nil || gotDirect != 12345 {
+		t.Fatalf("direct tokens after backfill = (%d, %v), want 12345", gotDirect, err)
+	}
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, errRun).Scan(&gotErr); err != nil || gotErr != 0 {
+		t.Fatalf("errRun tokens = (%d, %v), want 0", gotErr, err)
+	}
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, zeroRun).Scan(&gotZero); err != nil || gotZero != 0 {
+		t.Fatalf("zeroRun tokens = (%d, %v), want 0", gotZero, err)
+	}
+
+	// Repeat backfill skips zero-session error trial and zero-token trial (0 rows affected).
+	again, err := s.BackfillTrialTokens()
+	if err != nil || again != 0 {
+		t.Fatalf("second BackfillTrialTokens() = (%d, %v), want (0, nil)", again, err)
+	}
+
+	// Ingest invokes BackfillTrialTokens once at the end.
+	home, _ := agyFixture(t)
+	ingRun := "2026-12-03-100000/ing/1"
+	if err := s.RecordTrial(trialT(ingRun, "pass", "")); err != nil {
+		t.Fatal(err)
+	}
+	ingestT(t, s, Options{Home: "/nonexistent", Source: home, Label: "eval=ing", Outcome: "pass", Run: ingRun})
+	wantIng, err := s.RunTokens(ingRun)
+	if err != nil || wantIng <= 0 {
+		t.Fatalf("RunTokens(ing) = (%d, %v), want > 0", wantIng, err)
+	}
+	var gotIng int64
+	if err := s.db.QueryRow(`SELECT tokens FROM trials WHERE run = ?`, ingRun).Scan(&gotIng); err != nil || gotIng != wantIng {
+		t.Fatalf("Ingest backfill tokens = (%d, %v), want %d", gotIng, err, wantIng)
+	}
+}
+
 func TestValidateRunLowercaseErrors(t *testing.T) {
 	t.Parallel()
 	ok := Options{Home: "/nonexistent", Source: "/src", Label: "eval=x", Run: "s/x/1"}

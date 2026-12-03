@@ -345,3 +345,46 @@ func TestResolveGoRoot(t *testing.T) {
 		}
 	})
 }
+
+func TestAgyEnvEvalModelPropagation(t *testing.T) {
+	t.Setenv(EvalModelEnv, "leaked-host-model")
+	byPrefix := func(env []string, pfx string) []string {
+		return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return !strings.HasPrefix(kv, pfx) })
+	}
+
+	bValid := New(Config{Dir: "/w/s1/e1", Model: "gemini-4-carbon-high", EvalModel: "gemini-4-carbon-high"})
+	want := []string{EvalModelEnv + "=gemini-4-carbon-high"}
+	if got := byPrefix(bValid.agyEnv(), EvalModelEnv+"="); !slices.Equal(got, want) {
+		t.Errorf("agyEnv valid EvalModel = %q, want %q", got, want)
+	}
+	if got := byPrefix(bValid.policyFor("/bin/agy", []string{"-p", "hi"}).Env, EvalModelEnv+"="); !slices.Equal(got, want) {
+		t.Errorf("policyFor valid EvalModel = %q, want %q", got, want)
+	}
+
+	// Empty EvalModel (including worker configs that set Model only) must keep FYR_EVAL_MODEL unset.
+	for _, cfg := range []Config{
+		{Dir: "/w/s1/e2"},
+		{Dir: "/w/s1/e3", Model: "gemini-4-carbon-high"},
+	} {
+		b := New(cfg)
+		if got := byPrefix(b.agyEnv(), EvalModelEnv+"="); len(got) != 0 {
+			t.Errorf("agyEnv(%+v) leaked %q, want unset", cfg, got)
+		}
+		if got := byPrefix(b.policyFor("/bin/agy", []string{"-p", "hi"}).Env, EvalModelEnv+"="); len(got) != 0 {
+			t.Errorf("policyFor(%+v) leaked %q, want unset", cfg, got)
+		}
+	}
+
+	// Invalid and interactive-only EvalModel values must never be propagated.
+	for _, bad := range []string{"-bad", "bad;rm", strings.Repeat("m", 65), "gemini-pro-orchestrator"} {
+		b := New(Config{Dir: "/w/s1/bad", EvalModel: bad})
+		if got := byPrefix(b.agyEnv(), EvalModelEnv+"="); len(got) != 0 {
+			t.Errorf("agyEnv(EvalModel=%q) emitted %q, want unset", bad, got)
+		}
+	}
+
+	// FyrEnv must strip host FYR_EVAL_MODEL so host values do not leak into sandbox fyr calls.
+	if got := byPrefix(FyrEnv(), EvalModelEnv+"="); len(got) != 0 {
+		t.Errorf("FyrEnv() leaked %q, want stripped", got)
+	}
+}

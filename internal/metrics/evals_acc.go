@@ -39,10 +39,75 @@ func (a *rowAcc) count(t evalTrial) {
 	}
 }
 
-// addSessions walks the main sessions of the lines' trials: a session whose
-// run a counted trial holds, or one counted as a trial itself.
+type evalSessionPick struct {
+	id         string
+	child      bool
+	start, end int64
+}
+
+type evalSessionGroup struct {
+	a     *rowAcc
+	picks []evalSessionPick
+}
+
+// addSessions walks the sessions of the lines' trials, grouped by non-empty
+// run (falling back to session id) so parent, parented children, and
+// run_workflow children roll up into 1 trial session count with summed tokens.
 func (s *Store) addSessions(lines map[rowKey]*rowAcc) error {
-	byRun, byID := map[string]*rowAcc{}, map[string]*rowAcc{}
+	groups, err := s.loadEvalSessionGroups(lines)
+	if err != nil {
+		return err
+	}
+	for _, g := range groups {
+		if err := s.applyEvalSessionGroup(g); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) loadEvalSessionGroups(lines map[rowKey]*rowAcc) ([]*evalSessionGroup, error) {
+	byRun, byID := indexLineLookups(lines)
+	rows, err := s.db.Query(`SELECT id, COALESCE(run, ''), COALESCE(NULLIF(run, ''), id),
+		COALESCE(parent_id, ''), COALESCE(agent_type, ''), COALESCE(started_at, 0), COALESCE(ended_at, 0)
+		FROM sessions WHERE substr(label, 1, length(?)) = ? ORDER BY started_at, id`, evalPrefix, evalPrefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	type groupKey struct {
+		a   *rowAcc
+		key string
+	}
+	byGroup := map[groupKey]*evalSessionGroup{}
+	var groups []*evalSessionGroup
+	for rows.Next() {
+		var id, run, gkey, parentID, agentType string
+		var start, end int64
+		if err := rows.Scan(&id, &run, &gkey, &parentID, &agentType, &start, &end); err != nil {
+			return nil, err
+		}
+		a := matchSessionAcc(byID, byRun, id, run)
+		if a == nil {
+			continue
+		}
+		gk := groupKey{a: a, key: gkey}
+		g := byGroup[gk]
+		if g == nil {
+			g = &evalSessionGroup{a: a}
+			byGroup[gk] = g
+			groups = append(groups, g)
+		}
+		g.picks = append(g.picks, evalSessionPick{
+			id: id, child: parentID != "" || agentType != "", start: start, end: end,
+		})
+	}
+	return groups, rows.Err()
+}
+
+func indexLineLookups(lines map[rowKey]*rowAcc) (byRun, byID map[string]*rowAcc) {
+	byRun, byID = map[string]*rowAcc{}, map[string]*rowAcc{}
 	for _, a := range lines {
 		for _, r := range a.runs {
 			byRun[r] = a
@@ -51,67 +116,73 @@ func (s *Store) addSessions(lines map[rowKey]*rowAcc) error {
 			byID[id] = a
 		}
 	}
-	rows, err := s.db.Query(`SELECT id, COALESCE(run, ''), COALESCE(started_at, 0), COALESCE(ended_at, 0) FROM sessions
-		WHERE parent_id IS NULL AND substr(label, 1, length(?)) = ? ORDER BY started_at, id`, evalPrefix, evalPrefix)
-	if err != nil {
-		return err
+	return byRun, byID
+}
+
+func matchSessionAcc(byID, byRun map[string]*rowAcc, id, run string) *rowAcc {
+	if a := byID[id]; a != nil {
+		return a
 	}
-	type pick struct {
-		id         string
-		start, end int64
-		a          *rowAcc
-	}
-	var picks []pick
-	for rows.Next() {
-		var p pick
-		var run string
-		if err := rows.Scan(&p.id, &run, &p.start, &p.end); err != nil {
-			rows.Close()
-			return err
-		}
-		if p.a = byID[p.id]; p.a == nil && run != "" {
-			p.a = byRun[run]
-		}
-		if p.a != nil {
-			picks = append(picks, p)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, p := range picks {
-		steps, err := s.stepsOf(p.id)
-		if err != nil {
-			return err
-		}
-		p.a.addSession(p.start, p.end, steps)
+	if run != "" {
+		return byRun[run]
 	}
 	return nil
 }
 
-// addSession counts one main session as show counts it (show_add.go): a
-// user step is a turn, a tool step with a tool a call, a Bash call whose
+func (s *Store) applyEvalSessionGroup(g *evalSessionGroup) error {
+	g.a.sessions++
+	var st evalSessionState
+	var durMs int64
+	var hasDur, hasMain bool
+	for _, p := range g.picks {
+		steps, err := s.stepsOf(p.id)
+		if err != nil {
+			return err
+		}
+		if p.child {
+			g.a.addChildTokens(steps)
+			continue
+		}
+		hasMain = true
+		if p.end > p.start && p.start > 0 {
+			durMs += p.end - p.start
+			hasDur = true
+		}
+		st.last, st.lastHash = 0, ""
+		for _, step := range steps {
+			g.a.addStep(&st, step)
+		}
+	}
+	if hasDur {
+		g.a.durMs += durMs
+		g.a.durN++
+	}
+	g.a.peaks += st.peak
+	if hasMain {
+		g.a.seqs = append(g.a.seqs, st.seq)
+	}
+	return nil
+}
+
+func (a *rowAcc) addChildTokens(steps []stp) {
+	for _, step := range steps {
+		if a.isReplayedStep(step) {
+			continue
+		}
+		a.in += step.In
+		a.out += step.Out
+		a.cache += step.CR + step.CW
+	}
+}
+
+// evalSessionState tracks per-trial step state for main sessions in a group:
+// a user step is a turn, a tool step with a tool a call, a Bash call whose
 // command hash repeats the last one a retry, a gap under activeGap active
 // time; a step replayed from another session of the row is counted once.
 type evalSessionState struct {
 	last, peak int64
 	lastHash   string
 	seq        []string
-}
-
-func (a *rowAcc) addSession(start, end int64, steps []stp) {
-	a.sessions++
-	if end > start && start > 0 {
-		a.durMs += end - start
-		a.durN++
-	}
-	var st evalSessionState
-	for _, step := range steps {
-		a.addStep(&st, step)
-	}
-	a.peaks += st.peak
-	a.seqs = append(a.seqs, st.seq)
 }
 
 func (a *rowAcc) addStep(s *evalSessionState, st stp) {

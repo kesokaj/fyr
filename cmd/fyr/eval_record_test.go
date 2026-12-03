@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -33,7 +34,7 @@ func TestEvalVerbRecord(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit %d, want 1 for the ERROR trial:\n%s", code, out)
 	}
-	session := `\d+s \(\d+s session\)  \S+/`
+	session := `\d+s \(\d+s session\)  6 tok  \S+/`
 	for _, line := range []string{
 		`eval: ok#1  PASS  agy exit 0  ` + session + `ok/1`,
 		`eval: ok#2  PASS  agy exit 0  ` + session + `ok/2`,
@@ -55,8 +56,9 @@ func TestEvalVerbRecord(t *testing.T) {
 		"- runs per row: 2; estimator: c/n over graded trials; pass^k = C(c,k)/C(n,k)\n",
 		"- model: mixed (gemini-x, gemini-y); agy: agy-fake 9.9; harness: " + key + "\n",
 		"- interval: Wilson 95%, per row below and over rows for the suite: [0.34, 1.00]\n",
-		"| row | trial | status | cause | reasons | agy exit | seconds | session s | sandbox |\n",
+		"| row | trial | status | cause | reasons | agy exit | seconds | session s | tokens | sandbox |\n",
 		"| `ok` | 1 | PASS | - | - | 0 | ",
+		"| 6 | `",
 		"| `flaky` | 1 | ERROR | setup | setup failed | -1 | ",
 		"| row | n | c | errors | wilson95 | expect |\n|---|---|---|---|---|---|\n| `ok` | 2 | 2 | 0 | [0.34, 1.00] | - |\n| `flaky` | 1 | 1 | 1 | [0.21, 1.00] | - |\n",
 	} {
@@ -64,8 +66,8 @@ func TestEvalVerbRecord(t *testing.T) {
 			t.Errorf("the record lacks %q:\n%s", want, got)
 		}
 	}
-	if !regexp.MustCompile("\\| `flaky` \\| 1 \\| ERROR \\| setup \\| setup failed \\| -1 \\| \\d+ \\| - \\| `").MatchString(got) {
-		t.Errorf("the ERROR trial's session seconds are not -:\n%s", got)
+	if !regexp.MustCompile("\\| `flaky` \\| 1 \\| ERROR \\| setup \\| setup failed \\| -1 \\| \\d+ \\| - \\| - \\| `").MatchString(got) {
+		t.Errorf("the ERROR trial's session seconds and tokens are not -:\n%s", got)
 	}
 	if strings.Contains(got, "- agy: ") {
 		t.Errorf("the old agy line is still in the header:\n%s", got)
@@ -177,5 +179,67 @@ func TestEvalVerbRecordSuiteColumns(t *testing.T) {
 		if !strings.Contains(view, want) {
 			t.Errorf("the view lacks %q:\n%s", want, view)
 		}
+	}
+}
+
+func TestEvalTokenGuardsAndFormatting(t *testing.T) {
+	for _, tc := range []struct {
+		n    int64
+		want string
+	}{
+		{-5, "-"},
+		{0, "-"},
+		{6, "6"},
+		{1_500, "1.5k"},
+		{2_500_000, "2.5M"},
+	} {
+		if got := evalTokensCell(tc.n); got != tc.want {
+			t.Errorf("evalTokensCell(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "fyr-home")
+	sbDir := filepath.Join(tmp, "sb")
+	agyHome(t, filepath.Join(sbDir, "home"), "C1")
+
+	if got := evalSandboxTokens(home, eval.Result{Dir: sbDir}); got != 6 {
+		t.Fatalf("evalSandboxTokens(valid) = %d, want 6", got)
+	}
+	if got := evalSandboxTokens(home, eval.Result{}); got != 0 {
+		t.Errorf("evalSandboxTokens(empty Dir) = %d, want 0", got)
+	}
+	if got := evalSandboxTokens(home, eval.Result{Dir: sbDir, Reasons: []string{eval.ReasonProcs}}); got != 0 {
+		t.Errorf("evalSandboxTokens(compromised) = %d, want 0", got)
+	}
+
+	symDir := filepath.Join(tmp, "sym")
+	if err := os.MkdirAll(symDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(sbDir, "home"), filepath.Join(symDir, "home")); err != nil {
+		t.Fatal(err)
+	}
+	if got := evalSandboxTokens(home, eval.Result{Dir: symDir}); got != 0 {
+		t.Errorf("evalSandboxTokens(symlink home) = %d, want 0", got)
+	}
+
+	run := "2026-12-03-100000/ok/1"
+	if err := ingestRow(home, eval.Result{Row: "ok", Run: run, Status: eval.StatusPass, Dir: sbDir}); err != nil {
+		t.Fatalf("ingestRow: %v", err)
+	}
+	if got := trialRunTokens(home, run); got != 6 {
+		t.Errorf("trialRunTokens(valid) = %d, want 6", got)
+	}
+	if got := trialRunTokens(home, ""); got != 0 {
+		t.Errorf("trialRunTokens(empty run) = %d, want 0", got)
+	}
+
+	t.Setenv("HOME", home)
+	if got := evalSandboxTokens(home, eval.Result{Dir: sbDir}); got != 0 {
+		t.Errorf("evalSandboxTokens(shared real home) = %d, want 0", got)
+	}
+	if got := trialRunTokens(home, run); got != 0 {
+		t.Errorf("trialRunTokens(shared real home) = %d, want 0", got)
 	}
 }

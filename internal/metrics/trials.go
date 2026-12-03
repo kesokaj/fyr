@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/metrics/ingest"
 )
 
 // Trial is one run of a suite row (SPEC-fyr-eval), the unit every rate
@@ -31,6 +33,7 @@ type Trial struct {
 	RowVersion            int
 	Kind, Cluster, Expect string
 	PolicyModel           string
+	Tokens                int64
 }
 
 // trialText is the longest harness, cli or run value stored: each is a
@@ -68,7 +71,7 @@ func (t Trial) validate() error {
 			return fmt.Errorf("%s: not printable or over %d bytes", name, trialText)
 		}
 	}
-	if t.RowVersion < 0 || t.Seconds < 0 {
+	if t.RowVersion < 0 || t.Seconds < 0 || t.Tokens < 0 {
 		return errors.New("a count below 0")
 	}
 	for _, p := range []*int64{t.SetupSeconds, t.SessionSeconds, t.CheckSeconds} {
@@ -97,10 +100,10 @@ func (s *Store) RecordTrial(t Trial) error {
 		return *p
 	}
 	_, err := s.db.Exec(`INSERT OR IGNORE INTO trials(run, label, row_version, kind, cluster, expect, harness, cli,
-		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model)
-		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?)`,
+		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model, tokens)
+		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Run, t.Label, t.RowVersion, t.Kind, t.Cluster, t.Expect, t.Harness, t.CLI,
-		t.Status, t.Cause, t.StartedAt.UnixMilli(), t.Seconds, optInt(t.SetupSeconds), optInt(t.SessionSeconds), optInt(t.CheckSeconds), t.PolicyModel)
+		t.Status, t.Cause, t.StartedAt.UnixMilli(), t.Seconds, optInt(t.SetupSeconds), optInt(t.SessionSeconds), optInt(t.CheckSeconds), t.PolicyModel, t.Tokens)
 	if err != nil {
 		return fmt.Errorf("metrics: trial: %w", err)
 	}
@@ -172,6 +175,7 @@ func (s *Store) RunModels(runs []string) ([]string, error) {
 	}
 	rows, err := s.db.Query(`SELECT DISTINCT model FROM sessions WHERE model IS NOT NULL AND model != ''
 		AND (parent_id IS NULL OR parent_id = '')
+		AND COALESCE(agent_type, '') = ''
 		AND run IN (?`+strings.Repeat(", ?", len(runs)-1)+`) ORDER BY model`, args...)
 	if err != nil {
 		return nil, err
@@ -186,4 +190,58 @@ func (s *Store) RunModels(runs []string) ([]string, error) {
 		models = append(models, m)
 	}
 	return models, rows.Err()
+}
+
+// RunTokens returns the summed input, cache-read, output, and cache-write
+// tokens across all sessions (parent and children) belonging to run.
+func (s *Store) RunTokens(run string) (int64, error) {
+	if run == "" {
+		return 0, nil
+	}
+	var total int64
+	err := s.db.QueryRow(`SELECT COALESCE(SUM(
+			COALESCE(st.tok_in, 0) + COALESCE(st.cache_read, 0) + COALESCE(st.tok_out, 0) + COALESCE(st.cache_write, 0)
+		), 0)
+		FROM sessions s
+		JOIN steps st ON st.session_id = s.id
+		WHERE s.run = ?`, run).Scan(&total)
+	if err != nil {
+		return 0, fmt.Errorf("metrics: run tokens: %w", err)
+	}
+	return total, nil
+}
+
+// BackfillTrialTokens populates trials.tokens for historical zero-token trials
+// that have at least one session step with positive token usage, leaving
+// zero-session setup-error trials untouched so they are never rescanned.
+func (s *Store) BackfillTrialTokens() (int64, error) {
+	res, err := s.db.Exec(`UPDATE trials
+		SET tokens = (
+			SELECT COALESCE(SUM(
+				COALESCE(st.tok_in, 0) + COALESCE(st.cache_read, 0) + COALESCE(st.tok_out, 0) + COALESCE(st.cache_write, 0)
+			), 0)
+			FROM sessions s
+			JOIN steps st ON st.session_id = s.id
+			WHERE s.run = trials.run
+		)
+		WHERE tokens = 0
+		  AND EXISTS (
+			SELECT 1 FROM sessions s JOIN steps st ON st.session_id = s.id
+			WHERE s.run = trials.run
+			  AND (COALESCE(st.tok_in, 0) + COALESCE(st.cache_read, 0) + COALESCE(st.tok_out, 0) + COALESCE(st.cache_write, 0)) > 0
+		)`)
+	if err != nil {
+		return 0, fmt.Errorf("metrics: backfill trial tokens: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("metrics: backfill trial tokens: %w", err)
+	}
+	return n, nil
+}
+
+// SandboxTokens sums generation tokens from regular conversation DBs under a
+// sandbox home without writing to any metrics store.
+func SandboxTokens(home, sandboxHome string) int64 {
+	return ingest.SandboxTokens(home, sandboxHome)
 }

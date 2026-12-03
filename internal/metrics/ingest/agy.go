@@ -322,3 +322,59 @@ func (m Fields) TimeMS(n int) int64 {
 	}
 	return int64(sec)*1000 + int64(m.Varint(n, 2))/1_000_000
 }
+
+// SandboxTokens sums generation token usage across regular conversation DBs
+// under sandboxHome using temporary copies stored under home's state directory.
+func SandboxTokens(home, sandboxHome string) int64 {
+	convDir := filepath.Join(sandboxHome, ".gemini", "antigravity-cli", "conversations")
+	entries, err := os.ReadDir(convDir)
+	if err != nil {
+		return 0
+	}
+	stateDir := filepath.Join(home, harness.StateDir)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return 0
+	}
+	tmp, err := os.MkdirTemp(stateDir, "metrics-tok-")
+	if err != nil {
+		return 0
+	}
+	defer os.RemoveAll(tmp)
+
+	var total int64
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".db") {
+			continue
+		}
+		total += convDBTokens(convDir, name, tmp)
+	}
+	return total
+}
+
+func convDBTokens(convDir, name, tmp string) int64 {
+	fi, err := os.Lstat(filepath.Join(convDir, name))
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0
+	}
+	db, err := search.OpenCopy(convDir, name, tmp)
+	if err != nil {
+		return 0
+	}
+	defer func() {
+		db.Close()
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			os.Remove(filepath.Join(tmp, name+suffix))
+		}
+	}()
+	gens, err := readAgyGens(db)
+	if err != nil {
+		return 0
+	}
+	var total int64
+	for _, g := range gens {
+		f := FieldMap(g)
+		total += int64(f.Varint(1, 4, 2) + f.Varint(1, 4, 3) + f.Varint(1, 4, 5))
+	}
+	return total
+}
