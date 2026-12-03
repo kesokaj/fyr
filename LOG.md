@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 05:07 · [dream] queued 2 proposals (separate pre-dequoting redirect stripping from post-dequoted tokens and gnu env -s payloads) (PROPOSAL-2026-12-03-0507-dream-project-separate-pre-dequoting-redirect-st)
 - 04:09 · [dream] queued 2 proposals (do not re-run redirect stripping on post-dequoted tokens in internal/hooks/guard) (PROPOSAL-2026-12-03-0409-dream-project-do-not-re-run-redirect-stripping-o)
 - 03:10 · [dream] queued 4 proposals (align sharded security verdict enum with preflight_gate.py blocking rules) (PROPOSAL-2026-12-03-0310-dream-harness-align-sharded-security-verdict-enu)
 - 02:08 · [dream] queued 2 proposals (align sharded security non-blocking findings contract in fyr-preflight) (PROPOSAL-2026-12-03-0208-dream-harness-align-sharded-security-non-blockin)

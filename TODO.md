@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Separate pre-dequoting redirect stripping from post-dequoted tokens and GNU env -S payloads (PROPOSAL-2026-12-03-0507-dream-project-separate-pre-dequoting-redirect-st)
+- 2026-12-03 · [project/memory] Keep readledger Python -c extraction strictly allowlisted and mutating pipe filters marked lossy (PROPOSAL-2026-12-03-0507-dream-project-keep-readledger-python-c-extractio)
 - 2026-12-03 · [project/memory] Shell parser differential invariants and bash/dash verification for guard and readledger (PROPOSAL-2026-12-03-0409-dream-project-shell-parser-differential-invarian)
 - 2026-12-03 · [project/memory] Do not re-run redirect stripping on post-dequoted tokens in internal/hooks/guard (PROPOSAL-2026-12-03-0409-dream-project-do-not-re-run-redirect-stripping-o)
 - 2026-12-03 · [project/memory] internal/hooks/guard and internal/readledger duplicate POSIX shell lexer invariants (PROPOSAL-2026-12-03-0310-dream-project-internal-hooks-guard-and-internal)
