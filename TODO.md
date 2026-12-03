@@ -8,13 +8,12 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`) — Wave 2 (Phase 4):
-- [ ] Phase 4 — `fyr-auto` Active-Session/Pause Guard & Model Effort Ranking (`internal/dream/`, `internal/auto/`, `internal/models/`, `cmd/fyr/`)
+Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`) — Wave 3 (Phase 5):
+- [ ] Phase 5 — Harness Guidance, Workflows & Repo Docs (`skills/`, `agents/`, `rules/`, `context/`, `workflows/`, `workflows*_test.go`, `.agents/rules/eval-and-release.md`, `SDD.md`, `TDD.md`)
 
 ## Next
 
-- Phase 5 — Harness Guidance, Workflows & Repo Docs (`skills/`, `agents/`, `rules/`, `context/`, `workflows/`, `SDD.md`, `TDD.md`)
-- Phase 6 — Coordinator Post-Wave: Live Record Compaction, Isolated 6-Row `fyr eval` & Full DoD
+- Phase 6 — Coordinator Post-Wave: Live Record Compaction (`SPEC-fyr-delivery`, `DEPLOY-local`, `DEPLOY-remote`), `TestDeliverySpecBounded`, Isolated 6-Row `fyr eval` (`trials.tokens > 0`) & Full DoD (`fyr verify`, `reviewer --code --docs`, `security`)
 
 ## Backlog
 
