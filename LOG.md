@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-03
+
+- 01:09 · [dream] queued 3 proposals (dereference annotated tags with ^{commit} in preflight resolved shas) (PROPOSAL-2026-12-03-0109-dream-harness-dereference-annotated-tags-with-co)
+
 ## 2026-12-02
 
 - 23:02 · [dream] queued 4 proposals (security shard upfront wc -l and <=400-line read planning) (PROPOSAL-2026-12-02-2302-dream-harness-security-shard-upfront-wc-l-and-40)

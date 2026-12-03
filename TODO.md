@@ -17,6 +17,17 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [harness/procedure] Skip repo-wide PRD.md and LOG.md reads in 30-call preflight code/security shards (PROPOSAL-2026-12-03-0109-dream-harness-skip-repo-wide-prd-md-and-log-md-r)
+- 2026-12-03 · [harness/procedure] Pass parent directory paths instead of filenames to bug and trail lookup queries (PROPOSAL-2026-12-03-0109-dream-harness-pass-parent-directory-paths-instea)
+- 2026-12-03 · [harness/procedure] Dereference annotated tags with ^{commit} in preflight Resolved SHAs (PROPOSAL-2026-12-03-0109-dream-harness-dereference-annotated-tags-with-co)
+- 2026-12-03 · [project/proposal] Require root go test -count=1 . check in Go builder slices for project AGENTS.md (PROPOSAL-2026-12-03-0014-auto-project-require-root-go-test-count-1-check)
+- 2026-12-03 · [project/proposal] Deduplicate identical Prior blocks during memory merge (PROPOSAL-2026-12-03-0014-auto-project-deduplicate-identical-prior-blocks)
+- 2026-12-03 · [harness/proposal] Ignore legacy CLI aliases in immutable historical ADRs during docs review (PROPOSAL-2026-12-03-0014-auto-harness-ignore-legacy-cli-aliases-in-immuta)
+- 2026-12-03 · [harness/proposal] Graduate ~/.local/bin/fyr PATH fallback and python3 -B hygiene into subagent dispatch (PROPOSAL-2026-12-03-0014-auto-harness-graduate-local-bin-fyr-path-fallbac)
+- 2026-12-03 · [project/memory] Root Go ratchets enforce cognitive complexity <= 15, function length, and TestMain GIT_* stripping on "git" test literals (PROPOSAL-2026-12-03-0009-dream-project-root-go-ratchets-enforce-cognitive)
+- 2026-12-03 · [project/memory] All four workflow entry scripts must enforce isabs and _is_realpath_clean in _load_workflow_lib (CWE-426) (PROPOSAL-2026-12-03-0009-dream-project-all-four-workflow-entry-scripts-mu)
+- 2026-12-03 · [harness/procedure] Clarify behavioral-test rule vs. private-helper tests for OS-unrepresentable inputs (PROPOSAL-2026-12-03-0009-dream-harness-clarify-behavioral-test-rule-vs-pr)
+- 2026-12-03 · [harness/procedure] Bound sharded review callee reads and supply exact lookup paths/verbs (PROPOSAL-2026-12-03-0009-dream-harness-bound-sharded-review-callee-reads)
 - 2026-12-02 · [harness/skill] skills/review-standards/SKILL.md (0fe9639e…) (PROPOSAL-2026-12-02-2302-dream-harness-skills-review-standards-skill-md-0)
 - 2026-12-02 · [harness/procedure] Security shard upfront wc -l and <=400-line read planning (PROPOSAL-2026-12-02-2302-dream-harness-security-shard-upfront-wc-l-and-40)
 - 2026-12-02 · [harness/procedure] Prefer git grep -n over rg in bounded-budget review subagent shells (PROPOSAL-2026-12-02-2302-dream-harness-prefer-git-grep-n-over-rg-in-bound)
