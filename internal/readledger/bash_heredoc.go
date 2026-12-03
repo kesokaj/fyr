@@ -14,6 +14,12 @@ func ParseHeredocDelimDetailed(cmd string, i int) (HeredocDelim, int, bool) {
 	return parseHeredocDelimDetailed(cmd, i, true)
 }
 
+// ParseHeredocDelimDetailedLF parses a heredoc delimiter starting immediately after "<<"
+// using strict POSIX \<LF>-only line continuations (never treating \<CRLF> as a continuation).
+func ParseHeredocDelimDetailedLF(cmd string, pos int) (HeredocDelim, int, bool) {
+	return parseHeredocDelimDetailed(cmd, pos, false)
+}
+
 func parseHeredocDelimDetailed(cmd string, i int, allowCRLFCont bool) (HeredocDelim, int, bool) {
 	i = skipLineContsMode(cmd, i, allowCRLFCont)
 	stripTabs := i < len(cmd) && cmd[i] == '-'

@@ -675,7 +675,7 @@ func TestShellTokenizerLineContinuationsAndAnsiCQuote(t *testing.T) {
 		want []BashFileRead
 	}{
 		{"unquoted_lf_read", "ca\\\nt a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
-		{"unquoted_crlf_read", "ca\\\r\nt a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
+		{"unquoted_crlf_read", "ca\\\r\nt a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1, LossyPipe: true}}},
 		{"dquote_lf_read", "cat \"a\\\n.go\"", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
 		{"squote_lf_preserved", "cat 'a\\\nb.go'", []BashFileRead{{Tool: "cat", Path: "a\\\nb.go", StartLine: 1}}},
 		{"ansic_dollar_chain", "echo $'a$b'; cat real.go", []BashFileRead{{Tool: "cat", Path: "real.go", StartLine: 1}}},

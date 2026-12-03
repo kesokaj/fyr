@@ -84,17 +84,22 @@ func parseBashFileReadsExtended(cmd string) []BashFileRead {
 }
 
 func mergeDualDialectReads(primary, secondary []BashFileRead) []BashFileRead {
-	if len(secondary) == 0 {
-		return primary
+	if len(primary) == 0 {
+		return secondary
 	}
-	seen := make(map[BashFileRead]int, len(primary))
-	for _, r := range primary {
-		seen[r]++
-	}
-	out := append([]BashFileRead(nil), primary...)
+	secCounts := make(map[BashFileRead]int, len(secondary))
 	for _, r := range secondary {
-		if seen[r] > 0 {
-			seen[r]--
+		secCounts[r]++
+	}
+	out := append([]BashFileRead(nil), secondary...)
+	for _, r := range primary {
+		if secCounts[r] > 0 {
+			secCounts[r]--
+			continue
+		}
+		r.LossyPipe = true
+		if secCounts[r] > 0 {
+			secCounts[r]--
 			continue
 		}
 		out = append(out, r)

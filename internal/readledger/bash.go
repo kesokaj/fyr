@@ -40,6 +40,18 @@ func SkipLineContinuations(s string, i int) int {
 	return skipLineContsMode(s, i, true)
 }
 
+// SkipLineContinuationLF reports whether s[i:] begins with a POSIX \<LF> line
+// continuation (never \<CRLF>) and returns the last index of that sequence.
+func SkipLineContinuationLF(s string, i int) (int, bool) {
+	return skipLineContMode(s, i, false)
+}
+
+// SkipLineContinuationsLF advances past zero or more consecutive POSIX \<LF>
+// continuations (never \<CRLF>).
+func SkipLineContinuationsLF(s string, i int) int {
+	return skipLineContsMode(s, i, false)
+}
+
 func skipLineContMode(s string, i int, allowCRLF bool) (int, bool) {
 	if allowCRLF {
 		return SkipLineContinuation(s, i)

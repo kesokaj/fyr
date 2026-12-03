@@ -57,6 +57,7 @@ func TestRound4R2HeredocCRLFExactBashParity(t *testing.T) {
 func TestRound4R2CRLFContinuationDualDialectParity(t *testing.T) {
 	t.Parallel()
 	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+	lossyCat := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1, LossyPipe: true} }
 
 	// Checked tokenizer fails closed on dialect-ambiguous \<CRLF> while unchecked preserves compatibility.
 	for _, ambig := range []string{
@@ -87,7 +88,7 @@ func TestRound4R2CRLFContinuationDualDialectParity(t *testing.T) {
 		{"posix_lf_split_dedups_shared_read", "cat a.go && echo b\\\r\ncat secret.go", []BashFileRead{catRead("a.go"), catRead("secret.go")}},
 		{"sq_crlf_no_duplicate", "cat 'a\\\r\nb.go'", []BashFileRead{catRead("a\\\r\nb.go")}},
 		{"dq_crlf_skipped_but_later_cmd_tracked", "echo \"a\\\r\nb\" && cat real.go", []BashFileRead{catRead("real.go")}},
-		{"crlf_cont_compat_preserved", "ca\\\r\nt a.go", []BashFileRead{catRead("a.go")}},
+		{"crlf_cont_compat_preserved", "ca\\\r\nt a.go", []BashFileRead{lossyCat("a.go")}},
 	}
 	for _, tc := range validReads {
 		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
@@ -294,5 +295,57 @@ func TestRound4R2AwkSafetyAndCoLocatedLows(t *testing.T) {
 		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
 		}
+	}
+}
+
+func TestRound4R3POSIXLFHelpersSubshellAndLossyMerge(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+	lossyCat := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1, LossyPipe: true} }
+
+	if next, ok := SkipLineContinuationLF("a\\\nb", 1); !ok || next != 2 {
+		t.Errorf("SkipLineContinuationLF(LF) = (%d, %v), want (2, true)", next, ok)
+	}
+	if next, ok := SkipLineContinuationLF("a\\\r\nb", 1); ok || next != 1 {
+		t.Errorf("SkipLineContinuationLF(CRLF) = (%d, %v), want (1, false)", next, ok)
+	}
+	if next, ok := SkipLineContinuationLF("\\\n", -1); ok || next != -1 {
+		t.Errorf("SkipLineContinuationLF(neg) = (%d, %v), want (-1, false)", next, ok)
+	}
+	if got := SkipLineContinuationsLF("\\\n\\\r\nx", 0); got != 2 {
+		t.Errorf("SkipLineContinuationsLF(LF+CRLF) = %d, want 2", got)
+	}
+
+	if hd, _, ok := ParseHeredocDelimDetailedLF("<<E\\\nOF\nbody", 2); !ok || hd.Word != "EOF" {
+		t.Errorf("ParseHeredocDelimDetailedLF(LF) = (%+v, %v), want EOF", hd, ok)
+	}
+	smuggle := "<<EOF\\\r\nEOF\r\ncmd\nEOFEOF\r\n"
+	if hd, next, ok := ParseHeredocDelimDetailedLF(smuggle, 2); !ok || hd.Word != "EOF\r" || smuggle[next] != '\n' {
+		t.Errorf("ParseHeredocDelimDetailedLF(CRLF smuggle) = (%+v, %d, %v), want Word=EOF\\r at newline", hd, next, ok)
+	}
+	if _, _, ok := ParseHeredocDelimDetailedLF("<<\"E\\\r\nOF\"\n", 2); ok {
+		t.Error("ParseHeredocDelimDetailedLF(dq CRLF) ok=true, want false")
+	}
+
+	cases := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"subshell_crlf_comment_catches_inner_read", "(echo a\\\r\n# )\ncat secret.go\n)", []BashFileRead{catRead("secret.go")}},
+		{"subshell_crlf_comment_no_trailing_nl", "(echo a\\\r\n# )\ncat secret.go)", []BashFileRead{catRead("secret.go")}},
+		{"subshell_crlf_comment_outer_not_lossless", "(echo a\\\r\n# ) && cat b.go", []BashFileRead{lossyCat("b.go")}},
+		{"heredoc_crlf_pass1_only_not_lossless", "cat <<END\\\r\n ; cat secret.go\nEND\nEND\r\n", []BashFileRead{lossyCat("secret.go")}},
+		{"split_cmd_crlf_pass1_only_not_lossless", "ca\\\r\nt secret.go", []BashFileRead{lossyCat("secret.go")}},
+		{"mixed_matched_lossless_and_pass1_lossy", "cat a.go && ca\\\r\nt secret.go", []BashFileRead{catRead("a.go"), lossyCat("secret.go")}},
+	}
+	for _, tc := range cases {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	if got := mergeDualDialectReads([]BashFileRead{catRead("a.go")}, []BashFileRead{lossyCat("a.go")}); !slices.Equal(got, []BashFileRead{lossyCat("a.go")}) {
+		t.Errorf("mergeDualDialectReads(lossless vs lossy) = %+v, want single lossy read", got)
 	}
 }

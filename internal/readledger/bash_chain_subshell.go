@@ -3,7 +3,7 @@ package readledger
 import "strings"
 
 func extractSimpleSubshell(cmd string, openIdx int, allowCRLFCont bool) (string, int, bool) {
-	closeIdx, ok := scanSimpleSubshellClose(cmd, openIdx)
+	closeIdx, ok := scanSimpleSubshellClose(cmd, openIdx, allowCRLFCont)
 	if !ok {
 		return "", 0, false
 	}
@@ -14,7 +14,7 @@ func extractSimpleSubshell(cmd string, openIdx int, allowCRLFCont bool) (string,
 	return inner, closeIdx, true
 }
 
-func scanSimpleSubshellClose(cmd string, openIdx int) (int, bool) {
+func scanSimpleSubshellClose(cmd string, openIdx int, allowCRLFCont bool) (int, bool) {
 	q, prevLogical := byte(0), byte(0)
 	for i := openIdx + 1; i < len(cmd); i++ {
 		if q != 0 {
@@ -27,7 +27,7 @@ func scanSimpleSubshellClose(cmd string, openIdx int) (int, bool) {
 			}
 			continue
 		}
-		nextIdx, nextQ, nextPrev, closed, ok := stepSimpleSubshellUnquoted(cmd, i, prevLogical)
+		nextIdx, nextQ, nextPrev, closed, ok := stepSimpleSubshellUnquoted(cmd, i, prevLogical, allowCRLFCont)
 		if !ok {
 			return 0, false
 		}
@@ -50,10 +50,10 @@ func stepSimpleSubshellQuoted(cmd string, i int, q byte) (int, byte, bool) {
 	return next, nextQ, true
 }
 
-func stepSimpleSubshellUnquoted(cmd string, i int, prevLogical byte) (int, byte, byte, bool, bool) {
+func stepSimpleSubshellUnquoted(cmd string, i int, prevLogical byte, allowCRLFCont bool) (int, byte, byte, bool, bool) {
 	switch ch := cmd[i]; ch {
 	case '\\':
-		if next, ok := SkipLineContinuation(cmd, i); ok {
+		if next, ok := skipLineContMode(cmd, i, allowCRLFCont); ok {
 			return next, 0, prevLogical, false, true
 		}
 		if i+1 >= len(cmd) {
@@ -66,7 +66,7 @@ func stepSimpleSubshellUnquoted(cmd string, i int, prevLogical byte) (int, byte,
 		}
 		return i, 0, '#', false, true
 	case '$':
-		return stepSimpleSubshellDollar(cmd, i)
+		return stepSimpleSubshellDollar(cmd, i, allowCRLFCont)
 	case '\'', '"':
 		return i, ch, 1, false, true
 	case '`', '(', '|', '<', '>':
@@ -78,8 +78,8 @@ func stepSimpleSubshellUnquoted(cmd string, i int, prevLogical byte) (int, byte,
 	}
 }
 
-func stepSimpleSubshellDollar(cmd string, i int) (int, byte, byte, bool, bool) {
-	j := SkipLineContinuations(cmd, i+1)
+func stepSimpleSubshellDollar(cmd string, i int, allowCRLFCont bool) (int, byte, byte, bool, bool) {
+	j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 	if j >= len(cmd) {
 		return i, 0, '$', false, true
 	}
