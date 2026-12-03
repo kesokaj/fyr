@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Thread dual-dialect CRLF continuation flag through nested readledger scanners (PROPOSAL-2026-12-03-1207-dream-project-thread-dual-dialect-crlf-continuat)
+- 2026-12-03 · [harness/procedure] Empirically verify shell-parser edge cases with inert probes during reviews (PROPOSAL-2026-12-03-1207-dream-harness-empirically-verify-shell-parser-ed)
 - 2026-12-03 · [project/memory] Guard CLI wrapper parsers must use matchGNULongOpt and fail closed in non-relay mode (PROPOSAL-2026-12-03-1105-dream-project-guard-cli-wrapper-parsers-must-use)
 - 2026-12-03 · [project/memory] Bash parsers in guard and readledger must preserve bare CR and arithmetic quote semantics (PROPOSAL-2026-12-03-1105-dream-project-bash-parsers-in-guard-and-readledg)
 - 2026-12-03 · [project/memory] redact.Redact replaces entire matching lines before downstream truncation (PROPOSAL-2026-12-03-1002-dream-project-redact-redact-replaces-entire-matc)
