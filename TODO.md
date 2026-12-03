@@ -17,6 +17,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Record headless_env isolate_git_config=False exception for fyr land (PROPOSAL-2026-12-03-1503-dream-project-record-headless-env-isolate-git-co)
+- 2026-12-03 · [project/memory] Record accepted static-hook-lexer boundary and 35-file ratchet for internal/hooks/guard (PROPOSAL-2026-12-03-1503-dream-project-record-accepted-static-hook-lexer)
+- 2026-12-03 · [harness/procedure] Define static-lexer threat-model boundaries and cap remediation rounds in fyr-review security checklist (PROPOSAL-2026-12-03-1503-dream-harness-define-static-lexer-threat-model-b)
 - 2026-12-03 · [project/memory] internal/hooks/guard/ depends on readledger.TokenizeShellSegment across parallel slices (PROPOSAL-2026-12-03-1409-dream-project-internal-hooks-guard-depends-on-re)
 - 2026-12-03 · [project/memory] Bash guard truncation, overflow, and unparsed fallbacks must not fail open in non-relay mode (PROPOSAL-2026-12-03-1409-dream-project-bash-guard-truncation-overflow-and)
 - 2026-12-03 · [harness/procedure] Add empirical read-only shell probing steps for shell-parser security reviews (PROPOSAL-2026-12-03-1409-dream-harness-add-empirical-read-only-shell-prob)
