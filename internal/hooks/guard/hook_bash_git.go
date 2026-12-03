@@ -45,7 +45,7 @@ func checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo,
 
 func inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
 	reason, segPrompt, segExported, nextInDB := inspectShellSegmentOnce(segText, prevSep, exportedPrompt, inDB, depth, chainSep, allowCRLFCont)
-	if reason != "" || inDB {
+	if reason != "" {
 		return reason, segPrompt, segExported, nextInDB
 	}
 	if zshBody, ok := extractZshBracketCaseBodyMode(segText, allowCRLFCont); ok {
@@ -76,19 +76,23 @@ func inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool,
 	if redirReason != "" {
 		return redirReason, false, false, false
 	}
-	if inDB {
-		reason, subGuard, nextInDB := inspectDoubleBracketClause(toks, segText, rawSeg, depth, chainSep, exportedPrompt, allowCRLFCont)
-		return reason, subGuard, false, nextInDB
-	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep, allowCRLFCont)
+	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, inDB, depth, chainSep, allowCRLFCont)
 	if reason != "" {
 		return reason, false, segExported, false
+	}
+	nextInDB := opensDB
+	if inDB {
+		dbReason, dbGuard, stillOpen := inspectDoubleBracketClause(toks, rawSeg, depth, chainSep, exportedPrompt || segExported, allowCRLFCont)
+		if dbReason != "" {
+			return dbReason, false, segExported, false
+		}
+		segPrompt, nextInDB = segPrompt || dbGuard, stillOpen
 	}
 	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
 		return subReason, false, segExported, false
 	}
-	return "", segPrompt, segExported, opensDB
+	return "", segPrompt, segExported, nextInDB
 }
 
 func stripSegmentCaseArm(segText string, inDB, allowCRLFCont bool) (string, string) {

@@ -23,11 +23,14 @@ type unwrapState struct {
 	toks           []string
 	tokExp         []tokenExpandInfo
 	rawSeg         string
+	origRawSeg     string
 	exportArgs     []string
 	assignToks     []string
 	skippedAssigns int
 	stripRedirs    bool
 	allowCRLFCont  bool
+	disallowDB     bool
+	sawFuncHeader  bool
 }
 
 func (st *unwrapState) shiftBy(n int) {
@@ -49,18 +52,33 @@ func (st *unwrapState) shiftToTail(rem []string) {
 }
 
 func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg string, stripRedirs, allowCRLFCont bool) unwrapResult {
-	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, stripRedirs: stripRedirs, allowCRLFCont: allowCRLFCont}
+	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, origRawSeg: rawSeg, stripRedirs: stripRedirs, allowCRLFCont: allowCRLFCont}
 	for steps := 0; len(st.toks) > 0 && steps < maxUnwrapSteps; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if unparsed {
 			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
 		}
 		if done {
-			opensDB := cmd == "[[" && !isClosedDoubleBracket(st.rawSeg, st.toks, st.allowCRLFCont)
+			opensDB := cmd == "[[" && !st.disallowDB && st.isUnquotedDBStart() && !isClosedDoubleBracket(st.dbRawSeg(), st.toks, st.allowCRLFCont)
 			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, assignToks: st.assignToks, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB}
 		}
 	}
 	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
+}
+
+func (st *unwrapState) dbRawSeg() string {
+	if st.rawSeg != "" {
+		return st.rawSeg
+	}
+	if st.sawFuncHeader {
+		return st.origRawSeg
+	}
+	return ""
+}
+
+func (st *unwrapState) isUnquotedDBStart() bool {
+	src := st.dbRawSeg()
+	return src != "" && hasRawDoubleBracketKeyword(src, st.allowCRLFCont)
 }
 
 func isClosedDoubleBracket(rawSeg string, rest []string, allowCRLFCont bool) bool {
@@ -105,7 +123,9 @@ func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
 
 func (st *unwrapState) stepLeadingAssign(t string) (bool, bool) {
 	if isCompoundArrayAssignStart(t) {
-		if handled, unparsed := st.unwrapCompoundArrayPrefix(); handled || unparsed {
+		handled, unparsed, isScalar := st.unwrapCompoundArrayPrefix()
+		if !isScalar {
+			st.disallowDB = true
 			return handled, unparsed
 		}
 	}
@@ -115,6 +135,7 @@ func (st *unwrapState) stepLeadingAssign(t string) (bool, bool) {
 	if t != "" {
 		st.assignToks = append(st.assignToks, t)
 		st.skippedAssigns++
+		st.disallowDB = true
 	}
 	st.shiftBy(1)
 	return true, false
@@ -168,10 +189,14 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
 		rem, remExp, unparsed := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
 		st.toks, st.tokExp = rem, remExp
+		if base != "time" {
+			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
+		}
 		return "", noExpand(), false, unparsed
 	}
 	if rem, remExp, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, restExp, st.stripRedirs); ok || unparsed {
 		st.toks, st.tokExp = rem, remExp
+		st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
 		return "", noExpand(), false, unparsed
 	}
 	st.shiftBy(1)
@@ -204,11 +229,14 @@ func (st *unwrapState) stepCompoundOrKeywordPrefix(rawFirst, t string) (bool, bo
 	rem, ok, unparsed := stepCaseArmClosingToken(rawFirst, st.toks, st.stripRedirs)
 	if ok && !unparsed {
 		st.shiftToTail(rem)
+		st.rawSeg, st.skippedAssigns = "", 0
 	}
 	return ok, unparsed
 }
 
 func (st *unwrapState) applyFuncHeaderShift(rem []string) {
+	st.rawSeg = advanceRawPastFuncHeader(st.rawSeg, st.allowCRLFCont)
+	st.skippedAssigns, st.sawFuncHeader = 0, true
 	if len(rem) < len(st.toks) {
 		st.shiftToTail(rem)
 		return
@@ -234,16 +262,18 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		rem, unparsed := unwrapGuardBuiltinTokens(st.toks[1:], tailExpand(st.tokExp, len(st.toks), len(st.toks)-1))
 		if !unparsed {
 			st.shiftToTail(rem)
+			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
 		}
 		return true, unparsed
 	case t == "coproc":
 		rem, unparsed := unwrapCoprocTokens(st.toks[1:])
 		if !unparsed {
 			st.shiftToTail(rem)
+			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
 		}
 		return true, unparsed
 	case t == "case":
-		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokensMode(st.toks[1:], st.rawSeg, st.allowCRLFCont)
+		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokensMode(st.toks[1:], st.dbRawSeg(), st.allowCRLFCont)
 		if !unparsed {
 			st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, nextRaw, 0
 			st.stripRedirs = st.stripRedirs || caseStrip

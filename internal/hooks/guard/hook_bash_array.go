@@ -126,43 +126,57 @@ func isCompoundArrayAssignStart(t string) bool {
 	return isValidShellIdent(strings.TrimSuffix(t[:eq], "+"))
 }
 
-func (st *unwrapState) unwrapCompoundArrayPrefix() (bool, bool) {
+func (st *unwrapState) unwrapCompoundArrayPrefix() (bool, bool, bool) {
 	if st.rawSeg != "" {
-		return st.unwrapRawCompoundArrayPrefix()
+		handled, unparsed, isScalar := st.unwrapRawCompoundArrayPrefix()
+		if isScalar || handled || unparsed {
+			return handled, unparsed, isScalar
+		}
+		st.rawSeg, st.skippedAssigns = "", 0
+		handled, unparsed = st.unwrapTokenizedCompoundArray()
+		return handled, unparsed || IsRelaySession(), false
 	}
-	return st.unwrapTokenizedCompoundArray()
+	handled, unparsed := st.unwrapTokenizedCompoundArray()
+	return handled, unparsed, false
 }
 
-func (st *unwrapState) unwrapRawCompoundArrayPrefix() (bool, bool) {
+func (st *unwrapState) unwrapRawCompoundArrayPrefix() (bool, bool, bool) {
 	src := st.rawSeg
 	if cleaned, _, _, redirU := stripRawSegmentRedirectsMode(src, st.allowCRLFCont); !redirU || strings.TrimSpace(cleaned) != "" {
 		src = cleaned
 	}
-	openIdx, ok := findRawCompoundArrayOpen(src, st.skippedAssigns, st.allowCRLFCont)
-	if !ok {
-		return false, false
+	openIdx, found, isScalar := findRawCompoundArrayOpen(src, st.skippedAssigns, st.allowCRLFCont)
+	if isScalar {
+		return false, false, true
+	}
+	if !found {
+		return false, false, false
 	}
 	closeIdx, closed, hasUnqExp, u := scanRawCompoundArrayEndMode(src, openIdx+1, st.allowCRLFCont)
 	if !closed || (IsRelaySession() && (u || hasUnqExp)) {
-		return true, true
+		return true, true, false
+	}
+	if inner := strings.TrimSpace(src[openIdx+1 : closeIdx]); inner != "" {
+		elemToks, _ := tokenizeGuardShellSegmentMode(inner, st.allowCRLFCont)
+		st.recordCompoundArrayElements(elemToks)
 	}
 	afterClose := advancePastAttachedWord(src, closeIdx+1, st.allowCRLFCont)
 	tail := strings.TrimSpace(src[afterClose:])
 	if tail == "" {
 		st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = nil, nil, "", 0
-		return true, false
+		return true, false, false
 	}
 	rem, remExp, _, rUnparsed, tailStrip := tokenizeSegmentForGuardWithExpMode(tail, st.allowCRLFCont)
 	st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, tail, 0
 	st.stripRedirs = st.stripRedirs || tailStrip
-	return true, rUnparsed && IsRelaySession()
+	return true, rUnparsed && IsRelaySession(), false
 }
 
-func findRawCompoundArrayOpen(rawSeg string, skippedAssigns int, allowCRLFCont bool) (int, bool) {
+func findRawCompoundArrayOpen(rawSeg string, skippedAssigns int, allowCRLFCont bool) (int, bool, bool) {
 	for i := 0; i < len(rawSeg); {
 		i = skipRawCompoundPrefixSpace(rawSeg, i, allowCRLFCont)
 		if i >= len(rawSeg) {
-			return -1, false
+			return -1, false, false
 		}
 		if rawSeg[i] == '(' || rawSeg[i] == '{' {
 			i++
@@ -171,21 +185,21 @@ func findRawCompoundArrayOpen(rawSeg string, skippedAssigns int, allowCRLFCont b
 		if opEnd, _, isOp := matchRedirectOpAtMode(rawSeg, i, allowCRLFCont); isOp {
 			next, ok := consumeRawRedirectTargetMode(rawSeg, opEnd, allowCRLFCont)
 			if !ok {
-				return -1, false
+				return -1, false, false
 			}
 			i = next
 			continue
 		}
 		next, openIdx, found, stop := stepRawCompoundPrefixWord(rawSeg, i, &skippedAssigns, allowCRLFCont)
 		if found {
-			return openIdx, true
+			return openIdx, true, false
 		}
 		if stop {
-			return -1, false
+			return -1, false, openIdx == -2
 		}
 		i = next
 	}
-	return -1, false
+	return -1, false, false
 }
 
 func skipRawCompoundPrefixSpace(s string, i int, allowCRLFCont bool) int {
@@ -229,7 +243,18 @@ func stepRawCompoundPrefixWord(rawSeg string, i int, skippedAssigns *int, allowC
 		*skippedAssigns--
 		return wEnd, -1, false, false
 	}
+	if isRawQuotedScalarAssign(rawWord, allowCRLFCont) {
+		return i, -2, false, true
+	}
 	return i, -1, false, true
+}
+
+func isRawQuotedScalarAssign(word string, allowCRLFCont bool) bool {
+	eq := strings.IndexByte(word, '=')
+	if eq <= 0 || eq+1 >= len(word) || word[eq+1] == '(' {
+		return false
+	}
+	return isRawCompoundAssignLHS(word[:eq+1], allowCRLFCont)
 }
 
 func isRawCompoundAssignLHS(word string, allowCRLFCont bool) bool {
@@ -309,7 +334,10 @@ func stepRawCompoundArrayBackslash(rawSeg string, i int, allowCRLFCont bool) int
 }
 
 func stepRawCompoundArrayOther(rawSeg string, i, start int, ch byte, allowCRLFCont bool) (int, byte, bool, bool, bool, bool) {
-	if ch == '#' && (i == start || rawSeg[i-1] == ' ' || rawSeg[i-1] == '\t' || rawSeg[i-1] == '\n') {
+	if ch == '#' && (i == start || rawSeg[i-1] == ' ' || rawSeg[i-1] == '\t' || rawSeg[i-1] == '\n' || rawSeg[i-1] == '\r') {
+		if nl := strings.IndexByte(rawSeg[i:], '\n'); nl >= 0 {
+			return i + nl, 0, false, false, false, false
+		}
 		return len(rawSeg), 0, false, true, true, false
 	}
 	if ch == '<' || ch == '>' {
@@ -354,12 +382,14 @@ func (st *unwrapState) unwrapTokenizedCompoundArray() (bool, bool) {
 		if idx == 0 {
 			start = strings.IndexByte(tok, '=') + 1
 		}
+		var closePos int
 		var closed bool
-		depth, closed = scanTokenParenClose(tok, start, depth)
+		depth, closePos, closed = scanTokenParenClose(tok, start, depth)
 		if closed {
 			if IsRelaySession() && hasUnqExp {
 				return true, true
 			}
+			st.recordCompoundArrayElements(extractTokenizedCompoundElements(st.toks, idx, closePos))
 			st.shiftBy(idx + 1)
 			return true, false
 		}
@@ -367,17 +397,70 @@ func (st *unwrapState) unwrapTokenizedCompoundArray() (bool, bool) {
 	return true, true
 }
 
-func scanTokenParenClose(tok string, start, depth int) (int, bool) {
+func extractTokenizedCompoundElements(toks []string, closeIdx, closePos int) []string {
+	openPos := strings.IndexByte(toks[0], '(')
+	if openPos < 0 {
+		return nil
+	}
+	if closeIdx == 0 {
+		if closePos > openPos+1 {
+			return []string{toks[0][openPos+1 : closePos]}
+		}
+		return nil
+	}
+	elems := make([]string, 0, closeIdx+1)
+	if head := toks[0][openPos+1:]; head != "" {
+		elems = append(elems, head)
+	}
+	elems = append(elems, toks[1:closeIdx]...)
+	if tail := toks[closeIdx][:closePos]; tail != "" {
+		elems = append(elems, tail)
+	}
+	return elems
+}
+
+func (st *unwrapState) recordCompoundArrayElements(elems []string) {
+	for _, elem := range elems {
+		if elem == "" {
+			continue
+		}
+		if key, val, ok := splitCompoundElementKeyVal(elem); ok {
+			if key != "" && (strings.IndexByte(key, '[') >= 0 || hasSubscriptExpansionSigil(key)) {
+				st.assignToks = append(st.assignToks, "_=["+key+"]")
+			}
+			if val != "" {
+				st.assignToks = append(st.assignToks, "_="+val)
+			}
+			continue
+		}
+		st.assignToks = append(st.assignToks, "_="+elem)
+	}
+}
+
+func splitCompoundElementKeyVal(elem string) (string, string, bool) {
+	if len(elem) < 3 || elem[0] != '[' {
+		return "", "", false
+	}
+	if idx := strings.Index(elem[1:], "]+="); idx >= 0 {
+		return elem[1 : 1+idx], elem[1+idx+3:], true
+	}
+	if idx := strings.Index(elem[1:], "]="); idx >= 0 {
+		return elem[1 : 1+idx], elem[1+idx+2:], true
+	}
+	return "", "", false
+}
+
+func scanTokenParenClose(tok string, start, depth int) (int, int, bool) {
 	for k := start; k < len(tok); k++ {
 		if tok[k] == '(' {
 			depth++
 		} else if tok[k] == ')' {
 			if depth--; depth == 0 {
-				return 0, true
+				return 0, k, true
 			}
 		}
 	}
-	return depth, false
+	return depth, -1, false
 }
 
 func isDoubleBracketContSep(sep string) bool {
@@ -386,42 +469,72 @@ func isDoubleBracketContSep(sep string) bool {
 
 func hasUnquotedDoubleBracketClose(rawSeg string, allowCRLFCont bool) bool {
 	var q byte
+	parenDepth := 0
 	for i := 0; i < len(rawSeg); i++ {
 		if q != 0 {
 			next, nextQ, _ := advanceShellQuoteWithSubMode(rawSeg, i, q, 0, allowCRLFCont)
 			i, q = next, nextQ
 			continue
 		}
-		if rawSeg[i] == '#' && (i == 0 || isShellCommentBoundary(rawSeg[i-1])) {
+		next, nextQ, found, stop := stepDBCloseUnquoted(rawSeg, i, &parenDepth, allowCRLFCont)
+		if found {
+			return true
+		}
+		if stop {
 			return false
 		}
-		if rawSeg[i] == ']' {
-			j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont)
-			if j < len(rawSeg) && rawSeg[j] == ']' && isDBCloseTokenBoundary(rawSeg, i, j) {
-				return true
-			}
-		}
-		i, q = stepRawBraceWordByte(rawSeg, i, allowCRLFCont)
+		i, q = next, nextQ
 	}
 	return false
 }
 
-func isDBCloseTokenBoundary(s string, first, second int) bool {
-	leftOK := first == 0 || strings.ContainsRune(" \t\r\n()", rune(s[first-1]))
-	rightOK := second+1 >= len(s) || strings.ContainsRune(" \t\r\n<>", rune(s[second+1]))
-	return leftOK && rightOK
+func stepDBCloseUnquoted(rawSeg string, i int, parenDepth *int, allowCRLFCont bool) (int, byte, bool, bool) {
+	switch rawSeg[i] {
+	case '#':
+		if i == 0 || isShellCommentBoundary(rawSeg[i-1]) {
+			if nl := strings.IndexByte(rawSeg[i:], '\n'); nl >= 0 {
+				return i + nl, 0, false, false
+			}
+			return len(rawSeg), 0, false, true
+		}
+	case '(':
+		*parenDepth++
+		return i, 0, false, false
+	case ')':
+		if *parenDepth > 0 {
+			*parenDepth--
+		}
+		return i, 0, false, false
+	case ']':
+		if *parenDepth == 0 && isDBCloseAt(rawSeg, i, allowCRLFCont) {
+			return i, 0, true, false
+		}
+	}
+	next, nextQ := stepRawBraceWordByte(rawSeg, i, allowCRLFCont)
+	return next, nextQ, false, false
 }
 
-func inspectDoubleBracketClause(toks []string, segText, rawSeg string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool) {
-	if reason := checkRelayGitConfigEnv(toks); reason != "" {
-		return reason, false, false
+func isDBCloseAt(rawSeg string, i int, allowCRLFCont bool) bool {
+	j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont)
+	return j < len(rawSeg) && rawSeg[j] == ']' && isDBCloseTokenBoundary(rawSeg, i, j, allowCRLFCont)
+}
+
+func isDBCloseTokenBoundary(s string, first, second int, allowCRLFCont bool) bool {
+	if first > 0 && !strings.ContainsRune(" \t\r\n)", rune(s[first-1])) {
+		return false
 	}
+	after := skipGuardLineConts(s, second+1, allowCRLFCont)
+	if after >= len(s) || strings.ContainsRune(" \t\r\n<>", rune(s[after])) {
+		return true
+	}
+	_, _, isRedir := matchRedirectOpAtMode(s, after, allowCRLFCont)
+	return isRedir
+}
+
+func inspectDoubleBracketClause(toks []string, rawSeg string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool) {
 	reason, subGuard := inspectBuiltinArraySubscripts("[[", toks, depth, chainSep, exportedPrompt, allowCRLFCont)
 	if reason != "" {
 		return reason, false, false
-	}
-	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
-		return subReason, false, false
 	}
 	return "", subGuard, !hasUnquotedDoubleBracketClose(rawSeg, allowCRLFCont)
 }

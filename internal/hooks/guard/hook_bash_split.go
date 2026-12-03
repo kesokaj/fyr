@@ -340,6 +340,9 @@ func writeOpaqueBraceOrArith(cmd string, i int, ch byte, cur *strings.Builder, u
 }
 
 func writeOpaqueParenAtom(cmd string, i int, ch byte, cur *strings.Builder, unparsed *bool, allowCRLFCont bool) (int, bool) {
+	if ch == '=' {
+		return writeOpaqueCompoundArrayAtom(cmd, i, cur, unparsed, allowCRLFCont)
+	}
 	if !strings.ContainsRune("$<>@*+?", rune(ch)) {
 		return i, false
 	}
@@ -359,6 +362,40 @@ func writeOpaqueParenAtom(cmd string, i int, ch byte, cur *strings.Builder, unpa
 	cur.WriteByte('(')
 	cur.WriteString(cmd[j+1 : end])
 	return end, true
+}
+
+func writeOpaqueCompoundArrayAtom(cmd string, i int, cur *strings.Builder, unparsed *bool, allowCRLFCont bool) (int, bool) {
+	j := skipGuardLineConts(cmd, i+1, allowCRLFCont)
+	if j >= len(cmd) || cmd[j] != '(' || !curEndsWithCompoundArrayIdent(cur.String()) {
+		return i, false
+	}
+	closeIdx, closed, _, u := scanRawCompoundArrayEndMode(cmd, j+1, allowCRLFCont)
+	end := closeIdx
+	if closed {
+		end = closeIdx + 1
+	} else {
+		*unparsed = true
+	}
+	*unparsed = *unparsed || u
+	cur.WriteByte('=')
+	cur.WriteByte('(')
+	cur.WriteString(cmd[j+1 : end])
+	return end, true
+}
+
+func curEndsWithCompoundArrayIdent(s string) bool {
+	s = strings.TrimSuffix(s, "+")
+	if s == "" {
+		return false
+	}
+	start := len(s)
+	for start > 0 && isIdentPartByte(s[start-1]) {
+		start--
+	}
+	if start == len(s) || !isValidShellIdent(s[start:]) {
+		return false
+	}
+	return start == 0 || strings.ContainsRune(" \t\n\r({;|&", rune(s[start-1]))
 }
 
 func matchShellSeparatorStr(cmd string, i int, prevLogical byte, allowCRLFCont bool) (int, string) {

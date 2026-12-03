@@ -107,11 +107,7 @@ func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 	case '\\':
 		return sc.stepBackslash(seg, i), false, true
 	case '#':
-		if len(sc.buf) == sc.wordStart {
-			return i, true, true
-		}
-		sc.allDigits = false
-		sc.buf = append(sc.buf, ch)
+		return sc.stepHashComment(seg, i)
 	case '\'', '"':
 		sc.q, sc.allDigits, sc.pureUnquoted = ch, false, false
 		sc.buf = append(sc.buf, ch)
@@ -127,6 +123,21 @@ func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 		sc.buf = append(sc.buf, ch)
 	}
 	return i, false, true
+}
+
+func (sc *rawRedirScanner) stepHashComment(seg string, i int) (int, bool, bool) {
+	if len(sc.buf) != sc.wordStart {
+		sc.allDigits = false
+		sc.buf = append(sc.buf, '#')
+		return i, false, true
+	}
+	nl := strings.IndexByte(seg[i:], '\n')
+	if nl < 0 {
+		return i, true, true
+	}
+	sc.buf = append(sc.buf, '\n')
+	sc.resetWord()
+	return i + nl, false, true
 }
 
 func (sc *rawRedirScanner) stepBackslash(seg string, i int) int {

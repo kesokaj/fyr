@@ -5,10 +5,11 @@ import "strings"
 const maxGuardBraceDepth = 16
 
 type braceScanCtx struct {
-	depth         int
-	inDoubleQuote bool
-	allowCRLFCont bool
-	subs          *[]string
+	depth          int
+	inDoubleQuote  bool
+	inArithContext bool
+	allowCRLFCont  bool
+	subs           *[]string
 }
 
 func (ctx braceScanCtx) deeper() braceScanCtx {
@@ -44,6 +45,9 @@ func (ctx braceScanCtx) scanParam(cmd string, pos int) (int, bool, bool) {
 	if sliceStart, ok := detectBraceSliceStart(cmd, i, afterSub, ctx.allowCRLFCont); ok {
 		end, sExp, sU := ctx.deeper().scanSubstringSlice(cmd, sliceStart)
 		return end, hasExp || sExp, unparsed || sU
+	}
+	if isBracePromptTransform(cmd, i, afterSub, ctx.allowCRLFCont) {
+		hasExp, unparsed = true, true
 	}
 	for ; i < len(cmd); i++ {
 		next, exp, u, done := ctx.stepParamByte(cmd, i)
@@ -87,6 +91,7 @@ func (ctx braceScanCtx) scanSubscript(cmd string, pos int, stopOnBrace bool) (in
 	if ctx.depth >= maxGuardBraceDepth {
 		return len(cmd), false, true
 	}
+	ctx.inArithContext = true
 	hasExp, unparsed, bDepth := false, false, 1
 	for i := pos; i < len(cmd); i++ {
 		next, exp, u, done := ctx.stepSubscriptByte(cmd, i, stopOnBrace, &bDepth)
@@ -178,32 +183,41 @@ func (ctx braceScanCtx) stepSubscriptDollar(cmd string, i int) (int, bool, bool)
 		return i, false, false
 	}
 	if !ctx.inDoubleQuote && cmd[j] == '\'' {
-		end, _ := scanGuardUnquotedAnsiC(cmd, j+1)
-		rawEnd := end
-		if rawEnd > j+1 && cmd[rawEnd-1] == '\'' {
-			rawEnd--
-		}
-		rawExp, _ := scanArithExpansionsMode(cmd[j+1:rawEnd], ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
-		decExp := false
-		if toks, _ := tokenizeGuardShellSegmentMode("$'"+cmd[j+1:rawEnd]+"'", ctx.allowCRLFCont); len(toks) > 0 {
-			decExp, _ = scanArithExpansionsMode(toks[0], ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
-		}
-		return end - 1, rawExp || decExp, true
+		return ctx.scanSubscriptAnsiC(cmd, j+1)
 	}
 	return ctx.stepDQBraceDollar(cmd, i)
+}
+
+func (ctx braceScanCtx) scanSubscriptAnsiC(cmd string, start int) (int, bool, bool) {
+	end, _ := scanGuardUnquotedAnsiC(cmd, start)
+	rawEnd := end
+	if rawEnd > start && cmd[rawEnd-1] == '\'' {
+		rawEnd--
+	}
+	rawExp, _ := scanArithExpansionsMode(cmd[start:rawEnd], ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+	decExp := false
+	if toks, _ := tokenizeGuardShellSegmentMode("$'"+cmd[start:rawEnd]+"'", ctx.allowCRLFCont); len(toks) > 0 {
+		decExp, _ = scanArithExpansionsMode(toks[0], ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+	}
+	return end - 1, rawExp || decExp, true
 }
 
 func (ctx braceScanCtx) stepParamByte(cmd string, i int) (int, bool, bool, bool) {
 	switch cmd[i] {
 	case '\\':
-		next, u := stepGuardDQEscape(cmd, i, ctx.allowCRLFCont)
-		return next, false, u, false
+		return ctx.stepParamBackslash(cmd, i)
 	case '}':
 		return i + 1, false, false, true
 	case '"':
+		if ctx.inArithContext {
+			return ctx.scanSubscriptDQ(cmd, i+1)
+		}
 		end, exp, u := ctx.deeper().scanDQNestedDQ(cmd, i+1)
 		return end - 1, exp, u, false
 	case '\'':
+		if ctx.inArithContext && !ctx.inDoubleQuote {
+			return ctx.scanSubscriptSQ(cmd, i+1)
+		}
 		end, exp, done, u := ctx.scanSingleQuote(cmd, i)
 		if done {
 			return end, exp, u, true
@@ -221,6 +235,17 @@ func (ctx braceScanCtx) stepParamByte(cmd string, i int) (int, bool, bool, bool)
 	default:
 		return i, false, false, false
 	}
+}
+
+func (ctx braceScanCtx) stepParamBackslash(cmd string, i int) (int, bool, bool, bool) {
+	if ctx.inArithContext {
+		if next, ok := skipGuardLineCont(cmd, i, ctx.allowCRLFCont); ok {
+			return next, false, false, false
+		}
+		return stepBraceSubscriptBackslash(cmd, i, ctx.allowCRLFCont), false, true, false
+	}
+	next, u := stepGuardDQEscape(cmd, i, ctx.allowCRLFCont)
+	return next, false, u, false
 }
 
 func stepGuardDQEscape(cmd string, i int, allowCRLFCont bool) (int, bool) {
@@ -272,6 +297,9 @@ func (ctx braceScanCtx) stepDQBraceDollar(cmd string, i int) (int, bool, bool) {
 	case '\'':
 		if ctx.inDoubleQuote {
 			return i, false, true
+		}
+		if ctx.inArithContext {
+			return ctx.scanSubscriptAnsiC(cmd, j+1)
 		}
 		end, u := scanGuardUnquotedAnsiC(cmd, j+1)
 		return end - 1, false, u

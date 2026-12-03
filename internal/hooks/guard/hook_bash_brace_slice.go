@@ -33,6 +33,26 @@ func detectBraceSliceStart(cmd string, pos int, afterSubscript, allowCRLFCont bo
 	return k + 1, true
 }
 
+func isBracePromptTransform(cmd string, pos int, afterSubscript, allowCRLFCont bool) bool {
+	k := skipGuardLineConts(cmd, pos, allowCRLFCont)
+	if !afterSubscript {
+		var ok bool
+		k, ok = scanBraceParamNameEnd(cmd, k, allowCRLFCont)
+		if !ok {
+			return false
+		}
+	}
+	if k >= len(cmd) || cmd[k] != '@' {
+		return false
+	}
+	m := skipGuardLineConts(cmd, k+1, allowCRLFCont)
+	if m >= len(cmd) || cmd[m] != 'P' {
+		return false
+	}
+	end := skipGuardLineConts(cmd, m+1, allowCRLFCont)
+	return end < len(cmd) && cmd[end] == '}'
+}
+
 func scanBraceParamNameEnd(cmd string, k int, allowCRLFCont bool) (int, bool) {
 	if k >= len(cmd) {
 		return 0, false
@@ -70,6 +90,7 @@ func (ctx braceScanCtx) scanSubstringSlice(cmd string, pos int) (int, bool, bool
 	if ctx.depth >= maxGuardBraceDepth {
 		return len(cmd), false, true
 	}
+	ctx.inArithContext = true
 	hasExp, unparsed := false, false
 	for i := pos; i < len(cmd); i++ {
 		next, exp, u, done := ctx.stepSubstringSliceByte(cmd, i)

@@ -134,6 +134,13 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 		sc.markExpand(true)
 		sc.curLen++
 		return i
+	case ch == '{':
+		sc.inTok = true
+		if hasUnexpandedBraceGroupAt(seg, i, sc.allowCRLFCont) {
+			sc.markExpand(true)
+		}
+		sc.curLen++
+		return i
 	case ch == '\\':
 		return sc.stepUnquotedBackslash(seg, i)
 	case ch == ' ' || ch == '\t' || ch == '\n' || (ch == '\r' && i+1 < len(seg) && seg[i+1] == '\n'):
@@ -144,6 +151,16 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 		sc.curLen++
 		return i
 	}
+}
+
+func hasUnexpandedBraceGroupAt(seg string, i int, allowCRLFCont bool) bool {
+	wEnd := scanRawBraceWordEnd(seg, i, allowCRLFCont)
+	word := seg[i:wEnd]
+	if !mayHaveBraceExpansion(word) {
+		return false
+	}
+	_, _, ok, overflow := parseBraceGroupItems(word, 1, allowCRLFCont)
+	return ok || overflow
 }
 
 func (sc *wordExpandScanner) stepUnquotedDollar(seg string, i int) int {

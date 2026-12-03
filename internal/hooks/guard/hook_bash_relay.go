@@ -30,6 +30,11 @@ func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (st
 	if reason != "" {
 		return reason, false
 	}
+	if deReason, deGuard := inspectDelayedEvalMode(cmd, segs, depth, inheritedSep, exportedPrompt, true); deReason != "" {
+		return deReason, false
+	} else if deGuard {
+		needPromptGuard = true
+	}
 	if strings.Contains(cmd, "\\\r\n") {
 		lfReason, lfGuard, lfExported := inspectBashPOSIXLF(cmd, depth, inheritedSep)
 		if lfReason != "" {
@@ -54,7 +59,16 @@ func inspectBashPOSIXLF(cmd string, depth int, inheritedSep string) (string, boo
 			return reason, false, false
 		}
 	}
-	return inspectBashSegmentsMode(lfSegs, depth, inheritedSep, false)
+	reason, needPromptGuard, exportedPrompt := inspectBashSegmentsMode(lfSegs, depth, inheritedSep, false)
+	if reason != "" {
+		return reason, false, exportedPrompt
+	}
+	if deReason, deGuard := inspectDelayedEvalMode(cmd, lfSegs, depth, inheritedSep, exportedPrompt, false); deReason != "" {
+		return deReason, false, exportedPrompt
+	} else if deGuard {
+		needPromptGuard = true
+	}
+	return "", needPromptGuard, exportedPrompt
 }
 
 func inspectBashSegmentsMode(segs []ShellSegment, depth int, inheritedSep string, allowCRLFCont bool) (string, bool, bool) {
@@ -102,7 +116,7 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
+func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false, false
 	}
@@ -121,7 +135,7 @@ func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, pre
 	if ur.cmd == "" {
 		return "", assignGuard, false
 	}
-	if ur.cmdExp.hasAny() {
+	if ur.cmdExp.hasAny() && !(inDB && isDoubleBracketBinaryLHS(ur.cmdExp, ur.rest)) {
 		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
 		}
@@ -160,7 +174,7 @@ func inspectSudoInvocation(rest []string, restExp []tokenExpandInfo, exportedPro
 		return inspectSudoShellMode(subToks, subExp, depth, chainSep)
 	}
 	if len(subToks) > 0 {
-		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, false, depth+1, chainSep, allowCRLFCont)
 		return reason, needGuard
 	}
 	return "", false
@@ -211,7 +225,7 @@ func inspectXargsInvocation(rest []string, restExp []tokenExpandInfo, exportedPr
 		return reason, false, true
 	}
 	if len(subToks) > 0 {
-		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, false, depth+1, chainSep, allowCRLFCont)
 		return reason, needGuard, true
 	}
 	return "", false, false
