@@ -68,13 +68,34 @@ func SkipLineComment(cmd string, i int) int {
 
 // TokenizeShellSegment splits one shell command segment into unquoted word tokens.
 func TokenizeShellSegment(seg string) []string {
+	toks, _ := tokenizeShellSegment(seg)
+	return toks
+}
+
+// TokenizeShellSegmentChecked splits one shell command segment into unquoted word
+// tokens and reports whether all quotes and ANSI-C escapes were well-formed.
+func TokenizeShellSegmentChecked(seg string) ([]string, bool) {
+	toks, ok := tokenizeShellSegment(seg)
+	if !ok {
+		return nil, false
+	}
+	return toks, true
+}
+
+func tokenizeShellSegment(seg string) ([]string, bool) {
 	var toks []string
 	var cur strings.Builder
-	inTok := false
-	for i, q := 0, byte(0); i < len(seg); i++ {
+	inTok, allOK := false, true
+	var q byte
+	for i := 0; i < len(seg); i++ {
 		if q != 0 {
-			i, q = stepShellSegmentQuoted(seg, i, q, &cur)
+			var stepOK bool
+			i, q, stepOK = stepShellSegmentQuoted(seg, i, q, &cur)
+			allOK = allOK && stepOK
 			continue
+		}
+		if seg[i] == 0 {
+			allOK = false
 		}
 		var flush bool
 		i, q, inTok, flush = stepShellSegmentUnquoted(seg, i, inTok, &cur)
@@ -83,27 +104,34 @@ func TokenizeShellSegment(seg string) []string {
 			cur.Reset()
 		}
 	}
+	if q != 0 {
+		allOK = false
+	}
 	if inTok {
 		toks = append(toks, cur.String())
 	}
-	return toks
+	return toks, allOK
 }
 
-func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte) {
+func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte, bool) {
 	ch := seg[i]
 	if next, ok := stepShellSegmentDQBrace(seg, i, q, cur); ok {
-		return next, q
+		return next, q, true
 	}
 	if ch == '\\' {
-		if next, ok := stepShellSegmentQuotedBackslash(seg, i, q, cur); ok {
-			return next, q
+		if q == '"' {
+			return stepShellSegmentDoubleQuoteBackslash(seg, i, cur)
+		}
+		if q == '$' {
+			next, ok := decodeAnsiCEscape(seg, i, cur, true)
+			return next, '$', ok
 		}
 	}
 	if (q == '$' && ch == '\'') || (q != '$' && ch == q) {
-		return i, 0
+		return i, 0, true
 	}
 	cur.WriteByte(ch)
-	return i, q
+	return i, q, ch != 0
 }
 
 func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (int, bool) {
@@ -119,21 +147,19 @@ func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (i
 	return end - 1, true
 }
 
-func stepShellSegmentQuotedBackslash(seg string, i int, q byte, cur *strings.Builder) (int, bool) {
-	if q != '"' && q != '$' {
-		return i, false
-	}
+func stepShellSegmentDoubleQuoteBackslash(seg string, i int, cur *strings.Builder) (int, byte, bool) {
 	if next, ok := SkipLineContinuation(seg, i); ok {
-		if q == '$' {
-			cur.WriteString(seg[i : next+1])
-		}
-		return next, true
+		return next, '"', true
 	}
-	if i+1 < len(seg) {
-		cur.WriteByte(seg[i+1])
-		return i + 1, true
+	if i+1 >= len(seg) {
+		return i, '"', false
 	}
-	return i, false
+	if nxt := seg[i+1]; nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
+		cur.WriteByte(nxt)
+	} else {
+		cur.WriteString(seg[i : i+2])
+	}
+	return i + 1, '"', true
 }
 
 func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool) {
@@ -232,7 +258,7 @@ func unwrapBuiltinTokens(toks []string) []string {
 }
 
 func resolveTrackedCdTarget(cwd string, unknown, hasEnv bool, toks []string) (string, bool) {
-	if hasEnv || len(toks) != 2 || toks[1] == "" || strings.HasPrefix(toks[1], "-") || strings.HasPrefix(toks[1], "~") || strings.ContainsRune(toks[1], '$') {
+	if hasEnv || len(toks) != 2 || toks[1] == "" || strings.HasPrefix(toks[1], "-") || strings.HasPrefix(toks[1], "~") || strings.ContainsAny(toks[1], "$\x00") {
 		return "", true
 	}
 	if filepath.IsAbs(toks[1]) {
@@ -356,13 +382,28 @@ func stepHeadOrTailCountFlag(args []string, i int, rawCount string, isTail bool)
 	case isTail && (a == "-f" || a == "-F" || strings.HasPrefix(a, "--follow")):
 		return i, "", false
 	}
-	if _, err := strconv.Atoi(a[1:]); err == nil {
-		return i, a[1:], true
+	if !strings.HasPrefix(a, "--") {
+		if _, ok := parseStrictPosInt(a[1:]); ok {
+			return i, a[1:], true
+		}
 	}
 	if slices.Contains([]string{"-q", "-v", "--quiet", "--silent", "--verbose"}, a) {
 		return i, rawCount, true
 	}
 	return i, "", false
+}
+
+func parseStrictPosInt(s string) (int, bool) {
+	if s == "" {
+		return 0, false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(s)
+	return n, err == nil && n > 0
 }
 
 func buildHeadOrTailReads(tool string, files []string, rawCount string) ([]BashFileRead, bool) {
@@ -385,32 +426,42 @@ func buildHeadOrTailReads(tool string, files []string, rawCount string) ([]BashF
 
 func buildHeadOrTailRead(tool, filePath, rawCount string) (BashFileRead, bool) {
 	if tool == "head" {
-		n, err := strconv.Atoi(strings.TrimPrefix(rawCount, "+"))
-		return BashFileRead{Tool: "head", Path: filePath, StartLine: 1, EndLine: n}, !strings.HasPrefix(rawCount, "-") && err == nil && n > 0
+		n, ok := parseStrictPosInt(strings.TrimPrefix(rawCount, "+"))
+		return BashFileRead{Tool: "head", Path: filePath, StartLine: 1, EndLine: n}, !strings.HasPrefix(rawCount, "-") && ok
 	}
 	if strings.HasPrefix(rawCount, "+") {
-		n, err := strconv.Atoi(rawCount[1:])
-		return BashFileRead{Tool: "tail", Path: filePath, StartLine: n}, err == nil && n > 0
+		n, ok := parseStrictPosInt(rawCount[1:])
+		return BashFileRead{Tool: "tail", Path: filePath, StartLine: n}, ok
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(rawCount, "-"))
-	return BashFileRead{Tool: "tail", Path: filePath, StartLine: -n, TailLines: n}, err == nil && n > 0
+	n, ok := parseStrictPosInt(strings.TrimPrefix(rawCount, "-"))
+	return BashFileRead{Tool: "tail", Path: filePath, StartLine: -n, TailLines: n}, ok
 }
 
 func parseSedRangeScript(script string) (int, int, bool) {
 	script = strings.TrimSpace(script)
-	if semi := strings.IndexByte(script, ';'); semi > 0 {
-		tail := strings.TrimSpace(script[semi+1:])
-		if _, err := strconv.Atoi(strings.TrimSuffix(tail, "q")); !strings.HasSuffix(tail, "q") || err != nil {
+	hasQuit, quitLine := false, 0
+	if semi := strings.IndexByte(script, ';'); semi >= 0 {
+		var ok bool
+		quitLine, hasQuit, ok = parseSedQuitClause(strings.TrimSpace(script[semi+1:]))
+		if !hasQuit || !ok {
 			return 0, 0, false
 		}
 		script = strings.TrimSpace(script[:semi])
 	}
+	start, end, ok := parseSedPrintRange(script)
+	if !ok || (hasQuit && (end == 0 || quitLine < end)) {
+		return 0, 0, false
+	}
+	return start, end, true
+}
+
+func parseSedPrintRange(script string) (int, int, bool) {
 	if !strings.HasSuffix(script, "p") {
 		return 0, 0, false
 	}
 	startStr, endStr, hasRange := strings.Cut(strings.TrimSuffix(script, "p"), ",")
-	start, err := strconv.Atoi(strings.TrimSpace(startStr))
-	if err != nil || start <= 0 {
+	start, ok := parseStrictPosInt(strings.TrimSpace(startStr))
+	if !ok {
 		return 0, 0, false
 	}
 	if !hasRange {
@@ -419,6 +470,6 @@ func parseSedRangeScript(script string) (int, int, bool) {
 	if strings.TrimSpace(endStr) == "$" {
 		return start, 0, true
 	}
-	end, err := strconv.Atoi(strings.TrimSpace(endStr))
-	return start, end, err == nil && end >= start
+	end, ok := parseStrictPosInt(strings.TrimSpace(endStr))
+	return start, end, ok && end >= start
 }

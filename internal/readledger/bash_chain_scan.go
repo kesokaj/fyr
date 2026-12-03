@@ -85,15 +85,15 @@ func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
 		if ch != '|' {
 			return false
 		}
-		toks := TokenizeShellSegment(strings.TrimSpace(stmt[start:i]))
-		if len(toks) == 0 {
+		toks, ok := TokenizeShellSegmentChecked(stmt[start:i])
+		if !ok || len(toks) == 0 {
 			return true
 		}
 		stages, start = append(stages, toks), i+1
 		return false
 	})
-	tail := TokenizeShellSegment(strings.TrimSpace(stmt[start:]))
-	if badPipe || len(tail) == 0 {
+	tail, tailOK := TokenizeShellSegmentChecked(stmt[start:])
+	if badPipe || !tailOK || len(tail) == 0 {
 		return nil, hadStderrRedir, false, false
 	}
 	return append(stages, tail), hadStderrRedir, false, true
@@ -132,14 +132,25 @@ func matchBenignStderrRedirect(stmt string, gtIdx int) (int, bool) {
 	if gtIdx < 1 || stmt[gtIdx-1] != '2' {
 		return 0, false
 	}
-	if gtIdx >= 2 && stmt[gtIdx-2] != ' ' && stmt[gtIdx-2] != '\t' && stmt[gtIdx-2] != '|' {
-		return 0, false
+	if gtIdx >= 2 {
+		prev := stmt[gtIdx-2]
+		if (prev != ' ' && prev != '\t' && prev != '|') || hasOddPrecedingBackslashes(stmt, gtIdx-2) {
+			return 0, false
+		}
 	}
 	j, appendMode := gtIdx+1, false
 	if j < len(stmt) && stmt[j] == '>' {
 		j, appendMode = j+1, true
 	}
 	return matchStderrTarget(stmt, skipHorizontalSpace(stmt, j), appendMode)
+}
+
+func hasOddPrecedingBackslashes(s string, idx int) bool {
+	n := 0
+	for j := idx - 1; j >= 0 && s[j] == '\\'; j-- {
+		n++
+	}
+	return n%2 == 1
 }
 
 func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
@@ -160,7 +171,8 @@ func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
 }
 
 func hasUnsafeReadExpansionOrGlob(stmt string) bool {
-	for i, q := 0, byte(0); i < len(stmt); i++ {
+	var q byte
+	for i := 0; i < len(stmt); i++ {
 		if q != 0 {
 			var unsafe bool
 			if i, q, unsafe = stepQuotedUnsafe(stmt, i, q); unsafe {
@@ -172,11 +184,11 @@ func hasUnsafeReadExpansionOrGlob(stmt string) bool {
 			i, q = next, nextQ
 			continue
 		}
-		if stmt[i] == '$' || strings.IndexByte("`*?[]", stmt[i]) >= 0 {
+		if stmt[i] == 0 || stmt[i] == '$' || strings.IndexByte("`*?[]", stmt[i]) >= 0 {
 			return true
 		}
 	}
-	return false
+	return q != 0
 }
 
 func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
@@ -187,8 +199,28 @@ func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
 		}
 		return next, q, unsafe
 	}
+	if q == '$' {
+		return stepAnsiCQuotedUnsafe(stmt, i)
+	}
+	if stmt[i] == 0 {
+		return i, q, true
+	}
 	i, q = AdvanceShellQuote(stmt, i, q)
 	return i, q, false
+}
+
+func stepAnsiCQuotedUnsafe(stmt string, i int) (int, byte, bool) {
+	switch stmt[i] {
+	case '\'':
+		return i, 0, false
+	case 0:
+		return i, '$', true
+	case '\\':
+		next, ok := decodeAnsiCEscape(stmt, i, nil, true)
+		return next, '$', !ok
+	default:
+		return i, '$', false
+	}
 }
 
 func stepDoubleQuotedUnsafe(stmt string, i int) (int, bool, bool) {

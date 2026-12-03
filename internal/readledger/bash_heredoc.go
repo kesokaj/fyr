@@ -1,9 +1,6 @@
 package readledger
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // HeredocDelim describes a parsed heredoc delimiter and whether <<- tab stripping applies.
 type HeredocDelim struct {
@@ -125,7 +122,7 @@ func stepHeredocDelimQuoted(cmd string, i int, q byte, d *strings.Builder) (int,
 		return stepHeredocDelimDoubleQuoteEscape(cmd, i, d)
 	}
 	if q == '$' && c == '\\' {
-		next, ok := decodeAnsiCEscape(cmd, i, d)
+		next, ok := decodeAnsiCEscape(cmd, i, d, false)
 		return next, q, ok
 	}
 	d.WriteByte(c)
@@ -147,69 +144,40 @@ func stepHeredocDelimDoubleQuoteEscape(cmd string, i int, d *strings.Builder) (i
 	return i + 1, '"', true
 }
 
-func decodeAnsiCEscape(cmd string, i int, d *strings.Builder) (int, bool) {
-	if i+1 >= len(cmd) {
-		return i + 1, false
-	}
-	switch nxt := cmd[i+1]; nxt {
-	case '\'', '"', '\\', '?':
-		d.WriteByte(nxt)
-	case 'a', 'b', 'e', 'E', 'f', 'r', 't', 'v':
-		d.WriteByte(map[byte]byte{'a': '\a', 'b': '\b', 'e': 0x1b, 'E': 0x1b, 'f': '\f', 'r': '\r', 't': '\t', 'v': '\v'}[nxt])
-	case 'x':
-		return decodeAnsiCRadix(cmd, i+2, 2, 16, d)
-	case 'n', 'c', 'u', 'U', '\n', '\r':
-		return i + 1, false
-	default:
-		if nxt >= '0' && nxt <= '7' {
-			return decodeAnsiCRadix(cmd, i+1, 3, 8, d)
-		}
-		d.WriteString(cmd[i : i+2])
-	}
-	return i + 1, true
-}
-
-func decodeAnsiCRadix(cmd string, start, maxD, base int, d *strings.Builder) (int, bool) {
-	end := start
-	for end < len(cmd) && end-start < maxD {
-		c := cmd[end]
-		if (base == 8 && (c < '0' || c > '7')) || (base == 16 && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
-			break
-		}
-		end++
-	}
-	v, err := strconv.ParseUint(cmd[start:end], base, 16)
-	if end == start || err != nil || byte(v) == 0 || byte(v) == '\n' {
-		return end, false
-	}
-	d.WriteByte(byte(v))
-	return end - 1, true
-}
-
 // SkipHeredocBodiesChecked advances pos past all pending heredoc bodies and reports
 // whether every heredoc body was terminated before EOF.
 func SkipHeredocBodiesChecked(cmd string, pos int, delims []HeredocDelim) (int, bool) {
+	crlfIntro := pos >= 2 && cmd[pos-2] == '\r' && cmd[pos-1] == '\n'
 	for _, delim := range delims {
-		matched := false
-		for pos < len(cmd) {
-			line := cmd[pos:]
-			if nl := strings.IndexByte(line, '\n'); nl < 0 {
-				pos = len(cmd)
-			} else {
-				line, pos = line[:nl], pos+nl+1
-			}
-			cand := strings.TrimSuffix(line, "\r")
-			if delim.StripTabs {
-				cand = strings.TrimLeft(cand, "\t")
-			}
-			if cand == delim.Word {
-				matched = true
-				break
-			}
-		}
-		if !matched {
+		var ok bool
+		if pos, ok = skipOneHeredocBody(cmd, pos, delim, crlfIntro); !ok {
 			return len(cmd), false
 		}
 	}
 	return pos, true
+}
+
+func skipOneHeredocBody(cmd string, pos int, delim HeredocDelim, crlfIntro bool) (int, bool) {
+	for pos < len(cmd) {
+		line := cmd[pos:]
+		if nl := strings.IndexByte(line, '\n'); nl < 0 {
+			pos = len(cmd)
+		} else {
+			line, pos = line[:nl], pos+nl+1
+		}
+		if matchHeredocDelimLine(line, delim, crlfIntro) {
+			return pos, true
+		}
+	}
+	return len(cmd), false
+}
+
+func matchHeredocDelimLine(line string, delim HeredocDelim, crlfIntro bool) bool {
+	if crlfIntro {
+		line = strings.TrimSuffix(line, "\r")
+	}
+	if delim.StripTabs {
+		line = strings.TrimLeft(line, "\t")
+	}
+	return line == delim.Word
 }

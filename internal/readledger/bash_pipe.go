@@ -2,13 +2,10 @@ package readledger
 
 import (
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-var awkSystemCallRe = regexp.MustCompile(`(?i)\bsystem\s*\(`)
 
 func parseBashReadPipelineMulti(stages [][]string) ([]BashFileRead, bool) {
 	first := stripLeadingEnvAssigns(stages[0])
@@ -148,15 +145,16 @@ func applyStdinHeadStage(cur BashFileRead, lineMapped bool, args []string) (Bash
 	if !ok {
 		return BashFileRead{}, false, false
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(rawCount, "+"))
-	if strings.HasPrefix(rawCount, "-") || err != nil || n <= 0 {
+	n, ok := parseStrictPosInt(strings.TrimPrefix(rawCount, "+"))
+	if strings.HasPrefix(rawCount, "-") || !ok {
 		return BashFileRead{}, false, false
 	}
 	if !lineMapped || cur.TailLines > 0 {
 		cur.LossyPipe = true
 		return cur, false, true
 	}
-	return refineStreamRange(cur, 1, n), true, true
+	next, mapped := refineStreamRange(cur, 1, n)
+	return next, mapped, true
 }
 
 func applyStdinTailStage(cur BashFileRead, lineMapped bool, args []string) (BashFileRead, bool, bool) {
@@ -165,25 +163,27 @@ func applyStdinTailStage(cur BashFileRead, lineMapped bool, args []string) (Bash
 		return BashFileRead{}, false, false
 	}
 	if strings.HasPrefix(rawCount, "+") {
-		n, err := strconv.Atoi(rawCount[1:])
-		if err != nil || n <= 0 {
+		n, ok := parseStrictPosInt(rawCount[1:])
+		if !ok {
 			return BashFileRead{}, false, false
 		}
 		if !lineMapped || cur.TailLines > 0 {
 			cur.LossyPipe = true
 			return cur, false, true
 		}
-		return refineStreamRange(cur, n, 0), true, true
+		next, mapped := refineStreamRange(cur, n, 0)
+		return next, mapped, true
 	}
-	n, err := strconv.Atoi(strings.TrimPrefix(rawCount, "-"))
-	if err != nil || n <= 0 {
+	n, ok := parseStrictPosInt(strings.TrimPrefix(rawCount, "-"))
+	if !ok {
 		return BashFileRead{}, false, false
 	}
 	if !lineMapped {
 		cur.LossyPipe = true
 		return cur, false, true
 	}
-	return refineStreamTail(cur, n), true, true
+	next, mapped := refineStreamTail(cur, n)
+	return next, mapped, true
 }
 
 func parseStdinLineCount(args []string, isTail bool) (string, bool) {
@@ -207,7 +207,7 @@ func parseStdinLineCount(args []string, isTail bool) (string, bool) {
 	return rawCount, true
 }
 
-func refineStreamRange(cur BashFileRead, s, e int) BashFileRead {
+func refineStreamRange(cur BashFileRead, s, e int) (BashFileRead, bool) {
 	base := max(1, cur.StartLine)
 	nextStart := base + s - 1
 	nextEnd := cur.EndLine
@@ -218,26 +218,25 @@ func refineStreamRange(cur BashFileRead, s, e int) BashFileRead {
 		}
 	}
 	if nextEnd > 0 && nextStart > nextEnd {
-		nextStart = nextEnd
+		cur.LossyPipe = true
+		return cur, false
 	}
 	cur.StartLine, cur.EndLine, cur.TailLines = nextStart, nextEnd, 0
-	return cur
+	return cur, true
 }
 
-func refineStreamTail(cur BashFileRead, n int) BashFileRead {
+func refineStreamTail(cur BashFileRead, n int) (BashFileRead, bool) {
 	if cur.TailLines > 0 {
 		keep := min(cur.TailLines, n)
 		cur.StartLine, cur.EndLine, cur.TailLines = -keep, 0, keep
-		return cur
+		return cur, true
 	}
-	if cur.EndLine > 0 {
-		base := max(1, cur.StartLine)
-		cur.StartLine = max(base, cur.EndLine-n+1)
-		cur.TailLines = 0
-		return cur
+	if cur.EndLine > 0 || cur.StartLine > 1 {
+		cur.LossyPipe = true
+		return cur, false
 	}
 	cur.StartLine, cur.EndLine, cur.TailLines = -n, 0, n
-	return cur
+	return cur, true
 }
 
 func isReadOnlyUniqArgs(args []string) bool {
@@ -284,7 +283,7 @@ func parseBashMatchAllGrepRead(tool string, args []string) ([]BashFileRead, bool
 		}
 		if strings.HasPrefix(a, "-") && a != "-" {
 			var ok bool
-			if i, fixed, maxCount, patterns, ok = stepGrepReadFlag(args, i, fixed, maxCount, patterns); !ok {
+			if i, fixed, maxCount, patterns, ok = stepGrepReadFlag(tool, args, i, fixed, maxCount, patterns); !ok {
 				return nil, false
 			}
 			continue
@@ -304,7 +303,7 @@ func parseBashMatchAllGrepRead(tool string, args []string) ([]BashFileRead, bool
 	return buildUniformBashReads(normTool, pos, 1, maxCount)
 }
 
-func stepGrepReadFlag(args []string, i int, fixed bool, maxCount int, patterns []string) (int, bool, int, []string, bool) {
+func stepGrepReadFlag(tool string, args []string, i int, fixed bool, maxCount int, patterns []string) (int, bool, int, []string, bool) {
 	a := args[i]
 	switch {
 	case a == "-e" || a == "--regexp":
@@ -333,15 +332,19 @@ func stepGrepReadFlag(args []string, i int, fixed bool, maxCount int, patterns [
 		}, a) || strings.HasPrefix(a, "--color=")
 		return i, fixed, maxCount, patterns, ok
 	default:
-		return stepGrepShortCluster(args, i, fixed, maxCount, patterns)
+		return stepGrepShortCluster(tool, args, i, fixed, maxCount, patterns)
 	}
 }
 
-func stepGrepShortCluster(args []string, i int, fixed bool, maxCount int, patterns []string) (int, bool, int, []string, bool) {
+func stepGrepShortCluster(tool string, args []string, i int, fixed bool, maxCount int, patterns []string) (int, bool, int, []string, bool) {
 	cl := args[i][1:]
 	for j := 0; j < len(cl); j++ {
 		switch cl[j] {
-		case 'n', 'H', 'h', 'E', 'G', 'P', 'i', 's', 'a', 'I', 'N':
+		case 'n', 'H', 'h', 'G', 'P', 'i', 's', 'a', 'I', 'N':
+		case 'E':
+			if tool == "rg" {
+				return i, fixed, maxCount, patterns, false
+			}
 		case 'F':
 			fixed = true
 		case 'e':

@@ -15,23 +15,26 @@ func extractSimpleSubshell(cmd string, openIdx int) (string, int, bool) {
 }
 
 func scanSimpleSubshellClose(cmd string, openIdx int) (int, bool) {
-	q := byte(0)
+	q, prevLogical := byte(0), byte(0)
 	for i := openIdx + 1; i < len(cmd); i++ {
 		if q != 0 {
 			var ok bool
 			if i, q, ok = stepSimpleSubshellQuoted(cmd, i, q); !ok {
 				return 0, false
 			}
+			if q == 0 {
+				prevLogical = 1
+			}
 			continue
 		}
-		nextIdx, nextQ, closed, ok := stepSimpleSubshellUnquoted(cmd, i)
+		nextIdx, nextQ, nextPrev, closed, ok := stepSimpleSubshellUnquoted(cmd, i, prevLogical)
 		if !ok {
 			return 0, false
 		}
 		if closed {
 			return nextIdx, true
 		}
-		i, q = nextIdx, nextQ
+		i, q, prevLogical = nextIdx, nextQ, nextPrev
 	}
 	return 0, false
 }
@@ -47,47 +50,52 @@ func stepSimpleSubshellQuoted(cmd string, i int, q byte) (int, byte, bool) {
 	return next, nextQ, true
 }
 
-func stepSimpleSubshellUnquoted(cmd string, i int) (int, byte, bool, bool) {
+func stepSimpleSubshellUnquoted(cmd string, i int, prevLogical byte) (int, byte, byte, bool, bool) {
 	switch ch := cmd[i]; ch {
 	case '\\':
 		if next, ok := SkipLineContinuation(cmd, i); ok {
-			return next, 0, false, true
+			return next, 0, prevLogical, false, true
 		}
 		if i+1 >= len(cmd) {
-			return 0, 0, false, false
+			return 0, 0, 0, false, false
 		}
-		return i + 1, 0, false, true
+		return i + 1, 0, 1, false, true
+	case '#':
+		if prevLogical == 0 || strings.ContainsRune(" \t\n;&|)", rune(prevLogical)) {
+			return SkipLineComment(cmd, i), 0, 1, false, true
+		}
+		return i, 0, '#', false, true
 	case '$':
 		return stepSimpleSubshellDollar(cmd, i)
 	case '\'', '"':
-		return i, ch, false, true
+		return i, ch, 1, false, true
 	case '`', '(', '|', '<', '>':
-		return 0, 0, false, false
+		return 0, 0, 0, false, false
 	case ')':
-		return i, 0, true, true
+		return i, 0, ')', true, true
 	default:
-		return i, 0, false, true
+		return i, 0, ch, false, true
 	}
 }
 
-func stepSimpleSubshellDollar(cmd string, i int) (int, byte, bool, bool) {
+func stepSimpleSubshellDollar(cmd string, i int) (int, byte, byte, bool, bool) {
 	j := SkipLineContinuations(cmd, i+1)
 	if j >= len(cmd) {
-		return i, 0, false, true
+		return i, 0, '$', false, true
 	}
 	switch cmd[j] {
 	case '\'':
-		return j, '$', false, true
+		return j, '$', 1, false, true
 	case '(':
-		return 0, 0, false, false
+		return 0, 0, 0, false, false
 	case '{':
 		end, hasSub, ok := ScanUnquotedBraceParam(cmd, j+1)
 		if !ok || hasSub {
-			return 0, 0, false, false
+			return 0, 0, 0, false, false
 		}
-		return end - 1, 0, false, true
+		return end - 1, 0, 1, false, true
 	}
-	return i, 0, false, true
+	return i, 0, '$', false, true
 }
 
 func isValidSimpleSubshellFollow(cmd string, pos int) bool {
