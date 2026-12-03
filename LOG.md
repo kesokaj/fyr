@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 21:06 · [dream] queued 2 proposals (land cli flag/subverb branches with a scratch fyr binary, isolated --home, and ~/.local/bin on path) (PROPOSAL-2026-12-03-2106-dream-project-land-cli-flag-subverb-branches-wit)
 - 18:06 · [dream] queued pretooluse kickoff_guard and coordinator_guard false denials on interactive resumed planning (PROPOSAL-2026-12-03-1806-dream-project-pretooluse-kickoff-guard-and-coord)
 - 17:02 · [dream] queued hookinput stdin json uses camelcase keys and stdin agent identifier (PROPOSAL-2026-12-03-1702-dream-project-hookinput-stdin-json-uses-camelcas)
 - 16:10 · [dream] queued preserve isolate_git_config=false exclusively for fyr land in workflows/fyr_workflow_lib.py (PROPOSAL-2026-12-03-1610-dream-project-preserve-isolate-git-config-false)
