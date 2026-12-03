@@ -28,7 +28,7 @@ func IsExemptWatchdogGitCmd(args []string) bool {
 }
 
 func parseWatchdogGitSubcommand(args []string) (string, []string, bool) {
-	safeValFlags := []string{"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"}
+	safeValFlags := []string{"-C", "--work-tree", "--namespace", "--super-prefix", "--attr-source"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
@@ -60,6 +60,7 @@ func nextWatchdogPositional(args []string, idx int) (string, []string, bool) {
 
 func isForbiddenWatchdogGitGlobalFlag(a string) bool {
 	return a == "-c" || (strings.HasPrefix(a, "-c") && len(a) > 2) ||
+		a == "--git-dir" || strings.HasPrefix(a, "--git-dir=") ||
 		a == "--exec-path" || strings.HasPrefix(a, "--exec-path=") ||
 		a == "--config-env" || strings.HasPrefix(a, "--config-env=") ||
 		a == "-p" || a == "--paginate"
@@ -70,7 +71,8 @@ func hasForbiddenWatchdogDiffFlag(args []string) bool {
 		if a == "--" {
 			return false
 		}
-		if a == "--ext-diff" || a == "--output" || strings.HasPrefix(a, "--output=") {
+		if a == "--ext-diff" || a == "--textconv" || a == "--no-index" ||
+			a == "--output" || strings.HasPrefix(a, "--output=") {
 			return true
 		}
 	}
@@ -130,13 +132,21 @@ func scanWatchdogCommitShort(cl string) (bool, bool) {
 }
 
 func hasWatchdogCheckoutDetach(args []string) bool {
+	sawDetach := false
+	positionals := 0
 	for _, a := range args {
-		if a == "--" {
+		switch {
+		case a == "--detach":
+			sawDetach = true
+		case a == "-q" || a == "--quiet" || a == "--progress" || a == "--no-progress" || a == "--ignore-other-worktrees":
+		case strings.HasPrefix(a, "-") || a == "--":
 			return false
-		}
-		if a == "--detach" {
-			return true
+		default:
+			positionals++
+			if positionals > 1 {
+				return false
+			}
 		}
 	}
-	return false
+	return sawDetach
 }

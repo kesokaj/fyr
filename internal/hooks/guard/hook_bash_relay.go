@@ -30,6 +30,14 @@ func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (st
 	if reason != "" {
 		return reason, false
 	}
+	if strings.Contains(cmd, "\\\r\n") {
+		lfSegs, _ := SplitShellSegmentsPOSIXLF(cmd)
+		lfReason, lfGuard, _ := inspectBashSegments(lfSegs, depth, inheritedSep)
+		if lfReason != "" {
+			return lfReason, false
+		}
+		needPromptGuard = needPromptGuard || lfGuard
+	}
 	subs, subUnparsed := extractSubshellCmdsDetailed(cmd)
 	if subUnparsed {
 		if r := relayFailClosed("[RELAY_GUARD] malformed or unparsed subshell construct denied during fyr relay session (fail-closed)"); r != "" {
@@ -73,55 +81,100 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokens(toks []string, tokExp []int, rawSeg, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool) {
+func inspectShellTokens(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string) (string, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false
 	}
-	cmdTok, cmdExp, rest, restExp, unparsed := unwrapSegmentCommandOpts(toks, tokExp, rawSeg, false)
-	if unparsed {
+	ur := unwrapSegmentCommandOpts(toks, tokExp, rawSeg, stripRedirs)
+	if ur.unparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false
 	}
-	if cmdTok == "" {
+	if ur.cmd == "" {
 		return "", false
 	}
-	if cmdExp >= 0 {
+	if ur.cmdExp.hasAny() {
 		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false
 		}
 	}
-	if reason, guardPrompt, handled := inspectNestedShellTokens(cmdTok, rest, restExp, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep); handled {
+	if reason, guardPrompt, handled := inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep); handled {
 		return reason, guardPrompt
 	}
-	if reason := checkSegmentGuards(cmdTok, rest, restExp, chainSep); reason != "" {
+	if reason := checkSegmentGuards(ur.cmd, ur.rest, ur.restExp, chainSep, ur.stripRedirs); reason != "" {
 		return reason, false
 	}
-	if cmdTok == "sudo" {
-		if subToks := unwrapSudoCommand(rest); len(subToks) > 0 {
-			subExp := tailExpand(restExp, len(rest), len(subToks))
-			return inspectShellTokens(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, depth+1, chainSep)
-		}
+	if ur.cmd == "sudo" {
+		return inspectSudoInvocation(ur.rest, ur.restExp, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep)
 	}
-	if cmdTok == "git" && needsGitPromptGuard(rest) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
+	if ur.cmd == "git" && needsGitPromptGuard(ur.rest, ur.stripRedirs) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
 		return "", true
 	}
 	return "", false
 }
 
-func inspectNestedShellTokens(cmdTok string, rest []string, restExp []int, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool, bool) {
-	nested, ok, shellUnparsed := extractNestedShellCommandDetailed(cmdTok, rest, restExp, prevSep, hasStdinRedir)
+func inspectSudoInvocation(rest []string, restExp []tokenExpandInfo, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string) (string, bool) {
+	subToks, subExp, shellMode, unparsed := unwrapSudoCommandDetailed(rest, restExp)
+	if unparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] unparsed sudo invocation denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false
+		}
+	}
+	if shellMode {
+		return inspectSudoShellMode(subToks, subExp, depth, chainSep)
+	}
+	if len(subToks) > 0 {
+		return inspectShellTokens(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, depth+1, chainSep)
+	}
+	return "", false
+}
+
+func inspectSudoShellMode(subToks []string, subExp []tokenExpandInfo, depth int, chainSep string) (string, bool) {
+	if len(subToks) == 0 {
+		return relayFailClosed("[RELAY_GUARD] sudo shell/login invocation without command denied during fyr relay session (fail-closed)"), false
+	}
+	if IsRelaySession() && hasAnyExpand(subExp) {
+		return "[RELAY_GUARD] dynamic sudo shell payload denied during fyr relay session (fail-closed)", false
+	}
+	return inspectBashCommandTreeDepth(strings.Join(subToks, " "), depth+1, chainSep)
+}
+
+func inspectNestedShellTokens(cmdTok string, rest []string, restExp []tokenExpandInfo, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string) (string, bool, bool) {
+	cmds, ok, shellUnparsed := extractNestedShellCommandsDetailed(cmdTok, rest, restExp, prevSep, hasStdinRedir, stripRedirs)
 	if shellUnparsed {
-		return relayFailClosed("[RELAY_GUARD] unparsed shell invocation denied during fyr relay session (fail-closed)"), false, true
+		if reason := relayFailClosed("[RELAY_GUARD] unparsed shell invocation denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false, true
+		}
 	}
 	if ok {
-		reason, needGuard := inspectBashCommandTreeDepth(nested, depth+1, chainSep)
-		return reason, needGuard, true
+		needGuard := false
+		for _, nested := range cmds {
+			reason, subGuard := inspectBashCommandTreeDepth(nested, depth+1, chainSep)
+			if reason != "" {
+				return reason, false, true
+			}
+			needGuard = needGuard || subGuard
+		}
+		return "", needGuard, true
 	}
 	if cmdTok == "xargs" {
-		if subToks := unwrapXargsCommand(rest); len(subToks) > 0 {
-			subExp := tailExpand(restExp, len(rest), len(subToks))
-			reason, needGuard := inspectShellTokens(subToks, subExp, "", "", exportedPrompt, false, depth+1, chainSep)
-			return reason, needGuard, true
+		return inspectXargsInvocation(rest, restExp, exportedPrompt, stripRedirs, depth, chainSep)
+	}
+	return "", false, false
+}
+
+func inspectXargsInvocation(rest []string, restExp []tokenExpandInfo, exportedPrompt, stripRedirs bool, depth int, chainSep string) (string, bool, bool) {
+	subToks, subExp, replStr, unparsed := unwrapXargsCommandDetailed(rest, restExp)
+	if unparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] unparsed xargs invocation denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false, true
 		}
+	}
+	if reason := checkRelayXargsInvocation(subToks, replStr); reason != "" {
+		return reason, false, true
+	}
+	if len(subToks) > 0 {
+		reason, needGuard := inspectShellTokens(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, depth+1, chainSep)
+		return reason, needGuard, true
 	}
 	return "", false, false
 }
@@ -144,7 +197,7 @@ func checkRelayGitConfigAssign(raw string) string {
 	if eq <= 0 {
 		return ""
 	}
-	key := t[:eq]
+	key := strings.TrimSuffix(t[:eq], "+")
 	if key == "GIT_CONFIG_PARAMETERS" || key == "GIT_CONFIG_COUNT" || key == "GIT_CONFIG_GLOBAL" ||
 		key == "GIT_CONFIG_SYSTEM" || strings.HasPrefix(key, "GIT_CONFIG_KEY_") {
 		return "[RELAY_GUARD] GIT_CONFIG_* env override is forbidden during fyr relay sessions"
@@ -152,77 +205,134 @@ func checkRelayGitConfigAssign(raw string) string {
 	return ""
 }
 
-func unwrapPassThroughWrapperDetailed(kind string, toks []string, stripRedirs bool) ([]string, bool, bool) {
+func unwrapPassThroughWrapperDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool) {
 	switch kind {
 	case "nohup", "setsid":
-		rem, unparsed := skipFlagTokensDetailed(toks, nil, []string{"-w", "--wait", "-c", "--ctty", "-f", "--fork"}, false, stripRedirs)
-		return rem, true, unparsed
+		rem, remExp, unparsed := skipFlagTokensDetailed(toks, tokExp, nil, []string{"-w", "--wait", "-c", "--ctty", "-f", "--fork", "--help", "--version"}, false, stripRedirs)
+		return rem, remExp, true, unparsed
 	case "nice":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-n", "--adjustment"}, nil, true, stripRedirs)
-		return rem, true, unparsed
+		rem, remExp, unparsed := skipFlagTokensDetailed(toks, tokExp, []string{"-n", "--adjustment"}, []string{"--help", "--version"}, true, stripRedirs)
+		return rem, remExp, true, unparsed
 	case "stdbuf":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-i", "-o", "-e", "--input", "--output", "--error"}, nil, false, stripRedirs)
-		return rem, true, unparsed
+		rem, remExp, unparsed := skipFlagTokensDetailed(toks, tokExp, []string{"-i", "-o", "-e", "--input", "--output", "--error"}, []string{"--help", "--version"}, false, stripRedirs)
+		return rem, remExp, true, unparsed
 	case "ionice":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"}, []string{"-t", "--ignore"}, false, stripRedirs)
-		return rem, true, unparsed
+		rem, remExp, unparsed := skipFlagTokensDetailed(toks, tokExp, []string{"-c", "-n", "-p", "-P", "-u", "--class", "--classdata", "--pid", "--pgid", "--uid"}, []string{"-t", "--ignore", "--help", "--version"}, false, stripRedirs)
+		return rem, remExp, true, unparsed
 	case "timeout":
-		rem, unparsed := skipFlagTokensDetailed(toks, []string{"-k", "-s", "--kill-after", "--signal"}, []string{"-v", "--verbose", "--preserve-status", "--foreground"}, false, stripRedirs)
-		if unparsed {
-			return rem, true, true
-		}
-		if len(rem) > 1 {
-			return rem[1:], true, false
-		}
-		return nil, true, false
+		return unwrapTimeoutWrapper(toks, tokExp, stripRedirs)
 	default:
-		return nil, false, false
+		return nil, nil, false, false
 	}
 }
 
-func skipFlagTokensDetailed(toks, valFlags, boolFlags []string, allowNegNum, stripRedirs bool) ([]string, bool) {
+func unwrapTimeoutWrapper(toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool) {
+	rem, remExp, unparsed := skipFlagTokensDetailed(toks, tokExp, []string{"-k", "-s", "--kill-after", "--signal"}, []string{"-v", "--verbose", "--preserve-status", "--foreground", "--help", "--version"}, false, stripRedirs)
+	if unparsed {
+		return rem, remExp, true, true
+	}
+	if len(rem) < 2 {
+		if len(rem) == 1 && IsRelaySession() && expandAt(remExp, 0).hasAny() {
+			return nil, nil, true, true
+		}
+		return nil, nil, true, false
+	}
+	if IsRelaySession() && expandAt(remExp, 0).hasUnquoted {
+		return nil, nil, true, true
+	}
+	return rem[1:], tailExpand(remExp, len(rem), len(rem)-1), true, false
+}
+
+func skipFlagTokensDetailed(toks []string, tokExp []tokenExpandInfo, valFlags, boolFlags []string, allowNegNum, stripRedirs bool) ([]string, []tokenExpandInfo, bool) {
+	longOpts := collectLongFlags(valFlags, boolFlags)
 	for i := 0; i < len(toks); i++ {
 		if stripRedirs {
 			nextIdx, skipped, unparsed := skipLeadingRedirectsAt(toks, i)
 			if unparsed {
-				return toks[i:], true
+				return toks[i:], tailExpand(tokExp, len(toks), len(toks)-i), true
 			}
 			if skipped {
 				i = nextIdx - 1
 				continue
 			}
 		}
-		next, stop, flagUnparsed := stepWrapperFlagToken(toks, i, valFlags, boolFlags, allowNegNum)
+		next, stop, flagUnparsed := stepWrapperFlagToken(toks, tokExp, i, valFlags, boolFlags, longOpts, allowNegNum)
 		if stop {
-			return toks[next:], flagUnparsed
+			rem := toks[next:]
+			return rem, tailExpand(tokExp, len(toks), len(rem)), flagUnparsed
 		}
 		i = next
 	}
-	return nil, false
+	return nil, nil, false
 }
 
-func stepWrapperFlagToken(toks []string, i int, valFlags, boolFlags []string, allowNegNum bool) (int, bool, bool) {
-	a := toks[i]
+func collectLongFlags(valFlags, boolFlags []string) []string {
+	var out []string
+	for _, f := range valFlags {
+		if strings.HasPrefix(f, "--") {
+			out = append(out, f)
+		}
+	}
+	for _, f := range boolFlags {
+		if strings.HasPrefix(f, "--") {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func stepWrapperFlagToken(toks []string, tokExp []tokenExpandInfo, i int, valFlags, boolFlags, longOpts []string, allowNegNum bool) (int, bool, bool) {
+	a, aExp := toks[i], expandAt(tokExp, i)
 	if a == "--" {
+		if IsRelaySession() && aExp.hasAny() {
+			return i, true, true
+		}
 		return i + 1, true, false
 	}
 	if !strings.HasPrefix(a, "-") || a == "-" {
 		return i, true, false
 	}
+	if strings.HasPrefix(a, "--") {
+		return stepWrapperLongFlag(toks, tokExp, i, a, aExp, valFlags, longOpts)
+	}
+	return stepWrapperShortFlag(toks, tokExp, i, a, aExp, valFlags, boolFlags, allowNegNum)
+}
+
+func stepWrapperLongFlag(toks []string, tokExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo, valFlags, longOpts []string) (int, bool, bool) {
+	canon, _, hasEq, ok := matchGNULongOpt(a, longOpts)
+	if !ok {
+		return i, IsRelaySession(), IsRelaySession()
+	}
+	if !slices.Contains(valFlags, canon) {
+		bad := hasEq || relayHasAnyExp(aExp)
+		return i, bad, bad
+	}
+	if hasEq {
+		bad := relayHasEqFlagExp(a, aExp)
+		return i, bad, bad
+	}
+	if i+1 >= len(toks) || relayHasValFlagExp(aExp, expandAt(tokExp, i+1)) {
+		return i, true, true
+	}
+	return i + 1, false, false
+}
+
+func stepWrapperShortFlag(toks []string, tokExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo, valFlags, boolFlags []string, allowNegNum bool) (int, bool, bool) {
 	if slices.Contains(valFlags, a) {
-		if i+1 >= len(toks) {
+		if i+1 >= len(toks) || relayHasValFlagExp(aExp, expandAt(tokExp, i+1)) {
 			return i, true, true
 		}
 		return i + 1, false, false
 	}
-	if isStandaloneWrapperFlag(a, valFlags, boolFlags, allowNegNum) {
-		return i, false, false
+	if hasShortValPrefix(a, valFlags) {
+		bad := relayHasAttachedShortExp(1, aExp)
+		return i, bad, bad
 	}
-	return i, true, true
-}
-
-func isStandaloneWrapperFlag(a string, valFlags, boolFlags []string, allowNegNum bool) bool {
-	return slices.Contains(boolFlags, a) || hasLongValEqPrefix(a, valFlags) || hasShortValPrefix(a, valFlags) || (allowNegNum && isNegDigits(a))
+	if slices.Contains(boolFlags, a) || (allowNegNum && isNegDigits(a)) {
+		bad := relayHasAnyExp(aExp)
+		return i, bad, bad
+	}
+	return i, IsRelaySession(), IsRelaySession()
 }
 
 func hasLongValEqPrefix(tok string, valFlags []string) bool {
@@ -255,7 +365,7 @@ func hasShortValPrefix(tok string, valFlags []string) bool {
 	return false
 }
 
-func checkRelayBashGuard(cmd string, args []string, argsExp []int) string {
+func checkRelayBashGuard(cmd string, args []string, argsExp []tokenExpandInfo, stripRedirs bool) string {
 	if !IsRelaySession() {
 		return ""
 	}
@@ -265,11 +375,11 @@ func checkRelayBashGuard(cmd string, args []string, argsExp []int) string {
 	if cmd != "git" {
 		return ""
 	}
-	if reason := checkRelayGitConfigAliasOpts(args, argsExp, false); reason != "" {
+	if reason := checkRelayGitConfigAliasOpts(args, argsExp, stripRedirs); reason != "" {
 		return reason
 	}
-	sub, subIdx, subArgs := skipGitGlobalFlagsIdx(args, false)
-	if sub != "" && expandAt(argsExp, subIdx) >= 0 {
+	sub, subIdx, subArgs := skipGitGlobalFlagsIdx(args, stripRedirs)
+	if sub != "" && expandAt(argsExp, subIdx).hasAny() {
 		return "[RELAY_GUARD] dynamic git subcommand expansion is forbidden during fyr relay sessions (fail-closed)"
 	}
 	switch sub {
@@ -289,11 +399,7 @@ func checkRelayBashGuard(cmd string, args []string, argsExp []int) string {
 	return ""
 }
 
-func checkRelayGitConfigAlias(args []string) string {
-	return checkRelayGitConfigAliasOpts(args, nil, true)
-}
-
-func checkRelayGitConfigAliasOpts(args []string, argsExp []int, stripRedirs bool) string {
+func checkRelayGitConfigAliasOpts(args []string, argsExp []tokenExpandInfo, stripRedirs bool) string {
 	for i := 0; i < len(args); i++ {
 		nextIdx, skipped, unparsed := trySkipGitRedirect(args, i, stripRedirs)
 		if unparsed {
@@ -318,18 +424,24 @@ func checkRelayGitConfigAliasOpts(args []string, argsExp []int, stripRedirs bool
 	return ""
 }
 
-func checkRelayGitAliasArg(args []string, argsExp []int, i int) (string, bool) {
+func checkRelayGitAliasArg(args []string, argsExp []tokenExpandInfo, i int) (string, bool) {
 	a, aExp, hasNext := args[i], expandAt(argsExp, i), i+1 < len(args)
 	if reason, skip, handled := checkRelayGitConfigFlag(a, aExp, args, argsExp, i, hasNext); handled {
 		return reason, skip
 	}
-	if aExp >= 0 && !strings.HasPrefix(a, "-C") && hasExpandBeforeByte(a, aExp, 0) {
+	if aExp.hasUnquoted || (aExp.hasAny() && !strings.HasPrefix(a, "-C") && hasExpandBeforeByte(a, aExp.firstExp, 0)) {
 		return "[RELAY_GUARD] dynamic git global flag expansion is forbidden during fyr relay sessions (fail-closed)", false
 	}
-	return "", slices.Contains(gitGlobalValFlags, a) && hasNext
+	if slices.Contains(gitGlobalValFlags, a) && hasNext {
+		if expandAt(argsExp, i+1).hasUnquoted {
+			return "[RELAY_GUARD] unquoted git global flag value expansion is forbidden during fyr relay sessions (fail-closed)", false
+		}
+		return "", true
+	}
+	return "", false
 }
 
-func checkRelayGitConfigFlag(a string, aExp int, args []string, argsExp []int, i int, hasNext bool) (string, bool, bool) {
+func checkRelayGitConfigFlag(a string, aExp tokenExpandInfo, args []string, argsExp []tokenExpandInfo, i int, hasNext bool) (string, bool, bool) {
 	switch {
 	case a == "-c" && hasNext:
 		return denyRelayGitConfigValue("-c", args[i+1], expandAt(argsExp, i+1), 0), true, true
@@ -344,8 +456,8 @@ func checkRelayGitConfigFlag(a string, aExp int, args []string, argsExp []int, i
 	}
 }
 
-func denyRelayGitConfigValue(flag, tok string, exp, pfx int) string {
-	if hasGitForbiddenConfigPrefix(tok[pfx:]) || hasExpandBeforeByte(tok, exp, pfx) {
+func denyRelayGitConfigValue(flag, tok string, exp tokenExpandInfo, pfx int) string {
+	if hasGitForbiddenConfigPrefix(tok[pfx:]) || hasExpandBeforeByte(tok, exp.firstExp, pfx) || exp.hasUnquoted {
 		return "[RELAY_GUARD] git " + flag + " alias./include./includeIf.* or dynamic config key is forbidden during fyr relay sessions"
 	}
 	return ""

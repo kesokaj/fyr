@@ -7,15 +7,15 @@ import (
 )
 
 func tokenizeSegmentForGuard(seg string) ([]string, bool, bool) {
-	toks, _, hasStdin, unparsed := tokenizeSegmentForGuardWithExp(seg)
+	toks, _, hasStdin, unparsed, _ := tokenizeSegmentForGuardWithExp(seg)
 	return toks, hasStdin, unparsed
 }
 
-func tokenizeSegmentForGuardWithExp(seg string) ([]string, []int, bool, bool) {
+func tokenizeSegmentForGuardWithExp(seg string) ([]string, []tokenExpandInfo, bool, bool, bool) {
 	cleaned, hasStdin, _, redirUnparsed := stripRawSegmentRedirectsDetailed(seg)
-	src := cleaned
+	src, usedFallback := cleaned, false
 	if redirUnparsed && strings.TrimSpace(cleaned) == "" {
-		src = seg
+		src, usedFallback = seg, true
 	}
 	toks, tokOK := readledger.TokenizeShellSegmentChecked(src)
 	if !tokOK {
@@ -23,7 +23,7 @@ func tokenizeSegmentForGuardWithExp(seg string) ([]string, []int, bool, bool) {
 	}
 	tokExp := scanTokenExpandOffsets(src)
 	unparsed := redirUnparsed || !tokOK || len(tokExp) != len(toks)
-	return toks, tokExp, hasStdin, unparsed
+	return toks, tokExp, hasStdin, unparsed, usedFallback
 }
 
 // HasUnquotedFileRedirect reports whether seg contains any unquoted shell
@@ -68,7 +68,7 @@ func stripRawSegmentRedirectsDetailed(seg string) (string, bool, bool, bool) {
 }
 
 func (sc *rawRedirScanner) stepQuoted(seg string, i *int) {
-	next, nextQ, u := advanceShellQuoteWithSub(seg, *i, sc.q)
+	next, nextQ, u := advanceShellQuoteWithSub(seg, *i, sc.q, 0)
 	sc.buf = append(sc.buf, seg[*i:next+1]...)
 	sc.unparsed = sc.unparsed || u
 	*i, sc.q = next, nextQ
@@ -231,7 +231,7 @@ func scanRawTargetWord(seg string, i int) (int, bool) {
 	q, saw := byte(0), false
 	for ; i < len(seg); i++ {
 		if q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(seg, i, q)
+			next, nextQ, u := advanceShellQuoteWithSub(seg, i, q, 0)
 			if u {
 				return next, false
 			}
@@ -252,7 +252,7 @@ func scanRawTargetWord(seg string, i int) (int, bool) {
 
 func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool, bool) {
 	switch ch := seg[i]; ch {
-	case ' ', '\t', '\n':
+	case ' ', '\t', '\n', '(', ')', ';', '|', '&':
 		return i, 0, false, true, true
 	case '\r':
 		if i+1 < len(seg) && seg[i+1] == '\n' {
@@ -271,11 +271,6 @@ func stepRawTargetWordByte(seg string, i int) (int, byte, bool, bool, bool) {
 		return end - 1, 0, true, false, !u
 	case '$', '<', '>':
 		return stepRawTargetSigil(seg, i, ch)
-	case '&':
-		if j := readledger.SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '>' {
-			return i, 0, false, true, true
-		}
-		return i, 0, true, false, true
 	default:
 		return i, 0, true, false, true
 	}

@@ -257,6 +257,19 @@ func IsWatchdogExemptBash(args map[string]any) bool {
 	if cmd == "" || unparsed || len(segs) == 0 || guard.HasShellExpansionOutsideSingleQuotes(cmd) || hasWatchdogShellVarOutsideSingleQuotes(cmd) {
 		return false
 	}
+	if !allWatchdogSegmentsExempt(segs) {
+		return false
+	}
+	if strings.Contains(cmd, "\\\r\n") {
+		lfSegs, lfUnparsed := guard.SplitShellSegmentsPOSIXLF(cmd)
+		if lfUnparsed || len(lfSegs) == 0 || !allWatchdogSegmentsExempt(lfSegs) {
+			return false
+		}
+	}
+	return true
+}
+
+func allWatchdogSegmentsExempt(segs []guard.ShellSegment) bool {
 	for _, seg := range segs {
 		if !isExemptWatchdogSegment(seg.Text) {
 			return false
@@ -338,8 +351,13 @@ func stepWatchdogShellVarUnquoted(cmd string, i int, prevLogical byte) (int, byt
 		return stepWatchdogDollar(cmd, i)
 	case '\'', '"':
 		return i, ch, 1, false
+	case '\r':
+		if i+1 < len(cmd) && cmd[i+1] == '\n' {
+			return i, 0, ' ', false
+		}
+		return i, 0, ch, false
 	case '#':
-		if prevLogical == 0 || strings.ContainsRune(" \t\n\r;|&(", rune(prevLogical)) {
+		if prevLogical == 0 || strings.ContainsRune(" \t\n;|&(", rune(prevLogical)) {
 			return readledger.SkipLineComment(cmd, i), 0, 1, false
 		}
 		return i, 0, ch, false

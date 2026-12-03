@@ -35,6 +35,16 @@ func SplitShellSegmentsWithSep(cmd string) []ShellSegment {
 // SplitShellSegmentsDetailed splits a shell command into top-level segments and
 // reports whether any malformed or unterminated heredoc construct was encountered.
 func SplitShellSegmentsDetailed(cmd string) ([]ShellSegment, bool) {
+	return splitShellSegmentsDetailedOpts(cmd, true)
+}
+
+// SplitShellSegmentsPOSIXLF splits a shell command treating unquoted \\\r\n as
+// escaped \r followed by a command-separating newline (Linux GNU Bash 5.x).
+func SplitShellSegmentsPOSIXLF(cmd string) ([]ShellSegment, bool) {
+	return splitShellSegmentsDetailedOpts(cmd, false)
+}
+
+func splitShellSegmentsDetailedOpts(cmd string, allowCRLFCont bool) ([]ShellSegment, bool) {
 	var out []ShellSegment
 	var heredocs []readledger.HeredocDelim
 	var cur strings.Builder
@@ -51,7 +61,7 @@ func SplitShellSegmentsDetailed(cmd string) ([]ShellSegment, bool) {
 			continue
 		}
 		var sep string
-		i, q, heredocs, prevLogical, sep = stepShellSplitCharSep(cmd, i, prevLogical, heredocs, &cur, &unparsed, matchShellSeparatorStr)
+		i, q, heredocs, prevLogical, sep = stepShellSplitCharSep(cmd, i, prevLogical, heredocs, &cur, &unparsed, allowCRLFCont, matchShellSeparatorStr)
 		if sep != "" {
 			out, pendingSep = flushGuardShellSegment(out, &cur, pendingSep, sep)
 		}
@@ -76,9 +86,9 @@ func flushGuardShellSegment(out []ShellSegment, cur *strings.Builder, pendingSep
 	return out, pendingSep
 }
 
-func stepShellSplitCharSep(cmd string, i int, prevLogical byte, heredocs []readledger.HeredocDelim, cur *strings.Builder, unparsed *bool, matchSep func(string, int, byte) (int, string)) (int, byte, []readledger.HeredocDelim, byte, string) {
+func stepShellSplitCharSep(cmd string, i int, prevLogical byte, heredocs []readledger.HeredocDelim, cur *strings.Builder, unparsed *bool, allowCRLFCont bool, matchSep func(string, int, byte) (int, string)) (int, byte, []readledger.HeredocDelim, byte, string) {
 	ch := cmd[i]
-	if next, nextPrev, handled := stepGuardSplitBackslash(cmd, i, prevLogical, cur); handled {
+	if next, nextPrev, handled := stepGuardSplitBackslash(cmd, i, prevLogical, cur, allowCRLFCont); handled {
 		return next, 0, heredocs, nextPrev, ""
 	}
 	if next, handled := stepOpaqueOrComment(cmd, i, prevLogical, cur, unparsed); handled {
@@ -98,12 +108,16 @@ func stepShellSplitCharSep(cmd string, i int, prevLogical byte, heredocs []readl
 	return i, 0, heredocs, ch, ""
 }
 
-func stepGuardSplitBackslash(cmd string, i int, prevLogical byte, cur *strings.Builder) (int, byte, bool) {
+func stepGuardSplitBackslash(cmd string, i int, prevLogical byte, cur *strings.Builder, allowCRLFCont bool) (int, byte, bool) {
 	if cmd[i] != '\\' {
 		return i, prevLogical, false
 	}
-	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
-		return next, prevLogical, true
+	if allowCRLFCont {
+		if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+			return next, prevLogical, true
+		}
+	} else if i+1 < len(cmd) && cmd[i+1] == '\n' {
+		return i + 1, prevLogical, true
 	}
 	if i+1 < len(cmd) {
 		cur.WriteString(cmd[i : i+2])

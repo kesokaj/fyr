@@ -113,7 +113,7 @@ func (sc *envSplitScanner) stepUnquoted(raw string, i int) (int, bool) {
 		sc.flush()
 		return i, false
 	case '\\':
-		return sc.stepUnquotedEscape(raw, i), false
+		return sc.stepUnquotedEscape(raw, i)
 	case '\'', '"':
 		sc.q, sc.inTok = c, true
 		return i, false
@@ -135,12 +135,16 @@ func (sc *envSplitScanner) stepUnquoted(raw string, i int) (int, bool) {
 	}
 }
 
-func (sc *envSplitScanner) stepUnquotedEscape(raw string, i int) int {
+func (sc *envSplitScanner) stepUnquotedEscape(raw string, i int) (int, bool) {
 	if i+1 >= len(raw) {
 		sc.unparsed = true
-		return i
+		return i, false
 	}
 	switch nxt := raw[i+1]; nxt {
+	case 'c':
+		sc.flush()
+		sc.unparsed = true
+		return i + 1, true
 	case '_':
 		sc.flush()
 	case '\'', '"', '\\', '#', '$':
@@ -150,7 +154,45 @@ func (sc *envSplitScanner) stepUnquotedEscape(raw string, i int) int {
 		sc.unparsed, sc.inTok = true, true
 		sc.cur.WriteByte(nxt)
 	}
-	return i + 1
+	return i + 1, false
+}
+
+var gnuEnvLongOpts = []string{
+	"--argv0", "--block-signal", "--chdir", "--debug", "--default-signal",
+	"--help", "--ignore-environment", "--ignore-signal", "--list-signal-handling",
+	"--null", "--split-string", "--unset", "--version",
+}
+
+func matchGNULongOpt(tok string, opts []string) (canon, val string, hasEq, ok bool) {
+	name := tok
+	if idx := strings.IndexByte(tok, '='); idx >= 0 {
+		name, val, hasEq = tok[:idx], tok[idx+1:], true
+	}
+	if len(name) < 3 || !strings.HasPrefix(name, "--") {
+		return "", "", false, false
+	}
+	matched := ""
+	for _, opt := range opts {
+		if opt == name {
+			return opt, val, hasEq, true
+		}
+		if strings.HasPrefix(opt, name) {
+			if matched != "" {
+				return "", "", false, false
+			}
+			matched = opt
+		}
+	}
+	return matched, val, hasEq, matched != ""
+}
+
+func isGuardEnvAssignToken(tok string) bool {
+	eq := strings.IndexByte(tok, '=')
+	if eq <= 0 {
+		return false
+	}
+	key := strings.TrimSuffix(tok[:eq], "+")
+	return isValidShellIdent(key)
 }
 
 func envSplitStartsWithRedir(raw string, toks []string) bool {
@@ -162,31 +204,43 @@ func envSplitStartsWithRedir(raw string, toks []string) bool {
 	return isRedir
 }
 
-func expandEnvSplitArg(toks []string, tokExp []int) ([]string, []int, bool, bool) {
+func expandEnvSplitArg(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
 	a := toks[0]
-	var raw string
-	var rest []string
-	var rawExp int
-	switch {
-	case (a == "-S" || a == "--split-string") && len(toks) > 1:
-		raw, rest, rawExp = toks[1], toks[2:], expandAt(tokExp, 1)
-	case strings.HasPrefix(a, "--split-string="):
-		raw, rest, rawExp = strings.TrimPrefix(a, "--split-string="), toks[1:], expandAt(tokExp, 0)
-	case strings.HasPrefix(a, "-S") && len(a) > 2:
-		raw, rest, rawExp = a[2:], toks[1:], expandAt(tokExp, 0)
-	default:
-		return nil, nil, false, false
+	if canon, val, hasEq, ok := matchGNULongOpt(a, gnuEnvLongOpts); ok && canon == "--split-string" {
+		return expandEnvLongSplitArg(val, hasEq, toks, tokExp)
 	}
-	return finishEnvSplitExpand(raw, rawExp, toks, tokExp, rest)
+	if a == "-S" && len(toks) > 1 {
+		if relayHasAnyExp(expandAt(tokExp, 0)) {
+			return nil, nil, true, true
+		}
+		return finishEnvSplitExpand(toks[1], expandAt(tokExp, 1), toks, tokExp, toks[2:])
+	}
+	if strings.HasPrefix(a, "-S") && len(a) > 2 {
+		return finishEnvSplitExpand(a[2:], expandAt(tokExp, 0), toks, tokExp, toks[1:])
+	}
+	return nil, nil, false, false
 }
 
-func expandShortSplitCluster(tail string, toks []string, tokExp []int) ([]string, []int, bool, bool) {
+func expandEnvLongSplitArg(val string, hasEq bool, toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	if hasEq {
+		return finishEnvSplitExpand(val, expandAt(tokExp, 0), toks, tokExp, toks[1:])
+	}
+	if len(toks) < 2 || relayHasAnyExp(expandAt(tokExp, 0)) {
+		return nil, nil, true, true
+	}
+	return finishEnvSplitExpand(toks[1], expandAt(tokExp, 1), toks, tokExp, toks[2:])
+}
+
+func expandShortSplitCluster(tail string, toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
 	var raw string
 	var rest []string
-	var rawExp int
+	var rawExp tokenExpandInfo
 	if tail != "" {
 		raw, rest, rawExp = tail, toks[1:], expandAt(tokExp, 0)
 	} else if len(toks) > 1 {
+		if IsRelaySession() && expandAt(tokExp, 0).hasAny() {
+			return nil, nil, true, true
+		}
 		raw, rest, rawExp = toks[1], toks[2:], expandAt(tokExp, 1)
 	} else {
 		return nil, nil, false, false
@@ -194,9 +248,9 @@ func expandShortSplitCluster(tail string, toks []string, tokExp []int) ([]string
 	return finishEnvSplitExpand(raw, rawExp, toks, tokExp, rest)
 }
 
-func finishEnvSplitExpand(raw string, rawExp int, origToks []string, origExp []int, rest []string) ([]string, []int, bool, bool) {
+func finishEnvSplitExpand(raw string, rawExp tokenExpandInfo, origToks []string, origExp []tokenExpandInfo, rest []string) ([]string, []tokenExpandInfo, bool, bool) {
 	subToks, unparsed := tokenizeEnvSplitString(raw)
-	if IsRelaySession() && (unparsed || rawExp >= 0 || checkRelayGitConfigEnv(subToks) != "") {
+	if IsRelaySession() && (unparsed || rawExp.hasAny() || checkRelayGitConfigEnv(subToks) != "") {
 		return nil, nil, true, true
 	}
 	outToks := append(subToks, rest...)
@@ -204,33 +258,40 @@ func finishEnvSplitExpand(raw string, rawExp int, origToks []string, origExp []i
 	return outToks, outExp, true, false
 }
 
-func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []int, stripRedirs bool) ([]string, []int, bool) {
+func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool) {
 	for steps := 0; len(toks) > 0; steps++ {
 		if steps >= maxUnwrapSteps {
 			return toks, tokExp, true
 		}
-		next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
-		if unparsed {
-			return toks, tokExp, true
-		}
-		if skipped {
-			tokExp, toks = tailExpand(tokExp, len(toks), len(next)), next
-			continue
-		}
-		if toks[0] == "--" {
-			rem := toks[1:]
-			return rem, tailExpand(tokExp, len(toks), len(rem)), false
-		}
-		next, nextExp, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks, tokExp)
-		if stepUnparsed {
-			return toks, tokExp, true
-		}
-		if !consumed {
-			return toks, tokExp, false
+		next, nextExp, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		if done || unparsed {
+			return next, nextExp, unparsed
 		}
 		toks, tokExp = next, nextExp
 	}
 	return nil, nil, false
+}
+
+func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool) {
+	next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
+	if unparsed {
+		return toks, tokExp, true, true
+	}
+	if skipped {
+		return next, tailExpand(tokExp, len(toks), len(next)), false, false
+	}
+	if toks[0] == "--" {
+		if relayHasAnyExp(expandAt(tokExp, 0)) {
+			return toks, tokExp, true, true
+		}
+		rem := toks[1:]
+		return rem, tailExpand(tokExp, len(toks), len(rem)), true, false
+	}
+	rem, remExp, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks, tokExp)
+	if stepUnparsed {
+		return toks, tokExp, true, true
+	}
+	return rem, remExp, !consumed, false
 }
 
 func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) {
@@ -241,64 +302,130 @@ func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) 
 	return next, skipped, unparsed
 }
 
-func stepEnvOrExecToken(kind string, toks []string, tokExp []int) ([]string, []int, bool, bool) {
-	a := toks[0]
+func stepEnvOrExecToken(kind string, toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	a, aExp := toks[0], expandAt(tokExp, 0)
 	if kind == "env" {
 		return stepEnvToken(toks, tokExp)
 	}
 	if kind == "exec" {
-		if next, ok := stepExecShortCluster(toks); ok {
-			return next, tailExpand(tokExp, len(toks), len(next)), true, false
-		}
-		if isIgnoredEnvExecFlag(kind, a) {
-			return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
-		}
-		if strings.HasPrefix(a, "-") && a != "-" {
+		return stepExecToken(toks, tokExp, a, aExp)
+	}
+	if isGuardEnvAssignToken(a) {
+		return stepEnvAssignToken(toks, tokExp, a, aExp)
+	}
+	if isIgnoredEnvExecFlag(kind, a) || (kind == "command" && len(a) > 1 && a[0] == '-' && strings.TrimLeft(a[1:], "p") == "") {
+		if IsRelaySession() && aExp.hasAny() {
 			return toks, tokExp, false, true
 		}
-		return toks, tokExp, false, false
-	}
-	if isIgnoredEnvExecFlag(kind, a) {
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
-	}
-	if kind == "command" && len(a) > 1 && a[0] == '-' && strings.TrimLeft(a[1:], "p") == "" {
 		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 	}
 	if strings.HasPrefix(a, "-") && a != "-" {
-		return toks, tokExp, false, true
+		if IsRelaySession() {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 	}
 	return toks, tokExp, false, false
 }
 
-func stepEnvToken(toks []string, tokExp []int) ([]string, []int, bool, bool) {
-	a := toks[0]
+func stepExecToken(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	if isGuardEnvAssignToken(a) {
+		return stepEnvAssignToken(toks, tokExp, a, aExp)
+	}
+	if next, ok, unparsed := stepExecShortCluster(toks, tokExp); ok || unparsed {
+		return next, tailExpand(tokExp, len(toks), len(next)), !unparsed, unparsed
+	}
+	if isIgnoredEnvExecFlag("exec", a) {
+		if IsRelaySession() && aExp.hasAny() {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	}
+	if strings.HasPrefix(a, "-") && a != "-" {
+		if IsRelaySession() {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	}
+	return toks, tokExp, false, false
+}
+
+func stepEnvAssignToken(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	if IsRelaySession() && (hasExpandBeforeByte(a, aExp.firstExp, 0) || aExp.hasUnquoted) {
+		return toks, tokExp, false, true
+	}
+	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+}
+
+func stepEnvToken(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	a, aExp := toks[0], expandAt(tokExp, 0)
+	if isGuardEnvAssignToken(a) {
+		return stepEnvAssignToken(toks, tokExp, a, aExp)
+	}
 	if expanded, expandedExp, ok, unparsed := expandEnvSplitArg(toks, tokExp); ok {
 		return expanded, expandedExp, !unparsed, unparsed
 	}
-	if a == "-S" || a == "--split-string" {
+	if a == "-S" {
 		return toks, tokExp, false, true
 	}
-	if a == "--unset" || a == "--chdir" || a == "--argv0" {
-		if len(toks) > 1 {
-			return toks[2:], tailExpand(tokExp, len(toks), len(toks)-2), true, false
-		}
-		return toks, tokExp, false, true
-	}
-	if next, nextExp, ok, unparsed := stepEnvShortCluster(toks, tokExp); ok {
+	if next, nextExp, ok, unparsed := stepEnvLongOpt(toks, tokExp, a, aExp); ok || unparsed {
 		return next, nextExp, !unparsed, unparsed
 	}
-	if isIgnoredEnvExecFlag("env", a) {
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	if next, nextExp, ok, unparsed := stepEnvShortCluster(toks, tokExp); ok || unparsed {
+		return next, nextExp, !unparsed, unparsed
 	}
 	if strings.HasPrefix(a, "-") {
-		return toks, tokExp, false, true
+		if IsRelaySession() {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 	}
 	return toks, tokExp, false, false
 }
 
-func stepEnvShortCluster(toks []string, tokExp []int) ([]string, []int, bool, bool) {
-	a := toks[0]
+func stepEnvLongOpt(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	canon, _, hasEq, ok := matchGNULongOpt(a, gnuEnvLongOpts)
+	if !ok {
+		return nil, nil, false, false
+	}
+	switch canon {
+	case "--unset", "--chdir", "--argv0":
+		return consumeEnvLongValOpt(toks, tokExp, a, aExp, hasEq)
+	case "--block-signal", "--default-signal", "--ignore-signal":
+		if IsRelaySession() && (hasExpandBeforeByte(a, aExp.firstExp, 0) || aExp.hasUnquoted) {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	default:
+		if hasEq || (IsRelaySession() && aExp.hasAny()) {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	}
+}
+
+func consumeEnvLongValOpt(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo, hasEq bool) ([]string, []tokenExpandInfo, bool, bool) {
+	if hasEq {
+		if IsRelaySession() && (hasExpandBeforeByte(a, aExp.firstExp, 0) || aExp.hasUnquoted) {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
+	}
+	if len(toks) < 2 {
+		return toks, tokExp, false, true
+	}
+	if IsRelaySession() && (aExp.hasAny() || expandAt(tokExp, 1).hasUnquoted) {
+		return toks, tokExp, false, true
+	}
+	return toks[2:], tailExpand(tokExp, len(toks), len(toks)-2), true, false
+}
+
+func stepEnvShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
+	a, aExp := toks[0], expandAt(tokExp, 0)
 	if a == "-" {
+		if IsRelaySession() && aExp.hasAny() {
+			return toks, tokExp, false, true
+		}
 		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 	}
 	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
@@ -310,31 +437,42 @@ func stepEnvShortCluster(toks []string, tokExp []int) ([]string, []int, bool, bo
 		case 'i', '0', 'v':
 			continue
 		case 'u', 'C', 'a':
-			rem, ok := consumeShortFlagArg(cl[j+1:], toks)
-			return rem, tailExpand(tokExp, len(toks), len(rem)), ok, false
+			return consumeShortFlagArgChecked(cl[j+1:], j+1, toks, tokExp, aExp)
 		case 'S':
+			if IsRelaySession() && aExp.hasAny() && aExp.firstExp <= j+1 {
+				return toks, tokExp, false, true
+			}
 			return expandShortSplitCluster(cl[j+1:], toks, tokExp)
 		default:
 			return nil, nil, false, false
 		}
 	}
+	if IsRelaySession() && aExp.hasAny() {
+		return toks, tokExp, false, true
+	}
 	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 }
 
-func consumeShortFlagArg(tail string, toks []string) ([]string, bool) {
+func consumeShortFlagArgChecked(tail string, flagEnd int, toks []string, tokExp []tokenExpandInfo, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
 	if tail != "" {
-		return toks[1:], true
+		if IsRelaySession() && (aExp.hasUnquoted || (aExp.hasAny() && aExp.firstExp <= flagEnd)) {
+			return toks, tokExp, false, true
+		}
+		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 	}
-	if len(toks) > 1 {
-		return toks[2:], true
+	if len(toks) < 2 {
+		return toks, tokExp, false, true
 	}
-	return nil, false
+	if IsRelaySession() && (aExp.hasAny() || expandAt(tokExp, 1).hasUnquoted) {
+		return toks, tokExp, false, true
+	}
+	return toks[2:], tailExpand(tokExp, len(toks), len(toks)-2), true, false
 }
 
-func stepExecShortCluster(toks []string) ([]string, bool) {
-	a := toks[0]
+func stepExecShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, bool, bool) {
+	a, aExp := toks[0], expandAt(tokExp, 0)
 	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
-		return nil, false
+		return nil, false, false
 	}
 	cl := a[1:]
 	for j := 0; j < len(cl); j++ {
@@ -342,10 +480,14 @@ func stepExecShortCluster(toks []string) ([]string, bool) {
 		case 'c', 'l':
 			continue
 		case 'a':
-			return consumeShortFlagArg(cl[j+1:], toks)
+			rem, _, ok, unparsed := consumeShortFlagArgChecked(cl[j+1:], j+1, toks, tokExp, aExp)
+			return rem, ok, unparsed
 		default:
-			return nil, false
+			return nil, false, false
 		}
 	}
-	return toks[1:], true
+	if IsRelaySession() && aExp.hasAny() {
+		return toks, false, true
+	}
+	return toks[1:], true, false
 }

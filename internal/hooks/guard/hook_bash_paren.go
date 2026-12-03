@@ -24,6 +24,7 @@ const (
 
 type parenScanner struct {
 	frames      []parenFrameKind
+	nestDepth   int
 	q           byte
 	prevLogical byte
 	cmdPos      bool
@@ -45,10 +46,17 @@ func (sc *parenScanner) inArith() bool {
 }
 
 func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
-	sc := parenScanner{frames: []parenFrameKind{parenFrameSubshell}, cmdPos: true}
+	return scanBalancedParenAtomDepth(cmd, pos, 0)
+}
+
+func scanBalancedParenAtomDepth(cmd string, pos, depth int) (int, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), true
+	}
+	sc := parenScanner{frames: []parenFrameKind{parenFrameSubshell}, nestDepth: depth, cmdPos: true}
 	for i := pos; i < len(cmd); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q)
+			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q, sc.nestDepth+1)
 			sc.unparsed = sc.unparsed || u
 			i, sc.q = next, nextQ
 			if sc.q == 0 {
@@ -161,7 +169,7 @@ func (sc *parenScanner) stepNewline(cmd string, i int) int {
 }
 
 func (sc *parenScanner) stepHash(cmd string, i int) int {
-	if isShellCommentBoundary(sc.prevLogical) {
+	if !sc.inArith() && isShellCommentBoundary(sc.prevLogical) {
 		sc.prevLogical = 1
 		return readledger.SkipLineComment(cmd, i)
 	}
@@ -192,7 +200,7 @@ func (sc *parenScanner) stepOpenParen(cmd string, i int) int {
 		return i
 	}
 	if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
-		if end, _, isArith, u := scanArithParenAtom(cmd, j+1); isArith {
+		if end, _, isArith, u := scanArithParenAtomDepth(cmd, j+1, sc.nestDepth+1); isArith {
 			sc.unparsed = sc.unparsed || u
 			sc.cmdPos, sc.prevLogical = false, ')'
 			sc.markWordSeen()
@@ -213,7 +221,9 @@ func (sc *parenScanner) stepOpenParen(cmd string, i int) int {
 func (sc *parenScanner) stepDefaultByte(cmd string, i int, c byte) int {
 	if c == '[' {
 		if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 {
-			if closeIdx, ok := scanShellBracketExpr(cmd, i+1); ok {
+			closeIdx, ok, u := scanShellBracketExpr(cmd, i+1, sc.nestDepth+1)
+			sc.unparsed = sc.unparsed || u
+			if ok {
 				sc.prevLogical = 1
 				sc.markWordSeen()
 				return closeIdx
@@ -240,7 +250,7 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 		return j
 	}
 	if c == '$' && j < len(cmd) && cmd[j] == '{' {
-		end, _, u := scanGuardUnquotedBraceParam(cmd, j+1, 0, nil)
+		end, _, u := scanGuardUnquotedBraceParam(cmd, j+1, sc.nestDepth+1, nil)
 		sc.unparsed = sc.unparsed || u
 		sc.prevLogical = 1
 		sc.markWordSeen()
@@ -256,7 +266,7 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 	if j < len(cmd) && cmd[j] == '(' {
 		sc.markWordSeen()
 		if c == '$' {
-			end, u := scanDollarParenAtom(cmd, j+1)
+			end, u := scanDollarParenAtomDepth(cmd, j+1, sc.nestDepth+1)
 			sc.unparsed = sc.unparsed || u
 			sc.cmdPos, sc.prevLogical = false, 1
 			return end - 1

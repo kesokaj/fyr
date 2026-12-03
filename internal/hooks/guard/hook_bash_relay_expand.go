@@ -6,19 +6,34 @@ import (
 	"github.com/kesokaj/fyr/internal/readledger"
 )
 
+type tokenExpandInfo struct {
+	firstExp    int
+	hasUnquoted bool
+}
+
+func noExpand() tokenExpandInfo {
+	return tokenExpandInfo{firstExp: -1}
+}
+
+func (e tokenExpandInfo) hasAny() bool {
+	return e.firstExp >= 0
+}
+
 type wordExpandScanner struct {
-	offsets  []int
-	curLen   int
-	firstExp int
-	inTok    bool
-	q        byte
+	offsets     []tokenExpandInfo
+	curLen      int
+	firstExp    int
+	hasUnquoted bool
+	inTok       bool
+	q           byte
 }
 
 // scanTokenExpandOffsets scans a redirection-stripped shell segment in lockstep
 // with readledger.TokenizeShellSegment and returns, for each token, the decoded
-// byte offset of its first unescaped live shell expansion ($var/${...}/$(...)/`...`),
-// or -1 when the token contains no outer-shell expansion.
-func scanTokenExpandOffsets(seg string) []int {
+// byte offset of its first unescaped live shell expansion ($var/${...}/$(...)/`...`)
+// and whether any live expansion occurs outside double quotes (subject to IFS
+// word splitting).
+func scanTokenExpandOffsets(seg string) []tokenExpandInfo {
 	sc := wordExpandScanner{firstExp: -1}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
@@ -31,9 +46,12 @@ func scanTokenExpandOffsets(seg string) []int {
 	return sc.offsets
 }
 
-func (sc *wordExpandScanner) markExpand() {
+func (sc *wordExpandScanner) markExpand(unquoted bool) {
 	if sc.firstExp < 0 {
 		sc.firstExp = sc.curLen
+	}
+	if unquoted {
+		sc.hasUnquoted = true
 	}
 }
 
@@ -41,8 +59,8 @@ func (sc *wordExpandScanner) flush() {
 	if !sc.inTok {
 		return
 	}
-	sc.offsets = append(sc.offsets, sc.firstExp)
-	sc.curLen, sc.firstExp, sc.inTok = 0, -1, false
+	sc.offsets = append(sc.offsets, tokenExpandInfo{firstExp: sc.firstExp, hasUnquoted: sc.hasUnquoted})
+	sc.curLen, sc.firstExp, sc.hasUnquoted, sc.inTok = 0, -1, false, false
 }
 
 func (sc *wordExpandScanner) stepQuoted(seg string, i int) int {
@@ -53,7 +71,7 @@ func (sc *wordExpandScanner) stepQuoted(seg string, i int) int {
 		}
 	}
 	if sc.q == '"' && ch == '`' {
-		sc.markExpand()
+		sc.markExpand(false)
 		sc.curLen++
 		return i
 	}
@@ -81,13 +99,13 @@ func (sc *wordExpandScanner) stepDQDollar(seg string, i int) (int, bool) {
 		return i, false
 	}
 	if seg[j] == '{' {
-		sc.markExpand()
+		sc.markExpand(false)
 		end, _, _ := readledger.ScanDoubleQuotedBraceParam(seg, j+1)
 		sc.curLen += end - i
 		return end - 1, true
 	}
 	if isLiveShellDollarStart(seg[j], true) {
-		sc.markExpand()
+		sc.markExpand(false)
 	}
 	return i, false
 }
@@ -116,7 +134,7 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 		return i
 	case ch == '`':
 		sc.inTok = true
-		sc.markExpand()
+		sc.markExpand(true)
 		sc.curLen++
 		return i
 	case ch == '\\':
@@ -139,13 +157,13 @@ func (sc *wordExpandScanner) stepUnquotedDollar(seg string, i int) int {
 			return j
 		}
 		if seg[j] == '{' {
-			sc.markExpand()
+			sc.markExpand(true)
 			end, _, _ := readledger.ScanUnquotedBraceParam(seg, j+1)
 			sc.curLen += end - i
 			return end - 1
 		}
 		if isLiveShellDollarStart(seg[j], false) {
-			sc.markExpand()
+			sc.markExpand(true)
 		}
 	}
 	sc.curLen++
@@ -174,33 +192,33 @@ func isLiveShellDollarStart(c byte, inDoubleQuote bool) bool {
 	return strings.ContainsRune("_{(@*#?-$!", rune(c))
 }
 
-func expandAt(tokExp []int, idx int) int {
+func expandAt(tokExp []tokenExpandInfo, idx int) tokenExpandInfo {
 	if idx < 0 || idx >= len(tokExp) {
-		return -1
+		return noExpand()
 	}
 	return tokExp[idx]
 }
 
-func tailExpand(exp []int, origLen, newLen int) []int {
+func tailExpand(exp []tokenExpandInfo, origLen, newLen int) []tokenExpandInfo {
 	if len(exp) != origLen || newLen <= 0 || newLen > origLen {
 		return nil
 	}
 	return exp[origLen-newLen:]
 }
 
-func alignExpandedToks(prefixLen int, origToks []string, origExp []int, rest []string) []int {
+func alignExpandedToks(prefixLen int, origToks []string, origExp []tokenExpandInfo, rest []string) []tokenExpandInfo {
 	if len(origExp) != len(origToks) {
 		return nil
 	}
-	out := make([]int, prefixLen+len(rest))
+	out := make([]tokenExpandInfo, prefixLen+len(rest))
 	for i := 0; i < prefixLen; i++ {
-		out[i] = -1
+		out[i] = noExpand()
 	}
 	if tail := tailExpand(origExp, len(origToks), len(rest)); len(tail) == len(rest) {
 		copy(out[prefixLen:], tail)
 	} else {
 		for i := prefixLen; i < len(out); i++ {
-			out[i] = -1
+			out[i] = noExpand()
 		}
 	}
 	return out
@@ -217,11 +235,27 @@ func hasExpandBeforeByte(tok string, expOffset, prefixLen int) bool {
 	return expOffset < prefixLen+eq
 }
 
-func hasAnyExpand(tokExp []int) bool {
-	for _, off := range tokExp {
-		if off >= 0 {
+func hasAnyExpand(tokExp []tokenExpandInfo) bool {
+	for _, info := range tokExp {
+		if info.hasAny() {
 			return true
 		}
 	}
 	return false
+}
+
+func relayHasAnyExp(e tokenExpandInfo) bool {
+	return IsRelaySession() && e.hasAny()
+}
+
+func relayHasEqFlagExp(tok string, e tokenExpandInfo) bool {
+	return IsRelaySession() && (hasExpandBeforeByte(tok, e.firstExp, 0) || e.hasUnquoted)
+}
+
+func relayHasValFlagExp(flagExp, valExp tokenExpandInfo) bool {
+	return IsRelaySession() && (flagExp.hasAny() || valExp.hasUnquoted)
+}
+
+func relayHasAttachedShortExp(flagEnd int, e tokenExpandInfo) bool {
+	return IsRelaySession() && (e.hasUnquoted || (e.hasAny() && e.firstExp <= flagEnd))
 }

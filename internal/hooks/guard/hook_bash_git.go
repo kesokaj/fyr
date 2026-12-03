@@ -33,22 +33,28 @@ func effectiveChainSep(inheritedSep, listSep string) string {
 	return ""
 }
 
-func checkSegmentGuards(cmdTok string, rest []string, restExp []int, chainSep string) string {
-	if reason := checkRelayBashGuard(cmdTok, rest, restExp); reason != "" {
+func checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo, chainSep string, stripRedirs bool) string {
+	if reason := checkRelayBashGuard(cmdTok, rest, restExp, stripRedirs); reason != "" {
 		return reason
 	}
-	if reason := checkInteractiveSegment(cmdTok, rest); reason != "" {
+	if reason := checkInteractiveSegment(cmdTok, rest, stripRedirs); reason != "" {
 		return reason
 	}
-	return checkGitSafetySegment(cmdTok, rest, chainSep)
+	return checkGitSafetySegment(cmdTok, rest, chainSep, stripRedirs)
 }
 
 func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int, chainSep string) (string, bool, bool) {
 	rawSeg := segText
-	if rawRest, ok := stripRawCaseArmHeader(segText); ok {
+	rawRest, armOK, armUnparsed := stripRawCaseArmHeader(segText)
+	if armUnparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] unparsed case arm header denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false, false
+		}
+	}
+	if armOK {
 		rawSeg = rawRest
 	}
-	toks, tokExp, hasStdinRedir, redirUnparsed := tokenizeSegmentForGuardWithExp(rawSeg)
+	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs := tokenizeSegmentForGuardWithExp(rawSeg)
 	if redirUnparsed {
 		if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
@@ -56,10 +62,11 @@ func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int
 		if len(toks) == 0 {
 			toks = TokenizeShellSegment(rawSeg)
 			tokExp = nil
+			stripRedirs = true
 		}
 	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt := inspectShellTokens(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, depth, chainSep)
+	reason, segPrompt := inspectShellTokens(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep)
 	if reason != "" {
 		return reason, false, segExported
 	}
@@ -91,11 +98,11 @@ func inspectChainedSubshells(segText string, depth int, chainSep string) string 
 	return ""
 }
 
-func checkGitSafetySegment(cmd string, args []string, chainSep string) string {
+func checkGitSafetySegment(cmd string, args []string, chainSep string, stripRedirs bool) string {
 	if cmd != "git" {
 		return ""
 	}
-	sub, subArgs := skipGitGlobalFlags(args, false)
+	sub, subArgs := skipGitGlobalFlags(args, stripRedirs)
 	switch sub {
 	case "add", "stage":
 		return checkBroadGitAdd(subArgs)

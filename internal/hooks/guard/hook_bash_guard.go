@@ -43,8 +43,8 @@ func InspectBashCommandTree(cmd string) (string, bool) {
 	return inspectBashCommandTreeDepth(cmd, 0, "")
 }
 
-func needsGitPromptGuard(rest []string) bool {
-	sub, _ := skipGitGlobalFlags(rest, false)
+func needsGitPromptGuard(rest []string, stripRedirs bool) bool {
+	sub, _ := skipGitGlobalFlags(rest, stripRedirs)
 	return slices.Contains([]string{"fetch", "pull", "push", "clone", "submodule", "ls-remote"}, sub)
 }
 
@@ -84,8 +84,8 @@ func hasLeadingEnvAssign(toks []string, name string) bool {
 
 // UnwrapSegmentCommand strips leading env assignments, control keywords, and transparent wrapper commands.
 func UnwrapSegmentCommand(toks []string) (string, []string) {
-	cmd, _, rest, _, _ := unwrapSegmentCommandOpts(toks, nil, "", true)
-	return cmd, rest
+	ur := unwrapSegmentCommandOpts(toks, nil, "", true)
+	return ur.cmd, ur.rest
 }
 
 // UnwrapEnvOrExec strips flags from env, exec, command, or time wrappers.
@@ -95,7 +95,7 @@ func UnwrapEnvOrExec(kind string, toks []string) []string {
 }
 
 func isIgnoredEnvExecFlag(kind, a string) bool {
-	if readledger.IsEnvAssignToken(a) {
+	if isGuardEnvAssignToken(a) {
 		return true
 	}
 	switch kind {
@@ -112,7 +112,7 @@ func isIgnoredEnvExecFlag(kind, a string) bool {
 	}
 }
 
-func checkInteractiveSegment(cmd string, args []string) string {
+func checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string {
 	switch cmd {
 	case "vim", "nvim", "vi", "nano", "less", "more":
 		return "[INTERACTIVE_STDIN] interactive editor/pager " + cmd + " blocks on stdin; use non-interactive read/edit tools"
@@ -127,13 +127,13 @@ func checkInteractiveSegment(cmd string, args []string) string {
 	case "ssh":
 		return checkInteractiveSSH(args)
 	case "git":
-		return checkInteractiveGitSegment(args)
+		return checkInteractiveGitSegment(args, stripRedirs)
 	}
 	return ""
 }
 
-func checkInteractiveGitSegment(args []string) string {
-	switch sub, subArgs := skipGitGlobalFlags(args, false); sub {
+func checkInteractiveGitSegment(args []string, stripRedirs bool) string {
+	switch sub, subArgs := skipGitGlobalFlags(args, stripRedirs); sub {
 	case "commit":
 		if !hasNonInteractiveCommitFlag(subArgs) {
 			return "[INTERACTIVE_STDIN] git commit without -m/-F/--file/--message/--reuse-message/-C/--reedit-message/-c/--no-edit opens an editor"
@@ -329,7 +329,6 @@ func scanGitShortCluster(cluster, shorts, valShorts, optShorts string) (bool, bo
 }
 
 func hasNonInteractiveSudoFlag(args []string) bool {
-	valLong := []string{"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type"}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch {
@@ -337,7 +336,7 @@ func hasNonInteractiveSudoFlag(args []string) bool {
 			return false
 		case a == "-n" || a == "--non-interactive":
 			return true
-		case slices.Contains(valLong, a):
+		case slices.Contains(sudoValLongFlags, a):
 			i++
 		case strings.HasPrefix(a, "--"):
 		default:

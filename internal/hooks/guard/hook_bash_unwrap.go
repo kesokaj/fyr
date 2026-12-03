@@ -3,16 +3,24 @@ package guard
 import (
 	"path/filepath"
 	"strings"
-
-	"github.com/kesokaj/fyr/internal/readledger"
 )
 
 const maxUnwrapSteps = 64
 
+type unwrapResult struct {
+	cmd         string
+	cmdExp      tokenExpandInfo
+	rest        []string
+	restExp     []tokenExpandInfo
+	stripRedirs bool
+	unparsed    bool
+}
+
 type unwrapState struct {
-	toks   []string
-	tokExp []int
-	rawSeg string
+	toks        []string
+	tokExp      []tokenExpandInfo
+	rawSeg      string
+	stripRedirs bool
 }
 
 func (st *unwrapState) shiftBy(n int) {
@@ -33,48 +41,84 @@ func (st *unwrapState) shiftToTail(rem []string) {
 	st.toks = rem
 }
 
-func unwrapSegmentCommandOpts(toks []string, tokExp []int, rawSeg string, stripRedirs bool) (string, int, []string, []int, bool) {
-	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg}
+func unwrapSegmentCommandOpts(toks []string, tokExp []tokenExpandInfo, rawSeg string, stripRedirs bool) unwrapResult {
+	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, stripRedirs: stripRedirs}
 	for steps := 0; len(st.toks) > 0 && steps < maxUnwrapSteps; steps++ {
-		cmd, cmdExp, done, unparsed := st.stepOnce(stripRedirs)
+		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if unparsed {
-			return "", -1, nil, nil, true
+			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
 		}
 		if done {
-			return cmd, cmdExp, st.toks, st.tokExp, false
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, stripRedirs: st.stripRedirs}
 		}
 	}
-	return "", -1, nil, nil, len(st.toks) > 0
+	return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
 }
 
-func (st *unwrapState) stepOnce(stripRedirs bool) (string, int, bool, bool) {
-	if stripRedirs {
+func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
+	if st.stripRedirs {
 		if next, skipped, _, unparsed := skipLeadingRedirectToken(st.toks); skipped || unparsed {
 			if unparsed {
-				return "", -1, false, true
+				return "", noExpand(), false, true
 			}
 			st.shiftToTail(next)
-			return "", -1, false, false
+			return "", noExpand(), false, false
 		}
 	}
 	rawFirst := st.toks[0]
 	t := strings.TrimLeft(rawFirst, "({")
-	if t == "" || readledger.IsEnvAssignToken(t) || t == "export" {
+	if t == "export" {
+		return st.consumeExportBuiltin()
+	}
+	if t == "" || isGuardEnvAssignToken(t) {
 		st.shiftBy(1)
-		return "", -1, false, false
+		return "", noExpand(), false, false
 	}
 	if len(st.toks) == 1 && isCompoundCloseToken(t) {
 		st.toks, st.tokExp = nil, nil
-		return "", -1, true, false
+		return "", noExpand(), true, false
 	}
-	if handled, unparsed := st.stepCompoundOrKeywordPrefix(rawFirst, t, stripRedirs); handled || unparsed {
-		return "", -1, false, unparsed
+	if handled, unparsed := st.stepCompoundOrKeywordPrefix(rawFirst, t); handled || unparsed {
+		return "", noExpand(), false, unparsed
 	}
-	return st.stepWrapperOrCommand(filepath.Base(t), expandAt(st.tokExp, 0), stripRedirs)
+	return st.stepWrapperOrCommand(filepath.Base(t), expandAt(st.tokExp, 0))
 }
 
-func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp int, stripRedirs bool) (string, int, bool, bool) {
-	if IsRelaySession() && cmdExp >= 0 {
+func (st *unwrapState) consumeExportBuiltin() (string, tokenExpandInfo, bool, bool) {
+	if IsRelaySession() {
+		if expandAt(st.tokExp, 0).hasAny() || hasUnsafeRelayExportArg(st.toks[1:], tailExpand(st.tokExp, len(st.toks), len(st.toks)-1)) {
+			return "", noExpand(), false, true
+		}
+	}
+	st.toks, st.tokExp = nil, nil
+	return "", noExpand(), true, false
+}
+
+func hasUnsafeRelayExportArg(args []string, argsExp []tokenExpandInfo) bool {
+	pastDash := false
+	for i, a := range args {
+		aExp := expandAt(argsExp, i)
+		if !pastDash && strings.HasPrefix(a, "-") {
+			if aExp.hasAny() {
+				return true
+			}
+			if a == "--" {
+				pastDash = true
+			}
+			continue
+		}
+		if checkRelayGitConfigAssign(a) != "" {
+			return true
+		}
+		if hasExpandBeforeByte(a, aExp.firstExp, 0) || aExp.hasUnquoted {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo) (string, tokenExpandInfo, bool, bool) {
+	if IsRelaySession() && cmdExp.hasAny() {
 		st.shiftBy(1)
 		return base, cmdExp, true, false
 	}
@@ -85,13 +129,13 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp int, stripRedirs
 		return base, cmdExp, true, false
 	}
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
-		rem, remExp, unparsed := unwrapEnvOrExecDetailed(base, rest, restExp, stripRedirs)
+		rem, remExp, unparsed := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
 		st.toks, st.tokExp = rem, remExp
-		return "", -1, false, unparsed
+		return "", noExpand(), false, unparsed
 	}
-	if rem, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, stripRedirs); ok || unparsed {
-		st.shiftToTail(rem)
-		return "", -1, false, unparsed
+	if rem, remExp, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, restExp, st.stripRedirs); ok || unparsed {
+		st.toks, st.tokExp = rem, remExp
+		return "", noExpand(), false, unparsed
 	}
 	st.shiftBy(1)
 	return base, cmdExp, true, false
@@ -110,7 +154,7 @@ func isLeadingCommandKeyword(t string) bool {
 	}
 }
 
-func (st *unwrapState) stepCompoundOrKeywordPrefix(rawFirst, t string, stripRedirs bool) (bool, bool) {
+func (st *unwrapState) stepCompoundOrKeywordPrefix(rawFirst, t string) (bool, bool) {
 	if handled, unparsed := st.stepLeadingKeywordOrConstruct(t); handled || unparsed {
 		return handled, unparsed
 	}
@@ -120,7 +164,7 @@ func (st *unwrapState) stepCompoundOrKeywordPrefix(rawFirst, t string, stripRedi
 		}
 		return ok, unparsed
 	}
-	rem, ok, unparsed := stepCaseArmClosingToken(rawFirst, st.toks, stripRedirs)
+	rem, ok, unparsed := stepCaseArmClosingToken(rawFirst, st.toks, st.stripRedirs)
 	if ok && !unparsed {
 		st.shiftToTail(rem)
 	}
@@ -133,9 +177,9 @@ func (st *unwrapState) applyFuncHeaderShift(rem []string) {
 		return
 	}
 	if len(rem) == len(st.toks) && len(st.tokExp) == len(st.toks) && len(rem) > 0 {
-		nextExp := append([]int(nil), st.tokExp...)
-		if nextExp[0] >= 0 {
-			nextExp[0] = 0
+		nextExp := append([]tokenExpandInfo(nil), st.tokExp...)
+		if nextExp[0].hasAny() {
+			nextExp[0].firstExp = 0
 		}
 		st.tokExp = nextExp
 	} else {
@@ -150,7 +194,7 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		st.shiftBy(1)
 		return true, false
 	case t == "builtin":
-		rem, unparsed := unwrapGuardBuiltinTokens(st.toks[1:])
+		rem, unparsed := unwrapGuardBuiltinTokens(st.toks[1:], tailExpand(st.tokExp, len(st.toks), len(st.toks)-1))
 		if !unparsed {
 			st.shiftToTail(rem)
 		}
@@ -162,9 +206,10 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		}
 		return true, unparsed
 	case t == "case":
-		rem, remExp, nextRaw, unparsed := unwrapCaseHeaderTokens(st.toks[1:], st.rawSeg)
+		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokens(st.toks[1:], st.rawSeg)
 		if !unparsed {
 			st.toks, st.tokExp, st.rawSeg = rem, remExp, nextRaw
+			st.stripRedirs = st.stripRedirs || caseStrip
 		}
 		return true, unparsed
 	default:
@@ -209,15 +254,21 @@ func skipAllLeadingRedirects(rem []string) ([]string, bool) {
 	return rem, false
 }
 
-func unwrapGuardBuiltinTokens(rest []string) ([]string, bool) {
+func unwrapGuardBuiltinTokens(rest []string, restExp []tokenExpandInfo) ([]string, bool) {
 	if len(rest) == 0 {
 		return nil, false
 	}
 	if rest[0] == "--" {
+		if IsRelaySession() && expandAt(restExp, 0).hasAny() {
+			return rest, true
+		}
 		return rest[1:], false
 	}
 	if strings.HasPrefix(rest[0], "-") && rest[0] != "-" {
-		return rest, true
+		if IsRelaySession() {
+			return rest, true
+		}
+		return rest[1:], false
 	}
 	return rest, false
 }

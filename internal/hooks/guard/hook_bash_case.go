@@ -7,36 +7,49 @@ import (
 	"github.com/kesokaj/fyr/internal/readledger"
 )
 
-func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, []int, string, bool) {
+func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, []tokenExpandInfo, string, bool, bool) {
 	if rawSeg != "" {
-		if body, ok, unparsed := unwrapRawCaseHeader(rawSeg); ok {
-			if unparsed {
-				return nil, nil, "", true
-			}
-			if body == "" {
-				return nil, nil, "", false
-			}
-			rem, remExp, _, rUnparsed := tokenizeSegmentForGuardWithExp(body)
-			return rem, remExp, body, rUnparsed
+		if rem, remExp, body, unparsed, usedFallback, handled := unwrapRawCaseHeaderTokens(rawSeg); handled {
+			return rem, remExp, body, unparsed, usedFallback
 		}
 	}
+	rem, unparsed := unwrapTokenizedCaseHeader(rest)
+	return rem, nil, "", unparsed, false
+}
+
+func unwrapRawCaseHeaderTokens(rawSeg string) ([]string, []tokenExpandInfo, string, bool, bool, bool) {
+	body, ok, unparsed := unwrapRawCaseHeader(rawSeg)
+	if !ok {
+		return nil, nil, "", false, false, false
+	}
+	if unparsed && (IsRelaySession() || body == "") {
+		return nil, nil, "", true, false, true
+	}
+	if body == "" {
+		return nil, nil, "", false, false, true
+	}
+	rem, remExp, _, rUnparsed, usedFallback := tokenizeSegmentForGuardWithExp(body)
+	return rem, remExp, body, unparsed || (rUnparsed && IsRelaySession()), usedFallback, true
+}
+
+func unwrapTokenizedCaseHeader(rest []string) ([]string, bool) {
 	if len(rest) < 2 {
-		return nil, nil, "", true
+		return nil, true
 	}
 	inRel := slices.Index(rest[1:], "in")
 	if inRel < 0 {
-		return nil, nil, "", true
+		return nil, true
 	}
 	afterIn := rest[inRel+2:]
 	if len(afterIn) == 0 {
-		return nil, nil, "", false
+		return nil, false
 	}
 	for j, tok := range afterIn {
 		if idx := strings.IndexByte(tok, ')'); idx >= 0 {
-			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), nil, "", false
+			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), false
 		}
 	}
-	return nil, nil, "", true
+	return nil, true
 }
 
 func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
@@ -59,17 +72,17 @@ func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
 	if afterIn >= len(rawSeg) {
 		return "", true, false
 	}
-	patEnd, ok := scanCaseArmPatternEnd(rawSeg, afterIn, true)
+	patEnd, ok, patUnparsed := scanCaseArmPatternEnd(rawSeg, afterIn, true)
 	if !ok {
 		return "", true, true
 	}
-	return strings.TrimSpace(rawSeg[patEnd+1:]), true, false
+	return strings.TrimSpace(rawSeg[patEnd+1:]), true, patUnparsed
 }
 
 func findRawCaseKeywordPos(rawSeg string) (int, bool) {
 	for i, q := 0, byte(0); i < len(rawSeg); i++ {
 		if q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(rawSeg, i, q)
+			next, nextQ, u := advanceShellQuoteWithSub(rawSeg, i, q, 0)
 			if u {
 				return -1, true
 			}
@@ -155,29 +168,34 @@ func hasRawInKeywordAt(rawSeg string, i int) bool {
 	return strings.ContainsRune(" \t\n(", rune(rawSeg[i+2]))
 }
 
-func stripRawCaseArmHeader(segText string) (string, bool) {
+func stripRawCaseArmHeader(segText string) (string, bool, bool) {
 	i := skipGuardHorizSpace(segText, 0)
 	if i >= len(segText) {
-		return "", false
+		return "", false, false
+	}
+	if hasRawInKeywordAt(segText, i) {
+		if next := skipGuardHorizSpace(segText, i+2); next < len(segText) {
+			i = next
+		}
 	}
 	hasOpen := segText[i] == '('
 	if hasOpen {
 		i = skipGuardHorizSpace(segText, i+1)
 	}
-	patEnd, ok := scanCaseArmPatternEnd(segText, i, false)
+	patEnd, ok, patUnparsed := scanCaseArmPatternEnd(segText, i, false)
 	if !ok {
-		return "", false
+		return "", false, patUnparsed
 	}
 	rest := strings.TrimSpace(segText[patEnd+1:])
 	if rest == "" {
-		return "", false
+		return "", false, patUnparsed
 	}
 	if hasOpen {
 		if toks, _, unparsed := tokenizeSegmentForGuard(rest); !unparsed && len(toks) == 0 {
-			return "", false
+			return "", false, patUnparsed
 		}
 	}
-	return rest, true
+	return rest, true, patUnparsed
 }
 
 type caseArmScanner struct {
@@ -187,30 +205,29 @@ type caseArmScanner struct {
 	hasLeadingOpen bool
 	extDepth       int
 	prevExtPrefix  bool
+	unparsed       bool
 }
 
 func isExtglobPrefixByte(c byte) bool {
 	return c == '@' || c == '*' || c == '+' || c == '?' || c == '!'
 }
 
-func scanCaseArmPatternEnd(s string, start int, allowSpaces bool) (int, bool) {
+func scanCaseArmPatternEnd(s string, start int, allowSpaces bool) (int, bool, bool) {
 	sc := caseArmScanner{allowSpaces: allowSpaces}
 	for i := start; i < len(s); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(s, i, sc.q)
-			if u {
-				return 0, false
-			}
+			next, nextQ, u := advanceShellQuoteWithSub(s, i, sc.q, 0)
+			sc.unparsed = sc.unparsed || u
 			i, sc.q, sc.prevExtPrefix = next, nextQ, false
 			continue
 		}
 		resIdx, done, ok := sc.stepByte(s, i)
 		if done {
-			return resIdx, ok
+			return resIdx, ok, sc.unparsed
 		}
 		i = resIdx
 	}
-	return 0, false
+	return 0, false, sc.unparsed || sc.q != 0
 }
 
 func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
@@ -221,14 +238,16 @@ func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
 		return sc.stepSigil(s, i, ch)
 	case '`':
 		end, u := scanBacktickAtomChecked(s, i+1)
-		sc.sawChar, sc.prevExtPrefix = true, false
-		return end - 1, u, false
+		sc.sawChar, sc.prevExtPrefix, sc.unparsed = true, false, sc.unparsed || u
+		return end - 1, false, false
 	case '\'', '"':
 		sc.q, sc.sawChar, sc.prevExtPrefix = ch, true, false
 		return i, false, false
 	case '[':
 		sc.sawChar, sc.prevExtPrefix = true, false
-		if closeIdx, ok := scanShellBracketExpr(s, i+1); ok {
+		closeIdx, ok, u := scanShellBracketExpr(s, i+1, 0)
+		sc.unparsed = sc.unparsed || u
+		if ok {
 			return closeIdx, false, false
 		}
 		return i, false, false
@@ -287,7 +306,8 @@ func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) 
 	}
 	if ch == '$' && j < len(s) && s[j] == '{' {
 		end, _, u := scanGuardUnquotedBraceParam(s, j+1, 0, nil)
-		return end - 1, u, false
+		sc.unparsed = sc.unparsed || u
+		return end - 1, false, false
 	}
 	if j < len(s) && s[j] == '(' {
 		var end int
@@ -297,7 +317,8 @@ func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) 
 		} else {
 			end, u = scanBalancedParenAtom(s, j+1)
 		}
-		return end - 1, u, false
+		sc.unparsed = sc.unparsed || u
+		return end - 1, false, false
 	}
 	return i, false, false
 }
@@ -328,32 +349,82 @@ func skipGuardHorizSpace(s string, pos int) int {
 }
 
 // scanShellBracketExpr scans a glob bracket expression [...] starting right
-// after '['. It honors leading '!'/'^', leading literal ']', backslash escapes,
-// and POSIX classes ([:...:], [=...=], [....]). Returns (closeIdx, true) on
-// match, or (0, false) if unclosed so callers fall back to literal '['.
-func scanShellBracketExpr(s string, start int) (int, bool) {
-	pos := start
+// after '['. It honors leading '!'/'^', leading literal ']', shell quotes
+// ('...', "...", $'...'), embedded expansions, backslash escapes, and POSIX
+// classes ([:...:], [=...=], [....]). Returns (closeIdx, closed, unparsed).
+func scanShellBracketExpr(s string, start, depth int) (int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return 0, false, true
+	}
+	pos, q, unparsed := skipBracketLeadingSpecial(s, start), byte(0), false
+	for pos < len(s) {
+		if q != 0 {
+			next, nextQ, u := advanceShellQuoteWithSub(s, pos, q, depth+1)
+			unparsed, pos, q = unparsed || u, next+1, nextQ
+			continue
+		}
+		next, nextQ, u, closed, stop := stepShellBracketByte(s, pos, depth)
+		unparsed = unparsed || u
+		if closed {
+			return next, true, unparsed
+		}
+		if stop {
+			return 0, false, unparsed
+		}
+		pos, q = next, nextQ
+	}
+	return 0, false, unparsed || q != 0
+}
+
+func skipBracketLeadingSpecial(s string, pos int) int {
 	if pos < len(s) && (s[pos] == '!' || s[pos] == '^') {
 		pos++
 	}
 	if pos < len(s) && s[pos] == ']' {
 		pos++
 	}
-	for pos < len(s) {
-		switch s[pos] {
-		case '\n':
-			return 0, false
-		case '\\':
-			pos = stepShellBracketBackslash(s, pos)
-		case '[':
-			pos = stepShellBracketPOSIXClass(s, pos)
-		case ']':
-			return pos, true
-		default:
-			pos++
-		}
+	return pos
+}
+
+func stepShellBracketByte(s string, pos, depth int) (int, byte, bool, bool, bool) {
+	switch s[pos] {
+	case '\n':
+		return pos, 0, false, false, true
+	case '\\':
+		return stepShellBracketBackslash(s, pos), 0, false, false, false
+	case '\'', '"':
+		return pos + 1, s[pos], false, false, false
+	case '`':
+		end, u := scanBacktickAtomChecked(s, pos+1)
+		return end, 0, u, false, false
+	case '$':
+		return stepShellBracketDollar(s, pos, depth)
+	case '[':
+		return stepShellBracketPOSIXClass(s, pos), 0, false, false, false
+	case ']':
+		return pos, 0, false, true, true
+	default:
+		return pos + 1, 0, false, false, false
 	}
-	return 0, false
+}
+
+func stepShellBracketDollar(s string, pos, depth int) (int, byte, bool, bool, bool) {
+	j := readledger.SkipLineContinuations(s, pos+1)
+	if j >= len(s) {
+		return pos + 1, 0, false, false, false
+	}
+	switch s[j] {
+	case '\'':
+		return j + 1, '$', false, false, false
+	case '{':
+		end, _, u := scanGuardUnquotedBraceParam(s, j+1, depth+1, nil)
+		return end, 0, u, false, false
+	case '(':
+		end, u := scanDollarParenAtomDepth(s, j+1, depth+1)
+		return end, 0, u, false, false
+	default:
+		return pos + 1, 0, false, false, false
+	}
 }
 
 func stepShellBracketBackslash(s string, pos int) int {

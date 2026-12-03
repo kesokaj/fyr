@@ -42,7 +42,7 @@ func scanShellExpansionsDepth(cmd string, depth int) (bool, []string, bool) {
 	for i, q := 0, byte(0); i < len(cmd); i++ {
 		var exp, u bool
 		if q != 0 {
-			i, q, prevLogical, exp, u = stepQuotedExpansion(cmd, i, q, prevLogical, &subs)
+			i, q, prevLogical, exp, u = stepQuotedExpansion(cmd, i, q, prevLogical, depth, &subs)
 		} else {
 			i, q, prevLogical, heredocs, exp, u = stepUnquotedExpansion(cmd, i, prevLogical, depth, heredocs, &subs)
 		}
@@ -51,7 +51,7 @@ func scanShellExpansionsDepth(cmd string, depth int) (bool, []string, bool) {
 	return hasExp, subs, unparsed || len(heredocs) > 0
 }
 
-func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, subs *[]string) (int, byte, byte, bool, bool) {
+func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, depth int, subs *[]string) (int, byte, byte, bool, bool) {
 	if q == '$' {
 		next, nextQ, u := advanceAnsiCQuote(cmd, i)
 		if nextQ == 0 {
@@ -60,7 +60,7 @@ func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, subs *[]string)
 		return next, nextQ, prevLogical, false, u
 	}
 	if q == '"' {
-		if next, exp, u, ok := captureDoubleQuotedSub(cmd, i, subs); ok {
+		if next, exp, u, ok := captureDoubleQuotedSub(cmd, i, depth, subs); ok {
 			return next - 1, q, prevLogical, exp, u
 		}
 	}
@@ -151,9 +151,16 @@ func isQuotedHeredocDelimRaw(raw string) bool {
 
 func processExpandHeredocs(cmd string, pos, depth int, heredocs []expandHeredoc, subs *[]string) (int, bool, bool) {
 	hasExp, unparsed := false, false
+	startPos := pos
+	delims := make([]readledger.HeredocDelim, 0, len(heredocs))
 	for _, h := range heredocs {
-		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, pos, []readledger.HeredocDelim{h.delim})
+		delims = append(delims, h.delim)
+		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, startPos, delims)
 		if !ok {
+			if !h.quoted {
+				exp, _ := scanUnquotedHeredocBody(cmd[pos:], depth+1, subs)
+				hasExp = hasExp || exp
+			}
 			return len(cmd), hasExp, true
 		}
 		if !h.quoted {
@@ -217,15 +224,15 @@ func stepHeredocBodyDollar(body string, i, depth int, subs *[]string) (int, bool
 	return i, false, false
 }
 
-func captureDoubleQuotedSub(cmd string, i int, subs *[]string) (int, bool, bool, bool) {
+func captureDoubleQuotedSub(cmd string, i, depth int, subs *[]string) (int, bool, bool, bool) {
 	if cmd[i] == '$' {
 		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) {
 			if cmd[j] == '(' {
-				end, exp, u := captureGuardDollarParen(cmd, j+1, 0, subs)
+				end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
 				return end, exp, u, true
 			}
 			if cmd[j] == '{' {
-				end, exp, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, 0, subs)
+				end, exp, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, depth+1, subs)
 				return end, exp, u, true
 			}
 		}
@@ -251,7 +258,7 @@ func captureUnquotedSub(cmd string, i int, prevLogical byte, depth int, subs *[]
 				end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
 				return end, 1, exp, u, true
 			}
-			end, u := captureGuardParenSub(cmd, j+1, subs)
+			end, u := captureGuardParenSub(cmd, j+1, depth+1, subs)
 			return end, 1, true, u, true
 		}
 	}
@@ -275,8 +282,7 @@ func captureUnquotedOpenParen(cmd string, i int, prevLogical byte, depth int, su
 			return end, ')', exp, u, true
 		}
 	}
-	end, u := captureGuardParenSub(cmd, i+1, subs)
-	innerExp, innerU := false, false
+	end, u := captureGuardParenSub(cmd, i+1, depth+1, subs)
 	if prevLogical == '!' {
 		return finishBangOpenParen(cmd, i, end, depth, u, subs)
 	}
@@ -284,7 +290,7 @@ func captureUnquotedOpenParen(cmd string, i int, prevLogical byte, depth int, su
 	if end > i+1 && cmd[end-1] == ')' {
 		nextPrev = ')'
 	}
-	return end, nextPrev, innerExp, u || innerU, true
+	return end, nextPrev, false, u, true
 }
 
 func tryCaptureArithOpenParen(cmd string, i, depth int, subs *[]string) (int, bool, bool, bool) {
@@ -292,7 +298,7 @@ func tryCaptureArithOpenParen(cmd string, i, depth int, subs *[]string) (int, bo
 	if j >= len(cmd) || cmd[j] != '(' {
 		return 0, false, false, false
 	}
-	end, innerEnd, isArith, u := scanArithParenAtom(cmd, j+1)
+	end, innerEnd, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1)
 	if !isArith {
 		return 0, false, false, false
 	}
@@ -339,7 +345,7 @@ func scanBangParenHashTail(cmd string, start, depth int, subs *[]string) (int, b
 }
 
 func scanExtglobExpansions(cmd string, start, depth int, subs *[]string) (int, bool, bool) {
-	end, u := scanBalancedParenAtom(cmd, start)
+	end, u := scanBalancedParenAtomDepth(cmd, start, depth+1)
 	bodyEnd := end
 	if bodyEnd > start && cmd[bodyEnd-1] == ')' {
 		bodyEnd--

@@ -6,22 +6,36 @@ import "github.com/kesokaj/fyr/internal/readledger"
 // If the construct is a valid $((...)) arithmetic expansion closing with "))",
 // bit-shift "<<" tokens inside it are not misclassified as heredocs.
 func scanDollarParenAtom(cmd string, pos int) (int, bool) {
+	return scanDollarParenAtomDepth(cmd, pos, 0)
+}
+
+func scanDollarParenAtomDepth(cmd string, pos, depth int) (int, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), true
+	}
 	if j := readledger.SkipLineContinuations(cmd, pos); j < len(cmd) && cmd[j] == '(' {
-		if end, _, isArith, u := scanArithParenAtom(cmd, j+1); isArith {
+		if end, _, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1); isArith {
 			return end, u
 		}
 	}
-	return scanBalancedParenAtom(cmd, pos)
+	return scanBalancedParenAtomDepth(cmd, pos, depth+1)
 }
 
 // scanArithParenAtom attempts to scan an arithmetic ((...)) or $((...)) body
 // starting immediately after the second "(". It returns isArith=true only when
 // the balanced body closes with a matching "))" pair.
 func scanArithParenAtom(cmd string, start int) (int, int, bool, bool) {
-	sc := parenScanner{frames: []parenFrameKind{parenFrameArith}}
+	return scanArithParenAtomDepth(cmd, start, 0)
+}
+
+func scanArithParenAtomDepth(cmd string, start, depth int) (int, int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), start, false, true
+	}
+	sc := parenScanner{frames: []parenFrameKind{parenFrameArith}, nestDepth: depth}
 	for i := start; i < len(cmd); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q)
+			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q, sc.nestDepth+1)
 			sc.unparsed = sc.unparsed || u
 			i, sc.q = next, nextQ
 			if sc.q == 0 {
@@ -47,82 +61,79 @@ func scanArithParenAtom(cmd string, start int) (int, int, bool, bool) {
 // Arithmetic $((...)) extracts nested command/brace/backtick expansions without
 // enqueueing the raw arithmetic expression itself as a subshell command.
 func captureGuardDollarParen(cmd string, start, depth int, subs *[]string) (int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), false, true
+	}
 	if j := readledger.SkipLineContinuations(cmd, start); j < len(cmd) && cmd[j] == '(' {
-		if end, innerEnd, isArith, u := scanArithParenAtom(cmd, j+1); isArith {
+		if end, innerEnd, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1); isArith {
 			_, innerU := scanArithExpansions(cmd[j+1:innerEnd], depth+1, subs)
 			return end, true, u || innerU
 		}
 	}
-	end, u := captureGuardParenSub(cmd, start, subs)
+	end, u := captureGuardParenSub(cmd, start, depth+1, subs)
 	return end, true, u
 }
 
-// scanArithExpansions scans an arithmetic expression body for nested command
-// substitutions, backticks, and brace parameter expansions without treating
-// bit-shift "<<" as a heredoc operator.
+// scanArithExpansions scans an arithmetic expression body under Bash
+// double-quote expansion semantics: single quotes and $'...' do not suppress
+// nested command substitutions, backticks, or ${...} expansions, and backslash
+// escaping applies only to line continuations, \$, \`, and \\.
 func scanArithExpansions(body string, depth int, subs *[]string) (bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return false, true
 	}
 	hasExp, unparsed := false, false
-	for i, q := 0, byte(0); i < len(body); i++ {
-		if q != 0 {
-			var exp, u bool
-			i, q, _, exp, u = stepQuotedExpansion(body, i, q, 1, subs)
-			hasExp, unparsed = hasExp || exp, unparsed || u
-			continue
-		}
+	for i := 0; i < len(body); i++ {
 		var exp, u bool
-		i, q, exp, u = stepArithExpansionByte(body, i, depth, subs)
+		i, exp, u = stepArithExpansionByte(body, i, depth, subs)
 		hasExp, unparsed = hasExp || exp, unparsed || u
 	}
 	return hasExp, unparsed
 }
 
-func stepArithExpansionByte(body string, i, depth int, subs *[]string) (int, byte, bool, bool) {
-	switch ch := body[i]; ch {
+func stepArithExpansionByte(body string, i, depth int, subs *[]string) (int, bool, bool) {
+	switch body[i] {
 	case '\\':
 		if next, ok := readledger.SkipLineContinuation(body, i); ok {
-			return next, 0, false, false
+			return next, false, false
 		}
-		return min(i+1, len(body)-1), 0, false, false
-	case '\'', '"':
-		return i, ch, false, false
+		if i+1 < len(body) && (body[i+1] == '$' || body[i+1] == '`' || body[i+1] == '\\') {
+			return i + 1, false, false
+		}
+		return i, false, false
 	case '`':
 		end, u := captureGuardBacktick(body, i+1, false, subs)
-		return end - 1, 0, true, u
+		return end - 1, true, u
 	case '$':
 		return stepArithExpansionDollar(body, i, depth, subs)
 	default:
-		return i, 0, false, false
+		return i, false, false
 	}
 }
 
-func stepArithExpansionDollar(body string, i, depth int, subs *[]string) (int, byte, bool, bool) {
+func stepArithExpansionDollar(body string, i, depth int, subs *[]string) (int, bool, bool) {
 	j := readledger.SkipLineContinuations(body, i+1)
 	if j >= len(body) {
-		return i, 0, false, false
+		return i, false, false
 	}
 	switch body[j] {
-	case '\'':
-		return j, '$', false, false
 	case '(':
 		end, exp, u := captureGuardDollarParen(body, j+1, depth+1, subs)
-		return end - 1, 0, exp, u
+		return end - 1, exp, u
 	case '{':
-		end, exp, u := scanGuardUnquotedBraceParam(body, j+1, depth+1, subs)
-		return end - 1, 0, exp, u
+		end, exp, u := scanGuardDoubleQuotedBraceParam(body, j+1, depth+1, subs)
+		return end - 1, exp, u
 	default:
-		return i, 0, false, false
+		return i, false, false
 	}
 }
 
-func advanceShellQuoteWithSub(s string, i int, q byte) (int, byte, bool) {
+func advanceShellQuoteWithSub(s string, i int, q byte, depth int) (int, byte, bool) {
 	if q == '$' {
 		return advanceAnsiCQuote(s, i)
 	}
 	if q == '"' {
-		if next, u, ok := advanceDoubleQuoteSub(s, i); ok {
+		if next, u, ok := advanceDoubleQuoteSub(s, i, depth); ok {
 			return next, q, u
 		}
 	}
@@ -130,15 +141,18 @@ func advanceShellQuoteWithSub(s string, i int, q byte) (int, byte, bool) {
 	return next, nextQ, false
 }
 
-func advanceDoubleQuoteSub(s string, i int) (int, bool, bool) {
+func advanceDoubleQuoteSub(s string, i, depth int) (int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(s) - 1, true, true
+	}
 	if s[i] == '$' {
 		j := readledger.SkipLineContinuations(s, i+1)
 		if j < len(s) && s[j] == '(' {
-			end, u := scanDollarParenAtom(s, j+1)
+			end, u := scanDollarParenAtomDepth(s, j+1, depth+1)
 			return end - 1, u, true
 		}
 		if j < len(s) && s[j] == '{' {
-			end, _, u := scanGuardDoubleQuotedBraceParam(s, j+1, 0, nil)
+			end, _, u := scanGuardDoubleQuotedBraceParam(s, j+1, depth+1, nil)
 			return end - 1, u, true
 		}
 	}

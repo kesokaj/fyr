@@ -170,8 +170,15 @@ func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
 		"git --exec-path=/tmp/x status", "git --exec-path /tmp/x status",
 		"git --config-env=core.fsmonitor=X status", "git --config-env core.fsmonitor=X status",
 		"git diff --ext-diff", "git diff --output=evil.go",
+		"git diff --no-index /etc/passwd /dev/null", "git diff --textconv",
+		"git --git-dir=.agents/scratch/agents/x status", "git --git-dir .agents/scratch/agents/x status",
 		"git commit --no-verify -m x", "git commit -n -m x", "git commit -nm x",
-		"git checkout -- --detach",
+		"git commit -m x a\r# $FOO", "git diff a\r# $FOO",
+		"git checkout -- --detach", "git checkout -b --detach", "git checkout -B --detach",
+		"git checkout --orphan --detach", "git checkout --pathspec-from-file --detach HEAD",
+		"git checkout --conflict --detach -- a.go", "git checkout --detach -f HEAD",
+		"git checkout --detach --force HEAD", "git checkout --detach --overwrite-ignore HEAD",
+		"git checkout --detach HEAD a.go", "git status \\\r\ngit push",
 		"git status > evil.go", "git diff >> evil.go", "git status >| evil.go",
 		"git status &> evil.go", "git status <> evil.go",
 		"git diff -- !(a`cmd`)", "git diff -- !(a$(id))",
@@ -180,7 +187,7 @@ func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
 			t.Errorf("IsWatchdogExemptBash(%q) = true, want false", cmd)
 		}
 	}
-	for _, cmd := range []string{"cmd\\\n#; echo $FOO", "echo \"$\\\nFOO\"", "echo $\\\nFOO", "echo $\\\n'\\''; echo $FOO"} {
+	for _, cmd := range []string{"cmd\\\n#; echo $FOO", "echo \"$\\\nFOO\"", "echo $\\\nFOO", "echo $\\\n'\\''; echo $FOO", "git commit -m x a\r# $FOO"} {
 		if !hasWatchdogShellVarOutsideSingleQuotes(cmd) {
 			t.Errorf("hasWatchdogShellVarOutsideSingleQuotes(%q) = false, want true", cmd)
 		}
@@ -189,11 +196,13 @@ func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
 		t.Error("logical comment $FOO treated as live var")
 	}
 	for _, cmd := range []string{
-		"git status \\\n# comment with $FOO\ngit diff", "git status && git commit -m 'literal $FOO'",
+		"git status \\\n# comment with $FOO\ngit diff", "git status \r\n# comment with $FOO\ngit diff",
+		"git status && git commit -m 'literal $FOO'",
 		"git status && git commit -m $\\\n'literal $FOO'",
 		"git -C repo status", "git diff --no-ext-diff", "git diff -- !(foo.txt)",
 		"git add a.go", `git commit -m "-n"`, `git commit -m "fix a > b"`,
-		"git checkout --detach HEAD", "fyr git-check", "fyr check-intent", "fyr checkpoint show",
+		"git checkout --detach HEAD", "git checkout -q --detach HEAD",
+		"fyr git-check", "fyr check-intent", "fyr checkpoint show",
 	} {
 		if !IsWatchdogExemptBash(map[string]any{"CommandLine": cmd}) {
 			t.Errorf("IsWatchdogExemptBash(%q) = false, want true", cmd)
