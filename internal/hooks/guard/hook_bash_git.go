@@ -33,8 +33,8 @@ func effectiveChainSep(inheritedSep, listSep string) string {
 	return ""
 }
 
-func checkSegmentGuards(cmdTok string, rest []string, chainSep string) string {
-	if reason := checkRelayBashGuard(cmdTok, rest); reason != "" {
+func checkSegmentGuards(cmdTok string, rest []string, restExp []int, chainSep string) string {
+	if reason := checkRelayBashGuard(cmdTok, rest, restExp); reason != "" {
 		return reason
 	}
 	if reason := checkInteractiveSegment(cmdTok, rest); reason != "" {
@@ -48,14 +48,18 @@ func inspectShellSegment(segText, prevSep string, exportedPrompt bool, depth int
 	if rawRest, ok := stripRawCaseArmHeader(segText); ok {
 		rawSeg = rawRest
 	}
-	toks, hasStdinRedir, redirUnparsed := tokenizeSegmentForGuard(rawSeg)
+	toks, tokExp, hasStdinRedir, redirUnparsed := tokenizeSegmentForGuardWithExp(rawSeg)
 	if redirUnparsed {
 		if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
 		}
+		if len(toks) == 0 {
+			toks = TokenizeShellSegment(rawSeg)
+			tokExp = nil
+		}
 	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt := inspectShellTokens(toks, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, depth, chainSep)
+	reason, segPrompt := inspectShellTokens(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, depth, chainSep)
 	if reason != "" {
 		return reason, false, segExported
 	}

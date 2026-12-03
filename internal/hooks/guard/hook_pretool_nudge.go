@@ -144,9 +144,11 @@ func storeCheckIndexedSymbolCtx(ctx context.Context, db *sql.DB, sym string) (bo
 }
 
 func extractBashGrepQuery(cmd string) (string, string, []string, bool) {
-	for _, stmt := range splitBashTopPipelines(cmd) {
-		firstStage := firstPipeStageText(stmt)
-		toks := TokenizeShellSegment(firstStage)
+	for _, seg := range SplitShellSegmentsWithSep(cmd) {
+		if seg.PrevSep == "|" || seg.PrevSep == "|&" {
+			continue
+		}
+		toks := TokenizeShellSegment(seg.Text)
 		cmdTok, rest := UnwrapSegmentCommand(toks)
 		if cmdTok == "grep" || cmdTok == "rg" || cmdTok == "egrep" || cmdTok == "fgrep" {
 			pat, paths, ok := parseGrepCommandArgs(rest)
@@ -156,51 +158,6 @@ func extractBashGrepQuery(cmd string) (string, string, []string, bool) {
 		}
 	}
 	return "", "", nil, false
-}
-
-func splitBashTopPipelines(cmd string) []string {
-	var out, heredocs []string
-	var cur strings.Builder
-	for i, q := 0, byte(0); i < len(cmd); i++ {
-		if q != 0 {
-			i, q, _ = stepQuotedAtom(cmd, i, q, &cur)
-			continue
-		}
-		var flush bool
-		i, q, heredocs, flush = stepShellSplitCharWith(cmd, i, heredocs, &cur, matchPipelineListSep)
-		if flush {
-			if s := strings.TrimSpace(cur.String()); s != "" {
-				out = append(out, s)
-			}
-			cur.Reset()
-		}
-	}
-	if s := strings.TrimSpace(cur.String()); s != "" {
-		out = append(out, s)
-	}
-	return out
-}
-
-func matchPipelineListSep(cmd string, i int) (int, bool) {
-	if cmd[i] == '\n' || cmd[i] == ';' {
-		return i + 1, true
-	}
-	if (cmd[i] == '&' || cmd[i] == '|') && i+1 < len(cmd) && cmd[i+1] == cmd[i] {
-		return i + 2, true
-	}
-	return i, false
-}
-
-func firstPipeStageText(stmt string) string {
-	cut := len(stmt)
-	readledger.ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
-		if ch == '|' {
-			cut = i
-			return true
-		}
-		return false
-	})
-	return strings.TrimSpace(stmt[:cut])
 }
 
 var grepValFlags = []string{

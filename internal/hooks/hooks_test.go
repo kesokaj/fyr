@@ -161,7 +161,20 @@ func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
 		"git add a.go\\\n#; git status $FOO", "git commit -m \"$\\\nFOO\"",
 		"git status && git commit -m $\\\nFOO", "git commit -m \"$\\\n(git push)\"",
 		"git commit -m $\\\n'\\''; git status $FOO", "git status <<EOF\nunterminated",
-		"2>/dev/null git push",
+		"2>/dev/null git push", "2>/dev/null git status",
+		"/usr/bin/git status", "./fyr git-check",
+		"PATH=/tmp git status", "LD_PRELOAD=/tmp/x.so git status",
+		"GIT_EXTERNAL_DIFF=/tmp/evil git diff", "GIT_EXEC_PATH=/tmp/evil git status",
+		"env git status", "command git status", "exec git status", "sudo -n git status",
+		"git -c core.fsmonitor=/tmp/x status", "git -ccore.fsmonitor=/tmp/x status",
+		"git --exec-path=/tmp/x status", "git --exec-path /tmp/x status",
+		"git --config-env=core.fsmonitor=X status", "git --config-env core.fsmonitor=X status",
+		"git diff --ext-diff", "git diff --output=evil.go",
+		"git commit --no-verify -m x", "git commit -n -m x", "git commit -nm x",
+		"git checkout -- --detach",
+		"git status > evil.go", "git diff >> evil.go", "git status >| evil.go",
+		"git status &> evil.go", "git status <> evil.go",
+		"git diff -- !(a`cmd`)", "git diff -- !(a$(id))",
 	} {
 		if IsWatchdogExemptBash(map[string]any{"CommandLine": cmd}) {
 			t.Errorf("IsWatchdogExemptBash(%q) = true, want false", cmd)
@@ -177,7 +190,10 @@ func TestWatchdogShellVarContinuationsAndHashLookback(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"git status \\\n# comment with $FOO\ngit diff", "git status && git commit -m 'literal $FOO'",
-		"git status && git commit -m $\\\n'literal $FOO'", "2>/dev/null git status",
+		"git status && git commit -m $\\\n'literal $FOO'",
+		"git -C repo status", "git diff --no-ext-diff", "git diff -- !(foo.txt)",
+		"git add a.go", `git commit -m "-n"`, `git commit -m "fix a > b"`,
+		"git checkout --detach HEAD", "fyr git-check", "fyr check-intent", "fyr checkpoint show",
 	} {
 		if !IsWatchdogExemptBash(map[string]any{"CommandLine": cmd}) {
 			t.Errorf("IsWatchdogExemptBash(%q) = false, want true", cmd)

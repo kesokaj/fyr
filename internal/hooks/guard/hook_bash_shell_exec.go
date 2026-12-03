@@ -3,8 +3,6 @@ package guard
 import (
 	"slices"
 	"strings"
-
-	"github.com/kesokaj/fyr/internal/readledger"
 )
 
 var posixShellBoolLongFlags = []string{
@@ -36,32 +34,39 @@ func unwrapSudoCommand(args []string) []string {
 	return nil
 }
 
-func extractNestedShellCommandDetailed(cmd string, rest []string, prevSep string, hasStdinRedir bool) (string, bool, bool) {
+func extractNestedShellCommandDetailed(cmd string, rest []string, restExp []int, prevSep string, hasStdinRedir bool) (string, bool, bool) {
 	if cmd == "eval" {
-		nested, ok := extractEvalNestedCommand(rest)
-		return nested, ok, false
+		return extractEvalNestedCommand(rest, restExp)
 	}
 	if !slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, cmd) {
 		return "", false, false
 	}
-	return extractPosixShellDashCWithStdinOpts(rest, prevSep, hasStdinRedir, false)
+	return extractPosixShellDashCWithStdinOpts(rest, restExp, prevSep, hasStdinRedir, false)
 }
 
-func extractEvalNestedCommand(rest []string) (string, bool) {
+func extractEvalNestedCommand(rest []string, restExp []int) (string, bool, bool) {
 	if len(rest) == 0 {
-		return "", false
+		return "", false, false
 	}
+	start := 0
 	if rest[0] == "--" {
-		rest = rest[1:]
+		start = 1
 	}
-	return strings.Join(rest, " "), len(rest) > 0
+	payload := rest[start:]
+	if len(payload) == 0 {
+		return "", false, false
+	}
+	if IsRelaySession() && hasAnyExpand(tailExpand(restExp, len(rest), len(payload))) {
+		return "", false, true
+	}
+	return strings.Join(payload, " "), true, false
 }
 
 func extractPosixShellDashC(rest []string, prevSep string) (string, bool, bool) {
-	return extractPosixShellDashCWithStdinOpts(rest, prevSep, false, true)
+	return extractPosixShellDashCWithStdinOpts(rest, nil, prevSep, false, true)
 }
 
-func extractPosixShellDashCWithStdinOpts(rest []string, prevSep string, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
+func extractPosixShellDashCWithStdinOpts(rest []string, restExp []int, prevSep string, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
 	seenC, sawS := false, false
 	for i := 0; i < len(rest); i++ {
 		nextIdx, skipped, unparsed := trySkipPosixShellRedirect(rest, i, &hasStdinRedir, stripRedirs)
@@ -73,7 +78,12 @@ func extractPosixShellDashCWithStdinOpts(rest []string, prevSep string, hasStdin
 			continue
 		}
 		if posIdx, isPos := posixShellPositionalStart(rest[i], i); isPos {
-			return finishPosixShellPositional(rest[posIdx:], prevSep, seenC, sawS, hasStdinRedir, stripRedirs)
+			rem := rest[posIdx:]
+			remExp := tailExpand(restExp, len(rest), len(rem))
+			return finishPosixShellPositional(rem, remExp, prevSep, seenC, sawS, hasStdinRedir, stripRedirs)
+		}
+		if IsRelaySession() && expandAt(restExp, i) >= 0 {
+			return "", false, true
 		}
 		next, hasC, hasS, ok := stepPosixShellOption(rest, i)
 		if !ok {
@@ -113,7 +123,7 @@ func posixShellPositionalStart(a string, i int) (int, bool) {
 	return i, false
 }
 
-func finishPosixShellPositional(rem []string, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
+func finishPosixShellPositional(rem []string, remExp []int, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
 	clean := rem
 	if stripRedirs {
 		var unparsed bool
@@ -123,6 +133,9 @@ func finishPosixShellPositional(rem []string, prevSep string, seenC, sawS, hasSt
 	}
 	if seenC {
 		if len(clean) > 0 {
+			if IsRelaySession() && !stripRedirs && expandAt(remExp, 0) >= 0 {
+				return "", false, true
+			}
 			return clean[0], clean[0] != "", false
 		}
 		return "", false, false
@@ -158,7 +171,7 @@ func stepPosixShellOption(rest []string, i int) (int, bool, bool, bool) {
 		return i, false, false, slices.Contains(posixShellBoolLongFlags, a)
 	}
 	hasC, hasS, skipArgs := scanPosixShellFlagCluster(a)
-	return i + skipArgs, hasC, hasS, i+skipArgs < len(rest)
+	return i + skipArgs, hasC, hasS, skipArgs <= 1 && i+skipArgs < len(rest)
 }
 
 func scanPosixShellFlagCluster(a string) (bool, bool, int) {
@@ -175,7 +188,12 @@ func scanPosixShellFlagCluster(a string) (bool, bool, int) {
 				hasS = true
 			}
 		case 'o', 'O':
-			skipArgs++
+			if j+1 == len(a) {
+				skipArgs++
+			} else if strings.TrimLeft(a[j+1:], "oO") == "" {
+				skipArgs += len(a) - j
+			}
+			return hasC, hasS, skipArgs
 		}
 	}
 	return hasC, hasS, skipArgs
@@ -197,121 +215,6 @@ func isDynamicShellScriptArg(a string) bool {
 	return strings.HasPrefix(a, "<(") || strings.HasPrefix(a, "/dev/fd/") || strings.HasPrefix(a, "/proc/self/fd/") || a == "/dev/stdin"
 }
 
-func tokenizeEnvSplitString(raw string) ([]string, bool) {
-	unparsed := envSplitHasUnparsed(raw)
-	toks := TokenizeShellSegment(normalizeEnvSplitSpaces(raw))
-	if unparsed || envSplitStartsWithRedir(raw, toks) {
-		return toks, true
-	}
-	return toks, false
-}
-
-func envSplitHasUnparsed(raw string) bool {
-	q, atWordStart := byte(0), true
-	for i := 0; i < len(raw); i++ {
-		if q != 0 {
-			next, nextQ, bad := stepEnvSplitQuoted(raw, i, q)
-			if bad {
-				return true
-			}
-			i, q, atWordStart = next, nextQ, false
-			continue
-		}
-		next, nextQ, nextWord, bad := stepEnvSplitUnquoted(raw, i, atWordStart)
-		if bad {
-			return true
-		}
-		i, q, atWordStart = next, nextQ, nextWord
-	}
-	return q != 0
-}
-
-func stepEnvSplitQuoted(raw string, i int, q byte) (int, byte, bool) {
-	c := raw[i]
-	if q == '\'' {
-		if c == '\'' {
-			return i, 0, false
-		}
-		return i, q, false
-	}
-	if c == '\\' {
-		if i+1 >= len(raw) {
-			return i, q, true
-		}
-		return i + 1, q, false
-	}
-	if c == '$' {
-		return i, q, true
-	}
-	if c == '"' {
-		return i, 0, false
-	}
-	return i, q, false
-}
-
-func stepEnvSplitUnquoted(raw string, i int, atWordStart bool) (int, byte, bool, bool) {
-	switch c := raw[i]; c {
-	case ' ', '\t', '\n', '\r':
-		return i, 0, true, false
-	case '\\':
-		if i+1 >= len(raw) {
-			return i, 0, false, true
-		}
-		nxt := raw[i+1]
-		bad := nxt != ' ' && nxt != '\'' && nxt != '"' && nxt != '\\'
-		return i + 1, 0, false, bad
-	case '\'', '"':
-		return i, c, false, false
-	case '$':
-		return i, 0, false, true
-	case '#':
-		return i, 0, false, atWordStart
-	default:
-		return i, 0, false, false
-	}
-}
-
-func envSplitStartsWithRedir(raw string, toks []string) bool {
-	trimmed := strings.TrimLeft(raw, " \t\n")
-	if len(toks) == 0 || trimmed == "" || trimmed[0] == '\'' || trimmed[0] == '"' {
-		return false
-	}
-	isRedir, _, _, _ := parseRedirectToken(toks[0])
-	return isRedir
-}
-
-func normalizeEnvSplitSpaces(raw string) string {
-	if !strings.Contains(raw, `\_`) {
-		return raw
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	q := byte(0)
-	for i := 0; i < len(raw); i++ {
-		if q != 0 {
-			next, nextQ := readledger.AdvanceShellQuote(raw, i, q)
-			b.WriteString(raw[i : next+1])
-			i, q = next, nextQ
-			continue
-		}
-		if raw[i] == '\\' && i+1 < len(raw) && raw[i+1] == '_' {
-			b.WriteByte(' ')
-			i++
-			continue
-		}
-		if raw[i] == '\\' && i+1 < len(raw) {
-			b.WriteString(raw[i : i+2])
-			i++
-			continue
-		}
-		if raw[i] == '\'' || raw[i] == '"' {
-			q = raw[i]
-		}
-		b.WriteByte(raw[i])
-	}
-	return b.String()
-}
-
 func isStdinRedirectToken(tok string) bool {
 	i := 0
 	for i < len(tok) && tok[i] >= '0' && tok[i] <= '9' {
@@ -321,7 +224,7 @@ func isStdinRedirectToken(tok string) bool {
 }
 
 func unwrapXargsCommand(rest []string) []string {
-	valLong := []string{"--replace", "--max-lines", "--max-args", "--max-procs", "--delimiter", "--eof", "--max-chars", "--arg-file"}
+	valLong := []string{"--max-args", "--max-procs", "--delimiter", "--max-chars", "--arg-file"}
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
 		if a == "--" {
@@ -336,9 +239,65 @@ func unwrapXargsCommand(rest []string) []string {
 			}
 			continue
 		}
-		if _, skipNext := scanGitShortCluster(a[1:], "", "ILnPdEsaR", "i"); skipNext {
+		if _, skipNext := scanGitShortCluster(a[1:], "", "ILnPdEsaR", "iel"); skipNext {
 			i++
 		}
 	}
 	return nil
+}
+
+func parseRedirectToken(tok string) (isRedir, isStdin, needNext, malformed bool) {
+	if tok == "" || strings.ContainsAny(tok, " \t\r\n") || tok[0] == '\'' || tok[0] == '"' {
+		return false, false, false, false
+	}
+	pos, ok := redirectOpStartPos(tok)
+	if !ok {
+		return false, false, false, false
+	}
+	opEnd, stdin, ok := matchRedirectOpAt(tok, pos)
+	if !ok {
+		return false, false, false, false
+	}
+	if opEnd < len(tok) {
+		return true, stdin, false, tok[opEnd] == '<' || tok[opEnd] == '>'
+	}
+	return true, stdin, true, false
+}
+
+func redirectOpStartPos(tok string) (int, bool) {
+	if tok[0] == '{' {
+		c := strings.IndexByte(tok, '}')
+		if c > 1 && isValidShellIdent(tok[1:c]) && c+1 < len(tok) && (tok[c+1] == '<' || tok[c+1] == '>') {
+			return c + 1, true
+		}
+		return 0, false
+	}
+	pos := 0
+	for pos < len(tok) && tok[pos] >= '0' && tok[pos] <= '9' {
+		pos++
+	}
+	if pos > 0 && (pos >= len(tok) || (tok[pos] != '<' && tok[pos] != '>')) {
+		return 0, false
+	}
+	return pos, true
+}
+
+func skipLeadingRedirectToken(toks []string) ([]string, bool, bool, bool) {
+	if len(toks) == 0 {
+		return toks, false, false, false
+	}
+	isRedir, isStdin, needNext, malformed := parseRedirectToken(toks[0])
+	if !isRedir || malformed {
+		return toks, false, isStdin, isRedir && malformed
+	}
+	if !needNext {
+		return toks[1:], true, isStdin, false
+	}
+	if len(toks) < 2 || toks[1] == "" {
+		return toks, false, isStdin, true
+	}
+	if r2, _, need2, mal2 := parseRedirectToken(toks[1]); mal2 || (r2 && (need2 || toks[1][0] == '<' || toks[1][0] == '>' || strings.HasPrefix(toks[1], "&>"))) {
+		return toks, false, isStdin, true
+	}
+	return toks[2:], true, isStdin, false
 }

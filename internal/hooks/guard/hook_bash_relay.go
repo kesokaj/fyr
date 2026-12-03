@@ -73,26 +73,32 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokens(toks []string, rawSeg, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool) {
+func inspectShellTokens(toks []string, tokExp []int, rawSeg, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
 		return reason, false
 	}
-	cmdTok, rest, unparsed := unwrapSegmentCommandOpts(toks, rawSeg, false)
+	cmdTok, cmdExp, rest, restExp, unparsed := unwrapSegmentCommandOpts(toks, tokExp, rawSeg, false)
 	if unparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false
 	}
 	if cmdTok == "" {
 		return "", false
 	}
-	if reason, guardPrompt, handled := inspectNestedShellTokens(cmdTok, rest, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep); handled {
+	if cmdExp >= 0 {
+		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false
+		}
+	}
+	if reason, guardPrompt, handled := inspectNestedShellTokens(cmdTok, rest, restExp, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep); handled {
 		return reason, guardPrompt
 	}
-	if reason := checkSegmentGuards(cmdTok, rest, chainSep); reason != "" {
+	if reason := checkSegmentGuards(cmdTok, rest, restExp, chainSep); reason != "" {
 		return reason, false
 	}
 	if cmdTok == "sudo" {
 		if subToks := unwrapSudoCommand(rest); len(subToks) > 0 {
-			return inspectShellTokens(subToks, "", "", exportedPrompt, hasStdinRedir, depth+1, chainSep)
+			subExp := tailExpand(restExp, len(rest), len(subToks))
+			return inspectShellTokens(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, depth+1, chainSep)
 		}
 	}
 	if cmdTok == "git" && needsGitPromptGuard(rest) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
@@ -101,8 +107,8 @@ func inspectShellTokens(toks []string, rawSeg, prevSep string, exportedPrompt, h
 	return "", false
 }
 
-func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool, bool) {
-	nested, ok, shellUnparsed := extractNestedShellCommandDetailed(cmdTok, rest, prevSep, hasStdinRedir)
+func inspectNestedShellTokens(cmdTok string, rest []string, restExp []int, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string) (string, bool, bool) {
+	nested, ok, shellUnparsed := extractNestedShellCommandDetailed(cmdTok, rest, restExp, prevSep, hasStdinRedir)
 	if shellUnparsed {
 		return relayFailClosed("[RELAY_GUARD] unparsed shell invocation denied during fyr relay session (fail-closed)"), false, true
 	}
@@ -112,7 +118,8 @@ func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, expo
 	}
 	if cmdTok == "xargs" {
 		if subToks := unwrapXargsCommand(rest); len(subToks) > 0 {
-			reason, needGuard := inspectShellTokens(subToks, "", "", exportedPrompt, false, depth+1, chainSep)
+			subExp := tailExpand(restExp, len(rest), len(subToks))
+			reason, needGuard := inspectShellTokens(subToks, subExp, "", "", exportedPrompt, false, depth+1, chainSep)
 			return reason, needGuard, true
 		}
 	}
@@ -120,37 +127,15 @@ func inspectNestedShellTokens(cmdTok string, rest []string, prevSep string, expo
 }
 
 func checkRelayGitConfigEnv(toks []string) string {
-	return checkRelayGitConfigEnvDepth(toks, 0)
-}
-
-func checkRelayGitConfigEnvDepth(toks []string, depth int) string {
 	if !IsRelaySession() {
 		return ""
 	}
-	if depth > maxBashInspectDepth {
-		return "[RELAY_GUARD] nested env -S depth limit exceeded during fyr relay session (fail-closed)"
-	}
-	for i := 0; i < len(toks); i++ {
-		raw := toks[i]
-		if splitArg, ok := extractEnvSplitStringArg(toks, &i); ok {
-			if reason := checkRelayGitConfigSplitArg(splitArg, depth); reason != "" {
-				return reason
-			}
-			continue
-		}
+	for _, raw := range toks {
 		if reason := checkRelayGitConfigAssign(raw); reason != "" {
 			return reason
 		}
 	}
 	return ""
-}
-
-func checkRelayGitConfigSplitArg(splitArg string, depth int) string {
-	splitToks, splitUnparsed := tokenizeEnvSplitString(splitArg)
-	if splitUnparsed {
-		return "[RELAY_GUARD] unparsed env -S argument denied during fyr relay session (fail-closed)"
-	}
-	return checkRelayGitConfigEnvDepth(splitToks, depth+1)
 }
 
 func checkRelayGitConfigAssign(raw string) string {
@@ -165,41 +150,6 @@ func checkRelayGitConfigAssign(raw string) string {
 		return "[RELAY_GUARD] GIT_CONFIG_* env override is forbidden during fyr relay sessions"
 	}
 	return ""
-}
-
-func extractEnvSplitStringArg(toks []string, idx *int) (string, bool) {
-	a := toks[*idx]
-	if (a == "-S" || a == "--split-string") && *idx+1 < len(toks) {
-		*idx++
-		return toks[*idx], true
-	}
-	if rest, ok := strings.CutPrefix(a, "--split-string="); ok {
-		return rest, true
-	}
-	if len(a) >= 2 && a[0] == '-' && a[1] != '-' {
-		return extractEnvSplitShortCluster(a[1:], toks, idx)
-	}
-	return "", false
-}
-
-func extractEnvSplitShortCluster(cl string, toks []string, idx *int) (string, bool) {
-	for j := 0; j < len(cl); j++ {
-		if cl[j] == 'i' || cl[j] == '0' || cl[j] == 'v' {
-			continue
-		}
-		if cl[j] != 'S' {
-			return "", false
-		}
-		if j+1 < len(cl) {
-			return cl[j+1:], true
-		}
-		if *idx+1 < len(toks) {
-			*idx++
-			return toks[*idx], true
-		}
-		return "", false
-	}
-	return "", false
 }
 
 func unwrapPassThroughWrapperDetailed(kind string, toks []string, stripRedirs bool) ([]string, bool, bool) {
@@ -305,7 +255,7 @@ func hasShortValPrefix(tok string, valFlags []string) bool {
 	return false
 }
 
-func checkRelayBashGuard(cmd string, args []string) string {
+func checkRelayBashGuard(cmd string, args []string, argsExp []int) string {
 	if !IsRelaySession() {
 		return ""
 	}
@@ -315,10 +265,14 @@ func checkRelayBashGuard(cmd string, args []string) string {
 	if cmd != "git" {
 		return ""
 	}
-	if reason := checkRelayGitConfigAliasOpts(args, false); reason != "" {
+	if reason := checkRelayGitConfigAliasOpts(args, argsExp, false); reason != "" {
 		return reason
 	}
-	switch sub, subArgs := skipGitGlobalFlags(args, false); sub {
+	sub, subIdx, subArgs := skipGitGlobalFlagsIdx(args, false)
+	if sub != "" && expandAt(argsExp, subIdx) >= 0 {
+		return "[RELAY_GUARD] dynamic git subcommand expansion is forbidden during fyr relay sessions (fail-closed)"
+	}
+	switch sub {
 	case "push":
 		return "[RELAY_GUARD] git push is forbidden during fyr relay sessions (keep commits local)"
 	case "send-pack":
@@ -336,10 +290,10 @@ func checkRelayBashGuard(cmd string, args []string) string {
 }
 
 func checkRelayGitConfigAlias(args []string) string {
-	return checkRelayGitConfigAliasOpts(args, true)
+	return checkRelayGitConfigAliasOpts(args, nil, true)
 }
 
-func checkRelayGitConfigAliasOpts(args []string, stripRedirs bool) string {
+func checkRelayGitConfigAliasOpts(args []string, argsExp []int, stripRedirs bool) string {
 	for i := 0; i < len(args); i++ {
 		nextIdx, skipped, unparsed := trySkipGitRedirect(args, i, stripRedirs)
 		if unparsed {
@@ -353,7 +307,7 @@ func checkRelayGitConfigAliasOpts(args []string, stripRedirs bool) string {
 		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
 			return ""
 		}
-		reason, skipNext := checkRelayGitAliasArg(args, i)
+		reason, skipNext := checkRelayGitAliasArg(args, argsExp, i)
 		if reason != "" {
 			return reason
 		}
@@ -364,34 +318,42 @@ func checkRelayGitConfigAliasOpts(args []string, stripRedirs bool) string {
 	return ""
 }
 
-func checkRelayGitAliasArg(args []string, i int) (string, bool) {
-	a := args[i]
-	hasNext := i+1 < len(args)
-	switch {
-	case a == "-c" && hasNext:
-		if hasGitAliasPrefix(args[i+1]) {
-			return "[RELAY_GUARD] git -c alias.* is forbidden during fyr relay sessions", false
-		}
-		return "", true
-	case strings.HasPrefix(a, "-c") && len(a) > 2:
-		if hasGitAliasPrefix(a[2:]) {
-			return "[RELAY_GUARD] git -c alias.* is forbidden during fyr relay sessions", false
-		}
-	case a == "--config-env" && hasNext:
-		if hasGitAliasPrefix(args[i+1]) {
-			return "[RELAY_GUARD] git --config-env alias.* is forbidden during fyr relay sessions", false
-		}
-		return "", true
-	case strings.HasPrefix(strings.ToLower(a), "--config-env=alias."):
-		return "[RELAY_GUARD] git --config-env alias.* is forbidden during fyr relay sessions", false
-	case slices.Contains(gitGlobalValFlags, a) && hasNext:
-		return "", true
+func checkRelayGitAliasArg(args []string, argsExp []int, i int) (string, bool) {
+	a, aExp, hasNext := args[i], expandAt(argsExp, i), i+1 < len(args)
+	if reason, skip, handled := checkRelayGitConfigFlag(a, aExp, args, argsExp, i, hasNext); handled {
+		return reason, skip
 	}
-	return "", false
+	if aExp >= 0 && !strings.HasPrefix(a, "-C") && hasExpandBeforeByte(a, aExp, 0) {
+		return "[RELAY_GUARD] dynamic git global flag expansion is forbidden during fyr relay sessions (fail-closed)", false
+	}
+	return "", slices.Contains(gitGlobalValFlags, a) && hasNext
 }
 
-func hasGitAliasPrefix(raw string) bool {
-	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(raw)), "alias.")
+func checkRelayGitConfigFlag(a string, aExp int, args []string, argsExp []int, i int, hasNext bool) (string, bool, bool) {
+	switch {
+	case a == "-c" && hasNext:
+		return denyRelayGitConfigValue("-c", args[i+1], expandAt(argsExp, i+1), 0), true, true
+	case strings.HasPrefix(a, "-c") && len(a) > 2:
+		return denyRelayGitConfigValue("-c", a, aExp, 2), false, true
+	case a == "--config-env" && hasNext:
+		return denyRelayGitConfigValue("--config-env", args[i+1], expandAt(argsExp, i+1), 0), true, true
+	case strings.HasPrefix(a, "--config-env="):
+		return denyRelayGitConfigValue("--config-env", a, aExp, len("--config-env=")), false, true
+	default:
+		return "", false, false
+	}
+}
+
+func denyRelayGitConfigValue(flag, tok string, exp, pfx int) string {
+	if hasGitForbiddenConfigPrefix(tok[pfx:]) || hasExpandBeforeByte(tok, exp, pfx) {
+		return "[RELAY_GUARD] git " + flag + " alias./include./includeIf.* or dynamic config key is forbidden during fyr relay sessions"
+	}
+	return ""
+}
+
+func hasGitForbiddenConfigPrefix(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(low, "alias.") || strings.HasPrefix(low, "include.") || strings.HasPrefix(low, "includeif.")
 }
 
 func targetsGitTagOrStdin(args []string) bool {

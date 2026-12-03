@@ -1,10 +1,43 @@
 package guard
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/readledger"
 )
+
+func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, []int, string, bool) {
+	if rawSeg != "" {
+		if body, ok, unparsed := unwrapRawCaseHeader(rawSeg); ok {
+			if unparsed {
+				return nil, nil, "", true
+			}
+			if body == "" {
+				return nil, nil, "", false
+			}
+			rem, remExp, _, rUnparsed := tokenizeSegmentForGuardWithExp(body)
+			return rem, remExp, body, rUnparsed
+		}
+	}
+	if len(rest) < 2 {
+		return nil, nil, "", true
+	}
+	inRel := slices.Index(rest[1:], "in")
+	if inRel < 0 {
+		return nil, nil, "", true
+	}
+	afterIn := rest[inRel+2:]
+	if len(afterIn) == 0 {
+		return nil, nil, "", false
+	}
+	for j, tok := range afterIn {
+		if idx := strings.IndexByte(tok, ')'); idx >= 0 {
+			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), nil, "", false
+		}
+	}
+	return nil, nil, "", true
+}
 
 func unwrapRawCaseHeader(rawSeg string) (string, bool, bool) {
 	pos, unparsed := findRawCaseKeywordPos(rawSeg)
@@ -46,32 +79,57 @@ func findRawCaseKeywordPos(rawSeg string) (int, bool) {
 		if isRawCaseKeywordAt(rawSeg, i) {
 			return i, false
 		}
-		i, q = stepRawCaseScanUnquoted(rawSeg, i)
+		next, nextQ, u := stepRawCaseScanUnquoted(rawSeg, i)
+		if u {
+			return -1, true
+		}
+		i, q = next, nextQ
 	}
 	return -1, false
 }
 
-func stepRawCaseScanUnquoted(rawSeg string, i int) (int, byte) {
+func stepRawCaseScanUnquoted(rawSeg string, i int) (int, byte, bool) {
 	switch ch := rawSeg[i]; ch {
 	case '\\':
 		if next, ok := readledger.SkipLineContinuation(rawSeg, i); ok {
-			return next, 0
+			return next, 0, false
 		}
-		return min(i+1, len(rawSeg)-1), 0
+		return min(i+1, len(rawSeg)-1), 0, false
 	case '\'', '"':
-		return i, ch
-	case '$':
-		if j := readledger.SkipLineContinuations(rawSeg, i+1); j < len(rawSeg) {
-			if rawSeg[j] == '\'' {
-				return j, '$'
-			}
-			if rawSeg[j] == '{' {
-				end, _, _ := scanGuardUnquotedBraceParam(rawSeg, j+1, 0, nil)
-				return end - 1, 0
-			}
+		return i, ch, false
+	case '`':
+		end, u := scanBacktickAtomChecked(rawSeg, i+1)
+		return end - 1, 0, u
+	case '$', '<', '>', '&':
+		return stepRawCaseSigilOrRedir(rawSeg, i, ch)
+	}
+	return i, 0, false
+}
+
+func stepRawCaseSigilOrRedir(rawSeg string, i int, ch byte) (int, byte, bool) {
+	j := readledger.SkipLineContinuations(rawSeg, i+1)
+	if ch == '$' && j < len(rawSeg) {
+		if rawSeg[j] == '\'' {
+			return j, '$', false
+		}
+		if rawSeg[j] == '{' {
+			end, _, u := scanGuardUnquotedBraceParam(rawSeg, j+1, 0, nil)
+			return end - 1, 0, u
+		}
+		if rawSeg[j] == '(' {
+			end, u := scanDollarParenAtom(rawSeg, j+1)
+			return end - 1, 0, u
 		}
 	}
-	return i, 0
+	if (ch == '<' || ch == '>') && j < len(rawSeg) && rawSeg[j] == '(' {
+		end, u := scanBalancedParenAtom(rawSeg, j+1)
+		return end - 1, 0, u
+	}
+	if opEnd, _, isOp := matchRedirectOpAt(rawSeg, i); isOp {
+		next, ok := consumeRawRedirectTarget(rawSeg, opEnd)
+		return next - 1, 0, !ok
+	}
+	return i, 0, false
 }
 
 func isRawCaseKeywordAt(rawSeg string, i int) bool {
@@ -168,6 +226,12 @@ func (sc *caseArmScanner) stepByte(s string, i int) (int, bool, bool) {
 	case '\'', '"':
 		sc.q, sc.sawChar, sc.prevExtPrefix = ch, true, false
 		return i, false, false
+	case '[':
+		sc.sawChar, sc.prevExtPrefix = true, false
+		if closeIdx, ok := scanShellBracketExpr(s, i+1); ok {
+			return closeIdx, false, false
+		}
+		return i, false, false
 	case '(':
 		return sc.stepOpenParen(i)
 	case ')':
@@ -226,7 +290,13 @@ func (sc *caseArmScanner) stepSigil(s string, i int, ch byte) (int, bool, bool) 
 		return end - 1, u, false
 	}
 	if j < len(s) && s[j] == '(' {
-		end, u := scanBalancedParenAtom(s, j+1)
+		var end int
+		var u bool
+		if ch == '$' {
+			end, u = scanDollarParenAtom(s, j+1)
+		} else {
+			end, u = scanBalancedParenAtom(s, j+1)
+		}
 		return end - 1, u, false
 	}
 	return i, false, false
@@ -255,4 +325,62 @@ func skipGuardHorizSpace(s string, pos int) int {
 		pos++
 	}
 	return pos
+}
+
+// scanShellBracketExpr scans a glob bracket expression [...] starting right
+// after '['. It honors leading '!'/'^', leading literal ']', backslash escapes,
+// and POSIX classes ([:...:], [=...=], [....]). Returns (closeIdx, true) on
+// match, or (0, false) if unclosed so callers fall back to literal '['.
+func scanShellBracketExpr(s string, start int) (int, bool) {
+	pos := start
+	if pos < len(s) && (s[pos] == '!' || s[pos] == '^') {
+		pos++
+	}
+	if pos < len(s) && s[pos] == ']' {
+		pos++
+	}
+	for pos < len(s) {
+		switch s[pos] {
+		case '\n':
+			return 0, false
+		case '\\':
+			pos = stepShellBracketBackslash(s, pos)
+		case '[':
+			pos = stepShellBracketPOSIXClass(s, pos)
+		case ']':
+			return pos, true
+		default:
+			pos++
+		}
+	}
+	return 0, false
+}
+
+func stepShellBracketBackslash(s string, pos int) int {
+	if next, ok := readledger.SkipLineContinuation(s, pos); ok {
+		return next + 1
+	}
+	if pos+1 < len(s) {
+		return pos + 2
+	}
+	return len(s)
+}
+
+func stepShellBracketPOSIXClass(s string, pos int) int {
+	if pos+1 >= len(s) {
+		return pos + 1
+	}
+	marker := s[pos+1]
+	if marker != ':' && marker != '=' && marker != '.' {
+		return pos + 1
+	}
+	for k := pos + 2; k+1 < len(s); k++ {
+		if s[k] == '\n' {
+			return pos + 1
+		}
+		if s[k] == marker && s[k+1] == ']' {
+			return k + 2
+		}
+	}
+	return pos + 1
 }

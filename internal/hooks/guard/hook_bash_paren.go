@@ -13,8 +13,17 @@ type caseFrame struct {
 	patStarted bool
 }
 
+type parenFrameKind uint8
+
+const (
+	parenFrameSubshell parenFrameKind = iota
+	parenFrameWord
+	parenFrameArith
+	parenFrameArithGroup
+)
+
 type parenScanner struct {
-	wordParen   []bool
+	frames      []parenFrameKind
 	q           byte
 	prevLogical byte
 	cmdPos      bool
@@ -24,11 +33,19 @@ type parenScanner struct {
 }
 
 func (sc *parenScanner) depth() int {
-	return len(sc.wordParen)
+	return len(sc.frames)
+}
+
+func (sc *parenScanner) inArith() bool {
+	if len(sc.frames) == 0 {
+		return false
+	}
+	top := sc.frames[len(sc.frames)-1]
+	return top == parenFrameArith || top == parenFrameArithGroup
 }
 
 func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
-	sc := parenScanner{wordParen: []bool{false}, cmdPos: true}
+	sc := parenScanner{frames: []parenFrameKind{parenFrameSubshell}, cmdPos: true}
 	for i := pos; i < len(cmd); i++ {
 		if sc.q != 0 {
 			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q)
@@ -46,35 +63,6 @@ func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
 		}
 	}
 	return len(cmd), true
-}
-
-func advanceShellQuoteWithSub(s string, i int, q byte) (int, byte, bool) {
-	if q == '"' {
-		if next, u, ok := advanceDoubleQuoteSub(s, i); ok {
-			return next, q, u
-		}
-	}
-	next, nextQ := readledger.AdvanceShellQuote(s, i, q)
-	return next, nextQ, false
-}
-
-func advanceDoubleQuoteSub(s string, i int) (int, bool, bool) {
-	if s[i] == '$' {
-		j := readledger.SkipLineContinuations(s, i+1)
-		if j < len(s) && s[j] == '(' {
-			end, u := scanBalancedParenAtom(s, j+1)
-			return end - 1, u, true
-		}
-		if j < len(s) && s[j] == '{' {
-			end, _, u := scanGuardDoubleQuotedBraceParam(s, j+1, 0, nil)
-			return end - 1, u, true
-		}
-	}
-	if s[i] == '`' {
-		end, u := scanBacktickAtomChecked(s, i+1)
-		return end - 1, u, true
-	}
-	return i, false, false
 }
 
 func (sc *parenScanner) topCase() *caseFrame {
@@ -127,7 +115,7 @@ func (sc *parenScanner) stepUnquoted(cmd string, i int) (int, bool) {
 	case '&', '|':
 		sc.stepAmpOrPipe(c)
 	case '(':
-		sc.stepOpenParen()
+		return sc.stepOpenParen(cmd, i), false
 	case ')':
 		return sc.stepCloseParen(i)
 	default:
@@ -193,19 +181,46 @@ func (sc *parenScanner) stepAmpOrPipe(c byte) {
 	}
 }
 
-func (sc *parenScanner) stepOpenParen() {
+func (sc *parenScanner) stepOpenParen(cmd string, i int) int {
+	if sc.inArith() {
+		sc.frames = append(sc.frames, parenFrameArithGroup)
+		sc.prevLogical = '('
+		return i
+	}
 	if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 && !top.patStarted {
 		top.patStarted, sc.prevLogical = true, '('
-		return
+		return i
+	}
+	if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
+		if end, _, isArith, u := scanArithParenAtom(cmd, j+1); isArith {
+			sc.unparsed = sc.unparsed || u
+			sc.cmdPos, sc.prevLogical = false, ')'
+			sc.markWordSeen()
+			return end - 1
+		}
 	}
 	isWord := sc.prevLogical == '@' || sc.prevLogical == '*' || sc.prevLogical == '+' || sc.prevLogical == '?' ||
-		(len(sc.wordParen) > 0 && sc.wordParen[len(sc.wordParen)-1] && sc.prevLogical == '(')
-	sc.wordParen = append(sc.wordParen, isWord)
+		(len(sc.frames) > 0 && sc.frames[len(sc.frames)-1] == parenFrameWord && sc.prevLogical == '(')
+	if isWord {
+		sc.frames = append(sc.frames, parenFrameWord)
+	} else {
+		sc.frames = append(sc.frames, parenFrameSubshell)
+	}
 	sc.cmdPos, sc.prevLogical = !isWord, '('
+	return i
 }
 
 func (sc *parenScanner) stepDefaultByte(cmd string, i int, c byte) int {
-	if isParenWordBoundary(sc.prevLogical) && ((c >= 'a' && c <= 'z') || c == '!' || c == '{') {
+	if c == '[' {
+		if top := sc.topCase(); top != nil && sc.depth() == top.baseDepth && top.state == 2 {
+			if closeIdx, ok := scanShellBracketExpr(cmd, i+1); ok {
+				sc.prevLogical = 1
+				sc.markWordSeen()
+				return closeIdx
+			}
+		}
+	}
+	if !sc.inArith() && isParenWordBoundary(sc.prevLogical) && ((c >= 'a' && c <= 'z') || c == '!' || c == '{') {
 		return sc.stepWord(cmd, i)
 	}
 	sc.prevLogical = c
@@ -232,11 +247,21 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 		return end - 1
 	}
 	if c == '<' && j < len(cmd) && cmd[j] == '<' {
+		if sc.inArith() {
+			sc.prevLogical = '<'
+			return j
+		}
 		return sc.stepHeredoc(cmd, j)
 	}
 	if j < len(cmd) && cmd[j] == '(' {
 		sc.markWordSeen()
-		sc.wordParen = append(sc.wordParen, true)
+		if c == '$' {
+			end, u := scanDollarParenAtom(cmd, j+1)
+			sc.unparsed = sc.unparsed || u
+			sc.cmdPos, sc.prevLogical = false, 1
+			return end - 1
+		}
+		sc.frames = append(sc.frames, parenFrameWord)
 		sc.cmdPos, sc.prevLogical = true, '('
 		return j
 	}
@@ -285,16 +310,16 @@ func (sc *parenScanner) stepCloseParen(i int) (int, bool) {
 		top.state, sc.cmdPos, sc.prevLogical = 3, true, ')'
 		return i, false
 	}
-	if len(sc.wordParen) <= 1 {
+	if len(sc.frames) <= 1 {
 		if len(sc.heredocs) > 0 {
 			sc.unparsed = true
 		}
 		return i + 1, true
 	}
 	wasEmpty := sc.prevLogical == '('
-	isWord := sc.wordParen[len(sc.wordParen)-1]
-	sc.wordParen = sc.wordParen[:len(sc.wordParen)-1]
-	if isWord {
+	top := sc.frames[len(sc.frames)-1]
+	sc.frames = sc.frames[:len(sc.frames)-1]
+	if top == parenFrameWord || top == parenFrameArithGroup {
 		sc.cmdPos, sc.prevLogical = false, 1
 	} else {
 		sc.cmdPos, sc.prevLogical = wasEmpty, ')'

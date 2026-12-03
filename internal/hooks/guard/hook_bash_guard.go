@@ -84,35 +84,14 @@ func hasLeadingEnvAssign(toks []string, name string) bool {
 
 // UnwrapSegmentCommand strips leading env assignments, control keywords, and transparent wrapper commands.
 func UnwrapSegmentCommand(toks []string) (string, []string) {
-	cmd, rest, _ := unwrapSegmentCommandOpts(toks, "", true)
+	cmd, _, rest, _, _ := unwrapSegmentCommandOpts(toks, nil, "", true)
 	return cmd, rest
 }
 
 // UnwrapEnvOrExec strips flags from env, exec, command, or time wrappers.
 func UnwrapEnvOrExec(kind string, toks []string) []string {
-	rem, _ := unwrapEnvOrExecDetailed(kind, toks, true)
+	rem, _, _ := unwrapEnvOrExecDetailed(kind, toks, nil, true)
 	return rem
-}
-
-func expandEnvSplitArg(toks []string) ([]string, bool, bool) {
-	a := toks[0]
-	var raw string
-	var rest []string
-	switch {
-	case (a == "-S" || a == "--split-string") && len(toks) > 1:
-		raw, rest = toks[1], toks[2:]
-	case strings.HasPrefix(a, "--split-string="):
-		raw, rest = strings.TrimPrefix(a, "--split-string="), toks[1:]
-	case strings.HasPrefix(a, "-S") && len(a) > 2:
-		raw, rest = a[2:], toks[1:]
-	default:
-		return nil, false, false
-	}
-	subToks, unparsed := tokenizeEnvSplitString(raw)
-	if unparsed && IsRelaySession() {
-		return nil, true, true
-	}
-	return append(subToks, rest...), true, false
 }
 
 func isIgnoredEnvExecFlag(kind, a string) bool {
@@ -178,26 +157,31 @@ func SkipGitGlobalFlags(args []string) (string, []string) {
 }
 
 func skipGitGlobalFlags(args []string, stripRedirs bool) (string, []string) {
+	sub, _, rest := skipGitGlobalFlagsIdx(args, stripRedirs)
+	return sub, rest
+}
+
+func skipGitGlobalFlagsIdx(args []string, stripRedirs bool) (string, int, []string) {
 	for i := 0; i < len(args); i++ {
 		nextIdx, skipped, unparsed := trySkipGitRedirect(args, i, stripRedirs)
 		if unparsed {
-			return "", nil
+			return "", -1, nil
 		}
 		if skipped {
 			i = nextIdx
 			continue
 		}
-		if sub, rest, done := matchGitSubcommandAt(args, i); done {
-			return sub, rest
+		if sub, subIdx, rest, done := matchGitSubcommandAtIdx(args, i); done {
+			return sub, subIdx, rest
 		}
 		if slices.Contains(gitGlobalValFlags, args[i]) {
 			var ok bool
 			if i, ok = consumeGitGlobalValArg(args, i, stripRedirs); !ok {
-				return "", nil
+				return "", -1, nil
 			}
 		}
 	}
-	return "", nil
+	return "", -1, nil
 }
 
 func trySkipGitRedirect(args []string, i int, stripRedirs bool) (int, bool, bool) {
@@ -222,15 +206,15 @@ func skipLeadingRedirectsAt(args []string, i int) (int, bool, bool) {
 	return i + len(args[i:]) - len(next), true, false
 }
 
-func matchGitSubcommandAt(args []string, i int) (string, []string, bool) {
+func matchGitSubcommandAtIdx(args []string, i int) (string, int, []string, bool) {
 	a := args[i]
 	if !strings.HasPrefix(a, "-") || a == "-" {
-		return a, args[i+1:], true
+		return a, i, args[i+1:], true
 	}
 	if a == "--" && i+1 < len(args) {
-		return args[i+1], args[i+2:], true
+		return args[i+1], i + 1, args[i+2:], true
 	}
-	return "", nil, false
+	return "", -1, nil, false
 }
 
 func consumeGitGlobalValArg(args []string, i int, stripRedirs bool) (int, bool) {

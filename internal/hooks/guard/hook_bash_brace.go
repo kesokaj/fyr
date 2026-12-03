@@ -1,6 +1,10 @@
 package guard
 
-import "github.com/kesokaj/fyr/internal/readledger"
+import (
+	"strings"
+
+	"github.com/kesokaj/fyr/internal/readledger"
+)
 
 const maxGuardBraceDepth = 16
 
@@ -18,28 +22,41 @@ func scanGuardBraceParam(cmd string, pos, depth int, inDoubleQuote bool, subs *[
 	}
 	hasExp, unparsed := false, false
 	for i := pos; i < len(cmd); i++ {
-		switch cmd[i] {
-		case '\\':
-			var u bool
-			i, u = stepGuardDQEscape(cmd, i)
-			unparsed = unparsed || u
-		case '}':
-			return i + 1, hasExp, unparsed
-		case '"':
-			end, exp, u := scanGuardDQNestedDQ(cmd, i+1, depth+1, subs)
-			i, hasExp, unparsed = end-1, hasExp || exp, unparsed || u
-		case '\'':
-			end, exp, u := scanGuardBraceSingleQuote(cmd, i+1, inDoubleQuote, subs)
-			i, hasExp, unparsed = end-1, hasExp || exp, unparsed || u
-		case '$':
-			end, exp, u := stepGuardDQBraceDollar(cmd, i, depth, inDoubleQuote, subs)
-			i, hasExp, unparsed = end, hasExp || exp, unparsed || u
-		case '`':
-			end, u := captureGuardBacktick(cmd, i+1, inDoubleQuote, subs)
-			i, hasExp, unparsed = end-1, true, unparsed || u
+		next, exp, u, done := stepGuardBraceParamByte(cmd, i, depth, inDoubleQuote, subs)
+		hasExp, unparsed = hasExp || exp, unparsed || u
+		if done {
+			return next, hasExp, unparsed
 		}
+		i = next
 	}
 	return len(cmd), hasExp, true
+}
+
+func stepGuardBraceParamByte(cmd string, i, depth int, inDoubleQuote bool, subs *[]string) (int, bool, bool, bool) {
+	switch cmd[i] {
+	case '\\':
+		next, u := stepGuardDQEscape(cmd, i)
+		return next, false, u, false
+	case '}':
+		return i + 1, false, false, true
+	case '"':
+		end, exp, u := scanGuardDQNestedDQ(cmd, i+1, depth+1, subs)
+		return end - 1, exp, u, false
+	case '\'':
+		end, exp, done, u := scanGuardBraceSingleQuote(cmd, i, depth, inDoubleQuote, subs)
+		if done {
+			return end, exp, u, true
+		}
+		return end - 1, exp, u, false
+	case '$':
+		end, exp, u := stepGuardDQBraceDollar(cmd, i, depth, inDoubleQuote, subs)
+		return end, exp, u, false
+	case '`':
+		end, u := captureGuardBacktick(cmd, i+1, inDoubleQuote, subs)
+		return end - 1, true, u, false
+	default:
+		return i, false, false, false
+	}
 }
 
 func stepGuardDQEscape(cmd string, i int) (int, bool) {
@@ -86,11 +103,14 @@ func stepGuardDQBraceDollar(cmd string, i, depth int, inDoubleQuote bool, subs *
 		end, exp, u := scanGuardBraceParam(cmd, j+1, depth+1, inDoubleQuote, subs)
 		return end - 1, exp, u
 	case '(':
-		end, u := captureGuardParenSub(cmd, j+1, subs)
-		return end - 1, true, u
+		end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
+		return end - 1, exp, u
 	case '\'':
-		end, u := scanGuardDQAnsiC(cmd, j+1, inDoubleQuote)
-		return end - 1, false, inDoubleQuote || u
+		if inDoubleQuote {
+			return i, false, true
+		}
+		end, u := scanGuardUnquotedAnsiC(cmd, j+1)
+		return end - 1, false, u
 	}
 	return i, false, false
 }
@@ -105,68 +125,116 @@ func stepGuardDQNestedDollar(cmd string, i, depth int, subs *[]string) (int, boo
 		return end - 1, exp, u
 	}
 	if cmd[j] == '(' {
-		end, u := captureGuardParenSub(cmd, j+1, subs)
-		return end - 1, true, u
+		end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
+		return end - 1, exp, u
 	}
 	return i, false, false
 }
 
-func scanGuardBraceSingleQuote(cmd string, pos int, inDoubleQuote bool, subs *[]string) (int, bool, bool) {
+func scanGuardBraceSingleQuote(cmd string, i, depth int, inDoubleQuote bool, subs *[]string) (int, bool, bool, bool) {
 	if !inDoubleQuote {
-		for i := pos; i < len(cmd); i++ {
-			if cmd[i] == '\'' {
-				return i + 1, false, false
+		for k := i + 1; k < len(cmd); k++ {
+			if cmd[k] == '\'' {
+				return k + 1, false, false, false
 			}
 		}
-		return len(cmd), false, true
+		return len(cmd), false, false, true
 	}
-	return scanGuardDQSingleQuote(cmd, pos, subs)
+	return scanGuardDQSingleQuoteReconcile(cmd, i, depth, subs)
 }
 
-func scanGuardDQSingleQuote(cmd string, pos int, subs *[]string) (int, bool, bool) {
+func scanGuardDQSingleQuoteReconcile(cmd string, i, depth int, subs *[]string) (int, bool, bool, bool) {
+	sqEnd, localExp, closedSQ, sawDQ := scanGuardDQSingleQuoteInfo(cmd, i+1, subs)
+	if !closedSQ {
+		return i + 1, false, false, true
+	}
+	if !sawDQ {
+		return sqEnd, localExp, false, true
+	}
+	bashEnd, bashExp, bashClosed := scanGuardDQBraceLinear(cmd, sqEnd, depth+1, true, subs)
+	posixEnd, posixExp, posixClosed := scanGuardDQBraceLinear(cmd, i+1, depth+1, false, subs)
+	exp := localExp || bashExp || posixExp
+	if posixClosed && (!bashClosed || posixEnd < bashEnd) {
+		return posixEnd, exp, true, true
+	}
+	if bashClosed {
+		return bashEnd, exp, true, true
+	}
+	return len(cmd), exp, true, true
+}
+
+func scanGuardDQSingleQuoteInfo(cmd string, pos int, subs *[]string) (int, bool, bool, bool) {
 	var localSubs []string
 	var dst *[]string
 	if subs != nil {
 		dst = &localSubs
 	}
-	hasExp := false
+	hasExp, sawDQ := false, false
 	for i := pos; i < len(cmd); i++ {
 		switch cmd[i] {
 		case '\'':
 			if subs != nil && len(localSubs) > 0 {
 				*subs = append(*subs, localSubs...)
 			}
-			return i + 1, hasExp, true
+			return i + 1, hasExp, true, sawDQ
 		case '}', '\n':
-			return pos, false, true
+			return pos, false, false, false
+		case '"':
+			sawDQ = true
 		case '$':
 			if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
-				end, _ := captureGuardParenSub(cmd, j+1, dst)
-				i, hasExp = end-1, true
+				end, exp, _ := captureGuardDollarParen(cmd, j+1, 0, dst)
+				i, hasExp = end-1, hasExp || exp
 			}
 		case '`':
 			end, _ := captureGuardBacktick(cmd, i+1, true, dst)
 			i, hasExp = end-1, true
 		}
 	}
-	return pos, false, true
+	return pos, false, false, false
 }
 
-func scanGuardDQAnsiC(cmd string, pos int, stopAtBraceDQ bool) (int, bool) {
+func scanGuardDQBraceLinear(cmd string, pos, depth int, allowSQ bool, subs *[]string) (int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), false, false
+	}
+	hasExp := false
 	for i := pos; i < len(cmd); i++ {
-		if cmd[i] == '\\' && i+1 < len(cmd) {
-			i++
-			continue
-		}
-		if cmd[i] == '\'' {
-			return i + 1, false
-		}
-		if stopAtBraceDQ && (cmd[i] == '}' || cmd[i] == '\n') {
-			return pos, true
+		switch cmd[i] {
+		case '\\':
+			i, _ = stepGuardDQEscape(cmd, i)
+		case '}':
+			return i + 1, hasExp, true
+		case '"':
+			end, exp, _ := scanGuardDQNestedDQ(cmd, i+1, depth+1, subs)
+			i, hasExp = end-1, hasExp || exp
+		case '\'':
+			if allowSQ {
+				end, exp, closed, _ := scanGuardDQSingleQuoteInfo(cmd, i+1, subs)
+				if closed {
+					i, hasExp = end-1, hasExp || exp
+				}
+			}
+		case '$':
+			end, exp, _ := stepGuardDQBraceDollar(cmd, i, depth+1, true, subs)
+			i, hasExp = end, hasExp || exp
+		case '`':
+			end, _ := captureGuardBacktick(cmd, i+1, true, subs)
+			i, hasExp = end-1, true
 		}
 	}
-	if stopAtBraceDQ {
-		return pos, true
+	return len(cmd), hasExp, false
+}
+
+func scanGuardUnquotedAnsiC(cmd string, pos int) (int, bool) {
+	unparsed := false
+	for i := pos; i < len(cmd); i++ {
+		next, nextQ, u := advanceAnsiCQuote(cmd, i)
+		unparsed = unparsed || u
+		if nextQ == 0 {
+			return next + 1, unparsed
+		}
+		i = next
 	}
 	return len(cmd), true
 }
@@ -185,4 +253,51 @@ func captureGuardBacktick(cmd string, start int, inDoubleQuote bool, subs *[]str
 		appendBacktickBody(cmd, start, end, inDoubleQuote, subs)
 	}
 	return end, u
+}
+
+func appendInnerBody(cmd string, start, end int, closeCh byte, subs *[]string) {
+	bodyEnd := end
+	if bodyEnd > start && cmd[bodyEnd-1] == closeCh {
+		bodyEnd--
+	}
+	if bodyEnd > start {
+		*subs = append(*subs, cmd[start:bodyEnd])
+	}
+}
+
+func appendBacktickBody(cmd string, start, end int, inDoubleQuote bool, subs *[]string) {
+	if end > start && cmd[end-1] == '`' {
+		end--
+	}
+	if end <= start {
+		return
+	}
+	var b strings.Builder
+	b.Grow(end - start)
+	for i := start; i < end; i++ {
+		if cmd[i] == '\\' {
+			i = stepBacktickEscape(cmd, i, end, inDoubleQuote, &b)
+			continue
+		}
+		b.WriteByte(cmd[i])
+	}
+	if b.Len() > 0 {
+		*subs = append(*subs, b.String())
+	}
+}
+
+func stepBacktickEscape(cmd string, i, end int, inDoubleQuote bool, b *strings.Builder) int {
+	if next, ok := readledger.SkipLineContinuation(cmd, i); ok && next < end {
+		return next
+	}
+	if i+1 < end && isBacktickEscapable(cmd[i+1], inDoubleQuote) {
+		b.WriteByte(cmd[i+1])
+		return i + 1
+	}
+	b.WriteByte(cmd[i])
+	return i
+}
+
+func isBacktickEscapable(nxt byte, inDoubleQuote bool) bool {
+	return nxt == '`' || nxt == '\\' || nxt == '$' || (inDoubleQuote && nxt == '"')
 }

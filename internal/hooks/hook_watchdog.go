@@ -248,7 +248,9 @@ func isWatchdogExempt(dir string, in HookInput, normTool string) bool {
 	return !guard.HasSymlinkSegmentUnder(base, toolDir, target) && !guard.HasSymlinkSegmentUnder(canonBase, canonBase, filepath.FromSlash(resolved))
 }
 
-// IsWatchdogExemptBash reports whether a bash command consists solely of allowed git commit/detach or fyr recovery commands (git-check, check-intent, checkpoint).
+// IsWatchdogExemptBash reports whether a bash command consists solely of bare,
+// redirection-free, hook-safe git (status/diff/add/commit/checkout --detach) or
+// fyr recovery commands (git-check, check-intent, checkpoint).
 func IsWatchdogExemptBash(args map[string]any) bool {
 	_, cmd := guard.ExtractBashCmdArg(args)
 	segs, unparsed := guard.SplitShellSegmentsDetailed(cmd)
@@ -256,19 +258,29 @@ func IsWatchdogExemptBash(args map[string]any) bool {
 		return false
 	}
 	for _, seg := range segs {
-		cmdTok, rest := guard.UnwrapSegmentCommand(guard.TokenizeShellSegment(seg.Text))
-		switch {
-		case cmdTok == "git":
-			sub, subArgs := guard.SkipGitGlobalFlags(rest)
-			if !slices.Contains([]string{"status", "diff", "add", "commit"}, sub) && (sub != "checkout" || !slices.Contains(subArgs, "--detach")) {
-				return false
-			}
-		case cmdTok == "fyr" && isExemptFyrRecoveryCmd(rest):
-		default:
+		if !isExemptWatchdogSegment(seg.Text) {
 			return false
 		}
 	}
 	return true
+}
+
+func isExemptWatchdogSegment(segText string) bool {
+	if guard.HasUnquotedFileRedirect(segText) {
+		return false
+	}
+	toks, ok := readledger.TokenizeShellSegmentChecked(segText)
+	if !ok || len(toks) == 0 {
+		return false
+	}
+	switch toks[0] {
+	case "git":
+		return guard.IsExemptWatchdogGitCmd(toks[1:])
+	case "fyr":
+		return isExemptFyrRecoveryCmd(toks[1:])
+	default:
+		return false
+	}
 }
 
 func isExemptFyrRecoveryCmd(args []string) bool {

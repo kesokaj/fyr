@@ -7,23 +7,44 @@ import (
 )
 
 func tokenizeSegmentForGuard(seg string) ([]string, bool, bool) {
-	cleaned, hasStdin, unparsed := stripRawSegmentRedirects(seg)
-	if unparsed {
-		return nil, hasStdin, true
+	toks, _, hasStdin, unparsed := tokenizeSegmentForGuardWithExp(seg)
+	return toks, hasStdin, unparsed
+}
+
+func tokenizeSegmentForGuardWithExp(seg string) ([]string, []int, bool, bool) {
+	cleaned, hasStdin, _, redirUnparsed := stripRawSegmentRedirectsDetailed(seg)
+	src := cleaned
+	if redirUnparsed && strings.TrimSpace(cleaned) == "" {
+		src = seg
 	}
-	return TokenizeShellSegment(cleaned), hasStdin, false
+	toks, tokOK := readledger.TokenizeShellSegmentChecked(src)
+	if !tokOK {
+		toks = TokenizeShellSegment(src)
+	}
+	tokExp := scanTokenExpandOffsets(src)
+	unparsed := redirUnparsed || !tokOK || len(tokExp) != len(toks)
+	return toks, tokExp, hasStdin, unparsed
+}
+
+// HasUnquotedFileRedirect reports whether seg contains any unquoted shell
+// redirection operator (>, >>, >|, &>, <>, <, etc.) or an unparsed construct.
+func HasUnquotedFileRedirect(seg string) bool {
+	_, _, sawRedir, unparsed := stripRawSegmentRedirectsDetailed(seg)
+	return sawRedir || unparsed
 }
 
 type rawRedirScanner struct {
 	buf          []byte
 	hasStdin     bool
+	sawRedirect  bool
+	unparsed     bool
 	q            byte
 	wordStart    int
 	allDigits    bool
 	pureUnquoted bool
 }
 
-func stripRawSegmentRedirects(seg string) (string, bool, bool) {
+func stripRawSegmentRedirectsDetailed(seg string) (string, bool, bool, bool) {
 	sc := rawRedirScanner{
 		buf:          make([]byte, 0, len(seg)),
 		allDigits:    true,
@@ -31,28 +52,26 @@ func stripRawSegmentRedirects(seg string) (string, bool, bool) {
 	}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
-			if !sc.stepQuoted(seg, &i) {
-				return "", sc.hasStdin, true
-			}
+			sc.stepQuoted(seg, &i)
 			continue
 		}
 		next, stop, ok := sc.stepUnquoted(seg, i)
 		if !ok {
-			return "", sc.hasStdin, true
+			return "", sc.hasStdin, sc.sawRedirect, true
 		}
 		if stop {
-			return string(sc.buf), sc.hasStdin, false
+			return string(sc.buf), sc.hasStdin, sc.sawRedirect, sc.unparsed
 		}
 		i = next
 	}
-	return string(sc.buf), sc.hasStdin, sc.q != 0
+	return string(sc.buf), sc.hasStdin, sc.sawRedirect, sc.unparsed || sc.q != 0
 }
 
-func (sc *rawRedirScanner) stepQuoted(seg string, i *int) bool {
+func (sc *rawRedirScanner) stepQuoted(seg string, i *int) {
 	next, nextQ, u := advanceShellQuoteWithSub(seg, *i, sc.q)
 	sc.buf = append(sc.buf, seg[*i:next+1]...)
+	sc.unparsed = sc.unparsed || u
 	*i, sc.q = next, nextQ
-	return !u
 }
 
 func (sc *rawRedirScanner) resetWord() {
@@ -61,7 +80,18 @@ func (sc *rawRedirScanner) resetWord() {
 
 func (sc *rawRedirScanner) stepUnquoted(seg string, i int) (int, bool, bool) {
 	switch ch := seg[i]; ch {
-	case ' ', '\t', '\n', '(', ')', ';', '|':
+	case '(':
+		if j := readledger.SkipLineContinuations(seg, i+1); j < len(seg) && seg[j] == '(' {
+			if end, _, isArith, u := scanArithParenAtom(seg, j+1); isArith {
+				sc.buf = append(append(sc.buf, '(', '('), seg[j+1:end]...)
+				sc.unparsed = sc.unparsed || u
+				sc.resetWord()
+				return end - 1, false, true
+			}
+		}
+		sc.buf = append(sc.buf, ch)
+		sc.resetWord()
+	case ' ', '\t', '\n', ')', ';', '|':
 		sc.buf = append(sc.buf, ch)
 		sc.resetWord()
 	case '\r':
@@ -121,6 +151,7 @@ func (sc *rawRedirScanner) stepRedirOrAtom(seg string, i int) (int, bool, bool) 
 		}
 		return i, false, true
 	}
+	sc.sawRedirect = true
 	sc.trimPendingFDPrefix(seg[i])
 	next, ok := consumeRawRedirectTarget(seg, opEnd)
 	if !ok {
@@ -152,7 +183,13 @@ func (sc *rawRedirScanner) trySubOrAnsiQuote(seg string, i int) (int, bool, bool
 		return end - 1, true, !u
 	}
 	if seg[j] == '(' {
-		end, u := scanBalancedParenAtom(seg, j+1)
+		var end int
+		var u bool
+		if ch == '$' {
+			end, u = scanDollarParenAtom(seg, j+1)
+		} else {
+			end, u = scanBalancedParenAtom(seg, j+1)
+		}
 		sc.hasStdin = sc.hasStdin || ch == '<'
 		sc.buf = append(append(sc.buf, ch, '('), seg[j+1:end]...)
 		sc.allDigits, sc.pureUnquoted = false, false
@@ -254,7 +291,13 @@ func stepRawTargetSigil(seg string, i int, ch byte) (int, byte, bool, bool, bool
 		return end - 1, 0, true, false, !u
 	}
 	if j < len(seg) && seg[j] == '(' {
-		end, u := scanBalancedParenAtom(seg, j+1)
+		var end int
+		var u bool
+		if ch == '$' {
+			end, u = scanDollarParenAtom(seg, j+1)
+		} else {
+			end, u = scanBalancedParenAtom(seg, j+1)
+		}
 		return end - 1, 0, true, false, !u
 	}
 	if ch == '$' {
@@ -318,60 +361,4 @@ func matchStdoutRedirectOpAt(s string, i, j int) (int, bool, bool) {
 
 func isNamedFDPrefix(s string) bool {
 	return len(s) >= 3 && s[0] == '{' && s[len(s)-1] == '}' && isValidShellIdent(s[1:len(s)-1])
-}
-
-func parseRedirectToken(tok string) (isRedir, isStdin, needNext, malformed bool) {
-	if tok == "" || strings.ContainsAny(tok, " \t\r\n") || tok[0] == '\'' || tok[0] == '"' {
-		return false, false, false, false
-	}
-	pos, ok := redirectOpStartPos(tok)
-	if !ok {
-		return false, false, false, false
-	}
-	opEnd, stdin, ok := matchRedirectOpAt(tok, pos)
-	if !ok {
-		return false, false, false, false
-	}
-	if opEnd < len(tok) {
-		return true, stdin, false, tok[opEnd] == '<' || tok[opEnd] == '>'
-	}
-	return true, stdin, true, false
-}
-
-func redirectOpStartPos(tok string) (int, bool) {
-	if tok[0] == '{' {
-		c := strings.IndexByte(tok, '}')
-		if c > 1 && isValidShellIdent(tok[1:c]) && c+1 < len(tok) && (tok[c+1] == '<' || tok[c+1] == '>') {
-			return c + 1, true
-		}
-		return 0, false
-	}
-	pos := 0
-	for pos < len(tok) && tok[pos] >= '0' && tok[pos] <= '9' {
-		pos++
-	}
-	if pos > 0 && (pos >= len(tok) || (tok[pos] != '<' && tok[pos] != '>')) {
-		return 0, false
-	}
-	return pos, true
-}
-
-func skipLeadingRedirectToken(toks []string) ([]string, bool, bool, bool) {
-	if len(toks) == 0 {
-		return toks, false, false, false
-	}
-	isRedir, isStdin, needNext, malformed := parseRedirectToken(toks[0])
-	if !isRedir || malformed {
-		return toks, false, isStdin, isRedir && malformed
-	}
-	if !needNext {
-		return toks[1:], true, isStdin, false
-	}
-	if len(toks) < 2 || toks[1] == "" {
-		return toks, false, isStdin, true
-	}
-	if r2, _, need2, mal2 := parseRedirectToken(toks[1]); mal2 || (r2 && (need2 || toks[1][0] == '<' || toks[1][0] == '>' || strings.HasPrefix(toks[1], "&>"))) {
-		return toks, false, isStdin, true
-	}
-	return toks[2:], true, isStdin, false
 }

@@ -2,7 +2,6 @@ package guard
 
 import (
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/readledger"
@@ -10,52 +9,92 @@ import (
 
 const maxUnwrapSteps = 64
 
-func unwrapSegmentCommandOpts(toks []string, rawSeg string, stripRedirs bool) (string, []string, bool) {
-	for steps := 0; len(toks) > 0 && steps < maxUnwrapSteps; steps++ {
-		cmd, rem, done, unparsed := stepUnwrapSegmentOnce(toks, rawSeg, stripRedirs)
+type unwrapState struct {
+	toks   []string
+	tokExp []int
+	rawSeg string
+}
+
+func (st *unwrapState) shiftBy(n int) {
+	if n >= len(st.toks) {
+		st.toks, st.tokExp = nil, nil
+		return
+	}
+	st.toks = st.toks[n:]
+	if len(st.tokExp) >= n {
+		st.tokExp = st.tokExp[n:]
+	} else {
+		st.tokExp = nil
+	}
+}
+
+func (st *unwrapState) shiftToTail(rem []string) {
+	st.tokExp = tailExpand(st.tokExp, len(st.toks), len(rem))
+	st.toks = rem
+}
+
+func unwrapSegmentCommandOpts(toks []string, tokExp []int, rawSeg string, stripRedirs bool) (string, int, []string, []int, bool) {
+	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg}
+	for steps := 0; len(st.toks) > 0 && steps < maxUnwrapSteps; steps++ {
+		cmd, cmdExp, done, unparsed := st.stepOnce(stripRedirs)
 		if unparsed {
-			return "", nil, true
+			return "", -1, nil, nil, true
 		}
 		if done {
-			return cmd, rem, false
+			return cmd, cmdExp, st.toks, st.tokExp, false
 		}
-		toks = rem
 	}
-	return "", nil, len(toks) > 0
+	return "", -1, nil, nil, len(st.toks) > 0
 }
 
-func stepUnwrapSegmentOnce(toks []string, rawSeg string, stripRedirs bool) (string, []string, bool, bool) {
+func (st *unwrapState) stepOnce(stripRedirs bool) (string, int, bool, bool) {
 	if stripRedirs {
-		if next, skipped, _, unparsed := skipLeadingRedirectToken(toks); skipped || unparsed {
-			return "", next, false, unparsed
+		if next, skipped, _, unparsed := skipLeadingRedirectToken(st.toks); skipped || unparsed {
+			if unparsed {
+				return "", -1, false, true
+			}
+			st.shiftToTail(next)
+			return "", -1, false, false
 		}
 	}
-	rawFirst := toks[0]
+	rawFirst := st.toks[0]
 	t := strings.TrimLeft(rawFirst, "({")
 	if t == "" || readledger.IsEnvAssignToken(t) || t == "export" {
-		return "", toks[1:], false, false
+		st.shiftBy(1)
+		return "", -1, false, false
 	}
-	if len(toks) == 1 && isCompoundCloseToken(t) {
-		return "", nil, true, false
+	if len(st.toks) == 1 && isCompoundCloseToken(t) {
+		st.toks, st.tokExp = nil, nil
+		return "", -1, true, false
 	}
-	if rem, ok, unparsed := stepCompoundOrKeywordPrefix(rawFirst, t, toks, rawSeg, stripRedirs); ok || unparsed {
-		return "", rem, false, unparsed
+	if handled, unparsed := st.stepCompoundOrKeywordPrefix(rawFirst, t, stripRedirs); handled || unparsed {
+		return "", -1, false, unparsed
 	}
-	return stepWrapperOrCommand(filepath.Base(t), toks[1:], stripRedirs)
+	return st.stepWrapperOrCommand(filepath.Base(t), expandAt(st.tokExp, 0), stripRedirs)
 }
 
-func stepWrapperOrCommand(base string, rest []string, stripRedirs bool) (string, []string, bool, bool) {
+func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp int, stripRedirs bool) (string, int, bool, bool) {
+	if IsRelaySession() && cmdExp >= 0 {
+		st.shiftBy(1)
+		return base, cmdExp, true, false
+	}
+	rest := st.toks[1:]
+	restExp := tailExpand(st.tokExp, len(st.toks), len(rest))
 	if base == "command" && isCommandLookupOnly(rest) {
-		return base, rest, true, false
+		st.shiftBy(1)
+		return base, cmdExp, true, false
 	}
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
-		rem, unparsed := unwrapEnvOrExecDetailed(base, rest, stripRedirs)
-		return "", rem, false, unparsed
+		rem, remExp, unparsed := unwrapEnvOrExecDetailed(base, rest, restExp, stripRedirs)
+		st.toks, st.tokExp = rem, remExp
+		return "", -1, false, unparsed
 	}
 	if rem, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, stripRedirs); ok || unparsed {
-		return "", rem, false, unparsed
+		st.shiftToTail(rem)
+		return "", -1, false, unparsed
 	}
-	return base, rest, true, false
+	st.shiftBy(1)
+	return base, cmdExp, true, false
 }
 
 func isCompoundCloseToken(t string) bool {
@@ -71,31 +110,65 @@ func isLeadingCommandKeyword(t string) bool {
 	}
 }
 
-func stepCompoundOrKeywordPrefix(rawFirst, t string, toks []string, rawSeg string, stripRedirs bool) ([]string, bool, bool) {
-	if rem, ok, unparsed := stepLeadingKeywordOrConstruct(t, toks, rawSeg); ok || unparsed {
-		return rem, ok, unparsed
+func (st *unwrapState) stepCompoundOrKeywordPrefix(rawFirst, t string, stripRedirs bool) (bool, bool) {
+	if handled, unparsed := st.stepLeadingKeywordOrConstruct(t); handled || unparsed {
+		return handled, unparsed
 	}
-	if rem, ok, unparsed := unwrapFunctionHeaderTokens(t, toks); ok || unparsed {
-		return rem, ok, unparsed
+	if rem, ok, unparsed := unwrapFunctionHeaderTokens(t, st.toks); ok || unparsed {
+		if !unparsed {
+			st.applyFuncHeaderShift(rem)
+		}
+		return ok, unparsed
 	}
-	return stepCaseArmClosingToken(rawFirst, toks, stripRedirs)
+	rem, ok, unparsed := stepCaseArmClosingToken(rawFirst, st.toks, stripRedirs)
+	if ok && !unparsed {
+		st.shiftToTail(rem)
+	}
+	return ok, unparsed
 }
 
-func stepLeadingKeywordOrConstruct(t string, toks []string, rawSeg string) ([]string, bool, bool) {
+func (st *unwrapState) applyFuncHeaderShift(rem []string) {
+	if len(rem) < len(st.toks) {
+		st.shiftToTail(rem)
+		return
+	}
+	if len(rem) == len(st.toks) && len(st.tokExp) == len(st.toks) && len(rem) > 0 {
+		nextExp := append([]int(nil), st.tokExp...)
+		if nextExp[0] >= 0 {
+			nextExp[0] = 0
+		}
+		st.tokExp = nextExp
+	} else {
+		st.tokExp = nil
+	}
+	st.toks = rem
+}
+
+func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 	switch {
 	case isLeadingCommandKeyword(t):
-		return toks[1:], true, false
+		st.shiftBy(1)
+		return true, false
 	case t == "builtin":
-		rem, unparsed := unwrapGuardBuiltinTokens(toks[1:])
-		return rem, true, unparsed
+		rem, unparsed := unwrapGuardBuiltinTokens(st.toks[1:])
+		if !unparsed {
+			st.shiftToTail(rem)
+		}
+		return true, unparsed
 	case t == "coproc":
-		rem, unparsed := unwrapCoprocTokens(toks[1:])
-		return rem, true, unparsed
+		rem, unparsed := unwrapCoprocTokens(st.toks[1:])
+		if !unparsed {
+			st.shiftToTail(rem)
+		}
+		return true, unparsed
 	case t == "case":
-		rem, unparsed := unwrapCaseHeaderTokens(toks[1:], rawSeg)
-		return rem, true, unparsed
+		rem, remExp, nextRaw, unparsed := unwrapCaseHeaderTokens(st.toks[1:], st.rawSeg)
+		if !unparsed {
+			st.toks, st.tokExp, st.rawSeg = rem, remExp, nextRaw
+		}
+		return true, unparsed
 	default:
-		return nil, false, false
+		return false, false
 	}
 }
 
@@ -157,38 +230,6 @@ func unwrapCoprocTokens(rest []string) ([]string, bool) {
 		return rest[1:], false
 	}
 	return rest, false
-}
-
-func unwrapCaseHeaderTokens(rest []string, rawSeg string) ([]string, bool) {
-	if rawSeg != "" {
-		if body, ok, unparsed := unwrapRawCaseHeader(rawSeg); ok {
-			if unparsed {
-				return nil, true
-			}
-			if body == "" {
-				return nil, false
-			}
-			rem, _, rUnparsed := tokenizeSegmentForGuard(body)
-			return rem, rUnparsed
-		}
-	}
-	if len(rest) < 2 {
-		return nil, true
-	}
-	inRel := slices.Index(rest[1:], "in")
-	if inRel < 0 {
-		return nil, true
-	}
-	afterIn := rest[inRel+2:]
-	if len(afterIn) == 0 {
-		return nil, false
-	}
-	for j, tok := range afterIn {
-		if idx := strings.IndexByte(tok, ')'); idx >= 0 {
-			return prependNonEmpty(tok[idx+1:], afterIn[j+1:]), false
-		}
-	}
-	return nil, true
 }
 
 func unwrapFunctionHeaderTokens(t string, toks []string) ([]string, bool, bool) {
@@ -337,163 +378,4 @@ func isCommandLookupOnly(args []string) bool {
 		}
 	}
 	return false
-}
-
-func unwrapEnvOrExecDetailed(kind string, toks []string, stripRedirs bool) ([]string, bool) {
-	for len(toks) > 0 {
-		next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
-		if unparsed {
-			return toks, true
-		}
-		if skipped {
-			toks = next
-			continue
-		}
-		if toks[0] == "--" {
-			return toks[1:], false
-		}
-		next, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks)
-		if stepUnparsed {
-			return toks, true
-		}
-		if !consumed {
-			return toks, false
-		}
-		toks = next
-	}
-	return nil, false
-}
-
-func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) {
-	if !stripRedirs {
-		return toks, false, false
-	}
-	next, skipped, _, unparsed := skipLeadingRedirectToken(toks)
-	return next, skipped, unparsed
-}
-
-func stepEnvOrExecToken(kind string, toks []string) ([]string, bool, bool) {
-	a := toks[0]
-	if kind == "env" {
-		return stepEnvToken(toks)
-	}
-	if kind == "exec" {
-		if next, ok := stepExecShortCluster(toks); ok {
-			return next, true, false
-		}
-		if isIgnoredEnvExecFlag(kind, a) {
-			return toks[1:], true, false
-		}
-		if strings.HasPrefix(a, "-") && a != "-" {
-			return toks, false, true
-		}
-		return toks, false, false
-	}
-	if isIgnoredEnvExecFlag(kind, a) {
-		return toks[1:], true, false
-	}
-	if kind == "command" && len(a) > 1 && a[0] == '-' && strings.TrimLeft(a[1:], "p") == "" {
-		return toks[1:], true, false
-	}
-	if strings.HasPrefix(a, "-") && a != "-" {
-		return toks, false, true
-	}
-	return toks, false, false
-}
-
-func stepEnvToken(toks []string) ([]string, bool, bool) {
-	a := toks[0]
-	if expanded, ok, unparsed := expandEnvSplitArg(toks); ok {
-		return expanded, !unparsed, unparsed
-	}
-	if a == "-S" || a == "--split-string" {
-		return toks, false, true
-	}
-	if a == "--unset" || a == "--chdir" || a == "--argv0" {
-		if len(toks) > 1 {
-			return toks[2:], true, false
-		}
-		return toks, false, true
-	}
-	if next, ok, unparsed := stepEnvShortCluster(toks); ok {
-		return next, !unparsed, unparsed
-	}
-	if isIgnoredEnvExecFlag("env", a) {
-		return toks[1:], true, false
-	}
-	if strings.HasPrefix(a, "-") {
-		return toks, false, true
-	}
-	return toks, false, false
-}
-
-func stepEnvShortCluster(toks []string) ([]string, bool, bool) {
-	a := toks[0]
-	if a == "-" {
-		return toks[1:], true, false
-	}
-	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
-		return nil, false, false
-	}
-	cl := a[1:]
-	for j := 0; j < len(cl); j++ {
-		switch cl[j] {
-		case 'i', '0', 'v':
-			continue
-		case 'u', 'C', 'a':
-			rem, ok := consumeShortFlagArg(cl[j+1:], toks)
-			return rem, ok, false
-		case 'S':
-			return expandShortSplitCluster(cl[j+1:], toks)
-		default:
-			return nil, false, false
-		}
-	}
-	return toks[1:], true, false
-}
-
-func consumeShortFlagArg(tail string, toks []string) ([]string, bool) {
-	if tail != "" {
-		return toks[1:], true
-	}
-	if len(toks) > 1 {
-		return toks[2:], true
-	}
-	return nil, false
-}
-
-func expandShortSplitCluster(tail string, toks []string) ([]string, bool, bool) {
-	var raw string
-	var rest []string
-	if tail != "" {
-		raw, rest = tail, toks[1:]
-	} else if len(toks) > 1 {
-		raw, rest = toks[1], toks[2:]
-	} else {
-		return nil, false, false
-	}
-	subToks, unparsed := tokenizeEnvSplitString(raw)
-	if unparsed && IsRelaySession() {
-		return nil, true, true
-	}
-	return append(subToks, rest...), true, false
-}
-
-func stepExecShortCluster(toks []string) ([]string, bool) {
-	a := toks[0]
-	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
-		return nil, false
-	}
-	cl := a[1:]
-	for j := 0; j < len(cl); j++ {
-		switch cl[j] {
-		case 'c', 'l':
-			continue
-		case 'a':
-			return consumeShortFlagArg(cl[j+1:], toks)
-		default:
-			return nil, false
-		}
-	}
-	return toks[1:], true
 }
