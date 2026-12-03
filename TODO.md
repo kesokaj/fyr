@@ -8,12 +8,15 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`) — Wave 3 (Phase 5):
-- [ ] Phase 5 — Harness Guidance, Workflows & Repo Docs (`skills/`, `agents/`, `rules/`, `context/`, `workflows/`, `workflows*_test.go`, `.agents/rules/eval-and-release.md`, `SDD.md`, `TDD.md`)
+Active plan: `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`) — Phase 6 — Coordinator Post-Wave: `PRD.md`, Live Record Compaction, Eval & DoD:
+- [ ] Verify/finalize `PRD.md` `enforced by:` pins for Phases 1–4 (`PRD.md` R3/R9 edits + `ADR-543` already landed at `9267c019`) and confirm `fyr check` exits `0`
+- [ ] Compact live `brain.db` records (`SPEC-fyr-delivery <= 25 KB`, `DEPLOY-local <= 24 KB`, `DEPLOY-remote <= 16 KB`; 73 `CHANGE-*-release-v*` history records verified) and enable live `TestDeliverySpecBounded` (`<= 32 KiB`) in `cmd/fyr/delivery_test.go`
+- [ ] Run sequential isolated 6-row `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate read-ledger-dedup resume handoff review verifier preflight` via `.agents/scratch/bin/fyr-p5` (or freshly built scratch binary after `TestDeliverySpecBounded`) confirming `6 of 6 PASS` and `trials.tokens > 0` in `~/.config/fyr/dev/fyr-eval/.config/fyr/metrics.db`
+- [ ] Complete full DoD (`fyr verify`, `GOOS=darwin GOARCH=arm64 go vet ./...`, independent `reviewer` `--code --docs` and `security` over `9267c019..HEAD`, tick Phase 6 in `PLAN-*` and `TODO.md`, commit and push `main`)
 
 ## Next
 
-- Phase 6 — Coordinator Post-Wave: Live Record Compaction (`SPEC-fyr-delivery`, `DEPLOY-local`, `DEPLOY-remote`), `TestDeliverySpecBounded`, Isolated 6-Row `fyr eval` (`trials.tokens > 0`) & Full DoD (`fyr verify`, `reviewer --code --docs`, `security`)
+(none — Phase 6 is the final phase of `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03`)
 
 ## Backlog
 
