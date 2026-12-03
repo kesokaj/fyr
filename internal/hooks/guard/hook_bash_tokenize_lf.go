@@ -159,3 +159,109 @@ func stepGuardTokLFBackslash(seg string, i int, inTok bool, cur *strings.Builder
 	cur.WriteByte('\\')
 	return i, 0, true, false, false
 }
+
+// splitRawUnquotedIFSMode replaces unquoted $IFS / ${IFS} occurrences with a
+// literal space for secondary non-relay guard inspection (e.g. dash case arms
+// using vim${IFS}]). Quoted strings and identifiers like $IFS_X are untouched.
+func splitRawUnquotedIFSMode(seg string, allowCRLFCont bool) (string, bool) {
+	if !strings.Contains(seg, "IFS") {
+		return seg, false
+	}
+	var out strings.Builder
+	out.Grow(len(seg))
+	var q byte
+	changed := false
+	for i := 0; i < len(seg); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(seg, i, q, 0, allowCRLFCont)
+			out.WriteString(seg[i : next+1])
+			i, q = next, nextQ
+			continue
+		}
+		if seg[i] == '#' && (i == 0 || isShellCommentBoundary(seg[i-1])) {
+			i = copyBraceCommentLine(seg, i, &out) - 1
+			continue
+		}
+		if end, ok := matchUnquotedIFSVar(seg, i, allowCRLFCont); ok {
+			out.WriteByte(' ')
+			changed = true
+			i = end - 1
+			continue
+		}
+		next, nextQ := stepRawIFSScanByte(seg, i, allowCRLFCont)
+		out.WriteString(seg[i : next+1])
+		i, q = next, nextQ
+	}
+	return out.String(), changed
+}
+
+func matchUnquotedIFSVar(seg string, i int, allowCRLFCont bool) (int, bool) {
+	if seg[i] != '$' {
+		return 0, false
+	}
+	j := skipGuardLineConts(seg, i+1, allowCRLFCont)
+	if end, ok := matchBracedIFSVar(seg, j, allowCRLFCont); ok {
+		return end, true
+	}
+	if strings.HasPrefix(seg[j:], "IFS") && (j+3 >= len(seg) || !isIdentPartByte(seg[j+3])) {
+		return j + 3, true
+	}
+	return 0, false
+}
+
+func matchBracedIFSVar(seg string, j int, allowCRLFCont bool) (int, bool) {
+	if !strings.HasPrefix(seg[j:], "{IFS") {
+		return 0, false
+	}
+	k := j + 4
+	if k >= len(seg) {
+		return 0, false
+	}
+	if seg[k] == '}' {
+		return k + 1, true
+	}
+	if !isIFSParamOpAt(seg, k) {
+		return 0, false
+	}
+	end, _, u := scanGuardUnquotedBraceParamMode(seg, j+1, 0, allowCRLFCont, nil)
+	if u || end <= k || end > len(seg) || seg[end-1] != '}' {
+		return 0, false
+	}
+	return end, true
+}
+
+func isIFSParamOpAt(seg string, k int) bool {
+	switch seg[k] {
+	case '-', '+', '=', '?', '#', '%', '/':
+		return true
+	case ':':
+		if k+1 >= len(seg) {
+			return false
+		}
+		nxt := seg[k+1]
+		return nxt == '-' || nxt == '+' || nxt == '=' || nxt == '?' ||
+			nxt == ' ' || nxt == '\t' || (nxt >= '0' && nxt <= '9') ||
+			isIdentStartByte(nxt) || nxt == '(' || nxt == '$'
+	default:
+		return false
+	}
+}
+
+func stepRawIFSScanByte(seg string, i int, allowCRLFCont bool) (int, byte) {
+	switch seg[i] {
+	case '\\':
+		if next, ok := skipGuardLineCont(seg, i, allowCRLFCont); ok {
+			return next, 0
+		}
+		return min(i+1, len(seg)-1), 0
+	case '\'', '"':
+		return i, seg[i]
+	case '$':
+		if j := skipGuardLineConts(seg, i+1, allowCRLFCont); j < len(seg) && seg[j] == '\'' {
+			return j, '$'
+		}
+		return i, 0
+	default:
+		return i, 0
+	}
+}

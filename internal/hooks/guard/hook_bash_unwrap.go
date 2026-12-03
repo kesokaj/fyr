@@ -53,13 +53,14 @@ func (st *unwrapState) shiftToTail(rem []string) {
 
 func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg string, stripRedirs, allowCRLFCont bool) unwrapResult {
 	st := unwrapState{toks: toks, tokExp: tokExp, rawSeg: rawSeg, origRawSeg: rawSeg, stripRedirs: stripRedirs, allowCRLFCont: allowCRLFCont}
-	for steps := 0; len(st.toks) > 0 && steps < maxUnwrapSteps; steps++ {
+	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
+	for steps := 0; len(st.toks) > 0 && steps < limit; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if unparsed {
 			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
 		}
 		if done {
-			opensDB := cmd == "[[" && !st.disallowDB && st.isUnquotedDBStart() && !isClosedDoubleBracket(st.dbRawSeg(), st.toks, st.allowCRLFCont)
+			opensDB := cmd == "[[" && !st.disallowDB && st.opensUnclosedDoubleBracket()
 			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, assignToks: st.assignToks, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB}
 		}
 	}
@@ -76,21 +77,16 @@ func (st *unwrapState) dbRawSeg() string {
 	return ""
 }
 
-func (st *unwrapState) isUnquotedDBStart() bool {
+func (st *unwrapState) opensUnclosedDoubleBracket() bool {
 	src := st.dbRawSeg()
-	return src != "" && hasRawDoubleBracketKeyword(src, st.allowCRLFCont)
-}
-
-func isClosedDoubleBracket(rawSeg string, rest []string, allowCRLFCont bool) bool {
-	if rawSeg != "" {
-		return hasUnquotedDoubleBracketClose(rawSeg, allowCRLFCont)
+	if src == "" {
+		return false
 	}
-	for _, tok := range rest {
-		if tok == "]]" {
-			return true
-		}
+	afterIdx, ok := hasRawDoubleBracketKeyword(src, st.allowCRLFCont)
+	if !ok {
+		return false
 	}
-	return false
+	return !hasUnquotedDoubleBracketClose(src, afterIdx, st.allowCRLFCont)
 }
 
 func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
@@ -269,7 +265,8 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 		rem, unparsed := unwrapCoprocTokens(st.toks[1:])
 		if !unparsed {
 			st.shiftToTail(rem)
-			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
+			st.rawSeg = advanceRawPastCoproc(st.rawSeg, st.allowCRLFCont)
+			st.skippedAssigns = 0
 		}
 		return true, unparsed
 	case t == "case":

@@ -294,6 +294,9 @@ func (ctx braceScanCtx) stepDQBraceDollar(cmd string, i int) (int, bool, bool) {
 	case '(':
 		end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, exp, u
+	case '[':
+		end, exp, u := captureGuardDollarBracketMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+		return end - 1, exp, u
 	case '\'':
 		if ctx.inDoubleQuote {
 			return i, false, true
@@ -318,6 +321,10 @@ func (ctx braceScanCtx) stepDQNestedDollar(cmd string, i int) (int, bool, bool) 
 	}
 	if cmd[j] == '(' {
 		end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+		return end - 1, exp, u
+	}
+	if cmd[j] == '[' {
+		end, exp, u := captureGuardDollarBracketMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, exp, u
 	}
 	return i, false, false

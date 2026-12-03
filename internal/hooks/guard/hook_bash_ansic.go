@@ -2,6 +2,7 @@ package guard
 
 import (
 	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -146,4 +147,59 @@ func scanGuardHexDigits(s string, start, maxDigits int) int {
 
 func isGuardHexDigit(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func decodePromptEscapes(s string, allowHex bool) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			b.WriteByte(s[i])
+			continue
+		}
+		if s[i+1] == '\\' {
+			b.WriteByte('\\')
+			i++
+			continue
+		}
+		if ch, next, ok := decodeOctalOrHexAt(s, i+1, allowHex); ok {
+			b.WriteByte(ch)
+			i = next - 1
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func decodeOctalOrHexAt(s string, pos int, allowHex bool) (byte, int, bool) {
+	if allowHex && s[pos] == 'x' && pos+1 < len(s) {
+		end := scanGuardHexDigits(s, pos+1, 2)
+		if end > pos+1 {
+			if v, err := strconv.ParseUint(s[pos+1:end], 16, 8); err == nil {
+				return byte(v), end, true
+			}
+		}
+		return 0, pos, false
+	}
+	if s[pos] < '0' || s[pos] > '7' {
+		return 0, pos, false
+	}
+	val, end, j := 0, min(pos+3, len(s)), pos
+	for ; j < end && s[j] >= '0' && s[j] <= '7'; j++ {
+		val = val*8 + int(s[j]-'0')
+	}
+	return byte(val & 0xff), j, true
+}
+
+func appendDecodedPrintfArgs(dst, args []string) []string {
+	for _, a := range args {
+		if strings.IndexByte(a, '\\') < 0 {
+			continue
+		}
+		if dec := decodePromptEscapes(a, true); dec != a && strings.ContainsAny(dec, "$`") {
+			dst = append(dst, dec)
+		}
+	}
+	return dst
 }

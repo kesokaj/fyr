@@ -268,8 +268,9 @@ func finishEnvSplitExpand(raw string, rawExp tokenExpandInfo, origToks []string,
 }
 
 func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool) {
+	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
 	for steps := 0; len(toks) > 0; steps++ {
-		if steps >= maxUnwrapSteps {
+		if steps >= limit {
 			return toks, tokExp, true
 		}
 		next, nextExp, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)

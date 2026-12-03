@@ -1,6 +1,10 @@
 package guard
 
-import "strings"
+import (
+	"math"
+	"strconv"
+	"strings"
+)
 
 func (ctx braceScanCtx) stepSubscriptProcSub(cmd string, i int) (int, bool, bool) {
 	if ctx.inDoubleQuote {
@@ -131,4 +135,178 @@ func (ctx braceScanCtx) stepSubstringSliceByte(cmd string, i int) (int, bool, bo
 	default:
 		return i, false, false, false
 	}
+}
+
+func isValidBraceSequenceBody(body string) bool {
+	_, ok, _ := parseBraceSequence(body)
+	return ok
+}
+
+func parseBraceSequence(body string) ([]string, bool, bool) {
+	if !strings.Contains(body, "..") {
+		return nil, false, false
+	}
+	parts := strings.Split(body, "..")
+	if len(parts) != 2 && len(parts) != 3 {
+		return nil, false, false
+	}
+	step, stepOver, ok := parseBraceSeqStep(parts)
+	if !ok {
+		return nil, false, false
+	}
+	if start, end, pad, isInt, intOver := parseBraceSeqInts(parts[0], parts[1]); isInt {
+		if intOver || stepOver {
+			return nil, true, true
+		}
+		return buildIntBraceSeq(start, end, step, pad)
+	}
+	if isBraceSeqLetters(parts[0], parts[1]) {
+		if stepOver {
+			return nil, true, true
+		}
+		return buildCharBraceSeq(parts[0][0], parts[1][0], step)
+	}
+	return nil, false, false
+}
+
+func parseBraceSeqStep(parts []string) (int64, bool, bool) {
+	if len(parts) == 2 {
+		return 1, false, true
+	}
+	if !isBraceIntToken(parts[2]) {
+		return 0, false, false
+	}
+	step, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || step == math.MinInt64 {
+		return 0, true, true
+	}
+	if step == 0 {
+		return 1, false, true
+	}
+	if step < 0 {
+		step = -step
+	}
+	return step, false, true
+}
+
+func parseBraceSeqInts(a, b string) (int64, int64, int, bool, bool) {
+	if !isBraceIntToken(a) || !isBraceIntToken(b) {
+		return 0, 0, 0, false, false
+	}
+	start, errA := strconv.ParseInt(a, 10, 64)
+	end, errB := strconv.ParseInt(b, 10, 64)
+	if errA != nil || errB != nil {
+		return 0, 0, 0, true, true
+	}
+	aNorm, bNorm := strings.TrimPrefix(a, "+"), strings.TrimPrefix(b, "+")
+	pad := 0
+	if hasBraceLeadingZero(aNorm) || hasBraceLeadingZero(bNorm) {
+		pad = max(len(aNorm), len(bNorm))
+	}
+	return start, end, pad, true, false
+}
+
+func isBraceIntToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[0] == '-' || s[0] == '+' {
+		if len(s) == 1 {
+			return false
+		}
+		i = 1
+	}
+	for ; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasBraceLeadingZero(s string) bool {
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "-"), "+")
+	return len(s) > 1 && s[0] == '0'
+}
+
+func isBraceSeqLetters(a, b string) bool {
+	return len(a) == 1 && len(b) == 1 && isASCIILetterByte(a[0]) && isASCIILetterByte(b[0])
+}
+
+func isASCIILetterByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func buildIntBraceSeq(start, end, step int64, pad int) ([]string, bool, bool) {
+	var dist uint64
+	if end >= start {
+		dist = uint64(end) - uint64(start)
+	} else {
+		dist = uint64(start) - uint64(end)
+	}
+	uStep := uint64(step)
+	steps := dist / uStep
+	overflow := steps >= maxBraceExpandItems
+	n := maxBraceExpandItems
+	if !overflow {
+		n = int(steps) + 1
+	}
+	out := make([]string, 0, n)
+	for k := range n {
+		var val int64
+		if end >= start {
+			val = start + int64(uint64(k)*uStep)
+		} else {
+			val = start - int64(uint64(k)*uStep)
+		}
+		out = append(out, formatBraceSeqInt(val, pad))
+	}
+	return out, true, overflow
+}
+
+func formatBraceSeqInt(v int64, pad int) string {
+	s := strconv.FormatInt(v, 10)
+	if pad <= len(s) {
+		return s
+	}
+	neg := strings.HasPrefix(s, "-")
+	digits := strings.TrimPrefix(s, "-")
+	zeros := strings.Repeat("0", pad-len(s))
+	if neg {
+		return "-" + zeros + digits
+	}
+	return zeros + digits
+}
+
+func buildCharBraceSeq(a, b byte, step int64) ([]string, bool, bool) {
+	var dist int64
+	if b >= a {
+		dist = int64(b - a)
+	} else {
+		dist = int64(a - b)
+	}
+	n := int(dist/step) + 1
+	if n > maxCharBraceExpandItems {
+		n = maxCharBraceExpandItems
+	}
+	out := make([]string, 0, n)
+	for k := range n {
+		var ch byte
+		if b >= a {
+			ch = byte(int64(a) + int64(k)*step)
+		} else {
+			ch = byte(int64(a) - int64(k)*step)
+		}
+		out = append(out, escapeBraceSeqChar(ch))
+	}
+	overflow := n > maxBraceExpandItems || (a >= 'a') != (b >= 'a')
+	return out, true, overflow
+}
+
+func escapeBraceSeqChar(ch byte) string {
+	if ch == '\\' || ch == '`' {
+		return "\\" + string(ch)
+	}
+	return string(ch)
 }

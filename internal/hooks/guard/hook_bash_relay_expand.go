@@ -16,13 +16,14 @@ func (e tokenExpandInfo) hasAny() bool {
 }
 
 type wordExpandScanner struct {
-	offsets       []tokenExpandInfo
-	allowCRLFCont bool
-	curLen        int
-	firstExp      int
-	hasUnquoted   bool
-	inTok         bool
-	q             byte
+	offsets             []tokenExpandInfo
+	allowCRLFCont       bool
+	curLen              int
+	firstExp            int
+	checkedBraceWordEnd int
+	hasUnquoted         bool
+	inTok               bool
+	q                   byte
 }
 
 // scanTokenExpandOffsetsMode scans a redirection-stripped shell segment in lockstep
@@ -31,7 +32,7 @@ type wordExpandScanner struct {
 // and whether any live expansion occurs outside double quotes (subject to IFS
 // word splitting).
 func scanTokenExpandOffsetsMode(seg string, allowCRLFCont bool) []tokenExpandInfo {
-	sc := wordExpandScanner{allowCRLFCont: allowCRLFCont, firstExp: -1}
+	sc := wordExpandScanner{allowCRLFCont: allowCRLFCont, firstExp: -1, checkedBraceWordEnd: -1}
 	for i := 0; i < len(seg); i++ {
 		if sc.q != 0 {
 			i = sc.stepQuoted(seg, i)
@@ -136,8 +137,12 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 		return i
 	case ch == '{':
 		sc.inTok = true
-		if hasUnexpandedBraceGroupAt(seg, i, sc.allowCRLFCont) {
-			sc.markExpand(true)
+		if i >= sc.checkedBraceWordEnd {
+			wEnd := scanRawBraceWordEnd(seg, i, sc.allowCRLFCont)
+			sc.checkedBraceWordEnd = wEnd
+			if hasAnyUnexpandedBraceGroup(seg[i:wEnd], sc.allowCRLFCont) {
+				sc.markExpand(true)
+			}
 		}
 		sc.curLen++
 		return i
@@ -151,16 +156,6 @@ func (sc *wordExpandScanner) stepUnquoted(seg string, i int) int {
 		sc.curLen++
 		return i
 	}
-}
-
-func hasUnexpandedBraceGroupAt(seg string, i int, allowCRLFCont bool) bool {
-	wEnd := scanRawBraceWordEnd(seg, i, allowCRLFCont)
-	word := seg[i:wEnd]
-	if !mayHaveBraceExpansion(word) {
-		return false
-	}
-	_, _, ok, overflow := parseBraceGroupItems(word, 1, allowCRLFCont)
-	return ok || overflow
 }
 
 func (sc *wordExpandScanner) stepUnquotedDollar(seg string, i int) int {
@@ -203,7 +198,7 @@ func isLiveShellDollarStart(c byte, inDoubleQuote bool) bool {
 	if !inDoubleQuote && c == '"' {
 		return true
 	}
-	return strings.ContainsRune("_{(@*#?-$!", rune(c))
+	return strings.ContainsRune("_{(@*#?-$![", rune(c))
 }
 
 func expandAt(tokExp []tokenExpandInfo, idx int) tokenExpandInfo {
@@ -272,4 +267,125 @@ func relayHasValFlagExp(flagExp, valExp tokenExpandInfo) bool {
 
 func relayHasAttachedShortExp(flagEnd int, e tokenExpandInfo) bool {
 	return IsRelaySession() && (e.hasUnquoted || (e.hasAny() && e.firstExp <= flagEnd))
+}
+
+type braceSpanFrame struct {
+	openIdx    int
+	commaCount int
+	nonSeq     bool
+	prevDot    bool
+	hasDotDot  bool
+}
+
+type braceSpanScanner struct {
+	stack         []braceSpanFrame
+	bestOpen      int
+	bestClose     int
+	bestIsComma   bool
+	found         bool
+	skipAssign    bool
+	flagRawDotDot bool
+	allowCRLFCont bool
+}
+
+func hasAnyUnexpandedBraceGroup(word string, allowCRLFCont bool) bool {
+	norm := stripUnquotedBraceLineConts(word, allowCRLFCont)
+	if !mayHaveBraceExpansion(norm, allowCRLFCont) {
+		return false
+	}
+	_, _, _, ok := scanWordBraceSpans(norm, false, true, allowCRLFCont)
+	return ok
+}
+
+func scanWordBraceSpans(word string, skipAssign, flagRawDotDot, allowCRLFCont bool) (int, int, bool, bool) {
+	sc := braceSpanScanner{
+		bestOpen:      -1,
+		skipAssign:    skipAssign,
+		flagRawDotDot: flagRawDotDot,
+		allowCRLFCont: allowCRLFCont,
+	}
+	var q byte
+	for i := 0; i < len(word); i++ {
+		if q != 0 {
+			sc.markTopNonSeq()
+			next, nextQ, _ := advanceShellQuoteWithSubMode(word, i, q, 0, allowCRLFCont)
+			i, q = next, nextQ
+			continue
+		}
+		if sc.skipAssign && len(sc.stack) == 0 && word[i] == '=' && isValidShellIdent(strings.TrimSuffix(word[:i], "+")) {
+			return 0, 0, false, false
+		}
+		i, q = sc.stepUnquoted(word, i)
+	}
+	return sc.bestOpen, sc.bestClose, sc.bestIsComma, sc.found
+}
+
+func (sc *braceSpanScanner) markTopNonSeq() {
+	if n := len(sc.stack); n > 0 {
+		sc.stack[n-1].nonSeq = true
+		sc.stack[n-1].prevDot = false
+	}
+}
+
+func (sc *braceSpanScanner) stepUnquoted(word string, i int) (int, byte) {
+	switch ch := word[i]; ch {
+	case '{':
+		sc.markTopNonSeq()
+		sc.stack = append(sc.stack, braceSpanFrame{openIdx: i})
+		return i, 0
+	case ',':
+		if n := len(sc.stack); n > 0 {
+			sc.stack[n-1].commaCount++
+			sc.stack[n-1].nonSeq = true
+			sc.stack[n-1].prevDot = false
+		}
+		return i, 0
+	case '}':
+		sc.popClose(word, i)
+		return i, 0
+	case '.', '+', '-':
+		sc.stepSeqChar(ch)
+		return i, 0
+	case '\\', '\'', '"', '`', '$':
+		sc.markTopNonSeq()
+		return stepRawBraceWordByte(word, i, sc.allowCRLFCont)
+	default:
+		if n := len(sc.stack); n > 0 {
+			sc.stack[n-1].prevDot = false
+			if !isASCIILetterByte(ch) && (ch < '0' || ch > '9') {
+				sc.stack[n-1].nonSeq = true
+			}
+		}
+		return i, 0
+	}
+}
+
+func (sc *braceSpanScanner) stepSeqChar(ch byte) {
+	n := len(sc.stack)
+	if n == 0 {
+		return
+	}
+	if ch == '.' {
+		if sc.stack[n-1].prevDot {
+			sc.stack[n-1].hasDotDot = true
+		}
+		sc.stack[n-1].prevDot = true
+		return
+	}
+	sc.stack[n-1].prevDot = false
+}
+
+func (sc *braceSpanScanner) popClose(word string, closeIdx int) {
+	n := len(sc.stack)
+	if n == 0 {
+		return
+	}
+	f := sc.stack[n-1]
+	sc.stack = sc.stack[:n-1]
+	isComma := f.commaCount > 0
+	isSeq := !isComma && !f.nonSeq && f.hasDotDot && isValidBraceSequenceBody(word[f.openIdx+1:closeIdx])
+	isRawDot := sc.flagRawDotDot && !isComma && f.hasDotDot
+	if (isComma || isSeq || isRawDot) && (!sc.found || f.openIdx < sc.bestOpen) {
+		sc.bestOpen, sc.bestClose, sc.bestIsComma, sc.found = f.openIdx, closeIdx, isComma, true
+	}
 }

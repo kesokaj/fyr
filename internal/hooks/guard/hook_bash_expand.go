@@ -296,6 +296,10 @@ func (ctx expandScanCtx) stepHeredocBodyDollar(body string, i int) (int, bool, b
 		end, exp, u := scanGuardDoubleQuotedBraceParamMode(body, j+1, ctx.depth+2, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, exp, u
 	}
+	if body[j] == '[' {
+		end, exp, u := captureGuardDollarBracketMode(body, j+1, ctx.depth+2, ctx.allowCRLFCont, ctx.subs)
+		return end - 1, exp, u
+	}
 	return i, false, false
 }
 
@@ -308,6 +312,10 @@ func (ctx expandScanCtx) captureDoubleQuotedSub(cmd string, i int) (int, bool, b
 			}
 			if cmd[j] == '{' {
 				end, exp, u := scanGuardDoubleQuotedBraceParamMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+				return end, exp, u, true
+			}
+			if cmd[j] == '[' {
+				end, exp, u := captureGuardDollarBracketMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 				return end, exp, u, true
 			}
 		}
@@ -340,6 +348,10 @@ func (ctx expandScanCtx) captureUnquotedSigilSub(cmd string, i int, ch byte) (in
 	}
 	if ch == '$' && cmd[j] == '{' {
 		end, exp, u := scanGuardUnquotedBraceParamMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
+		return end, 1, exp, u, true
+	}
+	if ch == '$' && cmd[j] == '[' {
+		end, exp, u := captureGuardDollarBracketMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 		return end, 1, exp, u, true
 	}
 	if cmd[j] != '(' {

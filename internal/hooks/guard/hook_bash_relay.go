@@ -135,7 +135,7 @@ func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, pre
 	if ur.cmd == "" {
 		return "", assignGuard, false
 	}
-	if ur.cmdExp.hasAny() && !(inDB && isDoubleBracketBinaryLHS(ur.cmdExp, ur.rest)) {
+	if ur.cmdExp.hasAny() && !(inDB && isDoubleBracketBinaryLHS(ur.cmdExp, ur.rest, ur.stripRedirs)) {
 		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
 			return reason, false, false
 		}

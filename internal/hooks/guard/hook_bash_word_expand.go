@@ -1,88 +1,86 @@
 package guard
 
-import (
-	"math"
-	"strconv"
-	"strings"
-)
+import "strings"
 
 const (
-	maxBraceExpandPasses = 4
-	maxBracePeelPasses   = 64
-	maxBraceExpandItems  = 32
+	maxBraceExpandPasses    = 4
+	maxBraceWordExpandSteps = 64
+	maxBraceExpandItems     = 32
+	maxCharBraceExpandItems = 64
+	maxBraceWordCapHalf     = 16
 )
 
-func mayHaveBraceExpansion(s string) bool {
-	return strings.IndexByte(s, '{') >= 0 && (strings.IndexByte(s, ',') >= 0 || strings.Contains(s, ".."))
+func hasLineContMarker(s string, allowCRLFCont bool) bool {
+	return strings.Contains(s, "\\\n") || (allowCRLFCont && strings.Contains(s, "\\\r\n"))
+}
+
+func mayHaveBraceExpansion(s string, allowCRLFCont bool) bool {
+	if strings.IndexByte(s, '{') < 0 {
+		return false
+	}
+	if strings.IndexByte(s, ',') >= 0 || strings.Contains(s, "..") {
+		return true
+	}
+	return strings.IndexByte(s, '.') >= 0 && hasLineContMarker(s, allowCRLFCont)
+}
+
+func stripUnquotedBraceLineConts(word string, allowCRLFCont bool) string {
+	if !hasLineContMarker(word, allowCRLFCont) {
+		return word
+	}
+	var b strings.Builder
+	b.Grow(len(word))
+	var q byte
+	for i := 0; i < len(word); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(word, i, q, 0, allowCRLFCont)
+			b.WriteString(word[i : next+1])
+			i, q = next, nextQ
+			continue
+		}
+		i, q = stepStripBraceLineContUnquoted(word, i, allowCRLFCont, &b)
+	}
+	return b.String()
+}
+
+func stepStripBraceLineContUnquoted(word string, i int, allowCRLFCont bool, b *strings.Builder) (int, byte) {
+	switch word[i] {
+	case '\\':
+		if next, ok := skipGuardLineCont(word, i, allowCRLFCont); ok {
+			return next, 0
+		}
+		end := min(i+2, len(word))
+		b.WriteString(word[i:end])
+		return end - 1, 0
+	case '\'', '"':
+		b.WriteByte(word[i])
+		return i, word[i]
+	case '$':
+		if j := skipGuardLineConts(word, i+1, allowCRLFCont); j < len(word) && word[j] == '\'' {
+			b.WriteString("$'")
+			return j, '$'
+		}
+		b.WriteByte('$')
+		return i, 0
+	default:
+		b.WriteByte(word[i])
+		return i, 0
+	}
 }
 
 // expandRawSegmentBracesMode expands top-level unquoted comma and sequence brace
 // expressions (e.g. {bash,-c,"git push"} or {g..g}it push) in a raw segment
 // while leaving quoted strings, ${...} parameter expansions, { ...; } groups,
-// and assignment words untouched. Returns overflow=true if expansion limits are
-// exceeded while still peeling/truncating leading items for non-relay inspection.
+// and shell assignment words untouched. Returns overflow=true if expansion
+// limits are exceeded while preserving head/tail items and all subsequent words.
 func expandRawSegmentBracesMode(seg string, allowCRLFCont bool) (string, bool) {
-	if !mayHaveBraceExpansion(seg) {
+	if !mayHaveBraceExpansion(seg, allowCRLFCont) {
 		return seg, false
 	}
-	maxLen := max(len(seg)*4, 4096)
-	cur, overflow := seg, false
-	for range maxBraceExpandPasses {
-		next, changed, passOver := expandRawBracesOnce(cur, allowCRLFCont, maxLen)
-		overflow = overflow || passOver
-		if !changed {
-			return cur, overflow
-		}
-		cur = next
-	}
-	if !hasExpandableBraceInSegment(cur, allowCRLFCont) {
-		return cur, overflow
-	}
-	return peelOverflowBraces(cur, allowCRLFCont, maxLen), true
-}
-
-func peelOverflowBraces(cur string, allowCRLFCont bool, maxLen int) string {
-	for range maxBracePeelPasses {
-		next, changed, _ := expandRawBracesOnce(cur, allowCRLFCont, maxLen)
-		if !changed {
-			return cur
-		}
-		cur = next
-	}
-	return cur
-}
-
-func hasExpandableBraceInSegment(seg string, allowCRLFCont bool) bool {
-	if !mayHaveBraceExpansion(seg) {
-		return false
-	}
-	for i := 0; i < len(seg); {
-		if isBraceWordSep(seg[i]) {
-			i++
-			continue
-		}
-		if seg[i] == '#' {
-			nl := strings.IndexByte(seg[i:], '\n')
-			if nl < 0 {
-				return false
-			}
-			i += nl + 1
-			continue
-		}
-		wEnd := scanRawBraceWordEnd(seg, i, allowCRLFCont)
-		_, _, _, ok, over := findFirstBraceGroup(seg[i:wEnd], allowCRLFCont)
-		if ok || over {
-			return true
-		}
-		i = wEnd
-	}
-	return false
-}
-
-func expandRawBracesOnce(seg string, allowCRLFCont bool, maxLen int) (string, bool, bool) {
+	maxTotal := max(len(seg)*8, 16384)
 	var out strings.Builder
 	out.Grow(len(seg))
-	changed, overflow := false, false
+	overflow := false
 	for i := 0; i < len(seg); {
 		if isBraceWordSep(seg[i]) {
 			out.WriteByte(seg[i])
@@ -90,29 +88,40 @@ func expandRawBracesOnce(seg string, allowCRLFCont bool, maxLen int) (string, bo
 			continue
 		}
 		if seg[i] == '#' {
-			nl := strings.IndexByte(seg[i:], '\n')
-			if nl < 0 {
-				out.WriteString(seg[i:])
-				break
-			}
-			out.WriteString(seg[i : i+nl+1])
-			i += nl + 1
+			i = copyBraceCommentLine(seg, i, &out)
 			continue
 		}
 		wEnd := scanRawBraceWordEnd(seg, i, allowCRLFCont)
-		expanded, ok, wordOver := expandSingleBraceWord(seg[i:wEnd], allowCRLFCont, maxLen-out.Len())
+		word := seg[i:wEnd]
+		budget := braceWordBudget(len(word), maxTotal-out.Len())
+		expanded, ok, wordOver := expandWordAllBraces(word, allowCRLFCont, budget)
 		overflow = overflow || wordOver
 		if ok {
 			out.WriteString(expanded)
-			changed = true
-		} else if out.Len()+wEnd-i <= maxLen {
-			out.WriteString(seg[i:wEnd])
 		} else {
-			return out.String(), changed, true
+			out.WriteString(word)
 		}
 		i = wEnd
 	}
-	return out.String(), changed, overflow
+	return out.String(), overflow
+}
+
+func braceWordBudget(wordLen, remaining int) int {
+	budget := min(max(wordLen*4, 1024), max(wordLen, 4096))
+	if remaining < budget {
+		return max(remaining, 0)
+	}
+	return budget
+}
+
+func copyBraceCommentLine(seg string, i int, out *strings.Builder) int {
+	nl := strings.IndexByte(seg[i:], '\n')
+	if nl < 0 {
+		out.WriteString(seg[i:])
+		return len(seg)
+	}
+	out.WriteString(seg[i : i+nl+1])
+	return i + nl + 1
 }
 
 func isBraceWordSep(c byte) bool {
@@ -168,374 +177,309 @@ func stepRawBraceWordDollar(seg string, i int, allowCRLFCont bool) (int, byte) {
 	case '(':
 		end, _ := scanDollarParenAtomMode(seg, j+1, 0, allowCRLFCont)
 		return end - 1, 0
+	case '[':
+		end, _, _ := scanArithBracketAtomMode(seg, j+1, 0, allowCRLFCont)
+		return end - 1, 0
 	default:
 		return i, 0
 	}
 }
 
-func expandSingleBraceWord(word string, allowCRLFCont bool, maxLen int) (string, bool, bool) {
-	if !mayHaveBraceExpansion(word) {
+func expandWordAllBraces(word string, allowCRLFCont bool, maxWordLen int) (string, bool, bool) {
+	norm := stripUnquotedBraceLineConts(word, allowCRLFCont)
+	if !mayHaveBraceExpansion(norm, allowCRLFCont) {
 		return word, false, false
 	}
-	openIdx, closeIdx, items, ok, overflow := findFirstBraceGroup(word, allowCRLFCont)
-	if !ok || len(items) == 0 {
+	active, changed, overflow := expandBraceWordLoop(norm, allowCRLFCont)
+	if !changed {
 		return word, false, overflow
 	}
-	prefix, suffix := word[:openIdx], word[closeIdx+1:]
+	joined, joinOver := joinExpandedBraceWords(active, maxWordLen)
+	if joined == "" && len(active) > 0 && active[0] != "" {
+		return word, false, true
+	}
+	return joined, true, overflow || joinOver
+}
+
+func expandBraceWordLoop(norm string, allowCRLFCont bool) ([]string, bool, bool) {
+	active, changed, overflow := []string{norm}, false, false
+	for step := range maxBraceWordExpandSteps {
+		next, stepChanged, stepOver := expandBraceWordStep(active, step, allowCRLFCont)
+		overflow = overflow || stepOver
+		if !stepChanged {
+			return active, changed, overflow
+		}
+		changed = true
+		overflow = overflow || step >= maxBraceExpandPasses || len(next) > maxBraceExpandItems
+		active = next
+		if !anyWordMayHaveBrace(active, allowCRLFCont) {
+			return active, changed, overflow
+		}
+		if len(active) > maxBraceExpandItems {
+			active = capHeadTailStrings(active, maxBraceWordCapHalf)
+		}
+	}
+	return active, changed, true
+}
+
+func expandBraceWordStep(active []string, step int, allowCRLFCont bool) ([]string, bool, bool) {
+	var next []string
+	changed, overflow := false, false
+	for _, w := range active {
+		openIdx, closeIdx, items, ok, gOver := findFirstBraceGroup(w, allowCRLFCont)
+		overflow = overflow || gOver
+		if !ok || len(items) == 0 {
+			next = append(next, w)
+			continue
+		}
+		changed = true
+		if step > 0 && len(items) > maxBraceExpandItems {
+			items = capHeadTailStrings(items, maxBraceWordCapHalf)
+			overflow = true
+		}
+		prefix, suffix := w[:openIdx], w[closeIdx+1:]
+		for _, it := range items {
+			next = append(next, prefix+it+suffix)
+		}
+	}
+	if step > 0 && len(next) > maxBraceExpandItems {
+		next = dedupBraceWords(next)
+	}
+	return next, changed, overflow
+}
+
+func anyWordMayHaveBrace(words []string, allowCRLFCont bool) bool {
+	for _, w := range words {
+		if mayHaveBraceExpansion(w, allowCRLFCont) {
+			return true
+		}
+	}
+	return false
+}
+
+func capHeadTailStrings(in []string, half int) []string {
+	if len(in) <= half*2 {
+		return in
+	}
+	out := make([]string, 0, half*2)
+	out = append(out, in[:half]...)
+	return append(out, in[len(in)-half:]...)
+}
+
+func dedupBraceWords(in []string) []string {
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}
+
+func joinExpandedBraceWords(words []string, maxLen int) (string, bool) {
+	if len(words) == 0 {
+		return "", false
+	}
+	total := len(words) - 1
+	for _, w := range words {
+		total += len(w)
+	}
+	if total <= maxLen {
+		return strings.Join(words, " "), false
+	}
+	if maxLen <= 0 {
+		return "", true
+	}
+	return joinHeadTailBraceWords(words, maxLen), true
+}
+
+func joinHeadTailBraceWords(words []string, maxLen int) string {
+	headEnd, headLen := selectBraceHeadEnd(words, maxLen)
+	tailStart, tailLen := selectBraceTailStart(words, headEnd, maxLen-headLen)
 	var b strings.Builder
-	for idx, it := range items {
-		addLen := len(prefix) + len(it) + len(suffix)
-		if idx > 0 {
-			addLen++
+	b.Grow(headLen + tailLen)
+	writeJoinedSlice(&b, words[:headEnd])
+	writeJoinedSlice(&b, words[tailStart:])
+	return b.String()
+}
+
+func selectBraceHeadEnd(words []string, maxLen int) (int, int) {
+	headBudget := maxLen / 2
+	headEnd, headLen := 0, 0
+	for headEnd < len(words) {
+		add := len(words[headEnd])
+		if headEnd > 0 {
+			add++
 		}
-		if b.Len()+addLen > maxLen {
-			return b.String(), idx > 0, true
+		if headLen+add > maxLen || (headEnd > 0 && headLen+add > headBudget) {
+			break
 		}
-		if idx > 0 {
+		headLen += add
+		headEnd++
+	}
+	return headEnd, headLen
+}
+
+func selectBraceTailStart(words []string, headEnd, remBudget int) (int, int) {
+	tailStart, tailLen := len(words), 0
+	for tailStart > headEnd {
+		add := len(words[tailStart-1])
+		if headEnd > 0 || tailStart < len(words) {
+			add++
+		}
+		if tailLen+add > remBudget {
+			break
+		}
+		tailLen += add
+		tailStart--
+	}
+	return tailStart, tailLen
+}
+
+func writeJoinedSlice(b *strings.Builder, words []string) {
+	for _, w := range words {
+		if b.Len() > 0 {
 			b.WriteByte(' ')
 		}
-		b.WriteString(prefix)
-		b.WriteString(it)
-		b.WriteString(suffix)
+		b.WriteString(w)
 	}
-	return b.String(), true, overflow
 }
 
 func findFirstBraceGroup(word string, allowCRLFCont bool) (int, int, []string, bool, bool) {
-	var q byte
-	for i := 0; i < len(word); i++ {
-		if q != 0 {
-			next, nextQ, _ := advanceShellQuoteWithSubMode(word, i, q, 0, allowCRLFCont)
-			i, q = next, nextQ
-			continue
-		}
-		if word[i] == '=' && isValidShellIdent(strings.TrimSuffix(word[:i], "+")) {
-			return 0, 0, nil, false, false
-		}
-		if word[i] == '{' {
-			closeIdx, items, ok, overflow := parseBraceGroupItems(word, i+1, allowCRLFCont)
-			if overflow || ok {
-				return i, closeIdx, items, ok, overflow
-			}
-			continue
-		}
-		i, q = stepRawBraceWordByte(word, i, allowCRLFCont)
+	openIdx, closeIdx, isComma, ok := scanWordBraceSpans(word, true, false, allowCRLFCont)
+	if !ok {
+		return 0, 0, nil, false, false
 	}
-	return 0, 0, nil, false, false
+	if isComma {
+		items, totalItems, maxDepth := extractFlattenedCommaItems(word, openIdx, closeIdx, allowCRLFCont)
+		overflow := totalItems > maxBraceExpandItems || maxDepth > maxBraceExpandPasses
+		return openIdx, closeIdx, items, true, overflow
+	}
+	seqItems, isSeq, seqOver := parseBraceSequence(word[openIdx+1 : closeIdx])
+	if !isSeq {
+		return 0, 0, nil, false, false
+	}
+	return openIdx, closeIdx, seqItems, true, seqOver
 }
 
-func parseBraceGroupItems(word string, start int, allowCRLFCont bool) (int, []string, bool, bool) {
-	var items []string
+func extractFlattenedCommaItems(word string, openIdx, closeIdx int, allowCRLFCont bool) ([]string, int, int) {
+	sub := word[openIdx : closeIdx+1]
+	anyClose, commaClose := buildCommaSpanTables(sub, allowCRLFCont)
+	return collectFlattenedItems(sub, anyClose, commaClose, allowCRLFCont)
+}
+
+func buildCommaSpanTables(sub string, allowCRLFCont bool) ([]int, []int) {
+	anyClose := make([]int, len(sub))
+	commaClose := make([]int, len(sub))
+	var stack []braceSpanFrame
 	var q byte
-	depth, itemStart, totalItems := 1, start, 0
-	for i := start; i < len(word); i++ {
+	for i := 0; i < len(sub); i++ {
 		if q != 0 {
-			next, nextQ, _ := advanceShellQuoteWithSubMode(word, i, q, 0, allowCRLFCont)
+			next, nextQ, _ := advanceShellQuoteWithSubMode(sub, i, q, 0, allowCRLFCont)
 			i, q = next, nextQ
 			continue
 		}
-		switch word[i] {
+		switch sub[i] {
 		case '{':
-			depth++
-		case '}':
-			if depth--; depth == 0 {
-				return finishBraceGroup(word, itemStart, i, items, totalItems)
-			}
+			stack = append(stack, braceSpanFrame{openIdx: i})
 		case ',':
-			if depth == 1 {
-				items, totalItems = appendCappedBraceItem(items, word[itemStart:i], totalItems)
-				itemStart = i + 1
+			if n := len(stack); n > 0 {
+				stack[n-1].commaCount++
+			}
+		case '}':
+			if n := len(stack); n > 0 {
+				f := stack[n-1]
+				stack = stack[:n-1]
+				anyClose[f.openIdx] = i
+				if f.commaCount > 0 {
+					commaClose[f.openIdx] = i
+				}
 			}
 		default:
-			i, q = stepRawBraceWordByte(word, i, allowCRLFCont)
+			i, q = stepRawBraceWordByte(sub, i, allowCRLFCont)
 		}
 	}
-	return 0, nil, false, false
+	return anyClose, commaClose
 }
 
-func appendCappedBraceItem(items []string, item string, totalItems int) ([]string, int) {
+func isPureWrapperEnd(sub string, closeIdx int) bool {
+	return closeIdx+1 < len(sub) && (sub[closeIdx+1] == ',' || sub[closeIdx+1] == '}')
+}
+
+type flattenState struct {
+	items          []string
+	pureEnd        []int
+	totalItems     int
+	itemStart      int
+	maxDepth       int
+	atItemStart    bool
+	justClosedPure bool
+}
+
+func collectFlattenedItems(sub string, anyClose, commaClose []int, allowCRLFCont bool) ([]string, int, int) {
+	st := flattenState{
+		pureEnd:     []int{len(sub) - 1},
+		itemStart:   1,
+		maxDepth:    1,
+		atItemStart: true,
+	}
+	var q byte
+	for i := 1; i < len(sub); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(sub, i, q, 0, allowCRLFCont)
+			i, q = next, nextQ
+			st.atItemStart, st.justClosedPure = false, false
+			continue
+		}
+		i, q = st.stepUnquoted(sub, i, anyClose, commaClose, allowCRLFCont)
+	}
+	return st.items, st.totalItems, st.maxDepth
+}
+
+func (st *flattenState) stepUnquoted(sub string, i int, anyClose, commaClose []int, allowCRLFCont bool) (int, byte) {
+	switch sub[i] {
+	case '{':
+		if st.atItemStart && commaClose[i] > 0 && isPureWrapperEnd(sub, commaClose[i]) {
+			st.pureEnd = append(st.pureEnd, commaClose[i])
+			st.maxDepth = max(st.maxDepth, len(st.pureEnd))
+			st.itemStart, st.atItemStart, st.justClosedPure = i+1, true, false
+			return i, 0
+		}
+		st.atItemStart, st.justClosedPure = false, false
+		if anyClose[i] > 0 {
+			return anyClose[i], 0
+		}
+		return i, 0
+	case ',':
+		if !st.justClosedPure {
+			st.items, st.totalItems = appendDedupBraceItem(st.items, sub[st.itemStart:i], st.totalItems)
+		}
+		st.itemStart, st.atItemStart, st.justClosedPure = i+1, true, false
+		return i, 0
+	case '}':
+		if n := len(st.pureEnd); n > 0 && i == st.pureEnd[n-1] {
+			if !st.justClosedPure {
+				st.items, st.totalItems = appendDedupBraceItem(st.items, sub[st.itemStart:i], st.totalItems)
+			}
+			st.pureEnd = st.pureEnd[:n-1]
+			st.itemStart, st.atItemStart, st.justClosedPure = i+1, false, true
+			return i, 0
+		}
+		st.atItemStart, st.justClosedPure = false, false
+		return i, 0
+	default:
+		st.atItemStart, st.justClosedPure = false, false
+		return stepRawBraceWordByte(sub, i, allowCRLFCont)
+	}
+}
+
+func appendDedupBraceItem(items []string, item string, totalItems int) ([]string, int) {
 	totalItems++
 	if item == "" && len(items) > 0 && items[len(items)-1] == "" {
 		return items, totalItems
 	}
-	if len(items) < maxBraceExpandItems {
-		return append(items, item), totalItems
-	}
-	return items, totalItems
-}
-
-func finishBraceGroup(word string, itemStart, closeIdx int, items []string, totalItems int) (int, []string, bool, bool) {
-	items, totalItems = appendCappedBraceItem(items, word[itemStart:closeIdx], totalItems)
-	if totalItems > 1 {
-		return closeIdx, items, true, totalItems > maxBraceExpandItems
-	}
-	if len(items) == 1 {
-		if seqItems, isSeq, seqOver := parseBraceSequence(items[0]); isSeq {
-			return closeIdx, seqItems, true, seqOver
-		}
-	}
-	return 0, nil, false, false
-}
-
-func parseBraceSequence(body string) ([]string, bool, bool) {
-	if !strings.Contains(body, "..") {
-		return nil, false, false
-	}
-	parts := strings.Split(body, "..")
-	if len(parts) != 2 && len(parts) != 3 {
-		return nil, false, false
-	}
-	step, stepOver, ok := parseBraceSeqStep(parts)
-	if !ok {
-		return nil, false, false
-	}
-	if start, end, pad, isInt, intOver := parseBraceSeqInts(parts[0], parts[1]); isInt {
-		if intOver || stepOver {
-			return nil, true, true
-		}
-		return buildIntBraceSeq(start, end, step, pad)
-	}
-	if isBraceSeqLetters(parts[0], parts[1]) {
-		if stepOver {
-			return nil, true, true
-		}
-		return buildCharBraceSeq(parts[0][0], parts[1][0], step)
-	}
-	return nil, false, false
-}
-
-func parseBraceSeqStep(parts []string) (int64, bool, bool) {
-	if len(parts) == 2 {
-		return 1, false, true
-	}
-	if !isBraceIntToken(parts[2]) {
-		return 0, false, false
-	}
-	step, err := strconv.ParseInt(parts[2], 10, 64)
-	if err != nil || step == math.MinInt64 {
-		return 0, true, true
-	}
-	if step == 0 {
-		return 1, false, true
-	}
-	if step < 0 {
-		step = -step
-	}
-	return step, false, true
-}
-
-func parseBraceSeqInts(a, b string) (int64, int64, int, bool, bool) {
-	if !isBraceIntToken(a) || !isBraceIntToken(b) {
-		return 0, 0, 0, false, false
-	}
-	start, errA := strconv.ParseInt(a, 10, 64)
-	end, errB := strconv.ParseInt(b, 10, 64)
-	if errA != nil || errB != nil {
-		return 0, 0, 0, true, true
-	}
-	pad := 0
-	if hasBraceLeadingZero(a) || hasBraceLeadingZero(b) {
-		pad = max(len(a), len(b))
-	}
-	return start, end, pad, true, false
-}
-
-func isBraceIntToken(s string) bool {
-	if s == "" {
-		return false
-	}
-	i := 0
-	if s[0] == '-' {
-		if len(s) == 1 {
-			return false
-		}
-		i = 1
-	}
-	for ; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func hasBraceLeadingZero(s string) bool {
-	s = strings.TrimPrefix(s, "-")
-	return len(s) > 1 && s[0] == '0'
-}
-
-func isBraceSeqLetters(a, b string) bool {
-	return len(a) == 1 && len(b) == 1 && isASCIILetterByte(a[0]) && isASCIILetterByte(b[0])
-}
-
-func isASCIILetterByte(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-
-func buildIntBraceSeq(start, end, step int64, pad int) ([]string, bool, bool) {
-	var dist uint64
-	if end >= start {
-		dist = uint64(end) - uint64(start)
-	} else {
-		dist = uint64(start) - uint64(end)
-	}
-	uStep := uint64(step)
-	count := dist/uStep + 1
-	overflow := count > maxBraceExpandItems
-	n := int(min(count, maxBraceExpandItems))
-	out := make([]string, 0, n)
-	for k := range n {
-		var val int64
-		if end >= start {
-			val = start + int64(uint64(k)*uStep)
-		} else {
-			val = start - int64(uint64(k)*uStep)
-		}
-		out = append(out, formatBraceSeqInt(val, pad))
-	}
-	return out, true, overflow
-}
-
-func formatBraceSeqInt(v int64, pad int) string {
-	s := strconv.FormatInt(v, 10)
-	if pad <= len(s) {
-		return s
-	}
-	neg := strings.HasPrefix(s, "-")
-	digits := strings.TrimPrefix(s, "-")
-	zeros := strings.Repeat("0", pad-len(s))
-	if neg {
-		return "-" + zeros + digits
-	}
-	return zeros + digits
-}
-
-func buildCharBraceSeq(a, b byte, step int64) ([]string, bool, bool) {
-	if (a >= 'a') != (b >= 'a') {
-		return nil, true, true
-	}
-	var dist int64
-	if b >= a {
-		dist = int64(b - a)
-	} else {
-		dist = int64(a - b)
-	}
-	n := int(dist/step + 1)
-	out := make([]string, 0, n)
-	for k := range n {
-		var ch byte
-		if b >= a {
-			ch = byte(int64(a) + int64(k)*step)
-		} else {
-			ch = byte(int64(a) - int64(k)*step)
-		}
-		out = append(out, string(ch))
-	}
-	return out, true, false
-}
-
-// splitRawUnquotedIFSMode replaces unquoted $IFS / ${IFS} occurrences with a
-// literal space for secondary non-relay guard inspection (e.g. dash case arms
-// using vim${IFS}]). Quoted strings and identifiers like $IFS_X are untouched.
-func splitRawUnquotedIFSMode(seg string, allowCRLFCont bool) (string, bool) {
-	if !strings.Contains(seg, "IFS") {
-		return seg, false
-	}
-	var out strings.Builder
-	out.Grow(len(seg))
-	var q byte
-	changed := false
-	for i := 0; i < len(seg); i++ {
-		if q != 0 {
-			next, nextQ, _ := advanceShellQuoteWithSubMode(seg, i, q, 0, allowCRLFCont)
-			out.WriteString(seg[i : next+1])
-			i, q = next, nextQ
-			continue
-		}
-		if seg[i] == '#' && (i == 0 || isShellCommentBoundary(seg[i-1])) {
-			nl := strings.IndexByte(seg[i:], '\n')
-			if nl < 0 {
-				out.WriteString(seg[i:])
-				break
-			}
-			out.WriteString(seg[i : i+nl+1])
-			i += nl
-			continue
-		}
-		if end, ok := matchUnquotedIFSVar(seg, i, allowCRLFCont); ok {
-			out.WriteByte(' ')
-			changed = true
-			i = end - 1
-			continue
-		}
-		next, nextQ := stepRawIFSScanByte(seg, i, allowCRLFCont)
-		out.WriteString(seg[i : next+1])
-		i, q = next, nextQ
-	}
-	return out.String(), changed
-}
-
-func matchUnquotedIFSVar(seg string, i int, allowCRLFCont bool) (int, bool) {
-	if seg[i] != '$' {
-		return 0, false
-	}
-	j := skipGuardLineConts(seg, i+1, allowCRLFCont)
-	if end, ok := matchBracedIFSVar(seg, j, allowCRLFCont); ok {
-		return end, true
-	}
-	if strings.HasPrefix(seg[j:], "IFS") && (j+3 >= len(seg) || !isIdentPartByte(seg[j+3])) {
-		return j + 3, true
-	}
-	return 0, false
-}
-
-func matchBracedIFSVar(seg string, j int, allowCRLFCont bool) (int, bool) {
-	if !strings.HasPrefix(seg[j:], "{IFS") {
-		return 0, false
-	}
-	k := j + 4
-	if k >= len(seg) {
-		return 0, false
-	}
-	if seg[k] == '}' {
-		return k + 1, true
-	}
-	if !isIFSParamOpAt(seg, k) {
-		return 0, false
-	}
-	end, _, u := scanGuardUnquotedBraceParamMode(seg, j+1, 0, allowCRLFCont, nil)
-	if u || end <= k || end > len(seg) || seg[end-1] != '}' {
-		return 0, false
-	}
-	return end, true
-}
-
-func isIFSParamOpAt(seg string, k int) bool {
-	switch seg[k] {
-	case '-', '+', '=', '?', '#', '%':
-		return true
-	case ':':
-		return k+1 < len(seg) && (seg[k+1] == '-' || seg[k+1] == '+' || seg[k+1] == '=' || seg[k+1] == '?')
-	default:
-		return false
-	}
-}
-
-func stepRawIFSScanByte(seg string, i int, allowCRLFCont bool) (int, byte) {
-	switch seg[i] {
-	case '\\':
-		if next, ok := skipGuardLineCont(seg, i, allowCRLFCont); ok {
-			return next, 0
-		}
-		return min(i+1, len(seg)-1), 0
-	case '\'', '"':
-		return i, seg[i]
-	case '$':
-		if j := skipGuardLineConts(seg, i+1, allowCRLFCont); j < len(seg) && seg[j] == '\'' {
-			return j, '$'
-		}
-		return i, 0
-	default:
-		return i, 0
-	}
+	return append(items, item), totalItems
 }

@@ -1,5 +1,15 @@
 package guard
 
+import (
+	"slices"
+	"strings"
+)
+
+var arraySubscriptBuiltins = []string{
+	"unset", "let", "declare", "typeset", "local", "export",
+	"readonly", "printf", "read", "test", "[", "[[",
+}
+
 // scanDollarParenAtomMode scans $(...) or $((...)) starting immediately after "$(".
 // If the construct is a valid $((...)) arithmetic expansion closing with "))",
 // bit-shift "<<" tokens inside it are not misclassified as heredocs.
@@ -113,6 +123,9 @@ func stepArithExpansionDollar(body string, i, depth int, allowCRLFCont bool, sub
 	case '{':
 		end, exp, u := scanGuardDoubleQuotedBraceParamMode(body, j+1, depth+1, allowCRLFCont, subs)
 		return end - 1, exp, u
+	case '[':
+		end, exp, u := captureGuardDollarBracketMode(body, j+1, depth+1, allowCRLFCont, subs)
+		return end - 1, exp, u
 	default:
 		return i, false, false
 	}
@@ -151,10 +164,316 @@ func advanceDoubleQuoteSubMode(s string, i, depth int, allowCRLFCont bool) (int,
 			end, _, u := scanGuardDoubleQuotedBraceParamMode(s, j+1, depth+1, allowCRLFCont, nil)
 			return end - 1, u, true
 		}
+		if j < len(s) && s[j] == '[' {
+			end, _, u := scanArithBracketAtomMode(s, j+1, depth+1, allowCRLFCont)
+			return end - 1, u, true
+		}
 	}
 	if s[i] == '`' {
 		end, u := scanBacktickAtomCheckedMode(s, i+1, allowCRLFCont)
 		return end - 1, u, true
 	}
 	return i, false, false
+}
+
+// scanArithBracketAtomMode scans deprecated Bash $[ ... ] arithmetic expansion
+// starting immediately after "$[". Returns (endAfterClose, innerEnd, unparsed).
+func scanArithBracketAtomMode(cmd string, start, depth int, allowCRLFCont bool) (int, int, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), start, true
+	}
+	bDepth, unparsed := 1, false
+	for i := start; i < len(cmd); i++ {
+		next, u, done := stepArithBracketByte(cmd, i, depth, &bDepth, allowCRLFCont)
+		unparsed = unparsed || u
+		if done {
+			return next, i, unparsed
+		}
+		i = next
+	}
+	return len(cmd), len(cmd), true
+}
+
+func stepArithBracketByte(cmd string, i, depth int, bDepth *int, allowCRLFCont bool) (int, bool, bool) {
+	switch cmd[i] {
+	case '[':
+		*bDepth++
+		return i, false, false
+	case ']':
+		if *bDepth--; *bDepth == 0 {
+			return i + 1, false, true
+		}
+		return i, false, false
+	case '\\':
+		if next, ok := skipGuardLineCont(cmd, i, allowCRLFCont); ok {
+			return next, false, false
+		}
+		return min(i+1, len(cmd)-1), false, false
+	case '`':
+		end, u := scanBacktickAtomCheckedMode(cmd, i+1, allowCRLFCont)
+		return end - 1, u, false
+	case '$':
+		return stepArithBracketDollar(cmd, i, depth, allowCRLFCont)
+	default:
+		return i, false, false
+	}
+}
+
+func stepArithBracketDollar(cmd string, i, depth int, allowCRLFCont bool) (int, bool, bool) {
+	j := skipGuardLineConts(cmd, i+1, allowCRLFCont)
+	if j >= len(cmd) {
+		return i, false, false
+	}
+	switch cmd[j] {
+	case '(':
+		end, u := scanDollarParenAtomMode(cmd, j+1, depth+1, allowCRLFCont)
+		return end - 1, u, false
+	case '{':
+		end, _, u := scanGuardDoubleQuotedBraceParamMode(cmd, j+1, depth+1, allowCRLFCont, nil)
+		return end - 1, u, false
+	case '[':
+		end, _, u := scanArithBracketAtomMode(cmd, j+1, depth+1, allowCRLFCont)
+		return end - 1, u, false
+	default:
+		return i, false, false
+	}
+}
+
+func captureGuardDollarBracketMode(cmd string, start, depth int, allowCRLFCont bool, subs *[]string) (int, bool, bool) {
+	if depth >= maxGuardBraceDepth {
+		return len(cmd), false, true
+	}
+	end, innerEnd, u := scanArithBracketAtomMode(cmd, start, depth+1, allowCRLFCont)
+	_, innerU := scanArithExpansionsMode(cmd[start:innerEnd], depth+1, allowCRLFCont, subs)
+	return end, true, u || innerU
+}
+
+func inspectBuiltinArraySubscripts(cmd string, args []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+	if !slices.Contains(arraySubscriptBuiltins, cmd) || len(args) == 0 {
+		return "", false
+	}
+	needGuard := false
+	for i, arg := range args {
+		expr, ok := extractBuiltinArithExpr(cmd, arg, i)
+		if !ok {
+			continue
+		}
+		reason, subGuard := inspectArithExprArg(expr, depth, chainSep, exportedPrompt, allowCRLFCont)
+		if reason != "" {
+			return reason, false
+		}
+		needGuard = needGuard || subGuard
+	}
+	return "", needGuard
+}
+
+func extractBuiltinArithExpr(cmd, arg string, idx int) (string, bool) {
+	if cmd == "let" {
+		if idx == 0 && arg == "--" {
+			return "", false
+		}
+		return arg, true
+	}
+	openIdx := strings.IndexByte(arg, '[')
+	closeIdx := strings.LastIndexByte(arg, ']')
+	if openIdx < 0 || closeIdx <= openIdx {
+		return "", false
+	}
+	return arg[openIdx+1 : closeIdx], true
+}
+
+func inspectArithExprArg(expr string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+	var subs []string
+	_, unparsed := scanArithExpansionsMode(expr, 0, allowCRLFCont, &subs)
+	if allowCRLFCont && strings.Contains(expr, "\\\r\n") {
+		var lfSubs []string
+		_, lfU := scanArithExpansionsMode(expr, 0, false, &lfSubs)
+		subs = mergeUniqueStrings(subs, lfSubs)
+		unparsed = unparsed || lfU
+	}
+	if unparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] malformed arithmetic subscript expansion denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false
+		}
+	}
+	return inspectBashSubshells(subs, depth, chainSep, exportedPrompt, false)
+}
+
+func inspectAssignSubscripts(assignToks []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+	needGuard := false
+	for _, tok := range assignToks {
+		rhs, ok := splitAssignRHS(tok)
+		if !ok {
+			continue
+		}
+		openIdx := strings.IndexByte(rhs, '[')
+		closeIdx := strings.LastIndexByte(rhs, ']')
+		if openIdx < 0 || closeIdx <= openIdx {
+			continue
+		}
+		inner := rhs[openIdx+1 : closeIdx]
+		if !hasSubscriptExpansionSigil(inner) {
+			continue
+		}
+		reason, subGuard := inspectArithExprArg(inner, depth, chainSep, exportedPrompt, allowCRLFCont)
+		if reason != "" {
+			return reason, false
+		}
+		needGuard = needGuard || subGuard
+	}
+	return "", needGuard
+}
+
+func splitAssignRHS(tok string) (string, bool) {
+	openIdx := strings.IndexByte(tok, '[')
+	eqIdx := strings.IndexByte(tok, '=')
+	if eqIdx < 0 {
+		return "", false
+	}
+	if openIdx > 0 && openIdx < eqIdx && isValidShellIdent(tok[:openIdx]) {
+		if closeEq := strings.Index(tok[openIdx+1:], "]="); closeEq >= 0 {
+			return tok[openIdx+1+closeEq+2:], true
+		}
+		if closePlusEq := strings.Index(tok[openIdx+1:], "]+="); closePlusEq >= 0 {
+			return tok[openIdx+1+closePlusEq+3:], true
+		}
+	}
+	return tok[eqIdx+1:], true
+}
+
+func hasSubscriptExpansionSigil(s string) bool {
+	return strings.Contains(s, "$(") || strings.Contains(s, "${") || strings.Contains(s, "$[") || strings.IndexByte(s, '`') >= 0 || strings.Contains(s, "$\\")
+}
+
+func matchArithCompoundAt(cmd string, i, depth int, allowCRLFCont bool) (int, string, bool) {
+	j := skipGuardLineConts(cmd, i+1, allowCRLFCont)
+	if j >= len(cmd) || cmd[j] != '(' {
+		return 0, "", false
+	}
+	end, innerEnd, isArith, _ := scanArithParenAtomMode(cmd, j+1, depth+1, allowCRLFCont)
+	if !isArith {
+		return 0, "", false
+	}
+	return end, cmd[j+1 : innerEnd], true
+}
+
+func hasAssignSubscriptVar(toks []string, allowCRLFCont bool) bool {
+	for _, tok := range toks {
+		openIdx := strings.IndexByte(tok, '[')
+		eqIdx := strings.IndexByte(tok, '=')
+		if openIdx <= 0 || eqIdx < 0 || openIdx >= eqIdx || !isValidShellIdent(tok[:openIdx]) {
+			continue
+		}
+		closeIdx := strings.LastIndexByte(tok[:eqIdx], ']')
+		if closeIdx > openIdx && isArithSubscriptExpr(tok[openIdx+1:closeIdx], allowCRLFCont) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasBuiltinSubscriptVar(cmd string, args []string, allowCRLFCont bool) bool {
+	if !slices.Contains(arraySubscriptBuiltins, cmd) {
+		return false
+	}
+	for _, arg := range args {
+		openIdx := strings.IndexByte(arg, '[')
+		closeIdx := strings.LastIndexByte(arg, ']')
+		if openIdx > 0 && closeIdx > openIdx && isValidShellIdent(arg[:openIdx]) &&
+			isArithSubscriptExpr(arg[openIdx+1:closeIdx], allowCRLFCont) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDelayedSubSigil(s string) bool {
+	return strings.Contains(s, "$(") ||
+		strings.Contains(s, "$[") ||
+		strings.Contains(s, "<(") ||
+		strings.Contains(s, ">(") ||
+		strings.IndexByte(s, '`') >= 0
+}
+
+func hasIndirectArithDollar(s string, allowCRLFCont bool) bool {
+	hasBracket := strings.IndexByte(s, '[') >= 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != '$' {
+			continue
+		}
+		next, suspicious := stepIndirectDollarCheck(s, i, hasBracket, allowCRLFCont)
+		if suspicious {
+			return true
+		}
+		i = next
+	}
+	return false
+}
+
+func stepIndirectDollarCheck(s string, i int, hasBracket, allowCRLFCont bool) (int, bool) {
+	if i+1 >= len(s) {
+		return i, true
+	}
+	switch s[i+1] {
+	case '(':
+		end, u := scanDollarParenAtomMode(s, i+2, 0, allowCRLFCont)
+		return end - 1, u
+	case '[':
+		end, _, u := scanArithBracketAtomMode(s, i+2, 0, allowCRLFCont)
+		return end - 1, u
+	case '{':
+		if hasBracket {
+			return i, true
+		}
+		end, ok := scanSimpleBracedIdentEnd(s, i+2)
+		return end, !ok
+	default:
+		nxt := s[i+1]
+		if !isIdentStartByte(nxt) && (nxt < '0' || nxt > '9') {
+			return i, true
+		}
+		return i + 1, hasBracket
+	}
+}
+
+func scanSimpleBracedIdentEnd(s string, pos int) (int, bool) {
+	if pos >= len(s) || !isIdentStartByte(s[pos]) {
+		return pos, false
+	}
+	j := pos + 1
+	for j < len(s) && isIdentPartByte(s[j]) {
+		j++
+	}
+	if j < len(s) && s[j] == '}' {
+		return j, true
+	}
+	return pos, false
+}
+
+func isArithSubscriptExpr(raw string, allowCRLFCont bool) bool {
+	s := strings.TrimSpace(stripUnquotedBraceLineConts(raw, allowCRLFCont))
+	if s == "" || s == "@" || s == "*" {
+		return false
+	}
+	return hasArithDynamicToken(s)
+}
+
+func isArithSliceExpr(raw string, allowCRLFCont bool) bool {
+	s := strings.TrimSpace(stripUnquotedBraceLineConts(raw, allowCRLFCont))
+	return s != "" && hasArithDynamicToken(s)
+}
+
+func hasArithDynamicToken(s string) bool {
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '$' || ch == '`' || ch == '\'' || ch == '"' || ch == '\\' {
+			return true
+		}
+		if isIdentStartByte(ch) {
+			if i == 0 || (!isIdentPartByte(s[i-1]) && (s[i-1] < '0' || s[i-1] > '9')) {
+				return true
+			}
+		}
+	}
+	return false
 }
