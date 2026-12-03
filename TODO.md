@@ -17,6 +17,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] HookInput stdin JSON uses camelCase keys and stdin agent identifier (PROPOSAL-2026-12-03-1702-dream-project-hookinput-stdin-json-uses-camelcas)
 - 2026-12-03 · [project/memory] Preserve isolate_git_config=False exclusively for fyr land in workflows/fyr_workflow_lib.py (PROPOSAL-2026-12-03-1610-dream-project-preserve-isolate-git-config-false)
 - 2026-12-03 · [project/memory] Record headless_env isolate_git_config=False exception for fyr land (PROPOSAL-2026-12-03-1503-dream-project-record-headless-env-isolate-git-co)
 - 2026-12-03 · [project/memory] Record accepted static-hook-lexer boundary and 35-file ratchet for internal/hooks/guard (PROPOSAL-2026-12-03-1503-dream-project-record-accepted-static-hook-lexer)

@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 17:02 · [dream] queued hookinput stdin json uses camelcase keys and stdin agent identifier (PROPOSAL-2026-12-03-1702-dream-project-hookinput-stdin-json-uses-camelcas)
 - 16:10 · [dream] queued preserve isolate_git_config=false exclusively for fyr land in workflows/fyr_workflow_lib.py (PROPOSAL-2026-12-03-1610-dream-project-preserve-isolate-git-config-false)
 - 15:57 · [release] Released v9.18.4 — Wave 4 & Rounds 1–4 hardening across guard, readledger, workflows, audit scripts, and skills/docs (CHANGE-2026-12-03-1557-release-v9-18-4)
 - 15:03 · [dream] queued 3 proposals (define static-lexer threat-model boundaries and cap remediation rounds in fyr-review security checklist) (PROPOSAL-2026-12-03-1503-dream-harness-define-static-lexer-threat-model-b)
