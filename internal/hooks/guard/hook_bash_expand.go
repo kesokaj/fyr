@@ -73,7 +73,7 @@ func scanShellExpansionsMode(cmd string, depth int, allowCRLFCont bool) (bool, [
 		}
 		hasExp, unparsed = hasExp || exp, unparsed || u
 	}
-	return hasExp, subs, unparsed || len(heredocs) > 0
+	return hasExp, mergeUniqueStrings(nil, subs), unparsed || len(heredocs) > 0
 }
 
 func (ctx expandScanCtx) stepQuoted(cmd string, i int, q, prevLogical byte) (int, byte, byte, bool, bool) {
@@ -151,10 +151,7 @@ func (ctx expandScanCtx) tryScanArraySubscript(cmd string, i int, prevLogical by
 	if ctx.subs != nil {
 		*ctx.subs = mergeUniqueStrings(*ctx.subs, subSubs)
 	}
-	if hasUnquotedSubscriptControl(cmd[k+1 : end-1]) {
-		return k + 1, '[', subExp, subU, true
-	}
-	return end, ']', subExp, subU, true
+	return k + 1, '[', subExp, subU, true
 }
 
 func hasArrayAssignOpAt(cmd string, pos int, allowCRLFCont bool) bool {

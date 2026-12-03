@@ -13,9 +13,10 @@ func tokenizeSegmentForGuardWithExpMode(seg string, allowCRLFCont bool) ([]strin
 	if redirUnparsed && strings.TrimSpace(cleaned) == "" {
 		src, usedFallback = seg, true
 	}
+	src, braceOverflow := expandRawSegmentBracesMode(src, allowCRLFCont)
 	toks, tokOK := tokenizeGuardShellSegmentMode(src, allowCRLFCont)
 	tokExp := scanTokenExpandOffsetsMode(src, allowCRLFCont)
-	unparsed := redirUnparsed || !tokOK || len(tokExp) != len(toks)
+	unparsed := redirUnparsed || braceOverflow || !tokOK || len(tokExp) != len(toks)
 	return toks, tokExp, hasStdin, unparsed, usedFallback
 }
 

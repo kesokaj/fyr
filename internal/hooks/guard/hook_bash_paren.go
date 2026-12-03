@@ -64,7 +64,7 @@ func scanBalancedParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (
 		}
 		var done bool
 		if i, done = sc.stepUnquoted(cmd, i); done {
-			return i, sc.unparsed || len(sc.heredocs) > 0
+			return i, sc.unparsed || len(sc.heredocs) > 0 || len(sc.cases) > 0
 		}
 	}
 	return len(cmd), true
@@ -318,7 +318,7 @@ func (sc *parenScanner) stepCloseParen(i int) (int, bool) {
 		return i, false
 	}
 	if len(sc.frames) <= 1 {
-		if len(sc.heredocs) > 0 {
+		if len(sc.heredocs) > 0 || len(sc.cases) > 0 {
 			sc.unparsed = true
 		}
 		return i + 1, true

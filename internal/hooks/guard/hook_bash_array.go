@@ -46,7 +46,7 @@ func (ctx expandScanCtx) stepCompoundArrayUnquoted(cmd string, k int, prev byte)
 	}
 	if ch == '[' && isArrayAssignBoundary(prev) {
 		if next, exp, u, ok := ctx.tryScanCompoundArraySubscript(cmd, k); ok {
-			return next, 0, ']', exp, u, false
+			return next, 0, '[', exp, u, false
 		}
 	}
 	if next, nextPrev, exp, u, ok := ctx.captureUnquotedSub(cmd, k, prev); ok {
@@ -64,35 +64,7 @@ func (ctx expandScanCtx) tryScanCompoundArraySubscript(cmd string, k int) (int, 
 	if ctx.subs != nil {
 		*ctx.subs = mergeUniqueStrings(*ctx.subs, subSubs)
 	}
-	if hasUnquotedSubscriptControl(cmd[k+1 : end-1]) {
-		return k, subExp, subU, true
-	}
-	return end - 1, subExp, subU, true
-}
-
-func hasUnquotedSubscriptControl(s string) bool {
-	var q byte
-	for i := 0; i < len(s); i++ {
-		if q != 0 {
-			if q == '"' && s[i] == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if s[i] == q {
-				q = 0
-			}
-			continue
-		}
-		switch s[i] {
-		case '\\':
-			i++
-		case '\'', '"':
-			q = s[i]
-		case ';', '\n', '(', '|', '&', '<', '>', '#':
-			return true
-		}
-	}
-	return false
+	return k, subExp, subU, true
 }
 
 func inspectBuiltinArraySubscripts(cmd string, args []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
@@ -144,4 +116,358 @@ func inspectArithExprArg(expr string, depth int, chainSep string, exportedPrompt
 		}
 	}
 	return inspectBashSubshells(subs, depth, chainSep, exportedPrompt, false)
+}
+
+func isCompoundArrayAssignStart(t string) bool {
+	eq := strings.IndexByte(t, '=')
+	if eq <= 0 || eq+1 >= len(t) || t[eq+1] != '(' {
+		return false
+	}
+	return isValidShellIdent(strings.TrimSuffix(t[:eq], "+"))
+}
+
+func (st *unwrapState) unwrapCompoundArrayPrefix() (bool, bool) {
+	if st.rawSeg != "" {
+		return st.unwrapRawCompoundArrayPrefix()
+	}
+	return st.unwrapTokenizedCompoundArray()
+}
+
+func (st *unwrapState) unwrapRawCompoundArrayPrefix() (bool, bool) {
+	src := st.rawSeg
+	if cleaned, _, _, redirU := stripRawSegmentRedirectsMode(src, st.allowCRLFCont); !redirU || strings.TrimSpace(cleaned) != "" {
+		src = cleaned
+	}
+	openIdx, ok := findRawCompoundArrayOpen(src, st.skippedAssigns, st.allowCRLFCont)
+	if !ok {
+		return false, false
+	}
+	closeIdx, closed, hasUnqExp, u := scanRawCompoundArrayEndMode(src, openIdx+1, st.allowCRLFCont)
+	if !closed || (IsRelaySession() && (u || hasUnqExp)) {
+		return true, true
+	}
+	afterClose := advancePastAttachedWord(src, closeIdx+1, st.allowCRLFCont)
+	tail := strings.TrimSpace(src[afterClose:])
+	if tail == "" {
+		st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = nil, nil, "", 0
+		return true, false
+	}
+	rem, remExp, _, rUnparsed, tailStrip := tokenizeSegmentForGuardWithExpMode(tail, st.allowCRLFCont)
+	st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, tail, 0
+	st.stripRedirs = st.stripRedirs || tailStrip
+	return true, rUnparsed && IsRelaySession()
+}
+
+func findRawCompoundArrayOpen(rawSeg string, skippedAssigns int, allowCRLFCont bool) (int, bool) {
+	for i := 0; i < len(rawSeg); {
+		i = skipRawCompoundPrefixSpace(rawSeg, i, allowCRLFCont)
+		if i >= len(rawSeg) {
+			return -1, false
+		}
+		if rawSeg[i] == '(' || rawSeg[i] == '{' {
+			i++
+			continue
+		}
+		if opEnd, _, isOp := matchRedirectOpAtMode(rawSeg, i, allowCRLFCont); isOp {
+			next, ok := consumeRawRedirectTargetMode(rawSeg, opEnd, allowCRLFCont)
+			if !ok {
+				return -1, false
+			}
+			i = next
+			continue
+		}
+		next, openIdx, found, stop := stepRawCompoundPrefixWord(rawSeg, i, &skippedAssigns, allowCRLFCont)
+		if found {
+			return openIdx, true
+		}
+		if stop {
+			return -1, false
+		}
+		i = next
+	}
+	return -1, false
+}
+
+func skipRawCompoundPrefixSpace(s string, i int, allowCRLFCont bool) int {
+	for i < len(s) {
+		if next, ok := skipGuardLineCont(s, i, allowCRLFCont); ok {
+			i = next + 1
+		} else if s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r' {
+			i++
+		} else {
+			break
+		}
+	}
+	return i
+}
+
+func stepRawCompoundPrefixWord(rawSeg string, i int, skippedAssigns *int, allowCRLFCont bool) (int, int, bool, bool) {
+	wEnd, ok := scanRawTargetWordMode(rawSeg, i, allowCRLFCont)
+	if !ok || wEnd <= i {
+		return i, -1, false, true
+	}
+	rawWord := rawSeg[i:wEnd]
+	if wEnd < len(rawSeg) && rawSeg[wEnd] == '(' && isRawCompoundAssignLHS(rawWord, allowCRLFCont) {
+		if *skippedAssigns == 0 {
+			return wEnd, wEnd, true, true
+		}
+		closeIdx, closed, _, _ := scanRawCompoundArrayEndMode(rawSeg, wEnd+1, allowCRLFCont)
+		if !closed {
+			return i, -1, false, true
+		}
+		*skippedAssigns--
+		return advancePastAttachedWord(rawSeg, closeIdx+1, allowCRLFCont), -1, false, false
+	}
+	if opEnd, _, isOp := matchRedirectOpAtMode(rawSeg, wEnd, allowCRLFCont); isOp {
+		next, redirOK := consumeRawRedirectTargetMode(rawSeg, opEnd, allowCRLFCont)
+		return next, -1, false, !redirOK
+	}
+	if isLeadingCommandKeyword(rawWord) || rawWord == "time" || rawWord == "-p" {
+		return wEnd, -1, false, false
+	}
+	if *skippedAssigns > 0 {
+		*skippedAssigns--
+		return wEnd, -1, false, false
+	}
+	return i, -1, false, true
+}
+
+func isRawCompoundAssignLHS(word string, allowCRLFCont bool) bool {
+	var b strings.Builder
+	for i := 0; i < len(word); i++ {
+		if word[i] == '\\' {
+			if next, ok := skipGuardLineCont(word, i, allowCRLFCont); ok {
+				i = next
+				continue
+			}
+			return false
+		}
+		b.WriteByte(word[i])
+	}
+	w := b.String()
+	if !strings.HasSuffix(w, "=") {
+		return false
+	}
+	return isValidShellIdent(strings.TrimSuffix(w[:len(w)-1], "+"))
+}
+
+func advancePastAttachedWord(s string, pos int, allowCRLFCont bool) int {
+	if pos >= len(s) || strings.ContainsRune(" \t\r\n<>", rune(s[pos])) {
+		return pos
+	}
+	if wEnd, ok := scanRawTargetWordMode(s, pos, allowCRLFCont); ok {
+		return wEnd
+	}
+	return pos
+}
+
+func scanRawCompoundArrayEndMode(rawSeg string, start int, allowCRLFCont bool) (int, bool, bool, bool) {
+	q, hasUnqExp, unparsed := byte(0), false, false
+	for i := start; i < len(rawSeg); i++ {
+		if q != 0 {
+			next, nextQ, u := advanceShellQuoteWithSubMode(rawSeg, i, q, 0, allowCRLFCont)
+			unparsed, i, q = unparsed || u, next, nextQ
+			continue
+		}
+		next, nextQ, exp, u, done, closed := stepRawCompoundArrayByte(rawSeg, i, start, allowCRLFCont)
+		hasUnqExp, unparsed = hasUnqExp || exp, unparsed || u
+		if done {
+			return next, closed, hasUnqExp, unparsed
+		}
+		i, q = next, nextQ
+	}
+	return len(rawSeg), false, hasUnqExp, true
+}
+
+func stepRawCompoundArrayByte(rawSeg string, i, start int, allowCRLFCont bool) (int, byte, bool, bool, bool, bool) {
+	switch ch := rawSeg[i]; ch {
+	case ')':
+		return i, 0, false, false, true, true
+	case '(':
+		end, u := scanBalancedParenAtomMode(rawSeg, i+1, 0, allowCRLFCont)
+		return end - 1, 0, false, true || u, false, false
+	case '\\':
+		return stepRawCompoundArrayBackslash(rawSeg, i, allowCRLFCont), 0, false, false, false, false
+	case '\'', '"':
+		return i, ch, false, false, false, false
+	case '`':
+		end, u := scanBacktickAtomCheckedMode(rawSeg, i+1, allowCRLFCont)
+		return end - 1, 0, true, u, false, false
+	case '$':
+		next, nextQ, exp, u := stepRawCompoundArrayDollar(rawSeg, i, allowCRLFCont)
+		return next, nextQ, exp, u, false, false
+	default:
+		return stepRawCompoundArrayOther(rawSeg, i, start, ch, allowCRLFCont)
+	}
+}
+
+func stepRawCompoundArrayBackslash(rawSeg string, i int, allowCRLFCont bool) int {
+	if next, ok := skipGuardLineCont(rawSeg, i, allowCRLFCont); ok {
+		return next
+	}
+	return min(i+1, len(rawSeg)-1)
+}
+
+func stepRawCompoundArrayOther(rawSeg string, i, start int, ch byte, allowCRLFCont bool) (int, byte, bool, bool, bool, bool) {
+	if ch == '#' && (i == start || rawSeg[i-1] == ' ' || rawSeg[i-1] == '\t' || rawSeg[i-1] == '\n') {
+		return len(rawSeg), 0, false, true, true, false
+	}
+	if ch == '<' || ch == '>' {
+		if j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont); j < len(rawSeg) && rawSeg[j] == '(' {
+			end, u := scanBalancedParenAtomMode(rawSeg, j+1, 0, allowCRLFCont)
+			return end - 1, 0, true, u, false, false
+		}
+	}
+	if isExtglobPrefixByte(ch) {
+		if j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont); j < len(rawSeg) && rawSeg[j] == '(' {
+			end, u := scanBalancedParenAtomMode(rawSeg, j+1, 0, allowCRLFCont)
+			return end - 1, 0, false, u, false, false
+		}
+	}
+	return i, 0, false, false, false, false
+}
+
+func stepRawCompoundArrayDollar(rawSeg string, i int, allowCRLFCont bool) (int, byte, bool, bool) {
+	j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont)
+	if j >= len(rawSeg) {
+		return i, 0, false, false
+	}
+	switch rawSeg[j] {
+	case '\'':
+		return j, '$', false, false
+	case '{':
+		end, _, u := scanGuardUnquotedBraceParamMode(rawSeg, j+1, 0, allowCRLFCont, nil)
+		return end - 1, 0, true, u
+	case '(':
+		end, u := scanDollarParenAtomMode(rawSeg, j+1, 0, allowCRLFCont)
+		return end - 1, 0, true, u
+	default:
+		return i, 0, isLiveShellDollarStart(rawSeg[j], false), false
+	}
+}
+
+func (st *unwrapState) unwrapTokenizedCompoundArray() (bool, bool) {
+	depth, hasUnqExp := 0, false
+	for idx, tok := range st.toks {
+		hasUnqExp = hasUnqExp || expandAt(st.tokExp, idx).hasUnquoted
+		start := 0
+		if idx == 0 {
+			start = strings.IndexByte(tok, '=') + 1
+		}
+		var closed bool
+		depth, closed = scanTokenParenClose(tok, start, depth)
+		if closed {
+			if IsRelaySession() && hasUnqExp {
+				return true, true
+			}
+			st.shiftBy(idx + 1)
+			return true, false
+		}
+	}
+	return true, true
+}
+
+func scanTokenParenClose(tok string, start, depth int) (int, bool) {
+	for k := start; k < len(tok); k++ {
+		if tok[k] == '(' {
+			depth++
+		} else if tok[k] == ')' {
+			if depth--; depth == 0 {
+				return 0, true
+			}
+		}
+	}
+	return depth, false
+}
+
+func isDoubleBracketContSep(sep string) bool {
+	return sep == "&&" || sep == "||" || sep == "\n"
+}
+
+func hasUnquotedDoubleBracketClose(rawSeg string, allowCRLFCont bool) bool {
+	var q byte
+	for i := 0; i < len(rawSeg); i++ {
+		if q != 0 {
+			next, nextQ, _ := advanceShellQuoteWithSubMode(rawSeg, i, q, 0, allowCRLFCont)
+			i, q = next, nextQ
+			continue
+		}
+		if rawSeg[i] == '#' && (i == 0 || isShellCommentBoundary(rawSeg[i-1])) {
+			return false
+		}
+		if rawSeg[i] == ']' {
+			j := skipGuardLineConts(rawSeg, i+1, allowCRLFCont)
+			if j < len(rawSeg) && rawSeg[j] == ']' && isDBCloseTokenBoundary(rawSeg, i, j) {
+				return true
+			}
+		}
+		i, q = stepRawBraceWordByte(rawSeg, i, allowCRLFCont)
+	}
+	return false
+}
+
+func isDBCloseTokenBoundary(s string, first, second int) bool {
+	leftOK := first == 0 || strings.ContainsRune(" \t\r\n()", rune(s[first-1]))
+	rightOK := second+1 >= len(s) || strings.ContainsRune(" \t\r\n<>", rune(s[second+1]))
+	return leftOK && rightOK
+}
+
+func inspectDoubleBracketClause(toks []string, segText, rawSeg string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool) {
+	if reason := checkRelayGitConfigEnv(toks); reason != "" {
+		return reason, false, false
+	}
+	reason, subGuard := inspectBuiltinArraySubscripts("[[", toks, depth, chainSep, exportedPrompt, allowCRLFCont)
+	if reason != "" {
+		return reason, false, false
+	}
+	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
+		return subReason, false, false
+	}
+	return "", subGuard, !hasUnquotedDoubleBracketClose(rawSeg, allowCRLFCont)
+}
+
+func inspectAssignSubscripts(assignToks []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+	needGuard := false
+	for _, tok := range assignToks {
+		rhs, ok := splitAssignRHS(tok)
+		if !ok {
+			continue
+		}
+		openIdx := strings.IndexByte(rhs, '[')
+		closeIdx := strings.LastIndexByte(rhs, ']')
+		if openIdx < 0 || closeIdx <= openIdx {
+			continue
+		}
+		inner := rhs[openIdx+1 : closeIdx]
+		if !hasSubscriptExpansionSigil(inner) {
+			continue
+		}
+		reason, subGuard := inspectArithExprArg(inner, depth, chainSep, exportedPrompt, allowCRLFCont)
+		if reason != "" {
+			return reason, false
+		}
+		needGuard = needGuard || subGuard
+	}
+	return "", needGuard
+}
+
+func splitAssignRHS(tok string) (string, bool) {
+	openIdx := strings.IndexByte(tok, '[')
+	eqIdx := strings.IndexByte(tok, '=')
+	if eqIdx < 0 {
+		return "", false
+	}
+	if openIdx > 0 && openIdx < eqIdx && isValidShellIdent(tok[:openIdx]) {
+		if closeEq := strings.Index(tok[openIdx+1:], "]="); closeEq >= 0 {
+			return tok[openIdx+1+closeEq+2:], true
+		}
+		if closePlusEq := strings.Index(tok[openIdx+1:], "]+="); closePlusEq >= 0 {
+			return tok[openIdx+1+closePlusEq+3:], true
+		}
+	}
+	return tok[eqIdx+1:], true
+}
+
+func hasSubscriptExpansionSigil(s string) bool {
+	return strings.Contains(s, "$(") || strings.Contains(s, "${") || strings.IndexByte(s, '`') >= 0 || strings.Contains(s, "$\\")
 }

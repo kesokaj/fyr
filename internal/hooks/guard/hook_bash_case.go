@@ -394,7 +394,7 @@ func skipBracketLeadingSpecial(s string, pos int) int {
 
 func stepShellBracketByte(s string, pos, depth int, allowCRLFCont bool) (int, byte, bool, bool, bool) {
 	switch s[pos] {
-	case ' ', '\t', '\n', '\r', '(', ';', '|', '&', '<', '>':
+	case ' ', '\t', '\n', '\r', '(', ')', ';', '|', '&', '<', '>':
 		return pos, 0, false, false, true
 	case '\\':
 		return stepShellBracketBackslash(s, pos, allowCRLFCont), 0, false, false, false
@@ -480,4 +480,23 @@ func isBracketSingleClassByte(marker, c byte) bool {
 		return false
 	}
 	return !strings.ContainsRune("'\"\\$`[]();|&<>", rune(c))
+}
+
+func extractZshBracketCaseBodyMode(segText string, allowCRLFCont bool) (string, bool) {
+	if !strings.Contains(segText, "[") || !strings.Contains(segText, "]") || !strings.Contains(segText, ")") {
+		return "", false
+	}
+	body, ok, _ := unwrapRawCaseHeaderMode(segText, allowCRLFCont)
+	if !ok {
+		body, ok, _ = stripRawCaseArmHeaderMode(segText, allowCRLFCont)
+	}
+	if !ok || body == "" || !strings.Contains(body, "]") {
+		return "", false
+	}
+	prefixLen := len(segText) - len(body)
+	if prefixLen <= 0 || !strings.Contains(segText[:prefixLen], "[") {
+		return "", false
+	}
+	rest, restOK, _ := stripRawCaseArmHeaderMode(body, allowCRLFCont)
+	return rest, restOK && rest != ""
 }

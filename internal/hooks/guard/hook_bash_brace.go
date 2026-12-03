@@ -35,11 +35,15 @@ func (ctx braceScanCtx) scanParam(cmd string, pos int) (int, bool, bool) {
 		return len(cmd), false, true
 	}
 	hasExp, unparsed := false, false
-	i := pos
+	i, afterSub := pos, false
 	if subStart, ok := detectBraceSubscriptStart(cmd, pos, ctx.allowCRLFCont); ok {
 		var subExp, subU bool
 		i, subExp, subU = ctx.deeper().scanSubscript(cmd, subStart+1, true)
-		hasExp, unparsed = hasExp || subExp, unparsed || subU
+		hasExp, unparsed, afterSub = hasExp || subExp, unparsed || subU, true
+	}
+	if sliceStart, ok := detectBraceSliceStart(cmd, i, afterSub, ctx.allowCRLFCont); ok {
+		end, sExp, sU := ctx.deeper().scanSubstringSlice(cmd, sliceStart)
+		return end, hasExp || sExp, unparsed || sU
 	}
 	for ; i < len(cmd); i++ {
 		next, exp, u, done := ctx.stepParamByte(cmd, i)
@@ -122,6 +126,9 @@ func (ctx braceScanCtx) stepSubscriptByte(cmd string, i int, stopOnBrace bool, b
 	case '`':
 		end, u := captureGuardBacktickMode(cmd, i+1, ctx.inDoubleQuote, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, true, u, false
+	case '<', '>':
+		end, exp, u := ctx.stepSubscriptProcSub(cmd, i)
+		return end, exp, u, false
 	default:
 		return i, false, false, false
 	}
@@ -170,7 +177,7 @@ func (ctx braceScanCtx) stepSubscriptDollar(cmd string, i int) (int, bool, bool)
 	if j >= len(cmd) {
 		return i, false, false
 	}
-	if cmd[j] == '\'' {
+	if !ctx.inDoubleQuote && cmd[j] == '\'' {
 		end, _ := scanGuardUnquotedAnsiC(cmd, j+1)
 		rawEnd := end
 		if rawEnd > j+1 && cmd[rawEnd-1] == '\'' {
@@ -208,6 +215,9 @@ func (ctx braceScanCtx) stepParamByte(cmd string, i int) (int, bool, bool, bool)
 	case '`':
 		end, u := captureGuardBacktickMode(cmd, i+1, ctx.inDoubleQuote, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, true, u, false
+	case '<', '>':
+		end, exp, u := ctx.stepSubscriptProcSub(cmd, i)
+		return end, exp, u, false
 	default:
 		return i, false, false, false
 	}

@@ -58,15 +58,26 @@ func inspectBashPOSIXLF(cmd string, depth int, inheritedSep string) (string, boo
 }
 
 func inspectBashSegmentsMode(segs []ShellSegment, depth int, inheritedSep string, allowCRLFCont bool) (string, bool, bool) {
-	needPromptGuard, exportedPrompt, listSep := false, false, ""
+	needPromptGuard, exportedPrompt, listSep, inDB := false, false, "", false
 	for _, seg := range segs {
 		listSep = nextListSep(listSep, seg.PrevSep)
-		reason, segPrompt, segExported := inspectShellSegmentMode(seg.Text, seg.PrevSep, exportedPrompt, depth, effectiveChainSep(inheritedSep, listSep), allowCRLFCont)
-		exportedPrompt = exportedPrompt || segExported
+		if inDB && !isDoubleBracketContSep(seg.PrevSep) {
+			if reason := relayFailClosed("[RELAY_GUARD] unclosed [[ conditional expression denied during fyr relay session (fail-closed)"); reason != "" {
+				return reason, false, exportedPrompt
+			}
+			inDB = false
+		}
+		reason, segPrompt, segExported, nextInDB := inspectShellSegmentWithDBMode(seg.Text, seg.PrevSep, exportedPrompt, inDB, depth, effectiveChainSep(inheritedSep, listSep), allowCRLFCont)
+		exportedPrompt, inDB = exportedPrompt || segExported, nextInDB
 		if reason != "" {
 			return reason, false, exportedPrompt
 		}
 		needPromptGuard = needPromptGuard || segPrompt
+	}
+	if inDB {
+		if reason := relayFailClosed("[RELAY_GUARD] unclosed [[ conditional expression denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false, exportedPrompt
+		}
 	}
 	return "", needPromptGuard, exportedPrompt
 }
@@ -91,25 +102,35 @@ func relayFailClosed(msg string) string {
 	return ""
 }
 
-func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
+func inspectShellTokensMode(toks []string, tokExp []tokenExpandInfo, rawSeg, prevSep string, exportedPrompt, hasStdinRedir, stripRedirs bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
 	if reason := checkRelayGitConfigEnv(toks); reason != "" {
-		return reason, false
+		return reason, false, false
 	}
 	ur := unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont)
 	if ur.unparsed {
-		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false
+		return relayFailClosed("[RELAY_GUARD] unparsed shell compound/wrapper construct denied during fyr relay session (fail-closed)"), false, false
+	}
+	assignReason, assignGuard := inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
+	if assignReason != "" {
+		return assignReason, false, false
 	}
 	if len(ur.exportArgs) > 0 {
-		return inspectBuiltinArraySubscripts("export", ur.exportArgs, depth, chainSep, exportedPrompt, allowCRLFCont)
+		reason, expGuard := inspectBuiltinArraySubscripts("export", ur.exportArgs, depth, chainSep, exportedPrompt, allowCRLFCont)
+		return reason, assignGuard || expGuard, false
 	}
 	if ur.cmd == "" {
-		return "", false
+		return "", assignGuard, false
 	}
 	if ur.cmdExp.hasAny() {
 		if reason := relayFailClosed("[RELAY_GUARD] dynamic command expansion denied during fyr relay session (fail-closed)"); reason != "" {
-			return reason, false
+			return reason, false, false
 		}
 	}
+	reason, guardPrompt := inspectUnwrappedCommandMode(ur, toks, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep, allowCRLFCont)
+	return reason, assignGuard || guardPrompt, ur.opensDoubleBracket
+}
+
+func inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
 	if reason, guardPrompt, handled := inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {
 		return reason, guardPrompt
 	}
@@ -139,7 +160,8 @@ func inspectSudoInvocation(rest []string, restExp []tokenExpandInfo, exportedPro
 		return inspectSudoShellMode(subToks, subExp, depth, chainSep)
 	}
 	if len(subToks) > 0 {
-		return inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, hasStdinRedir, stripRedirs, depth+1, chainSep, allowCRLFCont)
+		return reason, needGuard
 	}
 	return "", false
 }
@@ -189,7 +211,7 @@ func inspectXargsInvocation(rest []string, restExp []tokenExpandInfo, exportedPr
 		return reason, false, true
 	}
 	if len(subToks) > 0 {
-		reason, needGuard := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, depth+1, chainSep, allowCRLFCont)
+		reason, needGuard, _ := inspectShellTokensMode(subToks, subExp, "", "", exportedPrompt, false, stripRedirs, depth+1, chainSep, allowCRLFCont)
 		return reason, needGuard, true
 	}
 	return "", false, false

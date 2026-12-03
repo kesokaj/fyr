@@ -43,37 +43,83 @@ func checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo,
 	return checkGitSafetySegment(cmdTok, rest, chainSep, stripRedirs)
 }
 
-func inspectShellSegmentMode(segText, prevSep string, exportedPrompt bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool) {
-	rawSeg := segText
+func inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
+	reason, segPrompt, segExported, nextInDB := inspectShellSegmentOnce(segText, prevSep, exportedPrompt, inDB, depth, chainSep, allowCRLFCont)
+	if reason != "" || inDB {
+		return reason, segPrompt, segExported, nextInDB
+	}
+	if zshBody, ok := extractZshBracketCaseBodyMode(segText, allowCRLFCont); ok {
+		zReason, zPrompt, _, _ := inspectShellSegmentOnce(zshBody, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
+		if zReason != "" {
+			return zReason, false, segExported, nextInDB
+		}
+		segPrompt = segPrompt || zPrompt
+	}
+	if !IsRelaySession() {
+		if ifsSeg, changed := splitRawUnquotedIFSMode(segText, allowCRLFCont); changed {
+			ifsReason, ifsPrompt, _, _ := inspectShellSegmentOnce(ifsSeg, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
+			if ifsReason != "" {
+				return ifsReason, false, segExported, nextInDB
+			}
+			segPrompt = segPrompt || ifsPrompt
+		}
+	}
+	return "", segPrompt, segExported, nextInDB
+}
+
+func inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
+	rawSeg, armReason := stripSegmentCaseArm(segText, inDB, allowCRLFCont)
+	if armReason != "" {
+		return armReason, false, false, false
+	}
+	toks, tokExp, hasStdinRedir, stripRedirs, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
+	if redirReason != "" {
+		return redirReason, false, false, false
+	}
+	if inDB {
+		reason, subGuard, nextInDB := inspectDoubleBracketClause(toks, segText, rawSeg, depth, chainSep, exportedPrompt, allowCRLFCont)
+		return reason, subGuard, false, nextInDB
+	}
+	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
+	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep, allowCRLFCont)
+	if reason != "" {
+		return reason, false, segExported, false
+	}
+	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
+		return subReason, false, segExported, false
+	}
+	return "", segPrompt, segExported, opensDB
+}
+
+func stripSegmentCaseArm(segText string, inDB, allowCRLFCont bool) (string, string) {
+	if inDB {
+		return segText, ""
+	}
 	rawRest, armOK, armUnparsed := stripRawCaseArmHeaderMode(segText, allowCRLFCont)
 	if armUnparsed {
 		if reason := relayFailClosed("[RELAY_GUARD] unparsed case arm header denied during fyr relay session (fail-closed)"); reason != "" {
-			return reason, false, false
+			return "", reason
 		}
 	}
 	if armOK {
-		rawSeg = rawRest
+		return rawRest, ""
 	}
+	return segText, ""
+}
+
+func tokenizeSegmentWithFallback(rawSeg string, allowCRLFCont bool) ([]string, []tokenExpandInfo, bool, bool, string) {
 	toks, tokExp, hasStdinRedir, redirUnparsed, stripRedirs := tokenizeSegmentForGuardWithExpMode(rawSeg, allowCRLFCont)
-	if redirUnparsed {
-		if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
-			return reason, false, false
-		}
-		if len(toks) == 0 {
-			toks, _ = tokenizeGuardShellSegmentMode(rawSeg, allowCRLFCont)
-			tokExp = nil
-			stripRedirs = true
-		}
+	if !redirUnparsed {
+		return toks, tokExp, hasStdinRedir, stripRedirs, ""
 	}
-	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, depth, chainSep, allowCRLFCont)
-	if reason != "" {
-		return reason, false, segExported
+	if reason := relayFailClosed("[RELAY_GUARD] malformed or dangling shell redirection denied during fyr relay session (fail-closed)"); reason != "" {
+		return nil, nil, false, false, reason
 	}
-	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
-		return subReason, false, segExported
+	if len(toks) == 0 {
+		toks, _ = tokenizeGuardShellSegmentMode(rawSeg, allowCRLFCont)
+		tokExp, stripRedirs = nil, true
 	}
-	return "", segPrompt, segExported
+	return toks, tokExp, hasStdinRedir, stripRedirs, ""
 }
 
 func hasChainedSubshellMarker(segText string) bool {

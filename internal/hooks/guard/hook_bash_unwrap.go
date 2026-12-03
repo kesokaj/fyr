@@ -8,22 +8,26 @@ import (
 const maxUnwrapSteps = 64
 
 type unwrapResult struct {
-	cmd         string
-	cmdExp      tokenExpandInfo
-	rest        []string
-	restExp     []tokenExpandInfo
-	exportArgs  []string
-	stripRedirs bool
-	unparsed    bool
+	cmd                string
+	cmdExp             tokenExpandInfo
+	rest               []string
+	restExp            []tokenExpandInfo
+	exportArgs         []string
+	assignToks         []string
+	stripRedirs        bool
+	opensDoubleBracket bool
+	unparsed           bool
 }
 
 type unwrapState struct {
-	toks          []string
-	tokExp        []tokenExpandInfo
-	rawSeg        string
-	exportArgs    []string
-	stripRedirs   bool
-	allowCRLFCont bool
+	toks           []string
+	tokExp         []tokenExpandInfo
+	rawSeg         string
+	exportArgs     []string
+	assignToks     []string
+	skippedAssigns int
+	stripRedirs    bool
+	allowCRLFCont  bool
 }
 
 func (st *unwrapState) shiftBy(n int) {
@@ -52,10 +56,23 @@ func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg st
 			return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: true}
 		}
 		if done {
-			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, stripRedirs: st.stripRedirs}
+			opensDB := cmd == "[[" && !isClosedDoubleBracket(st.rawSeg, st.toks, st.allowCRLFCont)
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, assignToks: st.assignToks, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB}
 		}
 	}
-	return unwrapResult{cmdExp: noExpand(), stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
+	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, stripRedirs: st.stripRedirs, unparsed: len(st.toks) > 0}
+}
+
+func isClosedDoubleBracket(rawSeg string, rest []string, allowCRLFCont bool) bool {
+	if rawSeg != "" {
+		return hasUnquotedDoubleBracketClose(rawSeg, allowCRLFCont)
+	}
+	for _, tok := range rest {
+		if tok == "]]" {
+			return true
+		}
+	}
+	return false
 }
 
 func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
@@ -73,9 +90,8 @@ func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
 	if t == "export" {
 		return st.consumeExportBuiltin()
 	}
-	if t == "" || isGuardEnvAssignToken(t) {
-		st.shiftBy(1)
-		return "", noExpand(), false, false
+	if handled, unparsed := st.stepLeadingAssign(t); handled || unparsed {
+		return "", noExpand(), false, unparsed
 	}
 	if len(st.toks) == 1 && isCompoundCloseToken(t) {
 		st.toks, st.tokExp = nil, nil
@@ -85,6 +101,23 @@ func (st *unwrapState) stepOnce() (string, tokenExpandInfo, bool, bool) {
 		return "", noExpand(), false, unparsed
 	}
 	return st.stepWrapperOrCommand(filepath.Base(t), expandAt(st.tokExp, 0))
+}
+
+func (st *unwrapState) stepLeadingAssign(t string) (bool, bool) {
+	if isCompoundArrayAssignStart(t) {
+		if handled, unparsed := st.unwrapCompoundArrayPrefix(); handled || unparsed {
+			return handled, unparsed
+		}
+	}
+	if t != "" && !isGuardEnvAssignToken(t) {
+		return false, false
+	}
+	if t != "" {
+		st.assignToks = append(st.assignToks, t)
+		st.skippedAssigns++
+	}
+	st.shiftBy(1)
+	return true, false
 }
 
 func (st *unwrapState) consumeExportBuiltin() (string, tokenExpandInfo, bool, bool) {
@@ -212,7 +245,7 @@ func (st *unwrapState) stepLeadingKeywordOrConstruct(t string) (bool, bool) {
 	case t == "case":
 		rem, remExp, nextRaw, unparsed, caseStrip := unwrapCaseHeaderTokensMode(st.toks[1:], st.rawSeg, st.allowCRLFCont)
 		if !unparsed {
-			st.toks, st.tokExp, st.rawSeg = rem, remExp, nextRaw
+			st.toks, st.tokExp, st.rawSeg, st.skippedAssigns = rem, remExp, nextRaw, 0
 			st.stripRedirs = st.stripRedirs || caseStrip
 		}
 		return true, unparsed
