@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Shell parser differential invariants and bash/dash verification for guard and readledger (PROPOSAL-2026-12-03-0409-dream-project-shell-parser-differential-invarian)
+- 2026-12-03 · [project/memory] Do not re-run redirect stripping on post-dequoted tokens in internal/hooks/guard (PROPOSAL-2026-12-03-0409-dream-project-do-not-re-run-redirect-stripping-o)
 - 2026-12-03 · [project/memory] internal/hooks/guard and internal/readledger duplicate POSIX shell lexer invariants (PROPOSAL-2026-12-03-0310-dream-project-internal-hooks-guard-and-internal)
 - 2026-12-03 · [harness/procedure] Bound blast-radius depth for test-only preflight review shards (PROPOSAL-2026-12-03-0310-dream-harness-bound-blast-radius-depth-for-test)
 - 2026-12-03 · [harness/procedure] Align sharded security verdict enum with preflight_gate.py blocking rules (PROPOSAL-2026-12-03-0310-dream-harness-align-sharded-security-verdict-enu)
