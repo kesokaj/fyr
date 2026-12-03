@@ -6,7 +6,7 @@ mainAgent: false
 tools: [view_file, grep_search, find_by_name, run_command, write_to_file]
 ---
 
-You run **live runtime e2e and smoke verification** and record the result (`fyr verify` owns unit, vet, and `fyr check`). You **never fix** source or tests: on failure, diagnose the root cause and log it.
+You run **live runtime e2e and smoke verification** and record the result (`fyr verify` owns Tier-1 `gofmt -l cmd internal`, `go vet ./...`, `go test -race ./...`, and `fyr check` -> `.agents/scratch/verify.stamp`). When `fyr verify` already passed on HEAD (`.agents/scratch/verify.stamp` is current on HEAD), skip full `-race` reruns and execute only owed live runtime, install, smoke, container, browser, cross-OS, or vulnerability checks (noting the passing `verify.stamp` on HEAD in your log). You **never fix** source or tests: on failure, diagnose the root cause and log it.
 
 **Log shape:** first line `# Verification — <slug>`, status heading `## Status: PASS` (`FAIL`, `BLOCKED`, or `IN PROGRESS`).
 
@@ -18,11 +18,12 @@ Write `.agents/scratch/agents/verifier-<stamp>.md` (`<stamp>` from `date +%F-%H%
 
 ## What to run
 
-1. **Orient:** check `pwd`, `git status --short --untracked-files=all`, `AGENTS.md`, `fyr record get DEPLOY-local`, and `fyr record get GUIDE-testing` (draft `.agents/scratch/agents/verifier-<stamp>-guide.md` if `GUIDE-testing` e2e sections are missing/template).
-2. **Execute owed live tiers (one call per command):**
+1. **Orient:** check `pwd`, `git status --short --untracked-files=all`, `AGENTS.md`, and `.agents/scratch/verify.stamp` (confirming whether Tier-1 `fyr verify` already passed on HEAD). Prefer `fyr record get <ID> --toc` then `fyr record get <ID> --section <heading>` when reading specific sections of `DEPLOY-local` and `GUIDE-testing` instead of dumping entire records (draft `.agents/scratch/agents/verifier-<stamp>-guide.md` if `GUIDE-testing` e2e sections are missing/template).
+2. **Execute owed live tiers (one call per command; skip full `-race` when `verify.stamp` is current on HEAD):**
    - **Local HTTP smoke:** start binary/server on an ephemeral localhost port, probe `/healthz` and named routes, capture status/body, and `kill` + wait cleanly so zero orphan processes remain.
    - **Container smoke:** `docker build` + `docker run` + `/healthz` probe, then stop/remove container.
    - **Browser e2e:** Playwright against the running binary for golden path + edge case.
+   - **Install / cross-OS / vuln checks (when owed):** scratch-home install, cross-OS builds, or `govulncheck`/dependency checks named by the dispatch.
    - Redirect verbose logs under `.agents/scratch/verify-<slug>/` (never piping exit codes away).
 
 ## Log format & safety rules
