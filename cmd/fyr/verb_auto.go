@@ -50,9 +50,9 @@ func autoWritesState(c *runtimeCtx) bool {
 	if len(c.args) >= 1 && c.args[0] == "sim" {
 		return len(c.args) >= 2 && (c.args[1] == "record" || c.args[1] == "merge")
 	}
-	// status and any --dry-run read; on, off and real run write auto.json or auto/.
+	// status and any --dry-run read; on, off, pause, resume and real run write auto.json or auto/.
 	sub := c.fs.Arg(0)
-	return !autoOptsOf(c).dryRun && (sub == "on" || sub == "off" || sub == "run")
+	return !autoOptsOf(c).dryRun && (sub == "on" || sub == "off" || sub == "pause" || sub == "resume" || sub == "run")
 }
 
 func registerAutoFlags(c *runtimeCtx) {
@@ -76,11 +76,13 @@ var autoEnv auto.Env
 
 // autoSubverbs are `fyr auto`'s subcommands, each with the flags it reads:
 // a flag another one owns is a usage error, never one parsed and dropped.
-var autoSubverbs = []string{"on", "off", "status", "run", "log", "sim"}
+var autoSubverbs = []string{"on", "off", "pause", "resume", "status", "run", "log", "sim"}
 
 var autoFlags = map[string]map[string]bool{
 	"on":     {"conversation-idle": true, "level": true, "project-idle": true, "user-idle": true, "dry-run": true, "json": true},
 	"off":    {"dry-run": true, "json": true},
+	"pause":  {"json": true},
+	"resume": {"json": true},
 	"status": {"json": true},
 	"run":    {"dry-run": true, "force": true, "json": true},
 	"log":    {"lines": true, "limit": true, "all": true, "json": true},
@@ -101,7 +103,7 @@ func runAuto(c *runtimeCtx) error {
 		return runAutoSIM(c, c.args[1:])
 	}
 	ao := autoOptsOf(c)
-	sub, err := parseAutoSub(c, ao)
+	sub, subArg, err := parseAutoSub(c, ao)
 	if err != nil {
 		return err
 	}
@@ -110,22 +112,25 @@ func runAuto(c *runtimeCtx) error {
 	if ao.jsonOut {
 		out = &buf
 	}
-	err = c.dispatchAutoSub(sub, auto.Options{Home: c.home, Out: out, DryRun: ao.dryRun, Force: ao.force})
+	err = c.dispatchAutoSub(sub, subArg, auto.Options{Home: c.home, Out: out, DryRun: ao.dryRun, Force: ao.force})
 	return finishAutoRun(c, ao, sub, &buf, err)
 }
 
-func parseAutoSub(c *runtimeCtx, ao *autoOpts) (string, error) {
+func parseAutoSub(c *runtimeCtx, ao *autoOpts) (string, string, error) {
 	args := c.fs.Args()
 	if len(args) == 0 && ao.dryRun {
 		args = []string{"run"}
 	}
-	if len(args) != 1 {
-		return "", usageErr(c.out, "auto", "")
+	if len(args) == 0 {
+		return "", "", usageErr(c.out, "auto", "")
 	}
 	sub := args[0]
 	own, ok := autoFlags[sub]
 	if !ok {
-		return "", usageErr(c.out, "auto", fmt.Sprintf("fyr auto: unknown subcommand %q", sub))
+		return "", "", usageErr(c.out, "auto", fmt.Sprintf("fyr auto: unknown subcommand %q", sub))
+	}
+	if len(args) > 2 || (len(args) == 2 && sub != "pause") {
+		return "", "", usageErr(c.out, "auto", "")
 	}
 	var stray string
 	c.fs.Visit(func(f *flag.Flag) {
@@ -134,9 +139,13 @@ func parseAutoSub(c *runtimeCtx, ao *autoOpts) (string, error) {
 		}
 	})
 	if stray != "" {
-		return "", usageErr(c.out, "auto", fmt.Sprintf("fyr auto %s takes no --%s", sub, stray))
+		return "", "", usageErr(c.out, "auto", fmt.Sprintf("fyr auto %s takes no --%s", sub, stray))
 	}
-	return sub, nil
+	subArg := ""
+	if len(args) == 2 {
+		subArg = args[1]
+	}
+	return sub, subArg, nil
 }
 
 func finishAutoRun(c *runtimeCtx, ao *autoOpts, sub string, buf *bytes.Buffer, err error) error {
@@ -159,7 +168,7 @@ func finishAutoRun(c *runtimeCtx, ao *autoOpts, sub string, buf *bytes.Buffer, e
 	return err
 }
 
-func (c *runtimeCtx) dispatchAutoSub(sub string, o auto.Options) error {
+func (c *runtimeCtx) dispatchAutoSub(sub, subArg string, o auto.Options) error {
 	o.Ports = autoPorts(vocabulary())
 	ao := autoOptsOf(c)
 	switch sub {
@@ -171,6 +180,10 @@ func (c *runtimeCtx) dispatchAutoSub(sub string, o auto.Options) error {
 		return auto.On(o, auto.Request{ConversationIdle: ao.convIdle})
 	case "off":
 		return auto.Off(o)
+	case "pause":
+		return c.dispatchAutoPause(subArg, o)
+	case "resume":
+		return dispatchAutoResume(o)
 	case "status":
 		o.Repo = c.resolveAutoRepo()
 		return auto.Status(o)
@@ -186,6 +199,31 @@ func (c *runtimeCtx) dispatchAutoSub(sub string, o auto.Options) error {
 		}
 		return auto.Log(o, lines, ao.all)
 	}
+	return nil
+}
+
+func (c *runtimeCtx) dispatchAutoPause(subArg string, o auto.Options) error {
+	dur, err := auto.ParsePauseDuration(subArg)
+	if err != nil {
+		return usageErr(c.out, "auto", "fyr auto pause: "+err.Error())
+	}
+	until, err := auto.Pause(o.Home, time.Now(), dur)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(o.Out, "auto paused until %s\n", until.UTC().Format(time.RFC3339))
+	return nil
+}
+
+func dispatchAutoResume(o auto.Options) error {
+	if err := auto.Resume(o.Home); err != nil {
+		return err
+	}
+	if cfg, found, err := auto.Load(o.Home); err == nil && (!found || !cfg.Enabled) {
+		fmt.Fprintln(o.Out, "auto: off (not paused)")
+		return nil
+	}
+	fmt.Fprintln(o.Out, "auto resumed")
 	return nil
 }
 

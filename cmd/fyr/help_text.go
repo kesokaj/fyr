@@ -48,7 +48,7 @@ Records and search
 
 Background and measurement
   dream        consolidate project memory and trail into proposals
-  auto         idle-time runs: on, off, status, run, log, sim
+  auto         idle-time runs: on, off, pause, resume, status, run, log, sim
   conversations automatic retention: on, off, status, prune, log
   metrics      session shapes: ingest, show, report, evals, trajectory,
                export, record-run
@@ -320,6 +320,8 @@ var opsVerbPages = map[string]verbPage{
 		synopsis: []string{
 			"usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]",
 			"       fyr auto off [--dry-run] [--json]",
+			"       fyr auto pause [DURATION] [--json]",
+			"       fyr auto resume [--json]",
 			"       fyr auto status [--json]",
 			"       fyr auto run [--force] [--dry-run] [--json]",
 			"       fyr auto log [--lines N | --limit N | --all] [--json]",
@@ -330,13 +332,13 @@ var opsVerbPages = map[string]verbPage{
 			"An hourly run the operator switches: it does nothing unless on writes",
 			"~/.config/fyr/auto.json. on installs the single hourly timer and retires",
 			"any legacy dream timer; off replaces corrupt config and removes the timer",
-			"(--dry-run previews either). status prints the switch, idle cutoff, last",
-			"run and budget; log prints ~/.config/fyr/auto/auto.log; sim manages the",
-			"global SIM ledger (fyr auto sim -h). run ingests metrics, dreams (plan",
-			"mode, no tool granted) over stale sessions, rates them, runs free checks",
-			"and eval-gated workers (4h model-run cooldown, bypassed by --force) on",
-			"clean checkouts, logs to auto.log, and writes the daily HTML report.",
-			"--dry-run previews each gate without ingesting, dreaming or writing.",
+			"(--dry-run previews either). pause [DURATION] (default 24h, 15m..30d) and",
+			"resume halt or resume runs locklessly while keeping the timer installed.",
+			"status prints switch, pause, idle cutoff, last run and budget; log prints",
+			"~/.config/fyr/auto/auto.log; sim manages the SIM ledger (fyr auto sim -h).",
+			"run ingests metrics, dreams (plan mode, no tool; skipped at daily cap),",
+			"rates sessions, runs free checks and eval-gated workers (4h cooldown,",
+			"--force overrides), and writes the daily report. --dry-run writes nothing.",
 		},
 	},
 	"conversations": {

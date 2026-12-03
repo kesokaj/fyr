@@ -34,7 +34,7 @@ func TestAutoOnWritesTheConfigAndTheTimer(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, found, err := Load(home)
-	if err != nil || !found || c != (Config{true, "1h"}) {
+	if err != nil || !found || c != (Config{Enabled: true, ConversationIdle: "1h"}) {
 		t.Fatalf("%+v, %v, %v", c, found, err)
 	}
 	if !unit.InstalledHere(home, "linux") || !strings.Contains(readFile(t, calls), "enable --now") {
@@ -56,7 +56,7 @@ func TestAutoOnIsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if c, _, _ := Load(home); c != (Config{true, "2h"}) {
+	if c, _, _ := Load(home); c != (Config{Enabled: true, ConversationIdle: "2h"}) {
 		t.Errorf("%+v", c)
 	}
 }
@@ -77,14 +77,14 @@ func TestAutoOnFromOffStartsAtTheDefaults(t *testing.T) {
 	if err := On(o, Request{}); err != nil {
 		t.Fatal(err)
 	}
-	if c, _, _ := Load(home); c != (Config{true, "1h"}) {
+	if c, _, _ := Load(home); c != (Config{Enabled: true, ConversationIdle: "1h"}) {
 		t.Errorf("after off: %+v", c)
 	}
 	writeConfig(t, home, `{"enabled": false, "conversation_idle": "2h", "level": "harness"}`)
 	if err := On(o, Request{}); err != nil {
 		t.Fatal(err)
 	}
-	if c, _, _ := Load(home); c != (Config{true, "1h"}) {
+	if c, _, _ := Load(home); c != (Config{Enabled: true, ConversationIdle: "1h"}) {
 		t.Errorf("from a disabled file: %+v", c)
 	}
 }
@@ -142,7 +142,7 @@ func TestAutoOnRejectsOutOfRangeIdleAndNeedsNoCheckout(t *testing.T) {
 	if err := On(o, Request{ConversationIdle: "30m"}); err != nil {
 		t.Fatal(err)
 	}
-	if c, _, _ := Load(home); c != (Config{true, "30m"}) {
+	if c, _, _ := Load(home); c != (Config{Enabled: true, ConversationIdle: "30m"}) {
 		t.Errorf("%+v", c)
 	}
 }
@@ -192,7 +192,7 @@ func TestAutoOffRemovesAndKeepsTheValues(t *testing.T) {
 	if err := Off(o); err != nil {
 		t.Fatal(err)
 	}
-	if c, _, _ := Load(home); c != (Config{false, "2h"}) {
+	if c, _, _ := Load(home); c != (Config{Enabled: false, ConversationIdle: "2h"}) {
 		t.Errorf("%+v", c)
 	}
 	if unit.InstalledHere(home, "linux") {

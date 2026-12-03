@@ -10,8 +10,10 @@ package dream
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -65,7 +67,11 @@ type Options struct {
 // idleFor is how long a project must have been left alone before a dream
 // reads it (brain plan D22): no commit, no record update, no Antigravity
 // session in that window.
-const idleFor = 24 * time.Hour
+const (
+	idleFor          = 24 * time.Hour
+	preflightLockTTL = 2 * time.Hour
+	activeSyncWindow = 15 * time.Minute
+)
 
 // cooldown is how long an --all run leaves a project alone after its CLI
 // call started, success or failure (visible-dream plan D10): a failed
@@ -168,13 +174,75 @@ func Run(o Options) error {
 	return o.dryRun(projects, skips, st)
 }
 
-// inUse is why p is not idle yet under --all, "" when it is (or when the
-// run names one project, or when ConversationIdle uses per-conversation staleness).
+// inUse is why p is not idle yet, "" when it is. An active or invalid
+// preflight.lock always blocks dreaming regardless of ConversationIdle; under
+// --all with ConversationIdle == 0, whole-project activity also blocks.
 func (o Options) inUse(p search.Project) string {
-	if !o.All || o.ConversationIdle > 0 {
+	now := time.Now()
+	if o.Now != nil {
+		now = o.Now()
+	}
+	if why, err := preflightLockStatus(p.Root, now); err != nil {
+		return "preflight.lock invalid: " + err.Error()
+	} else if why != "" {
+		return why
+	}
+	if !o.All || o.ConversationIdle > 0 || o.Active == nil {
 		return ""
 	}
-	return o.Active(o.Home, p, o.Now())
+	return o.Active(o.Home, p, now)
+}
+
+func checkNoSymlinkDir(path, label string) (bool, error) {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return false, fmt.Errorf("%w: %s is a symlink", trail.ErrStampSymlink, label)
+	}
+	if !fi.IsDir() {
+		return false, fmt.Errorf("%w: %s is not a directory", trail.ErrStampNotRegular, label)
+	}
+	return true, nil
+}
+
+// preflightLockStatus checks <root>/.agents/scratch/preflight.lock without
+// following symlinks on .agents, .agents/scratch, or the lock file itself.
+// Symlinks, FIFOs, directories, and stat errors fail closed with an error;
+// a regular lock newer than preflightLockTTL returns a non-empty skip reason.
+func preflightLockStatus(root string, now time.Time) (string, error) {
+	if strings.TrimSpace(root) == "" || root == search.GlobalWorkspace {
+		return "", nil
+	}
+	agentsDir := filepath.Join(root, ".agents")
+	if ok, err := checkNoSymlinkDir(agentsDir, ".agents"); err != nil || !ok {
+		return "", err
+	}
+	scratchDir := filepath.Join(agentsDir, "scratch")
+	if ok, err := checkNoSymlinkDir(scratchDir, ".agents/scratch"); err != nil || !ok {
+		return "", err
+	}
+	fi, err := os.Lstat(filepath.Join(scratchDir, "preflight.lock"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: .agents/scratch/preflight.lock is a symlink", trail.ErrStampSymlink)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: .agents/scratch/preflight.lock is not a regular file", trail.ErrStampNotRegular)
+	}
+	if now.Sub(fi.ModTime()) < preflightLockTTL {
+		return "preflight.lock active (mtime " + fi.ModTime().UTC().Format(time.RFC3339) + ")", nil
+	}
+	return "", nil
 }
 
 // activityIn is the real check behind Options.Active: the newest of the
@@ -185,10 +253,14 @@ func (o Options) inUse(p search.Project) string {
 // is read through trail.Log, which refuses a partial clone on a git that
 // would fetch through the clone's own config (finding 2).
 func activityIn(home, brainHome string, p search.Project, now time.Time) string {
-	cut := now.Add(-idleFor)
+	return activityWithin(home, brainHome, p, now, idleFor)
+}
+
+func activityWithin(home, brainHome string, p search.Project, now time.Time, window time.Duration) string {
+	cut := now.Add(-window)
 	if out, err := trail.Log(p.Root, "-1", "--format=%ct"); err == nil {
 		if sec, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
-			if t := time.Unix(sec, 0); t.After(cut) {
+			if t := time.Unix(sec, 0); t.After(cut) && !t.After(now) {
 				return "a commit at " + t.UTC().Format(time.RFC3339)
 			}
 		}
@@ -196,7 +268,7 @@ func activityIn(home, brainHome string, p search.Project, now time.Time) string 
 	if in, err := forDream(brainHome, p.Root, now, now); err == nil && in.Last.After(cut) {
 		return "a record updated at " + in.Last.UTC().Format(time.RFC3339)
 	}
-	if convs, _, err := search.AgyConversationText(home, p.Root, cut); err == nil && len(convs) > 0 {
+	if convs, _, err := search.AgyConversationTextInWindow(home, p.Root, cut, now); err == nil && len(convs) > 0 {
 		return "an Antigravity session at " + convs[0].Modified.UTC().Format(time.RFC3339)
 	}
 	return ""

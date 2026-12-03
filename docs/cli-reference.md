@@ -26,7 +26,7 @@ Use this index to jump to any `fyr` command.
 |---|---|---|
 | [`fyr adopt`](#fyr-adopt) | Harness | copy a skill from elsewhere into skills/ |
 | [`fyr ast`](#fyr-ast) | Records and search | AST slices, contracts, skeletons, paths, blast radius and map |
-| [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, status, run, log, sim |
+| [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, pause, resume, status, run, log, sim |
 | [`fyr check`](#fyr-check) | Background and measurement | read-only drift check of this checkout's docs |
 | [`fyr check-intent`](#fyr-check-intent) | Background and measurement | check working-tree or branch changes against an intent anchor |
 | [`fyr checkpoint`](#fyr-checkpoint) | Background and measurement | save, show, or clear a compact-recovery ledger |
@@ -120,13 +120,15 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
 
 ### `fyr auto`
 
-Idle-time runs: on, off, status, run, log, sim.
+Idle-time runs: on, off, pause, resume, status, run, log, sim.
 
 > **Caution:** Passing `--force` to `fyr auto run` bypasses the 4-hour model-run cooldown.
 
 ```text
 usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
        fyr auto off [--dry-run] [--json]
+       fyr auto pause [DURATION] [--json]
+       fyr auto resume [--json]
        fyr auto status [--json]
        fyr auto run [--force] [--dry-run] [--json]
        fyr auto log [--lines N | --limit N | --all] [--json]
@@ -160,6 +162,18 @@ usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
 | `fyr auto on --level` | `L` | on: deprecated no-op L (fyr auto is now binary on/off) |
 | `fyr auto on --project-idle` | `D` | on: deprecated no-op D (use --conversation-idle) |
 | `fyr auto on --user-idle` | `D` | on: deprecated no-op D (use --conversation-idle) |
+
+#### `fyr auto pause`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr auto pause --json` | — | print the result as JSON |
+
+#### `fyr auto resume`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr auto resume --json` | — | print the result as JSON |
 
 #### `fyr auto run`
 

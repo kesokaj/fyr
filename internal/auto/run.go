@@ -36,24 +36,35 @@ func Run(o Options, dryRun bool) error {
 		say("G1 switch: off")
 		return nil
 	}
-	if dryRun {
-		say("G1 switch: on, stale after " + c.ConversationIdle)
-		st, err := usableState(o.Home, now)
-		if err != nil {
-			say(stateLine(o.Home, err))
-			return &ExitError{Code: 1}
+	if until, paused := c.pausedUntilTime(now); paused {
+		say("G1 paused: until " + until.UTC().Format(time.RFC3339))
+		if !dryRun {
+			o.recordHalt(now, "skipped", "G1_PAUSED", say)
 		}
-		say("G2 lock: not taken in a dry run")
-		say("metrics: not ingested in a dry run")
-		say("dream: not run in a dry run")
-		r := &run{o: o, env: o.env(), cfg: c, dry: true, say: say, st: st}
-		r.sweep()
-		say("budget: not read in a dry run")
-		return r.exit()
+		return nil
+	}
+	if dryRun {
+		return o.runDry(c, now, say)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
 	defer stop()
 	return o.locked(ctx, c, now, say)
+}
+
+func (o Options) runDry(c Config, now time.Time, say func(string)) error {
+	say("G1 switch: on, stale after " + c.ConversationIdle)
+	st, err := usableState(o.Home, now)
+	if err != nil {
+		say(stateLine(o.Home, err))
+		return &ExitError{Code: 1}
+	}
+	say("G2 lock: not taken in a dry run")
+	say("metrics: not ingested in a dry run")
+	say("dream: not run in a dry run")
+	r := &run{o: o, env: o.env(), cfg: c, dry: true, say: say, st: st}
+	r.sweep()
+	say("budget: not read in a dry run")
+	return r.exit()
 }
 
 // locked is a real run past G1.
@@ -83,10 +94,10 @@ func (o Options) locked(ctx context.Context, c Config, now time.Time, say func(s
 	if today := now.Format("2006-01-02"); st.Date < today {
 		st.Date, st.ModelRuns = today, 0
 	}
-	c, runSweep, preFailed := o.runPreSweep(c, say)
+	c, runSweep, haltReason, preFailed := o.runPreSweep(c, st, now, say)
 	if !runSweep {
 		o.prune(now)
-		o.recordPreSweepHalt(now, preFailed, say)
+		o.recordPreSweepHalt(now, haltReason, preFailed, say)
 		if preFailed {
 			return &ExitError{Code: 1}
 		}
@@ -95,11 +106,21 @@ func (o Options) locked(ctx context.Context, c Config, now time.Time, say func(s
 	return o.finishSweep(ctx, c, st, now, say, preFailed)
 }
 
-func (o Options) recordPreSweepHalt(start time.Time, preFailed bool, say func(string)) {
-	outcome, reason := "skipped", "G1_SWITCH_OFF"
-	if preFailed {
-		outcome, reason = "fail", "CONFIG_ERROR"
+func (o Options) recordPreSweepHalt(start time.Time, haltReason string, preFailed bool, say func(string)) {
+	outcome, reason := "skipped", haltReason
+	if reason == "" {
+		reason = "G1_SWITCH_OFF"
 	}
+	if preFailed {
+		outcome = "fail"
+		if reason == "G1_SWITCH_OFF" {
+			reason = "CONFIG_ERROR"
+		}
+	}
+	o.recordHalt(start, outcome, reason, say)
+}
+
+func (o Options) recordHalt(start time.Time, outcome, reason string, say func(string)) {
 	err := o.recordBackgroundRun(metrics.BackgroundRunRow{
 		TS:         start.UnixMilli(),
 		Kind:       "auto",
@@ -184,36 +205,58 @@ func (o Options) prune(now time.Time) {
 	}
 }
 
-func (o Options) runPreSweep(c Config, say func(string)) (Config, bool, bool) {
-	failed := false
-	if o.Ingest != nil {
-		line, err := o.Ingest()
-		if line != "" {
-			say(line)
-		}
-		if err != nil {
-			say("metrics ingest failed: " + oneLine(err.Error()))
-		}
+func (o Options) runPreSweep(c Config, st State, now time.Time, say func(string)) (Config, bool, string, bool) {
+	o.runPreSweepIngest(say)
+	dreamRan, failed := o.runPreSweepDream(st, now, say)
+	if o.Ingest == nil && !dreamRan {
+		return c, true, "", failed
 	}
-	if o.Dream != nil {
-		if err := o.Dream(); err != nil {
-			say("dream: " + oneLine(err.Error()))
-			failed = true
-		}
+	return o.reloadAfterPreSweep(c, failed, say)
+}
+
+func (o Options) runPreSweepIngest(say func(string)) {
+	if o.Ingest == nil {
+		return
 	}
-	if o.Ingest != nil || o.Dream != nil {
-		c2, found, err := Load(o.Home)
-		if err != nil {
-			say(configLine(err))
-			return c, false, true
-		}
-		if !found || !c2.Enabled {
-			say("G1 switch: off, stopped before the sweep")
-			return c, false, failed
-		}
-		c = c2
+	line, err := o.Ingest()
+	if line != "" {
+		say(line)
 	}
-	return c, true, failed
+	if err != nil {
+		say("metrics ingest failed: " + oneLine(err.Error()))
+	}
+}
+
+func (o Options) runPreSweepDream(st State, now time.Time, say func(string)) (ran, failed bool) {
+	if o.Dream == nil {
+		return false, false
+	}
+	if runs := st.modelRunsToday(now); runs >= modelRunsPerDay {
+		say(fmt.Sprintf("dream: skipped (G9_DAILY_CAP: %d of %d model runs today)", runs, modelRunsPerDay))
+		return false, false
+	}
+	if err := o.Dream(); err != nil {
+		say("dream: " + oneLine(err.Error()))
+		return true, true
+	}
+	return true, false
+}
+
+func (o Options) reloadAfterPreSweep(c Config, failed bool, say func(string)) (Config, bool, string, bool) {
+	c2, found, err := Load(o.Home)
+	if err != nil {
+		say(configLine(err))
+		return c, false, "CONFIG_ERROR", true
+	}
+	if !found || !c2.Enabled {
+		say("G1 switch: off, stopped before the sweep")
+		return c, false, "G1_SWITCH_OFF", failed
+	}
+	if until, paused := c2.pausedUntilTime(o.now()); paused {
+		say("G1 paused: until " + until.UTC().Format(time.RFC3339) + ", stopped before the sweep")
+		return c, false, "G1_PAUSED", failed
+	}
+	return c2, true, "", failed
 }
 
 // run is one pass over the machine and its projects.
@@ -257,6 +300,8 @@ func classifyHaltReason(line string) string {
 	switch {
 	case strings.HasPrefix(s, "G3 power:"):
 		return "G3_POWER"
+	case strings.HasPrefix(s, "G1 paused:"):
+		return "G1_PAUSED"
 	case strings.HasPrefix(s, "G1 switch:"):
 		return "G1_SWITCH_OFF"
 	case strings.HasPrefix(s, "G2 lock:"):
@@ -313,6 +358,10 @@ func (r *run) again(root string) bool {
 		return false
 	case !found || !c.Enabled:
 		r.stopMachine("G1 switch: off, stopped before " + oneLine(root))
+		return false
+	}
+	if until, paused := c.pausedUntilTime(r.o.now()); paused {
+		r.stopMachine("G1 paused: until " + until.UTC().Format(time.RFC3339) + ", stopped before " + oneLine(root))
 		return false
 	}
 	r.cfg = c

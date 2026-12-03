@@ -22,18 +22,25 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// Default conversation staleness cutoff and max auto.json size.
+// Default conversation staleness cutoff, pause window bounds, and max auto.json size.
 const (
 	defaultConversationIdle = "1h"
+
+	// DefaultPauseDuration is the default window for `fyr auto pause` (24h).
+	DefaultPauseDuration = 24 * time.Hour
+	minPauseDuration     = 15 * time.Minute
+	maxPauseDuration     = 30 * 24 * time.Hour
 
 	// configLimit is far above any config: a larger file is not one.
 	configLimit = 4 << 10
 )
 
-// Config is auto.json: a global binary on/off switch and conversation_idle.
+// Config is auto.json: a global binary on/off switch, conversation_idle, and
+// optional paused_until RFC 3339 UTC deadline.
 type Config struct {
 	Enabled          bool   `json:"enabled"`
 	ConversationIdle string `json:"conversation_idle"`
+	PausedUntil      string `json:"paused_until,omitempty"`
 }
 
 func defaults() Config {
@@ -72,6 +79,41 @@ func ValidConversationIdle(s string) error {
 	return within("conversation idle", s, 5*time.Minute, 7*24*time.Hour, "5m to 7d")
 }
 
+// ParsePauseDuration parses a `fyr auto pause` duration (default 24h when empty,
+// allowed range 15m to 30d; supports Go durations and whole days like 7d).
+func ParsePauseDuration(s string) (time.Duration, error) {
+	if s == "" {
+		return DefaultPauseDuration, nil
+	}
+	d, err := span(s)
+	if err != nil || d < minPauseDuration || d > maxPauseDuration {
+		return 0, fmt.Errorf("pause duration %q: want 15m to 30d", s)
+	}
+	return d, nil
+}
+
+func parsePausedUntil(s string) (time.Time, error) {
+	if !strings.HasSuffix(s, "Z") {
+		return time.Time{}, fmt.Errorf("paused_until %q: want RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)", s)
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil || t.UTC().Format(time.RFC3339) != s {
+		return time.Time{}, fmt.Errorf("paused_until %q: want RFC 3339 UTC (YYYY-MM-DDTHH:MM:SSZ)", s)
+	}
+	return t.UTC(), nil
+}
+
+func (c Config) pausedUntilTime(now time.Time) (time.Time, bool) {
+	if c.PausedUntil == "" {
+		return time.Time{}, false
+	}
+	t, err := parsePausedUntil(c.PausedUntil)
+	if err != nil || !now.Before(t) {
+		return t, false
+	}
+	return t, true
+}
+
 // ConversationIdleDuration returns the configured conversation_idle duration,
 // defaulting to 1h when absent or unreadable.
 func ConversationIdleDuration(home string) time.Duration {
@@ -84,7 +126,15 @@ func ConversationIdleDuration(home string) time.Duration {
 }
 
 func (c Config) validate() error {
-	return ValidConversationIdle(c.ConversationIdle)
+	if err := ValidConversationIdle(c.ConversationIdle); err != nil {
+		return err
+	}
+	if c.PausedUntil != "" {
+		if _, err := parsePausedUntil(c.PausedUntil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // readBounded reads a regular file through no link, at most limit bytes: a
@@ -135,7 +185,14 @@ func Load(home string) (c Config, found bool, err error) {
 	if raw.ConversationIdle != nil {
 		idle = *raw.ConversationIdle
 	}
-	c = Config{Enabled: *raw.Enabled, ConversationIdle: idle}
+	paused := ""
+	if raw.PausedUntil != nil {
+		if _, err := parsePausedUntil(*raw.PausedUntil); err != nil {
+			return Config{}, false, err
+		}
+		paused = *raw.PausedUntil
+	}
+	c = Config{Enabled: *raw.Enabled, ConversationIdle: idle, PausedUntil: paused}
 	if err := c.validate(); err != nil {
 		return Config{}, false, err
 	}
@@ -144,8 +201,8 @@ func Load(home string) (c Config, found bool, err error) {
 
 // rawConfig holds pointers, so a null reads as missing or invalid.
 type rawConfig struct {
-	Enabled                                        *bool
-	ConversationIdle, Level, ProjectIdle, UserIdle *string
+	Enabled                                                     *bool
+	ConversationIdle, PausedUntil, Level, ProjectIdle, UserIdle *string
 }
 
 func decodeConfigKey(dec *json.Decoder, raw *rawConfig, key string) error {
@@ -158,6 +215,8 @@ func decodeConfigKey(dec *json.Decoder, raw *rawConfig, key string) error {
 		return nil
 	case "conversation_idle":
 		dst = &raw.ConversationIdle
+	case "paused_until":
+		dst = &raw.PausedUntil
 	case "level":
 		dst = &raw.Level
 	case "project_idle":

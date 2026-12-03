@@ -44,6 +44,9 @@ func Status(o Options) error {
 	sw := "off"
 	if c.Enabled {
 		sw = "on"
+		if until, paused := c.pausedUntilTime(o.now()); paused {
+			sw = "on (paused until " + until.UTC().Format(time.RFC3339) + ")"
+		}
 	}
 	fmt.Fprintf(o.Out, "auto       %s; %s\n", sw, o.timerSaid(c))
 	fmt.Fprintf(o.Out, "mode       stale after %s; scope all conversations, projects & harness\n", c.ConversationIdle)
@@ -169,6 +172,9 @@ func StatusLine(o Options) string {
 		return "off"
 	}
 	line := "on, stale after " + c.ConversationIdle + "; " + o.timerSaid(c)
+	if until, paused := c.pausedUntilTime(o.now()); paused {
+		line = "on (paused until " + until.UTC().Format(time.RFC3339) + "), stale after " + c.ConversationIdle + "; " + o.timerSaid(c)
+	}
 	st, err := usableState(o.Home, o.now())
 	switch {
 	case err != nil:

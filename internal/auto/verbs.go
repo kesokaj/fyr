@@ -165,6 +165,7 @@ func On(o Options, r Request) error {
 		return refuseOn(o, c, err)
 	}
 	c.Enabled = true
+	c.PausedUntil = ""
 	if err := save(o.Home, c); err != nil {
 		return &ExitError{1, "fyr auto on: " + err.Error() + "; the timer is installed and the config did not change"}
 	}
@@ -182,6 +183,7 @@ func prepareOn(o Options, r Request) (Config, error) {
 	if err == nil && prev.Enabled {
 		c = prev
 	}
+	c.PausedUntil = ""
 	if r.ConversationIdle != "" {
 		c.ConversationIdle = r.ConversationIdle
 	}
@@ -212,6 +214,7 @@ func (o Options) retireLegacyDreamOn() {
 // be written, with both reasons when it could not.
 func refuseOn(o Options, c Config, cause error) error {
 	c.Enabled = false
+	c.PausedUntil = ""
 	msg := cause.Error()
 	if err := save(o.Home, c); err != nil {
 		msg += "; " + ConfigPath(o.Home) + " could not be turned off either: " + err.Error()
@@ -228,7 +231,7 @@ func Off(o Options) error {
 	_, lerr := os.Lstat(ConfigPath(o.Home))
 	present := err != nil || found || lerr == nil
 	timer, legacy := unit.InstalledHere(o.Home, o.goos()), dream.TimerInstalledHere(o.Home, o.goos())
-	if !timer && !legacy && (!present || (found && !c.Enabled)) {
+	if !timer && !legacy && (!present || (found && !c.Enabled && c.PausedUntil == "")) {
 		fmt.Fprintln(o.Out, "auto: already off")
 		o.otherSystemNote()
 		return nil
@@ -252,6 +255,7 @@ func (o Options) applyOff(c Config, found bool, loadErr error, legacy bool) erro
 		c = defaults()
 	}
 	c.Enabled = false
+	c.PausedUntil = ""
 	var failed []string
 	if err := save(o.Home, c); err != nil {
 		failed = append(failed, "could not write the config: "+err.Error())
@@ -279,6 +283,51 @@ func (o Options) otherSystemNote() {
 	if files := unit.OtherSystemFiles(o.Home, o.goos()); len(files) > 0 {
 		fmt.Fprintln(o.Out, "an auto timer unit for another system is in this home and stays: "+strings.Join(files, ", "))
 	}
+}
+
+// Pause sets paused_until locklessly via atomic rename (same lockless contract
+// as Off), keeping the OS timer installed. dur == 0 defaults to 24h; allowed
+// range is 15m..30d. Refuses when auto is off or config is corrupt/symlinked.
+func Pause(home string, now time.Time, dur time.Duration) (time.Time, error) {
+	if dur == 0 {
+		dur = DefaultPauseDuration
+	}
+	if dur < minPauseDuration || dur > maxPauseDuration {
+		return time.Time{}, &ExitError{2, fmt.Sprintf("fyr auto pause: duration %s out of range (want 15m to 30d)", dur)}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	c, found, err := Load(home)
+	if err != nil {
+		return time.Time{}, &ExitError{1, "fyr auto pause: " + configLine(err)}
+	}
+	if !found || !c.Enabled {
+		return time.Time{}, &ExitError{1, "fyr auto pause: auto is off; run fyr auto on first"}
+	}
+	until := now.UTC().Add(dur).Truncate(time.Second)
+	c.PausedUntil = until.Format(time.RFC3339)
+	if err := save(home, c); err != nil {
+		return time.Time{}, &ExitError{1, "fyr auto pause: " + err.Error()}
+	}
+	return until, nil
+}
+
+// Resume clears paused_until locklessly via atomic rename without altering the
+// OS timer. Fails closed on corrupt or symlinked auto.json.
+func Resume(home string) error {
+	c, found, err := Load(home)
+	if err != nil {
+		return &ExitError{1, "fyr auto resume: " + configLine(err)}
+	}
+	if !found || c.PausedUntil == "" {
+		return nil
+	}
+	c.PausedUntil = ""
+	if err := save(home, c); err != nil {
+		return &ExitError{1, "fyr auto resume: " + err.Error()}
+	}
+	return nil
 }
 
 func stateLine(home string, err error) string {

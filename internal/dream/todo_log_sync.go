@@ -37,6 +37,9 @@ type TodoLogSyncResult struct {
 // only when root is a clean git checkout on refs/heads/main, committing only
 // the changed files without pushing.
 func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.LogEntry) (TodoLogSyncResult, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
 	if strings.TrimSpace(root) == "" || root == search.GlobalWorkspace {
 		return TodoLogSyncResult{Root: root, Skipped: "no checkout"}, nil
 	}
@@ -46,6 +49,11 @@ func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.L
 			return TodoLogSyncResult{Root: root, Skipped: "not a git checkout"}, nil
 		}
 		return TodoLogSyncResult{Root: root, Skipped: "invalid checkout"}, nil
+	}
+	if skip, err := preflightLockStatus(top, now); err != nil {
+		return TodoLogSyncResult{Root: top}, err
+	} else if skip != "" {
+		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
 	hasTodo, err := todoSyncCheckTargetFiles(top)
 	if err != nil {
@@ -57,6 +65,9 @@ func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.L
 	headBefore, skip := todoSyncCheckCleanMain(top)
 	if skip != "" {
 		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
+	}
+	if why := activityWithin(home, home, search.Project{Root: top}, now, activeSyncWindow); why != "" {
+		return TodoLogSyncResult{Root: top, Skipped: "active session (" + why + ")"}, nil
 	}
 	return todoSyncWriteAndCommit(home, top, headBefore, now, logEntry)
 }
@@ -81,6 +92,13 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 	paths := todoSyncChangedPaths(syncRes)
 	if syncRes.Skipped != "" || len(paths) == 0 {
 		return TodoLogSyncResult{Root: top, Skipped: syncRes.Skipped}, nil
+	}
+	if skip, err := preflightLockStatus(top, now); err != nil {
+		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
+		return TodoLogSyncResult{Root: top}, err
+	} else if skip != "" {
+		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
+		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
 	if skip := todoSyncVerifyBeforeCommit(top, headBefore, paths); skip != "" {
 		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)

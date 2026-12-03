@@ -484,3 +484,71 @@ func TestAutoPortsWiring(t *testing.T) {
 		t.Fatalf("autoRunOptions did not attach Ports: %+v", ro.Ports)
 	}
 }
+
+func TestAutoVerbPauseAndResume(t *testing.T) {
+	home, _ := autoHome(t)
+	var out bytes.Buffer
+
+	// Refused when auto is off (exit 1).
+	if err := run([]string{"auto", "pause", "--home", home}, &out); exitOf(err) != 1 || !strings.Contains(out.String(), "auto is off") {
+		t.Fatalf("pause when off: exit=%d out=%q", exitOf(err), out.String())
+	}
+
+	// Usage errors (exit 2).
+	for name, args := range map[string][]string{
+		"pause short":      {"auto", "pause", "10m"},
+		"pause long":       {"auto", "pause", "31d"},
+		"pause bogus":      {"auto", "pause", "later"},
+		"pause extra arg":  {"auto", "pause", "2h", "extra"},
+		"pause dry-run":    {"auto", "pause", "--dry-run"},
+		"pause force":      {"auto", "pause", "--force"},
+		"resume extra arg": {"auto", "resume", "2h"},
+		"resume force":     {"auto", "resume", "--force"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var uout bytes.Buffer
+			err := run(append(args, "--home", home), &uout)
+			if exitOf(err) != 2 || !strings.Contains(uout.String(), "fyr auto") {
+				t.Errorf("%s: exit=%d out=%q", name, exitOf(err), uout.String())
+			}
+		})
+	}
+
+	// Turn on, pause with default 24h, pause with custom 2h, verify status and run halt, then resume.
+	out.Reset()
+	if err := run([]string{"auto", "on", "--home", home}, &out); err != nil {
+		t.Fatalf("on: %v %s", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"auto", "pause", "--home", home}, &out); err != nil || !strings.Contains(out.String(), "auto paused until ") {
+		t.Fatalf("pause default: err=%v out=%q", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"auto", "pause", "2h", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("pause 2h --json: err=%v out=%q", err, out.String())
+	}
+	obj := mustJSONObject(t, "auto pause --json", out.String())
+	if obj["ok"] != true || obj["subcommand"] != "pause" || !strings.Contains(obj["output"].(string), "auto paused until ") {
+		t.Errorf("auto pause --json = %v", obj)
+	}
+	out.Reset()
+	if err := run([]string{"auto", "status", "--home", home}, &out); err != nil || !strings.Contains(out.String(), "paused until ") {
+		t.Fatalf("status while paused: err=%v out=%q", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"auto", "run", "--home", home}, &out); err != nil || !strings.Contains(out.String(), "G1 paused: until ") {
+		t.Fatalf("run while paused: err=%v out=%q", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"auto", "resume", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("resume --json: err=%v out=%q", err, out.String())
+	}
+	obj = mustJSONObject(t, "auto resume --json", out.String())
+	if obj["ok"] != true || obj["subcommand"] != "resume" {
+		t.Errorf("auto resume --json = %v", obj)
+	}
+	out.Reset()
+	if err := run([]string{"auto", "status", "--home", home}, &out); err != nil || strings.Contains(out.String(), "paused until ") {
+		t.Fatalf("status after resume: err=%v out=%q", err, out.String())
+	}
+}
