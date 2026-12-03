@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] redact.Redact replaces entire matching lines before downstream truncation (PROPOSAL-2026-12-03-1002-dream-project-redact-redact-replaces-entire-matc)
+- 2026-12-03 · [project/memory] internal/hooks/guard couples shell tokenization and heredocs to internal/readledger (PROPOSAL-2026-12-03-1002-dream-project-internal-hooks-guard-couples-shell)
 - 2026-12-03 · [project/memory] Treat internal/readledger bash lexers as security trust boundaries for hook and watchdog callers (PROPOSAL-2026-12-03-0900-dream-project-treat-internal-readledger-bash-lex)
 - 2026-12-03 · [project/memory] Guard non-relay unparsed bailouts against silent bypasses in internal/hooks/guard (PROPOSAL-2026-12-03-0900-dream-project-guard-non-relay-unparsed-bailouts)
 - 2026-12-03 · [harness/procedure] Scale preflight shard budget or file cap and add explicit-range read guidance to security shard briefs (PROPOSAL-2026-12-03-0900-dream-harness-scale-preflight-shard-budget-or-fi)
