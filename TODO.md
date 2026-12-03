@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Guard CLI wrapper parsers must use matchGNULongOpt and fail closed in non-relay mode (PROPOSAL-2026-12-03-1105-dream-project-guard-cli-wrapper-parsers-must-use)
+- 2026-12-03 · [project/memory] Bash parsers in guard and readledger must preserve bare CR and arithmetic quote semantics (PROPOSAL-2026-12-03-1105-dream-project-bash-parsers-in-guard-and-readledg)
 - 2026-12-03 · [project/memory] redact.Redact replaces entire matching lines before downstream truncation (PROPOSAL-2026-12-03-1002-dream-project-redact-redact-replaces-entire-matc)
 - 2026-12-03 · [project/memory] internal/hooks/guard couples shell tokenization and heredocs to internal/readledger (PROPOSAL-2026-12-03-1002-dream-project-internal-hooks-guard-couples-shell)
 - 2026-12-03 · [project/memory] Treat internal/readledger bash lexers as security trust boundaries for hook and watchdog callers (PROPOSAL-2026-12-03-0900-dream-project-treat-internal-readledger-bash-lex)
