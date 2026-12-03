@@ -113,14 +113,14 @@ func splitReadOnlyPipeStages(stmt string, allowCRLFCont bool) ([][]string, bool,
 		if ch != '|' {
 			return false
 		}
-		toks, ok := TokenizeShellSegmentChecked(stmt[start:i])
+		toks, ok := tokenizeShellSegmentMode(stmt[start:i], allowCRLFCont)
 		if !ok || len(toks) == 0 {
 			return true
 		}
 		stages, start = append(stages, toks), i+1
 		return false
 	})
-	tail, tailOK := TokenizeShellSegmentChecked(stmt[start:])
+	tail, tailOK := tokenizeShellSegmentMode(stmt[start:], allowCRLFCont)
 	if badPipe || !tailOK || len(tail) == 0 {
 		return nil, hadStderrRedir, false, false
 	}
@@ -237,7 +237,7 @@ func isUnsafeUnquotedReadByte(ch byte, atWordStart bool) bool {
 
 func stepUnquotedUnsafe(stmt string, i int, atWordStart, allowCRLFCont bool) (int, byte, bool, bool, bool) {
 	if stmt[i] == '\\' {
-		if next, ok := SkipLineContinuation(stmt, i); ok {
+		if next, ok := skipLineContMode(stmt, i, allowCRLFCont); ok {
 			return next, 0, atWordStart, next-i != 1, true
 		}
 		if i+1 >= len(stmt) {
@@ -251,7 +251,7 @@ func stepUnquotedUnsafe(stmt string, i int, atWordStart, allowCRLFCont bool) (in
 
 func stepQuotedUnsafe(stmt string, i int, q byte, allowCRLFCont bool) (int, byte, bool) {
 	if q == '"' {
-		next, closed, unsafe := stepDoubleQuotedUnsafe(stmt, i)
+		next, closed, unsafe := stepDoubleQuotedUnsafe(stmt, i, allowCRLFCont)
 		if closed {
 			return next, 0, unsafe
 		}
@@ -281,13 +281,13 @@ func stepAnsiCQuotedUnsafe(stmt string, i int) (int, byte, bool) {
 	}
 }
 
-func stepDoubleQuotedUnsafe(stmt string, i int) (int, bool, bool) {
+func stepDoubleQuotedUnsafe(stmt string, i int, allowCRLFCont bool) (int, bool, bool) {
 	ch := stmt[i]
 	if ch == 0 {
 		return i, false, true
 	}
 	if ch == '\\' {
-		if next, ok := SkipLineContinuation(stmt, i); ok {
+		if next, ok := skipLineContMode(stmt, i, allowCRLFCont); ok {
 			return next, false, next-i != 1
 		}
 		if i+1 < len(stmt) {

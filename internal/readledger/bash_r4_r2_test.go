@@ -87,6 +87,8 @@ func TestRound4R2CRLFContinuationDualDialectParity(t *testing.T) {
 		{"posix_lf_split_after_and_and", "echo a &&\\\r\ncat secret.go", []BashFileRead{catRead("secret.go")}},
 		{"posix_lf_split_dedups_shared_read", "cat a.go && echo b\\\r\ncat secret.go", []BashFileRead{catRead("a.go"), catRead("secret.go")}},
 		{"sq_crlf_no_duplicate", "cat 'a\\\r\nb.go'", []BashFileRead{catRead("a\\\r\nb.go")}},
+		{"dq_crlf_literal_path_not_elided", "cat \"a\\\r\nb.go\"", []BashFileRead{catRead("a\\\r\nb.go")}},
+		{"dq_crlf_head_literal_path_not_elided", "head -n 5 \"a\\\r\nb.go\"", []BashFileRead{{Tool: "head", Path: "a\\\r\nb.go", StartLine: 1, EndLine: 5}}},
 		{"dq_crlf_skipped_but_later_cmd_tracked", "echo \"a\\\r\nb\" && cat real.go", []BashFileRead{catRead("real.go")}},
 		{"crlf_cont_compat_preserved", "ca\\\r\nt a.go", []BashFileRead{lossyCat("a.go")}},
 	}
@@ -97,8 +99,6 @@ func TestRound4R2CRLFContinuationDualDialectParity(t *testing.T) {
 	}
 
 	mustReject := []string{
-		"cat \"a\\\r\nb.go\"",
-		"head -n 5 \"a\\\r\nb.go\"",
 		"echo a > b.go\\\r\ncat b.go",
 		"echo a\\\r\n> b.go && cat b.go",
 	}
@@ -182,13 +182,13 @@ func TestRound4R2NULBraceParamExpansionsAndAnsiCDEL(t *testing.T) {
 		}
 	}
 
-	if _, _, unsafe := stepDoubleQuotedUnsafe("a\x00b\"", 1); !unsafe {
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\x00b\"", 1, true); !unsafe {
 		t.Error("stepDoubleQuotedUnsafe(NUL) unsafe=false, want true")
 	}
-	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\x00b\"", 1); !unsafe {
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\x00b\"", 1, true); !unsafe {
 		t.Error("stepDoubleQuotedUnsafe(escaped NUL) unsafe=false, want true")
 	}
-	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\r\nb\"", 1); !unsafe {
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\r\nb\"", 1, true); !unsafe {
 		t.Error("stepDoubleQuotedUnsafe(dq crlf) unsafe=false, want true")
 	}
 }
@@ -435,5 +435,62 @@ func TestRound4R4POSIXLFQuoteBraceAndSubshellParity(t *testing.T) {
 	}
 	if _, hasSub, ok := ScanDoubleQuotedBraceParamLF("a:-`echo hi\\\r\n`} rest", 0); !ok || !hasSub {
 		t.Errorf("ScanDoubleQuotedBraceParamLF(backtick crlf) = (hasSub=%v, ok=%v), want (true, true)", hasSub, ok)
+	}
+}
+
+func TestRound4R5POSIXLFStageAndDoubleQuoteCRLFParity(t *testing.T) {
+	t.Parallel()
+	lossyCat := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1, LossyPipe: true} }
+
+	valid := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"cat_pipe_grep_v_dq_crlf", "cat secret.go | grep -v \"a\\\r\nb\"", []BashFileRead{lossyCat("secret.go")}},
+		{"cat_pipe_awk_v_dq_crlf", "cat secret.go | awk -v x=\"a\\\r\nb\" '1'", []BashFileRead{lossyCat("secret.go")}},
+		{"awk_field_sep_dq_crlf", "awk -F \"a\\\r\nb\" '1' secret.go", []BashFileRead{{Tool: "awk", Path: "secret.go", StartLine: 1}}},
+		{"sed_pipe_grep_v_dq_crlf", "sed -n '1,10p' secret.go | grep -v \"a\\\r\nb\"", []BashFileRead{{Tool: "sed", Path: "secret.go", StartLine: 1, EndLine: 10, LossyPipe: true}}},
+		{"multi_stage_pipe_dq_crlf", "cat secret.go | grep -v \"a\\\r\nb\" | head -n 5", []BashFileRead{lossyCat("secret.go")}},
+	}
+	for _, tc := range valid {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	mustDeny := []string{
+		"cat secret.go | grep -v \"a\\\r\n$X\"",
+		"cat secret.go | grep -v \"a\\\r\n$(id)\"",
+		"cat secret.go | grep -v \"a\\\r\n`id`\"",
+		"cat secret.go | grep -v \"a\\\r\nb",
+		"cat secret.go | grep -v \"a\\\r\n\x00b\"",
+		"cat secret.go | tee \"a\\\r\nb\"",
+		"awk -v x=\"a\\\r\nb\" '1' secret.go",
+	}
+	for _, cmd := range mustDeny {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+
+	if next, closed, unsafe := stepDoubleQuotedUnsafe("a\\\r\nb\"", 1, false); next != 2 || closed || unsafe {
+		t.Errorf("stepDoubleQuotedUnsafe(lf dq crlf) = (%d, %v, %v), want (2, false, false)", next, closed, unsafe)
+	}
+	if _, _, unsafe := stepDoubleQuotedUnsafe("a\\\x00b\"", 1, false); !unsafe {
+		t.Error("stepDoubleQuotedUnsafe(lf escaped NUL) unsafe=false, want true")
+	}
+	if hasUnsafeReadExpansionOrGlob("cat a\\\r\nb.go", false) || !hasUnsafeReadExpansionOrGlob("cat a\\\r\nb.go", true) {
+		t.Error("hasUnsafeReadExpansionOrGlob unquoted \\r\\n mode mismatch")
+	}
+	if !hasUnsafeReadExpansionOrGlob("cat a\\\r\n~foo", false) {
+		t.Error("hasUnsafeReadExpansionOrGlob(lf unquoted \\r\\n~foo) = false, want true")
+	}
+	stages, _, _, ok := splitReadOnlyPipeStages("cat secret.go | grep -v \"a\\\r\nb\"", false)
+	if !ok || len(stages) != 2 || !slices.Equal(stages[0], []string{"cat", "secret.go"}) || !slices.Equal(stages[1], []string{"grep", "-v", "a\\\r\nb"}) {
+		t.Errorf("splitReadOnlyPipeStages(lf dq crlf) = (%#v, %v), want literal grep arg", stages, ok)
+	}
+	if _, _, _, crlfOK := splitReadOnlyPipeStages("cat secret.go | grep -v \"a\\\r\nb\"", true); crlfOK {
+		t.Error("splitReadOnlyPipeStages(crlf dq crlf) ok=true, want false")
 	}
 }
