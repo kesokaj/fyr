@@ -14,12 +14,13 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 
 ## Next
 
-- Wave 2 (`PLAN-2026-12-03-2249`): Phase 3a (Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning) -> Phase 3b (Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark)
+- Wave 2 (`PLAN-2026-12-03-2249`): Phase 3a (Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning) + Phase 3c (`ADR-542` D8 pure-Go `±2`-line symbol citation verification in `internal/check/`, parallel) -> Phase 3b (Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark)
 - Wave 3 & Post-Wave (`PLAN-2026-12-03-2249`): Phase 4 (CLI `--symbol`, `rules/fyr-features.md`, `context/AGENTS.md`, `docs/cli-reference.md`, `SDD.md`, `TDD.md`) -> Phase 5 Coordinator (`PRD.md` pins, `fyr verify`, `reviewer`/`security`, scoped `fyr eval`, `/fyr-handoff`)
+- Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal, then run `/fyr-preflight v10.0.0`
 
 ## Backlog
 
-- 2026-12-01 — Implement Wave 2 pure-Go `±2`-line symbol citation verification in `internal/check/` (source: `PLAN-2026-11-30-2122-plan-dual-track-audit-upgrade-2026-11-30` D8, `ADR-542`).
+(empty — `ADR-542` D8 merged into `PLAN-2026-12-03-2249` Phase 3c)
 
 ## Auto / Proposals
 
