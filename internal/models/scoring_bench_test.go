@@ -18,7 +18,7 @@ func TestScoreCandidateMathAndHeadroomCurve(t *testing.T) {
 		role, wantTier, candTier, effort string
 		want                             float64
 	}{
-		{"builder", "pro", "pro", "xhigh", 0.67},
+		{"builder", "pro", "pro", "xhigh", 0.66},
 		{"builder", "pro", "pro", "high", 0.66},
 		{"builder", "flash", "flash", "medium", 0.55},
 		{"mechanical", "light", "light", "low", 0.44},
@@ -339,4 +339,177 @@ func TestV910ModelScoringFailoverChangelogAndBudgets(t *testing.T) {
 			t.Errorf("CalibratedContextKnee(200k) = %d, want 120000", k)
 		}
 	})
+}
+
+func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
+	t.Parallel()
+
+	// 1. RoleBaselineForTier: verifier and mechanical rank high (+0.02) > medium (+0.01) > xhigh/max (-0.04).
+	for _, tc := range []struct {
+		role, wantTier, candTier, effort string
+		want                             float64
+	}{
+		{"verifier", "pro", "pro", "high", 0.67},
+		{"verifier", "pro", "pro", "medium", 0.66},
+		{"verifier", "pro", "pro", "xhigh", 0.61},
+		{"verifier", "pro", "pro", "max", 0.61},
+		{"verifier", "flash", "flash", "high", 0.57},
+		{"verifier", "flash", "flash", "medium", 0.56},
+		{"verifier", "flash", "flash", "xhigh", 0.51},
+		{"mechanical", "flash", "flash", "high", 0.57},
+		{"mechanical", "flash", "flash", "medium", 0.56},
+		{"mechanical", "flash", "flash", "xhigh", 0.51},
+		{"mechanical", "flash", "flash", "max", 0.51},
+	} {
+		if got := RoleBaselineForTier(tc.role, tc.wantTier, tc.candTier, tc.effort); math.Abs(got-tc.want) > 1e-6 {
+			t.Errorf("RoleBaselineForTier(%s,%s,%s,%s) = %v, want %v", tc.role, tc.wantTier, tc.candTier, tc.effort, got, tc.want)
+		}
+	}
+
+	// 2. planner/builder/reviewer/judge/security treat high, xhigh, and max equally (+0.01).
+	for _, role := range []string{"planner", "builder", "reviewer", "judge", "security"} {
+		highB := RoleBaselineForTier(role, "pro", "pro", "high")
+		xhighB := RoleBaselineForTier(role, "pro", "pro", "xhigh")
+		maxB := RoleBaselineForTier(role, "pro", "pro", "max")
+		if math.Abs(highB-0.66) > 1e-6 || math.Abs(xhighB-0.66) > 1e-6 || math.Abs(maxB-0.66) > 1e-6 {
+			t.Errorf("role=%s baselines high=%v xhigh=%v max=%v, want all 0.66", role, highB, xhighB, maxB)
+		}
+	}
+
+	// 3. Must-fail D5 check: "eval" must NOT be added as a NormalizeRoleTier role.
+	if _, _, err := NormalizeRoleTier("eval", ""); err == nil {
+		t.Errorf("NormalizeRoleTier(eval) succeeded, want unknown-role error per D5")
+	}
+
+	// 4. Live-shaped catalog fixtures with xhigh peers listed ahead of high/medium.
+	liveParsed := ParseModelsOutput(strings.Join([]string{
+		"claude-opus-5-5-xhigh\tClaude Opus 5.5 (XHigh)",
+		"claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+		"claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)",
+		"claude-sonnet-5-5-xhigh\tClaude Sonnet 5.5 (XHigh)",
+		"claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+		"claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)",
+		"gemini-5-nova-xhigh\tGemini 5 Nova (XHigh)",
+		"gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)",
+		"gemini-4-neon-high\tGemini 4 Neon (High)",
+		"gemini-4-neon-medium\tGemini 4 Neon (Medium)",
+		"gemini-3.8-flash-xhigh\tGemini 3.8 Flash (XHigh)",
+		"gemini-3.8-flash-high\tGemini 3.8 Flash (High)",
+		"gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)",
+		"gemini-2.5-flash-lite-low\tGemini 2.5 Flash Lite (Low)",
+	}, "\n") + "\n")
+	for i := range liveParsed {
+		ApplyModelProfile(&liveParsed[i])
+		liveParsed[i].Status = "active"
+	}
+	healthyPools := []Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 75, Week: 70},
+	}
+	lowAnthropicPools := []Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 17},
+	}
+
+	// verifier:pro selects high over xhigh on healthy Anthropic and on low-quota Gemini fallback.
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "verifier", "pro"); err != nil || pick.Model != "claude-opus-5-5-high" {
+		t.Errorf("verifier:pro healthy = (%+v, %v), want claude-opus-5-5-high", pick, err)
+	}
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "verifier", "flash"); err != nil || pick.Model != "claude-sonnet-5-5-high" {
+		t.Errorf("verifier:flash healthy = (%+v, %v), want claude-sonnet-5-5-high", pick, err)
+	}
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, lowAnthropicPools, "verifier", "pro"); err != nil || pick.Model != "gemini-4-neon-high" {
+		t.Errorf("verifier:pro low Anthropic fallback = (%+v, %v), want gemini-4-neon-high", pick, err)
+	}
+	if pick, err := PickFromEntriesWithPoolsAndCaller(liveParsed, nil, healthyPools, "verifier", "pro", "anthropic"); err != nil || pick.Model != "gemini-4-neon-high" {
+		t.Errorf("verifier:pro caller=anthropic = (%+v, %v), want gemini-4-neon-high", pick, err)
+	}
+	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	catLowAnth := Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Format(time.RFC3339),
+		Pools:          lowAnthropicPools,
+		Entries:        liveParsed,
+	}
+	if pick, _, err := PickRoleFromCatalogForHome(context.Background(), catLowAnth, PickRoleOptions{Now: func() time.Time { return now }}, "verifier", "pro"); err != nil || pick.Model != "gemini-4-neon-high" {
+		t.Errorf("PickRoleFromCatalogForHome verifier low Anthropic = (%+v, %v), want gemini-4-neon-high", pick, err)
+	}
+
+	// mechanical:flash selects high over xhigh.
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "mechanical", "flash"); err != nil || pick.Model != "gemini-3.8-flash-high" {
+		t.Errorf("mechanical:flash = (%+v, %v), want gemini-3.8-flash-high", pick, err)
+	}
+
+	// When only medium and xhigh/max peers exist, verifier and mechanical select medium ahead of xhigh/max.
+	medVsXHigh := []CatalogEntry{
+		{ID: "claude-opus-5-5-max", Family: "anthropic", Tier: "pro", Effort: "max", Status: "active"},
+		{ID: "claude-opus-5-5-xhigh", Family: "anthropic", Tier: "pro", Effort: "xhigh", Status: "active"},
+		{ID: "claude-opus-5-5-medium", Family: "anthropic", Tier: "pro", Effort: "medium", Status: "active"},
+		{ID: "gemini-3.8-flash-max", Family: "gemini", Tier: "flash", Effort: "max", Status: "active"},
+		{ID: "gemini-3.8-flash-xhigh", Family: "gemini", Tier: "flash", Effort: "xhigh", Status: "active"},
+		{ID: "gemini-3.8-flash-medium", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+	}
+	if pick, err := PickFromEntriesWithPools(medVsXHigh, nil, healthyPools, "verifier", "pro"); err != nil || pick.Model != "claude-opus-5-5-medium" {
+		t.Errorf("verifier:pro medium vs xhigh/max = (%+v, %v), want claude-opus-5-5-medium", pick, err)
+	}
+	if pick, err := PickFromEntriesWithPools(medVsXHigh, nil, healthyPools, "mechanical", "flash"); err != nil || pick.Model != "gemini-3.8-flash-medium" {
+		t.Errorf("mechanical:flash medium vs xhigh/max = (%+v, %v), want gemini-3.8-flash-medium", pick, err)
+	}
+
+	// 5. planner/builder/reviewer/judge/security must not bias xhigh over high when peers are otherwise equal.
+	highPeerGem := CatalogEntry{ID: "gemini-4-neon-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"}
+	xhighPeerGem := CatalogEntry{ID: "gemini-4-neon-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"}
+	highPeerAnth := CatalogEntry{ID: "claude-opus-5-5-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"}
+	xhighPeerAnth := CatalogEntry{ID: "claude-opus-5-5-xhigh", Family: "anthropic", Tier: "pro", Effort: "xhigh", Status: "active"}
+	for _, tc := range []struct {
+		role  string
+		high  CatalogEntry
+		xhigh CatalogEntry
+	}{
+		{"planner", highPeerGem, xhighPeerGem},
+		{"builder", highPeerGem, xhighPeerGem},
+		{"reviewer", highPeerAnth, xhighPeerAnth},
+		{"judge", highPeerAnth, xhighPeerAnth},
+		{"security", highPeerAnth, xhighPeerAnth},
+	} {
+		sh := ScoreCandidate(tc.high, tc.role, "pro", 0, healthyPools)
+		sx := ScoreCandidate(tc.xhigh, tc.role, "pro", 0, healthyPools)
+		if math.Abs(sh.RankScore-sx.RankScore) > 1e-6 {
+			t.Errorf("role=%s ScoreCandidate high=%v != xhigh=%v", tc.role, sh.RankScore, sx.RankScore)
+		}
+		// Preserves input order when equal: [high, xhigh] picks high, [xhigh, high] picks xhigh.
+		if best, _ := rankCandidates([]CatalogEntry{tc.high, tc.xhigh}, tc.role, "pro", healthyPools); best.ID != tc.high.ID {
+			t.Errorf("role=%s [high,xhigh] biased toward %q, want %q", tc.role, best.ID, tc.high.ID)
+		}
+		if best, _ := rankCandidates([]CatalogEntry{tc.xhigh, tc.high}, tc.role, "pro", healthyPools); best.ID != tc.xhigh.ID {
+			t.Errorf("role=%s [xhigh,high] biased toward %q, want %q", tc.role, best.ID, tc.xhigh.ID)
+		}
+		tie := ScoreBreakdown{RankScore: 0.80}
+		if betterScoredCandidate(tc.role, tc.xhigh, tie, tc.high, tie) || betterScoredCandidate(tc.role, tc.high, tie, tc.xhigh, tie) {
+			t.Errorf("role=%s betterScoredCandidate biased between high and xhigh on exact score tie", tc.role)
+		}
+	}
+
+	// 6. Direct betterScoredCandidate exact-tie checks for verifier and mechanical: lower effort wins.
+	tie := ScoreBreakdown{RankScore: 0.80}
+	medPeer := CatalogEntry{ID: "claude-opus-5-5-medium", Family: "anthropic", Tier: "pro", Effort: "medium", Status: "active"}
+	maxPeer := CatalogEntry{ID: "claude-opus-5-5-max", Family: "anthropic", Tier: "pro", Effort: "max", Status: "active"}
+	for _, role := range []string{"verifier", "mechanical"} {
+		for _, pair := range []struct {
+			winner, loser CatalogEntry
+		}{
+			{medPeer, highPeerAnth},
+			{highPeerAnth, xhighPeerAnth},
+			{medPeer, xhighPeerAnth},
+			{highPeerAnth, maxPeer},
+			{medPeer, maxPeer},
+		} {
+			if !betterScoredCandidate(role, pair.winner, tie, pair.loser, tie) {
+				t.Errorf("role=%s exact-tie: %s did not beat %s", role, pair.winner.ID, pair.loser.ID)
+			}
+			if betterScoredCandidate(role, pair.loser, tie, pair.winner, tie) {
+				t.Errorf("role=%s exact-tie: %s unexpectedly beat %s", role, pair.loser.ID, pair.winner.ID)
+			}
+		}
+	}
 }

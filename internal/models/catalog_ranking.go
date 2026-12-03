@@ -57,7 +57,7 @@ func pickCrossFamilyAnthropicPreferred(active []CatalogEntry, goneIDs map[string
 	usable := nonExhaustedOrAll(active, pools)
 	gemHealthy := filterEntries(usable, func(e CatalogEntry) bool { return isGeminiFamily(e.Family, e.ID) })
 	if pool, ok := findAnthropicPool(pools); ok && (pool.Week < AnthropicJudgeFloorWeek || pool.Five < AnthropicJudgeFloorFive) && len(gemHealthy) > 0 {
-		gem, sc := pickFromFamilyBuckets(gemHealthy, "builder", tier, pools, true)
+		gem, sc := pickFromFamilyBuckets(gemHealthy, role, tier, pools, true)
 		fb := fmt.Sprintf("role=%s fallback to Gemini (%s): %s quota low (5h=%s, week=%s; floor %d%%/%d%%)",
 			role, gem.ID, pool.Name, formatPoolPct(pool.Five), formatPoolPct(pool.Week), AnthropicJudgeFloorFive, AnthropicJudgeFloorWeek)
 		return buildRolePick(role, tier, gem.ID, fb+" ("+formatScoreSummary(sc)+")", fb, sc)
@@ -68,7 +68,7 @@ func pickCrossFamilyAnthropicPreferred(active []CatalogEntry, goneIDs map[string
 		reason := fmt.Sprintf("role=%s -> Anthropic (%s; %s)", role, best.ID, formatScoreSummary(sc))
 		return buildRolePick(role, tier, best.ID, reason, goneFallbackNote(prevModel, best.ID, goneIDs), sc)
 	}
-	gem, sc, _, _ := pickGeminiOrAny(usable, goneIDs, pools, "", "builder", tier)
+	gem, sc, _, _ := pickGeminiOrAny(usable, goneIDs, pools, "", role, tier)
 	fb := fmt.Sprintf("role=%s fallback to Gemini (%s): no active Anthropic model in agy models", role, gem.ID)
 	if prevModel != "" && goneIDs[prevModel] {
 		fb = fmt.Sprintf("role=%s fallback to Gemini (%s): previous model %s is gone and no Anthropic model is active", role, gem.ID, prevModel)
@@ -223,12 +223,12 @@ func rankCandidates(candidates []CatalogEntry, role, tier string, pools []Pool) 
 		items[i] = scored{entry: c, score: ScoreCandidate(c, role, tier, totalSamples, pools)}
 	}
 	sort.SliceStable(items, func(i, j int) bool {
-		return betterScoredCandidate(items[i].entry, items[i].score, items[j].entry, items[j].score)
+		return betterScoredCandidate(role, items[i].entry, items[i].score, items[j].entry, items[j].score)
 	})
 	return items[0].entry, items[0].score
 }
 
-func betterScoredCandidate(a CatalogEntry, sa ScoreBreakdown, b CatalogEntry, sb ScoreBreakdown) bool {
+func betterScoredCandidate(role string, a CatalogEntry, sa ScoreBreakdown, b CatalogEntry, sb ScoreBreakdown) bool {
 	if math.Abs(sa.RankScore-sb.RankScore) > 1e-6 {
 		return sa.RankScore > sb.RankScore
 	}
@@ -239,10 +239,29 @@ func betterScoredCandidate(a CatalogEntry, sa ScoreBreakdown, b CatalogEntry, sb
 	if cmp := compareModelVersions(a.ID, b.ID); cmp != 0 {
 		return cmp > 0
 	}
-	if ea, eb := canonicalEffortRank(entryEffort(a)), canonicalEffortRank(entryEffort(b)); ea != eb {
-		return ea > eb
+	return betterEffortTieBreak(role, entryEffort(a), entryEffort(b))
+}
+
+func betterEffortTieBreak(role, effortA, effortB string) bool {
+	if preferNonXHighRole(role) {
+		ra, rb := canonicalEffortRank(effortA), canonicalEffortRank(effortB)
+		return ra != rb && ra < rb
 	}
-	return false
+	ra, rb := equalHighEffortRank(effortA), equalHighEffortRank(effortB)
+	return ra != rb && ra > rb
+}
+
+func equalHighEffortRank(effort string) int {
+	switch effort {
+	case "max", "xhigh", "high":
+		return 3
+	case "medium":
+		return 2
+	case "low":
+		return 1
+	default:
+		return 0
+	}
 }
 
 func populateEntryScores(entries []CatalogEntry, pools []Pool) {

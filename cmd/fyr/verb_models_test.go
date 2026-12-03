@@ -674,3 +674,69 @@ func TestMergeMetricsEvidenceWeightedMeans(t *testing.T) {
 		t.Errorf("counts mismatch: WorkRuns=%d EvalRuns=%d", got.WorkRuns, got.EvalRuns)
 	}
 }
+
+func TestVerbModelsPickNonXHighForVerifierAndMechanical(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	entries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-xhigh", Family: "anthropic", Tier: "pro", Effort: "xhigh", Status: "active"},
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-hydrogen-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"},
+		{ID: "gemini-4-neon-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-3.8-flash-xhigh", Family: "gemini", Tier: "flash", Effort: "xhigh", Status: "active"},
+		{ID: "gemini-3.8-flash-high", Family: "gemini", Tier: "flash", Effort: "high", Status: "active"},
+	}
+	seed := models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Add(-time.Minute).Format(time.RFC3339),
+		Pools: []models.Pool{
+			{Name: "Gemini Models", Five: 80, Week: 80},
+			{Name: "Claude and GPT models", Five: 75, Week: 70},
+		},
+		Entries: entries,
+	}
+	if err := models.SaveCatalog(home, seed); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"models", "--pick", "verifier", "--home", home}, "claude-opus-5-5-high"},
+		{[]string{"models", "--pick", "mechanical", "--home", home}, "gemini-3.8-flash-high"},
+	} {
+		var out bytes.Buffer
+		if err := run(tc.args, &out); err != nil {
+			t.Fatalf("%v: %v", tc.args, err)
+		}
+		if got := strings.TrimSpace(out.String()); got != tc.want {
+			t.Errorf("%v = %q, want %q", tc.args, got, tc.want)
+		}
+	}
+
+	// Low Anthropic weekly quota falls back to non-xhigh Gemini for verifier.
+	lowAnth := seed
+	lowAnth.Pools = []models.Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 17},
+	}
+	if err := models.SaveCatalog(home, lowAnth); err != nil {
+		t.Fatal(err)
+	}
+	var fbOut bytes.Buffer
+	if err := run([]string{"models", "--pick", "verifier", "--home", home}, &fbOut); err != nil {
+		t.Fatalf("--pick verifier low-quota fallback: %v", err)
+	}
+	if got := strings.TrimSpace(fbOut.String()); got != "gemini-4-neon-high" {
+		t.Errorf("--pick verifier low-quota = %q, want gemini-4-neon-high", got)
+	}
+
+	// Must-fail D5: "eval" is not a valid --pick role.
+	var badOut bytes.Buffer
+	if code := exitOf(run([]string{"models", "--pick", "eval", "--home", home}, &badOut)); code != 2 {
+		t.Errorf("--pick eval exit=%d, want 2", code)
+	}
+}

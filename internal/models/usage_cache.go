@@ -145,7 +145,7 @@ func pickCrossFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOpt
 		return pick, nil, err
 	}
 	active := activeAutoPickEntries(cat.Entries)
-	gem, gemScore, _, _ := pickGeminiOrAny(active, nil, nil, "", "builder", normTier)
+	gem, gemScore, _, _ := pickGeminiOrAny(active, nil, nil, "", normRole, normTier)
 	initialGemID := gem.ID
 	model, reason, fb, livePools, activePools := resolveAnthropicQuota(ctx, cat, opts, normRole, pick.Model, initialGemID, freshCache)
 	if allActivePoolsExhausted(active, activePools) {
@@ -153,7 +153,7 @@ func pickCrossFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOpt
 	}
 	if fb != "" {
 		if len(activePools) > 0 {
-			gem, gemScore, _, _ = pickGeminiOrAny(active, nil, activePools, "", "builder", normTier)
+			gem, gemScore, _, _ = pickGeminiOrAny(active, nil, activePools, "", normRole, normTier)
 			if isAnthropicFamily(gem.Family) {
 				picked, perr := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, activePools, normRole, normTier, normCaller)
 				return picked, livePools, perr

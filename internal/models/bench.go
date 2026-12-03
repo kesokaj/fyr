@@ -105,14 +105,22 @@ func SelectBenchTargets(cat Catalog, explicitModel string, maxModels int) ([]Cat
 		}
 	}
 	sort.SliceStable(cands, func(i, j int) bool {
-		if (cands[i].Status == "new") != (cands[j].Status == "new") {
-			return cands[i].Status == "new"
-		}
-		ra, ta := defaultEntryRoleTier(cands[i])
-		rb, tb := defaultEntryRoleTier(cands[j])
-		return betterScoredCandidate(cands[i], ScoreCandidate(cands[i], ra, ta, 0, cat.Pools), cands[j], ScoreCandidate(cands[j], rb, tb, 0, cat.Pools))
+		return betterBenchTarget(cands[i], cands[j], cat.Pools)
 	})
 	return cands[:min(len(cands), maxModels)], nil
+}
+
+func betterBenchTarget(a, b CatalogEntry, pools []Pool) bool {
+	if (a.Status == "new") != (b.Status == "new") {
+		return a.Status == "new"
+	}
+	ra, ta := defaultEntryRoleTier(a)
+	rb, tb := defaultEntryRoleTier(b)
+	role := ""
+	if ra == rb {
+		role = ra
+	}
+	return betterScoredCandidate(role, a, ScoreCandidate(a, ra, ta, 0, pools), b, ScoreCandidate(b, rb, tb, 0, pools))
 }
 
 func RunBench(ctx context.Context, home, agyPath string, targets []CatalogEntry, record func(BenchTrialRecord) error) (BenchReport, error) {

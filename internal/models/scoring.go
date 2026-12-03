@@ -89,11 +89,28 @@ func RoleBaselineForTier(role, wantTier, candTier, effort string) float64 {
 		case "pro", "":
 			base -= 0.25
 		}
-	} else if (strings.EqualFold(role, "mechanical") || wt == "flash") && (ct == "pro" || ct == "") {
+	} else if (strings.EqualFold(strings.TrimSpace(role), "mechanical") || wt == "flash") && (ct == "pro" || ct == "") {
 		base -= 0.22
 	}
-	base += map[string]float64{"xhigh": 0.02, "max": 0.02, "high": 0.01, "low": -0.01}[strings.ToLower(strings.TrimSpace(effort))]
+	base += roleEffortAdjustment(role, effort)
 	return min(max(base, 0.05), 0.95)
+}
+
+func preferNonXHighRole(role string) bool {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "verifier", "mechanical":
+		return true
+	default:
+		return false
+	}
+}
+
+func roleEffortAdjustment(role, effort string) float64 {
+	eff := strings.ToLower(strings.TrimSpace(effort))
+	if preferNonXHighRole(role) {
+		return map[string]float64{"high": 0.02, "medium": 0.01, "low": -0.01, "xhigh": -0.04, "max": -0.04}[eff]
+	}
+	return map[string]float64{"xhigh": 0.01, "max": 0.01, "high": 0.01, "low": -0.01}[eff]
 }
 
 func EffectiveEvidence(ev ModelEvidence) (float64, float64) {
