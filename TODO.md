@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [harness/procedure] Prefer path-scoped git grep for caller lookups in review subagents (PROPOSAL-2026-12-03-0208-dream-harness-prefer-path-scoped-git-grep-for-ca)
+- 2026-12-03 · [harness/procedure] Align sharded security non-blocking FINDINGS contract in fyr-preflight (PROPOSAL-2026-12-03-0208-dream-harness-align-sharded-security-non-blockin)
 - 2026-12-03 · [project/proposal] Harden shell guard newline chaining, passthrough filters, and stop-nudge error handling (PROPOSAL-2026-12-03-0114-auto-project-harden-shell-guard-newline-chaining)
 - 2026-12-03 · [project/proposal] Accept 64-hex SHA-256 hashes in preflight_gate.py Resolved SHAs validation (PROPOSAL-2026-12-03-0114-auto-project-accept-64-hex-sha-256-hashes-in-pre)
 - 2026-12-03 · [harness/proposal] Require symbol-definition lookup before assigning /fyr-swarm Files leases (PROPOSAL-2026-12-03-0114-auto-harness-require-symbol-definition-lookup-be)
