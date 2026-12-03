@@ -17,6 +17,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [harness/procedure] Scope primary --docs shard diffs with --stat and exclude LOG.md/TODO.md first (PROPOSAL-2026-12-03-0601-dream-harness-scope-primary-docs-shard-diffs-wit)
+- 2026-12-03 · [harness/procedure] Peel annotated tags with ^{commit} when verifying preflight Resolved SHAs (PROPOSAL-2026-12-03-0601-dream-harness-peel-annotated-tags-with-commit-wh)
 - 2026-12-03 · [project/memory] Separate pre-dequoting redirect stripping from post-dequoted tokens and GNU env -S payloads (PROPOSAL-2026-12-03-0507-dream-project-separate-pre-dequoting-redirect-st)
 - 2026-12-03 · [project/memory] Keep readledger Python -c extraction strictly allowlisted and mutating pipe filters marked lossy (PROPOSAL-2026-12-03-0507-dream-project-keep-readledger-python-c-extractio)
 - 2026-12-03 · [project/memory] Shell parser differential invariants and bash/dash verification for guard and readledger (PROPOSAL-2026-12-03-0409-dream-project-shell-parser-differential-invarian)
