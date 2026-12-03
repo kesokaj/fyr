@@ -15,9 +15,9 @@ import (
 
 // recordOpts holds parsed flags for `fyr record`.
 type recordOpts struct {
-	title, titleFile, bodyFile, out, status, id, project, kind string
-	global, body, jsonIn, jsonOut, open, all, dryRun           bool
-	limit                                                      int
+	title, titleFile, bodyFile, out, status, id, project, kind, section string
+	global, body, jsonIn, jsonOut, open, all, dryRun, toc               bool
+	limit                                                               int
 }
 
 func recordOptsOf(c *runtimeCtx) *recordOpts {
@@ -63,6 +63,8 @@ func registerRecordFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.open, "open", false, "list: only open records (open plans and bugs, current specs, deploy docs and guides, queued proposals)")
 	c.fs.BoolVar(&o.all, "all", false, "list: every scope, each line ending in its scope")
 	c.fs.BoolVar(&o.dryRun, "dry-run", false, "print what would change, change nothing")
+	c.fs.BoolVar(&o.toc, "toc", false, "get: print Markdown heading line ranges and byte sizes")
+	c.fs.StringVar(&o.section, "section", "", "get: print only section(s) matching Markdown `HEADING`")
 }
 
 // recordFlags is the flags each record subverb takes, besides --home and
@@ -70,7 +72,7 @@ func registerRecordFlags(c *runtimeCtx) {
 // (IN5's rule, per subverb).
 var recordFlags = map[string]map[string]bool{
 	"add":       {"title": true, "title-file": true, "body-file": true, "status": true, "id": true, "project": true, "global": true, "json-in": true},
-	"get":       {"global": true, "out": true, "json": true},
+	"get":       {"global": true, "out": true, "json": true, "toc": true, "section": true},
 	"edit":      {"status": true, "title": true, "body": true, "body-file": true, "global": true, "json-in": true},
 	"list":      {"kind": true, "open": true, "project": true, "all": true, "global": true, "limit": true, "json": true},
 	"export":    {},
@@ -256,22 +258,50 @@ func formatRecordListLine(r brain.Record, showScope bool) string {
 }
 
 // recordGet serves `record get`: each record found, a blank line between,
-// then the refusal naming any missing; with --out writes one record's
-// body under .agents/scratch/; or with --json prints a JSON array.
+// then the refusal naming any missing; with --toc prints heading ranges and
+// sizes; with --section prints only matching Markdown section(s); with --out
+// writes one record's body under .agents/scratch/; or with --json prints JSON.
 func recordGet(c *runtimeCtx, o brain.Options, ids []string, set map[string]bool) error {
+	if err := validateRecordGet(c, o, ids, set); err != nil {
+		return err
+	}
+	opts := recordOptsOf(c)
+	recs, _, err := brain.Get(o, ids)
+	switch {
+	case opts.toc:
+		return recordGetTOC(c, o, recs, err, set)
+	case set["section"]:
+		return recordGetSection(c, o, recs, err, set)
+	default:
+		return recordGetFull(c, o, recs, err, set)
+	}
+}
+
+func validateRecordGet(c *runtimeCtx, o brain.Options, ids []string, set map[string]bool) error {
 	opts := recordOptsOf(c)
 	if set["out"] && opts.jsonOut {
 		return usageErr(c.out, "record", "fyr record get takes --out or --json, not both")
 	}
-	if set["out"] {
-		if len(ids) != 1 {
-			return usageErr(c.out, "record", "fyr record get --out takes one id")
-		}
-		if _, _, err := brain.CheckScratchOut(o.Dir, opts.out); err != nil {
-			return recordErr(c, err)
-		}
+	if opts.toc && set["section"] {
+		return usageErr(c.out, "record", "fyr record get takes --toc or --section, not both")
 	}
-	recs, _, err := brain.Get(o, ids)
+	if set["section"] && strings.TrimSpace(opts.section) == "" {
+		return usageErr(c.out, "record", "fyr record get: --section requires a heading")
+	}
+	if !set["out"] {
+		return nil
+	}
+	if len(ids) != 1 {
+		return usageErr(c.out, "record", "fyr record get --out takes one id")
+	}
+	if _, _, err := brain.CheckScratchOut(o.Dir, opts.out); err != nil {
+		return recordErr(c, err)
+	}
+	return nil
+}
+
+func recordGetFull(c *runtimeCtx, o brain.Options, recs []brain.Record, err error, set map[string]bool) error {
+	opts := recordOptsOf(c)
 	if set["out"] {
 		if err != nil {
 			return recordErr(c, err)
@@ -295,6 +325,108 @@ func recordGet(c *runtimeCtx, o brain.Options, ids []string, set map[string]bool
 		fmt.Fprint(c.out, brain.FormatGet(r))
 	}
 	return recordErr(c, err)
+}
+
+func recordGetTOC(c *runtimeCtx, o brain.Options, recs []brain.Record, err error, set map[string]bool) error {
+	opts := recordOptsOf(c)
+	if set["out"] {
+		if err != nil {
+			return recordErr(c, err)
+		}
+		return recordErr(c, brain.WriteScratch(o.Dir, opts.out, brain.FormatRecordTOCBody(recs[0].Body)))
+	}
+	if opts.jsonOut {
+		if len(recs) > 0 || err == nil {
+			js, jerr := brain.FormatRecordTOCJSON(recs)
+			if jerr != nil {
+				return recordErrTo(stderr, jerr)
+			}
+			fmt.Fprint(c.out, js)
+		}
+		return recordErrTo(stderr, err)
+	}
+	for i, r := range recs {
+		if i > 0 {
+			fmt.Fprintln(c.out)
+		}
+		fmt.Fprint(c.out, brain.FormatRecordTOC(r))
+	}
+	return recordErr(c, err)
+}
+
+func recordGetSection(c *runtimeCtx, o brain.Options, recs []brain.Record, err error, set map[string]bool) error {
+	opts := recordOptsOf(c)
+	if set["out"] {
+		return recordGetSectionOut(c, o, recs, err, opts.section)
+	}
+	if opts.jsonOut {
+		return recordGetSectionJSON(c, recs, err, opts.section)
+	}
+	var missed []string
+	for i, r := range recs {
+		if i > 0 {
+			fmt.Fprintln(c.out)
+		}
+		if secs := brain.ExtractRecordSections(r.Body, opts.section); len(secs) > 0 {
+			fmt.Fprint(c.out, brain.FormatRecordSections(r, secs))
+			continue
+		}
+		fmt.Fprint(c.out, brain.FormatRecordTOC(r))
+		missed = append(missed, r.ID)
+	}
+	getRes := recordErr(c, err)
+	if len(missed) > 0 {
+		return recordSectionMissErr(c.out, opts.section, missed)
+	}
+	return getRes
+}
+
+func recordGetSectionOut(c *runtimeCtx, o brain.Options, recs []brain.Record, err error, heading string) error {
+	if err != nil {
+		return recordErr(c, err)
+	}
+	secs := brain.ExtractRecordSections(recs[0].Body, heading)
+	if len(secs) == 0 {
+		fmt.Fprint(c.out, brain.FormatRecordTOC(recs[0]))
+		return recordSectionMissErr(c.out, heading, []string{recs[0].ID})
+	}
+	return recordErr(c, brain.WriteScratch(o.Dir, recordOptsOf(c).out, brain.JoinSectionBodies(secs)))
+}
+
+func recordGetSectionJSON(c *runtimeCtx, recs []brain.Record, err error, heading string) error {
+	var matched []brain.Record
+	var missed []brain.Record
+	for _, r := range recs {
+		if secs := brain.ExtractRecordSections(r.Body, heading); len(secs) > 0 {
+			r.Body = brain.JoinSectionBodies(secs)
+			matched = append(matched, r)
+		} else {
+			missed = append(missed, r)
+		}
+	}
+	if len(matched) > 0 || (err == nil && len(missed) == 0) {
+		js, jerr := brain.FormatRecordsJSON(matched, true)
+		if jerr != nil {
+			return recordErrTo(stderr, jerr)
+		}
+		fmt.Fprint(c.out, js)
+	}
+	missedIDs := make([]string, len(missed))
+	for i, r := range missed {
+		fmt.Fprint(stderr, brain.FormatRecordTOC(r))
+		missedIDs[i] = r.ID
+	}
+	getRes := recordErrTo(stderr, err)
+	if len(missedIDs) > 0 {
+		return recordSectionMissErr(stderr, heading, missedIDs)
+	}
+	return getRes
+}
+
+func recordSectionMissErr(w io.Writer, heading string, ids []string) error {
+	msg := fmt.Sprintf("fyr record: section %q not found in %s", heading, strings.Join(ids, ", "))
+	fmt.Fprintln(w, search.Printable(msg))
+	return exitCode(1)
 }
 
 // recordErr prints a refusal (exit 1) or a usage error (exit 2) on the

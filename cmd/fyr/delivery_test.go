@@ -157,3 +157,56 @@ func TestNewestVersion(t *testing.T) {
 		t.Errorf("tags only = %s, want v2.10.1 (numbers, not text)", got)
 	}
 }
+
+const deliverySpecMaxBytes = 32 << 10 // 32 KiB (32768 B), ADR-543 O3
+
+// checkSpecBodyCeiling returns a descriptive error when a spec record body
+// exceeds maxBytes (<= 0 defaults to deliverySpecMaxBytes).
+func checkSpecBodyCeiling(id, body string, maxBytes int) error {
+	if maxBytes <= 0 {
+		maxBytes = deliverySpecMaxBytes
+	}
+	if len(body) > maxBytes {
+		return fmt.Errorf("%s body is %d B, over %d B (%d KiB) ceiling; compact historical notes into CHANGE-* records (ADR-543)", id, len(body), maxBytes, maxBytes>>10)
+	}
+	return nil
+}
+
+func TestDeliverySpecSizeHelper(t *testing.T) {
+	t.Parallel()
+	if deliverySpecMaxBytes != 32768 {
+		t.Fatalf("deliverySpecMaxBytes = %d, want 32768 (32 KiB)", deliverySpecMaxBytes)
+	}
+	cases := []struct {
+		name    string
+		id      string
+		size    int
+		max     int
+		wantErr bool
+	}{
+		{name: "empty body passes", id: "SPEC-fyr-delivery", size: 0, max: deliverySpecMaxBytes, wantErr: false},
+		{name: "typical body passes", id: "SPEC-fyr-delivery", size: 20480, max: deliverySpecMaxBytes, wantErr: false},
+		{name: "exact 32 KiB boundary passes", id: "SPEC-fyr-delivery", size: 32768, max: deliverySpecMaxBytes, wantErr: false},
+		{name: "one byte over 32 KiB fails", id: "SPEC-fyr-delivery", size: 32769, max: deliverySpecMaxBytes, wantErr: true},
+		{name: "uncompacted 101 KiB body fails", id: "SPEC-fyr-delivery", size: 101600, max: deliverySpecMaxBytes, wantErr: true},
+		{name: "zero max defaults to 32 KiB", id: "SPEC-demo", size: 32769, max: 0, wantErr: true},
+		{name: "custom max respected", id: "SPEC-demo", size: 101, max: 100, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkSpecBodyCeiling(tc.id, strings.Repeat("a", tc.size), tc.max)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("checkSpecBodyCeiling(%s, %d B, %d) = nil, want error", tc.id, tc.size, tc.max)
+				}
+				if !strings.Contains(err.Error(), tc.id) {
+					t.Errorf("error %q does not name record ID %q", err.Error(), tc.id)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("checkSpecBodyCeiling(%s, %d B, %d) = %v, want nil", tc.id, tc.size, tc.max, err)
+			}
+		})
+	}
+}

@@ -16,14 +16,38 @@ func checkVerb() verb {
 	return verb{flags: registerJSONFlag, run: runCheck}
 }
 
-// runResume serves `fyr resume` (ADR-508): read-only seven-step session
-// resume over the working directory's checkout. Exit 0 ok, 2 on a refusal.
+type resumeOpts struct {
+	full, jsonOut bool
+}
+
+func resumeOptsOf(c *runtimeCtx) *resumeOpts {
+	if o, ok := c.opts.(*resumeOpts); ok {
+		return o
+	}
+	o := &resumeOpts{}
+	if c.opts == nil {
+		c.opts = o
+	}
+	return o
+}
+
+func registerResumeFlags(c *runtimeCtx) {
+	o := &resumeOpts{}
+	c.opts = o
+	c.fs.BoolVar(&o.full, "full", false, "print the full legacy resume without compact caps")
+	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
+}
+
+// runResume serves `fyr resume` (ADR-508, ADR-543): read-only seven-step
+// session resume over the working directory's checkout (compact by default,
+// --full for legacy output). Exit 0 ok, 2 on a refusal.
 func runResume(c *runtimeCtx) error {
 	wd, err := c.projectDir()
 	if err != nil {
 		return err
 	}
-	out, err := brain.Resume(brain.Options{Home: c.home, Dir: wd})
+	opts := resumeOptsOf(c)
+	out, err := brain.ResumeWithOptions(brain.Options{Home: c.home, Dir: wd}, brain.ResumeOptions{Full: opts.full})
 	if brain.IsRefusal(err) {
 		fmt.Fprintln(c.out, search.Printable("fyr resume: "+err.Error()))
 		return exitCode(2)
@@ -31,7 +55,7 @@ func runResume(c *runtimeCtx) error {
 	if err != nil {
 		return err
 	}
-	if jsonOptsOf(c).jsonOut {
+	if opts.jsonOut {
 		return writeVerbJSON(c.out, dirOutputJSON{OK: true, Dir: wd, Output: out})
 	}
 	fmt.Fprint(c.out, out)

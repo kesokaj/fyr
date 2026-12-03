@@ -321,10 +321,8 @@ func scopeLabel(scope string) string {
 	return scope
 }
 
-// FormatGet is what `record get` prints for one record: its list line, the
-// project a global record is about, then the body, every line through
-// printable with its tabs kept (a tab moves the cursor and nothing else).
-func FormatGet(r Record) string {
+// FormatRecordHeader is the sanitized first line FormatGet prints for r.
+func FormatRecordHeader(r Record) string {
 	var b strings.Builder
 	b.WriteString(FormatLine(r, false))
 	if r.Project != "" {
@@ -333,8 +331,12 @@ func FormatGet(r Record) string {
 	if r.Provenance != "" {
 		b.WriteString(search.Printable("  (provenance " + r.Provenance + ")"))
 	}
-	b.WriteString("\n")
-	for _, l := range strings.Split(r.Body, "\n") {
+	return b.String()
+}
+
+func formatPrintableBody(body string) string {
+	var b strings.Builder
+	for _, l := range strings.Split(body, "\n") {
 		parts := strings.Split(l, "\t")
 		for i := range parts {
 			parts[i] = search.Printable(parts[i])
@@ -342,4 +344,11 @@ func FormatGet(r Record) string {
 		b.WriteString(strings.Join(parts, "\t") + "\n")
 	}
 	return b.String()
+}
+
+// FormatGet is what `record get` prints for one record: its list line, the
+// project a global record is about, then the body, every line through
+// printable with its tabs kept (a tab moves the cursor and nothing else).
+func FormatGet(r Record) string {
+	return FormatRecordHeader(r) + "\n" + formatPrintableBody(r.Body)
 }

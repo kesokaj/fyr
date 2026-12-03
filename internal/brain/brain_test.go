@@ -161,24 +161,38 @@ func TestResumeMemoryStalenessAndPlanReadyPhases(t *testing.T) {
 `
 	add(t, o, "plan", "Second brain rollout", planBody, "id", "PLAN-2026-10-25-dag")
 
-	res, err := Resume(o)
+	resCompact, err := Resume(o)
 	if err != nil {
-		t.Fatalf("Resume: %v", err)
+		t.Fatalf("Resume compact: %v", err)
+	}
+	if strings.Contains(resCompact, "- engine-rule ") || strings.Contains(resCompact, "- hash-rule ") || strings.Contains(resCompact, "[STALE:") {
+		t.Errorf("compact Resume should omit stale memories:\n%s", resCompact)
+	}
+	if !strings.Contains(resCompact, "fresh-rule") || !strings.Contains(resCompact, "matching-hash-rule") {
+		t.Errorf("compact Resume missing non-stale memories:\n%s", resCompact)
+	}
+	if !strings.Contains(resCompact, "Ready phases: Phase 2 — Slicer, Phase 3 — Hooks") {
+		t.Errorf("compact Resume missing Ready phases summary in:\n%s", resCompact)
+	}
+
+	res, err := ResumeWithOptions(o, ResumeOptions{Full: true})
+	if err != nil {
+		t.Fatalf("Resume full: %v", err)
 	}
 	if !strings.Contains(res, "[STALE: internal/core/engine.go modified since MEMORY-engine-rule]") {
-		t.Errorf("Resume missing staleness flag for MEMORY-engine-rule in:\n%s", res)
+		t.Errorf("Resume full missing staleness flag for MEMORY-engine-rule in:\n%s", res)
 	}
 	if strings.Contains(res, "modified since MEMORY-fresh-rule") {
-		t.Errorf("Resume should not flag fresh-rule as stale in:\n%s", res)
+		t.Errorf("Resume full should not flag fresh-rule as stale in:\n%s", res)
 	}
 	if !strings.Contains(res, "[STALE: PRD.md modified since MEMORY-hash-rule]") {
-		t.Errorf("Resume missing sha256 mismatch staleness flag for MEMORY-hash-rule in:\n%s", res)
+		t.Errorf("Resume full missing sha256 mismatch staleness flag for MEMORY-hash-rule in:\n%s", res)
 	}
 	if strings.Contains(res, "modified since MEMORY-matching-hash-rule") {
-		t.Errorf("Resume should not flag matching-hash-rule as stale when sha256 matches despite newer mtime:\n%s", res)
+		t.Errorf("Resume full should not flag matching-hash-rule as stale when sha256 matches despite newer mtime:\n%s", res)
 	}
 	if !strings.Contains(res, "Ready phases: Phase 2 — Slicer, Phase 3 — Hooks") {
-		t.Errorf("Resume missing Ready phases summary in:\n%s", res)
+		t.Errorf("Resume full missing Ready phases summary in:\n%s", res)
 	}
 
 	hits, err := Search(o, []string{"engine"}, "memory", 10)

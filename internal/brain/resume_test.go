@@ -3,6 +3,7 @@ package brain
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,7 +59,7 @@ func TestResumeGolden(t *testing.T) {
 	}
 	add(t, day(2), "memory", "Retired note", "type: user\n\nOld detail", "id", "MEMORY-retired", "status", "retired")
 
-	got, err := Resume(day(4))
+	got, err := ResumeWithOptions(day(4), ResumeOptions{Full: true})
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -264,4 +265,193 @@ func TestResumeDailyHealthDigestAndFailOpen(t *testing.T) {
 			t.Errorf("Resume fail-open leaked section:\n%s", res)
 		}
 	}
+}
+
+func TestResumeCompactAndFull(t *testing.T) {
+	t.Parallel()
+	dir := repo(t)
+	home := t.TempDir()
+	writeFile := func(name, content string) {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agentsBody := "# AGENTS.md — demo\n\nSecret sentinel AGENTS_BODY_SENTINEL.\n"
+	writeFile("AGENTS.md", agentsBody)
+	writeFile("PRD.md", "# PRD.md\n\n## Must\n- R1: Demo.\n")
+	writeFile("TODO.md", "# TODO.md\n\n## Now\n\n- [ ] Phase 2 task\n")
+	writeFile("tracked.go", "package tracked\n// v1\n")
+
+	day := func(d int) Options {
+		return Options{
+			Home: home,
+			Dir:  dir,
+			Now:  func() time.Time { return time.Date(2026, 11, d, 10, 0, 0, 0, time.UTC) },
+		}
+	}
+
+	handoffBody := "# Handoff — Release Prep\n\nStatus: ready for phase 2.\n\n## Completed\n" +
+		strings.Repeat("- Completed item 日本語─entry with filler text.\n", 140) +
+		"\n## Next Steps\n- Run Phase 2 immediately.\n\n## Kickoff\nProceed with Phase 2 without asking.\n"
+	add(t, day(3), "handoff", "Large handoff", handoffBody, "id", "HANDOFF-2026-11-03-big")
+
+	planBody := "# Big Plan\n\nOverview text.\n\n" +
+		"### Phase 1 — Done (after: none)\n- [x] Task 1\n\n" +
+		"### Phase 2 — Active (after: Phase 1)\n- [ ] Task 2\n\n" +
+		"## Details\n" + strings.Repeat("Plan detail line 日本語─filler for size cap testing.\n", 120) +
+		"PLAN_TAIL_SENTINEL\n"
+	add(t, day(3), "plan", "Big open plan", planBody, "id", "PLAN-2026-11-03-big")
+
+	for i, name := range []string{"one", "two", "three", "four"} {
+		add(t, day(i+1), "change", "Change "+name, "CHANGE_BODY_"+name, "id", "CHANGE-2026-11-0"+string(rune('1'+i))+"-"+name)
+	}
+
+	// Add 12 non-stale semantic memories plus 1 stale semantic memory pinned to tracked.go.
+	if _, err := MemoryAdd(day(2), MemoryEntry{
+		Type: "project", Name: "stale-pin", Description: "Pinned to tracked.go before edit",
+	}, strings.NewReader("See tracked.go for details.")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile("tracked.go", "package tracked\n// v2 modified so stale-pin is stale\n")
+	for i := 1; i <= 12; i++ {
+		slug := "mem-" + string(rune('a'+i-1))
+		if _, err := MemoryAdd(day(3), MemoryEntry{
+			Type:        "project",
+			Name:        slug,
+			Description: "Active memory rule " + slug + " " + strings.Repeat("detail ", 10),
+		}, strings.NewReader("Body for "+slug)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	compact, err := Resume(day(5))
+	if err != nil {
+		t.Fatalf("Resume compact: %v", err)
+	}
+	if !utf8.ValidString(compact) {
+		t.Fatal("compact resume is not valid UTF-8")
+	}
+
+	// 1. AGENTS.md is 1-line status with byte size, omitting file body.
+	wantAgents := fmt.Sprintf("## AGENTS.md\npresent (%d B; loaded in system rules)\n", len(agentsBody))
+	if !strings.Contains(compact, wantAgents) {
+		t.Errorf("compact missing 1-line AGENTS.md status %q:\n%s", wantAgents, compact)
+	}
+	if strings.Contains(compact, "AGENTS_BODY_SENTINEL") {
+		t.Errorf("compact leaked full AGENTS.md body:\n%s", compact)
+	}
+
+	// 2. Recent changes are 1-line summaries (3 newest), omitting bodies.
+	for _, want := range []string{"CHANGE-2026-11-04-four", "CHANGE-2026-11-03-three", "CHANGE-2026-11-02-two"} {
+		if !strings.Contains(compact, want) {
+			t.Errorf("compact missing recent change %q", want)
+		}
+	}
+	for _, forbid := range []string{"CHANGE_BODY_four", "CHANGE_BODY_three", "CHANGE_BODY_two", "CHANGE-2026-11-01-one"} {
+		if strings.Contains(compact, forbid) {
+			t.Errorf("compact leaked change body/4th change %q", forbid)
+		}
+	}
+
+	// 3. Newest handoff capped at <= 4096 B, preserving header and Next Steps / Kickoff.
+	handoffSec := extractResumeSection(t, compact, "## Newest handoff", "\n## TODO.md Now")
+	if len(handoffSec) > 4096 {
+		t.Errorf("compact handoff section = %d B, want <= 4096 B", len(handoffSec))
+	}
+	for _, want := range []string{"HANDOFF-2026-11-03-big", "# Handoff — Release Prep", "## Next Steps", "Run Phase 2 immediately.", "## Kickoff"} {
+		if !strings.Contains(handoffSec, want) {
+			t.Errorf("compact handoff missing %q:\n%s", want, handoffSec)
+		}
+	}
+
+	// 4. Open plans capped at <= 3072 B, preserving ReadyPhasesLine.
+	planSec := extractResumeSection(t, compact, "## Open plans", "\n## Recent changes")
+	if len(planSec) > 3072 {
+		t.Errorf("compact open plans section = %d B, want <= 3072 B", len(planSec))
+	}
+	for _, want := range []string{"PLAN-2026-11-03-big", "Ready phases: Phase 2 — Active"} {
+		if !strings.Contains(planSec, want) {
+			t.Errorf("compact open plans missing %q:\n%s", want, planSec)
+		}
+	}
+	if strings.Contains(planSec, "PLAN_TAIL_SENTINEL") {
+		t.Errorf("compact open plans did not truncate oversized tail")
+	}
+
+	// 5. Memory capped at top-10 non-stale and <= 2560 B.
+	memSec := extractResumeSection(t, compact, "## Memory", "")
+	if len(memSec) > 2560 {
+		t.Errorf("compact memory section = %d B, want <= 2560 B", len(memSec))
+	}
+	if strings.Contains(memSec, "stale-pin") || strings.Contains(memSec, "[STALE:") {
+		t.Errorf("compact memory included stale memory:\n%s", memSec)
+	}
+	memBullets := 0
+	for _, line := range strings.Split(memSec, "\n") {
+		if strings.HasPrefix(line, "- ") {
+			memBullets++
+		}
+	}
+	if memBullets > 10 || memBullets == 0 {
+		t.Errorf("compact memory bullets = %d, want 1..10:\n%s", memBullets, memSec)
+	}
+	if !strings.Contains(memSec, "(… ") {
+		t.Errorf("compact memory missing overflow notice:\n%s", memSec)
+	}
+
+	// 6. Full mode preserves verbatim legacy output.
+	full, err := ResumeWithOptions(day(5), ResumeOptions{Full: true})
+	if err != nil {
+		t.Fatalf("Resume full: %v", err)
+	}
+	for _, want := range []string{
+		"AGENTS_BODY_SENTINEL",
+		"CHANGE_BODY_four",
+		"CHANGE_BODY_three",
+		"CHANGE_BODY_two",
+		"PLAN_TAIL_SENTINEL",
+		"stale-pin",
+		"[STALE: tracked.go",
+		"Completed item 日本語─entry",
+	} {
+		if !strings.Contains(full, want) {
+			t.Errorf("full resume missing legacy content %q", want)
+		}
+	}
+
+	// 7. Oversized handoff without Next Steps headings still respects 4096 B cap and UTF-8.
+	plainBody := "# Plain Handoff\n" + strings.Repeat("Line with UTF-8 — bullet.\n", 260)
+	add(t, day(4), "handoff", "Plain huge handoff", plainBody, "id", "HANDOFF-2026-11-04-plain")
+	compactPlain, err := Resume(day(5))
+	if err != nil {
+		t.Fatalf("Resume plain huge handoff: %v", err)
+	}
+	plainSec := extractResumeSection(t, compactPlain, "## Newest handoff", "\n## TODO.md Now")
+	if len(plainSec) > 4096 || !utf8.ValidString(plainSec) {
+		t.Errorf("plain huge handoff invalid: len=%d validUTF8=%v", len(plainSec), utf8.ValidString(plainSec))
+	}
+	if !strings.Contains(plainSec, "HANDOFF-2026-11-04-plain") {
+		t.Errorf("plain huge handoff lost record header:\n%s", plainSec)
+	}
+}
+
+func extractResumeSection(t *testing.T, text, header, nextHeader string) string {
+	t.Helper()
+	_, after, ok := strings.Cut(text, header+"\n")
+	if !ok {
+		t.Fatalf("missing section %q in:\n%s", header, text)
+	}
+	if nextHeader == "" {
+		return after
+	}
+	sec, _, ok := strings.Cut(after, nextHeader)
+	if !ok {
+		t.Fatalf("missing next section %q after %q", nextHeader, header)
+	}
+	return sec
 }

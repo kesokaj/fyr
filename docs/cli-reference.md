@@ -758,7 +758,8 @@ Add, get, edit, list or import trail records.
 usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
                       [--id ID] [--body-file FILE | --json-in]
                       [--global [--project ROOT]]
-       fyr record get <id>... [--out FILE | --json] [--global]
+       fyr record get <id>... [--toc | --section HEADING]
+                      [--out FILE | --json] [--global]
        fyr record edit <id> [--status S] [--title T]
                        [--body | --body-file FILE | --json-in] [--global]
        fyr record list [--kind K] [--open] [--limit N] [--json]
@@ -805,6 +806,8 @@ This subcommand takes only global flags.
 | `fyr record get --global` | — | the global scope instead of this project's |
 | `fyr record get --json` | — | get, list, sync-todo: print output as JSON |
 | `fyr record get --out` | `FILE` | get: write the record's body to FILE under .agents/scratch/ |
+| `fyr record get --section` | `HEADING` | get: print only section(s) matching Markdown HEADING |
+| `fyr record get --toc` | — | get: print Markdown heading line ranges and byte sizes |
 
 #### `fyr record import`
 
@@ -888,11 +891,12 @@ usage: fyr report [--project [DIR] | --global] [--md | --json] [--out FILE]
 Read-only seven-step session resume.
 
 ```text
-usage: fyr resume [--json]
+usage: fyr resume [--full] [--json]
 ```
 
 | Flag | Argument | Description |
 |---|---|---|
+| `fyr resume --full` | — | print the full legacy resume without compact caps |
 | `fyr resume --json` | — | print the result as JSON |
 
 ### `fyr search`

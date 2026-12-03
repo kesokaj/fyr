@@ -14,8 +14,40 @@ import (
 	"github.com/kesokaj/fyr/internal/search"
 )
 
-func writeResumeMemory(b *strings.Builder, top string, recs []Record, now time.Time) {
+const (
+	resumeCompactMemoryMaxLines = 10
+	resumeCompactMemoryMaxBytes = 2560
+)
+
+func writeResumeMemory(b *strings.Builder, top string, recs []Record, now time.Time, full bool) {
 	b.WriteString("\n## Memory\n")
+	mems := collectResumeMemories(top, recs, now, full)
+	if len(mems) == 0 {
+		b.WriteString("(none)\n")
+		return
+	}
+	sortScoredMemories(mems)
+	maxLines, maxBytes := resumeCompactMemoryMaxLines, resumeCompactMemoryMaxBytes
+	if full {
+		maxLines, maxBytes = memoryMaxLines, memoryMaxBytes
+	}
+	base := b.Len()
+	for i, item := range mems {
+		l := formatMemoryIndexLineWithStale(item.rec, item.val, item.staleTag)
+		footer := fmt.Sprintf("(… %d more: fyr record list --kind memory, then fyr record get MEMORY-<name>)\n", len(mems)-i)
+		extra := 0
+		if !full && i+1 < len(mems) {
+			extra = len(footer)
+		}
+		if i == maxLines || (b.Len()-base)+len(l)+1+extra > maxBytes {
+			b.WriteString(footer)
+			return
+		}
+		b.WriteString(l + "\n")
+	}
+}
+
+func collectResumeMemories(top string, recs []Record, now time.Time, full bool) []scoredMemory {
 	var feedbacks []Record
 	for _, r := range recs {
 		if r.Kind == "feedback" {
@@ -28,25 +60,15 @@ func writeResumeMemory(b *strings.Builder, top string, recs []Record, now time.T
 			continue
 		}
 		staleTag := MemoryStalenessTag(top, r)
+		if !full && staleTag != "" {
+			continue
+		}
 		val := computeMemoryValidityWithStale(r, staleTag != "", CountMemoryContradictions(r, feedbacks), now)
 		if val >= MinActiveValidity {
 			mems = append(mems, scoredMemory{rec: r, val: val, staleTag: staleTag})
 		}
 	}
-	if len(mems) == 0 {
-		b.WriteString("(none)\n")
-		return
-	}
-	sortScoredMemories(mems)
-	base := b.Len()
-	for i, item := range mems {
-		l := formatMemoryIndexLineWithStale(item.rec, item.val, item.staleTag)
-		if i == memoryMaxLines || (b.Len()-base)+len(l)+1 > memoryMaxBytes {
-			fmt.Fprintf(b, "(… %d more: fyr record list --kind memory, then fyr record get MEMORY-<name>)\n", len(mems)-i)
-			return
-		}
-		b.WriteString(l + "\n")
-	}
+	return mems
 }
 
 func formatMemoryIndexLineWithStale(r Record, val float64, stale string) string {

@@ -322,6 +322,16 @@ func TestV910All30VerbsJSON(t *testing.T) {
 			t.Errorf("resume --json unexpected: %v", obj)
 		}
 
+		out, code = runCLI(t, "resume", "--full", "--json", "--dir", cleanRoot, "--home", home)
+		if code != 0 {
+			t.Fatalf("resume --full --json exit %d:\n%s", code, out)
+		}
+		obj = mustJSONObject(t, "resume --full --json", out)
+		fullOut, _ := obj["output"].(string)
+		if obj["ok"] != true || obj["dir"] == "" || !strings.Contains(fullOut, "# AGENTS\n") {
+			t.Errorf("resume --full --json unexpected: %v", obj)
+		}
+
 		out, code = runCLI(t, "index", "--json", "--dir", cleanRoot, "--home", home)
 		if code != 0 {
 			t.Fatalf("index --json exit %d:\n%s", code, out)

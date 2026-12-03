@@ -219,7 +219,7 @@ func buildVerbs() map[string]verb {
 	m := map[string]verb{
 		"version":       {flags: registerJSONFlag, run: runVersion},
 		"uninstall":     {flags: registerDryRunJSONFlags, writesState: dryRunJSONWritesState, run: runUninstall},
-		"resume":        {flags: registerJSONFlag, run: runResume},
+		"resume":        {flags: registerResumeFlags, run: runResume},
 		"git-check":     {flags: registerJSONFlag, run: runGitCheck},
 		"check":         checkVerb(),
 		"check-intent":  checkIntentVerb(),

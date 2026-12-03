@@ -291,6 +291,35 @@ func FormatRecordsJSON(recs []Record, includeBody bool) (string, error) {
 	return marshalIndentedJSON(items)
 }
 
+// FormatRecordTOCJSON marshals records' Markdown heading indexes as JSON.
+func FormatRecordTOCJSON(recs []Record) (string, error) {
+	items := make([]RecordTOCJSON, 0, len(recs))
+	for _, r := range recs {
+		rawSecs := ParseRecordSections(r.Body)
+		secs := make([]RecordSection, len(rawSecs))
+		for i, s := range rawSecs {
+			secs[i] = RecordSection{
+				Level:     s.Level,
+				Heading:   search.Printable(s.Heading),
+				StartLine: s.StartLine,
+				EndLine:   s.EndLine,
+				Bytes:     s.Bytes,
+			}
+		}
+		items = append(items, RecordTOCJSON{
+			ID:       search.Printable(r.ID),
+			Kind:     search.Printable(r.Kind),
+			Status:   search.Printable(r.Status),
+			Date:     search.Printable(r.Date),
+			Title:    search.Printable(r.Title),
+			Lines:    len(splitMarkdownBodyLines(r.Body)),
+			Bytes:    len(r.Body),
+			Sections: secs,
+		})
+	}
+	return marshalIndentedJSON(items)
+}
+
 // FormatSearchJSON marshals brain search hits and file/graph search output as JSON.
 func FormatSearchJSON(hits []Hit, fileOutput string, recordsError ...string) (string, error) {
 	recs := make([]SearchHitJSON, 0, len(hits))

@@ -292,7 +292,7 @@ func TestResumeVerb(t *testing.T) {
 		t.Fatalf("resume: exit %d, out %q", code, out.String())
 	}
 	for _, want := range []string{
-		"## AGENTS.md\n# AGENTS.md\n",
+		"## AGENTS.md\npresent (12 B; loaded in system rules)\n",
 		"## Open records\n(none)\n",
 		"## Newest handoff\n(none)\n",
 		"## TODO.md Now\n## Now\n\n- [ ] Task 1\n",
@@ -303,6 +303,18 @@ func TestResumeVerb(t *testing.T) {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("resume missing %q in:\n%s", want, out.String())
 		}
+	}
+	if strings.Contains(out.String(), "## AGENTS.md\n# AGENTS.md\n") {
+		t.Errorf("default resume should not dump full AGENTS.md body:\n%s", out.String())
+	}
+
+	out.Reset()
+	err = run([]string{"resume", "--full", "--home", home}, &out)
+	if code := exitOf(err); code != 0 {
+		t.Fatalf("resume --full: exit %d, out %q", code, out.String())
+	}
+	if !strings.Contains(out.String(), "## AGENTS.md\n# AGENTS.md\n") {
+		t.Errorf("resume --full missing full AGENTS.md body:\n%s", out.String())
 	}
 	if after := gitStatus(t, root); after != before {
 		t.Errorf("resume changed checkout:\n%s\nwas:\n%s", after, before)

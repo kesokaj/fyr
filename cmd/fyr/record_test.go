@@ -725,3 +725,162 @@ func TestRecordEditProposalPreflightsBeforeBrainEditAndPropagatesSyncErrors(t *t
 		t.Fatal("cliTodoSyncAfterProposalEdit swallowed missing-record error and returned nil")
 	}
 }
+
+func TestRecordGetTocAndSection(t *testing.T) {
+	root := recordRepo(t)
+	home := t.TempDir()
+
+	specBody := strings.Join([]string{
+		"# Delivery Spec",
+		"",
+		"Intro line.",
+		"",
+		"## Overview",
+		"Overview body line.",
+		"```bash",
+		"# Fenced comment is not a heading",
+		"## Also fenced",
+		"```",
+		"",
+		"## The model",
+		"Model paragraph.",
+		"",
+		"### Sub model",
+		"Sub model detail.",
+		"",
+		"## Where things stand",
+		"Current release notes.",
+	}, "\n")
+	if out, err := recordCmd(t, specBody+"\n", "record", "add", "spec", "--id", "SPEC-demo-delivery", "--title", "Delivery spec", "--home", home); err != nil || out != "SPEC-demo-delivery\n" {
+		t.Fatalf("add spec: %q %v", out, err)
+	}
+	if out, err := recordCmd(t, "Plain text line 1.\nPlain text line 2.\n", "record", "add", "bug", "--title", "Plain bug", "--home", home); err != nil || out != "BUG-001\n" {
+		t.Fatalf("add bug: %q %v", out, err)
+	}
+
+	// 1. --toc prints Markdown heading line ranges and byte sizes, ignoring fenced comments.
+	tocOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--home", home)
+	if err != nil {
+		t.Fatalf("record get --toc: %v\n%s", err, tocOut)
+	}
+	for _, want := range []string{"SPEC-demo-delivery", "# Delivery Spec", "## Overview", "## The model", "### Sub model", "## Where things stand", "L", " B)"} {
+		if !strings.Contains(tocOut, want) {
+			t.Errorf("--toc missing %q:\n%s", want, tocOut)
+		}
+	}
+	if strings.Contains(tocOut, "Fenced comment") || strings.Contains(tocOut, "Also fenced") {
+		t.Errorf("--toc included fenced code comment as heading:\n%s", tocOut)
+	}
+
+	// 2. --toc on plain body without headings succeeds cleanly.
+	plainToc, err := recordCmd(t, "", "record", "get", "BUG-001", "--toc", "--home", home)
+	if err != nil || !strings.Contains(plainToc, "BUG-001") || !strings.Contains(plainToc, "no markdown headings") {
+		t.Fatalf("plain --toc: %v\n%s", err, plainToc)
+	}
+
+	// 3. --section matches case-insensitively and returns only matching section (with subsections).
+	secOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "the model", "--home", home)
+	if err != nil {
+		t.Fatalf("record get --section: %v\n%s", err, secOut)
+	}
+	for _, want := range []string{"SPEC-demo-delivery", "## The model", "Model paragraph.", "### Sub model", "Sub model detail."} {
+		if !strings.Contains(secOut, want) {
+			t.Errorf("--section 'the model' missing %q:\n%s", want, secOut)
+		}
+	}
+	for _, forbid := range []string{"Overview body line.", "Current release notes."} {
+		if strings.Contains(secOut, forbid) {
+			t.Errorf("--section 'the model' leaked unrelated section %q:\n%s", forbid, secOut)
+		}
+	}
+
+	// 4. --section targeting a subsection returns only that subsection.
+	subOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "SUB MODEL", "--home", home)
+	if err != nil || !strings.Contains(subOut, "### Sub model") || strings.Contains(subOut, "Model paragraph.") {
+		t.Fatalf("--section 'SUB MODEL': %v\n%s", err, subOut)
+	}
+
+	// 5. --toc --json and --section --json emit valid JSON.
+	tocJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("--toc --json: %v\n%s", err, tocJSON)
+	}
+	var tocRows []map[string]any
+	if err := json.Unmarshal([]byte(tocJSON), &tocRows); err != nil || len(tocRows) != 1 {
+		t.Fatalf("--toc --json invalid: %v\n%s", err, tocJSON)
+	}
+	if secs, ok := tocRows[0]["sections"].([]any); !ok || len(secs) != 5 {
+		t.Errorf("--toc --json sections = %v, want 5", tocRows[0]["sections"])
+	}
+
+	secJSON, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Where things stand", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("--section --json: %v\n%s", err, secJSON)
+	}
+	var recRows []brain.RecordJSON
+	if err := json.Unmarshal([]byte(secJSON), &recRows); err != nil || len(recRows) != 1 || !strings.Contains(recRows[0].Body, "Current release notes.") || strings.Contains(recRows[0].Body, "Model paragraph.") {
+		t.Fatalf("--section --json unexpected: %v %+v", err, recRows)
+	}
+
+	// 6. --section --out writes only the extracted section to scratch.
+	outRel := ".agents/scratch/section-model.md"
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "The model", "--out", outRel, "--home", home); err != nil || out != "" {
+		t.Fatalf("--section --out: %v %q", err, out)
+	}
+	written, err := os.ReadFile(filepath.Join(root, outRel))
+	if err != nil || !strings.Contains(string(written), "## The model") || strings.Contains(string(written), "Current release notes.") {
+		t.Fatalf("--section --out file = %q (%v)", string(written), err)
+	}
+
+	// 7. Miss on --section exits 1 and prints the TOC.
+	missOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Nonexistent Heading", "--home", home)
+	if exitOf(err) != 1 {
+		t.Fatalf("--section miss: exit %d (%v), want 1\n%s", exitOf(err), err, missOut)
+	}
+	for _, want := range []string{"## Overview", "## The model", "## Where things stand", "not found"} {
+		if !strings.Contains(missOut, want) {
+			t.Errorf("--section miss output lacks %q:\n%s", want, missOut)
+		}
+	}
+
+	// 8. Fenced heading must miss (exit 1) and never match.
+	if fenceOut, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Fenced comment is not a heading", "--home", home); exitOf(err) != 1 {
+		t.Fatalf("--section fenced heading: exit %d (%v), want 1\n%s", exitOf(err), err, fenceOut)
+	}
+
+	// 9. --section miss with --out must NOT create the output file.
+	missFile := ".agents/scratch/section-miss.md"
+	if _, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "Missing", "--out", missFile, "--home", home); exitOf(err) != 1 {
+		t.Fatalf("--section miss --out: exit %d, want 1", exitOf(err))
+	}
+	if _, err := os.Stat(filepath.Join(root, missFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--section miss --out created file %s", missFile)
+	}
+
+	// 10. Mutual exclusion (--toc + --section) and empty --section exit 2.
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--toc", "--section", "Overview", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") || !strings.Contains(out, "--section") {
+		t.Errorf("--toc --section: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+	if out, err := recordCmd(t, "", "record", "get", "SPEC-demo-delivery", "--section", "   ", "--home", home); exitOf(err) != 2 {
+		t.Errorf("--section blank: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+	if out, err := recordCmd(t, "", "record", "list", "--toc", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--toc") {
+		t.Errorf("record list --toc: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+	if out, err := recordCmd(t, "", "record", "list", "--section", "Overview", "--home", home); exitOf(err) != 2 || !strings.Contains(out, "--section") {
+		t.Errorf("record list --section: exit %d (%v) out=%q, want 2", exitOf(err), err, out)
+	}
+
+	// 11. Printable sanitization applies to --toc and --section output.
+	if out, err := recordCmd(t, "## Evil\u202eHead\nline \u009b2J body\n", "record", "add", "spec", "--id", "SPEC-ctrl-check", "--title", "ctrl", "--home", home); err != nil || out != "SPEC-ctrl-check\n" {
+		t.Fatalf("add ctrl spec: %q %v", out, err)
+	}
+	ctrlToc, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--toc", "--home", home)
+	if err != nil || strings.ContainsAny(ctrlToc, "\u202e\u009b") {
+		t.Errorf("--toc leaked control chars: err=%v out=%q", err, ctrlToc)
+	}
+	ctrlSec, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--section", "Evil", "--home", home)
+	if err != nil || strings.ContainsAny(ctrlSec, "\u202e\u009b") {
+		t.Errorf("--section leaked control chars: err=%v out=%q", err, ctrlSec)
+	}
+}

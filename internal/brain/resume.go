@@ -2,20 +2,38 @@ package brain
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// Resume assembles the read-only session resume text for o.Dir's checkout in
-// the seven-step order AGENTS.md § Resume names: AGENTS.md (plus missing-file
-// and file-era trail notices), open records, newest handoff, TODO.md § Now,
-// each open plan in full, the three newest change records, and active project
-// memory. It never creates brain.db when Path(o.Home) does not exist.
+const (
+	resumeHandoffCapBytes   = 4096
+	resumeOpenPlansCapBytes = 3072
+)
+
+// ResumeOptions configures ResumeWithOptions. Full=false emits the compact
+// default view; Full=true preserves verbatim legacy output.
+type ResumeOptions struct {
+	Full bool
+}
+
+// Resume assembles the compact default read-only session resume text for
+// o.Dir's checkout. Use ResumeWithOptions with ResumeOptions{Full: true} for
+// verbatim legacy output. It never creates brain.db when Path(o.Home) does not exist.
 func Resume(o Options) (string, error) {
+	return ResumeWithOptions(o, ResumeOptions{})
+}
+
+// ResumeWithOptions assembles the read-only session resume text for o.Dir's
+// checkout in compact (ro.Full=false) or verbatim legacy (ro.Full=true) mode.
+func ResumeWithOptions(o Options, ro ResumeOptions) (string, error) {
 	sc, top, err := trail.Roots(o.Dir)
 	if err != nil {
 		if errors.Is(err, trail.ErrNotCheckout) {
@@ -28,17 +46,17 @@ func Resume(o Options) (string, error) {
 		return "", err
 	}
 	var b strings.Builder
-	if err := writeResumeAgents(&b, top, projCount); err != nil {
+	if err := writeResumeAgents(&b, top, projCount, ro.Full); err != nil {
 		return "", err
 	}
 	writeResumeOpen(&b, recs)
-	writeResumeNewestHandoff(&b, recs)
+	writeResumeNewestHandoff(&b, recs, ro.Full)
 	if err := writeResumeTodoNow(&b, top); err != nil {
 		return "", err
 	}
-	writeResumeOpenPlans(&b, recs)
-	writeResumeRecentChanges(&b, recs)
-	writeResumeMemory(&b, top, recs, o.now())
+	writeResumeOpenPlans(&b, recs, ro.Full)
+	writeResumeRecentChanges(&b, recs, ro.Full)
+	writeResumeMemory(&b, top, recs, o.now(), ro.Full)
 	writeResumeDailyDigest(&b, o.Home)
 	return b.String(), nil
 }
@@ -116,7 +134,7 @@ func queryScopeAndGlobalsDesc(home, sc string) (proj, globals []Record, err erro
 	return proj, globals, nil
 }
 
-func writeResumeAgents(b *strings.Builder, top string, count int) error {
+func writeResumeAgents(b *strings.Builder, top string, count int, full bool) error {
 	b.WriteString("## AGENTS.md\n")
 	data, err := readRegular(filepath.Join(top, "AGENTS.md"), maxBody)
 	switch {
@@ -124,6 +142,8 @@ func writeResumeAgents(b *strings.Builder, top string, count int) error {
 		b.WriteString("(missing: AGENTS.md)\n")
 	case err != nil:
 		return err
+	case !full:
+		fmt.Fprintf(b, "present (%d B; loaded in system rules)\n", len(data))
 	default:
 		b.Write(data)
 		if len(data) == 0 || data[len(data)-1] != '\n' {
@@ -178,15 +198,92 @@ func writeResumeOpen(b *strings.Builder, recs []Record) {
 	}
 }
 
-func writeResumeNewestHandoff(b *strings.Builder, recs []Record) {
+func writeResumeNewestHandoff(b *strings.Builder, recs []Record, full bool) {
 	b.WriteString("\n## Newest handoff\n")
 	for _, r := range recs {
 		if r.Kind == "handoff" {
-			writeRecordFull(b, r)
+			if full {
+				writeRecordFull(b, r)
+			} else {
+				b.WriteString(formatCompactHandoff(r, resumeHandoffCapBytes))
+			}
 			return
 		}
 	}
 	b.WriteString("(none)\n")
+}
+
+func formatCompactHandoff(r Record, capBytes int) string {
+	rendered := FormatGet(r)
+	if len(rendered) <= capBytes {
+		return rendered
+	}
+	header := FormatRecordHeader(r) + "\n"
+	notice := fmt.Sprintf("… (truncated; run 'fyr record get %s' or 'fyr resume --full')\n", search.Printable(r.ID))
+	prio := collectHandoffPrioritySections(r.Body)
+	if len(prio) == 0 {
+		return truncateResumeUTF8Lines(rendered, capBytes-len(notice)) + notice
+	}
+	preamble := handoffBodyPreamble(r.Body)
+	tail := formatPrintableBody(strings.TrimSuffix(JoinSectionBodies(prio), "\n"))
+	avail := capBytes - len(header) - len(notice)
+	if avail <= 0 {
+		return truncateResumeUTF8Lines(header+notice, capBytes)
+	}
+	if len(preamble) > avail/2 && len(preamble)+len(tail) > avail {
+		preamble = truncateResumeUTF8Lines(preamble, avail/2)
+	}
+	tailCap := avail - len(preamble)
+	if len(tail) > tailCap {
+		tail = truncateResumeUTF8Lines(tail, tailCap)
+	}
+	return truncateResumeUTF8Lines(header+preamble+notice+tail, capBytes)
+}
+
+func collectHandoffPrioritySections(body string) []RecordSection {
+	var out []RecordSection
+	for _, s := range ParseRecordSections(body) {
+		if s.Level == 2 && isHandoffPriorityHeading(s.Heading) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func isHandoffPriorityHeading(heading string) bool {
+	h := strings.ToLower(strings.TrimSpace(heading))
+	switch {
+	case strings.HasPrefix(h, "next step"):
+		return true
+	case strings.HasPrefix(h, "kickoff"):
+		return true
+	case strings.HasPrefix(h, "next prompt"):
+		return true
+	case strings.HasPrefix(h, "open / in progress"):
+		return true
+	}
+	return false
+}
+
+func handoffBodyPreamble(body string) string {
+	lines := splitMarkdownBodyLines(body)
+	if len(lines) == 0 {
+		return ""
+	}
+	end := len(lines)
+	for _, s := range ParseRecordSections(body) {
+		if s.Level == 2 {
+			end = s.StartLine - 1
+			break
+		}
+	}
+	for end > 0 && strings.TrimSpace(lines[end-1]) == "" {
+		end--
+	}
+	if end == 0 {
+		return ""
+	}
+	return formatPrintableBody(strings.Join(lines[:end], "\n"))
 }
 
 func writeResumeTodoNow(b *strings.Builder, top string) error {
@@ -236,21 +333,93 @@ func todoNowSection(text string) string {
 	return strings.TrimRight(strings.Join(out, "\n"), "\n")
 }
 
-func writeResumeOpenPlans(b *strings.Builder, recs []Record) {
+func writeResumeOpenPlans(b *strings.Builder, recs []Record, full bool) {
 	b.WriteString("\n## Open plans\n")
-	n := 0
+	var plans []Record
 	for _, r := range recs {
 		if r.Kind == "plan" && r.Status == "open" {
-			if n > 0 {
-				b.WriteByte('\n')
-			}
-			writePlanRecordFull(b, r)
-			n++
+			plans = append(plans, r)
 		}
 	}
-	if n == 0 {
+	if len(plans) == 0 {
 		b.WriteString("(none)\n")
+		return
 	}
+	if full {
+		writeOpenPlansFull(b, plans)
+		return
+	}
+	var probe strings.Builder
+	writeOpenPlansFull(&probe, plans)
+	if probe.Len() <= resumeOpenPlansCapBytes {
+		b.WriteString(probe.String())
+		return
+	}
+	remaining := resumeOpenPlansCapBytes
+	for i, r := range plans {
+		if i > 0 {
+			b.WriteByte('\n')
+			remaining--
+		}
+		share := remaining / (len(plans) - i)
+		chunk := formatCompactPlan(r, share)
+		b.WriteString(chunk)
+		remaining -= len(chunk)
+	}
+}
+
+func writeOpenPlansFull(b *strings.Builder, plans []Record) {
+	for i, r := range plans {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		writePlanRecordFull(b, r)
+	}
+}
+
+func formatCompactPlan(r Record, capBytes int) string {
+	head := FormatLine(r, false) + "\n"
+	if ready := ReadyPhasesLine(r.Body); ready != "" {
+		head += ready + "\n"
+	}
+	if capBytes <= len(head) {
+		return head
+	}
+	bodyText := ""
+	if r.Body != "" {
+		bodyText = formatPrintableBody(r.Body)
+	}
+	if len(head)+len(bodyText) <= capBytes {
+		return head + bodyText
+	}
+	notice := fmt.Sprintf("… (truncated; run 'fyr record get %s --toc' or 'fyr resume --full')\n", search.Printable(r.ID))
+	bodyBudget := capBytes - len(head) - len(notice)
+	if bodyBudget <= 0 {
+		return head
+	}
+	return head + truncateResumeUTF8Lines(bodyText, bodyBudget) + notice
+}
+
+func truncateResumeUTF8Lines(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	limit := maxBytes - 1
+	if limit <= 0 {
+		return "\n"
+	}
+	n := limit
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	cut := s[:n]
+	if nl := strings.LastIndexByte(cut, '\n'); nl > 0 && nl >= len(cut)-256 {
+		cut = cut[:nl]
+	}
+	return cut + "\n"
 }
 
 func writePlanRecordFull(b *strings.Builder, r Record) {
@@ -266,19 +435,24 @@ func writePlanRecordFull(b *strings.Builder, r Record) {
 	}
 }
 
-func writeResumeRecentChanges(b *strings.Builder, recs []Record) {
+func writeResumeRecentChanges(b *strings.Builder, recs []Record, full bool) {
 	b.WriteString("\n## Recent changes\n")
 	n := 0
 	for _, r := range recs {
-		if r.Kind == "change" {
+		if r.Kind != "change" {
+			continue
+		}
+		if full {
 			if n > 0 {
 				b.WriteByte('\n')
 			}
 			writeRecordFull(b, r)
-			n++
-			if n == 3 {
-				break
-			}
+		} else {
+			b.WriteString(FormatLine(r, false) + "\n")
+		}
+		n++
+		if n == 3 {
+			break
 		}
 	}
 	if n == 0 {
