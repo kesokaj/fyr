@@ -172,6 +172,14 @@ func checkSpecBodyCeiling(id, body string, maxBytes int) error {
 	return nil
 }
 
+func TestDeliverySpecBounded(t *testing.T) {
+	t.Parallel()
+	data := trailRecord(t, "SPEC-fyr-delivery")
+	if err := checkSpecBodyCeiling("SPEC-fyr-delivery", data, deliverySpecMaxBytes); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeliverySpecSizeHelper(t *testing.T) {
 	t.Parallel()
 	if deliverySpecMaxBytes != 32768 {

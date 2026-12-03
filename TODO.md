@@ -16,7 +16,6 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 
 - Wave 2 (`PLAN-2026-12-03-2249`): Phase 3a (Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning) -> Phase 3b (Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark)
 - Wave 3 & Post-Wave (`PLAN-2026-12-03-2249`): Phase 4 (CLI `--symbol`, `rules/fyr-features.md`, `context/AGENTS.md`, `docs/cli-reference.md`, `SDD.md`, `TDD.md`) -> Phase 5 Coordinator (`PRD.md` pins, `fyr verify`, `reviewer`/`security`, scoped `fyr eval`, `/fyr-handoff`)
-- Queued plan `PLAN-2026-12-03-1803-plan-session-token-waste-remediation-2026-12-03` (`ADR-543`): Phase 6 — Coordinator Post-Wave (`PRD.md` pins, live record compaction, `TestDeliverySpecBounded`, 6-row `fyr eval`, full DoD)
 
 ## Backlog
 
@@ -25,6 +24,8 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Use a scratch binary and isolated --home for fyr land/verify when new CLI verbs predate real-home install (PROPOSAL-2026-12-03-2304-dream-project-use-a-scratch-binary-and-isolated)
+- 2026-12-03 · [project/memory] Preserve read_ledger sentinel line reservations and literal schema-version writes in store_migrate.go (PROPOSAL-2026-12-03-2304-dream-project-preserve-read-ledger-sentinel-line)
 - 2026-12-03 · [project/memory] Land CLI flag/subverb branches with a scratch fyr binary, isolated --home, and ~/.local/bin on PATH (PROPOSAL-2026-12-03-2106-dream-project-land-cli-flag-subverb-branches-wit)
 - 2026-12-03 · [project/memory] Co-lease cmd/fyr/ctx_verbs.go and docs/cli-reference.md for CLI flag slices (PROPOSAL-2026-12-03-2106-dream-project-co-lease-cmd-fyr-ctx-verbs-go-and)
 - 2026-12-03 · [project/memory] PreToolUse KICKOFF_GUARD and COORDINATOR_GUARD false denials on interactive resumed planning (PROPOSAL-2026-12-03-1806-dream-project-pretooluse-kickoff-guard-and-coord)
