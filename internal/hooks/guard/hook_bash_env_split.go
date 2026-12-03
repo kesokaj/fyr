@@ -187,12 +187,32 @@ func matchGNULongOpt(tok string, opts []string) (canon, val string, hasEq, ok bo
 }
 
 func isGuardEnvAssignToken(tok string) bool {
-	eq := strings.IndexByte(tok, '=')
-	if eq <= 0 {
+	if eq := strings.IndexByte(tok, '='); eq > 0 {
+		if isValidShellIdent(strings.TrimSuffix(tok[:eq], "+")) {
+			return true
+		}
+	}
+	return isGuardArrayAssignToken(tok)
+}
+
+func isGuardArrayAssignToken(tok string) bool {
+	br := strings.IndexByte(tok, '[')
+	if br <= 0 || !isValidShellIdent(tok[:br]) {
 		return false
 	}
-	key := strings.TrimSuffix(tok[:eq], "+")
-	return isValidShellIdent(key)
+	depth := 0
+	for i := br; i < len(tok); i++ {
+		switch tok[i] {
+		case '[':
+			depth++
+		case ']':
+			if depth--; depth == 0 {
+				rest := tok[i+1:]
+				return strings.HasPrefix(rest, "=") || strings.HasPrefix(rest, "+=")
+			}
+		}
+	}
+	return false
 }
 
 func envSplitStartsWithRedir(raw string, toks []string) bool {

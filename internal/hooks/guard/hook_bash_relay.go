@@ -31,8 +31,7 @@ func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (st
 		return reason, false
 	}
 	if strings.Contains(cmd, "\\\r\n") {
-		lfSegs, _ := SplitShellSegmentsPOSIXLF(cmd)
-		lfReason, lfGuard, _ := inspectBashSegments(lfSegs, depth, inheritedSep)
+		lfReason, lfGuard := inspectBashPOSIXLF(cmd, depth, inheritedSep)
 		if lfReason != "" {
 			return lfReason, false
 		}
@@ -45,6 +44,17 @@ func inspectBashCommandTreeDepth(cmd string, depth int, inheritedSep string) (st
 		}
 	}
 	return inspectBashSubshells(subs, depth, inheritedSep, exportedPrompt, needPromptGuard)
+}
+
+func inspectBashPOSIXLF(cmd string, depth int, inheritedSep string) (string, bool) {
+	lfSegs, lfUnparsed := SplitShellSegmentsPOSIXLF(cmd)
+	if lfUnparsed {
+		if reason := relayFailClosed("[RELAY_GUARD] malformed or unterminated heredoc denied during fyr relay session (fail-closed)"); reason != "" {
+			return reason, false
+		}
+	}
+	lfReason, lfGuard, _ := inspectBashSegments(lfSegs, depth, inheritedSep)
+	return lfReason, lfGuard
 }
 
 func inspectBashSegments(segs []ShellSegment, depth int, inheritedSep string) (string, bool, bool) {
@@ -333,15 +343,6 @@ func stepWrapperShortFlag(toks []string, tokExp []tokenExpandInfo, i int, a stri
 		return i, bad, bad
 	}
 	return i, IsRelaySession(), IsRelaySession()
-}
-
-func hasLongValEqPrefix(tok string, valFlags []string) bool {
-	for _, f := range valFlags {
-		if strings.HasPrefix(f, "--") && strings.HasPrefix(tok, f+"=") {
-			return true
-		}
-	}
-	return false
 }
 
 func isNegDigits(s string) bool {

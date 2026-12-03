@@ -446,12 +446,22 @@ func stepShellBracketPOSIXClass(s string, pos int) int {
 		return pos + 1
 	}
 	for k := pos + 2; k+1 < len(s); k++ {
-		if s[k] == '\n' {
-			return pos + 1
-		}
 		if s[k] == marker && s[k+1] == ']' {
+			if k == pos+2 {
+				return pos + 1
+			}
 			return k + 2
+		}
+		if !isBracketPOSIXClassByte(marker, s[k]) {
+			return pos + 1
 		}
 	}
 	return pos + 1
+}
+
+func isBracketPOSIXClassByte(marker, c byte) bool {
+	if marker == ':' {
+		return c >= 'a' && c <= 'z'
+	}
+	return c != '\n' && c != '\'' && c != '"' && c != '\\' && c != '$' && c != '`' && c != ']'
 }

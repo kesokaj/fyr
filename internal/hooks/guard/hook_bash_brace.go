@@ -62,12 +62,16 @@ func isIdentPartByte(c byte) bool {
 }
 
 func scanGuardBraceSubscript(cmd string, pos, depth int, inDoubleQuote bool, subs *[]string) (int, bool, bool) {
+	return scanGuardBraceSubscriptOpts(cmd, pos, depth, inDoubleQuote, true, subs)
+}
+
+func scanGuardBraceSubscriptOpts(cmd string, pos, depth int, inDoubleQuote, stopOnBrace bool, subs *[]string) (int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), false, true
 	}
 	hasExp, unparsed, bDepth := false, false, 1
 	for i := pos; i < len(cmd); i++ {
-		next, exp, u, done := stepBraceSubscriptByte(cmd, i, depth, inDoubleQuote, &bDepth, subs)
+		next, exp, u, done := stepBraceSubscriptByte(cmd, i, depth, inDoubleQuote, stopOnBrace, &bDepth, subs)
 		hasExp, unparsed = hasExp || exp, unparsed || u
 		if done {
 			return next, hasExp, unparsed
@@ -77,7 +81,7 @@ func scanGuardBraceSubscript(cmd string, pos, depth int, inDoubleQuote bool, sub
 	return len(cmd), hasExp, true
 }
 
-func stepBraceSubscriptByte(cmd string, i, depth int, inDoubleQuote bool, bDepth *int, subs *[]string) (int, bool, bool, bool) {
+func stepBraceSubscriptByte(cmd string, i, depth int, inDoubleQuote, stopOnBrace bool, bDepth *int, subs *[]string) (int, bool, bool, bool) {
 	switch cmd[i] {
 	case '[':
 		*bDepth++
@@ -88,7 +92,10 @@ func stepBraceSubscriptByte(cmd string, i, depth int, inDoubleQuote bool, bDepth
 		}
 		return i, false, false, false
 	case '}':
-		return i, false, true, true
+		if stopOnBrace {
+			return i, false, true, true
+		}
+		return i, false, false, false
 	case '\\':
 		return stepBraceSubscriptBackslash(cmd, i), false, true, false
 	case '\'':
@@ -378,8 +385,8 @@ func scanGuardUnquotedAnsiC(cmd string, pos int) (int, bool) {
 	return len(cmd), true
 }
 
-func captureGuardParenSub(cmd string, start, depth int, subs *[]string) (int, bool) {
-	end, u := scanBalancedParenAtomDepth(cmd, start, depth+1)
+func captureGuardParenSubMode(cmd string, start, depth int, allowCRLF bool, subs *[]string) (int, bool) {
+	end, u := scanBalancedParenAtomMode(cmd, start, depth+1, allowCRLF)
 	if subs != nil {
 		appendInnerBody(cmd, start, end, ')', subs)
 	}
@@ -387,9 +394,13 @@ func captureGuardParenSub(cmd string, start, depth int, subs *[]string) (int, bo
 }
 
 func captureGuardBacktick(cmd string, start int, inDoubleQuote bool, subs *[]string) (int, bool) {
-	end, u := scanBacktickAtomChecked(cmd, start)
+	return captureGuardBacktickMode(cmd, start, inDoubleQuote, true, subs)
+}
+
+func captureGuardBacktickMode(cmd string, start int, inDoubleQuote, allowCRLF bool, subs *[]string) (int, bool) {
+	end, u := scanBacktickAtomCheckedMode(cmd, start, allowCRLF)
 	if subs != nil {
-		appendBacktickBody(cmd, start, end, inDoubleQuote, subs)
+		appendBacktickBodyMode(cmd, start, end, inDoubleQuote, allowCRLF, subs)
 	}
 	return end, u
 }
@@ -404,7 +415,7 @@ func appendInnerBody(cmd string, start, end int, closeCh byte, subs *[]string) {
 	}
 }
 
-func appendBacktickBody(cmd string, start, end int, inDoubleQuote bool, subs *[]string) {
+func appendBacktickBodyMode(cmd string, start, end int, inDoubleQuote, allowCRLF bool, subs *[]string) {
 	if end > start && cmd[end-1] == '`' {
 		end--
 	}
@@ -415,7 +426,7 @@ func appendBacktickBody(cmd string, start, end int, inDoubleQuote bool, subs *[]
 	b.Grow(end - start)
 	for i := start; i < end; i++ {
 		if cmd[i] == '\\' {
-			i = stepBacktickEscape(cmd, i, end, inDoubleQuote, &b)
+			i = stepBacktickEscapeMode(cmd, i, end, inDoubleQuote, allowCRLF, &b)
 			continue
 		}
 		b.WriteByte(cmd[i])
@@ -425,8 +436,8 @@ func appendBacktickBody(cmd string, start, end int, inDoubleQuote bool, subs *[]
 	}
 }
 
-func stepBacktickEscape(cmd string, i, end int, inDoubleQuote bool, b *strings.Builder) int {
-	if next, ok := readledger.SkipLineContinuation(cmd, i); ok && next < end {
+func stepBacktickEscapeMode(cmd string, i, end int, inDoubleQuote, allowCRLF bool, b *strings.Builder) int {
+	if next, ok := skipGuardLineCont(cmd, i, allowCRLF); ok && next < end {
 		return next
 	}
 	if i+1 < end && isBacktickEscapable(cmd[i+1], inDoubleQuote) {

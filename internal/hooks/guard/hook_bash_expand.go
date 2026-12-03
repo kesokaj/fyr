@@ -1,6 +1,7 @@
 package guard
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/readledger"
@@ -8,23 +9,40 @@ import (
 
 // HasShellExpansionOutsideSingleQuotes reports whether cmd contains command/process substitution outside single quotes.
 func HasShellExpansionOutsideSingleQuotes(cmd string) bool {
-	hasExp, _, unparsed := scanShellExpansions(cmd)
-	return hasExp || unparsed
+	hasExp, _, unparsed := scanShellExpansionsMode(cmd, 0, true)
+	if hasExp || unparsed {
+		return true
+	}
+	if strings.Contains(cmd, "\\\r\n") {
+		lfExp, _, lfUnparsed := scanShellExpansionsMode(cmd, 0, false)
+		return lfExp || lfUnparsed
+	}
+	return false
 }
 
 // ExtractSubshellCmds returns all subshell and command-substitution bodies found in cmd.
 func ExtractSubshellCmds(cmd string) []string {
-	_, subs, _ := scanShellExpansions(cmd)
+	subs, _ := extractSubshellCmdsDetailed(cmd)
 	return subs
 }
 
 func extractSubshellCmdsDetailed(cmd string) ([]string, bool) {
-	_, subs, unparsed := scanShellExpansions(cmd)
+	_, subs, unparsed := scanShellExpansionsMode(cmd, 0, true)
+	if strings.Contains(cmd, "\\\r\n") {
+		_, lfSubs, lfUnparsed := scanShellExpansionsMode(cmd, 0, false)
+		subs = mergeUniqueStrings(subs, lfSubs)
+		unparsed = unparsed || lfUnparsed
+	}
 	return subs, unparsed
 }
 
-func scanShellExpansions(cmd string) (bool, []string, bool) {
-	return scanShellExpansionsDepth(cmd, 0)
+func mergeUniqueStrings(base, extra []string) []string {
+	for _, s := range extra {
+		if !slices.Contains(base, s) {
+			base = append(base, s)
+		}
+	}
+	return base
 }
 
 type expandHeredoc struct {
@@ -32,26 +50,33 @@ type expandHeredoc struct {
 	quoted bool
 }
 
-func scanShellExpansionsDepth(cmd string, depth int) (bool, []string, bool) {
+type expandScanCtx struct {
+	depth         int
+	allowCRLFCont bool
+	subs          *[]string
+}
+
+func scanShellExpansionsMode(cmd string, depth int, allowCRLFCont bool) (bool, []string, bool) {
 	if depth >= maxGuardBraceDepth {
 		return false, nil, true
 	}
 	hasExp, unparsed, prevLogical := false, false, byte(0)
 	var subs []string
 	var heredocs []expandHeredoc
+	ctx := expandScanCtx{depth: depth, allowCRLFCont: allowCRLFCont, subs: &subs}
 	for i, q := 0, byte(0); i < len(cmd); i++ {
 		var exp, u bool
 		if q != 0 {
-			i, q, prevLogical, exp, u = stepQuotedExpansion(cmd, i, q, prevLogical, depth, &subs)
+			i, q, prevLogical, exp, u = ctx.stepQuoted(cmd, i, q, prevLogical)
 		} else {
-			i, q, prevLogical, heredocs, exp, u = stepUnquotedExpansion(cmd, i, prevLogical, depth, heredocs, &subs)
+			i, q, prevLogical, heredocs, exp, u = ctx.stepUnquoted(cmd, i, prevLogical, heredocs)
 		}
 		hasExp, unparsed = hasExp || exp, unparsed || u
 	}
 	return hasExp, subs, unparsed || len(heredocs) > 0
 }
 
-func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, depth int, subs *[]string) (int, byte, byte, bool, bool) {
+func (ctx expandScanCtx) stepQuoted(cmd string, i int, q, prevLogical byte) (int, byte, byte, bool, bool) {
 	if q == '$' {
 		next, nextQ, u := advanceAnsiCQuote(cmd, i)
 		if nextQ == 0 {
@@ -60,8 +85,14 @@ func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, depth int, subs
 		return next, nextQ, prevLogical, false, u
 	}
 	if q == '"' {
-		if next, exp, u, ok := captureDoubleQuotedSub(cmd, i, depth, subs); ok {
+		if next, exp, u, ok := ctx.captureDoubleQuotedSub(cmd, i); ok {
 			return next - 1, q, prevLogical, exp, u
+		}
+		if cmd[i] == '\\' {
+			if next, ok := skipGuardLineCont(cmd, i, ctx.allowCRLFCont); ok {
+				return next, q, prevLogical, false, false
+			}
+			return min(i+1, len(cmd)-1), q, prevLogical, false, false
 		}
 	}
 	if i, q = readledger.AdvanceShellQuote(cmd, i, q); q == 0 {
@@ -70,41 +101,85 @@ func stepQuotedExpansion(cmd string, i int, q, prevLogical byte, depth int, subs
 	return i, q, prevLogical, false, false
 }
 
-func stepUnquotedExpansion(cmd string, i int, prevLogical byte, depth int, heredocs []expandHeredoc, subs *[]string) (int, byte, byte, []expandHeredoc, bool, bool) {
+func (ctx expandScanCtx) stepUnquoted(cmd string, i int, prevLogical byte, heredocs []expandHeredoc) (int, byte, byte, []expandHeredoc, bool, bool) {
 	ch := cmd[i]
 	if ch == '\\' {
-		next, nextPrev := stepExpandBackslash(cmd, i, prevLogical)
+		next, nextPrev := stepExpandBackslash(cmd, i, prevLogical, ctx.allowCRLFCont)
 		return next, 0, nextPrev, heredocs, false, false
 	}
 	if ch == '\n' && len(heredocs) > 0 {
-		next, exp, u := processExpandHeredocs(cmd, i+1, depth, heredocs, subs)
+		next, exp, u := ctx.processHeredocs(cmd, i+1, heredocs)
 		return next - 1, 0, '\n', nil, exp, u
 	}
 	if ch == '<' {
-		if next, hd, nextPrev, u, ok := tryConsumeExpandHeredoc(cmd, i, heredocs); ok {
+		if next, hd, nextPrev, u, ok := ctx.tryConsumeHeredoc(cmd, i, heredocs); ok {
 			return next, 0, nextPrev, hd, false, u
 		}
 	}
-	if next, q, nextPrev, ok := stepExpandQuoteOrComment(cmd, i, prevLogical); ok {
+	if next, q, nextPrev, ok := stepExpandQuoteOrComment(cmd, i, prevLogical, ctx.allowCRLFCont); ok {
 		return next, q, nextPrev, heredocs, false, false
 	}
-	if next, nextPrev, exp, u, ok := captureUnquotedSub(cmd, i, prevLogical, depth, subs); ok {
+	if next, exp, u, ok := ctx.tryScanArrayAssign(cmd, i, prevLogical); ok {
+		return next - 1, 0, ']', heredocs, exp, u
+	}
+	if next, nextPrev, exp, u, ok := ctx.captureUnquotedSub(cmd, i, prevLogical); ok {
 		return next - 1, 0, nextPrev, heredocs, exp, u
 	}
 	return i, 0, ch, heredocs, false, false
 }
 
-func stepExpandBackslash(cmd string, i int, prevLogical byte) (int, byte) {
-	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+func isArrayAssignBoundary(prev byte) bool {
+	return prev == 0 || strings.ContainsRune(" \t\n;|&({)", rune(prev))
+}
+
+func (ctx expandScanCtx) tryScanArrayAssign(cmd string, i int, prevLogical byte) (int, bool, bool, bool) {
+	if !isArrayAssignBoundary(prevLogical) || !isIdentStartByte(cmd[i]) {
+		return i, false, false, false
+	}
+	k := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont)
+	for k < len(cmd) && isIdentPartByte(cmd[k]) {
+		k = skipGuardLineConts(cmd, k+1, ctx.allowCRLFCont)
+	}
+	if k >= len(cmd) || cmd[k] != '[' || strings.IndexByte(cmd[k+1:], '=') < 0 {
+		return i, false, false, false
+	}
+	var subSubs []string
+	end, subExp, subU := scanGuardBraceSubscriptOpts(cmd, k+1, ctx.depth+1, false, false, &subSubs)
+	if end <= k+1 || end > len(cmd) || cmd[end-1] != ']' || !hasArrayAssignOpAt(cmd, end, ctx.allowCRLFCont) {
+		return i, false, false, false
+	}
+	if ctx.subs != nil {
+		*ctx.subs = append(*ctx.subs, subSubs...)
+	}
+	return end, subExp, subU, true
+}
+
+func hasArrayAssignOpAt(cmd string, pos int, allowCRLFCont bool) bool {
+	m := skipGuardLineConts(cmd, pos, allowCRLFCont)
+	if m >= len(cmd) {
+		return false
+	}
+	if cmd[m] == '=' {
+		return true
+	}
+	if cmd[m] == '+' {
+		m2 := skipGuardLineConts(cmd, m+1, allowCRLFCont)
+		return m2 < len(cmd) && cmd[m2] == '='
+	}
+	return false
+}
+
+func stepExpandBackslash(cmd string, i int, prevLogical byte, allowCRLFCont bool) (int, byte) {
+	if next, ok := skipGuardLineCont(cmd, i, allowCRLFCont); ok {
 		return next, prevLogical
 	}
 	return min(i+1, len(cmd)-1), 1
 }
 
-func stepExpandQuoteOrComment(cmd string, i int, prevLogical byte) (int, byte, byte, bool) {
+func stepExpandQuoteOrComment(cmd string, i int, prevLogical byte, allowCRLFCont bool) (int, byte, byte, bool) {
 	ch := cmd[i]
 	if ch == '$' {
-		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '\'' {
+		if j := skipGuardLineConts(cmd, i+1, allowCRLFCont); j < len(cmd) && cmd[j] == '\'' {
 			return j, '$', 1, true
 		}
 	}
@@ -117,26 +192,26 @@ func stepExpandQuoteOrComment(cmd string, i int, prevLogical byte) (int, byte, b
 	return i, 0, prevLogical, false
 }
 
-func tryConsumeExpandHeredoc(cmd string, i int, heredocs []expandHeredoc) (int, []expandHeredoc, byte, bool, bool) {
-	j := readledger.SkipLineContinuations(cmd, i+1)
+func (ctx expandScanCtx) tryConsumeHeredoc(cmd string, i int, heredocs []expandHeredoc) (int, []expandHeredoc, byte, bool, bool) {
+	j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont)
 	if j >= len(cmd) || cmd[j] != '<' {
 		return i, heredocs, 0, false, false
 	}
-	if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+	if k := skipGuardLineConts(cmd, j+1, ctx.allowCRLFCont); k < len(cmd) && cmd[k] == '<' {
 		return k, heredocs, '<', false, true
 	}
-	hd, next, ok := readledger.ParseHeredocDelimDetailed(cmd, j+1)
+	hd, next, ok := parseGuardHeredocDelim(cmd, j+1, ctx.allowCRLFCont)
 	if !ok {
 		return j, heredocs, '<', true, true
 	}
-	quoted := isQuotedHeredocDelimRaw(cmd[j+1 : next])
+	quoted := isQuotedHeredocDelimRaw(cmd[j+1:next], ctx.allowCRLFCont)
 	return next - 1, append(heredocs, expandHeredoc{delim: hd, quoted: quoted}), 1, false, true
 }
 
-func isQuotedHeredocDelimRaw(raw string) bool {
+func isQuotedHeredocDelimRaw(raw string, allowCRLFCont bool) bool {
 	for i := 0; i < len(raw); i++ {
 		if raw[i] == '\\' {
-			if next, ok := readledger.SkipLineContinuation(raw, i); ok {
+			if next, ok := skipGuardLineCont(raw, i, allowCRLFCont); ok {
 				i = next
 				continue
 			}
@@ -149,7 +224,7 @@ func isQuotedHeredocDelimRaw(raw string) bool {
 	return false
 }
 
-func processExpandHeredocs(cmd string, pos, depth int, heredocs []expandHeredoc, subs *[]string) (int, bool, bool) {
+func (ctx expandScanCtx) processHeredocs(cmd string, pos int, heredocs []expandHeredoc) (int, bool, bool) {
 	hasExp, unparsed := false, false
 	startPos := pos
 	delims := make([]readledger.HeredocDelim, 0, len(heredocs))
@@ -158,14 +233,14 @@ func processExpandHeredocs(cmd string, pos, depth int, heredocs []expandHeredoc,
 		bodyEnd, ok := readledger.SkipHeredocBodiesChecked(cmd, startPos, delims)
 		if !ok {
 			if !h.quoted {
-				exp, _ := scanUnquotedHeredocBody(cmd[pos:], depth+1, subs)
+				exp, _ := ctx.scanUnquotedHeredocBody(cmd[pos:])
 				hasExp = hasExp || exp
 			}
 			return len(cmd), hasExp, true
 		}
 		if !h.quoted {
 			body := heredocBodyWithoutDelimLine(cmd, pos, bodyEnd)
-			exp, u := scanUnquotedHeredocBody(body, depth+1, subs)
+			exp, u := ctx.scanUnquotedHeredocBody(body)
 			hasExp, unparsed = hasExp || exp, unparsed || u
 		}
 		pos = bodyEnd
@@ -184,107 +259,107 @@ func heredocBodyWithoutDelimLine(cmd string, bodyStart, bodyEnd int) string {
 	return ""
 }
 
-func scanUnquotedHeredocBody(body string, depth int, subs *[]string) (bool, bool) {
-	if depth >= maxGuardBraceDepth {
+func (ctx expandScanCtx) scanUnquotedHeredocBody(body string) (bool, bool) {
+	if ctx.depth+1 >= maxGuardBraceDepth {
 		return false, true
 	}
 	hasExp, unparsed := false, false
 	for i := 0; i < len(body); i++ {
 		switch body[i] {
 		case '\\':
-			if next, ok := readledger.SkipLineContinuation(body, i); ok {
+			if next, ok := skipGuardLineCont(body, i, ctx.allowCRLFCont); ok {
 				i = next
 			} else if i+1 < len(body) && (body[i+1] == '$' || body[i+1] == '`' || body[i+1] == '\\') {
 				i++
 			}
 		case '$':
-			end, exp, u := stepHeredocBodyDollar(body, i, depth, subs)
+			end, exp, u := ctx.stepHeredocBodyDollar(body, i)
 			i, hasExp, unparsed = end, hasExp || exp, unparsed || u
 		case '`':
-			end, u := captureGuardBacktick(body, i+1, false, subs)
+			end, u := captureGuardBacktickMode(body, i+1, false, ctx.allowCRLFCont, ctx.subs)
 			i, hasExp, unparsed = end-1, true, unparsed || u
 		}
 	}
 	return hasExp, unparsed
 }
 
-func stepHeredocBodyDollar(body string, i, depth int, subs *[]string) (int, bool, bool) {
-	j := readledger.SkipLineContinuations(body, i+1)
+func (ctx expandScanCtx) stepHeredocBodyDollar(body string, i int) (int, bool, bool) {
+	j := skipGuardLineConts(body, i+1, ctx.allowCRLFCont)
 	if j >= len(body) {
 		return i, false, false
 	}
 	if body[j] == '(' {
-		end, exp, u := captureGuardDollarParen(body, j+1, depth+1, subs)
+		end, exp, u := captureGuardDollarParenMode(body, j+1, ctx.depth+2, ctx.allowCRLFCont, ctx.subs)
 		return end - 1, exp, u
 	}
 	if body[j] == '{' {
-		end, exp, u := scanGuardDoubleQuotedBraceParam(body, j+1, depth+1, subs)
+		end, exp, u := scanGuardDoubleQuotedBraceParam(body, j+1, ctx.depth+2, ctx.subs)
 		return end - 1, exp, u
 	}
 	return i, false, false
 }
 
-func captureDoubleQuotedSub(cmd string, i, depth int, subs *[]string) (int, bool, bool, bool) {
+func (ctx expandScanCtx) captureDoubleQuotedSub(cmd string, i int) (int, bool, bool, bool) {
 	if cmd[i] == '$' {
-		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) {
+		if j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont); j < len(cmd) {
 			if cmd[j] == '(' {
-				end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
+				end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 				return end, exp, u, true
 			}
 			if cmd[j] == '{' {
-				end, exp, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, depth+1, subs)
+				end, exp, u := scanGuardDoubleQuotedBraceParam(cmd, j+1, ctx.depth+1, ctx.subs)
 				return end, exp, u, true
 			}
 		}
 	}
 	if cmd[i] == '`' {
-		end, u := captureGuardBacktick(cmd, i+1, true, subs)
+		end, u := captureGuardBacktickMode(cmd, i+1, true, ctx.allowCRLFCont, ctx.subs)
 		return end, true, u, true
 	}
 	return i, false, false, false
 }
 
-func captureUnquotedSub(cmd string, i int, prevLogical byte, depth int, subs *[]string) (int, byte, bool, bool, bool) {
+func (ctx expandScanCtx) captureUnquotedSub(cmd string, i int, prevLogical byte) (int, byte, bool, bool, bool) {
 	ch := cmd[i]
 	if ch == '$' {
-		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '{' {
-			end, exp, u := scanGuardUnquotedBraceParam(cmd, j+1, depth+1, subs)
+		if j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont); j < len(cmd) && cmd[j] == '{' {
+			end, exp, u := scanGuardUnquotedBraceParam(cmd, j+1, ctx.depth+1, ctx.subs)
 			return end, 1, exp, u, true
 		}
 	}
 	if ch == '$' || ch == '<' || ch == '>' {
-		if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
+		if j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
 			if ch == '$' {
-				end, exp, u := captureGuardDollarParen(cmd, j+1, depth+1, subs)
+				end, exp, u := captureGuardDollarParenMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 				return end, 1, exp, u, true
 			}
-			end, u := captureGuardParenSub(cmd, j+1, depth+1, subs)
+			end, u := captureGuardParenSubMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 			return end, 1, true, u, true
 		}
 	}
 	if ch == '`' {
-		end, u := captureGuardBacktick(cmd, i+1, false, subs)
+		end, u := captureGuardBacktickMode(cmd, i+1, false, ctx.allowCRLFCont, ctx.subs)
 		return end, 1, true, u, true
 	}
 	if ch == '(' && prevLogical != '=' {
-		return captureUnquotedOpenParen(cmd, i, prevLogical, depth, subs)
+		return ctx.captureUnquotedOpenParen(cmd, i, prevLogical)
 	}
 	return i, 1, false, false, false
 }
 
-func captureUnquotedOpenParen(cmd string, i int, prevLogical byte, depth int, subs *[]string) (int, byte, bool, bool, bool) {
+func (ctx expandScanCtx) captureUnquotedOpenParen(cmd string, i int, prevLogical byte) (int, byte, bool, bool, bool) {
 	if prevLogical == '@' || prevLogical == '*' || prevLogical == '+' || prevLogical == '?' {
-		end, exp, u := scanExtglobExpansions(cmd, i+1, depth, subs)
+		end, exp, u := ctx.scanExtglobExpansions(cmd, i+1)
 		return end, 1, exp, u, true
 	}
 	if prevLogical != '!' {
-		if end, exp, u, ok := tryCaptureArithOpenParen(cmd, i, depth, subs); ok {
+		if end, exp, u, ok := ctx.tryCaptureArithOpenParen(cmd, i); ok {
 			return end, ')', exp, u, true
 		}
 	}
-	end, u := captureGuardParenSub(cmd, i+1, depth+1, subs)
+	end, u := captureGuardParenSubMode(cmd, i+1, ctx.depth+1, ctx.allowCRLFCont, ctx.subs)
 	if prevLogical == '!' {
-		return finishBangOpenParen(cmd, i, end, depth, u, subs)
+		return ctx.finishBangOpenParen(cmd, i, end, u)
 	}
 	nextPrev := byte(1)
 	if end > i+1 && cmd[end-1] == ')' {
@@ -293,23 +368,23 @@ func captureUnquotedOpenParen(cmd string, i int, prevLogical byte, depth int, su
 	return end, nextPrev, false, u, true
 }
 
-func tryCaptureArithOpenParen(cmd string, i, depth int, subs *[]string) (int, bool, bool, bool) {
-	j := readledger.SkipLineContinuations(cmd, i+1)
+func (ctx expandScanCtx) tryCaptureArithOpenParen(cmd string, i int) (int, bool, bool, bool) {
+	j := skipGuardLineConts(cmd, i+1, ctx.allowCRLFCont)
 	if j >= len(cmd) || cmd[j] != '(' {
 		return 0, false, false, false
 	}
-	end, innerEnd, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1)
+	end, innerEnd, isArith, u := scanArithParenAtomMode(cmd, j+1, ctx.depth+1, ctx.allowCRLFCont)
 	if !isArith {
 		return 0, false, false, false
 	}
-	innerExp, innerU := scanArithExpansions(cmd[j+1:innerEnd], depth+1, subs)
+	innerExp, innerU := scanArithExpansions(cmd[j+1:innerEnd], ctx.depth+1, ctx.subs)
 	return end, innerExp, u || innerU, true
 }
 
-func finishBangOpenParen(cmd string, i, end, depth int, u bool, subs *[]string) (int, byte, bool, bool, bool) {
-	innerExp, innerU := scanBangParenInnerExpansions(cmd, i+1, end, depth)
+func (ctx expandScanCtx) finishBangOpenParen(cmd string, i, end int, u bool) (int, byte, bool, bool, bool) {
+	innerExp, innerU := ctx.scanBangParenInnerExpansions(cmd, i+1, end)
 	if end < len(cmd) && cmd[end] == '#' {
-		lineEnd, tailExp := scanBangParenHashTail(cmd, end, depth, subs)
+		lineEnd, tailExp := ctx.scanBangParenHashTail(cmd, end)
 		return lineEnd, '\n', innerExp || tailExp, true, true
 	}
 	nextPrev := byte(1)
@@ -319,7 +394,7 @@ func finishBangOpenParen(cmd string, i, end, depth int, u bool, subs *[]string) 
 	return end, nextPrev, innerExp, u || innerU, true
 }
 
-func scanBangParenInnerExpansions(cmd string, start, end, depth int) (bool, bool) {
+func (ctx expandScanCtx) scanBangParenInnerExpansions(cmd string, start, end int) (bool, bool) {
 	bodyEnd := end
 	if bodyEnd > start && cmd[bodyEnd-1] == ')' {
 		bodyEnd--
@@ -327,25 +402,25 @@ func scanBangParenInnerExpansions(cmd string, start, end, depth int) (bool, bool
 	if bodyEnd <= start {
 		return false, false
 	}
-	innerExp, _, innerU := scanShellExpansionsDepth(cmd[start:bodyEnd], depth+1)
+	innerExp, _, innerU := scanShellExpansionsMode(cmd[start:bodyEnd], ctx.depth+1, ctx.allowCRLFCont)
 	return innerExp, innerU
 }
 
-func scanBangParenHashTail(cmd string, start, depth int, subs *[]string) (int, bool) {
+func (ctx expandScanCtx) scanBangParenHashTail(cmd string, start int) (int, bool) {
 	lineEnd := readledger.SkipLineComment(cmd, start) + 1
 	tail := strings.TrimSpace(cmd[start+1 : lineEnd])
 	if tail == "" {
 		return lineEnd, false
 	}
-	tailExp, _, _ := scanShellExpansionsDepth(tail, depth+1)
-	if subs != nil {
-		*subs = append(*subs, tail)
+	tailExp, _, _ := scanShellExpansionsMode(tail, ctx.depth+1, ctx.allowCRLFCont)
+	if ctx.subs != nil {
+		*ctx.subs = append(*ctx.subs, tail)
 	}
 	return lineEnd, tailExp
 }
 
-func scanExtglobExpansions(cmd string, start, depth int, subs *[]string) (int, bool, bool) {
-	end, u := scanBalancedParenAtomDepth(cmd, start, depth+1)
+func (ctx expandScanCtx) scanExtglobExpansions(cmd string, start int) (int, bool, bool) {
+	end, u := scanBalancedParenAtomMode(cmd, start, ctx.depth+1, ctx.allowCRLFCont)
 	bodyEnd := end
 	if bodyEnd > start && cmd[bodyEnd-1] == ')' {
 		bodyEnd--
@@ -353,9 +428,9 @@ func scanExtglobExpansions(cmd string, start, depth int, subs *[]string) (int, b
 	if bodyEnd <= start {
 		return end, false, u
 	}
-	innerExp, innerSubs, innerU := scanShellExpansionsDepth(cmd[start:bodyEnd], depth+1)
-	if subs != nil {
-		*subs = append(*subs, innerSubs...)
+	innerExp, innerSubs, innerU := scanShellExpansionsMode(cmd[start:bodyEnd], ctx.depth+1, ctx.allowCRLFCont)
+	if ctx.subs != nil {
+		*ctx.subs = append(*ctx.subs, innerSubs...)
 	}
 	return end, innerExp, u || innerU
 }

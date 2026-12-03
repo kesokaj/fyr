@@ -19,6 +19,8 @@ var sudoBoolLongFlags = []string{
 	"--version", "--help", "--askpass", "--no-update",
 }
 
+var sudoAllLongFlags = slices.Concat(sudoValLongFlags, sudoBoolLongFlags)
+
 var xargsValLongFlags = []string{
 	"--max-args", "--max-procs", "--delimiter", "--max-chars",
 	"--arg-file", "--process-slot-var",
@@ -32,6 +34,8 @@ var xargsBoolLongFlags = []string{
 	"--null", "--exit", "--interactive", "--no-run-if-empty",
 	"--open-tty", "--verbose", "--show-limits", "--help", "--version",
 }
+
+var xargsAllLongFlags = slices.Concat(xargsValLongFlags, xargsOptValLongFlags, xargsBoolLongFlags)
 
 func unwrapSudoCommandDetailed(args []string, argsExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {
 	shellMode := false
@@ -66,19 +70,26 @@ func stepSudoFlag(args []string, argsExp []tokenExpandInfo, i int, a string, aEx
 }
 
 func stepSudoLongFlag(args []string, argsExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo) (int, bool, bool) {
-	if slices.Contains(sudoValLongFlags, a) {
+	canon, _, hasEq, ok := matchGNULongOpt(a, sudoAllLongFlags)
+	if !ok {
+		return i, false, IsRelaySession()
+	}
+	if slices.Contains(sudoValLongFlags, canon) {
+		if hasEq {
+			return i, false, relayHasEqFlagExp(a, aExp)
+		}
 		if i+1 >= len(args) || relayHasValFlagExp(aExp, expandAt(argsExp, i+1)) {
 			return i, false, true
 		}
 		return i + 1, false, false
 	}
-	if hasLongValEqPrefix(a, sudoValLongFlags) || strings.HasPrefix(a, "--preserve-env=") {
-		return i, false, relayHasEqFlagExp(a, aExp)
+	if hasEq {
+		if canon == "--preserve-env" {
+			return i, false, relayHasEqFlagExp(a, aExp)
+		}
+		return i, false, IsRelaySession()
 	}
-	if slices.Contains(sudoBoolLongFlags, a) {
-		return i, a == "--shell" || a == "--login", relayHasAnyExp(aExp)
-	}
-	return i, false, IsRelaySession()
+	return i, canon == "--shell" || canon == "--login", relayHasAnyExp(aExp)
 }
 
 func stepSudoShortCluster(args []string, argsExp []tokenExpandInfo, i int, cl string, aExp tokenExpandInfo) (int, bool, bool) {
@@ -149,41 +160,34 @@ func stepXargsFlag(rest []string, restExp []tokenExpandInfo, i int, a string, aE
 }
 
 func stepXargsLongFlag(rest []string, restExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo) (int, string, bool) {
-	if slices.Contains(xargsValLongFlags, a) {
-		if i+1 >= len(rest) {
-			return i, "", true
+	canon, val, hasEq, ok := matchGNULongOpt(a, xargsAllLongFlags)
+	if !ok {
+		return i, "", IsRelaySession()
+	}
+	if slices.Contains(xargsValLongFlags, canon) {
+		return stepXargsLongVal(rest, restExp, i, a, aExp, hasEq)
+	}
+	if slices.Contains(xargsOptValLongFlags, canon) {
+		bad := relayHasAnyExp(aExp)
+		if hasEq && canon != "--replace" {
+			bad = relayHasEqFlagExp(a, aExp)
 		}
-		if IsRelaySession() && (aExp.hasAny() || expandAt(restExp, i+1).hasUnquoted) {
-			return i, "", true
-		}
-		return i + 1, "", false
+		return i, xargsReplaceStr(canon, val), bad
 	}
-	if hasLongValEqPrefix(a, xargsValLongFlags) {
-		if IsRelaySession() && (hasExpandBeforeByte(a, aExp.firstExp, 0) || aExp.hasUnquoted) {
-			return i, "", true
-		}
-		return i, "", false
+	if hasEq {
+		return i, "", IsRelaySession()
 	}
-	if repl, matched, unparsed := matchXargsOptValLong(a, aExp); matched {
-		return i, repl, unparsed
-	}
-	if slices.Contains(xargsBoolLongFlags, a) {
-		return i, "", IsRelaySession() && aExp.hasAny()
-	}
-	return i, "", IsRelaySession()
+	return i, "", relayHasAnyExp(aExp)
 }
 
-func matchXargsOptValLong(a string, aExp tokenExpandInfo) (string, bool, bool) {
-	for _, f := range xargsOptValLongFlags {
-		if a == f {
-			return xargsReplaceStr(f, ""), true, relayHasAnyExp(aExp)
-		}
-		if val, ok := strings.CutPrefix(a, f+"="); ok {
-			bad := relayHasEqFlagExp(a, aExp) || (f == "--replace" && relayHasAnyExp(aExp))
-			return xargsReplaceStr(f, val), true, bad
-		}
+func stepXargsLongVal(rest []string, restExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo, hasEq bool) (int, string, bool) {
+	if hasEq {
+		return i, "", relayHasEqFlagExp(a, aExp)
 	}
-	return "", false, false
+	if i+1 >= len(rest) || relayHasValFlagExp(aExp, expandAt(restExp, i+1)) {
+		return i, "", true
+	}
+	return i + 1, "", false
 }
 
 func xargsReplaceStr(flag, val string) string {

@@ -6,36 +6,40 @@ import "github.com/kesokaj/fyr/internal/readledger"
 // If the construct is a valid $((...)) arithmetic expansion closing with "))",
 // bit-shift "<<" tokens inside it are not misclassified as heredocs.
 func scanDollarParenAtom(cmd string, pos int) (int, bool) {
-	return scanDollarParenAtomDepth(cmd, pos, 0)
+	return scanDollarParenAtomMode(cmd, pos, 0, true)
 }
 
 func scanDollarParenAtomDepth(cmd string, pos, depth int) (int, bool) {
+	return scanDollarParenAtomMode(cmd, pos, depth, true)
+}
+
+func scanDollarParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (int, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), true
 	}
-	if j := readledger.SkipLineContinuations(cmd, pos); j < len(cmd) && cmd[j] == '(' {
-		if end, _, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1); isArith {
+	if j := skipGuardLineConts(cmd, pos, allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
+		if end, _, isArith, u := scanArithParenAtomMode(cmd, j+1, depth+1, allowCRLFCont); isArith {
 			return end, u
 		}
 	}
-	return scanBalancedParenAtomDepth(cmd, pos, depth+1)
+	return scanBalancedParenAtomMode(cmd, pos, depth+1, allowCRLFCont)
 }
 
 // scanArithParenAtom attempts to scan an arithmetic ((...)) or $((...)) body
 // starting immediately after the second "(". It returns isArith=true only when
 // the balanced body closes with a matching "))" pair.
 func scanArithParenAtom(cmd string, start int) (int, int, bool, bool) {
-	return scanArithParenAtomDepth(cmd, start, 0)
+	return scanArithParenAtomMode(cmd, start, 0, true)
 }
 
-func scanArithParenAtomDepth(cmd string, start, depth int) (int, int, bool, bool) {
+func scanArithParenAtomMode(cmd string, start, depth int, allowCRLFCont bool) (int, int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), start, false, true
 	}
-	sc := parenScanner{frames: []parenFrameKind{parenFrameArith}, nestDepth: depth}
+	sc := parenScanner{frames: []parenFrameKind{parenFrameArith}, nestDepth: depth, allowCRLFCont: allowCRLFCont}
 	for i := start; i < len(cmd); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q, sc.nestDepth+1)
+			next, nextQ, u := advanceShellQuoteWithSubMode(cmd, i, sc.q, sc.nestDepth+1, allowCRLFCont)
 			sc.unparsed = sc.unparsed || u
 			i, sc.q = next, nextQ
 			if sc.q == 0 {
@@ -49,7 +53,7 @@ func scanArithParenAtomDepth(cmd string, start, depth int) (int, int, bool, bool
 			continue
 		}
 		closeIdx := next - 1
-		if k := readledger.SkipLineContinuations(cmd, closeIdx+1); k < len(cmd) && cmd[k] == ')' {
+		if k := skipGuardLineConts(cmd, closeIdx+1, allowCRLFCont); k < len(cmd) && cmd[k] == ')' {
 			return k + 1, closeIdx, true, sc.unparsed || len(sc.heredocs) > 0
 		}
 		return 0, 0, false, false
@@ -61,16 +65,20 @@ func scanArithParenAtomDepth(cmd string, start, depth int) (int, int, bool, bool
 // Arithmetic $((...)) extracts nested command/brace/backtick expansions without
 // enqueueing the raw arithmetic expression itself as a subshell command.
 func captureGuardDollarParen(cmd string, start, depth int, subs *[]string) (int, bool, bool) {
+	return captureGuardDollarParenMode(cmd, start, depth, true, subs)
+}
+
+func captureGuardDollarParenMode(cmd string, start, depth int, allowCRLFCont bool, subs *[]string) (int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), false, true
 	}
-	if j := readledger.SkipLineContinuations(cmd, start); j < len(cmd) && cmd[j] == '(' {
-		if end, innerEnd, isArith, u := scanArithParenAtomDepth(cmd, j+1, depth+1); isArith {
+	if j := skipGuardLineConts(cmd, start, allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
+		if end, innerEnd, isArith, u := scanArithParenAtomMode(cmd, j+1, depth+1, allowCRLFCont); isArith {
 			_, innerU := scanArithExpansions(cmd[j+1:innerEnd], depth+1, subs)
 			return end, true, u || innerU
 		}
 	}
-	end, u := captureGuardParenSub(cmd, start, depth+1, subs)
+	end, u := captureGuardParenSubMode(cmd, start, depth+1, allowCRLFCont, subs)
 	return end, true, u
 }
 
@@ -129,26 +137,36 @@ func stepArithExpansionDollar(body string, i, depth int, subs *[]string) (int, b
 }
 
 func advanceShellQuoteWithSub(s string, i int, q byte, depth int) (int, byte, bool) {
+	return advanceShellQuoteWithSubMode(s, i, q, depth, true)
+}
+
+func advanceShellQuoteWithSubMode(s string, i int, q byte, depth int, allowCRLFCont bool) (int, byte, bool) {
 	if q == '$' {
 		return advanceAnsiCQuote(s, i)
 	}
 	if q == '"' {
-		if next, u, ok := advanceDoubleQuoteSub(s, i, depth); ok {
+		if next, u, ok := advanceDoubleQuoteSubMode(s, i, depth, allowCRLFCont); ok {
 			return next, q, u
+		}
+		if s[i] == '\\' {
+			if next, ok := skipGuardLineCont(s, i, allowCRLFCont); ok {
+				return next, q, false
+			}
+			return min(i+1, len(s)-1), q, false
 		}
 	}
 	next, nextQ := readledger.AdvanceShellQuote(s, i, q)
 	return next, nextQ, false
 }
 
-func advanceDoubleQuoteSub(s string, i, depth int) (int, bool, bool) {
+func advanceDoubleQuoteSubMode(s string, i, depth int, allowCRLFCont bool) (int, bool, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(s) - 1, true, true
 	}
 	if s[i] == '$' {
-		j := readledger.SkipLineContinuations(s, i+1)
+		j := skipGuardLineConts(s, i+1, allowCRLFCont)
 		if j < len(s) && s[j] == '(' {
-			end, u := scanDollarParenAtomDepth(s, j+1, depth+1)
+			end, u := scanDollarParenAtomMode(s, j+1, depth+1, allowCRLFCont)
 			return end - 1, u, true
 		}
 		if j < len(s) && s[j] == '{' {
@@ -157,7 +175,7 @@ func advanceDoubleQuoteSub(s string, i, depth int) (int, bool, bool) {
 		}
 	}
 	if s[i] == '`' {
-		end, u := scanBacktickAtomChecked(s, i+1)
+		end, u := scanBacktickAtomCheckedMode(s, i+1, allowCRLFCont)
 		return end - 1, u, true
 	}
 	return i, false, false

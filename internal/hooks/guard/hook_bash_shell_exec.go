@@ -11,6 +11,15 @@ var posixShellBoolLongFlags = []string{
 	"--protected", "--restricted", "--verbose", "--version", "--wordexp",
 }
 
+var knownAttachedShellOpts = []string{
+	"allexport", "braceexpand", "dotglob", "emacs", "errexit", "errtrace",
+	"extglob", "failglob", "functrace", "globstar", "hashall", "histexpand",
+	"history", "ignoreeof", "interactive-comments", "keyword", "monitor",
+	"nocaseglob", "noclobber", "noexec", "noglob", "nolog", "notify",
+	"nounset", "nullglob", "onecmd", "physical", "pipefail", "posix",
+	"privileged", "verbose", "vi", "xtrace",
+}
+
 func extractNestedShellCommandsDetailed(cmd string, rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
 	if cmd == "eval" {
 		nested, ok, u := extractEvalNestedCommand(rest, restExp)
@@ -22,7 +31,7 @@ func extractNestedShellCommandsDetailed(cmd string, rest []string, restExp []tok
 	if !slices.Contains([]string{"sh", "bash", "zsh", "dash", "ksh"}, cmd) {
 		return nil, false, false
 	}
-	return extractPosixShellDashCWithStdinOpts(rest, restExp, prevSep, hasStdinRedir, stripRedirs)
+	return extractPosixShellDashCForShell(cmd, rest, restExp, prevSep, hasStdinRedir, stripRedirs)
 }
 
 func extractEvalNestedCommand(rest []string, restExp []tokenExpandInfo) (string, bool, bool) {
@@ -46,57 +55,143 @@ func extractEvalNestedCommand(rest []string, restExp []tokenExpandInfo) (string,
 	return strings.Join(payload, " "), true, false
 }
 
-func extractPosixShellDashCWithStdinOpts(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
-	c1, ok1, sawClusterO, u1 := extractPosixShellOneDialect(rest, restExp, prevSep, hasStdinRedir, stripRedirs, false)
-	if !sawClusterO {
-		if !ok1 {
-			return nil, false, u1
-		}
-		return []string{c1}, true, u1
-	}
-	c2, ok2, _, u2 := extractPosixShellOneDialect(rest, restExp, prevSep, hasStdinRedir, stripRedirs, true)
-	var cmds []string
-	if ok1 {
-		cmds = append(cmds, c1)
-	}
-	if ok2 && (!ok1 || c2 != c1) {
-		cmds = append(cmds, c2)
-	}
-	return cmds, len(cmds) > 0, u1 || u2
+type posixShellDialectResult struct {
+	cmd         string
+	ok          bool
+	sawClusterO bool
+	unparsed    bool
+	hardFail    bool
 }
 
-func extractPosixShellOneDialect(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs, attachedO bool) (string, bool, bool, bool) {
+type posixOptStep struct {
+	next     int
+	hasC     bool
+	hasS     bool
+	clusterO bool
+	ok       bool
+	hardFail bool
+}
+
+func extractPosixShellDashCWithStdinOpts(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
+	return extractPosixShellDashCForShell("sh", rest, restExp, prevSep, hasStdinRedir, stripRedirs)
+}
+
+func extractPosixShellDashCForShell(shell string, rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs bool) ([]string, bool, bool) {
+	r1 := extractPosixShellOneDialect(rest, restExp, prevSep, hasStdinRedir, stripRedirs, false)
+	if !r1.sawClusterO {
+		if !r1.ok {
+			return nil, false, r1.unparsed
+		}
+		return []string{r1.cmd}, true, r1.unparsed
+	}
+	r2 := extractPosixShellOneDialect(rest, restExp, prevSep, hasStdinRedir, stripRedirs, true)
+	var cmds []string
+	if r1.ok {
+		cmds = append(cmds, r1.cmd)
+	}
+	if r2.ok && (!r1.ok || r2.cmd != r1.cmd) {
+		cmds = append(cmds, r2.cmd)
+	}
+	unparsed := r1.unparsed || r2.unparsed
+	if r1.unparsed && !r1.hardFail && !r2.unparsed && r2.ok && canTrustAttachedShellO(shell, rest, stripRedirs) {
+		unparsed = false
+	}
+	return cmds, len(cmds) > 0, unparsed
+}
+
+func canTrustAttachedShellO(shell string, rest []string, stripRedirs bool) bool {
+	if shell != "bash" {
+		return true
+	}
+	return allAttachedKnownShellOpts(rest, stripRedirs)
+}
+
+func allAttachedKnownShellOpts(rest []string, stripRedirs bool) bool {
+	for i := 0; i < len(rest); i++ {
+		next, done, ok := stepAttachedKnownShellOpt(rest[i], i, stripRedirs)
+		if !ok {
+			return false
+		}
+		if done {
+			return true
+		}
+		i = next
+	}
+	return true
+}
+
+func stepAttachedKnownShellOpt(a string, i int, stripRedirs bool) (int, bool, bool) {
+	if stripRedirs {
+		if isRedir, _, needNext, _ := parseRedirectToken(a); isRedir {
+			if needNext {
+				return i + 1, false, true
+			}
+			return i, false, true
+		}
+	}
+	if _, isPos := posixShellPositionalStart(a, i); isPos {
+		return i, true, true
+	}
+	if strings.HasPrefix(a, "--") {
+		if a == "--rcfile" || a == "--init-file" {
+			return i + 1, false, true
+		}
+		return i, false, true
+	}
+	skip, ok := checkAttachedShellOptToken(a)
+	return i + skip, false, ok
+}
+
+func checkAttachedShellOptToken(a string) (int, bool) {
+	for j := 1; j < len(a); j++ {
+		if a[j] != 'o' && a[j] != 'O' {
+			continue
+		}
+		tail := a[j+1:]
+		if tail == "" {
+			return 1, true
+		}
+		if strings.TrimLeft(tail, "oO") == "" {
+			return 1 + len(tail), true
+		}
+		return 0, slices.Contains(knownAttachedShellOpts, tail)
+	}
+	return 0, true
+}
+
+func extractPosixShellOneDialect(rest []string, restExp []tokenExpandInfo, prevSep string, hasStdinRedir, stripRedirs, attachedO bool) posixShellDialectResult {
 	seenC, sawS, sawClusterO := false, false, false
 	for i := 0; i < len(rest); i++ {
 		nextIdx, skipped, unparsed := trySkipPosixShellRedirect(rest, i, &hasStdinRedir, stripRedirs)
 		if unparsed {
-			return "", false, sawClusterO, true
+			return posixShellDialectResult{sawClusterO: sawClusterO, unparsed: true, hardFail: true}
 		}
 		if skipped {
 			i = nextIdx
 			continue
 		}
 		if posIdx, isPos := posixShellPositionalStart(rest[i], i); isPos {
-			cmd, ok, u := finishPosixShellAt(rest, restExp, i, posIdx, prevSep, seenC, sawS, hasStdinRedir, stripRedirs)
-			return cmd, ok, sawClusterO, u
+			cmd, ok, u, hard := finishPosixShellAt(rest, restExp, i, posIdx, prevSep, seenC, sawS, hasStdinRedir, stripRedirs, sawClusterO)
+			return posixShellDialectResult{cmd: cmd, ok: ok, sawClusterO: sawClusterO, unparsed: u, hardFail: hard}
 		}
-		next, hasC, hasS, clusterO, ok := stepPosixShellOption(rest, restExp, i, attachedO)
-		sawClusterO = sawClusterO || clusterO
-		if !ok {
-			return "", false, sawClusterO, true
+		st := stepPosixShellOption(rest, restExp, i, attachedO)
+		sawClusterO = sawClusterO || st.clusterO
+		if !st.ok {
+			return posixShellDialectResult{sawClusterO: sawClusterO, unparsed: true, hardFail: st.hardFail}
 		}
-		seenC, sawS, i = seenC || hasC, sawS || hasS, next
+		seenC, sawS, i = seenC || st.hasC, sawS || st.hasS, st.next
 	}
-	return "", false, sawClusterO, !seenC && hasStdinShellSource(nil, prevSep, sawS, hasStdinRedir, stripRedirs)
+	stdinU := !seenC && hasStdinShellSource(nil, prevSep, sawS, hasStdinRedir, stripRedirs)
+	return posixShellDialectResult{sawClusterO: sawClusterO, unparsed: stdinU, hardFail: stdinU && !sawClusterO}
 }
 
-func finishPosixShellAt(rest []string, restExp []tokenExpandInfo, i, posIdx int, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
+func finishPosixShellAt(rest []string, restExp []tokenExpandInfo, i, posIdx int, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs, sawClusterO bool) (string, bool, bool, bool) {
 	if (rest[i] == "--" || rest[i] == "-") && relayHasAnyExp(expandAt(restExp, i)) {
-		return "", false, true
+		return "", false, true, true
 	}
 	rem := rest[posIdx:]
 	remExp := tailExpand(restExp, len(rest), len(rem))
-	return finishPosixShellPositional(rem, remExp, prevSep, seenC, sawS, hasStdinRedir, stripRedirs)
+	return finishPosixShellPositional(rem, remExp, prevSep, seenC, sawS, hasStdinRedir, stripRedirs, sawClusterO)
 }
 
 func trySkipPosixShellRedirect(toks []string, i int, hasStdinRedir *bool, stripRedirs bool) (int, bool, bool) {
@@ -128,24 +223,25 @@ func posixShellPositionalStart(a string, i int) (int, bool) {
 	return i, false
 }
 
-func finishPosixShellPositional(rem []string, remExp []tokenExpandInfo, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs bool) (string, bool, bool) {
+func finishPosixShellPositional(rem []string, remExp []tokenExpandInfo, prevSep string, seenC, sawS, hasStdinRedir, stripRedirs, sawClusterO bool) (string, bool, bool, bool) {
 	clean := rem
 	if stripRedirs {
 		var unparsed bool
 		if clean, hasStdinRedir, unparsed = stripPosixShellRedirects(rem, hasStdinRedir); unparsed {
-			return "", false, true
+			return "", false, true, true
 		}
 	}
 	if seenC {
 		if len(clean) > 0 {
 			if IsRelaySession() && !stripRedirs && expandAt(remExp, 0).hasAny() {
-				return "", false, true
+				return "", false, true, true
 			}
-			return clean[0], clean[0] != "", false
+			return clean[0], clean[0] != "", false, false
 		}
-		return "", false, false
+		return "", false, false, false
 	}
-	return "", false, hasStdinShellSource(clean, prevSep, sawS, hasStdinRedir, stripRedirs)
+	stdinU := hasStdinShellSource(clean, prevSep, sawS, hasStdinRedir, stripRedirs)
+	return "", false, stdinU, stdinU && !sawClusterO
 }
 
 func stripPosixShellRedirects(rem []string, hasStdinRedir bool) ([]string, bool, bool) {
@@ -164,20 +260,24 @@ func stripPosixShellRedirects(rem []string, hasStdinRedir bool) ([]string, bool,
 	return clean, hasStdinRedir, false
 }
 
-func stepPosixShellOption(rest []string, restExp []tokenExpandInfo, i int, attachedO bool) (int, bool, bool, bool, bool) {
+func stepPosixShellOption(rest []string, restExp []tokenExpandInfo, i int, attachedO bool) posixOptStep {
 	a, aExp := rest[i], expandAt(restExp, i)
 	if strings.HasPrefix(a, "--") {
 		next, ok := stepPosixShellLongOption(rest, restExp, i, a, aExp)
-		return next, false, false, false, ok
+		return posixOptStep{next: next, ok: ok, hardFail: !ok}
 	}
 	if relayHasAnyExp(aExp) {
-		return i, false, false, false, false
+		return posixOptStep{next: i, hardFail: true}
 	}
 	hasC, hasS, skipArgs, clusterO := scanPosixShellFlagCluster(a, attachedO)
-	if i+skipArgs >= len(rest) || hasUnquotedArgInRange(restExp, i+1, i+skipArgs) {
-		return i, hasC, hasS, clusterO, false
+	end := min(i+skipArgs, len(rest)-1)
+	if hasUnquotedArgInRange(restExp, i+1, end) {
+		return posixOptStep{next: i, hasC: hasC, hasS: hasS, clusterO: clusterO, hardFail: true}
 	}
-	return i + skipArgs, hasC, hasS, clusterO, true
+	if i+skipArgs >= len(rest) {
+		return posixOptStep{next: i, hasC: hasC, hasS: hasS, clusterO: clusterO, hardFail: !clusterO}
+	}
+	return posixOptStep{next: i + skipArgs, hasC: hasC, hasS: hasS, clusterO: clusterO, ok: true}
 }
 
 func stepPosixShellLongOption(rest []string, restExp []tokenExpandInfo, i int, a string, aExp tokenExpandInfo) (int, bool) {

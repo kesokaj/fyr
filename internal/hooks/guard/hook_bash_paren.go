@@ -23,14 +23,15 @@ const (
 )
 
 type parenScanner struct {
-	frames      []parenFrameKind
-	nestDepth   int
-	q           byte
-	prevLogical byte
-	cmdPos      bool
-	cases       []caseFrame
-	heredocs    []readledger.HeredocDelim
-	unparsed    bool
+	frames        []parenFrameKind
+	nestDepth     int
+	allowCRLFCont bool
+	q             byte
+	prevLogical   byte
+	cmdPos        bool
+	cases         []caseFrame
+	heredocs      []readledger.HeredocDelim
+	unparsed      bool
 }
 
 func (sc *parenScanner) depth() int {
@@ -46,17 +47,17 @@ func (sc *parenScanner) inArith() bool {
 }
 
 func scanBalancedParenAtom(cmd string, pos int) (int, bool) {
-	return scanBalancedParenAtomDepth(cmd, pos, 0)
+	return scanBalancedParenAtomMode(cmd, pos, 0, true)
 }
 
-func scanBalancedParenAtomDepth(cmd string, pos, depth int) (int, bool) {
+func scanBalancedParenAtomMode(cmd string, pos, depth int, allowCRLFCont bool) (int, bool) {
 	if depth >= maxGuardBraceDepth {
 		return len(cmd), true
 	}
-	sc := parenScanner{frames: []parenFrameKind{parenFrameSubshell}, nestDepth: depth, cmdPos: true}
+	sc := parenScanner{frames: []parenFrameKind{parenFrameSubshell}, nestDepth: depth, allowCRLFCont: allowCRLFCont, cmdPos: true}
 	for i := pos; i < len(cmd); i++ {
 		if sc.q != 0 {
-			next, nextQ, u := advanceShellQuoteWithSub(cmd, i, sc.q, sc.nestDepth+1)
+			next, nextQ, u := advanceShellQuoteWithSubMode(cmd, i, sc.q, sc.nestDepth+1, sc.allowCRLFCont)
 			sc.unparsed = sc.unparsed || u
 			i, sc.q = next, nextQ
 			if sc.q == 0 {
@@ -110,7 +111,7 @@ func (sc *parenScanner) stepUnquoted(cmd string, i int) (int, bool) {
 	case '`':
 		sc.prevLogical = 1
 		sc.markWordSeen()
-		end, u := scanBacktickAtomChecked(cmd, i+1)
+		end, u := scanBacktickAtomCheckedMode(cmd, i+1, sc.allowCRLFCont)
 		sc.unparsed = sc.unparsed || u
 		return end - 1, false
 	case '\'', '"':
@@ -133,7 +134,7 @@ func (sc *parenScanner) stepUnquoted(cmd string, i int) (int, bool) {
 }
 
 func (sc *parenScanner) stepBackslash(cmd string, i int) int {
-	if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+	if next, ok := skipGuardLineCont(cmd, i, sc.allowCRLFCont); ok {
 		return next
 	}
 	sc.prevLogical = 1
@@ -199,8 +200,8 @@ func (sc *parenScanner) stepOpenParen(cmd string, i int) int {
 		top.patStarted, sc.prevLogical = true, '('
 		return i
 	}
-	if j := readledger.SkipLineContinuations(cmd, i+1); j < len(cmd) && cmd[j] == '(' {
-		if end, _, isArith, u := scanArithParenAtomDepth(cmd, j+1, sc.nestDepth+1); isArith {
+	if j := skipGuardLineConts(cmd, i+1, sc.allowCRLFCont); j < len(cmd) && cmd[j] == '(' {
+		if end, _, isArith, u := scanArithParenAtomMode(cmd, j+1, sc.nestDepth+1, sc.allowCRLFCont); isArith {
 			sc.unparsed = sc.unparsed || u
 			sc.cmdPos, sc.prevLogical = false, ')'
 			sc.markWordSeen()
@@ -243,7 +244,7 @@ func isParenWordBoundary(prev byte) bool {
 }
 
 func (sc *parenScanner) stepSigil(cmd string, i int) int {
-	c, j := cmd[i], readledger.SkipLineContinuations(cmd, i+1)
+	c, j := cmd[i], skipGuardLineConts(cmd, i+1, sc.allowCRLFCont)
 	if c == '$' && j < len(cmd) && cmd[j] == '\'' {
 		sc.q, sc.prevLogical = '$', 1
 		sc.markWordSeen()
@@ -266,7 +267,7 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 	if j < len(cmd) && cmd[j] == '(' {
 		sc.markWordSeen()
 		if c == '$' {
-			end, u := scanDollarParenAtomDepth(cmd, j+1, sc.nestDepth+1)
+			end, u := scanDollarParenAtomMode(cmd, j+1, sc.nestDepth+1, sc.allowCRLFCont)
 			sc.unparsed = sc.unparsed || u
 			sc.cmdPos, sc.prevLogical = false, 1
 			return end - 1
@@ -281,12 +282,12 @@ func (sc *parenScanner) stepSigil(cmd string, i int) int {
 }
 
 func (sc *parenScanner) stepHeredoc(cmd string, j int) int {
-	if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '<' {
+	if k := skipGuardLineConts(cmd, j+1, sc.allowCRLFCont); k < len(cmd) && cmd[k] == '<' {
 		sc.prevLogical = '<'
 		sc.markWordSeen()
 		return k
 	}
-	hd, next, ok := readledger.ParseHeredocDelimDetailed(cmd, j+1)
+	hd, next, ok := parseGuardHeredocDelim(cmd, j+1, sc.allowCRLFCont)
 	if !ok {
 		sc.unparsed = true
 		sc.prevLogical = '<'
@@ -300,11 +301,11 @@ func (sc *parenScanner) stepHeredoc(cmd string, j int) int {
 }
 
 func (sc *parenScanner) stepSemicolon(cmd string, i int) int {
-	j, top := readledger.SkipLineContinuations(cmd, i+1), sc.topCase()
+	j, top := skipGuardLineConts(cmd, i+1, sc.allowCRLFCont), sc.topCase()
 	if top != nil && sc.depth() == top.baseDepth && top.state == 3 && j < len(cmd) && (cmd[j] == ';' || cmd[j] == '&') {
 		end := j
 		if cmd[j] == ';' {
-			if k := readledger.SkipLineContinuations(cmd, j+1); k < len(cmd) && cmd[k] == '&' {
+			if k := skipGuardLineConts(cmd, j+1, sc.allowCRLFCont); k < len(cmd) && cmd[k] == '&' {
 				end = k
 			}
 		}
@@ -349,7 +350,7 @@ func (sc *parenScanner) stepWord(cmd string, start int) int {
 	i := start
 	for i < len(cmd) {
 		if cmd[i] == '\\' {
-			if next, ok := readledger.SkipLineContinuation(cmd, i); ok {
+			if next, ok := skipGuardLineCont(cmd, i, sc.allowCRLFCont); ok {
 				i = next + 1
 				continue
 			}

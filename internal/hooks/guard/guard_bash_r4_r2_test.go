@@ -367,3 +367,194 @@ func TestBashGuardR4Round2RelayExpansionsWrappersSudoXargsAndCRLF(t *testing.T) 
 		})
 	})
 }
+
+func TestBashGuardR4Round3BracketClassAndArrayAssign(t *testing.T) {
+	t.Run("case_bracket_posix_class_no_quote_desync", func(t *testing.T) {
+		t.Setenv("FYR_RELAY", "1")
+		assertGuardDeny(t, "relay bracket posix class", "[RELAY_GUARD]", []string{
+			`case x in [[:':]']] ) git push;; esac`,
+			`case x in [[:":]"]] ) git push;; esac`,
+			`case x in [[:':]']] ) git push; echo ']') echo ok;; esac`,
+			`case x in [[:":]"]] ) git push; echo "]") echo ok;; esac`,
+			`case x in [[='=']] ) git push;; esac`,
+			`case x in [[.'.']] ) git push;; esac`,
+			`case x in [[=a] ) git push; echo =] ;; esac`,
+			`case x in [[:]] ) git push;; esac`,
+			`case x in [[:ALPHA:]] ) git push;; esac`,
+			`case x in [[:\:]] ) git push;; esac`,
+			`case x in [[:$x:]] ) git push;; esac`,
+			`echo "$(case x in [[:':]']] ) echo 'x)' ; git push;; esac)"`,
+		})
+		assertGuardAllow(t, "relay bracket posix class safe", []string{
+			`case a in [[:alpha:]] ) git status;; esac`,
+			`case a in [[=a=]] ) git status;; esac`,
+			`case x in [[:':]']] ) git status;; esac`,
+			`case x in [[:":]"]] ) git status;; esac`,
+		})
+		t.Setenv("FYR_RELAY", "")
+		assertGuardDeny(t, "git-safety bracket posix class", "[GIT_SAFETY]", []string{
+			`case x in [[:':]']] ) git add .;; esac`,
+			`case x in [[:":]"]] ) git add .;; esac`,
+			`case x in [[='=']] ) git add .;; esac`,
+			`case x in [[=a] ) git add .; echo =] ;; esac`,
+		})
+		assertGuardDeny(t, "interactive bracket posix class", "[INTERACTIVE_STDIN]", []string{
+			`case x in [[:':]']] ) vim main.go;; esac`,
+			`case x in [[:":]"]] ) vim main.go;; esac`,
+		})
+	})
+
+	t.Run("indexed_array_assign_subscripts", func(t *testing.T) {
+		t.Setenv("FYR_RELAY", "1")
+		assertGuardDeny(t, "relay array assign", "[RELAY_GUARD]", []string{
+			`a['$(git push)']=1`,
+			`a[$'$(git push)']=1`,
+			`a[$'\x24(git push)']=1`,
+			`a["\$(git push)"]=1`,
+			`a['$(git push)']+=1`,
+			"a['`git push`']=1",
+			`a['${x:-$(git push)}']=1`,
+			`FOO=1 a['$(git push)']=1 true`,
+			`declare a['$(git push)']=1`,
+			`declare -a a['$(git push)']=1`,
+			`local a['$(git push)']=1`,
+			`a[0]=1 git push`,
+			`a[0]+=1 git push`,
+		})
+		assertGuardAllow(t, "relay array assign safe", []string{
+			`a[0]=1`,
+			`a[foo]=bar`,
+			`a[0]+=1`,
+			`a[0]=1 git status`,
+			`declare a[0]=1`,
+		})
+		t.Setenv("FYR_RELAY", "")
+		assertGuardDeny(t, "git-safety array assign", "[GIT_SAFETY]", []string{
+			`a['$(git add .)']=1`,
+			`a[$'$(git add .)']=1`,
+			`a['$(git add .)']+=1`,
+			`FOO=1 a['$(git add .)']=1 true`,
+			`declare a['$(git add .)']=1`,
+			`a[0]=1 git add .`,
+		})
+		assertGuardDeny(t, "interactive array assign", "[INTERACTIVE_STDIN]", []string{
+			`a['$(vim main.go)']+=1`,
+			`a[$'$(vim main.go)']=1`,
+		})
+		for _, cmd := range []string{
+			`a['$(git push)']=1`,
+			`a[$'$(git add .)']=1`,
+			`a['$(vim main.go)']+=1`,
+			`FOO=1 a['$(git push)']=1 true`,
+		} {
+			if !HasShellExpansionOutsideSingleQuotes(cmd) {
+				t.Errorf("HasShellExpansionOutsideSingleQuotes(%q) = false, want true", cmd)
+			}
+		}
+		for _, cmd := range []string{`a[0]=1`, `a[foo]=bar`} {
+			if HasShellExpansionOutsideSingleQuotes(cmd) {
+				t.Errorf("HasShellExpansionOutsideSingleQuotes(%q) = true, want false", cmd)
+			}
+		}
+	})
+}
+
+func TestBashGuardR4Round3HeredocLFSudoXargsAndAttachedO(t *testing.T) {
+	t.Run("heredoc_crlf_strict_posix_lf", func(t *testing.T) {
+		t.Setenv("FYR_RELAY", "1")
+		assertGuardDeny(t, "relay heredoc crlf", "[RELAY_GUARD]", []string{
+			"cat <<EOF\\\r\nEOF\r\ngit push\nEOFEOF\r\n",
+			"cat <<EOF\\\r\nEOF\r\necho \"$(git push)\"\nEOFEOF\r\n",
+			"cat <<'EOF'\\\r\nEOF\r\necho \"$(git push)\"\nEOFEOF\r\n",
+			"echo \"$(cat <<EOF\\\r\nEOF\r\n)\" ; git push ; echo \"(\nEOFEOF\r\n)\"",
+			"cat <<EOF\\\r\nEND\r\nEOFEND\r\n",
+		})
+		assertGuardAllow(t, "relay heredoc crlf safe", []string{
+			"cat <<EOF\\\r\nEOF\r\ngit status\nEOFEOF\r\n",
+			"cat <<EOF\na\\\r\ngit push\nEOF",
+			"git commit -m \"line1\\\r\nline2\"",
+		})
+		t.Setenv("FYR_RELAY", "")
+		assertGuardDeny(t, "git-safety heredoc crlf", "[GIT_SAFETY]", []string{
+			"cat <<EOF\\\r\nEOF\r\ngit add .\nEOFEOF\r\n",
+			"cat <<EOF\\\r\nEOF\r\necho \"$(git add .)\"\nEOFEOF\r\n",
+			"cat <<'EOF'\\\r\nEOF\r\necho \"$(git add .)\"\nEOFEOF\r\n",
+			"echo \"$(cat <<EOF\\\r\nEOF\r\n)\" ; git add . ; echo \"(\nEOFEOF\r\n)\"",
+		})
+		assertGuardDeny(t, "interactive heredoc crlf", "[INTERACTIVE_STDIN]", []string{
+			"cat <<EOF\\\r\nEOF\r\nvim main.go\nEOFEOF\r\n",
+		})
+		for _, subCmd := range []string{
+			"cat <<EOF\\\r\nEOF\r\n$(git push)\nEOFEOF\r\n",
+			"cat <<'EOF'\\\r\nEOF\r\n$(git push)\nEOFEOF\r\n",
+		} {
+			if !HasShellExpansionOutsideSingleQuotes(subCmd) {
+				t.Errorf("HasShellExpansionOutsideSingleQuotes(%q) = false, want true", subCmd)
+			}
+			if subs := ExtractSubshellCmds(subCmd); len(subs) == 0 || subs[0] != "git push" {
+				t.Errorf("ExtractSubshellCmds(%q) = %#v, want [git push]", subCmd, subs)
+			}
+		}
+	})
+
+	t.Run("sudo_xargs_gnu_long_abbrevs", func(t *testing.T) {
+		t.Setenv("FYR_RELAY", "")
+		assertGuardDeny(t, "git-safety sudo/xargs abbrevs", "[GIT_SAFETY]", []string{
+			`xargs --max-a 1 git add .`,
+			`xargs --proc SLOT git add .`,
+			`sudo -n --use root git add .`,
+			`sudo -n --she "git add ."`,
+		})
+		assertGuardDeny(t, "interactive sudo/xargs abbrevs", "[INTERACTIVE_STDIN]", []string{
+			`xargs --del '\n' vim main.go`,
+			`sudo --use -n git status`,
+			`sudo --clo -n git status`,
+		})
+		assertGuardAllow(t, "non-relay sudo/xargs abbrevs safe", []string{
+			`xargs --max-a 1 git status`,
+			`xargs --proc SLOT git status`,
+			`sudo -n --use root git status`,
+			`sudo -n --she "git status"`,
+			`sudo --non-i git status`,
+		})
+		t.Setenv("FYR_RELAY", "1")
+		assertGuardDeny(t, "relay sudo/xargs abbrevs", "[RELAY_GUARD]", []string{
+			`xargs --max-a 1 git push`,
+			`xargs --rep={} git {}`,
+			`sudo -n --use root git push`,
+			`sudo -n --she "git push"`,
+		})
+		assertGuardAllow(t, "relay sudo/xargs abbrevs safe", []string{
+			`xargs --max-a 1 git status`,
+			`xargs --proc SLOT git status`,
+			`sudo -n --use root git status`,
+			`sudo -n --she "git status"`,
+		})
+	})
+
+	t.Run("attached_o_option_with_extra_o_chars", func(t *testing.T) {
+		t.Setenv("FYR_RELAY", "1")
+		assertGuardAllow(t, "relay attached -o safe", []string{
+			`sh -onoclobber -c "git status"`,
+			`sh -onounset -c "git status"`,
+			`bash -onoclobber -c "git status"`,
+			`bash -Odotglob -c "git status"`,
+		})
+		assertGuardDeny(t, "relay attached -o unsafe", "[RELAY_GUARD]", []string{
+			`sh -onoclobber -c "git push"`,
+			`sh -onounset -c "git push"`,
+			`bash -oc errexit "git push"`,
+			`sh -oc errexit "git push"`,
+			`sh -oerrexit -c "git push"`,
+			`sh -onoclobber -c "$CMD"`,
+			`echo "git push" | bash -ooe -c "git status"`,
+		})
+		t.Setenv("FYR_RELAY", "")
+		assertGuardDeny(t, "git-safety attached -o", "[GIT_SAFETY]", []string{
+			`sh -onoclobber -c "git add ."`,
+		})
+		assertGuardDeny(t, "interactive attached -o", "[INTERACTIVE_STDIN]", []string{
+			`sh -onounset -c "vim main.go"`,
+		})
+	})
+}

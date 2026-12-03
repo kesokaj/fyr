@@ -103,10 +103,6 @@ func isIgnoredEnvExecFlag(kind, a string) bool {
 		return a == "-p"
 	case "exec":
 		return a == "-c" || a == "-l"
-	case "env":
-		envBool := []string{"-i", "-0", "-v", "--ignore-environment", "--null", "--debug", "--list-signal-handling"}
-		envPref := []string{"--unset=", "--chdir=", "--argv0=", "--block-signal", "--default-signal", "--ignore-signal"}
-		return slices.Contains(envBool, a) || hasAnyPrefix(a, envPref)
 	default:
 		return false
 	}
@@ -331,25 +327,29 @@ func scanGitShortCluster(cluster, shorts, valShorts, optShorts string) (bool, bo
 func hasNonInteractiveSudoFlag(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		switch {
-		case a == "--" || !strings.HasPrefix(a, "-") || a == "-":
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
 			return false
-		case a == "-n" || a == "--non-interactive":
+		}
+		hit, skipNext := matchNonInteractiveSudoArg(a)
+		if hit {
 			return true
-		case slices.Contains(sudoValLongFlags, a):
+		}
+		if skipNext {
 			i++
-		case strings.HasPrefix(a, "--"):
-		default:
-			hit, skipNext := scanGitShortCluster(a[1:], "n", "ughpCTDrtURac", "")
-			if hit {
-				return true
-			}
-			if skipNext {
-				i++
-			}
 		}
 	}
 	return false
+}
+
+func matchNonInteractiveSudoArg(a string) (bool, bool) {
+	if strings.HasPrefix(a, "--") {
+		canon, _, hasEq, ok := matchGNULongOpt(a, sudoAllLongFlags)
+		if !ok || hasEq {
+			return false, false
+		}
+		return canon == "--non-interactive", slices.Contains(sudoValLongFlags, canon)
+	}
+	return scanGitShortCluster(a[1:], "n", "ughpCTDrtURac", "")
 }
 
 func isReadOnlyGitTag(args []string) bool {
