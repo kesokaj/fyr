@@ -4,12 +4,16 @@ import "strings"
 
 // ScanUnquotedShellChars invokes onUnquoted for each unquoted, unescaped byte in s until it returns true.
 func ScanUnquotedShellChars(s string, onUnquoted func(i int, ch byte) bool) bool {
+	return scanUnquotedShellCharsMode(s, true, onUnquoted)
+}
+
+func scanUnquotedShellCharsMode(s string, allowCRLFCont bool, onUnquoted func(i int, ch byte) bool) bool {
 	for i, q := 0, byte(0); i < len(s); i++ {
 		if q != 0 {
-			i, q = AdvanceShellQuote(s, i, q)
+			i, q = advanceShellQuoteMode(s, i, q, 0, allowCRLFCont)
 			continue
 		}
-		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(s, i); skipped {
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuoteMode(s, i, allowCRLFCont); skipped {
 			i, q = next, nextQ
 			continue
 		}
@@ -20,12 +24,12 @@ func ScanUnquotedShellChars(s string, onUnquoted func(i int, ch byte) bool) bool
 	return false
 }
 
-func stepUnquotedShellEscapeOrQuote(s string, i int) (int, byte, bool) {
+func stepUnquotedShellEscapeOrQuoteMode(s string, i int, allowCRLFCont bool) (int, byte, bool) {
 	switch ch := s[i]; ch {
 	case '\\':
-		return stepReadLedgerBackslash(s, i), 0, true
+		return stepReadLedgerBackslashMode(s, i, allowCRLFCont), 0, true
 	case '$':
-		if j, ok := tryAnsiCQuoteStart(s, i); ok {
+		if j, ok := tryAnsiCQuoteStartMode(s, i, allowCRLFCont); ok {
 			return j, '$', true
 		}
 		return i, 0, false
@@ -36,8 +40,8 @@ func stepUnquotedShellEscapeOrQuote(s string, i int) (int, byte, bool) {
 	}
 }
 
-func stepReadLedgerBackslash(s string, i int) int {
-	if next, ok := SkipLineContinuation(s, i); ok {
+func stepReadLedgerBackslashMode(s string, i int, allowCRLFCont bool) int {
+	if next, ok := skipLineContMode(s, i, allowCRLFCont); ok {
 		return next
 	}
 	if i+1 < len(s) {
@@ -46,19 +50,19 @@ func stepReadLedgerBackslash(s string, i int) int {
 	return i
 }
 
-func tryAnsiCQuoteStart(s string, i int) (int, bool) {
-	if j := SkipLineContinuations(s, i+1); j < len(s) && s[j] == '\'' {
+func tryAnsiCQuoteStartMode(s string, i int, allowCRLFCont bool) (int, bool) {
+	if j := skipLineContsMode(s, i+1, allowCRLFCont); j < len(s) && s[j] == '\'' {
 		return j, true
 	}
 	return i, false
 }
 
-func hasUnquotedChar(s, chars string) bool {
-	return ScanUnquotedShellChars(s, func(_ int, ch byte) bool { return strings.IndexByte(chars, ch) >= 0 })
+func hasUnquotedCharMode(s, chars string, allowCRLFCont bool) bool {
+	return scanUnquotedShellCharsMode(s, allowCRLFCont, func(_ int, ch byte) bool { return strings.IndexByte(chars, ch) >= 0 })
 }
 
-func statementHasWriteRedirect(stmt string) bool {
-	return ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
+func statementHasWriteRedirectMode(stmt string, allowCRLFCont bool) bool {
+	return scanUnquotedShellCharsMode(stmt, allowCRLFCont, func(i int, ch byte) bool {
 		if ch != '>' {
 			return false
 		}
@@ -91,21 +95,21 @@ func isRedirectTargetBoundary(s string, pos int) bool {
 	}
 }
 
-func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
+func splitReadOnlyPipeStages(stmt string, allowCRLFCont bool) ([][]string, bool, bool, bool) {
 	hadStderrRedir := false
-	if hasUnquotedChar(stmt, "<>") {
-		cleaned, ok := stripBenignStderrRedirects(stmt)
+	if hasUnquotedCharMode(stmt, "<>", allowCRLFCont) {
+		cleaned, ok := stripBenignStderrRedirects(stmt, allowCRLFCont)
 		if !ok {
-			return nil, false, statementHasWriteRedirect(stmt), false
+			return nil, false, statementHasWriteRedirectMode(stmt, allowCRLFCont), false
 		}
 		stmt, hadStderrRedir = cleaned, true
 	}
-	if hasUnsafeReadExpansionOrGlob(stmt) {
+	if hasUnsafeReadExpansionOrGlob(stmt, allowCRLFCont) {
 		return nil, hadStderrRedir, false, false
 	}
 	var stages [][]string
 	start := 0
-	badPipe := ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
+	badPipe := scanUnquotedShellCharsMode(stmt, allowCRLFCont, func(i int, ch byte) bool {
 		if ch != '|' {
 			return false
 		}
@@ -123,15 +127,15 @@ func splitReadOnlyPipeStages(stmt string) ([][]string, bool, bool, bool) {
 	return append(stages, tail), hadStderrRedir, false, true
 }
 
-func stripBenignStderrRedirects(stmt string) (string, bool) {
+func stripBenignStderrRedirects(stmt string, allowCRLFCont bool) (string, bool) {
 	var b strings.Builder
 	last := 0
 	for i, q := 0, byte(0); i < len(stmt); i++ {
 		if q != 0 {
-			i, q = AdvanceShellQuote(stmt, i, q)
+			i, q = advanceShellQuoteMode(stmt, i, q, 0, allowCRLFCont)
 			continue
 		}
-		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i); skipped {
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuoteMode(stmt, i, allowCRLFCont); skipped {
 			i, q = next, nextQ
 			continue
 		}
@@ -194,7 +198,7 @@ func matchStderrTarget(stmt string, pos int, appendMode bool) (int, bool) {
 	return 0, false
 }
 
-func hasUnsafeReadExpansionOrGlob(stmt string) bool {
+func hasUnsafeReadExpansionOrGlob(stmt string, allowCRLFCont bool) bool {
 	if strings.IndexByte(stmt, 0) >= 0 {
 		return true
 	}
@@ -203,12 +207,12 @@ func hasUnsafeReadExpansionOrGlob(stmt string) bool {
 	for i := 0; i < len(stmt); i++ {
 		if q != 0 {
 			var unsafe bool
-			if i, q, unsafe = stepQuotedUnsafe(stmt, i, q); unsafe {
+			if i, q, unsafe = stepQuotedUnsafe(stmt, i, q, allowCRLFCont); unsafe {
 				return true
 			}
 			continue
 		}
-		if next, nextQ, nextStart, unsafe, skipped := stepUnquotedUnsafe(stmt, i, atWordStart); skipped {
+		if next, nextQ, nextStart, unsafe, skipped := stepUnquotedUnsafe(stmt, i, atWordStart, allowCRLFCont); skipped {
 			if unsafe {
 				return true
 			}
@@ -231,7 +235,7 @@ func isUnsafeUnquotedReadByte(ch byte, atWordStart bool) bool {
 	return ch == '$' || strings.IndexByte("`*?[]{}", ch) >= 0 || (ch == '~' && atWordStart)
 }
 
-func stepUnquotedUnsafe(stmt string, i int, atWordStart bool) (int, byte, bool, bool, bool) {
+func stepUnquotedUnsafe(stmt string, i int, atWordStart, allowCRLFCont bool) (int, byte, bool, bool, bool) {
 	if stmt[i] == '\\' {
 		if next, ok := SkipLineContinuation(stmt, i); ok {
 			return next, 0, atWordStart, next-i != 1, true
@@ -241,11 +245,11 @@ func stepUnquotedUnsafe(stmt string, i int, atWordStart bool) (int, byte, bool, 
 		}
 		return i + 1, 0, false, stmt[i+1] == 0, true
 	}
-	next, nextQ, skipped := stepUnquotedShellEscapeOrQuote(stmt, i)
+	next, nextQ, skipped := stepUnquotedShellEscapeOrQuoteMode(stmt, i, allowCRLFCont)
 	return next, nextQ, false, false, skipped
 }
 
-func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
+func stepQuotedUnsafe(stmt string, i int, q byte, allowCRLFCont bool) (int, byte, bool) {
 	if q == '"' {
 		next, closed, unsafe := stepDoubleQuotedUnsafe(stmt, i)
 		if closed {
@@ -259,7 +263,7 @@ func stepQuotedUnsafe(stmt string, i int, q byte) (int, byte, bool) {
 	if stmt[i] == 0 {
 		return i, q, true
 	}
-	i, q = AdvanceShellQuote(stmt, i, q)
+	i, q = advanceShellQuoteMode(stmt, i, q, 0, allowCRLFCont)
 	return i, q, false
 }
 

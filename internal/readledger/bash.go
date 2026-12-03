@@ -8,9 +8,11 @@ import (
 )
 
 // BashFileRead describes a single-file read extracted from a shell command string.
-// LossyPipe is true when any pipeline stage discards, mutates, summarizes, or unmappably
-// subsets line content (wc, grep, rg, cut, awk, jq, sort, uniq, tr, column, expand,
-// fold, rev, or unnarrowed sed/head/tail) so the read must not stamp read_ledger.
+// LossyPipe is true when the read must not stamp read_ledger (still eligible for
+// [CLAMPED]/[UNCHANGED] enforcement), either because a pipeline stage discards, mutates,
+// summarizes, or unmappably subsets line content (wc, grep, rg, cut, awk, jq, sort,
+// uniq, tr, column, expand, fold, rev, or unnarrowed sed/head/tail) or because the read
+// only parses under the CRLF-continuation dialect (not POSIX \<LF>-only bash).
 // MeasureOnly is true when the pipeline passes through a pure count/measurement
 // sink (wc) that must neither stamp read_ledger nor trigger [CLAMPED] or [UNCHANGED].
 type BashFileRead struct {
@@ -73,10 +75,10 @@ func skipLineContsMode(s string, i int, allowCRLF bool) int {
 	return i
 }
 
-func skipLineContinuationsChecked(s string, i int) (int, bool) {
+func skipLineContsCheckedMode(s string, i int, allowCRLF bool) (int, bool) {
 	allLF := true
 	for i >= 0 && i < len(s) {
-		next, ok := SkipLineContinuation(s, i)
+		next, ok := skipLineContMode(s, i, allowCRLF)
 		if !ok {
 			return i, allLF
 		}
@@ -109,21 +111,21 @@ func SkipLineComment(cmd string, i int) int {
 
 // TokenizeShellSegment splits one shell command segment into unquoted word tokens.
 func TokenizeShellSegment(seg string) []string {
-	toks, _ := tokenizeShellSegment(seg)
+	toks, _ := tokenizeShellSegmentMode(seg, true)
 	return toks
 }
 
 // TokenizeShellSegmentChecked splits one shell command segment into unquoted word
 // tokens and reports whether all quotes and ANSI-C escapes were well-formed.
 func TokenizeShellSegmentChecked(seg string) ([]string, bool) {
-	toks, ok := tokenizeShellSegment(seg)
+	toks, ok := tokenizeShellSegmentMode(seg, true)
 	if !ok {
 		return nil, false
 	}
 	return toks, true
 }
 
-func tokenizeShellSegment(seg string) ([]string, bool) {
+func tokenizeShellSegmentMode(seg string, allowCRLFCont bool) ([]string, bool) {
 	var toks []string
 	var cur strings.Builder
 	inTok, allOK := false, strings.IndexByte(seg, 0) < 0
@@ -131,12 +133,12 @@ func tokenizeShellSegment(seg string) ([]string, bool) {
 	for i := 0; i < len(seg); i++ {
 		if q != 0 {
 			var stepOK bool
-			i, q, stepOK = stepShellSegmentQuoted(seg, i, q, &cur)
+			i, q, stepOK = stepShellSegmentQuoted(seg, i, q, allowCRLFCont, &cur)
 			allOK = allOK && stepOK
 			continue
 		}
 		var flush, stepOK bool
-		i, q, inTok, flush, stepOK = stepShellSegmentUnquoted(seg, i, inTok, &cur)
+		i, q, inTok, flush, stepOK = stepShellSegmentUnquoted(seg, i, inTok, allowCRLFCont, &cur)
 		allOK = allOK && stepOK
 		if flush {
 			toks, inTok = append(toks, cur.String()), false
@@ -152,14 +154,14 @@ func tokenizeShellSegment(seg string) ([]string, bool) {
 	return toks, allOK
 }
 
-func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (int, byte, bool) {
+func stepShellSegmentQuoted(seg string, i int, q byte, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool) {
 	ch := seg[i]
-	if next, handled, braceOK := stepShellSegmentDQBrace(seg, i, q, cur); handled {
+	if next, handled, braceOK := stepShellSegmentDQBrace(seg, i, q, allowCRLFCont, cur); handled {
 		return next, q, braceOK
 	}
 	if ch == '\\' {
 		if q == '"' {
-			return stepShellSegmentDoubleQuoteBackslash(seg, i, cur)
+			return stepShellSegmentDoubleQuoteBackslash(seg, i, allowCRLFCont, cur)
 		}
 		if q == '$' {
 			next, ok := decodeAnsiCEscape(seg, i, cur, true)
@@ -173,21 +175,21 @@ func stepShellSegmentQuoted(seg string, i int, q byte, cur *strings.Builder) (in
 	return i, q, ch != 0
 }
 
-func stepShellSegmentDQBrace(seg string, i int, q byte, cur *strings.Builder) (int, bool, bool) {
+func stepShellSegmentDQBrace(seg string, i int, q byte, allowCRLFCont bool, cur *strings.Builder) (int, bool, bool) {
 	if q != '"' || seg[i] != '$' {
 		return i, false, true
 	}
-	j, contOK := skipLineContinuationsChecked(seg, i+1)
+	j, contOK := skipLineContsCheckedMode(seg, i+1, allowCRLFCont)
 	if j >= len(seg) || seg[j] != '{' {
 		return i, false, true
 	}
-	end, _, ok := ScanDoubleQuotedBraceParam(seg, j+1)
+	end, _, ok := scanDoubleQuotedBraceParamMode(seg, j+1, allowCRLFCont)
 	cur.WriteString(seg[i:end])
 	return end - 1, true, contOK && ok && strings.IndexByte(seg[i:end], 0) < 0
 }
 
-func stepShellSegmentDoubleQuoteBackslash(seg string, i int, cur *strings.Builder) (int, byte, bool) {
-	if next, ok := SkipLineContinuation(seg, i); ok {
+func stepShellSegmentDoubleQuoteBackslash(seg string, i int, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool) {
+	if next, ok := skipLineContMode(seg, i, allowCRLFCont); ok {
 		return next, '"', next-i == 1
 	}
 	if i+1 >= len(seg) {
@@ -205,14 +207,14 @@ func stepShellSegmentDoubleQuoteBackslash(seg string, i int, cur *strings.Builde
 	return i + 1, '"', true
 }
 
-func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
+func stepShellSegmentUnquoted(seg string, i int, inTok, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
 	switch ch := seg[i]; {
 	case ch == '$':
-		return stepShellSegmentDollar(seg, i, cur)
+		return stepShellSegmentDollar(seg, i, allowCRLFCont, cur)
 	case ch == '\'' || ch == '"':
 		return i, ch, true, false, true
 	case ch == '\\':
-		return stepShellSegmentUnquotedBackslash(seg, i, inTok, cur)
+		return stepShellSegmentUnquotedBackslash(seg, i, inTok, allowCRLFCont, cur)
 	case ch == ' ' || ch == '\t' || ch == '\n' || (ch == '\r' && i+1 < len(seg) && seg[i+1] == '\n'):
 		return i, 0, inTok, inTok, true
 	default:
@@ -221,8 +223,8 @@ func stepShellSegmentUnquoted(seg string, i int, inTok bool, cur *strings.Builde
 	}
 }
 
-func stepShellSegmentUnquotedBackslash(seg string, i int, inTok bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
-	if next, ok := SkipLineContinuation(seg, i); ok {
+func stepShellSegmentUnquotedBackslash(seg string, i int, inTok, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
+	if next, ok := skipLineContMode(seg, i, allowCRLFCont); ok {
 		return next, 0, inTok, false, next-i == 1
 	}
 	if i+1 < len(seg) {
@@ -236,13 +238,13 @@ func stepShellSegmentUnquotedBackslash(seg string, i int, inTok bool, cur *strin
 	return i, 0, true, false, false
 }
 
-func stepShellSegmentDollar(seg string, i int, cur *strings.Builder) (int, byte, bool, bool, bool) {
-	if j, contOK := skipLineContinuationsChecked(seg, i+1); j < len(seg) {
+func stepShellSegmentDollar(seg string, i int, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool, bool, bool) {
+	if j, contOK := skipLineContsCheckedMode(seg, i+1, allowCRLFCont); j < len(seg) {
 		if seg[j] == '\'' {
 			return j, '$', true, false, contOK
 		}
 		if seg[j] == '{' {
-			end, _, ok := ScanUnquotedBraceParam(seg, j+1)
+			end, _, ok := scanUnquotedBraceParamMode(seg, j+1, allowCRLFCont)
 			cur.WriteString(seg[i:end])
 			return end - 1, 0, true, false, contOK && ok && strings.IndexByte(seg[i:end], 0) < 0
 		}

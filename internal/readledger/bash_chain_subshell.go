@@ -19,7 +19,7 @@ func scanSimpleSubshellClose(cmd string, openIdx int, allowCRLFCont bool) (int, 
 	for i := openIdx + 1; i < len(cmd); i++ {
 		if q != 0 {
 			var ok bool
-			if i, q, ok = stepSimpleSubshellQuoted(cmd, i, q); !ok {
+			if i, q, ok = stepSimpleSubshellQuoted(cmd, i, q, allowCRLFCont); !ok {
 				return 0, false
 			}
 			if q == 0 {
@@ -39,14 +39,14 @@ func scanSimpleSubshellClose(cmd string, openIdx int, allowCRLFCont bool) (int, 
 	return 0, false
 }
 
-func stepSimpleSubshellQuoted(cmd string, i int, q byte) (int, byte, bool) {
-	if q == '"' && isDoubleQuotedCmdSub(cmd, i) {
+func stepSimpleSubshellQuoted(cmd string, i int, q byte, allowCRLFCont bool) (int, byte, bool) {
+	if q == '"' && isDoubleQuotedCmdSub(cmd, i, allowCRLFCont) {
 		return 0, q, false
 	}
-	if next, handled, ok := stepReadDQBrace(cmd, i, q, nil); handled {
+	if next, handled, ok := stepReadDQBrace(cmd, i, q, allowCRLFCont, nil); handled {
 		return next, q, ok
 	}
-	next, nextQ := AdvanceShellQuote(cmd, i, q)
+	next, nextQ := advanceShellQuoteMode(cmd, i, q, 0, allowCRLFCont)
 	return next, nextQ, true
 }
 
@@ -89,7 +89,7 @@ func stepSimpleSubshellDollar(cmd string, i int, allowCRLFCont bool) (int, byte,
 	case '(':
 		return 0, 0, 0, false, false
 	case '{':
-		end, hasSub, ok := ScanUnquotedBraceParam(cmd, j+1)
+		end, hasSub, ok := scanUnquotedBraceParamMode(cmd, j+1, allowCRLFCont)
 		if !ok || hasSub {
 			return 0, 0, 0, false, false
 		}
@@ -124,7 +124,7 @@ func subshellHasControlKeyword(inner string, allowCRLFCont bool) bool {
 		if st.hasHeredoc || st.hasOrTrue {
 			return true
 		}
-		toks := TokenizeShellSegment(st.text)
+		toks, _ := tokenizeShellSegmentMode(st.text, allowCRLFCont)
 		if len(toks) == 0 {
 			continue
 		}
@@ -136,23 +136,23 @@ func subshellHasControlKeyword(inner string, allowCRLFCont bool) bool {
 	return false
 }
 
-func isDoubleQuotedCmdSub(cmd string, i int) bool {
+func isDoubleQuotedCmdSub(cmd string, i int, allowCRLFCont bool) bool {
 	if cmd[i] == '`' {
 		return true
 	}
 	if cmd[i] == '$' {
-		j := SkipLineContinuations(cmd, i+1)
+		j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 		return j < len(cmd) && cmd[j] == '('
 	}
 	return false
 }
 
-func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, byte, bool) {
+func stepReadSplitQuoted(cmd string, i int, q byte, allowCRLFCont bool, cur *strings.Builder) (int, byte, bool) {
 	ch := cmd[i]
-	if q == '"' && isDoubleQuotedCmdSub(cmd, i) {
+	if q == '"' && isDoubleQuotedCmdSub(cmd, i, allowCRLFCont) {
 		return i, q, false
 	}
-	if next, handled, ok := stepReadDQBrace(cmd, i, q, cur); handled {
+	if next, handled, ok := stepReadDQBrace(cmd, i, q, allowCRLFCont, cur); handled {
 		return next, q, ok
 	}
 	if q == '"' && ch == '\\' {
@@ -171,15 +171,15 @@ func stepReadSplitQuoted(cmd string, i int, q byte, cur *strings.Builder) (int, 
 	return i, q, true
 }
 
-func stepReadDQBrace(cmd string, i int, q byte, cur *strings.Builder) (int, bool, bool) {
+func stepReadDQBrace(cmd string, i int, q byte, allowCRLFCont bool, cur *strings.Builder) (int, bool, bool) {
 	if q != '"' || cmd[i] != '$' {
 		return i, false, true
 	}
-	j := SkipLineContinuations(cmd, i+1)
+	j := skipLineContsMode(cmd, i+1, allowCRLFCont)
 	if j >= len(cmd) || cmd[j] != '{' {
 		return i, false, true
 	}
-	end, hasSub, ok := ScanDoubleQuotedBraceParam(cmd, j+1)
+	end, hasSub, ok := scanDoubleQuotedBraceParamMode(cmd, j+1, allowCRLFCont)
 	if !ok || hasSub {
 		return i, true, false
 	}

@@ -494,8 +494,15 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 	})
 
 	t.Run("r4_r2_crlf_split_clamped_and_awk_assign_never_stamps", func(t *testing.T) {
-		if d := callTool("conv-crlf-split", "run_command", map[string]any{"CommandLine": "echo a\\\r\ncat session_doc.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
-			t.Fatalf("echo a\\\\r\\ncat session_doc.go = %+v, want deny [CLAMPED]", d)
+		for _, cmd := range []string{
+			"echo a\\\r\ncat session_doc.go",
+			"echo \"$\\\r\n(x)\" && cat session_doc.go",
+			"echo \"$\\\r\n{a\" ; (cat session_doc.go) ; echo \"b}\"",
+			"echo ${a:-$\\\r\n'\\'} ; cat session_doc.go # '}",
+		} {
+			if d := callTool("conv-crlf-split-"+cmd, "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+				t.Fatalf("%q = %+v, want deny [CLAMPED]", cmd, d)
+			}
 		}
 		for _, cmd := range []string{
 			"awk -v NR=999 'NR==1' unread_small.go",

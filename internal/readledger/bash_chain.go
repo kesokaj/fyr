@@ -45,7 +45,7 @@ func (st *readSplitState) flush() {
 func (st *readSplitState) step(cmd string, i int, allowSubshell bool) (int, bool) {
 	if st.q != 0 {
 		var ok bool
-		i, st.q, ok = stepReadSplitQuoted(cmd, i, st.q, &st.cur)
+		i, st.q, ok = stepReadSplitQuoted(cmd, i, st.q, st.allowCRLFCont, &st.cur)
 		if st.q == 0 {
 			st.prevLogical = 1
 		}
@@ -120,7 +120,7 @@ func parseBashFileReadsInDir(cmd, cwd string, unknown, allowSubshell, allowCRLFC
 		}
 		var reads []BashFileRead
 		var stop bool
-		reads, cwd, unknown, stop = parseSingleBashReadStmt(stmt, cwd, unknown)
+		reads, cwd, unknown, stop = parseSingleBashReadStmt(stmt, cwd, unknown, allowCRLFCont)
 		out = append(out, reads...)
 		if stop {
 			break
@@ -129,20 +129,20 @@ func parseBashFileReadsInDir(cmd, cwd string, unknown, allowSubshell, allowCRLFC
 	return out
 }
 
-func parseSingleBashReadStmt(stmt bashReadStmt, cwd string, unknown bool) ([]BashFileRead, string, bool, bool) {
+func parseSingleBashReadStmt(stmt bashReadStmt, cwd string, unknown, allowCRLFCont bool) ([]BashFileRead, string, bool, bool) {
 	if stmt.hasHeredoc {
-		nextDir, nextUnknown, stop := handleHeredocReadStmt(stmt.text, cwd, unknown)
+		nextDir, nextUnknown, stop := handleHeredocReadStmt(stmt.text, cwd, unknown, allowCRLFCont)
 		return nil, nextDir, nextUnknown, stop
 	}
-	if isBenignBashPrefixStmt(stmt.text) {
+	if isBenignBashPrefixStmt(stmt.text, allowCRLFCont) {
 		return nil, cwd, unknown, false
 	}
-	stages, hadStderrRedir, sawWrite, ok := splitReadOnlyPipeStages(stmt.text)
+	stages, hadStderrRedir, sawWrite, ok := splitReadOnlyPipeStages(stmt.text, allowCRLFCont)
 	if sawWrite {
 		return nil, cwd, unknown, true
 	}
 	if !ok || len(stages) != 1 || hadStderrRedir || stmt.hasOrTrue {
-		if statementStartsWithDirChange(stmt.text) {
+		if statementStartsWithDirChange(stmt.text, allowCRLFCont) {
 			return nil, "", true, false
 		}
 		if !ok || len(stages) == 0 {
@@ -157,11 +157,11 @@ func parseSingleBashReadStmt(stmt bashReadStmt, cwd string, unknown bool) ([]Bas
 	return nil, cwd, unknown, false
 }
 
-func handleHeredocReadStmt(text, cwd string, unknown bool) (string, bool, bool) {
-	if statementHasWriteRedirect(text) {
+func handleHeredocReadStmt(text, cwd string, unknown, allowCRLFCont bool) (string, bool, bool) {
+	if statementHasWriteRedirectMode(text, allowCRLFCont) {
 		return cwd, unknown, true
 	}
-	if statementStartsWithDirChange(text) {
+	if statementStartsWithDirChange(text, allowCRLFCont) {
 		return "", true, false
 	}
 	return cwd, unknown, false
@@ -180,9 +180,10 @@ func appendResolvedBashReads(out, reads []BashFileRead, cwd string, unknown bool
 	return out
 }
 
-func statementStartsWithDirChange(stmt string) bool {
-	head := firstUnquotedPipeStage(stmt)
-	toks := stripLeadingEnvAndRedirects(TokenizeShellSegment(head))
+func statementStartsWithDirChange(stmt string, allowCRLFCont bool) bool {
+	head := firstUnquotedPipeStage(stmt, allowCRLFCont)
+	rawToks, _ := tokenizeShellSegmentMode(head, allowCRLFCont)
+	toks := stripLeadingEnvAndRedirects(rawToks)
 	if len(toks) == 0 {
 		return false
 	}
@@ -190,9 +191,9 @@ func statementStartsWithDirChange(stmt string) bool {
 	return cmdTok == "cd" || cmdTok == "pushd" || cmdTok == "popd"
 }
 
-func firstUnquotedPipeStage(stmt string) string {
+func firstUnquotedPipeStage(stmt string, allowCRLFCont bool) string {
 	head := stmt
-	ScanUnquotedShellChars(stmt, func(i int, ch byte) bool {
+	scanUnquotedShellCharsMode(stmt, allowCRLFCont, func(i int, ch byte) bool {
 		if ch == '|' {
 			head = stmt[:i]
 			return true
@@ -322,7 +323,7 @@ func stepReadSplitSigil(cmd string, i int, prevLogical byte, heredocs []HeredocD
 		return readSplitStep{nextIdx: j, nextQ: '$', heredocs: heredocs, ok: true, prevLogical: 1}
 	}
 	if ch == '$' && j < len(cmd) && cmd[j] == '{' {
-		end, hasSub, ok := ScanUnquotedBraceParam(cmd, j+1)
+		end, hasSub, ok := scanUnquotedBraceParamMode(cmd, j+1, allowCRLFCont)
 		if !ok || hasSub {
 			return readSplitStep{nextIdx: i, heredocs: heredocs}
 		}
@@ -473,11 +474,11 @@ func skipHorizontalSpace(s string, pos int) int {
 	return pos
 }
 
-func isBenignBashPrefixStmt(stmt string) bool {
-	if hasUnquotedChar(stmt, "<>|") {
+func isBenignBashPrefixStmt(stmt string, allowCRLFCont bool) bool {
+	if hasUnquotedCharMode(stmt, "<>|", allowCRLFCont) {
 		return false
 	}
-	toks := TokenizeShellSegment(stmt)
+	toks, _ := tokenizeShellSegmentMode(stmt, allowCRLFCont)
 	if len(toks) == 0 || toks[0] == "export" || toks[0] == "unset" {
 		return true
 	}

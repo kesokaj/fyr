@@ -349,3 +349,91 @@ func TestRound4R3POSIXLFHelpersSubshellAndLossyMerge(t *testing.T) {
 		t.Errorf("mergeDualDialectReads(lossless vs lossy) = %+v, want single lossy read", got)
 	}
 }
+
+func TestRound4R4POSIXLFQuoteBraceAndSubshellParity(t *testing.T) {
+	t.Parallel()
+	catRead := func(p string) BashFileRead { return BashFileRead{Tool: "cat", Path: p, StartLine: 1} }
+
+	valid := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"dq_dollar_crlf_paren", "echo \"$\\\r\n(x)\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_crlf_open_paren", "echo \"$\\\r\n(\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_crlf_brace", "echo \"$\\\r\n{a\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"subshell_dq_dollar_crlf_paren", "(echo \"$\\\r\n(x)\" && cat secret.go)", []BashFileRead{catRead("secret.go")}},
+		{"subshell_dq_dollar_crlf_brace", "(echo \"$\\\r\n{a\" && cat secret.go)", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_ansic_crlf", "echo ${a:-$\\\r\n'\\'} ; cat secret.go # '}", []BashFileRead{catRead("secret.go")}},
+		{"subshell_unquoted_brace_ansic_crlf", "(echo ${a:-$\\\r\n'\\'} ; cat secret.go # '}\n)", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_crlf_brace_hiding_subshell", "echo \"$\\\r\n{a\" ; (cat secret.go) ; echo \"b}\"", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_crlf_brace_hiding_cmd", "echo \"$\\\r\n{a\" ; cat secret.go ; echo \"b}\"", []BashFileRead{catRead("secret.go")}},
+		{"subshell_dq_dollar_crlf_brace_hiding_cmd", "(echo \"$\\\r\n{a\" ; cat secret.go ; echo \"b}\")", []BashFileRead{catRead("secret.go")}},
+		{"dq_brace_inner_dq_dollar_crlf_paren", "echo \"${a:-\"$\\\r\n(x)\"}\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_brace_inner_dq_dollar_crlf_brace", "echo \"${a:-\"$\\\r\n{b\"}\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_brace_inner_dollar_crlf_paren", "echo \"${a:-$\\\r\n(x)}\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_brace_inner_dollar_crlf_brace", "echo \"${a:-$\\\r\n{b}\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_inner_dollar_crlf_paren", "echo ${a:-$\\\r\n(x)} && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_inner_dollar_crlf_brace", "echo ${a:-$\\\r\n{b} && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_nested_dq_dollar_crlf_paren", "echo ${a:-\"$\\\r\n(x)\"} && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_brace_inner_crlf_escape", "echo \"${a:-x\\\r\n}\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_inner_crlf_escape", "echo ${a:-x\\\r\n} && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_nested_dq_crlf_escquote", "echo ${a:-\"x\\\r\n\\\"\"} && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_dollar_crlf_sq_semi", "echo $\\\r\n'\\' ; cat secret.go # '", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_lf_then_crlf_paren", "echo \"$\\\n\\\r\n(x)\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"dq_dollar_lf_then_crlf_brace", "echo \"$\\\n\\\r\n{a\" && cat secret.go", []BashFileRead{catRead("secret.go")}},
+		{"unquoted_brace_lf_then_crlf_ansic", "echo ${a:-$\\\n\\\r\n'\\'} ; cat secret.go # '}", []BashFileRead{catRead("secret.go")}},
+		{"env_dq_dollar_crlf_brace_cd_abs_only", "FOO=\"$\\\r\n{a\" cd sub && cat rel.go && cat /abs/secret.go", []BashFileRead{catRead("/abs/secret.go")}},
+		{"env_unquoted_brace_ansic_crlf_cd_abs_only", "FOO=${a:-$\\\r\n'\\'} cd sub && cat rel.go && cat /abs/secret.go # '}", []BashFileRead{catRead("/abs/secret.go")}},
+	}
+	for _, tc := range valid {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	mustReject := []string{
+		"echo \"$\\\r\n{a\" > secret.go && cat secret.go",
+		"export a=\"$\\\r\n{a\" > secret.go && cat secret.go",
+		"cat <<EOF \"$\\\r\n{a\" > secret.go\nEOF\ncat secret.go",
+		"FOO=\"$\\\r\n{a\" cd sub && cat secret.go",
+		"FOO=${a:-$\\\r\n'\\'} cd sub && cat secret.go # '}",
+		"echo \"${a:-$(echo \"$\\\r\n{a\")}\" && cat secret.go",
+		"echo \"${a:-`echo x\\\r\n`}\" && cat secret.go",
+	}
+	for _, cmd := range mustReject {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+
+	// Direct unit assertions on exported POSIX \<LF>-only quote/brace helpers.
+	if idx, q := AdvanceShellQuoteLF("\"$\\\r\n{a\" && cat b", 1, '"'); idx != 1 || q != '"' {
+		t.Errorf("AdvanceShellQuoteLF($\\\\r\\n{) = (%d, %q), want (1, '\"')", idx, q)
+	}
+	if idx, q := AdvanceShellQuoteLF("\"a\\\r\nb\"", 2, '"'); idx != 3 || q != '"' {
+		t.Errorf("AdvanceShellQuoteLF(\\\\r\\n) = (%d, %q), want (3, '\"')", idx, q)
+	}
+	if idx, q := AdvanceShellQuoteLF("\"a\\\nb\"", 2, '"'); idx != 3 || q != '"' {
+		t.Errorf("AdvanceShellQuoteLF(\\\\n) = (%d, %q), want (3, '\"')", idx, q)
+	}
+	if end, hasSub, ok := ScanDoubleQuotedBraceParamLF("a:-$\\\r\n(x)} rest", 0); !ok || hasSub || end != 11 {
+		t.Errorf("ScanDoubleQuotedBraceParamLF($\\\\r\\n() = (%d, %v, %v), want (11, false, true)", end, hasSub, ok)
+	}
+	if end, hasSub, ok := ScanDoubleQuotedBraceParamLF("a:-$\\\r\n{b} rest", 0); !ok || hasSub || end != 10 {
+		t.Errorf("ScanDoubleQuotedBraceParamLF($\\\\r\\n{) = (%d, %v, %v), want (10, false, true)", end, hasSub, ok)
+	}
+	if end, hasSub, ok := ScanDoubleQuotedBraceParamLF("a:-x\\\r\n} rest", 0); !ok || hasSub || end != 8 {
+		t.Errorf("ScanDoubleQuotedBraceParamLF(escape \\\\r\\n) = (%d, %v, %v), want (8, false, true)", end, hasSub, ok)
+	}
+	unqBrace := "a:-$\\\r\n'\\'} ; cat secret.go # '}"
+	if end, hasSub, ok := ScanUnquotedBraceParamLF(unqBrace, 0); !ok || hasSub || unqBrace[end:] != " ; cat secret.go # '}" {
+		t.Errorf("ScanUnquotedBraceParamLF(ansic crlf) = (%d, %v, %v) tail=%q", end, hasSub, ok, unqBrace[end:])
+	}
+	if end, hasSub, ok := ScanUnquotedBraceParamLF("a:-$\\\r\n(x)} rest", 0); !ok || hasSub || end != 11 {
+		t.Errorf("ScanUnquotedBraceParamLF($\\\\r\\n() = (%d, %v, %v), want (11, false, true)", end, hasSub, ok)
+	}
+	if _, hasSub, ok := ScanDoubleQuotedBraceParamLF("a:-`echo hi\\\r\n`} rest", 0); !ok || !hasSub {
+		t.Errorf("ScanDoubleQuotedBraceParamLF(backtick crlf) = (hasSub=%v, ok=%v), want (true, true)", hasSub, ok)
+	}
+}
