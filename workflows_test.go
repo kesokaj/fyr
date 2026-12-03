@@ -217,6 +217,7 @@ func runWorkflowScriptWithOpts(t *testing.T, script string, args map[string]any,
 	ov := map[string]string{
 		"FYR_WORKFLOW_MOCKS":       "",
 		"FYR_TEST_CONVERSATION_ID": opts.conversationID,
+		"FYR_EVAL_MODEL":           "",
 	}
 	if opts.rawMocks != nil {
 		rawMocks, err := json.Marshal(opts.rawMocks)

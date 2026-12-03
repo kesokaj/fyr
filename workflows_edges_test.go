@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
@@ -3019,6 +3020,444 @@ assert top == os.path.realpath(repo_dir), top
 		for _, want := range []string{"--no-optional-locks", "--no-pager", "core.fsmonitor=false", "core.hooksPath=/dev/null", "rev-parse --show-toplevel"} {
 			if !strings.Contains(joinedTop, want) {
 				t.Errorf("_detect_git_top missing %q in argv: %v", want, topArgv)
+			}
+		}
+	})
+}
+
+func fakePreflightAgyScript(pyBin, logPath, lockProbePath string) string {
+	return `"` + pyBin + `" -B -c '
+import json, os, stat, sys
+log_p, probe_p, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+prompt = argv[argv.index("-p") + 1] if "-p" in argv else ""
+stage, status, verdict = (
+    ("security", "COMPLETE", "CLEAR") if "Preflight release security" in prompt
+    else ("verifier", "PASS", "PASS") if "Preflight live e2e verification" in prompt
+    else ("reviewer", "COMPLETE", "APPROVE")
+)
+if log_p:
+    open(log_p, "a", encoding="utf-8").write(json.dumps({"stage": stage, "model": model}) + "\n")
+if probe_p:
+    lp = os.path.join(".agents", "scratch", "preflight.lock")
+    info = {"exists": os.path.lexists(lp), "islink": os.path.islink(lp)}
+    if info["exists"] and not info["islink"]:
+        st = os.lstat(lp)
+        info.update(isreg=stat.S_ISREG(st.st_mode), mode=oct(stat.S_IMODE(st.st_mode)), mtime=st.st_mtime, content=open(lp, encoding="utf-8").read())
+    open(probe_p, "w", encoding="utf-8").write(json.dumps(info))
+print(json.dumps({"conversation_id": "c-" + stage, "status": "SUCCESS", "denied_actions": [], "structured_output": {"stage": stage, "agent": stage, "status": status, "verdict": verdict, "blocking": False, "artifact_path": f".agents/scratch/agents/{stage}-2026-12-03-preflight-v9.9.0.md", "not_examined": "none", "summary": f"{stage} ok on {model}"}}))
+' "` + logPath + `" "` + lockProbePath + `" "$@"`
+}
+
+func readStageModels(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var item map[string]any
+		if err := json.Unmarshal([]byte(line), &item); err != nil {
+			t.Fatalf("decode %q: %v", line, err)
+		}
+		out[fmt.Sprint(item["stage"])] = fmt.Sprint(item["model"])
+	}
+	return out
+}
+
+func readProbeJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read probe %s: %v", path, err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatalf("decode probe %s: %v", path, err)
+	}
+	return m
+}
+
+func preflightArgs(rev, sec, ver bool, extra map[string]any) map[string]any {
+	m := map[string]any{
+		"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-03",
+		"run_reviewer": rev, "run_security": sec, "run_verifier": ver,
+	}
+	for k, v := range extra {
+		m[k] = v
+	}
+	return m
+}
+
+func TestWorkflowPreflightPhase5B(t *testing.T) {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	verMocks := map[string]map[string]any{"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false}}
+	assertRoute := func(t *testing.T, out map[string]any, key string, enabled bool, model, source string) {
+		t.Helper()
+		rt, _ := out[key].(map[string]any)
+		if rt["enabled"] != enabled || (model != "" && rt["model"] != model) || (source != "" && rt["source"] != source) {
+			t.Fatalf("%s = %+v, want enabled=%v model=%q source=%q", key, rt, enabled, model, source)
+		}
+	}
+
+	t.Run("FYR_EVAL_MODEL valid override routes reviewer security and verifier headless even when same-family", func(t *testing.T) {
+		binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
+		writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr pick: $*" >&2; exit 99`)
+		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
+
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true}), workflowExecOpts{
+			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
+			extraEnv: map[string]string{"FYR_EVAL_MODEL": "  gemini-4-neon-high  "},
+		})
+		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
+			t.Fatalf("eval override expected SHIP + 0 native calls, got verdict=%v calls=%+v logs=%v", res.Output["gate_verdict"], res.Calls, res.Logs)
+		}
+		assertRoute(t, res.Output, "model_routing", true, "gemini-4-neon-high", "env-FYR_EVAL_MODEL")
+		assertRoute(t, res.Output, "verifier_routing", true, "gemini-4-neon-high", "env-FYR_EVAL_MODEL")
+		gotModels := readStageModels(t, agyLog)
+		for _, st := range []string{"reviewer", "security", "verifier"} {
+			if gotModels[st] != "gemini-4-neon-high" {
+				t.Errorf("stage %s model=%q, want gemini-4-neon-high", st, gotModels[st])
+			}
+		}
+
+		// cross_family=false must NOT spawn headless agy; missing agy falls back cleanly; CONVERSATION_ID enables override.
+		offRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": false}), workflowExecOpts{
+			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(), mocks: verMocks,
+			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
+		})
+		if offRes.Output["gate_verdict"] != "SHIP" || len(offRes.Calls) != 2 {
+			t.Fatalf("cross_family=false want SHIP + 2 native calls, got %v / %d", offRes.Output["gate_verdict"], len(offRes.Calls))
+		}
+		assertRoute(t, offRes.Output, "model_routing", false, "", "disabled")
+
+		noAgyRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(), mocks: verMocks,
+			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high", "PATH": "/nonexistent-bin-dir"},
+		})
+		if noAgyRes.Output["gate_verdict"] != "SHIP" || len(noAgyRes.Calls) != 2 {
+			t.Fatalf("missing agy want SHIP + 2 native calls, got %v / %d", noAgyRes.Output["gate_verdict"], len(noAgyRes.Calls))
+		}
+		assertRoute(t, noAgyRes.Output, "model_routing", false, "", "fallback")
+
+		convRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, nil), workflowExecOpts{
+			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(), conversationID: "conv-eval-1",
+			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
+		})
+		if convRes.Output["gate_verdict"] != "SHIP" || len(convRes.Calls) != 0 {
+			t.Fatalf("CONVERSATION_ID override want SHIP + 0 native calls, got %v / %d", convRes.Output["gate_verdict"], len(convRes.Calls))
+		}
+		assertRoute(t, convRes.Output, "verifier_routing", true, "gemini-4-neon-high", "env-FYR_EVAL_MODEL")
+	})
+
+	t.Run("FYR_EVAL_MODEL invalid and interactive-only values log sanitized warning and fall back cleanly", func(t *testing.T) {
+		secretVal := "sk" + "-liveEvalSecretToken1234567890abcd"
+		binDir := t.TempDir()
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$3" = "judge" ]; then printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'; exit 0; fi
+if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","family":"gemini","reason":"ok"}\n'; exit 0; fi; exit 2`)
+		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, "", ""))
+		for _, tc := range []struct {
+			name, val string
+			hasSecret bool
+		}{
+			{"leading dash", "-evil", false},
+			{"double dash flag", "--model=evil", false},
+			{"newline control char", "gemini-4-neon-high\ninjected", false},
+			{"esc control char", "gemini\x1b[31m", false},
+			{"spaces in id", "gemini 4 high", false},
+			{"shell metachars", "gemini;id", false},
+			{"orchestrator bare", "orchestrator", false},
+			{"orchestrator prefix", "orchestrator-pro", false},
+			{"models/orchestrator", "models/orchestrator", false},
+			{"models/orchestrator-high", "models/orchestrator-high", false},
+			{"uppercase orchestrator", "ORCHESTRATOR-v2", false},
+			{"secret bearing invalid value", "bad " + secretVal, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+					workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
+					extraEnv: map[string]string{"FYR_EVAL_MODEL": tc.val},
+				})
+				if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
+					t.Fatalf("%s: want fallback SHIP + 0 calls, got %v / %d", tc.name, res.Output["gate_verdict"], len(res.Calls))
+				}
+				assertRoute(t, res.Output, "model_routing", true, "claude-opus-5-5-high", "fyr-models-pick")
+				assertRoute(t, res.Output, "verifier_routing", true, "gemini-4-neon-high", "fyr-models-pick-verifier")
+				joined := strings.Join(res.Logs, "\n")
+				if !strings.Contains(joined, "FYR_EVAL_MODEL") {
+					t.Fatalf("%s: missing FYR_EVAL_MODEL warning in logs: %v", tc.name, res.Logs)
+				}
+				for _, ln := range res.Logs {
+					if strings.ContainsAny(ln, "\x00\x1b\r\n") {
+						t.Fatalf("%s: unsanitized control char in log %q", tc.name, ln)
+					}
+				}
+				if tc.hasSecret && (strings.Contains(joined, secretVal) || !strings.Contains(joined, "[REDACTED]")) {
+					t.Fatalf("%s: secret not redacted in logs: %v", tc.name, res.Logs)
+				}
+			})
+		}
+	})
+
+	t.Run("verifier picks non-XHIGH model headless without requiring cross-family and falls back on invalid picks", func(t *testing.T) {
+		binDir, customHome, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "fyr-home"), filepath.Join(t.TempDir(), "agy.jsonl")
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$3" = "judge" ]; then printf '{"model":"claude-opus-5-5-high","family":"anthropic","reason":"ok"}\n'; exit 0; fi
+if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then
+  case " $* " in *" --json "*) ;; *) exit 2 ;; esac
+  case " $* " in *" --home=`+customHome+` "*) ;; *) exit 2 ;; esac
+  printf '{"model":"gemini-4-neon-high","family":"gemini","reason":"non-xhigh"}\n'; exit 0
+fi; exit 2`)
+		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
+
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true, "fyr_home": customHome}), workflowExecOpts{
+			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
+		})
+		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
+			t.Fatalf("want SHIP + 0 native calls, got %v / %+v", res.Output["gate_verdict"], res.Calls)
+		}
+		assertRoute(t, res.Output, "model_routing", true, "claude-opus-5-5-high", "fyr-models-pick")
+		assertRoute(t, res.Output, "verifier_routing", true, "gemini-4-neon-high", "fyr-models-pick-verifier")
+		byStage := readStageModels(t, agyLog)
+		if byStage["reviewer"] != "claude-opus-5-5-high" || byStage["security"] != "claude-opus-5-5-high" || byStage["verifier"] != "gemini-4-neon-high" {
+			t.Fatalf("per-stage models = %+v", byStage)
+		}
+
+		// Verifier-only headless failure falls back to native pro without invoking judge pick.
+		fbBin := t.TempDir()
+		writeFakeBin(t, fbBin, "fyr", `if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","reason":"ok"}\n'; exit 0; fi; exit 99`)
+		writeFakeBin(t, fbBin, "agy", `echo "verifier crash" >&2; exit 1`)
+		fb := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(false, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+			workDir: t.TempDir(), pathPrefix: fbBin, homeDir: t.TempDir(), mocks: verMocks,
+		})
+		if fb.Output["gate_verdict"] != "SHIP" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "verifier" || fb.Calls[0].Model != "pro" {
+			t.Fatalf("verifier fallback want SHIP + 1 native pro call, got %v / %+v", fb.Output["gate_verdict"], fb.Calls)
+		}
+		assertRoute(t, fb.Output, "verifier_routing", true, "gemini-4-neon-high", "fyr-models-pick-verifier")
+
+		// Invalid/interactive-only/failing verifier picks fall back cleanly to native pro with stderr redacted.
+		verSecret := "sk" + "-liveVerifierStderrSecret1234567890"
+		for _, tc := range []struct {
+			name, verOut string
+			hasSecret    bool
+		}{
+			{"interactive orchestrator", `printf '{"model":"orchestrator"}\n'; exit 0`, false},
+			{"models/orchestrator", `printf '{"model":"models/orchestrator-high"}\n'; exit 0`, false},
+			{"leading dash", `printf '{"model":"-bad-flag"}\n'; exit 0`, false},
+			{"invalid JSON", `printf 'not-json\n'; exit 0`, false},
+			{"nonzero stderr secret", `echo "auth failed ` + verSecret + `" >&2; exit 1`, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				bDir := t.TempDir()
+				writeFakeBin(t, bDir, "fyr", `if [ "$1" = "models" ] && [ "$3" = "judge" ]; then printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'; exit 0; fi
+if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`)
+				writeFakeBin(t, bDir, "agy", fakePreflightAgyScript(pyBin, "", ""))
+				r := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+					workDir: t.TempDir(), pathPrefix: bDir, homeDir: t.TempDir(), mocks: verMocks,
+				})
+				if r.Output["gate_verdict"] != "SHIP" || len(r.Calls) != 1 || r.Calls[0].TypeName != "verifier" || r.Calls[0].Model != "pro" {
+					t.Fatalf("%s: want SHIP + 1 native pro verifier call, got %v / %+v", tc.name, r.Output["gate_verdict"], r.Calls)
+				}
+				assertRoute(t, r.Output, "verifier_routing", false, "", "")
+				if tc.hasSecret {
+					vr, _ := r.Output["verifier_routing"].(map[string]any)
+					if reason, joined := fmt.Sprint(vr["reason"]), strings.Join(r.Logs, "\n"); strings.Contains(reason, verSecret) || strings.Contains(joined, verSecret) || !strings.Contains(reason, "[REDACTED]") {
+						t.Fatalf("%s: leaked secret in reason=%q logs=%v", tc.name, reason, r.Logs)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("preflight.lock lifecycle create cleanup fresh outer preservation expired replacement and symlink refusal", func(t *testing.T) {
+		const pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'`
+		runWithLockProbe := func(t *testing.T, workDir string) (workflowRunResult, map[string]any) {
+			t.Helper()
+			binDir, probePath := t.TempDir(), filepath.Join(t.TempDir(), "probe.json")
+			writeFakeBin(t, binDir, "fyr", pickClaude)
+			writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, "", probePath))
+			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
+				workDir: workDir, pathPrefix: binDir, homeDir: t.TempDir(),
+			})
+			if res.Output["gate_verdict"] != "SHIP" {
+				t.Fatalf("gate_verdict=%v, want SHIP", res.Output["gate_verdict"])
+			}
+			return res, readProbeJSON(t, probePath)
+		}
+
+		// 1. Absent lock: created atomically (mode 0600, regular non-symlink) during run and unlinked in finally.
+		t.Run("absent lock created 0600 and unlinked", func(t *testing.T) {
+			workDir := t.TempDir()
+			_, probe := runWithLockProbe(t, workDir)
+			if probe["exists"] != true || probe["islink"] != false || probe["isreg"] != true || probe["mode"] != "0o600" || !strings.Contains(fmt.Sprint(probe["content"]), "pid=") {
+				t.Fatalf("expected regular 0600 lock during stage, got %+v", probe)
+			}
+			if _, err := os.Lstat(filepath.Join(workDir, ".agents", "scratch", "preflight.lock")); !os.IsNotExist(err) {
+				t.Fatalf("expected owned preflight.lock unlinked on exit, Lstat err=%v", err)
+			}
+		})
+
+		// 2. Fresh pre-existing outer lock (< 2h): NOT overwritten and NOT unlinked.
+		t.Run("fresh outer lock preserved", func(t *testing.T) {
+			workDir, sentinel := t.TempDir(), "outer-preflight-lock-preserve-me\n"
+			lockPath := filepath.Join(workDir, ".agents", "scratch", "preflight.lock")
+			if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lockPath, []byte(sentinel), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			freshAt := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+			if err := os.Chtimes(lockPath, freshAt, freshAt); err != nil {
+				t.Fatal(err)
+			}
+			beforeStat, _ := os.Lstat(lockPath)
+			_, probe := runWithLockProbe(t, workDir)
+			afterStat, err := os.Lstat(lockPath)
+			gotContent, readErr := os.ReadFile(lockPath)
+			if err != nil || readErr != nil || string(gotContent) != sentinel || !afterStat.ModTime().Equal(beforeStat.ModTime()) || probe["content"] != sentinel {
+				t.Fatalf("fresh outer lock mutated/deleted: err=%v readErr=%v content=%q probe=%+v", err, readErr, gotContent, probe)
+			}
+		})
+
+		// 3. Expired pre-existing regular lock (>= 2h): replaced atomically and unlinked on exit.
+		t.Run("expired lock replaced and unlinked", func(t *testing.T) {
+			workDir := t.TempDir()
+			lockPath := filepath.Join(workDir, ".agents", "scratch", "preflight.lock")
+			if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lockPath, []byte("stale-expired-lock\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			expiredAt := time.Now().Add(-2*time.Hour - 5*time.Minute).Truncate(time.Second)
+			if err := os.Chtimes(lockPath, expiredAt, expiredAt); err != nil {
+				t.Fatal(err)
+			}
+			_, probe := runWithLockProbe(t, workDir)
+			if probe["exists"] != true || probe["islink"] != false || probe["isreg"] != true || probe["mode"] != "0o600" || probe["content"] == "stale-expired-lock\n" || !strings.Contains(fmt.Sprint(probe["content"]), "pid=") {
+				t.Fatalf("expired lock not atomically replaced: %+v", probe)
+			}
+			if _, err := os.Lstat(lockPath); !os.IsNotExist(err) {
+				t.Fatalf("expected replaced expired lock unlinked on exit, Lstat err=%v", err)
+			}
+		})
+
+		// 4. Symlink refusals (.agents, .agents/scratch, dangling lock, expired-target lock) + mid-run swap/non-regular unit checks.
+		t.Run("symlink refusal and mid-run swap guards", func(t *testing.T) {
+			for _, tc := range []struct {
+				name, wantLog string
+				setup         func(w, out string) (string, string, bool)
+			}{
+				{".agents symlink", "preflight.lock refused: .agents is a symlink", func(w, out string) (string, string, bool) {
+					lp := filepath.Join(w, ".agents")
+					if err := os.Symlink(out, lp); err != nil {
+						t.Skip("symlinks unavailable")
+					}
+					return lp, filepath.Join(out, "scratch", "preflight.lock"), false
+				}},
+				{".agents/scratch symlink", "preflight.lock refused: .agents/scratch is a symlink", func(w, out string) (string, string, bool) {
+					_ = os.MkdirAll(filepath.Join(w, ".agents"), 0o755)
+					lp := filepath.Join(w, ".agents", "scratch")
+					if err := os.Symlink(out, lp); err != nil {
+						t.Skip("symlinks unavailable")
+					}
+					return lp, filepath.Join(out, "preflight.lock"), false
+				}},
+				{"dangling lock symlink", "preflight.lock is a symlink", func(w, out string) (string, string, bool) {
+					sc := filepath.Join(w, ".agents", "scratch")
+					_ = os.MkdirAll(sc, 0o755)
+					lp, tgt := filepath.Join(sc, "preflight.lock"), filepath.Join(out, "no-create")
+					if err := os.Symlink(tgt, lp); err != nil {
+						t.Skip("symlinks unavailable")
+					}
+					return lp, tgt, false
+				}},
+				{"expired-target lock symlink", "preflight.lock is a symlink", func(w, out string) (string, string, bool) {
+					sc := filepath.Join(w, ".agents", "scratch")
+					_ = os.MkdirAll(sc, 0o755)
+					lp, tgt := filepath.Join(sc, "preflight.lock"), filepath.Join(out, "victim")
+					_ = os.WriteFile(tgt, []byte("untouched-victim\n"), 0o600)
+					oldAt := time.Now().Add(-3 * time.Hour)
+					_ = os.Chtimes(tgt, oldAt, oldAt)
+					if err := os.Symlink(tgt, lp); err != nil {
+						t.Skip("symlinks unavailable")
+					}
+					return lp, tgt, true
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					w, out := t.TempDir(), t.TempDir()
+					lp, tgt, existed := tc.setup(w, out)
+					res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, nil), workflowExecOpts{workDir: w, homeDir: t.TempDir()})
+					if res.Output["gate_verdict"] != "SHIP" {
+						t.Fatalf("%s: gate_verdict=%v", tc.name, res.Output["gate_verdict"])
+					}
+					if fi, err := os.Lstat(lp); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+						t.Fatalf("%s: symlink altered (err=%v)", tc.name, err)
+					}
+					if existed {
+						if got, err := os.ReadFile(tgt); err != nil || string(got) != "untouched-victim\n" {
+							t.Fatalf("%s: victim altered: %v %q", tc.name, err, got)
+						}
+					} else if _, err := os.Lstat(tgt); !os.IsNotExist(err) {
+						t.Fatalf("%s: outside target created: %v", tc.name, err)
+					}
+					if !strings.Contains(strings.Join(res.Logs, "\n"), tc.wantLog) {
+						t.Fatalf("%s: missing %q in logs %v", tc.name, tc.wantLog, res.Logs)
+					}
+				})
+			}
+
+			absPreflight, _ := filepath.Abs("workflows/preflight_gate.py")
+			const pyLockUnit = `import ast, os, sys, tempfile
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))], type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+with tempfile.TemporaryDirectory() as td:
+    victim = os.path.join(td, "victim.txt"); open(victim, "w").write("keep")
+    w1 = os.path.join(td, "w1"); os.makedirs(w1)
+    lk = ns["_acquire_preflight_lock"](base_dir=w1, version="v1")
+    lp = os.path.join(w1, ".agents", "scratch", "preflight.lock")
+    os.unlink(lp); os.symlink(victim, lp)
+    assert lk["owned"] and ns["_release_preflight_lock"](lk) is False and os.path.islink(lp) and open(victim).read() == "keep"
+    w2 = os.path.join(td, "w2"); os.makedirs(w2)
+    lk2 = ns["_acquire_preflight_lock"](base_dir=w2, version="v1")
+    lp2 = os.path.join(w2, ".agents", "scratch", "preflight.lock")
+    os.unlink(lp2); open(lp2, "w").write("other")
+    assert lk2["owned"] and ns["_release_preflight_lock"](lk2) is False and open(lp2).read() == "other"
+    w3 = os.path.join(td, "w3"); os.makedirs(os.path.join(w3, ".agents", "scratch", "preflight.lock"))
+    lk3 = ns["_acquire_preflight_lock"](base_dir=w3, version="v1")
+    assert lk3["owned"] is False and lk3["status"] == "refused"`
+			if out, err := exec.Command(pyBin, "-B", "-c", pyLockUnit, absPreflight).CombinedOutput(); err != nil {
+				t.Fatalf("preflight.lock unit checks failed: %v\n%s", err, out)
+			}
+		})
+	})
+
+	t.Run("security and verifier prompts include >400-line test carve-out and Tier-1 dedup", func(t *testing.T) {
+		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, nil), workflowExecOpts{
+			workDir: t.TempDir(), homeDir: t.TempDir(), mocks: verMocks,
+		})
+		prompts := map[string]string{}
+		for _, c := range res.Calls {
+			prompts[c.TypeName] = c.Prompt
+		}
+		for _, want := range []string{"non-test", "trail markdown", "400", "*_test.go", "diff hunks"} {
+			if !strings.Contains(prompts["security"], want) {
+				t.Errorf("security prompt missing %q:\n%s", want, prompts["security"])
+			}
+		}
+		for _, want := range []string{"Tier-1 dedup", "fyr verify", "verify.stamp", "go test -race"} {
+			if !strings.Contains(prompts["verifier"], want) {
+				t.Errorf("verifier prompt missing %q:\n%s", want, prompts["verifier"])
 			}
 		}
 	})
