@@ -17,6 +17,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] Treat internal/readledger bash lexers as security trust boundaries for hook and watchdog callers (PROPOSAL-2026-12-03-0900-dream-project-treat-internal-readledger-bash-lex)
+- 2026-12-03 · [project/memory] Guard non-relay unparsed bailouts against silent bypasses in internal/hooks/guard (PROPOSAL-2026-12-03-0900-dream-project-guard-non-relay-unparsed-bailouts)
+- 2026-12-03 · [harness/procedure] Scale preflight shard budget or file cap and add explicit-range read guidance to security shard briefs (PROPOSAL-2026-12-03-0900-dream-harness-scale-preflight-shard-budget-or-fi)
 - 2026-12-03 · [harness/skill] skills/golang/SKILL.md (54d3da0b…) (PROPOSAL-2026-12-03-0705-dream-harness-skills-golang-skill-md-54d3da0b-8a)
 - 2026-12-03 · [harness/procedure] Resolve shard-1 govulncheck toolchain conflict with preflight PATH constraint (PROPOSAL-2026-12-03-0705-dream-harness-resolve-shard-1-govulncheck-toolch)
 - 2026-12-03 · [harness/procedure] Ban Python Path.home() alongside os.path.expanduser in confinement checks (PROPOSAL-2026-12-03-0705-dream-harness-ban-python-path-home-alongside-os)

@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 09:00 · [dream] queued 3 proposals (guard non-relay unparsed bailouts against silent bypasses in internal/hooks/guard) (PROPOSAL-2026-12-03-0900-dream-project-guard-non-relay-unparsed-bailouts)
 - 07:05 · [dream] queued 3 proposals (resolve shard-1 govulncheck toolchain conflict with preflight path constraint) (PROPOSAL-2026-12-03-0705-dream-harness-resolve-shard-1-govulncheck-toolch)
 - 06:01 · [dream] queued 2 proposals (peel annotated tags with ^{commit} when verifying preflight resolved shas) (PROPOSAL-2026-12-03-0601-dream-harness-peel-annotated-tags-with-commit-wh)
 - 05:07 · [dream] queued 2 proposals (separate pre-dequoting redirect stripping from post-dequoted tokens and gnu env -s payloads) (PROPOSAL-2026-12-03-0507-dream-project-separate-pre-dequoting-redirect-st)
