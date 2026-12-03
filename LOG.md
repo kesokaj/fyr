@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-04
+
+- 00:08 · [dream] queued 4 proposals (keep coordinator-only closing steps out of workers: yes phases) (PROPOSAL-2026-12-04-0008-dream-harness-keep-coordinator-only-closing-step)
+
 ## 2026-12-03
 
 - 21:06 · [dream] queued 2 proposals (land cli flag/subverb branches with a scratch fyr binary, isolated --home, and ~/.local/bin on path) (PROPOSAL-2026-12-03-2106-dream-project-land-cli-flag-subverb-branches-wit)

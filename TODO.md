@@ -24,6 +24,10 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-04 · [project/memory] SPEC-fyr-delivery is capped at 32 KiB by TestDeliverySpecBounded; archive release notes in CHANGE records (PROPOSAL-2026-12-04-0008-dream-project-spec-fyr-delivery-is-capped-at-32)
+- 2026-12-04 · [project/memory] Reuse hookDedupSentinelLine (-4) with namespaced keys instead of PendingLine (-6) for one-shot hook guards (PROPOSAL-2026-12-04-0008-dream-project-reuse-hookdedupsentinelline-4-with)
+- 2026-12-04 · [project/memory] internal/hooks/guard sits at the 35/35 prod file cap and internal/search at 34/35 (PROPOSAL-2026-12-04-0008-dream-project-internal-hooks-guard-sits-at-the-3)
+- 2026-12-04 · [harness/procedure] Keep coordinator-only closing steps out of workers: yes phases (PROPOSAL-2026-12-04-0008-dream-harness-keep-coordinator-only-closing-step)
 - 2026-12-03 · [project/memory] Use a scratch binary and isolated --home for fyr land/verify when new CLI verbs predate real-home install (PROPOSAL-2026-12-03-2304-dream-project-use-a-scratch-binary-and-isolated)
 - 2026-12-03 · [project/memory] Preserve read_ledger sentinel line reservations and literal schema-version writes in store_migrate.go (PROPOSAL-2026-12-03-2304-dream-project-preserve-read-ledger-sentinel-line)
 - 2026-12-03 · [project/memory] Land CLI flag/subverb branches with a scratch fyr binary, isolated --home, and ~/.local/bin on PATH (PROPOSAL-2026-12-03-2106-dream-project-land-cli-flag-subverb-branches-wit)
