@@ -87,11 +87,11 @@ _ROLE_PREAMBLES = {
 _FENCE = f"====={os.urandom(8).hex()}====="
 _MAX_REDACT_LITERALS = 200
 _MAX_REDACT_LITERAL_CHARS = 512
-_PEM_BEG = "-----BEG" + "IN "
-_PEM_END = "-----E" + "ND "
-_PRIV_KEY = "PRIV" + "ATE KEY"
-_PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
-_PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_PEM_BEG = "-----BEG" + "IN"
+_PEM_END = "-----E" + "ND"
+_PRIV_KEY = r"PRIV" + r"ATE ?KEY"
+_PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
+_PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
     + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
@@ -236,11 +236,51 @@ def _parse_redact_literals(raw):
     return tuple(out)
 
 def _redact_text(text, extra_patterns=()):
+    wf_mod = globals().get("_wf")
+    wf_redact = getattr(wf_mod, "redact_text", None) if wf_mod is not None else None
+    if callable(wf_redact):
+        return wf_redact(text, extra_patterns)
     out = _redact_key_blocks(text)
-    for pat in _REDACT_PATTERNS:
+    for pat in (*_REDACT_PATTERNS, *extra_patterns):
         out = pat.sub("[REDACTED]", out)
-    for pat in extra_patterns:
-        out = pat.sub("[REDACTED]", out)
+    if "\x00" in out:
+        def _spans(s):
+            found = []
+            if "-----" in s:
+                pos, n = 0, len(s)
+                while pos < n:
+                    mo = _PEM_OPEN_RE.search(s, pos)
+                    if mo is None:
+                        break
+                    mc = _PEM_CLOSE_RE.search(s, mo.end())
+                    end = mc.end() if mc is not None else n
+                    found.append((mo.start(), end))
+                    pos = end
+                for mc in _PEM_CLOSE_RE.finditer(s):
+                    found.append((mc.start(), mc.end()))
+            for pat in (*_REDACT_PATTERNS, *extra_patterns):
+                for m in pat.finditer(s):
+                    if m.start() < m.end():
+                        found.append((m.start(), m.end()))
+            return found
+        idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
+        nul_stripped = "".join(out[i] for i in idx_map)
+        spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _spans(nul_stripped) if s < e <= len(idx_map)]
+        spans.extend(_spans(out.replace("\x00", " ")))
+        if spans:
+            merged = []
+            for start, end in sorted(spans):
+                if merged and start <= merged[-1][1]:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+                else:
+                    merged.append((start, end))
+            parts, pos = [], 0
+            for start, end in merged:
+                parts.append(out[pos:start])
+                parts.append("[REDACTED]")
+                pos = end
+            parts.append(out[pos:])
+            out = "".join(parts)
     return out
 
 def _redact_value(val, extra_patterns=()):
@@ -323,7 +363,7 @@ def _detect_git_top(root):
         env["GIT_TERMINAL_PROMPT"] = "0"
         env["GIT_NO_LAZY_FETCH"] = "1"
     cmd = [
-        git_bin, "--no-optional-locks",
+        git_bin, "--no-optional-locks", "--no-pager",
         "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
         "rev-parse", "--show-toplevel",
     ]
@@ -404,8 +444,21 @@ def _resolve_agents_dir(raw_state_dir, project_root, cwd, explicit_home_raw):
     return agents_dir if _is_realpath_clean(agents_dir) else ""
 
 def _resolve_headless_cwd(raw_cwd, raw_project_root):
+    expanded_pair = []
     for raw in (raw_project_root, raw_cwd):
+        if raw is None:
+            expanded_pair.append(None)
+            continue
+        if not isinstance(raw, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            return None
+        if not raw.strip():
+            expanded_pair.append(None)
+            continue
         expanded = _wf.expand_home_path(raw)
+        if not expanded:
+            return None
+        expanded_pair.append(expanded)
+    for expanded in expanded_pair:
         if expanded and os.path.isdir(expanded):
             return os.path.abspath(expanded)
     return None
@@ -949,20 +1002,29 @@ scope_slug, date = _wf.safe_slug(args.get("scope_slug"), "worktree"), _wf.safe_s
 raw_project_root_arg = args.get("project_root")
 raw_cwd_arg = args.get("cwd")
 raw_state_dir_arg = args.get("state_dir")
-eff_project_root = raw_project_root_arg if raw_project_root_arg not in (None, "") else (raw_cwd_arg if raw_cwd_arg is not None else "")
-agents_dir = "" if home_err else _resolve_agents_dir(
+def _is_clean_root_arg(raw):
+    if raw is None:
+        return True
+    if not isinstance(raw, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        return False
+    return (not raw.strip()) or bool(_wf.expand_home_path(raw))
+roots_tainted = not (_is_clean_root_arg(raw_project_root_arg) and _is_clean_root_arg(raw_cwd_arg))
+eff_project_root = "" if roots_tainted else (raw_project_root_arg if raw_project_root_arg not in (None, "") else (raw_cwd_arg if raw_cwd_arg is not None else ""))
+agents_dir = "" if (home_err or roots_tainted) else _resolve_agents_dir(
     "" if raw_state_dir_arg is None else raw_state_dir_arg,
     eff_project_root,
     "" if raw_cwd_arg is None else raw_cwd_arg,
     explicit_home,
 )
-raw_project_root = str(eff_project_root or "").strip()
-raw_cwd, raw_state_dir = str(raw_cwd_arg or "").strip(), str(raw_state_dir_arg or "").strip()
+raw_project_root = "" if roots_tainted else str(eff_project_root or "").strip()
+raw_cwd = "" if roots_tainted else str(raw_cwd_arg or "").strip()
+raw_state_dir = str(raw_state_dir_arg or "").strip() if isinstance(raw_state_dir_arg, str) and not any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_state_dir_arg) else ""
+headless_cwd = None if roots_tainted else _resolve_headless_cwd(raw_cwd_arg, raw_project_root_arg)
 redact_patterns = _parse_redact_literals(args.get("redact_literals"))
 ctx = {
     "scope_slug": scope_slug, "date": date, "project_root": _single_line(raw_project_root),
     "state_dir": _single_line(raw_state_dir) if agents_dir else "", "agents_dir": agents_dir,
-    "headless_cwd": _resolve_headless_cwd(raw_cwd, raw_project_root),
+    "headless_cwd": headless_cwd,
     "redact_patterns": redact_patterns,
     "project_card": _serialize_opt(_redact_value(args.get("project_card"), redact_patterns)),
     "invariants_path": _single_line(args.get("invariants_path")),

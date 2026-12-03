@@ -2,6 +2,7 @@ package fyr
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,14 +14,15 @@ import (
 )
 
 type workflowAgentCall struct {
-	AgentID        int    `json:"agent_id"`
-	Turn           int    `json:"turn"`
-	TypeName       string `json:"type_name"`
-	Role           string `json:"role"`
-	Model          string `json:"model"`
-	Workspace      string `json:"workspace"`
-	Prompt         string `json:"prompt"`
-	StandingPrompt string `json:"standing_prompt,omitempty"`
+	AgentID        int            `json:"agent_id"`
+	Turn           int            `json:"turn"`
+	TypeName       string         `json:"type_name"`
+	Role           string         `json:"role"`
+	Model          string         `json:"model"`
+	Workspace      string         `json:"workspace"`
+	Prompt         string         `json:"prompt"`
+	StandingPrompt string         `json:"standing_prompt,omitempty"`
+	Schema         map[string]any `json:"schema,omitempty"`
 }
 
 type workflowRunResult struct {
@@ -85,6 +87,7 @@ class _AgentHandle:
             "workspace": self.workspace,
             "prompt": p,
             "standing_prompt": self.prompt,
+            "schema": schema if schema is not None else self.schema,
         })
         slice_id = self.role.split(":", 1)[1].strip().split(" ", 1)[0] if ":" in self.role else "s1"
         res = {
@@ -1116,12 +1119,16 @@ print(buf.getvalue())
 			t.Fatalf("expected 1 hunter prompt, got %d", len(huntersRes.Prompts))
 		}
 		hFenced, hUnfenced := splitFenced(t, huntersRes.Prompts[0])
-		// Control-char-tainted project_root/cwd must fail closed in _resolve_agents_dir (dropping state_dir).
-		if strings.Contains(hFenced, "INJECT_STATE_PATH") || strings.Contains(hUnfenced, "INJECT_STATE_PATH") {
-			t.Errorf("tainted project_root/cwd must fail closed and drop state_dir:\n%s", huntersRes.Prompts[0])
+		// Control-char-tainted project_root/cwd must fail closed: drop state_dir, project_root, cwd, and headless routing.
+		for _, dropped := range []string{"INJECT_STATE_PATH", "INJECT_PROJECT_ROOT", "INJECT_CWD"} {
+			if strings.Contains(hFenced, dropped) || strings.Contains(hUnfenced, dropped) {
+				t.Errorf("tainted project_root/cwd must fail closed and drop %q:\n%s", dropped, huntersRes.Prompts[0])
+			}
+		}
+		if routing, _ := huntersRes.Output["model_routing"].(map[string]any); routing["enabled"] != false || !strings.Contains(fmt.Sprint(routing["reason"]), "invalid root for binary isolation") {
+			t.Errorf("tainted project_root/cwd must fail closed in model_routing, got: %+v", routing)
 		}
 		for _, marker := range []string{
-			"INJECT_PROJECT_ROOT", "INJECT_CWD",
 			"INJECT_INVARIANTS", "INJECT_EVIDENCE_ID", "INJECT_GROUP_ID",
 			"INJECT_LENS_FILE", "INJECT_SCOPE_NOTE",
 		} {
@@ -1149,8 +1156,6 @@ print(buf.getvalue())
 		}
 		// Verify single-line stripping on metadata lines inside fenced block.
 		for _, pair := range [][2]string{
-			{"project_root:", "INJECT_PROJECT_ROOT"},
-			{"cwd:", "INJECT_CWD"},
 			{"invariants_path:", "INJECT_INVARIANTS"},
 			{"evidence_ids:", "INJECT_EVIDENCE_ID"},
 			{"lenses/security.md", "INJECT_LENS_FILE"},
@@ -1167,13 +1172,17 @@ print(buf.getvalue())
 			}
 		}
 
-		// Also verify headless hunter prompt and disprover prompt fence all metadata.
+		// Also verify headless hunter fails closed on tainted project_root/cwd (never invokes agy),
+		// and fences all metadata when project_root/cwd are clean.
 		captureFile := filepath.Join(opts.homeDir, "captured-headless-prompt.txt")
 		candJSON, _ := json.Marshal(sampleCand)
 		agyCap := `printf '%s' "$2" > "` + captureFile + `"
 printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"sec","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"ok"}}\n'`
 		hCapOpts := newEnv(t, pickClaude, agyCap)
-		_ = runWorkflowScriptWithOpts(t, script, map[string]any{
+		hCapOpts.mocks = map[string]map[string]any{
+			"reviewer": {"group_id": "grp", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "ok"},
+		}
+		taintedHL := runWorkflowScriptWithOpts(t, script, map[string]any{
 			"phase":           "hunters",
 			"scope_slug":      "demo",
 			"date":            "2026-11-30",
@@ -1187,39 +1196,36 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 			},
 			"cross_family": true,
 		}, hCapOpts)
-		rawHeadless, err := os.ReadFile(captureFile)
-		if err != nil {
-			t.Fatalf("read captured headless prompt: %v", err)
+		if _, err := os.Stat(captureFile); err == nil {
+			t.Fatalf("tainted project_root/cwd must NOT invoke headless agy")
 		}
-		hlFenced, hlUnfenced := splitFenced(t, string(rawHeadless))
-		if strings.Contains(hlFenced, "INJECT_HEADLESS_STATE") || strings.Contains(hlUnfenced, "INJECT_HEADLESS_STATE") {
-			t.Errorf("tainted headless hunter must fail closed and drop state_dir:\n%s", string(rawHeadless))
-		}
-		for _, marker := range []string{"INJECT_PROJECT_ROOT", "INJECT_CWD", "INJECT_INVARIANTS", "INJECT_EVIDENCE_ID", "INJECT_GROUP_ID", "INJECT_LENS_FILE"} {
-			if !strings.Contains(hlFenced, marker) {
-				t.Errorf("headless hunter prompt missing %q inside fenced block", marker)
-			}
-			if strings.Contains(hlUnfenced, marker) {
-				t.Errorf("headless hunter prompt leaked %q OUTSIDE fenced block:\n%s", marker, hlUnfenced)
-			}
+		if routing, _ := taintedHL.Output["model_routing"].(map[string]any); routing["enabled"] != false || !strings.Contains(fmt.Sprint(routing["reason"]), "invalid root for binary isolation") {
+			t.Errorf("tainted headless hunter expected invalid root fallback, got: %+v", routing)
 		}
 		_ = runWorkflowScriptWithOpts(t, script, map[string]any{
-			"phase":        "hunters",
-			"scope_slug":   "demo",
-			"date":         "2026-11-30",
-			"state_dir":    filepath.Join(hCapOpts.homeDir, "audit-state", "INJECT_HEADLESS_STATE"),
-			"project_root": hCapOpts.workDir,
-			"cwd":          hCapOpts.workDir,
-			"lens_groups":  []map[string]any{{"id": "grp", "agent": "reviewer", "lens_files": []string{"l.md"}, "scope_note": "s"}},
-			"cross_family": true,
+			"phase":           "hunters",
+			"scope_slug":      "demo",
+			"date":            "2026-11-30",
+			"state_dir":       filepath.Join(hCapOpts.homeDir, "audit-state", "INJECT_HEADLESS_STATE"),
+			"project_root":    hCapOpts.workDir,
+			"cwd":             hCapOpts.workDir,
+			"invariants_path": "inv.md\nINJECT_INVARIANTS",
+			"evidence_ids":    []string{"EV-02\nINJECT_EVIDENCE_ID"},
+			"lens_groups":     []map[string]any{{"id": "grp\nINJECT_GROUP_ID", "agent": "reviewer", "lens_files": []string{"l.md\nINJECT_LENS_FILE"}, "scope_note": "s"}},
+			"cross_family":    true,
 		}, hCapOpts)
 		rawHeadlessClean, err := os.ReadFile(captureFile)
 		if err != nil {
 			t.Fatalf("read clean headless prompt: %v", err)
 		}
 		hlcFenced, hlcUnfenced := splitFenced(t, string(rawHeadlessClean))
-		if !strings.Contains(hlcFenced, "INJECT_HEADLESS_STATE") || strings.Contains(hlcUnfenced, "INJECT_HEADLESS_STATE") {
-			t.Errorf("clean-root headless hunter state_dir not fenced properly")
+		for _, marker := range []string{"INJECT_HEADLESS_STATE", "INJECT_INVARIANTS", "INJECT_EVIDENCE_ID", "INJECT_GROUP_ID", "INJECT_LENS_FILE"} {
+			if !strings.Contains(hlcFenced, marker) {
+				t.Errorf("clean-root headless hunter prompt missing %q inside fenced block", marker)
+			}
+			if strings.Contains(hlcUnfenced, marker) {
+				t.Errorf("clean-root headless hunter prompt leaked %q OUTSIDE fenced block:\n%s", marker, hlcUnfenced)
+			}
 		}
 
 		// Disprover prompt metadata fencing.
@@ -1243,10 +1249,12 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 			t.Fatalf("expected 1 disprover prompt, got %d", len(dRes.Prompts))
 		}
 		dFenced, dUnfenced := splitFenced(t, dRes.Prompts[0])
-		if strings.Contains(dFenced, "INJECT_DISP_STATE") || strings.Contains(dUnfenced, "INJECT_DISP_STATE") {
-			t.Errorf("tainted disprover must fail closed and drop state_dir:\n%s", dRes.Prompts[0])
+		for _, dropped := range []string{"INJECT_DISP_STATE", "INJECT_DISP_ROOT", "INJECT_DISP_CWD"} {
+			if strings.Contains(dFenced, dropped) || strings.Contains(dUnfenced, dropped) {
+				t.Errorf("tainted disprover must fail closed and drop %q:\n%s", dropped, dRes.Prompts[0])
+			}
 		}
-		for _, marker := range []string{"INJECT_DISP_ROOT", "INJECT_DISP_CWD", "INJECT_DISP_INV", "INJECT_DISP_EV"} {
+		for _, marker := range []string{"INJECT_DISP_INV", "INJECT_DISP_EV"} {
 			if !strings.Contains(dFenced, marker) {
 				t.Errorf("disprover prompt missing %q inside fenced block", marker)
 			}

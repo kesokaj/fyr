@@ -19,11 +19,11 @@ _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024
-_PEM_BEG = "-----BEG" + "IN "
-_PEM_END = "-----E" + "ND "
-_PRIV_KEY = "PRIV" + "ATE KEY"
-_PEM_OPEN_RE = re.compile(_PEM_BEG + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
-_PEM_CLOSE_RE = re.compile(_PEM_END + r"(?:(?:[A-Z0-9 ]{1,40} )?" + _PRIV_KEY + r"(?: BLOCK)?)" + r"-----")
+_PEM_BEG = "-----BEG" + "IN"
+_PEM_END = "-----E" + "ND"
+_PRIV_KEY = r"PRIV" + r"ATE ?KEY"
+_PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
+_PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
     + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
@@ -69,12 +69,61 @@ def _redact_key_blocks(text):
     return _PEM_CLOSE_RE.sub("[REDACTED]", "".join(out))
 
 
+def _find_secret_spans(s, extra_patterns=()):
+    spans = []
+    if "-----" in s:
+        pos, n = 0, len(s)
+        while pos < n:
+            m_open = _PEM_OPEN_RE.search(s, pos)
+            if m_open is None:
+                break
+            m_close = _PEM_CLOSE_RE.search(s, m_open.end())
+            end = m_close.end() if m_close is not None else n
+            spans.append((m_open.start(), end))
+            pos = end
+        for m in _PEM_CLOSE_RE.finditer(s):
+            spans.append((m.start(), m.end()))
+    for pat in (*_REDACT_PATTERNS, *extra_patterns):
+        for m in pat.finditer(s):
+            if m.start() < m.end():
+                spans.append((m.start(), m.end()))
+    return spans
+
+
+def _apply_redaction_spans(s, spans):
+    if not spans:
+        return s
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    out, pos = [], 0
+    for start, end in merged:
+        out.append(s[pos:start])
+        out.append("[REDACTED]")
+        pos = end
+    out.append(s[pos:])
+    return "".join(out)
+
+
 def redact_text(text, extra_patterns=()):
     out = _redact_key_blocks(text)
-    for pat in _REDACT_PATTERNS:
+    for pat in (*_REDACT_PATTERNS, *extra_patterns):
         out = pat.sub("[REDACTED]", out)
-    for pat in extra_patterns:
-        out = pat.sub("[REDACTED]", out)
+    if "\x00" in out:
+        idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
+        nul_stripped = "".join(out[i] for i in idx_map)
+        spans = [
+            (idx_map[s], idx_map[e - 1] + 1)
+            for s, e in _find_secret_spans(nul_stripped, extra_patterns)
+            if s < e <= len(idx_map)
+        ]
+        spans.extend(_find_secret_spans(out.replace("\x00", " "), extra_patterns))
+        if spans:
+            out = _apply_redaction_spans(out, spans)
     return out
 
 
@@ -86,9 +135,22 @@ def safe_err_reason(exc, max_len=500):
     redacted = redact_text(raw)
     no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(redacted))
     clean = " ".join(no_ctrl.split()).strip()
+    if clean:
+        clean = " ".join(redact_text(clean).split()).strip()
     if not clean:
         return fallback
     return clean[:max(16, int(max_len))]
+
+
+def safe_cli_tail(stderr_s, stdout_s, returncode, max_len=500):
+    src = stderr_s if str(stderr_s or "").strip() else stdout_s
+    raw = redact_text(src or "")
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return f"exit {returncode}"
+    if len(lines) >= 2 and re.search(r"[:=]\s*$", lines[-2]):
+        return safe_err_reason(f"{lines[-2]} {lines[-1]}", max_len=max_len)
+    return safe_err_reason(lines[-1], max_len=max_len)
 
 
 def safe_slug(raw, fallback):
@@ -148,8 +210,20 @@ def expand_home_path(raw, env=None):
     return os.path.join(home, rest) if rest else home
 
 
-def _excluded_bin_bases(roots):
+def _normalize_bin_roots(raw_root):
+    if raw_root is None:
+        return []
+    if isinstance(raw_root, (list, tuple, set)):
+        return list(raw_root)
+    return [raw_root]
+
+
+def _excluded_bin_bases(roots, env=None):
     """Return workspace roots and enclosing git-repo bases excluded from binary lookup.
+
+    Raises ValueError if any non-empty root is non-string, contains control
+    characters, or fails strict expand_home_path so untrusted-repo binary
+    isolation always fails closed instead of silently skipping tainted roots.
 
     Note: if $HOME/.git exists (a dotfiles repository in $HOME), walking upward
     from any workspace under $HOME adds $HOME to excluded git-repo bases and
@@ -158,9 +232,15 @@ def _excluded_bin_bases(roots):
     """
     bases = set()
     for r in roots:
-        exp = expand_home_path(r)
-        if not exp:
+        if r is None:
             continue
+        if not isinstance(r, str) or _has_control_chars(r):
+            raise ValueError("invalid root for binary isolation")
+        if not r.strip():
+            continue
+        exp = expand_home_path(r, env=env)
+        if not exp:
+            raise ValueError("invalid root for binary isolation")
         for start in (os.path.abspath(exp), os.path.realpath(exp)):
             bases.add(start)
             cur = start
@@ -205,16 +285,15 @@ def resolve_bin_with_reason(name, root=None):
     """Resolve an executable on PATH or ~/.local/bin, returning (path, reason)."""
     if not isinstance(name, str) or not name or _has_control_chars(name) or os.sep in name or "/" in name:
         return None, f"invalid binary name {name!r}"
-    roots = []
-    if isinstance(root, (list, tuple, set)):
-        roots.extend(root)
-    elif root:
-        roots.append(root)
+    roots = _normalize_bin_roots(root)
     try:
         roots.append(os.getcwd())
     except OSError:
         pass
-    bases = _excluded_bin_bases(roots)
+    try:
+        bases = _excluded_bin_bases(roots)
+    except ValueError:
+        return None, "invalid root for binary isolation"
     found = shutil.which(name)
     if found:
         if not os.path.isabs(found):
@@ -350,22 +429,26 @@ def _candidate_tool_dirs(env):
     return cands
 
 
-def headless_env(base_env=None, repo_root=None):
+def headless_env(base_env=None, repo_root=None, isolate_git_config=True):
     src = os.environ if base_env is None else base_env
     env = {k: v for k, v in src.items() if not k.startswith("GIT_")}
-    if isinstance(repo_root, (list, tuple, set)):
-        roots = [r.strip() for r in repo_root if isinstance(r, str) and r.strip()]
-    elif isinstance(repo_root, str) and repo_root.strip():
-        roots = [repo_root.strip()]
-    else:
-        roots = []
+    roots = _normalize_bin_roots(repo_root)
     try:
         cwd_now = os.getcwd()
         if cwd_now not in roots:
             roots.append(cwd_now)
     except OSError:
         pass
-    excluded = _excluded_bin_bases(roots)
+    try:
+        excluded = _excluded_bin_bases(roots, env=src)
+    except ValueError:
+        env.pop("PATH", None)
+        if isolate_git_config:
+            env["GIT_CONFIG_GLOBAL"] = os.devnull
+            env["GIT_CONFIG_NOSYSTEM"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        env["GIT_NO_LAZY_FETCH"] = "1"
+        return env
     cur_path = str(env.get("PATH") or "")
     parts, seen, seen_real = [], set(), set()
     for p in (cur_path.split(os.pathsep) if cur_path else []):
@@ -390,15 +473,17 @@ def headless_env(base_env=None, repo_root=None):
         env["PATH"] = os.pathsep.join(parts)
     else:
         env.pop("PATH", None)
-    env["GIT_CONFIG_GLOBAL"] = os.devnull
-    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    if isolate_git_config:
+        env["GIT_CONFIG_GLOBAL"] = os.devnull
+        env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_NO_LAZY_FETCH"] = "1"
     return env
 
 
 def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None):
-    res = {"enabled": enabled, "model": model, "source": source, "reason": reason}
+    clean_reason = safe_err_reason(reason) if str(reason or "").strip() else ""
+    res = {"enabled": enabled, "model": model, "source": source, "reason": clean_reason}
     if agy_bin:
         res["agy_bin"] = agy_bin
     return res
@@ -447,14 +532,14 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict):
             env=headless_env(repo_root=[args_dict.get("project_root"), args_dict.get("cwd")]),
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"fyr models --pick judge failed: {exc}"
+        return None, safe_err_reason(f"fyr models --pick judge failed: {exc}")
     if proc.returncode != 0:
-        lines = (proc.stderr or proc.stdout or "").strip().splitlines()
-        return None, f"fyr models --pick judge: {lines[-1] if lines else f'exit {proc.returncode}'}"
+        tail = safe_cli_tail(proc.stderr, proc.stdout, proc.returncode)
+        return None, safe_err_reason(f"fyr models --pick judge: {tail}")
     try:
         picked = json.loads(proc.stdout)
     except ValueError as exc:
-        return None, f"invalid pick JSON: {exc}"
+        return None, safe_err_reason(f"invalid pick JSON: {exc}")
     if not isinstance(picked, dict):
         return None, "pick JSON was not an object"
     return picked, None
@@ -665,7 +750,9 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
         "--json-schema", json.dumps(schema), "--print-timeout", f"{timeout_sec}s",
     ]
     run_cwd = None
-    if isinstance(cwd, str) and not _has_control_chars(cwd):
+    if cwd is not None:
+        if not isinstance(cwd, str) or _has_control_chars(cwd):
+            return None, "invalid headless cwd"
         cand = cwd.strip()
         if cand and os.path.isdir(cand):
             run_cwd = cand
@@ -674,7 +761,7 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
             *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=headless_env(repo_root=run_cwd), cwd=run_cwd,
         )
     except OSError as exc:
-        return None, f"spawn agy failed: {exc}"
+        return None, safe_err_reason(f"spawn agy failed: {exc}")
     try:
         stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_sec + 15)
     except asyncio.TimeoutError:
@@ -689,8 +776,8 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
     stdout_s = stdout_b.decode("utf-8", errors="replace")
     stderr_s = stderr_b.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
-        tail = stderr_s.splitlines()[-1] if stderr_s else f"exit {proc.returncode}"
-        return None, f"headless agy failed ({tail})"
+        tail = safe_cli_tail(stderr_s, "", proc.returncode)
+        return None, safe_err_reason(f"headless agy failed ({tail})")
     return stdout_s, None
 
 

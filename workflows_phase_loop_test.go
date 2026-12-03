@@ -2,6 +2,7 @@ package fyr
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -873,7 +874,8 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 			if gotMeta := rec.Env["ANTIGRAVITY_SOURCE_METADATA"]; gotMeta != metaVal {
 				t.Fatalf("%s invocation: ANTIGRAVITY_SOURCE_METADATA = %q, want %q", subcmd, gotMeta, metaVal)
 			}
-			if errs := validateHeadlessGitEnv(rec.Env); len(errs) != 0 {
+			expectIsolated := subcmd != "land"
+			if errs := validateHeadlessGitEnv(rec.Env, expectIsolated); len(errs) != 0 {
 				t.Fatalf("%s invocation: phase_loop env validation failed: %v (env=%+v)", subcmd, errs, rec.Env)
 			}
 		}
@@ -891,30 +893,48 @@ printf '{"ok":true,"landCommit":"abc1234"}\n'`)
 			"GIT_NO_LAZY_FETCH":           "1",
 			"ANTIGRAVITY_SOURCE_METADATA": metaVal,
 		}
-		if errs := validateHeadlessGitEnv(leaked); len(errs) == 0 {
+		if errs := validateHeadlessGitEnv(leaked, true); len(errs) == 0 {
 			t.Fatalf("validateHeadlessGitEnv failed to catch real GIT_DIR key leak")
+		}
+		if errs := validateHeadlessGitEnv(map[string]string{
+			"GIT_CONFIG_GLOBAL":   os.DevNull,
+			"GIT_TERMINAL_PROMPT": "0",
+			"GIT_NO_LAZY_FETCH":   "1",
+		}, false); len(errs) == 0 {
+			t.Fatalf("validateHeadlessGitEnv(isolate=false) failed to catch unexpected GIT_CONFIG_GLOBAL")
 		}
 	})
 }
 
-func validateHeadlessGitEnv(envMap map[string]string) []string {
+func validateHeadlessGitEnv(envMap map[string]string, expectIsolated bool) []string {
 	var errs []string
 	allowedGit := map[string]bool{
-		"GIT_CONFIG_GLOBAL":   true,
-		"GIT_CONFIG_NOSYSTEM": true,
 		"GIT_TERMINAL_PROMPT": true,
 		"GIT_NO_LAZY_FETCH":   true,
+	}
+	if expectIsolated {
+		allowedGit["GIT_CONFIG_GLOBAL"] = true
+		allowedGit["GIT_CONFIG_NOSYSTEM"] = true
 	}
 	for k := range envMap {
 		if strings.HasPrefix(k, "GIT_") && !allowedGit[k] {
 			errs = append(errs, "leaked "+k)
 		}
 	}
-	if envMap["GIT_CONFIG_GLOBAL"] != os.DevNull {
-		errs = append(errs, "missing GIT_CONFIG_GLOBAL="+os.DevNull)
-	}
-	if envMap["GIT_CONFIG_NOSYSTEM"] != "1" {
-		errs = append(errs, "missing GIT_CONFIG_NOSYSTEM=1")
+	if expectIsolated {
+		if envMap["GIT_CONFIG_GLOBAL"] != os.DevNull {
+			errs = append(errs, "missing GIT_CONFIG_GLOBAL="+os.DevNull)
+		}
+		if envMap["GIT_CONFIG_NOSYSTEM"] != "1" {
+			errs = append(errs, "missing GIT_CONFIG_NOSYSTEM=1")
+		}
+	} else {
+		if v, ok := envMap["GIT_CONFIG_GLOBAL"]; ok {
+			errs = append(errs, "unexpected GIT_CONFIG_GLOBAL="+v)
+		}
+		if v, ok := envMap["GIT_CONFIG_NOSYSTEM"]; ok {
+			errs = append(errs, "unexpected GIT_CONFIG_NOSYSTEM="+v)
+		}
 	}
 	if envMap["GIT_TERMINAL_PROMPT"] != "0" {
 		errs = append(errs, "missing GIT_TERMINAL_PROMPT=0")
@@ -1317,6 +1337,260 @@ for bad_changed in (
 		f0 := pkts[0].(map[string]any)["findings"].([]any)[0].(string)
 		if !strings.Contains(f0, "native reviewer call failed: ") || strings.Contains(f0, ghSecret) || !strings.Contains(f0, "[REDACTED]") || len(f0) > 560 || strings.ContainsAny(f0, "\n\r\x00") {
 			t.Fatalf("unexpected audit exception finding: %q", f0)
+		}
+	})
+
+	t.Run("Round 2 fixes: fyr land preserves $HOME/.gitconfig, files_changed type guard, _exec_fyr_json redaction, and glob range handling", func(t *testing.T) {
+		slices := []map[string]any{
+			{"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a"},
+		}
+
+		// 1. Reviewer MEDIUM #3: fyr land preserves $HOME/.gitconfig user.name/email while gate isolates gitconfig.
+		if gitBin, err := exec.LookPath("git"); err == nil {
+			workDir, homeDir, binDir := t.TempDir(), t.TempDir(), t.TempDir()
+			if err := os.WriteFile(filepath.Join(homeDir, ".gitconfig"), []byte("[user]\n\tname = Land User\n\temail = land@example.com\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out, err := exec.Command(gitBin, "-C", workDir, "init", "-q").CombinedOutput(); err != nil {
+				t.Fatalf("git init: %v\n%s", err, out)
+			}
+			gitCfgLog := filepath.Join(t.TempDir(), "git-cfg.jsonl")
+			pyBin, err := exec.LookPath("python3")
+			if err != nil {
+				t.Skip("python3 not installed")
+			}
+			fakeFyrGit := `"` + pyBin + `" -B -c 'import json, os, subprocess, sys
+log_path, git_bin, subcmd = sys.argv[1], sys.argv[2], sys.argv[3]
+p_name = subprocess.run([git_bin, "config", "--get", "--", "user.name"], capture_output=True, text=True, check=False)
+p_email = subprocess.run([git_bin, "config", "--get", "--", "user.email"], capture_output=True, text=True, check=False)
+with open(log_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({
+        "subcmd": subcmd,
+        "user_name": p_name.stdout.strip(),
+        "user_email": p_email.stdout.strip(),
+        "git_config_global": os.environ.get("GIT_CONFIG_GLOBAL", ""),
+        "git_config_nosystem": os.environ.get("GIT_CONFIG_NOSYSTEM", ""),
+        "git_dir": os.environ.get("GIT_DIR", ""),
+    }) + "\n")
+if subcmd == "gate":
+    print("{\"ok\":true,\"findings\":[]}")
+elif subcmd == "land":
+    print("{\"ok\":true,\"branch\":\"work/slice-a\",\"landCommit\":\"deadbeef\"}")
+elif subcmd == "verify":
+    print("{\"ok\":true}")
+elif subcmd == "metrics":
+    print("{\"id\":\"ok\"}")
+' "` + gitCfgLog + `" "` + gitBin + `" "$@"`
+			writeFakeBin(t, binDir, "fyr", fakeFyrGit)
+			landCfgRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+				"phase_name": "Wave LandCfg", "slices": slices, "exec_cli": true,
+			}, workflowExecOpts{
+				workDir: workDir, homeDir: homeDir, pathPrefix: binDir,
+				extraEnv: map[string]string{"GIT_DIR": "/evil/gitdir"},
+				rawMocks: map[string]any{
+					"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+			})
+			if landCfgRes.Output["status"] != "PASS" {
+				t.Fatalf("expected PASS with real $HOME/.gitconfig, got %+v", landCfgRes.Output)
+			}
+			rawLog, err := os.ReadFile(gitCfgLog)
+			if err != nil {
+				t.Fatalf("read gitCfgLog: %v", err)
+			}
+			type cfgRow struct {
+				Subcmd            string `json:"subcmd"`
+				UserName          string `json:"user_name"`
+				UserEmail         string `json:"user_email"`
+				GitConfigGlobal   string `json:"git_config_global"`
+				GitConfigNoSystem string `json:"git_config_nosystem"`
+				GitDir            string `json:"git_dir"`
+			}
+			byCmd := map[string]cfgRow{}
+			for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+				var row cfgRow
+				if err := json.Unmarshal([]byte(ln), &row); err != nil {
+					t.Fatalf("decode gitCfgLog: %v", err)
+				}
+				byCmd[row.Subcmd] = row
+			}
+			gateRow, okG := byCmd["gate"]
+			landRow, okL := byCmd["land"]
+			if !okG || !okL {
+				t.Fatalf("missing gate/land entries in gitCfgLog: %+v", byCmd)
+			}
+			if gateRow.UserName != "" || gateRow.GitConfigGlobal != os.DevNull || gateRow.GitConfigNoSystem != "1" || gateRow.GitDir != "" {
+				t.Errorf("gate must isolate gitconfig and strip GIT_DIR, got %+v", gateRow)
+			}
+			if landRow.UserName != "Land User" || landRow.UserEmail != "land@example.com" || landRow.GitConfigGlobal != "" || landRow.GitConfigNoSystem != "" || landRow.GitDir != "" {
+				t.Errorf("land must read $HOME/.gitconfig and strip GIT_DIR, got %+v", landRow)
+			}
+		}
+
+		// 2. Reviewer MEDIUM #4: non-list / non-string-element files_changed escalates cleanly instead of TypeError / char iteration.
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{"int_1", 1},
+			{"bool_true", true},
+			{"bool_false", false},
+			{"string_path", "internal/alpha/a.go"},
+			{"object_map", map[string]any{"a": "internal/alpha/a.go"}},
+			{"list_with_int", []any{123}},
+			{"list_with_nil", []any{"internal/alpha/a.go", nil}},
+			{"list_with_bool", []any{"internal/alpha/a.go", true}},
+		} {
+			t.Run("bad_files_changed/"+tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"phase_name": "Wave BadFC", "slices": slices, "max_rounds": 1,
+				}, workflowExecOpts{
+					rawMocks: map[string]any{
+						"builder:slice-a": map[string]any{
+							"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+							"files_changed": tc.val, "verify_ok": true,
+						},
+					},
+				})
+				if res.Output["status"] != "ESCALATE" {
+					t.Fatalf("%s: expected ESCALATE, got %+v", tc.name, res.Output)
+				}
+				reason := fmt.Sprint(res.Output["slices"].([]any)[0].(map[string]any)["escalation_reason"])
+				if reason != "native builder result invalid: files_changed must be a list" {
+					t.Fatalf("%s: escalation_reason = %q, want %q", tc.name, reason, "native builder result invalid: files_changed must be a list")
+				}
+			})
+		}
+		// Must-allow: omitted (nil) and empty list files_changed pass cleanly.
+		for _, tc := range []struct {
+			name string
+			val  any
+		}{
+			{"omitted_nil", nil},
+			{"empty_list", []string{}},
+			{"valid_list", []string{"internal/alpha/a.go"}},
+		} {
+			t.Run("ok_files_changed/"+tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"phase_name": "Wave OkFC", "slices": slices, "max_rounds": 1,
+				}, workflowExecOpts{
+					rawMocks: map[string]any{
+						"builder:slice-a": map[string]any{
+							"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+							"files_changed": tc.val, "verify_ok": true,
+						},
+					},
+				})
+				if res.Output["status"] != "PASS" {
+					t.Fatalf("%s: expected PASS, got %+v", tc.name, res.Output)
+				}
+			})
+		}
+
+		// 3. Security MEDIUM #2: _exec_fyr_json redacts raw CLI stderr/stdout tails (including multiline & NUL secrets).
+		t.Run("exec_fyr_json_redacts_stderr_secrets", func(t *testing.T) {
+			binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+			secTok := "sk" + "-liveGateSecretToken1234567890ab"
+			pwVal := "gateNulPass99"
+			mlVal := "gateMultilineKey88"
+			pyBin, err := exec.LookPath("python3")
+			if err != nil {
+				t.Skip("python3 not installed")
+			}
+			fakeLeakyFyr := `"` + pyBin + `" -B -c 'import sys
+if sys.argv[1] == "gate":
+    sys.stderr.buffer.write(("boom " + "` + secTok + `" + " pass" + "word=\x00` + pwVal + `\napi_` + `key:\n` + mlVal + `\n").encode("utf-8"))
+    sys.exit(1)
+print("{\"id\":\"ok\"}")
+' "$@"`
+			writeFakeBin(t, binDir, "fyr", fakeLeakyFyr)
+			res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+				"phase_name": "Wave RedactGate", "slices": slices, "max_rounds": 2, "exec_cli": true,
+			}, workflowExecOpts{
+				workDir: workDir, homeDir: homeDir, pathPrefix: binDir,
+				rawMocks: map[string]any{
+					"builder:slice-a": []map[string]any{
+						{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+						{"status": "DONE", "branch": "work/slice-a", "commit": "222bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					},
+				},
+			})
+			rawOut, _ := json.Marshal(res.Output)
+			allText := string(rawOut) + "\n" + strings.Join(res.Prompts, "\n")
+			for _, leak := range []string{secTok, pwVal, mlVal} {
+				if strings.Contains(allText, leak) {
+					t.Fatalf("_exec_fyr_json leaked secret %q into output/prompts:\n%s", leak, allText)
+				}
+			}
+			if !strings.Contains(string(rawOut), "[REDACTED]") {
+				t.Fatalf("expected [REDACTED] marker in phase_loop output: %s", string(rawOut))
+			}
+		})
+
+		// 4. Security LOW #4: _glob_to_regex catches re.error -> ValueError; re.IGNORECASE avoids breaking [Z-a] range.
+		const pyGlobUnit = `
+import ast, re, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+
+norm = ns["_norm_lease_path"]
+out_of_lease = ns["_out_of_lease_paths"]
+glob_re = ns["_glob_to_regex"]
+
+# Must-allow: valid mixed-case ASCII range [Z-a] does not crash or false-match trail.jsonl.
+assert norm(".agents/[Z-a]rail.jsonl") == ".agents/[Z-a]rail.jsonl"
+assert norm("internal/[Z-a].go") == "internal/[Z-a].go"
+
+# Must-deny: case-insensitive match via re.IGNORECASE catches [T-a]rail.jsonl, .AGENTS/[t]rail.jsonl, and */**.
+for bad_trail in (".agents/[T-a]rail.jsonl", ".AGENTS/[t]rail.jsonl", "*/**"):
+    try:
+        got = norm(bad_trail)
+        raise AssertionError(f"expected trail refusal for {bad_trail!r}, got {got!r}")
+    except ValueError as exc:
+        assert "trail.jsonl" in str(exc), (bad_trail, str(exc))
+
+# Must-deny: reversed range raises clean ValueError (not re.error).
+for bad_glob in ("internal/[z-a].go", ".agents/[z-a]rail.jsonl", "internal/[z-a]/**"):
+    for fn in (glob_re, norm):
+        try:
+            fn(bad_glob)
+            raise AssertionError(f"expected ValueError for {bad_glob!r}")
+        except re.error as exc:
+            raise AssertionError(f"leaked raw re.error for {bad_glob!r}: {exc}")
+        except ValueError:
+            pass
+
+# _out_of_lease_paths raises ValueError on non-list / non-string entries.
+for bad_fc in (1, True, "internal/a.go", [123], ["internal/a.go", None]):
+    try:
+        out_of_lease(bad_fc, ["internal/**"])
+        raise AssertionError(f"expected ValueError for {bad_fc!r}")
+    except ValueError:
+        pass
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyGlobUnit, absPhase).CombinedOutput(); err != nil {
+			t.Fatalf("phase_loop glob/files_changed unit check failed: %v\n%s", err, out)
+		}
+		// End-to-end dry_run: [Z-a] succeeds cleanly, [z-a] fails with ValueError (not re.PatternError).
+		okZa := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true,
+			"slices":  []map[string]any{{"id": "s1", "goal": "g1", "files": []string{".agents/[Z-a]rail.jsonl"}}},
+		})
+		if okZa.Output["status"] != "DRY_RUN" {
+			t.Fatalf("expected DRY_RUN for valid [Z-a] range, got %+v", okZa.Output)
+		}
+		badZaErr := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true,
+			"slices":  []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/[z-a].go"}}},
+		})
+		if !strings.Contains(badZaErr, "ValueError: invalid lease glob pattern") {
+			t.Fatalf("expected clean ValueError for reversed range [z-a], got:\n%s", badZaErr)
 		}
 	})
 }

@@ -119,11 +119,11 @@ def _norm_token(raw):
 
 
 def _valid_git_ref(ref):
-    if not isinstance(ref, str) or not ref or ref.startswith(("-", "/")) or ref.endswith(("/", ".lock")) or ".." in ref:
+    if not isinstance(ref, str) or not re.match(r"^[A-Za-z0-9][A-Za-z0-9._/~^-]{0,127}\Z", ref):
         return False
-    if any(tok in ref for tok in ("@{", "\\", "//")):
+    if ref.endswith(("/", ".", ".lock")) or ".." in ref or any(tok in ref for tok in ("@{", "\\", "//")):
         return False
-    return not any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7f for ch in ref)
+    return not any(not seg or seg.startswith(".") or seg.endswith(".lock") for seg in ref.split("/"))
 
 
 def _git_safe_flags():
@@ -138,6 +138,17 @@ def _git_safe_flags():
 
 def _is_safe_changed_path(path):
     return isinstance(path, str) and bool(path) and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in path)
+
+
+def _sanitize_unsafe_path(raw_entry):
+    if isinstance(raw_entry, bytes):
+        try:
+            text = raw_entry.decode("utf-8")
+        except UnicodeDecodeError:
+            return "".join(chr(b) if 0x20 <= b <= 0x7E else f"\\x{b:02x}" for b in raw_entry)
+    else:
+        text = str(raw_entry)
+    return "".join(f"\\x{ord(ch):02x}" if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in text)
 
 
 def _resolve_commit_sha(ref):
@@ -181,36 +192,45 @@ def _pick_docs_shard_index(shards):
     return 1
 
 
-def _changed_files_in_range(base_ref, head_ref):
+def _scan_changed_files_in_range(base_ref, head_ref):
     if not _valid_git_ref(base_ref) or not _valid_git_ref(head_ref):
-        return []
+        return [], []
     git_bin = _wf.resolve_bin("git")
     if not git_bin:
-        return []
+        return [], []
     cmd = [
         git_bin, *_git_safe_flags(),
         "-c", "core.quotePath=false",
-        "diff", "--name-only", "-z", f"{base_ref}..{head_ref}", "--",
+        "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv",
+        f"{base_ref}..{head_ref}", "--",
     ]
     try:
         proc = subprocess.run(
             cmd, capture_output=True, timeout=15, check=False, env=_wf.headless_env(),
         )
     except (OSError, subprocess.SubprocessError):
-        return []
+        return [], []
     if proc.returncode != 0:
-        return []
-    safe = set()
+        return [], []
+    safe, unsafe = set(), set()
     for raw_entry in proc.stdout.split(b"\x00"):
         if not raw_entry:
             continue
         try:
             path = raw_entry.decode("utf-8")
         except UnicodeDecodeError:
+            unsafe.add(_sanitize_unsafe_path(raw_entry))
             continue
         if _is_safe_changed_path(path):
             safe.add(path)
-    return sorted(safe)
+        else:
+            unsafe.add(_sanitize_unsafe_path(path))
+    return sorted(safe), sorted(unsafe)
+
+
+def _changed_files_in_range(base_ref, head_ref):
+    safe, _ = _scan_changed_files_in_range(base_ref, head_ref)
+    return safe
 
 
 def _dir_bucket(path):
@@ -267,7 +287,10 @@ def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
 def _build_file_shards(files, limit=None, byte_limit=None):
     lim = SHARD_FILE_THRESHOLD if limit is None else int(limit)
     blim = SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit)
-    ordered = sorted({f for f in files if _is_safe_changed_path(f)})
+    unsafe = [_sanitize_unsafe_path(f) for f in (files or []) if not _is_safe_changed_path(f)]
+    if unsafe:
+        raise ValueError(f"unsafe changed path(s) cannot be sharded: {', '.join(unsafe[:5])}")
+    ordered = sorted(set(files or []))
     if lim < 1 or blim < 1 or not ordered:
         return []
     weights = {path: _file_byte_weight(path) for path in ordered}
@@ -305,7 +328,10 @@ def _build_file_shards(files, limit=None, byte_limit=None):
 
 
 def _shard_section(shard):
-    safe_files = [path for path in shard["files"] if _is_safe_changed_path(path)]
+    unsafe = [_sanitize_unsafe_path(path) for path in shard["files"] if not _is_safe_changed_path(path)]
+    if unsafe:
+        raise ValueError(f"unsafe changed path(s) in shard: {', '.join(unsafe[:5])}")
+    safe_files = list(shard["files"])
     files_block = "\n".join(f"- {path}" for path in safe_files)
     return (
         f"Assigned shard {shard['index']}/{shard['total']} ({len(safe_files)} files):\n"
@@ -553,19 +579,21 @@ verify_tiers = str(args.get("verify_tiers", "")).strip()
 headless_timeout_sec = _wf.clamp_timeout(args.get("headless_timeout_sec"))
 route = _wf.resolve_cross_family_route(args, conversation_id=_CONVERSATION_ID)
 
-shards = _build_file_shards(_changed_files_in_range(base_ref, head_ref)) if base_ref else []
+changed_files, unsafe_changed_paths = _scan_changed_files_in_range(base_ref, head_ref) if base_ref else ([], [])
+shards = _build_file_shards(changed_files) if (changed_files and not unsafe_changed_paths) else []
 docs_shard_index = _pick_docs_shard_index(shards) if shards else 1
 parallel_specs = []
-if shards:
-    if run_reviewer:
-        parallel_specs.extend(_reviewer_spec(scope_text, version, date, shard, docs_shard_index=docs_shard_index) for shard in shards)
-    if run_security:
-        parallel_specs.extend(_security_spec(scope_text, version, date, shard) for shard in shards)
-else:
-    if run_reviewer:
-        parallel_specs.append(_reviewer_spec(scope_text, version, date))
-    if run_security:
-        parallel_specs.append(_security_spec(scope_text, version, date))
+if not unsafe_changed_paths:
+    if shards:
+        if run_reviewer:
+            parallel_specs.extend(_reviewer_spec(scope_text, version, date, shard, docs_shard_index=docs_shard_index) for shard in shards)
+        if run_security:
+            parallel_specs.extend(_security_spec(scope_text, version, date, shard) for shard in shards)
+    else:
+        if run_reviewer:
+            parallel_specs.append(_reviewer_spec(scope_text, version, date))
+        if run_security:
+            parallel_specs.append(_security_spec(scope_text, version, date))
 
 
 async def _run_stage(spec):
@@ -598,23 +626,29 @@ async def _run_stage(spec):
 log(_wf.routing_log_line(route))
 
 stages = []
-if parallel_specs:
+if unsafe_changed_paths:
+    log(f"[preflight] fail-closed NO-SHIP: {len(unsafe_changed_paths)} unsafe/non-UTF-8 changed path(s): {', '.join(unsafe_changed_paths[:5])}")
+elif parallel_specs:
     phase("Parallel review and security")
     stages = await parallel(parallel_specs, _run_stage)
 
-if run_verifier and not any(_stage_blocked(r) for r in stages):
+if not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
     phase("Live e2e verification")
     stages.append(await _run_stage(_verifier_spec(scope_text, version, date, verify_tiers)))
 
-gate_verdict = "NO-SHIP" if (not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
+gate_verdict = "NO-SHIP" if (unsafe_changed_paths or not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
 for res in stages:
     log(f"[{res.get('stage')}] status={res.get('status')} verdict={res.get('verdict')} blocking={res.get('blocking')} -> {res.get('artifact_path')}")
 
 failed_n = sum(1 for r in stages if _stage_blocked(r))
+units_n = len(stages)
+if unsafe_changed_paths:
+    units_n = max(units_n, 1)
+    failed_n = max(failed_n, 1)
 overall_status = "PASS" if gate_verdict == "SHIP" else "FAIL"
 run_row = _wf.make_run_row(
     f"preflight-gate-{version[:48]}-{time.time_ns()}", "preflight_gate",
-    overall_status, len(stages), failed_n, run_start, args, route, gate_verdict,
+    overall_status, units_n, failed_n, run_start, args, route, gate_verdict,
 )
 await _wf.record_orchestration_run(args, run_row, conversation_id=_CONVERSATION_ID)
 
@@ -623,6 +657,7 @@ print(json.dumps({
     "date": date,
     "gate_verdict": gate_verdict,
     "shard_count": len(shards),
+    "unsafe_changed_paths": unsafe_changed_paths,
     "model_routing": _wf.routing_summary(route),
     "stages": stages,
 }, indent=2))

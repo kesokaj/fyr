@@ -203,21 +203,32 @@ def _lens_brief(lens, judge_criterion, verify_tiers):
     return brief
 
 
+_REV_VERDICTS = (("APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "BLOCKED"), ("APPROVE", "APPROVE_WITH_NITS"))
+_PF_VERDICTS = (("PASS", "FAIL", "BLOCKED"), ("PASS",))
+_LENS_ALLOWED = {
+    "security": (("CLEAR", "FINDINGS", "BLOCKED"), ("CLEAR",)),
+    "tests": _PF_VERDICTS,
+    "judge": _PF_VERDICTS,
+    "code": _REV_VERDICTS,
+    "code-docs": _REV_VERDICTS,
+    "simplify": _REV_VERDICTS,
+    "docs": _REV_VERDICTS,
+    "prompts": _REV_VERDICTS,
+    "resume": _REV_VERDICTS,
+    "project": _REV_VERDICTS,
+}
+
+
 def _lens_allowed(lens):
-    rev = (("APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "BLOCKED"), ("APPROVE", "APPROVE_WITH_NITS"))
-    return {
-        "security": (("CLEAR", "FINDINGS", "BLOCKED"), ("CLEAR",)),
-        "tests": (("PASS", "FAIL", "BLOCKED"), ("PASS",)),
-        "code": rev,
-        "code-docs": rev,
-        "simplify": rev,
-        "docs": rev,
-        "prompts": rev,
-        "resume": rev,
-        "project": rev,
-        "judge": rev,
-        "reviewer": rev,
-    }.get(str(lens or "").strip().lower())
+    return _LENS_ALLOWED.get(str(lens or "").strip().lower())
+
+
+def _lens_schema(lens):
+    allowed_info = _lens_allowed(lens)
+    verdicts = list(allowed_info[0]) if allowed_info else list(_VALID_VERDICTS)
+    props = dict(RESULT_SCHEMA["properties"])
+    props["verdict"] = {"type": "string", "enum": verdicts}
+    return {**RESULT_SCHEMA, "properties": props}
 
 
 def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_tiers):
@@ -252,7 +263,10 @@ def _build_dispatch(lens, scope_text, scope_slug, date, judge_criterion, verify_
         f'- Return ONLY JSON matching `{{"lens": {json.dumps(lens)}, "agent": {json.dumps(type_name)}, '
         f'"verdict": "{allowed_verdicts}", "artifact_path": {json.dumps(artifact)}, "high_findings": <int>, "summary": "..."}}`.'
     )
-    return {"lens": lens, "type_name": type_name, "role": role, "artifact": artifact, "prompt": prompt, "headless_prompt": headless_prompt}
+    return {
+        "lens": lens, "type_name": type_name, "role": role, "artifact": artifact,
+        "prompt": prompt, "headless_prompt": headless_prompt, "schema": _lens_schema(lens),
+    }
 
 
 def _validate_review_result(payload, item):
@@ -348,10 +362,11 @@ dispatches = [_build_dispatch(lens, scope_text, scope_slug, date, judge_criterio
 
 
 async def _run_one(item):
+    item_schema = item.get("schema") or _lens_schema(item["lens"])
     if item["type_name"] == "explorer":
         try:
             raw = await agent(
-                item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
+                item["prompt"], schema=item_schema, role=item["role"],
                 type_name="explorer", workspace="inherit", model="flash",
             )
         except Exception as exc:
@@ -361,7 +376,7 @@ async def _run_one(item):
         return _finalize_native_review(raw, item)
     if route["enabled"]:
         res, err = await _wf.run_headless_cross_family(
-            item["headless_prompt"], RESULT_SCHEMA, route, headless_timeout_sec,
+            item["headless_prompt"], item_schema, route, headless_timeout_sec,
             lambda payload: _validate_review_result(payload, item),
             lambda result: _render_review_artifact(item, route["model"], result),
         )
@@ -370,7 +385,7 @@ async def _run_one(item):
         log(f"[{item['lens']}] cross-family {route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
     try:
         raw = await agent(
-            item["prompt"], schema=RESULT_SCHEMA, role=item["role"],
+            item["prompt"], schema=item_schema, role=item["role"],
             type_name=item["type_name"], workspace="inherit", model="pro",
         )
     except Exception as exc:
