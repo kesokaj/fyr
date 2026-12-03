@@ -17,6 +17,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] internal/hooks/guard/ depends on readledger.TokenizeShellSegment across parallel slices (PROPOSAL-2026-12-03-1409-dream-project-internal-hooks-guard-depends-on-re)
+- 2026-12-03 · [project/memory] Bash guard truncation, overflow, and unparsed fallbacks must not fail open in non-relay mode (PROPOSAL-2026-12-03-1409-dream-project-bash-guard-truncation-overflow-and)
+- 2026-12-03 · [harness/procedure] Add empirical read-only shell probing steps for shell-parser security reviews (PROPOSAL-2026-12-03-1409-dream-harness-add-empirical-read-only-shell-prob)
 - 2026-12-03 · [project/memory] internal/hooks/guard and internal/readledger share TokenizeShellSegment and lockstep allowCRLFCont threading (PROPOSAL-2026-12-03-1301-dream-project-internal-hooks-guard-and-internal)
 - 2026-12-03 · [project/memory] Cover Bash arithmetic/subscript execution surfaces and dash case-bracket divergences in internal/hooks/guard (PROPOSAL-2026-12-03-1301-dream-project-cover-bash-arithmetic-subscript-ex)
 - 2026-12-03 · [harness/rule] Move turn-0 fyr binary path and ranged-read rules into reviewer and security agent prompts (PROPOSAL-2026-12-03-1301-dream-harness-move-turn-0-fyr-binary-path-and-ra)

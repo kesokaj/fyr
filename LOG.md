@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 14:09 · [dream] queued 3 proposals (add empirical read-only shell probing steps for shell-parser security reviews) (PROPOSAL-2026-12-03-1409-dream-harness-add-empirical-read-only-shell-prob)
 - 13:01 · [dream] queued 4 proposals (move turn-0 fyr binary path and ranged-read rules into reviewer and security agent prompts) (PROPOSAL-2026-12-03-1301-dream-harness-move-turn-0-fyr-binary-path-and-ra)
 - 12:07 · [dream] queued 2 proposals (empirically verify shell-parser edge cases with inert probes during reviews) (PROPOSAL-2026-12-03-1207-dream-harness-empirically-verify-shell-parser-ed)
 - 11:05 · [dream] queued 2 proposals (guard cli wrapper parsers must use matchgnulongopt and fail closed in non-relay mode) (PROPOSAL-2026-12-03-1105-dream-project-guard-cli-wrapper-parsers-must-use)
