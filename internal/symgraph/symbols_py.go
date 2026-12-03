@@ -13,6 +13,12 @@ var (
 	pyIdentPartRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
+type pyClassFrame struct {
+	name    string
+	indent  int
+	endLine int
+}
+
 func extractPySymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 	if IsExcludedASTPath(filePath) {
 		return nil, nil
@@ -21,11 +27,21 @@ func extractPySymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 	lines := SplitLines(text)
 	var syms []SymbolRow
 	var refs []SymRefRow
-	curClass, curSym := "", "<module>"
+	var classes []pyClassFrame
+	curSym, curEnd, triple := "<module>", 0, ""
 	for i := 0; i < len(lines); i++ {
 		raw := lines[i]
-		if sy, nextClass, nextSym, ok := parsePyDeclLine(raw, pkg, curClass, i+1); ok {
-			curClass, curSym = nextClass, nextSym
+		startedTriple := triple != ""
+		triple = pyAdvanceTripleQuote(raw, triple)
+		if startedTriple {
+			continue
+		}
+		classes = pyPopClosedClasses(classes, i+1)
+		if curEnd > 0 && i+1 > curEnd {
+			curSym, curEnd = "<module>", 0
+		}
+		if sy, nextSym, nextClasses, ok := parsePyDeclLine(lines, i, pkg, classes); ok {
+			curSym, curEnd, classes = nextSym, sy.EndLine, nextClasses
 			syms = append(syms, sy)
 			continue
 		}
@@ -44,22 +60,143 @@ func extractPySymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 	return syms, DedupSymRefs(refs)
 }
 
-func parsePyDeclLine(line, pkg, curClass string, lineNum int) (SymbolRow, string, string, bool) {
+func pyPopClosedClasses(classes []pyClassFrame, lineNum int) []pyClassFrame {
+	for len(classes) > 0 && lineNum > classes[len(classes)-1].endLine {
+		classes = classes[:len(classes)-1]
+	}
+	return classes
+}
+
+func parsePyDeclLine(lines []string, idx int, pkg string, classes []pyClassFrame) (SymbolRow, string, []pyClassFrame, bool) {
+	line := lines[idx]
 	m := pyDeclRe.FindStringSubmatch(line)
 	if m == nil {
-		return SymbolRow{}, "", "", false
+		return SymbolRow{}, "", classes, false
 	}
-	indent, kw, name := m[1], m[2], m[3]
-	kind, recv, nextClass, nextSym := "func", "", "", name
+	declIndent := leadingIndentCols(line)
+	for len(classes) > 0 && declIndent <= classes[len(classes)-1].indent {
+		classes = classes[:len(classes)-1]
+	}
+	kw, name := m[2], m[3]
+	endLine := pyBlockEndLine(lines, idx)
+	kind, recv, nextSym := "func", "", name
 	if kw == "class" {
-		kind, nextClass, nextSym = "class", name, name
-	} else if len(indent) > 0 && curClass != "" {
-		kind, recv, nextClass, nextSym = "method", curClass, curClass, curClass+"."+name
+		kind = "class"
+		classes = append(classes, pyClassFrame{name: name, indent: declIndent, endLine: endLine})
+	} else if len(classes) > 0 {
+		cls := classes[len(classes)-1].name
+		kind, recv, nextSym = "method", cls, cls+"."+name
 	}
+	body := strings.Join(lines[idx:endLine], "\n")
 	return SymbolRow{
-		Name: name, Recv: recv, Kind: kind, Pkg: pkg, StartLine: lineNum, EndLine: lineNum,
-		Sig: strings.TrimSpace(line), Exported: boolToInt(!strings.HasPrefix(name, "_")), BodyHash: HashString(line),
-	}, nextClass, nextSym, true
+		Name: name, Recv: recv, Kind: kind, Pkg: pkg, StartLine: idx + 1, EndLine: endLine,
+		Sig: strings.TrimSpace(line), Exported: boolToInt(!strings.HasPrefix(name, "_")), BodyHash: HashString(body),
+	}, nextSym, classes, true
+}
+
+func pyBlockEndLine(lines []string, startIdx int) int {
+	baseIndent := leadingIndentCols(lines[startIdx])
+	headerEnd, inlineBody := pyFindHeaderEnd(lines, startIdx)
+	if inlineBody {
+		return min(max(headerEnd+1, startIdx+1), len(lines))
+	}
+	lastBody := headerEnd + 1
+	triple := ""
+	for k := headerEnd + 1; k < len(lines); k++ {
+		line := lines[k]
+		if triple != "" {
+			lastBody = k + 1
+			triple = pyAdvanceTripleQuote(line, triple)
+			continue
+		}
+		trim := strings.TrimSpace(line)
+		if trim == "" || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if leadingIndentCols(line) <= baseIndent {
+			break
+		}
+		lastBody = k + 1
+		triple = pyAdvanceTripleQuote(line, "")
+	}
+	return min(max(lastBody, startIdx+1), len(lines))
+}
+
+func pyFindHeaderEnd(lines []string, startIdx int) (int, bool) {
+	depth := 0
+	for j := startIdx; j < len(lines); j++ {
+		if col := pyScanHeaderColon(lines[j], &depth); col >= 0 {
+			rest := strings.TrimSpace(stripPyComment(lines[j][col+1:]))
+			return j, rest != ""
+		}
+		if depth == 0 {
+			return j, true
+		}
+	}
+	return startIdx, true
+}
+
+func pyScanHeaderColon(line string, depth *int) int {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c == '\'' || c == '"' {
+			i = symgraphSkipQuoted(line, i)
+			continue
+		}
+		if c == '#' {
+			break
+		}
+		if c == ':' && *depth == 0 {
+			return i
+		}
+		pyStepBracketDepth(c, depth)
+	}
+	return -1
+}
+
+func pyStepBracketDepth(c byte, depth *int) {
+	switch c {
+	case '(', '[', '{':
+		*depth++
+	case ')', ']', '}':
+		if *depth > 0 {
+			*depth--
+		}
+	}
+}
+
+func pyAdvanceTripleQuote(line, curQuote string) string {
+	for i := 0; i < len(line); {
+		if curQuote != "" {
+			i, curQuote = pyStepInsideTriple(line, i, curQuote)
+			continue
+		}
+		c := line[i]
+		if c == '#' {
+			break
+		}
+		if c != '\'' && c != '"' {
+			i++
+			continue
+		}
+		if i+2 < len(line) && line[i+1] == c && line[i+2] == c {
+			curQuote = line[i : i+3]
+			i += 3
+			continue
+		}
+		i = symgraphSkipQuoted(line, i) + 1
+	}
+	return curQuote
+}
+
+func pyStepInsideTriple(line string, i int, curQuote string) (int, string) {
+	if line[i] == '\\' && i+1 < len(line) {
+		return i + 2, curQuote
+	}
+	if strings.HasPrefix(line[i:], curQuote) {
+		return i + 3, ""
+	}
+	return i + 1, curQuote
 }
 
 func stripPyComment(line string) string {

@@ -9,6 +9,9 @@ import (
 // ChunkLines is the most lines one chunk holds.
 const ChunkLines = 40
 
+// MaxCodeChunkChars is the soft byte cap per code chunk without mid-line splits.
+const MaxCodeChunkChars = 1500
+
 type Chunk struct {
 	Line    int // first line, 1-based
 	Heading string
@@ -82,6 +85,118 @@ func ChunkText(p, text string) []Chunk {
 	}
 	flush(len(lines))
 	return out
+}
+
+// ChunkCodeWithSymbols partitions code text along extracted symbol StartLine..EndLine
+// spans using innermost non-overlapping leaf intervals:
+//   - Nested children (e.g. class methods inside a class) own their own StartLine..EndLine
+//     chunks with Heading "<rel_path> :: <Recv>.<Name>"; enclosing class headers and
+//     inter-method gaps get "<rel_path> :: <ClassName>".
+//   - Top-level symbols with Recv == "" get Heading "<rel_path> :: <Name>".
+//   - Preamble / inter-symbol gaps (and code files with len(syms) == 0) get Heading "<rel_path>".
+//   - Every chunk is capped at ChunkLines (40) lines and MaxCodeChunkChars (1500) bytes
+//     without mid-line splits (single lines > 1500 bytes stay intact).
+//   - Markdown (.md) files delegate unchanged to ChunkText.
+func ChunkCodeWithSymbols(filePath, text string, syms []SymbolRow) []Chunk {
+	if strings.EqualFold(path.Ext(filePath), ".md") {
+		return ChunkText(filePath, text)
+	}
+	lines := SplitLines(text)
+	if len(lines) == 0 {
+		return nil
+	}
+	owners := codeChunkLineOwners(len(lines), syms)
+	var out []Chunk
+	for runStart := 0; runStart < len(lines); {
+		owner := owners[runStart]
+		runEnd := runStart + 1
+		for runEnd < len(lines) && owners[runEnd] == owner {
+			runEnd++
+		}
+		heading := codeChunkHeading(filePath, syms, owner)
+		out = codeChunkFlushRun(out, lines, runStart, runEnd, heading)
+		runStart = runEnd
+	}
+	return out
+}
+
+func codeChunkLineOwners(numLines int, syms []SymbolRow) []int {
+	owners := make([]int, numLines)
+	bestSpan := make([]int, numLines)
+	for i := range owners {
+		owners[i] = -1
+	}
+	for idx, sy := range syms {
+		if sy.Name == "" || sy.StartLine <= 0 || sy.StartLine > numLines {
+			continue
+		}
+		end := min(max(sy.EndLine, sy.StartLine), numLines)
+		span := end - sy.StartLine
+		for ln := sy.StartLine - 1; ln < end; ln++ {
+			if codeChunkSymbolWins(owners[ln], bestSpan[ln], span, sy, syms) {
+				owners[ln] = idx
+				bestSpan[ln] = span
+			}
+		}
+	}
+	return owners
+}
+
+func codeChunkSymbolWins(curOwner, curSpan, candSpan int, cand SymbolRow, syms []SymbolRow) bool {
+	if curOwner < 0 || candSpan < curSpan {
+		return true
+	}
+	return candSpan == curSpan && cand.Recv != "" && syms[curOwner].Recv == ""
+}
+
+func codeChunkHeading(filePath string, syms []SymbolRow, owner int) string {
+	if owner < 0 {
+		return filePath
+	}
+	s := syms[owner]
+	qual := s.Name
+	if s.Recv != "" {
+		qual = s.Recv + "." + s.Name
+	}
+	if filePath == "" {
+		return qual
+	}
+	return filePath + " :: " + qual
+}
+
+func codeChunkFlushRun(out []Chunk, lines []string, runStart, runEnd int, heading string) []Chunk {
+	for runEnd > runStart && strings.TrimSpace(lines[runEnd-1]) == "" {
+		runEnd--
+	}
+	for s := runStart; s < runEnd; {
+		for s < runEnd && strings.TrimSpace(lines[s]) == "" {
+			s++
+		}
+		if s >= runEnd {
+			break
+		}
+		e := codeChunkNextEnd(lines, s, runEnd)
+		body := strings.Join(lines[s:e], "\n")
+		if strings.TrimSpace(body) != "" {
+			out = append(out, Chunk{Line: s + 1, Heading: heading, Body: body})
+		}
+		s = e
+	}
+	return out
+}
+
+func codeChunkNextEnd(lines []string, s, runEnd int) int {
+	e := s + 1
+	size := len(lines[s])
+	for e < runEnd && e-s < ChunkLines {
+		next := size + 1 + len(lines[e])
+		if next > MaxCodeChunkChars {
+			break
+		}
+		size = next
+		e++
+	}
+	return e
 }
 
 var Unticked = regexp.MustCompile(`^- \[ \]`)

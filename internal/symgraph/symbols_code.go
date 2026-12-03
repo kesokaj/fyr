@@ -142,7 +142,7 @@ var (
 	goFuncLineRe = regexp.MustCompile(`^func\s+(?:\(\s*[A-Za-z0-9_]*\s*\*?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\s*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\])?\(`)
 	goTypeLineRe = regexp.MustCompile(`^type\s+([A-Za-z_][A-Za-z0-9_]*)\s+(struct|interface|[A-Za-z0-9_.*\[\]]+)`)
 	callIdentRe  = regexp.MustCompile(`(?:([A-Za-z_][A-Za-z0-9_]*)\.)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
-	tsDeclRe     = regexp.MustCompile(`^\s*(export\s+)?(?:default\s+)?(?:async\s+)?(function|class|interface|type|const)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
+	tsDeclRe     = regexp.MustCompile(`^\s*(export\s+)?(?:default\s+)?(?:abstract\s+)?(?:async\s+)?(function|class|interface|type|const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)`)
 	shDeclRe     = regexp.MustCompile(`^\s*(?:function\s+([A-Za-z_][A-Za-z0-9_-]*)\s*(?:\(\s*\))?\s*\{?|([A-Za-z_][A-Za-z0-9_-]*)\s*\(\s*\)\s*\{)`)
 	codeSkip     = map[string]bool{
 		"if": true, "for": true, "while": true, "switch": true, "catch": true,
@@ -196,18 +196,23 @@ func parseGoFallbackTypeLine(trim, pkgName string, lineNum int) (SymbolRow, stri
 }
 
 func parseGoFallback(text, pkgName string) ([]SymbolRow, []SymRefRow) {
+	lines := SplitLines(text)
 	var syms []SymbolRow
 	var refs []SymRefRow
 	curSym := ""
-	for i, l := range SplitLines(text) {
+	for i, l := range lines {
 		trim := strings.TrimSpace(l)
 		if sy, lineRefs, sym, ok := parseGoFallbackFuncLine(trim, pkgName, i+1); ok {
+			sy.EndLine = goFallbackBlockEndLine(lines, i)
+			sy.BodyHash = HashString(strings.Join(lines[i:sy.EndLine], "\n"))
 			curSym = sym
 			syms = append(syms, sy)
 			refs = append(refs, lineRefs...)
 			continue
 		}
 		if sy, sym, ok := parseGoFallbackTypeLine(trim, pkgName, i+1); ok {
+			sy.EndLine = goFallbackBlockEndLine(lines, i)
+			sy.BodyHash = HashString(strings.Join(lines[i:sy.EndLine], "\n"))
 			curSym = sym
 			syms = append(syms, sy)
 			continue
@@ -219,6 +224,104 @@ func parseGoFallback(text, pkgName string) ([]SymbolRow, []SymRefRow) {
 	return syms, refs
 }
 
+type goFallbackLex struct {
+	inBlockComment bool
+	inRawString    bool
+}
+
+func goFallbackBlockEndLine(lines []string, startIdx int) int {
+	var lex goFallbackLex
+	depth := 0
+	sawBrace := goFallbackScanBraces(lines[startIdx], &lex, &depth)
+	if !sawBrace {
+		return startIdx + 1
+	}
+	if depth == 0 && !lex.inBlockComment && !lex.inRawString {
+		return startIdx + 1
+	}
+	for j := startIdx + 1; j < len(lines); j++ {
+		goFallbackScanBraces(lines[j], &lex, &depth)
+		if depth == 0 && !lex.inBlockComment && !lex.inRawString {
+			return j + 1
+		}
+	}
+	return len(lines)
+}
+
+func goFallbackScanBraces(line string, lex *goFallbackLex, depth *int) bool {
+	sawBrace := false
+	for i := 0; i < len(line); i++ {
+		next, consumed, stop := goFallbackStepNonCode(line, i, lex)
+		if stop {
+			break
+		}
+		if consumed {
+			i = next
+			continue
+		}
+		if line[i] == '{' {
+			*depth++
+			sawBrace = true
+		} else if line[i] == '}' && *depth > 0 {
+			*depth--
+		}
+	}
+	return sawBrace
+}
+
+func goFallbackStepNonCode(line string, i int, lex *goFallbackLex) (int, bool, bool) {
+	if lex.inBlockComment {
+		if line[i] == '*' && i+1 < len(line) && line[i+1] == '/' {
+			lex.inBlockComment = false
+			return i + 1, true, false
+		}
+		return i, true, false
+	}
+	if lex.inRawString {
+		if line[i] == '`' {
+			lex.inRawString = false
+		}
+		return i, true, false
+	}
+	return goFallbackStepOpenToken(line, i, lex)
+}
+
+func goFallbackStepOpenToken(line string, i int, lex *goFallbackLex) (int, bool, bool) {
+	c := line[i]
+	if c == '"' || c == '\'' {
+		return symgraphSkipQuoted(line, i), true, false
+	}
+	if c == '`' {
+		lex.inRawString = true
+		return i, true, false
+	}
+	if c != '/' || i+1 >= len(line) {
+		return i, false, false
+	}
+	if line[i+1] == '/' {
+		return i, true, true
+	}
+	if line[i+1] == '*' {
+		lex.inBlockComment = true
+		return i + 1, true, false
+	}
+	return i, false, false
+}
+
+func symgraphSkipQuoted(line string, start int) int {
+	quote := line[start]
+	for i := start + 1; i < len(line); i++ {
+		if line[i] == '\\' && i+1 < len(line) {
+			i++
+			continue
+		}
+		if line[i] == quote {
+			return i
+		}
+	}
+	return len(line) - 1
+}
+
 func extractShSymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 	if IsExcludedASTPath(filePath) {
 		return nil, nil
@@ -227,8 +330,11 @@ func extractShSymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 	lines := SplitLines(text)
 	var syms []SymbolRow
 	var refs []SymRefRow
-	curSym := "<script>"
+	curSym, curEnd := "<script>", 0
 	for i, l := range lines {
+		if curEnd > 0 && i+1 > curEnd {
+			curSym, curEnd = "<script>", 0
+		}
 		trim := strings.TrimSpace(l)
 		if strings.HasPrefix(trim, "#") {
 			continue
@@ -238,16 +344,115 @@ func extractShSymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 			if name == "" {
 				name = m[2]
 			}
-			curSym = name
+			endLine := shBlockEndLine(lines, i)
+			curSym, curEnd = name, endLine
+			body := strings.Join(lines[i:endLine], "\n")
 			syms = append(syms, SymbolRow{
-				Name: name, Kind: "func", Pkg: pkg, StartLine: i + 1, EndLine: i + 1,
-				Sig: name + "()", Exported: 1, BodyHash: HashString(trim),
+				Name: name, Kind: "func", Pkg: pkg, StartLine: i + 1, EndLine: endLine,
+				Sig: name + "()", Exported: 1, BodyHash: HashString(body),
 			})
 			continue
 		}
 		refs = append(refs, scanLineCalls(trim, curSym, i+1, codeSkip)...)
 	}
 	return syms, DedupSymRefs(refs)
+}
+
+type shLexState struct {
+	quote byte
+}
+
+func shBlockEndLine(lines []string, startIdx int) int {
+	var lex shLexState
+	depth := 0
+	sawBody := false
+	for j := startIdx; j < len(lines); j++ {
+		if shScanLineBraces(lines[j], &lex, &depth) {
+			sawBody = true
+		}
+		if sawBody && depth == 0 && lex.quote == 0 {
+			return j + 1
+		}
+		if !sawBody && !shNextLineOpensBlock(lines, j) {
+			return startIdx + 1
+		}
+	}
+	if sawBody {
+		return len(lines)
+	}
+	return startIdx + 1
+}
+
+func shNextLineOpensBlock(lines []string, j int) bool {
+	if j+1 >= len(lines) {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(lines[j+1]), "{")
+}
+
+func shScanLineBraces(line string, lex *shLexState, depth *int) bool {
+	sawBody := false
+	for i := 0; i < len(line); i++ {
+		next, consumed, stop := shStepNonCode(line, i, lex)
+		if stop {
+			break
+		}
+		if consumed {
+			i = next
+			continue
+		}
+		c := line[i]
+		if c == '$' && i+1 < len(line) && line[i+1] == '{' {
+			*depth++
+			i++
+			continue
+		}
+		if c == '{' {
+			*depth++
+			sawBody = true
+		} else if c == '}' && *depth > 0 {
+			*depth--
+		}
+	}
+	return sawBody
+}
+
+func shStepNonCode(line string, i int, lex *shLexState) (int, bool, bool) {
+	c := line[i]
+	if lex.quote == '\'' {
+		if c == '\'' {
+			lex.quote = 0
+		}
+		return i, true, false
+	}
+	if lex.quote == '"' {
+		if c == '\\' && i+1 < len(line) {
+			return i + 1, true, false
+		}
+		if c == '"' {
+			lex.quote = 0
+		}
+		return i, true, false
+	}
+	if c == '\\' && i+1 < len(line) {
+		return i + 1, true, false
+	}
+	if c == '\'' || c == '"' {
+		lex.quote = c
+		return i, true, false
+	}
+	if c == '#' && shStartsComment(line, i) {
+		return i, true, true
+	}
+	return i, false, false
+}
+
+func shStartsComment(line string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	prev := line[i-1]
+	return prev == ' ' || prev == '\t' || prev == ';'
 }
 
 func scanLineCalls(line, fromSym string, lineNum int, skip map[string]bool) []SymRefRow {
