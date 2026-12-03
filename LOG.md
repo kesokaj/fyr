@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 03:10 · [dream] queued 4 proposals (align sharded security verdict enum with preflight_gate.py blocking rules) (PROPOSAL-2026-12-03-0310-dream-harness-align-sharded-security-verdict-enu)
 - 02:08 · [dream] queued 2 proposals (align sharded security non-blocking findings contract in fyr-preflight) (PROPOSAL-2026-12-03-0208-dream-harness-align-sharded-security-non-blockin)
 - 01:14 · [auto] queued Add git log.showSignature, gpg.program, and --no-pager to security checklist (PROPOSAL-2026-12-03-0114-auto-harness-add-git-log-showsignature-gpg-progr)
 - 01:09 · [dream] queued 3 proposals (dereference annotated tags with ^{commit} in preflight resolved shas) (PROPOSAL-2026-12-03-0109-dream-harness-dereference-annotated-tags-with-co)

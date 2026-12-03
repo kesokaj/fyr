@@ -17,6 +17,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/memory] internal/hooks/guard and internal/readledger duplicate POSIX shell lexer invariants (PROPOSAL-2026-12-03-0310-dream-project-internal-hooks-guard-and-internal)
+- 2026-12-03 · [harness/procedure] Bound blast-radius depth for test-only preflight review shards (PROPOSAL-2026-12-03-0310-dream-harness-bound-blast-radius-depth-for-test)
+- 2026-12-03 · [harness/procedure] Align sharded security verdict enum with preflight_gate.py blocking rules (PROPOSAL-2026-12-03-0310-dream-harness-align-sharded-security-verdict-enu)
+- 2026-12-03 · [harness/procedure] Add custom shell parser and guard invariants to security review checklist (PROPOSAL-2026-12-03-0310-dream-harness-add-custom-shell-parser-and-guard)
 - 2026-12-03 · [harness/procedure] Prefer path-scoped git grep for caller lookups in review subagents (PROPOSAL-2026-12-03-0208-dream-harness-prefer-path-scoped-git-grep-for-ca)
 - 2026-12-03 · [harness/procedure] Align sharded security non-blocking FINDINGS contract in fyr-preflight (PROPOSAL-2026-12-03-0208-dream-harness-align-sharded-security-non-blockin)
 - 2026-12-03 · [project/proposal] Harden shell guard newline chaining, passthrough filters, and stop-nudge error handling (PROPOSAL-2026-12-03-0114-auto-project-harden-shell-guard-newline-chaining)
