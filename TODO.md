@@ -17,6 +17,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-03 · [project/proposal] Harden shell guard newline chaining, passthrough filters, and stop-nudge error handling (PROPOSAL-2026-12-03-0114-auto-project-harden-shell-guard-newline-chaining)
+- 2026-12-03 · [project/proposal] Accept 64-hex SHA-256 hashes in preflight_gate.py Resolved SHAs validation (PROPOSAL-2026-12-03-0114-auto-project-accept-64-hex-sha-256-hashes-in-pre)
+- 2026-12-03 · [harness/proposal] Require symbol-definition lookup before assigning /fyr-swarm Files leases (PROPOSAL-2026-12-03-0114-auto-harness-require-symbol-definition-lookup-be)
+- 2026-12-03 · [harness/proposal] Enforce append-only ~/.local/bin PATH fallback and clarify synthetic test fixture guidance (PROPOSAL-2026-12-03-0114-auto-harness-enforce-append-only-local-bin-path)
+- 2026-12-03 · [harness/proposal] Add git log.showSignature, gpg.program, and --no-pager to security checklist (PROPOSAL-2026-12-03-0114-auto-harness-add-git-log-showsignature-gpg-progr)
 - 2026-12-03 · [harness/procedure] Skip repo-wide PRD.md and LOG.md reads in 30-call preflight code/security shards (PROPOSAL-2026-12-03-0109-dream-harness-skip-repo-wide-prd-md-and-log-md-r)
 - 2026-12-03 · [harness/procedure] Pass parent directory paths instead of filenames to bug and trail lookup queries (PROPOSAL-2026-12-03-0109-dream-harness-pass-parent-directory-paths-instea)
 - 2026-12-03 · [harness/procedure] Dereference annotated tags with ^{commit} in preflight Resolved SHAs (PROPOSAL-2026-12-03-0109-dream-harness-dereference-annotated-tags-with-co)

@@ -4,6 +4,7 @@
 
 ## 2026-12-03
 
+- 01:14 · [auto] queued Add git log.showSignature, gpg.program, and --no-pager to security checklist (PROPOSAL-2026-12-03-0114-auto-harness-add-git-log-showsignature-gpg-progr)
 - 01:09 · [dream] queued 3 proposals (dereference annotated tags with ^{commit} in preflight resolved shas) (PROPOSAL-2026-12-03-0109-dream-harness-dereference-annotated-tags-with-co)
 
 ## 2026-12-02
