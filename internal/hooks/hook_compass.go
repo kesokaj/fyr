@@ -24,7 +24,7 @@ const (
 	PreCompactSoftKneePercent = 80
 	compassMaxBytes           = 600
 	compassMinBudget          = 15 * time.Millisecond
-	compassMilestoneStep      = 12
+	compassMilestoneStep      = 30
 )
 
 func isIntentStampLiveForSession(ctx context.Context, root string, st trail.IntentStamp, db *sql.DB, convID string) bool {
@@ -173,11 +173,14 @@ func compassCheckMilestone(ctx context.Context, db *sql.DB, root, convID string,
 	if err != nil || toolCalls < compassMilestoneStep {
 		return ""
 	}
-	bucket := toolCalls / compassMilestoneStep
-	if !MarkSessionSentinelOnce(db, convID, genID, turnNum, fmt.Sprintf("__compass_%s__:t%d:b%d", "step", turnNum, bucket)) {
+	samples := compassQueryConversationWritePaths(ctx, db, root, convID)
+	if len(samples) == 0 {
 		return ""
 	}
-	samples := compassQueryTurnWritePaths(ctx, db, root, convID, turnNum)
+	bucket := toolCalls / compassMilestoneStep
+	if !MarkSessionSentinelOnce(db, convID, genID, turnNum, fmt.Sprintf("__compass_step__:g%d:b%d", genID, bucket)) {
+		return ""
+	}
 	if len(samples) > 4 {
 		samples = samples[:4]
 	}
@@ -207,6 +210,22 @@ func compassQueryTurnWritePaths(ctx context.Context, db *sql.DB, root, convID st
 		return nil
 	}
 	defer rows.Close()
+	return compassCollectNonScratchPaths(rows, root)
+}
+
+func compassQueryConversationWritePaths(ctx context.Context, db *sql.DB, root, convID string) []string {
+	rows, err := db.QueryContext(ctx,
+		`SELECT target_path FROM watchdog_ring WHERE conversation_id = ? AND tool = 'write_or_edit' AND target_path != '' GROUP BY target_path ORDER BY MAX(seq) DESC`,
+		convID,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	return compassCollectNonScratchPaths(rows, root)
+}
+
+func compassCollectNonScratchPaths(rows *sql.Rows, root string) []string {
 	var out []string
 	seen := map[string]bool{}
 	for rows.Next() {

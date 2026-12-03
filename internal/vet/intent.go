@@ -10,6 +10,9 @@ func ClassifyIntent(prompt string, symbolHits int) IntentMode {
 		return IntentApproval
 	}
 	if IsKickoffPrompt(p) {
+		if hasKickoffPreflightCommand(p) {
+			return IntentRelease
+		}
 		return IntentTask
 	}
 	if mode, ok := classifySlashPrefix(low); ok {
@@ -55,6 +58,72 @@ func IsKickoffPrompt(p string) bool {
 	}
 	low := strings.ToLower(strings.ReplaceAll(s, "\r\n", "\n"))
 	return HasWorkerTopHeader(strings.Split(low, "\n"))
+}
+
+func hasKickoffPreflightCommand(p string) bool {
+	s := StripAnySandboxPreamble(p)
+	if s == "" {
+		return false
+	}
+	for _, rawLine := range strings.Split(strings.ReplaceAll(strings.ToLower(s), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "never:") || strings.HasPrefix(line, "files:") {
+			continue
+		}
+		if containsPreflightCommandToken(line) && !isNegatedPreflightLine(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsPreflightCommandToken(line string) bool {
+	const cmd = "/fyr-preflight"
+	for off := 0; off < len(line); {
+		idx := strings.Index(line[off:], cmd)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		end := pos + len(cmd)
+		prevOK := pos == 0 || isPreflightLeftDelim(line[pos-1])
+		nextOK := end == len(line) || isPreflightRightDelim(line[end])
+		if prevOK && nextOK {
+			return true
+		}
+		off = end
+	}
+	return false
+}
+
+func isPreflightLeftDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '`', '"', '\'', '(', '[', ':':
+		return true
+	default:
+		return false
+	}
+}
+
+func isPreflightRightDelim(b byte) bool {
+	switch b {
+	case ' ', '\t', '`', '"', '\'', ')', ']', ',', '.', ';', ':', '!', '?':
+		return true
+	default:
+		return false
+	}
+}
+
+func isNegatedPreflightLine(line string) bool {
+	return ContainsAnySubstr(line,
+		"never run /fyr-preflight", "never /fyr-preflight",
+		"do not run /fyr-preflight", "don't run /fyr-preflight",
+		"not run /fyr-preflight", "skip /fyr-preflight",
+		"without /fyr-preflight", "except /fyr-preflight",
+		"never run `/fyr-preflight", "do not run `/fyr-preflight",
+		"don't run `/fyr-preflight", "except `/fyr-preflight",
+		"when this is done", "once this is done", "after phase", "when phase",
+	)
 }
 
 func classifySlashPrefix(low string) (IntentMode, bool) {

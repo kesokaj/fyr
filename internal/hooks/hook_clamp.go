@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -102,9 +104,139 @@ func hasExplicitReadRange(args map[string]any) bool {
 	return start > 0 || end > 0 || byteOffset > 0
 }
 
-func checkUnrangedClampWithStore(ctx context.Context, d Deps, st *Store, root, conversationID string, snap readFileSnapshot, args map[string]any) (readledger.ReadDecision, bool) {
-	if st == nil || st.SQLDB == nil || !shouldGuardReadInRoot(d, root, snap.resolved) || ctx.Err() != nil || hasExplicitReadRange(args) || !snap.ok ||
-		(snap.totalLines < clampSkeletonMinLines && len(snap.data) < clampSkeletonMinBytes) {
+func shouldGuardReadTarget(d Deps, home, ledgerRoot, toolDir, rawTarget, resolved string) bool {
+	if shouldGuardReadInRoot(d, ledgerRoot, resolved) {
+		return true
+	}
+	if ledgerRoot == "" || !hasIndexedOrAgentsDir(d, ledgerRoot) {
+		return false
+	}
+	return isSymlinkFreeBrainStepOutput(home, toolDir, rawTarget)
+}
+
+func isSymlinkFreeBrainStepOutput(home, toolDir, rawTarget string) bool {
+	if strings.TrimSpace(home) == "" {
+		return false
+	}
+	t := strings.TrimSpace(rawTarget)
+	if t == "" || strings.ContainsRune(t, '\x00') || clampHasDotDotSegment(t) {
+		return false
+	}
+	if !filepath.IsAbs(t) {
+		if strings.TrimSpace(toolDir) == "" {
+			return false
+		}
+		t = filepath.Join(toolDir, t)
+	}
+	convDir, clean, ok := matchBrainStepOutputLayout(home, t)
+	if !ok {
+		return false
+	}
+	return isSymlinkFreeRegularFileUnder(convDir, clean)
+}
+
+func clampHasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func matchBrainStepOutputLayout(home, absPath string) (string, string, bool) {
+	clean := filepath.Clean(absPath)
+	if filepath.Base(clean) != "output.txt" {
+		return "", "", false
+	}
+	stepDir := filepath.Dir(clean)
+	stepName := filepath.Base(stepDir)
+	if stepName == "" || stepName == "." || stepName == ".." {
+		return "", "", false
+	}
+	stepsDir := filepath.Dir(stepDir)
+	if filepath.Base(stepsDir) != "steps" {
+		return "", "", false
+	}
+	sysGenDir := filepath.Dir(stepsDir)
+	if filepath.Base(sysGenDir) != ".system_generated" {
+		return "", "", false
+	}
+	convDir := filepath.Dir(sysGenDir)
+	if !telemetry.IsUnderBrainDirForHome(home, convDir) {
+		return "", "", false
+	}
+	return convDir, clean, true
+}
+
+func isSymlinkFreeRegularFileUnder(baseDir, targetFile string) bool {
+	baseInfo, err := os.Lstat(baseDir)
+	if err != nil || baseInfo.Mode()&os.ModeSymlink != 0 || !baseInfo.IsDir() {
+		return false
+	}
+	rel, err := filepath.Rel(baseDir, targetFile)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	segs := strings.Split(filepath.ToSlash(rel), "/")
+	cur := baseDir
+	for i, seg := range segs {
+		if seg == "" || seg == "." {
+			return false
+		}
+		cur = filepath.Join(cur, seg)
+		fi, err := os.Lstat(cur)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if i == len(segs)-1 {
+			return fi.Mode().IsRegular()
+		}
+		if !fi.IsDir() {
+			return false
+		}
+	}
+	return false
+}
+
+func isWideDocClampExt(resolved string) bool {
+	switch strings.ToLower(filepath.Ext(resolved)) {
+	case ".md", ".txt", ".log":
+		return true
+	default:
+		return false
+	}
+}
+
+func isWideDocExplicitRange(resolved string, dataLen int, args map[string]any) bool {
+	if args == nil || dataLen < clampSkeletonMinBytes || !isWideDocClampExt(resolved) {
+		return false
+	}
+	if extractIntArg(args, "ByteOffset", "byte_offset", "byteOffset") > 0 {
+		return false
+	}
+	start, end := ExtractLineRangeArgs(args)
+	if end <= 0 {
+		return false
+	}
+	if start <= 0 {
+		start = 1
+	}
+	return end-start+1 > clampSkeletonMinLines
+}
+
+func shouldClampRead(snap readFileSnapshot, args map[string]any) bool {
+	if !snap.ok {
+		return false
+	}
+	if !hasExplicitReadRange(args) {
+		return snap.totalLines >= clampSkeletonMinLines || len(snap.data) >= clampSkeletonMinBytes
+	}
+	return isWideDocExplicitRange(snap.resolved, len(snap.data), args)
+}
+
+func checkUnrangedClampWithStore(ctx context.Context, d Deps, st *Store, home, root, toolDir, rawTarget, conversationID string, snap readFileSnapshot, args map[string]any) (readledger.ReadDecision, bool) {
+	if st == nil || st.SQLDB == nil || !shouldGuardReadTarget(d, home, root, toolDir, rawTarget, snap.resolved) || ctx.Err() != nil || !shouldClampRead(snap, args) {
 		return readledger.ReadDecision{}, false
 	}
 	convID := readledger.NormalizeConvID(conversationID)
@@ -158,9 +290,9 @@ func buildClampSkeleton(resolvedPath, text string) string {
 	for i := 0; i < len(rawLines) && len(out) < 12; i += step {
 		snippet := strings.TrimSpace(redact.Redact(rawLines[i]))
 		if len(snippet) > 72 {
-			snippet = snippet[:72] + "..."
+			snippet = telemetry.TruncateBytesUTF8(snippet, 72) + "..."
 		}
 		out = append(out, fmt.Sprintf("L%d  %s", i+1, snippet))
 	}
-	return strings.Join(out, "\n")
+	return redact.Redact(strings.Join(out, "\n"))
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -729,12 +730,12 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 
 	origStdin := stdin
 	t.Cleanup(func() { stdin = origStdin })
-	hookPayload := `{"conversationId":"d1-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`
-	for _, args := range [][]string{
+	for i, args := range [][]string{
 		{"hook", "pre-invocation", "--home", home},
 		{"hook", "pre-invocation", "--json", "--home", home},
 		{"search", "--hook", "pre-invocation", "--home", home},
 	} {
+		hookPayload := fmt.Sprintf(`{"conversationId":"d1-hook-%d","workspacePaths":[%q],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`, i, filepath.ToSlash(repo))
 		stdin = strings.NewReader(hookPayload)
 		var out bytes.Buffer
 		if err := run(args, &out); err != nil {

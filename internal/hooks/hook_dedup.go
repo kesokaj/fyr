@@ -52,15 +52,16 @@ func MarkSessionSentinelOnce(db *sql.DB, convID string, genID, turnNum int, sent
 	return marked
 }
 
-// filterSessionDedupTurn strips records and skills already injected earlier in
-// the same compaction generation so Turn 2+ avoids redundant boilerplate while
-// automatically re-priming after compaction increments generationID (ADR-521).
-func filterSessionDedupTurn(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, brainCtx *vet.TurnBrainContext) {
+// filterSessionDedupTurn strips records, skills, unchanged AST slices, and
+// unchanged ImprovedPrompt/Subtasks already injected earlier in the same
+// compaction generation so Turn 2+ avoids redundant boilerplate while
+// automatically re-priming after compaction increments generationID (ADR-521, ADR-543).
+func filterSessionDedupTurn(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, slice *vet.SliceResult, brainCtx *vet.TurnBrainContext) {
 	if db == nil || convID == "" || res == nil || brainCtx == nil {
 		return
 	}
 	if turnNum <= 1 {
-		seedTurnDedupKeys(db, convID, genID, turnNum, res, brainCtx)
+		seedTurnDedupKeys(db, convID, genID, turnNum, res, slice, brainCtx)
 		return
 	}
 	brainCtx.Memories = dedupRecords(db, convID, genID, turnNum, brainCtx.Memories, nil)
@@ -81,9 +82,10 @@ func filterSessionDedupTurn(db *sql.DB, convID string, genID, turnNum int, res *
 		}
 		res.Skills = kept
 	}
+	dedupTurnSliceAndImproved(db, convID, genID, turnNum, res, slice)
 }
 
-func seedTurnDedupKeys(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, brainCtx *vet.TurnBrainContext) {
+func seedTurnDedupKeys(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, slice *vet.SliceResult, brainCtx *vet.TurnBrainContext) {
 	for _, r := range vet.CollectMatchedRecords(*brainCtx) {
 		if r.ID != "" {
 			_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_rec__:"+r.ID)
@@ -94,6 +96,42 @@ func seedTurnDedupKeys(db *sql.DB, convID string, genID, turnNum int, res *vet.R
 			_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_skill__:"+s.Name)
 		}
 	}
+	if slice != nil {
+		if h := dedupContentHash12(slice.Capsule); h != "" {
+			_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_slice__:"+h)
+		}
+	}
+	if h := dedupContentHash12(res.ImprovedPrompt); h != "" {
+		_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_improved__:"+h)
+	}
+}
+
+func dedupTurnSliceAndImproved(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, slice *vet.SliceResult) {
+	if slice != nil {
+		if h := dedupContentHash12(slice.Capsule); h != "" {
+			if !MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_slice__:"+h) {
+				slice.Capsule = ""
+			}
+		}
+	}
+	if h := dedupContentHash12(res.ImprovedPrompt); h != "" {
+		if !MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_improved__:"+h) {
+			res.ImprovedPrompt = ""
+			res.Subtasks = nil
+		}
+	}
+}
+
+func dedupContentHash12(s string) string {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return ""
+	}
+	sum := SHA256PromptHex(trimmed)
+	if len(sum) > 12 {
+		return sum[:12]
+	}
+	return sum
 }
 
 func dedupRecords(db *sql.DB, convID string, genID, turnNum int, recs []vet.MatchedRecord, conflicts []string) []vet.MatchedRecord {

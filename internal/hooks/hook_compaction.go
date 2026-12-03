@@ -27,6 +27,7 @@ const (
 var (
 	needleCheckpoint      = []byte("CHECKPOINT")
 	needlePlannerResponse = []byte("PLANNER_RESPONSE")
+	needleUserInput       = []byte("USER_INPUT")
 )
 
 // TranscriptScan captures exact checkpoint offsets and token/model telemetry from a transcript scan.
@@ -34,6 +35,7 @@ type TranscriptScan struct {
 	CurBytes             int64
 	LastCheckpointOffset int64
 	Checkpoints          int
+	UserInputEvents      int
 	LastActualTokens     int
 	HasActualTokens      bool
 	LastModel            string
@@ -211,7 +213,9 @@ func consumeTranscriptChunk(data []byte, chunkOffset int64, skipFirst *bool, car
 }
 
 func applyTranscriptLine(line []byte, lineEndOff int64, out *TranscriptScan) {
-	if !bytes.Contains(line, needleCheckpoint) && !bytes.Contains(line, needlePlannerResponse) {
+	if !bytes.Contains(line, needleCheckpoint) &&
+		!bytes.Contains(line, needlePlannerResponse) &&
+		!bytes.Contains(line, needleUserInput) {
 		return
 	}
 	var row transcriptEventRow
@@ -233,6 +237,8 @@ func applyTranscriptLine(line []byte, lineEndOff int64, out *TranscriptScan) {
 			out.LastActualTokens = sum
 			out.HasActualTokens = true
 		}
+	case "USER_INPUT":
+		out.UserInputEvents++
 	}
 }
 

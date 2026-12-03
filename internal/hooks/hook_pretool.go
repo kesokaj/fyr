@@ -162,7 +162,7 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	}
 	resolved := readledger.CanonicalizePath(toolDir, target)
 	candRoot := resolveReadGuardRoot(d, dir, toolDir, wdRoot)
-	if !shouldGuardReadInRoot(d, candRoot, resolved) {
+	if !shouldGuardReadTarget(d, home, candRoot, toolDir, target, resolved) {
 		return writeDecision(out, "allow", "")
 	}
 	snap := loadReadFileSnapshot(resolved)
@@ -170,11 +170,11 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if ownSt && ledgerSt != nil {
 		defer ledgerSt.Close()
 	}
-	if !shouldGuardReadInRoot(d, ledgerRoot, resolved) {
+	if !shouldGuardReadTarget(d, home, ledgerRoot, toolDir, target, resolved) {
 		return writeDecision(out, "allow", "")
 	}
 	SyncTranscriptCompactionCtx(ctx, d, home, ledgerSt, in)
-	if clampDec, clamped := checkUnrangedClampWithStore(ctx, d, ledgerSt, ledgerRoot, in.ConversationID, snap, args); clamped {
+	if clampDec, clamped := checkUnrangedClampWithStore(ctx, d, ledgerSt, home, ledgerRoot, toolDir, target, in.ConversationID, snap, args); clamped {
 		return writeDecision(out, "deny", clampDec.Reason)
 	}
 	start, end, record := clampReadRangeWithSnapshot(args, snap)
@@ -302,7 +302,7 @@ func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return "", err
 	}
 	syncBashReadCompactionCtx(ctx, d, home, items, in)
-	if deny := checkBashUnrangedClamps(ctx, d, in.ConversationID, items); deny != "" {
+	if deny := checkBashUnrangedClamps(ctx, d, home, dir, in.ConversationID, items); deny != "" {
 		return deny, nil
 	}
 	convID := readledger.NormalizeConvID(in.ConversationID)
@@ -325,12 +325,12 @@ func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items [
 	}
 }
 
-func checkBashUnrangedClamps(ctx context.Context, d Deps, rawConvID string, items []resolvedBashRead) string {
+func checkBashUnrangedClamps(ctx context.Context, d Deps, home, dir, rawConvID string, items []resolvedBashRead) string {
 	for _, it := range items {
 		if !it.unranged || it.read.MeasureOnly {
 			continue
 		}
-		if dec, clamped := checkUnrangedClampWithStore(ctx, d, it.st, it.root, rawConvID, it.snap, nil); clamped {
+		if dec, clamped := checkUnrangedClampWithStore(ctx, d, it.st, home, it.root, dir, it.read.Path, rawConvID, it.snap, nil); clamped {
 			return dec.Reason
 		}
 	}

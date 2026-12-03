@@ -85,7 +85,8 @@ func advanceOrSkipTurn(ctx context.Context, d Deps, st *Store, conversationID st
 	if err := ctx.Err(); err != nil {
 		return readledger.SessionState{}, false, err
 	}
-	midTurn := isMidTurnContinuation(in) || (!hasNewTurnCue(in) && in.InvocationNum > 0 && in.InvocationNum > stRow.lastInvocationNum)
+	wakeupContinuation := scan.Ok && scan.UserInputEvents == 0 && promptSum != "" && prevSum == promptSum
+	midTurn := isMidTurnContinuation(in) || wakeupContinuation || (!hasNewTurnCue(in) && in.InvocationNum > 0 && in.InvocationNum > stRow.lastInvocationNum)
 	midTurnLoop := promptSum != "" && prevSum == promptSum && midTurn
 	stRow.lastInvocationNum = in.InvocationNum
 	if midTurnLoop {

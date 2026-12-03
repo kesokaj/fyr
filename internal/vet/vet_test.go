@@ -225,3 +225,68 @@ func TestClassifyIntentAuditSlashPrefixes(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyIntentKickoffPreflight(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		prompt string
+		want   IntentMode
+	}{
+		{
+			name:   "kickoff standalone preflight line",
+			prompt: "Project: this clone\nPlan: PLAN-2026-12-03-foo\n\n/fyr-preflight v9.19.0",
+			want:   IntentRelease,
+		},
+		{
+			name:   "kickoff run preflight",
+			prompt: "Project: this clone\nStanding approvals: run tests\nRun /fyr-preflight v9.19.0 and report.",
+			want:   IntentRelease,
+		},
+		{
+			name:   "kickoff backticked preflight with sandbox preamble",
+			prompt: SandboxPreamblePrefix + " sandbox.\n" + SandboxPreambleEnd + "\nProject: this clone\nNext: run `/fyr-preflight v9.19.0`.",
+			want:   IntentRelease,
+		},
+		{
+			name:   "kickoff files header preflight command",
+			prompt: "Files: PRD.md\nGoal: /fyr-preflight",
+			want:   IntentRelease,
+		},
+		{
+			name:   "negative: kickoff referencing skill file path",
+			prompt: "Files: skills/fyr-preflight/SKILL.md\nGoal: tighten prose in skills/fyr-preflight/SKILL.md",
+			want:   IntentTask,
+		},
+		{
+			name:   "negative: kickoff never header mentions preflight",
+			prompt: "Project: this clone\nNever: run /fyr-preflight or push tags\nGoal: implement Phase 1 hooks",
+			want:   IntentTask,
+		},
+		{
+			name:   "negative: kickoff body forbids preflight",
+			prompt: "Project: this clone\nGoal: finish Phase 1 hooks; do not run /fyr-preflight.",
+			want:   IntentTask,
+		},
+		{
+			name:   "negative: kickoff conditional future preflight",
+			prompt: "Project: this clone\nGoal: implement Phase 1; after phase 6 run /fyr-preflight",
+			want:   IntentTask,
+		},
+		{
+			name:   "negative: kickoff partial token /fyr-preflight-extra",
+			prompt: "Project: this clone\nGoal: test /fyr-preflight-extra helper",
+			want:   IntentTask,
+		},
+		{
+			name:   "negative: normal kickoff without preflight",
+			prompt: "Project: this clone\nPlan: PLAN-2026-12-03-foo\nGoal: implement Phase 1 hooks",
+			want:   IntentTask,
+		},
+	}
+	for _, tc := range cases {
+		if got := ClassifyIntent(tc.prompt, 0); got != tc.want {
+			t.Errorf("%s: ClassifyIntent = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

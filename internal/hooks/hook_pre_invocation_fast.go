@@ -199,7 +199,7 @@ func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, d
 	}
 	vetRes := vet.VetPromptCoreWithHistory(rawPrompt, vet.ClassifyIntent(cleanPrompt, slice.SymbolHits), slice, brainCtx, catalog, prev, recSk, recPiv)
 	vetRes.SessionModel, vetRes.SessionModelDisplay, vetRes.SessionThinking = modelInfo.ID, modelInfo.Display, modelInfo.Thinking
-	finalizeParallelMeta(o.Home, sc, convID, state.GenerationID, state.TurnCount, modelInfo.ID, &vetRes, &brainCtx, &meta, sections)
+	finalizeParallelMeta(o.Home, sc, convID, state.GenerationID, state.TurnCount, modelInfo.ID, &vetRes, &slice, &brainCtx, &meta, sections)
 	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, convID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, slice, brainCtx, meta, sections, start)
 	completeTurnCompactionReprime(ctx, sc, in, state, meta, sysMsg)
 	return sysMsg, banner
@@ -443,9 +443,9 @@ func preseedHookSlicePivots(d Deps, sc *Scope, o Options, dir, convID string, tu
 	preseedCapsulePivots(d, sc, sliceOpts, turnNum, pivots)
 }
 
-func finalizeParallelMeta(home string, sc *Scope, convID string, genID, turnNum int, modelID string, vetRes *vet.Result, brainCtx *vet.TurnBrainContext, meta *telemetry.TurnBannerMeta, sections []string) {
+func finalizeParallelMeta(home string, sc *Scope, convID string, genID, turnNum int, modelID string, vetRes *vet.Result, slice *vet.SliceResult, brainCtx *vet.TurnBrainContext, meta *telemetry.TurnBannerMeta, sections []string) {
 	if sc != nil && sc.St != nil && sc.St.SQLDB != nil {
-		filterSessionDedupTurn(sc.St.SQLDB, convID, genID, turnNum, vetRes, brainCtx)
+		filterSessionDedupTurn(sc.St.SQLDB, convID, genID, turnNum, vetRes, slice, brainCtx)
 	}
 	if nudge := suggestSessionModelNudgeForHome(home, sc, convID, genID, turnNum, modelID, *vetRes); nudge != "" {
 		meta.ModelTip = strings.TrimSpace(strings.TrimPrefix(nudge, "model tip: "))

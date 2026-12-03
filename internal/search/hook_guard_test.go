@@ -113,29 +113,46 @@ func TestCheckTurnOrMidTurn(t *testing.T) {
 	if len(r2.InjectSteps) != 0 {
 		t.Errorf("turn 1 inv 1 (mid-turn): expected 0 injectSteps, got %+v", r2.InjectSteps)
 	}
-	st, _, err := openLedgerStore(dir)
+	curTurnCount := func() int {
+		st, _, err := openLedgerStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, tc := st.currentGeneration("conv-midturn")
+		st.close()
+		return tc
+	}
+	if tc := curTurnCount(); tc != 1 {
+		t.Errorf("after mid-turn inv 1, turn_count = %d, want 1", tc)
+	}
+
+	// 3. ADR-543: Same prompt with new-turn step counters but zero new USER_INPUT lines in transcript skips as a wakeup and keeps turn_count=1.
+	rWake := callHook(1, map[string]any{"initialNumSteps": 4, "stepIdx": 4, "executionNum": 0, "continuationActive": false}, prompt)
+	if len(rWake.InjectSteps) != 0 {
+		t.Fatalf("wakeup with zero new USER_INPUT: expected 0 injectSteps, got %+v", rWake)
+	}
+	if tc := curTurnCount(); tc != 1 {
+		t.Errorf("after wakeup with zero new USER_INPUT, turn_count = %d, want 1", tc)
+	}
+
+	// 4. SD67 / F-002 + ADR-543: Appending a real USER_INPUT JSONL event starts Turn 2 (same prompt) and increments turn_count to 2.
+	f, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, turnCount := st.currentGeneration("conv-midturn")
-	st.close()
-	if turnCount != 1 {
-		t.Errorf("after mid-turn inv 1, turn_count = %d, want 1", turnCount)
+	if _, err := fmt.Fprintf(f, "\n{\"type\":\"USER_INPUT\",\"text\":%q}\n", prompt); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
 	}
-
-	// 3. SD67 / F-002: New user turn (invocationNum == 1, stepIdx == initialNumSteps, executionNum == 0, continuationActive == false) with the SAME prompt runs in full and increments turn_count to 2.
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
 	r3 := callHook(1, map[string]any{"initialNumSteps": 4, "stepIdx": 4, "executionNum": 0, "continuationActive": false}, prompt)
 	if len(r3.InjectSteps) != 1 || r3.InjectSteps[0].SystemMessage == nil {
 		t.Fatalf("turn 2 inv 1 (same prompt, new turn): expected 1 injectStep, got %+v", r3)
 	}
-	st2, _, err := openLedgerStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, turnCount2 := st2.currentGeneration("conv-midturn")
-	st2.close()
-	if turnCount2 != 2 {
-		t.Errorf("after turn 2 inv 2, turn_count = %d, want 2", turnCount2)
+	if tc := curTurnCount(); tc != 2 {
+		t.Errorf("after turn 2 inv 2, turn_count = %d, want 2", tc)
 	}
 }
 

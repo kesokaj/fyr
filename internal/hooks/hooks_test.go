@@ -371,7 +371,11 @@ func TestCompassPreCompactEdgeCases(t *testing.T) {
 
 func TestHooksFilesNoAddedSecretPatterns(t *testing.T) {
 	t.Parallel()
-	for _, rel := range []string{"hook_compass.go", "hook_dedup.go", "hook_stop_policy.go", "hook_stop_stamp.go", "hooks_test.go"} {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("glob *.go: files=%v err=%v", files, err)
+	}
+	for _, rel := range files {
 		data, err := os.ReadFile(rel)
 		if err != nil {
 			t.Fatalf("read %s: %v", rel, err)

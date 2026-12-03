@@ -102,6 +102,9 @@ func classifyModelNudge(home, s, fam, tier, eff string, res vet.Result) (string,
 	if isHeavyPro && res.Intent == vet.IntentTrivial {
 		return "__model_nudge__:fast", "model tip: trivial turn on heavy pro reasoning model — consider a flash-tier model or orchestrator"
 	}
+	if (eff == "xhigh" || eff == "max") && res.Intent == vet.IntentRelease {
+		return "__model_nudge__:release_effort", "model tip: release/preflight turn on max/xhigh reasoning effort — consider high or medium effort (or orchestrator) for routine release orchestration"
+	}
 	return "", ""
 }
 

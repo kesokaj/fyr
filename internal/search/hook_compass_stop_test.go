@@ -231,36 +231,42 @@ func runCompassMilestoneCase(t *testing.T, home, dir string) {
 	if r, _ := runPreInvRaw(t, home, dir, convMile, 1, promptMile, 0); len(r.InjectSteps) != 1 {
 		t.Fatalf("mile turn 1 = %+v", r)
 	}
-	mustExecCompassSQL(t, dir, `UPDATE session_meta SET turn_count = 0, tool_calls = 11 WHERE conversation_id = ?`, convMile)
+	mustExecCompassSQL(t, dir, `UPDATE session_meta SET turn_count = 0, tool_calls = 29 WHERE conversation_id = ?`, convMile)
 	if r, _ := runPreInvRaw(t, home, dir, convMile, 2, promptMile, 0); len(r.InjectSteps) != 0 {
-		t.Fatalf("tool_calls=11 must not trigger milestone, got %+v", r)
+		t.Fatalf("tool_calls=29 must not trigger milestone, got %+v", r)
 	}
-	mustExecCompassSQL(t, dir, `UPDATE session_meta SET turn_count = 0, tool_calls = 12 WHERE conversation_id = ?`, convMile)
+	mustExecCompassSQL(t, dir, `UPDATE session_meta SET turn_count = 0, tool_calls = 30 WHERE conversation_id = ?`, convMile)
+	if rNoWrite, _ := runPreInvRaw(t, home, dir, convMile, 3, promptMile, 0); len(rNoWrite.InjectSteps) != 0 {
+		t.Fatalf("tool_calls=30 without non-scratch write must not trigger milestone, got %+v", rNoWrite)
+	}
 	for i := 1; i <= 5; i++ {
 		seedCompassRingRow(t, dir, convMile, "write_or_edit", fmt.Sprintf("file%d_%s.go", i, strings.Repeat("longpath", 10)), 1, int64(200+i))
 	}
-	if rShort, _ := runPreInvRaw(t, home, dir, convMile, 3, promptMile, 10*time.Millisecond); len(rShort.InjectSteps) != 0 {
+	if rShort, _ := runPreInvRaw(t, home, dir, convMile, 4, promptMile, 10*time.Millisecond); len(rShort.InjectSteps) != 0 {
 		t.Fatalf("<15ms budget must skip milestone, got %+v", rShort)
 	}
-	if cnt := count(t, openDB(t, dir), `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = ? AND resolved_path = ? AND start_line = -4`, convMile, fmt.Sprintf("__compass_%s__:t1:b1", "step")); cnt != 0 {
+	if cnt := count(t, openDB(t, dir), `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = ? AND resolved_path = ? AND start_line = -4`, convMile, "__compass_step__:g0:b1"); cnt != 0 {
 		t.Fatalf("skipped <15ms call recorded sentinel count=%d", cnt)
 	}
-	rMile, elapsedMile := runPreInvRaw(t, home, dir, convMile, 4, promptMile, 0)
+	rMile, elapsedMile := runPreInvRaw(t, home, dir, convMile, 5, promptMile, 0)
 	limit := compassLatencyLimit()
 	if elapsedMile >= limit {
 		t.Errorf("milestone latency = %v, want < %v", elapsedMile, limit)
 	}
 	msg := assertCompassMsgBounds(t, rMile, "[MID_FLIGHT_COMPASS]")
-	if !strings.Contains(msg, "Lease:") || !strings.Contains(msg, "tools=12") {
-		t.Errorf("worker brief milestone expected Lease: and tools=12, got:\n%s", msg)
+	if !strings.Contains(msg, "Lease:") || !strings.Contains(msg, "tools=30") {
+		t.Errorf("worker brief milestone expected Lease: and tools=30, got:\n%s", msg)
 	}
-	if rSame, _ := runPreInvRaw(t, home, dir, convMile, 5, promptMile, 0); len(rSame.InjectSteps) != 0 {
+	if cnt := count(t, openDB(t, dir), `SELECT COUNT(*) FROM read_ledger WHERE conversation_id = ? AND resolved_path = ? AND start_line = -4`, convMile, "__compass_step__:g0:b1"); cnt != 1 {
+		t.Fatalf("milestone sentinel __compass_step__:g0:b1 count=%d, want 1", cnt)
+	}
+	if rSame, _ := runPreInvRaw(t, home, dir, convMile, 6, promptMile, 0); len(rSame.InjectSteps) != 0 {
 		t.Fatalf("same milestone bucket must dedup, got %+v", rSame)
 	}
 	for i, skipIntent := range []string{"APPROVAL", "QUESTION", "TRIVIAL", "RELEASE"} {
-		mustExecCompassSQL(t, dir, `UPDATE session_meta SET tool_calls = 24 WHERE conversation_id = ?`, convMile)
+		mustExecCompassSQL(t, dir, `UPDATE session_meta SET tool_calls = 60 WHERE conversation_id = ?`, convMile)
 		mustExecCompassSQL(t, dir, `UPDATE vet_history SET intent = ? WHERE conversation_id = ?`, skipIntent, convMile)
-		if rSkip, _ := runPreInvRaw(t, home, dir, convMile, 6+i, promptMile, 0); len(rSkip.InjectSteps) != 0 {
+		if rSkip, _ := runPreInvRaw(t, home, dir, convMile, 7+i, promptMile, 0); len(rSkip.InjectSteps) != 0 {
 			t.Fatalf("intent %s should skip milestone, got %+v", skipIntent, rSkip)
 		}
 	}
