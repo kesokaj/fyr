@@ -4,6 +4,7 @@
 
 ## 2026-12-04
 
+- 00:12 · [auto] queued Clarify preflight shard reviewer verdict rules so sibling shards never trigger REQUEST_CHANGES (PROPOSAL-2026-12-04-0012-auto-harness-clarify-preflight-shard-reviewer-ve)
 - 00:08 · [dream] queued 4 proposals (keep coordinator-only closing steps out of workers: yes phases) (PROPOSAL-2026-12-04-0008-dream-harness-keep-coordinator-only-closing-step)
 
 ## 2026-12-03

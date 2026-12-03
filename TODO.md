@@ -24,6 +24,10 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-04 · [project/proposal] Require explicit EndLine in ranged-read predicate so StartLine-only reads cannot bypass skeleton clamp (PROPOSAL-2026-12-04-0012-auto-project-require-explicit-endline-in-ranged)
+- 2026-12-04 · [project/proposal] Enforce fail-closed handling on unparsed shell segments and add Bash/POSIX differential test corpus (PROPOSAL-2026-12-04-0012-auto-project-enforce-fail-closed-handling-on-unp)
+- 2026-12-04 · [harness/proposal] Reinforce no-polling async wakeup and separate-command git staging in swarm and handoff skills (PROPOSAL-2026-12-04-0012-auto-harness-reinforce-no-polling-async-wakeup-a)
+- 2026-12-04 · [harness/proposal] Clarify preflight shard reviewer verdict rules so sibling shards never trigger REQUEST_CHANGES (PROPOSAL-2026-12-04-0012-auto-harness-clarify-preflight-shard-reviewer-ve)
 - 2026-12-04 · [project/memory] SPEC-fyr-delivery is capped at 32 KiB by TestDeliverySpecBounded; archive release notes in CHANGE records (PROPOSAL-2026-12-04-0008-dream-project-spec-fyr-delivery-is-capped-at-32)
 - 2026-12-04 · [project/memory] Reuse hookDedupSentinelLine (-4) with namespaced keys instead of PendingLine (-6) for one-shot hook guards (PROPOSAL-2026-12-04-0008-dream-project-reuse-hookdedupsentinelline-4-with)
 - 2026-12-04 · [project/memory] internal/hooks/guard sits at the 35/35 prod file cap and internal/search at 34/35 (PROPOSAL-2026-12-04-0008-dream-project-internal-hooks-guard-sits-at-the-3)
