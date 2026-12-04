@@ -3,6 +3,7 @@ package symgraph
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -71,14 +72,17 @@ func (sc *Scope) appendSliceExtras(buf *bytes.Buffer, o SliceOptions, paths map[
 	if recs := sc.linkedRecords(paths, o.BrainRefs); len(recs) > 0 {
 		lines := make([]string, 0, len(recs))
 		for _, r := range recs {
-			lines = append(lines, fmt.Sprintf("  %s [%s] %s\n", r.ID, r.Status, r.Title))
+			lines = append(lines, fmt.Sprintf("  %s [%s] %s\n",
+				sanitizeSymbolText(r.ID, false),
+				sanitizeSymbolText(r.Status, false),
+				sanitizeSymbolText(r.Title, false)))
 		}
 		sc.appendTitledLines(buf, "linked_records:\n", lines, maxBytes)
 	}
 	if hints := sc.coChangeHints(paths); len(hints) > 0 {
 		lines := make([]string, 0, len(hints))
 		for _, h := range hints {
-			lines = append(lines, "  "+h+"\n")
+			lines = append(lines, "  "+sanitizeSymbolText(h, false)+"\n")
 		}
 		sc.appendTitledLines(buf, "co_change_hint:\n", lines, maxBytes)
 	}
@@ -114,7 +118,7 @@ func (sc *Scope) appendSliceContracts(buf *bytes.Buffer, o SliceOptions, paths m
 		if digest == "" {
 			return
 		}
-		if block := formatFencedSliceContracts(hdr, digest, avail); block != "" {
+		if block := formatFencedSliceContracts(hdr, sanitizeMultilineSymbolText(digest), avail); block != "" {
 			buf.WriteString(block)
 		}
 		return
@@ -127,7 +131,7 @@ func (sc *Scope) appendSliceContracts(buf *bytes.Buffer, o SliceOptions, paths m
 	var blk strings.Builder
 	blk.WriteString(hdr)
 	for _, line := range strings.Split(digest, "\n") {
-		row := "  " + line + "\n"
+		row := "  " + sanitizeSymbolText(line, false) + "\n"
 		if blk.Len()+len(row) > capB {
 			break
 		}
@@ -136,6 +140,14 @@ func (sc *Scope) appendSliceContracts(buf *bytes.Buffer, o SliceOptions, paths m
 	if blk.Len() > len(hdr) {
 		buf.WriteString(blk.String())
 	}
+}
+
+func sanitizeMultilineSymbolText(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = sanitizeSymbolText(line, false)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func formatFencedSliceContracts(hdr, digest string, avail int) string {
@@ -207,6 +219,7 @@ func (sc *Scope) formatHop1Symbol(cache SliceLineCache, s RankedSymbol, c Hop1Ca
 	if conf == "" {
 		conf = ConfidenceExtracted
 	}
+	conf = sanitizeSymbolText(conf, false)
 	safePath := sanitizeSymbolText(s.Path, false)
 	safeQual := sanitizeSymbolText(s.QualName(), false)
 	span := s.EndLine - s.StartLine + 1
@@ -280,17 +293,41 @@ func (sc *Scope) readLinesRangeCached(cache SliceLineCache, oid, relPath string,
 }
 
 func (sc *Scope) loadFileLines(relPath string) ([]string, bool) {
-	if sc == nil {
+	if sc == nil || relPath == "" {
 		return nil, false
 	}
+	cleanRel := filepath.FromSlash(relPath)
 	for _, root := range sc.Projects {
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
-		if err != nil {
-			continue
+		if data, ok := readBoundedRootFile(root, cleanRel); ok {
+			return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), true
 		}
-		return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), true
 	}
 	return nil, false
+}
+
+func readBoundedRootFile(root, rel string) ([]byte, bool) {
+	if root == "" {
+		return nil, false
+	}
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, false
+	}
+	defer fsRoot.Close()
+	fi, err := fsRoot.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
+		return nil, false
+	}
+	f, err := fsRoot.Open(rel)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil || len(data) > MaxFileBytes {
+		return nil, false
+	}
+	return data, true
 }
 
 func sliceLineWindow(all []string, startLine, endLine int) []string {

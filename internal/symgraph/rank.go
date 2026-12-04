@@ -3,6 +3,7 @@ package symgraph
 import (
 	"bytes"
 	"database/sql"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -141,6 +142,40 @@ var FTSFallbackStopwords = map[string]bool{
 	"would": true, "write": true, "your": true,
 }
 
+func isQueryStopword(term string, termCount int, allowBypass bool) bool {
+	if !FTSFallbackStopwords[strings.ToLower(term)] {
+		return false
+	}
+	if !allowBypass {
+		return true
+	}
+	if termCount == 1 && isSingleIdentTerm(term) {
+		return false
+	}
+	return !hasUpperRune(term)
+}
+
+func isSingleIdentTerm(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	for _, r := range s {
+		if !isSymWordRune(r) && r != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUpperRune(s string) bool {
+	for _, r := range s {
+		if unicode.IsUpper(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // SortedMapKeys returns the true keys of m in sorted order.
 func SortedMapKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
@@ -173,16 +208,17 @@ func TruncateBytesUTF8(s string, maxB int) string {
 
 // TableHasColumn reports whether table in db defines col.
 func TableHasColumn(db *sql.DB, table, col string) (bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	if !isStrictSQLIdent(table) {
+		return false, fmt.Errorf("symgraph: invalid SQL table identifier %q", table)
+	}
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var cid, notnull, pk int
-		var name, ctype string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+		var name string
+		if err := rows.Scan(&name); err != nil {
 			return false, err
 		}
 		if name == col {
@@ -190,6 +226,21 @@ func TableHasColumn(db *sql.DB, table, col string) (bool, error) {
 		}
 	}
 	return false, rows.Err()
+}
+
+func isStrictSQLIdent(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if (i == 0 && !isAlpha) || (!isAlpha && !isDigit) {
+			return false
+		}
+	}
+	return true
 }
 
 // ReadIndexable reads a bounded regular non-binary file from fsRoot.
@@ -219,15 +270,15 @@ func ReadIndexable(fsRoot *os.Root, rel string) (string, bool) {
 
 // Rank scores every symbol in g with Personalized PageRank biased toward query and activeFiles.
 func (g *Graph) Rank(query string, activeFiles map[string]bool) []RankedSymbol {
-	return g.rankWithFTSSeeds(query, activeFiles, nil)
+	return g.rankWithFTSSeeds(query, activeFiles, nil, false)
 }
 
-func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsSeeds map[int]float64) []RankedSymbol {
+func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsSeeds map[int]float64, allowStopwordBypass bool) []RankedSymbol {
 	if len(g.Syms) == 0 {
 		return nil
 	}
 	terms := ParseQueryTerms(query)
-	mul, matched := g.computeMultipliers(terms, activeFiles, ftsSeeds)
+	mul, matched := g.computeMultipliers(terms, activeFiles, ftsSeeds, allowStopwordBypass)
 	pers := g.buildPersonalization(mul, matched, activeFiles)
 	scores := g.runPowerMethod(mul, pers, len(terms) > 0 || len(activeFiles) > 0 || len(ftsSeeds) > 0)
 	for i := range g.Syms {
@@ -247,17 +298,17 @@ func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsS
 	return out
 }
 
-func (g *Graph) computeMultipliers(terms []string, activeFiles map[string]bool, ftsSeeds map[int]float64) ([]float64, []bool) {
+func (g *Graph) computeMultipliers(terms []string, activeFiles map[string]bool, ftsSeeds map[int]float64, allowStopwordBypass bool) ([]float64, []bool) {
 	mul, matched := make([]float64, len(g.Syms)), make([]bool, len(g.Syms))
 	for i, s := range g.Syms {
-		mul[i], matched[i] = g.symbolMultiplier(s, terms, activeFiles, ftsSeeds[i])
+		mul[i], matched[i] = g.symbolMultiplier(s, terms, activeFiles, ftsSeeds[i], allowStopwordBypass)
 	}
 	return mul, matched
 }
 
-func (g *Graph) symbolMultiplier(s RankedSymbol, terms []string, activeFiles map[string]bool, ftsBoost float64) (float64, bool) {
+func (g *Graph) symbolMultiplier(s RankedSymbol, terms []string, activeFiles map[string]bool, ftsBoost float64, allowStopwordBypass bool) (float64, bool) {
 	m := 1.0
-	matched := MatchesPromptTerms(s, terms) || ftsBoost > 0
+	matched := matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsBoost > 0
 	if matched {
 		m *= multInPrompt
 	}
@@ -379,6 +430,10 @@ func isSymWordRune(r rune) bool {
 
 // MatchesPromptTerms reports whether symbol s matches any query term by path, name, qualname, or base stem.
 func MatchesPromptTerms(s RankedSymbol, terms []string) bool {
+	return matchesPromptTermsOpts(s, terms, false)
+}
+
+func matchesPromptTermsOpts(s RankedSymbol, terms []string, allowStopwordBypass bool) bool {
 	if len(terms) == 0 {
 		return false
 	}
@@ -386,18 +441,19 @@ func MatchesPromptTerms(s RankedSymbol, terms []string) bool {
 	baseLow := strings.ToLower(strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path)))
 	shortShellSym := strings.HasSuffix(pathLow, ".sh") && len(nameLow) < HookMinIdentLen
 	for _, t := range terms {
-		if matchSinglePromptTerm(strings.ToLower(t), nameLow, qualLow, pathLow, baseLow, shortShellSym) {
+		if matchSinglePromptTerm(t, len(terms), allowStopwordBypass, nameLow, qualLow, pathLow, baseLow, shortShellSym) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchSinglePromptTerm(tl, nameLow, qualLow, pathLow, baseLow string, shortShellSym bool) bool {
+func matchSinglePromptTerm(term string, termCount int, allowStopwordBypass bool, nameLow, qualLow, pathLow, baseLow string, shortShellSym bool) bool {
+	tl := strings.ToLower(term)
 	if pathLow == tl || (strings.HasSuffix(tl, ".sh") && filepath.Base(pathLow) == filepath.Base(tl)) {
 		return true
 	}
-	if shortShellSym || FTSFallbackStopwords[tl] {
+	if shortShellSym || isQueryStopword(term, termCount, allowStopwordBypass) {
 		return false
 	}
 	if nameLow == tl || qualLow == tl || baseLow == tl {

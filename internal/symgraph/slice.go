@@ -3,6 +3,7 @@ package symgraph
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -45,8 +46,9 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 		ftsSeeds map[int]float64
 		err      error
 	)
+	allowBypass := o.Hook == ""
 	if (strings.TrimSpace(o.Slice) != "" || len(active) > 0) && o.Hops <= 2 {
-		g, ftsSeeds, err = sc.loadBoundedSymGraphWithSeedsCtx(context.Background(), o.Slice, active, o.IncludeDocs, o.Hops)
+		g, ftsSeeds, err = sc.loadBoundedSymGraphWithSeedsCtx(context.Background(), o.Slice, active, o.IncludeDocs, o.Hops, allowBypass)
 	} else {
 		g, err = sc.LoadSymGraphOpts(o.IncludeDocs)
 	}
@@ -56,8 +58,8 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 	if len(g.Syms) == 0 {
 		return nil
 	}
-	ranked := g.rankWithFTSSeeds(o.Slice, active, ftsSeeds)
-	tiers := g.selectSliceTiers(o.Slice, ranked, o.Hops, ftsSeeds, o.Hook == "")
+	ranked := g.rankWithFTSSeeds(o.Slice, active, ftsSeeds, allowBypass)
+	tiers := g.selectSliceTiers(o.Slice, ranked, o.Hops, ftsSeeds, allowBypass, allowBypass)
 	if o.Hook != "" && len(tiers.Hop0) == 0 {
 		return nil
 	}
@@ -69,15 +71,15 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 
 // SelectSliceTiers selects hop-0, hop-1, and hop-2 symbol indices.
 func (g *Graph) SelectSliceTiers(query string, ranked []RankedSymbol, maxHops int) SliceTiers {
-	return g.selectSliceTiers(query, ranked, maxHops, nil, true)
+	return g.selectSliceTiers(query, ranked, maxHops, nil, true, false)
 }
 
-func (g *Graph) selectSliceTiers(query string, ranked []RankedSymbol, maxHops int, ftsSeeds map[int]float64, allowFallback bool) SliceTiers {
+func (g *Graph) selectSliceTiers(query string, ranked []RankedSymbol, maxHops int, ftsSeeds map[int]float64, allowFallback, allowStopwordBypass bool) SliceTiers {
 	terms := ParseQueryTerms(query)
 	hop := map[int]int{}
 	var t SliceTiers
 	for _, s := range ranked {
-		if MatchesPromptTerms(s, terms) || ftsSeeds[s.Idx] > 0 {
+		if matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsSeeds[s.Idx] > 0 {
 			hop[s.Idx] = 0
 			t.Hop0 = append(t.Hop0, s.Idx)
 			if len(t.Hop0) >= 5 {
@@ -157,9 +159,9 @@ func (sc *Scope) BuildFileSkeleton(targetPath string, out io.Writer) error {
 	inSQL, projArgs := projectsInClause(sc.Projects)
 	q := `SELECT f.path, sy.start_line, sy.end_line, sy.sig
 		FROM symbols sy JOIN files f ON f.oid = sy.oid
-		WHERE f.project IN ` + inSQL + ` AND (f.path = ? OR f.path LIKE '%' || ?)
+		WHERE f.project IN ` + inSQL + ` AND (f.path = ? OR f.path LIKE ? ESCAPE '\')
 		ORDER BY CASE WHEN f.path = ? THEN 0 ELSE 1 END, f.path, sy.start_line, sy.end_line`
-	args := append(projArgs, rel, "/"+rel, rel)
+	args := append(projArgs, rel, "%/"+escapeSQLLike(rel), rel)
 	rows, err := sc.DB.Query(q, args...)
 	if err != nil {
 		return err
@@ -225,9 +227,9 @@ func (sc *Scope) queryFileSymbols(targetPath string) (string, []RankedSymbol, er
 	inSQL, projArgs := projectsInClause(sc.Projects)
 	q := `SELECT f.path, sy.oid, sy.name, sy.recv, sy.kind, sy.start_line, sy.end_line, sy.sig, sy.exported
 		FROM symbols sy JOIN files f ON f.oid = sy.oid
-		WHERE f.project IN ` + inSQL + ` AND (f.path = ? OR f.path LIKE '%' || ?)
+		WHERE f.project IN ` + inSQL + ` AND (f.path = ? OR f.path LIKE ? ESCAPE '\')
 		ORDER BY CASE WHEN f.path = ? THEN 0 ELSE 1 END, f.path, sy.start_line, sy.end_line`
-	args := append(projArgs, rel, "/"+rel, rel)
+	args := append(projArgs, rel, "%/"+escapeSQLLike(rel), rel)
 	rows, err := sc.DB.Query(q, args...)
 	if err != nil {
 		return "", nil, err
@@ -236,11 +238,7 @@ func (sc *Scope) queryFileSymbols(targetPath string) (string, []RankedSymbol, er
 	return scanSingleFileSymbols(rows)
 }
 
-func scanSingleFileSymbols(rows interface {
-	Next() bool
-	Scan(...any) error
-	Err() error
-}) (string, []RankedSymbol, error) {
+func scanSingleFileSymbols(rows *sql.Rows) (string, []RankedSymbol, error) {
 	chosenPath := ""
 	var out []RankedSymbol
 	for rows.Next() {
@@ -296,7 +294,7 @@ func selectSymbolBodyTargets(chosenPath string, syms []RankedSymbol, filters []s
 func selectDefaultFileSymbols(syms []RankedSymbol) []RankedSymbol {
 	var exported, topLevel []RankedSymbol
 	for _, s := range syms {
-		if s.Exported {
+		if s.Exported && !isNestedSymbolSpan(s, exported) {
 			exported = append(exported, s)
 		}
 		if s.Recv == "" {
@@ -310,6 +308,15 @@ func selectDefaultFileSymbols(syms []RankedSymbol) []RankedSymbol {
 		return topLevel
 	}
 	return syms
+}
+
+func isNestedSymbolSpan(s RankedSymbol, selected []RankedSymbol) bool {
+	for _, sel := range selected {
+		if sel.StartLine > 0 && s.StartLine >= sel.StartLine && s.EndLine <= sel.EndLine {
+			return true
+		}
+	}
+	return false
 }
 
 func matchSymbolFilterIndices(syms []RankedSymbol, want string) []int {

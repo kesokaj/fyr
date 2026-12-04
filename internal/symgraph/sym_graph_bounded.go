@@ -54,11 +54,11 @@ func (sc *Scope) LoadBoundedSymGraph(prompt string, active map[string]bool, incl
 
 // LoadBoundedSymGraphCtx is the context-aware bounded symbol graph loader.
 func (sc *Scope) LoadBoundedSymGraphCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, maxHops int) (*Graph, error) {
-	g, _, err := sc.loadBoundedSymGraphWithSeedsCtx(ctx, prompt, active, includeDocs, maxHops)
+	g, _, err := sc.loadBoundedSymGraphWithSeedsCtx(ctx, prompt, active, includeDocs, maxHops, false)
 	return g, err
 }
 
-func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, maxHops int) (*Graph, map[int]float64, error) {
+func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, maxHops int, allowStopwordBypass bool) (*Graph, map[int]float64, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -74,14 +74,14 @@ func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt str
 	}
 	lim := boundedGraphLimitsForHops(maxHops)
 	terms := ParseQueryTerms(prompt)
-	seedOIDs, seedSyms, ftsChunks, err := sc.collectBoundedSeedsCtx(ctx, prompt, active, includeDocs, terms, lim)
+	seedOIDs, seedSyms, ftsChunks, err := sc.collectBoundedSeedsCtx(ctx, prompt, active, includeDocs, terms, lim, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(seedOIDs) == 0 && len(seedSyms) == 0 {
 		return NewGraphWithMeta(nil, nil, nil), nil, nil
 	}
-	allOIDs, inRefs, err := sc.expandBoundedNeighborhoodCtx(ctx, includeDocs, maxHops, lim, seedOIDs, seedSyms, ftsChunks, terms)
+	allOIDs, inRefs, err := sc.expandBoundedNeighborhoodCtx(ctx, includeDocs, maxHops, lim, seedOIDs, seedSyms, ftsChunks, terms, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -92,21 +92,21 @@ func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt str
 	return g, mapFTSChunksToGraphSeeds(g, ftsChunks), nil
 }
 
-func (sc *Scope) collectBoundedSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, terms []string, lim boundedGraphLimits) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
-	seedOIDs, hasExplicitFileSeed, err := querySeedFileOIDsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, active, terms, lim.seedFiles)
+func (sc *Scope) collectBoundedSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, terms []string, lim boundedGraphLimits, allowStopwordBypass bool) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
+	seedOIDs, hasExplicitFileSeed, err := sc.queryBoundedSeedFileOIDsCtx(ctx, includeDocs, active, terms, lim.seedFiles, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	seedSyms, err := queryExactSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedOIDs, terms)
+	seedSyms, err := sc.queryBoundedExactSeedSymbolsCtx(ctx, includeDocs, seedOIDs, terms, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	seedOIDs, seedSyms, ftsChunks, err := sc.mergeBoundedFTSSeedsCtx(ctx, prompt, active, hasExplicitFileSeed, includeDocs, seedOIDs, seedSyms, terms, lim.seedFiles)
+	seedOIDs, seedSyms, ftsChunks, err := sc.mergeBoundedFTSSeedsOptsCtx(ctx, prompt, active, hasExplicitFileSeed, includeDocs, seedOIDs, seedSyms, terms, lim.seedFiles, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if needBoundedLikeFallback(seedSyms, ftsChunks, hasExplicitFileSeed, terms) {
-		seedSyms, err = queryLikeSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedSyms, terms, lim.seedNames)
+	if needBoundedLikeFallbackOpts(seedSyms, ftsChunks, hasExplicitFileSeed, terms, allowStopwordBypass) {
+		seedSyms, err = sc.queryBoundedLikeSeedSymbolsCtx(ctx, includeDocs, seedSyms, terms, lim.seedNames, allowStopwordBypass)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -114,8 +114,100 @@ func (sc *Scope) collectBoundedSeedsCtx(ctx context.Context, prompt string, acti
 	return seedOIDs, seedSyms, ftsChunks, nil
 }
 
+func (sc *Scope) queryBoundedSeedFileOIDsCtx(ctx context.Context, includeDocs bool, active map[string]bool, terms []string, maxSeedFiles int, allowStopwordBypass bool) (map[string]bool, bool, error) {
+	if !allowStopwordBypass {
+		return querySeedFileOIDsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, active, terms, maxSeedFiles)
+	}
+	filtered := filterBoundedQueryTermsOpts(terms, true)
+	if len(active) == 0 && len(filtered) == 0 {
+		return map[string]bool{}, false, nil
+	}
+	matched, err := scanSeedFileCandidatesCtx(ctx, sc.DB, sc.Projects, includeDocs, active, filtered)
+	if err != nil {
+		return nil, false, err
+	}
+	return collectBoundedSeedFileOIDs(matched, active, filtered, maxSeedFiles)
+}
+
+func collectBoundedSeedFileOIDs(matched []FileMeta, active map[string]bool, terms []string, maxSeedFiles int) (map[string]bool, bool, error) {
+	oids := map[string]bool{}
+	for _, f := range matched {
+		if active[f.Path] {
+			oids[f.OID] = true
+		}
+	}
+	hasExplicit := false
+	for _, f := range matched {
+		if !fileMatchesBoundedTerms(f.Path, terms) {
+			continue
+		}
+		if fileMatchesExplicitPath(f.Path, terms) {
+			hasExplicit = true
+		}
+		if len(oids) < maxSeedFiles {
+			oids[f.OID] = true
+		}
+	}
+	return oids, hasExplicit, nil
+}
+
+func (sc *Scope) queryBoundedExactSeedSymbolsCtx(ctx context.Context, includeDocs bool, seedOIDs map[string]bool, terms []string, allowStopwordBypass bool) ([]RankedSymbol, error) {
+	syms, err := queryExactSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedOIDs, terms)
+	if err != nil || !allowStopwordBypass {
+		return syms, err
+	}
+	extra := collectBypassedExactNames(terms)
+	if len(extra) == 0 {
+		return syms, nil
+	}
+	byName, err := queryExactSymbolsByNameDBCtx(ctx, sc.DB, sc.Projects, includeDocs, extra)
+	if err != nil {
+		return nil, err
+	}
+	return mergeAndSortSeedSymbols(append(syms, byName...)), ctx.Err()
+}
+
+func collectBypassedExactNames(terms []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, t := range terms {
+		tl := strings.ToLower(t)
+		if len(t) < 2 || strings.ContainsAny(t, "/.") || !FTSFallbackStopwords[tl] || isQueryStopword(t, len(terms), true) || seen[t] {
+			continue
+		}
+		seen[t] = true
+		out = append(out, t)
+		if len(out) >= maxBoundedSymbolTerms {
+			break
+		}
+	}
+	return out
+}
+
+func (sc *Scope) queryBoundedLikeSeedSymbolsCtx(ctx context.Context, includeDocs bool, merged []RankedSymbol, terms []string, maxNames int, allowStopwordBypass bool) ([]RankedSymbol, error) {
+	if !allowStopwordBypass {
+		return queryLikeSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, merged, terms, maxNames)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	minLikeLen := 4
+	if maxNames <= maxBoundedHookSeedNames {
+		minLikeLen = HookMinIdentLen
+	}
+	likeSyms, err := querySeedSymbolsLikeMinLenOptsCtx(ctx, sc.DB, sc.Projects, includeDocs, terms, maxNames, minLikeLen, true)
+	if err != nil {
+		return nil, err
+	}
+	return mergeAndSortSeedSymbols(append(merged, likeSyms...)), nil
+}
+
 func needBoundedLikeFallback(seedSyms []RankedSymbol, ftsChunks []FTSChunkHit, hasExplicitFileSeed bool, terms []string) bool {
-	if len(ftsChunks) > 0 || hasExactIdentMatch(seedSyms, terms) {
+	return needBoundedLikeFallbackOpts(seedSyms, ftsChunks, hasExplicitFileSeed, terms, false)
+}
+
+func needBoundedLikeFallbackOpts(seedSyms []RankedSymbol, ftsChunks []FTSChunkHit, hasExplicitFileSeed bool, terms []string, allowStopwordBypass bool) bool {
+	if (len(ftsChunks) > 0 && len(seedSyms) > 0) || hasExactIdentMatchOpts(seedSyms, terms, allowStopwordBypass) {
 		return false
 	}
 	return !(hasExplicitFileSeed && len(seedSyms) > 0)
@@ -153,7 +245,11 @@ func fileMatchesExplicitPath(filePath string, terms []string) bool {
 }
 
 func (sc *Scope) mergeBoundedFTSSeedsCtx(ctx context.Context, prompt string, active map[string]bool, hasExplicitFileSeed, includeDocs bool, seedOIDs map[string]bool, seedSyms []RankedSymbol, terms []string, maxSeedFiles int) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
-	if len(active) > 0 || hasExplicitFileSeed || hasExactIdentMatch(seedSyms, terms) {
+	return sc.mergeBoundedFTSSeedsOptsCtx(ctx, prompt, active, hasExplicitFileSeed, includeDocs, seedOIDs, seedSyms, terms, maxSeedFiles, false)
+}
+
+func (sc *Scope) mergeBoundedFTSSeedsOptsCtx(ctx context.Context, prompt string, active map[string]bool, hasExplicitFileSeed, includeDocs bool, seedOIDs map[string]bool, seedSyms []RankedSymbol, terms []string, maxSeedFiles int, allowStopwordBypass bool) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
+	if len(active) > 0 || hasExplicitFileSeed || hasExactIdentMatchOpts(seedSyms, terms, allowStopwordBypass) {
 		return seedOIDs, seedSyms, nil, nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -174,15 +270,18 @@ func (sc *Scope) mergeBoundedFTSSeedsCtx(ctx context.Context, prompt string, act
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	extraOIDs := addFTSChunkOIDs(chunks, matchedFiles, seedOIDs, maxSeedFiles)
+	if seedOIDs == nil {
+		seedOIDs = map[string]bool{}
+	}
+	extraOIDs, keptChunks := addFTSChunkOIDs(chunks, matchedFiles, seedOIDs, maxSeedFiles)
 	if len(extraOIDs) == 0 {
-		return seedOIDs, seedSyms, chunks, nil
+		return seedOIDs, seedSyms, keptChunks, nil
 	}
 	extraSyms, err := querySymbolsByOIDsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, extraOIDs)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	return seedOIDs, append(seedSyms, extraSyms...), chunks, nil
+	return seedOIDs, append(seedSyms, extraSyms...), keptChunks, nil
 }
 
 func collectUniqueChunkPaths(chunks []FTSChunkHit) []string {
@@ -197,28 +296,41 @@ func collectUniqueChunkPaths(chunks []FTSChunkHit) []string {
 	return paths
 }
 
-func addFTSChunkOIDs(chunks []FTSChunkHit, matchedFiles []FileMeta, seedOIDs map[string]bool, maxSeedFiles int) []string {
+func addFTSChunkOIDs(chunks []FTSChunkHit, matchedFiles []FileMeta, seedOIDs map[string]bool, maxSeedFiles int) ([]string, []FTSChunkHit) {
 	oidByPath := make(map[string]string, len(matchedFiles))
 	for _, f := range matchedFiles {
 		oidByPath[f.Path] = f.OID
 	}
 	var extraOIDs []string
+	var kept []FTSChunkHit
 	for _, h := range chunks {
-		if oid := oidByPath[h.Path]; oid != "" && !seedOIDs[oid] && len(seedOIDs) < maxSeedFiles {
+		oid := oidByPath[h.Path]
+		if oid == "" {
+			continue
+		}
+		if !seedOIDs[oid] {
+			if len(seedOIDs) >= maxSeedFiles {
+				continue
+			}
 			seedOIDs[oid] = true
 			extraOIDs = append(extraOIDs, oid)
 		}
+		kept = append(kept, h)
 	}
-	return extraOIDs
+	return extraOIDs, kept
 }
 
 func hasExactIdentMatch(seedSyms []RankedSymbol, terms []string) bool {
+	return hasExactIdentMatchOpts(seedSyms, terms, false)
+}
+
+func hasExactIdentMatchOpts(seedSyms []RankedSymbol, terms []string, allowStopwordBypass bool) bool {
 	if len(seedSyms) == 0 {
 		return false
 	}
 	for _, t := range terms {
 		tl := strings.ToLower(t)
-		if len(tl) < 2 || FTSFallbackStopwords[tl] {
+		if len(tl) < 2 || isQueryStopword(t, len(terms), allowStopwordBypass) {
 			continue
 		}
 		for _, s := range seedSyms {
@@ -342,12 +454,12 @@ func selectFTSPriorityNames(seedSyms []RankedSymbol, chunks []FTSChunkHit, limit
 	return out
 }
 
-func (sc *Scope) expandBoundedNeighborhoodCtx(ctx context.Context, includeDocs bool, maxHops int, lim boundedGraphLimits, seedOIDs map[string]bool, seedSyms []RankedSymbol, ftsChunks []FTSChunkHit, terms []string) (map[string]bool, []RawSymRef, error) {
+func (sc *Scope) expandBoundedNeighborhoodCtx(ctx context.Context, includeDocs bool, maxHops int, lim boundedGraphLimits, seedOIDs map[string]bool, seedSyms []RankedSymbol, ftsChunks []FTSChunkHit, terms []string, allowStopwordBypass bool) (map[string]bool, []RawSymRef, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	allOIDs := cloneBoolMap(seedOIDs)
-	priorityNames, otherNames := partitionPrioritySymNames(seedSyms, terms, lim.seedNames)
+	priorityNames, otherNames := partitionBoundedPriorityNames(seedSyms, terms, lim.seedNames, allowStopwordBypass)
 	if ftsNames := selectFTSPriorityNames(seedSyms, ftsChunks, lim.seedNames); len(ftsNames) > 0 {
 		priorityNames = ftsNames
 	}
@@ -365,14 +477,14 @@ func (sc *Scope) expandBoundedNeighborhoodCtx(ctx context.Context, includeDocs b
 	if maxHops < 2 || len(hop1New) == 0 || len(allOIDs) >= lim.totalFiles {
 		return allOIDs, inRefs, nil
 	}
-	extraIn, err := sc.expandSecondHopCtx(ctx, includeDocs, hop1New, terms, allOIDs, lim)
+	extraIn, err := sc.expandSecondHopCtx(ctx, includeDocs, hop1New, terms, allOIDs, lim, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, err
 	}
 	return allOIDs, append(inRefs, extraIn...), nil
 }
 
-func (sc *Scope) expandSecondHopCtx(ctx context.Context, includeDocs bool, hop1New, terms []string, allOIDs map[string]bool, lim boundedGraphLimits) ([]RawSymRef, error) {
+func (sc *Scope) expandSecondHopCtx(ctx context.Context, includeDocs bool, hop1New, terms []string, allOIDs map[string]bool, lim boundedGraphLimits, allowStopwordBypass bool) ([]RawSymRef, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -383,9 +495,53 @@ func (sc *Scope) expandSecondHopCtx(ctx context.Context, includeDocs bool, hop1N
 	if err != nil {
 		return nil, err
 	}
-	pNames, oNames := partitionPrioritySymNames(hop1Syms, terms, 24)
+	pNames, oNames := partitionBoundedPriorityNames(hop1Syms, terms, 24, allowStopwordBypass)
 	_, extraIn, err := sc.expandSingleHopCtx(ctx, includeDocs, hop1New, pNames, oNames, allOIDs, lim)
 	return extraIn, err
+}
+
+func partitionBoundedPriorityNames(syms []RankedSymbol, terms []string, limit int, allowStopwordBypass bool) ([]string, []string) {
+	if !allowStopwordBypass {
+		return partitionPrioritySymNames(syms, terms, limit)
+	}
+	seen := map[string]bool{}
+	matchers := []func(RankedSymbol, []string) bool{
+		func(s RankedSymbol, ts []string) bool { return matchesPromptSymbolNameOpts(s, ts, true) },
+		func(s RankedSymbol, ts []string) bool { return matchesPromptTermsOpts(s, ts, true) },
+	}
+	var priority []string
+	for _, fn := range matchers {
+		priority = collectMatchingSymNames(syms, terms, limit, seen, fn)
+		if len(priority) > 0 {
+			break
+		}
+	}
+	if limit > 0 && len(priority) >= limit {
+		return priority, nil
+	}
+	rem := 0
+	if limit > 0 {
+		rem = limit - len(priority)
+	}
+	return priority, collectMatchingSymNames(syms, terms, rem, seen, nil)
+}
+
+func matchesPromptSymbolNameOpts(s RankedSymbol, terms []string, allowStopwordBypass bool) bool {
+	nameLow := strings.ToLower(s.Name)
+	if len(terms) == 0 || (len(nameLow) < HookMinIdentLen && strings.HasSuffix(strings.ToLower(s.Path), ".sh")) {
+		return false
+	}
+	qualLow := strings.ToLower(s.QualName())
+	for _, t := range terms {
+		tl := strings.ToLower(t)
+		if tl == "" || strings.Contains(tl, "/") || isQueryStopword(t, len(terms), allowStopwordBypass) {
+			continue
+		}
+		if nameLow == tl || qualLow == tl || (len(tl) >= 4 && (strings.Contains(nameLow, tl) || strings.Contains(qualLow, tl))) {
+			return true
+		}
+	}
+	return false
 }
 
 func (sc *Scope) expandSingleHopCtx(ctx context.Context, includeDocs bool, fromOIDs, priorityNames, otherNames []string, allOIDs map[string]bool, lim boundedGraphLimits) ([]string, []RawSymRef, error) {

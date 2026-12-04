@@ -73,6 +73,8 @@ func extractTSSymbols(filePath, text string) ([]SymbolRow, []SymRefRow) {
 			if frame.name != "" {
 				classes = append(classes, frame)
 			}
+			refs = append(refs, scanTSDeclLineRefs(trim, sy.Kind, curSym, lineNum, impSyms, impNS, extSyms)...)
+			continue
 		}
 		refs = append(refs, scanTSLineRefs(trim, curSym, lineNum, impSyms, impNS, extSyms)...)
 	}
@@ -249,26 +251,19 @@ func tsStepArrowToken(line string, i int, lex *tsLexState, paren, brace, bracket
 
 func tsBlockEndLine(lines []string, startIdx int) (int, bool) {
 	var lex tsLexState
-	paren, brace, lastParenClose, sawBody := 0, 0, startIdx, false
+	paren, brace, sawBody := 0, 0, false
 	for j := startIdx; j < len(lines); j++ {
-		prevParen := paren
 		if tsScanLine(lines[j], &lex, &paren, &brace) {
 			sawBody = true
-		}
-		if prevParen > 0 && paren == 0 {
-			lastParenClose = j
 		}
 		if sawBody && brace == 0 && !lex.inForeign() {
 			return j + 1, true
 		}
 		if !sawBody && !tsHeaderContinues(lines, j, paren, &lex) {
-			return min(max(lastParenClose+1, startIdx+1), len(lines)), false
+			return min(max(j+1, startIdx+1), len(lines)), false
 		}
 	}
-	if sawBody {
-		return len(lines), true
-	}
-	return min(max(lastParenClose+1, startIdx+1), len(lines)), false
+	return len(lines), sawBody
 }
 
 func tsHeaderContinues(lines []string, j, paren int, lex *tsLexState) bool {
@@ -532,6 +527,83 @@ func resolveTSRelativeSpec(filePath, spec string) (string, bool) {
 		return "", false
 	}
 	return "./" + clean, true
+}
+
+func scanTSDeclLineRefs(line, kind, curSym string, lineNum int, syms map[string]tsBinding, ns map[string]string, ext map[string]bool) []SymRefRow {
+	if kind != "method" && kind != "func" {
+		return scanTSLineRefs(line, curSym, lineNum, syms, ns, ext)
+	}
+	header, body := tsSplitDeclBody(line)
+	out := scanTSTypeRefs(header, curSym, lineNum, syms, ext)
+	if body != "" {
+		out = append(out, scanTSLineRefs(body, curSym, lineNum, syms, ns, ext)...)
+	}
+	return out
+}
+
+func tsSplitDeclBody(line string) (string, string) {
+	if eqIdx := tsFindAssignEq(line); eqIdx >= 0 {
+		rhs := line[eqIdx+1:]
+		if tsFnExprStartRe.MatchString(strings.TrimSpace(rhs)) {
+			return tsSplitAtBodyBrace(line, eqIdx+1)
+		}
+		return tsSplitAtArrow(line, eqIdx+1)
+	}
+	return tsSplitAtBodyBrace(line, 0)
+}
+
+func tsSplitAtArrow(line string, startCol int) (string, string) {
+	var lex tsLexState
+	paren, brace, bracket, pos := 0, 0, 0, -1
+	seg := line[startCol:]
+	tsWalkCode(seg, &lex, func(i int) bool {
+		if tsStepArrowToken(seg, i, &lex, &paren, &brace, &bracket) {
+			pos = startCol + i
+			return true
+		}
+		return false
+	})
+	if pos < 0 {
+		return line, ""
+	}
+	return line[:pos], line[pos+2:]
+}
+
+func tsSplitAtBodyBrace(line string, startCol int) (string, string) {
+	var lex tsLexState
+	paren, brace, sawParamClose, pos := 0, 0, false, -1
+	seg := line[startCol:]
+	tsWalkCode(seg, &lex, func(i int) bool {
+		c := seg[i]
+		if c == '{' && paren == 0 && brace == 0 && len(lex.templateDepths) == 0 && sawParamClose && !tsPrecededByTypePunct(seg, i) {
+			pos = startCol + i
+			return true
+		}
+		prevParen := paren
+		tsStepDelimiter(c, &lex, &paren, &brace)
+		if prevParen > 0 && paren == 0 {
+			sawParamClose = true
+		}
+		return false
+	})
+	if pos < 0 {
+		return line, ""
+	}
+	return line[:pos], line[pos+1:]
+}
+
+func tsPrecededByTypePunct(s string, idx int) bool {
+	for i := idx - 1; i >= 0; i-- {
+		switch s[i] {
+		case ' ', '\t':
+			continue
+		case ':', '|', '&', '=', '<', '[', ',':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func scanTSLineRefs(line, curSym string, lineNum int, syms map[string]tsBinding, ns map[string]string, ext map[string]bool) []SymRefRow {

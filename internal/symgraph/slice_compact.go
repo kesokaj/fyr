@@ -43,7 +43,8 @@ func (sc *Scope) writeCompactHop0(buf *bytes.Buffer, g *Graph, hop0 []int, cache
 			continue
 		}
 		line := fmt.Sprintf("[Hop 0] %s:%d-%d (%s) snippet — %s\n",
-			s.Path, s.StartLine, s.EndLine, s.QualName(), CompactSig(s.Sig, 90))
+			sanitizeSymbolText(s.Path, false), s.StartLine, s.EndLine,
+			sanitizeSymbolText(s.QualName(), false), CompactSig(s.Sig, 90))
 		sc.appendWithinBudget(buf, line, symCap)
 	}
 }
@@ -73,7 +74,9 @@ func writeCompactHop1(buf *bytes.Buffer, g *Graph, hop1 []Hop1Cand, symCap int) 
 			conf = ConfidenceExtracted
 		}
 		line := fmt.Sprintf("[Hop 1] %s:%d-%d (%s) snippet — %s [%s]\n",
-			s.Path, s.StartLine, s.EndLine, s.QualName(), CompactSig(s.Sig, 72), conf)
+			sanitizeSymbolText(s.Path, false), s.StartLine, s.EndLine,
+			sanitizeSymbolText(s.QualName(), false), CompactSig(s.Sig, 72),
+			sanitizeSymbolText(conf, false))
 		if buf.Len()+len(line) > symCap {
 			break
 		}
@@ -92,7 +95,7 @@ func (sc *Scope) buildCompactGraphFooter(o SliceOptions, g *Graph, tiers SliceTi
 		sc.appendWithinBudget(&buf, edgeLine, maxBytes)
 	}
 	if len(tests) > 0 {
-		sc.appendWithinBudget(&buf, "affected_tests: "+strings.Join(tests, ", ")+"\n", maxBytes)
+		sc.appendWithinBudget(&buf, "affected_tests: "+sanitizeSymbolText(strings.Join(tests, ", "), false)+"\n", maxBytes)
 	}
 	sc.appendCompactLinkedRecords(&buf, o, g, tiers.Hop0, maxBytes)
 	return buf.String()
@@ -104,10 +107,10 @@ func formatCompactEdgeLine(callers, callees []string) string {
 	}
 	cIn, cOut := "none", "none"
 	if len(callers) > 0 {
-		cIn = strings.Join(callers, ", ")
+		cIn = sanitizeSymbolText(strings.Join(callers, ", "), false)
 	}
 	if len(callees) > 0 {
-		cOut = strings.Join(callees, ", ")
+		cOut = sanitizeSymbolText(strings.Join(callees, ", "), false)
 	}
 	return fmt.Sprintf("graph: callers: %s | callees: %s\n", cIn, cOut)
 }
@@ -126,7 +129,10 @@ func (sc *Scope) appendCompactLinkedRecords(buf *bytes.Buffer, o SliceOptions, g
 		if i >= 3 {
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%s [%s] %s", r.ID, r.Status, CompactSig(r.Title, 48)))
+		parts = append(parts, fmt.Sprintf("%s [%s] %s",
+			sanitizeSymbolText(r.ID, false),
+			sanitizeSymbolText(r.Status, false),
+			CompactSig(r.Title, 48)))
 	}
 	sc.appendWithinBudget(buf, "linked_records: "+strings.Join(parts, "; ")+"\n", maxBytes)
 }
@@ -173,10 +179,9 @@ func (g *Graph) collectCompactOutEdges(u int, seenOut map[string]bool, callees [
 	return callees
 }
 
-// CompactSig collapses whitespace in s and truncates to maxLen bytes on a UTF-8 boundary.
+// CompactSig collapses whitespace in s, sanitizes control/bidi runes, and truncates to maxLen bytes on a UTF-8 boundary.
 func CompactSig(s string, maxLen int) string {
-	fields := strings.Fields(s)
-	out := strings.Join(fields, " ")
+	out := sanitizeSymbolText(strings.Join(strings.Fields(s), " "), false)
 	if maxLen > 3 && len(out) > maxLen {
 		cut := maxLen - 3
 		for cut > 0 && !utf8.RuneStart(out[cut]) {

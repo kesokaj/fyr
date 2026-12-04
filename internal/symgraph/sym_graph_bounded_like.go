@@ -17,13 +17,17 @@ var boundedFileExts = map[string]bool{
 
 // QuerySeedSymbolsLikeMinLenDBCtx runs bounded symbol-name matching against db.
 func QuerySeedSymbolsLikeMinLenDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, terms []string, maxNames, minLikeLen int) ([]RankedSymbol, error) {
+	return querySeedSymbolsLikeMinLenOptsCtx(ctx, db, projects, includeDocs, terms, maxNames, minLikeLen, false)
+}
+
+func querySeedSymbolsLikeMinLenOptsCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, terms []string, maxNames, minLikeLen int, allowStopwordBypass bool) ([]RankedSymbol, error) {
 	if len(projects) == 0 || ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
 	if maxNames <= 0 {
 		maxNames = MaxBoundedSeedNames
 	}
-	exact, long, dotMethods, hasQualDot := collectBoundedLikeTermsWithMin(terms, minLikeLen)
+	exact, long, dotMethods, hasQualDot := collectBoundedLikeTermsOpts(terms, minLikeLen, allowStopwordBypass)
 	if len(exact) == 0 && len(long) == 0 {
 		return nil, nil
 	}
@@ -59,10 +63,14 @@ func queryBoundedMatchedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects [
 }
 
 func collectBoundedLikeTermsWithMin(terms []string, minLikeLen int) (exact, long, dotMethods []string, hasQualDot bool) {
+	return collectBoundedLikeTermsOpts(terms, minLikeLen, false)
+}
+
+func collectBoundedLikeTermsOpts(terms []string, minLikeLen int, allowStopwordBypass bool) (exact, long, dotMethods []string, hasQualDot bool) {
 	minLikeLen = max(4, minLikeLen)
 	seenMethod := map[string]bool{}
-	for _, tl := range ExpandBoundedSymbolTerms(terms) {
-		if strings.Contains(tl, "/") || len(tl) < 2 || FTSFallbackStopwords[tl] {
+	for _, tl := range expandBoundedSymbolTermsOpts(terms, allowStopwordBypass) {
+		if strings.Contains(tl, "/") || len(tl) < 2 || (!allowStopwordBypass && FTSFallbackStopwords[tl]) {
 			continue
 		}
 		isFileLike := boundedFileExts[strings.ToLower(path.Ext(tl))]
@@ -257,10 +265,14 @@ func addBoundedLikeMatch(seen map[string]bool, matched []string, name, cand stri
 const maxBoundedSymbolTerms = 24
 
 func filterBoundedQueryTerms(terms []string) []string {
+	return filterBoundedQueryTermsOpts(terms, false)
+}
+
+func filterBoundedQueryTermsOpts(terms []string, allowStopwordBypass bool) []string {
 	out := make([]string, 0, len(terms))
 	for _, t := range terms {
 		tl := strings.ToLower(t)
-		if !strings.ContainsAny(tl, "/.") && FTSFallbackStopwords[tl] {
+		if !strings.ContainsAny(tl, "/.") && isQueryStopword(t, len(terms), allowStopwordBypass) {
 			continue
 		}
 		out = append(out, t)
@@ -273,6 +285,10 @@ func filterBoundedQueryTerms(terms []string) []string {
 
 // ExpandBoundedSymbolTerms expands query terms into path stems and hyphen/dot parts for LIKE matching.
 func ExpandBoundedSymbolTerms(terms []string) []string {
+	return expandBoundedSymbolTermsOpts(terms, false)
+}
+
+func expandBoundedSymbolTermsOpts(terms []string, allowStopwordBypass bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(tok string) bool {
@@ -283,7 +299,7 @@ func ExpandBoundedSymbolTerms(terms []string) []string {
 		out = append(out, tok)
 		return len(out) < maxBoundedSymbolTerms
 	}
-	for _, t := range filterBoundedQueryTerms(terms) {
+	for _, t := range filterBoundedQueryTermsOpts(terms, allowStopwordBypass) {
 		if !addExpandedBoundedTerm(t, add) {
 			break
 		}
