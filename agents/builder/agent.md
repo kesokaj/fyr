@@ -21,7 +21,7 @@ After reading your target files, write `.agents/scratch/agents/builder-<slice>.m
 
 ## Execution loop
 
-1. **Search first, read ranged:** Use `fyr search --slice`, `--refs`, `--affected`, and `--skeleton` before opening files. Read targeted `StartLine`..`EndLine` ranges with `view_file`; never use shell `cat`, `sed`, `head`, `tail`, or `nl` to read tracked files.
+1. **Search first, read ranged:** Use `fyr ast --slice`, `--affected`, `--skeleton`, and `fyr search --refs` before opening files. Read targeted `StartLine`..`EndLine` ranges with `view_file`; never use shell `cat`, `sed`, `head`, `tail`, or `nl` to read tracked files.
 2. **Branch & red-first tests:** Confirm you are on a clean `work/<slice>` branch (create it if needed). Write a failing test first (both must-pass and must-fail cases for validators, parsers, or guards) and verify it fails for the expected reason before changing production code.
 3. **Minimal green change:** Implement the smallest cohesive fix obeying `rules/code-modularity.md` (stdlib-first, functions `<= 50` LOC).
 4. **Scoped verify:** Run `gofmt -l <touched>`, `go vet ./...`, and your slice's scoped `go test -race <packages>` (or assigned `verify_cmd`) and read the exit status.

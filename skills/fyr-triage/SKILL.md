@@ -72,13 +72,13 @@ Give the short count + scannable list first and let the operator pick which item
 
 ### Large Backlog or Diff Recon
 
-When scanning 10+ source files or large diffs during triage, keep raw search sweeps clean by using `fyr search --slice`, `--affected`, and `--refs` (or dispatching `explorer` for read-only codebase recon with a 25-tool-call budget, `.agents/scratch/agents/explorer-<stamp>.md`, and `"write the artifact early, then update it"`), then run the redundancy and `PRD.md`/`ADR` checks below inline, storing a closed `plan` triage brief (`fyr record add plan --title "Triage — <slug> (<date>)" --body-file <path>`) with zero checkboxes outside fenced blocks. Keep interactive `ask_question` clarification and approved GitHub/record mutations in the main thread.
+When scanning 10+ source files or large diffs during triage, keep raw search sweeps clean by using `fyr ast --slice`, `--affected`, and `fyr search --refs` (or dispatching `explorer` for read-only codebase recon with a 25-tool-call budget, `.agents/scratch/agents/explorer-<stamp>.md`, and `"write the artifact early, then update it"`), then run the redundancy and `PRD.md`/`ADR` checks below inline, storing a closed `plan` triage brief (`fyr record add plan --title "Triage — <slug> (<date>)" --body-file <path>`) with zero checkboxes outside fenced blocks. Keep interactive `ask_question` clarification and approved GitHub/record mutations in the main thread.
 
 ## Triage a Specific Item
 
 1. **Gather context & run two mandatory checks:**
    - Read the item in full (`gh issue view <n> --comments`, `gh pr view <n> --comments` + `gh pr diff <n>`, or `fyr record get <ID>`). Parse prior triage notes so resolved questions are never re-asked.
-   - **(a) Redundancy check:** Search the codebase by domain concept (`fyr search --slice <concept>`, `fyr search <words>`, `fyr search --affected <symbol>`) — not only the reporter's exact phrasing — and note where you looked. If the behaviour already exists, recommend `wontfix` (already implemented) citing `path:start-end (Symbol)`.
+   - **(a) Redundancy check:** Search the codebase by domain concept (`fyr ast --slice <concept>`, `fyr ast --affected <symbol>`, `fyr search <words>`) — not only the reporter's exact phrasing — and note where you looked. If the behaviour already exists, recommend `wontfix` (already implemented) citing `path:start-end (Symbol)`.
    - **(b) Prior-rejection check (`PRD.md` + `brain.db`):** Read `PRD.md` (`## Non-goals` and Must items) and run `fyr search <concept> --kind adr` and `fyr search <concept> --kind plan` (checking `Rejected:` rows). Never create or look for `.out-of-scope/*.md` files (harness `PRD.md` R7). If a prior `ADR-NNN` or `PLAN-*` rejected the concept, surface its ID and reasoning and ask if that decision still holds.
 2. **Recommend (short-first):**
    - State your recommended `category` + `state`, 2–3 lines of codebase/trail evidence, and any open questions. Stop and wait for operator direction.

@@ -145,13 +145,13 @@ Nothing to set up: `fyr memory add` stores a project's memory as `memory` record
 !.agents/scratch/.gitkeep
 ```
 
-- Immediately after ensuring `.agents/scratch/*` is in `.gitignore`, build the project's FTS5 and AST graph index (`.agents/scratch/search.db`) by running `fyr index` and `fyr search --map`, and offer `fyr index --register` for cross-project `--global` search (which works immediately because Step 4 already seeded `GUIDE-testing` and `DEPLOY-*` in `brain.db`):
+- Immediately after ensuring `.agents/scratch/*` is in `.gitignore`, build the project's FTS5 and AST graph index (`.agents/scratch/search.db`) by running `fyr index` and `fyr ast --map`, and offer `fyr index --register` for cross-project `--global` search (which works immediately because Step 4 already seeded `GUIDE-testing` and `DEPLOY-*` in `brain.db`):
 
 ```bash
 fyr index
-fyr search --map
+fyr ast --map
 ```
 
 ## Step 7: Summary, commit, push
 
-Report what was created, or for an update what it added and what it kept as the project's, each record it seeded (ID), the `fyr index` and `fyr search --map` summary, for a migration the import's counts and the files removed, and remind the user to run `/fyr-requirements` for a `PRD.md` this run created, and for a migration name the files moved and removed. Then, per the global git workflow, stage the created or changed paths by name, read `git diff --cached --stat`, and commit in its own call (`init: scaffold agent tree and project docs`, `init: migrate the trail into records`, or `init: update scaffold to current templates`); an update that changed nothing makes no commit. Push only when `git remote` names a remote, and ask first when a deploy record says a push deploys.
+Report what was created, or for an update what it added and what it kept as the project's, each record it seeded (ID), the `fyr index` and `fyr ast --map` summary, for a migration the import's counts and the files removed, and remind the user to run `/fyr-requirements` for a `PRD.md` this run created, and for a migration name the files moved and removed. Then, per the global git workflow, stage the created or changed paths by name, read `git diff --cached --stat`, and commit in its own call (`init: scaffold agent tree and project docs`, `init: migrate the trail into records`, or `init: update scaffold to current templates`); an update that changed nothing makes no commit. Push only when `git remote` names a remote, and ask first when a deploy record says a push deploys.

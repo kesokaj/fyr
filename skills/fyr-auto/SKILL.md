@@ -15,7 +15,7 @@ Another skill's steps run only as far as this contract allows. Where one tells y
 
 ## Binary on/off and scope
 
-The operator enables or disables auto with `fyr auto on` (optional `--conversation-idle D`, default `1h`, range `5m` to `7d`) and `fyr auto off` — there are no `--level` tiers anymore (legacy `--level`, `--project-idle`, and `--user-idle` flags are deprecated no-ops).
+`fyr auto` is a binary on/off switch: the operator enables or disables it with `fyr auto on` (optional `--conversation-idle D`, default `1h`, range `5m` to `7d`) and `fyr auto off`.
 
 When enabled, `fyr auto` covers all discovered workspaces and conversations across Antigravity (`conversation_summaries.db`, `brain.db`, `search.db`, and the harness checkout), evaluates stale conversations untouched for at least `conversation_idle` in plan mode with no tool granted, records `session_ratings` (`outcome_score`, `token_efficiency`, `plan_alignment`, `skill_action`), and dispatches isolated workers only on clean git checkouts (`drafts` / `proposal` on consumer checkouts, or `eval`-gated `skills/` edits and distilled skills on the harness checkout). You never widen your scope or touch paths outside `Files:`.
 

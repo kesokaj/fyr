@@ -32,13 +32,13 @@ PROBLEM
 - Fixed means: <the test that passes / the behavior / the output>
 ```
 
-Check the `bug` records and call graph first (`fyr record list --kind bug`; `fyr search --slice <symptom_or_symbol>`, `fyr search --affected <path_or_symbol>`, `fyr search --path <from> [--to <to>]`, and `fyr search --refs <path> --kind bug` lists the records and callers naming each file involved before any `grep` or whole-file read): if the area has a record, read it — the prevention rule may already name the cause. If there is no repro and the bug is not obvious from one file, **ask the user for one** (steps, URL, log line, failing test; a gate, above). Never invent a repro on your own: one is inferred only when the user picks that option at the gate, and it is printed before Step 2 runs, because a wrong-shaped guess wastes the diagnosis.
+Check the `bug` records and call graph first (`fyr record list --kind bug`; `fyr ast --slice <symptom_or_symbol>`, `fyr ast --affected <path_or_symbol>`, `fyr ast --path <from> [--to <to>]`, and `fyr search --refs <path> --kind bug` lists the records and callers naming each file involved before any `grep` or whole-file read): if the area has a record, read it — the prevention rule may already name the cause. If there is no repro and the bug is not obvious from one file, **ask the user for one** (steps, URL, log line, failing test; a gate, above). Never invent a repro on your own: one is inferred only when the user picks that option at the gate, and it is printed before Step 2 runs, because a wrong-shaped guess wastes the diagnosis.
 
 ## Step 2: Goldfish diagnosis
 
 Dispatch the `explorer` agent with **only the symptom and the repro** — not your hypothesis — a budget of 30 tool calls, "write the artifact early, then update it", and this brief:
 
-> Independent diagnosis. Symptom: … Repro: … Investigate the codebase (starting with `fyr search --slice`, `--affected`, and `--path`) and rank the top one to three candidate root causes by likelihood, each with `path:start-end (Symbol)` (file:line), the evidence for it, and what would falsify it. Do not propose a fix. End with `diagnosis complete`.
+> Independent diagnosis. Symptom: … Repro: … Investigate the codebase (starting with `fyr ast --slice`, `--affected`, and `--path`) and rank the top one to three candidate root causes by likelihood, each with `path:start-end (Symbol)` (file:line), the evidence for it, and what would falsify it. Do not propose a fix. End with `diagnosis complete`.
 
 For sandbox isolation or credential-leak failures, instruct `explorer` to inspect all subdirectories (including build caches such as `tmp/go-build*/b*/`).
 

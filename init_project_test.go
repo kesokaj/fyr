@@ -87,7 +87,7 @@ func TestInitProjectRootDocs(t *testing.T) {
 }
 
 // TestProjectIndexingLifecycleSkills pins /fyr-init-project's indexing steps
-// (Step 1 git init check + Step 6 fyr index & fyr search --map).
+// (Step 1 git init check + Step 6 fyr index & fyr ast --map).
 func TestProjectIndexingLifecycleSkills(t *testing.T) {
 	checks := map[string][]string{
 		"skills/fyr-init-project/SKILL.md": {
@@ -95,7 +95,7 @@ func TestProjectIndexingLifecycleSkills(t *testing.T) {
 			"git rev-parse --show-toplevel",
 			"git init",
 			"fyr index",
-			"fyr search --map",
+			"fyr ast --map",
 			"fyr index --register",
 		},
 	}
@@ -109,6 +109,9 @@ func TestProjectIndexingLifecycleSkills(t *testing.T) {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s missing %q", path, want)
 			}
+		}
+		if strings.Contains(text, "fyr search --map") {
+			t.Errorf("%s still uses deprecated \"fyr search --map\"", path)
 		}
 	}
 }
@@ -156,11 +159,12 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"README.md",
 			"## Setup commands",
 			"## Deploy",
+			"fyr ast --slice",
 			"--contracts",
 			"brain.db",
 			"agent-only",
 		},
-		[]string{"e.g.", "i.e.", "Human docs (Track 1): `README.md`, `SDD.md`, `TDD.md`, `GUIDE-testing`, `DEPLOY-*`"},
+		[]string{"e.g.", "i.e.", "fyr search --slice", "Human docs (Track 1): `README.md`, `SDD.md`, `TDD.md`, `GUIDE-testing`, `DEPLOY-*`"},
 	)
 	if len(agents) > 4500 {
 		t.Errorf("%sAGENTS.md is %d B, want <= 4500 B", dir, len(agents))
@@ -196,10 +200,10 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"## Failure modes",
 			"## Verification",
 			"| Trigger | Observable result | Retry | Action |",
-			"fyr search --contracts",
+			"fyr ast --contracts",
 			"spec-structure",
 		},
-		[]string{"e.g.", "i.e."},
+		[]string{"e.g.", "i.e.", "fyr search --contracts"},
 	)
 	if !strings.Contains(spec, "| Trigger | Observable result | Retry | Action |") {
 		t.Errorf("%srecords/SPEC-TEMPLATE.md missing exact 4-column Failure modes table header", dir)

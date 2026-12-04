@@ -6,7 +6,7 @@ argument-hint: "<topic> [--app <cmd dir>]"
 
 # Spec
 
-**Owns:** authoring and revising one machine-projectable `SPEC-<app>-<topic>` surface contract in 100% agent-only `brain.db` (Track 3 contract; projected on demand by `fyr search --contracts`, checked by `fyr check`, and relayed to humans via agent summaries) — defining what a surface looks like from outside and how tests prove the code matches. **Does not own:** comparing 3+ alternatives (`fyr-research`), formal `PRD.md` requirements (`fyr-requirements`), phased build plans (`fyr-feature`), or interface-free decisions (`ADR`).
+**Owns:** authoring and revising one machine-projectable `SPEC-<app>-<topic>` surface contract in 100% agent-only `brain.db` (Track 3 contract; projected on demand by `fyr ast --contracts`, checked by `fyr check`, and relayed to humans via agent summaries) — defining what a surface looks like from outside and how tests prove the code matches. **Does not own:** comparing 3+ alternatives (`fyr-research`), formal `PRD.md` requirements (`fyr-requirements`), phased build plans (`fyr-feature`), or interface-free decisions (`ADR`).
 
 **Trail:** `~/.gemini/config/skills/fyr-init-project/references/trail.md`; dates from `date +%F`. `<app>` is the single `cmd/<app>` directory (`ls -d cmd/*/` printing exactly one); a repository with several binaries gets one `SPEC-<app>-…` set per binary; with none, the binary or service the project's `AGENTS.md` names, else the repository directory's own name — the `documentation` agent's rule for the single-binary and no-binary cases, extended with one directory per binary when there are several.
 
@@ -32,7 +32,7 @@ argument-hint: "<topic> [--app <cmd dir>]"
 
 Write concise, structured, agent-only Markdown (no YAML frontmatter; include a Mermaid diagram via `mermaid-syntax` when the surface spans multiple components, actors, or states). Derive interfaces, status codes, and failure modes statically from source and existing unit tests (`go test`); never build or start live servers, background processes, or `curl` probes while writing a spec. A section that does not apply keeps its heading with one line saying why, never the template's comment.
 
-Every `SPEC-*` MUST include the five required headings (`## Purpose`, `## Interfaces`, `## Data`, `## Failure modes`, `## Verification`) in a structured, machine-projectable shape enforced by `fyr check` (`spec-structure`) and projected on demand by `fyr search --contracts` (and bounded `<= 600 B` digests in `--slice` and `[FYR_WORKER_CAPSULE]`):
+Every `SPEC-*` MUST include the five required headings (`## Purpose`, `## Interfaces`, `## Data`, `## Failure modes`, `## Verification`) in a structured, machine-projectable shape enforced by `fyr check` (`spec-structure`) and projected on demand by `fyr ast --contracts` (and bounded `<= 600 B` digests in `--slice` and `[FYR_WORKER_CAPSULE]`):
 
 1. **`## Purpose` (required)** — two or three active sentences (BLUF): who calls it, for what, and what it is not.
 2. **`## Interfaces` (required, machine-projectable)** — every signature, endpoint, CLI verb, or wire shape in its own fenced block (JSON per the `json-api-style` skill, Go signatures, command blocks) plus a Markdown table for flags/keys. Settle each ambiguity with ONE shape; alternatives go to Open questions, never into the spec as a second shape.
