@@ -12,7 +12,7 @@
 
 ## Next
 
-- Remediate `REVIEW-2026-12-04-1627-preflight-v10-0-0` (`NO-SHIP` at `5fdcaf94`: 2 high + 10 medium blocking code/security findings + docs parity nits), re-verify delta shards, and run `/fyr-preflight v10.0.0` end-to-end (including `verifier`, MAJOR `fyr eval`, § 5 real-home smoke, and Step 6 tag/publish)
+- Remediate Wave 2 of `REVIEW-2026-12-04-1627-preflight-v10-0-0` (remaining 3 medium blocking findings #8/#9/#12 in `internal/symgraph` and `internal/brain` + bundled low/docs/skills/`workflows/preflight_gate.py` findings; Wave 1 5/5 landed at `29a992ae`..`daabef92`), append `## Outcome` to `REVIEW-2026-12-04-1627-preflight-v10-0-0`, reinstall locally, and run `/fyr-preflight v10.0.0` end-to-end (delta reviewer/security `5fdcaf94..HEAD`, full verifier `v9.18.4..HEAD`, MAJOR `fyr eval`, § 5 real-home smoke, and Step 6 tag/publish)
 
 ## Backlog
 
