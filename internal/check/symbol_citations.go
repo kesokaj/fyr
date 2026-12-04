@@ -3,6 +3,7 @@ package check
 import (
 	"bytes"
 	"fmt"
+	"io"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,13 @@ import (
 )
 
 const symbolLineTolerance = 2
+
+type symbolExtractFunc func(filePath, text string) ([]symgraph.SymbolRow, []symgraph.SymRefRow)
+
+type cachedSymbols struct {
+	syms []symgraph.SymbolRow
+	ok   bool
+}
 
 var (
 	symRecvMethodRe = regexp.MustCompile(`^\(\*?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]+\])?\)\.([A-Za-z_][A-Za-z0-9_]*)$`)
@@ -98,7 +106,7 @@ func parseCitationSymbol(raw string) (recv, name string, ok bool) {
 // checkSymbolCitation verifies a path:line (Symbol) or path:start-end (Symbol)
 // citation against symgraph.ExtractSymbolsAndRefs within ±2 lines of the
 // symbol's extracted [StartLine, EndLine] span.
-func (k *checker) checkSymbolCitation(c candidate) (Finding, bool) {
+func (k *checker) checkSymbolCitation(c candidate, preloaded []byte) (Finding, bool) {
 	if !symgraph.IsCodePath(c.p) || !hasSymbolExtractor(c.p) || symgraph.IsExcludedASTPath(c.p) {
 		return Finding{}, false
 	}
@@ -106,13 +114,8 @@ func (k *checker) checkSymbolCitation(c candidate) (Finding, bool) {
 	if !ok {
 		return Finding{}, false
 	}
-	data, err := k.readFile(filepath.FromSlash(c.p))
-	if err != nil || bytes.Contains(data[:min(len(data), 8<<10)], []byte{0}) {
-		return Finding{}, false
-	}
-	text := string(data)
-	syms, _ := symgraph.ExtractSymbolsAndRefs(c.p, text)
-	if len(syms) == 0 && isGeneratedGoHeader(c.p, text) {
+	syms, ok := k.citationSymbols(c.p, preloaded)
+	if !ok {
 		return Finding{}, false
 	}
 	citeStart, citeEnd := c.n, c.m
@@ -127,6 +130,78 @@ func (k *checker) checkSymbolCitation(c candidate) (Finding, bool) {
 		return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: symbol %s not found in %s", c.token, c.sym, c.p)}, true
 	}
 	return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: symbol %s in %s is at %s (outside ±%d lines)", c.token, c.sym, c.p, formatSymbolSpan(*closest), symbolLineTolerance)}, true
+}
+
+func (k *checker) citationSymbols(relPath string, preloaded []byte) ([]symgraph.SymbolRow, bool) {
+	key := path.Clean(relPath)
+	if entry, ok := k.symbols[key]; ok {
+		return entry.syms, entry.ok
+	}
+	if k.symbols == nil {
+		k.symbols = map[string]cachedSymbols{}
+	}
+	data, ok := k.loadCitationBytes(key, preloaded)
+	if !ok {
+		k.symbols[key] = cachedSymbols{ok: false}
+		return nil, false
+	}
+	text := string(data)
+	extract := k.extractSymbols
+	if extract == nil {
+		extract = symgraph.ExtractSymbolsAndRefs
+	}
+	syms, _ := extract(key, text)
+	if len(syms) == 0 && isGeneratedGoHeader(key, text) {
+		k.symbols[key] = cachedSymbols{ok: false}
+		return nil, false
+	}
+	k.symbols[key] = cachedSymbols{syms: syms, ok: true}
+	return syms, true
+}
+
+func (k *checker) loadCitationBytes(key string, preloaded []byte) ([]byte, bool) {
+	data := preloaded
+	if data == nil {
+		var err error
+		data, err = k.readFileBounded(filepath.FromSlash(key), symgraph.MaxFileBytes)
+		if err != nil {
+			return nil, false
+		}
+	}
+	if int64(len(data)) > symgraph.MaxFileBytes || bytes.Contains(data[:min(len(data), 8<<10)], []byte{0}) {
+		return nil, false
+	}
+	return data, true
+}
+
+func (k *checker) readFileBounded(name string, limit int64) ([]byte, error) {
+	fi, err := k.root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > limit {
+		return nil, fmt.Errorf("%s: not a regular file of at most %d bytes", name, limit)
+	}
+	f, err := k.openRegular(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fstat.Mode().IsRegular() || fstat.Size() > limit {
+		return nil, fmt.Errorf("%s: not a regular file of at most %d bytes", name, limit)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s: exceeds %d bytes", name, limit)
+	}
+	return data, nil
 }
 
 func hasSymbolExtractor(p string) bool {

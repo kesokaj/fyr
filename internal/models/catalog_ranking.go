@@ -229,12 +229,11 @@ func rankCandidates(candidates []CatalogEntry, role, tier string, pools []Pool) 
 }
 
 func betterScoredCandidate(role string, a CatalogEntry, sa ScoreBreakdown, b CatalogEntry, sb ScoreBreakdown) bool {
-	if math.Abs(sa.RankScore-sb.RankScore) > 1e-6 {
-		return sa.RankScore > sb.RankScore
+	if ra, rb := roundMicro(sa.RankScore), roundMicro(sb.RankScore); ra != rb {
+		return ra > rb
 	}
-	if a.Evidence.WorkMeanSeconds > 0 && b.Evidence.WorkMeanSeconds > 0 &&
-		math.Abs(a.Evidence.WorkMeanSeconds-b.Evidence.WorkMeanSeconds) > 1e-6 {
-		return a.Evidence.WorkMeanSeconds < b.Evidence.WorkMeanSeconds
+	if la, lb := latencySortKey(a.Evidence.WorkMeanSeconds), latencySortKey(b.Evidence.WorkMeanSeconds); la != lb {
+		return la < lb
 	}
 	if cmp := compareModelVersions(a.ID, b.ID); cmp != 0 {
 		return cmp > 0
@@ -242,17 +241,48 @@ func betterScoredCandidate(role string, a CatalogEntry, sa ScoreBreakdown, b Cat
 	return betterEffortTieBreak(role, entryEffort(a), entryEffort(b))
 }
 
+func roundMicro(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return math.Round(v*1e6) / 1e6
+}
+
+func latencySortKey(sec float64) float64 {
+	if sec <= 0 || math.IsNaN(sec) || math.IsInf(sec, 0) {
+		return math.Inf(1)
+	}
+	return roundMicro(sec)
+}
+
 func betterEffortTieBreak(role, effortA, effortB string) bool {
 	if preferNonXHighRole(role) {
-		ra, rb := canonicalEffortRank(effortA), canonicalEffortRank(effortB)
+		ra, rb := nonXHighEffortRank(effortA), nonXHighEffortRank(effortB)
 		return ra != rb && ra < rb
 	}
 	ra, rb := equalHighEffortRank(effortA), equalHighEffortRank(effortB)
 	return ra != rb && ra > rb
 }
 
+func nonXHighEffortRank(effort string) int {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low":
+		return 1
+	case "medium":
+		return 2
+	case "high":
+		return 3
+	case "xhigh":
+		return 5
+	case "max":
+		return 6
+	default:
+		return 4
+	}
+}
+
 func equalHighEffortRank(effort string) int {
-	switch effort {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
 	case "max", "xhigh", "high":
 		return 3
 	case "medium":

@@ -513,3 +513,104 @@ func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 		}
 	}
 }
+
+func assertStrictWeakOrder[T any](t *testing.T, label string, items []T, less func(a, b T) bool) {
+	t.Helper()
+	equiv := func(a, b T) bool { return !less(a, b) && !less(b, a) }
+	for i, a := range items {
+		if less(a, a) {
+			t.Errorf("%s: irreflexivity violated at idx=%d", label, i)
+		}
+		for j, b := range items {
+			if less(a, b) && less(b, a) {
+				t.Errorf("%s: asymmetry violated for (%d, %d)", label, i, j)
+			}
+			for k, c := range items {
+				if less(a, b) && less(b, c) && !less(a, c) {
+					t.Errorf("%s: transitivity violated for (%d < %d < %d)", label, i, j, k)
+				}
+				if equiv(a, b) && equiv(b, c) && !equiv(a, c) {
+					t.Errorf("%s: equivalence transitivity violated for (%d ~ %d ~ %d)", label, i, j, k)
+				}
+			}
+		}
+	}
+}
+
+func TestRankingStrictWeakOrderingAndEmptyEffortTieBreak(t *testing.T) {
+	t.Parallel()
+
+	// 1. betterBenchTarget: 3-element transitivity counterexample where old ra==rb role flip broke <.
+	// Pools give Gemini a 0.01 penalty so all three tie at RankScore=0.56 and version=[4].
+	pools := []Pool{{Name: "Gemini Models", Five: 45, Week: 80}}
+	benchItems := []CatalogEntry{
+		{ID: "other-4-a-medium", Family: "other", Tier: "flash", Effort: "medium", Status: "new"},
+		{ID: "gemini-4-b-high", Family: "gemini", Tier: "flash", Effort: "high", Status: "new"},
+		{ID: "claude-4-c-high", Family: "anthropic", Tier: "flash", Effort: "high", Status: "new"},
+		{ID: "gemini-4-d-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "new"},
+		{ID: "claude-4-e-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "other-4-f-bare", Family: "other", Tier: "flash", Effort: "", Status: "active"},
+	}
+	assertStrictWeakOrder(t, "betterBenchTarget", benchItems, func(a, b CatalogEntry) bool {
+		return betterBenchTarget(a, b, pools)
+	})
+	// Across all 6 permutations of the 3 counterexample entries, the lower-effort entry always ranks last.
+	for _, perm := range [][]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+		cat := Catalog{Pools: pools, Entries: []CatalogEntry{benchItems[perm[0]], benchItems[perm[1]], benchItems[perm[2]]}}
+		got, err := SelectBenchTargets(cat, "", 3)
+		if err != nil || len(got) != 3 || got[2].ID != "other-4-a-medium" {
+			t.Errorf("SelectBenchTargets perm=%v got=%v err=%v, want other-4-a-medium last", perm, got, err)
+		}
+	}
+
+	// 2. betterScoredCandidate: 3-cycle counterexample with measured vs unmeasured WorkMeanSeconds.
+	type candScore struct {
+		e CatalogEntry
+		s ScoreBreakdown
+	}
+	tie := ScoreBreakdown{RankScore: 0.80}
+	cycleItems := []candScore{
+		{CatalogEntry{ID: "gemini-5-slow-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: ModelEvidence{WorkMeanSeconds: 20}}, tie},
+		{CatalogEntry{ID: "gemini-4-fast-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: ModelEvidence{WorkMeanSeconds: 10}}, tie},
+		{CatalogEntry{ID: "gemini-4.5-unmeasured-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: ModelEvidence{WorkMeanSeconds: 0}}, tie},
+		{CatalogEntry{ID: "gemini-4-near-a", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"}, ScoreBreakdown{RankScore: 0.8000000}},
+		{CatalogEntry{ID: "gemini-4-near-b", Family: "gemini", Tier: "pro", Effort: "medium", Status: "active"}, ScoreBreakdown{RankScore: 0.8000006}},
+		{CatalogEntry{ID: "gemini-4-near-c", Family: "gemini", Tier: "pro", Effort: "low", Status: "active"}, ScoreBreakdown{RankScore: 0.8000012}},
+	}
+	for _, role := range []string{"", "builder", "judge", "verifier", "mechanical"} {
+		assertStrictWeakOrder(t, "betterScoredCandidate/"+role, cycleItems, func(a, b candScore) bool {
+			return betterScoredCandidate(role, a.e, a.s, b.e, b.s)
+		})
+	}
+	// Measured latency must consistently rank ahead of unmeasured on an exact score tie.
+	if !betterScoredCandidate("builder", cycleItems[1].e, tie, cycleItems[0].e, tie) ||
+		!betterScoredCandidate("builder", cycleItems[0].e, tie, cycleItems[2].e, tie) ||
+		!betterScoredCandidate("builder", cycleItems[1].e, tie, cycleItems[2].e, tie) {
+		t.Errorf("expected fast measured (10s) < slow measured (20s) < unmeasured (0s) on exact score tie")
+	}
+
+	// 3. betterEffortTieBreak: empty/unknown effort ranks AFTER low/medium/high for verifier/mechanical.
+	efforts := []string{"low", "medium", "high", "", "unknown", "xhigh", "max"}
+	for _, role := range []string{"verifier", "mechanical", "builder", ""} {
+		assertStrictWeakOrder(t, "betterEffortTieBreak/"+role, efforts, func(a, b string) bool {
+			return betterEffortTieBreak(role, a, b)
+		})
+	}
+	for _, role := range []string{"verifier", "mechanical"} {
+		for _, known := range []string{"low", "medium", "high"} {
+			for _, emptyOrUnknown := range []string{"", "unknown"} {
+				if !betterEffortTieBreak(role, known, emptyOrUnknown) {
+					t.Errorf("role=%s: known non-xhigh effort %q must beat %q", role, known, emptyOrUnknown)
+				}
+				if betterEffortTieBreak(role, emptyOrUnknown, known) {
+					t.Errorf("role=%s: %q unexpectedly beat known non-xhigh effort %q", role, emptyOrUnknown, known)
+				}
+			}
+		}
+		for _, heavy := range []string{"xhigh", "max"} {
+			if !betterEffortTieBreak(role, "", heavy) || betterEffortTieBreak(role, heavy, "") {
+				t.Errorf("role=%s: empty effort must beat heavy effort %q", role, heavy)
+			}
+		}
+	}
+}

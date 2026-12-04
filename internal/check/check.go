@@ -70,17 +70,19 @@ var vendoredRow = regexp.MustCompile(`^\| ([a-z0-9/-]+) \|`)
 
 // checker is one run's view of the checkout.
 type checker struct {
-	top       string
-	root      *os.Root
-	tracked   []string
-	topDirs   map[string]bool
-	topFiles  map[string]bool
-	lines     map[string]int
-	links     map[string]bool
-	headings  map[string][]string        // ATX headings per .md path, read once
-	tests     map[string]bool            // Go tests declared in tracked *_test.go, read once
-	fileTests map[string]map[string]bool // Go tests per tracked *_test.go path, read once
-	skipped   []string                   // tracked docs and tests readFile refused, for one note (IN53)
+	top            string
+	root           *os.Root
+	tracked        []string
+	topDirs        map[string]bool
+	topFiles       map[string]bool
+	lines          map[string]int
+	links          map[string]bool
+	headings       map[string][]string        // ATX headings per .md path, read once
+	tests          map[string]bool            // Go tests declared in tracked *_test.go, read once
+	fileTests      map[string]map[string]bool // Go tests per tracked *_test.go path, read once
+	symbols        map[string]cachedSymbols   // extracted symbols per repo-relative path, read once
+	extractSymbols symbolExtractFunc          // optional test seam; nil uses symgraph.ExtractSymbolsAndRefs
+	skipped        []string                   // tracked docs and tests readFile refused, for one note (IN53)
 }
 
 // Run checks the checkout that holds dir against v. It writes nothing.

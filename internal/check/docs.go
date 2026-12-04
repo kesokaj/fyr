@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 var (
@@ -192,14 +194,7 @@ func (k *checker) checkPath(c candidate) (Finding, bool) {
 	name := filepath.FromSlash(c.p)
 	fi, err := k.root.Stat(name)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) && c.p == ".agents/trail.jsonl" && !c.hasLine {
-			return Finding{}, false
-		}
-		why := "does not exist"
-		if !errors.Is(err, fs.ErrNotExist) {
-			why = "does not resolve inside this checkout"
-		}
-		return Finding{c.where, c.line, "path", fmt.Sprintf("`%s`: %s %s", c.token, c.p, why)}, true
+		return missingPathFinding(c, err)
 	}
 	if !c.hasLine {
 		return Finding{}, false
@@ -207,18 +202,36 @@ func (k *checker) checkPath(c candidate) (Finding, bool) {
 	if fi.IsDir() {
 		return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: %s is a directory", c.token, c.p)}, true
 	}
-	n, ok := k.lineCount(name)
+	n, data, ok := k.lineCountData(name)
 	if !ok {
 		return Finding{}, false
 	}
+	if f, bad := checkLineBounds(c, n); bad {
+		return f, true
+	}
+	if c.sym != "" && fi.Size() <= symgraph.MaxFileBytes {
+		return k.checkSymbolCitation(c, data)
+	}
+	return Finding{}, false
+}
+
+func missingPathFinding(c candidate, err error) (Finding, bool) {
+	if errors.Is(err, fs.ErrNotExist) && c.p == ".agents/trail.jsonl" && !c.hasLine {
+		return Finding{}, false
+	}
+	why := "does not exist"
+	if !errors.Is(err, fs.ErrNotExist) {
+		why = "does not resolve inside this checkout"
+	}
+	return Finding{c.where, c.line, "path", fmt.Sprintf("`%s`: %s %s", c.token, c.p, why)}, true
+}
+
+func checkLineBounds(c candidate, n int) (Finding, bool) {
 	if c.n < 1 || c.m < 0 || (c.m > 0 && c.m < c.n) {
 		return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: invalid line range", c.token)}, true
 	}
 	if c.n > n || c.m > n {
 		return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: %s has %d lines", c.token, c.p, n)}, true
-	}
-	if c.sym != "" {
-		return k.checkSymbolCitation(c)
 	}
 	return Finding{}, false
 }
@@ -227,18 +240,30 @@ func (k *checker) checkPath(c candidate) (Finding, bool) {
 // (a NUL in the first 8 KiB) or one readFile refuses: a symlink, a FIFO or
 // anything else not a regular file of at most maxLineRead bytes.
 func (k *checker) lineCount(name string) (int, bool) {
+	n, _, ok := k.lineCountData(name)
+	return n, ok
+}
+
+// lineCountData counts lines like lineCount and returns raw bytes only on the
+// initial uncached read when len(data) <= symgraph.MaxFileBytes so the first
+// symbol citation avoids a duplicate read without retaining file bytes.
+func (k *checker) lineCountData(name string) (int, []byte, bool) {
 	if n, ok := k.lines[name]; ok {
-		return n, n >= 0
+		return n, nil, n >= 0
 	}
 	n := -1
+	var raw []byte
 	if data, err := k.readFile(name); err == nil && !bytes.Contains(data[:min(len(data), 8<<10)], []byte{0}) {
 		n = bytes.Count(data, []byte("\n"))
 		if len(data) > 0 && data[len(data)-1] != '\n' {
 			n++
 		}
+		if int64(len(data)) <= symgraph.MaxFileBytes {
+			raw = data
+		}
 	}
 	k.lines[name] = n
-	return n, n >= 0
+	return n, raw, n >= 0
 }
 
 // ignored is the subset of ps git ignores, asked over stdin so no path

@@ -116,11 +116,7 @@ func betterBenchTarget(a, b CatalogEntry, pools []Pool) bool {
 	}
 	ra, ta := defaultEntryRoleTier(a)
 	rb, tb := defaultEntryRoleTier(b)
-	role := ""
-	if ra == rb {
-		role = ra
-	}
-	return betterScoredCandidate(role, a, ScoreCandidate(a, ra, ta, 0, pools), b, ScoreCandidate(b, rb, tb, 0, pools))
+	return betterScoredCandidate("", a, ScoreCandidate(a, ra, ta, 0, pools), b, ScoreCandidate(b, rb, tb, 0, pools))
 }
 
 func RunBench(ctx context.Context, home, agyPath string, targets []CatalogEntry, record func(BenchTrialRecord) error) (BenchReport, error) {
