@@ -3462,3 +3462,154 @@ with tempfile.TemporaryDirectory() as td:
 		}
 	})
 }
+
+func writeFakePreflightMetricsFyr(t *testing.T, binDir, pyBin, rowPath string, withJudge bool) {
+	t.Helper()
+	judgeBranch := `exit 99`
+	if withJudge {
+		judgeBranch = `printf '{"model":"claude-opus-5-5-high","family":"anthropic","reason":"ok"}\n'; exit 0`
+	}
+	script := `if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","family":"gemini","reason":"non-xhigh"}\n'; exit 0; fi
+if [ "$1" = "models" ] && [ "$3" = "judge" ]; then ` + judgeBranch + `; fi
+if [ "$1" = "metrics" ] && [ "$2" = "record-run" ] && [ "$3" = "--json-in" ]; then "` + pyBin + `" -B -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write(sys.stdin.read())' "` + rowPath + `"; exit 0; fi
+echo "unexpected fyr call: $*" >&2; exit 99`
+	writeFakeBin(t, binDir, "fyr", script)
+}
+
+func assertPreflightRoute(t *testing.T, out map[string]any, key string, enabled bool, model, source, reason string) {
+	t.Helper()
+	rt, _ := out[key].(map[string]any)
+	if rt["enabled"] != enabled || (model != "" && rt["model"] != model) || (model == "" && rt["model"] != nil) || (source != "" && rt["source"] != source) || (reason != "" && rt["reason"] != reason) {
+		t.Fatalf("%s = %+v, want enabled=%v model=%q source=%q reason=%q", key, rt, enabled, model, source, reason)
+	}
+}
+
+func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
+	writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr call: $*" >&2; exit 99`)
+	writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
+
+	res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
+		workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
+		extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
+	})
+	if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
+		t.Fatalf("eval override run_verifier=false want SHIP + 0 native calls, got %v / %+v", res.Output["gate_verdict"], res.Calls)
+	}
+	assertPreflightRoute(t, res.Output, "model_routing", true, "gemini-4-neon-high", "env-FYR_EVAL_MODEL", "")
+	assertPreflightRoute(t, res.Output, "verifier_routing", false, "", "disabled", "run_verifier=false")
+	gotModels := readStageModels(t, agyLog)
+	if gotModels["reviewer"] != "gemini-4-neon-high" || gotModels["verifier"] != "" {
+		t.Fatalf("unexpected headless stage models: %+v", gotModels)
+	}
+
+	// When reviewer blocks under FYR_EVAL_MODEL with run_verifier=true, verifier never runs and stays skipped.
+	blockBin := t.TempDir()
+	writeFakeBin(t, blockBin, "fyr", `exit 99`)
+	writeFakeBin(t, blockBin, "agy", `printf '{"conversation_id":"c-rev","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"REQUEST_CHANGES","blocking":true,"artifact_path":".agents/scratch/agents/reviewer-2026-12-03-preflight-v9.9.0.md","not_examined":"none","summary":"blocked"}}\n'`)
+	blocked := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+		workDir: t.TempDir(), pathPrefix: blockBin, homeDir: t.TempDir(),
+		extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
+	})
+	if blocked.Output["gate_verdict"] != "NO-SHIP" {
+		t.Fatalf("blocked reviewer want NO-SHIP, got %v", blocked.Output["gate_verdict"])
+	}
+	assertPreflightRoute(t, blocked.Output, "verifier_routing", false, "", "skipped", "verifier not run")
+}
+
+type preflightMetricsRouteCase struct {
+	name, evalModel, wantJudge, wantModelSrc, wantVerSrc string
+	rev, crossFam, withJudge, wantModelEn, wantVerEn     bool
+	mocks                                                map[string]map[string]any
+}
+
+func runPreflightMetricsRouteCase(t *testing.T, pyBin string, tc preflightMetricsRouteCase) {
+	t.Helper()
+	binDir, rowPath := t.TempDir(), filepath.Join(t.TempDir(), "run-row.json")
+	writeFakePreflightMetricsFyr(t, binDir, pyBin, rowPath, tc.withJudge)
+	writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, "", ""))
+	opts := workflowExecOpts{workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(), mocks: tc.mocks}
+	if tc.evalModel != "" {
+		opts.extraEnv = map[string]string{"FYR_EVAL_MODEL": tc.evalModel}
+	}
+	res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(tc.rev, false, true, map[string]any{
+		"cross_family": tc.crossFam, "exec_cli": true,
+	}), opts)
+	if res.Output["gate_verdict"] != "SHIP" {
+		t.Fatalf("gate_verdict=%v, want SHIP (logs=%v)", res.Output["gate_verdict"], res.Logs)
+	}
+	wantModel, wantVerModel := "", ""
+	if tc.wantModelEn {
+		wantModel = tc.wantJudge
+	}
+	if tc.wantVerEn {
+		wantVerModel = "gemini-4-neon-high"
+	}
+	assertPreflightRoute(t, res.Output, "model_routing", tc.wantModelEn, wantModel, tc.wantModelSrc, "")
+	assertPreflightRoute(t, res.Output, "verifier_routing", tc.wantVerEn, wantVerModel, tc.wantVerSrc, "")
+	row := readProbeJSON(t, rowPath)
+	if row["kind"] != "preflight_gate" || row["verdict"] != "SHIP" || fmt.Sprint(row["judge_model"]) != tc.wantJudge {
+		t.Fatalf("recorded run row = %+v, want kind=preflight_gate verdict=SHIP judge_model=%q", row, tc.wantJudge)
+	}
+}
+
+func TestWorkflowPreflightVerifierOnlyRecordsJudgeModel(t *testing.T) {
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	verMocks := map[string]map[string]any{"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false}}
+	cases := []preflightMetricsRouteCase{
+		{name: "verifier-only headless records verifier judge_model", crossFam: true, wantJudge: "gemini-4-neon-high", wantModelSrc: "disabled", wantVerEn: true, wantVerSrc: "fyr-models-pick-verifier"},
+		{name: "verifier-only FYR_EVAL_MODEL records eval judge_model", crossFam: true, evalModel: "gemini-4-neon-high", wantJudge: "gemini-4-neon-high", wantModelSrc: "disabled", wantVerEn: true, wantVerSrc: "env-FYR_EVAL_MODEL"},
+		{name: "verifier-only native fallback leaves judge_model empty", crossFam: false, wantJudge: "", mocks: verMocks, wantModelSrc: "disabled", wantVerEn: false, wantVerSrc: "disabled"},
+		{name: "reviewer and verifier headless keeps primary judge_model", rev: true, crossFam: true, withJudge: true, wantJudge: "claude-opus-5-5-high", wantModelEn: true, wantModelSrc: "fyr-models-pick", wantVerEn: true, wantVerSrc: "fyr-models-pick-verifier"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) { runPreflightMetricsRouteCase(t, pyBin, tc) })
+	}
+}
+
+func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
+	read := func(rel string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.FromSlash(rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		return string(b)
+	}
+	gates := read("skills/fyr-preflight/references/verification-and-gates.md")
+	for _, want := range []string{"O_NOFOLLOW | O_EXCL", "[ ! -L .agents/scratch/preflight.lock ]", "set -C"} {
+		if !strings.Contains(gates, want) {
+			t.Errorf("verification-and-gates.md missing %q", want)
+		}
+	}
+	if strings.Contains(gates, "$(") {
+		t.Errorf("verification-and-gates.md must not contain $() command substitution")
+	}
+
+	preflight := read("skills/fyr-preflight/SKILL.md")
+	var noShipLine string
+	for _, ln := range strings.Split(preflight, "\n") {
+		if strings.Contains(ln, "**NO-SHIP:**") {
+			noShipLine = ln
+			break
+		}
+	}
+	if !strings.Contains(noShipLine, "fyr auto resume") {
+		t.Errorf("skills/fyr-preflight/SKILL.md NO-SHIP line missing fyr auto resume: %q", noShipLine)
+	}
+
+	retro := read("skills/fyr-retro/references/record-and-apply.md")
+	if strings.Contains(retro, "printf '%s\\n' '{") {
+		t.Errorf("record-and-apply.md still uses single-quoted printf JSON interpolation")
+	}
+	if !strings.Contains(retro, "fyr auto sim record --json-in < .agents/scratch/sim-record.json") {
+		t.Errorf("record-and-apply.md missing scratch JSON file redirection for fyr auto sim record --json-in")
+	}
+}

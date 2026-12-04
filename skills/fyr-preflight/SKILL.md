@@ -74,7 +74,7 @@ Blocking conditions (never restate failure as success): any unmet Step 2 verific
 
 ## Step 6: Ship or stop
 
-- **NO-SHIP:** Remove `.agents/scratch/preflight.lock`, stop, report blocking findings, gate report ID, and any Step 1 pre-gate commit SHA. Never override (`references/ship-procedure.md`).
+- **NO-SHIP:** Remove `.agents/scratch/preflight.lock` (and run `fyr auto resume` if paused), stop, report blocking findings, gate report ID, and any Step 1 pre-gate commit SHA. Never override (`references/ship-procedure.md`).
 - **SHIP:** Resolve or explicitly accept non-blocking findings (`left: operator` -> `TODO.md` `Backlog` + handoff `Next Steps`), run the bridge check (`references/ship-procedure.md`), then execute one clean release commit:
   1. Write the release entry (`date +%F-%H%M`), scratch release notes (`New features`, `Improvements and optimisation`, `Fixes`, `Other updates`, install/update), and `[release]` `LOG.md` prepend (plus `[operator]` host rows in `TODO.md` `Backlog` only when a deploy guide explicitly asks to track them — never for operator-managed personal/remote workstations); print notes in chat and proceed.
   2. Bump the version only where the repo already tracks one.

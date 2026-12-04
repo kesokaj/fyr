@@ -855,18 +855,16 @@ eval_route, eval_err = _resolve_eval_override_route(args, _CONVERSATION_ID)
 if eval_err:
     log(f"[preflight] ignoring {eval_err}; falling back to standard routing")
 if eval_route is not None:
-    route = eval_route
-    verifier_route = eval_route
+    route = eval_route if (run_reviewer or run_security) else _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
+elif run_reviewer or run_security:
+    route = _wf.resolve_cross_family_route(args, conversation_id=_CONVERSATION_ID)
 else:
-    if run_reviewer or run_security:
-        route = _wf.resolve_cross_family_route(args, conversation_id=_CONVERSATION_ID)
-    else:
-        route = _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
-    verifier_route = _wf.make_route(
-        False,
-        source="disabled" if not run_verifier else "skipped",
-        reason="run_verifier=false" if not run_verifier else "verifier not run",
-    )
+    route = _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
+verifier_route = _wf.make_route(
+    False,
+    source="disabled" if not run_verifier else "skipped",
+    reason="run_verifier=false" if not run_verifier else "verifier not run",
+)
 
 changed_files, unsafe_changed_paths = _scan_changed_files_in_range(base_ref, head_ref) if base_ref else ([], [])
 shards = _build_file_shards(changed_files) if (changed_files and not unsafe_changed_paths) else []
@@ -933,8 +931,7 @@ try:
         stages = await parallel(parallel_specs, _run_stage)
 
     if not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
-        if eval_route is None:
-            verifier_route = _resolve_verifier_route(args, _CONVERSATION_ID)
+        verifier_route = eval_route if eval_route is not None else _resolve_verifier_route(args, _CONVERSATION_ID)
         log(_verifier_routing_log_line(verifier_route))
         phase("Live e2e verification")
         stages.append(await _run_stage(_verifier_spec(scope_text, version, date, verify_tiers), verifier_route))
@@ -949,9 +946,10 @@ try:
         units_n = max(units_n, 1)
         failed_n = max(failed_n, 1)
     overall_status = "PASS" if gate_verdict == "SHIP" else "FAIL"
+    metrics_route = verifier_route if (not route.get("enabled") and run_verifier and verifier_route.get("enabled")) else route
     run_row = _wf.make_run_row(
         f"preflight-gate-{version[:48]}-{time.time_ns()}", "preflight_gate",
-        overall_status, units_n, failed_n, run_start, args, route, gate_verdict,
+        overall_status, units_n, failed_n, run_start, args, metrics_route, gate_verdict,
     )
     await _wf.record_orchestration_run(args, run_row, conversation_id=_CONVERSATION_ID)
 finally:
