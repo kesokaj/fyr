@@ -281,10 +281,10 @@ func loadSessionMetaCtx(ctx context.Context, db *sql.DB, convID string) (session
 	return row, nil
 }
 
-func applyTranscriptScanCtx(ctx context.Context, db *sql.DB, nowUnix int64, convID, rawPrompt string, scan TranscriptScan, st sessionMetaRow) (readledger.SessionState, error) {
+func applyTranscriptScanCtx(ctx context.Context, db *sql.DB, nowUnix int64, convID, rawPrompt string, scan TranscriptScan, orig, st sessionMetaRow) (readledger.SessionState, error) {
 	convID = readledger.NormalizeConvID(convID)
 	next, compacted := computeTranscriptTransition(nowUnix, rawPrompt, scan, st)
-	if db != nil && (ctx == nil || ctx.Err() == nil) {
+	if (!orig.exists || next != orig) && db != nil && (ctx == nil || ctx.Err() == nil) {
 		if err := persistTranscriptMetaCtx(ctx, db, convID, next); err != nil {
 			return readledger.SessionState{}, err
 		}
@@ -450,7 +450,7 @@ func SyncTranscriptCompactionCtx(ctx context.Context, d Deps, home string, st *S
 	if !scan.Ok {
 		return
 	}
-	_, _ = applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), convID, "", scan, stRow)
+	_, _ = applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), convID, "", scan, stRow, stRow)
 }
 
 func isTranscriptUnderBrainDirForHome(home, tp string) bool {

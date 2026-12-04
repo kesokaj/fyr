@@ -47,7 +47,7 @@ func CheckTurnOrMidTurnWithStore(ctx context.Context, d Deps, st *Store, in Hook
 func initSessionMetaTurn(ctx context.Context, d Deps, st *Store, conversationID string, in HookInput, promptSum, rawPrompt string) (readledger.SessionState, bool, error) {
 	scan := ScanTranscriptState(in.TranscriptPath, 0)
 	stRow := sessionMetaRow{turnCount: 1, lastInvocationNum: in.InvocationNum, plannedCompactGen: -1}
-	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, stRow)
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, sessionMetaRow{}, stRow)
 	if err != nil {
 		return readledger.SessionState{}, false, err
 	}
@@ -88,13 +88,17 @@ func advanceOrSkipTurn(ctx context.Context, d Deps, st *Store, conversationID st
 	wakeupContinuation := scan.Ok && scan.UserInputEvents == 0 && promptSum != "" && prevSum == promptSum
 	midTurn := isMidTurnContinuation(in) || wakeupContinuation || (!hasNewTurnCue(in) && in.InvocationNum > 0 && in.InvocationNum > stRow.lastInvocationNum)
 	midTurnLoop := promptSum != "" && prevSum == promptSum && midTurn
-	stRow.lastInvocationNum = in.InvocationNum
+	origRow := stRow
 	if midTurnLoop {
 		stRow.turnCount = max(1, stRow.turnCount)
+		if stRow.lastInvocationNum <= 0 && in.InvocationNum > 0 {
+			stRow.lastInvocationNum = in.InvocationNum
+		}
 	} else {
+		stRow.lastInvocationNum = in.InvocationNum
 		stRow.turnCount = max(0, stRow.turnCount) + 1
 	}
-	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, stRow)
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), conversationID, rawPrompt, scan, origRow, stRow)
 	if err != nil {
 		return readledger.SessionState{}, false, err
 	}
@@ -167,6 +171,7 @@ func stampPreInvocationFallbackCtx(ctx context.Context, d Deps, st *Store, convI
 	if err != nil {
 		return 1
 	}
+	origRow := stRow
 	fromOffset := int64(0)
 	if stRow.exists {
 		fromOffset = int64(stRow.lastTranscriptBytes)
@@ -174,7 +179,7 @@ func stampPreInvocationFallbackCtx(ctx context.Context, d Deps, st *Store, convI
 	scan := ScanTranscriptState(in.TranscriptPath, fromOffset)
 	stRow.turnCount = max(1, stRow.turnCount)
 	stRow.lastInvocationNum = in.InvocationNum
-	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), convID, rawPrompt, scan, stRow)
+	state, err := applyTranscriptScanCtx(ctx, st.SQLDB, d.now().Unix(), convID, rawPrompt, scan, origRow, stRow)
 	if err != nil {
 		return 1
 	}

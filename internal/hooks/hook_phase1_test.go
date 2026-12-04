@@ -468,3 +468,113 @@ func TestCompassGenerationBucketAndReadOnlySuppression(t *testing.T) {
 		t.Fatalf("compassCheckIntentDrift = %q, want [INTENT_DRIFT]", driftMsg)
 	}
 }
+
+func TestMidTurnSkipAvoidsRedundantSessionMetaWrite(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st, _ := openPhase1TestStore(t, t.TempDir())
+	if _, err := st.SQLDB.Exec(`
+CREATE TABLE session_meta_updates(n INT);
+INSERT INTO session_meta_updates(n) VALUES (0);
+CREATE TRIGGER count_session_meta_updates AFTER UPDATE ON session_meta
+BEGIN UPDATE session_meta_updates SET n = n + 1; END;
+`); err != nil {
+		t.Fatalf("install update trigger: %v", err)
+	}
+	updateCount := func() int {
+		t.Helper()
+		var n int
+		if err := st.SQLDB.QueryRow(`SELECT n FROM session_meta_updates`).Scan(&n); err != nil {
+			t.Fatalf("read update count: %v", err)
+		}
+		return n
+	}
+	lastInvNum := func(convID string) int {
+		t.Helper()
+		var v int
+		if err := st.SQLDB.QueryRow(`SELECT last_invocation_num FROM session_meta WHERE conversation_id = ?`, convID).Scan(&v); err != nil {
+			t.Fatalf("read last_invocation_num(%s): %v", convID, err)
+		}
+		return v
+	}
+	d := Deps{Now: func() time.Time { return time.Unix(1700000200, 0) }}
+	check := func(name string, in HookInput, prompt string, wantSkip bool, wantTurn, wantDelta int) readledger.SessionState {
+		t.Helper()
+		before := updateCount()
+		state, skip, err := CheckTurnOrMidTurnWithStore(ctx, d, st, in, prompt)
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", name, err)
+		}
+		if skip != wantSkip || state.TurnCount != wantTurn {
+			t.Fatalf("%s: got (skip=%v turn=%d), want (skip=%v turn=%d)", name, skip, state.TurnCount, wantSkip, wantTurn)
+		}
+		if got := updateCount() - before; got != wantDelta {
+			t.Fatalf("%s: session_meta UPDATE delta=%d, want %d", name, got, wantDelta)
+		}
+		return state
+	}
+
+	// a) 1-indexed Turn 1 -> mid-turn inv=2,3,4 (with & without ContinuationActive): 0 UPDATEs.
+	const p1 = "Run the build"
+	check("a-turn1", HookInput{ConversationID: "conv-a", InvocationNum: 1}, p1, false, 1, 0)
+	check("a-inv2-cont", HookInput{ConversationID: "conv-a", InvocationNum: 2, ContinuationActive: true}, p1, true, 1, 0)
+	check("a-inv3-nocont", HookInput{ConversationID: "conv-a", InvocationNum: 3}, p1, true, 1, 0)
+	check("a-inv4-nocont", HookInput{ConversationID: "conv-a", InvocationNum: 4}, p1, true, 1, 0)
+
+	// b) 0-indexed Turn 1 -> inv=1 updates once (0->1), then inv=2,3 cause 0 UPDATEs.
+	check("b-turn1-inv0", HookInput{ConversationID: "conv-b", InvocationNum: 0}, p1, false, 1, 0)
+	check("b-inv1", HookInput{ConversationID: "conv-b", InvocationNum: 1, ContinuationActive: true}, p1, true, 1, 1)
+	if got := lastInvNum("conv-b"); got != 1 {
+		t.Fatalf("b-inv1: last_invocation_num=%d, want 1", got)
+	}
+	check("b-inv2", HookInput{ConversationID: "conv-b", InvocationNum: 2}, p1, true, 1, 0)
+	check("b-inv3", HookInput{ConversationID: "conv-b", InvocationNum: 3, ContinuationActive: true}, p1, true, 1, 0)
+
+	// c) Real transcript: unchanged causes 0 UPDATEs; appended PLANNER_RESPONSE causes 1 UPDATE.
+	tr := filepath.Join(t.TempDir(), "transcript.jsonl")
+	line1 := `{"type":"USER_INPUT","text":"Run the build"}` + "\n"
+	if err := os.WriteFile(tr, []byte(line1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check("c-turn1", HookInput{ConversationID: "conv-c", TranscriptPath: tr, InvocationNum: 1}, p1, false, 1, 0)
+	check("c-unchanged", HookInput{ConversationID: "conv-c", TranscriptPath: tr, InvocationNum: 2, ContinuationActive: true}, p1, true, 1, 0)
+	plannerBytes, err := json.Marshal(struct {
+		Type            string `json:"type"`
+		Model           string `json:"model"`
+		InputTokens     int    `json:"input_tokens"`
+		CacheReadTokens int    `json:"cache_read_tokens"`
+	}{
+		Type:            "PLANNER_RESPONSE",
+		Model:           "gemini-pro",
+		InputTokens:     1200,
+		CacheReadTokens: 300,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	line2 := string(plannerBytes) + "\n"
+	if err := os.WriteFile(tr, []byte(line1+line2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stC := check("c-appended", HookInput{ConversationID: "conv-c", TranscriptPath: tr, InvocationNum: 3, ContinuationActive: true}, p1, true, 1, 1)
+	wantBytes := len(line1) + len(line2)
+	if stC.LastActualTokens != 1500 || stC.LastTranscriptBytes != wantBytes {
+		t.Fatalf("c-appended: tokens=%d bytes=%d, want 1500/%d", stC.LastActualTokens, stC.LastTranscriptBytes, wantBytes)
+	}
+	rowC, err := loadSessionMetaCtx(ctx, st.SQLDB, "conv-c")
+	if err != nil || rowC.lastActualTokens != 1500 || rowC.lastTranscriptBytes != wantBytes {
+		t.Fatalf("c-appended persisted = %+v err=%v, want tokens=1500 bytes=%d", rowC, err, wantBytes)
+	}
+	check("c-after-append-unchanged", HookInput{ConversationID: "conv-c", TranscriptPath: tr, InvocationNum: 4}, p1, true, 1, 0)
+
+	// d) Turn 2 (new prompt, inv=5) updates once; subsequent inv=0 ContinuationActive causes 0 UPDATEs and preserves last_invocation_num=5.
+	const p2 = "Add regression test"
+	check("d-turn2", HookInput{ConversationID: "conv-a", InvocationNum: 5}, p2, false, 2, 1)
+	if got := lastInvNum("conv-a"); got != 5 {
+		t.Fatalf("d-turn2: last_invocation_num=%d, want 5", got)
+	}
+	check("d-turn2-inv0-cont", HookInput{ConversationID: "conv-a", InvocationNum: 0, ContinuationActive: true}, p2, true, 2, 0)
+	if got := lastInvNum("conv-a"); got != 5 {
+		t.Fatalf("d-turn2-inv0-cont: last_invocation_num=%d, want 5", got)
+	}
+}
