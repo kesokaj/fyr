@@ -378,7 +378,7 @@ func TestVetPromptFencesRecordsAndRunsUnderLatencyBudget(t *testing.T) {
 		}
 	}
 
-	// Verify `fyr search --vet` via Search() and `PreInvocation` hook complete cleanly.
+	// Verify `fyr vet` via Search() and `PreInvocation` hook complete cleanly.
 	dir := setupHookRepo(t)
 	home := t.TempDir()
 	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {

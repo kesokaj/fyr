@@ -496,7 +496,7 @@ func seedCohortFixtureT(t *testing.T, s *Store, root string, preTS, postTS int64
 			[]any{preTS + 10, preTS + 20, preTS + 30, postTS + 10, postTS + 20, postTS + 30, postTS + 40}},
 		{`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES
 			('PRE1', 'p1', 0, 'cat'), ('PRE1', 'p2', 0, 'cd'), ('PRE1', 'p2', 1, 'sed -n'), ('PRE1', 'p3', 0, 'cat'),
-			('POST1', 'q1', 0, 'fyr search --slice'), ('POST1', 'q3', 0, 'go test'), ('POST1', 'q3', 1, 'tail'), ('POST1', 'q4', 0, 'head -n')`, nil},
+			('POST1', 'q1', 0, 'fyr ast --slice'), ('POST1', 'q3', 0, 'go test'), ('POST1', 'q3', 1, 'tail'), ('POST1', 'q4', 0, 'head -n')`, nil},
 		{`INSERT INTO turn_vets(project_root, conversation_id, turn_num, intent, gate, score, duration_ms, timed_out, created_at) VALUES
 			(?, 'PRE1', 1, 'TASK', 'PROCEED', 80, 280, 1, ?), (?, 'POST1', 1, 'TASK', 'PROCEED', 95, 20, 0, ?), (?, 'POST1', 2, 'TASK', 'PROCEED', 90, 40, 0, ?)`,
 			[]any{root, preTS, root, postTS, root, postTS + 10}},
@@ -520,7 +520,7 @@ func TestShowAgentRolesAndTopBashVerbs(t *testing.T) {
 			('M1', 'm1', %d, 'tool', 'Bash', 0), ('M1', 'm2', %d, 'tool', 'Bash', 1),
 			('R1', 'r1', %d, 'tool', 'Bash', 0), ('R1', 'r2', %d, 'tool', 'Grep', 0)`, ts+10, ts+20, ts+110, ts+120),
 		`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES
-			('M1', 'm1', 0, 'git status'), ('M1', 'm2', 0, 'sed -i'), ('R1', 'r1', 0, 'fyr search --slice')`,
+			('M1', 'm1', 0, 'git status'), ('M1', 'm2', 0, 'sed -i'), ('R1', 'r1', 0, 'fyr ast --slice')`,
 		fmt.Sprintf(`INSERT INTO turn_vets(project_root, conversation_id, turn_num, intent, gate, score, duration_ms, timed_out, created_at) VALUES
 			('/p', 'M1', 1, 'TASK', 'PROCEED', 90, 260, 1, %d)`, ts),
 	} {

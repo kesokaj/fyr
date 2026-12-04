@@ -214,7 +214,10 @@ func TestSuiteHarness(t *testing.T) {
 		"dreamer": {"dreamer", true}, "builder": {"builder", true}, "sim-avoid-repeat": {"dreamer", true},
 		"fyr-audit": {"", true},
 	}
-	wantVer := map[string]int{"feature": 2, "reviewer-wide": 2, "reviewer-wide-bug": 2, "security": 2, "verifier": 2, "triage": 2, "feature-routing": 2}
+	wantVer := map[string]int{
+		"feature": 2, "reviewer-wide": 2, "reviewer-wide-bug": 2, "security": 2, "verifier": 2, "triage": 2,
+		"ast-slice-citations": 2, "feature-routing": 3, "sim-avoid-repeat": 2,
+	}
 	if len(rows) != len(want) {
 		t.Errorf("%d rows, want %d", len(rows), len(want))
 	}

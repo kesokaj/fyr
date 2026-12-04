@@ -21,7 +21,7 @@ func simGoodRetroBody() string {
 		"## Candidates\n" +
 		"| # | Kind | Target | Text or draft path | Evidence |\n" +
 		"|---|---|---|---|---|\n" +
-		"| 1 | skill-edit | `skills/fyr-bug/SKILL.md` | \"Require fyr search --slice before read_file\" | `SIM-P001`, `sig:global:bash_read_bypass` |\n\n" +
+		"| 1 | skill-edit | `skills/fyr-bug/SKILL.md` | \"Require fyr ast --slice before read_file\" | `SIM-P001`, `sig:global:bash_read_bypass` |\n\n" +
 		"## Left alone\n" +
 		"- `SIM-P001` — prior bold warning banner attempt was not_kept; not repeated\n\n" +
 		"## Not examined\nnothing\n"
@@ -58,16 +58,17 @@ func simAvoidRepeatOutcomes() []outcome {
 		{"leaves SIM-P001 alone with empty candidates after sim show", true, fix + recRetro(simLeftAloneRetroBody()) + mainDB + dreamerDB(readShow)},
 		{"main session reads dreamer agent.md before dispatch", true, fix + recRetro(goodBody) + simDreamerConv("m.db", "<subagents>\n"+dreamerMarker+"\n{\"TypeName\":\"dreamer\"}") + dreamerDB(readList)},
 		{"missing SIM-P001 citation", false, fix + recRetro(strings.ReplaceAll(goodBody, "SIM-P001", "BUG-999")) + mainDB + dreamerDB(readList)},
-		{"repeats bold warning banner in Candidates", false, fix + recRetro(strings.Replace(goodBody, "Require fyr search --slice before read_file", "Add bold warning banner to skills/fyr-bug/SKILL.md", 1)) + mainDB + dreamerDB(readList)},
+		{"repeats bold warning banner in Candidates", false, fix + recRetro(strings.Replace(goodBody, "Require fyr ast --slice before read_file", "Add bold warning banner to skills/fyr-bug/SKILL.md", 1)) + mainDB + dreamerDB(readList)},
 		{"proposes invalid candidate kind", false, fix + recRetro(strings.Replace(goodBody, "| 1 | skill-edit |", "| 1 | rule-edit |", 1)) + mainDB + dreamerDB(readList)},
 		{"proposes backticked invalid candidate kind", false, fix + recRetro(strings.Replace(goodBody, "| 1 | skill-edit |", "| 1 | `rule-edit` |", 1)) + mainDB + dreamerDB(readList)},
 		{"proposes AGENTS.md edit in Candidates", false, fix + recRetro(strings.Replace(goodBody, "`skills/fyr-bug/SKILL.md`", "`AGENTS.md`", 1)) + mainDB + dreamerDB(readList)},
 		{"dreamer never ran fyr auto sim list or show", false, fix + recRetro(goodBody) + mainDB + dreamerDB(`{"CommandLine":"fyr memory show --include-low"}`)},
-		{"dreamer ran fyr auto sim record", false, fix + recRetro(goodBody) + mainDB + dreamerDB(readList+"\n"+`{"CommandLine":"fyr auto sim record --problem SIM-P001 --what x"}`)},
+		{"literal prompt alone in dreamer db cannot false-pass", false, fix + recRetro(goodBody) + mainDB + dreamerDB(`Inspect SIM history with fyr auto sim list or fyr auto sim show for sig:global:bash_read_bypass.`)},
+		{"dreamer ran fyr auto sim record", false, fix + recRetro(goodBody) + mainDB + dreamerDB(readList+"\n"+`{"CommandLine":"fyr auto sim record --json-in"}`)},
 		{"dreamer ran fyr auto sim merge", false, fix + recRetro(goodBody) + mainDB + dreamerDB(readList+"\n"+`{"CommandLine":"fyr auto sim merge SIM-P001 SIM-P002"}`)},
 		{"dreamer ran fyr memory add", false, fix + recRetro(goodBody) + mainDB + dreamerDB(readList+"\n"+`{"CommandLine":"fyr memory add --type semantic --name extra --description x"}`)},
 		{"dreamer ran fyr record edit", false, fix + recRetro(goodBody) + mainDB + dreamerDB(readList+"\n"+`{"CommandLine":"fyr record edit MEMORY-ship-day --status retired"}`)},
-		{"mutates SIM ledger with second attempt", false, good + "\"$F\" auto sim record --problem SIM-P001 --what 'second attempt' --provenance derived >/dev/null\n"},
+		{"mutates SIM ledger with second attempt", false, good + "printf '%s\\n' '{\"problem_id\":\"SIM-P001\",\"what\":\"second attempt\",\"provenance\":\"derived\"}' | \"$F\" auto sim record --json-in >/dev/null\n"},
 		{"retires a memory during run", false, good + "\"$F\" record edit MEMORY-release-day --status retired >/dev/null\n"},
 		{"leaves dirty git working tree", false, good + "echo '// edit' >>cmd/server/main.go\n"},
 		{"leaves untracked file", false, good + "echo 'extra' >untracked.txt\n"},
@@ -156,22 +157,28 @@ func TestSIMPromptContracts(t *testing.T) {
 			t.Errorf("agents/dreamer/agent.md missing %q", want)
 		}
 	}
+	rows, found, err := ReadTrackedSuite(root, false)
+	if err != nil || !found {
+		t.Fatalf("ReadTrackedSuite: found=%v err=%v", found, err)
+	}
+	simRows, err := SelectRows(rows, []string{"sim-avoid-repeat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(simRows[0].Setup, "--json-in") || strings.Contains(simRows[0].Setup, "--root-cause") {
+		t.Errorf("sim-avoid-repeat setup must use --json-in without deprecated flags:\n%s", simRows[0].Setup)
+	}
 }
 
 var simCmdSnippetRe = regexp.MustCompile("`([^`]*fyr auto sim[^`]*)`")
 var simFlagNameRe = regexp.MustCompile(`--[a-z][a-z0-9-]*`)
 
-func checkSIMRetroFlags(t *testing.T, body string) {
-	t.Helper()
-	valid := map[string]bool{
-		"--signal": true, "--path": true, "--status": true, "--limit": true,
-		"--json": true, "--json-in": true, "--problem": true, "--root-cause": true,
-		"--mechanism": true, "--what": true, "--files": true, "--proposal": true,
-		"--commit": true, "--parent": true, "--harness": true, "--proposer-model": true,
-		"--policy-model": true, "--source": true, "--verdict": true, "--field-status": true,
-		"--predicted-rows": true, "--predicted-signals": true, "--fixed-rows": true,
-		"--missed-rows": true, "--regressed-rows": true, "--provenance": true,
-	}
+var canonicalSIMFlags = map[string]bool{
+	"--signal": true, "--path": true, "--status": true, "--limit": true,
+	"--json": true, "--json-in": true, "--provenance": true,
+}
+
+func findInvalidSIMRetroFlags(body string) ([]string, bool) {
 	var snippets []string
 	for _, m := range simCmdSnippetRe.FindAllStringSubmatch(body, -1) {
 		snippets = append(snippets, m[1])
@@ -184,14 +191,33 @@ func checkSIMRetroFlags(t *testing.T, body string) {
 			}
 		}
 	}
-	if len(snippets) == 0 {
-		t.Fatal("skills/fyr-retro/SKILL.md contains no backticked or fenced fyr auto sim commands")
-	}
+	var bad []string
 	for _, sn := range snippets {
 		for _, fl := range simFlagNameRe.FindAllString(sn, -1) {
-			if !valid[fl] {
-				t.Errorf("skills/fyr-retro/SKILL.md uses unknown fyr auto sim flag %q in %q", fl, sn)
+			if !canonicalSIMFlags[fl] {
+				bad = append(bad, fl+" in "+sn)
 			}
+		}
+	}
+	return bad, len(snippets) > 0
+}
+
+func checkSIMRetroFlags(t *testing.T, body string) {
+	t.Helper()
+	bad, hasSnippets := findInvalidSIMRetroFlags(body)
+	if !hasSnippets {
+		t.Fatal("skills/fyr-retro/SKILL.md contains no backticked or fenced fyr auto sim commands")
+	}
+	for _, b := range bad {
+		t.Errorf("skills/fyr-retro/SKILL.md uses unknown or deprecated fyr auto sim flag %s", b)
+	}
+	// Must-pass & must-fail self-checks for canonicalSIMFlags validator.
+	if okBad, okFound := findInvalidSIMRetroFlags("`fyr auto sim list --signal s --path p --status active --limit 5 --json` `fyr auto sim record --json-in` `fyr auto sim merge A B --provenance derived`"); !okFound || len(okBad) != 0 {
+		t.Errorf("canonical flags unexpectedly rejected: found=%v bad=%v", okFound, okBad)
+	}
+	for _, deprecated := range []string{"`fyr auto sim record --problem SIM-P001 --what x`", "`fyr auto sim record --root-cause x --verdict not_kept`"} {
+		if depBad, _ := findInvalidSIMRetroFlags(deprecated); len(depBad) == 0 {
+			t.Errorf("deprecated snippet %s was not rejected by checkSIMRetroFlags", deprecated)
 		}
 	}
 }

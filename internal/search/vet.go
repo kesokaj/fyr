@@ -109,7 +109,7 @@ func ReadVetHistoryForIngest(db *sql.DB) ([]VetHistoryIngestRow, error) {
 	return vet.ReadHistoryForIngest(db)
 }
 
-// FormatVetResult renders a structured VetResult for `fyr search --vet`.
+// FormatVetResult renders a structured VetResult for `fyr vet`.
 func FormatVetResult(res VetResult) string { return vet.FormatResult(res) }
 
 // BuildTurnEnvelope formats turn metadata, contract, advisory route, and

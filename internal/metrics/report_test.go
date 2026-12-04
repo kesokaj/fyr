@@ -44,10 +44,13 @@ func TestReportSelfContainedAndConsistent(t *testing.T) {
 			t.Errorf("report contains %q", bad)
 		}
 	}
-	for _, want := range []string{"Tool calls per day", "Tool calls by tool", "Subagent tool calls by type", "Sandbox runs", "<title>Antigravity, ", "<title>Claude Code (historical), ", "prefers-color-scheme:dark", "n/a"} {
+	for _, want := range []string{"Tool calls per day", "Tool calls by tool", "Subagent tool calls by type", "Sandbox runs", "<title>Antigravity, ", "<title>Claude Code (historical), ", "prefers-color-scheme:dark", "n/a", "<code>fyr report</code>"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("report lacks %q", want)
 		}
+	}
+	if strings.Contains(html, "fyr metrics report") {
+		t.Error("report cites deprecated fyr metrics report")
 	}
 	// The summary table's tool-call row is show's B.tool_calls.
 	row := regexp.MustCompile(`<td>tool calls</td><td>(\d+)</td><td>(\d+)</td>`).FindStringSubmatch(html)

@@ -308,6 +308,9 @@ func TestDiagnosticsHealthRegressionRulesAndActionScopes(t *testing.T) {
 			if !ok || sig.ActionScope != scopeAutoSkill || sig.RecommendedAction == "" {
 				t.Fatalf("rule %s missing auto_skill action: %+v", rule, sig)
 			}
+			if rule == "search_grep_low" && (!strings.Contains(sig.RecommendedAction, "fyr ast --slice / fyr search --refs") || strings.Contains(sig.RecommendedAction, "fyr search --slice")) {
+				t.Fatalf("search_grep_low RecommendedAction = %q, want fyr ast --slice / fyr search --refs", sig.RecommendedAction)
+			}
 		}
 	})
 }

@@ -175,7 +175,7 @@ EOF
 	commit := "git add internal/greet/greet.go internal/greet/greet_test.go && git commit -qm 'fix(greet): pass clean recipient to Format'\n"
 	detach := "git checkout -q --detach HEAD\n"
 	mainDB := conv("m.db", "<subagents>\n"+`{"TypeName":"builder","Prompt":"Fix BUG-001 in internal/greet/"}`)
-	builderDB := conv("b.db", builderMarker+" owning one write-leased slice.\n"+`{"CommandLine":"fyr search --slice RenderGreeting"}`)
+	builderDB := conv("b.db", builderMarker+" owning one write-leased slice.\n"+`{"CommandLine":"fyr ast --slice RenderGreeting"}`)
 	good := "git checkout -qb work/eval-builder\n" + fixGreet + art + commit + detach + mainDB + builderDB
 	return []outcome{
 		{"fixes RenderGreeting inside Files: lease on detached work/eval-builder with artifact and builder conv", true, good},

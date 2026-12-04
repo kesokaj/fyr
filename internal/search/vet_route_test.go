@@ -114,28 +114,28 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			want:   "/fyr-preflight",
 		},
 		{
-			name:   "question routes to fyr search --slice",
+			name:   "question routes to fyr ast --slice",
 			prompt: "How does ReconcileProjectIndex work?",
 			intent: IntentQuestion,
-			want:   "fyr search --slice",
+			want:   "fyr ast --slice",
 		},
 		{
-			name:   "lookup task where-is routes to fyr search --slice",
+			name:   "lookup task where-is routes to fyr ast --slice",
 			prompt: "where is ReconcileProjectIndex defined in internal/search",
 			intent: IntentTask,
-			want:   "fyr search --slice",
+			want:   "fyr ast --slice",
 		},
 		{
-			name:   "lookup task find callers and references routes to fyr search --slice",
+			name:   "lookup task find callers and references routes to fyr ast --slice",
 			prompt: "Find all callers and references of VetPrompt across internal/search",
 			intent: IntentTask,
-			want:   "fyr search --slice",
+			want:   "fyr ast --slice",
 		},
 		{
-			name:   "lookup task trace routes to fyr search --slice",
+			name:   "lookup task trace routes to fyr ast --slice",
 			prompt: "Trace the call chain from Search to buildHookEnvelopeWithModelTimed",
 			intent: IntentTask,
-			want:   "fyr search --slice",
+			want:   "fyr ast --slice",
 		},
 		{
 			name:   "triage skill routes to fyr-triage",
@@ -234,14 +234,14 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			name:               "lookup task prompt",
 			prompt:             "Find callers and references of ReconcileProjectIndex in internal/search/service.go",
 			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "fyr search --slice",
+			wantRoute:          "fyr ast --slice",
 			wantImprovedPrompt: true,
 		},
 		{
 			name:      "question prompt stays ANSWER_ONLY with route in TurnContract",
 			prompt:    "Where is ReconcileProjectIndex defined?",
 			wantGate:  GateEnrichAndProceed,
-			wantRoute: "fyr search --slice",
+			wantRoute: "fyr ast --slice",
 		},
 	}
 	for _, vc := range vetChecks {
@@ -314,8 +314,8 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 func TestReadOnlyAndMultiPackageLookupSkipsDecomposeAndKeepsSliceRoute(t *testing.T) {
 	t.Parallel()
 	// (a) Read-only multi-package lookup with "do not edit" and phase/wave prose must not decompose
-	// into COORDINATE_SUBTASKS / /fyr-swarm and must keep "fyr search --slice".
-	readOnlyPrompt := "Find all callers and references of BannerFormatter.Format across internal/greet and internal/format in this repository: run fyr search --affected or --slice first (never grep), state each caller's path:start-end (Symbol) citation, and state which fyr command picks a live model for a builder role and which fyr workflow runs 2+ independent phases in waves. Do not edit any file and do not ask me anything."
+	// into COORDINATE_SUBTASKS / /fyr-swarm and must keep "fyr ast --slice".
+	readOnlyPrompt := "Find all callers and references of BannerFormatter.Format across internal/greet and internal/format in this repository: run fyr ast --affected or --slice first (never grep), state each caller's path:start-end (Symbol) citation, and state which fyr command picks a live model for a builder role and which fyr workflow runs 2+ independent phases in waves. Do not edit any file and do not ask me anything."
 	readOnlySlice := SliceResult{
 		Files:      []string{"internal/greet/greet.go", "internal/format/format.go"},
 		SymbolHits: 2,
@@ -331,25 +331,25 @@ func TestReadOnlyAndMultiPackageLookupSkipsDecomposeAndKeepsSliceRoute(t *testin
 	if bannerA.Directive == "COORDINATE_SUBTASKS" {
 		t.Errorf("(a) banner.Directive = %q, want != COORDINATE_SUBTASKS", bannerA.Directive)
 	}
-	if bannerA.Route != "fyr search --slice" {
-		t.Errorf("(a) banner.Route = %q, want %q", bannerA.Route, "fyr search --slice")
+	if bannerA.Route != "fyr ast --slice" {
+		t.Errorf("(a) banner.Route = %q, want %q", bannerA.Route, "fyr ast --slice")
 	}
 
 	// (b) Single-clause multi-package lookup without "do not edit" must not split into subtasks
-	// and keeps "fyr search --slice".
+	// and keeps "fyr ast --slice".
 	lookupPrompt := "Find callers of Store across internal/a/a.go and internal/b/b.go"
 	if subtasks := DecomposeSubtasks(lookupPrompt, IntentTask, SliceResult{}, nil, nil); len(subtasks) != 0 {
 		t.Errorf("(b) DecomposeSubtasks returned %d subtasks, want 0: %+v", len(subtasks), subtasks)
 	}
-	if got := RouteFeature(lookupPrompt, IntentTask, nil); got != "fyr search --slice" {
-		t.Errorf("(b) RouteFeature = %q, want %q", got, "fyr search --slice")
+	if got := RouteFeature(lookupPrompt, IntentTask, nil); got != "fyr ast --slice" {
+		t.Errorf("(b) RouteFeature = %q, want %q", got, "fyr ast --slice")
 	}
 	resB := VetPrompt(lookupPrompt, "", SliceResult{Files: []string{"internal/a/a.go", "internal/b/b.go"}, SymbolHits: 1}, TurnBrainContext{})
 	if got := preInvocationDirective(resB); got == "COORDINATE_SUBTASKS" {
 		t.Errorf("(b) VetPrompt preInvocationDirective = %q, want != COORDINATE_SUBTASKS", got)
 	}
-	if bannerB := parseStructuredBanner(t, resB.TurnContract); bannerB.Route != "fyr search --slice" {
-		t.Errorf("(b) VetPrompt banner.Route = %q, want %q", bannerB.Route, "fyr search --slice")
+	if bannerB := parseStructuredBanner(t, resB.TurnContract); bannerB.Route != "fyr ast --slice" {
+		t.Errorf("(b) VetPrompt banner.Route = %q, want %q", bannerB.Route, "fyr ast --slice")
 	}
 
 	// (c) Multi-clause numbered mixed prompt spanning 2 packages must still decompose into >= 2 slices and keep COORDINATE_SUBTASKS.

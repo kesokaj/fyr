@@ -162,9 +162,9 @@ func TestReportTriggerCoverageKPIs(t *testing.T) {
 				// Pre-build interview: loads grilling skill, asks 1 pre-build question BEFORE fyr work -> exempt!
 				{132, 3, agyStepMeta(tLead+30, "read_file", map[string]any{"Path": grillingSkill}), nil},
 				{132, 3, agyStepMeta(tLead+60, "ask_question", map[string]any{}), nil},
-				{132, 3, agyStepMeta(tLead+120, "run_command", map[string]any{"CommandLine": "fyr search --slice Alpha"}), nil},
-				{132, 3, agyStepMeta(tLead+150, "run_command", map[string]any{"CommandLine": "fyr search --slice Beta"}), nil},
-				{132, 3, agyStepMeta(tLead+180, "run_command", map[string]any{"CommandLine": "fyr search --slice Gamma"}), nil},
+				{132, 3, agyStepMeta(tLead+120, "run_command", map[string]any{"CommandLine": "fyr ast --slice Alpha"}), nil},
+				{132, 3, agyStepMeta(tLead+150, "run_command", map[string]any{"CommandLine": "fyr ast --slice Beta"}), nil},
+				{132, 3, agyStepMeta(tLead+180, "run_command", map[string]any{"CommandLine": "fyr ast --slice Gamma"}), nil},
 				{132, 3, agyStepMeta(tLead+210, "grep_search", map[string]any{"Query": "Alpha"}), nil},
 				{132, 3, agyStepMeta(tLead+240, "grep_search", map[string]any{"Query": "Beta"}), nil},
 				{132, 3, agyStepMeta(tLead+300, "run_command", map[string]any{"CommandLine": "fyr work --home /tmp/dev kickoff.md"}), nil},

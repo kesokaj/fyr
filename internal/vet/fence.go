@@ -170,7 +170,7 @@ func RecordProvenance(r MatchedRecord) string {
 	return "trail"
 }
 
-// FormatResult renders a structured Result for `fyr search --vet`.
+// FormatResult renders a structured Result for `fyr vet`.
 func FormatResult(res Result) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Intent: %s\n", res.Intent)

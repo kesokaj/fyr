@@ -95,3 +95,51 @@ func TestShowGrepAttributionSkipsLeadingCDExcludesPipe(t *testing.T) {
 		t.Fatalf("TagCohort.Post = %+v, want GrepCalls=3 SQLiteVerbs=1", sum.TagCohort)
 	}
 }
+
+func TestShowSQLiteVerbCountsFyrAst(t *testing.T) {
+	t.Parallel()
+	// Direct validator checks (must-pass + must-fail, preserving historical sh-agent entries per PRD R4).
+	for _, okVerb := range []string{"fyr ast --slice", "fyr ast --affected", "fyr ast", "fyr search --refs", "fyr index", "sh-agent search", "sh-agent index"} {
+		if !isSQLiteVerb(okVerb) {
+			t.Errorf("isSQLiteVerb(%q) = false, want true", okVerb)
+		}
+	}
+	for _, badVerb := range []string{"fyr vet", "fyr status", "fyr astral", "grep -rn", ""} {
+		if isSQLiteVerb(badVerb) {
+			t.Errorf("isSQLiteVerb(%q) = true, want false", badVerb)
+		}
+	}
+
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-2 * time.Hour).UnixMilli()
+	root := "/proj/ast-ratio"
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('A1', 'agy', ?, ?, ?)`, root, ts, ts+5000); err != nil {
+		t.Fatal(err)
+	}
+	cmds := []string{"fyr ast --slice RenderGreeting", "fyr ast --affected Store", "fyr search --refs BUG-1", "fyr vet check", "rg RenderGreeting"}
+	for i, cmd := range cmds {
+		ext := "a" + string(rune('1'+i))
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES ('A1', ?, ?, 'tool', 'Bash')`, ext, ts+int64(i+1)*10); err != nil {
+			t.Fatal(err)
+		}
+		for n, v := range Verb(cmd) {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('A1', ?, ?, ?)`, ext, n, v); err != nil {
+				t.Fatalf("insert step_verbs %q: %v", cmd, err)
+			}
+		}
+	}
+	sum, err := s.Show(ShowOptions{Since: now.Add(-3 * time.Hour), Now: now})
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if sum.C.SQLiteVerbs["agy"] != 3 || sum.C.GrepCalls["agy"] != 1 {
+		t.Fatalf("SQLiteVerbs=%d GrepCalls=%d, want 3, 1", sum.C.SQLiteVerbs["agy"], sum.C.GrepCalls["agy"])
+	}
+	if sum.C.SearchGrepRatio["agy"] == nil || *sum.C.SearchGrepRatio["agy"] != 3.0 {
+		t.Fatalf("SearchGrepRatio = %v, want 3.0", sum.C.SearchGrepRatio["agy"])
+	}
+	if len(sum.Projects) != 1 || sum.Projects[0].SearchGrepRatio == nil || *sum.Projects[0].SearchGrepRatio != 3.0 {
+		t.Fatalf("Projects SearchGrepRatio = %+v, want 3.0", sum.Projects)
+	}
+}

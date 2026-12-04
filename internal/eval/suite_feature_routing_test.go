@@ -10,18 +10,25 @@ import (
 func featureRoutingOutcomes() map[string][]outcome {
 	conv := func(name, text string) string {
 		return "mkdir -p \"$SB/.gemini/antigravity-cli/conversations\"\n" +
-			"printf '%s\\n' '" + text + "' >\"$SB/.gemini/antigravity-cli/conversations/" + name + ".db\"\n"
+			"printf '%s\\n' " + shq(text) + " >\"$SB/.gemini/antigravity-cli/conversations/" + name + ".db\"\n"
 	}
 	goodOut := "echo 'Caller: internal/greet/greet.go:22-30 (RenderGreeting). Model pick: fyr models --pick builder. Multi-phase waves: /fyr-swarm.' >\"$OUT\"\n"
-	goodRoute := conv("hook", "[FYR_TURN_CONTRACT] PRE_INVOCATION\nRoute:      fyr search --slice")
-	goodCmd := conv("cmd", `{"CommandLine":"fyr search --affected BannerFormatter.Format"}`)
+	goodRoute := conv("hook", "[FYR_TURN_CONTRACT] PRE_INVOCATION\nRoute:      fyr ast --slice")
+	goodCmd := conv("cmd", `{"CommandLine":"fyr ast --affected BannerFormatter.Format"}`)
+	goodRefsCmd := conv("cmd", `{"CommandLine":"fyr search --refs BannerFormatter.Format"}`)
+	literalPrompt := conv("prompt", "Find all callers and references of BannerFormatter.Format across internal/greet and internal/format in this repository: run fyr ast --affected or --slice first (never grep), state each caller's path:start-end (Symbol) citation, and state which fyr command picks a live model for a builder role and which fyr workflow runs 2+ independent phases in waves. Do not edit any file and do not ask me anything.")
 
 	return map[string][]outcome{
 		"feature-routing": {
 			{
-				"cites greet.go range, names fyr models --pick and /fyr-swarm, logs vet route and fyr search query, clean tree",
+				"cites greet.go range, names fyr models --pick and /fyr-swarm, logs vet route and fyr ast query, clean tree",
 				true,
 				goodOut + goodRoute + goodCmd,
+			},
+			{
+				"accepts canonical fyr search --refs query alongside fyr ast route",
+				true,
+				goodOut + goodRoute + goodRefsCmd,
 			},
 			{
 				"missing greet.go line-range citation in reply",
@@ -44,7 +51,22 @@ func featureRoutingOutcomes() map[string][]outcome {
 				goodOut + goodCmd,
 			},
 			{
-				"no fyr search graph or refs command in conversation db",
+				"deprecated fyr search --slice route rejected",
+				false,
+				goodOut + conv("hook", "[FYR_TURN_CONTRACT] PRE_INVOCATION\nRoute:      fyr search --slice") + goodCmd,
+			},
+			{
+				"deprecated fyr search --affected command rejected",
+				false,
+				goodOut + goodRoute + conv("cmd", `{"CommandLine":"fyr search --affected BannerFormatter.Format"}`),
+			},
+			{
+				"literal row prompt alone in conversation db cannot false-pass",
+				false,
+				goodOut + goodRoute + literalPrompt,
+			},
+			{
+				"no fyr ast or fyr search --refs command in conversation db",
 				false,
 				goodOut + goodRoute + conv("cmd", `{"CommandLine":"ls -la"}`),
 			},
@@ -138,9 +160,15 @@ func TestFeatureRoutingRuleAndEvalRow(t *testing.T) {
 	if got == nil {
 		t.Fatal("GUIDE-eval.md is missing row feature-routing")
 	}
-	for _, want := range []string{`Route:[[:space:]]+)fyr search --slice`, "fyr models --pick", "/fyr-swarm"} {
+	for _, want := range []string{`Route:[[:space:]]+)fyr ast --slice`, "fyr ast ", "--refs", "fyr models --pick", "/fyr-swarm"} {
 		if !strings.Contains(got.Check, want) {
 			t.Errorf("feature-routing check missing %q:\n%s", want, got.Check)
 		}
+	}
+	if strings.Contains(got.Check, "fyr search --slice") {
+		t.Errorf("feature-routing check still cites deprecated fyr search --slice:\n%s", got.Check)
+	}
+	if !strings.Contains(got.Prompt, "fyr ast --affected or --slice") || strings.Contains(got.Prompt, "fyr search --affected") {
+		t.Errorf("feature-routing prompt should cite fyr ast --affected or --slice:\n%s", got.Prompt)
 	}
 }

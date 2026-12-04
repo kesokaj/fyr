@@ -401,7 +401,7 @@ func seedV910KPIFixtureT(t *testing.T, s *Store, root string, ts int64) {
 			('K1', 's12', ?, 'tool', 'Read', 1, 'r:abc:1-20')`,
 			[]any{ts + 10, ts + 20, ts + 30, ts + 40, ts + 50, ts + 60, ts + 70, ts + 80, ts + 90, ts + 100, ts + 110, ts + 120}},
 		{`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES
-			('K1', 's1', 0, 'fyr search --slice'),
+			('K1', 's1', 0, 'fyr ast --slice'),
 			('K1', 's2', 0, 'fyr search --refs'),
 			('K1', 's3', 0, 'go test'), ('K1', 's3', 1, 'grep'), ('K1', 's3', 2, 'rg'),
 			('K1', 's4', 0, 'grep -rn'),

@@ -39,7 +39,7 @@ details{margin-top:8px}summary{color:var(--ink-2);cursor:pointer}
 ul.notes{color:var(--ink-2);padding-left:18px}
 </style></head><body><main>
 <h1>Agent metrics</h1>
-<p class="sub">{{.Sum.Window.since}} to {{.Sum.Window.until}}{{if .Sum.TagCohort}} · since tag <code>{{.Sum.TagCohort.Tag}}</code> ({{.Sum.TagCohort.Cutoff}}){{end}} · generated {{.Generated}} by <code>fyr metrics report</code> from the local metrics store</p>
+<p class="sub">{{.Sum.Window.since}} to {{.Sum.Window.until}}{{if .Sum.TagCohort}} · since tag <code>{{.Sum.TagCohort.Tag}}</code> ({{.Sum.TagCohort.Cutoff}}){{end}} · generated {{.Generated}} by <code>fyr report</code> from the local metrics store</p>
 <div class="legend">{{range .Series}}<span><span class="sw {{.Class}}"></span>{{.Label}}</span>{{end}}</div>
 {{with .DailyBanner}}<section class="daily-banner"><h2>Daily Direction &amp; Actions</h2>
 <p class="note">Direction: <strong>{{.Verdict}}</strong> ({{.Day}})</p>

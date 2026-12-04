@@ -480,7 +480,7 @@ func TestRunHookPreInvocationStoreDegradationFailOpen(t *testing.T) {
 		t.Errorf("expected 0 injectSteps on mid-turn degraded invocationNum=2, got %+v", midResp.InjectSteps)
 	}
 
-	// `fyr search --vet` also falls back to stateless vetting when store is unavailable.
+	// `fyr vet` also falls back to stateless vetting when store is unavailable.
 	var vetOut bytes.Buffer
 	if err := Search(Options{Dir: brokenDir, Home: home, Vet: "Inspect ReconcileProjectIndex"}, &vetOut); err != nil {
 		t.Fatalf("Search --vet on brokenDir: %v", err)

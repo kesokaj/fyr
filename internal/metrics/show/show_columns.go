@@ -34,10 +34,10 @@ func (s *Summary) day(ts int64) *r.Day {
 	return &s.Daily[len(s.Daily)-1]
 }
 
-// IsSQLiteVerb reports whether v is a fyr/sh-agent search or index verb.
+// IsSQLiteVerb reports whether v is a fyr/sh-agent ast, search, or index verb.
 func IsSQLiteVerb(v string) bool {
-	for _, p := range []string{"fyr search", "fyr index", "sh-agent search", "sh-agent index"} {
-		if strings.HasPrefix(v, p) {
+	for _, p := range []string{"fyr ast", "fyr search", "fyr index", "sh-agent search", "sh-agent index"} {
+		if v == p || strings.HasPrefix(v, p+" ") {
 			return true
 		}
 	}

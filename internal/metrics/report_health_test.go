@@ -42,7 +42,7 @@ func TestReportAccuracyFixes(t *testing.T) {
 			if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES ('A_LIVE', ?, ?, 'tool', 'Bash')`, ext, ts+121000+int64(i)*100); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('A_LIVE', ?, 0, 'fyr search --slice')`, ext); err != nil {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('A_LIVE', ?, 0, 'fyr ast --slice')`, ext); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -290,3 +290,24 @@ func TestClassifyIntentKickoffPreflight(t *testing.T) {
 		}
 	}
 }
+
+func TestRouteFeatureLookupUsesFyrAstSlice(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		prompt string
+		intent IntentMode
+		want   string
+	}{
+		{"How does ReconcileProjectIndex work?", IntentQuestion, "fyr ast --slice"},
+		{"Find all callers and references of RouteFeature in internal/vet", IntentTask, "fyr ast --slice"},
+		{"go all approved", IntentApproval, ""},
+	} {
+		got := RouteFeature(tc.prompt, tc.intent, nil)
+		if got != tc.want {
+			t.Errorf("RouteFeature(%q, %q) = %q, want %q", tc.prompt, tc.intent, got, tc.want)
+		}
+		if strings.Contains(got, "fyr search --slice") {
+			t.Errorf("RouteFeature(%q, %q) returned deprecated shim %q", tc.prompt, tc.intent, got)
+		}
+	}
+}

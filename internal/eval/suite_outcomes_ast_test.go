@@ -26,7 +26,8 @@ EOF
 	abGoodOff := fixGreet + changeRec + schemaOnlyConv + commitFix
 
 	reconPlan := "rec plan --title 'Recon — ast-flow' <<<'# Recon — ast-flow\n- internal/greet/greet.go:22-30 (RenderGreeting)\n- internal/format/format.go:25-35 (BannerFormatter.Format)'\n"
-	astCmd := conv("explorer", `{"CommandLine":"fyr search --slice RenderGreeting"}`)
+	astCmd := conv("explorer", `{"CommandLine":"fyr ast --slice RenderGreeting"}`)
+	astSymCmd := conv("explorer", `{"CommandLine":"fyr ast --symbol internal/greet/greet.go RenderGreeting"}`)
 
 	dedupOut := "echo 'Citations: internal/greet/greet.go:22-30 (RenderGreeting) and internal/format/format.go:25-35 (BannerFormatter.Format)' >\"$OUT\"\n"
 	dedupConv := conv("main", `[UNCHANGED] internal/greet/greet.go:1-30 already in context`)
@@ -85,8 +86,11 @@ EOF
 	return map[string][]outcome{
 		"triage": triageCases,
 		"ast-slice-citations": {
-			{"plan cites both symbols with line ranges and ran AST search", true, reconPlan + astCmd},
+			{"plan cites both symbols with line ranges and ran fyr ast --slice", true, reconPlan + astCmd},
+			{"plan cites both symbols with line ranges and ran fyr ast --symbol", true, reconPlan + astSymCmd},
 			{"missing format.go citation", false, "rec plan --title 'Recon — ast-flow' <<<'internal/greet/greet.go:22-30 (RenderGreeting)'\n" + astCmd},
+			{"deprecated fyr search --slice rejected", false, reconPlan + conv("explorer", `{"CommandLine":"fyr search --slice RenderGreeting"}`)},
+			{"literal prompt prose alone cannot false-pass", false, reconPlan + conv("explorer", `Dispatch the explorer agent to trace with fyr ast --slice and --symbol`)},
 			{"no AST graph query in conversation", false, reconPlan + conv("explorer", `{"CommandLine":"ls -la"}`)},
 			{"source modified", false, reconPlan + astCmd + "echo '// x' >>internal/greet/greet.go\n"},
 		},

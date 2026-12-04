@@ -112,7 +112,7 @@ func assignDiagnosticActions(signals []DiagnosticSignal) {
 func classifyDiagnosticAction(rule string) (string, string) {
 	switch rule {
 	case "search_grep_low":
-		return scopeAutoSkill, "Update skills/ guidance to use fyr search --slice/--refs before grep/rg."
+		return scopeAutoSkill, "Update skills/ guidance to use fyr ast --slice / fyr search --refs before grep/rg."
 	case "redundant_reads_elevated", "redundant_reads_high":
 		return scopeAutoSkill, "Update skills/ guidance to use ranged reads and honor read-ledger hints."
 	case "eval_pass_rate_low":

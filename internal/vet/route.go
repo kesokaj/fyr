@@ -34,7 +34,7 @@ func RouteFeature(prompt string, intent IntentMode, skills []SkillMeta) string {
 	case IntentFeature:
 		return "/fyr-feature (pre-build interview first)"
 	case IntentQuestion:
-		return "fyr search --slice"
+		return "fyr ast --slice"
 	case IntentTask:
 		return routeTaskIntent(clean, low, skills)
 	default:
@@ -44,7 +44,7 @@ func RouteFeature(prompt string, intent IntentMode, skills []SkillMeta) string {
 
 func routeTaskIntent(clean, low string, skills []SkillMeta) string {
 	if hasLookupCues(low) {
-		return "fyr search --slice"
+		return "fyr ast --slice"
 	}
 	if !IsWorkerBriefPrompt(clean) && !IsDiagnosticReadOnlyPrompt(clean) && hasBatchOrMultiPhaseCues(clean, low) {
 		return "/fyr-swarm (isolated subtasks; zero shared memory)"
