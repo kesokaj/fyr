@@ -3,34 +3,32 @@ package search
 import "database/sql"
 
 func (s *store) migrateFromSchema(v string) error {
-	if v == "9" {
-		if err := s.migrateV9ToV10(); err != nil {
+	steps := []struct {
+		from, to string
+		fn       func() error
+	}{
+		{"9", "10", s.migrateV9ToV10},
+		{"10", "11", s.migrateV10ToV11},
+		{"11", "12", s.migrateV11ToV12},
+		{"12", "13", s.migrateV12ToV13},
+		{"13", "14", s.migrateV13ToV14},
+		{"14", "15", s.migrateV14ToV15},
+	}
+	matched := false
+	for _, step := range steps {
+		if v != step.from {
+			continue
+		}
+		matched = true
+		if err := step.fn(); err != nil {
 			return err
 		}
-		v = "10"
+		v = step.to
 	}
-	if v == "10" {
-		if err := s.migrateV10ToV11(); err != nil {
-			return err
-		}
-		v = "11"
+	if !matched {
+		return staleSchemaError{v}
 	}
-	if v == "11" {
-		if err := s.migrateV11ToV12(); err != nil {
-			return err
-		}
-		v = "12"
-	}
-	if v == "12" {
-		if err := s.migrateV12ToV13(); err != nil {
-			return err
-		}
-		v = "13"
-	}
-	if v == "13" {
-		return s.migrateV13ToV14()
-	}
-	return staleSchemaError{v}
+	return nil
 }
 
 func (s *store) migrateV9ToV10() error {
@@ -53,16 +51,37 @@ func (s *store) migrateV13ToV14() error {
 	return s.withImmediateTx(s.migrateV13ToV14Tx)
 }
 
+func (s *store) migrateV14ToV15() error {
+	return s.withImmediateTx(s.migrateV14ToV15Tx)
+}
+
 const chunksDeleteTriggerSQL = `CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, heading, body, tokens) VALUES ('delete', old.id, old.heading, old.body, old.tokens);
 END;`
+
+func (s *store) clearDerivedIndexTables() error {
+	stmts := []string{
+		`DROP TRIGGER IF EXISTS chunks_ad`,
+		`INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')`,
+		`DELETE FROM chunks`,
+		chunksDeleteTriggerSQL,
+		`DELETE FROM refs`, `DELETE FROM symbols`, `DELETE FROM sym_refs`, `DELETE FROM files`, `DELETE FROM blobs`,
+		`DELETE FROM meta WHERE key LIKE 'touched:%' OR key LIKE 'git_warm_sig:%' OR key LIKE 'git_idx_head_sig:%'`,
+	}
+	for _, st := range stmts {
+		if _, err := s.db.Exec(st); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 func (s *store) migrateV9ToV10Tx() error {
 	var v string
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" {
+	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "9" {
@@ -71,18 +90,8 @@ func (s *store) migrateV9ToV10Tx() error {
 	if err := ensureColumnDefaultZero(s.db, "blobs", "line_count"); err != nil {
 		return err
 	}
-	stmts := []string{
-		`DROP TRIGGER IF EXISTS chunks_ad`,
-		`INSERT INTO chunks_fts(chunks_fts) VALUES ('delete-all')`,
-		`DELETE FROM chunks`,
-		chunksDeleteTriggerSQL,
-		`DELETE FROM refs`, `DELETE FROM symbols`, `DELETE FROM sym_refs`, `DELETE FROM files`, `DELETE FROM blobs`,
-		`DELETE FROM meta WHERE key LIKE 'touched:%'`,
-	}
-	for _, st := range stmts {
-		if _, err := s.db.Exec(st); err != nil {
-			return err
-		}
+	if err := s.clearDerivedIndexTables(); err != nil {
+		return err
 	}
 	if _, err := s.db.Exec(`UPDATE meta SET value = '10' WHERE key = 'schema'`); err != nil {
 		return err
@@ -95,7 +104,7 @@ func (s *store) migrateV10ToV11Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "11" || v == "12" || v == "13" {
+	if v == schemaVersion || v == "11" || v == "12" || v == "13" || v == "14" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "10" {
@@ -117,7 +126,7 @@ func (s *store) migrateV11ToV12Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "12" || v == "13" {
+	if v == schemaVersion || v == "12" || v == "13" || v == "14" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "11" {
@@ -139,7 +148,7 @@ func (s *store) migrateV12ToV13Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "13" {
+	if v == schemaVersion || v == "13" || v == "14" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "12" {
@@ -170,7 +179,7 @@ func (s *store) migrateV13ToV14Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion {
+	if v == schemaVersion || v == "14" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "13" {
@@ -192,7 +201,27 @@ func (s *store) migrateV13ToV14Tx() error {
 			return err
 		}
 	}
-	if _, err := s.db.Exec(`UPDATE meta SET value = ? WHERE key = 'schema'`, schemaVersion); err != nil {
+	if _, err := s.db.Exec(`UPDATE meta SET value = '14' WHERE key = 'schema'`); err != nil {
+		return err
+	}
+	return s.ensureRefsOIDIndex()
+}
+
+func (s *store) migrateV14ToV15Tx() error {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
+		return err
+	}
+	if v == schemaVersion {
+		return s.ensureRefsOIDIndex()
+	}
+	if v != "14" {
+		return staleSchemaError{v}
+	}
+	if err := s.clearDerivedIndexTables(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE meta SET value = '15' WHERE key = 'schema'`); err != nil {
 		return err
 	}
 	return s.ensureRefsOIDIndex()

@@ -23,8 +23,8 @@ import (
 )
 
 // schemaVersion is stored in meta; a database with any older value (< 9) is
-// rebuilt, while v9..v13 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540).
-const schemaVersion = "14"
+// rebuilt, while v9..v14 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540, ADR-544).
+const schemaVersion = "15"
 
 // busyTimeoutMS is how long a writer waits for another process's write lock
 // before the command refuses. A variable so tests can shorten it.
@@ -215,7 +215,7 @@ func (s *store) ensureSchema() error {
 	switch {
 	case err == nil && v == schemaVersion:
 		return s.ensureRefsOIDIndex()
-	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13"):
+	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13" || v == "14"):
 		return s.migrateFromSchema(v)
 	case err == nil:
 		return staleSchemaError{v}

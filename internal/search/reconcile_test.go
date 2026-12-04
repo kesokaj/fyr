@@ -136,14 +136,14 @@ func TestReconcileGC(t *testing.T) {
 	commitAll(t, root, "change")
 	now := time.Now()
 	day := int64(24 * 60 * 60)
-	for oid, age := range map[string]int64{oidA: 15, oidB: 13} {
+	for oid, age := range map[string]int64{oidA: 4, oidB: 2} {
 		if _, err := db.Exec(`UPDATE blobs SET last_seen = ? WHERE oid = ?`, now.Unix()-age*day, oid); err != nil {
 			t.Fatal(err)
 		}
 	}
 	mustSearch(t, Options{Dir: root, Home: home, Words: []string{"gazelle"}})
 	if n := count(t, db, `SELECT count(*) FROM blobs WHERE oid = ?`, oidA); n != 0 {
-		t.Errorf("blob unseen 15 days survived GC")
+		t.Errorf("blob unseen 4 days survived GC")
 	}
 	if n := count(t, db, `SELECT count(*) FROM chunks WHERE oid = ?`, oidA); n != 0 {
 		t.Errorf("chunks of a collected blob survived")
@@ -155,7 +155,7 @@ func TestReconcileGC(t *testing.T) {
 		t.Errorf("sym_refs of a collected blob survived")
 	}
 	if n := count(t, db, `SELECT count(*) FROM blobs WHERE oid = ?`, oidB); n != 1 {
-		t.Errorf("blob seen 13 days ago was collected")
+		t.Errorf("blob seen 2 days ago was collected")
 	}
 }
 
@@ -229,8 +229,8 @@ func TestReconcilePopulatesSymbolsAndSymRefs(t *testing.T) {
 
 	db := openDB(t, root)
 	var schema string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "14" {
-		t.Fatalf("schema = %q, err = %v; want 14", schema, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
+		t.Fatalf("schema = %q, err = %v; want 15", schema, err)
 	}
 	for _, tbl := range []string{"symbols", "sym_refs", "read_ledger", "session_meta", "co_activity", "vet_history", "watchdog_ring"} {
 		if n := count(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, tbl); n != 1 {

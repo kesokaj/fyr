@@ -13,7 +13,8 @@ import (
 const (
 	maxFileBytes           = 1 << 20
 	binarySniff            = 8 << 10
-	gcAge                  = 14 * 24 * 60 * 60 // seconds an unreferenced blob is kept
+	gcAge                  = 3 * 24 * 60 * 60  // seconds an unreferenced blob is kept
+	gcTelemetryAge         = 14 * 24 * 60 * 60 // seconds read_ledger and watchdog_ring rows are kept
 	touchEvery             = 24 * 60 * 60      // seconds between last_seen refreshes
 	walCheckpointThreshold = 50
 )

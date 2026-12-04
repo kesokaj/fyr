@@ -40,7 +40,8 @@ func (in *inserter) close() {
 }
 
 func (in *inserter) content(e entry, text string) error {
-	for _, c := range chunkText(e.path, text) {
+	syms, srefs := extractSymbolsAndRefsForIndex(e.path, text)
+	for _, c := range chunkCodeWithSymbols(e.path, text, syms) {
 		if _, err := in.chunk.Exec(e.oid, c.Line, c.Heading, c.Body, splitIdentTokens(e.path, c.Heading, c.Body)); err != nil {
 			return err
 		}
@@ -50,7 +51,6 @@ func (in *inserter) content(e entry, text string) error {
 			return err
 		}
 	}
-	syms, srefs := extractSymbolsAndRefsForIndex(e.path, text)
 	for _, sy := range syms {
 		if _, err := in.sym.Exec(e.oid, sy.Name, sy.Recv, sy.Kind, sy.Pkg, sy.StartLine, sy.EndLine, sy.Sig, sy.Exported, sy.BodyHash); err != nil {
 			return err
@@ -65,8 +65,10 @@ func (in *inserter) content(e entry, text string) error {
 }
 
 // gc drops blobs no project's view references that were last seen more
-// than gcAge ago, with everything derived from them; the chunks trigger
-// keeps chunks_fts in step.
+// than gcAge ago, with everything derived from them (the chunks trigger
+// keeps chunks_fts in step), and prunes bounded telemetry rows older than
+// gcTelemetryAge from read_ledger and watchdog_ring without touching
+// session_meta, co_activity, vet_history, or read_ledger_stats.
 func (s *store) gc(now int64) error {
 	cut := now - gcAge
 	old := `SELECT oid FROM blobs WHERE last_seen < ? AND oid NOT IN (SELECT oid FROM files)`
@@ -75,7 +77,14 @@ func (s *store) gc(now int64) error {
 			return err
 		}
 	}
-	_, err := s.db.Exec(`DELETE FROM blobs WHERE oid IN (`+old+`)`, cut)
+	if _, err := s.db.Exec(`DELETE FROM blobs WHERE oid IN (`+old+`)`, cut); err != nil {
+		return err
+	}
+	telemetryCut := now - gcTelemetryAge
+	if _, err := s.db.Exec(`DELETE FROM read_ledger WHERE updated_at < ?`, telemetryCut); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`DELETE FROM watchdog_ring WHERE ts < ?`, telemetryCut)
 	return err
 }
 

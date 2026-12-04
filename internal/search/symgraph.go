@@ -195,9 +195,12 @@ func (sc *scope) formatHop0Symbol(cache sliceLineCache, s RankedSymbol, remBytes
 	return sc.symScope().FormatHop0Symbol(cache, s, remBytes)
 }
 
-func kindOf(p, docsRoot string) string                     { return symgraph.KindOf(p, docsRoot) }
-func splitLines(text string) []string                      { return symgraph.SplitLines(text) }
-func chunkText(p, text string) []chunk                     { return symgraph.ChunkText(p, text) }
+func kindOf(p, docsRoot string) string { return symgraph.KindOf(p, docsRoot) }
+func splitLines(text string) []string  { return symgraph.SplitLines(text) }
+func chunkText(p, text string) []chunk { return symgraph.ChunkText(p, text) }
+func chunkCodeWithSymbols(p, text string, syms []symbolRow) []chunk {
+	return symgraph.ChunkCodeWithSymbols(p, text, syms)
+}
 func parseRefs(text string) []ref                          { return symgraph.ParseRefs(text) }
 func normalizeRef(t string) string                         { return symgraph.NormalizeRef(t) }
 func canonicalPkgDir(filePath string) string               { return symgraph.CanonicalPkgDir(filePath) }
