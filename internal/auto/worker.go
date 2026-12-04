@@ -211,8 +211,15 @@ func (r *run) finishWorker(ctx context.Context, root string, p *Project, t Task,
 		msg := withRunner("FAIL ("+oneLine(err.Error())+"); branch "+k.Branch+" kept", runnerWhy)
 		return msg, []Finding{{"worker", t.Class, k.Branch, msg}}
 	}
-	if slices.Contains(res.Reasons, isolate.ReasonRealConfig) || configTampered(r.o.Home, cfgBefore, cfgErr) {
+	if slices.Contains(res.Reasons, isolate.ReasonRealConfig) {
 		return r.handleConfigTamper(k.Branch, runnerWhy)
+	}
+	tampered, updatedCfg := configTampered(r.o.Home, cfgBefore, cfgErr)
+	if tampered {
+		return r.handleConfigTamper(k.Branch, runnerWhy)
+	}
+	if updatedCfg != nil {
+		r.cfg = *updatedCfg
 	}
 	if gotHash, err := fileSHA256(filepath.Join(dir(r.o.Home), "runs.json")); err != nil || gotHash != stateHash {
 		return r.handleStateTamper(t.Class, k.Branch, runnerWhy)

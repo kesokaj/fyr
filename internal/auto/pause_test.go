@@ -3,6 +3,7 @@ package auto
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -388,6 +389,497 @@ func TestAutoPauseAndResume(t *testing.T) {
 		}
 		if line := StatusLine(o); strings.Contains(line, "paused until") {
 			t.Errorf("StatusLine(expired) still shows paused: %q", line)
+		}
+	})
+}
+
+func TestAutoPauseAndResumeDuringWorker(t *testing.T) {
+	t.Run("pause-during-worker-keeps-pass-and-halts-next-project", func(t *testing.T) {
+		home := homeWithBinary(t)
+		fakeManagers(t, "0")
+		var out bytes.Buffer
+		if err := On(opts(home, &out), Request{}); err != nil {
+			t.Fatal(err)
+		}
+		root1 := idleDreamProject(t, home)
+		root2 := idleDreamProject(t, home)
+		out.Reset()
+
+		var bgRows []metrics.BackgroundRunRow
+		var branch string
+		var workerCalls int
+		o := driftOpts(home, root1, &out)
+		o.Env = &fakeEnv{targets: targetsOf(root1, root2), usage: usageText("90%", "90%")}
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		o.Work = func(_ context.Context, wo isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
+			workerCalls++
+			if _, err := Pause(home, runAt, 4*time.Hour); err != nil {
+				return nil, err
+			}
+			name := strings.TrimSuffix(filepath.Base(paths[0]), ".md")
+			branch = "work/" + name
+			git(t, wo.Root, "branch", branch)
+			return []isolate.WorkerResult{{Name: name, Verdict: "PASS"}}, nil
+		}
+
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run with Pause during worker failed: %v\n%s", err, out.String())
+		}
+		if workerCalls != 1 {
+			t.Fatalf("workerCalls = %d, want 1", workerCalls)
+		}
+		gotOut := out.String()
+		if strings.Contains(gotOut, "auto disabled: its config changed") {
+			t.Errorf("Pause during worker falsely triggered config tamper:\n%s", gotOut)
+		}
+		if !strings.Contains(gotOut, "PASS; branch "+branch+" kept") {
+			t.Errorf("worker PASS branch not kept:\n%s", gotOut)
+		}
+		if !strings.Contains(gotOut, "G1 paused: until 2026-11-01T16:00:00Z, stopped before ") {
+			t.Errorf("subsequent project did not halt with G1_PAUSED:\n%s", gotOut)
+		}
+		if got := git(t, root1, "branch", "--list", branch); !strings.Contains(got, branch) {
+			t.Errorf("worker branch %q missing after pause: %q", branch, got)
+		}
+		cfg, found, err := Load(home)
+		if err != nil || !found || !cfg.Enabled || cfg.PausedUntil != "2026-11-01T16:00:00Z" {
+			t.Fatalf("config after pause during worker = %+v found=%v err=%v", cfg, found, err)
+		}
+		if !unit.InstalledHere(home, "linux") {
+			t.Error("OS timer removed after pause during worker")
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "pass" || bgRows[0].HaltReason != "G1_PAUSED" || bgRows[0].WorkerRan != 1 {
+			t.Errorf("background_runs = %+v, want pass/G1_PAUSED with WorkerRan=1", bgRows)
+		}
+	})
+
+	t.Run("pause-during-worker-eval-gate-halts-before-apply", func(t *testing.T) {
+		home := homeWithBinary(t)
+		realHome := t.TempDir()
+		fakeManagers(t, "0")
+		var out bytes.Buffer
+		if err := On(opts(home, &out), Request{}); err != nil {
+			t.Fatal(err)
+		}
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		out.Reset()
+
+		var bgRows []metrics.BackgroundRunRow
+		var branch string
+		candWork := makeCandidateBranchWork(t, root, "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n")
+		o := gateOpts(home, realHome, root, &out)
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		o.Work = func(ctx context.Context, wo isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
+			branch = "work/" + strings.TrimSuffix(filepath.Base(paths[0]), ".md")
+			res, err := candWork(ctx, wo, paths...)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := Pause(home, runAt, 4*time.Hour); err != nil {
+				return nil, err
+			}
+			return res, nil
+		}
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			return gateEvalOutcome(req.Row, req.Runs, req.Runs), nil
+		}
+
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run eval-gate with Pause during worker failed: %v\n%s", err, out.String())
+		}
+		gotOut := out.String()
+		if strings.Contains(gotOut, "auto disabled: its config changed") {
+			t.Errorf("Pause during eval-gate worker falsely triggered config tamper:\n%s", gotOut)
+		}
+		if !strings.Contains(gotOut, "G1 paused: until 2026-11-01T16:00:00Z") || !strings.Contains(gotOut, "branch "+branch+" kept") {
+			t.Errorf("eval-gate did not halt cleanly with G1_PAUSED and keep branch:\n%s", gotOut)
+		}
+		if got := git(t, root, "branch", "--list", branch); !strings.Contains(got, branch) {
+			t.Errorf("eval-gate candidate branch %q missing after pause: %q", branch, got)
+		}
+		cfg, found, err := Load(home)
+		if err != nil || !found || !cfg.Enabled || cfg.PausedUntil != "2026-11-01T16:00:00Z" {
+			t.Fatalf("config after eval-gate pause = %+v found=%v err=%v", cfg, found, err)
+		}
+		if !unit.InstalledHere(home, "linux") {
+			t.Error("OS timer removed after eval-gate pause")
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "pass" || bgRows[0].HaltReason != "G1_PAUSED" || bgRows[0].Applied != 0 {
+			t.Errorf("background_runs = %+v, want pass/G1_PAUSED/Applied=0", bgRows)
+		}
+	})
+
+	t.Run("finish-worker-refreshes-cfg-and-apply-branch-halts-paused", func(t *testing.T) {
+		home := t.TempDir()
+		root := idleProject(t)
+		writeConfig(t, home, validConfig)
+		if err := ensureDir(home); err != nil {
+			t.Fatal(err)
+		}
+		st := State{Date: runAt.Format("2006-01-02"), ModelRuns: 1}
+		if err := saveState(home, st); err != nil {
+			t.Fatal(err)
+		}
+		cfgBefore, cfgErr := readBounded(ConfigPath(home), configLimit)
+		stateHash, err := fileSHA256(filepath.Join(dir(home), "runs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Pause(home, runAt, 4*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		r := &run{
+			ctx: context.Background(),
+			o:   runOpts(home, &out),
+			cfg: Config{Enabled: true, ConversationIdle: "1h"},
+			say: func(string) {},
+			st:  st,
+		}
+		var p Project
+		k := Kickoff{Name: "k", Branch: "work/k"}
+		v, _ := r.finishWorker(context.Background(), root, &p, Task{Class: ClassDistill}, k,
+			isolate.RunnerIsolate, isolate.RunnerIsolate, "", cfgBefore, cfgErr, stateHash,
+			checkoutSnapshot{}, nil, isolate.WorkerResult{Name: "k", Verdict: "PASS"}, nil, time.Time{})
+		if r.failed || r.halted || !strings.HasPrefix(v, "PASS; branch work/k kept") {
+			t.Fatalf("finishWorker after Pause: v=%q failed=%v halted=%v", v, r.failed, r.halted)
+		}
+		if r.cfg.PausedUntil != "2026-11-01T16:00:00Z" {
+			t.Fatalf("r.cfg.PausedUntil = %q, want 2026-11-01T16:00:00Z", r.cfg.PausedUntil)
+		}
+		applyV, _ := r.applyBranch(root, Task{Class: ClassDistill}, k, isolate.RunnerIsolate, isolate.RunnerIsolate, checkoutSnapshot{}, nil, isolate.WorkerResult{Name: "k", Verdict: "PASS"})
+		if !r.halted || r.failed || r.haltReason != "G1_PAUSED" || !strings.Contains(applyV, "stopped before apply (G1 paused: until 2026-11-01T16:00:00Z") {
+			t.Fatalf("applyBranch after Pause: v=%q halted=%v failed=%v reason=%q", applyV, r.halted, r.failed, r.haltReason)
+		}
+	})
+
+	t.Run("pause-then-resume-during-worker-and-both-missing-fails-closed", func(t *testing.T) {
+		home := t.TempDir()
+		writeConfig(t, home, validConfig) // non-canonical spacing
+		before, beforeErr := readBounded(ConfigPath(home), configLimit)
+		if _, err := Pause(home, runAt, 2*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if err := Resume(home); err != nil {
+			t.Fatal(err)
+		}
+		tampered, updated := configTampered(home, before, beforeErr)
+		if tampered || updated == nil || !updated.Enabled || updated.ConversationIdle != "1h" || updated.PausedUntil != "" {
+			t.Fatalf("Pause+Resume configTampered = (%v, %+v), want (false, enabled/1h/empty)", tampered, updated)
+		}
+
+		// Missing config both before and after fails closed as tampered.
+		emptyHome := t.TempDir()
+		missingBefore, missingErr := readBounded(ConfigPath(emptyHome), configLimit)
+		if tampered, updated := configTampered(emptyHome, missingBefore, missingErr); !tampered || updated != nil {
+			t.Errorf("both-missing configTampered = (%v, %+v), want (true, nil)", tampered, updated)
+		}
+	})
+
+	t.Run("resume-during-worker-clears-expired-pause-and-continues", func(t *testing.T) {
+		home := homeWithBinary(t)
+		fakeManagers(t, "0")
+		var out bytes.Buffer
+		if err := On(opts(home, &out), Request{}); err != nil {
+			t.Fatal(err)
+		}
+		// Expired pause (ended 1h before runAt) lets Run start; Resume clears it mid-worker.
+		if _, err := Pause(home, runAt.Add(-5*time.Hour), 4*time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		root1 := idleDreamProject(t, home)
+		root2 := idleDreamProject(t, home)
+		out.Reset()
+
+		var branch string
+		o := driftOpts(home, root1, &out)
+		o.Env = &fakeEnv{targets: targetsOf(root1, root2), usage: usageText("90%", "90%")}
+		o.Work = func(_ context.Context, wo isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
+			if err := Resume(home); err != nil {
+				return nil, err
+			}
+			name := strings.TrimSuffix(filepath.Base(paths[0]), ".md")
+			branch = "work/" + name
+			git(t, wo.Root, "branch", branch)
+			return []isolate.WorkerResult{{Name: name, Verdict: "PASS"}}, nil
+		}
+
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run with Resume during worker failed: %v\n%s", err, out.String())
+		}
+		gotOut := out.String()
+		if strings.Contains(gotOut, "auto disabled: its config changed") {
+			t.Errorf("Resume during worker falsely triggered config tamper:\n%s", gotOut)
+		}
+		if !strings.Contains(gotOut, "PASS; branch "+branch+" kept") {
+			t.Errorf("worker PASS branch not kept:\n%s", gotOut)
+		}
+		if !strings.Contains(gotOut, "2 of 2 projects checked") {
+			t.Errorf("sweep did not continue to second project after Resume:\n%s", gotOut)
+		}
+		cfg, found, err := Load(home)
+		if err != nil || !found || !cfg.Enabled || cfg.PausedUntil != "" {
+			t.Fatalf("config after resume during worker = %+v found=%v err=%v", cfg, found, err)
+		}
+		if !unit.InstalledHere(home, "linux") {
+			t.Error("OS timer removed after resume during worker")
+		}
+	})
+}
+
+func TestAutoWorkerConfigTamperStillFailsClosed(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, home string)
+	}{
+		{
+			name: "enabled-flipped-false",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{"enabled": false, "conversation_idle": "1h"}`)
+			},
+		},
+		{
+			name: "conversation-idle-changed",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{"enabled": true, "conversation_idle": "2h"}`)
+			},
+		},
+		{
+			name: "corrupt-json",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{not-json`)
+			},
+		},
+		{
+			name: "unknown-key",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{"enabled": true, "conversation_idle": "1h", "rogue": true}`)
+			},
+		},
+		{
+			name: "invalid-paused-until",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{"enabled": true, "conversation_idle": "1h", "paused_until": "2026-11-02T12:00:00+02:00"}`)
+			},
+		},
+		{
+			name: "empty-paused-until",
+			mutate: func(t *testing.T, home string) {
+				writeConfig(t, home, `{"enabled": true, "conversation_idle": "1h", "paused_until": ""}`)
+			},
+		},
+		{
+			name: "missing-config",
+			mutate: func(t *testing.T, home string) {
+				if err := os.Remove(ConfigPath(home)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink-config",
+			mutate: func(t *testing.T, home string) {
+				target := filepath.Join(t.TempDir(), "real.json")
+				if err := os.WriteFile(target, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":"2026-11-01T16:00:00Z"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(ConfigPath(home)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, ConfigPath(home)); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			root := idleDreamProject(t, home)
+			writeConfig(t, home, validConfig)
+			var out bytes.Buffer
+			o := driftOpts(home, root, &out)
+			o.Work = func(_ context.Context, _ isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
+				tc.mutate(t, home)
+				name := strings.TrimSuffix(filepath.Base(paths[0]), ".md")
+				return []isolate.WorkerResult{{Name: name, Verdict: "PASS"}}, nil
+			}
+			err := Run(o, false)
+			if exit(err) != 1 || !strings.Contains(out.String(), "auto disabled: its config changed during a run") {
+				t.Fatalf("tamper %s: err=%v out=%q", tc.name, err, out.String())
+			}
+			cfg, found, loadErr := Load(home)
+			if loadErr != nil || !found || cfg.Enabled {
+				t.Errorf("tamper %s left auto enabled: cfg=%+v found=%v err=%v", tc.name, cfg, found, loadErr)
+			}
+		})
+	}
+
+	t.Run("reason-real-config-stays-fail-closed", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		root := idleDreamProject(t, home)
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := driftOpts(home, root, &out)
+		o.Work = func(_ context.Context, _ isolate.WorkerOptions, paths ...string) ([]isolate.WorkerResult, error) {
+			if _, err := Pause(home, runAt, 4*time.Hour); err != nil {
+				return nil, err
+			}
+			name := strings.TrimSuffix(filepath.Base(paths[0]), ".md")
+			return []isolate.WorkerResult{{
+				Name:    name,
+				Verdict: "FAIL",
+				Reasons: []string{isolate.ReasonRealConfig},
+			}}, nil
+		}
+		err := Run(o, false)
+		if exit(err) != 1 || !strings.Contains(out.String(), "auto disabled: its config changed during a run") {
+			t.Fatalf("ReasonRealConfig: err=%v out=%q", err, out.String())
+		}
+		cfg, found, loadErr := Load(home)
+		if loadErr != nil || !found || cfg.Enabled {
+			t.Errorf("ReasonRealConfig left auto enabled: cfg=%+v found=%v err=%v", cfg, found, loadErr)
+		}
+	})
+}
+
+func TestAutoPreSweepPauseOrOffDuringIngestSkipsDream(t *testing.T) {
+	t.Parallel()
+
+	t.Run("pause-during-ingest-skips-dream", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		var dreamCalls int
+		var swept bool
+		var bgRows []metrics.BackgroundRunRow
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{onTargets: func() { swept = true }}
+		o.Ingest = func() (string, error) {
+			if _, err := Pause(home, runAt, 2*time.Hour); err != nil {
+				return "", err
+			}
+			return "metrics: 1", nil
+		}
+		o.Dream = func() error {
+			dreamCalls++
+			return nil
+		}
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if dreamCalls != 0 || swept {
+			t.Errorf("Pause during Ingest ran dream=%d or sweep=%v, want 0/false", dreamCalls, swept)
+		}
+		if !strings.Contains(out.String(), "G1 paused: until 2026-11-01T14:00:00Z, stopped before the sweep") {
+			t.Errorf("output = %q", out.String())
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "skipped" || bgRows[0].HaltReason != "G1_PAUSED" {
+			t.Errorf("background_runs = %+v, want skipped/G1_PAUSED", bgRows)
+		}
+	})
+
+	t.Run("off-during-ingest-skips-dream", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		var dreamCalls int
+		var swept bool
+		var bgRows []metrics.BackgroundRunRow
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{onTargets: func() { swept = true }}
+		o.Ingest = func() (string, error) {
+			writeConfig(t, home, `{"enabled": false, "conversation_idle": "1h"}`)
+			return "metrics: 1", nil
+		}
+		o.Dream = func() error {
+			dreamCalls++
+			return nil
+		}
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if dreamCalls != 0 || swept {
+			t.Errorf("Off during Ingest ran dream=%d or sweep=%v, want 0/false", dreamCalls, swept)
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "skipped" || bgRows[0].HaltReason != "G1_SWITCH_OFF" {
+			t.Errorf("background_runs = %+v, want skipped/G1_SWITCH_OFF", bgRows)
+		}
+	})
+}
+
+func TestAutoPreSweepDreamFailureWithSwitchOffRecordsG1SwitchOff(t *testing.T) {
+	t.Parallel()
+
+	t.Run("dream-failure-and-switch-off", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		var swept bool
+		var bgRows []metrics.BackgroundRunRow
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{onTargets: func() { swept = true }}
+		o.Dream = func() error {
+			writeConfig(t, home, `{"enabled": false, "conversation_idle": "1h"}`)
+			return errors.New("dream exploded")
+		}
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		if err := Run(o, false); exit(err) != 1 {
+			t.Fatalf("Run exit = %d (%v), want 1", exit(err), err)
+		}
+		if swept {
+			t.Error("sweep ran after switch-off during dream")
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "fail" || bgRows[0].HaltReason != "G1_SWITCH_OFF" {
+			t.Errorf("background_runs = %+v, want fail/G1_SWITCH_OFF", bgRows)
+		}
+	})
+
+	t.Run("corrupt-config-during-dream-records-config-error", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		var bgRows []metrics.BackgroundRunRow
+		o := runOpts(home, &out)
+		o.Dream = func() error {
+			writeConfig(t, home, `{bad`)
+			return nil
+		}
+		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
+			bgRows = append(bgRows, row)
+			return nil
+		}
+		if err := Run(o, false); exit(err) != 1 {
+			t.Fatalf("Run exit = %d (%v), want 1", exit(err), err)
+		}
+		if len(bgRows) != 1 || bgRows[0].Outcome != "fail" || bgRows[0].HaltReason != "CONFIG_ERROR" {
+			t.Errorf("background_runs = %+v, want fail/CONFIG_ERROR", bgRows)
 		}
 	})
 }

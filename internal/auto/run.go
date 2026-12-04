@@ -113,9 +113,6 @@ func (o Options) recordPreSweepHalt(start time.Time, haltReason string, preFaile
 	}
 	if preFailed {
 		outcome = "fail"
-		if reason == "G1_SWITCH_OFF" {
-			reason = "CONFIG_ERROR"
-		}
 	}
 	o.recordHalt(start, outcome, reason, say)
 }
@@ -206,9 +203,16 @@ func (o Options) prune(now time.Time) {
 }
 
 func (o Options) runPreSweep(c Config, st State, now time.Time, say func(string)) (Config, bool, string, bool) {
-	o.runPreSweepIngest(say)
+	if o.Ingest != nil {
+		o.runPreSweepIngest(say)
+		c2, ok, haltReason, cfgFailed := o.reloadAfterPreSweep(c, false, say)
+		if !ok {
+			return c2, false, haltReason, cfgFailed
+		}
+		c = c2
+	}
 	dreamRan, failed := o.runPreSweepDream(st, now, say)
-	if o.Ingest == nil && !dreamRan {
+	if !dreamRan {
 		return c, true, "", failed
 	}
 	return o.reloadAfterPreSweep(c, failed, say)

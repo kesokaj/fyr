@@ -162,6 +162,33 @@ func readBounded(path string, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+// parseConfigBytes strictly decodes and validates raw auto.json bytes.
+func parseConfigBytes(data []byte) (Config, error) {
+	raw, err := decodeConfig(data)
+	if err != nil {
+		return Config{}, err
+	}
+	if raw.Enabled == nil {
+		return Config{}, errors.New("a key is missing: want enabled")
+	}
+	idle := defaultConversationIdle
+	if raw.ConversationIdle != nil {
+		idle = *raw.ConversationIdle
+	}
+	paused := ""
+	if raw.PausedUntil != nil {
+		if _, err := parsePausedUntil(*raw.PausedUntil); err != nil {
+			return Config{}, err
+		}
+		paused = *raw.PausedUntil
+	}
+	c := Config{Enabled: *raw.Enabled, ConversationIdle: idle, PausedUntil: paused}
+	if err := c.validate(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
+
 // Load reads auto.json. found is false when there is none; any other
 // problem is an error, and every caller fails closed on it. Hand-edited
 // values get no more trust than the flags: an unknown key, a missing key, a
@@ -174,26 +201,8 @@ func Load(home string) (c Config, found bool, err error) {
 	if err != nil {
 		return Config{}, false, err
 	}
-	raw, err := decodeConfig(data)
+	c, err = parseConfigBytes(data)
 	if err != nil {
-		return Config{}, false, err
-	}
-	if raw.Enabled == nil {
-		return Config{}, false, errors.New("a key is missing: want enabled")
-	}
-	idle := defaultConversationIdle
-	if raw.ConversationIdle != nil {
-		idle = *raw.ConversationIdle
-	}
-	paused := ""
-	if raw.PausedUntil != nil {
-		if _, err := parsePausedUntil(*raw.PausedUntil); err != nil {
-			return Config{}, false, err
-		}
-		paused = *raw.PausedUntil
-	}
-	c = Config{Enabled: *raw.Enabled, ConversationIdle: idle, PausedUntil: paused}
-	if err := c.validate(); err != nil {
 		return Config{}, false, err
 	}
 	return c, true, nil

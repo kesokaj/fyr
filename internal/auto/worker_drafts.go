@@ -168,12 +168,31 @@ func verifyAutoDirs(home string) error {
 	return nil
 }
 
-func configTampered(home string, before []byte, beforeErr error) bool {
+// configTampered compares auto.json against its pre-worker snapshot. Bytes must
+// match, or both snapshots must parse strictly via parseConfigBytes with
+// identical Enabled and ConversationIdle (a lockless Pause/Resume transition).
+// Any read/parse error, symlink, missing file, unknown key, invalid
+// paused_until, or Enabled/ConversationIdle change fails closed as tampered.
+func configTampered(home string, before []byte, beforeErr error) (bool, *Config) {
 	after, afterErr := readBounded(ConfigPath(home), configLimit)
-	if (beforeErr != nil) != (afterErr != nil) {
-		return true
+	if beforeErr != nil || afterErr != nil {
+		return true, nil
 	}
-	return !bytes.Equal(before, after)
+	if bytes.Equal(before, after) {
+		return false, nil
+	}
+	beforeCfg, err := parseConfigBytes(before)
+	if err != nil {
+		return true, nil
+	}
+	afterCfg, err := parseConfigBytes(after)
+	if err != nil {
+		return true, nil
+	}
+	if beforeCfg.Enabled != afterCfg.Enabled || beforeCfg.ConversationIdle != afterCfg.ConversationIdle {
+		return true, nil
+	}
+	return false, &afterCfg
 }
 
 func (r *run) handleConfigTamper(branch, runnerWhy string) (string, []Finding) {
