@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -204,7 +205,7 @@ func (sc *Scope) BuildSymbolBody(targetPath string, nameFilters []string, budget
 		return err
 	}
 	if len(syms) == 0 {
-		return fmt.Errorf("search: no indexed symbols for %s", targetPath)
+		return fmt.Errorf("search: no indexed symbols for %s", sanitizeSymbolText(targetPath, false))
 	}
 	filters := cleanSymbolFilters(nameFilters)
 	selected, err := selectSymbolBodyTargets(chosenPath, syms, filters)
@@ -279,7 +280,8 @@ func selectSymbolBodyTargets(chosenPath string, syms []RankedSymbol, filters []s
 	for _, want := range filters {
 		matched := matchSymbolFilterIndices(syms, want)
 		if len(matched) == 0 {
-			return nil, fmt.Errorf("search: no symbol matching %s in %s; run fyr ast --skeleton %s", want, chosenPath, chosenPath)
+			safePath := sanitizeSymbolText(chosenPath, false)
+			return nil, fmt.Errorf("search: no symbol matching %s in %s; run fyr ast --skeleton %s", sanitizeSymbolText(want, false), safePath, safePath)
 		}
 		for _, idx := range matched {
 			if !seen[idx] {
@@ -333,7 +335,7 @@ func (sc *Scope) renderSymbolBodyWithinBudget(chosenPath string, filters []strin
 		label = strings.Join(filters, ", ")
 	}
 	var buf bytes.Buffer
-	hdr := fmt.Sprintf("# symbol: %s (%s, budget: %d tokens)\n", chosenPath, label, budget)
+	hdr := fmt.Sprintf("# symbol: %s (%s, budget: %d tokens)\n", sanitizeSymbolText(chosenPath, false), sanitizeSymbolText(label, false), budget)
 	if len(hdr) <= maxBytes {
 		buf.WriteString(hdr)
 	}
@@ -344,8 +346,12 @@ func (sc *Scope) renderSymbolBodyWithinBudget(chosenPath string, filters []strin
 		if len(lines) == 0 {
 			lines = []string{s.Sig}
 		}
+		lines = sanitizeSymbolLines(lines)
+		safePath := sanitizeSymbolText(s.Path, false)
+		safeQual := sanitizeSymbolText(s.QualName(), false)
+		safeKind := sanitizeSymbolText(s.Kind, false)
 		makeHdr := func(end int) string {
-			return fmt.Sprintf("[Symbol] %s:%d-%d (%s)  %s\n", s.Path, s.StartLine, end, s.QualName(), s.Kind)
+			return fmt.Sprintf("[Symbol] %s:%d-%d (%s)  %s\n", safePath, s.StartLine, end, safeQual, safeKind)
 		}
 		full := renderAllSymbolLines(makeHdr, lines, s.StartLine)
 		if buf.Len()+len(full) <= maxBytes {
@@ -364,6 +370,32 @@ func (sc *Scope) renderSymbolBodyWithinBudget(chosenPath string, filters []strin
 		appendTruncNoticeWithinBudget(&buf, maxBytes)
 	}
 	return buf.String()
+}
+
+func sanitizeSymbolLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = sanitizeSymbolText(line, true)
+	}
+	return out
+}
+
+func sanitizeSymbolText(s string, keepTab bool) string {
+	return strings.Map(func(r rune) rune {
+		if keepTab && r == '\t' {
+			return r
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return '?'
+		}
+		if unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) {
+			return '?'
+		}
+		if unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func renderAllSymbolLines(makeHdr func(int) string, lines []string, startLine int) string {

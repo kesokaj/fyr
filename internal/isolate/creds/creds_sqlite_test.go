@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -987,4 +988,73 @@ func TestSQLiteLeafCellCacheAndDoS(t *testing.T) {
 			t.Errorf("overlapping distinct cell pointers: got %v, want 1 hit containing private-key", got)
 		}
 	})
+}
+
+func TestScanSQLiteOverflowCraftedNoOOM(t *testing.T) {
+	const pageSize = 65536
+	const cellCount = 32
+	page := make([]byte, pageSize)
+	copy(page, sqliteHeaderMagic)
+	binary.BigEndian.PutUint16(page[16:18], 1) // 1 encodes 65536 in SQLite header
+	const hdrOff = 100
+	page[hdrOff] = 0x0d
+	binary.BigEndian.PutUint16(page[hdrOff+3:hdrOff+5], cellCount)
+
+	// One crafted overflow cell claiming pLen = 16 MiB and bogus nextPg = 999999.
+	pLen := uint64(16 << 20)
+	usable := pageSize
+	minLocal := (usable-12)*32/255 - 23
+	maxLocal := usable - 35
+	k := minLocal + (int(pLen)-minLocal)%(usable-4)
+	if k > maxLocal {
+		k = minLocal
+	}
+	cellHdr := appendSQLiteVarint(nil, pLen)
+	cellHdr = appendSQLiteVarint(cellHdr, 1)
+	cOff := usable - (len(cellHdr) + k + 4)
+	copy(page[cOff:], cellHdr)
+	binary.BigEndian.PutUint32(page[cOff+len(cellHdr)+k:cOff+len(cellHdr)+k+4], 999999)
+	for i := range cellCount {
+		ptr := hdrOff + 8 + 2*i
+		binary.BigEndian.PutUint16(page[ptr:ptr+2], uint16(cOff))
+	}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	cells, spans := extractLeafOverflowCells(page, 1, pageSize, usable, 1, 64<<20, map[int]bool{})
+	runtime.ReadMemStats(&after)
+
+	if len(cells) != 0 || len(spans) != 0 {
+		t.Fatalf("crafted invalid overflow cell reassembled: cells=%d spans=%d", len(cells), len(spans))
+	}
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	if allocDelta > 2<<20 {
+		t.Fatalf("crafted overflow page allocated %d bytes (> 2 MiB); followOverflowChain pre-allocated or failed to deduplicate cOff", allocDelta)
+	}
+
+	// Self-referential overflow page on leaf page 2 (nextPg == pageNo) must also fail closed.
+	const ps4 = 4096
+	twoPage := make([]byte, 2*ps4)
+	copy(twoPage, sqliteHeaderMagic)
+	binary.BigEndian.PutUint16(twoPage[16:18], ps4)
+	p2 := ps4
+	twoPage[p2] = 0x0d
+	binary.BigEndian.PutUint16(twoPage[p2+3:p2+5], 1)
+	pLen2 := uint64(ps4 + 100)
+	minL2 := (ps4-12)*32/255 - 23
+	maxL2 := ps4 - 35
+	k2 := minL2 + (int(pLen2)-minL2)%(ps4-4)
+	if k2 > maxL2 {
+		k2 = minL2
+	}
+	h2 := appendSQLiteVarint(nil, pLen2)
+	h2 = appendSQLiteVarint(h2, 1)
+	cOff2 := ps4 - (len(h2) + k2 + 4)
+	copy(twoPage[p2+cOff2:], h2)
+	binary.BigEndian.PutUint32(twoPage[p2+cOff2+len(h2)+k2:p2+cOff2+len(h2)+k2+4], 2) // points to itself (leaf page 2)
+	binary.BigEndian.PutUint16(twoPage[p2+8:p2+10], uint16(cOff2))
+	if c2, s2 := extractLeafOverflowCells(twoPage, 2, ps4, ps4, 2, 64<<20, map[int]bool{}); len(c2) != 0 || len(s2) != 0 {
+		t.Fatalf("self-referential overflow on leaf page 2 succeeded: cells=%d spans=%d", len(c2), len(s2))
+	}
 }

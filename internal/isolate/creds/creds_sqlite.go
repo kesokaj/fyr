@@ -2,7 +2,6 @@ package creds
 
 import (
 	"encoding/binary"
-	"slices"
 	"sort"
 	"unicode"
 	"unicode/utf8"
@@ -222,12 +221,14 @@ func extractLeafOverflowCells(b []byte, pageNo, pageSize, usable, nPages int, ma
 	var cells [][]byte
 	var spans [][2]int
 	var pageLocals [][2]int
+	seen := make(map[int]bool, cellCount)
 	for i := range cellCount {
 		ptr := pOff + hdrOff + 8 + 2*i
 		cOff := int(binary.BigEndian.Uint16(b[ptr : ptr+2]))
-		if cOff < hdrOff+8+2*cellCount || cOff >= usable {
+		if cOff < hdrOff+8+2*cellCount || cOff >= usable || seen[cOff] {
 			continue
 		}
+		seen[cOff] = true
 		cell, cSpans, ok := reassembleOverflowCell(b, pOff, cOff, pageSize, usable, nPages, maxPayload, usedPage, pageLocals)
 		if ok {
 			pageLocals = append(pageLocals, cSpans[0])
@@ -242,7 +243,7 @@ func reassembleOverflowCell(b []byte, pOff, cOff, pageSize, usable, nPages int, 
 	pLen, n1 := sqliteVarint9(b, pOff+cOff, pOff+usable)
 	_, n2 := sqliteVarint9(b, pOff+cOff+n1, pOff+usable)
 	maxLocal := usable - 35
-	if n1 == 0 || n2 == 0 || pLen <= uint64(maxLocal) || pLen > uint64(maxPayload) {
+	if n1 == 0 || n2 == 0 || pLen <= uint64(maxLocal) || pLen > uint64(maxPayload) || pLen > uint64(len(b)) {
 		return nil, nil, false
 	}
 	minLocal := ((usable-12)*32/255 - 23)
@@ -262,13 +263,15 @@ func reassembleOverflowCell(b []byte, pOff, cOff, pageSize, usable, nPages int, 
 }
 
 func followOverflowChain(b []byte, total, lStart, lEnd, nextPg, pageSize, usable, nPages int, usedPage map[int]bool) ([]byte, [][2]int, bool) {
-	buf := make([]byte, 0, total)
-	buf = append(buf, b[lStart:lEnd]...)
+	rem := total - (lEnd - lStart)
+	if rem <= 0 || int64(rem) > int64(max(0, nPages-1))*int64(usable-4) {
+		return nil, nil, false
+	}
 	spans := [][2]int{{lStart, lEnd}}
 	var chain []int
-	rem := total - (lEnd - lStart)
+	seenPg := map[int]bool{lStart/pageSize + 1: true}
 	for rem > 0 {
-		if nextPg < 2 || nextPg > nPages || usedPage[nextPg] || slices.Contains(chain, nextPg) {
+		if nextPg < 2 || nextPg > nPages || usedPage[nextPg] || seenPg[nextPg] {
 			return nil, nil, false
 		}
 		oOff := (nextPg - 1) * pageSize
@@ -276,14 +279,18 @@ func followOverflowChain(b []byte, total, lStart, lEnd, nextPg, pageSize, usable
 		if oOff+4+chunk > len(b) {
 			return nil, nil, false
 		}
+		seenPg[nextPg] = true
 		chain = append(chain, nextPg)
 		spans = append(spans, [2]int{oOff + 4, oOff + 4 + chunk})
-		buf = append(buf, b[oOff+4:oOff+4+chunk]...)
 		rem -= chunk
 		nextPg = int(binary.BigEndian.Uint32(b[oOff : oOff+4]))
 	}
 	if nextPg != 0 {
 		return nil, nil, false
+	}
+	buf := make([]byte, 0, total)
+	for _, sp := range spans {
+		buf = append(buf, b[sp[0]:sp[1]]...)
 	}
 	for _, pg := range chain {
 		usedPage[pg] = true

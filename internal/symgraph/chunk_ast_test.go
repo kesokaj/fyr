@@ -585,3 +585,40 @@ func TestShSymbolSpans(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildSymbolBodySanitizesControlAndBidi(t *testing.T) {
+	t.Parallel()
+	srcLines := []string{
+		"func Evil() string {",
+		"\treturn \"\x1b[31mred\x1b[0m\r\x07\u202efake\u2028line\u2029para\u200bzw\ufe0f\"",
+		"}",
+	}
+	sc := &Scope{
+		LineText: func(oid string, line int) string {
+			if line < 1 || line > len(srcLines) {
+				return ""
+			}
+			return srcLines[line-1]
+		},
+	}
+	selected := []RankedSymbol{{
+		Path:      "pkg/evil\x1b[2J.go",
+		OID:       "oid-evil",
+		Name:      "Evil\u202eName",
+		Kind:      "func",
+		StartLine: 1,
+		EndLine:   3,
+		Exported:  true,
+	}}
+	for _, budget := range []int{2000, 50} {
+		out := sc.renderSymbolBodyWithinBudget("pkg/evil\x1b[2J.go", []string{"Evil\rFilter"}, selected, budget)
+		for _, bad := range []string{"\x1b", "\r", "\x07", "\u202e", "\u2028", "\u2029", "\u200b", "\ufe0f"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("budget=%d: output leaked unsanitized control/bidi sequence %q:\n%q", budget, bad, out)
+			}
+		}
+		if budget == 2000 && !strings.Contains(out, "  2: \treturn ") {
+			t.Errorf("budget=%d: expected source tab indentation preserved, got:\n%q", budget, out)
+		}
+	}
+}

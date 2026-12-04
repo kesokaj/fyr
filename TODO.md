@@ -16,7 +16,7 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 
 ## Next
 
-- Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal, then run `/fyr-preflight v10.0.0`
+- Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal (including migrating remaining `fyr search --slice`/`--affected`/`--skeleton`/`--contracts`/`--map` restatements in `agents/*.md`, `skills/*/SKILL.md`, `GUIDE-eval.md`, and `internal/vet/route.go` to `fyr ast` with scoped `fyr eval`), then run `/fyr-preflight v10.0.0`
 
 ## Backlog
 

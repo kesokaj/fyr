@@ -103,12 +103,13 @@ After `fyr status` reports `drift none`, run these steps inside any repository. 
 1. **Index the repository:** Run `fyr index` for zero-scaffold AST indexing, or `/fyr-init-project` to scaffold project docs.
 2. **Resume every session:** Run `fyr resume` to print `AGENTS.md`, open plans, the newest handoff, `TODO.md`, and memory.
 3. **Read specs from `brain.db`:** Specs (`SPEC-*`), plans, ADRs, and guides live in `~/.config/fyr/brain.db`, not as tracked repo files. Run `fyr record list --kind spec` and `fyr record get SPEC-*` to read contracts.
-4. **Query the AST graph first:** Use targeted slices instead of reading whole source files.
+4. **Query the AST graph first:** Use targeted slices and symbol bodies instead of reading whole source files (`[GREP_GUARD]` blocks broad code `grep`/`rg` calls).
    ```bash
-   fyr search --slice "handlePreInvocation"   # tiered AST capsule and linked records
-   fyr search --affected "CheckAndRecordRead" # callers, importers, and blast radius
-   fyr search --skeleton internal/search/vet.go
-   fyr search --map                           # God Nodes, package edges, and cycles
+   fyr ast --slice "handlePreInvocation"      # tiered AST capsule and linked records
+   fyr ast --symbol internal/search/vet.go    # exported symbol bodies within budget
+   fyr ast --affected "CheckAndRecordRead"    # callers, importers, and blast radius
+   fyr ast --skeleton internal/search/vet.go
+   fyr ast --map                              # God Nodes, package edges, and cycles
    fyr graph --web                            # interactive local AST graph preview
    ```
 5. **Follow guided workflows:** Use `/fyr-feature`, `/fyr-bug`, `/fyr-review`, and `/fyr-handoff`. See [`Workflow.md`](Workflow.md) for the lifecycle and Definition of Done.
@@ -123,7 +124,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr update` | Update a checkout, release binary, or `--from-zip` install |
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
 | `fyr resume` | Print the seven-step read-only resume and daily health brief |
-| `fyr search <words>` | Search `brain.db` and AST graph (`--slice`, `--contracts`, `--skeleton`, `--affected`, `--map`) |
+| `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--map`, or search `brain.db` |
 | `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run `gofmt`, `go vet ./...`, `go test -race ./...`, `fyr check`, and write `verify.stamp` |
@@ -139,7 +140,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
 | [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state` | Atomic deploy, three install paths, offline bundles, budgets, and allowlists |
-| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `search`, `index`, `graph` | `< 250 ms` fail-open hooks, vetting, read ledger, pre-compaction compass/rehydration, churn/lease guards, and AST slicing |
+| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `ast`, `search`, `index`, `graph`, `hook`, `vet` | `< 250 ms` fail-open hooks, vetting, `[GREP_GUARD]`, read ledger, compaction/churn/lease guards, and AST slicing |
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
 | [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |
