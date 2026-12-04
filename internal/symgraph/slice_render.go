@@ -21,7 +21,7 @@ type SliceLineCache map[string][]string
 
 func (sc *Scope) renderSliceCapsule(o SliceOptions, g *Graph, tiers SliceTiers, maxBytes int) string {
 	var buf bytes.Buffer
-	hdr := fmt.Sprintf("# slice: %s (budget: %d tokens)\n", o.Slice, o.Budget)
+	hdr := fmt.Sprintf("# slice: %s (budget: %d tokens)\n", sanitizeSymbolText(o.Slice, false), o.Budget)
 	if len(hdr) <= maxBytes {
 		buf.WriteString(hdr)
 	}
@@ -54,7 +54,7 @@ func (sc *Scope) renderSliceCapsule(o SliceOptions, g *Graph, tiers SliceTiers, 
 	}
 	for _, idx := range tiers.Hop2 {
 		s := g.Syms[idx]
-		line := fmt.Sprintf("[Hop 2] %s:%d-%d (%s)  %s\n", s.Path, s.StartLine, s.EndLine, s.QualName(), s.Sig)
+		line := fmt.Sprintf("[Hop 2] %s:%d-%d (%s)  %s\n", sanitizeSymbolText(s.Path, false), s.StartLine, s.EndLine, sanitizeSymbolText(s.QualName(), false), sanitizeSymbolText(s.Sig, false))
 		sc.appendWithinBudget(&buf, line, symMax)
 	}
 	sc.appendWithinBudget(&buf, extrasBuf.String(), maxBytes)
@@ -187,8 +187,10 @@ func indentBlockLines(text string) string {
 
 // FormatHop0Symbol formats a full Hop-0 symbol body block fitted to remBytes.
 func (sc *Scope) FormatHop0Symbol(cache SliceLineCache, s RankedSymbol, remBytes int) string {
+	safePath := sanitizeSymbolText(s.Path, false)
+	safeQual := sanitizeSymbolText(s.QualName(), false)
 	makeHdr := func(end int) string {
-		return fmt.Sprintf("[Hop 0] %s:%d-%d (%s)\n", s.Path, s.StartLine, end, s.QualName())
+		return fmt.Sprintf("[Hop 0] %s:%d-%d (%s)\n", safePath, s.StartLine, end, safeQual)
 	}
 	if len(makeHdr(s.StartLine)) > remBytes {
 		return ""
@@ -197,7 +199,7 @@ func (sc *Scope) FormatHop0Symbol(cache SliceLineCache, s RankedSymbol, remBytes
 	if len(lines) == 0 {
 		lines = []string{s.Sig}
 	}
-	return fitLinesToBudget(makeHdr, lines, s.StartLine, remBytes)
+	return fitLinesToBudget(makeHdr, sanitizeSymbolLines(lines), s.StartLine, remBytes)
 }
 
 func (sc *Scope) formatHop1Symbol(cache SliceLineCache, s RankedSymbol, c Hop1Cand, remBytes int) string {
@@ -205,16 +207,18 @@ func (sc *Scope) formatHop1Symbol(cache SliceLineCache, s RankedSymbol, c Hop1Ca
 	if conf == "" {
 		conf = ConfidenceExtracted
 	}
+	safePath := sanitizeSymbolText(s.Path, false)
+	safeQual := sanitizeSymbolText(s.QualName(), false)
 	span := s.EndLine - s.StartLine + 1
 	if span <= hop1MaxFullLines {
 		makeHdr := func(end int) string {
-			return fmt.Sprintf("[Hop 1] %s:%d-%d (%s) [%s]\n", s.Path, s.StartLine, end, s.QualName(), conf)
+			return fmt.Sprintf("[Hop 1] %s:%d-%d (%s) [%s]\n", safePath, s.StartLine, end, safeQual, conf)
 		}
 		lines := sc.readLinesRangeCached(cache, s.OID, s.Path, s.StartLine, s.EndLine)
 		if len(lines) == 0 {
 			lines = []string{s.Sig}
 		}
-		return fitLinesToBudget(makeHdr, lines, s.StartLine, remBytes)
+		return fitLinesToBudget(makeHdr, sanitizeSymbolLines(lines), s.StartLine, remBytes)
 	}
 	start := s.StartLine
 	if c.CallLine >= s.StartLine && c.CallLine <= s.EndLine {
@@ -222,10 +226,10 @@ func (sc *Scope) formatHop1Symbol(cache SliceLineCache, s RankedSymbol, c Hop1Ca
 	}
 	end := min(s.EndLine, start+hop1SnippetLines-1)
 	makeHdr := func(last int) string {
-		return fmt.Sprintf("[Hop 1] %s:%d-%d (%s snippet %d-%d) [%s]\n", s.Path, s.StartLine, s.EndLine, s.QualName(), start, last, conf)
+		return fmt.Sprintf("[Hop 1] %s:%d-%d (%s snippet %d-%d) [%s]\n", safePath, s.StartLine, s.EndLine, safeQual, start, last, conf)
 	}
 	lines := sc.readLinesRangeCached(cache, s.OID, s.Path, start, end)
-	return fitLinesToBudget(makeHdr, lines, start, remBytes)
+	return fitLinesToBudget(makeHdr, sanitizeSymbolLines(lines), start, remBytes)
 }
 
 func fitLinesToBudget(makeHdr func(endLine int) string, lines []string, startLine, remBytes int) string {

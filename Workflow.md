@@ -20,7 +20,7 @@ flowchart LR
 |---|---|---|
 | **Stay under `TokenKnee`** | `<= 60%` model context ([`rules/session-sizing.md`](rules/session-sizing.md)) | Size sessions to one phase or `<= 3` small tasks; run `fyr checkpoint save` before `/compact` |
 | **Decide once, build clean** | Zero mid-build questions (`[KICKOFF_GUARD]`) | Settle scope, `PRD.md`, and `ADR-*` choices before edits |
-| **Search before reading** | `fyr search --slice` / `--contracts` / `--affected` / `--skeleton` | Cut token waste; hooks clamp unranged reads over `400` lines |
+| **Search before reading** | `fyr ast --slice` / `--symbol` / `--contracts` / `--affected` / `--skeleton` | Cut token waste; hooks enforce `[GREP_GUARD]` and clamp reads over `400` lines |
 | **Fail-open hooks, hard gates** | `< 250 ms` hooks + `verify` / `gate` / `land` / `close` | Guide turns without stalls while blocking bad commits |
 | **Keep state outside chat** | `~/.config/fyr/brain.db` and `metrics.db` | Preserve `plan`, `adr`, `bug`, `testing`, `review`, `change`, `handoff` |
 
@@ -62,7 +62,7 @@ sequenceDiagram
     participant Fyr as "fyr CLI and Brain"
     participant Sub as "Isolated Subagents"
     Op->>Lead: Request new feature or goal
-    Lead->>Fyr: fyr resume + fyr search --slice
+    Lead->>Fyr: fyr resume + fyr ast --slice
     Fyr-->>Lead: Handoff, open plans, PRD, AST slice
     Lead->>Sub: explorer recon brief (10+ unread files)
     Sub-->>Lead: Brief in scratch
@@ -81,7 +81,7 @@ sequenceDiagram
 Follow these seven steps in order:
 
 1. **Run `fyr resume`:** Load `AGENTS.md`, open records, the newest handoff, `TODO.md`, open plans, and memory.
-2. **Search before opening files:** Query `fyr search --slice`, `--contracts`, `--affected`, and `--skeleton`. If scope spans `10+` unread files, dispatch `explorer` and save its brief as a closed recon plan.
+2. **Search before opening files:** Query `fyr ast --slice`, `--symbol`, `--contracts`, `--affected`, and `--skeleton`. If scope spans `10+` unread files, dispatch `explorer` and save its brief as a closed recon plan.
 3. **Draft `PLAN-*`:** Write the plan in `.agents/scratch/` per [`skills/fyr-feature/SKILL.md`](skills/fyr-feature/SKILL.md) and store it with `fyr record add plan`. Pick worker and judge models with `fyr models --pick`. If a surface exceeds one screen, author a `SPEC-*` record via `/fyr-spec` first.
 4. **Run a cold-reader check:** Dispatch `reviewer` once with plan text only (`<= 15` tool calls, `<= 10` findings). Apply accepted fixes with `fyr record edit`.
 5. **Hold one pre-build interview:** Settle `Open:` rows, approve `PRD.md` or `ADR-*` updates, confirm test tiers, and record `workers: yes | no`. Plans with `2+` AI-only phases default to `workers: yes`.
@@ -127,7 +127,7 @@ flowchart LR
 
 ### 4.3 Bugs and releases
 
-- **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr search --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
+- **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr ast --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
 - **Release to finish (`/fyr-preflight`):** Follow [`skills/fyr-preflight/SKILL.md`](skills/fyr-preflight/SKILL.md) on a direct operator turn only. Complete dirty-tree DoD first, then run [`workflows/preflight_gate.py`](workflows/preflight_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run `DEPLOY-*` steps.
 
 ## 5. Definition of Done (DoD)

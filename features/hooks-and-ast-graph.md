@@ -4,12 +4,12 @@
 
 ## Hook lifecycle across a turn
 
-Antigravity calls `fyr search --hook` across five events (`session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, `stop`) under `< 250 ms` (`PRD.md` R3, `internal/hooks/hook.go`). Every hook obeys a `200 ms` deadline (`defaultHookDeadline`) and fails open if stores are locked or missing. Regular marker files at `~/.config/fyr/no-hooks` or `.agents/scratch/no-hooks` disable hooks (`os.Lstat`; `FYR_RELAY=1` ignores repo-local markers).
+Antigravity calls `fyr hook` (`fyr search --hook` shim in `v9.x`) across five events (`session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, `stop`) under `< 250 ms` (`PRD.md` R3, `internal/hooks/hook.go`). Every hook obeys a `200 ms` deadline (`defaultHookDeadline`) and fails open if stores are locked or missing. Regular marker files at `~/.config/fyr/no-hooks` or `.agents/scratch/no-hooks` disable hooks (`os.Lstat`; `FYR_RELAY=1` ignores repo-local markers).
 
 ```mermaid
 sequenceDiagram
     participant Agy as "Antigravity CLI (agy)"
-    participant Hook as "fyr search --hook"
+    participant Hook as "fyr hook"
     participant DB as ".agents/scratch/search.db"
     participant Brain as "~/.config/fyr/brain.db"
     Agy->>Hook: session-start (<= 1,500 B capsule)
@@ -29,7 +29,7 @@ sequenceDiagram
     Hook-->>Agy: allow, [VERIFY_STAMP], or [INTENT_DRIFT] continue
 ```
 
-At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, and dirty Go count. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v13`. `PreToolUse` enforces `[CHURN_WARN]`/`[CHURN_BREAKER]` and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
+At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, and dirty Go count. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v15`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
 
 ## Pure-Go AST and Markdown symbol graph
 
@@ -42,21 +42,22 @@ flowchart LR
     repoFiles["Tracked repo files\n(Go, TS/TSX, Python, optional MD)"] --> indexer["fyr index\n(git reconcile)"]
     indexer --> ftsIndex["FTS5 index\n(heading, body, tokens)"]
     indexer --> astGraph["AST graph\n(imports, Tarjan, Louvain)"]
-    ftsIndex --> queryEngine["fyr search / PreInvocation"]
+    ftsIndex --> queryEngine["fyr ast / fyr search / PreInvocation"]
     astGraph --> queryEngine
     astGraph --> graphCmd["fyr graph\n(internal/graph, webpreview)"]
-    queryEngine --> sliceOut["--slice (PageRank + specs)"]
+    queryEngine --> sliceOut["--slice / --symbol (FTS5 + PageRank)"]
     queryEngine --> contractsOut["--contracts (sigs, specs, ADRs)"]
     queryEngine --> skelOut["--skeleton / --path / --affected / --map"]
 ```
 
 Query the graph and linked contracts from the terminal or inside subagent reconnaissance:
 
-- **`fyr search --slice`:** Builds a PageRank slice (`0`–`2` hops, default `2,000` tokens) with linked records and FTS5 fallback. CLI mode prints a clean `<= 600 B` `spec_contracts:` digest; hook mode wraps it in a `crypto/rand` `BEGIN DATA` fence.
-- **`fyr search --contracts`:** Projects exported Go/TS signatures (`[CODE_SIGNATURES]`), linked `SPEC-*` contracts, and accepted `ADR-*` `[GUARDRAILS]` (`internal/search/contracts.go`). It reads per-scope `brain.db` specs (`brain.ListCurrentSpecsCtx`) with `.agents/trail.jsonl` fallback on unsynced clones.
-- **`fyr search --skeleton`:** Prints declaration line ranges and signatures (or Markdown headings) so callers read only needed lines.
-- **`fyr search --affected` & `--path`:** Traces reverse-BFS blast radius (`<= 2` hops) or shortest call and import paths (`<= 6` hops).
-- **`fyr search --map`:** Prints top-10 God Nodes by PageRank, package import dependencies, and dependency cycles.
+- **`fyr ast --slice`:** Builds a hybrid FTS5-seeded PageRank slice (`0`–`2` hops, default `2,000` tokens) with linked records (`ADR-544`). CLI mode prints a clean `<= 600 B` `spec_contracts:` digest; hook mode wraps it in a `crypto/rand` `BEGIN DATA` fence.
+- **`fyr ast --symbol`:** Fetches exact symbol bodies for one or more `[NAME...]` targets (or exported declarations) within `--budget` tokens (`SPEC-fyr-ast-retrieval`).
+- **`fyr ast --contracts`:** Projects exported Go/TS signatures (`[CODE_SIGNATURES]`), linked `SPEC-*` contracts, and accepted `ADR-*` `[GUARDRAILS]` (`internal/search/contracts.go`). It reads per-scope `brain.db` specs (`brain.ListCurrentSpecsCtx`) with `.agents/trail.jsonl` fallback on unsynced clones.
+- **`fyr ast --skeleton`:** Prints declaration line ranges and signatures (or Markdown headings) so callers read only needed lines.
+- **`fyr ast --affected` & `--path`:** Traces reverse-BFS blast radius (`<= 2` hops) or shortest call and import paths (`<= 6` hops).
+- **`fyr ast --map`:** Prints top-10 God Nodes by PageRank, package import dependencies, and dependency cycles.
 
 ## Stateful prompt vetting, directives, and decomposition
 
@@ -132,14 +133,14 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v13`) break loops and budget overruns before burning context. Schema `v13` adds `target_path`, `turn_num`, `completed`, and `ts_ms` to `watchdog_ring` with a `256`-row cap per conversation.
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v15`) break loops and budget overruns before burning context. Schema `v15` builds on `v13`–`v14` (`watchdog_ring`, `session_meta` compaction fields) with AST-aligned code chunks and bounded GC (`3d` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
 
 ```mermaid
 flowchart LR
     preCall["PreToolUse"] --> bashGuard["checkInteractiveBashGuard"]
     preCall --> watchPre["evaluateWatchdogPre"]
     bashGuard -- "Interactive, git safety, or net git" --> bashOut["Deny INTERACTIVE_STDIN, GIT_SAFETY,\nor GIT_TERMINAL_PROMPT=0"]
-    watchPre --> ringDB[("search.db v13\nwatchdog_ring + session_meta")]
+    watchPre --> ringDB[("search.db v15\nwatchdog_ring + session_meta")]
     ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
     postCall["PostToolUse"] --> postMark["wdMarkPostToolCtx\n(completed=1); returns {}"]
     postMark -.-> ringDB
@@ -150,7 +151,7 @@ flowchart LR
 | `[INTERACTIVE_STDIN]` | `internal/hooks/guard/hook_bash_guard.go` | Blocks interactive stdin (`read -p`, `ssh` without `-o BatchMode=yes` + command) and prepends `export GIT_TERMINAL_PROMPT=0; ` on network `git` calls |
 | `[GIT_SAFETY]` | `internal/hooks/guard/hook_bash_git.go` | Denies broad `git add` (`-A`, `--all`, `--no-ignore-removal`, `.`, `..`, `*`, `:/`, `:(top)`) and chained `git commit` (`&&`, `;`, newline, `&`, including `||` continuations) |
 | `[KICKOFF_GUARD]` | `internal/hooks/guard/hook_pretool_ask.go` | Denies mid-build `ask_question` calls during Kickoff or worker turns unless citing a `PRD.md`/ADR conflict, Re-plan trigger, or quota exhaustion |
-| `[SEARCH_NUDGE]` | `internal/hooks/guard/hook_pretool_nudge.go` | Emits one allow-with-notice nudge per turn steering indexed symbol greps toward `fyr search --refs` or `--slice` |
+| `[GREP_GUARD]` | `internal/hooks/guard/hook_pretool_nudge.go` | Hard-denies indexed-symbol greps with inline redacted AST locations/callers/snippets and one-shot denies (`-4` sentinel) broad non-symbol code greps with top FTS5 hits (`ADR-544`) |
 | `[POLL_LOOP]` | `internal/hooks/hook_watchdog.go` | Breaks repeated polling tool-call loops tracked in `watchdog_ring` |
 | `[ERROR_LOOP]` | `internal/hooks/hook_watchdog_ring.go` | Breaks `>= 3` identical failing calls or A-B-A-B repeating error loops in `watchdog_ring` |
 | `[SUBAGENT_BUDGET]` | `internal/hooks/hook_watchdog.go` | Tracks per-session `tool_calls` in `session_meta`, warning then denying at `(90, 120)` for builders and `(25, 40)` for audit roles |
@@ -184,6 +185,6 @@ flowchart LR
 
 Explore full CLI flags, inspect how brain records feed `PreInvocation`, or preview your symbol graph:
 
-- See all flags in the [CLI Reference for `fyr search`](../docs/cli-reference.md#fyr-search), [`fyr graph`](../docs/cli-reference.md#fyr-graph), and [`fyr index`](../docs/cli-reference.md#fyr-index).
+- See all flags in the [CLI Reference for `fyr ast`](../docs/cli-reference.md#fyr-ast), [`fyr search`](../docs/cli-reference.md#fyr-search), [`fyr graph`](../docs/cli-reference.md#fyr-graph), and [`fyr index`](../docs/cli-reference.md#fyr-index).
 - Read [Brain Store, Trail & Memory](brain-and-memory.md) to see how matched records feed `PreInvocation` and `fyr resume`.
-- Run `fyr search --map`, `fyr search --contracts`, or `fyr graph --web` to inspect symbols and contracts.
+- Run `fyr ast --map`, `fyr ast --symbol`, `fyr ast --contracts`, or `fyr graph --web` to inspect symbols and contracts.

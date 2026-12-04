@@ -1,6 +1,7 @@
 package symgraph
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -619,6 +620,36 @@ func TestBuildSymbolBodySanitizesControlAndBidi(t *testing.T) {
 		}
 		if budget == 2000 && !strings.Contains(out, "  2: \treturn ") {
 			t.Errorf("budget=%d: expected source tab indentation preserved, got:\n%q", budget, out)
+		}
+	}
+
+	// Exercise public BuildSymbolBody missing-file error and unmatched-symbol error sanitization.
+	var emptyOut bytes.Buffer
+	if err := sc.BuildSymbolBody("pkg/missing\x1b[31m\u202e.go", nil, 2000, &emptyOut); err == nil {
+		t.Fatalf("expected missing-symbols error on nil DB scope")
+	} else {
+		for _, bad := range []string{"\x1b", "\u202e"} {
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("BuildSymbolBody missing-file error leaked %q: %q", bad, err.Error())
+			}
+		}
+	}
+	if _, err := selectSymbolBodyTargets("pkg/evil\x1b[2J.go", selected, []string{"NoMatch\r\u202e"}); err == nil {
+		t.Fatalf("expected unmatched-symbol error")
+	} else {
+		for _, bad := range []string{"\x1b", "\r", "\u202e"} {
+			if strings.Contains(err.Error(), bad) {
+				t.Errorf("selectSymbolBodyTargets error leaked %q: %q", bad, err.Error())
+			}
+		}
+	}
+
+	// Sibling slice renderers (FormatHop0Symbol and renderSliceCapsule) must also sanitize control/bidi bytes.
+	g := NewGraphWithMeta(selected, nil, nil)
+	sliceOut := sc.renderSliceCapsule(SliceOptions{Slice: "Evil\x1b[31m\u202e", Budget: 2000}, g, SliceTiers{Hop0: []int{0}}, 8000)
+	for _, bad := range []string{"\x1b", "\r", "\x07", "\u202e", "\u2028", "\u2029", "\u200b", "\ufe0f"} {
+		if strings.Contains(sliceOut, bad) {
+			t.Errorf("renderSliceCapsule leaked %q:\n%q", bad, sliceOut)
 		}
 	}
 }

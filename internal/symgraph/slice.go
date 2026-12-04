@@ -175,19 +175,19 @@ func (sc *Scope) BuildFileSkeleton(targetPath string, out io.Writer) error {
 		}
 		if chosenPath == "" {
 			chosenPath = p
-			fmt.Fprintf(out, "# %s\n", p)
+			fmt.Fprintf(out, "# %s\n", sanitizeSymbolText(p, false))
 		}
 		if p != chosenPath {
 			break
 		}
-		fmt.Fprintf(out, "%d-%d  %s\n", start, end, sig)
+		fmt.Fprintf(out, "%d-%d  %s\n", start, end, sanitizeSymbolText(sig, false))
 		count++
 	}
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	if count == 0 {
-		return fmt.Errorf("search: no indexed symbols for %s", targetPath)
+		return fmt.Errorf("search: no indexed symbols for %s", sanitizeSymbolText(targetPath, false))
 	}
 	return nil
 }
