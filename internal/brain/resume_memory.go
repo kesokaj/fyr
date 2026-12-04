@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -107,17 +108,17 @@ func MemoryStalenessTag(top string, r Record) string {
 	if top == "" || (r.Kind != "" && r.Kind != "memory") {
 		return ""
 	}
+	root, err := os.OpenRoot(top)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
 	text := r.Title + "\n" + r.Body
-	for _, ref := range extractRepoFileRefs(top, text) {
+	for _, ref := range extractRepoFileRefs(root, text) {
 		if ref.pinHex == "" {
 			continue
 		}
-		abs := filepath.Join(top, filepath.FromSlash(ref.rel))
-		fi, err := os.Lstat(abs)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue
-		}
-		data, err := readRegular(abs, maxBody)
+		data, err := readRepoRegularFile(root, ref.rel, maxBody)
 		if err != nil {
 			continue
 		}
@@ -137,14 +138,18 @@ func appendRepoFilePinsBounded(top, title, body string, limit int) string {
 	if top == "" {
 		return body
 	}
-	refs := extractRepoFileRefs(top, title+"\n"+body)
+	root, err := os.OpenRoot(top)
+	if err != nil {
+		return body
+	}
+	defer root.Close()
+	refs := extractRepoFileRefs(root, title+"\n"+body)
 	var lines []string
 	for _, ref := range refs {
 		if ref.pinHex != "" {
 			continue
 		}
-		abs := filepath.Join(top, filepath.FromSlash(ref.rel))
-		data, err := readRegular(abs, maxBody)
+		data, err := readRepoRegularFile(root, ref.rel, maxBody)
 		if err != nil {
 			continue
 		}
@@ -165,6 +170,61 @@ func appendRepoFilePinsBounded(top, title, body string, limit int) string {
 	return body + sep + block
 }
 
+// statRepoRegularFile checks that rel inside root has no intermediate symlinked
+// directories and ends at a regular file. Opening top via os.OpenRoot preserves
+// legitimate parent symlinks above top (e.g. /var -> /private/var).
+func statRepoRegularFile(root *os.Root, rel string) (os.FileInfo, bool) {
+	if root == nil || rel == "" {
+		return nil, false
+	}
+	parts := strings.Split(rel, "/")
+	for i := 1; i < len(parts); i++ {
+		dir := filepath.FromSlash(strings.Join(parts[:i], "/"))
+		fi, err := root.Lstat(dir)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return nil, false
+		}
+	}
+	fi, err := root.Lstat(filepath.FromSlash(rel))
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
+	return fi, true
+}
+
+func readRepoRegularFile(root *os.Root, rel string, max int64) ([]byte, error) {
+	fi, ok := statRepoRegularFile(root, rel)
+	if !ok {
+		return nil, refuse("%s is not a regular file", rel)
+	}
+	if fi.Size() > max {
+		return nil, refuse("%s is over %d bytes", rel, max)
+	}
+	f, err := root.Open(filepath.FromSlash(rel))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	ffi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !ffi.Mode().IsRegular() || !os.SameFile(fi, ffi) {
+		return nil, refuse("%s is not a regular file", rel)
+	}
+	if ffi.Size() > max {
+		return nil, refuse("%s is over %d bytes", rel, max)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > max {
+		return nil, refuse("%s is over %d bytes", rel, max)
+	}
+	return data, nil
+}
+
 func parseRecordTimestamp(r Record) time.Time {
 	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
 		if t, err := time.Parse(layout, strings.TrimSpace(r.Updated)); err == nil {
@@ -177,7 +237,7 @@ func parseRecordTimestamp(r Record) time.Time {
 	return time.Time{}
 }
 
-func extractRepoFileRefs(top, text string) []repoFileRef {
+func extractRepoFileRefs(root *os.Root, text string) []repoFileRef {
 	idxByPath := map[string]int{}
 	var out []repoFileRef
 	for _, line := range strings.Split(text, "\n") {
@@ -191,13 +251,13 @@ func extractRepoFileRefs(top, text string) []repoFileRef {
 			if cand == "" {
 				continue
 			}
-			abs := filepath.Join(top, filepath.FromSlash(cand))
-			if fi, err := os.Lstat(abs); err == nil && fi.Mode().IsRegular() {
-				linePaths = append(linePaths, cand)
-				if _, seen := idxByPath[cand]; !seen {
-					idxByPath[cand] = len(out)
-					out = append(out, repoFileRef{rel: cand})
-				}
+			if _, ok := statRepoRegularFile(root, cand); !ok {
+				continue
+			}
+			linePaths = append(linePaths, cand)
+			if _, seen := idxByPath[cand]; !seen {
+				idxByPath[cand] = len(out)
+				out = append(out, repoFileRef{rel: cand})
 			}
 		}
 		if linePin != "" && len(linePaths) > 0 {

@@ -145,10 +145,7 @@ func writeResumeAgents(b *strings.Builder, top string, count int, full bool) err
 	case !full:
 		fmt.Fprintf(b, "present (%d B; loaded in system rules)\n", len(data))
 	default:
-		b.Write(data)
-		if len(data) == 0 || data[len(data)-1] != '\n' {
-			b.WriteByte('\n')
-		}
+		b.WriteString(formatPrintableBody(strings.TrimSuffix(string(data), "\n")))
 	}
 	if _, err := os.Stat(filepath.Join(top, "PRD.md")); errors.Is(err, os.ErrNotExist) {
 		b.WriteString("(missing: PRD.md)\n")
@@ -301,10 +298,7 @@ func writeResumeTodoNow(b *strings.Builder, top string) error {
 		b.WriteString("(no ## Now section in TODO.md)\n")
 		return nil
 	}
-	b.WriteString(now)
-	if !strings.HasSuffix(now, "\n") {
-		b.WriteByte('\n')
-	}
+	b.WriteString(formatPrintableBody(now))
 	return nil
 }
 
@@ -431,7 +425,7 @@ func writePlanRecordFull(b *strings.Builder, r Record) {
 	b.WriteString(FormatLine(r, false) + "\n")
 	b.WriteString(ready + "\n")
 	if r.Body != "" {
-		b.WriteString(r.Body + "\n")
+		b.WriteString(formatPrintableBody(r.Body))
 	}
 }
 

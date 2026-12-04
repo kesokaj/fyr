@@ -42,7 +42,7 @@ func ReadyPhasesLine(body string) string {
 			}
 		}
 		if unblocked {
-			ready = append(ready, p.label)
+			ready = append(ready, search.Printable(p.label))
 		}
 	}
 	if len(ready) == 0 {

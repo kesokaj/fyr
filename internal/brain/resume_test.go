@@ -2,6 +2,8 @@ package brain
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -454,4 +456,259 @@ func extractResumeSection(t *testing.T, text, header, nextHeader string) string 
 		t.Fatalf("missing next section %q after %q", nextHeader, header)
 	}
 	return sec
+}
+
+func TestResumeSanitizesAgentsAndTodoNow(t *testing.T) {
+	t.Parallel()
+	dir := repo(t)
+	home := t.TempDir()
+	agentsBody := "# AGENTS.md — demo\n\tKeep tabs.\nEvil \x1b[31mRED\x1b[0m \u009b2J \u202eSPOOF\u202c\n"
+	todoBody := "# TODO.md\n\n## Now\n\n- [ ] Clean — item\tkept\n- [ ] Bad \x1b[32mTASK\x1b[0m \u009b31m \u202eEVIL\u202c\n\n## Next\n\n- Later\n"
+	if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(agentsBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "PRD.md"), []byte("# PRD.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte(todoBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	unsafe := "\x1b\u009b\u202e\u202c"
+
+	compact, err := Resume(opts(dir, home))
+	if err != nil {
+		t.Fatalf("Resume compact: %v", err)
+	}
+	wantCompactAgents := fmt.Sprintf("## AGENTS.md\npresent (%d B; loaded in system rules)\n", len(agentsBody))
+	if !strings.Contains(compact, wantCompactAgents) {
+		t.Errorf("compact AGENTS.md summary changed:\n%s", compact)
+	}
+	if strings.Contains(compact, "SPOOF") {
+		t.Errorf("compact mode leaked AGENTS.md body:\n%s", compact)
+	}
+	compactTodo := extractResumeSection(t, compact, "## TODO.md Now", "\n## Open plans")
+	if strings.ContainsAny(compactTodo, unsafe) {
+		t.Errorf("compact TODO.md Now emitted unsanitized control/bidi runes:\n%q", compactTodo)
+	}
+	for _, want := range []string{"- [ ] Clean — item\tkept", "- [ ] Bad ?[32mTASK?[0m ?31m ?EVIL?"} {
+		if !strings.Contains(compactTodo, want) {
+			t.Errorf("compact TODO.md Now missing %q:\n%q", want, compactTodo)
+		}
+	}
+
+	full, err := ResumeWithOptions(opts(dir, home), ResumeOptions{Full: true})
+	if err != nil {
+		t.Fatalf("Resume full: %v", err)
+	}
+	fullAgents := extractResumeSection(t, full, "## AGENTS.md", "\n## Open records")
+	if strings.ContainsAny(fullAgents, unsafe) {
+		t.Errorf("full AGENTS.md emitted unsanitized control/bidi runes:\n%q", fullAgents)
+	}
+	wantFullAgents := "# AGENTS.md — demo\n\tKeep tabs.\nEvil ?[31mRED?[0m ?2J ?SPOOF?\n"
+	if fullAgents != wantFullAgents {
+		t.Errorf("full AGENTS.md = %q, want %q", fullAgents, wantFullAgents)
+	}
+	fullTodo := extractResumeSection(t, full, "## TODO.md Now", "\n## Open plans")
+	if strings.ContainsAny(fullTodo, unsafe) {
+		t.Errorf("full TODO.md Now emitted unsanitized control/bidi runes:\n%q", fullTodo)
+	}
+
+	// Edge cases: empty AGENTS.md and AGENTS.md without trailing newline.
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"empty", "", "\n"},
+		{"no_trailing_nl", "No newline \x1b[1mbold", "No newline ?[1mbold\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "AGENTS.md"), []byte(tc.raw), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := ResumeWithOptions(opts(dir, home), ResumeOptions{Full: true})
+			if err != nil {
+				t.Fatalf("Resume full (%s): %v", tc.name, err)
+			}
+			sec := extractResumeSection(t, out, "## AGENTS.md", "\n## Open records")
+			if sec != tc.want {
+				t.Errorf("full AGENTS.md (%s) = %q, want %q", tc.name, sec, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeSanitizesPlanReadyPhasesAndFullBody(t *testing.T) {
+	t.Parallel()
+	unsafe := "\x1b\u009b\u202e\u202c"
+
+	// 1. Direct ReadyPhasesLine and writePlanRecordFull with C0, C1, and bidi escapes.
+	rawPlanBody := "### Phase 1 — \x1b[31mRed\x1b[0m \u009b2J \u202eSpoof\u202c (after: none)\n" +
+		"- [ ] Task \x1b[33mwarn\x1b[0m\tkeep-tab \u202ebidi\u202c\n\n" +
+		"### Phase 2 — Clean — UTF8 (after: none)\n" +
+		"- [ ] Safe task\n"
+	ready := ReadyPhasesLine(rawPlanBody)
+	if strings.ContainsAny(ready, unsafe) {
+		t.Errorf("ReadyPhasesLine leaked unsafe runes: %q", ready)
+	}
+	wantReady := "Ready phases: Phase 1 — ?[31mRed?[0m ?2J ?Spoof?, Phase 2 — Clean — UTF8"
+	if ready != wantReady {
+		t.Errorf("ReadyPhasesLine = %q, want %q", ready, wantReady)
+	}
+
+	var pb strings.Builder
+	writePlanRecordFull(&pb, Record{
+		ID:     "PLAN-2026-12-04-sec",
+		Kind:   "plan",
+		Status: "open",
+		Date:   "2026-12-04",
+		Title:  "Plan title",
+		Body:   rawPlanBody,
+	})
+	planOut := pb.String()
+	if strings.ContainsAny(planOut, unsafe) {
+		t.Errorf("writePlanRecordFull leaked unsafe runes:\n%q", planOut)
+	}
+	for _, want := range []string{
+		wantReady,
+		"- [ ] Task ?[33mwarn?[0m\tkeep-tab ?bidi?",
+		"### Phase 2 — Clean — UTF8 (after: none)",
+	} {
+		if !strings.Contains(planOut, want) {
+			t.Errorf("writePlanRecordFull missing %q:\n%q", want, planOut)
+		}
+	}
+
+	// 2. End-to-end Resume (compact and --full) for a stored open plan containing C1 & bidi runes.
+	dir := repo(t)
+	home := t.TempDir()
+	storedBody := "### Phase 1 — \u009b31mC1\u009b0m \u202eBidi\u202c (after: none)\n- [ ] Step \u009b2J \u202eFlip\u202c\n"
+	add(t, opts(dir, home), "plan", "Stored plan", storedBody, "id", "PLAN-2026-12-04-stored")
+
+	for _, fullMode := range []bool{false, true} {
+		out, err := ResumeWithOptions(opts(dir, home), ResumeOptions{Full: fullMode})
+		if err != nil {
+			t.Fatalf("Resume(full=%v): %v", fullMode, err)
+		}
+		sec := extractResumeSection(t, out, "## Open plans", "\n## Recent changes")
+		if strings.ContainsAny(sec, unsafe) {
+			t.Errorf("Resume(full=%v) Open plans leaked C1/bidi runes:\n%q", fullMode, sec)
+		}
+		if !strings.Contains(sec, "Ready phases: Phase 1 — ?31mC1?0m ?Bidi?") {
+			t.Errorf("Resume(full=%v) missing sanitized Ready phases:\n%q", fullMode, sec)
+		}
+		if !strings.Contains(sec, "- [ ] Step ?2J ?Flip?") {
+			t.Errorf("Resume(full=%v) missing sanitized plan body:\n%q", fullMode, sec)
+		}
+	}
+}
+
+func TestResumeMemoryRejectsIntermediateSymlinkDirsAndPreservesParentSymlink(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("external secret payload\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	realParent := t.TempDir()
+	realRepo := filepath.Join(realParent, "repo")
+	if err := os.MkdirAll(filepath.Join(realRepo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(realRepo, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legitBytes := []byte("package sub\n// legitimate file\n")
+	if err := os.WriteFile(filepath.Join(realRepo, "sub", "legit.go"), legitBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// External intermediate symlinked directories (direct and nested).
+	if err := os.Symlink(outside, filepath.Join(realRepo, "extlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(realRepo, "nested", "extlink")); err != nil {
+		t.Fatal(err)
+	}
+	// In-repo intermediate symlinked directory and direct leaf symlink.
+	if err := os.Symlink("sub", filepath.Join(realRepo, "inlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, filepath.Join(realRepo, "leaf.txt")); err != nil {
+		t.Fatal(err)
+	}
+	// Legitimate parent symlink above top (simulating /var -> /private/var).
+	parentLink := filepath.Join(t.TempDir(), "parent-link")
+	if err := os.Symlink(realParent, parentLink); err != nil {
+		t.Fatal(err)
+	}
+	viaParentTop := filepath.Join(parentLink, "repo")
+
+	// 1. appendRepoFilePinsBounded must NOT hash/pin through any symlinked dir or leaf.
+	for _, badRef := range []string{
+		"extlink/secret.txt",
+		"nested/extlink/secret.txt",
+		"inlink/legit.go",
+		"leaf.txt",
+	} {
+		body := "Check " + badRef + " carefully."
+		if got := appendRepoFilePinsBounded(realRepo, "title", body, maxBody); got != body {
+			t.Errorf("appendRepoFilePinsBounded pinned symlinked path %q: got %q", badRef, got)
+		}
+		if got := appendRepoFilePinsBounded(viaParentTop, "title", body, maxBody); got != body {
+			t.Errorf("appendRepoFilePinsBounded(viaParentTop) pinned symlinked path %q: got %q", badRef, got)
+		}
+	}
+
+	// 2. MemoryStalenessTag must NOT emit STALE or hash through any symlinked dir or leaf.
+	for _, badRef := range []string{
+		"extlink/secret.txt",
+		"nested/extlink/secret.txt",
+		"inlink/legit.go",
+		"leaf.txt",
+	} {
+		rec := Record{
+			ID:    "MEMORY-sym-escape",
+			Kind:  "memory",
+			Title: "Symlink test",
+			Body:  "See " + badRef + " sha256:0000000",
+		}
+		if tag := MemoryStalenessTag(realRepo, rec); tag != "" {
+			t.Errorf("MemoryStalenessTag(%q) = %q, want empty", badRef, tag)
+		}
+		if tag := MemoryStalenessTag(viaParentTop, rec); tag != "" {
+			t.Errorf("MemoryStalenessTag(viaParentTop, %q) = %q, want empty", badRef, tag)
+		}
+	}
+
+	// 3. Legitimate nested regular file MUST still be pinned and checked, including through parent symlink above top.
+	sum := sha256.Sum256(legitBytes)
+	wantPinHex := hex.EncodeToString(sum[:6])
+	wantPinLine := "<!-- pin: sub/legit.go sha256:" + wantPinHex + " -->"
+	for _, top := range []string{realRepo, viaParentTop} {
+		pinned := appendRepoFilePinsBounded(top, "Legit", "Inspect sub/legit.go first.", maxBody)
+		if !strings.Contains(pinned, wantPinLine) {
+			t.Errorf("appendRepoFilePinsBounded(%s) missing %q:\n%s", top, wantPinLine, pinned)
+		}
+		matchRec := Record{
+			ID:    "MEMORY-legit-match",
+			Kind:  "memory",
+			Title: "Legit match",
+			Body:  "sub/legit.go sha256:" + wantPinHex,
+		}
+		if tag := MemoryStalenessTag(top, matchRec); tag != "" {
+			t.Errorf("MemoryStalenessTag(%s, matching) = %q, want empty", top, tag)
+		}
+		staleRec := Record{
+			ID:    "MEMORY-legit-stale",
+			Kind:  "memory",
+			Title: "Legit stale",
+			Body:  "sub/legit.go sha256:0000000",
+		}
+		wantTag := "[STALE: sub/legit.go modified since MEMORY-legit-stale]"
+		if tag := MemoryStalenessTag(top, staleRec); tag != wantTag {
+			t.Errorf("MemoryStalenessTag(%s, stale) = %q, want %q", top, tag, wantTag)
+		}
+	}
 }
