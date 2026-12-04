@@ -124,7 +124,8 @@ func subverbOf(where string, line int, name string, spec VerbSpec, rest []string
 }
 
 // candidate is a span that may name a path of the checkout: p without a
-// leading ./ or a trailing /, and the :N or :N-M it carries (0 when none).
+// leading ./ or a trailing /, the :N or :N-M it carries (0 when none), and
+// any parenthesized symbol name from a `path:line (Symbol)` citation.
 type candidate struct {
 	where   string
 	line    int
@@ -132,19 +133,22 @@ type candidate struct {
 	p       string
 	n, m    int
 	hasLine bool
+	sym     string
 }
 
 // pathCandidate reads one span as a path candidate (rule (a), D11, D12), or
-// false: one token, no placeholder or glob, no `..`, no URL, not absolute,
+// false: one token (optionally followed by a parenthesized citation after
+// `:N` or `:N-M`), no placeholder or glob, no `..`, no URL, not absolute,
 // not a Go identifier, anchored on a tracked top-level entry. The ignore
 // check comes later, for every candidate at once.
 func (k *checker) pathCandidate(where string, c chunk) (candidate, bool) {
 	tok := c.text
-	if tok == "" || strings.ContainsAny(tok, " \t<>*{}$~…") || strings.Contains(tok, "..") || strings.Contains(tok, "://") || strings.HasPrefix(tok, "/") {
+	pathTok, sym := splitSymbolCitation(tok)
+	if pathTok == "" || strings.ContainsAny(pathTok, " \t<>*{}$~…") || strings.Contains(pathTok, "..") || strings.Contains(pathTok, "://") || strings.HasPrefix(pathTok, "/") {
 		return candidate{}, false
 	}
-	cand := candidate{where: where, line: c.line, token: tok}
-	p, n, m, hasLine := splitLine(tok)
+	cand := candidate{where: where, line: c.line, token: tok, sym: sym}
+	p, n, m, hasLine := splitLine(pathTok)
 	cand.n, cand.m, cand.hasLine = n, m, hasLine
 	if p == "" || p == "." {
 		return candidate{}, false
@@ -212,6 +216,9 @@ func (k *checker) checkPath(c candidate) (Finding, bool) {
 	}
 	if c.n > n || c.m > n {
 		return Finding{c.where, c.line, "line", fmt.Sprintf("`%s`: %s has %d lines", c.token, c.p, n)}, true
+	}
+	if c.sym != "" {
+		return k.checkSymbolCitation(c)
 	}
 	return Finding{}, false
 }
