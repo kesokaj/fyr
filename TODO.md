@@ -8,19 +8,15 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Post-Wave (`Phase 5` Coordinator next; Wave 1 Phases 1 & 2 landed at `5227b64e`, `c7ca41fb`; Wave 2a Phase 3c, `BUG-544` creds framing, and Phase 3a landed at `cf00fd92`, `6ac213c8`, `1975687f`; Wave 2b Phase 3b landed at `c0fea64b`; Wave 3 Phase 4 landed at `770ca19e`):
-- [ ] Confirm `fyr` binary path (build scratch binary from `main` + isolated `--home` for `fyr check`/`fyr verify` so new `--symbol` CLI vocabulary validates before real-home install), apply pre-approved `PRD.md` R3/R4 `enforced by:` pins (`TestPreToolUseGrepGuard`, `TestSchemaV14ToV15InPlaceUpgrade`) per locked `O3`, and sync `SPEC-fyr-ast-retrieval` (`Status: agreed`)
-- [ ] Run scratch install smoke (`go run ./cmd/fyr install --home .agents/scratch/home-ast-smoke && go run ./cmd/fyr status --home .agents/scratch/home-ast-smoke`) and full `fyr verify` (`gofmt`, `go vet`, `go test -race ./...`, `fyr check`)
-- [ ] Dispatch `reviewer` (`--code --docs`, diff only, `HIGH` tier unless P0/high escalation) and `security` (diff + blast radius on `internal/hooks/guard/` shell parsing & signature/snippet redaction; `HIGH` tier unless P0/high escalation, per `D22`), cap rework at `<= 2` rounds, run scoped isolated `fyr eval` (`"$FYR" eval --home ~/.config/fyr/dev/fyr-eval --runner isolate <changed-rules-rows>`) for changed `context/`/`rules/`, tick plan boxes, update `TODO.md`, and run `/fyr-handoff`
-- [ ] Checkpoint — full `fyr verify` passes, all phases closed cleanly, closing handoff stored (never real-home install without explicit operator turn)
+(empty — `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` closed cleanly; no open plan)
 
 ## Next
 
-- Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal (including migrating remaining `fyr search --slice`/`--affected`/`--skeleton`/`--contracts`/`--map` restatements in `agents/*.md`, `skills/*/SKILL.md`, `GUIDE-eval.md`, and `internal/vet/route.go` to `fyr ast` with scoped `fyr eval`), then run `/fyr-preflight v10.0.0`
+- Release (`[operator]` turn): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal (including migrating remaining `fyr search --slice`/`--affected`/`--skeleton`/`--contracts`/`--map` restatements in `agents/*.md`, `skills/*/SKILL.md`, `GUIDE-eval.md`, and `internal/vet/route.go` to `fyr ast` with scoped `fyr eval`), then run `/fyr-preflight v10.0.0`
 
 ## Backlog
 
-(empty — `ADR-542` D8 merged into `PLAN-2026-12-03-2249` Phase 3c)
+- 2026-12-04 · [operator] Install clean pushed `main` into local real home per `DEPLOY-local` § Operator steps (`go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status` -> `drift none`, warning-free `binary` line) before running real-home smoke checks or `/fyr-preflight v10.0.0` (source: `PLAN-2026-12-03-2249` Phase 5)
 
 ## Auto / Proposals
 
