@@ -4,6 +4,7 @@
 
 ## 2026-12-04
 
+- 10:29 · [session] Handoff — 2026-12-04 — Wave 3 Landed (Phase 4 CLI --symbol, Harness Rules/Context & Track 1 Docs) & Ready for Coordinator Phase 5 (HANDOFF-2026-12-04-1027-wave3-landed-phase4-cli-symbol-docs)
 - 09:57 · [session] Handoff — 2026-12-04 — Wave 2b Landed (Phase 3b Hybrid FTS5 --slice, BuildSymbolBody, Multi-Word fyr search & 12-Query Benchmark) & Ready for Wave 3 (... (HANDOFF-2026-12-04-0955-wave2b-landed-phase3b-hybrid-slice-bench)
 - 09:14 · [session] Handoff — 2026-12-04 — Wave 2a Landed (Phase 3a Schema v15 + Phase 3c Symbol Citations + BUG-544 Creds Framing) & Ready for Phase 3b (HANDOFF-2026-12-04-0913-wave2a-landed-v15-citations-creds)
 - 02:07 · [dream] queued write literal step version strings in search.db chained schema migrations (PROPOSAL-2026-12-04-0207-dream-project-write-literal-step-version-strings)
