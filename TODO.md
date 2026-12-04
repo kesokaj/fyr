@@ -8,9 +8,9 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 2 (`Phase 3a` + `Phase 3c` parallel via `/fyr-swarm` -> `Phase 3b`; Wave 1 Phases 1 & 2 landed on `main` at `5227b64e`, `c7ca41fb`):
-- [ ] Phase 3a — Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning (`internal/search/{store,store_migrate,inserter,reconcile,symgraph}.go`, `query_test.go`, `schema_migration_ast_test.go`; `internal/search` <= 34 prod `.go` files)
-- [ ] Phase 3c — Pure-Go `±2`-Line Symbol Citation Verification (`ADR-542` D8; `internal/check/{docs.go,symbol_citations.go,symbol_citations_test.go}`, parallel with Phase 3a)
+Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 2b (`Phase 3b` next; Wave 1 Phases 1 & 2 landed at `5227b64e`, `c7ca41fb`; Wave 2a Phase 3c, `BUG-544` creds v15 leaf-cell framing, and Phase 3a landed at `cf00fd92`, `6ac213c8`, `1975687f`):
+- [x] Phase 3a — Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning (`1975687f`; `internal/search` 34/35 prod `.go` files; preceded by `internal/isolate/creds` v15 SQLite leaf-cell framing at `6ac213c8`)
+- [x] Phase 3c — Pure-Go `±2`-Line Symbol Citation Verification (`cf00fd92`; `ADR-542` D8; `internal/check` 22/35 prod `.go` files)
 - [ ] Phase 3b — Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark (after Phase 3a; `internal/symgraph/{rank,slice,sym_graph_bounded*}.go`, `internal/search/{search,search_query}.go`, `retrieval_bench_test.go`)
 
 ## Next
