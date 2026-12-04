@@ -59,26 +59,29 @@ func TestAutoVerbOnStatusRunOff(t *testing.T) {
 func TestAutoVerbUsage(t *testing.T) {
 	home, calls := autoHome(t)
 	for name, args := range map[string][]string{
-		"bare":               {"auto"},
-		"unknown":            {"auto", "maybe"},
-		"two":                {"auto", "on", "off"},
-		"conv-idle on off":   {"auto", "off", "--conversation-idle", "2h"},
-		"conv-idle on run":   {"auto", "run", "--conversation-idle", "2h"},
-		"conv-idle bare dry": {"auto", "--dry-run", "--conversation-idle", "2h"},
-		"dry-run on status":  {"auto", "status", "--dry-run"},
-		"force on status":    {"auto", "status", "--force"},
-		"force on on":        {"auto", "on", "--force"},
-		"force on off":       {"auto", "off", "--force"},
-		"force on log":       {"auto", "log", "--force"},
-		"short idle":         {"auto", "on", "--conversation-idle", "4m"},
-		"long idle":          {"auto", "on", "--conversation-idle", "8d"},
-		"empty idle":         {"auto", "on", "--conversation-idle="},
-		"bad idle":           {"auto", "on", "--conversation-idle", "soon"},
-		"log neg lines":      {"auto", "log", "--lines", "-1"},
-		"log zero lines":     {"auto", "log", "--lines", "0"},
-		"log lines and all":  {"auto", "log", "--lines", "10", "--all"},
-		"log dry-run":        {"auto", "log", "--dry-run"},
-		"status with lines":  {"auto", "status", "--lines", "5"},
+		"bare":                 {"auto"},
+		"unknown":              {"auto", "maybe"},
+		"two":                  {"auto", "on", "off"},
+		"conv-idle on off":     {"auto", "off", "--conversation-idle", "2h"},
+		"conv-idle on run":     {"auto", "run", "--conversation-idle", "2h"},
+		"conv-idle bare dry":   {"auto", "--dry-run", "--conversation-idle", "2h"},
+		"dry-run on status":    {"auto", "status", "--dry-run"},
+		"force on status":      {"auto", "status", "--force"},
+		"force on on":          {"auto", "on", "--force"},
+		"force on off":         {"auto", "off", "--force"},
+		"force on log":         {"auto", "log", "--force"},
+		"short idle":           {"auto", "on", "--conversation-idle", "4m"},
+		"long idle":            {"auto", "on", "--conversation-idle", "8d"},
+		"empty idle":           {"auto", "on", "--conversation-idle="},
+		"bad idle":             {"auto", "on", "--conversation-idle", "soon"},
+		"log neg lines":        {"auto", "log", "--lines", "-1"},
+		"log zero lines":       {"auto", "log", "--lines", "0"},
+		"log lines and all":    {"auto", "log", "--lines", "10", "--all"},
+		"log dry-run":          {"auto", "log", "--dry-run"},
+		"status with lines":    {"auto", "status", "--lines", "5"},
+		"retired level":        {"auto", "on", "--level", "harness"},
+		"retired project-idle": {"auto", "on", "--project-idle", "6h"},
+		"retired user-idle":    {"auto", "on", "--user-idle", "15m"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -96,21 +99,42 @@ func TestAutoVerbUsage(t *testing.T) {
 	}
 }
 
-// Deprecated --level / --project-idle / --user-idle flags are accepted as
-// no-ops with warnings and auto on no longer requires a harness checkout.
-func TestAutoVerbDeprecatedFlagsAndNoCheckoutGate(t *testing.T) {
-	home, _ := autoHome(t)
-	var out bytes.Buffer
-	if err := run([]string{"auto", "on", "--level", "harness", "--project-idle", "6h", "--user-idle", "15m", "--conversation-idle", "2h", "--home", home}, &out); err != nil {
-		t.Fatalf("deprecated flags: %v, %s", err, out.String())
+// Retired --level / --project-idle / --user-idle flags are refused with exit 2
+// (ADR-537 D5), canonical --conversation-idle succeeds, and auto on requires
+// no harness checkout.
+func TestAutoVerbRetiredFlagsAndNoCheckoutGate(t *testing.T) {
+	home, calls := autoHome(t)
+	for _, tc := range []struct {
+		name string
+		flag string
+		val  string
+	}{
+		{"level", "level", "harness"},
+		{"project-idle", "project-idle", "6h"},
+		{"user-idle", "user-idle", "15m"},
+	} {
+		t.Run("rejects_"+tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run([]string{"auto", "on", "--" + tc.flag, tc.val, "--home", home}, &out)
+			wantMsg := "flag provided but not defined: -" + tc.flag
+			if exitOf(err) != 2 || !strings.Contains(out.String(), wantMsg) {
+				t.Fatalf("auto on --%s: exit %d, want 2 with %q:\n%s", tc.flag, exitOf(err), wantMsg, out.String())
+			}
+		})
 	}
-	for _, want := range []string{"--level", "--project-idle", "--user-idle"} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("missing deprecation warning for %s in:\n%s", want, out.String())
-		}
+	if _, found, _ := auto.Load(home); found {
+		t.Fatal("retired auto flag wrote auto.json")
+	}
+	if _, err := os.Stat(calls); !os.IsNotExist(err) {
+		t.Fatal("retired auto flag reached the service manager")
+	}
+
+	var out bytes.Buffer
+	if err := run([]string{"auto", "on", "--conversation-idle", "2h", "--home", home}, &out); err != nil {
+		t.Fatalf("canonical auto on: %v, %s", err, out.String())
 	}
 	if c, found, err := auto.Load(home); err != nil || !found || c != (auto.Config{Enabled: true, ConversationIdle: "2h"}) {
-		t.Fatalf("config after deprecated flags: %+v, %v, %v", c, found, err)
+		t.Fatalf("config after canonical auto on: %+v, %v, %v", c, found, err)
 	}
 	for name, args := range map[string][]string{
 		"plain dir": {"--repo", t.TempDir()},

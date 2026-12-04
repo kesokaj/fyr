@@ -268,13 +268,6 @@ func refuseDevelZipOverPath(home string) error {
 	if harness.IsReleaseVersion(buildVersion()) {
 		return nil
 	}
-	// It runs after migrateStateDir, so only a dry run gets here with the
-	// manifest still in ~/.config/sh-agent, which it does not read: it
-	// refuses rather than pass a place the real run would refuse (P3's
-	// reviews).
-	if _, err := os.Lstat(filepath.Join(home, harness.StateDir)); errors.Is(err, os.ErrNotExist) && harness.StateDirNotice(home) != "" {
-		return fmt.Errorf("this home's manifest is still in ~/.config/sh-agent, which a dry run does not move, so whether a tree was installed here cannot be told: a development build's --from-zip --dry-run refuses until `fyr install --repo <checkout>` migrates it")
-	}
 	st, found, err := harness.LoadState(home)
 	if err != nil {
 		return fmt.Errorf("reading the manifest before --from-zip: %w", err)

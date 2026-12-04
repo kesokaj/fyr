@@ -152,10 +152,10 @@ func TestGuardOutsideCheckoutFailsClosed(t *testing.T) {
 }
 
 // TestGuardFingerprint is check c: a change of content, mode, name or link
-// target under a watched path (the real ~/.config/fyr, ~/.config/sh-agent,
-// ~/.gemini/config and the CLI's settings.json) changes the fingerprint and
-// names the path; the eval/ directory, the token and the conversations do
-// not count; a home with none of them is no error (BUG-158).
+// target under a watched path (the real ~/.config/fyr, ~/.gemini/config and
+// the CLI's settings.json) changes the fingerprint and names the path; the
+// eval/ directory, the token and the conversations do not count; a home with
+// none of them is no error (BUG-158).
 func TestGuardFingerprint(t *testing.T) {
 	t.Parallel()
 	tmp := outsideTemp(t)
@@ -163,7 +163,7 @@ func TestGuardFingerprint(t *testing.T) {
 	if len(fingerprintWith(real, false, nil)) != 0 {
 		t.Error("a home with no config directory has entries")
 	}
-	fyr, old := filepath.Join(real, harness.StateDir), filepath.Join(real, harness.OldStateDir)
+	fyr := filepath.Join(real, harness.StateDir)
 	write := func(p, s string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -175,7 +175,7 @@ func TestGuardFingerprint(t *testing.T) {
 	}
 	write(filepath.Join(fyr, "brain.db"), "store")
 	write(filepath.Join(fyr, "sub", "notes"), "a")
-	write(filepath.Join(old, "feedback.jsonl"), "{}\n")
+	write(filepath.Join(fyr, "feedback.jsonl"), "{}\n")
 	cli := filepath.Join(real, ".gemini", "antigravity-cli")
 	write(filepath.Join(real, ".gemini", "config", "rules", "AGENTS.md"), "rules")
 	write(filepath.Join(cli, "settings.json"), `{"permissions":{}}`)
@@ -195,7 +195,7 @@ func TestGuardFingerprint(t *testing.T) {
 		"the same size rewritten":              {func() { write(filepath.Join(fyr, "sub", "notes"), "b") }, harness.StateDir + "/sub/notes"},
 		"a chmod":                              {func() { os.Chmod(filepath.Join(fyr, "brain.db"), 0o600) }, harness.StateDir + "/brain.db"},
 		"a new file":                           {func() { write(filepath.Join(fyr, "metrics.db"), "") }, harness.StateDir + "/metrics.db"},
-		"a removed file":                       {func() { os.Remove(filepath.Join(old, "feedback.jsonl")) }, harness.OldStateDir + "/feedback.jsonl"},
+		"a removed file":                       {func() { os.Remove(filepath.Join(fyr, "feedback.jsonl")) }, harness.StateDir + "/feedback.jsonl"},
 		"a linked file changed":                {func() { write(filepath.Join(tmp, "elsewhere"), "LINKED") }, harness.StateDir + "/link"},
 		"a rule written into the CLI's config": {func() { write(filepath.Join(real, ".gemini", "config", "rules", "AGENTS.md"), "rules and more") }, ".gemini/config/rules/AGENTS.md"},
 		"a grant written into the CLI's settings": {func() {

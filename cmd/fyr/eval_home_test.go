@@ -32,10 +32,9 @@ func linkedHome(r *evalRig, rel, target string) string {
 
 // TestEvalRefusesItsHome: a missing --home, the real home, and a home that
 // reaches the real state through a link at any level (.config, .config/fyr,
-// the old .config/sh-agent, a store file) or through a dangling link are each
-// refused with exit 2 before any row runs, and nothing is written under the
-// real home — not even the state-dir migration, which the planted
-// ~/.config/sh-agent would show (ledger D37 and its security review).
+// a store file) or through a dangling link are each refused with exit 2 before
+// any row runs, and nothing is written under the real home (ledger D37 and its
+// security review).
 func TestEvalRefusesItsHome(t *testing.T) {
 	for name, tc := range map[string]struct {
 		home func(r *evalRig) []string // the --home arguments
@@ -56,9 +55,6 @@ func TestEvalRefusesItsHome(t *testing.T) {
 				r.t.Fatal(err)
 			}
 			return []string{"--home", linkedHome(r, harness.StateDir, filepath.Join(r.real, harness.StateDir))}
-		}, "shares its state directory"},
-		"the state directory linked to the old one": {func(r *evalRig) []string {
-			return []string{"--home", linkedHome(r, harness.StateDir, filepath.Join(r.real, harness.OldStateDir))}
 		}, "shares its state directory"},
 		"a store linked": {func(r *evalRig) []string {
 			real := filepath.Join(r.real, harness.StateDir, "brain.db")
@@ -117,13 +113,6 @@ func TestEvalRefusesItsHome(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newEvalRig(t, evalSuite, true)
-			old := filepath.Join(r.real, harness.OldStateDir)
-			if err := os.MkdirAll(old, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(old, "state.json"), []byte("{}"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			args := tc.home(r)
 			before := treeOf(t, r.real)
 			var out bytes.Buffer
@@ -142,28 +131,18 @@ func TestEvalRefusesItsHome(t *testing.T) {
 	}
 }
 
-// The migration case above shows only while the real state directory is
-// absent; this proves the planted old directory would be migrated by a verb
-// that writes, so the snapshot can see it.
-func TestEvalHomeSnapshotSeesAMigration(t *testing.T) {
+// treeOf detects a rewrite in place of the same size via its modification time.
+func TestEvalHomeSnapshotSeesRewrite(t *testing.T) {
 	r := newEvalRig(t, evalSuite, true)
-	old := filepath.Join(r.real, harness.OldStateDir)
-	if err := os.MkdirAll(old, 0o700); err != nil {
+	stateDir := filepath.Join(r.real, harness.StateDir)
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	before := treeOf(t, r.real)
-	if err := harness.MigrateStateDir(r.real, &bytes.Buffer{}); err != nil {
-		t.Fatal(err)
-	}
-	if treeOf(t, r.real) == before {
-		t.Fatal("a migration left the snapshot unchanged")
-	}
-	// A rewrite in place, same size, is seen too: by its modification time.
-	f := filepath.Join(r.real, harness.StateDir, "x")
+	f := filepath.Join(stateDir, "x")
 	if err := os.WriteFile(f, []byte("aaaa"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	before = treeOf(t, r.real)
+	before := treeOf(t, r.real)
 	if err := os.WriteFile(f, []byte("bbbb"), 0o600); err != nil {
 		t.Fatal(err)
 	}

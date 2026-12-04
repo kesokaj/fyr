@@ -25,8 +25,7 @@ var guardFree = map[string]bool{
 }
 
 // resolveGuardedHome resolves the home, then refuses an unflagged one to a
-// build that is not its installed fyr: before anything opens, the old state
-// directory's migration included (BUG-507).
+// build that is not its installed fyr before anything opens (BUG-507).
 func (c *runtimeCtx) resolveGuardedHome() error {
 	if err := c.resolveHome(); err != nil {
 		return err
@@ -41,7 +40,7 @@ func (c *runtimeCtx) resolveGuardedHome() error {
 // refused it. Only the installed ~/.local/bin/fyr, compared by file
 // identity, runs a guarded verb on the real home unflagged; an explicit
 // --home, the real one included, is the operator's choice and passes. Exit
-// 2, before the old state directory moves or any store opens.
+// 2, before any store opens.
 func (c *runtimeCtx) refuseRealHomeWrite() error {
 	if c.homeFlag != "" || guardFree[c.cmd] {
 		return nil

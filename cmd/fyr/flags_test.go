@@ -625,7 +625,7 @@ func testV910LocalBinAgyLookup(t *testing.T) {
 
 func TestReportNoIngestWritesState(t *testing.T) {
 	t.Parallel()
-	// report --no-ingest writesState: true for --daily-digest --no-ingest; false for read-only report --no-ingest (matching TestStateDirMigrationByVerb).
+	// report --no-ingest writesState: true for --daily-digest --no-ingest; false for read-only report --no-ingest.
 	for _, tc := range []struct {
 		name string
 		cmd  string

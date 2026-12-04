@@ -462,7 +462,7 @@ func testFyrAuditADR505Refusals(t *testing.T, scriptDir string) {
 		{"fyr_auto_sibling", tmpHome, filepath.Join(tmpHome, StateDir, "auto"), filepath.Join(tmpHome, StateDir, "auto"), false},
 		{"agy_config_direct", tmpHome, filepath.Join(tmpHome, AgyRoot), filepath.Join(tmpHome, AgyRoot), false},
 		{"agy_cli_sibling", tmpHome, filepath.Join(tmpHome, ".gemini", "antigravity-cli"), filepath.Join(tmpHome, ".gemini", "antigravity-cli"), false},
-		{"old_state_dir", tmpHome, filepath.Join(tmpHome, OldStateDir), filepath.Join(tmpHome, OldStateDir), false},
+		{"old_state_dir", tmpHome, filepath.Join(tmpHome, ".config", "sh-"+"agent"), filepath.Join(tmpHome, ".config", "sh-"+"agent"), false},
 		{"real_home_audit_under_explicit_home", tmpHome, filepath.Join(fakeRealHome, StateDir, "audit", "sneaky-12345678"), filepath.Join(fakeRealHome, StateDir), false},
 		{"real_home_gemini_under_explicit_home", tmpHome, filepath.Join(fakeRealHome, ".gemini", "antigravity-cli"), filepath.Join(fakeRealHome, ".gemini"), false},
 		{"fs_root", tmpHome, "/", "", true},

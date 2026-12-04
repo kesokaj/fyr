@@ -142,11 +142,9 @@ func TestInstallPassArgsForwardsTheHomeOnly(t *testing.T) {
 	}
 }
 
-// fyr reads FYR_* only. A variable still exported under its old SH_AGENT_
-// name is not read — an ignored SH_AGENT_REPO would change which tree an
-// install takes — so each one set gets one line on stderr naming its new
-// name, and the verb runs as if it were absent (plan fyr D15).
-func TestOldEnvVariablesGetANotice(t *testing.T) {
+// fyr reads FYR_* only; legacy SH_AGENT_* variables are silently ignored
+// after ADR-537 D5 retired oldEnvNotices.
+func TestOldEnvVariablesSilentAndIgnored(t *testing.T) {
 	t.Parallel()
 	c := exec.Command(os.Args[0], "-test.run=^TestHelperMain$")
 	var env []string
@@ -155,20 +153,14 @@ func TestOldEnvVariablesGetANotice(t *testing.T) {
 			env = append(env, kv)
 		}
 	}
-	c.Env = append(env, "FYR_HELPER_ARGS=list", "SH_AGENT_REPO="+filepath.Join(t.TempDir(), "nowhere"), "SH_AGENT_CORPUS=x", "SH_AGENT_EMPTY=")
+	c.Env = append(env, "FYR_HELPER_ARGS=list", "SH_AGENT_REPO="+filepath.Join(t.TempDir(), "nowhere"), "SH_AGENT_CORPUS=x")
 	var stdout, stderr bytes.Buffer
 	c.Stdout, c.Stderr = &stdout, &stderr
 	if err := c.Run(); err != nil {
-		t.Fatalf("list with an old SH_AGENT_REPO: %v — the old name must not be read\nstderr: %s", err, stderr.String())
+		t.Fatalf("list with legacy SH_AGENT_REPO failed: %v\nstderr: %s", err, stderr.String())
 	}
-	for _, name := range []string{"REPO", "CORPUS"} {
-		want := "fyr: $SH_AGENT_" + name + " is set but no longer read; rename it $FYR_" + name + "\n"
-		if n := strings.Count(stderr.String(), want); n != 1 {
-			t.Errorf("notice %q printed %d times, want 1:\n%s", want, n, stderr.String())
-		}
-	}
-	if strings.Contains(stderr.String(), "SH_AGENT_EMPTY") {
-		t.Errorf("an empty variable changes nothing and gets no notice:\n%s", stderr.String())
+	if stderr.Len() != 0 {
+		t.Errorf("unexpected stderr for legacy SH_AGENT_* vars:\n%s", stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "skills") {
 		t.Errorf("list printed no inventory:\n%s", stdout.String())

@@ -287,38 +287,6 @@ func TestDevelZipRefusesUnreadableManifest(t *testing.T) {
 	}
 }
 
-// A home still on ~/.config/sh-agent: a real run migrates it first and then
-// refuses from the moved manifest, and a dry run, which moves nothing and so
-// cannot read it, refuses too (P3's reviews). Nothing is installed either way.
-func TestDevelZipRefusesUnmigratedHome(t *testing.T) {
-	r := newMatrixRig(t)
-	for _, dry := range []bool{false, true} {
-		home := r.place(t, "checkout")
-		if err := os.Rename(filepath.Join(home, harness.StateDir), filepath.Join(home, harness.OldStateDir)); err != nil {
-			t.Fatal(err)
-		}
-		args := []string{"update", "--from-zip", r.zip, "--home", home}
-		want := "`fyr install --repo '" + r.checkout + "'`"
-		if dry {
-			args = append(args, "--dry-run")
-			want = "~/.config/sh-agent"
-		}
-		out, code := runAs(t, matrixDevel, args...)
-		if code != 1 || !strings.Contains(out, want) || strings.Contains(out, "installing its harness") {
-			t.Errorf("dry=%v: exit %d, want 1 naming %s and installing nothing\n%s", dry, code, want, out)
-		}
-		_, curErr := os.Lstat(filepath.Join(home, harness.StateDir))
-		if moved := curErr == nil; moved == dry {
-			t.Errorf("dry=%v: ~/.config/fyr present = %v, want %v", dry, moved, !dry)
-		}
-		if !dry {
-			if st, _, _ := harness.LoadState(home); st.Repo != r.checkout {
-				t.Errorf("the migrated manifest records %q, want the checkout", st.Repo)
-			}
-		}
-	}
-}
-
 // The path a refusal suggests pasting is quoted: a space or a $ in a
 // manifest's path must not change the command (finding 3).
 func TestDevelZipRefusalQuotesThePath(t *testing.T) {

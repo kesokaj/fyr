@@ -223,14 +223,10 @@ func TestRealHomeGuardRefusesWhenUnsure(t *testing.T) {
 	}
 }
 
-// End to end through run: the refusal comes before the state directory is
-// migrated or any store opened, so the real home is untouched.
+// End to end through run: the refusal comes before any store opens, so the
+// real home is untouched.
 func TestRealHomeGuardRunWritesNothing(t *testing.T) {
 	home := guardHome(t, "")
-	old := filepath.Join(home, harness.OldStateDir)
-	if err := os.MkdirAll(old, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	for _, args := range [][]string{{"metrics", "ingest"}, {"record", "list"}, {"memory", "add", "--type", "project", "--name", "n", "--description", "d"}} {
 		var out bytes.Buffer
 		err := run(args, &out)
@@ -240,9 +236,6 @@ func TestRealHomeGuardRunWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(home, harness.StateDir)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("%s exists after the refusals: %v", harness.StateDir, err)
-	}
-	if _, err := os.Stat(old); err != nil {
-		t.Errorf("the old state directory moved: %v", err)
 	}
 }
 

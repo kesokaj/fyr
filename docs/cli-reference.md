@@ -160,9 +160,6 @@ usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
 | `fyr auto on --conversation-idle` | `D` | on: how long a conversation sits untouched before rating, D, 5m to 7d (default 1h) |
 | `fyr auto on --dry-run` | — | print what would change, change nothing |
 | `fyr auto on --json` | — | print the result as JSON |
-| `fyr auto on --level` | `L` | on: deprecated no-op L (fyr auto is now binary on/off) |
-| `fyr auto on --project-idle` | `D` | on: deprecated no-op D (use --conversation-idle) |
-| `fyr auto on --user-idle` | `D` | on: deprecated no-op D (use --conversation-idle) |
 
 #### `fyr auto pause`
 

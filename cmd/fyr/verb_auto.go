@@ -26,9 +26,9 @@ import (
 
 // autoOpts holds parsed flags for `fyr auto`.
 type autoOpts struct {
-	convIdle, level, projectIdle, userIdle string
-	lines, limit                           int
-	all, dryRun, force, jsonOut            bool
+	convIdle                    string
+	lines, limit                int
+	all, dryRun, force, jsonOut bool
 }
 
 func autoOptsOf(c *runtimeCtx) *autoOpts {
@@ -59,9 +59,6 @@ func registerAutoFlags(c *runtimeCtx) {
 	o := &autoOpts{}
 	c.opts = o
 	c.fs.StringVar(&o.convIdle, "conversation-idle", "", "on: how long a conversation sits untouched before rating, `D`, 5m to 7d (default 1h)")
-	c.fs.StringVar(&o.level, "level", "", "on: deprecated no-op `L` (fyr auto is now binary on/off)")
-	c.fs.StringVar(&o.projectIdle, "project-idle", "", "on: deprecated no-op `D` (use --conversation-idle)")
-	c.fs.StringVar(&o.userIdle, "user-idle", "", "on: deprecated no-op `D` (use --conversation-idle)")
 	c.fs.IntVar(&o.limit, "limit", 0, "log: alias for --lines, print the last `N` lines of auto.log")
 	c.fs.IntVar(&o.lines, "lines", 0, "log: print the last `N` lines of auto.log (default 50)")
 	c.fs.BoolVar(&o.all, "all", false, "log: print every line of auto.log")
@@ -79,7 +76,7 @@ var autoEnv auto.Env
 var autoSubverbs = []string{"on", "off", "pause", "resume", "status", "run", "log", "sim"}
 
 var autoFlags = map[string]map[string]bool{
-	"on":     {"conversation-idle": true, "level": true, "project-idle": true, "user-idle": true, "dry-run": true, "json": true},
+	"on":     {"conversation-idle": true, "dry-run": true, "json": true},
 	"off":    {"dry-run": true, "json": true},
 	"pause":  {"json": true},
 	"resume": {"json": true},
@@ -172,7 +169,6 @@ func (c *runtimeCtx) dispatchAutoSub(sub, subArg string, o auto.Options) error {
 		if reason := c.autoRequestError(); reason != "" {
 			return usageErr(c.out, "auto", reason)
 		}
-		c.warnDeprecatedAutoFlags(o.Out)
 		return auto.On(o, auto.Request{ConversationIdle: ao.convIdle})
 	case "off":
 		return auto.Off(o)
@@ -372,15 +368,6 @@ func (c *runtimeCtx) autoRequestError() string {
 		}
 	}
 	return ""
-}
-
-func (c *runtimeCtx) warnDeprecatedAutoFlags(out io.Writer) {
-	c.fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "level", "project-idle", "user-idle":
-			fmt.Fprintf(out, "auto on: warning: --%s is deprecated and ignored (fyr auto is now binary on/off; use --conversation-idle)\n", f.Name)
-		}
-	})
 }
 
 func (c *runtimeCtx) resolveAutoRepo() string {

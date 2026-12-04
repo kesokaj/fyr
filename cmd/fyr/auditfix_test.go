@@ -43,20 +43,6 @@ func TestUnknownCommandExits2OnTheWriter(t *testing.T) {
 	}
 }
 
-// pathWithout is pathEnv without the entries that hold a file named name: a
-// test whose status output must not name a leftover sh-agent stays true on a
-// machine that still has one (this box's ~/.local/bin did).
-func pathWithout(pathEnv, name string) string {
-	var kept []string
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			continue
-		}
-		kept = append(kept, dir)
-	}
-	return strings.Join(kept, string(os.PathListSeparator))
-}
-
 // TestStatusNamesALeftoverShAgent: after a crossing that left the old binary
 // (F2), status names every sh-agent on PATH (F4 of plan
 // 2026-10-24-fyr-agy-only.md:33, TR9).

@@ -142,12 +142,12 @@ func WithoutGit(env []string) []string {
 // watched are the real home's paths check c fingerprints: fyr's state
 // directory less its sandboxDirs, eval/, work/, sandbox/, dev/ and auto/,
 // but with work/'s three fixed files, agy-linux, config.json and
-// antigravity-oauth-token (fingerprintWorkDir, ADR-503); the old state
-// directory; and the CLI's installed customizations and settings, which a
-// grant written there would outlive the run in. The CLI's own token and its
-// conversations are not watched: a sandboxed session refreshes the one
-// through its link, and the operator's own sessions write the other.
-var watched = []string{harness.StateDir, harness.OldStateDir, ".gemini/config", ".gemini/antigravity-cli/settings.json"}
+// antigravity-oauth-token (fingerprintWorkDir, ADR-503); and the CLI's
+// installed customizations and settings, which a grant written there would
+// outlive the run in. The CLI's own token and its conversations are not
+// watched: a sandboxed session refreshes the one through its link, and the
+// operator's own sessions write the other.
+var watched = []string{harness.StateDir, ".gemini/config", ".gemini/antigravity-cli/settings.json"}
 
 // sandboxDirs are the state directory's children check c skips: Root's
 // verbs, holding the sandboxes and the work runs' locks and pid files

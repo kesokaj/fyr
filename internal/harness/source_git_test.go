@@ -122,8 +122,8 @@ func TestResolveSource(t *testing.T) {
 	}
 	t.Setenv("FYR_REPO", "")
 	os.Unsetenv("FYR_REPO")
-	// The old name is not read (plan fyr D15): set, it is neither used nor
-	// refused; main names it on stderr instead.
+	// The legacy env var name is not read (ADR-537 D5): set, it is neither used
+	// nor refused.
 	t.Setenv("SH_AGENT_REPO", checkout)
 	if src, err := ResolveSource("", home, "v1.2.3"); err != nil || src.Dir != "" {
 		t.Errorf("$SH_AGENT_REPO on a release binary: %+v, %v — want it ignored and the embedded files", src, err)

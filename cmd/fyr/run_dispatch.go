@@ -54,12 +54,6 @@ func (c *runtimeCtx) execute(v verb, rest []string) error {
 	if zip, err := c.updateFromZipFlag(); zip {
 		return err
 	}
-
-	// Before the source is resolved: it falls back to the last install's
-	// manifest, which a migration moves.
-	if err := c.migrateStateDir(); err != nil {
-		return err
-	}
 	if v.source {
 		if done, err := c.resolveSource(); done {
 			return err
@@ -185,11 +179,6 @@ func (c *runtimeCtx) updateFromZipFlag() (zip bool, err error) {
 		fmt.Fprintln(c.out, "fyr update: --from-zip installs the named zip; --check/--repo do not apply to it")
 		return true, exitCode(2)
 	}
-	// After the migration: a real run has moved ~/.config/sh-agent by now, so
-	// the guard reads the manifest the install would.
-	if err := c.migrateStateDir(); err != nil {
-		return true, err
-	}
 	if err := refuseDevelZipOverPath(c.home); err != nil {
 		return true, err
 	}
@@ -233,34 +222,16 @@ func splitLeadingVerb(args []string) (cmd string, rest []string, errMsg string) 
 }
 
 // writesState reports whether this invocation may write under the state
-// directory, and so moves the old one first (plan fyr D13). A dry run, a
-// --check and a verb or subcommand that only reads answer false, except
-// record: every record verb but a dry-run import answers true, get and list
-// included, because opening brain.db may create or migrate it (record reads
-// do not auto-load trail.jsonl; record sync loads it on demand, ADR-091).
-// The table is by verb, so it errs early on purpose: adopt (which writes into
-// the repo), a project-local search or index (which writes .agents/scratch/search.db)
-// writes nothing there, yet migrates too. Moving the old directory early is harmless — one rename, refused for
-// a symlink, and both directories present are left alone — and a verb that
-// starts writing there later needs no change here (IN18).
+// directory. A dry run, a --check and a verb or subcommand that only reads
+// answer false, except record: every record verb but a dry-run import answers
+// true, get and list included, because opening brain.db may create or migrate
+// it (record reads do not auto-load trail.jsonl; record sync loads it on
+// demand, ADR-091).
 func (c *runtimeCtx) writesState() bool {
 	if c.writesStateFn != nil {
 		return c.writesStateFn(c)
 	}
 	return false
-}
-
-// migrateStateDir moves ~/.config/sh-agent to ~/.config/fyr for a verb that
-// writes there, and names it on stderr for one that only reads, which reads
-// nothing from it.
-func (c *runtimeCtx) migrateStateDir() error {
-	if c.writesState() {
-		return harness.MigrateStateDir(c.home, c.out)
-	}
-	if notice := harness.StateDirNotice(c.home); notice != "" {
-		fmt.Fprintln(stderr, "fyr: "+notice)
-	}
-	return nil
 }
 
 // hasFlag reports whether args carry the named flag, as `-name`, `--name`,

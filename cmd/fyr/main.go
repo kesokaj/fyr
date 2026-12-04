@@ -53,8 +53,7 @@ import (
 	fyrisolate "github.com/kesokaj/fyr/internal/isolate"
 )
 
-// stderr is where a read-only verb names the state directory from before the
-// rename, where a verb that does not read --repo says it ignored it, and
+// stderr is where a verb that does not read --repo says it ignored it, and
 // where `record add` and `record edit` print the redactor
 // warning: their stdout is data (render, list, metrics show --json, a new
 // record's ID); a test replaces it.
@@ -66,9 +65,6 @@ var version string
 
 func main() {
 	fyrisolate.MaybeRunInit()
-	if os.Getenv(harness.ChildEnv) != "1" {
-		oldEnvNotices(os.Environ(), os.Stderr)
-	}
 	if err := run(os.Args[1:], os.Stdout); err != nil {
 		var code exitCode
 		if errors.As(err, &code) {
@@ -76,20 +72,6 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, "fyr:", err)
 		os.Exit(1)
-	}
-}
-
-// oldEnvNotices names each SH_AGENT_* variable still set: fyr reads FYR_*
-// only, and an old SH_AGENT_REPO ignored in silence would change which tree
-// an install takes (plan fyr D15). An empty one changes nothing and is not
-// named; the rebuilt child of an install inherits the parent's environment
-// and stays quiet, so each variable is named once.
-func oldEnvNotices(environ []string, w io.Writer) {
-	for _, kv := range environ {
-		k, v, _ := strings.Cut(kv, "=")
-		if name, ok := strings.CutPrefix(k, "SH_AGENT_"); ok && v != "" {
-			fmt.Fprintf(w, "fyr: $%s is set but no longer read; rename it $FYR_%s\n", k, name)
-		}
 	}
 }
 

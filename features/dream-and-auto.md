@@ -4,7 +4,7 @@
 
 ## Global switch and hourly sweep (`fyr auto` and `fyr dream`)
 
-`fyr auto on` writes `~/.config/fyr/auto.json`, installs one hourly timer (`fyr-auto` / `com.fyr.auto`), and removes legacy `fyr-dream` units. Use `--conversation-idle D` (`1h` default, `5m–7d`) to set staleness; legacy `--level`, `--project-idle`, and `--user-idle` flags warn as no-ops. `fyr auto status` shows switch state, budget, asks, and any pending `fyr install` banner. `fyr auto log` tails `auto.log` via `O_NOFOLLOW`.
+`fyr auto on` writes `~/.config/fyr/auto.json`, installs one hourly timer (`fyr-auto` / `com.fyr.auto`), and removes legacy `fyr-dream` units. Use `--conversation-idle D` (`1h` default, `5m–7d`) to set staleness. `fyr auto status` shows switch state, budget, asks, and any pending `fyr install` banner. `fyr auto log` tails `auto.log` via `O_NOFOLLOW`.
 
 ```mermaid
 flowchart TD

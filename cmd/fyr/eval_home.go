@@ -16,9 +16,7 @@ import (
 // a run writes its sandboxes, its eval=<row> sessions and its testing record
 // under --home, so a missing one, the real home, or a home that reaches the
 // real state through a link would put them in the operator's own stores.
-// writesState asks it too, so a refused run never moves the real home's old
-// state directory, ~/.config/sh-agent, to ~/.config/fyr on its way to the
-// refusal.
+// writesState asks it too, so a refused run never writes to the real home.
 func evalHomeRefused(homeFlag, home string) string {
 	if homeFlag == "" {
 		return "--home is required: a run writes its sandboxes, metrics and testing record there; pass a home outside every checkout, never the real one"
@@ -34,8 +32,7 @@ func evalHomeRefused(homeFlag, home string) string {
 // or any entry directly in it (the stores, their -wal and -shm files, the
 // registration key, eval/), each compared by file identity (os.SameFile, so a
 // case variant of the path on a case-insensitive disk and a bind mount count)
-// with the same path, and the state directory also with the old
-// ~/.config/sh-agent. The real homes are $HOME and the account's home from
+// with the same path. The real homes are $HOME and the account's home from
 // the account database, which a changed HOME does not move. A dangling link
 // on the way counts as shared: where it leads cannot be told yet (the
 // security review of D37).
@@ -86,7 +83,6 @@ func sharesHome(home, real string) bool {
 		a, b = filepath.Join(a, part), filepath.Join(b, part)
 		pairs = append(pairs, [2]string{a, b})
 	}
-	pairs = append(pairs, [2]string{a, filepath.Join(real, harness.OldStateDir)})
 	// Every entry the home's state directory holds, by name: a store, a
 	// side file or the key, symlinked or hard-linked to the real one, would
 	// send that write there (D37's security review, round 2).
