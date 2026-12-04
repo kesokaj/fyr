@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -71,6 +73,9 @@ type grepGuardFTSHit struct {
 
 // HandlePreToolGrepNudgeCtx handles grep_search PreToolUse calls via [GREP_GUARD] (SPEC-fyr-ast-retrieval § 3).
 func HandlePreToolGrepNudgeCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, out io.Writer) error {
+	if deps.WriteDecision == nil {
+		return errors.New("[GREP_GUARD] grep_search guard misconfigured: missing WriteDecision callback")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -178,7 +183,7 @@ func grepGuardResolveActiveRoot(in NudgeInput, wdRoot string, deps NudgeDeps, re
 	if deps.HooksDisabled != nil && deps.HooksDisabled(in.Home, root) {
 		return ""
 	}
-	if isNonCodeSearchScope(root, in.Dir, req.globs) || isNonCodeSearchScope(root, in.Dir, req.targets) {
+	if isNonCodeSearchScope(root, root, req.globs) || isNonCodeSearchScope(root, in.Dir, req.targets) {
 		return ""
 	}
 	return root
@@ -876,24 +881,55 @@ func isNonCodeSearchScope(root, dir string, paths []string) bool {
 }
 
 func isNonCodePathTarget(root, dir, p string, nonCodeExts []string) bool {
-	checkPath := p
-	if filepath.IsAbs(p) {
-		rel, inside := relPathWithinRoot(root, dir, p)
-		if !inside {
-			return true
-		}
-		checkPath = rel
+	checkPath, outside := normalizeNonCodePathTarget(root, dir, p)
+	if outside {
+		return true
 	}
 	low := strings.ToLower(strings.TrimPrefix(checkPath, "./"))
-	if low == ".agents/scratch" || strings.HasPrefix(low, ".agents/scratch/") || strings.Contains(low, "/.agents/scratch/") || strings.Contains(low, "/logs/") {
+	wrapped := "/" + low + "/"
+	if strings.Contains(wrapped, "/.agents/scratch/") || strings.Contains(wrapped, "/logs/") {
 		return true
 	}
 	ext := strings.ToLower(filepath.Ext(low))
 	return ext != "" && slices.Contains(nonCodeExts, ext)
 }
 
+func normalizeNonCodePathTarget(root, dir, p string) (string, bool) {
+	clean := filepath.ToSlash(strings.TrimSpace(p))
+	if clean == "" {
+		return "", false
+	}
+	if filepath.IsAbs(clean) {
+		rel, inside := relPathWithinRoot(root, dir, clean)
+		return rel, !inside
+	}
+	if !strings.Contains(clean, "/") && strings.ContainsAny(clean, "*?[") {
+		return clean, false
+	}
+	if root != "" {
+		base := dir
+		if base == "" {
+			base = root
+		}
+		if _, baseInside := relPathWithinRoot(root, "", base); baseInside {
+			rel, inside := relPathWithinRoot(root, base, clean)
+			return rel, !inside
+		}
+	}
+	return path.Clean(clean), false
+}
+
 func relPathWithinRoot(root, dir, p string) (string, bool) {
-	canonRoot, canonPath := readledger.CanonicalizePath("", root), readledger.CanonicalizePath(dir, p)
+	cleanRoot, cleanP := strings.TrimSpace(root), strings.TrimSpace(p)
+	if cleanRoot == "" || cleanP == "" {
+		return "", false
+	}
+	base := strings.TrimSpace(dir)
+	if base == "" {
+		base = cleanRoot
+	}
+	canonRoot := ResolveTargetWithAncestors("", cleanRoot)
+	canonPath := ResolveTargetWithAncestors(base, cleanP)
 	if canonRoot == "" || canonPath == "" {
 		return "", false
 	}

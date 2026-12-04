@@ -259,15 +259,16 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return writeDecision(out, "deny", denyReason)
 	}
 	if HooksDisabledGlobal(home) || bashDirHooksDisabled(dir, in) {
-		return writeBashAllowDecision(out, "", overwrite)
+		return writeBashAllowDecision(out, overwrite)
 	}
 	cmd := extractStringArg(in.ToolCall.Args, "CommandLine", "commandLine", "command_line", "Command", "command", "cmd")
 	grepDir := bashToolProjectDir(dir, in)
 	if grepDir == "" {
 		grepDir = dir
 	}
+	grepDB, grepRoot := bashGrepGuardScope(grepDir, wdSt, wdRoot)
 	ni := guard.NudgeInput{Home: home, Dir: grepDir, ConversationID: in.ConversationID, ToolName: in.ToolCall.Name, ToolArgs: in.ToolCall.Args}
-	if dec, reason, matched := guard.CheckBashGrepGuardCtx(ctx, ni, wdSt.DB(), wdRoot, d.guardNudgeDeps(), cmd); matched && dec == "deny" {
+	if dec, reason, matched := guard.CheckBashGrepGuardCtx(ctx, ni, grepDB, grepRoot, d.guardNudgeDeps(), cmd); matched && dec == "deny" {
 		return writeDecision(out, "deny", reason)
 	}
 	if reads := readledger.ParseBashFileReads(cmd); len(reads) > 0 {
@@ -277,7 +278,16 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 			return writeDecision(out, "deny", deny)
 		}
 	}
-	return writeBashAllowDecision(out, "", overwrite)
+	return writeBashAllowDecision(out, overwrite)
+}
+
+func bashGrepGuardScope(grepDir string, wdSt *Store, wdRoot string) (*sql.DB, string) {
+	if wdRoot != "" {
+		if root, _, ok := guard.FindGitRootFast(grepDir); ok && guard.SameAutoInitPath(root, wdRoot) {
+			return wdSt.DB(), wdRoot
+		}
+	}
+	return nil, ""
 }
 
 func bashDirHooksDisabled(dir string, in HookInput) bool {
@@ -288,16 +298,12 @@ func bashDirHooksDisabled(dir string, in HookInput) bool {
 	return toolDir != "" && !sameCleanPath(dir, toolDir) && HooksDisabled(toolDir)
 }
 
-func writeBashAllowDecision(out io.Writer, nudge string, overwrite map[string]any) error {
+func writeBashAllowDecision(out io.Writer, overwrite map[string]any) error {
 	if overwrite != nil {
-		reason := "[AUTO_GIT_TERMINAL_PROMPT] prepended export GIT_TERMINAL_PROMPT=0"
-		if nudge != "" {
-			reason += "; " + nudge
-		}
-		writeDecisionWithOverwrite(out, "allow", reason, overwrite)
+		writeDecisionWithOverwrite(out, "allow", "[AUTO_GIT_TERMINAL_PROMPT] prepended export GIT_TERMINAL_PROMPT=0", overwrite)
 		return nil
 	}
-	return writeDecision(out, "allow", nudge)
+	return writeDecision(out, "allow", "")
 }
 
 func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *Store, wdRoot string, in HookInput, reads []readledger.BashFileRead) (string, error) {

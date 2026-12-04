@@ -178,7 +178,8 @@ func compassCheckMilestone(ctx context.Context, db *sql.DB, root, convID string,
 		return ""
 	}
 	bucket := toolCalls / compassMilestoneStep
-	if !MarkSessionSentinelOnce(db, convID, genID, turnNum, fmt.Sprintf("__compass_step__:g%d:b%d", genID, bucket)) {
+	marked, err := MarkSessionSentinelOnceCtx(ctx, db, convID, genID, turnNum, fmt.Sprintf("__compass_step__:g%d:b%d", genID, bucket))
+	if err != nil || !marked {
 		return ""
 	}
 	if len(samples) > 4 {

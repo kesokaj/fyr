@@ -221,8 +221,10 @@ func TestTurn2DedupSliceAndImprovedPrompt(t *testing.T) {
 	impA := "[VET_IMPROVED_PROMPT]\nscore: 65/100\ntargets: main.go"
 	impB := "[VET_IMPROVED_PROMPT]\nscore: 70/100\ntargets: other.go"
 	subtasks := []vet.SubtaskSlice{{ID: "s1", Goal: "part 1"}, {ID: "s2", Goal: "part 2"}}
+	subtasksB := []vet.SubtaskSlice{{ID: "s3", Goal: "part 3"}, {ID: "s4", Goal: "part 4"}}
+	subtasksC := []vet.SubtaskSlice{{ID: "s5", Goal: "part 5"}}
 
-	// Turn 1: seeds __vet_slice__:<12hex> and __vet_improved__:<12hex>, keeps all fields.
+	// Turn 1: seeds __vet_slice__:<12hex>, __vet_improved__:<12hex>, and __vet_subtasks__:<12hex>, keeps all fields.
 	res1 := vet.Result{ImprovedPrompt: impA, Subtasks: append([]vet.SubtaskSlice(nil), subtasks...)}
 	slice1 := vet.SliceResult{Capsule: capsuleA, Files: []string{"main.go"}}
 	brain1 := vet.TurnBrainContext{}
@@ -231,7 +233,7 @@ func TestTurn2DedupSliceAndImprovedPrompt(t *testing.T) {
 		t.Fatalf("Turn 1 unexpectedly stripped fields: slice=%q imp=%q subtasks=%d", slice1.Capsule, res1.ImprovedPrompt, len(res1.Subtasks))
 	}
 
-	// Verify exact 12-hex sentinel keys recorded in read_ledger.
+	// Verify exact 12-hex sentinel keys recorded in read_ledger (including __vet_subtasks__).
 	wantSliceKey := "__vet_slice__:" + SHA256PromptHex(capsuleA)[:12]
 	wantImpKey := "__vet_improved__:" + SHA256PromptHex(impA)[:12]
 	for _, key := range []string{wantSliceKey, wantImpKey} {
@@ -240,8 +242,12 @@ func TestTurn2DedupSliceAndImprovedPrompt(t *testing.T) {
 			t.Fatalf("sentinel %q count=%d err=%v, want 1", key, cnt, err)
 		}
 	}
+	var subKey string
+	if err := st.SQLDB.QueryRow(`SELECT resolved_path FROM read_ledger WHERE conversation_id = ? AND generation_id = 0 AND resolved_path LIKE '__vet_subtasks__:%' AND start_line = -4`, convID).Scan(&subKey); err != nil || len(strings.TrimPrefix(subKey, "__vet_subtasks__:")) != 12 {
+		t.Fatalf("__vet_subtasks__ sentinel = %q err=%v, want __vet_subtasks__:<12hex>", subKey, err)
+	}
 
-	// Turn 2 via finalizeParallelMeta: unchanged slice + ImprovedPrompt strips AstSlice, ImprovedPrompt, AND Subtasks (keeps Files).
+	// Turn 2 via finalizeParallelMeta: unchanged slice + ImprovedPrompt + Subtasks strips all three (keeps Files).
 	res2 := vet.Result{Intent: vet.IntentTask, Gate: vet.GateEnrichAndProceed, ImprovedPrompt: impA, Subtasks: append([]vet.SubtaskSlice(nil), subtasks...)}
 	slice2 := vet.SliceResult{Capsule: capsuleA, Files: []string{"main.go"}}
 	brain2 := vet.TurnBrainContext{}
@@ -254,13 +260,42 @@ func TestTurn2DedupSliceAndImprovedPrompt(t *testing.T) {
 		t.Fatalf("Turn 2 enrichment retained deduped fields: %+v", enr)
 	}
 
-	// Turn 3: changed slice + changed ImprovedPrompt -> kept!
-	res3 := vet.Result{ImprovedPrompt: impB, Subtasks: append([]vet.SubtaskSlice(nil), subtasks...)}
+	// Turn 2b (divergent subtasks): SAME ImprovedPrompt (stripped), CHANGED Subtasks (MUST be kept!).
+	resDiv := vet.Result{ImprovedPrompt: impA, Subtasks: append([]vet.SubtaskSlice(nil), subtasksB...)}
+	sliceDiv := vet.SliceResult{Capsule: capsuleA, Files: []string{"main.go"}}
+	brainDiv := vet.TurnBrainContext{}
+	filterSessionDedupTurn(st.SQLDB, convID, 0, 2, &resDiv, &sliceDiv, &brainDiv)
+	if sliceDiv.Capsule != "" || resDiv.ImprovedPrompt != "" || len(resDiv.Subtasks) != 2 || resDiv.Subtasks[0].ID != "s3" {
+		t.Fatalf("Turn 2b divergent subtasks = (capsule=%q imp=%q subtasks=%+v), want stripped capsule/imp and kept subtasksB", sliceDiv.Capsule, resDiv.ImprovedPrompt, resDiv.Subtasks)
+	}
+
+	// Turn 3: changed slice + changed ImprovedPrompt + changed Subtasks -> all kept; repeated Subtasks with changed ImprovedPrompt stripped.
+	res3 := vet.Result{ImprovedPrompt: impB, Subtasks: append([]vet.SubtaskSlice(nil), subtasksC...)}
 	slice3 := vet.SliceResult{Capsule: capsuleB, Files: []string{"other.go"}}
 	brain3 := vet.TurnBrainContext{}
 	filterSessionDedupTurn(st.SQLDB, convID, 0, 3, &res3, &slice3, &brain3)
-	if slice3.Capsule != capsuleB || res3.ImprovedPrompt != impB || len(res3.Subtasks) != 2 {
-		t.Fatalf("Turn 3 changed content should be kept: capsule=%q imp=%q subtasks=%d", slice3.Capsule, res3.ImprovedPrompt, len(res3.Subtasks))
+	if slice3.Capsule != capsuleB || res3.ImprovedPrompt != impB || len(res3.Subtasks) != 1 || res3.Subtasks[0].ID != "s5" {
+		t.Fatalf("Turn 3 changed content should be kept: capsule=%q imp=%q subtasks=%+v", slice3.Capsule, res3.ImprovedPrompt, res3.Subtasks)
+	}
+
+	// Empty ImprovedPrompt case: Subtasks MUST still seed on Turn 1, dedup on Turn 2 (canonicalized), and keep on change.
+	const emptyImpConv = "conv-dedup-empty-imp"
+	emptySub1 := []vet.SubtaskSlice{{ID: "e1", Goal: "alpha", Files: []string{"a.go"}}}
+	emptySub1Canon := []vet.SubtaskSlice{{ID: " e1 ", Goal: "  alpha  ", Files: []string{" a.go ", ""}, Skills: []string{}}}
+	resE1 := vet.Result{Subtasks: append([]vet.SubtaskSlice(nil), emptySub1...)}
+	filterSessionDedupTurn(st.SQLDB, emptyImpConv, 0, 1, &resE1, &vet.SliceResult{}, &vet.TurnBrainContext{})
+	if len(resE1.Subtasks) != 1 {
+		t.Fatalf("empty-ImprovedPrompt Turn 1 subtasks = %+v, want kept", resE1.Subtasks)
+	}
+	resE2 := vet.Result{Subtasks: append([]vet.SubtaskSlice(nil), emptySub1Canon...)}
+	filterSessionDedupTurn(st.SQLDB, emptyImpConv, 0, 2, &resE2, &vet.SliceResult{}, &vet.TurnBrainContext{})
+	if len(resE2.Subtasks) != 0 {
+		t.Fatalf("empty-ImprovedPrompt Turn 2 repeated subtasks = %+v, want stripped", resE2.Subtasks)
+	}
+	resE3 := vet.Result{Subtasks: append([]vet.SubtaskSlice(nil), subtasksB...)}
+	filterSessionDedupTurn(st.SQLDB, emptyImpConv, 0, 3, &resE3, &vet.SliceResult{}, &vet.TurnBrainContext{})
+	if len(resE3.Subtasks) != 2 || resE3.Subtasks[0].ID != "s3" {
+		t.Fatalf("empty-ImprovedPrompt Turn 3 changed subtasks = %+v, want kept", resE3.Subtasks)
 	}
 
 	// Turn 4 after compaction (genID=1): previous hashes re-prime!
@@ -362,6 +397,33 @@ func TestCompassGenerationBucketAndReadOnlySuppression(t *testing.T) {
 	msgGen1 := compassCheckMilestone(ctx, st.SQLDB, repo, convID, 1, 2, lastVet)
 	if !strings.Contains(msgGen1, "[MID_FLIGHT_COMPASS]") || !strings.Contains(msgGen1, "tools=60") {
 		t.Fatalf("post-compaction gen=1 milestone = %q, want tools=60", msgGen1)
+	}
+
+	// 7b. Sentinel DB error and canceled context both fail closed (return "") in compassCheckMilestone.
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if msgCancel := compassCheckMilestone(canceledCtx, st.SQLDB, repo, convID, 2, 2, lastVet); msgCancel != "" {
+		t.Fatalf("canceled ctx milestone = %q, want empty", msgCancel)
+	}
+	errRepo := makePhase1GitRepo(t)
+	errSt, _ := openPhase1TestStore(t, errRepo)
+	if _, err := errSt.SQLDB.Exec(
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, tool_calls) VALUES (?, 0, 100, 1, 1000, 30)`,
+		convID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := errSt.SQLDB.Exec(
+		`INSERT INTO watchdog_ring(conversation_id, tool, arg_hash, is_error, ts, target_path, turn_num, completed, ts_ms) VALUES (?, 'write_or_edit', 'he1', 0, 1001, 'main.go', 1, 1, 1001)`,
+		convID,
+	); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := errSt.SQLDB.Exec(`DROP TABLE read_ledger`); err != nil {
+		t.Fatal(err)
+	}
+	if msgErr := compassCheckMilestone(ctx, errSt.SQLDB, errRepo, convID, 0, 1, lastVet); msgErr != "" {
+		t.Fatalf("read_ledger error milestone = %q, want empty (fail closed)", msgErr)
 	}
 
 	// 8. PreCompact, IntentDrift, and ScopeDrift remain active (even on read-only sessions for PreCompact/IntentDrift).

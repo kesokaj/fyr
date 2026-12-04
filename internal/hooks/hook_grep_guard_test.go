@@ -322,6 +322,7 @@ func TestPreToolUseGrepGuard(t *testing.T) {
 
 	t.Run("allowed_exemptions_and_env_guards", func(t *testing.T) {
 		unindexedOther := makePhase1GitRepo(t)
+		nonGitDir := t.TempDir()
 		for _, tc := range []struct {
 			name, tool string
 			args       map[string]any
@@ -344,6 +345,10 @@ func TestPreToolUseGrepGuard(t *testing.T) {
 			{"git_grep_head_dd", "run_command", map[string]any{"CommandLine": "git grep ReconcileProjectIndex HEAD -- service.go"}},
 			{"git_grep_file", "run_command", map[string]any{"CommandLine": "git grep ReconcileProjectIndex service.go"}},
 			{"git_C_unindexed", "run_command", map[string]any{"CommandLine": "git -C " + unindexedOther + " grep ReconcileProjectIndex"}},
+			{"cwd_unindexed_repo_rg", "run_command", map[string]any{"CommandLine": "rg ReconcileProjectIndex", "Cwd": unindexedOther}},
+			{"cwd_unindexed_repo_grep", "run_command", map[string]any{"CommandLine": "grep -rn ReconcileProjectIndex .", "Cwd": unindexedOther}},
+			{"cwd_nongit_dir_rg", "run_command", map[string]any{"CommandLine": "rg ReconcileProjectIndex", "Cwd": nonGitDir}},
+			{"cwd_nongit_dir_broad", "run_command", map[string]any{"CommandLine": `rg "retry backoff jitter"`, "Cwd": nonGitDir}},
 			{"short_tok_tool", "grep_search", map[string]any{"Query": "if", "SearchPath": repo}},
 			{"short_tok_rg", "run_command", map[string]any{"CommandLine": "rg ok"}},
 			{"stdin_grep", "run_command", map[string]any{"CommandLine": `grep "retry backoff"`}},
@@ -351,6 +356,13 @@ func TestPreToolUseGrepGuard(t *testing.T) {
 			if dec := callTool(context.Background(), "conv-ex-"+tc.name, tc.tool, tc.args); dec.Decision != "allow" || dec.Reason != "" {
 				t.Errorf("exemption %s = %+v, want allow empty", tc.name, dec)
 			}
+		}
+		// Control: Cwd inside indexed wdRoot subdir MUST still deny with [GREP_GUARD].
+		if dec := callTool(context.Background(), "conv-cwd-in-root", "run_command", map[string]any{
+			"CommandLine": "rg ReconcileProjectIndex",
+			"Cwd":         filepath.Join(repo, "pkg"),
+		}); dec.Decision != "deny" || !strings.HasPrefix(dec.Reason, "[GREP_GUARD]") {
+			t.Errorf("in-repo subdir Cwd = %+v, want deny [GREP_GUARD]", dec)
 		}
 
 		// Canceled ctx fails open (< 250ms).

@@ -515,6 +515,86 @@ func TestGrepGuardCommandParsingAndScrubFallbacks(t *testing.T) {
 	}
 }
 
+func TestGrepGuardNilWriteDecisionAndDotDotPaths(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil_write_decision_returns_error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		in := NudgeInput{Dir: dir, ToolName: "grep_search", ToolArgs: map[string]any{"Query": "MySymbol"}}
+		var buf bytes.Buffer
+		if err := HandlePreToolGrepNudgeCtx(context.Background(), in, nil, "", NudgeDeps{}, &buf); err == nil {
+			t.Fatal("HandlePreToolGrepNudgeCtx(nil WriteDecision) = nil, want explicit error")
+		}
+		cctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		if err := HandlePreToolGrepNudgeCtx(cctx, in, nil, "", NudgeDeps{}, &buf); err == nil {
+			t.Fatal("HandlePreToolGrepNudgeCtx(canceled ctx, nil WriteDecision) = nil, want explicit error")
+		}
+		disabled := NudgeDeps{HooksDisabled: func(_, _ string) bool { return true }}
+		if err := HandlePreToolGrepNudgeCtx(context.Background(), in, nil, "", disabled, &buf); err == nil {
+			t.Fatal("HandlePreToolGrepNudgeCtx(HooksDisabled, nil WriteDecision) = nil, want explicit error")
+		}
+	})
+
+	t.Run("dotdot_relative_traversal_not_misclassified_noncode", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		outside := t.TempDir()
+		sub := filepath.Join(root, "pkg")
+		scratch := filepath.Join(root, ".agents", "scratch")
+		for _, d := range []string{sub, scratch, filepath.Join(root, "internal"), filepath.Join(root, "src"), filepath.Join(root, "logs")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		cases := []struct {
+			name string
+			root string
+			dir  string
+			path string
+			want bool
+		}{
+			{"scratch_dotdot_to_code", root, root, ".agents/scratch/../../internal/foo.go", false},
+			{"dot_scratch_dotdot_to_code", root, root, "./.agents/scratch/../../internal/foo.go", false},
+			{"logs_dotdot_to_code", root, root, "logs/../src/foo.go", false},
+			{"sub_logs_dotdot_to_code", root, root, "pkg/logs/../src/foo.go", false},
+			{"cwd_sub_logs_dotdot_to_code", root, sub, "logs/../src/foo.go", false},
+			{"cwd_scratch_dotdot_to_code", root, scratch, "../../internal/foo.go", false},
+			{"scratch_dotdot_glob_code", root, root, ".agents/scratch/../../internal/*.go", false},
+			{"empty_root_scratch_dotdot_code", "", "", ".agents/scratch/../../internal/foo.go", false},
+			{"empty_root_sub_logs_dotdot_code", "", "", "pkg/logs/../src/foo.go", false},
+			{"bare_code_glob_from_scratch_cwd", root, scratch, "*.go", false},
+			{"direct_scratch_noncode", root, root, ".agents/scratch/out.go", true},
+			{"dotdot_into_scratch_noncode", root, root, "pkg/../.agents/scratch/out.go", true},
+			{"scratch_sub_dotdot_stays_scratch", root, root, ".agents/scratch/sub/../out.go", true},
+			{"cwd_scratch_rel_file_noncode", root, scratch, "out.go", true},
+			{"nested_logs_noncode", root, root, "pkg/logs/server.go", true},
+			{"root_logs_noncode", root, root, "logs/server.go", true},
+			{"cwd_sub_logs_noncode", root, sub, "logs/server.go", true},
+			{"doc_ext_noncode", root, root, "README.md", true},
+			{"bare_doc_glob_noncode", root, root, "*.md", true},
+			{"abs_outside_root_noncode", root, root, filepath.Join(outside, "foo.go"), true},
+			{"rel_escapes_root_noncode", root, root, "../outside/foo.go", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got := isNonCodePathTarget(tc.root, tc.dir, tc.path, grepGuardNonCodeExts); got != tc.want {
+					t.Errorf("isNonCodePathTarget(%q, %q, %q) = %v, want %v", tc.root, tc.dir, tc.path, got, tc.want)
+				}
+			})
+		}
+		if isNonCodeSearchScope(root, root, []string{".agents/scratch/../../internal/foo.go"}) {
+			t.Error("isNonCodeSearchScope(.agents/scratch/../../internal/foo.go) = true, want false")
+		}
+		if isNonCodeSearchScope(root, root, []string{"logs/../src/foo.go"}) {
+			t.Error("isNonCodeSearchScope(logs/../src/foo.go) = true, want false")
+		}
+	})
+}
+
 func TestGuardFilesNoAddedSecretPatterns(t *testing.T) {
 	t.Parallel()
 	for _, rel := range []string{"guard_test.go", "hook_pretool_nudge.go"} {

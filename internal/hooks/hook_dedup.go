@@ -3,6 +3,7 @@ package hooks
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -104,6 +105,9 @@ func seedTurnDedupKeys(db *sql.DB, convID string, genID, turnNum int, res *vet.R
 	if h := dedupContentHash12(res.ImprovedPrompt); h != "" {
 		_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_improved__:"+h)
 	}
+	if h := dedupSubtasksHash12(res.Subtasks); h != "" {
+		_ = MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_subtasks__:"+h)
+	}
 }
 
 func dedupTurnSliceAndImproved(db *sql.DB, convID string, genID, turnNum int, res *vet.Result, slice *vet.SliceResult) {
@@ -117,9 +121,48 @@ func dedupTurnSliceAndImproved(db *sql.DB, convID string, genID, turnNum int, re
 	if h := dedupContentHash12(res.ImprovedPrompt); h != "" {
 		if !MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_improved__:"+h) {
 			res.ImprovedPrompt = ""
+		}
+	}
+	if h := dedupSubtasksHash12(res.Subtasks); h != "" {
+		if !MarkSessionSentinelOnce(db, convID, genID, turnNum, "__vet_subtasks__:"+h) {
 			res.Subtasks = nil
 		}
 	}
+}
+
+func dedupSubtasksHash12(subtasks []vet.SubtaskSlice) string {
+	if len(subtasks) == 0 {
+		return ""
+	}
+	norm := make([]vet.SubtaskSlice, len(subtasks))
+	for i, s := range subtasks {
+		norm[i] = vet.SubtaskSlice{
+			ID:     strings.TrimSpace(s.ID),
+			Role:   strings.TrimSpace(s.Role),
+			Goal:   strings.TrimSpace(s.Goal),
+			Files:  dedupTrimStrings(s.Files),
+			Skills: dedupTrimStrings(s.Skills),
+			Verify: strings.TrimSpace(s.Verify),
+		}
+	}
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return ""
+	}
+	return dedupContentHash12(string(b))
+}
+
+func dedupTrimStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	var out []string
+	for _, item := range items {
+		if t := strings.TrimSpace(item); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 func dedupContentHash12(s string) string {

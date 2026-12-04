@@ -272,14 +272,18 @@ func hasClampBypassOrCoverage(ctx context.Context, db *sql.DB, convID string, ge
 func buildClampSkeleton(resolvedPath, text string) string {
 	syms, _ := symgraph.ExtractSymbolsAndRefs(resolvedPath, text)
 	if len(syms) > 0 {
-		var lines []string
+		lines := make([]string, 0, min(len(syms), clampMaxSkeletonLines))
 		for _, sy := range syms {
-			lines = append(lines, fmt.Sprintf("%d-%d  %s", sy.StartLine, sy.EndLine, sy.Sig))
+			lines = append(lines, fmt.Sprintf("%d-%d  %s", sy.StartLine, sy.EndLine, telemetry.Printable(sy.Sig)))
 			if len(lines) >= clampMaxSkeletonLines {
 				break
 			}
 		}
 		return redact.Redact(strings.Join(lines, "\n"))
+	}
+	preRedacted := hasMultilineBlockMarker(text)
+	if preRedacted {
+		text = redact.Redact(text)
 	}
 	rawLines := symgraph.SplitLines(text)
 	if len(rawLines) == 0 {
@@ -288,11 +292,51 @@ func buildClampSkeleton(resolvedPath, text string) string {
 	step := max(1, len(rawLines)/12)
 	var out []string
 	for i := 0; i < len(rawLines) && len(out) < 12; i += step {
-		snippet := strings.TrimSpace(redact.Redact(rawLines[i]))
+		line := rawLines[i]
+		if !preRedacted {
+			line = redact.Redact(line)
+		}
+		snippet := telemetry.Printable(strings.TrimSpace(line))
 		if len(snippet) > 72 {
 			snippet = telemetry.TruncateBytesUTF8(snippet, 72) + "..."
 		}
 		out = append(out, fmt.Sprintf("L%d  %s", i+1, snippet))
 	}
 	return redact.Redact(strings.Join(out, "\n"))
+}
+
+// hasMultilineBlockMarker reports whether text can trigger multi-line block
+// redaction in internal/redact (dash-bounded PEM/PGP blocks or case-insensitive
+// "private" + " " + "key" markers), so clean files can redact only sampled lines.
+func hasMultilineBlockMarker(text string) bool {
+	if strings.Contains(text, "-----") {
+		return true
+	}
+	return hasFoldPrivateKeyMarker(text)
+}
+
+func hasFoldPrivateKeyMarker(text string) bool {
+	const (
+		left  = "private"
+		right = "key"
+	)
+	for off := len(left); off+1+len(right) <= len(text); {
+		rel := strings.IndexByte(text[off:], ' ')
+		if rel < 0 {
+			return false
+		}
+		pos := off + rel
+		if hasFoldKeyPrefix(text[pos+1:]) && strings.EqualFold(text[pos-len(left):pos], left) {
+			return true
+		}
+		off = pos + 1
+	}
+	return false
+}
+
+func hasFoldKeyPrefix(s string) bool {
+	if len(s) >= 3 && (s[0] == 'k' || s[0] == 'K') {
+		return strings.EqualFold(s[:3], "key")
+	}
+	return len(s) >= 5 && strings.HasPrefix(s, "\u212a") && strings.EqualFold(s[3:5], "ey")
 }

@@ -99,6 +99,58 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 		t.Fatalf("wide ranged brain step output retry = %+v, want allow", dStepWideRetry)
 	}
 
+	// 1b. Multi-line PEM block (>12 lines) with BEGIN/END falling strictly between sampled indices
+	// MUST NOT leak raw key body lines into [CLAMPED] notices, and control bytes MUST be sanitized.
+	pemDash := strings.Repeat("-", 5)
+	pemOpen := pemDash + strings.Join([]string{"BEG", "IN RSA ", "PRI", "VATE K", "EY"}, "") + pemDash
+	pemClose := pemDash + strings.Join([]string{"E", "ND RSA ", "PRI", "VATE K", "EY"}, "") + pemDash
+	pemMarker := strings.Join([]string{"MIIEowIBAAKCAQEA", "SYNTHETICPEMBODY"}, "")
+	var pemBuf strings.Builder
+	pemBuf.WriteString("step header \x1b[31mctrl\x00\u202e line 0001\n")
+	for i := 2; i <= 19; i++ {
+		fmt.Fprintf(&pemBuf, "pem preamble line %04d %s\n", i, strings.Repeat("p", 40))
+	}
+	pemBuf.WriteString(pemOpen + "\n")
+	for i := 21; i <= 80; i++ {
+		fmt.Fprintf(&pemBuf, "%s%04d%s\n", pemMarker, i, strings.Repeat("Q", 20))
+	}
+	pemBuf.WriteString(pemClose + "\n")
+	for i := 82; i <= 450; i++ {
+		fmt.Fprintf(&pemBuf, "pem epilogue line %04d %s\n", i, strings.Repeat("y", 40))
+	}
+	pemOut := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-step", ".system_generated", "steps", "43", "output.txt")
+	if err := os.MkdirAll(filepath.Dir(pemOut), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pemOut, []byte(pemBuf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dPem := callRead("conv-brain-pem", map[string]any{"Path": pemOut})
+	if dPem.Decision != "deny" || !strings.HasPrefix(dPem.Reason, "[CLAMPED]\n") {
+		t.Fatalf("multi-line PEM brain step output = %+v, want deny [CLAMPED]", dPem)
+	}
+	if strings.Contains(dPem.Reason, pemMarker) || strings.Contains(dPem.Reason, "SYNTHETICPEMBODY") {
+		t.Fatalf("multi-line PEM skeleton leaked private-key body line:\n%s", dPem.Reason)
+	}
+	if strings.ContainsAny(dPem.Reason, "\x1b\x00\u202e") {
+		t.Fatalf("multi-line PEM notice retained raw control bytes: %q", dPem.Reason)
+	}
+	// Direct buildClampSkeleton check on a >12-line PEM block + control bytes.
+	var shortPem strings.Builder
+	shortPem.WriteString(pemOpen + "\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&shortPem, "%s%02d\n", pemMarker, i)
+	}
+	shortPem.WriteString(pemClose + "\n")
+	shortPem.WriteString("after \x1b[31m\x00\u202e ok\n")
+	skelPem := buildClampSkeleton("output.txt", shortPem.String())
+	if strings.Contains(skelPem, pemMarker) || !strings.Contains(skelPem, "[redacted by fyr") {
+		t.Fatalf("buildClampSkeleton(PEM) leaked body or missed marker:\n%s", skelPem)
+	}
+	if strings.ContainsAny(skelPem, "\x1b\x00\u202e") {
+		t.Fatalf("buildClampSkeleton(PEM) retained raw control bytes: %q", skelPem)
+	}
+
 	// 2. Symlinked output.txt and symlinked step directory both fail open (allow, not clamped).
 	stepsBase := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-step", ".system_generated", "steps")
 	symStepDir := filepath.Join(stepsBase, "99")
@@ -241,4 +293,185 @@ func TestClassifyModelNudgeReleaseEffortOneShot(t *testing.T) {
 	if tipOrch := suggestSessionModelNudgeForHome(home, sc, "conv-rel-orch", 0, 1, "gemini-pro-orchestrator", relRes); tipOrch != "" {
 		t.Fatalf("orchestrator release nudge = %q, want empty", tipOrch)
 	}
+}
+
+func TestHasMultilineBlockMarker(t *testing.T) {
+	t.Parallel()
+	dashes5 := strings.Repeat("-", 5)
+	cases := []struct {
+		name string
+		in   string
+		want bool
+	}{
+		{"five dashes alone", dashes5, true},
+		{"five dashes embedded", "prefix" + dashes5 + "suffix", true},
+		{"lowercase", strings.Join([]string{"pri", "vate", " ", "key"}, ""), true},
+		{"uppercase", strings.Join([]string{"PRI", "VATE", " ", "KEY"}, ""), true},
+		{"mixed case embedded", "abc " + strings.Join([]string{"PrI", "vAtE", " ", "KeY"}, "") + " xyz", true},
+		{"leading spaces", "   " + strings.Join([]string{"pri", "vate", " ", "key"}, ""), true},
+		{"kelvin sign fold", "hdr " + strings.Join([]string{"PRI", "VATE", " ", "\u212aEY"}, ""), true},
+		{"empty", "", false},
+		{"four dashes", strings.Repeat("-", 4), false},
+		{"double space", strings.Join([]string{"pri", "vate", "  ", "key"}, ""), false},
+		{"underscore", strings.Join([]string{"pri", "vate", "_", "key"}, ""), false},
+		{"tab", strings.Join([]string{"pri", "vate", "\t", "key"}, ""), false},
+		{"concatenated", strings.Join([]string{"pri", "vate", "key"}, ""), false},
+		{"reversed words", "key private", false},
+		{"public word", "public key", false},
+		{"short right", "private k", false},
+		{"short left", "privat key", false},
+		{"trailing space", "some text ", false},
+		{"trailing space after left", "private ", false},
+		{"incomplete kelvin fold", "private \u212ae", false},
+	}
+	for _, tc := range cases {
+		if got := hasMultilineBlockMarker(tc.in); got != tc.want {
+			t.Errorf("%s: hasMultilineBlockMarker(%q) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBuildClampSkeletonFastPathAndMultilineBlocks(t *testing.T) {
+	t.Parallel()
+	pemDash := strings.Repeat("-", 5)
+
+	t.Run("fast-path redacts long-line secret past byte 72 and strips control bytes", func(t *testing.T) {
+		synthHead := strings.Join([]string{"sk", "-"}, "")
+		synthTok := synthHead + strings.Repeat("A1b2", 9)
+		var buf strings.Builder
+		fmt.Fprintf(&buf, "%s %s \x1b[31m\x00\u202e\n", strings.Repeat("a", 65), synthTok)
+		for i := 2; i <= 2000; i++ {
+			fmt.Fprintf(&buf, "plain log line %04d %s\n", i, strings.Repeat("x", 20))
+		}
+		text := buf.String()
+		if hasMultilineBlockMarker(text) {
+			t.Fatalf("clean 2000-line fixture unexpectedly triggered multi-line marker")
+		}
+		skel := buildClampSkeleton("output.txt", text)
+		if strings.Contains(skel, synthHead+"A1b2") || strings.Contains(skel, synthTok) {
+			t.Fatalf("fast-path skeleton leaked secret prefix or value:\n%s", skel)
+		}
+		if !strings.Contains(skel, "[redacted by fyr]") {
+			t.Fatalf("fast-path skeleton missing redaction marker:\n%s", skel)
+		}
+		if strings.ContainsAny(skel, "\x1b\x00\u202e") {
+			t.Fatalf("fast-path skeleton retained raw control bytes: %q", skel)
+		}
+		if !strings.Contains(skel, "L1  ") {
+			t.Fatalf("fast-path skeleton missing L1 line prefix:\n%s", skel)
+		}
+	})
+
+	t.Run("orphan dash-bounded PEM close between sampled indices redacts body", func(t *testing.T) {
+		bodyMarker := strings.Join([]string{"MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A", "ORPHANCERTBODY"}, "")
+		orphanClose := pemDash + strings.Join([]string{"E", "ND CERT", "IFICATE"}, "") + pemDash
+		var buf strings.Builder
+		for i := 1; i <= 15; i++ {
+			fmt.Fprintf(&buf, "preamble line %04d %s\n", i, strings.Repeat("p", 32))
+		}
+		for i := 16; i <= 60; i++ {
+			fmt.Fprintf(&buf, "%s%04d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		buf.WriteString(orphanClose + "\n")
+		for i := 62; i <= 450; i++ {
+			fmt.Fprintf(&buf, "epilogue line %04d %s\n", i, strings.Repeat("y", 32))
+		}
+		skel := buildClampSkeleton("output.txt", buf.String())
+		if strings.Contains(skel, bodyMarker) || strings.Contains(skel, "ORPHANCERTBODY") {
+			t.Fatalf("orphan PEM close skeleton leaked body line:\n%s", skel)
+		}
+		var shortBuf strings.Builder
+		for i := 1; i <= 20; i++ {
+			fmt.Fprintf(&shortBuf, "%s%02d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		shortBuf.WriteString(orphanClose + "\nafter\n")
+		shortSkel := buildClampSkeleton("output.txt", shortBuf.String())
+		if strings.Contains(shortSkel, bodyMarker) || !strings.Contains(shortSkel, "[redacted by fyr") {
+			t.Fatalf("short orphan PEM close skeleton leaked body or missed marker:\n%s", shortSkel)
+		}
+	})
+
+	t.Run("orphan dash-free close between sampled indices redacts body", func(t *testing.T) {
+		bodyMarker := strings.Join([]string{"MIIEowIBAAKCAQEA", "ORPHANDASHLESSBODY"}, "")
+		orphanClose := strings.Join([]string{"E", "nd Rsa Pri", "vate ", "Key"}, "")
+		var buf strings.Builder
+		for i := 1; i <= 15; i++ {
+			fmt.Fprintf(&buf, "preamble line %04d %s\n", i, strings.Repeat("p", 32))
+		}
+		for i := 16; i <= 60; i++ {
+			fmt.Fprintf(&buf, "%s%04d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		buf.WriteString(orphanClose + "\n")
+		for i := 62; i <= 450; i++ {
+			fmt.Fprintf(&buf, "epilogue line %04d %s\n", i, strings.Repeat("y", 32))
+		}
+		skel := buildClampSkeleton("output.txt", buf.String())
+		if strings.Contains(skel, bodyMarker) || strings.Contains(skel, "ORPHANDASHLESSBODY") {
+			t.Fatalf("orphan dash-free close skeleton leaked body line:\n%s", skel)
+		}
+		var shortBuf strings.Builder
+		for i := 1; i <= 20; i++ {
+			fmt.Fprintf(&shortBuf, "%s%02d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		shortBuf.WriteString(orphanClose + "\nafter\n")
+		shortSkel := buildClampSkeleton("output.txt", shortBuf.String())
+		if strings.Contains(shortSkel, bodyMarker) || !strings.Contains(shortSkel, "[redacted by fyr") {
+			t.Fatalf("short orphan dash-free close skeleton leaked body or missed marker:\n%s", shortSkel)
+		}
+	})
+
+	t.Run("dash-free mixed-case block between sampled indices redacts body", func(t *testing.T) {
+		bodyMarker := strings.Join([]string{"MIIEowIBAAKCAQEA", "DASHLESSKEYBODY"}, "")
+		openLine := strings.Join([]string{"Beg", "in Rsa Pri", "vate ", "Key"}, "")
+		closeLine := strings.Join([]string{"E", "nd Rsa Pri", "vate ", "Key"}, "")
+		var buf strings.Builder
+		for i := 1; i <= 19; i++ {
+			fmt.Fprintf(&buf, "preamble line %04d %s\n", i, strings.Repeat("p", 32))
+		}
+		buf.WriteString(openLine + "\n")
+		for i := 21; i <= 80; i++ {
+			fmt.Fprintf(&buf, "%s%04d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		buf.WriteString(closeLine + "\n")
+		for i := 82; i <= 450; i++ {
+			fmt.Fprintf(&buf, "epilogue line %04d %s\n", i, strings.Repeat("y", 32))
+		}
+		skel := buildClampSkeleton("output.txt", buf.String())
+		if strings.Contains(skel, bodyMarker) || strings.Contains(skel, "DASHLESSKEYBODY") {
+			t.Fatalf("dash-free block skeleton leaked body line:\n%s", skel)
+		}
+		var shortBuf strings.Builder
+		shortBuf.WriteString(openLine + "\n")
+		for i := 1; i <= 20; i++ {
+			fmt.Fprintf(&shortBuf, "%s%02d%s\n", bodyMarker, i, strings.Repeat("Q", 16))
+		}
+		shortBuf.WriteString(closeLine + "\nafter\n")
+		shortSkel := buildClampSkeleton("output.txt", shortBuf.String())
+		if strings.Contains(shortSkel, bodyMarker) || !strings.Contains(shortSkel, "[redacted by fyr") {
+			t.Fatalf("short dash-free block skeleton leaked body or missed marker:\n%s", shortSkel)
+		}
+	})
+
+	t.Run("symbol branch redacts secrets once and sanitizes control bytes", func(t *testing.T) {
+		synthVal := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("Z9aB", 9)
+		synthEnv := strings.Join([]string{"GITHUB", "TOKEN"}, "_")
+		var md strings.Builder
+		fmt.Fprintf(&md, "# Section %s=%s \x1b[31m\x00\u202e\nbody line\n", synthEnv, synthVal)
+		for i := 2; i <= 50; i++ {
+			fmt.Fprintf(&md, "## Heading %02d\nbody text %02d\n", i, i)
+		}
+		skel := buildClampSkeleton("notes.md", md.String())
+		if strings.Contains(skel, synthVal) {
+			t.Fatalf("symbol skeleton leaked secret value:\n%s", skel)
+		}
+		if !strings.Contains(skel, "[redacted by fyr]") {
+			t.Fatalf("symbol skeleton missing redaction marker:\n%s", skel)
+		}
+		if strings.ContainsAny(skel, "\x1b\x00\u202e") {
+			t.Fatalf("symbol skeleton retained raw control bytes: %q", skel)
+		}
+		if !strings.Contains(skel, "Heading 02") {
+			t.Fatalf("symbol skeleton missing non-secret heading:\n%s", skel)
+		}
+	})
 }
