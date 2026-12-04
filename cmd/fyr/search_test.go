@@ -16,6 +16,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestReorderSearchFlags(t *testing.T) {
@@ -23,12 +24,12 @@ func TestReorderSearchFlags(t *testing.T) {
 	// --limit, --kind and --refs take values: were reorder not told so they
 	// would swallow the next word (BUG-002's shape).
 	cases := map[string][]string{
-		"search zip --kind bug verify --limit 3":                {"--kind", "bug", "--limit", "3", "search", "zip", "verify"},
-		"search --refs BUG-049 --global":                        {"--refs", "BUG-049", "--global", "search"},
-		"search --open --kind plan":                             {"--open", "--kind", "plan", "search"},
-		"search --contracts internal/search --budget 80 --json": {"--contracts", "internal/search", "--budget", "80", "--json", "search"},
-		"index --rebuild --home /h":                             {"--rebuild", "--home", "/h", "index"},
-		"search -- --from-zip is a word":                        {"--", "search", "--from-zip", "is", "a", "word"},
+		"search zip --kind bug verify --limit 3":             {"--kind", "bug", "--limit", "3", "search", "zip", "verify"},
+		"search --refs BUG-049 --global":                     {"--refs", "BUG-049", "--global", "search"},
+		"search --open --kind plan":                          {"--open", "--kind", "plan", "search"},
+		"ast --contracts internal/search --budget 80 --json": {"--contracts", "internal/search", "--budget", "80", "--json", "ast"},
+		"index --rebuild --home /h":                          {"--rebuild", "--home", "/h", "index"},
+		"search -- --from-zip is a word":                     {"--", "search", "--from-zip", "is", "a", "word"},
 	}
 	for in, want := range cases {
 		if got := reorder(allFlags(), strings.Fields(in)); !reflect.DeepEqual(got, want) {
@@ -172,11 +173,11 @@ func TestSearchContractsCLI(t *testing.T) {
 
 	t.Chdir(root)
 	var out1, out2 bytes.Buffer
-	if err := run([]string{"search", "--contracts", "pkg/ledger", "--home", home}, &out1); err != nil {
-		t.Fatalf("search --contracts run 1: %v\n%s", err, out1.String())
+	if err := run([]string{"ast", "--contracts", "pkg/ledger", "--home", home}, &out1); err != nil {
+		t.Fatalf("ast --contracts run 1: %v\n%s", err, out1.String())
 	}
-	if err := run([]string{"search", "--contracts", "pkg/ledger", "--home", home}, &out2); err != nil {
-		t.Fatalf("search --contracts run 2: %v\n%s", err, out2.String())
+	if err := run([]string{"ast", "--contracts", "pkg/ledger", "--home", home}, &out2); err != nil {
+		t.Fatalf("ast --contracts run 2: %v\n%s", err, out2.String())
 	}
 	if out1.String() != out2.String() {
 		t.Fatalf("CLI --contracts not byte-identical:\n%s\nvs\n%s", out1.String(), out2.String())
@@ -204,8 +205,8 @@ func TestSearchContractsCLI(t *testing.T) {
 
 	// --budget flag enforcement + UTF-8 safety.
 	var budOut bytes.Buffer
-	if err := run([]string{"search", "--contracts", "pkg/ledger", "--budget", "60", "--home", home}, &budOut); err != nil {
-		t.Fatalf("search --contracts --budget 60: %v", err)
+	if err := run([]string{"ast", "--contracts", "pkg/ledger", "--budget", "60", "--home", home}, &budOut); err != nil {
+		t.Fatalf("ast --contracts --budget 60: %v", err)
 	}
 	if budOut.Len() > 240 || !utf8.ValidString(budOut.String()) {
 		t.Errorf("--budget 60 invalid: len=%d validUTF8=%v\n%s", budOut.Len(), utf8.ValidString(budOut.String()), budOut.String())
@@ -213,8 +214,8 @@ func TestSearchContractsCLI(t *testing.T) {
 
 	// --json output support.
 	var jsonBuf bytes.Buffer
-	if err := run([]string{"search", "--contracts", "pkg/ledger", "--json", "--home", home}, &jsonBuf); err != nil {
-		t.Fatalf("search --contracts --json: %v\n%s", err, jsonBuf.String())
+	if err := run([]string{"ast", "--contracts", "pkg/ledger", "--json", "--home", home}, &jsonBuf); err != nil {
+		t.Fatalf("ast --contracts --json: %v\n%s", err, jsonBuf.String())
 	}
 	var payload struct {
 		Output string   `json:"output"`
@@ -229,7 +230,7 @@ func TestSearchContractsCLI(t *testing.T) {
 
 	// Must-fail: missing target exits 1 with exact error.
 	var missBuf bytes.Buffer
-	err = run([]string{"search", "--contracts", "no/such/target.go", "--home", home}, &missBuf)
+	err = run([]string{"ast", "--contracts", "no/such/target.go", "--home", home}, &missBuf)
 	var code exitCode
 	if err == nil || errors.As(err, &code) {
 		t.Fatalf("missing target: err=%v, want exit 1 error", err)
@@ -240,11 +241,11 @@ func TestSearchContractsCLI(t *testing.T) {
 
 	// Must-fail: combining --contracts with another mode exits 2 naming --contracts.
 	for _, args := range [][]string{
-		{"search", "--contracts", "pkg/ledger", "extraword", "--home", home},
-		{"search", "--contracts", "pkg/ledger", "--slice", "AppendEntry", "--home", home},
-		{"search", "--contracts", "pkg/ledger", "--refs", adrID, "--home", home},
-		{"search", "--contracts", "pkg/ledger", "--map", "--home", home},
-		{"search", "--contracts", "pkg/ledger", "--hook", "pre-invocation", "--home", home},
+		{"ast", "--contracts", "pkg/ledger", "extraword", "--home", home},
+		{"ast", "--contracts", "pkg/ledger", "--slice", "AppendEntry", "--home", home},
+		{"ast", "--contracts", "pkg/ledger", "--skeleton", "pkg/ledger/entry.go", "--home", home},
+		{"ast", "--contracts", "pkg/ledger", "--map", "--home", home},
+		{"ast", "--contracts", "pkg/ledger", "--affected", "AppendEntry", "--home", home},
 	} {
 		var errBuf bytes.Buffer
 		err := run(args, &errBuf)
@@ -252,5 +253,63 @@ func TestSearchContractsCLI(t *testing.T) {
 		if !errors.As(err, &ec) || ec != 2 || !strings.Contains(errBuf.String(), "--contracts") {
 			t.Errorf("args %v: err=%v out=%q, want exit 2 naming --contracts", args, err, errBuf.String())
 		}
+	}
+}
+
+func TestSearchRejectsRetiredD1Flags(t *testing.T) {
+	t.Setenv(harness.ChildEnv, "1")
+	repo, _ := gitFixture(t)
+	home := t.TempDir()
+	for name, body := range map[string]string{
+		".gitignore": ".agents/scratch/*\n",
+		"svc.go":     "package main\n\nfunc Reconcile() error { return nil }\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(repo)
+
+	retired := [][]string{
+		{"--slice", "Reconcile"}, {"--contracts", "svc.go"}, {"--hops", "1", "Reconcile"},
+		{"--budget", "500", "Reconcile"}, {"--session", "conv-1", "Reconcile"}, {"--skeleton", "svc.go"},
+		{"--path", "Reconcile"}, {"--to", "Helper", "Reconcile"}, {"--affected", "Reconcile"},
+		{"--map"}, {"--include-docs", "Reconcile"}, {"--vet", "Fix panic in Reconcile"},
+		{"--hook", "pre-invocation"},
+	}
+	for _, flagArgs := range retired {
+		args := append([]string{"search"}, append(flagArgs, "--home", home)...)
+		var out bytes.Buffer
+		var code exitCode
+		if err := run(args, &out); !errors.As(err, &code) || code != 2 || !strings.Contains(out.String(), "flag provided but not defined") {
+			t.Errorf("run(%v): err=%v, want exit 2 unknown-flag refusal\n%s", args, err, out.String())
+		}
+	}
+	// Canonical FTS search flags remain accepted on `fyr search`.
+	for _, args := range [][]string{
+		{"search", "Reconcile", "--limit", "5", "--kind", "code", "--json", "--home", home},
+		{"search", "--refs", "svc.go", "--global", "--home", home},
+		{"search", "--open", "--home", home},
+	} {
+		var out bytes.Buffer
+		if err := run(args, &out); err != nil {
+			t.Errorf("canonical search run(%v): %v\n%s", args, err, out.String())
+		}
+	}
+}
+
+func TestSearchSourceNoSecretHits(t *testing.T) {
+	t.Parallel()
+	// Self-check: a word ending in pa+ss followed by ": <4+ chars>" triggers redact.Redact.
+	probe := "Must-pa" + "ss" + ": " + "canonical"
+	if redact.Redact(probe) == probe {
+		t.Fatalf("redact.Redact failed to flag secret-assignment shape %q", probe)
+	}
+	for _, name := range []string{"search_test.go", "verb_search_memory.go"} {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		assertNoRedactionHits(t, "cmd/fyr/"+name, string(b))
 	}
 }

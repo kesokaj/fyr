@@ -4,7 +4,7 @@
 
 ## Hook lifecycle across a turn
 
-Antigravity calls `fyr hook` (`fyr search --hook` shim in `v9.x`) across five events (`session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, `stop`) under `< 250 ms` (`PRD.md` R3, `internal/hooks/hook.go`). Every hook obeys a `200 ms` deadline (`defaultHookDeadline`) and fails open if stores are locked or missing. Regular marker files at `~/.config/fyr/no-hooks` or `.agents/scratch/no-hooks` disable hooks (`os.Lstat`; `FYR_RELAY=1` ignores repo-local markers).
+Antigravity calls `fyr hook` across five events (`session-start`, `pre-invocation`, `pre-tool-use`, `post-tool-use`, `stop`) under `< 250 ms` (`PRD.md` R3, `internal/hooks/hook.go`). Every hook obeys a `200 ms` deadline (`defaultHookDeadline`) and fails open if stores are locked or missing. Regular marker files at `~/.config/fyr/no-hooks` or `.agents/scratch/no-hooks` disable hooks (`os.Lstat`; `FYR_RELAY=1` ignores repo-local markers).
 
 ```mermaid
 sequenceDiagram

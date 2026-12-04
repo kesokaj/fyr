@@ -61,7 +61,7 @@ func runHook[T any](t *testing.T, home, kind string, in search.HookInput) T {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, errOut, code := fyrCLI(t, string(raw), "search", "--hook", kind, "--home", home)
+	out, errOut, code := fyrCLI(t, string(raw), "hook", kind, "--home", home)
 	var res T
 	if code != 0 || json.Unmarshal([]byte(out), &res) != nil {
 		t.Fatalf("hook %s exit %d: stderr=%s out=%s", kind, code, errOut, out)
@@ -205,8 +205,8 @@ func verifyLedgerTurn3(t *testing.T, proj, home, dbPath string) {
 	if _, errOut, code := fyrCLI(t, "", "index", "-C", proj, "--home", home); code != 0 {
 		t.Fatalf("fyr index -C: %s", errOut)
 	}
-	if mapOut, _, code := fyrCLI(t, "", "search", "--map", "-C", proj, "--home", home); code != 0 || !strings.Contains(mapOut, "ErrConflict") || queryInt(t, dbPath, `SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'fastpathmarker'`) != 16 {
-		t.Fatalf("fyr search --map -C (%d): %s", code, mapOut)
+	if mapOut, _, code := fyrCLI(t, "", "ast", "--map", "-C", proj, "--home", home); code != 0 || !strings.Contains(mapOut, "ErrConflict") || queryInt(t, dbPath, `SELECT COUNT(*) FROM chunks_fts WHERE chunks_fts MATCH 'fastpathmarker'`) != 16 {
+		t.Fatalf("fyr ast --map -C (%d): %s", code, mapOut)
 	}
 	for _, rootDoc := range []string{"AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md"} {
 		if _, err := os.Stat(filepath.Join(proj, rootDoc)); err == nil {
@@ -234,8 +234,8 @@ func TestMockScenario2CloudWorkerGovernanceAndSecurity(t *testing.T) {
 	if resOut, _, code := fyrCLI(t, "", "resume", "-C", proj, "--home", home); code != 0 || !strings.Contains(resOut, "BUG-001") || !strings.Contains(resOut, "poison") {
 		t.Fatalf("fyr resume (%d): %s", code, resOut)
 	}
-	if mapOut, _, code := fyrCLI(t, "", "search", "--map", "-C", proj, "--home", home); code != 0 || !strings.Contains(mapOut, "src -> ui -> src") {
-		t.Fatalf("fyr search --map missing TS cycle (%d): %s", code, mapOut)
+	if mapOut, _, code := fyrCLI(t, "", "ast", "--map", "-C", proj, "--home", home); code != 0 || !strings.Contains(mapOut, "src -> ui -> src") {
+		t.Fatalf("fyr ast --map missing TS cycle (%d): %s", code, mapOut)
 	}
 	verifyWorkerTurns1And2(t, proj, home)
 	verifyWorkerTurn3AndSandbox(t, proj, home)
@@ -311,8 +311,8 @@ func verifyWorkerTurns1And2(t *testing.T, proj, home string) {
 	if len(t2Triv.InjectSteps) != 0 {
 		t.Fatalf("Turn 2 trivial rename PASS_THROUGH expected zero-token empty injectSteps, got: %+v", t2Triv.InjectSteps)
 	}
-	if affOut, _, code := fyrCLI(t, "", "search", "--affected", "NextDelay", "-C", proj, "--home", home); code != 0 || !strings.Contains(affOut, "dispatch.go") || !strings.Contains(affOut, "retry_test.go") {
-		t.Fatalf("search --affected NextDelay (%d): %s", code, affOut)
+	if affOut, _, code := fyrCLI(t, "", "ast", "--affected", "NextDelay", "-C", proj, "--home", home); code != 0 || !strings.Contains(affOut, "dispatch.go") || !strings.Contains(affOut, "retry_test.go") {
+		t.Fatalf("ast --affected NextDelay (%d): %s", code, affOut)
 	}
 	writeMockFile(t, filepath.Join(proj, "internal/processor/retry.go"), "package processor\n\nimport \"time\"\n\nfunc BackoffDuration(attempt int) time.Duration {\n\tif attempt < 0 {\n\t\tattempt = 0\n\t} else if attempt > 10 {\n\t\tattempt = 10\n\t}\n\treturn time.Duration(1<<uint(attempt)) * time.Millisecond\n}\n")
 	writeMockFile(t, filepath.Join(proj, "internal/processor/retry_test.go"), "package processor\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestBackoffDuration(t *testing.T) {\n\tif got := BackoffDuration(35); got != 1024*time.Millisecond {\n\t\tt.Fatalf(\"BackoffDuration(35) = %v, want 1024ms\", got)\n\t}\n}\n")

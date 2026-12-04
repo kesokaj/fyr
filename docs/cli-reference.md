@@ -923,44 +923,16 @@ Ranked search of records and files.
 usage: fyr search [--limit N] [--kind K] [--global] [--json] <words>...
        fyr search --refs <BUG-NNN|ADR-NNN|path> [--kind K] [--global]
        fyr search --open [--kind K] [--global]
-       fyr search --slice QUERY [--hops N] [--budget N] [--session ID]
-                  [--include-docs]
-       fyr search --contracts TARGET [--budget N] [--json]
-       fyr search --skeleton FILE
-       fyr search --path SYM [--to SYM]
-       fyr search --affected TARGET
-       fyr search --map [--include-docs]
-       fyr search --vet PROMPT
-       fyr search --hook <session-start|pre-invocation|pre-tool-use|
-                          post-tool-use|stop>
 ```
-
-<details>
-<summary>Flags (19)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr search --affected` | `TARGET` | reverse-BFS blast radius (<= 2 hops) for TARGET path or symbol (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --budget` | `N` | slice, contracts: token budget N estimated as chars/4 (default 2000; 1500 for --contracts) (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --contracts` | `TARGET` | deterministic AST signatures, linked SPEC-* contracts and ADR guardrails for TARGET (deprecated: use fyr ast; v10.0.0) |
 | `fyr search --global` | — | also the global records and every project registered with index --register, from the brain store |
-| `fyr search --hook` | `EVENT` | Antigravity lifecycle hook EVENT: session-start, pre-invocation, pre-tool-use, post-tool-use or stop (deprecated: use fyr hook; v10.0.0) |
-| `fyr search --hops` | `N` | slice: maximum graph hops N, 0-6 (default 2) (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --include-docs` | — | include Markdown docs and headings in AST maps and slices (deprecated: use fyr ast; v10.0.0) |
 | `fyr search --json` | — | print hits or query results as JSON |
 | `fyr search --kind` | `K` | only hits of kind K: bug adr plan change handoff review testing retro spec deploy trail code doc feedback proposal learning guide memory |
 | `fyr search --limit` | `N` | print at most N records and as many files, 1-50 (default 10) |
-| `fyr search --map` | — | top-10 God Nodes by PageRank, package deps and cycle check (deprecated: use fyr ast; v10.0.0) |
 | `fyr search --open` | — | open bugs, plans with unticked boxes, and the other open records |
-| `fyr search --path` | `SYM` | shortest call/type/interface path from SYM (<= 6 hops) (deprecated: use fyr ast; v10.0.0) |
 | `fyr search --refs` | `REF` | every record naming REF: an ID, a file, or a directory (trailing /) |
-| `fyr search --session` | `ID` | slice: conversation ID whose read files get the 50x boost (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --skeleton` | `FILE` | declaration-only start-end signature lines for FILE (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --slice` | `QUERY` | 0/1/2-hop context capsule for QUERY ranked by PageRank (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --to` | `SYM` | path: target symbol SYM (or give as positional argument) (deprecated: use fyr ast; v10.0.0) |
-| `fyr search --vet` | `PROMPT` | 9-mode intent, 6-anchor vetter and skill/record match for PROMPT (deprecated: use fyr vet; v10.0.0) |
-
-</details>
 
 ### `fyr state`
 

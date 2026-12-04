@@ -115,7 +115,7 @@ func reconcileReadyStore(ctx context.Context, d Deps, root string, st *Store) (*
 	return reconcileHookScopeView(ctx, d, root, st, existingFiles)
 }
 
-// RunVet executes `fyr search --vet` / `fyr vet` against sc and writes the formatted result.
+// RunVet executes `fyr vet` against sc and writes the formatted result.
 func RunVet(d Deps, sc *Scope, o Options, out io.Writer) error {
 	prompt := StripSandboxPreamble(strings.TrimSpace(o.Vet))
 	cleanPrompt := strings.TrimSpace(strings.TrimPrefix(prompt, "!"))

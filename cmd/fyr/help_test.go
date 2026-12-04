@@ -324,9 +324,19 @@ func TestHelpSearchKindsMatchSearch(t *testing.T) {
 	if !strings.HasSuffix(use, ": "+list) {
 		t.Errorf("search's --kind usage %q does not end with search's list %q", use, list)
 	}
-	for _, want := range []string{"--slice QUERY", "--skeleton FILE", "--path SYM", "--affected TARGET", "--map", "--vet PROMPT", "--hook EVENT"} {
-		if !strings.Contains(verbHelp("search"), want) {
-			t.Errorf("search's help page missing %q:\n%s", want, verbHelp("search"))
+	searchHelp := verbHelp("search")
+	for _, retired := range []string{
+		"--slice", "--contracts", "--hops", "--budget", "--session",
+		"--skeleton", "--path", "--to", "--affected", "--map",
+		"--include-docs", "--vet", "--hook",
+	} {
+		if strings.Contains(searchHelp, retired) {
+			t.Errorf("search's help page still lists retired v9.x flag %q:\n%s", retired, searchHelp)
+		}
+	}
+	for _, want := range []string{"--slice QUERY", "--contracts TARGET", "--skeleton FILE", "--path SYM", "--affected TARGET", "--map"} {
+		if !strings.Contains(verbHelp("ast"), want) {
+			t.Errorf("ast's help page missing %q:\n%s", want, verbHelp("ast"))
 		}
 	}
 }
@@ -438,8 +448,9 @@ func TestHelpExitStatusesSayWhat(t *testing.T) {
 }
 
 // TestD4DeprecationNoticesInHelp pins ADR-537 D4 v10.0.0 deprecation notices
-// across install (sync alias), metrics (report subverb), auto sim record
-// (24 CLI flags vs canonical --json-in), and search (ast/vet/hook shims).
+// across install (sync alias), metrics (report subverb), and auto sim record
+// (24 CLI flags vs canonical --json-in), and verifies retired D1 search shims
+// no longer appear on `fyr help search`.
 func TestD4DeprecationNoticesInHelp(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -462,11 +473,6 @@ func TestD4DeprecationNoticesInHelp(t *testing.T) {
 			text: autoSIMHelp(),
 			want: []string{"--json-in is canonical", "24 individual CLI flags", "deprecated", "v10.0.0"},
 		},
-		{
-			name: "search ast/vet/hook shims",
-			text: verbHelp("search"),
-			want: []string{"Deprecated v9.x shims", "v10.0.0", "use fyr ast", "use fyr vet", "use fyr hook"},
-		},
 	}
 	for _, tc := range cases {
 		flat := strings.Join(strings.Fields(tc.text), " ")
@@ -474,6 +480,12 @@ func TestD4DeprecationNoticesInHelp(t *testing.T) {
 			if !strings.Contains(flat, sub) {
 				t.Errorf("%s help missing %q:\n%s", tc.name, sub, tc.text)
 			}
+		}
+	}
+	searchHelp := verbHelp("search")
+	for _, retired := range []string{"Deprecated v9.x shims", "--slice", "--hook", "--vet"} {
+		if strings.Contains(searchHelp, retired) {
+			t.Errorf("search help still contains retired shim text %q:\n%s", retired, searchHelp)
 		}
 	}
 	for i, line := range strings.Split(autoSIMHelp(), "\n") {

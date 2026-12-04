@@ -182,19 +182,19 @@ func TestVerbGraph(t *testing.T) {
 			t.Errorf("--include-tests --include-docs: sawTest=%v sawDoc=%v, want both true", sawTest, sawDoc)
 		}
 
-		// Verify `fyr search --map` vs `fyr search --map --include-docs`.
+		// Verify `fyr ast --map` vs `fyr ast --map --include-docs`.
 		var mapProd, mapDocs bytes.Buffer
-		if err := run([]string{"search", "-C", repo, "--home", emptyHome, "--map"}, &mapProd); err != nil {
-			t.Fatalf("search --map: %v", err)
+		if err := run([]string{"ast", "-C", repo, "--home", emptyHome, "--map"}, &mapProd); err != nil {
+			t.Fatalf("ast --map: %v", err)
 		}
-		if err := run([]string{"search", "-C", repo, "--home", emptyHome, "--map", "--include-docs"}, &mapDocs); err != nil {
-			t.Fatalf("search --map --include-docs: %v", err)
+		if err := run([]string{"ast", "-C", repo, "--home", emptyHome, "--map", "--include-docs"}, &mapDocs); err != nil {
+			t.Fatalf("ast --map --include-docs: %v", err)
 		}
 		if strings.Contains(mapProd.String(), "ARCHITECTURE.md") {
-			t.Errorf("default search --map included ARCHITECTURE.md:\n%s", mapProd.String())
+			t.Errorf("default ast --map included ARCHITECTURE.md:\n%s", mapProd.String())
 		}
 		if !strings.Contains(mapDocs.String(), "ARCHITECTURE.md") {
-			t.Errorf("search --map --include-docs omitted ARCHITECTURE.md:\n%s", mapDocs.String())
+			t.Errorf("ast --map --include-docs omitted ARCHITECTURE.md:\n%s", mapDocs.String())
 		}
 	})
 

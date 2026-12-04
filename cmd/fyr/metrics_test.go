@@ -785,7 +785,7 @@ func seedSinceTagStoreT(t *testing.T, home, repo string) {
 	execSQLiteT(t, metrics.Path(home),
 		`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('PRE', 'agy', '`+repo+`', `+jsonInt(preTS)+`, `+jsonInt(preTS+1000)+`), ('POST', 'agy', '`+repo+`', `+jsonInt(postTS)+`, `+jsonInt(postTS+1000)+`)`,
 		`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES ('PRE', 'p1', `+jsonInt(preTS+10)+`, 'tool', 'Bash'), ('POST', 'q1', `+jsonInt(postTS+10)+`, 'tool', 'Bash')`,
-		`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('PRE', 'p1', 0, 'cat'), ('POST', 'q1', 0, 'fyr search --slice')`,
+		`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('PRE', 'p1', 0, 'cat'), ('POST', 'q1', 0, 'fyr ast --slice')`,
 	)
 }
 

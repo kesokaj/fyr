@@ -72,9 +72,9 @@ func TestCLIDocsStandaloneCheckAndDrift(t *testing.T) {
 	if !strings.Contains(doc, "fyr ast --symbol FILE [NAME...] [--budget N] [--global] [--json]") || !strings.Contains(doc, "`fyr ast --symbol`") {
 		t.Fatalf("generated %s missing fyr ast --symbol synopsis or flag row", cliRefRelPath)
 	}
-	dropped := strings.Replace(doc, "`fyr search --slice`", "`fyr search --removed`", 1)
+	dropped := strings.Replace(doc, "`fyr ast --slice`", "`fyr ast --removed`", 1)
 	if missing := missingCLIDocEntries(dropped, vocab); len(missing) == 0 {
-		t.Fatal("drift check missed dropped flag `fyr search --slice`")
+		t.Fatal("drift check missed dropped flag `fyr ast --slice`")
 	}
 	if diff := firstLineDiff(doc, dropped); diff == "" {
 		t.Fatal("firstLineDiff returned empty string for drifted document")

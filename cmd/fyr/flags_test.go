@@ -55,11 +55,11 @@ func TestReorder(t *testing.T) {
 		// call the model when a dry run was asked (BUG-002's shape).
 		"dream --project /x --dry-run":              {"--project", "/x", "--dry-run", "dream"},
 		"dream --dry-run":                           {"--dry-run", "dream"},
-		"search --slice Reconcile --budget 1800":    {"--slice", "Reconcile", "--budget", "1800", "search"},
-		"search --path EntryPoint LeafTarget":       {"--path", "EntryPoint", "search", "LeafTarget"},
-		"search --affected CoreStore --home /x":     {"--affected", "CoreStore", "--home", "/x", "search"},
-		"search --vet Reconcile --home /x":          {"--vet", "Reconcile", "--home", "/x", "search"},
-		"search --hook pre-invocation --home /x":    {"--hook", "pre-invocation", "--home", "/x", "search"},
+		"ast --slice Reconcile --budget 1800":       {"--slice", "Reconcile", "--budget", "1800", "ast"},
+		"ast --path EntryPoint LeafTarget":          {"--path", "EntryPoint", "ast", "LeafTarget"},
+		"ast --affected CoreStore --home /x":        {"--affected", "CoreStore", "--home", "/x", "ast"},
+		"vet --global Reconcile --home /x":          {"--global", "--home", "/x", "vet", "Reconcile"},
+		"hook pre-invocation --json --home /x":      {"--json", "--home", "/x", "hook", "pre-invocation"},
 		"auto on --conversation-idle 2h --home /x":  {"--conversation-idle", "2h", "--home", "/x", "auto", "on"},
 		"metrics show --since-tag v9.6.3 --home /x": {"--since-tag", "v9.6.3", "--home", "/x", "metrics", "show"},
 		"report --since-tag v9.6.3 --md --home /x":  {"--since-tag", "v9.6.3", "--md", "--home", "/x", "report"},
@@ -232,13 +232,13 @@ func TestSearchGraphModesCLI(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"search", "--slice", "Reconcile", "--budget", "1800", "--home", home}, "[Hop 0]"},
-		{[]string{"search", "--skeleton", "svc.go", "--home", home}, "4-6  func Reconcile() error"},
-		{[]string{"search", "--path", "Reconcile", "--to", "Helper", "--home", home}, "Reconcile -> Helper"},
-		{[]string{"search", "--path", "Reconcile", "Helper", "--home", home}, "Reconcile -> Helper"},
-		{[]string{"search", "--affected", "Helper", "--home", home}, "direct_callers:"},
-		{[]string{"search", "--map", "--home", home}, "god_nodes"},
-		{[]string{"search", "--vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
+		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "--home", home}, "[Hop 0]"},
+		{[]string{"ast", "--skeleton", "svc.go", "--home", home}, "4-6  func Reconcile() error"},
+		{[]string{"ast", "--path", "Reconcile", "--to", "Helper", "--home", home}, "Reconcile -> Helper"},
+		{[]string{"ast", "--path", "Reconcile", "Helper", "--home", home}, "Reconcile -> Helper"},
+		{[]string{"ast", "--affected", "Helper", "--home", home}, "direct_callers:"},
+		{[]string{"ast", "--map", "--home", home}, "god_nodes"},
+		{[]string{"vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
 	} {
 		var out bytes.Buffer
 		if err := run(tc.args, &out); err != nil {
@@ -253,11 +253,11 @@ func TestSearchGraphModesCLI(t *testing.T) {
 	t.Cleanup(func() { stdin = origStdin })
 	stdin = strings.NewReader(`{"conversationId":"cli-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`)
 	var hookOut bytes.Buffer
-	if err := run([]string{"search", "--hook", "pre-invocation", "--home", home}, &hookOut); err != nil {
-		t.Fatalf("search --hook pre-invocation: %v\n%s", err, hookOut.String())
+	if err := run([]string{"hook", "pre-invocation", "--home", home}, &hookOut); err != nil {
+		t.Fatalf("hook pre-invocation: %v\n%s", err, hookOut.String())
 	}
 	if !strings.Contains(hookOut.String(), `"injectSteps"`) || !strings.Contains(hookOut.String(), "[Hop 0]") {
-		t.Errorf("search --hook pre-invocation output missing capsule:\n%s", hookOut.String())
+		t.Errorf("hook pre-invocation output missing capsule:\n%s", hookOut.String())
 	}
 }
 
@@ -718,9 +718,6 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		{[]string{"ast", "--affected", "Helper", "--home", home}, "direct_callers:"},
 		{[]string{"vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
 		{[]string{"vet", "Fix", "panic", "in", "Reconcile", "--home", home}, "[FYR_TURN_CONTRACT]"},
-		// Deprecated v9.x forwarding shims on fyr search stay functional.
-		{[]string{"search", "--map", "--home", home}, "god_nodes"},
-		{[]string{"search", "--vet", "Fix panic in Reconcile in svc.go", "--home", home}, "[FYR_TURN_CONTRACT]"},
 	} {
 		var out bytes.Buffer
 		if err := run(tc.args, &out); err != nil {
@@ -736,7 +733,6 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 	for i, args := range [][]string{
 		{"hook", "pre-invocation", "--home", home},
 		{"hook", "pre-invocation", "--json", "--home", home},
-		{"search", "--hook", "pre-invocation", "--home", home},
 	} {
 		hookPayload := fmt.Sprintf(`{"conversationId":"d1-hook-%d","workspacePaths":[%q],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`, i, filepath.ToSlash(repo))
 		stdin = strings.NewReader(hookPayload)
