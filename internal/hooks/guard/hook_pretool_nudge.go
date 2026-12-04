@@ -2,18 +2,33 @@ package guard
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// NudgeInput carries the hook tool-call fields evaluated for [SEARCH_NUDGE].
+const (
+	grepGuardRule1MaxBytes  = 1500
+	grepGuardRule2MaxBytes  = 1200
+	grepGuardMaxLocations   = 5
+	grepGuardMaxCallers     = 5
+	grepGuardMaxSnippetDefs = 2
+	grepGuardMaxSnippetLine = 40
+	grepGuardMaxFTSHits     = 3
+)
+
+// NudgeInput carries the hook tool-call fields evaluated for [GREP_GUARD].
 type NudgeInput struct {
 	Home           string
 	Dir            string
@@ -22,29 +37,55 @@ type NudgeInput struct {
 	ToolArgs       map[string]any
 }
 
-// NudgeDeps supplies disable-check, DB, sentinel, and writer callbacks for [SEARCH_NUDGE].
+// NudgeDeps supplies disable-check, DB, sentinel, redaction, and writer callbacks for [GREP_GUARD].
 type NudgeDeps struct {
 	HooksDisabled     func(home, dir string) bool
 	NormalizeToolName func(raw string) string
 	OpenLedgerDB      func(root string) (*sql.DB, func(), error)
 	MarkSentinelOnce  func(db *sql.DB, convID string, genID, turnNum int, key string) bool
 	WriteDecision     func(out io.Writer, decision, reason string) error
+	Redact            func(string) string
+	Printable         func(string) string
 }
 
-// HandlePreToolGrepNudgeCtx handles grep_search PreToolUse calls with a once-per-turn [SEARCH_NUDGE].
+type grepGuardRequest struct {
+	tool, pattern, workDir            string
+	targets, globs                    []string
+	isToolSearch, recursive, dashDash bool
+}
+
+type grepGuardSymbolDef struct {
+	path, oid, sig     string
+	startLine, endLine int
+}
+
+type grepGuardCaller struct {
+	path, fromSym string
+	line          int
+}
+
+type grepGuardFTSHit struct {
+	path, snippet string
+	line          int
+}
+
+// HandlePreToolGrepNudgeCtx handles grep_search PreToolUse calls via [GREP_GUARD] (SPEC-fyr-ast-retrieval § 3).
 func HandlePreToolGrepNudgeCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, out io.Writer) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if ctx.Err() != nil || (deps.HooksDisabled != nil && deps.HooksDisabled(in.Home, in.Dir)) {
 		return deps.WriteDecision(out, "allow", "")
 	}
 	args := in.ToolArgs
 	pattern := ExtractStringArg(args, "Query", "query", "Pattern", "pattern", "Regex", "regex")
-	var paths []string
+	var targets, globs []string
 	if p := ExtractStringArg(args, "SearchPath", "searchPath", "search_path", "Path", "path", "Dir", "dir", "Glob", "glob"); p != "" {
-		paths = append(paths, p)
+		targets = append(targets, p)
 	}
-	paths = append(paths, ExtractStringSliceArg(args, "Includes", "includes", "Include", "include")...)
+	globs = append(globs, ExtractStringSliceArg(args, "Includes", "includes", "Include", "include")...)
 	if inc := ExtractStringArg(args, "Includes", "includes", "Include", "include"); inc != "" {
-		paths = append(paths, inc)
+		globs = append(globs, inc)
 	}
 	toolLabel := ""
 	if deps.NormalizeToolName != nil {
@@ -53,58 +94,112 @@ func HandlePreToolGrepNudgeCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB,
 	if toolLabel == "" {
 		toolLabel = "grep_search"
 	}
-	nudge := evaluateCodeSearchNudgeCtx(ctx, in, wdDB, wdRoot, deps, toolLabel, pattern, paths)
-	return deps.WriteDecision(out, "allow", nudge)
+	dec, reason := evaluateGrepGuardCtx(ctx, in, wdDB, wdRoot, deps, grepGuardRequest{tool: toolLabel, pattern: pattern, targets: targets, globs: globs, isToolSearch: true})
+	return deps.WriteDecision(out, dec, reason)
 }
 
-// CheckBashGrepNudgeCtx returns a [SEARCH_NUDGE] when a bash command runs grep/rg for an indexed symbol.
-func CheckBashGrepNudgeCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, cmd string) string {
+// CheckBashGrepGuardCtx evaluates bash grep/rg/egrep/fgrep (and repo-wide git grep per O2)
+// ahead of enforceBashFileReads so code grep calls receive [GREP_GUARD] instead of [CLAMPED].
+// Returns decision ("deny" | "allow"), reason (redacted and printable), and matched bool.
+func CheckBashGrepGuardCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, cmd string) (decision, reason string, matched bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if ctx.Err() != nil || strings.TrimSpace(cmd) == "" {
-		return ""
+		return "allow", "", false
 	}
-	if tool, pat, paths, ok := extractBashGrepQuery(cmd); ok {
-		return evaluateCodeSearchNudgeCtx(ctx, in, wdDB, wdRoot, deps, tool, pat, paths)
+	reqs := extractBashGrepInvocations(cmd)
+	if len(reqs) == 0 {
+		return "allow", "", false
 	}
-	return ""
+	for _, req := range reqs {
+		if ctx.Err() != nil {
+			return "allow", "", true
+		}
+		effIn, effDB, effRoot := grepGuardScopeForWorkDir(in, wdDB, wdRoot, req.workDir)
+		if dec, why := evaluateGrepGuardCtx(ctx, effIn, effDB, effRoot, deps, req); dec == "deny" {
+			return "deny", why, true
+		}
+	}
+	return "allow", "", true
 }
 
-func evaluateCodeSearchNudgeCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, toolLabel, pattern string, paths []string) string {
-	sym := extractCodeSymbolQuery(pattern)
-	if sym == "" || ctx.Err() != nil {
-		return ""
+func grepGuardScopeForWorkDir(in NudgeInput, wdDB *sql.DB, wdRoot, workDir string) (NudgeInput, *sql.DB, string) {
+	if workDir == "" {
+		return in, wdDB, wdRoot
 	}
-	root := resolveSearchNudgeRoot(in.Dir, wdRoot, paths)
-	if root == "" || (deps.HooksDisabled != nil && deps.HooksDisabled(in.Home, root)) || isNonCodeSearchScope(root, in.Dir, paths) {
-		return ""
+	effIn := in
+	effIn.Dir = grepGuardJoinDir(in.Dir, workDir)
+	if wdRoot != "" {
+		if root, _, ok := FindGitRootFast(effIn.Dir); ok && SameAutoInitPath(root, wdRoot) {
+			return effIn, wdDB, wdRoot
+		}
+	}
+	return effIn, nil, ""
+}
+
+func evaluateGrepGuardCtx(ctx context.Context, in NudgeInput, wdDB *sql.DB, wdRoot string, deps NudgeDeps, req grepGuardRequest) (string, string) {
+	if ctx.Err() != nil || strings.TrimSpace(req.pattern) == "" || grepGuardIsSingleFileGitGrep(in.Dir, req) {
+		return "allow", ""
+	}
+	root := grepGuardResolveActiveRoot(in, wdRoot, deps, req)
+	if root == "" {
+		return "allow", ""
 	}
 	db, cleanup := openIndexedNudgeDB(root, wdDB, wdRoot, deps.OpenLedgerDB)
 	if db == nil {
-		return ""
+		return "allow", ""
 	}
 	if cleanup != nil {
 		defer cleanup()
 	}
-	indexed, matchedSym := storeCheckIndexedSymbolCtx(ctx, db, sym)
-	if !indexed || ctx.Err() != nil || (!matchedSym && !isLikelyCodeIdentifier(sym)) {
+	if !grepGuardHasIndexedSymbolsCtx(ctx, db) {
+		return "allow", ""
+	}
+	if sym := extractCodeSymbolQuery(req.pattern); sym != "" {
+		if reason, ok := grepGuardEvalRule1Ctx(ctx, db, deps, req.tool, sym); ok {
+			return "deny", reason
+		}
+	}
+	if ctx.Err() != nil {
+		return "allow", ""
+	}
+	if reason, ok := grepGuardEvalRule2Ctx(ctx, db, root, in, deps, req); ok {
+		return "deny", reason
+	}
+	return "allow", ""
+}
+
+func grepGuardResolveActiveRoot(in NudgeInput, wdRoot string, deps NudgeDeps, req grepGuardRequest) string {
+	root := resolveSearchNudgeRoot(in.Dir, wdRoot, append(slices.Clone(req.targets), req.globs...))
+	if root == "" {
 		return ""
 	}
-	convID := readledger.NormalizeConvID(in.ConversationID)
-	genID, turnNum := readledger.CurrentGeneration(db, convID)
-	if deps.MarkSentinelOnce != nil && !deps.MarkSentinelOnce(db, convID, genID, turnNum, fmt.Sprintf("__search_nudge__:t%d", turnNum)) {
+	if deps.HooksDisabled != nil && deps.HooksDisabled(in.Home, root) {
 		return ""
 	}
-	if matchedSym {
-		return fmt.Sprintf("[SEARCH_NUDGE] %s is indexed; prefer `fyr search --refs %s` or `fyr search --slice %s` over %s for symbol lookups.", sym, sym, sym, toolLabel)
+	if isNonCodeSearchScope(root, in.Dir, req.globs) || isNonCodeSearchScope(root, in.Dir, req.targets) {
+		return ""
 	}
-	return fmt.Sprintf("[SEARCH_NUDGE] search.db is indexed; prefer `fyr search --refs %s` or `fyr search --slice %s` over %s for code-symbol lookups.", sym, sym, toolLabel)
+	return root
+}
+
+func grepGuardHasIndexedSymbolsCtx(ctx context.Context, db *sql.DB) bool {
+	var hasAny int
+	if err := db.QueryRowContext(ctx, `SELECT 1 FROM symbols LIMIT 1`).Scan(&hasAny); err != nil {
+		return false
+	}
+	return hasAny == 1 && ctx.Err() == nil
 }
 
 func resolveSearchNudgeRoot(dir, wdRoot string, paths []string) string {
+	if dir != "" {
+		if root, _, ok := FindGitRootFast(dir); ok && IsRegularFileFast(ProjectDB(root)) {
+			return root
+		}
+	}
 	if wdRoot != "" && IsRegularFileFast(ProjectDB(wdRoot)) {
 		return wdRoot
-	}
-	if root, _, ok := FindGitRootFast(dir); ok && IsRegularFileFast(ProjectDB(root)) {
-		return root
 	}
 	for _, p := range paths {
 		if filepath.IsAbs(p) {
@@ -130,34 +225,41 @@ func openIndexedNudgeDB(root string, wdDB *sql.DB, wdRoot string, openLedgerDB f
 	return db, cleanup
 }
 
-func storeCheckIndexedSymbolCtx(ctx context.Context, db *sql.DB, sym string) (bool, bool) {
-	var hasAny, hit int
-	if err := db.QueryRowContext(ctx, `SELECT 1 FROM symbols LIMIT 1`).Scan(&hasAny); err != nil || hasAny != 1 {
-		return false, false
+func extractBashGrepQuery(cmd string) (string, string, []string, bool) {
+	reqs := extractBashGrepInvocations(cmd)
+	if len(reqs) == 0 {
+		return "", "", nil, false
 	}
-	lookup := sym
-	if _, after, ok := strings.Cut(sym, "."); ok && after != "" {
-		lookup = after
-	}
-	err := db.QueryRowContext(ctx, `SELECT 1 FROM symbols WHERE name = ? LIMIT 1`, lookup).Scan(&hit)
-	return true, err == nil && hit == 1
+	r := reqs[0]
+	return r.tool, r.pattern, append(slices.Clone(r.targets), r.globs...), true
 }
 
-func extractBashGrepQuery(cmd string) (string, string, []string, bool) {
+func extractBashGrepInvocations(cmd string) []grepGuardRequest {
+	var out []grepGuardRequest
 	for _, seg := range SplitShellSegmentsWithSep(cmd) {
 		if seg.PrevSep == "|" || seg.PrevSep == "|&" {
 			continue
 		}
-		toks := TokenizeShellSegment(seg.Text)
-		cmdTok, rest := UnwrapSegmentCommand(toks)
-		if cmdTok == "grep" || cmdTok == "rg" || cmdTok == "egrep" || cmdTok == "fgrep" {
-			pat, paths, ok := parseGrepCommandArgs(rest)
-			if ok {
-				return cmdTok, pat, paths, true
-			}
+		cleaned, _, _, unparsed := stripRawSegmentRedirectsMode(seg.Text, true)
+		if unparsed && strings.TrimSpace(cleaned) == "" {
+			cleaned = seg.Text
+		}
+		cmdTok, rest := UnwrapSegmentCommand(TokenizeShellSegment(cleaned))
+		if req, ok := parseBashGrepSegment(cmdTok, rest); ok {
+			out = append(out, req)
 		}
 	}
-	return "", "", nil, false
+	return out
+}
+
+func parseBashGrepSegment(cmdTok string, rest []string) (grepGuardRequest, bool) {
+	switch cmdTok {
+	case "grep", "rg", "egrep", "fgrep":
+		return parseGrepCommandRequest(cmdTok, rest)
+	case "git":
+		return parseGitGrepRequest(rest)
+	}
+	return grepGuardRequest{}, false
 }
 
 var grepValFlags = []string{
@@ -167,26 +269,24 @@ var grepValFlags = []string{
 	"--exclude", "--exclude-dir",
 }
 
-func parseGrepCommandArgs(args []string) (string, []string, bool) {
-	var pat string
-	var paths []string
+func parseGrepCommandRequest(tool string, args []string) (grepGuardRequest, bool) {
+	req := grepGuardRequest{tool: tool}
 	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			appendGrepPositionals(args[i+1:], &pat, &paths)
-			return pat, paths, pat != ""
+		if args[i] == "--" {
+			appendGrepPositionals(args[i+1:], &req.pattern, &req.targets)
+			return req, req.pattern != ""
 		}
-		next, handled, abort := stepGrepFlagArg(args, i, &pat, &paths)
+		next, handled, abort := stepGrepFlagArg(tool, args, i, &req)
 		if abort {
-			return "", nil, false
+			return grepGuardRequest{}, false
 		}
 		if handled {
 			i = next
 			continue
 		}
-		appendGrepPositional(a, &pat, &paths)
+		appendGrepPositional(args[i], &req.pattern, &req.targets)
 	}
-	return pat, paths, pat != ""
+	return req, req.pattern != ""
 }
 
 func appendGrepPositionals(items []string, pat *string, paths *[]string) {
@@ -203,37 +303,532 @@ func appendGrepPositional(tok string, pat *string, paths *[]string) {
 	}
 }
 
-func stepGrepFlagArg(args []string, i int, pat *string, paths *[]string) (int, bool, bool) {
+func stepGrepFlagArg(tool string, args []string, i int, req *grepGuardRequest) (int, bool, bool) {
 	a := args[i]
 	switch {
 	case a == "-f" || a == "--file" || strings.HasPrefix(a, "--file="):
 		return i, true, true
 	case a == "-e" || a == "--regexp":
-		if i+1 >= len(args) {
-			return i, true, true
-		}
-		if *pat == "" {
-			*pat = args[i+1]
-		}
-		return i + 1, true, false
+		return grepGuardConsumePatternArg(args, i, &req.pattern)
 	case strings.HasPrefix(a, "--regexp="):
-		if *pat == "" {
-			*pat = strings.TrimPrefix(a, "--regexp=")
+		if req.pattern == "" {
+			req.pattern = strings.TrimPrefix(a, "--regexp=")
 		}
 		return i, true, false
-	case strings.HasPrefix(a, "--include="):
-		*paths = append(*paths, strings.TrimPrefix(a, "--include="))
+	case strings.HasPrefix(a, "--include=") || strings.HasPrefix(a, "--glob="):
+		_, v, _ := strings.Cut(a, "=")
+		req.globs = append(req.globs, v)
 		return i, true, false
 	case (a == "-g" || a == "--glob" || a == "--include") && i+1 < len(args):
-		*paths = append(*paths, args[i+1])
+		req.globs = append(req.globs, args[i+1])
 		return i + 1, true, false
-	case slices.Contains(grepValFlags, a) && i+1 < len(args):
+	case (tool == "rg" && (a == "-r" || a == "--replace") || slices.Contains(grepValFlags, a)) && i+1 < len(args):
+		return i + 1, true, false
+	case strings.HasPrefix(a, "-") && a != "-":
+		return grepGuardStepOtherFlag(tool, args, i, req)
+	default:
+		return i, false, false
+	}
+}
+
+func grepGuardConsumePatternArg(args []string, i int, pat *string) (int, bool, bool) {
+	if i+1 >= len(args) {
+		return i, true, true
+	}
+	if *pat == "" {
+		*pat = args[i+1]
+	}
+	return i + 1, true, false
+}
+
+func grepGuardStepOtherFlag(tool string, args []string, i int, req *grepGuardRequest) (int, bool, bool) {
+	a := args[i]
+	if tool != "rg" && (a == "--recursive" || a == "--dereference-recursive") {
+		req.recursive = true
+		return i, true, false
+	}
+	if strings.HasPrefix(a, "--") || len(a) < 2 {
+		return i, true, false
+	}
+	cluster := a[1:]
+	if cluster[0] == 'e' && len(cluster) > 1 {
+		if req.pattern == "" {
+			req.pattern = cluster[1:]
+		}
+		return i, true, false
+	}
+	if tool != "rg" && strings.ContainsAny(cluster, "rR") {
+		req.recursive = true
+	}
+	switch cluster[len(cluster)-1] {
+	case 'f':
+		return i, true, true
+	case 'e':
+		return grepGuardConsumePatternArg(args, i, &req.pattern)
+	}
+	return i, true, false
+}
+
+var gitGrepValFlags = []string{
+	"-A", "-B", "-C", "-m", "--max-count", "--max-depth", "--threads",
+	"--context", "--after-context", "--before-context", "-O",
+	"--open-files-in-pager", "--parent-basename",
+}
+
+func parseGitGrepRequest(args []string) (grepGuardRequest, bool) {
+	sub, subIdx, subArgs := skipGitGlobalFlagsIdx(args, true)
+	if sub != "grep" {
+		return grepGuardRequest{}, false
+	}
+	req := grepGuardRequest{tool: "git grep", workDir: grepGuardExtractGitCDir(args[:subIdx])}
+	for i := 0; i < len(subArgs); i++ {
+		if subArgs[i] == "--" {
+			if req.pattern != "" {
+				req.targets, req.dashDash = slices.Clone(subArgs[i+1:]), true
+			} else {
+				appendGrepPositionals(subArgs[i+1:], &req.pattern, &req.targets)
+			}
+			return req, req.pattern != ""
+		}
+		next, handled, abort := stepGitGrepFlagArg(subArgs, i, &req)
+		if abort {
+			return grepGuardRequest{}, false
+		}
+		if handled {
+			i = next
+			continue
+		}
+		appendGrepPositional(subArgs[i], &req.pattern, &req.targets)
+	}
+	return req, req.pattern != ""
+}
+
+func stepGitGrepFlagArg(args []string, i int, req *grepGuardRequest) (int, bool, bool) {
+	a := args[i]
+	switch {
+	case a == "-f" || a == "--file" || strings.HasPrefix(a, "--file="):
+		return i, true, true
+	case a == "-e":
+		return grepGuardConsumePatternArg(args, i, &req.pattern)
+	case strings.HasPrefix(a, "-e") && len(a) > 2:
+		if req.pattern == "" {
+			req.pattern = a[2:]
+		}
+		return i, true, false
+	case slices.Contains(gitGrepValFlags, a) && i+1 < len(args):
 		return i + 1, true, false
 	case strings.HasPrefix(a, "-") && a != "-":
 		return i, true, false
 	default:
 		return i, false, false
 	}
+}
+
+func grepGuardExtractGitCDir(globalArgs []string) string {
+	dir := ""
+	for i := 0; i < len(globalArgs); i++ {
+		a := globalArgs[i]
+		if a == "-C" && i+1 < len(globalArgs) {
+			dir, i = grepGuardJoinDir(dir, globalArgs[i+1]), i+1
+		} else if strings.HasPrefix(a, "-C") && len(a) > 2 {
+			dir = grepGuardJoinDir(dir, a[2:])
+		}
+	}
+	return dir
+}
+
+func grepGuardEvalRule1Ctx(ctx context.Context, db *sql.DB, deps NudgeDeps, tool, sym string) (string, bool) {
+	defs := grepGuardQuerySymbolDefsCtx(ctx, db, sym)
+	if len(defs) == 0 || ctx.Err() != nil {
+		return "", false
+	}
+	callers := grepGuardQuerySymbolCallersCtx(ctx, db, sym)
+	snippet := ""
+	if ctx.Err() == nil {
+		snippet = grepGuardBuildRule1SnippetCtx(ctx, db, deps, defs)
+	}
+	if ctx.Err() != nil {
+		return "", false
+	}
+	return grepGuardFormatRule1(deps, tool, sym, defs, callers, snippet), true
+}
+
+func grepGuardQuerySymbolDefsCtx(ctx context.Context, db *sql.DB, sym string) []grepGuardSymbolDef {
+	q := `SELECT DISTINCT f.path, sy.oid, sy.start_line, sy.end_line, sy.sig FROM symbols sy JOIN files f ON f.oid = sy.oid WHERE sy.name = ? ORDER BY f.path, sy.start_line LIMIT ?`
+	args := []any{sym, grepGuardMaxLocations}
+	if before, after, hasDot := strings.Cut(sym, "."); hasDot && before != "" && after != "" {
+		q = `SELECT DISTINCT f.path, sy.oid, sy.start_line, sy.end_line, sy.sig FROM symbols sy JOIN files f ON f.oid = sy.oid WHERE ((sy.recv = ? OR sy.recv = ?) AND sy.name = ?) OR (sy.pkg = ? AND sy.name = ?) ORDER BY f.path, sy.start_line LIMIT ?`
+		args = []any{before, "*" + before, after, before, after, grepGuardMaxLocations}
+	}
+	rows, err := db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var defs []grepGuardSymbolDef
+	for rows.Next() {
+		var d grepGuardSymbolDef
+		if rows.Scan(&d.path, &d.oid, &d.startLine, &d.endLine, &d.sig) == nil {
+			defs = append(defs, d)
+		}
+	}
+	return defs
+}
+
+func grepGuardQuerySymbolCallersCtx(ctx context.Context, db *sql.DB, sym string) []grepGuardCaller {
+	lookup := sym
+	if _, after, ok := strings.Cut(sym, "."); ok && after != "" {
+		lookup = after
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT f.path, r.line, r.from_sym FROM sym_refs r JOIN files f ON f.oid = r.oid
+		 WHERE (r.to_name = ? OR r.to_name = ?) AND r.kind != 'doc_ref'
+		 GROUP BY f.path, r.line, r.from_sym ORDER BY MAX(r.weight) DESC, f.path, r.line LIMIT ?`,
+		sym, lookup, grepGuardMaxCallers,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []grepGuardCaller
+	for rows.Next() {
+		var c grepGuardCaller
+		if rows.Scan(&c.path, &c.line, &c.fromSym) == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func grepGuardBuildRule1SnippetCtx(ctx context.Context, db *sql.DB, deps NudgeDeps, defs []grepGuardSymbolDef) string {
+	if len(defs) < 1 || len(defs) > grepGuardMaxSnippetDefs {
+		return ""
+	}
+	totalLines := 0
+	for _, d := range defs {
+		totalLines += max(1, d.endLine-d.startLine+1)
+	}
+	if totalLines > grepGuardMaxSnippetLine {
+		return ""
+	}
+	var lines []string
+	for _, d := range defs {
+		got := grepGuardReadChunkLinesCtx(ctx, db, deps, d.oid, d.startLine, d.endLine)
+		if len(got) > 0 && len(defs) > 1 {
+			lines = append(lines, "  // "+grepGuardScrubSingle(deps, d.path))
+		}
+		lines = append(lines, got...)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Snippet:\n" + strings.Join(lines, "\n")
+}
+
+func grepGuardReadChunkLinesCtx(ctx context.Context, db *sql.DB, deps NudgeDeps, oid string, startLine, endLine int) []string {
+	if oid == "" || startLine < 1 || endLine < startLine || ctx.Err() != nil {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx,
+		`SELECT line, body FROM chunks WHERE oid = ? AND line <= ?
+		 AND line >= COALESCE((SELECT MAX(line) FROM chunks WHERE oid = ? AND line <= ?), 1) ORDER BY line ASC`,
+		oid, endLine, oid, startLine,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var cLine int
+		var body string
+		if rows.Scan(&cLine, &body) == nil {
+			grepGuardExtractScrubbedLines(deps, cLine, body, startLine, endLine, &out)
+		}
+	}
+	return out
+}
+
+func grepGuardExtractScrubbedLines(deps NudgeDeps, chunkStart int, rawBody string, startLine, endLine int, out *[]string) {
+	redacted := grepGuardRedact(deps, rawBody)
+	redLines := strings.Split(redacted, "\n")
+	if len(redLines) != len(strings.Split(rawBody, "\n")) {
+		*out = append(*out, fmt.Sprintf("  %d: %s", startLine, grepGuardScrubSingle(deps, "[redacted by fyr]")))
+		return
+	}
+	for i, rl := range redLines {
+		if ln := chunkStart + i; ln >= startLine && ln <= endLine {
+			clean := grepGuardPrintable(deps, strings.ReplaceAll(strings.TrimSuffix(rl, "\r"), "\t", "  "))
+			*out = append(*out, fmt.Sprintf("  %d: %s", ln, clean))
+		}
+	}
+}
+
+func grepGuardFormatRule1(deps NudgeDeps, tool, sym string, defs []grepGuardSymbolDef, callers []grepGuardCaller, snippet string) string {
+	safeSym, safeTool := grepGuardScrubSingle(deps, sym), grepGuardScrubSingle(deps, tool)
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[GREP_GUARD] %s is indexed in AST; use `fyr ast --slice %s` or `fyr ast --affected %s` instead of %s.\nLocations:", safeSym, safeSym, safeSym, safeTool)
+	for _, d := range defs {
+		line := fmt.Sprintf("\n  %s:%d-%d", grepGuardScrubSingle(deps, d.path), d.startLine, d.endLine)
+		if sig := trail.TruncateUTF8(grepGuardScrubSingle(deps, d.sig), 140); sig != "" {
+			line += "  " + sig
+		}
+		if sb.Len()+len(line) > grepGuardRule1MaxBytes {
+			break
+		}
+		sb.WriteString(line)
+	}
+	grepGuardAppendCallers(&sb, deps, callers, grepGuardRule1MaxBytes)
+	if snippet != "" && sb.Len()+1+len(snippet) <= grepGuardRule1MaxBytes {
+		sb.WriteByte('\n')
+		sb.WriteString(snippet)
+	}
+	return trail.TruncateUTF8(sb.String(), grepGuardRule1MaxBytes)
+}
+
+func grepGuardAppendCallers(sb *strings.Builder, deps NudgeDeps, callers []grepGuardCaller, capBytes int) {
+	wroteHeader := false
+	for _, c := range callers {
+		entry := fmt.Sprintf("\n  %s:%d", grepGuardScrubSingle(deps, c.path), c.line)
+		if from := grepGuardScrubSingle(deps, c.fromSym); from != "" {
+			entry += " (" + from + ")"
+		}
+		prefix := ""
+		if !wroteHeader {
+			prefix = "\nCallers:"
+		}
+		if sb.Len()+len(prefix)+len(entry) > capBytes {
+			break
+		}
+		sb.WriteString(prefix + entry)
+		wroteHeader = true
+	}
+}
+
+func grepGuardEvalRule2Ctx(ctx context.Context, db *sql.DB, root string, in NudgeInput, deps NudgeDeps, req grepGuardRequest) (string, bool) {
+	if len(strings.TrimSpace(req.pattern)) < 3 || !grepGuardIsBroadCodeScope(in.Dir, req) || deps.MarkSentinelOnce == nil || ctx.Err() != nil {
+		return "", false
+	}
+	normScope := grepGuardNormalizeScope(root, in.Dir, req.targets, req.globs)
+	convID := readledger.NormalizeConvID(in.ConversationID)
+	genID, turnNum := readledger.CurrentGeneration(db, convID)
+	sum := sha256.Sum256([]byte(req.pattern + "\x00" + normScope))
+	if !deps.MarkSentinelOnce(db, convID, genID, turnNum, "__grep_guard__:"+hex.EncodeToString(sum[:6])) {
+		return "", false
+	}
+	hits := grepGuardQueryFTSHitsCtx(ctx, db, deps, req.pattern, root, in.Dir, req.targets)
+	if ctx.Err() != nil {
+		return "", false
+	}
+	return grepGuardFormatRule2(deps, req.tool, hits), true
+}
+
+func grepGuardQueryFTSHitsCtx(ctx context.Context, db *sql.DB, deps NudgeDeps, pattern, root, dir string, targets []string) []grepGuardFTSHit {
+	words := grepGuardFTSWords(pattern)
+	if len(words) == 0 || ctx.Err() != nil {
+		return nil
+	}
+	dirPrefix := grepGuardDirFilterPrefix(root, dir, targets)
+	quoted := make([]string, len(words))
+	for i, w := range words {
+		quoted[i] = `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+	}
+	if len(quoted) >= 2 {
+		if hits := grepGuardRunFTSPassCtx(ctx, db, deps, strings.Join(quoted, " AND "), words, root, dirPrefix); len(hits) > 0 {
+			return hits
+		}
+	}
+	return grepGuardRunFTSPassCtx(ctx, db, deps, strings.Join(quoted, " OR "), words, root, dirPrefix)
+}
+
+func grepGuardRunFTSPassCtx(ctx context.Context, db *sql.DB, deps NudgeDeps, matchExpr string, words []string, root, dirPrefix string) []grepGuardFTSHit {
+	if matchExpr == "" || ctx.Err() != nil {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx,
+		`WITH m AS MATERIALIZED (SELECT rowid AS id, bm25(chunks_fts, 2.0, 1.0, 0.8) AS score FROM chunks_fts WHERE chunks_fts MATCH ? ORDER BY score LIMIT 64)
+		 SELECT f.path, c.line, c.body FROM m JOIN chunks c ON c.id = m.id JOIN files f ON f.oid = c.oid
+		 WHERE (? = '' OR substr(f.path, 1, length(?)) = ?) ORDER BY m.score, f.path, c.line LIMIT 12`,
+		matchExpr, dirPrefix, dirPrefix, dirPrefix,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var hits []grepGuardFTSHit
+	seen := map[string]bool{}
+	for rows.Next() && len(hits) < grepGuardMaxFTSHits {
+		var fPath, body string
+		var cLine int
+		if rows.Scan(&fPath, &cLine, &body) != nil || isNonCodePathTarget(root, "", fPath, grepGuardNonCodeExts) {
+			continue
+		}
+		lineNo, snip := grepGuardBestChunkLine(deps, cLine, body, words)
+		dedupKey := fmt.Sprintf("%s:%d", fPath, lineNo)
+		if snip != "" && !seen[dedupKey] {
+			seen[dedupKey] = true
+			hits = append(hits, grepGuardFTSHit{path: fPath, line: lineNo, snippet: snip})
+		}
+	}
+	return hits
+}
+
+func grepGuardBestChunkLine(deps NudgeDeps, chunkStart int, rawBody string, words []string) (int, string) {
+	redLines := strings.Split(grepGuardRedact(deps, rawBody), "\n")
+	if len(redLines) != len(strings.Split(rawBody, "\n")) {
+		return chunkStart, grepGuardScrubSingle(deps, strings.TrimSpace(redLines[0]))
+	}
+	firstIdx := -1
+	for i, rl := range redLines {
+		trimmed := strings.TrimSpace(rl)
+		if trimmed == "" {
+			continue
+		}
+		if firstIdx < 0 {
+			firstIdx = i
+		}
+		low := strings.ToLower(trimmed)
+		if slices.ContainsFunc(words, func(w string) bool { return strings.Contains(low, strings.ToLower(w)) }) {
+			return chunkStart + i, grepGuardScrubSingle(deps, trimmed)
+		}
+	}
+	if firstIdx < 0 {
+		return chunkStart, ""
+	}
+	return chunkStart + firstIdx, grepGuardScrubSingle(deps, strings.TrimSpace(redLines[firstIdx]))
+}
+
+func grepGuardFormatRule2(deps NudgeDeps, tool string, hits []grepGuardFTSHit) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "[GREP_GUARD] broad code %s blocked (one-shot); top search.db hits below — use `fyr search <words>` or `fyr ast --slice <query>`, or retry for exact literal/regex scan:", grepGuardScrubSingle(deps, tool))
+	for _, h := range hits {
+		line := fmt.Sprintf("\n  %s:%d  %s", grepGuardScrubSingle(deps, h.path), h.line, trail.TruncateUTF8(h.snippet, 160))
+		if sb.Len()+len(line) > grepGuardRule2MaxBytes {
+			break
+		}
+		sb.WriteString(line)
+	}
+	return trail.TruncateUTF8(sb.String(), grepGuardRule2MaxBytes)
+}
+
+func grepGuardFTSWords(pattern string) []string {
+	parts := strings.FieldsFunc(pattern, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range parts {
+		if low := strings.ToLower(p); len(p) >= 2 && !seen[low] {
+			seen[low] = true
+			out = append(out, p)
+			if len(out) >= 6 {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func grepGuardDirFilterPrefix(root, dir string, targets []string) string {
+	if len(targets) != 1 || strings.ContainsAny(strings.TrimSpace(targets[0]), "*?[") {
+		return ""
+	}
+	if rel, inside := relPathWithinRoot(root, dir, targets[0]); inside && rel != "" && rel != "." {
+		return strings.TrimSuffix(rel, "/") + "/"
+	}
+	return ""
+}
+
+func grepGuardNormalizeScope(root, dir string, targets, globs []string) string {
+	var parts, cleanGlobs []string
+	for _, t := range targets {
+		if rel, inside := relPathWithinRoot(root, dir, t); inside && rel != "" {
+			parts = append(parts, rel)
+		} else if clean := filepath.ToSlash(filepath.Clean(strings.TrimSpace(t))); clean != "" {
+			parts = append(parts, clean)
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, ".")
+	}
+	slices.Sort(parts)
+	for _, g := range globs {
+		if cg := strings.TrimSpace(g); cg != "" {
+			cleanGlobs = append(cleanGlobs, cg)
+		}
+	}
+	slices.Sort(cleanGlobs)
+	if len(cleanGlobs) == 0 {
+		return strings.Join(parts, ",")
+	}
+	return strings.Join(parts, ",") + "\x01" + strings.Join(cleanGlobs, ",")
+}
+
+func grepGuardRedact(deps NudgeDeps, s string) string {
+	if deps.Redact != nil {
+		return deps.Redact(s)
+	}
+	return redact.Redact(s)
+}
+
+func grepGuardPrintable(deps NudgeDeps, s string) string {
+	if deps.Printable != nil {
+		return deps.Printable(s)
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
+func grepGuardScrubSingle(deps NudgeDeps, s string) string {
+	red := strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ", "\t", "  ").Replace(grepGuardRedact(deps, s))
+	return grepGuardPrintable(deps, red)
+}
+
+func grepGuardJoinDir(baseDir, p string) string {
+	t := strings.TrimSpace(p)
+	if t == "" || filepath.IsAbs(t) || baseDir == "" {
+		return filepath.Clean(t)
+	}
+	return filepath.Clean(filepath.Join(baseDir, t))
+}
+
+func grepGuardIsDirOrGlob(dir, p string) bool {
+	t := strings.TrimSpace(p)
+	if t == "" || t == "." || t == ".." || strings.HasSuffix(t, "/") || strings.HasSuffix(t, "\\") || strings.ContainsAny(t, "*?[") {
+		return true
+	}
+	fi, err := os.Stat(grepGuardJoinDir(dir, t))
+	return err == nil && fi.IsDir()
+}
+
+func grepGuardIsRegularFile(dir, p string) bool {
+	t := strings.TrimSpace(p)
+	if t == "" || grepGuardIsDirOrGlob(dir, t) {
+		return false
+	}
+	fi, err := os.Stat(grepGuardJoinDir(dir, t))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func grepGuardIsSingleFileGitGrep(dir string, req grepGuardRequest) bool {
+	return req.tool == "git grep" && len(req.targets) == 1 && !grepGuardIsDirOrGlob(dir, req.targets[0]) && (req.dashDash || grepGuardIsRegularFile(dir, req.targets[0]))
+}
+
+func grepGuardIsBroadCodeScope(dir string, req grepGuardRequest) bool {
+	if len(req.targets) == 1 && grepGuardIsRegularFile(dir, req.targets[0]) {
+		return false
+	}
+	if len(req.targets) == 0 {
+		return req.isToolSearch || req.tool == "rg" || req.tool == "git grep" || req.recursive
+	}
+	if req.tool == "git grep" {
+		return true
+	}
+	return slices.ContainsFunc(req.targets, func(t string) bool { return grepGuardIsDirOrGlob(dir, t) })
 }
 
 func extractCodeSymbolQuery(raw string) string {
@@ -260,26 +855,12 @@ func extractCodeSymbolQuery(raw string) string {
 	return s
 }
 
-func isLikelyCodeIdentifier(sym string) bool {
-	if len(sym) < 5 {
-		return false
-	}
-	if strings.ContainsAny(sym, "_.") {
-		return true
-	}
-	hasUpper, hasLower := false, false
-	for i := 0; i < len(sym); i++ {
-		hasUpper = hasUpper || (sym[i] >= 'A' && sym[i] <= 'Z')
-		hasLower = hasLower || (sym[i] >= 'a' && sym[i] <= 'z')
-	}
-	return hasUpper && hasLower
-}
+var grepGuardNonCodeExts = []string{".log", ".txt", ".jsonl", ".csv", ".tsv", ".out", ".env", ".lock", ".sum", ".md", ".json", ".yaml", ".yml", ".toml", ".html", ".css", ".svg"}
 
 func isNonCodeSearchScope(root, dir string, paths []string) bool {
 	if len(paths) == 0 {
 		return false
 	}
-	nonCodeExts := []string{".log", ".txt", ".jsonl", ".csv", ".tsv", ".out", ".env", ".lock", ".sum", ".md", ".json", ".yaml", ".yml", ".toml", ".html", ".css", ".svg"}
 	checked := 0
 	for _, raw := range paths {
 		p := filepath.ToSlash(strings.TrimSpace(raw))
@@ -287,7 +868,7 @@ func isNonCodeSearchScope(root, dir string, paths []string) bool {
 			continue
 		}
 		checked++
-		if !isNonCodePathTarget(root, dir, p, nonCodeExts) {
+		if !isNonCodePathTarget(root, dir, p, grepGuardNonCodeExts) {
 			return false
 		}
 	}

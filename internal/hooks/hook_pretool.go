@@ -262,6 +262,14 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return writeBashAllowDecision(out, "", overwrite)
 	}
 	cmd := extractStringArg(in.ToolCall.Args, "CommandLine", "commandLine", "command_line", "Command", "command", "cmd")
+	grepDir := bashToolProjectDir(dir, in)
+	if grepDir == "" {
+		grepDir = dir
+	}
+	ni := guard.NudgeInput{Home: home, Dir: grepDir, ConversationID: in.ConversationID, ToolName: in.ToolCall.Name, ToolArgs: in.ToolCall.Args}
+	if dec, reason, matched := guard.CheckBashGrepGuardCtx(ctx, ni, wdSt.DB(), wdRoot, d.guardNudgeDeps(), cmd); matched && dec == "deny" {
+		return writeDecision(out, "deny", reason)
+	}
 	if reads := readledger.ParseBashFileReads(cmd); len(reads) > 0 {
 		if deny, err := enforceBashFileReads(ctx, d, home, dir, wdSt, wdRoot, in, reads); err != nil {
 			return err
@@ -269,9 +277,7 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 			return writeDecision(out, "deny", deny)
 		}
 	}
-	ni := guard.NudgeInput{Home: home, Dir: dir, ConversationID: in.ConversationID, ToolName: in.ToolCall.Name, ToolArgs: in.ToolCall.Args}
-	nudge := guard.CheckBashGrepNudgeCtx(ctx, ni, wdSt.DB(), wdRoot, d.guardNudgeDeps(), cmd)
-	return writeBashAllowDecision(out, nudge, overwrite)
+	return writeBashAllowDecision(out, "", overwrite)
 }
 
 func bashDirHooksDisabled(dir string, in HookInput) bool {

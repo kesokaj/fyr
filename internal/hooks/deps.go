@@ -13,6 +13,7 @@ import (
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/symgraph"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -223,7 +224,7 @@ func (d Deps) printable(s string) string {
 	if d.Printable != nil {
 		return d.Printable(s)
 	}
-	return s
+	return telemetry.Printable(s)
 }
 
 func (d Deps) maxFileBytes() int64 {
@@ -276,6 +277,8 @@ func (d Deps) guardNudgeDeps() guard.NudgeDeps {
 		OpenLedgerDB:      d.openGuardLedgerDB,
 		MarkSentinelOnce:  MarkSessionSentinelOnce,
 		WriteDecision:     writeDecision,
+		Redact:            redact.Redact,
+		Printable:         d.printable,
 	}
 }
 

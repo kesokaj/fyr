@@ -118,7 +118,7 @@ func itoaT(n int) string {
 	return string(b)
 }
 
-func TestPreToolUseSoftSearchNudgeGrepAndBash(t *testing.T) {
+func TestPreToolUseGrepGuardIntegration(t *testing.T) {
 	t.Parallel()
 	dir, home := setupHookRepo(t), t.TempDir()
 
@@ -140,7 +140,7 @@ func TestPreToolUseSoftSearchNudgeGrepAndBash(t *testing.T) {
 		return dec
 	}
 
-	// 1. Before indexing (no search.db / 0 symbols) -> no nudge on either tool or bash grep.
+	// 1. Before indexing (no search.db / 0 symbols) -> quiet allow on tool and bash grep.
 	if d := callPre("conv-unindexed", "grep_search", map[string]any{"Query": "ReconcileProjectIndex", "SearchPath": dir}); d.Decision != "allow" || d.Reason != "" {
 		t.Fatalf("unindexed grep_search should stay quiet allow, got %+v", d)
 	}
@@ -153,25 +153,49 @@ func TestPreToolUseSoftSearchNudgeGrepAndBash(t *testing.T) {
 		t.Fatalf("Index: %v", err)
 	}
 
-	// 2. Built-in grep_search on indexed symbol -> soft allow nudge (NEVER deny!), deduped on 2nd call in same turn.
-	d1 := callPre("conv-nudge-grep", "grep_search", map[string]any{"Query": "ReconcileProjectIndex", "SearchPath": dir})
-	if d1.Decision != "allow" || !strings.Contains(d1.Reason, "[SEARCH_NUDGE]") || !strings.Contains(d1.Reason, "fyr search --refs ReconcileProjectIndex") {
-		t.Fatalf("indexed grep_search = %+v, want allow + [SEARCH_NUDGE]", d1)
+	// 2. Built-in grep_search on indexed symbol -> Rule 1 hard deny [GREP_GUARD] with Locations/Callers/Snippet and fyr ast commands (never deprecated fyr search --refs/--slice).
+	d1 := callPre("conv-guard-grep", "grep_search", map[string]any{"Query": "AlphaHelper", "SearchPath": dir})
+	if d1.Decision != "deny" || !strings.Contains(d1.Reason, "[GREP_GUARD]") || !strings.Contains(d1.Reason, "fyr ast --slice AlphaHelper") || !strings.Contains(d1.Reason, "fyr ast --affected AlphaHelper") {
+		t.Fatalf("indexed grep_search = %+v, want deny + [GREP_GUARD] + fyr ast commands", d1)
 	}
-	d2 := callPre("conv-nudge-grep", "Grep", map[string]any{"pattern": "AlphaHelper", "path": dir})
-	if d2.Decision != "allow" || d2.Reason != "" {
-		t.Fatalf("2nd grep on same turn should be deduped, got %+v", d2)
+	if strings.Contains(d1.Reason, "fyr search --refs") || strings.Contains(d1.Reason, "fyr search --slice") {
+		t.Fatalf("indexed grep_search emitted deprecated command: %s", d1.Reason)
+	}
+	if !strings.Contains(d1.Reason, "service.go:7-9") || !strings.Contains(d1.Reason, "service.go:4 (ReconcileProjectIndex)") || !strings.Contains(d1.Reason, "Snippet:") {
+		t.Fatalf("indexed grep_search missing self-answering Locations/Callers/Snippet:\n%s", d1.Reason)
+	}
+	// Rule 1 is hard deny on every indexed symbol call (not deduped after 1st turn call).
+	d2 := callPre("conv-guard-grep", "Grep", map[string]any{"pattern": "ReconcileProjectIndex", "path": dir})
+	if d2.Decision != "deny" || !strings.Contains(d2.Reason, "[GREP_GUARD]") {
+		t.Fatalf("2nd indexed symbol grep should still hard-deny, got %+v", d2)
 	}
 
-	// 3. Bash rg / grep targeting code symbols (including || true and export PATH prefix) -> soft allow nudge.
-	dBash := callPre("conv-nudge-bash", "run_command", map[string]any{
+	// 3. Bash rg / grep / repo-wide git grep targeting indexed symbols -> Rule 1 hard deny [GREP_GUARD].
+	dBash := callPre("conv-guard-bash", "run_command", map[string]any{
 		"CommandLine": "export PATH=\"$HOME/.local/bin:$PATH\"\nrg -n ReconcileProjectIndex service.go || true",
 	})
-	if dBash.Decision != "allow" || !strings.Contains(dBash.Reason, "[SEARCH_NUDGE]") || !strings.Contains(dBash.Reason, "fyr search --slice ReconcileProjectIndex") {
-		t.Fatalf("indexed bash rg = %+v, want allow + [SEARCH_NUDGE]", dBash)
+	if dBash.Decision != "deny" || !strings.Contains(dBash.Reason, "[GREP_GUARD]") || !strings.Contains(dBash.Reason, "fyr ast --slice ReconcileProjectIndex") {
+		t.Fatalf("indexed bash rg = %+v, want deny + [GREP_GUARD]", dBash)
+	}
+	dGit := callPre("conv-guard-git", "run_command", map[string]any{
+		"CommandLine": "git grep ReconcileProjectIndex",
+	})
+	if dGit.Decision != "deny" || !strings.Contains(dGit.Reason, "[GREP_GUARD]") {
+		t.Fatalf("repo-wide git grep = %+v, want deny + [GREP_GUARD]", dGit)
 	}
 
-	// 4. Non-noisy must-skip cases: non-code paths (.agents/scratch/, logs, .md), regex/prose patterns, piped stdout grep.
+	// 4. Rule 2 broad non-symbol code grep -> 1st call one-shot deny [GREP_GUARD], 2nd identical call allow.
+	r2Args := map[string]any{"Query": "foo.*bar|baz", "SearchPath": dir}
+	r2First := callPre("conv-guard-r2", "grep_search", r2Args)
+	if r2First.Decision != "deny" || !strings.Contains(r2First.Reason, "[GREP_GUARD] broad code grep_search blocked (one-shot)") {
+		t.Fatalf("broad non-symbol grep 1st call = %+v, want one-shot deny [GREP_GUARD]", r2First)
+	}
+	r2Second := callPre("conv-guard-r2", "grep_search", r2Args)
+	if r2Second.Decision != "allow" || r2Second.Reason != "" {
+		t.Fatalf("broad non-symbol grep 2nd retry = %+v, want allow empty reason", r2Second)
+	}
+
+	// 5. Allowed exemptions: non-code paths (.agents/scratch/, logs, .md), single-file non-symbol literal grep, single-file git grep, piped stdout grep.
 	for _, tc := range []struct {
 		name string
 		tool string
@@ -179,13 +203,13 @@ func TestPreToolUseSoftSearchNudgeGrepAndBash(t *testing.T) {
 	}{
 		{"scratch path", "grep_search", map[string]any{"Query": "ReconcileProjectIndex", "SearchPath": ".agents/scratch/run.log"}},
 		{"markdown path", "run_command", map[string]any{"CommandLine": "rg ReconcileProjectIndex README.md"}},
-		{"complex regex", "grep_search", map[string]any{"Query": "foo.*bar|baz", "SearchPath": dir}},
-		{"short prose word", "run_command", map[string]any{"CommandLine": "grep error service.go"}},
+		{"single file literal", "run_command", map[string]any{"CommandLine": "grep error service.go"}},
+		{"single file git grep", "run_command", map[string]any{"CommandLine": "git grep ReconcileProjectIndex -- service.go"}},
 		{"piped stdout filter", "run_command", map[string]any{"CommandLine": "go test ./... | grep ReconcileProjectIndex"}},
 	} {
 		d := callPre("conv-skip-"+tc.name, tc.tool, tc.args)
-		if d.Decision != "allow" || strings.Contains(d.Reason, "[SEARCH_NUDGE]") {
-			t.Errorf("%s should not nudge: got %+v", tc.name, d)
+		if d.Decision != "allow" || d.Reason != "" {
+			t.Errorf("%s should be allowed without guard reason: got %+v", tc.name, d)
 		}
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestMain(m *testing.M) {
@@ -432,5 +434,98 @@ func TestResolveTargetAndSymlinkSegmentPreClean(t *testing.T) {
 	}
 	if !HasSymlinkSegmentUnder(root, root, ".agents/scratch/loopA/../ok.txt") {
 		t.Error("HasSymlinkSegmentUnder(loopA/../ok.txt) = false, want true")
+	}
+}
+
+func TestGrepGuardCommandParsingAndScrubFallbacks(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name      string
+		cmd       string
+		wantOK    bool
+		wantTool  string
+		wantPat   string
+		wantDir   string
+		wantRec   bool
+		wantDash  bool
+		wantTargs []string
+		wantGlobs []string
+	}{
+		{name: "rg_basic", cmd: "rg ReconcileProjectIndex", wantOK: true, wantTool: "rg", wantPat: "ReconcileProjectIndex"},
+		{name: "rg_with_stderr_redir", cmd: "rg ReconcileProjectIndex 2>/dev/null", wantOK: true, wantTool: "rg", wantPat: "ReconcileProjectIndex"},
+		{name: "rg_replace_not_recursive", cmd: "rg -r repl MySym", wantOK: true, wantTool: "rg", wantPat: "MySym"},
+		{name: "rg_glob_separated", cmd: `rg -g "*.md" MySym .`, wantOK: true, wantTool: "rg", wantPat: "MySym", wantTargs: []string{"."}, wantGlobs: []string{"*.md"}},
+		{name: "grep_recursive_cluster", cmd: `grep -rn "error msg" .`, wantOK: true, wantTool: "grep", wantPat: "error msg", wantRec: true, wantTargs: []string{"."}},
+		{name: "git_grep_repo", cmd: "git grep ReconcileProjectIndex", wantOK: true, wantTool: "git grep", wantPat: "ReconcileProjectIndex"},
+		{name: "git_nopager_grep", cmd: "git --no-pager grep -n ReconcileProjectIndex", wantOK: true, wantTool: "git grep", wantPat: "ReconcileProjectIndex"},
+		{name: "git_C_grep", cmd: "git -C /tmp/myrepo grep ReconcileProjectIndex", wantOK: true, wantTool: "git grep", wantPat: "ReconcileProjectIndex", wantDir: "/tmp/myrepo"},
+		{name: "git_grep_dashdash_file", cmd: "git grep ReconcileProjectIndex HEAD -- service.go", wantOK: true, wantTool: "git grep", wantPat: "ReconcileProjectIndex", wantDash: true, wantTargs: []string{"service.go"}},
+		{name: "git_status_ignored", cmd: "git status", wantOK: false},
+		{name: "piped_grep_ignored", cmd: "go test ./... | grep ReconcileProjectIndex", wantOK: false},
+		{name: "piped_stderr_rg_ignored", cmd: "go test ./... |& rg ReconcileProjectIndex", wantOK: false},
+		{name: "grep_pattern_file_ignored", cmd: "grep -f patterns.txt service.go", wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			reqs := extractBashGrepInvocations(tc.cmd)
+			if !tc.wantOK {
+				if len(reqs) != 0 {
+					t.Fatalf("extractBashGrepInvocations(%q) = %+v, want empty", tc.cmd, reqs)
+				}
+				return
+			}
+			if len(reqs) != 1 {
+				t.Fatalf("extractBashGrepInvocations(%q) len = %d (%+v), want 1", tc.cmd, len(reqs), reqs)
+			}
+			got := reqs[0]
+			if got.tool != tc.wantTool || got.pattern != tc.wantPat || got.workDir != tc.wantDir || got.recursive != tc.wantRec || got.dashDash != tc.wantDash {
+				t.Errorf("got %+v, want tool=%q pat=%q dir=%q rec=%v dash=%v", got, tc.wantTool, tc.wantPat, tc.wantDir, tc.wantRec, tc.wantDash)
+			}
+			if !slices.Equal(got.targets, tc.wantTargs) || !slices.Equal(got.globs, tc.wantGlobs) {
+				t.Errorf("targets=%v globs=%v, want targets=%v globs=%v", got.targets, got.globs, tc.wantTargs, tc.wantGlobs)
+			}
+		})
+	}
+
+	// Nil-fallback scrubbing MUST still redact synthetic secrets and strip ANSI/control bytes.
+	synthVal := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("A1b2", 9)
+	scrubbed := grepGuardScrubSingle(NudgeDeps{}, "func Load\x1b[31m() // "+synthVal+"\x00\u202e")
+	if strings.Contains(scrubbed, synthVal) || !strings.Contains(scrubbed, "[redacted by fyr]") {
+		t.Fatalf("nil-fallback Redact failed: %q", scrubbed)
+	}
+	cleanCtrl := grepGuardScrubSingle(NudgeDeps{}, "func Load\x1b[31m() \x00\u202e// ok")
+	if strings.ContainsAny(cleanCtrl, "\x1b\x00\x7f\u202e") || !strings.Contains(cleanCtrl, "func Load") {
+		t.Fatalf("nil-fallback Printable failed: %q", cleanCtrl)
+	}
+
+	// PEM block collapse inside chunk lines must emit redacted placeholder without leaking interior lines.
+	pemBody := strings.Join([]string{
+		"func Key() {",
+		strings.Join([]string{"---", "--BEG", "IN RSA ", "PRI", "VATE K", "EY---", "--"}, ""),
+		"MIIEowIBAAKCAQEA0123456789SYNTHETICLINE",
+		strings.Join([]string{"---", "--E", "ND RSA ", "PRI", "VATE K", "EY---", "--"}, ""),
+		"}",
+	}, "\n")
+	var outLines []string
+	grepGuardExtractScrubbedLines(NudgeDeps{}, 1, pemBody, 1, 5, &outLines)
+	joined := strings.Join(outLines, "\n")
+	if strings.Contains(joined, "SYNTHETICLINE") || !strings.Contains(joined, "[redacted by fyr]") {
+		t.Fatalf("PEM chunk redaction leaked or missed marker: %q", joined)
+	}
+}
+
+func TestGuardFilesNoAddedSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, rel := range []string{"guard_test.go", "hook_pretool_nudge.go"} {
+		data, err := os.ReadFile(rel)
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			if redact.Redact(line) != line {
+				t.Errorf("%s:%d matched secret pattern", rel, i+1)
+			}
+		}
 	}
 }
