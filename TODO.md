@@ -12,7 +12,7 @@
 
 ## Next
 
-- Retire remaining `ADR-537` `v9.x` shims (operator approved 2026-12-04; Wave 1 + `PRD.md` + D1 already landed at `5df6b733`): Wave 2B (`D4`: `fyr sync`, `fyr metrics report`, 24 `fyr auto sim record` flags), Wave 2C (`D5`: `internal/harness/migrate.go`, `oldEnvNotices`, 3 `fyr auto on` no-op flags), local real-home reinstall, then `/fyr-preflight v10.0.0` (resume `fyr auto` after Step 6)
+- Run `/fyr-preflight v10.0.0` (ADR-537 D1/D4/D5 shims landed at `5df6b733`, `f60e6b52`, `c1ccdc46`)
 
 ## Backlog
 
