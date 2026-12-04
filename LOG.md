@@ -4,6 +4,7 @@
 
 ## 2026-12-04
 
+- 21:46 · [release] Released v10.0.0 — Retire v9.x shims (ADR-537 D1/D4/D5), Pure-Go AST retrieval & [GREP_GUARD] (ADR-544), token-waste & auto-pause (ADR-543), ±2-line citations (ADR-542), and sub-15 ms mid-turn hooks (CHANGE-2026-12-04-2146-release-v10-0-0)
 - 11:30 · [session] Handoff — 2026-12-04 — Phase 5 Closed (PLAN-2026-12-03-2249 Pure-Go AST Retrieval & [GREP_GUARD]) (HANDOFF-2026-12-04-1119-phase5-ast-retrieval-grep-guard-closed)
 - 10:29 · [session] Handoff — 2026-12-04 — Wave 3 Landed (Phase 4 CLI --symbol, Harness Rules/Context & Track 1 Docs) & Ready for Coordinator Phase 5 (HANDOFF-2026-12-04-1027-wave3-landed-phase4-cli-symbol-docs)
 - 09:57 · [session] Handoff — 2026-12-04 — Wave 2b Landed (Phase 3b Hybrid FTS5 --slice, BuildSymbolBody, Multi-Word fyr search & 12-Query Benchmark) & Ready for Wave 3 (... (HANDOFF-2026-12-04-0955-wave2b-landed-phase3b-hybrid-slice-bench)

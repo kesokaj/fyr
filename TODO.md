@@ -12,11 +12,15 @@
 
 ## Next
 
-- Complete `/fyr-preflight v10.0.0` end-to-end (delta re-review, full `verifier` over `v9.18.4..HEAD`, MAJOR `fyr eval`, changed-skill real-home checks, `GUIDE-testing` § 5 smoke, and Step 6 tag/publish)
+(empty)
 
 ## Backlog
 
-(empty)
+- 2026-12-04 — `internal/auto/worker.go:348-354 (finishPassBranch)`: check `r.again(root)` before `evalGateBranch` so mid-worker `fyr auto pause` skips row 0 eval spend (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
+- 2026-12-04 — `internal/symgraph/{rank,slice_render}.go`: add `maxB <= 0` guard in `TruncateBytesUTF8` and post-open `f.Stat()` + `io.LimitReader` bounds in `ReadIndexable` and `readBoundedRootFile` (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
+- 2026-12-04 — `internal/symgraph/{symbols_ts,sym_graph_bounded}.go`: skip `tsFindAssignEq` on non-assignment TS `function`/method declarations with generic default type params (`<T = string>`) and deduplicate/split `sym_graph_bounded.go` helpers (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
+- 2026-12-04 — Sync `brain.db` spec parity: `SPEC-fyr-sim` § 1 (`35` action verbs / `36` CLI commands, `fyr auto pause`/`resume`), `SPEC-fyr-eval` (`evalHomeRefused`, `sharesRealState`, `FYR_EVAL_MODEL`), and `SPEC-fyr-pre-hook-coordinator` (`advanceOrSkipTurn` predicate & mid-turn skip-write policy after `9bbfc0d8`) (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
+- 2026-12-04 — Hygiene/modularity polish: remove unused `checker.lineCount` wrapper + strengthen `TestSymbolCitationFilesCleanOfSecretPatterns`, split oversized files (`creds_token.go`, `creds_sqlite.go`, `creds_sqlite_test.go`, `chunk_ast_test.go`, `sym_graph_bounded.go`, `symbols_ts.go`, `symgraph_test.go`, `guard_test.go`), and move `TestPreflightAndRetroSkillRemediationPins` from `workflows_edges_test.go` to `skills_text_test.go` (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
 
 ## Auto / Proposals
 
