@@ -348,29 +348,8 @@ func rewriteBareValueFlag(fs *flag.FlagSet, args []string, i int, valueFlags map
 
 func isReportBareProject(fs *flag.FlagSet, args []string, i int, valueFlags map[string]bool) bool {
 	a := args[i]
-	if (a != "--project" && a != "-project") || !valueFlags[a] {
+	if fs.Name() != "report" || (a != "--project" && a != "-project") || !valueFlags[a] {
 		return false
 	}
-	if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-		return false
-	}
-	if fs.Name() == "report" {
-		return true
-	}
-	if fs.Name() != "metrics" {
-		return false
-	}
-	for j := 0; j < len(args); j++ {
-		if args[j] == "--" {
-			return j+1 < len(args) && args[j+1] == "report"
-		}
-		if strings.HasPrefix(args[j], "-") {
-			if j != i && valueFlags[args[j]] && j+1 < len(args) {
-				j++
-			}
-			continue
-		}
-		return args[j] == "report"
-	}
-	return false
+	return i+1 >= len(args) || strings.HasPrefix(args[i+1], "-")
 }

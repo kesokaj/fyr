@@ -61,10 +61,18 @@ func reportVerb() verb {
 func registerReportVerbFlags(c *runtimeCtx) {
 	o := &reportOpts{}
 	c.opts = o
-	registerReportFlags(c.fs, o, false)
+	registerSharedMetricsFlags(c.fs, o, false)
+	c.fs.BoolVar(&o.jsonOut, "json", false, "write JSON instead of HTML (stdout unless --out)")
+	c.fs.BoolVar(&o.global, "global", false, "all projects across the local store")
+	c.fs.BoolVar(&o.md, "md", false, "write Markdown instead of HTML (stdout unless --out)")
+	c.fs.BoolVar(&o.dailyDigest, "daily-digest", false, "compute, store and print today's daily health digest")
+	c.fs.BoolVar(&o.web, "web", false, "serve the rendered report in memory on 127.0.0.1:0 in the foreground")
+	c.fs.StringVar(&o.listen, "listen", "", "with --web, bind `ADDR` instead of 127.0.0.1:0")
+	c.fs.BoolVar(&o.noIngest, "no-ingest", false, "skip incremental metrics ingest before rendering")
+	c.fs.StringVar(&o.out, "out", "", "the output file `FILE` (default ~/.config/fyr/reports/<date-time>-metrics.html)")
 }
 
-func registerReportFlags(fs *flag.FlagSet, o *reportOpts, withSubverbs bool) {
+func registerSharedMetricsFlags(fs *flag.FlagSet, o *reportOpts, withSubverbs bool) {
 	p := func(sub, text string) string {
 		if withSubverbs {
 			return sub + ": " + text
@@ -72,29 +80,18 @@ func registerReportFlags(fs *flag.FlagSet, o *reportOpts, withSubverbs bool) {
 		return text
 	}
 	project := "only sessions in the project `DIR` (bare --project uses this checkout)"
-	out := "the output file `FILE` (default ~/.config/fyr/reports/<date-time>-metrics.html)"
 	label := "only sessions with `KEY=VALUE`"
 	if withSubverbs {
-		project = "show, trajectory: only sessions in `DIR` (required); report: DIR (bare uses checkout)"
-		out = "report: the HTML, Markdown or JSON file `FILE` to write (default ~/.config/fyr/reports/<date-time>-metrics.html)"
-		label = "ingest: `KEY=VALUE` stamped on every --source session; show, report: only that label"
-	} else {
-		fs.BoolVar(&o.jsonOut, "json", false, "write JSON instead of HTML (stdout unless --out)")
+		project = "show, trajectory: only sessions in `DIR` (required)"
+		label = "ingest: `KEY=VALUE` stamped on every --source session; show: only that label"
 	}
-	fs.StringVar(&o.since, "since", "", p("show, report, evals", "the window's start, `YYYY-MM-DD` (default 30 days ago)"))
-	fs.StringVar(&o.sinceTag, "since-tag", "", p("show, report", "window start at git tag `TAG`"))
-	fs.StringVar(&o.until, "until", "", p("show, report, evals", "the window's end, `YYYY-MM-DD`, exclusive (default now)"))
+	fs.StringVar(&o.since, "since", "", p("show, evals", "the window's start, `YYYY-MM-DD` (default 30 days ago)"))
+	fs.StringVar(&o.sinceTag, "since-tag", "", p("show", "window start at git tag `TAG`"))
+	fs.StringVar(&o.until, "until", "", p("show, evals", "the window's end, `YYYY-MM-DD`, exclusive (default now)"))
 	fs.StringVar(&o.project, "project", "", project)
-	fs.BoolVar(&o.global, "global", false, p("report", "all projects across the local store"))
-	fs.BoolVar(&o.md, "md", false, p("report", "write Markdown instead of HTML (stdout unless --out)"))
-	fs.BoolVar(&o.dailyDigest, "daily-digest", false, p("report", "compute, store and print today's daily health digest"))
-	fs.BoolVar(&o.web, "web", false, p("report", "serve the rendered report in memory on 127.0.0.1:0 in the foreground"))
-	fs.StringVar(&o.listen, "listen", "", p("report", "with --web, bind `ADDR` instead of 127.0.0.1:0"))
-	fs.BoolVar(&o.noIngest, "no-ingest", false, p("report", "skip incremental metrics ingest before rendering"))
-	fs.BoolVar(&o.includeSandboxes, "include-sandboxes", false, p("show, report", "include ephemeral eval, smoke, probe and scratch roots"))
-	fs.BoolVar(&o.allLabels, "all-labels", false, p("show, report", "include labelled (sandbox) sessions"))
-	fs.Int64Var(&o.contextTarget, "context-target", 0, p("show, report", "the peak context, `N` tokens, a main session should stay under (default 300000)"))
-	fs.StringVar(&o.out, "out", "", out)
+	fs.BoolVar(&o.includeSandboxes, "include-sandboxes", false, p("show", "include ephemeral eval, smoke, probe and scratch roots"))
+	fs.BoolVar(&o.allLabels, "all-labels", false, p("show", "include labelled (sandbox) sessions"))
+	fs.Int64Var(&o.contextTarget, "context-target", 0, p("show", "the peak context, `N` tokens, a main session should stay under (default 300000)"))
 	fs.StringVar(&o.label, "label", "", label)
 }
 
@@ -133,8 +130,7 @@ func runReport(c *runtimeCtx) error {
 	return c.renderReport("fyr report")
 }
 
-// renderReport executes the shared report pipeline for `fyr report` and
-// `fyr metrics report`.
+// renderReport executes the report pipeline for `fyr report`.
 func (c *runtimeCtx) renderReport(prefix string) error {
 	ro := reportOptsOf(c)
 	o, err := c.metricsShowOptions()

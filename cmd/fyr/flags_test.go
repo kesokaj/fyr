@@ -638,9 +638,6 @@ func TestReportNoIngestWritesState(t *testing.T) {
 		{"report_json_no_ingest", "report", []string{"--json", "--no-ingest"}, false},
 		{"report_web_no_ingest", "report", []string{"--web", "--no-ingest"}, false},
 		{"report_out_no_ingest", "report", []string{"--out", "/tmp/r.html", "--no-ingest"}, false},
-		{"metrics_report_default_no_ingest", "metrics", []string{"report", "--no-ingest"}, false},
-		{"metrics_report_daily_digest_no_ingest", "metrics", []string{"report", "--daily-digest", "--no-ingest"}, true},
-		{"metrics_report_md_no_ingest", "metrics", []string{"report", "--md", "--no-ingest"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCtx(tc.cmd, allVerbs()[tc.cmd], &bytes.Buffer{})

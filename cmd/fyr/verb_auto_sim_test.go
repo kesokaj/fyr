@@ -136,19 +136,12 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 		t.Fatalf("empty list text: exit %d out=%q", code, out)
 	}
 
-	out, code = runSIM(t, "auto", "sim", "record",
-		"--root-cause", "Hook missed bash read bypass",
-		"--mechanism", "structural",
-		"--signal", "bash_read_bypass",
-		"--what", "Block cat on tracked Go files in pre-tool hook",
-		"--files", "internal/search/hook.go,rules/search.md",
-		"--commit", "1234567",
-		"--proposer-model", "gemini-4-carbon-high",
-		"--policy-model", "claude-opus-5-5-high",
-		"--fixed-rows", "row-a,row-b",
-		"--json", "--home", home)
+	defer func() { stdin = os.Stdin }()
+	stdin = strings.NewReader(`{"root_cause":"Hook missed bash read bypass","mechanism_class":"structural","signal_id":"bash_read_bypass","what":"Block cat on tracked Go files in pre-tool hook","files":["internal/search/hook.go","rules/search.md"],"commit_sha":"1234567","proposer_model":"gemini-4-carbon-high","policy_model":"claude-opus-5-5-high","fixed_rows":["row-a","row-b"]}`)
+	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--json", "--home", home)
+	stdin = os.Stdin
 	if code != 0 {
-		t.Fatalf("record flags: exit %d out=%q", code, out)
+		t.Fatalf("record --json-in #1: exit %d out=%q", code, out)
 	}
 	var r1 brain.SIMRecordResult
 	if err := json.Unmarshal([]byte(out), &r1); err != nil || r1.ProblemID != "SIM-P001" || !r1.CreatedProblem || r1.AttemptID < 1 {
@@ -156,7 +149,6 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 	}
 
 	stdin = strings.NewReader(`{"root_cause":"Duplicate hook phrasing","what":"Tighten rule wording","signal_id":"bash_read_bypass","files":["rules/search.md"],"policy_model":"gemini-4-carbon-high","eval_verdict":"kept","provenance":"derived"}`)
-	defer func() { stdin = os.Stdin }()
 	out, code = runSIM(t, "auto", "--home", home, "sim", "record", "--json-in", "--json")
 	stdin = os.Stdin
 	if code != 0 {
@@ -214,37 +206,41 @@ func TestVerbAutoSIMListShowRecordMerge(t *testing.T) {
 	if out, code = runSIM(t, "auto", "sim", "merge", "SIM-P001", "SIM-P002", "--provenance", "derived", "--home", home); code != 1 || !strings.Contains(out, "sim: operator-provenance problem SIM-P001") {
 		t.Fatalf("merge operator immutability: exit %d out=%q", code, out)
 	}
-	if out, code = runSIM(t, "auto", "sim", "record", "--problem", "SIM-P001", "--status", "resolved", "--what", "derived edit", "--provenance", "derived", "--home", home); code != 1 || !strings.Contains(out, "sim: operator-provenance problem SIM-P001") {
+	stdin = strings.NewReader(`{"problem_id":"SIM-P001","status":"resolved","what":"derived edit","provenance":"derived"}`)
+	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
+	stdin = os.Stdin
+	if code != 1 || !strings.Contains(out, "sim: operator-provenance problem SIM-P001") {
 		t.Fatalf("record operator immutability: exit %d out=%q", code, out)
 	}
 }
 
 func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 	home := t.TempDir()
-	out, code := runSIM(t, "auto", "sim", "record", "--what", "--home", "--root-cause", "Flag value edge", "--home", home)
+	defer func() { stdin = os.Stdin }()
+	stdin = strings.NewReader(`{"root_cause":"Flag value edge","what":"Record via json-in","files":["--home/file.go"]}`)
+	out, code := runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
+	stdin = os.Stdin
 	if code != 0 || !strings.Contains(out, "SIM-P001") {
-		t.Fatalf("value flag --home: exit %d out=%q", code, out)
+		t.Fatalf("record json-in: exit %d out=%q", code, out)
 	}
-	det, err := brain.GetSIMProblem(home, "SIM-P001")
-	if err != nil || len(det.Attempts) != 1 || det.Attempts[0].What != "--home" {
-		t.Fatalf("value flag recorded what=%+v err=%v", det.Attempts, err)
+	// Value flag `--path` consuming a value shaped like `--home` still honors the trailing global `--home`.
+	if out, code = runSIM(t, "auto", "sim", "list", "--path", "--home", "--json", "--home", home); code != 0 || !strings.Contains(out, "SIM-P001") {
+		t.Fatalf("list --path --home: exit %d out=%q", code, out)
 	}
 
 	badCases := map[string][]string{
-		"bare sim":           {"auto", "sim"},
-		"unknown sub":        {"auto", "sim", "bogus"},
-		"list bad flag":      {"auto", "sim", "list", "--nosuch"},
-		"auto run sim flag":  {"auto", "run", "--what", "foo"},
-		"list limit 0":       {"auto", "sim", "list", "--limit", "0"},
-		"list bad status":    {"auto", "sim", "list", "--status", "bogus"},
-		"list extra arg":     {"auto", "sim", "list", "extra"},
-		"show missing id":    {"auto", "sim", "show"},
-		"record no what":     {"auto", "sim", "record", "--root-cause", "x"},
-		"record no target":   {"auto", "sim", "record", "--what", "x"},
-		"record bad verdict": {"auto", "sim", "record", "--root-cause", "x", "--what", "y", "--verdict", "bogus"},
-		"record bad commit":  {"auto", "sim", "record", "--root-cause", "x", "--what", "y", "--commit", "zzz"},
-		"merge one arg":      {"auto", "sim", "merge", "SIM-P001"},
-		"merge bad prov":     {"auto", "sim", "merge", "SIM-P001", "SIM-P002", "--provenance", "bogus"},
+		"bare sim":          {"auto", "sim"},
+		"unknown sub":       {"auto", "sim", "bogus"},
+		"list bad flag":     {"auto", "sim", "list", "--nosuch"},
+		"auto run sim flag": {"auto", "run", "--signal", "foo"},
+		"list limit 0":      {"auto", "sim", "list", "--limit", "0"},
+		"list bad status":   {"auto", "sim", "list", "--status", "bogus"},
+		"list extra arg":    {"auto", "sim", "list", "extra"},
+		"show missing id":   {"auto", "sim", "show"},
+		"record no json-in": {"auto", "sim", "record"},
+		"record extra arg":  {"auto", "sim", "record", "--json-in", "extra"},
+		"merge one arg":     {"auto", "sim", "merge", "SIM-P001"},
+		"merge bad prov":    {"auto", "sim", "merge", "SIM-P001", "SIM-P002", "--provenance", "bogus"},
 	}
 	for name, args := range badCases {
 		t.Run(name, func(t *testing.T) {
@@ -254,11 +250,23 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 			}
 		})
 	}
-	stdin = strings.NewReader(`{"root_cause":"x","what":"y","unknown_key":1}`)
-	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
-	stdin = os.Stdin
-	if code != 2 || strings.TrimSpace(out) == "" {
-		t.Errorf("unknown --json-in key: exit %d out=%q; want exit 2", code, out)
+	for name, payload := range map[string]string{
+		"record no what":     `{"root_cause":"x"}`,
+		"record no target":   `{"what":"x"}`,
+		"record bad verdict": `{"root_cause":"x","what":"y","eval_verdict":"bogus"}`,
+		"record bad commit":  `{"root_cause":"x","what":"y","commit_sha":"zzz"}`,
+		"unknown key":        `{"root_cause":"x","what":"y","unknown_key":1}`,
+		"empty json":         `   `,
+		"trailing data":      `{"root_cause":"x","what":"y"}{}`,
+	} {
+		t.Run("json_in_"+name, func(t *testing.T) {
+			stdin = strings.NewReader(payload)
+			out, code := runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
+			stdin = os.Stdin
+			if code != 2 || strings.TrimSpace(out) == "" {
+				t.Errorf("record --json-in %s: exit %d out=%q; want exit 2", name, code, out)
+			}
+		})
 	}
 
 	devHome := guardHome(t, "")
@@ -268,7 +276,7 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 	for _, args := range [][]string{
 		{"auto", "sim", "list"},
 		{"auto", "sim", "show", "SIM-P001"},
-		{"auto", "sim", "record", "--root-cause", "x", "--what", "y"},
+		{"auto", "sim", "record", "--json-in"},
 		{"auto", "sim", "merge", "SIM-P001", "SIM-P002"},
 	} {
 		var buf bytes.Buffer
@@ -285,7 +293,7 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 		args []string
 		want bool
 	}{
-		{[]string{"sim", "record", "--root-cause", "x", "--what", "y"}, true},
+		{[]string{"sim", "record", "--json-in"}, true},
 		{[]string{"sim", "merge", "SIM-P001", "SIM-P002"}, true},
 		{[]string{"sim", "list"}, false},
 		{[]string{"sim", "show", "SIM-P001"}, false},
@@ -305,15 +313,19 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 	if !ok {
 		t.Fatalf("vocabulary missing auto sim subverb: %+v", v["auto"].Subverbs)
 	}
-	for _, f := range []string{
-		"signal", "path", "status", "limit", "json", "json-in", "problem",
-		"root-cause", "mechanism", "what", "files", "proposal", "commit",
-		"parent", "harness", "proposer-model", "policy-model", "source",
-		"verdict", "field-status", "predicted-rows", "predicted-signals",
-		"fixed-rows", "missed-rows", "regressed-rows", "provenance",
-	} {
+	for _, f := range []string{"signal", "path", "status", "limit", "provenance", "json-in", "json"} {
 		if !simFlags[f] {
 			t.Errorf("vocabulary auto sim missing flag --%s", f)
+		}
+	}
+	for _, retired := range []string{
+		"problem", "root-cause", "mechanism", "what", "files", "proposal",
+		"commit", "parent", "harness", "proposer-model", "policy-model",
+		"source", "verdict", "field-status", "predicted-rows",
+		"predicted-signals", "fixed-rows", "missed-rows", "regressed-rows",
+	} {
+		if simFlags[retired] {
+			t.Errorf("vocabulary auto sim still includes retired flag --%s", retired)
 		}
 	}
 
@@ -333,5 +345,39 @@ func TestVerbAutoSIMUsageGuardAndWritesState(t *testing.T) {
 		if exitOf(err) != 2 {
 			t.Errorf("eval --model %q: exit %d, want 2 (out=%q)", badModel, exitOf(err), evalOut.String())
 		}
+	}
+}
+
+func TestVerbAutoSIMRecordRetiredCLIFlags(t *testing.T) {
+	home := t.TempDir()
+	// Must-fail: `fyr auto sim record` without --json-in exits 2.
+	out, code := runSIM(t, "auto", "sim", "record", "--home", home)
+	if code != 2 || !strings.Contains(out, "--json-in") {
+		t.Errorf("record without --json-in: exit=%d out=%q; want exit 2 naming --json-in", code, out)
+	}
+	// Must-fail: every retired individual CLI flag exits 2 as undefined on `auto sim record`.
+	retiredFlags := []string{
+		"problem", "root-cause", "mechanism", "status", "signal", "what",
+		"files", "proposal", "commit", "parent", "harness", "proposer-model",
+		"policy-model", "source", "verdict", "field-status",
+		"predicted-rows", "predicted-signals", "fixed-rows",
+		"missed-rows", "regressed-rows", "provenance",
+	}
+	for _, flagName := range retiredFlags {
+		t.Run("retired_"+flagName, func(t *testing.T) {
+			out, code := runSIM(t, "auto", "sim", "record", "--"+flagName, "val", "--home", home)
+			if code != 2 || !strings.Contains(out, "flag provided but not defined: -"+flagName) {
+				t.Errorf("record --%s: exit=%d out=%q; want exit 2 undefined flag", flagName, code, out)
+			}
+		})
+	}
+	// Positive check: canonical --json-in + --json succeeds, and sim list/show/merge stay intact.
+	prevStdin := stdin
+	t.Cleanup(func() { stdin = prevStdin })
+	stdin = strings.NewReader(`{"root_cause":"Canonical json-in root cause","what":"Record via json-in","signal_id":"sig_json","files":["cmd/fyr/verb_auto_sim.go"]}`)
+	out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--json", "--home", home)
+	stdin = prevStdin
+	if code != 0 || !strings.Contains(out, `"problem_id": "SIM-P001"`) {
+		t.Fatalf("record --json-in --json: exit=%d out=%q", code, out)
 	}
 }

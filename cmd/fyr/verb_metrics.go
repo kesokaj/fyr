@@ -16,7 +16,8 @@ import (
 )
 
 // metricsOpts holds parsed flags for `fyr metrics`, embedding reportOpts so
-// report-shared flags register once via registerReportFlags.
+// filter flags shared with `fyr report` register once via
+// registerSharedMetricsFlags.
 type metricsOpts struct {
 	reportOpts
 	source, outcome, harness string
@@ -46,8 +47,8 @@ func registerMetricsFlags(c *runtimeCtx) {
 	c.opts = o
 	c.fs.StringVar(&o.source, "source", "", "ingest: the sandbox home `DIR` to read instead of this one")
 	c.fs.StringVar(&o.outcome, "outcome", "", "ingest: the --source run's acceptance result, `pass|fail|error`")
-	registerReportFlags(c.fs, &o.reportOpts, true)
-	c.fs.BoolVar(&o.jsonOut, "json", false, "show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out)")
+	registerSharedMetricsFlags(c.fs, &o.reportOpts, true)
+	c.fs.BoolVar(&o.jsonOut, "json", false, "show, evals, trajectory, record-run: print JSON")
 	c.fs.BoolVar(&o.jsonIn, "json-in", false, "record-run: read JSON payload from stdin")
 	c.fs.StringVar(&o.harness, "harness", "", "evals: only the trials of the harness key `KEY`, exactly")
 	c.fs.IntVar(&o.limit, "limit", 0, "trajectory: print at most `N` main sessions (default 10)")
@@ -55,7 +56,7 @@ func registerMetricsFlags(c *runtimeCtx) {
 
 func metricsWritesState(c *runtimeCtx) bool {
 	sub := c.fs.Arg(0)
-	return sub == "ingest" || sub == "record-run" || (sub == "report" && reportWritesState(c))
+	return sub == "ingest" || sub == "record-run"
 }
 
 // metricsSummary is what show reads: the show options (a usage error exits
@@ -74,12 +75,12 @@ func (c *runtimeCtx) metricsSummary(sub string) (*metrics.Summary, error) {
 	return s.Show(o)
 }
 
-// runMetrics serves `metrics ingest`, `show`, `report`, `evals` and
-// `export` (spec the record SPEC-fyr-metrics).
+// runMetrics serves `metrics ingest`, `show`, `evals`, `trajectory`,
+// `export`, and `record-run` (spec the record SPEC-fyr-metrics).
 // metricsSubverbs is what runMetrics dispatches, in its order: its refusal
 // texts are built from it and the check vocabulary reads it, and a test pins
 // it against the switch (plan fyr-check D14).
-var metricsSubverbs = []string{"ingest", "show", "report", "evals", "trajectory", "export", "record-run"}
+var metricsSubverbs = []string{"ingest", "show", "evals", "trajectory", "export", "record-run"}
 
 func runMetrics(c *runtimeCtx) error {
 	args := c.fs.Args()
@@ -92,8 +93,6 @@ func runMetrics(c *runtimeCtx) error {
 		return c.metricsIngest(args)
 	case "show":
 		return c.metricsShow(args)
-	case "report":
-		return c.metricsReport(args)
 	case "evals":
 		return c.metricsEvals(args)
 	case "trajectory":
@@ -110,7 +109,7 @@ func runMetrics(c *runtimeCtx) error {
 // the summary line.
 func (c *runtimeCtx) metricsIngest(args []string) error {
 	if bad := c.metricsFlagsOutside("source", "label", "outcome"); bad != "" {
-		return usageErr(c.out, "metrics", fmt.Sprintf("fyr metrics ingest: --%s belongs to show, report or evals", bad))
+		return usageErr(c.out, "metrics", fmt.Sprintf("fyr metrics ingest: --%s belongs to show or evals", bad))
 	}
 	if len(args) > 0 {
 		return usageErr(c.out, "metrics", fmt.Sprintf("metrics ingest takes no arguments: %q", args))
@@ -173,17 +172,6 @@ func (c *runtimeCtx) metricsShow(args []string) error {
 	}
 	sum.WriteText(c.out)
 	return nil
-}
-
-// metricsReport serves `metrics report`: HTML, --md, --json, --daily-digest, or --web.
-func (c *runtimeCtx) metricsReport(args []string) error {
-	if bad := c.metricsFlagsOutside("since", "since-tag", "until", "project", "global", "md", "json", "daily-digest", "web", "listen", "include-sandboxes", "label", "all-labels", "context-target", "out", "no-ingest"); bad != "" {
-		return usageErr(c.out, "metrics", fmt.Sprintf("fyr metrics report: --%s does not apply to report", bad))
-	}
-	if len(args) > 0 {
-		return usageErr(c.out, "metrics", fmt.Sprintf("metrics report takes no arguments: %q", args))
-	}
-	return c.renderReport("fyr metrics report")
 }
 
 // metricsTrajectory serves `metrics trajectory`: per-session token trajectory,
@@ -273,9 +261,10 @@ func (c *runtimeCtx) metricsFlagsOutside(allowed ...string) string {
 	return bad
 }
 
-// existingMetricsStore opens the store for show, report and export, which
-// read it: a home that never ingested has none, and creating an empty one
-// would print zeros that read as "no sessions" (exit 1 instead).
+// existingMetricsStore opens the store for show, trajectory, evals, export,
+// and fyr report, which read it: a home that never ingested has none, and
+// creating an empty one would print zeros that read as "no sessions" (exit 1
+// instead).
 func (c *runtimeCtx) existingMetricsStore() (*metrics.Store, error) {
 	path := metrics.Path(c.home)
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -322,7 +311,7 @@ func (c *runtimeCtx) validateReportAndShowFlags() error {
 	}
 	ro := reportOptsOf(c)
 	ctxGiven, listenGiven, outGiven := c.visitedReportFlags()
-	isReport := c.cmd == "report" || c.fs.Arg(0) == "report"
+	isReport := c.cmd == "report"
 	if (ro.out != "" || outGiven) && !isReport {
 		return errors.New("--out belongs to report")
 	}

@@ -17,7 +17,7 @@ flowchart LR
     atomicDeploy --> manifestFile["~/.config/fyr/state.json"]
 ```
 
-Every `fyr install` (or `fyr sync`) builds a full target manifest before writing. It updates only drifted files, refuses symlinks in managed trees, and deletes files listed in `state.json` that the repo removed.
+Every `fyr install` builds a full target manifest before writing. It updates only drifted files, refuses symlinks in managed trees, and deletes files listed in `state.json` that the repo removed.
 
 > [!NOTE]
 > `fyr install` never edits vendor settings such as `~/.gemini/antigravity-cli/settings.json` (`PRD.md` Non-goals). Only isolated `fyr eval`, `fyr auto`, and `fyr dream` sandboxes create temporary settings files.

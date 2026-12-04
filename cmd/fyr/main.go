@@ -3,7 +3,7 @@
 // records. Its help is help_text.go: `fyr` or `fyr help` prints the short
 // page, `fyr help <verb>` or `fyr <verb> --help` the verb's page.
 //
-//	fyr install     deploy the harness into ~/.gemini/config (alias: sync)
+//	fyr install     deploy the harness into ~/.gemini/config
 //	fyr update      move this place to the newest harness
 //	fyr status      what is installed, and whether it drifted
 //	fyr diff        the diff of every drifted file
@@ -24,7 +24,7 @@
 //	fyr dream       consolidate project memory and trail into proposals
 //	fyr auto        idle-time runs: on, off, status, run, log, sim
 //	fyr conversations  automatic retention: on, off, status, prune, log
-//	fyr metrics     session shapes: ingest, show, report, evals, trajectory, export, record-run
+//	fyr metrics     session shapes: ingest, show, evals, trajectory, export, record-run
 //	fyr report      project or global usage report (HTML, --md, --json, --web)
 //	fyr models      the live agy model catalog and role picks
 //	fyr eval        run behavioural rows against the CLI
@@ -146,12 +146,8 @@ func versionFromInfo(info *debug.BuildInfo) string {
 // wraps it (plan ledger D19).
 const helpWidth = 79
 
-// pageOf looks up a verb's page in pages (help_text.go); sync is install's
-// alias and shares it.
+// pageOf looks up a verb's page in pages (help_text.go).
 func pageOf(verb string) (verbPage, bool) {
-	if verb == "sync" {
-		verb = "install"
-	}
 	p, ok := pages[verb]
 	return p, ok
 }

@@ -107,22 +107,36 @@ func TestInstallLeavesClaudeCodeAlone(t *testing.T) {
 	}
 }
 
-func TestSyncIsInstall(t *testing.T) {
+func TestSyncVerbRetired(t *testing.T) {
 	t.Setenv(harness.ChildEnv, "1")
+	t.Setenv("HOME", t.TempDir())
 	repo, err := filepath.Abs("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
 	home := t.TempDir()
-	var out bytes.Buffer
-	if err := run([]string{"sync", "--repo", repo, "--home", home}, &out); err != nil {
-		t.Fatalf("sync: %v\n%s", err, out.String())
+	for _, args := range [][]string{
+		{"sync"},
+		{"sync", "--repo", repo, "--home", home},
+		{"sync", "--dry-run", "--repo", repo, "--home", home},
+	} {
+		var out bytes.Buffer
+		err := run(args, &out)
+		if exitOf(err) != 2 || !strings.Contains(out.String(), `fyr: unknown command "sync"`) {
+			t.Errorf("run(%v): exit=%d out=%q; want exit 2 unknown command \"sync\"", args, exitOf(err), out.String())
+		}
 	}
-	if !strings.Contains(out.String(), "files managed") {
-		t.Errorf("sync did not install:\n%s", out.String())
+	if _, err := os.Stat(filepath.Join(home, harness.StateDir, "state.json")); !os.IsNotExist(err) {
+		t.Errorf("retired sync wrote state.json: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, harness.StateDir, "state.json")); err != nil {
-		t.Errorf("sync wrote no manifest: %v", err)
+	var helpOut bytes.Buffer
+	if err := run([]string{"help", "sync"}, &helpOut); exitOf(err) != 2 || !strings.Contains(helpOut.String(), `unknown command "sync"`) {
+		t.Errorf("help sync: exit=%d out=%q; want exit 2 unknown command \"sync\"", exitOf(err), helpOut.String())
+	}
+	// Positive check: canonical install still works.
+	var instOut bytes.Buffer
+	if err := run([]string{"install", "--dry-run", "--repo", repo, "--home", home}, &instOut); err != nil {
+		t.Fatalf("install --dry-run: %v\n%s", err, instOut.String())
 	}
 }
 

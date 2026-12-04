@@ -11,7 +11,7 @@ package main
 // real-home guard (BUG-507, ADR-505, realhome_guard.go).
 const helpLast = "Every command takes --home DIR, --repo DIR and -C/--dir DIR.\n" +
 	"Without --home, a build not at ~/.local/bin/fyr\n" +
-	"runs only install, sync, update, version, list, render, diff."
+	"runs only install, update, version, list, render, diff."
 
 // helpSynopsis is help's own, for its usage errors; `fyr help help` prints
 // the short page, so help has no verb page.
@@ -19,7 +19,7 @@ const helpSynopsis = "usage: fyr help [<command>]"
 
 // shortPage is `fyr`, `fyr help`, `-h` and `--help`. Each verb line keeps the
 // shape "\n  <verb> ", which TestHarnessMap and TestUsageMatchesDocComment
-// read; sync is install's alias and is named on install's page only.
+// read.
 const shortPage = `fyr — installs the agent harness and keeps its records
 
 Usage: fyr <command> [flags]       fyr help <command> for its flags
@@ -50,8 +50,8 @@ Background and measurement
   dream        consolidate project memory and trail into proposals
   auto         idle-time runs: on, off, pause, resume, status, run, log, sim
   conversations automatic retention: on, off, status, prune, log
-  metrics      session shapes: ingest, show, report, evals, trajectory,
-               export, record-run
+  metrics      session shapes: ingest, show, evals, trajectory, export,
+               record-run
   report       project or global usage report (HTML, --md, --json, --web)
   models       the live agy model catalog and role picks
   eval         run behavioural rows against the CLI
@@ -77,7 +77,7 @@ type verbPage struct {
 	about    []string
 }
 
-// pages holds a page per verb but sync, which is install's (pageOf).
+// pages holds a page per verb.
 var pages = mergePages(coreVerbPages, opsVerbPages)
 
 func mergePages(groups ...map[string]verbPage) map[string]verbPage {
@@ -101,7 +101,7 @@ var coreVerbPages = map[string]verbPage{
 			"has, except the Claude Code files an install before fyr wrote under",
 			"~/.claude, which it keeps and stops managing (DEPLOY-remote § Crossing",
 			"to fyr). It edits no vendor setting. Running it again changes only",
-			"what drifted. sync is an alias of install (deprecated; removed in v10.0.0).",
+			"what drifted.",
 		},
 	},
 	"update": {
@@ -380,12 +380,6 @@ var opsVerbPages = map[string]verbPage{
 			"                        [--until YYYY-MM-DD] [--project DIR]",
 			"                        [--label KEY=VALUE | --all-labels]",
 			"                        [--include-sandboxes] [--context-target N] [--json]",
-			"       fyr metrics report [--since YYYY-MM-DD | --since-tag TAG]",
-			"                          [--until YYYY-MM-DD] [--project [DIR] | --global]",
-			"                          [--md | --json | --daily-digest [--json]]",
-			"                          [--web [--listen ADDR]] [--include-sandboxes]",
-			"                          [--label KEY=VALUE | --all-labels]",
-			"                          [--context-target N] [--no-ingest] [--out FILE]",
 			"       fyr metrics evals [--since YYYY-MM-DD] [--until YYYY-MM-DD]",
 			"                         [--harness KEY] [--json]",
 			"       fyr metrics trajectory [<session-id>] [--project DIR] [--limit N]",
@@ -397,13 +391,12 @@ var opsVerbPages = map[string]verbPage{
 			"The metrics store, ~/.config/fyr/metrics.db. ingest reads the shape of every",
 			"Antigravity session (tools, command verbs, tokens, timings; never arguments",
 			"or prose). show summarises outcome, efficiency, adherence and reliability",
-			"(--project requires DIR); labelled sessions only when named. report is",
-			"deprecated (use fyr report; removed in v10.0.0); it auto-ingests unless",
-			"--no-ingest and renders HTML, --md, --json or --web. evals prints fyr eval",
-			"rows, rates, Wilson intervals and stats (--harness filters one key).",
-			"trajectory prints token curves, subagent lineage and anomalies. record-run",
-			"persists an orchestration_runs row from --json-in. export writes every row",
-			"except the cmd_hash salt to FILE as JSONL, mode 0600, refusing overwrite.",
+			"(--project requires DIR); labelled sessions only when named. evals prints",
+			"fyr eval rows, rates, Wilson intervals and stats (--harness filters one",
+			"key). trajectory prints token curves, subagent lineage and anomalies.",
+			"record-run persists an orchestration_runs row from --json-in. export writes",
+			"every row except the cmd_hash salt to FILE as JSONL, mode 0600, refusing",
+			"overwrite. For HTML, Markdown, JSON or web reports, use fyr report.",
 		},
 	},
 	"report": {

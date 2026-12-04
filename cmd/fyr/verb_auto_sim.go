@@ -224,57 +224,25 @@ func runAutoSIMRecord(c *runtimeCtx, rest []string) error {
 
 func parseAutoSIMRecordFlags(c *runtimeCtx, rest []string) (brain.SIMRecordInput, bool, bool, error) {
 	fs := newSIMFlagSet("auto sim record", c)
-	var in brain.SIMRecordInput
-	var filesCSV, predRowsCSV, predSigsCSV, fixedCSV, missedCSV, regCSV string
 	var jsonIn, asJSON bool
-	registerSIMRecordFlags(fs, &in, &filesCSV, &predRowsCSV, &predSigsCSV, &fixedCSV, &missedCSV, &regCSV, &jsonIn, &asJSON)
+	fs.BoolVar(&jsonIn, "json-in", false, "")
+	fs.BoolVar(&asJSON, "json", false, "")
 	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
 		return brain.SIMRecordInput{}, false, true, err
 	}
 	if fs.NArg() > 0 {
 		return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, fmt.Sprintf("fyr auto sim record takes no arguments: %q", fs.Args()))
 	}
-	set := visitedFlags(fs)
-	applySIMRecordCSVs(&in, set, filesCSV, predRowsCSV, predSigsCSV, fixedCSV, missedCSV, regCSV)
-	if jsonIn {
-		doc, err := decodeAutoSIMRecordJSON(stdin)
-		if err != nil {
-			return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, "fyr auto sim record: "+err.Error())
-		}
-		applySIMRecordJSON(&in, doc, set)
+	if !jsonIn {
+		return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, "fyr auto sim record requires --json-in")
 	}
-	if err := applySIMRecordDefaults(&in, set); err != nil {
+	doc, err := decodeAutoSIMRecordJSON(stdin)
+	if err != nil {
 		return brain.SIMRecordInput{}, false, true, autoSIMUsageErr(c.out, "fyr auto sim record: "+err.Error())
 	}
+	in := buildSIMRecordInput(doc)
 	in.Now = time.Now().UTC()
 	return in, asJSON, false, nil
-}
-
-func registerSIMRecordFlags(fs *flag.FlagSet, in *brain.SIMRecordInput, files, predRows, predSigs, fixed, missed, reg *string, jsonIn, asJSON *bool) {
-	fs.StringVar(&in.ProblemID, "problem", "", "")
-	fs.StringVar(&in.RootCause, "root-cause", "", "")
-	fs.StringVar(&in.MechanismClass, "mechanism", "", "")
-	fs.StringVar(&in.ProblemStatus, "status", "", "")
-	fs.StringVar(&in.SignalID, "signal", "", "")
-	fs.StringVar(&in.What, "what", "", "")
-	fs.StringVar(files, "files", "", "")
-	fs.StringVar(&in.ProposalID, "proposal", "", "")
-	fs.StringVar(&in.CommitSHA, "commit", "", "")
-	fs.StringVar(&in.ParentSHA, "parent", "", "")
-	fs.StringVar(&in.HarnessVersion, "harness", "", "")
-	fs.StringVar(&in.ProposerModel, "proposer-model", "", "")
-	fs.StringVar(&in.PolicyModel, "policy-model", "", "")
-	fs.StringVar(&in.SourceKind, "source", "", "")
-	fs.StringVar(&in.EvalVerdict, "verdict", "", "")
-	fs.StringVar(&in.FieldStatus, "field-status", "", "")
-	fs.StringVar(predRows, "predicted-rows", "", "")
-	fs.StringVar(predSigs, "predicted-signals", "", "")
-	fs.StringVar(fixed, "fixed-rows", "", "")
-	fs.StringVar(missed, "missed-rows", "", "")
-	fs.StringVar(reg, "regressed-rows", "", "")
-	fs.StringVar(&in.Provenance, "provenance", "", "")
-	fs.BoolVar(jsonIn, "json-in", false, "")
-	fs.BoolVar(asJSON, "json", false, "")
 }
 
 func runAutoSIMMerge(c *runtimeCtx, rest []string) error {

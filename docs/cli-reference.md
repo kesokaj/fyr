@@ -5,7 +5,7 @@ This reference documents every `fyr` command, subcommand, and flag. It is genera
 
 ## Global Flags
 
-Every `fyr` command accepts these flags before or after the command name. Without `--home`, builds outside `~/.local/bin/fyr` run only `install`, `sync`, `update`, `version`, `list`, `render`, and `diff`.
+Every `fyr` command accepts these flags before or after the command name. Without `--home`, builds outside `~/.local/bin/fyr` run only `install`, `update`, `version`, `list`, `render`, and `diff`.
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (37)</summary>
+<summary>All commands (36)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -45,7 +45,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr land`](#fyr-land) | Background and measurement | gate, squash-verify in worktree, ff main and delete branch |
 | [`fyr list`](#fyr-list) | Harness | the skills and agents |
 | [`fyr memory`](#fyr-memory) | Records and search | save or show this project's memory |
-| [`fyr metrics`](#fyr-metrics) | Background and measurement | session shapes: ingest, show, report, evals, trajectory, export, record-run |
+| [`fyr metrics`](#fyr-metrics) | Background and measurement | session shapes: ingest, show, evals, trajectory, export, record-run |
 | [`fyr models`](#fyr-models) | Background and measurement | the live agy model catalog and role picks |
 | [`fyr record`](#fyr-record) | Records and search | add, get, edit, list or import trail records |
 | [`fyr render`](#fyr-render) | Harness | print the assembled context |
@@ -54,7 +54,6 @@ Use this index to jump to any `fyr` command.
 | [`fyr search`](#fyr-search) | Records and search | ranked search of records and files |
 | [`fyr state`](#fyr-state) | Records and search | export or import a portable state zip bundle |
 | [`fyr status`](#fyr-status) | Harness | what is installed, and whether it drifted |
-| [`fyr sync`](#fyr-sync) | Harness | alias of install |
 | [`fyr uninstall`](#fyr-uninstall) | Harness | remove exactly what install wrote |
 | [`fyr update`](#fyr-update) | Harness | move this place to the newest harness |
 | [`fyr verify`](#fyr-verify) | Background and measurement | run gofmt, go vet, go test -race, check and write stamp |
@@ -193,52 +192,19 @@ Manage the global Self-Improvement Memory (SIM) ledger in `brain.db`.
 usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
                          [--limit N] [--json]
        fyr auto sim show <SIM-ID> [--json]
-       fyr auto sim record --what TEXT (--problem ID | --root-cause TEXT)
-                           [--mechanism M] [--status S] [--signal SIG]
-                           [--files CSV] [--proposal ID] [--commit SHA]
-                           [--parent SHA] [--harness VER]
-                           [--proposer-model ID] [--policy-model ID]
-                           [--source K] [--verdict V] [--field-status S]
-                           [--predicted-rows CSV] [--predicted-signals CSV]
-                           [--fixed-rows CSV] [--missed-rows CSV]
-                           [--regressed-rows CSV] [--provenance P]
-                           [--json-in] [--json]
+       fyr auto sim record --json-in [--json]
        fyr auto sim merge <OLD-ID> <TARGET-ID> [--provenance P] [--json]
 ```
 
-<details>
-<summary>Flags (26)</summary>
-
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr auto sim --commit` | `SHA` | Used by `auto sim record`: pass SHA value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --field-status` | `S` | Used by `auto sim record`: pass S value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --files` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --fixed-rows` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --harness` | `VER` | Used by `auto sim record`: pass VER value (record flag deprecated; use --json-in; removed in v10.0.0). |
 | `fyr auto sim --json` | — | Used by `auto sim list`, `auto sim show`, `auto sim record`, `auto sim merge`: print output as JSON. |
 | `fyr auto sim --json-in` | — | Used by `auto sim record`: read SIM record JSON payload from stdin. |
 | `fyr auto sim --limit` | `N` | Used by `auto sim list`: pass N value. |
-| `fyr auto sim --mechanism` | `M` | Used by `auto sim record`: pass M value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --missed-rows` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --parent` | `SHA` | Used by `auto sim record`: pass SHA value (record flag deprecated; use --json-in; removed in v10.0.0). |
 | `fyr auto sim --path` | `PREFIX` | Used by `auto sim list`: pass PREFIX value. |
-| `fyr auto sim --policy-model` | `ID` | Used by `auto sim record`: pass ID value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --predicted-rows` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --predicted-signals` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --problem` | `ID` | Used by `auto sim record`: pass ID value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --proposal` | `ID` | Used by `auto sim record`: pass ID value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --proposer-model` | `ID` | Used by `auto sim record`: pass ID value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --provenance` | `P` | Used by `auto sim record`, `auto sim merge`: pass P value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --regressed-rows` | `CSV` | Used by `auto sim record`: pass CSV value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --root-cause` | `TEXT` | Used by `auto sim record`: pass TEXT value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --signal` | `SIG` | Used by `auto sim list`, `auto sim record`: pass SIG value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --source` | `K` | Used by `auto sim record`: pass K value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --status` | `S` | Used by `auto sim list`, `auto sim record`: pass S value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --verdict` | `V` | Used by `auto sim record`: pass V value (record flag deprecated; use --json-in; removed in v10.0.0). |
-| `fyr auto sim --what` | `TEXT` | Used by `auto sim record`: pass TEXT value (record flag deprecated; use --json-in; removed in v10.0.0). |
-
-</details>
+| `fyr auto sim --provenance` | `P` | Used by `auto sim merge`: pass P value. |
+| `fyr auto sim --signal` | `SIG` | Used by `auto sim list`: pass SIG value. |
+| `fyr auto sim --status` | `S` | Used by `auto sim list`: pass S value. |
 
 #### `fyr auto status`
 
@@ -645,7 +611,7 @@ usage: fyr memory add [--type T --name SLUG --description TEXT]
 
 ### `fyr metrics`
 
-Session shapes: ingest, show, report, evals, trajectory, export, record-run.
+Session shapes: ingest, show, evals, trajectory, export, record-run.
 
 ```text
 usage: fyr metrics ingest [--source DIR --label KEY=VALUE
@@ -654,12 +620,6 @@ usage: fyr metrics ingest [--source DIR --label KEY=VALUE
                         [--until YYYY-MM-DD] [--project DIR]
                         [--label KEY=VALUE | --all-labels]
                         [--include-sandboxes] [--context-target N] [--json]
-       fyr metrics report [--since YYYY-MM-DD | --since-tag TAG]
-                          [--until YYYY-MM-DD] [--project [DIR] | --global]
-                          [--md | --json | --daily-digest [--json]]
-                          [--web [--listen ADDR]] [--include-sandboxes]
-                          [--label KEY=VALUE | --all-labels]
-                          [--context-target N] [--no-ingest] [--out FILE]
        fyr metrics evals [--since YYYY-MM-DD] [--until YYYY-MM-DD]
                          [--harness KEY] [--json]
        fyr metrics trajectory [<session-id>] [--project DIR] [--limit N]
@@ -673,9 +633,9 @@ usage: fyr metrics ingest [--source DIR --label KEY=VALUE
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr metrics evals --harness` | `KEY` | evals: only the trials of the harness key KEY, exactly |
-| `fyr metrics evals --json` | — | show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out) |
-| `fyr metrics evals --since` | `YYYY-MM-DD` | show, report, evals: the window's start, YYYY-MM-DD (default 30 days ago) |
-| `fyr metrics evals --until` | `YYYY-MM-DD` | show, report, evals: the window's end, YYYY-MM-DD, exclusive (default now) |
+| `fyr metrics evals --json` | — | show, evals, trajectory, record-run: print JSON |
+| `fyr metrics evals --since` | `YYYY-MM-DD` | show, evals: the window's start, YYYY-MM-DD (default 30 days ago) |
+| `fyr metrics evals --until` | `YYYY-MM-DD` | show, evals: the window's end, YYYY-MM-DD, exclusive (default now) |
 
 #### `fyr metrics export`
 
@@ -685,7 +645,7 @@ This subcommand takes only global flags.
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr metrics ingest --label` | `KEY=VALUE` | ingest: KEY=VALUE stamped on every --source session; show, report: only that label |
+| `fyr metrics ingest --label` | `KEY=VALUE` | ingest: KEY=VALUE stamped on every --source session; show: only that label |
 | `fyr metrics ingest --outcome` | `pass\|fail\|error` | ingest: the --source run's acceptance result, pass\|fail\|error |
 | `fyr metrics ingest --source` | `DIR` | ingest: the sandbox home DIR to read instead of this one |
 
@@ -693,56 +653,30 @@ This subcommand takes only global flags.
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr metrics record-run --json` | — | show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out) |
+| `fyr metrics record-run --json` | — | show, evals, trajectory, record-run: print JSON |
 | `fyr metrics record-run --json-in` | — | record-run: read JSON payload from stdin |
-
-#### `fyr metrics report`
-
-<details>
-<summary>Flags (16)</summary>
-
-| Flag | Argument | Description |
-|---|---|---|
-| `fyr metrics report --all-labels` | — | show, report: include labelled (sandbox) sessions |
-| `fyr metrics report --context-target` | `N` | show, report: the peak context, N tokens, a main session should stay under (default 300000) |
-| `fyr metrics report --daily-digest` | — | report: compute, store and print today's daily health digest |
-| `fyr metrics report --global` | — | report: all projects across the local store |
-| `fyr metrics report --include-sandboxes` | — | show, report: include ephemeral eval, smoke, probe and scratch roots |
-| `fyr metrics report --json` | — | show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out) |
-| `fyr metrics report --label` | `KEY=VALUE` | ingest: KEY=VALUE stamped on every --source session; show, report: only that label |
-| `fyr metrics report --listen` | `ADDR` | report: with --web, bind ADDR instead of 127.0.0.1:0 |
-| `fyr metrics report --md` | — | report: write Markdown instead of HTML (stdout unless --out) |
-| `fyr metrics report --no-ingest` | — | report: skip incremental metrics ingest before rendering |
-| `fyr metrics report --out` | `FILE` | report: the HTML, Markdown or JSON file FILE to write (default ~/.config/fyr/reports/<date-time>-metrics.html) |
-| `fyr metrics report --project` | `DIR` | show, trajectory: only sessions in DIR (required); report: DIR (bare uses checkout) |
-| `fyr metrics report --since` | `YYYY-MM-DD` | show, report, evals: the window's start, YYYY-MM-DD (default 30 days ago) |
-| `fyr metrics report --since-tag` | `TAG` | show, report: window start at git tag TAG |
-| `fyr metrics report --until` | `YYYY-MM-DD` | show, report, evals: the window's end, YYYY-MM-DD, exclusive (default now) |
-| `fyr metrics report --web` | — | report: serve the rendered report in memory on 127.0.0.1:0 in the foreground |
-
-</details>
 
 #### `fyr metrics show`
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr metrics show --all-labels` | — | show, report: include labelled (sandbox) sessions |
-| `fyr metrics show --context-target` | `N` | show, report: the peak context, N tokens, a main session should stay under (default 300000) |
-| `fyr metrics show --include-sandboxes` | — | show, report: include ephemeral eval, smoke, probe and scratch roots |
-| `fyr metrics show --json` | — | show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out) |
-| `fyr metrics show --label` | `KEY=VALUE` | ingest: KEY=VALUE stamped on every --source session; show, report: only that label |
-| `fyr metrics show --project` | `DIR` | show, trajectory: only sessions in DIR (required); report: DIR (bare uses checkout) |
-| `fyr metrics show --since` | `YYYY-MM-DD` | show, report, evals: the window's start, YYYY-MM-DD (default 30 days ago) |
-| `fyr metrics show --since-tag` | `TAG` | show, report: window start at git tag TAG |
-| `fyr metrics show --until` | `YYYY-MM-DD` | show, report, evals: the window's end, YYYY-MM-DD, exclusive (default now) |
+| `fyr metrics show --all-labels` | — | show: include labelled (sandbox) sessions |
+| `fyr metrics show --context-target` | `N` | show: the peak context, N tokens, a main session should stay under (default 300000) |
+| `fyr metrics show --include-sandboxes` | — | show: include ephemeral eval, smoke, probe and scratch roots |
+| `fyr metrics show --json` | — | show, evals, trajectory, record-run: print JSON |
+| `fyr metrics show --label` | `KEY=VALUE` | ingest: KEY=VALUE stamped on every --source session; show: only that label |
+| `fyr metrics show --project` | `DIR` | show, trajectory: only sessions in DIR (required) |
+| `fyr metrics show --since` | `YYYY-MM-DD` | show, evals: the window's start, YYYY-MM-DD (default 30 days ago) |
+| `fyr metrics show --since-tag` | `TAG` | show: window start at git tag TAG |
+| `fyr metrics show --until` | `YYYY-MM-DD` | show, evals: the window's end, YYYY-MM-DD, exclusive (default now) |
 
 #### `fyr metrics trajectory`
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr metrics trajectory --json` | — | show, report, evals, trajectory, record-run: print JSON (report: stdout unless --out) |
+| `fyr metrics trajectory --json` | — | show, evals, trajectory, record-run: print JSON |
 | `fyr metrics trajectory --limit` | `N` | trajectory: print at most N main sessions (default 10) |
-| `fyr metrics trajectory --project` | `DIR` | show, trajectory: only sessions in DIR (required); report: DIR (bare uses checkout) |
+| `fyr metrics trajectory --project` | `DIR` | show, trajectory: only sessions in DIR (required) |
 
 ### `fyr models`
 
@@ -973,19 +907,6 @@ usage: fyr status [--json]
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr status --json` | — | print the status as JSON |
-
-### `fyr sync`
-
-Alias of `fyr install` (deprecated; removed in v10.0.0).
-
-```text
-usage: fyr sync [--dry-run] [--json]
-```
-
-| Flag | Argument | Description |
-|---|---|---|
-| `fyr sync --dry-run` | — | print what would change, change nothing |
-| `fyr sync --json` | — | print the result as JSON |
 
 ### `fyr uninstall`
 

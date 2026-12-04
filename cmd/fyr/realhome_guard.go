@@ -12,7 +12,7 @@ import (
 var guardSelf = os.Executable
 
 // guardFree are the verbs a build that is not the home's installed fyr runs
-// with no --home (ADR-505, Decision 2): install, sync and update place that
+// with no --home (ADR-505, Decision 2): install and update place that
 // binary, so they run from a build that is not it yet; version, list, render
 // and diff open no store under the home. `help` and `--help` end before the
 // guard. Every other verb, its reads and dry runs included, may open a store,
@@ -20,7 +20,7 @@ var guardSelf = os.Executable
 // `status`), so it is guarded: a list of what is free, never of what is
 // guarded, so a new verb is guarded until it is named here.
 var guardFree = map[string]bool{
-	"install": true, "sync": true, "update": true,
+	"install": true, "update": true,
 	"version": true, "list": true, "render": true, "diff": true,
 }
 

@@ -23,8 +23,8 @@ import (
 func TestAllVerbsAndNoProdInit(t *testing.T) {
 	t.Parallel()
 	got := allVerbs()
-	if len(got) != 36 {
-		t.Fatalf("len(allVerbs()) = %d, want 36", len(got))
+	if len(got) != 35 {
+		t.Fatalf("len(allVerbs()) = %d, want 35", len(got))
 	}
 	for _, name := range []string{"check", "check-intent", "checkpoint", "eval", "auto", "verify", "gate", "land", "close", "models", "memory", "state", "watch", "hook", "ast", "vet", "conversations"} {
 		vb, ok := got[name]
@@ -135,9 +135,12 @@ func TestVocabularySubverbListsMatchDispatchers(t *testing.T) {
 		return out.String()
 	}
 	metricsSynopsis := strings.Join(pages["metrics"].synopsis, "\n") + "\n"
-	const metricsUnknown = `fyr metrics: unknown subcommand "frob" (ingest, show, report, evals, trajectory, export, record-run)` + "\n"
+	const metricsUnknown = `fyr metrics: unknown subcommand "frob" (ingest, show, evals, trajectory, export, record-run)` + "\n"
 	if got := call("metrics", "frob"); !strings.HasPrefix(got, metricsUnknown+metricsSynopsis) || !strings.HasSuffix(got, "run 'fyr help metrics' for its flags\n") {
 		t.Errorf("metrics frob: %q, want the reason, the synopsis and the hint", got)
+	}
+	if got := call("metrics", "report"); !strings.Contains(got, `fyr metrics: unknown subcommand "report"`) {
+		t.Errorf("metrics report: %q, want unknown subcommand refusal", got)
 	}
 	if got := call("metrics"); !strings.HasPrefix(got, "usage: fyr metrics") {
 		t.Errorf("bare metrics: %q", got)

@@ -87,12 +87,8 @@ var autoFlags = map[string]map[string]bool{
 	"run":    {"dry-run": true, "force": true, "json": true},
 	"log":    {"lines": true, "limit": true, "all": true, "json": true},
 	"sim": {
-		"signal": true, "path": true, "status": true, "limit": true, "json": true, "json-in": true,
-		"problem": true, "root-cause": true, "mechanism": true, "what": true, "files": true,
-		"proposal": true, "commit": true, "parent": true, "harness": true, "proposer-model": true,
-		"policy-model": true, "source": true, "verdict": true, "field-status": true,
-		"predicted-rows": true, "predicted-signals": true, "fixed-rows": true,
-		"missed-rows": true, "regressed-rows": true, "provenance": true,
+		"signal": true, "path": true, "status": true, "limit": true,
+		"provenance": true, "json-in": true, "json": true,
 	},
 }
 

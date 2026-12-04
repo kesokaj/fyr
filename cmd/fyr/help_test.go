@@ -54,8 +54,7 @@ func TestHelpLinesFit(t *testing.T) {
 	}
 }
 
-// (b) The short page names every verb but sync, and nothing else; every verb
-// has a page, sync install's.
+// (b) The short page names every verb, and nothing else; every verb has a page.
 func TestHelpShortPageListsEveryVerb(t *testing.T) {
 	t.Parallel()
 	var listed []string
@@ -63,12 +62,7 @@ func TestHelpShortPageListsEveryVerb(t *testing.T) {
 		listed = append(listed, m[1])
 	}
 	sort.Strings(listed)
-	var want []string
-	for _, v := range verbKeys() {
-		if v != "sync" {
-			want = append(want, v)
-		}
-	}
+	want := verbKeys()
 	if strings.Join(listed, " ") != strings.Join(want, " ") {
 		t.Errorf("the short page lists %v, the command table has %v", listed, want)
 	}
@@ -77,8 +71,8 @@ func TestHelpShortPageListsEveryVerb(t *testing.T) {
 			t.Errorf("%s has no page", v)
 		}
 	}
-	if p, _ := pageOf("sync"); p.synopsis[0] != pages["install"].synopsis[0] {
-		t.Error("sync's page is not install's")
+	if _, ok := pageOf("sync"); ok {
+		t.Error("retired sync still has a help page")
 	}
 	// The metrics line names every subcommand runMetrics serves (P7's
 	// review: evals was missing from it and from main.go's doc comment).
@@ -178,17 +172,18 @@ func TestHelpArguments(t *testing.T) {
 	}
 }
 
-// (f) sync is install's alias: not on the short page, named on install's.
-func TestHelpSyncIsInstalls(t *testing.T) {
+// (f) sync is retired (ADR-537 D4): not on the short page, not on install's,
+// and `fyr help sync` exits 2 as an unknown command.
+func TestHelpSyncRetired(t *testing.T) {
 	t.Parallel()
 	if strings.Contains(shortPage, "\n  sync ") {
-		t.Error("the short page lists sync")
+		t.Error("the short page lists retired sync")
 	}
-	if !strings.Contains(verbHelp("install"), "sync is an alias of install") {
-		t.Error("install's page does not name sync")
+	if strings.Contains(verbHelp("install"), "sync is an alias") {
+		t.Error("install's page still mentions retired sync alias")
 	}
-	if verbHelp("sync") != verbHelp("install") {
-		t.Error("sync's page is not install's")
+	if got, code := helpRun(t, "help", "sync"); code != 2 || !strings.Contains(got, `unknown command "sync"`) {
+		t.Errorf("fyr help sync: exit %d\n%s", code, got)
 	}
 }
 
@@ -234,8 +229,8 @@ func TestUsageErrSites(t *testing.T) {
 		"eval without a row":     {[]string{"eval"}, "eval", ""},
 		"memory frob":            {[]string{"memory", "frob"}, "memory", ""},
 		"bare metrics":           {[]string{"metrics"}, "metrics", ""},
-		"metrics frob":           {[]string{"metrics", "frob"}, "metrics", `fyr metrics: unknown subcommand "frob" (ingest, show, report, evals, trajectory, export, record-run)`},
-		"sync with a stray word": {[]string{"sync", "x", "--repo", "../.."}, "sync", `sync takes no arguments: ["x"]`},
+		"metrics frob":           {[]string{"metrics", "frob"}, "metrics", `fyr metrics: unknown subcommand "frob" (ingest, show, evals, trajectory, export, record-run)`},
+		"metrics report retired": {[]string{"metrics", "report"}, "metrics", `fyr metrics: unknown subcommand "report" (ingest, show, evals, trajectory, export, record-run)`},
 		"dream scope conflict":   {[]string{"dream", "--all", "--project", "x"}, "dream", "fyr dream: --all or --project <dir>, not both"},
 		"dream all and project":  {[]string{"dream", "--all", "--project", "x"}, "dream", "fyr dream: --all or --project <dir>, not both"},
 		"bare dream":             {[]string{"dream"}, "dream", ""},
@@ -264,11 +259,12 @@ func TestUsageErrSites(t *testing.T) {
 	}
 }
 
-// An unknown verb (including retired verbs such as relay, ADR-537 D2) names
-// itself and points at fyr help; it never prints the short page.
+// An unknown verb (including retired verbs such as relay, ADR-537 D2, and
+// sync, ADR-537 D4) names itself and points at fyr help; it never prints the
+// short page.
 func TestUsageErrUnknownVerb(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"nosuch", "relay"} {
+	for _, verb := range []string{"nosuch", "relay", "sync"} {
 		got, code := helpRun(t, verb)
 		want := "fyr: unknown command \"" + verb + "\"\nrun 'fyr help' for the commands\n"
 		if code != 2 || got != want {
@@ -447,46 +443,47 @@ func TestHelpExitStatusesSayWhat(t *testing.T) {
 	}
 }
 
-// TestD4DeprecationNoticesInHelp pins ADR-537 D4 v10.0.0 deprecation notices
-// across install (sync alias), metrics (report subverb), and auto sim record
-// (24 CLI flags vs canonical --json-in), and verifies retired D1 search shims
-// no longer appear on `fyr help search`.
-func TestD4DeprecationNoticesInHelp(t *testing.T) {
+// TestD4ShimsRetiredInHelp pins ADR-537 D4 and D1 retirement in help pages:
+// retired v9.x shims (sync alias, metrics report, 24 auto sim record flags,
+// and search AST/vet/hook flags) no longer appear in help output.
+func TestD4ShimsRetiredInHelp(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name string
-		text string
-		want []string
+		name   string
+		text   string
+		forbid []string
 	}{
 		{
-			name: "install sync alias",
-			text: verbHelp("install"),
-			want: []string{"sync is an alias of install", "deprecated", "v10.0.0"},
+			name:   "install help",
+			text:   verbHelp("install"),
+			forbid: []string{"sync is an alias", "runs only install, sync"},
 		},
 		{
-			name: "metrics report subverb",
-			text: verbHelp("metrics"),
-			want: []string{"report is deprecated", "fyr report", "v10.0.0"},
+			name:   "metrics help",
+			text:   verbHelp("metrics"),
+			forbid: []string{"fyr metrics report", "report is deprecated", "--daily-digest", "--no-ingest", "--web", "--md", "--out FILE", "--global", "--listen"},
 		},
 		{
-			name: "auto sim record flags",
-			text: autoSIMHelp(),
-			want: []string{"--json-in is canonical", "24 individual CLI flags", "deprecated", "v10.0.0"},
+			name:   "auto sim help",
+			text:   autoSIMHelp(),
+			forbid: []string{"--root-cause", "--what", "--mechanism", "24 individual CLI flags", "deprecated"},
+		},
+		{
+			name:   "search help",
+			text:   verbHelp("search"),
+			forbid: []string{"Deprecated v9.x shims", "--slice", "--hook", "--vet"},
 		},
 	}
 	for _, tc := range cases {
 		flat := strings.Join(strings.Fields(tc.text), " ")
-		for _, sub := range tc.want {
-			if !strings.Contains(flat, sub) {
-				t.Errorf("%s help missing %q:\n%s", tc.name, sub, tc.text)
+		for _, sub := range tc.forbid {
+			if strings.Contains(flat, sub) {
+				t.Errorf("%s still contains retired shim text %q:\n%s", tc.name, sub, tc.text)
 			}
 		}
 	}
-	searchHelp := verbHelp("search")
-	for _, retired := range []string{"Deprecated v9.x shims", "--slice", "--hook", "--vet"} {
-		if strings.Contains(searchHelp, retired) {
-			t.Errorf("search help still contains retired shim text %q:\n%s", retired, searchHelp)
-		}
+	if !strings.Contains(autoSIMHelp(), "fyr auto sim record --json-in [--json]") {
+		t.Errorf("autoSIMHelp missing canonical record synopsis:\n%s", autoSIMHelp())
 	}
 	for i, line := range strings.Split(autoSIMHelp(), "\n") {
 		if n := utf8.RuneCountInString(line); n > 79 {

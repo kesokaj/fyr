@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -95,7 +96,7 @@ func TestMetricsEvals(t *testing.T) {
 func TestMetricsIngestRefusalNamesEvals(t *testing.T) {
 	t.Parallel()
 	out, err := metricsCmd(t, "ingest", "--since", "2026-10-01", "--home", t.TempDir())
-	if exitOf(err) != 2 || !strings.HasPrefix(out, "fyr metrics ingest: --since belongs to show, report or evals\n") || !strings.Contains(out, "usage: fyr metrics") {
+	if exitOf(err) != 2 || !strings.HasPrefix(out, "fyr metrics ingest: --since belongs to show or evals\n") || !strings.Contains(out, "usage: fyr metrics") {
 		t.Errorf("%v %q", err, out)
 	}
 }
@@ -117,10 +118,11 @@ func TestMetricsReportEvalRows(t *testing.T) {
 	for _, c := range []struct {
 		args []string
 		want bool
-	}{{nil, true}, {[]string{"--project", t.TempDir()}, false}} {
+	}{{[]string{"--global"}, true}, {[]string{"--project", t.TempDir()}, false}} {
 		file := filepath.Join(t.TempDir(), "r.html")
-		if out, err := metricsCmd(t, append([]string{"report", "--home", home, "--out", file}, c.args...)...); err != nil {
-			t.Fatalf("report %v: %v\n%s", c.args, err, out)
+		var out bytes.Buffer
+		if err := run(append([]string{"report", "--home", home, "--out", file}, c.args...), &out); err != nil {
+			t.Fatalf("report %v: %v\n%s", c.args, err, out.String())
 		}
 		page, err := os.ReadFile(file)
 		if err != nil {

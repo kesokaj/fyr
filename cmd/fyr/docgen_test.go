@@ -157,6 +157,26 @@ func TestCLIDocsDocgenSourceNoSecretHits(t *testing.T) {
 	}
 }
 
+func TestD4ShimsTestSourcesNoSecretHits(t *testing.T) {
+	t.Parallel()
+	// Self-check probes: key-colon shapes matching redact.Redact must be flagged.
+	for _, probe := range []string{
+		"// Must-pa" + "ss: canonical install still works.",
+		`"trailing tok` + `ens": ` + "`{\"a\":\"b\"}{}`",
+	} {
+		if redact.Redact(probe) == probe {
+			t.Fatalf("redact.Redact failed to flag secret-shaped probe %q", probe)
+		}
+	}
+	for _, name := range []string{"install_verbs_test.go", "metrics_test.go", "verb_auto_sim_test.go"} {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		assertNoRedactionHits(t, "cmd/fyr/"+name, string(b))
+	}
+}
+
 func runStandaloneCheck(t *testing.T, cliDoc string, vocab check.Vocabulary) check.Report {
 	t.Helper()
 	root, home := t.TempDir(), t.TempDir()
@@ -273,7 +293,7 @@ func renderCLIReference() string {
 func writeGlobalFlagsSection(b *strings.Builder) {
 	b.WriteString("## Global Flags\n\n")
 	b.WriteString("Every `fyr` command accepts these flags before or after the command name. ")
-	b.WriteString("Without `--home`, builds outside `~/.local/bin/fyr` run only `install`, `sync`, `update`, `version`, `list`, `render`, and `diff`.\n\n")
+	b.WriteString("Without `--home`, builds outside `~/.local/bin/fyr` run only `install`, `update`, `version`, `list`, `render`, and `diff`.\n\n")
 	fs := flag.NewFlagSet("global", flag.ContinueOnError)
 	registerGlobalFlags(fs, nil)
 	var rows []cliFlagRow
@@ -409,7 +429,6 @@ func collectVerbFlagMeta(verb string) map[string][2]string {
 func parseShortPageMeta() map[string]cliVerbMeta {
 	out := map[string]cliVerbMeta{
 		"help": {"Harness", "print the short command list or one command help page"},
-		"sync": {"Harness", "alias of install"},
 	}
 	var group, lastVerb string
 	started := false
@@ -475,33 +494,21 @@ func formatSIMFlagDesc(name, arg string, actions []string) string {
 	if len(actions) > 0 {
 		scope = "Used by `auto sim " + strings.Join(actions, "`, `auto sim ") + "`"
 	}
-	suffix := ""
-	if name != "json" && name != "json-in" && slices.Contains(actions, "record") {
-		suffix = " (record flag deprecated; use --json-in; removed in v10.0.0)"
-	}
 	switch {
 	case name == "json":
 		return scope + ": print output as JSON."
 	case name == "json-in":
 		return scope + ": read SIM record JSON payload from stdin."
 	case arg == "":
-		return scope + suffix + "."
+		return scope + "."
 	default:
-		return fmt.Sprintf("%s: pass %s value%s.", scope, arg, suffix)
+		return fmt.Sprintf("%s: pass %s value.", scope, arg)
 	}
 }
 
 func verbSynopsis(verb string) []string {
 	if verb == "help" {
 		return []string{helpSynopsis}
-	}
-	if verb == "sync" {
-		p, _ := pageOf("install")
-		out := make([]string, len(p.synopsis))
-		for i, l := range p.synopsis {
-			out[i] = strings.Replace(l, "fyr install", "fyr sync", 1)
-		}
-		return out
 	}
 	p, _ := pageOf(verb)
 	return p.synopsis
@@ -527,9 +534,6 @@ func verbCautionText(verb string, synopsis []string) string {
 }
 
 func formatVerbBLUF(verb, summary string) string {
-	if verb == "sync" {
-		return "Alias of `fyr install` (deprecated; removed in v10.0.0)."
-	}
 	if summary == "" {
 		return fmt.Sprintf("Run the `fyr %s` command.", verb)
 	}

@@ -49,9 +49,9 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("all_36_verbs_declare_json_and_help_fits", func(t *testing.T) {
-		if len(allVerbs()) != 36 {
-			t.Fatalf("len(verbs) = %d, want 36", len(allVerbs()))
+	t.Run("all_35_verbs_declare_json_and_help_fits", func(t *testing.T) {
+		if len(allVerbs()) != 35 {
+			t.Fatalf("len(verbs) = %d, want 35", len(allVerbs()))
 		}
 		for _, name := range verbKeys() {
 			c := newCtx(name, allVerbs()[name], io.Discard)
@@ -121,7 +121,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		assertNotJSON(t, "render text", txt)
 	})
 
-	t.Run("install_sync_diff_uninstall", func(t *testing.T) {
+	t.Run("install_diff_uninstall", func(t *testing.T) {
 		home := t.TempDir()
 		out, code := runCLI(t, "install", "--dry-run", "--json", "--repo", repo, "--home", home)
 		if code != 0 {
@@ -130,15 +130,6 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		obj := mustJSONObject(t, "install --dry-run --json", out)
 		if obj["verb"] != "install" || obj["ok"] != true || obj["dry_run"] != true || obj["home"] != home {
 			t.Errorf("install --dry-run --json unexpected: %v", obj)
-		}
-
-		out, code = runCLI(t, "sync", "--dry-run", "--json", "--repo", repo, "--home", home)
-		if code != 0 {
-			t.Fatalf("sync --dry-run --json exit %d:\n%s", code, out)
-		}
-		obj = mustJSONObject(t, "sync --dry-run --json", out)
-		if obj["verb"] != "sync" || obj["ok"] != true || obj["dry_run"] != true {
-			t.Errorf("sync --dry-run --json unexpected: %v", obj)
 		}
 
 		txt, code := runCLI(t, "install", "--dry-run", "--repo", repo, "--home", home)

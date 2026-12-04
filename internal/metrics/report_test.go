@@ -50,7 +50,7 @@ func TestReportSelfContainedAndConsistent(t *testing.T) {
 		}
 	}
 	if strings.Contains(html, "fyr metrics report") {
-		t.Error("report cites deprecated fyr metrics report")
+		t.Error("report cites retired fyr metrics report")
 	}
 	// The summary table's tool-call row is show's B.tool_calls.
 	row := regexp.MustCompile(`<td>tool calls</td><td>(\d+)</td><td>(\d+)</td>`).FindStringSubmatch(html)

@@ -72,7 +72,7 @@ func registerJSONFlag(c *runtimeCtx) {
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
 }
 
-// dryRunJSONOpts holds --dry-run and --json for install, sync and uninstall.
+// dryRunJSONOpts holds --dry-run and --json for install and uninstall.
 type dryRunJSONOpts struct {
 	dryRun, jsonOut bool
 }
@@ -241,7 +241,6 @@ func buildVerbs() map[string]verb {
 		"state":         stateVerb(),
 		"watch":         watchVerb(),
 		"install":       {flags: registerDryRunJSONFlags, writesState: dryRunJSONWritesState, source: true, run: runInstall},
-		"sync":          {flags: registerDryRunJSONFlags, writesState: dryRunJSONWritesState, source: true, run: runInstall},
 		"status":        {flags: registerStatusFlags, source: true, run: runStatusVerb},
 		"diff":          {flags: registerJSONFlag, source: true, run: runDiff},
 		"update":        updateVerb(),

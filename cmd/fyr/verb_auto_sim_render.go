@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"strings"
@@ -45,49 +44,12 @@ type simRecordJSONDoc struct {
 	Provenance       string   `json:"provenance"`
 }
 
-func visitedFlags(fs *flag.FlagSet) map[string]bool {
-	set := map[string]bool{}
-	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
-	return set
-}
-
 func validSIMListStatus(s string) bool {
 	switch s {
 	case "active", "resolved", "merged", "obsolete", "all":
 		return true
 	}
 	return false
-}
-
-func splitSIMCSV(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if s := strings.TrimSpace(part); s != "" {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-func applySIMRecordCSVs(in *brain.SIMRecordInput, set map[string]bool, files, predRows, predSigs, fixed, missed, reg string) {
-	if set["files"] {
-		in.Files = splitSIMCSV(files)
-	}
-	if set["predicted-rows"] {
-		in.PredictedRows = splitSIMCSV(predRows)
-	}
-	if set["predicted-signals"] {
-		in.PredictedSignals = splitSIMCSV(predSigs)
-	}
-	if set["fixed-rows"] {
-		in.FixedRows = splitSIMCSV(fixed)
-	}
-	if set["missed-rows"] {
-		in.MissedRows = splitSIMCSV(missed)
-	}
-	if set["regressed-rows"] {
-		in.RegressedRows = splitSIMCSV(reg)
-	}
 }
 
 func decodeAutoSIMRecordJSON(r io.Reader) (simRecordJSONDoc, error) {
@@ -118,60 +80,41 @@ func decodeAutoSIMRecordJSON(r io.Reader) (simRecordJSONDoc, error) {
 	return doc, nil
 }
 
-func applySIMRecordJSON(in *brain.SIMRecordInput, doc simRecordJSONDoc, set map[string]bool) {
-	pickStr := func(dst *string, key, val string) {
-		if !set[key] && val != "" {
-			*dst = val
-		}
+func buildSIMRecordInput(doc simRecordJSONDoc) brain.SIMRecordInput {
+	in := brain.SIMRecordInput{
+		ProblemID:        doc.ProblemID,
+		RootCause:        doc.RootCause,
+		MechanismClass:   doc.MechanismClass,
+		ProblemStatus:    doc.Status,
+		SignalID:         doc.SignalID,
+		SourceKind:       doc.SourceKind,
+		ProposalID:       doc.ProposalID,
+		CommitSHA:        doc.CommitSHA,
+		ParentSHA:        doc.ParentSHA,
+		HarnessVersion:   doc.HarnessVersion,
+		ProposerModel:    doc.ProposerModel,
+		PolicyModel:      doc.PolicyModel,
+		ProjectScope:     doc.ProjectScope,
+		Files:            doc.Files,
+		What:             doc.What,
+		PredictedRows:    doc.PredictedRows,
+		PredictedSignals: doc.PredictedSignals,
+		EvalVerdict:      doc.EvalVerdict,
+		FixedRows:        doc.FixedRows,
+		MissedRows:       doc.MissedRows,
+		RegressedRows:    doc.RegressedRows,
+		EvalPassed:       doc.EvalOK,
+		EvalTotal:        doc.EvalTotal,
+		FieldStatus:      doc.FieldStatus,
+		FieldMetric:      doc.FieldMetric,
+		FieldBaseline:    doc.FieldBaseline,
+		Provenance:       doc.Provenance,
 	}
-	pickSlice := func(dst *[]string, key string, val []string) {
-		if !set[key] && len(val) > 0 {
-			*dst = val
-		}
-	}
-	pickStr(&in.ProblemID, "problem", doc.ProblemID)
-	pickStr(&in.RootCause, "root-cause", doc.RootCause)
-	pickStr(&in.MechanismClass, "mechanism", doc.MechanismClass)
-	pickStr(&in.ProblemStatus, "status", doc.Status)
-	pickStr(&in.SignalID, "signal", doc.SignalID)
-	pickStr(&in.SourceKind, "source", doc.SourceKind)
-	pickStr(&in.ProposalID, "proposal", doc.ProposalID)
-	pickStr(&in.CommitSHA, "commit", doc.CommitSHA)
-	pickStr(&in.ParentSHA, "parent", doc.ParentSHA)
-	pickStr(&in.HarnessVersion, "harness", doc.HarnessVersion)
-	pickStr(&in.ProposerModel, "proposer-model", doc.ProposerModel)
-	pickStr(&in.PolicyModel, "policy-model", doc.PolicyModel)
-	pickStr(&in.What, "what", doc.What)
-	pickStr(&in.EvalVerdict, "verdict", doc.EvalVerdict)
-	pickStr(&in.FieldStatus, "field-status", doc.FieldStatus)
-	pickStr(&in.Provenance, "provenance", doc.Provenance)
-	pickSlice(&in.Files, "files", doc.Files)
-	pickSlice(&in.PredictedRows, "predicted-rows", doc.PredictedRows)
-	pickSlice(&in.PredictedSignals, "predicted-signals", doc.PredictedSignals)
-	pickSlice(&in.FixedRows, "fixed-rows", doc.FixedRows)
-	pickSlice(&in.MissedRows, "missed-rows", doc.MissedRows)
-	pickSlice(&in.RegressedRows, "regressed-rows", doc.RegressedRows)
-	in.ProjectScope = doc.ProjectScope
-	evalOKDst := &in.EvalPassed
-	*evalOKDst = doc.EvalOK
-	in.EvalTotal = doc.EvalTotal
-	in.FieldMetric = doc.FieldMetric
-	in.FieldBaseline = doc.FieldBaseline
+	applySIMRecordDefaults(&in)
+	return in
 }
 
-func applySIMRecordDefaults(in *brain.SIMRecordInput, set map[string]bool) error {
-	for _, chk := range []struct{ key, val string }{
-		{"mechanism", in.MechanismClass},
-		{"status", in.ProblemStatus},
-		{"source", in.SourceKind},
-		{"verdict", in.EvalVerdict},
-		{"field-status", in.FieldStatus},
-		{"provenance", in.Provenance},
-	} {
-		if set[chk.key] && strings.TrimSpace(chk.val) == "" {
-			return fmt.Errorf("--%s must not be empty", chk.key)
-		}
-	}
+func applySIMRecordDefaults(in *brain.SIMRecordInput) {
 	if strings.TrimSpace(in.SourceKind) == "" {
 		in.SourceKind = "operator_commit"
 	}
@@ -187,7 +130,6 @@ func applySIMRecordDefaults(in *brain.SIMRecordInput, set map[string]bool) error
 	if strings.TrimSpace(in.MechanismClass) == "" && strings.TrimSpace(in.ProblemID) == "" {
 		in.MechanismClass = "prompt_guidance"
 	}
-	return nil
 }
 
 func autoSIMErr(c *runtimeCtx, err error) error {
@@ -210,7 +152,7 @@ func autoSIMUsageErr(out io.Writer, reason string) error {
 	}
 	fmt.Fprintln(out, "usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S] [--limit N] [--json]")
 	fmt.Fprintln(out, "       fyr auto sim show <SIM-ID> [--json]")
-	fmt.Fprintln(out, "       fyr auto sim record --what TEXT (--problem ID | --root-cause TEXT) [flags]")
+	fmt.Fprintln(out, "       fyr auto sim record --json-in [--json]")
 	fmt.Fprintln(out, "       fyr auto sim merge <OLD-ID> <TARGET-ID> [--provenance P] [--json]")
 	fmt.Fprintln(out, "run 'fyr auto sim -h' for flags")
 	return exitCode(2)
@@ -220,22 +162,12 @@ func autoSIMHelp() string {
 	return `usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
                          [--limit N] [--json]
        fyr auto sim show <SIM-ID> [--json]
-       fyr auto sim record --what TEXT (--problem ID | --root-cause TEXT)
-                           [--mechanism M] [--status S] [--signal SIG]
-                           [--files CSV] [--proposal ID] [--commit SHA]
-                           [--parent SHA] [--harness VER]
-                           [--proposer-model ID] [--policy-model ID]
-                           [--source K] [--verdict V] [--field-status S]
-                           [--predicted-rows CSV] [--predicted-signals CSV]
-                           [--fixed-rows CSV] [--missed-rows CSV]
-                           [--regressed-rows CSV] [--provenance P]
-                           [--json-in] [--json]
+       fyr auto sim record --json-in [--json]
        fyr auto sim merge <OLD-ID> <TARGET-ID> [--provenance P] [--json]
 
 Manage the global Self-Improvement Memory (SIM) ledger in
 ~/.config/fyr/brain.db. list and show are read-only; record and merge mutate
-brain.db. For auto sim record, --json-in is canonical; the 24 individual CLI
-flags are deprecated (removed in v10.0.0).
+brain.db. record reads a JSON payload from stdin via --json-in.
 
 ` + helpLast + "\n"
 }

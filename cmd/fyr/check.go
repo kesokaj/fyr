@@ -139,12 +139,6 @@ var metricsFlags = map[string]map[string]bool{
 		"label": true, "all-labels": true, "context-target": true,
 		"include-sandboxes": true, "json": true,
 	},
-	"report": {
-		"since": true, "since-tag": true, "until": true, "project": true,
-		"global": true, "md": true, "json": true, "daily-digest": true,
-		"web": true, "listen": true, "include-sandboxes": true, "label": true,
-		"all-labels": true, "context-target": true, "out": true, "no-ingest": true,
-	},
 	"evals":      {"since": true, "until": true, "harness": true, "json": true},
 	"trajectory": {"project": true, "limit": true, "json": true},
 	"export":     {},

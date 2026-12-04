@@ -99,8 +99,9 @@ func TestMetricsReportRefusesExistingFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("mine\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	out, err := metricsCmd(t, "report", "--out", file, "--home", home)
-	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite "+file) || strings.Contains(out, "report written") {
-		t.Errorf("%v %q", err, out)
+	var out bytes.Buffer
+	err := run([]string{"report", "--global", "--out", file, "--home", home}, &out)
+	if err == nil || !strings.Contains(err.Error(), "refusing to overwrite "+file) || strings.Contains(out.String(), "report written") {
+		t.Errorf("%v %q", err, out.String())
 	}
 }

@@ -154,7 +154,7 @@ func TestMetricsVerb(t *testing.T) {
 
 	rep := filepath.Join(t.TempDir(), "r.html")
 	out.Reset()
-	if err := run([]string{"metrics", "report", "--since", "2026-10-01", "--context-target", "3", "--out", rep, "--home", home}, &out); err != nil {
+	if err := run([]string{"report", "--global", "--since", "2026-10-01", "--context-target", "3", "--out", rep, "--home", home}, &out); err != nil {
 		t.Fatalf("report: %v\n%s", err, out.String())
 	}
 	if b, err := os.ReadFile(rep); err != nil || !bytes.Contains(b, []byte("Tool calls per day")) || !bytes.Contains(b, []byte("sessions over context target (3)</td><td>1 of 1")) {
@@ -197,11 +197,7 @@ func TestMetricsUsageErrorsExit2(t *testing.T) {
 		{"report", "--label", "bare"},
 		{"metrics", "show", "--outcome", "pass"},
 		{"metrics", "show", "--out", filepath.Join(home, "x.html")},
-		{"metrics", "report", "--md", "--json"},
-		{"metrics", "report", "--listen", "127.0.0.1:0"},
-		{"metrics", "report", "--web", "--md"},
-		{"metrics", "report", "--web", "--json"},
-		{"metrics", "report", "--web", "--out", filepath.Join(home, "x.html")},
+		{"metrics", "report"},
 		{"metrics", "show", "--web"},
 		{"metrics", "show", "--listen", "127.0.0.1:0"},
 		{"report", "--md", "--json"},
@@ -209,7 +205,8 @@ func TestMetricsUsageErrorsExit2(t *testing.T) {
 		{"report", "--web", "--md"},
 		{"report", "--web", "--json"},
 		{"report", "--web", "--out", filepath.Join(home, "x.html")},
-		{"metrics", "report", "extra"},
+		{"report", "--context-target", "-1", "--out", filepath.Join(home, "x.html")},
+		{"report", "--harness", "abc1234", "--out", filepath.Join(home, "x.html")},
 		{"metrics", "ingest", "--json"},
 		{"metrics", "ingest", "--since", "2026-10-01"},
 		{"metrics", "ingest", "--project", "."},
@@ -218,7 +215,6 @@ func TestMetricsUsageErrorsExit2(t *testing.T) {
 		{"metrics", "export", "--json", filepath.Join(home, "x.jsonl")},
 		{"metrics", "export", "--label", "a=b", filepath.Join(home, "x.jsonl")},
 		{"metrics", "show", "--context-target", "0"},
-		{"metrics", "report", "--context-target", "-1", "--out", filepath.Join(home, "x.html")},
 		{"metrics", "ingest", "--context-target", "1"},
 		{"metrics", "export", "--context-target", "1", filepath.Join(home, "x.jsonl")},
 		{"metrics", "evals", "extra"},
@@ -230,7 +226,6 @@ func TestMetricsUsageErrorsExit2(t *testing.T) {
 		{"metrics", "evals", "--since", "yesterday"},
 		{"metrics", "evals", "--since", "2026-10-05", "--until", "2026-10-01"},
 		{"metrics", "show", "--harness", "abc1234"},
-		{"metrics", "report", "--harness", "abc1234", "--out", filepath.Join(home, "x.html")},
 		{"metrics", "ingest", "--harness", "abc1234"},
 		{"metrics", "export", "--harness", "abc1234", filepath.Join(home, "x.jsonl")},
 		{"metrics", "show", "--limit", "5"},
@@ -258,12 +253,11 @@ func TestMetricsUsageErrorsExit2(t *testing.T) {
 	}
 	// Each verb's own usage line names every flag it takes (security review
 	// 6118921..c478d86: report's omitted --until).
-	for verb, flag := range map[string]string{"report": "--until", "report ": "--context-target"} {
-		verb = strings.TrimSpace(verb)
+	for _, flag := range []string{"--until", "--context-target"} {
 		var out bytes.Buffer
-		run([]string{"metrics", verb, "extra", "--home", home}, &out)
+		run([]string{"report", "extra", "--home", home}, &out)
 		if !strings.Contains(out.String(), flag) {
-			t.Errorf("metrics %s usage lacks %s: %q", verb, flag, out.String())
+			t.Errorf("report usage lacks %s: %q", flag, out.String())
 		}
 	}
 }
@@ -275,7 +269,6 @@ func TestMetricsWithoutStore(t *testing.T) {
 	home := t.TempDir()
 	for _, args := range [][]string{
 		{"metrics", "show"},
-		{"metrics", "report", "--no-ingest", "--out", filepath.Join(t.TempDir(), "r.html")},
 		{"metrics", "export", filepath.Join(t.TempDir(), "e.jsonl")},
 		{"metrics", "evals"},
 		{"metrics", "trajectory"},
@@ -342,8 +335,6 @@ func TestReportVerbCLI(t *testing.T) {
 		{"report", "--project", repo, "--global"},
 		{"report", "--project", "--global"},
 		{"report", "--project", "--dir", nonGit},
-		{"metrics", "report", "--project", "--global"},
-		{"metrics", "report", "--project", "--dir", nonGit},
 		{"metrics", "show", "--global"},
 		{"metrics", "show", "--md"},
 	} {
@@ -587,20 +578,21 @@ func mustParseDayT(t *testing.T, day string) time.Time {
 func TestMetricsSubcommandEmptyAndZeroFlagsRefusedViaUsageErr(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	for _, args := range [][]string{
-		{"metrics", "show", "--limit", "0"},
-		{"metrics", "show", "--source", ""},
-		{"metrics", "show", "--harness", ""},
-		{"metrics", "show", "--out", ""},
-		{"metrics", "report", "--limit", "0"},
-		{"metrics", "report", "--harness", ""},
-		{"metrics", "report", "--out", ""},
-		{"metrics", "report", "--web", "--listen", ""},
+	for _, tc := range []struct {
+		args      []string
+		wantUsage string
+	}{
+		{[]string{"metrics", "show", "--limit", "0"}, "usage: fyr metrics"},
+		{[]string{"metrics", "show", "--source", ""}, "usage: fyr metrics"},
+		{[]string{"metrics", "show", "--harness", ""}, "usage: fyr metrics"},
+		{[]string{"metrics", "show", "--out", ""}, "usage: fyr metrics"},
+		{[]string{"report", "--out", ""}, "usage: fyr report"},
+		{[]string{"report", "--web", "--listen", ""}, "usage: fyr report"},
 	} {
 		var out bytes.Buffer
-		err := run(append(args, "--home", home), &out)
-		if exitOf(err) != 2 || !strings.Contains(out.String(), "usage: fyr metrics") {
-			t.Errorf("%v: exit=%d out=%q, want exit 2 with usage: fyr metrics", args, exitOf(err), out.String())
+		err := run(append(tc.args, "--home", home), &out)
+		if exitOf(err) != 2 || !strings.Contains(out.String(), tc.wantUsage) {
+			t.Errorf("%v: exit=%d out=%q, want exit 2 with %s", tc.args, exitOf(err), out.String(), tc.wantUsage)
 		}
 	}
 }
@@ -639,13 +631,13 @@ func assertReportJSONAndSandboxes(t *testing.T, home string) {
 	}
 	jsonFile := filepath.Join(t.TempDir(), "out.json")
 	out.Reset()
-	if err := run([]string{"metrics", "report", "--global", "--json", "--since", "2026-10-01", "--out", jsonFile, "--home", home}, &out); err != nil {
-		t.Fatalf("metrics report --json --out: %v", err)
+	if err := run([]string{"report", "--global", "--json", "--since", "2026-10-01", "--out", jsonFile, "--home", home}, &out); err != nil {
+		t.Fatalf("report --json --out: %v", err)
 	}
 	if fi, err := os.Stat(jsonFile); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("json out mode: err=%v fi=%v", err, fi)
 	}
-	if err := run([]string{"metrics", "report", "--global", "--json", "--since", "2026-10-01", "--out", jsonFile, "--home", home}, &out); err == nil {
+	if err := run([]string{"report", "--global", "--json", "--since", "2026-10-01", "--out", jsonFile, "--home", home}, &out); err == nil {
 		t.Fatal("--json --out overwrote existing file")
 	}
 	out.Reset()
@@ -813,10 +805,10 @@ func TestDailyDigestCLIAndFlagRejections(t *testing.T) {
 		t.Fatalf("missing latest-daily-digest.json at %s: %v", digestFile, err)
 	}
 
-	// JSON output via `fyr metrics report --daily-digest --json --global`.
+	// JSON output via `fyr report --daily-digest --json --global`.
 	out.Reset()
-	if err := run([]string{"metrics", "report", "--daily-digest", "--json", "--global", "--home", home}, &out); err != nil {
-		t.Fatalf("metrics report --daily-digest --json: %v\n%s", err, out.String())
+	if err := run([]string{"report", "--daily-digest", "--json", "--global", "--home", home}, &out); err != nil {
+		t.Fatalf("report --daily-digest --json: %v\n%s", err, out.String())
 	}
 	var dd metrics.DailyDigest
 	if err := json.Unmarshal(out.Bytes(), &dd); err != nil || dd.Day == "" || dd.Verdict == "" {
@@ -846,9 +838,6 @@ func TestDailyDigestCLIAndFlagRejections(t *testing.T) {
 		{"report", "--daily-digest", "--web"},
 		{"report", "--daily-digest", "--out", filepath.Join(home, "x.txt")},
 		{"report", "--daily-digest", "--listen", "127.0.0.1:0"},
-		{"metrics", "report", "--daily-digest", "--md"},
-		{"metrics", "report", "--daily-digest", "--web"},
-		{"metrics", "report", "--daily-digest", "--out", filepath.Join(home, "x.txt")},
 		{"metrics", "show", "--daily-digest"},
 		{"metrics", "ingest", "--daily-digest"},
 		{"metrics", "evals", "--daily-digest"},
@@ -1044,7 +1033,7 @@ func TestMetricsRecordRunCLI(t *testing.T) {
 		{"negative units", `{"id":"r2","kind":"swarm","status":"ok","units":-1}`, []string{"metrics", "record-run", "--json-in"}},
 		{"json-in on show", "", []string{"metrics", "show", "--json-in"}},
 		{"json-in on ingest", "", []string{"metrics", "ingest", "--json-in"}},
-		{"json-in on report", "", []string{"metrics", "report", "--json-in"}},
+		{"json-in on report", "", []string{"report", "--json-in"}},
 		{"json-in on export", "", []string{"metrics", "export", "--json-in", filepath.Join(home, "x.jsonl")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1053,5 +1042,41 @@ func TestMetricsRecordRunCLI(t *testing.T) {
 				t.Errorf("%s: exit=%d, want 2 (out=%q)", tc.name, code, out)
 			}
 		})
+	}
+}
+
+func TestMetricsReportRetiredExit2(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	// Must-fail: `fyr metrics report` exits 2 as an unknown subcommand.
+	var out bytes.Buffer
+	err := run([]string{"metrics", "report", "--home", home}, &out)
+	if exitOf(err) != 2 || !strings.Contains(out.String(), `fyr metrics: unknown subcommand "report"`) {
+		t.Errorf("metrics report: exit=%d out=%q; want exit 2 unknown subcommand \"report\"", exitOf(err), out.String())
+	}
+	// Must-fail: report-only flags are no longer defined on `fyr metrics`.
+	for _, flagArgs := range [][]string{
+		{"metrics", "show", "--global"},
+		{"metrics", "show", "--md"},
+		{"metrics", "show", "--daily-digest"},
+		{"metrics", "show", "--web"},
+		{"metrics", "show", "--listen", "127.0.0.1:0"},
+		{"metrics", "show", "--no-ingest"},
+		{"metrics", "show", "--out", filepath.Join(home, "r.html")},
+	} {
+		out.Reset()
+		err := run(append(flagArgs, "--home", home), &out)
+		if exitOf(err) != 2 || !strings.Contains(out.String(), "flag provided but not defined:") {
+			t.Errorf("%v: exit=%d out=%q; want exit 2 undefined flag", flagArgs, exitOf(err), out.String())
+		}
+	}
+	// Positive check: canonical `fyr report` still accepts report flags and runs.
+	agyHome(t, home, "MR1")
+	out.Reset()
+	if err := run([]string{"report", "--global", "--md", "--since", "2026-10-01", "--home", home}, &out); err != nil {
+		t.Fatalf("canonical fyr report --global --md: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "## 1. Executive Pulse") {
+		t.Errorf("canonical fyr report missing Executive Pulse:\n%s", out.String())
 	}
 }

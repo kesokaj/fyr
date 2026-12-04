@@ -15,7 +15,7 @@ import (
 
 // BUG-507: a development build (`go run`, a scratch `go build`) run with no
 // --home wrote the real home's stores. The guard refuses every verb but
-// install, sync, update, version, list, render and diff unless the running
+// install, update, version, list, render and diff unless the running
 // fyr is the home's installed binary or --home was given (ADR-505).
 
 // guardHome is a temporary $HOME with an installed binary, and the running
@@ -148,13 +148,13 @@ func TestRealHomeGuardPassesExplicitHome(t *testing.T) {
 	}
 }
 
-// install, sync and update place the binary, so a build that is not it yet
+// install and update place the binary, so a build that is not it yet
 // runs them, dry runs and --check included; version, list, render and diff
 // open no store under the home.
 func TestRealHomeGuardExemptions(t *testing.T) {
 	guardHome(t, "")
 	for _, args := range [][]string{
-		{"install"}, {"sync"}, {"update"},
+		{"install"}, {"update"},
 		{"install", "--dry-run"}, {"update", "--check"},
 		{"list"}, {"render"}, {"diff"}, {"version"},
 	} {
@@ -169,7 +169,7 @@ func TestRealHomeGuardExemptions(t *testing.T) {
 func TestRealHomeGuardRefusesReads(t *testing.T) {
 	guardHome(t, "")
 	for _, args := range [][]string{
-		{"status"}, {"memory", "show"}, {"metrics", "show"}, {"metrics", "report"}, {"report"},
+		{"status"}, {"memory", "show"}, {"metrics", "show"}, {"report"},
 		{"metrics", "evals"}, {"record", "import", "--dry-run"}, {"auto", "status"},
 		{"auto", "run", "--dry-run"}, {"dream", "--dry-run"}, {"uninstall", "--dry-run"},
 		{"eval", "--list"}, {"models"}, {"resume"}, {"git-check"},
