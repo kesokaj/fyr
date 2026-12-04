@@ -12,7 +12,7 @@
 
 ## Next
 
-- Run `/fyr-preflight v10.0.0` (ADR-537 D1/D4/D5 shims landed at `5df6b733`, `f60e6b52`, `c1ccdc46`)
+- Remediate `REVIEW-2026-12-04-1627-preflight-v10-0-0` (`NO-SHIP` at `5fdcaf94`: 2 high + 10 medium blocking code/security findings + docs parity nits), re-verify delta shards, and run `/fyr-preflight v10.0.0` end-to-end (including `verifier`, MAJOR `fyr eval`, § 5 real-home smoke, and Step 6 tag/publish)
 
 ## Backlog
 
