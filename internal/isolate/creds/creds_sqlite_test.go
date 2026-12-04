@@ -1260,6 +1260,8 @@ func TestSQLiteOverflowBoundarySmuggling(t *testing.T) {
 		{"baseline refresh-token + colon assign", "\n" + baseRefLine + "\n", novelRefColon + "\n", "refresh-token"},
 		{"baseline refresh-token + equals assign", "\n" + baseRefLine + "\n", novelRefEq + "\n", "refresh-token"},
 		{"baseline refresh-token + ws then colon", "\n" + baseRefLine + "\n   ", novelRefColon + "\n", "refresh-token"},
+		{"baseline refresh-token no-nl + vtab colon", "\n" + baseRefLine, "\v" + novelRefColon + "\n", "refresh-token"},
+		{"baseline refresh-token no-nl + vtab equals", "\n" + baseRefLine, "\v" + novelRefEq + "\n", "refresh-token"},
 		{"baseline unquoted refresh value + tail", "\n" + `{"` + refKey + `": x`, "NovelSecret}\n", "refresh-token"},
 		{"baseline unquoted refresh value + nul tail", "\n" + `{"` + refKey + `": x`, "\x00NovelSecret}\n", "refresh-token"},
 	}

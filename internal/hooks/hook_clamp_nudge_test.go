@@ -474,4 +474,30 @@ func TestBuildClampSkeletonFastPathAndMultilineBlocks(t *testing.T) {
 			t.Fatalf("symbol skeleton missing non-secret heading:\n%s", skel)
 		}
 	})
+
+	t.Run("symbol branch redacts tab-delimited credentials before Printable sanitization", func(t *testing.T) {
+		bearerTok := strings.Repeat("B7c8", 8)
+		passVal := strings.Repeat("P9q2", 6)
+		bearerWord := strings.Join([]string{"Bear", "er"}, "")
+		passFlag := strings.Join([]string{"--pass", "word"}, "")
+		var md strings.Builder
+		fmt.Fprintf(&md, "# Auth %s\t%s\nbody 1\n", bearerWord, bearerTok)
+		fmt.Fprintf(&md, "## CLI %s\t%s\nbody 2\n", passFlag, passVal)
+		for i := 3; i <= 50; i++ {
+			fmt.Fprintf(&md, "## Heading %02d\nbody text %02d\n", i, i)
+		}
+		skel := buildClampSkeleton("notes.md", md.String())
+		if strings.Contains(skel, bearerTok) {
+			t.Fatalf("symbol skeleton leaked tab-delimited auth header value:\n%s", skel)
+		}
+		if strings.Contains(skel, passVal) {
+			t.Fatalf("symbol skeleton leaked tab-delimited CLI credential:\n%s", skel)
+		}
+		if !strings.Contains(skel, "[redacted by fyr]") {
+			t.Fatalf("symbol skeleton missing redaction marker:\n%s", skel)
+		}
+		if !strings.Contains(skel, "Heading 03") {
+			t.Fatalf("symbol skeleton missing non-secret heading:\n%s", skel)
+		}
+	})
 }

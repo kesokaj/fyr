@@ -274,7 +274,7 @@ func buildClampSkeleton(resolvedPath, text string) string {
 	if len(syms) > 0 {
 		lines := make([]string, 0, min(len(syms), clampMaxSkeletonLines))
 		for _, sy := range syms {
-			lines = append(lines, fmt.Sprintf("%d-%d  %s", sy.StartLine, sy.EndLine, telemetry.Printable(sy.Sig)))
+			lines = append(lines, fmt.Sprintf("%d-%d  %s", sy.StartLine, sy.EndLine, telemetry.Printable(redact.Redact(sy.Sig))))
 			if len(lines) >= clampMaxSkeletonLines {
 				break
 			}

@@ -12,7 +12,7 @@
 
 ## Next
 
-- Remediate Wave 2 of `REVIEW-2026-12-04-1627-preflight-v10-0-0` (remaining 3 medium blocking findings #8/#9/#12 in `internal/symgraph` and `internal/brain` + bundled low/docs/skills/`workflows/preflight_gate.py` findings; Wave 1 5/5 landed at `29a992ae`..`daabef92`), append `## Outcome` to `REVIEW-2026-12-04-1627-preflight-v10-0-0`, reinstall locally, and run `/fyr-preflight v10.0.0` end-to-end (delta reviewer/security `5fdcaf94..HEAD`, full verifier `v9.18.4..HEAD`, MAJOR `fyr eval`, § 5 real-home smoke, and Step 6 tag/publish)
+- Complete `/fyr-preflight v10.0.0` end-to-end (delta re-review, full `verifier` over `v9.18.4..HEAD`, MAJOR `fyr eval`, changed-skill real-home checks, `GUIDE-testing` § 5 smoke, and Step 6 tag/publish)
 
 ## Backlog
 

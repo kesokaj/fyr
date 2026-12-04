@@ -106,7 +106,7 @@ func refreshTokenSpanContained(b []byte, end, spanEnd int) bool {
 	}
 	pe, ok := coveredPhysicalLineEnd(b, end, spanEnd)
 	if !ok {
-		return spanEnd-end < maxLineScan && isBinaryControl(b[spanEnd])
+		return spanEnd-end < maxLineScan && isBinaryControl(b[spanEnd]) && b[spanEnd] != '\v'
 	}
 	return pe+300 <= spanEnd || assignLookaheadStoppedInSpan(b, pe, spanEnd)
 }

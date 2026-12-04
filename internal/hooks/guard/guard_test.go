@@ -592,6 +592,18 @@ func TestGrepGuardNilWriteDecisionAndDotDotPaths(t *testing.T) {
 		if isNonCodeSearchScope(root, root, []string{"logs/../src/foo.go"}) {
 			t.Error("isNonCodeSearchScope(logs/../src/foo.go) = true, want false")
 		}
+		if err := os.WriteFile(ProjectDB(root), []byte("stub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gotRoot := grepGuardResolveActiveRoot(
+			NudgeInput{Dir: scratch},
+			root,
+			NudgeDeps{},
+			grepGuardRequest{globs: []string{"sub/*.go"}},
+		)
+		if gotRoot != root {
+			t.Errorf("grepGuardResolveActiveRoot(dir=.agents/scratch, globs=[sub/*.go]) = %q, want %q", gotRoot, root)
+		}
 	})
 }
 
