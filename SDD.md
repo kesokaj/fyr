@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-12-03 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-04 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense rational architecture readable in ten minutes. Detailed surface contracts live in SPEC-* records (`fyr record get <ID>`), and rationale lives in ADR-* records (`fyr record list --kind adr`). Components are M1–M28; each maps to PRD requirements and to TDD sections. -->
 
@@ -118,12 +118,12 @@ flowchart TB
 | M5 | `cmd/fyr` | Dispatches 37 CLI commands (36 action verbs plus `help`), including `checkpoint` (`verb_gate.go`), `check-intent` (`verb_check_intent.go`), `verb_conversations.go`, `record sync-todo`, and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R4, R6, R8, R9, R10 |
 | M6 | `internal/harness` | Plans, lints, renders, and installs files, `hooks.json`, and `workflows/*.py`; manages manifests, drift, uninstall, adopt, and releases. | R1, R3, R4, R5, R6, R9, R10 |
 | M7 | `internal/brain`, `internal/sim` | Stores project trails, validity-scored memory, global SIM ledger (`internal/sim`, `brain.db`), `.agents/trail.jsonl` sync, deterministic `TODO.md`/`LOG.md` projection (`SyncRepoTodoAndLog`, `OpenRepoProposals`), compact default `fyr resume` (with `--full`), and `fyr record get` (`--toc`/`--section`). | R0, R4, R7 |
-| M8 | `internal/search`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks`, `internal/hooks/guard`, `internal/hooks/telemetry` | Maintains FTS5/AST symbol graph (`search.db` v14), read-dedup ledger (clamping brain step `output.txt` and `> 400`-line doc ranges), prompt vetter (Kickoff `/fyr-preflight` `IntentRelease` + `xhigh` tip), contract slices, and `< 250 ms` fail-open hooks with wakeup skip, Turn-2+ `AstSlice`/`ImprovedPrompt` dedup, `PreToolUse` `CHECKPOINT` sync, generation-bucketed `[MID_FLIGHT_COMPASS]` (step `30`, zero-edit skip), `[INTENT_DRIFT]`, `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]`, `[FYR_COMPACT_REHYDRATE]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, `[LEASE_DRIFT]`, and `Stop` drift gate. | R0, R3, R4 |
+| M8 | `internal/search`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks`, `internal/hooks/guard`, `internal/hooks/telemetry` | Maintains AST-aligned FTS5 chunks and symbol graph (`search.db` v15 with bounded GC), hybrid FTS5-seeded `fyr ast --slice`, `fyr ast --symbol` (`BuildSymbolBody`), zero-noise `PreInvocation` fallback suppression, multi-word `fyr search`, read-dedup ledger (clamping brain step `output.txt` and `> 400`-line doc ranges), prompt vetter (Kickoff `/fyr-preflight` `IntentRelease` + `xhigh` tip), contract slices, and `< 250 ms` fail-open hooks with self-answering `[GREP_GUARD]`, wakeup skip, Turn-2+ `AstSlice`/`ImprovedPrompt` dedup, `PreToolUse` `CHECKPOINT` sync, generation-bucketed `[MID_FLIGHT_COMPASS]` (step `30`, zero-edit skip), `[INTENT_DRIFT]`, `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]`, `[FYR_COMPACT_REHYDRATE]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, `[LEASE_DRIFT]`, and `Stop` drift gate. | R0, R3, R4 |
 | M10 | `internal/metrics`, `internal/metrics/ingest`, `internal/metrics/show`, `internal/metrics/report` | Ingests session shapes, `trials.tokens` (with backfill), main-session `RunModels`, `run_workflow` child rollups, ratings, verdicts, and orchestration runs (`metrics.db`); builds diagnostics, digests, and `fyr report`. | R0, R4 |
 | M11 | `internal/dream` | Sweeps idle Antigravity workspaces, redacts inputs, deduplicates proposals against closed/memory records, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/preflight.lock` and `15m` active-session checks), and runs headless tool-free plan-mode rating and consolidation passes. | R0, R3, R8 |
 | M12 | `internal/redact` | Scrubs vendor tokens, credentials, and private keys before any dream or dreaming-worker input leaves the machine. | R3, R8 |
 | M13 | `internal/eval` | Executes behavioural benchmark rows (`GUIDE-eval.md`) inside M22 OS-isolated sandboxes with validated `FYR_EVAL_MODEL` propagation, per-trial token totals, parallel scoring, and stage timings. | R6, R8 |
-| M14 | `internal/check` | Verifies docs, CLI flags, anchors, `SPEC-*` freshness/structure, `PRD`/`SDD`/`TDD` traces, STE style, budgets, `TODO.md` sync parity (`todo-sync`, `todo-proposal-sync:`, `LOG.md` exemption), and `fyr git-check`. | R0 |
+| M14 | `internal/check` | Verifies docs, CLI flags, anchors, `±2`-line pure-Go symbol citations (`symbol_citations.go`), `SPEC-*` freshness/structure, `PRD`/`SDD`/`TDD` traces, STE style, budgets, `TODO.md` sync parity (`todo-sync`, `todo-proposal-sync:`, `LOG.md` exemption), and `fyr git-check`. | R0 |
 | M15 | `internal/trail` | Provides safe git repository reads, worktree discovery, no-index markers, pure-Go symlink-safe `IntentStamp` IO/freshness (`intent_stamp.go`), `0600` `CompactLedger` IO (`compact_ledger.go`), deterministic `TODO.md`/`LOG.md` projection + proposal similarity (`todo_log.go`, `todo_log_sim.go`), and shared `Files:` lease matcher (`lease.go`) without outbound internal dependencies. | R7 |
 | M19 | `internal/auto` | Runs the single hourly `fyr auto` timer: supports lockless `fyr auto pause`/`resume` (`G1_PAUSED`), gates quota/AC, skips `dream` at `G9_DAILY_CAP`, deduplicates proposals, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/preflight.lock` and `15m` activity), spawns isolated workers, and lands eval-gated `skills/` commits. | R0, R3, R4, R8, R9, R10 |
 | M20 | `internal/gate` | Runs `verify`, `gate`, `land`, `close`, `checkpoint` (`save`/`show`/`clear`), and `check-intent` (dirty-tree stamp cache and `--base`/`--target` branch judging): mechanical checks, compact-ledger persistence, write-lease validation, optional cross-family judging, and squash landing. | R0, R3, R4, R7 |
@@ -152,6 +152,7 @@ Detailed interfaces, schemas, and failure modes live in current `SPEC-*` records
 | `SPEC-fyr-graph` | AST/co-activity constellation rendering and loopback web preview | M24, M25 |
 | `SPEC-fyr-docs-harness` | Five-track doc split, `fyr check` style rules, and contract projection | M6, M8, M14 |
 | `SPEC-fyr-conversations` | Two-stage conversation retention, readiness gates, loopback client, and `SessionStart` Path A/B | M5, M8, M28 |
+| `SPEC-fyr-ast-retrieval` | Pure-Go AST chunking, `fyr ast --symbol`, hybrid `--slice`, `search.db` v15, and `[GREP_GUARD]` | M5, M8, M14 |
 
 ## Flows
 
@@ -177,7 +178,7 @@ sequenceDiagram
 
 ### Hooks and session turns
 
-Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon. When `retention.json` opts in, `SessionStart` spawns one throttled `fyr conversations prune --from-hook` child (Path A) or emits a 1-line notice (Path B). Mid-turn hooks emit `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, and `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` alerts, enforce `[CHURN_BREAKER]` and `[LEASE_DRIFT]`, and continue `Stop` on drift. For controlled pre-compaction (`ADR-540`), `PreToolUse` and `PreInvocation` sync `CHECKPOINT` generations while `PreInvocation` injects `[FYR_COMPACT_REHYDRATE]`.
+Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon. When `retention.json` opts in, `SessionStart` spawns one throttled `fyr conversations prune --from-hook` child (Path A) or emits a 1-line notice (Path B). Mid-turn hooks emit `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, and `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` alerts, enforce `[CHURN_BREAKER]` and `[LEASE_DRIFT]`, and continue `Stop` on drift. For controlled pre-compaction (`ADR-540`), `PreToolUse` and `PreInvocation` sync `CHECKPOINT` generations while `PreInvocation` injects `[FYR_COMPACT_REHYDRATE]`. `PreToolUse` also enforces `[GREP_GUARD]` (`ADR-544`), returning self-answering AST locations or FTS5 hits ahead of broad code greps.
 
 ```mermaid
 sequenceDiagram
@@ -239,7 +240,7 @@ sequenceDiagram
 
 ## Decisions
 
-Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover pre-compaction (`ADR-540`), unified `TODO.md` and `LOG.md` (`ADR-541`), and session token-waste remediation (`ADR-543`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
+Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover pre-compaction (`ADR-540`), unified `TODO.md` and `LOG.md` (`ADR-541`), token-waste remediation (`ADR-543`), and AST retrieval with `[GREP_GUARD]` (`ADR-544`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
 
 ## Cross-cutting
 
@@ -269,7 +270,7 @@ Four operational risks threaten instruction delivery, CLI compatibility, doc acc
 
 ## Trace
 
-Maps every requirement in `PRD.md` to the components that satisfy it. Controlled pre-compaction (`ADR-540`) traces across `M5`, `M8`, `M10`, `M15`, and `M20`. Unified `TODO.md` and `LOG.md` (`ADR-541`) trace across `M5`, `M7`, `M11`, `M14`, `M15`, and `M19`. Session token-waste remediation (`ADR-543`) traces across `M1`, `M2`, `M3`, `M5`, `M7`, `M8`, `M10`, `M11`, `M13`, `M19`, `M21`, and `M22`.
+Maps every requirement in `PRD.md` to the components that satisfy it. Controlled pre-compaction (`ADR-540`) traces across `M5`, `M8`, `M10`, `M15`, and `M20`. Unified `TODO.md` and `LOG.md` (`ADR-541`) trace across `M5`, `M7`, `M11`, `M14`, `M15`, and `M19`. Session token-waste remediation (`ADR-543`) traces across `M1`, `M2`, `M3`, `M5`, `M7`, `M8`, `M10`, `M11`, `M13`, `M19`, `M21`, and `M22`. Pure-Go AST retrieval, schema `v15`, and `[GREP_GUARD]` (`ADR-544`) trace across `M1`, `M5`, `M8`, `M14`, and `M22`.
 
 | Requirement | Components |
 |---|---|

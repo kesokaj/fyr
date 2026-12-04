@@ -58,9 +58,9 @@ func runHookVerb(c *runtimeCtx) error {
 
 // astOpts holds parsed flags for `fyr ast`.
 type astOpts struct {
-	sliceQuery, contractsTarget, skeletonPath, pathFrom, pathTo, affectedTarget, sliceSession string
-	sliceHops, sliceBudget                                                                    int
-	repoMap, includeDocs, global, jsonOut                                                     bool
+	sliceQuery, contractsTarget, skeletonPath, symbolPath, pathFrom, pathTo, affectedTarget, sliceSession string
+	sliceHops, sliceBudget                                                                                int
+	repoMap, includeDocs, global, jsonOut                                                                 bool
 }
 
 func astOptsOf(c *runtimeCtx) *astOpts {
@@ -89,12 +89,13 @@ func registerASTFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.sliceQuery, "slice", "", "0/1/2-hop context capsule for `QUERY` ranked by PageRank")
 	c.fs.StringVar(&o.contractsTarget, "contracts", "", "deterministic AST signatures, linked SPEC-* contracts and ADR guardrails for `TARGET`")
 	c.fs.StringVar(&o.skeletonPath, "skeleton", "", "declaration-only start-end signature lines for `FILE`")
+	c.fs.StringVar(&o.symbolPath, "symbol", "", "numbered symbol bodies for `FILE` (optional NAME... filters)")
 	c.fs.StringVar(&o.pathFrom, "path", "", "shortest call/type/interface path from `SYM` (<= 6 hops)")
 	c.fs.StringVar(&o.pathTo, "to", "", "path: target symbol `SYM` (or give as positional argument)")
 	c.fs.StringVar(&o.affectedTarget, "affected", "", "reverse-BFS blast radius (<= 2 hops) for `TARGET` path or symbol")
 	c.fs.BoolVar(&o.repoMap, "map", false, "top-10 God Nodes by PageRank, package deps and cycle check")
 	c.fs.IntVar(&o.sliceHops, "hops", 0, "slice: maximum graph hops `N`, 0-6 (default 2)")
-	c.fs.IntVar(&o.sliceBudget, "budget", 0, "slice, contracts: token budget `N` estimated as chars/4 (default 2000; 1500 for --contracts)")
+	c.fs.IntVar(&o.sliceBudget, "budget", 0, "slice, contracts, symbol: token budget `N` estimated as chars/4 (default 2000; 1500 for --contracts)")
 	c.fs.StringVar(&o.sliceSession, "session", "", "slice: conversation `ID` whose read files get the 50x boost")
 	c.fs.BoolVar(&o.includeDocs, "include-docs", false, "include Markdown docs and headings in AST maps and slices")
 	c.fs.BoolVar(&o.global, "global", false, "also read global records and registered projects from the brain store")
@@ -103,13 +104,13 @@ func registerASTFlags(c *runtimeCtx) {
 
 func hasASTMode(ao *astOpts) bool {
 	return ao.sliceQuery != "" || ao.contractsTarget != "" || ao.skeletonPath != "" ||
-		ao.pathFrom != "" || ao.affectedTarget != "" || ao.repoMap
+		ao.symbolPath != "" || ao.pathFrom != "" || ao.affectedTarget != "" || ao.repoMap
 }
 
 func runASTVerb(c *runtimeCtx) error {
 	ao := astOptsOf(c)
 	if !hasASTMode(ao) {
-		return usageErr(c.out, "ast", "fyr ast: give --slice, --contracts, --skeleton, --path, --affected or --map")
+		return usageErr(c.out, "ast", "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map")
 	}
 	wd, err := c.projectDir()
 	if err != nil {
@@ -124,6 +125,7 @@ func runASTVerb(c *runtimeCtx) error {
 		Session:     ao.sliceSession,
 		Contracts:   ao.contractsTarget,
 		Skeleton:    ao.skeletonPath,
+		Symbol:      ao.symbolPath,
 		Path:        ao.pathFrom,
 		To:          ao.pathTo,
 		Affected:    ao.affectedTarget,

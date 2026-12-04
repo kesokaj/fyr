@@ -92,18 +92,19 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
                [--include-docs] [--global] [--json]
        fyr ast --contracts TARGET [--budget N] [--global] [--json]
        fyr ast --skeleton FILE [--global] [--json]
+       fyr ast --symbol FILE [NAME...] [--budget N] [--global] [--json]
        fyr ast --path SYM [--to SYM] [--global] [--json]
        fyr ast --affected TARGET [--global] [--json]
        fyr ast --map [--include-docs] [--global] [--json]
 ```
 
 <details>
-<summary>Flags (13)</summary>
+<summary>Flags (14)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr ast --affected` | `TARGET` | reverse-BFS blast radius (<= 2 hops) for TARGET path or symbol |
-| `fyr ast --budget` | `N` | slice, contracts: token budget N estimated as chars/4 (default 2000; 1500 for --contracts) |
+| `fyr ast --budget` | `N` | slice, contracts, symbol: token budget N estimated as chars/4 (default 2000; 1500 for --contracts) |
 | `fyr ast --contracts` | `TARGET` | deterministic AST signatures, linked SPEC-* contracts and ADR guardrails for TARGET |
 | `fyr ast --global` | — | also read global records and registered projects from the brain store |
 | `fyr ast --hops` | `N` | slice: maximum graph hops N, 0-6 (default 2) |
@@ -114,6 +115,7 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
 | `fyr ast --session` | `ID` | slice: conversation ID whose read files get the 50x boost |
 | `fyr ast --skeleton` | `FILE` | declaration-only start-end signature lines for FILE |
 | `fyr ast --slice` | `QUERY` | 0/1/2-hop context capsule for QUERY ranked by PageRank |
+| `fyr ast --symbol` | `FILE` | numbered symbol bodies for FILE (optional NAME... filters) |
 | `fyr ast --to` | `SYM` | path: target symbol SYM (or give as positional argument) |
 
 </details>

@@ -710,6 +710,9 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 	}{
 		{[]string{"ast", "--map", "--home", home}, "god_nodes"},
 		{[]string{"ast", "--skeleton", "svc.go", "--home", home}, "4-6  func Reconcile() error"},
+		{[]string{"ast", "--symbol", "svc.go", "--home", home}, "# symbol: svc.go (exported, budget: 2000 tokens)"},
+		{[]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "--home", home}, "[Symbol] svc.go:8-10 (Helper)  func"},
+		{[]string{"ast", "--symbol", "svc.go", "Reconcile", "--budget", "60", "--home", home}, "# symbol: svc.go (Reconcile, budget: 60 tokens)"},
 		{[]string{"ast", "--slice", "Reconcile", "--budget", "1800", "--home", home}, "[Hop 0]"},
 		{[]string{"ast", "--path", "Reconcile", "Helper", "--home", home}, "Reconcile -> Helper"},
 		{[]string{"ast", "--affected", "Helper", "--home", home}, "direct_callers:"},
@@ -750,14 +753,62 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		}
 	}
 
+	// Verify fyr ast --symbol --json skips brain record hits and wraps body in JSON.
+	{
+		if !isGraphSearchMode(search.Options{Symbol: "svc.go"}) {
+			t.Fatalf("isGraphSearchMode(Symbol) = false, want true")
+		}
+		var batchOut bytes.Buffer
+		if err := run([]string{"ast", "--symbol", "svc.go", "Helper", "Reconcile", "--home", home}, &batchOut); err != nil {
+			t.Fatalf("run(ast --symbol batch): %v\n%s", err, batchOut.String())
+		}
+		for _, want := range []string{"[Symbol] svc.go:4-6 (Reconcile)  func", "[Symbol] svc.go:8-10 (Helper)  func"} {
+			if !strings.Contains(batchOut.String(), want) {
+				t.Errorf("ast --symbol batch missing %q:\n%s", want, batchOut.String())
+			}
+		}
+		var out bytes.Buffer
+		if err := run([]string{"ast", "--symbol", "svc.go", "Reconcile", "--json", "--home", home}, &out); err != nil {
+			t.Fatalf("run(ast --symbol --json): %v\n%s", err, out.String())
+		}
+		var obj struct {
+			Records []any    `json:"records"`
+			Files   []string `json:"files"`
+			Output  string   `json:"output"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &obj); err != nil {
+			t.Fatalf("ast --symbol --json invalid JSON (%v):\n%s", err, out.String())
+		}
+		if len(obj.Records) != 0 || len(obj.Files) == 0 || !strings.Contains(obj.Output, "[Symbol] svc.go:4-6 (Reconcile)  func") {
+			t.Errorf("ast --symbol --json unexpected payload: records=%d files=%d output=%q", len(obj.Records), len(obj.Files), obj.Output)
+		}
+	}
+
+	// Must-fail exit 1 cases: unmatched symbol or unindexed file on fyr ast --symbol.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"ast", "--symbol", "svc.go", "NoSuchSymbol", "--home", home}, "no symbol matching"},
+		{[]string{"ast", "--symbol", "missing.go", "--home", home}, "no indexed symbols"},
+	} {
+		var out bytes.Buffer
+		err := run(tc.args, &out)
+		if err == nil || exitOf(err) == 2 || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("run(%v): err=%v exit=%d, want non-usage error containing %q", tc.args, err, exitOf(err), tc.want)
+		}
+	}
+
 	// Must-fail cases: 0-mode ast refusal (including bare words), empty vet prompt, bad hook args/event.
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --path, --affected or --map"},
-		{[]string{"ast", "Reconcile", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --path, --affected or --map"},
+		{[]string{"ast", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map"},
+		{[]string{"ast", "Reconcile", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map"},
 		{[]string{"ast", "--map", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
+		{[]string{"ast", "--symbol", "svc.go", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
+		{[]string{"ast", "--symbol", "svc.go", "--budget", "10", "--home", home}, "at least 50"},
 		{[]string{"vet", "--home", home}, "usage: fyr vet"},
 		{[]string{"hook", "--home", home}, "usage: fyr hook"},
 		{[]string{"hook", "session-start", "extra", "--home", home}, "usage: fyr hook"},

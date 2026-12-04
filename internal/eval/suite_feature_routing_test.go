@@ -64,7 +64,7 @@ type featureRoutingRowSpec struct {
 }
 
 var wantFeatureRoutingRows = []featureRoutingRowSpec{
-	{"Code or record lookup", "`fyr search --slice`", "`grep`"},
+	{"Code or record lookup", "`fyr ast --slice`", "`grep`"},
 	{"Session start", "`fyr resume`", "Reading root files one by one"},
 	{"New behaviour or design question", "`/fyr-feature`", "Building straight away"},
 	{"2+ phases or independent tasks", "`/fyr-swarm`", "Sequential hand-execution"},

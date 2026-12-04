@@ -24,7 +24,7 @@ Checkpoints/end: `/fyr-handoff` (commits, pushes, `fyr metrics ingest`, `handoff
 
 | Trigger | Route |
 |---|---|
-| Lookup | `fyr search --slice` / `--contracts` / `--affected` / `--refs` / `--skeleton` (grep exact only); `fyr record get --toc`/`--section` on large records; ranged reads on large files/artifacts |
+| Lookup | `fyr ast --slice`/`--contracts`/`--affected`/`--skeleton`/`--symbol`, `fyr search` (`--refs`, `[GREP_GUARD]`); `fyr record get --toc`/`--section`; ranged reads |
 | Scaffolded start / end | `fyr resume` -> `/fyr-handoff` |
 | Feature / design | `/fyr-feature` (`ask_question` pre-build interview) |
 | 2+ slices / phases | `/fyr-swarm` (`Files:` leases, `fyr gate` -> `fyr land`) |

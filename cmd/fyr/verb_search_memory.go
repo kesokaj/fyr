@@ -361,7 +361,7 @@ func (c *runtimeCtx) execSearchWithJSON(o search.Options, asJSON bool) error {
 }
 
 func isGraphSearchMode(o search.Options) bool {
-	return o.Slice != "" || o.Contracts != "" || o.Skeleton != "" || o.Path != "" || o.Affected != "" || o.Map || o.Vet != "" || o.Hook != ""
+	return o.Slice != "" || o.Contracts != "" || o.Skeleton != "" || o.Symbol != "" || o.Path != "" || o.Affected != "" || o.Map || o.Vet != "" || o.Hook != ""
 }
 
 // stdin is where `memory add` reads the body; a test replaces it.
