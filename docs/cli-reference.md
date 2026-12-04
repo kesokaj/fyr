@@ -681,21 +681,43 @@ The live agy model catalog and role picks.
 
 ```text
 usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
-                  [--caller-family FAM]] [--refresh]
-       fyr models --bench [--model ID] [--max N] [--refresh] [--json]
+                  [--caller-family FAM] [--caller-model ID]
+                  [--exclude-family FAM]] [--refresh]
+       fyr models --bench [--model ID] [--max N] [--runs N] [--refresh]
+                  [--json]
+       fyr models policy show|reset [--json]
+       fyr models policy set [policy flags] [--json]
 ```
+
+<details>
+<summary>Flags (22)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr models --bench` | — | probe up to --max 0-run active models and record kind=bench trials |
+| `fyr models --bench` | — | probe up to --max low-evidence active models into metrics.db |
 | `fyr models --caller-family` | `FAMILY` | with --pick: caller FAMILY (gemini, anthropic or other) |
-| `fyr models --explain` | `ID` | print profile, score breakdown, and empirical stats for model ID (or all if omitted) |
-| `fyr models --json` | — | print the catalog, --pick, --explain or --bench result as JSON |
-| `fyr models --max` | `N` | with --bench: probe at most N 0-run active models (default 3) |
+| `fyr models --caller-model` | `ID` | with --pick: concrete caller model ID for cross-subfamily diversity |
+| `fyr models --clear-role` | `ROLE` | with policy set: remove saved preference for ROLE |
+| `fyr models --disable-family` | `FAM` | with policy set: disable family FAM (repeatable or comma-separated) |
+| `fyr models --diversity` | `MODE` | with policy set: diversity MODE (cross_family, cross_subfamily, none) |
+| `fyr models --effort` | `EFF` | with policy set --role: preferred EFF (low, medium, high, xhigh, max) |
+| `fyr models --enable-family` | `FAM` | with policy set: re-enable family FAM (repeatable or comma-separated) |
+| `fyr models --exclude-family` | `FAM` | with --pick: exclude family FAM (repeatable or comma-separated) |
+| `fyr models --explain` | `ID` | print profile, score breakdown and stats for model ID (or all) |
+| `fyr models --failover` | `MODE` | with policy set: failover MODE (strict or warn) |
+| `fyr models --hard-shed` | `PCT` | with policy set: hard shedding headroom PCT (0..100) |
+| `fyr models --json` | — | print the catalog, --pick, --explain, --bench or policy result as JSON |
+| `fyr models --max` | `N` | with --bench: probe at most N active models (default 3) |
 | `fyr models --model` | `ID` | with --bench: probe only the active non-interactive model ID |
 | `fyr models --pick` | `ROLE` | pick one model for ROLE (builder, planner, judge, security, ...) |
 | `fyr models --refresh` | — | re-query agy models and update .config/fyr/models.json |
+| `fyr models --role` | `ROLE` | with policy set: target ROLE for --subfamily or --effort |
+| `fyr models --runs` | `N` | with --bench: probes per target N (1..5, default 1) |
+| `fyr models --soft-shed` | `PCT` | with policy set: soft shedding headroom PCT (0..100) |
+| `fyr models --subfamily` | `SUB` | with policy set --role: preferred subfamily SUB |
 | `fyr models --tier` | `T` | with --pick: the tier T, pro, flash or light |
+
+</details>
 
 ### `fyr record`
 

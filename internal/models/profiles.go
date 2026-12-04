@@ -130,11 +130,23 @@ func runAgyChangelogForHome(ctx context.Context, home, agyPath string) string {
 
 // EnrichCatalogChangelog runs `agy changelog` best-effort (never failing the
 // caller), enriches ChangelogNote/RetiringOn on cat.Entries, and saves cat.
+// Fails closed without updating picks or saving models.json when
+// models-policy.json under home is invalid.
 func EnrichCatalogChangelog(ctx context.Context, home, agyPath string, cat Catalog) Catalog {
+	var polPtr *Policy
+	if strings.TrimSpace(home) != "" {
+		pol, ok, err := LoadPolicy(home)
+		if err != nil {
+			return cat
+		}
+		if ok {
+			polPtr = &pol
+		}
+	}
 	enrichEntriesFromChangelog(ctx, home, agyPath, cat.Entries)
 	populateEntryScores(cat.Entries, cat.Pools)
-	cat.Picks = computeStandardPicks(cat.Entries, cat.Picks, cat.Pools)
-	if home != "" {
+	cat.Picks = computeStandardPicksWithPolicy(cat.Entries, cat.Picks, cat.Pools, polPtr)
+	if strings.TrimSpace(home) != "" {
 		_ = SaveCatalog(home, cat)
 	}
 	return cat
@@ -298,8 +310,17 @@ func PickAutoModelForScope(home string, files []string, text string, listed map[
 }
 
 // PickFromListedIDs selects the best eligible listed model for role+tier using
-// empirical evidence stored under home when present.
+// empirical evidence and models-policy.json stored under home when present.
+// Fails closed (returns "") if policy is corrupt or all enabled pools are exhausted.
 func PickFromListedIDs(home string, listed map[string]bool, ids []string, role, tier string) string {
+	var pol *Policy
+	if strings.TrimSpace(home) != "" {
+		loaded, _, err := LoadPolicy(home)
+		if err != nil {
+			return ""
+		}
+		pol = &loaded
+	}
 	entries, pools := buildListedCatalogEntriesAndPools(home, ids)
 	var eligible []CatalogEntry
 	for _, e := range entries {
@@ -311,8 +332,9 @@ func PickFromListedIDs(home string, listed map[string]bool, ids []string, role, 
 	if len(eligible) == 0 {
 		return ""
 	}
-	if pick, err := PickFromEntriesWithPools(eligible, nil, pools, role, tier); err == nil {
-		return pick.Model
+	pick, err := PickFromEntriesWithPolicy(eligible, nil, pools, role, tier, PickRequest{Policy: pol})
+	if err != nil {
+		return ""
 	}
-	return eligible[0].ID
+	return pick.Model
 }

@@ -65,11 +65,16 @@ type CatalogEntry struct {
 
 // RolePick records the selected active model and rationale for a role+tier.
 type RolePick struct {
-	Role           string `json:"role"`
-	Tier           string `json:"tier"`
-	Model          string `json:"model"`
-	Reason         string `json:"reason"`
-	FallbackReason string `json:"fallback_reason,omitempty"`
+	Role               string `json:"role"`
+	Tier               string `json:"tier"`
+	Model              string `json:"model"`
+	Family             string `json:"family,omitempty"`
+	Subfamily          string `json:"subfamily,omitempty"`
+	DiversityMode      string `json:"diversity_mode,omitempty"`
+	DiversitySatisfied string `json:"diversity_satisfied,omitempty"`
+	ShedTier           string `json:"shed_tier,omitempty"`
+	Reason             string `json:"reason"`
+	FallbackReason     string `json:"fallback_reason,omitempty"`
 
 	PriorMean       float64 `json:"prior_mean"`
 	PosteriorMean   float64 `json:"posterior_mean"`
@@ -78,6 +83,14 @@ type RolePick struct {
 	HeadroomPenalty float64 `json:"headroom_penalty"`
 	RankScore       float64 `json:"rank_score"`
 	DecayedRuns     float64 `json:"decayed_runs"`
+}
+
+// PickRequest holds per-invocation routing context and policy for PickFromEntriesWithPolicy.
+type PickRequest struct {
+	CallerFamily    string
+	CallerModel     string
+	ExcludeFamilies []string
+	Policy          *Policy
 }
 
 // ErrAllPoolsExhausted is returned when every active model's quota pool is <= 0%.
@@ -140,6 +153,13 @@ func refreshCatalogAt(ctx context.Context, home, agyPath string, extra map[strin
 	ev := AggregateWorkEvidence(home, extra)
 	cat := BuildCatalog(now, parsed, prevPtr, ev)
 	if home != "" {
+		pol, ok, perr := LoadPolicy(home)
+		if perr != nil {
+			return Catalog{}, perr
+		}
+		if ok {
+			cat.Picks = computeStandardPicksWithPolicy(cat.Entries, cat.Picks, cat.Pools, &pol)
+		}
 		if err := SaveCatalog(home, cat); err != nil {
 			return Catalog{}, err
 		}
@@ -167,11 +187,22 @@ func EnrichCatalogPoolsWithStatus(ctx context.Context, home, agyPath string, cat
 }
 
 // EnrichCatalogPoolsWithOptions runs live `/usage` enrichment using opts seams
-// without mutating package globals.
+// without mutating package globals. Fails closed without updating picks or
+// saving models.json when models-policy.json under home is invalid.
 func EnrichCatalogPoolsWithOptions(ctx context.Context, home, agyPath string, cat Catalog, opts PoolOptions) (Catalog, bool) {
+	var polPtr *Policy
+	if strings.TrimSpace(home) != "" {
+		pol, ok, err := LoadPolicy(home)
+		if err != nil {
+			return cat, false
+		}
+		if ok {
+			polPtr = &pol
+		}
+	}
 	if probeCatalogPoolsBestEffort(ctx, home, agyPath, modelsNow(opts.Now), opts.UsageProbe, &cat) {
 		populateEntryScores(cat.Entries, cat.Pools)
-		cat.Picks = computeStandardPicks(cat.Entries, cat.Picks, cat.Pools)
+		cat.Picks = computeStandardPicksWithPolicy(cat.Entries, cat.Picks, cat.Pools, polPtr)
 		if home != "" {
 			_ = SaveCatalog(home, cat)
 		}
@@ -222,6 +253,12 @@ func BuildCatalog(now time.Time, parsed []CatalogEntry, prev *Catalog, evidence 
 
 // RebuildCatalogWithEvidence refreshes evidence, scores, and picks on cat.
 func RebuildCatalogWithEvidence(now time.Time, cat Catalog, evidence map[string]ModelEvidence) Catalog {
+	return RebuildCatalogWithEvidenceAndPolicy(now, cat, evidence, nil)
+}
+
+// RebuildCatalogWithEvidenceAndPolicy refreshes evidence, scores, and picks on
+// cat using pol (or DefaultPolicy when pol is nil).
+func RebuildCatalogWithEvidenceAndPolicy(now time.Time, cat Catalog, evidence map[string]ModelEvidence, pol *Policy) Catalog {
 	entries := append([]CatalogEntry(nil), cat.Entries...)
 	for i := range entries {
 		ApplyModelProfile(&entries[i])
@@ -229,15 +266,20 @@ func RebuildCatalogWithEvidence(now time.Time, cat Catalog, evidence map[string]
 	applyCatalogEvidence(entries, evidence)
 	populateEntryScores(entries, cat.Pools)
 	cat.Entries = entries
-	cat.Picks = computeStandardPicks(entries, cat.Picks, cat.Pools)
+	cat.Picks = computeStandardPicksWithPolicy(entries, cat.Picks, cat.Pools, pol)
 	cat.UpdatedAt = now.UTC().Format(time.RFC3339)
 	return cat
 }
 
 func computeStandardPicks(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool) map[string]RolePick {
+	return computeStandardPicksWithPolicy(entries, prevPicks, pools, nil)
+}
+
+func computeStandardPicksWithPolicy(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, pol *Policy) map[string]RolePick {
 	picks := make(map[string]RolePick, len(StandardRoleTiers))
+	req := PickRequest{Policy: pol}
 	for _, rt := range StandardRoleTiers {
-		if p, err := PickFromEntriesWithPools(entries, prevPicks, pools, rt[0], rt[1]); err == nil {
+		if p, err := PickFromEntriesWithPolicy(entries, prevPicks, pools, rt[0], rt[1], req); err == nil {
 			picks[rt[0]+":"+rt[1]] = p
 		}
 	}
@@ -332,6 +374,9 @@ func NormalizeRoleTier(role, tier string) (normRole, normTier string, err error)
 	if normRole == "" || normRole == "worker" {
 		normRole = "builder"
 	}
+	if normRole == "dream" {
+		normRole = "dreamer"
+	}
 	switch normRole {
 	case "builder", "planner", "judge", "reviewer", "verifier", "security",
 		"explorer", "documentation", "dreamer", "mechanical":
@@ -363,6 +408,20 @@ func PickFromCatalog(cat Catalog, role, tier string) (RolePick, error) {
 	return PickFromEntriesWithPools(cat.Entries, cat.Picks, cat.Pools, role, tier)
 }
 
+// PickFromCatalogForHome selects the highest-ranked active model in cat for
+// role+tier while loading <home>/.config/fyr/models-policy.json fail-closed.
+func PickFromCatalogForHome(home string, cat Catalog, role, tier string) (RolePick, error) {
+	var polPtr *Policy
+	if strings.TrimSpace(home) != "" {
+		pol, _, err := LoadPolicy(home)
+		if err != nil {
+			return RolePick{}, err
+		}
+		polPtr = &pol
+	}
+	return PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, tier, PickRequest{Policy: polPtr})
+}
+
 // PickFromEntries chooses the highest-ranked active model in entries for role+tier.
 func PickFromEntries(entries []CatalogEntry, prevPicks map[string]RolePick, role, tier string) (RolePick, error) {
 	return PickFromEntriesWithPools(entries, prevPicks, nil, role, tier)
@@ -376,11 +435,18 @@ func PickFromEntriesWithPools(entries []CatalogEntry, prevPicks map[string]RoleP
 // PickFromEntriesWithPoolsAndCaller selects the highest-ranked active model for
 // role+tier considering quota pools and an optional caller family for cross-family roles.
 func PickFromEntriesWithPoolsAndCaller(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, role, tier, callerFamily string) (RolePick, error) {
+	return PickFromEntriesWithPolicy(entries, prevPicks, pools, role, tier, PickRequest{CallerFamily: callerFamily})
+}
+
+// PickFromEntriesWithPolicy selects the highest-ranked active model for
+// role+tier honoring disabled_families, ExcludeFamilies, failover_policy,
+// diversity_mode, role_preferences, and quota_shedding.
+func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, role, tier string, req PickRequest) (RolePick, error) {
 	normRole, normTier, err := NormalizeRoleTier(role, tier)
 	if err != nil {
 		return RolePick{}, err
 	}
-	normCaller, err := NormalizeCallerFamily(callerFamily)
+	pol, callerFam, callerSub, disabledSet, excludedSet, err := resolvePickPolicyInputs(req)
 	if err != nil {
 		return RolePick{}, err
 	}
@@ -391,15 +457,18 @@ func PickFromEntriesWithPoolsAndCaller(entries []CatalogEntry, prevPicks map[str
 	if len(eligible) == 0 {
 		eligible = active
 	}
-	if allActivePoolsExhausted(eligible, pools) {
-		return RolePick{}, ErrAllPoolsExhausted
+	candidates, warnFB, err := selectPolicyAllowedEntries(eligible, pools, pol, disabledSet, excludedSet)
+	if err != nil {
+		return RolePick{}, err
 	}
+	peers := computePeerTierStats(eligible)
 	prevModel := prevPicks[normRole+":"+normTier].Model
-	if IsCrossFamilyRole(normRole) {
-		return pickCrossFamilyRole(eligible, goneIDs, pools, prevModel, normRole, normTier, normCaller), nil
+	ctx := policyPickCtx{
+		role: normRole, tier: normTier, prevModel: prevModel,
+		callerFam: callerFam, callerSub: callerSub,
+		pol: pol, pools: pools, goneIDs: goneIDs, peers: peers, warnFB: warnFB,
 	}
-	chosen, sc, reason, fb := pickGeminiOrAny(eligible, goneIDs, pools, prevModel, normRole, normTier)
-	return buildRolePick(normRole, normTier, chosen.ID, reason, fb, sc), nil
+	return pickPolicyCandidate(candidates, ctx), nil
 }
 
 func partitionActiveEntries(entries []CatalogEntry) (active, eligible []CatalogEntry, goneIDs map[string]bool) {

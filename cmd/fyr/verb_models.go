@@ -3,12 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,10 +22,43 @@ import (
 
 const bareExplainSentinel = "\x00all"
 
+type modelsCSVFlag struct {
+	vals []string
+}
+
+func (f *modelsCSVFlag) String() string { return strings.Join(f.vals, ",") }
+
+func (f *modelsCSVFlag) Set(s string) error {
+	parts := strings.Split(s, ",")
+	if len(parts) == 0 {
+		return errors.New("empty value")
+	}
+	for _, part := range parts {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			return fmt.Errorf("empty value in %q", s)
+		}
+		f.vals = append(f.vals, p)
+	}
+	return nil
+}
+
 // modelsOpts holds parsed flags for `fyr models`.
 type modelsOpts struct {
-	pick, tier, explain string
-	refresh, jsonOut    bool
+	pick, tier, explain             string
+	callerFamily, callerModel       string
+	model, failover, diversity      string
+	role, subfamily, effort         string
+	clearRole                       string
+	excludeFamilies                 modelsCSVFlag
+	disableFamilies, enableFamilies modelsCSVFlag
+	max, runs, softShed, hardShed   int
+	bench, refresh, jsonOut         bool
+}
+
+type modelsParsedFlags struct {
+	policySub string
+	set       map[string]bool
 }
 
 func modelsOptsOf(c *runtimeCtx) *modelsOpts {
@@ -39,15 +73,18 @@ func modelsOptsOf(c *runtimeCtx) *modelsOpts {
 }
 
 func modelsVerb() verb {
-	return verb{flags: registerModelsFlags, writesState: modelsWritesState, run: runModels}
+	return verb{flags: registerModelsFlags, writesState: modelsWritesState, positional: true, run: runModels}
 }
 
 func modelsWritesState(c *runtimeCtx) bool {
+	if args := c.fs.Args(); len(args) > 0 {
+		return len(args) == 2 && args[0] == "policy" && (args[1] == "set" || args[1] == "reset")
+	}
 	o := modelsOptsOf(c)
 	if (o.tier != "" && o.pick == "") || (o.explain != "" && o.pick != "") {
 		return false
 	}
-	if o.refresh || !models.CatalogExists(c.home) {
+	if o.bench || o.refresh || !models.CatalogExists(c.home) {
 		return true
 	}
 	if o.pick != "" {
@@ -61,105 +98,184 @@ func modelsWritesState(c *runtimeCtx) bool {
 func registerModelsFlags(c *runtimeCtx) {
 	o := &modelsOpts{}
 	c.opts = o
-	c.fs.Bool("bench", false, "probe up to --max 0-run active models and record kind=bench trials")
-	c.fs.String("caller-family", "", "with --pick: caller `FAMILY` (gemini, anthropic or other)")
-	c.fs.StringVar(&o.explain, "explain", "", "print profile, score breakdown, and empirical stats for model `ID` (or all if omitted)")
-	c.fs.BoolVar(&o.jsonOut, "json", false, "print the catalog, --pick, --explain or --bench result as JSON")
-	c.fs.Int("max", models.DefaultBenchMax, "with --bench: probe at most `N` 0-run active models (default 3)")
-	c.fs.String("model", "", "with --bench: probe only the active non-interactive model `ID`")
+	c.fs.BoolVar(&o.bench, "bench", false, "probe up to --max low-evidence active models into metrics.db")
+	c.fs.StringVar(&o.callerFamily, "caller-family", "", "with --pick: caller `FAMILY` (gemini, anthropic or other)")
+	c.fs.StringVar(&o.callerModel, "caller-model", "", "with --pick: concrete caller model `ID` for cross-subfamily diversity")
+	c.fs.StringVar(&o.clearRole, "clear-role", "", "with policy set: remove saved preference for `ROLE`")
+	c.fs.Var(&o.disableFamilies, "disable-family", "with policy set: disable family `FAM` (repeatable or comma-separated)")
+	c.fs.StringVar(&o.diversity, "diversity", "", "with policy set: diversity `MODE` (cross_family, cross_subfamily, none)")
+	c.fs.StringVar(&o.effort, "effort", "", "with policy set --role: preferred `EFF` (low, medium, high, xhigh, max)")
+	c.fs.Var(&o.enableFamilies, "enable-family", "with policy set: re-enable family `FAM` (repeatable or comma-separated)")
+	c.fs.Var(&o.excludeFamilies, "exclude-family", "with --pick: exclude family `FAM` (repeatable or comma-separated)")
+	c.fs.StringVar(&o.explain, "explain", "", "print profile, score breakdown and stats for model `ID` (or all)")
+	c.fs.StringVar(&o.failover, "failover", "", "with policy set: failover `MODE` (strict or warn)")
+	c.fs.IntVar(&o.hardShed, "hard-shed", models.DefaultHardShedHeadroomPct, "with policy set: hard shedding headroom `PCT` (0..100)")
+	c.fs.BoolVar(&o.jsonOut, "json", false, "print the catalog, --pick, --explain, --bench or policy result as JSON")
+	c.fs.IntVar(&o.max, "max", models.DefaultBenchMax, "with --bench: probe at most `N` active models (default 3)")
+	c.fs.StringVar(&o.model, "model", "", "with --bench: probe only the active non-interactive model `ID`")
 	c.fs.StringVar(&o.pick, "pick", "", "pick one model for `ROLE` (builder, planner, judge, security, ...)")
 	c.fs.BoolVar(&o.refresh, "refresh", false, "re-query agy models and update .config/fyr/models.json")
+	c.fs.StringVar(&o.role, "role", "", "with policy set: target `ROLE` for --subfamily or --effort")
+	c.fs.IntVar(&o.runs, "runs", 1, "with --bench: probes per target `N` (1..5, default 1)")
+	c.fs.IntVar(&o.softShed, "soft-shed", models.DefaultSoftShedHeadroomPct, "with policy set: soft shedding headroom `PCT` (0..100)")
+	c.fs.StringVar(&o.subfamily, "subfamily", "", "with policy set --role: preferred subfamily `SUB`")
 	c.fs.StringVar(&o.tier, "tier", "", "with --pick: the tier `T`, pro, flash or light")
 }
 
-type modelsBenchFlags struct {
-	bench, maxSet, modelSet, callerSet bool
-	model, callerFamily                string
-	max                                int
-}
-
-func parseAndValidateModels(c *runtimeCtx) (modelsBenchFlags, error) {
-	bf := modelsBenchFlags{max: models.DefaultBenchMax}
-	c.fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "bench":
-			bf.bench = f.Value.String() == "true"
-		case "caller-family":
-			bf.callerFamily, bf.callerSet = f.Value.String(), true
-		case "model":
-			bf.model, bf.modelSet = f.Value.String(), true
-		case "max":
-			bf.maxSet = true
-			bf.max, _ = strconv.Atoi(f.Value.String())
-		}
-	})
-	if err := validateModelsFlags(c, bf); err != nil {
-		return bf, err
+func parseAndValidateModels(c *runtimeCtx) (modelsParsedFlags, error) {
+	pf := modelsParsedFlags{set: map[string]bool{}}
+	c.fs.Visit(func(f *flag.Flag) { pf.set[f.Name] = true })
+	sub, err := models.ParseModelsPolicySubcommand(c.fs.Args())
+	if err != nil {
+		return pf, usageErr(c.out, "models", err.Error())
 	}
-	return bf, nil
-}
-
-func validateModelsFlags(c *runtimeCtx, bf modelsBenchFlags) error {
+	pf.policySub = sub
 	o := modelsOptsOf(c)
-	switch {
-	case o.tier != "" && o.pick == "":
-		return usageErr(c.out, "models", "fyr models: --tier requires --pick")
-	case bf.callerSet && o.pick == "":
-		return usageErr(c.out, "models", "fyr models: --caller-family requires --pick")
-	case o.explain != "" && o.pick != "":
-		return usageErr(c.out, "models", "fyr models: --explain and --pick cannot be combined")
-	case bf.modelSet && !bf.bench:
-		return usageErr(c.out, "models", "fyr models: --model requires --bench")
-	case bf.maxSet && !bf.bench:
-		return usageErr(c.out, "models", "fyr models: --max requires --bench")
-	case bf.bench && (o.pick != "" || o.explain != ""):
-		return usageErr(c.out, "models", "fyr models: --bench cannot be combined with --pick or --explain")
-	case bf.bench && bf.max < 1:
-		return usageErr(c.out, "models", "fyr models: --max must be at least 1")
+	chk := models.ModelsCLIFlagCheck{
+		PolicySub: sub, SetFlags: pf.set,
+		Pick: o.pick, Tier: o.tier, Explain: o.explain,
+		CallerFamily: o.callerFamily, CallerModel: o.callerModel,
+		ExcludeFamilies: o.excludeFamilies.vals,
+		Bench:           o.bench, Max: o.max, Runs: o.runs,
+		Failover: o.failover, Diversity: o.diversity,
+		Role: o.role, ClearRole: o.clearRole,
 	}
-	if o.pick != "" {
-		if _, _, err := models.NormalizeRoleTier(o.pick, o.tier); err != nil {
-			return usageErr(c.out, "models", "fyr models: "+err.Error())
-		}
-		if _, err := models.NormalizeCallerFamily(bf.callerFamily); err != nil {
-			return usageErr(c.out, "models", "fyr models: "+err.Error())
-		}
+	if err := models.ValidateModelsCLIFlags(chk, isGlobalFlag); err != nil {
+		return pf, usageErr(c.out, "models", err.Error())
 	}
-	return nil
+	return pf, nil
 }
 
 func runModels(c *runtimeCtx) error {
-	o := modelsOptsOf(c)
-	bf, err := parseAndValidateModels(c)
+	pf, err := parseAndValidateModels(c)
 	if err != nil {
 		return err
+	}
+	if pf.policySub != "" {
+		return runModelsPolicy(c, pf)
+	}
+	pol, _, err := models.LoadPolicy(c.home)
+	if err != nil {
+		fmt.Fprintf(stderr, "models: %v\n", err)
+		return exitCode(1)
 	}
 	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 
 	agyPath, _ := dream.ResolveBinary("agy", c.home)
-	cat, poolsProbed, err := loadOrRefreshCatalog(sig, c, agyPath)
+	cat, poolsProbed, err := loadOrRefreshCatalog(sig, c, agyPath, &pol)
 	if err != nil {
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return exitCode(1)
 	}
-	if bf.bench {
-		return runModelsBench(sig, c, cat, agyPath, bf)
+	o := modelsOptsOf(c)
+	if o.bench {
+		return runModelsBench(sig, c, cat, agyPath, &pol)
 	}
 	if o.explain != "" {
 		return runModelsExplain(c, cat, o.explain)
 	}
 	if o.pick != "" {
-		return runModelsPick(sig, c, cat, agyPath, poolsProbed, bf.callerFamily)
+		return runModelsPick(sig, c, cat, agyPath, poolsProbed, &pol)
 	}
 	if o.jsonOut {
 		return writeIndentedJSON(c, cat)
 	}
-	printCatalogText(c, cat)
+	fmt.Fprint(c.out, models.FormatCatalogText(cat))
 	return nil
 }
 
-func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string) (models.Catalog, bool, error) {
+func runModelsPolicy(c *runtimeCtx, pf modelsParsedFlags) error {
+	o := modelsOptsOf(c)
+	switch pf.policySub {
+	case "reset":
+		return runModelsPolicyReset(c, o.jsonOut)
+	case "show":
+		pol, exists, err := models.LoadPolicy(c.home)
+		if err != nil {
+			fmt.Fprintf(stderr, "models: %v\n", err)
+			return exitCode(1)
+		}
+		if o.jsonOut {
+			return writeIndentedJSON(c, pol)
+		}
+		fmt.Fprint(c.out, models.FormatPolicyText(pol, exists, models.PolicyPath(c.home)))
+		return nil
+	default:
+		return runModelsPolicySet(c, o, pf.set)
+	}
+}
+
+func runModelsPolicyReset(c *runtimeCtx, jsonOut bool) error {
+	if err := models.ResetPolicy(c.home); err != nil {
+		fmt.Fprintf(stderr, "models: %v\n", err)
+		return exitCode(1)
+	}
+	def := models.DefaultPolicy()
+	if jsonOut {
+		return writeIndentedJSON(c, struct {
+			Reset  bool          `json:"reset"`
+			Path   string        `json:"path"`
+			Policy models.Policy `json:"policy"`
+		}{Reset: true, Path: models.PolicyPath(c.home), Policy: def})
+	}
+	fmt.Fprintf(c.out, "Policy reset to defaults (%s removed)\n", models.PolicyPath(c.home))
+	return nil
+}
+
+func runModelsPolicySet(c *runtimeCtx, o *modelsOpts, set map[string]bool) error {
+	mut := buildModelsPolicyMutation(o, set)
+	var mutErr error
+	updated, err := models.UpdatePolicy(c.home, func(cur models.Policy) (models.Policy, error) {
+		next, merr := models.ApplyPolicyMutations(cur, mut)
+		if merr != nil {
+			mutErr = merr
+		}
+		return next, merr
+	})
+	if mutErr != nil {
+		return usageErr(c.out, "models", "fyr models policy set: "+mutErr.Error())
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "models: %v\n", err)
+		return exitCode(1)
+	}
+	if o.jsonOut {
+		return writeIndentedJSON(c, updated)
+	}
+	fmt.Fprint(c.out, models.FormatPolicyText(updated, true, models.PolicyPath(c.home)))
+	return nil
+}
+
+func buildModelsPolicyMutation(o *modelsOpts, set map[string]bool) models.PolicyMutation {
+	mut := models.PolicyMutation{
+		DisableFamilies: o.disableFamilies.vals,
+		EnableFamilies:  o.enableFamilies.vals,
+		FailoverPolicy:  o.failover,
+		DiversityMode:   o.diversity,
+		Role:            o.role,
+		ClearRole:       o.clearRole,
+	}
+	if set["soft-shed"] {
+		v := o.softShed
+		mut.SoftHeadroomPct = &v
+	}
+	if set["hard-shed"] {
+		v := o.hardShed
+		mut.HardHeadroomPct = &v
+	}
+	if set["subfamily"] {
+		v := o.subfamily
+		mut.Subfamily = &v
+	}
+	if set["effort"] {
+		v := o.effort
+		mut.Effort = &v
+	}
+	return mut
+}
+
+func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, pol *models.Policy) (models.Catalog, bool, error) {
 	o := modelsOptsOf(c)
 	if o.refresh || !models.CatalogExists(c.home) {
 		cat, err := models.RefreshCatalog(ctx, c.home, agyPath, loadMetricsModelEvidence(c.home))
@@ -185,7 +301,7 @@ func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string) (m
 	if o.pick != "" {
 		return cat, false, nil
 	}
-	return models.RebuildCatalogWithEvidence(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home))), false, nil
+	return models.RebuildCatalogWithEvidenceAndPolicy(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)), pol), false, nil
 }
 
 func isCrossFamilyPick(role, tier string) bool {
@@ -196,9 +312,9 @@ func isCrossFamilyPick(role, tier string) bool {
 	return err == nil && isCrossFamilyRole(normRole)
 }
 
-func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, bf modelsBenchFlags) error {
-	jsonOut := modelsOptsOf(c).jsonOut
-	targets, err := models.SelectBenchTargets(cat, bf.model, bf.max)
+func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, pol *models.Policy) error {
+	o := modelsOptsOf(c)
+	targets, err := models.SelectBenchTargetsWithPolicy(cat, o.model, o.max, pol)
 	if err != nil {
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return exitCode(1)
@@ -207,38 +323,41 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 		fmt.Fprintln(stderr, "models: agy not found on PATH for --bench")
 		return exitCode(1)
 	}
-	rep, err := models.RunBench(ctx, c.home, agyPath, targets, func(rec models.BenchTrialRecord) error {
+	rep, err := models.RunBenchWithOptions(ctx, c.home, agyPath, targets, func(rec models.BenchTrialRecord) error {
 		return metrics.RecordTrial(c.home, metrics.TrialInput{
 			Run: rec.Run, Label: "bench=sanity", Kind: "bench", Harness: buildVersion(),
 			Status: rec.Status, Cause: rec.Cause, StartedAt: rec.StartedAt,
 			Seconds: max(rec.DurationMS/1000, 0), DurationMS: rec.DurationMS,
 			Model: rec.Model, PolicyModel: rec.Model,
 		})
-	})
+	}, models.BenchOptions{Runs: o.runs})
 	if err != nil {
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return exitCode(1)
 	}
-	updated := models.RebuildCatalogWithEvidence(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)))
+	updated := models.RebuildCatalogWithEvidenceAndPolicy(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)), pol)
 	if err := models.SaveCatalog(c.home, updated); err != nil {
 		fmt.Fprintf(stderr, "models: %v\n", err)
 		return exitCode(1)
 	}
-	models.FinalizeBenchReport(c.out, &rep, updated, !jsonOut)
-	if jsonOut {
+	models.FinalizeBenchReport(c.out, &rep, updated, !o.jsonOut)
+	if o.jsonOut {
 		return writeIndentedJSON(c, rep)
 	}
 	return nil
 }
 
-func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, callerFamily string) error {
+func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
 	o := modelsOptsOf(c)
 	normRole, normTier, _ := models.NormalizeRoleTier(o.pick, o.tier)
 	pickOpts := models.PickRoleOptions{
-		Home:         c.home,
-		AgyPath:      agyPath,
-		ForceRefresh: o.refresh && !poolsProbed,
-		CallerFamily: callerFamily,
+		Home:            c.home,
+		AgyPath:         agyPath,
+		ForceRefresh:    o.refresh && !poolsProbed,
+		CallerFamily:    o.callerFamily,
+		CallerModel:     o.callerModel,
+		ExcludeFamilies: o.excludeFamilies.vals,
+		Policy:          pol,
 	}
 	pick, pools, err := models.PickRoleFromCatalogForHome(ctx, cat, pickOpts, o.pick, o.tier)
 	if err != nil {
@@ -248,13 +367,12 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
 	freshCached := !pickOpts.ForceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl)
 	if agyPath == "" && !freshCached && isCrossFamilyRole(normRole) && isAnthropicPick(cat.Entries, pick.Model) {
-		fb, fbErr := fallbackPickWithoutAgy(cat, normRole, normTier)
+		fb, fbErr := fallbackPickWithoutAgy(cat, normRole, normTier, pickOpts)
 		if fbErr != nil {
 			fmt.Fprintf(stderr, "models: %v\n", fbErr)
 			return exitCode(1)
 		}
-		pick = fb
-		pools = nil
+		pick, pools = fb, nil
 	}
 	if len(pools) > 0 && c.home != "" && models.CheckHomeDir(c.home) == nil {
 		models.PersistCatalogPoolsBestEffort(c.home, pools)
@@ -282,18 +400,14 @@ func isAnthropicPick(entries []models.CatalogEntry, modelID string) bool {
 	return strings.HasPrefix(strings.ToLower(modelID), "claude")
 }
 
-func nonAnthropicEntries(entries []models.CatalogEntry) []models.CatalogEntry {
-	out := make([]models.CatalogEntry, 0, len(entries))
-	for _, e := range entries {
-		if !strings.EqualFold(e.Family, "anthropic") {
-			out = append(out, e)
-		}
+func fallbackPickWithoutAgy(cat models.Catalog, normRole, normTier string, opts models.PickRoleOptions) (models.RolePick, error) {
+	req := models.PickRequest{
+		CallerFamily:    opts.CallerFamily,
+		CallerModel:     opts.CallerModel,
+		ExcludeFamilies: append(slices.Clone(opts.ExcludeFamilies), "anthropic"),
+		Policy:          opts.Policy,
 	}
-	return out
-}
-
-func fallbackPickWithoutAgy(cat models.Catalog, normRole, normTier string) (models.RolePick, error) {
-	fb, err := models.PickFromEntriesWithPools(nonAnthropicEntries(cat.Entries), nil, cat.Pools, normRole, normTier)
+	fb, err := models.PickFromEntriesWithPolicy(cat.Entries, nil, cat.Pools, normRole, normTier, req)
 	if err != nil {
 		return models.RolePick{}, fmt.Errorf("agy not found on PATH; cannot verify Anthropic quota for %s: %w", normRole, err)
 	}
@@ -318,7 +432,7 @@ func runModelsExplain(c *runtimeCtx, cat models.Catalog, target string) error {
 			if jsonOut {
 				return writeIndentedJSON(c, e)
 			}
-			printCatalogEntryDetail(c, e)
+			fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
 			return nil
 		}
 	}
@@ -338,90 +452,9 @@ func runModelsExplainAll(c *runtimeCtx, cat models.Catalog, jsonOut bool) error 
 		if i > 0 {
 			fmt.Fprintln(c.out)
 		}
-		printCatalogEntryDetail(c, e)
+		fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
 	}
 	return nil
-}
-
-func printCatalogEntryDetail(c *runtimeCtx, e models.CatalogEntry) {
-	fmt.Fprintf(c.out, "ID: %s (%s)\n", e.ID, e.Status)
-	fmt.Fprintf(c.out, "Family/Subfamily: %s / %s · Tier: %s · Effort: %s · Speed: %s · Mode: %s\n",
-		e.Family, e.Subfamily, e.Tier, e.Effort, e.Speed, e.Mode)
-	if e.Summary != "" {
-		fmt.Fprintf(c.out, "Summary: %s\n", e.Summary)
-	}
-	if len(e.BestFor) > 0 {
-		fmt.Fprintf(c.out, "Best-for: %s\n", strings.Join(e.BestFor, ", "))
-	}
-	if len(e.AvoidFor) > 0 {
-		fmt.Fprintf(c.out, "Avoid-for: %s\n", strings.Join(e.AvoidFor, ", "))
-	}
-	if tot := models.TotalEvidenceRuns(e.Evidence); tot > 0 || e.Evidence.DecayedRuns > 0 {
-		fmt.Fprintf(c.out, "Evidence: %d runs (decayed %.2f/%.2f, work %d/%d @ %.0fs, trials %d/%d, judge %d/%d, ratings %d)\n",
-			tot, e.Evidence.DecayedSuccesses, e.Evidence.DecayedRuns, e.Evidence.WorkPass, e.Evidence.WorkRuns, e.Evidence.WorkMeanSeconds,
-			max(e.Evidence.EvalPass, e.Evidence.TrialPass), max(e.Evidence.EvalRuns, e.Evidence.TrialRuns), e.Evidence.JudgePass, e.Evidence.JudgeRuns, e.Evidence.RatingRuns)
-	} else {
-		fmt.Fprintln(c.out, "Evidence: 0 runs (unprobed --bench candidate)")
-	}
-	if e.Score != nil {
-		fmt.Fprintf(c.out, "Score: %.3f (posterior=%.3f, ucb1=%.3f, headroom_penalty=%.3f, decayed_runs=%.2f)\n",
-			e.Score.RankScore, e.Score.PosteriorMean, e.Score.ExploreBonus, e.Score.HeadroomPenalty, e.Score.DecayedRuns)
-	}
-	if e.RetiringOn != "" {
-		fmt.Fprintf(c.out, "Retiring: %s\n", e.RetiringOn)
-	}
-	if e.ChangelogNote != "" {
-		fmt.Fprintf(c.out, "Changelog: %s\n", e.ChangelogNote)
-	}
-}
-
-func printCatalogText(c *runtimeCtx, cat models.Catalog) {
-	fmt.Fprintf(c.out, "%-30s  %-6s  %-9s  %-5s  %-10s  %-7s  %-22s  %s\n",
-		"MODEL", "STATUS", "FAMILY", "TIER", "EFFORT", "DECAYED", "SCORE (POST/UCB/PEN)", "BEST FOR")
-	for _, e := range cat.Entries {
-		eff := e.Effort
-		if eff == "" {
-			eff = "-"
-		}
-		runs := "-"
-		if n, s := models.EffectiveEvidence(e.Evidence); n > 0 {
-			runs = fmt.Sprintf("%.1f/%.1f", s, n)
-		}
-		spd := "-"
-		if e.Score != nil {
-			spd = fmt.Sprintf("%.2f (%.2f+%.2f-%.2f)", e.Score.RankScore, e.Score.PosteriorMean, e.Score.ExploreBonus, e.Score.HeadroomPenalty)
-		}
-		best := e.DisplayName
-		if len(e.BestFor) > 0 {
-			best = strings.Join(e.BestFor, ",")
-		} else if best == "" {
-			best = "-"
-		}
-		if e.RetiringOn != "" {
-			best += " [retiring " + e.RetiringOn + "]"
-		}
-		fmt.Fprintf(c.out, "%-30s  %-6s  %-9s  %-5s  %-10s  %-7s  %-22s  %s\n",
-			e.ID, e.Status, e.Family, e.Tier, eff, runs, spd, best)
-	}
-	printCatalogRolePicks(c, cat.Picks)
-}
-
-func printCatalogRolePicks(c *runtimeCtx, picks map[string]models.RolePick) {
-	if len(picks) == 0 {
-		return
-	}
-	fmt.Fprintln(c.out, "\nRole picks:")
-	for _, rt := range models.StandardRoleTiers {
-		p, ok := picks[rt[0]+":"+rt[1]]
-		if !ok {
-			continue
-		}
-		line := fmt.Sprintf("  %s (%s): %s — %s", p.Role, p.Tier, p.Model, p.Reason)
-		if p.FallbackReason != "" && p.FallbackReason != p.Reason {
-			line += fmt.Sprintf(" [fallback: %s]", p.FallbackReason)
-		}
-		fmt.Fprintln(c.out, line)
-	}
 }
 
 func refreshModelsBestEffort(parent context.Context, home string) {

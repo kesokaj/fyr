@@ -277,3 +277,75 @@ func TestPickRoleExpiredSameFamilyAndCrossFamilyRepickReason(t *testing.T) {
 		t.Fatalf("expired anthropic caller + unparseable /usage fell back to stale pools: pick=%+v live=%+v err=%v", pickUnparseable, liveUnparseable, err)
 	}
 }
+
+func TestPickRoleAnthropicProbeEligibilityAndStrictFallback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 15, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	entries := []CatalogEntry{
+		{ID: "gemini-4-alpha-high", DisplayName: "Gemini 4 Alpha (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-beta-high", DisplayName: "Gemini 4 Beta (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+	}
+
+	// 1. Under diversity_mode=cross_subfamily (and none) with Anthropic eligible, stale cache must probe
+	//    Anthropic quota and fall back safely when /usage is unreadable.
+	for _, mode := range []string{"cross_subfamily", "none"} {
+		pol := DefaultPolicy()
+		pol.DiversityMode = mode
+		if mode == "none" {
+			pol.RolePreferences = map[string]RolePreference{"judge": {Subfamily: "opus"}}
+		}
+		calls := 0
+		offlineProbe := func(context.Context, string) (string, error) {
+			calls++
+			return "", errors.New("usage offline")
+		}
+		staleCat := Catalog{
+			UpdatedAt:      now.Format(time.RFC3339),
+			QuotaUpdatedAt: now.Add(-30 * time.Minute).Format(time.RFC3339),
+			Entries:        entries,
+		}
+		pick, _, err := PickRoleFromCatalogForHome(ctx, staleCat, PickRoleOptions{
+			AgyPath: "agy", Policy: &pol, UsageProbe: offlineProbe, Now: nowFn,
+		}, "judge", "pro")
+		if err != nil || calls != 1 || pick.Family == "anthropic" || !strings.Contains(pick.FallbackReason, "/usage unreadable") {
+			t.Fatalf("mode=%s offline probe: pick=%+v calls=%d err=%v, want non-anthropic fallback with /usage unreadable", mode, pick, calls, err)
+		}
+	}
+
+	// 2. Under failover_policy=warn with gemini disabled, Anthropic below soft floor (15% > 0%)
+	//    must NOT cross into disabled gemini; only true exhaustion (0%) triggers warn failover.
+	warnNoGem := DefaultPolicy()
+	warnNoGem.DisabledFamilies = []string{"gemini"}
+	warnNoGem.FailoverPolicy = "warn"
+	belowFloorCat := Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Add(-time.Minute).Format(time.RFC3339),
+		Entries:        entries,
+		Pools: []Pool{
+			{Name: "Gemini Models", Five: 80, Week: 80},
+			{Name: "Claude and GPT models", Five: 15, Week: 50},
+		},
+	}
+	stayPick, _, err := PickRoleFromCatalogForHome(ctx, belowFloorCat, PickRoleOptions{
+		AgyPath: "agy", Policy: &warnNoGem, Now: nowFn,
+	}, "judge", "pro")
+	if err != nil || stayPick.Family != "anthropic" {
+		t.Fatalf("below soft floor with disabled gemini under warn: got (%+v, %v), want anthropic (must not cross into disabled family)", stayPick, err)
+	}
+
+	exhaustedCat := belowFloorCat
+	exhaustedCat.Pools = []Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 0, Week: 0},
+	}
+	warnPick, _, err := PickRoleFromCatalogForHome(ctx, exhaustedCat, PickRoleOptions{
+		AgyPath: "agy", Policy: &warnNoGem, Now: nowFn,
+	}, "judge", "pro")
+	if err != nil || warnPick.Family != "gemini" || !strings.Contains(warnPick.FallbackReason, "failover_policy=warn") {
+		t.Fatalf("exhausted enabled family under warn: got (%+v, %v), want gemini with failover_policy=warn", warnPick, err)
+	}
+}

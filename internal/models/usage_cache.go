@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -26,13 +27,16 @@ var usageNowFunc = func() time.Time { return time.Now().UTC() }
 
 // PickRoleOptions configures catalog-based role picking and quota cache behavior.
 type PickRoleOptions struct {
-	Home         string
-	AgyPath      string
-	ForceRefresh bool
-	QuotaTTL     time.Duration                                 // <= 0 uses AdaptivePoolQuotaTTL(cat.Pools)
-	CallerFamily string                                        // optional caller family for cross-family roles
-	UsageProbe   func(context.Context, string) (string, error) // nil uses UsageProbeFunc
-	Now          func() time.Time                              // nil uses usageNowFunc
+	Home            string
+	AgyPath         string
+	ForceRefresh    bool
+	QuotaTTL        time.Duration                                 // <= 0 uses AdaptivePoolQuotaTTL(cat.Pools)
+	CallerFamily    string                                        // optional caller family for cross-family roles
+	CallerModel     string                                        // optional concrete caller model for cross-subfamily diversity
+	ExcludeFamilies []string                                      // optional per-call hard family exclusions
+	Policy          *Policy                                       // nil loads LoadPolicy(Home) (fail closed on error)
+	UsageProbe      func(context.Context, string) (string, error) // nil uses UsageProbeFunc
+	Now             func() time.Time                              // nil uses usageNowFunc
 }
 
 // AdaptivePoolQuotaTTL returns LowPoolQuotaTTL (2m) when any active pool has
@@ -92,8 +96,9 @@ func validPoolWindow(v int) bool {
 }
 
 // PickRoleFromCatalogForHome selects an active model from cat for role+tier,
-// reusing fresh cached pool quotas when available unless opts.ForceRefresh is set,
-// and returning any freshly probed live pools to persist into models.json.
+// enforcing models-policy.json (fail-closed), reusing fresh cached pool quotas
+// when available unless opts.ForceRefresh is set, and returning any freshly
+// probed live pools to persist into models.json.
 func PickRoleFromCatalogForHome(ctx context.Context, cat Catalog, opts PickRoleOptions, role, tier string) (RolePick, []Pool, error) {
 	normRole, normTier, err := NormalizeRoleTier(role, tier)
 	if err != nil {
@@ -103,23 +108,66 @@ func PickRoleFromCatalogForHome(ctx context.Context, cat Catalog, opts PickRoleO
 	if err != nil {
 		return RolePick{}, nil, err
 	}
+	pol, err := resolvePickRoleOptionsPolicy(opts)
+	if err != nil {
+		return RolePick{}, nil, err
+	}
+	req := PickRequest{
+		CallerFamily:    normCaller,
+		CallerModel:     opts.CallerModel,
+		ExcludeFamilies: opts.ExcludeFamilies,
+		Policy:          &pol,
+	}
 	ttl := opts.QuotaTTL
 	if ttl <= 0 {
 		ttl = AdaptivePoolQuotaTTL(cat.Pools)
 	}
-	crossFamily := IsCrossFamilyRole(normRole)
 	freshCache := !opts.ForceRefresh && HasFreshPoolQuotas(cat, modelsNow(opts.Now), ttl)
-	if !crossFamily {
-		return pickSameFamilyWithQuota(ctx, cat, opts, normRole, normTier, normCaller, freshCache)
+	if shouldUseAnthropicQuotaProbe(normRole, pol, opts, normCaller, freshCache) {
+		return pickCrossFamilyWithQuota(ctx, cat, opts, normRole, normTier, req, freshCache)
 	}
-	if opts.AgyPath == "" && !freshCache {
-		pick, err := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, nil, normRole, normTier, normCaller)
-		return pick, nil, err
-	}
-	return pickCrossFamilyWithQuota(ctx, cat, opts, normRole, normTier, normCaller, freshCache)
+	return pickRoleWithQuota(ctx, cat, opts, normRole, normTier, req, freshCache)
 }
 
-func pickSameFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOptions, normRole, normTier, normCaller string, freshCache bool) (RolePick, []Pool, error) {
+func resolvePickRoleOptionsPolicy(opts PickRoleOptions) (Policy, error) {
+	if opts.Policy != nil {
+		return ValidateAndNormalizePolicy(*opts.Policy)
+	}
+	if strings.TrimSpace(opts.Home) != "" {
+		pol, _, err := LoadPolicy(opts.Home)
+		return pol, err
+	}
+	return DefaultPolicy(), nil
+}
+
+func shouldUseAnthropicQuotaProbe(normRole string, pol Policy, opts PickRoleOptions, normCaller string, freshCache bool) bool {
+	if !IsCrossFamilyRole(normRole) {
+		return false
+	}
+	if opts.AgyPath == "" && !freshCache {
+		return false
+	}
+	if slices.Contains(pol.DisabledFamilies, "anthropic") {
+		return false
+	}
+	for _, ex := range opts.ExcludeFamilies {
+		if f, err := NormalizePolicyFamily(ex); err == nil && f == "anthropic" {
+			return false
+		}
+	}
+	if pol.DiversityMode == "cross_family" {
+		effCaller := normCaller
+		if effCaller == "" && strings.TrimSpace(opts.CallerModel) != "" {
+			effCaller, _, _ = ClassifyModel(opts.CallerModel, "")
+		}
+		if effCaller == "anthropic" {
+			return false
+		}
+	}
+	return true
+}
+
+func pickRoleWithQuota(ctx context.Context, cat Catalog, opts PickRoleOptions, normRole, normTier string, req PickRequest, freshCache bool) (RolePick, []Pool, error) {
 	activePools := cat.Pools
 	var livePools []Pool
 	if !freshCache {
@@ -132,78 +180,71 @@ func pickSameFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOpti
 			}
 		}
 	}
-	pick, err := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, activePools, normRole, normTier, normCaller)
-	return pick, livePools, err
-}
-
-func pickCrossFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOptions, normRole, normTier, normCaller string, freshCache bool) (RolePick, []Pool, error) {
-	if normCaller == "anthropic" {
-		return pickCrossFamilyAnthropicCaller(ctx, cat, opts, normRole, normTier, freshCache)
-	}
-	pick, err := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, nil, normRole, normTier, normCaller)
-	if err != nil || !isAnthropicEntryID(cat.Entries, pick.Model) {
-		return pick, nil, err
-	}
-	active := activeAutoPickEntries(cat.Entries)
-	gem, gemScore, _, _ := pickGeminiOrAny(active, nil, nil, "", normRole, normTier)
-	initialGemID := gem.ID
-	model, reason, fb, livePools, activePools := resolveAnthropicQuota(ctx, cat, opts, normRole, pick.Model, initialGemID, freshCache)
-	if allActivePoolsExhausted(active, activePools) {
-		return RolePick{}, livePools, ErrAllPoolsExhausted
-	}
-	if fb != "" {
-		if len(activePools) > 0 {
-			gem, gemScore, _, _ = pickGeminiOrAny(active, nil, activePools, "", normRole, normTier)
-			if isAnthropicFamily(gem.Family) {
-				picked, perr := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, activePools, normRole, normTier, normCaller)
-				return picked, livePools, perr
-			}
-			if gem.ID != "" && gem.ID != initialGemID {
-				famLabel := "Gemini"
-				if !isGeminiFamily(gem.Family, gem.ID) {
-					famLabel = nonEmpty(gem.Family, "other")
-				}
-				reason = strings.ReplaceAll(reason, "Gemini ("+initialGemID+")", famLabel+" ("+gem.ID+")")
-				fb = strings.ReplaceAll(fb, "Gemini ("+initialGemID+")", famLabel+" ("+gem.ID+")")
-				reason = strings.ReplaceAll(reason, "("+initialGemID+")", "("+gem.ID+")")
-				fb = strings.ReplaceAll(fb, "("+initialGemID+")", "("+gem.ID+")")
-			}
-			model = gem.ID
-		}
-		return buildRolePick(normRole, normTier, model, reason, fb, gemScore), livePools, nil
-	}
-	return finalizeAnthropicPick(cat, pick, activePools, normRole, normTier, reason), livePools, nil
-}
-
-func pickCrossFamilyAnthropicCaller(ctx context.Context, cat Catalog, opts PickRoleOptions, normRole, normTier string, freshCache bool) (RolePick, []Pool, error) {
-	activePools, livePools := cat.Pools, ([]Pool)(nil)
-	if !freshCache {
-		activePools = nil
-		if uText, err := probeUsageForHomeWith(ctx, opts.Home, opts.AgyPath, opts.UsageProbe); err == nil {
-			if parsed, perr := ParseUsage(uText); perr == nil {
-				livePools, activePools = parsed, parsed
-			}
-		}
-	}
-	pick, err := PickFromEntriesWithPoolsAndCaller(cat.Entries, cat.Picks, activePools, normRole, normTier, "anthropic")
+	pick, err := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, activePools, normRole, normTier, req)
 	if err != nil {
 		return RolePick{}, livePools, err
 	}
-	if freshCache && pick.FallbackReason == "" && !strings.Contains(pick.Reason, "cached") {
+	if freshCache && IsCrossFamilyRole(normRole) && pick.FallbackReason == "" && !strings.Contains(pick.Reason, "cached") {
 		pick.Reason += "; cached"
 	}
 	return pick, livePools, nil
 }
 
-func activeAutoPickEntries(entries []CatalogEntry) []CatalogEntry {
-	active := filterEntries(entries, func(e CatalogEntry) bool {
-		ApplyModelProfile(&e)
-		return e.Status != "gone" && isAutoPickEligible(e)
-	})
-	if len(active) == 0 {
-		active = filterEntries(entries, func(e CatalogEntry) bool { return e.Status != "gone" })
+func pickCrossFamilyWithQuota(ctx context.Context, cat Catalog, opts PickRoleOptions, normRole, normTier string, req PickRequest, freshCache bool) (RolePick, []Pool, error) {
+	pick, err := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, nil, normRole, normTier, req)
+	if err != nil {
+		return RolePick{}, nil, err
 	}
-	return active
+	if !isAnthropicEntryID(cat.Entries, pick.Model) {
+		return pickRoleWithQuota(ctx, cat, opts, normRole, normTier, req, freshCache)
+	}
+	fallbackReq := req
+	fallbackReq.ExcludeFamilies = append(slices.Clone(req.ExcludeFamilies), "anthropic")
+	if req.Policy != nil {
+		strictPol := policyClone(*req.Policy)
+		strictPol.FailoverPolicy = "strict"
+		fallbackReq.Policy = &strictPol
+	}
+	fallbackPick, ferr := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, nil, normRole, normTier, fallbackReq)
+	if ferr != nil {
+		return pickRoleWithQuota(ctx, cat, opts, normRole, normTier, req, freshCache)
+	}
+	_, reason, fb, livePools, activePools := resolveAnthropicQuota(ctx, cat, opts, normRole, pick.Model, fallbackPick.Model, freshCache)
+	if fb != "" {
+		return applyAnthropicQuotaFallback(cat, fallbackPick, fallbackReq, req, activePools, livePools, normRole, normTier, reason, fb)
+	}
+	return finalizeAnthropicPick(cat, pick, activePools, normRole, normTier, req, reason), livePools, nil
+}
+
+func applyAnthropicQuotaFallback(cat Catalog, fallbackPick RolePick, fallbackReq, origReq PickRequest, activePools, livePools []Pool, normRole, normTier, reason, fb string) (RolePick, []Pool, error) {
+	if len(activePools) == 0 {
+		fallbackPick.Reason = reason
+		fallbackPick.FallbackReason = policyJoinFallback(fb, fallbackPick.FallbackReason)
+		return fallbackPick, livePools, nil
+	}
+	repick, rerr := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, activePools, normRole, normTier, fallbackReq)
+	if rerr != nil {
+		picked, perr := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, activePools, normRole, normTier, origReq)
+		return picked, livePools, perr
+	}
+	if repick.Model != fallbackPick.Model {
+		reason, fb = rewriteFallbackModelName(reason, fb, fallbackPick.Model, repick)
+	}
+	repick.Reason = reason
+	repick.FallbackReason = policyJoinFallback(fb, repick.FallbackReason)
+	return repick, livePools, nil
+}
+
+func rewriteFallbackModelName(reason, fb, oldID string, repick RolePick) (string, string) {
+	famLabel := "Gemini"
+	if repick.Family != "gemini" {
+		famLabel = nonEmpty(repick.Family, "other")
+	}
+	reason = strings.ReplaceAll(reason, "Gemini ("+oldID+")", famLabel+" ("+repick.Model+")")
+	fb = strings.ReplaceAll(fb, "Gemini ("+oldID+")", famLabel+" ("+repick.Model+")")
+	reason = strings.ReplaceAll(reason, "("+oldID+")", "("+repick.Model+")")
+	fb = strings.ReplaceAll(fb, "("+oldID+")", "("+repick.Model+")")
+	return reason, fb
 }
 
 func resolveAnthropicQuota(ctx context.Context, cat Catalog, opts PickRoleOptions, role, anthropicModel, geminiFallback string, freshCache bool) (model, reason, fb string, livePools, activePools []Pool) {
@@ -215,10 +256,19 @@ func resolveAnthropicQuota(ctx context.Context, cat Catalog, opts PickRoleOption
 	return model, reason, fb, livePools, livePools
 }
 
-func finalizeAnthropicPick(cat Catalog, base RolePick, pools []Pool, normRole, normTier, reason string) RolePick {
-	scoredPick, serr := PickFromEntriesWithPools(cat.Entries, cat.Picks, pools, normRole, normTier)
+func finalizeAnthropicPick(cat Catalog, base RolePick, pools []Pool, normRole, normTier string, req PickRequest, reason string) RolePick {
+	scoredPick, serr := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, pools, normRole, normTier, req)
 	if serr != nil {
 		scoredPick = base
+	}
+	if !isAnthropicEntryID(cat.Entries, scoredPick.Model) {
+		if strings.Contains(reason, "; cached") && scoredPick.FallbackReason == "" && !strings.Contains(scoredPick.Reason, "cached") {
+			scoredPick.Reason += "; cached"
+		}
+		return scoredPick
+	}
+	if scoredPick.Model != base.Model {
+		reason = strings.ReplaceAll(reason, base.Model, scoredPick.Model)
 	}
 	scoredPick.Reason = reason + "; " + formatScoreSummary(ScoreBreakdown{
 		PriorMean: scoredPick.PriorMean, PosteriorMean: scoredPick.PosteriorMean,

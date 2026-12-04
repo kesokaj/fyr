@@ -28,11 +28,12 @@ type BenchProbeFunc func(ctx context.Context, home, agyPath, modelID, prompt str
 
 var BenchRunnerFunc BenchProbeFunc = RunBenchProbe
 
-// BenchOptions configures headless bench runner and clock seams. Zero/nil
-// fields fall back to BenchRunnerFunc and time.Now().UTC().
+// BenchOptions configures headless bench runner, repeat count, and clock seams.
+// Zero/nil fields fall back to BenchRunnerFunc, Runs=1, and time.Now().UTC().
 type BenchOptions struct {
 	Runner BenchProbeFunc
 	Now    func() time.Time
+	Runs   int
 }
 
 type BenchTrialRecord struct {
@@ -81,26 +82,40 @@ func benchProbeArgs(modelID, prompt string) []string {
 	return append(args, "--model", modelID)
 }
 
+// NeedsBenchCalibration reports whether ev has fewer than 1.0 effective
+// decayed runs and should be targeted by automatic `--bench` calibration.
+func NeedsBenchCalibration(ev ModelEvidence) bool {
+	n, _ := EffectiveEvidence(ev)
+	return n < 1.0
+}
+
 func SelectBenchTargets(cat Catalog, explicitModel string, maxModels int) ([]CatalogEntry, error) {
+	return SelectBenchTargetsWithPolicy(cat, explicitModel, maxModels, nil)
+}
+
+// SelectBenchTargetsWithPolicy selects eligible active models with
+// NeedsBenchCalibration (skipping disabled_families when pol != nil), or the
+// explicitly requested model if explicitModel is non-empty (rejecting disabled
+// families under strict failover_policy).
+func SelectBenchTargetsWithPolicy(cat Catalog, explicitModel string, maxModels int, pol *Policy) ([]CatalogEntry, error) {
 	if maxModels <= 0 {
 		maxModels = DefaultBenchMax
 	}
-	if target := strings.ToLower(strings.TrimSpace(explicitModel)); target != "" {
-		for _, e := range cat.Entries {
-			ApplyModelProfile(&e)
-			if strings.EqualFold(e.ID, target) {
-				if e.Status == "gone" || e.InteractiveOnly || e.Mode == "orchestrator" {
-					return nil, fmt.Errorf("model %q is gone or interactive-only and cannot run headless --bench", explicitModel)
-				}
-				return []CatalogEntry{e}, nil
-			}
+	disabled := map[string]bool{}
+	strict := false
+	if pol != nil {
+		for _, f := range pol.DisabledFamilies {
+			disabled[strings.ToLower(strings.TrimSpace(f))] = true
 		}
-		return nil, fmt.Errorf("no model %q in catalog", explicitModel)
+		strict = !strings.EqualFold(strings.TrimSpace(pol.FailoverPolicy), "warn")
+	}
+	if target := strings.ToLower(strings.TrimSpace(explicitModel)); target != "" {
+		return selectExplicitBenchTarget(cat.Entries, explicitModel, target, disabled, strict)
 	}
 	var cands []CatalogEntry
 	for _, e := range cat.Entries {
 		ApplyModelProfile(&e)
-		if isAutoPickEligible(e) && HasZeroEvidence(e.Evidence) {
+		if isAutoPickEligible(e) && !disabled[policyEntryFamily(e)] && NeedsBenchCalibration(e.Evidence) {
 			cands = append(cands, e)
 		}
 	}
@@ -108,6 +123,22 @@ func SelectBenchTargets(cat Catalog, explicitModel string, maxModels int) ([]Cat
 		return betterBenchTarget(cands[i], cands[j], cat.Pools)
 	})
 	return cands[:min(len(cands), maxModels)], nil
+}
+
+func selectExplicitBenchTarget(entries []CatalogEntry, explicitModel, lowerTarget string, disabled map[string]bool, strict bool) ([]CatalogEntry, error) {
+	for _, e := range entries {
+		ApplyModelProfile(&e)
+		if strings.EqualFold(e.ID, lowerTarget) {
+			if e.Status == "gone" || e.InteractiveOnly || e.Mode == "orchestrator" {
+				return nil, fmt.Errorf("model %q is gone or interactive-only and cannot run headless --bench", explicitModel)
+			}
+			if fam := policyEntryFamily(e); strict && disabled[fam] {
+				return nil, fmt.Errorf("model %q belongs to disabled family %q (failover_policy=strict)", explicitModel, fam)
+			}
+			return []CatalogEntry{e}, nil
+		}
+	}
+	return nil, fmt.Errorf("no model %q in catalog", explicitModel)
 }
 
 func betterBenchTarget(a, b CatalogEntry, pools []Pool) bool {
@@ -135,19 +166,36 @@ func RunBenchWithOptions(ctx context.Context, home, agyPath string, targets []Ca
 	if nowFn == nil {
 		nowFn = func() time.Time { return time.Now().UTC() }
 	}
-	rep := BenchReport{Results: make([]BenchResult, 0, len(targets))}
+	runs := opts.Runs
+	if runs <= 0 {
+		runs = 1
+	}
+	rep := BenchReport{Results: make([]BenchResult, 0, len(targets)*runs)}
 	stamp := nowFn().UTC().Format("20060102-150405.000")
 	for i, t := range targets {
+		if err := runBenchTargetRepeats(ctx, home, agyPath, stamp, i+1, runs, t, runner, nowFn, record, &rep); err != nil {
+			return rep, err
+		}
+	}
+	return rep, nil
+}
+
+func runBenchTargetRepeats(ctx context.Context, home, agyPath, stamp string, idx, runs int, t CatalogEntry, runner BenchProbeFunc, nowFn func() time.Time, record func(BenchTrialRecord) error, rep *BenchReport) error {
+	for r := 1; r <= runs; r++ {
 		if ctx.Err() != nil {
-			return rep, ctx.Err()
+			return ctx.Err()
 		}
 		started := nowFn().UTC()
 		raw, pErr := runner(ctx, home, agyPath, t.ID, BenchPrompt, BenchTimeout)
 		durMS := max(time.Since(started).Milliseconds(), 1)
 		status, cause := classifyBenchOutcome(raw, pErr)
 		if record != nil {
-			if err := record(BenchTrialRecord{Run: fmt.Sprintf("bench/%s/%d/%s", stamp, i+1, t.ID), Model: t.ID, Status: status, Cause: cause, StartedAt: started, DurationMS: durMS}); err != nil {
-				return rep, err
+			runID := fmt.Sprintf("bench/%s/%d/%s", stamp, idx, t.ID)
+			if runs > 1 {
+				runID = fmt.Sprintf("bench/%s/%d/%d/%s", stamp, idx, r, t.ID)
+			}
+			if err := record(BenchTrialRecord{Run: runID, Model: t.ID, Status: status, Cause: cause, StartedAt: started, DurationMS: durMS}); err != nil {
+				return err
 			}
 		}
 		rep.Probed++
@@ -158,7 +206,7 @@ func RunBenchWithOptions(ctx context.Context, home, agyPath string, targets []Ca
 		}
 		rep.Results = append(rep.Results, BenchResult{Model: t.ID, Status: status, Cause: cause, DurationMS: durMS})
 	}
-	return rep, nil
+	return nil
 }
 
 func FinalizeBenchReport(w io.Writer, rep *BenchReport, cat Catalog, writeText bool) {
