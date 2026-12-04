@@ -8,17 +8,17 @@
 
 ## Now
 
-`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 2: Core Model Routing Policy, Cold-Start & Scoring Fixes**
-- [ ] Strict fail-closed `models-policy.json` (`0600`, no symlinks, unknown/duplicate key rejection, `<= 16 KiB`) in `internal/models/policy.go`
-- [ ] Hard `disabled_families` (`strict`), dynamic codename-free `diversity_mode` + `--caller-model`/`--exclude-family`, soft `role_preferences`, `40%/20%` quota shedding, extended `RolePick` JSON
-- [ ] Cold-start hyper-priors, `ExploreBonus` `n=0` fix, `verifier:flash` skew fix, `--bench` (`DecayedRuns < 1.0`, `--runs N`)
-- [ ] `fyr models policy show|set|reset` in `cmd/fyr/verb_models.go` (in-place `35/35`) + `fyr uninstall` preservation test
+`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 3: Read-Only Advisory `fyr models policy suggest`**
+- [ ] Implement read-only stratified evidence reader in `internal/metrics/policy_evidence.go` (keeping `internal/metrics <= 34/35`): Tier 1 eval rows, Tier 2 role-scoped telemetry (separate judge vs worker credit), Tier 3 catalog lifecycle
+- [ ] Implement pure-Go read-only suggestion engine in `internal/models/policy_suggest.go` (`UPGRADE`/`DOWNSHIFT`/`REPLACE`/`PROBE_NEW`/`KEEP`, `n >= 5`, honors `disabled_families` & `diversity_mode`, `writesState = false`, copy-pasteable `policy set` commands)
+- [ ] Wire `fyr models policy suggest [--role <r>] [--since YYYY-MM-DD] [--include-disabled] [--json]` in `cmd/fyr/verb_models.go` and optional 1-line pointer in `internal/report/`
+- [ ] Checkpoint — `go test -race ./internal/metrics/... ./internal/models/... ./internal/report/... && go test -count=1 ./cmd/fyr/... && go test -count=1 .`
 
 ## Next
 
-- Phase 3 — Read-Only Advisory `fyr models policy suggest` (`internal/metrics/policy_evidence.go`, `internal/models/policy_suggest.go`, `cmd/fyr/verb_models.go`, `internal/report/`)
-- Phase 4 — Disjoint Slices 4A (Dispatch/Gate/Verify/Isolate/Dream), 4B (Lean Hooks/Vet/Partial-Scaffold), 4C (Test Parallelization & Surgical `[secrets]` Fix)
-- Phase 5 — `/fyr-release` Rename, Workflows, Two-Speed Skills/Rules Trim, Docs & `PRD.md` `enforced by:` Sync -> Phase 6 Benchmark & Handoff
+- Phase 4 — Disjoint Slices 4A (Dispatch/Gate/Verify/Isolate/Dream + `PickFromCatalogForHome`), 4B (Lean Hooks/Vet/Partial-Scaffold), 4C (Test Parallelization & Surgical `[secrets]` Fix)
+- Phase 5 — `/fyr-release` Rename, Workflows, Two-Speed Skills/Rules Trim, Docs & `PRD.md` `enforced by:` Sync
+- Phase 6 — Isolated Empirical Hydrogen vs Neon Benchmark & Closing Operator Handoff
 
 ## Backlog
 
