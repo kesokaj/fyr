@@ -111,33 +111,34 @@ type Scope struct {
 // FTSFallbackStopwords lists common prose words skipped by bounded symbol queries and FTS fallback.
 var FTSFallbackStopwords = map[string]bool{
 	"about": true, "added": true, "adding": true, "after": true, "again": true, "also": true, "always": true,
-	"another": true, "based": true, "before": true, "being": true, "below": true, "better": true,
-	"between": true, "both": true, "broken": true, "build": true, "change": true, "changes": true,
-	"check": true, "checks": true, "clean": true, "cleanup": true, "could": true, "count": true,
-	"create": true, "current": true, "debug": true, "delete": true, "does": true, "doing": true,
-	"done": true, "each": true, "else": true, "enough": true, "ensure": true, "error": true,
+	"another": true, "based": true, "bash": true, "before": true, "being": true, "below": true, "better": true,
+	"between": true, "both": true, "broken": true, "build": true, "call": true, "change": true, "changes": true,
+	"check": true, "checks": true, "clean": true, "cleanup": true, "code": true, "could": true, "count": true,
+	"create": true, "current": true, "data": true, "debug": true, "delete": true, "docs": true, "does": true,
+	"doing": true, "done": true, "each": true, "else": true, "enough": true, "ensure": true, "error": true,
 	"errors": true, "even": true, "every": true, "example": true, "existing": true, "explain": true,
-	"failed": true, "failing": true, "fails": true, "find": true, "first": true,
-	"from": true, "further": true, "give": true, "good": true, "great": true,
-	"have": true, "having": true, "help": true, "here": true, "however": true,
-	"implement": true, "improve": true, "improved": true, "improving": true, "inspect": true, "into": true, "investigate": true, "issue": true, "just": true, "keep": true, "know": true,
-	"like": true, "list": true, "loading": true, "look": true, "looking": true,
-	"make": true, "making": true, "many": true, "modify": true, "more": true, "most": true,
-	"much": true, "must": true, "need": true, "never": true, "next": true,
-	"note": true, "notes": true, "often": true, "only": true, "other": true,
-	"over": true, "part": true, "please": true, "problem": true, "question": true,
-	"refactor": true, "remove": true, "rename": true, "return": true, "returns": true, "review": true, "same": true,
-	"section": true, "several": true, "should": true, "show": true, "since": true,
-	"skill": true, "skills": true, "some": true, "something": true, "still": true,
-	"such": true, "sure": true, "take": true, "tell": true, "than": true,
-	"that": true, "their": true, "them": true, "then": true, "there": true,
-	"these": true, "they": true, "thing": true, "think": true, "this": true,
-	"those": true, "through": true, "trace": true, "under": true, "until": true, "update": true, "upon": true,
-	"used": true, "using": true, "value": true, "values": true, "verify": true, "very": true, "want": true, "wants": true,
-	"well": true, "were": true, "what": true, "when": true, "where": true,
-	"whether": true, "which": true, "while": true, "with": true, "without": true,
-	"work": true, "working": true, "works": true, "would": true, "write": true,
-	"your": true,
+	"failed": true, "failing": true, "fails": true, "file": true, "files": true, "find": true, "first": true,
+	"flag": true, "from": true, "func": true, "further": true, "give": true, "good": true, "great": true,
+	"hash": true, "have": true, "having": true, "help": true, "here": true, "hook": true, "however": true,
+	"implement": true, "improve": true, "improved": true, "improving": true, "inspect": true, "into": true,
+	"investigate": true, "issue": true, "item": true, "json": true, "just": true, "keep": true, "know": true,
+	"like": true, "line": true, "lines": true, "list": true, "load": true, "loading": true, "lock": true,
+	"look": true, "looking": true, "make": true, "making": true, "many": true, "mode": true, "modify": true,
+	"more": true, "most": true, "much": true, "must": true, "name": true, "need": true, "never": true,
+	"next": true, "note": true, "notes": true, "often": true, "only": true, "open": true, "other": true,
+	"over": true, "part": true, "path": true, "plan": true, "please": true, "problem": true, "question": true,
+	"read": true, "refactor": true, "remove": true, "rename": true, "return": true, "returns": true,
+	"review": true, "rule": true, "same": true, "save": true, "section": true, "seed": true, "send": true,
+	"several": true, "should": true, "show": true, "since": true, "size": true, "skill": true, "skills": true,
+	"some": true, "something": true, "span": true, "spec": true, "still": true, "such": true, "sure": true,
+	"sync": true, "take": true, "tell": true, "term": true, "test": true, "text": true, "than": true,
+	"that": true, "their": true, "them": true, "then": true, "there": true, "these": true, "they": true,
+	"thing": true, "think": true, "this": true, "those": true, "through": true, "time": true, "trace": true,
+	"type": true, "under": true, "until": true, "update": true, "upon": true, "used": true, "user": true,
+	"using": true, "value": true, "values": true, "verify": true, "very": true, "want": true, "wants": true,
+	"well": true, "were": true, "what": true, "when": true, "where": true, "whether": true, "which": true,
+	"while": true, "with": true, "without": true, "word": true, "work": true, "working": true, "works": true,
+	"would": true, "write": true, "your": true,
 }
 
 // SortedMapKeys returns the true keys of m in sorted order.
@@ -218,13 +219,17 @@ func ReadIndexable(fsRoot *os.Root, rel string) (string, bool) {
 
 // Rank scores every symbol in g with Personalized PageRank biased toward query and activeFiles.
 func (g *Graph) Rank(query string, activeFiles map[string]bool) []RankedSymbol {
+	return g.rankWithFTSSeeds(query, activeFiles, nil)
+}
+
+func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsSeeds map[int]float64) []RankedSymbol {
 	if len(g.Syms) == 0 {
 		return nil
 	}
 	terms := ParseQueryTerms(query)
-	mul, matched := g.computeMultipliers(terms, activeFiles)
+	mul, matched := g.computeMultipliers(terms, activeFiles, ftsSeeds)
 	pers := g.buildPersonalization(mul, matched, activeFiles)
-	scores := g.runPowerMethod(mul, pers, len(terms) > 0 || len(activeFiles) > 0)
+	scores := g.runPowerMethod(mul, pers, len(terms) > 0 || len(activeFiles) > 0 || len(ftsSeeds) > 0)
 	for i := range g.Syms {
 		g.Syms[i].Score = scores[i]
 	}
@@ -242,31 +247,39 @@ func (g *Graph) Rank(query string, activeFiles map[string]bool) []RankedSymbol {
 	return out
 }
 
-func (g *Graph) computeMultipliers(terms []string, activeFiles map[string]bool) ([]float64, []bool) {
+func (g *Graph) computeMultipliers(terms []string, activeFiles map[string]bool, ftsSeeds map[int]float64) ([]float64, []bool) {
 	mul, matched := make([]float64, len(g.Syms)), make([]bool, len(g.Syms))
 	for i, s := range g.Syms {
-		m := 1.0
-		if matched[i] = MatchesPromptTerms(s, terms); matched[i] {
-			m *= multInPrompt
-		}
-		if len(s.Name) >= 8 {
-			m *= multLongIdent
-		}
-		if !s.Exported {
-			m *= multUnexported
-		}
-		if g.defFile[s.Name] > 5 {
-			m *= multManyFiles
-		}
-		if activeFiles[s.Path] {
-			m *= multActiveFile
-		}
-		if !matched[i] && strings.HasSuffix(s.Path, "_test.go") {
-			m *= multUnexported
-		}
-		mul[i] = m
+		mul[i], matched[i] = g.symbolMultiplier(s, terms, activeFiles, ftsSeeds[i])
 	}
 	return mul, matched
+}
+
+func (g *Graph) symbolMultiplier(s RankedSymbol, terms []string, activeFiles map[string]bool, ftsBoost float64) (float64, bool) {
+	m := 1.0
+	matched := MatchesPromptTerms(s, terms) || ftsBoost > 0
+	if matched {
+		m *= multInPrompt
+	}
+	if ftsBoost > 0 {
+		m *= ftsBoost
+	}
+	if len(s.Name) >= 8 {
+		m *= multLongIdent
+	}
+	if !s.Exported {
+		m *= multUnexported
+	}
+	if g.defFile[s.Name] > 5 {
+		m *= multManyFiles
+	}
+	if activeFiles[s.Path] {
+		m *= multActiveFile
+	}
+	if !matched && strings.HasSuffix(s.Path, "_test.go") {
+		m *= multUnexported
+	}
+	return m, matched
 }
 
 func (g *Graph) buildPersonalization(mul []float64, matched []bool, activeFiles map[string]bool) []float64 {
@@ -384,7 +397,7 @@ func matchSinglePromptTerm(tl, nameLow, qualLow, pathLow, baseLow string, shortS
 	if pathLow == tl || (strings.HasSuffix(tl, ".sh") && filepath.Base(pathLow) == filepath.Base(tl)) {
 		return true
 	}
-	if shortShellSym {
+	if shortShellSym || FTSFallbackStopwords[tl] {
 		return false
 	}
 	if nameLow == tl || qualLow == tl || baseLow == tl {

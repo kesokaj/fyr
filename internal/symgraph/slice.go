@@ -1,6 +1,8 @@
 package symgraph
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -38,11 +40,12 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 	}
 	active := sc.activeFiles(o.Session, o.ActiveFiles)
 	var (
-		g   *Graph
-		err error
+		g        *Graph
+		ftsSeeds map[int]float64
+		err      error
 	)
 	if (strings.TrimSpace(o.Slice) != "" || len(active) > 0) && o.Hops <= 2 {
-		g, err = sc.LoadBoundedSymGraph(o.Slice, active, o.IncludeDocs, o.Hops)
+		g, ftsSeeds, err = sc.loadBoundedSymGraphWithSeedsCtx(context.Background(), o.Slice, active, o.IncludeDocs, o.Hops)
 	} else {
 		g, err = sc.LoadSymGraphOpts(o.IncludeDocs)
 	}
@@ -52,8 +55,11 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 	if len(g.Syms) == 0 {
 		return nil
 	}
-	ranked := g.Rank(o.Slice, active)
-	tiers := g.SelectSliceTiers(o.Slice, ranked, o.Hops)
+	ranked := g.rankWithFTSSeeds(o.Slice, active, ftsSeeds)
+	tiers := g.selectSliceTiers(o.Slice, ranked, o.Hops, ftsSeeds, o.Hook == "")
+	if o.Hook != "" && len(tiers.Hop0) == 0 {
+		return nil
+	}
 	maxBytes := max(200, o.Budget*4)
 	content := sc.renderSliceCapsule(o, g, tiers, maxBytes)
 	_, err = io.WriteString(out, content)
@@ -62,11 +68,15 @@ func (sc *Scope) BuildContextSlice(o SliceOptions, out io.Writer) error {
 
 // SelectSliceTiers selects hop-0, hop-1, and hop-2 symbol indices.
 func (g *Graph) SelectSliceTiers(query string, ranked []RankedSymbol, maxHops int) SliceTiers {
+	return g.selectSliceTiers(query, ranked, maxHops, nil, true)
+}
+
+func (g *Graph) selectSliceTiers(query string, ranked []RankedSymbol, maxHops int, ftsSeeds map[int]float64, allowFallback bool) SliceTiers {
 	terms := ParseQueryTerms(query)
 	hop := map[int]int{}
 	var t SliceTiers
 	for _, s := range ranked {
-		if MatchesPromptTerms(s, terms) {
+		if MatchesPromptTerms(s, terms) || ftsSeeds[s.Idx] > 0 {
 			hop[s.Idx] = 0
 			t.Hop0 = append(t.Hop0, s.Idx)
 			if len(t.Hop0) >= 5 {
@@ -74,11 +84,14 @@ func (g *Graph) SelectSliceTiers(query string, ranked []RankedSymbol, maxHops in
 			}
 		}
 	}
-	if len(t.Hop0) == 0 {
+	if len(t.Hop0) == 0 && allowFallback {
 		for i := 0; i < min(3, len(ranked)); i++ {
 			hop[ranked[i].Idx] = 0
 			t.Hop0 = append(t.Hop0, ranked[i].Idx)
 		}
+	}
+	if len(t.Hop0) == 0 {
+		return t
 	}
 	if maxHops >= 1 {
 		t.Hop1 = g.collectHop1(t.Hop0, hop)
@@ -176,6 +189,212 @@ func (sc *Scope) BuildFileSkeleton(targetPath string, out io.Writer) error {
 		return fmt.Errorf("search: no indexed symbols for %s", targetPath)
 	}
 	return nil
+}
+
+const symbolBodyTruncNotice = "... (truncated at budget)\n"
+
+// BuildSymbolBody writes 1-based numbered lines for symbols in targetPath matching
+// any entry in nameFilters (empty = exported/top-level declarations) within budget tokens (chars/4).
+func (sc *Scope) BuildSymbolBody(targetPath string, nameFilters []string, budget int, out io.Writer) error {
+	if budget <= 0 {
+		budget = DefaultSliceBudget
+	}
+	chosenPath, syms, err := sc.queryFileSymbols(targetPath)
+	if err != nil {
+		return err
+	}
+	if len(syms) == 0 {
+		return fmt.Errorf("search: no indexed symbols for %s", targetPath)
+	}
+	filters := cleanSymbolFilters(nameFilters)
+	selected, err := selectSymbolBodyTargets(chosenPath, syms, filters)
+	if err != nil {
+		return err
+	}
+	content := sc.renderSymbolBodyWithinBudget(chosenPath, filters, selected, budget)
+	_, err = io.WriteString(out, content)
+	return err
+}
+
+func (sc *Scope) queryFileSymbols(targetPath string) (string, []RankedSymbol, error) {
+	if sc == nil || sc.DB == nil || len(sc.Projects) == 0 {
+		return "", nil, nil
+	}
+	rel := sc.NormalizePath(targetPath)
+	inSQL, projArgs := projectsInClause(sc.Projects)
+	q := `SELECT f.path, sy.oid, sy.name, sy.recv, sy.kind, sy.start_line, sy.end_line, sy.sig, sy.exported
+		FROM symbols sy JOIN files f ON f.oid = sy.oid
+		WHERE f.project IN ` + inSQL + ` AND (f.path = ? OR f.path LIKE '%' || ?)
+		ORDER BY CASE WHEN f.path = ? THEN 0 ELSE 1 END, f.path, sy.start_line, sy.end_line`
+	args := append(projArgs, rel, "/"+rel, rel)
+	rows, err := sc.DB.Query(q, args...)
+	if err != nil {
+		return "", nil, err
+	}
+	defer rows.Close()
+	return scanSingleFileSymbols(rows)
+}
+
+func scanSingleFileSymbols(rows interface {
+	Next() bool
+	Scan(...any) error
+	Err() error
+}) (string, []RankedSymbol, error) {
+	chosenPath := ""
+	var out []RankedSymbol
+	for rows.Next() {
+		var s RankedSymbol
+		var exp int
+		if err := rows.Scan(&s.Path, &s.OID, &s.Name, &s.Recv, &s.Kind, &s.StartLine, &s.EndLine, &s.Sig, &exp); err != nil {
+			return "", nil, err
+		}
+		if chosenPath == "" {
+			chosenPath = s.Path
+		}
+		if s.Path != chosenPath {
+			break
+		}
+		s.Exported = exp != 0
+		out = append(out, s)
+	}
+	return chosenPath, out, rows.Err()
+}
+
+func cleanSymbolFilters(raw []string) []string {
+	var out []string
+	for _, f := range raw {
+		if trimmed := strings.TrimSpace(f); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func selectSymbolBodyTargets(chosenPath string, syms []RankedSymbol, filters []string) ([]RankedSymbol, error) {
+	if len(filters) == 0 {
+		return selectDefaultFileSymbols(syms), nil
+	}
+	var out []RankedSymbol
+	seen := make([]bool, len(syms))
+	for _, want := range filters {
+		matched := matchSymbolFilterIndices(syms, want)
+		if len(matched) == 0 {
+			return nil, fmt.Errorf("search: no symbol matching %s in %s; run fyr ast --skeleton %s", want, chosenPath, chosenPath)
+		}
+		for _, idx := range matched {
+			if !seen[idx] {
+				seen[idx] = true
+				out = append(out, syms[idx])
+			}
+		}
+	}
+	return out, nil
+}
+
+func selectDefaultFileSymbols(syms []RankedSymbol) []RankedSymbol {
+	var exported, topLevel []RankedSymbol
+	for _, s := range syms {
+		if s.Exported {
+			exported = append(exported, s)
+		}
+		if s.Recv == "" {
+			topLevel = append(topLevel, s)
+		}
+	}
+	if len(exported) > 0 {
+		return exported
+	}
+	if len(topLevel) > 0 {
+		return topLevel
+	}
+	return syms
+}
+
+func matchSymbolFilterIndices(syms []RankedSymbol, want string) []int {
+	var exact, fold []int
+	for i, s := range syms {
+		qual := s.QualName()
+		if s.Name == want || qual == want {
+			exact = append(exact, i)
+		} else if strings.EqualFold(s.Name, want) || strings.EqualFold(qual, want) {
+			fold = append(fold, i)
+		}
+	}
+	if len(exact) > 0 {
+		return exact
+	}
+	return fold
+}
+
+func (sc *Scope) renderSymbolBodyWithinBudget(chosenPath string, filters []string, selected []RankedSymbol, budget int) string {
+	maxBytes := max(200, budget*4)
+	label := "exported"
+	if len(filters) > 0 {
+		label = strings.Join(filters, ", ")
+	}
+	var buf bytes.Buffer
+	hdr := fmt.Sprintf("# symbol: %s (%s, budget: %d tokens)\n", chosenPath, label, budget)
+	if len(hdr) <= maxBytes {
+		buf.WriteString(hdr)
+	}
+	cache := SliceLineCache{}
+	clipped := false
+	for _, s := range selected {
+		lines := sc.readLinesRangeCached(cache, s.OID, s.Path, s.StartLine, s.EndLine)
+		if len(lines) == 0 {
+			lines = []string{s.Sig}
+		}
+		makeHdr := func(end int) string {
+			return fmt.Sprintf("[Symbol] %s:%d-%d (%s)  %s\n", s.Path, s.StartLine, end, s.QualName(), s.Kind)
+		}
+		full := renderAllSymbolLines(makeHdr, lines, s.StartLine)
+		if buf.Len()+len(full) <= maxBytes {
+			buf.WriteString(full)
+			continue
+		}
+		clipped = true
+		if avail := maxBytes - buf.Len() - len(symbolBodyTruncNotice); avail > 0 {
+			if partial := fitLinesToBudget(makeHdr, lines, s.StartLine, avail); partial != "" {
+				buf.WriteString(partial)
+			}
+		}
+		break
+	}
+	if clipped {
+		appendTruncNoticeWithinBudget(&buf, maxBytes)
+	}
+	return buf.String()
+}
+
+func renderAllSymbolLines(makeHdr func(int) string, lines []string, startLine int) string {
+	var b strings.Builder
+	b.WriteString(makeHdr(startLine + len(lines) - 1))
+	for i, line := range lines {
+		fmt.Fprintf(&b, "  %d: %s\n", startLine+i, line)
+	}
+	return b.String()
+}
+
+func appendTruncNoticeWithinBudget(buf *bytes.Buffer, maxBytes int) {
+	if buf.Len()+len(symbolBodyTruncNotice) <= maxBytes {
+		buf.WriteString(symbolBodyTruncNotice)
+		return
+	}
+	s := buf.String()
+	limit := max(0, maxBytes-len(symbolBodyTruncNotice))
+	if len(s) > limit {
+		s = s[:limit]
+		if nl := strings.LastIndexByte(s, '\n'); nl >= 0 {
+			s = s[:nl+1]
+		} else {
+			s = ""
+		}
+	}
+	buf.Reset()
+	buf.WriteString(s)
+	if buf.Len()+len(symbolBodyTruncNotice) <= maxBytes {
+		buf.WriteString(symbolBodyTruncNotice)
+	}
 }
 
 // NormalizePath normalizes p relative to sc.Projects.

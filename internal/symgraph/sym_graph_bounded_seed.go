@@ -27,7 +27,9 @@ func querySeedFileOIDsDBCtx(ctx context.Context, db *sql.DB, projects []string, 
 	hasExplicit := false
 	for _, f := range matched {
 		if fileMatchesBoundedTerms(f.Path, filteredTerms) {
-			hasExplicit = true
+			if fileMatchesExplicitPath(f.Path, filteredTerms) {
+				hasExplicit = true
+			}
 			if len(oids) < maxSeedFiles {
 				oids[f.OID] = true
 			}
@@ -87,7 +89,7 @@ func keepSeedCandidate(fp string, includeDocs bool, active map[string]bool, term
 	return (active[fp] || fileMatchesBoundedTerms(fp, terms)) && keepScannedFile(fp, includeDocs, false)
 }
 
-func querySeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, seedOIDs map[string]bool, hasExplicitFileSeed bool, terms []string, maxNames int) ([]RankedSymbol, error) {
+func queryExactSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, seedOIDs map[string]bool, terms []string) ([]RankedSymbol, error) {
 	var merged []RankedSymbol
 	if len(seedOIDs) > 0 {
 		byOID, err := querySymbolsByOIDsDBCtx(ctx, db, projects, includeDocs, SortedMapKeys(seedOIDs))
@@ -103,9 +105,12 @@ func querySeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, i
 		}
 		merged = append(merged, byName...)
 	}
-	merged = mergeAndSortSeedSymbols(merged)
-	if hasStrongIdentSeed(merged, terms) || (hasExplicitFileSeed && len(merged) > 0) || ctx.Err() != nil {
-		return merged, ctx.Err()
+	return mergeAndSortSeedSymbols(merged), ctx.Err()
+}
+
+func queryLikeSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, merged []RankedSymbol, terms []string, maxNames int) ([]RankedSymbol, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	minLikeLen := 4
 	if maxNames <= maxBoundedHookSeedNames {

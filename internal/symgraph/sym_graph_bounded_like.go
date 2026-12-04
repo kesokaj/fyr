@@ -62,7 +62,7 @@ func collectBoundedLikeTermsWithMin(terms []string, minLikeLen int) (exact, long
 	minLikeLen = max(4, minLikeLen)
 	seenMethod := map[string]bool{}
 	for _, tl := range ExpandBoundedSymbolTerms(terms) {
-		if strings.Contains(tl, "/") || len(tl) < 2 {
+		if strings.Contains(tl, "/") || len(tl) < 2 || FTSFallbackStopwords[tl] {
 			continue
 		}
 		isFileLike := boundedFileExts[strings.ToLower(path.Ext(tl))]

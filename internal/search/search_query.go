@@ -248,7 +248,35 @@ func filterQueryWords(words []string) []string {
 	return kept
 }
 
+func unwrapInnerQuotedPhrase(arg string) (string, bool) {
+	trimmed := strings.TrimSpace(arg)
+	if len(trimmed) < 2 || trimmed[0] != '"' || trimmed[len(trimmed)-1] != '"' {
+		return "", false
+	}
+	inner := strings.TrimSpace(trimmed[1 : len(trimmed)-1])
+	if inner == "" {
+		return "", false
+	}
+	return inner, true
+}
+
+func expandQueryWords(words []string) (phrases, plain []string) {
+	for _, w := range words {
+		if inner, ok := unwrapInnerQuotedPhrase(w); ok {
+			phrases = append(phrases, inner)
+			continue
+		}
+		if fields := strings.Fields(w); len(fields) > 0 {
+			plain = append(plain, fields...)
+			continue
+		}
+		plain = append(plain, w)
+	}
+	return phrases, plain
+}
+
 func prepareQueryTerms(words []string) []string {
+	phrases, plain := expandQueryWords(words)
 	var out []string
 	seen := map[string]bool{}
 	add := func(t string) {
@@ -257,27 +285,51 @@ func prepareQueryTerms(words []string) []string {
 			out = append(out, t)
 		}
 	}
-	for _, w := range filterQueryWords(words) {
-		parts := splitQueryIdent(w)
-		if len(parts) == 0 {
-			add(w)
-			continue
-		}
-		var sub []string
-		for _, p := range parts {
-			if len([]rune(p)) >= 2 {
-				sub = append(sub, p)
-			}
-		}
-		if len(sub) == 0 {
-			add(w)
-			continue
-		}
-		for _, p := range sub {
-			add(p)
-		}
+	for _, p := range phrases {
+		add(p)
+	}
+	if len(plain) == 0 {
+		return out
+	}
+	kept := filterQueryWords(plain)
+	if len(phrases) > 0 {
+		kept = dropStopWords(plain)
+	}
+	for _, w := range kept {
+		appendPreparedWord(w, add)
 	}
 	return out
+}
+
+func dropStopWords(words []string) []string {
+	var kept []string
+	for _, w := range words {
+		if !isStopOrShortWord(w) {
+			kept = append(kept, w)
+		}
+	}
+	return kept
+}
+
+func appendPreparedWord(w string, add func(string)) {
+	parts := splitQueryIdent(w)
+	if len(parts) == 0 {
+		add(w)
+		return
+	}
+	var sub []string
+	for _, p := range parts {
+		if len([]rune(p)) >= 2 {
+			sub = append(sub, p)
+		}
+	}
+	if len(sub) == 0 {
+		add(w)
+		return
+	}
+	for _, p := range sub {
+		add(p)
+	}
 }
 
 // words ranks chunks holding every word first, then fills the remaining

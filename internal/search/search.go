@@ -28,6 +28,7 @@ type Options struct {
 	Budget                int                                                                                  // --budget token limit (default 2000, chars/4)
 	Session               string                                                                               // --session conversation ID
 	Skeleton              string                                                                               // --skeleton file path
+	Symbol                string                                                                               // --symbol file path; optional Words filter symbol names
 	Path                  string                                                                               // --path source symbol
 	To                    string                                                                               // --to target symbol for --path
 	Affected              string                                                                               // --affected file path or symbol
@@ -101,6 +102,23 @@ func validate(o *Options, verb string) error {
 }
 
 func validateSearchModes(o *Options) error {
+	normalizeSearchModeWords(o)
+	switch modes := countSearchModes(o); {
+	case modes > 1:
+		return usageError{"search: words, --refs, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --map, --vet and --hook exclude each other; see fyr help search"}
+	case modes == 0:
+		return usageError{"search: give words, --refs <BUG-NNN|ADR-NNN|path>, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --map, --vet or --hook; see fyr help search"}
+	}
+	if o.Hook != "" && normalizeHookEvent(o.Hook) == "" {
+		return usageError{"search: --hook must be one of: session-start pre-invocation pre-tool-use post-tool-use stop; see fyr help search"}
+	}
+	if o.Path != "" && o.To == "" {
+		return usageError{"search: --path requires --to <symbol> or a target symbol argument; see fyr help search"}
+	}
+	return validateSearchBounds(o)
+}
+
+func normalizeSearchModeWords(o *Options) {
 	if o.Path != "" && o.To == "" && len(o.Words) == 1 {
 		o.To = o.Words[0]
 		o.Words = nil
@@ -113,24 +131,20 @@ func validateSearchModes(o *Options) error {
 		o.Vet = strings.TrimSpace(o.Vet + " " + strings.Join(o.Words, " "))
 		o.Words = nil
 	}
+}
+
+func countSearchModes(o *Options) int {
 	modes := 0
-	for _, set := range []bool{len(o.Words) > 0, o.Refs != "", o.Open, o.Slice != "", o.Skeleton != "", o.Path != "", o.Affected != "", o.Map, o.Vet != "", o.Hook != "", o.Contracts != ""} {
+	hasWords := len(o.Words) > 0 && o.Symbol == ""
+	for _, set := range []bool{hasWords, o.Refs != "", o.Open, o.Slice != "", o.Skeleton != "", o.Symbol != "", o.Path != "", o.Affected != "", o.Map, o.Vet != "", o.Hook != "", o.Contracts != ""} {
 		if set {
 			modes++
 		}
 	}
-	switch {
-	case modes > 1:
-		return usageError{"search: words, --refs, --open, --slice, --contracts, --skeleton, --path, --affected, --map, --vet and --hook exclude each other; see fyr help search"}
-	case modes == 0:
-		return usageError{"search: give words, --refs <BUG-NNN|ADR-NNN|path>, --open, --slice, --contracts, --skeleton, --path, --affected, --map, --vet or --hook; see fyr help search"}
-	}
-	if o.Hook != "" && normalizeHookEvent(o.Hook) == "" {
-		return usageError{"search: --hook must be one of: session-start pre-invocation pre-tool-use post-tool-use stop; see fyr help search"}
-	}
-	if o.Path != "" && o.To == "" {
-		return usageError{"search: --path requires --to <symbol> or a target symbol argument; see fyr help search"}
-	}
+	return modes
+}
+
+func validateSearchBounds(o *Options) error {
 	if o.Hops == 0 {
 		o.Hops = defaultSliceHops
 	}
@@ -207,6 +221,8 @@ func Search(o Options, out io.Writer) error {
 		return sc.buildContractsProjection(o, out)
 	case o.Skeleton != "":
 		return sc.buildFileSkeleton(o.Skeleton, out)
+	case o.Symbol != "":
+		return sc.symScope().BuildSymbolBody(o.Symbol, o.Words, o.Budget, out)
 	case o.Path != "":
 		return sc.findSymbolPath(o, out)
 	case o.Affected != "":
