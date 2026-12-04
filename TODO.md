@@ -8,15 +8,14 @@
 
 ## Now
 
-`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 3: Read-Only Advisory `fyr models policy suggest`**
-- [ ] Implement read-only stratified evidence reader in `internal/metrics/policy_evidence.go` (keeping `internal/metrics <= 34/35`): Tier 1 eval rows, Tier 2 role-scoped telemetry (separate judge vs worker credit), Tier 3 catalog lifecycle
-- [ ] Implement pure-Go read-only suggestion engine in `internal/models/policy_suggest.go` (`UPGRADE`/`DOWNSHIFT`/`REPLACE`/`PROBE_NEW`/`KEEP`, `n >= 5`, honors `disabled_families` & `diversity_mode`, `writesState = false`, copy-pasteable `policy set` commands)
-- [ ] Wire `fyr models policy suggest [--role <r>] [--since YYYY-MM-DD] [--include-disabled] [--json]` in `cmd/fyr/verb_models.go` and optional 1-line pointer in `internal/report/`
-- [ ] Checkpoint — `go test -race ./internal/metrics/... ./internal/models/... ./internal/report/... && go test -count=1 ./cmd/fyr/... && go test -count=1 .`
+`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 4: Three Disjoint Slices: 4A (Dispatch/Gate/Verify), 4B (Lean Hooks/Vet), 4C (Test Speed & `[secrets]`)**
+- [ ] **Slice 4A:** 10-role `InferSwarmRole`, `subagentCrossFamilyNotice`, `telemetry_process.go`, `WorkerModel` -> `CallerModel` in `gate/judge.go` / `gate/intent_check.go` / `isolate/worker/judge.go`, `0400` `models-policy.json` staging in `isolate` (excluding `fyr eval`), wire `PickFromCatalogForHome` into `auto`/`dream`/`hooks`, route `fyr dream`/`auto` to `"dreamer"`/`"mechanical"` (keeping G9 `50%/30%` floors), multi-stack `internal/gate/verify.go` (`go.work`, `--test <cmd>`, stack-agnostic `verify.stamp`)
+- [ ] **Slice 4B:** Strip `EXECUTE_IMPROVED_PROMPT`, `VET_FIRST` blocking gate, unrequested skill-digest/pivot dumps, and `isReleasePrompt` in `internal/vet/` & `internal/hooks/`; replace hard `[COORDINATOR_GUARD]` edit blocks (`guard/hook_coordinator.go` in-place `35/35`) with advisory-only at `>= 3` feature/task slices (never `BUG`/`REVIEW`); raise `hook_clamp.go` (`600` lines / `32 KiB`); downgrade `[UNCHANGED]` `<= 250` lines / `<= 12 KiB` to advisory (`readledger/ledger.go`, `hook_pretool.go`); add non-blocking partial-scaffold notice (`internal/brain/resume.go` in-place `35/35` + `SessionStart`)
+- [ ] **Slice 4C:** Parallelize `59/63` safe root `*_test.go` tests + profiled slowest serial tests in `cmd/fyr`, `internal/dream`, `internal/auto` (in-place; record before/after `-race` wall times); surgical `[secrets]` fix in `internal/redact/redact.go` + `path:line (<needle-class>)` in `internal/gate/gate_checks.go`; run dedicated `security` review on `redact`/`gate`
+- [ ] Checkpoint — `go test -count=1 . && go test -race ./internal/redact/... ./internal/gate/... ./internal/vet/... ./internal/hooks/... ./internal/readledger/... ./internal/isolate/...`
 
 ## Next
 
-- Phase 4 — Disjoint Slices 4A (Dispatch/Gate/Verify/Isolate/Dream + `PickFromCatalogForHome`), 4B (Lean Hooks/Vet/Partial-Scaffold), 4C (Test Parallelization & Surgical `[secrets]` Fix)
 - Phase 5 — `/fyr-release` Rename, Workflows, Two-Speed Skills/Rules Trim, Docs & `PRD.md` `enforced by:` Sync
 - Phase 6 — Isolated Empirical Hydrogen vs Neon Benchmark & Closing Operator Handoff
 

@@ -491,6 +491,8 @@ var opsVerbPages = map[string]verbPage{
 			"                  [--json]",
 			"       fyr models policy show|reset [--json]",
 			"       fyr models policy set [policy flags] [--json]",
+			"       fyr models policy suggest [--role ROLE] [--since YYYY-MM-DD]",
+			"                  [--include-disabled] [--json]",
 		},
 		about: []string{
 			"Lists the Antigravity model catalog in ~/.config/fyr/models.json,",
@@ -501,7 +503,8 @@ var opsVerbPages = map[string]verbPage{
 			"role_preferences and quota_shedding); --explain [ID] prints profile,",
 			"score and evidence; --bench calibrates low-evidence models via a 45s",
 			"zero-tool Go/JSON check into metrics.db; policy show|set|reset manages",
-			"models-policy.json (0600, fail-closed). Exit 0 ok, 1 error, 2 usage.",
+			"models-policy.json (0600, fail-closed); policy suggest advises swaps",
+			"read-only from stratified evidence. Exit 0 ok, 1 error, 2 usage.",
 		},
 	},
 	"verify": {

@@ -687,10 +687,12 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
                   [--json]
        fyr models policy show|reset [--json]
        fyr models policy set [policy flags] [--json]
+       fyr models policy suggest [--role ROLE] [--since YYYY-MM-DD]
+                  [--include-disabled] [--json]
 ```
 
 <details>
-<summary>Flags (22)</summary>
+<summary>Flags (24)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -706,13 +708,15 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 | `fyr models --explain` | `ID` | print profile, score breakdown and stats for model ID (or all) |
 | `fyr models --failover` | `MODE` | with policy set: failover MODE (strict or warn) |
 | `fyr models --hard-shed` | `PCT` | with policy set: hard shedding headroom PCT (0..100) |
+| `fyr models --include-disabled` | — | with policy suggest: include disabled families |
 | `fyr models --json` | — | print the catalog, --pick, --explain, --bench or policy result as JSON |
 | `fyr models --max` | `N` | with --bench: probe at most N active models (default 3) |
 | `fyr models --model` | `ID` | with --bench: probe only the active non-interactive model ID |
 | `fyr models --pick` | `ROLE` | pick one model for ROLE (builder, planner, judge, security, ...) |
 | `fyr models --refresh` | — | re-query agy models and update .config/fyr/models.json |
-| `fyr models --role` | `ROLE` | with policy set: target ROLE for --subfamily or --effort |
+| `fyr models --role` | `ROLE` | with policy set\|suggest: target ROLE |
 | `fyr models --runs` | `N` | with --bench: probes per target N (1..5, default 1) |
+| `fyr models --since` | `DATE` | with policy suggest: window start DATE (YYYY-MM-DD) |
 | `fyr models --soft-shed` | `PCT` | with policy set: soft shedding headroom PCT (0..100) |
 | `fyr models --subfamily` | `SUB` | with policy set --role: preferred subfamily SUB |
 | `fyr models --tier` | `T` | with --pick: the tier T, pro, flash or light |

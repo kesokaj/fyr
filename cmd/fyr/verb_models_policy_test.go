@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/models"
 )
 
@@ -215,5 +220,173 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 	}
 	if _, ok, err := models.LoadPolicy(home); err != nil || ok {
 		t.Fatalf("LoadPolicy after CLI reset = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+func TestVerbModelsPolicySuggestCLIAndReportPointer(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. writesState must be false for `policy suggest`.
+	c := newCtx("models", allVerbs()["models"], &bytes.Buffer{})
+	c.home = home
+	if stop, err := c.parse(allVerbs()["models"], []string{"policy", "suggest", "--json"}); stop || err != nil {
+		t.Fatalf("parse policy suggest: stop=%v err=%v", stop, err)
+	}
+	if c.writesState() {
+		t.Fatal("writesState(policy suggest) = true, want false")
+	}
+
+	// 2. Empty home (no catalog, no metrics.db, no policy) exits 0 and creates zero files.
+	var out bytes.Buffer
+	if err := run([]string{"models", "policy", "suggest", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy suggest empty home: %v\n%s", err, out.String())
+	}
+	var emptyRep models.PolicySuggestReport
+	if err := json.Unmarshal(out.Bytes(), &emptyRep); err != nil || !emptyRep.ReadOnly || emptyRep.HasCatalog || emptyRep.HasMetricsStore || emptyRep.ActionableCount != 0 {
+		t.Fatalf("empty suggest json = (%+v, %v)", emptyRep, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, harness.StateDir)); !os.IsNotExist(err) {
+		t.Fatalf("policy suggest created state dir on empty home: %v", err)
+	}
+
+	// 3. Seed policy, catalog, and metrics.db with matched Tier 1 evals proving UPGRADE for builder.
+	pol := models.DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic"}
+	pol.RolePreferences = map[string]models.RolePreference{"builder": {Subfamily: "alpha", Effort: "xhigh"}}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatal(err)
+	}
+	cat := models.Catalog{
+		UpdatedAt: now.Format(time.RFC3339),
+		Pools:     []models.Pool{{Name: "Gemini Models", Five: 80, Week: 80}},
+		Entries: []models.CatalogEntry{
+			{ID: "gemini-4-alpha-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active", Evidence: models.ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 6}},
+			{ID: "gemini-4-beta-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: models.ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 10}},
+			{ID: "claude-opus-5-5-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active", Evidence: models.ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 10}},
+		},
+	}
+	if err := models.SaveCatalog(home, cat); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := metrics.Open(metrics.Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec := func(v int64) *int64 { return &v }
+	for i := 0; i < 6; i++ {
+		st, cause := "pass", ""
+		if i >= 3 {
+			st, cause = "fail", "wrong"
+		}
+		if err := ms.RecordTrial(metrics.Trial{
+			Run: "a-" + string(rune('a'+i)), Label: "eval=builder", Kind: "capability", Harness: "v11",
+			Status: st, Cause: cause, StartedAt: now.Add(-time.Duration(i+1) * time.Hour),
+			Seconds: 90, SessionSeconds: sec(80), PolicyModel: "gemini-4-alpha-xhigh", Tokens: 20000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := ms.RecordTrial(metrics.Trial{
+			Run: "b-" + string(rune('a'+i)), Label: "eval=builder", Kind: "capability", Harness: "v11",
+			Status: "pass", StartedAt: now.Add(-time.Duration(i+1) * time.Hour),
+			Seconds: 50, SessionSeconds: sec(45), PolicyModel: "gemini-4-beta-high", Tokens: 10000,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms.Close()
+
+	// Record checksums before running policy suggest.
+	hashOf := func(p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		h := sha256.Sum256(b)
+		return hex.EncodeToString(h[:])
+	}
+	polHash, catHash, dbHash := hashOf(models.PolicyPath(home)), hashOf(models.CatalogPath(home)), hashOf(metrics.Path(home))
+
+	// Run JSON + text suggest with --role and --since.
+	out.Reset()
+	sinceStr := now.AddDate(0, 0, -7).Format("2006-01-02")
+	if err := run([]string{"models", "policy", "suggest", "--role", "builder", "--since", sinceStr, "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy suggest json: %v\n%s", err, out.String())
+	}
+	var gotRep models.PolicySuggestReport
+	if err := json.Unmarshal(out.Bytes(), &gotRep); err != nil || !gotRep.ReadOnly || gotRep.ActionableCount != 1 ||
+		len(gotRep.Suggestions) != 1 || gotRep.Suggestions[0].Action != models.SuggestActionUpgrade ||
+		gotRep.Suggestions[0].RecommendedModel != "gemini-4-beta-high" ||
+		gotRep.Suggestions[0].Command != "fyr models policy set --role builder --subfamily beta --effort high" {
+		t.Fatalf("policy suggest json mismatch: err=%v rep=%+v", err, gotRep)
+	}
+	out.Reset()
+	if err := run([]string{"models", "policy", "suggest", "--role", "builder", "--home", home}, &out); err != nil {
+		t.Fatalf("policy suggest text: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "UPGRADE") || !strings.Contains(out.String(), "apply: fyr models policy set --role builder") {
+		t.Errorf("policy suggest text unexpected:\n%s", out.String())
+	}
+
+	// Verify zero mutation of models-policy.json, models.json, and metrics.db.
+	if hashOf(models.PolicyPath(home)) != polHash || hashOf(models.CatalogPath(home)) != catHash || hashOf(metrics.Path(home)) != dbHash {
+		t.Fatal("policy suggest mutated on-disk state")
+	}
+
+	// 4. `fyr report --md --no-ingest --global` prints the 1-line advisory pointer.
+	out.Reset()
+	if err := run([]string{"report", "--md", "--no-ingest", "--global", "--home", home}, &out); err != nil {
+		t.Fatalf("fyr report --md: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "> Model policy:") || !strings.Contains(out.String(), "UPGRADE builder") {
+		t.Errorf("fyr report --md missing 1-line policy suggest pointer:\n%s", out.String())
+	}
+
+	// 5. Usage errors exit 2.
+	for _, bad := range [][]string{
+		{"models", "policy", "suggest", "--since", "not-a-date", "--home", home},
+		{"models", "policy", "suggest", "--since", "", "--home", home},
+		{"models", "policy", "suggest", "--role", "", "--home", home},
+		{"models", "policy", "suggest", "--role", "bogus", "--home", home},
+		{"models", "policy", "suggest", "--failover", "warn", "--home", home},
+		{"models", "policy", "suggest", "extra", "--home", home},
+		{"models", "policy", "show", "--since", "2026-12-01", "--home", home},
+		{"models", "policy", "set", "--include-disabled", "--failover", "warn", "--home", home},
+		{"models", "--include-disabled", "--home", home},
+		{"models", "--since", "2026-12-01", "--home", home},
+	} {
+		var errOut bytes.Buffer
+		if code := exitOf(run(bad, &errOut)); code != 2 {
+			t.Errorf("%v: exit=%d, want 2\n%s", bad, code, errOut.String())
+		}
+	}
+
+	// 6. Corrupt models-policy.json fails closed exit 1 on policy suggest, while fyr report --md stays fail-open.
+	if err := os.WriteFile(models.PolicyPath(home), []byte(`{"bad":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errStr, code := runCLIWithErr("models", "policy", "suggest", "--home", home); code != 1 || errStr == "" {
+		t.Errorf("corrupt policy suggest: code=%d err=%q, want exit 1", code, errStr)
+	}
+	out.Reset()
+	if err := run([]string{"report", "--md", "--no-ingest", "--global", "--home", home}, &out); err != nil {
+		t.Fatalf("fyr report --md should stay fail-open on corrupt policy: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "> Model policy:") {
+		t.Errorf("fyr report --md emitted pointer on corrupt policy:\n%s", out.String())
+	}
+
+	// 7. Symlinked metrics.db fails closed exit 1 on CLI policy suggest.
+	symHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(metrics.Path(symHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(metrics.Path(home), metrics.Path(symHome)); err != nil {
+		t.Fatal(err)
+	}
+	if _, errStr, code := runCLIWithErr("models", "policy", "suggest", "--home", symHome); code != 1 || !strings.Contains(errStr, "symlink") {
+		t.Errorf("symlink metrics.db CLI policy suggest: code=%d err=%q, want exit 1 symlink error", code, errStr)
 	}
 }

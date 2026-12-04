@@ -31,6 +31,9 @@ func RenderMarkdownReport(w io.Writer, sum *Summary, evals *EvalView, now time.T
 		fmt.Fprintf(&b, "Since tag `%s` (%s).\n", mdCell(sum.TagCohort.Tag), mdCell(sum.TagCohort.Cutoff))
 	}
 	writeMDDailyBanner(&b, sum.DailyDigest)
+	if note := strings.TrimSpace(sum.PolicySuggestNote); note != "" {
+		fmt.Fprintf(&b, "\n> %s\n", mdCell(note))
+	}
 	for _, sec := range reportSections(sum, series, evals) {
 		fmt.Fprintf(&b, "\n## %s\n\n", sec.Title)
 		writeMDTable(&b, sec.Table)

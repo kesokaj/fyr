@@ -34,30 +34,31 @@ type Options struct {
 
 // Summary is `show --json` (spec § Output).
 type Summary struct {
-	Window          map[string]string         `json:"window"`
-	Columns         []string                  `json:"columns"`
-	Sessions        map[string]int            `json:"sessions"`
-	Subagents       map[string]map[string]int `json:"subagents"`
-	A               r.Outcome                 `json:"A"`
-	B               r.Efficiency              `json:"B"`
-	C               r.Adherence               `json:"C"`
-	D               r.Reliability             `json:"D"`
-	E               r.SecondBrain             `json:"E"`
-	F               r.WorkSummary             `json:"F"`
-	TriggerCoverage r.TriggerCoverage         `json:"trigger_coverage"`
-	Health          r.HealthSignals           `json:"health"`
-	Orchestration   *r.OrchestrationSummary   `json:"orchestration,omitempty"`
-	SIM             *r.SIMSummary             `json:"sim,omitempty"`
-	SkillTelemetry  []r.SkillTelemetry        `json:"skill_telemetry,omitempty"`
-	RuleTelemetry   []r.RuleTelemetry         `json:"rule_telemetry,omitempty"`
-	TagCohort       *r.TagCohort              `json:"tag_cohort,omitempty"`
-	AgentRoles      []r.AgentRoleMetrics      `json:"agent_roles,omitempty"`
-	Deltas          *r.WindowDeltas           `json:"deltas,omitempty"`
-	Diagnostics     *r.DiagnosticReport       `json:"diagnostics,omitempty"`
-	DailyDigest     *r.DailyDigest            `json:"daily_digest,omitempty"`
-	Projects        []r.ProjectRow            `json:"projects,omitempty"`
-	Daily           []r.Day                   `json:"daily"`
-	Notes           []string                  `json:"notes"`
+	Window            map[string]string         `json:"window"`
+	Columns           []string                  `json:"columns"`
+	Sessions          map[string]int            `json:"sessions"`
+	Subagents         map[string]map[string]int `json:"subagents"`
+	A                 r.Outcome                 `json:"A"`
+	B                 r.Efficiency              `json:"B"`
+	C                 r.Adherence               `json:"C"`
+	D                 r.Reliability             `json:"D"`
+	E                 r.SecondBrain             `json:"E"`
+	F                 r.WorkSummary             `json:"F"`
+	TriggerCoverage   r.TriggerCoverage         `json:"trigger_coverage"`
+	Health            r.HealthSignals           `json:"health"`
+	Orchestration     *r.OrchestrationSummary   `json:"orchestration,omitempty"`
+	SIM               *r.SIMSummary             `json:"sim,omitempty"`
+	SkillTelemetry    []r.SkillTelemetry        `json:"skill_telemetry,omitempty"`
+	RuleTelemetry     []r.RuleTelemetry         `json:"rule_telemetry,omitempty"`
+	TagCohort         *r.TagCohort              `json:"tag_cohort,omitempty"`
+	AgentRoles        []r.AgentRoleMetrics      `json:"agent_roles,omitempty"`
+	Deltas            *r.WindowDeltas           `json:"deltas,omitempty"`
+	Diagnostics       *r.DiagnosticReport       `json:"diagnostics,omitempty"`
+	DailyDigest       *r.DailyDigest            `json:"daily_digest,omitempty"`
+	PolicySuggestNote string                    `json:"policy_suggest_note,omitempty"`
+	Projects          []r.ProjectRow            `json:"projects,omitempty"`
+	Daily             []r.Day                   `json:"daily"`
+	Notes             []string                  `json:"notes"`
 
 	EvalRows any `json:"-"`
 

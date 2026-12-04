@@ -38,30 +38,31 @@ const (
 // Summary carries the shape-only metrics summary rendered by HTML, Markdown,
 // JSON reports, and daily digests.
 type Summary struct {
-	Window          map[string]string         `json:"window"`
-	Columns         []string                  `json:"columns"`
-	Sessions        map[string]int            `json:"sessions"`
-	Subagents       map[string]map[string]int `json:"subagents"`
-	A               Outcome                   `json:"A"`
-	B               Efficiency                `json:"B"`
-	C               Adherence                 `json:"C"`
-	D               Reliability               `json:"D"`
-	E               SecondBrain               `json:"E"`
-	F               WorkSummary               `json:"F"`
-	TriggerCoverage TriggerCoverage           `json:"trigger_coverage"`
-	Health          HealthSignals             `json:"health"`
-	Orchestration   *OrchestrationSummary     `json:"orchestration,omitempty"`
-	SIM             *SIMSummary               `json:"sim,omitempty"`
-	SkillTelemetry  []SkillTelemetry          `json:"skill_telemetry,omitempty"`
-	RuleTelemetry   []RuleTelemetry           `json:"rule_telemetry,omitempty"`
-	TagCohort       *TagCohort                `json:"tag_cohort,omitempty"`
-	AgentRoles      []AgentRoleMetrics        `json:"agent_roles,omitempty"`
-	Deltas          *WindowDeltas             `json:"deltas,omitempty"`
-	Diagnostics     *DiagnosticReport         `json:"diagnostics,omitempty"`
-	DailyDigest     *DailyDigest              `json:"daily_digest,omitempty"`
-	Projects        []ProjectRow              `json:"projects,omitempty"`
-	Daily           []Day                     `json:"daily"`
-	Notes           []string                  `json:"notes"`
+	Window            map[string]string         `json:"window"`
+	Columns           []string                  `json:"columns"`
+	Sessions          map[string]int            `json:"sessions"`
+	Subagents         map[string]map[string]int `json:"subagents"`
+	A                 Outcome                   `json:"A"`
+	B                 Efficiency                `json:"B"`
+	C                 Adherence                 `json:"C"`
+	D                 Reliability               `json:"D"`
+	E                 SecondBrain               `json:"E"`
+	F                 WorkSummary               `json:"F"`
+	TriggerCoverage   TriggerCoverage           `json:"trigger_coverage"`
+	Health            HealthSignals             `json:"health"`
+	Orchestration     *OrchestrationSummary     `json:"orchestration,omitempty"`
+	SIM               *SIMSummary               `json:"sim,omitempty"`
+	SkillTelemetry    []SkillTelemetry          `json:"skill_telemetry,omitempty"`
+	RuleTelemetry     []RuleTelemetry           `json:"rule_telemetry,omitempty"`
+	TagCohort         *TagCohort                `json:"tag_cohort,omitempty"`
+	AgentRoles        []AgentRoleMetrics        `json:"agent_roles,omitempty"`
+	Deltas            *WindowDeltas             `json:"deltas,omitempty"`
+	Diagnostics       *DiagnosticReport         `json:"diagnostics,omitempty"`
+	DailyDigest       *DailyDigest              `json:"daily_digest,omitempty"`
+	PolicySuggestNote string                    `json:"policy_suggest_note,omitempty"`
+	Projects          []ProjectRow              `json:"projects,omitempty"`
+	Daily             []Day                     `json:"daily"`
+	Notes             []string                  `json:"notes"`
 
 	ReadCalls map[string]int            `json:"-"`
 	NumbersFn func() map[string]float64 `json:"-"`

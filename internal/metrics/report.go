@@ -271,7 +271,8 @@ func toReportSummary(s *Summary) *report.Summary {
 		SkillTelemetry: s.SkillTelemetry, RuleTelemetry: s.RuleTelemetry,
 		TagCohort: s.TagCohort, AgentRoles: s.AgentRoles,
 		Deltas: s.Deltas, Diagnostics: s.Diagnostics, DailyDigest: s.DailyDigest,
-		Projects: s.Projects, Daily: s.Daily, Notes: s.Notes,
+		PolicySuggestNote: s.PolicySuggestNote,
+		Projects:          s.Projects, Daily: s.Daily, Notes: s.Notes,
 		ReadCalls: s.ReadCallsMap(), NumbersFn: s.Numbers,
 	}
 }

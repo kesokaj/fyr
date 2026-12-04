@@ -74,6 +74,8 @@ type ModelsCLIFlagCheck struct {
 	Failover        string
 	Diversity       string
 	Role, ClearRole string
+	Since           string
+	IncludeDisabled bool
 }
 
 // PolicyPath returns <home>/.config/fyr/models-policy.json.
@@ -319,16 +321,16 @@ func ParseModelsPolicySubcommand(args []string) (string, error) {
 		return "", fmt.Errorf("fyr models: unexpected arguments %q", args)
 	}
 	if len(args) == 1 {
-		return "", fmt.Errorf("fyr models policy: missing subcommand (show, set, reset)")
+		return "", fmt.Errorf("fyr models policy: missing subcommand (show, set, reset, suggest)")
 	}
 	if len(args) > 2 {
 		return "", fmt.Errorf("fyr models policy: unexpected arguments %q", args[2:])
 	}
 	switch args[1] {
-	case "show", "set", "reset":
+	case "show", "set", "reset", "suggest":
 		return args[1], nil
 	default:
-		return "", fmt.Errorf("fyr models policy: unknown subcommand %q (show, set, reset)", args[1])
+		return "", fmt.Errorf("fyr models policy: unknown subcommand %q (show, set, reset, suggest)", args[1])
 	}
 }
 
@@ -343,6 +345,11 @@ func IsModelsPolicyOnlyFlag(name string) bool {
 	}
 }
 
+// IsModelsSuggestOnlyFlag reports whether flag name belongs exclusively to `fyr models policy suggest`.
+func IsModelsSuggestOnlyFlag(name string) bool {
+	return name == "since" || name == "include-disabled"
+}
+
 // ValidateModelsCLIFlags validates flag combinations and values for `fyr models`.
 func ValidateModelsCLIFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
 	if chk.PolicySub != "" {
@@ -352,6 +359,9 @@ func ValidateModelsCLIFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) 
 		if IsModelsPolicyOnlyFlag(name) {
 			return fmt.Errorf("fyr models: --%s requires 'fyr models policy set'", name)
 		}
+		if IsModelsSuggestOnlyFlag(name) {
+			return fmt.Errorf("fyr models: --%s requires 'fyr models policy suggest'", name)
+		}
 	}
 	if err := policyValidateCatalogFlagPairs(chk); err != nil {
 		return err
@@ -360,6 +370,9 @@ func ValidateModelsCLIFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) 
 }
 
 func policyValidateCLISubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
+	if chk.PolicySub == "suggest" {
+		return policyValidateSuggestSubFlags(chk, isGlobal)
+	}
 	polCount := 0
 	for name := range chk.SetFlags {
 		if (isGlobal != nil && isGlobal(name)) || name == "json" {
@@ -381,6 +394,29 @@ func policyValidateCLISubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) boo
 		return fmt.Errorf("fyr models policy set requires at least one policy flag")
 	}
 	return policyValidateSetRequiredValues(chk)
+}
+
+func policyValidateSuggestSubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
+	for name := range chk.SetFlags {
+		if (isGlobal != nil && isGlobal(name)) || name == "json" || name == "role" || IsModelsSuggestOnlyFlag(name) {
+			continue
+		}
+		return fmt.Errorf("fyr models policy suggest does not take --%s", name)
+	}
+	if chk.SetFlags["role"] {
+		if strings.TrimSpace(chk.Role) == "" {
+			return fmt.Errorf("fyr models policy suggest: --role cannot be empty")
+		}
+		if _, err := NormalizePolicyRole(chk.Role); err != nil {
+			return fmt.Errorf("fyr models policy suggest: %w", err)
+		}
+	}
+	if chk.SetFlags["since"] {
+		if _, err := ParseSuggestSinceDate(chk.Since); err != nil {
+			return fmt.Errorf("fyr models policy suggest: %w", err)
+		}
+	}
+	return nil
 }
 
 func policyValidateSetRequiredValues(chk ModelsCLIFlagCheck) error {

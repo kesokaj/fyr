@@ -167,6 +167,9 @@ func (c *runtimeCtx) renderReport(prefix string) error {
 		return err
 	}
 	now := time.Now()
+	if ro.md {
+		sum.PolicySuggestNote = metrics.PolicySuggestPointer(s, c.home, o.Since, o.Now)
+	}
 	if ro.web {
 		return c.serveReportWeb(sum, evals, now)
 	}

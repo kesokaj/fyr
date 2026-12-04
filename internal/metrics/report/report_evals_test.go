@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestRegularNoSymlinkFileMustPassAndMustFail(t *testing.T) {
@@ -56,5 +58,30 @@ func TestRegularNoSymlinkFileMustPassAndMustFail(t *testing.T) {
 	}
 	if _, ok := ReadBoundedRegularFile(base, "big.bin"); ok {
 		t.Error("oversized file should fail")
+	}
+}
+
+func TestRenderMarkdownReportPolicySuggestPointer(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	base := &Summary{
+		Window:  map[string]string{"since": "2026-11-05", "until": "2026-12-05"},
+		Columns: []string{"agy"},
+	}
+	var without bytes.Buffer
+	if err := RenderMarkdownReport(&without, base, nil, now); err != nil {
+		t.Fatalf("RenderMarkdownReport without note: %v", err)
+	}
+	if strings.Contains(without.String(), "Model policy:") {
+		t.Errorf("unexpected Model policy pointer when empty:\n%s", without.String())
+	}
+	withNote := *base
+	withNote.PolicySuggestNote = "Model policy: 1 actionable suggestion (UPGRADE builder) — run `fyr models policy suggest`."
+	var with bytes.Buffer
+	if err := RenderMarkdownReport(&with, &withNote, nil, now); err != nil {
+		t.Fatalf("RenderMarkdownReport with note: %v", err)
+	}
+	if !strings.Contains(with.String(), "\n> Model policy: 1 actionable suggestion (UPGRADE builder)") {
+		t.Errorf("missing 1-line pointer in markdown report:\n%s", with.String())
 	}
 }
