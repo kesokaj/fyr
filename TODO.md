@@ -26,6 +26,7 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-04 · [project/memory] Write literal step version strings in search.db chained schema migrations (PROPOSAL-2026-12-04-0207-dream-project-write-literal-step-version-strings)
 - 2026-12-04 · [project/memory] metrics.db forensic query semantics (ms timestamps, NULL sums, orphaned subagents, duplicate commits) (PROPOSAL-2026-12-04-0106-dream-project-metrics-db-forensic-query-semantic)
 - 2026-12-04 · [project/proposal] Require explicit EndLine in ranged-read predicate so StartLine-only reads cannot bypass skeleton clamp (PROPOSAL-2026-12-04-0012-auto-project-require-explicit-endline-in-ranged)
 - 2026-12-04 · [project/proposal] Enforce fail-closed handling on unparsed shell segments and add Bash/POSIX differential test corpus (PROPOSAL-2026-12-04-0012-auto-project-enforce-fail-closed-handling-on-unp)
