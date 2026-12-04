@@ -8,14 +8,13 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 2b (`Phase 3b` next; Wave 1 Phases 1 & 2 landed at `5227b64e`, `c7ca41fb`; Wave 2a Phase 3c, `BUG-544` creds v15 leaf-cell framing, and Phase 3a landed at `cf00fd92`, `6ac213c8`, `1975687f`):
-- [x] Phase 3a — Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning (`1975687f`; `internal/search` 34/35 prod `.go` files; preceded by `internal/isolate/creds` v15 SQLite leaf-cell framing at `6ac213c8`)
-- [x] Phase 3c — Pure-Go `±2`-Line Symbol Citation Verification (`cf00fd92`; `ADR-542` D8; `internal/check` 22/35 prod `.go` files)
-- [ ] Phase 3b — Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark (after Phase 3a; `internal/symgraph/{rank,slice,sym_graph_bounded*}.go`, `internal/search/{search,search_query}.go`, `retrieval_bench_test.go`)
+Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 3 (`Phase 4` next; Wave 1 Phases 1 & 2 landed at `5227b64e`, `c7ca41fb`; Wave 2a Phase 3c, `BUG-544` creds framing, and Phase 3a landed at `cf00fd92`, `6ac213c8`, `1975687f`; Wave 2b Phase 3b landed at `c0fea64b`):
+- [ ] Wire `--symbol` on `fyr ast` (`cmd/fyr/verb_search_d1.go`, `verb_search_memory.go`, `help_text.go`, `flags_test.go`) and regenerate `docs/cli-reference.md` (ZERO new prod `.go` files in `cmd/fyr`, `35/35`)
+- [ ] Update `rules/fyr-features.md`, `context/AGENTS.md`, `SDD.md`, and `TDD.md` with canonical `fyr ast` commands, `[GREP_GUARD]`, AST retrieval, and schema v15 within Antigravity byte and STE ratchets
+- [ ] Checkpoint — `gofmt -l cmd internal && go vet ./... && go test -race ./cmd/fyr/... ./internal/harness/... && go test -count=1 .` (`cmd/fyr <= 35` prod `.go` files)
 
 ## Next
 
-- Wave 3 (`PLAN-2026-12-03-2249`): Phase 4 (CLI `--symbol`, `rules/fyr-features.md`, `context/AGENTS.md`, `docs/cli-reference.md`, `SDD.md`, `TDD.md`)
 - Post-Wave (`PLAN-2026-12-03-2249`): Phase 5 Coordinator (`PRD.md` pins, `fyr verify`, `reviewer`/`security`, scoped `fyr eval`, `/fyr-handoff`)
 - Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal, then run `/fyr-preflight v10.0.0`
 
