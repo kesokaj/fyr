@@ -8,11 +8,17 @@
 
 ## Now
 
-(empty — `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` closed cleanly; no open plan)
+`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 2: Core Model Routing Policy, Cold-Start & Scoring Fixes**
+- [ ] Strict fail-closed `models-policy.json` (`0600`, no symlinks, unknown/duplicate key rejection, `<= 16 KiB`) in `internal/models/policy.go`
+- [ ] Hard `disabled_families` (`strict`), dynamic codename-free `diversity_mode` + `--caller-model`/`--exclude-family`, soft `role_preferences`, `40%/20%` quota shedding, extended `RolePick` JSON
+- [ ] Cold-start hyper-priors, `ExploreBonus` `n=0` fix, `verifier:flash` skew fix, `--bench` (`DecayedRuns < 1.0`, `--runs N`)
+- [ ] `fyr models policy show|set|reset` in `cmd/fyr/verb_models.go` (in-place `35/35`) + `fyr uninstall` preservation test
 
 ## Next
 
-(empty)
+- Phase 3 — Read-Only Advisory `fyr models policy suggest` (`internal/metrics/policy_evidence.go`, `internal/models/policy_suggest.go`, `cmd/fyr/verb_models.go`, `internal/report/`)
+- Phase 4 — Disjoint Slices 4A (Dispatch/Gate/Verify/Isolate/Dream), 4B (Lean Hooks/Vet/Partial-Scaffold), 4C (Test Parallelization & Surgical `[secrets]` Fix)
+- Phase 5 — `/fyr-release` Rename, Workflows, Two-Speed Skills/Rules Trim, Docs & `PRD.md` `enforced by:` Sync -> Phase 6 Benchmark & Handoff
 
 ## Backlog
 
