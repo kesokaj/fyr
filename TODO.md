@@ -8,14 +8,15 @@
 
 ## Now
 
-Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 1 (parallel `/fyr-swarm`):
-- [ ] Phase 1 — AST-Aligned Code Chunking & Non-Go Block Spans (`internal/symgraph/parse.go`, `symbols_ts.go`, `symbols_py.go`, `symbols_code.go`, tests)
-- [ ] Phase 2 — PreToolUse `[GREP_GUARD]` Mechanical Grep Blocking (`internal/hooks/guard/hook_pretool_nudge.go`, `internal/hooks/{hook_pretool,deps}.go`, tests; 0 new prod `.go` in `guard/`)
+Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-guard` (`ADR-544`, `SPEC-fyr-ast-retrieval`) — Wave 2 (`Phase 3a` + `Phase 3c` parallel via `/fyr-swarm` -> `Phase 3b`; Wave 1 Phases 1 & 2 landed on `main` at `5227b64e`, `c7ca41fb`):
+- [ ] Phase 3a — Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning (`internal/search/{store,store_migrate,inserter,reconcile,symgraph}.go`, `query_test.go`, `schema_migration_ast_test.go`; `internal/search` <= 34 prod `.go` files)
+- [ ] Phase 3c — Pure-Go `±2`-Line Symbol Citation Verification (`ADR-542` D8; `internal/check/{docs.go,symbol_citations.go,symbol_citations_test.go}`, parallel with Phase 3a)
+- [ ] Phase 3b — Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark (after Phase 3a; `internal/symgraph/{rank,slice,sym_graph_bounded*}.go`, `internal/search/{search,search_query}.go`, `retrieval_bench_test.go`)
 
 ## Next
 
-- Wave 2 (`PLAN-2026-12-03-2249`): Phase 3a (Schema v15 Migration, AST Chunk Inserter & Bounded DB Pruning) + Phase 3c (`ADR-542` D8 pure-Go `±2`-line symbol citation verification in `internal/check/`, parallel) -> Phase 3b (Hybrid FTS5-Seeded `--slice`, `BuildSymbolBody`, Multi-Word `fyr search` & 12-Query Retrieval Benchmark)
-- Wave 3 & Post-Wave (`PLAN-2026-12-03-2249`): Phase 4 (CLI `--symbol`, `rules/fyr-features.md`, `context/AGENTS.md`, `docs/cli-reference.md`, `SDD.md`, `TDD.md`) -> Phase 5 Coordinator (`PRD.md` pins, `fyr verify`, `reviewer`/`security`, scoped `fyr eval`, `/fyr-handoff`)
+- Wave 3 (`PLAN-2026-12-03-2249`): Phase 4 (CLI `--symbol`, `rules/fyr-features.md`, `context/AGENTS.md`, `docs/cli-reference.md`, `SDD.md`, `TDD.md`)
+- Post-Wave (`PLAN-2026-12-03-2249`): Phase 5 Coordinator (`PRD.md` pins, `fyr verify`, `reviewer`/`security`, scoped `fyr eval`, `/fyr-handoff`)
 - Release (`[operator]` turn after Phase 5 closes): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal, then run `/fyr-preflight v10.0.0`
 
 ## Backlog
@@ -25,6 +26,7 @@ Active plan: `PLAN-2026-12-03-2249-plan-pure-go-ast-retrieval-pretooluse-grep-gu
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-04 · [project/memory] metrics.db forensic query semantics (ms timestamps, NULL sums, orphaned subagents, duplicate commits) (PROPOSAL-2026-12-04-0106-dream-project-metrics-db-forensic-query-semantic)
 - 2026-12-04 · [project/proposal] Require explicit EndLine in ranged-read predicate so StartLine-only reads cannot bypass skeleton clamp (PROPOSAL-2026-12-04-0012-auto-project-require-explicit-endline-in-ranged)
 - 2026-12-04 · [project/proposal] Enforce fail-closed handling on unparsed shell segments and add Bash/POSIX differential test corpus (PROPOSAL-2026-12-04-0012-auto-project-enforce-fail-closed-handling-on-unp)
 - 2026-12-04 · [harness/proposal] Reinforce no-polling async wakeup and separate-command git staging in swarm and handoff skills (PROPOSAL-2026-12-04-0012-auto-harness-reinforce-no-polling-async-wakeup-a)
