@@ -177,7 +177,13 @@ func scanSQLiteOverflow(b []byte, maxPayload int64, kinds, unparsed map[string]i
 	usedPage := map[int]bool{}
 	var covered [][2]int
 	for pageNo := 1; pageNo <= nPages; pageNo++ {
+		if usedPage[pageNo] {
+			continue
+		}
 		cells, spans := extractLeafOverflowCells(b, pageNo, pageSize, usable, nPages, maxPayload, usedPage)
+		if len(spans) > 0 {
+			usedPage[pageNo] = true
+		}
 		for _, cell := range cells {
 			recordWindowCredsSkip(cell, len(cell), nil, sqliteOrigin{mode: sqliteOverflowCell}, kinds, unparsed, digests)
 		}
@@ -325,12 +331,20 @@ func overlapsAny(lo, hi int, spans [][2]int) bool {
 	return false
 }
 
-func inCoveredSpan(pos int, spans [][2]int) bool {
-	if len(spans) == 0 {
-		return false
+func inCoveredSpan(start, end int, spans [][2]int) bool {
+	_, ok := coveredSpanFor(start, end, spans)
+	return ok
+}
+
+func coveredSpanFor(start, end int, spans [][2]int) ([2]int, bool) {
+	if len(spans) == 0 || start < 0 || end < start {
+		return [2]int{}, false
 	}
-	idx := sort.Search(len(spans), func(i int) bool { return spans[i][1] > pos })
-	return idx < len(spans) && spans[idx][0] <= pos && pos < spans[idx][1]
+	idx := sort.Search(len(spans), func(i int) bool { return spans[i][1] > start })
+	if idx < len(spans) && spans[idx][0] <= start && end <= spans[idx][1] {
+		return spans[idx], true
+	}
+	return [2]int{}, false
 }
 
 type chunkCols struct {

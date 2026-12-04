@@ -370,9 +370,12 @@ func readBoundedLimit(p string, limit int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
-// credKinds counts each credential kind, unparsed bare markers, and SHA-256
+// credKindsLimit counts each credential kind, unparsed bare markers, and SHA-256
 // digests of matched credential tokens in b; AWS's documented example key is
-// not one.
+// not one. Pass 1 scans reassembled SQLite overflow cells and returns their
+// disjoint covered byte spans; Pass 2 scans raw b, skipping only matches whose
+// full span (and trailing inspection window for private-key / refresh-token)
+// stays strictly inside one covered span.
 func credKindsLimit(b []byte, limit int64) (map[string]int, map[string]int, map[string]map[[32]byte]int) {
 	ensureCredPatterns()
 	kinds := map[string]int{}

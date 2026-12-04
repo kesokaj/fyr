@@ -570,3 +570,430 @@ func TestGuardStoreEntryHardening(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardAutoConfigCanonicalFingerprint(t *testing.T) {
+	t.Parallel()
+	tmp := outsideTemp(t)
+	autoKey := filepath.FromSlash(harness.StateDir + "/auto.json")
+	baseCfg := `{"enabled":true,"conversation_idle":"1h"}` + "\n"
+	pausedCfg1 := `{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-05T18:00:00Z"}` + "\n"
+	pausedCfg2 := `{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-06T09:30:00Z"}` + "\n"
+	legacyCfg := `{"enabled":true,"level":"observe","project_idle":"6h","user_idle":"15m"}` + "\n"
+	exactLimitCfg := `{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-05T18:00:00Z"}`
+	exactLimitCfg += strings.Repeat(" ", (4<<10)-len(exactLimitCfg))
+	overLimitCfg := `{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-05T18:00:00Z"}`
+	overLimitCfg += strings.Repeat(" ", (4<<10)+1-len(overLimitCfg))
+
+	// Allowed transitions under SkipStores=true: paused_until-only and legacy-to-current pause updates.
+	allowedCases := []struct {
+		name   string
+		before string
+		after  string
+	}{
+		{"add valid paused_until", baseCfg, pausedCfg1},
+		{"update valid paused_until", pausedCfg1, pausedCfg2},
+		{"clear paused_until on resume", pausedCfg1, baseCfg},
+		{"legacy config paused to canonical", legacyCfg, pausedCfg1},
+		{"key order and whitespace with paused_until", baseCfg, "{\n  \"paused_until\": \"2026-12-05T18:00:00Z\",\n  \"conversation_idle\": \"1h\",\n  \"enabled\": true\n}\n"},
+		{"exact 4 KiB valid config", baseCfg, exactLimitCfg},
+	}
+	for _, tc := range allowedCases {
+		t.Run("allowed/"+tc.name, func(t *testing.T) {
+			real := filepath.Join(tmp, "allowed_"+strings.ReplaceAll(tc.name, " ", "_"))
+			cfgPath := filepath.Join(real, harness.StateDir, "auto.json")
+			if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cfgPath, []byte(tc.before), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := fingerprintWith(real, true, nil)
+			if err := os.WriteFile(cfgPath, []byte(tc.after), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := changedPaths(before, fingerprintWith(real, true, nil))
+			if len(got) != 0 {
+				t.Errorf("%s: changedPaths = %v, want none", tc.name, got)
+			}
+		})
+	}
+
+	// Detected transitions: any structural, mode, semantic, or invalid-file change triggers ReasonRealConfig.
+	linkTarget := filepath.Join(tmp, "auto-link-target.json")
+	if err := os.WriteFile(linkTarget, []byte(pausedCfg1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	detectedCases := []struct {
+		name       string
+		skipStores bool
+		setup      func(t *testing.T, cfgPath string)
+		mutate     func(t *testing.T, cfgPath string)
+	}{
+		{
+			name:       "created from absent",
+			skipStores: true,
+			setup:      func(t *testing.T, _ string) {},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "deleted",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "replaced with symlink",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(linkTarget, p); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "mode changed 0600 to 0644",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.Chmod(p, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "enabled changed true to false",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":false,"conversation_idle":"1h"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "conversation_idle changed",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"2h"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "corrupt json",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "trailing second json value",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg+baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "duplicate json key",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"enabled":true,"conversation_idle":"1h"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "unknown key",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"1h","extra":1}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "case-folded key",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"ENABLED":true,"conversation_idle":"1h"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "missing enabled",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"conversation_idle":"1h"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "invalid paused_until non-UTC offset",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-05T18:00:00+00:00"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "invalid paused_until fractional seconds",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":"2026-12-05T18:00:00.123Z"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "invalid paused_until empty string",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":""}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "invalid paused_until null",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":null}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "oversized over 4 KiB",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(overLimitCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "invalid conversation_idle falls back to raw hash",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"soon"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"conversation_idle":"soon","paused_until":"2026-12-05T18:00:00Z"}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "replaced with directory",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(p, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "non-string legacy key",
+			skipStores: true,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(`{"enabled":true,"level":123}`+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "paused_until change detected when skipStores=false",
+			skipStores: false,
+			setup: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(baseCfg), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			mutate: func(t *testing.T, p string) {
+				if err := os.WriteFile(p, []byte(pausedCfg1), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range detectedCases {
+		t.Run("detected/"+tc.name, func(t *testing.T) {
+			real := filepath.Join(tmp, "detected_"+strings.ReplaceAll(strings.ReplaceAll(tc.name, " ", "_"), "=", "_"))
+			cfgPath := filepath.Join(real, harness.StateDir, "auto.json")
+			if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, cfgPath)
+			before := fingerprintWith(real, tc.skipStores, nil)
+			tc.mutate(t, cfgPath)
+			got := changedPaths(before, fingerprintWith(real, tc.skipStores, nil))
+			if !slices.Contains(got, autoKey) {
+				t.Errorf("%s (skipStores=%v): changedPaths = %v, want %q", tc.name, tc.skipStores, got, autoKey)
+			}
+		})
+	}
+
+	t.Run("exit_checks_reason_real_config", func(t *testing.T) {
+		real := filepath.Join(tmp, "exit_checks")
+		cfgPath := filepath.Join(real, harness.StateDir, "auto.json")
+		if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(baseCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Valid paused_until transition under SkipStores=true does not trip ReasonRealConfig.
+		bAllowed := &Box{
+			c:          Config{RealHome: real, SkipStores: true},
+			realBefore: fingerprintWith(real, true, nil),
+		}
+		if err := os.WriteFile(cfgPath, []byte(pausedCfg1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bAllowed.ExitChecks()
+		if bAllowed.Has(ReasonRealConfig) {
+			t.Errorf("valid paused_until transition tripped %s: %v", ReasonRealConfig, bAllowed.Reasons())
+		}
+
+		// Invalid paused_until under SkipStores=true trips ReasonRealConfig.
+		bBad := &Box{
+			c:          Config{RealHome: real, SkipStores: true},
+			realBefore: fingerprintWith(real, true, nil),
+		}
+		if err := os.WriteFile(cfgPath, []byte(`{"enabled":true,"conversation_idle":"1h","paused_until":"tomorrow"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bBad.ExitChecks()
+		if !bBad.Has(ReasonRealConfig) {
+			t.Errorf("invalid paused_until did not trip %s: %v", ReasonRealConfig, bBad.Reasons())
+		}
+
+		// Valid paused_until transition under SkipStores=false still trips ReasonRealConfig.
+		if err := os.WriteFile(cfgPath, []byte(baseCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bStrict := &Box{
+			c:          Config{RealHome: real, SkipStores: false},
+			realBefore: fingerprintWith(real, false, nil),
+		}
+		if err := os.WriteFile(cfgPath, []byte(pausedCfg1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bStrict.ExitChecks()
+		if !bStrict.Has(ReasonRealConfig) {
+			t.Errorf("paused_until with SkipStores=false did not trip %s: %v", ReasonRealConfig, bStrict.Reasons())
+		}
+	})
+}

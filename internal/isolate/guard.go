@@ -1,8 +1,10 @@
 package isolate
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,7 +14,9 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -260,6 +264,8 @@ func auditStoreEntry(rel string, mode fs.FileMode) bool {
 // a regular file is read through; no link is walked. A path that does not
 // exist is no entry (BUG-158). skipStores leaves out every storeEntry, the
 // reports/ dir node and every reportStoreEntry, and every auditStoreEntry,
+// canonicalizes valid regular auto.json to pin mode, enabled, and
+// conversation_idle while ignoring valid paused_until-only transitions,
 // and with it a non-nil brainWatch still watches brain.db by mode and
 // per-scope digest (fingerprintBrainFile, ADR-506).
 type fingerprinter struct {
@@ -334,6 +340,10 @@ func (f *fingerprinter) visitStateEntry(p string, d fs.DirEntry, name, rel, key 
 }
 
 func (f *fingerprinter) visitSkippedStore(p string, d fs.DirEntry, rel, key string) (bool, error) {
+	if rel == "auto.json" && d.Type().IsRegular() {
+		fingerprintAutoConfig(p, d, key, f.fp)
+		return true, nil
+	}
 	if storeEntry(rel, d.Type()) {
 		if f.brainWatch != nil && strings.HasPrefix(rel, "brain.db") {
 			fingerprintBrainFile(p, d, rel, key, f.brainWatch, f.fp)
@@ -460,4 +470,137 @@ func fingerprintBrainFile(p string, d fs.DirEntry, rel, key string, brainWatch f
 		}
 	}
 	fp[key] = entryPrint(p, d)
+}
+
+const autoConfigLimit = 4 << 10
+
+type autoConfigRaw struct {
+	enabled                       *bool
+	conversationIdle, pausedUntil *string
+}
+
+// fingerprintAutoConfig watches a valid regular ~/.config/fyr/auto.json by its
+// file mode, enabled flag, and conversation_idle while ignoring valid
+// paused_until-only transitions under SkipStores. Any unreadable, oversized,
+// non-regular, or malformed file falls back to entryPrint so creation,
+// deletion, symlink swap, chmod, and tampering still trip ReasonRealConfig.
+func fingerprintAutoConfig(p string, d fs.DirEntry, key string, fp map[string]string) {
+	if canonical, ok := canonicalAutoConfigPrint(p); ok {
+		fp[key] = canonical
+		return
+	}
+	fp[key] = entryPrint(p, d)
+}
+
+func canonicalAutoConfigPrint(p string) (string, bool) {
+	f, err := OpenRegular(p, os.O_RDONLY)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return "", false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, autoConfigLimit+1))
+	if err != nil || int64(len(data)) > autoConfigLimit {
+		return "", false
+	}
+	enabled, idle, ok := parseAutoConfigFingerprint(data)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("%s %v auto-config enabled=%t conversation_idle=%q", st.Mode().Type(), st.Mode(), enabled, idle), true
+}
+
+func parseAutoConfigFingerprint(data []byte) (bool, string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return false, "", false
+	}
+	var raw autoConfigRaw
+	seen := map[string]bool{}
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return false, "", false
+		}
+		key, isStr := kt.(string)
+		if !isStr || seen[key] || !decodeAutoConfigField(dec, &raw, key) {
+			return false, "", false
+		}
+		seen[key] = true
+	}
+	if endTok, err := dec.Token(); err != nil || endTok != json.Delim('}') {
+		return false, "", false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return false, "", false
+	}
+	return validateAutoConfigRaw(raw)
+}
+
+func decodeAutoConfigField(dec *json.Decoder, raw *autoConfigRaw, key string) bool {
+	if key == "enabled" {
+		var v *bool
+		if err := dec.Decode(&v); err != nil || v == nil {
+			return false
+		}
+		raw.enabled = v
+		return true
+	}
+	var dst **string
+	switch key {
+	case "conversation_idle":
+		dst = &raw.conversationIdle
+	case "paused_until":
+		dst = &raw.pausedUntil
+	case "level", "project_idle", "user_idle":
+		// Legacy string keys allowed for pre-v10 migration; value must be a non-null string.
+	default:
+		return false
+	}
+	var v *string
+	if err := dec.Decode(&v); err != nil || v == nil {
+		return false
+	}
+	if dst != nil {
+		*dst = v
+	}
+	return true
+}
+
+func validateAutoConfigRaw(raw autoConfigRaw) (bool, string, bool) {
+	if raw.enabled == nil {
+		return false, "", false
+	}
+	idle := "1h"
+	if raw.conversationIdle != nil {
+		if !validAutoConfigIdle(*raw.conversationIdle) {
+			return false, "", false
+		}
+		idle = *raw.conversationIdle
+	}
+	if raw.pausedUntil != nil && !validAutoConfigPausedUntil(*raw.pausedUntil) {
+		return false, "", false
+	}
+	return *raw.enabled, idle, true
+}
+
+func validAutoConfigPausedUntil(s string) bool {
+	if len(s) != len("2006-01-02T15:04:05Z") || !strings.HasSuffix(s, "Z") {
+		return false
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	return err == nil && t.UTC().Format(time.RFC3339) == s
+}
+
+func validAutoConfigIdle(s string) bool {
+	if digits, ok := strings.CutSuffix(s, "d"); ok {
+		n, err := strconv.Atoi(digits)
+		return err == nil && n >= 1 && n <= 7
+	}
+	d, err := time.ParseDuration(s)
+	return err == nil && d >= 5*time.Minute && d <= 7*24*time.Hour
 }
