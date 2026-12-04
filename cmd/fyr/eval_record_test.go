@@ -10,6 +10,7 @@ import (
 	"github.com/kesokaj/fyr/internal/eval"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 // TestEvalVerbRecord is the trial record's golden path over the fake agy
@@ -241,5 +242,54 @@ func TestEvalTokenGuardsAndFormatting(t *testing.T) {
 	}
 	if got := trialRunTokens(home, run); got != 0 {
 		t.Errorf("trialRunTokens(shared real home) = %d, want 0", got)
+	}
+}
+
+func TestEvalRecordBodySanitizesCLI(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+
+	// Printable agy version stays intact on the header line.
+	clean := evalRecord{
+		root:  root,
+		src:   harness.Source{Version: "v1.0.0"},
+		cli:   "agy-fake 1.2.3",
+		key:   "abc1234",
+		model: "gemini-x",
+		runs:  1,
+	}.body()
+	if !strings.Contains(clean, "- model: gemini-x; agy: agy-fake 1.2.3; harness: abc1234\n") {
+		t.Errorf("clean evalRecord.body missing expected header line:\n%s", clean)
+	}
+
+	// ANSI escape, CR/LF, bidi override, and NUL in e.cli must be replaced by
+	// search.Printable so they cannot inject into stored testing records.
+	dirty := evalRecord{
+		root:  root,
+		src:   harness.Source{Version: "v1.0.0"},
+		cli:   "agy \x1b[31m1.0\x1b[0m\r\n\u202e\x00fake",
+		key:   "abc1234",
+		model: "gemini-x",
+		runs:  1,
+	}.body()
+	if strings.ContainsAny(dirty, "\x1b\r\u202e\x00") {
+		t.Errorf("evalRecord.body left raw ANSI/control/bidi characters in body:\n%q", dirty)
+	}
+	wantLine := "- model: gemini-x; agy: agy ?[31m1.0?[0m????fake; harness: abc1234\n"
+	if !strings.Contains(dirty, wantLine) {
+		t.Errorf("evalRecord.body missing sanitized header line %q:\n%s", wantLine, dirty)
+	}
+}
+
+func TestEvalRecordTestSourceNoSecretMatches(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("eval_record_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if redact.Redact(line) != line {
+			t.Errorf("eval_record_test.go:%d matched redaction pattern", i+1)
+		}
 	}
 }

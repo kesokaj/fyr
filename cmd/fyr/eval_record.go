@@ -23,18 +23,18 @@ import (
 // testing record and the summary line; any trial not PASS, failed trial
 // write or ingest, or unrun trial is exit 1.
 func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, key string, rows []eval.Row, results []eval.Result) error {
-	cli := agyVersion()
-	byID := map[string]eval.Row{}
-	for _, row := range rows {
-		byID[row.ID] = row
-	}
-	failed := recordEvalTrials(c, o.Model, key, cli, byID, results)
 	// Asked again here: a row's agent ran for minutes with command(*) and
 	// could have linked --home's state to the real one (D37's security review).
 	if why := evalHomeRefused(c.homeFlag, c.home); why != "" {
 		fmt.Fprintln(c.out, search.Printable("eval: record: not written: "+why))
 		return exitCode(1)
 	}
+	cli := agyVersion()
+	byID := map[string]eval.Row{}
+	for _, row := range rows {
+		byID[row.ID] = row
+	}
+	failed := recordEvalTrials(c, o.Model, key, cli, byID, results)
 	tl := tallyOf(results)
 	tl.fromSuite(byID, trialExpects(c.home, results))
 	runs := max(o.Runs, 1)
@@ -219,8 +219,12 @@ func trialRunTokens(home, run string) int64 {
 }
 
 // trialModels is the models the run's sessions name in home's store; a
-// store that cannot be read names none, and the record says unknown.
+// store that shares real state or cannot be read names none, and the record
+// says unknown.
 func trialModels(home string, results []eval.Result) []string {
+	if _, shared := sharesRealState(home); shared {
+		return nil
+	}
 	runs := make([]string, 0, len(results))
 	for _, r := range results {
 		runs = append(runs, r.Run)
@@ -235,8 +239,12 @@ func trialModels(home string, results []eval.Result) []string {
 }
 
 // trialExpects is each row's expect match over the run's trials, pooled; a
-// store that cannot be read matches nothing, and the record prints -.
+// store that shares real state or cannot be read matches nothing, and the
+// record prints -.
 func trialExpects(home string, results []eval.Result) map[string]metrics.ExpectMatch {
+	if _, shared := sharesRealState(home); shared {
+		return nil
+	}
 	runs := make([]string, 0, len(results))
 	for _, r := range results {
 		runs = append(runs, r.Run)
@@ -467,7 +475,7 @@ func (e evalRecord) body() string {
 	fmt.Fprintf(&b, "- fixture: %s at %s\n", fixture, gitShort(fixture))
 	fmt.Fprintf(&b, "- install source: %s\n", source)
 	fmt.Fprintf(&b, "- runs per row: %d; estimator: c/n over graded trials; pass^k = C(c,k)/C(n,k)\n", e.runs)
-	fmt.Fprintf(&b, "- model: %s; agy: %s; harness: %s\n", search.Printable(e.model), e.cli, e.key)
+	fmt.Fprintf(&b, "- model: %s; agy: %s; harness: %s\n", search.Printable(e.model), search.Printable(e.cli), e.key)
 	fmt.Fprintf(&b, "- interval: Wilson 95%%, per row below and over rows for the suite: %s\n", e.tally.suiteInterval())
 	if !eval.ProcsChecked {
 		b.WriteString("- the leftover-process check did not run: no /proc here (plan fyr-eval O1)\n")

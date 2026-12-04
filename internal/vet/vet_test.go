@@ -45,6 +45,95 @@ func TestStripSandboxPreambleAndWaiver(t *testing.T) {
 	}
 }
 
+func TestStripAnySandboxPreambleUTF8CaseExpansion(t *testing.T) {
+	t.Parallel()
+	upperPrefix := strings.ToUpper(SandboxPreamblePrefix)
+	upperEnd := strings.ToUpper(SandboxPreambleEnd)
+	lowerPrefix := strings.ToLower(SandboxPreamblePrefix)
+	lowerEnd := strings.ToLower(SandboxPreambleEnd)
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "U+0130 dotted I ending right at SandboxPreambleEnd",
+			in:   upperPrefix + " path /tmp/İ\n" + upperEnd,
+			want: "",
+		},
+		{
+			name: "U+023A stroked A ending right at SandboxPreambleEnd",
+			in:   upperPrefix + " path /tmp/Ⱥ\n" + upperEnd,
+			want: "",
+		},
+		{
+			name: "U+023E stroked T ending right at SandboxPreambleEnd",
+			in:   upperPrefix + " path /tmp/Ⱦ\n" + upperEnd,
+			want: "",
+		},
+		{
+			name: "multiple expanding runes ending right at SandboxPreambleEnd",
+			in:   lowerPrefix + " İȺȾİȺȾ\n" + lowerEnd,
+			want: "",
+		},
+		{
+			name: "expanding runes followed by prompt body",
+			in:   upperPrefix + " note İȺȾİȺȾ\n" + upperEnd + "\nFix bug in pkg/a.go",
+			want: "Fix bug in pkg/a.go",
+		},
+		{
+			name: "U+0130 dotted I followed by prompt body",
+			in:   upperPrefix + " path /tmp/İ\n" + upperEnd + "Fix bug",
+			want: "Fix bug",
+		},
+		{
+			name: "exact prefix with expanding runes and lowercase end before UTF-8 body",
+			in:   SandboxPreamblePrefix + " İȺȾ\n" + lowerEnd + "Keep body İȺȾ",
+			want: "Keep body İȺȾ",
+		},
+		{
+			name: "long-s inside end marker tracks actual byte width without panic",
+			in:   upperPrefix + " İȺȾ\n" + strings.ReplaceAll(lowerEnd, "s", "ſ"),
+			want: "",
+		},
+		{
+			name: "case-shrinking Kelvin sign before end marker and body",
+			in:   upperPrefix + " KK\n" + lowerEnd + "\nFix bug",
+			want: "Fix bug",
+		},
+		{
+			name: "exact case preamble still strips cleanly",
+			in:   "  " + SandboxPreamblePrefix + " dir.\n" + SandboxPreambleEnd + "\nExact body  ",
+			want: "Exact body",
+		},
+		{
+			name: "no prefix leaves prompt untouched even with expanding runes and end marker",
+			in:   "  Prefix absent İȺȾ " + upperEnd + " tail  ",
+			want: "Prefix absent İȺȾ " + upperEnd + " tail",
+		},
+		{
+			name: "prefix without end marker leaves prompt untouched",
+			in:   "  " + upperPrefix + " İȺȾ without end  ",
+			want: upperPrefix + " İȺȾ without end",
+		},
+		{
+			name: "empty and whitespace only",
+			in:   "   \t\n  ",
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := StripAnySandboxPreamble(tc.in); got != tc.want {
+				t.Errorf("StripAnySandboxPreamble(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckADRConflictAndExtractPhrases(t *testing.T) {
 	t.Parallel()
 	adr := MatchedRecord{

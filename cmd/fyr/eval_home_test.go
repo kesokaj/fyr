@@ -195,15 +195,28 @@ func TestEvalRechecksItsHomeBeforeWriting(t *testing.T) {
 	if err := recordTrial(home, trial); err == nil || !strings.Contains(err.Error(), "not recorded") {
 		t.Errorf("recordTrial: %v, want the refusal", err)
 	}
+	results := []eval.Result{{Row: "ok", Trial: 1, Run: "s/ok/1", Status: eval.StatusPass, Dir: dir}}
+	if got := trialModels(home, results); len(got) != 0 {
+		t.Errorf("trialModels(shared real state) = %v, want nil", got)
+	}
+	if got := trialExpects(home, results); len(got) != 0 {
+		t.Errorf("trialExpects(shared real state) = %v, want nil", got)
+	}
 	if _, err := os.Stat(metrics.Path(r.real)); !os.IsNotExist(err) {
 		t.Errorf("the real metrics store was opened: %v", err)
 	}
 	var out bytes.Buffer
 	c := &runtimeCtx{home: home, homeFlag: home, out: &out}
-	err := recordEval(c, r.project, eval.Options{}, harness.Source{}, "k", nil, nil)
+	err := recordEval(c, r.project, eval.Options{}, harness.Source{}, "k", []eval.Row{{ID: "ok"}}, results)
 	var code exitCode
 	if !errors.As(err, &code) || code != 1 || !strings.Contains(out.String(), "eval: record: not written") {
 		t.Errorf("recordEval: %v, want exit 1 and no record:\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "ingest:") || strings.Contains(out.String(), "trial:") {
+		t.Errorf("recordEval ran trial recording before evalHomeRefused:\n%s", out.String())
+	}
+	if _, err := os.Stat(metrics.Path(r.real)); !os.IsNotExist(err) {
+		t.Errorf("recordEval opened the real metrics store: %v", err)
 	}
 	if after := treeOf(t, r.real); after != before {
 		t.Errorf("the real home changed:\nbefore:\n%s\nafter:\n%s", before, after)

@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -34,14 +36,69 @@ func StripSandboxPreamble(prompt string) string {
 // StripAnySandboxPreamble strips the print-mode sandbox preamble case-insensitively
 // and trims surrounding whitespace.
 func StripAnySandboxPreamble(prompt string) string {
-	s := strings.TrimSpace(StripSandboxPreamble(strings.TrimSpace(prompt)))
-	low := strings.ToLower(s)
-	if strings.HasPrefix(low, strings.ToLower(SandboxPreamblePrefix)) {
-		if idx := strings.Index(low, strings.ToLower(SandboxPreambleEnd)); idx >= 0 {
-			return strings.TrimSpace(s[idx+len(SandboxPreambleEnd):])
-		}
+	s := strings.TrimSpace(prompt)
+	prefixEnd, ok := matchSandboxFoldAt(s, 0, SandboxPreamblePrefix)
+	if !ok {
+		return s
+	}
+	if end, ok := indexSandboxFoldEnd(s, prefixEnd, SandboxPreambleEnd); ok && end <= len(s) {
+		return strings.TrimSpace(s[end:])
 	}
 	return s
+}
+
+// indexSandboxFoldEnd locates the first case-insensitive occurrence of needle
+// in s[start:] and returns its ending byte offset in s (always <= len(s)).
+func indexSandboxFoldEnd(s string, start int, needle string) (int, bool) {
+	for pos := start; pos < len(s); {
+		if end, ok := matchSandboxFoldAt(s, pos, needle); ok {
+			return end, true
+		}
+		_, w := utf8.DecodeRuneInString(s[pos:])
+		pos += w
+	}
+	return 0, false
+}
+
+// matchSandboxFoldAt reports whether s[pos:] begins with a rune-safe
+// case-insensitive match for needle, returning the ending byte offset in s.
+func matchSandboxFoldAt(s string, pos int, needle string) (int, bool) {
+	si, ni := pos, 0
+	for ni < len(needle) {
+		if si >= len(s) {
+			return 0, false
+		}
+		sr, sw := utf8.DecodeRuneInString(s[si:])
+		nr, nw := utf8.DecodeRuneInString(needle[ni:])
+		if !sandboxRuneEqualFold(sr, nr) {
+			return 0, false
+		}
+		si += sw
+		ni += nw
+	}
+	return si, true
+}
+
+func sandboxRuneEqualFold(a, b rune) bool {
+	if a == b {
+		return true
+	}
+	if a < utf8.RuneSelf && b < utf8.RuneSelf {
+		return sandboxASCIILower(a) == sandboxASCIILower(b)
+	}
+	for r := unicode.SimpleFold(a); r != a; r = unicode.SimpleFold(r) {
+		if r == b {
+			return true
+		}
+	}
+	return false
+}
+
+func sandboxASCIILower(r rune) rune {
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A')
+	}
+	return r
 }
 
 // HasAutonomousWaiver reports whether lowPrompt explicitly forbids interactive
