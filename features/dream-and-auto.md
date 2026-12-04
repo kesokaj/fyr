@@ -4,14 +4,15 @@
 
 ## Global switch and hourly sweep (`fyr auto` and `fyr dream`)
 
-`fyr auto on` writes `~/.config/fyr/auto.json`, installs one hourly timer (`fyr-auto` / `com.fyr.auto`), and removes legacy `fyr-dream` units. Use `--conversation-idle D` (`1h` default, `5m–7d`) to set staleness. `fyr auto status` shows switch state, budget, asks, and any pending `fyr install` banner. `fyr auto log` tails `auto.log` via `O_NOFOLLOW`.
+`fyr auto on` writes `~/.config/fyr/auto.json`, installs one hourly timer (`fyr-auto` / `com.fyr.auto`), and removes legacy `fyr-dream` units. Use `--conversation-idle D` (`1h` default, `5m–7d`) to set staleness. Lockless `fyr auto pause` (`15m–30d`, default `24h`) sets `paused_until` while keeping the timer installed. Hourly runs halt with `G1_PAUSED` until expiry or lockless `fyr auto resume`. `fyr auto status` shows switch and pause state, budget, asks, and any pending `fyr install` banner. `fyr auto log` tails `auto.log` via `O_NOFOLLOW`.
 
 ```mermaid
 flowchart TD
-    timerTick["Hourly timer (fyr auto run)"] --> g1Switch{"G1 switch on &\nG2 lock free?"}
+    timerTick["Hourly timer (fyr auto run)"] --> g1Switch{"G1 on & unpaused (G1_PAUSED)\n& G2 lock free?"}
     g1Switch -- "No" --> stopEarly["Log gate & exit"]
     g1Switch -- "Yes" --> ingestStep["1. fyr metrics ingest"]
-    ingestStep --> dreamStep["2. fyr dream --all\n(all workspaces; sliding window)"]
+    ingestStep -- "< 4/day" --> dreamStep["2. fyr dream --all\n(all workspaces; sliding window)"]
+    ingestStep -- "G9_DAILY_CAP" --> machineGates
     dreamStep --> rateStep["3. Redact & rate conversations\n(plan mode -> session_ratings)"]
     rateStep --> machineGates{"4. G3 AC power & G9 quota\n(>= 50%/30%, < 4/day)?"}
     machineGates -- "No" --> freeChecks["Free git checks only"]
@@ -78,7 +79,7 @@ sequenceDiagram
     end
 ```
 
-`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
+`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Sync skips active `.agents/scratch/preflight.lock` (`2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
 
 <details>
 <summary>Active & retired gates and the 6 dreaming task classes</summary>
@@ -87,12 +88,12 @@ sequenceDiagram
 
 | Gate | Status | Checks | Timing |
 |---|---|---|---|
-| **G1 Switch** | Active | `auto.json` parses strictly (`enabled: true`, `conversation_idle` `5m–7d`) | Before run, after dream, per workspace |
+| **G1 Switch** | Active | `auto.json` parses strictly (`enabled: true`, `conversation_idle` `5m–7d`, unpaused or `paused_until` expired; else `G1_PAUSED`) | Before run, after ingest/dream, per workspace |
 | **G2 Lock** | Active | Non-blocking `flock` on `~/.config/fyr/auto/auto.lock` | Real runs only |
 | **G3 Power** | Active | AC power (Linux `/sys/class/power_supply`, macOS `pmset`) | Before sweep and per workspace |
 | **G4–G7** | Retired | Replaced by per-conversation `conversation_idle` and auto-discovery (`ADR-524`) | — |
 | **G8 Clean** | Scoped | Clean branch with upstream and `0` commits ahead | Git-mutating tasks and `applyBranch` only |
-| **G9 Quota** | Active | `< 4` runs/day, `>= 4h` cooldown (`--force` bypasses), pool `>= 50%` 5h / `>= 30%` week | Before starting a worker |
+| **G9 Quota** | Active | `< 4` runs/day (`G9_DAILY_CAP` also skips hourly `dream`), `>= 4h` cooldown (`--force` bypasses), pool `>= 50%` 5h / `>= 30%` week | Before hourly `dream` (`G9_DAILY_CAP`) and before starting a worker |
 
 ### The 6 dreaming task classes
 

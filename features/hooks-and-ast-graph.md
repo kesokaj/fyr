@@ -35,11 +35,11 @@ At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`
 
 `fyr index` maintains a derived symbol and FTS5 cache in `.agents/scratch/search.db`. Warm `PreInvocation` stays under `80 ms` and mid-turn dedup under `15 ms` via `git_warm_sig` and incremental `applyDirtyPaths` (`internal/search/reconcile.go`). Compaction detection (`scanTranscriptCheckpoint`), parallel slice assembly (`<= 120 ms`), lightweight subagent routing, and timeout fallback stamps (`internal/hooks/hook_deadline.go`) protect latency.
 
-Go `go/ast`, TypeScript/TSX (`internal/symgraph/symbols_ts.go`), Python (`internal/symgraph/symbols_py.go`), and Markdown (`internal/symgraph/symbols_md.go`) extractors populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). The indexer resolves Go `go.mod` aliases, TS/TSX imports, and Python imports (`resolvePyImportTarget`). It normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide. Indexing skips generated Go files and omits docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
+Go `go/ast`, TypeScript/TSX (`internal/symgraph/symbols_ts.go`), Python (`internal/symgraph/symbols_py.go`), Shell (`extractShSymbols` in `internal/symgraph/symbols_code.go`), and Markdown (`internal/symgraph/symbols_md.go`) extractors populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). The indexer resolves Go `go.mod` aliases, TS/TSX imports, and Python imports (`resolvePyImportTarget`). It normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide. Indexing skips generated Go files and omits docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
 
 ```mermaid
 flowchart LR
-    repoFiles["Tracked repo files\n(Go, TS/TSX, Python, optional MD)"] --> indexer["fyr index\n(git reconcile)"]
+    repoFiles["Tracked repo files\n(Go, TS/TSX, Python, Shell, optional MD)"] --> indexer["fyr index\n(git reconcile)"]
     indexer --> ftsIndex["FTS5 index\n(heading, body, tokens)"]
     indexer --> astGraph["AST graph\n(imports, Tarjan, Louvain)"]
     ftsIndex --> queryEngine["fyr ast / fyr search / PreInvocation"]
@@ -162,7 +162,7 @@ flowchart LR
 
 ## Stop verification nudge and co-activity
 
-When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
+When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Read-only roles in `readOnlyStopRoles` (`ADR-543`) bypass `[INTENT_DRIFT]` and skip `[VERIFY_STAMP]` unless that session wrote dirty Go files. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
 
 ## Repository constellation and web preview (`fyr graph`)
 

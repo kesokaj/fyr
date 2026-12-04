@@ -25,7 +25,7 @@ These terms govern hook gates, worker leases, and component IDs.
 | `Kickoff` | Zero-question brief setting goal, leased files, checks, and constraints for an autonomous run. |
 | `Files:` lease | Allowed path or glob list for a worker. `fyr gate` and `fyr land` reject diffs outside it. |
 | `GANNET` | Canary word ending assembled context (`AGENTS.md`). Tests check it to confirm full load. |
-| `M1–M26` | Component IDs in `SDD.md` traced in `TDD.md`: `M1`–`M4` harness content, `M5`–`M26` Go packages (`M9` merged; `M16`–`M18`, `M27` retired). |
+| `M1–M28` | Component IDs in `SDD.md` traced in `TDD.md`: `M1`–`M4` harness content, `M5`–`M28` Go packages (`M9` merged; `M16`–`M18`, `M27` retired). |
 | `VET_FIRST` | `PreInvocation` gate raised on `PRD.md`/`ADR-*` conflicts or vague prompts, pausing edits until clear. |
 | `COORDINATE_SUBTASKS` | `PreInvocation` directive for multi-part edits, activating `[COORDINATOR_GUARD]` to block direct edits and dispatch subagents. |
 | `DraftsOnly` | `fyr auto` mode using a scratch workspace without cloning git, writing JSONL drafts on dirty or non-git dirs. |
