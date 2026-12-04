@@ -11,6 +11,7 @@ type credAcc struct {
 	kinds    map[string]int
 	unparsed map[string]int
 	digests  map[string]map[[32]byte]int
+	origin   sqliteOrigin
 }
 
 func (a *credAcc) record(kind string, tok []byte, ok bool) {
@@ -28,7 +29,7 @@ func (a *credAcc) record(kind string, tok []byte, ok bool) {
 func (a *credAcc) recordPattern(c credPattern, b []byte, safeEnd int, skip [][2]int) {
 	for _, loc := range c.re.FindAllIndex(b, -1) {
 		if loc[0] < safeEnd && !inCoveredSpan(loc[0], skip) {
-			tok, ok := canonicalCredToken(c.kind, b, loc[0], loc[1])
+			tok, ok := canonicalCredToken(c.kind, b, loc[0], loc[1], a.origin)
 			a.record(c.kind, tok, ok)
 		}
 	}
@@ -46,12 +47,12 @@ func (a *credAcc) recordAWS(b []byte, safeEnd int, skip [][2]int) {
 }
 
 func recordWindowCreds(b []byte, safeEnd int, kinds, unparsed map[string]int, digests map[string]map[[32]byte]int) {
-	recordWindowCredsSkip(b, safeEnd, nil, kinds, unparsed, digests)
+	recordWindowCredsSkip(b, safeEnd, nil, sqliteOrigin{}, kinds, unparsed, digests)
 }
 
-func recordWindowCredsSkip(b []byte, safeEnd int, skip [][2]int, kinds, unparsed map[string]int, digests map[string]map[[32]byte]int) {
+func recordWindowCredsSkip(b []byte, safeEnd int, skip [][2]int, origin sqliteOrigin, kinds, unparsed map[string]int, digests map[string]map[[32]byte]int) {
 	ensureCredPatterns()
-	acc := credAcc{kinds: kinds, unparsed: unparsed, digests: digests}
+	acc := credAcc{kinds: kinds, unparsed: unparsed, digests: digests, origin: origin}
 	for _, c := range credText {
 		acc.recordPattern(c, b, safeEnd, skip)
 	}
@@ -62,17 +63,17 @@ func recordWindowCredsSkip(b []byte, safeEnd int, skip [][2]int, kinds, unparsed
 // digesting when a full secret value, PEM body/span, or normalized full-line
 // source/prose context can be extracted; otherwise ok is false so bare markers
 // remain per-file count-bounded and never enter cross-file known[k] (BUG-542, BUG-544).
-func canonicalCredToken(kind string, b []byte, start, end int) ([]byte, bool) {
+func canonicalCredToken(kind string, b []byte, start, end int, origin sqliteOrigin) ([]byte, bool) {
 	switch kind {
 	case "refresh-token":
-		return canonicalRefreshToken(b, start, end)
+		return canonicalRefreshToken(b, start, end, origin)
 	case "private-key":
-		return canonicalPrivKeyToken(b, start, end)
+		return canonicalPrivKeyToken(b, start, end, origin)
 	}
 	return b[start:end], true
 }
 
-func canonicalRefreshToken(b []byte, start, end int) ([]byte, bool) {
+func canonicalRefreshToken(b []byte, start, end int, origin sqliteOrigin) ([]byte, bool) {
 	tail := b[end:min(len(b), end+300)]
 	if m := credRefreshVal.FindSubmatch(tail); m != nil {
 		if len(bytes.Trim(bytes.TrimSpace(m[1]), "\"'`")) > 0 {
@@ -80,7 +81,7 @@ func canonicalRefreshToken(b []byte, start, end int) ([]byte, bool) {
 		}
 		return nil, false
 	}
-	if line, afterEnd, ok := peelLogicalLine(b, start, end, true); ok && !followedByAssign(afterEnd) {
+	if line, afterEnd, ok := peelLogicalLine(b, start, end, true, origin); ok && !followedByAssign(afterEnd) {
 		return prefixToken("refresh-token-line:", b[start:end], line), true
 	}
 	return nil, false
@@ -91,7 +92,7 @@ func followedByAssign(afterEnd []byte) bool {
 	return len(norm) > 0 && (norm[0] == ':' || norm[0] == '=')
 }
 
-func canonicalPrivKeyToken(b []byte, start, end int) ([]byte, bool) {
+func canonicalPrivKeyToken(b []byte, start, end int, origin sqliteOrigin) ([]byte, bool) {
 	hdr := b[start:end]
 	endTag := append([]byte("---"+"--END "), hdr[11:]...)
 	tail := b[end:min(len(b), end+4096)]
@@ -105,7 +106,7 @@ func canonicalPrivKeyToken(b []byte, start, end int) ([]byte, bool) {
 	if span, ok := extractPrivKeySpan(tail, endTag); ok {
 		return prefixToken("private-key-span:", hdr, span), true
 	}
-	if line, afterEnd, ok := peelLogicalLine(b, start, end, false); ok {
+	if line, afterEnd, ok := peelLogicalLine(b, start, end, false, origin); ok {
 		if next := credPrivBegin.FindIndex(afterEnd); next != nil {
 			afterEnd = afterEnd[:next[0]]
 		}

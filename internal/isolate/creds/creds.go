@@ -378,8 +378,9 @@ func credKindsLimit(b []byte, limit int64) (map[string]int, map[string]int, map[
 	kinds := map[string]int{}
 	unparsed := map[string]int{}
 	digests := map[string]map[[32]byte]int{}
+	origin := detectSQLiteOrigin(b)
 	covered := scanSQLiteOverflow(b, limit, kinds, unparsed, digests)
-	recordWindowCredsSkip(b, len(b), covered, kinds, unparsed, digests)
+	recordWindowCredsSkip(b, len(b), covered, origin, kinds, unparsed, digests)
 	return kinds, unparsed, digests
 }
 

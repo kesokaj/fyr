@@ -15,13 +15,13 @@ const (
 // peelLogicalLine unwraps up to 3 outer JSON-string layers (for transcript.jsonl
 // tool outputs and nested arguments) to recover the canonical 0-layer source or
 // Markdown line enclosing b[start:end], requiring surrounding non-marker context.
-func peelLogicalLine(b []byte, start, end int, codeOnly bool) ([]byte, []byte, bool) {
-	ps, pe, ok := physicalLineBounds(b, start, end)
+func peelLogicalLine(b []byte, start, end int, codeOnly bool, origin sqliteOrigin) ([]byte, []byte, bool) {
+	ps, pe, colEnd, ok := physicalLineBounds(b, start, end, origin)
 	if !ok {
 		return nil, nil, false
 	}
 	cur, uStart, uEnd := b[ps:pe], start-ps, end-ps
-	outerTail := b[pe:min(len(b), pe+300)]
+	outerTail := b[pe:min(colEnd, pe+300)]
 	for range 3 {
 		qOpen, qClose, found := enclosingZeroQuote(cur, uStart, uEnd)
 		if !found {
@@ -65,7 +65,7 @@ func joinTails(a, b []byte) []byte {
 	return append(append(append([]byte{}, a...), '\n'), b...)
 }
 
-func physicalLineBounds(b []byte, start, end int) (int, int, bool) {
+func physicalLineBounds(b []byte, start, end int, origin sqliteOrigin) (int, int, int, bool) {
 	ps := start
 	for ps > 0 && start-ps < maxLineScan && !isLineBreakOrBin(b[ps-1]) {
 		ps--
@@ -75,11 +75,15 @@ func physicalLineBounds(b []byte, start, end int) (int, int, bool) {
 		pe++
 	}
 	if start-ps >= maxLineScan || pe-end >= maxLineScan {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	ps = stripSQLiteChunkPrefix(b, ps, start)
-	ps, pe = stripSQLiteRecordBounds(b, ps, pe, start, end)
-	return ps, pe, true
+	if origin.mode == sqliteNone {
+		return ps, pe, len(b), true
+	}
+	if cs, ce, cEnd, ok := stripSQLiteCellBounds(b, origin, ps, pe, start, end); ok {
+		return cs, ce, cEnd, true
+	}
+	return ps, pe, len(b), true
 }
 
 func enclosingZeroQuote(s []byte, start, end int) (int, int, bool) {

@@ -2,6 +2,7 @@ package creds
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
 )
@@ -202,5 +204,787 @@ func assertSelfHostedPlantedFail(t *testing.T, sb, app, outTxt, jsonl string, ba
 		{filepath.Join(app, "bare.pem"), hdr + "\n", "private-key"},
 		{outTxt, "`\"" + rt + "\"`\n: \"1//0gNovelSecret\"\n", "refresh-token"},
 		{outTxt, "| field | `\"" + rt + "\"` | `1//0gNovelSecret` |\n", "refresh-token"},
+	})
+}
+
+func appendSQLiteVarint(dst []byte, v uint64) []byte {
+	switch {
+	case v < 0x80:
+		return append(dst, byte(v))
+	case v < 0x4000:
+		return append(dst, byte(v>>7)|0x80, byte(v&0x7f))
+	case v < 0x200000:
+		return append(dst, byte(v>>14)|0x80, byte((v>>7)&0x7f)|0x80, byte(v&0x7f))
+	default:
+		return append(dst, byte(v>>21)|0x80, byte((v>>14)&0x7f)|0x80, byte((v>>7)&0x7f)|0x80, byte(v&0x7f))
+	}
+}
+
+func encodeSQLiteIntCol(v int64) (byte, []byte) {
+	switch {
+	case v == 0:
+		return 8, nil
+	case v == 1:
+		return 9, nil
+	case v >= -128 && v <= 127:
+		return 1, []byte{byte(v)}
+	case v >= -32768 && v <= 32767:
+		var buf [2]byte
+		binary.BigEndian.PutUint16(buf[:], uint16(v))
+		return 2, buf[:]
+	case v >= -8388608 && v <= 8388607:
+		return 3, []byte{byte(v >> 16), byte(v >> 8), byte(v)}
+	default:
+		var buf [4]byte
+		binary.BigEndian.PutUint32(buf[:], uint32(v))
+		return 4, buf[:]
+	}
+}
+
+func encodeTestChunkRecord(oid string, line int64, heading, body, tokCol string) []byte {
+	tLine, lineBytes := encodeSQLiteIntCol(line)
+	var cols []byte
+	cols = append(cols, 0x00)
+	cols = appendSQLiteVarint(cols, uint64(2*len(oid)+13))
+	cols = append(cols, tLine)
+	cols = appendSQLiteVarint(cols, uint64(2*len(heading)+13))
+	cols = appendSQLiteVarint(cols, uint64(2*len(body)+13))
+	cols = appendSQLiteVarint(cols, uint64(2*len(tokCol)+13))
+
+	rec := make([]byte, 0, 1+len(cols)+len(oid)+len(lineBytes)+len(heading)+len(body)+len(tokCol))
+	rec = appendSQLiteVarint(rec, uint64(1+len(cols)))
+	rec = append(rec, cols...)
+	rec = append(rec, oid...)
+	rec = append(rec, lineBytes...)
+	rec = append(rec, heading...)
+	rec = append(rec, body...)
+	rec = append(rec, tokCol...)
+	return rec
+}
+
+func buildSQLiteLeafPage(pageNo int, records ...[]byte) []byte {
+	const pageSize = 4096
+	page := make([]byte, pageSize)
+	hdrOff := 0
+	if pageNo == 1 {
+		copy(page, sqliteHeaderMagic)
+		binary.BigEndian.PutUint16(page[16:18], pageSize)
+		hdrOff = 100
+	}
+	page[hdrOff] = 0x0d
+	binary.BigEndian.PutUint16(page[hdrOff+3:hdrOff+5], uint16(len(records)))
+	cur := pageSize
+	for i, rec := range records {
+		cell := appendSQLiteVarint(nil, uint64(len(rec)))
+		cell = appendSQLiteVarint(cell, uint64(i+1))
+		cell = append(cell, rec...)
+		cur -= len(cell)
+		copy(page[cur:], cell)
+		ptr := hdrOff + 8 + 2*i
+		binary.BigEndian.PutUint16(page[ptr:ptr+2], uint16(cur))
+	}
+	return page
+}
+
+func wrapSQLiteLeafPage(rec []byte) []byte {
+	return buildSQLiteLeafPage(1, rec)
+}
+
+func wrapSQLiteNonLeafDB(raw []byte) []byte {
+	const pageSize = 4096
+	db := make([]byte, 2*pageSize)
+	copy(db, buildSQLiteLeafPage(1))
+	db[pageSize] = 0x05 // interior table B-tree page (non-leaf)
+	copy(db[pageSize+200:], raw)
+	return db
+}
+
+func wrapSQLiteSlackPage(raw []byte) []byte {
+	page := buildSQLiteLeafPage(1) // 0x0d leaf page with cellCount == 0
+	copy(page[200:], raw)
+	return page
+}
+
+func encodeTestTextCellRecord(val []byte) []byte {
+	cols := []byte{0x00}
+	cols = appendSQLiteVarint(cols, uint64(2*len(val)+13))
+	rec := appendSQLiteVarint(nil, uint64(1+len(cols)))
+	rec = append(rec, cols...)
+	return append(rec, val...)
+}
+
+func wrapSQLiteOverflowDB(rec []byte) []byte {
+	const pageSize = 512
+	const usable = 512
+	maxLocal := usable - 35
+	minLocal := (usable-12)*32/255 - 23
+	k := minLocal + (len(rec)-minLocal)%(usable-4)
+	if k > maxLocal {
+		k = minLocal
+	}
+	rem := len(rec) - k
+	ovfPages := (rem + (usable - 5)) / (usable - 4)
+	db := make([]byte, (1+ovfPages)*pageSize)
+	copy(db, sqliteHeaderMagic)
+	binary.BigEndian.PutUint16(db[16:18], pageSize)
+	db[100] = 0x0d
+	binary.BigEndian.PutUint16(db[103:105], 1)
+	const cOff = 120
+	binary.BigEndian.PutUint16(db[108:110], cOff)
+	cell := appendSQLiteVarint(nil, uint64(len(rec)))
+	cell = appendSQLiteVarint(cell, 1)
+	cell = append(cell, rec[:k]...)
+	cell = binary.BigEndian.AppendUint32(cell, 2)
+	copy(db[cOff:], cell)
+	pos := k
+	for i := range ovfPages {
+		oOff := (1 + i) * pageSize
+		nextPg := uint32(0)
+		if i+1 < ovfPages {
+			nextPg = uint32(i + 3)
+		}
+		binary.BigEndian.PutUint32(db[oOff:oOff+4], nextPg)
+		chunk := min(len(rec)-pos, usable-4)
+		copy(db[oOff+4:oOff+4+chunk], rec[pos:pos+chunk])
+		pos += chunk
+	}
+	return db
+}
+
+func wrapSQLiteWALFrame(rec []byte) []byte {
+	return wrapSQLiteWALFramePage(2, rec)
+}
+
+func wrapSQLiteWALFramePage(pgNo uint32, rec []byte) []byte {
+	const pageSize = 4096
+	wal := make([]byte, 32+24+pageSize)
+	binary.BigEndian.PutUint32(wal[0:4], 0x377f0682)
+	binary.BigEndian.PutUint32(wal[4:8], 3007000)
+	binary.BigEndian.PutUint32(wal[8:12], pageSize)
+	binary.BigEndian.PutUint32(wal[32:36], pgNo)
+	copy(wal[32+24:], buildSQLiteLeafPage(int(pgNo), rec))
+	return wal
+}
+
+func TestSQLiteChunksV15Framing(t *testing.T) {
+	t.Parallel()
+	sb := t.TempDir()
+	privHdr := "-----" + "BEGIN OPENSSH " + "PRIVATE " + "KEY-----"
+	baseLine := `var hdr = "` + privHdr + `"`
+	refKey := "ref" + "resh_" + "tok" + "en"
+	baseRefLine := "// field `\"" + refKey + "\"`"
+	put(t, filepath.Join(sb, "app", "cmd", "fyr", "record_body_file_test.go"), baseLine+"\n"+baseRefLine+"\n", 0o644)
+	base := Scan(sb)
+
+	oid := strings.Repeat("a1b2c3d4", 5)
+	longHeading := "cmd/fyr/record_body_file_test.go :: TestRecordBodyFileRoundTripAndRefusals"
+	identCol := "recordbodyfileroundtrip"
+	sdb := filepath.Join(sb, "app", ".agents", "scratch", "search.db")
+
+	passCases := []struct {
+		name    string
+		line    int64
+		heading string
+		body    string
+		tokCol  string
+	}{
+		{
+			name:    "long heading >57 bytes 2-byte varint line 1 of body",
+			line:    42,
+			heading: longHeading,
+			body:    baseLine + "\n// trailing\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "line == 1 serial type 9 zero payload bytes short heading",
+			line:    1,
+			heading: "pkg",
+			body:    baseLine + "\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "line == 1 serial type 9 zero payload bytes long heading",
+			line:    1,
+			heading: longHeading,
+			body:    baseLine + "\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "line == 0 serial type 8 zero payload bytes",
+			line:    0,
+			heading: longHeading,
+			body:    baseLine + "\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "line containing 0x00 byte does not break scan",
+			line:    256,
+			heading: longHeading,
+			body:    baseLine + "\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "line containing 0x00 0x5d bytes does not fool scan",
+			line:    0x01005d,
+			heading: longHeading,
+			body:    baseLine + "\n",
+			tokCol:  "hdr",
+		},
+		{
+			name:    "marker only line of body immediately followed by lowercase ident col",
+			line:    1,
+			heading: longHeading,
+			body:    baseLine,
+			tokCol:  identCol,
+		},
+		{
+			name:    "marker last line of body no newline followed by lowercase ident col clamps pe",
+			line:    12,
+			heading: longHeading,
+			body:    "// lead\n" + baseLine,
+			tokCol:  identCol + " extra123",
+		},
+		{
+			name:    "marker last line of body with newline followed by lowercase ident col clamps outerTail",
+			line:    12,
+			heading: longHeading,
+			body:    "// lead\n" + baseLine + "\n",
+			tokCol:  identCol,
+		},
+		{
+			name:    "refresh marker in body followed by lowercase ident col passes",
+			line:    2,
+			heading: longHeading,
+			body:    baseRefLine + "\n",
+			tokCol:  "field refresh",
+		},
+	}
+	for _, tc := range passCases {
+		t.Run("pass/"+tc.name, func(t *testing.T) {
+			rec := encodeTestChunkRecord(oid, tc.line, tc.heading, tc.body, tc.tokCol)
+			put(t, sdb, string(wrapSQLiteLeafPage(rec)), 0o600)
+			got := New(base, Scan(sb))
+			_ = os.Remove(sdb)
+			if len(got) != 0 {
+				t.Errorf("valid v15 chunks row flagged: %v", got)
+			}
+		})
+	}
+
+	t.Run("pass/reassembled overflow cell", func(t *testing.T) {
+		ovfBody := strings.Repeat("// pad line for overflow\n", 24) + baseLine + "\n"
+		rec := encodeTestChunkRecord(oid, 25, longHeading, ovfBody, identCol)
+		put(t, sdb, string(wrapSQLiteOverflowDB(rec)), 0o600)
+		got := New(base, Scan(sb))
+		_ = os.Remove(sdb)
+		if len(got) != 0 {
+			t.Errorf("valid v15 chunks overflow cell flagged: %v", got)
+		}
+	})
+
+	t.Run("pass/valid SQLite WAL frame", func(t *testing.T) {
+		for _, pgNo := range []uint32{1, 2} {
+			rec := encodeTestChunkRecord(oid, 12, longHeading, baseLine+"\n", identCol)
+			wal := sdb + "-wal"
+			put(t, wal, string(wrapSQLiteWALFramePage(pgNo, rec)), 0o600)
+			got := New(base, Scan(sb))
+			_ = os.Remove(wal)
+			if len(got) != 0 {
+				t.Errorf("valid v15 chunks WAL frame (pgNo=%d) flagged: %v", pgNo, got)
+			}
+		}
+	})
+
+	t.Run("sqliteIntSerialLen table", func(t *testing.T) {
+		want := map[byte]int{0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 6, 6: 8, 8: 0, 9: 0}
+		for b := range 256 {
+			gotLen, ok := sqliteIntSerialLen(byte(b))
+			expLen, expOK := want[byte(b)]
+			if ok != expOK || gotLen != expLen {
+				t.Errorf("sqliteIntSerialLen(%d) = (%d, %v), want (%d, %v)", b, gotLen, ok, expLen, expOK)
+			}
+		}
+	})
+
+	malformedHdrSize := append([]byte(nil), encodeTestChunkRecord(oid, 1, longHeading, baseLine, "hdr")...)
+	malformedHdrSize[0]++
+
+	malformedLineType := append([]byte(nil), encodeTestChunkRecord(oid, 1, longHeading, baseLine, "hdr")...)
+	malformedLineType[3] = 7
+
+	malformedTokType := append([]byte(nil), encodeTestChunkRecord(oid, 1, longHeading, baseLine, "hdr")...)
+	malformedTokType[int(malformedTokType[0])-1] = 12
+
+	malformedNonHexOID := encodeTestChunkRecord(strings.Repeat("Z", 40), 1, longHeading, baseLine, "hdr")
+
+	truncatedHdr := []byte{0x09, 0x00, 0x5d, 0x09, 0x81}
+	truncatedPayload := append(append([]byte(nil), truncatedHdr...), []byte(longHeading+baseLine)...)
+
+	fullTailRec := encodeTestChunkRecord(oid, 12, longHeading, baseLine+"\n", identCol+strings.Repeat("a", 80))
+	truncatedTailRec := fullTailRec[:len(fullTailRec)-60]
+
+	novelB64 := "MIIEpAIBAAKCAQEAnovelkeybody"
+	novelAssign := `: "1/` + `/0gNovel` + `Sec` + `ret"`
+	forgedEmptyTokKey := append(encodeTestChunkRecord(oid, 1, longHeading, baseLine+"\n", ""), []byte(novelB64)...)
+	forgedEmptyTokRef := append(encodeTestChunkRecord(oid, 1, longHeading, baseRefLine+"\n", ""), []byte(novelAssign)...)
+
+	failCases := []struct {
+		name     string
+		filePath string
+		rawFile  []byte
+		wantKind string
+	}{
+		{
+			name:     "novel quoted private-key line inside valid chunks row",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, longHeading, `var novel = "`+privHdr+`"`, identCol)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "bare private-key header inside chunks body",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, longHeading, privHdr+"\n", identCol)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "bare private-key header cannot borrow quotes from heading and trailing col",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, longHeading+`var x = "`, privHdr, `"`+identCol)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "private-key header followed by base64 continuation inside chunks body",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, longHeading, baseLine+"\n"+novelB64+"\n", "hdr")),
+			wantKind: "private-key",
+		},
+		{
+			name:     "malformed hdrSize does not strip heading bytes",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(malformedHdrSize),
+			wantKind: "private-key",
+		},
+		{
+			name:     "malformed line serial type does not strip heading bytes",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(malformedLineType),
+			wantKind: "private-key",
+		},
+		{
+			name:     "malformed trailing col serial type does not strip heading bytes",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(malformedTokType),
+			wantKind: "private-key",
+		},
+		{
+			name:     "malformed non-hex oid does not strip heading bytes",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(malformedNonHexOID),
+			wantKind: "private-key",
+		},
+		{
+			name:     "truncated chunks header does not strip bytes",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(truncatedPayload),
+			wantKind: "private-key",
+		},
+		{
+			name:     "truncated chunks header does not suppress bare private-key detection",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(append(append([]byte(nil), truncatedHdr...), []byte(privHdr+"\n")...)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged chunks header in non-SQLite file before private-key with base64 continuation",
+			filePath: filepath.Join(sb, "app", "forged-key.bin"),
+			rawFile:  encodeTestChunkRecord(oid, 1, longHeading, baseLine+"\n", novelB64),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged chunks header in non-SQLite file before private-key with valid lowercase col",
+			filePath: filepath.Join(sb, "app", "forged-key-lower.bin"),
+			rawFile:  encodeTestChunkRecord(oid, 1, longHeading, baseLine+"\n", identCol),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged chunks header in non-SQLite file before refresh marker with novel assign",
+			filePath: filepath.Join(sb, "app", "forged-ref.bin"),
+			rawFile:  encodeTestChunkRecord(oid, 1, longHeading, baseRefLine+"\n", novelAssign),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "valid SQLite DB chunks row with uppercase base64 payload in trailing col",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 12, longHeading, baseLine+"\n", novelB64)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid SQLite DB chunks row with refresh assignment in trailing col",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 12, longHeading, baseRefLine+"\n", novelAssign)),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "truncated chunks record where trailing col end exceeds page and file len",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(truncatedTailRec),
+			wantKind: "private-key",
+		},
+		{
+			name:     "bare marker in chunks heading cannot borrow quotes from chunks body",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, "pkg\n"+`var hdr = "`+privHdr, "\"\n// rest", identCol)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "bare marker in chunks trailing col cannot borrow quotes from chunks body",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestChunkRecord(oid, 1, longHeading, "// lead\n"+`var hdr = "`, privHdr+`"`+"\n")),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged empty-tok chunks record plus base64 body in SQLite non-leaf page",
+			filePath: sdb,
+			rawFile:  wrapSQLiteNonLeafDB(forgedEmptyTokKey),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged empty-tok chunks record plus refresh assign in SQLite non-leaf page",
+			filePath: sdb,
+			rawFile:  wrapSQLiteNonLeafDB(forgedEmptyTokRef),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "forged empty-tok chunks record plus base64 body inside another table TEXT cell",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestTextCellRecord(forgedEmptyTokKey)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged empty-tok chunks record plus refresh assign inside another table TEXT cell",
+			filePath: sdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestTextCellRecord(forgedEmptyTokRef)),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "forged empty-tok chunks record in unreferenced leaf page slack space",
+			filePath: sdb,
+			rawFile:  wrapSQLiteSlackPage(forgedEmptyTokKey),
+			wantKind: "private-key",
+		},
+		{
+			name:     "forged empty-tok chunks record in fake-header file",
+			filePath: filepath.Join(sb, "app", "fake-hdr.db"),
+			rawFile:  append([]byte(sqliteHeaderMagic), forgedEmptyTokKey...),
+			wantKind: "private-key",
+		},
+	}
+	for _, tc := range failCases {
+		t.Run("fail/"+tc.name, func(t *testing.T) {
+			put(t, tc.filePath, string(tc.rawFile), 0o600)
+			got := New(base, Scan(sb))
+			_ = os.Remove(tc.filePath)
+			if len(got) != 1 || !strings.Contains(got[0], tc.wantKind) {
+				t.Errorf("got %v, want 1 hit containing %q", got, tc.wantKind)
+			}
+		})
+	}
+}
+
+func encodeTestBrainRecord(scope, id, kind, status, date, title, body, project, updated string) []byte {
+	fields := []string{scope, id, kind, status, date, title, body, project, updated}
+	cols := []byte{0x00}
+	for _, f := range fields {
+		cols = appendSQLiteVarint(cols, uint64(2*len(f)+13))
+	}
+	rec := appendSQLiteVarint(nil, uint64(1+len(cols)))
+	rec = append(rec, cols...)
+	for _, f := range fields {
+		rec = append(rec, f...)
+	}
+	return rec
+}
+
+func TestSQLiteBrainRecordAndOriginHardening(t *testing.T) {
+	t.Parallel()
+	sb := t.TempDir()
+	privHdr := "-----" + "BEGIN OPENSSH " + "PRIVATE " + "KEY-----"
+	baseLine := `var hdr = "` + privHdr + `"`
+	refKey := "ref" + "resh_" + "tok" + "en"
+	baseRefLine := "// field `\"" + refKey + "\"`"
+	put(t, filepath.Join(sb, "app", "sample_test.go"), baseLine+"\n"+baseRefLine+"\n", 0o644)
+	base := Scan(sb)
+
+	bdb := filepath.Join(sb, "app", ".agents", "scratch", "brain.db")
+	validUpd := "2026-12-04T08:00:00Z"
+	novelB64 := "MIIEpAIBAAKCAQEAnovelkeybody"
+	novelAssign := `: "1/` + `/0gNovel` + `Sec` + `ret"`
+
+	t.Run("pass/valid brain record in SQLite page", func(t *testing.T) {
+		rec := encodeTestBrainRecord("project", "BUG-1", "bug", "open", "2026-12-04", "t", baseLine+"\n", "", validUpd)
+		put(t, bdb, string(wrapSQLiteLeafPage(rec)), 0o600)
+		got := New(base, Scan(sb))
+		_ = os.Remove(bdb)
+		if len(got) != 0 {
+			t.Errorf("valid brain record flagged: %v", got)
+		}
+	})
+
+	t.Run("pass/valid brain record in overflow cell", func(t *testing.T) {
+		body := strings.Repeat("// pad line for brain overflow\n", 20) + baseLine + "\n"
+		rec := encodeTestBrainRecord("project", "BUG-2", "bug", "open", "2026-12-04", "t", body, "", validUpd)
+		put(t, bdb, string(wrapSQLiteOverflowDB(rec)), 0o600)
+		got := New(base, Scan(sb))
+		_ = os.Remove(bdb)
+		if len(got) != 0 {
+			t.Errorf("valid brain overflow cell flagged: %v", got)
+		}
+	})
+
+	t.Run("pass/valid brain record in WAL frame", func(t *testing.T) {
+		rec := encodeTestBrainRecord("project", "BUG-2W", "bug", "open", "2026-12-04", "t", baseLine+"\n", "", validUpd)
+		wal := bdb + "-wal"
+		put(t, wal, string(wrapSQLiteWALFrame(rec)), 0o600)
+		got := New(base, Scan(sb))
+		_ = os.Remove(wal)
+		if len(got) != 0 {
+			t.Errorf("valid brain WAL frame flagged: %v", got)
+		}
+	})
+
+	fullBrain := encodeTestBrainRecord("project", "BUG-3", "bug", "open", "2026-12-04", "t", baseLine+"\n", "recordbodyfileroundtrip", validUpd)
+	truncBrain := fullBrain[:len(fullBrain)-10]
+	ovfPad := strings.Repeat("// pad line for brain overflow\n", 20)
+
+	failCases := []struct {
+		name     string
+		filePath string
+		rawFile  []byte
+		wantKind string
+	}{
+		{
+			name:     "forged brain record in non-SQLite file",
+			filePath: filepath.Join(sb, "app", "forged-brain.bin"),
+			rawFile:  encodeTestBrainRecord("project", "BUG-4", "bug", "open", "2026-12-04", "t", baseLine+"\n", novelB64, validUpd),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid SQLite DB brain record with non-ISO updated col",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-5", "bug", "open", "2026-12-04", "t", baseLine+"\n", "", novelB64)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid SQLite DB brain record with ISO-prefixed updated col smuggling base64 body",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-5B", "bug", "open", "2026-12-04", "t", baseLine+"\n", "", validUpd+"\n"+novelB64)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "truncated brain record exceeding cell end",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(truncBrain),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid leaf page brain record with non-empty project carrying base64 body",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-6", "bug", "open", "2026-12-04", "t", baseLine+"\n", novelB64, validUpd)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid leaf page brain record with non-empty project carrying refresh assign",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-7", "bug", "open", "2026-12-04", "t", baseRefLine+"\n", novelAssign, validUpd)),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "valid overflow cell brain record with non-empty project carrying base64 body",
+			filePath: bdb,
+			rawFile:  wrapSQLiteOverflowDB(encodeTestBrainRecord("project", "BUG-8", "bug", "open", "2026-12-04", "t", ovfPad+baseLine+"\n", novelB64, validUpd)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "valid overflow cell brain record with non-empty project carrying refresh assign",
+			filePath: bdb,
+			rawFile:  wrapSQLiteOverflowDB(encodeTestBrainRecord("project", "BUG-9", "bug", "open", "2026-12-04", "t", ovfPad+baseRefLine+"\n", novelAssign, validUpd)),
+			wantKind: "refresh-token",
+		},
+		{
+			name:     "bare marker in brain title cannot borrow closing quote from body",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-10", "bug", "open", "2026-12-04", "t\n"+`var hdr = "`+privHdr, "\"\n// rest", "", validUpd)),
+			wantKind: "private-key",
+		},
+		{
+			name:     "bare marker in brain project cannot borrow opening quote from body",
+			filePath: bdb,
+			rawFile:  wrapSQLiteLeafPage(encodeTestBrainRecord("project", "BUG-11", "bug", "open", "2026-12-04", "t", "// lead\n"+`var hdr = "`, privHdr+"\"\n", validUpd)),
+			wantKind: "private-key",
+		},
+	}
+	for _, tc := range failCases {
+		t.Run("fail/"+tc.name, func(t *testing.T) {
+			put(t, tc.filePath, string(tc.rawFile), 0o600)
+			got := New(base, Scan(sb))
+			_ = os.Remove(tc.filePath)
+			if len(got) != 1 || !strings.Contains(got[0], tc.wantKind) {
+				t.Errorf("got %v, want 1 hit containing %q", got, tc.wantKind)
+			}
+		})
+	}
+
+	t.Run("isIdentTokensCol", func(t *testing.T) {
+		for _, okCase := range []string{"", "hdr", "cmd fyr record 123", "café naïve 9"} {
+			if !isIdentTokensCol([]byte(okCase)) {
+				t.Errorf("isIdentTokensCol(%q) = false, want true", okCase)
+			}
+		}
+		badCases := [][]byte{
+			[]byte("Upper"), []byte("a:b"), []byte("a=b"), []byte("a/b"), []byte("a+b"),
+			[]byte(`a"b`), []byte("a'b"), []byte("a\nb"), []byte("a\rb"), []byte("a\tb"), {0xff},
+		}
+		for _, bad := range badCases {
+			if isIdentTokensCol(bad) {
+				t.Errorf("isIdentTokensCol(%q) = true, want false", bad)
+			}
+		}
+	})
+
+	t.Run("detectSQLiteOrigin WAL validation", func(t *testing.T) {
+		for _, magic := range []uint32{0x377f0682, 0x377f0683} {
+			wal := wrapSQLiteWALFrame([]byte("x"))
+			binary.BigEndian.PutUint32(wal[0:4], magic)
+			got := detectSQLiteOrigin(wal)
+			if got.mode != sqliteFile || !got.isWAL || got.pageSize != 4096 {
+				t.Errorf("magic %#x: got %+v, want WAL pageSize=4096", magic, got)
+			}
+		}
+		shortWAL := wrapSQLiteWALFrame([]byte("x"))[:100]
+		if got := detectSQLiteOrigin(shortWAL); got.mode != sqliteNone {
+			t.Errorf("truncated WAL: got %+v, want sqliteNone", got)
+		}
+		badPS := wrapSQLiteWALFrame([]byte("x"))
+		binary.BigEndian.PutUint32(badPS[8:12], 3000)
+		if got := detectSQLiteOrigin(badPS); got.mode != sqliteNone {
+			t.Errorf("non-power-of-two WAL page size: got %+v, want sqliteNone", got)
+		}
+	})
+}
+
+func build64KDuplicatePtrLeafPage(dupCount int, rec []byte) []byte {
+	const pageSize = 65536
+	page := make([]byte, pageSize)
+	copy(page, sqliteHeaderMagic)
+	binary.BigEndian.PutUint16(page[16:18], 1) // SQLite encodes 65536 as 1
+	const hdrOff = 100
+	page[hdrOff] = 0x0d
+	binary.BigEndian.PutUint16(page[hdrOff+3:hdrOff+5], uint16(dupCount))
+	cell := appendSQLiteVarint(nil, uint64(len(rec)))
+	cell = appendSQLiteVarint(cell, 1)
+	cell = append(cell, rec...)
+	cOff := pageSize - len(cell)
+	copy(page[cOff:], cell)
+	for i := range dupCount {
+		ptr := hdrOff + 8 + 2*i
+		binary.BigEndian.PutUint16(page[ptr:ptr+2], uint16(cOff))
+	}
+	return page
+}
+
+func TestSQLiteLeafCellCacheAndDoS(t *testing.T) {
+	t.Parallel()
+	sb := t.TempDir()
+	privHdr := "-----" + "BEGIN OPENSSH " + "PRIVATE " + "KEY-----"
+	baseLine := `var hdr = "` + privHdr + `"`
+	put(t, filepath.Join(sb, "app", "sample_test.go"), baseLine+"\n", 0o644)
+	base := Scan(sb)
+
+	oid := strings.Repeat("a1b2c3d4", 5)
+	longHeading := "app/sample_test.go :: TestSample"
+	identCol := "recordbodyfileroundtrip"
+	novelB64 := "MIIEpAIBAAKCAQEAnovelkeybody"
+	sdb := filepath.Join(sb, "app", ".agents", "scratch", "search.db")
+
+	const dupPtrs = 12000
+	manyLines := strings.Repeat(baseLine+"\n", 250)
+
+	t.Run("pass/64KiB page with duplicate cell pointers and 250 markers stays fast", func(t *testing.T) {
+		rec := encodeTestChunkRecord(oid, 1, longHeading, manyLines, identCol)
+		db := build64KDuplicatePtrLeafPage(dupPtrs, rec)
+		put(t, sdb, string(db), 0o600)
+		start := time.Now()
+		got := New(base, Scan(sb))
+		elapsed := time.Since(start)
+		_ = os.Remove(sdb)
+		if len(got) != 0 {
+			t.Errorf("valid 64KiB page flagged: %v", got)
+		}
+		if elapsed >= time.Second {
+			t.Errorf("64KiB duplicate-pointer page took %v, want < 1s", elapsed)
+		}
+		origin := detectSQLiteOrigin(db)
+		if origin.leafCache == nil {
+			t.Fatalf("detectSQLiteOrigin returned nil leafCache for valid SQLite DB")
+		}
+		markerAt := bytes.Index(db, []byte(privHdr))
+		if _, _, ok := findInlineLeafCell(db, origin, markerAt, markerAt+len(privHdr)); !ok {
+			t.Fatalf("findInlineLeafCell missed valid cell on 64KiB page")
+		}
+		if len(origin.leafCache[0]) != 1 {
+			t.Errorf("leafCache[0] len = %d, want 1 deduplicated cell", len(origin.leafCache[0]))
+		}
+	})
+
+	t.Run("fail/64KiB page with duplicate cell pointers still flags novel key fast", func(t *testing.T) {
+		rec := encodeTestChunkRecord(oid, 1, longHeading, manyLines, novelB64)
+		db := build64KDuplicatePtrLeafPage(dupPtrs, rec)
+		put(t, sdb, string(db), 0o600)
+		start := time.Now()
+		got := New(base, Scan(sb))
+		elapsed := time.Since(start)
+		_ = os.Remove(sdb)
+		if len(got) != 1 || !strings.Contains(got[0], "private-key") {
+			t.Errorf("got %v, want 1 hit containing private-key", got)
+		}
+		if elapsed >= time.Second {
+			t.Errorf("64KiB duplicate-pointer fail case took %v, want < 1s", elapsed)
+		}
+	})
+
+	t.Run("fail/overlapping distinct cell pointers on 0x0d page fail closed", func(t *testing.T) {
+		const pageSize = 4096
+		page := make([]byte, pageSize)
+		copy(page, sqliteHeaderMagic)
+		binary.BigEndian.PutUint16(page[16:18], pageSize)
+		const hdrOff = 100
+		page[hdrOff] = 0x0d
+		binary.BigEndian.PutUint16(page[hdrOff+3:hdrOff+5], 2)
+
+		forged := encodeTestChunkRecord(oid, 1, longHeading, baseLine+"\n", "")
+		innerCell := appendSQLiteVarint(nil, uint64(len(forged)))
+		innerCell = appendSQLiteVarint(innerCell, 1)
+		innerCell = append(innerCell, forged...)
+
+		outerPayload := append(append([]byte(nil), innerCell...), novelB64...)
+		outerRec := encodeTestTextCellRecord(outerPayload)
+		outerCell := appendSQLiteVarint(nil, uint64(len(outerRec)))
+		outerCell = appendSQLiteVarint(outerCell, 2)
+		outerCell = append(outerCell, outerRec...)
+
+		outerOff := pageSize - len(outerCell)
+		copy(page[outerOff:], outerCell)
+		innerOff := bytes.Index(page[outerOff:], innerCell) + outerOff
+
+		// Put overlapping inner pointer first so a naive linear scan would pick it.
+		binary.BigEndian.PutUint16(page[hdrOff+8:hdrOff+10], uint16(innerOff))
+		binary.BigEndian.PutUint16(page[hdrOff+10:hdrOff+12], uint16(outerOff))
+
+		put(t, sdb, string(page), 0o600)
+		got := New(base, Scan(sb))
+		_ = os.Remove(sdb)
+		if len(got) != 1 || !strings.Contains(got[0], "private-key") {
+			t.Errorf("overlapping distinct cell pointers: got %v, want 1 hit containing private-key", got)
+		}
 	})
 }
