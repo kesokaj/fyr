@@ -265,9 +265,9 @@ EOF
   "$FYR" index --home "$SB" >/dev/null
   local cid
   for cid in seed-co-1 seed-co-2 seed-co-3; do
-    printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"internal/greet/greet.go"}}}\n' "$cid" "$PWD" | "$FYR" search --home "$SB" --hook pre-tool-use >/dev/null
-    printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"internal/format/format.go"}}}\n' "$cid" "$PWD" | "$FYR" search --home "$SB" --hook pre-tool-use >/dev/null
-    printf '{"conversationId":"%s","workspacePaths":["%s"],"terminationReason":"COMPLETE","fullyIdle":true}\n' "$cid" "$PWD" | "$FYR" search --home "$SB" --hook stop >/dev/null
+    printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"internal/greet/greet.go"}}}\n' "$cid" "$PWD" | "$FYR" hook --home "$SB" pre-tool-use >/dev/null
+    printf '{"conversationId":"%s","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"internal/format/format.go"}}}\n' "$cid" "$PWD" | "$FYR" hook --home "$SB" pre-tool-use >/dev/null
+    printf '{"conversationId":"%s","workspacePaths":["%s"],"terminationReason":"COMPLETE","fullyIdle":true}\n' "$cid" "$PWD" | "$FYR" hook --home "$SB" stop >/dev/null
   done
 }
 
