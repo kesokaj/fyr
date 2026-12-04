@@ -12,11 +12,11 @@
 
 ## Next
 
-- Release (`[operator]` turn): Decide `ADR-537` D1/D4/D5 `v9.x` deprecated-shim removal (including migrating remaining `fyr search --slice`/`--affected`/`--skeleton`/`--contracts`/`--map` restatements in `agents/*.md`, `skills/*/SKILL.md`, `GUIDE-eval.md`, and `internal/vet/route.go` to `fyr ast` with scoped `fyr eval`), then run `/fyr-preflight v10.0.0`
+- Retire remaining `ADR-537` `v9.x` shims (operator approved 2026-12-04; Wave 1 + `PRD.md` + D1 already landed at `5df6b733`): Wave 2B (`D4`: `fyr sync`, `fyr metrics report`, 24 `fyr auto sim record` flags), Wave 2C (`D5`: `internal/harness/migrate.go`, `oldEnvNotices`, 3 `fyr auto on` no-op flags), local real-home reinstall, then `/fyr-preflight v10.0.0` (resume `fyr auto` after Step 6)
 
 ## Backlog
 
-- 2026-12-04 · [operator] Install clean pushed `main` into local real home per `DEPLOY-local` § Operator steps (`go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status` -> `drift none`, warning-free `binary` line) before running real-home smoke checks or `/fyr-preflight v10.0.0` (source: `PLAN-2026-12-03-2249` Phase 5)
+(empty)
 
 ## Auto / Proposals
 
