@@ -41,7 +41,7 @@ func TestCheckAndRecordReadConsumeOnHit(t *testing.T) {
 		t.Fatalf("1st read = %+v, want Allowed=true, non-empty SHA256, HitCount=1", d1)
 	}
 
-	// 2nd unchanged covering read (sub-range 5..25 covered by 1..45) returns [UNCHANGED] + skeleton and consumes stamp.
+	// 2nd unchanged covering read (sub-range 5..25 covered by 1..270) returns [UNCHANGED] + skeleton and consumes stamp.
 	d2, err := CheckAndRecordRead(root, "conv-alpha", "internal/service/task.go", 5, 25, 2)
 	if err != nil {
 		t.Fatalf("2nd CheckAndRecordRead: %v", err)
@@ -670,7 +670,7 @@ func TestPreToolUseBashMultiLinePipeTracksClampsAndDedupes(t *testing.T) {
 	}
 	cmdUnranged := "export PATH=\"$HOME/.local/bin:$PATH\"\nnl -ba big_pipe.go"
 	if d := runBash("conv-pipe-clamp", cmdUnranged); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]") {
-		t.Fatalf("unranged multi-line nl on 450-line file: got %+v, want deny [CLAMPED]", d)
+		t.Fatalf("unranged multi-line nl on 620-line file: got %+v, want deny [CLAMPED]", d)
 	}
 	cmdTee := "cat big_pipe.go | tee .agents/scratch/copy.txt"
 	if d := runBash("conv-pipe-tee", cmdTee); d.Decision != "allow" {
@@ -793,7 +793,7 @@ func TestPreToolUseSyncsCheckpointAcrossReadBashWriteAndRejectsOutsideBrain(t *t
 		var seedOut bytes.Buffer
 		_ = Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(seedReq)}, &seedOut)
 		if idx == 1 {
-			writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 99\n}\n")
+			writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 100\n}\n")
 		}
 		// Append CHECKPOINT directly; first post-compact tool call is bash or write.
 		_ = os.WriteFile(subTr, []byte(preRow+"\n"+cpRow+"\n"), 0o600)

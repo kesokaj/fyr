@@ -56,7 +56,10 @@ func suggestComparisonReason(comp suggestComparison) string {
 
 func suggestBuildProbeNew(sctx suggestEvalContext, role, tier, currentID string, newcomer CatalogEntry) PolicySuggestion {
 	n, _ := EffectiveEvidence(newcomer.Evidence)
-	cmd := fmt.Sprintf("fyr models --bench --model %s --runs 3", newcomer.ID)
+	cmd := ""
+	if ModelIDRe.MatchString(newcomer.ID) {
+		cmd = fmt.Sprintf("fyr models --bench --model %s --runs 3", newcomer.ID)
+	}
 	fam := policyEntryFamily(newcomer)
 	note := ""
 	if slices.Contains(sctx.pol.DisabledFamilies, fam) {

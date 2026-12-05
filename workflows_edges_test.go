@@ -14,12 +14,20 @@ import (
 
 func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	t.Parallel()
-	empty := runWorkflowScript(t, "workflows/release_gate.py", map[string]any{
+	runEdge := func(t *testing.T, args map[string]any, mocks map[string]map[string]any) workflowRunResult {
+		t.Helper()
+		return runWorkflowScriptWithOpts(t, "workflows/release_gate.py", args, workflowExecOpts{
+			workDir: t.TempDir(),
+			homeDir: t.TempDir(),
+			mocks:   mocks,
+		})
+	}
+	empty := runEdge(t, map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": "false",
 		"run_security": "false",
 		"run_verifier": "false",
-	})
+	}, nil)
 	if len(empty.Prompts) != 0 {
 		t.Fatalf("string 'false' flags spawned %d dispatches; want 0", len(empty.Prompts))
 	}
@@ -27,21 +35,21 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 		t.Fatalf("zero-stage gate_verdict = %v; want NO-SHIP (fail closed)", got)
 	}
 
-	trav := runWorkflowScript(t, "workflows/release_gate.py", map[string]any{
+	trav := runEdge(t, map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": "true",
 		"run_security": false,
 		"run_verifier": false,
 		"version":      "../../evil/v9",
 		"date":         "2026/../15",
-	})
+	}, nil)
 	if len(trav.Prompts) != 1 {
 		t.Fatalf("got %d dispatches, want 1", len(trav.Prompts))
 	}
 	assertSafeArtifactPrompt(t, trav.Prompts[0])
 
 	// Reviewer returning blocking: False + verdict: REQUEST_CHANGES must fail closed (NO-SHIP) and skip verifier.
-	reqChanges := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
+	reqChanges := runEdge(t, map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": false,
@@ -57,7 +65,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	}
 
 	// Verifier returning blocking: False, status: COMPLETE, verdict: FAIL must yield NO-SHIP.
-	verFail := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
+	verFail := runEdge(t, map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": true,
@@ -70,7 +78,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	}
 
 	// Verifier returning status: PASS + blocking: false after clean reviewer/security yields SHIP.
-	verPass := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
+	verPass := runEdge(t, map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": true,
@@ -151,7 +159,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
+			res := runEdge(t, map[string]any{
 				"base_ref":     "v0.1.0",
 				"run_reviewer": true,
 				"run_security": tc.sec,
@@ -3731,30 +3739,26 @@ func TestWorkflowReleaseGateZeroTagRefusal(t *testing.T) {
 	}
 
 	// 2. Real 0-tag git repo without base_ref or explicit semver version fails cleanly.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
 	zeroTagRepo := t.TempDir()
-	if _, err := exec.LookPath("git"); err == nil {
-		for _, args := range [][]string{
-			{"init", "-q", "-b", "main"},
-			{"config", "user.name", "Test"},
-			{"config", "user.email", "test@example.com"},
-		} {
-			cmd := exec.Command("git", args...)
-			cmd.Dir = zeroTagRepo
-			if out, gerr := cmd.CombinedOutput(); gerr != nil {
-				t.Fatalf("git %v: %v\n%s", args, gerr, out)
-			}
-		}
-		if err := os.WriteFile(filepath.Join(zeroTagRepo, "main.go"), []byte("package main\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		for _, args := range [][]string{{"add", "main.go"}, {"commit", "-q", "-m", "init"}} {
-			cmd := exec.Command("git", args...)
-			cmd.Dir = zeroTagRepo
-			if out, gerr := cmd.CombinedOutput(); gerr != nil {
-				t.Fatalf("git %v: %v\n%s", args, gerr, out)
-			}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", zeroTagRepo}, args...)...)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+		if out, gerr := cmd.CombinedOutput(); gerr != nil {
+			t.Fatalf("git %v: %v\n%s", args, gerr, out)
 		}
 	}
+	runGit("init", "-q", "-b", "main")
+	runGit("config", "user.name", "Test")
+	runGit("config", "user.email", "test@example.com")
+	if err := os.WriteFile(filepath.Join(zeroTagRepo, "main.go"), []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "main.go")
+	runGit("-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
 
 	for _, tc := range []struct {
 		name string
@@ -3783,7 +3787,7 @@ func TestWorkflowReleaseGateZeroTagRefusal(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			errOut := runWorkflowScriptExpectError(t, "workflows/release_gate.py", tc.args)
+			errOut := runWorkflowScriptExpectErrorInDir(t, "workflows/release_gate.py", tc.args, zeroTagRepo)
 			if !strings.Contains(strings.ToLower(errOut), strings.ToLower(tc.want)) {
 				t.Fatalf("%s: expected error containing %q, got:\n%s", tc.name, tc.want, errOut)
 			}

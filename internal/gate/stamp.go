@@ -215,8 +215,11 @@ func isStampFresh(ctx context.Context, top string, st Stamp) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if isGoWorkspace(top, cur) || st.GitTreeSHA256 == "" {
+	if isGoWorkspace(top, cur) {
 		return st.TreeSHA256 == cur.TreeSHA256, nil
+	}
+	if st.GitTreeSHA256 == "" {
+		return false, nil
 	}
 	gitCur, err := computeGitTreeDigest(ctx, top)
 	if err != nil {

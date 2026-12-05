@@ -385,11 +385,11 @@ func TestCommandWithModelAndPrepareAgyCatalogPick(t *testing.T) {
 	}
 
 	emptyHome := t.TempDir()
-	if got := (Options{Home: emptyHome}).resolveModel(); got != "" {
-		t.Fatalf("resolveModel without catalog = %q, want empty", got)
+	if got, err := (Options{Home: emptyHome}).resolveModel(); err != nil || got != "" {
+		t.Fatalf("resolveModel without catalog = (%q, %v), want empty nil", got, err)
 	}
-	if got := (Options{Home: emptyHome, Model: "explicit-model-id"}).resolveModel(); got != "explicit-model-id" {
-		t.Fatalf("resolveModel with explicit Model = %q, want explicit-model-id", got)
+	if got, err := (Options{Home: emptyHome, Model: "explicit-model-id"}).resolveModel(); err != nil || got != "explicit-model-id" {
+		t.Fatalf("resolveModel with explicit Model = (%q, %v), want explicit-model-id nil", got, err)
 	}
 
 	catHome := t.TempDir()

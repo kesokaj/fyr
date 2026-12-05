@@ -43,6 +43,7 @@ type BoxConfig struct {
 	Dir            string
 	Source         string
 	RealHome       string
+	PolicyHome     string
 	Repo           string
 	Self           string
 	Grants         []string

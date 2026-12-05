@@ -218,18 +218,28 @@ func checkRows(rows []Row) error {
 			return fmt.Errorf("row %s is named twice", r.ID)
 		}
 		seen[r.ID] = true
-		if r.Timeout < 0 || r.Timeout > MaxTimeout {
-			return fmt.Errorf("row %s: timeout %s: want at most %s", r.ID, r.Timeout, MaxTimeout)
+		if err := checkOneRow(r); err != nil {
+			return err
 		}
-		if r.Turns < 0 || r.Turns > MaxTurns {
-			return fmt.Errorf("row %s: turns %d: want 1 to %d", r.ID, r.Turns, MaxTurns)
-		}
-		if r.Turns == 1 && r.Prompt2 != "" {
-			return fmt.Errorf("row %s: turns 1 cannot have prompt2", r.ID)
-		}
-		if r.Turns > 1 && r.Prompt2 == "" {
-			return fmt.Errorf("row %s: turns %d requires prompt2", r.ID, r.Turns)
-		}
+	}
+	return nil
+}
+
+func checkOneRow(r Row) error {
+	if !validID.MatchString(r.ID) {
+		return fmt.Errorf("row %q: invalid id", r.ID)
+	}
+	if r.Timeout < 0 || r.Timeout > MaxTimeout {
+		return fmt.Errorf("row %s: timeout %s: want at most %s", r.ID, r.Timeout, MaxTimeout)
+	}
+	if r.Turns < 0 || r.Turns > MaxTurns {
+		return fmt.Errorf("row %s: turns %d: want 1 to %d", r.ID, r.Turns, MaxTurns)
+	}
+	if r.Turns == 1 && r.Prompt2 != "" {
+		return fmt.Errorf("row %s: turns 1 cannot have prompt2", r.ID)
+	}
+	if r.Turns > 1 && r.Prompt2 == "" {
+		return fmt.Errorf("row %s: turns %d requires prompt2", r.ID, r.Turns)
 	}
 	return nil
 }

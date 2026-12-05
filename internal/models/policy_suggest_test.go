@@ -360,4 +360,13 @@ func TestSuggestPolicyReviewerRegressionGuards(t *testing.T) {
 	if r, err := SuggestPolicy(cat, pol, evBenchOnly, SuggestOptions{Role: "builder"}); err != nil || r.Suggestions[0].Action != SuggestActionKeep {
 		t.Fatalf("bench trials influenced SuggestPolicy: err=%v sg=%+v", err, r.Suggestions)
 	}
+
+	// 9. suggestBuildProbeNew suppresses command when newcomer.ID fails ModelIDRe, and conflicting CallerFamily/CallerModel is rejected.
+	badProbe := suggestBuildProbeNew(suggestEvalContext{pol: pol}, "builder", "pro", "gemini-4-alpha-xhigh", CatalogEntry{ID: "bad; rm -rf /", Family: "gemini", Subfamily: "alpha", Tier: "pro", Effort: "medium", Status: "active"})
+	if badProbe.Command != "" {
+		t.Fatalf("suggestBuildProbeNew emitted command for unsafe ID: %q", badProbe.Command)
+	}
+	if _, _, _, _, _, err := resolvePickPolicyInputs(PickRequest{CallerFamily: "gemini", CallerModel: "claude-opus-4-6"}); err == nil {
+		t.Fatalf("resolvePickPolicyInputs accepted conflicting CallerFamily/CallerModel")
+	}
 }

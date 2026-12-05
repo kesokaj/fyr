@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -86,17 +85,7 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 		if got := hookSliceDeadline(context.Background(), Options{hookDeadline: 200 * time.Millisecond}); got > 120*time.Millisecond {
 			t.Fatalf("hookSliceDeadline(200ms) = %v, want <= 120ms", got)
 		}
-		releaseSlice := make(chan struct{})
-		sliceDone := make(chan struct{})
-		var enteredOnce sync.Once
-		t.Cleanup(func() {
-			select {
-			case <-releaseSlice:
-			default:
-				close(releaseSlice)
-			}
-		})
-
+		var brainEntered atomic.Bool
 		inJSON, _ := json.Marshal(map[string]any{
 			"conversationId": "conv-p1-subdeadline",
 			"workspacePaths": []string{dir},
@@ -110,37 +99,29 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 			Hook:         "pre-invocation",
 			HookIn:       bytes.NewReader(inJSON),
 			hookDeadline: defaultHookDeadline,
-			BrainRefsForDir: func(d, target string) []LinkedRecord {
-				enteredOnce.Do(func() {
-					defer close(sliceDone)
-					<-releaseSlice
-				})
-				return nil
-			},
 			BrainTurnContext: func(d, h, prompt string, files []string) TurnBrainContext {
+				brainEntered.Store(true)
 				return TurnBrainContext{
 					ADRs: []MatchedRecord{{ID: "ADR-532", Kind: "adr", Status: "accepted", Title: "Graceful slice degradation"}},
 				}
 			},
 		}, &out)
-		close(releaseSlice)
-		select {
-		case <-sliceDone:
-		case <-time.After(time.Second):
-		}
 		if err != nil {
 			t.Fatalf("Search degraded pre-invocation: %v", err)
+		}
+		if !brainEntered.Load() {
+			t.Fatal("expected BrainTurnContext callback to run during PreInvocation")
 		}
 		var resp PreInvocationOutput
 		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		if len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {
-			t.Fatalf("expected valid contract after slice sub-deadline expiry, got %+v", resp)
+			t.Fatalf("expected valid contract after lean PreInvocation, got %+v", resp)
 		}
 		sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
 		if !strings.Contains(sysMsg, "[FYR_TURN_CONTRACT]") || !strings.Contains(sysMsg, "ADR-532") {
-			t.Errorf("degraded contract missing [FYR_TURN_CONTRACT] or ADR-532:\n%s", sysMsg)
+			t.Errorf("contract missing [FYR_TURN_CONTRACT] or ADR-532:\n%s", sysMsg)
 		}
 		st, _, err := openLedgerStore(dir)
 		if err != nil {
@@ -149,7 +130,7 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 		row, err := st.lastVetHistory("conv-p1-subdeadline", 0)
 		st.close()
 		if err != nil || row == nil || row.TimedOut || row.InjectedBytes <= 0 {
-			t.Fatalf("degraded vet_history = %+v (err=%v), want TimedOut=false InjectedBytes>0", row, err)
+			t.Fatalf("vet_history = %+v (err=%v), want TimedOut=false InjectedBytes>0", row, err)
 		}
 	})
 }

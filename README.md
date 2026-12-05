@@ -127,7 +127,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--map`, or search `brain.db` |
 | `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
-| `fyr verify` | Run `gofmt`, `go vet ./...`, `go test -race ./...`, `fyr check`, and write `verify.stamp` |
+| `fyr verify` | Run Go/`go.work` checks (`gofmt`, `go vet`, `go test -race`) or `--test <cmd>`, `fyr check`, and write `verify.stamp` |
 | `fyr report` | Render scorecards, diagnostics, and `--daily-digest` in HTML, `--md`, `--json`, or `--web` |
 | `fyr auto on` / `off` / `pause` / `resume` / `status` / `run` / `log` / `sim` | Control hourly rating, dreaming, daily reports, and eval-gated skill runs |
 

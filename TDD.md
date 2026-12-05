@@ -178,7 +178,7 @@ Implements: M20 · Spec: `SPEC-fyr-delivery`
 - **Checkpoints (`internal/gate/checkpoint.go`, `internal/trail/compact_ledger.go`):** `gate.SaveCheckpoint`, `ShowCheckpoint`, and `ClearCheckpoint` manage redacted `0600` compact-recovery ledgers (`<= 2048 B`). Saving arms `planned_compact_gen` in `search.db`.
 - **Intent checks (`internal/gate/intent_check.go`, `internal/gate/intent_prompt.go`, `internal/gate/intent_snapshot.go`):** `gate.CheckIntent` caches dirty-tree verdicts in `.agents/scratch/intent-check.stamp`. `--base`/`--target` branch runs write no stamp.
 - **Intent payloads & metrics:** Prompts cap diffs at `96 KiB` and total input below `120 KiB`. `RecordVerdict` writes `metrics.db` `judge_verdicts` via callback.
-- **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` validates `/fyr-release` and `/fyr-preflight` tag directives (`close_guard.go`), writes one `handoff` embedding `## Verification Digest`, and CLI `fyr close` syncs `TODO.md`/`LOG.md`.
+- **Landing & close:** `gate.Land` squash-merges in a scratch worktree, runs `Verify` and optional `--judge`, fast-forwards clean `main`, and deletes the branch. `gate.Close` validates `/fyr-release` (and legacy `/fyr-preflight`) tag directives (`close_guard.go`), writes one `handoff` embedding `## Verification Digest`, and CLI `fyr close` syncs `TODO.md`/`LOG.md`.
 - **Errors & dependencies:** Refusals wrap `gate.ErrRefused` (exit `2`); failures wrap `gate.ErrFailed` (exit `1`). Persists judge verdicts via callback without SQLite.
 
 ## T21 — Models catalog and quota picker

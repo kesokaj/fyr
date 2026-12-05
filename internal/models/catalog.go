@@ -147,8 +147,10 @@ func refreshCatalogAt(ctx context.Context, home, agyPath string, extra map[strin
 		return Catalog{}, errors.New("agy models listed no model")
 	}
 	var prevPtr *Catalog
+	var prevPicks map[string]RolePick
 	if prev, ok, err := LoadCatalog(home); err == nil && ok {
 		prevPtr = &prev
+		prevPicks = prev.Picks
 	}
 	ev := AggregateWorkEvidence(home, extra)
 	cat := BuildCatalog(now, parsed, prevPtr, ev)
@@ -158,7 +160,7 @@ func refreshCatalogAt(ctx context.Context, home, agyPath string, extra map[strin
 			return Catalog{}, perr
 		}
 		if ok {
-			cat.Picks = computeStandardPicksWithPolicy(cat.Entries, cat.Picks, cat.Pools, &pol)
+			cat.Picks = computeStandardPicksWithPolicy(cat.Entries, prevPicks, cat.Pools, &pol)
 		}
 		if err := SaveCatalog(home, cat); err != nil {
 			return Catalog{}, err

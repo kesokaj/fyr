@@ -255,6 +255,11 @@ func runWorkflowScriptWithOpts(t *testing.T, script string, args map[string]any,
 
 func runWorkflowScriptExpectError(t *testing.T, script string, args map[string]any) string {
 	t.Helper()
+	return runWorkflowScriptExpectErrorInDir(t, script, args, "")
+}
+
+func runWorkflowScriptExpectErrorInDir(t *testing.T, script string, args map[string]any, workDir string) string {
+	t.Helper()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -267,7 +272,10 @@ func runWorkflowScriptExpectError(t *testing.T, script string, args map[string]a
 		t.Fatal(err)
 	}
 	cmd := exec.Command("python3", "-B", "-c", pyWorkflowHarness, absScript, string(rawArgs))
-	cmd.Env = overrideEnv(os.Environ(), map[string]string{"FYR_WORKFLOW_MOCKS": "", "FYR_TEST_CONVERSATION_ID": ""})
+	if workDir != "" {
+		cmd.Dir = workDir
+	}
+	cmd.Env = overrideEnv(os.Environ(), map[string]string{"FYR_WORKFLOW_MOCKS": "", "FYR_TEST_CONVERSATION_ID": "", "GIT_DIR": "", "GIT_WORK_TREE": ""})
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("%s unexpectedly succeeded:\n%s", script, out)

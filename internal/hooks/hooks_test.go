@@ -131,6 +131,25 @@ func TestCheckStatelessPreToolSafety(t *testing.T) {
 	if allowInherit != "" {
 		t.Errorf("expected allow for inherit override, got %q", allowInherit)
 	}
+	for _, workerName := range []string{"reviewer-1", "security-1", "verifier-1", "dreamer-1", "judge-1"} {
+		denySwarm := checkStatelessPreToolSafety(context.Background(), Options{}, ".", HookInput{
+			ToolCall: HookToolCall{
+				Name: "swarm",
+				Args: map[string]any{"action": "add", "name": workerName, "model": "flash"},
+			},
+		})
+		if !strings.Contains(denySwarm, "[MODEL_OVERRIDE]") {
+			t.Errorf("expected stateless MODEL_OVERRIDE denial for swarm %q, got %q", workerName, denySwarm)
+		}
+	}
+	if allowBuilder := checkStatelessPreToolSafety(context.Background(), Options{}, ".", HookInput{
+		ToolCall: HookToolCall{
+			Name: "swarm",
+			Args: map[string]any{"action": "add", "name": "builder-1", "model": "flash"},
+		},
+	}); allowBuilder != "" {
+		t.Errorf("expected allow for swarm builder-1 flash, got %q", allowBuilder)
+	}
 }
 
 func TestWatchdogRolesAndExemptBash(t *testing.T) {

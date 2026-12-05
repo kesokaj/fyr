@@ -175,16 +175,16 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 			t.Fatalf("Index: %v", err)
 		}
 
-		// 1. Out-of-root ~/.config/fyr/models.json (even >400 lines) bypasses [CLAMPED] and [UNCHANGED].
+		// 1. Out-of-root ~/.config/fyr/models.json (even >600 lines) bypasses [CLAMPED] and [UNCHANGED].
 		modelsPath := filepath.Join(home, harness.StateDir, "models.json")
 		if err := os.MkdirAll(filepath.Dir(modelsPath), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		var bigModels strings.Builder
 		bigModels.WriteString("{\n  \"entries\": [\n")
-		for i := 0; i < 420; i++ {
+		for i := 0; i < 620; i++ {
 			sep := ","
-			if i == 419 {
+			if i == 619 {
 				sep = ""
 			}
 			fmt.Fprintf(&bigModels, "    {\"id\": \"gemini-4-neon-%03d\"}%s\n", i, sep)
@@ -199,7 +199,7 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 			}
 		}
 
-		// 2. External unindexed checkout (small file + >400-line file) bypasses [CLAMPED] and [UNCHANGED] without creating .agents.
+		// 2. External unindexed checkout (small file + >600-line file) bypasses [CLAMPED] and [UNCHANGED] without creating .agents.
 		extRepo := t.TempDir()
 		gitT(t, extRepo, "init")
 		gitT(t, extRepo, "config", "user.email", "test@example.com")
@@ -208,7 +208,7 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 		writeFile(t, extRepo, "pkg/ext.go", "package pkg\n\nfunc ExtHelper() int { return 7 }\n")
 		var bigExt strings.Builder
 		bigExt.WriteString("package pkg\n\n")
-		for i := 1; i <= 450; i++ {
+		for i := 1; i <= 620; i++ {
 			fmt.Fprintf(&bigExt, "func ExtFn%03d() int { return %d }\n", i, i)
 		}
 		bigExtFile := filepath.Join(extRepo, "pkg", "big_ext.go")
@@ -220,7 +220,7 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 				t.Fatalf("external small read #%d = %+v, want allow bypass", attempt, dec)
 			}
 			if dec := runReadHook(primaryRepo, home, "conv-ext", map[string]any{"Path": bigExtFile}); dec.Decision != "allow" {
-				t.Fatalf("external >400-line read #%d = %+v, want allow bypass without [CLAMPED]", attempt, dec)
+				t.Fatalf("external >600-line read #%d = %+v, want allow bypass without [CLAMPED]", attempt, dec)
 			}
 		}
 		if _, err := os.Stat(filepath.Join(extRepo, ".agents")); !os.IsNotExist(err) {
@@ -233,7 +233,7 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 
 		// 3. Standalone transcript & non-checkout / unindexed directory bypass without creating .agents or global search.db.
 		transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
-		if err := os.WriteFile(transcript, []byte(strings.Repeat("{\"step\":1}\n", 450)), 0o600); err != nil {
+		if err := os.WriteFile(transcript, []byte(strings.Repeat("{\"step\":1}\n", 620)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		for attempt := 1; attempt <= 2; attempt++ {

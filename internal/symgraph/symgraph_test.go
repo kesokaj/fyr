@@ -256,7 +256,7 @@ func TestGraphRankReverseBlastAndBoundedHelpers(t *testing.T) {
 	if !hasDot || !slices.Contains(dots, "loadwidget") || !slices.Contains(long, "store.loadwidget") || len(exact) == 0 {
 		t.Errorf("unexpected bounded like terms: exact=%v long=%v dots=%v hasDot=%v", exact, long, dots, hasDot)
 	}
-	prio, other := partitionPrioritySymNames(syms, []string{"CoreFn"}, 2)
+	prio, other := partitionBoundedPriorityNames(syms, []string{"CoreFn"}, 2, false)
 	if !slices.Equal(prio, []string{"CoreFn"}) || len(other) != 1 {
 		t.Errorf("unexpected priority partition: prio=%v other=%v", prio, other)
 	}

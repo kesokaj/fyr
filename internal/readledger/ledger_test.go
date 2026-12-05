@@ -144,4 +144,10 @@ func TestSmallFileUnchangedAdvisoryVsLargeFileHardDeny(t *testing.T) {
 	if dec, err := CheckAndRecordResolvedRead(st, h, dir, "conv-big-bytes", CanonicalizePath("", bigBytesPath), 1, 1, 2); err != nil || dec.Allowed || !strings.HasPrefix(dec.Reason, "[UNCHANGED]") {
 		t.Fatalf("big_bytes 2nd = (%+v, %v), want hard deny [UNCHANGED]", dec, err)
 	}
+
+	// Sanitize control/BiDi characters in display path for small-file advisory and fallback notice.
+	adv := formatSmallUnchangedAdvisory(dir, filepath.Join(dir, "bad\nline\u202e.go"), 1, 5, 2)
+	if strings.ContainsAny(adv, "\n\r\u202e") {
+		t.Errorf("formatSmallUnchangedAdvisory leaked control/bidi runes: %q", adv)
+	}
 }

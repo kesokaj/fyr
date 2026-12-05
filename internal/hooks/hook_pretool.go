@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -76,10 +77,14 @@ func checkStatelessSwarmSafety(home string, args map[string]any) string {
 		return ""
 	}
 	role := InferSwarmRole(args)
-	rawModel := stringArgCI(args, "model")
-	m := strings.ToLower(rawModel)
-	if m != "" && m != "auto" && role == "judge" && isFastExecutionModelForHome(home, rawModel) {
-		return "[MODEL_OVERRIDE] swarm review/security worker forbids weak model=\"" + rawModel + "\" override"
+	if !isGuardedSwarmRole(role) {
+		return ""
+	}
+	for _, rawModel := range swarmModelValues(args) {
+		m := strings.ToLower(rawModel)
+		if m != "" && m != "auto" && isFastExecutionModelForHome(home, rawModel) {
+			return fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel)
+		}
 	}
 	return ""
 }
@@ -390,7 +395,7 @@ func checkBashUnchangedHits(ctx context.Context, d Deps, convID string, items []
 }
 
 func checkSingleBashUnchangedHit(ctx context.Context, d Deps, convID string, it resolvedBashRead) (string, string) {
-	if it.read.MeasureOnly {
+	if it.read.MeasureOnly || d.CheckAndRecordResolvedRead == nil {
 		return "", ""
 	}
 	reqStart, reqEnd := readledger.NormalizeLineRange(it.read.StartLine, it.read.EndLine, it.snap.totalLines)
@@ -408,6 +413,9 @@ func checkSingleBashUnchangedHit(ctx context.Context, d Deps, convID string, it 
 }
 
 func recordBashFreshReads(ctx context.Context, d Deps, convID string, items []resolvedBashRead) error {
+	if d.CheckAndRecordResolvedRead == nil {
+		return nil
+	}
 	for _, it := range items {
 		if err := ctx.Err(); err != nil {
 			return err

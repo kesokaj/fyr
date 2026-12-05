@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -277,13 +279,22 @@ func CheckAndRecordResolvedRead(st DBStore, h Hooks, root, conversationID, resol
 	return ReadDecision{Allowed: true, ResolvedPath: resolved, StartLine: reqStart, EndLine: reqEnd, SHA256: sumHex, GenerationID: genID, HitCount: 1}, nil
 }
 
+func sanitizeLedgerDisplay(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) {
+			return '?'
+		}
+		return r
+	}, s)
+}
+
 func formatSmallUnchangedAdvisory(root, resolved string, reqStart, reqEnd, hitCount int) string {
-	relPath := RelDisplayPath(root, resolved)
+	relPath := sanitizeLedgerDisplay(RelDisplayPath(root, resolved))
 	return fmt.Sprintf("[UNCHANGED_NOTE] %s:%d-%d already read in this session (unchanged, hit #%d); allowing small-file re-read.", relPath, reqStart, reqEnd, hitCount)
 }
 
 func formatUnchangedNotice(h Hooks, root, resolved, text string, reqStart, reqEnd int, sumHex string, hitCount int) string {
-	relPath := RelDisplayPath(root, resolved)
+	relPath := sanitizeLedgerDisplay(RelDisplayPath(root, resolved))
 	var skel string
 	if h.SkeletonSummary != nil {
 		skel = h.SkeletonSummary(root, resolved, text)
@@ -351,12 +362,17 @@ func UpsertStamp(db *sql.DB, conversationID string, genID int, resolved string, 
 
 // ReadFileDigestAndLines reads a regular file up to MaxFileBytes and returns its sha256 hex, bytes, and line count.
 func ReadFileDigestAndLines(resolvedPath string) (string, []byte, int, bool) {
-	fi, err := os.Stat(resolvedPath)
+	f, err := os.Open(resolvedPath)
+	if err != nil {
+		return "", nil, 0, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
 		return "", nil, 0, false
 	}
-	data, err := os.ReadFile(resolvedPath)
-	if err != nil {
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil || len(data) > MaxFileBytes {
 		return "", nil, 0, false
 	}
 	sum := sha256.Sum256(data)

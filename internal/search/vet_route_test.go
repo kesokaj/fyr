@@ -370,10 +370,10 @@ func TestRouteFeatureSkipsSwarmOnDiagnosticPrompts(t *testing.T) {
 		Capsule:    "[Hop 0] internal/search/hook_pre_invocation.go:1-20 (handlePreInvocation)",
 	}
 	diagPrompts := []string{
-		"Check latency in internal/search/hook_pre_invocation.go; measure internal/brain/store.go",
+		"Check latency in internal/search/hook_pre_invocation.go; measure internal/brain/store.go; verify internal/metrics/store.go",
 		"Profile internal/search and verify internal/brain in parallel",
-		"Audit Phase 1 and Phase 2 hook latency logs",
-		"1. Inspect internal/search/hook_pre_invocation.go 2. Measure internal/brain/turn_records.go",
+		"Audit Phase 1, Phase 2, and Phase 3 hook latency logs",
+		"1. Inspect internal/search/hook_pre_invocation.go 2. Measure internal/brain/turn_records.go 3. Verify internal/metrics/store.go",
 	}
 	for _, p := range diagPrompts {
 		if route := RouteFeature(p, IntentTask, nil); strings.HasPrefix(route, "/fyr-swarm") {

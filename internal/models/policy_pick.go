@@ -61,6 +61,9 @@ func resolvePickPolicyInputs(req PickRequest) (pol Policy, callerFam, callerSub 
 	}
 	if cm := strings.TrimSpace(req.CallerModel); cm != "" {
 		mFam, _, _ := ClassifyModel(cm, "")
+		if callerFam != "" && mFam != "" && mFam != "other" && callerFam != mFam {
+			return Policy{}, "", "", nil, nil, fmt.Errorf("conflicting caller family %q and caller model %q (family %q)", callerFam, cm, mFam)
+		}
 		if callerFam == "" {
 			callerFam = mFam
 		}

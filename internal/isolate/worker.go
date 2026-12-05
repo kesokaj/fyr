@@ -148,7 +148,7 @@ func buildJudgeConfinedCmd(req worker.JudgeConfinedRequest) (*exec.Cmd, func(), 
 
 func newWorkerBox(cfg worker.BoxConfig) worker.BoxHandle {
 	return New(Config{
-		Dir: cfg.Dir, Source: cfg.Source, RealHome: cfg.RealHome, Repo: cfg.Repo, Self: cfg.Self,
+		Dir: cfg.Dir, Source: cfg.Source, RealHome: cfg.RealHome, PolicyHome: cfg.PolicyHome, Repo: cfg.Repo, Self: cfg.Self,
 		Grants: cfg.Grants, GitName: cfg.GitName, GitEmail: cfg.GitEmail,
 		Model: cfg.Model, Zone: cfg.Zone, Timeout: cfg.Timeout, SkipStores: cfg.SkipStores, StageModelsPolicy: true, HostOS: cfg.HostOS,
 		PrintTimeout: cfg.PrintTimeout, StopGrace: cfg.StopGrace,

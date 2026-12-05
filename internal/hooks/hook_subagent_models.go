@@ -170,7 +170,7 @@ func pickSubagentRoleForHome(home string, cat models.Catalog, role, sessionModel
 	} else {
 		pick, err = models.PickFromCatalogForHome(home, cat, role, "pro")
 	}
-	if err != nil || strings.TrimSpace(pick.Model) == "" {
+	if err != nil || strings.TrimSpace(pick.Model) == "" || models.IsInteractiveOnlyID(pick.Model) {
 		return models.RolePick{}, false
 	}
 	return pick, true

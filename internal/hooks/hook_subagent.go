@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"sort"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/hooks/guard"
@@ -71,17 +72,23 @@ func handlePreToolSwarm(d Deps, o Options, _ string, in HookInput, out io.Writer
 		return writeDecision(out, "allow", "")
 	}
 	role := InferSwarmRole(in.ToolCall.Args)
-	rawModel := stringArgCI(in.ToolCall.Args, "model")
-	m := strings.ToLower(rawModel)
+	modelVals := swarmModelValues(in.ToolCall.Args)
 	var (
 		cloned map[string]any
 		reason string
 	)
-	if m != "" && m != "auto" {
+	hasExplicitModel := false
+	for _, rawModel := range modelVals {
+		m := strings.ToLower(rawModel)
+		if m == "" || m == "auto" {
+			continue
+		}
+		hasExplicitModel = true
 		if isGuardedSwarmRole(role) && isFastExecutionModelForHome(o.Home, rawModel) {
 			return writeDecision(out, "deny", fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel))
 		}
-	} else {
+	}
+	if !hasExplicitModel {
 		sessionModel := telemetry.EffectiveHookSessionModel(o.Home, toTelemetryConvInput(in), d.telemetryConvDeps(nil))
 		if picked, fbNote := pickSwarmModelForSession(o.Home, role, sessionModel); picked != "" {
 			cloned = cloneArgsWithoutModelKeys(in.ToolCall.Args)
@@ -115,12 +122,36 @@ func finishWorkerToolDecision(d Deps, o Options, in HookInput, cloned map[string
 	return nil
 }
 
-func stringArgCI(args map[string]any, name string) string {
-	for k, v := range args {
-		if strings.EqualFold(strings.TrimSpace(k), name) {
-			if s, ok := v.(string); ok {
-				return strings.TrimSpace(s)
+func swarmModelValues(args map[string]any) []string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		if isSubagentModelKey(k) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	var vals []string
+	for _, k := range keys {
+		if s, ok := args[k].(string); ok {
+			if t := strings.TrimSpace(s); t != "" {
+				vals = append(vals, t)
 			}
+		}
+	}
+	return vals
+}
+
+func stringArgCI(args map[string]any, name string) string {
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		if strings.EqualFold(strings.TrimSpace(k), name) {
+			keys = append(keys, k)
+		}
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if s, ok := args[k].(string); ok {
+			return strings.TrimSpace(s)
 		}
 	}
 	return ""

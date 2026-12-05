@@ -56,7 +56,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr status`](#fyr-status) | Harness | what is installed, and whether it drifted |
 | [`fyr uninstall`](#fyr-uninstall) | Harness | remove exactly what install wrote |
 | [`fyr update`](#fyr-update) | Harness | move this place to the newest harness |
-| [`fyr verify`](#fyr-verify) | Background and measurement | run gofmt, go vet, go test -race, check and write stamp |
+| [`fyr verify`](#fyr-verify) | Background and measurement | run Go/go.work or --test checks, fyr check, and write stamp |
 | [`fyr version`](#fyr-version) | Background and measurement | print the build version |
 | [`fyr vet`](#fyr-vet) | Records and search | 9-mode intent, 6-anchor vetter and skill/record match |
 | [`fyr watch`](#fyr-watch) | Background and measurement | inspect sessions, artifacts and processes for hangs |
@@ -967,7 +967,7 @@ usage: fyr update [--check | --dry-run] [--json]
 
 ### `fyr verify`
 
-Run gofmt, go vet, go test -race, check and write stamp.
+Run Go/go.work or --test checks, fyr check, and write stamp.
 
 ```text
 usage: fyr verify [--json] [--timeout D] [--test CMD]

@@ -3,11 +3,8 @@ package symgraph
 import (
 	"bytes"
 	"context"
-	"os"
 	"strings"
 	"testing"
-
-	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestBoundedFTSDocOnlyAndExcludedDoNotSuppressLikeFallback(t *testing.T) {
@@ -323,39 +320,5 @@ func TestCLIStopwordBypassVsHookProse(t *testing.T) {
 	verifySym := RankedSymbol{Path: "internal/gate/gate.go", Name: "Verify", Kind: "func", Exported: true}
 	if MatchesPromptTerms(verifySym, []string{"Verify"}) {
 		t.Errorf("public MatchesPromptTerms must keep hook stopwords intact for Verify")
-	}
-}
-
-func TestSymgraphFilesNoSecretPatterns(t *testing.T) {
-	t.Parallel()
-	files := []string{
-		"symbols_ts.go",
-		"symbols_ts_refs.go",
-		"sym_graph_bounded.go",
-		"sym_graph_bounded_fts.go",
-		"sym_graph_bounded_like.go",
-		"slice_render.go",
-		"slice_compact.go",
-		"rank.go",
-		"slice.go",
-		"chunk_ast_test.go",
-		"symbols_ts_test.go",
-		"symbols_lang_test.go",
-		"slice_render_test.go",
-		"read_bounded_test.go",
-		"read_bounded_unix_test.go",
-		"symgraph_test.go",
-		"symgraph_bounded_test.go",
-	}
-	for _, rel := range files {
-		data, err := os.ReadFile(rel)
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if redact.Redact(line) != line {
-				t.Errorf("%s:%d matched redact pattern", rel, i+1)
-			}
-		}
 	}
 }

@@ -174,7 +174,7 @@ func newWorker(deps Deps, o Options, p prepared, stamp, dir string, seed *waveSe
 	pt := max(1, int((o.Timeout-grace)/time.Minute))
 	w := &worker{deps: deps, o: o, p: p, stamp: stamp, seed: seed}
 	w.b = deps.NewBox(BoxConfig{
-		Dir: dir, Source: o.Root, RealHome: o.RealHome, Repo: o.Repo, Self: o.Self,
+		Dir: dir, Source: o.Root, RealHome: o.RealHome, PolicyHome: o.Home, Repo: o.Repo, Self: o.Self,
 		Grants: wideGrant, GitName: "agy-work", GitEmail: "agy-work@localhost",
 		Model: model, Zone: p.zone.name, Timeout: o.Timeout, SkipStores: true, HostOS: o.HostOS,
 		PrintTimeout: fmt.Sprintf("%dm", pt), StopGrace: o.StopGrace,

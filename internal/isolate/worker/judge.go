@@ -161,7 +161,7 @@ func stageJudgeModelsFiles(deps JudgeDeps, absHome, absReal, scratchHome string)
 			return nil
 		}
 	}
-	if absReal != "" && absReal != absHome {
+	if absHome == "" && absReal != "" {
 		return deps.StageModelsPolicy(absReal, scratchHome)
 	}
 	return nil

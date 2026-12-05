@@ -55,7 +55,7 @@ Background and measurement
   report       project or global usage report (HTML, --md, --json, --web)
   models       the live agy model catalog and role picks
   eval         run behavioural rows against the CLI
-  verify       run gofmt, go vet, go test -race, check and write stamp
+  verify       run Go/go.work or --test checks, fyr check, and write stamp
   gate         run lease, numstat, secret and trailer checks on a diff
   land         gate, squash-verify in worktree, ff main and delete branch
   close        write one handoff record embedding the fresh verify stamp

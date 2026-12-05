@@ -127,7 +127,7 @@ func parseTSImports(filePath string, lines []string) (map[string]tsBinding, map[
 		}
 		startLine := i + 1
 		stmt := trim
-		for !strings.Contains(stmt, "from ") && !tsSideImportRe.MatchString(stmt) && i+1 < len(lines) && i-startLine < 20 {
+		for !strings.Contains(stmt, "from ") && !strings.Contains(stmt, ";") && !tsSideImportRe.MatchString(stmt) && i+1 < len(lines) && i-startLine < 20 {
 			i++
 			stmt += " " + strings.TrimSpace(lines[i])
 			if strings.Contains(lines[i], ";") {

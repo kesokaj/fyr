@@ -472,13 +472,17 @@ func policyValidatePickFlagValues(chk ModelsCLIFlagCheck) error {
 	if _, _, err := NormalizeRoleTier(chk.Pick, chk.Tier); err != nil {
 		return fmt.Errorf("fyr models: %w", err)
 	}
-	if _, err := NormalizeCallerFamily(chk.CallerFamily); err != nil {
+	normCallerFam, err := NormalizeCallerFamily(chk.CallerFamily)
+	if err != nil {
 		return fmt.Errorf("fyr models: %w", err)
 	}
 	if chk.SetFlags["caller-model"] {
 		cm := strings.TrimSpace(chk.CallerModel)
 		if cm == "" || !ModelIDRe.MatchString(cm) {
 			return fmt.Errorf("fyr models: invalid --caller-model %q", chk.CallerModel)
+		}
+		if mFam, _, _ := ClassifyModel(cm, ""); normCallerFam != "" && mFam != "" && mFam != "other" && normCallerFam != mFam {
+			return fmt.Errorf("fyr models: --caller-family %q conflicts with --caller-model %q (family %q)", normCallerFam, cm, mFam)
 		}
 	}
 	for _, fam := range chk.ExcludeFamilies {

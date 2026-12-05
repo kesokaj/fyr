@@ -115,7 +115,11 @@ func (r *dreamRun) prepareAgy() error {
 	if err := checkAgy(r.o.Home); err != nil {
 		return err
 	}
-	r.argv = commandFor(r.o.Home, r.o.resolveModel())
+	model, err := r.o.resolveModel()
+	if err != nil {
+		return err
+	}
+	r.argv = commandFor(r.o.Home, model)
 	r.work = harness.DreamWork(r.o.Home)
 	return os.MkdirAll(r.work, 0o700)
 }

@@ -21,10 +21,10 @@ go build ./cmd/...       # build
 go run ./cmd/server/     # run
 go test -race ./...      # test
 go vet ./...             # static analysis
-fyr verify               # format, vet, race test, fyr check -> .agents/scratch/verify.stamp
+fyr verify               # format/vet/race (Go/go.work) or --test "<cmd>" (non-Go) + fyr check -> .agents/scratch/verify.stamp
 ```
 
-<!-- Standalone CLI / non-Go / TS app: swap in native entry point and test/lint commands; close tasks with `fyr record add handoff` (`fyr close` requires Go verify.stamp). -->
+<!-- Standalone CLI / non-Go / TS app: swap in native entry point and test/lint commands; run `fyr verify --test "<cmd>"` and close tasks with `fyr close` (or `fyr record add handoff` without a stamp). -->
 
 ## Boundaries & overrides
 

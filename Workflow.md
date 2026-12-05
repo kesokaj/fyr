@@ -146,7 +146,7 @@ flowchart LR
 
 ### Step 1: Verify
 
-1. **Run `fyr verify`:** Execute `fyr verify` with no flags after final edits. It runs `gofmt`, `go vet ./...`, `go test -race ./...`, and `fyr check`, then writes `.agents/scratch/verify.stamp`.
+1. **Run `fyr verify`:** Execute `fyr verify` (or `fyr verify --test "<cmd>"` on non-Go stacks) after final edits. It runs Go/`go.work` checks or the explicit `--test` command plus `fyr check`, then writes `.agents/scratch/verify.stamp`.
 2. **Honor explicit test overrides:** When the operator requests one narrower test command, run `gofmt -l .`, `go vet ./...`, and that command.
 3. **Dispatch `verifier` only when owed:** Run `verifier` for browser e2e, container smoke, or live HTTP smoke. Store its report with `fyr record add testing`.
 

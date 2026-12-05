@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -219,7 +220,12 @@ func (w *row) session(ctx context.Context, agy, tok string) int {
 }
 
 func outDone(path string) bool {
-	b, err := os.ReadFile(path)
+	f, err := isolate.OpenRegular(path, os.O_RDONLY)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 4<<20))
 	return err == nil && strings.Contains(string(b), nothingQueuedLine)
 }
 

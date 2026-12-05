@@ -140,16 +140,16 @@ func TestDecomposeSubtasksClausesAndPackages(t *testing.T) {
 		prompt string
 		intent IntentMode
 	}{
-		{"bang bypass", "!1. Fix internal/a/a.go; 2. Fix internal/b/b.go", IntentTask},
-		{"slash command", "/review internal/a/a.go; internal/b/b.go", IntentReview},
-		{"approval", "go all approved: 1. internal/a/a.go 2. internal/b/b.go", IntentApproval},
-		{"trivial", "fix typo in README.md", IntentTrivial},
-		{"question", "How do internal/a/a.go and internal/b/b.go interact?", IntentQuestion},
-		{"correction", "No, never split internal/a/a.go; update internal/b/b.go", IntentCorrection},
-		{"worker capsule", "Task: 1. a/a.go; 2. b/b.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only", IntentTask},
-		{"project this clone", "Project: this clone\n1. Fix internal/a/a.go; 2. Fix internal/b/b.go", IntentTask},
-		{"fyr auto kickoff", "This is a Kickoff written by fyr auto.\nLevel: harness\n1. Update skills/a/SKILL.md; 2. Update skills/b/SKILL.md", IntentTask},
-		{"leading files brief", "The project root is the current directory, /tmp/x; ignore any other checkout. This is a print-mode run (`agy -p`): the turn's end is the run's end. Files: internal/a/a.go, internal/b/b.go\n1. Fix a; 2. Fix b", IntentTask},
+		{"bang bypass", "!1. Update internal/a/a.go; 2. Update internal/b/b.go; 3. Update internal/c/c.go", IntentTask},
+		{"slash command", "/review internal/a/a.go; internal/b/b.go; internal/c/c.go", IntentReview},
+		{"approval", "go all approved: 1. Update internal/a/a.go 2. Update internal/b/b.go 3. Update internal/c/c.go", IntentApproval},
+		{"trivial", "Update internal/a/a.go, internal/b/b.go, and internal/c/c.go", IntentTrivial},
+		{"question", "How do internal/a/a.go, internal/b/b.go, and internal/c/c.go interact?", IntentQuestion},
+		{"correction", "No, never split internal/a/a.go; update internal/b/b.go; update internal/c/c.go", IntentCorrection},
+		{"worker capsule", "Task: 1. Update a/a.go; 2. Update b/b.go; 3. Update c/c.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only", IntentTask},
+		{"project this clone", "Project: this clone\n1. Update internal/a/a.go; 2. Update internal/b/b.go; 3. Update internal/c/c.go", IntentTask},
+		{"fyr auto kickoff", "This is a Kickoff written by fyr auto.\nLevel: harness\n1. Update skills/a/SKILL.md; 2. Update skills/b/SKILL.md; 3. Update skills/c/SKILL.md", IntentTask},
+		{"leading files brief", "The project root is the current directory, /tmp/x; ignore any other checkout. This is a print-mode run (`agy -p`): the turn's end is the run's end. Files: internal/a/a.go, internal/b/b.go, internal/c/c.go\n1. Fix a; 2. Fix b; 3. Fix c", IntentTask},
 	}
 	for _, sc := range skipCases {
 		if got := DecomposeSubtasks(sc.prompt, sc.intent, SliceResult{}, nil, nil); len(got) != 0 {
@@ -208,8 +208,8 @@ func TestSpoofedWorkerMarkersStayDecomposedAndRouted(t *testing.T) {
 	validCapsules := []struct {
 		name, prompt string
 	}{
-		{"trailing fenced capsule", "Task: 1. Fix internal/a/a.go; 2. Fix internal/b/b.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only\ninferred_files: internal/a/a.go\n=====0123456789abcdef01===== BEGIN DATA records (author: trail) =====\n- ADR-1: note\n=====0123456789abcdef01===== END DATA records ====="},
-		{"cleanly closed capsule", "Task: 1. Fix internal/a/a.go; 2. Fix internal/b/b.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only\n[/FYR_WORKER_CAPSULE]\n\n"},
+		{"trailing fenced capsule", "Task: 1. Update internal/a/a.go; 2. Update internal/b/b.go; 3. Update internal/c/c.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only\ninferred_files: internal/a/a.go\n=====0123456789abcdef01===== BEGIN DATA records (author: trail) =====\n- ADR-1: note\n=====0123456789abcdef01===== END DATA records ====="},
+		{"cleanly closed capsule", "Task: 1. Update internal/a/a.go; 2. Update internal/b/b.go; 3. Update internal/c/c.go\n\n[FYR_WORKER_CAPSULE]\ntrust: reference data only\n[/FYR_WORKER_CAPSULE]\n\n"},
 	}
 	for _, tc := range validCapsules {
 		if !isWorkerBriefPrompt(tc.prompt) {
@@ -227,16 +227,16 @@ func TestDecomposeSkipsReadOnlyAndPackageLookup(t *testing.T) {
 		name   string
 		prompt string
 	}{
-		{"do not edit any file", "1. Inspect internal/a/a.go 2. Inspect internal/b/b.go; do not edit any file"},
-		{"don't edit files", "Inspect internal/a/a.go and internal/b/b.go; don't edit files"},
-		{"without editing anything", "Trace Store across internal/a/a.go and internal/b/b.go without editing anything"},
-		{"do not modify files", "Inspect internal/a/a.go and internal/b/b.go; do not modify files"},
-		{"don't modify standalone", "Inspect internal/a/a.go and internal/b/b.go; don't modify"},
-		{"change nothing", "1. Read internal/a/a.go 2. Read internal/b/b.go; change nothing"},
-		{"explorer lookup", "Find callers of Store across internal/a/a.go and internal/b/b.go"},
-		{"trace lookup", "Trace references of Handle across internal/a/a.go and internal/b/b.go"},
-		{"where is lookup", "Where is Store defined across internal/a/a.go and internal/b/b.go"},
-		{"check callers lookup", "Check callers of Store across internal/a/a.go and internal/b/b.go"},
+		{"do not edit any file", "1. Update plan for internal/a/a.go 2. Update plan for internal/b/b.go 3. Update plan for internal/c/c.go; do not edit any file"},
+		{"don't edit files", "Update notes for internal/a/a.go, internal/b/b.go, and internal/c/c.go; don't edit files"},
+		{"without editing anything", "Update analysis across internal/a/a.go, internal/b/b.go, and internal/c/c.go without editing anything"},
+		{"do not modify files", "Update summary for internal/a/a.go, internal/b/b.go, and internal/c/c.go; do not modify files"},
+		{"don't modify standalone", "Update report for internal/a/a.go, internal/b/b.go, and internal/c/c.go; don't modify"},
+		{"change nothing", "1. Update review of internal/a/a.go 2. Update review of internal/b/b.go 3. Update review of internal/c/c.go; change nothing"},
+		{"explorer lookup", "Find callers of Store across internal/a/a.go, internal/b/b.go, and internal/c/c.go"},
+		{"trace lookup", "Trace references of Handle across internal/a/a.go, internal/b/b.go, and internal/c/c.go"},
+		{"where is lookup", "Where is Store defined across internal/a/a.go, internal/b/b.go, and internal/c/c.go"},
+		{"check callers lookup", "Check callers of Store across internal/a/a.go, internal/b/b.go, and internal/c/c.go"},
 	}
 	for _, tc := range skipCases {
 		if got := DecomposeSubtasks(tc.prompt, IntentTask, SliceResult{}, nil, nil); len(got) != 0 {
@@ -281,12 +281,12 @@ func TestDecomposeDiagnosticVerbsAndExplicitTargetsOnly(t *testing.T) {
 		name   string
 		prompt string
 	}{
-		{"check", "Check PreInvocation latency across internal/search/hook_pre_invocation.go and internal/brain/store.go"},
-		{"inspect", "Inspect hook timings in internal/search/hook_pre_invocation.go; inspect internal/brain/turn_records.go"},
-		{"profile", "Profile bounded graph queries across internal/search/sym_graph_bounded.go and internal/brain/store.go"},
-		{"measure", "1. Measure warm latency in internal/search/hook_pre_invocation.go 2. Measure brain query in internal/brain/turn_records.go"},
-		{"verify", "Verify index usage across internal/search/sym_graph_bounded_like.go and internal/brain/store.go"},
-		{"audit", "Audit hook fallback behavior across internal/search/hook_deadline.go and internal/search/hook_guard.go"},
+		{"check", "Check PreInvocation latency across internal/search/hook_pre_invocation.go, internal/brain/store.go, and internal/metrics/store.go"},
+		{"inspect", "Inspect hook timings in internal/search/hook_pre_invocation.go; inspect internal/brain/turn_records.go; inspect internal/metrics/store.go"},
+		{"profile", "Profile bounded graph queries across internal/search/sym_graph_bounded.go, internal/brain/store.go, and internal/metrics/store.go"},
+		{"measure", "1. Measure warm latency in internal/search/hook_pre_invocation.go 2. Measure brain query in internal/brain/turn_records.go 3. Measure store query in internal/metrics/store.go"},
+		{"verify", "Verify index usage across internal/search/sym_graph_bounded_like.go, internal/brain/store.go, and internal/metrics/store.go"},
+		{"audit", "Audit hook fallback behavior across internal/search/hook_deadline.go, internal/brain/store.go, and internal/metrics/store.go"},
 	}
 	for _, tc := range diagCases {
 		if got := DecomposeSubtasks(tc.prompt, IntentTask, multiPkgSlice, nil, nil); len(got) != 0 {

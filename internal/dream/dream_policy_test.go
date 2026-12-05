@@ -22,8 +22,8 @@ func TestDreamResolveModelHonorsPolicyAndDreamerRole(t *testing.T) {
 	}
 
 	// Default (no policy): picks flash tier model cleanly.
-	if got := (Options{Home: home}).resolveModel(); got != "gemini-4-argon-medium" {
-		t.Fatalf("resolveModel default = %q, want gemini-4-argon-medium", got)
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-argon-medium" {
+		t.Fatalf("resolveModel default = (%q, %v), want gemini-4-argon-medium nil", got, err)
 	}
 
 	// Policy role_preferences.dreamer overrides subfamily/effort cleanly.
@@ -34,8 +34,8 @@ func TestDreamResolveModelHonorsPolicyAndDreamerRole(t *testing.T) {
 	if err := models.SavePolicy(home, pol); err != nil {
 		t.Fatalf("SavePolicy: %v", err)
 	}
-	if got := (Options{Home: home}).resolveModel(); got != "gemini-4-carbon-high" {
-		t.Fatalf("resolveModel with dreamer role_preferences = %q, want gemini-4-carbon-high", got)
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-carbon-high" {
+		t.Fatalf("resolveModel with dreamer role_preferences = (%q, %v), want gemini-4-carbon-high nil", got, err)
 	}
 
 	// Policy disabled_families removes gemini and routes dreamer to allowed family.
@@ -44,11 +44,11 @@ func TestDreamResolveModelHonorsPolicyAndDreamerRole(t *testing.T) {
 	if err := models.SavePolicy(home, polDisabled); err != nil {
 		t.Fatalf("SavePolicy disabled: %v", err)
 	}
-	if got := (Options{Home: home}).resolveModel(); got != "claude-sonnet-5-5-medium" {
-		t.Fatalf("resolveModel with disabled gemini = %q, want claude-sonnet-5-5-medium", got)
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "claude-sonnet-5-5-medium" {
+		t.Fatalf("resolveModel with disabled gemini = (%q, %v), want claude-sonnet-5-5-medium nil", got, err)
 	}
 
-	// Corrupt models-policy.json fails closed (returns empty, never ignores policy).
+	// Corrupt models-policy.json fails closed with an error in both resolveModel and prepareAgy.
 	badHome := t.TempDir()
 	if err := models.SaveCatalog(badHome, cat); err != nil {
 		t.Fatalf("SaveCatalog badHome: %v", err)
@@ -56,7 +56,70 @@ func TestDreamResolveModelHonorsPolicyAndDreamerRole(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badHome, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := (Options{Home: badHome}).resolveModel(); got != "" {
-		t.Fatalf("resolveModel with corrupt policy = %q, want empty (fail-closed)", got)
+	if got, err := (Options{Home: badHome}).resolveModel(); err == nil || got != "" {
+		t.Fatalf("resolveModel with corrupt policy = (%q, %v), want non-nil error", got, err)
+	}
+	// Strict failover with all active families disabled fails closed with an error.
+	allOffHome := t.TempDir()
+	if err := models.SaveCatalog(allOffHome, cat); err != nil {
+		t.Fatalf("SaveCatalog allOffHome: %v", err)
+	}
+	polAllOff := models.DefaultPolicy()
+	polAllOff.DisabledFamilies = []string{"gemini", "anthropic"}
+	polAllOff.FailoverPolicy = "strict"
+	if err := models.SavePolicy(allOffHome, polAllOff); err != nil {
+		t.Fatalf("SavePolicy allOff: %v", err)
+	}
+	if got, err := (Options{Home: allOffHome}).resolveModel(); err == nil || got != "" {
+		t.Fatalf("resolveModel with strict all-disabled policy = (%q, %v), want non-nil error", got, err)
+	}
+}
+
+func TestDreamPrepareAgyFailsClosedOnPolicyErrors(t *testing.T) {
+	_ = fakeAgy(t, `{"proposals":[],"skills":[]}`, 0)
+	cat := models.BuildCatalog(now, []models.CatalogEntry{
+		{ID: "gemini-4-argon-medium", Family: "gemini", Subfamily: "argon", Tier: "flash", Effort: "medium", Status: "active"},
+	}, nil, nil)
+
+	// 1. Corrupt models-policy.json stops prepareAgy before invoking agy.
+	badHome := t.TempDir()
+	if err := models.SaveCatalog(badHome, cat); err != nil {
+		t.Fatalf("SaveCatalog badHome: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(badHome, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rBad := &dreamRun{o: Options{Home: badHome}}
+	if err := rBad.prepareAgy(); err == nil || len(rBad.argv) != 0 {
+		t.Fatalf("prepareAgy with corrupt policy = (err=%v, argv=%v), want error and empty argv", err, rBad.argv)
+	}
+
+	// 2. Strict failover with all catalog families disabled stops prepareAgy.
+	allOffHome := t.TempDir()
+	if err := models.SaveCatalog(allOffHome, cat); err != nil {
+		t.Fatalf("SaveCatalog allOffHome: %v", err)
+	}
+	pol := models.DefaultPolicy()
+	pol.DisabledFamilies = []string{"gemini"}
+	pol.FailoverPolicy = "strict"
+	if err := models.SavePolicy(allOffHome, pol); err != nil {
+		t.Fatalf("SavePolicy allOff: %v", err)
+	}
+	rOff := &dreamRun{o: Options{Home: allOffHome}}
+	if err := rOff.prepareAgy(); err == nil || len(rOff.argv) != 0 {
+		t.Fatalf("prepareAgy with strict disabled family = (err=%v, argv=%v), want error and empty argv", err, rOff.argv)
+	}
+
+	// 3. Corrupt models-policy.json fails closed even when models.json is absent.
+	noCatBad := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(noCatBad, harness.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(noCatBad, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rNoCat := &dreamRun{o: Options{Home: noCatBad}}
+	if err := rNoCat.prepareAgy(); err == nil || len(rNoCat.argv) != 0 {
+		t.Fatalf("prepareAgy without catalog + corrupt policy = (err=%v, argv=%v), want error and empty argv", err, rNoCat.argv)
 	}
 }

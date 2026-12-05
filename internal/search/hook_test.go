@@ -181,9 +181,16 @@ func TestRunHookPreInvocationConfidenceGate(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal(%q): %v", prompt, err)
 		}
+		if prompt == "yes ok" {
+			if len(resp.InjectSteps) != 0 {
+				t.Errorf("approval prompt %q should PASS_THROUGH without injection, got %+v", prompt, resp.InjectSteps)
+			}
+			continue
+		}
 		if len(resp.InjectSteps) > 0 && resp.InjectSteps[0].SystemMessage != nil {
-			if strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "[Hop 0]") {
-				t.Errorf("prompt %q should not pass confidence gate, but injected:\n%s", prompt, resp.InjectSteps[0].SystemMessage.SystemMessage)
+			b := parseStructuredBanner(t, resp.InjectSteps[0].SystemMessage.SystemMessage)
+			if b.Enrichment != nil && (len(b.Enrichment.Targets) > 0 || len(b.Enrichment.Records) > 0 || b.Enrichment.AstSlice != "") {
+				t.Errorf("off-topic prompt %q leaked targets/records/astSlice: %+v", prompt, b.Enrichment)
 			}
 		}
 	}

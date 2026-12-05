@@ -376,19 +376,25 @@ func commandFor(home, model string) []string {
 	return argv
 }
 
-func (o Options) resolveModel() string {
+func (o Options) resolveModel() (string, error) {
 	if m := strings.TrimSpace(o.Model); m != "" {
-		return m
+		return m, nil
 	}
 	cat, ok, err := models.LoadCatalog(o.Home)
-	if err != nil || !ok {
-		return ""
+	if err != nil {
+		return "", fmt.Errorf("load model catalog: %w", err)
+	}
+	if !ok {
+		if _, _, perr := models.LoadPolicy(o.Home); perr != nil {
+			return "", fmt.Errorf("load models policy: %w", perr)
+		}
+		return "", nil
 	}
 	pick, err := models.PickFromCatalogForHome(o.Home, cat, "dreamer", "flash")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("resolve dreamer model: %w", err)
 	}
-	return pick.Model
+	return pick.Model, nil
 }
 
 // ExitError is a run's exit status: 1 when a project failed, 2 when the run

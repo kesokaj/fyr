@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 func runGit(t *testing.T, dir string, args ...string) string {
@@ -364,6 +366,15 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 		writeFile(t, filepath.Join(repo, "extra.ts"), "export const x = 9;\n")
 		if fresh, err := isStampFresh(ctx, repo, st); err != nil || fresh {
 			t.Fatalf("untracked file failed to invalidate non-Go stamp: fresh=%v err=%v", fresh, err)
+		}
+		// Legacy or omitted-GitTreeSHA256 stamp on a non-Go repo must fail closed (not fall back to empty Go hash).
+		curGo, err := search.ComputeGoTreeState(repo)
+		if err != nil {
+			t.Fatalf("ComputeGoTreeState: %v", err)
+		}
+		legacyNonGo := Stamp{OK: true, TreeSHA256: curGo.TreeSHA256, GitTreeSHA256: ""}
+		if fresh, err := isStampFresh(ctx, repo, legacyNonGo); err != nil || fresh {
+			t.Fatalf("non-Go stamp missing GitTreeSHA256 = (fresh=%v, err=%v), want (false, nil)", fresh, err)
 		}
 	})
 }
