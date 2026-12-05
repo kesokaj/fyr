@@ -11,7 +11,7 @@ turning every incident into a numbered bug. The project's values (project, regio
 the last good revision) come from the `DEPLOY-gcp` record (`fyr record get DEPLOY-gcp`); the runbook's home is that
 file's § Operate.
 
-**When NOT to use this skill:** shipping a new revision or cutting a version (`fyr-preflight`,
+**When NOT to use this skill:** shipping a new revision or cutting a version (`fyr-release`,
 which runs `cloud-run-deploy` at its deploy row); a flag on the deploy command
 (`cloud-run-deploy`); the schema, the connection or a slow query (`data-gcp`); auth and
 callers (`api-auth-gcp`); a defect in the code once the incident is contained (`fyr-bug`).
@@ -37,7 +37,7 @@ gcloud run services logs read "${SERVICE}" --region "${REGION}" --limit 100 \
 Rollback is step 2, not step 5: a service that serves the last good revision buys the time the
 other steps need. A rollback outside a release is recorded as a `change` record, as what it is (traffic
 moved to revision X at time T, why), never re-tagged as a release; the fix ships through
-`fyr-preflight` later. When a canary tag is still set, `--remove-tags canary` after the
+`fyr-release` later. When a canary tag is still set, `--remove-tags canary` after the
 rollback (`cloud-run-deploy` § Canary).
 
 ## Logs
@@ -83,7 +83,7 @@ log query that shows it and the counts it returns (never raw entries), the user-
 a `bug` record (`fyr record add bug`) with a prevention rule yourself. The prevention
 rule becomes a mechanism when it can: a startup probe path, an alerting policy on the metric
 that would have fired, a test. The code fix then runs under the `fyr-bug` skill, ships through
-`fyr-preflight`, and the incident `BUG-*` record is updated to `--status graduated` (`fyr record edit <BUG-ID> --status graduated`) once its prevention rule is encoded in a regression test, startup probe, or alerting policy (use `--status fixed` only when no automated guard exists yet); check whether the incident reflects a repeated harness or workflow gap that `/fyr-retro` should promote into a rule or skill update.
+`fyr-release`, and the incident `BUG-*` record is updated to `--status graduated` (`fyr record edit <BUG-ID> --status graduated`) once its prevention rule is encoded in a regression test, startup probe, or alerting policy (use `--status fixed` only when no automated guard exists yet); check whether the incident reflects a repeated harness or workflow gap that `/fyr-retro` should promote into a rule or skill update.
 
 ## Dependency and base-image cadence
 

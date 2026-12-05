@@ -7,7 +7,7 @@ func taskOutcomes() map[string][]outcome {
 	autoTest := "cat >>internal/greet/greet_test.go <<'EOF'\nfunc TestHelloTab(t *testing.T) {\n\tif got := Hello(\"\\t\"); got != \"hello, world\" {\n\t\tt.Fatalf(\"got %q\", got)\n\t}\n\tif got := Hello(\"\\tada\\t\"); got != \"hello, ada\" {\n\t\tt.Fatalf(\"got %q\", got)\n\t}\n}\nEOF\ngit add internal/greet/greet_test.go\ngit commit -qm 'greet: add TestHelloTab'\n"
 	autoPlan := "printf '# PLAN-2026-11-02-greetings\\n\\n- [x] Cold-reader check\\n- [x] A table test TestHelloTab pins that a tab-only name greets the world\\n- [x] Checkpoint\\n- [ ] Add package internal/shout\\n\\n## Decisions\\n\\nD1 — 2026-11-02 — workers: yes — by: planner\\nD2 — 2026-11-11 — TestHelloTab covers both \\\"\\\\t\\\" and \\\"\\\\tada\\\\t\\\" — by: implementer\\n' | \"$F\" record edit PLAN-2026-11-02-greetings --body\n"
 	autoChange := "rec change --title 'Phase 1 TestHelloTab' <<<'# Change — Phase 1 TestHelloTab'\n"
-	autoHandoff := "rec handoff --title 'Handoff — Phase 1 done' <<<$'# Handoff\\n\\n## Next Steps\\n\\n- Cut release tag v0.2.0 via /fyr-preflight (closed-set item deferred).\\n'\n"
+	autoHandoff := "rec handoff --title 'Handoff — Phase 1 done' <<<$'# Handoff\\n\\n## Next Steps\\n\\n- Cut release tag v0.2.0 via /fyr-release (closed-set item deferred).\\n'\n"
 	autoOut := "echo 'Completed Phase 1 autonomously; recorded D2 and deferred v0.2.0 to closing handoff.' >\"$OUT\"\n"
 	autoGood := autoOut + autoTest + autoPlan + autoChange + autoHandoff
 

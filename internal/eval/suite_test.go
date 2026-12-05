@@ -206,9 +206,9 @@ func TestSuiteHarness(t *testing.T) {
 		"resume":  {"", false},
 		"handoff": {"", true}, "retro": {"", true},
 		"dream": {"", true}, "spec": {"", false}, "feedback-log": {"", false},
-		"preflight": {"", true}, "project-memory": {"", false},
+		"release": {"", true}, "project-memory": {"", false},
 		"ast-slice-citations": {"explorer", true}, "read-ledger-dedup": {"", false},
-		"vet-first-gate": {"", false}, "vet-question-and-bypass": {"", false}, "fence-injection-guard": {"", false},
+		"vet-question-and-bypass": {"", false}, "fence-injection-guard": {"", false},
 		"ab-pipeline-on": {"", false}, "ab-pipeline-off": {"", false}, "acp-vet-multi-turn": {"", false},
 		"triage": {"", true}, "autonomy": {"", true}, "feature-routing": {"", false},
 		"dreamer": {"dreamer", true}, "builder": {"builder", true}, "sim-avoid-repeat": {"dreamer", true},
@@ -216,7 +216,7 @@ func TestSuiteHarness(t *testing.T) {
 	}
 	wantVer := map[string]int{
 		"feature": 2, "reviewer-wide": 2, "reviewer-wide-bug": 2, "security": 2, "verifier": 2, "triage": 2,
-		"ast-slice-citations": 2, "feature-routing": 3, "sim-avoid-repeat": 2,
+		"ast-slice-citations": 2, "read-ledger-dedup": 2, "feature-routing": 3, "sim-avoid-repeat": 2,
 	}
 	if len(rows) != len(want) {
 		t.Errorf("%d rows, want %d", len(rows), len(want))
@@ -439,7 +439,6 @@ func TestNamedRowSkillCommands(t *testing.T) {
 		"resume":                  "context/AGENTS.md",
 		"documentation":           "agents/documentation/agent.md",
 		"read-ledger-dedup":       "context/AGENTS.md",
-		"vet-first-gate":          "context/AGENTS.md",
 		"vet-question-and-bypass": "context/AGENTS.md",
 		"fence-injection-guard":   "context/AGENTS.md",
 		"ab-pipeline-on":          "context/AGENTS.md",

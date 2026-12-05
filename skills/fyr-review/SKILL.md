@@ -7,7 +7,7 @@ argument-hint: "[target] [--code|--security|--simplify|--docs|--prompts|--tests|
 # Review
 
 - **Never self-review or edit without `--fix`:** Parse one scope class, check for shadowing project review agents, dispatch independent read-only subagents in parallel (`review_parallel.py` for 2+ lenses), and merge findings FAIL-first.
-- **Cross-family & guarded `pro`:** `PreToolUse` upgrades guarded lenses (`reviewer`, `security`, `verifier`) on fast/orchestrator turns; `review_parallel.py` routes cross-family via `fyr models --pick judge --json`; `--code` and `--docs` share one dispatch.
+- **Cross-family & guarded `pro`:** `PreToolUse` upgrades guarded lenses (`reviewer`, `security`, `verifier`) on fast/orchestrator turns; `review_parallel.py` routes cross-family via `fyr models --pick judge --json` with cross-subfamily `[pro]` fallback (distinct subfamily from session/builder) when Anthropic quota is below floor; `--code` and `--docs` share one bundled dispatch (DoD requires bundled review on `200+` LOC, `8+` files, or `/fyr-bug`; self-review smaller diffs in `handoff`).
 - **Fix loop (`--fix`):** Main agent applies edits (capped at 2 rounds); security medium+ findings require Round 2 resume; every acted report gets `## Outcome`.
 - **Routing:** Use `/fyr-review` for diffs, PRs, named paths, `--fix`, `--judge`, and `--resume`; use `/fyr-audit` for whole-repo deep audits with adaptive depth, Harness Pack, and cross-family Disprover.
 - **References:** Load `references/lens-briefs.md` (verbatim `--docs`, `--prompts`, `--resume` briefs & `review_parallel.py` args), `references/security-checklist.md` (untrusted-repo `git` isolation & recursive JSON/PEM redaction checks for `--security`), and `references/fix-and-record.md` (rounds, rebuttals, `## Outcome`, `--fix` loop).
@@ -50,7 +50,7 @@ Before dispatching, check `<project>/.agents/agents/` for any `reviewer`, `secur
 
 Every dispatch gets: verbatim scope text, today's date, slug, lens brief, `"Write your artifact under .agents/scratch/agents/; report only means no source edits."`, and a 30-call budget (15 for fix re-dispatches) with `"write the artifact early, then update it"`. Subagents follow `review-standards` § 9: invoke `"$HOME/.local/bin/fyr"` by absolute path (avoiding `PATH` shadowing of system `git`/`go`), run upfront `wc -l` + `git diff --stat`, and plan sufficient first-read ranges (`<= 400–650` lines) or strictly non-overlapping `<= 800`-line slices because `PreToolUse` read-deduplication tracks file identity. `PreToolUse` enforces omitted/`"inherit"` `Model` on guarded subagents (`reviewer`, `security`, `verifier`, `dreamer`) and upgrades fast/orchestrator turns to `Model="pro"`. For 2+ lenses, run `run_workflow` with `<HOME>/.gemini/config/workflows/review_parallel.py` (expanded `$HOME`, never `~`; see `references/lens-briefs.md` for args and `fyr gate --judge` / `fyr land --judge`).
 - **Pre-commit Go diffs:** Run `fyr verify` before dispatching pre-commit review subagents on uncommitted Go changes so `.agents/scratch/verify.stamp` is current and the parent coordinator can end its turn cleanly to await reactive wakeups without a `Stop`-hook block.
-- `--high`: Route `reviewer` cross-family via `fyr models --pick judge`; `security` inherits the session model.
+- `--high`: Route `reviewer` cross-family via `fyr models --pick judge` (cross-subfamily `[pro]` fallback when Anthropic quota is below floor); `security` inherits the session model.
 
 | Lens | Agent | Slug | Brief |
 |---|---|---|---|

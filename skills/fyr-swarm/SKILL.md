@@ -1,21 +1,21 @@
 ---
 name: fyr-swarm
-description: "Parallel multi-agent execution (/fyr-swarm) for 2+ independent slices via run_workflow or /swarm, Files: leases, fyr gate/land."
+description: "Parallel multi-agent execution (/fyr-swarm) for 3+ independent slices via run_workflow or /swarm, Files: leases, fyr gate/land."
 argument-hint: "[plan-id or task slices]"
 ---
 
 # Swarm — Multi-Agent Parallel Execution
 
-Use parallel execution only when genuinely independent slices justify coordination overhead, and keep workers isolated (`workspace="share"`), write-bounded (`Files:`), and deterministically gated (`fyr gate` + `fyr land`). On `PRE_INVOCATION` turns with `Directive: COORDINATE_SUBTASKS`, the `fyr` pre-hooks supply pre-split `Subtasks`, deduplicated `SkillDigests`, `[COORDINATOR_GUARD]` protection, and automatic `[FYR_WORKER_CAPSULE]` worker enrichment.
+Use parallel execution only when 3+ genuinely independent slices justify coordination overhead (never wrap a single-slice or trivial mechanical edit in a workflow), and keep workers isolated (`workspace="share"`), write-bounded (`Files:`), and deterministically gated (`fyr gate` + `fyr land`). On `PRE_INVOCATION` turns with `Directive: COORDINATE_SUBTASKS`, the `fyr` pre-hooks supply pre-split `Subtasks`, advisory `[COORDINATOR_GUARD]` reminders, and automatic `[FYR_WORKER_CAPSULE]` worker enrichment.
 
 ## Orchestration routing table
 
 | Work shape | Tool | What `fyr` controls |
 |---|---|---|
-| One track, 1–6 files | Plan and execute in main session | Turn-0 capsule, read clamp, `Stop` stamp, `fyr verify`, `fyr close` |
+| One track or 1–2 slices | Plan and execute in main session | Turn-0 capsule, read clamp, `Stop` stamp, `fyr verify`, `fyr close` |
 | Single recon or blind judgement (`reviewer`, `security`, `verifier`, `explorer`) | `invoke_subagent` | Guarded model routing + `[FYR_WORKER_CAPSULE]` |
-| 2+ independent slices (`PLAN-*` wave, multi-file refactor, parallel review) | `run_workflow` (`workflows/phase_loop.py` with `builder` + `workspace="share"`, or `workflows/review_parallel.py` with `"inherit"` for read-only reviews) | Disjoint `Files:` validation, `<= 2` Defect Packet loop-back, anti-stuck governor, `fyr gate` per branch, sequential `fyr land` |
-| 2+ slices where workers negotiate interfaces mid-flight | Native `/swarm` (`workspace="share"`, `Files:` lease) | `Files:` lease, `[FYR_WORKER_CAPSULE]`, `fyr gate`, `fyr land` |
+| 3+ independent slices (`PLAN-*` wave, multi-file refactor, parallel review) | `run_workflow` (`workflows/phase_loop.py` with `builder` + `workspace="share"`, native `"pro"`/`"flash"` tier enum, or `workflows/review_parallel.py` for read-only reviews) | Disjoint `Files:` validation, single-slice mechanical wrap refusal, `<= 2` Defect Packet loop-back, anti-stuck governor, `fyr gate` per branch, sequential `fyr land` |
+| 3+ slices where workers negotiate interfaces mid-flight | Native `/swarm` (`workspace="share"`, `Files:` lease) | `Files:` lease, `[FYR_WORKER_CAPSULE]`, `fyr gate`, `fyr land` |
 | Hard single-surface bug or deep trade-off | Recommend `/boost` to operator (routing row only) | Normal session gates |
 | Multi-day autonomous campaign | Recommend `/teamwork` or `/goal` to operator (routing row only) | Per-milestone `fyr verify` from `PLAN-*` |
 
@@ -25,23 +25,21 @@ When `PRE_INVOCATION` returns `Directive: COORDINATE_SUBTASKS` (`Route: /fyr-swa
 
 ```mermaid
 flowchart LR
-    preInv["PRE_INVOCATION\n(COORDINATE_SUBTASKS)"] --> inspect["Read enrichment:\nSubtasks, SkillDigests, ImprovedPrompt"]
+    preInv["PRE_INVOCATION\n(COORDINATE_SUBTASKS)"] --> inspect["Read enrichment:\nSubtasks + context capsule"]
     inspect --> dispatch["Dispatch workers\n(Files: + workspace=share)"]
-    dispatch --> preTool["PreToolUse\n(inject [FYR_WORKER_CAPSULE];\nenforce [COORDINATOR_GUARD])"]
+    dispatch --> preTool["PreToolUse\n(inject [FYR_WORKER_CAPSULE];\nadvisory [COORDINATOR_GUARD])"]
     preTool --> land["fyr gate ->\nsequential fyr land"]
 ```
 
-1. **Respect directive precedence:** `PASS_THROUGH` > `VET_FIRST` > `COORDINATE_SUBTASKS` (`len(subtasks) >= 2`) > `ANSWER_ONLY` / `CORRECTION` > `EXECUTE_IMPROVED_PROMPT` > `ENRICH_AND_PROCEED`. If `VET_FIRST` fires due to conflicts or missing critical anchors, resolve them with the operator before dispatching workers.
+1. **Respect directive precedence:** `PASS_THROUGH` > `COORDINATE_SUBTASKS` (`len(subtasks) >= 3`) > `ANSWER_ONLY` / `CORRECTION` > `ENRICH_AND_PROCEED`. On `PRD.md` or ADR conflicts, flag them with the operator via `ask_question` before dispatching workers.
 2. **Consume `Subtasks:`:** Contains up to `6` deterministic slices (`id`, `role`, `goal`, `files`, `skills`, `verify`) with pairwise-disjoint `files` (fileless exploration slices omit `files`). Cap parallel builder slices at `8–10` files and `<= 2` packages per slice so workers stay within the `120`-call budget. Use these slices to populate your `Files:` write leases and per-slice verification commands.
-3. **Consume `SkillDigests:`:** Delivers compaction-scoped actionable skill digests (`<= 600 B` each, deduplicated per `generation_id` via `read_ledger` `start_line = -4` and automatically re-primed after context compaction). Forward slice-specific constraints when dispatching workers.
-4. **Consume `ImprovedPrompt:`:** Surfaces synthesized `[VET_IMPROVED_PROMPT]` targets, `ADR-*`/`BUG-*` constraints, and `verify` hints to embed in worker task prompts.
 
 ## Quota check & prefix model routing
 
 1. Run `agy -p "/usage"` (or check `fyr models`) before spawning any parallel wave; record per-dispatch routing (`Dispatch: <ROLE> · <scope> · <model-id> · <THINKING> [· quota <pct>]`) in briefs/scratch rather than emitting a wait-note summary callout (`context/AGENTS.md` reserves the `> **fyr**` summary callout for the final reply only).
 2. `PreToolUse` routes and validates worker models from roster name prefixes:
    - `builder-<slice>` / `coder-<slice>` -> builder model (`fyr models --pick builder`, or coordinator model when omitted).
-   - `reviewer-<slice>` / `judge-<slice>` / `security-<slice>` / `verifier-<slice>` -> `pro` / cross-family when Anthropic quota is `>= 20%` weekly and `>= 30%` 5h, else Gemini Pro fallback. Fast weak overrides are denied.
+   - `reviewer-<slice>` / `judge-<slice>` / `security-<slice>` / `verifier-<slice>` -> `pro` / cross-family when Anthropic quota is `>= 20%` weekly and `>= 30%` 5h, else cross-subfamily `[pro]` fallback (distinct subfamily from session/builder). Fast weak overrides are denied.
    - `explorer-<slice>` / `docs-<slice>` -> `flash`.
 3. In native `/swarm`, switch a `waiting` worker's model with `swarm(action="model", ...)` — never `kill` and `add` a fresh conversation just to change models.
 
@@ -49,7 +47,7 @@ flowchart LR
 
 Give every editing worker its own `workspace="share"` copy and disjoint `Files:` paths — two active workers never edit the same file. Each worker starts fresh and sees zero parent context, so keep briefs self-contained in one canonical format (shared with `fyr-handoff` § The worker-mode Kickoff):
 
-- **`PLAN-*` header mapping:** When dispatching from a multi-phase `PLAN-*` (`fyr record get <PLAN-ID>`), map each worker phase's headers directly: `files:` -> `Files:` (and `--lease` in `fyr gate` / `fyr land`), `model:` -> dispatch `Model`/`model` and `Model:` line (omit if unset), `base-check:` -> worker's targeted verification command in `Done when:`, and `judge:` / `judge-model:` -> coordinator's `fyr gate --judge "<criterion>" [--judge-model <id>]` and `fyr land --judge "<criterion>" [--judge-model <id>]`.
+- **`PLAN-*` header mapping:** When dispatching from a multi-phase `PLAN-*` (`fyr record get <PLAN-ID>`), map each worker phase's headers directly: `files:` -> `Files:` (and `--lease` in `fyr gate` / `fyr land`), `model:` -> dispatch `Model`/`model` and `Model:` line (omit if unset), `base-check:` -> worker's fast inner-loop verification command in `Done when:`, and `judge:` / `judge-model:` -> coordinator's `fyr gate --judge "<criterion>" [--judge-model <id>]` and `fyr land --judge "<criterion>" [--judge-model <id>]` (default `judge: none` on deterministic slices).
 
 ```text
 Files: <comma-separated repo-relative files or dirs>
@@ -64,25 +62,25 @@ Done when: <Checkpoint expect or targeted base-check/test passes> (where Done wh
 - **Automatic `[FYR_WORKER_CAPSULE]` JIT overwrite:** For allowed `invoke_subagent` (`Prompt`) and `swarm(action="add")` (`brief`) calls, `PreToolUse` merges `Model` / `model` routing with an appended `[FYR_WORKER_CAPSULE]` (`<= 1,200 B` wrapped in `=====<18-hex>=====` fences) when **(1)** the brief names file/symbol tokens or `Files:` paths OR `workspacePaths`/`cwd`/`--dir` resolves a checkout, **AND (2)** context lookup finds Hop-0 symbols, `validity >= 0.40` records/memories, or a skill digest (or `coordinator-only` mode is active). Your leading `Files:` header stays verbatim at the top without duplication, and remaining budget fills in strict order: `<= 3` records/memories (`140 B` note cap) > top `1` skill digest (`<= 400 B`) > `Hop-0` AST slice (`<= 600 B`).
 - **Idempotency & fallback:** Prompts already carrying `[FYR_WORKER_CAPSULE]` and targetless prompts without an explicit checkout are left untouched. Always keep `Files:` and critical constraints in the brief itself so workers remain self-contained even if a caller ignores non-`Model` `Overwrite` keys.
 - **`run_workflow` literal safety & automated phase loop (`workflows/phase_loop.py`):** `PreToolUse` enforces `model="pro"` on guarded `agent()` calls (`[AUTO_SUBAGENT_PRO]`) without mutating Python string literals, so embed `Files:` and relevant context directly in `run_workflow` `agent()` prompts and require calling `finish` matching the script's `schema`. Validate `run_workflow` Python scripts (which support top-level `await`) via `python3 -c "import ast; ast.parse(open('<script>').read(), mode='exec')"` — never `python3 -m py_compile` (fails on top-level `await` and leaves dirty `__pycache__`). Because `phase_loop.py` forbids workers from editing `PRD.md`, dispatch operator-approved `PRD.md` edits via a direct `builder` subagent instead. For parallel build waves with disjoint leases, prefer `workflows/phase_loop.py` (installed at `<HOME>/.gemini/config/workflows/phase_loop.py`, using expanded `$HOME`, never literal `~`):
-  1. Validates pairwise-disjoint `files` leases across all `slices` up front before spawning workers.
-  2. Spawns one stateful `builder` subagent (`agents/builder/agent.md`, `type_name="builder"`, `workspace="share"`, `model="inherit"`) per slice so Round 2 runs in the same conversation with full context.
-  3. Runs deterministic `fyr gate` (`--lease`, `--max-lines`, plus cross-family `--judge` when enabled and intent gating is inactive) and optional scoped `reviewer`/`security`/`verifier` (`model="pro"`).
+  1. Validates pairwise-disjoint `files` leases across `slices` up front and refuses single-slice mechanical wraps (run single-slice mechanical edits directly in the main session or via one direct subagent instead).
+  2. Spawns one stateful `builder` subagent (`agents/builder/agent.md`, `type_name="builder"`, `workspace="share"`) per slice using native tier enums (`"pro"` or `"flash"`, off `"inherit"`) so Round 2 runs in the same conversation with full context. Workers run fast non-`-race` scoped inner-loop checks (`go test <packages>` or `verify_cmd`); authoritative `-race` runs at `fyr land` / final `fyr verify`.
+  3. Runs deterministic `fyr gate` (`--lease`, `--max-lines`, defaulting to `judge: none` on deterministic slices; cross-family `--judge` only when a semantic criterion is set and intent gating is inactive) and optional scoped `reviewer`/`security`/`verifier` (`model="pro"`).
      - **Opt-in intent round gating (`check_intent=true` or slice `intent_criterion`):** When active (with `cross_family=true`), `workflows/phase_loop.py` invokes `fyr check-intent --json --base <base> --target <branch>`, merges any distinct `judge_criterion` into that single call, omits `--judge` on `fyr gate`, spills intent anchors `> 2048 B` via `--intent-file`, and skips working-tree `.agents/scratch/intent-check.stamp` IO.
   4. On `FAIL` (or `DRIFT`/`BLOCKED` from `fyr check-intent`), builds a structured `DefectPacket` (`round`, `source`, `findings`, `error_hash`, `required_fixes`) and loops back to the same stateful `builder` (`<= 2` rounds).
   5. Enforces the fail-closed anti-stuck governor: out-of-lease edit (immediate halt, no loop-back), repeating `error_hash` (stuck loop), round-2 `FAIL`, builder `BLOCKED`, or call-cap breach escalates (`status="ESCALATE"`) with zero partial landings by default.
-  6. When all slices succeed (`land=true`), runs `fyr land` strictly sequentially (one branch at a time) followed by one `fyr verify` on `main`.
+  6. When all slices succeed (`land=true`), runs `fyr land` strictly sequentially (one branch at a time, with authoritative `-race` verification) followed by one `fyr verify` on `main`.
 
-## Coordinator write guard (`[COORDINATOR_GUARD]`)
+## Coordinator write notice (`[COORDINATOR_GUARD]`)
 
-On active `COORDINATE_SUBTASKS` turns (`subtask_count >= 2` in `vet_history`) or whenever a `coordinator-only` marker (`<root>/.agents/scratch/coordinator-only` or `~/.config/fyr/coordinator-only`) exists, `PreToolUse` denies direct `write_or_edit` calls on the main checkout with `[COORDINATOR_GUARD]`.
+On active `COORDINATE_SUBTASKS` turns (`subtask_count >= 3` in `vet_history`) or whenever a `coordinator-only` marker (`<root>/.agents/scratch/coordinator-only` or `~/.config/fyr/coordinator-only`) exists, `PreToolUse` emits an advisory `[COORDINATOR_GUARD]` notice (no hard edit denial) reminding the Coordinator to delegate multi-slice edits to isolated `workspace="share"` workers.
 
 | Write surface | Decision | Notes |
 |---|---|---|
-| Main checkout source or root docs (except `TODO.md`) | `deny` (`[COORDINATOR_GUARD]`) | Dispatch an isolated `workspace="share"` worker instead |
-| `.agents/scratch/**` and `TODO.md` | `allow` | Disabled for `.agents/scratch/**` if `.agents/scratch` contains symlinks |
-| Linked git worktrees (`workspace="share"` / `"branch"`) | `allow` | `commonDir != <root>/.git` lets isolated workers edit leased files freely |
-| Worker brief sessions (`isWorkerBriefPrompt`) | `allow` | Matches `[FYR_WORKER_CAPSULE]`, `Project: this clone`, `"This is a Kickoff written by fyr auto."`, `Standing approvals:`, or leading `Files:` |
-| Operator `!`-prefixed prompt (`!`) | `allow` | Persisted in `vet_history` so intentional direct Coordinator edits pass |
+| Main checkout source or root docs (except `TODO.md`) | `advisory notice` (`[COORDINATOR_GUARD]`) | Reminds Coordinator to prefer isolated `workspace="share"` workers on multi-slice waves without blocking |
+| `.agents/scratch/**` and `TODO.md` | `allow` (silent) | Disabled for `.agents/scratch/**` if `.agents/scratch` contains symlinks |
+| Linked git worktrees (`workspace="share"` / `"branch"`) | `allow` (silent) | `commonDir != <root>/.git` lets isolated workers edit leased files freely |
+| Worker brief sessions (`isWorkerBriefPrompt`) | `allow` (silent) | Matches `[FYR_WORKER_CAPSULE]`, `Project: this clone`, `"This is a Kickoff written by fyr auto."`, `Standing approvals:`, or leading `Files:` |
+| Operator `!`-prefixed prompt (`!`) | `allow` (silent) | Persisted in `vet_history` for intentional direct Coordinator edits |
 
 ## Watchdog breakers & silent-hang recovery
 
@@ -112,4 +110,4 @@ On active `COORDINATE_SUBTASKS` turns (`subtask_count >= 2` in `vet_history`) or
    fyr land --lease "<comma-separated Files lease>" [--max-files N --max-lines M] [--judge "<acceptance criterion>" [--judge-model <id>]] work/<name>
    ```
    A `share` worker detaches HEAD (`git checkout --detach HEAD`) after committing its branch and before `fyr land` runs so `work/<name>` is not held checked out in its worktree. Complete the verify -> gate -> land cycle for one shard before starting the next; resolve any merge conflict cleanly on a single branch before continuing.
-3. **Post-wave verify, knee check & cleanup:** Run `fyr verify` once on `main` after the wave lands. Only AFTER `fyr land` succeeds, kill finished `share` workers via `swarm(action="kill", name="<worker>")` (`kill` deletes the worker's `share` workspace permanently). Before dispatching another wave or sub-wave, run `fyr metrics ingest` + `fyr metrics trajectory`: on `[PRE_COMPACT_DUE]` or `TokenKnee` (`>= 60%` / `300k` on Gemini 4+/Claude 5+), halt new dispatches and either run `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` to continue in-session (`[FYR_COMPACT_REHYDRATE]`) or `/fyr-handoff` to resume the next wave in a fresh session (`rules/session-sizing.md`; `change` records are optional).
+3. **Post-wave verify, knee check & cleanup:** Run `fyr verify` once on `main` after the wave lands. Only AFTER `fyr land` succeeds, kill finished `share` workers via `swarm(action="kill", name="<worker>")` (`kill` deletes the worker's `share` workspace permanently). Before dispatching another wave or sub-wave, run `fyr metrics ingest` + `fyr metrics trajectory`: on `[PRE_COMPACT_DUE]` or `TokenKnee` (`>= 60%` / `300k` pro/orch), halt new dispatches and either run `fyr checkpoint save --next "<next>"` + `/compact <focus + next>` to continue in-session (`[FYR_COMPACT_REHYDRATE]`) or `/fyr-handoff` to resume the next wave in a fresh session (`rules/session-sizing.md`; `change` records are optional).

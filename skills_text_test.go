@@ -46,8 +46,8 @@ func section(t *testing.T, text, head string) string {
 func TestPushStepsRunTheTrailerCheck(t *testing.T) {
 	t.Parallel()
 	for path, head := range map[string]string{
-		"skills/fyr-handoff/SKILL.md":   "## Step 6",
-		"skills/fyr-preflight/SKILL.md": "## Step 6",
+		"skills/fyr-handoff/SKILL.md": "## Step 6",
+		"skills/fyr-release/SKILL.md": "## Step 6",
 	} {
 		step := section(t, readSkill(t, path), head)
 		if !strings.Contains(step, "scripts/check-trailers.sh") || !strings.Contains(step, "~/.gemini/config/skills/fyr-handoff") {
@@ -72,6 +72,9 @@ func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
 	if _, err := os.Stat("skills/fyr-harness-audit/SKILL.md"); !os.IsNotExist(err) {
 		t.Errorf("skills/fyr-harness-audit/SKILL.md must be removed after retiring into fyr-audit (err=%v)", err)
 	}
+	if _, err := os.Stat("skills/fyr-preflight/SKILL.md"); !os.IsNotExist(err) {
+		t.Errorf("skills/fyr-preflight/SKILL.md must be removed after renaming to fyr-release (err=%v)", err)
+	}
 	gone := map[string][]string{
 		"skills/fyr-retro/SKILL.md":                   {"`agents/<name>.md`", "`.agents/agents/<name>.md`", "fyr-feedback-log"},
 		"skills/fyr-audit/references/harness-pack.md": {"derive.go", "`agents/*.md`", "fyr-feedback-log", "fyr-harness-audit"},
@@ -79,7 +82,9 @@ func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
 		"skills/fyr-dream/SKILL.md":                   {"fyr-feedback-log"},
 		"skills/fyr-project-memory/SKILL.md":          {"fyr-feedback-log"},
 		"skills/fyr-review/SKILL.md":                  {"fyr-harness-audit"},
-		"context/AGENTS.md":                           {"fyr-feedback-log"},
+		"skills/fyr-release/SKILL.md":                 {"fyr-preflight", "preflight_gate.py", "preflight.lock", "max-parents=0"},
+		"skills/fyr-swarm/SKILL.md":                   {"VET_FIRST", "EXECUTE_IMPROVED_PROMPT", "SkillDigests", "ImprovedPrompt", "`deny` (`[COORDINATOR_GUARD]`)"},
+		"context/AGENTS.md":                           {"fyr-feedback-log", "fyr-preflight"},
 		"README.md":                                   {"fyr-feedback-log"},
 		"features/workflows-and-build-control.md":     {"fyr-feedback-log"},
 	}
@@ -447,7 +452,7 @@ func TestV910SkillDietBudget(t *testing.T) {
 	dietSkills := []string{
 		"fyr-feature",
 		"frontend-ui-economist",
-		"fyr-preflight",
+		"fyr-release",
 		"fyr-review",
 		"frontend-ui-modern",
 		"fyr-retro",
@@ -556,9 +561,9 @@ func TestV910SkillDietNoSecretPatterns(t *testing.T) {
 		"skills/frontend-ui-economist/SKILL.md",
 		"skills/frontend-ui-economist/references/token-blocks.md",
 		"skills/frontend-ui-economist/references/shadcn-mapping.md",
-		"skills/fyr-preflight/SKILL.md",
-		"skills/fyr-preflight/references/verification-and-gates.md",
-		"skills/fyr-preflight/references/ship-procedure.md",
+		"skills/fyr-release/SKILL.md",
+		"skills/fyr-release/references/verification-and-gates.md",
+		"skills/fyr-release/references/ship-procedure.md",
 		"skills/fyr-review/SKILL.md",
 		"skills/fyr-review/references/lens-briefs.md",
 		"skills/fyr-review/references/fix-and-record.md",

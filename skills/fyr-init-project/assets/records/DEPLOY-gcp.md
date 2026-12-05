@@ -71,7 +71,7 @@ Maintain this runbook once the service is live (`operate-gcp` skill); read every
 
 | Row | Value |
 |---|---|
-| Last good revision | updated by the `/fyr-preflight` deploy row after every release |
+| Last good revision | updated by the `/fyr-release` deploy row after every release |
 | Rollback | `gcloud run services update-traffic SERVICE --region REGION --to-revisions GOOD=100` (`cloud-run-deploy` § Rollback), then `--remove-tags canary` if set; read `change` records between GOOD and the serving revision first (operator call on security, SA, or secret changes) |
 | Logs | `gcloud run services logs read SERVICE --region REGION --limit 50 --log-filter 'severity>=ERROR' --freshness 1h` |
 | Uptime check | name, path (`/healthz`), or "none: IAM-gated service, alert on metrics" |

@@ -30,6 +30,13 @@ const alwaysOnContextBudgetBytes = 9000
 // repoAgentsBudgetBytes enforces PRD G2 (wc -c AGENTS.md <= 4,500 B).
 const repoAgentsBudgetBytes = 4500
 
+// v11.0.0 two-speed context+rules ratchets (ADR-546): keep rendered context
+// plus all rules/*.md <= 13,000 B, and including repo AGENTS.md <= 15,000 B.
+const (
+	combinedContextAndRulesBudgetBytes           = 13000
+	combinedContextRulesAndRepoAgentsBudgetBytes = 15000
+)
+
 type rulesBlockStats struct {
 	ctx            int
 	alwaysOnRules  int
@@ -80,6 +87,41 @@ func checkAlwaysOnBudget(s rulesBlockStats, budget int) error {
 			s.alwaysOn(), s.ctx, s.alwaysOnRules, s.triggeredRules, budget, s.alwaysOn()-budget)
 	}
 	return nil
+}
+
+func checkCombinedWithRepoAgentsBudget(s rulesBlockStats, repoAgentsBytes, budget int) error {
+	if total := s.total() + repoAgentsBytes; total > budget {
+		return fmt.Errorf("rendered context + rules + repo AGENTS.md is %d bytes (block %d, AGENTS.md %d), budget %d: cut %d bytes",
+			total, s.total(), repoAgentsBytes, budget, total-budget)
+	}
+	return nil
+}
+
+func TestCombinedContextAndRulesUnder13KB(t *testing.T) {
+	t.Parallel()
+	stats, err := measureRulesBlock(DirSource(filepath.Join("..", "..")))
+	if err != nil {
+		t.Fatalf("this test reads the checkout at ../..: %v", err)
+	}
+	if err := checkCombinedBlockBudget(stats, combinedContextAndRulesBudgetBytes); err != nil {
+		t.Fatal(err)
+	}
+	repoAgents, err := os.ReadFile(filepath.Join("..", "..", "AGENTS.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCombinedWithRepoAgentsBudget(stats, len(repoAgents), combinedContextRulesAndRepoAgentsBudgetBytes); err != nil {
+		t.Fatal(err)
+	}
+	// Must-fail self-checks on both v11 ratchets.
+	if err := checkCombinedBlockBudget(rulesBlockStats{ctx: combinedContextAndRulesBudgetBytes + 1}, combinedContextAndRulesBudgetBytes); err == nil {
+		t.Errorf("oversized context+rules (%d B) passed %d B ratchet", combinedContextAndRulesBudgetBytes+1, combinedContextAndRulesBudgetBytes)
+	}
+	if err := checkCombinedWithRepoAgentsBudget(rulesBlockStats{ctx: combinedContextAndRulesBudgetBytes}, 2001, combinedContextRulesAndRepoAgentsBudgetBytes); err == nil {
+		t.Errorf("oversized context+rules+AGENTS.md (15001 B) passed %d B ratchet", combinedContextRulesAndRepoAgentsBudgetBytes)
+	}
+	t.Logf("context+rules=%d B (<= %d B), +AGENTS.md=%d B (<= %d B)",
+		stats.total(), combinedContextAndRulesBudgetBytes, stats.total()+len(repoAgents), combinedContextRulesAndRepoAgentsBudgetBytes)
 }
 
 // TestRenderedContextFitsAntigravityBlock renders THIS checkout the way

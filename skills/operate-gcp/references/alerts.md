@@ -75,5 +75,5 @@ the file never carries anything secret.
 ## What to record in `DEPLOY-gcp` § Operate
 
 The runbook's five steps with the project's values; the uptime check name; the channel id;
-the policy display names; the last good revision after every release (the `preflight` deploy
+the policy display names; the last good revision after every release (the `/fyr-release` deploy
 row writes it); the dependency cadence and its last run date.

@@ -1,6 +1,6 @@
-# Preflight Ship, Tag, Artifact, and Deploy Procedure
+# Release Ship, Tag, Artifact, and Deploy Procedure
 
-Reference for `skills/fyr-preflight/SKILL.md` Step 6.
+Reference for `skills/fyr-release/SKILL.md` Step 6.
 
 ## NO-SHIP handling
 

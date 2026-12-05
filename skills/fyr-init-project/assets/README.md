@@ -42,7 +42,7 @@ Set flags and environment variables below before starting the service. Runtime d
 
 ## Deploy
 
-Follow the deploy guides for local, remote, and GCP targets (`DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp`). Place a `Caution` safety callout before any destructive or traffic-shifting command. Run releases through `/fyr-preflight`.
+Follow the deploy guides for local, remote, and GCP targets (`DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp`). Place a `Caution` safety callout before any destructive or traffic-shifting command. Run releases through `/fyr-release`.
 
 ## Where things are
 

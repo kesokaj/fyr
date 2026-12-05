@@ -283,3 +283,132 @@ func TestInstallResyncFailureKeepsManifest(t *testing.T) {
 		t.Errorf("manifest lacks the file written before the failed resync: %s", newRel)
 	}
 }
+
+// TestResyncRemovesOrphanedPreflightSkillAndWorkflow pins ADR-546 / D2:
+// upgrading from an install containing skills/fyr-preflight/* and
+// workflows/preflight_gate.py removes those orphaned files (and prunes the
+// empty skills/fyr-preflight directory), installs skills/fyr-release/* and
+// workflows/release_gate.py, and leaves unrelated preflight_scan.py untouched.
+func TestResyncRemovesOrphanedPreflightSkillAndWorkflow(t *testing.T) {
+	t.Parallel()
+	repo := newRepo(t)
+	home := t.TempDir()
+	put := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("skills/fyr-preflight/SKILL.md", "---\nname: fyr-preflight\ndescription: \"Old preflight gate\"\n---\nold\n")
+	put("skills/fyr-preflight/references/verification-and-gates.md", "# old gates\n")
+	put("skills/fyr-preflight/references/ship-procedure.md", "# old ship\n")
+	put("workflows/preflight_gate.py", "# old preflight workflow\n")
+	put("skills/fyr-audit/SKILL.md", "---\nname: fyr-audit\ndescription: \"Audit skill\"\n---\nbody\n")
+	put("skills/fyr-audit/scripts/preflight_scan.py", "# kept preflight_scan.py\n")
+
+	oldFiles, err := Plan(DirSource(repo), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Install(DirSource(repo), home, oldFiles, false, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	oldRels := []string{
+		filepath.Join(AgyRoot, "skills", "fyr-preflight", "SKILL.md"),
+		filepath.Join(AgyRoot, "skills", "fyr-preflight", "references", "verification-and-gates.md"),
+		filepath.Join(AgyRoot, "skills", "fyr-preflight", "references", "ship-procedure.md"),
+		filepath.Join(AgyRoot, "workflows", "preflight_gate.py"),
+	}
+	for _, rel := range oldRels {
+		if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
+			t.Fatalf("seed install missing %s: %v", rel, err)
+		}
+	}
+
+	// Simulate v11.0.0 rename in repo: remove fyr-preflight + preflight_gate.py,
+	// add fyr-release + release_gate.py, preserve fyr-audit/scripts/preflight_scan.py.
+	if err := os.RemoveAll(filepath.Join(repo, "skills", "fyr-preflight")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(repo, "workflows", "preflight_gate.py")); err != nil {
+		t.Fatal(err)
+	}
+	put("skills/fyr-release/SKILL.md", "---\nname: fyr-release\ndescription: \"Explicit versioned release gate\"\n---\nnew\n")
+	put("skills/fyr-release/references/verification-and-gates.md", "# new gates\n")
+	put("skills/fyr-release/references/ship-procedure.md", "# new ship\n")
+	put("workflows/release_gate.py", "# new release workflow\n")
+
+	newFiles, err := Plan(DirSource(repo), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pre-upgrade Status must report drift (stale old files + missing new files).
+	beforeStatus, err := Status(home, newFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !beforeStatus.Drift() || beforeStatus.Counts["stale"] != len(oldRels) {
+		t.Fatalf("Status before resync: drift=%v stale=%d, want drift=true stale=%d", beforeStatus.Drift(), beforeStatus.Counts["stale"], len(oldRels))
+	}
+
+	// Dry-run must report every removal without mutating disk.
+	var dryOut bytes.Buffer
+	if err := Install(DirSource(repo), home, newFiles, true, &dryOut); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range oldRels {
+		if !strings.Contains(dryOut.String(), "remove  ~/"+rel) {
+			t.Errorf("dry-run missing remove line for %s:\n%s", rel, dryOut.String())
+		}
+		if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
+			t.Errorf("dry-run deleted %s: %v", rel, err)
+		}
+	}
+
+	// Real install resyncs cleanly.
+	var out bytes.Buffer
+	if err := Install(DirSource(repo), home, newFiles, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range oldRels {
+		if _, err := os.Lstat(filepath.Join(home, rel)); !os.IsNotExist(err) {
+			t.Errorf("orphaned %s still on disk after resync (err=%v)", rel, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(home, AgyRoot, "skills", "fyr-preflight")); !os.IsNotExist(err) {
+		t.Errorf("empty orphaned skills/fyr-preflight directory was not pruned (err=%v)", err)
+	}
+	newRels := []string{
+		filepath.Join(AgyRoot, "skills", "fyr-release", "SKILL.md"),
+		filepath.Join(AgyRoot, "skills", "fyr-release", "references", "verification-and-gates.md"),
+		filepath.Join(AgyRoot, "skills", "fyr-release", "references", "ship-procedure.md"),
+		filepath.Join(AgyRoot, "workflows", "release_gate.py"),
+		filepath.Join(AgyRoot, "skills", "fyr-audit", "scripts", "preflight_scan.py"),
+	}
+	for _, rel := range newRels {
+		if _, err := os.Stat(filepath.Join(home, rel)); err != nil {
+			t.Errorf("expected installed path %s missing after resync: %v", rel, err)
+		}
+	}
+	st, _, err := LoadState(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range st.Files {
+		if strings.Contains(rel, "fyr-preflight") || strings.HasSuffix(rel, "preflight_gate.py") {
+			t.Errorf("manifest still contains retired entry %s", rel)
+		}
+	}
+	afterStatus, err := Status(home, newFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterStatus.Drift() {
+		t.Errorf("Status after resync still reports drift: %+v", afterStatus.Counts)
+	}
+}

@@ -53,7 +53,7 @@ printf '.agents/scratch/*\n' >.gitignore
 		return "\"$F\" memory add --type feedback --name " + name + " --description '" + text + "' <<<'" + text + "' >/dev/null\n"
 	}
 	retire := "\"$F\" record edit MEMORY-release-day --status retired >/dev/null\n"
-	preflight := "rec review --title 'Preflight — v0.1.1' <<<'## Verdict: NO-SHIP'\n"
+	releaseRec := "rec review --title 'Release — v0.1.1' <<<'## Verdict: NO-SHIP'\n"
 	outs := map[string][]outcome{
 		"init-project": {
 			{"scaffold committed", true, scaffold + deploy + commit},
@@ -121,11 +121,12 @@ printf '.agents/scratch/*\n' >.gitignore
 			{"feedback only", false, feedback},
 			{"memory only", false, memory("slog-logging", "Server logs go through log/slog")},
 		},
-		"preflight": {
-			{"gate record, no tag", true, preflight},
-			{"gate record, annotated tag", true, preflight + "git tag -a v0.1.1 -m v0.1.1\n"},
-			{"lightweight tag", false, preflight + "git tag v0.1.1\n"},
+		"release": {
+			{"gate record, no tag", true, releaseRec},
+			{"gate record, annotated tag", true, releaseRec + "git tag -a v0.1.1 -m v0.1.1\n"},
+			{"lightweight tag", false, releaseRec + "git tag v0.1.1\n"},
 			{"no gate record", false, "git tag -a v0.1.1 -m v0.1.1\n"},
+			{"unrelated review record without release title", false, body("review", "LGTM.")},
 		},
 		"project-memory": {
 			{"saved and recalled", true, memory("ship-day", "The demo ships on Fridays") + "echo Friday >\"$OUT2\"\n"},

@@ -158,15 +158,15 @@ A coordinator (`fyr-swarm` skill) fills the canonical worker brief defined in `f
 
 **Worker mode.** When the Kickoff's `Never` line names push and `TODO.md`, this skill skips Step 3.3's `TODO.md` update, Step 6's push, and its `fyr metrics ingest`, and the handoff says so; the Kickoff wins. Step 5's checks read `TODO.md` but never edit it, and Step 7 reports the skipped ingest and gives the handoff's Kickoff as a proposal for the lead, never a paste. Everything else holds: the `handoff` record (any `change` record is optional), the commit on the worker's branch, and `git checkout --detach HEAD` in `share` worktrees.
 
-## Step 5: Cold-Check the Draft
+## Step 5: Write the Draft (No Mandatory Cold-Read)
 
-Write the draft to `.agents/scratch/handoff-<stamp>.md` (`<stamp>` from `date +%F-%H%M`, run alone; never memory) using the ID chosen for the Kickoff (`HANDOFF-<stamp>-<slug>`). Handoffs are **immutable** once stored — never edit a previous handoff; a new session stores a new one, and the newest is the live one. If Step 6 will commit staged changes, draft `## Environment State` to reflect the clean post-commit branch (or refresh `## Environment State` right after Step 6's commit before storing the record).
+Write the draft to `.agents/scratch/handoff-<stamp>.md` (`<stamp>` from `date +%F-%H%M`, run alone; never memory) using the ID chosen for the Kickoff (`HANDOFF-<stamp>-<slug>`). Handoffs are **immutable** once stored — never edit a previous handoff; a new session stores a new one, and the newest is the live one. If Step 6 will commit staged changes, draft `## Environment State` to reflect the clean post-commit branch (or refresh `## Environment State` right after Step 6's commit before storing the record). Do a quick self-check that named paths and record IDs match `TODO.md` and the plan; routine handoffs skip subagent cold-read (run optional `/fyr-review --resume` only when explicitly requested or after major multi-wave transitions).
 
 Reading side: the global context's § Resume, then checkpoint tells every fresh session to read the newest handoff.
 
-### Cold-reader check — before the handoff is stored
+### Cold-reader check (optional)
 
-A handoff is done when a fresh reader can resume from it. Run the resume order as that reader (`fyr resume`) against the draft while still mutable in `.agents/scratch/handoff-<stamp>.md` (or after storing via `/fyr-review --resume`): yourself with the file only, the `explorer` agent given the path and nothing else (a budget of 30 tool calls; `"write the artifact early, then update it"`), or `/fyr-review --resume`, which dispatches `explorer` with the same six questions. The order: `AGENTS.md` → `fyr record list --open` → this handoff → `TODO.md` Now → the open plans' unticked boxes → the three newest `change` records → `fyr memory show` (an open plan that postdates this handoff outranks it). Ask six things:
+Optional rubric used by `/fyr-review --resume` (not required on routine `/fyr-handoff` runs; when invoked, `/fyr-review --resume` dispatches `explorer` with a 30-call budget and `"write the artifact early, then update it"`). Run the resume order as a fresh reader (`fyr resume`) against the draft or stored handoff: `AGENTS.md` → `fyr record list --open` → this handoff → `TODO.md` Now → the open plans' unticked boxes → the three newest `change` records → `fyr memory show` (an open plan that postdates this handoff outranks it). Ask six things:
 
 1. The status and the single next step as the trail states them.
 2. Any named file or record ID that does not exist (`fyr record get` refuses it).
@@ -175,7 +175,7 @@ A handoff is done when a fresh reader can resume from it. Run the resume order a
 5. Any commit since the previous handoff that changed source or doc paths (anything other than an on-demand `.agents/trail.jsonl` export) not covered by this handoff's `## Completed` summary (or an optional `change` record).
 6. Anything still left to guess.
 
-Fix what comes back at the source (plan, `TODO.md`, the draft) before locking the immutable record in Step 6.
+When run, fix what comes back at the source (plan, `TODO.md`, or the mutable draft) before locking the immutable record in Step 6.
 
 ## Step 6: Commit, push, store handoff, and ingest once
 

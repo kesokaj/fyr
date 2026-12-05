@@ -1,11 +1,11 @@
 ---
 name: review-standards
-description: "Go and TypeScript code-excellence checklist for reviewer and /fyr-preflight: dead code, flow, layout, simplicity, decoupling."
+description: "Go and TypeScript code-excellence checklist for reviewer and /fyr-release: dead code, flow, layout, simplicity, decoupling."
 ---
 
 # Review Standards
 
-A standards **library**, not an actor. Whoever is reviewing (the `reviewer` agent, or `/fyr-preflight` reading a diff below the reviewer threshold itself; `/fyr-review` never reviews by itself) loads this file and judges the diff against criteria 1–6 below and the rules in §§ 7–9. Every finding gets a severity (high / medium / low) and a confidence level, and lands in a `review` record (the reviewer's draft, stored by the main thread) — never chat-only.
+A standards **library**, not an actor. Whoever is reviewing (the `reviewer` agent, or `/fyr-release` reading a diff below the reviewer threshold itself; `/fyr-review` never reviews by itself) loads this file and judges the diff against criteria 1–6 below and the rules in §§ 7–9. Every finding gets a severity (high / medium / low) and a confidence level, and lands in a `review` record (the reviewer's draft, stored by the main thread) — never chat-only.
 
 Language deep-dives (load only for the languages present in the diff):
 

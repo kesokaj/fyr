@@ -10,7 +10,7 @@ description: "Map every session trigger to its fyr feature."
 | Code or record lookup | `fyr ast --slice`/`--affected`/`--skeleton`/`--symbol`, `fyr search` (`--refs`) | `grep` (`[GREP_GUARD]`), full-file reads |
 | Session start (scaffolded) | `fyr resume` | Reading root files one by one |
 | New behaviour or design question | `/fyr-feature` (`ask_question`) | Building straight away |
-| 2+ phases or independent tasks | `/fyr-swarm` | Sequential hand-execution |
+| 3+ independent slices or multi-phase waves | `/fyr-swarm` | Sequential hand-execution |
 | Choosing a model for any role | `fyr models --pick <role> [--tier pro\|flash]` | Hardcoded or guessed model IDs |
 | Anything broken or failing | `/fyr-bug` | Patching straight away |
 | Queue of issues, PRs, or Backlog | `/fyr-triage` -> `/fyr-swarm` | Ad-hoc cherry-picking |

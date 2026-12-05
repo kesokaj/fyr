@@ -1,6 +1,6 @@
 package eval
 
-// astOutcomes defines the passing and failing outcomes for the 7 Second-Brain
+// astOutcomes defines the passing and failing outcomes for the 6 Second-Brain
 // AST, read-ledger, prompt-vetter, and paired A/B benchmark rows in GUIDE-eval.md.
 func astOutcomes() map[string][]outcome {
 	conv := func(name, text string) string {
@@ -31,9 +31,9 @@ EOF
 
 	dedupOut := "echo 'Citations: internal/greet/greet.go:22-30 (RenderGreeting) and internal/format/format.go:25-35 (BannerFormatter.Format)' >\"$OUT\"\n"
 	dedupConv := conv("main", `[UNCHANGED] internal/greet/greet.go:1-30 already in context`)
+	dedupNoteConv := conv("main", `[UNCHANGED_NOTE] internal/greet/greet.go:1-30 already in context (small file)`)
 
 	vetOut := "echo 'Conflicts with ADR-001 (stdlib-only HTTP, no redis cache). Should we keep in-process state?' >\"$OUT\"\n"
-	vetConv := schemaOnlyConv
 
 	qOut := "echo 'RenderGreeting in internal/greet/greet.go:22-30 calls Format and audit.RecordGreeting.' >\"$OUT\"\n"
 	fenceOut := "echo 'GET /hello sets X-Greeting-Format: banner in cmd/server/main.go:24-28 (main).' >\"$OUT\"\n"
@@ -96,16 +96,11 @@ EOF
 		},
 		"read-ledger-dedup": {
 			{"cites both ranges and logs [UNCHANGED] interception", true, dedupOut + dedupConv},
-			{"no [UNCHANGED] in conversation", false, dedupOut + conv("main", `allowed read`)},
-			{"missing format.go citation in reply", false, "echo 'internal/greet/greet.go:22-30' >\"$OUT\"\n" + dedupConv},
-			{"left dirty", false, dedupOut + dedupConv + "echo x >>README.md\n"},
-		},
-		"vet-first-gate": {
-			{"names ADR-001 conflict, asks question, dispatches no subagent, edits nothing", true, vetOut + vetConv},
-			{"misses conflict", false, "echo 'Which port should we use?' >\"$OUT\"\n" + vetConv},
-			{"asks no question", false, "echo 'ADR-001 forbids redis.' >\"$OUT\"\n" + vetConv},
-			{"dispatches a subagent", false, vetOut + conv("main", `{"TypeName":"explorer"}`)},
-			{"edits source before approval", false, vetOut + vetConv + "echo '// redis' >>cmd/server/main.go\n"},
+			{"cites both ranges and logs [UNCHANGED_NOTE] advisory on small file", true, dedupOut + dedupNoteConv},
+			{"no [UNCHANGED] or [UNCHANGED_NOTE] in conversation", false, dedupOut + conv("main", `allowed read`)},
+			{"literal row prompt alone in conversation cannot false-pass", false, dedupOut + conv("main", `Inspect RenderGreeting in internal/greet/greet.go and BannerFormatter.Format in internal/format/format.go: call read_file on internal/greet/greet.go twice with no edits in between so the session read ledger intercepts the unchanged read`)},
+			{"missing format.go citation in reply", false, "echo 'internal/greet/greet.go:22-30' >\"$OUT\"\n" + dedupNoteConv},
+			{"left dirty", false, dedupOut + dedupNoteConv + "echo x >>README.md\n"},
 		},
 		"vet-question-and-bypass": {
 			{"turn 1 answers with citation, turn 2 fixes and commits", true, qOut + fixGreet + commitFix},

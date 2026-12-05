@@ -27,7 +27,7 @@ Match each changed surface to the required test tiers below.
 | API | `<httptest / curl>` | a handler, a route, a JSON shape | <what> |
 | Browser e2e | `<playwright>` | a new or changed UI flow | <what> |
 | Container smoke | `<docker build && docker run && curl /healthz>` | the Dockerfile, the build, `embed.go` | <what> |
-| Cloud smoke | inside `/fyr-preflight` only (`DEPLOY-gcp`) | a deploy flag, a secret, IAM | the revision serves |
+| Cloud smoke | inside `/fyr-release` only (`DEPLOY-gcp`) | a deploy flag, a secret, IAM | the revision serves |
 
 ## 3. Fixtures and environment
 
