@@ -236,17 +236,11 @@ func checkLineBounds(c candidate, n int) (Finding, bool) {
 	return Finding{}, false
 }
 
-// lineCount is a text file's line count, cached; false for a binary file
-// (a NUL in the first 8 KiB) or one readFile refuses: a symlink, a FIFO or
-// anything else not a regular file of at most maxLineRead bytes.
-func (k *checker) lineCount(name string) (int, bool) {
-	n, _, ok := k.lineCountData(name)
-	return n, ok
-}
-
-// lineCountData counts lines like lineCount and returns raw bytes only on the
-// initial uncached read when len(data) <= symgraph.MaxFileBytes so the first
-// symbol citation avoids a duplicate read without retaining file bytes.
+// lineCountData returns a text file's cached line count (false for binary files
+// with a NUL in the first 8 KiB or files readFile refuses: symlinks, FIFOs, or
+// anything over maxLineRead bytes) and returns raw bytes only on the initial
+// uncached read when len(data) <= symgraph.MaxFileBytes so the first symbol
+// citation avoids a duplicate read without retaining file bytes.
 func (k *checker) lineCountData(name string) (int, []byte, bool) {
 	if n, ok := k.lines[name]; ok {
 		return n, nil, n >= 0

@@ -343,6 +343,10 @@ func (r *run) recordLearningProgress(p *Project, t Task, cutoff time.Time) {
 
 func (r *run) finishPassBranch(ctx context.Context, root string, t Task, k Kickoff, runner, runnerWhy string, snapBefore checkoutSnapshot, snapErr error, res isolate.WorkerResult, manifest *simManifest, workerModel string) (string, []Finding) {
 	if t.Outcome == OutcomeEvalGate {
+		if !r.again(root) {
+			msg := withRunner(fmt.Sprintf("stopped before eval gate (%s); branch %s kept", r.verdict, k.Branch), runnerWhy)
+			return msg, []Finding{{"worker", t.Class, k.Branch, msg}}
+		}
 		return r.evalGateBranch(ctx, root, t, k, runner, runnerWhy, snapBefore, snapErr, res, manifest, workerModel)
 	}
 	msg := withRunner(fmt.Sprintf("PASS; branch %s kept", k.Branch), runnerWhy)

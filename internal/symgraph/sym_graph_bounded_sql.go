@@ -185,8 +185,16 @@ func mergeUniqueRawRefs(a, b []RawSymRef) []RawSymRef {
 }
 
 func partitionPrioritySymNames(syms []RankedSymbol, terms []string, limit int) (priority, other []string) {
+	return partitionBoundedPriorityNames(syms, terms, limit, false)
+}
+
+func partitionBoundedPriorityNames(syms []RankedSymbol, terms []string, limit int, allowStopwordBypass bool) (priority, other []string) {
 	seen := map[string]bool{}
-	for _, matchFn := range []func(RankedSymbol, []string) bool{matchesPromptSymbolName, MatchesPromptTerms} {
+	matchers := []func(RankedSymbol, []string) bool{
+		func(s RankedSymbol, ts []string) bool { return matchesPromptSymbolNameOpts(s, ts, allowStopwordBypass) },
+		func(s RankedSymbol, ts []string) bool { return matchesPromptTermsOpts(s, ts, allowStopwordBypass) },
+	}
+	for _, matchFn := range matchers {
 		priority = collectMatchingSymNames(syms, terms, limit, seen, matchFn)
 		if len(priority) > 0 {
 			break

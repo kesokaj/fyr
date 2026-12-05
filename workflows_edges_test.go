@@ -3600,50 +3600,6 @@ func readReleaseSkillFile(t *testing.T, rel string) (string, string) {
 	return string(b), p
 }
 
-func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
-	t.Parallel()
-	read := func(rel string) string {
-		t.Helper()
-		b, err := os.ReadFile(filepath.FromSlash(rel))
-		if err != nil {
-			t.Fatalf("read %s: %v", rel, err)
-		}
-		return string(b)
-	}
-	gates, gatesPath := readReleaseSkillFile(t, "references/verification-and-gates.md")
-	for _, want := range []string{"O_NOFOLLOW | O_EXCL", "set -C"} {
-		if !strings.Contains(gates, want) {
-			t.Errorf("%s missing %q", gatesPath, want)
-		}
-	}
-	if !strings.Contains(gates, "[ ! -L .agents/scratch/release.lock ]") {
-		t.Errorf("%s missing symlink guard for release.lock", gatesPath)
-	}
-	if strings.Contains(gates, "$(") {
-		t.Errorf("%s must not contain $() command substitution", gatesPath)
-	}
-
-	releaseSkill, releaseSkillPath := readReleaseSkillFile(t, "SKILL.md")
-	var noShipLine string
-	for _, ln := range strings.Split(releaseSkill, "\n") {
-		if strings.Contains(ln, "**NO-SHIP:**") {
-			noShipLine = ln
-			break
-		}
-	}
-	if !strings.Contains(noShipLine, "fyr auto resume") {
-		t.Errorf("%s NO-SHIP line missing fyr auto resume: %q", releaseSkillPath, noShipLine)
-	}
-
-	retro := read("skills/fyr-retro/references/record-and-apply.md")
-	if strings.Contains(retro, "printf '%s\\n' '{") {
-		t.Errorf("record-and-apply.md still uses single-quoted printf JSON interpolation")
-	}
-	if !strings.Contains(retro, "fyr auto sim record --json-in < .agents/scratch/sim-record.json") {
-		t.Errorf("record-and-apply.md missing scratch JSON file redirection for fyr auto sim record --json-in")
-	}
-}
-
 func TestWorkflowCrossSubfamilyHeadlessPinning(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {

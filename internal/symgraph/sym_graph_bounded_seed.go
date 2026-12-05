@@ -9,8 +9,8 @@ import (
 	"strings"
 )
 
-func querySeedFileOIDsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, active map[string]bool, terms []string, maxSeedFiles int) (map[string]bool, bool, error) {
-	filteredTerms := filterBoundedQueryTerms(terms)
+func querySeedFileOIDsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, active map[string]bool, terms []string, maxSeedFiles int, allowStopwordBypass bool) (map[string]bool, bool, error) {
+	filteredTerms := filterBoundedQueryTermsOpts(terms, allowStopwordBypass)
 	if len(active) == 0 && len(filteredTerms) == 0 {
 		return map[string]bool{}, false, nil
 	}
@@ -108,7 +108,7 @@ func queryExactSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []stri
 	return mergeAndSortSeedSymbols(merged), ctx.Err()
 }
 
-func queryLikeSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, merged []RankedSymbol, terms []string, maxNames int) ([]RankedSymbol, error) {
+func queryLikeSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []string, includeDocs bool, merged []RankedSymbol, terms []string, maxNames int, allowStopwordBypass bool) ([]RankedSymbol, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -116,7 +116,7 @@ func queryLikeSeedSymbolsDBCtx(ctx context.Context, db *sql.DB, projects []strin
 	if maxNames <= maxBoundedHookSeedNames {
 		minLikeLen = HookMinIdentLen
 	}
-	likeSyms, err := QuerySeedSymbolsLikeMinLenDBCtx(ctx, db, projects, includeDocs, terms, maxNames, minLikeLen)
+	likeSyms, err := querySeedSymbolsLikeMinLenOptsCtx(ctx, db, projects, includeDocs, terms, maxNames, minLikeLen, allowStopwordBypass)
 	if err != nil {
 		return nil, err
 	}

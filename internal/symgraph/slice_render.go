@@ -314,15 +314,30 @@ func readBoundedRootFile(root, rel string) ([]byte, bool) {
 		return nil, false
 	}
 	defer fsRoot.Close()
+	return readBoundedRegular(fsRoot, rel)
+}
+
+func readBoundedRegular(fsRoot *os.Root, rel string) ([]byte, bool) {
+	if fsRoot == nil {
+		return nil, false
+	}
 	fi, err := fsRoot.Lstat(rel)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
 		return nil, false
 	}
-	f, err := fsRoot.Open(rel)
+	f, err := fsRoot.OpenFile(rel, os.O_RDONLY|symOpenNonBlock|symOpenNoFollow, 0)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
+	return readBoundedOpenFile(f)
+}
+
+func readBoundedOpenFile(f *os.File) ([]byte, bool) {
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() > MaxFileBytes {
+		return nil, false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
 	if err != nil || len(data) > MaxFileBytes {
 		return nil, false

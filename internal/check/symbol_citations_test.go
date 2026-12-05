@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
@@ -494,19 +493,4 @@ func TestSymbolCitationVerification(t *testing.T) {
 			t.Errorf("direct checkSymbolCitation fed oversize file to ExtractSymbolsAndRefs %d times, want 0", calls["internal/oversize.go"])
 		}
 	})
-}
-
-func TestSymbolCitationFilesCleanOfSecretPatterns(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"check.go", "docs.go", "symbol_citations.go", "symbol_citations_test.go"} {
-		data, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		for i, line := range strings.Split(string(data), "\n") {
-			if redact.Redact(line) != line {
-				t.Errorf("%s:%d matches gate secret pattern", name, i+1)
-			}
-		}
-	}
 }

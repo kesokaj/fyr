@@ -10,9 +10,8 @@ import (
 )
 
 // A FIFO where a checked file was is refused at once by the open, not
-// waited on (security review 2026-10-25, finding 5): lineCount, which
-// opened with a blocking open after checkPath's Lstat, and openRegular,
-// which every read now goes through after its Lstat.
+// waited on (security review 2026-10-25, finding 5): lineCountData, which
+// reads through openRegular after Lstat, and openRegular itself.
 func TestReadsRefuseAFIFO(t *testing.T) {
 	t.Parallel()
 	dir := repo(t, map[string]string{"README.md": "x\n"})
@@ -26,8 +25,8 @@ func TestReadsRefuseAFIFO(t *testing.T) {
 	defer k.root.Close()
 	done := make(chan string, 2)
 	go func() {
-		if _, ok := k.lineCount("pipe"); ok {
-			done <- "lineCount counted a FIFO"
+		if _, _, ok := k.lineCountData("pipe"); ok {
+			done <- "lineCountData counted a FIFO"
 			return
 		}
 		done <- ""

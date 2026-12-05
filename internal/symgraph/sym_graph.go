@@ -278,6 +278,10 @@ func indexGraphSymbols(g *Graph) {
 }
 
 func matchesPromptSymbolName(s RankedSymbol, terms []string) bool {
+	return matchesPromptSymbolNameOpts(s, terms, false)
+}
+
+func matchesPromptSymbolNameOpts(s RankedSymbol, terms []string, allowStopwordBypass bool) bool {
 	nameLow := strings.ToLower(s.Name)
 	if len(terms) == 0 || (len(nameLow) < HookMinIdentLen && strings.HasSuffix(strings.ToLower(s.Path), ".sh")) {
 		return false
@@ -285,7 +289,7 @@ func matchesPromptSymbolName(s RankedSymbol, terms []string) bool {
 	qualLow := strings.ToLower(s.QualName())
 	for _, t := range terms {
 		tl := strings.ToLower(t)
-		if tl == "" || strings.Contains(tl, "/") || FTSFallbackStopwords[tl] {
+		if tl == "" || strings.Contains(tl, "/") || isQueryStopword(t, len(terms), allowStopwordBypass) {
 			continue
 		}
 		if nameLow == tl || qualLow == tl || (len(tl) >= 4 && (strings.Contains(nameLow, tl) || strings.Contains(qualLow, tl))) {

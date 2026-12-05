@@ -2,8 +2,6 @@ package symgraph
 
 import (
 	"database/sql"
-	"io"
-	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -211,22 +209,8 @@ func ReadGoModAt(root, relPath string, out map[string]string) {
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return
 	}
-	r, err := os.OpenRoot(root)
-	if err != nil {
-		return
-	}
-	defer r.Close()
-	fi, err := r.Lstat(rel)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
-		return
-	}
-	f, err := r.Open(rel)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
-	if err != nil || len(data) > MaxFileBytes {
+	data, ok := readBoundedRootFile(root, rel)
+	if !ok {
 		return
 	}
 	if mod := parseGoModModule(string(data)); mod != "" {

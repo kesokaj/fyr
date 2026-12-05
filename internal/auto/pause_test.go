@@ -469,6 +469,7 @@ func TestAutoPauseAndResumeDuringWorker(t *testing.T) {
 
 		var bgRows []metrics.BackgroundRunRow
 		var branch string
+		var evalCalls int
 		candWork := makeCandidateBranchWork(t, root, "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n")
 		o := gateOpts(home, realHome, root, &out)
 		o.RecordBackgroundRun = func(row metrics.BackgroundRunRow) error {
@@ -487,18 +488,22 @@ func TestAutoPauseAndResumeDuringWorker(t *testing.T) {
 			return res, nil
 		}
 		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
-			return gateEvalOutcome(req.Row, req.Runs, req.Runs), nil
+			evalCalls++
+			return gateEvalOutcome(req.Row, req.Runs, 0), nil
 		}
 
 		if err := Run(o, false); err != nil {
 			t.Fatalf("Run eval-gate with Pause during worker failed: %v\n%s", err, out.String())
 		}
+		if evalCalls != 0 {
+			t.Errorf("evalCalls = %d after mid-worker Pause, want 0 (row 0 eval skipped)", evalCalls)
+		}
 		gotOut := out.String()
 		if strings.Contains(gotOut, "auto disabled: its config changed") {
 			t.Errorf("Pause during eval-gate worker falsely triggered config tamper:\n%s", gotOut)
 		}
-		if !strings.Contains(gotOut, "G1 paused: until 2026-11-01T16:00:00Z") || !strings.Contains(gotOut, "branch "+branch+" kept") {
-			t.Errorf("eval-gate did not halt cleanly with G1_PAUSED and keep branch:\n%s", gotOut)
+		if !strings.Contains(gotOut, "G1 paused: until 2026-11-01T16:00:00Z") || !strings.Contains(gotOut, "stopped before eval gate (G1 paused:") || !strings.Contains(gotOut, "branch "+branch+" kept") {
+			t.Errorf("eval-gate did not halt cleanly before eval gate with G1_PAUSED and keep branch:\n%s", gotOut)
 		}
 		if got := git(t, root, "branch", "--list", branch); !strings.Contains(got, branch) {
 			t.Errorf("eval-gate candidate branch %q missing after pause: %q", branch, got)

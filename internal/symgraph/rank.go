@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -195,6 +194,9 @@ func RoundSignal4(v float64) float64 {
 
 // TruncateBytesUTF8 trims s to at most maxB bytes on a valid UTF-8 rune boundary.
 func TruncateBytesUTF8(s string, maxB int) string {
+	if maxB <= 0 {
+		return ""
+	}
 	s = strings.TrimSpace(s)
 	if len(s) <= maxB {
 		return s
@@ -245,17 +247,8 @@ func isStrictSQLIdent(s string) bool {
 
 // ReadIndexable reads a bounded regular non-binary file from fsRoot.
 func ReadIndexable(fsRoot *os.Root, rel string) (string, bool) {
-	fi, err := fsRoot.Lstat(rel)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxFileBytes {
-		return "", false
-	}
-	f, err := fsRoot.Open(rel)
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	data, err := io.ReadAll(f)
-	if err != nil {
+	data, ok := readBoundedRegular(fsRoot, rel)
+	if !ok {
 		return "", false
 	}
 	sniff := data
