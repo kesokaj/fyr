@@ -560,13 +560,13 @@ func TestAutoKickoffCapsuleWithSearchIndex(t *testing.T) {
 	if !strings.Contains(kickoffBody, "## Structural Context Capsule\n") || !strings.Contains(kickoffBody, "ReconcileTargetSymbol") {
 		t.Fatalf("expected structural context capsule in sweep kickoff file, got:\n%s", kickoffBody)
 	}
-	// Verify that read_ledger was pre-seeded for sample.go so an immediate covering read hits [UNCHANGED].
+	// Verify that read_ledger was pre-seeded for sample.go so an immediate covering read hits [UNCHANGED_NOTE] (small file <= 250 lines).
 	res, err := search.CheckAndRecordRead(root, kickoffName, "sample.go", 3, 5, 1)
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead: %v", err)
 	}
-	if res.Allowed || !strings.Contains(res.Reason, "[UNCHANGED]") {
-		t.Fatalf("expected pre-seeded read_ledger to block redundant covering read, got %+v", res)
+	if !res.Allowed || res.HitCount < 2 || !strings.Contains(res.Reason, "[UNCHANGED_NOTE]") {
+		t.Fatalf("expected pre-seeded read_ledger to note redundant covering read, got %+v", res)
 	}
 }
 

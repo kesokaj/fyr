@@ -46,7 +46,7 @@ func TestDefaultCapsuleDepsAndFormatKickoffCapsule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead: %v", err)
 	}
-	if res.Allowed || !strings.Contains(res.Reason, "[UNCHANGED]") {
+	if !res.Allowed || res.HitCount < 2 || !strings.Contains(res.Reason, "[UNCHANGED_NOTE]") {
 		t.Errorf("expected FormatKickoffCapsule to pre-seed read_ledger, got %+v", res)
 	}
 	if err := deps.PreseedFn(root, []isolate.CapsulePivot{{Path: filepath.ToSlash("sample.go"), StartLine: 7, EndLine: 9}}); err != nil {
@@ -56,8 +56,8 @@ func TestDefaultCapsuleDepsAndFormatKickoffCapsule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead(helper): %v", err)
 	}
-	if res2.Allowed || !strings.Contains(res2.Reason, "[UNCHANGED]") {
-		t.Errorf("expected explicit PreseedFn to block redundant read, got %+v", res2)
+	if !res2.Allowed || res2.HitCount < 2 || !strings.Contains(res2.Reason, "[UNCHANGED_NOTE]") {
+		t.Errorf("expected explicit PreseedFn to pre-seed read_ledger, got %+v", res2)
 	}
 }
 
@@ -96,7 +96,7 @@ func TestRunWorkerThreadsCapsuleDeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead(emptyRoot): %v", err)
 	}
-	if !emptyRes.Allowed {
+	if !emptyRes.Allowed || emptyRes.HitCount != 1 || emptyRes.Reason != "" {
 		t.Errorf("empty CapsuleDeps unexpectedly pre-seeded read_ledger: %+v", emptyRes)
 	}
 
@@ -115,7 +115,7 @@ func TestRunWorkerThreadsCapsuleDeps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead(wiredRoot): %v", err)
 	}
-	if wiredRes.Allowed || !strings.Contains(wiredRes.Reason, "[UNCHANGED]") {
+	if !wiredRes.Allowed || wiredRes.HitCount < 2 || !strings.Contains(wiredRes.Reason, "[UNCHANGED_NOTE]") {
 		t.Errorf("expected RunWorker with DefaultCapsuleDeps to pre-seed read_ledger, got %+v", wiredRes)
 	}
 
@@ -241,14 +241,14 @@ func TestExecWorkerPropagatesRootToWriteKickoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead(zulu): %v", err)
 	}
-	if zuluRes.Allowed || !strings.Contains(zuluRes.Reason, "[UNCHANGED]") {
+	if !zuluRes.Allowed || zuluRes.HitCount < 2 || !strings.Contains(zuluRes.Reason, "[UNCHANGED_NOTE]") {
 		t.Errorf("expected zuluRoot read_ledger pre-seeded, got %+v", zuluRes)
 	}
 	alphaRes, err := search.CheckAndRecordRead(alphaRoot, kickoffName, "sample.go", 7, 9, 1)
 	if err != nil {
 		t.Fatalf("CheckAndRecordRead(alpha): %v", err)
 	}
-	if !alphaRes.Allowed {
+	if !alphaRes.Allowed || alphaRes.HitCount != 1 || alphaRes.Reason != "" {
 		t.Errorf("expected alphaRoot read_ledger untouched, got %+v", alphaRes)
 	}
 }

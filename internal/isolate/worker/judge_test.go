@@ -437,7 +437,7 @@ func TestWorkerJudgeCallerModelCrossSubfamilyAndPolicyStage(t *testing.T) {
 	stageCalls := 0
 	jDeps := JudgeDeps{
 		OAuthRel:    ".gemini/antigravity-cli/antigravity-oauth-token",
-		WorkAuthRel: ".config/fyr/work/auth",
+		WorkAuthRel: filepath.Join(harness.StateDir, "work", "auth"),
 		StageModelsPolicy: func(srcHome, scratchHome string) error {
 			stageCalls++
 			dst := filepath.Join(scratchHome, harness.StateDir, "models-policy.json")

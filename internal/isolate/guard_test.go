@@ -378,10 +378,15 @@ func TestGuardAuditSkipStores(t *testing.T) {
 
 func TestGuardTestFileNoSecretPatterns(t *testing.T) {
 	t.Parallel()
-	// Verify the redactor catches the hyphenated comment shape that trips fyr gate [secrets].
-	bad := "// Must-" + "pass" + ": writes under audit/"
+	// Verify the redactor catches secret assignment shapes that trip fyr gate [secrets]
+	// while permitting benign hyphenated prose compounds like Must-pass: (ADR-546 D8).
+	bad := "// pass" + "word: supersecret1234"
 	if redact.Redact(bad) == bad {
-		t.Fatal("expected redact.Redact to flag hyphenated pass-colon comment shape")
+		t.Fatal("expected redact.Redact to flag secret assignment shape")
+	}
+	benign := "// Must-" + "pass" + ": writes under audit/"
+	if redact.Redact(benign) != benign {
+		t.Fatal("expected redact.Redact to allow benign Must-pass prose shape")
 	}
 	raw, err := os.ReadFile("guard_test.go")
 	if err != nil {

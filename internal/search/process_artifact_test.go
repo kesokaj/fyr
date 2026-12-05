@@ -70,8 +70,7 @@ func TestRenderProcessArtifactModelCatalog(t *testing.T) {
 		"- **Conversation:** `conv-1`",
 		"- **Stage:** `VET`",
 		"## Model Routing",
-		"- **Policy:** ",
-		"Builder -> Gemini",
+		"- **Policy:** Catalog-ranked per-role routing (diversity_mode=cross_family; disabled_families=none)",
 	} {
 		if !strings.Contains(gotPolicy, want) {
 			t.Fatalf("policy telemetry missing %q:\n%s", want, gotPolicy)

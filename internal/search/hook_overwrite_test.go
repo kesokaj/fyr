@@ -222,12 +222,16 @@ func TestInferSwarmRoleAndEffortWeight(t *testing.T) {
 		{name: "second-worker", brief: "update docker runner section 3", want: "builder"},
 		{name: "documented-fix", brief: "handle docker socket", want: "builder"},
 		{name: "worker-1", brief: "security review and verifier checks", want: "builder"},
-		{name: "repo-explorer", brief: "scan internal packages", want: "mechanical"},
-		{name: "code-reviewer", brief: "review diff", want: "judge"},
-		{name: "sec-audit", brief: "check auth boundaries", want: "judge"},
-		{name: "verifier-1", brief: "run tests", want: "judge"},
-		{name: "doc-writer", brief: "update README docs", want: "mechanical"},
-		{name: "explorer-repo", brief: "scan internal packages", want: "mechanical"},
+		{name: "repo-explorer", brief: "scan internal packages", want: "explorer"},
+		{name: "code-reviewer", brief: "review diff", want: "reviewer"},
+		{name: "sec-audit", brief: "check auth boundaries", want: "security"},
+		{name: "verifier-1", brief: "run tests", want: "verifier"},
+		{name: "doc-writer", brief: "update README docs", want: "documentation"},
+		{name: "explorer-repo", brief: "scan internal packages", want: "explorer"},
+		{name: "judge-1", brief: "judge slice", want: "judge"},
+		{name: "planner-1", brief: "draft plan", want: "planner"},
+		{name: "dreamer-1", brief: "consolidate memory", want: "dreamer"},
+		{name: "mech-format", brief: "apply formatting", want: "mechanical"},
 	}
 	for _, tc := range roleCases {
 		got := inferSwarmRole(map[string]any{"name": tc.name, "brief": tc.brief})
