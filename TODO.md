@@ -12,14 +12,13 @@
 - [x] Fix `internal/auto/worker.go` (`finishPassBranch`: check `r.again(root)` before `evalGateBranch`) and `internal/symgraph/{rank,slice_render,symbols_ts,sym_graph_bounded}.go` (`maxB <= 0` guard, post-open `f.Stat()` + `io.LimitReader`, skip `tsFindAssignEq` on TS generic default type params `<T = string>`, deduplicate/split `sym_graph_bounded.go`) with red-first tests (`who: AI`)
 - [x] Sync `brain.db` spec parity (`SPEC-fyr-sim` § 1, `SPEC-fyr-eval`, `SPEC-fyr-pre-hook-coordinator`) and pass `fyr check` (`0 findings`) (`who: AI`)
 - [x] Complete hygiene & modularity polish (remove unused `checker.lineCount`, remove source-scanning `TestSymbolCitationFilesCleanOfSecretPatterns` per `reviewer-s4`, split oversized files `< 400` LOC without breaching package caps, move `TestPreflightAndRetroSkillRemediationPins`), clear all 5 `left: operator` rows from `## Backlog`, reinstall locally on Dave, commit & push `main` (`who: AI`)
-- [ ] Apply recommended v11 model routing policy on Dave (`fyr models policy set ...`) and clear its `[operator]` row from `## Backlog` (`who: user`)
+- [x] Apply recommended v11 model routing policy on Dave (`fyr models policy set ...`) and clear its `[operator]` row from `## Backlog` (`who: user`)
 - [ ] Cut and publish `/fyr-release v11.0.0` from an operator turn, clear the final `[operator]` row so `## Backlog` is empty, and close `PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` (`who: user`)
 
 ## Next
 
 ## Backlog
 
-- 2026-12-05 — [operator] Apply recommended v11 model routing policy (`fyr models policy set --disable-family anthropic --failover strict --diversity cross_subfamily --soft-shed 40 --hard-shed 20`; `hydrogen:medium` for `builder`/`planner`/`documentation`/`explorer`/`dreamer`/`mechanical`; `neon:medium` for `reviewer`/`security`/`judge`/`verifier` — exact commands and optional Anthropic toggle in `TEST-2026-12-05-1223-v11-phase6-hydrogen-vs-neon-benchmark` § 5; source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 - 2026-12-05 — [operator] Cut and publish explicit versioned release via `/fyr-release v11.0.0` from an operator turn after local reinstall and policy verification (source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 
 ## Auto / Proposals
