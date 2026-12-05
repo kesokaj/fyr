@@ -154,7 +154,7 @@ Seven native subagents handle isolated roles. Run `fyr list` for the 35-skill ca
 | Subagent | Model | Role |
 |---|---|---|
 | `builder` | inherit | Implements one write-leased slice in an isolated worktree |
-| `documentation` | `flash` | Updates living docs when changes exceed 30 lines |
+| `documentation` | `flash` | Updates living docs when changes exceed 100 lines |
 | `dreamer` | inherit | Consolidates skills and low-validity memory for `/fyr-retro` |
 | `explorer` | `flash` | Runs read-only codebase reconnaissance across 10+ files |
 | `reviewer` | inherit | Ranks code, doc, and prompt defects by severity |
@@ -172,7 +172,7 @@ flowchart LR
     subgraph checkoutLane["Your harness checkout"]
         edit["Edit context/, skills/, agents/, commands/, rules/"]
         ship["gofmt, vet, test -race\ncommit and push main"]
-        preflight["/fyr-preflight vX.Y.Z\ntag, binaries and zip, no key"]
+        release["/fyr-release vX.Y.Z\ntag, binaries and zip, no key"]
         retroHarness["/fyr-retro --harness\napplies the proposals queued on this machine"]
     end
     subgraph githubLane["GitHub"]
@@ -188,9 +188,9 @@ flowchart LR
     end
     edit --> ship
     ship -- "git push" --> harnessRepo
-    ship --> preflight
-    preflight -- "tag marks a version" --> harnessRepo
-    preflight -- "binaries, zip and SHA256SUMS" --> releases
+    ship --> release
+    release -- "tag marks a version" --> harnessRepo
+    release -- "binaries, zip and SHA256SUMS" --> releases
     harnessRepo -- "clone once, update pulls" --> checkoutPlace
     releases -- "update downloads and checks" --> binaryPlace
     harnessRepo -. "zip, downloaded by hand; update --from-zip repeats it" .-> zipPlace
@@ -238,7 +238,7 @@ flowchart LR
 | Teal | **update** | Moves a checkout, binary, or zip place forward |
 | Indigo | **install** | Writes managed harness files to `~/.gemini/config/` |
 | Amber | **local loop** | Proposals stay local until `/fyr-retro --harness` or an eval-gated `fyr auto` branch commit |
-| Plum | **release** | `/fyr-preflight` tags `main` and publishes binaries, zip, and `SHA256SUMS` |
+| Plum | **release** | `/fyr-release` tags `main` and publishes binaries, zip, and `SHA256SUMS` |
 | Olive | **learn** | Local `fyr dream`, `fyr eval`, and `fyr auto` under Landlock or Seatbelt; dashed lines show outbound provider or `skills.sh` calls |
 
 A dashed line marks a manual step or single-machine gap. See [`SDD.md`](SDD.md) and `SPEC-fyr-delivery` § The model for delivery guarantees.

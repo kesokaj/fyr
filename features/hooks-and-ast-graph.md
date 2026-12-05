@@ -1,6 +1,6 @@
 # CLI Hooks, Prompt Vetting & AST Graph
 
-`fyr` delivers a zero-daemon second brain inside Antigravity CLI sessions via `< 250 ms` fail-open hooks (`~/.gemini/config/hooks.json`). A derived SQLite FTS5 and pure-Go AST symbol graph in `.agents/scratch/search.db` backs every query without CGo. Each turn gets architectural slices, contract digests, deduplicated skills, subtask splits, Coordinator write guards, and `[FYR_WORKER_CAPSULE]` worker context.
+`fyr` delivers a zero-daemon second brain inside Antigravity CLI sessions via `< 250 ms` fail-open hooks (`~/.gemini/config/hooks.json`). A derived SQLite FTS5 and pure-Go AST symbol graph in `.agents/scratch/search.db` backs queries without CGo. Lean `PreInvocation` (`< 30 ms` target) supplies compaction rehydration, memory recall, context-knee cues, explicit slash routing, advisory coordinator hints, and `[FYR_WORKER_CAPSULE]` worker context.
 
 ## Hook lifecycle across a turn
 
@@ -29,7 +29,7 @@ sequenceDiagram
     Hook-->>Agy: allow, [VERIFY_STAMP], or [INTENT_DRIFT] continue
 ```
 
-At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, and dirty Go count. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v15`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
+At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, dirty Go count, and a 1-line partial-scaffold advisory when `.agents/` lacks root `AGENTS.md`. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v15`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
 
 ## Pure-Go AST and Markdown symbol graph
 
@@ -61,73 +61,72 @@ Query the graph and linked contracts from the terminal or inside subagent reconn
 
 ## Stateful prompt vetting, directives, and decomposition
 
-On `pre-invocation`, `VetPrompt` (`internal/vet/vet.go`) classifies every turn in `< 25 ms` and scores six completeness anchors. It detects `PRD.md` or `ADR-*` conflicts, splits multi-part prompts into disjoint subtasks, and wraps untrusted data in cryptographic fences (`=====<18-hex>=====`, `internal/vet/fence.go`). The hook emits one fenced `text` `PreInvocationBanner` card (`Metadata == nil`).
+On `pre-invocation`, `VetPrompt` (`internal/vet/vet.go`) classifies every turn in `< 25 ms` and routes explicit slash commands, compaction rehydration, progressive memory recall, and context-knee cues (`ADR-546`). `EXECUTE_IMPROVED_PROMPT`, `VET_FIRST` blocking gates, unrequested multi-KB skill-digest/pivot dumps, and natural-language `isReleasePrompt` triggers are retired. The hook emits one fenced `text` `PreInvocationBanner` card (`Metadata == nil`) with cryptographic fences (`=====<18-hex>=====`, `internal/vet/fence.go`).
 
 ```mermaid
 flowchart TD
     promptIn["User prompt"] --> trivialCheck{"PASS_THROUGH?\n(empty, !, /cmd, APPROVAL, TRIVIAL)"}
     trivialCheck -- "Yes" --> emptyOut["Emit {} (0 tokens)\nLog ! in vet_history"]
-    trivialCheck -- "No" --> scoreTurn["Score 6 anchors + ADR check\nMatchSkills + generation dedup"]
-    scoreTurn --> conflictGate{"PRD/ADR conflict or\nvague 0-hit prompt?"}
-    conflictGate -- "Yes" --> vetFirst["Directive: VET_FIRST"]
-    conflictGate -- "No" --> splitSub["DecomposeSubtasks\n(<= 6 disjoint slices)"]
-    splitSub --> multiCheck{"len(subtasks) >= 2?"}
-    multiCheck -- "Yes" --> coordDir["COORDINATE_SUBTASKS\nroute: /fyr-swarm"]
-    multiCheck -- "No" --> execDir["EXECUTE_IMPROVED_PROMPT /\nANSWER_ONLY / CORRECTION / ENRICH"]
+    trivialCheck -- "No" --> scoreTurn["Classify intent + memory recall\n+ knee/rehydration check"]
+    scoreTurn --> splitSub["DecomposeSubtasks\n(FEATURE/TASK only, <= 6 slices)"]
+    splitSub --> multiCheck{"len(subtasks) >= 3?"}
+    multiCheck -- "Yes" --> coordDir["Advisory COORDINATE_SUBTASKS\nroute: /fyr-swarm (no hard edit block)"]
+    multiCheck -- "No" --> execDir["ANSWER_ONLY / CORRECTION /\nENRICH_AND_PROCEED"]
 ```
 
-Six deterministic mechanics keep enriched turns concise and Coordinator-aligned:
+Five deterministic mechanics keep enriched turns fast (`< 30 ms` warm target) and low-noise:
 
-1. **Nine intents and conflict-only `VET_FIRST`:** Classifies `APPROVAL`, `CORRECTION`, `QUESTION`, `TRIVIAL`, `TASK`, `BUG`, `FEATURE`, `REVIEW`, and `RELEASE`. `decideVetGate` fires `VET_FIRST` only on `PRD.md`/`ADR-*` conflicts or ultra-vague zero-hit `<= 6`-word `FEATURE`/`BUG` prompts.
-2. **Directive precedence (`preInvocationDirective`):** Orders `PASS_THROUGH` > `VET_FIRST` > `COORDINATE_SUBTASKS` > `ANSWER_ONLY` / `CORRECTION` > `EXECUTE_IMPROVED_PROMPT` > `ENRICH_AND_PROCEED`. Two or more subtasks route to `/fyr-swarm`.
-3. **`ImprovedPrompt:` and memory:** Populates `ImprovedPrompt:` on mid-score turns (`45`–`79`), conflicts, follow-ups, or multi-subtask prompts. It skips questions and corrections, and injects up to `4` memories (`validity >= 0.40`) within `6` records.
-4. **BM25F skill prefetcher (`MatchSkills`):** Scores installed skills (`minSkillBM25Score = 3.2`) and returns at most `3`. It drops skills shown in the last `3` turns unless a new surface appears, and re-primes after compaction via `generation_id` sentinels (`start_line = -4`).
-5. **Subtask decomposition (`DecomposeSubtasks`):** Splits multi-clause or multi-package prompts into up to `6` disjoint `SubtaskSlice` items, coalescing overflow via Louvain communities. It skips read-only diagnostics, `PASS_THROUGH`, `!`-bypass, questions, corrections, and worker briefs.
-6. **Card rendering and state:** Resolves exact `agy` `model`, display name, and `thinking` effort (`internal/hooks/telemetry/telemetry_model.go`). `vet_history` and `session_meta` persist turn stats, `!`-bypasses, `[CONTEXT_KNEE_WARNING]` dedup, and `CHECKPOINT` offsets.
+1. **Nine intents and explicit `/fyr-release`:** Classifies `APPROVAL`, `CORRECTION`, `QUESTION`, `TRIVIAL`, `TASK`, `BUG`, `FEATURE`, `REVIEW`, and `RELEASE` (explicit `/fyr-release` only; casual `"ship"`/`"deploy"` prose stays `TASK`).
+2. **Directive precedence (`preInvocationDirective`):** Orders `PASS_THROUGH` > `COORDINATE_SUBTASKS` (advisory, `>= 3` feature/task slices) > `ANSWER_ONLY` / `CORRECTION` > `ENRICH_AND_PROCEED`. `VET_FIRST` and `EXECUTE_IMPROVED_PROMPT` are retired.
+3. **Lean memory recall and explicit slash routing:** Injects up to `4` relevant memories (`validity >= 0.40`) without dumping unrequested multi-KB skill digests or pivot AST slices on routine turns.
+4. **Subtask decomposition (`DecomposeSubtasks`):** Splits multi-clause or multi-package `FEATURE`/`TASK` prompts into up to `6` disjoint `SubtaskSlice` items (never on `BUG`/`REVIEW`), emitting an advisory hint at `>= 3` slices.
+5. **Card rendering and state:** Resolves exact `agy` `model`, display name, and `thinking` effort (`internal/hooks/telemetry/telemetry_model.go`). `vet_history` and `session_meta` persist turn stats, `!`-bypasses, `[CONTEXT_KNEE_WARNING]` dedup, and `CHECKPOINT` offsets.
 
 ## Read deduplication and file clamping
 
-On `pre-tool-use`, dual-gate clamping and a SHA-256 read ledger prevent full-file bloat and duplicate reads (`internal/hooks/hook_clamp.go`, `internal/readledger/`).
+On `pre-tool-use`, relaxed dual-gate clamping and a SHA-256 read ledger prevent large-file bloat without stalling small-file retries (`internal/hooks/hook_clamp.go`, `internal/readledger/`).
 
 ```mermaid
 stateDiagram-v2
     [*] --> CheckTool: PreToolUse read
     CheckTool --> UnrangedCheck: read_file call
-    UnrangedCheck --> ClampedDeny: >= 400 lines OR >= 16 KiB, unranged
+    UnrangedCheck --> ClampedDeny: >= 600 lines OR >= 32 KiB, unranged
     ClampedDeny --> [*]: Return [CLAMPED] skeleton + -5 sentinel
     UnrangedCheck --> LedgerCheck: Ranged read or retry
-    LedgerCheck --> UnchangedDeny: Same span and SHA-256
-    UnchangedDeny --> [*]: Return [UNCHANGED] notice
+    LedgerCheck --> UnchangedNote: Same SHA-256, <= 250 L & <= 12 KiB
+    UnchangedNote --> [*]: Allow + 1-line [UNCHANGED_NOTE]
+    LedgerCheck --> UnchangedDeny: Same SHA-256, larger file
+    UnchangedDeny --> [*]: Deny + [UNCHANGED] notice
     LedgerCheck --> ModifiedWarn: SHA-256 changed
     ModifiedWarn --> [*]: Allow + [MODIFIED] notice
     LedgerCheck --> AllowedRead: New span or file
     AllowedRead --> [*]: Record 800-line / 46,080 B window
 ```
 
-- **Dual-gate clamping:** First unranged reads of `>= 400` lines or `>= 16,384` bytes receive a `[CLAMPED]` denial with a `60`-line skeleton. A `-5` sentinel (`clampOnceSentinelLine`) permits ranged reads or an explicit retry.
+- **Relaxed dual-gate clamping:** First unranged reads of `>= 600` lines or `>= 32,768` bytes receive a `[CLAMPED]` denial with a `60`-line skeleton (zero arg rewrites). A `-5` sentinel (`clampOnceSentinelLine`) permits ranged reads or an explicit retry.
 - **Out-of-root bypass:** `PreToolUse` `read_file` passes through immediately for paths outside the workspace root or in unindexed directories.
-- **SHA-256 read ledger:** Tracks `800`-line / `46,080`-byte windows per generation (`StartLine > 0` counts as an explicit ranged read). `ParseBashFileReads` (`internal/readledger/`) enforces `[CLAMPED]` and `[UNCHANGED]` across 18 Bash read patterns and read-only pipes: lossy summarizing pipes (`wc`, `grep`, `rg`, `cut`, `awk`, `jq`, `sort`, `uniq`) never stamp `read_ledger`, and `wc` (`MeasureOnly`) also skips `[CLAMPED]` and `[UNCHANGED]`. Edits keep `-5` sentinels, invalidate overlapping spans, and require a prior read before modifying existing files.
+- **SHA-256 read ledger:** Tracks `800`-line / `46,080`-byte windows per generation (`StartLine > 0` counts as an explicit ranged read). Small files (`<= 250` lines and `<= 12,288` bytes) allow re-reads with a 1-line `[UNCHANGED_NOTE]` advisory; larger unchanged files keep hard `[UNCHANGED]` dedup. `ParseBashFileReads` (`internal/readledger/`) enforces `[CLAMPED]` and `[UNCHANGED]` across 18 Bash read patterns and read-only pipes: lossy summarizing pipes (`wc`, `grep`, `rg`, `cut`, `awk`, `jq`, `sort`, `uniq`) never stamp `read_ledger`, and `wc` (`MeasureOnly`) also skips `[CLAMPED]` and `[UNCHANGED]`. Edits keep `-5` sentinels, invalidate overlapping spans, and require a prior read before modifying existing files.
 
-## Coordinator write guard and worker JIT capsules
+## Advisory coordinator and worker JIT capsules
 
-Isolated subagents and swarm workers share zero parent conversation memory (`PRD.md` R0). `PreToolUse` blocks direct Coordinator source edits on multi-subtask turns and injects `[FYR_WORKER_CAPSULE]` context into worker briefs (`internal/hooks/guard/hook_coordinator.go`, `internal/hooks/hook_worker_capsule.go`).
+Isolated subagents and swarm workers share zero parent conversation memory (`PRD.md` R0). `PreToolUse` emits non-blocking coordinator notices on multi-slice turns (denying direct edits only on an explicit opt-in `coordinator-only` marker) and injects `[FYR_WORKER_CAPSULE]` context into worker briefs (`internal/hooks/guard/hook_coordinator.go`, `internal/hooks/hook_worker_capsule.go`).
 
 ```mermaid
 flowchart LR
     preTool["PreToolUse\n(full Options)"] --> writeCall["write_or_edit"]
     preTool --> dispatchCall["invoke_subagent / swarm add"]
     preTool --> wfCall["run_workflow"]
-    writeCall --> exemptCheck{"Exempt path, worktree,\n! bypass, or worker?"}
-    exemptCheck -- "Yes" --> allowWrite["allow\n(pre-write hash check)"]
-    exemptCheck -- "No and COORDINATE_SUBTASKS\nor coordinator-only" --> denyWrite["deny [COORDINATOR_GUARD]"]
-    dispatchCall --> modelGate["Deny weak overrides;\nupgrade guarded roles"]
+    writeCall --> exemptCheck{"Opt-in coordinator-only\nmarker present?"}
+    exemptCheck -- "No" --> allowWrite["allow\n(pre-write hash check)"]
+    exemptCheck -- "Yes (unexempt path)" --> denyWrite["deny [COORDINATOR_GUARD]"]
+    dispatchCall --> modelGate["Apply models-policy.json;\nupgrade guarded roles"]
     modelGate --> jitGate{"Target anchor AND context\n(or coordinator-only)?"}
     jitGate -- "Yes" --> capOverwrite["Overwrite Model +\n[FYR_WORKER_CAPSULE] <= 1,200 B"]
     wfCall --> wfCheck["Enforce model=pro on guarded\nagent() calls; skip trivia"]
 ```
 
-- **`[COORDINATOR_GUARD]`:** Denies direct source edits when a turn records `COORDINATE_SUBTASKS`, `SubtaskCount >= 2`, or a regular `coordinator-only` marker (`PRD.md` R6). Exemptions allow `.agents/scratch/**` (no symlinks), `TODO.md`, linked git worktrees, `!`-bypasses, and worker briefs.
-- **Deny-first model routing:** Denies weak model overrides on guarded roles (`reviewer`, `verifier`, `security`, `dreamer`) and `swarm` `judge` prefixes. Session resolution applies `30%` 5h and `20%` week headroom fallbacks (`internal/hooks/hook_subagent_models.go`).
+- **Advisory coordinator (`[COORDINATOR_GUARD]`):** Automatic `COORDINATE_SUBTASKS` turns (`>= 3` feature/task slices) stay advisory with zero hard edit denials (`ADR-546`). Hard denials fire only when an explicit regular `coordinator-only` marker exists (exempting `.agents/scratch/**`, `TODO.md`, linked git worktrees, `!`-bypasses, and worker briefs).
+- **Policy-backed model routing:** Enforces `~/.config/fyr/models-policy.json` (`disabled_families`, `diversity_mode`, `quota_shedding`, `role_preferences`) across all 10 roles, blocks weak overrides on guarded roles (`reviewer`, `verifier`, `security`, `dreamer`), and routes cross-family or cross-subfamily fallbacks (`internal/hooks/hook_subagent_models.go`).
 - **`[FYR_WORKER_CAPSULE]` (`<= 1,200 B`):** Triggers once when a target path exists and context is non-empty (or `coordinator-only` is active). It keeps `Files:` verbatim and packs fenced blocks in priority order: files, `<= 3` records (`140 B`), top skill (`<= 400 B`), `Hop-0` slice, and `<= 600 B` `spec_contracts`.
 - **`run_workflow` allowlist (`internal/hooks/guard/hook_workflow.go`):** Limits scripts to workspace files or `~/.gemini/config/workflows/*.py` (`<= 1 MiB`), rejecting `..` and symlinks. It enforces `model="pro"` on guarded Python `agent(...)` calls while skipping string literals and comments.
 

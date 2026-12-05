@@ -79,7 +79,7 @@ sequenceDiagram
     end
 ```
 
-`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Sync skips active `.agents/scratch/preflight.lock` (`2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
+`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
 
 <details>
 <summary>Active & retired gates and the 6 dreaming task classes</summary>

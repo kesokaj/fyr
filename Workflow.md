@@ -20,7 +20,7 @@ flowchart LR
 |---|---|---|
 | **Stay under `TokenKnee`** | `<= 60%` model context ([`rules/session-sizing.md`](rules/session-sizing.md)) | Size sessions to one phase or `<= 3` small tasks; run `fyr checkpoint save` before `/compact` |
 | **Decide once, build clean** | Zero mid-build questions (`[KICKOFF_GUARD]`) | Settle scope, `PRD.md`, and `ADR-*` choices before edits |
-| **Search before reading** | `fyr ast --slice` / `--symbol` / `--contracts` / `--affected` / `--skeleton` | Cut token waste; hooks enforce `[GREP_GUARD]` and clamp reads over `400` lines |
+| **Search before reading** | `fyr ast --slice` / `--symbol` / `--contracts` / `--affected` / `--skeleton` | Cut token waste; hooks enforce `[GREP_GUARD]` and clamp reads over `600` lines |
 | **Fail-open hooks, hard gates** | `< 250 ms` hooks + `verify` / `gate` / `land` / `close` | Guide turns without stalls while blocking bad commits |
 | **Keep state outside chat** | `~/.config/fyr/brain.db` and `metrics.db` | Preserve `plan`, `adr`, `bug`, `testing`, `review`, `change`, `handoff` |
 
@@ -32,8 +32,8 @@ Check every operator turn for `PRD.md` or `ADR-*` conflicts first, then select t
 flowchart TD
     turnIn["Operator Turn"] --> conflictCheck{"Conflicts with PRD.md\nor active ADR?"}
     conflictCheck -- "Yes" --> conflictStop["Flag conflict and ask\n(no edits or subagents)"]
-    conflictCheck -- "No" --> releaseCheck{"Ship, release, tag,\nor deploy request?"}
-    releaseCheck -- "Yes" --> preflightPath["/fyr-preflight\n(release gate)"]
+    conflictCheck -- "No" --> releaseCheck{"Explicit /fyr-release\nvX.Y.Z turn?"}
+    releaseCheck -- "Yes" --> releasePath["/fyr-release vX.Y.Z\n(release gate)"]
     releaseCheck -- "No" --> bugCheck{"Broken behavior,\ncrash, or regression?"}
     bugCheck -- "Yes" --> bugPath["/fyr-bug\n(goldfish + red-first fix)"]
     bugCheck -- "No" --> designCheck{"Design choice or\nmulti-sitting scope?"}
@@ -45,11 +45,11 @@ flowchart TD
 | Track | Trigger | Design | Checks & Review | Close |
 |---|---|---|---|---|
 | **Trivial** | `<= 10` lines of docs, typo, or config | None | Self-check + DoD 2–3 | `fyr record add handoff` |
-| **Task** | Clear single-sitting change | 3-line plan | `fyr verify` + `reviewer` (`50+` L / `5+` F) + `security` | `fyr close` |
+| **Task** | Clear single-sitting change | 3-line plan | `fyr verify` + `reviewer` (`200+` L / `8+` F) + `security` | `fyr close` |
 | **Bug** (`/fyr-bug`) | Broken behavior or regression | Problem note + `explorer` | Red-first test + `fyr verify` + `reviewer` + `BUG-*` | `fyr close` or `/fyr-handoff` |
-| **Feature** (`/fyr-feature`) | New surface, schema, or `2+` phases | `PLAN-*` + cold-reader + interview | Red-first + Checkpoint + `verifier` + `/fyr-review` | `/fyr-handoff` per phase |
-| **Swarm** (`/fyr-swarm`) | `2+` disjoint AI slices (`workers: yes`) | `PLAN-*` with `files:`/`judge:` | Worker verify + `fyr gate` + judge + `fyr land` | Worker + coordinator handoff |
-| **Release** (`/fyr-preflight`) | Direct ship, tag, or deploy turn | Finish dirty-tree DoD first | `workflows/preflight_gate.py` + `fyr eval` + `SHIP` | Annotated tag, push, deploy |
+| **Feature** (`/fyr-feature`) | New surface, schema, or `2+` phases | `PLAN-*` + conditional cold-reader + interview | Red-first + Checkpoint + conditional `verifier` + `/fyr-review` | `/fyr-handoff` per phase |
+| **Swarm** (`/fyr-swarm`) | `3+` disjoint AI slices (`workers: yes`) | `PLAN-*` with `files:`/`judge:` | Worker verify + `fyr gate` + `fyr land` | Worker + coordinator handoff |
+| **Release** (`/fyr-release`) | Explicit `/fyr-release vX.Y.Z` operator turn | Finish dirty-tree DoD first | `workflows/release_gate.py` + `fyr eval` + `SHIP` | Annotated tag, push, deploy |
 
 ## 3. Plan to Finish
 
@@ -83,8 +83,8 @@ Follow these seven steps in order:
 1. **Run `fyr resume`:** Load `AGENTS.md`, open records, the newest handoff, `TODO.md`, open plans, and memory.
 2. **Search before opening files:** Query `fyr ast --slice`, `--symbol`, `--contracts`, `--affected`, and `--skeleton`. If scope spans `10+` unread files, dispatch `explorer` and save its brief as a closed recon plan.
 3. **Draft `PLAN-*`:** Write the plan in `.agents/scratch/` per [`skills/fyr-feature/SKILL.md`](skills/fyr-feature/SKILL.md) and store it with `fyr record add plan`. Pick worker and judge models with `fyr models --pick`. If a surface exceeds one screen, author a `SPEC-*` record via `/fyr-spec` first.
-4. **Run a cold-reader check:** Dispatch `reviewer` once with plan text only (`<= 15` tool calls, `<= 10` findings). Apply accepted fixes with `fyr record edit`.
-5. **Hold one pre-build interview:** Settle `Open:` rows, approve `PRD.md` or `ADR-*` updates, confirm test tiers, and record `workers: yes | no`. Plans with `2+` AI-only phases default to `workers: yes`.
+4. **Run a cold-reader check when owed:** Dispatch `reviewer` once with plan text only (`<= 15` tool calls, `<= 10` findings) for multi-wave, `PRD.md`, or architectural plans. Apply accepted fixes with `fyr record edit`.
+5. **Hold one pre-build interview:** Settle `Open:` rows, approve `PRD.md` or `ADR-*` updates, confirm test tiers, and record `workers: yes | no`. Plans with `>= 3` disjoint AI slices default to `workers: yes`.
    - If `workers: no`, store Phase 1's `/fyr-handoff` with a verbatim `## Kickoff` block and stop.
    - If `workers: yes`, stay in the session and launch Wave 1 as the `/fyr-swarm` coordinator.
 6. **Build autonomously within boundaries:**
@@ -107,7 +107,7 @@ Use single-track execution for tightly coupled edits (`1`–`6` files), one phas
 
 ### 4.2 Parallel swarm (`workers: yes`)
 
-Use `/fyr-swarm` ([`skills/fyr-swarm/SKILL.md`](skills/fyr-swarm/SKILL.md), [`rules/agy-dispatch.md`](rules/agy-dispatch.md)) for `2+` AI-only slices with disjoint `Files:` leases.
+Use `/fyr-swarm` ([`skills/fyr-swarm/SKILL.md`](skills/fyr-swarm/SKILL.md), [`rules/agy-dispatch.md`](rules/agy-dispatch.md)) for `3+` AI-only slices with disjoint `Files:` leases.
 
 ```mermaid
 flowchart LR
@@ -120,7 +120,7 @@ flowchart LR
 ```
 
 1. **Pick models once:** Run `fyr models --pick builder` and `fyr models --pick judge`. `PreToolUse` blocks weak overrides on guarded roles.
-2. **Assign disjoint write leases:** Declare exact `Files:` globs per slice. Dispatch `builder` ([`agents/builder/agent.md`](agents/builder/agent.md)) for `<= 2` slices, or run [`workflows/phase_loop.py`](workflows/phase_loop.py) / native `swarm` for `>= 3` slices.
+2. **Assign disjoint write leases:** Declare exact `Files:` globs per slice. Dispatch `builder` ([`agents/builder/agent.md`](agents/builder/agent.md)) for `<= 2` slices, or run [`workflows/phase_loop.py`](workflows/phase_loop.py) (`model="pro"`/`"flash"`, default `judge: none`, fast non-`-race` inner loop) / native `swarm` for `>= 3` slices.
 3. **Gate worker branches:** Workers commit on `work/<slice>`, detach `HEAD`, and never push or touch `main`. Run `fyr gate` to reject out-of-lease files, forbidden modes, numstat spikes, secrets, and trailers.
 4. **Judge across families:** Give a cross-family judge only the diff and test output. Route defect packets back to the same worker for at most `2` rounds.
 5. **Land sequentially and audit:** Run `fyr land` one branch at a time. Each land squash-verifies in a detached worktree, fast-forwards `main`, deletes the branch, and refreshes `verify.stamp`. Finish with `fyr metrics ingest` and `fyr metrics trajectory`.
@@ -128,7 +128,7 @@ flowchart LR
 ### 4.3 Bugs and releases
 
 - **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr ast --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
-- **Release to finish (`/fyr-preflight`):** Follow [`skills/fyr-preflight/SKILL.md`](skills/fyr-preflight/SKILL.md) on a direct operator turn only. Complete dirty-tree DoD first, then run [`workflows/preflight_gate.py`](workflows/preflight_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run `DEPLOY-*` steps.
+- **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run `DEPLOY-*` steps.
 
 ## 5. Definition of Done (DoD)
 
@@ -152,9 +152,9 @@ flowchart LR
 
 ### Step 2: Review, Docs, and Trail
 
-1. **Dispatch `reviewer`:** Pass the diff only when changes reach `50+` lines, touch `5+` files, or fix a bug. Add `--docs` for interface, CLI, or deploy changes, or run [`workflows/review_parallel.py`](workflows/review_parallel.py) for multi-lens sweeps.
+1. **Dispatch `reviewer`:** Pass the diff only when changes reach `200+` lines, touch `8+` files, or fix a bug (bundled review). Add `--docs` for interface, CLI, or deploy changes, or run [`workflows/review_parallel.py`](workflows/review_parallel.py) for multi-lens sweeps.
 2. **Dispatch `security`:** Run `security` on any diff touching auth, crypto, credentials, IAM, parsing, allowlists, or dependencies. Fix confirmed issues (max `2` rounds) and log outcomes on the `review` record.
-3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 30`-line edits directly; dispatch `documentation` for larger edits.
+3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 100`-line edits directly; dispatch `documentation` for larger edits.
 4. **Sync trail and `TODO.md`:** Optionally record `change`, store any `adr` or `bug`, tick `PLAN-*`, sync `TODO.md` (`fyr record sync-todo`), and run `fyr git-check`.
 
 ### Step 3: Close
@@ -171,9 +171,9 @@ flowchart LR
 |---|---|---|---|---|
 | **1a** | `fyr verify` | Standard task, phase, or feature | Main agent | `.agents/scratch/verify.stamp` |
 | **1b** | `verifier` | Browser e2e, container, or HTTP smoke owed | `verifier` | `TESTING-*` record |
-| **2a** | `reviewer` | `50+` lines, `5+` files, or `/fyr-bug` fix | `reviewer` | `REVIEW-*` record |
+| **2a** | `reviewer` | `200+` lines, `8+` files, or `/fyr-bug` fix | `reviewer` | `REVIEW-*` record |
 | **2b** | `security` | Auth, crypto, credentials, IAM, parsing, allowlists, deps | `security` | `REVIEW-*` record |
-| **2c** | Living docs + `fyr check` | Behavior, interface, plan, or deploy changed | Main (`<= 30` L) / `documentation` | Updated docs (`0` findings) |
+| **2c** | Living docs + `fyr check` | Behavior, interface, plan, or deploy changed | Main (`<= 100` L) / `documentation` | Updated docs (`0` findings) |
 | **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `PLAN-*`, `TODO.md`, `LOG.md` |
 | **3a** | Stage, check trailers, push | Clean tracked diff ready to land | Main agent | Zero-trailer remote commit |
 | **3b** | `fyr close` / `/fyr-handoff` | Single task (`close`) or checkpoint (`handoff`) | Main agent | Immutable `HANDOFF-*` record |
