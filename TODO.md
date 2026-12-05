@@ -8,15 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 4: Three Disjoint Slices: 4A (Dispatch/Gate/Verify), 4B (Lean Hooks/Vet), 4C (Test Speed & `[secrets]`)**
-- [ ] **Slice 4A:** 10-role `InferSwarmRole`, `subagentCrossFamilyNotice`, `telemetry_process.go`, `WorkerModel` -> `CallerModel` in `gate/judge.go` / `gate/intent_check.go` / `isolate/worker/judge.go`, `0400` `models-policy.json` staging in `isolate` (excluding `fyr eval`), wire `PickFromCatalogForHome` into `auto`/`dream`/`hooks`, route `fyr dream`/`auto` to `"dreamer"`/`"mechanical"` (keeping G9 `50%/30%` floors), multi-stack `internal/gate/verify.go` (`go.work`, `--test <cmd>`, stack-agnostic `verify.stamp`)
-- [ ] **Slice 4B:** Strip `EXECUTE_IMPROVED_PROMPT`, `VET_FIRST` blocking gate, unrequested skill-digest/pivot dumps, and `isReleasePrompt` in `internal/vet/` & `internal/hooks/`; replace hard `[COORDINATOR_GUARD]` edit blocks (`guard/hook_coordinator.go` in-place `35/35`) with advisory-only at `>= 3` feature/task slices (never `BUG`/`REVIEW`); raise `hook_clamp.go` (`600` lines / `32 KiB`); downgrade `[UNCHANGED]` `<= 250` lines / `<= 12 KiB` to advisory (`readledger/ledger.go`, `hook_pretool.go`); add non-blocking partial-scaffold notice (`internal/brain/resume.go` in-place `35/35` + `SessionStart`)
-- [ ] **Slice 4C:** Parallelize `59/63` safe root `*_test.go` tests + profiled slowest serial tests in `cmd/fyr`, `internal/dream`, `internal/auto` (in-place; record before/after `-race` wall times); surgical `[secrets]` fix in `internal/redact/redact.go` + `path:line (<needle-class>)` in `internal/gate/gate_checks.go`; run dedicated `security` review on `redact`/`gate`
-- [ ] Checkpoint — `go test -count=1 . && go test -race ./internal/redact/... ./internal/gate/... ./internal/vet/... ./internal/hooks/... ./internal/readledger/... ./internal/isolate/...`
+`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 5: `/fyr-release` Rename, Workflows, Two-Speed Trims & Docs Sync**
+- [ ] **Slice 5A:** Update `workflows/fyr_workflow_lib.py` (cross-subfamily headless pinning), `audit_parallel.py` (Hunter/Disprover subfamily separation), `phase_loop.py` (tier enum per D-Open-7, default `judge: none` on deterministic slices, non-`-race` inner-loop `verify_cmd`, refuse single-slice mechanical wraps); rename `preflight_gate.py` -> `release_gate.py` & `preflight.lock` -> `release.lock` (dual-read in `todo_log_sync.go`); remove 0-tag root-commit fallback
+- [ ] **Slice 5B:** `git mv skills/fyr-preflight skills/fyr-release` (preserve `preflight_scan.py` & `DockerPreflight`); trim inner-loop DoD/skills/rules (`200+` LOC / `8+` files bundled review, `> 100` LOC docs, plan cold-read only for multi-wave/PRD/arch, drop mandatory handoff cold-read, `verifier` only on UI/container/runtime, `workers: yes` at `>= 3` slices, non-`-race` inner loops in `agents/builder/agent.md`; keep `context/*.md` + `rules/*.md` `<= 13,000` B); rename `preflight` eval row -> `release` and update/retire `vet-first-gate` eval row; add `fyr install`/`update` orphan-cleanup regression test
+- [ ] **Slice 5C:** Sync `PRD.md` `enforced by:`, `SDD.md`, `TDD.md`, `README.md`, `Workflow.md`, `AGENTS.md`, `SPEC-*`, `docs/cli-reference.md`, `TODO.md`; verify full `fyr verify` -> `0 findings`
 
 ## Next
 
-- Phase 5 — `/fyr-release` Rename, Workflows, Two-Speed Skills/Rules Trim, Docs & `PRD.md` `enforced by:` Sync
 - Phase 6 — Isolated Empirical Hydrogen vs Neon Benchmark & Closing Operator Handoff
 
 ## Backlog
