@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-05
+
+- 12:36 · [session] Handoff — 2026-12-05 — v11.0.0 Phase 6 Benchmark Complete & Ready for Operator Release (HANDOFF-2026-12-05-1235-v11-phase6-benchmark-complete)
+
 ## 2026-12-04
 
 - 21:46 · [release] Released v10.0.0 — Retire v9.x shims (ADR-537 D1/D4/D5), Pure-Go AST retrieval & [GREP_GUARD] (ADR-544), token-waste & auto-pause (ADR-543), ±2-line citations (ADR-542), and sub-15 ms mid-turn hooks (CHANGE-2026-12-04-2146-release-v10-0-0)
