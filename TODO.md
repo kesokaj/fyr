@@ -8,13 +8,14 @@
 
 ## Now
 
-`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 4: Provenance Verification & Comparative Evidence Report**
-- [ ] Generate final source-cited comparative report (`report.md`, `summary.json`, `metrics-export.jsonl`, `trajectories/*.json`, `manifest.json`) comparing `bare` vs `v10.0.0` vs `v11` (+ `v11+policy`) across pass rate (`pass@1`, `pass^3`, Wilson 95%), latency, tokens (`in`/`out`/`cache`, peak ctx), tool calls, redundant reads, hook overhead (`turn_vets`), and feature-trigger rates with automated zero-discrepancy cross-check against `metrics.db` & `manifest.json`
-- [ ] Store report as `TEST-*` record in `brain.db`, advance `TODO.md` to Phase 5, commit & push clean `main`, and run `/fyr-handoff`
+`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 5: Full `TODO.md` `## Backlog` Clearance (Excluding `## Auto / Proposals`)**
+- [ ] Fix `internal/auto/worker.go` (`finishPassBranch`: check `r.again(root)` before `evalGateBranch`) and `internal/symgraph/{rank,slice_render,symbols_ts,sym_graph_bounded}.go` (`maxB <= 0` guard, post-open `f.Stat()` + `io.LimitReader`, skip `tsFindAssignEq` on TS generic default type params `<T = string>`, deduplicate/split `sym_graph_bounded.go`) with red-first tests (`who: AI`)
+- [ ] Sync `brain.db` spec parity (`SPEC-fyr-sim` § 1, `SPEC-fyr-eval`, `SPEC-fyr-pre-hook-coordinator`) and pass `fyr check` (`0 findings`) (`who: AI`)
+- [ ] Complete hygiene & modularity polish (remove unused `checker.lineCount`, strengthen `TestSymbolCitationFilesCleanOfSecretPatterns`, split oversized files `< 400` LOC without breaching package caps, move `TestPreflightAndRetroSkillRemediationPins`), clear all 5 `left: operator` rows from `## Backlog`, reinstall locally on Dave, commit & push `main` (`who: AI`)
+- [ ] Apply recommended v11 model routing policy on Dave (`fyr models policy set ...`) and clear its `[operator]` row from `## Backlog` (`who: user`)
+- [ ] Cut and publish `/fyr-release v11.0.0` from an operator turn, clear the final `[operator]` row so `## Backlog` is empty, and close `PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` (`who: user`)
 
 ## Next
-
-- Phase 5 — Full `TODO.md` `## Backlog` Clearance (Excluding `## Auto / Proposals`) (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 
 ## Backlog
 
