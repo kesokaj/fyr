@@ -8,11 +8,19 @@
 
 ## Now
 
+`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 1: Eval Provenance Plumbing (`--bare`, `--arm`, `--stage-models-policy` & Forensic Collector)**
+- [ ] Add `--bare`, `--arm <name>`, and `--stage-models-policy` (sourcing policy from `--home`, never real `$HOME`) to `cmd/fyr/eval*.go`, `internal/eval/{run,row}.go`, and `internal/isolate/{box,prepare,env}.go` with red-first unit/isolation tests (0 new non-test Go files in `cmd/fyr`)
+- [ ] Sync `docs/cli-reference.md` and `SPEC-fyr-eval`, run `fyr verify` (`0 findings`), reinstall locally on Dave, and commit & push `main`
+- [ ] Build forensic provenance extractor & verifier (`.agents/scratch/bench-3arm/collect_provenance.py`) capturing `metrics.db` export JSONL, `fyr metrics trajectory --json`, `conversations/*.db`, `search.db`, diffs, logs, and SHA-256 `manifest.json`
+
 ## Next
+
+- Phase 2 — Mock Project Generators (`ledger-svc`, `pulse-web`, `ops-platform`), `v10.0.0` Worktree & Holdout Suite (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
+- Phase 3 — Pilot (`n = 1`, 20 trials) & Full 3-Arm + Policy Benchmark (`n = 3`, 60 trials) (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
+- Phase 4 — Provenance Verification & Comparative Evidence Report (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 
 ## Backlog
 
-- 2026-12-05 — [operator] Reinstall v11 harness and binary into local real home from clean `main`: `go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status` (confirm `drift none` and warning-free `binary` line; source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 - 2026-12-05 — [operator] Apply recommended v11 model routing policy (`fyr models policy set --disable-family anthropic --failover strict --diversity cross_subfamily --soft-shed 40 --hard-shed 20`; `hydrogen:medium` for `builder`/`planner`/`documentation`/`explorer`/`dreamer`/`mechanical`; `neon:medium` for `reviewer`/`security`/`judge`/`verifier` — exact commands and optional Anthropic toggle in `TEST-2026-12-05-1223-v11-phase6-hydrogen-vs-neon-benchmark` § 5; source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 - 2026-12-05 — [operator] Cut and publish explicit versioned release via `/fyr-release v11.0.0` from an operator turn after local reinstall and policy verification (source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 - 2026-12-04 — `internal/auto/worker.go:348-354 (finishPassBranch)`: check `r.again(root)` before `evalGateBranch` so mid-worker `fyr auto pause` skips row 0 eval spend (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
