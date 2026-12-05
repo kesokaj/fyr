@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func shSingleQuote(s string) string {
@@ -777,4 +778,48 @@ func TestV910GateRelayIsolateAndWorkflows(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGateJudgeWorkerModelCallerCrossSubfamily(t *testing.T) {
+	realHome := t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
+	t.Setenv("HOME", realHome)
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	wt := addWorktreeBranch(t, repo, "feat-subfamily-judge")
+	writeFile(t, filepath.Join(wt, "pkg", "mul.go"), "package pkg\n\nfunc Mul(a, b int) int { return a * b }\n")
+	runGit(t, wt, "add", "pkg/mul.go")
+	runGit(t, wt, "commit", "-m", "add Mul")
+
+	home := t.TempDir()
+	pol := models.DefaultPolicy()
+	pol.DiversityMode = "cross_subfamily"
+	pol.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	modelsText := "gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+		"gemini-4-argon-high\tGemini 4 Argon (High)\n" +
+		"claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	usageText := "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n"
+	binDir := filepath.Join(t.TempDir(), "bin")
+	writeFakeGateAgy(t, binDir, modelsText, usageText, `{"verdict":"PASS","reason":"ok"}`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	rep1, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul returns a*b", WorkerModel: "gemini-4-carbon-high",
+	})
+	if err != nil || rep1.JudgeModel != "gemini-4-argon-high" {
+		t.Fatalf("carbon worker -> judge = (%q, %v), want gemini-4-argon-high", rep1.JudgeModel, err)
+	}
+
+	t.Setenv("FYR_WORKER_MODEL", "gemini-4-argon-high")
+	rep2, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul returns a*b",
+	})
+	if err != nil || rep2.JudgeModel != "gemini-4-carbon-high" {
+		t.Fatalf("FYR_WORKER_MODEL=argon -> judge = (%q, %v), want gemini-4-carbon-high", rep2.JudgeModel, err)
+	}
 }

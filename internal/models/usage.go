@@ -143,6 +143,8 @@ type ResolveRoleOptions struct {
 	Role          string
 	Tier          string
 	ExplicitModel string
+	CallerFamily  string
+	CallerModel   string
 	PersistPools  bool
 	UsageProbe    func(context.Context, string) (string, error)
 	ListModels    func(context.Context, string) ([]string, error)
@@ -210,7 +212,8 @@ func ResolveRoleModelWithOptions(ctx context.Context, opts ResolveRoleOptions) (
 	}
 	entries, pools := buildListedCatalogEntriesAndPools(opts.Home, ids)
 	pick, livePools, err := PickRoleFromCatalogForHome(ctx, Catalog{Entries: entries, Pools: pools}, PickRoleOptions{
-		Home: opts.Home, AgyPath: opts.AgyPath, UsageProbe: opts.UsageProbe, Now: opts.Now,
+		Home: opts.Home, AgyPath: opts.AgyPath, CallerFamily: opts.CallerFamily, CallerModel: opts.CallerModel,
+		UsageProbe: opts.UsageProbe, Now: opts.Now,
 	}, opts.Role, opts.Tier)
 	if err != nil {
 		return "", "", err

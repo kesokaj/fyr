@@ -483,3 +483,39 @@ func TestLandJudgeRunsAfterScratchVerifyStamp(t *testing.T) {
 		})
 	}
 }
+
+func TestLandCloseCheckpointNonGoStackAgnosticStamp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestNonGoRepo(t)
+	home := t.TempDir()
+
+	// Land a branch on a non-Go repo and verify main verify.stamp refreshes cleanly.
+	wt := filepath.Join(t.TempDir(), "wt-ts")
+	runGit(t, repo, "worktree", "add", "-b", "feat-ts", wt, "main")
+	writeFile(t, filepath.Join(wt, "util.ts"), "export const double = (n: number) => n * 2;\n")
+	runGit(t, wt, "add", "util.ts")
+	runGit(t, wt, "commit", "-m", "add util.ts")
+	runGit(t, repo, "worktree", "remove", wt)
+
+	lRep, err := Land(ctx, LandOptions{Dir: repo, Branch: "feat-ts", Home: home, Lease: []string{"*.ts"}})
+	if err != nil || !lRep.OK || !lRep.BranchDel || lRep.StampPath == "" {
+		t.Fatalf("non-Go Land failed: err=%v rep=%+v", err, lRep)
+	}
+	if status, err := checkpointHarvestVerify(ctx, repo); err != nil || !strings.HasPrefix(status, "PASS (fresh,") {
+		t.Fatalf("checkpointHarvestVerify after non-Go Land = (%q, %v), want PASS (fresh,...)", status, err)
+	}
+
+	// Close passes on fresh non-Go stamp, then refuses once util.ts is modified.
+	cRep, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "ts-landed", Body: "Done.\n", Now: fixedNow})
+	if err != nil || !cRep.OK {
+		t.Fatalf("Close after non-Go Land failed: err=%v rep=%+v", err, cRep)
+	}
+	writeFile(t, filepath.Join(repo, "util.ts"), "export const double = (n: number) => n * 3;\n")
+	if _, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "ts-stale", Body: "Stale.\n", Now: fixedNow}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("Close after non-Go edit = %v, want ErrRefused", err)
+	}
+	if status, err := checkpointHarvestVerify(ctx, repo); err != nil || !strings.HasPrefix(status, "stale") {
+		t.Fatalf("checkpointHarvestVerify after non-Go edit = (%q, %v), want stale", status, err)
+	}
+}

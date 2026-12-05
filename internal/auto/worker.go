@@ -196,12 +196,8 @@ func (r *run) workOptions(root string, t Task) isolate.WorkerOptions {
 	}
 }
 
-func (r *run) pickWorkerModel(t Task) string {
-	role, tier := "builder", "pro"
-	if t.DraftsOnly {
-		role, tier = "mechanical", "flash"
-	}
-	return r.o.resolvedPorts().pickModel(r.o.Home, role, tier)
+func (r *run) pickWorkerModel(_ Task) string {
+	return r.o.resolvedPorts().pickModel(r.o.Home, "mechanical", "flash")
 }
 
 func (r *run) finishWorker(ctx context.Context, root string, p *Project, t Task, k Kickoff, runner, runnerWhy, workerModel string, cfgBefore []byte, cfgErr error, stateHash string, snapBefore checkoutSnapshot, snapErr error, res isolate.WorkerResult, runErr error, learningCutoff time.Time) (string, []Finding) {

@@ -113,7 +113,16 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 	if (strings.TrimSpace(opts.JudgeModel) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
-	model, reason, err := models.ResolveRoleModelForHome(ctx, home, agyPath, "judge", "pro", opts.JudgeModel)
+	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	model, reason, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
+		Home:          home,
+		AgyPath:       agyPath,
+		Role:          "judge",
+		Tier:          "pro",
+		ExplicitModel: opts.JudgeModel,
+		CallerModel:   callerModel,
+		PersistPools:  true,
+	})
 	if err != nil {
 		return "", "", "", refusef("judge model unavailable: %v", err)
 	}

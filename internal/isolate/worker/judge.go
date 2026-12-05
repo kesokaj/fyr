@@ -130,9 +130,7 @@ func prepareJudgeScratch(deps JudgeDeps, absHome, absReal, goos string, unconfin
 		}
 	}
 	if tok, err = linkJudgeToken(deps, scratchHome, absHome, absReal, goos, unconfined); err == nil {
-		if stageSrc := coalesceStr(absReal, absHome); stageSrc != "" && deps.StageModelsCatalog != nil {
-			err = deps.StageModelsCatalog(stageSrc, scratchHome)
-		}
+		err = stageJudgeModelsFiles(deps, absHome, absReal, scratchHome)
 	}
 	if err == nil {
 		sp := filepath.Join(scratchHome, ".gemini", "antigravity-cli", "settings.json")
@@ -143,6 +141,30 @@ func prepareJudgeScratch(deps JudgeDeps, absHome, absReal, goos string, unconfin
 		return "", "", "", nil, err
 	}
 	return scratchHome, tmpDir, tok, cleanup, nil
+}
+
+func stageJudgeModelsFiles(deps JudgeDeps, absHome, absReal, scratchHome string) error {
+	stageSrc := coalesceStr(absReal, absHome)
+	if stageSrc != "" && deps.StageModelsCatalog != nil {
+		if err := deps.StageModelsCatalog(stageSrc, scratchHome); err != nil {
+			return err
+		}
+	}
+	if deps.StageModelsPolicy == nil {
+		return nil
+	}
+	if absHome != "" {
+		if err := deps.StageModelsPolicy(absHome, scratchHome); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(filepath.Join(scratchHome, harness.StateDir, "models-policy.json")); err == nil {
+			return nil
+		}
+	}
+	if absReal != "" && absReal != absHome {
+		return deps.StageModelsPolicy(absReal, scratchHome)
+	}
+	return nil
 }
 
 func linkJudgeToken(deps JudgeDeps, scratchHome, absHome, absReal, goos string, unconfined bool) (string, error) {
@@ -262,9 +284,10 @@ func runWorkerJudge(ctx context.Context, w *worker) {
 	if agyPath == "" {
 		agyPath, _ = exec.LookPath("agy")
 	}
+	callerModel := coalesceStr(w.p.k.Model, w.o.Model, os.Getenv("FYR_WORKER_MODEL"))
 	model, _, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
 		Home: w.o.Home, AgyPath: agyPath, Role: "judge", Tier: "pro",
-		ExplicitModel: w.p.k.JudgeModel, PersistPools: true,
+		ExplicitModel: w.p.k.JudgeModel, CallerModel: callerModel, PersistPools: true,
 		ListModels: w.o.Judge.ListModels, UsageProbe: w.o.Judge.UsageProbe,
 	})
 	if err != nil {

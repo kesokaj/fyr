@@ -14,8 +14,10 @@ import (
 )
 
 const (
-	modelsCatalogFile   = "models.json"
-	maxModelsStageBytes = 4 << 20
+	modelsCatalogFile         = "models.json"
+	modelsPolicyFile          = "models-policy.json"
+	maxModelsStageBytes       = 4 << 20
+	maxModelsPolicyStageBytes = 16 << 10
 )
 
 var forbiddenBundleRoots = []string{
@@ -28,6 +30,18 @@ var forbiddenBundleRoots = []string{
 // scratchHome under harness.StateDir with mode 0400. Missing source files are
 // a no-op; symlinked directories or non-regular files are refused.
 func StageModelsCatalog(realHome, scratchHome string) error {
+	return stageModelsFile(realHome, scratchHome, modelsCatalogFile, maxModelsStageBytes)
+}
+
+// StageModelsPolicy copies a regular models-policy.json (<= 16 KiB) from
+// realHome into scratchHome under harness.StateDir with mode 0400. Missing
+// source files are a no-op; symlinks, non-regular files, and oversized files
+// are refused fail-closed.
+func StageModelsPolicy(realHome, scratchHome string) error {
+	return stageModelsFile(realHome, scratchHome, modelsPolicyFile, maxModelsPolicyStageBytes)
+}
+
+func stageModelsFile(realHome, scratchHome, fileName string, maxBytes int) error {
 	realClean := filepath.Clean(strings.TrimSpace(realHome))
 	scratchClean := filepath.Clean(strings.TrimSpace(scratchHome))
 	if realClean == "" || realClean == "." || scratchClean == "" || scratchClean == "." {
@@ -37,15 +51,15 @@ func StageModelsCatalog(realHome, scratchHome string) error {
 	if err != nil || !ok {
 		return err
 	}
-	src := filepath.Join(realClean, harness.StateDir, modelsCatalogFile)
-	data, present, err := readRegularModelsFile(src)
+	src := filepath.Join(realClean, harness.StateDir, fileName)
+	data, present, err := readRegularModelsFile(src, maxBytes)
 	if err != nil || !present {
 		return err
 	}
 	if _, err := checkStateDirChain(scratchClean, true); err != nil {
 		return err
 	}
-	dst := filepath.Join(scratchClean, harness.StateDir, modelsCatalogFile)
+	dst := filepath.Join(scratchClean, harness.StateDir, fileName)
 	return writeReadOnlyFileAtomic(dst, data, 0o400)
 }
 
@@ -91,7 +105,7 @@ func checkStateDirChain(home string, create bool) (bool, error) {
 	return true, nil
 }
 
-func readRegularModelsFile(src string) ([]byte, bool, error) {
+func readRegularModelsFile(src string, maxBytes int) ([]byte, bool, error) {
 	st, err := os.Lstat(src)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -107,12 +121,12 @@ func readRegularModelsFile(src string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxModelsStageBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)+1))
 	if err != nil {
 		return nil, false, err
 	}
-	if len(data) > maxModelsStageBytes {
-		return nil, false, fmt.Errorf("%s exceeds %d bytes", src, maxModelsStageBytes)
+	if len(data) > maxBytes {
+		return nil, false, fmt.Errorf("%s exceeds %d bytes", src, maxBytes)
 	}
 	return data, true, nil
 }

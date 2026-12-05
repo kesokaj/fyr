@@ -91,7 +91,7 @@ func checkpointBuildAndSave(ctx context.Context, top, baseRef, convID string, op
 	if err != nil {
 		return CheckpointResult{}, err
 	}
-	verifyStatus, err := checkpointHarvestVerify(top)
+	verifyStatus, err := checkpointHarvestVerify(ctx, top)
 	if err != nil {
 		return CheckpointResult{}, err
 	}
@@ -319,7 +319,7 @@ func checkpointAddNullPaths(raw []byte, seen map[string]bool) {
 	}
 }
 
-func checkpointHarvestVerify(top string) (string, error) {
+func checkpointHarvestVerify(ctx context.Context, top string) (string, error) {
 	st, err := ReadStamp(top)
 	if errors.Is(err, os.ErrNotExist) {
 		return "missing", nil
@@ -333,8 +333,7 @@ func checkpointHarvestVerify(top string) (string, error) {
 	if !st.OK {
 		return "FAIL (" + st.UpdatedAt + ")", nil
 	}
-	cur, err := search.ComputeGoTreeState(top)
-	if err == nil && st.TreeSHA256 != "" && st.TreeSHA256 == cur.TreeSHA256 {
+	if fresh, err := isStampFresh(ctx, top, st); err == nil && fresh {
 		return "PASS (fresh, " + checkpointShort(st.TreeSHA256, 8) + ")", nil
 	}
 	return "stale (tree changed since " + st.UpdatedAt + ")", nil

@@ -21,23 +21,53 @@ func formatSwarmPickReason(home, picked, fbNote string) string {
 	return reason
 }
 
-// InferSwarmRole classifies a swarm worker name into judge, mechanical, or builder.
+type swarmRoleMatcher struct {
+	role     string
+	exact    []string
+	prefixes []string
+}
+
+var swarmRoleMatchers = []swarmRoleMatcher{
+	{role: "security", exact: []string{"sec"}, prefixes: []string{"secur"}},
+	{role: "judge", prefixes: []string{"judge"}},
+	{role: "reviewer", prefixes: []string{"review"}},
+	{role: "verifier", prefixes: []string{"verif"}},
+	{role: "dreamer", prefixes: []string{"dream"}},
+	{role: "planner", exact: []string{"plan"}, prefixes: []string{"plann"}},
+	{role: "explorer", prefixes: []string{"explor"}},
+	{role: "documentation", exact: []string{"doc", "docs", "document", "documents", "documentation"}},
+	{role: "mechanical", prefixes: []string{"mech", "triv"}},
+}
+
+// InferSwarmRole classifies a swarm worker name into one of the 10 canonical
+// routing roles, defaulting unrecognized names to builder.
 func InferSwarmRole(args map[string]any) string {
 	tokens := tokenizeRoleHint(stringArgCI(args, "name"))
 	if len(tokens) == 0 {
 		return "builder"
 	}
-	switch {
-	case hasSwarmRoleToken(tokens, []string{"sec"}, []string{"review", "verif", "judge", "secur", "dream"}):
-		return "judge"
-	case hasSwarmRoleToken(tokens, []string{"doc", "docs", "document", "documents", "documentation"}, []string{"triv", "explor"}):
-		return "mechanical"
+	for _, m := range swarmRoleMatchers {
+		if hasSwarmRoleToken(tokens, m.exact, m.prefixes) {
+			return m.role
+		}
+	}
+	return "builder"
+}
+
+func swarmRoleTier(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "mechanical", "explorer", "documentation":
+		return "flash"
 	default:
-		return "builder"
+		return "pro"
 	}
 }
 
-// PickSwarmModel picks an eligible model ID and optional fallback reason for role.
+func isGuardedSwarmRole(role string) bool {
+	return models.IsCrossFamilyRole(role) || strings.EqualFold(strings.TrimSpace(role), "dreamer")
+}
+
+// PickSwarmModel picks an eligible policy-backed model ID and optional fallback reason for role.
 func PickSwarmModel(home, role string) (string, string) {
 	resolved := strings.TrimSpace(home)
 	if resolved == "" {
@@ -47,11 +77,33 @@ func PickSwarmModel(home, role string) (string, string) {
 	if err != nil || !ok || len(cat.Entries) == 0 {
 		return "", ""
 	}
-	tier := "pro"
-	if role == "mechanical" {
-		tier = "flash"
+	pick, err := models.PickFromCatalogForHome(resolved, cat, role, swarmRoleTier(role))
+	if err != nil || pick.Model == "" || models.IsInteractiveOnlyID(pick.Model) {
+		return "", ""
 	}
-	pick, err := models.PickFromCatalog(cat, role, tier)
+	return pick.Model, pick.FallbackReason
+}
+
+func pickSwarmModelForSession(home, role, sessionModel string) (string, string) {
+	resolved := strings.TrimSpace(home)
+	if resolved == "" || strings.TrimSpace(sessionModel) == "" || !models.IsCrossFamilyRole(role) {
+		return PickSwarmModel(home, role)
+	}
+	cat, ok, err := models.LoadCatalog(resolved)
+	if err != nil || !ok || len(cat.Entries) == 0 {
+		return "", ""
+	}
+	pol, hasPol, perr := models.LoadPolicy(resolved)
+	if perr != nil {
+		return "", ""
+	}
+	if !hasPol {
+		return PickSwarmModel(home, role)
+	}
+	pick, err := models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, swarmRoleTier(role), models.PickRequest{
+		Policy:      &pol,
+		CallerModel: sessionModel,
+	})
 	if err != nil || pick.Model == "" || models.IsInteractiveOnlyID(pick.Model) {
 		return "", ""
 	}
@@ -89,22 +141,39 @@ func subagentCrossFamilyNotice(d Deps, home, subagent, sessionModel string, upgr
 	if err != nil || !ok || len(cat.Entries) == 0 {
 		return ""
 	}
-	pick, err := models.PickFromCatalog(cat, crossFamilyCatalogRole(subagent), "pro")
-	if err != nil || strings.TrimSpace(pick.Model) == "" {
+	pick, ok := pickSubagentRoleForHome(resolved, cat, crossFamilyCatalogRole(subagent), sessionModel)
+	if !ok {
 		return ""
 	}
-	pickFam, pickTag := catalogPickFamilyAndTag(d, cat.Entries, pick.Model)
-	if pickFam != "anthropic" {
+	sessID, sessOrch := catalogSessionIDAndOrch(cat.Entries, sessionModel)
+	if !upgraded && !sessOrch && strings.EqualFold(sessID, pick.Model) {
 		return ""
 	}
-	sessFam, sessOrch := catalogSessionFamilyAndOrch(cat.Entries, sessionModel)
-	if !upgraded && !sessOrch && sessFam == "anthropic" {
-		return ""
-	}
+	_, pickTag := catalogPickFamilyAndTag(d, cat.Entries, pick.Model)
 	return fmt.Sprintf(
 		"[CROSS_FAMILY_NOTICE] invoke_subagent only accepts tier enums (inherit/pro/flash) and cannot pin concrete cross-family model %s for %s; use workflows/review_parallel.py, fyr gate --judge, or swarm for concrete cross-family pinning",
 		pickTag, subagent,
 	)
+}
+
+func pickSubagentRoleForHome(home string, cat models.Catalog, role, sessionModel string) (models.RolePick, bool) {
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return models.RolePick{}, false
+	}
+	var pick models.RolePick
+	if hasPol {
+		pick, err = models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, "pro", models.PickRequest{
+			Policy:      &pol,
+			CallerModel: sessionModel,
+		})
+	} else {
+		pick, err = models.PickFromCatalogForHome(home, cat, role, "pro")
+	}
+	if err != nil || strings.TrimSpace(pick.Model) == "" {
+		return models.RolePick{}, false
+	}
+	return pick, true
 }
 
 func catalogPickFamilyAndTag(d Deps, entries []models.CatalogEntry, modelID string) (string, string) {
@@ -125,7 +194,7 @@ func catalogPickFamilyAndTag(d Deps, entries []models.CatalogEntry, modelID stri
 	return fam, s
 }
 
-func catalogSessionFamilyAndOrch(entries []models.CatalogEntry, modelName string) (string, bool) {
+func catalogSessionIDAndOrch(entries []models.CatalogEntry, modelName string) (string, bool) {
 	s := strings.TrimSpace(modelName)
 	if s == "" {
 		return "", false
@@ -133,19 +202,23 @@ func catalogSessionFamilyAndOrch(entries []models.CatalogEntry, modelName string
 	for _, e := range entries {
 		if strings.EqualFold(e.ID, s) || (e.DisplayName != "" && strings.EqualFold(e.DisplayName, s)) {
 			orch := e.InteractiveOnly || e.Mode == "orchestrator" || e.Effort == "orchestrator" || models.IsInteractiveOnlyID(e.ID)
-			return strings.ToLower(e.Family), orch
+			return e.ID, orch
 		}
 	}
-	fam, _, eff := models.ClassifyModel(s, "")
-	return fam, models.IsInteractiveOnlyID(s) || eff == "orchestrator"
+	_, _, eff := models.ClassifyModel(s, "")
+	return s, models.IsInteractiveOnlyID(s) || eff == "orchestrator"
 }
 
 func crossFamilyCatalogRole(subagent string) string {
 	switch strings.ToLower(strings.TrimSpace(subagent)) {
 	case "reviewer":
 		return "reviewer"
+	case "security":
+		return "security"
 	case "verifier":
 		return "verifier"
+	case "dreamer":
+		return "dreamer"
 	default:
 		return "judge"
 	}

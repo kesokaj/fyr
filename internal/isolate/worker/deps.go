@@ -84,6 +84,7 @@ type JudgeDeps struct {
 	EffectiveHostOS    func(override string) string
 	SyncAuth           func(home, realHome, goos string) (string, error)
 	StageModelsCatalog func(realHome, scratchHome string) error
+	StageModelsPolicy  func(realHome, scratchHome string) error
 	BuildConfinedCmd   func(req JudgeConfinedRequest) (*exec.Cmd, func(), error)
 	WithoutGit         func(env []string) []string
 	Printable          func(s string) string

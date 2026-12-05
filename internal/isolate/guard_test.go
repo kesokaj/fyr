@@ -997,3 +997,30 @@ func TestGuardAutoConfigCanonicalFingerprint(t *testing.T) {
 		}
 	})
 }
+
+func TestGuardFingerprintWatchesModelsPolicy(t *testing.T) {
+	t.Parallel()
+	if slices.Contains(storeFileNames, "models-policy.json") {
+		t.Fatalf("storeFileNames = %v must NOT exempt models-policy.json", storeFileNames)
+	}
+	real := filepath.Join(outsideTemp(t), "real")
+	polPath := filepath.Join(real, harness.StateDir, "models-policy.json")
+	if err := os.MkdirAll(filepath.Dir(polPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(polPath, []byte(`{"version":1}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	b := &Box{
+		c:          Config{RealHome: real, SkipStores: true},
+		realBefore: fingerprintWith(real, true, nil),
+	}
+	if err := os.WriteFile(polPath, []byte(`{"version":1,"diversity_mode":"none"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b.ExitChecks()
+	if !b.Has(ReasonRealConfig) {
+		t.Fatalf("tampering real-home models-policy.json with SkipStores=true did not trigger %s (reasons=%v)", ReasonRealConfig, b.Reasons())
+	}
+}

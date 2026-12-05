@@ -967,12 +967,13 @@ usage: fyr update [--check | --dry-run] [--json]
 Run gofmt, go vet, go test -race, check and write stamp.
 
 ```text
-usage: fyr verify [--json] [--timeout D]
+usage: fyr verify [--json] [--timeout D] [--test CMD]
 ```
 
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr verify --json` | — | print report as JSON |
+| `fyr verify --test` | `CMD` | explicit test command CMD (no shell; rejects metacharacters) |
 | `fyr verify --timeout` | `D` | per-command test timeout D (default 30m) |
 
 ### `fyr version`

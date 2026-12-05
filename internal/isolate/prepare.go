@@ -239,10 +239,21 @@ func (b *Box) Install(ctx context.Context) bool {
 		b.Fail(ReasonInstall)
 		return false
 	}
+	return b.stageSandboxModels()
+}
+
+func (b *Box) stageSandboxModels() bool {
 	if err := StageModelsCatalog(b.c.RealHome, b.sb); err != nil {
 		b.Note("stage models.json: %v", err)
 		b.Fail(ReasonInstall)
 		return false
+	}
+	if b.c.StageModelsPolicy {
+		if err := StageModelsPolicy(b.c.RealHome, b.sb); err != nil {
+			b.Note("stage models-policy.json: %v", err)
+			b.Fail(ReasonInstall)
+			return false
+		}
 	}
 	return true
 }

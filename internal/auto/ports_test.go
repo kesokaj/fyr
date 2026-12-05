@@ -48,7 +48,7 @@ func testDefaultPorts() Ports {
 			if err != nil || !ok {
 				return ""
 			}
-			pick, err := models.PickFromCatalog(cat, role, tier)
+			pick, err := models.PickFromCatalogForHome(home, cat, role, tier)
 			if err != nil {
 				return ""
 			}

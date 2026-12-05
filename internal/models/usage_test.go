@@ -144,3 +144,40 @@ esac
 		}
 	}
 }
+
+func TestResolveRoleModelWithOptionsCallerModelCrossSubfamily(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	pol := DefaultPolicy()
+	pol.DiversityMode = "cross_subfamily"
+	pol.DisabledFamilies = []string{"anthropic"}
+	if err := SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	listFn := func(context.Context, string) ([]string, error) {
+		return []string{
+			"gemini-4-carbon-high",
+			"gemini-4-argon-high",
+			"claude-opus-5-5-high",
+		}, nil
+	}
+	usageFn := func(context.Context, string) (string, error) {
+		return "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n", nil
+	}
+
+	m1, _, err := ResolveRoleModelWithOptions(context.Background(), ResolveRoleOptions{
+		Home: home, AgyPath: "/bin/true", Role: "judge", Tier: "pro",
+		CallerModel: "gemini-4-carbon-high", ListModels: listFn, UsageProbe: usageFn,
+	})
+	if err != nil || m1 != "gemini-4-argon-high" {
+		t.Fatalf("caller carbon -> judge = (%q, %v), want gemini-4-argon-high", m1, err)
+	}
+
+	m2, _, err := ResolveRoleModelWithOptions(context.Background(), ResolveRoleOptions{
+		Home: home, AgyPath: "/bin/true", Role: "judge", Tier: "pro",
+		CallerModel: "gemini-4-argon-high", ListModels: listFn, UsageProbe: usageFn,
+	})
+	if err != nil || m2 != "gemini-4-carbon-high" {
+		t.Fatalf("caller argon -> judge = (%q, %v), want gemini-4-carbon-high", m2, err)
+	}
+}

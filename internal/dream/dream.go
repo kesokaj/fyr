@@ -32,7 +32,7 @@ const maxPrompt = 256 * 1024
 // Options is one run.
 type Options struct {
 	Home       string // fyr's home (--home); the child CLI keeps the real environment
-	Model      string // optional --model ID; empty picks mechanical/flash from models.json when present
+	Model      string // optional --model ID; empty picks dreamer/flash from models.json + models-policy.json when present
 	All        bool
 	Project    string // --project <dir>
 	DryRun     bool
@@ -366,7 +366,7 @@ func (o Options) resolveModel() string {
 	if err != nil || !ok {
 		return ""
 	}
-	pick, err := models.PickFromCatalog(cat, "mechanical", "flash")
+	pick, err := models.PickFromCatalogForHome(o.Home, cat, "dreamer", "flash")
 	if err != nil {
 		return ""
 	}

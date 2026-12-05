@@ -272,7 +272,7 @@ func finishLand(ctx context.Context, lc landCtx, branch, gatedHead, landCommit s
 	}
 	rep.BranchDel = true
 	if rep.Verify != nil {
-		stampPath, err := refreshMainStamp(lc.root, lc.mainBranch, landCommit, rep.Verify)
+		stampPath, err := refreshMainStamp(ctx, lc.root, lc.mainBranch, landCommit, rep.Verify)
 		if err != nil {
 			return fail(err)
 		}
@@ -325,19 +325,28 @@ func firstLineCompact(raw string, maxLen int) string {
 	return s
 }
 
-func refreshMainStamp(root, branch, head string, vRep *VerifyReport) (string, error) {
+func refreshMainStamp(ctx context.Context, root, branch, head string, vRep *VerifyReport) (string, error) {
 	st, err := search.ComputeGoTreeState(root)
 	if err != nil {
 		return "", err
 	}
-	if st.TreeSHA256 != vRep.TreeSHA256 {
-		return "", refusef("post-land tree digest mismatch (%s != %s)", st.TreeSHA256[:12], vRep.TreeSHA256[:12])
+	gitCur, err := computeGitTreeDigest(ctx, root)
+	if err != nil {
+		return "", err
+	}
+	if vRep.GitTreeSHA256 != "" && gitCur != vRep.GitTreeSHA256 {
+		return "", refusef("post-land tree digest mismatch (%s != %s)", shortVerifyDigest(gitCur), shortVerifyDigest(vRep.GitTreeSHA256))
+	}
+	treeSHA := selectVerifyTreeDigest(isGoWorkspace(root, st), st.TreeSHA256, gitCur)
+	if treeSHA != vRep.TreeSHA256 {
+		return "", refusef("post-land tree digest mismatch (%s != %s)", shortVerifyDigest(treeSHA), shortVerifyDigest(vRep.TreeSHA256))
 	}
 	return WriteStamp(root, Stamp{
-		TreeSHA256: st.TreeSHA256,
-		UpdatedAt:  vRep.UpdatedAt,
-		Branch:     branch,
-		Head:       head,
-		OK:         true,
+		TreeSHA256:    treeSHA,
+		GitTreeSHA256: gitCur,
+		UpdatedAt:     vRep.UpdatedAt,
+		Branch:        branch,
+		Head:          head,
+		OK:            true,
 	})
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func runSubagentPreToolHook(t *testing.T, opts Options, convID, modelName, toolName string, args map[string]any, ws []string, cwd string) HookDecisionOutput {
@@ -432,17 +433,21 @@ func TestSwarmRoleMultiToken(t *testing.T) {
 		name string
 		want string
 	}{
-		{"worker-sec", "judge"},
-		{"phase-1-review", "judge"},
-		{"phase-2-security", "judge"},
-		{"task-verifier-1", "judge"},
+		{"worker-sec", "security"},
+		{"phase-2-security", "security"},
+		{"explore-security", "security"},
+		{"phase-1-review", "reviewer"},
+		{"docs-review", "reviewer"},
+		{"task-verifier-1", "verifier"},
 		{"stage-judge", "judge"},
-		{"docs-review", "judge"},
-		{"explore-security", "judge"},
-		{"worker-docs", "mechanical"},
+		{"night-dreamer", "dreamer"},
+		{"phase-planner", "planner"},
+		{"plan-wave-2", "planner"},
+		{"repo-explorer", "explorer"},
+		{"worker-docs", "documentation"},
+		{"doc-writer", "documentation"},
 		{"task-trivial", "mechanical"},
-		{"repo-explorer", "mechanical"},
-		{"doc-writer", "mechanical"},
+		{"mechanical-sweep", "mechanical"},
 		{"second-worker", "builder"},
 		{"documented-fix", "builder"},
 		{"worker-1", "builder"},
@@ -452,6 +457,86 @@ func TestSwarmRoleMultiToken(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("inferSwarmRole(%q) = %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestSwarmAndSubagentPolicyRoutingAndCrossSubfamilyNotice(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	catDir := filepath.Join(home, harness.StateDir)
+	if err := os.MkdirAll(catDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	catJSON := `{
+		"entries": [
+			{"id": "gemini-4-carbon-high", "display_name": "Gemini 4 Carbon (high)", "family": "gemini", "subfamily": "carbon", "tier": "pro", "effort": "high", "status": "active"},
+			{"id": "gemini-4-argon-high", "display_name": "Gemini 4 Argon (high)", "family": "gemini", "subfamily": "argon", "tier": "pro", "effort": "high", "status": "active"},
+			{"id": "gemini-3.8-flash-medium", "display_name": "Gemini 3.8 Flash (medium)", "family": "gemini", "subfamily": "flash", "tier": "flash", "effort": "medium", "status": "active"},
+			{"id": "claude-opus-5-5-high", "display_name": "Claude Opus 5.5 (high)", "family": "anthropic", "subfamily": "opus", "tier": "pro", "effort": "high", "status": "active"}
+		],
+		"pools": [
+			{"name": "Anthropic Claude", "five": 80, "week": 80},
+			{"name": "Gemini Pro", "five": 80, "week": 80}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(catDir, "models.json"), []byte(catJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol := models.DefaultPolicy()
+	pol.DiversityMode = "cross_subfamily"
+	pol.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+
+	// PickSwarmModel honors policy (disabled anthropic) and flash tier for explorer/documentation/mechanical.
+	if got, _ := pickSwarmModel(home, "explorer"); got != "gemini-3.8-flash-medium" {
+		t.Errorf("pickSwarmModel(explorer) = %q, want gemini-3.8-flash-medium", got)
+	}
+	if got, _ := pickSwarmModel(home, "documentation"); got != "gemini-3.8-flash-medium" {
+		t.Errorf("pickSwarmModel(documentation) = %q, want gemini-3.8-flash-medium", got)
+	}
+	if got, _ := pickSwarmModel(home, "reviewer"); strings.HasPrefix(got, "claude-") || got == "" {
+		t.Errorf("pickSwarmModel(reviewer) with disabled anthropic = %q, want non-anthropic active model", got)
+	}
+
+	// Weak model override guard rejects fast models across all review/security/verifier/judge swarm roles.
+	for _, name := range []string{"phase-review", "sec-audit", "e2e-verifier", "final-judge"} {
+		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-weak-"+name, "gemini-4-carbon-high", "swarm", map[string]any{
+			"action": "add", "name": name, "model": "gemini-3.8-flash-low", "brief": "Check diff.",
+		}, nil, "")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_OVERRIDE]") {
+			t.Errorf("swarm %s weak override: got %+v, want deny [MODEL_OVERRIDE]", name, dec)
+		}
+	}
+
+	// Cross-subfamily notice fires bidirectionally when policy prefers a different subfamily than sessionModel.
+	c2a := runSubagentPreToolHook(t, Options{Home: home}, "conv-sub-c2a", "gemini-4-carbon-high", "invoke_subagent", map[string]any{
+		"TypeName": "reviewer", "Prompt": "Review diff.",
+	}, nil, "")
+	if c2a.Decision != "allow" || !strings.Contains(c2a.Reason, "[CROSS_FAMILY_NOTICE]") || !strings.Contains(c2a.Reason, "gemini-4-argon-high") {
+		t.Errorf("carbon session reviewer under cross_subfamily: got %+v, want notice citing gemini-4-argon-high", c2a)
+	}
+	a2c := runSubagentPreToolHook(t, Options{Home: home}, "conv-sub-a2c", "gemini-4-argon-high", "invoke_subagent", map[string]any{
+		"TypeName": "security", "Prompt": "Audit auth.",
+	}, nil, "")
+	if a2c.Decision != "allow" || !strings.Contains(a2c.Reason, "[CROSS_FAMILY_NOTICE]") || !strings.Contains(a2c.Reason, "gemini-4-carbon-high") {
+		t.Errorf("argon session security under cross_subfamily: got %+v, want notice citing gemini-4-carbon-high", a2c)
+	}
+
+	// Notice suppressed when policy diversity_mode=none and session already runs the picked concrete model.
+	polNone := models.DefaultPolicy()
+	polNone.DiversityMode = "none"
+	polNone.DisabledFamilies = []string{"anthropic"}
+	polNone.RolePreferences = map[string]models.RolePreference{"reviewer": {Subfamily: "carbon", Effort: "high"}}
+	if err := models.SavePolicy(home, polNone); err != nil {
+		t.Fatalf("SavePolicy none: %v", err)
+	}
+	sameDec := runSubagentPreToolHook(t, Options{Home: home}, "conv-sub-same", "gemini-4-carbon-high", "invoke_subagent", map[string]any{
+		"TypeName": "reviewer", "Prompt": "Review diff.",
+	}, nil, "")
+	if sameDec.Decision != "allow" || strings.Contains(sameDec.Reason, "[CROSS_FAMILY_NOTICE]") {
+		t.Errorf("same concrete preferred model should suppress notice, got %+v", sameDec)
 	}
 }
 

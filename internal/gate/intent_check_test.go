@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -746,5 +747,40 @@ func TestIntentDigestSymlinkFailsClosedOnReadlinkError(t *testing.T) {
 	wantOK := "SYMLINK:" + intentSHA256Hex("a.go")
 	if gotOK != wantOK {
 		t.Fatalf("intentDigestSymlink(ok) = %q, want %q", gotOK, wantOK)
+	}
+}
+
+func TestCheckIntentWorkerModelCallerCrossSubfamily(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a + b + 1 }\nfunc main() {}\n")
+
+	pol := models.DefaultPolicy()
+	pol.DiversityMode = "cross_subfamily"
+	pol.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	modelsText := "gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+		"gemini-4-argon-high\tGemini 4 Argon (High)\n" +
+		"claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	usageText := "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n"
+	testIntentAgyScript(t, modelsText, usageText, "")
+
+	runner := func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+		return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+	}
+	rep1, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Intent: "Update Add", WorkerModel: "gemini-4-carbon-high", Force: true, JudgeRunner: runner,
+	})
+	if err != nil || rep1.Model != "gemini-4-argon-high" {
+		t.Fatalf("carbon worker -> intent judge = (%q, %v), want gemini-4-argon-high", rep1.Model, err)
+	}
+
+	t.Setenv("FYR_WORKER_MODEL", "gemini-4-argon-high")
+	rep2, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Intent: "Update Add", Force: true, JudgeRunner: runner,
+	})
+	if err != nil || rep2.Model != "gemini-4-carbon-high" {
+		t.Fatalf("FYR_WORKER_MODEL=argon -> intent judge = (%q, %v), want gemini-4-carbon-high", rep2.Model, err)
 	}
 }

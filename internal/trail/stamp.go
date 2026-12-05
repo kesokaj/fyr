@@ -25,12 +25,13 @@ var ErrStampNotRegular = errors.New("stamp or scratch path is not a regular file
 // VerifyStamp represents the JSON contents of VerifyStampRelPath, supporting
 // both camelCase and legacy snake_case tree digest keys.
 type VerifyStamp struct {
-	TreeSHA256   string `json:"treeSha256"`
-	TreeSHA256Sn string `json:"tree_sha256,omitempty"`
-	UpdatedAt    string `json:"updatedAt"`
-	Branch       string `json:"branch,omitempty"`
-	Head         string `json:"head,omitempty"`
-	OK           bool   `json:"ok"`
+	TreeSHA256    string `json:"treeSha256"`
+	TreeSHA256Sn  string `json:"tree_sha256,omitempty"`
+	GitTreeSHA256 string `json:"gitTreeSha256,omitempty"`
+	UpdatedAt     string `json:"updatedAt"`
+	Branch        string `json:"branch,omitempty"`
+	Head          string `json:"head,omitempty"`
+	OK            bool   `json:"ok"`
 }
 
 // CheckScratchNoSymlinks ensures root, .agents, and .agents/scratch are not

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
-	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -91,11 +90,11 @@ func loadFreshStamp(ctx context.Context, dir string) (string, Stamp, error) {
 		}
 		return "", Stamp{}, err
 	}
-	cur, err := search.ComputeGoTreeState(top)
+	fresh, err := isStampFresh(ctx, top, st)
 	if err != nil {
 		return "", Stamp{}, err
 	}
-	if !st.OK || st.TreeSHA256 == "" || st.TreeSHA256 != cur.TreeSHA256 {
+	if !fresh {
 		return "", Stamp{}, refusef("stale %s; re-run `fyr verify` before closing", StampRelPath)
 	}
 	if head, err := gitLine(ctx, top, "rev-parse", "HEAD"); err == nil && st.Head == "" {

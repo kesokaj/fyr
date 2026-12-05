@@ -379,3 +379,96 @@ func TestV910IsolateFailClosedEmptyRealHome(t *testing.T) {
 		}
 	}
 }
+
+func TestStageModelsPolicyConfinementAndOptIn(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	realHome := filepath.Join(base, "real")
+	scratchHome := filepath.Join(base, "scratch")
+	for _, d := range []string{realHome, scratchHome} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Missing source file is a clean no-op.
+	if err := StageModelsPolicy(realHome, scratchHome); err != nil {
+		t.Fatalf("StageModelsPolicy missing source: %v", err)
+	}
+	dst := filepath.Join(scratchHome, harness.StateDir, "models-policy.json")
+	if _, err := os.Lstat(dst); !os.IsNotExist(err) {
+		t.Fatalf("expected no staged policy when source missing, err=%v", err)
+	}
+
+	// 2. Regular models-policy.json stages atomically with mode 0400.
+	polBody := `{"version":1,"diversity_mode":"cross_subfamily","disabled_families":["anthropic"]}` + "\n"
+	src := filepath.Join(realHome, harness.StateDir, "models-policy.json")
+	put(t, src, polBody, 0o600)
+	if err := StageModelsPolicy(realHome, scratchHome); err != nil {
+		t.Fatalf("StageModelsPolicy regular: %v", err)
+	}
+	st, err := os.Lstat(dst)
+	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0o400 {
+		t.Fatalf("staged models-policy.json = (err=%v, mode=%v), want regular 0400", err, st)
+	}
+	if got, err := os.ReadFile(dst); err != nil || string(got) != polBody {
+		t.Fatalf("staged content = (%q, %v), want %q", string(got), err, polBody)
+	}
+
+	// 3. Symlink source, oversized (> 16 KiB) source, non-regular source, and symlink destination fail closed.
+	symReal := filepath.Join(base, "sym-real")
+	symScratch := filepath.Join(base, "sym-scratch")
+	if err := os.MkdirAll(filepath.Join(symReal, harness.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, filepath.Join(symReal, harness.StateDir, "models-policy.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageModelsPolicy(symReal, symScratch); err == nil {
+		t.Fatal("StageModelsPolicy accepted symlink source")
+	}
+
+	bigReal := filepath.Join(base, "big-real")
+	put(t, filepath.Join(bigReal, harness.StateDir, "models-policy.json"), strings.Repeat("a", (16<<10)+1), 0o600)
+	if err := StageModelsPolicy(bigReal, filepath.Join(base, "big-scratch")); err == nil {
+		t.Fatal("StageModelsPolicy accepted oversized (> 16 KiB) source")
+	}
+
+	dirReal := filepath.Join(base, "dir-real")
+	if err := os.MkdirAll(filepath.Join(dirReal, harness.StateDir, "models-policy.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageModelsPolicy(dirReal, filepath.Join(base, "dir-scratch")); err == nil {
+		t.Fatal("StageModelsPolicy accepted directory source")
+	}
+
+	badDstScratch := filepath.Join(base, "bad-dst-scratch")
+	if err := os.MkdirAll(filepath.Join(badDstScratch, harness.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(src, filepath.Join(badDstScratch, harness.StateDir, "models-policy.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := StageModelsPolicy(realHome, badDstScratch); err == nil {
+		t.Fatal("StageModelsPolicy accepted symlink destination")
+	}
+
+	// 4. Config.StageModelsPolicy defaults false (eval isolation) and opt-in true stages policy.
+	sbDefault := filepath.Join(base, "sb-default")
+	bDefault := &Box{c: Config{RealHome: realHome}, sb: sbDefault}
+	if !bDefault.stageSandboxModels() {
+		t.Fatalf("default stageSandboxModels failed: %v", bDefault.Reasons())
+	}
+	if _, err := os.Lstat(filepath.Join(sbDefault, harness.StateDir, "models-policy.json")); !os.IsNotExist(err) {
+		t.Fatalf("default Config.StageModelsPolicy=false unexpectedly staged models-policy.json: %v", err)
+	}
+
+	sbOptIn := filepath.Join(base, "sb-optin")
+	bOptIn := &Box{c: Config{RealHome: realHome, StageModelsPolicy: true}, sb: sbOptIn}
+	if !bOptIn.stageSandboxModels() {
+		t.Fatalf("opt-in stageSandboxModels failed: %v", bOptIn.Reasons())
+	}
+	if stOpt, err := os.Lstat(filepath.Join(sbOptIn, harness.StateDir, "models-policy.json")); err != nil || stOpt.Mode().Perm() != 0o400 {
+		t.Fatalf("opt-in staged policy = (err=%v, mode=%v), want 0400", err, stOpt)
+	}
+}

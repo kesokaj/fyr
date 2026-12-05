@@ -22,31 +22,32 @@ import (
 // Config is one sandbox: where it is made, what it clones and installs, and
 // how its session is bounded.
 type Config struct {
-	Dir            string                             // the sandbox directory: <Dir>/app the clone, <Dir>/home the HOME
-	Source         string                             // the repository cloned into <Dir>/app
-	RealHome       string                             // $HOME: check c's fingerprint, the token
-	Repo           string                             // install source; "" is the harness embedded in Self
-	Self           string                             // the fyr that installs (os.Executable)
-	Grants         []string                           // settings.json permissions.allow
-	GitName        string                             // agy's GIT_AUTHOR_*/GIT_COMMITTER_*
-	GitEmail       string                             //
-	Model          string                             // agy --model; "" passes none
-	EvalModel      string                             // validated FYR_EVAL_MODEL env var for eval sandboxes; "" keeps it unset
-	Zone           string                             // agy's TZ, a zone name; "" passes none (workers D144)
-	Timeout        time.Duration                      // agy is killed after this
-	IdleTimeout    time.Duration                      // agy is aborted early if transcript/artifacts stall past this
-	SkipStores     bool                               // check c leaves out every storeEntry (work and eval, D45, D64, D70, ADR-506)
-	BrainWatch     func(dbPath string) (string, bool) // with SkipStores, watches brain.db by mode + scope digest (eval, ADR-506)
-	PrintTimeout   string                             // agy --print-timeout, as "<n>m"
-	StopGrace      time.Duration                      // SIGTERM to SIGKILL on ctx's end; 0 is 5s
-	Prefix         string                             // every note starts "<Prefix>: "
-	Out            io.Writer
-	ACP            bool           // true: drive agy via `agy acp --stdio --process-per-session`
-	OnEvent        func(ACPEvent) // optional live step callback when ACP is true
-	HostOS         string         // optional GOOS override for tests; "" uses runtime.GOOS (hostOS)
-	TestRO         []string       // Go-only read-only test rig paths for OS isolation
-	TestRW         []string       // Go-only read-write test rig paths for OS isolation
-	TestUnconfined bool           // Go-only escape hatch for real-home tripwire unit tests
+	Dir               string                             // the sandbox directory: <Dir>/app the clone, <Dir>/home the HOME
+	Source            string                             // the repository cloned into <Dir>/app
+	RealHome          string                             // $HOME: check c's fingerprint, the token
+	Repo              string                             // install source; "" is the harness embedded in Self
+	Self              string                             // the fyr that installs (os.Executable)
+	Grants            []string                           // settings.json permissions.allow
+	GitName           string                             // agy's GIT_AUTHOR_*/GIT_COMMITTER_*
+	GitEmail          string                             //
+	Model             string                             // agy --model; "" passes none
+	EvalModel         string                             // validated FYR_EVAL_MODEL env var for eval sandboxes; "" keeps it unset
+	Zone              string                             // agy's TZ, a zone name; "" passes none (workers D144)
+	Timeout           time.Duration                      // agy is killed after this
+	IdleTimeout       time.Duration                      // agy is aborted early if transcript/artifacts stall past this
+	SkipStores        bool                               // check c leaves out every storeEntry (work and eval, D45, D64, D70, ADR-506)
+	StageModelsPolicy bool                               // stage realHome models-policy.json (0400) into sandbox; false for eval isolation (R6/R10)
+	BrainWatch        func(dbPath string) (string, bool) // with SkipStores, watches brain.db by mode + scope digest (eval, ADR-506)
+	PrintTimeout      string                             // agy --print-timeout, as "<n>m"
+	StopGrace         time.Duration                      // SIGTERM to SIGKILL on ctx's end; 0 is 5s
+	Prefix            string                             // every note starts "<Prefix>: "
+	Out               io.Writer
+	ACP               bool           // true: drive agy via `agy acp --stdio --process-per-session`
+	OnEvent           func(ACPEvent) // optional live step callback when ACP is true
+	HostOS            string         // optional GOOS override for tests; "" uses runtime.GOOS (hostOS)
+	TestRO            []string       // Go-only read-only test rig paths for OS isolation
+	TestRW            []string       // Go-only read-write test rig paths for OS isolation
+	TestUnconfined    bool           // Go-only escape hatch for real-home tripwire unit tests
 }
 
 // The fixed reason strings of the steps this package runs (SPEC-fyr-eval

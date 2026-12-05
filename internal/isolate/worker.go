@@ -101,6 +101,7 @@ func judgeDeps() worker.JudgeDeps {
 		EffectiveHostOS:    effectiveHostOS,
 		SyncAuth:           SyncWorkToken,
 		StageModelsCatalog: StageModelsCatalog,
+		StageModelsPolicy:  StageModelsPolicy,
 		BuildConfinedCmd:   buildJudgeConfinedCmd,
 		WithoutGit:         WithoutGit,
 		Printable:          Printable,
@@ -149,7 +150,7 @@ func newWorkerBox(cfg worker.BoxConfig) worker.BoxHandle {
 	return New(Config{
 		Dir: cfg.Dir, Source: cfg.Source, RealHome: cfg.RealHome, Repo: cfg.Repo, Self: cfg.Self,
 		Grants: cfg.Grants, GitName: cfg.GitName, GitEmail: cfg.GitEmail,
-		Model: cfg.Model, Zone: cfg.Zone, Timeout: cfg.Timeout, SkipStores: cfg.SkipStores, HostOS: cfg.HostOS,
+		Model: cfg.Model, Zone: cfg.Zone, Timeout: cfg.Timeout, SkipStores: cfg.SkipStores, StageModelsPolicy: true, HostOS: cfg.HostOS,
 		PrintTimeout: cfg.PrintTimeout, StopGrace: cfg.StopGrace,
 		Prefix: cfg.Prefix, Out: cfg.Out, ACP: cfg.ACP,
 		TestRO: cfg.TestRO, TestRW: cfg.TestRW, TestUnconfined: cfg.TestUnconfined,

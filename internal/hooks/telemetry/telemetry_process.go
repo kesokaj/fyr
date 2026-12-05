@@ -2,9 +2,11 @@ package telemetry
 
 import (
 	"fmt"
-	"github.com/kesokaj/fyr/internal/vet"
 	"sort"
 	"strings"
+
+	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/vet"
 )
 
 // ProcessTelemetry holds structured turn, routing, and work-wave telemetry
@@ -20,13 +22,15 @@ type ProcessTelemetry struct {
 
 // ProcessModelRouting describes cached role picks or fallback policy in ProcessTelemetry.
 type ProcessModelRouting struct {
-	Policy         string
-	BuilderPro     string
-	BuilderFlash   string
-	JudgePro       string
-	JudgeFlash     string
-	FallbackReason string
-	UpdateTime     string
+	Policy           string
+	DiversityMode    string
+	DisabledFamilies []string
+	BuilderPro       string
+	BuilderFlash     string
+	JudgePro         string
+	JudgeFlash       string
+	FallbackReason   string
+	UpdateTime       string
 }
 
 // ProcessTurnTelemetry records one turn's vet state inside ProcessTelemetry.
@@ -96,22 +100,51 @@ func firstModelFallbackReason(picks map[string]ModelRoutingPick) string {
 	return ""
 }
 
+func loadProcessRoutingPolicy(home string) (mode string, disabled []string, summary string) {
+	pol := models.DefaultPolicy()
+	if trimmed := strings.TrimSpace(home); trimmed != "" {
+		loaded, _, err := models.LoadPolicy(trimmed)
+		if err != nil {
+			return "", nil, "Catalog-ranked per-role routing (models-policy.json unreadable)"
+		}
+		pol = loaded
+	}
+	mode = pol.DiversityMode
+	disabled = append([]string(nil), pol.DisabledFamilies...)
+	disabledText := "none"
+	if len(disabled) > 0 {
+		disabledText = strings.Join(disabled, ", ")
+	}
+	summary = fmt.Sprintf("Catalog-ranked per-role routing (diversity_mode=%s; disabled_families=%s)", mode, disabledText)
+	return mode, disabled, summary
+}
+
 func buildProcessModelRoutingFromCatalog(cat ModelsCatalogFile, hasCat bool) ProcessModelRouting {
-	const defaultPolicy = "Builder -> Gemini (pro, flash); Judge / Verifier / Reviewer -> Anthropic (Opus/pro, Sonnet/flash; fallback < 20% weekly or < 30% 5h -> Gemini)"
-	policy := ProcessModelRouting{Policy: defaultPolicy}
+	return buildProcessModelRoutingForHome("", cat, hasCat)
+}
+
+func buildProcessModelRoutingForHome(home string, cat ModelsCatalogFile, hasCat bool) ProcessModelRouting {
+	mode, disabled, summary := loadProcessRoutingPolicy(home)
+	fallback := ProcessModelRouting{
+		Policy:           summary,
+		DiversityMode:    mode,
+		DisabledFamilies: disabled,
+	}
 	if !hasCat || len(cat.Picks) == 0 {
-		return policy
+		return fallback
 	}
 	routing := ProcessModelRouting{
-		BuilderPro:     Printable(cat.Picks["builder:pro"].Model),
-		BuilderFlash:   Printable(cat.Picks["builder:flash"].Model),
-		JudgePro:       Printable(cat.Picks["judge:pro"].Model),
-		JudgeFlash:     Printable(cat.Picks["judge:flash"].Model),
-		UpdateTime:     Printable(cat.UpdatedAt),
-		FallbackReason: firstModelFallbackReason(cat.Picks),
+		DiversityMode:    mode,
+		DisabledFamilies: disabled,
+		BuilderPro:       Printable(cat.Picks["builder:pro"].Model),
+		BuilderFlash:     Printable(cat.Picks["builder:flash"].Model),
+		JudgePro:         Printable(cat.Picks["judge:pro"].Model),
+		JudgeFlash:       Printable(cat.Picks["judge:flash"].Model),
+		UpdateTime:       Printable(cat.UpdatedAt),
+		FallbackReason:   firstModelFallbackReason(cat.Picks),
 	}
 	if routing.BuilderPro == "" && routing.JudgePro == "" && routing.BuilderFlash == "" && routing.JudgeFlash == "" {
-		return policy
+		return fallback
 	}
 	return routing
 }
@@ -192,7 +225,7 @@ func RenderProcessTelemetryMarkdownWithCatalog(home string, cat ModelsCatalogFil
 	payload := ProcessTelemetry{
 		ConversationID: id,
 		Stage:          normalizeProcessStage(stage),
-		ModelRouting:   buildProcessModelRoutingFromCatalog(cat, hasCat),
+		ModelRouting:   buildProcessModelRoutingForHome(home, cat, hasCat),
 		LatestWorkWave: buildProcessWorkWave(home),
 		Turns:          buildProcessTurns(rows),
 	}
@@ -234,6 +267,15 @@ func appendProcessModelRouting(sb *strings.Builder, mr ProcessModelRouting) {
 	}
 	if mr.UpdateTime != "" {
 		fmt.Fprintf(sb, "\n- **Updated:** %s\n", mdCodeSpan(mr.UpdateTime))
+	}
+	if mr.DiversityMode != "" {
+		disabledText := "none"
+		if len(mr.DisabledFamilies) > 0 {
+			disabledText = strings.Join(mr.DisabledFamilies, ", ")
+		}
+		fmt.Fprintf(sb, "- **Policy:** diversity_mode=%s; disabled_families=%s\n",
+			vet.CollapseOneLine(Printable(mr.DiversityMode), 64),
+			vet.CollapseOneLine(Printable(disabledText), 120))
 	}
 	if mr.FallbackReason != "" {
 		fmt.Fprintf(sb, "- **Fallback:** %s\n", vet.CollapseOneLine(Printable(mr.FallbackReason), 220))

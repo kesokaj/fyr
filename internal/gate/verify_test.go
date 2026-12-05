@@ -252,3 +252,118 @@ func TestCorruptStampAndMutate(t *testing.T) {
 		_ = os.RemoveAll(filepath.Join(repo, stampRel))
 	})
 }
+
+func initTestNonGoRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main")
+	runGit(t, dir, "config", "user.name", "Test Operator")
+	runGit(t, dir, "config", "user.email", "test@example.com")
+	writeFile(t, filepath.Join(dir, "index.ts"), "export const v = 1;\n")
+	runGit(t, dir, "add", ".")
+	runGit(t, dir, "commit", "-m", "init ts")
+	return dir
+}
+
+func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("go.work multi-module verify passes and rejects traversal/symlink", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		runGit(t, repo, "config", "user.name", "Test Operator")
+		runGit(t, repo, "config", "user.email", "test@example.com")
+		writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse (\n\t./moda // first\n\t\"./modb\"\n)\n")
+		writeFile(t, filepath.Join(repo, "moda", "go.mod"), "module example.com/moda\n\ngo 1.24\n")
+		writeFile(t, filepath.Join(repo, "moda", "a.go"), "package moda\n\nfunc A() int { return 1 }\n")
+		writeFile(t, filepath.Join(repo, "moda", "a_test.go"), "package moda\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) {\n\tif A() != 1 {\n\t\tt.Fatal()\n\t}\n}\n")
+		writeFile(t, filepath.Join(repo, "modb", "go.mod"), "module example.com/modb\n\ngo 1.24\n")
+		writeFile(t, filepath.Join(repo, "modb", "b.go"), "package modb\n\nfunc B() int { return 2 }\n")
+		writeFile(t, filepath.Join(repo, "modb", "b_test.go"), "package modb\n\nimport \"testing\"\n\nfunc TestB(t *testing.T) {\n\tif B() != 2 {\n\t\tt.Fatal()\n\t}\n}\n")
+		runGit(t, repo, "add", ".")
+		runGit(t, repo, "commit", "-m", "init go.work")
+
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		if err != nil || !rep.OK || rep.GitTreeSHA256 == "" {
+			t.Fatalf("go.work Verify failed: err=%v rep=%+v", err, rep)
+		}
+		var names []string
+		for _, s := range rep.Steps {
+			names = append(names, s.Name)
+		}
+		joined := strings.Join(names, ",")
+		for _, want := range []string{"gofmt", "go-vet:moda", "go-test:moda", "go-vet:modb", "go-test:modb", "fyr-check"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("go.work steps %q missing %q", joined, want)
+			}
+		}
+
+		// Traversal and symlinked use dirs refuse fail-closed.
+		writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse ../outside\n")
+		if _, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow}); !errors.Is(err, ErrRefused) {
+			t.Fatalf("go.work traversal err = %v, want ErrRefused", err)
+		}
+		outside := t.TempDir()
+		writeFile(t, filepath.Join(outside, "go.mod"), "module example.com/out\n\ngo 1.24\n")
+		symDir := filepath.Join(repo, "modsym")
+		if err := os.Symlink(outside, symDir); err == nil {
+			writeFile(t, filepath.Join(repo, "go.work"), "go 1.24\n\nuse ./modsym\n")
+			if _, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow}); !errors.Is(err, ErrRefused) {
+				t.Fatalf("go.work symlink dir err = %v, want ErrRefused", err)
+			}
+		}
+	})
+
+	t.Run("safe --test argv parser rejects metacharacters, empty tokens, and unterminated quotes", func(t *testing.T) {
+		for _, bad := range []string{
+			"   ",
+			"echo ok; rm -rf /",
+			"echo ok | cat",
+			"echo ok && true",
+			"echo $(id)",
+			"echo `id`",
+			"echo hi > out.txt",
+			"echo hi < in.txt",
+			"echo a\necho b",
+			`echo ""`,
+			`echo "unterminated`,
+			`echo trailing\`,
+		} {
+			if _, err := parseOptionalTestArgv(bad); !errors.Is(err, ErrRefused) {
+				t.Errorf("parseOptionalTestArgv(%q) err = %v, want ErrRefused", bad, err)
+			}
+		}
+		argv, err := parseOptionalTestArgv(`go test -run "Test A" './pkg'`)
+		if err != nil || len(argv) != 5 || argv[3] != "Test A" || argv[4] != "./pkg" {
+			t.Fatalf("parseOptionalTestArgv valid = (%v, %v)", argv, err)
+		}
+	})
+
+	t.Run("non-Go repo verifies with --test, skips .agents/scratch, and detects stale edits", func(t *testing.T) {
+		repo := initTestNonGoRepo(t)
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, TestCmd: "go version", Now: fixedNow})
+		if err != nil || !rep.OK || rep.TreeSHA256 == "" || rep.TreeSHA256 != rep.GitTreeSHA256 {
+			t.Fatalf("non-Go Verify failed: err=%v rep=%+v", err, rep)
+		}
+		st, err := ReadStamp(repo)
+		if err != nil || !st.OK || st.GitTreeSHA256 != rep.GitTreeSHA256 || st.TreeSHA256 != rep.TreeSHA256 {
+			t.Fatalf("non-Go ReadStamp mismatch: st=%+v err=%v", st, err)
+		}
+		// Writing into .agents/scratch/ must NOT invalidate freshness.
+		writeFile(t, filepath.Join(repo, ".agents", "scratch", "note.txt"), "scratch\n")
+		if fresh, err := isStampFresh(ctx, repo, st); err != nil || !fresh {
+			t.Fatalf("scratch write invalidated non-Go stamp: fresh=%v err=%v", fresh, err)
+		}
+		// Editing tracked non-Go file or adding untracked non-Go file invalidates freshness.
+		writeFile(t, filepath.Join(repo, "index.ts"), "export const v = 2;\n")
+		if fresh, err := isStampFresh(ctx, repo, st); err != nil || fresh {
+			t.Fatalf("tracked edit failed to invalidate non-Go stamp: fresh=%v err=%v", fresh, err)
+		}
+		writeFile(t, filepath.Join(repo, "index.ts"), "export const v = 1;\n")
+		writeFile(t, filepath.Join(repo, "extra.ts"), "export const x = 9;\n")
+		if fresh, err := isStampFresh(ctx, repo, st); err != nil || fresh {
+			t.Fatalf("untracked file failed to invalidate non-Go stamp: fresh=%v err=%v", fresh, err)
+		}
+	})
+}

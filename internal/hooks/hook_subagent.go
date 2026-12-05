@@ -78,13 +78,16 @@ func handlePreToolSwarm(d Deps, o Options, _ string, in HookInput, out io.Writer
 		reason string
 	)
 	if m != "" && m != "auto" {
-		if role == "judge" && isFastExecutionModelForHome(o.Home, rawModel) {
+		if isGuardedSwarmRole(role) && isFastExecutionModelForHome(o.Home, rawModel) {
 			return writeDecision(out, "deny", fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel))
 		}
-	} else if picked, fbNote := PickSwarmModel(o.Home, role); picked != "" {
-		cloned = cloneArgsWithoutModelKeys(in.ToolCall.Args)
-		cloned["model"] = picked
-		reason = formatSwarmPickReason(o.Home, picked, fbNote)
+	} else {
+		sessionModel := telemetry.EffectiveHookSessionModel(o.Home, toTelemetryConvInput(in), d.telemetryConvDeps(nil))
+		if picked, fbNote := pickSwarmModelForSession(o.Home, role, sessionModel); picked != "" {
+			cloned = cloneArgsWithoutModelKeys(in.ToolCall.Args)
+			cloned["model"] = picked
+			reason = formatSwarmPickReason(o.Home, picked, fbNote)
+		}
 	}
 	return finishWorkerToolDecision(d, o, in, cloned, reason, out, "brief", "Brief")
 }

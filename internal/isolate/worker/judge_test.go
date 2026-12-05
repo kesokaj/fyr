@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func TestWorkerFinishChecksJudge(t *testing.T) {
@@ -354,5 +357,111 @@ func TestParseIntentVerdict(t *testing.T) {
 		if _, err := ParseIntentVerdict(tc.raw); err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 			t.Errorf("%s: got err=%v, want %q", tc.name, err, tc.wantSub)
 		}
+	}
+}
+
+func TestWorkerJudgeCallerModelCrossSubfamilyAndPolicyStage(t *testing.T) {
+	t.Parallel()
+	b := newFakeBox(t)
+	for _, args := range [][]string{{"init", "-q"}} {
+		if out, err := exec.Command("git", append([]string{"-C", b.App()}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	writeTestFile(t, filepath.Join(b.App(), "README.md"), "demo\n", 0o644)
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", "init"}} {
+		cmd := exec.Command("git", append([]string{"-C", b.App(), "-c", "user.name=w", "-c", "user.email=w@localhost"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	baseHead, err := headCommit(b.App())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(b.App(), "x.go"), "package x\n", 0o644)
+	for _, args := range [][]string{{"add", "x.go"}, {"commit", "-qm", "add x"}} {
+		cmd := exec.Command("git", append([]string{"-C", b.App(), "-c", "user.name=w", "-c", "user.email=w@localhost"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	workHome := t.TempDir()
+	pol := models.DefaultPolicy()
+	pol.DiversityMode = "cross_subfamily"
+	pol.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(workHome, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	listFn := func(context.Context, string) ([]string, error) {
+		return []string{"gemini-4-carbon-high", "gemini-4-argon-high", "claude-opus-5-5-high"}, nil
+	}
+	usageFn := func(context.Context, string) (string, error) {
+		return "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n", nil
+	}
+
+	runForWorkerModel := func(workerModel string) string {
+		var picked string
+		b.reasons = nil
+		w := &worker{
+			deps: testDeps(),
+			o: Options{
+				Root: b.App(), Home: workHome, RealHome: t.TempDir(), Model: workerModel, TestUnconfined: true,
+				Judge: JudgeOptions{
+					ListModels: listFn, UsageProbe: usageFn,
+					ExecFunc: func(_ context.Context, opts JudgeExecOptions) (JudgeExecOutput, error) {
+						picked = opts.Model
+						return JudgeExecOutput{Stdout: `{"verdict":"PASS","reason":"ok"}`}, nil
+					},
+				},
+			},
+			p:   prepared{k: Kickoff{Name: "w", Files: []string{"x.go"}, Judge: "check x"}, base: baseHead, agy: "/bin/true"},
+			b:   b,
+			ran: true,
+		}
+		runWorkerJudge(context.Background(), w)
+		if w.b.Has(ReasonJudgeFailed) {
+			t.Fatalf("worker judge failed for %s: %v", workerModel, w.b.Reasons())
+		}
+		return picked
+	}
+	if got := runForWorkerModel("gemini-4-carbon-high"); got != "gemini-4-argon-high" {
+		t.Fatalf("carbon worker -> judge = %q, want gemini-4-argon-high", got)
+	}
+	if got := runForWorkerModel("gemini-4-argon-high"); got != "gemini-4-carbon-high" {
+		t.Fatalf("argon worker -> judge = %q, want gemini-4-carbon-high", got)
+	}
+
+	// prepareJudgeScratch stages models-policy.json 0400 and fails closed when StageModelsPolicy returns an error.
+	stageCalls := 0
+	jDeps := JudgeDeps{
+		OAuthRel:    ".gemini/antigravity-cli/antigravity-oauth-token",
+		WorkAuthRel: ".config/fyr/work/auth",
+		StageModelsPolicy: func(srcHome, scratchHome string) error {
+			stageCalls++
+			dst := filepath.Join(scratchHome, harness.StateDir, "models-policy.json")
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(dst, []byte(`{"version":1}`), 0o400)
+		},
+	}
+	scratchHome, _, _, cleanup, err := prepareJudgeScratch(jDeps, workHome, "", "linux", true)
+	if err != nil {
+		t.Fatalf("prepareJudgeScratch: %v", err)
+	}
+	defer cleanup()
+	if stageCalls != 1 {
+		t.Fatalf("StageModelsPolicy calls = %d, want 1", stageCalls)
+	}
+	if st, statErr := os.Lstat(filepath.Join(scratchHome, harness.StateDir, "models-policy.json")); statErr != nil || st.Mode().Perm() != 0o400 {
+		t.Fatalf("judge staged policy = (err=%v, mode=%v), want 0400", statErr, st)
+	}
+
+	failDeps := jDeps
+	failDeps.StageModelsPolicy = func(string, string) error { return os.ErrPermission }
+	if _, _, _, _, err := prepareJudgeScratch(failDeps, workHome, "", "linux", true); err == nil {
+		t.Fatal("prepareJudgeScratch ignored StageModelsPolicy error")
 	}
 }

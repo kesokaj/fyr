@@ -26,6 +26,7 @@ type VerifyOptions struct {
 	Home    string
 	Vocab   check.Vocabulary
 	Timeout time.Duration
+	TestCmd string
 	Now     func() time.Time
 }
 
@@ -39,41 +40,86 @@ type StepResult struct {
 
 // VerifyReport summarizes a Verify run.
 type VerifyReport struct {
-	OK         bool         `json:"ok"`
-	Root       string       `json:"root"`
-	Branch     string       `json:"branch,omitempty"`
-	Head       string       `json:"head,omitempty"`
-	TreeSHA256 string       `json:"treeSha256"`
-	StampPath  string       `json:"stampPath,omitempty"`
-	UpdatedAt  string       `json:"updatedAt,omitempty"`
-	Steps      []StepResult `json:"steps"`
+	OK            bool         `json:"ok"`
+	Root          string       `json:"root"`
+	Branch        string       `json:"branch,omitempty"`
+	Head          string       `json:"head,omitempty"`
+	TreeSHA256    string       `json:"treeSha256"`
+	GitTreeSHA256 string       `json:"gitTreeSha256,omitempty"`
+	StampPath     string       `json:"stampPath,omitempty"`
+	UpdatedAt     string       `json:"updatedAt,omitempty"`
+	Steps         []StepResult `json:"steps"`
 }
 
 // Verify runs deterministic repo checks and writes StampRelPath iff all pass
-// and the Go source tree did not change mid-run.
+// and the source tree did not change mid-run.
 func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
+	testArgv, err := parseOptionalTestArgv(opts.TestCmd)
+	if err != nil {
+		return VerifyReport{}, err
+	}
 	rep, top, err := initVerify(ctx, opts)
 	if err != nil {
 		return rep, err
 	}
-	before, err := search.ComputeGoTreeState(top)
+	goBefore, err := search.ComputeGoTreeState(top)
 	if err != nil {
 		return rep, err
 	}
-	rep.TreeSHA256 = before.TreeSHA256
-	rep.Branch = before.Branch
-
-	if err := runVerifySteps(ctx, top, opts, &rep); err != nil {
-		return rep, joinRemoveStaleStamp(top, err)
-	}
-	after, err := search.ComputeGoTreeState(top)
+	gitBefore, err := computeGitTreeDigest(ctx, top)
 	if err != nil {
+		return rep, err
+	}
+	isGo := isGoWorkspace(top, goBefore)
+	rep.GitTreeSHA256 = gitBefore
+	rep.TreeSHA256 = selectVerifyTreeDigest(isGo, goBefore.TreeSHA256, gitBefore)
+	rep.Branch = goBefore.Branch
+
+	if err := runVerifySteps(ctx, top, opts, testArgv, &rep); err != nil {
 		return rep, joinRemoveStaleStamp(top, err)
 	}
-	if after.TreeSHA256 != before.TreeSHA256 {
-		return rep, joinRemoveStaleStamp(top, refusef("tree changed during verify (%s != %s)", before.TreeSHA256[:12], after.TreeSHA256[:12]))
+	if err := checkTreeUnchangedAfterVerify(ctx, top, isGo, goBefore.TreeSHA256, gitBefore); err != nil {
+		return rep, joinRemoveStaleStamp(top, err)
 	}
 	return finishVerify(top, opts, rep)
+}
+
+func isGoWorkspace(top string, st search.GoTreeState) bool {
+	return st.GoFileCount > 0 || hasGoMod(top) || hasGoWork(top)
+}
+
+func selectVerifyTreeDigest(isGo bool, goSHA, gitSHA string) string {
+	if isGo {
+		return goSHA
+	}
+	return gitSHA
+}
+
+func checkTreeUnchangedAfterVerify(ctx context.Context, top string, isGo bool, goBefore, gitBefore string) error {
+	if isGo {
+		goAfter, err := search.ComputeGoTreeState(top)
+		if err != nil {
+			return err
+		}
+		if goAfter.TreeSHA256 != goBefore {
+			return refusef("tree changed during verify (%s != %s)", shortVerifyDigest(goBefore), shortVerifyDigest(goAfter.TreeSHA256))
+		}
+	}
+	gitAfter, err := computeGitTreeDigest(ctx, top)
+	if err != nil {
+		return err
+	}
+	if gitAfter != gitBefore {
+		return refusef("tree changed during verify (%s != %s)", shortVerifyDigest(gitBefore), shortVerifyDigest(gitAfter))
+	}
+	return nil
+}
+
+func shortVerifyDigest(s string) string {
+	if len(s) > 12 {
+		return s[:12]
+	}
+	return s
 }
 
 func joinRemoveStaleStamp(top string, err error) error {
@@ -109,11 +155,12 @@ func finishVerify(top string, opts VerifyOptions, rep VerifyReport) (VerifyRepor
 	}
 	updatedAt := nowFn().UTC().Format(time.RFC3339)
 	st := Stamp{
-		TreeSHA256: rep.TreeSHA256,
-		UpdatedAt:  updatedAt,
-		Branch:     rep.Branch,
-		Head:       rep.Head,
-		OK:         true,
+		TreeSHA256:    rep.TreeSHA256,
+		GitTreeSHA256: rep.GitTreeSHA256,
+		UpdatedAt:     updatedAt,
+		Branch:        rep.Branch,
+		Head:          rep.Head,
+		OK:            true,
 	}
 	stampPath, err := WriteStamp(top, st)
 	if err != nil {
@@ -125,28 +172,66 @@ func finishVerify(top string, opts VerifyOptions, rep VerifyReport) (VerifyRepor
 	return rep, nil
 }
 
-func runVerifySteps(ctx context.Context, top string, opts VerifyOptions, rep *VerifyReport) error {
-	if hasGoMod(top) {
-		if err := runGofmtStep(ctx, top, rep); err != nil {
+func runVerifySteps(ctx context.Context, top string, opts VerifyOptions, testArgv []string, rep *VerifyReport) error {
+	timeout := verifyEffectiveTimeout(opts.Timeout)
+	if hasGoWork(top) {
+		if err := runGoWorkSteps(ctx, top, timeout, rep); err != nil {
 			return err
 		}
-		if err := runCmdStep(ctx, top, rep, "go-vet", "go", "vet", "./..."); err != nil {
+	} else if hasGoMod(top) {
+		if err := runGoModSteps(ctx, top, timeout, rep); err != nil {
 			return err
 		}
-		timeout := opts.Timeout
-		if timeout <= 0 {
-			timeout = defaultVerifyTimeout
-		}
-		if err := runCmdStep(ctx, top, rep, "go-test", "go", "test", "-race", "-timeout", timeout.String(), "./..."); err != nil {
+	}
+	if len(testArgv) > 0 {
+		tctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		if err := runCmdStep(tctx, top, rep, "test", testArgv[0], testArgv[1:]...); err != nil {
 			return err
 		}
 	}
 	return runCheckStep(top, opts, rep)
 }
 
-func hasGoMod(top string) bool {
-	info, err := os.Lstat(filepath.Join(top, "go.mod"))
-	return err == nil && info.Mode().IsRegular()
+func verifyEffectiveTimeout(d time.Duration) time.Duration {
+	if d <= 0 {
+		return defaultVerifyTimeout
+	}
+	return d
+}
+
+func runGoModSteps(ctx context.Context, top string, timeout time.Duration, rep *VerifyReport) error {
+	if err := runGofmtStep(ctx, top, rep); err != nil {
+		return err
+	}
+	if err := runCmdStep(ctx, top, rep, "go-vet", "go", "vet", "./..."); err != nil {
+		return err
+	}
+	return runCmdStep(ctx, top, rep, "go-test", "go", "test", "-race", "-timeout", timeout.String(), "./...")
+}
+
+func runGoWorkSteps(ctx context.Context, top string, timeout time.Duration, rep *VerifyReport) error {
+	mods, err := parseGoWorkUseDirs(top)
+	if err != nil {
+		return err
+	}
+	if err := runGofmtStep(ctx, top, rep); err != nil {
+		return err
+	}
+	for _, rel := range mods {
+		modDir := filepath.Join(top, filepath.FromSlash(rel))
+		vetName, testName := "go-vet", "go-test"
+		if rel != "." {
+			vetName, testName = "go-vet:"+rel, "go-test:"+rel
+		}
+		if err := runCmdStep(ctx, modDir, rep, vetName, "go", "vet", "./..."); err != nil {
+			return err
+		}
+		if err := runCmdStep(ctx, modDir, rep, testName, "go", "test", "-race", "-timeout", timeout.String(), "./..."); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const gofmtBatchSize = 200

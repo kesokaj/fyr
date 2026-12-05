@@ -25,7 +25,7 @@ type gateOpts struct {
 	lease                                                            stringSliceFlag
 	maxFiles, maxLines                                               int
 	timeout                                                          time.Duration
-	judge, judgeModel, workerModel, workerSession                    string
+	testCmd, judge, judgeModel, workerModel, workerSession           string
 	jsonOut                                                          bool
 }
 
@@ -57,6 +57,7 @@ func registerVerifyFlags(c *runtimeCtx) {
 	c.opts = o
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
 	c.fs.DurationVar(&o.timeout, "timeout", 0, "per-command test timeout `D` (default 30m)")
+	c.fs.StringVar(&o.testCmd, "test", "", "explicit test command `CMD` (no shell; rejects metacharacters)")
 }
 
 func registerGateFlags(c *runtimeCtx) {
@@ -104,11 +105,13 @@ func runVerify(c *runtimeCtx) error {
 	if err != nil {
 		return err
 	}
+	o := gateOptsOf(c)
 	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{
 		Dir:     wd,
 		Home:    c.home,
 		Vocab:   vocabulary(),
-		Timeout: gateOptsOf(c).timeout,
+		Timeout: o.timeout,
+		TestCmd: o.testCmd,
 	})
 	return emitGateOutcome(c, rep, len(rep.Steps) > 0 || err == nil, err, printVerifyText)
 }

@@ -288,7 +288,16 @@ func intentResolveJudgeModel(ctx context.Context, home string, opts CheckIntentO
 	if (strings.TrimSpace(opts.Model) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
-	model, reason, err := models.ResolveRoleModelForHome(ctx, home, agyPath, "judge", tier, opts.Model)
+	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	model, reason, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
+		Home:          home,
+		AgyPath:       agyPath,
+		Role:          "judge",
+		Tier:          tier,
+		ExplicitModel: opts.Model,
+		CallerModel:   callerModel,
+		PersistPools:  true,
+	})
 	if err != nil {
 		return "", "", "", refusef("judge model unavailable: %v", err)
 	}
