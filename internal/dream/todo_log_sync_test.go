@@ -263,6 +263,7 @@ func gitOutputDream(t *testing.T, dir string, args ...string) string {
 }
 
 func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
+	t.Parallel()
 	refNow := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
 
 	t.Run("clean-main-syncs-and-commits-only-todo-and-log-with-zero-trailers", func(t *testing.T) {
@@ -520,6 +521,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 }
 
 func TestTodoSyncCaptureSnapshotsSizeCap(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	big := make([]byte, (16<<20)+1)
 	if err := os.WriteFile(filepath.Join(dir, "TODO.md"), big, 0o644); err != nil {
@@ -532,6 +534,7 @@ func TestTodoSyncCaptureSnapshotsSizeCap(t *testing.T) {
 }
 
 func TestTodoSyncRestoreSnapshotsGuardsMovedCheckout(t *testing.T) {
+	t.Parallel()
 	repo := initDreamSyncRepo(t, true)
 	headMain := gitOutputDream(t, repo, "rev-parse", "HEAD")
 	snaps := todoSyncCaptureSnapshots(repo, []string{"TODO.md", "LOG.md"})
@@ -585,6 +588,7 @@ func TestTodoSyncRestoreSnapshotsGuardsMovedCheckout(t *testing.T) {
 }
 
 func TestTodoSyncRejectsIntraRepoSymlinkOnStageAndRestore(t *testing.T) {
+	t.Parallel()
 	repo := initDreamSyncRepo(t, true)
 	headMain := gitOutputDream(t, repo, "rev-parse", "HEAD")
 
@@ -660,6 +664,7 @@ func initAgedDreamSyncRepo(t *testing.T, commitAt time.Time) string {
 }
 
 func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
+	t.Parallel()
 	refNow := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	aged := refNow.Add(-2 * time.Hour)
 	mkEntry := func(id string) *trail.LogEntry {

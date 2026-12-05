@@ -633,6 +633,7 @@ func TestWorkerFourthSlotReservation(t *testing.T) {
 	t.Parallel()
 
 	t.Run("reserves-4th-slot-for-high-severity-auto-skill-harness-edit", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		harnessRoot, _, defaultID := initHarnessEvalGateFixture(t, home, realHome, "")
@@ -701,6 +702,7 @@ func TestWorkerFourthSlotReservation(t *testing.T) {
 	})
 
 	t.Run("normal-tasks-use-4th-slot-when-no-high-severity-auto-skill-queued", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		harnessRoot, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
@@ -740,6 +742,7 @@ func TestWorkerFourthSlotReservation(t *testing.T) {
 	})
 
 	t.Run("derived-proposal-cannot-self-assert-high-severity-without-digest-match", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		harnessRoot, _, defaultID := initHarnessEvalGateFixture(t, home, realHome, "")
@@ -786,6 +789,7 @@ func TestWorkerFourthSlotReservation(t *testing.T) {
 	})
 
 	t.Run("dirty-harness-checkout-does-not-defer-non-harness-4th-slot", func(t *testing.T) {
+		t.Parallel()
 		home := t.TempDir()
 		realHome := t.TempDir()
 		harnessRoot, _, defaultID := initHarnessEvalGateFixture(t, home, realHome, "")

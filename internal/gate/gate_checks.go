@@ -191,12 +191,16 @@ func (c *diffSecretCursor) step(line string, rep *GateReport) {
 		return
 	}
 	if c.inHunk && strings.HasPrefix(line, "+") {
-		if lineHasSecret(line[1:]) {
+		if cls, ok := secretNeedleClass(line[1:]); ok {
+			detail := fmt.Sprintf("added line matched secret pattern (%s)", cls)
+			if c.curFile != "" {
+				detail = fmt.Sprintf("added line matched secret pattern: %s:%d (%s)", c.curFile, c.nextLine, cls)
+			}
 			rep.Findings = append(rep.Findings, GateFinding{
 				Check:  "secrets",
 				Path:   c.curFile,
 				Line:   c.nextLine,
-				Detail: "added line matched secret pattern",
+				Detail: detail,
 			})
 		}
 		c.nextLine++
@@ -234,10 +238,21 @@ func parseHunkNewStart(header string) int {
 }
 
 func lineHasSecret(s string) bool {
+	_, ok := secretNeedleClass(s)
+	return ok
+}
+
+func secretNeedleClass(s string) (string, bool) {
 	if s == "" {
-		return false
+		return "", false
 	}
-	return redact.Redact(s) != s || privateKeyHeaderRe.MatchString(s)
+	if cls, ok := redact.FirstNeedle(s); ok {
+		return cls, true
+	}
+	if privateKeyHeaderRe.MatchString(s) {
+		return "private key", true
+	}
+	return "", false
 }
 
 func checkCommitTrailers(ctx context.Context, tgt gateTarget, rep *GateReport) error {

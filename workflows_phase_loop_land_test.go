@@ -9,6 +9,7 @@ import (
 )
 
 func TestV910WorkflowsPhaseLoopLandJudgeTrailLeaseAndDynamicFamily(t *testing.T) {
+	t.Parallel()
 	t.Run("phase_loop refuses .agents/trail.jsonl lease patterns and allows safe globs", func(t *testing.T) {
 		for _, bad := range []string{
 			".agents/trail.jsonl", "./.agents/trail.jsonl", ".agents/./trail.jsonl", ".agents//trail.jsonl",
@@ -239,6 +240,7 @@ printf '%s\n' '` + tc.agyOut + `'`
 }
 
 func TestWorkflowPhaseLoopPreservesTrailingSlashDirectoryLease(t *testing.T) {
+	t.Parallel()
 	binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
 	logFile := filepath.Join(workDir, "fyr.log")
 	fakeFyr := `echo "$*" >> ` + logFile + `
@@ -331,6 +333,7 @@ esac`
 }
 
 func TestWorkflowScriptsPhaseLoopLandIntentCLI(t *testing.T) {
+	t.Parallel()
 	setupFakeFyr := func(t *testing.T, checkIntentBody string) (binDir, workDir, homeDir, logFile, capFile string) {
 		t.Helper()
 		binDir, workDir, homeDir = t.TempDir(), t.TempDir(), t.TempDir()

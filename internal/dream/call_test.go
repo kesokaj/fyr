@@ -29,6 +29,7 @@ func TestCallReturnsAtTheDeadlineDespiteAGrandchild(t *testing.T) {
 		"left the group": "#!/bin/sh\nsetsid sleep 60 &\necho $! > \"$PIDFILE\"\nsleep 60\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			if strings.Contains(script, "setsid") {
 				if _, err := exec.LookPath("setsid"); err != nil {
 					t.Skip("no setsid on PATH")
@@ -70,6 +71,7 @@ func TestCallReturnsAtTheDeadlineDespiteAGrandchild(t *testing.T) {
 // (review of the BUG-169 fix, round 1). The answer is kept, and the group is
 // killed once the CLI is done.
 func TestCallKeepsTheAnswerWhenAHelperOutlivesTheCLI(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "holder")
 	pidfile := filepath.Join(dir, "pid")
@@ -112,8 +114,12 @@ func TestHelperCall(t *testing.T) {
 // the operator's credentials (review of the BUG-169 fix, round 1). An
 // interrupt or a termination kills the group, then fyr dies as before.
 func TestCallKillsTheGroupOnInterrupt(t *testing.T) {
+	t.Parallel()
 	for name, sig := range map[string]os.Signal{"interrupt": os.Interrupt, "hangup": syscall.SIGHUP, "terminate": syscall.SIGTERM} {
-		t.Run(name, func(t *testing.T) { callKilledBy(t, sig) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			callKilledBy(t, sig)
+		})
 	}
 }
 
@@ -170,11 +176,15 @@ func callKilledBy(t *testing.T, sig os.Signal) {
 // security review of v2.6.2..66f3412, finding 1). An ignored signal now
 // leaves the CLI alone.
 func TestCallLeavesTheGroupOnAnIgnoredSignal(t *testing.T) {
+	t.Parallel()
 	for name, s := range map[string]struct {
 		trap string
 		sig  os.Signal
 	}{"hangup": {"HUP", syscall.SIGHUP}, "interrupt": {"INT", os.Interrupt}} {
-		t.Run(name, func(t *testing.T) { callIgnoring(t, s.trap, s.sig) })
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			callIgnoring(t, s.trap, s.sig)
+		})
 	}
 }
 

@@ -105,6 +105,7 @@ func TestVisibleHomeVariants(t *testing.T) {
 		{"trusted", "a trusted workspace covers dream-work (/)"},
 	} {
 		t.Run(c.variant, func(t *testing.T) {
+			t.Parallel()
 			home, work := oracleHome(t, c.variant)
 			ok, why := visibleHome(argv0, home, work, os.Environ())
 			if ok != (c.why == "") || why != c.why {
@@ -216,6 +217,7 @@ func TestVisibleHomeShapes(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			home, work := oracleHome(t, "none")
 			c.edit(home)
 			ok, why := visibleHome(argv0, home, work, os.Environ())
@@ -279,6 +281,7 @@ func TestVisibleHomeWork(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			home, work := oracleHome(t, "none")
 			real := c.edit(home, work)
 			if r, err := filepath.EvalSymlinks(real); err == nil {

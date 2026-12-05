@@ -14,6 +14,7 @@ import (
 // there is no other kind of machine: neither skill reads the vendor, and
 // neither names a `.claude` path or Claude Code's old memory directory.
 func TestInitProjectAndDreamNameOneCLI(t *testing.T) {
+	t.Parallel()
 	for _, path := range []string{"skills/fyr-init-project/SKILL.md", "skills/fyr-dream/SKILL.md"} {
 		skill, err := os.ReadFile(path)
 		if err != nil {
@@ -33,6 +34,7 @@ func TestInitProjectAndDreamNameOneCLI(t *testing.T) {
 // links the other two by relative path; the IDs flow R# → M# → T# → tasks;
 // and no template names a file the scaffold no longer has.
 func TestInitProjectRootDocs(t *testing.T) {
+	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
 	for _, gone := range []string{"REQUIREMENTS.md", "ROADMAP.md"} {
 		if _, err := os.Lstat(dir + gone); !errors.Is(err, fs.ErrNotExist) {
@@ -89,6 +91,7 @@ func TestInitProjectRootDocs(t *testing.T) {
 // TestProjectIndexingLifecycleSkills pins /fyr-init-project's indexing steps
 // (Step 1 git init check + Step 6 fyr index & fyr ast --map).
 func TestProjectIndexingLifecycleSkills(t *testing.T) {
+	t.Parallel()
 	checks := map[string][]string{
 		"skills/fyr-init-project/SKILL.md": {
 			"name: fyr-init-project",
@@ -147,6 +150,7 @@ func assertDocContains(t *testing.T, path string, want, forbid []string) string 
 // agent-safety Caution/no-frontmatter guards), and Track 3 git shared contracts
 // and ledger (PRD.md, TODO.md, LOG.md) plus machine-projectable SPEC-TEMPLATE.md.
 func TestInitProjectAudienceSplit(t *testing.T) {
+	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
 
 	agents := assertDocContains(t, dir+"AGENTS.md",

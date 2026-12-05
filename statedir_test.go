@@ -17,6 +17,7 @@ import (
 // literal naming the directory, old name or new, anywhere in the Go tree but
 // the line of StateDir fails here, tests included.
 func TestStateDirHasOneHome(t *testing.T) {
+	t.Parallel()
 	if harness.StateDir != ".config/fyr" {
 		t.Errorf("StateDir = %q, want .config/fyr", harness.StateDir)
 	}

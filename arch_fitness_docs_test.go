@@ -31,6 +31,7 @@ func steSentenceRatchetViolations(notes []string) []string {
 // STE sentence length advisory (zero blocking Findings) for consumer repos
 // (PLAN-2026-11-27-craft-cleanup, ADR-535, ADR-537).
 func TestTrack1DocsSTESentenceRatchet(t *testing.T) {
+	t.Parallel()
 	requireGitCheckoutForDocs(t)
 	if n := countTrack1Docs(t); n < minTrack1Docs {
 		t.Fatalf("found %d tracked Track 1 docs, want at least %d", n, minTrack1Docs)

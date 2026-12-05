@@ -11,6 +11,7 @@ import (
 )
 
 func TestWorkflowScriptsPhaseLoop(t *testing.T) {
+	t.Parallel()
 	disjointSlices := func() []map[string]any {
 		return []map[string]any{
 			{
@@ -419,6 +420,7 @@ for c in calls:
 }
 
 func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
+	t.Parallel()
 	sliceA := func(extra map[string]any) []map[string]any {
 		s := map[string]any{
 			"id": "slice-a", "goal": "Add alpha helper",
@@ -601,6 +603,7 @@ with tempfile.TemporaryDirectory() as td:
 }
 
 func TestWorkflowScriptsPhaseLoopFyrHomeNormalization(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -946,6 +949,7 @@ func validateHeadlessGitEnv(envMap map[string]string, expectIsolated bool) []str
 }
 
 func TestWorkflowScriptsPhaseLoopAuditAndWorkerFailClosed(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1164,6 +1168,7 @@ for rk in ("reviewer", "security", "verifier"):
 }
 
 func TestWorkflowRound4PhaseLoopLeaseAndErrorRedaction(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}

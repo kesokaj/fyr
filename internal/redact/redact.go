@@ -28,29 +28,52 @@ const redactedValue = "[redacted by fyr]"
 const needleMask byte = 0xA5
 
 var (
-	needlesOnce   sync.Once
-	prefixNeedles []string
-	beginNeedle   string
-	blockOpen     *regexp.Regexp
-	blockClose    *regexp.Regexp
+	needlesOnce          sync.Once
+	prefixNeedles        []string
+	needleClassByPattern map[string]string
+	beginNeedle          string
+	blockOpen            *regexp.Regexp
+	blockClose           *regexp.Regexp
 )
 
-var maskedPrefixNeedles = []string{
-	"\x88\x88\x88\x88\x88\xe7\xe0\xe2\xec\xeb", "\xf5\xf7\xec\xf3\xe4\xf1\xe0\x85\xee\xe0\xfc",
-	"\xe4\xee\xec\xe4", "\xe4\xf6\xec\xe4", "\xe4\xec\xdf\xc4", "\xdc\xc4\x97\x9c\x8b", "\xe2\xea\xe6\xf6\xf5\xfd\x88",
-	"\xc2\xcd\xd5\xfa", "\xc2\xcd\xca\xfa", "\xc2\xcd\xd6\xfa", "\xc2\xcd\xd0\xfa", "\xc2\xcd\xd7\xfa",
-	"\xc2\xcc\xd1\xcd\xd0\xc7\xfa\xd5\xc4\xd1\xfa",
-	"\xc2\xc9\xd5\xc4\xd1\x88", "\xc2\xc9\xc1\xd1\x88", "\xc2\xc9\xd7\xd1\x88", "\xc2\xc9\xd5\xd1\xd1\x88",
-	"\xd6\xce\x88\xc4\xcb\xd1\x88", "\xd6\xce\x88\xd5\xd7\xca\xcf\x88",
+type maskedPrefixNeedle struct {
+	masked string
+	class  string
+}
+
+var maskedPrefixNeedles = []maskedPrefixNeedle{
+	{"\x88\x88\x88\x88\x88\xe7\xe0\xe2\xec\xeb", "private key"},
+	{"\xf5\xf7\xec\xf3\xe4\xf1\xe0\x85\xee\xe0\xfc", "private key"},
+	{"\xe4\xee\xec\xe4", "aws access key"},
+	{"\xe4\xf6\xec\xe4", "aws session key"},
+	{"\xe4\xec\xdf\xc4", "google api key"},
+	{"\xdc\xc4\x97\x9c\x8b", "google oauth token"},
+	{"\xe2\xea\xe6\xf6\xf5\xfd\x88", "google oauth secret"},
+	{"\xc2\xcd\xd5\xfa", "github token"},
+	{"\xc2\xcd\xca\xfa", "github token"},
+	{"\xc2\xcd\xd6\xfa", "github token"},
+	{"\xc2\xcd\xd0\xfa", "github token"},
+	{"\xc2\xcd\xd7\xfa", "github token"},
+	{"\xc2\xcc\xd1\xcd\xd0\xc7\xfa\xd5\xc4\xd1\xfa", "github token"},
+	{"\xc2\xc9\xd5\xc4\xd1\x88", "gitlab token"},
+	{"\xc2\xc9\xc1\xd1\x88", "gitlab token"},
+	{"\xc2\xc9\xd7\xd1\x88", "gitlab token"},
+	{"\xc2\xc9\xd5\xd1\xd1\x88", "gitlab token"},
+	{"\xd6\xce\x88\xc4\xcb\xd1\x88", "anthropic key"},
+	{"\xd6\xce\x88\xd5\xd7\xca\xcf\x88", "openai key"},
 	// Stripe webhook secrets and PyPI tokens (security review 2026-09-30, f3);
 	// Stripe live/test keys stay in keywordNeedles (`sk_test_` sits in `task_test_`).
-	"\xd2\xcd\xd6\xc0\xc6\xfa",
-	"\xd5\xdc\xd5\xcc\x88\xe4\xc2\xe0\xec\xc6\xed\xc9\xd2\xc4\xf6\x90\xd3\xc6\xc8\xc6",
-	"\xd5\xdc\xd5\xcc\x88\xe4\xc2\xe0\xeb\xc1\xe2\xf3\xdf\xc1\xe6\x90\xd2\xc0\xfd\xe7\xd5\xe9\xc8\x9c\xdc\xff\xd2",
-	"\xd6\xce\x88\xd6\xd3\xc6\xc4\xc6\xc6\xd1\x88", "\xd6\xce\x88\xc4\xc1\xc8\xcc\xcb\x88", "\xd6\xce\x88\xeb\xca\xcb\xc0\x88",
+	{"\xd2\xcd\xd6\xc0\xc6\xfa", "stripe webhook secret"},
+	{"\xd5\xdc\xd5\xcc\x88\xe4\xc2\xe0\xec\xc6\xed\xc9\xd2\xc4\xf6\x90\xd3\xc6\xc8\xc6", "pypi token"},
+	{"\xd5\xdc\xd5\xcc\x88\xe4\xc2\xe0\xeb\xc1\xe2\xf3\xdf\xc1\xe6\x90\xd2\xc0\xfd\xe7\xd5\xe9\xc8\x9c\xdc\xff\xd2", "pypi token"},
+	{"\xd6\xce\x88\xd6\xd3\xc6\xc4\xc6\xc6\xd1\x88", "openai key"},
+	{"\xd6\xce\x88\xc4\xc1\xc8\xcc\xcb\x88", "openai key"},
+	{"\xd6\xce\x88\xeb\xca\xcb\xc0\x88", "openai key"},
 	// An age key and DigitalOcean tokens (v1.14.0 gate, security f1).
-	"\xe4\xe2\xe0\x88\xf6\xe0\xe6\xf7\xe0\xf1\x88\xee\xe0\xfc\x88",
-	"\xc1\xca\xd5\xfa\xd3\x94\xfa", "\xc1\xca\xca\xfa\xd3\x94\xfa", "\xc1\xca\xd7\xfa\xd3\x94\xfa",
+	{"\xe4\xe2\xe0\x88\xf6\xe0\xe6\xf7\xe0\xf1\x88\xee\xe0\xfc\x88", "age secret key"},
+	{"\xc1\xca\xd5\xfa\xd3\x94\xfa", "digitalocean token"},
+	{"\xc1\xca\xca\xfa\xd3\x94\xfa", "digitalocean token"},
+	{"\xc1\xca\xd7\xfa\xd3\x94\xfa", "digitalocean token"},
 }
 
 const (
@@ -72,9 +95,16 @@ func ensureNeedles() {
 
 func initNeedles() {
 	prefixNeedles = make([]string, len(maskedPrefixNeedles))
+	needleClassByPattern = make(map[string]string, len(maskedPrefixNeedles)+len(keywordNeedles)+1)
 	for i, m := range maskedPrefixNeedles {
-		prefixNeedles[i] = unmaskNeedle(m)
+		u := unmaskNeedle(m.masked)
+		prefixNeedles[i] = u
+		needleClassByPattern[u] = m.class
 	}
+	for _, k := range keywordNeedles {
+		needleClassByPattern[k.pattern] = k.pattern
+	}
+	needleClassByPattern["orphan block end"] = "private key"
 	beginNeedle = prefixNeedles[0]
 	blockOpen = regexp.MustCompile(unmaskNeedle(maskedBlockOpen))
 	blockClose = regexp.MustCompile(unmaskNeedle(maskedBlockClose))
@@ -84,47 +114,13 @@ func initNeedles() {
 // case, because the common forms are GITHUB_TOKEN=, DB_PASSWORD: and
 // Authorization: Bearer (security review 2026-09-17, finding 1). Pattern is
 // the name a redaction records, never the matched text.
-// secretRe is the "secret assignment" needle, named so its accept function
-// can read its groups by name.
-var secretRe = regexp.MustCompile(`(?i)(?:^|[^a-z0-9]|\\[nrt])(?P<flag>--)?(?P<key>(?:[a-z0-9_][a-z0-9_-]*[_-])?(?:pass|pwd)[a-z0-9_-]*|(?:[a-z0-9_][a-z0-9_-]*)?(?:pass(?:word|wd|phrase)|secret|token|api[_-]?key)[a-z0-9_-]*)["']?\s*(?P<sep>[:=]|\s)\s*(?:"(?P<dq>[^"]*)"|'(?P<sq>[^']*)'|(?P<bare>\S*))`)
-
-var numericTokenCountPrefixes = map[string]bool{
-	"est": true, "input": true, "output": true, "max": true, "min": true,
-	"total": true, "actual": true, "cache": true, "cache_read": true,
-	"cacheread": true, "cache_write": true, "cachewrite": true, "cached": true,
-	"prompt": true, "completion": true, "context": true, "budget": true,
-	"used": true, "limit": true, "num": true, "count": true, "window": true,
-	"last_actual": true, "lastactual": true, "turn": true, "peak": true,
-}
-
-func isTokenCountDigits(s string) bool {
-	if s == "" || len(s) > 9 {
-		return false
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isNumericTokenCountKey(key string) bool {
-	prefix, ok := strings.CutSuffix(key, "tokens")
-	if !ok {
-		return false
-	}
-	prefix = strings.TrimRight(prefix, "_-")
-	return numericTokenCountPrefixes[prefix]
-}
-
 var keywordNeedles = []struct {
 	pattern string
 	re      *regexp.Regexp
-	// accept, when set, judges a match by its submatches; a needle whose
+	// match, when set, scans the line with a custom matcher; a needle whose
 	// shape alone over-reaches (an assignment whose "value" is prose) gets
 	// one (audit 2026-09-30, IN1).
-	accept func(m []string) bool
+	match func(s string) bool
 }{
 	// One rule per kind (audit 2026-09-30, IN1): a key holding a word of the pass family (password, passwd,
 	// passphrase, pwd), secret, token or api key, followed by `:` or `=`,
@@ -139,24 +135,7 @@ var keywordNeedles = []struct {
 	// followed by a space (`passwords are hard`) or a short word is prose.
 	// `token=abcdefg` and `secret = my passphrase` are the accepted
 	// under-redaction, pinned in the test.
-	{"secret assignment", secretRe, func(m []string) bool {
-		g := func(name string) string { return m[secretRe.SubexpIndex(name)] }
-		if strings.TrimSpace(g("sep")) == "" && g("flag") == "" {
-			return false // a word, not an assignment or a flag
-		}
-		if g("dq") != "" || g("sq") != "" {
-			return true
-		}
-		v := strings.TrimRight(g("bare"), `,;)`)
-		key := strings.ToLower(g("key"))
-		if strings.Contains(key, "pass") || strings.Contains(key, "pwd") || strings.Contains(key, "secret") {
-			return len(v) >= 4
-		}
-		if !strings.Contains(key, "api") && isNumericTokenCountKey(key) && isTokenCountDigits(strings.TrimRight(v, "}]")) {
-			return false
-		}
-		return len(v) >= 8 || len(v) >= 6 && strings.ContainsAny(v, "0123456789")
-	}},
+	{"secret assignment", credAssignRe, hasSecretAssignment},
 	{"bearer", regexp.MustCompile(`(?i)bearer\s+\S`), nil},
 	{"authorization", regexp.MustCompile(`(?i)authorization["']?\s*:\s*\S`), nil},
 	// The user may be empty: redis://:pass@host.
@@ -261,16 +240,14 @@ func needleIn(s string) (string, bool) {
 		}
 	}
 	for _, k := range keywordNeedles {
-		if k.accept == nil {
-			if k.re.MatchString(s) {
+		if k.match != nil {
+			if k.match(s) {
 				return k.pattern, true
 			}
 			continue
 		}
-		for _, m := range k.re.FindAllStringSubmatch(s, -1) {
-			if k.accept(m) {
-				return k.pattern, true
-			}
+		if k.re.MatchString(s) {
+			return k.pattern, true
 		}
 	}
 	return "", false
@@ -389,15 +366,8 @@ func hasOrphanPEMCloseBeforeOpen(body, dec string, openLoc []int, decOpen, jsonl
 const pemDashes = "-----"
 
 var orphanPEMCloseSuffixes = []string{
-	"KEY",
-	"KEY BLOCK",
-	"CERTIFICATE",
-	"CERTIFICATE REQUEST",
-	"PGP MESSAGE",
-	"PGP SIGNATURE",
-	"PKCS7",
-	"X509 CRL",
-	"CSR",
+	"KEY", "KEY BLOCK", "CERTIFICATE", "CERTIFICATE REQUEST",
+	"PGP MESSAGE", "PGP SIGNATURE", "PKCS7", "X509 CRL", "CSR",
 }
 
 // hasOrphanPEMClose reports whether line contains a genuine PEM key/block
@@ -501,4 +471,27 @@ func Redact(text string) string {
 func RedactJSONL(text string) string {
 	out, _ := redactLines([]byte(text), true)
 	return string(out)
+}
+
+// FirstNeedle returns the class name of the first redaction needle matching s
+// (such as "secret assignment", "bearer", "private key", or "github token"),
+// never the matched secret text or raw vendor prefix.
+func FirstNeedle(s string) (string, bool) {
+	if s == "" {
+		return "", false
+	}
+	ensureNeedles()
+	_, recs := redactLines([]byte(s), false)
+	if len(recs) == 0 {
+		return "", false
+	}
+	return needleClass(recs[0].Pattern), true
+}
+
+func needleClass(pattern string) string {
+	ensureNeedles()
+	if cls, ok := needleClassByPattern[pattern]; ok && cls != "" {
+		return cls
+	}
+	return "secret"
 }

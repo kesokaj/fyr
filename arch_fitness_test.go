@@ -56,6 +56,7 @@ const dupHelperCeilingTable = `
 //   - modernc.org/sqlite* direct imports confined to the SQLite allowlist;
 //   - zero downward fan-in from orchestrators into domain packages.
 func TestPackageLayeringAndSQLiteConfinement(t *testing.T) {
+	t.Parallel()
 	requireGitCheckout(t)
 	files := guardedGoFiles(t)
 	if len(files) == 0 {
@@ -71,6 +72,7 @@ func TestPackageLayeringAndSQLiteConfinement(t *testing.T) {
 // func init() declarations and cross-package duplicate top-level prod helper
 // names (failing on new/grown offenders while allowing shrinking/removal).
 func TestNoNewInitOrDuplicateHelpers(t *testing.T) {
+	t.Parallel()
 	requireGitCheckout(t)
 	files := guardedGoFiles(t)
 	if len(files) == 0 {
@@ -246,6 +248,7 @@ func dupHelperCeilingFindings(got map[string][]string, ceiling map[string]int) [
 }
 
 func TestPackageLayeringBites(t *testing.T) {
+	t.Parallel()
 	good := map[string][]string{
 		".":                   {"embed"},
 		"internal/trail":      {"os", "strings"},
@@ -287,6 +290,7 @@ func TestPackageLayeringBites(t *testing.T) {
 }
 
 func TestNoNewInitOrDuplicateHelpersBites(t *testing.T) {
+	t.Parallel()
 	// Ceiling ratchet: shrinking or removing allowlisted entries must NOT fail.
 	if msgs := initCeilingFindings(map[string]int{"a.go": 1}, map[string]int{"a.go": 2, "gone.go": 1}); len(msgs) != 0 {
 		t.Fatalf("shrunk init ceiling failed: %v", msgs)

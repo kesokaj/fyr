@@ -44,6 +44,7 @@ func section(t *testing.T, text, head string) string {
 // (plan 2026-10-25-harness-audit-fix D13); both skills that push run it
 // before the push, by its installed path.
 func TestPushStepsRunTheTrailerCheck(t *testing.T) {
+	t.Parallel()
 	for path, head := range map[string]string{
 		"skills/fyr-handoff/SKILL.md":   "## Step 6",
 		"skills/fyr-preflight/SKILL.md": "## Step 6",
@@ -64,6 +65,7 @@ func TestPushStepsRunTheTrailerCheck(t *testing.T) {
 // retired fyr-harness-audit under ADR-542, and research/spec/requirements
 // ownership boundaries).
 func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
+	t.Parallel()
 	if _, err := os.Stat("skills/fyr-feedback-log/SKILL.md"); !os.IsNotExist(err) {
 		t.Errorf("skills/fyr-feedback-log/SKILL.md must be removed after folding into fyr-project-memory (err=%v)", err)
 	}
@@ -125,6 +127,7 @@ func TestWorkflowSkillsCarryNoStaleNames(t *testing.T) {
 // TestFeatureSkillEmptyRepoAndWorkersDRow pins structural Step 1 explorer gate
 // and Step 3 machine-parsed workers D-row format in skills/fyr-feature/SKILL.md.
 func TestFeatureSkillEmptyRepoAndWorkersDRow(t *testing.T) {
+	t.Parallel()
 	text := readSkill(t, "skills/fyr-feature/SKILL.md")
 	step1 := section(t, text, "## Step 1: Scope")
 	if !strings.Contains(step1, "`explorer`") {
@@ -139,6 +142,7 @@ func TestFeatureSkillEmptyRepoAndWorkersDRow(t *testing.T) {
 // TestColdReaderBudget pins the cold-reader numeric caps (15 tool calls,
 // 10 findings, 80 lines; not 30 tool calls) across fyr-feature and reviewer.
 func TestColdReaderBudget(t *testing.T) {
+	t.Parallel()
 	step3 := section(t, readSkill(t, "skills/fyr-feature/SKILL.md"), "## Step 3: Cold-reader check")
 	for _, want := range []string{"15 tool calls", "10 findings", "80 lines"} {
 		if !strings.Contains(step3, want) {
@@ -160,6 +164,7 @@ func TestColdReaderBudget(t *testing.T) {
 // (fyr resume, fyr git-check, /fyr-handoff, fyr metrics ingest) across context,
 // fyr-feature, and fyr-handoff.
 func TestResumeAndGitCheckAndSingleCommit(t *testing.T) {
+	t.Parallel()
 	ctx := readSkill(t, "context/AGENTS.md")
 	for _, want := range []string{"`fyr resume`", "`fyr git-check`", "`/fyr-handoff`", "`fyr metrics ingest`"} {
 		if !strings.Contains(ctx, want) {
@@ -181,6 +186,7 @@ func TestResumeAndGitCheckAndSingleCommit(t *testing.T) {
 }
 
 func TestCombinedContextRulesAndRepoAgentsUnder15KB(t *testing.T) {
+	t.Parallel()
 	const budget = 15000
 	var paths []string
 	for _, pat := range []string{"context/*.md", "rules/*.md"} {
@@ -246,6 +252,7 @@ func parseSkillFrontmatterDescription(t *testing.T, path string) string {
 }
 
 func TestSkillFrontmatterDescriptionsUnder140Chars(t *testing.T) {
+	t.Parallel()
 	const maxChars = 140
 	skills, err := filepath.Glob("skills/*/SKILL.md")
 	if err != nil || len(skills) == 0 {
@@ -263,6 +270,7 @@ func TestSkillFrontmatterDescriptionsUnder140Chars(t *testing.T) {
 }
 
 func TestNoForbiddenStaticCodenamesOrWarningEmoji(t *testing.T) {
+	t.Parallel()
 	for _, root := range []string{"context", "rules", "agents", "skills"} {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -327,6 +335,7 @@ func assertSkillTextCases(t *testing.T, cases []skillTextCase) {
 // (runnable distroless + imagetools inspect in docker, ignore_changes + var.git_sha
 // in terraform) and PRD.md R7 optional-change / single-handoff markers.
 func TestV910SkillTemplatesAndR7Alignment(t *testing.T) {
+	t.Parallel()
 	assertSkillTextCases(t, []skillTextCase{
 		{
 			name:   "docker-distroless-runnable",
@@ -418,6 +427,7 @@ func findSkillDescOverlaps(descs map[string]string, minShared int) []string {
 // prompt-tax diet for the six >20 KB skills, R7 single-handoff close in
 // fyr-feature, and frontmatter keyword deduplication across all skills).
 func TestV910SkillDietBudget(t *testing.T) {
+	t.Parallel()
 	const (
 		maxDietBytes    = 13 * 1024 // 13,312 B per trimmed skill
 		maxGolangBytes  = 12 * 1024 // 12,288 B for golang SKILL.md
@@ -530,6 +540,7 @@ func TestV910SkillDietBudget(t *testing.T) {
 // trimmed core skills or the new Phase 17 progressive references/*.md files may
 // trip internal/redact or the PEM private-key header check used by fyr gate.
 func TestV910SkillDietNoSecretPatterns(t *testing.T) {
+	t.Parallel()
 	privKeyRe := regexp.MustCompile("-----BEG" + "IN ([A-Z0-9 ]+ )?PRIV" + "ATE KEY-----")
 	hasSecret := func(line string) bool {
 		return line != "" && (redact.Redact(line) != line || privKeyRe.MatchString(line))

@@ -14,6 +14,7 @@ import (
 // brain.db, search.db, metrics.db), required SPEC-* headings and 4-column
 // failure table header, and the <= 6300 B context/AGENTS.md budget.
 func TestSkillsAudienceSplit(t *testing.T) {
+	t.Parallel()
 	assertSkillTextCases(t, []skillTextCase{
 		{
 			name: "docs-ste100-80-5-track-matrix",
@@ -85,6 +86,7 @@ var deprecatedSearchASTRe = regexp.MustCompile(`fyr search\s+--(slice|contracts|
 // and skills/ off ADR-537 deprecated shims (D1 fyr ast, D4 auto sim record
 // --json-in, and D5 binary fyr auto on/off).
 func TestADR537AgentsSkillsNoDeprecatedShims(t *testing.T) {
+	t.Parallel()
 	for _, root := range []string{"agents", "skills"} {
 		err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {

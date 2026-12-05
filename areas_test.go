@@ -30,6 +30,7 @@ type goTestRun struct {
 // tracked _test.go. Go prints `ok` when a pattern matches nothing or targets the
 // wrong package.
 func TestAreasRunPatternsExist(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -79,6 +80,7 @@ func checkAreasMutations(t *testing.T, text string, funcs map[string][]string) {
 }
 
 func TestMissingRunPatternsScopesPackage(t *testing.T) {
+	t.Parallel()
 	funcs := map[string][]string{
 		".":                    {"TestRootPin"},
 		"cmd/fyr":              {"TestHarnessMap"},

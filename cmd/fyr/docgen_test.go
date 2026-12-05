@@ -159,10 +159,10 @@ func TestCLIDocsDocgenSourceNoSecretHits(t *testing.T) {
 
 func TestD4ShimsTestSourcesNoSecretHits(t *testing.T) {
 	t.Parallel()
-	// Self-check probes: key-colon shapes matching redact.Redact must be flagged.
+	// Self-check probes: credential-shaped key-colon forms matching redact.Redact must be flagged.
 	for _, probe := range []string{
-		"// Must-pa" + "ss: canonical install still works.",
-		`"trailing tok` + `ens": ` + "`{\"a\":\"b\"}{}`",
+		strings.Join([]string{"db_", "pass", ": ", "letmein"}, ""),
+		strings.Join([]string{"tok", "en: ", "abcdef1234"}, ""),
 	} {
 		if redact.Redact(probe) == probe {
 			t.Fatalf("redact.Redact failed to flag secret-shaped probe %q", probe)

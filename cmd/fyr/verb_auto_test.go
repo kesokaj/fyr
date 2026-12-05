@@ -213,6 +213,7 @@ func TestUninstallRemovesAutoTimerKeepsItsFiles(t *testing.T) {
 }
 
 func TestStatusAutoLine(t *testing.T) {
+	t.Setenv(harness.ChildEnv, "1")
 	home, _ := autoHome(t)
 	var out bytes.Buffer
 	if err := run([]string{"install", "--home", home}, &out); err != nil {
@@ -236,6 +237,7 @@ func TestStatusAutoLine(t *testing.T) {
 // A failed stop of auto's timer or a legacy dream timer stops nothing else,
 // and the exit status says so.
 func TestUninstallGoesOnWhenTheAutoTimerFails(t *testing.T) {
+	t.Setenv(harness.ChildEnv, "1")
 	home, _ := autoHome(t)
 	var out bytes.Buffer
 	if err := run([]string{"install", "--home", home}, &out); err != nil {
@@ -264,6 +266,7 @@ func TestUninstallJoinsTimerAndHarnessErrors(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("StrictStop timer failure applies on linux")
 	}
+	t.Setenv(harness.ChildEnv, "1")
 	home, _ := autoHome(t)
 	var out bytes.Buffer
 	if err := run([]string{"install", "--home", home}, &out); err != nil {

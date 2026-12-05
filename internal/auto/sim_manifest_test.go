@@ -140,12 +140,12 @@ func assertSIMManifestRejectCases(t *testing.T) {
 func TestSIMAutoEvalGate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("kept-with-policy-model-predicted-row-and-baseline", testSIMEvalGateKept)
-	t.Run("not-kept-short-circuit-missed-rows", testSIMEvalGateNotKeptShortCircuit)
-	t.Run("pre-eval-reject-writes-no-sim-row", testSIMEvalGatePreEvalNoRow)
-	t.Run("eval-pair-error-writes-skipped", testSIMEvalGateEvalPairErrorSkipped)
-	t.Run("apply-fail-writes-not-kept", testSIMEvalGateApplyFailNotKept)
-	t.Run("missing-manifest-fallback", testSIMEvalGateMissingManifestFallback)
+	t.Run("kept-with-policy-model-predicted-row-and-baseline", func(t *testing.T) { t.Parallel(); testSIMEvalGateKept(t) })
+	t.Run("not-kept-short-circuit-missed-rows", func(t *testing.T) { t.Parallel(); testSIMEvalGateNotKeptShortCircuit(t) })
+	t.Run("pre-eval-reject-writes-no-sim-row", func(t *testing.T) { t.Parallel(); testSIMEvalGatePreEvalNoRow(t) })
+	t.Run("eval-pair-error-writes-skipped", func(t *testing.T) { t.Parallel(); testSIMEvalGateEvalPairErrorSkipped(t) })
+	t.Run("apply-fail-writes-not-kept", func(t *testing.T) { t.Parallel(); testSIMEvalGateApplyFailNotKept(t) })
+	t.Run("missing-manifest-fallback", func(t *testing.T) { t.Parallel(); testSIMEvalGateMissingManifestFallback(t) })
 }
 
 func makeManifestBranchWork(t *testing.T, root, newAlpha, manifestLine string) func(context.Context, isolate.WorkerOptions, ...string) ([]isolate.WorkerResult, error) {

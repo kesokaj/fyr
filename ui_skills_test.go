@@ -11,6 +11,7 @@ import (
 // slot can hold stored text. Every value in a non-empty innerHTML goes
 // through esc, and a slot through slotOf too, since a slot lands in a style.
 func TestChartsEscapeInnerHTML(t *testing.T) {
+	t.Parallel()
 	js := readSkill(t, "skills/frontend-ui-economist/assets/charts.js")
 	// The definitions, or a call site proves nothing: an identity esc passes
 	// the scan below.
@@ -51,6 +52,7 @@ func TestChartsEscapeInnerHTML(t *testing.T) {
 // TestModernOverrides pins the paragraph that answers P11's security review
 // (PLAN.md D23), since the body below it still says the opposite.
 func TestModernOverrides(t *testing.T) {
+	t.Parallel()
 	s := readSkill(t, "skills/frontend-ui-modern/SKILL.md")
 	over := section(t, s, "## Harness overrides")
 	for _, want := range []string{"win over every other line of this skill", "`references/`", "public or OSS work only", "`npx shadcn@4.23.0`", "`npx skills add shadcn/ui` is not run", "never an authority"} {

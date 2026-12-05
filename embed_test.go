@@ -13,6 +13,7 @@ import (
 // embedded with the same bytes — `.gitkeep` files included, which `embed`
 // skips without `all:` (plan D2).
 func TestFilesMatchTree(t *testing.T) {
+	t.Parallel()
 	disk := os.DirFS(".")
 	n := 0
 	for _, root := range []string{"context", "skills", "agents", "commands", "rules", "workflows"} {
@@ -52,6 +53,7 @@ func TestFilesMatchTree(t *testing.T) {
 // finding 1). The embedded set must therefore equal what git tracks, in both
 // directions.
 func TestEmbedHoldsOnlyTrackedFiles(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -113,6 +115,7 @@ func slateUIDisallowedReason(path string) string {
 }
 
 func TestFrontendSlateUITrimmedAllowlist(t *testing.T) {
+	t.Parallel()
 	if _, err := fs.ReadFile(Files, "skills/frontend-slate-ui/SKILL.md"); err != nil {
 		t.Fatalf("skills/frontend-slate-ui/SKILL.md not embedded: %v", err)
 	}

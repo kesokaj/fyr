@@ -302,6 +302,7 @@ func assertSafeArtifactPrompt(t *testing.T, prompt string) {
 }
 
 func TestWorkflowScriptsSharedLibAndSyntax(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -623,6 +624,7 @@ func assertWorkflowLoaderSymlinkedSrc(t *testing.T, instDir, homeDir, poisonWork
 }
 
 func TestWorkflowScriptsNoSecretPatterns(t *testing.T) {
+	t.Parallel()
 	// Verify the guard catches the dict-literal shape while allowing separate key assignment.
 	badLine := `"` + "pass" + `ed": units - failed,`
 	if redact.Redact(badLine) == badLine {
@@ -655,6 +657,7 @@ func TestWorkflowScriptsNoSecretPatterns(t *testing.T) {
 }
 
 func TestWorkflowAuditParallel(t *testing.T) {
+	t.Parallel()
 	const (
 		script     = "workflows/audit_parallel.py"
 		pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"anthropic pool healthy"}\n'`

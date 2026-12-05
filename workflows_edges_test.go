@@ -13,6 +13,7 @@ import (
 )
 
 func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
+	t.Parallel()
 	empty := runWorkflowScript(t, "workflows/preflight_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": "false",
@@ -187,6 +188,7 @@ assert enum == want, f"STAGE_SCHEMA verdict enum={enum}, want {want}"
 }
 
 func TestWorkflowScriptsReviewParallelEdges(t *testing.T) {
+	t.Parallel()
 	res := runWorkflowScript(t, "workflows/review_parallel.py", map[string]any{
 		"scope_text": "git diff HEAD",
 		"scope_slug": "../../escape/dir",
@@ -371,6 +373,7 @@ for call in agent_calls:
 }
 
 func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
+	t.Parallel()
 	const (
 		pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"anthropic pool healthy"}\n'`
 		pickGemini = `printf '{"model":"gemini-4-carbon-high","fallback_reason":"anthropic quota low"}\n'`
@@ -565,6 +568,7 @@ func promptArtifactRel(t *testing.T, prompt string) string {
 }
 
 func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
+	t.Parallel()
 	const forbidGoTest = "Do NOT run `go test`"
 
 	t.Run("under threshold stays unsharded and forbids go test", func(t *testing.T) {
@@ -869,6 +873,7 @@ with tempfile.TemporaryDirectory() as td:
 }
 
 func TestWorkflowPreflightGateNotExaminedContract(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1309,6 +1314,7 @@ exit 0`)
 }
 
 func TestWorkflowFyrHomeNormalizationParity(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1542,6 +1548,7 @@ finally:
 `
 
 func TestWorkflowLibLoaderNoSysPathMutation(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1601,6 +1608,7 @@ func TestWorkflowLibLoaderNoSysPathMutation(t *testing.T) {
 }
 
 func TestWorkflowResolveBinDiagnosticAndHeadlessEnv(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -1814,6 +1822,7 @@ finally:
 }
 
 func TestWorkflowHardeningStrictHomePreflightAndSecurityBrief(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -2218,6 +2227,7 @@ assert ".agents/skills/fyr-review/references/security-checklist.md" in sec, sec
 }
 
 func TestWorkflowRound4Remediation(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -3094,6 +3104,7 @@ func preflightArgs(rev, sec, ver bool, extra map[string]any) map[string]any {
 }
 
 func TestWorkflowPreflightPhase5B(t *testing.T) {
+	t.Parallel()
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed")
@@ -3485,6 +3496,7 @@ func assertPreflightRoute(t *testing.T, out map[string]any, key string, enabled 
 }
 
 func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
+	t.Parallel()
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed")
@@ -3558,6 +3570,7 @@ func runPreflightMetricsRouteCase(t *testing.T, pyBin string, tc preflightMetric
 }
 
 func TestWorkflowPreflightVerifierOnlyRecordsJudgeModel(t *testing.T) {
+	t.Parallel()
 	pyBin, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("python3 not installed")
@@ -3575,6 +3588,7 @@ func TestWorkflowPreflightVerifierOnlyRecordsJudgeModel(t *testing.T) {
 }
 
 func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
+	t.Parallel()
 	read := func(rel string) string {
 		t.Helper()
 		b, err := os.ReadFile(filepath.FromSlash(rel))

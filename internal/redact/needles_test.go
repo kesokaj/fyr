@@ -69,11 +69,14 @@ func needlesIn(s string) []string {
 		}
 	}
 	for _, k := range keywordNeedles {
-		for _, m := range k.re.FindAllStringSubmatch(s, -1) {
-			if k.accept == nil || k.accept(m) {
+		if k.match != nil {
+			if k.match(s) {
 				hit = append(hit, k.pattern)
-				break
 			}
+			continue
+		}
+		if k.re.MatchString(s) {
+			hit = append(hit, k.pattern)
 		}
 	}
 	return hit
@@ -225,5 +228,40 @@ func TestEveryKeywordNeedleHasANearMiss(t *testing.T) {
 		if !patterns[name] {
 			t.Errorf("keywordNearMiss names %q, which is not in keywordNeedles", name)
 		}
+	}
+}
+
+func TestFirstNeedleReturnsSafeClassNames(t *testing.T) {
+	t.Parallel()
+	ensureNeedles()
+	for _, n := range prefixNeedles {
+		sample := "prefix " + n + "SAMPLEVALUE"
+		cls, ok := FirstNeedle(sample)
+		if !ok || cls == "" {
+			t.Errorf("FirstNeedle(%q) = (%q, %v), want non-empty class", n, cls, ok)
+			continue
+		}
+		if strings.Contains(cls, n) || strings.Contains(cls, "SAMPLEVALUE") {
+			t.Errorf("FirstNeedle leaked raw prefix or value: prefix=%q class=%q", n, cls)
+		}
+	}
+	for _, s := range shapeSecrets {
+		cls, ok := FirstNeedle(s)
+		if !ok || cls == "" {
+			t.Errorf("FirstNeedle(%q) = (%q, %v), want non-empty class", s, cls, ok)
+		}
+		if strings.Contains(cls, "FAKEVALUE") {
+			t.Errorf("FirstNeedle leaked secret value in class %q", cls)
+		}
+	}
+	orphan := strings.Join([]string{"---", "--END CERT", "IFICATE---", "--"}, "")
+	if cls, ok := FirstNeedle(orphan); !ok || cls != "private key" {
+		t.Errorf("FirstNeedle(orphan block end) = (%q, %v), want (%q, true)", cls, ok, "private key")
+	}
+	if cls := needleClass("orphan block end"); cls != "private key" {
+		t.Errorf("needleClass(orphan block end) = %q, want %q", cls, "private key")
+	}
+	if cls := needleClass("unknown-raw-pattern"); cls != "secret" {
+		t.Errorf("needleClass(unknown) = %q, want fail-closed %q", cls, "secret")
 	}
 }

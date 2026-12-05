@@ -134,22 +134,26 @@ func gateEvalOutcome(row string, n, runs int) EvalOutcome {
 	return out
 }
 
+func TestEvalGateSubprocessCheckoutAndNoRepo(t *testing.T) {
+	runEvalGateSubprocessCheckoutAndNoRepo(t)
+}
+
 func TestEvalGate(t *testing.T) {
-	t.Run("keep-rule-applies-and-reports-install-pending", runEvalGateKeepRuleApplies)
-	t.Run("target-row-score-falls-becomes-proposal-with-both-scores", runEvalGateTargetRowScoreFalls)
-	t.Run("regression-or-holdout-failure-becomes-proposal", runEvalGateRegressionOrHoldoutFailure)
-	t.Run("stops-at-24-eval-sessions-and-becomes-proposal", runEvalGateStopsAt24EvalSessions)
-	t.Run("stops-between-rows-when-g9-fails", runEvalGateStopsBetweenRowsOnG9)
-	t.Run("subprocess-checkout-commit-and-no-repo-trigger", runEvalGateSubprocessCheckoutAndNoRepo)
-	t.Run("agents-denied-in-changed-targets", runEvalGateAgentsDeniedInChangedTargets)
-	t.Run("distill-without-eval-row-uses-regression-and-holdout", runEvalGateDistillWithoutEvalRow)
-	t.Run("candidate-verify-or-apply-failure-annotates-proposal", runEvalGateCandidateVerifyOrApplyFailure)
-	t.Run("holdout-not-starved-by-regression-rows", runEvalGateHoldoutNotStarvedByRegressions)
-	t.Run("runFyrEval-empty-self-fails-fast", runEvalGateEmptySelfFailsFast)
-	t.Run("open-asks-decrement-and-reconcile", runEvalGateOpenAsksDecrementAndReconcile)
-	t.Run("auto-seeds-missing-holdout-under-home", runEvalGateAutoSeedsMissingHoldout)
-	t.Run("proposal-queue-expires-stale-and-ranks-impact", runEvalGateProposalQueueExpiresStaleAndRanks)
-	t.Run("records-digest-checkpoint-with-metrics-db-and-fail-opens-without", runEvalGateRecordsDigestCheckpoint)
+	t.Parallel()
+	t.Run("keep-rule-applies-and-reports-install-pending", func(t *testing.T) { t.Parallel(); runEvalGateKeepRuleApplies(t) })
+	t.Run("target-row-score-falls-becomes-proposal-with-both-scores", func(t *testing.T) { t.Parallel(); runEvalGateTargetRowScoreFalls(t) })
+	t.Run("regression-or-holdout-failure-becomes-proposal", func(t *testing.T) { t.Parallel(); runEvalGateRegressionOrHoldoutFailure(t) })
+	t.Run("stops-at-24-eval-sessions-and-becomes-proposal", func(t *testing.T) { t.Parallel(); runEvalGateStopsAt24EvalSessions(t) })
+	t.Run("stops-between-rows-when-g9-fails", func(t *testing.T) { t.Parallel(); runEvalGateStopsBetweenRowsOnG9(t) })
+	t.Run("agents-denied-in-changed-targets", func(t *testing.T) { t.Parallel(); runEvalGateAgentsDeniedInChangedTargets(t) })
+	t.Run("distill-without-eval-row-uses-regression-and-holdout", func(t *testing.T) { t.Parallel(); runEvalGateDistillWithoutEvalRow(t) })
+	t.Run("candidate-verify-or-apply-failure-annotates-proposal", func(t *testing.T) { t.Parallel(); runEvalGateCandidateVerifyOrApplyFailure(t) })
+	t.Run("holdout-not-starved-by-regression-rows", func(t *testing.T) { t.Parallel(); runEvalGateHoldoutNotStarvedByRegressions(t) })
+	t.Run("runFyrEval-empty-self-fails-fast", func(t *testing.T) { t.Parallel(); runEvalGateEmptySelfFailsFast(t) })
+	t.Run("open-asks-decrement-and-reconcile", func(t *testing.T) { t.Parallel(); runEvalGateOpenAsksDecrementAndReconcile(t) })
+	t.Run("auto-seeds-missing-holdout-under-home", func(t *testing.T) { t.Parallel(); runEvalGateAutoSeedsMissingHoldout(t) })
+	t.Run("proposal-queue-expires-stale-and-ranks-impact", func(t *testing.T) { t.Parallel(); runEvalGateProposalQueueExpiresStaleAndRanks(t) })
+	t.Run("records-digest-checkpoint-with-metrics-db-and-fail-opens-without", func(t *testing.T) { t.Parallel(); runEvalGateRecordsDigestCheckpoint(t) })
 }
 
 func runEvalGateKeepRuleApplies(t *testing.T) {
@@ -413,14 +417,18 @@ func TestEnsureHoldoutSuiteRefusesSymlinks(t *testing.T) {
 	})
 }
 
+func TestV910AutoAndDreamUnblockEphemeral(t *testing.T) {
+	runV910Ephemeral(t)
+}
+
 func TestV910AutoAndDreamUnblock(t *testing.T) {
-	t.Run("per-pool-g9", runV910AutoPerPoolG9)
-	t.Run("ephemeral-and-system-roots", runV910Ephemeral)
-	t.Run("pre-dispatch-0-row-feasibility", runV910EvalPrefixAndPreDispatchFeasibility)
-	t.Run("deterministic-row-planner-24-sessions", runV910DeterministicRowPlanner)
-	t.Run("quota-adaptive-cooldown", runV910AdaptiveCooldown)
-	t.Run("install-pending-banner", runV910InstallPendingBanner)
-	t.Run("halt-reason-persistence", runV910HaltReasonPersistence)
+	t.Parallel()
+	t.Run("per-pool-g9", func(t *testing.T) { t.Parallel(); runV910AutoPerPoolG9(t) })
+	t.Run("pre-dispatch-0-row-feasibility", func(t *testing.T) { t.Parallel(); runV910EvalPrefixAndPreDispatchFeasibility(t) })
+	t.Run("deterministic-row-planner-24-sessions", func(t *testing.T) { t.Parallel(); runV910DeterministicRowPlanner(t) })
+	t.Run("quota-adaptive-cooldown", func(t *testing.T) { t.Parallel(); runV910AdaptiveCooldown(t) })
+	t.Run("install-pending-banner", func(t *testing.T) { t.Parallel(); runV910InstallPendingBanner(t) })
+	t.Run("halt-reason-persistence", func(t *testing.T) { t.Parallel(); runV910HaltReasonPersistence(t) })
 }
 
 func TestV910AutoPerPoolG9(t *testing.T) {

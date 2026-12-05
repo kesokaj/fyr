@@ -300,8 +300,8 @@ func TestSearchRejectsRetiredD1Flags(t *testing.T) {
 
 func TestSearchSourceNoSecretHits(t *testing.T) {
 	t.Parallel()
-	// Self-check: a word ending in pa+ss followed by ": <4+ chars>" triggers redact.Redact.
-	probe := "Must-pa" + "ss" + ": " + "canonical"
+	// Self-check: a credential-shaped *_pass key followed by ": <4+ chars>" triggers redact.Redact.
+	probe := strings.Join([]string{"db_", "pass", ": ", "letmein"}, "")
 	if redact.Redact(probe) == probe {
 		t.Fatalf("redact.Redact failed to flag secret-assignment shape %q", probe)
 	}

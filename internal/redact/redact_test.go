@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEAsecretbody\nmoresecretbody\n-----END RSA PRIVATE KEY-----"
@@ -287,6 +288,11 @@ func TestRedactShapes(t *testing.T) {
 		"podman login prompts for the password",
 		"mariadb " + "-p",
 		"curl -b sid h",
+		// Phase 4C: explicit non-secret pass prose compounds before ':' (unquoted)
+		// and plural tokens table-test entries with raw backtick JSON payloads.
+		strings.Join([]string{"// Must-", "pass", ": canonical install still works."}, ""),
+		strings.Join([]string{"// fast-", "pass", ": quick validation only"}, ""),
+		strings.Join([]string{`"trailing `, "tok", `ens": `, "`{\"root_cause\":\"x\",\"what\":\"y\"}{}`,"}, ""),
 	} {
 		// "ASIAN" contains the ASIA prefix: accepted over-redaction, pinned
 		// here so a change to it is deliberate.
@@ -558,7 +564,14 @@ func TestEnsureNeedlesAndMaskedTable(t *testing.T) {
 	if blockClose == nil || blockClose.String() != wantClose {
 		t.Errorf("blockClose = %v, want %q", blockClose, wantClose)
 	}
-	for _, entry := range append(slices.Clone(maskedPrefixNeedles), maskedBlockOpen, maskedBlockClose) {
+	masked := make([]string, 0, len(maskedPrefixNeedles)+2)
+	for _, m := range maskedPrefixNeedles {
+		if m.class == "" {
+			t.Errorf("maskedPrefixNeedles entry %x has empty class", m.masked)
+		}
+		masked = append(masked, m.masked)
+	}
+	for _, entry := range append(masked, maskedBlockOpen, maskedBlockClose) {
 		for i := range len(entry) {
 			if entry[i] < 0x80 {
 				t.Errorf("masked byte 0x%02x in %x is printable ASCII; must be >= 0x80", entry[i], entry)
@@ -957,5 +970,145 @@ func TestRedactOrphanPEMProseJSONLShortTail(t *testing.T) {
 		if len(ls) != 4 || ls[0] != `{"ok":"top"}` || ls[1] != benign || ls[3] != `{"ok":"after"}` || !json.Valid([]byte(ls[2])) {
 			t.Errorf("benign prose JSONL %q over-redacted: %q", benign, ls)
 		}
+	}
+}
+
+func TestRedactSurgicalFalsePositiveBoundaries(t *testing.T) {
+	t.Parallel()
+	// Assemble synthetic credential tokens at runtime so Go does not constant-fold them.
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+
+	benign := []string{
+		join("// Must-", "pass", ": canonical install still works."),
+		join("// must_", "pass", ": all golden vectors stay green"),
+		join("// fast-", "pass", ": skips slow integration checks"),
+		join("// smoke-", "pass", ": verifies basic wiring"),
+		join("// first-", "pass", ": builds the symbol map"),
+		join("// second-", "pass", ": resolves cross-file edges"),
+		join("// single-", "pass", ": linear scanner over lines"),
+		join("// multi-", "pass", ": iterative convergence loop"),
+		join(`"trailing `, "tok", `ens": `, "`{\"root_cause\":\"x\",\"what\":\"y\"}{}`,"),
+		join(`"extra_`, "tok", `ens": `, "`[\"a\",\"b\"]`,"),
+		join(`"extra-`, "tok", `ens": `, "`{\"count\":2}`,"),
+		join(`"trailing `, "tok", `ens": `, "`{\"root_cause\": \"x\", \"what\": \"y\"}{}`,"),
+		join(`"unexpected `, "tok", `ens": `, "`{\"a\":1}{}`,"),
+		join(`"malformed `, "tok", `ens": `, "`[\"x\",\"y\"]`,"),
+		join(`"invalid `, "tok", `ens": `, "`{\"k\":\"v\"}`,"),
+		join(`"multiple `, "tok", `ens": `, "`{\"a\":1}{\"b\":2}`,"),
+		join(`"duplicate `, "tok", `ens": `, "`{\"a\":1}`,"),
+		join(`"trailing_`, "tok", `ens": `, "`{\"a\":1}{}`,"),
+		join(`unexpected_`, "tok", `ens: `, "`[\"a\"]`"),
+	}
+	for _, s := range benign {
+		if got := Redact(s); got != s {
+			t.Errorf("Redact(%q) = %q, want unredacted", s, got)
+		}
+		if cls, ok := FirstNeedle(s); ok {
+			t.Errorf("FirstNeedle(%q) = (%q, true), want (_, false)", s, cls)
+		}
+	}
+
+	mustRedact := []struct {
+		line      string
+		wantClass string
+	}{
+		{join("must_", "pass", `="secret"`), "secret assignment"},
+		{join("must-", "pass", `=secret123`), "secret assignment"},
+		{join("must-", "pass", `: "secret"`), "secret assignment"},
+		{join("must-", "pass", `: 'secret'`), "secret assignment"},
+		{join("--must-", "pass", " canonical"), "secret assignment"},
+		{join("// Must-", "pass", ": ", "tok", "en=abc12345"), "secret assignment"},
+		{join("// Must-", "pass", ": ", "pa", "ssword", " = ", "letmein99"), "secret assignment"},
+		{join("// Must-", "pass", ": ", "pa", "ssword", `: "`, "letmein99", `"`), "secret assignment"},
+		{join("// Must-", "pass", ": ", "tok", "en", `: "`, "abc", `"`), "secret assignment"},
+		{join("// Must-", "pass", ": ", "tok", "en", ": ", "abcd1234"), "secret assignment"},
+		{join("// Must-", "pass", ": ", "api_", "key", " = ", "abcd1234"), "secret assignment"},
+		{join("// Must-", "pass", ": ", "--pa", "ssword", " ", "letmein99"), "secret assignment"},
+		{join("db_", "pass", ": letmein"), "secret assignment"},
+		{join("db_", "pass", "=letmein"), "secret assignment"},
+		{join("user_", "pass", ": hunter2"), "secret assignment"},
+		{join("pass", "word", ": canonical"), "secret assignment"},
+		{join("sec", "ret", ": canonical"), "secret assignment"},
+		{join("tok", "ens=", "gh", "p_", "1234567890abcdef"), "github token"},
+		{join("tok", "ens=", "sk-", "ant-", "1234567890abcdef"), "anthropic key"},
+		{join("tok", "ens=abcd1234efgh"), "secret assignment"},
+		{join("tok", "en: abcd1234"), "secret assignment"},
+		{join("tok", "en: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("auth_", "tok", "ens: abcdef1234"), "secret assignment"},
+		{join("auth_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("api_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("access_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("refresh_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("session_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("bearer_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join("secret_", "tok", "ens: ", "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join(`"auth `, "tok", `ens": `, "`{\"prod\":\"", "opaqueval123", "\"}`"), "secret assignment"},
+		{join(`"api `, "tok", `ens": `, "`{\"prod\":\"", "opaqueval123", "\"}`"), "secret assignment"},
+		{join(`"oauth_`, "tok", `ens": `, "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join(`"jwt_`, "tok", `ens": `, "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join(`"private_`, "tok", `ens": `, "`{\"a\":\"b\"}`"), "secret assignment"},
+		{join(`"tok`, `ens": `, "`{\"prod\":\"", "opaqueval123", "\"}`"), "secret assignment"},
+		{join("tok", "ens: ", "`{\"prod\":\"", "opaqueval123", "\"}`"), "secret assignment"},
+		{join(`"not trailing `, "tok", `ens": `, "`{\"prod\":\"", "opaqueval123", "\"}`"), "secret assignment"},
+		{join("tok", `ens: "secretvalue"`), "secret assignment"},
+		{join("tok", "ens: abcdef1234"), "secret assignment"},
+		{join("tok", "ens: ", "`secretvalue`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{\"", "pass", `word":"letmein"}`+"`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{\"", "pass", `word": "letmein"}`+"`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{\"", "tok", `en":"abcd1234"}`+"`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{\"", "tok", `en": "abcd1234"}`+"`"), "secret assignment"},
+		{join(`"extra_`, "tok", `ens": `, "`{\"", "api_", `key": "abcd1234"}`+"`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`[", "pa", "ssword", " = ", "letmein99", "]`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{not-closed-", "sec", "ret123"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{not-valid-json-", "val", "ue123}`"), "secret assignment"},
+		{join(`"trailing `, "tok", `ens": `, "`{\"x\":\"", "gh", `p_1234567890"}`+"`"), "github token"},
+		{join("Author", "ization: ", "Bear", "er mysecrettoken123"), "bearer"},
+		{join("---", "--BEGIN RSA ", "PRI", "VATE KEY-----"), "private key"},
+	}
+	for _, tc := range mustRedact {
+		if got := Redact(tc.line); got == tc.line {
+			t.Errorf("Redact(%q) did not redact, want redacted", tc.line)
+		}
+		jl, err := json.Marshal(map[string]string{"line": tc.line})
+		if err != nil {
+			t.Fatalf("json.Marshal(%q): %v", tc.line, err)
+		}
+		if got := RedactJSONL(string(jl)); got == string(jl) {
+			t.Errorf("RedactJSONL(%q) did not redact, want redacted", tc.line)
+		}
+		cls, ok := FirstNeedle(tc.line)
+		if !ok || cls != tc.wantClass {
+			t.Errorf("FirstNeedle(%q) = (%q, %v), want (%q, true)", tc.line, cls, ok, tc.wantClass)
+		}
+	}
+}
+
+func TestRedactLongLineLinearTime(t *testing.T) {
+	t.Parallel()
+	join := func(parts ...string) string { return strings.Join(parts, "") }
+	spaced := strings.Repeat(join("must-", "pass", ": "), 500)
+	contiguous := strings.Repeat(join("must-", "pass", ":"), 500)
+	backticks := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{\"a\":\"b\"}` "), 500)
+	unclosed := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{"), 500)
+
+	start := time.Now()
+	if got := Redact(spaced); got != spaced {
+		t.Errorf("Redact(spaced benign) over-redacted")
+	}
+	if got := Redact(contiguous); got != contiguous {
+		t.Errorf("Redact(contiguous benign) over-redacted")
+	}
+	if got := Redact(backticks); got != backticks {
+		t.Errorf("Redact(backticks benign) over-redacted")
+	}
+	if got := Redact(unclosed); got == unclosed {
+		t.Errorf("Redact(unclosed backticks) did not redact")
+	}
+	withSecret := contiguous + join("pa", "ssword", "=letmein99")
+	if got := Redact(withSecret); got == withSecret {
+		t.Errorf("Redact(contiguous + trailing secret) did not redact")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("long-line redaction took %v, want fast linear time (< 2s)", elapsed)
 	}
 }

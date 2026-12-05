@@ -15,6 +15,7 @@ import (
 // an executable file in the tree would deploy without its execute bit from the
 // binary).
 func TestEmbeddedPlanEqualsCheckout(t *testing.T) {
+	t.Parallel()
 	fromTree, err := harness.Plan(harness.DirSource("."), nil)
 	if err != nil {
 		t.Fatalf("Plan from the tree: %v", err)
