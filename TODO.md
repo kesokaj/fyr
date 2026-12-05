@@ -8,14 +8,14 @@
 
 ## Now
 
-`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 5: `/fyr-release` Rename, Workflows, Two-Speed Trims & Docs Sync**
-- [ ] **Slice 5A:** Update `workflows/fyr_workflow_lib.py` (cross-subfamily headless pinning), `audit_parallel.py` (Hunter/Disprover subfamily separation), `phase_loop.py` (tier enum per D-Open-7, default `judge: none` on deterministic slices, non-`-race` inner-loop `verify_cmd`, refuse single-slice mechanical wraps); rename `preflight_gate.py` -> `release_gate.py` & `preflight.lock` -> `release.lock` (dual-read in `todo_log_sync.go`); remove 0-tag root-commit fallback
-- [ ] **Slice 5B:** `git mv skills/fyr-preflight skills/fyr-release` (preserve `preflight_scan.py` & `DockerPreflight`); trim inner-loop DoD/skills/rules (`200+` LOC / `8+` files bundled review, `> 100` LOC docs, plan cold-read only for multi-wave/PRD/arch, drop mandatory handoff cold-read, `verifier` only on UI/container/runtime, `workers: yes` at `>= 3` slices, non-`-race` inner loops in `agents/builder/agent.md`; keep `context/*.md` + `rules/*.md` `<= 13,000` B); rename `preflight` eval row -> `release` and update/retire `vet-first-gate` eval row; add `fyr install`/`update` orphan-cleanup regression test
-- [ ] **Slice 5C:** Sync `PRD.md` `enforced by:`, `SDD.md`, `TDD.md`, `README.md`, `Workflow.md`, `AGENTS.md`, `SPEC-*`, `docs/cli-reference.md`, `TODO.md`; verify full `fyr verify` -> `0 findings`
+`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 6: Isolated Empirical Benchmark & Handoff Prep**
+- [ ] Run Stage 1–2 Hydrogen vs Neon benchmark (~20–24 trials in `${XDG_CACHE_HOME:-$HOME/.cache}/fyr-bench-home`: Stage 1 3 Hydrogen efforts x `feature-routing`, `builder`, `reviewer`, `security`; Stage 2 winner confirmation vs Neon controls + `documentation`/`verifier` + direct `gate --judge`/`check-intent`)
+- [ ] Verify `fyr --home <bench> models policy suggest --json` end-to-end (zero mutation) and record recommended `fyr models policy set ...` commands for operator
+- [ ] Queue `[operator]` local reinstall (`go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status`), `fyr models policy set ...`, and `/fyr-release v11.0.0` in `TODO.md`, close AI boxes, push clean `main`, and run `/fyr-handoff`
 
 ## Next
 
-- Phase 6 — Isolated Empirical Hydrogen vs Neon Benchmark & Closing Operator Handoff
+(none — Phase 6 is the final AI phase of `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing`)
 
 ## Backlog
 
