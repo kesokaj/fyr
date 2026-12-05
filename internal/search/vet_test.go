@@ -598,7 +598,7 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		{"fyr-project-memory", "No, always record operator corrections as global feedback records", IntentCorrection, nil},
 		{"fyr-handoff", "Wrap up with /fyr-handoff immutable handoff and Kickoff", IntentTask, nil},
 		{"fyr-init-project", "Scaffold a fyr project with /fyr-init-project root docs and seed guides", IntentTask, nil},
-		{"fyr-preflight", "Run /fyr-preflight release gate and SHIP/NO-SHIP report", IntentRelease, nil},
+		{"fyr-release", "Run /fyr-release v1.0.0 release gate and SHIP/NO-SHIP report", IntentRelease, nil},
 		{"fyr-project-memory", "Remember this durable operator preference via fyr memory add", IntentTask, nil},
 		{"fyr-requirements", "Elicit and trace PRD.md requirements with enforced by sites via /fyr-requirements", IntentTask, []string{"PRD.md"}},
 		{"fyr-research", "Compare 3 options and recommend one via /fyr-research before drafting spec", IntentQuestion, nil},

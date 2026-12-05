@@ -3586,14 +3586,12 @@ func TestWorkflowPreflightVerifierOnlyRecordsJudgeModel(t *testing.T) {
 
 func readReleaseSkillFile(t *testing.T, rel string) (string, string) {
 	t.Helper()
-	for _, dir := range []string{"fyr-release", "fyr-preflight"} {
-		p := filepath.Join("skills", dir, filepath.FromSlash(rel))
-		if b, err := os.ReadFile(p); err == nil {
-			return string(b), p
-		}
+	p := filepath.Join("skills", "fyr-release", filepath.FromSlash(rel))
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read %s: %v", p, err)
 	}
-	t.Fatalf("read skills/fyr-{release,preflight}/%s: neither path exists", rel)
-	return "", ""
+	return string(b), p
 }
 
 func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
@@ -3612,8 +3610,8 @@ func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
 			t.Errorf("%s missing %q", gatesPath, want)
 		}
 	}
-	if !strings.Contains(gates, "[ ! -L .agents/scratch/release.lock ]") && !strings.Contains(gates, "[ ! -L .agents/scratch/preflight.lock ]") {
-		t.Errorf("%s missing symlink guard for release.lock/preflight.lock", gatesPath)
+	if !strings.Contains(gates, "[ ! -L .agents/scratch/release.lock ]") {
+		t.Errorf("%s missing symlink guard for release.lock", gatesPath)
 	}
 	if strings.Contains(gates, "$(") {
 		t.Errorf("%s must not contain $() command substitution", gatesPath)
