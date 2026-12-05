@@ -48,7 +48,9 @@ func newRow(o Options, r Row, dir, stamp string) *row {
 	b := isolate.New(isolate.Config{
 		Dir: dir, Source: o.Fixture, RealHome: o.RealHome, Repo: o.Repo, Self: o.Self,
 		Grants: grants, GitName: "agy-rel", GitEmail: "agy-rel@localhost",
-		Model: o.Model, EvalModel: o.Model, Timeout: timeout, SkipStores: true, BrainWatch: trialBrainWatch(o, dir),
+		Model: o.Model, EvalModel: o.Model, Timeout: timeout, SkipStores: true,
+		StageModelsPolicy: o.StageModelsPolicy, PolicyHome: o.Home, Bare: o.Bare,
+		BrainWatch:   trialBrainWatch(o, dir),
 		PrintTimeout: printTimeout, StopGrace: stopGrace,
 		Prefix: "eval: " + r.ID, Out: o.Out, ACP: r.ACP || o.ACP,
 		TestRO: o.TestRO, TestRW: o.TestRW, TestUnconfined: o.TestUnconfined,
@@ -101,21 +103,7 @@ func (w *row) prepare(ctx context.Context) bool {
 		return false
 	}
 	w.b.Fingerprint()
-	// Step 5: the row's setup, in the clone.
-	if w.r.Setup != "" {
-		trailPath := filepath.Join(w.b.App(), ".agents", "trail.jsonl")
-		beforeTrail, _ := os.ReadFile(trailPath)
-		if !w.b.Bash(ctx, w.r.Setup, w.setupEnv(), "setup.log") {
-			w.b.Fail(ReasonSetup)
-			return false
-		}
-		if afterTrail, err := os.ReadFile(trailPath); err == nil && !bytes.Equal(beforeTrail, afterTrail) {
-			if !w.syncRecords(ctx) {
-				return false
-			}
-		}
-	}
-	if !w.b.Install(ctx) {
+	if !w.runSetup(ctx) || !w.installOrVerifyBare(ctx) {
 		return false
 	}
 	if reason, wide := w.r.Wide(); wide {
@@ -128,25 +116,55 @@ func (w *row) prepare(ctx context.Context) bool {
 	return ctx.Err() == nil
 }
 
+// runSetup is step 5: the row's setup script in the clone, plus record sync
+// if setup modified .agents/trail.jsonl on a non-bare run.
+func (w *row) runSetup(ctx context.Context) bool {
+	if w.r.Setup == "" {
+		return true
+	}
+	trailPath := filepath.Join(w.b.App(), ".agents", "trail.jsonl")
+	beforeTrail, _ := os.ReadFile(trailPath)
+	if !w.b.Bash(ctx, w.r.Setup, w.setupEnv(), "setup.log") {
+		w.b.Fail(ReasonSetup)
+		return false
+	}
+	if w.o.Bare {
+		return true
+	}
+	if afterTrail, err := os.ReadFile(trailPath); err == nil && !bytes.Equal(beforeTrail, afterTrail) {
+		return w.syncRecords(ctx)
+	}
+	return true
+}
+
+func (w *row) installOrVerifyBare(ctx context.Context) bool {
+	if w.o.Bare {
+		return w.b.VerifyBare()
+	}
+	return w.b.Install(ctx)
+}
+
 // recordsBefore is step 3.
 func (w *row) recordsBefore(ctx context.Context) bool {
 	// Step 3: what the trail held before the agent ran; a check counts only
 	// the records the run adds (run.sh:52-62).
 	before := filepath.Join(w.b.Home(), "records-before.txt")
 	var list []byte
-	if _, err := os.Stat(filepath.Join(w.b.App(), ".agents", "trail.jsonl")); err == nil {
-		if !w.syncRecords(ctx) {
-			return false
-		}
-		cmd := exec.CommandContext(ctx, w.o.Self, "record", "list", "--home", w.b.Home())
-		cmd.Dir = w.b.App()
-		cmd.Env = isolate.FyrEnv()
-		var errb strings.Builder
-		cmd.Stderr = &errb
-		if list, err = cmd.Output(); err != nil {
-			w.b.Note("record list: %v: %s", err, strings.TrimSpace(errb.String()))
-			w.b.Fail(ReasonRecords)
-			return false
+	if !w.o.Bare {
+		if _, err := os.Stat(filepath.Join(w.b.App(), ".agents", "trail.jsonl")); err == nil {
+			if !w.syncRecords(ctx) {
+				return false
+			}
+			cmd := exec.CommandContext(ctx, w.o.Self, "record", "list", "--home", w.b.Home())
+			cmd.Dir = w.b.App()
+			cmd.Env = isolate.FyrEnv()
+			var errb strings.Builder
+			cmd.Stderr = &errb
+			if list, err = cmd.Output(); err != nil {
+				w.b.Note("record list: %v: %s", err, strings.TrimSpace(errb.String()))
+				w.b.Fail(ReasonRecords)
+				return false
+			}
 		}
 	}
 	if err := os.WriteFile(before, list, 0o600); err != nil {
@@ -251,7 +269,13 @@ func (w *row) checkEnv() []string {
 // setupEnv is the check's, plus the git identity run.sh's gi() used, and FYR,
 // this binary: setup runs before the install, so $SB/bin/fyr is not there yet.
 func (w *row) setupEnv() []string {
-	return append(w.checkEnv(), "FYR="+w.o.Self,
+	env := w.checkEnv()
+	if w.o.Bare {
+		env = append(env, "FYR=", "FYR_EVAL_BARE=1")
+	} else {
+		env = append(env, "FYR="+w.o.Self)
+	}
+	return append(env,
 		"GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=f@localhost",
 		"GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=f@localhost")
 }

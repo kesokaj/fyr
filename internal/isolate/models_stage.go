@@ -41,6 +41,31 @@ func StageModelsPolicy(realHome, scratchHome string) error {
 	return stageModelsFile(realHome, scratchHome, modelsPolicyFile, maxModelsPolicyStageBytes)
 }
 
+// CheckModelsPolicyPresent verifies that home contains a regular, non-symlink
+// models-policy.json within size limits under harness.StateDir.
+func CheckModelsPolicyPresent(home string) error {
+	clean := filepath.Clean(strings.TrimSpace(home))
+	if clean == "" || clean == "." {
+		return errors.New("--stage-models-policy requires a non-empty --home")
+	}
+	ok, err := checkStateDirChain(clean, false)
+	if err != nil {
+		return err
+	}
+	src := filepath.Join(clean, harness.StateDir, modelsPolicyFile)
+	if !ok {
+		return fmt.Errorf("--stage-models-policy: missing %s", src)
+	}
+	_, present, err := readRegularModelsFile(src, maxModelsPolicyStageBytes)
+	if err != nil {
+		return fmt.Errorf("--stage-models-policy: %w", err)
+	}
+	if !present {
+		return fmt.Errorf("--stage-models-policy: missing %s", src)
+	}
+	return nil
+}
+
 func stageModelsFile(realHome, scratchHome, fileName string, maxBytes int) error {
 	realClean := filepath.Clean(strings.TrimSpace(realHome))
 	scratchClean := filepath.Clean(strings.TrimSpace(scratchHome))

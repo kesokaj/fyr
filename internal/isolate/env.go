@@ -79,7 +79,13 @@ func (b *Box) agyEnv() []string {
 
 func (b *Box) agyPATH() string {
 	first := filepath.Join(b.sb, "bin")
+	if b.c.Bare {
+		first = ""
+	}
 	if !b.isolated() {
+		if first == "" {
+			return os.Getenv("PATH")
+		}
 		return first + string(os.PathListSeparator) + os.Getenv("PATH")
 	}
 	allow := make([]string, 0, 3+len(b.c.TestRO)+len(b.c.TestRW))

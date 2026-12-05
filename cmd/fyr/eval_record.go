@@ -34,7 +34,7 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
-	failed := recordEvalTrials(c, o.Model, key, cli, byID, results)
+	failed := recordEvalTrials(c, o, key, cli, byID, results)
 	tl := tallyOf(results)
 	tl.fromSuite(byID, trialExpects(c.home, results))
 	runs := max(o.Runs, 1)
@@ -62,7 +62,7 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 // recordEvalTrials ingests each started trial (so sessions.model and step
 // tokens can populate trials.policy_model and trials.tokens) and records its
 // trials row, returning true when any trial failed or failed to ingest/record.
-func recordEvalTrials(c *runtimeCtx, explicitModel, key, cli string, byID map[string]eval.Row, results []eval.Result) bool {
+func recordEvalTrials(c *runtimeCtx, o eval.Options, key, cli string, byID map[string]eval.Row, results []eval.Result) bool {
 	failed := false
 	for i := range results {
 		r := &results[i]
@@ -76,7 +76,8 @@ func recordEvalTrials(c *runtimeCtx, explicitModel, key, cli string, byID map[st
 		tok := trialRunTokens(c.home, r.Run)
 		r.Tokens = tok
 		t := trialOf(*r, byID[r.Row], key, cli)
-		t.PolicyModel = trialText(trialPolicyModel(c.home, explicitModel, *r))
+		t.PolicyModel = trialText(trialPolicyModel(c.home, o.Model, *r))
+		t.Arm = trialText(o.Arm)
 		t.Tokens = tok
 		if err := recordTrial(c.home, t); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d trial: %v", r.Row, r.Trial, err)))
@@ -458,24 +459,18 @@ func (e evalRecord) body() string {
 	if fixture == "" {
 		fixture = e.root
 	}
-	source := "embedded " + e.src.Version
-	if e.src.Dir != "" {
-		source = e.src.Dir
-		// A tree Dirty cannot read is labelled so, never shown as clean
-		// (security review of the 2026-10-27 fix).
-		if dirty, err := trail.Dirty(e.src.Dir); err != nil {
-			source += " (dirty: unknown, " + search.Printable(err.Error()) + ")"
-		} else if dirty {
-			source += " (dirty)"
-		}
-	}
+	source := evalRecordSource(e)
 	fmt.Fprintf(&b, "# fyr eval — %s\n\n", time.Now().Format("2006-01-02 15:04"))
 	fmt.Fprintf(&b, "- fyr: %s\n", buildVersion())
 	fmt.Fprintf(&b, "- project: %s at %s\n", e.root, gitShort(e.root))
 	fmt.Fprintf(&b, "- fixture: %s at %s\n", fixture, gitShort(fixture))
 	fmt.Fprintf(&b, "- install source: %s\n", source)
 	fmt.Fprintf(&b, "- runs per row: %d; estimator: c/n over graded trials; pass^k = C(c,k)/C(n,k)\n", e.runs)
-	fmt.Fprintf(&b, "- model: %s; agy: %s; harness: %s\n", search.Printable(e.model), search.Printable(e.cli), e.key)
+	armNote := ""
+	if e.o.Arm != "" {
+		armNote = "; arm: " + search.Printable(e.o.Arm)
+	}
+	fmt.Fprintf(&b, "- model: %s; agy: %s; harness: %s%s\n", search.Printable(e.model), search.Printable(e.cli), e.key, armNote)
 	fmt.Fprintf(&b, "- interval: Wilson 95%%, per row below and over rows for the suite: %s\n", e.tally.suiteInterval())
 	if !eval.ProcsChecked {
 		b.WriteString("- the leftover-process check did not run: no /proc here (plan fyr-eval O1)\n")
@@ -493,6 +488,24 @@ func (e evalRecord) body() string {
 		fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %s | %s |\n", rt.row, rt.n, rt.c, rt.errors, rt.interval(), rt.expect)
 	}
 	return b.String()
+}
+
+func evalRecordSource(e evalRecord) string {
+	if e.o.Bare {
+		return "none (bare)"
+	}
+	if e.src.Dir == "" {
+		return "embedded " + e.src.Version
+	}
+	source := e.src.Dir
+	// A tree Dirty cannot read is labelled so, never shown as clean
+	// (security review of the 2026-10-27 fix).
+	if dirty, err := trail.Dirty(e.src.Dir); err != nil {
+		return source + " (dirty: unknown, " + search.Printable(err.Error()) + ")"
+	} else if dirty {
+		return source + " (dirty)"
+	}
+	return source
 }
 
 func orDash(s string) string {

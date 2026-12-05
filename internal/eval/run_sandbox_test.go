@@ -210,3 +210,101 @@ func TestRunWrapperPinsHome(t *testing.T) {
 		}
 	}
 }
+
+func TestRunBareIsolationAndStageModelsPolicy(t *testing.T) {
+	t.Run("bare skips install, excludes sb bin, writes bare-check.log", func(t *testing.T) {
+		r := newRig(t)
+		realBin := filepath.Join(r.real, ".local", "bin")
+		put(t, filepath.Join(realBin, "fyr"), "#!/bin/sh\necho leaked-fyr\n", 0o755)
+		t.Setenv("PATH", r.bin+string(os.PathListSeparator)+realBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+		o := r.opts()
+		o.Bare = true
+		o.Repo = ""
+		o.Arm = "bare"
+		row := Row{
+			ID:     "b",
+			Setup:  `[ "$FYR_EVAL_BARE" = "1" ] && [ -z "$FYR" ] && echo "setup-change" >> .agents/trail.jsonl`,
+			Prompt: "p",
+			Check:  "true",
+			Grants: "named",
+		}
+		res, err := Run(context.Background(), o, []Row{row})
+		if err != nil {
+			t.Fatalf("Run bare: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusPass)
+		if calls := r.read("self.calls"); calls != "" {
+			t.Errorf("bare mode invoked Self: %q", calls)
+		}
+		sb := filepath.Join(x.Dir, "home")
+		for _, absent := range []string{
+			filepath.Join(sb, ".gemini", "config"),
+			filepath.Join(sb, "bin"),
+			filepath.Join(x.Dir, "install.log"),
+		} {
+			if _, err := os.Lstat(absent); !os.IsNotExist(err) {
+				t.Errorf("bare sandbox unexpectedly contains %s (err=%v)", absent, err)
+			}
+		}
+		logData, err := os.ReadFile(filepath.Join(x.Dir, "bare-check.log"))
+		if err != nil || !strings.Contains(string(logData), "status=PASS") {
+			t.Errorf("bare-check.log = (%q, %v), want status=PASS", string(logData), err)
+		}
+		aenv := envMap(r.read("agy.env.1"))
+		if strings.Contains(aenv["PATH"], filepath.Join(sb, "bin")) {
+			t.Errorf("bare agy PATH contained SB/bin: %s", aenv["PATH"])
+		}
+	})
+
+	t.Run("bare refuses repo or stage-models-policy and invalid arm", func(t *testing.T) {
+		for name, mut := range map[string]func(*Options){
+			"bare+repo":                func(o *Options) { o.Bare = true },
+			"bare+stage-models-policy": func(o *Options) { o.Bare = true; o.Repo = ""; o.StageModelsPolicy = true },
+			"invalid arm":              func(o *Options) { o.Arm = "BAD_ARM!" },
+			"leading dot arm":          func(o *Options) { o.Arm = ".." },
+			"leading dash arm":         func(o *Options) { o.Arm = "-v11" },
+			"missing policy in o.Home": func(o *Options) {
+				o.StageModelsPolicy = true
+				put(t, filepath.Join(o.RealHome, harness.StateDir, "models-policy.json"), `{"version":1}`, 0o600)
+			},
+			"empty home with policy": func(o *Options) { o.StageModelsPolicy = true; o.Home = "" },
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newRig(t)
+				o := r.opts()
+				mut(&o)
+				if _, err := Run(context.Background(), o, []Row{named("x", "p", "true")}); err == nil {
+					t.Fatalf("Run(%s) succeeded, want error", name)
+				}
+			})
+		}
+	})
+
+	t.Run("stage-models-policy sources from o.Home never o.RealHome", func(t *testing.T) {
+		r := newRig(t)
+		realPol := `{"version":1,"disabled_families":["real-only"]}` + "\n"
+		homePol := `{"version":1,"disabled_families":["anthropic"]}` + "\n"
+		put(t, filepath.Join(r.real, harness.StateDir, "models-policy.json"), realPol, 0o600)
+		put(t, filepath.Join(r.home, harness.StateDir, "models-policy.json"), homePol, 0o600)
+		o := r.opts()
+		o.StageModelsPolicy = true
+		res, err := Run(context.Background(), o, []Row{named("p", "p", "true")})
+		if err != nil {
+			t.Fatalf("Run stage-models-policy: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusPass)
+		staged := filepath.Join(x.Dir, "home", harness.StateDir, "models-policy.json")
+		st, err := os.Lstat(staged)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0o400 {
+			t.Fatalf("staged models-policy.json = (err=%v, mode=%v), want regular 0400", err, st)
+		}
+		got, err := os.ReadFile(staged)
+		if err != nil || string(got) != homePol {
+			t.Fatalf("staged models-policy.json = (%q, %v), want %q", string(got), err, homePol)
+		}
+	})
+}

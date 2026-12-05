@@ -36,7 +36,9 @@ type Config struct {
 	Timeout           time.Duration                      // agy is killed after this
 	IdleTimeout       time.Duration                      // agy is aborted early if transcript/artifacts stall past this
 	SkipStores        bool                               // check c leaves out every storeEntry (work and eval, D45, D64, D70, ADR-506)
-	StageModelsPolicy bool                               // stage realHome models-policy.json (0400) into sandbox; false for eval isolation (R6/R10)
+	StageModelsPolicy bool                               // stage PolicyHome (or RealHome) models-policy.json (0400) into sandbox; false for eval isolation (R6/R10)
+	PolicyHome        string                             // optional home to source models-policy.json from when StageModelsPolicy is true; "" falls back to RealHome
+	Bare              bool                               // true: skip harness install, exclude SB/bin from PATH, and verify zero fyr/harness state
 	BrainWatch        func(dbPath string) (string, bool) // with SkipStores, watches brain.db by mode + scope digest (eval, ADR-506)
 	PrintTimeout      string                             // agy --print-timeout, as "<n>m"
 	StopGrace         time.Duration                      // SIGTERM to SIGKILL on ctx's end; 0 is 5s

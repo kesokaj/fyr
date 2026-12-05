@@ -249,13 +249,93 @@ func (b *Box) stageSandboxModels() bool {
 		return false
 	}
 	if b.c.StageModelsPolicy {
-		if err := StageModelsPolicy(b.c.RealHome, b.sb); err != nil {
+		policyHome := b.c.PolicyHome
+		if policyHome == "" {
+			policyHome = b.c.RealHome
+		}
+		if err := StageModelsPolicy(policyHome, b.sb); err != nil {
 			b.Note("stage models-policy.json: %v", err)
 			b.Fail(ReasonInstall)
 			return false
 		}
 	}
 	return true
+}
+
+// VerifyBare is step 6 for --bare trials: asserts no harness config or sandbox
+// fyr binary exists and no fyr executable is reachable on the sandbox PATH,
+// recording the result in bare-check.log and failing closed on any leak.
+func (b *Box) VerifyBare() bool {
+	pathVal := b.agyPATH()
+	checks := []struct{ key, path string }{
+		{"gemini_config", filepath.Join(b.sb, ".gemini", "config")},
+		{"sb_bin", filepath.Join(b.sb, "bin")},
+		{"sb_local_fyr", b.hostWrapperSelf()},
+		{"sb_fyr_state", filepath.Join(b.sb, harness.StateDir)},
+	}
+	var lines, errs []string
+	lines = append(lines, "bare=true")
+	for _, chk := range checks {
+		if _, err := os.Lstat(chk.path); os.IsNotExist(err) {
+			lines = append(lines, chk.key+"=absent")
+		} else {
+			lines = append(lines, chk.key+"=present")
+			errs = append(errs, chk.key+" present at "+chk.path)
+		}
+	}
+	sbBin := filepath.Clean(filepath.Join(b.sb, "bin"))
+	for _, dir := range filepath.SplitList(pathVal) {
+		if filepath.Clean(dir) == sbBin {
+			errs = append(errs, "SB/bin present on PATH")
+			break
+		}
+	}
+	if fyrPath := findExecutableInPATH(pathVal, "fyr"); fyrPath != "" {
+		lines = append(lines, "fyr_on_path="+fyrPath)
+		errs = append(errs, "fyr reachable on PATH at "+fyrPath)
+	} else {
+		lines = append(lines, "fyr_on_path=absent")
+	}
+	lines = append(lines, "path="+pathVal)
+	return b.finishBareLog(lines, errs)
+}
+
+func (b *Box) finishBareLog(lines, errs []string) bool {
+	if len(errs) == 0 {
+		lines = append(lines, "status=PASS")
+	} else {
+		lines = append(lines, "status=FAIL", "errors="+strings.Join(errs, "; "))
+	}
+	f, err := OpenRegular(filepath.Join(b.dir, "bare-check.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
+	if err != nil {
+		b.fileFailed(err, "%v", err)
+		return false
+	}
+	_, werr := f.WriteString(strings.Join(lines, "\n") + "\n")
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		b.Fail(ReasonInstall)
+		return false
+	}
+	if len(errs) > 0 {
+		b.Note("bare check failed: %s (see bare-check.log)", strings.Join(errs, "; "))
+		b.Fail(ReasonInstall)
+		return false
+	}
+	return true
+}
+
+func findExecutableInPATH(pathVal, name string) string {
+	for _, dir := range filepath.SplitList(pathVal) {
+		if dir == "" || !filepath.IsAbs(dir) {
+			continue
+		}
+		cand := filepath.Join(dir, name)
+		if st, err := os.Stat(cand); err == nil && !st.IsDir() && st.Mode()&0o111 != 0 {
+			return cand
+		}
+	}
+	return ""
 }
 
 func (b *Box) hostWrapperSelf() string {

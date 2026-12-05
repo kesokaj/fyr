@@ -70,8 +70,8 @@ func execEvalTrials(c *runtimeCtx, root string, names []string) error {
 		return err
 	}
 	// Before the first trial: every trial installs from the source as it is
-	// now, so its key names the harness the trials ran.
-	harnessRef := harnessKey(src)
+	// now, so its key names the harness the trials ran (or "none" for --bare).
+	harnessRef := evalHarnessRef(eo, src)
 	var buf bytes.Buffer
 	origOut := c.out
 	if eo.jsonOut {
@@ -83,7 +83,9 @@ func execEvalTrials(c *runtimeCtx, root string, names []string) error {
 	// removed, and agy, in its own process group, would run on unattended.
 	sig, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	refreshModelsBestEffort(sig, c.home)
+	if !eo.bare {
+		refreshModelsBestEffort(sig, c.home)
+	}
 	results, err := evalRun(sig, o, rows)
 	if err != nil {
 		c.out = origOut
@@ -135,6 +137,20 @@ func listEval(c *runtimeCtx, root string) error {
 	return nil
 }
 
+func evalHarnessRef(eo *evalOpts, src harness.Source) string {
+	if eo.bare {
+		return "none"
+	}
+	return harnessKey(src)
+}
+
+func resolveEvalSource(c *runtimeCtx, bare bool) (harness.Source, error) {
+	if bare {
+		return harness.Source{}, nil
+	}
+	return harness.ResolveSource(c.repoFlag, c.home, buildVersion())
+}
+
 // evalSetup makes every refusal that comes before a row runs, in the plan's
 // step-0 order, and returns the run's options, its install source and its
 // rows.
@@ -143,7 +159,7 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 	fail := func(err error) (eval.Options, harness.Source, []eval.Row, error) {
 		return eval.Options{}, harness.Source{}, nil, err
 	}
-	src, err := harness.ResolveSource(c.repoFlag, c.home, buildVersion())
+	src, err := resolveEvalSource(c, eo.bare)
 	if err != nil {
 		return fail(c.evalRefuse("%v", err))
 	}
@@ -166,7 +182,8 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 	}
 	o := eval.Options{
 		Root: root, Home: c.home, RealHome: realHome, Fixture: fixture, Self: self, Repo: src.Dir,
-		Model: eo.model, Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp, Runner: eo.runner,
+		Model: eo.model, Bare: eo.bare, Arm: effectiveEvalArm(eo), StageModelsPolicy: eo.stageModelsPolicy,
+		Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp, Runner: eo.runner,
 		Out: c.out, BrainWatch: brain.SnapshotScopes,
 		TrialTokens: func(r eval.Result) int64 { return evalSandboxTokens(c.home, r) },
 	}

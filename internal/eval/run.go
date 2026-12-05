@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -20,25 +21,28 @@ import (
 
 // Options is one invocation of eval.
 type Options struct {
-	Root           string // project checkout (suite, record scope, default fixture)
-	Home           string // fyr's home: sandboxes, stores
-	RealHome       string // $HOME: the token, the fingerprint
-	Fixture        string // the repository each row clones; "" is Root
-	Self           string // os.Executable(): the fyr that installs and lists
-	Repo           string // the install source tree (D16); "" is the harness embedded in Self
-	Runner         string // sandbox runner: isolate ("" uses isolate.DefaultRunner)
-	Model          string // explicit agy --model override; "" keeps default agy model
-	Runs           int    // trials per row, 1 to MaxRuns; 0 is 1
-	Parallel       int    // trials at once, 1 to MaxParallel; 0 is 1
-	ACP            bool   // drive trials via `agy acp --stdio --process-per-session`
-	Out            io.Writer
-	Now            func() time.Time
-	BrainWatch     func(dbPath, scratchDir string, scopes []string) (string, bool) // check c per-scope brain.db watch (ADR-506)
-	TrialTokens    func(Result) int64                                              // optional token reader for live trial result lines
-	HostOS         string                                                          // optional GOOS override for tests; "" uses runtime.GOOS
-	TestRO         []string
-	TestRW         []string
-	TestUnconfined bool
+	Root              string // project checkout (suite, record scope, default fixture)
+	Home              string // fyr's home: sandboxes, stores
+	RealHome          string // $HOME: the token, the fingerprint
+	Fixture           string // the repository each row clones; "" is Root
+	Self              string // os.Executable(): the fyr that installs and lists
+	Repo              string // the install source tree (D16); "" is the harness embedded in Self
+	Runner            string // sandbox runner: isolate ("" uses isolate.DefaultRunner)
+	Model             string // explicit agy --model override; "" keeps default agy model
+	Bare              bool   // skip harness install, exclude SB/bin from PATH, write bare-check.log
+	Arm               string // validated lowercase arm tag stored in trials.arm (default "" or "bare" when Bare)
+	StageModelsPolicy bool   // stage Home's models-policy.json (0400) into sandbox (never RealHome)
+	Runs              int    // trials per row, 1 to MaxRuns; 0 is 1
+	Parallel          int    // trials at once, 1 to MaxParallel; 0 is 1
+	ACP               bool   // drive trials via `agy acp --stdio --process-per-session`
+	Out               io.Writer
+	Now               func() time.Time
+	BrainWatch        func(dbPath, scratchDir string, scopes []string) (string, bool) // check c per-scope brain.db watch (ADR-506)
+	TrialTokens       func(Result) int64                                              // optional token reader for live trial result lines
+	HostOS            string                                                          // optional GOOS override for tests; "" uses runtime.GOOS
+	TestRO            []string
+	TestRW            []string
+	TestUnconfined    bool
 }
 
 // MaxRuns is the most trials of one row an invocation runs (the
@@ -122,6 +126,9 @@ func ProjectSandboxRoot(home, root string) string { return isolate.ProjectRoot(h
 // (D20): root is a checkout, and the sandbox root passes guards a and b on
 // its nearest existing ancestor. cmd calls it first; Run calls it again.
 func Preflight(o Options) error {
+	if err := validateEvalOptions(o); err != nil {
+		return err
+	}
 	if err := isolate.OutsideCheckout(o.Root); err == nil {
 		return fmt.Errorf("%s is not a git checkout", o.Root)
 	}
@@ -159,6 +166,9 @@ func Run(ctx context.Context, o Options, rows []Row) ([]Result, error) {
 	if err := validateEvalModel(o.Model); err != nil {
 		return nil, err
 	}
+	if err := validateEvalOptions(o); err != nil {
+		return nil, err
+	}
 	if err := Preflight(o); err != nil {
 		return nil, err
 	}
@@ -189,6 +199,9 @@ func prepareEvalRunner(ctx context.Context, o *Options) (agy, tok string, cleanu
 	tok, err = isolate.SyncWorkToken(o.Home, o.RealHome, goos)
 	if err != nil {
 		return "", "", cleanup, err
+	}
+	if o.Bare {
+		return agy, tok, cleanup, nil
 	}
 	builtSelf, cleanSelf := isolate.PrepareSelf(ctx, o.Repo, o.Self)
 	o.Self = builtSelf
@@ -292,6 +305,31 @@ func runTrials(ctx context.Context, o Options, rows []Row, agy, tok, stamp strin
 		launch()
 	}
 	return results[:launched]
+}
+
+var evalArmRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+// ValidArm reports whether arm is a valid lowercase trial arm tag.
+func ValidArm(arm string) bool {
+	return evalArmRe.MatchString(arm)
+}
+
+func validateEvalOptions(o Options) error {
+	if o.Bare && o.Repo != "" {
+		return errors.New("--bare cannot be combined with --repo")
+	}
+	if o.Bare && o.StageModelsPolicy {
+		return errors.New("--bare cannot be combined with --stage-models-policy")
+	}
+	if o.Arm != "" && !ValidArm(o.Arm) {
+		return fmt.Errorf("invalid --arm %q: want lowercase [a-z0-9][a-z0-9._-]{0,31}", o.Arm)
+	}
+	if o.StageModelsPolicy {
+		if err := isolate.CheckModelsPolicyPresent(o.Home); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func validateEvalModel(model string) error {

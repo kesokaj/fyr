@@ -406,14 +406,16 @@ Run behavioural rows against the CLI.
 
 ```text
 usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
-                [--parallel N] [--model ID] [--acp] [--runner R]
-                [--json] <row>...
+                [--parallel N] [--model ID] [--bare] [--arm NAME]
+                [--stage-models-policy] [--acp] [--runner R] [--json] <row>...
        fyr eval [--suite-file PATH] --list [--json]
 ```
 
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr eval --acp` | — | drive trials via agy acp --stdio --process-per-session |
+| `fyr eval --arm` | `NAME` | tag each trial's trials.arm column with NAME (lowercase [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare) |
+| `fyr eval --bare` | — | run without installing the fyr harness (no rules, skills, agents, hooks, or sandbox fyr binary) |
 | `fyr eval --fixture` | `DIR` | the git repository DIR each row clones (default: this checkout) |
 | `fyr eval --json` | — | print the result as JSON |
 | `fyr eval --list` | — | print the suite's rows (id, agent or -, named or wide, version, kind) and run nothing |
@@ -421,6 +423,7 @@ usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
 | `fyr eval --parallel` | `N` | run up to N trials at once, 1 to 25 (default 1; benchmark trials stay at 1) |
 | `fyr eval --runner` | `R` | where each trial's session runs: R is isolate (default isolate) |
 | `fyr eval --runs` | `N` | run each named row N times, 1 to 25, each trial in its own sandbox |
+| `fyr eval --stage-models-policy` | — | stage models-policy.json from --home into each sandbox (0400, never real $HOME) |
 | `fyr eval --suite-file` | `PATH` | read the suite from PATH outside every checkout; labels rows eval=holdout/<id> |
 
 ### `fyr gate`

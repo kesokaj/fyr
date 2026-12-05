@@ -383,24 +383,30 @@ func TestHelpEvalGolden(t *testing.T) {
 		t.Errorf("fyr eval -h does not name %q:\n%s", eval.SuitePath, got)
 	}
 	const want = `usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
-                [--parallel N] [--model ID] [--acp] [--runner R]
-                [--json] <row>...
+                [--parallel N] [--model ID] [--bare] [--arm NAME]
+                [--stage-models-policy] [--acp] [--runner R] [--json] <row>...
        fyr eval [--suite-file PATH] --list [--json]
 
-Runs the named rows of HEAD's .agents/eval/GUIDE-eval.md (else the GUIDE-eval
-record; or --suite-file PATH outside every checkout) against the Antigravity
-CLI, each row --runs N times (1 to 25, default 1), up to --parallel N at once
-(1 to 25, default 1) in its own sandbox
-under --home's .config/fyr/eval/<project>/<stamp>/<row>/<i>/: a clone of the
-fixture, a throwaway HOME with the harness installed, your login linked. What
-the agent reads goes to the CLI's model (R8). Prints PASS, FAIL or ERROR per
-trial in order, writes one testing record, stores each trial and ingests it as
-eval=<row> (or eval=holdout/<row>); sandboxes stay. --home is required, refused
-for the real home, linked state, or a checkout. Exit 0 pass, 1 fail, 2 refusal.
+Runs the named rows of HEAD's .agents/eval/GUIDE-eval.md (else GUIDE-eval or
+--suite-file PATH outside every checkout) against the Antigravity CLI, --runs
+N times (1-25, default 1), up to --parallel N at once, in per-trial sandboxes
+under --home's .config/fyr/eval/<project>/<stamp>/<row>/<i>/: a fixture clone,
+throwaway HOME with harness (or --bare for zero harness/fyr) and login linked.
+--arm tags trials.arm; --stage-models-policy stages --home's policy (0400).
+What the agent reads goes to the model (R8). Prints PASS, FAIL or ERROR per
+trial in order, writes a testing record, stores each trial and ingests it as
+eval=<row> (or eval=holdout/<row>); sandboxes stay. --home is required and
+refused for real or checkout homes. Exit 0 pass, 1 fail, 2 refusal.
 
 Flags:
   --acp
       drive trials via agy acp --stdio --process-per-session
+  --arm NAME
+      tag each trial's trials.arm column with NAME (lowercase
+      [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare)
+  --bare
+      run without installing the fyr harness (no rules, skills, agents, hooks,
+      or sandbox fyr binary)
   --fixture DIR
       the git repository DIR each row clones (default: this checkout)
   --json
@@ -417,6 +423,9 @@ Flags:
       where each trial's session runs: R is isolate (default isolate)
   --runs N
       run each named row N times, 1 to 25, each trial in its own sandbox
+  --stage-models-policy
+      stage models-policy.json from --home into each sandbox (0400, never real
+      $HOME)
   --suite-file PATH
       read the suite from PATH outside every checkout; labels rows
       eval=holdout/<id>

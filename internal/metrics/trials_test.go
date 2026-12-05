@@ -463,3 +463,27 @@ func TestValidateRunLowercaseErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordTrialArm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := openT(t, filepath.Join(dir, "metrics.db"))
+	tr := trialT("2026-12-05-120000/t1/1", "pass", "")
+	tr.Harness = "none"
+	tr.Arm = "bare"
+	if err := s.RecordTrial(tr); err != nil {
+		t.Fatalf("RecordTrial with arm: %v", err)
+	}
+	var gotArm, gotHarness string
+	if err := s.db.QueryRow(`SELECT arm, harness FROM trials WHERE run = ?`, tr.Run).Scan(&gotArm, &gotHarness); err != nil {
+		t.Fatalf("query arm: %v", err)
+	}
+	if gotArm != "bare" || gotHarness != "none" {
+		t.Fatalf("stored (arm=%q, harness=%q), want (bare, none)", gotArm, gotHarness)
+	}
+	bad := trialT("2026-12-05-120000/t1/2", "pass", "")
+	bad.Arm = "bad\x1barm"
+	if err := s.RecordTrial(bad); err == nil {
+		t.Fatal("RecordTrial accepted control byte in Arm")
+	}
+}

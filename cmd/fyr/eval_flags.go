@@ -12,9 +12,10 @@ import (
 
 // evalOpts holds parsed flags for `fyr eval`.
 type evalOpts struct {
-	fixture, runner, model string
-	list, acp, jsonOut     bool
-	runs, parallel         int
+	fixture, runner, model, arm string
+	list, acp, jsonOut          bool
+	bare, stageModelsPolicy     bool
+	runs, parallel              int
 }
 
 func evalOptsOf(c *runtimeCtx) *evalOpts {
@@ -48,6 +49,9 @@ func registerEvalFlags(c *runtimeCtx) {
 	c.fs.IntVar(&o.runs, "runs", 1, "run each named row `N` times, 1 to 25, each trial in its own sandbox")
 	c.fs.String("suite-file", "", "read the suite from `PATH` outside every checkout; labels rows eval=holdout/<id>")
 	c.fs.BoolVar(&o.acp, "acp", false, "drive trials via agy acp --stdio --process-per-session")
+	c.fs.BoolVar(&o.bare, "bare", false, "run without installing the fyr harness (no rules, skills, agents, hooks, or sandbox fyr binary)")
+	c.fs.StringVar(&o.arm, "arm", "", "tag each trial's trials.arm column with `NAME` (lowercase [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare)")
+	c.fs.BoolVar(&o.stageModelsPolicy, "stage-models-policy", false, "stage models-policy.json from --home into each sandbox (0400, never real $HOME)")
 	c.fs.StringVar(&o.runner, "runner", fyrisolate.DefaultRunner, "where each trial's session runs: `R` is isolate (default "+fyrisolate.DefaultRunner+")")
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
 }
@@ -80,23 +84,55 @@ func labelHoldout(c *runtimeCtx, rows []eval.Row, results []eval.Result) {
 	}
 }
 
-func evalListUsage(c *runtimeCtx, names []string, runsSet, parallelSet, runnerSet, modelSet bool) error {
+func effectiveEvalArm(o *evalOpts) string {
+	if o.arm != "" {
+		return o.arm
+	}
+	if o.bare {
+		return "bare"
+	}
+	return ""
+}
+
+func evalListUsage(c *runtimeCtx, names []string, seen map[string]bool) error {
 	switch {
 	case len(names) > 0:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no row")
 		return exitCode(2)
-	case runsSet:
+	case seen["runs"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --runs")
 		return exitCode(2)
-	case parallelSet:
+	case seen["parallel"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --parallel")
 		return exitCode(2)
-	case runnerSet:
+	case seen["runner"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no runner flags")
 		return exitCode(2)
-	case modelSet:
+	case seen["model"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --model")
 		return exitCode(2)
+	case seen["bare"]:
+		fmt.Fprintln(c.out, "fyr eval: --list takes no --bare")
+		return exitCode(2)
+	case seen["arm"]:
+		fmt.Fprintln(c.out, "fyr eval: --list takes no --arm")
+		return exitCode(2)
+	case seen["stage-models-policy"]:
+		fmt.Fprintln(c.out, "fyr eval: --list takes no --stage-models-policy")
+		return exitCode(2)
+	}
+	return nil
+}
+
+func evalBareAndArmUsage(c *runtimeCtx, o *evalOpts, seen map[string]bool) error {
+	if o.bare && (seen["repo"] || c.repoFlag != "") {
+		return usageErr(c.out, "eval", "fyr eval: --bare cannot be combined with --repo")
+	}
+	if o.bare && o.stageModelsPolicy {
+		return usageErr(c.out, "eval", "fyr eval: --bare cannot be combined with --stage-models-policy")
+	}
+	if (seen["arm"] || o.arm != "") && !eval.ValidArm(o.arm) {
+		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: invalid --arm %q: want lowercase [a-z0-9][a-z0-9._-]{0,31}", o.arm))
 	}
 	return nil
 }
@@ -117,15 +153,10 @@ func evalModelUsage(c *runtimeCtx, modelSet bool, model string) error {
 // evalUsage is the usage errors, exit 2, before any other refusal.
 func evalUsage(c *runtimeCtx, names []string) error {
 	o := evalOptsOf(c)
-	var runsSet, parallelSet, runnerSet, modelSet bool
-	c.fs.Visit(func(f *flag.Flag) {
-		runsSet = runsSet || f.Name == "runs"
-		parallelSet = parallelSet || f.Name == "parallel"
-		runnerSet = runnerSet || f.Name == "runner"
-		modelSet = modelSet || f.Name == "model"
-	})
+	seen := map[string]bool{}
+	c.fs.Visit(func(f *flag.Flag) { seen[f.Name] = true })
 	if o.list {
-		if err := evalListUsage(c, names, runsSet, parallelSet, runnerSet, modelSet); err != nil {
+		if err := evalListUsage(c, names, seen); err != nil {
 			return err
 		}
 	}
@@ -137,7 +168,10 @@ func evalUsage(c *runtimeCtx, names []string) error {
 	case o.parallel < 1 || o.parallel > eval.MaxParallel:
 		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: --parallel %d: want 1 to %d", o.parallel, eval.MaxParallel))
 	}
-	if err := evalModelUsage(c, modelSet, o.model); err != nil {
+	if err := evalModelUsage(c, seen["model"], o.model); err != nil {
+		return err
+	}
+	if err := evalBareAndArmUsage(c, o, seen); err != nil {
 		return err
 	}
 	if err := fyrisolate.CheckEvalRunner(o.runner); err != nil {

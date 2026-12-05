@@ -8,15 +8,12 @@
 
 ## Now
 
-`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 1: Eval Provenance Plumbing (`--bare`, `--arm`, `--stage-models-policy` & Forensic Collector)**
-- [ ] Add `--bare`, `--arm <name>`, and `--stage-models-policy` (sourcing policy from `--home`, never real `$HOME`) to `cmd/fyr/eval*.go`, `internal/eval/{run,row}.go`, and `internal/isolate/{box,prepare,env}.go` with red-first unit/isolation tests (0 new non-test Go files in `cmd/fyr`)
-- [ ] Sync `docs/cli-reference.md` and `SPEC-fyr-eval`, run `fyr verify` (`0 findings`), reinstall locally on Dave, and commit & push `main`
-- [ ] Build forensic provenance extractor & verifier (`.agents/scratch/bench-3arm/collect_provenance.py`) capturing `metrics.db` export JSONL, `fyr metrics trajectory --json`, `conversations/*.db`, `search.db`, diffs, logs, and SHA-256 `manifest.json`
+`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 3: Pilot (`n = 1`, 20 trials) & Full 3-Arm + Policy Benchmark (`n = 3`, 60 trials)**
+- [ ] Run Pilot (`n = 1`, 20 sequential isolated trials: `T1`–`T6` x `{bare, v10, v11}` on `gemini-4-hydrogen-medium` + `T5`/`T6` on `v11+policy`) in `${XDG_CACHE_HOME:-$HOME/.cache}/fyr-ab-bench/`, collect full provenance bundle, and audit every feature trigger (`collect_provenance.py --verify` PASS + zero grader/fixture bugs)
+- [ ] Run Full Matrix (`n = 3`, 60 sequential isolated trials: `T1`–`T6` x `{bare, v10, v11}` + `T5`/`T6` x `v11+policy`, checking `agy -p "/usage"` between arms) into unified `metrics.db` and verify provenance bundle (`0` harness/isolation errors)
 
 ## Next
 
-- Phase 2 — Mock Project Generators (`ledger-svc`, `pulse-web`, `ops-platform`), `v10.0.0` Worktree & Holdout Suite (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
-- Phase 3 — Pilot (`n = 1`, 20 trials) & Full 3-Arm + Policy Benchmark (`n = 3`, 60 trials) (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 - Phase 4 — Provenance Verification & Comparative Evidence Report (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 
 ## Backlog

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/harness"
 )
 
 func TestBoxSession(t *testing.T) {
@@ -195,4 +197,102 @@ func TestBoxAgyArgsRejectsInvalidModel(t *testing.T) {
 			t.Errorf("agy(EvalModel=%q) rc = %d, want -1", bad, rc)
 		}
 	}
+}
+
+func TestBoxBareAndPolicyHome(t *testing.T) {
+	t.Run("bare excludes sb bin and writes bare-check.log", func(t *testing.T) {
+		r := newRig(t)
+		realBin := filepath.Join(r.real, ".local", "bin")
+		put(t, filepath.Join(realBin, "fyr"), "#!/bin/sh\necho host-fyr\n", 0o755)
+		t.Setenv("PATH", r.bin+string(os.PathListSeparator)+realBin+string(os.PathListSeparator)+"/usr/bin:/bin")
+		c := r.config("bare-ok")
+		c.Bare = true
+		b := r.box(c)
+		if !b.Make() || !b.Clone(context.Background()) {
+			t.Fatalf("Make/Clone failed: %v", b.Reasons())
+		}
+		if gotPATH := b.agyPATH(); strings.Contains(gotPATH, filepath.Join(b.Home(), "bin")) {
+			t.Errorf("bare agyPATH included SB/bin: %s", gotPATH)
+		}
+		if !b.VerifyBare() {
+			t.Fatalf("VerifyBare failed: %v\n%s", b.Reasons(), r.out.String())
+		}
+		logBytes, err := os.ReadFile(filepath.Join(b.Dir(), "bare-check.log"))
+		if err != nil || !strings.Contains(string(logBytes), "status=PASS") || !strings.Contains(string(logBytes), "gemini_config=absent") {
+			t.Fatalf("bare-check.log = (%q, %v), want status=PASS and gemini_config=absent", string(logBytes), err)
+		}
+		// Must-fail: existing .gemini/config fails VerifyBare closed.
+		if err := os.MkdirAll(filepath.Join(b.Home(), ".gemini", "config"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if b.VerifyBare() {
+			t.Fatal("VerifyBare succeeded when .gemini/config existed")
+		}
+		// Must-fail: existing <SB>/.config/fyr state dir fails VerifyBare closed.
+		cState := r.config("bare-state-leak")
+		cState.Bare = true
+		bState := r.box(cState)
+		if !bState.Make() || !bState.Clone(context.Background()) {
+			t.Fatalf("Make/Clone bState failed: %v", bState.Reasons())
+		}
+		put(t, filepath.Join(bState.Home(), harness.StateDir, "brain.db"), "planted", 0o600)
+		if bState.VerifyBare() {
+			t.Fatal("VerifyBare succeeded when SB/.config/fyr existed")
+		}
+		// Must-fail: fyr on non-home PATH dir fails VerifyBare closed.
+		c2 := r.config("bare-fyr-leak")
+		c2.Bare = true
+		put(t, filepath.Join(r.bin, "fyr"), "#!/bin/sh\nexit 0\n", 0o755)
+		b2 := r.box(c2)
+		if !b2.Make() || !b2.Clone(context.Background()) {
+			t.Fatalf("Make/Clone b2 failed: %v", b2.Reasons())
+		}
+		if b2.VerifyBare() {
+			t.Fatal("VerifyBare succeeded when fyr was reachable on sandbox PATH")
+		}
+	})
+
+	t.Run("PolicyHome stages policy from PolicyHome never RealHome", func(t *testing.T) {
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real")
+		policyHome := filepath.Join(base, "bench")
+		sb := filepath.Join(base, "sb")
+		for _, d := range []string{realHome, policyHome, sb} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		realPol := `{"version":1,"disabled_families":["real-must-not-load"]}` + "\n"
+		benchPol := `{"version":1,"disabled_families":["anthropic"]}` + "\n"
+		put(t, filepath.Join(realHome, harness.StateDir, "models-policy.json"), realPol, 0o600)
+		put(t, filepath.Join(policyHome, harness.StateDir, "models-policy.json"), benchPol, 0o600)
+
+		b := &Box{c: Config{RealHome: realHome, PolicyHome: policyHome, StageModelsPolicy: true}, sb: sb}
+		if !b.stageSandboxModels() {
+			t.Fatalf("stageSandboxModels failed: %v", b.Reasons())
+		}
+		dst := filepath.Join(sb, harness.StateDir, "models-policy.json")
+		st, err := os.Lstat(dst)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0o400 {
+			t.Fatalf("staged policy = (err=%v, mode=%v), want regular 0400", err, st)
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != benchPol {
+			t.Fatalf("staged policy body = (%q, %v), want %q", string(got), err, benchPol)
+		}
+
+		// When PolicyHome has no policy file, RealHome's policy must NOT leak in.
+		emptyPolicyHome := filepath.Join(base, "empty-bench")
+		sb2 := filepath.Join(base, "sb2")
+		if err := os.MkdirAll(emptyPolicyHome, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		b2 := &Box{c: Config{RealHome: realHome, PolicyHome: emptyPolicyHome, StageModelsPolicy: true}, sb: sb2}
+		if !b2.stageSandboxModels() {
+			t.Fatalf("stageSandboxModels empty policyHome failed: %v", b2.Reasons())
+		}
+		if _, err := os.Lstat(filepath.Join(sb2, harness.StateDir, "models-policy.json")); !os.IsNotExist(err) {
+			t.Fatalf("RealHome policy leaked when PolicyHome lacked models-policy.json: err=%v", err)
+		}
+	})
 }

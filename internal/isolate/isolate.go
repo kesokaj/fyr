@@ -240,7 +240,7 @@ func (b *Box) buildAgentCmd(bin string, args []string) (*exec.Cmd, func(), error
 }
 
 func (b *Box) ensureAgyWrapper(bin string) error {
-	if !isAgyExecutableName(bin) {
+	if b.c.Bare || !isAgyExecutableName(bin) {
 		return nil
 	}
 	binDir := filepath.Join(b.sb, "bin")
