@@ -14,7 +14,7 @@ import (
 
 func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	t.Parallel()
-	empty := runWorkflowScript(t, "workflows/preflight_gate.py", map[string]any{
+	empty := runWorkflowScript(t, "workflows/release_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": "false",
 		"run_security": "false",
@@ -27,7 +27,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 		t.Fatalf("zero-stage gate_verdict = %v; want NO-SHIP (fail closed)", got)
 	}
 
-	trav := runWorkflowScript(t, "workflows/preflight_gate.py", map[string]any{
+	trav := runWorkflowScript(t, "workflows/release_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": "true",
 		"run_security": false,
@@ -41,7 +41,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	assertSafeArtifactPrompt(t, trav.Prompts[0])
 
 	// Reviewer returning blocking: False + verdict: REQUEST_CHANGES must fail closed (NO-SHIP) and skip verifier.
-	reqChanges := runWorkflowScriptWithMocks(t, "workflows/preflight_gate.py", map[string]any{
+	reqChanges := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": false,
@@ -57,7 +57,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	}
 
 	// Verifier returning blocking: False, status: COMPLETE, verdict: FAIL must yield NO-SHIP.
-	verFail := runWorkflowScriptWithMocks(t, "workflows/preflight_gate.py", map[string]any{
+	verFail := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": true,
@@ -70,7 +70,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 	}
 
 	// Verifier returning status: PASS + blocking: false after clean reviewer/security yields SHIP.
-	verPass := runWorkflowScriptWithMocks(t, "workflows/preflight_gate.py", map[string]any{
+	verPass := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
 		"base_ref":     "v0.1.0",
 		"run_reviewer": true,
 		"run_security": true,
@@ -151,7 +151,7 @@ func TestWorkflowScriptsPreflightGateEdges(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := runWorkflowScriptWithMocks(t, "workflows/preflight_gate.py", map[string]any{
+			res := runWorkflowScriptWithMocks(t, "workflows/release_gate.py", map[string]any{
 				"base_ref":     "v0.1.0",
 				"run_reviewer": true,
 				"run_security": tc.sec,
@@ -182,7 +182,7 @@ enum = ns["STAGE_SCHEMA"]["properties"]["verdict"].get("enum")
 want = ["APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "CLEAR", "FINDINGS", "PASS", "FAIL", "BLOCKED"]
 assert enum == want, f"STAGE_SCHEMA verdict enum={enum}, want {want}"
 `
-	if out, err := exec.Command("python3", "-B", "-c", pySchemaCheck, "workflows/preflight_gate.py").CombinedOutput(); err != nil {
+	if out, err := exec.Command("python3", "-B", "-c", pySchemaCheck, "workflows/release_gate.py").CombinedOutput(); err != nil {
 		t.Fatalf("preflight_gate.py STAGE_SCHEMA check failed: %v\n%s", err, out)
 	}
 }
@@ -445,12 +445,12 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 		}{
 			{
 				"envelope success", pickClaude,
-				`printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-11-21-preflight-v9.9.0.md","not_examined":"none","summary":"ship ready"}}\n'`,
+				`printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-11-21-release-v9.9.0.md","not_examined":"none","summary":"ship ready"}}\n'`,
 				0, true,
 			},
 			{
 				"raw stage JSON with status COMPLETE", pickClaude,
-				`printf '{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-11-21-preflight-v9.9.0.md","not_examined":"none","summary":"raw json ok"}\n'`,
+				`printf '{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-11-21-release-v9.9.0.md","not_examined":"none","summary":"raw json ok"}\n'`,
 				0, true,
 			},
 			{
@@ -462,7 +462,7 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				opts := newEnv(t, tc.fyrBody, tc.agyBody)
-				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-11-21",
 					"run_reviewer": true, "run_security": false, "run_verifier": false, "cross_family": true,
 				}, opts)
@@ -478,7 +478,7 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 					t.Fatalf("fallback model = %q, want pro", res.Calls[0].Model)
 				}
 				if tc.wantArt {
-					if _, err := os.Stat(filepath.Join(opts.workDir, ".agents", "scratch", "agents", "reviewer-2026-11-21-preflight-v9.9.0.md")); err != nil {
+					if _, err := os.Stat(filepath.Join(opts.workDir, ".agents", "scratch", "agents", "reviewer-2026-11-21-release-v9.9.0.md")); err != nil {
 						t.Fatalf("expected artifact file: %v", err)
 					}
 				}
@@ -576,7 +576,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 		for i := 1; i <= 10; i++ {
 			files = append(files, fmt.Sprintf("internal/gate/f%02d.go", i))
 		}
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": false,
 		}, workflowExecOpts{workDir: initTestGitRange(t, files)})
 		if sc, ok := res.Output["shard_count"].(float64); !ok || int(sc) != 0 || len(res.Calls) != 2 {
@@ -604,7 +604,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 	var shardCount int
 	var sec2SliceID string
 	t.Run("over 20 files shards reviewer and security by directory", func(t *testing.T) {
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
 		}, workflowExecOpts{workDir: repo25, mocks: map[string]map[string]any{"verifier": {"blocking": false, "status": "PASS", "verdict": "PASS"}}})
 		scFloat, ok := res.Output["shard_count"].(float64)
@@ -691,18 +691,15 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 				t.Errorf("non-shard-1 security prompt (%s) missing dependency scan skip note", sc.Role)
 			}
 		}
-		refDoc, err := os.ReadFile(filepath.Join("skills", "fyr-preflight", "references", "verification-and-gates.md"))
-		if err != nil {
-			t.Fatalf("read verification-and-gates.md: %v", err)
-		}
-		if !strings.Contains(string(refDoc), "never downgrade in-blast-radius high-severity findings") {
-			t.Errorf("skills/fyr-preflight/references/verification-and-gates.md missing sharded security blast-radius clause")
+		refDoc, refPath := readReleaseSkillFile(t, "references/verification-and-gates.md")
+		if !strings.Contains(refDoc, "never downgrade in-blast-radius high-severity findings") {
+			t.Errorf("%s missing sharded security blast-radius clause", refPath)
 		}
 	})
 
 	t.Run("mocked shard failure yields NO-SHIP and skips verifier", func(t *testing.T) {
 		if shardCount < 2 || sec2SliceID == "" {
-			probe := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			probe := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 				"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": false,
 			}, workflowExecOpts{workDir: repo25})
 			scFloat, _ := probe.Output["shard_count"].(float64)
@@ -722,7 +719,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			{"single security shard FINDINGS", map[string]map[string]any{"security:" + sec2SliceID: {"blocking": false, "status": "COMPLETE", "verdict": "FINDINGS"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
 				}, workflowExecOpts{workDir: repo25, mocks: tc.mocks})
 				if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != shardCount*2 {
@@ -739,7 +736,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 		}
 		filesS2 = append(filesS2, "features/guide.md", "skills/demo/SKILL.md")
 		repoS2 := initTestGitRange(t, filesS2)
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{workDir: repoS2})
 		if len(res.Calls) != 2 {
@@ -755,7 +752,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 
 	t.Run("unsafe git refs and shard helper boundaries", func(t *testing.T) {
 		for _, badRef := range []string{"--output=pwn", "v1.0.0..HEAD", "v1.0.0 HEAD", "v1.0.0\n", "v1.0.0\x1b[31m", "v1.0.0\x7f"} {
-			errOut := runWorkflowScriptExpectError(t, "workflows/preflight_gate.py", map[string]any{
+			errOut := runWorkflowScriptExpectError(t, "workflows/release_gate.py", map[string]any{
 				"base_ref": badRef, "run_reviewer": true, "run_security": false, "run_verifier": false,
 			})
 			if !strings.Contains(errOut, "base_ref") {
@@ -763,7 +760,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			}
 		}
 		for _, badHead := range []string{"--exec=pwn", "HEAD..v1.0.0", "HEAD foo", "HEAD\n", "HEAD\x07"} {
-			errOut := runWorkflowScriptExpectError(t, "workflows/preflight_gate.py", map[string]any{
+			errOut := runWorkflowScriptExpectError(t, "workflows/release_gate.py", map[string]any{
 				"scope_text": "custom scope", "head_ref": badHead, "run_reviewer": true, "run_security": false, "run_verifier": false,
 			})
 			if !strings.Contains(errOut, "head_ref") {
@@ -841,7 +838,7 @@ with tempfile.TemporaryDirectory() as td:
     finally:
         os.chdir(old_cwd)
 `
-		absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+		absPreflight, err := filepath.Abs("workflows/release_gate.py")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -859,7 +856,7 @@ with tempfile.TemporaryDirectory() as td:
 				t.Fatal(err)
 			}
 		}
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{workDir: repoBig})
 		scFloat, ok := res.Output["shard_count"].(float64)
@@ -892,10 +889,10 @@ ns = {"__file__": sys.argv[1]}
 exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
 ns["_wf"] = ns["_load_workflow_lib"]()
 
-spec = {"stage": "reviewer", "type_name": "reviewer", "artifact": ".agents/scratch/agents/reviewer-today-preflight-v1.md"}
+spec = {"stage": "reviewer", "type_name": "reviewer", "artifact": ".agents/scratch/agents/reviewer-today-release-v1.md"}
 base = {
     "stage": "reviewer", "agent": "reviewer", "status": "COMPLETE", "verdict": "APPROVE",
-    "blocking": False, "artifact_path": ".agents/scratch/agents/reviewer-today-preflight-v1.md",
+    "blocking": False, "artifact_path": ".agents/scratch/agents/reviewer-today-release-v1.md",
     "summary": "all checks ok",
 }
 
@@ -922,7 +919,7 @@ valid_cases = [
     ("verifier", "PASS", "PASS", "cloud deploy tier not owed for docs-only delta", "cloud deploy tier not owed for docs-only delta"),
 ]
 for stage, status, verdict, raw_ne, want_ne in valid_cases:
-    st_spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-preflight-v1.md"}
+    st_spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-release-v1.md"}
     payload = {
         "stage": stage, "agent": stage, "status": status, "verdict": verdict,
         "blocking": False, "artifact_path": st_spec["artifact"],
@@ -937,7 +934,7 @@ for stage, status, verdict, raw_ne, want_ne in valid_cases:
 res_blk, err_blk = ns["_validate_stage_result"]({**base, "blocking": True, "not_examined": "skipped auth.go"}, spec)
 assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk) is True
 `
-	absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+	absPreflight, err := filepath.Abs("workflows/release_gate.py")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -958,19 +955,19 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 		{
 			name:      "omitted not_examined falls back to native pro",
 			stageArg:  "reviewer",
-			agyBody:   `printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","summary":"missing not_examined"}}\n'`,
+			agyBody:   `printf '{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-release-v9.9.0.md","summary":"missing not_examined"}}\n'`,
 			wantCalls: 1,
 		},
 		{
 			name:      "whitespace not_examined falls back to native pro",
 			stageArg:  "reviewer",
-			agyBody:   `printf '{"conversation_id":"p2","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","not_examined":"   ","summary":"blank not_examined"}}\n'`,
+			agyBody:   `printf '{"conversation_id":"p2","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-release-v9.9.0.md","not_examined":"   ","summary":"blank not_examined"}}\n'`,
 			wantCalls: 1,
 		},
 		{
 			name:      "valid non-empty security disclosure passes without fallback",
 			stageArg:  "security",
-			agyBody:   `printf '{"conversation_id":"p3","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"security","agent":"security","status":"COMPLETE","verdict":"CLEAR","blocking":false,"artifact_path":".agents/scratch/agents/security-2026-12-01-preflight-v9.9.0.md","not_examined":"docs/archive.md (outside shard)","summary":"security clear"}}\n'`,
+			agyBody:   `printf '{"conversation_id":"p3","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"security","agent":"security","status":"COMPLETE","verdict":"CLEAR","blocking":false,"artifact_path":".agents/scratch/agents/security-2026-12-01-release-v9.9.0.md","not_examined":"docs/archive.md (outside shard)","summary":"security clear"}}\n'`,
 			wantCalls: 0,
 			wantArt:   "docs/archive.md (outside shard)",
 		},
@@ -979,7 +976,7 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 			binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
 			writeFakeBin(t, binDir, "fyr", pickClaude)
 			writeFakeBin(t, binDir, "agy", tc.agyBody)
-			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+			res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 				"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-01",
 				"run_reviewer": tc.stageArg == "reviewer",
 				"run_security": tc.stageArg == "security",
@@ -994,7 +991,7 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 				t.Fatalf("%s: gate=%v calls=%d (want SHIP, %d): %+v", tc.name, res.Output["gate_verdict"], len(res.Calls), tc.wantCalls, res.Calls)
 			}
 			if tc.wantArt != "" {
-				artPath := filepath.Join(workDir, ".agents", "scratch", "agents", tc.stageArg+"-2026-12-01-preflight-v9.9.0.md")
+				artPath := filepath.Join(workDir, ".agents", "scratch", "agents", tc.stageArg+"-2026-12-01-release-v9.9.0.md")
 				raw, err := os.ReadFile(artPath)
 				if err != nil || !strings.Contains(string(raw), tc.wantArt) {
 					t.Fatalf("%s: artifact %s missing %q (err=%v): %q", tc.name, artPath, tc.wantArt, err, raw)
@@ -1019,7 +1016,7 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 		}
 		for _, tc := range badNativeCases {
 			t.Run("direct/"+tc.name, func(t *testing.T) {
-				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": true,
 				}, workflowExecOpts{
 					workDir: t.TempDir(), homeDir: t.TempDir(),
@@ -1042,8 +1039,8 @@ assert err_blk is None and res_blk is not None and ns["_stage_blocked"](res_blk)
 		// Cross-family headless rejection falling back to an invalid native result must also fail closed (NO-SHIP).
 		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
 		writeFakeBin(t, binDir, "fyr", pickClaude)
-		writeFakeBin(t, binDir, "agy", `printf '{"conversation_id":"p4","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-preflight-v9.9.0.md","not_examined":"","summary":"blank"}}\n'`)
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		writeFakeBin(t, binDir, "agy", `printf '{"conversation_id":"p4","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-2026-12-01-release-v9.9.0.md","not_examined":"","summary":"blank"}}\n'`)
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-01",
 			"run_reviewer": true, "run_security": false, "run_verifier": true, "cross_family": true,
 		}, workflowExecOpts{
@@ -1578,7 +1575,7 @@ func TestWorkflowLibLoaderNoSysPathMutation(t *testing.T) {
 	if err := os.Symlink(filepath.Join(sibDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")); err != nil {
 		t.Fatal(err)
 	}
-	for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
+	for _, scriptName := range []string{"release_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
 		scriptSrc, err := os.ReadFile(filepath.Join("workflows", scriptName))
 		if err != nil {
 			t.Fatal(err)
@@ -2015,7 +2012,7 @@ finally:
 		if err := os.Symlink(filepath.Join(realHome, ".gemini"), filepath.Join(symAncHome, ".gemini")); err != nil {
 			t.Skip("symlinks unavailable")
 		}
-		for _, scriptName := range []string{"preflight_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
+		for _, scriptName := range []string{"release_gate.py", "review_parallel.py", "phase_loop.py", "audit_parallel.py"} {
 			absScript, err := filepath.Abs(filepath.Join("workflows", scriptName))
 			if err != nil {
 				t.Fatal(err)
@@ -2066,7 +2063,7 @@ if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "` + recPath + `"
 exit 2`
 				writeFakeBin(t, binDir, "fyr", fyrBody)
 				writeFakeBin(t, binDir, "agy", `echo "headless boom" >&2; exit 1`)
-				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref":     "v0.1.0",
 					"version":      "v9.9.0",
 					"date":         "2026-12-02",
@@ -2147,7 +2144,7 @@ bad_stage_combos = [
     ("verifier", "PASS", "CLEAR"),
 ]
 for stage, status, verdict in bad_stage_combos:
-    spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-preflight-v1.md"}
+    spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-release-v1.md"}
     payload = {
         "stage": stage, "agent": stage, "status": status, "verdict": verdict,
         "blocking": False, "artifact_path": spec["artifact"], "not_examined": "none", "summary": "cross-stage test",
@@ -2156,7 +2153,7 @@ for stage, status, verdict in bad_stage_combos:
     assert res is None and err, f"{stage}/{status}/{verdict} should be rejected by _validate_stage_result, got {(res, err)!r}"
     assert ns["_stage_blocked"](payload) is True, f"{stage}/{status}/{verdict} should be blocked by _stage_blocked"
 `
-		absPreflight, err := filepath.Abs("workflows/preflight_gate.py")
+		absPreflight, err := filepath.Abs("workflows/release_gate.py")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2176,7 +2173,7 @@ for stage, status, verdict in bad_stage_combos:
 			return strings.TrimSpace(string(out))
 		}
 		baseSHA, headSHA := revParse("v1.0.0"), revParse("HEAD")
-		onlyBase := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		onlyBase := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "head_ref": "HEAD",
 			"scope_text":   "Diff from " + baseSHA + " to HEAD.",
 			"run_reviewer": true, "run_security": false, "run_verifier": false,
@@ -2184,7 +2181,7 @@ for stage, status, verdict in bad_stage_combos:
 		if len(onlyBase.Prompts) != 1 || !strings.Contains(onlyBase.Prompts[0], headSHA) || !strings.Contains(onlyBase.Prompts[0], "Resolved SHAs:") {
 			t.Fatalf("scope_text with base_sha only should append head_sha %s:\n%v", headSHA, onlyBase.Prompts)
 		}
-		bothSHAs := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		bothSHAs := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "head_ref": "HEAD",
 			"scope_text":   "Diff " + baseSHA + ".." + headSHA,
 			"run_reviewer": true, "run_security": false, "run_verifier": false,
@@ -2233,7 +2230,7 @@ func TestWorkflowRound4Remediation(t *testing.T) {
 	}
 
 	t.Run("preflight_gate git hardening, -z parsing, fail-closed unsafe paths, and strict ref validation", func(t *testing.T) {
-		absPre, err := filepath.Abs("workflows/preflight_gate.py")
+		absPre, err := filepath.Abs("workflows/release_gate.py")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -2255,7 +2252,7 @@ elif "diff" in argv:
     sys.stdout.buffer.write(("\x00".join(out) + "\x00").encode("utf-8"))
 ' "` + gitLog + `" "$@"`
 		writeFakeBin(t, binDir, "git", fakeGitSafe)
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "head_ref": "HEAD",
 			"run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{
@@ -2337,7 +2334,7 @@ elif "diff" in argv:
     sys.stdout.buffer.write(b"\x00".join(entries) + b"\x00")
 ' "$@"`
 				writeFakeBin(t, uBin, "git", fakeGitUnsafe)
-				uRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+				uRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v1.0.0", "head_ref": "HEAD", "exec_cli": true,
 					"run_reviewer": true, "run_security": true, "run_verifier": true,
 				}, workflowExecOpts{workDir: uWork, pathPrefix: uBin, homeDir: uHome})
@@ -2381,7 +2378,7 @@ elif "diff" in argv:
 
 		// 3. End-to-end ref metacharacter rejection in preflight_gate.
 		for _, badRef := range []string{"v1.0.0;id", "$(id)", "v1.0.0`id`", "v1.0.0|cat", "HEAD:secret", "v1.0.0."} {
-			errOut := runWorkflowScriptExpectError(t, "workflows/preflight_gate.py", map[string]any{
+			errOut := runWorkflowScriptExpectError(t, "workflows/release_gate.py", map[string]any{
 				"base_ref": badRef, "run_reviewer": true, "run_security": false, "run_verifier": false,
 			})
 			if !strings.Contains(errOut, "invalid args.base_ref") {
@@ -2759,7 +2756,7 @@ assert wf.safe_err_reason(RuntimeError("clean failure")) == "clean failure"
 		longNoise := strings.Repeat("X", 700)
 
 		// preflight_gate: exception -> call failed (redacted/bounded), invalid payload -> result invalid.
-		preExc := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		preExc := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{
 			workDir: t.TempDir(), homeDir: t.TempDir(),
@@ -2771,7 +2768,7 @@ assert wf.safe_err_reason(RuntimeError("clean failure")) == "clean failure"
 		if sum, ne := fmt.Sprint(stExc["summary"]), fmt.Sprint(stExc["not_examined"]); !strings.HasPrefix(sum, "native reviewer call failed: ") || !strings.HasPrefix(ne, "native call failed: ") || strings.Contains(sum, secret) || strings.Contains(ne, secret) || !strings.Contains(sum, "[REDACTED]") || len(sum) > 560 || strings.ContainsAny(sum, "\n\r\x00") {
 			t.Fatalf("preflight_gate exception stage not sanitized/labeled distinctly: %+v", stExc)
 		}
-		preInv := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", map[string]any{
+		preInv := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{
 			workDir: t.TempDir(), homeDir: t.TempDir(),
@@ -3042,20 +3039,20 @@ log_p, probe_p, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 prompt = argv[argv.index("-p") + 1] if "-p" in argv else ""
 stage, status, verdict = (
-    ("security", "COMPLETE", "CLEAR") if "Preflight release security" in prompt
-    else ("verifier", "PASS", "PASS") if "Preflight live e2e verification" in prompt
+    ("security", "COMPLETE", "CLEAR") if "Release gate security" in prompt
+    else ("verifier", "PASS", "PASS") if "Release gate live e2e verification" in prompt
     else ("reviewer", "COMPLETE", "APPROVE")
 )
 if log_p:
     open(log_p, "a", encoding="utf-8").write(json.dumps({"stage": stage, "model": model}) + "\n")
 if probe_p:
-    lp = os.path.join(".agents", "scratch", "preflight.lock")
+    lp = os.path.join(".agents", "scratch", "release.lock")
     info = {"exists": os.path.lexists(lp), "islink": os.path.islink(lp)}
     if info["exists"] and not info["islink"]:
         st = os.lstat(lp)
         info.update(isreg=stat.S_ISREG(st.st_mode), mode=oct(stat.S_IMODE(st.st_mode)), mtime=st.st_mtime, content=open(lp, encoding="utf-8").read())
     open(probe_p, "w", encoding="utf-8").write(json.dumps(info))
-print(json.dumps({"conversation_id": "c-" + stage, "status": "SUCCESS", "denied_actions": [], "structured_output": {"stage": stage, "agent": stage, "status": status, "verdict": verdict, "blocking": False, "artifact_path": f".agents/scratch/agents/{stage}-2026-12-03-preflight-v9.9.0.md", "not_examined": "none", "summary": f"{stage} ok on {model}"}}))
+print(json.dumps({"conversation_id": "c-" + stage, "status": "SUCCESS", "denied_actions": [], "structured_output": {"stage": stage, "agent": stage, "status": status, "verdict": verdict, "blocking": False, "artifact_path": f".agents/scratch/agents/{stage}-2026-12-03-release-v9.9.0.md", "not_examined": "none", "summary": f"{stage} ok on {model}"}}))
 ' "` + logPath + `" "` + lockProbePath + `" "$@"`
 }
 
@@ -3123,7 +3120,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr pick: $*" >&2; exit 99`)
 		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true}), workflowExecOpts{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true}), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
 			extraEnv: map[string]string{"FYR_EVAL_MODEL": "  gemini-4-neon-high  "},
 		})
@@ -3140,7 +3137,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		}
 
 		// cross_family=false must NOT spawn headless agy; missing agy falls back cleanly; CONVERSATION_ID enables override.
-		offRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": false}), workflowExecOpts{
+		offRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": false}), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(), mocks: verMocks,
 			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
 		})
@@ -3149,7 +3146,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		}
 		assertRoute(t, offRes.Output, "model_routing", false, "", "disabled")
 
-		noAgyRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+		noAgyRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 			workDir: t.TempDir(), homeDir: t.TempDir(), mocks: verMocks,
 			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high", "PATH": "/nonexistent-bin-dir"},
 		})
@@ -3158,7 +3155,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		}
 		assertRoute(t, noAgyRes.Output, "model_routing", false, "", "fallback")
 
-		convRes := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, nil), workflowExecOpts{
+		convRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, nil), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(), conversationID: "conv-eval-1",
 			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
 		})
@@ -3192,7 +3189,7 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4
 			{"secret bearing invalid value", "bad " + secretVal, true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 					workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
 					extraEnv: map[string]string{"FYR_EVAL_MODEL": tc.val},
 				})
@@ -3227,7 +3224,7 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then
 fi; exit 2`)
 		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true, "fyr_home": customHome}), workflowExecOpts{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true, "fyr_home": customHome}), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
 		})
 		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
@@ -3244,7 +3241,7 @@ fi; exit 2`)
 		fbBin := t.TempDir()
 		writeFakeBin(t, fbBin, "fyr", `if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","reason":"ok"}\n'; exit 0; fi; exit 99`)
 		writeFakeBin(t, fbBin, "agy", `echo "verifier crash" >&2; exit 1`)
-		fb := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(false, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+		fb := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(false, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: fbBin, homeDir: t.TempDir(), mocks: verMocks,
 		})
 		if fb.Output["gate_verdict"] != "SHIP" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "verifier" || fb.Calls[0].Model != "pro" {
@@ -3269,7 +3266,7 @@ fi; exit 2`)
 				writeFakeBin(t, bDir, "fyr", `if [ "$1" = "models" ] && [ "$3" = "judge" ]; then printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'; exit 0; fi
 if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`)
 				writeFakeBin(t, bDir, "agy", fakePreflightAgyScript(pyBin, "", ""))
-				r := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+				r := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 					workDir: t.TempDir(), pathPrefix: bDir, homeDir: t.TempDir(), mocks: verMocks,
 				})
 				if r.Output["gate_verdict"] != "SHIP" || len(r.Calls) != 1 || r.Calls[0].TypeName != "verifier" || r.Calls[0].Model != "pro" {
@@ -3286,14 +3283,14 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 		}
 	})
 
-	t.Run("preflight.lock lifecycle create cleanup fresh outer preservation expired replacement and symlink refusal", func(t *testing.T) {
+	t.Run("release.lock lifecycle create cleanup fresh outer preservation expired replacement and symlink refusal", func(t *testing.T) {
 		const pickClaude = `printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'`
 		runWithLockProbe := func(t *testing.T, workDir string) (workflowRunResult, map[string]any) {
 			t.Helper()
 			binDir, probePath := t.TempDir(), filepath.Join(t.TempDir(), "probe.json")
 			writeFakeBin(t, binDir, "fyr", pickClaude)
 			writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, "", probePath))
-			res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
+			res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
 				workDir: workDir, pathPrefix: binDir, homeDir: t.TempDir(),
 			})
 			if res.Output["gate_verdict"] != "SHIP" {
@@ -3309,15 +3306,15 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 			if probe["exists"] != true || probe["islink"] != false || probe["isreg"] != true || probe["mode"] != "0o600" || !strings.Contains(fmt.Sprint(probe["content"]), "pid=") {
 				t.Fatalf("expected regular 0600 lock during stage, got %+v", probe)
 			}
-			if _, err := os.Lstat(filepath.Join(workDir, ".agents", "scratch", "preflight.lock")); !os.IsNotExist(err) {
-				t.Fatalf("expected owned preflight.lock unlinked on exit, Lstat err=%v", err)
+			if _, err := os.Lstat(filepath.Join(workDir, ".agents", "scratch", "release.lock")); !os.IsNotExist(err) {
+				t.Fatalf("expected owned release.lock unlinked on exit, Lstat err=%v", err)
 			}
 		})
 
 		// 2. Fresh pre-existing outer lock (< 2h): NOT overwritten and NOT unlinked.
 		t.Run("fresh outer lock preserved", func(t *testing.T) {
-			workDir, sentinel := t.TempDir(), "outer-preflight-lock-preserve-me\n"
-			lockPath := filepath.Join(workDir, ".agents", "scratch", "preflight.lock")
+			workDir, sentinel := t.TempDir(), "outer-release-lock-preserve-me\n"
+			lockPath := filepath.Join(workDir, ".agents", "scratch", "release.lock")
 			if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -3340,7 +3337,7 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 		// 3. Expired pre-existing regular lock (>= 2h): replaced atomically and unlinked on exit.
 		t.Run("expired lock replaced and unlinked", func(t *testing.T) {
 			workDir := t.TempDir()
-			lockPath := filepath.Join(workDir, ".agents", "scratch", "preflight.lock")
+			lockPath := filepath.Join(workDir, ".agents", "scratch", "release.lock")
 			if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -3366,34 +3363,34 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 				name, wantLog string
 				setup         func(w, out string) (string, string, bool)
 			}{
-				{".agents symlink", "preflight.lock refused: .agents is a symlink", func(w, out string) (string, string, bool) {
+				{".agents symlink", "release.lock refused: .agents is a symlink", func(w, out string) (string, string, bool) {
 					lp := filepath.Join(w, ".agents")
 					if err := os.Symlink(out, lp); err != nil {
 						t.Skip("symlinks unavailable")
 					}
-					return lp, filepath.Join(out, "scratch", "preflight.lock"), false
+					return lp, filepath.Join(out, "scratch", "release.lock"), false
 				}},
-				{".agents/scratch symlink", "preflight.lock refused: .agents/scratch is a symlink", func(w, out string) (string, string, bool) {
+				{".agents/scratch symlink", "release.lock refused: .agents/scratch is a symlink", func(w, out string) (string, string, bool) {
 					_ = os.MkdirAll(filepath.Join(w, ".agents"), 0o755)
 					lp := filepath.Join(w, ".agents", "scratch")
 					if err := os.Symlink(out, lp); err != nil {
 						t.Skip("symlinks unavailable")
 					}
-					return lp, filepath.Join(out, "preflight.lock"), false
+					return lp, filepath.Join(out, "release.lock"), false
 				}},
-				{"dangling lock symlink", "preflight.lock is a symlink", func(w, out string) (string, string, bool) {
+				{"dangling lock symlink", "release.lock is a symlink", func(w, out string) (string, string, bool) {
 					sc := filepath.Join(w, ".agents", "scratch")
 					_ = os.MkdirAll(sc, 0o755)
-					lp, tgt := filepath.Join(sc, "preflight.lock"), filepath.Join(out, "no-create")
+					lp, tgt := filepath.Join(sc, "release.lock"), filepath.Join(out, "no-create")
 					if err := os.Symlink(tgt, lp); err != nil {
 						t.Skip("symlinks unavailable")
 					}
 					return lp, tgt, false
 				}},
-				{"expired-target lock symlink", "preflight.lock is a symlink", func(w, out string) (string, string, bool) {
+				{"expired-target lock symlink", "release.lock is a symlink", func(w, out string) (string, string, bool) {
 					sc := filepath.Join(w, ".agents", "scratch")
 					_ = os.MkdirAll(sc, 0o755)
-					lp, tgt := filepath.Join(sc, "preflight.lock"), filepath.Join(out, "victim")
+					lp, tgt := filepath.Join(sc, "release.lock"), filepath.Join(out, "victim")
 					_ = os.WriteFile(tgt, []byte("untouched-victim\n"), 0o600)
 					oldAt := time.Now().Add(-3 * time.Hour)
 					_ = os.Chtimes(tgt, oldAt, oldAt)
@@ -3406,7 +3403,7 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 				t.Run(tc.name, func(t *testing.T) {
 					w, out := t.TempDir(), t.TempDir()
 					lp, tgt, existed := tc.setup(w, out)
-					res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, nil), workflowExecOpts{workDir: w, homeDir: t.TempDir()})
+					res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, false, nil), workflowExecOpts{workDir: w, homeDir: t.TempDir()})
 					if res.Output["gate_verdict"] != "SHIP" {
 						t.Fatalf("%s: gate_verdict=%v", tc.name, res.Output["gate_verdict"])
 					}
@@ -3426,7 +3423,7 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 				})
 			}
 
-			absPreflight, _ := filepath.Abs("workflows/preflight_gate.py")
+			absPreflight, _ := filepath.Abs("workflows/release_gate.py")
 			const pyLockUnit = `import ast, os, sys, tempfile
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
 ns = {"__file__": sys.argv[1]}
@@ -3435,26 +3432,26 @@ ns["_wf"] = ns["_load_workflow_lib"]()
 with tempfile.TemporaryDirectory() as td:
     victim = os.path.join(td, "victim.txt"); open(victim, "w").write("keep")
     w1 = os.path.join(td, "w1"); os.makedirs(w1)
-    lk = ns["_acquire_preflight_lock"](base_dir=w1, version="v1")
-    lp = os.path.join(w1, ".agents", "scratch", "preflight.lock")
+    lk = ns["_acquire_release_lock"](base_dir=w1, version="v1")
+    lp = os.path.join(w1, ".agents", "scratch", "release.lock")
     os.unlink(lp); os.symlink(victim, lp)
-    assert lk["owned"] and ns["_release_preflight_lock"](lk) is False and os.path.islink(lp) and open(victim).read() == "keep"
+    assert lk["owned"] and ns["_release_release_lock"](lk) is False and os.path.islink(lp) and open(victim).read() == "keep"
     w2 = os.path.join(td, "w2"); os.makedirs(w2)
-    lk2 = ns["_acquire_preflight_lock"](base_dir=w2, version="v1")
-    lp2 = os.path.join(w2, ".agents", "scratch", "preflight.lock")
+    lk2 = ns["_acquire_release_lock"](base_dir=w2, version="v1")
+    lp2 = os.path.join(w2, ".agents", "scratch", "release.lock")
     os.unlink(lp2); open(lp2, "w").write("other")
-    assert lk2["owned"] and ns["_release_preflight_lock"](lk2) is False and open(lp2).read() == "other"
-    w3 = os.path.join(td, "w3"); os.makedirs(os.path.join(w3, ".agents", "scratch", "preflight.lock"))
-    lk3 = ns["_acquire_preflight_lock"](base_dir=w3, version="v1")
+    assert lk2["owned"] and ns["_release_release_lock"](lk2) is False and open(lp2).read() == "other"
+    w3 = os.path.join(td, "w3"); os.makedirs(os.path.join(w3, ".agents", "scratch", "release.lock"))
+    lk3 = ns["_acquire_release_lock"](base_dir=w3, version="v1")
     assert lk3["owned"] is False and lk3["status"] == "refused"`
 			if out, err := exec.Command(pyBin, "-B", "-c", pyLockUnit, absPreflight).CombinedOutput(); err != nil {
-				t.Fatalf("preflight.lock unit checks failed: %v\n%s", err, out)
+				t.Fatalf("release.lock unit checks failed: %v\n%s", err, out)
 			}
 		})
 	})
 
 	t.Run("security and verifier prompts include >400-line test carve-out and Tier-1 dedup", func(t *testing.T) {
-		res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, true, true, nil), workflowExecOpts{
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, true, true, nil), workflowExecOpts{
 			workDir: t.TempDir(), homeDir: t.TempDir(), mocks: verMocks,
 		})
 		prompts := map[string]string{}
@@ -3505,7 +3502,7 @@ func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
 	writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr call: $*" >&2; exit 99`)
 	writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
-	res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
+	res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
 		workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
 		extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
 	})
@@ -3522,8 +3519,8 @@ func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
 	// When reviewer blocks under FYR_EVAL_MODEL with run_verifier=true, verifier never runs and stays skipped.
 	blockBin := t.TempDir()
 	writeFakeBin(t, blockBin, "fyr", `exit 99`)
-	writeFakeBin(t, blockBin, "agy", `printf '{"conversation_id":"c-rev","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"REQUEST_CHANGES","blocking":true,"artifact_path":".agents/scratch/agents/reviewer-2026-12-03-preflight-v9.9.0.md","not_examined":"none","summary":"blocked"}}\n'`)
-	blocked := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
+	writeFakeBin(t, blockBin, "agy", `printf '{"conversation_id":"c-rev","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"REQUEST_CHANGES","blocking":true,"artifact_path":".agents/scratch/agents/reviewer-2026-12-03-release-v9.9.0.md","not_examined":"none","summary":"blocked"}}\n'`)
+	blocked := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 		workDir: t.TempDir(), pathPrefix: blockBin, homeDir: t.TempDir(),
 		extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high"},
 	})
@@ -3548,7 +3545,7 @@ func runPreflightMetricsRouteCase(t *testing.T, pyBin string, tc preflightMetric
 	if tc.evalModel != "" {
 		opts.extraEnv = map[string]string{"FYR_EVAL_MODEL": tc.evalModel}
 	}
-	res := runWorkflowScriptWithOpts(t, "workflows/preflight_gate.py", preflightArgs(tc.rev, false, true, map[string]any{
+	res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(tc.rev, false, true, map[string]any{
 		"cross_family": tc.crossFam, "exec_cli": true,
 	}), opts)
 	if res.Output["gate_verdict"] != "SHIP" {
@@ -3564,8 +3561,8 @@ func runPreflightMetricsRouteCase(t *testing.T, pyBin string, tc preflightMetric
 	assertPreflightRoute(t, res.Output, "model_routing", tc.wantModelEn, wantModel, tc.wantModelSrc, "")
 	assertPreflightRoute(t, res.Output, "verifier_routing", tc.wantVerEn, wantVerModel, tc.wantVerSrc, "")
 	row := readProbeJSON(t, rowPath)
-	if row["kind"] != "preflight_gate" || row["verdict"] != "SHIP" || fmt.Sprint(row["judge_model"]) != tc.wantJudge {
-		t.Fatalf("recorded run row = %+v, want kind=preflight_gate verdict=SHIP judge_model=%q", row, tc.wantJudge)
+	if row["kind"] != "release_gate" || row["verdict"] != "SHIP" || fmt.Sprint(row["judge_model"]) != tc.wantJudge {
+		t.Fatalf("recorded run row = %+v, want kind=release_gate verdict=SHIP judge_model=%q", row, tc.wantJudge)
 	}
 }
 
@@ -3587,6 +3584,18 @@ func TestWorkflowPreflightVerifierOnlyRecordsJudgeModel(t *testing.T) {
 	}
 }
 
+func readReleaseSkillFile(t *testing.T, rel string) (string, string) {
+	t.Helper()
+	for _, dir := range []string{"fyr-release", "fyr-preflight"} {
+		p := filepath.Join("skills", dir, filepath.FromSlash(rel))
+		if b, err := os.ReadFile(p); err == nil {
+			return string(b), p
+		}
+	}
+	t.Fatalf("read skills/fyr-{release,preflight}/%s: neither path exists", rel)
+	return "", ""
+}
+
 func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
 	t.Parallel()
 	read := func(rel string) string {
@@ -3597,26 +3606,29 @@ func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
 		}
 		return string(b)
 	}
-	gates := read("skills/fyr-preflight/references/verification-and-gates.md")
-	for _, want := range []string{"O_NOFOLLOW | O_EXCL", "[ ! -L .agents/scratch/preflight.lock ]", "set -C"} {
+	gates, gatesPath := readReleaseSkillFile(t, "references/verification-and-gates.md")
+	for _, want := range []string{"O_NOFOLLOW | O_EXCL", "set -C"} {
 		if !strings.Contains(gates, want) {
-			t.Errorf("verification-and-gates.md missing %q", want)
+			t.Errorf("%s missing %q", gatesPath, want)
 		}
 	}
+	if !strings.Contains(gates, "[ ! -L .agents/scratch/release.lock ]") && !strings.Contains(gates, "[ ! -L .agents/scratch/preflight.lock ]") {
+		t.Errorf("%s missing symlink guard for release.lock/preflight.lock", gatesPath)
+	}
 	if strings.Contains(gates, "$(") {
-		t.Errorf("verification-and-gates.md must not contain $() command substitution")
+		t.Errorf("%s must not contain $() command substitution", gatesPath)
 	}
 
-	preflight := read("skills/fyr-preflight/SKILL.md")
+	releaseSkill, releaseSkillPath := readReleaseSkillFile(t, "SKILL.md")
 	var noShipLine string
-	for _, ln := range strings.Split(preflight, "\n") {
+	for _, ln := range strings.Split(releaseSkill, "\n") {
 		if strings.Contains(ln, "**NO-SHIP:**") {
 			noShipLine = ln
 			break
 		}
 	}
 	if !strings.Contains(noShipLine, "fyr auto resume") {
-		t.Errorf("skills/fyr-preflight/SKILL.md NO-SHIP line missing fyr auto resume: %q", noShipLine)
+		t.Errorf("%s NO-SHIP line missing fyr auto resume: %q", releaseSkillPath, noShipLine)
 	}
 
 	retro := read("skills/fyr-retro/references/record-and-apply.md")
@@ -3625,5 +3637,208 @@ func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
 	}
 	if !strings.Contains(retro, "fyr auto sim record --json-in < .agents/scratch/sim-record.json") {
 		t.Errorf("record-and-apply.md missing scratch JSON file redirection for fyr auto sim record --json-in")
+	}
+}
+
+func TestWorkflowCrossSubfamilyHeadlessPinning(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("fyr_workflow_lib passes --caller-model and accepts cross_subfamily and cross_family", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		fyrLog := filepath.Join(workDir, "fyr-args.log")
+		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+fyrLog+`"
+case " $* " in
+  *" --caller-model gemini-4-carbon-high "*)
+    printf '{"model":"gemini-4-hydrogen-high","family":"gemini","subfamily":"hydrogen","diversity_satisfied":"cross_subfamily","reason":"cross-subfamily pick"}\n'
+    exit 0
+    ;;
+  *" --caller-model gemini-4-same-high "*)
+    printf '{"model":"gemini-4-same-medium","family":"gemini","subfamily":"same","diversity_satisfied":"same_subfamily","fallback_reason":"only one subfamily"}\n'
+    exit 0
+    ;;
+  *)
+    printf '{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family","reason":"cross-family pick"}\n'
+    exit 0
+    ;;
+esac`)
+		writeFakeBin(t, binDir, "agy", `case " $* " in *" --model gemini-4-hydrogen-high "*) ;; *) echo "wrong model: $*" >&2; exit 3 ;; esac
+printf '{"conversation_id":"cs1","status":"SUCCESS","denied_actions":[],"structured_output":{"lens":"code","agent":"reviewer","verdict":"APPROVE","artifact_path":".agents/scratch/agents/reviewer-today-worktree-code.md","high_findings":0,"summary":"cross-subfamily ok"}}\n'`)
+
+		// 1. Cross-subfamily pick via caller_model routes headless and records diversity_satisfied + subfamily.
+		res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text":   "git diff HEAD",
+			"lenses":       []string{"code"},
+			"cross_family": true,
+			"caller_model": "gemini-4-carbon-high",
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		routing, _ := res.Output["model_routing"].(map[string]any)
+		if routing["enabled"] != true || routing["model"] != "gemini-4-hydrogen-high" ||
+			routing["diversity_satisfied"] != "cross_subfamily" || routing["subfamily"] != "hydrogen" {
+			t.Fatalf("cross_subfamily routing = %+v, want enabled=true model=gemini-4-hydrogen-high diversity_satisfied=cross_subfamily subfamily=hydrogen", routing)
+		}
+		if len(res.Calls) != 0 {
+			t.Fatalf("expected 0 native fallback calls on cross_subfamily headless, got %+v", res.Calls)
+		}
+		rawLog, err := os.ReadFile(fyrLog)
+		if err != nil || !strings.Contains(string(rawLog), "--caller-model gemini-4-carbon-high") {
+			t.Fatalf("fyr models --pick missing --caller-model gemini-4-carbon-high: err=%v log=%q", err, rawLog)
+		}
+
+		// 2. Must-fail: same_subfamily pick skips headless agy and falls back to native pro.
+		fb := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text":   "git diff HEAD",
+			"lenses":       []string{"code"},
+			"cross_family": true,
+			"caller_model": "gemini-4-same-high",
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		fbRoute, _ := fb.Output["model_routing"].(map[string]any)
+		if fbRoute["enabled"] != false || len(fb.Calls) != 1 || fb.Calls[0].Model != "pro" {
+			t.Fatalf("same_subfamily must fall back to native pro: routing=%+v calls=%+v", fbRoute, fb.Calls)
+		}
+
+		// 3. Explicit judge_model / model_override differing in subfamily routes headless; same subfamily falls back.
+		expOK := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text":   "git diff HEAD",
+			"lenses":       []string{"code"},
+			"cross_family": true,
+			"caller_model": "gemini-4-carbon-high",
+			"judge_model":  "gemini-4-hydrogen-high",
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		expRoute, _ := expOK.Output["model_routing"].(map[string]any)
+		if expRoute["enabled"] != true || expRoute["source"] != "explicit" ||
+			expRoute["diversity_satisfied"] != "cross_subfamily" || expRoute["subfamily"] != "hydrogen" || len(expOK.Calls) != 0 {
+			t.Fatalf("explicit cross-subfamily override failed: routing=%+v calls=%+v", expRoute, expOK.Calls)
+		}
+
+		expSame := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text":   "git diff HEAD",
+			"lenses":       []string{"code"},
+			"cross_family": true,
+			"caller_model": "gemini-4-carbon-high",
+			"judge_model":  "gemini-4-carbon-medium",
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		expSameRoute, _ := expSame.Output["model_routing"].(map[string]any)
+		if expSameRoute["enabled"] != false || len(expSame.Calls) != 1 {
+			t.Fatalf("explicit same-subfamily override must fall back: routing=%+v calls=%+v", expSameRoute, expSame.Calls)
+		}
+
+		// 4. Direct unit check: role parameter, caller_model param, FYR_CALLER_MODEL env, invalid caller_model ignored, no Path.home/expanduser.
+		absLib, _ := filepath.Abs("workflows/fyr_workflow_lib.py")
+		const pyLibCheck = `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+src = open(sys.argv[1], encoding="utf-8").read()
+assert "Path.home(" not in src and "expanduser(" not in src, "forbidden home expansion in fyr_workflow_lib.py"
+assert wf.model_subfamily("gemini-4-alpha-high") == "alpha"
+assert wf.model_subfamily("gemini-4-beta-medium") == "beta"
+assert wf.model_subfamily("claude-opus-5-5-high") == "opus"
+rt = wf.make_route(True, "gemini-4-beta-high", "fyr-models-pick", "ok", "/usr/bin/agy", diversity_satisfied="cross_subfamily", subfamily="beta")
+assert rt["diversity_satisfied"] == "cross_subfamily" and rt["subfamily"] == "beta"
+# Invalid caller_model must be ignored, not passed on CLI.
+os.environ["PATH"] = sys.argv[2] + os.pathsep + os.environ.get("PATH", "")
+os.environ["FYR_CALLER_MODEL"] = "gemini-4-carbon-high"
+picked, err = wf._pick_judge_model(os.path.join(sys.argv[2], "fyr"), "gemini", {}, role="reviewer", caller_model="bad;id")
+assert err is None and picked["model"] == "gemini-4-hydrogen-high", (picked, err)
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyLibCheck, absLib, binDir).CombinedOutput(); err != nil {
+			t.Fatalf("fyr_workflow_lib direct unit check failed: %v\n%s", err, out)
+		}
+	})
+}
+
+func TestWorkflowReleaseGateZeroTagRefusal(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	// 1. release_gate.py must never contain 0-tag root-commit fallback (--max-parents=0).
+	srcBytes, err := os.ReadFile("workflows/release_gate.py")
+	if err != nil {
+		t.Fatalf("read workflows/release_gate.py: %v", err)
+	}
+	if strings.Contains(string(srcBytes), "--max-parents=0") {
+		t.Fatalf("workflows/release_gate.py must not contain --max-parents=0 fallback")
+	}
+
+	// 2. Real 0-tag git repo without base_ref or explicit semver version fails cleanly.
+	zeroTagRepo := t.TempDir()
+	if _, err := exec.LookPath("git"); err == nil {
+		for _, args := range [][]string{
+			{"init", "-q", "-b", "main"},
+			{"config", "user.name", "Test"},
+			{"config", "user.email", "test@example.com"},
+		} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = zeroTagRepo
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v\n%s", args, gerr, out)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(zeroTagRepo, "main.go"), []byte("package main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "main.go"}, {"commit", "-q", "-m", "init"}} {
+			cmd := exec.Command("git", args...)
+			cmd.Dir = zeroTagRepo
+			if out, gerr := cmd.CombinedOutput(); gerr != nil {
+				t.Fatalf("git %v: %v\n%s", args, gerr, out)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+		want string
+	}{
+		{
+			"missing base_ref and scope_text",
+			map[string]any{"run_reviewer": true, "run_security": false, "run_verifier": false},
+			"base_ref",
+		},
+		{
+			"missing base_ref with scope_text but no version",
+			map[string]any{"scope_text": "initial release", "run_reviewer": true, "run_security": false, "run_verifier": false},
+			"semver",
+		},
+		{
+			"missing base_ref with scope_text and non-semver version",
+			map[string]any{"scope_text": "initial release", "version": "candidate", "run_reviewer": true, "run_security": false, "run_verifier": false},
+			"semver",
+		},
+		{
+			"base_ref --max-parents=0 rejected",
+			map[string]any{"base_ref": "--max-parents=0", "run_reviewer": true, "run_security": false, "run_verifier": false},
+			"invalid args.base_ref",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errOut := runWorkflowScriptExpectError(t, "workflows/release_gate.py", tc.args)
+			if !strings.Contains(strings.ToLower(errOut), strings.ToLower(tc.want)) {
+				t.Fatalf("%s: expected error containing %q, got:\n%s", tc.name, tc.want, errOut)
+			}
+		})
+	}
+
+	// 3. Explicit scope_text + explicit semver version on 0-tag repo passes cleanly.
+	ok := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+		"scope_text":   "Initial v1.0.0 release review over HEAD",
+		"version":      "v1.0.0",
+		"run_reviewer": true,
+		"run_security": false,
+		"run_verifier": false,
+	}, workflowExecOpts{workDir: zeroTagRepo, homeDir: t.TempDir()})
+	if ok.Output["gate_verdict"] != "SHIP" || ok.Output["version"] != "v1.0.0" {
+		t.Fatalf("0-tag repo with explicit scope_text + semver version failed: %+v", ok.Output)
 	}
 }

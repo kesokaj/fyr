@@ -94,6 +94,30 @@ func TestCloseKickoffGuardTagsAndDates(t *testing.T) {
 			wantSub:    []string{"v9.2.0", "git tag"},
 		},
 		{
+			name:       "actionable release existing tag refuses",
+			now:        nov20,
+			body:       "## Kickoff\n\nDone when: run `/fyr-release v9.2.0`.\n",
+			wantRefuse: true,
+			wantSub:    []string{"v9.2.0", "git tag"},
+		},
+		{
+			name:       "never on same line before Done when still checks Done when for fyr-release",
+			now:        nov20,
+			body:       "## Kickoff\n\nStanding approvals: tests. Never: /fyr-release v9.3.0. Done when: /fyr-release v9.2.0\n",
+			wantRefuse: true,
+			wantSub:    []string{"v9.2.0", "git tag"},
+		},
+		{
+			name: "never clause hides fyr-release existing tag",
+			now:  nov20,
+			body: "## Kickoff\n\nStanding approvals: tests. Never: /fyr-release v9.2.0.\nDone when: go test passes.\n",
+		},
+		{
+			name: "actionable release untagged passes",
+			now:  nov20,
+			body: "## Kickoff\n\nDone when: run `/fyr-release v9.3.0`.\n",
+		},
+		{
 			name:       "actionable git tag -a existing refuses",
 			now:        nov20,
 			body:       "## Kickoff\n\nDone when: git tag -a v9.2.0\n",
@@ -152,6 +176,13 @@ func TestCloseKickoffGuardTagsAndDates(t *testing.T) {
 			})
 			assertCloseOutcome(t, err, tc.wantRefuse, tc.wantSub...)
 		})
+	}
+
+	if got := tagDirectiveRe.FindString("/fyr-release v9.2.0"); got != "/fyr-release v9.2.0" {
+		t.Fatalf("tagDirectiveRe match for /fyr-release = %q, want %q", got, "/fyr-release v9.2.0")
+	}
+	if got := tagDirectiveRe.FindString("/fyr-preflight v9.2.0"); got != "/fyr-preflight v9.2.0" {
+		t.Fatalf("tagDirectiveRe match for /fyr-preflight = %q, want %q", got, "/fyr-preflight v9.2.0")
 	}
 }
 

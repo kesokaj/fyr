@@ -157,7 +157,7 @@ esac`
 		}
 	})
 
-	t.Run("review_parallel and preflight_gate dynamic caller_family anthropic picks gemini and records run", func(t *testing.T) {
+	t.Run("review_parallel and release_gate dynamic caller_family anthropic picks gemini and records run", func(t *testing.T) {
 		for _, tc := range []struct {
 			name   string
 			script string
@@ -176,14 +176,14 @@ esac`
 				kind:   "review_parallel",
 			},
 			{
-				name:   "preflight_gate anthropic caller picks gemini",
-				script: "workflows/preflight_gate.py",
+				name:   "release_gate anthropic caller picks gemini",
+				script: "workflows/release_gate.py",
 				args: map[string]any{
 					"base_ref": "v9.9.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 					"cross_family": true, "caller_family": "anthropic", "exec_cli": true,
 				},
-				agyOut: `{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-today-preflight-candidate.md","not_examined":"none","summary":"gemini preflight ok"}}`,
-				kind:   "preflight_gate",
+				agyOut: `{"conversation_id":"p1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/reviewer-today-release-candidate.md","not_examined":"none","summary":"gemini release ok"}}`,
+				kind:   "release_gate",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

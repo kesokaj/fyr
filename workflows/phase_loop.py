@@ -330,7 +330,23 @@ def _validate_intent_tier(raw):
         raise ValueError(f"invalid intent_tier: {tier!r} (expected 'pro' or 'flash')")
     return tier
 
-def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False):
+def _validate_model_tier(raw, default="pro"):
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid model_tier: {raw!r} (expected 'pro' or 'flash')")
+    tier = str(raw).strip().lower()
+    if not tier:
+        return default
+    if tier not in ("pro", "flash"):
+        raise ValueError(f"invalid model_tier: {tier!r} (expected 'pro' or 'flash'; 'inherit' is forbidden)")
+    return tier
+
+def _normalize_judge_criterion(raw):
+    crit = str(raw or "").strip()
+    return "" if crit.lower() == "none" else crit
+
+def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, default_model_tier="pro", mechanical=False, allow_single_slice=False):
     if not isinstance(raw_slices, list) or not raw_slices:
         raise ValueError("args.slices must be a non-empty list")
     validated, seen_ids = [], set()
@@ -348,15 +364,26 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
         base_ref = str(raw.get("base_ref") or default_base).strip() or "HEAD"
         if not _is_valid_branch_ref(branch) or base_ref.startswith("-") or not _BRANCH_REF_RE.match(base_ref):
             raise ValueError(f"slice {sid!r} has invalid branch/base ref: {branch!r} / {base_ref!r}")
+        model_tier = _validate_model_tier(raw.get("model_tier"), default_model_tier)
+        is_mech = _wf.as_bool(raw.get("mechanical"), False)
         raw_ic = raw.get("intent_criterion")
         intent_crit = ("" if raw_ic is None else str(raw_ic).strip()) or (goal if check_intent else "")
         validated.append({
             "id": sid, "goal": goal, "files": files, "branch": branch, "base_ref": base_ref,
-            "verify_cmd": str(raw.get("verify_cmd", "")).strip(), "judge_criterion": str(raw.get("judge_criterion", "")).strip(),
+            "model_tier": model_tier, "mechanical": is_mech,
+            "verify_cmd": str(raw.get("verify_cmd", "")).strip(),
+            "judge_criterion": _normalize_judge_criterion(raw.get("judge_criterion")),
             "intent_criterion": intent_crit,
             "worker_model": str(raw.get("worker_model", "")).strip(), "worker_session": str(raw.get("worker_session", "")).strip(),
             "max_lines": _clamp_int(raw.get("max_lines"), 1, 50000, default_max_lines), "max_files": _clamp_int(raw.get("max_files"), 0, 500, 0),
         })
+    if len(validated) == 1:
+        s0 = validated[0]
+        if mechanical or s0["mechanical"] or (s0["model_tier"] == "flash" and not allow_single_slice):
+            raise ValueError(
+                "refusing single-slice mechanical wrap in phase_loop.py: "
+                "run single-slice mechanical edits inline in the main session instead"
+            )
     for i in range(len(validated)):
         for j in range(i + 1, len(validated)):
             sa, sb = validated[i], validated[j]
@@ -404,7 +431,7 @@ def _builder_standing_prompt(plan_id, phase_name, s):
     )
 
 def _builder_round1_prompt(s):
-    vcmd = s["verify_cmd"] or "scoped gofmt, go vet, and go test -race"
+    vcmd = s["verify_cmd"] or "scoped gofmt, go vet, and go test"
     return (
         f"Files: {', '.join(s['files'])}\n"
         f"Round 1 slice `{s['id']}`.\nGoal: {s['goal']}\nBranch: `{s['branch']}`\nArtifact: `.agents/scratch/agents/builder-{s['id']}.md` (`IN PROGRESS` -> `COMPLETE`).\nVerify: `{vcmd}`, commit with zero trailers, detach HEAD, call `finish`."
@@ -719,7 +746,11 @@ async def _check_round_gates(s, b_res, branch, round_num, cfg):
     return [], findings, sources
 
 async def _run_slice(s, cfg):
-    worker = agent(_builder_standing_prompt(cfg["plan_id"], cfg["phase_name"], s), schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="inherit")
+    standing = _builder_standing_prompt(cfg["plan_id"], cfg["phase_name"], s)
+    if s["model_tier"] == "flash":
+        worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="flash")
+    else:
+        worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="pro")
     seen_hashes, packets, branch, commit, rounds_run = set(), [], s["branch"], "", 0
     try:
         turn_prompt = _builder_round1_prompt(s)
@@ -804,7 +835,14 @@ run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
 phase_slug, date = _wf.safe_slug(phase_name, "phase"), _wf.safe_slug(args.get("date"), "today")
 check_intent, intent_tier = _wf.as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
-slices = _validate_slices(args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD", _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent)
+default_model_tier = _validate_model_tier(args.get("model_tier"), "pro")
+mechanical = _wf.as_bool(args.get("mechanical"), False)
+allow_single_slice = _wf.as_bool(args.get("allow_single_slice"), False)
+slices = _validate_slices(
+    args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD",
+    _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent,
+    default_model_tier=default_model_tier, mechanical=mechanical, allow_single_slice=allow_single_slice,
+)
 fyr_home, home_err = _wf.normalize_fyr_home(args.get("fyr_home"))
 if home_err:
     raise ValueError(home_err)
@@ -822,7 +860,7 @@ cfg = {
 }
 
 if cfg["dry_run"]:
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"]} for s in slices], "landed": [], "escalations": []}, indent=2))
+    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model_tier": s["model_tier"]} for s in slices], "landed": [], "escalations": []}, indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
     print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}, indent=2))

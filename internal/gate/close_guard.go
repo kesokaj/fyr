@@ -12,7 +12,7 @@ import (
 
 var (
 	quotedLiteralRe = regexp.MustCompile(`"(?:\\.|[^"\\\n])*"`)
-	tagDirectiveRe  = regexp.MustCompile(`(?i)(?:/fyr-preflight\s+|\bgit\s+tag(?:\s+-[a-zA-Z0-9]+)*\s+|\b(?:cut|ship|release)\s+(?:tag\s+)?)(v\d+\.\d+\.\d+)\b`)
+	tagDirectiveRe  = regexp.MustCompile(`(?i)(?:/fyr-(?:release|preflight)\s+|\bgit\s+tag(?:\s+-[a-zA-Z0-9]+)*\s+|\b(?:cut|ship|release)\s+(?:tag\s+)?)(v\d+\.\d+\.\d+)\b`)
 	earliestDateRe  = regexp.MustCompile(`(?i)\bearliest(?::\s*|\s+)(\d{4}-\d{2}-\d{2})\b`)
 	boxEarliestRe   = regexp.MustCompile(`(?i)(?:\s*[(\[]\s*earliest(?::\s*|\s+)\d{4}-\d{2}-\d{2}[^)\]]*[)\]]|\s*[;,]?\s*\bearliest(?::\s*|\s+)\d{4}-\d{2}-\d{2}\b)`)
 	neverClauseRe   = regexp.MustCompile(`(?:^|[\s.;(])Never:`)

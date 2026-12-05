@@ -890,4 +890,119 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			t.Fatalf("inUse(symlink lock, ConversationIdle=1h) = %q, want fail-closed preflight.lock reason", why)
 		}
 	})
+
+	t.Run("dual-read-release-lock-active-expired-symlink-fifo-and-both", func(t *testing.T) {
+		writeLock := func(t *testing.T, repo, name string, at time.Time) string {
+			t.Helper()
+			lp := filepath.Join(repo, ".agents", "scratch", name)
+			if err := os.MkdirAll(filepath.Dir(lp), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(lp, []byte("pid=321\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chtimes(lp, at, at); err != nil {
+				t.Fatal(err)
+			}
+			return lp
+		}
+
+		// 1. Active release.lock skips SyncCleanMainTodoAndLog and blocks dream.inUse.
+		home1 := t.TempDir()
+		repo1 := initAgedDreamSyncRepo(t, aged)
+		prop1 := seedDreamProposal(t, home1, repo1, "Dream, project — Active release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
+		writeLock(t, repo1, "release.lock", refNow.Add(-20*time.Minute))
+		res1, err1 := SyncCleanMainTodoAndLog(home1, repo1, refNow, mkEntry(prop1))
+		if err1 != nil || res1.Committed || !strings.Contains(res1.Skipped, "release.lock") {
+			t.Fatalf("active release.lock result = %+v, err=%v; want skip naming release.lock", res1, err1)
+		}
+		o := Options{Home: home1, All: true, ConversationIdle: time.Hour, Now: func() time.Time { return refNow }}
+		if why := o.inUse(search.Project{Root: repo1}); !strings.Contains(why, "release.lock") {
+			t.Fatalf("inUse(active release.lock) = %q, want release.lock reason", why)
+		}
+
+		// 2. Expired release.lock (>2h) commits cleanly.
+		home2 := t.TempDir()
+		repo2 := initAgedDreamSyncRepo(t, aged)
+		prop2 := seedDreamProposal(t, home2, repo2, "Dream, project — Expired release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
+		writeLock(t, repo2, "release.lock", refNow.Add(-2*time.Hour-time.Minute))
+		res2, err2 := SyncCleanMainTodoAndLog(home2, repo2, refNow, mkEntry(prop2))
+		if err2 != nil || !res2.Committed || res2.Skipped != "" {
+			t.Fatalf("expired release.lock result = %+v, err=%v; want commit", res2, err2)
+		}
+
+		// 3. Symlink release.lock fails closed in both SyncCleanMainTodoAndLog and dream.inUse.
+		home3 := t.TempDir()
+		repo3 := initAgedDreamSyncRepo(t, aged)
+		prop3 := seedDreamProposal(t, home3, repo3, "Dream, project — Symlink release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
+		outside := filepath.Join(t.TempDir(), "lock")
+		if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scratch3 := filepath.Join(repo3, ".agents", "scratch")
+		if err := os.MkdirAll(scratch3, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(scratch3, "release.lock")); err != nil {
+			t.Fatal(err)
+		}
+		res3, err3 := SyncCleanMainTodoAndLog(home3, repo3, refNow, mkEntry(prop3))
+		if !errors.Is(err3, trail.ErrStampSymlink) || res3.Committed {
+			t.Fatalf("symlink release.lock: res=%+v err=%v, want trail.ErrStampSymlink", res3, err3)
+		}
+		if why := o.inUse(search.Project{Root: repo3}); !strings.Contains(why, "release.lock") {
+			t.Fatalf("inUse(symlink release.lock) = %q, want fail-closed release.lock reason", why)
+		}
+
+		// 4. Non-regular (FIFO) release.lock fails closed with ErrStampNotRegular.
+		home4 := t.TempDir()
+		repo4 := initAgedDreamSyncRepo(t, aged)
+		prop4 := seedDreamProposal(t, home4, repo4, "Dream, project — FIFO release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
+		scratch4 := filepath.Join(repo4, ".agents", "scratch")
+		if err := os.MkdirAll(scratch4, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(filepath.Join(scratch4, "release.lock"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res4, err4 := SyncCleanMainTodoAndLog(home4, repo4, refNow, mkEntry(prop4))
+		if !errors.Is(err4, trail.ErrStampNotRegular) || res4.Committed {
+			t.Fatalf("fifo release.lock: res=%+v err=%v, want trail.ErrStampNotRegular", res4, err4)
+		}
+
+		// 5. Both present: active release.lock + active preflight.lock prefers release.lock;
+		// expired release.lock + active preflight.lock skips naming preflight.lock;
+		// active release.lock + symlink preflight.lock fails closed with ErrStampSymlink.
+		home5 := t.TempDir()
+		repo5 := initAgedDreamSyncRepo(t, aged)
+		prop5 := seedDreamProposal(t, home5, repo5, "Dream, project — Dual lock test", "Target: project\n\n    Verify.\n", "queued", aged)
+		relPath := writeLock(t, repo5, "release.lock", refNow.Add(-10*time.Minute))
+		prePath := writeLock(t, repo5, "preflight.lock", refNow.Add(-15*time.Minute))
+		res5a, err5a := SyncCleanMainTodoAndLog(home5, repo5, refNow, mkEntry(prop5))
+		if err5a != nil || res5a.Committed || !strings.Contains(res5a.Skipped, "release.lock") {
+			t.Fatalf("both active locks: res=%+v err=%v; want skip naming release.lock", res5a, err5a)
+		}
+		expiredAt := refNow.Add(-2*time.Hour - time.Minute)
+		if err := os.Chtimes(relPath, expiredAt, expiredAt); err != nil {
+			t.Fatal(err)
+		}
+		res5b, err5b := SyncCleanMainTodoAndLog(home5, repo5, refNow, mkEntry(prop5))
+		if err5b != nil || res5b.Committed || !strings.Contains(res5b.Skipped, "preflight.lock") {
+			t.Fatalf("expired release.lock + active preflight.lock: res=%+v err=%v; want skip naming preflight.lock", res5b, err5b)
+		}
+		activeAt := refNow.Add(-10 * time.Minute)
+		if err := os.Chtimes(relPath, activeAt, activeAt); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(prePath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, prePath); err != nil {
+			t.Fatal(err)
+		}
+		res5c, err5c := SyncCleanMainTodoAndLog(home5, repo5, refNow, mkEntry(prop5))
+		if !errors.Is(err5c, trail.ErrStampSymlink) || res5c.Committed {
+			t.Fatalf("active release.lock + symlink preflight.lock: res=%+v err=%v; want ErrStampSymlink", res5c, err5c)
+		}
+	})
 }

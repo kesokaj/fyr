@@ -917,22 +917,39 @@ def _finalize_native(raw, validate_fn, err_fn, label):
         return err_fn(err)
     return validated
 
-async def _try_headless(prompt_text, schema, validate_fn, render_fn, label):
-    if not route["enabled"]:
+def _resolve_hunter_route(wf_args_dict, conversation_id):
+    return _wf.resolve_cross_family_route(wf_args_dict, conversation_id=conversation_id, role="reviewer")
+
+def _extract_hunter_model(args_dict):
+    raw = args_dict.get("hunter_model")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        hr = args_dict.get("hunter_routing")
+        raw = hr.get("model") if isinstance(hr, dict) and hr.get("enabled") else ""
+    valid = _wf.resolve_caller_model({}, raw)
+    if not valid and raw is not None and str(raw).strip():
+        _log_redacted(f"[disprover] ignoring invalid hunter_model: {_wf.safe_err_reason(raw, max_len=80)}")
+    return valid
+
+def _resolve_disprover_route(wf_args_dict, conversation_id, hunter_model=""):
+    eff_caller = _wf.resolve_caller_model({}, hunter_model) or _wf.resolve_caller_model(wf_args_dict)
+    return _wf.resolve_cross_family_route(wf_args_dict, conversation_id=conversation_id, role="judge", caller_model=eff_caller)
+
+async def _try_headless(prompt_text, schema, active_route, validate_fn, render_fn, label):
+    if not active_route["enabled"]:
         return None
     try:
         res, err = await _wf.run_headless_cross_family(
-            prompt_text, schema, route, headless_timeout_sec, validate_fn, None, cwd=ctx["headless_cwd"],
+            prompt_text, schema, active_route, headless_timeout_sec, validate_fn, None, cwd=ctx["headless_cwd"],
         )
     except Exception as exc:
         res, err = None, str(exc)
     if res is None:
-        _log_redacted(f"[{label}] cross-family {route['model']} failed ({err}); falling back to native pro")
+        _log_redacted(f"[{label}] cross-family {active_route['model']} failed ({err}); falling back to native pro")
         return None
     _write_external_artifact(ctx["agents_dir"], res["artifact_path"], render_fn(res), ctx["redact_patterns"])
     return res
 
-async def _run_hunter(item):
+async def _run_hunter(item, active_route):
     label = item["group_id"]
     validate_fn, err_fn = (lambda p: _validate_hunter_result(p, item)), (lambda r: _hunter_error_result(item, r))
     try:
@@ -944,8 +961,8 @@ async def _run_hunter(item):
                 return err_fn(str(exc))
             return _finalize_native(raw, validate_fn, err_fn, label)
         res = await _try_headless(
-            item["headless_prompt"], HUNTER_RESULT_SCHEMA, validate_fn,
-            lambda r: _render_artifact(item["role"], r["status"], route["model"], f"- Candidates: `{r['candidate_count']}`", r["summary"]),
+            item["headless_prompt"], HUNTER_RESULT_SCHEMA, active_route, validate_fn,
+            lambda r: _render_artifact(item["role"], r["status"], active_route["model"], f"- Candidates: `{r['candidate_count']}`", r["summary"]),
             label,
         )
         if res is not None:
@@ -959,13 +976,13 @@ async def _run_hunter(item):
     finally:
         _scrub_existing_artifact(ctx["agents_dir"], item["artifact"], ctx["redact_patterns"])
 
-async def _run_disprover(spec):
+async def _run_disprover(spec, active_route):
     validate_fn, err_fn = (lambda p: _validate_disprover_result(p, spec)), (lambda r: _disprover_error_result(spec, r))
     try:
         res = await _try_headless(
-            spec["headless_prompt"], DISPROVER_RESULT_SCHEMA, validate_fn,
+            spec["headless_prompt"], DISPROVER_RESULT_SCHEMA, active_route, validate_fn,
             lambda r: _render_artifact(
-                spec["role"], "COMPLETE", route["model"],
+                spec["role"], "COMPLETE", active_route["model"],
                 f"- Counts: confirmed={r['confirmed_count']} rejected={r['rejected_count']} needs_validation={r['needs_validation_count']} resolved={r['resolved_count']}",
                 r["summary"],
             ),
@@ -1033,29 +1050,37 @@ ctx = {
 if home_err:
     _log_redacted(f"invalid fyr_home/home: {home_err}")
 headless_timeout_sec = _wf.clamp_timeout(args.get("headless_timeout_sec"))
-route = _wf.resolve_cross_family_route(wf_args, conversation_id=_CONVERSATION_ID)
+run_wf_args = dict(wf_args)
 
 if audit_phase == "hunters":
+    hunter_route = _resolve_hunter_route(wf_args, _CONVERSATION_ID)
+    route = hunter_route
     used_slugs = set()
     rejected_digest = _serialize_opt(_redact_value(args.get("rejected_digest"), redact_patterns))
     dispatches = [_build_hunter_dispatch(g, ctx, rejected_digest, used_slugs) for g in _parse_lens_groups(args.get("lens_groups"))]
     phase("Dispatch audit hunters")
-    _log_redacted(_wf.routing_log_line(route))
-    results = await parallel(dispatches, _run_hunter)
+    _log_redacted(_wf.routing_log_line(hunter_route))
+    results = await parallel(dispatches, lambda item: _run_hunter(item, hunter_route))
     for res in results:
         _log_redacted(f"[{res.get('group_id')}] {res.get('agent')}: {res.get('status')} (candidates={res.get('candidate_count')}) -> {res.get('artifact_path')}")
     failed_n = sum(1 for r in results if str(r.get("status") or "").upper() in ("ERROR", "BLOCKED"))
     overall_status = "FAIL" if failed_n > 0 else "PASS"
     output = {
         "phase": "hunters", "scope_slug": scope_slug, "date": date, "status": overall_status, "failed": failed_n,
-        "model_routing": _wf.routing_summary(route), "results": results,
+        "hunter_model": hunter_route["model"] if hunter_route.get("enabled") else "",
+        "model_routing": _wf.routing_summary(hunter_route), "results": results,
         "candidates": [cand for r in results for cand in r.get("candidates", [])],
     }
 else:
+    hunter_model = _extract_hunter_model(args)
+    disprover_route = _resolve_disprover_route(wf_args, _CONVERSATION_ID, hunter_model=hunter_model)
+    route = disprover_route
+    if hunter_model:
+        run_wf_args["caller_model"] = hunter_model
     spec = _build_disprover_dispatch(_parse_candidates_json(args.get("candidates_json")), ctx)
     phase("Dispatch audit disprover")
-    _log_redacted(_wf.routing_log_line(route))
-    disprover_res = await _run_disprover(spec)
+    _log_redacted(_wf.routing_log_line(disprover_route))
+    disprover_res = await _run_disprover(spec, disprover_route)
     _log_redacted(
         f"[disprover] status={disprover_res.get('status')} confirmed={disprover_res.get('confirmed_count')} "
         f"rejected={disprover_res.get('rejected_count')} needs_validation={disprover_res.get('needs_validation_count')} "
@@ -1066,7 +1091,7 @@ else:
     overall_status = "FAIL" if failed_n > 0 else "PASS"
     output = {
         "phase": "disprover", "scope_slug": scope_slug, "date": date, "status": overall_status, "failed": failed_n,
-        "model_routing": _wf.routing_summary(route), "result": disprover_res, "results": results,
+        "model_routing": _wf.routing_summary(disprover_route), "result": disprover_res, "results": results,
         "verdicts": disprover_res.get("verdicts", []),
     }
 
@@ -1075,7 +1100,7 @@ if home_err:
 
 run_row = _wf.make_run_row(
     f"audit-parallel-{audit_phase}-{scope_slug[:40]}-{time.time_ns()}", "audit_parallel",
-    overall_status, len(results), failed_n, run_start, wf_args, route, overall_status,
+    overall_status, len(results), failed_n, run_start, run_wf_args, route, overall_status,
 )
 if ctx["project_root"]:
     run_row["project_root"] = ctx["project_root"]

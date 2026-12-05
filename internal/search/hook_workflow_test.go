@@ -100,8 +100,9 @@ func TestPreToolUseRealWorkflowScriptsAllowedOnProAndFast(t *testing.T) {
 	models := []string{"gemini-4-carbon-high", "gemini-3.8-flash-medium"}
 	scripts := []string{
 		filepath.Join("workflows", "review_parallel.py"),
-		filepath.Join("workflows", "preflight_gate.py"),
+		filepath.Join("workflows", "release_gate.py"),
 		filepath.Join("workflows", "audit_parallel.py"),
+		filepath.Join("workflows", "phase_loop.py"),
 	}
 	for _, scriptPath := range scripts {
 		src, err := os.ReadFile(filepath.Join(repoRoot, scriptPath))
@@ -266,7 +267,7 @@ func TestV910Workflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	extRepo := t.TempDir()
-	names := []string{"phase_loop.py", "review_parallel.py", "preflight_gate.py", "audit_parallel.py"}
+	names := []string{"phase_loop.py", "review_parallel.py", "release_gate.py", "audit_parallel.py"}
 	for _, name := range names {
 		src, err := os.ReadFile(filepath.Join(repoRoot, "workflows", name))
 		if err != nil {

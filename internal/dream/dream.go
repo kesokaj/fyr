@@ -175,15 +175,16 @@ func Run(o Options) error {
 }
 
 // inUse is why p is not idle yet, "" when it is. An active or invalid
-// preflight.lock always blocks dreaming regardless of ConversationIdle; under
-// --all with ConversationIdle == 0, whole-project activity also blocks.
+// release.lock or legacy preflight.lock always blocks dreaming regardless of
+// ConversationIdle; under --all with ConversationIdle == 0, whole-project
+// activity also blocks.
 func (o Options) inUse(p search.Project) string {
 	now := time.Now()
 	if o.Now != nil {
 		now = o.Now()
 	}
 	if why, err := preflightLockStatus(p.Root, now); err != nil {
-		return "preflight.lock invalid: " + err.Error()
+		return "release/preflight lock invalid: " + err.Error()
 	} else if why != "" {
 		return why
 	}
@@ -192,6 +193,8 @@ func (o Options) inUse(p search.Project) string {
 	}
 	return o.Active(o.Home, p, now)
 }
+
+var releaseLockNames = [2]string{"release.lock", "preflight.lock"}
 
 func checkNoSymlinkDir(path, label string) (bool, error) {
 	fi, err := os.Lstat(path)
@@ -210,10 +213,31 @@ func checkNoSymlinkDir(path, label string) (bool, error) {
 	return true, nil
 }
 
-// preflightLockStatus checks <root>/.agents/scratch/preflight.lock without
-// following symlinks on .agents, .agents/scratch, or the lock file itself.
-// Symlinks, FIFOs, directories, and stat errors fail closed with an error;
-// a regular lock newer than preflightLockTTL returns a non-empty skip reason.
+func checkScratchLockFile(scratchDir, name string, now time.Time) (string, error) {
+	fi, err := os.Lstat(filepath.Join(scratchDir, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("%w: .agents/scratch/%s is a symlink", trail.ErrStampSymlink, name)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%w: .agents/scratch/%s is not a regular file", trail.ErrStampNotRegular, name)
+	}
+	if now.Sub(fi.ModTime()) < preflightLockTTL {
+		return name + " active (mtime " + fi.ModTime().UTC().Format(time.RFC3339) + ")", nil
+	}
+	return "", nil
+}
+
+// preflightLockStatus checks <root>/.agents/scratch/release.lock and legacy
+// preflight.lock without following symlinks on .agents, .agents/scratch, or
+// either lock file. Symlinks, FIFOs, directories, and stat errors fail closed
+// with an error; a regular lock newer than preflightLockTTL returns a non-empty
+// skip reason (preferring release.lock when both exist).
 func preflightLockStatus(root string, now time.Time) (string, error) {
 	if strings.TrimSpace(root) == "" || root == search.GlobalWorkspace {
 		return "", nil
@@ -226,23 +250,17 @@ func preflightLockStatus(root string, now time.Time) (string, error) {
 	if ok, err := checkNoSymlinkDir(scratchDir, ".agents/scratch"); err != nil || !ok {
 		return "", err
 	}
-	fi, err := os.Lstat(filepath.Join(scratchDir, "preflight.lock"))
-	if errors.Is(err, os.ErrNotExist) {
-		return "", nil
+	var active string
+	for _, name := range releaseLockNames {
+		why, err := checkScratchLockFile(scratchDir, name, now)
+		if err != nil {
+			return "", err
+		}
+		if active == "" && why != "" {
+			active = why
+		}
 	}
-	if err != nil {
-		return "", err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return "", fmt.Errorf("%w: .agents/scratch/preflight.lock is a symlink", trail.ErrStampSymlink)
-	}
-	if !fi.Mode().IsRegular() {
-		return "", fmt.Errorf("%w: .agents/scratch/preflight.lock is not a regular file", trail.ErrStampNotRegular)
-	}
-	if now.Sub(fi.ModTime()) < preflightLockTTL {
-		return "preflight.lock active (mtime " + fi.ModTime().UTC().Format(time.RFC3339) + ")", nil
-	}
-	return "", nil
+	return active, nil
 }
 
 // activityIn is the real check behind Options.Active: the newest of the

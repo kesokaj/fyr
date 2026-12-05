@@ -331,8 +331,8 @@ else:
 		t.Fatalf("ast.parse(mode='exec') check failed: %v\n%s", err, out)
 	}
 
-	// Verify preflight_gate.py, review_parallel.py, audit_parallel.py, and phase_loop.py delegate shared helpers to fyr_workflow_lib.
-	for _, script := range []string{"workflows/preflight_gate.py", "workflows/review_parallel.py", "workflows/audit_parallel.py", "workflows/phase_loop.py"} {
+	// Verify release_gate.py, review_parallel.py, audit_parallel.py, and phase_loop.py delegate shared helpers to fyr_workflow_lib.
+	for _, script := range []string{"workflows/release_gate.py", "workflows/review_parallel.py", "workflows/audit_parallel.py", "workflows/phase_loop.py"} {
 		raw, err := os.ReadFile(script)
 		if err != nil {
 			t.Fatal(err)
@@ -363,7 +363,7 @@ else:
 	if err := os.MkdirAll(instDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"fyr_workflow_lib.py", "preflight_gate.py", "review_parallel.py", "audit_parallel.py", "phase_loop.py"} {
+	for _, name := range []string{"fyr_workflow_lib.py", "release_gate.py", "review_parallel.py", "audit_parallel.py", "phase_loop.py"} {
 		data, err := os.ReadFile(filepath.Join("workflows", name))
 		if err != nil {
 			t.Fatal(err)
@@ -387,11 +387,11 @@ else:
 	}
 
 	t.Run("installed ScriptPath loads sibling lib and ignores cwd poison", func(t *testing.T) {
-		res := runWorkflowScriptWithOpts(t, filepath.Join(instDir, "preflight_gate.py"), map[string]any{
+		res := runWorkflowScriptWithOpts(t, filepath.Join(instDir, "release_gate.py"), map[string]any{
 			"base_ref": "v0.1.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
 		}, workflowExecOpts{workDir: poisonWork, homeDir: homeDir})
 		if res.Output["gate_verdict"] != "SHIP" {
-			t.Fatalf("installed preflight_gate gate_verdict = %v, want SHIP", res.Output["gate_verdict"])
+			t.Fatalf("installed release_gate gate_verdict = %v, want SHIP", res.Output["gate_verdict"])
 		}
 		rev := runWorkflowScriptWithOpts(t, filepath.Join(instDir, "review_parallel.py"), map[string]any{
 			"scope_text": "git diff HEAD", "lenses": []string{"code"},
@@ -446,7 +446,7 @@ print(buf.getvalue())
 		for _, tc := range []struct {
 			script, argsJSON, wantKey string
 		}{
-			{filepath.Join(instDir, "preflight_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
+			{filepath.Join(instDir, "release_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
 			{filepath.Join(instDir, "review_parallel.py"), `{"scope_text":"git diff HEAD","lenses":["code"]}`, "results"},
 			{filepath.Join(instDir, "audit_parallel.py"), `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`, "results"},
 			{filepath.Join(instDir, "phase_loop.py"), `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`, "status"},
@@ -474,7 +474,7 @@ print(buf.getvalue())
 			t.Skip("symlinks unavailable")
 		}
 		for _, tc := range []struct{ script, argsJSON string }{
-			{filepath.Join(instDir, "preflight_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`},
+			{filepath.Join(instDir, "release_gate.py"), `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`},
 			{filepath.Join(instDir, "review_parallel.py"), `{"scope_text":"git diff HEAD","lenses":["code"]}`},
 			{filepath.Join(instDir, "audit_parallel.py"), `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`},
 			{filepath.Join(instDir, "phase_loop.py"), `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`},
@@ -510,7 +510,7 @@ type workflowLoaderCase struct {
 func allWorkflowLoaderCases() []workflowLoaderCase {
 	return []workflowLoaderCase{
 		{"audit_parallel.py", `{"phase":"hunters","lens_groups":[{"id":"g1","agent":"reviewer","lens_files":["l.md"],"scope_note":"s"}]}`, "results"},
-		{"preflight_gate.py", `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
+		{"release_gate.py", `{"base_ref":"v0.1.0","run_reviewer":true,"run_security":false}`, "gate_verdict"},
 		{"review_parallel.py", `{"scope_text":"git diff HEAD","lenses":["code"]}`, "results"},
 		{"phase_loop.py", `{"dry_run":true,"slices":[{"id":"s1","goal":"g","files":["internal/a/*.go"]}]}`, "status"},
 	}
@@ -3012,6 +3012,118 @@ for call in agent_calls:
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyASTCheck, script).CombinedOutput(); err != nil {
 			t.Fatalf("audit_parallel.py AST check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("hunter and disprover separate routing roles and cross-subfamily pinning", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		fyrLog := filepath.Join(workDir, "fyr-audit.log")
+		fyrBody := `echo "$*" >> "` + fyrLog + `"
+if [ "$1" = "models" ] && [ "$2" = "--pick" ] && [ "$3" = "reviewer" ]; then
+  printf '{"model":"gemini-4-alpha-high","family":"gemini","subfamily":"alpha","diversity_satisfied":"cross_subfamily","reason":"hunter alpha"}\n'
+  exit 0
+fi
+if [ "$1" = "models" ] && [ "$2" = "--pick" ] && [ "$3" = "judge" ]; then
+  case " $* " in
+    *" --caller-model gemini-4-alpha-high "*)
+      printf '{"model":"gemini-4-beta-high","family":"gemini","subfamily":"beta","diversity_satisfied":"cross_subfamily","reason":"disprover beta"}\n'
+      exit 0
+      ;;
+    *" --caller-family anthropic --caller-model claude-opus-5-5-high "*)
+      printf '{"model":"gemini-4-beta-high","family":"gemini","subfamily":"beta","diversity_satisfied":"cross_family","reason":"disprover gemini vs claude hunter"}\n'
+      exit 0
+      ;;
+    *)
+      printf '{"model":"gemini-4-alpha-high","family":"gemini","subfamily":"alpha","diversity_satisfied":"same_subfamily","fallback_reason":"missing hunter_model"}\n'
+      exit 0
+      ;;
+  esac
+fi
+exit 2`
+		candJSON, _ := json.Marshal(sampleCand)
+		verdictJSON, _ := json.Marshal(sampleVerdict)
+		agyBody := `case " $* " in
+  *" --model gemini-4-alpha-high "*)
+    printf '{"conversation_id":"h1","status":"SUCCESS","denied_actions":[],"structured_output":{"group_id":"code","agent":"reviewer","status":"COMPLETE","artifact_path":"","candidate_count":1,"candidates":[` + string(candJSON) + `],"summary":"alpha hunter ok"}}\n'
+    exit 0
+    ;;
+  *" --model gemini-4-beta-high "*)
+    printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structured_output":{"verdicts":[` + string(verdictJSON) + `],"artifact_path":"","confirmed_count":1,"rejected_count":0,"needs_validation_count":0,"resolved_count":0,"summary":"beta disprover ok"}}\n'
+    exit 0
+    ;;
+  *)
+    echo "unexpected model: $*" >&2; exit 3
+    ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fyrBody)
+		writeFakeBin(t, binDir, "agy", agyBody)
+		opts := workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			mocks: map[string]map[string]any{
+				"explorer": {"group_id": "inv", "agent": "explorer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "inv ok"},
+			},
+		}
+
+		// 1. Hunters pick role=reviewer, route non-explorer hunters headless on cross_subfamily alpha, explorer stays flash.
+		hRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":        "hunters",
+			"scope_slug":   "sep",
+			"date":         "2026-12-05",
+			"lens_groups":  lensGroups[:2],
+			"cross_family": true,
+			"caller_model": "gemini-4-gamma-high",
+		}, opts)
+		if hRes.Output["status"] != "PASS" {
+			t.Fatalf("hunters status = %v (%+v)", hRes.Output["status"], hRes.Output)
+		}
+		hRoute, _ := hRes.Output["model_routing"].(map[string]any)
+		if hRoute["enabled"] != true || hRoute["model"] != "gemini-4-alpha-high" || hRoute["diversity_satisfied"] != "cross_subfamily" {
+			t.Fatalf("hunters model_routing = %+v, want enabled alpha cross_subfamily", hRoute)
+		}
+		if len(hRes.Calls) != 1 || hRes.Calls[0].TypeName != "explorer" || hRes.Calls[0].Model != "flash" {
+			t.Fatalf("expected only explorer flash call, got %+v", hRes.Calls)
+		}
+
+		// 2. Disprover passes hunter_model as --caller-model to role=judge and pins distinct subfamily beta.
+		dRes := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "sep",
+			"date":            "2026-12-05",
+			"candidates_json": []any{sampleCand},
+			"cross_family":    true,
+			"caller_model":    "gemini-4-gamma-high",
+			"hunter_model":    hRoute["model"],
+		}, opts)
+		if dRes.Output["status"] != "PASS" || len(dRes.Calls) != 0 {
+			t.Fatalf("disprover status=%v calls=%+v, want PASS and 0 native calls", dRes.Output["status"], dRes.Calls)
+		}
+		dRoute, _ := dRes.Output["model_routing"].(map[string]any)
+		if dRoute["enabled"] != true || dRoute["model"] != "gemini-4-beta-high" || dRoute["diversity_satisfied"] != "cross_subfamily" || dRoute["subfamily"] != "beta" {
+			t.Fatalf("disprover model_routing = %+v, want enabled beta cross_subfamily", dRoute)
+		}
+
+		// 3. Disprover with anthropic hunter_model flips caller_family=anthropic even when caller_family arg is gemini.
+		dFlip := runWorkflowScriptWithOpts(t, script, map[string]any{
+			"phase":           "disprover",
+			"scope_slug":      "sep",
+			"date":            "2026-12-05",
+			"candidates_json": []any{sampleCand},
+			"cross_family":    true,
+			"caller_family":   "gemini",
+			"hunter_model":    "claude-opus-5-5-high",
+		}, opts)
+		dFlipRoute, _ := dFlip.Output["model_routing"].(map[string]any)
+		if dFlipRoute["enabled"] != true || dFlipRoute["model"] != "gemini-4-beta-high" || dFlipRoute["diversity_satisfied"] != "cross_family" {
+			t.Fatalf("disprover anthropic hunter flip = %+v, want gemini cross_family", dFlipRoute)
+		}
+
+		rawLog, err := os.ReadFile(fyrLog)
+		if err != nil {
+			t.Fatalf("read fyr log: %v", err)
+		}
+		logS := string(rawLog)
+		if !strings.Contains(logS, "--pick reviewer ") || !strings.Contains(logS, "--pick judge ") || !strings.Contains(logS, "--caller-model gemini-4-alpha-high") {
+			t.Fatalf("expected separate reviewer/judge picks with hunter --caller-model in log:\n%s", logS)
 		}
 	})
 }

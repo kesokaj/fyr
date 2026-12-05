@@ -15,6 +15,9 @@ import time
 sys.dont_write_bytecode = True
 
 MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+_MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?$")
+_EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low", "-minimal")
+_PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
@@ -342,11 +345,53 @@ def model_family(model_id):
     return "other" if m else ""
 
 
-def resolve_caller_family(args_dict):
-    fam = normalize_family(args_dict.get("caller_family"))
+def model_subfamily(model_id):
+    low = str(model_id or "").strip().lower()
+    if low.startswith("models/"):
+        low = low[7:]
+    if not low:
+        return ""
+    if "orchestrator" in low:
+        return "orchestrator"
+    stem = low
+    for suf in _EFFORT_SUFFIXES:
+        if stem.endswith(suf) and len(stem) > len(suf):
+            stem = stem[:-len(suf)]
+            break
+    parts = [tok for tok in re.split(r"[-_]+", stem) if tok]
+    kept = [
+        tok for idx, tok in enumerate(parts)
+        if not ((idx == 0 and tok in ("gemini", "claude")) or _MODEL_SIZE_TOK_RE.match(tok))
+    ]
+    return "-".join(kept)
+
+
+def _valid_model_id(raw):
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        return ""
+    m = raw.strip()
+    return m if m and MODEL_ID_RE.fullmatch(m) else ""
+
+
+def resolve_caller_model(args_dict, caller_model=""):
+    arg_cm = args_dict.get("caller_model") if isinstance(args_dict, dict) else ""
+    for cand in (caller_model, arg_cm, os.environ.get("FYR_CALLER_MODEL")):
+        valid = _valid_model_id(cand)
+        if valid:
+            return valid
+    return ""
+
+
+def resolve_caller_family(args_dict, caller_model=""):
+    explicit_cm = _valid_model_id(caller_model)
+    if explicit_cm:
+        fam = model_family(explicit_cm)
+        if fam:
+            return fam
+    fam = normalize_family(args_dict.get("caller_family") if isinstance(args_dict, dict) else "")
     if fam:
         return fam
-    raw_model = str(args_dict.get("caller_model") or os.environ.get("FYR_CALLER_MODEL") or "").strip()
+    raw_model = resolve_caller_model(args_dict)
     if raw_model:
         fam = model_family(raw_model)
         if fam:
@@ -355,12 +400,22 @@ def resolve_caller_family(args_dict):
 
 
 def is_cross_family_model(model_id, caller_family="gemini", explicit_family=""):
-    m = str(model_id or "").strip()
-    if not m or not MODEL_ID_RE.match(m):
+    m = _valid_model_id(model_id)
+    if not m:
         return False
     picked_fam = normalize_family(explicit_family) or model_family(m)
     caller_fam = normalize_family(caller_family) or "gemini"
     return bool(picked_fam and picked_fam != caller_fam)
+
+
+def is_cross_subfamily_model(model_id, caller_model="", explicit_subfamily=""):
+    m = _valid_model_id(model_id)
+    cm = _valid_model_id(caller_model)
+    if not m or not cm:
+        return False
+    picked_sub = str(explicit_subfamily or "").strip().lower() or model_subfamily(m)
+    caller_sub = model_subfamily(cm)
+    return bool(picked_sub and caller_sub and picked_sub != caller_sub)
 
 
 def _runtime_flag_enabled(args_dict, key, conversation_id=""):
@@ -481,9 +536,16 @@ def headless_env(base_env=None, repo_root=None, isolate_git_config=True):
     return env
 
 
-def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None):
+def make_route(enabled, model=None, source="fallback", reason="", agy_bin=None, diversity_satisfied="", subfamily=""):
     clean_reason = safe_err_reason(reason) if str(reason or "").strip() else ""
-    res = {"enabled": enabled, "model": model, "source": source, "reason": clean_reason}
+    res = {
+        "enabled": enabled,
+        "model": model,
+        "source": source,
+        "reason": clean_reason,
+        "diversity_satisfied": str(diversity_satisfied or "").strip(),
+        "subfamily": str(subfamily or "").strip(),
+    }
     if agy_bin:
         res["agy_bin"] = agy_bin
     return res
@@ -519,8 +581,14 @@ def normalize_fyr_home(raw):
     return expanded, None
 
 
-def _pick_judge_model(fyr_bin, caller_fam, args_dict):
-    cmd = [fyr_bin, "models", "--pick", "judge", "--json", "--caller-family", caller_fam]
+def _pick_judge_model(fyr_bin, caller_fam, args_dict, role="judge", caller_model=""):
+    pick_role = str(role or "judge").strip().lower() or "judge"
+    if not _PICK_ROLE_RE.fullmatch(pick_role):
+        return None, safe_err_reason(f"invalid pick role {role!r}")
+    cmd = [fyr_bin, "models", "--pick", pick_role, "--json", "--caller-family", caller_fam]
+    eff_caller_model = resolve_caller_model(args_dict, caller_model)
+    if eff_caller_model:
+        cmd.extend(["--caller-model", eff_caller_model])
     fyr_home, home_err = normalize_fyr_home(args_dict.get("fyr_home"))
     if home_err:
         return None, home_err
@@ -532,10 +600,10 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict):
             env=headless_env(repo_root=[args_dict.get("project_root"), args_dict.get("cwd")]),
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, safe_err_reason(f"fyr models --pick judge failed: {exc}")
+        return None, safe_err_reason(f"fyr models --pick {pick_role} failed: {exc}")
     if proc.returncode != 0:
         tail = safe_cli_tail(proc.stderr, proc.stdout, proc.returncode)
-        return None, safe_err_reason(f"fyr models --pick judge: {tail}")
+        return None, safe_err_reason(f"fyr models --pick {pick_role}: {tail}")
     try:
         picked = json.loads(proc.stdout)
     except ValueError as exc:
@@ -545,36 +613,71 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict):
     return picked, None
 
 
-def resolve_cross_family_route(args_dict, conversation_id=""):
+def _evaluate_picked_diversity(model_id, caller_fam, caller_model, picked):
+    m = _valid_model_id(model_id)
+    if not m:
+        return False, "", ""
+    picked_fam = str(picked.get("family") or "").strip()
+    picked_sub = str(picked.get("subfamily") or "").strip().lower() or model_subfamily(m)
+    raw_div = str(picked.get("diversity_satisfied") or "").strip().lower()
+    if raw_div == "cross_family" and is_cross_family_model(m, caller_fam, picked_fam):
+        return True, "cross_family", picked_sub
+    if raw_div == "cross_subfamily":
+        return True, "cross_subfamily", picked_sub
+    if raw_div in ("same_subfamily", "none"):
+        return False, raw_div, picked_sub
+    if is_cross_family_model(m, caller_fam, picked_fam):
+        return True, "cross_family", picked_sub
+    if is_cross_subfamily_model(m, caller_model, picked_sub):
+        return True, "cross_subfamily", picked_sub
+    same = bool(caller_model and picked_sub and picked_sub == model_subfamily(caller_model))
+    return False, ("same_subfamily" if same else ""), picked_sub
+
+
+def resolve_cross_family_route(args_dict, conversation_id="", role="judge", caller_model=""):
     raw_cf = args_dict.get("cross_family")
     if not cross_family_enabled(args_dict, conversation_id):
         omitted = raw_cf is None or (isinstance(raw_cf, str) and not raw_cf.strip())
         return make_route(False, source="disabled", reason="default disabled (no CONVERSATION_ID)" if omitted else "cross_family=false")
-    caller_fam = resolve_caller_family(args_dict)
+    eff_caller_model = resolve_caller_model(args_dict, caller_model)
+    caller_fam = resolve_caller_family(args_dict, caller_model)
     bin_roots = [args_dict.get("project_root"), args_dict.get("cwd")]
     agy_bin, agy_err = resolve_bin_with_reason("agy", bin_roots)
     explicit = str(args_dict.get("judge_model") or args_dict.get("model_override") or "").strip()
     if explicit:
+        explicit_sub = model_subfamily(explicit)
         if is_cross_family_model(explicit, caller_fam):
-            if agy_bin:
-                return make_route(True, explicit, "explicit", f"explicit model {explicit}", agy_bin)
-            return make_route(False, explicit, "fallback", agy_err)
-        return make_route(False, explicit, "fallback", f"explicit model {explicit!r} uses native pro tier")
+            div = "cross_family"
+        elif is_cross_subfamily_model(explicit, eff_caller_model, explicit_sub):
+            div = "cross_subfamily"
+        else:
+            same = bool(eff_caller_model and explicit_sub and explicit_sub == model_subfamily(eff_caller_model))
+            return make_route(
+                False, explicit, "fallback", f"explicit model {explicit!r} uses native pro tier",
+                diversity_satisfied="same_subfamily" if same else "", subfamily=explicit_sub,
+            )
+        if agy_bin:
+            return make_route(True, explicit, "explicit", f"explicit model {explicit}", agy_bin, diversity_satisfied=div, subfamily=explicit_sub)
+        return make_route(False, explicit, "fallback", agy_err, diversity_satisfied=div, subfamily=explicit_sub)
     fyr_bin, fyr_err = resolve_bin_with_reason("fyr", bin_roots)
     if not fyr_bin:
         return make_route(False, reason=fyr_err)
-    picked, err = _pick_judge_model(fyr_bin, caller_fam, args_dict)
+    picked, err = _pick_judge_model(fyr_bin, caller_fam, args_dict, role=role, caller_model=eff_caller_model)
     if err:
         return make_route(False, reason=err)
     model_id = str(picked.get("model") or "").strip()
     reason = str(picked.get("reason") or "").strip()
     fb_reason = str(picked.get("fallback_reason") or "").strip()
-    picked_fam = str(picked.get("family") or "").strip()
-    if not is_cross_family_model(model_id, caller_fam, picked_fam):
-        return make_route(False, model_id or None, f"fallback-{caller_fam}", fb_reason or reason or f"non-cross-family pick {model_id!r}")
+    ok, div_sat, picked_sub = _evaluate_picked_diversity(model_id, caller_fam, eff_caller_model, picked)
+    if not ok:
+        return make_route(
+            False, model_id or None, f"fallback-{caller_fam}",
+            fb_reason or reason or f"non-diverse pick {model_id!r}",
+            diversity_satisfied=div_sat, subfamily=picked_sub,
+        )
     if not agy_bin:
-        return make_route(False, model_id, "fallback", agy_err)
-    return make_route(True, model_id, "fyr-models-pick", reason or f"picked {model_id}", agy_bin)
+        return make_route(False, model_id, "fallback", agy_err, diversity_satisfied=div_sat, subfamily=picked_sub)
+    return make_route(True, model_id, "fyr-models-pick", reason or f"picked {model_id}", agy_bin, diversity_satisfied=div_sat, subfamily=picked_sub)
 
 
 def strip_json_fences(text):
@@ -847,10 +950,16 @@ def make_run_row(run_id, kind, status, units, failed, run_start, args_dict, rout
 def routing_summary(route):
     summary = {k: route.get(k) for k in ("enabled", "model", "source", "reason")}
     summary["enabled"] = bool(summary["enabled"])
+    for key in ("diversity_satisfied", "subfamily"):
+        val = str(route.get(key) or "").strip()
+        if val:
+            summary[key] = val
     return summary
 
 
 def routing_log_line(route):
     if route["enabled"]:
-        return f"Cross-family routing enabled: model={route['model']} ({route['source']})"
+        div = str(route.get("diversity_satisfied") or "").strip()
+        tag = f", {div}" if div else ""
+        return f"Cross-family routing enabled: model={route['model']} ({route['source']}{tag})"
     return f"Cross-family routing fallback to native pro: {route['reason']}"

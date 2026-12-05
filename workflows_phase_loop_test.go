@@ -52,7 +52,7 @@ esac`
 			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
 		}
 		if len(res.Calls) != 2 || res.Calls[0].TypeName != "builder" || res.Calls[1].TypeName != "builder" ||
-			res.Calls[0].Workspace != "share" || res.Calls[0].Model != "inherit" || res.Calls[0].AgentID == res.Calls[1].AgentID {
+			res.Calls[0].Workspace != "share" || res.Calls[0].Model != "pro" || res.Calls[0].AgentID == res.Calls[1].AgentID {
 			t.Fatalf("unexpected builder calls: %+v", res.Calls)
 		}
 		landed, _ := res.Output["landed"].([]any)
@@ -403,15 +403,18 @@ import ast, sys
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1], type_comments=False)
 calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "agent"]
-assert len(calls) == 4, f"expected 4 literal agent() calls, got {len(calls)}"
+assert len(calls) == 5, f"expected 5 literal agent() calls, got {len(calls)}"
+builder_models = set()
 for c in calls:
     kw = {k.arg: k.value for k in c.keywords}
     tn, m = kw.get("type_name"), kw.get("model")
     assert isinstance(tn, ast.Constant) and isinstance(m, ast.Constant), f"non-literal type_name/model: {ast.dump(c)}"
     if tn.value == "builder":
-        assert m.value == "inherit", f"builder model={m.value!r}"
+        assert m.value in ("pro", "flash"), f"builder model={m.value!r}"
+        builder_models.add(m.value)
     else:
         assert tn.value in ("reviewer", "security", "verifier") and m.value == "pro", f"guarded call {tn.value!r}/{m.value!r}"
+assert builder_models == {"pro", "flash"}, f"expected literal pro and flash builder branches, got {builder_models!r}"
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyASTCheck, "workflows/phase_loop.py").CombinedOutput(); err != nil {
 			t.Fatalf("phase_loop.py AST check failed: %v\n%s", err, out)
@@ -1596,6 +1599,132 @@ for bad_fc in (1, True, "internal/a.go", [123], ["internal/a.go", None]):
 		})
 		if !strings.Contains(badZaErr, "ValueError: invalid lease glob pattern") {
 			t.Fatalf("expected clean ValueError for reversed range [z-a], got:\n%s", badZaErr)
+		}
+	})
+}
+
+func TestWorkflowPhaseLoopV11TierJudgeVerifyAndMechanicalRefusal(t *testing.T) {
+	t.Parallel()
+	twoSlices := func() []map[string]any {
+		return []map[string]any{
+			{"id": "s1", "goal": "Edit alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/s1", "model_tier": "pro", "judge_criterion": "none"},
+			{"id": "s2", "goal": "Edit beta", "files": []string{"internal/beta/*.go"}, "branch": "work/s2", "model_tier": "flash", "judge_criterion": "NONE"},
+		}
+	}
+
+	t.Run("builder uses native pro/flash tier enum, omits --judge for none, and defaults to non-race verify", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		logFile := filepath.Join(workDir, "fyr.log")
+		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+logFile+`"
+case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"abc123"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) printf '{"id":"ok"}\n' ;;
+  *) exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-v11", "phase_name": "Wave 5", "date": "2026-12-05",
+			"slices": twoSlices(), "exec_cli": true, "cross_family": true, "judge_model": "claude-opus-5-5-high",
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:s2": map[string]any{"status": "DONE", "branch": "work/s2", "commit": "222", "files_changed": []string{"internal/beta/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		if len(res.Calls) != 2 || res.Calls[0].Model != "pro" || res.Calls[1].Model != "flash" {
+			t.Fatalf("expected builder models [pro, flash], got %+v", res.Calls)
+		}
+		for _, c := range res.Calls {
+			if strings.Contains(c.Prompt, "go test -race") {
+				t.Errorf("default inner-loop builder prompt must not require -race:\n%s", c.Prompt)
+			}
+			if !strings.Contains(c.Prompt, "scoped gofmt, go vet, and go test") {
+				t.Errorf("default inner-loop builder prompt missing fast verify hint:\n%s", c.Prompt)
+			}
+		}
+		rawLog, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read fyr.log: %v", err)
+		}
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+			if strings.HasPrefix(ln, "gate ") && strings.Contains(ln, "--judge") {
+				t.Errorf("judge_criterion='none' must omit --judge from fyr gate:\n%s", ln)
+			}
+		}
+	})
+
+	t.Run("rejects inherit and invalid model_tier values", func(t *testing.T) {
+		for _, badTier := range []any{"inherit", "INHERIT", "opus", "xhigh", "gemini-4-carbon-high", true} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run": true,
+				"slices": []map[string]any{
+					{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "model_tier": badTier},
+					{"id": "s2", "goal": "g2", "files": []string{"internal/b/*.go"}},
+				},
+			})
+			if !strings.Contains(errOut, "model_tier") {
+				t.Fatalf("bad model_tier %v: expected model_tier ValueError, got:\n%s", badTier, errOut)
+			}
+		}
+	})
+
+	t.Run("refuses single-slice mechanical wraps and allows multi-slice or explicit allow_single_slice", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			args map[string]any
+		}{
+			{
+				"slice mechanical=true",
+				map[string]any{
+					"dry_run": true,
+					"slices":  []map[string]any{{"id": "s1", "goal": "rename var", "files": []string{"internal/a/*.go"}, "mechanical": true}},
+				},
+			},
+			{
+				"args mechanical=true",
+				map[string]any{
+					"dry_run": true, "mechanical": true,
+					"slices": []map[string]any{{"id": "s1", "goal": "rename var", "files": []string{"internal/a/*.go"}}},
+				},
+			},
+			{
+				"single flash slice without allow_single_slice",
+				map[string]any{
+					"dry_run": true,
+					"slices":  []map[string]any{{"id": "s1", "goal": "rename var", "files": []string{"internal/a/*.go"}, "model_tier": "flash"}},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", tc.args)
+				if !strings.Contains(strings.ToLower(errOut), "single-slice mechanical") || !strings.Contains(strings.ToLower(errOut), "inline") {
+					t.Fatalf("%s: expected single-slice mechanical inline refusal, got:\n%s", tc.name, errOut)
+				}
+			})
+		}
+
+		// Multi-slice wave with mechanical/flash slices passes; single flash slice with allow_single_slice passes.
+		multi := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true,
+			"slices": []map[string]any{
+				{"id": "s1", "goal": "mech 1", "files": []string{"internal/a/*.go"}, "mechanical": true, "model_tier": "flash"},
+				{"id": "s2", "goal": "mech 2", "files": []string{"internal/b/*.go"}, "mechanical": true, "model_tier": "flash"},
+			},
+		})
+		if multi.Output["status"] != "DRY_RUN" {
+			t.Fatalf("multi-slice mechanical wave rejected: %+v", multi.Output)
+		}
+		allowedSingle := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true, "allow_single_slice": true,
+			"slices": []map[string]any{{"id": "s1", "goal": "flash opt-in", "files": []string{"internal/a/*.go"}, "model_tier": "flash"}},
+		})
+		if allowedSingle.Output["status"] != "DRY_RUN" {
+			t.Fatalf("allow_single_slice flash rejected: %+v", allowedSingle.Output)
 		}
 	})
 }
