@@ -8,7 +8,17 @@
 
 ## Now
 
+**Active plan:** `PLAN-2026-12-06-0007-plan-p1-auto-hardening-w1-w4-2026-12-06` — Wave 1 (parallel `/fyr-swarm`: Phases 1, 2, 3a, 4)
+
+- [ ] Phase 1 — W1: `SessionDigest` filtering & cross-repo attribution (`internal/auto/{session_digest,learning_input,learning_input_sections,drafts}.go` + tests)
+- [ ] Phase 2 — W2: Narrow `[KICKOFF_GUARD]` resume header detection (`internal/hooks/guard/hook_pretool_ask.go` + guard/search tests)
+- [ ] Phase 3a — W3a: `Auto / Proposals` display cap (`20` rows + overflow footer), `trail.NormalizeProposalFilePath`, `brain.DisplayedRepoProposals`, and `fyr check` parity
+- [ ] Phase 4 — W4: Update `security-checklist.md`, `go-review.md:66`, and `skills/golang/SKILL.md:54` + root secret/content test pins
+
 ## Next
+
+- Wave 2 (`Phase 3b`, after Phases 1 & 3a): W3b general `30d` TTL, retired skill/workflow expiry, unified `Auto`/`Dream` bucket, and strict `(target, file)` open-proposal dedup
+- Wave 3 (`Phase 5`, coordinator-only): isolated E2E smoke, docs & `TODO.md` sync, `fyr verify`, `reviewer` + `security` review, `/fyr-handoff`
 
 ## Backlog
 
