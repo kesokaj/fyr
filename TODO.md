@@ -8,13 +8,12 @@
 
 ## Now
 
-`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 3: Pilot (`n = 1`, 20 trials) & Full 3-Arm + Policy Benchmark (`n = 3`, 60 trials)**
-- [x] Run Pilot (`n = 1`, 20 sequential isolated trials: `T1`–`T6` x `{bare, v10, v11}` on `gemini-4-hydrogen-medium` + `T5`/`T6` on `v11+policy`) in `${XDG_CACHE_HOME:-$HOME/.cache}/fyr-ab-bench/`, collect full provenance bundle, and audit every feature trigger (`collect_provenance.py --verify` PASS + zero grader/fixture bugs)
-- [ ] Run Full Matrix (`n = 3`, 60 sequential isolated trials: `T1`–`T6` x `{bare, v10, v11}` + `T5`/`T6` x `v11+policy`, checking `agy -p "/usage"` between arms) into unified `metrics.db` and verify provenance bundle (`0` harness/isolation errors)
+`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance` — **Phase 4: Provenance Verification & Comparative Evidence Report**
+- [ ] Generate final source-cited comparative report (`report.md`, `summary.json`, `metrics-export.jsonl`, `trajectories/*.json`, `manifest.json`) comparing `bare` vs `v10.0.0` vs `v11` (+ `v11+policy`) across pass rate (`pass@1`, `pass^3`, Wilson 95%), latency, tokens (`in`/`out`/`cache`, peak ctx), tool calls, redundant reads, hook overhead (`turn_vets`), and feature-trigger rates with automated zero-discrepancy cross-check against `metrics.db` & `manifest.json`
+- [ ] Store report as `TEST-*` record in `brain.db`, advance `TODO.md` to Phase 5, commit & push clean `main`, and run `/fyr-handoff`
 
 ## Next
 
-- Phase 4 — Provenance Verification & Comparative Evidence Report (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 - Phase 5 — Full `TODO.md` `## Backlog` Clearance (Excluding `## Auto / Proposals`) (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 
 ## Backlog
