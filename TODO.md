@@ -15,6 +15,7 @@
 ## Next
 
 - Phase 4 — Provenance Verification & Comparative Evidence Report (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
+- Phase 5 — Full `TODO.md` `## Backlog` Clearance (Excluding `## Auto / Proposals`) (`PLAN-2026-12-05-1247-v11-3arm-benchmark-provenance`)
 
 ## Backlog
 
