@@ -6,8 +6,8 @@ import (
 )
 
 var (
-	numberedTasksRe = regexp.MustCompile(`(?is)(?:^|[\s:;])(?:\(?1\)|1\.)\s+\S+.*[\s;](?:\(?2\)|2\.)\s+\S+`)
-	multiPhaseRe    = regexp.MustCompile(`(?i)\b(?:phase\s*1\b.*\bphase\s*2|(?:[2-9]|\d{2,}|two|three|four|five|multiple|several)\s+(?:independent\s+)?(?:phases|tasks|waves)|multi-phase)\b`)
+	numberedTasksRe = regexp.MustCompile(`(?is)(?:^|[\s:;])(?:\(?1\)|1\.)\s+\S+.*[\s;](?:\(?2\)|2\.)\s+\S+.*[\s;](?:\(?3\)|3\.)\s+\S+`)
+	multiPhaseRe    = regexp.MustCompile(`(?i)\b(?:phase\s*1\b.*\bphase\s*2\b.*\bphase\s*3|(?:[3-9]|\d{2,}|three|four|five|multiple|several)\s+(?:independent\s+)?(?:phases|tasks|waves)|multi-phase)\b`)
 )
 
 // RouteFeature returns a concise advisory fyr feature route for prompt and
@@ -26,7 +26,7 @@ func RouteFeature(prompt string, intent IntentMode, skills []SkillMeta) string {
 	case IntentApproval, IntentTrivial, IntentCorrection:
 		return ""
 	case IntentRelease:
-		return "/fyr-preflight"
+		return "/fyr-release"
 	case IntentReview:
 		return "/fyr-review --judge (cross-family)"
 	case IntentBug:
@@ -84,14 +84,11 @@ func hasIndependentTasks(clean, low string) bool {
 	if strings.HasPrefix(low, "where ") {
 		return false
 	}
-	if !numberedTasksRe.MatchString(clean) && countActionClauses(clean) < 2 {
+	clauses := splitDecomposeClauses(clean)
+	if !numberedTasksRe.MatchString(clean) && len(clauses) < minSubtaskSlices {
 		return false
 	}
-	return countDistinctExplicitPackages(clean, splitDecomposeClauses(clean), nil) >= 2
-}
-
-func countActionClauses(clean string) int {
-	return len(splitSemicolonActionClauses(clean))
+	return countDistinctExplicitPackages(clean, clauses, nil) >= minSubtaskSlices
 }
 
 func isConstraintClause(lowClause string) bool {
@@ -127,7 +124,7 @@ func AttachAdvisoryRoute(cleanPrompt string, res *Result, _ SliceResult, _ TurnB
 		return
 	}
 	res.Route = RouteFeature(cleanPrompt, res.Intent, res.Skills)
-	if res.Gate == GateEnrichAndProceed && res.Intent != IntentQuestion && res.Intent != IntentCorrection && len(res.Subtasks) >= 2 {
+	if res.Gate == GateEnrichAndProceed && (res.Intent == IntentFeature || res.Intent == IntentTask) && len(res.Subtasks) >= minSubtaskSlices {
 		res.Route = "/fyr-swarm (isolated subtasks; zero shared memory)"
 	}
 	if res.Route == "" || res.Gate != GateEnrichAndProceed || res.Intent == IntentCorrection {

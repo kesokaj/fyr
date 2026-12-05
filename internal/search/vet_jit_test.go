@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -59,8 +58,9 @@ func TestPreInvocationEmitsImprovedPromptAndSkillDigests(t *testing.T) {
 		return parseStructuredBanner(t, resp.InjectSteps[0].SystemMessage.SystemMessage)
 	}
 
-	// 1. Turn 1: high-score multi-clause prompt emits COORDINATE_SUBTASKS, ImprovedPrompt, SkillDigests, and disjoint Subtasks.
-	p1 := "1. Update AlphaWork in internal/alpha/alpha.go returning error and verify with go test 2. Update BetaWork in internal/beta/beta.go returning error and verify with go test"
+	// 1. Turn 1: high-score 3-package multi-clause prompt emits COORDINATE_SUBTASKS, disjoint Subtasks, ADR-511 record, and omits retired ImprovedPrompt / unrequested SkillDigests.
+	writeFile(t, dir, "internal/gamma/gamma.go", "package gamma\n\nfunc GammaWork() int { return 3 }\n")
+	p1 := "1. Update AlphaWork in internal/alpha/alpha.go returning error and verify with go test 2. Update BetaWork in internal/beta/beta.go returning error and verify with go test 3. Update GammaWork in internal/gamma/gamma.go returning error and verify with go test"
 	b1 := runTurn(p1)
 	if b1.Score == nil || *b1.Score < 80 {
 		t.Fatalf("expected Score >= 80, got %v", b1.Score)
@@ -68,66 +68,46 @@ func TestPreInvocationEmitsImprovedPromptAndSkillDigests(t *testing.T) {
 	if b1.Directive != "COORDINATE_SUBTASKS" || b1.Route != "/fyr-swarm (isolated subtasks; zero shared memory)" {
 		t.Errorf("Turn 1 directive/route = (%q, %q), want (COORDINATE_SUBTASKS, /fyr-swarm ...)", b1.Directive, b1.Route)
 	}
-	if b1.Enrichment == nil || !strings.Contains(b1.Enrichment.ImprovedPrompt, "[VET_IMPROVED_PROMPT]") {
-		t.Fatalf("Turn 1 missing Enrichment.ImprovedPrompt: %+v", b1.Enrichment)
+	if b1.Enrichment == nil || b1.Enrichment.ImprovedPrompt != "" {
+		t.Fatalf("Turn 1 unexpected ImprovedPrompt under ADR-546: %+v", b1.Enrichment)
 	}
-	if len(b1.Enrichment.Subtasks) != 2 {
-		t.Fatalf("Turn 1 subtasks len = %d, want 2: %+v", len(b1.Enrichment.Subtasks), b1.Enrichment.Subtasks)
+	if len(b1.Enrichment.Subtasks) != 3 {
+		t.Fatalf("Turn 1 subtasks len = %d, want 3: %+v", len(b1.Enrichment.Subtasks), b1.Enrichment.Subtasks)
 	}
 	assertDisjointSubtaskFiles(t, b1.Enrichment.Subtasks)
-	if !slices.Contains(b1.Skills, "golang") || len(b1.Enrichment.SkillDigests) == 0 {
-		t.Fatalf("Turn 1 expected golang in Skills and SkillDigests: skills=%v digests=%+v", b1.Skills, b1.Enrichment.SkillDigests)
+	if len(b1.Skills) != 0 || len(b1.Enrichment.SkillDigests) != 0 {
+		t.Fatalf("Turn 1 leaked unrequested Skills/SkillDigests under ADR-546: skills=%v digests=%+v", b1.Skills, b1.Enrichment.SkillDigests)
 	}
-	for _, sd := range b1.Enrichment.SkillDigests {
-		if sd.Name == "" || sd.Path == "" || sd.Digest == "" || len(sd.Digest) > maxSkillDigestBytes {
-			t.Errorf("invalid SkillDigest entry: %+v", sd)
-		}
+	if len(b1.Enrichment.Records) == 0 || b1.Enrichment.Records[0].ID != "ADR-511" {
+		t.Fatalf("Turn 1 expected ADR-511 record, got %+v", b1.Enrichment.Records)
 	}
 
-	// 2. Turn 2 (transcript grows, same generation): golang omitted from both Skills and SkillDigests.
+	// 2. Turn 2 (transcript grows, same generation): ADR-511 deduplicated on same generation.
 	if err := os.WriteFile(transcript, []byte("turn 1\nturn 2 additional text\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b2 := runTurn("Update AlphaWork in internal/alpha/alpha.go to return bool and verify with go test")
-	if slices.Contains(b2.Skills, "golang") {
-		t.Errorf("Turn 2 should deduplicate golang in Skills: %v", b2.Skills)
-	}
-	if b2.Enrichment != nil {
-		for _, sd := range b2.Enrichment.SkillDigests {
-			if sd.Name == "golang" {
-				t.Errorf("Turn 2 should deduplicate golang in SkillDigests: %+v", b2.Enrichment.SkillDigests)
-			}
-		}
+	if b2.Enrichment != nil && len(b2.Enrichment.Records) != 0 {
+		t.Errorf("Turn 2 should deduplicate ADR-511 in Records: %+v", b2.Enrichment.Records)
 	}
 
-	// 3. Turn 3 (transcript shrinks -> compaction increments generation_id): golang re-primes in Skills and SkillDigests.
+	// 3. Turn 3 (transcript shrinks -> compaction increments generation_id): ADR-511 re-primes!
 	if err := os.WriteFile(transcript, []byte("c"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	b3 := runTurn("Update BetaWork in internal/beta/beta.go to return bool and verify with go test")
-	if !slices.Contains(b3.Skills, "golang") {
-		t.Errorf("Turn 3 post-compaction should re-prime golang in Skills: %v", b3.Skills)
-	}
-	foundDigest := false
-	if b3.Enrichment != nil {
-		for _, sd := range b3.Enrichment.SkillDigests {
-			if sd.Name == "golang" {
-				foundDigest = true
-			}
-		}
-	}
-	if !foundDigest {
-		t.Errorf("Turn 3 post-compaction should re-prime golang in SkillDigests: %+v", b3.Enrichment)
+	if b3.Enrichment == nil || len(b3.Enrichment.Records) == 0 || b3.Enrichment.Records[0].ID != "ADR-511" {
+		t.Errorf("Turn 3 post-compaction should re-prime ADR-511: %+v", b3.Enrichment)
 	}
 
-	// 4. VET_FIRST takes precedence over COORDINATE_SUBTASKS when ADR conflict is present.
+	// 4. ADR conflict surfaces Conflicts[] under ENRICH_AND_PROCEED without blocking VET_FIRST (ADR-546).
 	bConflict := runTurn("1. Add redis cluster in internal/alpha/alpha.go; 2. Update internal/beta/beta.go")
-	if bConflict.Directive != "VET_FIRST" {
-		t.Errorf("expected VET_FIRST > COORDINATE_SUBTASKS precedence, got %q", bConflict.Directive)
+	if bConflict.Directive != "ENRICH_AND_PROCEED" || len(bConflict.Conflicts) == 0 {
+		t.Errorf("expected ENRICH_AND_PROCEED with Conflicts[], got directive=%q conflicts=%v", bConflict.Directive, bConflict.Conflicts)
 	}
 
 	// 5. `!` bypass gets PASS_THROUGH and persists !-prefixed raw_prompt, subtask_count=0, directive=PASS_THROUGH.
-	bBypass := runTurn("!1. Fix internal/alpha/alpha.go; 2. Fix internal/beta/beta.go")
+	bBypass := runTurn("!1. Fix internal/alpha/alpha.go; 2. Fix internal/beta/beta.go; 3. Fix internal/gamma/gamma.go")
 	if bBypass.Directive != "PASS_THROUGH" || (bBypass.Enrichment != nil && len(bBypass.Enrichment.Subtasks) != 0) {
 		t.Errorf("expected PASS_THROUGH without subtasks on `!` bypass, got %+v", bBypass)
 	}
@@ -142,8 +122,8 @@ func TestPreInvocationEmitsImprovedPromptAndSkillDigests(t *testing.T) {
 	if err != nil || len(rows) < 5 {
 		t.Fatalf("listConversationVetHistory: err=%v len=%d", err, len(rows))
 	}
-	if rows[0].SubtaskCount != 2 || rows[0].Directive != "COORDINATE_SUBTASKS" {
-		t.Errorf("row 0 v7 fields = (subtasks=%d, directive=%q), want (2, COORDINATE_SUBTASKS)", rows[0].SubtaskCount, rows[0].Directive)
+	if rows[0].SubtaskCount != 3 || rows[0].Directive != "COORDINATE_SUBTASKS" {
+		t.Errorf("row 0 v7 fields = (subtasks=%d, directive=%q), want (3, COORDINATE_SUBTASKS)", rows[0].SubtaskCount, rows[0].Directive)
 	}
 	last := rows[len(rows)-1]
 	if !strings.HasPrefix(last.RawPrompt, "!") || last.SubtaskCount != 0 || last.Directive != "PASS_THROUGH" {

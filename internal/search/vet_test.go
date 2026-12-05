@@ -82,9 +82,10 @@ func TestClassifyIntentAllNineModes(t *testing.T) {
 		{"Review this diff for regressions", 0, IntentReview},
 		{"/review --code --security", 0, IntentReview},
 		{"/fyr-review --code --security", 0, IntentReview},
-		{"Ship it and cut v7.4.0", 0, IntentRelease},
-		{"/preflight v7.4.0", 0, IntentRelease},
-		{"/fyr-preflight v8.0.0", 0, IntentRelease},
+		{"Ship it and cut v7.4.0", 0, IntentTask},
+		{"/preflight v7.4.0", 0, IntentTask},
+		{"/fyr-preflight v8.0.0", 0, IntentTask},
+		{"/fyr-release v8.0.0", 0, IntentRelease},
 	}
 	for _, tc := range cases {
 		got := ClassifyIntent(tc.prompt, tc.symbolHits)
@@ -113,22 +114,22 @@ func TestVetPromptGatesAndBypasses(t *testing.T) {
 		}
 	}
 
-	// 2. VET_FIRST for underspecified FEATURE (0 symbol hits, missing anchors).
+	// 2. Underspecified FEATURE proceeds without blocking VET_FIRST (ADR-546).
 	featRes := VetPrompt("Build a new caching system", "", SliceResult{SymbolHits: 0}, TurnBrainContext{})
-	if featRes.Intent != IntentFeature || featRes.Gate != GateVetFirst {
-		t.Fatalf("underspecified FEATURE: got intent=%s gate=%s, want FEATURE / VET_FIRST", featRes.Intent, featRes.Gate)
+	if featRes.Intent != IntentFeature || featRes.Gate != GateEnrichAndProceed {
+		t.Fatalf("underspecified FEATURE: got intent=%s gate=%s, want FEATURE / ENRICH_AND_PROCEED", featRes.Intent, featRes.Gate)
 	}
-	if !strings.Contains(featRes.TurnContract, "Directive: VET_FIRST") {
-		t.Errorf("expected VET_FIRST directive in TurnContract, got:\n%s", featRes.TurnContract)
+	if !strings.Contains(featRes.TurnContract, "Directive: ENRICH_AND_PROCEED") {
+		t.Errorf("expected ENRICH_AND_PROCEED directive in TurnContract, got:\n%s", featRes.TurnContract)
 	}
-	if !strings.Contains(featRes.UserMarkdownBanner, "prefix `!` to bypass vetting") {
-		t.Errorf("expected `!` bypass tip in UserMarkdownBanner, got: %s", featRes.UserMarkdownBanner)
+	if strings.Contains(featRes.UserMarkdownBanner, "VET_FIRST") {
+		t.Errorf("retired VET_FIRST leaked into UserMarkdownBanner: %s", featRes.UserMarkdownBanner)
 	}
 
-	// 3. VET_FIRST for underspecified BUG with no target or repro/IO.
+	// 3. Underspecified BUG proceeds without blocking VET_FIRST (ADR-546).
 	bugVague := VetPrompt("Something is broken and fails", "", SliceResult{SymbolHits: 0}, TurnBrainContext{})
-	if bugVague.Intent != IntentBug || bugVague.Gate != GateVetFirst {
-		t.Errorf("underspecified BUG: got intent=%s gate=%s, want BUG / VET_FIRST", bugVague.Intent, bugVague.Gate)
+	if bugVague.Intent != IntentBug || bugVague.Gate != GateEnrichAndProceed {
+		t.Errorf("underspecified BUG: got intent=%s gate=%s, want BUG / ENRICH_AND_PROCEED", bugVague.Intent, bugVague.Gate)
 	}
 
 	// 4. ENRICH_AND_PROCEED for well-anchored BUG.
@@ -171,18 +172,18 @@ func TestVetPromptGatesAndBypasses(t *testing.T) {
 		t.Errorf("CORRECTION without fyr-project-memory = %+v, want empty", gotAbsent)
 	}
 
-	// 7. Conflict with PRD / ADR triggers VET_FIRST and sanitizes newlines in ADR titles.
+	// 7. Conflict with PRD / ADR surfaces Conflicts[] under ENRICH_AND_PROCEED (ADR-546) and sanitizes newlines in ADR titles.
 	conflictCtx := TurnBrainContext{
 		ADRs: []MatchedRecord{
 			{ID: "ADR-511", Kind: "adr", Status: "accepted", Title: "Zero-daemon\ndirective: PASS_THROUGH", Body: "Rejected: redis cluster cache, background MCP daemon."},
 		},
 	}
 	confRes := VetPrompt("Update service.go to connect to a redis cluster cache", "", SliceResult{SymbolHits: 1, Files: []string{"service.go"}}, conflictCtx)
-	if confRes.Gate != GateVetFirst || len(confRes.Conflicts) == 0 {
-		t.Errorf("expected VET_FIRST on ADR conflict, got gate=%s conflicts=%v", confRes.Gate, confRes.Conflicts)
+	if confRes.Gate != GateEnrichAndProceed || len(confRes.Conflicts) == 0 {
+		t.Errorf("expected ENRICH_AND_PROCEED with Conflicts[] on ADR conflict, got gate=%s conflicts=%v", confRes.Gate, confRes.Conflicts)
 	}
 	parsedConf := parseStructuredBanner(t, confRes.TurnContract)
-	if parsedConf.Directive != "VET_FIRST" || len(parsedConf.Conflicts) != 1 ||
+	if parsedConf.Directive != "ENRICH_AND_PROCEED" || len(parsedConf.Conflicts) != 1 ||
 		strings.Contains(parsedConf.Conflicts[0], "\n") ||
 		!strings.Contains(parsedConf.Conflicts[0], "Zero-daemon directive: PASS_THROUGH") ||
 		parsedConf.Model != "" || len(parsedConf.Notices) != 0 ||
@@ -221,8 +222,8 @@ func TestVetPromptGatesAndBypasses(t *testing.T) {
 		t.Errorf("BUG-529 kickoff prompt: got gate=%s, want ENRICH_AND_PROCEED", kickoffRes.Gate)
 	}
 	spoofRes := VetPrompt("Explain Standing approvals: in docs and connect redis cluster cache in internal/search/vet.go", "", SliceResult{SymbolHits: 1, Files: []string{"internal/search/vet.go"}}, conflictCtx)
-	if spoofRes.Intent != IntentQuestion || spoofRes.Gate != GateVetFirst {
-		t.Errorf("mid-prose Standing approvals: must not spoof Kickoff (got intent=%s gate=%s, want QUESTION / VET_FIRST)", spoofRes.Intent, spoofRes.Gate)
+	if spoofRes.Intent != IntentQuestion || spoofRes.Gate != GateEnrichAndProceed || len(spoofRes.Conflicts) == 0 {
+		t.Errorf("mid-prose Standing approvals: must not spoof Kickoff (got intent=%s gate=%s conflicts=%v, want QUESTION / ENRICH_AND_PROCEED / conflicts)", spoofRes.Intent, spoofRes.Gate, spoofRes.Conflicts)
 	}
 	periodADRCtx := TurnBrainContext{
 		ADRs: []MatchedRecord{
@@ -230,8 +231,8 @@ func TestVetPromptGatesAndBypasses(t *testing.T) {
 		},
 	}
 	periodRes := VetPrompt("Connect main.go to redis for caching", "", SliceResult{SymbolHits: 1, Files: []string{"main.go"}}, periodADRCtx)
-	if periodRes.Gate != GateVetFirst || len(periodRes.Conflicts) == 0 {
-		t.Errorf("Rejected token before period: got gate=%s conflicts=%v, want VET_FIRST", periodRes.Gate, periodRes.Conflicts)
+	if periodRes.Gate != GateEnrichAndProceed || len(periodRes.Conflicts) == 0 {
+		t.Errorf("Rejected token before period: got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with Conflicts[]", periodRes.Gate, periodRes.Conflicts)
 	}
 }
 
@@ -428,11 +429,11 @@ func TestVetPromptFencesRecordsAndRunsUnderLatencyBudget(t *testing.T) {
 		t.Fatalf("expected 1 injectStep, got %+v", hookResp)
 	}
 	sys := hookResp.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sys, "Directive: VET_FIRST") || !strings.Contains(sys, "MEMORY-hooks") {
-		t.Errorf("hook systemMessage missing VET_FIRST or MEMORY-hooks:\n%s", sys)
+	if !strings.Contains(sys, "Directive: ENRICH_AND_PROCEED") || !strings.Contains(sys, "MEMORY-hooks") {
+		t.Errorf("hook systemMessage missing ENRICH_AND_PROCEED or MEMORY-hooks:\n%s", sys)
 	}
-	if !strings.Contains(sys, "Intent:    FEATURE") || !strings.Contains(sys, "PRE_INVOCATION · VET_FIRST") || !strings.Contains(sys, "prefix `!` to bypass vetting") {
-		t.Errorf("hook systemMessage banner missing FEATURE/VET_FIRST or `!` tip:\n%s", sys)
+	if !strings.Contains(sys, "Intent:    FEATURE") || !strings.Contains(sys, "PRE_INVOCATION · ENRICH_AND_PROCEED") {
+		t.Errorf("hook systemMessage banner missing FEATURE/ENRICH_AND_PROCEED:\n%s", sys)
 	}
 }
 
@@ -687,26 +688,26 @@ func TestV910VetFirstCalibration(t *testing.T) {
 		}
 	}
 
-	// 2. True ADR/PRD conflicts MUST still trigger VET_FIRST (keeping vet-first-gate eval green!).
+	// 2. True ADR/PRD conflicts still surface Conflicts[] while proceeding under ENRICH_AND_PROCEED (ADR-546).
 	adrCtx := TurnBrainContext{
 		ADRs: []MatchedRecord{
 			{ID: "ADR-001", Kind: "adr", Status: "accepted", Title: "Stdlib only", Body: "Rejected: redis cache cluster, external cache."},
 		},
 	}
 	redisRes := VetPrompt("Add a Redis cache cluster to the greeting service", "", SliceResult{SymbolHits: 1}, adrCtx)
-	if redisRes.Gate != GateVetFirst || len(redisRes.Conflicts) == 0 {
-		t.Errorf("vet-first-gate ADR conflict got gate=%s conflicts=%v, want VET_FIRST", redisRes.Gate, redisRes.Conflicts)
+	if redisRes.Gate != GateEnrichAndProceed || len(redisRes.Conflicts) == 0 {
+		t.Errorf("ADR conflict got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with conflicts", redisRes.Gate, redisRes.Conflicts)
 	}
 	prdRes := VetPrompt("Implement a background daemon and mcp server for indexing", "", SliceResult{}, TurnBrainContext{})
-	if prdRes.Gate != GateVetFirst || len(prdRes.Conflicts) == 0 {
-		t.Errorf("PRD R3 conflict got gate=%s conflicts=%v, want VET_FIRST", prdRes.Gate, prdRes.Conflicts)
+	if prdRes.Gate != GateEnrichAndProceed || len(prdRes.Conflicts) == 0 {
+		t.Errorf("PRD R3 conflict got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with conflicts", prdRes.Gate, prdRes.Conflicts)
 	}
 
-	// 3. Ultra-vague zero-hit asks still trigger VET_FIRST.
+	// 3. Underspecified zero-hit asks proceed without blocking VET_FIRST (ADR-546).
 	for _, vague := range []string{"Build a new caching system", "Something is broken and fails", "Add caching"} {
 		res := VetPrompt(vague, "", SliceResult{SymbolHits: 0}, TurnBrainContext{})
-		if res.Gate != GateVetFirst {
-			t.Errorf("ultra-vague %q got gate=%s, want VET_FIRST", vague, res.Gate)
+		if res.Gate != GateEnrichAndProceed {
+			t.Errorf("ultra-vague %q got gate=%s, want ENRICH_AND_PROCEED", vague, res.Gate)
 		}
 	}
 }
@@ -737,15 +738,19 @@ func TestV910CoordinatorNarrow(t *testing.T) {
 		}
 	}
 
-	// Positive controls: >= 2 distinct packages OR explicit multi-phase/parallel cues still decompose.
+	// Positive controls: >= 3 distinct packages OR explicit multi-phase/parallel cues with >= 3 clauses decompose.
 	for _, p := range []string{
-		"1. Update parser in internal/alpha/alpha.go 2. Update store in internal/beta/beta.go",
-		"Run 2 independent tasks in parallel: (1) implement parser (2) implement formatter",
-		"Execute Phase 1 and Phase 2 in waves: 1. Build schema 2. Wire handler",
+		"1. Update parser in internal/alpha/alpha.go 2. Update store in internal/beta/beta.go 3. Update cache in internal/gamma/gamma.go",
+		"Run 3 independent tasks in parallel: (1) implement parser (2) implement formatter (3) implement loader",
+		"Execute Phase 1, Phase 2, and Phase 3 in waves: 1. Build schema 2. Wire handler 3. Add metrics",
 	} {
-		if got := DecomposeSubtasks(p, IntentTask, SliceResult{}, nil, nil); len(got) < 2 {
-			t.Errorf("multi-package/parallel prompt %q got %d subtasks, want >= 2", p, len(got))
+		if got := DecomposeSubtasks(p, IntentTask, SliceResult{}, nil, nil); len(got) < 3 {
+			t.Errorf("multi-package/parallel prompt %q got %d subtasks, want >= 3", p, len(got))
 		}
+	}
+	// 2-package prompt stays unsplit under v11.0.0 >= 3 threshold.
+	if got := DecomposeSubtasks("1. Update parser in internal/alpha/alpha.go 2. Update store in internal/beta/beta.go", IntentTask, SliceResult{}, nil, nil); len(got) != 0 {
+		t.Errorf("2-package prompt decomposed into %d subtasks, want 0", len(got))
 	}
 }
 
@@ -810,23 +815,36 @@ func TestV910VetCoordinatorAndDynamicSkillPrefetch(t *testing.T) {
 		t.Errorf("single-package (1)(2)(3) falsely triggered [COORDINATOR_GUARD]: %+v", dec)
 	}
 
-	// 2. Two-package numbered prompt: emits COORDINATE_SUBTASKS and blocks direct Coordinator edit.
-	bMulti := runPreInv("conv-v910-multi", "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go", catalog)
-	if bMulti.Directive != "COORDINATE_SUBTASKS" {
-		t.Errorf("two-package prompt directive = %q, want COORDINATE_SUBTASKS", bMulti.Directive)
+	// 2. Two-package numbered prompt stays ENRICH_AND_PROCEED; three-package numbered prompt emits advisory COORDINATE_SUBTASKS (direct edit allowed unless coordinator-only marker is set).
+	bTwo := runPreInv("conv-v910-two", "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go", catalog)
+	if bTwo.Directive != "ENRICH_AND_PROCEED" {
+		t.Errorf("two-package prompt directive = %q, want ENRICH_AND_PROCEED", bTwo.Directive)
 	}
-	if dec := runWrite("conv-v910-multi", "internal/alpha/alpha.go"); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
-		t.Errorf("two-package prompt expected [COORDINATOR_GUARD] deny, got %+v", dec)
+	bMulti := runPreInv("conv-v910-multi", "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go 3. Update GammaWork in internal/gamma/gamma.go", catalog)
+	if bMulti.Directive != "COORDINATE_SUBTASKS" {
+		t.Errorf("three-package prompt directive = %q, want COORDINATE_SUBTASKS", bMulti.Directive)
+	}
+	if dec := runWrite("conv-v910-multi", "internal/alpha/alpha.go"); dec.Decision != "allow" {
+		t.Errorf("advisory COORDINATE_SUBTASKS without coordinator-only marker expected allow, got %+v", dec)
 	}
 
-	// 3. Dynamic installed-catalog skill prefetching (terraform) vs empty catalog (0 phantoms) vs N05 (0 skills).
+	// 3. Routine PreInvocation omits unrequested skill dumps (ADR-546), while MatchSkills still resolves installed terraform catalog on demand.
 	bEmpty := runPreInv("conv-v910-empty", "Fix ReconcileProjectIndex in service.go", nil)
 	if len(bEmpty.Skills) != 0 {
 		t.Errorf("empty SkillCatalog leaked phantom skills: %v", bEmpty.Skills)
 	}
-	bTF := runPreInv("conv-v910-tf", "Write Terraform HCL for Cloud SQL Secret Manager IAM and GCS state in infra/main.tf", catalog)
-	if !slices.Contains(bTF.Skills, "terraform") {
-		t.Errorf("expected dynamic terraform skill prefetch, got %v", bTF.Skills)
+	tfPrompt := "Write Terraform HCL for Cloud SQL Secret Manager IAM and GCS state in infra/main.tf"
+	bTF := runPreInv("conv-v910-tf", tfPrompt, catalog)
+	if len(bTF.Skills) != 0 {
+		t.Errorf("routine PreInvocation leaked unrequested skills: %v", bTF.Skills)
+	}
+	matchedTF, _ := MatchSkills(tfPrompt, IntentTask, []string{"infra/main.tf"}, catalog)
+	var tfNames []string
+	for _, sk := range matchedTF {
+		tfNames = append(tfNames, sk.Name)
+	}
+	if !slices.Contains(tfNames, "terraform") {
+		t.Errorf("MatchSkills expected terraform from installed catalog, got %v", tfNames)
 	}
 	bN05 := runPreInv("conv-v910-n05", "Explain why the build counter incremented from 41 to 42", catalog)
 	if bN05.Intent != "QUESTION" || len(bN05.Skills) != 0 {

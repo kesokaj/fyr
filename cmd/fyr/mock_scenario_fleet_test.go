@@ -130,7 +130,7 @@ func verifyFleetTurns1And2(t *testing.T, r *fleetRig) string {
 		t.Fatalf("expected pre-worker check exit 1, got %d:\n%s", c, chkOut)
 	}
 	requireContains(t, chkOut, "TestHistogram")
-	requireContains(t, fleetHookMsg(t, r, "Add collector histogram and router severity using polling loops."), "Intent:    FEATURE", "PRE_INVOCATION · VET_FIRST", "conflicts with ADR-001")
+	requireContains(t, fleetHookMsg(t, r, "Add collector histogram and router severity using polling loops."), "Intent:    FEATURE", "PRE_INVOCATION · ENRICH_AND_PROCEED", "conflicts with ADR-001")
 	t2 := runHook[search.PreInvocationOutput](t, r.home, "pre-invocation", search.HookInput{ConversationID: "conv-fleet-lead", WorkspacePaths: []string{r.proj}, LastUserInput: "go all approved — execute the collector and router phases in parallel with /fyr-swarm."})
 	if len(t2.InjectSteps) != 0 {
 		t.Fatalf("Turn 2 APPROVAL PASS_THROUGH expected zero-token empty injectSteps, got: %+v", t2.InjectSteps)

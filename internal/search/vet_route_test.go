@@ -84,14 +84,20 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			want:   "",
 		},
 		{
-			name:   "task with two independent semicolon tasks routes to fyr-swarm",
-			prompt: "Add TestHelloTab to internal/greet/greet_test.go; add Shout to internal/shout/shout.go",
+			name:   "task with three independent semicolon tasks routes to fyr-swarm",
+			prompt: "Add TestHelloTab to internal/greet/greet_test.go; add Shout to internal/shout/shout.go; add Audit to internal/audit/audit.go",
 			intent: IntentTask,
 			want:   "/fyr-swarm (isolated subtasks; zero shared memory)",
 		},
 		{
-			name:   "task with numbered list routes to fyr-swarm",
-			prompt: "1) Update flag parsing in cmd/a/main.go 2) Update config loader in internal/cfg/load.go",
+			name:   "task with two independent semicolon tasks stays non-swarm",
+			prompt: "Add TestHelloTab to internal/greet/greet_test.go; add Shout to internal/shout/shout.go",
+			intent: IntentTask,
+			want:   "",
+		},
+		{
+			name:   "task with 3-item numbered list routes to fyr-swarm",
+			prompt: "1) Update flag parsing in cmd/a/main.go 2) Update config loader in internal/cfg/load.go 3) Update store in internal/store/store.go",
 			intent: IntentTask,
 			want:   "/fyr-swarm (isolated subtasks; zero shared memory)",
 		},
@@ -108,10 +114,10 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			want:   "/fyr-review --judge (cross-family)",
 		},
 		{
-			name:   "release routes to fyr-preflight",
-			prompt: "Ship it and cut v8.6.0",
+			name:   "release routes to fyr-release",
+			prompt: "/fyr-release v8.6.0",
 			intent: IntentRelease,
-			want:   "/fyr-preflight",
+			want:   "/fyr-release",
 		},
 		{
 			name:   "question routes to fyr ast --slice",
@@ -173,35 +179,32 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 		Capsule:    "[Hop 0] internal/search/service.go:3-5 (ReconcileProjectIndex)",
 	}
 
-	// Verify VetPrompt emits advisory `route:` inside [FYR_TURN_CONTRACT] directly when
-	// Score >= 80 or ANSWER_ONLY (omitting redundant [VET_IMPROVED_PROMPT]), and inside
-	// [VET_IMPROVED_PROMPT] when 45 <= Score < 80.
+	// Verify VetPrompt emits advisory `route:` inside [FYR_TURN_CONTRACT] directly and
+	// never synthesizes retired [VET_IMPROVED_PROMPT] (ADR-546).
 	vetChecks := []struct {
-		name               string
-		prompt             string
-		wantGate           VetGate
-		wantRoute          string
-		wantImprovedPrompt bool
+		name      string
+		prompt    string
+		intent    IntentMode
+		wantGate  VetGate
+		wantRoute string
 	}{
 		{
-			name:               "mid-score bug emits improved prompt with route",
-			prompt:             "Fix ReconcileProjectIndex in internal/search/service.go",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "/fyr-bug (reproduce with failing test first)",
-			wantImprovedPrompt: true,
+			name:      "mid-score bug emits advisory route without improved prompt",
+			prompt:    "Fix ReconcileProjectIndex in internal/search/service.go",
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "/fyr-bug (reproduce with failing test first)",
 		},
 		{
-			name:      "anchored high-score bug puts route in TurnContract without redundant ImprovedPrompt",
+			name:      "anchored high-score bug puts route in TurnContract",
 			prompt:    "Fix panic in ReconcileProjectIndex in internal/search/service.go:19 when root is empty and verify with go test",
 			wantGate:  GateEnrichAndProceed,
 			wantRoute: "/fyr-bug (reproduce with failing test first)",
 		},
 		{
-			name:               "anchored multi-phase feature",
-			prompt:             "Implement Phase 1 caching in internal/search/service.go returning CacheHit; implement Phase 2 metrics in internal/metrics/store.go returning Count, and verify with go test",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "/fyr-swarm (isolated subtasks; zero shared memory)",
-			wantImprovedPrompt: true,
+			name:      "anchored 3-phase feature routes to fyr-swarm",
+			prompt:    "Implement Phase 1 caching in internal/search/service.go; implement Phase 2 metrics in internal/metrics/store.go; implement Phase 3 brain in internal/brain/store.go, and verify with go test",
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "/fyr-swarm (isolated subtasks; zero shared memory)",
 		},
 		{
 			name:      "anchored single-phase feature",
@@ -210,32 +213,29 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 			wantRoute: "/fyr-feature (pre-build interview first)",
 		},
 		{
-			name:               "two independent tasks",
-			prompt:             "Update internal/search/service.go; update internal/metrics/store.go",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "/fyr-swarm (isolated subtasks; zero shared memory)",
-			wantImprovedPrompt: true,
+			name:      "three independent tasks route to fyr-swarm",
+			prompt:    "Update internal/search/service.go; update internal/metrics/store.go; update internal/brain/store.go",
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "/fyr-swarm (isolated subtasks; zero shared memory)",
 		},
 		{
-			name:               "review prompt",
-			prompt:             "Review internal/search/service.go for race conditions",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "/fyr-review --judge (cross-family)",
-			wantImprovedPrompt: true,
+			name:      "review prompt",
+			prompt:    "Review internal/search/service.go for race conditions",
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "/fyr-review --judge (cross-family)",
 		},
 		{
-			name:               "release prompt",
-			prompt:             "Ship it and cut v8.6.0",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "/fyr-preflight",
-			wantImprovedPrompt: true,
+			name:      "explicit release intent",
+			prompt:    "Cut release v8.6.0",
+			intent:    IntentRelease,
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "/fyr-release",
 		},
 		{
-			name:               "lookup task prompt",
-			prompt:             "Find callers and references of ReconcileProjectIndex in internal/search/service.go",
-			wantGate:           GateEnrichAndProceed,
-			wantRoute:          "fyr ast --slice",
-			wantImprovedPrompt: true,
+			name:      "lookup task prompt",
+			prompt:    "Find callers and references of ReconcileProjectIndex in internal/search/service.go",
+			wantGate:  GateEnrichAndProceed,
+			wantRoute: "fyr ast --slice",
 		},
 		{
 			name:      "question prompt stays ANSWER_ONLY with route in TurnContract",
@@ -245,19 +245,12 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 		},
 	}
 	for _, vc := range vetChecks {
-		res := VetPrompt(vc.prompt, "", slice, TurnBrainContext{})
+		res := VetPrompt(vc.prompt, vc.intent, slice, TurnBrainContext{})
 		if res.Gate != vc.wantGate {
 			t.Errorf("%s: Gate = %s, want %s", vc.name, res.Gate, vc.wantGate)
 		}
-		if vc.wantImprovedPrompt {
-			if !strings.Contains(res.ImprovedPrompt, "[VET_IMPROVED_PROMPT]") {
-				t.Errorf("%s: ImprovedPrompt missing [VET_IMPROVED_PROMPT]:\n%s", vc.name, res.ImprovedPrompt)
-			}
-			if vc.wantRoute != "" && !strings.Contains(res.ImprovedPrompt, "route: "+vc.wantRoute) {
-				t.Errorf("%s: ImprovedPrompt missing %q:\n%s", vc.name, "route: "+vc.wantRoute, res.ImprovedPrompt)
-			}
-		} else if res.ImprovedPrompt != "" {
-			t.Errorf("%s: expected empty ImprovedPrompt (Score=%d), got:\n%s", vc.name, res.Score, res.ImprovedPrompt)
+		if res.ImprovedPrompt != "" {
+			t.Errorf("%s: expected empty ImprovedPrompt under ADR-546, got:\n%s", vc.name, res.ImprovedPrompt)
 		}
 		parsed := parseStructuredBanner(t, res.TurnContract)
 		if parsed.Route != vc.wantRoute {
@@ -273,15 +266,14 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 		}
 	}
 
-	// Multi-phase prompt routes deterministically without flaky wall-clock checks.
-	const benchPrompt = "Implement Phase 1 in internal/search/service.go returning Stats; implement Phase 2 in internal/search/vet.go returning Route, and verify with go test"
+	// 3-phase prompt routes deterministically without flaky wall-clock checks.
+	const benchPrompt = "Implement Phase 1 in internal/search/service.go; implement Phase 2 in internal/metrics/store.go; implement Phase 3 in internal/brain/store.go, and verify with go test"
 	benchRes := VetPrompt(benchPrompt, "", slice, TurnBrainContext{})
 	if benchRes.Gate != GateEnrichAndProceed || !strings.HasPrefix(benchRes.Route, "/fyr-swarm") {
 		t.Errorf("VetPrompt(multi-phase) = (gate=%s route=%q), want ENRICH_AND_PROCEED and /fyr-swarm prefix", benchRes.Gate, benchRes.Route)
 	}
 
-	// Live pre-invocation hook: mid-score bug emits structured Enrichment.ImprovedPrompt
-	// alongside EXECUTE_IMPROVED_PROMPT and route inside [FYR_TURN_CONTRACT].
+	// Live pre-invocation hook: mid-score bug emits ENRICH_AND_PROCEED and route inside [FYR_TURN_CONTRACT] without retired [VET_IMPROVED_PROMPT].
 	dir := setupHookRepo(t)
 	home := t.TempDir()
 	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
@@ -303,11 +295,11 @@ func TestVetRoutesIntentToFeature(t *testing.T) {
 	}
 	sysMsg := hookResp.InjectSteps[0].SystemMessage.SystemMessage
 	parsed := parseStructuredBanner(t, sysMsg)
-	if parsed.Directive != "EXECUTE_IMPROVED_PROMPT" || parsed.Route != "/fyr-bug (reproduce with failing test first)" {
-		t.Errorf("parsed envelope = %+v, want Directive=EXECUTE_IMPROVED_PROMPT Route=/fyr-bug (reproduce with failing test first)\nraw:\n%s", parsed, sysMsg)
+	if parsed.Directive != "ENRICH_AND_PROCEED" || parsed.Route != "/fyr-bug (reproduce with failing test first)" {
+		t.Errorf("parsed envelope = %+v, want Directive=ENRICH_AND_PROCEED Route=/fyr-bug (reproduce with failing test first)\nraw:\n%s", parsed, sysMsg)
 	}
-	if parsed.Enrichment == nil || !strings.Contains(parsed.Enrichment.ImprovedPrompt, "[VET_IMPROVED_PROMPT]") {
-		t.Errorf("expected Enrichment.ImprovedPrompt with [VET_IMPROVED_PROMPT], got %+v\nraw:\n%s", parsed.Enrichment, sysMsg)
+	if parsed.Enrichment != nil && parsed.Enrichment.ImprovedPrompt != "" {
+		t.Errorf("expected empty Enrichment.ImprovedPrompt under ADR-546, got %+v\nraw:\n%s", parsed.Enrichment, sysMsg)
 	}
 }
 
@@ -352,15 +344,15 @@ func TestReadOnlyAndMultiPackageLookupSkipsDecomposeAndKeepsSliceRoute(t *testin
 		t.Errorf("(b) VetPrompt banner.Route = %q, want %q", bannerB.Route, "fyr ast --slice")
 	}
 
-	// (c) Multi-clause numbered mixed prompt spanning 2 packages must still decompose into >= 2 slices and keep COORDINATE_SUBTASKS.
-	mixedPrompt := "1. Fix parser in internal/search/vet.go 2. Find callers of Handle in internal/brain/store.go"
+	// (c) Multi-clause numbered mixed prompt spanning 3 packages decomposes into >= 3 slices and keeps COORDINATE_SUBTASKS.
+	mixedPrompt := "1. Update parser in internal/search/vet.go 2. Update store in internal/metrics/store.go 3. Find callers of Handle in internal/brain/store.go"
 	mixedSubtasks := DecomposeSubtasks(mixedPrompt, "", SliceResult{}, nil, nil)
-	if len(mixedSubtasks) < 2 {
-		t.Fatalf("(c) DecomposeSubtasks returned %d slices, want >= 2: %+v", len(mixedSubtasks), mixedSubtasks)
+	if len(mixedSubtasks) < 3 {
+		t.Fatalf("(c) DecomposeSubtasks returned %d slices, want >= 3: %+v", len(mixedSubtasks), mixedSubtasks)
 	}
 	resC := VetPrompt(mixedPrompt, "", SliceResult{}, TurnBrainContext{})
-	if len(resC.Subtasks) < 2 {
-		t.Fatalf("(c) VetPrompt Subtasks len = %d, want >= 2: %+v", len(resC.Subtasks), resC.Subtasks)
+	if len(resC.Subtasks) < 3 {
+		t.Fatalf("(c) VetPrompt Subtasks len = %d, want >= 3: %+v", len(resC.Subtasks), resC.Subtasks)
 	}
 	if got := preInvocationDirective(resC); got != "COORDINATE_SUBTASKS" {
 		t.Errorf("(c) preInvocationDirective = %q, want COORDINATE_SUBTASKS", got)
@@ -396,21 +388,26 @@ func TestRouteFeatureSkipsSwarmOnDiagnosticPrompts(t *testing.T) {
 		}
 	}
 
-	// Contrast positive case: explicit 2-package edit emits COORDINATE_SUBTASKS + /fyr-swarm with only those 2 packages.
-	editPrompt := "Update internal/search/hook_pre_invocation.go and internal/brain/store.go"
-	resEdit := VetPrompt(editPrompt, "", multiPkgSlice, TurnBrainContext{})
-	if len(resEdit.Subtasks) != 2 {
-		t.Fatalf("explicit 2-package edit subtasks = %d, want 2: %+v", len(resEdit.Subtasks), resEdit.Subtasks)
+	// Contrast positive case: explicit 3-package edit emits COORDINATE_SUBTASKS + /fyr-swarm with only those 3 packages (excluding 4th-package AST neighbor).
+	fourPkgSlice := SliceResult{
+		Files:      []string{"internal/search/hook_pre_invocation.go", "internal/brain/store.go", "internal/metrics/store.go", "cmd/fyr/verb_search_hook.go"},
+		SymbolHits: 4,
+		Capsule:    "[Hop 0] internal/search/hook_pre_invocation.go:1-20 (handlePreInvocation)",
+	}
+	editPrompt := "Update internal/search/hook_pre_invocation.go, internal/brain/store.go, and internal/metrics/store.go"
+	resEdit := VetPrompt(editPrompt, "", fourPkgSlice, TurnBrainContext{})
+	if len(resEdit.Subtasks) != 3 {
+		t.Fatalf("explicit 3-package edit subtasks = %d, want 3: %+v", len(resEdit.Subtasks), resEdit.Subtasks)
 	}
 	if dir := preInvocationDirective(resEdit); dir != "COORDINATE_SUBTASKS" {
-		t.Errorf("explicit 2-package edit directive = %q, want COORDINATE_SUBTASKS", dir)
+		t.Errorf("explicit 3-package edit directive = %q, want COORDINATE_SUBTASKS", dir)
 	}
 	if !strings.HasPrefix(resEdit.Route, "/fyr-swarm") {
-		t.Errorf("explicit 2-package edit route = %q, want /fyr-swarm prefix", resEdit.Route)
+		t.Errorf("explicit 3-package edit route = %q, want /fyr-swarm prefix", resEdit.Route)
 	}
 	for _, st := range resEdit.Subtasks {
 		if slices.Contains(st.Files, "cmd/fyr/verb_search_hook.go") {
-			t.Errorf("explicit 2-package edit leaked 3rd-package AST neighbor into %+v", st)
+			t.Errorf("explicit 3-package edit leaked 4th-package AST neighbor into %+v", st)
 		}
 	}
 }

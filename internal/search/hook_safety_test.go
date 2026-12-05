@@ -234,8 +234,8 @@ Use jittered backoff delays when transient 503 responses interrupt downstream de
 		t.Fatalf("expected non-empty pre-invocation capsule via FTS5 fallback, got %+v", resp)
 	}
 	sys := resp.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sys, "sendOutboundEvent") && !strings.Contains(sys, "Dispatch Timing") {
-		t.Fatalf("expected FTS5 fallback capsule to cite sendOutboundEvent or Dispatch Timing, got:\n%s", sys)
+	if !strings.Contains(sys, "Directive: ANSWER_ONLY") || !strings.Contains(sys, "Route:     fyr ast --slice") || strings.Contains(sys, "AstSlice:") {
+		t.Fatalf("expected lean ANSWER_ONLY route without routine AstSlice on pre-invocation, got:\n%s", sys)
 	}
 
 	sc, err := prepareHookScope(dir)
@@ -244,8 +244,8 @@ Use jittered backoff delays when transient 503 responses interrupt downstream de
 	}
 	defer sc.close()
 	res := sc.buildVetSlice(Options{Dir: dir, Home: home}, nlPrompt, SessionState{}, false)
-	if !res.Confident || res.Pivots == 0 || len(res.Files) == 0 {
-		t.Fatalf("expected buildVetSlice Pivots > 0 and Confident=true via FTS5 fallback, got %+v", res)
+	if !res.Confident || res.Pivots == 0 || len(res.Files) == 0 || (!strings.Contains(res.Capsule, "sendOutboundEvent") && !strings.Contains(res.Capsule, "Dispatch Timing")) {
+		t.Fatalf("expected buildVetSlice Pivots > 0, Confident=true, and FTS5 capsule via fallback, got %+v", res)
 	}
 
 	for _, offTopic := range []string{

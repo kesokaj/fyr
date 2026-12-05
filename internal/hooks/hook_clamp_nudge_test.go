@@ -56,13 +56,13 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 		return dec
 	}
 
-	// Build a >=16 KiB step output.txt with a runtime-constructed synthetic credential.
+	// Build a >=32 KiB, >=600-line step output.txt with a runtime-constructed synthetic credential.
 	synthPrefix := strings.Join([]string{"gh", "p_"}, "")
 	synthVal := synthPrefix + strings.Repeat("Z9aB", 9)
 	synthEnvKey := strings.Join([]string{"GITHUB", "TOKEN"}, "_")
 	var stepBuf strings.Builder
 	stepBuf.WriteString(synthEnvKey + "=" + synthVal + "\n")
-	for i := 2; i <= 450; i++ {
+	for i := 2; i <= 650; i++ {
 		fmt.Fprintf(&stepBuf, "step output line %04d %s\n", i, strings.Repeat("x", 40))
 	}
 
@@ -88,14 +88,14 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 	if dStep2 := callRead("conv-brain-1", map[string]any{"Path": stepOut}); dStep2.Decision != "allow" {
 		t.Fatalf("immediate retry brain step output = %+v, want allow", dStep2)
 	}
-	// Small ranged read on fresh conv passes; wide explicit range (>400) clamps one-shot.
+	// Small ranged read on fresh conv passes; wide explicit range (>600) clamps one-shot.
 	if dStepRange := callRead("conv-brain-ranged", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 50}); dStepRange.Decision != "allow" {
 		t.Fatalf("small ranged brain step output = %+v, want allow", dStepRange)
 	}
-	if dStepWide := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 420}); dStepWide.Decision != "deny" || !strings.HasPrefix(dStepWide.Reason, "[CLAMPED]\n") {
+	if dStepWide := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 620}); dStepWide.Decision != "deny" || !strings.HasPrefix(dStepWide.Reason, "[CLAMPED]\n") {
 		t.Fatalf("wide ranged brain step output = %+v, want deny [CLAMPED]", dStepWide)
 	}
-	if dStepWideRetry := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 420}); dStepWideRetry.Decision != "allow" {
+	if dStepWideRetry := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 620}); dStepWideRetry.Decision != "allow" {
 		t.Fatalf("wide ranged brain step output retry = %+v, want allow", dStepWideRetry)
 	}
 
@@ -115,7 +115,7 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 		fmt.Fprintf(&pemBuf, "%s%04d%s\n", pemMarker, i, strings.Repeat("Q", 20))
 	}
 	pemBuf.WriteString(pemClose + "\n")
-	for i := 82; i <= 450; i++ {
+	for i := 82; i <= 650; i++ {
 		fmt.Fprintf(&pemBuf, "pem epilogue line %04d %s\n", i, strings.Repeat("y", 40))
 	}
 	pemOut := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-step", ".system_generated", "steps", "43", "output.txt")
@@ -188,28 +188,28 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 		t.Fatalf("non-brain outside paths wrote %d read_ledger rows, want 0", outLedger)
 	}
 
-	// 4. Wide explicit range (EndLine - StartLine + 1 > 400) on >=16 KiB .md/.txt/.log clamps one-shot.
+	// 4. Wide explicit range (EndLine - StartLine + 1 > 600) on >=32 KiB .md/.txt/.log clamps one-shot.
 	for _, ext := range []string{".md", ".txt", ".log"} {
 		name := "wide_doc" + ext
 		var doc strings.Builder
-		for i := 1; i <= 500; i++ {
-			fmt.Fprintf(&doc, "line %04d %s\n", i, strings.Repeat("a", 40))
+		for i := 1; i <= 700; i++ {
+			fmt.Fprintf(&doc, "line %04d %s\n", i, strings.Repeat("a", 45))
 		}
 		if err := os.WriteFile(filepath.Join(repo, name), []byte(doc.String()), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		convWide := "conv-wide-" + ext
-		d1 := callRead(convWide, map[string]any{"Path": name, "StartLine": 1, "EndLine": 401})
+		d1 := callRead(convWide, map[string]any{"Path": name, "StartLine": 1, "EndLine": 601})
 		if d1.Decision != "deny" || !strings.HasPrefix(d1.Reason, "[CLAMPED]\n") {
-			t.Fatalf("%s span=401 1st call = %+v, want deny [CLAMPED]", name, d1)
+			t.Fatalf("%s span=601 1st call = %+v, want deny [CLAMPED]", name, d1)
 		}
-		if d2 := callRead(convWide, map[string]any{"Path": name, "StartLine": 1, "EndLine": 401}); d2.Decision != "allow" {
-			t.Fatalf("%s span=401 retry = %+v, want allow", name, d2)
+		if d2 := callRead(convWide, map[string]any{"Path": name, "StartLine": 1, "EndLine": 601}); d2.Decision != "allow" {
+			t.Fatalf("%s span=601 retry = %+v, want allow", name, d2)
 		}
-		if d400 := callRead("conv-exact400-"+ext, map[string]any{"Path": name, "StartLine": 1, "EndLine": 400}); d400.Decision != "allow" {
-			t.Fatalf("%s span=400 = %+v, want allow", name, d400)
+		if d600 := callRead("conv-exact600-"+ext, map[string]any{"Path": name, "StartLine": 1, "EndLine": 600}); d600.Decision != "allow" {
+			t.Fatalf("%s span=600 = %+v, want allow", name, d600)
 		}
-		if dOff := callRead("conv-byteoff-"+ext, map[string]any{"Path": name, "StartLine": 1, "EndLine": 500, "ByteOffset": 2048}); dOff.Decision != "allow" {
+		if dOff := callRead("conv-byteoff-"+ext, map[string]any{"Path": name, "StartLine": 1, "EndLine": 700, "ByteOffset": 2048}); dOff.Decision != "allow" {
 			t.Fatalf("%s ByteOffset continuation = %+v, want allow", name, dOff)
 		}
 		if dOpen := callRead("conv-open-"+ext, map[string]any{"Path": name, "StartLine": 1}); dOpen.Decision != "allow" {
@@ -217,30 +217,30 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 		}
 	}
 
-	// 5. Negative controls: <16 KiB .md and >=16 KiB .go with wide explicit span 1..500 MUST NOT clamp.
+	// 5. Negative controls: <32 KiB .md and >=32 KiB .go with wide explicit span 1..700 MUST NOT clamp.
 	var smallDoc strings.Builder
-	for i := 1; i <= 500; i++ {
+	for i := 1; i <= 700; i++ {
 		fmt.Fprintf(&smallDoc, "l%d\n", i)
 	}
 	if len(smallDoc.String()) >= clampSkeletonMinBytes {
-		t.Fatalf("smallDoc unexpectedly >= 16 KiB: %d", len(smallDoc.String()))
+		t.Fatalf("smallDoc unexpectedly >= 32 KiB: %d", len(smallDoc.String()))
 	}
 	if err := os.WriteFile(filepath.Join(repo, "small_many_lines.md"), []byte(smallDoc.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if dSmall := callRead("conv-small-md", map[string]any{"Path": "small_many_lines.md", "StartLine": 1, "EndLine": 500}); dSmall.Decision != "allow" {
-		t.Fatalf("<16 KiB .md span=500 = %+v, want allow", dSmall)
+	if dSmall := callRead("conv-small-md", map[string]any{"Path": "small_many_lines.md", "StartLine": 1, "EndLine": 700}); dSmall.Decision != "allow" {
+		t.Fatalf("<32 KiB .md span=700 = %+v, want allow", dSmall)
 	}
 	var bigGo strings.Builder
 	bigGo.WriteString("package main\n\n")
-	for i := 1; i <= 500; i++ {
+	for i := 1; i <= 700; i++ {
 		fmt.Fprintf(&bigGo, "func BigFn%03d() string { return %q }\n", i, strings.Repeat("g", 32))
 	}
 	if err := os.WriteFile(filepath.Join(repo, "big_code.go"), []byte(bigGo.String()), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if dGo := callRead("conv-big-go", map[string]any{"Path": "big_code.go", "StartLine": 1, "EndLine": 500}); dGo.Decision != "allow" {
-		t.Fatalf(">=16 KiB .go span=500 = %+v, want allow", dGo)
+	if dGo := callRead("conv-big-go", map[string]any{"Path": "big_code.go", "StartLine": 1, "EndLine": 700}); dGo.Decision != "allow" {
+		t.Fatalf(">=32 KiB .go span=700 = %+v, want allow", dGo)
 	}
 }
 

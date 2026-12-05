@@ -20,6 +20,10 @@ const (
 	MaxFileBytes = 1 << 20
 	// PendingLine is the synthetic start/end line row storing a predicted post-edit sha256.
 	PendingLine = -6
+	// SmallFileUnchangedMaxLines and SmallFileUnchangedMaxBytes cap unchanged re-reads
+	// that allow with a lightweight 1-line advisory instead of hard [UNCHANGED] denial.
+	SmallFileUnchangedMaxLines = 250
+	SmallFileUnchangedMaxBytes = 12288
 )
 
 // SessionState holds the compaction generation and transcript metrics for a conversation.
@@ -252,20 +256,30 @@ func CheckAndRecordResolvedRead(st DBStore, h Hooks, root, conversationID, resol
 	if turnNum <= 0 {
 		turnNum = defTurn
 	}
+	smallFile := totalLines <= SmallFileUnchangedMaxLines && len(data) <= SmallFileUnchangedMaxBytes
 	var hitCount int
 	var hit bool
 	if err := st.WithImmediateTx(func() error {
 		var err error
-		hit, hitCount, err = recordResolvedReadTx(st.DB(), h.Now, conversationID, genID, resolved, reqStart, reqEnd, sumHex, turnNum)
+		hit, hitCount, err = recordResolvedReadTx(st.DB(), h.Now, conversationID, genID, resolved, reqStart, reqEnd, sumHex, turnNum, !smallFile)
 		return err
 	}); err != nil {
 		return ReadDecision{}, err
 	}
 	if hit {
+		if smallFile {
+			advisory := formatSmallUnchangedAdvisory(root, resolved, reqStart, reqEnd, hitCount)
+			return ReadDecision{Allowed: true, Reason: advisory, ResolvedPath: resolved, StartLine: reqStart, EndLine: reqEnd, SHA256: sumHex, GenerationID: genID, HitCount: hitCount}, nil
+		}
 		reason := formatUnchangedNotice(h, root, resolved, string(data), reqStart, reqEnd, sumHex, hitCount)
 		return ReadDecision{Allowed: false, Reason: reason, ResolvedPath: resolved, StartLine: reqStart, EndLine: reqEnd, SHA256: sumHex, GenerationID: genID, HitCount: hitCount}, nil
 	}
 	return ReadDecision{Allowed: true, ResolvedPath: resolved, StartLine: reqStart, EndLine: reqEnd, SHA256: sumHex, GenerationID: genID, HitCount: 1}, nil
+}
+
+func formatSmallUnchangedAdvisory(root, resolved string, reqStart, reqEnd, hitCount int) string {
+	relPath := RelDisplayPath(root, resolved)
+	return fmt.Sprintf("[UNCHANGED_NOTE] %s:%d-%d already read in this session (unchanged, hit #%d); allowing small-file re-read.", relPath, reqStart, reqEnd, hitCount)
 }
 
 func formatUnchangedNotice(h Hooks, root, resolved, text string, reqStart, reqEnd int, sumHex string, hitCount int) string {
@@ -280,7 +294,7 @@ func formatUnchangedNotice(h Hooks, root, resolved, text string, reqStart, reqEn
 	return fmt.Sprintf("[UNCHANGED]\nPath: %s\nRange: %d-%d\n", relPath, reqStart, reqEnd)
 }
 
-func recordResolvedReadTx(db *sql.DB, nowFn func() time.Time, conversationID string, genID int, resolved string, reqStart, reqEnd int, sumHex string, turnNum int) (bool, int, error) {
+func recordResolvedReadTx(db *sql.DB, nowFn func() time.Time, conversationID string, genID int, resolved string, reqStart, reqEnd int, sumHex string, turnNum int, countBlock bool) (bool, int, error) {
 	now := hooksNow(nowFn).Unix()
 	_, _ = db.Exec(`DELETE FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line >= 0 AND sha256 != '' AND sha256 != ?`, conversationID, genID, resolved, sumHex)
 	var hitStart, hitEnd, hitCount int
@@ -289,7 +303,9 @@ func recordResolvedReadTx(db *sql.DB, nowFn func() time.Time, conversationID str
 	if err == nil {
 		_, _ = db.Exec(`UPDATE read_ledger SET hit_count = ?, turn_num = ?, updated_at = ? WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND start_line = ? AND end_line = ?`,
 			hitCount+1, turnNum, now, conversationID, genID, resolved, hitStart, hitEnd)
-		RecordBlock(db, conversationID, turnNum, now)
+		if countBlock {
+			RecordBlock(db, conversationID, turnNum, now)
+		}
 		return true, hitCount + 1, nil
 	}
 	if err := UpsertStamp(db, conversationID, genID, resolved, reqStart, reqEnd, sumHex, turnNum, now); err != nil {

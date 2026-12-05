@@ -182,96 +182,9 @@ func populateVetDeltas(res *Result, rawPrompt, cleanPrompt string, slice SliceRe
 	}
 }
 
-// SynthesizeImprovedPrompt generates a compact delta-only [VET_IMPROVED_PROMPT]
-// record for vet_history and fyr-process.md when non-redundant deltas exist
-// and 45 <= Score < 80, follow-up to VET_FIRST applies, or conflicts exist.
-func SynthesizeImprovedPrompt(_ string, res Result, slice SliceResult, brainCtx TurnBrainContext, prev *HistoryRow) string {
-	if !shouldSynthesizeImprovedPrompt(res, brainCtx, prev) {
-		return ""
-	}
-	lines := buildImprovedPromptLines(res, slice, brainCtx)
-	if len(lines) == 0 && len(res.Subtasks) >= 2 {
-		lines = append(lines, fmt.Sprintf("subtasks: %d isolated slices", len(res.Subtasks)))
-	}
-	if len(lines) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("[VET_IMPROVED_PROMPT]\nscore: %d/100\n%s", res.Score, strings.Join(lines, "\n"))
-}
-
-func shouldSynthesizeImprovedPrompt(res Result, brainCtx TurnBrainContext, prev *HistoryRow) bool {
-	if res.Gate != GateEnrichAndProceed || res.Intent == IntentQuestion || res.Intent == IntentCorrection {
-		return false
-	}
-	if len(res.Subtasks) >= 2 {
-		return true
-	}
-	if res.Score < 45 {
-		return false
-	}
-	return res.Score < 80 || (prev != nil && prev.Gate == GateVetFirst) || len(brainCtx.Conflicts) > 0
-}
-
-func buildImprovedPromptLines(res Result, slice SliceResult, brainCtx TurnBrainContext) []string {
-	var lines []string
-	if prior := strings.TrimSpace(res.PriorTurnContext); prior != "" {
-		lines = append(lines, "prior: "+prior)
-	}
-	if targets := formatImprovedPromptTargets(res.TargetFiles, slice); targets != "" {
-		lines = append(lines, "targets: "+targets)
-	}
-	if verify := strings.TrimSpace(res.SuggestedVerify); verify != "" {
-		lines = append(lines, "verify: "+verify)
-	}
-	if c := formatImprovedPromptConstraints(brainCtx); c != "" {
-		lines = append(lines, "constraints: "+c)
-	}
-	return lines
-}
-
-func formatImprovedPromptTargets(targetFiles []string, slice SliceResult) string {
-	if len(targetFiles) > 0 {
-		return strings.Join(targetFiles, ", ")
-	}
-	if spans := formatImprovedPromptTargetSpans(slice); len(spans) > 0 {
-		return strings.Join(spans, ", ")
-	}
+// SynthesizeImprovedPrompt is retired in v11.0.0 (ADR-546) and returns "".
+func SynthesizeImprovedPrompt(_ string, _ Result, _ SliceResult, _ TurnBrainContext, _ *HistoryRow) string {
 	return ""
-}
-
-func formatImprovedPromptTargetSpans(slice SliceResult) []string {
-	var spans []string
-	for _, line := range strings.Split(slice.Capsule, "\n") {
-		if !strings.HasPrefix(line, "[Hop 0] ") && (!strings.HasPrefix(line, "[Hop 1] ") || strings.Contains(line, " snippet ")) {
-			continue
-		}
-		rest := line[strings.IndexByte(line, ']')+2:]
-		if cut := strings.Index(rest, " snippet — "); cut >= 0 {
-			rest = rest[:cut]
-		}
-		rest = CollapseOneLine(strings.TrimSpace(strings.TrimSuffix(rest, "[EXTRACTED]")), 120)
-		if rest != "" {
-			spans = append(spans, rest)
-			if len(spans) >= 5 {
-				break
-			}
-		}
-	}
-	return spans
-}
-
-func formatImprovedPromptConstraints(brainCtx TurnBrainContext) string {
-	var parts []string
-	for _, adr := range brainCtx.ADRs[:min(2, len(brainCtx.ADRs))] {
-		parts = append(parts, fmt.Sprintf("%s (%s)", adr.ID, CollapseOneLine(adr.Title, 60)))
-	}
-	for _, bug := range brainCtx.Bugs[:min(2, len(brainCtx.Bugs))] {
-		parts = append(parts, fmt.Sprintf("%s (%s)", bug.ID, CollapseOneLine(bug.Title, 60)))
-	}
-	for _, c := range brainCtx.Conflicts[:min(2, len(brainCtx.Conflicts))] {
-		parts = append(parts, CollapseOneLine(c, 80))
-	}
-	return strings.Join(parts, "; ")
 }
 
 func inferConcreteVerifyCommand(files []string) string {

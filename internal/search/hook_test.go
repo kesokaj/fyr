@@ -69,7 +69,7 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	var seenBrainRefDir string
+	var seenBrainDir string
 	start := time.Now()
 	// Set Dir to an unrelated directory to verify workspacePaths[0] resolution (D6).
 	err = Search(Options{
@@ -77,17 +77,17 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 		Home:   home,
 		Hook:   "pre-invocation",
 		HookIn: bytes.NewReader(inJSON),
-		BrainRefsForDir: func(d, target string) []LinkedRecord {
-			seenBrainRefDir = d
-			return nil
+		BrainTurnContext: func(d, h, prompt string, files []string) TurnBrainContext {
+			seenBrainDir = d
+			return TurnBrainContext{}
 		},
 	}, &out)
 	elapsed := time.Since(start)
 	if err != nil {
 		t.Fatalf("Search --hook pre-invocation: %v", err)
 	}
-	if seenBrainRefDir != dir {
-		t.Errorf("BrainRefsForDir got dir=%q, want workspacePaths[0]=%q", seenBrainRefDir, dir)
+	if seenBrainDir != dir {
+		t.Errorf("BrainTurnContext got dir=%q, want workspacePaths[0]=%q", seenBrainDir, dir)
 	}
 	if elapsed > 50*time.Millisecond {
 		t.Logf("note: warm pre-invocation took %v", elapsed)
@@ -101,25 +101,29 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 		t.Fatalf("expected 1 injectStep with systemMessage, got: %+v", resp)
 	}
 	sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sysMsg, "[Hop 0] service.go:3-5 (ReconcileProjectIndex)") {
-		t.Errorf("expected Hop 0 ReconcileProjectIndex in systemMessage, got:\n%s", sysMsg)
-	}
 	if !strings.Contains(sysMsg, "[FYR_TURN_CONTRACT] PRE_INVOCATION") {
 		t.Errorf("expected PRE_INVOCATION banner in systemMessage, got:\n%s", sysMsg)
+	}
+	if strings.Contains(sysMsg, "[Hop 0]") {
+		t.Errorf("routine PreInvocation unexpectedly dumped [Hop 0] capsule under ADR-546:\n%s", sysMsg)
 	}
 	if resp.InjectSteps[0].SystemMessage.Metadata != nil {
 		t.Errorf("HookSystemMessage.Metadata must stay nil to avoid agy utils.scrubMessage panic (BUG-523), got: %+v", resp.InjectSteps[0].SystemMessage.Metadata)
 	}
 
-	// Verify on_capsule_injected pre-seeded read_ledger: reading lines 3-5 of service.go
-	// via pre-tool-use is immediately denied on the 1st read_file call with [UNCHANGED].
+	// Verify explicit RegisterCapsulePivots pre-seeding on a >250L file denies unchanged re-reads,
+	// while small files (<= 250 lines & <= 12 KiB) allow with [UNCHANGED_NOTE] advisory.
+	writeFile(t, dir, "service_big.go", hookSampleServiceSrc+"\n"+strings.Repeat("// pad\n", 250))
+	if err := RegisterCapsulePivots(dir, "conv-hook-1", 1, []CapsulePivot{{Path: "service_big.go", StartLine: 3, EndLine: 5}}); err != nil {
+		t.Fatalf("RegisterCapsulePivots: %v", err)
+	}
 	readReq, _ := json.Marshal(map[string]any{
 		"conversationId": "conv-hook-1",
 		"workspacePaths": []string{dir},
 		"toolCall": map[string]any{
 			"name": "read_file",
 			"args": map[string]any{
-				"Path":      "service.go",
+				"Path":      "service_big.go",
 				"StartLine": 3,
 				"EndLine":   5,
 			},
@@ -134,7 +138,7 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 		t.Fatalf("unmarshal dec1: %v", err)
 	}
 	if dec1.Decision != "deny" || !strings.Contains(dec1.Reason, "[UNCHANGED]") {
-		t.Errorf("expected 1st read after capsule pre-seed to be denied with [UNCHANGED], got: %+v", dec1)
+		t.Errorf("expected 1st read after capsule pre-seed on >250L file to be denied with [UNCHANGED], got: %+v", dec1)
 	}
 
 	// Retry remains denied with [UNCHANGED] because the persistent hash-keyed stamp stays active.
@@ -250,8 +254,8 @@ func TestRunHookPreInvocationCompactionReprimeAndKneeWarning(t *testing.T) {
 		t.Errorf("expected BrainReprime called once on compaction, got %d", reprimeCalled)
 	}
 	sys2 := resp2.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sys2, "Re-primed Memory & Ready Phases") || !strings.Contains(sys2, "[Hop 0]") {
-		t.Errorf("expected post-compaction memory re-prime + capsule in systemMessage, got:\n%s", sys2)
+	if !strings.Contains(sys2, "Re-primed Memory & Ready Phases") || !strings.Contains(sys2, "[FYR_COMPACT_REHYDRATE gen=1]") {
+		t.Errorf("expected post-compaction memory re-prime in systemMessage, got:\n%s", sys2)
 	}
 }
 
@@ -400,7 +404,7 @@ func TestRunHookPreInvocationDirtyFastPath(t *testing.T) {
 		"conversationId": "conv-dirty",
 		"workspacePaths": []string{dir},
 		"invocationNum":  1,
-		"lastUserInput":  "Inspect ReconcileProjectIndex behavior",
+		"lastUserInput":  "Inspect ReconcileProjectIndex behavior in service.go",
 	})
 	var out bytes.Buffer
 	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
@@ -414,8 +418,8 @@ func TestRunHookPreInvocationDirtyFastPath(t *testing.T) {
 		t.Fatalf("expected injectSteps on dirty fast-path")
 	}
 	sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sysMsg, "dirty_00.go") || !strings.Contains(sysMsg, "[Hop 0]") {
-		t.Errorf("expected existing snapshot capsule + dirty file list, got:\n%s", sysMsg)
+	if !strings.Contains(sysMsg, "dirty_00.go") || !strings.Contains(sysMsg, "FastPath: dirty") {
+		t.Errorf("expected dirty fast-path flag + dirty file list, got:\n%s", sysMsg)
 	}
 }
 
@@ -514,10 +518,8 @@ func TestRunHookPreInvocationAutoInitsUnindexedDir(t *testing.T) {
 	}
 
 	sysMsg := callPreInv("conv-auto-init", "Investigate ReconcileProjectIndex failure on modified blobs")
-	for _, want := range []string{"[Hop 0] service.go:3-5 (ReconcileProjectIndex)", "[FYR_TURN_CONTRACT] PRE_INVOCATION"} {
-		if !strings.Contains(sysMsg, want) {
-			t.Errorf("Turn 1 auto-init systemMessage missing %q:\n%s", want, sysMsg)
-		}
+	if !strings.Contains(sysMsg, "[FYR_TURN_CONTRACT] PRE_INVOCATION") {
+		t.Errorf("Turn 1 auto-init systemMessage missing turn contract:\n%s", sysMsg)
 	}
 	if strings.Contains(sysMsg, ">15 dirty files") || strings.Contains(sysMsg, "# fast-path:") {
 		t.Errorf("Turn 1 auto-init with >20 files unexpectedly took dirty fast-path:\n%s", sysMsg)
@@ -527,8 +529,12 @@ func TestRunHookPreInvocationAutoInitsUnindexedDir(t *testing.T) {
 	if strings.Contains(sysMsg2, ">15 dirty files") || strings.Contains(sysMsg2, "# fast-path:") {
 		t.Errorf("Turn 2 uncommitted repo (diffN=0) unexpectedly took dirty fast-path:\n%s", sysMsg2)
 	}
-	if !strings.Contains(sysMsg2, "[Hop 0] service.go:11-13 (BetaValidator)") {
-		t.Errorf("Turn 2 systemMessage missing BetaValidator hop:\n%s", sysMsg2)
+	if !strings.Contains(sysMsg2, "Targets:   service.go") {
+		t.Errorf("Turn 2 systemMessage missing service.go target:\n%s", sysMsg2)
+	}
+	var sliceOut bytes.Buffer
+	if err := Search(Options{Dir: rawDir, Home: home, Slice: "BetaValidator"}, &sliceOut); err != nil || !strings.Contains(sliceOut.String(), "BetaValidator") {
+		t.Errorf("auto-initialized search.db missing BetaValidator on slice query: err=%v out=%s", err, sliceOut.String())
 	}
 	excludeData, err := os.ReadFile(filepath.Join(rawDir, ".git", "info", "exclude"))
 	if err != nil {
@@ -554,6 +560,8 @@ func TestRunHookPreToolUseAndStop(t *testing.T) {
 	t.Parallel()
 	dir := setupHookRepo(t)
 	home := t.TempDir()
+	writeFile(t, dir, "service.go", hookSampleServiceSrc+"\n"+strings.Repeat("// pad\n", 250))
+	commitAll(t, dir, "pad service.go above 250L for hard [UNCHANGED] test")
 
 	// 1. First read_file on service.go is allowed.
 	readCall := func() HookDecisionOutput {
@@ -679,14 +687,14 @@ func TestRunHookPreInvocationFenceAndTurnContract(t *testing.T) {
 		parsed.Intent != "BUG" || parsed.Gate != "ENRICH_AND_PROCEED" || parsed.Directive != "ENRICH_AND_PROCEED" {
 		t.Errorf("parsed envelope metadata mismatch: %+v\nraw:\n%s", parsed, sysMsg)
 	}
-	if !strings.Contains(strings.Join(parsed.Skills, ","), "fyr-bug") || !strings.Contains(strings.Join(parsed.Skills, ","), "golang") {
-		t.Errorf("expected skills [fyr-bug, golang], got %v", parsed.Skills)
+	if len(parsed.Skills) != 0 {
+		t.Errorf("routine PreInvocation leaked unrequested skills under ADR-546: %v", parsed.Skills)
 	}
 	if parsed.Enrichment == nil || len(parsed.Enrichment.Records) != 1 ||
 		parsed.Enrichment.Records[0].ID != "MEMORY-reconcile" ||
 		parsed.Enrichment.Records[0].Provenance != "operator" ||
 		parsed.Enrichment.Records[0].Note != "Keep reconcile deterministic." ||
-		!strings.Contains(parsed.Enrichment.AstSlice, "[Hop 0]") ||
+		parsed.Enrichment.AstSlice != "" ||
 		parsed.Enrichment.Trust == "" {
 		t.Errorf("parsed enrichment mismatch: %+v\nraw:\n%s", parsed.Enrichment, sysMsg)
 	}
@@ -715,7 +723,7 @@ func TestRunHookPreToolBashChainClamping(t *testing.T) {
 	dir, home := setupHookRepo(t), t.TempDir()
 	var big strings.Builder
 	big.WriteString("package sub\n\n")
-	for i := 1; i <= 420; i++ {
+	for i := 1; i <= 620; i++ {
 		fmt.Fprintf(&big, "func BigFn%03d() int { return %d }\n", i, i)
 	}
 	writeFile(t, dir, "sub/big.go", big.String())
@@ -742,9 +750,10 @@ func TestRunHookPreToolBashChainClamping(t *testing.T) {
 func TestRunHookPreToolBashChainDedupAndBypass(t *testing.T) {
 	t.Parallel()
 	dir, home := setupHookRepo(t), t.TempDir()
-	writeFile(t, dir, "sub/a.go", "package sub\n\nfunc Alpha() int { return 1 }\n")
-	writeFile(t, dir, "sub/b.go", "package sub\n\nfunc Beta() int { return 2 }\n")
-	writeFile(t, dir, "sub/c.go", "package sub\n\nfunc Gamma() int { return 3 }\n")
+	pad := strings.Repeat("// pad\n", 260)
+	writeFile(t, dir, "sub/a.go", "package sub\n\nfunc Alpha() int { return 1 }\n"+pad)
+	writeFile(t, dir, "sub/b.go", "package sub\n\nfunc Beta() int { return 2 }\n"+pad)
+	writeFile(t, dir, "sub/c.go", "package sub\n\nfunc Gamma() int { return 3 }\n"+pad)
 	commitAll(t, dir, "add sub a/b/c")
 
 	if d := invokePreToolBashT(t, dir, home, "conv-chain-dedup", "cd sub && head -n 3 a.go && cat b.go"); d.Decision != "allow" {

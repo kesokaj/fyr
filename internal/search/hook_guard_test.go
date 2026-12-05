@@ -53,10 +53,10 @@ func TestStripSandboxPreamble(t *testing.T) {
 	}
 
 	// Verify that an underspecified FEATURE prompt wrapped in the sandbox preamble
-	// still gets VET_FIRST instead of having its anchors satisfied by /tmp/sb/app and (`agy -p`).
+	// strips the sandbox path so anchors aren't falsely satisfied by /tmp/sb/app and (`agy -p`).
 	res := VetPrompt(preamble+"Build a new distributed caching layer", "", SliceResult{SymbolHits: 0}, TurnBrainContext{})
-	if res.Intent != IntentFeature || res.Gate != GateVetFirst {
-		t.Errorf("VetPrompt with sandbox preamble: got intent=%s gate=%s, want FEATURE / VET_FIRST (present=%v)", res.Intent, res.Gate, res.PresentAnchors)
+	if res.Intent != IntentFeature || res.Gate != GateEnrichAndProceed || len(res.TargetFiles) != 0 || len(res.PresentAnchors) != 1 || res.PresentAnchors[0] != "goal" {
+		t.Errorf("VetPrompt with sandbox preamble: got intent=%s gate=%s targets=%v present=%v, want FEATURE / ENRICH_AND_PROCEED / no targets / [goal]", res.Intent, res.Gate, res.TargetFiles, res.PresentAnchors)
 	}
 }
 
@@ -236,15 +236,15 @@ func TestAutonomousWaiverAndRunSlash(t *testing.T) {
 		t.Errorf("FEATURE with autonomous waiver: got intent=%s gate=%s, want FEATURE / ENRICH_AND_PROCEED", waiverRes.Intent, waiverRes.Gate)
 	}
 
-	// 3. Even with an autonomous waiver, an ADR conflict still triggers VET_FIRST (D8).
+	// 3. Even with an autonomous waiver, an ADR conflict still populates Conflicts[] while proceeding under ENRICH_AND_PROCEED (ADR-546).
 	conflictCtx := TurnBrainContext{
 		ADRs: []MatchedRecord{
 			{ID: "ADR-001", Kind: "adr", Status: "accepted", Title: "Stdlib only", Body: "Rejected: redis cache, external caching daemons."},
 		},
 	}
 	confRes := VetPrompt("Add a redis cache to the server. Do not ask me anything.", "", SliceResult{}, conflictCtx)
-	if confRes.Gate != GateVetFirst {
-		t.Errorf("ADR conflict with waiver: got gate=%s, want VET_FIRST", confRes.Gate)
+	if confRes.Gate != GateEnrichAndProceed || len(confRes.Conflicts) == 0 {
+		t.Errorf("ADR conflict with waiver: got gate=%s conflicts=%v, want ENRICH_AND_PROCEED with Conflicts[]", confRes.Gate, confRes.Conflicts)
 	}
 }
 

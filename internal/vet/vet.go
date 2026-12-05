@@ -116,13 +116,10 @@ var (
 
 // Directive computes the ordered pre-invocation directive label for res.
 func Directive(res Result) string {
-	switch res.Gate {
-	case GatePassThrough:
+	if res.Gate == GatePassThrough {
 		return "PASS_THROUGH"
-	case GateVetFirst:
-		return "VET_FIRST"
 	}
-	if len(res.Subtasks) >= 2 {
+	if len(res.Subtasks) >= minSubtaskSlices {
 		return "COORDINATE_SUBTASKS"
 	}
 	switch res.Intent {
@@ -130,11 +127,9 @@ func Directive(res Result) string {
 		return "ANSWER_ONLY"
 	case IntentCorrection:
 		return "CORRECTION"
+	default:
+		return "ENRICH_AND_PROCEED"
 	}
-	if strings.TrimSpace(res.ImprovedPrompt) != "" {
-		return "EXECUTE_IMPROVED_PROMPT"
-	}
-	return "ENRICH_AND_PROCEED"
 }
 
 // EvaluateAnchors checks the 6 prompt anchors (target, goal, scope,
@@ -212,7 +207,6 @@ func VetPromptCoreWithHistory(
 	if !res.Bypassed && res.Gate != GatePassThrough {
 		res.Subtasks = DecomposeSubtasks(cleanPrompt, intent, slice, files, catalog)
 	}
-	res.ImprovedPrompt = SynthesizeImprovedPrompt(cleanPrompt, res, slice, ctxWithConflicts, prev)
 	AttachAdvisoryRoute(cleanPrompt, &res, slice, ctxWithConflicts)
 	return res
 }
@@ -230,8 +224,9 @@ func resolveCarryAndFiles(cleanPrompt string, intent IntentMode, slice SliceResu
 	return carriedFrom, files
 }
 
-// DecideGate determines whether a turn passes through, enriches, or requires VET_FIRST.
-func DecideGate(rawPrompt string, intent IntentMode, slice SliceResult, present, conflicts []string) VetGate {
+// DecideGate determines whether a turn passes through or enriches and proceeds.
+// Blocking VET_FIRST is retired in v11.0.0 (ADR-546).
+func DecideGate(rawPrompt string, intent IntentMode, _ SliceResult, _, _ []string) VetGate {
 	if rawPrompt == "" || strings.HasPrefix(rawPrompt, "!") {
 		return GatePassThrough
 	}
@@ -239,31 +234,7 @@ func DecideGate(rawPrompt string, intent IntentMode, slice SliceResult, present,
 	if strings.HasPrefix(rawPrompt, "/") || strings.HasPrefix(low, "run /") || intent == IntentApproval || intent == IntentTrivial {
 		return GatePassThrough
 	}
-	if IsKickoffPrompt(rawPrompt) {
-		return GateEnrichAndProceed
-	}
-	if len(conflicts) > 0 {
-		return GateVetFirst
-	}
-	if HasAutonomousWaiver(low) {
-		return GateEnrichAndProceed
-	}
-	if (intent == IntentFeature || intent == IntentBug) && isUltraVagueZeroHit(rawPrompt, slice, present) {
-		return GateVetFirst
-	}
 	return GateEnrichAndProceed
-}
-
-func isUltraVagueZeroHit(rawPrompt string, slice SliceResult, present []string) bool {
-	sliceConfident := slice.Confident || slice.Pivots > 0
-	if sliceConfident && (slice.SymbolHits > 0 || len(slice.Files) > 0) {
-		return false
-	}
-	if slices.Contains(present, "target") || slices.Contains(present, "scope") ||
-		slices.Contains(present, "inputs_outputs") || slices.Contains(present, "verification") {
-		return false
-	}
-	return len(strings.Fields(rawPrompt)) <= 6
 }
 
 // DetectTurnConflicts detects built-in PRD/ADR invariant violations and ADR rejections.

@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const maxSubtaskSlices = 6
+const (
+	minSubtaskSlices = 3
+	maxSubtaskSlices = 6
+)
 
 // SubtaskSlice is one deterministic, pairwise-disjoint unit of work emitted
 // on PreInvocation for COORDINATE_SUBTASKS turns (SPEC-fyr-pre-hook-coordinator).
@@ -43,9 +46,9 @@ func DecomposeSubtasks(cleanPrompt string, intent IntentMode, slice SliceResult,
 		intent = ClassifyIntent(trimmed, slice.SymbolHits)
 	}
 	knownFiles := dedupKnownFiles(ExtractPromptAndSliceFiles(trimmed, append(append([]string{}, slice.Files...), files...)))
-	if clauses := splitDecomposeClauses(trimmed); len(clauses) >= 2 {
+	if clauses := splitDecomposeClauses(trimmed); len(clauses) >= minSubtaskSlices {
 		if !HasExplicitMultiPhaseOrParallelCues(strings.ToLower(trimmed)) &&
-			countDistinctExplicitPackages(trimmed, clauses, slice.Files) < 2 {
+			countDistinctExplicitPackages(trimmed, clauses, slice.Files) < minSubtaskSlices {
 			return nil
 		}
 		return buildClauseSubtasks(clauses, slice, knownFiles, catalog)
@@ -91,7 +94,7 @@ func shouldSkipDecompose(trimmed string, intent IntentMode, symbolHits int) bool
 	if intent == "" {
 		intent = ClassifyIntent(trimmed, symbolHits)
 	}
-	return intent == IntentApproval || intent == IntentTrivial || intent == IntentQuestion || intent == IntentCorrection
+	return intent != IntentFeature && intent != IntentTask
 }
 
 func splitDecomposeClauses(trimmed string) []string {

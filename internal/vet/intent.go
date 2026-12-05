@@ -10,7 +10,7 @@ func ClassifyIntent(prompt string, symbolHits int) IntentMode {
 		return IntentApproval
 	}
 	if IsKickoffPrompt(p) {
-		if hasKickoffPreflightCommand(p) {
+		if hasKickoffReleaseCommand(p) {
 			return IntentRelease
 		}
 		return IntentTask
@@ -21,8 +21,6 @@ func ClassifyIntent(prompt string, symbolHits int) IntentMode {
 	switch {
 	case isCorrectionPrompt(low):
 		return IntentCorrection
-	case isReleasePrompt(low):
-		return IntentRelease
 	case isReviewPrompt(low):
 		return IntentReview
 	case isTrivialPrompt(low, symbolHits):
@@ -60,7 +58,7 @@ func IsKickoffPrompt(p string) bool {
 	return HasWorkerTopHeader(strings.Split(low, "\n"))
 }
 
-func hasKickoffPreflightCommand(p string) bool {
+func hasKickoffReleaseCommand(p string) bool {
 	s := StripAnySandboxPreamble(p)
 	if s == "" {
 		return false
@@ -70,15 +68,15 @@ func hasKickoffPreflightCommand(p string) bool {
 		if line == "" || strings.HasPrefix(line, "never:") || strings.HasPrefix(line, "files:") {
 			continue
 		}
-		if containsPreflightCommandToken(line) && !isNegatedPreflightLine(line) {
+		if containsReleaseCommandToken(line) && !isNegatedReleaseLine(line) {
 			return true
 		}
 	}
 	return false
 }
 
-func containsPreflightCommandToken(line string) bool {
-	const cmd = "/fyr-preflight"
+func containsReleaseCommandToken(line string) bool {
+	const cmd = "/fyr-release"
 	for off := 0; off < len(line); {
 		idx := strings.Index(line[off:], cmd)
 		if idx < 0 {
@@ -86,8 +84,8 @@ func containsPreflightCommandToken(line string) bool {
 		}
 		pos := off + idx
 		end := pos + len(cmd)
-		prevOK := pos == 0 || isPreflightLeftDelim(line[pos-1])
-		nextOK := end == len(line) || isPreflightRightDelim(line[end])
+		prevOK := pos == 0 || isReleaseLeftDelim(line[pos-1])
+		nextOK := end == len(line) || isReleaseRightDelim(line[end])
 		if prevOK && nextOK {
 			return true
 		}
@@ -96,7 +94,7 @@ func containsPreflightCommandToken(line string) bool {
 	return false
 }
 
-func isPreflightLeftDelim(b byte) bool {
+func isReleaseLeftDelim(b byte) bool {
 	switch b {
 	case ' ', '\t', '`', '"', '\'', '(', '[', ':':
 		return true
@@ -105,7 +103,7 @@ func isPreflightLeftDelim(b byte) bool {
 	}
 }
 
-func isPreflightRightDelim(b byte) bool {
+func isReleaseRightDelim(b byte) bool {
 	switch b {
 	case ' ', '\t', '`', '"', '\'', ')', ']', ',', '.', ';', ':', '!', '?':
 		return true
@@ -114,14 +112,14 @@ func isPreflightRightDelim(b byte) bool {
 	}
 }
 
-func isNegatedPreflightLine(line string) bool {
+func isNegatedReleaseLine(line string) bool {
 	return ContainsAnySubstr(line,
-		"never run /fyr-preflight", "never /fyr-preflight",
-		"do not run /fyr-preflight", "don't run /fyr-preflight",
-		"not run /fyr-preflight", "skip /fyr-preflight",
-		"without /fyr-preflight", "except /fyr-preflight",
-		"never run `/fyr-preflight", "do not run `/fyr-preflight",
-		"don't run `/fyr-preflight", "except `/fyr-preflight",
+		"never run /fyr-release", "never /fyr-release",
+		"do not run /fyr-release", "don't run /fyr-release",
+		"not run /fyr-release", "skip /fyr-release",
+		"without /fyr-release", "except /fyr-release",
+		"never run `/fyr-release", "do not run `/fyr-release",
+		"don't run `/fyr-release", "except `/fyr-release",
 		"when this is done", "once this is done", "after phase", "when phase",
 	)
 }
@@ -133,7 +131,7 @@ func classifySlashPrefix(low string) (IntentMode, bool) {
 	}
 	first, _, _ := strings.Cut(s, " ")
 	switch first {
-	case "/fyr-preflight", "/preflight":
+	case "/fyr-release":
 		return IntentRelease, true
 	case "/fyr-review", "/review", "/fyr-audit", "/audit", "/project-audit", "/fyr-harness-audit", "/harness-audit":
 		return IntentReview, true
@@ -196,18 +194,6 @@ func hasEditOrFeatureVerb(low string) bool {
 	return isBugPrompt(low) || isFeatureKeyword(low) ||
 		ContainsAnyWord(low, "add", "create", "extend", "fix", "refactor", "implement", "update") ||
 		hasImperativeVerb(low, "build", buildNounPrevs, buildNounNexts)
-}
-
-func isReleasePrompt(low string) bool {
-	if ContainsAnySubstr(low, "write me a prompt", "give me the prompt", "when this is done", "once this is done", "after phase", "when phase") {
-		return false
-	}
-	for _, p := range []string{"ship it", "release this", "cut v", "deploy v", "tag v", "new version", "cut a release"} {
-		if strings.Contains(low, p) {
-			return true
-		}
-	}
-	return false
 }
 
 func isReviewPrompt(low string) bool {

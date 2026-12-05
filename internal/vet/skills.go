@@ -16,7 +16,7 @@ var intentPrimarySkill = map[IntentMode]string{
 	IntentBug:     "fyr-bug",
 	IntentFeature: "fyr-feature",
 	IntentReview:  "fyr-review",
-	IntentRelease: "fyr-preflight",
+	IntentRelease: "fyr-release",
 }
 
 type skillDoc struct {
@@ -193,7 +193,7 @@ func scoreSkillDoc(
 ) (float64, string) {
 	name := doc.meta.Name
 	directName := isDirectSkillMention(name, lowPrompt)
-	if !skillDocEligible(doc, lowPrompt, origPrompt, directName, queryTerms) {
+	if !skillDocEligible(doc, intent, lowPrompt, origPrompt, directName, queryTerms) {
 		return 0, ""
 	}
 	bm25, nameDescHits, digestHits := computeSkillBM25(doc, queryTerms, idf, avgLen)
@@ -220,8 +220,14 @@ func isDirectSkillMention(name, lowPrompt string) bool {
 	return ContainsAnyWord(lowPrompt, lowName) || strings.Contains(lowPrompt, "/"+lowName)
 }
 
-func skillDocEligible(doc skillDoc, lowPrompt, origPrompt string, directName bool, queryTerms map[string]int) bool {
+func skillDocEligible(doc skillDoc, intent IntentMode, lowPrompt, origPrompt string, directName bool, queryTerms map[string]int) bool {
 	if isDiagnosticOrNegatedSkillMention(doc.meta.Name, lowPrompt) {
+		return false
+	}
+	if doc.meta.Name == "fyr-release" && intent != IntentRelease && !directName {
+		return false
+	}
+	if doc.meta.Name == "fyr-preflight" && !directName {
 		return false
 	}
 	if len(doc.loadOnly) > 0 && !directName && !matchesLoadOnlyCue(doc, queryTerms) {

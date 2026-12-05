@@ -61,9 +61,18 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 		return dec
 	}
 
-	// 1. Active COORDINATE_SUBTASKS turn blocks direct source & non-TODO.md markdown writes.
+	// 1. Advisory-only COORDINATE_SUBTASKS turn without coordinator-only marker allows direct edits (ADR-546).
 	convCoord := "conv-coord-guard"
-	runPreInv(convCoord, "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test")
+	runPreInv(convCoord, "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go 3. Update GammaWork in internal/gamma/gamma.go")
+	if dec := runWrite(home, dir, convCoord, "edit_file", "service.go", ""); dec.Decision != "allow" {
+		t.Errorf("advisory COORDINATE_SUBTASKS without coordinator-only expected allow, got %+v", dec)
+	}
+
+	// Explicit opt-in repo-local coordinator-only marker blocks direct source & non-TODO.md markdown writes.
+	localMarker := filepath.Join(dir, ".agents", "scratch", "coordinator-only")
+	if err := os.WriteFile(localMarker, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, blocked := range []struct{ tool, path string }{
 		{"edit_file", "service.go"},
 		{"write_file", "internal/alpha/alpha.go"},
@@ -117,7 +126,8 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 		t.Errorf("expected allow after !-bypass persisted in vet_history, got %+v", dec)
 	}
 
-	// 4. Single-task turn without coordinator-only allows direct edits.
+	// 4. Removing repo-local coordinator-only marker restores advisory-only behavior (direct edits allowed).
+	_ = os.Remove(localMarker)
 	convSingle := "conv-single-task"
 	runPreInv(convSingle, "Update AlphaWork in internal/alpha/alpha.go and verify with go test")
 	if dec := runWrite(home, dir, convSingle, "edit_file", "internal/alpha/alpha.go", ""); dec.Decision != "allow" {
@@ -152,7 +162,6 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 	}
 
 	// Repo-local <root>/.agents/scratch/coordinator-only also blocks non-worker sessions unless !-bypassed or exempt.
-	localMarker := filepath.Join(dir, ".agents", "scratch", "coordinator-only")
 	if err := os.WriteFile(localMarker, []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +175,7 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 		t.Errorf(".agents/scratch/** expected allow under coordinator-only, got %+v", dec)
 	}
 
-	// 6. Multi-subtask turn whose Directive != COORDINATE_SUBTASKS (e.g., VET_FIRST) uses "multi-subtask turn" label.
+	// 6. Multi-subtask vet_history without coordinator-only marker stays advisory-only (allows writes, ADR-546).
 	_ = os.Remove(localMarker)
 	st, _, err := openLedgerStore(dir)
 	if err != nil {
@@ -178,7 +187,7 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 		"1. Update AlphaWork; 2. Update BetaWork; 3. Update GammaWork",
 		VetResult{
 			Intent:    IntentTask,
-			Gate:      GateVetFirst,
+			Gate:      GateEnrichAndProceed,
 			Score:     85,
 			Conflicts: []string{"ADR-1 conflict"},
 			Subtasks:  []SubtaskSlice{{ID: "subtask-1"}, {ID: "subtask-2"}, {ID: "subtask-3"}},
@@ -189,14 +198,12 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 		t.Fatalf("recordVetHistory: %v", err)
 	}
 	st.close()
-	decMulti := runWrite(home, dir, "conv-vet-first-multi", "edit_file", "service.go", "")
-	if decMulti.Decision != "deny" || !strings.Contains(decMulti.Reason, "multi-subtask turn (3 subtasks)") || strings.Contains(decMulti.Reason, "active COORDINATE_SUBTASKS turn") {
-		t.Errorf("VET_FIRST multi-subtask guard = %+v, want multi-subtask turn (3 subtasks)", decMulti)
+	if decMulti := runWrite(home, dir, "conv-vet-first-multi", "edit_file", "service.go", ""); decMulti.Decision != "allow" {
+		t.Errorf("advisory multi-subtask turn without coordinator-only = %+v, want allow", decMulti)
 	}
-	runPreInv("conv-coord-active-2", "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test")
-	decCoord := runWrite(home, dir, "conv-coord-active-2", "edit_file", "service.go", "")
-	if decCoord.Decision != "deny" || !strings.Contains(decCoord.Reason, "active COORDINATE_SUBTASKS turn (2 subtasks)") {
-		t.Errorf("COORDINATE_SUBTASKS guard = %+v, want active COORDINATE_SUBTASKS turn (2 subtasks)", decCoord)
+	runPreInv("conv-coord-active-3", "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go 3. Update GammaWork in internal/gamma/gamma.go")
+	if decCoord := runWrite(home, dir, "conv-coord-active-3", "edit_file", "service.go", ""); decCoord.Decision != "allow" {
+		t.Errorf("advisory COORDINATE_SUBTASKS turn without coordinator-only = %+v, want allow", decCoord)
 	}
 }
 
@@ -375,20 +382,24 @@ func TestCoordinatorGuardExternalRepoAndNoHooks(t *testing.T) {
 		return dec
 	}
 
-	coordPrompt := "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test"
+	coordPrompt := "1. Update AlphaWork in internal/alpha/alpha.go 2. Update BetaWork in internal/beta/beta.go 3. Update GammaWork in internal/gamma/gamma.go"
 	convCoord := "conv-coord-ext-guard"
 	runPreInv(dir, convCoord, coordPrompt)
+	dirMarker := filepath.Join(dir, ".agents", "scratch", "coordinator-only")
+	if err := os.WriteFile(dirMarker, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
-	// a) Active COORDINATE_SUBTASKS vs external no-hooks repo (no search.db).
+	// a) Explicit coordinator-only mode in dir vs external no-hooks repo (no search.db).
 	extNoHooks, extScratch := makeNoHooksRepo()
 	if dec := runWrite(dir, convCoord, "write_file", filepath.Join(extNoHooks, "escape.go"), ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[COORDINATOR_GUARD]") {
-		t.Errorf("a) active COORDINATE_SUBTASKS vs extNoHooks expected [COORDINATOR_GUARD] deny, got %+v", dec)
+		t.Errorf("a) coordinator-only vs extNoHooks expected [COORDINATOR_GUARD] deny, got %+v", dec)
 	}
 	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
 		t.Errorf("a) extNoHooks search.db should not exist, stat err=%v", err)
 	}
 
-	// b) Active COORDINATE_SUBTASKS vs external no-hooks repo WITH pre-existing search.db containing a !-bypass row for the same convID.
+	// b) Explicit coordinator-only in dir vs external no-hooks repo WITH pre-existing search.db containing a !-bypass row for the same convID.
 	extWithBypassDB := setupHookRepo(t)
 	runPreInv(extWithBypassDB, convCoord, "!1. Update internal/alpha/alpha.go; 2. Update internal/beta/beta.go")
 	extBypassScratch := filepath.Join(extWithBypassDB, ".agents", "scratch")
@@ -417,10 +428,11 @@ func TestCoordinatorGuardExternalRepoAndNoHooks(t *testing.T) {
 		t.Errorf("c) extNoHooksC search.db should not exist, stat err=%v", err)
 	}
 
-	// d) Non-coordinator session in dir vs external no-hooks repo allows without creating search.db.
+	// d) Non-coordinator repo (without coordinator-only marker) vs external no-hooks repo allows without creating search.db.
+	dirPlain := setupHookRepo(t)
 	convSingle := "conv-single-ext"
-	runPreInv(dir, convSingle, "Update AlphaWork in internal/alpha/alpha.go and verify with go test")
-	if dec := runWrite(dir, convSingle, "write_file", filepath.Join(extNoHooks, "ok.go"), ""); dec.Decision != "allow" {
+	runPreInv(dirPlain, convSingle, "Update AlphaWork in internal/alpha/alpha.go and verify with go test")
+	if dec := runWrite(dirPlain, convSingle, "write_file", filepath.Join(extNoHooks, "ok.go"), ""); dec.Decision != "allow" {
 		t.Errorf("d) non-coordinator session vs extNoHooks expected allow, got %+v", dec)
 	}
 	if _, err := os.Stat(filepath.Join(extScratch, "search.db")); !os.IsNotExist(err) {
@@ -492,6 +504,9 @@ func TestCoordinatorGuardNonGitRelayNoHooks(t *testing.T) {
 	var preOut bytes.Buffer
 	if err := Search(Options{Dir: extLoaded, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq)}, &preOut); err != nil {
 		t.Fatalf("pre-invocation: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(extLoaded, ".agents", "scratch", "coordinator-only"), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(extLoaded, ".agents", "scratch", "no-hooks"), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)

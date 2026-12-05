@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -178,24 +179,11 @@ func TestSynthesizeImprovedPromptAndStatefulHookTurn(t *testing.T) {
 	if res.Score < 45 || res.Score >= 80 {
 		t.Fatalf("expected 45 <= Score < 80 for mid-score synthesis check, got %d", res.Score)
 	}
-	for _, want := range []string{
-		"[VET_IMPROVED_PROMPT]",
-		"score: ",
-		"targets: internal/search/service.go",
-		"constraints: ADR-511 (Zero-daemon CLI hooks); BUG-507 (Guard real home writes)",
-		"verify: go test -race ./internal/search/...",
-	} {
-		if !strings.Contains(res.ImprovedPrompt, want) {
-			t.Errorf("ImprovedPrompt missing %q:\n%s", want, res.ImprovedPrompt)
-		}
-	}
-	for _, unwanted := range []string{"task:", "scope:", "targets: none", "stdlib-first"} {
-		if strings.Contains(res.ImprovedPrompt, unwanted) {
-			t.Errorf("ImprovedPrompt repeated unwanted filler %q:\n%s", unwanted, res.ImprovedPrompt)
-		}
+	if res.ImprovedPrompt != "" {
+		t.Errorf("expected empty ImprovedPrompt under ADR-546, got:\n%s", res.ImprovedPrompt)
 	}
 	parsed := parseStructuredBanner(t, res.TurnContract)
-	if parsed.Directive != "EXECUTE_IMPROVED_PROMPT" || parsed.Enrichment == nil ||
+	if parsed.Directive != "ENRICH_AND_PROCEED" || parsed.Enrichment == nil ||
 		parsed.Enrichment.Verify != "go test -race ./internal/search/..." ||
 		len(parsed.Enrichment.Targets) != 1 || parsed.Enrichment.Targets[0] != "internal/search/service.go" ||
 		len(parsed.Enrichment.Records) != 2 {
@@ -208,10 +196,10 @@ func TestSynthesizeImprovedPromptAndStatefulHookTurn(t *testing.T) {
 		brainCtx,
 	)
 	if hiRes.Score < 80 || hiRes.ImprovedPrompt != "" {
-		t.Errorf("expected Score >= 80 prompt to omit redundant [VET_IMPROVED_PROMPT], score=%d got=%q", hiRes.Score, hiRes.ImprovedPrompt)
+		t.Errorf("expected Score >= 80 prompt to omit ImprovedPrompt, score=%d got=%q", hiRes.Score, hiRes.ImprovedPrompt)
 	}
 
-	// End-to-end stateful multi-turn hook: Turn 1 is VET_FIRST, Turn 2 answers it and carries forward Turn 1.
+	// End-to-end stateful multi-turn hook: Turn 1 proceeds leanly (ENRICH_AND_PROCEED), Turn 2 carries forward Turn 1.
 	in1, _ := json.Marshal(map[string]any{
 		"conversationId": "conv-stateful-vet",
 		"workspacePaths": []string{dir},
@@ -227,15 +215,15 @@ func TestSynthesizeImprovedPromptAndStatefulHookTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	parsed1 := parseStructuredBanner(t, resp1.InjectSteps[0].SystemMessage.SystemMessage)
-	if parsed1.Directive != "VET_FIRST" {
-		t.Fatalf("expected Turn 1 VET_FIRST, got:\n%s", resp1.InjectSteps[0].SystemMessage.SystemMessage)
+	if parsed1.Directive != "ENRICH_AND_PROCEED" {
+		t.Fatalf("expected Turn 1 ENRICH_AND_PROCEED, got:\n%s", resp1.InjectSteps[0].SystemMessage.SystemMessage)
 	}
 
 	in2, _ := json.Marshal(map[string]any{
 		"conversationId": "conv-stateful-vet",
 		"workspacePaths": []string{dir},
 		"invocationNum":  2,
-		"lastUserInput":  "Put it in ReconcileProjectIndex in service.go, return error on miss, and verify with go test",
+		"lastUserInput":  "Put it in service.go and verify with go test",
 	})
 	var out2 bytes.Buffer
 	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(in2)}, &out2); err != nil {
@@ -247,9 +235,9 @@ func TestSynthesizeImprovedPromptAndStatefulHookTurn(t *testing.T) {
 	}
 	sys2 := resp2.InjectSteps[0].SystemMessage.SystemMessage
 	parsed2 := parseStructuredBanner(t, sys2)
-	if parsed2.Directive != "EXECUTE_IMPROVED_PROMPT" || parsed2.Enrichment == nil ||
+	if parsed2.Directive != "ENRICH_AND_PROCEED" || parsed2.Enrichment == nil ||
 		!strings.Contains(parsed2.Enrichment.PriorTurnContext, "turn 1: Build a new caching layer") ||
-		!strings.Contains(parsed2.Enrichment.AstSlice, "service.go:3-5 (ReconcileProjectIndex)") {
+		!slices.Contains(parsed2.Enrichment.Targets, "service.go") {
 		t.Errorf("Turn 2 JSON enrichment mismatch: %+v\nraw:\n%s", parsed2, sys2)
 	}
 }
@@ -449,8 +437,8 @@ func TestHookFyrProcessArtifact(t *testing.T) {
 	sysMsg := hookResp.InjectSteps[0].SystemMessage.SystemMessage
 	for _, want := range []string{
 		"[FYR_TURN_CONTRACT] PRE_INVOCATION",
-		"Skills:    fyr-bug, golang",
-		"Pivots: 5",
+		"Targets:   service.go",
+		"Verify:    go test -race ./...",
 	} {
 		if !strings.Contains(sysMsg, want) {
 			t.Errorf("expected %q in PreInvocation systemMessage, got:\n%s", want, sysMsg)
@@ -463,6 +451,8 @@ func TestHookFyrProcessArtifact(t *testing.T) {
 		"[N/6",
 		"Turn-0 capsule",
 		"```json",
+		"SkillDigests:",
+		"AstSlice:",
 	} {
 		if strings.Contains(sysMsg, unwanted) {
 			t.Errorf("unexpected verbose token %q in systemMessage:\n%s", unwanted, sysMsg)
@@ -478,10 +468,10 @@ func TestHookFyrProcessArtifact(t *testing.T) {
 		"# fyr Turn Telemetry",
 		"- **Conversation:** `conv-vis-1`",
 		"- **Stage:** `BUILD`",
-		"## Synthesized Improved Prompts",
-		"[VET_IMPROVED_PROMPT]",
+		"## Model Routing",
 		"- **Stamp:** `2026-11-10-120000-111`",
 		"PASS (claude-opus-5-5)",
+		"`service.go`",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("fyr-process.md missing %q in:\n%s", want, text)

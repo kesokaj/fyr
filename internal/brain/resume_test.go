@@ -712,3 +712,58 @@ func TestResumeMemoryRejectsIntermediateSymlinkDirsAndPreservesParentSymlink(t *
 		}
 	}
 }
+
+func TestResumePartialScaffoldAdvisory(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+
+	// 1. Partial scaffold (.agents/ exists without root AGENTS.md): emits 1-line advisory naming missing docs & /fyr-init-project.
+	partial := repo(t)
+	if err := os.MkdirAll(filepath.Join(partial, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, "TODO.md"), []byte("# TODO\n\n## Now\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outPartial, err := Resume(opts(partial, home))
+	if err != nil {
+		t.Fatalf("Resume partial scaffold: %v", err)
+	}
+	for _, want := range []string{"partial-scaffold:", "AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "LOG.md", "/fyr-init-project"} {
+		if !strings.Contains(outPartial, want) {
+			t.Errorf("partial-scaffold Resume missing %q:\n%s", want, outPartial)
+		}
+	}
+	// Present TODO.md should not be listed as missing in the partial-scaffold line.
+	for _, line := range strings.Split(outPartial, "\n") {
+		if strings.Contains(line, "partial-scaffold:") && strings.Contains(line, "TODO.md") {
+			t.Errorf("partial-scaffold line falsely listed existing TODO.md: %q", line)
+		}
+	}
+
+	// 2. Fully scaffolded repo (.agents/ + AGENTS.md): does NOT emit partial-scaffold advisory.
+	full := repo(t)
+	if err := os.MkdirAll(filepath.Join(full, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(full, "AGENTS.md"), []byte("# AGENTS.md\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outFull, err := Resume(opts(full, home))
+	if err != nil {
+		t.Fatalf("Resume full scaffold: %v", err)
+	}
+	if strings.Contains(outFull, "partial-scaffold:") {
+		t.Errorf("fully scaffolded repo unexpectedly emitted partial-scaffold advisory:\n%s", outFull)
+	}
+
+	// 3. Unscaffolded repo (no .agents/): does NOT emit partial-scaffold advisory.
+	unscaf := repo(t)
+	outUnscaf, err := Resume(opts(unscaf, home))
+	if err != nil {
+		t.Fatalf("Resume unscaffolded: %v", err)
+	}
+	if strings.Contains(outUnscaf, "partial-scaffold:") {
+		t.Errorf("unscaffolded repo unexpectedly emitted partial-scaffold advisory:\n%s", outUnscaf)
+	}
+}

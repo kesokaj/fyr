@@ -138,15 +138,18 @@ func TestPreInvocationSessionDedupAndCompactionReset(t *testing.T) {
 		return resp.InjectSteps[0].SystemMessage.SystemMessage
 	}
 
-	// Turn 1: injects MEMORY-service-invariants, ADR-521, and golang skill.
+	// Turn 1: injects MEMORY-service-invariants and ADR-521 (no unrequested golang skill dump under ADR-546).
 	sys1 := runTurn(1, "Update ReconcileProjectIndex in service.go and run go test")
-	for _, want := range []string{"MEMORY-service-invariants", "ADR-521", "golang"} {
+	for _, want := range []string{"MEMORY-service-invariants", "ADR-521"} {
 		if !strings.Contains(sys1, want) {
 			t.Errorf("Turn 1 missing %q:\n%s", want, sys1)
 		}
 	}
+	if strings.Contains(sys1, "golang") {
+		t.Errorf("Turn 1 leaked unrequested golang skill:\n%s", sys1)
+	}
 
-	// Turn 2 (transcript grows slightly -> new turn in same generation): dedup strips already-injected records and skills.
+	// Turn 2 (transcript grows slightly -> new turn in same generation): dedup strips already-injected records.
 	if err := os.WriteFile(transcript, []byte("initial turn content\nmore lines after turn 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -157,12 +160,12 @@ func TestPreInvocationSessionDedupAndCompactionReset(t *testing.T) {
 		}
 	}
 
-	// Compaction (transcript shrinks -> generation_id increments): records and skills re-prime!
+	// Compaction (transcript shrinks -> generation_id increments): records re-prime!
 	if err := os.WriteFile(transcript, []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sys3 := runTurn(1, "Update ReconcileProjectIndex in service.go and run go test")
-	for _, want := range []string{"MEMORY-service-invariants", "ADR-521", "golang"} {
+	for _, want := range []string{"MEMORY-service-invariants", "ADR-521"} {
 		if !strings.Contains(sys3, want) {
 			t.Errorf("Post-compaction Turn 3 missing %q:\n%s", want, sys3)
 		}

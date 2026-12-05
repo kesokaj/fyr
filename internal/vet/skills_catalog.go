@@ -189,7 +189,7 @@ var skillStopwords = map[string]bool{
 	"session": true, "agent": true, "agents": true, "worker": true, "workers": true,
 	"workflow": true, "standard": true, "standards": true, "check": true, "checks": true,
 	"plan": true, "plans": true, "record": true, "records": true, "design": true, "forward": true,
-	"test": true, "tests": true, "testing": true, "google": true, "web": true, "modern": true,
+	"test": true, "tests": true, "testing": true, "google": true, "web": true, "modern": true, "ui": true,
 }
 
 func buildAliasMap(pairs [][2]string) map[string]string {
@@ -348,7 +348,7 @@ func extractPromptQueryTerms(lowPrompt string) map[string]int {
 		{"risk rubric", "rubric"}, {"drafts jsonl", "jsonl"},
 		{"hand off", "handoff"}, {"wrap up for next session", "handoff"},
 		{"dead code", "decoupling"}, {"code-excellence", "checklist"},
-		{"ship/no-ship", "preflight"}, {"white-space", "editorial"},
+		{"white-space", "editorial"},
 	}
 	for _, ps := range phraseSignals {
 		if strings.Contains(lowPrompt, ps.sub) {

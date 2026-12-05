@@ -69,8 +69,8 @@ func TestPreInvocationWarmLatencyUnder40ms(t *testing.T) {
 		t.Fatalf("unmarshal warm output: err=%v raw=%s", err, out.String())
 	}
 	sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
-	if !strings.Contains(sysMsg, "ReconcileProjectIndex") {
-		t.Errorf("warm Turn-0 missing ReconcileProjectIndex slice:\n%s", sysMsg)
+	if !strings.Contains(sysMsg, "Targets:   service.go") || strings.Contains(sysMsg, "AstSlice:") {
+		t.Errorf("warm Turn-0 expected lean Targets without routine AstSlice:\n%s", sysMsg)
 	}
 
 	st, _, err := openLedgerStore(dir)
@@ -342,8 +342,8 @@ func TestPreInvocationBoundedLatencyLargeRepo(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {
 		t.Fatalf("unmarshal warm hit: err=%v raw=%s", err, out.String())
 	}
-	if !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "ReconcileProjectIndex") {
-		t.Errorf("warm hit missing ReconcileProjectIndex:\n%s", resp.InjectSteps[0].SystemMessage.SystemMessage)
+	if !strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "Targets:   service.go") || strings.Contains(resp.InjectSteps[0].SystemMessage.SystemMessage, "AstSlice:") {
+		t.Errorf("warm hit expected lean Targets without routine AstSlice:\n%s", resp.InjectSteps[0].SystemMessage.SystemMessage)
 	}
 
 	// 2. Approval/trivial prompt stays fast and PASS_THROUGH (empty InjectSteps).

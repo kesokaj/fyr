@@ -53,7 +53,7 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 	makeNumberedFile := func() string {
 		var b strings.Builder
 		b.WriteString("package persist\n")
-		for i := 2; i <= 60; i++ {
+		for i := 2; i <= 260; i++ {
 			fmt.Fprintf(&b, "func fn%02d() int { return %d }\n", i, i)
 		}
 		return b.String()
@@ -61,6 +61,10 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 
 	t.Run("2nd_and_3rd_reads_stay_blocked_until_content_hash_changes", func(t *testing.T) {
 		dir, home := setupHookRepo(t), t.TempDir()
+		bigSvc := hookSampleServiceSrc + "\n" + strings.Repeat("// pad\n", 250)
+		writeFile(t, dir, "service.go", bigSvc)
+		writeFile(t, dir, "small.go", "package sample\nfunc Tiny() int { return 1 }\n")
+		commitAll(t, dir, "pad service.go above 250L and add small.go")
 		if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
 			t.Fatalf("Index: %v", err)
 		}
@@ -79,8 +83,16 @@ func TestReadLedgerPersistenceEditAndExternalCheckout(t *testing.T) {
 			}
 		}
 
+		// Small file (<= 250 lines & <= 12 KiB) allows unchanged re-read with [UNCHANGED_NOTE] advisory.
+		if ds1 := runReadHook(dir, home, "conv-p1", map[string]any{"Path": "small.go"}); ds1.Decision != "allow" {
+			t.Fatalf("1st small.go read = %+v, want allow", ds1)
+		}
+		if ds2 := runReadHook(dir, home, "conv-p1", map[string]any{"Path": "small.go"}); ds2.Decision != "allow" || !strings.Contains(ds2.Reason, "[UNCHANGED_NOTE]") {
+			t.Fatalf("2nd small.go read = %+v, want allow with [UNCHANGED_NOTE]", ds2)
+		}
+
 		// Content-hash change unlocks the next read cleanly.
-		writeFile(t, dir, "service.go", hookSampleServiceSrc+"\n// hash changed\n")
+		writeFile(t, dir, "service.go", bigSvc+"\n// hash changed\n")
 		dAfter := runReadHook(dir, home, "conv-p1", map[string]any{"Path": "service.go"})
 		if dAfter.Decision != "allow" {
 			t.Fatalf("read after hash change = %+v, want allow", dAfter)

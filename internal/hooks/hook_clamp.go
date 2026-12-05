@@ -19,8 +19,8 @@ const (
 	maxReadFileLines = 800
 	// MaxReadFileBytes is the byte window tracked per read_file call.
 	MaxReadFileBytes      = 46080
-	clampSkeletonMinLines = 400
-	clampSkeletonMinBytes = 16384
+	clampSkeletonMinLines = 600
+	clampSkeletonMinBytes = 32768
 	// ClampOnceSentinelLine marks a one-shot [CLAMPED] skeleton notice in read_ledger.
 	ClampOnceSentinelLine = -5
 	clampMaxSkeletonLines = 60

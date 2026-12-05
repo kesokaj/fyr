@@ -189,11 +189,11 @@ func TestSQLiteReadLedgerLifecycleAndPreWriteEdit(t *testing.T) {
 	if err := RegisterCapsulePivots(hooks, root, "", "conv-1", 1, []CapsulePivot{{Path: "sample.go", StartLine: 1, EndLine: 2}}); err != nil {
 		t.Fatalf("RegisterCapsulePivots: %v", err)
 	}
-	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 1, 2, 1); err != nil || dec.Allowed || !strings.HasPrefix(dec.Reason, "[UNCHANGED]") {
-		t.Fatalf("pre-seeded read = %+v, err=%v; want deny [UNCHANGED]", dec, err)
+	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 1, 2, 1); err != nil || !dec.Allowed || !strings.HasPrefix(dec.Reason, "[UNCHANGED_NOTE]") {
+		t.Fatalf("pre-seeded small-file read = %+v, err=%v; want allow with [UNCHANGED_NOTE]", dec, err)
 	}
-	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 5, 6, 1); err != nil || !dec.Allowed {
-		t.Fatalf("unread tail 5..6 = %+v, err=%v; want allow", dec, err)
+	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 5, 6, 1); err != nil || !dec.Allowed || dec.Reason != "" {
+		t.Fatalf("unread tail 5..6 = %+v, err=%v; want allow empty reason", dec, err)
 	}
 
 	// Edit line 3 (+3 lines): head 1..2 stays stamped, tail 5..6 shifts to 8..9.
@@ -205,11 +205,11 @@ func TestSQLiteReadLedgerLifecycleAndPreWriteEdit(t *testing.T) {
 	if err := os.WriteFile(target, []byte(strings.ReplaceAll(orig, oldStr, newStr)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 1, 2, 2); err != nil || dec.Allowed {
-		t.Fatalf("head 1..2 after edit = %+v, err=%v; want deny [UNCHANGED]", dec, err)
+	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 1, 2, 2); err != nil || !dec.Allowed || !strings.HasPrefix(dec.Reason, "[UNCHANGED_NOTE]") {
+		t.Fatalf("head 1..2 after edit = %+v, err=%v; want allow [UNCHANGED_NOTE] (stamp preserved)", dec, err)
 	}
-	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 8, 9, 2); err != nil || dec.Allowed {
-		t.Fatalf("shifted tail 8..9 after edit = %+v, err=%v; want deny [UNCHANGED]", dec, err)
+	if dec, err := CheckAndRecordReadInSession(hooks, root, "", root, "conv-1", "sample.go", 8, 9, 2); err != nil || !dec.Allowed || !strings.HasPrefix(dec.Reason, "[UNCHANGED_NOTE]") {
+		t.Fatalf("shifted tail 8..9 after edit = %+v, err=%v; want allow [UNCHANGED_NOTE] (stamp shifted)", dec, err)
 	}
 	// External modification triggers [MODIFIED] on pre-write check.
 	if err := os.WriteFile(target, []byte(orig+"// external\n"), 0o600); err != nil {

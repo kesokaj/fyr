@@ -153,7 +153,27 @@ func writeResumeAgents(b *strings.Builder, top string, count int, full bool) err
 	if count == 0 && hasFileEraTrail(top) {
 		b.WriteString("(trail is still files; run 'fyr record import')\n")
 	}
+	if adv := resumePartialScaffoldAdvisory(top); adv != "" {
+		b.WriteString(adv + "\n")
+	}
 	return nil
+}
+
+func resumePartialScaffoldAdvisory(top string) string {
+	fi, err := os.Lstat(filepath.Join(top, ".agents"))
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return ""
+	}
+	if afi, err := os.Lstat(filepath.Join(top, "AGENTS.md")); err == nil && afi.Mode().IsRegular() {
+		return ""
+	}
+	var missing []string
+	for _, doc := range []string{"AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md"} {
+		if dfi, err := os.Lstat(filepath.Join(top, doc)); err != nil || !dfi.Mode().IsRegular() {
+			missing = append(missing, doc)
+		}
+	}
+	return fmt.Sprintf("partial-scaffold: .agents/ exists without root AGENTS.md (missing: %s) — run /fyr-init-project", strings.Join(missing, ", "))
 }
 
 func hasFileEraTrail(top string) bool {

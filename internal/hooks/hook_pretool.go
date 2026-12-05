@@ -173,6 +173,11 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if !shouldGuardReadTarget(d, home, ledgerRoot, toolDir, target, resolved) {
 		return writeDecision(out, "allow", "")
 	}
+	return enforcePreToolReadWithStore(ctx, d, ledgerSt, home, ledgerRoot, toolDir, target, resolved, snap, in, out)
+}
+
+func enforcePreToolReadWithStore(ctx context.Context, d Deps, ledgerSt *Store, home, ledgerRoot, toolDir, target, resolved string, snap readFileSnapshot, in HookInput, out io.Writer) error {
+	args := in.ToolCall.Args
 	SyncTranscriptCompactionCtx(ctx, d, home, ledgerSt, in)
 	if clampDec, clamped := checkUnrangedClampWithStore(ctx, d, ledgerSt, home, ledgerRoot, toolDir, target, in.ConversationID, snap, args); clamped {
 		return writeDecision(out, "deny", clampDec.Reason)
@@ -184,12 +189,21 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if ledgerSt != nil && d.CheckAndRecordResolvedRead != nil {
-		if dec, err := d.CheckAndRecordResolvedRead(ledgerSt, ledgerRoot, readledger.NormalizeConvID(in.ConversationID), resolved, start, end, 0); err == nil && !dec.Allowed {
-			return writeDecision(out, "deny", dec.Reason)
-		}
+	return checkPreToolReadLedger(d, ledgerSt, ledgerRoot, in.ConversationID, resolved, start, end, out)
+}
+
+func checkPreToolReadLedger(d Deps, ledgerSt *Store, ledgerRoot, rawConvID, resolved string, start, end int, out io.Writer) error {
+	if ledgerSt == nil || d.CheckAndRecordResolvedRead == nil {
+		return writeDecision(out, "allow", "")
 	}
-	return writeDecision(out, "allow", "")
+	dec, err := d.CheckAndRecordResolvedRead(ledgerSt, ledgerRoot, readledger.NormalizeConvID(rawConvID), resolved, start, end, 0)
+	if err != nil {
+		return writeDecision(out, "allow", "")
+	}
+	if !dec.Allowed {
+		return writeDecision(out, "deny", dec.Reason)
+	}
+	return writeDecision(out, "allow", dec.Reason)
 }
 
 func resolveReadGuardRoot(d Deps, sessionDir, toolDir, wdRoot string) string {
@@ -259,7 +273,7 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return writeDecision(out, "deny", denyReason)
 	}
 	if HooksDisabledGlobal(home) || bashDirHooksDisabled(dir, in) {
-		return writeBashAllowDecision(out, overwrite)
+		return writeBashAllowDecision(out, overwrite, "")
 	}
 	cmd := extractStringArg(in.ToolCall.Args, "CommandLine", "commandLine", "command_line", "Command", "command", "cmd")
 	grepDir := bashToolProjectDir(dir, in)
@@ -271,14 +285,18 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if dec, reason, matched := guard.CheckBashGrepGuardCtx(ctx, ni, grepDB, grepRoot, d.guardNudgeDeps(), cmd); matched && dec == "deny" {
 		return writeDecision(out, "deny", reason)
 	}
+	var advisory string
 	if reads := readledger.ParseBashFileReads(cmd); len(reads) > 0 {
-		if deny, err := enforceBashFileReads(ctx, d, home, dir, wdSt, wdRoot, in, reads); err != nil {
+		deny, note, err := enforceBashFileReads(ctx, d, home, dir, wdSt, wdRoot, in, reads)
+		if err != nil {
 			return err
-		} else if deny != "" {
+		}
+		if deny != "" {
 			return writeDecision(out, "deny", deny)
 		}
+		advisory = note
 	}
-	return writeBashAllowDecision(out, overwrite)
+	return writeBashAllowDecision(out, overwrite, advisory)
 }
 
 func bashGrepGuardScope(grepDir string, wdSt *Store, wdRoot string) (*sql.DB, string) {
@@ -298,30 +316,35 @@ func bashDirHooksDisabled(dir string, in HookInput) bool {
 	return toolDir != "" && !sameCleanPath(dir, toolDir) && HooksDisabled(toolDir)
 }
 
-func writeBashAllowDecision(out io.Writer, overwrite map[string]any) error {
+func writeBashAllowDecision(out io.Writer, overwrite map[string]any, advisory string) error {
 	if overwrite != nil {
-		writeDecisionWithOverwrite(out, "allow", "[AUTO_GIT_TERMINAL_PROMPT] prepended export GIT_TERMINAL_PROMPT=0", overwrite)
+		reason := "[AUTO_GIT_TERMINAL_PROMPT] prepended export GIT_TERMINAL_PROMPT=0"
+		if advisory != "" {
+			reason += "; " + advisory
+		}
+		writeDecisionWithOverwrite(out, "allow", reason, overwrite)
 		return nil
 	}
-	return writeDecision(out, "allow", "")
+	return writeDecision(out, "allow", advisory)
 }
 
-func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *Store, wdRoot string, in HookInput, reads []readledger.BashFileRead) (string, error) {
+func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *Store, wdRoot string, in HookInput, reads []readledger.BashFileRead) (string, string, error) {
 	cache := bashLedgerCache{byRoot: make(map[string]bashLedgerHandle, 1)}
 	defer cache.close()
 	items := resolveBashReadTargets(ctx, d, home, dir, wdSt, wdRoot, in, reads, &cache)
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", "", err
 	}
 	syncBashReadCompactionCtx(ctx, d, home, items, in)
 	if deny := checkBashUnrangedClamps(ctx, d, home, dir, in.ConversationID, items); deny != "" {
-		return deny, nil
+		return deny, "", nil
 	}
 	convID := readledger.NormalizeConvID(in.ConversationID)
-	if deny, err := checkBashUnchangedHits(ctx, d, convID, items); err != nil || deny != "" {
-		return deny, err
+	deny, advisory, err := checkBashUnchangedHits(ctx, d, convID, items)
+	if err != nil || deny != "" {
+		return deny, "", err
 	}
-	return "", recordBashFreshReads(ctx, d, convID, items)
+	return "", advisory, recordBashFreshReads(ctx, d, convID, items)
 }
 
 func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items []resolvedBashRead, in HookInput) {
@@ -349,23 +372,39 @@ func checkBashUnrangedClamps(ctx context.Context, d Deps, home, dir, rawConvID s
 	return ""
 }
 
-func checkBashUnchangedHits(ctx context.Context, d Deps, convID string, items []resolvedBashRead) (string, error) {
+func checkBashUnchangedHits(ctx context.Context, d Deps, convID string, items []resolvedBashRead) (string, string, error) {
+	var advisory string
 	for _, it := range items {
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", "", err
 		}
-		if it.read.MeasureOnly {
-			continue
+		deny, note := checkSingleBashUnchangedHit(ctx, d, convID, it)
+		if deny != "" {
+			return deny, "", nil
 		}
-		reqStart, reqEnd := readledger.NormalizeLineRange(it.read.StartLine, it.read.EndLine, it.snap.totalLines)
-		if !hasUnchangedReadHit(ctx, it.st.SQLDB, convID, it.snap.resolved, reqStart, reqEnd, it.snap.sumHex) {
-			continue
-		}
-		if dec, err := d.CheckAndRecordResolvedRead(it.st, it.root, convID, it.snap.resolved, it.read.StartLine, it.read.EndLine, 0); err == nil && !dec.Allowed {
-			return dec.Reason, nil
+		if advisory == "" && note != "" {
+			advisory = note
 		}
 	}
-	return "", nil
+	return "", advisory, nil
+}
+
+func checkSingleBashUnchangedHit(ctx context.Context, d Deps, convID string, it resolvedBashRead) (string, string) {
+	if it.read.MeasureOnly {
+		return "", ""
+	}
+	reqStart, reqEnd := readledger.NormalizeLineRange(it.read.StartLine, it.read.EndLine, it.snap.totalLines)
+	if !hasUnchangedReadHit(ctx, it.st.SQLDB, convID, it.snap.resolved, reqStart, reqEnd, it.snap.sumHex) {
+		return "", ""
+	}
+	dec, err := d.CheckAndRecordResolvedRead(it.st, it.root, convID, it.snap.resolved, it.read.StartLine, it.read.EndLine, 0)
+	if err != nil {
+		return "", ""
+	}
+	if !dec.Allowed {
+		return dec.Reason, ""
+	}
+	return "", dec.Reason
 }
 
 func recordBashFreshReads(ctx context.Context, d Deps, convID string, items []resolvedBashRead) error {

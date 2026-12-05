@@ -113,7 +113,7 @@ func handleLightweightSubagentTurn(ctx context.Context, d Deps, o Options, sc *S
 	conflicts := vet.DetectTurnConflicts(cleanPrompt, vet.TurnBrainContext{})
 	vetRes := vet.Result{
 		Intent:              intent,
-		Gate:                lightweightSubagentGate(state.Compacted, bp, intent, conflicts),
+		Gate:                lightweightSubagentGate(state.Compacted, bp, intent),
 		Score:               100,
 		Bypassed:            bp,
 		SessionModel:        modelInfo.ID,
@@ -156,10 +156,7 @@ func buildLightweightSubagentSections(o Options, sc *Scope, dir string, in HookI
 	return sections, meta
 }
 
-func lightweightSubagentGate(compacted, bp bool, intent vet.IntentMode, conflicts []string) vet.VetGate {
-	if len(conflicts) > 0 && !bp {
-		return vet.GateVetFirst
-	}
+func lightweightSubagentGate(compacted, bp bool, intent vet.IntentMode) vet.VetGate {
 	if !compacted && !bp && (intent == vet.IntentApproval || intent == vet.IntentTrivial) {
 		return vet.GatePassThrough
 	}

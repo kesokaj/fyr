@@ -3,7 +3,6 @@ package guard
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -198,37 +197,30 @@ func addWorkerFileToken(tok string, seen map[string]bool, files *[]string) {
 	*files = append(*files, clean)
 }
 
-// CheckCoordinatorWriteGuard returns a denial reason if direct edits are blocked for the Coordinator.
+// CheckCoordinatorWriteGuard returns a denial reason only when explicit opt-in
+// coordinator-only mode is enabled (ADR-546 retires automatic hard denials on
+// COORDINATE_SUBTASKS turns while preserving worker lease guards and exemptions).
 func CheckCoordinatorWriteGuard(in CoordinatorInput, dir, toolDir, target string, openLedgerDB func(root string) (*sql.DB, func(), error)) string {
 	guardRoot, skipTargetRoot, linkedWT := resolveCoordinatorGuardContext(dir, toolDir, target)
 	if linkedWT || isCoordinatorWriteExemptPath(guardRoot, toolDir, target) {
 		return ""
 	}
-	if hasBangOrWorkerSignal(in.LastUserInput) {
-		return ""
-	}
-	var lastVet *vet.HistoryRow
-	if !skipTargetRoot {
-		lastVet = readLatestVetHistoryFast(guardRoot, in.ConversationID, openLedgerDB)
-	}
-	if lastVet != nil && hasBangOrWorkerSignal(lastVet.RawPrompt) {
-		return ""
-	}
-	if lastVet != nil && (lastVet.Directive == "COORDINATE_SUBTASKS" || lastVet.SubtaskCount >= 2) && !isSinglePackageNonParallelVet(lastVet) {
-		label := fmt.Sprintf("multi-subtask turn (%d subtasks)", max(2, lastVet.SubtaskCount))
-		if lastVet.Directive == "COORDINATE_SUBTASKS" {
-			label = fmt.Sprintf("active COORDINATE_SUBTASKS turn (%d subtasks)", max(2, lastVet.SubtaskCount))
-		}
-		return fmt.Sprintf("[COORDINATOR_GUARD] %s blocks direct Coordinator source edits; dispatch an isolated worker (invoke_subagent / swarm with Files: and workspace=\"share\") or prefix prompt with `!` to bypass.", label)
-	}
 	coordRoot := guardRoot
 	if skipTargetRoot {
 		coordRoot = ""
 	}
-	if IsCoordinatorOnlyMode(in.Home, coordRoot) {
-		return "[COORDINATOR_GUARD] coordinator-only mode blocks direct Coordinator source edits; dispatch an isolated worker (invoke_subagent / swarm with Files: and workspace=\"share\") or prefix prompt with `!` to bypass."
+	if !IsCoordinatorOnlyMode(in.Home, coordRoot) {
+		return ""
 	}
-	return ""
+	if hasBangOrWorkerSignal(in.LastUserInput) {
+		return ""
+	}
+	if !skipTargetRoot {
+		if lastVet := readLatestVetHistoryFast(guardRoot, in.ConversationID, openLedgerDB); lastVet != nil && hasBangOrWorkerSignal(lastVet.RawPrompt) {
+			return ""
+		}
+	}
+	return "[COORDINATOR_GUARD] coordinator-only mode blocks direct Coordinator source edits; dispatch an isolated worker (invoke_subagent / swarm with Files: and workspace=\"share\") or prefix prompt with `!` to bypass."
 }
 
 func isCoordinatorLinkedWorktree(root, commonDir string) bool {
@@ -527,26 +519,6 @@ func ResolveTargetWithAncestors(toolDir, target string) string {
 func hasBangOrWorkerSignal(raw string) bool {
 	trimmed := vet.StripAnySandboxPreamble(raw)
 	return trimmed != "" && (strings.HasPrefix(trimmed, "!") || vet.IsWorkerBriefPrompt(trimmed))
-}
-
-func isSinglePackageNonParallelVet(row *vet.HistoryRow) bool {
-	if row == nil || vet.HasExplicitMultiPhaseOrParallelCues(strings.ToLower(row.RawPrompt)) {
-		return false
-	}
-	files := vet.ExtractPromptAndSliceFiles(row.RawPrompt, nil)
-	if len(files) == 0 {
-		files = row.PivotFiles
-	}
-	if len(files) == 0 {
-		return false
-	}
-	dirs := map[string]bool{}
-	for _, f := range files {
-		if n := vet.NormalizeSlashPath(f); n != "" {
-			dirs[vet.PackageDirKey(n)] = true
-		}
-	}
-	return len(dirs) == 1
 }
 
 func readLatestVetHistoryFast(root, convID string, openLedgerDB func(root string) (*sql.DB, func(), error)) *vet.HistoryRow {

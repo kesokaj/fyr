@@ -20,7 +20,7 @@ func TestCheckAndRecordReadConsumeOnHit(t *testing.T) {
 	src.WriteString("package service\n\n")
 	src.WriteString("// ExecuteTask runs the primary task.\n")
 	src.WriteString("func ExecuteTask(id string) error {\n")
-	for i := 1; i <= 30; i++ {
+	for i := 1; i <= 260; i++ {
 		fmt.Fprintf(&src, "\t_ = %d\n", i)
 	}
 	src.WriteString("\treturn HelperFunc(id)\n}\n\n")
@@ -33,7 +33,7 @@ func TestCheckAndRecordReadConsumeOnHit(t *testing.T) {
 	}
 
 	// 1st read stamps sha256 and allows the read.
-	d1, err := CheckAndRecordRead(root, "conv-alpha", "internal/service/task.go", 1, 45, 1)
+	d1, err := CheckAndRecordRead(root, "conv-alpha", "internal/service/task.go", 1, 270, 1)
 	if err != nil {
 		t.Fatalf("1st CheckAndRecordRead: %v", err)
 	}
@@ -104,7 +104,12 @@ func TestCheckAndRecordReadConsumeOnHit(t *testing.T) {
 func TestRegisterCapsulePivotsAndCompactionReset(t *testing.T) {
 	t.Parallel()
 	root := newRepo(t)
-	writeFile(t, root, "pkg/alpha.go", "package pkg\n\nfunc Alpha() int {\n\treturn 42\n}\n")
+	var alphaSrc strings.Builder
+	alphaSrc.WriteString("package pkg\n\nfunc Alpha() int {\n\treturn 42\n}\n")
+	for i := 6; i <= 265; i++ {
+		fmt.Fprintf(&alphaSrc, "// pad line %d\n", i)
+	}
+	writeFile(t, root, "pkg/alpha.go", alphaSrc.String())
 	commitAll(t, root, "add alpha.go")
 
 	transcript := filepath.Join(t.TempDir(), "transcript.jsonl")
@@ -204,8 +209,13 @@ func TestWorktreeCanonicalizationAndPreWriteHash(t *testing.T) {
 	t.Parallel()
 	wt1 := newRepo(t)
 	wt2 := newRepo(t)
-	writeFile(t, wt1, "pkg/shared.go", "package pkg\n\nfunc Shared() string { return \"v1\" }\n")
-	writeFile(t, wt2, "pkg/shared.go", "package pkg\n\nfunc Shared() string { return \"v1\" }\n")
+	var sharedSrc strings.Builder
+	sharedSrc.WriteString("package pkg\n\nfunc Shared() string { return \"v1\" }\n")
+	for i := 4; i <= 265; i++ {
+		fmt.Fprintf(&sharedSrc, "// shared pad %d\n", i)
+	}
+	writeFile(t, wt1, "pkg/shared.go", sharedSrc.String())
+	writeFile(t, wt2, "pkg/shared.go", sharedSrc.String())
 	commitAll(t, wt1, "wt1")
 	commitAll(t, wt2, "wt2")
 
@@ -317,7 +327,7 @@ func TestParseBashFileReadAndInterception(t *testing.T) {
 	root := newRepo(t)
 	var lines strings.Builder
 	lines.WriteString("package main\n\nfunc MainRun() {\n")
-	for i := 1; i <= 130; i++ {
+	for i := 1; i <= 260; i++ {
 		fmt.Fprintf(&lines, "\t_ = %d\n", i)
 	}
 	lines.WriteString("}\n")
@@ -392,7 +402,7 @@ func setupUnignoredPreToolRepo(t *testing.T) (string, string, string) {
 	gitT(t, repo, "config", "commit.gpgsign", "false")
 	var svc strings.Builder
 	svc.WriteString("package demo\n\nfunc ExecuteService(id string) error {\n")
-	for i := 1; i <= 25; i++ {
+	for i := 1; i <= 255; i++ {
 		fmt.Fprintf(&svc, "\t_ = %d\n", i)
 	}
 	svc.WriteString("\treturn nil\n}\n")
@@ -404,7 +414,7 @@ func setupUnignoredPreToolRepo(t *testing.T) (string, string, string) {
 		fmt.Fprintf(&rng, "\t_ = %d\n", i)
 	}
 	rng.WriteString("\treturn 1\n}\n\nfunc PartTwo() int {\n")
-	for i := 1; i <= 16; i++ {
+	for i := 1; i <= 240; i++ {
 		fmt.Fprintf(&rng, "\t_ = %d\n", i)
 	}
 	rng.WriteString("\treturn 2\n}\n")
@@ -595,16 +605,25 @@ func TestPreToolUseV910BashReadDedupAndClamp(t *testing.T) {
 	if d := callTool("conv-b-sed", "read_file", map[string]any{"Path": "dense_bash.go", "StartLine": 20, "EndLine": 30}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
 		t.Fatalf("re-read 20..30 after multi-range sed = %+v, want deny [UNCHANGED]", d)
 	}
-	for _, tc := range []struct{ conv, cmd string }{
-		{"conv-b-awk", "awk 'NR>=1 && NR<=10' dense_bash.go 2>/dev/null || true"},
-		{"conv-b-py", `python3 -c "print(open('small.go').read())"`},
-		{"conv-b-sub", "(cd sub && cat c.go)"},
+	for _, tc := range []struct {
+		conv  string
+		cmd   string
+		small bool
+	}{
+		{"conv-b-awk", "awk 'NR>=1 && NR<=10' dense_bash.go 2>/dev/null || true", false},
+		{"conv-b-py", `python3 -c "print(open('small.go').read())"`, true},
+		{"conv-b-sub", "(cd sub && cat c.go)", true},
 	} {
 		if d := callTool(tc.conv, "run_command", map[string]any{"CommandLine": tc.cmd}); d.Decision != "allow" {
 			t.Fatalf("1st %s = %+v, want allow", tc.cmd, d)
 		}
-		if d := callTool(tc.conv, "run_command", map[string]any{"CommandLine": tc.cmd}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
-			t.Fatalf("2nd %s = %+v, want deny [UNCHANGED]", tc.cmd, d)
+		d2 := callTool(tc.conv, "run_command", map[string]any{"CommandLine": tc.cmd})
+		if tc.small {
+			if d2.Decision != "allow" || !strings.Contains(d2.Reason, "[UNCHANGED_NOTE]") {
+				t.Fatalf("2nd small %s = %+v, want allow [UNCHANGED_NOTE]", tc.cmd, d2)
+			}
+		} else if d2.Decision != "deny" || !strings.HasPrefix(d2.Reason, "[UNCHANGED]") {
+			t.Fatalf("2nd %s = %+v, want deny [UNCHANGED]", tc.cmd, d2)
 		}
 	}
 }
@@ -614,7 +633,7 @@ func TestPreToolUseBashMultiLinePipeTracksClampsAndDedupes(t *testing.T) {
 	dir, home := setupHookRepo(t), t.TempDir()
 	var big strings.Builder
 	big.WriteString("package sample\n\n")
-	for i := 1; i <= 450; i++ {
+	for i := 1; i <= 620; i++ {
 		fmt.Fprintf(&big, "func LineFn%03d() int { return %d }\n", i, i)
 	}
 	writeFile(t, dir, "big_pipe.go", big.String())
@@ -665,7 +684,9 @@ func TestPreToolUseBashMultiLinePipeTracksClampsAndDedupes(t *testing.T) {
 func TestPreToolUseSyncsCheckpointAcrossReadBashWriteAndRejectsOutsideBrain(t *testing.T) {
 	t.Parallel()
 	dir, home := setupHookRepo(t), t.TempDir()
-	writeFile(t, dir, "ranged.go", "package sample\n\nfunc Ranged() int {\n\treturn 7\n}\n")
+	pad := strings.Repeat("// pad\n", 260)
+	writeFile(t, dir, "service.go", hookSampleServiceSrc+"\n"+pad)
+	writeFile(t, dir, "ranged.go", "package sample\n\nfunc Ranged() int {\n\treturn 7\n}\n"+pad)
 	writeFile(t, dir, "editable.go", "package sample\n\nfunc Editable() int {\n\treturn 9\n}\n")
 	commitAll(t, dir, "add ranged and editable")
 

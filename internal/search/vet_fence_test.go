@@ -389,24 +389,25 @@ func TestBuildTurnEnvelopeNoSkillsAndVetFirstTips(t *testing.T) {
 	}
 	parsed := parseStructuredBanner(t, banner)
 	if parsed.Surface != "PRE_INVOCATION" || parsed.Contract != "[FYR_TURN_CONTRACT]" ||
-		parsed.Intent != "FEATURE" || parsed.Gate != "VET_FIRST" || parsed.Directive != "VET_FIRST" ||
+		parsed.Intent != "FEATURE" || parsed.Directive != "ENRICH_AND_PROCEED" ||
 		parsed.Score == nil || *parsed.Score != 20 || len(parsed.Skills) != 0 ||
-		len(parsed.MissingAnchors) != 3 || !strings.Contains(parsed.Tip, "missing anchors (target, scope, verification)") ||
+		len(parsed.MissingAnchors) != 0 || parsed.Tip != "" ||
 		parsed.Enrichment != nil {
-		t.Errorf("parsed VET_FIRST banner mismatch: %+v\nraw:\n%s", parsed, banner)
+		t.Errorf("parsed banner mismatch: %+v\nraw:\n%s", parsed, banner)
 	}
 
 	conflictVet := VetResult{
 		SessionModel: "claude-opus-5-5-high",
 		Intent:       IntentFeature,
-		Gate:         GateVetFirst,
+		Gate:         GateEnrichAndProceed,
 		Score:        10,
 		Conflicts:    []string{"ADR-001"},
 	}
 	_, conflictBanner := BuildTurnEnvelope(&conflictVet, SliceResult{}, TurnBrainContext{}, nil, nil)
 	parsedConflict := parseStructuredBanner(t, conflictBanner)
-	if parsedConflict.Model != "claude-opus-5-5-high" || parsedConflict.Thinking != "HIGH" || !strings.Contains(parsedConflict.Tip, "clarify via ask_question") {
-		t.Errorf("conflict VET_FIRST banner mismatch: %+v\nraw:\n%s", parsedConflict, conflictBanner)
+	if parsedConflict.Model != "claude-opus-5-5-high" || parsedConflict.Thinking != "HIGH" ||
+		parsedConflict.Directive != "ENRICH_AND_PROCEED" || len(parsedConflict.Conflicts) != 1 || parsedConflict.Conflicts[0] != "ADR-001" {
+		t.Errorf("conflict banner mismatch: %+v\nraw:\n%s", parsedConflict, conflictBanner)
 	}
 
 	proceed := VetResult{Intent: IntentTask, Gate: GateEnrichAndProceed, Score: 90}
@@ -822,7 +823,7 @@ func TestBuildTurnEnvelopeWithMetaAndUTF8SkillTruncate(t *testing.T) {
 	if bFallback.TokenKneeWarning != wantFallbackKnee || (bFallback.Enrichment != nil && len(bFallback.Enrichment.SessionContext) != 0) {
 		t.Fatalf("unexpected extraSections fallback knee warning: %+v", bFallback)
 	}
-	// Trust triggers for ImprovedPrompt-only enrichment (naming SkillDigests), and omits for Targets-only.
+	// Retired ImprovedPrompt-only enrichment is omitted; PriorTurnContext triggers Trust footer naming SkillDigests, while Targets-only omits Trust.
 	resPromptOnly := VetResult{
 		Intent:         IntentTask,
 		Gate:           GateEnrichAndProceed,
@@ -831,8 +832,19 @@ func TestBuildTurnEnvelopeWithMetaAndUTF8SkillTruncate(t *testing.T) {
 	}
 	msgPromptOnly, _ := BuildTurnEnvelopeWithMeta(&resPromptOnly, SliceResult{}, TurnBrainContext{}, TurnBannerMeta{})
 	bPromptOnly := parseStructuredBanner(t, msgPromptOnly)
-	if bPromptOnly.Enrichment == nil || !strings.Contains(bPromptOnly.Enrichment.Trust, "SkillDigests") {
-		t.Fatalf("expected Trust naming SkillDigests on ImprovedPrompt-only enrichment, got %+v", bPromptOnly.Enrichment)
+	if bPromptOnly.Enrichment != nil {
+		t.Fatalf("expected retired ImprovedPrompt-only enrichment to be omitted, got %+v", bPromptOnly.Enrichment)
+	}
+	resPriorOnly := VetResult{
+		Intent:           IntentTask,
+		Gate:             GateEnrichAndProceed,
+		Score:            65,
+		PriorTurnContext: "turn 1: fix foo",
+	}
+	msgPriorOnly, _ := BuildTurnEnvelopeWithMeta(&resPriorOnly, SliceResult{}, TurnBrainContext{}, TurnBannerMeta{})
+	bPriorOnly := parseStructuredBanner(t, msgPriorOnly)
+	if bPriorOnly.Enrichment == nil || !strings.Contains(bPriorOnly.Enrichment.Trust, "SkillDigests") {
+		t.Fatalf("expected Trust naming SkillDigests on PriorTurnContext enrichment, got %+v", bPriorOnly.Enrichment)
 	}
 	resTargetsOnly := VetResult{
 		Intent:      IntentTask,

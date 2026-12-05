@@ -19,7 +19,7 @@ func buildPackageSubtasks(trimmed string, intent IntentMode, slice SliceResult, 
 		return nil
 	}
 	groups, order := groupFilesByPkg(explicitFiles, slice.Capsule)
-	if len(order) < 2 {
+	if len(order) < minSubtaskSlices {
 		return nil
 	}
 	return buildPartitionSubtasks(trimmed, intent, slice, order, groups, catalog)
@@ -44,7 +44,7 @@ func buildPartitionSubtasks(trimmed string, intent IntentMode, slice SliceResult
 			Verify: InferSliceVerify(role, assigned),
 		})
 	}
-	if len(out) < 2 {
+	if len(out) < minSubtaskSlices {
 		return nil
 	}
 	return out
@@ -191,7 +191,7 @@ func partitionPackageGroups(order []string, groups map[string][]string, pkgComms
 		return out
 	}
 	if len(pkgComms) > 0 {
-		if coalesced := coalesceOverflowByCommunity(order, groups, pkgComms); len(coalesced) >= 2 {
+		if coalesced := coalesceOverflowByCommunity(order, groups, pkgComms); len(coalesced) >= minSubtaskSlices {
 			return coalesced
 		}
 	}
@@ -212,7 +212,7 @@ func partitionOverflowTail(order []string, groups map[string][]string) []pkgPart
 
 func coalesceOverflowByCommunity(order []string, groups map[string][]string, pkgComms map[string]int) []pkgPartition {
 	buckets := buildCommunityBuckets(order, groups, pkgComms)
-	if len(buckets) < 2 {
+	if len(buckets) < minSubtaskSlices {
 		return nil
 	}
 	limit := min(len(buckets), maxSubtaskSlices)

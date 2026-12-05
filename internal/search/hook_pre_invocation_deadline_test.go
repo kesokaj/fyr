@@ -25,10 +25,8 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 	}
 
 	t.Run("parallel_under_race", func(t *testing.T) {
-		sliceEntered := make(chan struct{})
-		brainEntered := make(chan struct{})
-		var sliceOnce, brainOnce sync.Once
-		var overlapped atomic.Bool
+		var sliceCalled atomic.Bool
+		var brainCalled atomic.Bool
 
 		inJSON, _ := json.Marshal(map[string]any{
 			"conversationId": "conv-p1-parallel",
@@ -43,25 +41,11 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 			Hook:   "pre-invocation",
 			HookIn: bytes.NewReader(inJSON),
 			BrainRefsForDir: func(d, target string) []LinkedRecord {
-				sliceOnce.Do(func() {
-					close(sliceEntered)
-					select {
-					case <-brainEntered:
-						overlapped.Store(true)
-					case <-time.After(150 * time.Millisecond):
-					}
-				})
+				sliceCalled.Store(true)
 				return nil
 			},
 			BrainTurnContext: func(d, h, prompt string, files []string) TurnBrainContext {
-				brainOnce.Do(func() {
-					close(brainEntered)
-					select {
-					case <-sliceEntered:
-						overlapped.Store(true)
-					case <-time.After(150 * time.Millisecond):
-					}
-				})
+				brainCalled.Store(true)
 				return TurnBrainContext{
 					ADRs: []MatchedRecord{{ID: "ADR-532", Kind: "adr", Status: "accepted", Title: "PreInvocation latency budget"}},
 				}
@@ -70,8 +54,11 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Search pre-invocation: %v", err)
 		}
-		if !overlapped.Load() {
-			t.Errorf("expected buildVetSlice and BrainTurnContext to overlap concurrently")
+		if sliceCalled.Load() {
+			t.Errorf("routine PreInvocation unexpectedly invoked BrainRefsForDir / AST slice under ADR-546")
+		}
+		if !brainCalled.Load() {
+			t.Errorf("expected BrainTurnContext to run on PreInvocation")
 		}
 		var resp PreInvocationOutput
 		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
@@ -81,8 +68,8 @@ func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
 			t.Fatalf("expected 1 injectStep, got %+v", resp)
 		}
 		sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
-		if !strings.Contains(sysMsg, "[Hop 0] service.go:3-5 (ReconcileProjectIndex)") || !strings.Contains(sysMsg, "ADR-532") {
-			t.Errorf("expected both Hop 0 capsule and ADR-532 in systemMessage:\n%s", sysMsg)
+		if !strings.Contains(sysMsg, "ADR-532") || !strings.Contains(sysMsg, "Targets:   service.go") || strings.Contains(sysMsg, "[Hop 0]") {
+			t.Errorf("expected ADR-532 + Targets without routine [Hop 0] capsule in systemMessage:\n%s", sysMsg)
 		}
 		st, _, err := openLedgerStore(dir)
 		if err != nil {
@@ -263,8 +250,8 @@ func TestPreInvocationLightweightSubagentFastPath(t *testing.T) {
 		t.Fatalf("unmarshal safety: %v", err)
 	}
 	parsedSafety := parseStructuredBanner(t, safetyResp.InjectSteps[0].SystemMessage.SystemMessage)
-	if parsedSafety.Gate != string(GateVetFirst) {
-		t.Errorf("subagent safety conflict gate = %s, want VET_FIRST", parsedSafety.Gate)
+	if parsedSafety.Gate != string(GateEnrichAndProceed) || len(parsedSafety.Conflicts) == 0 {
+		t.Errorf("subagent safety conflict = (gate=%s conflicts=%v), want ENRICH_AND_PROCEED with Conflicts[]", parsedSafety.Gate, parsedSafety.Conflicts)
 	}
 
 	// Watchdog budget preservation on lightweight subagent fast path.
@@ -583,7 +570,11 @@ func runV910DirtyFastPathT(t *testing.T) {
 	// 2 dirty files (<= 3 and <= 8 cap): applyDirtyPaths updates only those 2 files without full gitView.
 	writeFile(t, dir, "service.go", hookSampleServiceSrc+"\nfunc DirtyFastUpdated() error { return nil }\n")
 	writeFile(t, dir, "untracked_v910.go", "package sample\nfunc UntrackedV910() {}\n")
-	assertV910DirtyHookTurnT(t, dir, home, "conv-v910-dirty-2", "Inspect DirtyFastUpdated in service.go", "DirtyFastUpdated", false)
+	assertV910DirtyHookTurnT(t, dir, home, "conv-v910-dirty-2", "Inspect DirtyFastUpdated in service.go", "Targets:   service.go", false)
+	var idxOut bytes.Buffer
+	if err := Search(Options{Dir: dir, Home: home, Words: []string{"DirtyFastUpdated"}, Limit: 5}, &idxOut); err != nil || !strings.Contains(idxOut.String(), "DirtyFastUpdated") {
+		t.Fatalf("expected applyDirtyPaths to index DirtyFastUpdated into search.db, err=%v out=%s", err, idxOut.String())
+	}
 
 	// 4 dirty files exceed the >=2000-file cap (3) via tryDirtyFastReconcile.
 	for i := 0; i < 4; i++ {

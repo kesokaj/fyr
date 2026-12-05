@@ -251,13 +251,13 @@ func TestSearchGraphModesCLI(t *testing.T) {
 
 	origStdin := stdin
 	t.Cleanup(func() { stdin = origStdin })
-	stdin = strings.NewReader(`{"conversationId":"cli-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`)
+	stdin = strings.NewReader(`{"conversationId":"cli-hook","workspacePaths":["` + filepath.ToSlash(repo) + `"],"invocationNum":1,"lastUserInput":"Fix Reconcile behavior in svc.go"}`)
 	var hookOut bytes.Buffer
 	if err := run([]string{"hook", "pre-invocation", "--home", home}, &hookOut); err != nil {
 		t.Fatalf("hook pre-invocation: %v\n%s", err, hookOut.String())
 	}
-	if !strings.Contains(hookOut.String(), `"injectSteps"`) || !strings.Contains(hookOut.String(), "[Hop 0]") {
-		t.Errorf("hook pre-invocation output missing capsule:\n%s", hookOut.String())
+	if !strings.Contains(hookOut.String(), `"injectSteps"`) || !strings.Contains(hookOut.String(), "[FYR_TURN_CONTRACT] PRE_INVOCATION") || !strings.Contains(hookOut.String(), "svc.go") {
+		t.Errorf("hook pre-invocation output missing turn contract/target:\n%s", hookOut.String())
 	}
 }
 
@@ -731,14 +731,14 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		{"hook", "pre-invocation", "--home", home},
 		{"hook", "pre-invocation", "--json", "--home", home},
 	} {
-		hookPayload := fmt.Sprintf(`{"conversationId":"d1-hook-%d","workspacePaths":[%q],"invocationNum":1,"lastUserInput":"Check Reconcile behavior"}`, i, filepath.ToSlash(repo))
+		hookPayload := fmt.Sprintf(`{"conversationId":"d1-hook-%d","workspacePaths":[%q],"invocationNum":1,"lastUserInput":"Fix Reconcile behavior in svc.go"}`, i, filepath.ToSlash(repo))
 		stdin = strings.NewReader(hookPayload)
 		var out bytes.Buffer
 		if err := run(args, &out); err != nil {
 			t.Fatalf("run(%v): %v\n%s", args, err, out.String())
 		}
-		if !strings.Contains(out.String(), `"injectSteps"`) || !strings.Contains(out.String(), "[Hop 0]") {
-			t.Errorf("run(%v) missing capsule:\n%s", args, out.String())
+		if !strings.Contains(out.String(), `"injectSteps"`) || !strings.Contains(out.String(), "[FYR_TURN_CONTRACT] PRE_INVOCATION") || !strings.Contains(out.String(), "svc.go") {
+			t.Errorf("run(%v) missing turn contract/target:\n%s", args, out.String())
 		}
 		var obj map[string]any
 		if err := json.Unmarshal(bytes.TrimSpace(out.Bytes()), &obj); err != nil {

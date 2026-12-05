@@ -349,8 +349,8 @@ func TestV910Clamp(t *testing.T) {
 	}
 	dense.WriteString("\treturn 1\n}\n")
 	writeFile(t, dir, "dense_350.go", dense.String())
-	writeFile(t, dir, "exact_16384.txt", strings.Repeat(strings.Repeat("x", 162)+"\n", 100)+strings.Repeat("y", 84))
-	writeFile(t, dir, "under_16383.txt", strings.Repeat(strings.Repeat("x", 162)+"\n", 100)+strings.Repeat("y", 83))
+	writeFile(t, dir, "exact_32768.txt", strings.Repeat(strings.Repeat("x", 162)+"\n", 200)+strings.Repeat("y", 168))
+	writeFile(t, dir, "under_32767.txt", strings.Repeat(strings.Repeat("x", 162)+"\n", 200)+strings.Repeat("y", 167))
 
 	call := func(conv string, args map[string]any) HookDecisionOutput {
 		t.Helper()
@@ -373,11 +373,11 @@ func TestV910Clamp(t *testing.T) {
 	if d2 := call("conv-v910-dense", map[string]any{"Path": "dense_350.go", "StartLine": 1, "EndLine": 100}); d2.Decision != "allow" {
 		t.Fatalf("ranged retry 1..100 = %+v, want allow", d2)
 	}
-	if d := call("conv-v910-exact", map[string]any{"Path": "exact_16384.txt"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
-		t.Fatalf("exact 16384B file = %+v, want deny [CLAMPED]", d)
+	if d := call("conv-v910-exact", map[string]any{"Path": "exact_32768.txt"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+		t.Fatalf("exact 32768B file = %+v, want deny [CLAMPED]", d)
 	}
-	if d := call("conv-v910-under", map[string]any{"Path": "under_16383.txt"}); d.Decision != "allow" {
-		t.Fatalf("16383B <400L file = %+v, want allow", d)
+	if d := call("conv-v910-under", map[string]any{"Path": "under_32767.txt"}); d.Decision != "allow" {
+		t.Fatalf("32767B <600L file = %+v, want allow", d)
 	}
 }
 

@@ -100,8 +100,8 @@ func TestReadLedgerClampsEndLineAtByteLimit(t *testing.T) {
 		if dec := callReadHook("conv-empty", map[string]any{"Path": "empty.go"}); dec.Decision != "allow" {
 			t.Fatalf("empty file 1st read: got %+v, want allow", dec)
 		}
-		if dec := callReadHook("conv-empty", map[string]any{"Path": "empty.go"}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[UNCHANGED]") {
-			t.Fatalf("empty file 2nd read: got %+v, want deny [UNCHANGED]", dec)
+		if dec := callReadHook("conv-empty", map[string]any{"Path": "empty.go"}); dec.Decision != "allow" || !strings.Contains(dec.Reason, "[UNCHANGED_NOTE]") {
+			t.Fatalf("empty file 2nd read: got %+v, want allow with [UNCHANGED_NOTE]", dec)
 		}
 	})
 
@@ -269,7 +269,7 @@ func TestUnrangedReadOf600LineFileDeniedWithSkeletonAndRangedRetryAllowed(t *tes
 	t.Run("range_edge_cases_and_secret_redaction", func(t *testing.T) {
 		var secretEnv strings.Builder
 		secretToken := strings.Join([]string{"gh", "p_", "1234567890abcdef1234567890abcdef1234"}, "")
-		for i := 0; i < 420; i++ {
+		for i := 0; i < 620; i++ {
 			if i%35 == 0 {
 				fmt.Fprintf(&secretEnv, "GITHUB_TOKEN=%s\n", secretToken)
 			} else {
@@ -313,7 +313,7 @@ func TestPreToolUseReadReusesStoreAndRecordsAtomicWatchdog(t *testing.T) {
 	dir, home := setupHookRepo(t), t.TempDir()
 	var large strings.Builder
 	large.WriteString("package sample\n\n")
-	for i := 3; i <= 420; i++ {
+	for i := 3; i <= 620; i++ {
 		fmt.Fprintf(&large, "func fn%03d() int { return %d }\n", i, i)
 	}
 	writeFile(t, dir, "large_reuse.go", large.String())
@@ -429,19 +429,31 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 		if d := callTool("conv-wc-full", "read_file", map[string]any{"Path": "small.go"}); d.Decision != "allow" {
 			t.Fatalf("read small.go = %+v, want allow", d)
 		}
-		if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": "cat small.go | wc -c"}); d.Decision != "allow" {
-			t.Fatalf("cat small.go | wc -c after full read = %+v, want allow", d)
+		if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": "cat small.go | wc -c"}); d.Decision != "allow" || d.Reason != "" {
+			t.Fatalf("cat small.go | wc -c after full read = %+v, want silent allow", d)
 		}
 		for _, cmd := range []string{"cat small.go", "cat small.go | tr a-z A-Z", "cat small.go | grep pat"} {
-			if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
-				t.Fatalf("%q after full read = %+v, want deny [UNCHANGED]", cmd, d)
+			if d := callTool("conv-wc-full", "run_command", map[string]any{"CommandLine": cmd}); d.Decision != "allow" || !strings.Contains(d.Reason, "[UNCHANGED_NOTE]") {
+				t.Fatalf("%q after full read of small file = %+v, want allow with [UNCHANGED_NOTE]", cmd, d)
 			}
 		}
-		if d := callTool("conv-lossless-pipe", "run_command", map[string]any{"CommandLine": "cat lossless.go | nl -ba"}); d.Decision != "allow" {
+		var medLossless strings.Builder
+		medLossless.WriteString("package sample\n\n")
+		for i := 3; i <= 265; i++ {
+			fmt.Fprintf(&medLossless, "// lossless line %03d\n", i)
+		}
+		writeFile(t, dir, "med_lossless.go", medLossless.String())
+		if d := callTool("conv-lossless-pipe", "run_command", map[string]any{"CommandLine": "cat med_lossless.go | nl -ba"}); d.Decision != "allow" {
 			t.Fatalf("1st lossless nl pipe = %+v, want allow", d)
 		}
-		if d := callTool("conv-lossless-pipe", "read_file", map[string]any{"Path": "lossless.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
-			t.Fatalf("read_file after lossless nl pipe = %+v, want deny [UNCHANGED]", d)
+		if d := callTool("conv-lossless-pipe", "read_file", map[string]any{"Path": "med_lossless.go"}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("read_file after lossless nl pipe on >250L file = %+v, want deny [UNCHANGED]", d)
+		}
+		if d := callTool("conv-lossless-small", "run_command", map[string]any{"CommandLine": "cat lossless.go | nl -ba"}); d.Decision != "allow" {
+			t.Fatalf("1st lossless nl pipe (small) = %+v, want allow", d)
+		}
+		if d := callTool("conv-lossless-small", "read_file", map[string]any{"Path": "lossless.go"}); d.Decision != "allow" || !strings.Contains(d.Reason, "[UNCHANGED_NOTE]") {
+			t.Fatalf("read_file after lossless nl pipe on small file = %+v, want allow with [UNCHANGED_NOTE]", d)
 		}
 	})
 

@@ -3,7 +3,6 @@ package hooks
 import (
 	"context"
 	"database/sql"
-	"slices"
 	"strings"
 	"time"
 
@@ -148,8 +147,6 @@ func HookBrainDeadline(ctx context.Context, o Options) time.Duration {
 }
 
 type parallelSliceOutcome struct {
-	slice        vet.SliceResult
-	pivots       []readledger.CapsulePivot
 	dirtySummary string
 	fastPath     bool
 	leftOut      []string
@@ -162,7 +159,6 @@ type parallelTurnHandles struct {
 	brainCh     chan vet.TurnBrainContext
 	brainCtx    context.Context
 	brainCancel context.CancelFunc
-	skillCh     chan []vet.SkillMeta
 }
 
 func (h parallelTurnHandles) cancel() {
@@ -174,30 +170,28 @@ func (h parallelTurnHandles) cancel() {
 	}
 }
 
-// HandleParallelHookTurn orchestrates parallel AST slice, brain context, and skill lookup for PreInvocation.
+// HandleParallelHookTurn orchestrates lean PreInvocation scope reconciliation and
+// progressive brain memory recall (skipping heavy AST slice & skill-digest dumps per ADR-546).
 func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, rawPrompt, cleanPrompt string, start time.Time) (string, string) {
 	convID := resolveHookConvID(state, in.ConversationID)
-	handles, promptFiles, skipHeavy := launchHookTurnHandles(ctx, d, o, sc, dir, convID, state, rawPrompt, cleanPrompt)
+	handles := launchHookTurnHandles(ctx, d, o, sc, dir, convID, state, rawPrompt, cleanPrompt)
 	defer handles.cancel()
 	cat, hasCat := telemetry.LoadModelsCatalog(o.Home)
 	modelInfo := telemetry.ResolvePreInvocationModelInfo(ctx, o.Home, cat, hasCat, toTelemetryConvInput(in), d.telemetryConvDeps(sc))
 	prev, recSk, recPiv := loadTurnHistoryCtx(ctx, sc, convID, state)
-	sliceOut, brainCtx, catalog, brainTimedOut, ok := collectParallelTurnWork(ctx, handles)
+	sliceOut, brainCtx, ok := collectParallelTurnWork(ctx, handles)
 	if !ok || ctx.Err() != nil {
 		return "", ""
 	}
-	sections, meta := finalizeParallelSections(ctx, d, o, sc, dir, in, state, modelInfo.ID, sliceOut)
+	sections, meta := finalizeParallelSections(ctx, o, sc, dir, in, state, modelInfo.ID, sliceOut)
 	if ctx.Err() != nil {
 		return "", ""
 	}
-	slice := sliceOut.slice
-	if !skipHeavy && !brainTimedOut && hasBrainTurnContext(o) && hasNewSliceFiles(promptFiles, slice.Files) && hasRemainingBudget(ctx, 15*time.Millisecond) {
-		brainCtx = callBrainTurnContextBounded(ctx, o, dir, cleanPrompt, slice.Files, brainCtx)
-	}
-	if rawPrompt == "" && len(sections) == 0 && slice.Capsule == "" && !meta.HasSignals() {
+	var slice vet.SliceResult
+	if rawPrompt == "" && len(sections) == 0 && !meta.HasSignals() {
 		return "", ""
 	}
-	vetRes := vet.VetPromptCoreWithHistory(rawPrompt, vet.ClassifyIntent(cleanPrompt, slice.SymbolHits), slice, brainCtx, catalog, prev, recSk, recPiv)
+	vetRes := vet.VetPromptCoreWithHistory(rawPrompt, vet.ClassifyIntent(cleanPrompt, slice.SymbolHits), slice, brainCtx, nil, prev, recSk, recPiv)
 	vetRes.SessionModel, vetRes.SessionModelDisplay, vetRes.SessionThinking = modelInfo.ID, modelInfo.Display, modelInfo.Thinking
 	finalizeParallelMeta(o.Home, sc, convID, state.GenerationID, state.TurnCount, modelInfo.ID, &vetRes, &slice, &brainCtx, &meta, sections)
 	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, convID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, slice, brainCtx, meta, sections, start)
@@ -205,30 +199,28 @@ func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, d
 	return sysMsg, banner
 }
 
-func launchHookTurnHandles(ctx context.Context, d Deps, o Options, sc *Scope, dir, convID string, state readledger.SessionState, rawPrompt, cleanPrompt string) (parallelTurnHandles, []string, bool) {
+func launchHookTurnHandles(ctx context.Context, d Deps, o Options, sc *Scope, dir, convID string, state readledger.SessionState, rawPrompt, cleanPrompt string) parallelTurnHandles {
 	bp := strings.HasPrefix(strings.TrimSpace(rawPrompt), "!")
 	initIntent := vet.ClassifyIntent(cleanPrompt, 1)
 	skipHeavy := !state.Compacted && !bp && (initIntent == vet.IntentApproval || initIntent == vet.IntentTrivial)
 	promptFiles := vet.ExtractPromptAndSliceFiles(cleanPrompt, nil)
 	if !skipHeavy {
-		return startParallelTurnWork(ctx, d, o, sc, dir, convID, cleanPrompt, state, promptFiles), promptFiles, false
+		return startParallelTurnWork(ctx, d, o, sc, dir, convID, cleanPrompt, state, promptFiles)
 	}
 	if sc != nil && sc.St != nil {
-		return startParallelScopeOnly(ctx, d, o, sc, dir, convID, state), promptFiles, true
+		return startParallelScopeOnly(ctx, d, o, sc, dir, convID, state)
 	}
-	return parallelTurnHandles{}, promptFiles, true
+	return parallelTurnHandles{}
 }
 
-func finalizeParallelSections(ctx context.Context, d Deps, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID string, sliceOut parallelSliceOutcome) ([]string, telemetry.TurnBannerMeta) {
+func finalizeParallelSections(ctx context.Context, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID string, sliceOut parallelSliceOutcome) ([]string, telemetry.TurnBannerMeta) {
 	if sc != nil && len(sliceOut.leftOut) > 0 {
 		sc.LeftOut = sliceOut.leftOut
 	}
-	sections, meta := buildParallelTurnSections(o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
-	if ctx.Err() == nil && sliceOut.slice.Capsule != "" {
-		meta.PivotCount = sliceOut.slice.Pivots
-		preseedHookSlicePivots(d, sc, o, dir, resolveHookConvID(state, in.ConversationID), state.TurnCount, sliceOut.pivots)
+	if ctx.Err() != nil {
+		return nil, telemetry.TurnBannerMeta{}
 	}
-	return sections, meta
+	return buildParallelTurnSections(o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
 }
 
 func completeTurnCompactionReprime(ctx context.Context, sc *Scope, in HookInput, state readledger.SessionState, meta telemetry.TurnBannerMeta, sysMsg string) {
@@ -251,19 +243,6 @@ func invokeBrainTurnContext(ctx context.Context, o Options, dir, prompt string, 
 		return o.BrainTurnContextCtx(ctx, dir, o.Home, prompt, files)
 	}
 	return o.BrainTurnContext(dir, o.Home, prompt, files)
-}
-
-func callBrainTurnContextBounded(ctx context.Context, o Options, dir, cleanPrompt string, files []string, fallback vet.TurnBrainContext) vet.TurnBrainContext {
-	bctx, cancel := context.WithTimeout(ctx, min(HookBrainDeadline(ctx, o), 35*time.Millisecond))
-	defer cancel()
-	ch := make(chan vet.TurnBrainContext, 1)
-	go func() { ch <- invokeBrainTurnContext(bctx, o, dir, cleanPrompt, files) }()
-	select {
-	case res := <-ch:
-		return res
-	case <-bctx.Done():
-		return fallback
-	}
 }
 
 func dedupContextKnee(home string, sc *Scope, convID, modelID string, state readledger.SessionState) (string, string) {
@@ -314,39 +293,23 @@ func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, s
 	return sections, meta
 }
 
-func startParallelScopeOnly(ctx context.Context, d Deps, o Options, sc *Scope, dir, convID string, state readledger.SessionState) parallelTurnHandles {
+func startParallelScopeOnly(ctx context.Context, d Deps, o Options, sc *Scope, _ string, _ string, _ readledger.SessionState) parallelTurnHandles {
 	sliceCtx, sliceCancel := context.WithTimeout(ctx, HookSliceDeadline(ctx, o))
-	sliceOpts := o
-	sliceOpts.Dir, sliceOpts.Session = dir, convID
 	return parallelTurnHandles{
-		sliceCh:     launchParallelScopeAndVetSlice(sliceCtx, d, sliceOpts, sc, "", state),
+		sliceCh:     launchParallelScopeReconcile(sliceCtx, d, sc),
 		sliceCtx:    sliceCtx,
 		sliceCancel: sliceCancel,
 	}
 }
 
 func startParallelTurnWork(ctx context.Context, d Deps, o Options, sc *Scope, dir, convID, cleanPrompt string, state readledger.SessionState, promptFiles []string) parallelTurnHandles {
-	sliceCtx, sliceCancel := context.WithTimeout(ctx, HookSliceDeadline(ctx, o))
-	sliceOpts := o
-	sliceOpts.Dir = dir
-	sliceOpts.Session = convID
-	h := parallelTurnHandles{
-		sliceCh:     launchParallelScopeAndVetSlice(sliceCtx, d, sliceOpts, sc, cleanPrompt, state),
-		sliceCtx:    sliceCtx,
-		sliceCancel: sliceCancel,
-	}
+	h := startParallelScopeOnly(ctx, d, o, sc, dir, convID, state)
 	if hasBrainTurnContext(o) {
 		brainCtx, brainCancel := context.WithTimeout(ctx, HookBrainDeadline(ctx, o))
 		h.brainCtx, h.brainCancel = brainCtx, brainCancel
 		h.brainCh = make(chan vet.TurnBrainContext, 1)
 		go func() {
 			h.brainCh <- invokeBrainTurnContext(brainCtx, o, dir, cleanPrompt, promptFiles)
-		}()
-	}
-	if o.SkillCatalog != nil {
-		h.skillCh = make(chan []vet.SkillMeta, 1)
-		go func() {
-			h.skillCh <- o.SkillCatalog(o.Home)
 		}()
 	}
 	return h
@@ -364,17 +327,12 @@ func loadTurnHistoryCtx(ctx context.Context, sc *Scope, convID string, state rea
 	return prev, recSk, recPiv
 }
 
-func collectParallelTurnWork(ctx context.Context, h parallelTurnHandles) (parallelSliceOutcome, vet.TurnBrainContext, []vet.SkillMeta, bool, bool) {
-	brainCtx, brainTimedOut, ok := awaitParallelBrain(ctx, h)
+func collectParallelTurnWork(ctx context.Context, h parallelTurnHandles) (parallelSliceOutcome, vet.TurnBrainContext, bool) {
+	brainCtx, _, ok := awaitParallelBrain(ctx, h)
 	if !ok {
-		return parallelSliceOutcome{}, vet.TurnBrainContext{}, nil, true, false
+		return parallelSliceOutcome{}, vet.TurnBrainContext{}, false
 	}
-	sliceOut := awaitParallelSlice(h)
-	catalog, ok := awaitParallelSkills(ctx, h.skillCh)
-	if !ok {
-		return parallelSliceOutcome{}, vet.TurnBrainContext{}, nil, brainTimedOut, false
-	}
-	return sliceOut, brainCtx, catalog, brainTimedOut, true
+	return awaitParallelSlice(h), brainCtx, true
 }
 
 func awaitParallelBrain(ctx context.Context, h parallelTurnHandles) (vet.TurnBrainContext, bool, bool) {
@@ -416,33 +374,6 @@ func awaitParallelSlice(h parallelTurnHandles) parallelSliceOutcome {
 	}
 }
 
-func awaitParallelSkills(ctx context.Context, ch <-chan []vet.SkillMeta) ([]vet.SkillMeta, bool) {
-	if ch == nil {
-		return nil, true
-	}
-	select {
-	case catalog := <-ch:
-		return catalog, true
-	default:
-	}
-	select {
-	case catalog := <-ch:
-		return catalog, true
-	case <-ctx.Done():
-		return nil, false
-	}
-}
-
-func preseedHookSlicePivots(d Deps, sc *Scope, o Options, dir, convID string, turnNum int, pivots []readledger.CapsulePivot) {
-	if len(pivots) == 0 {
-		return
-	}
-	sliceOpts := o
-	sliceOpts.Dir = dir
-	sliceOpts.Session = convID
-	preseedCapsulePivots(d, sc, sliceOpts, turnNum, pivots)
-}
-
 func finalizeParallelMeta(home string, sc *Scope, convID string, genID, turnNum int, modelID string, vetRes *vet.Result, slice *vet.SliceResult, brainCtx *vet.TurnBrainContext, meta *telemetry.TurnBannerMeta, sections []string) {
 	if sc != nil && sc.St != nil && sc.St.SQLDB != nil {
 		filterSessionDedupTurn(sc.St.SQLDB, convID, genID, turnNum, vetRes, slice, brainCtx)
@@ -454,37 +385,22 @@ func finalizeParallelMeta(home string, sc *Scope, convID string, genID, turnNum 
 	meta.SessionModelResolved = true
 }
 
-func launchParallelScopeAndVetSlice(sliceCtx context.Context, d Deps, sliceOpts Options, sc *Scope, prompt string, state readledger.SessionState) chan parallelSliceOutcome {
+func launchParallelScopeReconcile(sliceCtx context.Context, d Deps, sc *Scope) chan parallelSliceOutcome {
 	ch := make(chan parallelSliceOutcome, 1)
 	if sc == nil || sc.St == nil || len(sc.Projects) == 0 {
 		ch <- parallelSliceOutcome{}
 		return ch
 	}
 	root := sc.Projects[0]
-	projects := append([]string(nil), sc.Projects...)
 	dbPath := sc.St.Path
 	go func() {
-		ch <- runParallelScopeAndVetSlice(sliceCtx, d, sliceOpts, root, projects, dbPath, prompt, state)
+		if sliceCtx.Err() != nil {
+			ch <- parallelSliceOutcome{}
+			return
+		}
+		ch <- reconcileParallelScopeSnapshot(sliceCtx, d, root, dbPath)
 	}()
 	return ch
-}
-
-func runParallelScopeAndVetSlice(sliceCtx context.Context, d Deps, sliceOpts Options, root string, projects []string, dbPath, prompt string, state readledger.SessionState) parallelSliceOutcome {
-	if sliceCtx.Err() != nil {
-		return parallelSliceOutcome{}
-	}
-	out := reconcileParallelScopeSnapshot(sliceCtx, d, root, dbPath)
-	if prompt == "" || sliceCtx.Err() != nil || d.OpenSliceReadOnlyStore == nil {
-		return out
-	}
-	roSt := d.OpenSliceReadOnlyStore(dbPath)
-	if roSt == nil {
-		return out
-	}
-	defer roSt.Close()
-	roScope := &Scope{St: roSt, Projects: projects, LeftOut: out.leftOut}
-	out.slice, out.pivots = BuildVetSliceCtx(sliceCtx, d, roScope, sliceOpts, prompt, state, false)
-	return out
 }
 
 func reconcileParallelScopeSnapshot(sliceCtx context.Context, d Deps, root, dbPath string) parallelSliceOutcome {
@@ -505,18 +421,6 @@ func reconcileParallelScopeSnapshot(sliceCtx context.Context, d Deps, root, dbPa
 		fastPath:     fast,
 		leftOut:      append([]string(nil), prepSc.LeftOut...),
 	}
-}
-
-func hasNewSliceFiles(promptFiles, sliceFiles []string) bool {
-	if len(sliceFiles) == 0 {
-		return false
-	}
-	for _, sf := range sliceFiles {
-		if !slices.Contains(promptFiles, sf) {
-			return true
-		}
-	}
-	return false
 }
 
 func hasRemainingBudget(ctx context.Context, minRem time.Duration) bool {

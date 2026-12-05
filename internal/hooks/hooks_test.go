@@ -1832,3 +1832,63 @@ func TestMarkStopNudgeInFileCapsTotalStampBytes(t *testing.T) {
 		t.Fatalf("oversized single entry should log telemetry, got %q", errBuf.String())
 	}
 }
+
+func TestSessionStartPartialScaffoldAdvisory(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	nowFn := func() time.Time { return time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC) }
+
+	runStart := func(repoDir string) string {
+		t.Helper()
+		var buf bytes.Buffer
+		if err := HandleSessionStart(context.Background(), Deps{}, Options{Home: home, NowFunc: nowFn}, repoDir, HookInput{}, &buf); err != nil {
+			t.Fatalf("HandleSessionStart(%s): %v", repoDir, err)
+		}
+		var out PreInvocationOutput
+		if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal %q: %v", buf.String(), err)
+		}
+		if len(out.InjectSteps) == 0 || out.InjectSteps[0].SystemMessage == nil {
+			return ""
+		}
+		return out.InjectSteps[0].SystemMessage.SystemMessage
+	}
+
+	// 1. Partial scaffold (.agents/ without root AGENTS.md): emits 1-line advisory naming missing docs and /fyr-init-project.
+	partial := makePhase1GitRepo(t)
+	if err := os.MkdirAll(filepath.Join(partial, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(partial, "PRD.md"), []byte("# PRD\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	msgPartial := runStart(partial)
+	for _, want := range []string{"Scaffold:", "partial-scaffold:", "AGENTS.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md", "/fyr-init-project"} {
+		if !strings.Contains(msgPartial, want) {
+			t.Errorf("partial-scaffold SessionStart missing %q:\n%s", want, msgPartial)
+		}
+	}
+	for _, line := range strings.Split(msgPartial, "\n") {
+		if strings.Contains(line, "partial-scaffold:") && strings.Contains(line, "PRD.md") {
+			t.Errorf("partial-scaffold line falsely listed existing PRD.md: %q", line)
+		}
+	}
+
+	// 2. Fully scaffolded (.agents/ + AGENTS.md): omits partial-scaffold advisory.
+	full := makePhase1GitRepo(t)
+	if err := os.MkdirAll(filepath.Join(full, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(full, "AGENTS.md"), []byte("# AGENTS\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if msgFull := runStart(full); strings.Contains(msgFull, "partial-scaffold:") {
+		t.Errorf("fully scaffolded repo emitted partial-scaffold advisory:\n%s", msgFull)
+	}
+
+	// 3. Completely unscaffolded (no .agents/): omits partial-scaffold advisory.
+	unscaf := makePhase1GitRepo(t)
+	if msgUnscaf := runStart(unscaf); strings.Contains(msgUnscaf, "partial-scaffold:") {
+		t.Errorf("unscaffolded repo emitted partial-scaffold advisory:\n%s", msgUnscaf)
+	}
+}

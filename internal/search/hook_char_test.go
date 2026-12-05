@@ -203,7 +203,7 @@ func TestSearchHooksCharacterization(t *testing.T) {
 			t.Errorf("SystemMessage.Metadata must be nil, got %+v", resp.InjectSteps[0].SystemMessage.Metadata)
 		}
 		msg := resp.InjectSteps[0].SystemMessage.SystemMessage
-		for _, want := range []string{"[FYR_TURN_CONTRACT] PRE_INVOCATION", "core/engine.go", "RunEngine"} {
+		for _, want := range []string{"[FYR_TURN_CONTRACT] PRE_INVOCATION", "Targets:   core/engine.go", "Verify:    go test -race ./core/..."} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("pre-invocation systemMessage missing %q:\n%s", want, msg)
 			}
@@ -232,6 +232,7 @@ func TestSearchHooksCharacterization(t *testing.T) {
 	}
 
 	t.Run("pre-tool-use allows first ranged read denies unchanged reread and denies bash cat", func(t *testing.T) {
+		// Small file (<= 250 lines & <= 12 KiB) returns allow + [UNCHANGED_NOTE] advisory on unchanged re-read.
 		if d := invokePreTool(t, "read_file", map[string]any{
 			"Path": "cmd/app/main.go", "StartLine": 1, "EndLine": 7,
 		}); d.Decision != "allow" {
@@ -239,13 +240,35 @@ func TestSearchHooksCharacterization(t *testing.T) {
 		}
 		if d := invokePreTool(t, "read_file", map[string]any{
 			"Path": "cmd/app/main.go", "StartLine": 1, "EndLine": 7,
-		}); d.Decision != "deny" || !strings.Contains(d.Reason, "[UNCHANGED]") {
-			t.Fatalf("2nd identical read_file = %+v, want deny [UNCHANGED]", d)
+		}); d.Decision != "allow" || !strings.Contains(d.Reason, "[UNCHANGED_NOTE]") {
+			t.Fatalf("2nd identical small read_file = %+v, want allow with [UNCHANGED_NOTE]", d)
 		}
 		if d := invokePreTool(t, "run_command", map[string]any{
 			"CommandLine": "cat cmd/app/main.go",
-		}); d.Decision != "deny" {
-			t.Fatalf("run_command cat already-read file = %+v, want deny", d)
+		}); d.Decision != "allow" || !strings.Contains(d.Reason, "[UNCHANGED_NOTE]") {
+			t.Fatalf("run_command cat small already-read file = %+v, want allow with [UNCHANGED_NOTE]", d)
+		}
+		// Large file (> 250 lines) still hard-denies unchanged re-read and bash cat with [UNCHANGED].
+		var large strings.Builder
+		large.WriteString("package main\n\n")
+		for i := 3; i <= 265; i++ {
+			large.WriteString("// padding line\n")
+		}
+		writeFile(t, dir, "cmd/app/big.go", large.String())
+		if d := invokePreTool(t, "read_file", map[string]any{
+			"Path": "cmd/app/big.go", "StartLine": 1, "EndLine": 265,
+		}); d.Decision != "allow" {
+			t.Fatalf("1st ranged read_file big.go = %+v, want allow", d)
+		}
+		if d := invokePreTool(t, "read_file", map[string]any{
+			"Path": "cmd/app/big.go", "StartLine": 1, "EndLine": 265,
+		}); d.Decision != "deny" || !strings.Contains(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("2nd identical big read_file = %+v, want deny [UNCHANGED]", d)
+		}
+		if d := invokePreTool(t, "run_command", map[string]any{
+			"CommandLine": "cat cmd/app/big.go",
+		}); d.Decision != "deny" || !strings.Contains(d.Reason, "[UNCHANGED]") {
+			t.Fatalf("run_command cat big already-read file = %+v, want deny [UNCHANGED]", d)
 		}
 	})
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -56,11 +57,29 @@ func HandleSessionStart(ctx context.Context, d Deps, o Options, dir string, _ Ho
 		Now:        extractTodoNow(d, filepath.Join(root, "TODO.md"), 6),
 		DailyAlert: ExtractSessionDailyAlert(d, o.Home),
 		Retention:  extractSessionRetention(ctx, d, o, now),
+		Scaffold:   sessionPartialScaffoldAdvisory(root),
 		Status:     CollectSessionGitSummary(d, root),
 	}
 	rendered := FitSessionStartCapsule(&cap, SessionStartMaxBytes)
 	writePreInvocation(out, rendered, "")
 	return nil
+}
+
+func sessionPartialScaffoldAdvisory(root string) string {
+	fi, err := os.Lstat(filepath.Join(root, ".agents"))
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return ""
+	}
+	if afi, err := os.Lstat(filepath.Join(root, "AGENTS.md")); err == nil && afi.Mode().IsRegular() {
+		return ""
+	}
+	var missing []string
+	for _, doc := range []string{"AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md"} {
+		if dfi, err := os.Lstat(filepath.Join(root, doc)); err != nil || !dfi.Mode().IsRegular() {
+			missing = append(missing, doc)
+		}
+	}
+	return fmt.Sprintf("partial-scaffold: .agents/ exists without root AGENTS.md (missing: %s) — run /fyr-init-project", strings.Join(missing, ", "))
 }
 
 func extractSessionRetention(ctx context.Context, d Deps, o Options, now time.Time) string {
@@ -219,6 +238,8 @@ func trimSessionStartCapsuleStep(cap *telemetry.SessionStartCapsule) bool {
 		cap.DailyAlert = ""
 	case cap.Retention != "":
 		cap.Retention = ""
+	case cap.Scaffold != "":
+		cap.Scaffold = ""
 	case len(cap.Status.Branch) > 24:
 		cap.Status.Branch = truncateUTF8Bytes(cap.Status.Branch, 24)
 	case cap.Status.Branch != "":

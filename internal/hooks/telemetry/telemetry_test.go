@@ -70,16 +70,24 @@ func TestBannerDirectiveAndModelResolution(t *testing.T) {
 	if d := PreInvocationDirective(vet.Result{Gate: vet.GatePassThrough}); d != "PASS_THROUGH" {
 		t.Fatalf("directive = %q, want PASS_THROUGH", d)
 	}
-	if d := PreInvocationDirective(vet.Result{Gate: vet.GateVetFirst}); d != "VET_FIRST" {
-		t.Fatalf("directive = %q, want VET_FIRST", d)
+	if d := PreInvocationDirective(vet.Result{Gate: vet.GateVetFirst}); d != "ENRICH_AND_PROCEED" {
+		t.Fatalf("retired GateVetFirst directive = %q, want ENRICH_AND_PROCEED", d)
 	}
-	coordRes := vet.Result{
+	twoSubRes := vet.Result{
 		Gate:     vet.GateEnrichAndProceed,
 		Intent:   vet.IntentFeature,
 		Subtasks: []vet.SubtaskSlice{{ID: "S1"}, {ID: "S2"}},
 	}
+	if d := PreInvocationDirective(twoSubRes); d != "ENRICH_AND_PROCEED" {
+		t.Fatalf("2-subtask directive = %q, want ENRICH_AND_PROCEED", d)
+	}
+	coordRes := vet.Result{
+		Gate:     vet.GateEnrichAndProceed,
+		Intent:   vet.IntentFeature,
+		Subtasks: []vet.SubtaskSlice{{ID: "S1"}, {ID: "S2"}, {ID: "S3"}},
+	}
 	if d := PreInvocationDirective(coordRes); d != "COORDINATE_SUBTASKS" {
-		t.Fatalf("directive = %q, want COORDINATE_SUBTASKS", d)
+		t.Fatalf("3-subtask directive = %q, want COORDINATE_SUBTASKS", d)
 	}
 
 	res := vet.Result{

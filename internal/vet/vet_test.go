@@ -223,9 +223,8 @@ func TestSynthesizeImprovedPromptAndSkillScoring(t *testing.T) {
 		TargetFiles:     []string{"internal/vet/vet.go"},
 		SuggestedVerify: "go test -race ./internal/vet/...",
 	}
-	got := SynthesizeImprovedPrompt("update vet.go", res, SliceResult{}, TurnBrainContext{}, nil)
-	if !strings.Contains(got, "[VET_IMPROVED_PROMPT]") || !strings.Contains(got, "targets: internal/vet/vet.go") {
-		t.Errorf("unexpected SynthesizeImprovedPrompt:\n%s", got)
+	if got := SynthesizeImprovedPrompt("update vet.go", res, SliceResult{}, TurnBrainContext{}, nil); got != "" {
+		t.Errorf("retired SynthesizeImprovedPrompt must return empty, got:\n%s", got)
 	}
 	// Must-skip on QUESTION intent.
 	qRes := res
@@ -323,52 +322,57 @@ func TestClassifyIntentKickoffPreflight(t *testing.T) {
 		want   IntentMode
 	}{
 		{
-			name:   "kickoff standalone preflight line",
-			prompt: "Project: this clone\nPlan: PLAN-2026-12-03-foo\n\n/fyr-preflight v9.19.0",
+			name:   "kickoff standalone release line",
+			prompt: "Project: this clone\nPlan: PLAN-2026-12-03-foo\n\n/fyr-release v11.0.0",
 			want:   IntentRelease,
 		},
 		{
-			name:   "kickoff run preflight",
-			prompt: "Project: this clone\nStanding approvals: run tests\nRun /fyr-preflight v9.19.0 and report.",
+			name:   "kickoff run release",
+			prompt: "Project: this clone\nStanding approvals: run tests\nRun /fyr-release v11.0.0 and report.",
 			want:   IntentRelease,
 		},
 		{
-			name:   "kickoff backticked preflight with sandbox preamble",
-			prompt: SandboxPreamblePrefix + " sandbox.\n" + SandboxPreambleEnd + "\nProject: this clone\nNext: run `/fyr-preflight v9.19.0`.",
+			name:   "kickoff backticked release with sandbox preamble",
+			prompt: SandboxPreamblePrefix + " sandbox.\n" + SandboxPreambleEnd + "\nProject: this clone\nNext: run `/fyr-release v11.0.0`.",
 			want:   IntentRelease,
 		},
 		{
-			name:   "kickoff files header preflight command",
-			prompt: "Files: PRD.md\nGoal: /fyr-preflight",
+			name:   "kickoff files header release command",
+			prompt: "Files: PRD.md\nGoal: /fyr-release v11.0.0",
 			want:   IntentRelease,
+		},
+		{
+			name:   "negative: kickoff legacy preflight does not classify release",
+			prompt: "Project: this clone\nGoal: /fyr-preflight v11.0.0",
+			want:   IntentTask,
 		},
 		{
 			name:   "negative: kickoff referencing skill file path",
-			prompt: "Files: skills/fyr-preflight/SKILL.md\nGoal: tighten prose in skills/fyr-preflight/SKILL.md",
+			prompt: "Files: skills/fyr-release/SKILL.md\nGoal: tighten prose in skills/fyr-release/SKILL.md",
 			want:   IntentTask,
 		},
 		{
-			name:   "negative: kickoff never header mentions preflight",
-			prompt: "Project: this clone\nNever: run /fyr-preflight or push tags\nGoal: implement Phase 1 hooks",
+			name:   "negative: kickoff never header mentions release",
+			prompt: "Project: this clone\nNever: run /fyr-release or push tags\nGoal: implement Phase 1 hooks",
 			want:   IntentTask,
 		},
 		{
-			name:   "negative: kickoff body forbids preflight",
-			prompt: "Project: this clone\nGoal: finish Phase 1 hooks; do not run /fyr-preflight.",
+			name:   "negative: kickoff body forbids release",
+			prompt: "Project: this clone\nGoal: finish Phase 1 hooks; do not run /fyr-release.",
 			want:   IntentTask,
 		},
 		{
-			name:   "negative: kickoff conditional future preflight",
-			prompt: "Project: this clone\nGoal: implement Phase 1; after phase 6 run /fyr-preflight",
+			name:   "negative: kickoff conditional future release",
+			prompt: "Project: this clone\nGoal: implement Phase 1; after phase 6 run /fyr-release",
 			want:   IntentTask,
 		},
 		{
-			name:   "negative: kickoff partial token /fyr-preflight-extra",
-			prompt: "Project: this clone\nGoal: test /fyr-preflight-extra helper",
+			name:   "negative: kickoff partial token /fyr-release-extra",
+			prompt: "Project: this clone\nGoal: test /fyr-release-extra helper",
 			want:   IntentTask,
 		},
 		{
-			name:   "negative: normal kickoff without preflight",
+			name:   "negative: normal kickoff without release",
 			prompt: "Project: this clone\nPlan: PLAN-2026-12-03-foo\nGoal: implement Phase 1 hooks",
 			want:   IntentTask,
 		},
@@ -398,5 +402,66 @@ func TestRouteFeatureLookupUsesFyrAstSlice(t *testing.T) {
 		if strings.Contains(got, "fyr search --slice") {
 			t.Errorf("RouteFeature(%q, %q) returned deprecated shim %q", tc.prompt, tc.intent, got)
 		}
+	}
+}
+
+func TestV11LeanReleaseAndAdvisoryCoordinator(t *testing.T) {
+	t.Parallel()
+	catalog := []SkillMeta{
+		{Name: "fyr-release", Description: "Release gate and tagging path (/fyr-release): DoD signoff, diff gating, tag main."},
+		{Name: "fyr-preflight", Description: "Release gate and tagging path (/fyr-preflight): DoD signoff, diff gating, SHIP/NO-SHIP report."},
+		{Name: "golang", Description: "Go conventions and table-driven race tests."},
+	}
+	// Casual prose and legacy preflight slashes must NEVER classify as IntentRelease or inject fyr-release.
+	for _, prose := range []string{
+		"ship it",
+		"deploy",
+		"release this",
+		"cut v1.0.0",
+		"let us release this feature and deploy v1.0.0 soon",
+		"/fyr-preflight v1.0.0",
+		"/preflight v1.0.0",
+	} {
+		intent := ClassifyIntent(prose, 0)
+		if intent == IntentRelease {
+			t.Errorf("ClassifyIntent(%q) = IntentRelease, want non-release", prose)
+		}
+		skills, _ := MatchSkills(prose, intent, nil, catalog)
+		for _, s := range skills {
+			if s.Name == "fyr-release" || (s.Name == "fyr-preflight" && !strings.Contains(prose, "fyr-preflight")) {
+				t.Errorf("MatchSkills(%q) unexpectedly injected %s", prose, s.Name)
+			}
+		}
+	}
+	if got := ClassifyIntent("/fyr-release v11.0.0", 0); got != IntentRelease {
+		t.Errorf("ClassifyIntent(/fyr-release v11.0.0) = %q, want RELEASE", got)
+	}
+	if got := RouteFeature("/fyr-release v11.0.0", IntentRelease, catalog); got != "/fyr-release" {
+		t.Errorf("RouteFeature(IntentRelease) = %q, want /fyr-release", got)
+	}
+	// VET_FIRST and EXECUTE_IMPROVED_PROMPT are retired from active routing.
+	vague := VetPromptCoreWithHistory("Build a new caching system", "", SliceResult{}, TurnBrainContext{
+		Conflicts: []string{"ADR-1 conflict"},
+	}, catalog, nil, nil, nil)
+	if vague.Gate == GateVetFirst {
+		t.Errorf("DecideGate returned retired GateVetFirst: %+v", vague)
+	}
+	if dir := Directive(vague); dir == "VET_FIRST" || dir == "EXECUTE_IMPROVED_PROMPT" {
+		t.Errorf("Directive returned retired %q", dir)
+	}
+	// Coordinator decomposition requires >= 3 slices and NEVER fires on BUG or REVIEW.
+	twoPkg := "Update internal/a/a.go; update internal/b/b.go"
+	if got := DecomposeSubtasks(twoPkg, IntentTask, SliceResult{}, nil, nil); len(got) != 0 {
+		t.Errorf("2-package prompt should not decompose (threshold is >= 3), got %+v", got)
+	}
+	threePkg := "1. Update internal/a/a.go 2. Update internal/b/b.go 3. Update internal/c/c.go"
+	if got := DecomposeSubtasks(threePkg, IntentBug, SliceResult{}, nil, nil); len(got) != 0 {
+		t.Errorf("BUG intent must never decompose, got %+v", got)
+	}
+	if got := DecomposeSubtasks(threePkg, IntentReview, SliceResult{}, nil, nil); len(got) != 0 {
+		t.Errorf("REVIEW intent must never decompose, got %+v", got)
+	}
+	if got := DecomposeSubtasks(threePkg, IntentTask, SliceResult{}, nil, nil); len(got) != 3 {
+		t.Errorf("3-package TASK prompt got %d slices, want 3: %+v", len(got), got)
 	}
 }

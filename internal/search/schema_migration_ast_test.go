@@ -613,7 +613,7 @@ func TestClampRowSurvivesEdit(t *testing.T) {
 	dir, home := setupHookRepo(t), t.TempDir()
 	var buf strings.Builder
 	buf.WriteString("package big\n")
-	for i := 2; i <= 450; i++ {
+	for i := 2; i <= 620; i++ {
 		fmt.Fprintf(&buf, "func Fn%03d() int { return %d }\n", i, i)
 	}
 	writeFile(t, dir, "big.go", buf.String())
