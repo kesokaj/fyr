@@ -934,32 +934,35 @@ async def _run_stage(spec, stage_route=None):
 
 log(_wf.routing_log_line(route))
 release_lock = _acquire_release_lock(version=version)
-if release_lock["status"] == "refused":
-    log(f"[release] release.lock refused: {release_lock['reason']}")
+lock_refused = release_lock["status"] == "refused"
+if lock_refused:
+    log(f"[release] fail-closed NO-SHIP: release.lock refused: {release_lock['reason']}")
 elif release_lock["status"] == "preserved":
     log("[release] release.lock preserved (existing fresh outer lock)")
 
 stages = []
 try:
-    if unsafe_changed_paths:
+    if lock_refused:
+        pass
+    elif unsafe_changed_paths:
         log(f"[release] fail-closed NO-SHIP: {len(unsafe_changed_paths)} unsafe/non-UTF-8 changed path(s): {', '.join(unsafe_changed_paths[:5])}")
     elif parallel_specs:
         phase("Parallel review and security")
         stages = await parallel(parallel_specs, _run_stage)
 
-    if not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
+    if not lock_refused and not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
         verifier_route = eval_route if eval_route is not None else _resolve_verifier_route(args, _CONVERSATION_ID)
         log(_verifier_routing_log_line(verifier_route))
         phase("Live e2e verification")
         stages.append(await _run_stage(_verifier_spec(scope_text, version, date, verify_tiers), verifier_route))
 
-    gate_verdict = "NO-SHIP" if (unsafe_changed_paths or not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
+    gate_verdict = "NO-SHIP" if (lock_refused or unsafe_changed_paths or not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
     for res in stages:
         log(f"[{res.get('stage')}] status={res.get('status')} verdict={res.get('verdict')} blocking={res.get('blocking')} -> {res.get('artifact_path')}")
 
     failed_n = sum(1 for r in stages if _stage_blocked(r))
     units_n = len(stages)
-    if unsafe_changed_paths:
+    if lock_refused or unsafe_changed_paths:
         units_n = max(units_n, 1)
         failed_n = max(failed_n, 1)
     overall_status = "PASS" if gate_verdict == "SHIP" else "FAIL"
@@ -978,6 +981,7 @@ print(json.dumps({
     "gate_verdict": gate_verdict,
     "shard_count": len(shards),
     "unsafe_changed_paths": unsafe_changed_paths,
+    "release_lock": {"status": release_lock["status"], "reason": release_lock["reason"]},
     "model_routing": _wf.routing_summary(route),
     "verifier_routing": _wf.routing_summary(verifier_route),
     "stages": stages,

@@ -34,6 +34,7 @@ Exact contract validated by `scripts/validate_audit.py`. Hunters, the Disprover,
 
 `workflows/audit_parallel.py` emits a redacted JSON summary for both `"hunters"` and `"disprover"` phases.
 
+- `hunter_model` *(string, `"hunters"` phase only)*: Resolved headless hunter model ID when enabled (`""` on native fallback). Forward `hunter_model` (or `hunter_routing: phase2["model_routing"]`) into Phase 3 (`phase: "disprover"`) so `audit_parallel.py` passes `--caller-model` and separates Hunter vs Disprover families/subfamilies.
 - `home_error` *(optional string)*: Present only when `args.fyr_home` or `args.home` fails `normalize_fyr_home` validation. When set, external artifact writes (`agents_dir`) are disabled and the validation message is included at the top level of the workflow output JSON.
 
 ## Phase 2 Hunter Candidate Shape

@@ -925,13 +925,13 @@ def _extract_hunter_model(args_dict):
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         hr = args_dict.get("hunter_routing")
         raw = hr.get("model") if isinstance(hr, dict) and hr.get("enabled") else ""
-    valid = _wf.resolve_caller_model({}, raw)
+    valid = _wf.valid_model_id(raw)
     if not valid and raw is not None and str(raw).strip():
         _log_redacted(f"[disprover] ignoring invalid hunter_model: {_wf.safe_err_reason(raw, max_len=80)}")
     return valid
 
 def _resolve_disprover_route(wf_args_dict, conversation_id, hunter_model=""):
-    eff_caller = _wf.resolve_caller_model({}, hunter_model) or _wf.resolve_caller_model(wf_args_dict)
+    eff_caller = _wf.valid_model_id(hunter_model) or _wf.resolve_caller_model(wf_args_dict)
     return _wf.resolve_cross_family_route(wf_args_dict, conversation_id=conversation_id, role="judge", caller_model=eff_caller)
 
 async def _try_headless(prompt_text, schema, active_route, validate_fn, render_fn, label):

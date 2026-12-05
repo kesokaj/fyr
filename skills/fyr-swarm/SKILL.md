@@ -72,11 +72,11 @@ Done when: <Checkpoint expect or targeted base-check/test passes> (where Done wh
 
 ## Coordinator write notice (`[COORDINATOR_GUARD]`)
 
-On active `COORDINATE_SUBTASKS` turns (`subtask_count >= 3` in `vet_history`) or whenever a `coordinator-only` marker (`<root>/.agents/scratch/coordinator-only` or `~/.config/fyr/coordinator-only`) exists, `PreToolUse` emits an advisory `[COORDINATOR_GUARD]` notice (no hard edit denial) reminding the Coordinator to delegate multi-slice edits to isolated `workspace="share"` workers.
+On automatic `COORDINATE_SUBTASKS` turns (`subtask_count >= 3` on `FEATURE`/`TASK` turns in `vet_history`), `PreToolUse` emits an advisory `[COORDINATOR_GUARD]` notice (zero hard edit denials) reminding the Coordinator to delegate multi-slice edits to isolated `workspace="share"` workers. An explicit opt-in regular `coordinator-only` marker (`<root>/.agents/scratch/coordinator-only` or `~/.config/fyr/coordinator-only`) still enforces a hard block on unexempt main-checkout edits until removed or bypassed.
 
 | Write surface | Decision | Notes |
 |---|---|---|
-| Main checkout source or root docs (except `TODO.md`) | `advisory notice` (`[COORDINATOR_GUARD]`) | Reminds Coordinator to prefer isolated `workspace="share"` workers on multi-slice waves without blocking |
+| Main checkout source or root docs (except `TODO.md`) | `advisory notice` on auto-`COORDINATE_SUBTASKS`; `hard block` on opt-in `coordinator-only` | Auto multi-slice turns advise without blocking; explicit `coordinator-only` markers block unexempt writes |
 | `.agents/scratch/**` and `TODO.md` | `allow` (silent) | Disabled for `.agents/scratch/**` if `.agents/scratch` contains symlinks |
 | Linked git worktrees (`workspace="share"` / `"branch"`) | `allow` (silent) | `commonDir != <root>/.git` lets isolated workers edit leased files freely |
 | Worker brief sessions (`isWorkerBriefPrompt`) | `allow` (silent) | Matches `[FYR_WORKER_CAPSULE]`, `Project: this clone`, `"This is a Kickoff written by fyr auto."`, `Standing approvals:`, or leading `Files:` |

@@ -363,14 +363,17 @@ def model_subfamily(model_id):
         tok for idx, tok in enumerate(parts)
         if not ((idx == 0 and tok in ("gemini", "claude")) or _MODEL_SIZE_TOK_RE.match(tok))
     ]
-    return "-".join(kept)
+    return "-".join(kept) if kept else (model_family(low) or "other")
 
 
-def _valid_model_id(raw):
+def valid_model_id(raw):
     if not isinstance(raw, str) or _has_control_chars(raw):
         return ""
     m = raw.strip()
     return m if m and MODEL_ID_RE.fullmatch(m) else ""
+
+
+_valid_model_id = valid_model_id
 
 
 def resolve_caller_model(args_dict, caller_model=""):
@@ -623,7 +626,10 @@ def _evaluate_picked_diversity(model_id, caller_fam, caller_model, picked):
     if raw_div == "cross_family" and is_cross_family_model(m, caller_fam, picked_fam):
         return True, "cross_family", picked_sub
     if raw_div == "cross_subfamily":
-        return True, "cross_subfamily", picked_sub
+        if bool(picked_sub) and (not caller_model or is_cross_subfamily_model(m, caller_model, picked_sub)):
+            return True, "cross_subfamily", picked_sub
+        same = bool(caller_model and picked_sub and picked_sub == model_subfamily(caller_model))
+        return False, ("same_subfamily" if same else ""), picked_sub
     if raw_div in ("same_subfamily", "none"):
         return False, raw_div, picked_sub
     if is_cross_family_model(m, caller_fam, picked_fam):

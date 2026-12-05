@@ -3126,4 +3126,37 @@ esac`
 			t.Fatalf("expected separate reviewer/judge picks with hunter --caller-model in log:\n%s", logS)
 		}
 	})
+
+	t.Run("subfamily parity, picked diversity verification, and env-free hunter_model parsing", func(t *testing.T) {
+		pyBin, err := exec.LookPath("python3")
+		if err != nil {
+			t.Skip("python3 not installed")
+		}
+		absLib, _ := filepath.Abs("workflows/fyr_workflow_lib.py")
+		absAudit, _ := filepath.Abs("workflows/audit_parallel.py")
+		const pyCheck = `import ast, importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("_wf", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+assert wf.model_subfamily("gemini-4-high") == "gemini"
+assert wf.model_subfamily("claude-4-max") == "anthropic"
+assert wf.is_cross_subfamily_model("gemini-4-alpha-high", "gemini-4-high") is True
+ok, div, _ = wf._evaluate_picked_diversity("gemini-4-alpha-high", "gemini", "gemini-4-alpha-xhigh", {"family": "gemini", "subfamily": "alpha", "diversity_satisfied": "cross_subfamily"})
+assert ok is False and div == "same_subfamily", (ok, div)
+ok2, div2, _ = wf._evaluate_picked_diversity("gemini-4-beta-high", "gemini", "gemini-4-alpha-xhigh", {"family": "gemini", "subfamily": "beta", "diversity_satisfied": "cross_subfamily"})
+assert ok2 is True and div2 == "cross_subfamily", (ok2, div2)
+os.environ["FYR_CALLER_MODEL"] = "claude-opus-5-5-high"
+tree = ast.parse(open(sys.argv[2], encoding="utf-8").read(), sys.argv[2])
+ns = {"_wf": wf, "_log_redacted": lambda msg: logs.append(msg)}
+logs = []
+for node in tree.body:
+    if isinstance(node, ast.FunctionDef) and node.name == "_extract_hunter_model":
+        exec(compile(ast.Module(body=[node], type_ignores=[]), sys.argv[2], "exec"), ns)
+assert ns["_extract_hunter_model"]({}) == ""
+assert ns["_extract_hunter_model"]({"hunter_model": "--bad flag"}) == "" and len(logs) == 1
+assert ns["_extract_hunter_model"]({"hunter_model": "gemini-4-alpha-high"}) == "gemini-4-alpha-high"`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absLib, absAudit).CombinedOutput(); err != nil {
+			t.Fatalf("subfamily/hunter_model unit check failed: %v\n%s", err, out)
+		}
+	})
 }

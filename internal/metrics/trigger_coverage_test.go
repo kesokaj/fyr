@@ -104,6 +104,8 @@ func TestReportTriggerCoverageKPIs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rootA, ".gitignore"), []byte(".agents/scratch/*\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// Pad fixtures above 250 lines so v11 read_ledger enforces hard [UNCHANGED] blocks (ADR-546).
+	pad260 := strings.Repeat("// pad line for hard read-ledger dedup\n", 260)
 	for _, c := range []struct {
 		file string
 		when time.Time
@@ -113,7 +115,7 @@ func TestReportTriggerCoverageKPIs(t *testing.T) {
 		{"hand1.go", at(11, 10), "hand closed work"},
 		{"hand2.go", at(12, 10), "hand unclosed work"},
 	} {
-		if err := os.WriteFile(filepath.Join(rootA, c.file), []byte("package kpi\n"), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(rootA, c.file), []byte("package kpi\n"+pad260), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		gitT(t, rootA, c.when, "add", c.file)

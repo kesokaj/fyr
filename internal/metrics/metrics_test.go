@@ -209,11 +209,13 @@ func TestSecondBrainAndWorkWaveIngestAndShow(t *testing.T) {
 	if out, err := exec.Command("git", "-C", rootA, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init rootA: %v\n%s", err, out)
 	}
+	// Pad a.go and c.go above 250 lines so v11 read_ledger enforces hard [UNCHANGED] blocks (ADR-546).
+	pad260 := strings.Repeat("// pad line for hard read-ledger dedup\n", 260)
 	for name, body := range map[string]string{
 		".gitignore": ".agents/scratch/*\n",
-		"a.go":       "package alpha\n\nfunc Alpha() int { return 1 }\n",
+		"a.go":       "package alpha\n\nfunc Alpha() int { return 1 }\n" + pad260,
 		"b.go":       "package alpha\n\nfunc Beta() int { return 2 }\n",
-		"c.go":       "package alpha\n\nfunc Gamma() int { return 3 }\n",
+		"c.go":       "package alpha\n\nfunc Gamma() int { return 3 }\n" + pad260,
 	} {
 		if err := os.WriteFile(filepath.Join(rootA, name), []byte(body), 0o644); err != nil {
 			t.Fatal(err)

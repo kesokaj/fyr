@@ -3404,8 +3404,14 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 					w, out := t.TempDir(), t.TempDir()
 					lp, tgt, existed := tc.setup(w, out)
 					res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, false, nil), workflowExecOpts{workDir: w, homeDir: t.TempDir()})
-					if res.Output["gate_verdict"] != "SHIP" {
-						t.Fatalf("%s: gate_verdict=%v", tc.name, res.Output["gate_verdict"])
+					if res.Output["gate_verdict"] != "NO-SHIP" {
+						t.Fatalf("%s: gate_verdict=%v, want fail-closed NO-SHIP", tc.name, res.Output["gate_verdict"])
+					}
+					if stages, ok := res.Output["stages"].([]any); !ok || len(stages) != 0 {
+						t.Fatalf("%s: expected 0 dispatched stages on lock refusal, got %v", tc.name, res.Output["stages"])
+					}
+					if lk, ok := res.Output["release_lock"].(map[string]any); !ok || lk["status"] != "refused" {
+						t.Fatalf("%s: expected release_lock.status=refused, got %v", tc.name, res.Output["release_lock"])
 					}
 					if fi, err := os.Lstat(lp); err != nil || fi.Mode()&os.ModeSymlink == 0 {
 						t.Fatalf("%s: symlink altered (err=%v)", tc.name, err)
