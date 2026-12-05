@@ -8,17 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` — **Phase 6: Isolated Empirical Benchmark & Handoff Prep**
-- [ ] Run Stage 1–2 Hydrogen vs Neon benchmark (~20–24 trials in `${XDG_CACHE_HOME:-$HOME/.cache}/fyr-bench-home`: Stage 1 3 Hydrogen efforts x `feature-routing`, `builder`, `reviewer`, `security`; Stage 2 winner confirmation vs Neon controls + `documentation`/`verifier` + direct `gate --judge`/`check-intent`)
-- [ ] Verify `fyr --home <bench> models policy suggest --json` end-to-end (zero mutation) and record recommended `fyr models policy set ...` commands for operator
-- [ ] Queue `[operator]` local reinstall (`go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status`), `fyr models policy set ...`, and `/fyr-release v11.0.0` in `TODO.md`, close AI boxes, push clean `main`, and run `/fyr-handoff`
-
 ## Next
-
-(none — Phase 6 is the final AI phase of `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing`)
 
 ## Backlog
 
+- 2026-12-05 — [operator] Reinstall v11 harness and binary into local real home from clean `main`: `go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status` (confirm `drift none` and warning-free `binary` line; source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
+- 2026-12-05 — [operator] Apply recommended v11 model routing policy (`fyr models policy set --disable-family anthropic --failover strict --diversity cross_subfamily --soft-shed 40 --hard-shed 20`; `hydrogen:medium` for `builder`/`planner`/`documentation`/`explorer`/`dreamer`/`mechanical`; `neon:medium` for `reviewer`/`security`/`judge`/`verifier` — exact commands and optional Anthropic toggle in `TEST-2026-12-05-1223-v11-phase6-hydrogen-vs-neon-benchmark` § 5; source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
+- 2026-12-05 — [operator] Cut and publish explicit versioned release via `/fyr-release v11.0.0` from an operator turn after local reinstall and policy verification (source: `PLAN-2026-12-04-2252-plan-v11-0-0-lean-adaptive-harness-model-routing` Phase 6).
 - 2026-12-04 — `internal/auto/worker.go:348-354 (finishPassBranch)`: check `r.again(root)` before `evalGateBranch` so mid-worker `fyr auto pause` skips row 0 eval spend (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
 - 2026-12-04 — `internal/symgraph/{rank,slice_render}.go`: add `maxB <= 0` guard in `TruncateBytesUTF8` and post-open `f.Stat()` + `io.LimitReader` bounds in `ReadIndexable` and `readBoundedRootFile` (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
 - 2026-12-04 — `internal/symgraph/{symbols_ts,sym_graph_bounded}.go`: skip `tsFindAssignEq` on non-assignment TS `function`/method declarations with generic default type params (`<T = string>`) and deduplicate/split `sym_graph_bounded.go` helpers (`left: operator`, source: `REVIEW-2026-12-04-2145-preflight-v10-0-0`).
