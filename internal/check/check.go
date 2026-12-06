@@ -133,6 +133,9 @@ func (k *checker) runDocsAndSpecRules(rep *Report, docsFiles []string, living, s
 	styleFindings, styleNotes := k.docsStyleRule(docsFiles, living)
 	rep.Findings = append(rep.Findings, styleFindings...)
 	rep.Notes = append(rep.Notes, styleNotes...)
+	if note := k.cleanRoomDeployNote(docsFiles); note != "" {
+		rep.Notes = append(rep.Notes, note)
+	}
 	rep.Findings = append(rep.Findings, k.verificationFindings(specs)...)
 	specStruct, specNotes := specStructureFindings(specs)
 	rep.Findings = append(rep.Findings, specStruct...)
