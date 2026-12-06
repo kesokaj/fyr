@@ -31,6 +31,20 @@ func Refs(o Options, ref, kind string, limit int) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Close the FTS cursor inside ftsRefHits before decorateMemoryHits queries
+	// st.db on its SetMaxOpenConns(1) pool.
+	hits, err = ftsRefHits(st, o, project, scopes, ref, kind, limit, seen, hits)
+	if err != nil {
+		return nil, err
+	}
+	decorateMemoryHits(st, o, hits)
+	return hits, nil
+}
+
+func ftsRefHits(st *store, o Options, project string, scopes []string, ref, kind string, limit int, seen map[int64]bool, hits []Hit) ([]Hit, error) {
+	if len(hits) >= limit {
+		return hits, nil
+	}
 	words := strings.FieldsFunc(ref, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
 	q := search.FTSQuery(words, " ")
 	if q == "" {
@@ -48,7 +62,7 @@ func Refs(o Options, ref, kind string, limit int) ([]Hit, error) {
 		return nil, fmt.Errorf("brain: %w", err)
 	}
 	defer rows.Close()
-	for rows.Next() && len(hits) < limit {
+	for len(hits) < limit && rows.Next() {
 		var h Hit
 		var rid int64
 		var text string
@@ -63,7 +77,6 @@ func Refs(o Options, ref, kind string, limit int) ([]Hit, error) {
 		h.Label = label(h.Scope, project, o.Global) + h.ID
 		hits = append(hits, h)
 	}
-	decorateMemoryHits(st, o, hits)
 	return hits, rows.Err()
 }
 

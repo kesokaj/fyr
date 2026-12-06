@@ -2,6 +2,7 @@ package brain
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,4 +141,87 @@ func TestRecencyWeightIsCapped(t *testing.T) {
 	if len(hits) != 2 || hits[0].ID != g {
 		t.Errorf("a future-dated weaker match outranked the better one: %q (future %s)", ids(hits), f)
 	}
+}
+
+// Regression: brain.Refs uses a SetMaxOpenConns(1) SQLite pool and must close
+// its FTS cursor before decorateMemoryHits issues st.db.QueryRow. When matches
+// exceed limit and a memory hit is in the returned slice (or ownHits already
+// fills limit for a memory ID), leaving defer rows.Close() pending deadlocks.
+func TestRefsDoesNotDeadlockWithMemoryHitAtLimit(t *testing.T) {
+	t.Parallel()
+	dir, home := repo(t), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "target.go"), []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	day := func(d int) Options {
+		o := opts(dir, home)
+		o.Now = func() time.Time { return fixed.AddDate(0, 0, d) }
+		return o
+	}
+
+	// Three records name TestInitProjectRootDocs; the newest two include a
+	// stale memory record so limit=2 exits the FTS loop before EOF while
+	// decorateMemoryHits queries st.db for the memory record's body/updated.
+	memID, err := MemoryAdd(day(3), MemoryEntry{
+		Type:        "procedural",
+		Name:        "init-project-root-docs",
+		Description: "Covers TestInitProjectRootDocs",
+	}, strings.NewReader("See TestInitProjectRootDocs in target.go sha256:0000000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(t, day(2), "plan", "plan referencing target", "Covers TestInitProjectRootDocs and "+memID+".")
+	add(t, day(1), "bug", "older bug referencing target", "Also mentions TestInitProjectRootDocs.")
+
+	runWithTimeout := func(t *testing.T, ref string, limit int) []Hit {
+		t.Helper()
+		type res struct {
+			hits []Hit
+			err  error
+		}
+		ch := make(chan res, 1)
+		go func() {
+			hits, err := Refs(day(3), ref, "", limit)
+			ch <- res{hits, err}
+		}()
+		select {
+		case r := <-ch:
+			if r.err != nil {
+				t.Fatalf("Refs(%q, %d) error: %v", ref, limit, r.err)
+			}
+			return r.hits
+		case <-time.After(3 * time.Second):
+			t.Fatalf("brain.Refs(%q, %d) deadlocked on SetMaxOpenConns(1) with open rows during decorateMemoryHits", ref, limit)
+			return nil
+		}
+	}
+
+	t.Run("fts_hits_at_limit_with_memory", func(t *testing.T) {
+		hits := runWithTimeout(t, "TestInitProjectRootDocs", 2)
+		if len(hits) != 2 {
+			t.Fatalf("len(hits) = %d (%q), want 2", len(hits), ids(hits))
+		}
+		var gotMem *Hit
+		for i := range hits {
+			if hits[i].ID == memID {
+				gotMem = &hits[i]
+			}
+		}
+		if gotMem == nil {
+			t.Fatalf("memory hit %s missing from %q", memID, ids(hits))
+		}
+		if !strings.Contains(gotMem.Title, "[STALE: target.go") {
+			t.Errorf("memory hit Title = %q, want [STALE: target.go ...] decoration", gotMem.Title)
+		}
+	})
+
+	t.Run("own_memory_hit_fills_limit", func(t *testing.T) {
+		hits := runWithTimeout(t, memID, 1)
+		if len(hits) != 1 || hits[0].ID != memID {
+			t.Fatalf("Refs(%q, 1) = %q, want [%s]", memID, ids(hits), memID)
+		}
+		if !strings.Contains(hits[0].Title, "[STALE: target.go") {
+			t.Errorf("own memory hit Title = %q, want [STALE: target.go ...] decoration", hits[0].Title)
+		}
+	})
 }
