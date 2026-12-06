@@ -66,15 +66,17 @@ gh auth status \
 Re-run the embedded-tree guard right before building release binaries (`go:embed` reads the working tree).
 
 ```bash
-test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)" \
-&& go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./... \
-&& mkdir -p .agents/scratch/release-vX.Y.Z \
-&& for target in linux/amd64 darwin/arm64 linux/arm64; do
-  GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 GOTOOLCHAIN=local \
-    go build -trimpath -ldflags "-X main.version=vX.Y.Z" \
-    -o ".agents/scratch/release-vX.Y.Z/fyr-${target%/*}-${target#*/}" ./cmd/fyr || exit 1
-done \
-&& git archive --format=zip --prefix=fyr-vX.Y.Z/ -o .agents/scratch/release-vX.Y.Z/fyr-vX.Y.Z.zip vX.Y.Z
+( set -euo pipefail
+  test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)"
+  go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./...
+  mkdir -p .agents/scratch/release-vX.Y.Z
+  for target in linux/amd64 darwin/arm64 linux/arm64; do
+    GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 GOTOOLCHAIN=local \
+      go build -trimpath -ldflags "-X main.version=vX.Y.Z" \
+      -o ".agents/scratch/release-vX.Y.Z/fyr-${target%/*}-${target#*/}" ./cmd/fyr
+  done
+  git archive --format=zip --prefix=fyr-vX.Y.Z/ -o .agents/scratch/release-vX.Y.Z/fyr-vX.Y.Z.zip vX.Y.Z
+)
 ```
 
 Generate and verify unsigned `SHA256SUMS` (`ADR-053`) and run the `--from-zip` dry-run check:
@@ -102,7 +104,7 @@ Write release notes to `.agents/scratch/release-notes-vX.Y.Z.md` before creating
 
 ```bash
 ( set -euo pipefail
-  git log --oneline "$(git describe --tags --abbrev=0 vX.Y.Z^)..vX.Y.Z" > .agents/scratch/release-notes-vX.Y.Z.md
+  [ -s .agents/scratch/release-notes-vX.Y.Z.md ] || git log --oneline "$(git describe --tags --abbrev=0 vX.Y.Z^)..vX.Y.Z" > .agents/scratch/release-notes-vX.Y.Z.md
   cd .agents/scratch/release-vX.Y.Z
   gh release create vX.Y.Z --repo github.com/kesokaj/fyr --verify-tag --title "fyr vX.Y.Z" \
     --notes-file ../release-notes-vX.Y.Z.md
