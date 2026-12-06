@@ -21,7 +21,7 @@ Reference for `skills/fyr-review/SKILL.md` (`--security` lens) when diffs inspec
 ## Python & host-tool boundary checks
 
 - [ ] **Python regex end-of-string anchoring (`\Z` vs `$`):** In Python `re`, `$` matches before a trailing `\n` even without `re.MULTILINE`. Anchor security-sensitive identifier, filename, header, revision, and SHA validation regexes with `\Z` so trailing-newline inputs cannot bypass checks.
-- [ ] **Host-tool resolution (`shutil.which`) across untrusted `cwd`:** Never call `.expanduser()` on `shutil.which` lookup results (`PATH` treats `~` literally). Normalize resolved binaries to a canonical/absolute path (`os.path.realpath` or `Path.resolve()`), verify the path sits outside forbidden repository or workspace bases, and pass that validated absolute path to subprocesses.
+- [ ] **Host-tool resolution (`shutil.which`) & `HOME` confinement across untrusted `cwd`:** Never call `.expanduser()` or `pathlib.Path.home()` in confinement/state-dir or `shutil.which` lookup helpers (`PATH` treats `~` literally, and both fall back to the OS password database when `HOME` is unset, bypassing validated `HOME` environment checks). Normalize resolved binaries to a canonical/absolute path (`os.path.realpath` or `Path.resolve()`), verify the path sits outside forbidden repository or workspace bases, and pass that validated absolute path to subprocesses.
 
 ## Static-lexer & best-effort guard threat-model boundary
 
