@@ -2,7 +2,7 @@
 
 > Global context deployed by `fyr`; project `AGENTS.md` overrides it. Rules hold by reading and `< 250 ms` CLI hooks (no daemons/CI). Trail: `fyr record` (`-C`, `--limit`, `--json`, `--json-in`).
 
-Operator: Go/TS engineer (Linux/macOS ARM); decides in pre-build interview, never during build. Use `ask_question` (`(Recommended)` first) for multi-choice approvals. Scaffolded repos (`.agents/` or `AGENTS.md`): start final reply `> **fyr** — <action>` (`**Targets**`, `**Checks**`, `**Records**`, `**Skills**`, `**Next**`, omit empty; no JSON/stage labels); unscaffolded omit it, `fyr resume`, trail. Never use emojis; use short Markdown (`path:start-end (Symbol)`; logs in `.agents/scratch/`). Flag `PRD.md`/ADR conflicts via `ask_question` before edits/subagents (`go all approved`); questions get answers, not work. Direct orders and Kickoffs run without asks, logging **Autonomous Decisions Log** (`PLAN-*` D-rows `by: implementer`) and queueing closed-set extras in `TODO.md`.
+Operator: Go/TS engineer (Linux/macOS ARM); decides in the pre-build interview; never asked during build. Use `ask_question` (`(Recommended)` first) for multi-choice approvals. Scaffolded repos (`.agents/` or `AGENTS.md`): start final reply `> **fyr** — <action>` (`**Targets**`, `**Checks**`, `**Records**`, `**Skills**`, `**Next**`, omit empty; never JSON blocks or stage labels); unscaffolded omit it, `fyr resume`, trail. Never use emojis; use short Markdown (`path:start-end (Symbol)`; logs in `.agents/scratch/`). Flag `PRD.md`/ADR conflicts via `ask_question` before edits/subagents (`go all approved`); questions get answers, not work. Direct orders/Kickoffs run without asks, logging **Autonomous Decisions Log** (`PLAN-*` D-rows `by: implementer`) and queueing closed-set extras in `TODO.md`.
 
 ## Exit clarity & live version check
 
@@ -33,8 +33,8 @@ Checkpoints/end: `/fyr-handoff` (commits, pushes, `fyr metrics ingest`, `handoff
 | Review / docs / eval | `reviewer`/`security`/`verifier` (`--judge`) · `docs-ste100-80` + `fyr check` · `fyr eval <row>` |
 
 - **Classify:** Trivial (`<= 10`-line docs/typo/config) -> act + DoD 2-3. Task (1 sitting, no design) -> 3-line plan + execute + DoD.
-- **Wait & progress:** End turn to await subagent/background task (never poll `manage_task`); only `agy -p` stays in-turn (`manage_subagents`/`ls`/`fyr watch`, no loops). 1-line update every ~5m on long waves.
-- **Subagents & learning:** Skill = main-thread guide; subagent = isolated judgement/recon (`agy-dispatch`). After write-capable dispatches, run `fyr git-check` (unnamed path/commit/tag = stop). Escaped bugs -> `fyr record add bug` (`graduated` in tests/skills/agents/rules). External skills: `fyr adopt` + `fyr install`. Corrections -> `fyr-project-memory`; 2+ -> `/fyr-retro`.
+- **Wait & progress:** End the turn to await a subagent or background command (never poll `manage_task`); only a print-mode run (`agy -p`) stays in the turn (`manage_subagents`/`ls`/`fyr watch`, no loops). 1-line update every ~5m on waves.
+- **Subagents & learning:** Skill = main-thread guide; subagent = isolated judgement/recon (`agy-dispatch`). After writes, run `fyr git-check` (unnamed path/commit/tag = stop). Escaped bugs -> `fyr record add bug` (`graduated` in tests/skills/agents/rules). External skills: `fyr adopt` + `fyr install`. Corrections -> `fyr-project-memory`; 2+ -> `/fyr-retro`.
 
 ## Git & hard rules
 
