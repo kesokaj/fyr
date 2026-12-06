@@ -1,6 +1,6 @@
 # Security Review Checklist — Untrusted Git & Structured Redaction
 
-Reference for `skills/fyr-review/SKILL.md` (`--security` lens) when diffs inspect untrusted repositories, invoke `git`, or emit redacted JSON/markdown artifacts.
+Reference for `skills/fyr-review/SKILL.md` (`--security` lens) when diffs inspect untrusted repositories, invoke `git`, emit redacted JSON/markdown artifacts, validate host paths or Python regexes, or enforce static shell/command guards.
 
 ## Untrusted-repository `git` isolation
 
@@ -17,3 +17,20 @@ Reference for `skills/fyr-review/SKILL.md` (`--security` lens) when diffs inspec
 - [ ] Redact PEM and PGP private-key blocks using a linear line-by-line state machine (never quadratic multiline regexes) that strips opening block headers, enclosed key bodies, and orphan closing footers even when truncated or split across lines.
 - [ ] Run secret redaction **before** lowercasing or case-normalizing text, and exclude existing `[REDACTED]` placeholder tags from auxiliary patterns so repeated redaction passes stay idempotent.
 - [ ] Reject NUL/CR/LF control characters in emitted header fields, and check NUL-stripped variants when scanning untrusted content for secret markers.
+
+## Python & host-tool boundary checks
+
+- [ ] **Python regex end-of-string anchoring (`\Z` vs `$`):** In Python `re`, `$` matches before a trailing `\n` even without `re.MULTILINE`. Anchor security-sensitive identifier, filename, header, revision, and SHA validation regexes with `\Z` so trailing-newline inputs cannot bypass checks.
+- [ ] **Host-tool resolution (`shutil.which`) across untrusted `cwd`:** Never call `.expanduser()` on `shutil.which` lookup results (`PATH` treats `~` literally). Normalize resolved binaries to a canonical/absolute path (`os.path.realpath` or `Path.resolve()`), verify the path sits outside forbidden repository or workspace bases, and pass that validated absolute path to subprocesses.
+
+## Static-lexer & best-effort guard threat-model boundary
+
+- [ ] **Block (`HIGH` / `CRITICAL`):** Deterministic parser or state bugs, quadratic or DoS scans, fail-open error paths, and direct syntax bypasses within the static model.
+- [ ] **Do not block (`INFO` / documented boundary):** Turing-complete runtime string synthesis (process-substitution stdout, multi-variable runtime concat via `read`/`IFS`, or format-round exhaustion) unless full interpreter emulation or OS sandboxing is in scope.
+- [ ] **Escalation cap:** Cap remediation loops on defense-in-depth static parsers at 2–3 rounds before escalating residual static-vs-runtime trade-offs to the operator.
+
+## Shell parser & command-guard review verification
+
+- [ ] **Batched non-mutating empirical probing:** Gather candidate quoting, continuation, arithmetic, or globbing bypasses first and verify them in one batched, non-mutating probe against both `bash` and `/bin/sh` (`dash`) using `-n` or harmless `printf`/`echo` instead of multi-turn mental traces.
+- [ ] **Syntax-valid findings only:** Confirm each candidate executes without syntax errors under at least one target shell before reporting it; discard syntax-invalid hypotheses.
+- [ ] **Cross-shell divergences:** Probe `bash` vs `dash` differences explicitly, including `case` bracket expressions (`[...]`), POSIX double-quote `\<CR><LF>` line continuations, `bash` arithmetic inside array subscripts, `declare -i`, `[[ ... ]]`, and `${var:offset:len}`.

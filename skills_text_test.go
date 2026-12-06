@@ -407,3 +407,95 @@ func TestPreflightAndRetroSkillRemediationPins(t *testing.T) {
 		t.Errorf("record-and-apply.md missing scratch JSON file redirection for fyr auto sim record --json-in")
 	}
 }
+
+// TestW4ReviewChecklistAndGoReviewPins pins W4 (PLAN-2026-12-06-0007):
+// security-checklist.md adds Python \Z vs $ anchoring, shutil.which
+// untrusted-cwd safety, static-lexer threat-model boundary, and batched
+// bash/dash empirical probing; go-review.md and golang/SKILL.md require
+// runtime non-constant assembly instead of constant-folded string literals.
+func TestW4ReviewChecklistAndGoReviewPins(t *testing.T) {
+	t.Parallel()
+	assertSkillTextCases(t, []skillTextCase{
+		{
+			name: "security-checklist-python-and-host-tool",
+			path: "skills/fyr-review/references/security-checklist.md",
+			sec:  "## Python & host-tool boundary checks",
+			want: []string{
+				`\Z`,
+				`$`,
+				`re.MULTILINE`,
+				`shutil.which`,
+				`.expanduser()`,
+				`cwd`,
+				`canonical`,
+				`absolute path`,
+			},
+		},
+		{
+			name: "security-checklist-static-lexer-threat-model",
+			path: "skills/fyr-review/references/security-checklist.md",
+			sec:  "## Static-lexer & best-effort guard threat-model boundary",
+			want: []string{
+				`HIGH`,
+				`CRITICAL`,
+				`INFO`,
+				`fail-open`,
+				`Turing-complete`,
+				`2–3`,
+			},
+		},
+		{
+			name: "security-checklist-shell-parser-probing",
+			path: "skills/fyr-review/references/security-checklist.md",
+			sec:  "## Shell parser & command-guard review verification",
+			want: []string{
+				`bash`,
+				`/bin/sh`,
+				`dash`,
+				`-n`,
+				`[[ ... ]]`,
+				`${var:offset:len}`,
+				`declare -i`,
+			},
+		},
+		{
+			name: "go-review-runtime-non-constant-credentials",
+			path: "skills/review-standards/references/go-review.md",
+			sec:  "## Tests",
+			want: []string{
+				`EXAMPLE`,
+				`strings.Repeat`,
+				`runtime`,
+				`non-constant`,
+				`constant-fold`,
+				`strings.Join`,
+				`XOR`,
+				`never rely on compile-time`,
+				`stop on real secrets`,
+			},
+			forbid: []string{
+				`built via string concatenation`,
+			},
+		},
+		{
+			name: "golang-skill-runtime-non-constant-credentials",
+			path: "skills/golang/SKILL.md",
+			sec:  "### Testing HTTP shutdown and OS-specific symbols",
+			want: []string{
+				`EXAMPLE`,
+				`strings.Repeat`,
+				`runtime`,
+				`non-constant`,
+				`constant-fold`,
+				`strings.Join`,
+				`XOR`,
+				`never rely on compile-time`,
+				`stop on real secrets`,
+			},
+			forbid: []string{
+				`build them via string concatenation`,
+				`"gh" + "p_"`,
+			},
+		},
+	})
+}
