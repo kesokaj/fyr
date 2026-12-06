@@ -361,7 +361,7 @@ func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, erro
 	meta := formatProposalDraftMeta(d)
 	body := fmt.Sprintf("Target: %s\nClass: %s\nProvenance: derived\n%s\n%s", d.Target, class, meta, indentProposalBody(d.Body))
 	_, created, err := r.upsertProposal(proposalSpec{
-		Project: root, Title: title, Body: body, UpdateBody: d.Body, ReportDate: d.ReportDate, Derived: true,
+		Project: r.resolveProposalDraftProject(root, d), Title: title, Body: body, UpdateBody: d.Body, ReportDate: d.ReportDate, Derived: true,
 	})
 	if err != nil {
 		return Finding{}, err
@@ -370,6 +370,30 @@ func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, erro
 		r.st.OpenAsks++
 	}
 	return Finding{}, nil
+}
+
+func (r *run) resolveProposalDraftProject(root string, d draftLine) string {
+	if d.Target == "harness" {
+		if r.o.Repo != "" {
+			return r.o.Repo
+		}
+		if r.isHarnessCheckout(root) {
+			return root
+		}
+		return globalWorkspace
+	}
+	if d.Target == "project" && !r.isHarnessCheckout(root) && hasGlobalSignal(d) {
+		if r.o.Repo != "" && r.isHarnessCheckout(r.o.Repo) {
+			return r.o.Repo
+		}
+		return globalWorkspace
+	}
+	return root
+}
+
+func hasGlobalSignal(d draftLine) bool {
+	return strings.HasPrefix(d.SignalID, "sig:global:") ||
+		strings.HasPrefix(firstSignalID(d.Title+"\n"+d.Body), "sig:global:")
 }
 
 func indentProposalBody(s string) string {

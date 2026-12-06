@@ -294,19 +294,28 @@ func (r *run) collectSIMSignals(root string, t Task, matching []brain.Record) []
 	for _, sig := range r.projectDiagnosticReport(root).Signals {
 		out = appendUniqueTrimmed(out, sig.SignalID)
 	}
-	if dig, err := metrics.ReadLatestDailyDigest(r.o.Home); err == nil && dig != nil {
-		for _, s := range dig.Signals {
-			out = appendUniqueTrimmed(out, s.SignalID)
-		}
-		for _, a := range dig.Actions {
-			if a.Status == metrics.StatusStillRegressing {
-				out = appendUniqueTrimmed(out, a.SignalID)
-			}
-		}
+	if r.isGlobalOrHarnessRoot(root) {
+		out = appendDigestSIMSignals(out, r.o.Home)
 	}
 	for _, pr := range matching {
 		if sigID, _ := extractProposalAttribution(pr); sigID != "" {
 			out = appendUniqueTrimmed(out, sigID)
+		}
+	}
+	return out
+}
+
+func appendDigestSIMSignals(out []string, home string) []string {
+	dig, err := metrics.ReadLatestDailyDigest(home)
+	if err != nil || dig == nil {
+		return out
+	}
+	for _, s := range dig.Signals {
+		out = appendUniqueTrimmed(out, s.SignalID)
+	}
+	for _, a := range dig.Actions {
+		if a.Status == metrics.StatusStillRegressing {
+			out = appendUniqueTrimmed(out, a.SignalID)
 		}
 	}
 	return out

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -451,7 +452,7 @@ func TestBuildLearningInputDailyDigestRedactionCapAndFailOpen(t *testing.T) {
 			}
 		}
 
-		r := &run{o: Options{Home: home, RealHome: realHome, Now: func() time.Time { return runAt }}, cfg: Config{}}
+		r := &run{o: Options{Home: home, RealHome: realHome, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{}}
 		got := r.buildLearningInput(root, &Project{}, Task{Class: ClassRetroLite, Outcome: OutcomeDrafts, DraftsOnly: true}, runAt)
 		if len(got) > learningInputCap {
 			t.Fatalf("len(got) = %d, want <= %d", len(got), learningInputCap)
@@ -486,6 +487,95 @@ func TestBuildLearningInputDailyDigestRedactionCapAndFailOpen(t *testing.T) {
 			got := r.buildLearningInput(root, &Project{}, Task{Class: ClassRetroLite, Outcome: OutcomeDrafts, DraftsOnly: true}, runAt)
 			if strings.Contains(got, "## Daily digest") {
 				t.Errorf("corrupt=%v unexpectedly wrote Daily digest section:\n%s", corrupt, got)
+			}
+		}
+	})
+}
+
+func TestAutoGlobalDigestCrossRepoAttribution(t *testing.T) {
+	t.Parallel()
+
+	seedFixture := func(t *testing.T, metricsRoot string) string {
+		t.Helper()
+		home := t.TempDir()
+		seedAutoKneeMetrics(t, home, metricsRoot, runAt)
+		if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause:      "global search grep drop",
+			MechanismClass: "prompt_guidance",
+			SignalID:       "sig:global:search_grep_low",
+			SourceKind:     "auto_harness_edit",
+			Files:          []string{"skills/search/SKILL.md"},
+			What:           "global-sim-marker-present",
+			EvalVerdict:    "not_kept",
+			FieldStatus:    "n/a",
+			Provenance:     "derived",
+			Now:            runAt.Add(-time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		digest := metrics.DailyDigest{
+			Day:     "2026-11-01",
+			Verdict: metrics.VerdictRegress,
+			Signals: []metrics.DigestAction{{
+				SignalID:          "sig:global:search_grep_low",
+				Severity:          "high",
+				Rule:              "search_grep_low",
+				ActionScope:       "auto_skill",
+				RecommendedAction: "Use fyr search",
+				Summary:           "global-digest-marker-present",
+			}},
+		}
+		if err := metrics.WriteLatestDailyDigest(home, digest); err != nil {
+			t.Fatal(err)
+		}
+		return home
+	}
+
+	task := Task{Class: ClassRetroLite, Outcome: OutcomeDrafts, DraftsOnly: true, Count: 1}
+
+	t.Run("non-harness-workspace-omits-global-digest-and-sim-signals", func(t *testing.T) {
+		t.Parallel()
+		harnessRoot := initGitRepo(t)
+		otherRoot := initGitRepo(t)
+		home := seedFixture(t, otherRoot)
+		for _, repo := range []string{harnessRoot, ""} {
+			r := &run{o: Options{Home: home, RealHome: home, Repo: repo, Now: func() time.Time { return runAt }}, cfg: Config{}}
+			sigs := r.collectSIMSignals(otherRoot, task, nil)
+			if slices.Contains(sigs, "sig:global:search_grep_low") {
+				t.Errorf("Repo=%q: collectSIMSignals leaked global digest signal into non-harness root: %v", repo, sigs)
+			}
+			got := r.buildLearningInput(otherRoot, &Project{}, task, runAt)
+			for _, unwanted := range []string{"## Daily digest", "global-digest-marker-present"} {
+				if strings.Contains(got, unwanted) {
+					t.Errorf("Repo=%q: non-harness learning input leaked %q:\n%s", repo, unwanted, got)
+				}
+			}
+		}
+	})
+
+	t.Run("harness-checkout-and-global-workspace-receive-global-digest-and-sim", func(t *testing.T) {
+		t.Parallel()
+		harnessRoot := initGitRepo(t)
+		cases := []struct {
+			name string
+			repo string
+			root string
+		}{
+			{name: "harness checkout", repo: harnessRoot, root: harnessRoot},
+			{name: "global workspace", repo: "", root: globalWorkspace},
+		}
+		for _, tc := range cases {
+			home := seedFixture(t, tc.root)
+			r := &run{o: Options{Home: home, RealHome: home, Repo: tc.repo, Now: func() time.Time { return runAt }}, cfg: Config{}}
+			sigs := r.collectSIMSignals(tc.root, task, nil)
+			if !slices.Contains(sigs, "sig:global:search_grep_low") {
+				t.Errorf("%s: collectSIMSignals missing global digest signal: %v", tc.name, sigs)
+			}
+			got := r.buildLearningInput(tc.root, &Project{}, task, runAt)
+			for _, want := range []string{"## Daily digest\n", "global-digest-marker-present", "global-sim-marker-present"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("%s: learning input missing %q:\n%s", tc.name, want, got)
+				}
 			}
 		}
 	})

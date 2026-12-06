@@ -149,7 +149,10 @@ func (r *run) buildLearningInput(root string, p *Project, t Task, cutoff time.Ti
 	dropped = append(dropped, r.writeProposalSection(&body, matching, propLimit)...)
 	appendSIMSection(&body, simSection, memPropCap)
 	nums, diag, traj := r.redactedMetricsDiagnosticsAndTrajectory(root)
-	dig := r.redactedDailyDigest()
+	dig := ""
+	if r.isGlobalOrHarnessRoot(root) {
+		dig = r.redactedDailyDigest()
+	}
 	dropped = append(dropped, appendTelemetrySectionsWithDigest(&body, nums, diag, dig, traj, realHome, r.o.Home, nonConvCap)...)
 	dropped = append(dropped, r.appendConversationSections(&body, root, p, t, cutoff, bodyCap)...)
 	leftOut := dream.FormatLeftOutHeader(dropped, func(s string) string {
@@ -160,6 +163,10 @@ func (r *run) buildLearningInput(root string, p *Project, t Task, cutoff time.Ti
 		header = title + leftOut + "\n\n"
 	}
 	return scrubHomeAndRedact(header+body.String(), realHome, r.o.Home)
+}
+
+func (r *run) isGlobalOrHarnessRoot(root string) bool {
+	return root == globalWorkspace || r.isHarnessCheckout(root)
 }
 
 func scrubEntry(raw, realHome, home string) string {

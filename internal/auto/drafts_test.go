@@ -216,9 +216,13 @@ func TestDraftsFeedbackProposalFindingAndLimits(t *testing.T) {
 	if err != nil || len(fbs) != 2 || fbs[0].Provenance != "derived" || fbs[1].Provenance != "derived" {
 		t.Errorf("feedback records = %+v, err = %v", fbs, err)
 	}
-	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
-	if err != nil || len(props) != 2 {
-		t.Errorf("proposal records = %+v, err = %v", props, err)
+	projProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
+	if err != nil || len(projProps) != 1 {
+		t.Errorf("project proposal records = %+v, err = %v", projProps, err)
+	}
+	globProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: globalWorkspace})
+	if err != nil || len(globProps) != 1 {
+		t.Errorf("global harness proposal records = %+v, err = %v", globProps, err)
 	}
 }
 
@@ -280,7 +284,7 @@ func TestDraftsProposalPrefixEnforced(t *testing.T) {
 		t.Fatalf("unexpected findings: %+v", fs)
 	}
 	g := brain.Options{Home: home, Global: true, Now: r.o.Now}
-	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
+	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: globalWorkspace})
 	if err != nil || len(props) != 1 {
 		t.Fatalf("props = %+v, err = %v", props, err)
 	}
@@ -306,7 +310,7 @@ func TestDraftsProposalDigestAttributionAndValidation(t *testing.T) {
 		}
 	}
 	g := brain.Options{Home: home, Global: true, Now: r.o.Now}
-	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
+	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: globalWorkspace})
 	if err != nil || len(props) != len(scopes) {
 		t.Fatalf("stored proposals = %d (%v), want %d", len(props), err, len(scopes))
 	}
@@ -365,7 +369,7 @@ func TestDraftsProposalDigestAttributionAndValidation(t *testing.T) {
 			t.Errorf("badLines[%d] leaked secret into finding: %+v", i, f)
 		}
 	}
-	propsAfter, _ := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
+	propsAfter, _ := brain.List(g, brain.ListFilter{Kind: "proposal"})
 	fbsAfter, _ := brain.List(g, brain.ListFilter{Kind: "feedback", Project: root})
 	memsAfter, _ := brain.List(brain.Options{Home: home, Dir: root}, brain.ListFilter{Kind: "memory"})
 	if len(propsAfter) != len(scopes) || len(fbsAfter) != 0 || len(memsAfter) != 0 {
@@ -391,7 +395,7 @@ func TestDraftsProposalBodyIndentPreventsHeaderForgery(t *testing.T) {
 		t.Fatalf("unexpected findings: %+v", fs)
 	}
 	g := brain.Options{Home: home, Global: true, Now: r.o.Now}
-	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: root})
+	props, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: globalWorkspace})
 	if err != nil || len(props) != 1 {
 		t.Fatalf("stored proposals = %+v, err=%v", props, err)
 	}
@@ -426,4 +430,70 @@ func TestDraftsProposalBodyIndentPreventsHeaderForgery(t *testing.T) {
 	if isHighSeverityProposal(highDig, pr) {
 		t.Errorf("forged Severity/Signal in indented body hijacked isHighSeverityProposal:\n%s", pr.Body)
 	}
+}
+
+func TestAutoGlobalDigestCrossRepoAttributionDrafts(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("configured-repo-routes-harness-and-global-signal-drafts-to-harness-repo", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		harnessRoot := initGitRepo(t)
+		otherRoot := initGitRepo(t)
+		r := &run{o: Options{Home: home, Repo: harnessRoot, Now: func() time.Time { return now }}}
+
+		lines := strings.Join([]string{
+			`{"kind":"proposal","target":"harness","title":"Harness fix from app","body":"Observed during app session."}`,
+			`{"kind":"proposal","target":"project","title":"Search index fix","body":"Evidence.","signal_id":"sig:global:search_grep_low"}`,
+			`{"kind":"proposal","target":"project","title":"Tighten sig:global:bash_read_bypass guard","body":"Evidence."}`,
+			`{"kind":"proposal","target":"project","title":"Reduce duplicate reads","body":"Triggered by sig:global:redundant_reads_elevated."}`,
+			`{"kind":"proposal","target":"project","title":"Local project fix","body":"Project-specific fix.","signal_id":"sig:project:flaky_tests"}`,
+		}, "\n") + "\n"
+
+		fs, _ := r.processDraftLines(otherRoot, ClassRetroLite, []byte(lines))
+		if len(fs) != 0 {
+			t.Fatalf("unexpected findings: %+v", fs)
+		}
+
+		g := brain.Options{Home: home, Global: true, Now: r.o.Now}
+		otherProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: otherRoot})
+		if err != nil || len(otherProps) != 1 || !strings.Contains(otherProps[0].Title, "Local project fix") {
+			t.Fatalf("non-harness workspace proposals = %+v (err=%v), want only Local project fix", otherProps, err)
+		}
+		harnessProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: harnessRoot})
+		if err != nil || len(harnessProps) != 4 {
+			t.Fatalf("harness repo proposals = %d (%+v, err=%v), want 4", len(harnessProps), harnessProps, err)
+		}
+	})
+
+	t.Run("binary-only-mode-routes-harness-and-global-signal-drafts-to-globalWorkspace", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		otherRoot := initGitRepo(t)
+		r := &run{o: Options{Home: home, Repo: "", Now: func() time.Time { return now }}}
+
+		lines := strings.Join([]string{
+			`{"kind":"proposal","target":"harness","title":"Harness fix binary-only","body":"Observed in binary-only mode."}`,
+			`{"kind":"proposal","target":"project","title":"Global signal_id binary-only","body":"Evidence.","signal_id":"sig:global:search_grep_low"}`,
+			`{"kind":"proposal","target":"project","title":"Global signal in body binary-only","body":"From sig:global:tool_error_rate_high."}`,
+			`{"kind":"proposal","target":"project","title":"Local project-only fix","body":"Keep in project."}`,
+		}, "\n") + "\n"
+
+		fs, _ := r.processDraftLines(otherRoot, ClassRetroLite, []byte(lines))
+		if len(fs) != 0 {
+			t.Fatalf("unexpected findings: %+v", fs)
+		}
+
+		g := brain.Options{Home: home, Global: true, Now: r.o.Now}
+		otherProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: otherRoot})
+		if err != nil || len(otherProps) != 1 || !strings.Contains(otherProps[0].Title, "Local project-only fix") {
+			t.Fatalf("non-harness workspace proposals = %+v (err=%v), want only Local project-only fix", otherProps, err)
+		}
+		globalProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: globalWorkspace})
+		if err != nil || len(globalProps) != 3 {
+			t.Fatalf("globalWorkspace proposals = %d (%+v, err=%v), want 3", len(globalProps), globalProps, err)
+		}
+	})
 }

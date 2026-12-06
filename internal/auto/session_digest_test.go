@@ -446,3 +446,234 @@ func TestIsDecisionLine(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
+	t.Parallel()
+
+	t.Run("user_request_wrappers_and_mid_sentence_prose", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name        string
+			raw         string
+			wantRequest string
+			wantOutcome string
+		}{
+			{
+				name: "multiline wrapper drops bare tags",
+				raw: strings.Join([]string{
+					"<USER_REQUEST>",
+					"Fix wrapper leak in SessionDigest",
+					"</USER_REQUEST>",
+				}, "\n"),
+				wantRequest: "Fix wrapper leak in SessionDigest",
+				wantOutcome: "Fix wrapper leak in SessionDigest",
+			},
+			{
+				name:        "inline wrapper strips tags case-insensitively",
+				raw:         "<user_request>Fix bug</USER_REQUEST>",
+				wantRequest: "Fix bug",
+				wantOutcome: "Fix bug",
+			},
+			{
+				name:        "mid-sentence USER_REQUEST prose preserved",
+				raw:         "Strip <USER_REQUEST> and </USER_REQUEST> wrappers in SessionDigest",
+				wantRequest: "Strip <USER_REQUEST> and </USER_REQUEST> wrappers in SessionDigest",
+				wantOutcome: "Strip <USER_REQUEST> and </USER_REQUEST> wrappers in SessionDigest",
+			},
+			{
+				name: "bare wrapper lines alone yield empty digest",
+				raw: strings.Join([]string{
+					"<USER_REQUEST>",
+					"</USER_REQUEST>",
+					"<USER_REQUEST></USER_REQUEST>",
+				}, "\n"),
+				wantRequest: "",
+				wantOutcome: "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := buildSessionDigest("conv-ur", "antigravity conv-ur", tc.raw)
+				if got.Request != tc.wantRequest || got.Outcome != tc.wantOutcome {
+					t.Errorf("got Request=%q Outcome=%q, want Request=%q Outcome=%q", got.Request, got.Outcome, tc.wantRequest, tc.wantOutcome)
+				}
+			})
+		}
+	})
+
+	t.Run("meta_blocks_paired_single_line_unclosed_and_orphan", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name          string
+			raw           string
+			wantRequest   string
+			wantDecisions []string
+			wantErrors    []string
+		}{
+			{
+				name: "paired ADDITIONAL_METADATA and USER_SETTINGS_CHANGE blocks skipped",
+				raw: strings.Join([]string{
+					"<ADDITIONAL_METADATA>",
+					"decision: fake ADR-999 inside metadata",
+					"error: fake error inside metadata",
+					"</ADDITIONAL_METADATA>",
+					"<USER_SETTINGS_CHANGE>",
+					"chose model because of settings error: fake",
+					"</USER_SETTINGS_CHANGE>",
+					"Fix prompt metadata filtering",
+				}, "\n"),
+				wantRequest: "Fix prompt metadata filtering",
+			},
+			{
+				name: "single-line paired blocks and orphan closing tags skipped",
+				raw: strings.Join([]string{
+					"</ADDITIONAL_METADATA>",
+					"</USER_SETTINGS_CHANGE>",
+					"<ADDITIONAL_METADATA>decision: fake error: fake</ADDITIONAL_METADATA>",
+					"<USER_SETTINGS_CHANGE>{\"model\":\"fast\",\"error:\":\"fake\"}</USER_SETTINGS_CHANGE>",
+					"Harden metadata tag skipping",
+				}, "\n"),
+				wantRequest: "Harden metadata tag skipping",
+			},
+			{
+				name: "unclosed truncated and nested blocks fail open",
+				raw: strings.Join([]string{
+					"<ADDITIONAL_METADATA>",
+					"[... 4096 bytes dropped ...]",
+					"Keep prompt after dropped metadata",
+					"<USER_SETTINGS_CHANGE>",
+					"[... truncated ...]",
+					"We decided to fail open because of truncation.",
+					"<ADDITIONAL_METADATA>",
+					"stale outer line",
+					"<ADDITIONAL_METADATA>",
+					"nested error: ignored",
+					"</ADDITIONAL_METADATA>",
+				}, "\n"),
+				wantRequest:   "Keep prompt after dropped metadata",
+				wantDecisions: []string{"We decided to fail open because of truncation."},
+			},
+			{
+				name: "unclosed block at EOF skips only opening tag",
+				raw: strings.Join([]string{
+					"<USER_SETTINGS_CHANGE>",
+					"Real prompt before EOF",
+				}, "\n"),
+				wantRequest: "Real prompt before EOF",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got := buildSessionDigest("conv-meta", "antigravity conv-meta", tc.raw)
+				if got.Request != tc.wantRequest {
+					t.Errorf("Request = %q, want %q", got.Request, tc.wantRequest)
+				}
+				if !slices.Equal(got.Decisions, tc.wantDecisions) {
+					t.Errorf("Decisions = %#v, want %#v", got.Decisions, tc.wantDecisions)
+				}
+				if !slices.Equal(got.Errors, tc.wantErrors) {
+					t.Errorf("Errors = %#v, want %#v", got.Errors, tc.wantErrors)
+				}
+			})
+		}
+		for _, tag := range []string{
+			"<user_request>", "</user_request>",
+			"<additional_metadata>", "</additional_metadata>",
+			"<user_settings_change>", "</user_settings_change>",
+			"<additional_metadata>inline error: fake</additional_metadata>",
+			"<user_settings_change>inline decision: fake</user_settings_change>",
+		} {
+			if !isNoiseMetadataLine(tag) || isErrorLine(tag) || isDecisionLine(tag) {
+				t.Errorf("tag %q was not classified as noise metadata", tag)
+			}
+		}
+	})
+
+	t.Run("jsonl_read_file_and_fifo_pending_tools", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			// 1. Planner calls read_file + run_command; first GENERIC skips read_file body, second keeps run_command error.
+			`{"type":"USER_INPUT","content":"<USER_REQUEST>Inspect rules and run tests</USER_REQUEST>"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"},{"name":"run_command"}],"content":"Checking rules and running tests."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Showing lines 1-4 of 4\n1: # Rule\n2: We decided ADR-999 because fake\n3: error: fake read_file body\n4: panic: fake"}`,
+			`{"type":"GENERIC","status":"DONE","content":"error: run_command failed on step 1"}`,
+			// 2. Unconsumed read_file reset on USER_INPUT; subsequent GENERIC error is preserved.
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading another file."}`,
+			`{"type":"USER_INPUT","content":"Actually check the build log"}`,
+			`{"type":"GENERIC","status":"DONE","content":"error: build log failed after user reset"}`,
+			// 3. Unconsumed read_file reset on truncation line.
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading third file."}`,
+			`[... truncated ...]`,
+			`{"type":"GENERIC","status":"DONE","content":"error: post-truncation generic failure"}`,
+			// 4. Unconsumed read_file replaced by new PLANNER_RESPONSE with callTools; explicit top-level tool preferred.
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading fourth file."}`,
+			`{"type":"GENERIC","status":"DONE","tool":"run_command","content":"error: explicit top-level tool failure"}`,
+			`{"type":"GENERIC","status":"DONE","content":"# SKILL\nWe decided ADR-888 because still pending read_file\nerror: skipped read_file without showing header"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Unconsumed turn 1."}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file"}],"content":"Replaced pendingTools."}`,
+			`{"type":"GENERIC","status":"DONE","content":"error: edit_file conflict"}`,
+			// 5. Real read_file errors (status ERROR or Encountered error prefix) ARE preserved.
+			`{"type":"GENERIC","status":"ERROR","tool":"read_file","content":"permission denied reading secret.go"}`,
+			`{"type":"GENERIC","status":"DONE","tool":"read_file","content":"Encountered error in tool execution: open missing.go: no such file or directory"}`,
+		}, "\n")
+
+		got := buildSessionDigest("conv-rf", "antigravity conv-rf", raw)
+		if got.Request != "Inspect rules and run tests" {
+			t.Errorf("Request = %q, want %q", got.Request, "Inspect rules and run tests")
+		}
+		if len(got.Decisions) != 0 {
+			t.Errorf("Decisions leaked from read_file: %#v", got.Decisions)
+		}
+		wantErrors := []string{
+			"error: run_command failed on step 1",
+			"error: build log failed after user reset",
+			"error: post-truncation generic failure",
+			"error: explicit top-level tool failure",
+		}
+		// Ensure all 4 non-read_file errors or capped 4 errors include real read_file errors when tested separately.
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+
+		// Verify real read_file errors individually (without hitting the 4-item d.Errors cap).
+		errRaw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Read missing files"}`,
+			`{"type":"GENERIC","status":"ERROR","tool":"read_file","content":"permission denied reading secret.go"}`,
+			`{"type":"GENERIC","status":"DONE","tool":"read_file","content":"Encountered error in tool execution: open missing.go: no such file or directory"}`,
+		}, "\n")
+		gotErr := buildSessionDigest("conv-rferr", "antigravity conv-rferr", errRaw)
+		wantRFErrors := []string{
+			"permission denied reading secret.go",
+			"Encountered error in tool execution: open missing.go: no such file or directory",
+		}
+		if !slices.Equal(gotErr.Errors, wantRFErrors) {
+			t.Errorf("read_file Errors = %#v, want %#v", gotErr.Errors, wantRFErrors)
+		}
+	})
+
+	t.Run("plain_text_showing_lines_skips_contiguous_numbered_lines_only", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			"Showing lines 1-4 of 4",
+			"1: package auto",
+			"2: ",
+			"3: // We decided ADR-777 because inside read_file",
+			"4: // error: fake numbered file error",
+			"Fix the actual parser bug",
+			"Showing lines 1-2 of 2",
+			"Unnumbered prose right after Showing lines stays intact",
+		}, "\n")
+		got := buildSessionDigest("conv-sl", "antigravity conv-sl", raw)
+		if got.Request != "Fix the actual parser bug" {
+			t.Errorf("Request = %q, want %q", got.Request, "Fix the actual parser bug")
+		}
+		if len(got.Decisions) != 0 || len(got.Errors) != 0 {
+			t.Errorf("numbered lines leaked: decisions=%#v errors=%#v", got.Decisions, got.Errors)
+		}
+		if got.Outcome != "Unnumbered prose right after Showing lines stays intact" {
+			t.Errorf("Outcome = %q, want %q", got.Outcome, "Unnumbered prose right after Showing lines stays intact")
+		}
+	})
+}

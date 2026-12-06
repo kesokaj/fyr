@@ -497,7 +497,7 @@ func TestSIMAutoLearningInput(t *testing.T) {
 			_ = os.Chtimes(p, ts, ts)
 		}
 
-		r := &run{o: Options{Home: home, RealHome: home, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
+		r := &run{o: Options{Home: home, RealHome: home, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
 		got := r.buildLearningInput(root, &Project{}, Task{Class: ClassRetroLite, Outcome: OutcomeDrafts, DraftsOnly: true}, runAt)
 		if len(got) > learningInputCap {
 			t.Fatalf("len(got) = %d, want <= %d", len(got), learningInputCap)
