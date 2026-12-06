@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-05 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-06 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -146,6 +146,7 @@ Implements: M14 · Spec: `SPEC-fyr-docs-harness` · Guide: [Workflows & Build Co
 
 - **Checks (`fyr check`):** Validates flags, paths, anchors, budgets, frontmatter, `SPEC-*`, traces, Track 1 style, and `TODO.md` sync parity. `internal/check/symbol_citations.go` verifies cited symbol line ranges within `±2` lines using pure-Go `symgraph` extraction (`ADR-542`). `todo-sync` (`internal/check/todo_sync.go`) fails on missing open `PLAN-*`/`BUG-*`, warns on unsynced proposals, and exempts `LOG.md` from style rules.
 - **Git check & errors:** `fyr git-check` runs read-only status, unpushed branch, and tag checks. `fyr check` exits `1` on findings; `fyr git-check` exits `2` outside git. Reads trails via `brain.ReadScope` and `trail.Command` without SQLite.
+- **Clean-room advisory (`ADR-547`):** Emits non-blocking `clean-room-deploy-note` in `Report.Notes` without failing `fyr check`. Triggers when `AGENTS.md` cites `DEPLOY-remote` or `DEPLOY-gcp` without `docs/deploy.md` or `README.md` `## Deploy` commands.
 
 ## T15 — Trail git reads
 
@@ -295,7 +296,7 @@ Behavioural tests run as sandboxed `fyr eval` rows. See `GUIDE-testing` (`fyr re
 
 ## Build, run and deploy
 
-Build and test commands live in `AGENTS.md` § Setup commands. Operational runbooks live in `DEPLOY-local` and `DEPLOY-remote` (`fyr record get DEPLOY-local`). Release steps live in `.agents/rules/eval-and-release.md`.
+Build and test commands live in `AGENTS.md` § Setup commands. Canonical build, install, release, update, and rollback procedures live in Git-tracked [`docs/deploy.md`](docs/deploy.md) (`ADR-547`). Host-specific standing permissions and machine notes live in `brain.db` (`DEPLOY-local`, `DEPLOY-remote`). Release policy and eval gates live in `.agents/rules/eval-and-release.md`.
 
 ## Trace
 

@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-12-05 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-06 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense rational architecture readable in ten minutes. Detailed surface contracts live in SPEC-* records (`fyr record get <ID>`), and rationale lives in ADR-* records (`fyr record list --kind adr`). Components are M1–M28; each maps to PRD requirements and to TDD sections. -->
 
@@ -241,7 +241,7 @@ sequenceDiagram
 
 ## Decisions
 
-Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover AST retrieval (`ADR-544`), model routing policy (`ADR-545`), and the lean adaptive harness (`ADR-546`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
+Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover AST retrieval (`ADR-544`), model routing policy (`ADR-545`), the lean adaptive harness (`ADR-546`), and Clean-Room Git Sovereignty (`ADR-547`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
 
 ## Cross-cutting
 
@@ -258,7 +258,7 @@ Security, privacy, observability, and cost guardrails apply uniformly across sto
 
 Delivery channels, update rules, and release artifacts have one canonical contract in `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`) per `.agents/rules/delivery-map.md`.
 
-`README.md` § How it works holds the visual delivery map pinned by `TestHarnessMap`. Per-machine install and timer procedures live in `DEPLOY-local` and `DEPLOY-remote`.
+`README.md` § How it works holds the visual delivery map pinned by `TestHarnessMap`. Canonical build, install, release, and rollback commands live in Git-tracked [`docs/deploy.md`](docs/deploy.md) (`ADR-547`). Agent-only `brain.db` records (`DEPLOY-local`, `DEPLOY-remote`) hold host-specific standing permissions, quirks, and operational notes only.
 
 ## Risks
 
@@ -271,7 +271,7 @@ Four operational risks threaten instruction delivery, CLI compatibility, doc acc
 
 ## Trace
 
-Maps every requirement in `PRD.md` to the components that satisfy it. Model routing policy and read-only `policy suggest` (`ADR-545`) trace across `M5`, `M8`, `M10`, `M11`, `M19`, `M20`, `M21`, and `M22`. Lean adaptive hooks, `/fyr-release`, two-speed DoD, and multi-stack `verify` (`ADR-546`) trace across `M1`, `M2`, `M3`, `M5`, `M6`, `M7`, `M8`, `M11`, `M12`, `M13`, `M19`, and `M20`.
+Maps every requirement in `PRD.md` to the components that satisfy it. Model routing policy and read-only `policy suggest` (`ADR-545`) trace across `M5`, `M8`, `M10`, `M11`, `M19`, `M20`, `M21`, and `M22`. Lean adaptive hooks, `/fyr-release`, two-speed DoD, and multi-stack `verify` (`ADR-546`) trace across `M1`, `M2`, `M3`, `M5`, `M6`, `M7`, `M8`, `M11`, `M12`, `M13`, `M19`, and `M20`. Clean-Room Git Sovereignty (`ADR-547`) traces under `R7` across Git-tracked `docs/deploy.md`, `M1`, `M2`, `M3`, `M7`, `M14`, and `M15`.
 
 | Requirement | Components |
 |---|---|

@@ -2,7 +2,7 @@
 
 `fyr` is an open-source coding harness, build controller, and zero-daemon SQLite/AST second brain for the Antigravity CLI (`agy`) on Linux and macOS (Apple Silicon). It ships one static Go binary (`CGO_ENABLED=0`, `modernc.org/sqlite`) with global context, skills, subagents, rules, workflows, and fail-open CLI hooks. It uses no background daemons, proxies, commit gates, CI, or hosted services ([`LICENSE`](LICENSE), [`SECURITY.md`](SECURITY.md)).
 
-Quick links: [Quickstart](#quickstart-three-ways-in) · [First 5 Minutes](#first-5-minutes) · [Top-10 CLI](#top-10-daily-cli-commands) · [Feature Guides](#feature-guides--architecture) · [How It Works](#how-it-works) · [Workflow Guide](Workflow.md) · [Glossary](docs/glossary.md)
+Quick links: [Quickstart](#quickstart-three-ways-in) · [First 5 Minutes](#first-5-minutes) · [Top-10 CLI](#top-10-daily-cli-commands) · [Feature Guides](#feature-guides--architecture) · [How It Works](#how-it-works) · [Deploy & Release](docs/deploy.md) · [Workflow Guide](Workflow.md) · [Glossary](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -247,6 +247,15 @@ A dashed line marks a manual step or single-machine gap. See [`SDD.md`](SDD.md) 
 
 Global defaults target Go, TypeScript/Tailwind, and Google Cloud, while project rules always win. Override per project in `AGENTS.md`, `.agents/rules/`, and `.agents/skills/`, or edit this checkout and run `fyr install`. `internal/harness/size_test.go` keeps global rules within `19,500` bytes (inside Antigravity's `24,000`-byte block) and pinned by `GANNET` ([Delivery & Customization](features/delivery-and-customization.md)).
 
+## Deploy & Release
+
+Canonical build, install, release, update, and rollback runbooks live in [`docs/deploy.md`](docs/deploy.md) so a bare clone works without `fyr` or `brain.db` (`ADR-547`). Host standing permissions stay in `brain.db` (`DEPLOY-local`, `DEPLOY-remote`).
+
+- **Local install:** Verify tests, build the binary, and install from source in [Local build and install](docs/deploy.md#local-build-and-install).
+- **3-target release:** Tag `main`, build three binaries, archive zip, verify `SHA256SUMS`, and publish in [Release build and publish](docs/deploy.md#release-build-and-publish).
+- **Remote updates:** Pull updates on checkout, release-binary, or zip hosts in [Remote update channels](docs/deploy.md#remote-update-channels).
+- **Rollback:** Restore earlier commits or binaries without downgrading SQLite stores in [Rollback](docs/deploy.md#rollback).
+
 ## Working on the Harness
 
 Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M28`), [`TDD.md`](TDD.md) (`T1`–`T28`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
@@ -261,4 +270,4 @@ go mod download
 "$(go env GOPATH)/bin/govulncheck" ./...
 ```
 
-Always pass `--home .agents/scratch/<name>` on stateful `fyr` commands during development (`cmd/fyr/realhome_guard.go`). Read [`Workflow.md`](Workflow.md), [`docs/cli-reference.md`](docs/cli-reference.md), [`docs/glossary.md`](docs/glossary.md), [`AGENTS.md`](AGENTS.md), and [`SECURITY.md`](SECURITY.md) next.
+Always pass `--home .agents/scratch/<name>` on stateful `fyr` commands during development (`cmd/fyr/realhome_guard.go`). Follow [`docs/deploy.md`](docs/deploy.md) for local real-home installs, releases, and rollbacks. Read [`Workflow.md`](Workflow.md), [`docs/cli-reference.md`](docs/cli-reference.md), [`docs/glossary.md`](docs/glossary.md), [`AGENTS.md`](AGENTS.md), and [`SECURITY.md`](SECURITY.md) next.
