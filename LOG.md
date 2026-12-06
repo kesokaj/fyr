@@ -4,6 +4,7 @@
 
 ## 2026-12-06
 
+- 17:42 · [release] Released v11.2.1 — v11.2.0 backlog cleanup, Memory-as-Inbox & canary IAM skill/template fixes, and deploy checksum hardening (CHANGE-2026-12-06-1742-release-v11-2-1)
 - 16:44 · [session] Handoff — 2026-12-06 — v11.2.0 Backlog Cleanup & Empty TODO.md (HANDOFF-2026-12-06-1644-handoff-2026-12-06-v11-2-0-backlog-cleanup-empty)
 - 16:33 · [proposal] rejected: Curb redundant reads and forbidden git command patterns (PROPOSAL-2026-12-06-1305-auto-harness-curb-redundant-reads-and-forbidden)
 - 16:33 · [proposal] rejected: Add live-bash differential tests for guard and readledger (PROPOSAL-2026-12-06-1305-auto-project-add-live-bash-differential-tests-fo)
