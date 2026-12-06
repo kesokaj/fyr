@@ -4,6 +4,10 @@
 
 ## 2026-12-06
 
+- 11:49 · [proposal] applied:66d61426: Creds SQLite scanner requires verified origin, leaf-cell bounds, and column validation (PROPOSAL-2026-12-06-1055-dream-project-creds-sqlite-scanner-requires-veri)
+- 11:44 · [proposal] rejected: Fix gatekeeper/loop completion detection for finished phases and shards (PROPOSAL-2026-12-06-1057-auto-project-fix-gatekeeper-loop-completion-dete)
+- 11:44 · [proposal] rejected: Guard failed-trial metric ingestion against zeroing tokens and creating empty DBs (PROPOSAL-2026-12-06-1057-auto-project-guard-failed-trial-metric-ingestion)
+- 11:44 · [proposal] rejected: Prevent stale PATH binary resolution in evals and subagents (PROPOSAL-2026-12-06-1057-auto-project-prevent-stale-path-binary-resolutio)
 - 11:33 · [release] Released v11.1.1 — W6 cross-language hidden-coupling filter, workflow \Z regex & sharded-reviewer hygiene, and test fixture cleanup (CHANGE-2026-12-06-1133-release-v11-1-1)
 - 10:55 · [session] Handoff — 2026-12-06 — Backlog Triage, W6 Coupling Filter, Workflow Hygiene & Auto Re-Enabled (HANDOFF-2026-12-06-1055-backlog-triage-w6-hygiene-auto-on)
 - 10:05 · [release] Released v11.1.0 — P1 auto/dream proposal hardening, SessionDigest filtering & PEM redaction, narrowed [KICKOFF_GUARD], and review/Go skill pins (CHANGE-2026-12-06-1005-release-v11-1-0)

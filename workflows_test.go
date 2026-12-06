@@ -2596,12 +2596,15 @@ try:
     # phase_loop._glob_to_regex / _match_lease must anchor with \Z so trailing newlines never match.
     phase_path = os.path.join(os.path.dirname(lib_path), "phase_loop.py")
     p_tree = ast.parse(open(phase_path, encoding="utf-8").read(), phase_path)
-    p_want = {"_expand_class", "_has_glob", "_seg_to_regex", "_glob_to_regex", "_match_lease"}
+    p_want = {"_parse_bracket", "_has_glob", "_seg_to_regex", "_glob_to_regex", "_match_lease"}
     p_body = [n for n in p_tree.body if isinstance(n, ast.FunctionDef) and n.name in p_want]
     p_ns = {"re": __import__("re")}
     exec(compile(ast.Module(body=p_body, type_ignores=[]), phase_path, "exec"), p_ns)
     assert p_ns["_match_lease"]("internal/*.go", "internal/foo.go")
     assert not p_ns["_match_lease"]("internal/*.go", "internal/foo.go\n"), "_match_lease accepted trailing newline"
+    assert p_ns["_match_lease"]("internal/[a-z]*.go", "internal/foo.go")
+    assert not p_ns["_match_lease"]("internal/[a-z]*.go", "internal/1.go"), "_match_lease matched non-alpha bracket class"
+    assert not p_ns["_match_lease"]("internal/[a-z]*.go", "internal/foo.go\n"), "_match_lease bracket glob accepted trailing newline"
     assert p_ns["_glob_to_regex"]("**").match("a/b.go")
     assert not p_ns["_glob_to_regex"]("**").match("a/b.go\n"), "_glob_to_regex(**) accepted trailing newline"
 finally:

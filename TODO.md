@@ -12,11 +12,6 @@
 
 ## Backlog
 
-- 2026-12-06 — [left: operator] `workflows_test.go:2599-2606`: replace unused `_expand_class` with `_parse_bracket` in AST slice `p_want` for bracket-glob test safety (source: `REVIEW-2026-12-06-1132-release-v11-1-1`).
-- 2026-12-06 — [left: operator] `workflows/audit_parallel.py:99-103`: switch pre-existing `_SENSITIVE_KEY_RE` end anchor from `$` to `\Z` for strict regex parity (source: `REVIEW-2026-12-06-1132-release-v11-1-1`).
-- 2026-12-06 — [left: operator] `skills/fyr-release/references/verification-and-gates.md:22`: mirror `_reviewer_spec`'s sharded sibling-shard non-blocking note alongside Security scope line 23 (source: `REVIEW-2026-12-06-1132-release-v11-1-1`).
-- 2026-12-06 — [left: operator] `TDD.md:88-90` / `features/hooks-and-ast-graph.md`: optionally note W6's cross-language test/workflow/script `hidden_coupling` noise filter (source: `REVIEW-2026-12-06-1132-release-v11-1-1`).
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
