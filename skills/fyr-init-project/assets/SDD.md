@@ -55,7 +55,7 @@ sequenceDiagram
 
 ## Deployment
 
-<!-- Where it runs and how it gets there, in one or two lines; the procedures are the DEPLOY-* records. -->
+<!-- Where it runs and how it gets there, in one or two lines; canonical procedures live in Git (`README.md` (`## Deploy`) or `docs/deploy.md`), and host-specific permissions and defaults live in `brain.db` (`DEPLOY-*`). -->
 
 ## Risks
 

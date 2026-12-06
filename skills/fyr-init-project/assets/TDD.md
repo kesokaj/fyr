@@ -32,9 +32,9 @@ See `GUIDE-testing` (`fyr record get GUIDE-testing`).
 
 ## Build, run and deploy
 
-<!-- The commands are AGENTS.md § Setup commands; the procedures are the DEPLOY-local, DEPLOY-remote and DEPLOY-gcp records. -->
+<!-- Build and test commands live in `AGENTS.md` (`## Setup commands`) and `README.md`; canonical deploy, release, and rollback procedures live in Git (`README.md` (`## Deploy`) or `docs/deploy.md`); host-specific permissions and defaults live in `brain.db` (`DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp`). -->
 
-See the `DEPLOY-local` record.
+See `README.md` (`## Deploy`) or `docs/deploy.md` for canonical deploy and rollback procedures, and `DEPLOY-*` in `brain.db` for host-specific permissions and defaults.
 
 ## Trace
 

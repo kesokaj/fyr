@@ -12,19 +12,19 @@
 
 ## Setup commands
 
-<!-- Non-discoverable build, run, test, and verify commands only. Delete unconfirmed lines.
+<!-- Non-discoverable native build, run, and test commands first; delete unconfirmed lines.
      Extended tiers/e2e live in GUIDE-testing (`fyr record get GUIDE-testing`). -->
 
 ```bash
 go mod download          # deps
 go build ./cmd/...       # build
 go run ./cmd/server/     # run
-go test -race ./...      # test
 go vet ./...             # static analysis
-fyr verify               # format/vet/race (Go/go.work) or --test "<cmd>" (non-Go) + fyr check -> .agents/scratch/verify.stamp
+go test -race ./...      # native test suite (canonical)
+# optional accelerator (never sole test command): fyr verify (format/vet/race or --test "<cmd>" + fyr check -> .agents/scratch/verify.stamp)
 ```
 
-<!-- Standalone CLI / non-Go / TS app: swap in native entry point and test/lint commands; run `fyr verify --test "<cmd>"` and close tasks with `fyr close` (or `fyr record add handoff` without a stamp). -->
+<!-- Standalone CLI / non-Go / TS app: swap in native entry point and test/lint commands; optional `fyr verify --test "<cmd>"` and close tasks with `fyr close` (or `fyr record add handoff` without a stamp). -->
 
 ## Boundaries & overrides
 
@@ -33,13 +33,15 @@ fyr verify               # format/vet/race (Go/go.work) or --test "<cmd>" (non-G
 
 ## Deploy
 
-<!-- One line per active target; procedures live in DEPLOY-local, DEPLOY-remote, DEPLOY-gcp. -->
+<!-- Canonical build, deploy, release, and rollback procedures live in Git (`README.md` (`## Deploy`) for simple single-target repos; `docs/deploy.md` for multi-target repos) so a bare git clone works without `fyr` or `brain.db`.
+     brain.db DEPLOY-* holds host-specific standing permissions, quirks, target defaults, and agent notes only. Delete inactive target pointers. -->
 
-Local only: `fyr record get DEPLOY-local` (remote: `DEPLOY-remote`; GCP defaults: `DEPLOY-gcp`).
+- Canonical runbook (Git): `README.md` (`## Deploy`) or `docs/deploy.md`.
+- Host permissions, defaults & agent notes (`brain.db`): `fyr record get DEPLOY-local` (remote: `DEPLOY-remote`; GCP defaults/operate: `DEPLOY-gcp`).
 
 ## Pointers
 
 - Contracts (Track 3): `PRD.md` (requirements), `TODO.md` (single pending-work index), `LOG.md` (activity ledger), `fyr record list --kind spec` (`SPEC-*` in agent-only `brain.db`).
-- Human docs (Track 1, git): `README.md`, `SDD.md`, `TDD.md`.
-- Agent-only DB records (`brain.db`): `GUIDE-testing`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (no YAML frontmatter; `Caution` before destructive commands).
-- Trail & code discovery: `fyr record list --kind adr`, `fyr ast --slice` / `--contracts` / `--skeleton`, `fyr search --refs`; scratch under `.agents/scratch/` (never `/tmp`).
+- Human docs (Track 1, git): `README.md`, `SDD.md`, `TDD.md`, `docs/deploy.md` (multi-target repos).
+- Agent-only DB records (`brain.db`): `GUIDE-testing`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (host permissions/defaults/notes only; no YAML frontmatter; `Caution` before destructive commands).
+- Trail & code discovery: `fyr record list --kind adr`, `fyr ast --slice` / `--contracts` / `--skeleton`, `fyr search --refs`; scratch under `.agents/scratch/` (never `/tmp`); `.agents/trail.jsonl` stays opt-in/untracked by default.

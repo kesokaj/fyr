@@ -11,12 +11,12 @@
 
 ## Quick start
 
-Run the commands below to build, start, and verify the project locally. The same commands appear in `AGENTS.md` § Setup commands, and `GUIDE-testing` (`fyr record get GUIDE-testing`) documents the full test tiers.
+Run the native commands below to build, start, and test the project locally. The same commands appear in `AGENTS.md` (`## Setup commands`), and `GUIDE-testing` (`fyr record get GUIDE-testing`) documents extended test tiers.
 
 ```bash
 <build command>      # build: go build ./...
 <run command>        # run: go run ./cmd/<app>
-<test command>       # verify: fyr verify or go test -race ./...
+<test command>       # test: go test -race ./... (optional accelerator: fyr verify)
 ```
 
 ## Architecture
@@ -42,7 +42,21 @@ Set flags and environment variables below before starting the service. Runtime d
 
 ## Deploy
 
-Follow the deploy guides for local, remote, and GCP targets (`DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp`). Place a `Caution` safety callout before any destructive or traffic-shifting command. Run releases through `/fyr-release`.
+<!-- Simple single-target repo: replace the placeholder block below with concrete build, deploy, verify, and rollback commands and delete the docs/deploy.md sentence.
+     Multi-target repo (GCP Cloud Run, remote hosts, or release artifacts): copy $ASSETS/docs/deploy.md to docs/deploy.md, replace this block with a short summary linking [docs/deploy.md](docs/deploy.md), and delete unused commands. -->
+
+Canonical build, deploy, and rollback steps live in Git so a fresh clone works without `fyr` or `brain.db`. For multi-target workflows see `docs/deploy.md`, or run the single-target commands below.
+
+> [!CAUTION]
+> Verify the target environment and back up previous state before running destructive cleanup or rollback commands.
+
+```bash
+<build command>      # build artifact
+<deploy command>     # deploy to target
+<rollback command>   # revert to previous good build
+```
+
+Host-specific standing permissions, workstation quirks, and target defaults live in `brain.db` (`DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp`). Run releases through `/fyr-release`.
 
 ## Where things are
 

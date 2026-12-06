@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/check"
 )
 
 // TestInitProjectAndDreamNameOneCLI: /init-project and /dream once told an
@@ -47,7 +49,7 @@ func TestInitProjectRootDocs(t *testing.T) {
 		"SDD.md": {"](PRD.md)", "](TDD.md)", "## Context", "## Components", "| M1 |", "R1", "## Flows", "## Decisions",
 			"## Cross-cutting", "## Deployment", "## Risks", "## Trace", "```mermaid"},
 		"TDD.md": {"](PRD.md)", "](SDD.md)", "## T1 — ", "Implements: M1", "SPEC-", "## Data model", "## Testing strategy",
-			"GUIDE-testing", "## Build, run and deploy", "DEPLOY-", "## Trace"},
+			"GUIDE-testing", "## Build, run and deploy", "docs/deploy.md", "README.md", "DEPLOY-", "## Trace"},
 		"TODO.md":   {"## Now", "## Next", "## Backlog", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->", "[operator]", "→ T", "(added YYYY-MM-DD, "},
 		"LOG.md":    {"# LOG", "Reverse-chronological activity ledger", "[session]", "[release]"},
 		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`LOG.md`"},
@@ -143,12 +145,11 @@ func assertDocContains(t *testing.T, path string, want, forbid []string) string 
 	return text
 }
 
-// TestInitProjectAudienceSplit pins ADR-535 and ADR-536:
-// Track 1 git-tracked human docs (README.md, SDD.md, TDD.md), Track 2 100%
-// agent-read files and SQLite databases (AGENTS.md <= 4,500 B Telegraphic
-// Markdown, plus brain.db GUIDE-testing / DEPLOY-* / SPEC-* records with
-// agent-safety Caution/no-frontmatter guards), and Track 3 git shared contracts
-// and ledger (PRD.md, TODO.md, LOG.md) plus machine-projectable SPEC-TEMPLATE.md.
+// TestInitProjectAudienceSplit pins ADR-535, ADR-536, and ADR-547:
+// Track 1 git-tracked human docs (README.md, SDD.md, TDD.md, docs/deploy.md),
+// Track 2 100% agent-read files and SQLite databases (AGENTS.md <= 4,500 B
+// Telegraphic Markdown, plus narrowed brain.db GUIDE-testing / DEPLOY-* / SPEC-*),
+// and Track 3 git shared contracts and ledger (PRD.md, TODO.md, LOG.md).
 func TestInitProjectAudienceSplit(t *testing.T) {
 	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
@@ -161,6 +162,7 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"onboarding prose",
 			"directory-tree dump",
 			"README.md",
+			"docs/deploy.md",
 			"## Setup commands",
 			"## Deploy",
 			"fyr ast --slice",
@@ -168,13 +170,15 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"brain.db",
 			"agent-only",
 		},
-		[]string{"e.g.", "i.e.", "fyr search --slice", "Human docs (Track 1): `README.md`, `SDD.md`, `TDD.md`, `GUIDE-testing`, `DEPLOY-*`"},
+		[]string{"e.g.", "i.e.", "fyr search --slice", "procedures live in DEPLOY-",
+			"Human docs (Track 1): `README.md`, `SDD.md`, `TDD.md`, `GUIDE-testing`, `DEPLOY-*`"},
 	)
 	if len(agents) > 4500 {
 		t.Errorf("%sAGENTS.md is %d B, want <= 4500 B", dir, len(agents))
 	}
+	assertNativeBeforeFyrVerify(t, dir+"AGENTS.md", agents, "go test -race ./...")
 
-	assertDocContains(t, dir+"README.md",
+	readme := assertDocContains(t, dir+"README.md",
 		[]string{
 			"Track 1",
 			"human-first",
@@ -185,9 +189,12 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"<= 12",
 			"> 12",
 			"AGENTS.md",
+			"## Deploy",
+			"docs/deploy.md",
 		},
 		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops"},
 	)
+	assertNativeBeforeFyrVerify(t, dir+"README.md", readme, "go test -race ./...")
 
 	assertDocContains(t, dir+"TODO.md",
 		[]string{"Track 3", "shared", "human", "agent"},
@@ -213,7 +220,93 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 		t.Errorf("%srecords/SPEC-TEMPLATE.md missing exact 4-column Failure modes table header", dir)
 	}
 
+	checkInitProjectDocsDeploy(t, dir+"docs/deploy.md")
 	checkInitProjectAgentDBRecords(t, dir+"records/")
+}
+
+func assertNativeBeforeFyrVerify(t *testing.T, path, text, nativeCmd string) {
+	t.Helper()
+	natIdx := strings.Index(text, nativeCmd)
+	fyrIdx := strings.Index(text, "fyr verify")
+	if natIdx < 0 || fyrIdx < 0 || natIdx > fyrIdx {
+		t.Errorf("%s must list native test command %q before optional fyr verify (native=%d, fyr=%d)", path, nativeCmd, natIdx, fyrIdx)
+	}
+}
+
+func cautionPrecedesCmdInSection(docText, heading, cmd string) bool {
+	idx := strings.Index(docText, "\n"+heading)
+	if idx < 0 {
+		return false
+	}
+	sec := docText[idx+1:]
+	if next := strings.Index(sec[len(heading):], "\n## "); next >= 0 {
+		sec = sec[:len(heading)+next]
+	}
+	cmdIdx := strings.Index(sec, cmd)
+	cautionIdx := strings.Index(sec, "> [!CAUTION]")
+	return cmdIdx >= 0 && cautionIdx >= 0 && cautionIdx < cmdIdx
+}
+
+func checkInitProjectDocsDeploy(t *testing.T, path string) {
+	t.Helper()
+	if cautionPrecedesCmdInSection("# x\n\n## Sec\n\n```bash\nsudo systemctl restart app\n```\n", "## Sec", "sudo systemctl restart") {
+		t.Fatal("self-check failed: missing > [!CAUTION] passed")
+	}
+	if cautionPrecedesCmdInSection("# x\n\n## Sec\n\n```bash\nsudo systemctl restart app\n```\n> [!CAUTION]\n", "## Sec", "sudo systemctl restart") {
+		t.Fatal("self-check failed: trailing > [!CAUTION] passed")
+	}
+
+	text := assertDocContains(t, path,
+		[]string{
+			"Track 1",
+			"docs-ste100-80",
+			"BLUF",
+			"## Local build and run",
+			"## Release and publish",
+			"## Remote deploy",
+			"## GCP Cloud Run deploy",
+			"## Verify",
+			"## Rollback",
+			"brain.db",
+			"DEPLOY-",
+		},
+		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops"},
+	)
+	for _, tc := range []struct{ heading, cmd string }{
+		{"## Local build and run", "docker compose down -v"},
+		{"## Remote deploy", "sudo systemctl restart"},
+		{"## GCP Cloud Run deploy", "gcloud run services update-traffic"},
+		{"## Rollback", "gcloud run services update-traffic"},
+	} {
+		if !cautionPrecedesCmdInSection(text, tc.heading, tc.cmd) {
+			t.Errorf("%s %s must place > [!CAUTION] before %q", path, tc.heading, tc.cmd)
+		}
+	}
+	checkDocsDeployTemplateWithChecker(t, text)
+}
+
+func checkDocsDeployTemplateWithChecker(t *testing.T, deployText string) {
+	t.Helper()
+	badRepo := initTempGitRepo(t, map[string]string{"docs/deploy.md": "# Deploy\n\n```bash\nrm -rf /tmp/x\n```\n"})
+	badRep, err := check.Run(badRepo, nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("bad check.Run: %v", err)
+	}
+	if len(badRep.Findings) == 0 {
+		t.Fatal("must-fail self-check: expected docs-style finding for rm -rf without Caution")
+	}
+
+	goodRepo := initTempGitRepo(t, map[string]string{"docs/deploy.md": deployText})
+	rep, err := check.Run(goodRepo, nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("good check.Run: %v", err)
+	}
+	if len(rep.Findings) > 0 {
+		t.Errorf("assets/docs/deploy.md triggered check.Run findings: %+v", rep.Findings)
+	}
+	if ste := steSentenceRatchetViolations(rep.Notes); len(ste) > 0 {
+		t.Errorf("assets/docs/deploy.md failed STE sentence-length ratchet: %v", ste)
+	}
 }
 
 func checkInitProjectAgentDBRecords(t *testing.T, recDir string) {
@@ -224,23 +317,20 @@ func checkInitProjectAgentDBRecords(t *testing.T, recDir string) {
 			[]string{"Track 1: human-first", "docs-ste100-80"},
 		)
 	}
-	// Destructive / traffic-shifting commands must still be preceded by a Caution safety callout.
-	for name, cmd := range map[string]string{
-		"DEPLOY-local.md":  "docker compose down -v",
-		"DEPLOY-remote.md": "sudo systemctl restart",
-		"DEPLOY-gcp.md":    "gcloud run services update-traffic",
-	} {
-		b, err := os.ReadFile(recDir + name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		text := string(b)
-		cmdIdx := strings.Index(text, cmd)
-		cautionIdx := strings.Index(strings.ToLower(text), "caution")
-		if cmdIdx < 0 {
-			t.Errorf("%s missing expected command %q", name, cmd)
-		} else if cautionIdx < 0 || cautionIdx > cmdIdx {
-			t.Errorf("%s must place a Caution safety callout before %q (caution=%d, cmd=%d)", name, cmd, cautionIdx, cmdIdx)
-		}
-	}
+	assertDocContains(t, recDir+"DEPLOY-local.md",
+		[]string{"docs/deploy.md", "README.md", "## Operator steps", "Caution"},
+		[]string{"docker compose down -v", "<the build command", "<the run command", "<the test command"},
+	)
+	assertDocContains(t, recDir+"DEPLOY-remote.md",
+		[]string{"docs/deploy.md", "README.md", "## Target", "## Operator steps", "Caution"},
+		[]string{"GOOS=linux GOARCH=amd64 go build", "scp dist/server", "sudo systemctl restart"},
+	)
+	assertDocContains(t, recDir+"DEPLOY-gcp.md",
+		[]string{
+			"docs/deploy.md", "README.md",
+			"## Recorded defaults", "## Rollout and network", "## Operator steps", "## Operate",
+			"Last good revision", "Notification channel", "Caution",
+		},
+		[]string{"gcloud run services update-traffic ${SERVICE}", "docker buildx build --platform linux/amd64 -t"},
+	)
 }

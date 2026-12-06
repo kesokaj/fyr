@@ -2,13 +2,13 @@
 
 <!-- Agent-only brain.db record (Telegraphic/Structured Markdown; no YAML frontmatter; keep Caution before destructive commands). -->
 
-Deploy this project to a Linux host or VM over SSH only when the operator requests it. Record host aliases here from operator input; never assume, guess, or commit credentials.
+Canonical remote build, artifact copy/sync, restart, verify, and rollback commands live in Git at `docs/deploy.md` or `README.md` (`## Deploy`) (`ADR-547`). Keep this `brain.db` record strictly for host fleet metadata, target quirks, standing operator policies, and host inspection notes — never duplicate canonical deploy or rollback shell blocks here.
 
 **Not applicable yet:** this project has no remote target. Delete this line and fill the sections when it gets one.
 
 ## Target
 
-Record the remote host parameters confirmed by the operator.
+Record the remote host parameters confirmed by the operator; never guess hostnames or commit credentials.
 
 | Item | Value |
 |---|---|
@@ -16,52 +16,28 @@ Record the remote host parameters confirmed by the operator.
 | OS / arch | |
 | Service user | |
 | Install path | |
+| Service unit / compose path | |
 
-## Prerequisites on the target
+## Target quirks & prerequisites
 
-<!-- Runtime, service manager (systemd unit name), firewall ports, and log location. -->
-
-## Procedure
-
-Build the Linux artifact locally, copy it to the target host, and swap it into place.
-
-<!-- Container/compose or static SPA option: replace the Go scp block below with `docker compose pull && docker compose up -d` over SSH, or build (`npm run build`) and sync `dist/` assets to the target host or object store. -->
-
-> **Caution:** Moving the binary and running `sudo systemctl restart <unit>` replaces the live executable and interrupts active connections until the restarted service passes health checks. Keep a copy of the previous binary before restarting.
-
-```bash
-GOOS=linux GOARCH=amd64 go build -o dist/server ./cmd/server
-scp dist/server <host>:<install path>/server.new
-ssh <host> 'mv <install path>/server.new <install path>/server && sudo systemctl restart <unit>'
-```
-
-## Verify
-
-<!-- External health check, startup log line proving the new build serves traffic, and reported version. -->
+<!-- Service manager unit name, firewall ports, runtime environment quirks, and host log paths (canonical deploy steps live in `docs/deploy.md`). -->
 
 ## Dependency cadence
 
-<!-- Run `govulncheck ./...`, `npm audit --omit=dev`, and base-image checks before every release and monthly; record the last run date. -->
+<!-- Last run dates and host OS patch notes for `govulncheck ./...`, `npm audit --omit=dev`, and base-image checks. -->
 
 ## Operator steps
 
-<!-- Standing manual procedures on this target, never pending tasks (those live in the newest handoff). -->
+<!-- Standing manual procedures and operator-managed update policies for this target, never pending tasks (those live in `TODO.md` `## Backlog` only when explicitly requested). -->
 
-## Rollback
+## Rollback & operate notes
 
-> **Caution:** Restoring the previous binary and restarting `<unit>` reverts production traffic immediately. Read all `change` records since the previous release before rolling back a security fix or schema migration.
+> **Caution:** Restoring the previous artifact and restarting the remote service reverts live traffic immediately. Read recent `change` records before rolling back across a security fix or schema migration, and run the canonical rollback steps from `docs/deploy.md` (`## Rollback`) or `README.md` (`## Deploy`).
 
-<!-- Keep the previous artifact; list the exact commands that restore and restart it. -->
-
-## Operate
-
-Restore service to the previous known-good artifact first. Then inspect host logs, resource metrics, and health probes, and capture every production incident as a `BUG-*` record.
-
-| Row | Procedure / Command |
+| Row | Host note / inspection command |
 |---|---|
-| Rollback first | Restore the previous artifact (`mv <install path>/server.prev <install path>/server && sudo systemctl restart <unit>`), record the change with `fyr record add change`, then inspect logs |
+| Rollback pointer | Follow `docs/deploy.md` (`## Rollback`) or `README.md` (`## Deploy`); record the change with `fyr record add change`, then inspect logs |
 | Service status & metrics | `ssh <host> 'systemctl status <unit> --no-pager'`; check host health with `ss -tlnp`, `df -h`, `free -m` |
 | Logs | `ssh <host> 'journalctl -u <unit> -p err -n 100 --no-pager'` (`--since "1 hour ago"` or `-f` while triaging) |
 | Uptime & alerting | External HTTP health check on `/healthz` (or systemd `OnFailure=` unit alert) and notification target |
-| Dependency cadence | `govulncheck ./...` / `npm audit --omit=dev` and OS security patches before every release and monthly; last run date |
 | Incidents | Open `BUG-*` (`fyr record add bug`), fix with `/fyr-bug`, and mark `--status graduated` once covered by a regression test or probe/alert |
