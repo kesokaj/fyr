@@ -4,6 +4,7 @@
 
 ## 2026-12-06
 
+- 16:20 · [release] Released v11.2.0 — Clean-Room Git Sovereignty (ADR-547, docs/deploy.md, clean-room-deploy-note, Memory-as-Inbox) and BUG-568 brain.Refs deadlock fix (CHANGE-2026-12-06-1620-release-v11-2-0)
 - 15:21 · [session] Handoff — BUG-568 brain.Refs SetMaxOpenConns(1) deadlock fix (HANDOFF-2026-12-06-1520-bug-568-brain-refs-deadlock)
 - 14:20 · [session] Handoff — 2026-12-06 — Clean-Room Git Sovereignty Complete (HANDOFF-2026-12-06-1420-clean-room-git-sovereignty-complete)
 - 14:03 · [dream] queued use scratch binary and isolated wal-backup home for pre-install cli flag/verb checks (PROPOSAL-2026-12-06-1403-dream-project-use-scratch-binary-and-isolated-wa)

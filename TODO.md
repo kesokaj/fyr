@@ -12,6 +12,11 @@
 
 ## Backlog
 
+- 2026-12-06 · [docs] Add `--service-account "${SA}"` to canary `gcloud run deploy` examples, clarify direct-vs-canary blocks, and guard first-deploy backup `cp` in `skills/fyr-init-project/assets/docs/deploy.md` & `skills/cloud-run-deploy/SKILL.md` (`REVIEW-2026-12-06-1620-release-v11-2-0`)
+- 2026-12-06 · [docs] Align `AGENTS.md:32` SQLite importer note with `internal/sqliteutil` (`arch_fitness_test.go:32`) and align `SDD.md` `R7` trace/component cells (`M1`, `M2`, `M3`, `M14`) with `SDD.md:274` (`REVIEW-2026-12-06-1620-release-v11-2-0`)
+- 2026-12-06 · [docs] Document `fyr record edit MEMORY-<name> [--global] --status retired` cross-project guard in `fyr-retro`/`fyr-dream`, add `~otheruser` to `security-checklist.md:24`, and tolerate padded table separators in `dreamerCandidatesBadTargets` (`REVIEW-2026-12-06-1620-release-v11-2-0`)
+- 2026-12-06 · [docs] Sync `Workflow.md:131,157`, `skills/fyr-release/references/verification-and-gates.md:36`, `skills/fyr-retro/references/record-and-apply.md:49`, and `docs/deploy.md:144` (`%h/Workspace/fyr`) with `ADR-547` (`REVIEW-2026-12-06-1620-release-v11-2-0`)
+
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
