@@ -1,6 +1,7 @@
 package dream
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/brain"
@@ -42,7 +43,7 @@ type proposalIndex struct {
 	sessions        map[string]bool
 	textSignals     map[string]bool
 	signalEntries   []dreamIndexedSignal
-	skillTargets    map[string]bool
+	fileTargets     map[string]bool
 	drafts          map[string]bool
 	globalMemories  []dreamMemoryEntry
 	projectMemories []dreamMemoryEntry
@@ -50,10 +51,10 @@ type proposalIndex struct {
 
 func newProposalIndex() *proposalIndex {
 	return &proposalIndex{
-		sessions:     map[string]bool{},
-		textSignals:  map[string]bool{},
-		skillTargets: map[string]bool{},
-		drafts:       map[string]bool{},
+		sessions:    map[string]bool{},
+		textSignals: map[string]bool{},
+		fileTargets: map[string]bool{},
+		drafts:      map[string]bool{},
 	}
 }
 
@@ -103,6 +104,10 @@ func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
 		if m.actionScope == "" {
 			m.actionScope = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ln, "ActionScope: ")))
 		}
+	case strings.HasPrefix(strings.ToLower(ln), "file:"):
+		if m.file == "" {
+			m.file = strings.TrimSpace(ln[len("file:"):])
+		}
 	case strings.HasPrefix(ln, "Evidence: conversation "):
 		if m.sessionID == "" {
 			rest := strings.TrimPrefix(ln, "Evidence: conversation ")
@@ -130,6 +135,10 @@ func parseTargetLine(ln string, m *proposalMeta) {
 		}
 		return
 	}
+	if t, f, ok := strings.Cut(rest, "File:"); ok {
+		m.file = strings.TrimSpace(f)
+		rest = t
+	}
 	if fields := strings.Fields(rest); len(fields) > 0 {
 		if strings.EqualFold(fields[0], "harness") {
 			m.target = "harness"
@@ -150,10 +159,52 @@ func (idx *proposalIndex) add(project string, m proposalMeta) {
 	if m.signalID != "" {
 		idx.addScopedSignal(project, m, m.signalID)
 	}
-	if m.target == "harness" && m.kind == "skill" && m.file != "" {
-		idx.skillTargets[m.file] = true
+	if m.target == "harness" && m.kind == "skill" {
+		idx.addFileTarget(project, m)
 	}
 	idx.addTitleEntry(project, m)
+}
+
+func dreamFileScopeProject(target, project string) string {
+	if target == "harness" {
+		return ""
+	}
+	trimmed := strings.TrimSpace(project)
+	if trimmed == "" {
+		return ""
+	}
+	clean := filepath.Clean(trimmed)
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(real)
+	}
+	return clean
+}
+
+func dreamFileTargetKey(target, scopeProj, actionScope, normFile string) string {
+	return target + "|" + scopeProj + "|" + actionScope + "|" + normFile
+}
+
+func (idx *proposalIndex) addFileTarget(project string, m proposalMeta) {
+	normFile := trail.NormalizeProposalFilePath(m.file)
+	if normFile == "" {
+		return
+	}
+	scopeProj := dreamFileScopeProject(m.target, project)
+	idx.fileTargets[dreamFileTargetKey(m.target, scopeProj, m.actionScope, normFile)] = true
+	idx.fileTargets[dreamFileTargetKey(m.target, scopeProj, "*", normFile)] = true
+}
+
+func (idx *proposalIndex) seenFileTarget(project string, m proposalMeta) bool {
+	normFile := trail.NormalizeProposalFilePath(m.file)
+	if normFile == "" {
+		return false
+	}
+	scopeProj := dreamFileScopeProject(m.target, project)
+	if m.actionScope == "" {
+		return idx.fileTargets[dreamFileTargetKey(m.target, scopeProj, "*", normFile)]
+	}
+	return idx.fileTargets[dreamFileTargetKey(m.target, scopeProj, m.actionScope, normFile)] ||
+		idx.fileTargets[dreamFileTargetKey(m.target, scopeProj, "", normFile)]
 }
 
 func (idx *proposalIndex) addScopedSignal(project string, m proposalMeta, sig string) {
@@ -211,6 +262,9 @@ func (idx *proposalIndex) seen(project string, m proposalMeta) bool {
 	if m.sessionID != "" && idx.sessions[m.sessionID] {
 		return true
 	}
+	if idx.seenFileTarget(project, m) {
+		return true
+	}
 	if m.signalID != "" && (idx.textSignals[m.signalID] || idx.seenSignal(project, m)) {
 		return true
 	}
@@ -236,9 +290,6 @@ func (idx *proposalIndex) seenSignal(project string, m proposalMeta) bool {
 }
 
 func (idx *proposalIndex) seenHarness(m proposalMeta) bool {
-	if m.kind == "skill" && m.file != "" && idx.skillTargets[m.file] {
-		return true
-	}
 	for _, e := range idx.harnessEntries {
 		if dreamDedupeEntriesCompatible(e, m) && ProposalTitlesMatch(m.rawTitle, e.rawTitle) {
 			return true
@@ -289,6 +340,7 @@ func dedupeProposals(home, project string, ps []brain.Proposal) ([]brain.Proposa
 			continue
 		}
 		idx.add(project, m)
+		idx.addFileTarget(project, m)
 		out = append(out, p)
 	}
 	return out, nil
@@ -309,6 +361,7 @@ func loadExistingProposals(home, project string, idx *proposalIndex) error {
 		case rec.Status == "queued" || rec.Status == "open":
 			idx.addProposalSignalsFromText(rec.Project, m, rec.Body)
 			idx.add(rec.Project, m)
+			idx.addFileTarget(rec.Project, m)
 		case isAppliedStatus(rec.Status):
 			idx.addApplied(rec, m, ctx)
 		case rec.Status == "rejected" && withinProposalCooldown(rec, ctx.now, closedProposalCooldown):

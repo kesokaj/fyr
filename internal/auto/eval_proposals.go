@@ -3,6 +3,7 @@ package auto
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -15,7 +16,19 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-var proposalSkillRe = regexp.MustCompile(`\bskills/([A-Za-z0-9][A-Za-z0-9_-]*)\b`)
+var (
+	proposalSkillRe        = regexp.MustCompile(`\bskills/([A-Za-z0-9][A-Za-z0-9_-]*)\b`)
+	proposalWorkflowRe     = regexp.MustCompile(`\bworkflows/([A-Za-z0-9][A-Za-z0-9_-]*\.py)\b`)
+	proposalSkillSlugRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+	proposalWorkflowFileRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*\.py$`)
+)
+
+var retiredProposalTargetSet = map[string]bool{
+	"skills/fyr-preflight":        true,
+	"workflows/preflight_gate.py": true,
+	"skills/fyr-feedback-log":     true,
+	"skills/fyr-harness-audit":    true,
+}
 
 type proposalImpact struct {
 	sessions int
@@ -98,36 +111,201 @@ func (r *run) collectHarnessCandidates(root string, expireStale bool) []proposal
 }
 
 func (r *run) expireStaleProposal(root string, rec brain.Record) {
-	missing := missingProposalSkills(root, rec.Title+"\n"+rec.Body)
+	missing := missingProposalTargets(root, rec)
 	if len(missing) == 0 {
 		return
 	}
 	rejected := "rejected"
-	note := fmt.Sprintf("## Auto-rejected\n\nTarget skill(s) no longer exist in checkout: %s.", strings.Join(missing, ", "))
+	note := fmt.Sprintf("## Auto-rejected\n\nTarget(s) no longer exist in checkout: %s.", strings.Join(missing, ", "))
 	body := strings.TrimRight(rec.Body, "\n") + "\n\n" + note
 	g := brain.Options{Home: r.o.Home, Global: true, Now: r.o.Now}
 	_ = brain.Edit(g, brain.EditInput{ID: rec.ID, Status: &rejected, Body: strings.NewReader(redact.Redact(body))})
 }
 
-func missingProposalSkills(root, text string) []string {
-	matches := proposalSkillRe.FindAllStringSubmatch(text, -1)
-	if len(matches) == 0 {
+func missingProposalTargets(harnessRoot string, rec brain.Record) []string {
+	text := rec.Title + "\n" + rec.Body
+	fileSkills, fileWorkflows := extractProposalFileTargets(rec.Body)
+	proseSkills := collectProseTargetMatches(text, proposalSkillRe)
+	proseWorkflows := collectProseTargetMatches(text, proposalWorkflowRe)
+	if retired := findRetiredProposalTargets(fileSkills, fileWorkflows, proseSkills, proseWorkflows); len(retired) > 0 {
+		return retired
+	}
+	if isSkillCreationProposal(rec) || strings.TrimSpace(harnessRoot) == "" {
 		return nil
 	}
-	seen := map[string]bool{}
+	if len(fileSkills) > 0 || len(fileWorkflows) > 0 {
+		return missingExplicitFileTargets(harnessRoot, fileSkills, fileWorkflows)
+	}
 	var missing []string
-	for _, m := range matches {
-		slug := m[1]
-		if slug == "" || seen[slug] {
-			continue
-		}
-		seen[slug] = true
+	missing = append(missing, missingProposalSkillSlugs(harnessRoot, proseSkills)...)
+	return append(missing, missingProposalWorkflowFiles(harnessRoot, proseWorkflows)...)
+}
+
+func missingProposalSkills(root, text string) []string {
+	return missingProposalSkillSlugs(root, collectProseTargetMatches(text, proposalSkillRe))
+}
+
+func missingProposalSkillSlugs(root string, slugs []string) []string {
+	if len(slugs) == 0 {
+		return nil
+	}
+	var missing []string
+	for _, slug := range slugs {
 		if _, err := os.Stat(filepath.Join(root, "skills", slug, "SKILL.md")); err == nil {
 			return nil
 		}
 		missing = append(missing, "skills/"+slug)
 	}
 	return missing
+}
+
+func missingProposalWorkflowFiles(root string, files []string) []string {
+	if len(files) == 0 {
+		return nil
+	}
+	var missing []string
+	for _, name := range files {
+		if _, err := os.Stat(filepath.Join(root, "workflows", name)); err == nil {
+			return nil
+		}
+		missing = append(missing, "workflows/"+name)
+	}
+	return missing
+}
+
+func missingExplicitFileTargets(root string, skills, workflows []string) []string {
+	var missing []string
+	for _, slug := range skills {
+		if _, err := os.Stat(filepath.Join(root, "skills", slug, "SKILL.md")); err != nil {
+			missing = append(missing, "skills/"+slug)
+		}
+	}
+	for _, name := range workflows {
+		if _, err := os.Stat(filepath.Join(root, "workflows", name)); err != nil {
+			missing = append(missing, "workflows/"+name)
+		}
+	}
+	return missing
+}
+
+func collectProseTargetMatches(text string, re *regexp.Regexp) []string {
+	idxs := re.FindAllStringSubmatchIndex(text, -1)
+	if len(idxs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, loc := range idxs {
+		if !isSafeProseTargetSpan(text, loc[0], loc[1]) {
+			continue
+		}
+		val := text[loc[2]:loc[3]]
+		if val != "" && !seen[val] {
+			seen[val] = true
+			out = append(out, val)
+		}
+	}
+	return out
+}
+
+func isSafeProseTargetSpan(text string, start, end int) bool {
+	if start > 0 && (text[start-1] == '/' || text[start-1] == '\\') {
+		return false
+	}
+	return !strings.HasPrefix(text[end:], "/..")
+}
+
+func extractProposalFileTargets(body string) (skills, workflows []string) {
+	seenSkill, seenWF := map[string]bool{}, map[string]bool{}
+	for _, line := range proposalHeaderLines(body) {
+		raw := proposalFileHeaderValue(line)
+		if raw == "" {
+			continue
+		}
+		for _, seg := range splitCleanProposalFileSegments(raw) {
+			skills, workflows = appendClassifiedProposalFileTarget(seg, skills, workflows, seenSkill, seenWF)
+		}
+	}
+	return skills, workflows
+}
+
+func splitCleanProposalFileSegments(raw string) []string {
+	cleaned := strings.NewReplacer("`", "", "\"", "", "'", "").Replace(raw)
+	var out []string
+	for _, part := range strings.Split(cleaned, ",") {
+		seg := strings.TrimSpace(part)
+		if seg == "" || strings.Contains(seg, "..") {
+			continue
+		}
+		seg = strings.TrimSuffix(path.Clean(strings.ReplaceAll(seg, "\\", "/")), "/")
+		if seg != "" && seg != "." && !strings.HasPrefix(seg, "/") {
+			out = append(out, seg)
+		}
+	}
+	return out
+}
+
+func appendClassifiedProposalFileTarget(seg string, skills, workflows []string, seenSkill, seenWF map[string]bool) ([]string, []string) {
+	low := strings.ToLower(seg)
+	if strings.HasPrefix(low, "skills/") {
+		slug, _, _ := strings.Cut(seg[len("skills/"):], "/")
+		if proposalSkillSlugRe.MatchString(slug) && !seenSkill[slug] {
+			seenSkill[slug] = true
+			skills = append(skills, slug)
+		}
+	} else if strings.HasPrefix(low, "workflows/") {
+		name := seg[len("workflows/"):]
+		if proposalWorkflowFileRe.MatchString(name) && !seenWF[name] {
+			seenWF[name] = true
+			workflows = append(workflows, name)
+		}
+	}
+	return skills, workflows
+}
+
+func findRetiredProposalTargets(lists ...[]string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for i, group := range lists {
+		prefix := "skills/"
+		if i%2 == 1 {
+			prefix = "workflows/"
+		}
+		for _, item := range group {
+			key := prefix + strings.ToLower(item)
+			if retiredProposalTargetSet[key] && !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+		}
+	}
+	return out
+}
+
+func isSkillCreationProposal(rec brain.Record) bool {
+	low := strings.ToLower(rec.Title + "\n" + rec.Body)
+	for _, marker := range []string{"draft skills for ", "missing skill", "missing-skill:", "auto-distilled-"} {
+		if strings.Contains(low, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func proposalFileHeaderValue(line string) string {
+	if v, ok := recordFieldVal(line, "file:"); ok {
+		return v
+	}
+	low := strings.ToLower(line)
+	if !strings.HasPrefix(low, "target:") && !strings.HasPrefix(low, "scope:") {
+		return ""
+	}
+	for _, sep := range []string{" file:", "\tfile:"} {
+		if idx := strings.Index(low, sep); idx >= 0 {
+			return strings.TrimSpace(line[idx+len(sep):])
+		}
+	}
+	return ""
 }
 
 func scoreProposalImpact(rec brain.Record, targets int) proposalImpact {
@@ -241,24 +419,58 @@ func hasUnindentedProposalDisqualifier(body string) bool {
 
 func proposalHeaderLines(body string) []string {
 	norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
+	lines := strings.Split(norm, "\n")
 	var out []string
-	for _, raw := range strings.Split(norm, "\n") {
+	inDream := false
+	for i, raw := range lines {
 		if raw != strings.TrimLeft(raw, " \t") {
 			break
 		}
 		line := strings.TrimSpace(raw)
 		if line == "" {
-			if len(out) > 0 {
+			if len(out) > 0 && !(onlyConsolidateMetaHeaders(out) && nextNonBlankStartsWith(lines[i+1:], "Dream of ")) {
 				break
 			}
+			inDream = false
+			continue
+		}
+		if isDreamPreambleHeaderLine(line, out, inDream) {
+			inDream = true
 			continue
 		}
 		if !looksLikeHeaderKV(line) {
 			break
 		}
+		inDream = false
 		out = append(out, line)
 	}
 	return out
+}
+
+func isDreamPreambleHeaderLine(line string, out []string, inDream bool) bool {
+	if strings.HasPrefix(line, "Dream of ") && (len(out) == 0 || onlyConsolidateMetaHeaders(out)) {
+		return true
+	}
+	return inDream && strings.HasPrefix(line, "Left out: ")
+}
+
+func onlyConsolidateMetaHeaders(headers []string) bool {
+	for _, h := range headers {
+		low := strings.ToLower(h)
+		if !strings.HasPrefix(low, "occurrences:") && !strings.HasPrefix(low, "lastseen:") && !strings.HasPrefix(low, "last_seen:") {
+			return false
+		}
+	}
+	return len(headers) > 0
+}
+
+func nextNonBlankStartsWith(lines []string, prefix string) bool {
+	for _, raw := range lines {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			return strings.HasPrefix(trimmed, prefix)
+		}
+	}
+	return false
 }
 
 func isHarnessTargetProposal(root string, rec brain.Record) bool {

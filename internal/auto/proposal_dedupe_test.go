@@ -688,3 +688,262 @@ func TestUpsertProposalRedactsTitleAndFailsClosedOnListError(t *testing.T) {
 		}
 	})
 }
+
+func TestConsolidateProposalsGeneralTTLAndRetiredTargets(t *testing.T) {
+	t.Parallel()
+
+	t.Run("general-TTL-operator-isolation-unified-dream-auto-and-R7", func(t *testing.T) {
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		harnessRepo := idleProject(t)
+		writeTree(t, harnessRepo, "context/AGENTS.md", "# AGENTS\n")
+		writeTree(t, harnessRepo, "skills/live-skill/SKILL.md", "---\nname: live-skill\ndescription: live\n---\n")
+		git(t, harnessRepo, "add", ".")
+		git(t, harnessRepo, "commit", "-q", "-m", "harness layout")
+		git(t, harnessRepo, "push", "-q")
+		backdate(t, harnessRepo)
+
+		now := runAt
+		addAt := func(at time.Time, title, body string) string {
+			t.Helper()
+			id, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return at }}, brain.AddInput{
+				Kind: "proposal", Status: "queued", Project: harnessRepo, Title: title, Body: strings.NewReader(body),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+
+		// 1. >30d stale Auto, Dream, and auto ask proposals expire; Date-only fallback expires at UTC midnight >30d.
+		staleAutoID := addAt(now.Add(-31*24*time.Hour),
+			"Auto, project — old unused rule",
+			"Target: project\nClass: retro-lite\nProvenance: derived\n\n    Old auto.",
+		)
+		staleDreamID := addAt(now.Add(-35*24*time.Hour),
+			"Dream, project — old dream insight",
+			"Dream of ~/repo, 2026-09-20.\n\nTarget: project   Kind: rule   File: docs/old.md\n\n    Old dream.",
+		)
+		staleAskID := addAt(now.Add(-32*24*time.Hour),
+			"auto ask: distill missing test",
+			"Target: project\n\n    Ask.",
+		)
+		staleDateFallbackID := addAt(now.Add(-5*24*time.Hour),
+			"Auto, project — date fallback stale",
+			"Target: project\nProvenance: derived\n\n    Date fallback.",
+		)
+		setAutoRecordColumn(t, home, staleDateFallbackID, "updated", "")
+		setAutoRecordColumn(t, home, staleDateFallbackID, "date", now.Add(-31*24*time.Hour).UTC().Format("2006-01-02"))
+
+		// 2. LastSeen header overrides old Updated/Date (fresh LastSeen stays queued); zero time skips expiry fail-safely.
+		freshLastSeenID := addAt(now.Add(-45*24*time.Hour),
+			"Auto, project — recent LastSeen overrides old Created",
+			fmt.Sprintf("Target: project\nProvenance: derived\nLastSeen: %s\n\n    Still recurring.", now.Add(-5*24*time.Hour).UTC().Format(time.RFC3339)),
+		)
+		zeroTimeID := addAt(now.Add(-45*24*time.Hour),
+			"Auto, project — zero timestamp fail-safe",
+			"Target: project\nProvenance: derived\n\n    No time.",
+		)
+		setAutoRecordColumn(t, home, zeroTimeID, "updated", "")
+		setAutoRecordColumn(t, home, zeroTimeID, "date", "")
+
+		// 3. Operator-authored proposals NEVER TTL-expire and NEVER merge into Auto/Dream groups.
+		opRuleID := addAt(now.Add(-60*24*time.Hour),
+			"Operator tighten live-skill rule",
+			"Target: harness\nFile: skills/live-skill/SKILL.md\n\nOperator copy.",
+		)
+
+		// 4. Unified Auto + Dream consolidation bucket (matching Dream and Auto proposals consolidate cleanly, while operator stays separate).
+		dreamDupID := addAt(now.Add(-4*24*time.Hour),
+			"Dream, harness — tighten live-skill",
+			"Dream of ~/repo, 2026-10-28.\n\nTarget: harness   Kind: skill   File: skills/live-skill/SKILL.md\nActionScope: auto_skill\n\n    Dream insight.",
+		)
+		autoDupID := addAt(now.Add(-2*24*time.Hour),
+			"Auto, harness — improve live-skill workflow",
+			"Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: ./skills/live-skill/SKILL.md/\n\n    Auto insight.",
+		)
+
+		// 5. Missing File skill/workflow under harnessRoot expires (<30d), while skill-creation proposal stays open.
+		missingSkillFileID := addAt(now.Add(-2*24*time.Hour),
+			"Dream, harness — fix deleted skill",
+			"Dream of ~/repo, 2026-10-30.\n\nTarget: harness   Kind: skill   File: skills/deleted-skill/SKILL.md\n\n    Also cites skills/live-skill/SKILL.md.",
+		)
+		missingWorkflowFileID := addAt(now.Add(-2*24*time.Hour),
+			"Auto, harness — fix deleted workflow",
+			"Target: harness\nProvenance: derived\nFile: workflows/deleted_gate.py\n\n    Also cites skills/live-skill/SKILL.md.",
+		)
+		draftSkillID := addAt(now.Add(-2*24*time.Hour),
+			"Dream, harness — draft skills for repo",
+			"Dream of ~/repo, 2026-10-30.\n\nTarget: harness   Kind: skill   File: skills/brand-new/SKILL.md\n\n    Draft new skill.",
+		)
+
+		const totalSeeded = 12
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Env = &fakeEnv{targets: targetsOf(harnessRepo), usage: usageText("90%", "90%")}
+		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-01-02")}}
+		r.consolidateProposals(targetsOf(harnessRepo))
+
+		g := brain.Options{Home: home, Global: true}
+		allAfter, err := brain.List(g, brain.ListFilter{Kind: "proposal"})
+		if err != nil || len(allAfter) != totalSeeded {
+			t.Fatalf("PRD R7 violation: total proposals = %d (%v), want %d", len(allAfter), err, totalSeeded)
+		}
+
+		// Expect rejected with ## Auto-consolidated + R7 note.
+		for _, id := range []string{staleAutoID, staleDreamID, staleAskID, staleDateFallbackID, missingSkillFileID, missingWorkflowFileID, dreamDupID} {
+			recs, _, gerr := brain.Get(g, []string{id})
+			if gerr != nil || len(recs) != 1 || recs[0].Status != "rejected" || !strings.Contains(recs[0].Body, "## Auto-consolidated") || !strings.Contains(recs[0].Body, "preserved per R7") {
+				t.Errorf("proposal %s = %+v (err=%v), want rejected with ## Auto-consolidated ... preserved per R7", id, recs, gerr)
+			}
+		}
+		// Expect still queued.
+		for _, id := range []string{freshLastSeenID, zeroTimeID, opRuleID, autoDupID, draftSkillID} {
+			recs, _, gerr := brain.Get(g, []string{id})
+			if gerr != nil || len(recs) != 1 || recs[0].Status != "queued" {
+				t.Errorf("proposal %s = %+v (err=%v), want queued", id, recs, gerr)
+			}
+		}
+		if !strings.Contains(out.String(), "retired 4 stale (>30d)") || !strings.Contains(out.String(), "retired 2 missing/retired target(s)") {
+			t.Errorf("consolidation log missing general TTL / missing target counts:\n%s", out.String())
+		}
+		_ = autoDupID
+	})
+
+	t.Run("retired-targets-always-expire-even-without-harnessRoot", func(t *testing.T) {
+		home := t.TempDir()
+		proj := idleProject(t)
+		now := runAt
+		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now.Add(-time.Hour) }}
+		var retiredIDs []string
+		for _, tgt := range []string{"skills/fyr-preflight", "workflows/preflight_gate.py", "skills/fyr-feedback-log", "skills/fyr-harness-audit"} {
+			id, err := brain.Add(g, brain.AddInput{
+				Kind: "proposal", Status: "queued", Project: proj,
+				Title: "Dream, harness — update " + tgt,
+				Body:  strings.NewReader("Target: harness\n\nUpdate `" + tgt + "`."),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			retiredIDs = append(retiredIDs, id)
+		}
+		nonRetiredID, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: proj,
+			Title: "Dream, harness — update skills/custom-only/SKILL.md",
+			Body:  strings.NewReader("Target: harness\n\nUpdate `skills/custom-only/SKILL.md`."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-01-02")}}
+		r.consolidateProposals(targetsOf(proj)) // proj has NO harness tree -> harnessRoot == ""
+
+		for _, id := range retiredIDs {
+			recs, _, _ := brain.Get(g, []string{id})
+			if len(recs) != 1 || recs[0].Status != "rejected" {
+				t.Errorf("retired target proposal %s = %+v, want rejected without harnessRoot", id, recs)
+			}
+		}
+		if recs, _, _ := brain.Get(g, []string{nonRetiredID}); len(recs) != 1 || recs[0].Status != "queued" {
+			t.Errorf("non-retired missing skill expired without harnessRoot: %+v", recs)
+		}
+	})
+}
+
+func TestProposalTargetFileDedupe(t *testing.T) {
+	t.Parallel()
+
+	// 1. Key precedence: systemAskDedupeKey -> evalGateDedupeKey -> file -> signal -> still-regressing -> title.
+	askRec := brain.Record{
+		Project: "/repo",
+		Title:   "auto ask: distill in repo denied (AGENTS.md)",
+		Body:    "Target: harness\nFile: skills/alpha/SKILL.md\n",
+	}
+	if k := proposalDedupeKey(askRec); !strings.HasPrefix(k, "ask:denied|") {
+		t.Errorf("systemAskDedupeKey precedence broken: got %q", k)
+	}
+	gateRec := brain.Record{
+		Title: "Auto, harness — harness-edit not kept (work/auto-1)",
+		Body:  "Target: harness\nFile: skills/alpha/SKILL.md\n",
+	}
+	if k := proposalDedupeKey(gateRec); !strings.HasPrefix(k, "eval-gate|") {
+		t.Errorf("evalGateDedupeKey precedence broken: got %q", k)
+	}
+	fileBeatsSig := brain.Record{
+		Title: "Auto, harness — different title 1",
+		Body:  "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: skill   File: `./Skills/Golang/SKILL.md/`\nActionScope: auto_skill\nSignal: sig:global:search_grep_low\n\n    still_regressing.",
+	}
+	fileBeatsSig2 := brain.Record{
+		Title: "Dream, harness — completely different title 2",
+		Body:  "Target: harness\nFile: `skills/golang/SKILL.md`\nActionScope: auto_skill\nSignal: sig:global:other_signal\n\n    Body.",
+	}
+	k1, k2 := proposalDedupeKey(fileBeatsSig), proposalDedupeKey(fileBeatsSig2)
+	if k1 != "file|harness|auto_skill|skills/golang/skill.md" || k1 != k2 {
+		t.Errorf("file precedence keys = (%q, %q), want equal file|harness|auto_skill|skills/golang/skill.md", k1, k2)
+	}
+	// Different actionScope stays distinct.
+	opCode := brain.Record{
+		Title: "Auto, harness — operator code",
+		Body:  "Target: harness\nFile: skills/golang/SKILL.md\nActionScope: operator_code\n",
+	}
+	if k3 := proposalDedupeKey(opCode); k3 == k1 || k3 != "file|harness|operator_code|skills/golang/skill.md" {
+		t.Errorf("operator_code file key = %q, want distinct from %q", k3, k1)
+	}
+	// Generic root falls through to signal/title.
+	genericFile := brain.Record{
+		Title: "Auto, harness — generic skills",
+		Body:  "Target: harness\nFile: skills/\nSignal: sig:global:search_grep_low\n",
+	}
+	if kg := proposalDedupeKey(genericFile); !strings.HasPrefix(kg, "signal|harness|sig:global:search_grep_low|") {
+		t.Errorf("generic File: skills/ did not fall through to signal: %q", kg)
+	}
+
+	// 2. upsertProposal: open Dream proposal suppresses matching File without mutating Dream body;
+	// rejected proposal targeting same File does NOT block a fresh proposal with different title.
+	home := t.TempDir()
+	root := initGitRepo(t)
+	now := runAt
+	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now }}
+	dreamBody := "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: skill   File: skills/alpha/SKILL.md\nActionScope: auto_skill\n\n    Original dream."
+	dreamID, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: root,
+		Title: "Dream, harness — alpha skill improvements",
+		Body:  strings.NewReader(dreamBody),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &run{o: Options{Home: home, Repo: root, Now: func() time.Time { return now }}}
+	gotID, created, err := r.upsertProposal(proposalSpec{
+		Project: root,
+		Title:   "Auto, harness — completely reworded alpha observation",
+		Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: ./skills/alpha/SKILL.md/\n\n    Auto body.",
+		Derived: true,
+	})
+	if err != nil || created || gotID != dreamID {
+		t.Fatalf("open Dream file dedupe: gotID=%q want=%q created=%v err=%v", gotID, dreamID, created, err)
+	}
+	if recs, _, _ := brain.Get(g, []string{dreamID}); len(recs) != 1 || recs[0].Body != dreamBody {
+		t.Errorf("open Dream body mutated: %+v", recs)
+	}
+
+	// Rejected proposal for skills/beta/SKILL.md must NOT block a fresh proposal with a different title targeting skills/beta/SKILL.md.
+	if _, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "rejected", Project: root,
+		Title: "Dream, harness — old beta formatting idea",
+		Body:  strings.NewReader("Target: harness\nFile: skills/beta/SKILL.md\n\n    Old idea."),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := r.upsertProposal(proposalSpec{
+		Project: root,
+		Title:   "Auto, harness — fix beta command validation failure",
+		Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nFile: skills/beta/SKILL.md\n\n    Fresh distinct issue.",
+		Derived: true,
+	}); err != nil || !created {
+		t.Fatalf("rejected proposal blocked fresh proposal on same file: created=%v err=%v", created, err)
+	}
+}

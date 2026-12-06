@@ -131,3 +131,155 @@ func TestInstallPendingBannerCases(t *testing.T) {
 		}
 	})
 }
+
+func TestMissingProposalTargets(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeTree(t, root, "context/AGENTS.md", "# AGENTS\n")
+	writeTree(t, root, "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\n")
+	writeTree(t, root, "workflows/live_gate.py", "# live\n")
+
+	cases := []struct {
+		name        string
+		harnessRoot string
+		rec         brain.Record
+		wantMissing []string
+	}{
+		{
+			name:        "retired skill expires even when harnessRoot is empty",
+			harnessRoot: "",
+			rec: brain.Record{
+				Title: "Auto, harness — tighten preflight",
+				Body:  "Target: harness\n\nUpdate `skills/fyr-preflight/SKILL.md` and `skills/alpha/SKILL.md`.",
+			},
+			wantMissing: []string{"skills/fyr-preflight"},
+		},
+		{
+			name:        "retired workflow preflight_gate.py expires with empty harnessRoot",
+			harnessRoot: "",
+			rec: brain.Record{
+				Title: "Dream, harness — tweak workflows/preflight_gate.py",
+				Body:  "Target: harness\nFile: workflows/preflight_gate.py\n\nFix gate.",
+			},
+			wantMissing: []string{"workflows/preflight_gate.py"},
+		},
+		{
+			name:        "retired feedback-log and harness-audit expire with empty harnessRoot",
+			harnessRoot: "",
+			rec: brain.Record{
+				Title: "Dream, harness — old skills",
+				Body:  "Target: harness\n\nCheck skills/fyr-feedback-log and skills/fyr-harness-audit.",
+			},
+			wantMissing: []string{"skills/fyr-feedback-log", "skills/fyr-harness-audit"},
+		},
+		{
+			name:        "missing File skill expires even when prose cites live skill",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Dream, harness — update deleted skill",
+				Body:  "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: skill   File: skills/gone-skill/SKILL.md\n\n    Unlike skills/alpha/SKILL.md, this needs updates.",
+			},
+			wantMissing: []string{"skills/gone-skill"},
+		},
+		{
+			name:        "missing File workflow expires even when prose cites live skill",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — workflow cleanup",
+				Body:  "Target: harness\nFile: workflows/deleted_gate.py\n\nCompare with skills/alpha/SKILL.md.",
+			},
+			wantMissing: []string{"workflows/deleted_gate.py"},
+		},
+		{
+			name:        "live File target preserved even when prose cites missing skill",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Dream, harness — keep live file",
+				Body:  "Target: harness   Kind: skill   File: skills/alpha/SKILL.md\n\n    Replaced skills/old-missing/SKILL.md.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "prose-only skills kept when at least one skill is live",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — migrate skills/gone-a to skills/alpha",
+				Body:  "Target: harness\n\nMove rules from skills/gone-a/SKILL.md to skills/alpha/SKILL.md.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "prose-only skills expire when all mentioned skills are absent",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — cleanup",
+				Body:  "Target: harness\n\nUpdate skills/gone-a/SKILL.md and skills/gone-b/SKILL.md.",
+			},
+			wantMissing: []string{"skills/gone-a", "skills/gone-b"},
+		},
+		{
+			name:        "prose-only workflows kept when one workflow is live",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — compare workflows",
+				Body:  "Target: harness\n\nCompare workflows/gone_gate.py and workflows/live_gate.py.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "prose-only workflow expires when absent even if unrelated skill is live",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — fix workflow",
+				Body:  "Target: harness\n\nUpdate workflows/gone_gate.py for skills/alpha/SKILL.md.",
+			},
+			wantMissing: []string{"workflows/gone_gate.py"},
+		},
+		{
+			name:        "traversal paths outside harnessRoot are ignored",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — traversal test",
+				Body:  "Target: harness\nFile: skills/../../etc/passwd, workflows/../escape.py\n\nIgnore skills/../escape and workflows/../bad.py.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "skill-creation proposals preserved from missing-target expiry",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Dream, harness — draft skills for proj",
+				Body:  "Target: harness\nFile: skills/brand-new/SKILL.md\n\nDraft skill.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "missing skill / missing-skill / auto-distilled preserved",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — auto-distilled-newskill",
+				Body:  "Target: harness\nmissing-skill: newskill\nFile: skills/auto-distilled-newskill/SKILL.md\n\nMissing skill draft.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "skill-creation proposal STILL expires if citing retired target",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Dream, harness — draft skills for proj",
+				Body:  "Target: harness\n\nExtends skills/fyr-preflight/SKILL.md.",
+			},
+			wantMissing: []string{"skills/fyr-preflight"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := missingProposalTargets(tc.harnessRoot, tc.rec)
+			if strings.Join(got, ",") != strings.Join(tc.wantMissing, ",") {
+				t.Errorf("missingProposalTargets = %v, want %v", got, tc.wantMissing)
+			}
+		})
+	}
+}

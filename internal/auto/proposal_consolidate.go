@@ -8,17 +8,22 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const stillRegressingProposalTTL = 14 * 24 * time.Hour
+const (
+	stillRegressingProposalTTL = 14 * 24 * time.Hour
+	generalProposalTTL         = 30 * 24 * time.Hour
+)
 
 // consolidateProposals deduplicates open proposals sharing the same canonical
-// key and TTL-retires stale derived still_regressing proposals during a real
-// sweep. It edits records in place via brain.Edit and never deletes rows from
-// brain.db (PRD R7).
-func (r *run) consolidateProposals() {
+// key and retires stale still_regressing, >30d unactioned auto/dream, and
+// retired/missing-target proposals during a real sweep. It edits records in
+// place via brain.Edit and never deletes rows from brain.db (PRD R7).
+func (r *run) consolidateProposals(targets []dream.Target) {
 	if r.dry || !brainDBExists(r.o.Home) {
 		return
 	}
@@ -27,12 +32,47 @@ func (r *run) consolidateProposals() {
 	if err != nil || len(open) == 0 {
 		return
 	}
+	harnessRoot := resolveConsolidateHarnessRoot(r.o.Repo, targets)
 	survivors, merged := r.consolidateDuplicateGroups(g, open)
-	retired := r.retireStaleStillRegressing(g, survivors)
-	if merged > 0 || retired > 0 {
+	retiredStill, retiredTTL, retiredTargets := r.retireStaleProposals(g, survivors, harnessRoot)
+	if merged > 0 || retiredStill > 0 || retiredTTL > 0 || retiredTargets > 0 {
 		r.invalidateProposalCache()
-		r.say(fmt.Sprintf("proposals: consolidated %d duplicate(s), retired %d stale still_regressing", merged, retired))
+		r.say(formatConsolidateSummary(merged, retiredStill, retiredTTL, retiredTargets))
 	}
+}
+
+func resolveConsolidateHarnessRoot(repo string, targets []dream.Target) string {
+	if trail.HasHarnessTree(repo) {
+		return repo
+	}
+	for _, t := range targets {
+		if trail.HasHarnessTree(t.Root) {
+			return t.Root
+		}
+	}
+	return ""
+}
+
+func isAutoOrDreamProposal(rec brain.Record) bool {
+	if isDerivedProposal(rec) {
+		return true
+	}
+	lowTitle := strings.ToLower(strings.TrimSpace(rec.Title))
+	if strings.HasPrefix(lowTitle, "dream, ") || strings.HasPrefix(lowTitle, "auto, ") || strings.HasPrefix(lowTitle, "auto ask:") {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimLeft(rec.Body, "\r\n"), "Dream of ")
+}
+
+func formatConsolidateSummary(merged, retiredStill, retiredTTL, retiredTargets int) string {
+	msg := fmt.Sprintf("proposals: consolidated %d duplicate(s), retired %d stale still_regressing", merged, retiredStill)
+	if retiredTTL > 0 {
+		msg += fmt.Sprintf(", retired %d stale (>30d)", retiredTTL)
+	}
+	if retiredTargets > 0 {
+		msg += fmt.Sprintf(", retired %d missing/retired target(s)", retiredTargets)
+	}
+	return msg
 }
 
 func (r *run) consolidateDuplicateGroups(g brain.Options, open []brain.Record) (survivors []brain.Record, merged int) {
@@ -45,8 +85,8 @@ func (r *run) consolidateDuplicateGroups(g brain.Options, open []brain.Record) (
 			continue
 		}
 		provKey := "operator|" + key
-		if isDerivedProposal(rec) {
-			provKey = "derived|" + key
+		if isAutoOrDreamProposal(rec) {
+			provKey = "auto-or-dream|" + key
 		}
 		if _, exists := groups[provKey]; !exists {
 			order = append(order, provKey)
@@ -102,9 +142,9 @@ func (r *run) mergeProposalGroup(g brain.Options, key string, grp []brain.Record
 }
 
 func compareCanonicalProposal(a, b brain.Record) int {
-	aDer, bDer := isDerivedProposal(a), isDerivedProposal(b)
-	if aDer != bDer {
-		if !aDer {
+	aAuto, bAuto := isAutoOrDreamProposal(a), isAutoOrDreamProposal(b)
+	if aAuto != bAuto {
+		if !aAuto {
 			return -1
 		}
 		return 1
@@ -141,27 +181,48 @@ func formatConsolidatedSurvivorBody(keep brain.Record, totalOcc int, latest time
 	return assembleProposalBody(headers, rest, note)
 }
 
-func (r *run) retireStaleStillRegressing(g brain.Options, open []brain.Record) int {
+func (r *run) retireStaleProposals(g brain.Options, open []brain.Record, harnessRoot string) (retiredStill, retiredTTL, retiredTargets int) {
 	dig, _ := metrics.ReadLatestDailyDigest(r.o.Home)
 	recovered := recoveredSignalSet(dig)
 	now := r.o.now()
-	retired := 0
 	rejected := "rejected"
 	for _, rec := range open {
-		if !isDerivedProposal(rec) || !isStillRegressingProposal(rec) {
-			continue
-		}
-		reason := staleStillRegressingReason(rec, recovered, now)
+		kind, reason := staleProposalReason(rec, recovered, harnessRoot, now)
 		if reason == "" {
 			continue
 		}
 		note := fmt.Sprintf("## Auto-consolidated\n\n%s (record preserved per R7).", reason)
 		body := strings.TrimRight(rec.Body, "\n") + "\n\n" + note + "\n"
-		if brain.Edit(g, brain.EditInput{ID: rec.ID, Status: &rejected, Body: strings.NewReader(redact.Redact(body))}) == nil {
-			retired++
+		if brain.Edit(g, brain.EditInput{ID: rec.ID, Status: &rejected, Body: strings.NewReader(redact.Redact(body))}) != nil {
+			continue
+		}
+		switch kind {
+		case "target":
+			retiredTargets++
+		case "still":
+			retiredStill++
+		case "ttl":
+			retiredTTL++
 		}
 	}
-	return retired
+	return retiredStill, retiredTTL, retiredTargets
+}
+
+func staleProposalReason(rec brain.Record, recovered map[string]bool, harnessRoot string, now time.Time) (string, string) {
+	if missing := missingProposalTargets(harnessRoot, rec); len(missing) > 0 {
+		return "target", fmt.Sprintf("Target(s) retired or missing in harness checkout: %s", strings.Join(missing, ", "))
+	}
+	if isDerivedProposal(rec) && isStillRegressingProposal(rec) {
+		if reason := staleStillRegressingReason(rec, recovered, now); reason != "" {
+			return "still", reason
+		}
+	}
+	if isAutoOrDreamProposal(rec) {
+		if lastSeen := proposalLastSeen(rec); !lastSeen.IsZero() && now.Sub(lastSeen) > generalProposalTTL {
+			return "ttl", fmt.Sprintf("TTL expired: unactioned >30d (last seen %s)", lastSeen.UTC().Format(time.RFC3339))
+		}
+	}
+	return "", ""
 }
 
 func recoveredSignalSet(dig *metrics.DailyDigest) map[string]bool {

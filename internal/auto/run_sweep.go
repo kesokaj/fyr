@@ -34,7 +34,7 @@ func (r *run) sweep() {
 	}
 	r.pruneSweepProjects(seen)
 	if !r.dry {
-		r.consolidateProposals()
+		r.consolidateProposals(targets)
 		r.syncSIMFromLatestDigest()
 		r.syncSweepTodoAndLog(targets)
 	}

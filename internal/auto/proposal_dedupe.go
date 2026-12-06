@@ -193,11 +193,23 @@ func autoDedupeMatchClosed(home string, now time.Time, all []brain.Record, cand 
 		if !autoDedupeIsClosedStatus(rec.Status) {
 			continue
 		}
-		if autoDedupeProposalMatch(cand, rec, key) && dream.ShouldSuppressClosedProposal(home, now, rec, target) {
+		if autoDedupeClosedMatch(cand, rec, key) && dream.ShouldSuppressClosedProposal(home, now, rec, target) {
 			return rec.ID, true
 		}
 	}
 	return "", false
+}
+
+func autoDedupeClosedMatch(cand, rec brain.Record, key string) bool {
+	if strings.HasPrefix(key, "file|") {
+		fbCand := proposalFallbackDedupeKey(cand, proposalScopeKey(cand), proposalActionScopeHeader(cand))
+		fbRec := proposalFallbackDedupeKey(rec, proposalScopeKey(rec), proposalActionScopeHeader(rec))
+		if fbCand != "" && fbRec == fbCand {
+			return autoDedupeSameScopeCompatible(cand, rec)
+		}
+		return autoDedupeFuzzyMatch(cand, rec)
+	}
+	return autoDedupeProposalMatch(cand, rec, key)
 }
 
 func autoDedupeProposalMatch(cand, rec brain.Record, key string) bool {
@@ -302,6 +314,17 @@ func proposalActionScopeHeader(rec brain.Record) string {
 	return ""
 }
 
+func proposalNormalizedFile(rec brain.Record) string {
+	for _, line := range proposalHeaderLines(rec.Body) {
+		if raw := proposalFileHeaderValue(line); raw != "" {
+			if norm := trail.NormalizeProposalFilePath(raw); norm != "" {
+				return norm
+			}
+		}
+	}
+	return ""
+}
+
 func proposalDedupeKey(rec brain.Record) string {
 	if k := systemAskDedupeKey(rec); k != "" {
 		return k
@@ -311,6 +334,13 @@ func proposalDedupeKey(rec brain.Record) string {
 		return k
 	}
 	actionScope := proposalActionScopeHeader(rec)
+	if normFile := proposalNormalizedFile(rec); normFile != "" {
+		return "file|" + scopeKey + "|" + actionScope + "|" + normFile
+	}
+	return proposalFallbackDedupeKey(rec, scopeKey, actionScope)
+}
+
+func proposalFallbackDedupeKey(rec brain.Record, scopeKey, actionScope string) string {
 	sigID, _ := extractProposalAttribution(rec)
 	if sigID == "" {
 		sigID = firstSignalID(rec.Title)

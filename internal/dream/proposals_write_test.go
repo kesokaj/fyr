@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/kesokaj/fyr/internal/brain"
 )
 
 func TestHeaderSmallDropped(t *testing.T) {
@@ -323,4 +326,90 @@ func TestValidProposalAndSectionOptionalDigestMeta(t *testing.T) {
 			t.Errorf("legacy section = %q, want %q", sec, want)
 		}
 	})
+}
+
+func TestProposalTargetFileDedupe(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	projA := t.TempDir()
+	projB := t.TempDir()
+	recent := time.Now().Add(-24 * time.Hour)
+	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return recent }}
+
+	// 1. Open scoped auto_skill harness proposal on rules/go-review.md blocks unscoped & auto_skill, NOT operator_code.
+	if _, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: projA,
+		Title: "Auto, harness — tighten go-review",
+		Body:  strings.NewReader("Target: harness\nFile: rules/go-review.md\nActionScope: auto_skill\n\n    Skill rule."),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Open unscoped project proposal on AGENTS.md in projA blocks scoped/unscoped in projA, NOT projB.
+	if _, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: projA,
+		Title: "Dream, project — document vet in AGENTS.md",
+		Body:  strings.NewReader("Dream of ~/a, 2026-11-30.\n\nTarget: project   Kind: rule   File: AGENTS.md\n\n    Run vet."),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Rejected proposal on skills/beta/SKILL.md does NOT block a fresh proposal with a different title.
+	if _, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "rejected", Project: projA,
+		Title: "Dream, harness — rejected wording change for beta",
+		Body:  strings.NewReader("Target: harness   Kind: skill   File: skills/beta/SKILL.md\n\n    Rejected."),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. Generic root File: skills/ does NOT populate fileTargets.
+	if _, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: projA,
+		Title: "Dream, harness — generic skill note",
+		Body:  strings.NewReader("Target: harness   Kind: skill   File: skills/\n\n    Generic."),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cands := []brain.Proposal{
+		// Blocked: unscoped wildcard matches open auto_skill on rules/go-review.md
+		{Title: "Dream, harness — unrelated go-review title", Body: "Target: harness   Kind: rule   File: `./rules/Go-Review.md/`\n\n    Unscoped."},
+		// Blocked: exact actionScope auto_skill on rules/go-review.md
+		{Title: "Dream, harness — another auto_skill go-review", Body: "Target: harness   Kind: rule   File: rules/go-review.md\nActionScope: auto_skill\n\n    Same scope."},
+		// Kept: distinct actionScope operator_code does NOT collide with auto_skill
+		{Title: "Dream, harness — go-review code fix", Body: "Target: harness   Kind: rule   File: rules/go-review.md\nActionScope: operator_code\n\n    Distinct scope."},
+		// Blocked: same project projA + normalized AGENTS.md (even with ActionScope: operator_rule against unscoped open)
+		{Title: "Dream, project — completely different AGENTS title", Body: "Target: project   Kind: rule   File: ./agents.md/\nActionScope: operator_rule\n\n    Same project file."},
+		// Kept: rejected proposal on skills/beta/SKILL.md stays title/session-only, does NOT block fresh file proposal
+		{Title: "Dream, harness — fresh beta verification checklist", Body: "Target: harness   Kind: skill   File: skills/beta/SKILL.md\n\n    New issue."},
+		// Kept: generic skills/ does not over-dedupe
+		{Title: "Dream, harness — standalone capability checklist", Body: "Target: harness   Kind: skill   File: skills/\n\n    Distinct."},
+	}
+	gotA, err := dedupeProposals(home, projA, cands)
+	if err != nil {
+		t.Fatalf("dedupeProposals(projA): %v", err)
+	}
+	wantTitlesA := []string{
+		"Dream, harness — go-review code fix",
+		"Dream, harness — fresh beta verification checklist",
+		"Dream, harness — standalone capability checklist",
+	}
+	if len(gotA) != len(wantTitlesA) {
+		t.Fatalf("projA kept %d proposals (%+v), want %d (%v)", len(gotA), gotA, len(wantTitlesA), wantTitlesA)
+	}
+	for i, w := range wantTitlesA {
+		if gotA[i].Title != w {
+			t.Errorf("projA got[%d] = %q, want %q", i, gotA[i].Title, w)
+		}
+	}
+
+	// Same AGENTS.md project proposal in projB MUST be kept (project isolation).
+	gotB, err := dedupeProposals(home, projB, []brain.Proposal{
+		{Title: "Dream, project — completely different AGENTS title", Body: "Target: project   Kind: rule   File: AGENTS.md\n\n    ProjB."},
+	})
+	if err != nil || len(gotB) != 1 {
+		t.Fatalf("projB AGENTS.md blocked by projA: len=%d err=%v", len(gotB), err)
+	}
 }
