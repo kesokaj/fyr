@@ -1,4 +1,4 @@
-# Security Review Checklist — Untrusted Git & Structured Redaction
+# Security Review Checklist — Untrusted Git, Redaction, Python Boundaries & Shell Guards
 
 Reference for `skills/fyr-review/SKILL.md` (`--security` lens) when diffs inspect untrusted repositories, invoke `git`, emit redacted JSON/markdown artifacts, validate host paths or Python regexes, or enforce static shell/command guards.
 

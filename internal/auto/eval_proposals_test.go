@@ -360,7 +360,7 @@ func TestProposalHeaderLinesConsolidatedDreamSurvivor(t *testing.T) {
 			"Signal: sig:global:search_grep_low\n\n" +
 			"    Original dream insight.\n",
 	}
-	consolidatedBody := formatConsolidatedSurvivorBody(orig, 3, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), []string{"PROPOSAL-2026-11-30-002"})
+	consolidatedBody := formatConsolidatedSurvivorBody(orig, "", 3, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), []string{"PROPOSAL-2026-11-30-002"})
 	headers := proposalHeaderLines(consolidatedBody)
 	joined := strings.Join(headers, "\n")
 	for _, want := range []string{
@@ -376,6 +376,9 @@ func TestProposalHeaderLinesConsolidatedDreamSurvivor(t *testing.T) {
 	rec := brain.Record{Title: orig.Title, Body: consolidatedBody}
 	if gotKey := proposalDedupeKey(rec); gotKey != "file|harness|auto_skill|skills/golang/skill.md" {
 		t.Errorf("proposalDedupeKey(consolidated Dream) = %q, want file|harness|auto_skill|skills/golang/skill.md", gotKey)
+	}
+	if got := proposalHeaderTarget("RecommendedAction: target: harness scope: harness"); got != "" {
+		t.Errorf("proposalHeaderTarget(RecommendedAction) = %q, want empty", got)
 	}
 }
 

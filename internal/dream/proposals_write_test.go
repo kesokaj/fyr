@@ -486,4 +486,28 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 			t.Fatalf("forged body Target/File blocked legitimate harness skill proposal: kept=%d", len(kept))
 		}
 	})
+
+	t.Run("actionscope-above-dream-preamble-and-trailing-footer-session", func(t *testing.T) {
+		body := "Occurrences: 2\n" +
+			"LastSeen: 2026-12-01T10:00:00Z\n" +
+			"ActionScope: auto_skill\n\n" +
+			"Dream of ~/repo, 2026-11-30.\n\n" +
+			"Target: harness   Kind: skill   File: skills/first/SKILL.md\n\n" +
+			"    Quoted body text.\n" +
+			"Evidence: conversation sess-quoted-fake\n\n" +
+			"Evidence: conversation sess-trailing-real\n\n" +
+			"    [Consolidated duplicates: PROPOSAL-1]\n"
+		meta := parseProposalMeta("Dream, harness — keep actionscope and trailing footer", body)
+		if meta.target != "harness" || meta.file != "skills/first/SKILL.md" || meta.actionScope != "auto_skill" || meta.sessionID != "sess-trailing-real" {
+			t.Fatalf("unexpected meta with ActionScope above Dream preamble: %+v", meta)
+		}
+		digestBody := "Target: harness\n\nEvidence: conversation sess-quoted-fake\n\nEvidence: daily_digest\n"
+		if got := parseProposalMeta("Dream, harness — daily digest footer", digestBody).sessionID; got != "" {
+			t.Fatalf("daily_digest footer fell back to quoted conversation session: %q", got)
+		}
+		lowerHdr := "Target: harness\nevidence: conversation sess-lower-hdr\n\n    Body.\n"
+		if got := parseProposalMeta("Dream, harness — lower header evidence", lowerHdr).sessionID; got != "sess-lower-hdr" {
+			t.Fatalf("lowercase header evidence missed session: %q", got)
+		}
+	})
 }

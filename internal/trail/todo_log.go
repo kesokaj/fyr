@@ -7,7 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -372,10 +371,6 @@ func todoLogAppendSep(data []byte) string {
 	return "\n\n"
 }
 
-var todoLogGenericRoots = map[string]bool{
-	"": true, ".": true, "skills": true, "rules": true, "workflows": true, "agents": true, "commands": true,
-}
-
 // SortAndCapTodoProposalEntries returns a cloned slice sorted by Date DESC,
 // ID DESC, Summary ASC, capped at limit when limit > 0, plus the omitted count.
 func SortAndCapTodoProposalEntries(entries []TodoProposalEntry, limit int) ([]TodoProposalEntry, int) {
@@ -396,37 +391,6 @@ func SortAndCapTodoProposalEntries(entries []TodoProposalEntry, limit int) ([]To
 		return out[:limit:limit], len(out) - limit
 	}
 	return out, 0
-}
-
-func todoLogIsUnsafeProposalPath(slashed string) bool {
-	if strings.HasPrefix(slashed, "/") {
-		return true
-	}
-	if len(slashed) >= 2 && slashed[1] == ':' && ((slashed[0] >= 'a' && slashed[0] <= 'z') || (slashed[0] >= 'A' && slashed[0] <= 'Z')) {
-		return true
-	}
-	return slices.Contains(strings.Split(slashed, "/"), "..")
-}
-
-// NormalizeProposalFilePath canonicalizes comma-separated proposal File paths.
-func NormalizeProposalFilePath(raw string) string {
-	cleaned := strings.NewReplacer("`", "", "\"", "", "'", "").Replace(raw)
-	seen := map[string]bool{}
-	var out []string
-	for _, part := range strings.Split(cleaned, ",") {
-		slashed := strings.ReplaceAll(strings.TrimSpace(part), "\\", "/")
-		if slashed == "" || todoLogIsUnsafeProposalPath(slashed) {
-			continue
-		}
-		seg := strings.TrimSuffix(strings.ToLower(path.Clean(slashed)), "/")
-		if todoLogIsUnsafeProposalPath(seg) || todoLogGenericRoots[seg] || seen[seg] {
-			continue
-		}
-		seen[seg] = true
-		out = append(out, seg)
-	}
-	slices.Sort(out)
-	return strings.Join(out, ",")
 }
 
 func todoLogFormatProposalRows(entries []TodoProposalEntry) []string {

@@ -137,7 +137,9 @@ func dreamOnlyConsolidateMeta(headers []string) bool {
 			!strings.HasPrefix(low, "lastseen:") &&
 			!strings.HasPrefix(low, "last_seen:") &&
 			!strings.HasPrefix(low, "reportdate:") &&
-			!strings.HasPrefix(low, "report_date:") {
+			!strings.HasPrefix(low, "report_date:") &&
+			!strings.HasPrefix(low, "actionscope:") &&
+			!strings.HasPrefix(low, "action_scope:") {
 			return false
 		}
 	}
@@ -169,17 +171,23 @@ func dreamLooksLikeHeaderKV(line string) bool {
 
 func dreamFooterSessionID(body string) string {
 	norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
-	for _, ln := range strings.Split(norm, "\n") {
+	lines := strings.Split(norm, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		ln := lines[i]
 		if sid := dreamExtractConversationSession(ln); sid != "" {
 			return sid
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ln)), "evidence: daily_digest") {
+			return ""
 		}
 	}
 	return ""
 }
 
 func dreamExtractConversationSession(ln string) string {
-	if rest, ok := strings.CutPrefix(ln, "Evidence: conversation "); ok {
-		if fs := strings.Fields(rest); len(fs) > 0 {
+	const prefix = "evidence: conversation "
+	if len(ln) >= len(prefix) && strings.EqualFold(ln[:len(prefix)], prefix) {
+		if fs := strings.Fields(ln[len(prefix):]); len(fs) > 0 {
 			return fs[0]
 		}
 	}
@@ -220,7 +228,7 @@ func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
 		if m.file == "" {
 			m.file = strings.TrimSpace(ln[len("file:"):])
 		}
-	case strings.HasPrefix(ln, "Evidence: conversation "):
+	case dreamExtractConversationSession(ln) != "":
 		if m.sessionID == "" {
 			m.sessionID = dreamExtractConversationSession(ln)
 		}

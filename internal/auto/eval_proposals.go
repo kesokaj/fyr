@@ -311,7 +311,8 @@ func onlyConsolidateMetaHeaders(headers []string) bool {
 		low := strings.ToLower(h)
 		if !strings.HasPrefix(low, "occurrences:") &&
 			!strings.HasPrefix(low, "lastseen:") && !strings.HasPrefix(low, "last_seen:") &&
-			!strings.HasPrefix(low, "reportdate:") && !strings.HasPrefix(low, "report_date:") {
+			!strings.HasPrefix(low, "reportdate:") && !strings.HasPrefix(low, "report_date:") &&
+			!strings.HasPrefix(low, "actionscope:") && !strings.HasPrefix(low, "action_scope:") {
 			return false
 		}
 	}
@@ -343,6 +344,9 @@ func isHarnessTargetProposal(root string, rec brain.Record) bool {
 }
 
 func proposalHeaderTarget(line string) string {
+	if isRecommendedActionHeaderLine(line) {
+		return ""
+	}
 	low := strings.ToLower(line)
 	hasHarness := false
 	for _, key := range []string{"target:", "scope:"} {

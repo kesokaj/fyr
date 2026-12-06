@@ -722,8 +722,12 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	}
 
 	// Empty home returns nil without creating brain.db.
-	if got, err := DisplayedRepoProposals(t.TempDir(), dir); err != nil || len(got) != 0 {
+	emptyHome := t.TempDir()
+	if got, err := DisplayedRepoProposals(emptyHome, dir); err != nil || len(got) != 0 {
 		t.Fatalf("DisplayedRepoProposals empty home = (%+v, %v), want (nil, nil)", got, err)
+	}
+	if _, err := os.Lstat(Path(emptyHome)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("DisplayedRepoProposals created brain.db on empty home: err=%v", err)
 	}
 
 	// Seed 25 open proposals: 20 on 2026-10-25 (with newest Updated on lowest ID to verify Date DESC, ID DESC order) and 5 on 2026-10-20.
@@ -816,5 +820,48 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	}
 	if strings.Contains(todoText, "PROPOSAL-2026-10-20-0001-old") {
 		t.Fatalf("omitted proposal leaked into TODO.md:\n%s", todoText)
+	}
+
+	// Composite lookup key matches SortAndCapTodoProposalEntries when two IDs redact identically at the cap boundary.
+	tieHome, tieDir := t.TempDir(), repo(t)
+	if err := os.WriteFile(filepath.Join(tieDir, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 19; i++ {
+		g := Options{Home: tieHome, Dir: tieDir, Global: true, Now: func() time.Time { return fixed.Add(time.Duration(i) * time.Minute) }}
+		if _, err := Add(g, AddInput{
+			Kind: "proposal", ID: fmt.Sprintf("PROPOSAL-2026-10-25-0001-keep%02d", i),
+			Title: fmt.Sprintf("Auto, project — keep %02d", i), Project: tieDir,
+			Body: strings.NewReader("Target: project\n\n    Keep.\n"),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tokA := strings.Join([]string{"gh", "p_", strings.Repeat("a", 36)}, "")
+	tokB := strings.Join([]string{"gh", "p_", strings.Repeat("b", 36)}, "")
+	// zebra is newer (Updated later) so SQLite returns it before alpha, while Summary ASC sorts alpha into slot 20.
+	gAlpha := Options{Home: tieHome, Dir: tieDir, Global: true, Now: func() time.Time { return olderDate }}
+	alphaID, err := Add(gAlpha, AddInput{
+		Kind: "proposal", ID: "PROPOSAL-2026-10-20-0001-" + tokA,
+		Title: "Auto, project — alpha summary", Project: tieDir,
+		Body: strings.NewReader("Target: project\n\n    Alpha.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gZebra := Options{Home: tieHome, Dir: tieDir, Global: true, Now: func() time.Time { return olderDate.Add(time.Minute) }}
+	if _, err := Add(gZebra, AddInput{
+		Kind: "proposal", ID: "PROPOSAL-2026-10-20-0001-" + tokB,
+		Title: "Auto, project — zebra summary", Project: tieDir,
+		Body: strings.NewReader("Target: project\n\n    Zebra.\n"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tieShown, err := DisplayedRepoProposals(tieHome, tieDir)
+	if err != nil || len(tieShown) != trail.MaxTodoProposals {
+		t.Fatalf("DisplayedRepoProposals tie = (%d, %v), want 20", len(tieShown), err)
+	}
+	if tieShown[trail.MaxTodoProposals-1].ID != alphaID {
+		t.Fatalf("slot 20 = %q, want alphaID %q", tieShown[trail.MaxTodoProposals-1].ID, alphaID)
 	}
 }

@@ -386,15 +386,18 @@ func DisplayedRepoProposals(home, root string) ([]Record, error) {
 	}
 	entries := syncTodoMapEntries(recs)
 	shown, _ := trail.SortAndCapTodoProposalEntries(entries, trail.MaxTodoProposals)
-	byID := make(map[string][]int, len(recs))
+	type propKey struct{ date, id, summary string }
+	byKey := make(map[propKey][]int, len(recs))
 	for i := range recs {
-		byID[entries[i].ID] = append(byID[entries[i].ID], i)
+		k := propKey{entries[i].Date, entries[i].ID, entries[i].Summary}
+		byKey[k] = append(byKey[k], i)
 	}
 	out := make([]Record, 0, len(shown))
 	for _, e := range shown {
-		if q := byID[e.ID]; len(q) > 0 {
+		k := propKey{e.Date, e.ID, e.Summary}
+		if q := byKey[k]; len(q) > 0 {
 			out = append(out, recs[q[0]])
-			byID[e.ID] = q[1:]
+			byKey[k] = q[1:]
 		}
 	}
 	return out, nil

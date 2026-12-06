@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -57,12 +58,24 @@ func (r *run) sessionDigestFor(c convSource) SessionDigest {
 // buildSessionDigest extracts a bounded summary from JSONL or plain-text
 // conversation content.
 func buildSessionDigest(id, label, raw string) SessionDigest {
+	if !digestLooksLikeJSONL(raw) {
+		raw = redact.Redact(raw)
+	}
 	w := digestWalker{d: SessionDigest{ID: id, Label: label}}
 	walkDigestLines(raw, w.ingestLine)
 	if w.d.Request == "" && w.d.Outcome != "" {
 		w.d.Request = w.d.Outcome
 	}
 	return w.d
+}
+
+func digestLooksLikeJSONL(raw string) bool {
+	for _, ln := range strings.Split(raw, "\n") {
+		if t := strings.TrimSpace(ln); strings.HasPrefix(t, "{") {
+			return true
+		}
+	}
+	return false
 }
 
 func walkDigestLines(raw string, fn func(string)) {
@@ -120,6 +133,7 @@ func (w *digestWalker) ingestLine(line string) {
 	if strings.TrimSpace(content) == "" {
 		content = line
 	}
+	content = redact.Redact(content)
 	walkDigestLines(content, func(sub string) {
 		w.d.ingestText(st.role, st.status, sub)
 	})

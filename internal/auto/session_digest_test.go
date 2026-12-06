@@ -537,7 +537,7 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 				wantRequest: "Harden metadata tag skipping",
 			},
 			{
-				name: "unclosed truncated and nested blocks fail open",
+				name: "unclosed truncated blocks fail open",
 				raw: strings.Join([]string{
 					"<ADDITIONAL_METADATA>",
 					"[... 4096 bytes dropped ...]",
@@ -545,14 +545,21 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 					"<USER_SETTINGS_CHANGE>",
 					"[... truncated ...]",
 					"We decided to fail open because of truncation.",
+				}, "\n"),
+				wantRequest:   "Keep prompt after dropped metadata",
+				wantDecisions: []string{"We decided to fail open because of truncation."},
+			},
+			{
+				name: "nested opening tag fails open on outer line before paired inner block",
+				raw: strings.Join([]string{
 					"<ADDITIONAL_METADATA>",
-					"stale outer line",
+					"error: outer line between tags must survive",
 					"<ADDITIONAL_METADATA>",
 					"nested error: ignored",
 					"</ADDITIONAL_METADATA>",
 				}, "\n"),
-				wantRequest:   "Keep prompt after dropped metadata",
-				wantDecisions: []string{"We decided to fail open because of truncation."},
+				wantRequest: "error: outer line between tags must survive",
+				wantErrors:  []string{"error: outer line between tags must survive"},
 			},
 			{
 				name: "unclosed block at EOF skips only opening tag",
@@ -611,9 +618,6 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Reading fourth file."}`,
 			`{"type":"GENERIC","status":"DONE","tool":"run_command","content":"error: explicit top-level tool failure"}`,
 			`{"type":"GENERIC","status":"DONE","content":"# SKILL\nWe decided ADR-888 because still pending read_file\nerror: skipped read_file without showing header"}`,
-			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Unconsumed turn 1."}`,
-			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file"}],"content":"Replaced pendingTools."}`,
-			`{"type":"GENERIC","status":"DONE","content":"error: edit_file conflict"}`,
 			// 5. Real read_file errors (status ERROR or Encountered error prefix) ARE preserved.
 			`{"type":"GENERIC","status":"ERROR","tool":"read_file","content":"permission denied reading secret.go"}`,
 			`{"type":"GENERIC","status":"DONE","tool":"read_file","content":"Encountered error in tool execution: open missing.go: no such file or directory"}`,
@@ -637,6 +641,18 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
 		}
 
+		// Verify unconsumed read_file is replaced (not appended) by a newer PLANNER_RESPONSE callTools.
+		replaceRaw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Edit a file after reading"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file"}],"content":"Unconsumed turn 1."}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file"}],"content":"Replaced pendingTools."}`,
+			`{"type":"GENERIC","status":"DONE","content":"error: edit_file conflict"}`,
+		}, "\n")
+		gotReplace := buildSessionDigest("conv-replace", "antigravity conv-replace", replaceRaw)
+		if !slices.Equal(gotReplace.Errors, []string{"error: edit_file conflict"}) {
+			t.Errorf("replaced pendingTools Errors = %#v, want [error: edit_file conflict]", gotReplace.Errors)
+		}
+
 		// Verify real read_file errors individually (without hitting the 4-item d.Errors cap).
 		errRaw := strings.Join([]string{
 			`{"type":"USER_INPUT","content":"Read missing files"}`,
@@ -650,6 +666,35 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 		}
 		if !slices.Equal(gotErr.Errors, wantRFErrors) {
 			t.Errorf("read_file Errors = %#v, want %#v", gotErr.Errors, wantRFErrors)
+		}
+	})
+
+	t.Run("multiline_pem_secret_redacted_before_line_splitting", func(t *testing.T) {
+		t.Parallel()
+		pemOpen := strings.Join([]string{"-----", "BEGIN ", "RSA PRIVATE ", "KEY-----"}, "")
+		pemClose := strings.Join([]string{"-----", "END ", "RSA PRIVATE ", "KEY-----"}, "")
+		innerPayload := "error: synthetic-base64-inner-secret-" + strings.Repeat("Z", 24)
+		// 1. JSONL step carrying complete and truncated multi-line PEM blocks.
+		jsonlRaw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Rotate demo certificate"}`,
+			`{"type":"GENERIC","status":"DONE","content":"` + pemOpen + `\n` + innerPayload + `\n` + pemClose + `\nok"}`,
+			`{"type":"GENERIC","status":"DONE","content":"` + pemOpen + `\n` + innerPayload + `-trunc"}`,
+			`{"type":"PLANNER_RESPONSE","content":"We decided to keep rotation manual."}`,
+		}, "\n")
+		gotJSONL := buildSessionDigest("conv-pem-jsonl", "antigravity conv-pem-jsonl", jsonlRaw)
+		joined := strings.Join(append(append([]string{gotJSONL.Request, gotJSONL.Outcome}, gotJSONL.Errors...), gotJSONL.Decisions...), "\n")
+		if strings.Contains(joined, innerPayload) {
+			t.Fatalf("JSONL multi-line PEM inner line leaked into SessionDigest: %+v", gotJSONL)
+		}
+		if len(gotJSONL.Decisions) != 1 || !strings.Contains(gotJSONL.Decisions[0], "keep rotation manual") {
+			t.Fatalf("JSONL subsequent step lost after truncated PEM: %+v", gotJSONL)
+		}
+		// 2. Plain-text transcript carrying a multi-line PEM block.
+		plainRaw := strings.Join([]string{"Check plain cert", pemOpen, innerPayload, pemClose}, "\n")
+		gotPlain := buildSessionDigest("conv-pem-plain", "antigravity conv-pem-plain", plainRaw)
+		plainJoined := strings.Join(append(append([]string{gotPlain.Request, gotPlain.Outcome}, gotPlain.Errors...), gotPlain.Decisions...), "\n")
+		if strings.Contains(plainJoined, innerPayload) {
+			t.Fatalf("plain-text multi-line PEM inner line leaked into SessionDigest: %+v", gotPlain)
 		}
 	})
 

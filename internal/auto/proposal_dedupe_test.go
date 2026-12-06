@@ -1147,4 +1147,109 @@ func TestProposalFileWildcardActionScopeAndReverseClosedFallback(t *testing.T) {
 			t.Fatalf("reverse closed file| fallback failed: gotID=%q want=%q created=%v err=%v", gotID, closedID, created, err)
 		}
 	})
+
+	t.Run("multi-sweep consolidation persists narrowed ActionScope on Dream survivor and preserves headers", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		harnessRepo := idleProject(t)
+		writeTree(t, harnessRepo, "context/AGENTS.md", "# AGENTS\n")
+		writeTree(t, harnessRepo, "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\n")
+		git(t, harnessRepo, "add", ".")
+		git(t, harnessRepo, "commit", "-q", "-m", "harness")
+		git(t, harnessRepo, "push", "-q")
+		backdate(t, harnessRepo)
+
+		now := runAt
+		// 1. Seed a derived Dream survivor NEWER than a scoped auto_skill duplicate, plus a distinct operator_code proposal.
+		dreamBody := "Dream of ~/repo, 2026-12-01.\n\nTarget: harness   Kind: skill   File: skills/alpha/SKILL.md\nProvenance: derived\nSignal: sig:global:search_grep_low\n\n    Dream alpha body."
+		dreamID, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return now.Add(-1 * time.Hour) }}, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Dream, harness — newer unscoped alpha",
+			Body:  strings.NewReader(dreamBody),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		autoDupID, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return now.Add(-2 * time.Hour) }}, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Auto, harness — older auto_skill alpha",
+			Body:  strings.NewReader("Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: skills/alpha/SKILL.md\n\n    Auto dup."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opCodeID, err := brain.Add(brain.Options{Home: home, Global: true, Now: func() time.Time { return now.Add(-3 * time.Hour) }}, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Auto, harness — distinct operator_code alpha",
+			Body:  strings.NewReader("Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: operator_code\nFile: skills/alpha/SKILL.md\n\n    Operator code."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Sweep 1: Dream survivor wins (newer) and MUST persist ActionScope: auto_skill without losing Dream headers.
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-12-02")}}
+		r.consolidateProposals(targetsOf(harnessRepo))
+
+		g := brain.Options{Home: home, Global: true}
+		recs, _, err := brain.Get(g, []string{dreamID})
+		if err != nil || len(recs) != 1 || recs[0].Status != "queued" {
+			t.Fatalf("dream survivor after sweep 1 = %+v (err=%v)", recs, err)
+		}
+		if gotAS := proposalActionScopeHeader(recs[0]); gotAS != "auto_skill" {
+			t.Fatalf("dream survivor ActionScope = %q, want auto_skill;\nbody:\n%s", gotAS, recs[0].Body)
+		}
+		if gotFile := proposalNormalizedFile(recs[0]); gotFile != "skills/alpha/skill.md" {
+			t.Fatalf("dream survivor lost File header after ActionScope prepend: got %q;\nbody:\n%s", gotFile, recs[0].Body)
+		}
+		if !isDerivedProposal(recs[0]) || !isHarnessTargetProposal(harnessRepo, recs[0]) {
+			t.Fatalf("dream survivor lost Provenance/Target headers after ActionScope prepend:\n%s", recs[0].Body)
+		}
+		if dups, _, _ := brain.Get(g, []string{autoDupID}); len(dups) != 1 || dups[0].Status != "rejected" {
+			t.Fatalf("autoDupID after sweep 1 = %+v, want rejected", dups)
+		}
+
+		// Sweep 2: persisted ActionScope: auto_skill MUST keep distinct operator_code open!
+		r.consolidateProposals(targetsOf(harnessRepo))
+		if opRecs, _, _ := brain.Get(g, []string{opCodeID}); len(opRecs) != 1 || opRecs[0].Status != "queued" {
+			t.Fatalf("operator_code proposal was wrongly absorbed on sweep 2: %+v", opRecs)
+		}
+
+		// Direct mergeRecurringProposalBody into derived Dream survivor preserves below-preamble headers too.
+		merged := mergeRecurringProposalBody(dreamBody, proposalSpec{
+			Body:    "Target: harness\nActionScope: auto_skill\nFile: skills/alpha/SKILL.md\n\n    Second.",
+			Derived: true,
+		}, now)
+		mRec := brain.Record{Body: merged}
+		if proposalActionScopeHeader(mRec) != "auto_skill" || proposalNormalizedFile(mRec) != "skills/alpha/skill.md" || !isDerivedProposal(mRec) {
+			t.Fatalf("mergeRecurringProposalBody broke Dream headers:\n%s", merged)
+		}
+	})
+
+	t.Run("pipe in file or project preserves file key parsing and skills/VENDORED.md prose is not retired", func(t *testing.T) {
+		t.Parallel()
+		a := brain.Record{Project: "/tmp/proj|pipe", Body: "Target: project\nFile: docs/a|b.md\n\n    Unscoped."}
+		b := brain.Record{Project: "/tmp/proj|pipe", Body: "Target: project\nActionScope: auto_skill\nFile: docs/a|b.md\n\n    Scoped."}
+		ka, kb := proposalDedupeKey(a), proposalDedupeKey(b)
+		if !proposalKeysMatch(ka, kb) {
+			t.Fatalf("pipe-containing file keys failed wildcard match: ka=%q kb=%q", ka, kb)
+		}
+		root := t.TempDir()
+		writeTree(t, root, "skills/golang/SKILL.md", "---\nname: golang\ndescription: go\n---\n")
+		if got := missingProposalTargets(root, brain.Record{
+			Title: "Auto, harness — check docs under skills/VENDORED.md and skills/README.md",
+			Body:  "Target: harness\n\n    Review skills/VENDORED.md and skills/README.md.",
+		}); len(got) != 0 {
+			t.Fatalf("missingProposalTargets(skills/VENDORED.md) = %v, want empty", got)
+		}
+		if got := missingProposalTargets(root, brain.Record{
+			Title: "Auto, harness — check docs under skills/VENDORED.md",
+			Body:  "Target: harness\n\n    Review skills/VENDORED.md and skills/fyr-preflight.",
+		}); len(got) != 1 || got[0] != "skills/fyr-preflight" {
+			t.Fatalf("missingProposalTargets(skills/VENDORED.md + retired sentence-end) = %v, want [skills/fyr-preflight]", got)
+		}
+	})
 }

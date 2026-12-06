@@ -377,13 +377,10 @@ func (r *run) resolveProposalDraftProject(root string, d draftLine) string {
 		if r.o.Repo != "" {
 			return r.o.Repo
 		}
-		if r.isHarnessCheckout(root) {
-			return root
-		}
 		return globalWorkspace
 	}
 	if d.Target == "project" && !r.isHarnessCheckout(root) && hasGlobalSignal(d) {
-		if r.o.Repo != "" && r.isHarnessCheckout(r.o.Repo) {
+		if r.o.Repo != "" {
 			return r.o.Repo
 		}
 		return globalWorkspace

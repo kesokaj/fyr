@@ -191,7 +191,8 @@ func (r *run) mergeProposalGroup(g brain.Options, key string, grp []brain.Record
 	if latest.IsZero() {
 		latest = r.o.now()
 	}
-	updatedKeep := formatConsolidatedSurvivorBody(keep, totalOcc, latest, superseded)
+	narrowedScope := narrowedProposalActionScope(keep, grp[1:])
+	updatedKeep := formatConsolidatedSurvivorBody(keep, narrowedScope, totalOcc, latest, superseded)
 	if err := brain.Edit(g, brain.EditInput{ID: keep.ID, Body: strings.NewReader(redact.Redact(updatedKeep))}); err != nil {
 		return keep, 0
 	}
@@ -206,6 +207,18 @@ func (r *run) mergeProposalGroup(g brain.Options, key string, grp []brain.Record
 		}
 	}
 	return keep, merged
+}
+
+func narrowedProposalActionScope(keep brain.Record, dups []brain.Record) string {
+	if proposalActionScopeHeader(keep) != "" {
+		return ""
+	}
+	for _, rec := range dups {
+		if as := proposalActionScopeHeader(rec); as != "" {
+			return as
+		}
+	}
+	return ""
 }
 
 func compareCanonicalProposal(a, b brain.Record) int {
@@ -226,10 +239,13 @@ func compareCanonicalProposal(a, b brain.Record) int {
 	return strings.Compare(b.ID, a.ID)
 }
 
-func formatConsolidatedSurvivorBody(keep brain.Record, totalOcc int, latest time.Time, superseded []string) string {
+func formatConsolidatedSurvivorBody(keep brain.Record, narrowedScope string, totalOcc int, latest time.Time, superseded []string) string {
 	headers, rest := splitProposalHeaderAndBody(keep.Body)
 	headers = upsertHeaderLine(headers, "Occurrences", strconv.Itoa(totalOcc))
 	headers = upsertHeaderLine(headers, "LastSeen", latest.UTC().Format(time.RFC3339))
+	if narrowedScope != "" && proposalActionScopeHeader(keep) == "" {
+		headers = upsertHeaderLine(headers, "ActionScope", narrowedScope)
+	}
 	shown := superseded
 	extra := 0
 	if len(shown) > 10 {
@@ -470,7 +486,14 @@ func isSafeProseTargetSpan(text string, start, end int) bool {
 	if start > 0 && (text[start-1] == '/' || text[start-1] == '\\') {
 		return false
 	}
+	if end+1 < len(text) && text[end] == '.' && isProseTargetAlphaNum(text[end+1]) {
+		return false
+	}
 	return !strings.HasPrefix(text[end:], "/..")
+}
+
+func isProseTargetAlphaNum(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
 }
 
 func extractProposalFileTargets(body string) (skills, workflows []string, hasFileHeader bool) {
