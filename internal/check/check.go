@@ -4,7 +4,7 @@
 // .agents/trail.jsonl (plus read-only brain.db queries without creating it),
 // and writes nothing: no index, no brain store, no state directory.
 // internal/brain is imported for read-only helpers, keeping direct sqlite
-// users confined to the three R4 names.
+// driver imports confined to internal/sqliteutil (R4, ADR-045).
 package check
 
 import (

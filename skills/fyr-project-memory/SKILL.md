@@ -39,7 +39,7 @@ When the user asks you to remember something that is one of those, ask what was 
 
 ### Memory-as-Inbox (Clean-Room Rule)
 
-`MEMORY-*` is a per-machine staging inbox and recall cache — never the sole permanent home of a critical build, test, security, or release invariant (`brain.db` does not ship in a bare `git clone`). When saving a memory that encodes a critical invariant, mark it as a Git-graduation candidate (include a `Git-graduation candidate: <target>` line in the body) for `/fyr-retro` (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `docs/deploy.md`, inline code comments, or a regression test) and retire the duplicate memory in `/fyr-dream` once graduated.
+`MEMORY-*` is a per-machine staging inbox and recall cache — never the sole permanent home of a critical build, test, security, or release invariant (`brain.db` does not ship in a bare `git clone`). When saving a memory that encodes a critical invariant, mark it as a Git-graduation candidate (include a `Git-graduation candidate: <target>` line in the body) for `/fyr-retro` (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `rules/`, `skills/`, `docs/deploy.md`, `README.md` (`## Deploy`), inline code comments, or a regression test) and retire the duplicate memory in `/fyr-dream` once graduated.
 
 ## How to save
 

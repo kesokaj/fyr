@@ -68,13 +68,13 @@ V=vX.Y.Z && ASSET=fyr-linux-amd64 \
 && curl -fsSLO "https://github.com/kesokaj/fyr/releases/download/$V/$ASSET" \
 && curl -fsSLO "https://github.com/kesokaj/fyr/releases/download/$V/SHA256SUMS" \
 && grep -qxF "# fyr $V" SHA256SUMS \
-&& grep -v '^#' SHA256SUMS | sha256sum -c - --ignore-missing \
+&& awk -v a="$ASSET" '$2 == a {print; found=1} END {exit !found}' SHA256SUMS | sha256sum -c - \
 && chmod +x "$ASSET" \
 && test "$("./$ASSET" version)" = "fyr $V" \
 && mkdir -p ~/.local/bin && mv "$ASSET" ~/.local/bin/fyr && cd ~ && rm -r "$D"
 ```
 
-On macOS, use `shasum -a 256` and lift quarantine with `xattr -d com.apple.quarantine`. You can also install via `GOBIN="$HOME/.local/bin" go install github.com/kesokaj/fyr/cmd/fyr@vX.Y.Z`.
+On macOS, set `ASSET=fyr-darwin-arm64`, replace `sha256sum -c -` with `shasum -a 256 -c -`, and lift quarantine with `xattr -d com.apple.quarantine`. You can also install via `GOBIN="$HOME/.local/bin" go install github.com/kesokaj/fyr/cmd/fyr@vX.Y.Z`.
 
 Deploy the embedded harness into `~/.gemini/config/` without touching vendor `settings.json`:
 

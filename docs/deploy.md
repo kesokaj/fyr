@@ -142,7 +142,7 @@ Optional Linux `systemd --user` service (`~/.config/systemd/user/fyr-update.serv
 [Service]
 Type=oneshot
 ExecStart=%h/.local/bin/fyr update --repo %h/Workspace/fyr
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=%h/.local/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
 ```
 
 ### Release-binary place
@@ -155,7 +155,8 @@ Bootstrap a new machine from a release binary without Git or Go. Set `ASSET` to 
 ```bash
 V=vX.Y.Z && ASSET=fyr-linux-amd64 \
 && D=$(mktemp -d) && cd "$D" \
-&& gh release download "$V" --repo github.com/kesokaj/fyr --clobber --pattern "$ASSET" --pattern 'SHA256SUMS' --dir "$D" \
+&& curl -fsSLO "https://github.com/kesokaj/fyr/releases/download/$V/$ASSET" \
+&& curl -fsSLO "https://github.com/kesokaj/fyr/releases/download/$V/SHA256SUMS" \
 && grep -qxF "# fyr $V" SHA256SUMS \
 && awk -v a="$ASSET" '$2 == a {print; found=1} END {exit !found}' SHA256SUMS | sha256sum -c - \
 && chmod +x "$ASSET" \

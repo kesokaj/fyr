@@ -53,7 +53,7 @@ Assign per finding:
 
 3. **Scope:** Harness checkout paths -> `Scope: harness`; project paths -> `Scope: project`.
 4. **Promotion check (project targets):** Run `fyr search --global --kind feedback` / `--kind retro` (`references/sources-and-harness.md`). One exact hit from another project keeps the project proposal AND adds a `Scope: harness` graduation proposal. Tag each proposal `target-in-project`, `target-in-harness`, or `promoted: <line>`.
-5. **Memory-as-Inbox (Git graduation):** `MEMORY-*` is a per-machine staging inbox and recall cache, never the sole permanent home of a critical build, test, security, or release invariant (`ADR-547`). Classify surviving critical `MEMORY-*` invariants as Git-graduation candidates targeting Git (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `docs/deploy.md`, inline code comments, or regression tests).
+5. **Memory-as-Inbox (Git graduation):** `MEMORY-*` is a per-machine staging inbox and recall cache, never the sole permanent home of a critical build, test, security, or release invariant (`ADR-547`). Classify surviving critical `MEMORY-*` invariants as Git-graduation candidates targeting Git per the table above (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `rules/`, `skills/`, `docs/deploy.md`, `README.md` (`## Deploy`), inline code comments, or regression tests).
 
 ## Step 3: Draft minimal proposals
 
