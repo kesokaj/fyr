@@ -20,7 +20,7 @@ go mod download   # offline cache (R4)
 
 ## Layout
 
-- Root docs: `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `LOG.md`, `README.md`
+- Root docs: `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `LOG.md`, `README.md`, `docs/deploy.md`
 - Harness: `context/`, `rules/`, `commands/`, `agents/<name>/agent.md` (`ADR-062`), `skills/<name>/`, `embed.go`, `*_test.go` (`.agents/skills`)
 - Code & local: `cmd/fyr`, `internal/` (`SDD.md` § Components, `TDD.md`), `.agents/{rules,eval}/` (`GUIDE-eval.md`, `fixture.sh`), `.agents/scratch/` (never `/tmp`)
 
@@ -28,7 +28,7 @@ Trail: `~/.config/fyr/brain.db` (`fyr record export` -> `.agents/trail.jsonl`).
 
 ## Rules for working here
 
-- **Scratch `--home` always:** Pass `--home .agents/scratch/<name>` on `fyr install` and writes (`record`, `memory add`, `index`, `search`, `metrics ingest`, `dream`, `eval`, `auto`; `ADR-505` `cmd/fyr/realhome_guard.go`; tests skip real-home `auto`/timers). Exceptions: `fyr eval` (`~/.config/fyr/dev/fyr-eval`), approved `fyr dream` (`GUIDE-testing` § 3e, § 4), `DEPLOY-local` § Operator steps.
-- **Dependencies:** Stdlib only except `modernc.org/sqlite` in `internal/search`, `internal/metrics`, `internal/brain` (`R4`, `ADR-045`, `ADR-047a`, `ADR-055`, `ADR-063`; never installer); others need `PRD.md` change.
-- **Repo rules:** `.agents/rules/` — `delivery-map.md` (`TestHarnessMap`, `SPEC-fyr-delivery`), `customizations-and-redact.md` (`knownTools`, frontmatter, `VENDORED.md`, `redact.go`), `eval-and-release.md` (`GUIDE-testing`, `fyr eval`, `/fyr-release vX.Y.Z` `ADR-053`).
+- **Scratch `--home` always:** Pass `--home .agents/scratch/<name>` on `fyr install` and writes (`record`, `memory add`, `index`, `search`, `metrics ingest`, `dream`, `eval`, `auto`; `ADR-505` `cmd/fyr/realhome_guard.go`). Exceptions: `fyr eval` (`~/.config/fyr/dev/fyr-eval`), approved `fyr dream` (`GUIDE-testing` § 3e, § 4), `DEPLOY-local` § Operator steps.
+- **Dependencies:** Stdlib only except `modernc.org/sqlite` in `internal/search`, `internal/metrics`, `internal/brain` (`R4`, `ADR-045`, `ADR-063`; never installer); others need `PRD.md` change.
+- **Deploy & releases:** Canonical steps live in `docs/deploy.md` (host standing perms: `DEPLOY-local` § Operator steps). Never auto-release; after user-facing fixes, optimizations, or features ahead of tag, state `Time for a new release (<patch|minor|major>) — /fyr-release vX.Y.Z`.
 - **Git:** Commit and push on `main` per task.
