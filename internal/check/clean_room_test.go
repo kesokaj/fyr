@@ -335,6 +335,47 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 		assertCleanRoomNote(t, rep, "")
 	})
 
+	t.Run("readme_deploy_inline_commented_placeholder_emits_note", func(t *testing.T) {
+		t.Parallel()
+		rep := run(t, repo(t, map[string]string{
+			".agents/trail.jsonl": trail,
+			"AGENTS.md":           "# AGENTS\n\nSee `DEPLOY-remote`.\n",
+			"README.md":           "# App\n\n## Deploy\n\n```bash\n<build command>      # build artifact\n<deploy command>     # deploy to target\n<rollback command>   # revert to previous good build\n```\n",
+		}))
+		same(t, rep.Findings)
+		assertCleanRoomNote(t, rep, cleanRoomRemoteNote)
+	})
+
+	t.Run("readme_deploy_mermaid_only_emits_note", func(t *testing.T) {
+		t.Parallel()
+		rep := run(t, repo(t, map[string]string{
+			".agents/trail.jsonl": trail,
+			"AGENTS.md":           "# AGENTS\n\nSee `DEPLOY-gcp`.\n",
+			"README.md":           "# App\n\n## Deploy\n\n```mermaid\nflowchart LR\n  A --> B\n```\n",
+		}))
+		same(t, rep.Findings)
+		assertCleanRoomNote(t, rep, cleanRoomGCPNote)
+	})
+
+	t.Run("inline_code_html_comment_markers_do_not_corrupt_state", func(t *testing.T) {
+		t.Parallel()
+		rep := run(t, repo(t, map[string]string{
+			".agents/trail.jsonl": trail,
+			"AGENTS.md":           "# AGENTS\n\nIgnore `<!--` markers.\nSee `DEPLOY-remote`.\n",
+			"README.md":           "# App\n\n## Overview\n\nAvoid `<!--` comments.\n\n## Deploy\n\nFollow DEPLOY-remote.\n",
+		}))
+		same(t, rep.Findings)
+		assertCleanRoomNote(t, rep, cleanRoomRemoteNote)
+
+		repOK := run(t, repo(t, map[string]string{
+			".agents/trail.jsonl": trail,
+			"AGENTS.md":           "# AGENTS\n\nIgnore `<!--` markers.\nSee `DEPLOY-gcp`.\n",
+			"README.md":           "# App\n\nAvoid `<!--` comments.\n\n## Deploy\n\n```bash\ngcloud run deploy demo --region us-central1\n```\n",
+		}))
+		same(t, repOK.Findings)
+		assertCleanRoomNote(t, repOK, "")
+	})
+
 	t.Run("zero_total_notes_when_root_docs_present_and_satisfied", func(t *testing.T) {
 		t.Parallel()
 		rep := run(t, repo(t, map[string]string{

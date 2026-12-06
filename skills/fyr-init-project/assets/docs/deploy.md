@@ -38,11 +38,11 @@ docker compose down -v
 Cut releases only on an explicit operator turn via `/fyr-release vX.Y.Z`. Confirm a clean tree and passing tests before creating an annotated tag.
 
 ```bash
-git status --porcelain --untracked-files=all
-<test command>
-git tag -a vX.Y.Z -m "<project> vX.Y.Z"
-git push origin main
-git push origin vX.Y.Z
+test -z "$(git status --porcelain --untracked-files=all)" \
+&& <test command> \
+&& git tag -a vX.Y.Z -m "<project> vX.Y.Z" \
+&& git push origin main \
+&& git push origin vX.Y.Z
 ```
 
 Build and verify release artifacts from the tagged clean tree, then publish them to your release target. Delete this step if the project does not ship packaged artifacts.
@@ -55,9 +55,9 @@ Deploy to a Linux host or VM over SSH only when the operator requests it. Read t
 > Replacing the live binary and running `sudo systemctl restart` interrupts active connections until health checks pass. Back up the previous binary first.
 
 ```bash
-GOOS=linux GOARCH=amd64 go build -o dist/server ./cmd/server
-scp dist/server <host>:<install path>/server.new
-ssh <host> 'cp <install path>/server <install path>/server.prev && mv <install path>/server.new <install path>/server && sudo systemctl restart <unit>'
+GOOS=linux GOARCH=amd64 go build -o dist/server ./cmd/server \
+&& scp dist/server <host>:<install path>/server.new \
+&& ssh <host> 'cp <install path>/server <install path>/server.prev && mv <install path>/server.new <install path>/server && sudo systemctl restart <unit>'
 ```
 
 For container hosts, run `docker compose pull && docker compose up -d` over SSH. For static SPAs, run `npm run build` and sync `dist/` assets to the host.
@@ -67,12 +67,12 @@ For container hosts, run `docker compose pull && docker compose up -d` over SSH.
 Build a `linux/amd64` container image, push an immutable short-SHA tag to Artifact Registry, and deploy to Cloud Run. Read project defaults, service account, and rollout flags from `DEPLOY-gcp`.
 
 ```bash
-IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/${SERVICE}"
-TAG="$(git rev-parse --short HEAD)"
-docker buildx build --platform linux/amd64 -t "${IMAGE}:${TAG}" --load .
-docker push "${IMAGE}:${TAG}"
-gcloud run jobs execute "${MIGRATE_JOB}" --region "${REGION}" --wait   # run pending DB migrations first
-gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" --service-account "${SA}"
+IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/${SERVICE}" \
+&& TAG="$(git rev-parse --short HEAD)" \
+&& docker buildx build --platform linux/amd64 -t "${IMAGE}:${TAG}" --load . \
+&& docker push "${IMAGE}:${TAG}" \
+&& gcloud run jobs execute "${MIGRATE_JOB}" --region "${REGION}" --wait \
+&& gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" --service-account "${SA}"
 ```
 
 > [!CAUTION]

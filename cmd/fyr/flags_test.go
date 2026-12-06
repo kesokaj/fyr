@@ -196,7 +196,7 @@ func TestOneRepositoryName(t *testing.T) {
 	t.Parallel()
 	_, name, _ := strings.Cut(harness.ReleaseRepo, "/")
 	want := "git@github.com:" + name + ".git"
-	for _, rel := range []string{"README.md", "DEPLOY-remote", "cmd/fyr/verb_install.go", "internal/harness/repo_git.go"} {
+	for _, rel := range []string{"README.md", "docs/deploy.md", "DEPLOY-remote", "cmd/fyr/verb_install.go", "internal/harness/repo_git.go"} {
 		var data []byte
 		if rel == "DEPLOY-remote" {
 			// The deploy guide is a record since the trail's migration.

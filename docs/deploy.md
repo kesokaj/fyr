@@ -13,7 +13,7 @@ Install these tools on the build or release machine before running commands belo
 
 ## Local build and install
 
-Run verification checks before building or installing from a local checkout. For development testing, always pass `--home .agents/scratch/<name>` so real user state stays untouched.
+Clone `git@github.com:kesokaj/fyr.git` (or HTTPS `https://github.com/kesokaj/fyr.git`) and run verification checks before building or installing. For development testing, always pass `--home .agents/scratch/<name>` so real user state stays untouched.
 
 ```bash
 gofmt -l cmd internal && go vet ./... && go test -race -timeout 30m ./...
@@ -24,10 +24,7 @@ go run ./cmd/fyr install --home .agents/scratch/home   # scratch install
 Install into the real home directory from a clean checkout:
 
 ```bash
-go run ./cmd/fyr install --repo "$PWD"
-hash -r
-fyr status
-fyr version
+go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status && fyr version
 ```
 
 Confirm `fyr status` prints a warning-free `binary` line, zero `shadowed` lines, and `drift none`.
@@ -37,8 +34,7 @@ Confirm `fyr status` prints a warning-free `binary` line, zero `shadowed` lines,
 An unpacked source tree without `.git` installs with Go and a populated module cache (`go mod download`).
 
 ```bash
-go run ./cmd/fyr install --repo "$PWD"
-fyr status
+go run ./cmd/fyr install --repo "$PWD" && fyr status
 ```
 
 `fyr update` refuses plain copies. Unpack the target version and rerun `install` to upgrade or roll back a plain copy.
@@ -49,25 +45,20 @@ Releases are annotated `vX.Y.Z` tags on `main` cut only from the operator's turn
 
 ### 1. Pre-tag checks and annotated tag
 
-Run each check below on a clean `main` working tree before creating the tag.
+Run the chained guards below on a clean `main` working tree before creating and pushing the tag.
 
 ```bash
-gh auth status
-test -z "$(git status --porcelain --untracked-files=all)"
-test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)"
-go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./...
-```
-
-Verify zero commit trailers exist on unpushed commits, then create and verify the annotated tag:
-
-```bash
-! git log --format=%B origin/main..HEAD | grep -qiE '^[[:space:]]*(Claude-Session|Co-Authored-By):'
-git tag -a vX.Y.Z -m "fyr vX.Y.Z"
-test "$(git cat-file -t vX.Y.Z)" = tag
-test "$(git rev-parse vX.Y.Z^{commit})" = "$(git rev-parse HEAD)"
-git merge-base --is-ancestor vX.Y.Z^{commit} main
-git push origin main
-git push origin vX.Y.Z
+gh auth status \
+&& test -z "$(git status --porcelain --untracked-files=all)" \
+&& test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)" \
+&& go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./... \
+&& ! git log --format=%B origin/main..HEAD | grep -qiE '^[[:space:]]*(Claude-Session|Co-Authored-By):' \
+&& git tag -a vX.Y.Z -m "fyr vX.Y.Z" \
+&& test "$(git cat-file -t vX.Y.Z)" = tag \
+&& test "$(git rev-parse vX.Y.Z^{commit})" = "$(git rev-parse HEAD)" \
+&& git merge-base --is-ancestor vX.Y.Z^{commit} main \
+&& git push origin main \
+&& git push origin vX.Y.Z
 ```
 
 ### 2. Cross-compile, archive, and checksum
@@ -75,48 +66,51 @@ git push origin vX.Y.Z
 Re-run the embedded-tree guard right before building release binaries (`go:embed` reads the working tree).
 
 ```bash
-test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)"
-go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./...
-
-mkdir -p .agents/scratch/release-vX.Y.Z
-for target in linux/amd64 darwin/arm64 linux/arm64; do
+test -z "$(git status --porcelain --ignored --untracked-files=all -- context skills agents commands rules workflows)" \
+&& go test -count=1 -run TestEmbedHoldsOnlyTrackedFiles ./... \
+&& mkdir -p .agents/scratch/release-vX.Y.Z \
+&& for target in linux/amd64 darwin/arm64 linux/arm64; do
   GOOS="${target%/*}" GOARCH="${target#*/}" CGO_ENABLED=0 GOTOOLCHAIN=local \
     go build -trimpath -ldflags "-X main.version=vX.Y.Z" \
-    -o ".agents/scratch/release-vX.Y.Z/fyr-${target%/*}-${target#*/}" ./cmd/fyr
-done
-git archive --format=zip --prefix=fyr-vX.Y.Z/ -o .agents/scratch/release-vX.Y.Z/fyr-vX.Y.Z.zip vX.Y.Z
+    -o ".agents/scratch/release-vX.Y.Z/fyr-${target%/*}-${target#*/}" ./cmd/fyr || exit 1
+done \
+&& git archive --format=zip --prefix=fyr-vX.Y.Z/ -o .agents/scratch/release-vX.Y.Z/fyr-vX.Y.Z.zip vX.Y.Z
 ```
 
 Generate and verify unsigned `SHA256SUMS` (`ADR-053`) and run the `--from-zip` dry-run check:
 
 ```bash
-cd .agents/scratch/release-vX.Y.Z
-printf '# fyr %s\n' vX.Y.Z > SHA256SUMS
-if command -v sha256sum >/dev/null 2>&1; then
-  sha256sum fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip >> SHA256SUMS
-  sha256sum -c SHA256SUMS
-else
-  shasum -a 256 fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip >> SHA256SUMS
-  grep -v '^#' SHA256SUMS | shasum -a 256 -c -
-fi
-
-mkdir -p ../zipcheck
-"./fyr-$(go env GOOS)-$(go env GOARCH)" update --from-zip fyr-vX.Y.Z.zip --home ../zipcheck --dry-run > ../zipcheck.out
-grep -q "CHECKED against the SHA256SUMS of release vX.Y.Z" ../zipcheck.out
+( set -euo pipefail
+  cd .agents/scratch/release-vX.Y.Z
+  printf '# fyr %s\n' vX.Y.Z > SHA256SUMS
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip >> SHA256SUMS
+    sha256sum -c SHA256SUMS
+  else
+    shasum -a 256 fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip >> SHA256SUMS
+    grep -v '^#' SHA256SUMS | shasum -a 256 -c -
+  fi
+  mkdir -p ../zipcheck
+  "./fyr-$(go env GOOS)-$(go env GOARCH)" update --from-zip fyr-vX.Y.Z.zip --home ../zipcheck --dry-run > ../zipcheck.out
+  grep -q "CHECKED against the SHA256SUMS of release vX.Y.Z" ../zipcheck.out
+)
 ```
 
 ### 3. Publish GitHub Release assets
 
-Create the release first, then upload each asset in its own call so one retry never rolls back the release.
+Write release notes to `.agents/scratch/release-notes-vX.Y.Z.md` before creating the release, or pass `--generate-notes` on a bare clone without `brain.db`. Upload each asset in its own call so one retry never rolls back the release.
 
 ```bash
-gh release create vX.Y.Z --repo github.com/kesokaj/fyr --verify-tag --title "fyr vX.Y.Z" \
-  --notes-file ../release-notes-vX.Y.Z.md
-for a in SHA256SUMS fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip; do
-  gh release upload vX.Y.Z --repo github.com/kesokaj/fyr "$a" --clobber || echo "retry $a by hand"
-done
-gh release view vX.Y.Z --repo github.com/kesokaj/fyr --json assets --jq '.assets[].name'
-cd -
+( set -euo pipefail
+  git log --oneline "$(git describe --tags --abbrev=0 vX.Y.Z^)..vX.Y.Z" > .agents/scratch/release-notes-vX.Y.Z.md
+  cd .agents/scratch/release-vX.Y.Z
+  gh release create vX.Y.Z --repo github.com/kesokaj/fyr --verify-tag --title "fyr vX.Y.Z" \
+    --notes-file ../release-notes-vX.Y.Z.md
+  for a in SHA256SUMS fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip; do
+    gh release upload vX.Y.Z --repo github.com/kesokaj/fyr "$a" --clobber || echo "retry $a by hand"
+  done
+  gh release view vX.Y.Z --repo github.com/kesokaj/fyr --json assets --jq '.assets[].name'
+)
 ```
 
 ### SemVer policy
@@ -151,29 +145,31 @@ Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 ### Release-binary place
 
-Bootstrap a new machine from a release binary without Git or Go, verifying `SHA256SUMS` before installing:
+Bootstrap a new machine from a release binary without Git or Go. Set `ASSET` to `fyr-linux-amd64`, `fyr-darwin-arm64` (Apple Silicon macOS), or `fyr-linux-arm64`.
+
+> [!NOTE]
+> The cleanup step `rm -r "$D"` removes only the fresh temporary directory created by `mktemp -d`.
 
 ```bash
-V=vX.Y.Z && ASSET=fyr-linux-amd64
-D=$(mktemp -d) && cd "$D"
-gh release download "$V" --repo github.com/kesokaj/fyr --clobber --pattern "$ASSET" --pattern 'SHA256SUMS' --dir "$D"
-grep -qxF "# fyr $V" SHA256SUMS
-grep -v '^#' SHA256SUMS | sha256sum -c - --ignore-missing
-chmod +x "$ASSET"
-test "$("./$ASSET" version)" = "fyr $V"
-mkdir -p ~/.local/bin && mv "$ASSET" ~/.local/bin/fyr && cd ~ && rm -r "$D"
-hash -r && fyr install && fyr status
+V=vX.Y.Z && ASSET=fyr-linux-amd64 \
+&& D=$(mktemp -d) && cd "$D" \
+&& gh release download "$V" --repo github.com/kesokaj/fyr --clobber --pattern "$ASSET" --pattern 'SHA256SUMS' --dir "$D" \
+&& grep -qxF "# fyr $V" SHA256SUMS \
+&& awk -v a="$ASSET" '$2 == a {print; found=1} END {exit !found}' SHA256SUMS | sha256sum -c - \
+&& chmod +x "$ASSET" \
+&& test "$("./$ASSET" version)" = "fyr $V" \
+&& mkdir -p ~/.local/bin && mv "$ASSET" ~/.local/bin/fyr && cd ~ && rm -r "$D" \
+&& hash -r && fyr install && fyr status
 ```
 
-On macOS, replace `sha256sum -c - --ignore-missing` with `shasum -a 256 -c -`. Move forward later with `fyr update`.
+On macOS, set `ASSET=fyr-darwin-arm64` and replace `sha256sum -c -` with `shasum -a 256 -c -`. Move forward later with `fyr update`.
 
 ### Zip place (offline or restricted)
 
 Place `fyr-vX.Y.Z.zip` and `SHA256SUMS` in one directory and run:
 
 ```bash
-fyr update --from-zip ~/Downloads/fyr-vX.Y.Z.zip
-fyr status
+fyr update --from-zip ~/Downloads/fyr-vX.Y.Z.zip && fyr status
 ```
 
 ## Verify an install
@@ -193,9 +189,7 @@ Check these four items after any local or remote deployment.
 - **Checkout place:** Check out the last known-good commit and reinstall (`fyr update` pauses until `main` can fast-forward):
 
 ```bash
-git checkout <good-commit>
-go run ./cmd/fyr install --repo "$PWD"
-hash -r && fyr status
+git checkout <good-commit> && go run ./cmd/fyr install --repo "$PWD" && hash -r && fyr status
 ```
 
 - **Release-binary place:** Download and checksum-verify the earlier release binary (`fyr update` never downgrades), replace `~/.local/bin/fyr`, and run `hash -r && fyr install`.

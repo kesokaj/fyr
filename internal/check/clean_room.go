@@ -10,7 +10,7 @@ import (
 var (
 	cleanRoomDeployRemoteRe    = regexp.MustCompile(`\bDEPLOY-remote\b`)
 	cleanRoomDeployGCPRe       = regexp.MustCompile(`\bDEPLOY-gcp\b`)
-	cleanRoomBarePlaceholderRe = regexp.MustCompile(`^<[^<>]+>$`)
+	cleanRoomBarePlaceholderRe = regexp.MustCompile(`^<[^<>]+>(?:[ \t]+#.*)?$`)
 )
 
 // cleanRoomDeployNote emits a non-blocking advisory note when tracked,
@@ -44,7 +44,7 @@ func cleanRoomAgentDeployRefs(text string) string {
 			continue
 		}
 		var clean string
-		clean, inComment = stripHTMLComments(line, inComment)
+		clean, inComment = cleanRoomStripHTMLComments(line, inComment)
 		if cleanRoomDeployRemoteRe.MatchString(clean) {
 			hasRemote = true
 		}
@@ -75,7 +75,7 @@ func (k *checker) cleanRoomHasDeployDoc(docsFiles []string) bool {
 	inComment := false
 	for _, line := range splitNormalizedLines(string(data)) {
 		var clean string
-		clean, inComment = stripHTMLComments(line, inComment)
+		clean, inComment = cleanRoomStripHTMLComments(line, inComment)
 		if strings.TrimSpace(clean) != "" {
 			return true
 		}
@@ -104,13 +104,13 @@ func cleanRoomReadmeHasConcreteBlock(rawLines []string, fenced []bool, blockByOp
 	inDeploy, inComment := false, false
 	for i, line := range rawLines {
 		if fenced[i] {
-			if b, ok := blockByOpen[i]; ok && inDeploy && !inComment && cleanRoomFenceHasConcreteCmd(b.lines) {
+			if b, ok := blockByOpen[i]; ok && inDeploy && !inComment && cleanRoomIsCmdFenceLang(b.lang) && cleanRoomFenceHasConcreteCmd(b.lines) {
 				return true
 			}
 			continue
 		}
 		var clean string
-		clean, inComment = stripHTMLComments(line, inComment)
+		clean, inComment = cleanRoomStripHTMLComments(line, inComment)
 		level, title, ok := cleanRoomATXHeading(clean)
 		if !ok || level > 2 {
 			continue
@@ -118,6 +118,39 @@ func cleanRoomReadmeHasConcreteBlock(rawLines []string, fenced []bool, blockByOp
 		inDeploy = level == 2 && cleanRoomIsDeployHeading(title)
 	}
 	return false
+}
+
+// cleanRoomStripHTMLComments strips HTML comments outside inline backtick code
+// spans while preserving inline code spans verbatim whenever !inComment.
+func cleanRoomStripHTMLComments(line string, inComment bool) (string, bool) {
+	_, spans := lineCodeSpans(line)
+	if len(spans) == 0 {
+		return stripHTMLComments(line, inComment)
+	}
+	var b strings.Builder
+	pos := 0
+	for _, sp := range spans {
+		var seg string
+		seg, inComment = stripHTMLComments(line[pos:sp.start], inComment)
+		b.WriteString(seg)
+		if !inComment {
+			b.WriteString(line[sp.start:sp.end])
+		}
+		pos = sp.end
+	}
+	var tail string
+	tail, inComment = stripHTMLComments(line[pos:], inComment)
+	b.WriteString(tail)
+	return b.String(), inComment
+}
+
+func cleanRoomIsCmdFenceLang(lang string) bool {
+	switch strings.ToLower(strings.TrimSpace(lang)) {
+	case "", "bash", "sh", "zsh", "shell", "console", "plain":
+		return true
+	default:
+		return false
+	}
 }
 
 func cleanRoomATXHeading(line string) (int, string, bool) {

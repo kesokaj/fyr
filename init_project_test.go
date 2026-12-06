@@ -242,9 +242,33 @@ func cautionPrecedesCmdInSection(docText, heading, cmd string) bool {
 	if next := strings.Index(sec[len(heading):], "\n## "); next >= 0 {
 		sec = sec[:len(heading)+next]
 	}
-	cmdIdx := strings.Index(sec, cmd)
-	cautionIdx := strings.Index(sec, "> [!CAUTION]")
-	return cmdIdx >= 0 && cautionIdx >= 0 && cautionIdx < cmdIdx
+	lines := strings.Split(sec, "\n")
+	inFence, sawCaution, foundCmd := false, false, false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") {
+			if inFence {
+				inFence = false
+				sawCaution = false
+			} else {
+				inFence = true
+			}
+			continue
+		}
+		if !inFence {
+			if strings.Contains(trimmed, "> [!CAUTION]") {
+				sawCaution = true
+			}
+			continue
+		}
+		if strings.Contains(line, cmd) {
+			if !sawCaution {
+				return false
+			}
+			foundCmd = true
+		}
+	}
+	return foundCmd
 }
 
 func checkInitProjectDocsDeploy(t *testing.T, path string) {
@@ -254,6 +278,9 @@ func checkInitProjectDocsDeploy(t *testing.T, path string) {
 	}
 	if cautionPrecedesCmdInSection("# x\n\n## Sec\n\n```bash\nsudo systemctl restart app\n```\n> [!CAUTION]\n", "## Sec", "sudo systemctl restart") {
 		t.Fatal("self-check failed: trailing > [!CAUTION] passed")
+	}
+	if cautionPrecedesCmdInSection("# x\n\n## Sec\n\n> [!CAUTION]\n> First.\n\n```bash\nsudo systemctl restart app\n```\n\n```bash\ngcloud run services update-traffic app\n```\n", "## Sec", "gcloud run services update-traffic") {
+		t.Fatal("self-check failed: earlier fence's > [!CAUTION] satisfied later unguarded fence")
 	}
 
 	text := assertDocContains(t, path,
@@ -276,10 +303,11 @@ func checkInitProjectDocsDeploy(t *testing.T, path string) {
 		{"## Local build and run", "docker compose down -v"},
 		{"## Remote deploy", "sudo systemctl restart"},
 		{"## GCP Cloud Run deploy", "gcloud run services update-traffic"},
+		{"## Rollback", "sudo systemctl restart"},
 		{"## Rollback", "gcloud run services update-traffic"},
 	} {
 		if !cautionPrecedesCmdInSection(text, tc.heading, tc.cmd) {
-			t.Errorf("%s %s must place > [!CAUTION] before %q", path, tc.heading, tc.cmd)
+			t.Errorf("%s %s must place > [!CAUTION] before fenced %q", path, tc.heading, tc.cmd)
 		}
 	}
 	checkDocsDeployTemplateWithChecker(t, text)

@@ -24,4 +24,7 @@ Plan: `PLAN-2026-12-06-1230-plan-clean-room-git-sovereignty-vs-fyr-database` —
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-06 · [project/proposal] Modularize production files over 350 lines (PROPOSAL-2026-12-06-1305-auto-project-modularize-production-files-over-35)
+- 2026-12-06 · [project/proposal] Add live-bash differential tests for guard and readledger (PROPOSAL-2026-12-06-1305-auto-project-add-live-bash-differential-tests-fo)
+- 2026-12-06 · [harness/proposal] Curb redundant reads and forbidden git command patterns (PROPOSAL-2026-12-06-1305-auto-harness-curb-redundant-reads-and-forbidden)
 <!-- fyr:auto-proposals:end -->
