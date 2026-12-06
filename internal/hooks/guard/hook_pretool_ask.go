@@ -129,28 +129,48 @@ func isKickoffOrWorkerPrompt(raw string) bool {
 
 func hasKickoffResumeHeader(lines []string) bool {
 	hasProject, hasCue := false, false
-	limit := min(len(lines), 8)
-	for i := 0; i < limit; i++ {
-		line := strings.TrimSpace(lines[i])
-		if line == "" {
-			break
-		}
-		if strings.HasPrefix(line, "project:") {
-			hasProject = true
-			if strings.Contains(line, "run fyr resume") || strings.Contains(line, "handoff ") {
-				hasCue = true
-			}
+	nonEmpty, nonFenced := 0, 0
+	mdClose := ""
+	for _, raw := range lines {
+		line := strings.ToLower(strings.TrimSpace(raw))
+		if nextClose, toggled := coordToggleMarkdownFence(line, mdClose); toggled {
+			mdClose = nextClose
 			continue
 		}
-		if strings.HasPrefix(line, "done when:") || strings.HasPrefix(line, "standing approvals") || strings.HasPrefix(line, "never:") {
-			hasCue = true
+		if mdClose != "" {
 			continue
 		}
-		if !vet.IsKickoffHeaderMetaLine(line) {
+		nonFenced++
+		if nonFenced > 24 {
 			break
+		}
+		if done, match := updateKickoffHeaderFlags(line, &nonEmpty, &hasProject, &hasCue); done {
+			return match
 		}
 	}
 	return hasProject && hasCue
+}
+
+func updateKickoffHeaderFlags(line string, nonEmpty *int, hasProject, hasCue *bool) (bool, bool) {
+	if line == "" {
+		return false, false
+	}
+	*nonEmpty++
+	if *nonEmpty <= 8 && strings.HasPrefix(line, "project:") {
+		*hasProject = true
+	} else if isKickoffResumeDirective(line) {
+		*hasCue = true
+	}
+	if *hasProject && *hasCue {
+		return true, true
+	}
+	return *nonEmpty >= 8 && !*hasProject, false
+}
+
+func isKickoffResumeDirective(line string) bool {
+	return strings.HasPrefix(line, "done when:") ||
+		strings.HasPrefix(line, "standing approvals") ||
+		strings.HasPrefix(line, "never:")
 }
 
 func checkPersistedSessionRoleCtx(ctx context.Context, dir string, wdDB *sql.DB, wdRoot, convID string, openLedgerDB func(root string) (*sql.DB, func(), error)) (bool, string) {

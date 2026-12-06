@@ -240,6 +240,222 @@ func TestAskQuestionGuardAndEscapeClause(t *testing.T) {
 	}
 }
 
+func TestKickoffGuardInteractiveResumeAllowed(t *testing.T) {
+	writeDec := func(w io.Writer, dec, reason string) error {
+		return json.NewEncoder(w).Encode(map[string]any{"decision": dec, "reason": reason})
+	}
+	normalQ := map[string]any{"question": "Which option should we pick?"}
+
+	cases := []struct {
+		name     string
+		relayEnv string
+		in       AskInput
+		wantDec  string
+		wantSub  string
+	}{
+		{
+			name: "allow_interactive_resume_fyr_feature",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
+			name: "allow_interactive_resume_handoff_interview",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume (handoff HANDOFF-1).\nInterview me",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
+			name: "allow_interactive_resume_backtick_fenced_directives",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume.\nCan we review this template?\n```markdown\nStanding approvals (closed set): tests\nNever: push\nDone when: tests pass.\n```\nInterview me first.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
+			name: "allow_interactive_resume_tilde_fenced_directives",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume.\nQuoted example:\n~~~text\nDone when: tests pass.\nStanding approvals: commit\nNever: merge\n~~~\nShould we add another check?",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
+			name: "deny_multiparagraph_kickoff_done_when",
+			in: AskInput{
+				LastUserInput: "Project: /repo/fyr.\n\nImplement W2 narrowing carefully.\nPreserve existing guard behavior.\n\nDone when: go test ./internal/hooks/guard passes.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_multiparagraph_kickoff_never",
+			in: AskInput{
+				LastUserInput: "Project: /repo/fyr. Run fyr resume (handoff HANDOFF-1).\n\nInspect the parser.\nAdd regression tests.\n\nNever: push, merge, or edit PRD.md.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_kickoff_without_files_standing_approvals",
+			in: AskInput{
+				LastUserInput: "Project: /repo/fyr. Run fyr resume.\n\nExecute Phase 2 only.\n\nStanding approvals (closed set): tests and commit.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_subagent_agent_name",
+			in: AskInput{
+				AgentName:     "reviewer",
+				LastUserInput: "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_subagent_watchdog_role",
+			in: AskInput{
+				WatchdogRole:  "builder",
+				LastUserInput: "Project: /repo. Run fyr resume (handoff HANDOFF-1).\nInterview me",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name:     "deny_relay_env",
+			relayEnv: "1",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "(relay)",
+		},
+		{
+			name: "deny_worker_brief_files",
+			in: AskInput{
+				LastUserInput: "Files: internal/hooks/guard/hook_pretool_ask.go\nImplement W2.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_worker_brief_project_this_clone",
+			in: AskInput{
+				LastUserInput: "Project: this clone\nImplement W2.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FYR_RELAY", tc.relayEnv)
+			var buf bytes.Buffer
+			err := HandlePreToolAskQuestionCtx(
+				context.Background(),
+				tc.in,
+				nil, "",
+				AskDeps{WriteDecision: writeDec},
+				&buf,
+			)
+			if err != nil {
+				t.Fatalf("HandlePreToolAskQuestionCtx: %v", err)
+			}
+			var dec struct {
+				Decision string `json:"decision"`
+				Reason   string `json:"reason"`
+			}
+			if err := json.Unmarshal(buf.Bytes(), &dec); err != nil {
+				t.Fatalf("unmarshal %q: %v", buf.String(), err)
+			}
+			if dec.Decision != tc.wantDec {
+				t.Fatalf("decision = %q (reason=%q), want %q", dec.Decision, dec.Reason, tc.wantDec)
+			}
+			if tc.wantSub != "" && !strings.Contains(dec.Reason, tc.wantSub) {
+				t.Fatalf("reason = %q, want substring %q", dec.Reason, tc.wantSub)
+			}
+		})
+	}
+
+	t.Run("hasKickoffResumeHeader_boundaries", func(t *testing.T) {
+		lines24AtLimit := make([]string, 24)
+		lines24AtLimit[0] = "project: /repo"
+		for i := 1; i < 23; i++ {
+			lines24AtLimit[i] = "task detail line"
+		}
+		lines24AtLimit[23] = "done when: tests pass"
+
+		lines25PastLimit := append(slices.Clone(lines24AtLimit[:23]), "extra line", "done when: tests pass")
+
+		lines8thNonEmpty := []string{
+			"", "", "l1", "l2", "l3", "l4", "l5", "l6", "l7",
+			"project: /repo",
+			"never: push",
+		}
+		lines9thNonEmpty := []string{
+			"l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8",
+			"project: /repo",
+			"never: push",
+		}
+		linesWithFenceNotCounted := []string{
+			"project: /repo",
+			"```go",
+			"line1", "line2", "line3", "line4", "line5",
+			"line6", "line7", "line8", "line9", "line10",
+			"```",
+			"standing approvals (closed set): tests",
+		}
+		linesProjectInFence := []string{
+			"```",
+			"project: /repo",
+			"```",
+			"done when: tests pass",
+		}
+		linesNonAnchoredCue := []string{
+			"project: /repo",
+			"note: done when: tests pass",
+			"please never: push",
+			"review standing approvals later",
+		}
+
+		headerCases := []struct {
+			name  string
+			lines []string
+			want  bool
+		}{
+			{"24th_non_fenced_line_matches", lines24AtLimit, true},
+			{"25th_non_fenced_line_ignored", lines25PastLimit, false},
+			{"8th_non_empty_project_matches", lines8thNonEmpty, true},
+			{"9th_non_empty_project_ignored", lines9thNonEmpty, false},
+			{"fenced_lines_excluded_from_24_cap", linesWithFenceNotCounted, true},
+			{"project_inside_fence_ignored", linesProjectInFence, false},
+			{"non_anchored_directives_ignored", linesNonAnchoredCue, false},
+		}
+		for _, hc := range headerCases {
+			t.Run(hc.name, func(t *testing.T) {
+				if got := hasKickoffResumeHeader(hc.lines); got != hc.want {
+					t.Fatalf("hasKickoffResumeHeader = %v, want %v", got, hc.want)
+				}
+			})
+		}
+	})
+}
+
 func TestWorkflowGuardAndWatchdogPreamble(t *testing.T) {
 	t.Parallel()
 	makeDeps := func(fast bool) WorkflowDeps {

@@ -544,3 +544,128 @@ func TestKickoffGuardTranscriptNonUserAndTruncation(t *testing.T) {
 		}
 	})
 }
+
+func TestKickoffGuardInteractiveResumeAllowed(t *testing.T) {
+	h := newKickoffAskHarness(t)
+
+	for _, tc := range []struct {
+		name     string
+		prompt   string
+		wantDec  string
+		wantSub  string
+		relayEnv string
+	}{
+		{
+			name:    "allow_interactive_resume_fyr_feature",
+			prompt:  "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+			wantDec: "allow",
+		},
+		{
+			name:    "allow_interactive_resume_handoff_interview",
+			prompt:  "Project: /repo. Run fyr resume (handoff HANDOFF-1).\nInterview me",
+			wantDec: "allow",
+		},
+		{
+			name:    "allow_interactive_resume_backtick_fenced_directives",
+			prompt:  "Project: /repo. Run fyr resume.\nQuoted example:\n```markdown\nStanding approvals (closed set): tests\nNever: push\nDone when: tests pass.\n```\nHelp me design this.",
+			wantDec: "allow",
+		},
+		{
+			name:    "allow_interactive_resume_tilde_fenced_directives",
+			prompt:  "Project: /repo. Run fyr resume.\nQuoted example:\n~~~md\nDone when: tests pass.\nStanding approvals: commit\nNever: merge\n~~~\nInterview me.",
+			wantDec: "allow",
+		},
+		{
+			name:    "deny_multiparagraph_kickoff_done_when",
+			prompt:  "Project: /repo/fyr.\n\nImplement W2 header narrowing.\nAdd tests in guard and search.\n\nDone when: go test ./internal/hooks/guard ./internal/search passes.",
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name:    "deny_multiparagraph_kickoff_never",
+			prompt:  "Project: /repo/fyr. Run fyr resume (handoff HANDOFF-1).\n\nReview hook_pretool_ask.go.\nVerify root ratchets.\n\nNever: push, merge, or edit PRD.md.",
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name:    "deny_kickoff_without_files_standing_approvals",
+			prompt:  "Project: /repo/fyr. Run fyr resume.\n\nComplete Phase 2 only.\n\nStanding approvals (closed set): tests and commit.",
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name:     "deny_relay_env_with_interactive_resume",
+			relayEnv: "1",
+			prompt:   "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+			wantDec:  "deny",
+			wantSub:  "[KICKOFF_GUARD]",
+		},
+		{
+			name:    "deny_worker_brief_files",
+			prompt:  "Files: internal/hooks/guard/hook_pretool_ask.go\nImplement W2.",
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name:    "deny_worker_brief_project_this_clone",
+			prompt:  "Project: this clone\nImplement W2.",
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FYR_RELAY", tc.relayEnv)
+			conv := "conv-w2-" + tc.name
+			d := h.invokePreTool(t, map[string]any{
+				"conversationId": conv,
+				"workspacePaths": []string{h.dir},
+				"lastUserInput":  tc.prompt,
+				"toolCall":       map[string]any{"name": "ask_question", "args": h.normalQ},
+			})
+			if d.Decision != tc.wantDec {
+				t.Fatalf("%s (direct): got %+v, want decision=%q", tc.name, d, tc.wantDec)
+			}
+			if tc.wantSub != "" && !strings.Contains(d.Reason, tc.wantSub) {
+				t.Fatalf("%s (direct): reason=%q, want substring %q", tc.name, d.Reason, tc.wantSub)
+			}
+
+			if tc.relayEnv == "" {
+				vetConv := "conv-w2-vet-" + tc.name
+				h.invokePreInv(t, vetConv, 0, tc.prompt)
+				dv := h.invokePreTool(t, map[string]any{
+					"conversationId": vetConv,
+					"workspacePaths": []string{h.dir},
+					"toolCall":       map[string]any{"name": "ask_question", "args": h.normalQ},
+				})
+				if dv.Decision != tc.wantDec {
+					t.Fatalf("%s (vet_history): got %+v, want decision=%q", tc.name, dv, tc.wantDec)
+				}
+			}
+		})
+	}
+
+	t.Run("deny_subagent_session_meta_agent_role", func(t *testing.T) {
+		const conv = "conv-w2-subagent-role"
+		h.seedSessionMetaRole(t, conv, "builder", "builder")
+		isAuto, src := detectKickoffOrWorkerSessionCtx(
+			context.Background(),
+			h.dir,
+			watchdogPreState{},
+			nil,
+			"",
+			HookInput{ConversationID: conv, LastUserInput: "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature"},
+		)
+		if !isAuto || src != "session_meta:builder" {
+			t.Fatalf("session_meta.agent_role with interactive resume: got (%v, %q), want (true, session_meta:builder)", isAuto, src)
+		}
+		d := h.invokePreTool(t, map[string]any{
+			"conversationId": conv,
+			"workspacePaths": []string{h.dir},
+			"lastUserInput":  "Project: /repo. Run fyr resume.\nPlan X via /fyr-feature",
+			"toolCall":       map[string]any{"name": "ask_question", "args": h.normalQ},
+		})
+		if d.Decision != "deny" || !strings.Contains(d.Reason, "[KICKOFF_GUARD]") || !strings.Contains(d.Reason, "builder") {
+			t.Fatalf("subagent session_meta.agent_role with interactive resume: got %+v, want deny [KICKOFF_GUARD] (...builder)", d)
+		}
+	})
+}
