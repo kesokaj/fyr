@@ -37,13 +37,13 @@ During step 2, `fyr dream --all` (`internal/dream/targets.go`) discovers every w
 
 - **Knees & diagnostics:** `DreamTrajectoryDigest.KneeExceeded` (`internal/metrics/dream_digest.go`) counts sessions reaching calibrated `[40%..60%]` knees. `unaddressedDiagnosticSignals` (`internal/auto/diagnostics.go`) triggers `retro-lite` and injects redacted diagnostics into prompts.
 - **`session_ratings` & `background_runs` (`metrics.db` v14):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and counts.
-- **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap deduplication (`>= 0.65`) against closed proposals and active memories.
+- **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap (`>= 0.65`) and normalized `(target, file)` deduplication.
 
 ## Dreaming worker classes and risk rubric
 
-Each sweep runs at most one isolated worker via `internal/isolate` (`30m` timeout, explicit `--model`, `4` runs/day, `4h` cooldown unless `--force`). Three zero-tool `DraftsOnly` classes (`memory-consolidation`, `retro-lite`, `memory-candidates`) inspect only `SessionDigest` summaries. `missing-skill` searches `skills.sh` without browsing the repo.
+Each sweep runs at most one isolated worker via `internal/isolate` (`30m` timeout, explicit `--model`, `4` runs/day, `4h` cooldown unless `--force`). Three zero-tool `DraftsOnly` classes (`memory-consolidation`, `retro-lite`, `memory-candidates`) inspect only `SessionDigest` summaries. `SessionDigest` strips prompt metadata wrappers and non-error `read_file` bodies while preserving real errors. `missing-skill` searches `skills.sh` without browsing the repo.
 
-All four `DraftsOnly` classes run on dirty, non-git, and `__global__` roots; code tasks require a clean tree (`G8`). Sweeps drain proposals by priority, deduplicate `still_regressing` entries in place, expire stale entries after `14d` without deletion, and auto-seed `holdout.md`.
+All four `DraftsOnly` classes run on dirty, non-git, and `__global__` roots; code tasks require a clean tree (`G8`). Non-harness workspaces omit global daily digests and global SIM signals. Draft attribution routes `target: harness` and `sig:global:*` proposals to the harness repo or `__global__`, never to consumer workspaces. Sweeps unify `Auto` and `Dream` duplicates, enforce normalized `(target, file)` open-proposal deduplication, and auto-seed `holdout.md`. Sweeps edit stale proposals to `rejected` without deleting rows (`R7`): `still_regressing` expires after `14d` and idle machine proposals after `30d`. Retired or missing skill and workflow targets expire immediately, while operator proposals stay untouched.
 
 Workers write drafts to `.agents/scratch/agents/auto-drafts.jsonl` (`provenance: derived`). Go scrubs secrets before archiving under `auto/drafts/` and checks per-class allowlists before writing `brain.db` (`internal/auto/drafts.go`). If every line in a `DraftsOnly` run is invalid, the run fails without advancing watermarks.
 
@@ -79,7 +79,7 @@ sequenceDiagram
     end
 ```
 
-`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
+`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Fenced `TODO.md` `## Auto / Proposals` renders at most `20` rows plus one overflow summary line, matched by `fyr check`. Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
 
 <details>
 <summary>Active & retired gates and the 6 dreaming task classes</summary>
