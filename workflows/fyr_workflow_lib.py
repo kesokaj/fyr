@@ -14,11 +14,11 @@ import time
 
 sys.dont_write_bytecode = True
 
-MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?$")
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?\Z")
 _EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low", "-minimal")
-_PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
-_SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$")
+_PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
+_SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md\Z")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024

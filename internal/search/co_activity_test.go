@@ -358,3 +358,68 @@ def _load_workflow_lib():
 		t.Fatalf("signals = %+v, want 1 hidden edit pair", sig)
 	}
 }
+
+func TestCrossLanguageTestAndWorkflowScriptHiddenCouplingFiltered(t *testing.T) {
+	t.Parallel()
+	dir := newRepo(t)
+	home := t.TempDir()
+	writeFile(t, dir, "go.mod", "module example.com/crosslang\n\ngo 1.24\n")
+	writeFile(t, dir, "embed.go", "package crosslang\n\nvar Embedded = true\n")
+	writeFile(t, dir, "workflows_test.go", "package crosslang\n\nimport \"testing\"\n\nfunc TestWorkflows(t *testing.T) {}\n")
+	writeFile(t, dir, "workflows_edges_test.go", "package crosslang\n\nimport \"testing\"\n\nfunc TestWorkflowEdges(t *testing.T) {}\n")
+	writeFile(t, dir, "internal/eval/run.go", "package eval\n\nfunc Run() {}\n")
+	writeFile(t, dir, "cmd/tool/main.go", "package main\n\nfunc main() {}\n")
+	writeFile(t, dir, "api/users.go", "package api\n\nfunc Users() {}\n")
+	writeFile(t, dir, "api/users_test.go", "package api\n\nimport \"testing\"\n\nfunc TestUsers(t *testing.T) {}\n")
+	writeFile(t, dir, "web/users.ts", "export function loadUsers() { return []; }\n")
+	writeFile(t, dir, "workflows/fyr_workflow_lib.py", "def run_cli(cmd):\n    return cmd\n")
+	writeFile(t, dir, "workflows/release_gate.py", "def gate():\n    return True\n")
+	writeFile(t, dir, "workflows/unlinked.py", "def solo():\n    return 1\n")
+	writeFile(t, dir, "skills/handoff/scripts/check.sh", "#!/bin/sh\necho ok\n")
+	commitAll(t, dir, "seed cross-language coupling repo")
+	if err := Index(Options{Dir: dir, Home: home}, io.Discard); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	db := openDB(t, dir)
+	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
+		('workflows/fyr_workflow_lib.py', 'workflows_test.go', 'co_modified', 9, 100),
+		('workflows/release_gate.py', 'workflows_edges_test.go', 'co_read', 8, 100),
+		('embed.go', 'workflows/release_gate.py', 'co_modified', 7, 100),
+		('internal/eval/run.go', 'workflows/fyr_workflow_lib.py', 'co_read', 6, 100),
+		('skills/handoff/scripts/check.sh', 'workflows/release_gate.py', 'co_read', 5, 100),
+		('api/users_test.go', 'web/users.ts', 'co_modified', 6, 100),
+		('cmd/tool/main.go', 'skills/handoff/scripts/check.sh', 'co_read', 5, 100),
+		('api/users_test.go', 'internal/eval/run.go', 'co_read', 4, 100),
+		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, 100),
+		('api/users.go', 'web/users.ts', 'co_modified', 4, 100)`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+
+	hints, err := ReadHiddenCouplingHints(projectDB(dir), dir, 3, 20)
+	if err != nil {
+		t.Fatalf("ReadHiddenCouplingHints: %v", err)
+	}
+	want := map[[2]string]bool{
+		{"api/users_test.go", "internal/eval/run.go"}:              true,
+		{"workflows/fyr_workflow_lib.py", "workflows/unlinked.py"}: true,
+		{"api/users.go", "web/users.ts"}:                           true,
+	}
+	if len(hints) != len(want) {
+		t.Fatalf("hints = %+v, want exactly %d non-filtered pairs", hints, len(want))
+	}
+	for _, h := range hints {
+		if !want[[2]string{h.FileA, h.FileB}] {
+			t.Errorf("unexpected hidden coupling hint: %+v", h)
+		}
+	}
+	sig, err := ReadStructuralSignals(projectDB(dir), dir)
+	if err != nil {
+		t.Fatalf("ReadStructuralSignals: %v", err)
+	}
+	if sig.HiddenCouplingPairs != 3 || sig.HiddenCouplingEditPairs != 2 || sig.HiddenCouplingReadPairs != 1 {
+		t.Fatalf("signals = %+v, want total=3 edit=2 read=1", sig)
+	}
+}

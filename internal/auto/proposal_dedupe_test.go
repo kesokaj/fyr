@@ -639,7 +639,7 @@ func TestUpsertProposalRedactsTitleAndFailsClosedOnListError(t *testing.T) {
 	t.Run("redacts secret in proposal title and auto log entry", func(t *testing.T) {
 		home := t.TempDir()
 		root := initGitRepo(t)
-		tok := "gh" + "p_FAKEPROPOSALTITLE12345"
+		tok := strings.Join([]string{"gh", "p_FAKEPROPOSALTITLE12345"}, "")
 		r := &run{o: Options{Home: home, Now: func() time.Time { return refNow }}}
 		id, created, err := r.upsertProposal(proposalSpec{
 			Project: root,

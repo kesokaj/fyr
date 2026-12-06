@@ -2565,6 +2565,45 @@ try:
     assert wf.safe_artifact_rel(".agents/scratch/agents/ok-1.md", "fallback.md") == ".agents/scratch/agents/ok-1.md"
     for bad_rel in ("../../evil.md", ".agents/scratch/agents/bad.sh", ".agents/scratch/agents/.hidden.md", ".agents/scratch/agents/a..b.md", ".agents/scratch/agents/x.md\n"):
         assert wf.safe_artifact_rel(bad_rel, "fallback.md") == "fallback.md", f"safe_artifact_rel accepted {bad_rel!r}"
+    # Anchored validation regexes must use \Z (never $) so trailing newlines are rejected.
+    for rx, good, bad in (
+        (wf.MODEL_ID_RE, "gemini-4-neon-high", "gemini-4-neon-high\n"),
+        (wf._MODEL_SIZE_TOK_RE, "128k", "128k\n"),
+        (wf._PICK_ROLE_RE, "reviewer", "reviewer\n"),
+        (wf._SAFE_ARTIFACT_NAME_RE, "ok-1.md", "ok-1.md\n"),
+    ):
+        assert rx.match(good), f"expected {rx.pattern!r} to match {good!r}"
+        assert not rx.match(bad), f"expected {rx.pattern!r} to reject trailing newline {bad!r}"
+    for script_path, checks in (
+        (audit_path, [
+            ("_SAFE_MD_NAME_RE", "ok.md", ("ok.md\n", ".hidden.md", "-dash.md")),
+        ]),
+        (os.path.join(os.path.dirname(lib_path), "phase_loop.py"), [
+            ("_MODEL_ID_RE", "gemini-4-neon-high", ("gemini-4-neon-high\n",)),
+            ("_SESSION_ID_RE", "sess-1:abc", ("sess-1:abc\n",)),
+            ("_BRANCH_REF_RE", "work/slice-1", ("work/slice-1\n",)),
+        ]),
+    ):
+        tree = ast.parse(open(script_path, encoding="utf-8").read(), script_path)
+        wanted = {name for name, _, _ in checks}
+        ns = {"re": __import__("re")}
+        body = [n for n in tree.body if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets)]
+        exec(compile(ast.Module(body=body, type_ignores=[]), script_path, "exec"), ns)
+        for name, good, bads in checks:
+            assert ns[name].match(good), f"{script_path}:{name} rejected {good!r}"
+            for bad in bads:
+                assert not ns[name].match(bad), f"{script_path}:{name} accepted {bad!r}"
+    # phase_loop._glob_to_regex / _match_lease must anchor with \Z so trailing newlines never match.
+    phase_path = os.path.join(os.path.dirname(lib_path), "phase_loop.py")
+    p_tree = ast.parse(open(phase_path, encoding="utf-8").read(), phase_path)
+    p_want = {"_expand_class", "_has_glob", "_seg_to_regex", "_glob_to_regex", "_match_lease"}
+    p_body = [n for n in p_tree.body if isinstance(n, ast.FunctionDef) and n.name in p_want]
+    p_ns = {"re": __import__("re")}
+    exec(compile(ast.Module(body=p_body, type_ignores=[]), phase_path, "exec"), p_ns)
+    assert p_ns["_match_lease"]("internal/*.go", "internal/foo.go")
+    assert not p_ns["_match_lease"]("internal/*.go", "internal/foo.go\n"), "_match_lease accepted trailing newline"
+    assert p_ns["_glob_to_regex"]("**").match("a/b.go")
+    assert not p_ns["_glob_to_regex"]("**").match("a/b.go\n"), "_glob_to_regex(**) accepted trailing newline"
 finally:
     os.chdir(orig_cwd)
 `

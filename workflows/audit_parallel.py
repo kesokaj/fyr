@@ -18,7 +18,7 @@ _VALID_PHASES = ("hunters", "disprover")
 _VALID_HUNTER_AGENTS = ("explorer", "reviewer", "security")
 _VALID_HUNTER_STATUSES = ("COMPLETE", "PARTIAL", "BLOCKED", "ERROR")
 _VALID_DISPROVER_VERDICTS = ("confirmed", "needs_validation", "rejected", "resolved")
-_SAFE_MD_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.md$")
+_SAFE_MD_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md\Z")
 _CANDIDATE_REQ_FIELDS = (
     "surface", "title", "proposed_priority", "effort",
     "evidence_authority", "evidence_summary", "blast_radius", "concrete_fix",

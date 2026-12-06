@@ -6,9 +6,9 @@ from datetime import datetime, timezone
 sys.dont_write_bytecode = True
 
 _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC, _DEFAULT_BUILDER_CALL_CAP = 1800, 300, 120
-_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
-_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$")
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}\Z")
 _FORBIDDEN_TRAIL_PATH = ".agents/trail.jsonl"
 _PASSING_AUDIT_VERDICTS = {
     "reviewer": frozenset({"APPROVE", "APPROVE_WITH_NITS"}),
@@ -215,7 +215,7 @@ def _glob_to_regex(pat, flags=0):
     raw = pat.split("/")
     segs = [s for i, s in enumerate(raw) if not (s == "**" and i > 0 and raw[i - 1] == "**")]
     if segs == ["**"]:
-        return re.compile("^.*$", flags)
+        return re.compile(r"^.*\Z", flags)
     out = []
     for idx, seg in enumerate(segs):
         if seg == "**":
@@ -223,7 +223,7 @@ def _glob_to_regex(pat, flags=0):
         else:
             out.append(("/" if idx > 0 and segs[idx - 1] != "**" else "") + _seg_to_regex(seg))
     try:
-        return re.compile("^" + "".join(out) + "$", flags)
+        return re.compile("^" + "".join(out) + r"\Z", flags)
     except re.error as exc:
         raise ValueError(f"invalid lease glob pattern {pat!r}: {exc}") from exc
 

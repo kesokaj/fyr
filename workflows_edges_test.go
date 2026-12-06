@@ -874,6 +874,23 @@ with tempfile.TemporaryDirectory() as td:
 		if len(res.Calls) != int(scFloat) {
 			t.Fatalf("expected %d reviewer shard calls, got %d", int(scFloat), len(res.Calls))
 		}
+		for i, c := range res.Calls {
+			for _, want := range []string{"sibling shards", "REQUEST_CHANGES", "Verdict: APPROVE"} {
+				if !strings.Contains(c.Prompt, want) {
+					t.Errorf("sharded reviewer call %d missing %q in prompt:\n%s", i, want, c.Prompt)
+				}
+			}
+		}
+		unshardedRepo := initTestGitRange(t, []string{"internal/small/a.go"})
+		resUnsharded := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+		}, workflowExecOpts{workDir: unshardedRepo})
+		if len(resUnsharded.Calls) != 1 {
+			t.Fatalf("expected 1 unsharded reviewer call, got %d", len(resUnsharded.Calls))
+		}
+		if strings.Contains(resUnsharded.Calls[0].Prompt, "sibling shards") {
+			t.Errorf("unsharded reviewer prompt unexpectedly included sibling-shard note:\n%s", resUnsharded.Calls[0].Prompt)
+		}
 	})
 }
 
