@@ -46,6 +46,8 @@ func hasProposalMetaFields(d draftLine) bool {
 	return d.SignalID != "" || d.ReportDate != "" || d.ActionScope != "" || d.RecommendedAction != ""
 }
 
+const maxRecommendedActionBytes = 280
+
 func validateProposalDraftMeta(d draftLine) error {
 	if d.SignalID != "" && !isValidSignalID(d.SignalID) {
 		return fmt.Errorf("proposal signal_id must be sig:..., not %q", d.SignalID)
@@ -55,6 +57,9 @@ func validateProposalDraftMeta(d draftLine) error {
 	}
 	if !isValidActionScope(d.ActionScope) {
 		return fmt.Errorf("proposal action_scope invalid: %q", d.ActionScope)
+	}
+	if len(strings.TrimSpace(d.RecommendedAction)) > maxRecommendedActionBytes {
+		return fmt.Errorf("proposal recommended_action exceeds %d bytes", maxRecommendedActionBytes)
 	}
 	return nil
 }
@@ -105,9 +110,7 @@ func extractProposalAttribution(rec brain.Record) (sigID, repDate string) {
 }
 
 func firstSignalID(text string) string {
-	for _, fld := range strings.FieldsFunc(text, func(r rune) bool {
-		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != ':' && r != '_' && r != '-'
-	}) {
+	for _, fld := range strings.FieldsFunc(text, isSignalTokenSep) {
 		if isValidSignalID(fld) {
 			return fld
 		}
@@ -115,10 +118,13 @@ func firstSignalID(text string) string {
 	return ""
 }
 
+func isSignalTokenSep(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != ':' && r != '_' && r != '-'
+}
+
 func recordFieldVal(line string, prefixes ...string) (string, bool) {
-	low := strings.ToLower(line)
 	for _, pfx := range prefixes {
-		if strings.HasPrefix(low, pfx) {
+		if autoHasASCIIPrefixFold(line, pfx) {
 			return strings.TrimSpace(line[len(pfx):]), true
 		}
 	}

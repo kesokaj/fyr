@@ -147,7 +147,7 @@ func autoDedupeMergeableOpen(all []brain.Record, cand brain.Record, key string, 
 		if derivedOnly && !isDerivedProposal(rec) {
 			continue
 		}
-		if key != "" && proposalDedupeKey(rec) == key {
+		if key != "" && proposalKeysMatch(proposalDedupeKey(rec), key) {
 			return rec, true
 		}
 		if allowFuzzy && autoDedupeFuzzyMatch(cand, rec) {
@@ -201,7 +201,7 @@ func autoDedupeMatchClosed(home string, now time.Time, all []brain.Record, cand 
 }
 
 func autoDedupeClosedMatch(cand, rec brain.Record, key string) bool {
-	if strings.HasPrefix(key, "file|") {
+	if strings.HasPrefix(key, "file|") || strings.HasPrefix(proposalDedupeKey(rec), "file|") {
 		fbCand := proposalFallbackDedupeKey(cand, proposalScopeKey(cand), proposalActionScopeHeader(cand))
 		fbRec := proposalFallbackDedupeKey(rec, proposalScopeKey(rec), proposalActionScopeHeader(rec))
 		if fbCand != "" && fbRec == fbCand {
@@ -213,7 +213,7 @@ func autoDedupeClosedMatch(cand, rec brain.Record, key string) bool {
 }
 
 func autoDedupeProposalMatch(cand, rec brain.Record, key string) bool {
-	if key != "" && proposalDedupeKey(rec) == key {
+	if key != "" && proposalKeysMatch(proposalDedupeKey(rec), key) {
 		return autoDedupeSameScopeCompatible(cand, rec)
 	}
 	return autoDedupeFuzzyMatch(cand, rec)
@@ -338,6 +338,30 @@ func proposalDedupeKey(rec brain.Record) string {
 		return "file|" + scopeKey + "|" + actionScope + "|" + normFile
 	}
 	return proposalFallbackDedupeKey(rec, scopeKey, actionScope)
+}
+
+func proposalKeysMatch(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	sA, asA, fA, okA := parseFileDedupeKey(a)
+	sB, asB, fB, okB := parseFileDedupeKey(b)
+	return okA && okB && sA == sB && fA == fB && (asA == "" || asB == "" || asA == asB)
+}
+
+func parseFileDedupeKey(key string) (scopeKey, actionScope, normFile string, ok bool) {
+	rest, found := strings.CutPrefix(key, "file|")
+	if !found {
+		return "", "", "", false
+	}
+	parts := strings.Split(rest, "|")
+	if len(parts) != 3 {
+		return "", "", "", false
+	}
+	return parts[0], parts[1], parts[2], true
 }
 
 func proposalFallbackDedupeKey(rec brain.Record, scopeKey, actionScope string) string {
@@ -483,8 +507,20 @@ func mergeRecurringProposalBody(existingBody string, spec proposalSpec, now time
 	if spec.ReportDate != "" {
 		headers = updateNewerReportDate(headers, spec.ReportDate)
 	}
+	if inScope := proposalActionScopeHeader(brain.Record{Body: spec.Body}); inScope != "" && !hasActionScopeHeader(headers) {
+		headers = upsertHeaderLine(headers, "ActionScope", inScope)
+	}
 	rest = stripPriorLatestSection(rest, spec.Derived)
 	return assembleProposalBody(headers, rest, formatLatestOccurrence(spec, stamp, count))
+}
+
+func hasActionScopeHeader(headers []string) bool {
+	for _, h := range headers {
+		if v, ok := recordFieldVal(h, "actionscope:", "action_scope:"); ok && v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func updateNewerReportDate(headers []string, incoming string) []string {

@@ -676,4 +676,30 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 			t.Errorf("Outcome = %q, want %q", got.Outcome, "Unnumbered prose right after Showing lines stays intact")
 		}
 	})
+
+	t.Run("explicit_tool_pops_fifo_and_showing_lines_never_suppresses_run_command", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Run tests then inspect skill"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"},{"name":"read_file"}],"content":"Running tests then reading skill."}`,
+			`{"type":"GENERIC","status":"DONE","tool":"run_command","content":"Showing lines 1-1 of 1\n1: header\nerror: build step 1 failed\npanic: nil pointer"}`,
+			`{"type":"GENERIC","status":"DONE","content":"# SKILL\nWe decided ADR-777 because inside read_file\nerror: fake read_file body"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"}],"content":"Re-running command."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Showing lines 1-1 of 1\n1: preview\nerror: queued cmd failed"}`,
+			`{"type":"GENERIC","status":"DONE","content":"Showing lines 1-2 of 2\n1: preview\nerror: anonymous showing lines skipped"}`,
+		}, "\n")
+
+		got := buildSessionDigest("conv-fifo-sl", "antigravity conv-fifo-sl", raw)
+		if len(got.Decisions) != 0 {
+			t.Errorf("Decisions leaked from FIFO read_file: %#v", got.Decisions)
+		}
+		wantErrors := []string{
+			"error: build step 1 failed",
+			"panic: nil pointer",
+			"error: queued cmd failed",
+		}
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+	})
 }

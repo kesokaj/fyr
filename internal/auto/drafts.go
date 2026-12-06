@@ -392,8 +392,15 @@ func (r *run) resolveProposalDraftProject(root string, d draftLine) string {
 }
 
 func hasGlobalSignal(d draftLine) bool {
-	return strings.HasPrefix(d.SignalID, "sig:global:") ||
-		strings.HasPrefix(firstSignalID(d.Title+"\n"+d.Body), "sig:global:")
+	if strings.HasPrefix(d.SignalID, "sig:global:") {
+		return true
+	}
+	for _, fld := range strings.FieldsFunc(d.Title+"\n"+d.Body, isSignalTokenSep) {
+		if isValidSignalID(fld) && strings.HasPrefix(fld, "sig:global:") {
+			return true
+		}
+	}
+	return false
 }
 
 func indentProposalBody(s string) string {

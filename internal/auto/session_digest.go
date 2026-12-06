@@ -139,14 +139,21 @@ func (w *digestWalker) skipToolResultStep(st transcriptStep) bool {
 		return false
 	}
 	toolName := st.stepTool
-	if toolName == "" && len(w.pendingTools) > 0 {
-		toolName = w.pendingTools[0]
-		w.pendingTools = w.pendingTools[1:]
+	if len(w.pendingTools) > 0 {
+		if toolName == "" {
+			toolName = w.pendingTools[0]
+			w.pendingTools = w.pendingTools[1:]
+		} else if strings.EqualFold(w.pendingTools[0], toolName) {
+			w.pendingTools = w.pendingTools[1:]
+		}
 	}
 	if st.status == "ERROR" || isToolExecutionError(st.content) {
 		return false
 	}
-	return strings.EqualFold(toolName, "read_file") || hasShowingLinesBody(st.content)
+	if strings.EqualFold(toolName, "read_file") {
+		return true
+	}
+	return toolName == "" && hasShowingLinesBody(st.content)
 }
 
 func (d *SessionDigest) ingestText(role, status, raw string) {

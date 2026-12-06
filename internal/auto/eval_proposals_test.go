@@ -272,6 +272,33 @@ func TestMissingProposalTargets(t *testing.T) {
 			},
 			wantMissing: []string{"skills/fyr-preflight"},
 		},
+		{
+			name:        "live explicit File workflow preserved even when prose quotes retired workflow",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — keep live_gate",
+				Body:  "Target: harness\nFile: workflows/live_gate.py\n\n    Do not quote remove workflows/preflight_gate.py or skills/fyr-preflight/SKILL.md.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "live explicit File workflow preserved with empty harnessRoot despite retired prose",
+			harnessRoot: "",
+			rec: brain.Record{
+				Title: "Auto, harness — keep live_gate without checkout",
+				Body:  "Target: harness\nFile: workflows/live_gate.py\n\n    Migration note: remove workflows/preflight_gate.py.",
+			},
+			wantMissing: nil,
+		},
+		{
+			name:        "explicit non-skill File header suppresses prose retired target matching",
+			harnessRoot: root,
+			rec: brain.Record{
+				Title: "Auto, harness — update rules/git.md",
+				Body:  "Target: harness\nFile: rules/git.md\n\n    Mentions workflows/preflight_gate.py in historical note.",
+			},
+			wantMissing: nil,
+		},
 	}
 
 	for _, tc := range cases {
@@ -281,5 +308,169 @@ func TestMissingProposalTargets(t *testing.T) {
 				t.Errorf("missingProposalTargets = %v, want %v", got, tc.wantMissing)
 			}
 		})
+	}
+}
+
+func TestProposalFileHeaderValueUTF8Safe(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		line string
+		want string
+	}{
+		{
+			name: "utf8 expanding U+023A runes before file header do not panic",
+			line: "Target: harness " + strings.Repeat("\u023a", 10) + " file: skills/foo",
+			want: "skills/foo",
+		},
+		{
+			name: "utf8 expanding U+023E runes before tab file header preserve case",
+			line: "Scope: project " + strings.Repeat("\u023e", 8) + "\tFile: workflows/MyGate.py",
+			want: "workflows/MyGate.py",
+		},
+		{
+			name: "direct file header preserves case",
+			line: "File: skills/Bar/SKILL.md",
+			want: "skills/Bar/SKILL.md",
+		},
+		{
+			name: "non target/scope prefix ignored",
+			line: "Note: " + strings.Repeat("\u023a", 5) + " file: skills/foo",
+			want: "",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := proposalFileHeaderValue(tc.line); got != tc.want {
+				t.Errorf("proposalFileHeaderValue(%q) = %q, want %q", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestProposalHeaderLinesConsolidatedDreamSurvivor(t *testing.T) {
+	t.Parallel()
+	orig := brain.Record{
+		ID:    "PROPOSAL-2026-11-30-001",
+		Title: "Dream, harness — tighten golang skill",
+		Body: "Dream of ~/repo, 2026-11-30.\n" +
+			"Left out: trivial noise\n\n" +
+			"Target: harness   Kind: skill   File: skills/golang/SKILL.md\n" +
+			"ActionScope: auto_skill\n" +
+			"Signal: sig:global:search_grep_low\n\n" +
+			"    Original dream insight.\n",
+	}
+	consolidatedBody := formatConsolidatedSurvivorBody(orig, 3, time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC), []string{"PROPOSAL-2026-11-30-002"})
+	headers := proposalHeaderLines(consolidatedBody)
+	joined := strings.Join(headers, "\n")
+	for _, want := range []string{
+		"Occurrences: 3",
+		"Target: harness   Kind: skill   File: skills/golang/SKILL.md",
+		"ActionScope: auto_skill",
+		"Signal: sig:global:search_grep_low",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("proposalHeaderLines missing %q in:\n%s\nconsolidated:\n%s", want, joined, consolidatedBody)
+		}
+	}
+	rec := brain.Record{Title: orig.Title, Body: consolidatedBody}
+	if gotKey := proposalDedupeKey(rec); gotKey != "file|harness|auto_skill|skills/golang/skill.md" {
+		t.Errorf("proposalDedupeKey(consolidated Dream) = %q, want file|harness|auto_skill|skills/golang/skill.md", gotKey)
+	}
+}
+
+func TestMissingProposalTargetsSymlinkAndPermissionSafety(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects symlinked targets and non-regular files", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		outside := t.TempDir()
+		writeTree(t, outside, "SKILL.md", "---\nname: out\n---\n")
+		writeTree(t, outside, "gate.py", "# out\n")
+		writeTree(t, root, "skills/real-dir/.keep", "")
+		writeTree(t, root, "workflows/dir_gate.py/.keep", "")
+		if err := os.MkdirAll(filepath.Join(root, "skills", "sym-file"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "SKILL.md"), filepath.Join(root, "skills", "sym-file", "SKILL.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "skills", "sym-dir")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "gate.py"), filepath.Join(root, "workflows", "sym_gate.py")); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			name string
+			body string
+			want string
+		}{
+			{"symlinked skill SKILL.md", "Target: harness\nFile: skills/sym-file/SKILL.md\n", "skills/sym-file"},
+			{"symlinked skill dir", "Target: harness\nFile: skills/sym-dir/SKILL.md\n", "skills/sym-dir"},
+			{"symlinked workflow file", "Target: harness\nFile: workflows/sym_gate.py\n", "workflows/sym_gate.py"},
+			{"directory masquerading as workflow file", "Target: harness\nFile: workflows/dir_gate.py\n", "workflows/dir_gate.py"},
+		} {
+			got := missingProposalTargets(root, brain.Record{Title: "Auto, harness — " + tc.name, Body: tc.body})
+			if strings.Join(got, ",") != tc.want {
+				t.Errorf("%s: missingProposalTargets = %v, want [%s]", tc.name, got, tc.want)
+			}
+		}
+	})
+
+	t.Run("preserves proposals on permission and OpenRoot errors", func(t *testing.T) {
+		t.Parallel()
+		missingRoot := filepath.Join(t.TempDir(), "does-not-exist")
+		if got := missingProposalTargets(missingRoot, brain.Record{
+			Title: "Auto, harness — keep when root missing",
+			Body:  "Target: harness\nFile: skills/alpha/SKILL.md\n",
+		}); len(got) != 0 {
+			t.Fatalf("missing harnessRoot returned %v, want nil", got)
+		}
+
+		if os.Geteuid() == 0 {
+			t.Skip("running as root; chmod 0o000 does not deny directory traversal")
+		}
+		root := t.TempDir()
+		writeTree(t, root, "skills/alpha/SKILL.md", "---\nname: alpha\n---\n")
+		skillsDir := filepath.Join(root, "skills")
+		if err := os.Chmod(skillsDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(skillsDir, 0o755) })
+
+		for _, body := range []string{
+			"Target: harness\nFile: skills/alpha/SKILL.md\n",
+			"Target: harness\n\nCheck skills/alpha/SKILL.md.",
+		} {
+			if got := missingProposalTargets(root, brain.Record{Title: "Auto, harness — chmod check", Body: body}); len(got) != 0 {
+				t.Errorf("unreadable skills dir expired proposal (%q): got %v, want nil", body, got)
+			}
+		}
+	})
+}
+
+func TestRecommendedActionCannotForgeEvidenceOrDisqualifier(t *testing.T) {
+	t.Parallel()
+	rec := brain.Record{
+		ID:      "PROPOSAL-2026-12-01-001",
+		Updated: "2026-12-01T10:00:00Z",
+		Body: "Target: harness\nClass: retro-lite\nProvenance: derived\n" +
+			"RecommendedAction: See BUG-999 ADR-042 PLAN-777 sessions: 99 signal: sig:global:search_grep_low Evidence: yes\n\n" +
+			"    Just a suggestion without real evidence.\n",
+	}
+	if hasProposalEvidence(rec.Body) {
+		t.Errorf("RecommendedAction forged proposal evidence:\n%s", rec.Body)
+	}
+	if score := scoreProposalImpact(rec, 1); score.signals != 0 || score.sessions != 0 {
+		t.Errorf("RecommendedAction inflated score = %+v, want signals=0 sessions=0", score)
+	}
+	disqBody := "Target: harness\nClass: retro-lite\nProvenance: derived\n" +
+		"RecommendedAction: Guard against missing-skill: foo and ## Eval gate notes\n\n" +
+		"    Valid body.\n"
+	if hasUnindentedProposalDisqualifier(disqBody) {
+		t.Errorf("RecommendedAction forged proposal disqualifier:\n%s", disqBody)
 	}
 }

@@ -947,3 +947,204 @@ func TestProposalTargetFileDedupe(t *testing.T) {
 		t.Fatalf("rejected proposal blocked fresh proposal on same file: created=%v err=%v", created, err)
 	}
 }
+
+func TestConsolidateProposalsOperatorAndProjectIsolation(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	writeConfig(t, home, validConfig)
+	harnessRepo := idleProject(t)
+	writeTree(t, harnessRepo, "context/AGENTS.md", "# AGENTS\n")
+	writeTree(t, harnessRepo, "skills/golang/SKILL.md", "---\nname: golang\ndescription: go\n---\n")
+	git(t, harnessRepo, "add", ".")
+	git(t, harnessRepo, "commit", "-q", "-m", "harness")
+	git(t, harnessRepo, "push", "-q")
+	backdate(t, harnessRepo)
+
+	consumerRepo := idleProject(t)
+	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return runAt.Add(-time.Hour) }}
+
+	// (a) Operator proposal with missing AND retired target stays queued.
+	opMissingID, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: harnessRepo,
+		Title: "Operator migrate legacy preflight gate",
+		Body:  strings.NewReader("Target: harness\nFile: workflows/preflight_gate.py\n\nKeep operator task open."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (b) Consumer Target: project proposal naming consumer-only workflows/custom.py & skills/custom stays queued.
+	projCustomID, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: consumerRepo,
+		Title: "Auto, project — update consumer custom workflow",
+		Body:  strings.NewReader("Target: project\nClass: retro-lite\nProvenance: derived\nFile: workflows/custom.py\n\nAlso inspect skills/custom/SKILL.md and workflows/preflight_gate.py."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// (c) Two distinct operator proposals sharing File: skills/golang/SKILL.md both stay open.
+	opGo1, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: harnessRepo,
+		Title: "Operator golang error wrapping rule",
+		Body:  strings.NewReader("Target: harness\nFile: skills/golang/SKILL.md\n\nFirst operator proposal."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opGo2, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: harnessRepo,
+		Title: "Operator golang race flag reminder",
+		Body:  strings.NewReader("Target: harness\nFile: skills/golang/SKILL.md\n\nSecond distinct operator proposal."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	o := runOpts(home, &out)
+	r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: runAt.Format("2006-01-02")}}
+	r.consolidateProposals(targetsOf(harnessRepo, consumerRepo))
+
+	for _, id := range []string{opMissingID, projCustomID, opGo1, opGo2} {
+		recs, _, err := brain.Get(g, []string{id})
+		if err != nil || len(recs) != 1 || recs[0].Status != "queued" {
+			t.Errorf("proposal %s was unexpectedly closed/merged: %+v (err=%v)", id, recs, err)
+		}
+	}
+}
+
+func TestProposalFileWildcardActionScopeAndReverseClosedFallback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("wildcard actionScope merges open Auto/Dream on same file while distinct scopes stay separate", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		harnessRepo := idleProject(t)
+		writeTree(t, harnessRepo, "context/AGENTS.md", "# AGENTS\n")
+		writeTree(t, harnessRepo, "skills/golang/SKILL.md", "---\nname: golang\ndescription: go\n---\n")
+		writeTree(t, harnessRepo, "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\n")
+		git(t, harnessRepo, "add", ".")
+		git(t, harnessRepo, "commit", "-q", "-m", "harness")
+		git(t, harnessRepo, "push", "-q")
+		backdate(t, harnessRepo)
+
+		now := runAt
+		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now }}
+		r := &run{o: Options{Home: home, Repo: harnessRepo, Now: func() time.Time { return now }}}
+
+		// 1. autoDedupeMergeableOpen: open Auto omitting ActionScope merges with Auto carrying ActionScope: auto_skill.
+		openAutoID, created, err := r.upsertProposal(proposalSpec{
+			Project: harnessRepo,
+			Title:   "Auto, harness — initial golang observation",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nFile: skills/golang/SKILL.md\n\n    First.",
+			Derived: true,
+		})
+		if err != nil || !created {
+			t.Fatalf("seed openAuto: %v", err)
+		}
+		mergedID, created, err := r.upsertProposal(proposalSpec{
+			Project: harnessRepo,
+			Title:   "Auto, harness — completely rephrased golang skill note",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: ./skills/golang/SKILL.md/\n\n    Second.",
+			Derived: true,
+		})
+		if err != nil || created || mergedID != openAutoID {
+			t.Fatalf("wildcard ActionScope failed to merge open Auto: got=%q want=%q created=%v err=%v", mergedID, openAutoID, created, err)
+		}
+
+		// Distinct non-empty ActionScope (operator_code) stays separate!
+		opCodeID, created, err := r.upsertProposal(proposalSpec{
+			Project: harnessRepo,
+			Title:   "Auto, harness — golang code change",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: operator_code\nFile: skills/golang/SKILL.md\n\n    Code change.",
+			Derived: true,
+		})
+		if err != nil || !created || opCodeID == openAutoID {
+			t.Fatalf("operator_code wrongly merged with auto_skill/empty: id=%q created=%v err=%v", opCodeID, created, err)
+		}
+
+		// 2. autoDedupeProposalMatch (open Dream omitting ActionScope suppresses Auto carrying ActionScope: auto_skill).
+		dreamAlphaBody := "Dream of ~/repo, 2026-11-30.\n\nTarget: harness   Kind: skill   File: skills/alpha/SKILL.md\n\n    Dream alpha."
+		dreamAlphaID, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Dream, harness — tighten alpha",
+			Body:  strings.NewReader(dreamAlphaBody),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotAlphaID, created, err := r.upsertProposal(proposalSpec{
+			Project: harnessRepo,
+			Title:   "Auto, harness — reworded alpha insight",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: skills/alpha/SKILL.md\n\n    Auto alpha.",
+			Derived: true,
+		})
+		if err != nil || created || gotAlphaID != dreamAlphaID {
+			t.Fatalf("open Dream wildcard ActionScope did not suppress Auto: got=%q want=%q created=%v err=%v", gotAlphaID, dreamAlphaID, created, err)
+		}
+
+		// 3. consolidateDuplicateGroups: open Dream omitting ActionScope + open Auto with auto_skill consolidate,
+		// while open Auto with operator_code on same file stays separate!
+		autoAlphaDupID, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Auto, harness — second alpha auto insight",
+			Body:  strings.NewReader("Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: auto_skill\nFile: skills/alpha/SKILL.md\n\n    Auto alpha 2."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		opAlphaID, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: harnessRepo,
+			Title: "Auto, harness — alpha operator code fix",
+			Body:  strings.NewReader("Target: harness\nClass: retro-lite\nProvenance: derived\nActionScope: operator_code\nFile: skills/alpha/SKILL.md\n\n    Op code alpha."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		rCons := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-01-02")}}
+		rCons.consolidateProposals(targetsOf(harnessRepo))
+
+		alphaOpen := 0
+		for _, id := range []string{dreamAlphaID, autoAlphaDupID} {
+			if recs, _, _ := brain.Get(g, []string{id}); len(recs) == 1 && recs[0].Status == "queued" {
+				alphaOpen++
+			}
+		}
+		if alphaOpen != 1 {
+			t.Errorf("Dream('') + Auto(auto_skill) alpha open count = %d, want 1 consolidated survivor", alphaOpen)
+		}
+		if recs, _, _ := brain.Get(g, []string{opAlphaID}); len(recs) != 1 || recs[0].Status != "queued" {
+			t.Errorf("operator_code alpha proposal = %+v, want still queued", recs)
+		}
+	})
+
+	t.Run("reverse closed-proposal fallback suppresses when closed rec has file| and candidate lacks file", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		root := initGitRepo(t)
+		now := runAt
+		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return now.Add(-24 * time.Hour) }}
+
+		closedID, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "rejected", Project: root,
+			Title: "Dream, harness — old beta search guidance",
+			Body:  strings.NewReader("Target: harness\nFile: skills/beta/SKILL.md\nSignal: sig:global:search_grep_low\n\n    Old beta."),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := &run{o: Options{Home: home, Repo: root, Now: func() time.Time { return now }}}
+		gotID, created, err := r.upsertProposal(proposalSpec{
+			Project: root,
+			Title:   "Auto, harness — completely rephrased search observation",
+			Body:    "Target: harness\nClass: retro-lite\nProvenance: derived\nSignal: sig:global:search_grep_low\n\n    No file header.",
+			Derived: true,
+		})
+		if err != nil || created || gotID != closedID {
+			t.Fatalf("reverse closed file| fallback failed: gotID=%q want=%q created=%v err=%v", gotID, closedID, created, err)
+		}
+	})
+}

@@ -343,6 +343,7 @@ func TestDraftsProposalDigestAttributionAndValidation(t *testing.T) {
 		`{"kind":"proposal","target":"project","title":"Ctrl scope","body":"evidence","action_scope":"auto_skill\r"}`,
 		`{"kind":"proposal","target":"project","title":"Ctrl rec","body":"evidence","recommended_action":"do\n## Status"}`,
 		`{"kind":"proposal","target":"project","title":"Redact rec","body":"evidence","recommended_action":"use ` + leakVal + `"}`,
+		`{"kind":"proposal","target":"project","title":"Oversized rec","body":"evidence","recommended_action":"` + strings.Repeat("a", 281) + `"}`,
 		`{"kind":"proposal","target":"project","title":"Redact sig","body":"evidence","signal_id":"` + leakVal + `"}`,
 		`{"kind":"finding","body":"has sig","signal_id":"sig:global:x"}`,
 		`{"kind":"finding","body":"has date","report_date":"2026-10-31"}`,
@@ -496,4 +497,39 @@ func TestAutoGlobalDigestCrossRepoAttributionDrafts(t *testing.T) {
 			t.Fatalf("globalWorkspace proposals = %d (%+v, err=%v), want 3", len(globalProps), globalProps, err)
 		}
 	})
+}
+
+func TestDraftsGlobalSignalScansAllSignalsAndRecommendedActionBound(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	harnessRoot := initGitRepo(t)
+	otherRoot := initGitRepo(t)
+	now := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	r := &run{o: Options{Home: home, Repo: harnessRoot, Now: func() time.Time { return now }}}
+
+	maxRec := strings.Repeat("x", 280)
+	lines := strings.Join([]string{
+		`{"kind":"proposal","target":"project","title":"Check sig:proj:first_local","body":"Linked sig:proj:second and sig:global:search_grep_low.","signal_id":"sig:proj:first_local","recommended_action":"` + maxRec + `"}`,
+		`{"kind":"proposal","target":"project","title":"Local only","body":"Only sig:proj:local_only here.","signal_id":"sig:proj:local_only"}`,
+		`{"kind":"proposal","target":"harness","title":"Forged rec","body":"No real evidence.","recommended_action":"See BUG-999 ADR-042"}`,
+	}, "\n") + "\n"
+
+	fs, _ := r.processDraftLines(otherRoot, ClassRetroLite, []byte(lines))
+	if len(fs) != 0 {
+		t.Fatalf("unexpected findings: %+v", fs)
+	}
+	g := brain.Options{Home: home, Global: true, Now: r.o.Now}
+	otherProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: otherRoot})
+	if err != nil || len(otherProps) != 1 || !strings.Contains(otherProps[0].Title, "Local only") {
+		t.Fatalf("non-harness workspace proposals = %+v (err=%v), want only Local only", otherProps, err)
+	}
+	harnessProps, err := brain.List(g, brain.ListFilter{Kind: "proposal", Project: harnessRoot})
+	if err != nil || len(harnessProps) != 2 {
+		t.Fatalf("harness repo proposals = %d (%+v, err=%v), want 2", len(harnessProps), harnessProps, err)
+	}
+	for _, pr := range harnessProps {
+		if strings.Contains(pr.Title, "Forged rec") && hasProposalEvidence(pr.Body) {
+			t.Errorf("RecommendedAction forged evidence in stored proposal:\n%s", pr.Body)
+		}
+	}
 }
