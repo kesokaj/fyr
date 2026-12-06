@@ -4,6 +4,7 @@
 
 ## 2026-12-06
 
+- 14:20 · [session] Handoff — 2026-12-06 — Clean-Room Git Sovereignty Complete (HANDOFF-2026-12-06-1420-clean-room-git-sovereignty-complete)
 - 14:03 · [dream] queued use scratch binary and isolated wal-backup home for pre-install cli flag/verb checks (PROPOSAL-2026-12-06-1403-dream-project-use-scratch-binary-and-isolated-wa)
 - 12:17 · [release] Released v11.1.2 — bracket-glob AST test slice fix, sharded release-reviewer reference parity, and backlog cleanup (CHANGE-2026-12-06-1217-release-v11-1-2)
 - 11:54 · [session] Handoff — 2026-12-06 — Released v11.1.1 & Cleared Backlog/Proposals (HANDOFF-2026-12-06-1154-handoff-2026-12-06-released-v11-1-1-cleared-back)
