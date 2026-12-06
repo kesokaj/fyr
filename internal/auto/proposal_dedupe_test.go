@@ -807,7 +807,6 @@ func TestConsolidateProposalsGeneralTTLAndRetiredTargets(t *testing.T) {
 		if !strings.Contains(out.String(), "retired 4 stale (>30d)") || !strings.Contains(out.String(), "retired 2 missing/retired target(s)") {
 			t.Errorf("consolidation log missing general TTL / missing target counts:\n%s", out.String())
 		}
-		_ = autoDupID
 	})
 
 	t.Run("retired-targets-always-expire-even-without-harnessRoot", func(t *testing.T) {
@@ -1191,7 +1190,7 @@ func TestProposalFileWildcardActionScopeAndReverseClosedFallback(t *testing.T) {
 		// Sweep 1: Dream survivor wins (newer) and MUST persist ActionScope: auto_skill without losing Dream headers.
 		var out bytes.Buffer
 		o := runOpts(home, &out)
-		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-12-02")}}
+		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(s string) { out.WriteString(s + "\n") }, st: State{Date: now.Format("2006-01-02")}}
 		r.consolidateProposals(targetsOf(harnessRepo))
 
 		g := brain.Options{Home: home, Global: true}

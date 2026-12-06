@@ -142,7 +142,7 @@ func (r *run) conversationsSinceCutoff(root string, since, cutoff time.Time) []c
 			for _, a := range agy {
 				if !seen[a.ID] && strings.TrimSpace(a.Text) != "" && !isSelfReferentialLog(a.Text) {
 					seen[a.ID] = true
-					out = append(out, convSource{label: "antigravity " + a.ID, text: a.Text})
+					out = append(out, convSource{label: "antigravity " + a.ID, text: redact.Redact(a.Text)})
 				}
 			}
 		}

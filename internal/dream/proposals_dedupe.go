@@ -177,7 +177,7 @@ func dreamFooterSessionID(body string) string {
 		if sid := dreamExtractConversationSession(ln); sid != "" {
 			return sid
 		}
-		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ln)), "evidence: daily_digest") {
+		if len(ln) >= len("evidence:") && strings.EqualFold(ln[:len("evidence:")], "evidence:") {
 			return ""
 		}
 	}
@@ -209,22 +209,24 @@ func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
 	if ln == "" || ln[0] == ' ' || ln[0] == '\t' || ln[0] == '#' {
 		return
 	}
+	low := strings.ToLower(ln)
 	switch {
-	case strings.HasPrefix(ln, "Target: "):
+	case strings.HasPrefix(low, "target:"):
 		parseTargetLine(ln, m)
-	case strings.HasPrefix(ln, "Signal: "):
+	case strings.HasPrefix(low, "signal:"):
 		if m.signalID == "" {
-			m.signalID = cleanSignalID(strings.TrimPrefix(ln, "Signal: "))
+			m.signalID = cleanSignalID(strings.TrimSpace(ln[len("signal:"):]))
 		}
-	case strings.HasPrefix(ln, "ActionScope: "):
+	case strings.HasPrefix(low, "actionscope:") || strings.HasPrefix(low, "action_scope:"):
 		if m.actionScope == "" {
-			m.actionScope = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ln, "ActionScope: ")))
+			_, val, _ := strings.Cut(ln, ":")
+			m.actionScope = strings.ToLower(strings.TrimSpace(val))
 		}
-	case strings.HasPrefix(strings.ToLower(ln), "kind:"):
+	case strings.HasPrefix(low, "kind:"):
 		if m.kind == "" {
 			m.kind = strings.ToLower(strings.TrimSpace(ln[len("kind:"):]))
 		}
-	case strings.HasPrefix(strings.ToLower(ln), "file:"):
+	case strings.HasPrefix(low, "file:"):
 		if m.file == "" {
 			m.file = strings.TrimSpace(ln[len("file:"):])
 		}
@@ -236,16 +238,16 @@ func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
 }
 
 func parseTargetLine(ln string, m *proposalMeta) {
-	rest, ok := strings.CutPrefix(ln, "Target: ")
-	if !ok {
+	if len(ln) < len("target:") || !strings.EqualFold(ln[:len("target:")], "target:") {
 		return
 	}
-	if t, after, ok := strings.Cut(rest, "Kind:"); ok {
+	rest := strings.TrimSpace(ln[len("target:"):])
+	if t, after, ok := dreamCutASCIIFold(rest, "kind:"); ok {
 		dreamSetTargetIfUnset(t, m)
 		dreamParseKindAndFile(after, m)
 		return
 	}
-	if t, f, ok := strings.Cut(rest, "File:"); ok {
+	if t, f, ok := dreamCutASCIIFold(rest, "file:"); ok {
 		if m.file == "" {
 			m.file = strings.TrimSpace(f)
 		}
@@ -255,7 +257,7 @@ func parseTargetLine(ln string, m *proposalMeta) {
 }
 
 func dreamParseKindAndFile(after string, m *proposalMeta) {
-	if k, f, ok := strings.Cut(after, "File:"); ok {
+	if k, f, ok := dreamCutASCIIFold(after, "file:"); ok {
 		if m.kind == "" {
 			m.kind = strings.ToLower(strings.TrimSpace(k))
 		}
@@ -269,6 +271,15 @@ func dreamParseKindAndFile(after string, m *proposalMeta) {
 			m.kind = strings.ToLower(fs[0])
 		}
 	}
+}
+
+func dreamCutASCIIFold(s, needle string) (string, string, bool) {
+	for i := 0; i+len(needle) <= len(s); i++ {
+		if strings.EqualFold(s[i:i+len(needle)], needle) {
+			return s[:i], s[i+len(needle):], true
+		}
+	}
+	return "", "", false
 }
 
 func dreamSetTargetIfUnset(raw string, m *proposalMeta) {

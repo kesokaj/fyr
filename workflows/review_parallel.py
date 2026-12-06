@@ -79,8 +79,9 @@ LENS_BRIEFS = {
     "security": (
         "Defensive security review of the scope and its blast radius (secrets, injection, "
         "authz/authn, crypto, path safety, dependencies). Read every changed path end to end "
-        "or list it under `## Not examined`. On untrusted-repo git or structured redaction "
-        "paths, read and apply `~/.gemini/config/skills/fyr-review/references/security-checklist.md` "
+        "or list it under `## Not examined`. On untrusted-repo git, redaction, Python "
+        "boundary, or shell-guard paths, read and apply "
+        "`~/.gemini/config/skills/fyr-review/references/security-checklist.md` "
         "(or `.agents/skills/fyr-review/references/security-checklist.md`, whichever exists first)."
     ),
     "tests": (

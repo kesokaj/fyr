@@ -505,6 +505,15 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 		if got := parseProposalMeta("Dream, harness — daily digest footer", digestBody).sessionID; got != "" {
 			t.Fatalf("daily_digest footer fell back to quoted conversation session: %q", got)
 		}
+		otherEvBody := "Target: harness\n\nEvidence: conversation sess-quoted-fake\n\nEvidence: seen twice\n"
+		if got := parseProposalMeta("Dream, harness — non-conversation evidence footer", otherEvBody).sessionID; got != "" {
+			t.Fatalf("non-conversation Evidence footer fell back to quoted conversation session: %q", got)
+		}
+		lowerScopeBody := "action_scope: operator_code\n\nDream of ~/repo, 2026-11-30.\n\ntarget: harness   Kind: skill   file: skills/first/SKILL.md\nsignal: sig:global:search_grep_low\n"
+		lowerMeta := parseProposalMeta("Dream, harness — lowercase headers", lowerScopeBody)
+		if lowerMeta.actionScope != "operator_code" || lowerMeta.target != "harness" || lowerMeta.file != "skills/first/SKILL.md" || lowerMeta.signalID != "sig:global:search_grep_low" {
+			t.Fatalf("case-insensitive header parsing failed: %+v", lowerMeta)
+		}
 		lowerHdr := "Target: harness\nevidence: conversation sess-lower-hdr\n\n    Body.\n"
 		if got := parseProposalMeta("Dream, harness — lower header evidence", lowerHdr).sessionID; got != "sess-lower-hdr" {
 			t.Fatalf("lowercase header evidence missed session: %q", got)

@@ -58,24 +58,43 @@ func (r *run) sessionDigestFor(c convSource) SessionDigest {
 // buildSessionDigest extracts a bounded summary from JSONL or plain-text
 // conversation content.
 func buildSessionDigest(id, label, raw string) SessionDigest {
-	if !digestLooksLikeJSONL(raw) {
-		raw = redact.Redact(raw)
-	}
 	w := digestWalker{d: SessionDigest{ID: id, Label: label}}
-	walkDigestLines(raw, w.ingestLine)
+	walkDigestLines(redactDigestInput(raw), w.ingestLine)
 	if w.d.Request == "" && w.d.Outcome != "" {
 		w.d.Request = w.d.Outcome
 	}
 	return w.d
 }
 
-func digestLooksLikeJSONL(raw string) bool {
-	for _, ln := range strings.Split(raw, "\n") {
-		if t := strings.TrimSpace(ln); strings.HasPrefix(t, "{") {
-			return true
+// redactDigestInput redacts contiguous non-JSON plain-text runs as multi-line
+// blocks before line splitting, while preserving single-line JSON objects for
+// per-step parsing and redaction in ingestLine.
+func redactDigestInput(raw string) string {
+	lines := strings.Split(raw, "\n")
+	out := make([]string, 0, len(lines))
+	var plain []string
+	flush := func() {
+		if len(plain) == 0 {
+			return
 		}
+		out = append(out, redact.Redact(strings.Join(plain, "\n")))
+		plain = plain[:0]
 	}
-	return false
+	for _, ln := range lines {
+		if isJSONObjectLine(ln) {
+			flush()
+			out = append(out, ln)
+			continue
+		}
+		plain = append(plain, ln)
+	}
+	flush()
+	return strings.Join(out, "\n")
+}
+
+func isJSONObjectLine(line string) bool {
+	t := strings.TrimSpace(line)
+	return strings.HasPrefix(t, "{") && json.Valid([]byte(t))
 }
 
 func walkDigestLines(raw string, fn func(string)) {
@@ -104,6 +123,7 @@ type transcriptStep struct {
 	role      string
 	status    string
 	content   string
+	rawJSON   bool
 	stepTool  string
 	callTools []string
 }
@@ -125,26 +145,36 @@ func (w *digestWalker) ingestLine(line string) {
 	if isPlannerRole(st.role) && len(st.callTools) > 0 {
 		w.pendingTools = slices.Clone(st.callTools)
 	}
-	w.recordStepActions(st)
-	if strings.EqualFold(st.role, "SYSTEM_MESSAGE") || w.skipToolResultStep(st) {
+	if strings.EqualFold(st.role, "SYSTEM_MESSAGE") {
 		return
 	}
-	content := st.content
-	if strings.TrimSpace(content) == "" {
-		content = line
+	w.recordStepActions(st)
+	if w.skipToolResultStep(st) {
+		return
 	}
-	content = redact.Redact(content)
+	content := redactStepContent(st, line)
 	walkDigestLines(content, func(sub string) {
 		w.d.ingestText(st.role, st.status, sub)
 	})
 }
 
+func redactStepContent(st transcriptStep, line string) string {
+	if st.rawJSON {
+		return redact.RedactJSONL(line)
+	}
+	content := st.content
+	if strings.TrimSpace(content) == "" {
+		content = line
+	}
+	return redact.Redact(content)
+}
+
 func (w *digestWalker) recordStepActions(st transcriptStep) {
 	for _, tc := range st.callTools {
-		w.d.Actions = appendUniqueBounded(w.d.Actions, tc, 6, 160)
+		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(tc), 6, 160)
 	}
 	if st.stepTool != "" {
-		w.d.Actions = appendUniqueBounded(w.d.Actions, st.stepTool, 6, 160)
+		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(st.stepTool), 6, 160)
 	}
 }
 
@@ -214,6 +244,7 @@ func parseTranscriptStep(line string) transcriptStep {
 	}
 	if st.content == "" {
 		st.content = line
+		st.rawJSON = true
 	}
 	return st
 }

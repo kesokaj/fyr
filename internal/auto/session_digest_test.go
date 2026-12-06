@@ -689,12 +689,41 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 		if len(gotJSONL.Decisions) != 1 || !strings.Contains(gotJSONL.Decisions[0], "keep rotation manual") {
 			t.Fatalf("JSONL subsequent step lost after truncated PEM: %+v", gotJSONL)
 		}
-		// 2. Plain-text transcript carrying a multi-line PEM block.
-		plainRaw := strings.Join([]string{"Check plain cert", pemOpen, innerPayload, pemClose}, "\n")
+		// 2. Plain-text transcript carrying a multi-line PEM block alongside '{' code and JSON lines.
+		plainRaw := strings.Join([]string{
+			"Check plain cert",
+			"{",
+			`{"status":"ok","nested":true}`,
+			pemOpen,
+			innerPayload,
+			pemClose,
+		}, "\n")
 		gotPlain := buildSessionDigest("conv-pem-plain", "antigravity conv-pem-plain", plainRaw)
 		plainJoined := strings.Join(append(append([]string{gotPlain.Request, gotPlain.Outcome}, gotPlain.Errors...), gotPlain.Decisions...), "\n")
 		if strings.Contains(plainJoined, innerPayload) {
-			t.Fatalf("plain-text multi-line PEM inner line leaked into SessionDigest: %+v", gotPlain)
+			t.Fatalf("plain-text mixed '{' multi-line PEM inner line leaked into SessionDigest: %+v", gotPlain)
+		}
+		// 3. Raw JSON fallback line with JSON-escaped credential and SYSTEM_MESSAGE / secret tool name redaction.
+		tok := strings.Join([]string{"gh", "p_", strings.Repeat("q", 36)}, "")
+		rawJSONFallback := strings.Join([]string{
+			`{"type":"SYSTEM_MESSAGE","tool":"sys_secret_tool","content":"ignore"}`,
+			`{"type":"GENERIC","status":"DONE","meta":"error: ` + strings.Join([]string{"pass", "word\\u003d", "EXAMPLE_SECRET_VAL"}, "") + `"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"tool-` + tok + `"}],"content":"Done."}`,
+		}, "\n")
+		gotFB := buildSessionDigest("conv-json-fb", "antigravity conv-json-fb", rawJSONFallback)
+		fbAll := strings.Join(append(append(append([]string{gotFB.Request, gotFB.Outcome}, gotFB.Errors...), gotFB.Decisions...), gotFB.Actions...), "\n")
+		if strings.Contains(fbAll, "EXAMPLE_SECRET_VAL") || strings.Contains(fbAll, tok) || strings.Contains(fbAll, "sys_secret_tool") {
+			t.Fatalf("JSON fallback or tool action leaked secret/SYSTEM_MESSAGE: %+v", gotFB)
+		}
+		// 4. Multi-line metadata block wrapping a single-line JSON object stays skipped.
+		metaJSONRaw := strings.Join([]string{
+			"<USER_SETTINGS_CHANGE>",
+			`{"model":"fast","error:":"fake"}`,
+			"</USER_SETTINGS_CHANGE>",
+			"Real prompt after multiline settings JSON",
+		}, "\n")
+		if gotMeta := buildSessionDigest("conv-meta-json", "antigravity conv-meta-json", metaJSONRaw); gotMeta.Request != "Real prompt after multiline settings JSON" || len(gotMeta.Errors) != 0 {
+			t.Fatalf("multiline metadata wrapping JSON leaked: %+v", gotMeta)
 		}
 	})
 
