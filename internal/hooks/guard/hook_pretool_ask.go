@@ -112,6 +112,11 @@ func DetectKickoffOrWorkerSessionCtx(ctx context.Context, in AskInput, wdDB *sql
 	return false, ""
 }
 
+const (
+	maxKickoffScanLines   = 200
+	maxKickoffHeaderLines = 24
+)
+
 func isKickoffOrWorkerPrompt(raw string) bool {
 	if vet.IsWorkerBriefPrompt(raw) {
 		return true
@@ -121,27 +126,53 @@ func isKickoffOrWorkerPrompt(raw string) bool {
 		return false
 	}
 	low := strings.ToLower(strings.ReplaceAll(s, "\r\n", "\n"))
-	if hasKickoffResumeHeader(strings.Split(low, "\n")) {
+	if hasKickoffResumeHeader(strings.SplitN(low, "\n", maxKickoffScanLines+1)) {
 		return true
 	}
 	return vet.HasAutonomousWaiver(low)
 }
 
+func kickoffStripFenceIndent(raw string) (string, bool) {
+	spaces := 0
+	for spaces < len(raw) && raw[spaces] == ' ' {
+		spaces++
+		if spaces == 4 {
+			return "", false
+		}
+	}
+	if spaces < len(raw) && raw[spaces] == '\t' {
+		return "", false
+	}
+	return strings.TrimRight(raw[spaces:], " \t\r"), true
+}
+
+func kickoffStepFence(raw, mdClose string) (string, bool) {
+	if fenceLine, ok := kickoffStripFenceIndent(raw); ok {
+		if nextClose, toggled := coordToggleMarkdownFence(fenceLine, mdClose); toggled {
+			return nextClose, true
+		}
+	}
+	return mdClose, mdClose != ""
+}
+
+// hasKickoffResumeHeader scans at most maxKickoffScanLines pre-lowercased lines.
 func hasKickoffResumeHeader(lines []string) bool {
 	hasProject, hasCue := false, false
-	nonEmpty, nonFenced := 0, 0
+	nonEmpty := 0
 	mdClose := ""
-	for _, raw := range lines {
-		line := strings.ToLower(strings.TrimSpace(raw))
-		if nextClose, toggled := coordToggleMarkdownFence(line, mdClose); toggled {
-			mdClose = nextClose
+	for i, raw := range lines {
+		if i >= maxKickoffScanLines {
+			break
+		}
+		var fenced bool
+		if mdClose, fenced = kickoffStepFence(raw, mdClose); fenced {
 			continue
 		}
-		if mdClose != "" {
+		line := strings.TrimSpace(raw)
+		if line == "" {
 			continue
 		}
-		nonFenced++
-		if nonFenced > 24 {
+		if nonEmpty >= maxKickoffHeaderLines {
 			break
 		}
 		if done, match := updateKickoffHeaderFlags(line, &nonEmpty, &hasProject, &hasCue); done {

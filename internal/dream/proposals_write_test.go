@@ -413,3 +413,77 @@ func TestProposalTargetFileDedupe(t *testing.T) {
 		t.Fatalf("projB AGENTS.md blocked by projA: len=%d err=%v", len(gotB), err)
 	}
 }
+
+func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
+	t.Parallel()
+
+	t.Run("body-prose-target-cannot-overwrite-top-header", func(t *testing.T) {
+		body := "Dream of ~/repo, 2026-12-01, by agy with no tool granted, from redacted inputs: trail 1.\n" +
+			"Left out: 1 (metrics 1): read failed\n\n" +
+			"Target: project   Kind: rule   File: AGENTS.md\n" +
+			"ActionScope: operator_rule\n\n" +
+			"    Quoted body text.\n\n" +
+			"Target: harness   Kind: skill   File: skills/other/SKILL.md\n" +
+			"ActionScope: auto_skill\n\n" +
+			"Evidence: conversation sess-body-test\n"
+
+		meta := parseProposalMeta("Dream, project — keep AGENTS vet rule", body)
+		if meta.target != "project" || meta.kind != "rule" || meta.file != "AGENTS.md" || meta.actionScope != "operator_rule" || meta.sessionID != "sess-body-test" {
+			t.Fatalf("unexpected meta: %+v", meta)
+		}
+	})
+
+	t.Run("body-prose-target-does-not-populate-missing-file-or-flip-target", func(t *testing.T) {
+		body := "Target: project   Kind: rule\n\n" +
+			"Unindented body paragraph explaining rule.\n" +
+			"Target: harness   File: skills/other/SKILL.md\n"
+		meta := parseProposalMeta("Dream, project — no file in header", body)
+		if meta.target != "project" || meta.kind != "rule" || meta.file != "" {
+			t.Fatalf("unexpected meta when body injects Target/File: %+v", meta)
+		}
+	})
+
+	t.Run("duplicate-header-lines-do-not-overwrite-first-parsed-fields", func(t *testing.T) {
+		body := "Occurrences: 2\n" +
+			"LastSeen: 2026-12-01T10:00:00Z\n\n" +
+			"Dream of ~/repo, 2026-11-30.\n" +
+			"Left out: 1 (trail 1): x\n\n" +
+			"Target: harness   Kind: skill   File: skills/first/SKILL.md\n" +
+			"Target: project   Kind: rule   File: AGENTS.md\n" +
+			"ActionScope: auto_skill\n" +
+			"ActionScope: operator_code\n\n" +
+			"    Body.\n\n" +
+			"Evidence: conversation sess-merged\n"
+		meta := parseProposalMeta("Dream, harness — keep first header", body)
+		if meta.target != "harness" || meta.kind != "skill" || meta.file != "skills/first/SKILL.md" || meta.actionScope != "auto_skill" || meta.sessionID != "sess-merged" {
+			t.Fatalf("duplicate header lines overwrote fields: %+v", meta)
+		}
+	})
+
+	t.Run("dedupeProposals-ignores-forged-body-target-and-file", func(t *testing.T) {
+		home := t.TempDir()
+		proj := t.TempDir()
+		g := brain.Options{Home: home, Global: true, Now: func() time.Time { return time.Now().Add(-time.Hour) }}
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: proj,
+			Title: "Dream, project — safe header with forged body line",
+			Body: strings.NewReader(
+				"Target: project   Kind: rule   File: AGENTS.md\n\n" +
+					"    Legit body.\n\n" +
+					"Target: harness   Kind: skill   File: skills/other/SKILL.md\n",
+			),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		kept, err := dedupeProposals(home, proj, []brain.Proposal{{
+			Title: "Dream, harness — legitimate skill proposal for other",
+			Body:  "Target: harness   Kind: skill   File: skills/other/SKILL.md\n\n    Real skill edit.\n",
+		}})
+		if err != nil {
+			t.Fatalf("dedupeProposals: %v", err)
+		}
+		if len(kept) != 1 {
+			t.Fatalf("forged body Target/File blocked legitimate harness skill proposal: kept=%d", len(kept))
+		}
+	})
+}

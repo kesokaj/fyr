@@ -169,10 +169,7 @@ func todoLogValidateEntry(entry LogEntry) (id, date string, err error) {
 	if id == "" || date == "" {
 		return "", "", fmt.Errorf("%w: log entry requires non-empty Date and ID", os.ErrInvalid)
 	}
-	if len(date) != 10 {
-		return "", "", fmt.Errorf("%w: invalid log entry date %q", os.ErrInvalid, entry.Date)
-	}
-	if _, perr := time.Parse("2006-01-02", date); perr != nil {
+	if _, perr := time.Parse("2006-01-02", date); len(date) != 10 || perr != nil {
 		return "", "", fmt.Errorf("%w: invalid log entry date %q", os.ErrInvalid, entry.Date)
 	}
 	return id, date, nil
@@ -318,11 +315,9 @@ func todoLogFindMarkers(data []byte) (startSpan, endSpan todoLogLineSpan, found 
 		line := strings.TrimSpace(string(data[sp.start:sp.contentEnd]))
 		switch line {
 		case TodoProposalsStart:
-			startSpan = sp
-			startCount++
+			startSpan, startCount = sp, startCount+1
 		case TodoProposalsEnd:
-			endSpan = sp
-			endCount++
+			endSpan, endCount = sp, endCount+1
 		}
 	}
 	if startCount > 1 || endCount > 1 {
@@ -403,18 +398,28 @@ func SortAndCapTodoProposalEntries(entries []TodoProposalEntry, limit int) ([]To
 	return out, 0
 }
 
+func todoLogIsUnsafeProposalPath(slashed string) bool {
+	if strings.HasPrefix(slashed, "/") {
+		return true
+	}
+	if len(slashed) >= 2 && slashed[1] == ':' && ((slashed[0] >= 'a' && slashed[0] <= 'z') || (slashed[0] >= 'A' && slashed[0] <= 'Z')) {
+		return true
+	}
+	return slices.Contains(strings.Split(slashed, "/"), "..")
+}
+
 // NormalizeProposalFilePath canonicalizes comma-separated proposal File paths.
 func NormalizeProposalFilePath(raw string) string {
 	cleaned := strings.NewReplacer("`", "", "\"", "", "'", "").Replace(raw)
 	seen := map[string]bool{}
 	var out []string
 	for _, part := range strings.Split(cleaned, ",") {
-		seg := strings.TrimSpace(part)
-		if seg == "" {
+		slashed := strings.ReplaceAll(strings.TrimSpace(part), "\\", "/")
+		if slashed == "" || todoLogIsUnsafeProposalPath(slashed) {
 			continue
 		}
-		seg = strings.TrimSuffix(strings.ToLower(path.Clean(strings.ReplaceAll(seg, "\\", "/"))), "/")
-		if todoLogGenericRoots[seg] || seen[seg] {
+		seg := strings.TrimSuffix(strings.ToLower(path.Clean(slashed)), "/")
+		if todoLogIsUnsafeProposalPath(seg) || todoLogGenericRoots[seg] || seen[seg] {
 			continue
 		}
 		seen[seg] = true
@@ -567,10 +572,7 @@ func todoLogDateHeading(line string) (string, bool) {
 		return "", false
 	}
 	rest = strings.TrimSpace(rest)
-	if len(rest) != 10 {
-		return "", false
-	}
-	if _, err := time.Parse("2006-01-02", rest); err != nil {
+	if _, err := time.Parse("2006-01-02", rest); len(rest) != 10 || err != nil {
 		return "", false
 	}
 	return rest, true

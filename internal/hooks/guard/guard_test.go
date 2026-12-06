@@ -286,6 +286,40 @@ func TestKickoffGuardInteractiveResumeAllowed(t *testing.T) {
 			wantDec: "allow",
 		},
 		{
+			name: "allow_interactive_resume_3_space_fenced_directives",
+			in: AskInput{
+				LastUserInput: "Project: /repo. Run fyr resume.\n   ```markdown\nDone when: tests pass.\n   ```\nInterview me first.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
+			name: "deny_4_space_indented_fence_does_not_mask_done_when",
+			in: AskInput{
+				LastUserInput: "Project: /repo.\n    ```\nDone when: tests pass.\n    ```",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "deny_30_blank_lines_between_project_and_done_when",
+			in: AskInput{
+				LastUserInput: "Project: /repo.\n" + strings.Repeat("\n", 30) + "Done when: tests pass.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "deny",
+			wantSub: "[KICKOFF_GUARD]",
+		},
+		{
+			name: "allow_huge_unclosed_fence_bounded",
+			in: AskInput{
+				LastUserInput: "Project: /repo.\n```\n" + strings.Repeat("code line\n", 500) + "Done when: tests pass.",
+				ToolCallArgs:  normalQ,
+			},
+			wantDec: "allow",
+		},
+		{
 			name: "deny_multiparagraph_kickoff_done_when",
 			in: AskInput{
 				LastUserInput: "Project: /repo/fyr.\n\nImplement W2 narrowing carefully.\nPreserve existing guard behavior.\n\nDone when: go test ./internal/hooks/guard passes.",
@@ -433,6 +467,31 @@ func TestKickoffGuardInteractiveResumeAllowed(t *testing.T) {
 			"review standing approvals later",
 		}
 
+		lines30Blanks := append([]string{"project: /repo"}, make([]string, 30)...)
+		lines30Blanks = append(lines30Blanks, "done when: tests pass")
+
+		linesFourSpaceFence := []string{
+			"project: /repo",
+			"    ```",
+			"done when: tests pass",
+		}
+		linesTabFence := []string{
+			"project: /repo",
+			"\t```",
+			"done when: tests pass",
+		}
+		linesThreeSpaceFence := []string{
+			"project: /repo",
+			"   ```",
+			"done when: tests pass",
+			"   ```",
+		}
+		linesHugeUnclosedFence := append([]string{"project: /repo", "```"}, make([]string, 500)...)
+		for i := 2; i < len(linesHugeUnclosedFence); i++ {
+			linesHugeUnclosedFence[i] = "fence content"
+		}
+		linesHugeClosedFence := append(slices.Clone(linesHugeUnclosedFence), "```", "done when: tests pass")
+
 		headerCases := []struct {
 			name  string
 			lines []string
@@ -445,6 +504,12 @@ func TestKickoffGuardInteractiveResumeAllowed(t *testing.T) {
 			{"fenced_lines_excluded_from_24_cap", linesWithFenceNotCounted, true},
 			{"project_inside_fence_ignored", linesProjectInFence, false},
 			{"non_anchored_directives_ignored", linesNonAnchoredCue, false},
+			{"30_blank_lines_between_project_and_cue_matches", lines30Blanks, true},
+			{"4_space_fence_does_not_mask_cue", linesFourSpaceFence, true},
+			{"tab_fence_does_not_mask_cue", linesTabFence, true},
+			{"3_space_fence_masks_cue", linesThreeSpaceFence, false},
+			{"huge_unclosed_fence_bounded", linesHugeUnclosedFence, false},
+			{"huge_closed_fence_exceeds_scan_cap", linesHugeClosedFence, false},
 		}
 		for _, hc := range headerCases {
 			t.Run(hc.name, func(t *testing.T) {

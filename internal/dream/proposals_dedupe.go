@@ -11,6 +11,7 @@ import (
 type proposalMeta struct {
 	rawTitle    string
 	target      string
+	hasTarget   bool
 	kind        string
 	file        string
 	sessionID   string
@@ -72,10 +73,117 @@ func parseProposalMeta(title, body string) proposalMeta {
 	if strings.HasPrefix(lowTitle, "dream, harness") || strings.HasPrefix(lowTitle, "auto, harness") {
 		m.target = "harness"
 	}
-	for _, ln := range strings.Split(body, "\n") {
+	hasHeaderEvidence := false
+	for _, ln := range dreamProposalHeaderLines(body) {
+		if strings.HasPrefix(strings.ToLower(ln), "evidence:") {
+			hasHeaderEvidence = true
+		}
 		dreamDedupeParseBodyLine(ln, &m)
 	}
+	if !hasHeaderEvidence && m.sessionID == "" {
+		m.sessionID = dreamFooterSessionID(body)
+	}
 	return m
+}
+
+func dreamProposalHeaderLines(body string) []string {
+	norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
+	lines := strings.Split(norm, "\n")
+	var out []string
+	inDream := false
+	for i, raw := range lines {
+		if raw != strings.TrimLeft(raw, " \t") {
+			break
+		}
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			if !dreamContinueHeaderOnBlank(out, inDream, lines[i+1:]) {
+				break
+			}
+			inDream = false
+			continue
+		}
+		if dreamIsPreambleHeaderLine(line, out, inDream) {
+			inDream = true
+			continue
+		}
+		if !dreamLooksLikeHeaderKV(line) {
+			break
+		}
+		inDream = false
+		out = append(out, line)
+	}
+	return out
+}
+
+func dreamContinueHeaderOnBlank(out []string, inDream bool, rest []string) bool {
+	if len(out) == 0 || inDream {
+		return true
+	}
+	return dreamOnlyConsolidateMeta(out) && dreamNextNonBlankStartsWith(rest, "Dream of ")
+}
+
+func dreamIsPreambleHeaderLine(line string, out []string, inDream bool) bool {
+	if strings.HasPrefix(line, "Dream of ") && (len(out) == 0 || dreamOnlyConsolidateMeta(out)) {
+		return true
+	}
+	return inDream && strings.HasPrefix(line, "Left out: ")
+}
+
+func dreamOnlyConsolidateMeta(headers []string) bool {
+	for _, h := range headers {
+		low := strings.ToLower(h)
+		if !strings.HasPrefix(low, "occurrences:") &&
+			!strings.HasPrefix(low, "lastseen:") &&
+			!strings.HasPrefix(low, "last_seen:") &&
+			!strings.HasPrefix(low, "reportdate:") &&
+			!strings.HasPrefix(low, "report_date:") {
+			return false
+		}
+	}
+	return len(headers) > 0
+}
+
+func dreamNextNonBlankStartsWith(lines []string, prefix string) bool {
+	for _, raw := range lines {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" {
+			return strings.HasPrefix(trimmed, prefix)
+		}
+	}
+	return false
+}
+
+func dreamLooksLikeHeaderKV(line string) bool {
+	k, _, ok := strings.Cut(line, ":")
+	if !ok || k == "" || len(k) > 32 {
+		return false
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if (c < 'A' || c > 'Z') && (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func dreamFooterSessionID(body string) string {
+	norm := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(body)
+	for _, ln := range strings.Split(norm, "\n") {
+		if sid := dreamExtractConversationSession(ln); sid != "" {
+			return sid
+		}
+	}
+	return ""
+}
+
+func dreamExtractConversationSession(ln string) string {
+	if rest, ok := strings.CutPrefix(ln, "Evidence: conversation "); ok {
+		if fs := strings.Fields(rest); len(fs) > 0 {
+			return fs[0]
+		}
+	}
+	return ""
 }
 
 func dreamDedupeDraftKey(title, body string) string {
@@ -104,16 +212,17 @@ func dreamDedupeParseBodyLine(ln string, m *proposalMeta) {
 		if m.actionScope == "" {
 			m.actionScope = strings.ToLower(strings.TrimSpace(strings.TrimPrefix(ln, "ActionScope: ")))
 		}
+	case strings.HasPrefix(strings.ToLower(ln), "kind:"):
+		if m.kind == "" {
+			m.kind = strings.ToLower(strings.TrimSpace(ln[len("kind:"):]))
+		}
 	case strings.HasPrefix(strings.ToLower(ln), "file:"):
 		if m.file == "" {
 			m.file = strings.TrimSpace(ln[len("file:"):])
 		}
 	case strings.HasPrefix(ln, "Evidence: conversation "):
 		if m.sessionID == "" {
-			rest := strings.TrimPrefix(ln, "Evidence: conversation ")
-			if fs := strings.Fields(rest); len(fs) > 0 {
-				m.sessionID = fs[0]
-			}
+			m.sessionID = dreamExtractConversationSession(ln)
 		}
 	}
 }
@@ -124,27 +233,50 @@ func parseTargetLine(ln string, m *proposalMeta) {
 		return
 	}
 	if t, after, ok := strings.Cut(rest, "Kind:"); ok {
-		if strings.EqualFold(strings.TrimSpace(t), "harness") {
-			m.target = "harness"
-		} else {
-			m.target = "project"
+		dreamSetTargetIfUnset(t, m)
+		dreamParseKindAndFile(after, m)
+		return
+	}
+	if t, f, ok := strings.Cut(rest, "File:"); ok {
+		if m.file == "" {
+			m.file = strings.TrimSpace(f)
 		}
-		if k, f, ok := strings.Cut(after, "File:"); ok {
+		rest = t
+	}
+	dreamSetTargetIfUnset(rest, m)
+}
+
+func dreamParseKindAndFile(after string, m *proposalMeta) {
+	if k, f, ok := strings.Cut(after, "File:"); ok {
+		if m.kind == "" {
 			m.kind = strings.ToLower(strings.TrimSpace(k))
+		}
+		if m.file == "" {
 			m.file = strings.TrimSpace(f)
 		}
 		return
 	}
-	if t, f, ok := strings.Cut(rest, "File:"); ok {
-		m.file = strings.TrimSpace(f)
-		rest = t
-	}
-	if fields := strings.Fields(rest); len(fields) > 0 {
-		if strings.EqualFold(fields[0], "harness") {
-			m.target = "harness"
-		} else if strings.EqualFold(fields[0], "project") {
-			m.target = "project"
+	if m.kind == "" {
+		if fs := strings.Fields(after); len(fs) > 0 {
+			m.kind = strings.ToLower(fs[0])
 		}
+	}
+}
+
+func dreamSetTargetIfUnset(raw string, m *proposalMeta) {
+	if m.hasTarget {
+		return
+	}
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return
+	}
+	if strings.EqualFold(fields[0], "harness") {
+		m.target = "harness"
+		m.hasTarget = true
+	} else if strings.EqualFold(fields[0], "project") {
+		m.target = "project"
+		m.hasTarget = true
 	}
 }
 
