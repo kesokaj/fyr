@@ -687,6 +687,8 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"}],"content":"Re-running command."}`,
 			`{"type":"GENERIC","status":"DONE","content":"Showing lines 1-1 of 1\n1: preview\nerror: queued cmd failed"}`,
 			`{"type":"GENERIC","status":"DONE","content":"Showing lines 1-2 of 2\n1: preview\nerror: anonymous showing lines skipped"}`,
+			`[... dropped 3 earlier steps ...]`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 1\nCommand output:\nShowing lines 1-2 of 2\n1: line\nerror: post-truncation cmd failed"}`,
 		}, "\n")
 
 		got := buildSessionDigest("conv-fifo-sl", "antigravity conv-fifo-sl", raw)
@@ -697,6 +699,7 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 			"error: build step 1 failed",
 			"panic: nil pointer",
 			"error: queued cmd failed",
+			"Command exited with code 1",
 		}
 		if !slices.Equal(got.Errors, wantErrors) {
 			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)

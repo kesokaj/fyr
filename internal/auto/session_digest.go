@@ -353,15 +353,18 @@ func hasShowingLinesBody(content string) bool {
 		if line == "" {
 			continue
 		}
-		if sawHeader {
-			if isNumberedFileLine(line) {
-				return true
+		low := strings.ToLower(line)
+		if !sawHeader {
+			if strings.HasPrefix(low, "created at:") || strings.HasPrefix(low, "completed at:") {
+				continue
 			}
-			sawHeader = false
+			if isShowingLinesWithDigits(low) {
+				sawHeader = true
+				continue
+			}
+			return false
 		}
-		if isShowingLinesWithDigits(strings.ToLower(line)) {
-			sawHeader = true
-		}
+		return isNumberedFileLine(line)
 	}
 	return false
 }

@@ -474,3 +474,63 @@ func TestRecommendedActionCannotForgeEvidenceOrDisqualifier(t *testing.T) {
 		t.Errorf("RecommendedAction forged proposal disqualifier:\n%s", disqBody)
 	}
 }
+
+func TestExpireStaleProposalPreservesOperatorAndDryRun(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := t.TempDir()
+	writeTree(t, root, "skills/golang/SKILL.md", "---\nname: golang\n---\n")
+	writeTree(t, root, "workflows/release_gate.py", "# gate\n")
+
+	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return runAt }}
+	opID, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: root,
+		Title: "Migrate workflows/preflight_gate.py references",
+		Body:  strings.NewReader("Target: harness\nEvidence: BUG-599\n\nRetire old workflows/preflight_gate.py hooks.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoID, err := brain.Add(g, brain.AddInput{
+		Kind: "proposal", Status: "queued", Project: root,
+		Title: "Auto, harness — tune skills/fyr-preflight",
+		Body:  strings.NewReader("Target: harness\nProvenance: derived\nEvidence: BUG-599\n\n    Tune skills/fyr-preflight.\n"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dryRun := &run{o: Options{Home: home, Repo: root, Now: func() time.Time { return runAt }}, dry: true}
+	_ = dryRun.collectHarnessCandidates(root, true)
+	recs, _, err := brain.Get(g, []string{opID, autoID})
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("brain.Get dry: %v (%d)", err, len(recs))
+	}
+	for _, rec := range recs {
+		if rec.Status != "queued" {
+			t.Errorf("dry run mutated %s status to %q", rec.ID, rec.Status)
+		}
+	}
+
+	realRun := &run{o: Options{Home: home, Repo: root, Now: func() time.Time { return runAt }}}
+	_ = realRun.triggerHarnessEdit(root)
+	recs, _, err = brain.Get(g, []string{opID, autoID})
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("brain.Get real: %v (%d)", err, len(recs))
+	}
+	for _, rec := range recs {
+		if rec.ID == opID && rec.Status != "queued" {
+			t.Errorf("operator proposal %s auto-rejected by triggerHarnessEdit: status=%q", opID, rec.Status)
+		}
+		if rec.ID == autoID && rec.Status != "rejected" {
+			t.Errorf("derived retired proposal %s not rejected by triggerHarnessEdit: status=%q", autoID, rec.Status)
+		}
+	}
+
+	// ReportDate before Dream of ... stays in consolidated header block.
+	bodyWithReportDate := "Occurrences: 2\nReportDate: 2026-12-01\n\nDream of ~/repo, 2026-12-01.\n\nTarget: harness   File: skills/golang/SKILL.md\n\n    Detail.\n"
+	headers := strings.Join(proposalHeaderLines(bodyWithReportDate), "\n")
+	if !strings.Contains(headers, "Target: harness   File: skills/golang/SKILL.md") {
+		t.Errorf("proposalHeaderLines with ReportDate dropped Target/File:\n%s", headers)
+	}
+}

@@ -94,6 +94,9 @@ func (r *run) collectHarnessCandidates(root string, expireStale bool) []proposal
 }
 
 func (r *run) expireStaleProposal(root string, rec brain.Record) {
+	if r.dry || !isAutoOrDreamProposal(rec) {
+		return
+	}
 	missing := missingProposalTargets(root, rec)
 	if len(missing) == 0 {
 		return
@@ -102,7 +105,9 @@ func (r *run) expireStaleProposal(root string, rec brain.Record) {
 	note := fmt.Sprintf("## Auto-rejected\n\nTarget(s) no longer exist in checkout: %s.", strings.Join(missing, ", "))
 	body := strings.TrimRight(rec.Body, "\n") + "\n\n" + note
 	g := brain.Options{Home: r.o.Home, Global: true, Now: r.o.Now}
-	_ = brain.Edit(g, brain.EditInput{ID: rec.ID, Status: &rejected, Body: strings.NewReader(redact.Redact(body))})
+	if brain.Edit(g, brain.EditInput{ID: rec.ID, Status: &rejected, Body: strings.NewReader(redact.Redact(body))}) == nil {
+		r.invalidateProposalCache()
+	}
 }
 
 func proposalFileHeaderValue(line string) string {
@@ -304,7 +309,9 @@ func isDreamPreambleHeaderLine(line string, out []string, inDream bool) bool {
 func onlyConsolidateMetaHeaders(headers []string) bool {
 	for _, h := range headers {
 		low := strings.ToLower(h)
-		if !strings.HasPrefix(low, "occurrences:") && !strings.HasPrefix(low, "lastseen:") && !strings.HasPrefix(low, "last_seen:") {
+		if !strings.HasPrefix(low, "occurrences:") &&
+			!strings.HasPrefix(low, "lastseen:") && !strings.HasPrefix(low, "last_seen:") &&
+			!strings.HasPrefix(low, "reportdate:") && !strings.HasPrefix(low, "report_date:") {
 			return false
 		}
 	}
