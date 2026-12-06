@@ -4,6 +4,7 @@
 
 ## 2026-12-06
 
+- 11:54 · [session] Handoff — 2026-12-06 — Released v11.1.1 & Cleared Backlog/Proposals (HANDOFF-2026-12-06-1154-handoff-2026-12-06-released-v11-1-1-cleared-back)
 - 11:49 · [proposal] applied:66d61426: Creds SQLite scanner requires verified origin, leaf-cell bounds, and column validation (PROPOSAL-2026-12-06-1055-dream-project-creds-sqlite-scanner-requires-veri)
 - 11:44 · [proposal] rejected: Fix gatekeeper/loop completion detection for finished phases and shards (PROPOSAL-2026-12-06-1057-auto-project-fix-gatekeeper-loop-completion-dete)
 - 11:44 · [proposal] rejected: Guard failed-trial metric ingestion against zeroing tokens and creating empty DBs (PROPOSAL-2026-12-06-1057-auto-project-guard-failed-trial-metric-ingestion)
