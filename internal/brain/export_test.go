@@ -3,7 +3,9 @@ package brain
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -710,4 +712,109 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("LOG.md UUID elision mismatch:\n%s", string(logAfter))
 		}
 	})
+}
+
+func TestSyncRepoTodoAndLogCap(t *testing.T) {
+	t.Parallel()
+	home, dir := t.TempDir(), repo(t)
+	if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte("# TODO\n\n## Now\n\nNone.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty home returns nil without creating brain.db.
+	if got, err := DisplayedRepoProposals(t.TempDir(), dir); err != nil || len(got) != 0 {
+		t.Fatalf("DisplayedRepoProposals empty home = (%+v, %v), want (nil, nil)", got, err)
+	}
+
+	// Seed 25 open proposals: 20 on 2026-10-25 (with newest Updated on lowest ID to verify Date DESC, ID DESC order) and 5 on 2026-10-20.
+	for i := 1; i <= 20; i++ {
+		ts := fixed.Add(time.Duration(21-i) * time.Minute)
+		g := Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return ts }}
+		id := fmt.Sprintf("PROPOSAL-2026-10-25-0001-p%02d", i)
+		if _, err := Add(g, AddInput{
+			Kind:    "proposal",
+			ID:      id,
+			Title:   fmt.Sprintf("Auto, project — top proposal %02d", i),
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+	}
+	olderDate := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 5; i++ {
+		ts := olderDate.Add(time.Duration(i) * time.Minute)
+		g := Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return ts }}
+		id := fmt.Sprintf("PROPOSAL-2026-10-20-0001-old%02d", i)
+		if _, err := Add(g, AddInput{
+			Kind:    "proposal",
+			ID:      id,
+			Title:   fmt.Sprintf("Auto, project — older proposal %02d", i),
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+	}
+
+	displayed, err := DisplayedRepoProposals(home, dir)
+	if err != nil {
+		t.Fatalf("DisplayedRepoProposals: %v", err)
+	}
+	if len(displayed) != trail.MaxTodoProposals {
+		t.Fatalf("len(DisplayedRepoProposals) = %d, want %d", len(displayed), trail.MaxTodoProposals)
+	}
+	if displayed[0].ID != "PROPOSAL-2026-10-25-0001-p20" || displayed[19].ID != "PROPOSAL-2026-10-25-0001-p01" {
+		t.Fatalf("display order mismatch: first=%s last=%s", displayed[0].ID, displayed[19].ID)
+	}
+
+	res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, nil)
+	if err != nil {
+		t.Fatalf("SyncRepoTodoAndLog: %v", err)
+	}
+	if !res.TodoChanged || res.ProposalCount != trail.MaxTodoProposals {
+		t.Fatalf("SyncRepoTodoAndLog res = %+v, want TodoChanged=true ProposalCount=%d", res, trail.MaxTodoProposals)
+	}
+
+	rawJSON, err := json.Marshal(res)
+	if err != nil {
+		t.Fatalf("json.Marshal(TodoSyncResult): %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	if _, hasOmitted := decoded["omittedCount"]; hasOmitted || len(decoded) != 4 {
+		t.Fatalf("TodoSyncResult JSON keys mutated: %v", decoded)
+	}
+
+	todoBytes, err := os.ReadFile(filepath.Join(dir, "TODO.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	todoText := string(todoBytes)
+	_, afterStart, ok := strings.Cut(todoText, trail.TodoProposalsStart+"\n")
+	if !ok {
+		t.Fatalf("missing start marker in:\n%s", todoText)
+	}
+	inside, _, ok := strings.Cut(afterStart, "\n"+trail.TodoProposalsEnd)
+	if !ok {
+		t.Fatalf("missing end marker in:\n%s", todoText)
+	}
+	lines := strings.Split(inside, "\n")
+	if len(lines) != trail.MaxTodoProposals+1 {
+		t.Fatalf("rendered block lines = %d, want %d:\n%s", len(lines), trail.MaxTodoProposals+1, inside)
+	}
+	for i, r := range displayed {
+		if !strings.Contains(lines[i], "("+r.ID+")") {
+			t.Errorf("line %d = %q, want %s", i, lines[i], r.ID)
+		}
+	}
+	wantFooter := "- … +5 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)"
+	if lines[trail.MaxTodoProposals] != wantFooter {
+		t.Fatalf("footer = %q, want %q", lines[trail.MaxTodoProposals], wantFooter)
+	}
+	if strings.Contains(todoText, "PROPOSAL-2026-10-20-0001-old") {
+		t.Fatalf("omitted proposal leaked into TODO.md:\n%s", todoText)
+	}
 }

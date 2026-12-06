@@ -2,6 +2,7 @@ package check
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,4 +426,89 @@ func TestTodoSyncCheck(t *testing.T) {
 			t.Fatalf("unexpected todo-proposal-sync notes: %v\nTODO.md:\n%s", notes, updatedTodo)
 		}
 	})
+}
+
+func TestTodoSyncCheckCapParity(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	dir := repo(t, map[string]string{"TODO.md": "# TODO\n\n## Now\n\nNone.\n"})
+
+	var topIDs, omittedIDs []string
+	topDate := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 20; i++ {
+		ts := topDate.Add(time.Duration(i) * time.Minute)
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return ts }}
+		id := fmt.Sprintf("PROPOSAL-2026-11-30-0001-top%02d", i)
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind:    "proposal",
+			ID:      id,
+			Title:   fmt.Sprintf("Auto, project — top proposal %02d", i),
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+		topIDs = append(topIDs, id)
+	}
+	oldDate := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	for i := 1; i <= 5; i++ {
+		ts := oldDate.Add(time.Duration(i) * time.Minute)
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return ts }}
+		id := fmt.Sprintf("PROPOSAL-2026-11-20-0001-old%02d", i)
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind:    "proposal",
+			ID:      id,
+			Title:   fmt.Sprintf("Auto, project — old proposal %02d", i),
+			Project: dir,
+			Body:    strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add %s: %v", id, err)
+		}
+		omittedIDs = append(omittedIDs, id)
+	}
+
+	// 1. Capped 20-row sync -> 0 findings, 0 advisory notes (21st-25th IDs omitted and NOT flagged).
+	if _, err := brain.SyncRepoTodoAndLog(brain.Options{Home: home, Dir: dir}, nil); err != nil {
+		t.Fatalf("SyncRepoTodoAndLog: %v", err)
+	}
+	repSynced := runWithHome(t, dir, home)
+	same(t, repSynced.Findings)
+	if notes := todoSyncNoteLines(repSynced); len(notes) != 0 {
+		t.Fatalf("expected 0 todo-proposal-sync notes for capped TODO.md, got %v", notes)
+	}
+
+	// 2. Uncapped 25-row TODO.md -> emits non-blocking surplus advisory note (0 findings).
+	var uncappedRows []string
+	for _, id := range topIDs {
+		uncappedRows = append(uncappedRows, "- 2026-11-30 · [project/rule] row ("+id+")")
+	}
+	for _, id := range omittedIDs {
+		uncappedRows = append(uncappedRows, "- 2026-11-20 · [project/rule] row ("+id+")")
+	}
+	writeRepoFile(t, dir, "TODO.md", "# TODO\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(uncappedRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
+	repUncapped := runWithHome(t, dir, home)
+	same(t, repUncapped.Findings)
+	uncappedNotes := todoSyncNoteLines(repUncapped)
+	wantCapNote := "todo-proposal-sync: TODO.md lists 25 proposals (display cap 20); run fyr record sync-todo"
+	if len(uncappedNotes) != 1 || uncappedNotes[0] != wantCapNote {
+		t.Fatalf("uncapped notes = %v, want [%q]", uncappedNotes, wantCapNote)
+	}
+
+	// 3. Missing one of the top-20 IDs flags missing ID, while omitted 21st-25th IDs are NOT flagged.
+	var missingTopRows []string
+	for _, id := range topIDs[1:] {
+		missingTopRows = append(missingTopRows, "- 2026-11-30 · [project/rule] row ("+id+")")
+	}
+	writeRepoFile(t, dir, "TODO.md", "# TODO\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(missingTopRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
+	repMissingTop := runWithHome(t, dir, home)
+	same(t, repMissingTop.Findings)
+	missingNotes := todoSyncNoteLines(repMissingTop)
+	if len(missingNotes) != 1 || !strings.Contains(missingNotes[0], topIDs[0]) {
+		t.Fatalf("missing top-20 notes = %v, want %s flagged", missingNotes, topIDs[0])
+	}
+	for _, oid := range omittedIDs {
+		if strings.Contains(missingNotes[0], oid) {
+			t.Errorf("omitted proposal %s unexpectedly flagged as missing in %q", oid, missingNotes[0])
+		}
+	}
 }

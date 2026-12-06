@@ -377,6 +377,29 @@ func OpenRepoProposals(home, root string) ([]Record, error) {
 	return syncTodoFilterProposals(all, scope, top), nil
 }
 
+// DisplayedRepoProposals returns up to trail.MaxTodoProposals open repo
+// proposals in the display order rendered into TODO.md.
+func DisplayedRepoProposals(home, root string) ([]Record, error) {
+	recs, err := OpenRepoProposals(home, root)
+	if err != nil || len(recs) == 0 {
+		return nil, err
+	}
+	entries := syncTodoMapEntries(recs)
+	shown, _ := trail.SortAndCapTodoProposalEntries(entries, trail.MaxTodoProposals)
+	byID := make(map[string][]int, len(recs))
+	for i := range recs {
+		byID[entries[i].ID] = append(byID[entries[i].ID], i)
+	}
+	out := make([]Record, 0, len(shown))
+	for _, e := range shown {
+		if q := byID[e.ID]; len(q) > 0 {
+			out = append(out, recs[q[0]])
+			byID[e.ID] = q[1:]
+		}
+	}
+	return out, nil
+}
+
 // PreflightSyncRepoTodoAndLog validates TODO.md and LOG.md writability before
 // persisting a handoff record in dir.
 func PreflightSyncRepoTodoAndLog(dir string) error {
@@ -431,7 +454,7 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 		Root:          top,
 		TodoChanged:   todoChanged,
 		LogChanged:    logChanged,
-		ProposalCount: len(entries),
+		ProposalCount: min(len(entries), trail.MaxTodoProposals),
 	}, nil
 }
 

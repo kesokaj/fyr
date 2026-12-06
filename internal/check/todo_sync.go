@@ -143,10 +143,13 @@ func (k *checker) todoProposalSyncNotes(home string, propIDs map[string]bool, ma
 	if markerErr != "" {
 		notes = append(notes, "todo-proposal-sync: "+markerErr)
 	}
+	if len(propIDs) > trail.MaxTodoProposals {
+		notes = append(notes, fmt.Sprintf("todo-proposal-sync: TODO.md lists %d proposals (display cap %d); run fyr record sync-todo", len(propIDs), trail.MaxTodoProposals))
+	}
 	if strings.TrimSpace(home) == "" {
 		return notes
 	}
-	openProps, err := brain.OpenRepoProposals(home, k.top)
+	openProps, err := brain.DisplayedRepoProposals(home, k.top)
 	if err != nil {
 		return append(notes, fmt.Sprintf("todo-proposal-sync: could not read open proposals: %v", err))
 	}

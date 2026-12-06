@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +25,8 @@ const (
 	TodoProposalsHeading = "## Auto / Proposals"
 	// MaxLogEntryRunes caps formatted LOG.md bullet lines in Unicode runes.
 	MaxLogEntryRunes = 240
+	// MaxTodoProposals caps rendered rows in TODO.md ## Auto / Proposals.
+	MaxTodoProposals = 20
 )
 
 const (
@@ -374,12 +377,18 @@ func todoLogAppendSep(data []byte) string {
 	return "\n\n"
 }
 
-func todoLogFormatProposalRows(entries []TodoProposalEntry) []string {
+var todoLogGenericRoots = map[string]bool{
+	"": true, ".": true, "skills": true, "rules": true, "workflows": true, "agents": true, "commands": true,
+}
+
+// SortAndCapTodoProposalEntries returns a cloned slice sorted by Date DESC,
+// ID DESC, Summary ASC, capped at limit when limit > 0, plus the omitted count.
+func SortAndCapTodoProposalEntries(entries []TodoProposalEntry, limit int) ([]TodoProposalEntry, int) {
 	if len(entries) == 0 {
-		return nil
+		return nil, 0
 	}
-	sorted := slices.Clone(entries)
-	slices.SortFunc(sorted, func(a, b TodoProposalEntry) int {
+	out := slices.Clone(entries)
+	slices.SortStableFunc(out, func(a, b TodoProposalEntry) int {
 		if a.Date != b.Date {
 			return strings.Compare(b.Date, a.Date)
 		}
@@ -388,9 +397,44 @@ func todoLogFormatProposalRows(entries []TodoProposalEntry) []string {
 		}
 		return strings.Compare(a.Summary, b.Summary)
 	})
-	rows := make([]string, 0, len(sorted))
-	for _, e := range sorted {
+	if limit > 0 && len(out) > limit {
+		return out[:limit:limit], len(out) - limit
+	}
+	return out, 0
+}
+
+// NormalizeProposalFilePath canonicalizes comma-separated proposal File paths.
+func NormalizeProposalFilePath(raw string) string {
+	cleaned := strings.NewReplacer("`", "", "\"", "", "'", "").Replace(raw)
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(cleaned, ",") {
+		seg := strings.TrimSpace(part)
+		if seg == "" {
+			continue
+		}
+		seg = strings.TrimSuffix(strings.ToLower(path.Clean(strings.ReplaceAll(seg, "\\", "/"))), "/")
+		if todoLogGenericRoots[seg] || seen[seg] {
+			continue
+		}
+		seen[seg] = true
+		out = append(out, seg)
+	}
+	slices.Sort(out)
+	return strings.Join(out, ",")
+}
+
+func todoLogFormatProposalRows(entries []TodoProposalEntry) []string {
+	shown, omitted := SortAndCapTodoProposalEntries(entries, MaxTodoProposals)
+	if len(shown) == 0 {
+		return nil
+	}
+	rows := make([]string, 0, len(shown)+1)
+	for _, e := range shown {
 		rows = append(rows, todoLogFormatProposalRow(e))
+	}
+	if omitted > 0 {
+		rows = append(rows, fmt.Sprintf("- … +%d older queued proposals omitted (run `fyr record list --global --kind proposal --open`)", omitted))
 	}
 	return rows
 }
