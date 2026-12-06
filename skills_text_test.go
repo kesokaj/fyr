@@ -499,3 +499,92 @@ func TestW4ReviewChecklistAndGoReviewPins(t *testing.T) {
 		},
 	})
 }
+
+// TestCleanRoomSkillContracts pins Memory-as-Inbox contracts across memory,
+// retro, dream, and dreamer prompts alongside global/project release-nudge and
+// docs/deploy.md pins (PLAN-2026-12-06-1230 Phase 3B, D5, D12, ADR-547).
+func TestCleanRoomSkillContracts(t *testing.T) {
+	t.Parallel()
+	assertSkillTextCases(t, []skillTextCase{
+		{
+			name: "fyr-project-memory-inbox",
+			path: "skills/fyr-project-memory/SKILL.md",
+			want: []string{"### Memory-as-Inbox (Clean-Room Rule)", "staging inbox", "recall cache", "/fyr-retro", "/fyr-dream", "docs/deploy.md"},
+		},
+		{
+			name: "fyr-retro-inbox",
+			path: "skills/fyr-retro/SKILL.md",
+			want: []string{"Memory-as-Inbox", "Git-graduation", "docs/deploy.md", "retiring"},
+		},
+		{
+			name: "fyr-retro-sources-inbox",
+			path: "skills/fyr-retro/references/sources-and-harness.md",
+			want: []string{"Memory-as-Inbox", "Git-graduation", "docs/deploy.md"},
+		},
+		{
+			name: "fyr-dream-step3-inbox",
+			path: "skills/fyr-dream/SKILL.md",
+			sec:  "## Step 3: One verdict per memory",
+			want: []string{"Memory-as-Inbox", "docs/deploy.md", "inline code comment", "regression test", "Git-graduation"},
+		},
+		{
+			name: "dreamer-inbox-target-guard",
+			path: "agents/dreamer/agent.md",
+			sec:  "## Candidate tests",
+			want: []string{"Memory-as-Inbox", "memory-consolidate", "MEMORY-<slug>", "Target", "NEVER put `AGENTS.md`, `rules/`, or `agents/` in the `Target`"},
+		},
+		{
+			name: "context-agents-clean-room",
+			path: "context/AGENTS.md",
+			want: []string{"Time for a new release", "docs/deploy.md"},
+		},
+		{
+			name: "repo-agents-clean-room",
+			path: "AGENTS.md",
+			want: []string{"Time for a new release", "docs/deploy.md"},
+		},
+	})
+	assertDreamerCandidatesSafe(t)
+}
+
+func dreamerCandidatesBadTargets(block string) []string {
+	var errs []string
+	for _, ln := range strings.Split(block, "\n") {
+		cols := strings.Split(ln, "|")
+		if !strings.HasPrefix(ln, "| ") || len(cols) < 5 || strings.TrimSpace(cols[1]) == "#" {
+			continue
+		}
+		kind := strings.Trim(strings.TrimSpace(cols[2]), "`")
+		if kind != "skill-edit" && kind != "skill-create" && kind != "memory-consolidate" {
+			errs = append(errs, "invalid Kind "+cols[2])
+		}
+		for _, bad := range []string{"AGENTS.md", "rules/", "agents/"} {
+			if strings.Contains(cols[3], bad) {
+				errs = append(errs, "forbidden Target "+cols[3]+" names "+bad)
+			}
+		}
+	}
+	return errs
+}
+
+func assertDreamerCandidatesSafe(t *testing.T) {
+	t.Helper()
+	if got := dreamerCandidatesBadTargets("| 1 | memory-consolidate | `AGENTS.md` | \"grad\" | `MEMORY-x` |"); len(got) == 0 {
+		t.Fatal("dreamerCandidatesBadTargets self-check failed to reject AGENTS.md Target")
+	}
+	if got := dreamerCandidatesBadTargets("| 1 | git-grad | `MEMORY-x` | \"grad\" | `MEMORY-x` |"); len(got) == 0 {
+		t.Fatal("dreamerCandidatesBadTargets self-check failed to reject non-standard Kind")
+	}
+	raw := readSkill(t, "agents/dreamer/agent.md")
+	_, rest, ok := strings.Cut(raw, "\n## Candidates\n")
+	if !ok {
+		t.Fatal("agents/dreamer/agent.md missing ## Candidates block")
+	}
+	block, _, _ := strings.Cut(rest, "\n## Left alone\n")
+	if !strings.Contains(block, "Kind (skill-edit / skill-create / memory-consolidate)") {
+		t.Error("agents/dreamer/agent.md missing strict Candidates Kind header")
+	}
+	for _, msg := range dreamerCandidatesBadTargets(block) {
+		t.Errorf("agents/dreamer/agent.md Candidates sample violation: %s", msg)
+	}
+}

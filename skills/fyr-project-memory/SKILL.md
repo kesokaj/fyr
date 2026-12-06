@@ -37,6 +37,10 @@ Do not save:
 
 When the user asks you to remember something that is one of those, ask what was non-obvious about it and save that instead.
 
+### Memory-as-Inbox (Clean-Room Rule)
+
+`MEMORY-*` is a per-machine staging inbox and recall cache — never the sole permanent home of a critical build, test, security, or release invariant (`brain.db` does not ship in a bare `git clone`). When saving a memory that encodes a critical invariant, mark it as a Git-graduation candidate for `/fyr-retro` (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `docs/deploy.md`, inline code comments, or a regression test) and retire the duplicate memory in `/fyr-dream` once graduated.
+
 ## How to save
 
 Write the body to `.agents/scratch/memory-<slug>.md` with the file tool, then store it:
@@ -62,7 +66,7 @@ fyr memory add --type procedural --name no-db-mocks --description "integration t
 
 ## Tidying
 
-`/fyr-dream` consolidates the memory interactively: stale, duplicate and graduated memories, with a gate before anything is retired. The hourly `fyr dream` job only proposes, as global `proposal` records. Never retire a memory outside `/fyr-dream`; updating one by its name is a save, not a rewrite.
+`/fyr-dream` consolidates the memory interactively: stale, duplicate and graduated memories (including **Memory-as-Inbox** invariants once pinned in Git), with a gate before anything is retired. The hourly `fyr dream` job only proposes, as global `proposal` records. Never retire a memory outside `/fyr-dream`; updating one by its name is a save, not a rewrite.
 
 ## Passive correction logging
 

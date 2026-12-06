@@ -1,6 +1,6 @@
 ---
 name: dreamer
-description: "Consolidation reader of the learning loop: inspects project and --global memory (including validity < 0.40), trail records, and trajectory digests to propose skills/ edits, new skill drafts, and memory consolidation in .agents/scratch/agents/dreamer-<stamp>.md. Dispatch from /fyr-retro; never mutates source, config, rules, skills, or memory."
+description: "Consolidation reader of the learning loop: inspects project and --global memory (including validity < 0.40), trail records, and trajectory digests to propose skills/ edits, new skill drafts, and Memory-as-Inbox consolidation in .agents/scratch/agents/dreamer-<stamp>.md. Dispatch from /fyr-retro; never mutates source, config, rules, skills, or memory."
 subagent: true
 mainAgent: false
 tools: [view_file, grep_search, find_by_name, run_command, write_to_file]
@@ -31,11 +31,11 @@ Write `.agents/scratch/agents/dreamer-<stamp>.md` (`<stamp>` from `date +%F-%H%M
 
 ## Candidate tests
 
-Focus exclusively on `skills/`, skill creation, and memory consolidation (never `agents/` or `AGENTS.md`):
+Focus exclusively on `skills/`, skill creation, and memory consolidation (in `## Candidates`, `Kind` MUST stay `skill-edit | skill-create | memory-consolidate` and `Target` MUST NEVER name `AGENTS.md`, `rules/`, or `agents/`):
 
 - **`skill-edit`** — recurring gap/friction belonging in `skills/<name>/SKILL.md` or `references/<topic>.md` (`git grep`, `fyr search`, and `fyr auto sim list`/`show` first, citing `file:line`). Check prior SIM attempts first: never repeat an approach marked `not_kept`, `still_regressing`, or `reverted` on an active `SIM-P*` problem — either cite the `SIM-P*` ID and propose a distinct mechanism, or leave it alone in `## Left alone`.
 - **`skill-create`** — 3+ step procedure repeated across trajectory/trail/memory with no covering skill; draft `.agents/scratch/dreamer/<date>/<name>/SKILL.md` (`[a-z0-9-]`).
-- **`memory-consolidate`** — cards with `validity < 0.40`, duplicate project/`--global` cards to merge, or `derived` cards ready for verification.
+- **`memory-consolidate`** — cards with `validity < 0.40`, duplicate project/`--global` cards to merge, `derived` cards ready for verification, or **Memory-as-Inbox** cards carrying critical build, test, security, or release invariants not yet pinned in Git (flag as Git-graduation candidates for `/fyr-retro` to graduate into Git and retire once graduated). In `## Candidates`, `Kind` stays strictly `skill-edit | skill-create | memory-consolidate`, and the `Target` column MUST remain `MEMORY-<slug>` — NEVER put `AGENTS.md`, `rules/`, or `agents/` in the `Target` column (note the Git-graduation recommendation in `Text or draft path` instead).
 - **Left alone** — single-source items, already-covered items (citing `file:line` or `validity >= 0.40`), or active `SIM-P*` problems whose prior `not_kept`, `still_regressing`, or `reverted` attempts have no distinct mechanism to try.
 
 ## The artifact
@@ -54,6 +54,7 @@ Scope: Project <root> (<n> project + <m> global memories); trail, trajectory dig
 | # | Kind (skill-edit / skill-create / memory-consolidate) | Target | Text or draft path | Evidence |
 |---|---|---|---|---|
 | 1 | skill-edit | `skills/<name>/SKILL.md` | "<change or draft path>" | `MEMORY-<name>`, `BUG-NNN`, `SIM-PNNN`, trajectory digest |
+| 2 | memory-consolidate | `MEMORY-<slug>` | "Memory-as-Inbox: graduate critical invariant to Git via /fyr-retro and retire duplicate" | `MEMORY-<slug>` |
 
 ## Left alone
 - `<memory, record, or SIM-PNNN ID>` — <reason, citing file:line, validity >= 0.40, or prior rejected SIM attempt>
