@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-06
+
+- 07:51 · [session] Handoff — 2026-12-06 — P1 Auto Hardening (W1–W4) Complete, Ready for v11.1.0 (HANDOFF-2026-12-06-0750-p1-auto-hardening-w1-w4-complete-ready-for-v11-1-0)
+
 ## 2026-12-05
 
 - 23:47 · [proposal] rejected: metrics.db forensic query semantics (ms timestamps, NULL sums, orphaned subagents, duplicate commits) (PROPOSAL-2026-12-04-0106-dream-project-metrics-db-forensic-query-semantic)
