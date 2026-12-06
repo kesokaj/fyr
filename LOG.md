@@ -4,6 +4,7 @@
 
 ## 2026-12-06
 
+- 11:33 · [release] Released v11.1.1 — W6 cross-language hidden-coupling filter, workflow \Z regex & sharded-reviewer hygiene, and test fixture cleanup (CHANGE-2026-12-06-1133-release-v11-1-1)
 - 10:55 · [session] Handoff — 2026-12-06 — Backlog Triage, W6 Coupling Filter, Workflow Hygiene & Auto Re-Enabled (HANDOFF-2026-12-06-1055-backlog-triage-w6-hygiene-auto-on)
 - 10:05 · [release] Released v11.1.0 — P1 auto/dream proposal hardening, SessionDigest filtering & PEM redaction, narrowed [KICKOFF_GUARD], and review/Go skill pins (CHANGE-2026-12-06-1005-release-v11-1-0)
 - 07:51 · [session] Handoff — 2026-12-06 — P1 Auto Hardening (W1–W4) Complete, Ready for v11.1.0 (HANDOFF-2026-12-06-0750-p1-auto-hardening-w1-w4-complete-ready-for-v11-1-0)
