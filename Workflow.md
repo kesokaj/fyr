@@ -128,7 +128,7 @@ flowchart LR
 ### 4.3 Bugs and releases
 
 - **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr ast --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
-- **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run `DEPLOY-*` steps.
+- **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run Git deploy steps (`docs/deploy.md` or `README.md` `## Deploy`, merged with `DEPLOY-*` host defaults).
 
 ## 5. Definition of Done (DoD)
 
@@ -154,7 +154,7 @@ flowchart LR
 
 1. **Dispatch `reviewer`:** Pass the diff only when changes reach `200+` lines, touch `8+` files, or fix a bug (bundled review). Add `--docs` for interface, CLI, or deploy changes, or run [`workflows/review_parallel.py`](workflows/review_parallel.py) for multi-lens sweeps.
 2. **Dispatch `security`:** Run `security` on any diff touching auth, crypto, credentials, IAM, parsing, allowlists, or dependencies. Fix confirmed issues (max `2` rounds) and log outcomes on the `review` record.
-3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 100`-line edits directly; dispatch `documentation` for larger edits.
+3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `docs/deploy.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 100`-line edits directly; dispatch `documentation` for larger edits.
 4. **Sync trail and `TODO.md`:** Optionally record `change`, store any `adr` or `bug`, tick `PLAN-*`, sync `TODO.md` (`fyr record sync-todo`), and run `fyr git-check`.
 
 ### Step 3: Close

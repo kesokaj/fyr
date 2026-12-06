@@ -46,9 +46,9 @@ Confirm `~/.local/bin` is on your `PATH` and `agy` is installed before choosing 
 Use a checkout when you edit skills, rules, or global context (`go` 1.24.4+ and `git` required).
 
 ```bash
-git clone git@github.com:kesokaj/fyr.git ~/workspace/fyr
-# or HTTPS: git clone https://github.com/kesokaj/fyr.git ~/workspace/fyr
-cd ~/workspace/fyr
+git clone git@github.com:kesokaj/fyr.git ~/Workspace/fyr
+# or HTTPS: git clone https://github.com/kesokaj/fyr.git ~/Workspace/fyr
+cd ~/Workspace/fyr
 go run ./cmd/fyr install   # builds ~/.local/bin/fyr and deploys ~/.gemini/config/
 fyr status                 # ends with "drift none"
 ```

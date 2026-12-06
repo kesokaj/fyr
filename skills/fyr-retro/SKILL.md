@@ -49,7 +49,7 @@ Assign per finding:
 | Subagent behavior | `.agents/agents/<name>/agent.md` (distinct name) | `agents/<name>/agent.md` (`ADR-062`; flat `<name>.md` refused) |
 | Output format preference | `AGENTS.md` § | `context/AGENTS.md` (top preamble / Git & hard rules) |
 | Obsolete bug retelling / duplicate | delete from `AGENTS.md` §, or merge into project skill | delete from `context/AGENTS.md`; merge into `skills/<name>/SKILL.md` |
-| Critical `MEMORY-*` invariant (**Memory-as-Inbox**) | `AGENTS.md`, `.agents/rules/`, `docs/deploy.md`, code comments, or regression tests | `context/AGENTS.md`, `docs/deploy.md`, code comments, or regression tests |
+| Critical `MEMORY-*` invariant (**Memory-as-Inbox**) | `AGENTS.md`, `.agents/rules/`, `docs/deploy.md`, `README.md` (`## Deploy`), code comments, or regression tests | `context/AGENTS.md`, `rules/`, `skills/`, `docs/deploy.md`, code comments, or regression tests |
 
 3. **Scope:** Harness checkout paths -> `Scope: harness`; project paths -> `Scope: project`.
 4. **Promotion check (project targets):** Run `fyr search --global --kind feedback` / `--kind retro` (`references/sources-and-harness.md`). One exact hit from another project keeps the project proposal AND adds a `Scope: harness` graduation proposal. Tag each proposal `target-in-project`, `target-in-harness`, or `promoted: <line>`.
@@ -79,7 +79,7 @@ If `--global` writes are refused in a headless run, keep the project record and 
 Present a numbered table (title, scope, target, one-line why; for bug-derived `AGENTS.md` rules, whether actionable and generalizable) and ask which to apply (`references/record-and-apply.md` for full CLI flags):
 - **Approved project scope:** Apply under DoD, verify, commit by name, record `applied <date> (<commit>)` in a new retro record + index, and graduate any covered `BUG-NNN`.
 - **Approved harness scope:** Stays `queued` from other repos (`ADR-070`); inside the harness checkout apply under harness rules (including scratch `--home`, `size_test.go` check for `context/`/`rules/`, and `fyr auto sim record`), then mark `applied:<commit>`.
-- **Memory verdicts & rejections:** Apply approved `fyr-dream` edits in the same task — retiring any duplicate **Memory-as-Inbox** `MEMORY-*` card (`fyr record edit MEMORY-<name> --status retired`) once its Git target (`AGENTS.md`, `.agents/rules/`, `context/AGENTS.md`, `docs/deploy.md`, code comment, or regression test) is committed; mark rejected global proposals `--status rejected` with reason (and `not_kept` in SIM under `--harness`).
+- **Memory verdicts & rejections:** Apply approved `fyr-dream` edits in the same task — retiring any duplicate **Memory-as-Inbox** `MEMORY-*` card (`fyr record edit MEMORY-<name> [--global] --status retired`; retire `--global` cards only on harness-level graduation or cross-project irrelevance) once its Step 2 Git target is committed; mark rejected global proposals `--status rejected` with reason (and `not_kept` in SIM under `--harness`).
 - **Headless / no user turn:** Apply nothing; leave statuses `proposed`/`queued`.
 
 Report in chat: retro record ID, counts per scope, and what was applied, queued, or rejected.

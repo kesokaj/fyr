@@ -547,11 +547,27 @@ func TestCleanRoomSkillContracts(t *testing.T) {
 	assertDreamerCandidatesSafe(t)
 }
 
+func isMarkdownSepRow(cols []string) bool {
+	if len(cols) < 3 {
+		return false
+	}
+	for _, raw := range cols[1 : len(cols)-1] {
+		c := strings.TrimSpace(raw)
+		if !strings.Contains(c, "-") || strings.Trim(c, "-:") != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func dreamerCandidatesBadTargets(block string) []string {
 	var errs []string
 	for _, ln := range strings.Split(block, "\n") {
 		cols := strings.Split(ln, "|")
-		if !strings.HasPrefix(ln, "| ") || len(cols) < 5 || strings.TrimSpace(cols[1]) == "#" {
+		if !strings.HasPrefix(ln, "| ") || len(cols) < 5 {
+			continue
+		}
+		if strings.TrimSpace(cols[1]) == "#" || isMarkdownSepRow(cols) {
 			continue
 		}
 		kind := strings.Trim(strings.TrimSpace(cols[2]), "`")
@@ -574,6 +590,15 @@ func assertDreamerCandidatesSafe(t *testing.T) {
 	}
 	if got := dreamerCandidatesBadTargets("| 1 | git-grad | `MEMORY-x` | \"grad\" | `MEMORY-x` |"); len(got) == 0 {
 		t.Fatal("dreamerCandidatesBadTargets self-check failed to reject non-standard Kind")
+	}
+	if got := dreamerCandidatesBadTargets("| --- | :---: | ---: | --- | --- |"); len(got) != 0 {
+		t.Fatalf("dreamerCandidatesBadTargets self-check rejected padded separator row: %v", got)
+	}
+	if got := dreamerCandidatesBadTargets("|  | memory-consolidate | `AGENTS.md` | \"grad\" | `MEMORY-x` |"); len(got) == 0 {
+		t.Fatal("dreamerCandidatesBadTargets self-check skipped blank col-1 data row")
+	}
+	if got := dreamerCandidatesBadTargets("| - | memory-consolidate | `AGENTS.md` | \"grad\" | `MEMORY-x` |"); len(got) == 0 {
+		t.Fatal("dreamerCandidatesBadTargets self-check skipped dash col-1 data row")
 	}
 	raw := readSkill(t, "agents/dreamer/agent.md")
 	_, rest, ok := strings.Cut(raw, "\n## Candidates\n")

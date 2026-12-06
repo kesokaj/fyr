@@ -111,9 +111,9 @@ flowchart TB
 
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
-| M1 | `context/`, `rules/` | Global context and always-on rules deployed as one size-pinned block under Antigravity's rules budget. | R0, R1, R2, R3 |
-| M2 | `skills/`, `commands/` | 35 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5 |
-| M3 | `agents/` | Seven native Antigravity subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5 |
+| M1 | `context/`, `rules/` | Global context and always-on rules deployed as one size-pinned block under Antigravity's rules budget. | R0, R1, R2, R3, R7 |
+| M2 | `skills/`, `commands/` | 35 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5, R7 |
+| M3 | `agents/` | Seven native Antigravity subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5, R7 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` into the release binary. | R8, R9 |
 | M5 | `cmd/fyr` | Dispatches 36 CLI commands (35 action verbs plus `help`), including `checkpoint` (`verb_gate.go`), `check-intent` (`verb_check_intent.go`), `verb_conversations.go`, `record sync-todo`, and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R0, R4, R6, R8, R9, R10 |
 | M6 | `internal/harness` | Plans, lints, renders, and installs files, `hooks.json`, and `workflows/*.py`; manages manifests, drift, uninstall, adopt, and releases. | R1, R3, R4, R5, R6, R9, R10 |
@@ -123,7 +123,7 @@ flowchart TB
 | M11 | `internal/dream` | Sweeps idle Antigravity workspaces, redacts inputs, deduplicates proposals against closed/memory records, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/release.lock` plus legacy `preflight.lock` and `15m` active-session checks), and runs policy-routed tool-free plan-mode rating and consolidation passes. | R0, R3, R8 |
 | M12 | `internal/redact` | Scrubs vendor tokens, credentials, and private keys before dream or worker inputs leave the machine, with surgical non-secret exemptions (`must-pass:` compounds and plural `tokens` JSON backtick fixtures) and safe `FirstNeedle` classes. | R3, R8 |
 | M13 | `internal/eval` | Executes behavioural benchmark rows (`GUIDE-eval.md`) inside M22 OS-isolated sandboxes with validated `FYR_EVAL_MODEL` propagation, per-trial token totals, parallel scoring, and stage timings. | R6, R8 |
-| M14 | `internal/check` | Verifies docs, CLI flags, anchors, `±2`-line pure-Go symbol citations (`symbol_citations.go`), `SPEC-*` freshness/structure, `PRD`/`SDD`/`TDD` traces, STE style, budgets, `TODO.md` sync parity (`todo-sync`, `todo-proposal-sync:`, `LOG.md` exemption), and `fyr git-check`. | R0 |
+| M14 | `internal/check` | Verifies docs, CLI flags, anchors, `±2`-line pure-Go symbol citations (`symbol_citations.go`), `SPEC-*` freshness/structure, `PRD`/`SDD`/`TDD` traces, STE style, budgets, `TODO.md` sync parity (`todo-sync`, `todo-proposal-sync:`, `LOG.md` exemption), clean-room deploy notes (`clean_room.go`), and `fyr git-check`. | R0, R7 |
 | M15 | `internal/trail` | Provides safe git repository reads, worktree discovery, no-index markers, pure-Go symlink-safe `IntentStamp` IO/freshness (`intent_stamp.go`), `0600` `CompactLedger` IO (`compact_ledger.go`), deterministic `TODO.md`/`LOG.md` projection, proposal path normalization, and similarity (`todo_log.go`, `proposal_path.go`, `todo_log_sim.go`), and shared `Files:` lease matcher (`lease.go`) without outbound internal dependencies. | R7 |
 | M19 | `internal/auto` | Runs the single hourly `fyr auto` timer: supports lockless `fyr auto pause`/`resume` (`G1_PAUSED`), gates quota/AC, skips `dream` at `G9_DAILY_CAP`, deduplicates proposals, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/release.lock` plus legacy `preflight.lock` and `15m` activity), routes workers via `models-policy.json`, spawns isolated workers, and lands eval-gated `skills/` commits. | R0, R3, R4, R8, R9, R10 |
 | M20 | `internal/gate` | Runs multi-stack `verify` (`go.work`, `--test <cmd>`, stack-agnostic git tree digest), `gate` (with `path:line (<needle-class>)` secret diagnostics), `land`, `close` (`/fyr-release` guard), `checkpoint` (`save`/`show`/`clear`), and `check-intent` (dirty-tree stamp cache and `--base`/`--target` branch judging). | R0, R3, R4, R7 |
@@ -282,7 +282,7 @@ Maps every requirement in `PRD.md` to the components that satisfy it. Model rout
 | R4 | M5, M6, M7, M8, M10, M19, M20, M21, M22, M24, M25, M26, M28 |
 | R5 | M2, M3, M6 |
 | R6 | M5, M6, M13, M22 |
-| R7 | M7, M15, M20, M25, M26 |
+| R7 | M1, M2, M3, M7, M14, M15, M20, M25, M26 |
 | R8 | M4, M5, M11, M12, M13, M19, M21, M22, M26 |
 | R9 | M4, M5, M6, M19, M26 |
 | R10 | M5, M6, M19, M21, M22, M23, M24, M25 |

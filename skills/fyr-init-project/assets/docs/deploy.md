@@ -57,7 +57,7 @@ Deploy to a Linux host or VM over SSH only when the operator requests it. Read t
 ```bash
 GOOS=linux GOARCH=amd64 go build -o dist/server ./cmd/server \
 && scp dist/server <host>:<install path>/server.new \
-&& ssh <host> 'cp <install path>/server <install path>/server.prev && mv <install path>/server.new <install path>/server && sudo systemctl restart <unit>'
+&& ssh <host> '([ ! -e <install path>/server ] || cp <install path>/server <install path>/server.prev) && mv <install path>/server.new <install path>/server && sudo systemctl restart <unit>'
 ```
 
 For container hosts, run `docker compose pull && docker compose up -d` over SSH. For static SPAs, run `npm run build` and sync `dist/` assets to the host.
@@ -75,11 +75,13 @@ IMAGE="${REGION}-docker.pkg.dev/${PROJECT}/${REPO}/${SERVICE}" \
 && gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" --service-account "${SA}"
 ```
 
+For a canary rollout instead of immediate promotion, deploy a tagged zero-traffic revision first.
+
 > [!CAUTION]
 > Running `gcloud run services update-traffic` shifts live production traffic immediately. Test the tagged canary URL and inspect error logs before promoting traffic.
 
 ```bash
-gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" --no-traffic --tag canary
+gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" --service-account "${SA}" --no-traffic --tag canary
 gcloud run services update-traffic "${SERVICE}" --region "${REGION}" --to-tags canary=10
 gcloud run services update-traffic "${SERVICE}" --region "${REGION}" --to-latest
 ```

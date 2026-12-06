@@ -4,6 +4,10 @@
 
 ## 2026-12-06
 
+- 16:33 · [proposal] rejected: Curb redundant reads and forbidden git command patterns (PROPOSAL-2026-12-06-1305-auto-harness-curb-redundant-reads-and-forbidden)
+- 16:33 · [proposal] rejected: Add live-bash differential tests for guard and readledger (PROPOSAL-2026-12-06-1305-auto-project-add-live-bash-differential-tests-fo)
+- 16:33 · [proposal] rejected: Modularize production files over 350 lines (PROPOSAL-2026-12-06-1305-auto-project-modularize-production-files-over-35)
+- 16:33 · [proposal] rejected: Ensure security scans resolve local Go toolchain before govulncheck (PROPOSAL-2026-12-06-1404-auto-harness-ensure-security-scans-resolve-local)
 - 16:20 · [release] Released v11.2.0 — Clean-Room Git Sovereignty (ADR-547, docs/deploy.md, clean-room-deploy-note, Memory-as-Inbox) and BUG-568 brain.Refs deadlock fix (CHANGE-2026-12-06-1620-release-v11-2-0)
 - 15:21 · [session] Handoff — BUG-568 brain.Refs SetMaxOpenConns(1) deadlock fix (HANDOFF-2026-12-06-1520-bug-568-brain-refs-deadlock)
 - 14:20 · [session] Handoff — 2026-12-06 — Clean-Room Git Sovereignty Complete (HANDOFF-2026-12-06-1420-clean-room-git-sovereignty-complete)

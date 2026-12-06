@@ -29,6 +29,6 @@ Trail: `~/.config/fyr/brain.db` (`fyr record export` -> `.agents/trail.jsonl`).
 ## Rules for working here
 
 - **Scratch `--home` always:** Pass `--home .agents/scratch/<name>` on `fyr install` and writes (`record`, `memory add`, `index`, `search`, `metrics ingest`, `dream`, `eval`, `auto`; `ADR-505` `cmd/fyr/realhome_guard.go`). Exceptions: `fyr eval` (`~/.config/fyr/dev/fyr-eval`), approved `fyr dream` (`GUIDE-testing` § 3e, § 4), `DEPLOY-local` § Operator steps.
-- **Dependencies:** Stdlib only except `modernc.org/sqlite` in `internal/search`, `internal/metrics`, `internal/brain` (`R4`, `ADR-045`, `ADR-063`; never installer); others need `PRD.md` change.
+- **Dependencies:** Stdlib only except `modernc.org/sqlite` in `internal/sqliteutil` (serving `internal/{search,metrics,brain}`, RO `internal/dream`; `R4`, `ADR-045`, `ADR-063`; never installer); others need `PRD.md` change.
 - **Deploy & releases:** Canonical steps live in `docs/deploy.md` (host standing perms: `DEPLOY-local` § Operator steps). Never auto-release; after user-facing fixes, optimizations, or features ahead of tag, state `Time for a new release (<patch|minor|major>) — /fyr-release vX.Y.Z`.
 - **Git:** Commit and push on `main` per task.

@@ -113,7 +113,7 @@ token, shift a slice, promote.
 
 ```bash
 gcloud run deploy "${SERVICE}" --image "${IMAGE}:${TAG}" --region "${REGION}" \
-  --no-traffic --tag canary                     # new revision, 0 % traffic
+  --service-account "${SA}" --no-traffic --tag canary  # new revision, 0 % traffic
 # tagged URL: https://canary---${SERVICE}-<hash>.a.run.app — test it (§ Verify) before any traffic
 gcloud run services update-traffic "${SERVICE}" --region "${REGION}" --to-tags canary=10
 # watch logs and the 5xx rate on the canary for the agreed window

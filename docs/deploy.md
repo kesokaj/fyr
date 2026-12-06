@@ -141,7 +141,7 @@ Optional Linux `systemd --user` service (`~/.config/systemd/user/fyr-update.serv
 ```ini
 [Service]
 Type=oneshot
-ExecStart=%h/.local/bin/fyr update --repo %h/workspace/fyr
+ExecStart=%h/.local/bin/fyr update --repo %h/Workspace/fyr
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ```
 
