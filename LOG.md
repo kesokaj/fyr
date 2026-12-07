@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-07
+
+- 02:05 · [auto] queued Graduate release-nit handling and fix non-blocking gate verdict (PROPOSAL-2026-12-07-0205-auto-harness-graduate-release-nit-handling-and-f)
+
 ## 2026-12-06
 
 - 17:42 · [release] Released v11.2.1 — v11.2.0 backlog cleanup, Memory-as-Inbox & canary IAM skill/template fixes, and deploy checksum hardening (CHANGE-2026-12-06-1742-release-v11-2-1)

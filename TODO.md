@@ -15,4 +15,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-07 · [project/proposal] Resolve SQLite single-connection nested query cursor deadlocks (PROPOSAL-2026-12-07-0205-auto-project-resolve-sqlite-single-connection-ne)
+- 2026-12-07 · [project/proposal] Harden docs/deploy.md loop exit and release-notes guard (PROPOSAL-2026-12-07-0205-auto-project-harden-docs-deploy-md-loop-exit-and)
+- 2026-12-07 · [project/proposal] Fix clean-room E2E cleanup permissions and symbol index gaps (PROPOSAL-2026-12-07-0205-auto-project-fix-clean-room-e2e-cleanup-permissi)
+- 2026-12-07 · [harness/proposal] Graduate release-nit handling and fix non-blocking gate verdict (PROPOSAL-2026-12-07-0205-auto-harness-graduate-release-nit-handling-and-f)
 <!-- fyr:auto-proposals:end -->
