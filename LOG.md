@@ -4,6 +4,7 @@
 
 ## 2026-12-07
 
+- 03:11 · [auto] queued Require ranged first reads on >=100-line Markdown specs and skills (PROPOSAL-2026-12-07-0311-auto-harness-require-ranged-first-reads-on-100-l)
 - 02:05 · [auto] queued Graduate release-nit handling and fix non-blocking gate verdict (PROPOSAL-2026-12-07-0205-auto-harness-graduate-release-nit-handling-and-f)
 
 ## 2026-12-06
