@@ -31,7 +31,7 @@ func Serve(ctx context.Context, assets map[string]Asset, opts Options) error {
 	if listenAddr == "" {
 		listenAddr = defaultListen
 	}
-	ln, err := net.Listen("tcp", listenAddr)
+	ln, err := net.Listen(listenNetwork(listenAddr), listenAddr)
 	if err != nil {
 		return fmt.Errorf("webpreview: listen %q: %w", listenAddr, err)
 	}
@@ -48,6 +48,20 @@ func Serve(ctx context.Context, assets map[string]Asset, opts Options) error {
 		fmt.Fprintln(outW, u)
 	}
 	return runServer(ctx, ln, NewHandler(tok, assets, opts.DefaultCSP))
+}
+
+// listenNetwork picks "tcp4" when listenAddr names a literal IPv4 host
+// (such as "0.0.0.0:0" or "127.0.0.1:0") so dual-stack Linux kernels do not
+// upgrade an explicit IPv4 wildcard bind into an IPv6 "[::]" listener.
+func listenNetwork(listenAddr string) string {
+	host, _, err := net.SplitHostPort(listenAddr)
+	if err != nil || strings.Contains(host, ":") {
+		return "tcp"
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return "tcp4"
+	}
+	return "tcp"
 }
 
 func resolveWriters(opts Options) (outW, errW io.Writer) {

@@ -409,6 +409,29 @@ func TestServeNonLoopbackWarning(t *testing.T) {
 	}
 }
 
+func TestListenNetwork(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		addr string
+		want string
+	}{
+		{"0.0.0.0:0", "tcp4"},
+		{"127.0.0.1:0", "tcp4"},
+		{"192.0.2.10:8080", "tcp4"},
+		{"[::]:0", "tcp"},
+		{"[::1]:0", "tcp"},
+		{"[::ffff:127.0.0.1]:0", "tcp"},
+		{":8080", "tcp"},
+		{"localhost:0", "tcp"},
+		{"not-a-hostport", "tcp"},
+	}
+	for _, tc := range cases {
+		if got := listenNetwork(tc.addr); got != tc.want {
+			t.Errorf("listenNetwork(%q) = %q, want %q", tc.addr, got, tc.want)
+		}
+	}
+}
+
 func TestServeOptionsAndErrors(t *testing.T) {
 	t.Parallel()
 	urls, nonLoop := previewURLs("192.0.2.10:8080", &net.TCPAddr{IP: net.ParseIP("192.0.2.10"), Port: 8080}, "tok")

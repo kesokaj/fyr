@@ -1108,7 +1108,9 @@ func TestRedactLongLineLinearTime(t *testing.T) {
 	if got := Redact(withSecret); got == withSecret {
 		t.Errorf("Redact(contiguous + trailing secret) did not redact")
 	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("long-line redaction took %v, want fast linear time (< 2s)", elapsed)
+	// Allow headroom for full-suite `go test -race ./...` CPU contention
+	// (idle: ~30ms without -race, ~360ms with -race); quadratic blowup still fails.
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("long-line redaction took %v, want fast linear time (< 10s)", elapsed)
 	}
 }
