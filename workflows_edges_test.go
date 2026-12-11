@@ -1,6 +1,7 @@
 package fyr
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -724,7 +725,7 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 			mocks map[string]map[string]any
 		}{
 			{"reviewer REQUEST_CHANGES", map[string]map[string]any{"reviewer": {"blocking": false, "status": "COMPLETE", "verdict": "REQUEST_CHANGES"}}},
-			{"single security shard FINDINGS", map[string]map[string]any{"security:" + sec2SliceID: {"blocking": false, "status": "COMPLETE", "verdict": "FINDINGS"}}},
+			{"single security shard blocking FINDINGS", map[string]map[string]any{"security:" + sec2SliceID: {"blocking": true, "status": "COMPLETE", "verdict": "FINDINGS"}}},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
@@ -734,6 +735,20 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 					t.Fatalf("%s: gate=%v calls=%d, want NO-SHIP and %d", tc.name, res.Output["gate_verdict"], len(res.Calls), shardCount*2)
 				}
 			})
+		}
+
+		// Non-blocking sharded security FINDINGS allows verifier and yields SHIP.
+		nonBlk := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
+		}, workflowExecOpts{
+			workDir: repo25,
+			mocks: map[string]map[string]any{
+				"security:" + sec2SliceID: {"blocking": false, "status": "COMPLETE", "verdict": "FINDINGS"},
+				"verifier":                {"blocking": false, "status": "PASS", "verdict": "PASS"},
+			},
+		})
+		if nonBlk.Output["gate_verdict"] != "SHIP" || len(nonBlk.Calls) != shardCount*2+1 {
+			t.Fatalf("non-blocking security shard FINDINGS: gate=%v calls=%d, want SHIP and %d", nonBlk.Output["gate_verdict"], len(nonBlk.Calls), shardCount*2+1)
 		}
 	})
 
@@ -3822,4 +3837,281 @@ func TestWorkflowReleaseGateZeroTagRefusal(t *testing.T) {
 	if ok.Output["gate_verdict"] != "SHIP" || ok.Output["version"] != "v1.0.0" {
 		t.Fatalf("0-tag repo with explicit scope_text + semver version failed: %+v", ok.Output)
 	}
+}
+
+func TestWorkflowReleaseGateSecurityNonBlockingFindings(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("unit stage_allowed and stage_blocked security FINDINGS", func(t *testing.T) {
+		absGate, err := filepath.Abs("workflows/release_gate.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pySecFindings = `
+import ast, sys
+sys.dont_write_bytecode = True
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+wanted = {"STAGE_SCHEMA", "_VALID_STATUSES", "_VALID_VERDICTS", "_ROLE_PREAMBLES"}
+body = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
+]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+
+cases = [
+    ("security", "COMPLETE", "FINDINGS", False, True, False),
+    ("security", "COMPLETE", "CLEAR", False, True, False),
+    ("security", "COMPLETE", "FINDINGS", True, True, True),
+    ("security", "COMPLETE", "CLEAR", True, True, True),
+    ("security", "COMPLETE", "BLOCKED", False, True, True),
+    ("security", "INCOMPLETE", "FINDINGS", False, True, True),
+    ("security", "BLOCKED", "FINDINGS", False, True, True),
+    ("security", "COMPLETE", "FINDINGS", None, False, True),
+    ("security", "COMPLETE", "FINDINGS", "false", False, True),
+    ("security", "COMPLETE", "APPROVE", False, False, True),
+    ("security", "COMPLETE", "APPROVE_WITH_NITS", False, False, True),
+    ("security", "COMPLETE", "PASS", False, False, True),
+    ("security", "PASS", "FINDINGS", False, False, True),
+    ("reviewer", "COMPLETE", "FINDINGS", False, False, True),
+    ("verifier", "PASS", "FINDINGS", False, False, True),
+]
+for stage, status, verdict, blocking, want_valid, want_blocked in cases:
+    spec = {"stage": stage, "type_name": stage, "artifact": f".agents/scratch/agents/{stage}-today-release-v1.md"}
+    payload = {
+        "stage": stage, "agent": stage, "status": status, "verdict": verdict,
+        "artifact_path": spec["artifact"], "not_examined": "none", "summary": "security findings matrix",
+    }
+    if blocking is not None:
+        payload["blocking"] = blocking
+    res, err = ns["_validate_stage_result"](payload, spec)
+    if want_valid:
+        assert err is None and res is not None, f"{(stage, status, verdict, blocking)}: unexpected validation err={err!r}"
+    else:
+        assert res is None and err, f"{(stage, status, verdict, blocking)}: expected validation failure, got {(res, err)!r}"
+    got_blocked = ns["_stage_blocked"](payload)
+    assert got_blocked is want_blocked, f"{(stage, status, verdict, blocking)}: _stage_blocked={got_blocked!r}, want {want_blocked!r}"
+`
+		if out, err := exec.Command("python3", "-B", "-c", pySecFindings, absGate).CombinedOutput(); err != nil {
+			t.Fatalf("security FINDINGS unit check failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("end-to-end native and headless security FINDINGS", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			secMock   map[string]any
+			wantGate  string
+			wantCalls int
+		}{
+			{
+				name:      "security COMPLETE FINDINGS blocking=false yields SHIP",
+				secMock:   map[string]any{"status": "COMPLETE", "verdict": "FINDINGS", "blocking": false},
+				wantGate:  "SHIP",
+				wantCalls: 3,
+			},
+			{
+				name:      "security COMPLETE FINDINGS blocking=true yields NO-SHIP",
+				secMock:   map[string]any{"status": "COMPLETE", "verdict": "FINDINGS", "blocking": true},
+				wantGate:  "NO-SHIP",
+				wantCalls: 2,
+			},
+			{
+				name:      "security COMPLETE CLEAR blocking=false yields SHIP",
+				secMock:   map[string]any{"status": "COMPLETE", "verdict": "CLEAR", "blocking": false},
+				wantGate:  "SHIP",
+				wantCalls: 3,
+			},
+			{
+				name:      "security COMPLETE BLOCKED blocking=false yields NO-SHIP",
+				secMock:   map[string]any{"status": "COMPLETE", "verdict": "BLOCKED", "blocking": false},
+				wantGate:  "NO-SHIP",
+				wantCalls: 2,
+			},
+			{
+				name:      "security INCOMPLETE FINDINGS blocking=false yields NO-SHIP",
+				secMock:   map[string]any{"status": "INCOMPLETE", "verdict": "FINDINGS", "blocking": false},
+				wantGate:  "NO-SHIP",
+				wantCalls: 2,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+					"base_ref": "v0.1.0", "run_reviewer": true, "run_security": true, "run_verifier": true,
+				}, workflowExecOpts{
+					workDir: t.TempDir(), homeDir: t.TempDir(),
+					mocks: map[string]map[string]any{
+						"security": tc.secMock,
+						"verifier": {"status": "PASS", "verdict": "PASS", "blocking": false},
+					},
+				})
+				if got := res.Output["gate_verdict"]; got != tc.wantGate || len(res.Calls) != tc.wantCalls {
+					t.Fatalf("%s: gate_verdict=%v calls=%d, want %s / %d (stages=%+v)", tc.name, got, len(res.Calls), tc.wantGate, tc.wantCalls, res.Output["stages"])
+				}
+			})
+		}
+
+		// Headless cross-family security COMPLETE + FINDINGS + blocking=false yields SHIP without native fallback.
+		binDir := t.TempDir()
+		writeFakeBin(t, binDir, "fyr", `printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'`)
+		writeFakeBin(t, binDir, "agy", `printf '{"conversation_id":"s1","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"security","agent":"security","status":"COMPLETE","verdict":"FINDINGS","blocking":false,"artifact_path":".agents/scratch/agents/security-2026-12-11-release-v9.9.0.md","not_examined":"none","summary":"1 low advisory finding"}}\n'`)
+		hRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v9.8.0", "version": "v9.9.0", "date": "2026-12-11",
+			"run_reviewer": false, "run_security": true, "run_verifier": false, "cross_family": true,
+		}, workflowExecOpts{workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir()})
+		if hRes.Output["gate_verdict"] != "SHIP" || len(hRes.Calls) != 0 {
+			t.Fatalf("headless security non-blocking FINDINGS want SHIP + 0 fallback calls, got %+v / %+v", hRes.Output, hRes.Calls)
+		}
+	})
+}
+
+func extractPublishAssetsBashBlock(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("docs/deploy.md")
+	if err != nil {
+		t.Fatalf("read docs/deploy.md: %v", err)
+	}
+	const heading = "### 3. Publish GitHub Release assets"
+	_, after, ok := strings.Cut(string(raw), heading)
+	if !ok {
+		t.Fatalf("docs/deploy.md missing %q", heading)
+	}
+	_, blockStart, ok := strings.Cut(after, "```bash\n")
+	if !ok {
+		t.Fatalf("docs/deploy.md %q missing bash block", heading)
+	}
+	script, _, ok := strings.Cut(blockStart, "\n```")
+	if !ok {
+		t.Fatalf("docs/deploy.md %q unterminated bash block", heading)
+	}
+	return strings.ReplaceAll(script, "vX.Y.Z", "v9.9.9")
+}
+
+func TestDocsDeployPublishReleaseAssetsBlock(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not installed")
+	}
+	script := extractPublishAssetsBashBlock(t)
+
+	setupEnv := func(t *testing.T, notesContent *string, failAssets string) (workDir, binDir, ghLog string) {
+		t.Helper()
+		workDir, binDir = t.TempDir(), t.TempDir()
+		relDir := filepath.Join(workDir, ".agents", "scratch", "release-v9.9.9")
+		if err := os.MkdirAll(relDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range []string{"SHA256SUMS", "fyr-linux-amd64", "fyr-darwin-arm64", "fyr-linux-arm64", "fyr-v9.9.9.zip"} {
+			if err := os.WriteFile(filepath.Join(relDir, a), []byte("stub"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if notesContent != nil {
+			notesPath := filepath.Join(workDir, ".agents", "scratch", "release-notes-v9.9.9.md")
+			if err := os.WriteFile(notesPath, []byte(*notesContent), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ghLog = filepath.Join(workDir, "gh.log")
+		writeFakeBin(t, binDir, "git", `echo "unexpected git fallback: $*" >&2; exit 97`)
+		writeFakeBin(t, binDir, "gh", `echo "$*" >> "`+ghLog+`"
+if [ "$1" = "release" ] && [ "$2" = "upload" ]; then
+  asset="$6"
+  case " `+failAssets+` " in
+    *" $asset "*) echo "simulated upload error for $asset" >&2; exit 1 ;;
+  esac
+fi
+exit 0`)
+		return workDir, binDir, ghLog
+	}
+
+	runBlock := func(t *testing.T, workDir, binDir string) (stdout, stderr string, err error) {
+		t.Helper()
+		var outBuf, errBuf bytes.Buffer
+		cmd := exec.Command("bash", "-c", script)
+		cmd.Dir = workDir
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")})
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err = cmd.Run()
+		return outBuf.String(), errBuf.String(), err
+	}
+
+	t.Run("missing notes fails fast without git fallback or gh", func(t *testing.T) {
+		w, b, ghLog := setupEnv(t, nil, "")
+		out, errOut, err := runBlock(t, w, b)
+		if err == nil {
+			t.Fatalf("expected non-zero exit for missing notes, got nil (out=%s err=%s)", out, errOut)
+		}
+		if strings.Contains(errOut, "unexpected git fallback") {
+			t.Fatalf("still attempted git log fallback on missing notes:\n%s", errOut)
+		}
+		if !strings.Contains(errOut, "missing or empty") {
+			t.Fatalf("expected clear stderr message about missing or empty notes, got:\n%s", errOut)
+		}
+		if _, statErr := os.Stat(ghLog); !os.IsNotExist(statErr) {
+			t.Fatalf("gh should not run when notes are missing")
+		}
+	})
+
+	t.Run("empty notes fails fast without git fallback or gh", func(t *testing.T) {
+		empty := ""
+		w, b, ghLog := setupEnv(t, &empty, "")
+		out, errOut, err := runBlock(t, w, b)
+		if err == nil {
+			t.Fatalf("expected non-zero exit for empty notes, got nil (out=%s err=%s)", out, errOut)
+		}
+		if strings.Contains(errOut, "unexpected git fallback") {
+			t.Fatalf("still attempted git log fallback on empty notes:\n%s", errOut)
+		}
+		if !strings.Contains(errOut, "missing or empty") {
+			t.Fatalf("expected clear stderr message about missing or empty notes, got:\n%s", errOut)
+		}
+		if _, statErr := os.Stat(ghLog); !os.IsNotExist(statErr) {
+			t.Fatalf("gh should not run when notes are empty")
+		}
+	})
+
+	t.Run("partial upload failure tries all assets prints retry and exits non-zero", func(t *testing.T) {
+		notes := "## Release v9.9.9\n\n- Fix\n"
+		w, b, ghLog := setupEnv(t, &notes, "fyr-darwin-arm64 fyr-v9.9.9.zip")
+		_, errOut, err := runBlock(t, w, b)
+		if err == nil {
+			t.Fatalf("expected non-zero exit when uploads fail, got nil (err=%s)", errOut)
+		}
+		rawLog, rerr := os.ReadFile(ghLog)
+		if rerr != nil {
+			t.Fatalf("read gh log: %v", rerr)
+		}
+		for _, a := range []string{"SHA256SUMS", "fyr-linux-amd64", "fyr-darwin-arm64", "fyr-linux-arm64", "fyr-v9.9.9.zip"} {
+			if !strings.Contains(string(rawLog), "release upload v9.9.9 --repo github.com/kesokaj/fyr "+a) {
+				t.Errorf("upload loop did not attempt %s independently:\n%s", a, rawLog)
+			}
+		}
+		if !strings.Contains(errOut, "fyr-darwin-arm64") || !strings.Contains(errOut, "fyr-v9.9.9.zip") || !strings.Contains(strings.ToLower(errOut), "retry") {
+			t.Fatalf("stderr missing failed assets or retry guidance:\n%s", errOut)
+		}
+	})
+
+	t.Run("all uploads succeeding exits zero and views assets", func(t *testing.T) {
+		notes := "## Release v9.9.9\n\n- Fix\n"
+		w, b, ghLog := setupEnv(t, &notes, "")
+		out, errOut, err := runBlock(t, w, b)
+		if err != nil {
+			t.Fatalf("expected clean exit 0, got %v (out=%s err=%s)", err, out, errOut)
+		}
+		rawLog, rerr := os.ReadFile(ghLog)
+		if rerr != nil {
+			t.Fatalf("read gh log: %v", rerr)
+		}
+		if !strings.Contains(string(rawLog), "release view v9.9.9") {
+			t.Fatalf("missing gh release view on success:\n%s", rawLog)
+		}
+	})
 }

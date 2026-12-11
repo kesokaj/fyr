@@ -354,7 +354,7 @@ def _no_build_constraint():
 def _stage_allowed(stage):
     return {
         "reviewer": (("COMPLETE", "BLOCKED", "INCOMPLETE"), ("APPROVE", "APPROVE_WITH_NITS", "REQUEST_CHANGES", "BLOCKED"), "COMPLETE", ("APPROVE", "APPROVE_WITH_NITS")),
-        "security": (("COMPLETE", "BLOCKED", "INCOMPLETE"), ("CLEAR", "FINDINGS", "BLOCKED"), "COMPLETE", ("CLEAR",)),
+        "security": (("COMPLETE", "BLOCKED", "INCOMPLETE"), ("CLEAR", "FINDINGS", "BLOCKED"), "COMPLETE", ("CLEAR", "FINDINGS")),
         "verifier": (("PASS", "FAIL", "BLOCKED"), ("PASS", "FAIL", "BLOCKED"), "PASS", ("PASS",)),
     }.get(stage)
 
@@ -547,9 +547,12 @@ def _render_stage_artifact(spec, model_id, result, route_source=""):
 
 
 def _stage_blocked(r):
+    if not isinstance(r, dict):
+        return True
     stage = _norm_token(r.get("stage")).lower()
     allowed = _stage_allowed(stage)
-    if allowed is None or bool(r.get("blocking")):
+    blocking = r.get("blocking")
+    if allowed is None or not isinstance(blocking, bool) or blocking:
         return True
     allowed_statuses, allowed_verdicts, ok_status, ok_verdicts = allowed
     status = _norm_token(r.get("status"))

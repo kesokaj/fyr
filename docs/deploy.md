@@ -100,17 +100,31 @@ Generate and verify unsigned `SHA256SUMS` (`ADR-053`) and run the `--from-zip` d
 
 ### 3. Publish GitHub Release assets
 
-Write release notes to `.agents/scratch/release-notes-vX.Y.Z.md` before creating the release, or pass `--generate-notes` on a bare clone without `brain.db`. Upload each asset in its own call so one retry never rolls back the release.
+Write non-empty release notes to `.agents/scratch/release-notes-vX.Y.Z.md` before running this block. On a bare clone without `brain.db`, remove the notes guard and pass `--generate-notes` instead of `--notes-file`. The script fails fast on missing or empty notes, uploads each asset independently, and exits non-zero if any upload fails.
 
 ```bash
 ( set -euo pipefail
-  [ -s .agents/scratch/release-notes-vX.Y.Z.md ] || git log --oneline "$(git describe --tags --abbrev=0 vX.Y.Z^)..vX.Y.Z" > .agents/scratch/release-notes-vX.Y.Z.md
+  notes=".agents/scratch/release-notes-vX.Y.Z.md"
+  if [ ! -f "$notes" ] || [ ! -s "$notes" ]; then
+    printf 'error: release notes missing or empty: %s\n' "$notes" >&2
+    exit 1
+  fi
   cd .agents/scratch/release-vX.Y.Z
   gh release create vX.Y.Z --repo github.com/kesokaj/fyr --verify-tag --title "fyr vX.Y.Z" \
     --notes-file ../release-notes-vX.Y.Z.md
+  failed=0
+  failed_assets=""
   for a in SHA256SUMS fyr-linux-amd64 fyr-darwin-arm64 fyr-linux-arm64 fyr-vX.Y.Z.zip; do
-    gh release upload vX.Y.Z --repo github.com/kesokaj/fyr "$a" --clobber || echo "retry $a by hand"
+    if ! gh release upload vX.Y.Z --repo github.com/kesokaj/fyr "$a" --clobber; then
+      failed=$((failed + 1))
+      failed_assets="${failed_assets:+$failed_assets }$a"
+    fi
   done
+  if [ "$failed" -gt 0 ]; then
+    printf 'error: %d asset upload(s) failed: %s\n' "$failed" "$failed_assets" >&2
+    printf 'retry from repo root: for a in %s; do gh release upload vX.Y.Z --repo github.com/kesokaj/fyr ".agents/scratch/release-vX.Y.Z/$a" --clobber; done\n' "$failed_assets" >&2
+    exit 1
+  fi
   gh release view vX.Y.Z --repo github.com/kesokaj/fyr --json assets --jq '.assets[].name'
 )
 ```
