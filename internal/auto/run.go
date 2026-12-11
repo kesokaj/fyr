@@ -291,6 +291,7 @@ type run struct {
 	haltReason        string
 	sweepCache        *projectPassCache
 	autoLogs          map[string]*trail.LogEntry
+	autoProposalLogs  map[string]*autoProposalLog
 }
 
 func (r *run) setHaltReason(reason string) {

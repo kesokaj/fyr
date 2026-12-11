@@ -69,24 +69,65 @@ func (r *run) upsertProposal(spec proposalSpec) (id string, created bool, err er
 	return id, true, nil
 }
 
+type autoProposalLog struct {
+	entry      *trail.LogEntry
+	firstTitle string
+	count      int
+}
+
+func autoProposalLogSummary(short string, count int) string {
+	if count <= 1 {
+		return "queued " + short
+	}
+	return fmt.Sprintf("queued %d proposals (%s)", count, short)
+}
+
+func (r *run) lookupAutoProposalLog(root string) (pl *autoProposalLog, hasOther bool) {
+	for k, entry := range r.autoLogs {
+		if k != root && !trail.SameDir(k, root) {
+			continue
+		}
+		if p, ok := r.autoProposalLogs[k]; ok && p.entry == entry {
+			pl = p
+			continue
+		}
+		return nil, true
+	}
+	return pl, false
+}
+
 func (r *run) noteAutoProposalLog(spec proposalSpec, id string) {
 	root := r.autoSyncProposalRoot(spec)
 	if root == "" {
 		return
 	}
+	if pl, hasOther := r.lookupAutoProposalLog(root); hasOther {
+		return
+	} else if pl != nil {
+		pl.count++
+		pl.entry.Summary = autoProposalLogSummary(pl.firstTitle, pl.count)
+		return
+	}
 	if r.autoLogs == nil {
 		r.autoLogs = map[string]*trail.LogEntry{}
 	}
-	if _, exists := r.autoLogs[root]; exists {
-		return
+	if r.autoProposalLogs == nil {
+		r.autoProposalLogs = map[string]*autoProposalLog{}
 	}
 	now := r.o.now()
-	r.autoLogs[root] = &trail.LogEntry{
+	short := autoSyncStripPrefix(spec.Title)
+	entry := &trail.LogEntry{
 		Date:    now.Format("2006-01-02"),
 		Time:    now.Format("15:04"),
 		Tag:     "auto",
-		Summary: "queued " + autoSyncStripPrefix(spec.Title),
+		Summary: autoProposalLogSummary(short, 1),
 		ID:      id,
+	}
+	r.autoLogs[root] = entry
+	r.autoProposalLogs[root] = &autoProposalLog{
+		entry:      entry,
+		firstTitle: short,
+		count:      1,
 	}
 }
 

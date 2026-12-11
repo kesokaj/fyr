@@ -1086,10 +1086,10 @@ func TestRedactSurgicalFalsePositiveBoundaries(t *testing.T) {
 func TestRedactLongLineLinearTime(t *testing.T) {
 	t.Parallel()
 	join := func(parts ...string) string { return strings.Join(parts, "") }
-	spaced := strings.Repeat(join("must-", "pass", ": "), 500)
-	contiguous := strings.Repeat(join("must-", "pass", ":"), 500)
-	backticks := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{\"a\":\"b\"}` "), 500)
-	unclosed := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{"), 500)
+	spaced := strings.Repeat(join("must-", "pass", ": "), longLineRepeatCount)
+	contiguous := strings.Repeat(join("must-", "pass", ":"), longLineRepeatCount)
+	backticks := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{\"a\":\"b\"}` "), longLineRepeatCount)
+	unclosed := strings.Repeat(join(`"trailing `, "tok", `ens": `, "`{"), longLineRepeatCount)
 
 	start := time.Now()
 	if got := Redact(spaced); got != spaced {
@@ -1108,9 +1108,13 @@ func TestRedactLongLineLinearTime(t *testing.T) {
 	if got := Redact(withSecret); got == withSecret {
 		t.Errorf("Redact(contiguous + trailing secret) did not redact")
 	}
-	// Allow headroom for full-suite `go test -race ./...` CPU contention
-	// (idle: ~30ms without -race, ~360ms with -race); quadratic blowup still fails.
-	if elapsed := time.Since(start); elapsed > 10*time.Second {
-		t.Errorf("long-line redaction took %v, want fast linear time (< 10s)", elapsed)
+	backticksWithUnclosed := backticks + join(`"trailing `, "tok", `ens": `, "`{unclosedval123")
+	if got := Redact(backticksWithUnclosed); got == backticksWithUnclosed {
+		t.Errorf("Redact(backticks + trailing unclosed) did not redact")
+	}
+	// Non-race runs scale to 5000 repeats under a 2s ceiling so quadratic blowup
+	// fails unambiguously; -race keeps 500 repeats / 10s for full-suite CPU contention.
+	if elapsed := time.Since(start); elapsed > longLineLinearBudget {
+		t.Errorf("long-line redaction (n=%d) took %v, want linear time (< %v)", longLineRepeatCount, elapsed, longLineLinearBudget)
 	}
 }

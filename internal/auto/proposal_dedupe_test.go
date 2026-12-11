@@ -1252,3 +1252,192 @@ func TestProposalFileWildcardActionScopeAndReverseClosedFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestNoteAutoProposalLogCountsPerRoot(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single-proposal-uses-queued-short", func(t *testing.T) {
+		home := t.TempDir()
+		repo := idleProject(t)
+		now := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+		r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+
+		r.noteAutoProposalLog(proposalSpec{
+			Project: repo,
+			Title:   "Auto, project — Verify inputs",
+			Body:    "Target: project\n\n    Verify.\n",
+		}, "PROPOSAL-2026-11-30-1005-first")
+
+		entry := r.autoSyncLookupLog(repo)
+		if entry == nil {
+			t.Fatal("autoSyncLookupLog returned nil")
+		}
+		if entry.Summary != "queued Verify inputs" {
+			t.Errorf("Summary = %q, want %q", entry.Summary, "queued Verify inputs")
+		}
+		if entry.ID != "PROPOSAL-2026-11-30-1005-first" || entry.Date != "2026-11-30" || entry.Time != "10:05" || entry.Tag != "auto" {
+			t.Errorf("unexpected entry metadata: %+v", *entry)
+		}
+	})
+
+	t.Run("multiple-proposals-same-root-and-samedir-preserve-first-and-count", func(t *testing.T) {
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		repoA := idleProject(t)
+		git(t, repoA, "config", "user.name", "Auto Tester")
+		git(t, repoA, "config", "user.email", "auto@example.com")
+		writeTree(t, repoA, "TODO.md", "# TODO\n\n## Now\n\n- [ ] Keep human item\n\n## Next\n\n## Backlog\n")
+		git(t, repoA, "add", "TODO.md")
+		git(t, repoA, "commit", "-q", "-m", "add TODO")
+		git(t, repoA, "push", "-q")
+		backdate(t, repoA)
+
+		repoB := idleProject(t)
+		linkA := filepath.Join(t.TempDir(), "repoA-link")
+		if err := os.Symlink(repoA, linkA); err != nil {
+			t.Fatal(err)
+		}
+
+		cur := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Now = func() time.Time { return cur }
+		o.Repo = repoA
+		r := &run{
+			ctx: context.Background(),
+			o:   o,
+			env: o.env(),
+			cfg: Config{Enabled: true, ConversationIdle: "1h"},
+			say: func(line string) { out.WriteString(line + "\n") },
+			st:  State{Date: cur.Format("2006-01-02")},
+		}
+
+		// Queue first proposal on repoA, second via harness target resolving to r.o.Repo,
+		// third via symlinked path matching trail.SameDir, and one on repoB.
+		id1, c1, err := r.upsertProposal(proposalSpec{
+			Project: repoA,
+			Title:   "Auto, project — First project rule",
+			Body:    "Target: project\nClass: retro-lite\nFile: AGENTS.md\n\n    First.\n",
+		})
+		if err != nil || !c1 {
+			t.Fatalf("upsert 1: id=%q created=%v err=%v", id1, c1, err)
+		}
+
+		// Duplicate of first proposal updates in place (created=false) and must NOT increment count.
+		if _, cDup, err := r.upsertProposal(proposalSpec{
+			Project: repoA,
+			Title:   "Auto, project — Duplicate project rule",
+			Body:    "Target: project\nClass: retro-lite\nFile: AGENTS.md\n\n    Duplicate.\n",
+		}); err != nil || cDup {
+			t.Fatalf("upsert dup: created=%v err=%v", cDup, err)
+		}
+
+		cur = cur.Add(2 * time.Minute)
+		id2, c2, err := r.upsertProposal(proposalSpec{
+			Project: repoA,
+			Title:   "Auto, harness — Second harness rule",
+			Body:    "Target: harness\nClass: retro-lite\nFile: rules/a.md\n\n    Second.\n",
+		})
+		if err != nil || !c2 {
+			t.Fatalf("upsert 2: id=%q created=%v err=%v", id2, c2, err)
+		}
+
+		cur = cur.Add(3 * time.Minute)
+		id3, c3, err := r.upsertProposal(proposalSpec{
+			Project: linkA,
+			Title:   "Auto, project — Third symlinked rule",
+			Body:    "Target: project\nClass: retro-lite\nFile: docs/b.md\n\n    Third.\n",
+		})
+		if err != nil || !c3 {
+			t.Fatalf("upsert 3: id=%q created=%v err=%v", id3, c3, err)
+		}
+
+		if _, cB, err := r.upsertProposal(proposalSpec{
+			Project: repoB,
+			Title:   "Auto, project — Isolated repoB rule",
+			Body:    "Target: project\nClass: retro-lite\nFile: README.md\n\n    Other.\n",
+		}); err != nil || !cB {
+			t.Fatalf("upsert repoB: created=%v err=%v", cB, err)
+		}
+
+		entryA := r.autoSyncLookupLog(repoA)
+		if entryA == nil {
+			t.Fatal("autoSyncLookupLog(repoA) returned nil")
+		}
+		wantSummaryA := "queued 3 proposals (First project rule)"
+		if entryA.Summary != wantSummaryA {
+			t.Errorf("repoA Summary = %q, want %q", entryA.Summary, wantSummaryA)
+		}
+		if entryA.ID != id1 || entryA.Date != "2026-11-30" || entryA.Time != "10:05" || entryA.Tag != "auto" {
+			t.Errorf("repoA entry metadata changed from first proposal %q: %+v", id1, *entryA)
+		}
+		if len(r.autoLogs) != 2 {
+			t.Errorf("len(r.autoLogs) = %d, want 2 (repoA + repoB)", len(r.autoLogs))
+		}
+
+		entryB := r.autoSyncLookupLog(repoB)
+		if entryB == nil || entryB.Summary != "queued Isolated repoB rule" {
+			t.Errorf("repoB entry = %+v, want Summary %q", entryB, "queued Isolated repoB rule")
+		}
+
+		// Syncing clean main repoA writes the counted [auto] bullet into LOG.md.
+		r.syncSweepTodoAndLog(targetsOf(repoA))
+		if r.failed {
+			t.Fatalf("syncSweepTodoAndLog failed:\n%s", out.String())
+		}
+		logBytes, err := os.ReadFile(filepath.Join(repoA, "LOG.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantLine := fmt.Sprintf("- 10:05 · [auto] %s (%s)", wantSummaryA, id1)
+		if !strings.Contains(string(logBytes), wantLine) {
+			t.Errorf("LOG.md missing %q:\n%s", wantLine, string(logBytes))
+		}
+	})
+
+	t.Run("does-not-overwrite-existing-applied-entry", func(t *testing.T) {
+		home := t.TempDir()
+		repo := idleProject(t)
+		link := filepath.Join(t.TempDir(), "repo-link")
+		if err := os.Symlink(repo, link); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Date(2026, 11, 30, 10, 5, 0, 0, time.UTC)
+		r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+		r.noteAutoAppliedLog(repo, Task{Class: ClassDistill, ID: "PROPOSAL-APPLIED"}, isolate.WorkerResult{}, "deadbee")
+		r.noteAutoProposalLog(proposalSpec{
+			Project: link,
+			Title:   "Auto, project — Later proposal",
+			Body:    "Target: project\n\n    Later.\n",
+		}, "PROPOSAL-LATER")
+		entry := r.autoSyncLookupLog(repo)
+		if entry == nil || !strings.HasPrefix(entry.Summary, "applied ") {
+			t.Fatalf("applied entry was overwritten or missing: %+v", entry)
+		}
+		if len(r.autoLogs) != 1 {
+			t.Errorf("len(r.autoLogs) = %d, want 1", len(r.autoLogs))
+		}
+
+		// Reverse order across symlinked paths: queued first on link, applied on repo, then another proposal on link.
+		r2 := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+		r2.noteAutoProposalLog(proposalSpec{
+			Project: link,
+			Title:   "Auto, project — First proposal",
+			Body:    "Target: project\n\n    First.\n",
+		}, "PROPOSAL-FIRST")
+		r2.noteAutoAppliedLog(repo, Task{Class: ClassDistill, ID: "PROPOSAL-APPLIED-2"}, isolate.WorkerResult{}, "cafebabe")
+		r2.noteAutoProposalLog(proposalSpec{
+			Project: link,
+			Title:   "Auto, project — Second proposal",
+			Body:    "Target: project\n\n    Second.\n",
+		}, "PROPOSAL-SECOND")
+		for _, lookupRoot := range []string{repo, link} {
+			if got := r2.autoSyncLookupLog(lookupRoot); got == nil || !strings.HasPrefix(got.Summary, "applied ") {
+				t.Errorf("autoSyncLookupLog(%q) = %+v, want applied entry", lookupRoot, got)
+			}
+		}
+		if queued := r2.autoLogs[filepath.Clean(link)]; queued == nil || queued.Summary != "queued First proposal" {
+			t.Errorf("queued entry mutated after applied override: %+v", queued)
+		}
+	})
+}

@@ -343,10 +343,17 @@ func autoSyncAppendRoot(roots []string, cand string) []string {
 }
 
 func (r *run) autoSyncLookupLog(root string) *trail.LogEntry {
+	var fallback *trail.LogEntry
 	for k, entry := range r.autoLogs {
-		if k == root || trail.SameDir(k, root) {
+		if k != root && !trail.SameDir(k, root) {
+			continue
+		}
+		if p, ok := r.autoProposalLogs[k]; !ok || p.entry != entry {
 			return entry
 		}
+		if fallback == nil || k == root {
+			fallback = entry
+		}
 	}
-	return nil
+	return fallback
 }
