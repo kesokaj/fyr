@@ -63,7 +63,7 @@ Five Python files under `workflows/` coordinate parallel `run_workflow` subagent
 
 ## Drift and trace checking
 
-`fyr check` (`internal/check`, `SPEC-fyr-docs-harness`) runs read-only drift, style, budget, and trace checks. It scans tracked Markdown (skipping `TODO.md`, `LOG.md`, `ROADMAP.md`, `PLAN.md`, `.fyr-noindex`, and vendored dirs) plus `current` records. `todo-sync` errors on open `PLAN-*`/`BUG-*` missing from `TODO.md` and emits advisory `todo-proposal-sync:` notes.
+`fyr check` (`internal/check`, `SPEC-fyr-docs-harness`) runs read-only drift, style, budget, and trace checks. It scans tracked Markdown (skipping `TODO.md`, `LOG.md`, `ROADMAP.md`, `PLAN.md`, `.fyr-noindex`, and vendored dirs) plus `current` records. `todo-sync` errors on open `PLAN-*`/`BUG-*` missing from `TODO.md` and emits advisory `todo-proposal-sync:` / `todo-proposal-orphan:` notes.
 
 1. **CLI and path parity (`docsRule`):** Intersects binary flags with AST-scanned `cmd/fyr/*.go` `FlagSet` calls (`internal/check/flags_ast.go`). It verifies every `fyr` command, repo-relative path, heading anchor, and undocumented flag (`flag-undoc`).
 2. **Track 1 style and DB safety (`docs-style`):** Runs five hard rules on git human docs (`internal/check/style.go`). They check frontmatter, guarded destructive blocks, `<= 12` Mermaid nodes, `<details>` for `> 12`-row tables, and banned fluff. Agent-only `brain.db` `guide` and `deploy` records run frontmatter and destructive-command safety checks only. Advisory `docs-style-note` hints (`< 80%` STE, `<repo>/.agents/glossary.json`) run on git Track 1 docs only.

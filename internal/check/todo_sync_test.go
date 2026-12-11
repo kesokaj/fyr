@@ -625,7 +625,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 
 	t.Run("redacts_sorts_and_caps_at_max_ids", func(t *testing.T) {
 		home := t.TempDir()
-		tok := "gh" + "p_fakesecretid12345"
+		tok := strings.Join([]string{"gh", "p_fakesecretid12345"}, "")
 		ids := []string{
 			"PROPOSAL-2026-11-30-1200-g",
 			"PROPOSAL-2026-11-30-1200-f",

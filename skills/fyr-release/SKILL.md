@@ -55,7 +55,7 @@ Inspect and report each (`references/verification-and-gates.md`):
 - No future-dated records (`fyr record list`).
 - No `TEST-` ID present at `<base>` was deleted (logs are superseded, never removed).
 - No `CHANGE-` or `ADR-` record (except `superseded:ADR-NNN` status) was rewritten since `<base>`.
-- `TODO.md` general backlog lag since `<base>` is report-only (`fyr check` enforces `todo-sync` on open `PLAN-*`/`BUG-*` and emits advisory `todo-proposal-sync:` notes).
+- `TODO.md` general backlog lag since `<base>` is report-only (`fyr check` enforces `todo-sync` on open `PLAN-*`/`BUG-*` and emits advisory `todo-proposal-sync:` / `todo-proposal-orphan:` notes).
 
 ## Step 4: Docs freshness
 
