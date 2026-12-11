@@ -4,6 +4,7 @@
 
 ## 2026-12-11
 
+- 22:38 · [session] Handoff — triage backlog wave (PLAN-2026-12-11-2153) (HANDOFF-2026-12-11-2239-triage-backlog-wave)
 - 19:42 · [release] Released v11.2.2 — dual-stack IPv4 tcp4 bind fix in webpreview and -race linear-time test budget in redact (CHANGE-2026-12-11-1942-release-v11-2-2)
 
 ## 2026-12-07
