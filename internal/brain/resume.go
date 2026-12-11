@@ -177,15 +177,7 @@ func resumePartialScaffoldAdvisory(top string) string {
 }
 
 func hasFileEraTrail(top string) bool {
-	if _, err := os.Lstat(trailPath(top)); err == nil {
-		return false
-	}
-	for _, d := range []string{".agents/docs", "docs"} {
-		if fi, err := os.Stat(filepath.Join(top, d)); err == nil && fi.IsDir() {
-			return true
-		}
-	}
-	return false
+	return unmigratedDocsDir(top) != ""
 }
 
 func isOpenRecord(r Record) bool {

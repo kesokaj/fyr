@@ -145,7 +145,7 @@ func TestResumeFileEraNoticeAndTrailFallback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, "docs", "handoffs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "docs", "handoffs", "2026-10-01-init.md"), []byte("# Handoff\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "docs", "handoffs", "HANDOFF-2026-10-01-init.md"), []byte("# Handoff\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out, err := Resume(opts(dir, home))
@@ -765,5 +765,91 @@ func TestResumePartialScaffoldAdvisory(t *testing.T) {
 	}
 	if strings.Contains(outUnscaf, "partial-scaffold:") {
 		t.Errorf("unscaffolded repo unexpectedly emitted partial-scaffold advisory:\n%s", outUnscaf)
+	}
+}
+
+func TestResumeFileEraNoticePrefixFiltering(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	notice := "(trail is still files; run 'fyr record import')"
+
+	nonTrailCases := []string{
+		"docs/deploy.md",
+		"docs/ARCHITECTURE.md",
+		".agents/docs/README.md",
+		"docs/handoffs/2026-10-01-init.md",
+	}
+	for _, rel := range nonTrailCases {
+		t.Run("non_trail_"+rel, func(t *testing.T) {
+			t.Parallel()
+			dir := repo(t)
+			p := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("# Docs\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if hasFileEraTrail(dir) {
+				t.Fatalf("hasFileEraTrail(%q) = true for non-trail %s, want false", dir, rel)
+			}
+			out, err := Resume(opts(dir, home))
+			if err != nil {
+				t.Fatalf("Resume(%s): %v", rel, err)
+			}
+			if strings.Contains(out, notice) {
+				t.Errorf("Resume(%s) emitted false file-era notice:\n%s", rel, out)
+			}
+		})
+	}
+
+	legacyCases := []string{
+		"docs/plans/PLAN-2026-01-01-x.md",
+		"docs/ADR-001.md",
+		".agents/docs/bugs/BUG-001.md",
+		".agents/docs/changes/CHANGE-2026-01-01.md",
+		"docs/handoffs/HANDOFF-2026-01-01.md",
+	}
+	for _, rel := range legacyCases {
+		t.Run("legacy_"+rel, func(t *testing.T) {
+			t.Parallel()
+			dir := repo(t)
+			p := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("# Legacy\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if !hasFileEraTrail(dir) {
+				t.Fatalf("hasFileEraTrail(%q) = false for %s, want true", dir, rel)
+			}
+			out, err := Resume(opts(dir, home))
+			if err != nil {
+				t.Fatalf("Resume(%s): %v", rel, err)
+			}
+			if !strings.Contains(out, notice) {
+				t.Errorf("Resume(%s) missing file-era notice:\n%s", rel, out)
+			}
+
+			// Creating .agents/trail.jsonl suppresses the file-era notice.
+			trailFile := filepath.Join(dir, ".agents", "trail.jsonl")
+			if err := os.MkdirAll(filepath.Dir(trailFile), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(trailFile, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if hasFileEraTrail(dir) {
+				t.Fatalf("hasFileEraTrail(%q) = true after trail.jsonl created, want false", dir)
+			}
+			outSuppressed, err := Resume(opts(dir, home))
+			if err != nil {
+				t.Fatalf("Resume(%s) with trail.jsonl: %v", rel, err)
+			}
+			if strings.Contains(outSuppressed, notice) {
+				t.Errorf("Resume(%s) with trail.jsonl still emitted file-era notice:\n%s", rel, outSuppressed)
+			}
+		})
 	}
 }

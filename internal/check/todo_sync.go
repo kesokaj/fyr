@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/brain"
@@ -153,30 +154,96 @@ func (k *checker) todoProposalSyncNotes(home string, propIDs map[string]bool, ma
 	if err != nil {
 		return append(notes, fmt.Sprintf("todo-proposal-sync: could not read open proposals: %v", err))
 	}
+	if missing := missingTodoProposalIDs(openProps, propIDs); len(missing) > 0 {
+		notes = append(notes, formatTodoProposalSyncNote(missing))
+	}
+	orphanNote, err := k.todoProposalOrphanNote(home, propIDs, openProps)
+	if err != nil {
+		return append(notes, fmt.Sprintf("todo-proposal-sync: could not read open proposals: %v", err))
+	}
+	if orphanNote != "" {
+		notes = append(notes, orphanNote)
+	}
+	return notes
+}
+
+func missingTodoProposalIDs(openProps []brain.Record, propIDs map[string]bool) []string {
 	var missing []string
 	for _, r := range openProps {
 		if !propIDs[r.ID] {
 			missing = append(missing, redact.Redact(r.ID))
 		}
 	}
-	if len(missing) > 0 {
-		notes = append(notes, formatTodoProposalSyncNote(missing))
+	return missing
+}
+
+func (k *checker) todoProposalOrphanNote(home string, propIDs map[string]bool, displayed []brain.Record) (string, error) {
+	if len(propIDs) == 0 {
+		return "", nil
 	}
-	return notes
+	fi, err := os.Lstat(brain.Path(home))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() == 0 {
+		return "", nil
+	}
+	allOpen := displayed
+	if len(displayed) >= trail.MaxTodoProposals {
+		allOpen, err = brain.OpenRepoProposals(home, k.top)
+		if err != nil {
+			return "", err
+		}
+	}
+	orphans := orphanedTodoProposalIDs(allOpen, propIDs)
+	if len(orphans) == 0 {
+		return "", nil
+	}
+	return formatTodoProposalOrphanNote(orphans), nil
+}
+
+func orphanedTodoProposalIDs(openProps []brain.Record, propIDs map[string]bool) []string {
+	openIDs := make(map[string]bool, len(openProps))
+	for _, r := range openProps {
+		openIDs[r.ID] = true
+	}
+	var orphans []string
+	for id := range propIDs {
+		if !openIDs[id] {
+			orphans = append(orphans, id)
+		}
+	}
+	sort.Strings(orphans)
+	for i, id := range orphans {
+		orphans[i] = redact.Redact(id)
+	}
+	return orphans
+}
+
+func summarizeTodoProposalIDs(ids []string) (shown, extra, noun string) {
+	view := ids
+	if len(ids) > maxTodoProposalNoteIDs {
+		view = ids[:maxTodoProposalNoteIDs]
+		extra = fmt.Sprintf(", +%d more", len(ids)-maxTodoProposalNoteIDs)
+	}
+	noun = "proposals"
+	if len(ids) == 1 {
+		noun = "proposal"
+	}
+	return strings.Join(view, ", "), extra, noun
 }
 
 func formatTodoProposalSyncNote(missing []string) string {
-	shown := missing
-	extra := ""
-	if len(missing) > maxTodoProposalNoteIDs {
-		shown = missing[:maxTodoProposalNoteIDs]
-		extra = fmt.Sprintf(", +%d more", len(missing)-maxTodoProposalNoteIDs)
-	}
-	noun := "proposals"
-	if len(missing) == 1 {
-		noun = "proposal"
-	}
-	return fmt.Sprintf("todo-proposal-sync: %d open %s missing from TODO.md (%s%s); run fyr record sync-todo", len(missing), noun, strings.Join(shown, ", "), extra)
+	shown, extra, noun := summarizeTodoProposalIDs(missing)
+	return fmt.Sprintf("todo-proposal-sync: %d open %s missing from TODO.md (%s%s); run fyr record sync-todo", len(missing), noun, shown, extra)
+}
+
+func formatTodoProposalOrphanNote(orphans []string) string {
+	shown, extra, noun := summarizeTodoProposalIDs(orphans)
+	return fmt.Sprintf("todo-proposal-orphan: %d TODO.md %s absent or not open in brain.db (%s%s); run fyr record sync-todo", len(orphans), noun, shown, extra)
 }
 
 func todoSyncStripComments(l string, inComment bool) (string, bool) {
