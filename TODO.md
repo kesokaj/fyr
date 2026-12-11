@@ -12,6 +12,13 @@
 
 ## Backlog
 
+- 2026-12-11 · Tighten `TestRedactLongLineLinearTime` in `internal/redact/redact_test.go` (scaled input, n-vs-2n ratio, or `-race` build-tag budget) instead of a flat 10s wall-clock limit (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · Refine `listenNetwork` doc comment in `internal/webpreview/serve.go` to cite Go `net` wildcard `favoriteAddrFamily` behavior instead of kernel upgrade (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · Document `webpreview` literal IPv4 `tcp4` bind and `TestListenNetwork` in `TDD.md` T24 (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · Add reverse-direction orphan check in `internal/check/todo_sync.go` for `TODO.md` proposal rows absent from `brain.db` (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · Include queued proposal count on `noteAutoProposalLog` `LOG.md` entries in `internal/auto/proposal_dedupe.go` (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · Bump `golang.org/x/sys` past `v0.44.0` to clear unreachable Windows-only `GO-2026-5024` module advisory (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->

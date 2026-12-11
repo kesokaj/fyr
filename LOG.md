@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-11
+
+- 19:42 · [release] Released v11.2.2 — dual-stack IPv4 tcp4 bind fix in webpreview and -race linear-time test budget in redact (CHANGE-2026-12-11-1942-release-v11-2-2)
+
 ## 2026-12-07
 
 - 03:11 · [auto] queued Require ranged first reads on >=100-line Markdown specs and skills (PROPOSAL-2026-12-07-0311-auto-harness-require-ranged-first-reads-on-100-l)
