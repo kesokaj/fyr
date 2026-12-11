@@ -12,20 +12,17 @@
 
 ## Backlog
 
-- 2026-12-11 · Tighten `TestRedactLongLineLinearTime` in `internal/redact/redact_test.go` (scaled input, n-vs-2n ratio, or `-race` build-tag budget) instead of a flat 10s wall-clock limit (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
-- 2026-12-11 · Refine `listenNetwork` doc comment in `internal/webpreview/serve.go` to cite Go `net` wildcard `favoriteAddrFamily` behavior instead of kernel upgrade (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
-- 2026-12-11 · Document `webpreview` literal IPv4 `tcp4` bind and `TestListenNetwork` in `TDD.md` T24 (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
-- 2026-12-11 · Add reverse-direction orphan check in `internal/check/todo_sync.go` for `TODO.md` proposal rows absent from `brain.db` (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
-- 2026-12-11 · Include queued proposal count on `noteAutoProposalLog` `LOG.md` entries in `internal/auto/proposal_dedupe.go` (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
-- 2026-12-11 · Bump `golang.org/x/sys` past `v0.44.0` to clear unreachable Windows-only `GO-2026-5024` module advisory (REVIEW-2026-12-11-1942-release-v11-2-2, left: operator)
+- 2026-12-11 · [ready-for-agent] Fix `hasFileEraTrail` in `internal/brain/resume.go` to delegate to `unmigratedDocsDir` so non-trail `docs/` directories stop triggering false file-era warnings (PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Harden `docs/deploy.md` release asset upload loop exit status and release-notes presence guard (PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Allow non-blocking `security` `FINDINGS` (`blocking: false`, `status: COMPLETE`) in `workflows/release_gate.py` `_stage_blocked` (PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Tighten `TestRedactLongLineLinearTime` in `internal/redact/redact_test.go` (scaled input, n-vs-2n ratio, or `-race` build-tag budget) instead of a flat 10s wall-clock limit (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Refine `listenNetwork` doc comment in `internal/webpreview/serve.go` to cite Go `net` wildcard `favoriteAddrFamily` behavior instead of kernel upgrade (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Document `webpreview` literal IPv4 `tcp4` bind and `TestListenNetwork` in `TDD.md` T24 (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Add reverse-direction orphan check in `internal/check/todo_sync.go` for `TODO.md` proposal rows absent from `brain.db` as an advisory `Report.Notes` entry only (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Include queued proposal count on `noteAutoProposalLog` `LOG.md` entries in `internal/auto/proposal_dedupe.go` (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
+- 2026-12-11 · [ready-for-agent] Bump `golang.org/x/sys` past `v0.44.0` to clear unreachable Windows-only `GO-2026-5024` module advisory (REVIEW-2026-12-11-1942-release-v11-2-2, PLAN-2026-12-11-2153-triage-todo-backlog-2026-12-11)
 
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
-- 2026-12-07 · [harness/proposal] Require ranged first reads on >=100-line Markdown specs and skills (PROPOSAL-2026-12-07-0311-auto-harness-require-ranged-first-reads-on-100-l)
-- 2026-12-07 · [harness/proposal] Fix fyr record docs/ trail false positive and conversation prune RPC 400 (PROPOSAL-2026-12-07-0311-auto-harness-fix-fyr-record-docs-trail-false-pos)
-- 2026-12-07 · [project/proposal] Resolve SQLite single-connection nested query cursor deadlocks (PROPOSAL-2026-12-07-0205-auto-project-resolve-sqlite-single-connection-ne)
-- 2026-12-07 · [project/proposal] Harden docs/deploy.md loop exit and release-notes guard (PROPOSAL-2026-12-07-0205-auto-project-harden-docs-deploy-md-loop-exit-and)
-- 2026-12-07 · [project/proposal] Fix clean-room E2E cleanup permissions and symbol index gaps (PROPOSAL-2026-12-07-0205-auto-project-fix-clean-room-e2e-cleanup-permissi)
-- 2026-12-07 · [harness/proposal] Graduate release-nit handling and fix non-blocking gate verdict (PROPOSAL-2026-12-07-0205-auto-harness-graduate-release-nit-handling-and-f)
 <!-- fyr:auto-proposals:end -->
