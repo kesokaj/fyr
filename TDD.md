@@ -217,7 +217,7 @@ Serves pre-rendered HTML, JSON, DOT, and Markdown assets over loopback HTTP behi
 
 Implements: M24 · Spec: `SPEC-fyr-graph`, `SPEC-fyr-metrics` · Decision: ADR-528
 
-- **Interfaces & security:** `webpreview.Serve` and `NewHandler` bind `127.0.0.1:0` (warning on non-loopback `--listen`), verify a 128-bit `crypto/rand` `/<token>/...` path in constant time, allow only `GET`/`HEAD` (`405`), block traversal (`404`), send strict offline CSP and `nosniff`/`DENY`/`no-store`, and perform zero disk I/O or cookies.
+- **Interfaces & security:** `webpreview.Serve` and `NewHandler` bind `127.0.0.1:0` (warning on non-loopback `--listen`), verify a 128-bit `crypto/rand` `/<token>/...` path in constant time, allow only `GET`/`HEAD` (`405`), block traversal (`404`), send strict offline CSP and `nosniff`/`DENY`/`no-store`, and perform zero disk I/O or cookies. `listenNetwork` selects `tcp4` for literal IPv4 `--listen` hosts (keeping `0.0.0.0` off dual-stack `[::]`) and `tcp` otherwise.
 - **Dependencies:** Go stdlib only (`TestWebPreviewPackageDeps`).
 
 ## T25 — Repository AST and telemetry constellation
@@ -326,7 +326,7 @@ Maps every component from `SDD.md` to its technical section and primary contract
 | M21 | T21 | `TestModelsPackageDeps`, `TestModelCatalogRefreshAndRoute`, `TestEffectiveContextBudgetAndKnee`, `TestModelsPreferNonXHighForVerifierAndMechanical`, `TestVerbModelsPickNonXHighForVerifierAndMechanical`, `TestPolicyLoadSaveResetStrictValidation`, `TestPolicyRoutingDiversityPreferencesAndShedding`, `TestColdStartHyperPriorExploreBonusNonXHighSkewAndBenchCalibration`, `TestSuggestPolicyAllFiveActionsAndSampleFloor`, `TestSuggestPolicySimpsonsParadoxTrapAndDisjointLabels`, `TestVerbModelsPolicyCLIAndBenchRuns`, `TestVerbModelsPolicySuggestCLIAndReportPointer` |
 | M22 | T22 | `TestIsolateLandlockDeniesOutsideWrite`, `TestSeatbeltProfileRender`, `TestStageModelsPolicyConfinementAndOptIn`, `TestWorkerJudgeCallerModelCrossSubfamilyAndPolicyStage`, `TestRunJudgePrintConfined`, `TestRunJudgePrintCustomSchema`, `TestParseIntentVerdict`, `TestAgyEnvEvalModelPropagation`, `TestEvalModelValidationRefusesInvalidAndInteractiveOnly` |
 | M23 | T23 | `TestWatchCheck`, `TestV910WatchReadOnlyLivenessAndOpenSSH` |
-| M24 | T24 | `TestGenerateToken`, `TestNewHandlerRejectsPathTraversal`, `TestWebPreviewPackageDeps` |
+| M24 | T24 | `TestGenerateToken`, `TestNewHandlerRejectsPathTraversal`, `TestListenNetwork`, `TestWebPreviewPackageDeps` |
 | M25 | T25 | `TestGraphEscapingXSS`, `TestGraphDOTAndMarkdown`, `TestGraphPackageDeps` |
 | M26 | T26 | `TestExportDefaultExcludesMemoryAndWritesAtomic0600Manifest`, `TestStateSIMRoundTrip` |
 | M28 | T28 | `TestValidateLoopbackAddress`, `TestHTTPClientContractAndErrors`, `TestConfigLoadSaveStrict`, `TestAcquireLockNonBlocking`, `TestPruneSafetyAndGroupingMatrix`, `TestPruneReadinessMatrix`, `TestPruneCascadeOrphansCapsDryRunAndFlags`, `TestVerbsOnOffStatus`, `TestHookHelpers`, `TestConversationsGuardsAndRefusals`, `TestConversationsAutoOnVsOffReadiness`, `TestConversationsStatusAndUninstallPreservation` |

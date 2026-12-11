@@ -50,9 +50,10 @@ func Serve(ctx context.Context, assets map[string]Asset, opts Options) error {
 	return runServer(ctx, ln, NewHandler(tok, assets, opts.DefaultCSP))
 }
 
-// listenNetwork picks "tcp4" when listenAddr names a literal IPv4 host
-// (such as "0.0.0.0:0" or "127.0.0.1:0") so dual-stack Linux kernels do not
-// upgrade an explicit IPv4 wildcard bind into an IPv6 "[::]" listener.
+// listenNetwork picks "tcp4" when listenAddr names a literal IPv4 host so
+// Go's net package wildcard favoriteAddrFamily behavior does not select a
+// dual-stack AF_INET6 / "[::]" listener for an explicit "tcp" IPv4 wildcard
+// bind (such as "0.0.0.0:0") on IPv6-capable hosts.
 func listenNetwork(listenAddr string) string {
 	host, _, err := net.SplitHostPort(listenAddr)
 	if err != nil || strings.Contains(host, ":") {
