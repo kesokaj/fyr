@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-12
+
+- 01:11 · [session] Handoff — close B6 wontfix and save judge panel retry cap (HANDOFF-2026-12-12-0111-close-b6-wontfix)
+
 ## 2026-12-11
 
 - 22:38 · [session] Handoff — triage backlog wave (PLAN-2026-12-11-2153) (HANDOFF-2026-12-11-2239-triage-backlog-wave)
