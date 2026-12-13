@@ -740,3 +740,220 @@ func TestVerbModelsPickNonXHighForVerifierAndMechanical(t *testing.T) {
 		t.Errorf("--pick eval exit=%d, want 2", code)
 	}
 }
+
+func seedPanelTestCatalog(t *testing.T, home string, entries []models.CatalogEntry, pools []models.Pool, quotaAt time.Time) {
+	t.Helper()
+	now := time.Now().UTC().Truncate(time.Second)
+	cat := models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: quotaAt.UTC().Truncate(time.Second).Format(time.RFC3339),
+		Pools:          pools,
+		Entries:        entries,
+	}
+	if err := models.SaveCatalog(home, cat); err != nil {
+		t.Fatalf("SaveCatalog: %v", err)
+	}
+}
+
+func TestModelsPickPanelJSONAndText(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+	now := time.Now().UTC()
+
+	entries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini", Subfamily: "hydrogen", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-3.8-flash-high", Family: "gemini", Subfamily: "flash", Tier: "flash", Effort: "high", Status: "active"},
+	}
+	pools := []models.Pool{
+		{Name: "Gemini Models", Five: 85, Week: 80},
+		{Name: "Claude and GPT models", Five: 75, Week: 70},
+	}
+	seedPanelTestCatalog(t, home, entries, pools, now.Add(-time.Minute))
+
+	// 1. JSON output returns deterministic 3-seat PanelPickResult.
+	var out1, out2 bytes.Buffer
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--json", "--home", home}, &out1); err != nil {
+		t.Fatalf("--pick judge --panel 3 --json: %v\n%s", err, out1.String())
+	}
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--json", "--home", home}, &out2); err != nil {
+		t.Fatalf("repeat --pick judge --panel 3 --json: %v", err)
+	}
+	if out1.String() != out2.String() {
+		t.Fatalf("non-deterministic panel JSON:\n1:\n%s\n2:\n%s", out1.String(), out2.String())
+	}
+	var res models.PanelPickResult
+	if err := json.Unmarshal(out1.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal PanelPickResult: %v\n%s", err, out1.String())
+	}
+	if res.Role != "judge" || res.Tier != "pro" || len(res.Seats) != 3 {
+		t.Fatalf("unexpected panel result: %+v", res)
+	}
+	seenModels := map[string]bool{}
+	seenSub := map[string]bool{}
+	for i, s := range res.Seats {
+		if s.Seat != i+1 {
+			t.Errorf("seat[%d].Seat = %d, want %d", i, s.Seat, i+1)
+		}
+		if seenModels[s.Pick.Model] {
+			t.Errorf("duplicate model in panel: %+v", res.Seats)
+		}
+		seenModels[s.Pick.Model] = true
+		subKey := s.Pick.Family + "/" + s.Pick.Subfamily
+		if seenSub[subKey] {
+			t.Errorf("duplicate subfamily %q in panel: %+v", subKey, res.Seats)
+		}
+		seenSub[subKey] = true
+	}
+
+	// 2. Text output renders 3 concise seat lines.
+	var textOut bytes.Buffer
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--home", home}, &textOut); err != nil {
+		t.Fatalf("--pick judge --panel 3 text: %v", err)
+	}
+	txt := textOut.String()
+	for _, s := range res.Seats {
+		wantPrefix := "seat " + string(rune('0'+s.Seat)) + ": " + s.Pick.Model + " (" + s.Pick.Family + "/" + s.Pick.Subfamily + ") — "
+		if !strings.Contains(txt, wantPrefix) {
+			t.Errorf("text output missing %q:\n%s", wantPrefix, txt)
+		}
+	}
+
+	// 3. Tier spill populates FallbackReason in both JSON and text output.
+	spillEntries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-3.8-flash-high", Family: "gemini", Subfamily: "flash", Tier: "flash", Effort: "high", Status: "active"},
+	}
+	seedPanelTestCatalog(t, home, spillEntries, pools, now.Add(-time.Minute))
+	var spillJSON, spillText bytes.Buffer
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--json", "--home", home}, &spillJSON); err != nil {
+		t.Fatalf("spill --json: %v", err)
+	}
+	var spillRes models.PanelPickResult
+	if err := json.Unmarshal(spillJSON.Bytes(), &spillRes); err != nil {
+		t.Fatalf("unmarshal spill PanelPickResult: %v", err)
+	}
+	if spillRes.FallbackReason == "" {
+		t.Fatalf("expected non-empty FallbackReason on tier spill, got %+v", spillRes)
+	}
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--home", home}, &spillText); err != nil {
+		t.Fatalf("spill text: %v", err)
+	}
+	if !strings.Contains(spillText.String(), "fallback:") {
+		t.Errorf("spill text output missing fallback note:\n%s", spillText.String())
+	}
+}
+
+func TestModelsPickPanelPolicyAndLivePools(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	bin := filepath.Join(tmp, "bin")
+	usageLog := filepath.Join(tmp, "usage.log")
+	for _, d := range []string{home, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Fake agy reports Anthropic below floor (10%) and Gemini healthy (85%).
+	agyScript := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then\n" +
+		"  echo probed >> \"" + usageLog + "\"\n" +
+		"  printf 'Gemini\\tWeekly Limit Remaining\\t85%%\\tx\\n'\n" +
+		"  printf 'Gemini\\tFive Hour Limit Remaining\\t90%%\\tx\\n'\n" +
+		"  printf 'Claude\\tWeekly Limit Remaining\\t10%%\\tx\\n'\n" +
+		"  printf 'Claude\\tFive Hour Limit Remaining\\t10%%\\tx\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini", Subfamily: "hydrogen", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-neon-high", Family: "gemini", Subfamily: "neon", Tier: "pro", Effort: "high", Status: "active"},
+	}
+	stalePools := []models.Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 80},
+	}
+	// Seed with stale QuotaUpdatedAt (2 hours old) so panel pick must probe live /usage.
+	seedPanelTestCatalog(t, home, entries, stalePools, time.Now().UTC().Add(-2*time.Hour))
+
+	var out bytes.Buffer
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--caller-model", "gemini-4-carbon-high", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("live pool panel pick: %v\n%s", err, out.String())
+	}
+	if _, err := os.Stat(usageLog); err != nil {
+		t.Fatalf("expected stale cache to trigger live /usage probe: %v", err)
+	}
+	var res models.PanelPickResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal live PanelPickResult: %v", err)
+	}
+	if len(res.Seats) != 3 {
+		t.Fatalf("got %d seats, want 3", len(res.Seats))
+	}
+	for _, s := range res.Seats {
+		if s.Pick.Family == "anthropic" {
+			t.Errorf("expected below-floor anthropic to be avoided when 3 healthy gemini subfamilies exist, got %+v", res.Seats)
+		}
+	}
+
+	// --exclude-family gemini leaves only 1 model; failover_policy=strict must exit 1.
+	strictPol := models.DefaultPolicy()
+	strictPol.FailoverPolicy = "strict"
+	if err := models.SavePolicy(home, strictPol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	_, errStr, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--exclude-family", "gemini", "--home", home)
+	if code != 1 {
+		t.Errorf("strict insufficient models exit = %d, want 1 (stderr=%q)", code, errStr)
+	}
+}
+
+func TestModelsPickPanelUsageErrors(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+	seedPanelTestCatalog(t, home, []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini", Subfamily: "hydrogen", Tier: "pro", Effort: "high", Status: "active"},
+	}, []models.Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 80},
+	}, time.Now().UTC().Add(-time.Minute))
+
+	badCases := [][]string{
+		{"models", "--panel", "3", "--home", home},
+		{"models", "--panel", "0", "--home", home},
+		{"models", "--pick", "judge", "--panel", "0", "--home", home},
+		{"models", "--pick", "judge", "--panel", "-1", "--home", home},
+		{"models", "--pick", "judge", "--panel", "2", "--home", home},
+		{"models", "--pick", "judge", "--panel", "4", "--home", home},
+		{"models", "--bench", "--panel", "3", "--home", home},
+		{"models", "--pick", "judge", "--bench", "--panel", "3", "--home", home},
+		{"models", "--explain", "all", "--panel", "3", "--home", home},
+		{"models", "--explain", "--panel", "3", "--home", home},
+		{"models", "--pick", "judge", "--explain", "all", "--panel", "3", "--home", home},
+		{"models", "policy", "show", "--panel", "3", "--home", home},
+	}
+	for _, args := range badCases {
+		var out bytes.Buffer
+		if code := exitOf(run(args, &out)); code != 2 {
+			t.Errorf("%v: exit=%d, want 2\n%s", args, code, out.String())
+		}
+		if strings.Contains(out.String(), "flag provided but not defined") {
+			t.Errorf("%v: rejected as unknown flag instead of validation error:\n%s", args, out.String())
+		}
+	}
+}

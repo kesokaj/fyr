@@ -695,7 +695,7 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 ```
 
 <details>
-<summary>Flags (24)</summary>
+<summary>Flags (25)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -715,6 +715,7 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 | `fyr models --json` | — | print the catalog, --pick, --explain, --bench or policy result as JSON |
 | `fyr models --max` | `N` | with --bench: probe at most N active models (default 3) |
 | `fyr models --model` | `ID` | with --bench: probe only the active non-interactive model ID |
+| `fyr models --panel` | `N` | select a diverse N-seat panel (with --pick; only 3 supported) |
 | `fyr models --pick` | `ROLE` | pick one model for ROLE (builder, planner, judge, security, ...) |
 | `fyr models --refresh` | — | re-query agy models and update .config/fyr/models.json |
 | `fyr models --role` | `ROLE` | with policy set\|suggest: target ROLE |

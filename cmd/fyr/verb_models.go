@@ -45,16 +45,16 @@ func (f *modelsCSVFlag) Set(s string) error {
 
 // modelsOpts holds parsed flags for `fyr models`.
 type modelsOpts struct {
-	pick, tier, explain             string
-	callerFamily, callerModel       string
-	model, failover, diversity      string
-	role, subfamily, effort         string
-	clearRole, since                string
-	excludeFamilies                 modelsCSVFlag
-	disableFamilies, enableFamilies modelsCSVFlag
-	max, runs, softShed, hardShed   int
-	bench, refresh, jsonOut         bool
-	includeDisabled                 bool
+	pick, tier, explain                  string
+	callerFamily, callerModel            string
+	model, failover, diversity           string
+	role, subfamily, effort              string
+	clearRole, since                     string
+	excludeFamilies                      modelsCSVFlag
+	disableFamilies, enableFamilies      modelsCSVFlag
+	max, runs, softShed, hardShed, panel int
+	bench, refresh, jsonOut              bool
+	includeDisabled                      bool
 }
 
 type modelsParsedFlags struct {
@@ -83,6 +83,9 @@ func modelsWritesState(c *runtimeCtx) bool {
 	}
 	o := modelsOptsOf(c)
 	if (o.tier != "" && o.pick == "") || (o.explain != "" && o.pick != "") {
+		return false
+	}
+	if o.panel != 0 && (o.pick == "" || o.panel != models.DefaultJudgePanelSeats) {
 		return false
 	}
 	if o.bench || o.refresh || !models.CatalogExists(c.home) {
@@ -115,6 +118,7 @@ func registerModelsFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the catalog, --pick, --explain, --bench or policy result as JSON")
 	c.fs.IntVar(&o.max, "max", models.DefaultBenchMax, "with --bench: probe at most `N` active models (default 3)")
 	c.fs.StringVar(&o.model, "model", "", "with --bench: probe only the active non-interactive model `ID`")
+	c.fs.IntVar(&o.panel, "panel", 0, "select a diverse `N`-seat panel (with --pick; only 3 supported)")
 	c.fs.StringVar(&o.pick, "pick", "", "pick one model for `ROLE` (builder, planner, judge, security, ...)")
 	c.fs.BoolVar(&o.refresh, "refresh", false, "re-query agy models and update .config/fyr/models.json")
 	c.fs.StringVar(&o.role, "role", "", "with policy set|suggest: target `ROLE`")
@@ -147,7 +151,27 @@ func parseAndValidateModels(c *runtimeCtx) (modelsParsedFlags, error) {
 	if err := models.ValidateModelsCLIFlags(chk, isGlobalFlag); err != nil {
 		return pf, usageErr(c.out, "models", err.Error())
 	}
+	if err := validateModelsPanelFlag(o, pf.set); err != nil {
+		return pf, usageErr(c.out, "models", err.Error())
+	}
 	return pf, nil
+}
+
+func validateModelsPanelFlag(o *modelsOpts, set map[string]bool) error {
+	if !set["panel"] {
+		return nil
+	}
+	if o.bench || o.explain != "" {
+		return errors.New("fyr models: --panel cannot be combined with --bench or --explain")
+	}
+	if o.pick == "" {
+		return errors.New("fyr models: --panel requires --pick")
+	}
+	if o.panel != models.DefaultJudgePanelSeats {
+		return fmt.Errorf("fyr models: --panel must be %d (only %d-seat panels are supported)",
+			models.DefaultJudgePanelSeats, models.DefaultJudgePanelSeats)
+	}
+	return nil
 }
 
 func runModels(c *runtimeCtx) error {
@@ -395,6 +419,9 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 
 func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
 	o := modelsOptsOf(c)
+	if o.panel > 0 {
+		return runModelsPickPanel(ctx, c, cat, agyPath, poolsProbed, pol)
+	}
 	normRole, normTier, _ := models.NormalizeRoleTier(o.pick, o.tier)
 	pickOpts := models.PickRoleOptions{
 		Home:            c.home,
@@ -430,6 +457,63 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 	}
 	fmt.Fprintln(c.out, pick.Model)
 	return nil
+}
+
+func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
+	o := modelsOptsOf(c)
+	normRole, normTier, err := models.NormalizeRoleTier(o.pick, o.tier)
+	if err != nil {
+		return modelsFail(err)
+	}
+	normCaller, err := models.NormalizeCallerFamily(o.callerFamily)
+	if err != nil {
+		return modelsFail(err)
+	}
+	livePools := resolveModelsPanelPools(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
+	req := models.PickRequest{
+		CallerFamily:    normCaller,
+		CallerModel:     o.callerModel,
+		ExcludeFamilies: o.excludeFamilies.vals,
+		Policy:          pol,
+	}
+	res, err := models.PickPanelFromEntriesWithPolicy(cat.Entries, livePools, normRole, normTier, req, o.panel)
+	if err != nil {
+		return modelsFail(err)
+	}
+	if o.jsonOut {
+		return writeIndentedJSON(c, res)
+	}
+	fmt.Fprint(c.out, formatPanelPickText(res))
+	return nil
+}
+
+func resolveModelsPanelPools(ctx context.Context, home, agyPath string, cat models.Catalog, forceRefresh bool) []models.Pool {
+	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
+	if !forceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl) {
+		return cat.Pools
+	}
+	if agyPath == "" {
+		return nil
+	}
+	if enriched, probed := models.EnrichCatalogPoolsWithStatus(ctx, home, agyPath, cat); probed {
+		return enriched.Pools
+	}
+	return nil
+}
+
+func formatPanelPickText(res models.PanelPickResult) string {
+	var b strings.Builder
+	for _, s := range res.Seats {
+		fam := s.Pick.Family
+		if s.Pick.Subfamily != "" {
+			fam += "/" + s.Pick.Subfamily
+		}
+		fmt.Fprintf(&b, "seat %d: %s (%s) — %s\n", s.Seat, s.Pick.Model, fam, s.Pick.Reason)
+	}
+	if res.FallbackReason != "" {
+		fmt.Fprintf(&b, "fallback: %s\n", res.FallbackReason)
+	}
+	return b.String()
 }
 
 func isAnthropicPick(entries []models.CatalogEntry, modelID string) bool {
