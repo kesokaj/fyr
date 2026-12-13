@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,12 +22,12 @@ import (
 
 // gateOpts holds parsed flags for `fyr verify`, `gate`, `land`, and `close`.
 type gateOpts struct {
-	base, leaseFile, landMessage, closeID, closeTitle, closeBodyFile string
-	lease                                                            stringSliceFlag
-	maxFiles, maxLines                                               int
-	timeout                                                          time.Duration
-	testCmd, judge, judgeModel, workerModel, workerSession           string
-	jsonOut                                                          bool
+	base, leaseFile, landMessage, closeID, closeTitle, closeBodyFile                    string
+	lease                                                                               stringSliceFlag
+	maxFiles, maxLines                                                                  int
+	timeout                                                                             time.Duration
+	testCmd, judge, judgeModel, panelConsensus, judgeModels, workerModel, workerSession string
+	jsonOut, judgePanel                                                                 bool
 }
 
 func gateOptsOf(c *runtimeCtx) *gateOpts {
@@ -52,48 +53,49 @@ func (s *stringSliceFlag) Set(v string) error {
 	return nil
 }
 
-func registerVerifyFlags(c *runtimeCtx) {
+func newGateOpts(c *runtimeCtx) *gateOpts {
 	o := &gateOpts{}
 	c.opts = o
+	return o
+}
+
+func registerVerifyFlags(c *runtimeCtx) {
+	o := newGateOpts(c)
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
 	c.fs.DurationVar(&o.timeout, "timeout", 0, "per-command test timeout `D` (default 30m)")
 	c.fs.StringVar(&o.testCmd, "test", "", "explicit test command `CMD` (no shell; rejects metacharacters)")
 }
 
+func registerGateCommonFlags(fs *flag.FlagSet, o *gateOpts) {
+	fs.Var(&o.lease, "lease", "allowed path pattern `GLOB` (repeatable)")
+	fs.StringVar(&o.leaseFile, "lease-file", "", "read lease patterns from `FILE`")
+	fs.IntVar(&o.maxFiles, "max-files", 0, "maximum changed files `N` (default 50)")
+	fs.IntVar(&o.maxLines, "max-lines", 0, "maximum changed lines `N` (default 1500)")
+	fs.StringVar(&o.judge, "judge", "", "cross-family LLM judge acceptance criterion `TEXT`")
+	fs.StringVar(&o.judgeModel, "judge-model", "", "explicit judge model `ID` (with --judge)")
+	fs.BoolVar(&o.judgePanel, "judge-panel", false, "run 3-sandbox diverse judge panel (with --judge)")
+	fs.StringVar(&o.panelConsensus, "panel-consensus", "", "judge panel consensus `POLICY`: 2/3 or 3/3 (with --judge-panel)")
+	fs.StringVar(&o.judgeModels, "judge-models", "", "comma-separated 3 explicit judge model `IDS` (with --judge-panel)")
+	fs.StringVar(&o.workerModel, "worker-model", "", "worker model `ID` attributed on judge verdict")
+	fs.StringVar(&o.workerSession, "worker-session", "", "worker session `ID` attributed on judge verdict")
+	fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
+}
+
 func registerGateFlags(c *runtimeCtx) {
-	o := &gateOpts{}
-	c.opts = o
+	o := newGateOpts(c)
 	c.fs.StringVar(&o.base, "base", "", "base commit or branch `REF` (default HEAD)")
-	c.fs.Var(&o.lease, "lease", "allowed path pattern `GLOB` (repeatable)")
-	c.fs.StringVar(&o.leaseFile, "lease-file", "", "read lease patterns from `FILE`")
-	c.fs.IntVar(&o.maxFiles, "max-files", 0, "maximum changed files `N` (default 50)")
-	c.fs.IntVar(&o.maxLines, "max-lines", 0, "maximum changed lines `N` (default 1500)")
-	c.fs.StringVar(&o.judge, "judge", "", "cross-family LLM judge acceptance criterion `TEXT`")
-	c.fs.StringVar(&o.judgeModel, "judge-model", "", "explicit judge model `ID` (with --judge)")
-	c.fs.StringVar(&o.workerModel, "worker-model", "", "worker model `ID` attributed on judge verdict")
-	c.fs.StringVar(&o.workerSession, "worker-session", "", "worker session `ID` attributed on judge verdict")
-	c.fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
+	registerGateCommonFlags(c.fs, o)
 }
 
 func registerLandFlags(c *runtimeCtx) {
-	o := &gateOpts{}
-	c.opts = o
+	o := newGateOpts(c)
 	c.fs.StringVar(&o.landMessage, "message", "", "squash commit subject/body `TEXT`")
-	c.fs.Var(&o.lease, "lease", "allowed path pattern `GLOB` (repeatable)")
-	c.fs.StringVar(&o.leaseFile, "lease-file", "", "read lease patterns from `FILE`")
-	c.fs.IntVar(&o.maxFiles, "max-files", 0, "maximum changed files `N` (default 50)")
-	c.fs.IntVar(&o.maxLines, "max-lines", 0, "maximum changed lines `N` (default 1500)")
 	c.fs.DurationVar(&o.timeout, "timeout", 0, "per-command verify timeout `D` (default 30m)")
-	c.fs.StringVar(&o.judge, "judge", "", "cross-family LLM judge acceptance criterion `TEXT`")
-	c.fs.StringVar(&o.judgeModel, "judge-model", "", "explicit judge model `ID` (with --judge)")
-	c.fs.StringVar(&o.workerModel, "worker-model", "", "worker model `ID` attributed on judge verdict")
-	c.fs.StringVar(&o.workerSession, "worker-session", "", "worker session `ID` attributed on judge verdict")
-	c.fs.BoolVar(&o.jsonOut, "json", false, "print report as JSON")
+	registerGateCommonFlags(c.fs, o)
 }
 
 func registerCloseFlags(c *runtimeCtx) {
-	o := &gateOpts{}
-	c.opts = o
+	o := newGateOpts(c)
 	c.fs.StringVar(&o.closeID, "id", "", "explicit handoff record `ID` (HANDOFF-<stamp>-<slug>)")
 	c.fs.StringVar(&o.closeTitle, "title", "", "handoff record title `TEXT` (required)")
 	c.fs.StringVar(&o.closeBodyFile, "body-file", "", "read handoff body from `FILE` instead of stdin")
@@ -106,76 +108,51 @@ func runVerify(c *runtimeCtx) error {
 		return err
 	}
 	o := gateOptsOf(c)
-	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{
-		Dir:     wd,
-		Home:    c.home,
-		Vocab:   vocabulary(),
-		Timeout: o.timeout,
-		TestCmd: o.testCmd,
-	})
+	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{Dir: wd, Home: c.home, Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
 	return emitGateOutcome(c, rep, len(rep.Steps) > 0 || err == nil, err, printVerifyText)
 }
 
-func runGate(c *runtimeCtx) error {
+func prepareGateRun(c *runtimeCtx, verb, usageMsg string) (*gateOpts, []string, string, error) {
 	if c.fs.NArg() != 1 {
-		return usageErr(c.out, "gate", "fyr gate requires <worktree> or <branch>")
+		return nil, nil, "", usageErr(c.out, verb, usageMsg)
 	}
 	o := gateOptsOf(c)
-	if strings.TrimSpace(o.judgeModel) != "" && strings.TrimSpace(o.judge) == "" {
-		return usageErr(c.out, "gate", "fyr gate: --judge-model requires --judge")
+	judgeModels, err := validateGatePanelFlags(c.out, verb, o)
+	if err != nil {
+		return nil, nil, "", err
 	}
 	wd, err := c.projectDir()
+	return o, judgeModels, wd, err
+}
+
+func runGate(c *runtimeCtx) error {
+	o, judgeModels, wd, err := prepareGateRun(c, "gate", "fyr gate requires <worktree> or <branch>")
 	if err != nil {
 		return err
 	}
 	rep, err := gate.Gate(context.Background(), gate.GateOptions{
-		Dir:             wd,
-		Target:          c.fs.Arg(0),
-		Base:            o.base,
-		Home:            c.home,
-		RealHome:        realUserHome(),
-		Lease:           o.lease,
-		LeaseFile:       o.leaseFile,
-		MaxFiles:        o.maxFiles,
-		MaxLines:        o.maxLines,
-		Judge:           o.judge,
-		JudgeModel:      o.judgeModel,
-		WorkerModel:     strings.TrimSpace(o.workerModel),
-		WorkerSessionID: strings.TrimSpace(o.workerSession),
-		RecordVerdict:   recordGateJudgeVerdict(c.home),
+		Dir: wd, Target: c.fs.Arg(0), Base: o.base, Home: c.home, RealHome: realUserHome(),
+		Lease: o.lease, LeaseFile: o.leaseFile, MaxFiles: o.maxFiles, MaxLines: o.maxLines,
+		Judge: o.judge, JudgeModel: o.judgeModel, JudgePanel: o.judgePanel,
+		PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
+		WorkerModel: strings.TrimSpace(o.workerModel), WorkerSessionID: strings.TrimSpace(o.workerSession),
+		RecordVerdict: recordGateJudgeVerdict(c.home),
 	})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printGateText)
 }
 
 func runLand(c *runtimeCtx) error {
-	if c.fs.NArg() != 1 {
-		return usageErr(c.out, "land", "fyr land requires <branch>")
-	}
-	o := gateOptsOf(c)
-	if strings.TrimSpace(o.judgeModel) != "" && strings.TrimSpace(o.judge) == "" {
-		return usageErr(c.out, "land", "fyr land: --judge-model requires --judge")
-	}
-	wd, err := c.projectDir()
+	o, judgeModels, wd, err := prepareGateRun(c, "land", "fyr land requires <branch>")
 	if err != nil {
 		return err
 	}
 	rep, err := gate.Land(context.Background(), gate.LandOptions{
-		Dir:             wd,
-		Branch:          c.fs.Arg(0),
-		Message:         o.landMessage,
-		Home:            c.home,
-		RealHome:        realUserHome(),
-		Vocab:           vocabulary(),
-		Timeout:         o.timeout,
-		Lease:           o.lease,
-		LeaseFile:       o.leaseFile,
-		MaxFiles:        o.maxFiles,
-		MaxLines:        o.maxLines,
-		Judge:           o.judge,
-		JudgeModel:      o.judgeModel,
-		WorkerModel:     strings.TrimSpace(o.workerModel),
-		WorkerSessionID: strings.TrimSpace(o.workerSession),
-		RecordVerdict:   recordGateJudgeVerdict(c.home),
+		Dir: wd, Branch: c.fs.Arg(0), Message: o.landMessage, Home: c.home, RealHome: realUserHome(),
+		Vocab: vocabulary(), Timeout: o.timeout, Lease: o.lease, LeaseFile: o.leaseFile,
+		MaxFiles: o.maxFiles, MaxLines: o.maxLines, Judge: o.judge, JudgeModel: o.judgeModel,
+		JudgePanel: o.judgePanel, PanelConsensus: strings.TrimSpace(o.panelConsensus), JudgeModels: judgeModels,
+		WorkerModel: strings.TrimSpace(o.workerModel), WorkerSessionID: strings.TrimSpace(o.workerSession),
+		RecordVerdict: recordGateJudgeVerdict(c.home),
 	})
 	return emitGateOutcome(c, rep, rep.MainRoot != "", err, printLandText)
 }
@@ -185,33 +162,69 @@ func realUserHome() string {
 	return strings.TrimSpace(h)
 }
 
+func validateGatePanelFlags(out io.Writer, verb string, o *gateOpts) ([]string, error) {
+	if msg := judgePanelFlagError(o); msg != "" {
+		return nil, usageErr(out, verb, "fyr "+verb+": "+msg)
+	}
+	if o.judgeModels == "" {
+		return nil, nil
+	}
+	parts := strings.Split(o.judgeModels, ",")
+	if len(parts) != gate.JudgePanelSize {
+		return nil, usageErr(out, verb, fmt.Sprintf("fyr %s: --judge-models requires %d comma-separated model IDs, got %d", verb, gate.JudgePanelSize, len(parts)))
+	}
+	for i, p := range parts {
+		if parts[i] = strings.TrimSpace(p); parts[i] == "" {
+			return nil, usageErr(out, verb, fmt.Sprintf("fyr %s: --judge-models entry %d is empty", verb, i+1))
+		}
+	}
+	return parts, nil
+}
+
+func judgePanelFlagError(o *gateOpts) string {
+	noJudge, hasModel := strings.TrimSpace(o.judge) == "", strings.TrimSpace(o.judgeModel) != ""
+	hasCons, hasModels := o.panelConsensus != "", o.judgeModels != ""
+	cons := strings.TrimSpace(o.panelConsensus)
+	badCons := hasCons && cons != gate.ConsensusTwoOfThree && cons != gate.ConsensusThreeOfThree
+	rules := []struct {
+		bad bool
+		msg string
+	}{
+		{noJudge && hasModel, "--judge-model requires --judge"},
+		{noJudge && o.judgePanel, "--judge-panel requires --judge"},
+		{noJudge && hasCons, "--panel-consensus requires --judge"},
+		{noJudge && hasModels, "--judge-models requires --judge"},
+		{hasModel && (o.judgePanel || hasModels), "--judge-model cannot be combined with --judge-panel or --judge-models"},
+		{!o.judgePanel && hasCons, "--panel-consensus requires --judge-panel"},
+		{!o.judgePanel && hasModels, "--judge-models requires --judge-panel"},
+		{badCons, "--panel-consensus must be 2/3 or 3/3"},
+	}
+	for _, r := range rules {
+		if r.bad {
+			return r.msg
+		}
+	}
+	return ""
+}
+
 func recordGateJudgeVerdict(home string) func(gate.JudgeVerdictRecord) error {
 	return func(rec gate.JudgeVerdictRecord) error {
 		workerModel, workerSession := rec.WorkerModel, rec.WorkerSessionID
-		if workerModel == "" || workerSession == "" {
+		if rec.RowKind == "panel_seat" {
+			workerModel, workerSession = "", ""
+		} else if workerModel == "" || workerSession == "" {
 			infModel, infSess := metrics.InferWorkerAttribution(home, rec.ProjectRoot, rec.Target)
-			if workerModel == "" {
-				workerModel = infModel
-			}
-			if workerSession == "" {
-				workerSession = infSess
-			}
+			workerModel, workerSession = cmp.Or(workerModel, infModel), cmp.Or(workerSession, infSess)
 		}
 		repoID := rec.RepoID
 		if repoID == "" && rec.ProjectRoot != "" {
 			repoID = metrics.ResolveRepoID(rec.ProjectRoot)
 		}
 		return metrics.RecordJudgeVerdict(home, metrics.JudgeVerdictRow{
-			TS:              rec.TS,
-			ProjectRoot:     rec.ProjectRoot,
-			RepoID:          repoID,
-			Target:          rec.Target,
-			Model:           rec.Model,
-			WorkerModel:     workerModel,
-			WorkerSessionID: workerSession,
-			FallbackReason:  rec.FallbackReason,
-			CriterionHash:   rec.CriterionHash,
-			Verdict:         rec.Verdict,
+			TS: rec.TS, ProjectRoot: rec.ProjectRoot, RepoID: repoID, Target: rec.Target, Model: rec.Model,
+			WorkerModel: workerModel, WorkerSessionID: workerSession, FallbackReason: rec.FallbackReason,
+			CriterionHash: rec.CriterionHash, Verdict: rec.Verdict, PanelID: rec.PanelID,
+			PanelRound: rec.PanelRound, PanelSeat: rec.PanelSeat, ConsensusPolicy: rec.ConsensusPolicy, RowKind: rec.RowKind,
 		})
 	}
 }
@@ -232,13 +245,7 @@ func runClose(c *runtimeCtx) error {
 	if err := brain.PreflightSyncRepoTodoAndLog(wd); err != nil {
 		return gateErrCode(c.cmd, err)
 	}
-	rep, err := gate.Close(context.Background(), gate.CloseOptions{
-		Dir:   wd,
-		Home:  c.home,
-		ID:    o.closeID,
-		Title: o.closeTitle,
-		Body:  bodyText,
-	})
+	rep, err := gate.Close(context.Background(), gate.CloseOptions{Dir: wd, Home: c.home, ID: o.closeID, Title: o.closeTitle, Body: bodyText})
 	if err != nil {
 		return gateErrCode(c.cmd, err)
 	}
@@ -256,11 +263,8 @@ func runClose(c *runtimeCtx) error {
 func readCloseBody(c *runtimeCtx) (string, error) {
 	bodySet := false
 	c.fs.Visit(func(f *flag.Flag) { bodySet = bodySet || f.Name == "body-file" })
-	var (
-		r       io.Reader
-		cleanup = func() {}
-		err     error
-	)
+	var r io.Reader
+	cleanup, err := func() {}, error(nil)
 	if !bodySet {
 		var ok bool
 		r, ok = peekCloseStdin(stdin)
@@ -420,11 +424,16 @@ func printVerifyText(w io.Writer, rep gate.VerifyReport) {
 
 func printGateText(w io.Writer, rep gate.GateReport) {
 	if rep.OK {
-		if rep.JudgeModel != "" {
-			fmt.Fprintf(w, "gate: PASS (%d file(s), +%d/-%d; judge %s=%s)\n", rep.FilesChanged, rep.LinesAdded, rep.LinesDeleted, rep.JudgeModel, rep.JudgeVerdict)
+		base := fmt.Sprintf("gate: PASS (%d file(s), +%d/-%d", rep.FilesChanged, rep.LinesAdded, rep.LinesDeleted)
+		if rep.JudgePanel != nil {
+			fmt.Fprintf(w, "%s; judge %s=%s, %d/%d tries)\n", base, cmp.Or(rep.JudgeModel, "panel:"+rep.JudgePanel.Consensus), cmp.Or(rep.JudgeVerdict, rep.JudgePanel.Verdict), rep.JudgePanel.Tries, rep.JudgePanel.MaxTries)
 			return
 		}
-		fmt.Fprintf(w, "gate: PASS (%d file(s), +%d/-%d)\n", rep.FilesChanged, rep.LinesAdded, rep.LinesDeleted)
+		if rep.JudgeModel != "" {
+			fmt.Fprintf(w, "%s; judge %s=%s)\n", base, rep.JudgeModel, rep.JudgeVerdict)
+			return
+		}
+		fmt.Fprintln(w, base+")")
 		return
 	}
 	for _, f := range rep.Findings {

@@ -436,18 +436,26 @@ usage: fyr gate <worktree> [--base REF] [--lease GLOB] [--lease-file FILE]
                 [--worker-session ID]
 ```
 
+<details>
+<summary>Flags (13)</summary>
+
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr gate --base` | `REF` | base commit or branch REF (default HEAD) |
 | `fyr gate --json` | — | print report as JSON |
 | `fyr gate --judge` | `TEXT` | cross-family LLM judge acceptance criterion TEXT |
 | `fyr gate --judge-model` | `ID` | explicit judge model ID (with --judge) |
+| `fyr gate --judge-models` | `IDS` | comma-separated 3 explicit judge model IDS (with --judge-panel) |
+| `fyr gate --judge-panel` | — | run 3-sandbox diverse judge panel (with --judge) |
 | `fyr gate --lease` | `GLOB` | allowed path pattern GLOB (repeatable) |
 | `fyr gate --lease-file` | `FILE` | read lease patterns from FILE |
 | `fyr gate --max-files` | `N` | maximum changed files N (default 50) |
 | `fyr gate --max-lines` | `N` | maximum changed lines N (default 1500) |
+| `fyr gate --panel-consensus` | `POLICY` | judge panel consensus POLICY: 2/3 or 3/3 (with --judge-panel) |
 | `fyr gate --worker-model` | `ID` | worker model ID attributed on judge verdict |
 | `fyr gate --worker-session` | `ID` | worker session ID attributed on judge verdict |
+
+</details>
 
 ### `fyr git-check`
 
@@ -551,19 +559,27 @@ usage: fyr land <branch> [--message TEXT] [--lease GLOB] [--lease-file FILE]
                 [--worker-session ID] [--json]
 ```
 
+<details>
+<summary>Flags (14)</summary>
+
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr land --json` | — | print report as JSON |
 | `fyr land --judge` | `TEXT` | cross-family LLM judge acceptance criterion TEXT |
 | `fyr land --judge-model` | `ID` | explicit judge model ID (with --judge) |
+| `fyr land --judge-models` | `IDS` | comma-separated 3 explicit judge model IDS (with --judge-panel) |
+| `fyr land --judge-panel` | — | run 3-sandbox diverse judge panel (with --judge) |
 | `fyr land --lease` | `GLOB` | allowed path pattern GLOB (repeatable) |
 | `fyr land --lease-file` | `FILE` | read lease patterns from FILE |
 | `fyr land --max-files` | `N` | maximum changed files N (default 50) |
 | `fyr land --max-lines` | `N` | maximum changed lines N (default 1500) |
 | `fyr land --message` | `TEXT` | squash commit subject/body TEXT |
+| `fyr land --panel-consensus` | `POLICY` | judge panel consensus POLICY: 2/3 or 3/3 (with --judge-panel) |
 | `fyr land --timeout` | `D` | per-command verify timeout D (default 30m) |
 | `fyr land --worker-model` | `ID` | worker model ID attributed on judge verdict |
 | `fyr land --worker-session` | `ID` | worker session ID attributed on judge verdict |
+
+</details>
 
 ### `fyr list`
 
