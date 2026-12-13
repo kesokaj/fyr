@@ -8,7 +8,13 @@
 
 ## Now
 
+- `PLAN-2026-12-13-2133-plan-v11-3-0-backlog-cleanup-hardening-tests-202` — v11.3.0 backlog cleanup & hardening tests (`workers: yes`, Wave 1 ready after cold-reader/interview)
+  - [ ] Cold-reader check & operator `go` on Wave 1 (Phases 1–4)
+
 ## Next
+
+- Wave 1 (parallel, disjoint leases): Phase 1 (`internal/gate` prompt/dissent fencing + tests), Phase 2 (`workflows/release_gate.py` prefix/log dedup + `workflows_edges_test.go`), Phase 3 (living docs v15 + judge-panel parity), Phase 4 (split `>600`-LOC `verb_models*` & `policy_evidence.go`)
+- Wave 2: Phase 5 — sequential `fyr land`, `reviewer` (`--code --docs`) + `security`, `fyr verify`, clear `TODO.md`, and closing handoff
 
 ## Backlog
 
