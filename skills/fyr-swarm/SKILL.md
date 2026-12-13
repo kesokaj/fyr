@@ -97,9 +97,9 @@ On automatic `COORDINATE_SUBTASKS` turns (`subtask_count >= 3` on `FEATURE`/`TAS
 
 ## Wave gate & sequential landing (`fyr gate` -> `fyr land`)
 
-1. **Gate every finished slice (strictly serialized):** From the coordinator tree, check each completed worker worktree/branch against its lease (optionally adding `--judge` for an isolated `Network: true` cross-family diff + `verify.stamp` verdict logged to `metrics.db` `judge_verdicts`, with `--judge-model` to override the auto-picked model):
+1. **Gate every finished slice (strictly serialized):** From the coordinator tree, check each completed worker worktree/branch against its lease (optionally adding `--judge` for an isolated `Network: true` cross-family diff + `verify.stamp` verdict logged to `metrics.db` `judge_verdicts`, with `--judge-model` to override the auto-picked model, or opt-in `--judge-panel [--panel-consensus 2/3|3/3] [--judge-models m1,m2,m3]` for a 3-sandbox diverse panel capped at 3 tries that writes a `0600` dissent artifact and halts `phase_loop.py` immediately on `ESCALATE`):
    ```bash
-   fyr gate --lease "<comma-separated Files lease>" [--max-files N --max-lines M] [--judge "<acceptance criterion>" [--judge-model <id>]] <worker-worktree-or-branch>
+   fyr gate --lease "<comma-separated Files lease>" [--max-files N --max-lines M] [--judge "<acceptance criterion>" [--judge-model <id> | --judge-panel [--panel-consensus 2/3|3/3] [--judge-models m1,m2,m3]]] <worker-worktree-or-branch>
    ```
    - **Diff & judge caps:** `fyr gate` defaults to `50` files and `1500` lines (`--max-files`/`--max-lines` override legitimately large shards after checking `git diff --stat`), and `--judge` caps diff payloads at `96 KiB` (`120 KiB` total prompt) — when a shard diff exceeds `60 KiB`, pass a faster cross-family judge model resolved via `fyr models --pick judge --tier flash` (`--judge-model <id>`, never hardcoded IDs) to avoid 3-minute timeouts, and when a diff reaches `120 KiB`, dispatch an isolated `reviewer` over the 3-dot diff as fallback.
    - **Avoid stale-HEAD `--judge` stamps on multi-wave branches:** Do not run pre-land `fyr gate <branch> --judge` against a worktree whose `verify.stamp` does not match target HEAD; run `fyr land --judge` sequentially instead, which verifies in a scratch worktree against current HEAD before judging.
