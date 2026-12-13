@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -151,27 +150,10 @@ func parseAndValidateModels(c *runtimeCtx) (modelsParsedFlags, error) {
 	if err := models.ValidateModelsCLIFlags(chk, isGlobalFlag); err != nil {
 		return pf, usageErr(c.out, "models", err.Error())
 	}
-	if err := validateModelsPanelFlag(o, pf.set); err != nil {
+	if err := models.ValidatePanelFlag(pf.set["panel"], o.panel, o.pick, o.explain, o.bench); err != nil {
 		return pf, usageErr(c.out, "models", err.Error())
 	}
 	return pf, nil
-}
-
-func validateModelsPanelFlag(o *modelsOpts, set map[string]bool) error {
-	if !set["panel"] {
-		return nil
-	}
-	if o.bench || o.explain != "" {
-		return errors.New("fyr models: --panel cannot be combined with --bench or --explain")
-	}
-	if o.pick == "" {
-		return errors.New("fyr models: --panel requires --pick")
-	}
-	if o.panel != models.DefaultJudgePanelSeats {
-		return fmt.Errorf("fyr models: --panel must be %d (only %d-seat panels are supported)",
-			models.DefaultJudgePanelSeats, models.DefaultJudgePanelSeats)
-	}
-	return nil
 }
 
 func runModels(c *runtimeCtx) error {
@@ -439,8 +421,8 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 	}
 	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
 	freshCached := !pickOpts.ForceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl)
-	if agyPath == "" && !freshCached && models.IsCrossFamilyRole(normRole) && isAnthropicPick(cat.Entries, pick.Model) {
-		fb, fbErr := fallbackPickWithoutAgy(cat, normRole, normTier, pickOpts)
+	if agyPath == "" && !freshCached && models.IsCrossFamilyRole(normRole) && models.IsAnthropicPick(cat.Entries, pick.Model) {
+		fb, fbErr := models.FallbackPickWithoutAgy(cat, normRole, normTier, pickOpts)
 		if fbErr != nil {
 			return modelsFail(fbErr)
 		}
@@ -469,7 +451,7 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	if err != nil {
 		return modelsFail(err)
 	}
-	livePools := resolveModelsPanelPools(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
+	livePools := models.ResolvePanelPools(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
 	req := models.PickRequest{
 		CallerFamily:    normCaller,
 		CallerModel:     o.callerModel,
@@ -483,61 +465,8 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	if o.jsonOut {
 		return writeIndentedJSON(c, res)
 	}
-	fmt.Fprint(c.out, formatPanelPickText(res))
+	fmt.Fprint(c.out, models.FormatPanelPickText(res))
 	return nil
-}
-
-func resolveModelsPanelPools(ctx context.Context, home, agyPath string, cat models.Catalog, forceRefresh bool) []models.Pool {
-	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
-	if !forceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl) {
-		return cat.Pools
-	}
-	if agyPath == "" {
-		return nil
-	}
-	if enriched, probed := models.EnrichCatalogPoolsWithStatus(ctx, home, agyPath, cat); probed {
-		return enriched.Pools
-	}
-	return nil
-}
-
-func formatPanelPickText(res models.PanelPickResult) string {
-	var b strings.Builder
-	for _, s := range res.Seats {
-		fam := s.Pick.Family
-		if s.Pick.Subfamily != "" {
-			fam += "/" + s.Pick.Subfamily
-		}
-		fmt.Fprintf(&b, "seat %d: %s (%s) — %s\n", s.Seat, s.Pick.Model, fam, s.Pick.Reason)
-	}
-	if res.FallbackReason != "" {
-		fmt.Fprintf(&b, "fallback: %s\n", res.FallbackReason)
-	}
-	return b.String()
-}
-
-func isAnthropicPick(entries []models.CatalogEntry, modelID string) bool {
-	for _, e := range entries {
-		if e.ID == modelID {
-			return strings.EqualFold(e.Family, "anthropic")
-		}
-	}
-	return strings.HasPrefix(strings.ToLower(modelID), "claude")
-}
-
-func fallbackPickWithoutAgy(cat models.Catalog, normRole, normTier string, opts models.PickRoleOptions) (models.RolePick, error) {
-	req := models.PickRequest{
-		CallerFamily:    opts.CallerFamily,
-		CallerModel:     opts.CallerModel,
-		ExcludeFamilies: append(slices.Clone(opts.ExcludeFamilies), "anthropic"),
-		Policy:          opts.Policy,
-	}
-	fb, err := models.PickFromEntriesWithPolicy(cat.Entries, nil, cat.Pools, normRole, normTier, req)
-	if err != nil {
-		return models.RolePick{}, fmt.Errorf("agy not found on PATH; cannot verify Anthropic quota for %s: %w", normRole, err)
-	}
-	fb.FallbackReason = "agy not found on PATH; cannot verify Anthropic quota — fallback to Gemini"
-	return fb, nil
 }
 
 func writeIndentedJSON(c *runtimeCtx, v any) error {
@@ -551,15 +480,12 @@ func runModelsExplain(c *runtimeCtx, cat models.Catalog, target string) error {
 	if target == bareExplainSentinel {
 		return runModelsExplainAll(c, cat, jsonOut)
 	}
-	lowTarget := strings.ToLower(strings.TrimSpace(target))
-	for _, e := range cat.Entries {
-		if strings.EqualFold(e.ID, lowTarget) || strings.ToLower(e.Subfamily) == lowTarget {
-			if jsonOut {
-				return writeIndentedJSON(c, e)
-			}
-			fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
-			return nil
+	if e, ok := models.FindCatalogEntry(cat.Entries, target); ok {
+		if jsonOut {
+			return writeIndentedJSON(c, e)
 		}
+		fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
+		return nil
 	}
 	fmt.Fprintf(stderr, "models: no entry matching %q in %s\n", target, models.CatalogPath(c.home))
 	return exitCode(1)
@@ -573,12 +499,7 @@ func runModelsExplainAll(c *runtimeCtx, cat models.Catalog, jsonOut bool) error 
 		}
 		return writeIndentedJSON(c, entries)
 	}
-	for i, e := range cat.Entries {
-		if i > 0 {
-			fmt.Fprintln(c.out)
-		}
-		fmt.Fprint(c.out, models.FormatCatalogEntryDetail(e))
-	}
+	fmt.Fprint(c.out, models.FormatCatalogEntriesDetail(cat.Entries))
 	return nil
 }
 
@@ -640,16 +561,16 @@ func mergeMetricsEvidenceInto(out map[string]models.ModelEvidence, raw map[strin
 		prevWork := cur.WorkRuns
 		prevLat := cur.WorkRuns + cur.EvalRuns
 		addLat := v.WorkRuns + v.EvalRuns
-		cur.WorkMeanSeconds = mergeWeightedMean(cur.WorkMeanSeconds, prevWork, v.WorkMeanSeconds, v.WorkRuns)
-		cur.MeanLatencySeconds = mergeWeightedMean(cur.MeanLatencySeconds, prevLat, v.MeanLatencySeconds, addLat)
+		cur.WorkMeanSeconds = models.MergeWeightedMean(cur.WorkMeanSeconds, prevWork, v.WorkMeanSeconds, v.WorkRuns)
+		cur.MeanLatencySeconds = models.MergeWeightedMean(cur.MeanLatencySeconds, prevLat, v.MeanLatencySeconds, addLat)
 		cur.WorkPass, cur.WorkRuns = cur.WorkPass+v.WorkPass, cur.WorkRuns+v.WorkRuns
 		cur.EvalPass, cur.EvalRuns = cur.EvalPass+v.EvalPass, cur.EvalRuns+v.EvalRuns
 		cur.TrialPass, cur.TrialRuns = cur.TrialPass+v.TrialPass, cur.TrialRuns+v.TrialRuns
 		cur.JudgePass, cur.JudgeRuns = cur.JudgePass+v.JudgePass, cur.JudgeRuns+v.JudgeRuns
 		cur.RatingRuns, cur.RatingScoreSum = cur.RatingRuns+v.RatingRuns, cur.RatingScoreSum+v.RatingScoreSum
 		cur.DecayedRuns, cur.DecayedSuccesses = cur.DecayedRuns+v.DecayedRuns, cur.DecayedSuccesses+v.DecayedSuccesses
-		mergeMetricsRoleEvidence(&cur.BuilderEvidence, v.BuilderEvidence)
-		mergeMetricsRoleEvidence(&cur.JudgeEvidence, v.JudgeEvidence)
+		models.MergeRoleEvidence(&cur.BuilderEvidence, v.BuilderEvidence.Runs, v.BuilderEvidence.Pass, v.BuilderEvidence.DecayedRuns, v.BuilderEvidence.DecayedSuccesses)
+		models.MergeRoleEvidence(&cur.JudgeEvidence, v.JudgeEvidence.Runs, v.JudgeEvidence.Pass, v.JudgeEvidence.DecayedRuns, v.JudgeEvidence.DecayedSuccesses)
 		if v.MeanTokenEfficiency > 0 {
 			eff := v.MeanTokenEfficiency
 			if cur.MeanTokenEfficiency > 0 && prevRatings > 0 && v.RatingRuns > 0 {
@@ -660,24 +581,4 @@ func mergeMetricsEvidenceInto(out map[string]models.ModelEvidence, raw map[strin
 		}
 		out[k] = cur
 	}
-}
-
-func mergeWeightedMean(curMean float64, curN int, addMean float64, addN int) float64 {
-	switch {
-	case addMean <= 0:
-		return curMean
-	case curMean <= 0:
-		return addMean
-	case curN > 0 && addN > 0:
-		return (curMean*float64(curN) + addMean*float64(addN)) / float64(curN+addN)
-	default:
-		return curMean
-	}
-}
-
-func mergeMetricsRoleEvidence(dst *models.RoleEvidence, src metrics.RoleEvidence) {
-	dst.Runs += src.Runs
-	dst.Pass += src.Pass
-	dst.DecayedRuns += src.DecayedRuns
-	dst.DecayedSuccesses += src.DecayedSuccesses
 }
