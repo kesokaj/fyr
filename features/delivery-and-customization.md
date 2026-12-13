@@ -50,7 +50,7 @@ Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block a
 
 - **Skill descriptions:** `LintSkillFrontmatter` (`internal/harness/frontmatter.go`) enforces the `140`-char skill cap alongside the `1,024`-char agent cap.
 - **Skill diets:** Core skills move templates into `references/` so `SKILL.md` files stay compact and keyword overlaps stay `<= 5`.
-- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v5, `metrics.db` v14) offline.
+- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v5, `metrics.db` v15) offline.
 
 | Pin Test | Ceiling | Scope |
 |---|---|---|

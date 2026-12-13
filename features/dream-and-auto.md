@@ -19,7 +19,7 @@ flowchart TD
     machineGates -- "Yes" --> workerGate{"Clean git tree (G8)?"}
     workerGate -- "No" --> keepProposals["Keep ratings & proposals"]
     workerGate -- "Yes" --> runWorker["5. Spawn 1 isolated worker\n(30m via internal/isolate)"]
-    freeChecks --> finishStep["6. Record background_runs (v14)\n& write daily HTML report"]
+    freeChecks --> finishStep["6. Record background_runs (v15)\n& write daily HTML report"]
     keepProposals --> finishStep
     runWorker --> finishStep
 ```
@@ -31,12 +31,12 @@ During step 2, `fyr dream --all` (`internal/dream/targets.go`) discovers every w
 - **Non-git & global:** Empty `workspace_uris` map to `search.GlobalWorkspace` (`"__global__"`). Non-git dirs stay active, and `agy remote-control serve` counts as an active session.
 - **Sliding window:** `AgyConversationTextInWindow` evaluates conversations modified in `(since, now - conversation_idle]` even while another session runs (`G4`, `G5`, `G7` retired). Watermarks advance only to the latest rated timestamp (`<= cutoff`); failures wait `24h`.
 
-## Stale-conversation rating, diagnostics, and `metrics.db` schema 14
+## Stale-conversation rating, diagnostics, and `metrics.db` schema 15
 
 `fyr dream` scrubs conversations, plans, memories, feedback, bounded SIM slices, diagnostics, and hidden-coupling hints through `internal/redact`. It invokes `agy --mode plan` with zero tools to write structured ratings and global `queued` proposals.
 
 - **Knees & diagnostics:** `DreamTrajectoryDigest.KneeExceeded` (`internal/metrics/dream_digest.go`) counts sessions reaching calibrated `[40%..60%]` knees. `unaddressedDiagnosticSignals` (`internal/auto/diagnostics.go`) triggers `retro-lite` and injects redacted diagnostics into prompts.
-- **`session_ratings` & `background_runs` (`metrics.db` v14):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and counts.
+- **`session_ratings` & `background_runs` (`metrics.db` v15):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and counts.
 - **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap (`>= 0.65`) and normalized `(target, file)` open-proposal deduplication.
 
 ## Dreaming worker classes and risk rubric
