@@ -236,8 +236,14 @@ func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget,
 	}
 	var priorBlock string
 	for round := 1; round <= MaxPanelTries; round++ {
+		if err := ctx.Err(); err != nil {
+			return JudgePanelReport{}, err
+		}
 		ro, err := panelRunRound(ctx, opts, agyPath, pickRes.Seats, baseReq, round, consensus, priorBlock)
 		if err != nil {
+			return JudgePanelReport{}, err
+		}
+		if err := ctx.Err(); err != nil {
 			return JudgePanelReport{}, err
 		}
 		rep.Rounds = append(rep.Rounds, ro)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -117,7 +118,7 @@ func panelBuildPriorRoundBlock(ro PanelRoundOutcome) string {
 }
 
 func panelSanitizePeerReason(raw string) string {
-	s := strings.TrimSpace(search.Printable(raw))
+	s := strings.TrimSpace(search.Printable(redact.Redact(raw)))
 	if len(s) <= maxPanelPeerReasonBytes {
 		return s
 	}

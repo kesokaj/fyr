@@ -532,3 +532,14 @@ func TestPickPanelDeterminismAndDuplicateEntries(t *testing.T) {
 		t.Fatalf("duplicate catalog entries under strict: got err=%v, want ErrInsufficientPanelModels", err)
 	}
 }
+
+func TestPickPanelRejectsInteractiveOnlyExplicit(t *testing.T) {
+	t.Parallel()
+	_, err := ResolveRolePanelWithOptions(context.Background(), ResolveRoleOptions{
+		Role: "judge",
+		Tier: "pro",
+	}, DefaultJudgePanelSeats, []string{"claude-opus-5-5-high", "gemini-pro-orchestrator-neon", "gemini-4-carbon-high"})
+	if err == nil || !strings.Contains(err.Error(), "interactive-only") {
+		t.Fatalf("expected interactive-only explicit model rejection, got err=%v", err)
+	}
+}

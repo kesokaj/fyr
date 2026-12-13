@@ -236,6 +236,11 @@ func TestParseJudgeVerdict(t *testing.T) {
 				raw:     `{"verdict":"MAYBE","reason":"unsure"}`,
 				wantSub: "invalid judge verdict",
 			},
+			{
+				name:    "denied_actions beats structured_output PASS",
+				raw:     `{"status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"run_command","display_name":"Run shell"}]}`,
+				wantSub: "disallowed tool action",
+			},
 		}
 		for _, tc := range cases {
 			_, _, err := ParseJudgeVerdict(tc.raw)

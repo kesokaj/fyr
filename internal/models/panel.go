@@ -371,6 +371,9 @@ func buildExplicitPanelResult(normRole, normTier string, seats int, explicitMode
 		if !ModelIDRe.MatchString(id) {
 			return PanelPickResult{}, fmt.Errorf("invalid explicit panel model %q for seat %d", id, i+1)
 		}
+		if IsInteractiveOnlyID(id) {
+			return PanelPickResult{}, fmt.Errorf("explicit panel model %q for seat %d is interactive-only", id, i+1)
+		}
 		key := strings.ToLower(id)
 		if seen[key] {
 			hasDup = true

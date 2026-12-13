@@ -94,14 +94,14 @@ func unwrapJudgeEnvelope(trimmed string) ([]byte, bool, error) {
 	if env.Status != "" && !strings.EqualFold(env.Status, "SUCCESS") {
 		return nil, true, fmt.Errorf("judge agy status %s: unsuccessful status", env.Status)
 	}
+	if len(env.DeniedActions) > 0 {
+		return nil, true, fmt.Errorf("judge attempted disallowed tool action(s): %s", formatDeniedActions(env.DeniedActions))
+	}
 	if len(so) > 0 && string(so) != "null" {
 		return so, true, nil
 	}
 	if resp := strings.TrimSpace(env.Response); resp != "" {
 		return []byte(resp), true, nil
-	}
-	if len(env.DeniedActions) > 0 {
-		return nil, true, fmt.Errorf("judge attempted disallowed tool action(s): %s", formatDeniedActions(env.DeniedActions))
 	}
 	return nil, true, errors.New("empty structured_output in judge response")
 }

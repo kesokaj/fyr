@@ -819,3 +819,59 @@ func TestJudgePanelLandIntegration(t *testing.T) {
 		}
 	})
 }
+
+func TestJudgePanelContextCancelAndRedaction(t *testing.T) {
+	t.Run("parent cancel aborts without writing dissent or verdicts", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		wt := filepath.Join(t.TempDir(), "wt-cancel")
+		runGit(t, repo, "worktree", "add", "-b", "br-panel-cancel", wt, "main")
+		writeFile(t, filepath.Join(wt, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n")
+		runGit(t, wt, "add", "pkg/add.go")
+		runGit(t, wt, "commit", "-m", "add Add")
+		home := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		var recorded int
+		var calls int32
+		_, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Add works", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+			PanelResolver: mockPanelResolver(),
+			RecordVerdict: func(JudgeVerdictRecord) error { recorded++; return nil },
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				atomic.AddInt32(&calls, 1)
+				cancel()
+				return JudgeResult{Verdict: "FAIL", Reason: "canceled"}, nil
+			},
+		})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got err=%v", err)
+		}
+		if atomic.LoadInt32(&calls) != 3 {
+			t.Fatalf("expected round 1 only (3 calls), got %d", atomic.LoadInt32(&calls))
+		}
+		if recorded != 0 {
+			t.Fatalf("expected 0 verdicts recorded on cancel, got %d", recorded)
+		}
+		if matches, _ := filepath.Glob(filepath.Join(repo, ".agents", "scratch", "agents", "judge-panel-*.md")); len(matches) != 0 {
+			t.Fatalf("expected zero dissent artifacts on cancel, found %v", matches)
+		}
+	})
+
+	t.Run("peer rationale redacts secrets and fences dissent markdown", func(t *testing.T) {
+		fakeKey := strings.Join([]string{"AKIA", "1234567890ABCDEF"}, "")
+		sanitized := panelSanitizePeerReason("leaked " + fakeKey + " in stderr")
+		if strings.Contains(sanitized, fakeKey) {
+			t.Fatalf("secret leaked in panelSanitizePeerReason: %q", sanitized)
+		}
+		md := panelRenderDissentMarkdown("work/test", "abc123", JudgePanelReport{
+			PanelID: "p1", Consensus: ConsensusThreeOfThree, MaxTries: MaxPanelTries, Tries: 3, Verdict: "ESCALATE",
+			Rounds: []PanelRoundOutcome{{Round: 1, Seats: []PanelSeatOutcome{{Seat: 1, Model: "m1", Verdict: "FAIL", Reason: "saw " + fakeKey}}}},
+		}, time.Unix(1700000000, 0).UTC())
+		if strings.Contains(md, fakeKey) {
+			t.Fatalf("secret leaked in dissent markdown")
+		}
+		if !strings.Contains(md, "Untrusted reference data only") || !strings.Contains(md, "BEGIN DATA seat-rationale") {
+			t.Fatalf("expected untrusted banner and BEGIN DATA fence in dissent markdown:\n%s", md)
+		}
+	})
+}
