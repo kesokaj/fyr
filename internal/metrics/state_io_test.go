@@ -208,8 +208,8 @@ func TestScrubHostHomePathsEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportSanitizedState: %v", err)
 	}
-	if exp.Schema != 14 {
-		t.Fatalf("ExportSanitizedState.Schema = %d, want 14", exp.Schema)
+	if exp.Schema != 15 {
+		t.Fatalf("ExportSanitizedState.Schema = %d, want 15", exp.Schema)
 	}
 	if len(exp.SessionRatings) != 1 {
 		t.Fatalf("SessionRatings = %+v, want 1 row", exp.SessionRatings)
@@ -269,14 +269,14 @@ func TestStateIOV14FieldsAndFutureSchemaRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exp.Schema != 14 || len(exp.OrchestrationRuns) != 1 || exp.OrchestrationRuns[0].ProjectRoot != "" {
-		t.Fatalf("v14 export mismatch: %+v", exp)
+	if exp.Schema != 15 || len(exp.OrchestrationRuns) != 1 || exp.OrchestrationRuns[0].ProjectRoot != "" {
+		t.Fatalf("v15 export mismatch: %+v", exp)
 	}
 
 	dest := openT(t, filepath.Join(t.TempDir(), "dest.db"))
-	// Must-fail: future schema 15 refused with ErrNewerSchema.
-	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 15}, false); !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("ImportSanitizedState(schema 15) err = %v, want ErrNewerSchema", err)
+	// Must-fail: future schema 16 refused with ErrNewerSchema.
+	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 16}, false); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("ImportSanitizedState(schema 16) err = %v, want ErrNewerSchema", err)
 	}
 	c, err := ImportSanitizedState(dest, exp, false)
 	if err != nil || c.OrchestrationRuns != 1 || c.BackgroundRuns != 1 || c.Trials != 1 || c.TurnVets != 1 {

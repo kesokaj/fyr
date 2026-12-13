@@ -307,19 +307,22 @@ func importOneVerdictTx(tx *sql.Tx, r JudgeVerdictRow, c *StateImportCounts) err
 	}
 	r.Target = clipSanitizedText(r.Target, 256)
 	r.FallbackReason = clipSanitizedText(r.FallbackReason, 400)
+	r.PanelID = clipSanitizedText(r.PanelID, 128)
+	r.ConsensusPolicy = clipSanitizedText(r.ConsensusPolicy, 32)
+	r.RowKind = strings.ToLower(clipSanitizedText(r.RowKind, 32))
 	norm, err := normalizeJudgeVerdictRow(r)
 	if err != nil {
 		c.Skipped++
 		return nil
 	}
 	var exists int
-	if tx.QueryRow(`SELECT 1 FROM judge_verdicts WHERE ts = ? AND repo_id = ? AND target = ? AND model = ? AND worker_model = ? AND worker_session_id = ? AND criterion_hash = ? AND verdict = ? LIMIT 1`,
-		norm.TS, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.CriterionHash, norm.Verdict).Scan(&exists) == nil {
+	if tx.QueryRow(`SELECT 1 FROM judge_verdicts WHERE ts = ? AND repo_id = ? AND target = ? AND model = ? AND worker_model = ? AND worker_session_id = ? AND criterion_hash = ? AND verdict = ? AND panel_id = ? AND panel_round = ? AND panel_seat = ? AND COALESCE(NULLIF(row_kind, ''), 'single') = ? LIMIT 1`,
+		norm.TS, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.CriterionHash, norm.Verdict, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.RowKind).Scan(&exists) == nil {
 		c.Skipped++
 		return nil
 	}
-	if _, err := tx.Exec(`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?)`,
-		norm.TS, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict); err != nil {
+	if _, err := tx.Exec(`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict, panel_id, panel_round, panel_seat, consensus_policy, row_kind) VALUES (?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		norm.TS, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.ConsensusPolicy, norm.RowKind); err != nil {
 		return err
 	}
 	c.JudgeVerdicts++

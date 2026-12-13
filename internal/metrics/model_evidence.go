@@ -301,11 +301,15 @@ func scanEvalTrialRow(rows *sql.Rows, seenRuns map[string]bool, accs map[string]
 }
 
 func (s *Store) accumulateJudgeModelEvidence(accs map[string]*modelEvidenceAcc, since, now time.Time) error {
+	rowKindFilter := ""
+	if tableCols(s.db, "judge_verdicts")["row_kind"] {
+		rowKindFilter = ` AND LOWER(TRIM(COALESCE(j.row_kind, ''))) IN ('', 'single', 'panel_final')`
+	}
 	q := `SELECT j.ts, j.verdict,
 		COALESCE(NULLIF(TRIM(j.worker_model), ''), COALESCE((SELECT s.model FROM sessions s WHERE j.worker_session_id != '' AND s.id = j.worker_session_id), '')),
 		COALESCE((SELECT LOWER(s.agent_type) FROM sessions s WHERE j.worker_session_id != '' AND s.id = j.worker_session_id), '')
 		FROM judge_verdicts j
-		WHERE ` + verdictTSMSExpr + ` >= ? AND ` + verdictTSMSExpr + ` < ?`
+		WHERE ` + verdictTSMSExpr + ` >= ? AND ` + verdictTSMSExpr + ` < ?` + rowKindFilter
 	rows, err := s.db.Query(q, since.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return err

@@ -185,6 +185,13 @@ var migrations = []string{
 	);
 	CREATE INDEX orchestration_runs_ts ON orchestration_runs(ts);
 	CREATE INDEX orchestration_runs_kind_ts ON orchestration_runs(kind, ts);`,
+	// 15: 3-sandbox judge panel metadata and attribution split on judge_verdicts (ADR-001).
+	`ALTER TABLE judge_verdicts ADD COLUMN panel_id TEXT NOT NULL DEFAULT '';
+	ALTER TABLE judge_verdicts ADD COLUMN panel_round INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE judge_verdicts ADD COLUMN panel_seat INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE judge_verdicts ADD COLUMN consensus_policy TEXT NOT NULL DEFAULT '';
+	ALTER TABLE judge_verdicts ADD COLUMN row_kind TEXT NOT NULL DEFAULT 'single';
+	CREATE INDEX IF NOT EXISTS judge_verdicts_panel_id ON judge_verdicts(panel_id);`,
 }
 
 // tables is every table export writes, in dependency order.

@@ -194,8 +194,8 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 		t.Fatalf("Export v14: %v", err)
 	}
 	m := expRes.Manifest
-	if m.MetricsSchema != 14 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
-		t.Fatalf("unexpected v14 manifest: %+v", m)
+	if m.MetricsSchema != 15 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
+		t.Fatalf("unexpected v15 manifest: %+v", m)
 	}
 	if !slices.Contains(m.RepoIDs, "git:github.com/org/alpha") || !slices.Contains(m.RepoIDs, "git:github.com/org/beta") {
 		t.Fatalf("manifest RepoIDs missing orchestration repos: %v", m.RepoIDs)
@@ -206,7 +206,7 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 	}
 
 	assertV14ImportAndIdempotency(t, bundle, tNow)
-	assertV13LegacyCompatAndV15Refusal(t)
+	assertLegacyCompatAndV16Refusal(t)
 }
 
 func seedV14MetricsSource(t *testing.T) (home, dirAlpha, dirBeta string, tNow time.Time) {
@@ -313,7 +313,7 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	_ = tNow
 }
 
-func assertV13LegacyCompatAndV15Refusal(t *testing.T) {
+func assertLegacyCompatAndV16Refusal(t *testing.T) {
 	t.Helper()
 	// Legacy v13 bundle omitting halt_reason, suggested_skills, trials A/B cols, and orchestration_runs.
 	v13Metrics := []byte(strings.Join([]string{
@@ -332,11 +332,24 @@ func assertV13LegacyCompatAndV15Refusal(t *testing.T) {
 		t.Fatalf("legacy v13 import = %+v, err=%v", res, err)
 	}
 
-	// Future v15 bundle must be refused BEFORE touching target home or opening SQLite.
-	v15Zip := writeCustomZip(t, []rawZipSpec{
-		{name: ManifestEntry, body: validManifestBytes(t, 5, 15, nil, nil)},
+	// Legacy v14 bundle omitting v15 judge_verdicts panel columns imports cleanly with row_kind='single'.
+	v14Metrics := []byte(`{"table":"judge_verdicts","row":{"ts":1763553600000,"repo_id":"git:github.com/org/legacy","target":"work/s1","model":"claude-opus-5-5-high","worker_model":"gemini-4-neon-high","criterion_hash":"h-v14","verdict":"PASS"}}` + "\n")
+	v14Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 5, 14, nil, v14Metrics)},
+		{name: BrainRecordsEntry},
+		{name: MetricsSanitizedEntry, body: v14Metrics},
+	})
+	v14Home := t.TempDir()
+	res14, err := Import(ImportOptions{Home: v14Home, BundlePath: v14Zip})
+	if err != nil || res14.Metrics.JudgeVerdicts != 1 {
+		t.Fatalf("legacy v14 import = %+v, err=%v", res14, err)
+	}
+
+	// Future v16 bundle must be refused BEFORE touching target home or opening SQLite.
+	v16Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 5, 16, nil, nil)},
 		{name: BrainRecordsEntry},
 		{name: MetricsSanitizedEntry},
 	})
-	assertRejectedNoDBTouch(t, v15Zip, "unsupported metrics_schema 15")
+	assertRejectedNoDBTouch(t, v16Zip, "unsupported metrics_schema 16")
 }

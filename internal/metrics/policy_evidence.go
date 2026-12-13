@@ -347,7 +347,8 @@ func policyEvScanJudgeVerdicts(db *sql.DB, since, now time.Time, roleAccs map[st
 	hasW := cols["worker_model"] && cols["worker_session_id"]
 	workerExpr := policyEvOptCol(hasW, `COALESCE(NULLIF(TRIM(j.worker_model), ''), COALESCE((SELECT TRIM(s.model) FROM sessions s WHERE j.worker_session_id != '' AND s.id = j.worker_session_id), ''))`, `''`)
 	agentExpr := policyEvOptCol(hasW, `COALESCE((SELECT LOWER(s.agent_type) FROM sessions s WHERE j.worker_session_id != '' AND s.id = j.worker_session_id), '')`, `''`)
-	q := `SELECT TRIM(COALESCE(j.model, '')), j.verdict, COALESCE(j.fallback_reason, ''), ` + workerExpr + `, ` + agentExpr + `
+	rowKindExpr := policyEvOptCol(cols["row_kind"], `LOWER(TRIM(COALESCE(j.row_kind, '')))`, `'single'`)
+	q := `SELECT TRIM(COALESCE(j.model, '')), j.verdict, COALESCE(j.fallback_reason, ''), ` + workerExpr + `, ` + agentExpr + `, ` + rowKindExpr + `
 		FROM judge_verdicts j WHERE ` + verdictTSMSExpr + ` >= ? AND ` + verdictTSMSExpr + ` < ?`
 	rows, err := db.Query(q, since.UnixMilli(), now.UnixMilli())
 	if err != nil {
@@ -355,21 +356,34 @@ func policyEvScanJudgeVerdicts(db *sql.DB, since, now time.Time, roleAccs map[st
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var judgeModel, verdict, fb, workerModel, agentType string
-		if err := rows.Scan(&judgeModel, &verdict, &fb, &workerModel, &agentType); err != nil {
+		if err := policyEvAccumulateJudgeVerdictRow(rows, roleAccs, judgeAccs); err != nil {
 			return err
-		}
-		v := show.NormJudgeVerdict(verdict)
-		policyEvCreditJudgeVerdict(judgeAccs, judgeModel, v, fb, 0)
-		if (v == "PASS" || v == "FAIL") && workerModel != "" && !strings.EqualFold(workerModel, "default") {
-			wa := policyEvEnsureRole(roleAccs, policyEvNormalizeWorkerRole(agentType), workerModel)
-			wa.workerJudgeRuns, wa.outcomeRuns = wa.workerJudgeRuns+1, wa.outcomeRuns+1
-			if v == "PASS" {
-				wa.workerJudgePass, wa.outcomePass = wa.workerJudgePass+1, wa.outcomePass+1
-			}
 		}
 	}
 	return rows.Err()
+}
+
+func policyEvAccumulateJudgeVerdictRow(rows *sql.Rows, roleAccs map[string]*policyEvRoleAcc, judgeAccs map[string]*policyEvJudgeAcc) error {
+	var judgeModel, verdict, fb, workerModel, agentType, rowKind string
+	if err := rows.Scan(&judgeModel, &verdict, &fb, &workerModel, &agentType, &rowKind); err != nil {
+		return err
+	}
+	v := show.NormJudgeVerdict(verdict)
+	if rowKind == "" || rowKind == "single" || rowKind == "panel_seat" {
+		policyEvCreditJudgeVerdict(judgeAccs, judgeModel, v, fb, 0)
+	}
+	if rowKind != "" && rowKind != "single" && rowKind != "panel_final" {
+		return nil
+	}
+	if (v != "PASS" && v != "FAIL") || workerModel == "" || strings.EqualFold(workerModel, "default") {
+		return nil
+	}
+	wa := policyEvEnsureRole(roleAccs, policyEvNormalizeWorkerRole(agentType), workerModel)
+	wa.workerJudgeRuns, wa.outcomeRuns = wa.workerJudgeRuns+1, wa.outcomeRuns+1
+	if v == "PASS" {
+		wa.workerJudgePass, wa.outcomePass = wa.workerJudgePass+1, wa.outcomePass+1
+	}
+	return nil
 }
 
 func policyEvScanOrchestrationRuns(db *sql.DB, since, now time.Time, roleAccs map[string]*policyEvRoleAcc, judgeAccs map[string]*policyEvJudgeAcc) error {

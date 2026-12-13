@@ -455,6 +455,13 @@ func scanSanitizedRatings(db *sql.DB, q string, args []any, filterRepoID string)
 }
 
 func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeVerdictRow, error) {
+	cols := schemaTableCols(db, "judge_verdicts")
+	sel := func(col, def string) string {
+		if cols[col] {
+			return `COALESCE(` + col + `, ` + def + `)`
+		}
+		return def
+	}
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -465,11 +472,16 @@ func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeV
 		conds = append(conds, verdictTSMSExpr+` >= ?`)
 		args = append(args, sinceMS)
 	}
-	q := `SELECT ts, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict FROM judge_verdicts`
+	q := `SELECT ts, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` +
+		sel("panel_id", "''") + `, ` + sel("panel_round", "0") + `, ` + sel("panel_seat", "0") + `, ` + sel("consensus_policy", "''") + `, ` + sel("row_kind", "'single'") + ` FROM judge_verdicts`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY ts, id`
+	return scanSanitizedVerdicts(db, q, args)
+}
+
+func scanSanitizedVerdicts(db *sql.DB, q string, args []any) ([]JudgeVerdictRow, error) {
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return nil, err
@@ -478,7 +490,7 @@ func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeV
 	var out []JudgeVerdictRow
 	for rows.Next() {
 		var r JudgeVerdictRow
-		if err := rows.Scan(&r.TS, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict); err != nil {
+		if err := rows.Scan(&r.TS, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
 		}
 		r.Target = clipSanitizedText(r.Target, 256)
@@ -487,6 +499,12 @@ func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeV
 		r.WorkerSessionID = clipSanitizedText(r.WorkerSessionID, 128)
 		r.FallbackReason = clipSanitizedText(r.FallbackReason, 400)
 		r.Verdict = clipSanitizedText(r.Verdict, 32)
+		r.PanelID = clipSanitizedText(r.PanelID, 128)
+		r.PanelRound, r.PanelSeat = max(0, r.PanelRound), max(0, r.PanelSeat)
+		r.ConsensusPolicy = clipSanitizedText(r.ConsensusPolicy, 32)
+		if r.RowKind = strings.ToLower(clipSanitizedText(r.RowKind, 32)); r.RowKind == "" {
+			r.RowKind = "single"
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -502,7 +520,7 @@ func ptrInt64(n sql.NullInt64) *int64 {
 
 func schemaTableCols(db *sql.DB, table string) map[string]bool {
 	switch table {
-	case "trials", "turn_vets", "orchestration_runs", "background_runs":
+	case "trials", "turn_vets", "orchestration_runs", "background_runs", "judge_verdicts":
 	default:
 		return nil
 	}

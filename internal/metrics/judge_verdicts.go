@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -10,7 +11,7 @@ import (
 )
 
 // JudgeVerdictRow records one cross-family gate or judge verdict in metrics.db
-// (schema 9+, extended in schema 11 with repo_id and worker attribution).
+// (schema 9+, extended in schema 11 with repo_id/worker attribution and schema 15 with panel metadata).
 type JudgeVerdictRow struct {
 	ID              int64  `json:"id,omitempty"`
 	TS              int64  `json:"ts"`
@@ -23,6 +24,11 @@ type JudgeVerdictRow struct {
 	FallbackReason  string `json:"fallback_reason"`
 	CriterionHash   string `json:"criterion_hash"`
 	Verdict         string `json:"verdict"`
+	PanelID         string `json:"panel_id,omitempty"`
+	PanelRound      int    `json:"panel_round,omitempty"`
+	PanelSeat       int    `json:"panel_seat,omitempty"`
+	ConsensusPolicy string `json:"consensus_policy,omitempty"`
+	RowKind         string `json:"row_kind,omitempty"`
 }
 
 const (
@@ -53,8 +59,8 @@ func (s *Store) RecordJudgeVerdict(row JudgeVerdictRow) error {
 		return err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		norm.TS, norm.ProjectRoot, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict,
+		`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, worker_model, worker_session_id, fallback_reason, criterion_hash, verdict, panel_id, panel_round, panel_seat, consensus_policy, row_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		norm.TS, norm.ProjectRoot, norm.RepoID, norm.Target, norm.Model, norm.WorkerModel, norm.WorkerSessionID, norm.FallbackReason, norm.CriterionHash, norm.Verdict, norm.PanelID, norm.PanelRound, norm.PanelSeat, norm.ConsensusPolicy, norm.RowKind,
 	)
 	return err
 }
@@ -85,7 +91,28 @@ func normalizeJudgeVerdictRow(r JudgeVerdictRow) (JudgeVerdictRow, error) {
 	r.WorkerSessionID = clipPrintable(r.WorkerSessionID, 128)
 	r.Target = clipPrintable(r.Target, 256)
 	r.FallbackReason = clipPrintable(r.FallbackReason, 400)
+	if err := normalizeJudgePanelFields(&r); err != nil {
+		return JudgeVerdictRow{}, err
+	}
 	return r, nil
+}
+
+func normalizeJudgePanelFields(r *JudgeVerdictRow) error {
+	if r.PanelRound < 0 || r.PanelSeat < 0 {
+		return errors.New("metrics: judge_verdicts: negative panel_round or panel_seat")
+	}
+	r.PanelID = clipPrintable(r.PanelID, 128)
+	r.ConsensusPolicy = clipPrintable(r.ConsensusPolicy, 32)
+	r.RowKind = strings.ToLower(clipPrintable(r.RowKind, 32))
+	if r.RowKind == "" {
+		r.RowKind = "single"
+	}
+	switch r.RowKind {
+	case "single", "panel_seat", "panel_final":
+		return nil
+	default:
+		return fmt.Errorf("metrics: judge_verdicts: invalid row_kind %q", r.RowKind)
+	}
 }
 
 func clipPrintable(s string, maxLen int) string {
@@ -96,7 +123,11 @@ func clipPrintable(s string, maxLen int) string {
 // and [since, now) bounds, newest first.
 func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerdictRow, error) {
 	where, args := judgeVerdictsWhere(project, since, now)
-	q := `SELECT id, ts, project_root, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict FROM judge_verdicts`
+	panelCols := `'', 0, 0, '', 'single'`
+	if tableCols(s.db, "judge_verdicts")["row_kind"] {
+		panelCols = `COALESCE(panel_id, ''), COALESCE(panel_round, 0), COALESCE(panel_seat, 0), COALESCE(consensus_policy, ''), COALESCE(NULLIF(row_kind, ''), 'single')`
+	}
+	q := `SELECT id, ts, project_root, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` + panelCols + ` FROM judge_verdicts`
 	if where != "" {
 		q += ` WHERE ` + where
 	}
@@ -109,7 +140,7 @@ func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerd
 	var out []JudgeVerdictRow
 	for rows.Next() {
 		var r JudgeVerdictRow
-		if err := rows.Scan(&r.ID, &r.TS, &r.ProjectRoot, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict); err != nil {
+		if err := rows.Scan(&r.ID, &r.TS, &r.ProjectRoot, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
