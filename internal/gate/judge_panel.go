@@ -15,8 +15,8 @@ import (
 const (
 	// JudgePanelSize is the number of independent confined judge sandboxes per round.
 	JudgePanelSize = 3
-	// MaxPanelTries is the hard non-overridable deliberation cap (MEMORY-judge-panel-retry-cap).
-	MaxPanelTries = 3
+	// MaxPanelTries is the hard non-overridable deliberation cap (ADR-002 / MEMORY-judge-panel-retry-cap).
+	MaxPanelTries = 2
 	// ConsensusTwoOfThree requires at least 2 matching verdicts (PASS or FAIL) for immediate quorum.
 	ConsensusTwoOfThree = "2/3"
 	// ConsensusThreeOfThree requires all 3 seats to agree (PASS or FAIL).
@@ -34,6 +34,7 @@ type PanelSeatOutcome struct {
 	Verdict        string `json:"verdict"`
 	Reason         string `json:"reason,omitempty"`
 	FallbackReason string `json:"fallbackReason,omitempty"`
+	DeniedActions  bool   `json:"deniedActions,omitempty"`
 }
 
 // PanelRoundOutcome summarizes one deliberation round across all panel seats.
@@ -99,18 +100,25 @@ func validateJudgePanelModels(explicit []string) error {
 	if len(explicit) != JudgePanelSize {
 		return refusef("judge models requires %d entries, got %d", JudgePanelSize, len(explicit))
 	}
+	seen := make(map[string]bool, len(explicit))
 	for i, raw := range explicit {
-		if strings.TrimSpace(raw) == "" {
+		id := strings.TrimSpace(raw)
+		if id == "" {
 			return refusef("judge model entry %d is empty", i+1)
 		}
+		key := strings.ToLower(id)
+		if seen[key] {
+			return refusef("judge models must be distinct: duplicate %q", id)
+		}
+		seen[key] = true
 	}
 	return nil
 }
 
 // EvaluateJudgePanel resolves 3 diverse judge seats, runs up to MaxPanelTries
 // rounds of 3 parallel isolated sandboxes, shares fenced anonymized peer
-// rationales on tries 2-3, and writes a 0600 O_NOFOLLOW dissent artifact if
-// disagreement persists through try 3.
+// rationales on retry round 2, and writes a 0600 O_NOFOLLOW dissent artifact if
+// disagreement persists through try 2.
 func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (JudgePanelReport, string, bool, error) {
 	if err := validateJudgePanelOptions(opts); err != nil {
 		return JudgePanelReport{}, "", false, err
@@ -262,7 +270,11 @@ func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget,
 
 func panelTallyRound(round int, consensus string, seats []PanelSeatOutcome) PanelRoundOutcome {
 	ro := PanelRoundOutcome{Round: round, Seats: seats}
+	hasDenied := false
 	for _, s := range seats {
+		if s.DeniedActions {
+			hasDenied = true
+		}
 		switch s.Verdict {
 		case "PASS":
 			ro.PassCount++
@@ -272,13 +284,13 @@ func panelTallyRound(round int, consensus string, seats []PanelSeatOutcome) Pane
 			ro.ErrorCount++
 		}
 	}
-	ro.Verdict, ro.Reached = panelEvalConsensus(consensus, ro.PassCount, ro.FailCount)
+	ro.Verdict, ro.Reached = panelEvalConsensus(consensus, ro.PassCount, ro.FailCount, hasDenied)
 	return ro
 }
 
-func panelEvalConsensus(consensus string, passCount, failCount int) (string, bool) {
+func panelEvalConsensus(consensus string, passCount, failCount int, hasDeniedActions bool) (string, bool) {
 	if consensus == ConsensusThreeOfThree {
-		if passCount == JudgePanelSize {
+		if passCount == JudgePanelSize && !hasDeniedActions {
 			return "PASS", true
 		}
 		if failCount == JudgePanelSize {
@@ -286,11 +298,11 @@ func panelEvalConsensus(consensus string, passCount, failCount int) (string, boo
 		}
 		return "", false
 	}
-	if passCount >= 2 {
-		return "PASS", true
-	}
 	if failCount >= 2 {
 		return "FAIL", true
+	}
+	if passCount >= 2 && !hasDeniedActions {
+		return "PASS", true
 	}
 	return "", false
 }
@@ -326,7 +338,7 @@ func applyGateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget, 
 		return err
 	}
 	if panelRep.Verdict != "PASS" {
-		detail := search.Printable(strings.TrimSpace(panelRep.Summary))
+		detail := sanitizeJudgeReason(panelRep.Summary)
 		if detail == "" {
 			detail = fmt.Sprintf("verdict=%s", search.Printable(panelRep.Verdict))
 		}

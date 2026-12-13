@@ -385,4 +385,54 @@ func TestJudgePanelMetricsV15StateIORoundTripAndDedup(t *testing.T) {
 	if got[0].Target != "work/legacy" || got[0].RowKind != "single" {
 		t.Errorf("newest imported v14 row = %+v, want target=work/legacy row_kind=single", got[0])
 	}
+	type panelKey struct {
+		kind, panelID string
+		round, seat   int
+	}
+	gotByKey := make(map[panelKey]JudgeVerdictRow, len(got))
+	for _, r := range got {
+		if r.Target == "work/legacy" {
+			continue
+		}
+		gotByKey[panelKey{r.RowKind, r.PanelID, r.PanelRound, r.PanelSeat}] = r
+	}
+	for _, want := range seed {
+		k := panelKey{want.RowKind, want.PanelID, want.PanelRound, want.PanelSeat}
+		act, ok := gotByKey[k]
+		if !ok {
+			t.Fatalf("round-tripped row missing for key %+v (got keys=%d)", k, len(gotByKey))
+		}
+		if act.RepoID != want.RepoID || act.Target != want.Target || act.Model != want.Model ||
+			act.WorkerModel != want.WorkerModel || act.CriterionHash != want.CriterionHash ||
+			act.Verdict != want.Verdict || act.PanelID != want.PanelID ||
+			act.PanelRound != want.PanelRound || act.PanelSeat != want.PanelSeat ||
+			act.ConsensusPolicy != want.ConsensusPolicy || act.RowKind != want.RowKind {
+			t.Errorf("round-tripped row %+v != want %+v", act, want)
+		}
+	}
+}
+
+func TestJudgePanelTriggerCoverageSkipsPanelSeatRows(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 13, 18, 0, 0, 0, time.UTC)
+	ts := now.Add(-time.Hour).UnixMilli()
+	s := openT(t, filepath.Join(t.TempDir(), "cov.db"))
+	for _, r := range []JudgeVerdictRow{
+		{TS: ts, ProjectRoot: "/p", RepoID: "r", Target: "work/a", Model: "m1", CriterionHash: "h", Verdict: "PASS", PanelID: "p1", PanelRound: 1, PanelSeat: 1, ConsensusPolicy: "2/3", RowKind: "panel_seat"},
+		{TS: ts, ProjectRoot: "/p", RepoID: "r", Target: "work/a", Model: "m2", CriterionHash: "h", Verdict: "PASS", PanelID: "p1", PanelRound: 1, PanelSeat: 2, ConsensusPolicy: "2/3", RowKind: "panel_seat"},
+		{TS: ts, ProjectRoot: "/p", RepoID: "r", Target: "work/a", Model: "m3", CriterionHash: "h", Verdict: "FAIL", PanelID: "p1", PanelRound: 1, PanelSeat: 3, ConsensusPolicy: "2/3", RowKind: "panel_seat"},
+		{TS: ts, ProjectRoot: "/p", RepoID: "r", Target: "work/a", Model: "panel:2/3", WorkerModel: "w1", CriterionHash: "h", Verdict: "PASS", PanelID: "p1", PanelRound: 1, PanelSeat: 0, ConsensusPolicy: "2/3", RowKind: "panel_final"},
+	} {
+		if err := s.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("seed %+v: %v", r, err)
+		}
+	}
+	var sum Summary
+	if err := s.populateJudgeVerdictsHealth(&sum, ShowOptions{Project: "/p"}, nil, now.Add(-2*time.Hour), now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
+	}
+	if sum.Health.JudgePassed != 1 || sum.Health.JudgeFailed != 0 || sum.TriggerCoverage.JudgePassed != 1 || sum.TriggerCoverage.JudgeFailed != 0 {
+		t.Fatalf("panel_seat rows inflated health/coverage: health=(%d,%d) cov=(%d,%d), want (1,0)/(1,0)",
+			sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.TriggerCoverage.JudgePassed, sum.TriggerCoverage.JudgeFailed)
+	}
 }

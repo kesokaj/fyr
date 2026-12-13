@@ -22,6 +22,44 @@ _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md\Z")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024
+_QUOTA_EXHAUSTED_RE = re.compile(
+    r"(?i)(?:\b(?:resource_exhausted|too many requests|usage limit reached|quota exceeded|rate[ _-]?limit(?:ed)?)\b"
+    r"|(?:http|status|code|error_code)[\"':\s=]+429\b)"
+)
+
+
+def is_quota_exhausted_error(err_text):
+    return bool(err_text and _QUOTA_EXHAUSTED_RE.search(str(err_text)))
+
+
+class ModelCircuitBreaker:
+    """In-memory per-model circuit breaker shared across parallel workflow stages."""
+
+    def __init__(self):
+        self._tripped = {}
+
+    @staticmethod
+    def _key(model_id):
+        return str(model_id or "").strip().lower()
+
+    def is_tripped(self, model_id):
+        key = self._key(model_id)
+        return bool(key and key in self._tripped)
+
+    def reason(self, model_id):
+        return self._tripped.get(self._key(model_id), "")
+
+    def trip(self, model_id, reason):
+        key = self._key(model_id)
+        if not key:
+            return False
+        first = key not in self._tripped
+        if first:
+            self._tripped[key] = safe_err_reason(reason)
+        return first
+
+    def tripped_models(self):
+        return sorted(self._tripped)
 _PEM_BEG = "-----BEG" + "IN"
 _PEM_END = "-----E" + "ND"
 _PRIV_KEY = r"PRIV" + r"ATE ?KEY"
@@ -584,7 +622,7 @@ def normalize_fyr_home(raw):
     return expanded, None
 
 
-def _pick_judge_model(fyr_bin, caller_fam, args_dict, role="judge", caller_model=""):
+def _pick_judge_model(fyr_bin, caller_fam, args_dict, role="judge", caller_model="", exclude_families=()):
     pick_role = str(role or "judge").strip().lower() or "judge"
     if not _PICK_ROLE_RE.fullmatch(pick_role):
         return None, safe_err_reason(f"invalid pick role {role!r}")
@@ -592,6 +630,10 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict, role="judge", caller_model
     eff_caller_model = resolve_caller_model(args_dict, caller_model)
     if eff_caller_model:
         cmd.extend(["--caller-model", eff_caller_model])
+    for raw_fam in exclude_families or ():
+        nfam = normalize_family(raw_fam)
+        if nfam:
+            cmd.extend(["--exclude-family", nfam])
     fyr_home, home_err = normalize_fyr_home(args_dict.get("fyr_home"))
     if home_err:
         return None, home_err
@@ -614,6 +656,85 @@ def _pick_judge_model(fyr_bin, caller_fam, args_dict, role="judge", caller_model
     if not isinstance(picked, dict):
         return None, "pick JSON was not an object"
     return picked, None
+
+
+def _pick_judge_panel(fyr_bin, caller_fam, args_dict, role="judge", caller_model="", seats=3):
+    pick_role = str(role or "judge").strip().lower() or "judge"
+    if not _PICK_ROLE_RE.fullmatch(pick_role):
+        return None, safe_err_reason(f"invalid pick role {role!r}")
+    cmd = [fyr_bin, "models", "--pick", pick_role, "--panel", str(int(seats)), "--json", "--caller-family", caller_fam]
+    eff_caller_model = resolve_caller_model(args_dict, caller_model)
+    if eff_caller_model:
+        cmd.extend(["--caller-model", eff_caller_model])
+    fyr_home, home_err = normalize_fyr_home(args_dict.get("fyr_home"))
+    if home_err:
+        return None, home_err
+    if fyr_home:
+        cmd.append(f"--home={fyr_home}")
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=PICK_TIMEOUT_SEC, check=False,
+            env=headless_env(repo_root=[args_dict.get("project_root"), args_dict.get("cwd")]),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, safe_err_reason(f"fyr models --pick {pick_role} --panel failed: {exc}")
+    if proc.returncode != 0:
+        tail = safe_cli_tail(proc.stderr, proc.stdout, proc.returncode)
+        return None, safe_err_reason(f"fyr models --pick {pick_role} --panel: {tail}")
+    try:
+        picked = json.loads(proc.stdout)
+    except ValueError as exc:
+        return None, safe_err_reason(f"invalid panel pick JSON: {exc}")
+    if not isinstance(picked, dict) or not isinstance(picked.get("seats"), list):
+        return None, "panel pick JSON missing seats list"
+    return picked, None
+
+
+def resolve_fallback_diverse_routes(args_dict, excluded_models=(), conversation_id="", role="judge", caller_model=""):
+    """Resolve healthy secondary diverse headless routes excluding exhausted models."""
+    if not cross_family_enabled(args_dict, conversation_id):
+        return []
+    eff_caller_model = resolve_caller_model(args_dict, caller_model)
+    caller_fam = resolve_caller_family(args_dict, caller_model)
+    bin_roots = [args_dict.get("project_root"), args_dict.get("cwd")]
+    agy_bin = resolve_bin("agy", bin_roots)
+    fyr_bin = resolve_bin("fyr", bin_roots)
+    if not agy_bin or not fyr_bin:
+        return []
+    excl_set = {str(m or "").strip().lower() for m in (excluded_models or ()) if str(m or "").strip()}
+    seen = set(excl_set)
+    routes = []
+
+    def _try_add(pick_obj, source):
+        if not isinstance(pick_obj, dict):
+            return
+        model_id = _valid_model_id(pick_obj.get("model") or "")
+        if not model_id or model_id.lower() in seen:
+            return
+        ok, div_sat, picked_sub = _evaluate_picked_diversity(model_id, caller_fam, eff_caller_model, pick_obj)
+        if not ok:
+            return
+        seen.add(model_id.lower())
+        reason = str(pick_obj.get("reason") or "").strip() or f"fallback diverse pick {model_id}"
+        routes.append(make_route(
+            True, model_id, source, reason, agy_bin,
+            diversity_satisfied=div_sat, subfamily=picked_sub,
+        ))
+
+    panel, _ = _pick_judge_panel(fyr_bin, caller_fam, args_dict, role=role, caller_model=eff_caller_model, seats=3)
+    if panel:
+        for seat in panel.get("seats") or ():
+            if isinstance(seat, dict):
+                _try_add(seat.get("pick"), "fyr-models-panel-fallback")
+
+    excl_fams = sorted({model_family(m) for m in excl_set if model_family(m)})
+    if excl_fams:
+        picked, _ = _pick_judge_model(
+            fyr_bin, caller_fam, args_dict, role=role, caller_model=eff_caller_model, exclude_families=excl_fams,
+        )
+        if picked:
+            _try_add(picked, "fyr-models-exclude-fallback")
+    return routes
 
 
 def _evaluate_picked_diversity(model_id, caller_fam, caller_model, picked):
@@ -885,17 +1006,24 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
     stdout_s = stdout_b.decode("utf-8", errors="replace")
     stderr_s = stderr_b.decode("utf-8", errors="replace").strip()
     if proc.returncode != 0:
-        tail = safe_cli_tail(stderr_s, "", proc.returncode)
+        tail = safe_cli_tail(stderr_s, stdout_s, proc.returncode)
         return None, safe_err_reason(f"headless agy failed ({tail})")
     return stdout_s, None
 
 
-async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, validate_fn, render_artifact_fn=None, cwd=None):
+async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, validate_fn, render_artifact_fn=None, cwd=None, breaker=None):
+    model_id = str((route or {}).get("model") or "").strip()
+    if breaker is not None and breaker.is_tripped(model_id):
+        return None, safe_err_reason(f"circuit open for {model_id}: {breaker.reason(model_id)}")
     stdout_s, err = await _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=cwd)
     if err:
+        if breaker is not None and is_quota_exhausted_error(err):
+            breaker.trip(model_id, err)
         return None, err
     unwrapped, err = unwrap_agy_json(stdout_s)
     if err:
+        if breaker is not None and is_quota_exhausted_error(err):
+            breaker.trip(model_id, err)
         return None, err
     validated, err = validate_fn(unwrapped)
     if err:

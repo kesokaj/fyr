@@ -361,7 +361,6 @@ func buildExplicitPanelResult(normRole, normTier string, seats int, explicitMode
 		return PanelPickResult{}, fmt.Errorf("explicit panel models count %d does not match seats %d", len(explicitModels), seats)
 	}
 	seen := make(map[string]bool, seats)
-	hasDup := false
 	seatPicks := make([]PanelSeatPick, 0, seats)
 	for i, raw := range explicitModels {
 		id := strings.TrimSpace(raw)
@@ -376,7 +375,7 @@ func buildExplicitPanelResult(normRole, normTier string, seats int, explicitMode
 		}
 		key := strings.ToLower(id)
 		if seen[key] {
-			hasDup = true
+			return PanelPickResult{}, fmt.Errorf("explicit panel models must be distinct: duplicate %q", id)
 		}
 		seen[key] = true
 		fam, _, _ := ClassifyModel(id, "")
@@ -393,15 +392,10 @@ func buildExplicitPanelResult(normRole, normTier string, seats int, explicitMode
 			},
 		})
 	}
-	var fb string
-	if hasDup {
-		fb = "explicit panel models contain duplicate model IDs (operator override)"
-	}
 	return PanelPickResult{
-		Role:           normRole,
-		Tier:           normTier,
-		Seats:          seatPicks,
-		FallbackReason: fb,
+		Role:  normRole,
+		Tier:  normTier,
+		Seats: seatPicks,
 	}, nil
 }
 

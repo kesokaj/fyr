@@ -373,16 +373,18 @@ func TestPickPanelResolveRoleWithOptions(t *testing.T) {
 		}
 	})
 
-	t.Run("explicit duplicate models allowed and logged in FallbackReason", func(t *testing.T) {
+	t.Run("explicit duplicate models are refused case-insensitively", func(t *testing.T) {
 		t.Parallel()
-		res, err := ResolveRolePanelWithOptions(ctx, ResolveRoleOptions{
-			Role: "judge", Tier: "pro",
-		}, DefaultJudgePanelSeats, []string{"claude-opus-5-5-high", "claude-opus-5-5-high", "gemini-4-carbon-high"})
-		if err != nil {
-			t.Fatalf("explicit duplicates should succeed: %v", err)
-		}
-		if !strings.Contains(strings.ToLower(res.FallbackReason), "duplicate") {
-			t.Fatalf("FallbackReason = %q, want duplicate mention", res.FallbackReason)
+		for _, dup := range [][]string{
+			{"claude-opus-5-5-high", "claude-opus-5-5-high", "gemini-4-carbon-high"},
+			{"claude-opus-5-5-high", "CLAUDE-OPUS-5-5-HIGH", "gemini-4-carbon-high"},
+		} {
+			_, err := ResolveRolePanelWithOptions(ctx, ResolveRoleOptions{
+				Role: "judge", Tier: "pro",
+			}, DefaultJudgePanelSeats, dup)
+			if err == nil || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+				t.Fatalf("explicit duplicates %v: got err=%v, want duplicate refusal", dup, err)
+			}
 		}
 	})
 

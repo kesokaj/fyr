@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// ErrJudgeDeniedActions indicates the confined zero-tool judge attempted one or
+// more disallowed tool actions in its `agy --output-format json` envelope.
+var ErrJudgeDeniedActions = errors.New("judge attempted disallowed tool action(s)")
+
 // IntentVerdictSchema is the strict JSON schema passed to `agy -p --json-schema`
 // for mid-flight and branch intent drift evaluation.
 const IntentVerdictSchema = `{"type":"object","properties":{"verdict":{"type":"string","enum":["ALIGNED","DRIFT","BLOCKED"]},"confidence":{"type":"string","enum":["high","medium","low"]},"summary":{"type":"string"},"drifts":{"type":"array","items":{"type":"string"}},"course_correction":{"type":"string"}},"required":["verdict","confidence","summary","drifts","course_correction"],"additionalProperties":false}`
@@ -95,7 +99,7 @@ func unwrapJudgeEnvelope(trimmed string) ([]byte, bool, error) {
 		return nil, true, fmt.Errorf("judge agy status %s: unsuccessful status", env.Status)
 	}
 	if len(env.DeniedActions) > 0 {
-		return nil, true, fmt.Errorf("judge attempted disallowed tool action(s): %s", formatDeniedActions(env.DeniedActions))
+		return nil, true, fmt.Errorf("%w: %s", ErrJudgeDeniedActions, formatDeniedActions(env.DeniedActions))
 	}
 	if len(so) > 0 && string(so) != "null" {
 		return so, true, nil

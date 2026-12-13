@@ -228,16 +228,15 @@ func TestJudgePanelConsensusMatrix(t *testing.T) {
 			wantOK:      true,
 		},
 		{
-			name:      "2/3 persistent split exhausts 3 tries and escalates",
+			name:      "2/3 persistent split exhausts 2 tries and escalates",
 			consensus: ConsensusTwoOfThree,
 			wantCons:  ConsensusTwoOfThree,
 			rounds: [][]seatReply{
 				{{"PASS", "r1p"}, {"FAIL", "r1f"}, {"ERROR", "r1e"}},
 				{{"PASS", "r2p"}, {"FAIL", "r2f"}, {"ERROR", "r2e"}},
-				{{"PASS", "r3p"}, {"FAIL", "r3f"}, {"ERROR", "r3e"}},
 			},
 			wantVerdict:  "ESCALATE",
-			wantTries:    3,
+			wantTries:    2,
 			wantOK:       false,
 			wantErr:      ErrFailed,
 			wantArtifact: true,
@@ -274,16 +273,15 @@ func TestJudgePanelConsensusMatrix(t *testing.T) {
 			wantOK:      true,
 		},
 		{
-			name:      "3/3 persistent 2-1 exhausts 3 tries and escalates without try 4",
+			name:      "3/3 persistent 2-1 exhausts 2 tries and escalates without try 3",
 			consensus: ConsensusThreeOfThree,
 			wantCons:  ConsensusThreeOfThree,
 			rounds: [][]seatReply{
 				{{"PASS", "r1p1"}, {"PASS", "r1p2"}, {"FAIL", "r1f"}},
 				{{"PASS", "r2p1"}, {"PASS", "r2p2"}, {"FAIL", "r2f"}},
-				{{"PASS", "r3p1"}, {"PASS", "r3p2"}, {"FAIL", "r3f"}},
 			},
 			wantVerdict:  "ESCALATE",
-			wantTries:    3,
+			wantTries:    2,
 			wantOK:       false,
 			wantErr:      ErrFailed,
 			wantArtifact: true,
@@ -409,10 +407,13 @@ func TestJudgePanelConsensusMatrix(t *testing.T) {
 					t.Fatalf("ReadFile(%s): %v", artPath, err)
 				}
 				body := string(data)
-				for _, want := range []string{"Round 1", "Round 2", "Round 3", wantHash} {
+				for _, want := range []string{"Round 1", "Round 2", wantHash} {
 					if !strings.Contains(body, want) {
 						t.Errorf("artifact missing %q", want)
 					}
+				}
+				if strings.Contains(body, "Round 3") {
+					t.Errorf("artifact unexpectedly contains Round 3")
 				}
 				if strings.Contains(body, "func Mul(a, b int)") {
 					t.Errorf("artifact must not contain raw diff")
@@ -439,19 +440,19 @@ func TestJudgePanelPriorRoundBlockAndPromptBudget(t *testing.T) {
 				seenPrior[req.Round] = req.PriorRoundBlock
 			}
 			mu.Unlock()
-			if req.Round < 3 && req.Seat == 3 {
+			if req.Round < 2 && req.Seat == 3 {
 				return JudgeResult{Verdict: "FAIL", Reason: hugeReason}, nil
 			}
 			return JudgeResult{Verdict: "PASS", Reason: "looks good"}, nil
 		},
 	})
-	if err != nil || !rep.OK || rep.JudgePanel.Tries != 3 {
-		t.Fatalf("expected round-3 PASS, err=%v rep=%+v", err, rep)
+	if err != nil || !rep.OK || rep.JudgePanel.Tries != 2 {
+		t.Fatalf("expected round-2 PASS, err=%v rep=%+v", err, rep)
 	}
 	if seenPrior[1] != "" {
 		t.Errorf("round 1 PriorRoundBlock should be empty, got %q", seenPrior[1])
 	}
-	for _, r := range []int{2, 3} {
+	for _, r := range []int{2} {
 		blk := seenPrior[r]
 		if !strings.Contains(blk, "BEGIN DATA prior-panel-round") || !strings.Contains(blk, "END DATA prior-panel-round") {
 			t.Errorf("round %d PriorRoundBlock missing prior-panel-round fence:\n%s", r, blk)
@@ -552,11 +553,56 @@ func TestJudgePanelDeniedActionsAndErrorHandling(t *testing.T) {
 		t.Fatalf("expected %d tries, got %+v", MaxPanelTries, rep.JudgePanel)
 	}
 	r1 := rep.JudgePanel.Rounds[0]
-	if r1.PassCount != 1 || r1.FailCount != 0 || r1.ErrorCount != 2 {
-		t.Errorf("round 1 counts pass=%d fail=%d err=%d, want 1/0/2", r1.PassCount, r1.FailCount, r1.ErrorCount)
+	if r1.PassCount != 1 || r1.FailCount != 1 || r1.ErrorCount != 1 {
+		t.Errorf("round 1 counts pass=%d fail=%d err=%d, want 1/1/1", r1.PassCount, r1.FailCount, r1.ErrorCount)
 	}
-	if r1.Seats[1].Verdict != "ERROR" || !strings.Contains(r1.Seats[1].Reason, "disallowed tool action") {
-		t.Errorf("seat 2 DeniedActions outcome = %+v, want ERROR with disallowed tool action", r1.Seats[1])
+	if r1.Seats[1].Verdict != "FAIL" || !r1.Seats[1].DeniedActions || !strings.Contains(r1.Seats[1].Reason, "disallowed tool action") {
+		t.Errorf("seat 2 DeniedActions outcome = %+v, want FAIL with DeniedActions=true and disallowed tool action", r1.Seats[1])
+	}
+}
+
+func TestJudgePanelDeniedActionsVetoesTwoOfThreePassAndSanitizes(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-denied-veto")
+
+	origExec := isolate.JudgeExecFunc
+	defer func() { isolate.JudgeExecFunc = origExec }()
+	binDir := filepath.Join(t.TempDir(), "bin")
+	writeFakeGateAgy(t, binDir, "", "", `{}`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	fakeTok := "ghp_" + "1234567890abcdefghijklmnop"
+	isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+		if opts.Model == "gemini-4-carbon-high" {
+			return isolate.JudgeExecOutput{
+				Stdout: `{"conversation_id":"c2","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"run_command","display_name":"Run \u001b[31m` + fakeTok + `\u001b[0m"}]}`,
+			}, nil
+		}
+		return isolate.JudgeExecOutput{
+			Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`,
+		}, nil
+	}
+
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+		PanelResolver: mockPanelResolver(),
+	})
+	if !errors.Is(err, ErrFailed) || rep.OK || rep.JudgeVerdict != "ESCALATE" {
+		t.Fatalf("2 PASS + 1 denied_actions must veto 2/3 PASS and ESCALATE: err=%v rep=%+v", err, rep)
+	}
+	if rep.JudgePanel == nil || rep.JudgePanel.Tries != MaxPanelTries {
+		t.Fatalf("expected %d tries, got %+v", MaxPanelTries, rep.JudgePanel)
+	}
+	seat2 := rep.JudgePanel.Rounds[0].Seats[1]
+	if seat2.Verdict != "FAIL" || !seat2.DeniedActions {
+		t.Fatalf("seat 2 = %+v, want Verdict=FAIL DeniedActions=true", seat2)
+	}
+	if strings.Contains(seat2.Reason, fakeTok) || strings.Contains(seat2.Reason, "\x1b") {
+		t.Fatalf("seat 2 reason leaked secret or ANSI control bytes: %q", seat2.Reason)
+	}
+	if strings.Contains(rep.JudgePanel.Summary, fakeTok) || strings.Contains(rep.JudgePanel.Summary, "\x1b") {
+		t.Fatalf("panel summary leaked secret or ANSI control bytes: %q", rep.JudgePanel.Summary)
 	}
 }
 
@@ -606,7 +652,7 @@ func TestJudgePanelDissentArtifactSymlinkRefusal(t *testing.T) {
 		PanelID:   "abcdef0123456789",
 		Consensus: ConsensusThreeOfThree,
 		MaxTries:  MaxPanelTries,
-		Tries:     3,
+		Tries:     MaxPanelTries,
 		Verdict:   "ESCALATE",
 		Rounds: []PanelRoundOutcome{
 			{Round: 1, Seats: []PanelSeatOutcome{{Seat: 1, Model: "m1", Verdict: "PASS", Reason: "ok"}, {Seat: 2, Model: "m2", Verdict: "PASS", Reason: "ok"}, {Seat: 3, Model: "m3", Verdict: "FAIL", Reason: "dissent"}}},
@@ -715,17 +761,29 @@ func TestJudgePanelConcurrentIsolatedSandboxes(t *testing.T) {
 	}
 }
 
-func TestJudgePanelExplicitModelsAndFallback(t *testing.T) {
+func TestJudgePanelExplicitModelsAndDuplicateRefusal(t *testing.T) {
 	ctx := context.Background()
 	repo, wt, home := setupPanelTestRepo(t, "feat-panel-explicit")
 
+	// Duplicate explicit --judge-models are refused case-insensitively.
+	_, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge:       "Mul ok",
+		JudgePanel:  true,
+		JudgeModels: []string{"claude-opus-5-5-high", "CLAUDE-OPUS-5-5-HIGH", "gemini-4-carbon-high"},
+	})
+	if !errors.Is(err, ErrRefused) || !strings.Contains(strings.ToLower(err.Error()), "duplicate") {
+		t.Fatalf("expected ErrRefused for duplicate explicit models, got %v", err)
+	}
+
+	// Distinct explicit --judge-models pass cleanly.
 	var mu sync.Mutex
 	seenModels := map[int]string{}
 	rep, err := Gate(ctx, GateOptions{
 		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
 		Judge:       "Mul ok",
 		JudgePanel:  true,
-		JudgeModels: []string{"claude-opus-5-5-high", "claude-opus-5-5-high", "gemini-4-carbon-high"},
+		JudgeModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
 		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
 			mu.Lock()
 			seenModels[req.Seat] = req.ResolvedModel
@@ -734,13 +792,10 @@ func TestJudgePanelExplicitModelsAndFallback(t *testing.T) {
 		},
 	})
 	if err != nil || !rep.OK {
-		t.Fatalf("explicit models panel failed: err=%v rep=%+v", err, rep)
+		t.Fatalf("explicit distinct models panel failed: err=%v rep=%+v", err, rep)
 	}
-	if seenModels[1] != "claude-opus-5-5-high" || seenModels[2] != "claude-opus-5-5-high" || seenModels[3] != "gemini-4-carbon-high" {
+	if seenModels[1] != "claude-opus-5-5-high" || seenModels[2] != "gemini-4-carbon-high" || seenModels[3] != "gemini-4-hydrogen-high" {
 		t.Errorf("unexpected resolved seat models: %v", seenModels)
-	}
-	if !strings.Contains(rep.JudgeFallback, "duplicate") {
-		t.Errorf("expected duplicate fallback note in rep.JudgeFallback, got %q", rep.JudgeFallback)
 	}
 }
 

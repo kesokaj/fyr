@@ -660,8 +660,18 @@ func TestWorkflowScriptsPreflightGateAutoSharding(t *testing.T) {
 				t.Errorf("changed path %q missing across reviewer or security shard prompts", p)
 			}
 		}
-		if !strings.Contains(revCalls[0].Prompt, "## Docs lens") || strings.Contains(revCalls[len(revCalls)-1].Prompt, "## Docs lens") {
-			t.Errorf("expected range-wide --docs lens on primary living-docs shard only")
+		docsLensCount := 0
+		for _, rc := range revCalls {
+			hasDocs := strings.Contains(rc.Prompt, "## Docs lens")
+			if hasDocs {
+				docsLensCount++
+				if !strings.Contains(rc.Prompt, "docs/d01.md") {
+					t.Errorf("range-wide --docs lens placed on non-living-docs shard (%s)", rc.Role)
+				}
+			}
+		}
+		if docsLensCount != 1 {
+			t.Errorf("expected range-wide --docs lens on primary living-docs shard only (count=%d)", docsLensCount)
 		}
 		for _, rc := range revCalls {
 			for _, want := range []string{
@@ -870,13 +880,20 @@ with tempfile.TemporaryDirectory() as td:
 		}
 	})
 
-	t.Run("under 20 files but over 96 KiB regular-file bytes triggers end-to-end sharding", func(t *testing.T) {
+	t.Run("under 20 files but over 96 KiB diff bytes triggers end-to-end sharding", func(t *testing.T) {
 		bigFiles := []string{"internal/big/a.go", "internal/big/b.go", "internal/big/c.go"}
 		repoBig := initTestGitRange(t, bigFiles)
 		payload := strings.Repeat("x", 40*1024) + "\n"
 		for _, rel := range bigFiles {
 			if err := os.WriteFile(filepath.Join(repoBig, filepath.FromSlash(rel)), []byte(payload), 0o644); err != nil {
 				t.Fatal(err)
+			}
+		}
+		for _, args := range [][]string{{"add", "."}, {"-c", "commit.gpgsign=false", "commit", "-m", "grow files"}} {
+			cmd := exec.Command("git", append([]string{"-C", repoBig}, args...)...)
+			cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
 			}
 		}
 		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
@@ -3995,7 +4012,8 @@ func extractPublishAssetsBashBlock(t *testing.T) string {
 
 func TestDocsDeployPublishReleaseAssetsBlock(t *testing.T) {
 	t.Parallel()
-	if _, err := exec.LookPath("bash"); err != nil {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
 		t.Skip("bash not installed")
 	}
 	script := extractPublishAssetsBashBlock(t)
@@ -4034,9 +4052,15 @@ exit 0`)
 	runBlock := func(t *testing.T, workDir, binDir string) (stdout, stderr string, err error) {
 		t.Helper()
 		var outBuf, errBuf bytes.Buffer
-		cmd := exec.Command("bash", "-c", script)
+		cmd := exec.Command(bashPath, "-c", script)
 		cmd.Dir = workDir
-		cmd.Env = overrideEnv(os.Environ(), map[string]string{"PATH": binDir + string(os.PathListSeparator) + os.Getenv("PATH")})
+		minPath := binDir + string(os.PathListSeparator) + filepath.Dir(bashPath) + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+		cmd.Env = []string{
+			"PATH=" + minPath,
+			"HOME=" + workDir,
+			"TMPDIR=" + workDir,
+			"LC_ALL=C",
+		}
 		cmd.Stdout = &outBuf
 		cmd.Stderr = &errBuf
 		err = cmd.Run()
@@ -4580,9 +4604,9 @@ esac`
 				name: "fail-closed even when ok true with judgePanel summary",
 				gateMock: map[string]any{
 					"ok": true, "findings": []any{}, "judgeVerdict": "ESCALATE",
-					"judgePanel": map[string]any{"summary": "panel split 1-1-1 after 3 tries"},
+					"judgePanel": map[string]any{"summary": "panel split 1-1-1 after 2 tries"},
 				},
-				wantReason: "panel split 1-1-1 after 3 tries",
+				wantReason: "panel split 1-1-1 after 2 tries",
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -4608,6 +4632,278 @@ esac`
 					t.Fatalf("%s: escalations = %+v, want reason %q", tc.name, escs, tc.wantReason)
 				}
 			})
+		}
+	})
+}
+
+func TestWorkflowReleaseGateDiffWeightingAndBalancedPacking(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absPre, err := filepath.Abs("workflows/release_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyCheck = `
+import ast, os, sys, tempfile
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+const_names = {"SHARD_FILE_THRESHOLD", "SHARD_BYTE_THRESHOLD", "MAX_RELEASE_SHARDS", "LARGE_TEST_FILE_LINES", "TEST_FILE_DIFF_FLOOR", "TEST_FILE_DIFF_CAP"}
+body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in const_names for t in n.targets))]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+
+old_cwd = os.getcwd()
+with tempfile.TemporaryDirectory() as td:
+    os.chdir(td)
+    try:
+        os.makedirs("internal/big", exist_ok=True)
+        # Huge 200 KiB log file + 450-line test file on disk
+        with open("LOG.md", "w", encoding="utf-8") as fh:
+            fh.write("x" * (200 * 1024))
+        with open("internal/big/huge_test.go", "w", encoding="utf-8") as fh:
+            fh.write("package big\n" + "// line\n" * 450)
+        with open("internal/big/small_test.go", "w", encoding="utf-8") as fh:
+            fh.write("package big\n// line\n")
+        # 1. Small diff in 200 KiB LOG.md weights by diff_bytes (500 B), not st_size -> stays unsharded.
+        assert ns["_file_byte_weight"]("LOG.md", diff_bytes={"LOG.md": 500}) == 500
+        assert ns["_build_file_shards"](["LOG.md"], diff_bytes={"LOG.md": 500}) == []
+        # 2. >400-line test file diff is floored at TEST_FILE_DIFF_FLOOR and capped at TEST_FILE_DIFF_CAP.
+        assert ns["_file_byte_weight"]("internal/big/huge_test.go", diff_bytes={"internal/big/huge_test.go": 200}) == ns["TEST_FILE_DIFF_FLOOR"]
+        assert ns["_file_byte_weight"]("internal/big/huge_test.go", diff_bytes={"internal/big/huge_test.go": 120 * 1024}) == ns["TEST_FILE_DIFF_CAP"]
+        # Small <=400-line test file keeps raw diff bytes.
+        assert ns["_file_byte_weight"]("internal/big/small_test.go", diff_bytes={"internal/big/small_test.go": 200}) == 200
+        # 3. 60 files across 15 small directory buckets pack into <= MAX_RELEASE_SHARDS (<= 6, ideally 3-6 balanced shards).
+        many_files = [f"internal/pkg{d:02d}/f{i}.go" for d in range(15) for i in range(4)]
+        diff_w = {p: 4000 for p in many_files}
+        shards = ns["_build_file_shards"](many_files, diff_bytes=diff_w)
+        assert 3 <= len(shards) <= ns["MAX_RELEASE_SHARDS"], f"expected 3..{ns['MAX_RELEASE_SHARDS']} shards, got {len(shards)}: {shards}"
+        assert sorted(p for s in shards for p in s["files"]) == sorted(many_files)
+        # 4. Heavy 15-bucket release exceeding natural bins caps cleanly at MAX_RELEASE_SHARDS.
+        heavy_w = {p: 20 * 1024 for p in many_files}
+        capped = ns["_build_file_shards"](many_files, diff_bytes=heavy_w)
+        assert len(capped) == ns["MAX_RELEASE_SHARDS"], f"expected cap {ns['MAX_RELEASE_SHARDS']}, got {len(capped)}"
+        assert sorted(p for s in capped for p in s["files"]) == sorted(many_files)
+    finally:
+        os.chdir(old_cwd)
+`
+	if out, err := exec.Command("python3", "-B", "-c", pyCheck, absPre).CombinedOutput(); err != nil {
+		t.Fatalf("diff weighting & packing check failed: %v\n%s", err, out)
+	}
+
+	// End-to-end git repo: huge pre-existing file with tiny 1-line edit stays unsharded (shard_count == 0).
+	repo := initTestGitRange(t, []string{"LOG.md"})
+	bigLog := strings.Repeat("entry line\n", 15000) // ~165 KiB
+	if err := os.WriteFile(filepath.Join(repo, "LOG.md"), []byte(bigLog), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "LOG.md"},
+		{"-c", "commit.gpgsign=false", "commit", "-m", "large baseline log"},
+		{"-c", "tag.gpgSign=false", "tag", "v2.0.0"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(repo, "LOG.md"), []byte(bigLog+"- 20:00 tiny edit\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "LOG.md"}, {"-c", "commit.gpgsign=false", "commit", "-m", "tiny log edit"}} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+		"base_ref": "v2.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+	}, workflowExecOpts{workDir: repo})
+	if sc, _ := res.Output["shard_count"].(float64); int(sc) != 0 || res.Output["gate_verdict"] != "SHIP" {
+		t.Fatalf("tiny edit in 165 KiB LOG.md should stay unsharded: shard_count=%v verdict=%v", res.Output["shard_count"], res.Output["gate_verdict"])
+	}
+}
+
+func TestWorkflowReleaseGateCircuitBreakerConcurrencyAndFallback(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyBreaker = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+for hit in (
+    'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): 5-hour limit","error_code":429}',
+    "HTTP 429 Too Many Requests",
+    "status 429 rate limit exceeded",
+    "5-hour third-party usage limit reached",
+    "Quota exceeded for model",
+):
+    assert wf.is_quota_exhausted_error(hit), f"missed quota error: {hit!r}"
+for miss in ("", "exit 1", "invalid JSON output", "line 429 syntax error", "headless agy timed out after 300s"):
+    assert not wf.is_quota_exhausted_error(miss), f"false positive quota error: {miss!r}"
+cb = wf.ModelCircuitBreaker()
+assert not cb.is_tripped("claude-opus-5-5-high")
+assert cb.trip("claude-opus-5-5-high", "HTTP 429 RESOURCE_EXHAUSTED") is True
+assert cb.trip("CLAUDE-OPUS-5-5-HIGH", "duplicate") is False
+assert cb.is_tripped("claude-opus-5-5-high")
+assert cb.tripped_models() == ["claude-opus-5-5-high"]
+`
+	if out, err := exec.Command("python3", "-B", "-c", pyBreaker, absLib).CombinedOutput(); err != nil {
+		t.Fatalf("circuit breaker unit check failed: %v\n%s", err, out)
+	}
+
+	// Build a 42-file git range (packs into 3 balanced shards -> 6 stages: 3 reviewer + 3 security).
+	var files []string
+	for d := 0; d < 6; d++ {
+		for i := 0; i < 7; i++ {
+			files = append(files, fmt.Sprintf("internal/p%d/f%d.go", d, i))
+		}
+	}
+	repo := initTestGitRange(t, files)
+
+	t.Run("429 trips primary once and switches to secondary diverse model with bounded concurrency", func(t *testing.T) {
+		binDir := t.TempDir()
+		callLog := filepath.Join(t.TempDir(), "agy.log")
+		concDir := filepath.Join(t.TempDir(), "conc")
+		if err := os.MkdirAll(concDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		maxFile := filepath.Join(t.TempDir(), "max_conc.txt")
+		writeFakeBin(t, binDir, "fyr", `case "$*" in
+  *"--panel 3"*)
+    printf '%s\n' '{"role":"judge","tier":"pro","seats":[{"seat":1,"pick":{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family"}},{"seat":2,"pick":{"model":"gemini-4-carbon-high","family":"gemini","subfamily":"carbon","diversity_satisfied":"cross_subfamily"}},{"seat":3,"pick":{"model":"gemini-4-hydrogen-high","family":"gemini","subfamily":"hydrogen","diversity_satisfied":"cross_subfamily"}}]}'
+    ;;
+  *"--exclude-family"*)
+    printf '%s\n' '{"model":"gemini-4-carbon-high","family":"gemini","subfamily":"carbon","diversity_satisfied":"cross_subfamily","reason":"excluded anthropic"}'
+    ;;
+  *)
+    printf '%s\n' '{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family","reason":"primary"}'
+    ;;
+esac`)
+		writeFakeBin(t, binDir, "agy", `model=""
+stage="reviewer"
+prompt=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    -p) prompt="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$prompt" in
+  *"security reviewer"*) stage="security" ;;
+esac
+printf '%s\n' "$model" >> "`+callLog+`"
+touch "`+concDir+`/$$"
+cnt=$(ls -1 "`+concDir+`" | wc -l | tr -d ' ')
+printf '%s\n' "$cnt" >> "`+maxFile+`"
+sleep 0.05
+rm -f "`+concDir+`/$$"
+if [ "$model" = "claude-opus-5-5-high" ]; then
+  echo 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): 5-hour third-party usage limit reached.","status":"RESOURCE_EXHAUSTED","error_code":429}' >&2
+  exit 1
+fi
+if [ "$stage" = "security" ]; then
+  printf '%s\n' '{"status":"SUCCESS","structured_output":{"stage":"security","agent":"security","status":"COMPLETE","verdict":"CLEAR","blocking":false,"artifact_path":".agents/scratch/agents/sec.md","not_examined":"none","summary":"secondary ok"}}'
+else
+  printf '%s\n' '{"status":"SUCCESS","structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"APPROVE","blocking":false,"artifact_path":".agents/scratch/agents/rev.md","not_examined":"none","summary":"secondary ok"}}'
+fi`)
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-13",
+			"run_reviewer": true, "run_security": true, "run_verifier": false,
+			"cross_family": true, "caller_model": "gemini-4-neon-high", "max_concurrency": 2,
+		}, workflowExecOpts{workDir: repo, pathPrefix: binDir, homeDir: t.TempDir()})
+		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
+			t.Fatalf("secondary diverse fallback want SHIP + 0 native calls, got verdict=%v calls=%d logs=%v", res.Output["gate_verdict"], len(res.Calls), res.Logs)
+		}
+		rawCalls, err := os.ReadFile(callLog)
+		if err != nil {
+			t.Fatalf("read agy log: %v", err)
+		}
+		var opusCalls, carbonCalls int
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawCalls)), "\n") {
+			switch strings.TrimSpace(ln) {
+			case "claude-opus-5-5-high":
+				opusCalls++
+			case "gemini-4-carbon-high":
+				carbonCalls++
+			}
+		}
+		if opusCalls < 1 || opusCalls > 2 {
+			t.Fatalf("expected circuit breaker to cap opus 429 calls to <= max_concurrency (2), got %d (carbon=%d)", opusCalls, carbonCalls)
+		}
+		if carbonCalls != 6 {
+			t.Fatalf("expected all 6 stages to succeed on secondary diverse model gemini-4-carbon-high, got %d", carbonCalls)
+		}
+		rawConc, err := os.ReadFile(maxFile)
+		if err != nil {
+			t.Fatalf("read conc log: %v", err)
+		}
+		for _, ln := range strings.Split(strings.TrimSpace(string(rawConc)), "\n") {
+			if strings.TrimSpace(ln) > "2" {
+				t.Fatalf("bounded concurrency violated: observed %s concurrent agy calls (max_concurrency=2)", ln)
+			}
+		}
+		var tripLogs, switchLogs int
+		for _, l := range res.Logs {
+			if strings.Contains(l, "circuit open") {
+				tripLogs++
+			}
+			if strings.Contains(l, "switching to secondary diverse candidate") {
+				switchLogs++
+			}
+		}
+		if tripLogs != 1 || switchLogs != 1 {
+			t.Fatalf("expected cooldown and switch logged exactly once, got trip=%d switch=%d logs=%v", tripLogs, switchLogs, res.Logs)
+		}
+	})
+
+	t.Run("all diverse candidates 429 falls back cleanly to native pro without repeated 429 spam", func(t *testing.T) {
+		binDir := t.TempDir()
+		callLog := filepath.Join(t.TempDir(), "agy-all429.log")
+		writeFakeBin(t, binDir, "fyr", `case "$*" in
+  *"--panel 3"*)
+    printf '%s\n' '{"role":"judge","tier":"pro","seats":[{"seat":1,"pick":{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family"}},{"seat":2,"pick":{"model":"gemini-4-carbon-high","family":"gemini","subfamily":"carbon","diversity_satisfied":"cross_subfamily"}}]}'
+    ;;
+  *)
+    printf '%s\n' '{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family","reason":"primary"}'
+    ;;
+esac`)
+		writeFakeBin(t, binDir, "agy", `model=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$model" >> "`+callLog+`"
+echo 'RESOURCE_EXHAUSTED (code 429): quota reached' >&2
+exit 1`)
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-13",
+			"run_reviewer": true, "run_security": true, "run_verifier": false,
+			"cross_family": true, "caller_model": "gemini-4-neon-high", "max_concurrency": 1,
+		}, workflowExecOpts{workDir: repo, pathPrefix: binDir, homeDir: t.TempDir()})
+		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 6 {
+			t.Fatalf("all-429 fallback want SHIP + 6 native calls, got verdict=%v calls=%d", res.Output["gate_verdict"], len(res.Calls))
+		}
+		rawCalls, err := os.ReadFile(callLog)
+		if err != nil {
+			t.Fatalf("read agy log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected exactly 2 total 429 calls (1 primary + 1 secondary, then circuit open for remaining stages), got %d: %v", len(lines), lines)
 		}
 	})
 }

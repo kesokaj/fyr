@@ -1,5 +1,6 @@
 """Run /fyr-release release gate checks in parallel via run_workflow with cross-family routing."""
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -13,6 +14,11 @@ sys.dont_write_bytecode = True
 
 SHARD_FILE_THRESHOLD = 20
 SHARD_BYTE_THRESHOLD = 96 * 1024
+MAX_RELEASE_SHARDS = 6
+MAX_CONCURRENT_STAGES = 4
+LARGE_TEST_FILE_LINES = 400
+TEST_FILE_DIFF_FLOOR = 1024
+TEST_FILE_DIFF_CAP = 24 * 1024
 _SEMVER_TAG_RE = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
 STAGE_SCHEMA = {
@@ -243,26 +249,109 @@ def _dir_bucket(path):
     return "root"
 
 
-def _file_byte_weight(path):
+def _is_test_file(path):
+    base = os.path.basename(str(path or "").replace("\\", "/")).lower()
+    if not base:
+        return False
+    if base.startswith("test_") and base.endswith(".py"):
+        return True
+    return base.endswith((
+        "_test.go", "_test.py",
+        ".test.ts", ".test.tsx", ".test.js", ".test.jsx",
+        ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+    ))
+
+
+def _safe_regular_file_stat(path):
     if not isinstance(path, str) or not path or any(ch in path for ch in ("\x00", "\r", "\n")):
-        return 0
+        return None
     if not os.path.isabs(path):
         norm = os.path.normpath(path)
         parts = norm.split(os.sep)
         if ".." in parts:
-            return 0
+            return None
         cur = ""
         for part in parts:
             if not part or part == ".":
                 continue
             cur = os.path.join(cur, part) if cur else part
             if os.path.islink(cur):
-                return 0
+                return None
     try:
         st = os.lstat(path)
     except OSError:
-        return 0
-    return st.st_size if stat.S_ISREG(st.st_mode) else 0
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _file_lines_exceed(path, threshold):
+    if _safe_regular_file_stat(path) is None:
+        return False
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow)
+    except OSError:
+        return False
+    try:
+        with os.fdopen(fd, "rb") as fh:
+            lines = 0
+            for _ in fh:
+                lines += 1
+                if lines > threshold:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _diff_byte_weights(base_ref, head_ref, paths):
+    if not paths or not _valid_git_ref(base_ref) or not _valid_git_ref(head_ref):
+        return {}
+    git_bin = _wf.resolve_bin("git")
+    if not git_bin:
+        return {}
+    cmd = [
+        git_bin, *_git_safe_flags(),
+        "-c", "core.quotePath=false",
+        "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        f"{base_ref}..{head_ref}", "--",
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=20, check=False, env=_wf.headless_env())
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if proc.returncode != 0:
+        return {}
+    header_map = {}
+    for p in paths:
+        pb = p.encode("utf-8")
+        header_map[b"diff --git a/" + pb + b" b/" + pb + b"\n"] = p
+    weights = {}
+    cur = None
+    for line in proc.stdout.splitlines(keepends=True):
+        if line.startswith(b"diff --git "):
+            cur = header_map.get(line)
+            if cur is not None:
+                weights[cur] = weights.get(cur, 0) + len(line)
+            continue
+        if cur is not None:
+            weights[cur] = weights.get(cur, 0) + len(line)
+    return weights
+
+
+def _file_byte_weight(path, diff_bytes=None):
+    st = _safe_regular_file_stat(path)
+    disk_size = st.st_size if st is not None else 0
+    if isinstance(diff_bytes, dict) and path in diff_bytes:
+        raw = max(0, int(diff_bytes[path]))
+        if _is_test_file(path) and _file_lines_exceed(path, int(globals().get("LARGE_TEST_FILE_LINES", 400))):
+            if raw <= 0:
+                return 0
+            floor_b = int(globals().get("TEST_FILE_DIFF_FLOOR", 1024))
+            cap_b = int(globals().get("TEST_FILE_DIFF_CAP", 24 * 1024))
+            return max(floor_b, min(raw, cap_b))
+        return raw
+    return disk_size
 
 
 def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
@@ -285,16 +374,64 @@ def _split_bucket_chunks(bucket, bfiles, weights, lim, blim):
     return chunks
 
 
-def _build_file_shards(files, limit=None, byte_limit=None):
+def _pack_chunks_balanced(chunks, lim, blim, max_shards):
+    # First-fit decreasing bin packing across directory chunks keeps small buckets packed tightly.
+    indexed = sorted(enumerate(chunks), key=lambda item: (-item[1][2], -len(item[1][1]), item[0]))
+    bins = []
+    for _, (bucket, cfiles, cbytes) in indexed:
+        if cbytes > blim:
+            bins.append({"labels": [bucket], "files": list(cfiles), "bytes": cbytes, "solo": True})
+            continue
+        chosen = None
+        for b in bins:
+            if not b["solo"] and bucket in b["labels"] and len(b["files"]) + len(cfiles) <= lim and b["bytes"] + cbytes <= blim:
+                chosen = b
+                break
+        if chosen is None:
+            for b in bins:
+                if not b["solo"] and len(b["files"]) + len(cfiles) <= lim and b["bytes"] + cbytes <= blim:
+                    chosen = b
+                    break
+        if chosen is None:
+            bins.append({"labels": [bucket], "files": list(cfiles), "bytes": cbytes, "solo": False})
+        else:
+            if bucket not in chosen["labels"]:
+                chosen["labels"].append(bucket)
+            chosen["files"].extend(cfiles)
+            chosen["bytes"] += cbytes
+    while max_shards >= 1 and len(bins) > max_shards:
+        best_pair = None
+        for i in range(len(bins)):
+            for j in range(i + 1, len(bins)):
+                key = (bins[i]["bytes"] + bins[j]["bytes"], len(bins[i]["files"]) + len(bins[j]["files"]), i, j)
+                if best_pair is None or key < best_pair[0]:
+                    best_pair = (key, i, j)
+        _, i, j = best_pair
+        dst, src = bins[i], bins.pop(j)
+        for lbl in src["labels"]:
+            if lbl not in dst["labels"]:
+                dst["labels"].append(lbl)
+        dst["files"].extend(src["files"])
+        dst["bytes"] += src["bytes"]
+        dst["solo"] = dst["solo"] or src["solo"]
+    for b in bins:
+        b["files"].sort()
+        b["labels"].sort()
+    bins.sort(key=lambda b: b["files"][0])
+    return [(b["labels"], b["files"]) for b in bins]
+
+
+def _build_file_shards(files, limit=None, byte_limit=None, diff_bytes=None, max_shards=None):
     lim = SHARD_FILE_THRESHOLD if limit is None else int(limit)
     blim = SHARD_BYTE_THRESHOLD if byte_limit is None else int(byte_limit)
+    mshards = int(globals().get("MAX_RELEASE_SHARDS", 6)) if max_shards is None else int(max_shards)
     unsafe = [_sanitize_unsafe_path(f) for f in (files or []) if not _is_safe_changed_path(f)]
     if unsafe:
         raise ValueError(f"unsafe changed path(s) cannot be sharded: {', '.join(unsafe[:5])}")
     ordered = sorted(set(files or []))
     if lim < 1 or blim < 1 or not ordered:
         return []
-    weights = {path: _file_byte_weight(path) for path in ordered}
+    weights = {path: _file_byte_weight(path, diff_bytes=diff_bytes) for path in ordered}
     if len(ordered) <= lim and sum(weights.values()) <= blim:
         return []
     buckets = {}
@@ -303,23 +440,7 @@ def _build_file_shards(files, limit=None, byte_limit=None):
     chunks = []
     for bucket in sorted(buckets):
         chunks.extend(_split_bucket_chunks(bucket, buckets[bucket], weights, lim, blim))
-    packed, cur_labels, cur_files, cur_bytes = [], [], [], 0
-    for bucket, cfiles, cbytes in chunks:
-        if cbytes > blim:
-            if cur_files:
-                packed.append((cur_labels, cur_files))
-                cur_labels, cur_files, cur_bytes = [], [], 0
-            packed.append(([bucket], cfiles))
-            continue
-        if cur_files and (len(cur_files) + len(cfiles) > lim or cur_bytes + cbytes > blim):
-            packed.append((cur_labels, cur_files))
-            cur_labels, cur_files, cur_bytes = [], [], 0
-        if bucket not in cur_labels:
-            cur_labels.append(bucket)
-        cur_files.extend(cfiles)
-        cur_bytes += cbytes
-    if cur_files:
-        packed.append((cur_labels, cur_files))
+    packed = _pack_chunks_balanced(chunks, lim, blim, mshards)
     total = len(packed)
     out = []
     for idx, (labels, sfiles) in enumerate(packed, 1):
@@ -895,7 +1016,8 @@ verifier_route = _wf.make_route(
 )
 
 changed_files, unsafe_changed_paths = _scan_changed_files_in_range(base_ref, head_ref) if base_ref else ([], [])
-shards = _build_file_shards(changed_files) if (changed_files and not unsafe_changed_paths) else []
+diff_weights = _diff_byte_weights(base_ref, head_ref, changed_files) if (base_ref and changed_files and not unsafe_changed_paths) else None
+shards = _build_file_shards(changed_files, diff_bytes=diff_weights) if (changed_files and not unsafe_changed_paths) else []
 docs_shard_index = _pick_docs_shard_index(shards) if shards else 1
 parallel_specs = []
 if not unsafe_changed_paths:
@@ -911,36 +1033,119 @@ if not unsafe_changed_paths:
             parallel_specs.append(_security_spec(scope_text, version, date))
 
 
+def _clamp_concurrency(raw):
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return MAX_CONCURRENT_STAGES
+    return max(1, min(8, val))
+
+
+max_concurrency = _clamp_concurrency(args.get("max_concurrency"))
+stage_sem = asyncio.Semaphore(max_concurrency)
+circuit_breaker = _wf.ModelCircuitBreaker()
+fallback_lock = asyncio.Lock()
+fallback_routes_cache = {"queried_for": None, "routes": []}
+logged_events = set()
+
+
+def _log_once(key, message):
+    if key not in logged_events:
+        logged_events.add(key)
+        log(message)
+
+
+async def _get_backup_diverse_routes():
+    tripped = tuple(circuit_breaker.tripped_models())
+    if not tripped:
+        return []
+    async with fallback_lock:
+        if fallback_routes_cache["queried_for"] != tripped:
+            fallback_routes_cache["routes"] = _wf.resolve_fallback_diverse_routes(
+                args, excluded_models=tripped, conversation_id=_CONVERSATION_ID,
+            )
+            fallback_routes_cache["queried_for"] = tripped
+        return [r for r in fallback_routes_cache["routes"] if not circuit_breaker.is_tripped(r.get("model"))]
+
+
+async def _try_headless_route(spec, candidate_route):
+    model_id = str(candidate_route.get("model") or "").strip()
+    if circuit_breaker.is_tripped(model_id):
+        return None, None, True
+    res, err = await _wf.run_headless_cross_family(
+        spec["headless_prompt"], STAGE_SCHEMA, candidate_route, headless_timeout_sec,
+        lambda payload: _validate_stage_result(payload, spec),
+        lambda result: _render_stage_artifact(spec, model_id, result, candidate_route.get("source", "")),
+        breaker=circuit_breaker,
+    )
+    if res is not None:
+        return res, None, False
+    tripped_now = circuit_breaker.is_tripped(model_id)
+    if tripped_now:
+        _log_once(
+            ("trip", model_id.lower()),
+            f"[release] model {model_id} hit quota/429 (circuit open; skipping for remaining stages): {_wf.safe_err_reason(err)}",
+        )
+    return None, err, tripped_now
+
+
 async def _run_stage(spec, stage_route=None):
     active_route = route if stage_route is None else stage_route
-    if active_route["enabled"]:
-        res, err = await _wf.run_headless_cross_family(
-            spec["headless_prompt"], STAGE_SCHEMA, active_route, headless_timeout_sec,
-            lambda payload: _validate_stage_result(payload, spec),
-            lambda result: _render_stage_artifact(spec, active_route["model"], result, active_route.get("source", "")),
-        )
-        if res is not None:
-            return res
-        label = {
-            "env-FYR_EVAL_MODEL": "eval override",
-            "fyr-models-pick-verifier": "verifier pick",
-        }.get(active_route.get("source", ""), "cross-family")
-        log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
-    try:
-        raw = await agent(
-            spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
-            type_name=spec["type_name"], workspace="inherit", model="pro",
-        )
-    except Exception as exc:
-        reason = _wf.safe_err_reason(exc)
-        log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
-        return _stage_error_result(spec, reason, raised=True)
-    validated, err = _validate_stage_result(raw, spec)
-    if validated is None:
-        safe_err = _wf.safe_err_reason(err)
-        log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
-        return _stage_error_result(spec, safe_err, raised=False)
-    return validated
+    async with stage_sem:
+        if active_route["enabled"]:
+            res, err, tripped = await _try_headless_route(spec, active_route)
+            if res is not None:
+                return res
+            if tripped and stage_route is None and eval_route is None:
+                while True:
+                    backups = await _get_backup_diverse_routes()
+                    if not backups:
+                        break
+                    backup = backups[0]
+                    b_model = str(backup.get("model") or "").strip()
+                    div = str(backup.get("diversity_satisfied") or "").strip()
+                    tag = f", {div}" if div else ""
+                    _log_once(
+                        ("switch", str(active_route.get("model") or "").lower(), b_model.lower()),
+                        f"[release] switching to secondary diverse candidate: model={b_model} ({backup.get('source')}{tag})",
+                    )
+                    res, b_err, b_tripped = await _try_headless_route(spec, backup)
+                    if res is not None:
+                        return res
+                    if not b_tripped:
+                        log(f"[{spec['stage']}] secondary diverse {b_model} failed ({_wf.safe_err_reason(b_err)}); falling back to native pro")
+                        break
+                if circuit_breaker.is_tripped(active_route.get("model")):
+                    _log_once(
+                        ("native", tuple(circuit_breaker.tripped_models())),
+                        f"[release] no healthy diverse headless candidate remaining (tripped: {', '.join(circuit_breaker.tripped_models())}); falling back to native pro",
+                    )
+            elif tripped:
+                _log_once(
+                    ("native-stage", spec["stage"], str(active_route.get("model") or "").lower()),
+                    f"[{spec['stage']}] model {active_route['model']} circuit open; falling back to native pro",
+                )
+            else:
+                label = {
+                    "env-FYR_EVAL_MODEL": "eval override",
+                    "fyr-models-pick-verifier": "verifier pick",
+                }.get(active_route.get("source", ""), "cross-family")
+                log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
+        try:
+            raw = await agent(
+                spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
+                type_name=spec["type_name"], workspace="inherit", model="pro",
+            )
+        except Exception as exc:
+            reason = _wf.safe_err_reason(exc)
+            log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
+            return _stage_error_result(spec, reason, raised=True)
+        validated, err = _validate_stage_result(raw, spec)
+        if validated is None:
+            safe_err = _wf.safe_err_reason(err)
+            log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
+            return _stage_error_result(spec, safe_err, raised=False)
+        return validated
 
 
 log(_wf.routing_log_line(route))

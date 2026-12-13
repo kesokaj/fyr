@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -241,11 +242,19 @@ func TestParseJudgeVerdict(t *testing.T) {
 				raw:     `{"status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"run_command","display_name":"Run shell"}]}`,
 				wantSub: "disallowed tool action",
 			},
+			{
+				name:    "denied_actions beats response fallback PASS",
+				raw:     `{"status":"SUCCESS","response":"{\"verdict\":\"PASS\",\"reason\":\"ok\"}","denied_actions":[{"action":"read_file","display_name":"Read"}]}`,
+				wantSub: "disallowed tool action",
+			},
 		}
 		for _, tc := range cases {
 			_, _, err := ParseJudgeVerdict(tc.raw)
 			if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
 				t.Errorf("%s: got err=%v, want substring %q", tc.name, err, tc.wantSub)
+			}
+			if strings.Contains(tc.name, "denied_actions") && !errors.Is(err, ErrJudgeDeniedActions) {
+				t.Errorf("%s: err=%v does not wrap ErrJudgeDeniedActions", tc.name, err)
 			}
 		}
 	})
@@ -348,6 +357,7 @@ func TestParseIntentVerdict(t *testing.T) {
 		{"empty", "  \n ", "empty judge response"},
 		{"error status", `{"status":"ERROR","error":"timeout","response":"{}"}`, "judge agy status ERROR: timeout"},
 		{"denied actions", `{"status":"SUCCESS","response":"","denied_actions":[{"action":"edit","display_name":"Edit"}]}`, "disallowed tool action"},
+		{"denied actions beats structured_output ALIGNED", `{"status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""},"denied_actions":[{"action":"run_command","display_name":"Run shell"}]}`, "disallowed tool action"},
 		{"empty structured_output", `{"status":"SUCCESS","structured_output":null,"response":""}`, "empty structured_output"},
 		{"unknown bare", `{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":"","extra":1}`, "unknown field"},
 		{"unknown envelope", `{"status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":"","extra":1}}`, "unknown field"},

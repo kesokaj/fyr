@@ -89,6 +89,9 @@ func (s *Store) populateJudgeVerdictsHealth(sum *Summary, o ShowOptions, waves [
 }
 
 func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdictRow) {
+	if r.RowKind == "panel_seat" {
+		return
+	}
 	v := show.NormJudgeVerdict(r.Verdict)
 	isFallback := strings.TrimSpace(r.FallbackReason) != ""
 	if idx := matchWaveJudgeEntry(entries, r, v); idx >= 0 {

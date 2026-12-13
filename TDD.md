@@ -99,14 +99,14 @@ Project and `--global` memory moved into [T7 — The brain store](#t7--the-brain
 
 ## T10 — Metrics
 
-Stores shape-only session, trial, vet, work-wave, rating, digest, and orchestration telemetry in `~/.config/fyr/metrics.db` (schema `v14`).
+Stores shape-only session, trial, vet, work-wave, rating, digest, and orchestration telemetry in `~/.config/fyr/metrics.db` (schema `v15`).
 
 Implements: M10 · Spec: `SPEC-fyr-metrics`, `SPEC-fyr-graph`, `SPEC-fyr-sim` · Guide: [Metrics & Reports](features/metrics-and-reports.md)
 
 - **Ingest & privacy (`internal/metrics/ingest`):** Records session shapes, salted read hashes (`r:` vs `f:`), `KNEE_EXCEEDED`, skill reads, and split `compaction_planned`/`compaction_emergency` events. `search.db` sync (`ref='search_db'`) supersedes `agy_step:%` step fallbacks. Never stores prompts, arguments, or tool output. `Store.RunTokens` and `Store.BackfillTrialTokens` populate `trials.tokens` across parent and child sessions. `Store.RunModels` filters to main sessions only, and `internal/metrics/evals_acc.go` rolls up `run_workflow` children.
 - **Reports & digests (`internal/metrics/report`):** `fyr report` renders HTML, `--md`, `--json`, `--web` (M24), `--daily-digest`, and `--since-tag` cohorts, adding a fail-open 1-line `PolicySuggestPointer` when policy updates are warranted. `BuildDailyDigest` writes `latest-daily-digest.json` and tracks recovery plus `model_shift_audit`.
 - **Summaries & evidence (`internal/metrics/show`, `policy_evidence.go`):** Compares token trajectories against `models.ContextKneeTokens` and emits rate-normalized diagnostics with 2-day hysteresis. `HealthSignals` tracks `PlannedCompactions` vs `EmergencyCompactions`, and only emergency compactions emit `EMERGENCY_COMPACTION` anomalies. `ModelEvidence` and `LoadPolicyEvidenceRO` aggregate `14`-day decayed role evidence and stratified Tier 1–3 evidence for `policy suggest`.
-- **Data (`metrics.db` v14):** Holds `sessions`, `steps`, `trials`, `turn_vets`, `work_waves`, `session_ratings`, `judge_verdicts`, `background_runs` (with `halt_reason`), `daily_digests`, and `orchestration_runs`, keyed by `repo_id`. `ExportSanitizedState` / `ImportSanitizedState` back M26.
+- **Data (`metrics.db` v15):** Holds `sessions`, `steps`, `trials`, `turn_vets`, `work_waves`, `session_ratings`, `judge_verdicts` (with v15 panel metadata `panel_id`, `panel_round`, `panel_seat`, `consensus_policy`, `row_kind`), `background_runs` (with `halt_reason`), `daily_digests`, and `orchestration_runs`, keyed by `repo_id`. `ExportSanitizedState` / `ImportSanitizedState` back M26.
 
 ## T11 — The dreamer
 
@@ -175,7 +175,7 @@ Implements verification stamps, compact checkpoints, lease scope checks, cross-f
 
 Implements: M20 · Spec: `SPEC-fyr-delivery`
 
-- **Interfaces:** `gate.Verify` (`verify.go`, `verify_multistack.go`) supports root `go.mod`, `go.work`, explicit safe `--test <cmd>`, and stack-agnostic git tree digests in `.agents/scratch/verify.stamp` (`0600`). `gate.Gate` verifies `Files:` leases, file modes, secret names/lines (`path:line (<needle-class>)`), numstat caps, commit trailers, and optional `--judge` (single-judge or opt-in 3-sandbox `--judge-panel` via `EvaluateJudgePanel` in `judge_panel*.go`: 3 parallel `RunJudgePrint` sandboxes, `2/3` default or `3/3` consensus, `MaxPanelTries = 3`, fenced peer rationales on tries 2–3, and `0600` `O_NOFOLLOW` dissent artifacts under `.agents/scratch/agents/` on `ESCALATE`, `ADR-001`).
+- **Interfaces:** `gate.Verify` (`verify.go`, `verify_multistack.go`) supports root `go.mod`, `go.work`, explicit safe `--test <cmd>`, and stack-agnostic git tree digests in `.agents/scratch/verify.stamp` (`0600`). `gate.Gate` verifies `Files:` leases, file modes, secret names/lines (`path:line (<needle-class>)`), numstat caps, commit trailers, and optional `--judge` (single-judge or opt-in 3-sandbox `--judge-panel` via `EvaluateJudgePanel` in `judge_panel*.go`: 3 parallel `RunJudgePrint` sandboxes, `2/3` default or `3/3` consensus, `MaxPanelTries = 2`, distinct explicit `--judge-models`, `denied_actions` PASS veto, sanitized reasons, fenced peer rationales on retry round 2, and `0600` `O_NOFOLLOW` dissent artifacts under `.agents/scratch/agents/` on `ESCALATE`, `ADR-001`/`ADR-002`).
 - **Checkpoints (`internal/gate/checkpoint.go`, `internal/trail/compact_ledger.go`):** `gate.SaveCheckpoint`, `ShowCheckpoint`, and `ClearCheckpoint` manage redacted `0600` compact-recovery ledgers (`<= 2048 B`). Saving arms `planned_compact_gen` in `search.db`.
 - **Intent checks (`internal/gate/intent_check.go`, `internal/gate/intent_prompt.go`, `internal/gate/intent_snapshot.go`):** `gate.CheckIntent` caches dirty-tree verdicts in `.agents/scratch/intent-check.stamp`. `--base`/`--target` branch runs write no stamp.
 - **Intent payloads & metrics:** Prompts cap diffs at `96 KiB` and total input below `120 KiB`. `RecordVerdict` writes `metrics.db` `judge_verdicts` via callback.

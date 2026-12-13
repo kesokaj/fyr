@@ -48,6 +48,9 @@ const (
 // Antigravity OAuth token can be staged for the isolated judge.
 var ErrNoAuthToken error = worker.ErrNoAuthToken
 
+// ErrJudgeDeniedActions indicates a zero-tool judge attempted disallowed tool actions.
+var ErrJudgeDeniedActions error = worker.ErrJudgeDeniedActions
+
 // JudgeExecFunc runs the cross-family judge; overridden in unit tests.
 var JudgeExecFunc = RunJudgePrint
 

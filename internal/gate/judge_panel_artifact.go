@@ -169,7 +169,7 @@ func panelFormatInlineDissent(rep JudgePanelReport) string {
 	last := rep.Rounds[len(rep.Rounds)-1]
 	parts := make([]string, 0, len(last.Seats))
 	for _, s := range last.Seats {
-		r := firstLineCompact(s.Reason, 160)
+		r := firstLineCompact(sanitizeJudgeReason(s.Reason), 160)
 		if r == "" {
 			r = "(no rationale)"
 		}

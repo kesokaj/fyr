@@ -152,7 +152,7 @@ func TestJudgePanelCLIGoldenPathAndMetricsAttribution(t *testing.T) {
 	if !rep.OK || rep.JudgeVerdict != "PASS" || rep.JudgeModel != "panel:2/3" {
 		t.Fatalf("unexpected report header: ok=%v verdict=%q model=%q", rep.OK, rep.JudgeVerdict, rep.JudgeModel)
 	}
-	if rep.JudgePanel == nil || rep.JudgePanel.Consensus != "2/3" || rep.JudgePanel.Tries != 1 || rep.JudgePanel.MaxTries != 3 {
+	if rep.JudgePanel == nil || rep.JudgePanel.Consensus != "2/3" || rep.JudgePanel.Tries != 1 || rep.JudgePanel.MaxTries != gate.MaxPanelTries {
 		t.Fatalf("unexpected JudgePanel summary: %+v", rep.JudgePanel)
 	}
 	if len(rep.JudgePanel.Rounds) != 1 || len(rep.JudgePanel.Rounds[0].Seats) != 3 {
@@ -202,7 +202,7 @@ func TestJudgePanelCLIGoldenPathAndMetricsAttribution(t *testing.T) {
 		"gate", "feat-panel", "--home", home, "--dir", repo,
 		"--judge", "verify panelAdd", "--judge-panel", "--judge-models", " m1 , m2 , m3 ",
 	)
-	if code != 0 || !strings.Contains(textOut, "gate: PASS (") || !strings.Contains(textOut, "judge panel:2/3=PASS, 1/3 tries)") {
+	if code != 0 || !strings.Contains(textOut, "gate: PASS (") || !strings.Contains(textOut, "judge panel:2/3=PASS, 1/2 tries)") {
 		t.Fatalf("gate --judge-panel text failed: code=%d out=%q err=%q", code, textOut, errStr)
 	}
 }
@@ -238,8 +238,8 @@ func TestJudgePanelCLIDisagreementEscalation(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("3/3 persistent split expected exit 1, got code=%d out=%q err=%q", code, outStr, errStr)
 	}
-	if got := calls.Load(); got != 9 {
-		t.Fatalf("expected exactly 9 judge calls (3 seats x 3 tries, never try 4), got %d", got)
+	if got := calls.Load(); got != 6 {
+		t.Fatalf("expected exactly 6 judge calls (3 seats x 2 tries, never try 3), got %d", got)
 	}
 	var rep gate.GateReport
 	if err := json.Unmarshal([]byte(outStr), &rep); err != nil {
@@ -248,7 +248,7 @@ func TestJudgePanelCLIDisagreementEscalation(t *testing.T) {
 	if rep.OK || rep.JudgeVerdict != "ESCALATE" || rep.JudgeModel != "panel:3/3" {
 		t.Fatalf("unexpected escalate report: ok=%v verdict=%q model=%q", rep.OK, rep.JudgeVerdict, rep.JudgeModel)
 	}
-	if rep.JudgePanel == nil || rep.JudgePanel.Tries != 3 || rep.JudgePanel.MaxTries != 3 || len(rep.JudgePanel.Rounds) != 3 {
+	if rep.JudgePanel == nil || rep.JudgePanel.Tries != 2 || rep.JudgePanel.MaxTries != 2 || len(rep.JudgePanel.Rounds) != 2 {
 		t.Fatalf("unexpected escalate JudgePanel: %+v", rep.JudgePanel)
 	}
 	artPath := rep.JudgePanel.ArtifactPath
@@ -267,10 +267,13 @@ func TestJudgePanelCLIDisagreementEscalation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read dissent artifact: %v", err)
 	}
-	for _, want := range []string{"## Round 1", "## Round 2", "## Round 3", "m1 approves change", "m3 insists on extra check"} {
+	for _, want := range []string{"## Round 1", "## Round 2", "m1 approves change", "m3 insists on extra check"} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("dissent artifact missing %q:\n%s", want, string(body))
 		}
+	}
+	if strings.Contains(string(body), "## Round 3") {
+		t.Fatalf("dissent artifact unexpectedly contains Round 3:\n%s", string(body))
 	}
 	rows := queryJudgeVerdictsT(t, home, repo)
 	seatCount, finalCount := 0, 0
@@ -282,13 +285,13 @@ func TestJudgePanelCLIDisagreementEscalation(t *testing.T) {
 			}
 		} else if r.RowKind == "panel_final" {
 			finalCount++
-			if r.Verdict != "ESCALATE" || r.PanelRound != 3 {
+			if r.Verdict != "ESCALATE" || r.PanelRound != 2 {
 				t.Fatalf("unexpected panel_final row: %+v", r)
 			}
 		}
 	}
-	if seatCount != 9 || finalCount != 1 {
-		t.Fatalf("metrics rows want 9 panel_seat + 1 panel_final, got %d + %d", seatCount, finalCount)
+	if seatCount != 6 || finalCount != 1 {
+		t.Fatalf("metrics rows want 6 panel_seat + 1 panel_final, got %d + %d", seatCount, finalCount)
 	}
 }
 
@@ -360,11 +363,11 @@ func TestJudgePanelPrintGateText(t *testing.T) {
 		JudgePanel: &gate.JudgePanelReport{
 			Consensus: "2/3",
 			Tries:     1,
-			MaxTries:  3,
+			MaxTries:  2,
 			Verdict:   "PASS",
 		},
 	})
-	want := "gate: PASS (2 file(s), +14/-3; judge panel:2/3=PASS, 1/3 tries)\n"
+	want := "gate: PASS (2 file(s), +14/-3; judge panel:2/3=PASS, 1/2 tries)\n"
 	if got := buf.String(); got != want {
 		t.Fatalf("printGateText(panel) = %q, want %q", got, want)
 	}

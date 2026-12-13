@@ -65,7 +65,9 @@ func panelRunSeat(ctx context.Context, opts GateOptions, agyPath string, sp mode
 		return PanelSeatOutcome{}, err
 	}
 	verdict := res.Verdict
-	if verdict != "PASS" && verdict != "FAIL" {
+	if res.DeniedActions {
+		verdict = "FAIL"
+	} else if verdict != "PASS" && verdict != "FAIL" {
 		verdict = "ERROR"
 	}
 	return PanelSeatOutcome{
@@ -74,8 +76,9 @@ func panelRunSeat(ctx context.Context, opts GateOptions, agyPath string, sp mode
 		Family:         sp.Pick.Family,
 		Subfamily:      sp.Pick.Subfamily,
 		Verdict:        verdict,
-		Reason:         strings.TrimSpace(res.Reason),
+		Reason:         sanitizeJudgeReason(res.Reason),
 		FallbackReason: firstNonEmptyStr(res.FallbackReason, sp.Pick.FallbackReason),
+		DeniedActions:  res.DeniedActions,
 	}, nil
 }
 
@@ -88,11 +91,20 @@ func panelRunCustomSeat(ctx context.Context, runner func(context.Context, JudgeR
 		if errors.Is(err, isolate.ErrNoAuthToken) {
 			return JudgeResult{}, fmt.Errorf("%w: %w", ErrRefused, err)
 		}
+		if errors.Is(err, isolate.ErrJudgeDeniedActions) {
+			return JudgeResult{
+				Model:          sp.Pick.Model,
+				FallbackReason: sp.Pick.FallbackReason,
+				Verdict:        "FAIL",
+				Reason:         sanitizeJudgeReason(err.Error()),
+				DeniedActions:  true,
+			}, nil
+		}
 		return JudgeResult{
 			Model:          sp.Pick.Model,
 			FallbackReason: sp.Pick.FallbackReason,
 			Verdict:        "ERROR",
-			Reason:         err.Error(),
+			Reason:         sanitizeJudgeReason(err.Error()),
 		}, nil
 	}
 	if res.Verdict != "PASS" && res.Verdict != "FAIL" {
@@ -224,7 +236,7 @@ func panelFormatVerdictReasons(ro PanelRoundOutcome, verdict string) string {
 		if s.Verdict != verdict {
 			continue
 		}
-		if r := firstLineCompact(s.Reason, 240); r != "" {
+		if r := firstLineCompact(sanitizeJudgeReason(s.Reason), 240); r != "" {
 			parts = append(parts, fmt.Sprintf("seat %d: %s", s.Seat, r))
 		}
 	}

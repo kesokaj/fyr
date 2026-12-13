@@ -16,6 +16,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -75,6 +76,7 @@ type JudgeResult struct {
 	Verdict         string
 	Reason          string
 	DiffTruncated   bool
+	DeniedActions   bool
 }
 
 // EvaluateJudge resolves the cross-family judge model, reads and fences the diff
@@ -281,9 +283,18 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 		Model: model, WorkerModel: req.WorkerModel, WorkerSessionID: req.WorkerSessionID, FallbackReason: fb,
 	}
 	verdict, reason, perr := isolate.ParseJudgeVerdict(out.Stdout)
+	denied := errors.Is(perr, isolate.ErrJudgeDeniedActions)
+	if denied {
+		base.DeniedActions = true
+	}
 	if err != nil || out.ExitCode != 0 {
 		base.Verdict = errVerdict
-		base.Reason = firstNonEmptyStr(reason, strings.TrimSpace(out.Stderr), errMsg(err), fmt.Sprintf("judge exit %d", out.ExitCode))
+		if denied {
+			base.Verdict = "FAIL"
+			base.Reason = sanitizeJudgeReason(firstNonEmptyStr(errMsg(perr), strings.TrimSpace(out.Stderr), errMsg(err)))
+			return base
+		}
+		base.Reason = sanitizeJudgeReason(firstNonEmptyStr(reason, strings.TrimSpace(out.Stderr), errMsg(err), fmt.Sprintf("judge exit %d", out.ExitCode)))
 		return base
 	}
 	if perr != nil {
@@ -292,12 +303,19 @@ func buildIsolatedJudgeResult(model, fb string, req JudgeRequest, out isolate.Ju
 			msg += ": " + s
 		}
 		base.Verdict = errVerdict
-		base.Reason = msg
+		if denied {
+			base.Verdict = "FAIL"
+		}
+		base.Reason = sanitizeJudgeReason(msg)
 		return base
 	}
 	base.Verdict = verdict
-	base.Reason = reason
+	base.Reason = sanitizeJudgeReason(reason)
 	return base
+}
+
+func sanitizeJudgeReason(raw string) string {
+	return strings.TrimSpace(search.Printable(redact.Redact(raw)))
 }
 
 func buildGateJudgePrompt(req JudgeRequest) string {
@@ -339,7 +357,7 @@ func applyGateJudge(ctx context.Context, opts GateOptions, tgt gateTarget, rep *
 		return err
 	}
 	if res.Verdict != "PASS" {
-		detail := search.Printable(strings.TrimSpace(res.Reason))
+		detail := sanitizeJudgeReason(res.Reason)
 		if detail == "" {
 			detail = fmt.Sprintf("verdict=%s", search.Printable(res.Verdict))
 		}
