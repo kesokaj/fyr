@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -4721,9 +4722,62 @@ with tempfile.TemporaryDirectory() as td:
 	}
 	res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 		"base_ref": "v2.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
-	}, workflowExecOpts{workDir: repo})
+	}, workflowExecOpts{workDir: repo, homeDir: t.TempDir()})
 	if sc, _ := res.Output["shard_count"].(float64); int(sc) != 0 || res.Output["gate_verdict"] != "SHIP" {
 		t.Fatalf("tiny edit in 165 KiB LOG.md should stay unsharded: shard_count=%v verdict=%v", res.Output["shard_count"], res.Output["gate_verdict"])
+	}
+
+	const pyPrefixCheck = `
+import ast, os, sys
+src = open(sys.argv[1], encoding="utf-8").read()
+tree = ast.parse(src, sys.argv[1])
+const_names = {"SHARD_FILE_THRESHOLD", "SHARD_BYTE_THRESHOLD", "MAX_RELEASE_SHARDS", "LARGE_TEST_FILE_LINES", "TEST_FILE_DIFF_FLOOR", "TEST_FILE_DIFF_CAP"}
+body = [n for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef)) or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in const_names for t in n.targets))]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+ns["_wf"] = ns["_load_workflow_lib"]()
+recorded = []
+orig_run = ns["subprocess"].run
+def spy_run(cmd, *a, **kw):
+    recorded.append(list(cmd))
+    return orig_run(cmd, *a, **kw)
+ns["subprocess"].run = spy_run
+os.chdir(sys.argv[2])
+w = ns["_diff_byte_weights"]("v2.0.0", "HEAD", ["LOG.md"])
+assert recorded and "--src-prefix=a/" in recorded[0] and "--dst-prefix=b/" in recorded[0], f"missing explicit prefixes in git diff cmd: {recorded!r}"
+assert isinstance(w, dict) and "LOG.md" in w, f"expected LOG.md in diff weights, got {w!r}"
+assert 0 < w["LOG.md"] < 1024, f"expected tiny diff byte weight < 1024, got {w!r}"
+`
+	for _, tc := range []struct {
+		name           string
+		noPrefix       string
+		mnemonicPrefix string
+	}{
+		{name: "diff.noprefix true", noPrefix: "true", mnemonicPrefix: "false"},
+		{name: "diff.mnemonicPrefix true", noPrefix: "false", mnemonicPrefix: "true"},
+		{name: "diff.noprefix true and diff.mnemonicPrefix true", noPrefix: "true", mnemonicPrefix: "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, args := range [][]string{
+				{"config", "diff.noprefix", tc.noPrefix},
+				{"config", "diff.mnemonicPrefix", tc.mnemonicPrefix},
+			} {
+				cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+				cmd.Env = overrideEnv(os.Environ(), map[string]string{"GIT_DIR": "", "GIT_WORK_TREE": ""})
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, out)
+				}
+			}
+			if out, err := exec.Command("python3", "-B", "-c", pyPrefixCheck, absPre, repo).CombinedOutput(); err != nil {
+				t.Fatalf("%s _diff_byte_weights check failed: %v\n%s", tc.name, err, out)
+			}
+			cfgRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+				"base_ref": "v2.0.0", "run_reviewer": true, "run_security": false, "run_verifier": false,
+			}, workflowExecOpts{workDir: repo, homeDir: t.TempDir()})
+			if sc, _ := cfgRes.Output["shard_count"].(float64); int(sc) != 0 || cfgRes.Output["gate_verdict"] != "SHIP" {
+				t.Fatalf("%s: tiny edit in 165 KiB LOG.md should stay unsharded: shard_count=%v verdict=%v", tc.name, cfgRes.Output["shard_count"], cfgRes.Output["gate_verdict"])
+			}
+		})
 	}
 }
 
@@ -4850,8 +4904,12 @@ fi`)
 			t.Fatalf("read conc log: %v", err)
 		}
 		for _, ln := range strings.Split(strings.TrimSpace(string(rawConc)), "\n") {
-			if strings.TrimSpace(ln) > "2" {
-				t.Fatalf("bounded concurrency violated: observed %s concurrent agy calls (max_concurrency=2)", ln)
+			n, err := strconv.Atoi(strings.TrimSpace(ln))
+			if err != nil {
+				t.Fatalf("invalid concurrency count %q: %v", ln, err)
+			}
+			if n > 2 {
+				t.Fatalf("bounded concurrency violated: observed %d concurrent agy calls (max_concurrency=2)", n)
 			}
 		}
 		var tripLogs, switchLogs int
@@ -4904,6 +4962,71 @@ exit 1`)
 		lines := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
 		if len(lines) != 2 {
 			t.Fatalf("expected exactly 2 total 429 calls (1 primary + 1 secondary, then circuit open for remaining stages), got %d: %v", len(lines), lines)
+		}
+		var exhaustedLogs int
+		for _, l := range res.Logs {
+			if strings.Contains(l, "no healthy diverse headless candidate remaining") {
+				exhaustedLogs++
+			}
+		}
+		if exhaustedLogs != 1 {
+			t.Fatalf("expected exhausted message logged once when all candidates 429, got %d logs=%v", exhaustedLogs, res.Logs)
+		}
+	})
+
+	t.Run("non-429 secondary diverse backup error logs once without exhausted message", func(t *testing.T) {
+		singleRepo := initTestGitRange(t, []string{"internal/a.go"})
+		binDir := t.TempDir()
+		callLog := filepath.Join(t.TempDir(), "agy-non429.log")
+		writeFakeBin(t, binDir, "fyr", `case "$*" in
+  *"--panel 3"*)
+    printf '%s\n' '{"role":"judge","tier":"pro","seats":[{"seat":1,"pick":{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family"}},{"seat":2,"pick":{"model":"gemini-4-carbon-high","family":"gemini","subfamily":"carbon","diversity_satisfied":"cross_subfamily"}}]}'
+    ;;
+  *)
+    printf '%s\n' '{"model":"claude-opus-5-5-high","family":"anthropic","subfamily":"opus","diversity_satisfied":"cross_family","reason":"primary"}'
+    ;;
+esac`)
+		writeFakeBin(t, binDir, "agy", `model=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$model" >> "`+callLog+`"
+if [ "$model" = "claude-opus-5-5-high" ]; then
+  echo 'RESOURCE_EXHAUSTED (code 429): quota reached' >&2
+  exit 1
+fi
+echo 'unexpected backend failure' >&2
+exit 1`)
+		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-13",
+			"run_reviewer": true, "run_security": false, "run_verifier": false,
+			"cross_family": true, "caller_model": "gemini-4-neon-high", "max_concurrency": 1,
+		}, workflowExecOpts{workDir: singleRepo, pathPrefix: binDir, homeDir: t.TempDir()})
+		if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 1 {
+			t.Fatalf("non-429 backup fallback want SHIP + 1 native call, got verdict=%v calls=%d logs=%v", res.Output["gate_verdict"], len(res.Calls), res.Logs)
+		}
+		rawCalls, err := os.ReadFile(callLog)
+		if err != nil {
+			t.Fatalf("read agy log: %v", err)
+		}
+		calls := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
+		if len(calls) != 2 || calls[0] != "claude-opus-5-5-high" || calls[1] != "gemini-4-carbon-high" {
+			t.Fatalf("expected [claude-opus-5-5-high gemini-4-carbon-high], got %v", calls)
+		}
+		var failLogs, exhaustedLogs int
+		for _, l := range res.Logs {
+			if strings.Contains(l, "secondary diverse gemini-4-carbon-high failed") && strings.Contains(l, "falling back to native pro") {
+				failLogs++
+			}
+			if strings.Contains(l, "no healthy diverse headless candidate remaining") || strings.Contains(l, "all diverse candidates exhausted") {
+				exhaustedLogs++
+			}
+		}
+		if failLogs != 1 || exhaustedLogs != 0 {
+			t.Fatalf("expected backup failure logged once without exhausted message, got failLogs=%d exhaustedLogs=%d logs=%v", failLogs, exhaustedLogs, res.Logs)
 		}
 	})
 }

@@ -314,6 +314,7 @@ def _diff_byte_weights(base_ref, head_ref, paths):
         git_bin, *_git_safe_flags(),
         "-c", "core.quotePath=false",
         "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+        "--src-prefix=a/", "--dst-prefix=b/",
         f"{base_ref}..{head_ref}", "--",
     ]
     try:
@@ -1089,6 +1090,24 @@ async def _try_headless_route(spec, candidate_route):
     return None, err, tripped_now
 
 
+async def _run_native_stage(spec):
+    try:
+        raw = await agent(
+            spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
+            type_name=spec["type_name"], workspace="inherit", model="pro",
+        )
+    except Exception as exc:
+        reason = _wf.safe_err_reason(exc)
+        log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
+        return _stage_error_result(spec, reason, raised=True)
+    validated, err = _validate_stage_result(raw, spec)
+    if validated is None:
+        safe_err = _wf.safe_err_reason(err)
+        log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
+        return _stage_error_result(spec, safe_err, raised=False)
+    return validated
+
+
 async def _run_stage(spec, stage_route=None):
     active_route = route if stage_route is None else stage_route
     async with stage_sem:
@@ -1097,6 +1116,7 @@ async def _run_stage(spec, stage_route=None):
             if res is not None:
                 return res
             if tripped and stage_route is None and eval_route is None:
+                logged_backup_fail = False
                 while True:
                     backups = await _get_backup_diverse_routes()
                     if not backups:
@@ -1114,8 +1134,9 @@ async def _run_stage(spec, stage_route=None):
                         return res
                     if not b_tripped:
                         log(f"[{spec['stage']}] secondary diverse {b_model} failed ({_wf.safe_err_reason(b_err)}); falling back to native pro")
+                        logged_backup_fail = True
                         break
-                if circuit_breaker.is_tripped(active_route.get("model")):
+                if not logged_backup_fail and circuit_breaker.is_tripped(active_route.get("model")):
                     _log_once(
                         ("native", tuple(circuit_breaker.tripped_models())),
                         f"[release] no healthy diverse headless candidate remaining (tripped: {', '.join(circuit_breaker.tripped_models())}); falling back to native pro",
@@ -1131,21 +1152,7 @@ async def _run_stage(spec, stage_route=None):
                     "fyr-models-pick-verifier": "verifier pick",
                 }.get(active_route.get("source", ""), "cross-family")
                 log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
-        try:
-            raw = await agent(
-                spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
-                type_name=spec["type_name"], workspace="inherit", model="pro",
-            )
-        except Exception as exc:
-            reason = _wf.safe_err_reason(exc)
-            log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
-            return _stage_error_result(spec, reason, raised=True)
-        validated, err = _validate_stage_result(raw, spec)
-        if validated is None:
-            safe_err = _wf.safe_err_reason(err)
-            log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
-            return _stage_error_result(spec, safe_err, raised=False)
-        return validated
+        return await _run_native_stage(spec)
 
 
 log(_wf.routing_log_line(route))
