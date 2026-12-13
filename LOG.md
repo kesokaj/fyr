@@ -4,6 +4,7 @@
 
 ## 2026-12-13
 
+- 21:27 · [release] Released v11.3.0 — opt-in 3-sandbox judge panel (2/3 default, max 2 tries, metrics v15), balanced release-gate sharding with 429 circuit breaker, and backlog fixes (CHANGE-2026-12-13-2127-release-v11-3-0)
 - 20:05 · [session] Handoff — 3-sandbox judge panel (PLAN-2026-12-13-1754) (HANDOFF-2026-12-13-2005-3-sandbox-judge-panel)
 
 ## 2026-12-12
