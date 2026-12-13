@@ -8,7 +8,15 @@
 
 ## Now
 
+- `PLAN-2026-12-13-1754-plan-3-sandbox-judge-panel-2026-12-13` — Wave 1 (Phase 1 `internal/models/` + Phase 2 `internal/metrics/`):
+  - [ ] Phase 1 — Multi-seat diverse model selection (`internal/models/`)
+  - [ ] Phase 2 — Metrics `v15` panel schema & attribution (`internal/metrics/`)
+
 ## Next
+
+- Wave 2: Phase 3A (`internal/gate/` panel engine) + Phase 3B (`cmd/fyr/verb_models.go --panel 3`)
+- Wave 3: Phase 4A (`cmd/fyr/verb_gate.go` panel CLI + E2E) + Phase 4B (`workflows/phase_loop.py` forwarding & `ESCALATE`)
+- Phase 5: Coordinator docs, specs, `PRD.md` citations, review, security, `fyr verify`
 
 ## Backlog
 
