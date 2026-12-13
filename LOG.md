@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-13
+
+- 20:05 · [session] Handoff — 3-sandbox judge panel (PLAN-2026-12-13-1754) (HANDOFF-2026-12-13-2005-3-sandbox-judge-panel)
+
 ## 2026-12-12
 
 - 01:11 · [session] Handoff — close B6 wontfix and save judge panel retry cap (HANDOFF-2026-12-12-0111-close-b6-wontfix)
