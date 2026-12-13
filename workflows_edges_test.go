@@ -4115,3 +4115,499 @@ exit 0`)
 		}
 	})
 }
+
+func TestWorkflowPhaseLoopJudgePanelFlagForwarding(t *testing.T) {
+	t.Parallel()
+	newEnv := func(t *testing.T) (binDir, workDir, homeDir, logFile string) {
+		t.Helper()
+		binDir, workDir, homeDir = t.TempDir(), t.TempDir(), t.TempDir()
+		logFile = filepath.Join(workDir, "fyr.log")
+		fakeFyr := `echo "$*" >> ` + logFile + `
+case "$1" in
+  gate) printf '{"ok":true,"findings":[],"judgeModel":"panel:2/3","judgeVerdict":"PASS"}\n' ;;
+  check-intent) printf '{"ok":true,"verdict":"ALIGNED","summary":"aligned"}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) exit 0 ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		return binDir, workDir, homeDir, logFile
+	}
+
+	readLines := func(t *testing.T, logFile string) []string {
+		t.Helper()
+		raw, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read fyr log: %v", err)
+		}
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+
+	t.Run("workflow judge_panel forwards default 2/3 consensus and omits conflicting --judge-model", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile := newEnv(t)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true,
+			"judge_panel":  true,
+			"judge_model":  "claude-opus-5-5-high",
+			"worker_model": "gemini-4-neon-high",
+			"slices": []map[string]any{
+				{
+					"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+					"branch": "work/slice-a", "judge_criterion": "alpha edge cases",
+				},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		var sawGate, sawLand bool
+		for _, ln := range readLines(t, logFile) {
+			if strings.HasPrefix(ln, "gate work/slice-a ") {
+				sawGate = true
+				for _, want := range []string{"--judge alpha edge cases", "--judge-panel", "--panel-consensus 2/3", "--worker-model gemini-4-neon-high"} {
+					if !strings.Contains(ln, want) {
+						t.Errorf("gate line missing %q:\n%s", want, ln)
+					}
+				}
+				if strings.Contains(ln, "--judge-model") {
+					t.Errorf("gate line must omit --judge-model when judge_panel is true:\n%s", ln)
+				}
+			}
+			if strings.HasPrefix(ln, "land work/slice-a ") {
+				sawLand = true
+				for _, forbid := range []string{"--judge", "--judge-panel", "--panel-consensus", "--judge-model"} {
+					if strings.Contains(ln, forbid) {
+						t.Errorf("land line unexpectedly contained %q:\n%s", forbid, ln)
+					}
+				}
+			}
+		}
+		if !sawGate || !sawLand {
+			t.Fatalf("missing gate/land calls (sawGate=%v sawLand=%v)", sawGate, sawLand)
+		}
+	})
+
+	t.Run("slice overrides workflow judge_panel and panel_consensus", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile := newEnv(t)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel-ov", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true,
+			"judge_panel":     true,
+			"panel_consensus": "3/3",
+			"judge_model":     "claude-opus-5-5-high",
+			"slices": []map[string]any{
+				{
+					"id": "slice-a", "goal": "Inherit panel 3/3", "files": []string{"internal/a/*.go"},
+					"branch": "work/slice-a", "judge_criterion": "crit-a",
+				},
+				{
+					"id": "slice-b", "goal": "Disable panel on slice", "files": []string{"internal/b/*.go"},
+					"branch": "work/slice-b", "judge_criterion": "crit-b", "judge_panel": false,
+				},
+				{
+					"id": "slice-c", "goal": "Override consensus to 2/3", "files": []string{"internal/c/*.go"},
+					"branch": "work/slice-c", "judge_criterion": "crit-c", "panel_consensus": "2/3",
+				},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+				"builder:slice-b": map[string]any{"status": "DONE", "branch": "work/slice-b", "commit": "222bbbb", "files_changed": []string{"internal/b/b.go"}, "verify_ok": true},
+				"builder:slice-c": map[string]any{"status": "DONE", "branch": "work/slice-c", "commit": "333cccc", "files_changed": []string{"internal/c/c.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		gateByBranch := map[string]string{}
+		for _, ln := range readLines(t, logFile) {
+			if strings.HasPrefix(ln, "gate ") {
+				fields := strings.Fields(ln)
+				if len(fields) >= 2 {
+					gateByBranch[fields[1]] = ln
+				}
+			}
+		}
+		if ln := gateByBranch["work/slice-a"]; !strings.Contains(ln, "--judge-panel --panel-consensus 3/3") || strings.Contains(ln, "--judge-model") {
+			t.Errorf("slice-a expected panel 3/3 without --judge-model, got:\n%s", ln)
+		}
+		if ln := gateByBranch["work/slice-b"]; strings.Contains(ln, "--judge-panel") || strings.Contains(ln, "--panel-consensus") || !strings.Contains(ln, "--judge-model claude-opus-5-5-high") {
+			t.Errorf("slice-b expected single-judge with --judge-model and no panel flags, got:\n%s", ln)
+		}
+		if ln := gateByBranch["work/slice-c"]; !strings.Contains(ln, "--judge-panel --panel-consensus 2/3") || strings.Contains(ln, "--judge-model") {
+			t.Errorf("slice-c expected panel 2/3 without --judge-model, got:\n%s", ln)
+		}
+	})
+
+	t.Run("slice opts in to judge_panel when workflow default is false", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile := newEnv(t)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel-slice", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true,
+			"judge_model": "claude-opus-5-5-high",
+			"slices": []map[string]any{
+				{
+					"id": "slice-a", "goal": "Opt in panel", "files": []string{"internal/a/*.go"},
+					"branch": "work/slice-a", "judge_criterion": "crit-a", "judge_panel": true, "panel_consensus": "3/3",
+				},
+				{
+					"id": "slice-b", "goal": "Keep single judge", "files": []string{"internal/b/*.go"},
+					"branch": "work/slice-b", "judge_criterion": "crit-b",
+				},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+				"builder:slice-b": map[string]any{"status": "DONE", "branch": "work/slice-b", "commit": "222bbbb", "files_changed": []string{"internal/b/b.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		gateByBranch := map[string]string{}
+		for _, ln := range readLines(t, logFile) {
+			if strings.HasPrefix(ln, "gate ") {
+				fields := strings.Fields(ln)
+				if len(fields) >= 2 {
+					gateByBranch[fields[1]] = ln
+				}
+			}
+		}
+		if ln := gateByBranch["work/slice-a"]; !strings.Contains(ln, "--judge-panel --panel-consensus 3/3") || strings.Contains(ln, "--judge-model") {
+			t.Errorf("slice-a expected opt-in panel 3/3 without --judge-model, got:\n%s", ln)
+		}
+		if ln := gateByBranch["work/slice-b"]; strings.Contains(ln, "--judge-panel") || !strings.Contains(ln, "--judge-model claude-opus-5-5-high") {
+			t.Errorf("slice-b expected single-judge with --judge-model, got:\n%s", ln)
+		}
+	})
+
+	t.Run("intent_active suppresses both --judge and --judge-panel", func(t *testing.T) {
+		binDir, workDir, homeDir, logFile := newEnv(t)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel-intent", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true, "check_intent": true,
+			"judge_panel": true, "panel_consensus": "3/3", "judge_model": "claude-opus-5-5-high",
+			"slices": []map[string]any{
+				{
+					"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+					"branch": "work/slice-a", "judge_criterion": "alpha edge cases",
+				},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		var sawGate, sawIntent bool
+		for _, ln := range readLines(t, logFile) {
+			if strings.HasPrefix(ln, "gate work/slice-a ") {
+				sawGate = true
+				for _, forbid := range []string{"--judge", "--judge-panel", "--panel-consensus", "--judge-model"} {
+					if strings.Contains(ln, forbid) {
+						t.Errorf("intent_active must suppress %q on gate:\n%s", forbid, ln)
+					}
+				}
+			}
+			if strings.HasPrefix(ln, "check-intent ") {
+				sawIntent = true
+			}
+		}
+		if !sawGate || !sawIntent {
+			t.Fatalf("expected both gate and check-intent calls (sawGate=%v sawIntent=%v)", sawGate, sawIntent)
+		}
+	})
+
+	t.Run("judge_panel suppressed when cross_family is false or judge_criterion empty", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			crossFamily bool
+			criterion   string
+		}{
+			{"cross_family false", false, "check invariants"},
+			{"empty judge_criterion", true, ""},
+			{"none judge_criterion", true, "none"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				binDir, workDir, homeDir, logFile := newEnv(t)
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"plan_id": "PLAN-panel-off", "phase_name": "Wave 3", "date": "2026-12-13",
+					"exec_cli": true, "cross_family": tc.crossFamily,
+					"judge_panel": true, "panel_consensus": "3/3",
+					"slices": []map[string]any{
+						{
+							"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+							"branch": "work/slice-a", "judge_criterion": tc.criterion,
+						},
+					},
+				}, workflowExecOpts{
+					workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+					rawMocks: map[string]any{
+						"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					},
+				})
+				if res.Output["status"] != "PASS" {
+					t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+				}
+				for _, ln := range readLines(t, logFile) {
+					if strings.HasPrefix(ln, "gate work/slice-a ") {
+						for _, forbid := range []string{"--judge", "--judge-panel", "--panel-consensus"} {
+							if strings.Contains(ln, forbid) {
+								t.Errorf("%s: gate line unexpectedly had %q:\n%s", tc.name, forbid, ln)
+							}
+						}
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestWorkflowPhaseLoopJudgePanelValidation(t *testing.T) {
+	t.Parallel()
+	baseSlice := func(extra map[string]any) []map[string]any {
+		s := map[string]any{
+			"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+			"branch": "work/slice-a", "judge_criterion": "check alpha",
+		}
+		for k, v := range extra {
+			s[k] = v
+		}
+		return []map[string]any{s}
+	}
+
+	// Must-fail: invalid non-empty panel_consensus at workflow or slice level raises ValueError.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{
+			"workflow invalid 1/3",
+			map[string]any{"dry_run": true, "panel_consensus": "1/3", "slices": baseSlice(nil)},
+		},
+		{
+			"workflow invalid majority",
+			map[string]any{"dry_run": true, "judge_panel": true, "panel_consensus": "majority", "slices": baseSlice(nil)},
+		},
+		{
+			"workflow bool panel_consensus",
+			map[string]any{"dry_run": true, "panel_consensus": true, "slices": baseSlice(nil)},
+		},
+		{
+			"slice invalid 2/5",
+			map[string]any{"dry_run": true, "slices": baseSlice(map[string]any{"panel_consensus": "2/5"})},
+		},
+		{
+			"slice invalid unanimous",
+			map[string]any{"dry_run": true, "judge_panel": true, "slices": baseSlice(map[string]any{"panel_consensus": "unanimous"})},
+		},
+		{
+			"slice bool panel_consensus",
+			map[string]any{"dry_run": true, "slices": baseSlice(map[string]any{"panel_consensus": false})},
+		},
+	} {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", tc.args)
+			if !strings.Contains(errOut, "invalid panel_consensus") {
+				t.Fatalf("%s: expected error containing 'invalid panel_consensus', got:\n%s", tc.name, errOut)
+			}
+		})
+	}
+
+	// Must-pass: empty/omitted, "2/3", and "3/3" (including padded) pass validation.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"empty workflow panel_consensus", map[string]any{"dry_run": true, "judge_panel": true, "panel_consensus": "", "slices": baseSlice(nil)}},
+		{"workflow 2/3", map[string]any{"dry_run": true, "judge_panel": true, "panel_consensus": "2/3", "slices": baseSlice(nil)}},
+		{"workflow 3/3 padded", map[string]any{"dry_run": true, "judge_panel": true, "panel_consensus": " 3/3 ", "slices": baseSlice(map[string]any{"panel_consensus": ""})}},
+	} {
+		t.Run("accepts "+tc.name, func(t *testing.T) {
+			res := runWorkflowScript(t, "workflows/phase_loop.py", tc.args)
+			if res.Output["status"] != "DRY_RUN" {
+				t.Fatalf("%s: status = %v, want DRY_RUN (%+v)", tc.name, res.Output["status"], res.Output)
+			}
+		})
+	}
+}
+
+func TestWorkflowPhaseLoopJudgePanelEscalateHalt(t *testing.T) {
+	t.Parallel()
+	sliceA := func() []map[string]any {
+		return []map[string]any{
+			{
+				"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+			},
+		}
+	}
+
+	t.Run("exec_cli gate judgeVerdict ESCALATE halts immediately without round-2 loop-back or land", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		logFile := filepath.Join(workDir, "fyr.log")
+		fakeFyr := `echo "$*" >> ` + logFile + `
+case "$1" in
+  gate)
+    printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"panel exhausted 3/3 tries without 2/3 consensus (pass=1 fail=1 error=1); dissent artifact: .agents/scratch/agents/dissent.md"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'
+    exit 1
+    ;;
+  metrics) exit 0 ;;
+  *) echo "unexpected cmd: $*" >&2; exit 99 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel-esc", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true, "judge_panel": true, "max_rounds": 2, "run_reviewer": true,
+			"slices": sliceA(),
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{
+					"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+					"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+				},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" {
+			t.Fatalf("status = %v, want ESCALATE (%+v)", res.Output["status"], res.Output)
+		}
+		if len(res.Calls) != 1 || res.Calls[0].TypeName != "builder" || res.Calls[0].Turn != 1 {
+			t.Fatalf("expected exactly 1 builder turn and 0 audit/round-2 calls, got %+v", res.Calls)
+		}
+		if landed, _ := res.Output["landed"].([]any); len(landed) != 0 {
+			t.Fatalf("expected 0 landed slices on ESCALATE, got %+v", landed)
+		}
+		slicesOut, _ := res.Output["slices"].([]any)
+		if len(slicesOut) != 1 {
+			t.Fatalf("slices len = %d, want 1", len(slicesOut))
+		}
+		s0, _ := slicesOut[0].(map[string]any)
+		if s0["status"] != "ESCALATE" || int(s0["rounds"].(float64)) != 1 {
+			t.Fatalf("slice[0] = %+v, want status=ESCALATE rounds=1", s0)
+		}
+		if pkts, _ := s0["defect_packets"].([]any); len(pkts) != 0 {
+			t.Fatalf("expected 0 defect_packets on immediate panel ESCALATE, got %+v", pkts)
+		}
+		reason, _ := s0["escalation_reason"].(string)
+		if !strings.Contains(reason, "panel exhausted 3/3 tries without 2/3 consensus") {
+			t.Fatalf("escalation_reason = %q, want finding detail", reason)
+		}
+		rawLog, err := os.ReadFile(logFile)
+		if err != nil {
+			t.Fatalf("read fyr log: %v", err)
+		}
+		if strings.Contains(string(rawLog), "land ") {
+			t.Fatalf("fyr land must not run after panel ESCALATE:\n%s", rawLog)
+		}
+	})
+
+	t.Run("exec_cli gate panel FAIL still loops back to round 2 and passes", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		countFile := filepath.Join(workDir, "gate.count")
+		fakeFyr := `case "$1" in
+  gate)
+    n=0
+    [ -f ` + countFile + ` ] && n=$(cat ` + countFile + `)
+    n=$((n + 1))
+    echo "$n" > ` + countFile + `
+    if [ "$n" -eq 1 ]; then
+      printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"missing nil check in alpha"}],"judgeModel":"panel:2/3","judgeVerdict":"FAIL"}\n'
+      exit 1
+    fi
+    printf '{"ok":true,"findings":[],"judgeModel":"panel:2/3","judgeVerdict":"PASS"}\n'
+    ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) exit 0 ;;
+  *) echo "unexpected cmd: $*" >&2; exit 2 ;;
+esac`
+		writeFakeBin(t, binDir, "fyr", fakeFyr)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-panel-fail", "phase_name": "Wave 3", "date": "2026-12-13",
+			"exec_cli": true, "cross_family": true, "judge_panel": true, "max_rounds": 2,
+			"slices": sliceA(),
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
+		}
+		if len(res.Calls) != 2 || res.Calls[0].Turn != 1 || res.Calls[1].Turn != 2 {
+			t.Fatalf("expected 2 builder turns for panel FAIL -> round 2 PASS, got %+v", res.Calls)
+		}
+		if !strings.Contains(res.Calls[1].Prompt, "missing nil check in alpha") {
+			t.Fatalf("round-2 prompt missing panel FAIL finding:\n%s", res.Calls[1].Prompt)
+		}
+		if strings.Contains(res.Calls[1].Prompt, "judge verdict FAIL") {
+			t.Fatalf("round-2 prompt should not duplicate generic judge verdict FAIL when judge-panel finding exists:\n%s", res.Calls[1].Prompt)
+		}
+	})
+
+	t.Run("non-exec_cli mock path triggers immediate ESCALATE with default and panel summary reasons", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			gateMock   map[string]any
+			wantReason string
+		}{
+			{
+				name:       "default escalate reason when findings empty",
+				gateMock:   map[string]any{"ok": false, "findings": []any{}, "judgeVerdict": "ESCALATE"},
+				wantReason: "judge panel escalated after disagreement cap",
+			},
+			{
+				name: "fail-closed even when ok true with judgePanel summary",
+				gateMock: map[string]any{
+					"ok": true, "findings": []any{}, "judgeVerdict": "ESCALATE",
+					"judgePanel": map[string]any{"summary": "panel split 1-1-1 after 3 tries"},
+				},
+				wantReason: "panel split 1-1-1 after 3 tries",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+					"phase_name": "Wave 3", "judge_panel": true, "max_rounds": 2, "slices": sliceA(),
+				}, workflowExecOpts{
+					rawMocks: map[string]any{
+						"builder:slice-a": map[string]any{
+							"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa",
+							"files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true,
+						},
+						"gate:slice-a": tc.gateMock,
+					},
+				})
+				if res.Output["status"] != "ESCALATE" || len(res.Calls) != 1 {
+					t.Fatalf("%s: expected 1-turn ESCALATE, got status=%v calls=%d (%+v)", tc.name, res.Output["status"], len(res.Calls), res.Output)
+				}
+				if landed, _ := res.Output["landed"].([]any); len(landed) != 0 {
+					t.Fatalf("%s: expected 0 landed slices, got %+v", tc.name, landed)
+				}
+				escs, _ := res.Output["escalations"].([]any)
+				if len(escs) != 1 || escs[0].(map[string]any)["reason"] != tc.wantReason {
+					t.Fatalf("%s: escalations = %+v, want reason %q", tc.name, escs, tc.wantReason)
+				}
+			})
+		}
+	})
+}

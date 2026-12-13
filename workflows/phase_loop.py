@@ -342,11 +342,28 @@ def _validate_model_tier(raw, default="pro"):
         raise ValueError(f"invalid model_tier: {tier!r} (expected 'pro' or 'flash'; 'inherit' is forbidden)")
     return tier
 
+def _opt_bool_override(raw, default):
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    return _wf.as_bool(raw, default)
+
+def _validate_panel_consensus(raw, default="2/3"):
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid panel_consensus: {raw!r} (expected '2/3' or '3/3')")
+    val = str(raw).strip()
+    if not val:
+        return default
+    if val not in ("2/3", "3/3"):
+        raise ValueError(f"invalid panel_consensus: {val!r} (expected '2/3' or '3/3')")
+    return val
+
 def _normalize_judge_criterion(raw):
     crit = str(raw or "").strip()
     return "" if crit.lower() == "none" else crit
 
-def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, default_model_tier="pro", mechanical=False, allow_single_slice=False):
+def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, default_model_tier="pro", mechanical=False, allow_single_slice=False, default_judge_panel=False, default_panel_consensus="2/3"):
     if not isinstance(raw_slices, list) or not raw_slices:
         raise ValueError("args.slices must be a non-empty list")
     validated, seen_ids = [], set()
@@ -373,6 +390,8 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
             "model_tier": model_tier, "mechanical": is_mech,
             "verify_cmd": str(raw.get("verify_cmd", "")).strip(),
             "judge_criterion": _normalize_judge_criterion(raw.get("judge_criterion")),
+            "judge_panel": _opt_bool_override(raw.get("judge_panel"), default_judge_panel),
+            "panel_consensus": _validate_panel_consensus(raw.get("panel_consensus"), default_panel_consensus),
             "intent_criterion": intent_crit,
             "worker_model": str(raw.get("worker_model", "")).strip(), "worker_session": str(raw.get("worker_session", "")).strip(),
             "max_lines": _clamp_int(raw.get("max_lines"), 1, 50000, default_max_lines), "max_files": _clamp_int(raw.get("max_files"), 0, 500, 0),
@@ -509,7 +528,12 @@ def _worker_cli_flags(s, cfg):
 def _judge_and_worker_cli_flags(s, cfg):
     out = []
     if s["judge_criterion"] and cfg["cross_family"] and not _intent_active(s, cfg):
-        out += ["--judge", s["judge_criterion"]] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
+        eff_panel = _opt_bool_override(s.get("judge_panel"), _wf.as_bool(cfg.get("judge_panel"), False))
+        if eff_panel:
+            eff_consensus = _validate_panel_consensus(s.get("panel_consensus"), _validate_panel_consensus(cfg.get("panel_consensus"), "2/3"))
+            out += ["--judge", s["judge_criterion"], "--judge-panel", "--panel-consensus", eff_consensus]
+        else:
+            out += ["--judge", s["judge_criterion"]] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
     return out + _worker_cli_flags(s, cfg)
 
 async def _run_fyr_gate(s, branch, round_num, cfg):
@@ -663,13 +687,33 @@ def _extract_gate_defects(gate_res):
         (lease_hits if chk == "lease" or "outside lease" in detail.lower() else other_findings).append(msg)
         sources.append(chk or "gate")
     jv = str(gate_res.get("judgeVerdict", "")).strip().upper()
-    if jv and jv != "PASS" and "judge" not in sources:
+    if jv and jv != "PASS" and not any(src in ("judge", "judge-panel") for src in sources):
         other_findings.append(f"[judge] {str(gate_res.get('judgeReason') or gate_res.get('detail') or f'judge verdict {jv}').strip()}")
         sources.append("judge")
     if not gate_res.get("ok") and not lease_hits and not other_findings:
         other_findings.append(str(gate_res.get("detail") or "fyr gate failed"))
         sources.append("gate")
     return lease_hits, other_findings, sources
+
+def _extract_gate_escalate_reason(gate_res):
+    if not isinstance(gate_res, dict):
+        return ""
+    if str(gate_res.get("judgeVerdict", "")).strip().upper() != "ESCALATE":
+        return ""
+    for f in gate_res.get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        chk, detail = str(f.get("check", "")).strip().lower(), str(f.get("detail", "")).strip()
+        if chk in ("judge-panel", "judge") and detail:
+            return detail
+    panel = gate_res.get("judgePanel")
+    if isinstance(panel, dict) and str(panel.get("summary") or "").strip():
+        return str(panel.get("summary")).strip()
+    for key in ("judgeReason", "detail"):
+        val = str(gate_res.get(key) or "").strip()
+        if val:
+            return val
+    return "judge panel escalated after disagreement cap"
 
 def _extract_audit_defects(audit_results):
     findings, sources = [], []
@@ -730,20 +774,22 @@ def _extract_intent_defects(res):
 
 async def _check_round_gates(s, b_res, branch, round_num, cfg):
     if str(b_res.get("status", "")).strip().upper() != "DONE" or not _wf.as_bool(b_res.get("verify_ok"), False):
-        return [], [f"[builder] {str(b_res.get('summary') or 'builder verification failed').strip()}"], ["builder"]
-    lease_hits, findings, sources = _extract_gate_defects(await _run_fyr_gate(s, branch, round_num, cfg))
-    if lease_hits or findings:
-        return lease_hits, findings, sources
+        return [], [f"[builder] {str(b_res.get('summary') or 'builder verification failed').strip()}"], ["builder"], ""
+    gate_res = await _run_fyr_gate(s, branch, round_num, cfg)
+    lease_hits, findings, sources = _extract_gate_defects(gate_res)
+    escalate_reason = _extract_gate_escalate_reason(gate_res)
+    if lease_hits or escalate_reason or findings:
+        return lease_hits, findings, sources, escalate_reason
     if _intent_active(s, cfg):
         i_findings, i_sources = _extract_intent_defects(await _run_fyr_check_intent(s, branch, round_num, cfg))
         if i_findings:
-            return [], i_findings, i_sources
+            return [], i_findings, i_sources, ""
     specs = [_audit_spec(r, s, branch, cfg["date"], round_num) for r, on in (("reviewer", cfg["run_reviewer"]), ("security", cfg["run_security"]), ("verifier", cfg["run_verifier"])) if on]
     if specs:
         a_findings, a_sources = _extract_audit_defects(await parallel(specs, _run_audit))
         findings.extend(a_findings)
         sources.extend(a_sources)
-    return [], findings, sources
+    return [], findings, sources, ""
 
 async def _run_slice(s, cfg):
     standing = _builder_standing_prompt(cfg["plan_id"], cfg["phase_name"], s)
@@ -783,9 +829,11 @@ async def _run_slice(s, cfg):
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected: {', '.join(bad_paths)}")
             if b_status == "BLOCKED":
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder blocked: {str(b_res.get('summary') or 'BLOCKED').strip()}")
-            lease_hits, findings, sources = await _check_round_gates(s, b_res, branch, round_num, cfg)
+            lease_hits, findings, sources, escalate_reason = await _check_round_gates(s, b_res, branch, round_num, cfg)
             if lease_hits:
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected by fyr gate: {'; '.join(lease_hits)}")
+            if escalate_reason:
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, escalate_reason)
             if not findings:
                 return _slice_res(s, "PASS", branch, commit, rounds_run, packets)
             packet = _build_defect_packet(round_num, sources, findings)
@@ -835,6 +883,7 @@ run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
 phase_slug, date = _wf.safe_slug(phase_name, "phase"), _wf.safe_slug(args.get("date"), "today")
 check_intent, intent_tier = _wf.as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
+judge_panel, panel_consensus = _wf.as_bool(args.get("judge_panel"), False), _validate_panel_consensus(args.get("panel_consensus"), "2/3")
 default_model_tier = _validate_model_tier(args.get("model_tier"), "pro")
 mechanical = _wf.as_bool(args.get("mechanical"), False)
 allow_single_slice = _wf.as_bool(args.get("allow_single_slice"), False)
@@ -842,6 +891,7 @@ slices = _validate_slices(
     args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD",
     _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent,
     default_model_tier=default_model_tier, mechanical=mechanical, allow_single_slice=allow_single_slice,
+    default_judge_panel=judge_panel, default_panel_consensus=panel_consensus,
 )
 fyr_home, home_err = _wf.normalize_fyr_home(args.get("fyr_home"))
 if home_err:
@@ -853,6 +903,7 @@ cfg = {
     "land_partial": _wf.as_bool(args.get("land_partial"), False), "dry_run": _wf.as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
     "check_intent": check_intent, "intent_tier": intent_tier,
+    "judge_panel": judge_panel, "panel_consensus": panel_consensus,
     "judge_model": str(args.get("judge_model", "")).strip(), "worker_model": str(args.get("worker_model", "")).strip(),
     "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": fyr_home,
     "cli_timeout_sec": _clamp_int(args.get("cli_timeout_sec"), 30, _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC),
