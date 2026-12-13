@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/check"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -28,9 +29,13 @@ type LandOptions struct {
 	MaxLines        int
 	Judge           string
 	JudgeModel      string
+	JudgePanel      bool
+	PanelConsensus  string
+	JudgeModels     []string
 	WorkerModel     string
 	WorkerSessionID string
 	JudgeRunner     func(context.Context, JudgeRequest) (JudgeResult, error)
+	PanelResolver   func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error)
 	RecordVerdict   func(JudgeVerdictRecord) error
 }
 
@@ -61,6 +66,9 @@ type landCtx struct {
 // verify.stamp) there, fast-forwards the current branch, deletes opts.Branch,
 // and refreshes verify.stamp on the main checkout.
 func Land(ctx context.Context, opts LandOptions) (LandReport, error) {
+	if err := validateLandJudgePanelOptions(opts); err != nil {
+		return LandReport{Branch: opts.Branch, Detail: search.Printable(err.Error())}, err
+	}
 	lc, err := prepareLand(ctx, opts)
 	if err != nil {
 		return LandReport{Branch: opts.Branch, Detail: search.Printable(err.Error())}, err
@@ -87,6 +95,10 @@ func Land(ctx context.Context, opts LandOptions) (LandReport, error) {
 		return rep, err
 	}
 	gateOpts.Judge = opts.Judge
+	gateOpts.JudgePanel = opts.JudgePanel
+	gateOpts.PanelConsensus = opts.PanelConsensus
+	gateOpts.JudgeModels = opts.JudgeModels
+	gateOpts.PanelResolver = opts.PanelResolver
 	landCommit, verifyRep, judgeRep, err := verifyInScratchWorktree(ctx, lc, gatedHead, opts, gateOpts)
 	rep.Verify = verifyRep
 	mergeGateJudgeReport(rep.Gate, judgeRep, err)
@@ -242,6 +254,7 @@ func mergeGateJudgeReport(dst, src *GateReport, err error) {
 	dst.JudgeVerdict = src.JudgeVerdict
 	dst.JudgeFallback = src.JudgeFallback
 	dst.DiffTruncated = src.DiffTruncated
+	dst.JudgePanel = src.JudgePanel
 	dst.Findings = append(dst.Findings, src.Findings...)
 	if err != nil {
 		dst.OK = false

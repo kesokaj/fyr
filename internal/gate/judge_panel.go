@@ -1,0 +1,331 @@
+package gate
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
+)
+
+const (
+	// JudgePanelSize is the number of independent confined judge sandboxes per round.
+	JudgePanelSize = 3
+	// MaxPanelTries is the hard non-overridable deliberation cap (MEMORY-judge-panel-retry-cap).
+	MaxPanelTries = 3
+	// ConsensusTwoOfThree requires at least 2 matching verdicts (PASS or FAIL) for immediate quorum.
+	ConsensusTwoOfThree = "2/3"
+	// ConsensusThreeOfThree requires all 3 seats to agree (PASS or FAIL).
+	ConsensusThreeOfThree = "3/3"
+
+	maxPanelPeerReasonBytes = 4 << 10
+)
+
+// PanelSeatOutcome records one isolated judge sandbox invocation within a panel round.
+type PanelSeatOutcome struct {
+	Seat           int    `json:"seat"`
+	Model          string `json:"model"`
+	Family         string `json:"family,omitempty"`
+	Subfamily      string `json:"subfamily,omitempty"`
+	Verdict        string `json:"verdict"`
+	Reason         string `json:"reason,omitempty"`
+	FallbackReason string `json:"fallbackReason,omitempty"`
+}
+
+// PanelRoundOutcome summarizes one deliberation round across all panel seats.
+type PanelRoundOutcome struct {
+	Round      int                `json:"round"`
+	Seats      []PanelSeatOutcome `json:"seats"`
+	PassCount  int                `json:"passCount"`
+	FailCount  int                `json:"failCount"`
+	ErrorCount int                `json:"errorCount"`
+	Reached    bool               `json:"reached"`
+	Verdict    string             `json:"verdict,omitempty"`
+}
+
+// JudgePanelReport captures the full multi-round outcome of a 3-sandbox judge panel.
+type JudgePanelReport struct {
+	PanelID      string              `json:"panelId"`
+	Consensus    string              `json:"consensus"`
+	MaxTries     int                 `json:"maxTries"`
+	Tries        int                 `json:"tries"`
+	Verdict      string              `json:"verdict"`
+	Summary      string              `json:"summary,omitempty"`
+	ArtifactPath string              `json:"artifactPath,omitempty"`
+	Rounds       []PanelRoundOutcome `json:"rounds"`
+}
+
+func validateLandJudgePanelOptions(opts LandOptions) error {
+	return validateJudgePanelOptions(GateOptions{
+		Judge:          opts.Judge,
+		JudgeModel:     opts.JudgeModel,
+		JudgePanel:     opts.JudgePanel,
+		PanelConsensus: opts.PanelConsensus,
+		JudgeModels:    opts.JudgeModels,
+	})
+}
+
+func validateJudgePanelOptions(opts GateOptions) error {
+	cons := strings.TrimSpace(opts.PanelConsensus)
+	if !opts.JudgePanel {
+		if cons != "" {
+			return refusef("panel consensus requires judge panel")
+		}
+		if len(opts.JudgeModels) > 0 {
+			return refusef("judge models require judge panel")
+		}
+		return nil
+	}
+	if strings.TrimSpace(opts.Judge) == "" {
+		return refusef("judge panel requires judge criterion")
+	}
+	if strings.TrimSpace(opts.JudgeModel) != "" {
+		return refusef("judge panel cannot be combined with single judge model")
+	}
+	if cons != "" && cons != ConsensusTwoOfThree && cons != ConsensusThreeOfThree {
+		return refusef("invalid panel consensus %q (want %q or %q)", cons, ConsensusTwoOfThree, ConsensusThreeOfThree)
+	}
+	return validateJudgePanelModels(opts.JudgeModels)
+}
+
+func validateJudgePanelModels(explicit []string) error {
+	if len(explicit) == 0 {
+		return nil
+	}
+	if len(explicit) != JudgePanelSize {
+		return refusef("judge models requires %d entries, got %d", JudgePanelSize, len(explicit))
+	}
+	for i, raw := range explicit {
+		if strings.TrimSpace(raw) == "" {
+			return refusef("judge model entry %d is empty", i+1)
+		}
+	}
+	return nil
+}
+
+// EvaluateJudgePanel resolves 3 diverse judge seats, runs up to MaxPanelTries
+// rounds of 3 parallel isolated sandboxes, shares fenced anonymized peer
+// rationales on tries 2-3, and writes a 0600 O_NOFOLLOW dissent artifact if
+// disagreement persists through try 3.
+func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (JudgePanelReport, string, bool, error) {
+	if err := validateJudgePanelOptions(opts); err != nil {
+		return JudgePanelReport{}, "", false, err
+	}
+	home := strings.TrimSpace(opts.Home)
+	if home == "" {
+		return JudgePanelReport{}, "", false, refusef("judge home directory required")
+	}
+	agyPath, pickRes, fallback, err := panelResolveModels(ctx, home, opts)
+	if err != nil {
+		return JudgePanelReport{}, "", false, err
+	}
+	baseReq, truncated, err := panelPrepareBaseRequest(ctx, home, opts, tgt)
+	if err != nil {
+		return JudgePanelReport{}, "", false, err
+	}
+	rep, err := panelRunDeliberation(ctx, opts, tgt, agyPath, pickRes, baseReq)
+	if err != nil {
+		return JudgePanelReport{}, "", false, err
+	}
+	return rep, fallback, truncated, nil
+}
+
+func panelResolveModels(ctx context.Context, home string, opts GateOptions) (string, models.PanelPickResult, string, error) {
+	agyPath, lookErr := exec.LookPath("agy")
+	needAgy := opts.JudgeRunner == nil || (opts.PanelResolver == nil && len(opts.JudgeModels) == 0)
+	if needAgy && lookErr != nil {
+		return "", models.PanelPickResult{}, "", refusef("judge panel unavailable: %v", lookErr)
+	}
+	resolver := opts.PanelResolver
+	if resolver == nil {
+		resolver = models.ResolveRolePanelWithOptions
+	}
+	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	pickRes, err := resolver(ctx, models.ResolveRoleOptions{
+		Home:         home,
+		AgyPath:      agyPath,
+		Role:         "judge",
+		Tier:         "pro",
+		CallerModel:  callerModel,
+		PersistPools: true,
+	}, JudgePanelSize, opts.JudgeModels)
+	if err != nil {
+		return "", models.PanelPickResult{}, "", refusef("judge panel models unavailable: %v", err)
+	}
+	if err := panelValidateResolvedSeats(pickRes.Seats); err != nil {
+		return "", models.PanelPickResult{}, "", err
+	}
+	return agyPath, pickRes, panelJoinFallbacks(pickRes), nil
+}
+
+func panelValidateResolvedSeats(seats []models.PanelSeatPick) error {
+	if len(seats) != JudgePanelSize {
+		return refusef("judge panel resolver returned %d seat(s), want %d", len(seats), JudgePanelSize)
+	}
+	for i, s := range seats {
+		if strings.TrimSpace(s.Pick.Model) == "" {
+			return refusef("judge panel seat %d resolved empty model", i+1)
+		}
+	}
+	return nil
+}
+
+func panelJoinFallbacks(res models.PanelPickResult) string {
+	seen := make(map[string]bool)
+	var parts []string
+	add := func(raw string) {
+		for _, seg := range strings.Split(raw, ";") {
+			s := strings.TrimSpace(seg)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			parts = append(parts, s)
+		}
+	}
+	add(res.FallbackReason)
+	for _, s := range res.Seats {
+		add(s.Pick.FallbackReason)
+	}
+	return strings.Join(parts, "; ")
+}
+
+func panelPrepareBaseRequest(ctx context.Context, home string, opts GateOptions, tgt gateTarget) (JudgeRequest, bool, error) {
+	diffText, truncated, err := readGateJudgeDiff(ctx, tgt.mainRoot, tgt.mergeBase, tgt.head)
+	if err != nil {
+		return JudgeRequest{}, false, err
+	}
+	stampSummary, err := readGateJudgeStamp(tgt)
+	if err != nil {
+		return JudgeRequest{}, false, err
+	}
+	f := search.New(opts.Judge, diffText, stampSummary)
+	repoDir := tgt.wtRoot
+	if repoDir == "" {
+		repoDir = tgt.mainRoot
+	}
+	return JudgeRequest{
+		Home:            home,
+		RealHome:        resolveRealHome(opts.RealHome),
+		RepoDir:         repoDir,
+		Target:          opts.Target,
+		MergeBase:       tgt.mergeBase,
+		Head:            tgt.head,
+		Criterion:       opts.Judge,
+		WorkerModel:     opts.WorkerModel,
+		WorkerSessionID: opts.WorkerSessionID,
+		Diff:            f.Data("git-diff", "branch", diffText),
+		StampSummary:    stampSummary,
+		DiffTruncated:   truncated,
+	}, truncated, nil
+}
+
+func panelRunDeliberation(ctx context.Context, opts GateOptions, tgt gateTarget, agyPath string, pickRes models.PanelPickResult, baseReq JudgeRequest) (JudgePanelReport, error) {
+	consensus := strings.TrimSpace(opts.PanelConsensus)
+	if consensus == "" {
+		consensus = ConsensusTwoOfThree
+	}
+	rep := JudgePanelReport{
+		PanelID:   panelNewID(),
+		Consensus: consensus,
+		MaxTries:  MaxPanelTries,
+	}
+	var priorBlock string
+	for round := 1; round <= MaxPanelTries; round++ {
+		ro, err := panelRunRound(ctx, opts, agyPath, pickRes.Seats, baseReq, round, consensus, priorBlock)
+		if err != nil {
+			return JudgePanelReport{}, err
+		}
+		rep.Rounds = append(rep.Rounds, ro)
+		rep.Tries = round
+		if ro.Reached {
+			rep.Verdict = ro.Verdict
+			rep.Summary = panelFormatReachedSummary(consensus, ro)
+			return rep, nil
+		}
+		if round < MaxPanelTries {
+			priorBlock = panelBuildPriorRoundBlock(ro)
+		}
+	}
+	return panelFinalizeEscalation(opts, tgt, rep), nil
+}
+
+func panelTallyRound(round int, consensus string, seats []PanelSeatOutcome) PanelRoundOutcome {
+	ro := PanelRoundOutcome{Round: round, Seats: seats}
+	for _, s := range seats {
+		switch s.Verdict {
+		case "PASS":
+			ro.PassCount++
+		case "FAIL":
+			ro.FailCount++
+		default:
+			ro.ErrorCount++
+		}
+	}
+	ro.Verdict, ro.Reached = panelEvalConsensus(consensus, ro.PassCount, ro.FailCount)
+	return ro
+}
+
+func panelEvalConsensus(consensus string, passCount, failCount int) (string, bool) {
+	if consensus == ConsensusThreeOfThree {
+		if passCount == JudgePanelSize {
+			return "PASS", true
+		}
+		if failCount == JudgePanelSize {
+			return "FAIL", true
+		}
+		return "", false
+	}
+	if passCount >= 2 {
+		return "PASS", true
+	}
+	if failCount >= 2 {
+		return "FAIL", true
+	}
+	return "", false
+}
+
+func panelFinalizeEscalation(opts GateOptions, tgt gateTarget, rep JudgePanelReport) JudgePanelReport {
+	rep.Verdict = "ESCALATE"
+	last := rep.Rounds[len(rep.Rounds)-1]
+	critHash := panelCriterionHash(opts.Judge)
+	artPath, artErr := panelWriteDissentArtifact(tgt.mainRoot, opts.Target, critHash, rep, time.Now().UTC())
+	if artErr == nil {
+		rep.ArtifactPath = artPath
+		rep.Summary = fmt.Sprintf("panel exhausted %d/%d tries without %s consensus (%s); dissent artifact: %s",
+			rep.Tries, rep.MaxTries, rep.Consensus, panelFormatRoundCounts(last), artPath)
+		return rep
+	}
+	rep.Summary = fmt.Sprintf("panel exhausted %d/%d tries without %s consensus (%s); dissent artifact refused (%s); %s",
+		rep.Tries, rep.MaxTries, rep.Consensus, panelFormatRoundCounts(last),
+		search.Printable(artErr.Error()), panelFormatInlineDissent(rep))
+	return rep
+}
+
+func applyGateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget, rep *GateReport) error {
+	panelRep, fb, truncated, err := EvaluateJudgePanel(ctx, opts, tgt)
+	if err != nil {
+		return err
+	}
+	rep.JudgeModel = "panel:" + panelRep.Consensus
+	rep.JudgeVerdict = panelRep.Verdict
+	rep.JudgeFallback = fb
+	rep.DiffTruncated = truncated
+	rep.JudgePanel = &panelRep
+	if err := panelEmitVerdictRecords(ctx, opts, tgt, panelRep, fb); err != nil {
+		return err
+	}
+	if panelRep.Verdict != "PASS" {
+		detail := search.Printable(strings.TrimSpace(panelRep.Summary))
+		if detail == "" {
+			detail = fmt.Sprintf("verdict=%s", search.Printable(panelRep.Verdict))
+		}
+		rep.Findings = append(rep.Findings, GateFinding{Check: "judge-panel", Detail: detail})
+		return failf("judge panel %s: %s", strings.ToLower(panelRep.Verdict), detail)
+	}
+	return nil
+}

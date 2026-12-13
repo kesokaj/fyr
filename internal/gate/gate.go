@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -29,9 +30,13 @@ type GateOptions struct {
 	MaxLines        int
 	Judge           string
 	JudgeModel      string
+	JudgePanel      bool
+	PanelConsensus  string
+	JudgeModels     []string
 	WorkerModel     string
 	WorkerSessionID string
 	JudgeRunner     func(context.Context, JudgeRequest) (JudgeResult, error)
+	PanelResolver   func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error)
 	RecordVerdict   func(JudgeVerdictRecord) error
 }
 
@@ -46,21 +51,22 @@ type GateFinding struct {
 
 // GateReport summarizes all 4 Gate checks and optional cross-family judge check.
 type GateReport struct {
-	OK            bool          `json:"ok"`
-	MainRoot      string        `json:"mainRoot"`
-	Target        string        `json:"target"`
-	Branch        string        `json:"branch,omitempty"`
-	Base          string        `json:"base"`
-	MergeBase     string        `json:"mergeBase"`
-	Head          string        `json:"head"`
-	FilesChanged  int           `json:"filesChanged"`
-	LinesAdded    int           `json:"linesAdded"`
-	LinesDeleted  int           `json:"linesDeleted"`
-	Findings      []GateFinding `json:"findings,omitempty"`
-	JudgeModel    string        `json:"judgeModel,omitempty"`
-	JudgeVerdict  string        `json:"judgeVerdict,omitempty"`
-	JudgeFallback string        `json:"judgeFallback,omitempty"`
-	DiffTruncated bool          `json:"diffTruncated,omitempty"`
+	OK            bool              `json:"ok"`
+	MainRoot      string            `json:"mainRoot"`
+	Target        string            `json:"target"`
+	Branch        string            `json:"branch,omitempty"`
+	Base          string            `json:"base"`
+	MergeBase     string            `json:"mergeBase"`
+	Head          string            `json:"head"`
+	FilesChanged  int               `json:"filesChanged"`
+	LinesAdded    int               `json:"linesAdded"`
+	LinesDeleted  int               `json:"linesDeleted"`
+	Findings      []GateFinding     `json:"findings,omitempty"`
+	JudgeModel    string            `json:"judgeModel,omitempty"`
+	JudgeVerdict  string            `json:"judgeVerdict,omitempty"`
+	JudgeFallback string            `json:"judgeFallback,omitempty"`
+	DiffTruncated bool              `json:"diffTruncated,omitempty"`
+	JudgePanel    *JudgePanelReport `json:"judgePanel,omitempty"`
 }
 
 type gateTarget struct {
@@ -75,6 +81,9 @@ type gateTarget struct {
 // Gate runs the 4 deterministic checks (lease/mode/secret-names, numstat,
 // added-line secrets, commit trailers) against a clean worktree or branch.
 func Gate(ctx context.Context, opts GateOptions) (GateReport, error) {
+	if err := validateJudgePanelOptions(opts); err != nil {
+		return GateReport{}, err
+	}
 	tgt, err := resolveGateTarget(ctx, opts)
 	if err != nil {
 		return GateReport{}, err

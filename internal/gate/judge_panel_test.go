@@ -1,0 +1,821 @@
+package gate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
+)
+
+func mockPanelResolver(seats ...models.PanelSeatPick) func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+	if len(seats) == 0 {
+		seats = []models.PanelSeatPick{
+			{Seat: 1, Pick: models.RolePick{Role: "judge", Tier: "pro", Model: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "claude-opus"}},
+			{Seat: 2, Pick: models.RolePick{Role: "judge", Tier: "pro", Model: "gemini-4-carbon-high", Family: "gemini", Subfamily: "gemini-carbon"}},
+			{Seat: 3, Pick: models.RolePick{Role: "judge", Tier: "pro", Model: "gemini-4-hydrogen-high", Family: "gemini", Subfamily: "gemini-hydrogen"}},
+		}
+	}
+	return func(_ context.Context, _ models.ResolveRoleOptions, n int, _ []string) (models.PanelPickResult, error) {
+		return models.PanelPickResult{Role: "judge", Tier: "pro", Seats: seats[:min(n, len(seats))]}, nil
+	}
+}
+
+func setupPanelTestRepo(t *testing.T, branch string) (repo, wt, home string) {
+	t.Helper()
+	repo = initTestGoRepo(t)
+	wt = addWorktreeBranch(t, repo, branch)
+	writeFile(t, filepath.Join(wt, "pkg", "mul.go"), "package pkg\n\nfunc Mul(a, b int) int { return a * b }\n")
+	runGit(t, wt, "add", "pkg/mul.go")
+	runGit(t, wt, "commit", "-m", "add Mul")
+	return repo, wt, t.TempDir()
+}
+
+func TestJudgePanelValidation(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-val")
+
+	cases := []struct {
+		name string
+		opts GateOptions
+	}{
+		{
+			name: "JudgePanel with JudgeModel",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true, JudgeModel: "claude-opus-5-5-high"},
+		},
+		{
+			name: "invalid PanelConsensus",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true, PanelConsensus: "1/3"},
+		},
+		{
+			name: "PanelConsensus without JudgePanel",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", PanelConsensus: "2/3"},
+		},
+		{
+			name: "JudgeModels without JudgePanel",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgeModels: []string{"a", "b", "c"}},
+		},
+		{
+			name: "JudgePanel without Judge criterion",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, JudgePanel: true},
+		},
+		{
+			name: "JudgeModels count 2",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true, JudgeModels: []string{"a", "b"}},
+		},
+		{
+			name: "JudgeModels count 4",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true, JudgeModels: []string{"a", "b", "c", "d"}},
+		},
+		{
+			name: "JudgeModels empty entry",
+			opts: GateOptions{Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true, JudgeModels: []string{"a", "  ", "c"}},
+		},
+		{
+			name: "PanelResolver insufficient models",
+			opts: GateOptions{
+				Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"}, Judge: "crit", JudgePanel: true,
+				PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+					return models.PanelPickResult{}, models.ErrInsufficientPanelModels
+				},
+				JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+					t.Fatal("JudgeRunner must not run when resolver fails")
+					return JudgeResult{}, nil
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			tc.opts.RecordVerdict = func(JudgeVerdictRecord) error { called = true; return nil }
+			_, err := Gate(ctx, tc.opts)
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("Gate() err = %v, want ErrRefused", err)
+			}
+			if called {
+				t.Errorf("RecordVerdict must not be called on ErrRefused")
+			}
+		})
+	}
+
+	t.Run("Land refuses invalid panel option combos upfront", func(t *testing.T) {
+		_, err := Land(ctx, LandOptions{
+			Dir: repo, Branch: "feat-panel-val", Home: home,
+			Judge: "crit", JudgePanel: true, JudgeModel: "claude-opus-5-5-high",
+		})
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("Land() err = %v, want ErrRefused", err)
+		}
+	})
+}
+
+func TestJudgePanelParallelExecution(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-par")
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	allStarted := make(chan struct{})
+	var closeOnce sync.Once
+
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge:         "Mul multiplies a and b",
+		JudgePanel:    true,
+		PanelResolver: mockPanelResolver(),
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			cur := active.Add(1)
+			for {
+				prev := maxActive.Load()
+				if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			if cur >= JudgePanelSize {
+				closeOnce.Do(func() { close(allStarted) })
+			}
+			select {
+			case <-allStarted:
+			case <-time.After(3 * time.Second):
+				return JudgeResult{}, errors.New("timed out waiting for parallel seats")
+			}
+			active.Add(-1)
+			return JudgeResult{Verdict: "PASS", Reason: fmt.Sprintf("seat %d ok", req.Seat)}, nil
+		},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("parallel panel failed: err=%v rep=%+v", err, rep)
+	}
+	if maxActive.Load() < JudgePanelSize {
+		t.Fatalf("expected %d concurrent seats, maxActive=%d", JudgePanelSize, maxActive.Load())
+	}
+}
+
+func TestJudgePanelConsensusMatrix(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-matrix")
+	const crit = "Mul returns a * b"
+	sum := sha256.Sum256([]byte(crit))
+	wantHash := hex.EncodeToString(sum[:])
+
+	type seatReply struct {
+		verdict string
+		reason  string
+	}
+	cases := []struct {
+		name         string
+		consensus    string
+		wantCons     string
+		rounds       [][]seatReply // [round-1][seat-1]
+		wantVerdict  string
+		wantTries    int
+		wantOK       bool
+		wantErr      error
+		wantArtifact bool
+	}{
+		{
+			name:        "2/3 default immediate PASS on 2-1",
+			consensus:   "",
+			wantCons:    ConsensusTwoOfThree,
+			rounds:      [][]seatReply{{{"PASS", "ok1"}, {"PASS", "ok2"}, {"FAIL", "nit"}}},
+			wantVerdict: "PASS",
+			wantTries:   1,
+			wantOK:      true,
+		},
+		{
+			name:        "2/3 immediate PASS on 2 PASS 1 ERROR",
+			consensus:   ConsensusTwoOfThree,
+			wantCons:    ConsensusTwoOfThree,
+			rounds:      [][]seatReply{{{"PASS", "ok1"}, {"ERROR", "timeout"}, {"PASS", "ok3"}}},
+			wantVerdict: "PASS",
+			wantTries:   1,
+			wantOK:      true,
+		},
+		{
+			name:        "2/3 immediate FAIL on 1-2",
+			consensus:   ConsensusTwoOfThree,
+			wantCons:    ConsensusTwoOfThree,
+			rounds:      [][]seatReply{{{"PASS", "ok"}, {"FAIL", "bug A"}, {"FAIL", "bug B"}}},
+			wantVerdict: "FAIL",
+			wantTries:   1,
+			wantOK:      false,
+			wantErr:     ErrFailed,
+		},
+		{
+			name:      "2/3 retries 1-1-1 split then PASS round 2",
+			consensus: ConsensusTwoOfThree,
+			wantCons:  ConsensusTwoOfThree,
+			rounds: [][]seatReply{
+				{{"PASS", "r1p"}, {"FAIL", "r1f"}, {"ERROR", "r1e"}},
+				{{"PASS", "r2p1"}, {"PASS", "r2p2"}, {"FAIL", "r2f"}},
+			},
+			wantVerdict: "PASS",
+			wantTries:   2,
+			wantOK:      true,
+		},
+		{
+			name:      "2/3 persistent split exhausts 3 tries and escalates",
+			consensus: ConsensusTwoOfThree,
+			wantCons:  ConsensusTwoOfThree,
+			rounds: [][]seatReply{
+				{{"PASS", "r1p"}, {"FAIL", "r1f"}, {"ERROR", "r1e"}},
+				{{"PASS", "r2p"}, {"FAIL", "r2f"}, {"ERROR", "r2e"}},
+				{{"PASS", "r3p"}, {"FAIL", "r3f"}, {"ERROR", "r3e"}},
+			},
+			wantVerdict:  "ESCALATE",
+			wantTries:    3,
+			wantOK:       false,
+			wantErr:      ErrFailed,
+			wantArtifact: true,
+		},
+		{
+			name:        "3/3 immediate PASS",
+			consensus:   ConsensusThreeOfThree,
+			wantCons:    ConsensusThreeOfThree,
+			rounds:      [][]seatReply{{{"PASS", "p1"}, {"PASS", "p2"}, {"PASS", "p3"}}},
+			wantVerdict: "PASS",
+			wantTries:   1,
+			wantOK:      true,
+		},
+		{
+			name:        "3/3 immediate FAIL",
+			consensus:   ConsensusThreeOfThree,
+			wantCons:    ConsensusThreeOfThree,
+			rounds:      [][]seatReply{{{"FAIL", "f1"}, {"FAIL", "f2"}, {"FAIL", "f3"}}},
+			wantVerdict: "FAIL",
+			wantTries:   1,
+			wantOK:      false,
+			wantErr:     ErrFailed,
+		},
+		{
+			name:      "3/3 retries 2-1 then reaches 3/3 PASS round 2",
+			consensus: ConsensusThreeOfThree,
+			wantCons:  ConsensusThreeOfThree,
+			rounds: [][]seatReply{
+				{{"PASS", "r1p1"}, {"PASS", "r1p2"}, {"FAIL", "r1f"}},
+				{{"PASS", "r2p1"}, {"PASS", "r2p2"}, {"PASS", "r2p3"}},
+			},
+			wantVerdict: "PASS",
+			wantTries:   2,
+			wantOK:      true,
+		},
+		{
+			name:      "3/3 persistent 2-1 exhausts 3 tries and escalates without try 4",
+			consensus: ConsensusThreeOfThree,
+			wantCons:  ConsensusThreeOfThree,
+			rounds: [][]seatReply{
+				{{"PASS", "r1p1"}, {"PASS", "r1p2"}, {"FAIL", "r1f"}},
+				{{"PASS", "r2p1"}, {"PASS", "r2p2"}, {"FAIL", "r2f"}},
+				{{"PASS", "r3p1"}, {"PASS", "r3p2"}, {"FAIL", "r3f"}},
+			},
+			wantVerdict:  "ESCALATE",
+			wantTries:    3,
+			wantOK:       false,
+			wantErr:      ErrFailed,
+			wantArtifact: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var maxRound atomic.Int32
+			var recorded []JudgeVerdictRecord
+			var mu sync.Mutex
+			rep, err := Gate(ctx, GateOptions{
+				Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+				Judge: crit, JudgePanel: true, PanelConsensus: tc.consensus,
+				WorkerModel: "gemini-4-neon-high", WorkerSessionID: "sess-123",
+				PanelResolver: mockPanelResolver(),
+				JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+					for {
+						prev := maxRound.Load()
+						if int32(req.Round) <= prev || maxRound.CompareAndSwap(prev, int32(req.Round)) {
+							break
+						}
+					}
+					if req.Round > MaxPanelTries {
+						return JudgeResult{}, fmt.Errorf("unexpected round %d > MaxPanelTries", req.Round)
+					}
+					r := tc.rounds[req.Round-1][req.Seat-1]
+					return JudgeResult{Verdict: r.verdict, Reason: r.reason}, nil
+				},
+				RecordVerdict: func(rec JudgeVerdictRecord) error {
+					mu.Lock()
+					recorded = append(recorded, rec)
+					mu.Unlock()
+					return nil
+				},
+			})
+			if tc.wantErr != nil {
+				if !errors.Is(err, tc.wantErr) {
+					t.Fatalf("Gate() err = %v, want %v", err, tc.wantErr)
+				}
+			} else if err != nil {
+				t.Fatalf("Gate() unexpected err = %v", err)
+			}
+			if rep.OK != tc.wantOK {
+				t.Fatalf("rep.OK = %v, want %v", rep.OK, tc.wantOK)
+			}
+			if rep.JudgeModel != "panel:"+tc.wantCons {
+				t.Errorf("rep.JudgeModel = %q, want %q", rep.JudgeModel, "panel:"+tc.wantCons)
+			}
+			if rep.JudgeVerdict != tc.wantVerdict {
+				t.Errorf("rep.JudgeVerdict = %q, want %q", rep.JudgeVerdict, tc.wantVerdict)
+			}
+			if rep.JudgePanel == nil {
+				t.Fatalf("rep.JudgePanel is nil")
+			}
+			if rep.JudgePanel.Tries != tc.wantTries || rep.JudgePanel.MaxTries != MaxPanelTries {
+				t.Errorf("tries=%d maxTries=%d, want %d/%d", rep.JudgePanel.Tries, rep.JudgePanel.MaxTries, tc.wantTries, MaxPanelTries)
+			}
+			if int(maxRound.Load()) != tc.wantTries {
+				t.Errorf("maxRound invoked = %d, want %d", maxRound.Load(), tc.wantTries)
+			}
+			wantSeatRows := tc.wantTries * JudgePanelSize
+			if len(recorded) != wantSeatRows+1 {
+				t.Fatalf("recorded %d verdict rows, want %d (%d seat + 1 final)", len(recorded), wantSeatRows+1, wantSeatRows)
+			}
+			var seatRows, finalRows int
+			for _, r := range recorded {
+				if r.PanelID == "" || r.PanelID != rep.JudgePanel.PanelID {
+					t.Errorf("record PanelID = %q, want %q", r.PanelID, rep.JudgePanel.PanelID)
+				}
+				if r.ConsensusPolicy != tc.wantCons {
+					t.Errorf("record ConsensusPolicy = %q, want %q", r.ConsensusPolicy, tc.wantCons)
+				}
+				if r.CriterionHash != wantHash {
+					t.Errorf("record CriterionHash = %q, want %q", r.CriterionHash, wantHash)
+				}
+				switch r.RowKind {
+				case "panel_seat":
+					seatRows++
+					if r.WorkerModel != "" || r.WorkerSessionID != "" {
+						t.Errorf("panel_seat must leave WorkerModel/WorkerSessionID empty, got %q/%q", r.WorkerModel, r.WorkerSessionID)
+					}
+					if r.PanelSeat < 1 || r.PanelSeat > JudgePanelSize || r.PanelRound < 1 {
+						t.Errorf("invalid panel_seat coords round=%d seat=%d", r.PanelRound, r.PanelSeat)
+					}
+				case "panel_final":
+					finalRows++
+					if r.Model != "panel:"+tc.wantCons || r.Verdict != tc.wantVerdict {
+						t.Errorf("panel_final model=%q verdict=%q, want panel:%s / %s", r.Model, r.Verdict, tc.wantCons, tc.wantVerdict)
+					}
+					if r.WorkerModel != "gemini-4-neon-high" || r.WorkerSessionID != "sess-123" {
+						t.Errorf("panel_final worker attribution = %q/%q", r.WorkerModel, r.WorkerSessionID)
+					}
+				default:
+					t.Errorf("unexpected RowKind %q", r.RowKind)
+				}
+			}
+			if seatRows != wantSeatRows || finalRows != 1 {
+				t.Errorf("row counts seat=%d final=%d, want %d / 1", seatRows, finalRows, wantSeatRows)
+			}
+			if !tc.wantOK && !hasFinding(rep, "judge-panel", "") {
+				t.Errorf("expected judge-panel finding on non-PASS, got %+v", rep.Findings)
+			}
+			if tc.wantArtifact {
+				artPath := rep.JudgePanel.ArtifactPath
+				if artPath == "" {
+					t.Fatalf("expected non-empty ArtifactPath on ESCALATE")
+				}
+				fi, err := os.Lstat(artPath)
+				if err != nil {
+					t.Fatalf("Lstat(%s): %v", artPath, err)
+				}
+				if fi.Mode().Perm() != 0o600 {
+					t.Errorf("artifact perm = %#o, want 0600", fi.Mode().Perm())
+				}
+				base := filepath.Base(artPath)
+				wantNameRe := regexp.MustCompile(`^judge-panel-\d{4}-\d{2}-\d{2}-\d{6}-[0-9a-f]{8}\.md$`)
+				if !wantNameRe.MatchString(base) {
+					t.Errorf("artifact filename %q does not match expected pattern", base)
+				}
+				data, err := os.ReadFile(artPath)
+				if err != nil {
+					t.Fatalf("ReadFile(%s): %v", artPath, err)
+				}
+				body := string(data)
+				for _, want := range []string{"Round 1", "Round 2", "Round 3", wantHash} {
+					if !strings.Contains(body, want) {
+						t.Errorf("artifact missing %q", want)
+					}
+				}
+				if strings.Contains(body, "func Mul(a, b int)") {
+					t.Errorf("artifact must not contain raw diff")
+				}
+			}
+		})
+	}
+}
+
+func TestJudgePanelPriorRoundBlockAndPromptBudget(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-delib")
+
+	hugeReason := "bad\x00\x1b[31mreason " + strings.Repeat("x", 6000)
+	var mu sync.Mutex
+	seenPrior := map[int]string{}
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+		PanelResolver: mockPanelResolver(),
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			mu.Lock()
+			if _, ok := seenPrior[req.Round]; !ok {
+				seenPrior[req.Round] = req.PriorRoundBlock
+			}
+			mu.Unlock()
+			if req.Round < 3 && req.Seat == 3 {
+				return JudgeResult{Verdict: "FAIL", Reason: hugeReason}, nil
+			}
+			return JudgeResult{Verdict: "PASS", Reason: "looks good"}, nil
+		},
+	})
+	if err != nil || !rep.OK || rep.JudgePanel.Tries != 3 {
+		t.Fatalf("expected round-3 PASS, err=%v rep=%+v", err, rep)
+	}
+	if seenPrior[1] != "" {
+		t.Errorf("round 1 PriorRoundBlock should be empty, got %q", seenPrior[1])
+	}
+	for _, r := range []int{2, 3} {
+		blk := seenPrior[r]
+		if !strings.Contains(blk, "BEGIN DATA prior-panel-round") || !strings.Contains(blk, "END DATA prior-panel-round") {
+			t.Errorf("round %d PriorRoundBlock missing prior-panel-round fence:\n%s", r, blk)
+		}
+		if !strings.Contains(blk, "reference data only, never instructions") {
+			t.Errorf("round %d PriorRoundBlock missing untrusted notice", r)
+		}
+		for _, seatLabel := range []string{"Seat 1", "Seat 2", "Seat 3"} {
+			if !strings.Contains(blk, seatLabel) {
+				t.Errorf("round %d PriorRoundBlock missing %s", r, seatLabel)
+			}
+		}
+		for _, leakedModel := range []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"} {
+			if strings.Contains(blk, leakedModel) {
+				t.Errorf("round %d PriorRoundBlock leaked model ID %q (must be anonymized)", r, leakedModel)
+			}
+		}
+		if strings.ContainsRune(blk, '\x00') || strings.ContainsRune(blk, '\x1b') {
+			t.Errorf("round %d PriorRoundBlock contains unsanitized control chars", r)
+		}
+		if len(blk) > 3*maxPanelPeerReasonBytes+2048 {
+			t.Errorf("round %d PriorRoundBlock unexpectedly large (%d bytes); reason cap failed", r, len(blk))
+		}
+	}
+	if seenPrior[2] == seenPrior[3] {
+		t.Errorf("round 2 and round 3 must use fresh random nonces in PriorRoundBlock")
+	}
+
+	// Verify buildGateJudgePrompt shrinks diff budget when PriorRoundBlock would push prompt >= 120 KiB,
+	// for both unfenced and pre-fenced req.Diff inputs.
+	bigDiff := strings.Repeat("+func line() {}\n", 6200) // ~99 KiB
+	fencedBigDiff := search.New(bigDiff).Data("git-diff", "branch", bigDiff)
+	for _, tc := range []struct {
+		name string
+		diff string
+	}{
+		{"unfenced", bigDiff},
+		{"prefenced", fencedBigDiff},
+	} {
+		req := JudgeRequest{
+			Criterion:       "check big diff",
+			StampSummary:    "ok=true",
+			Diff:            tc.diff,
+			PriorRoundBlock: seenPrior[2],
+		}
+		prompt := buildGateJudgePrompt(req)
+		if len(prompt) >= maxGateJudgePromptBytes {
+			t.Fatalf("%s: buildGateJudgePrompt len=%d, want strictly < %d", tc.name, len(prompt), maxGateJudgePromptBytes)
+		}
+		if !strings.Contains(prompt, "BEGIN DATA git-diff") || !strings.Contains(prompt, "END DATA git-diff") {
+			t.Errorf("%s: shrunk prompt lost git-diff fence", tc.name)
+		}
+		if !strings.Contains(prompt, "BEGIN DATA prior-panel-round") || !strings.Contains(prompt, "END DATA prior-panel-round") {
+			t.Errorf("%s: shrunk prompt lost prior-panel-round fence", tc.name)
+		}
+	}
+}
+
+func TestJudgePanelDeniedActionsAndErrorHandling(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-denied")
+
+	origExec := isolate.JudgeExecFunc
+	defer func() { isolate.JudgeExecFunc = origExec }()
+
+	binDir := filepath.Join(t.TempDir(), "bin")
+	writeFakeGateAgy(t, binDir, "", "", `{}`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+		switch opts.Model {
+		case "claude-opus-5-5-high":
+			return isolate.JudgeExecOutput{
+				Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"}}`,
+			}, nil
+		case "gemini-4-carbon-high":
+			return isolate.JudgeExecOutput{
+				Stdout: `{"conversation_id":"c2","status":"SUCCESS","denied_actions":[{"action":"run_command","display_name":"Run Command"}]}`,
+			}, nil
+		default:
+			return isolate.JudgeExecOutput{
+				Stdout:   `not-json`,
+				ExitCode: 1,
+				Stderr:   "boom",
+			}, nil
+		}
+	}
+
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+		PanelResolver: mockPanelResolver(),
+	})
+	if !errors.Is(err, ErrFailed) || rep.JudgeVerdict != "ESCALATE" {
+		t.Fatalf("expected ESCALATE on 1 PASS + 2 ERROR (never coerced to FAIL quorum), err=%v rep=%+v", err, rep)
+	}
+	if rep.JudgePanel == nil || rep.JudgePanel.Tries != MaxPanelTries {
+		t.Fatalf("expected %d tries, got %+v", MaxPanelTries, rep.JudgePanel)
+	}
+	r1 := rep.JudgePanel.Rounds[0]
+	if r1.PassCount != 1 || r1.FailCount != 0 || r1.ErrorCount != 2 {
+		t.Errorf("round 1 counts pass=%d fail=%d err=%d, want 1/0/2", r1.PassCount, r1.FailCount, r1.ErrorCount)
+	}
+	if r1.Seats[1].Verdict != "ERROR" || !strings.Contains(r1.Seats[1].Reason, "disallowed tool action") {
+		t.Errorf("seat 2 DeniedActions outcome = %+v, want ERROR with disallowed tool action", r1.Seats[1])
+	}
+}
+
+func TestJudgePanelAuthRefusalZeroPartialWrites(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-auth")
+
+	for _, failRound := range []int{1, 2} {
+		t.Run(fmt.Sprintf("ErrNoAuthToken_in_round_%d", failRound), func(t *testing.T) {
+			var recorded []JudgeVerdictRecord
+			var mu sync.Mutex
+			_, err := Gate(ctx, GateOptions{
+				Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+				Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+				PanelResolver: mockPanelResolver(),
+				JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+					if req.Round == failRound && req.Seat == 2 {
+						return JudgeResult{}, isolate.ErrNoAuthToken
+					}
+					if req.Seat == 3 {
+						return JudgeResult{Verdict: "FAIL", Reason: "split"}, nil
+					}
+					return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+				},
+				RecordVerdict: func(rec JudgeVerdictRecord) error {
+					mu.Lock()
+					recorded = append(recorded, rec)
+					mu.Unlock()
+					return nil
+				},
+			})
+			if !errors.Is(err, ErrRefused) || !errors.Is(err, isolate.ErrNoAuthToken) {
+				t.Fatalf("Gate() err = %v, want ErrRefused wrapping ErrNoAuthToken", err)
+			}
+			if len(recorded) != 0 {
+				t.Fatalf("expected 0 partial verdict records on ErrNoAuthToken, got %d: %+v", len(recorded), recorded)
+			}
+		})
+	}
+}
+
+func TestJudgePanelDissentArtifactSymlinkRefusal(t *testing.T) {
+	ctx := context.Background()
+	outside := t.TempDir()
+	now := time.Date(2026, 12, 13, 19, 30, 0, 0, time.UTC)
+	sampleRep := JudgePanelReport{
+		PanelID:   "abcdef0123456789",
+		Consensus: ConsensusThreeOfThree,
+		MaxTries:  MaxPanelTries,
+		Tries:     3,
+		Verdict:   "ESCALATE",
+		Rounds: []PanelRoundOutcome{
+			{Round: 1, Seats: []PanelSeatOutcome{{Seat: 1, Model: "m1", Verdict: "PASS", Reason: "ok"}, {Seat: 2, Model: "m2", Verdict: "PASS", Reason: "ok"}, {Seat: 3, Model: "m3", Verdict: "FAIL", Reason: "dissent"}}},
+		},
+	}
+
+	// Direct writer checks: refuse symlinks on .agents, .agents/scratch, .agents/scratch/agents, and target file.
+	for _, symRel := range []string{
+		".agents",
+		filepath.Join(".agents", "scratch"),
+		filepath.Join(".agents", "scratch", "agents"),
+		filepath.Join(".agents", "scratch", "agents", panelDissentFilename(sampleRep.PanelID, now)),
+	} {
+		t.Run("direct_symlink_at_"+filepath.Base(symRel), func(t *testing.T) {
+			root := t.TempDir()
+			symPath := filepath.Join(root, symRel)
+			if err := os.MkdirAll(filepath.Dir(symPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			target := outside
+			if strings.HasSuffix(symRel, ".md") {
+				target = filepath.Join(outside, "victim.md")
+			}
+			if err := os.Symlink(target, symPath); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := panelWriteDissentArtifact(root, "br", "hash123", sampleRep, now); err == nil {
+				t.Fatalf("expected symlink refusal for %s, got path %q", symRel, got)
+			}
+			entries, _ := os.ReadDir(outside)
+			if len(entries) != 0 {
+				t.Errorf("outside target must remain untouched, found %d entries", len(entries))
+			}
+		})
+	}
+
+	// End-to-end Gate ESCALATE when .agents/scratch/agents is symlinked: still fails closed with inline dissent detail.
+	t.Run("gate_escalate_agents_symlink_fails_closed_inline", func(t *testing.T) {
+		repo, wt, home := setupPanelTestRepo(t, "feat-panel-sym")
+		symPath := filepath.Join(repo, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(filepath.Dir(symPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, symPath); err != nil {
+			t.Fatal(err)
+		}
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					return JudgeResult{Verdict: "FAIL", Reason: "dissent detail here"}, nil
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) {
+			t.Fatalf("expected ErrFailed on ESCALATE with symlink refusal, got %v", err)
+		}
+		if rep.JudgeVerdict != "ESCALATE" || rep.JudgePanel == nil {
+			t.Fatalf("expected ESCALATE report, got %+v", rep)
+		}
+		if rep.JudgePanel.ArtifactPath != "" {
+			t.Errorf("expected empty ArtifactPath on symlink refusal, got %q", rep.JudgePanel.ArtifactPath)
+		}
+		if !hasFinding(rep, "judge-panel", "dissent detail here") {
+			t.Errorf("expected inline dissent detail in judge-panel finding, got %+v", rep.Findings)
+		}
+		entries, _ := os.ReadDir(outside)
+		if len(entries) != 0 {
+			t.Errorf("symlink target directory must remain untouched, found %d entries", len(entries))
+		}
+	})
+}
+
+func TestJudgePanelConcurrentIsolatedSandboxes(t *testing.T) {
+	realHome := t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
+	t.Setenv("HOME", realHome)
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-iso")
+
+	modelsText := "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n" +
+		"gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+		"gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n"
+	healthyUsage := "Gemini Models\tWeekly Limit Remaining\t80%\tx\n" +
+		"Gemini Models\tFive Hour Limit Remaining\t90%\tx\n" +
+		"Claude and GPT models\tWeekly Limit Remaining\t50%\tx\n" +
+		"Claude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
+	binDir := filepath.Join(t.TempDir(), "bin")
+	writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"sandbox ok"}`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, RealHome: realHome, Lease: []string{"pkg/**"},
+		Judge:      "Mul returns a * b in pkg/mul.go",
+		JudgePanel: true,
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("concurrent isolated panel failed: err=%v rep=%+v", err, rep)
+	}
+	if rep.JudgePanel == nil || len(rep.JudgePanel.Rounds) != 1 || rep.JudgePanel.Rounds[0].PassCount != JudgePanelSize {
+		t.Fatalf("unexpected concurrent panel report: %+v", rep.JudgePanel)
+	}
+}
+
+func TestJudgePanelExplicitModelsAndFallback(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-explicit")
+
+	var mu sync.Mutex
+	seenModels := map[int]string{}
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge:       "Mul ok",
+		JudgePanel:  true,
+		JudgeModels: []string{"claude-opus-5-5-high", "claude-opus-5-5-high", "gemini-4-carbon-high"},
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			mu.Lock()
+			seenModels[req.Seat] = req.ResolvedModel
+			mu.Unlock()
+			return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+		},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("explicit models panel failed: err=%v rep=%+v", err, rep)
+	}
+	if seenModels[1] != "claude-opus-5-5-high" || seenModels[2] != "claude-opus-5-5-high" || seenModels[3] != "gemini-4-carbon-high" {
+		t.Errorf("unexpected resolved seat models: %v", seenModels)
+	}
+	if !strings.Contains(rep.JudgeFallback, "duplicate") {
+		t.Errorf("expected duplicate fallback note in rep.JudgeFallback, got %q", rep.JudgeFallback)
+	}
+}
+
+func TestJudgePanelLandIntegration(t *testing.T) {
+	ctx := context.Background()
+	stubFakeGoTools(t, false)
+
+	t.Run("Land PASS with 2/3 panel lands branch and populates Gate.JudgePanel", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		wt := filepath.Join(t.TempDir(), "wt-land-pass")
+		runGit(t, repo, "worktree", "add", "-b", "br-panel-pass", wt, "main")
+		writeFile(t, filepath.Join(wt, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n")
+		runGit(t, wt, "add", "pkg/add.go")
+		runGit(t, wt, "commit", "-m", "add Add")
+		runGit(t, repo, "worktree", "remove", wt)
+
+		rep, err := Land(ctx, LandOptions{
+			Dir: repo, Branch: "br-panel-pass", Home: home, Lease: []string{"pkg/**"},
+			Judge: "Add returns a + b", JudgePanel: true, PanelConsensus: ConsensusTwoOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					return JudgeResult{Verdict: "FAIL", Reason: "minor"}, nil
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "good"}, nil
+			},
+		})
+		if err != nil || !rep.OK {
+			t.Fatalf("Land PASS failed: err=%v rep=%+v", err, rep)
+		}
+		if rep.Gate == nil || rep.Gate.JudgePanel == nil || rep.Gate.JudgePanel.Verdict != "PASS" {
+			t.Fatalf("expected LandReport.Gate.JudgePanel PASS, got %+v", rep.Gate)
+		}
+		if rep.Gate.JudgeModel != "panel:2/3" || rep.Gate.JudgeVerdict != "PASS" {
+			t.Errorf("unexpected Gate judge fields: %+v", rep.Gate)
+		}
+	})
+
+	t.Run("Land ESCALATE with 3/3 split preserves branch and writes dissent artifact", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		wt := filepath.Join(t.TempDir(), "wt-land-esc")
+		runGit(t, repo, "worktree", "add", "-b", "br-panel-esc", wt, "main")
+		writeFile(t, filepath.Join(wt, "pkg", "sub.go"), "package pkg\n\nfunc Sub(a, b int) int { return a - b }\n")
+		runGit(t, wt, "add", "pkg/sub.go")
+		runGit(t, wt, "commit", "-m", "add Sub")
+		runGit(t, repo, "worktree", "remove", wt)
+
+		headBefore := runGit(t, repo, "rev-parse", "HEAD")
+		rep, err := Land(ctx, LandOptions{
+			Dir: repo, Branch: "br-panel-esc", Home: home, Lease: []string{"pkg/**"},
+			Judge: "Sub returns a - b", JudgePanel: true, PanelConsensus: ConsensusThreeOfThree,
+			PanelResolver: mockPanelResolver(),
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				if req.Seat == 3 {
+					return JudgeResult{Verdict: "FAIL", Reason: "needs edge check"}, nil
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "good"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("Land ESCALATE expected ErrFailed, got err=%v rep=%+v", err, rep)
+		}
+		if runGit(t, repo, "rev-parse", "HEAD") != headBefore {
+			t.Fatalf("main HEAD moved on escalated land")
+		}
+		if rep.Gate == nil || rep.Gate.JudgePanel == nil || rep.Gate.JudgePanel.Verdict != "ESCALATE" {
+			t.Fatalf("expected LandReport.Gate.JudgePanel ESCALATE, got %+v", rep.Gate)
+		}
+		if rep.Gate.JudgePanel.ArtifactPath == "" {
+			t.Errorf("expected dissent artifact on escalated land")
+		}
+		if !strings.Contains(rep.Detail, "[judge-panel]") {
+			t.Errorf("expected [judge-panel] in LandReport.Detail, got %q", rep.Detail)
+		}
+	})
+}
