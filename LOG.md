@@ -4,6 +4,7 @@
 
 ## 2026-12-13
 
+- 23:23 · [release] Released v11.3.1 — single-pass raw-diff judge fencing, dissent Markdown hardening, release_gate.py diff-prefix/fallback fixes, living-doc parity, and >600-LOC splits (CHANGE-2026-12-13-2323-release-v11-3-1)
 - 22:28 · [session] Handoff — 2026-12-13 — v11.3.0 backlog cleanup and hardening complete (HANDOFF-2026-12-13-2228-v11-3-0-backlog-cleanup)
 - 21:27 · [release] Released v11.3.0 — opt-in 3-sandbox judge panel (2/3 default, max 2 tries, metrics v15), balanced release-gate sharding with 429 circuit breaker, and backlog fixes (CHANGE-2026-12-13-2127-release-v11-3-0)
 - 20:05 · [session] Handoff — 3-sandbox judge panel (PLAN-2026-12-13-1754) (HANDOFF-2026-12-13-2005-3-sandbox-judge-panel)
