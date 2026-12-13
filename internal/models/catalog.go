@@ -87,10 +87,12 @@ type RolePick struct {
 
 // PickRequest holds per-invocation routing context and policy for PickFromEntriesWithPolicy.
 type PickRequest struct {
-	CallerFamily    string
-	CallerModel     string
-	ExcludeFamilies []string
-	Policy          *Policy
+	CallerFamily       string
+	CallerModel        string
+	ExcludeFamilies    []string
+	ExcludeModels      []string
+	ExcludeSubfamilies []string
+	Policy             *Policy
 }
 
 // ErrAllPoolsExhausted is returned when every active model's quota pool is <= 0%.
@@ -448,7 +450,7 @@ func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]Role
 	if err != nil {
 		return RolePick{}, err
 	}
-	pol, callerFam, callerSub, disabledSet, excludedSet, err := resolvePickPolicyInputs(req)
+	pol, callerFam, callerSub, disabledSet, excl, err := resolvePickPolicyInputs(req)
 	if err != nil {
 		return RolePick{}, err
 	}
@@ -459,7 +461,7 @@ func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]Role
 	if len(eligible) == 0 {
 		eligible = active
 	}
-	candidates, warnFB, err := selectPolicyAllowedEntries(eligible, pools, pol, disabledSet, excludedSet)
+	candidates, warnFB, err := selectPolicyAllowedEntries(eligible, pools, pol, disabledSet, excl)
 	if err != nil {
 		return RolePick{}, err
 	}

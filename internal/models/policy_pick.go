@@ -49,20 +49,70 @@ func policyFamilyLabel(e CatalogEntry) string {
 	}
 }
 
-func resolvePickPolicyInputs(req PickRequest) (pol Policy, callerFam, callerSub string, disabledSet, excludedSet map[string]bool, err error) {
+type pickExclusions struct {
+	families    map[string]bool
+	models      map[string]bool
+	subfamilies map[string]bool
+}
+
+func (x pickExclusions) empty() bool {
+	return len(x.families) == 0 && len(x.models) == 0 && len(x.subfamilies) == 0
+}
+
+func (x pickExclusions) excludes(e CatalogEntry) bool {
+	if x.families[policyEntryFamily(e)] {
+		return true
+	}
+	if x.models[strings.ToLower(strings.TrimSpace(e.ID))] {
+		return true
+	}
+	sub := strings.ToLower(strings.TrimSpace(e.Subfamily))
+	if sub == "" {
+		return false
+	}
+	return x.subfamilies[sub] || x.subfamilies[policyEntryFamily(e)+":"+sub]
+}
+
+func buildPickExclusions(req PickRequest) (pickExclusions, error) {
+	excl := pickExclusions{
+		families:    make(map[string]bool, len(req.ExcludeFamilies)),
+		models:      make(map[string]bool, len(req.ExcludeModels)),
+		subfamilies: make(map[string]bool, len(req.ExcludeSubfamilies)),
+	}
+	for _, raw := range req.ExcludeFamilies {
+		norm, err := NormalizePolicyFamily(raw)
+		if err != nil {
+			return pickExclusions{}, err
+		}
+		excl.families[norm] = true
+	}
+	for _, raw := range req.ExcludeModels {
+		if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+			excl.models[norm] = true
+		}
+	}
+	for _, raw := range req.ExcludeSubfamilies {
+		if norm := strings.ToLower(strings.TrimSpace(raw)); norm != "" {
+			excl.subfamilies[norm] = true
+		}
+	}
+	return excl, nil
+}
+
+func resolvePickPolicyInputs(req PickRequest) (pol Policy, callerFam, callerSub string, disabledSet map[string]bool, excl pickExclusions, err error) {
 	pol = DefaultPolicy()
 	if req.Policy != nil {
 		if pol, err = ValidateAndNormalizePolicy(*req.Policy); err != nil {
-			return Policy{}, "", "", nil, nil, err
+			return Policy{}, "", "", nil, pickExclusions{}, err
 		}
 	}
 	if callerFam, err = NormalizeCallerFamily(req.CallerFamily); err != nil {
-		return Policy{}, "", "", nil, nil, err
+		return Policy{}, "", "", nil, pickExclusions{}, err
 	}
 	if cm := strings.TrimSpace(req.CallerModel); cm != "" {
 		mFam, _, _ := ClassifyModel(cm, "")
 		if callerFam != "" && mFam != "" && mFam != "other" && callerFam != mFam {
-			return Policy{}, "", "", nil, nil, fmt.Errorf("conflicting caller family %q and caller model %q (family %q)", callerFam, cm, mFam)
+			return Policy{}, "", "", nil, pickExclusions{}, fmt.Errorf("conflicting caller family %q and caller model %q (family %q)", callerFam, cm, mFam)
 		}
 		if callerFam == "" {
 			callerFam = mFam
@@ -73,34 +123,28 @@ func resolvePickPolicyInputs(req PickRequest) (pol Policy, callerFam, callerSub 
 	for _, f := range pol.DisabledFamilies {
 		disabledSet[f] = true
 	}
-	excludedSet = make(map[string]bool, len(req.ExcludeFamilies))
-	for _, raw := range req.ExcludeFamilies {
-		norm, ferr := NormalizePolicyFamily(raw)
-		if ferr != nil {
-			return Policy{}, "", "", nil, nil, ferr
-		}
-		excludedSet[norm] = true
+	excl, err = buildPickExclusions(req)
+	if err != nil {
+		return Policy{}, "", "", nil, pickExclusions{}, err
 	}
-	return pol, callerFam, callerSub, disabledSet, excludedSet, nil
+	return pol, callerFam, callerSub, disabledSet, excl, nil
 }
 
-func selectPolicyAllowedEntries(eligible []CatalogEntry, pools []Pool, pol Policy, disabledSet, excludedSet map[string]bool) ([]CatalogEntry, string, error) {
+func selectPolicyAllowedEntries(eligible []CatalogEntry, pools []Pool, pol Policy, disabledSet map[string]bool, excl pickExclusions) ([]CatalogEntry, string, error) {
 	allowed := filterEntries(eligible, func(e CatalogEntry) bool {
-		f := policyEntryFamily(e)
-		return !disabledSet[f] && !excludedSet[f]
+		return !disabledSet[policyEntryFamily(e)] && !excl.excludes(e)
 	})
 	if len(allowed) > 0 && !allActivePoolsExhausted(allowed, pools) {
 		return allowed, "", nil
 	}
 	if pol.FailoverPolicy == "strict" {
-		if len(disabledSet) == 0 && len(excludedSet) == 0 {
+		if len(disabledSet) == 0 && excl.empty() {
 			return nil, "", ErrAllPoolsExhausted
 		}
 		return nil, "", fmt.Errorf("%w: no healthy enabled model (failover_policy=strict)", ErrAllPoolsExhausted)
 	}
 	warnPool := filterEntries(eligible, func(e CatalogEntry) bool {
-		f := policyEntryFamily(e)
-		return !excludedSet[f] && disabledSet[f]
+		return !excl.excludes(e) && disabledSet[policyEntryFamily(e)]
 	})
 	if len(warnPool) == 0 || allActivePoolsExhausted(warnPool, pools) {
 		return nil, "", fmt.Errorf("%w: no healthy model even after failover_policy=warn", ErrAllPoolsExhausted)
