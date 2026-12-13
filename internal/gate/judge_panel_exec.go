@@ -177,41 +177,19 @@ func panelEmitVerdictRecords(ctx context.Context, opts GateOptions, tgt gateTarg
 	})
 }
 
-func panelShrinkPromptDiff(f search.Fence, prefix, diffBlock, suffix string) string {
-	rawBody := panelUnwrapDiffFenceBody(diffBlock)
+func panelShrinkPromptDiff(f search.Fence, prefix, rawDiff, suffix string) string {
 	emptyFence := f.Data("git-diff", "branch", "")
 	const truncFooter = "\n... [diff truncated for panel deliberation budget]"
 	budget := (maxGateJudgePromptBytes - 1) - len(prefix) - len(suffix) - len(emptyFence) - len(truncFooter) - 1
 	if budget <= 0 {
 		return prefix + emptyFence + suffix
 	}
-	shrunk := string(truncateUTF8Newline([]byte(rawBody), budget))
+	shrunk := string(truncateUTF8Newline([]byte(rawDiff), budget))
 	reFenced := f.Data("git-diff", "branch", shrunk+truncFooter)
 	if len(prefix)+len(reFenced)+len(suffix) < maxGateJudgePromptBytes {
 		return prefix + reFenced + suffix
 	}
 	return prefix + emptyFence + suffix
-}
-
-func panelUnwrapDiffFenceBody(diffBlock string) string {
-	startIdx := strings.Index(diffBlock, "BEGIN DATA git-diff")
-	if startIdx < 0 {
-		return diffBlock
-	}
-	nl := strings.IndexByte(diffBlock[startIdx:], '\n')
-	if nl < 0 {
-		return diffBlock
-	}
-	rest := diffBlock[startIdx+nl+1:]
-	endIdx := strings.LastIndex(rest, "END DATA git-diff")
-	if endIdx < 0 {
-		return rest
-	}
-	lineStart := strings.LastIndexByte(rest[:endIdx], '\n')
-	if lineStart < 0 {
-		return ""
-	}
-	return rest[:lineStart]
 }
 
 func panelFormatReachedSummary(consensus string, ro PanelRoundOutcome) string {

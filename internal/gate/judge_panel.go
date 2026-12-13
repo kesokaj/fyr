@@ -211,7 +211,6 @@ func panelPrepareBaseRequest(ctx context.Context, home string, opts GateOptions,
 	if err != nil {
 		return JudgeRequest{}, false, err
 	}
-	f := search.New(opts.Judge, diffText, stampSummary)
 	repoDir := tgt.wtRoot
 	if repoDir == "" {
 		repoDir = tgt.mainRoot
@@ -226,7 +225,7 @@ func panelPrepareBaseRequest(ctx context.Context, home string, opts GateOptions,
 		Criterion:       opts.Judge,
 		WorkerModel:     opts.WorkerModel,
 		WorkerSessionID: opts.WorkerSessionID,
-		Diff:            f.Data("git-diff", "branch", diffText),
+		Diff:            diffText,
 		StampSummary:    stampSummary,
 		DiffTruncated:   truncated,
 	}, truncated, nil
