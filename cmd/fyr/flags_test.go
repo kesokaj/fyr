@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,15 +18,38 @@ import (
 	"github.com/kesokaj/fyr/internal/search"
 )
 
-// allFlags is a FlagSet holding the global flags and every verb's flags, for
-// the reorder tests: the value flags are read from it, as run does per verb.
+// verbFlags builds the FlagSet for one verb (global flags + the verb's own
+// flags), matching run(). When two verbs share a flag name with different
+// kinds (e.g. dream --project DIR vs continue --project bool), per-verb
+// FlagSets keep reorder deterministic.
+func verbFlags(name string) *flag.FlagSet {
+	c := &runtimeCtx{fs: flag.NewFlagSet(name, flag.ContinueOnError)}
+	c.fs.StringVar(&c.repoFlag, "repo", "", "")
+	c.fs.StringVar(&c.homeFlag, "home", "", "")
+	c.fs.StringVar(&c.dirFlag, "dir", "", "")
+	c.fs.StringVar(&c.dirFlag, "C", "", "")
+	if v, ok := allVerbs()[name]; ok && v.flags != nil {
+		v.flags(c)
+	}
+	return c.fs
+}
+
+// allFlags is a FlagSet holding the global flags and every verb's flags, sorted
+// deterministically by verb name for callers testing verb-agnostic flags.
 func allFlags() *flag.FlagSet {
 	c := &runtimeCtx{fs: flag.NewFlagSet("all", flag.ContinueOnError)}
 	c.fs.StringVar(&c.repoFlag, "repo", "", "")
 	c.fs.StringVar(&c.homeFlag, "home", "", "")
 	c.fs.StringVar(&c.dirFlag, "dir", "", "")
 	c.fs.StringVar(&c.dirFlag, "C", "", "")
-	for _, v := range allVerbs() {
+	verbs := allVerbs()
+	names := make([]string, 0, len(verbs))
+	for name := range verbs {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		v := verbs[name]
 		if v.flags == nil {
 			continue
 		}
@@ -55,6 +79,7 @@ func TestReorder(t *testing.T) {
 		// call the model when a dry run was asked (BUG-002's shape).
 		"dream --project /x --dry-run":              {"--project", "/x", "--dry-run", "dream"},
 		"dream --dry-run":                           {"--dry-run", "dream"},
+		"continue on --project --dry-run":           {"--project", "--dry-run", "continue", "on"},
 		"ast --slice Reconcile --budget 1800":       {"--slice", "Reconcile", "--budget", "1800", "ast"},
 		"ast --path EntryPoint LeafTarget":          {"--path", "EntryPoint", "ast", "LeafTarget"},
 		"ast --affected CoreStore --home /x":        {"--affected", "CoreStore", "--home", "/x", "ast"},
@@ -65,8 +90,20 @@ func TestReorder(t *testing.T) {
 		"report --since-tag v9.6.3 --md --home /x":  {"--since-tag", "v9.6.3", "--md", "--home", "/x", "report"},
 		"report --daily-digest --json --home /x":    {"--daily-digest", "--json", "--home", "/x", "report"},
 	}
+	verbs := allVerbs()
 	for in, want := range cases {
-		if got := reorder(allFlags(), strings.Fields(in)); !reflect.DeepEqual(got, want) {
+		fields := strings.Fields(in)
+		verbName := ""
+		for _, tok := range fields {
+			if _, ok := verbs[tok]; ok {
+				verbName = tok
+				break
+			}
+		}
+		if verbName == "" {
+			t.Fatalf("test case %q names no known verb", in)
+		}
+		if got := reorder(verbFlags(verbName), fields); !reflect.DeepEqual(got, want) {
 			t.Errorf("reorder(%q) = %q, want %q", in, got, want)
 		}
 	}
