@@ -275,3 +275,85 @@ func assertHarness2ReportOutputsT(t *testing.T, sum *Summary, now time.Time, wan
 		t.Fatalf("JSON SIMAttribution = %+v, want %v", attr, wantAttr)
 	}
 }
+
+func TestShowLabelScopedSkillLoadRate(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	ts := now.Add(-time.Hour).UnixMilli()
+
+	home := t.TempDir()
+	s := openT(t, Path(home))
+	seedHarness2MetricsT(t, s, now, false)
+	if _, err := s.db.Exec(
+		`INSERT INTO sessions(id, vendor, project_root, label, started_at, ended_at) VALUES
+			('lbl-a', 'agy', '/repo/h2', 'eval=alpha', ?, ?),
+			('lbl-b', 'agy', '/repo/h2', 'eval=beta', ?, ?)`,
+		ts, ts+5000, ts, ts+5000,
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range []TrialInput{
+		{Run: "main/a/1", Label: "eval=alpha", Status: "pass", StartedAt: now.Add(-30 * time.Minute), Seconds: 5, Skill: "golang", SkillLoaded: ptrInt(1)},
+		{Run: "main/a/2", Label: "eval=alpha", Status: "fail", Cause: "check", StartedAt: now.Add(-25 * time.Minute), Seconds: 5, Skill: "golang", SkillLoaded: ptrInt(0)},
+		{Run: "main/a/3", Label: "eval=alpha", Status: "error", Cause: "setup", StartedAt: now.Add(-20 * time.Minute), Seconds: 2, Skill: "golang", SkillLoaded: nil},
+		{Run: "main/b/1", Label: "eval=beta", Status: "pass", StartedAt: now.Add(-15 * time.Minute), Seconds: 5, Skill: "fyr-bug", SkillLoaded: ptrInt(1)},
+		{Run: "main/b/2", Label: "eval=beta", Status: "pass", StartedAt: now.Add(-10 * time.Minute), Seconds: 5, Skill: "fyr-bug", SkillLoaded: ptrInt(1)},
+		{Run: "main/u/1", Label: "eval=unchecked", Status: "error", Cause: "setup", StartedAt: now.Add(-5 * time.Minute), Seconds: 2, Skill: "golang", SkillLoaded: nil},
+	} {
+		if err := s.RecordTrialInput(tr); err != nil {
+			t.Fatalf("RecordTrialInput(%s): %v", tr.Run, err)
+		}
+	}
+
+	devPath := filepath.Join(home, harness.StateDir, "dev", "fyr-eval", harness.StateDir, "metrics.db")
+	dev := openT(t, devPath)
+	for _, tr := range []TrialInput{
+		{Run: "dev/a/1", Label: "eval=alpha", Status: "pass", StartedAt: now.Add(-20 * time.Minute), Seconds: 4, Skill: "golang", SkillLoaded: ptrInt(1)},
+		{Run: "dev/d/1", Label: "eval=devonly", Status: "pass", StartedAt: now.Add(-15 * time.Minute), Seconds: 4, Skill: "golang", SkillLoaded: ptrInt(1)},
+		{Run: "dev/u/1", Label: "eval=unchecked", Status: "pass", StartedAt: now.Add(-10 * time.Minute), Seconds: 4, Skill: "golang", SkillLoaded: ptrInt(1)},
+	} {
+		if err := dev.RecordTrialInput(tr); err != nil {
+			t.Fatalf("dev RecordTrialInput(%s): %v", tr.Run, err)
+		}
+	}
+	dev.Close()
+
+	sum, err := s.Show(ShowOptions{Home: home, Label: "eval=alpha", Since: since, Now: now})
+	if err != nil {
+		t.Fatalf("Show(eval=alpha): %v", err)
+	}
+	if sum.Health.DreamRuns.Runs != 0 || sum.Health.AutoRuns.Runs != 0 {
+		t.Fatalf("labeled Show leaked background runs: dream=%+v auto=%+v", sum.Health.DreamRuns, sum.Health.AutoRuns)
+	}
+	if sum.Health.SkillLoadedTrials != 1 || sum.Health.SkillCheckedTrials != 2 ||
+		sum.Health.SkillLoadRatePct == nil || *sum.Health.SkillLoadRatePct != 50 {
+		t.Fatalf("eval=alpha skill-load health = (%d/%d, %v), want 1/2 (50%%)",
+			sum.Health.SkillLoadedTrials, sum.Health.SkillCheckedTrials, sum.Health.SkillLoadRatePct)
+	}
+
+	var jsonBuf bytes.Buffer
+	if err := RenderJSONReport(&jsonBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderJSONReport: %v", err)
+	}
+	var jr JSONReport
+	if err := json.Unmarshal(jsonBuf.Bytes(), &jr); err != nil {
+		t.Fatalf("json.Unmarshal: %v", err)
+	}
+	eff := jr.BackgroundAutonomy.SelfImprovementEfficiency
+	if eff.SkillLoadedTrials != 1 || eff.SkillCheckedTrials != 2 ||
+		eff.SkillLoadRatePct == nil || *eff.SkillLoadRatePct != 50 {
+		t.Fatalf("eval=alpha JSON SelfImprovementEfficiency = %+v, want 1/2 (50%%)", eff)
+	}
+
+	for _, lbl := range []string{"eval=devonly", "eval=unchecked"} {
+		emptySum, err := s.Show(ShowOptions{Home: home, Label: lbl, Since: since, Now: now})
+		if err != nil {
+			t.Fatalf("Show(%s): %v", lbl, err)
+		}
+		if emptySum.Health.SkillLoadedTrials != 0 || emptySum.Health.SkillCheckedTrials != 0 || emptySum.Health.SkillLoadRatePct != nil {
+			t.Fatalf("%s Show leaked trials or dev-eval fallback: (%d/%d, %v)",
+				lbl, emptySum.Health.SkillLoadedTrials, emptySum.Health.SkillCheckedTrials, emptySum.Health.SkillLoadRatePct)
+		}
+	}
+}

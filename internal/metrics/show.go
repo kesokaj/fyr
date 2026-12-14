@@ -49,6 +49,7 @@ func (s *Store) showDeps() show.Deps {
 		PopulateTriggerCoverage:     populateTriggerCoverage,
 		PopulateSessionRatings:      s.populateSessionRatings,
 		PopulateBackgroundRuns:      s.populateBackgroundRuns,
+		PopulateTrialSkillLoadRate:  s.populateTrialSkillLoadRate,
 		LoadEvalRows:                s.loadShowEvalRows,
 		PopulateWindowDeltas:        s.populateWindowDeltas,
 		PopulateDiagnostics:         s.populateDiagnostics,

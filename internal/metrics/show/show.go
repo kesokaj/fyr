@@ -86,6 +86,7 @@ func (d Deps) populateSummaryExtras(sum *Summary, o Options, all []Sess, trials 
 		func() error { return d.populateSecondBrainAndProjects(sum, o, all, trials, data, since, now) },
 		func() error { return callOptErr(d.PopulateSessionRatings, sum, o, since, now) },
 		func() error { return callOptErr(d.PopulateBackgroundRuns, sum, o, since, now) },
+		func() error { return callOptErr(d.PopulateTrialSkillLoadRate, sum, o, since, now) },
 		func() error { return d.populateOrchestrationSummary(sum, o, since, now) },
 		func() error { return d.populateHealthAndFallbacks(sum, o, all, trials, data, since, now) },
 		func() error { return d.populateTelemetryAndCohorts(sum, home, o, all, data, since, now) },

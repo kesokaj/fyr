@@ -213,6 +213,7 @@ type Deps struct {
 	PopulateTriggerCoverage     func(sum *Summary, o Options, all []Sess, trials []Trial, data *ShowData, since, now time.Time)
 	PopulateSessionRatings      func(sum *Summary, o Options, since, now time.Time) error
 	PopulateBackgroundRuns      func(sum *Summary, o Options, since, now time.Time) error
+	PopulateTrialSkillLoadRate  func(sum *Summary, o Options, since, now time.Time) error
 	LoadEvalRows                func(home string, since, now time.Time) (any, error)
 	PopulateWindowDeltas        func(sum *Summary, o Options, since, now time.Time) error
 	PopulateDiagnostics         func(sum *Summary, o Options, now time.Time) error

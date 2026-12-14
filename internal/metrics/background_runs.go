@@ -172,7 +172,7 @@ func (s *Store) populateBackgroundRuns(sum *Summary, o ShowOptions, since, now t
 	}
 	finalizeKindStats(&sum.Health.DreamRuns, dreamDur)
 	finalizeKindStats(&sum.Health.AutoRuns, autoDur)
-	return s.populateTrialSkillLoadRate(sum, o, since, now)
+	return nil
 }
 
 func finalizeKindStats(dst *BackgroundKindStats, durSum int64) {
