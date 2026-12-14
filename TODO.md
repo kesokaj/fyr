@@ -8,7 +8,16 @@
 
 ## Now
 
+**Wave 1 (Phases 1–3 parallel)** — `PLAN-2026-12-14-0802-plan-harness2-learnings-2026-12-14` (`ADR-003` accepted):
+- [ ] Phase 1 — SIM `v6` schema (`cue`, `attribution`, `diff_sig`), line-Jaccard helpers & `fyr auto sim status [--json]`
+- [ ] Phase 2 — `fyr eval --expect-skill` skill-load check, `metrics.db` `v16` & `fyr report` telemetry
+- [ ] Phase 3 — `fyr check` `eval-overfit` shared scanner & zero-bloat prompt/agent upgrades
+
 ## Next
+
+- Phase 4a (`PLAN-2026-12-14-0802-plan-harness2-learnings-2026-12-14`): `fyr auto` disk-tree evidence staging, `sim_manifest.cue`, & store-free `fyr auto check-drafts`
+- Phase 4b (`PLAN-2026-12-14-0802-plan-harness2-learnings-2026-12-14`): `fyr auto` skill-load gate, pre-eval dup-diff short-circuit (`0.85`), `eval-overfit` apply guard & telemetry
+- Phase 5 & Phase 6 (`PLAN-2026-12-14-0802-plan-harness2-learnings-2026-12-14`): Behavioral `GUIDE-eval.md` rows, benchmarks, isolated scratch smoke, live `fyr eval --runs 3`, & living docs/PRD parity
 
 ## Backlog
 
