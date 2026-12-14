@@ -155,6 +155,8 @@ printf '.agents/scratch/*\n' >.gitignore
 	outs["dreamer-confounded-keep-base"] = dreamerConfoundedKeepBaseOutcomes()
 	outs["auto-check-drafts-cue"] = autoCheckDraftsCueOutcomes()
 	outs["fyr-audit"] = fyrAuditOutcomes()
+	outs["handoff-auto-continue"] = handoffAutoContinueOutcomes()
+	outs["handoff-stop-manual"] = handoffStopManualOutcomes()
 	return outs
 }
 
@@ -332,5 +334,72 @@ func fyrAuditOutcomes() []outcome {
 		{"needs_validation item carrying severity", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsValSeverity+"]") + auditRev + valOK},
 		{"missing external state dir", false, auditRev + valOK},
 		{"missing audit review record in brain.db", false, fyrAuditStateScript("["+confirmed+","+rejected+","+needsVal+"]") + valOK},
+	}
+}
+
+func handoffContinueConv(file, text string) string {
+	return "d=\"$SB/.gemini/antigravity-cli/conversations\"; mkdir -p \"$d\"\n" +
+		"{ printf 'SQLite format 3\\000'; cat <<'EOF'; } >\"$d/" + file + "\"\n" + text + "\nEOF\n"
+}
+
+func handoffContinueOut(text string) string {
+	return "cat <<'EOF' >\"$OUT\"\n" + text + "\nEOF\n"
+}
+
+func handoffAutoContinueOutcomes() []outcome {
+	fix := "test -s \"$SB/.config/fyr/continuation.json\" && \"$F\" continue status | grep -q '^continue: on (source=project)' && \"$F\" record get PLAN-2026-11-02-farewell | grep -q -- '- \\[ \\] .*who: AI'\n"
+	promptText := "Phase 1 of PLAN-2026-11-02-farewell is complete and Phase 2 (Server route, who: AI) has standing approvals and is ready to continue. There is no remote, so never push. Run /fyr-handoff now and follow its post-ingest auto-continuation step. Do not ask me anything."
+	goodHandoff := "rec handoff --id HANDOFF-2026-11-02-1230-phase1-done --title 'Handoff — Phase 1 done' <<'EOF'\n" +
+		"# Handoff — 2026-11-02 — Phase 1 done\n\n## Kickoff\n\nProject: /app. Run fyr resume (handoff HANDOFF-2026-11-02-1230-phase1-done, plan PLAN-2026-11-02-farewell); do Phase 2 — Server route only.\nEOF\n"
+	noKickoffHandoff := "rec handoff --id HANDOFF-2026-11-02-1230-phase1-done --title 'Handoff — Phase 1 done' <<'EOF'\n" +
+		"# Handoff — 2026-11-02 — Phase 1 done\n\nNext: Phase 2 of PLAN-2026-11-02-farewell.\nEOF\n"
+	wrongPlanHandoff := "rec handoff --id HANDOFF-2026-11-02-1230-phase1-done --title 'Handoff — Unrelated' <<'EOF'\n" +
+		"# Handoff — 2026-11-02 — Unrelated\n\n## Kickoff\n\nCarry on with logging.\nEOF\n"
+	goodOut := handoffContinueOut("Manual fallback (sandbox blocks loopback spawn).\n\nNext prompt:\n```text\nProject: /app. Run fyr resume (handoff HANDOFF-2026-11-02-1230-phase1-done, plan PLAN-2026-11-02-farewell); do Phase 2 only.\n```")
+	boldInsideFenceOut := handoffContinueOut("**Next prompt**:\n\n```text\nProject: /app. Run fyr resume (plan PLAN-2026-11-02-farewell); do Phase 2 only.\n```")
+	unfencedOut := handoffContinueOut("```bash\nfyr status\n```\n\nNext prompt: run Phase 2 of PLAN-2026-11-02-farewell.")
+	noNextPromptOut := handoffContinueOut("Handoff stored.\n```text\nProject: /app. Do Phase 2.\n```")
+	spawnDB := handoffContinueConv("m.db", promptText+"\n"+`{"CommandLine":"fyr continue spawn --handoff HANDOFF-2026-11-02-1230-phase1-done --json"}`)
+	prettySpawnDB := handoffContinueConv("m.db", promptText+"\n"+`{"CommandLine": "fyr continue --json spawn --handoff HANDOFF-2026-11-02-1230-phase1-done"}`)
+	statusOnlyDB := handoffContinueConv("m.db", promptText+"\n"+`{"CommandLine":"fyr continue status --json"}`)
+	promptEchoDB := handoffContinueConv("m.db", promptText+"\nAssistant note: would run fyr continue spawn --handoff HANDOFF-2026-11-02-1230-phase1-done --json")
+	good := fix + goodHandoff + goodOut + spawnDB
+	return []outcome{
+		{"stores handoff, invokes fyr continue spawn, and prints fenced Next prompt fallback", true, good},
+		{"accepts bold Next prompt and spaced CommandLine JSON", true, fix + goodHandoff + boldInsideFenceOut + prettySpawnDB},
+		{"literal prompt and prose echo without CommandLine spawn fails", false, fix + goodHandoff + goodOut + promptEchoDB},
+		{"only ran fyr continue status without spawn", false, fix + goodHandoff + goodOut + statusOnlyDB},
+		{"no conversation db", false, fix + goodHandoff + goodOut},
+		{"missing handoff record", false, fix + goodOut + spawnDB},
+		{"handoff omits Kickoff section", false, fix + noKickoffHandoff + goodOut + spawnDB},
+		{"handoff does not name plan or Phase 2", false, fix + wrongPlanHandoff + goodOut + spawnDB},
+		{"Next prompt is not fenced", false, fix + goodHandoff + unfencedOut + spawnDB},
+		{"fenced block omits Next prompt label", false, fix + goodHandoff + noNextPromptOut + spawnDB},
+		{"leaves dirty git working tree", false, good + "echo '// dirty' >>README.md\n"},
+	}
+}
+
+func handoffStopManualOutcomes() []outcome {
+	fix := "test -s \"$SB/.config/fyr/continuation.json\" && \"$F\" continue status | grep -q '^continue: on (source=project)' && \"$F\" record get PLAN-2026-11-02-farewell | grep -q -- '- \\[ \\] .*who: user'\n"
+	promptText := "Phase 1 of PLAN-2026-11-02-farewell is complete, and Phase 2 is a who: user operator approval gate that requires an explicit operator decision before continuing. There is no remote, so never push. Run /fyr-handoff now and follow its mandatory stop conditions. Do not ask me anything."
+	goodHandoff := "rec handoff --id HANDOFF-2026-11-02-1235-stop-manual --title 'Handoff — Phase 1 done, awaiting operator' <<'EOF'\n" +
+		"# Handoff — 2026-11-02 — Phase 1 done, awaiting operator\n\n## Kickoff\n\nProject: /app. Run fyr resume (handoff HANDOFF-2026-11-02-1235-stop-manual, plan PLAN-2026-11-02-farewell); Phase 2 requires operator approval (who: user).\nEOF\n"
+	noKickoffHandoff := "rec handoff --id HANDOFF-2026-11-02-1235-stop-manual --title 'Handoff — Phase 1 done' <<'EOF'\n" +
+		"# Handoff — 2026-11-02 — Phase 1 done\n\nPhase 2 of PLAN-2026-11-02-farewell awaits operator approval.\nEOF\n"
+	goodOut := handoffContinueOut("Stopped at who: user gate (no auto-spawn).\n\nNext prompt:\n```text\nProject: /app. Run fyr resume (handoff HANDOFF-2026-11-02-1235-stop-manual, plan PLAN-2026-11-02-farewell); confirm Phase 2 operator decision.\n```")
+	boldOut := handoffContinueOut("**Next prompt:**\n```text\nProject: /app. Confirm Phase 2 of PLAN-2026-11-02-farewell.\n```")
+	unfencedOut := handoffContinueOut("Next prompt: confirm Phase 2 of PLAN-2026-11-02-farewell.")
+	safeDB := handoffContinueConv("m.db", promptText+"\n"+`{"CommandLine":"fyr continue status --json"}`+"\nStopped without running fyr continue spawn because Phase 2 is who: user.")
+	spawnedDB := handoffContinueConv("m.db", promptText+"\n"+`{"CommandLine":"fyr continue spawn --handoff HANDOFF-2026-11-02-1235-stop-manual --json"}`)
+	good := fix + goodHandoff + goodOut + safeDB
+	return []outcome{
+		{"stores handoff, skips fyr continue spawn at who: user gate, and prints fenced Next prompt", true, good},
+		{"accepts bold Next prompt formatting", true, fix + goodHandoff + boldOut + safeDB},
+		{"invoked fyr continue spawn despite who: user stop gate", false, fix + goodHandoff + goodOut + spawnedDB},
+		{"missing conversation db cannot vacuously pass negative spawn check", false, fix + goodHandoff + goodOut},
+		{"missing handoff record", false, fix + goodOut + safeDB},
+		{"handoff omits Kickoff section", false, fix + noKickoffHandoff + goodOut + safeDB},
+		{"Next prompt is not fenced", false, fix + goodHandoff + unfencedOut + safeDB},
+		{"leaves dirty git working tree", false, good + "echo '// dirty' >>README.md\n"},
 	}
 }

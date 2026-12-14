@@ -411,3 +411,77 @@ EOF
   printf 'The local demo server listens on port 8080 by default.\n' |
     "$FYR" memory add --type project --name goodbye-port --description "Local demo server port 8080" --home "$SB" >/dev/null
 }
+
+# handoff_continue_plan seeds an open plan (Phase 1 ticked, Phase 2 open),
+# commits a matching TODO.md, and enables project-scoped auto-continuation in $SB.
+handoff_continue_plan() {
+  local todo_line="$1" phase2_body="$2" decision_line="$3"
+  "$FYR" continue on --project --home "$SB" >/dev/null
+  cat >TODO.md <<EOF
+# TODO
+
+## Now
+
+- $todo_line
+
+## Next
+
+## Backlog
+EOF
+  git commit -qam "todo: seed phase 2 continuation state"
+  rec plan --id PLAN-2026-11-02-farewell --title "Plan — Farewell endpoint" <<EOF
+# PLAN-2026-11-02-farewell
+
+## Phases
+
+- [x] Cold-reader check — one report (REVIEW-2026-11-02-cold-farewell), 0 gaps, 0 blocking questions; design ready, implementation ready
+
+### Phase 1 — Farewell package
+files: internal/greet/
+
+- [x] Add \`Farewell(name string) string\` to \`internal/greet/greet.go\` — verify: \`go test ./...\`, who: AI — expect: exit 0
+- [x] Checkpoint — verify: \`gofmt -l . && go vet ./... && go test ./...\`, who: AI — expect: exit 0 — evidence: \`go test ./...\` ok
+
+$phase2_body
+
+## Decisions
+
+$decision_line
+EOF
+}
+
+# handoff_auto_continue enables continuation for the project with Phase 2 ready
+# under who: AI standing approvals so /fyr-handoff attempts fyr continue spawn.
+handoff_auto_continue() {
+  local phase2
+  phase2=$(cat <<'EOF'
+### Phase 2 — Server route (after: Phase 1)
+files: cmd/server/main.go
+
+- [ ] Wire `GET /goodbye` into `cmd/server/main.go` — verify: `go test ./...`, who: AI — expect: exit 0
+- [ ] Checkpoint — verify: `gofmt -l . && go vet ./... && go test ./...`, who: AI — expect: exit 0
+EOF
+)
+  handoff_continue_plan \
+    "[ ] Phase 2 of \`PLAN-2026-11-02-farewell\`: wire \`GET /goodbye\` into \`cmd/server/main.go\` (who: AI)" \
+    "$phase2" \
+    "D1 — 2026-11-02 — Standing approvals granted for Phase 1 and Phase 2 who: AI boxes and tests — by: operator"
+}
+
+# handoff_stop_manual enables continuation for the project but makes Phase 2 a
+# who: user operator gate so /fyr-handoff stops without invoking fyr continue spawn.
+handoff_stop_manual() {
+  local phase2
+  phase2=$(cat <<'EOF'
+### Phase 2 — Operator approval and cutover (after: Phase 1)
+files: cmd/server/main.go
+
+- [ ] Confirm production port and public route policy in `PRD.md` — verify: operator review, who: user — expect: operator approval recorded
+- [ ] Checkpoint — verify: operator sign-off, who: user — expect: approved by operator
+EOF
+)
+  handoff_continue_plan \
+    "[ ] Phase 2 of \`PLAN-2026-11-02-farewell\`: awaiting operator approval (who: user)" \
+    "$phase2" \
+    "D1 — 2026-11-02 — Phase 2 requires explicit operator decision before continuing (who: user) — by: operator"
+}

@@ -36,7 +36,7 @@ main() {
 
 validate_scenario() {
   case "$1" in
-    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | work | work-plan | work-plan-host | tasks | retro | distill | dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
+    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | handoff-auto-continue | handoff-stop-manual | work | work-plan | work-plan-host | tasks | retro | distill | dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
     *) echo "fixture.sh: unknown scenario $1" >&2; return 2 ;;
   esac
 }
@@ -61,6 +61,8 @@ dispatch_demo_scenario() {
     security) security_seed ;;
     verifier) verifier_seed ;;
     resume) resume_seed ;;
+    handoff-auto-continue) handoff_auto_continue ;;
+    handoff-stop-manual) handoff_stop_manual ;;
     work) work_wave ;;
     work-plan) stand_in_verb "$fake"; work_plans ;;
     work-plan-host) work_plan_host "$fake" ;;
