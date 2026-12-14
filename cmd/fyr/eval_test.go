@@ -692,3 +692,49 @@ func TestEvalVerbModelEnvPropagation(t *testing.T) {
 		}
 	})
 }
+
+func TestEvalExpectSkillFlagsAndRefusals(t *testing.T) {
+	t.Run("invalid slugs and list conflict exit 2 before touching stores", func(t *testing.T) {
+		for name, args := range map[string][]string{
+			"empty":          {"--expect-skill", "", "ok"},
+			"trailing comma": {"--expect-skill", "golang,", "ok"},
+			"leading comma":  {"--expect-skill", ",golang", "ok"},
+			"uppercase slug": {"--expect-skill", "Bad_Slug", "ok"},
+			"path traversal": {"--expect-skill", "../evil", "ok"},
+			"list conflict":  {"--list", "--expect-skill", "golang"},
+		} {
+			t.Run(name, func(t *testing.T) {
+				r := newEvalRig(t, evalSuite, true)
+				out, code := r.eval(args...)
+				if code != 2 {
+					t.Fatalf("eval %v: exit %d, want 2:\n%s", args, code, out)
+				}
+				if _, err := os.Stat(filepath.Join(r.home, harness.StateDir, "eval")); !os.IsNotExist(err) {
+					t.Errorf("refusal created sandbox root: %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("wires normalized deduplicated slugs into eval.Options", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		var gotExpect []string
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+			gotExpect = append([]string(nil), o.ExpectSkills...)
+			return []eval.Result{{
+				Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100000/ok/1", Status: eval.StatusPass,
+				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb1"),
+				SkillLoaded: true, LoadedSkills: []string{"golang"},
+			}}, nil
+		}
+		out, code := r.eval("--expect-skill", "golang, fyr-swarm, golang", "ok")
+		if code != 0 {
+			t.Fatalf("eval --expect-skill ok: exit %d\n%s", code, out)
+		}
+		if strings.Join(gotExpect, ",") != "golang,fyr-swarm" {
+			t.Fatalf("Options.ExpectSkills = %v, want [golang fyr-swarm]", gotExpect)
+		}
+	})
+}

@@ -424,7 +424,8 @@ var opsVerbPages = map[string]verbPage{
 		synopsis: []string{
 			"usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]",
 			"                [--parallel N] [--model ID] [--bare] [--arm NAME]",
-			"                [--stage-models-policy] [--acp] [--runner R] [--json] <row>...",
+			"                [--stage-models-policy] [--expect-skill SLUGS] [--acp]",
+			"                [--runner R] [--json] <row>...",
 			"       fyr eval [--suite-file PATH] --list [--json]",
 		},
 		about: []string{
@@ -433,11 +434,11 @@ var opsVerbPages = map[string]verbPage{
 			"N times (1-25, default 1), up to --parallel N at once, in per-trial sandboxes",
 			"under --home's .config/fyr/eval/<project>/<stamp>/<row>/<i>/: a fixture clone,",
 			"throwaway HOME with harness (or --bare for zero harness/fyr) and login linked.",
-			"--arm tags trials.arm; --stage-models-policy stages --home's policy (0400).",
-			"What the agent reads goes to the model (R8). Prints PASS, FAIL or ERROR per",
-			"trial in order, writes a testing record, stores each trial and ingests it as",
-			"eval=<row> (or eval=holdout/<row>); sandboxes stay. --home is required and",
-			"refused for real or checkout homes. Exit 0 pass, 1 fail, 2 refusal.",
+			"--arm tags trials.arm; --stage-models-policy stages --home's policy (0400);",
+			"--expect-skill checks skill reads. What the agent reads goes to the model",
+			"(R8). Prints PASS, FAIL or ERROR per trial in order, writes a testing record,",
+			"stores/ingests trials as eval=<row> (or eval=holdout/<row>); sandboxes stay.",
+			"--home is required (no real/checkout homes). Exit 0 pass, 1 fail, 2 refusal.",
 		},
 	},
 	"check": {

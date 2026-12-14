@@ -52,7 +52,7 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 		fmt.Fprintln(c.out, search.Printable("eval: record: "+err.Error()))
 		return exitCode(1)
 	}
-	fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %d of %d PASS, %s; record %s", tl.pass, tl.graded, errorsText(tl.errors), id)))
+	fmt.Fprintln(c.out, evalSummaryLine(tl.pass, tl.graded, tl.errors, id, o.ExpectSkills, results))
 	if failed || len(results) < len(rows)*runs {
 		return exitCode(1)
 	}
@@ -75,11 +75,8 @@ func recordEvalTrials(c *runtimeCtx, o eval.Options, key, cli string, byID map[s
 		}
 		tok := trialRunTokens(c.home, r.Run)
 		r.Tokens = tok
-		t := trialOf(*r, byID[r.Row], key, cli)
-		t.PolicyModel = trialText(trialPolicyModel(c.home, o.Model, *r))
-		t.Arm = trialText(o.Arm)
-		t.Tokens = tok
-		if err := recordTrial(c.home, t); err != nil {
+		t := evalTrialInput(*r, byID[r.Row], key, cli, o, trialPolicyModel(c.home, o.Model, *r), tok)
+		if err := recordTrialInput(c.home, t); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d trial: %v", r.Row, r.Trial, err)))
 			failed = true
 		}

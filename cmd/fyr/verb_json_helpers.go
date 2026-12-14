@@ -312,47 +312,51 @@ func writeEvalListJSON(c *runtimeCtx, root string, suite []eval.Row) error {
 }
 
 type evalTrialResultJSON struct {
-	Row     string   `json:"row"`
-	Trial   int      `json:"trial"`
-	Run     string   `json:"run"`
-	Status  string   `json:"status"`
-	Cause   string   `json:"cause,omitempty"`
-	Reasons []string `json:"reasons,omitempty"`
-	AgyExit int      `json:"agy_exit"`
-	Seconds int      `json:"seconds"`
-	Sandbox string   `json:"sandbox"`
+	Row          string   `json:"row"`
+	Trial        int      `json:"trial"`
+	Run          string   `json:"run"`
+	Status       string   `json:"status"`
+	Cause        string   `json:"cause,omitempty"`
+	Reasons      []string `json:"reasons,omitempty"`
+	AgyExit      int      `json:"agy_exit"`
+	Seconds      int      `json:"seconds"`
+	Sandbox      string   `json:"sandbox"`
+	SkillLoaded  *bool    `json:"skill_loaded,omitempty"`
+	LoadedSkills []string `json:"loaded_skills,omitempty"`
 }
 
 type evalRunJSON struct {
-	OK          bool                  `json:"ok"`
-	Interrupted bool                  `json:"interrupted,omitempty"`
-	Harness     string                `json:"harness"`
-	Results     []evalTrialResultJSON `json:"results"`
-	Output      string                `json:"output"`
+	OK           bool                  `json:"ok"`
+	Interrupted  bool                  `json:"interrupted,omitempty"`
+	Harness      string                `json:"harness"`
+	ExpectSkills []string              `json:"expect_skills,omitempty"`
+	SkillLoaded  *int                  `json:"skill_loaded,omitempty"`
+	SkillChecked *int                  `json:"skill_checked,omitempty"`
+	Results      []evalTrialResultJSON `json:"results"`
+	Output       string                `json:"output"`
 }
 
-func writeEvalRunJSON(w io.Writer, harnessRef string, results []eval.Result, out string, ok, interrupted bool) error {
+func writeEvalRunJSON(w io.Writer, harnessRef string, results []eval.Result, expectSkills []string, out string, ok, interrupted bool) error {
+	checked := len(expectSkills) > 0
 	items := make([]evalTrialResultJSON, 0, len(results))
 	for _, r := range results {
-		items = append(items, evalTrialResultJSON{
-			Row:     r.Row,
-			Trial:   r.Trial,
-			Run:     r.Run,
-			Status:  r.Status,
-			Cause:   r.Cause,
-			Reasons: r.Reasons,
-			AgyExit: r.AgyExit,
-			Seconds: r.Seconds,
-			Sandbox: r.Dir,
-		})
+		item := evalTrialResultJSON{
+			Row: r.Row, Trial: r.Trial, Run: r.Run, Status: r.Status,
+			Cause: r.Cause, Reasons: r.Reasons, AgyExit: r.AgyExit, Seconds: r.Seconds, Sandbox: r.Dir,
+		}
+		if checked {
+			loaded := r.SkillLoaded
+			item.SkillLoaded, item.LoadedSkills = &loaded, r.LoadedSkills
+		}
+		items = append(items, item)
 	}
-	return writeVerbJSON(w, evalRunJSON{
-		OK:          ok,
-		Interrupted: interrupted,
-		Harness:     harnessRef,
-		Results:     items,
-		Output:      out,
-	})
+	payload := evalRunJSON{OK: ok, Interrupted: interrupted, Harness: harnessRef, Results: items, Output: out}
+	if checked {
+		loadedCount, totalCount := evalSkillLoadedCounts(results)
+		payload.ExpectSkills = expectSkills
+		payload.SkillLoaded, payload.SkillChecked = &loadedCount, &totalCount
+	}
+	return writeVerbJSON(w, payload)
 }
 
 func statusWithoutSourceJSON(st harness.State, home string, out io.Writer) error {

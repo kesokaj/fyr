@@ -96,7 +96,7 @@ func execEvalTrials(c *runtimeCtx, root string, names []string) error {
 		// Interrupted before the first row: nothing ran, so nothing is
 		// recorded, and the export stays as the operator left it.
 		if eo.jsonOut {
-			if jerr := writeEvalRunJSON(origOut, harnessRef, nil, buf.String(), false, true); jerr != nil {
+			if jerr := writeEvalRunJSON(origOut, harnessRef, nil, o.ExpectSkills, buf.String(), false, true); jerr != nil {
 				return jerr
 			}
 			return exitCode(1)
@@ -107,7 +107,7 @@ func execEvalTrials(c *runtimeCtx, root string, names []string) error {
 	labelHoldout(c, rows, results)
 	err = recordEval(c, root, o, src, harnessRef, rows, results)
 	if eo.jsonOut {
-		if jerr := writeEvalRunJSON(origOut, harnessRef, results, buf.String(), err == nil, false); jerr != nil {
+		if jerr := writeEvalRunJSON(origOut, harnessRef, results, o.ExpectSkills, buf.String(), err == nil, false); jerr != nil {
 			return jerr
 		}
 	}
@@ -183,7 +183,7 @@ func evalSetup(c *runtimeCtx, root string, names []string) (eval.Options, harnes
 	o := eval.Options{
 		Root: root, Home: c.home, RealHome: realHome, Fixture: fixture, Self: self, Repo: src.Dir,
 		Model: eo.model, Bare: eo.bare, Arm: effectiveEvalArm(eo), StageModelsPolicy: eo.stageModelsPolicy,
-		Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp, Runner: eo.runner,
+		ExpectSkills: eo.expectSkills, Runs: eo.runs, Parallel: eo.parallel, ACP: eo.acp, Runner: eo.runner,
 		Out: c.out, BrainWatch: brain.SnapshotScopes,
 		TrialTokens: func(r eval.Result) int64 { return evalSandboxTokens(c.home, r) },
 	}
@@ -363,4 +363,59 @@ func realDirs(dir string, parts ...string) bool {
 		}
 	}
 	return true
+}
+
+func evalSkillLoadedCounts(results []eval.Result) (loaded, total int) {
+	total = len(results)
+	for _, r := range results {
+		if r.SkillLoaded {
+			loaded++
+		}
+	}
+	return loaded, total
+}
+
+func evalSummaryLine(pass, graded, errs int, id string, expectSkills []string, results []eval.Result) string {
+	line := fmt.Sprintf("eval: %d of %d PASS, %s; record %s", pass, graded, errorsText(errs), id)
+	if len(expectSkills) > 0 {
+		loaded, total := evalSkillLoadedCounts(results)
+		line += fmt.Sprintf(", skill_loaded=%d/%d", loaded, total)
+	}
+	return search.Printable(line)
+}
+
+func evalTrialSkillFields(expectSkills []string, r eval.Result) (string, *int) {
+	if len(expectSkills) == 0 {
+		return "", nil
+	}
+	v := 0
+	if r.SkillLoaded {
+		v = 1
+	}
+	return strings.Join(expectSkills, ","), &v
+}
+
+func evalTrialInput(r eval.Result, row eval.Row, key, cli string, o eval.Options, policyModel string, tok int64) metrics.TrialInput {
+	t := trialOf(r, row, key, cli)
+	skill, loaded := evalTrialSkillFields(o.ExpectSkills, r)
+	return metrics.TrialInput{
+		Run: t.Run, Label: t.Label, Harness: t.Harness, CLI: t.CLI,
+		Status: t.Status, Cause: t.Cause, StartedAt: t.StartedAt, Seconds: t.Seconds,
+		SetupSeconds: t.SetupSeconds, SessionSeconds: t.SessionSeconds, CheckSeconds: t.CheckSeconds,
+		RowVersion: t.RowVersion, Kind: t.Kind, Cluster: t.Cluster, Expect: t.Expect,
+		PolicyModel: trialText(policyModel), Skill: skill, Arm: trialText(o.Arm),
+		Tokens: tok, SkillLoaded: loaded,
+	}
+}
+
+func recordTrialInput(home string, t metrics.TrialInput) error {
+	if real, shared := sharesRealState(home); shared {
+		return fmt.Errorf("not recorded: --home now shares the real state of %s", real)
+	}
+	s, err := metrics.Open(metrics.Path(home))
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return s.RecordTrialInput(t)
 }

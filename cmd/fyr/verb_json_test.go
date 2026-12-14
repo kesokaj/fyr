@@ -522,6 +522,73 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	if obj["ok"] != false {
 		t.Errorf("eval trial fail --json ok = %v, want false", obj["ok"])
 	}
+	if _, has := obj["expect_skills"]; has {
+		t.Errorf("unchecked eval --json unexpectedly included expect_skills: %v", obj)
+	}
+	if _, has := obj["skill_loaded"]; has {
+		t.Errorf("unchecked eval --json unexpectedly included skill_loaded: %v", obj)
+	}
+
+	// Checked --expect-skill emits top-level and per-trial skill_loaded fields (including 0/false).
+	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+		now := time.Now().UTC()
+		return []eval.Result{
+			{
+				Row: rows[0].ID, Trial: 1, Run: "r3", Status: eval.StatusPass, Started: now, Seconds: 1,
+				Dir: filepath.Join(o.Home, "sb3"), SkillLoaded: true, LoadedSkills: []string{"golang"},
+			},
+			{
+				Row: rows[1].ID, Trial: 1, Run: "r4", Status: eval.StatusPass, Started: now, Seconds: 1,
+				Dir: filepath.Join(o.Home, "sb4"), SkillLoaded: false,
+			},
+		}, nil
+	}
+	out, code = runCLI(t, "eval", "--expect-skill", "golang, fyr-swarm, golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok", "two")
+	if code != 0 {
+		t.Fatalf("eval --expect-skill --json exit %d:\n%s", code, out)
+	}
+	obj = mustJSONObject(t, "eval --expect-skill --json", out)
+	if obj["skill_loaded"] != float64(1) || obj["skill_checked"] != float64(2) {
+		t.Errorf("skill summary counts = (%v, %v), want (1, 2)", obj["skill_loaded"], obj["skill_checked"])
+	}
+	expSkills, _ := obj["expect_skills"].([]any)
+	if len(expSkills) != 2 || expSkills[0] != "golang" || expSkills[1] != "fyr-swarm" {
+		t.Errorf("expect_skills = %v, want [golang fyr-swarm]", obj["expect_skills"])
+	}
+	if outStr, _ := obj["output"].(string); !strings.Contains(outStr, ", skill_loaded=1/2") {
+		t.Errorf("json output missing skill_loaded=1/2:\n%s", outStr)
+	}
+	items, _ := obj["results"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("len(results) = %d, want 2", len(items))
+	}
+	r0, _ := items[0].(map[string]any)
+	r1, _ := items[1].(map[string]any)
+	if r0["skill_loaded"] != true {
+		t.Errorf("r0 skill_loaded = %v, want true", r0["skill_loaded"])
+	}
+	if ls, _ := r0["loaded_skills"].([]any); len(ls) != 1 || ls[0] != "golang" {
+		t.Errorf("r0 loaded_skills = %v, want [golang]", r0["loaded_skills"])
+	}
+	if val, present := r1["skill_loaded"]; !present || val != false {
+		t.Errorf("r1 skill_loaded = (%v, present=%v), want (false, present=true)", val, present)
+	}
+
+	// Zero loaded trials still emits skill_loaded=0 and skill_checked=1 when checked.
+	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+		return []eval.Result{{
+			Row: rows[0].ID, Trial: 1, Run: "r5", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1,
+			Dir: filepath.Join(o.Home, "sb5"), SkillLoaded: false,
+		}}, nil
+	}
+	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
+	if code != 0 {
+		t.Fatalf("eval --expect-skill 0/1 --json exit %d:\n%s", code, out)
+	}
+	obj = mustJSONObject(t, "eval --expect-skill 0/1 --json", out)
+	if v, ok := obj["skill_loaded"]; !ok || v != float64(0) || obj["skill_checked"] != float64(1) {
+		t.Errorf("0/1 counts = (skill_loaded=%v present=%v, skill_checked=%v), want (0, true, 1)", v, ok, obj["skill_checked"])
+	}
 }
 
 func makeUpdateGitFixture(t *testing.T, realRepo string) string {

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/eval"
 	"github.com/kesokaj/fyr/internal/harness"
@@ -292,4 +294,86 @@ func TestEvalRecordTestSourceNoSecretMatches(t *testing.T) {
 			t.Errorf("eval_record_test.go:%d matched redaction pattern", i+1)
 		}
 	}
+}
+
+func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
+	t.Run("checked persists skill and skill_loaded 1/0 with summary suffix", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+			now := time.Now().UTC()
+			return []eval.Result{
+				{
+					Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100000/ok/1", Status: eval.StatusPass,
+					Started: now, Seconds: 2, Dir: filepath.Join(o.Home, "sb1"),
+					SkillLoaded: true, LoadedSkills: []string{"golang"},
+				},
+				{
+					Row: rows[1].ID, Trial: 1, Run: "2026-12-14-100000/two/1", Status: eval.StatusPass,
+					Started: now, Seconds: 3, Dir: filepath.Join(o.Home, "sb2"),
+					SkillLoaded: false,
+				},
+			}, nil
+		}
+		out, code := r.eval("--expect-skill", "golang, fyr-swarm, golang", "ok", "two")
+		if code != 0 {
+			t.Fatalf("eval --expect-skill: exit %d\n%s", code, out)
+		}
+		wantSummary := regexp.MustCompile(`(?m)^eval: 2 of 2 PASS, 0 errors; record TEST-\S+, skill_loaded=1/2$`)
+		if !wantSummary.MatchString(out) {
+			t.Fatalf("summary missing skill_loaded=1/2:\n%s", out)
+		}
+		trials := exported(t, r.home, "trials")
+		if len(trials) != 2 {
+			t.Fatalf("len(trials) = %d, want 2: %v", len(trials), trials)
+		}
+		gotByRun := map[string]map[string]any{}
+		for _, tr := range trials {
+			gotByRun[str(tr["run"])] = tr
+		}
+		if tr1 := gotByRun["2026-12-14-100000/ok/1"]; tr1["skill"] != "golang,fyr-swarm" || tr1["skill_loaded"] != float64(1) {
+			t.Errorf("trial 1 = %v, want skill=golang,fyr-swarm skill_loaded=1", tr1)
+		}
+		if tr2 := gotByRun["2026-12-14-100000/two/1"]; tr2["skill"] != "golang,fyr-swarm" || tr2["skill_loaded"] != float64(0) {
+			t.Errorf("trial 2 = %v, want skill=golang,fyr-swarm skill_loaded=0", tr2)
+		}
+	})
+
+	t.Run("omitted keeps summary byte-identical and stores skill_loaded -1", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+			return []eval.Result{{
+				Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100001/ok/1", Status: eval.StatusPass,
+				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb1"),
+			}}, nil
+		}
+		out, code := r.eval("ok")
+		if code != 0 {
+			t.Fatalf("eval ok: exit %d\n%s", code, out)
+		}
+		if !recordIDLine.MatchString(out) || strings.Contains(out, "skill_loaded=") {
+			t.Fatalf("unchecked summary unexpected:\n%s", out)
+		}
+		trials := exported(t, r.home, "trials")
+		if len(trials) != 1 {
+			t.Fatalf("len(trials) = %d, want 1", len(trials))
+		}
+		if trials[0]["skill"] != "" || trials[0]["skill_loaded"] != float64(-1) {
+			t.Errorf("unchecked trial = %v, want skill=\"\" skill_loaded=-1", trials[0])
+		}
+	})
+
+	t.Run("summary line formats 0/2 when checked and none loaded", func(t *testing.T) {
+		got := evalSummaryLine(2, 2, 0, "TEST-1", []string{"golang"}, []eval.Result{{SkillLoaded: false}, {SkillLoaded: false}})
+		if got != "eval: 2 of 2 PASS, 0 errors; record TEST-1, skill_loaded=0/2" {
+			t.Errorf("evalSummaryLine = %q", got)
+		}
+		unch := evalSummaryLine(2, 2, 0, "TEST-1", nil, []eval.Result{{SkillLoaded: true}})
+		if unch != "eval: 2 of 2 PASS, 0 errors; record TEST-1" {
+			t.Errorf("unchecked evalSummaryLine = %q", unch)
+		}
+	})
 }

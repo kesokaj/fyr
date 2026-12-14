@@ -12,10 +12,11 @@ import (
 
 // evalOpts holds parsed flags for `fyr eval`.
 type evalOpts struct {
-	fixture, runner, model, arm string
-	list, acp, jsonOut          bool
-	bare, stageModelsPolicy     bool
-	runs, parallel              int
+	fixture, runner, model, arm, expectSkill string
+	expectSkills                             []string
+	list, acp, jsonOut                       bool
+	bare, stageModelsPolicy                  bool
+	runs, parallel                           int
 }
 
 func evalOptsOf(c *runtimeCtx) *evalOpts {
@@ -51,6 +52,7 @@ func registerEvalFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.acp, "acp", false, "drive trials via agy acp --stdio --process-per-session")
 	c.fs.BoolVar(&o.bare, "bare", false, "run without installing the fyr harness (no rules, skills, agents, hooks, or sandbox fyr binary)")
 	c.fs.StringVar(&o.arm, "arm", "", "tag each trial's trials.arm column with `NAME` (lowercase [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare)")
+	c.fs.StringVar(&o.expectSkill, "expect-skill", "", "verify each trial loaded skills in `SLUGS` (comma-separated skill slugs)")
 	c.fs.BoolVar(&o.stageModelsPolicy, "stage-models-policy", false, "stage models-policy.json from --home into each sandbox (0400, never real $HOME)")
 	c.fs.StringVar(&o.runner, "runner", fyrisolate.DefaultRunner, "where each trial's session runs: `R` is isolate (default "+fyrisolate.DefaultRunner+")")
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
@@ -117,6 +119,9 @@ func evalListUsage(c *runtimeCtx, names []string, seen map[string]bool) error {
 	case seen["arm"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --arm")
 		return exitCode(2)
+	case seen["expect-skill"]:
+		fmt.Fprintln(c.out, "fyr eval: --list takes no --expect-skill")
+		return exitCode(2)
 	case seen["stage-models-policy"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --stage-models-policy")
 		return exitCode(2)
@@ -150,6 +155,19 @@ func evalModelUsage(c *runtimeCtx, modelSet bool, model string) error {
 	return nil
 }
 
+func evalExpectSkillUsage(c *runtimeCtx, o *evalOpts, skillSet bool) error {
+	if !skillSet && o.expectSkill == "" {
+		o.expectSkills = nil
+		return nil
+	}
+	skills, err := eval.ParseExpectSkills(o.expectSkill)
+	if err != nil {
+		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: invalid --expect-skill %q: %v", o.expectSkill, err))
+	}
+	o.expectSkills = skills
+	return nil
+}
+
 // evalUsage is the usage errors, exit 2, before any other refusal.
 func evalUsage(c *runtimeCtx, names []string) error {
 	o := evalOptsOf(c)
@@ -172,6 +190,9 @@ func evalUsage(c *runtimeCtx, names []string) error {
 		return err
 	}
 	if err := evalBareAndArmUsage(c, o, seen); err != nil {
+		return err
+	}
+	if err := evalExpectSkillUsage(c, o, seen["expect-skill"]); err != nil {
 		return err
 	}
 	if err := fyrisolate.CheckEvalRunner(o.runner); err != nil {
