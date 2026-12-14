@@ -4,6 +4,7 @@
 
 ## 2026-12-14
 
+- 15:23 · [session] Handoff — 2026-12-14 — v11.4.0 backlog remediation complete (HANDOFF-2026-12-14-1523-v11-4-0-backlog-complete)
 - 12:05 · [release] Released v11.4.0 — Harness2 learnings integration (ADR-003: brain.db v6 SIM attribution & auto sim status, eval --expect-skill & metrics.db v16 report telemetry, eval-overfit lint, auto disk-tree evidence staging, dup-diff/skill-load gates, and store-free check-drafts) (CHANGE-2026-12-14-1205-release-v11-4-0)
 - 11:22 · [session] Handoff — 2026-12-14 — Harness2 learnings integration complete (ADR-003) (HANDOFF-2026-12-14-1123-harness2-learnings-complete)
 
