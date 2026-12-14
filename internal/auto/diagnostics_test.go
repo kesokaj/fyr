@@ -62,10 +62,11 @@ func seedAutoKneeMetrics(t *testing.T, home, root string, now time.Time) {
 
 func assertAutoDiagnosticLearningInput(t *testing.T, r *run, root string, p *Project, task Task, home string) string {
 	t.Helper()
-	scrubbed, err := r.writeLearningInputWithCutoff(root, p, task, r.sweepConversationCutoff())
+	plan, err := r.writeLearningInputPlan(root, p, task, r.sweepConversationCutoff())
 	if err != nil {
-		t.Fatalf("writeLearningInputWithCutoff: %v", err)
+		t.Fatalf("writeLearningInputPlan: %v", err)
 	}
+	scrubbed := plan.payload
 	if !strings.Contains(scrubbed, "## Diagnostic signals") || !strings.Contains(scrubbed, "[high]") || !strings.Contains(scrubbed, "context_knee_rate") {
 		t.Fatalf("learning input missing Diagnostic signals section:\n%s", scrubbed)
 	}

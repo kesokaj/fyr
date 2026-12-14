@@ -14,6 +14,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestBuildLearningInputCapsOversizedProposalsAndPreservesTelemetry(t *testing.T) {
@@ -1016,7 +1017,7 @@ func TestAutoDiskTreeStagingRefusesSymlinksAndPreservesSiblings(t *testing.T) {
 
 			r := &run{o: Options{Home: home, RealHome: home, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
 			task := Task{Class: ClassHarnessEdit, Outcome: OutcomeEvalGate, ID: "PROPOSAL-1", Kept: []string{"skills/alpha/"}, Count: 1}
-			if _, err := r.writeLearningInputWithCutoff(root, &Project{}, task, runAt); err == nil {
+			if _, err := r.writeLearningInputPlan(root, &Project{}, task, runAt); err == nil {
 				t.Fatalf("%s: expected symlink refusal, got nil error", tc.name)
 			}
 			if entries, _ := os.ReadDir(target); len(entries) != 0 {
@@ -1041,7 +1042,7 @@ func TestAutoDiskTreeStagingRefusesSymlinksAndPreservesSiblings(t *testing.T) {
 
 		r := &run{o: Options{Home: home, RealHome: home, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
 		task := Task{Class: ClassHarnessEdit, Outcome: OutcomeEvalGate, ID: "PROPOSAL-1", Kept: []string{"skills/alpha/"}, Count: 1}
-		if _, err := r.writeLearningInputWithCutoff(root, &Project{}, task, runAt); err != nil {
+		if _, err := r.writeLearningInputPlan(root, &Project{}, task, runAt); err != nil {
 			t.Fatal(err)
 		}
 		cleanLearningInput(root)
@@ -1050,6 +1051,200 @@ func TestAutoDiskTreeStagingRefusesSymlinksAndPreservesSiblings(t *testing.T) {
 		}
 		if got, err := os.ReadFile(sibling); err != nil || string(got) != "keep-stamp" {
 			t.Errorf("cleanLearningInput altered sibling scratch file: %q (%v)", got, err)
+		}
+	})
+}
+
+func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(t *testing.T) {
+	t.Parallel()
+
+	t.Run("oversized-capsule-base-preserves-preamble-redacts-and-keeps-index-pointer", func(t *testing.T) {
+		t.Parallel()
+		home, realHome, root, propID, _ := seedDiskTreeCorpusFixture(t, 12, 2048)
+		task := Task{
+			Class: ClassHarnessEdit, Outcome: OutcomeEvalGate, ID: propID,
+			Kept: []string{"skills/alpha/"}, SignalID: "sig:global:bash_read_bypass", Count: 5,
+		}
+		k, err := writeKickoff(home, runAt, task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		origBase, err := os.ReadFile(k.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tok := strings.Join([]string{"gh", "p_", strings.Repeat("a", 36)}, "")
+		oversized := string(origBase) +
+			"\nCAPSULE_PREAMBLE_KEEP\n" +
+			"capsule_leak=" + tok + "\n" +
+			strings.Repeat("é", 2500) + "\n" +
+			strings.Repeat("CAPSULE_BODY_LINE\n", 220) +
+			"CAPSULE_TAIL_DROP_MARKER\n" +
+			"tail_leak=" + tok + "\n"
+		if len(oversized) <= diskTreeKickoffMaxBytes {
+			t.Fatalf("test setup oversized base = %d bytes, want > %d", len(oversized), diskTreeKickoffMaxBytes)
+		}
+		if err := os.WriteFile(k.Path, []byte(oversized), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		r := &run{o: Options{Home: home, RealHome: realHome, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
+		if _, err := r.prepareLearningWorker(root, &Project{}, task, k.Path); err != nil {
+			t.Fatalf("prepareLearningWorker: %v", err)
+		}
+		got, err := os.ReadFile(k.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) > diskTreeKickoffMaxBytes {
+			t.Fatalf("Kickoff len = %d, want <= %d", len(got), diskTreeKickoffMaxBytes)
+		}
+		if !utf8.Valid(got) {
+			t.Fatalf("Kickoff contains invalid UTF-8")
+		}
+		gotStr := string(got)
+		for _, want := range []string{
+			"Files: skills/alpha/",
+			"CAPSULE_PREAMBLE_KEEP",
+			"[redacted by fyr]",
+			"## Redacted learning input",
+			"BEGIN DATA learning-input",
+			".agents/scratch/auto-input/INDEX.md",
+			"END DATA learning-input",
+		} {
+			if !strings.Contains(gotStr, want) {
+				t.Errorf("Kickoff missing %q:\n%s", want, gotStr)
+			}
+		}
+		if strings.Contains(gotStr, "CAPSULE_TAIL_DROP_MARKER") {
+			t.Errorf("Kickoff unexpectedly retained tail beyond baseLimit")
+		}
+		if strings.Contains(gotStr, tok) || strings.Contains(gotStr, "gh"+"p_") {
+			t.Errorf("Kickoff leaked synthetic secret")
+		}
+	})
+
+	t.Run("near-8kib-base-and-small-maxbytes-clamp-preserve-pointer", func(t *testing.T) {
+		t.Parallel()
+		var convs []diskTreeStagedFile
+		for i := 0; i < 15; i++ {
+			convs = append(convs, diskTreeStagedFile{
+				relPath: fmt.Sprintf("conversations/c-%02d.md", i),
+				data:    strings.Repeat("d", 1024),
+			})
+		}
+		propLines := strings.Repeat("Files: skills/alpha/SKILL.md\n", 14)
+		top := []diskTreeStagedFile{
+			{relPath: "memory.md", data: strings.Repeat("m", 128)},
+			{relPath: "proposals.md", data: strings.Repeat("p", 256)},
+		}
+		_, parts := buildDiskTreeIndex(ClassHarnessEdit, top, convs, 0, "", propLines, "SIM_SNIPPET")
+		_, smallParts := buildDiskTreeIndex(ClassHarnessEdit, top, convs, 0, "", "Proposal: alpha", "SIM_SNIPPET")
+
+		const baseLimit8K = diskTreeKickoffMaxBytes - minDiskTreePointerReserve
+		tok := strings.Join([]string{"gh", "p_", strings.Repeat("b", 36)}, "")
+		// Case A: base between baseLimit and 8 KiB (~7.9 KiB) + secret straddling baseLimit boundary
+		// where redact.Redact expands the trailing 8-byte secret fragment to 17-byte placeholder and must re-clamp.
+		prefix := "STRADDLE_PREAMBLE\n"
+		lines := strings.Repeat(strings.Repeat("p", 63)+"\n", 103)
+		gap := strings.Repeat("p", baseLimit8K-8-len(prefix)-len(lines)-1) + "\n"
+		straddleBase := prefix + lines + gap + tok + "\n" + strings.Repeat("q", 1200)
+		pA := filepath.Join(t.TempDir(), "k-straddle.md")
+		if err := os.WriteFile(pA, []byte(straddleBase), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nA, err := appendDiskTreeKickoffWith(defaultPorts, pA, parts, diskTreeKickoffMaxBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotA, err := os.ReadFile(pA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nA != len(gotA) || len(gotA) > diskTreeKickoffMaxBytes || !utf8.Valid(gotA) {
+			t.Fatalf("case A bad bounds/utf8: n=%d len=%d valid=%v", nA, len(gotA), utf8.Valid(gotA))
+		}
+		sA := string(gotA)
+		for _, want := range []string{"STRADDLE_PREAMBLE", ".agents/scratch/auto-input/INDEX.md", "END DATA learning-input"} {
+			if !strings.Contains(sA, want) {
+				t.Errorf("case A missing %q:\n%s", want, sA)
+			}
+		}
+		if strings.Contains(sA, tok) || strings.Contains(sA, "gh"+"p_") {
+			t.Errorf("case A leaked straddling credential:\n%s", sA)
+		}
+
+		// Case B: maxBytes < 3072 clamps reserve to maxBytes/2 (2048 -> baseLimit 1024).
+		pB := filepath.Join(t.TempDir(), "k-small.md")
+		smallBase := "SMALL_MAX_PREAMBLE\n" + strings.Repeat("é", 1200)
+		if err := os.WriteFile(pB, []byte(smallBase), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nB, err := appendDiskTreeKickoffWith(defaultPorts, pB, smallParts, 2048)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotB, err := os.ReadFile(pB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nB != len(gotB) || len(gotB) > 2048 || !utf8.Valid(gotB) {
+			t.Fatalf("case B bad bounds/utf8: n=%d len=%d valid=%v", nB, len(gotB), utf8.Valid(gotB))
+		}
+		sB := string(gotB)
+		for _, want := range []string{"SMALL_MAX_PREAMBLE", ".agents/scratch/auto-input/INDEX.md", "END DATA learning-input"} {
+			if !strings.Contains(sB, want) {
+				t.Errorf("case B missing %q:\n%s", want, sB)
+			}
+		}
+
+		// Case C: exact baseLimit preamble + indentKickoffDataLines line expansion trims only indented.
+		pC := filepath.Join(t.TempDir(), "k-exact.md")
+		endMark := "EXACT_BASE_END"
+		exactHead := "EXACT_BASE_START\n"
+		exactBase := exactHead + strings.Repeat("x", baseLimit8K-len(exactHead)-len(endMark)) + endMark
+		if err := os.WriteFile(pC, []byte(exactBase), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nC, err := appendDiskTreeKickoffWith(defaultPorts, pC, parts, diskTreeKickoffMaxBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotC, err := os.ReadFile(pC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nC != len(gotC) || len(gotC) > diskTreeKickoffMaxBytes || !utf8.Valid(gotC) {
+			t.Fatalf("case C bad bounds/utf8: n=%d len=%d valid=%v", nC, len(gotC), utf8.Valid(gotC))
+		}
+		sC := string(gotC)
+		for _, want := range []string{"EXACT_BASE_START", "EXACT_BASE_END", ".agents/scratch/auto-input/INDEX.md", "END DATA learning-input"} {
+			if !strings.Contains(sC, want) {
+				t.Errorf("case C missing %q:\n%s", want, sC)
+			}
+		}
+	})
+
+	t.Run("no-added-needle-triggers-in-test-source", func(t *testing.T) {
+		t.Parallel()
+		src, err := os.ReadFile("learning_input_test.go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(string(src), "\n")
+		inBlock := false
+		for i, ln := range lines {
+			if strings.HasPrefix(ln, "func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(") {
+				inBlock = true
+			} else if inBlock && strings.HasPrefix(ln, "func ") {
+				break
+			}
+			if !inBlock {
+				continue
+			}
+			if cls, ok := redact.FirstNeedle(ln); ok {
+				t.Errorf("learning_input_test.go:%d matched pattern (%s)", i+1, cls)
+			}
 		}
 	})
 }
