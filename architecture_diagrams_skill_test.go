@@ -619,7 +619,15 @@ func TestArchitectureDiagramsImageAndSVGXMLHardening(t *testing.T) {
 		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data:image/png;base64,AAAA//8=\"/></svg>',",
 		`    br'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background:url(\64 ata:image/svg+xml;base64,PHN2Zy8+)}</style></svg>',`,
 		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"file:///etc/passwd\"/></svg>',",
+		`    b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background:url("java\\\nscript:alert(1)")}</style></svg>',`,
+		`    b'<svg xmlns="http://www.w3.org/2000/svg"><style>@import "https:/\\\n/evil.example/x.css";</style></svg>',`,
+		`    b'<svg xmlns="http://www.w3.org/2000/svg"><rect style="background:url(&apos;https:/\\&#10;/evil.example/x.png&apos;)"/></svg>',`,
+		`    b'<svg xmlns="http://www.w3.org/2000/svg"><style>@import "local.css";</style></svg>',`,
+		`    b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url("relative.svg")}</style></svg>',`,
 		"    b'<not-xml',",
+		"]",
+		"good_extra = [",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><linearGradient id=\"g1\"/></defs><style>rect{fill:url(#g1)}</style><rect width=\"10\" height=\"10\" style=\"fill:url(#g1)\"/></svg>',",
 		"]",
 		"for script_path in sys.argv[2:]:",
 		"    ns = runpy.run_path(script_path)",
@@ -629,6 +637,9 @@ func TestArchitectureDiagramsImageAndSVGXMLHardening(t *testing.T) {
 		"        raw = base64.b64decode(item['svg_b64'], validate=True)",
 		"        ok, reason = fn(raw)",
 		"        assert ok, f'{script_path}: rejected catalog gcp_svg {slug}: {reason}'",
+		"    for payload in good_extra:",
+		"        ok, reason = fn(payload)",
+		"        assert ok, f'{script_path}: rejected valid fragment url(#g1): {reason}'",
 		"    for payload in bad_payloads:",
 		"        ok, reason = fn(payload)",
 		"        assert not ok and reason, f'{script_path}: accepted unsafe SVG {payload!r}'",
@@ -639,6 +650,54 @@ func TestArchitectureDiagramsImageAndSVGXMLHardening(t *testing.T) {
 		previewScript,
 	); err != nil {
 		t.Fatalf("direct validate_inline_svg_xml contract failed: %v\n%s", err, out)
+	}
+
+	// 5. <UserObject>/<object>-wrapped <mxCell>, unsafe wrapper link, unexpected <root> child, and outer <!DOCTYPE> must fail closed.
+	wrapperCases := []struct {
+		name string
+		xml  string
+	}{
+		{
+			name: "userobject_bad_image",
+			xml: wrapDrawioCells(
+				`<UserObject id="u1" label="Wrapped"><mxCell style="shape=image;image=file:///etc/passwd;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell></UserObject>`,
+			),
+		},
+		{
+			name: "object_bad_link",
+			xml: wrapDrawioCells(
+				`<object id="o1" label="BadLink" link="javascript:alert(1)"><mxCell style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></object>`,
+			),
+		},
+		{
+			name: "unexpected_root_child",
+			xml: wrapDrawioCells(
+				`<script>alert(1)</script>`,
+			),
+		},
+		{
+			name: "outer_doctype",
+			xml:  `<!DOCTYPE mxfile><mxfile host="app.diagrams.net"><diagram id="d1" name="Page-1"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel></diagram></mxfile>`,
+		},
+	}
+	for _, tc := range wrapperCases {
+		p := filepath.Join(tmp, tc.name+".drawio")
+		if err := os.WriteFile(p, []byte(tc.xml), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := runPyScript(t, validateScript, "--strict", p); err == nil {
+			t.Fatalf("validate_drawio accepted %s:\n%s", tc.name, out)
+		}
+	}
+	// Valid <UserObject> wrapper with safe https link and valid azure2 icon must pass.
+	goodWrapper := filepath.Join(tmp, "userobject_ok.drawio")
+	if err := os.WriteFile(goodWrapper, []byte(wrapDrawioCells(
+		`<UserObject id="u_ok" label="Wrapped OK" link="https://cloud.google.com"><mxCell style="image;aspect=fixed;html=1;image=img/lib/azure2/containers/Kubernetes_Services.svg;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell></UserObject>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", goodWrapper); err != nil {
+		t.Fatalf("validate_drawio rejected valid UserObject: %v\n%s", err, out)
 	}
 }
 

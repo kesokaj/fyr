@@ -1210,3 +1210,77 @@ func TestContextKneeAutoContinueSuppressedForSubagent(t *testing.T) {
 		})
 	}
 }
+
+func TestMidTurnPreCompactAutoContinueSuppressedForSubagent(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		extraFields  map[string]any
+		wantAutoHint bool
+	}{
+		{
+			name:         "main_midturn_retains_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high"},
+			wantAutoHint: true,
+		},
+		{
+			name:         "subagent_role_midturn_suppresses_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high", "agentName": "reviewer"},
+			wantAutoHint: false,
+		},
+		{
+			name:         "subagent_parent_conv_midturn_suppresses_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high", "parentConversationId": "conv-parent-1"},
+			wantAutoHint: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, home := setupIndexedCompassRepo(t)
+			if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{ProjectRoot: dir}); err != nil {
+				t.Fatalf("ContinuationOn: %v", err)
+			}
+			convID := "conv-midturn-sub-" + tc.name
+			tr := filepath.Join(t.TempDir(), "tr-"+tc.name+".jsonl")
+			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(1, "gemini-4-neon-high", 100_000))
+			// Seed Turn 1 so Turn 2 enters the mid-turn compass path (skip == true).
+			t1Payload := map[string]any{
+				"conversationId": convID,
+				"transcriptPath": tr,
+				"lastUserInput":  "Fix ReconcileProjectIndex in service.go",
+				"invocationNum":  1,
+				"workspacePaths": []string{dir},
+				"modelName":      "gemini-4-neon-high",
+			}
+			for k, v := range tc.extraFields {
+				t1Payload[k] = v
+			}
+			var r1 PreInvocationOutput
+			runCompassHookJSON(t, home, dir, "pre-invocation", t1Payload, 0, &r1)
+
+			// Cross 80% soft knee (240k) on mid-turn invocation (continuationActive=true -> skip == true).
+			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(2, "gemini-4-neon-high", 242_000))
+			t2Payload := map[string]any{
+				"conversationId":     convID,
+				"transcriptPath":     tr,
+				"lastUserInput":      "Fix ReconcileProjectIndex in service.go",
+				"invocationNum":      2,
+				"continuationActive": true,
+				"workspacePaths":     []string{dir},
+				"modelName":          "gemini-4-neon-high",
+			}
+			for k, v := range tc.extraFields {
+				t2Payload[k] = v
+			}
+			var r2 PreInvocationOutput
+			runCompassHookJSON(t, home, dir, "pre-invocation", t2Payload, 0, &r2)
+			msg := assertCompassMsgBounds(t, r2, "[PRE_COMPACT_DUE]")
+			if got := strings.Contains(msg, "auto-spawn enabled"); got != tc.wantAutoHint {
+				t.Errorf("mid-turn [PRE_COMPACT_DUE] auto-spawn enabled = %v, want %v:\n%s", got, tc.wantAutoHint, msg)
+			}
+		})
+	}
+}

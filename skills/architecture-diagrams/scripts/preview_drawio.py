@@ -44,7 +44,8 @@ def _css_unescape(val):
         cp = int(m.group(1), 16)
         return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
 
-    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, val)
+    out = re.sub(r"\\(?:\r\n|[\r\n\f])", "", val)
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, out)
     return re.sub(r"\\(.)", r"\1", out)
 
 
@@ -69,6 +70,18 @@ def _svg_has_external_url(val, decode_css=False):
         compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
         if "http://" in compact or "https://" in compact or "file:" in compact or "//" in compact:
             return True
+    return False
+
+
+def _svg_has_disallowed_css(val):
+    for cand in _svg_variants(val, decode_css=True):
+        low = re.sub(r"/\*.*?\*/", "", cand, flags=re.DOTALL).lower()
+        if re.search(r"@\s*import\b", low):
+            return True
+        for m in re.finditer(r"url\s*\(([^)]*)\)", low):
+            target = m.group(1).strip().strip("\"'").strip()
+            if target and not target.startswith("#"):
+                return True
     return False
 
 
@@ -104,6 +117,8 @@ def validate_inline_svg_xml(raw_bytes):
             is_xmlns = attr_local == "xmlns" or attr_name.startswith("xmlns:") or attr_name.startswith("{http://www.w3.org/2000/xmlns/}")
             if not is_xmlns and _svg_has_external_url(attr_val, decode_css=is_css_attr):
                 return False, f"external URL in attribute {attr_local!r} is not allowed"
+            if is_css_attr and _svg_has_disallowed_css(attr_val):
+                return False, f"disallowed CSS @import or non-fragment url() in attribute {attr_local!r}"
         for txt in (el.text, el.tail):
             if txt:
                 if _svg_has_unsafe_scheme(txt, decode_css=(local_tag == "style")):
@@ -117,6 +132,8 @@ def validate_inline_svg_xml(raw_bytes):
                     return False, "disallowed active URI scheme in <style>"
                 if _svg_has_external_url(style_text, decode_css=True):
                     return False, "external URL in <style> is not allowed"
+                if _svg_has_disallowed_css(style_text):
+                    return False, "disallowed CSS @import or non-fragment url() in <style>"
     return True, "ok"
 
 
@@ -330,8 +347,12 @@ def route_orthogonal(p1, p2, exit_xy, entry_xy, waypoints):
 
 
 def render_diagram_svg(drawio_path):
-    tree = ET.parse(drawio_path)
-    root = tree.getroot()
+    raw_xml = pathlib.Path(drawio_path).read_text(encoding="utf-8")
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_xml, re.IGNORECASE):
+        raise ValueError("DOCTYPE/ENTITY declarations are not allowed in .drawio XML")
+    if re.search(r"<\?(?!xml(?:\s|\?>))", raw_xml, re.IGNORECASE):
+        raise ValueError("Disallowed processing instruction in .drawio XML")
+    root = ET.fromstring(raw_xml)
     diag = root.find("diagram")
     if diag is None:
         raise ValueError("Missing <diagram> in .drawio file")
@@ -344,8 +365,20 @@ def render_diagram_svg(drawio_path):
 
     cells = {}
     order = []
-    for c in rnode.findall("mxCell"):
-        cid = c.get("id")
+    for node in list(rnode):
+        if node.tag == "mxCell":
+            c = node
+            cid = c.get("id")
+        elif node.tag in ("UserObject", "object"):
+            sub_cells = node.findall("mxCell")
+            if len(sub_cells) != 1:
+                continue
+            c = sub_cells[0]
+            cid = c.get("id") or node.get("id")
+            if not c.get("value") and node.get("label"):
+                c.set("value", node.get("label"))
+        else:
+            continue
         if cid:
             cells[cid] = c
             order.append(cid)
@@ -393,8 +426,8 @@ def render_diagram_svg(drawio_path):
     max_x = parse_float(model.get("pageWidth"), 1200.0, lo=200.0, hi=20000.0)
     max_y = parse_float(model.get("pageHeight"), 800.0, lo=200.0, hi=20000.0)
     if abs_rect:
-        max_x = max(200.0, max(x + w for x, y, w, h in abs_rect.values()) + 30.0)
-        max_y = max(200.0, max(y + h for x, y, w, h in abs_rect.values()) + 30.0)
+        max_x = min(20000.0, max(200.0, max(x + w for x, y, w, h in abs_rect.values()) + 30.0))
+        max_y = min(20000.0, max(200.0, max(y + h for x, y, w, h in abs_rect.values()) + 30.0))
 
     svg_lines = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {max_x:.0f} {max_y:.0f}" width="{max_x:.0f}" height="{max_y:.0f}">',

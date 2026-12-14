@@ -64,7 +64,8 @@ func compassEvaluateMidTurnCtx(ctx context.Context, o Options, st *Store, root s
 	if msg := compassCheckIntentDrift(ctx, st.SQLDB, root, convID, state.GenerationID, turnNum); msg != "" {
 		return msg
 	}
-	if msg := compassCheckPreCompactWithAutoContinue(o.Home, st.SQLDB, convID, in.ModelName, state, turnNum, hookAutoContinuePreCompact(o.Home, root)); msg != "" {
+	allowAutoContinue := !compassIsSubagentCtx(ctx, st.SQLDB, convID)
+	if msg := compassCheckPreCompactWithAutoContinue(o.Home, st.SQLDB, convID, in.ModelName, state, turnNum, allowAutoContinue && hookAutoContinuePreCompact(o.Home, root)); msg != "" {
 		return msg
 	}
 	if ctx != nil && ctx.Err() != nil {
@@ -87,6 +88,26 @@ func compassShouldSkipIntent(intent vet.IntentMode) bool {
 	default:
 		return false
 	}
+}
+
+func compassIsSubagentCtx(ctx context.Context, db *sql.DB, convID string) bool {
+	meta := hookSubagentMetaFromCtx(ctx)
+	if a := strings.TrimSpace(meta.AgentName); a != "" && !strings.EqualFold(a, "main") {
+		return true
+	}
+	if strings.TrimSpace(meta.ParentConversationID) != "" {
+		return true
+	}
+	if db == nil {
+		return false
+	}
+	var role string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`, convID).Scan(&role); err == nil {
+		if r := strings.TrimSpace(role); r != "" && !strings.EqualFold(r, "main") {
+			return true
+		}
+	}
+	return false
 }
 
 func hookAutoContinuePreCompact(home, root string) bool {

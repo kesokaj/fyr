@@ -367,11 +367,19 @@ def atomic_write(path, text):
 def cmd_resolve(args, by_key, azure_by_path):
     in_path = pathlib.Path(args.file)
     try:
-        tree = ET.parse(in_path)
-    except (ET.ParseError, OSError) as exc:
+        raw_xml = in_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
         print(f"ERROR: reading {in_path}: {exc}", file=sys.stderr)
         return 1
-    root = tree.getroot()
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_xml, re.IGNORECASE) or re.search(r"<\?(?!xml(?:\s|\?>))", raw_xml, re.IGNORECASE):
+        print(f"ERROR: reading {in_path}: disallowed DOCTYPE/ENTITY or processing instruction", file=sys.stderr)
+        return 1
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as exc:
+        print(f"ERROR: reading {in_path}: {exc}", file=sys.stderr)
+        return 1
+    tree = ET.ElementTree(root)
     resolved_count = 0
     errors = []
     for cell in root.iter("mxCell"):

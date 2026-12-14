@@ -73,7 +73,8 @@ def _css_unescape(val):
         cp = int(m.group(1), 16)
         return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
 
-    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, val)
+    out = re.sub(r"\\(?:\r\n|[\r\n\f])", "", val)
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, out)
     return re.sub(r"\\(.)", r"\1", out)
 
 
@@ -98,6 +99,18 @@ def _svg_has_external_url(val, decode_css=False):
         compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
         if "http://" in compact or "https://" in compact or "file:" in compact or "//" in compact:
             return True
+    return False
+
+
+def _svg_has_disallowed_css(val):
+    for cand in _svg_variants(val, decode_css=True):
+        low = re.sub(r"/\*.*?\*/", "", cand, flags=re.DOTALL).lower()
+        if re.search(r"@\s*import\b", low):
+            return True
+        for m in re.finditer(r"url\s*\(([^)]*)\)", low):
+            target = m.group(1).strip().strip("\"'").strip()
+            if target and not target.startswith("#"):
+                return True
     return False
 
 
@@ -133,6 +146,8 @@ def validate_inline_svg_xml(raw_bytes):
             is_xmlns = attr_local == "xmlns" or attr_name.startswith("xmlns:") or attr_name.startswith("{http://www.w3.org/2000/xmlns/}")
             if not is_xmlns and _svg_has_external_url(attr_val, decode_css=is_css_attr):
                 return False, f"external URL in attribute {attr_local!r} is not allowed"
+            if is_css_attr and _svg_has_disallowed_css(attr_val):
+                return False, f"disallowed CSS @import or non-fragment url() in attribute {attr_local!r}"
         for txt in (el.text, el.tail):
             if txt:
                 if _svg_has_unsafe_scheme(txt, decode_css=(local_tag == "style")):
@@ -146,6 +161,8 @@ def validate_inline_svg_xml(raw_bytes):
                     return False, "disallowed active URI scheme in <style>"
                 if _svg_has_external_url(style_text, decode_css=True):
                     return False, "external URL in <style> is not allowed"
+                if _svg_has_disallowed_css(style_text):
+                    return False, "disallowed CSS @import or non-fragment url() in <style>"
     return True, "ok"
 
 
@@ -293,11 +310,18 @@ def validate_file(path, sets):
     errors = []
     warnings = []
     try:
-        tree = ET.parse(path)
-    except (ET.ParseError, OSError) as exc:
+        raw_xml = pathlib.Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [f"file/XML error: {exc}"], []
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_xml, re.IGNORECASE):
+        return ["file/XML error: DOCTYPE/ENTITY declarations are not allowed in .drawio XML"], []
+    if re.search(r"<\?(?!xml(?:\s|\?>))", raw_xml, re.IGNORECASE):
+        return ["file/XML error: disallowed processing instruction in .drawio XML"], []
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as exc:
         return [f"file/XML error: {exc}"], []
 
-    root = tree.getroot()
     if root.tag != "mxfile":
         errors.append(f"root element is <{root.tag}>, expected <mxfile>")
         return errors, warnings
@@ -325,8 +349,30 @@ def validate_file(path, sets):
         has_dashed_edge = False
         has_legend = False
 
-        for cell in rnode.findall("mxCell"):
-            cid = cell.get("id")
+        for node in list(rnode):
+            if node.tag == "mxCell":
+                cell = node
+                cid = cell.get("id")
+                val = cell.get("value") or ""
+            elif node.tag in ("UserObject", "object"):
+                link = (node.get("link") or "").strip()
+                if link:
+                    compact_link = re.sub(r"[\x00-\x20\x7f]+", "", link).lower()
+                    if _svg_has_unsafe_scheme(link) or compact_link.startswith("file:"):
+                        errors.append(f"[{dname}] <{node.tag}> id={node.get('id')!r}: disallowed link scheme {link!r}")
+                sub_cells = node.findall("mxCell")
+                if len(sub_cells) != 1:
+                    errors.append(f"[{dname}] <{node.tag}> id={node.get('id')!r}: expected exactly 1 nested <mxCell>, got {len(sub_cells)}")
+                    continue
+                cell = sub_cells[0]
+                cid = cell.get("id") or node.get("id")
+                val = cell.get("value") or node.get("label") or ""
+                if not cell.get("value") and node.get("label"):
+                    cell.set("value", node.get("label"))
+            else:
+                errors.append(f"[{dname}] disallowed element <{node.tag}> inside <root>")
+                continue
+
             if not cid:
                 errors.append(f"[{dname}] <mxCell> missing id attribute")
                 continue
@@ -334,7 +380,7 @@ def validate_file(path, sets):
                 errors.append(f"[{dname}] duplicate mxCell id {cid!r}")
                 continue
             cells[cid] = cell
-            if "legend" in cid.lower() or "traffic flow" in (cell.get("value") or "").lower():
+            if "legend" in cid.lower() or "traffic flow" in val.lower():
                 has_legend = True
 
         if "0" not in cells:
