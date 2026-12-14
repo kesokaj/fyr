@@ -8,11 +8,15 @@
 
 ## Now
 
-None.
+**Wave 1 (`PLAN-2026-12-14-1248-plan-v11-4-0-backlog-remediation-2026-12-14`, parallel disjoint slices — Phases 1, 2, 3a, 3b):**
+- [ ] Phase 1 — Gate test split (`internal/gate/judge_panel_test.go` -> 3 files `<= 600` LOC) & `workflows_edges_test.go` `3/3` -> `2/2` mock fix
+- [ ] Phase 2 — Eval `SkillChecked` tri-state, delete dead `recordTrial` & retarget `eval_home_test.go`, metrics label-scoped `Show`
+- [ ] Phase 3a — Auto disk-tree Kickoff pointer priority (`> 8 KiB` base), SIM diff-header/sort fix & 30d/full-diff dup-diff gate
+- [ ] Phase 3b — State export redaction clamp (`Cue`/`DiffSig`), `brain.IsValidMemorySlug` dedup, delete dead `parseSIMManifestDraft` & `check-drafts --json` path errors
 
 ## Next
 
-None.
+- Phase 4 — Secondary docs parity (`SDD.md`, `TDD.md`, `features/*`, `README.md`, `Workflow.md`, `docs/cli-reference.md`), clear `TODO.md` Backlog, and coordinator DoD (`fyr verify`, `reviewer --code --docs`, `security`) (`PLAN-2026-12-14-1248-plan-v11-4-0-backlog-remediation-2026-12-14`)
 
 ## Backlog
 
