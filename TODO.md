@@ -8,9 +8,6 @@
 
 ## Now
 
-**Wave 2 (`PLAN-2026-12-14-1248-plan-v11-4-0-backlog-remediation-2026-12-14`):**
-- [ ] Coordinator DoD Checkpoint — `fyr verify`, `go test -count=1 .`, `reviewer` (`--code --docs`), `security`, and closing handoff
-
 ## Next
 
 ## Backlog
