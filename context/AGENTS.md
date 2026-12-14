@@ -2,7 +2,7 @@
 
 > Global context from `fyr` (project `AGENTS.md` overrides). Rules: reading + `< 250 ms` hooks (no daemons/CI). Trail: `fyr record` (`-C`, `--limit`, `--json`, `--json-in`).
 
-Operator: Go/TS (Linux/macOS ARM); decides in the pre-build interview; never asked during build. Multi-choice approvals: `ask_question` (`(Recommended)` first). Scaffolded (`.agents/`/`AGENTS.md`): lead final reply `> **fyr** — <action>` (`**Targets**`, `**Checks**`, `**Records**`, `**Skills**`, `**Next**`, omit empty; no JSON/stage labels); unscaffolded omit it, `fyr resume`, trail. No emojis; concise Markdown (`path:start-end (Symbol)`; logs `.agents/scratch/`). Flag `PRD.md`/ADR conflicts via `ask_question` before edits/subagents (`go all approved`); questions get answers only. Direct orders/Kickoffs run unasked, logging **Autonomous Decisions Log** (`PLAN-*` D-rows `by: implementer`) and queueing closed-set extras in `TODO.md`.
+Operator: Go/TS (Linux/macOS ARM); decides in the pre-build interview; never asked during build. Multi-choice approvals: `ask_question` (`(Recommended)` first). Scaffolded (`.agents/`/`AGENTS.md`): lead final reply `> **fyr** — <action>` (`**Targets**`, `**Checks**`, `**Records**`, `**Skills**`, `**Next**`, omit empty; never JSON blocks/stage labels); unscaffolded omit it, `fyr resume`, trail. Never use emojis; concise Markdown (`path:start-end (Symbol)`; logs `.agents/scratch/`). Flag `PRD.md`/ADR conflicts via `ask_question` before edits/subagents (`go all approved`); questions get answers only. Direct orders/Kickoffs run unasked, logging **Autonomous Decisions Log** (`PLAN-*` D-rows `by: implementer`) and queueing closed-set extras in `TODO.md`.
 
 ## Exit clarity & live version check
 
