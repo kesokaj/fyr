@@ -16,7 +16,10 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const dupDiffJaccardThreshold = 0.85
+const (
+	dupDiffJaccardThreshold = 0.85
+	dupDiffRecencyWindow    = 30 * 24 * time.Hour
+)
 
 type gateSIMCtx struct {
 	root         string
@@ -40,10 +43,11 @@ type gateScoreGrade struct {
 }
 
 func newGateSIMCtx(root string, t Task, parentSHA, candSHA string, changed []string, manifest *simManifest, workerModel string) *gateSIMCtx {
+	files := changedHarnessFiles(root, parentSHA, candSHA, changed)
 	return &gateSIMCtx{
 		root: root, task: t, parentSHA: parentSHA, candSHA: candSHA,
-		changed: changed, files: changedHarnessFiles(root, parentSHA, candSHA, changed),
-		diffSig:  candidateSkillsDiffSig(root, parentSHA, candSHA),
+		changed: changed, files: files,
+		diffSig:  candidateHarnessDiffSig(root, parentSHA, candSHA, files),
 		manifest: manifest, workerModel: strings.TrimSpace(workerModel),
 	}
 }
@@ -84,11 +88,21 @@ func changedSkillMDSlugs(files []string) []string {
 	return out
 }
 
-func candidateSkillsDiffSig(root, base, ref string) string {
+func candidateHarnessDiffSig(root, base, ref string, files []string) string {
 	if strings.TrimSpace(root) == "" || strings.TrimSpace(base) == "" || strings.TrimSpace(ref) == "" {
 		return ""
 	}
-	out, err := applyGitBytes(root, nil, hardenedGitDiffArgs(base, ref, "skills/")...)
+	var paths []string
+	for _, f := range files {
+		p := simNormRelPath(f)
+		if p != "" && p != ".agents/trail.jsonl" && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	if len(paths) == 0 {
+		paths = []string{":(exclude).agents/trail.jsonl"}
+	}
+	out, err := applyGitBytes(root, nil, hardenedGitDiffArgs(base, ref, paths...)...)
 	if err != nil {
 		return ""
 	}
@@ -125,11 +139,12 @@ func (r *run) findDuplicateSIMAttempt(sc *gateSIMCtx, policyModel string) (brain
 	if sc.manifest != nil {
 		problemID = sc.manifest.ProblemID
 	}
-	candidates := loadDupDiffCandidates(r.o.Home, problemID)
-	return matchDuplicateSIMDiff(sc.diffSig, policyModel, sc.changed, problemID == "", candidates)
+	cutoff := r.o.now().Add(-dupDiffRecencyWindow)
+	candidates := loadDupDiffCandidates(r.o.Home, problemID, cutoff)
+	return matchDuplicateSIMDiff(sc.diffSig, policyModel, sc.files, sc.changed, problemID == "", cutoff, candidates)
 }
 
-func loadDupDiffCandidates(home, problemID string) []brain.SIMAttempt {
+func loadDupDiffCandidates(home, problemID string, cutoff time.Time) []brain.SIMAttempt {
 	if strings.TrimSpace(home) == "" || !brainDBExists(home) {
 		return nil
 	}
@@ -140,19 +155,19 @@ func loadDupDiffCandidates(home, problemID string) []brain.SIMAttempt {
 		}
 		return det.Attempts
 	}
-	exp, err := brain.ExportStateSIM(home, time.Time{})
+	exp, err := brain.ExportStateSIM(home, cutoff)
 	if err != nil {
 		return nil
 	}
 	return exp.Attempts
 }
 
-func matchDuplicateSIMDiff(candSig, policyModel string, changed []string, checkPrefixes bool, prior []brain.SIMAttempt) (brain.SIMAttempt, bool) {
+func matchDuplicateSIMDiff(candSig, policyModel string, candFiles, changedSlugs []string, checkScope bool, cutoff time.Time, prior []brain.SIMAttempt) (brain.SIMAttempt, bool) {
 	if candSig == "" || len(prior) == 0 {
 		return brain.SIMAttempt{}, false
 	}
 	for _, prev := range prior {
-		if !isDupDiffCandidate(prev, policyModel, changed, checkPrefixes) {
+		if !isDupDiffCandidate(prev, policyModel, candFiles, changedSlugs, checkScope, cutoff) {
 			continue
 		}
 		if sim.DiffJaccard(candSig, prev.DiffSig) >= dupDiffJaccardThreshold {
@@ -162,28 +177,62 @@ func matchDuplicateSIMDiff(candSig, policyModel string, changed []string, checkP
 	return brain.SIMAttempt{}, false
 }
 
-func isDupDiffCandidate(prev brain.SIMAttempt, policyModel string, changed []string, checkPrefixes bool) bool {
-	if prev.DiffSig == "" {
+func isDupDiffCandidate(prev brain.SIMAttempt, policyModel string, candFiles, changedSlugs []string, checkScope bool, cutoff time.Time) bool {
+	if prev.DiffSig == "" || prev.PolicyModel != policyModel {
 		return false
 	}
 	if prev.EvalVerdict != "not_kept" && prev.FieldStatus != "reverted" {
 		return false
 	}
-	if prev.PolicyModel != policyModel {
-		return false
+	if !cutoff.IsZero() {
+		if ts := parseSIMAttemptTime(prev.CreatedAt); !ts.IsZero() && ts.Before(cutoff) {
+			return false
+		}
 	}
-	return !checkPrefixes || simFilesMatchSkillPrefix(prev.Files, changed)
+	return !checkScope || simFilesMatchSkillPrefix(prev.Files, candFiles, changedSlugs)
 }
 
-func simFilesMatchSkillPrefix(files, changed []string) bool {
-	for _, slug := range changed {
-		pfx := "skills/" + normalizeTargetSlug(slug) + "/"
-		bare := strings.TrimSuffix(pfx, "/")
-		for _, raw := range files {
-			f := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
-			if f == bare || strings.HasPrefix(f, pfx) {
-				return true
-			}
+func parseSIMAttemptTime(raw string) time.Time {
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+		if t, err := time.Parse(layout, strings.TrimSpace(raw)); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+func simNormRelPath(raw string) string {
+	return strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+}
+
+func simFilesMatchSkillPrefix(prevFiles, candFiles, changedSlugs []string) bool {
+	nonSkill := make(map[string]bool, len(candFiles))
+	for _, raw := range candFiles {
+		if p := simNormRelPath(raw); p != "" && p != "skills" && !strings.HasPrefix(p, "skills/") {
+			nonSkill[p] = true
+		}
+	}
+	for _, raw := range prevFiles {
+		f := simNormRelPath(raw)
+		if f == "" {
+			continue
+		}
+		if nonSkill[f] || simMatchesAnySkillPrefix(f, changedSlugs) {
+			return true
+		}
+	}
+	return false
+}
+
+func simMatchesAnySkillPrefix(file string, changedSlugs []string) bool {
+	for _, slug := range changedSlugs {
+		norm := normalizeTargetSlug(slug)
+		if norm == "" {
+			continue
+		}
+		pfx := "skills/" + norm + "/"
+		if file == strings.TrimSuffix(pfx, "/") || strings.HasPrefix(file, pfx) {
+			return true
 		}
 	}
 	return false
@@ -193,8 +242,8 @@ func changedHarnessFiles(root, base, ref string, changed []string) []string {
 	var files []string
 	if out, err := applyGit(root, nil, "diff", "--name-only", "--end-of-options", base, ref, "--"); err == nil {
 		for _, raw := range strings.Split(out, "\n") {
-			p := strings.TrimSpace(filepath.ToSlash(raw))
-			if p != "" && p != ".agents/trail.jsonl" && strings.HasPrefix(p, "skills/") && !slices.Contains(files, p) {
+			p := simNormRelPath(raw)
+			if p != "" && p != ".agents/trail.jsonl" && !slices.Contains(files, p) {
 				files = append(files, p)
 			}
 		}

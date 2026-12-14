@@ -209,7 +209,7 @@ func TestSIMDiffJaccard(t *testing.T) {
 		"----",
 	}, "\n")
 	sigA := NormalizeDiffSignature(diffA)
-	wantA := strings.Join([]string{"+always use read_file", "----", "-old guidance"}, "\n")
+	wantA := strings.Join([]string{"----", "+always use read_file", "-old guidance"}, "\n")
 	if sigA != wantA {
 		t.Fatalf("NormalizeDiffSignature =\n%q\nwant\n%q", sigA, wantA)
 	}
@@ -363,5 +363,99 @@ func TestSIMStatusSummary(t *testing.T) {
 		Cue: "when skill lacks read check", What: "Added check",
 	}); !strings.Contains(line, "attr=isolated") || !strings.Contains(line, "cue=when skill lacks read check") {
 		t.Fatalf("simFormatAttemptLine missing attr/cue: %q", line)
+	}
+}
+
+func TestSIMNormalizeDiffHeaderAndPairing(t *testing.T) {
+	t.Parallel()
+
+	// Must-pass: full git diff preserves '-- comment', '++ item', bare '--'/'++',
+	// and in-hunk '--- a/' across multiple files while skipping real file headers.
+	fullDiff := strings.Join([]string{
+		"diff --git a/skills/alpha/SKILL.md b/skills/alpha/SKILL.md",
+		"index 1111111..2222222 100644",
+		"--- a/skills/alpha/SKILL.md",
+		"+++ b/skills/alpha/SKILL.md",
+		"@@ -1,4 +1,5 @@",
+		"--- comment",
+		"+++ item",
+		"--- a/inside/hunk.md",
+		"+++ b/inside/hunk.md",
+		"---",
+		"+++",
+		"diff --git a/skills/beta/SKILL.md b/skills/beta/SKILL.md",
+		"new file mode 100644",
+		"--- /dev/null",
+		"+++ b/skills/beta/SKILL.md",
+		"@@ -0,0 +1,2 @@",
+		"--- second comment",
+		"+++ second item",
+		`diff --git "a/with space.md" "b/with space.md"`,
+		`--- "a/with space.md"`,
+		`+++ "b/with space.md"`,
+		"@@ -1 +1 @@",
+		"-rule 01: old",
+		"+rule 01: new",
+	}, "\n")
+	gotFull := NormalizeDiffSignature(fullDiff)
+	wantFull := strings.Join([]string{
+		"+++",
+		"+++ b/inside/hunk.md",
+		"+++ item",
+		"+++ second item",
+		"---",
+		"--- a/inside/hunk.md",
+		"--- comment",
+		"--- second comment",
+		"+rule 01: new",
+		"-rule 01: old",
+	}, "\n")
+	if gotFull != wantFull {
+		t.Fatalf("NormalizeDiffSignature(fullDiff) =\n%q\nwant\n%q", gotFull, wantFull)
+	}
+
+	// Must-pass: synthetic diff lacking @@ headers preserves '-- comment' / '++ item'
+	// while still dropping explicit git diff headers.
+	synthDiff := strings.Join([]string{
+		"--- a/skills/alpha/SKILL.md",
+		"+++ b/skills/alpha/SKILL.md",
+		"--- /dev/null",
+		"+++ /dev/null",
+		"--- comment",
+		"+++ item",
+	}, "\n")
+	gotSynth := NormalizeDiffSignature(synthDiff)
+	wantSynth := "+++ item\n--- comment"
+	if gotSynth != wantSynth {
+		t.Fatalf("NormalizeDiffSignature(synthDiff) =\n%q\nwant\n%q", gotSynth, wantSynth)
+	}
+
+	// Must-fail: pure unified diff headers without hunk content normalize to empty.
+	headersOnly := strings.Join([]string{
+		"diff --git a/skills/alpha/SKILL.md b/skills/alpha/SKILL.md",
+		"--- a/skills/alpha/SKILL.md",
+		"+++ b/skills/alpha/SKILL.md",
+		"@@ -1,1 +1,1 @@",
+		" context",
+	}, "\n")
+	if got := NormalizeDiffSignature(headersOnly); got != "" {
+		t.Fatalf("NormalizeDiffSignature(headersOnly) = %q, want empty", got)
+	}
+
+	// Paired +/- sorting by (line[1:], line[0]) keeps paired removals and additions
+	// together under the 4 KiB cap instead of dropping all '-' lines after '+' lines.
+	var paired strings.Builder
+	for i := 0; i < 80; i++ {
+		body := strings.Repeat("p", 35) + string(rune('A'+i/26)) + string(rune('a'+i%26))
+		paired.WriteString("-z_" + body + "\n")
+		paired.WriteString("+z_" + body + "\n")
+	}
+	capped := NormalizeDiffSignature(paired.String())
+	if len(capped) > MaxDiffSigBytes || len(capped) == 0 {
+		t.Fatalf("capped paired sig len = %d, want (0, %d]", len(capped), MaxDiffSigBytes)
+	}
+	lines := strings.Split(capped, "\n")
+	if len(lines) < 4 || lines[0][0] != '+' || lines[1][0] != '-' || lines[0][1:] != lines[1][1:] {
+		t.Fatalf("expected paired + and - lines adjacent at start, got first lines: %v", lines[:min(4, len(lines))])
 	}
 }

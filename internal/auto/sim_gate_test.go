@@ -283,7 +283,7 @@ func TestAutoPreEvalDupDiffShortCircuit(t *testing.T) {
 			t.Fatal(err)
 		}
 		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
-		if _, matched := matchDuplicateSIMDiff(priorSig, "", []string{"alpha"}, false, []brain.SIMAttempt{{
+		if _, matched := matchDuplicateSIMDiff(priorSig, "", nil, []string{"alpha"}, false, time.Time{}, []brain.SIMAttempt{{
 			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", DiffSig: priorSig,
 		}}); matched {
 			t.Fatalf("empty policyModel wildcarded non-empty prior PolicyModel")
@@ -368,7 +368,7 @@ func TestAutoPreEvalDupDiffShortCircuit(t *testing.T) {
 			t.Errorf("boundedEvalSessionsSaved(3) = %d, want 18", got)
 		}
 		// Check policy_model mismatch does NOT match.
-		if _, matched := matchDuplicateSIMDiff(priorSig, "different-model", []string{"alpha"}, false, []brain.SIMAttempt{{
+		if _, matched := matchDuplicateSIMDiff(priorSig, "different-model", nil, []string{"alpha"}, false, time.Time{}, []brain.SIMAttempt{{
 			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", DiffSig: priorSig,
 		}}); matched {
 			t.Errorf("mismatched policy_model unexpectedly matched duplicate diff")
@@ -401,8 +401,132 @@ func BenchmarkPreEvalDupGate(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		candSig := sim.NormalizeDiffSignature(candDiff)
-		if _, ok := matchDuplicateSIMDiff(candSig, "gemini-4-neon-xhigh", []string{"alpha"}, true, attempts); !ok {
+		if _, ok := matchDuplicateSIMDiff(candSig, "gemini-4-neon-xhigh", nil, []string{"alpha"}, true, time.Time{}, attempts); !ok {
 			b.Fatal("expected duplicate diff match")
 		}
 	}
+}
+
+func TestSIMGateRecencyAndMixedPathDiff(t *testing.T) {
+	t.Parallel()
+
+	alphaV2 := "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n- step 1\n- step 2\n- step 3\n- step 4\n- step 5\n"
+
+	t.Run("expired-30d-attempt-ignored-with-clock-hook", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		seedDominantModelMetrics(t, home, root, "gemini-4-neon-xhigh", runAt)
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+		candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+		rawDiff, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+		staleAt := runAt.Add(-(30*24*time.Hour + time.Minute))
+		prior, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "stale alpha root cause", SourceKind: "auto_harness_edit",
+			PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			What: "stale failed attempt", EvalVerdict: "not_kept", FieldStatus: "n/a",
+			DiffSig: priorSig, Provenance: "derived", Now: staleAt,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cutoff := runAt.Add(-dupDiffRecencyWindow)
+		if got := loadDupDiffCandidates(home, "", cutoff); len(got) != 0 {
+			t.Fatalf("loadDupDiffCandidates(empty problemID, cutoff) = %+v, want 0 expired attempts", got)
+		}
+		if got := loadDupDiffCandidates(home, "", staleAt); len(got) != 1 {
+			t.Fatalf("loadDupDiffCandidates(empty problemID, staleAt) = %+v, want 1 attempt", got)
+		}
+		evalCalls := 0
+		manifest := `{"kind":"sim_manifest","problem_id":"` + prior.ProblemID + `","rationale":"retry after 30d"}`
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Now = func() time.Time { return runAt }
+		o.Work = makeManifestBranchWork(t, root, alphaV2, manifest)
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs, PolicyModel: "gemini-4-neon-xhigh"}, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls == 0 {
+			t.Errorf("evalCalls = 0, want > 0 when matching SIM attempt is older than 30d")
+		}
+		// Fallback without problem_id must also ignore >30d attempt even if UpdatedAt is recent.
+		if _, matched := matchDuplicateSIMDiff(priorSig, "gemini-4-neon-xhigh", []string{"skills/alpha/SKILL.md"}, []string{"alpha"}, true, cutoff, []brain.SIMAttempt{{
+			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			DiffSig: priorSig, CreatedAt: staleAt.UTC().Format(time.RFC3339), UpdatedAt: runAt.Add(-time.Hour).UTC().Format(time.RFC3339),
+		}}); matched {
+			t.Errorf("matchDuplicateSIMDiff matched >30d CreatedAt despite cutoff")
+		}
+		// Boundary: exactly 30d old attempt is still eligible.
+		if _, matched := matchDuplicateSIMDiff(priorSig, "gemini-4-neon-xhigh", []string{"skills/alpha/SKILL.md"}, []string{"alpha"}, true, cutoff, []brain.SIMAttempt{{
+			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			DiffSig: priorSig, CreatedAt: cutoff.UTC().Format(time.RFC3339),
+		}}); !matched {
+			t.Errorf("matchDuplicateSIMDiff missed attempt created at exact 30d cutoff")
+		}
+	})
+
+	t.Run("changed-harness-files-and-mixed-diff-scope", func(t *testing.T) {
+		root := idleProject(t)
+		writeTree(t, root, "skills/alpha/SKILL.md", "# alpha v1\n- s1\n- s2\n- s3\n")
+		writeTree(t, root, "rules/check.md", "# rule v1\n")
+		writeTree(t, root, ".agents/trail.jsonl", "{}\n")
+		git(t, root, "add", ".")
+		git(t, root, "commit", "-q", "-m", "base")
+		baseSHA := git(t, root, "rev-parse", "HEAD")
+
+		writeTree(t, root, "skills/alpha/SKILL.md", "# alpha v2\n- s4\n- s5\n- s6\n")
+		git(t, root, "add", "skills/alpha/SKILL.md")
+		git(t, root, "commit", "-q", "-m", "skill only")
+		skillOnlySHA := git(t, root, "rev-parse", "HEAD")
+		skillOnlySig := candidateHarnessDiffSig(root, baseSHA, skillOnlySHA, []string{"skills/alpha/SKILL.md"})
+
+		writeTree(t, root, "rules/check.md", "# rule v2\n- r1\n- r2\n- r3\n- r4\n- r5\n")
+		writeTree(t, root, "agents/reviewer/agent.md", "# reviewer v2\n- a1\n- a2\n")
+		writeTree(t, root, ".agents/trail.jsonl", "{\"id\":1}\n")
+		git(t, root, "add", ".")
+		git(t, root, "commit", "-q", "-m", "mixed")
+		mixedSHA := git(t, root, "rev-parse", "HEAD")
+
+		files := changedHarnessFiles(root, baseSHA, mixedSHA, []string{"alpha"})
+		wantFiles := []string{"agents/reviewer/agent.md", "rules/check.md", "skills/alpha/SKILL.md"}
+		if !slices.Equal(files, wantFiles) {
+			t.Fatalf("changedHarnessFiles = %v, want %v", files, wantFiles)
+		}
+		if slugs := changedSkillMDSlugs(files); !slices.Equal(slugs, []string{"alpha"}) {
+			t.Fatalf("changedSkillMDSlugs = %v, want [alpha]", slugs)
+		}
+		mixedSig := candidateHarnessDiffSig(root, baseSHA, mixedSHA, files)
+		if !strings.Contains(mixedSig, "+# rule v2") || strings.Contains(mixedSig, `"id":1`) {
+			t.Fatalf("candidateHarnessDiffSig = %q, want rule v2 and no trail.jsonl", mixedSig)
+		}
+		if fallbackSig := candidateHarnessDiffSig(root, baseSHA, mixedSHA, nil); fallbackSig != mixedSig {
+			t.Fatalf("candidateHarnessDiffSig(nil files) = %q, want %q", fallbackSig, mixedSig)
+		}
+		// Mixed candidate diff must NOT falsely short-circuit against skills-only rejected attempt.
+		if _, matched := matchDuplicateSIMDiff(mixedSig, "", files, []string{"alpha"}, true, time.Time{}, []brain.SIMAttempt{{
+			EvalVerdict: "not_kept", Files: []string{"skills/alpha/SKILL.md"}, DiffSig: skillOnlySig,
+		}}); matched {
+			t.Errorf("mixed candidate diff falsely matched skills-only prior diff (jaccard=%v)", sim.DiffJaccard(mixedSig, skillOnlySig))
+		}
+		// Exact non-skill path matching and skill prefix matching.
+		if !simFilesMatchSkillPrefix([]string{"./rules/check.md"}, []string{"rules/check.md"}, nil) {
+			t.Errorf("expected exact non-skill path match")
+		}
+		if !simFilesMatchSkillPrefix([]string{"skills/alpha/notes.md"}, []string{"skills/alpha/SKILL.md"}, []string{"alpha"}) {
+			t.Errorf("expected skills/<slug>/ prefix match")
+		}
+		if simFilesMatchSkillPrefix([]string{"rules/other.md"}, []string{"rules/check.md"}, nil) {
+			t.Errorf("unrelated non-skill path unexpectedly matched")
+		}
+		if simFilesMatchSkillPrefix([]string{"skills/beta/SKILL.md"}, []string{"skills/alpha/SKILL.md"}, []string{"alpha"}) {
+			t.Errorf("unrelated skill prefix unexpectedly matched")
+		}
+	})
 }

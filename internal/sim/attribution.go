@@ -1,7 +1,8 @@
 package sim
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/trail"
@@ -28,31 +29,62 @@ func NormalizeDiffSignature(unifiedDiff string) string {
 func simCollectDiffLines(unifiedDiff string) []string {
 	seen := map[string]struct{}{}
 	var out []string
+	inHunk, seenHunk := false, false
 	for _, raw := range strings.Split(unifiedDiff, "\n") {
 		line := strings.TrimRight(raw, "\r")
-		if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
-			continue
-		}
-		if simIsUnifiedDiffHeader(line) {
-			continue
-		}
-		body := strings.TrimSpace(line[1:])
-		if body == "" {
-			continue
-		}
-		norm := line[:1] + body
-		if _, dup := seen[norm]; !dup {
-			seen[norm] = struct{}{}
-			out = append(out, norm)
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk = false
+		case strings.HasPrefix(line, "@@ "):
+			inHunk, seenHunk = true, true
+		default:
+			if norm, ok := simNormalizeDiffLine(line, inHunk, seenHunk); ok {
+				if _, dup := seen[norm]; !dup {
+					seen[norm] = struct{}{}
+					out = append(out, norm)
+				}
+			}
 		}
 	}
-	sort.Strings(out)
+	slices.SortFunc(out, simCompareDiffLines)
 	return out
 }
 
-func simIsUnifiedDiffHeader(line string) bool {
+func simNormalizeDiffLine(line string, inHunk, seenHunk bool) (string, bool) {
+	if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
+		return "", false
+	}
+	if simIsUnifiedDiffHeader(line, inHunk, seenHunk) {
+		return "", false
+	}
+	body := strings.TrimSpace(line[1:])
+	if body == "" {
+		return "", false
+	}
+	return line[:1] + body, true
+}
+
+func simIsUnifiedDiffHeader(line string, inHunk, seenHunk bool) bool {
+	if inHunk {
+		return false
+	}
+	if !seenHunk {
+		return simIsExplicitGitHeader(line)
+	}
 	return line == "+++" || strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "+++\t") ||
 		line == "---" || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "---\t")
+}
+
+func simIsExplicitGitHeader(line string) bool {
+	return strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, "--- /dev/null") ||
+		strings.HasPrefix(line, "+++ b/") || strings.HasPrefix(line, "+++ /dev/null")
+}
+
+func simCompareDiffLines(a, b string) int {
+	if c := cmp.Compare(a[1:], b[1:]); c != 0 {
+		return c
+	}
+	return cmp.Compare(a[0], b[0])
 }
 
 func simJoinCappedLines(lines []string, maxBytes int) string {
