@@ -573,3 +573,213 @@ func TestContinueRealHomeGuardStatusAndUninstallPreservation(t *testing.T) {
 		}
 	}
 }
+
+func assertContinueAPIErrorEnvelope(t *testing.T, label, out, errOut string, code int) {
+	t.Helper()
+	if code != gate.SpawnExitError {
+		t.Fatalf("%s: exit=%d stderr=%q want %d\nout=%s", label, code, errOut, gate.SpawnExitError, out)
+	}
+	if errOut != "" {
+		t.Errorf("%s: unexpected stderr %q", label, errOut)
+	}
+	var env map[string]any
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("%s: invalid JSON (%v): %q", label, err, out)
+	}
+	if env["ok"] != false || env["exit_code"] != float64(gate.SpawnExitError) || env["code"] != gate.SpawnCodeAPIError {
+		t.Fatalf("%s: unexpected envelope %v", label, env)
+	}
+	if msg, _ := env["message"].(string); strings.TrimSpace(msg) == "" {
+		t.Fatalf("%s: empty message in envelope %v", label, env)
+	}
+}
+
+func TestVerbContinueProjectDirJSONErrors(t *testing.T) {
+	clearContinueWorkerEnv(t)
+	home := t.TempDir()
+	missing := filepath.Join(t.TempDir(), "missing-dir")
+
+	origIn := stdin
+	stdin = strings.NewReader("")
+	t.Cleanup(func() { stdin = origIn })
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"on", []string{"continue", "on", "--json", "-C", missing, "--home", home}},
+		{"off_project", []string{"continue", "off", "--project", "--json", "-C", missing, "--home", home}},
+		{"status", []string{"continue", "status", "--json", "-C", missing, "--home", home}},
+		{"spawn", []string{"continue", "spawn", "--json", "-C", missing, "--home", home}},
+	}
+	for _, tc := range cases {
+		t.Run("missing_"+tc.name, func(t *testing.T) {
+			out, errOut, code := runContinueCmd(t, tc.args...)
+			assertContinueAPIErrorEnvelope(t, tc.name, out, errOut, code)
+		})
+	}
+
+	// Non-directory path (-C <file>) also fails with api_error JSON envelope.
+	notDir := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, code := runContinueCmd(t, "continue", "status", "--json", "-C", notDir, "--home", home)
+	assertContinueAPIErrorEnvelope(t, "file_status", out, errOut, code)
+
+	// Non-JSON -C <missing> returns non-zero without printing a default status report.
+	out, _, code = runContinueCmd(t, "continue", "status", "-C", missing, "--home", home)
+	if code != gate.SpawnExitError || out != "" {
+		t.Fatalf("status human -C missing: exit=%d out=%q, want exit 1 and empty stdout", code, out)
+	}
+
+	// Removed working directory with relative -C exercises c.projectDir() error directly.
+	gone := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"on", []string{"continue", "on", "--json", "-C", "sub", "--home", home}},
+		{"off_project", []string{"continue", "off", "--project", "--json", "-C", "sub", "--home", home}},
+		{"status", []string{"continue", "status", "--json", "-C", "sub", "--home", home}},
+		{"spawn", []string{"continue", "spawn", "--json", "-C", "sub", "--home", home}},
+	} {
+		t.Run("removed_cwd_"+tc.name, func(t *testing.T) {
+			out, errOut, code := runContinueCmd(t, tc.args...)
+			assertContinueAPIErrorEnvelope(t, "removed_cwd_"+tc.name, out, errOut, code)
+		})
+	}
+	_ = os.Chdir(origWD)
+
+	// Must-pass: existing non-git directory remains valid for on, off --project, status; spawn still reports usage (not api_error).
+	nonGit := t.TempDir()
+	for _, args := range [][]string{
+		{"continue", "on", "--json", "-C", nonGit, "--home", home},
+		{"continue", "status", "--json", "-C", nonGit, "--home", home},
+		{"continue", "off", "--project", "--json", "-C", nonGit, "--home", home},
+	} {
+		out, errOut, code := runContinueCmd(t, args...)
+		if code != 0 || errOut != "" {
+			t.Fatalf("%v failed: exit=%d stderr=%q\nout=%s", args, code, errOut, out)
+		}
+	}
+	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(promptPath, []byte("Continue phase.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--prompt-file", promptPath, "--json", "-C", nonGit, "--home", home)
+	var res gate.SpawnResult
+	if code != gate.SpawnExitUsage || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeUsage {
+		t.Fatalf("spawn non-git dir: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+}
+
+func TestVerbContinueStatusMultilineAndSanitization(t *testing.T) {
+	home := t.TempDir()
+	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	if out, _, code := runContinueCmd(t, "continue", "on", "--max-hops", "4", "--dir", repo, "--home", home); code != 0 {
+		t.Fatalf("continue on: exit=%d out=%s", code, out)
+	}
+
+	// Human status output preserves line breaks across sections.
+	out, errOut, code := runContinueCmd(t, "continue", "status", "--dir", repo, "--home", home)
+	if code != 0 || errOut != "" {
+		t.Fatalf("continue status: exit=%d stderr=%q\nout=%s", code, errOut, out)
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) < 4 {
+		t.Fatalf("status human output collapsed lines (%d lines):\n%q", len(lines), out)
+	}
+	for i, prefix := range []string{"continue: on (source=project)", "  config:", "  policy:", "  model:"} {
+		if !strings.HasPrefix(lines[i], prefix) {
+			t.Errorf("status line %d = %q, want prefix %q\nfull:\n%s", i, lines[i], prefix, out)
+		}
+	}
+
+	// cliContWriteAction preserves \n, strips \r, and replaces control/Zl chars via cliContPrintableLines.
+	var buf bytes.Buffer
+	ctxPrint := &runtimeCtx{out: &buf}
+	dirtyMsg := "line1\r\nline2 \x1b[31mred\x1b[0m\x07\u2028end"
+	if err := cliContWriteAction(ctxPrint, "on", &continueOpts{}, conversations.ContinuationConfig{}, dirtyMsg, nil); err != nil {
+		t.Fatalf("cliContWriteAction: %v", err)
+	}
+	gotAction := buf.String()
+	for _, bad := range []string{"\x1b", "\x07", "\r", "\u2028"} {
+		if strings.Contains(gotAction, bad) {
+			t.Fatalf("cliContWriteAction leaked %q in %q", bad, gotAction)
+		}
+	}
+	wantAction := "line1\nline2 ?[31mred?[0m??end\n"
+	if gotAction != wantAction {
+		t.Fatalf("cliContWriteAction = %q, want %q", gotAction, wantAction)
+	}
+
+	// cliContPrintSpawnHuman strips control chars in ConversationLink, Model, ModelSource (live and dry-run), leaving Title %q-quoted.
+	buf.Reset()
+	cliContPrintSpawnHuman(ctxPrint, gate.SpawnResult{
+		OK:               true,
+		ConversationLink: "conversation://conv-\x1b[31m1\x1b[0m\x07",
+		Hop:              1,
+		MaxHops:          6,
+		Model:            "mod\x1b[32mel\x07",
+		ModelSource:      "src\x1b[33m\r\n",
+		Warning:          "warn \x1b[31mred\x1b[0m\x07",
+	})
+	liveOut := buf.String()
+	for _, bad := range []string{"\x1b", "\x07", "\r"} {
+		if strings.Contains(liveOut, bad) {
+			t.Fatalf("cliContPrintSpawnHuman(live) leaked %q in %q", bad, liveOut)
+		}
+	}
+	for _, want := range []string{"conversation://conv-?[31m1?[0m?", "model=mod?[32mel? (src?[33m??)"} {
+		if !strings.Contains(liveOut, want) {
+			t.Errorf("cliContPrintSpawnHuman(live) missing %q in %q", want, liveOut)
+		}
+	}
+
+	buf.Reset()
+	cliContPrintSpawnHuman(ctxPrint, gate.SpawnResult{
+		OK:          true,
+		DryRun:      true,
+		Hop:         2,
+		MaxHops:     6,
+		Model:       "dry\x1b[31mmodel\x07",
+		ModelSource: "dry\x07src",
+		Title:       "phase\n\x1b[31m2",
+	})
+	dryOut := buf.String()
+	for _, bad := range []string{"\x1b", "\x07"} {
+		if strings.Contains(dryOut, bad) {
+			t.Fatalf("cliContPrintSpawnHuman(dry) leaked %q in %q", bad, dryOut)
+		}
+	}
+	for _, want := range []string{"model=dry?[31mmodel? (dry?src)", `title="phase\n\x1b[31m2"`} {
+		if !strings.Contains(dryOut, want) {
+			t.Errorf("cliContPrintSpawnHuman(dry) missing %q in %q", want, dryOut)
+		}
+	}
+
+	// Direct checks on cliContPrintableLines for empty input, CRLF, stray CR, and control runes.
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"a\r\nb\rc", "a\nbc"},
+		{"ok\n  sub \x1b[1mbold\x07\nend", "ok\n  sub ?[1mbold?\nend"},
+	} {
+		if got := cliContPrintableLines(tc.in); got != tc.want {
+			t.Errorf("cliContPrintableLines(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

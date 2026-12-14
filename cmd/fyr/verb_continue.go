@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/conversations"
@@ -163,8 +164,25 @@ func cliContUsageErr(c *runtimeCtx, jsonOut bool, msg string) error {
 	return exitCode(gate.SpawnExitUsage)
 }
 
-func cliContProjectRoot(c *runtimeCtx) (string, error) {
+func cliContProjectDir(c *runtimeCtx) (string, error) {
 	wd, err := c.projectDir()
+	if err != nil {
+		return "", err
+	}
+	if c.dirFlag != "" {
+		fi, serr := os.Stat(wd)
+		if serr != nil {
+			return "", serr
+		}
+		if !fi.IsDir() {
+			return "", fmt.Errorf("project directory %q is not a directory", wd)
+		}
+	}
+	return wd, nil
+}
+
+func cliContProjectRoot(c *runtimeCtx) (string, error) {
+	wd, err := cliContProjectDir(c)
 	if err != nil {
 		return "", err
 	}
@@ -172,6 +190,33 @@ func cliContProjectRoot(c *runtimeCtx) (string, error) {
 		return mainRoot, nil
 	}
 	return wd, nil
+}
+
+func cliContProjectDirErr(c *runtimeCtx, jsonOut bool, err error) error {
+	return cliContAPIError(c, jsonOut, err)
+}
+
+func cliContAPIError(c *runtimeCtx, jsonOut bool, err error) error {
+	if !jsonOut {
+		return err
+	}
+	if jerr := writeVerbJSON(c.out, map[string]any{
+		"ok":        false,
+		"exit_code": gate.SpawnExitError,
+		"code":      gate.SpawnCodeAPIError,
+		"message":   err.Error(),
+	}); jerr != nil {
+		return jerr
+	}
+	return exitCode(gate.SpawnExitError)
+}
+
+func cliContPrintableLines(s string) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = search.Printable(strings.ReplaceAll(line, "\r", ""))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func cliContBoolPair(pos, neg bool) *bool {
@@ -241,7 +286,7 @@ func cliContRunOn(c *runtimeCtx, co *continueOpts, given map[string]bool) error 
 	if !co.global {
 		root, err := cliContProjectRoot(c)
 		if err != nil {
-			return err
+			return cliContProjectDirErr(c, co.jsonOut, err)
 		}
 		opts.ProjectRoot = root
 	}
@@ -268,7 +313,7 @@ func cliContRunOff(c *runtimeCtx, co *continueOpts) error {
 	if co.project {
 		root, err := cliContProjectRoot(c)
 		if err != nil {
-			return err
+			return cliContProjectDirErr(c, co.jsonOut, err)
 		}
 		opts.ProjectRoot = root
 	}
@@ -278,18 +323,10 @@ func cliContRunOff(c *runtimeCtx, co *continueOpts) error {
 
 func cliContWriteAction(c *runtimeCtx, sub string, co *continueOpts, cfg conversations.ContinuationConfig, msg string, err error) error {
 	if err != nil {
-		if !co.jsonOut {
-			return err
-		}
-		if jerr := writeVerbJSON(c.out, map[string]any{
-			"ok": false, "exit_code": gate.SpawnExitError, "code": gate.SpawnCodeAPIError, "message": err.Error(),
-		}); jerr != nil {
-			return jerr
-		}
-		return exitCode(gate.SpawnExitError)
+		return cliContAPIError(c, co.jsonOut, err)
 	}
 	if !co.jsonOut {
-		fmt.Fprintln(c.out, msg)
+		fmt.Fprintln(c.out, cliContPrintableLines(msg))
 		return nil
 	}
 	return writeVerbJSON(c.out, map[string]any{
@@ -301,11 +338,11 @@ func cliContWriteAction(c *runtimeCtx, sub string, co *continueOpts, cfg convers
 func cliContRunStatus(c *runtimeCtx, co *continueOpts) error {
 	root, err := cliContProjectRoot(c)
 	if err != nil {
-		return err
+		return cliContProjectDirErr(c, co.jsonOut, err)
 	}
 	rep, msg, err := conversations.ContinuationStatus(c.home, root)
 	if !co.jsonOut {
-		fmt.Fprintln(c.out, msg)
+		fmt.Fprintln(c.out, cliContPrintableLines(msg))
 	} else if jerr := writeVerbJSON(c.out, rep); jerr != nil {
 		return jerr
 	}
@@ -316,9 +353,9 @@ func cliContRunStatus(c *runtimeCtx, co *continueOpts) error {
 }
 
 func cliContRunSpawn(c *runtimeCtx, co *continueOpts) error {
-	wd, err := c.projectDir()
+	wd, err := cliContProjectDir(c)
 	if err != nil {
-		return err
+		return cliContProjectDirErr(c, co.jsonOut, err)
 	}
 	opts := gate.SpawnOptions{
 		Dir:           wd,
@@ -399,14 +436,15 @@ func cliContFinishSpawn(c *runtimeCtx, co *continueOpts, res gate.SpawnResult, e
 func cliContPrintSpawnHuman(c *runtimeCtx, res gate.SpawnResult) {
 	if res.DryRun {
 		fmt.Fprintf(c.out, "[dry-run] continue spawn: hop %d/%d model=%s (%s) title=%q\n",
-			res.Hop, res.MaxHops, res.Model, res.ModelSource, res.Title)
+			res.Hop, res.MaxHops, search.Printable(res.Model), search.Printable(res.ModelSource), res.Title)
 		if res.Redacted {
 			fmt.Fprintln(c.out, "note: redacted=true")
 		}
 		return
 	}
-	fmt.Fprintf(c.out, "[Next conversation](%s)\n", res.ConversationLink)
-	line := fmt.Sprintf("continue: hop %d/%d model=%s (%s)", res.Hop, res.MaxHops, res.Model, res.ModelSource)
+	fmt.Fprintf(c.out, "[Next conversation](%s)\n", search.Printable(res.ConversationLink))
+	line := fmt.Sprintf("continue: hop %d/%d model=%s (%s)",
+		res.Hop, res.MaxHops, search.Printable(res.Model), search.Printable(res.ModelSource))
 	if res.Redacted {
 		line += " redacted=true"
 	}
