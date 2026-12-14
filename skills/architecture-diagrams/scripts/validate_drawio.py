@@ -12,13 +12,17 @@ Verifies:
   - Google style checks (orthogonal edges, zone header clearance, legend presence)
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import base64
 import json
 import math
 import pathlib
 import re
-import sys
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 CATALOG_PATH = pathlib.Path(__file__).resolve().parent.parent / "references" / "icon-catalog.json"
@@ -49,7 +53,100 @@ GCP2_HALLUCINATION_HINTS = {
     "vertex_ai": "Use shape=mxgraph.gcp3.vertexai",
 }
 
-UNSAFE_SVG_RE = re.compile(r"<\s*script\b|javascript\s*:|on[a-z]+\s*=", re.IGNORECASE)
+DISALLOWED_SVG_TAGS = {
+    "script",
+    "foreignobject",
+    "iframe",
+    "object",
+    "embed",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "set",
+    "handler",
+    "listener",
+}
+
+
+def _css_unescape(val):
+    def _hex_sub(m):
+        cp = int(m.group(1), 16)
+        return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
+
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, val)
+    return re.sub(r"\\(.)", r"\1", out)
+
+
+def _svg_variants(val, decode_css=False):
+    out = [val, urllib.parse.unquote(val)]
+    if decode_css:
+        unesc = _css_unescape(val)
+        out.extend((unesc, urllib.parse.unquote(unesc)))
+    return out
+
+
+def _svg_has_unsafe_scheme(val, decode_css=False):
+    for cand in _svg_variants(val, decode_css=decode_css):
+        compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
+        if "javascript:" in compact or "data:" in compact or "vbscript:" in compact:
+            return True
+    return False
+
+
+def _svg_has_external_url(val, decode_css=False):
+    for cand in _svg_variants(val, decode_css=decode_css):
+        compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
+        if "http://" in compact or "https://" in compact or "file:" in compact or "//" in compact:
+            return True
+    return False
+
+
+def validate_inline_svg_xml(raw_bytes):
+    try:
+        svg_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "inline SVG is not valid UTF-8"
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", svg_text, re.IGNORECASE):
+        return False, "DOCTYPE/ENTITY declarations are not allowed in inline SVG"
+    if re.search(r"<\?(?!xml(?:\s|\?>))", svg_text, re.IGNORECASE):
+        return False, "disallowed processing instruction in inline SVG"
+    try:
+        root = ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        return False, f"invalid SVG XML: {exc}"
+    root_local = root.tag.rsplit("}", 1)[-1].lower()
+    if root_local != "svg":
+        return False, f"root element <{root_local}> is not <svg>"
+    if root.tag.startswith("{") and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
+        return False, "unexpected XML namespace on <svg> root"
+    for el in root.iter():
+        local_tag = el.tag.rsplit("}", 1)[-1].lower() if isinstance(el.tag, str) else ""
+        if local_tag in DISALLOWED_SVG_TAGS:
+            return False, f"disallowed element <{local_tag}> in inline SVG"
+        for attr_name, attr_val in el.attrib.items():
+            attr_local = attr_name.rsplit("}", 1)[-1].lower()
+            if attr_local.startswith("on"):
+                return False, f"disallowed event attribute {attr_local!r} in inline SVG"
+            is_css_attr = attr_local == "style"
+            if _svg_has_unsafe_scheme(attr_val, decode_css=is_css_attr):
+                return False, f"disallowed active URI scheme in attribute {attr_local!r}"
+            is_xmlns = attr_local == "xmlns" or attr_name.startswith("xmlns:") or attr_name.startswith("{http://www.w3.org/2000/xmlns/}")
+            if not is_xmlns and _svg_has_external_url(attr_val, decode_css=is_css_attr):
+                return False, f"external URL in attribute {attr_local!r} is not allowed"
+        for txt in (el.text, el.tail):
+            if txt:
+                if _svg_has_unsafe_scheme(txt, decode_css=(local_tag == "style")):
+                    return False, "disallowed active URI scheme in inline SVG text"
+        if local_tag == "style":
+            if len(el) > 0:
+                return False, "child elements are not allowed inside <style>"
+            style_text = "".join(el.itertext())
+            if style_text:
+                if _svg_has_unsafe_scheme(style_text, decode_css=True):
+                    return False, "disallowed active URI scheme in <style>"
+                if _svg_has_external_url(style_text, decode_css=True):
+                    return False, "external URL in <style> is not allowed"
+    return True, "ok"
 
 
 def parse_style(style_str):
@@ -74,7 +171,7 @@ def load_sets():
         "gcp2": set(cat["gcp2"]["shapes"]),
         "k8s": set(cat["kubernetes"]["pr_icons"]),
         "aws4_res": set(cat["aws4"]["resource_icons"]),
-        "aws4_all": set(cat["aws4"]["resource_icons"]) | set(cat["aws4"]["direct_shapes"]),
+        "aws4_direct": set(cat["aws4"]["direct_shapes"]),
         "azure2": set(cat["azure2"]["svg_paths"]),
         "cisco19_pr": set(cat["cisco19"]["pr_icons"]),
         "cisco19_direct": set(cat["cisco19"]["direct_shapes"]),
@@ -132,8 +229,9 @@ def validate_shape(cid, st, sets, errors):
             errors.append(f"{cid}: unknown aws4 resIcon {res!r}")
     elif shape.startswith("mxgraph.aws4."):
         name = shape[len("mxgraph.aws4."):]
-        if name not in sets["aws4_all"] and name not in ("group", "group2", "groupCenter", "productIcon"):
-            errors.append(f"{cid}: unknown mxgraph.aws4 shape {name!r}")
+        if name not in sets["aws4_direct"] and name not in ("group", "group2", "groupCenter", "productIcon"):
+            hint = f" (use shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.{name})" if name in sets["aws4_res"] else ""
+            errors.append(f"{cid}: unknown mxgraph.aws4 direct shape {name!r}{hint}")
     elif shape == "mxgraph.cisco19.rect":
         pr = st.get("prIcon", "")
         if pr not in sets["cisco19_pr"]:
@@ -156,16 +254,20 @@ def validate_shape(cid, st, sets, errors):
         elif img.startswith("data:image/svg+xml,"):
             payload = img[len("data:image/svg+xml,"):]
             try:
-                raw = base64.b64decode(payload, validate=True).decode("utf-8")
-                if "<svg" not in raw:
-                    errors.append(f"{cid}: inline data:image/svg+xml payload does not contain <svg>")
-                elif UNSAFE_SVG_RE.search(raw):
-                    errors.append(f"{cid}: inline SVG contains disallowed script or event handler content")
+                raw_bytes = base64.b64decode(payload, validate=True)
             except Exception as exc:
                 errors.append(f"{cid}: invalid base64 inline SVG ({exc})")
+            else:
+                ok, reason = validate_inline_svg_xml(raw_bytes)
+                if not ok:
+                    errors.append(f"{cid}: inline SVG rejected ({reason})")
         elif low_img.startswith("data:image/svg+xml"):
             errors.append(
                 f"{cid}: malformed Draw.io SVG data URI {img[:40]!r} (Draw.io expects data:image/svg+xml,<base64> without ';base64,')"
+            )
+        else:
+            errors.append(
+                f"{cid}: unallowlisted image value {img[:60]!r} (only verified img/lib/azure2/... or data:image/svg+xml,<base64> allowed)"
             )
 
 
@@ -293,7 +395,7 @@ def validate_file(path, sets):
                 pst = vertices[parent]["st"]
                 pval = strip_html(vertices[parent]["cell"].get("value", ""))
                 if pst.get("container") == "1" and pval and info["st"].get("part") != "1" and pst.get("verticalAlign") == "top":
-                    if g["y"] < 24:
+                    if g["y"] < 28:
                         warnings.append(
                             f"[{dname}] {cid}: placed at y={g['y']:.0f} inside labeled zone {parent} (reserve >= 28px for zone title)"
                         )

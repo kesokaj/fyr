@@ -51,13 +51,13 @@ Exact tokens measured from Google Cloud Architecture Center blueprints (`referen
 | On-Premises / External 3rd Party | `#EFEBE9` / `#E0F2F1` | `#BDC1C6` (`1px`) | `#202124` |
 | Product Card (all providers) | `#FFFFFF` | `#DADCE0` or `#202124` (`1px`, `arcSize=4`) | `#202124` / `#5F6368` |
 | Data / Traffic Flow arrow | none | `#202124` (`1.5px`, solid) | `#202124` (`10px`) |
-| Control Plane / CI-CD / Async arrow | none | `#202124` (`1.5px`, `dashed=1`) | `#5F6368` (`10px`) |
+| Control Plane / CI-CD / Async arrow | none | `#202124` or `#5F6368` (`1.2px–1.5px`, `dashed=1`) | `#5F6368` (`10px`) |
 
 ## Non-Google harmonization rule
 
 When diagramming AWS, Azure, Kubernetes, Docker, on-prem Linux, or hybrid architectures:
-1. Keep the **exact** Google Cloud zone palette, white rounded Product Cards (`160x54` standard, `arcSize=4`), Roboto/Helvetica typography, orthogonal `#202124` connectors, and bottom-left Legend.
-2. Put the native provider icon (`kubernetes`, `aws4`, `azure2`, `cisco19`, or `gcp2` generic devices) in the card's left `32x32` icon slot — never switch the canvas to vendor-specific dark themes, heavy orange/cyan outlines, or inconsistent arrow colors.
+1. Keep the **exact** Google Cloud zone palette, white rounded Product Cards (`160x48` default from `drawio_icons.py card`, `160x52`–`180x56` when 2-line wrapped, `arcSize=4`), Roboto/Helvetica typography, orthogonal `#202124` / `#5F6368` connectors, and bottom-left Legend.
+2. Put the native provider icon (`kubernetes`, `aws4`, `azure2`, `cisco19`, or `gcp2` generic devices) in the card's left `28x28` icon slot — never switch the canvas to vendor-specific dark themes, heavy orange/cyan outlines, or inconsistent arrow colors.
 3. Prefer `gcp` / `gcp3` icons when the architecture is cloud-agnostic or explicitly GCP; switch icon provider per component only when the component genuinely runs on that platform.
 
 ## Boundary with sibling skills

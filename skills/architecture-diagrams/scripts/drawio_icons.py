@@ -5,6 +5,10 @@ Reads references/icon-catalog.json (verified against jgraph/drawio, Apache-2.0).
 Ranking prefers Google Cloud (gcp -> gcp3 -> gcp2) before K8s, AWS4, Azure2, Cisco19.
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import difflib
 import html
@@ -12,7 +16,6 @@ import json
 import os
 import pathlib
 import re
-import sys
 import tempfile
 import xml.etree.ElementTree as ET
 

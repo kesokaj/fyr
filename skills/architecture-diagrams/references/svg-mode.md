@@ -45,6 +45,7 @@ Reuse the exact colors from `references/google-style-guide.md`:
 ## 3. Clean Inline Product Icons in Standalone SVG
 
 - **Google Cloud services:** Embed crisp 3-tone `#4285F4` / `#669DF6` / `#AECBFA` vector glyphs inside a `<g transform="translate(x,y)">` (`24x24` or `28x28`), or copy verified icon paths from `references/icon-catalog.json`.
+- **Scope copied SVG classes and IDs:** Many `gcp_svg` payloads in `references/icon-catalog.json` reuse generic `<style>` class names (`.st0`, `.st1`, `.st2`, `.D`) and `<defs>`/`<mask>`/`<filter>` IDs (`id="A"`, `id="B"`, `url(#A)`). When embedding multiple icons directly in one standalone `.svg`, rename classes/IDs per icon (or inline `fill="..."`) so styles and filter/mask IDs do not collide.
 - **Non-Google services:** Use clean, flat single-accent geometric icons (`#326CE5` K8s hexagon, `#ED7100` AWS badge, `#0078D4` Azure badge, `#5F6368` generic DB/user/browser/queue) inside the exact same white rounded Product Card.
 - **Zero external `<image href="https://...">` URLs!** Standalone SVGs must be 100% self-contained so GitHub's image proxy (`camo`) and offline viewers render every icon without broken links.
 

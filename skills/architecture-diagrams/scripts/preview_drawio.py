@@ -7,6 +7,10 @@ connectors with explicit anchors/waypoints, and legends so diagrams can be visua
 verified even without Draw.io Desktop installed.
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import argparse
 import base64
 import html
@@ -15,12 +19,105 @@ import pathlib
 import re
 import shutil
 import subprocess
-import sys
+import urllib.parse
 import xml.etree.ElementTree as ET
 
 SAFE_COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|none)$")
 SAFE_DASH_RE = re.compile(r"^[0-9.,\s]+$")
-UNSAFE_SVG_RE = re.compile(r"<\s*script\b|javascript\s*:|on[a-z]+\s*=", re.IGNORECASE)
+DISALLOWED_SVG_TAGS = {
+    "script",
+    "foreignobject",
+    "iframe",
+    "object",
+    "embed",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "set",
+    "handler",
+    "listener",
+}
+
+
+def _css_unescape(val):
+    def _hex_sub(m):
+        cp = int(m.group(1), 16)
+        return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
+
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, val)
+    return re.sub(r"\\(.)", r"\1", out)
+
+
+def _svg_variants(val, decode_css=False):
+    out = [val, urllib.parse.unquote(val)]
+    if decode_css:
+        unesc = _css_unescape(val)
+        out.extend((unesc, urllib.parse.unquote(unesc)))
+    return out
+
+
+def _svg_has_unsafe_scheme(val, decode_css=False):
+    for cand in _svg_variants(val, decode_css=decode_css):
+        compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
+        if "javascript:" in compact or "data:" in compact or "vbscript:" in compact:
+            return True
+    return False
+
+
+def _svg_has_external_url(val, decode_css=False):
+    for cand in _svg_variants(val, decode_css=decode_css):
+        compact = re.sub(r"[\x00-\x20\x7f]+", "", cand).lower()
+        if "http://" in compact or "https://" in compact or "file:" in compact or "//" in compact:
+            return True
+    return False
+
+
+def validate_inline_svg_xml(raw_bytes):
+    try:
+        svg_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        return False, "inline SVG is not valid UTF-8"
+    if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", svg_text, re.IGNORECASE):
+        return False, "DOCTYPE/ENTITY declarations are not allowed in inline SVG"
+    if re.search(r"<\?(?!xml(?:\s|\?>))", svg_text, re.IGNORECASE):
+        return False, "disallowed processing instruction in inline SVG"
+    try:
+        root = ET.fromstring(svg_text)
+    except ET.ParseError as exc:
+        return False, f"invalid SVG XML: {exc}"
+    root_local = root.tag.rsplit("}", 1)[-1].lower()
+    if root_local != "svg":
+        return False, f"root element <{root_local}> is not <svg>"
+    if root.tag.startswith("{") and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
+        return False, "unexpected XML namespace on <svg> root"
+    for el in root.iter():
+        local_tag = el.tag.rsplit("}", 1)[-1].lower() if isinstance(el.tag, str) else ""
+        if local_tag in DISALLOWED_SVG_TAGS:
+            return False, f"disallowed element <{local_tag}> in inline SVG"
+        for attr_name, attr_val in el.attrib.items():
+            attr_local = attr_name.rsplit("}", 1)[-1].lower()
+            if attr_local.startswith("on"):
+                return False, f"disallowed event attribute {attr_local!r} in inline SVG"
+            is_css_attr = attr_local == "style"
+            if _svg_has_unsafe_scheme(attr_val, decode_css=is_css_attr):
+                return False, f"disallowed active URI scheme in attribute {attr_local!r}"
+            is_xmlns = attr_local == "xmlns" or attr_name.startswith("xmlns:") or attr_name.startswith("{http://www.w3.org/2000/xmlns/}")
+            if not is_xmlns and _svg_has_external_url(attr_val, decode_css=is_css_attr):
+                return False, f"external URL in attribute {attr_local!r} is not allowed"
+        for txt in (el.text, el.tail):
+            if txt:
+                if _svg_has_unsafe_scheme(txt, decode_css=(local_tag == "style")):
+                    return False, "disallowed active URI scheme in inline SVG text"
+        if local_tag == "style":
+            if len(el) > 0:
+                return False, "child elements are not allowed inside <style>"
+            style_text = "".join(el.itertext())
+            if style_text:
+                if _svg_has_unsafe_scheme(style_text, decode_css=True):
+                    return False, "disallowed active URI scheme in <style>"
+                if _svg_has_external_url(style_text, decode_css=True):
+                    return False, "external URL in <style> is not allowed"
+    return True, "ok"
 
 
 def parse_float(val, default, lo=None, hi=None):
@@ -101,32 +198,45 @@ def wrap_text(text, max_chars):
 
 
 def sanitize_inline_svg_b64(payload):
-    """Strictly validate base64 SVG payload and reject active script content."""
+    """Strictly validate base64 SVG payload via XML parsing and reject active/external content."""
     try:
         raw_bytes = base64.b64decode(payload, validate=True)
-        svg_text = raw_bytes.decode("utf-8")
     except Exception:
         return None
-    if "<svg" not in svg_text or UNSAFE_SVG_RE.search(svg_text):
+    ok, _ = validate_inline_svg_xml(raw_bytes)
+    if not ok:
         return None
     return base64.b64encode(raw_bytes).decode("ascii")
+
+
+def _bad_image_badge(x, y, w, h):
+    return (
+        f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="4" fill="#EA4335"/>'
+        f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">BAD</text>'
+    )
 
 
 def render_stencil_badge(x, y, w, h, st):
     """Render a clean vector emblem for native Draw.io stencils in the structural preview."""
     shape = st.get("shape", "")
     img = st.get("image", "")
-    if img.startswith("data:image/svg+xml,"):
-        clean_b64 = sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):])
-        if clean_b64:
+    if img:
+        if img.startswith("data:image/svg+xml,"):
+            clean_b64 = sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):])
+            if clean_b64:
+                return (
+                    f'  <image x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                    f'preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,{clean_b64}"/>'
+                )
+            return _bad_image_badge(x, y, w, h)
+        if img.startswith("img/lib/azure2/") and img.endswith(".svg") and ".." not in img and "\\" not in img:
+            bg = "#0078D4"
+            tag = pathlib.Path(img).stem[:3].upper()
             return (
-                f'  <image x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
-                f'preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,{clean_b64}"/>'
+                f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="5" fill="{esc_attr(bg)}"/>'
+                f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">{html.escape(tag)}</text>'
             )
-        return (
-            f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="4" fill="#EA4335"/>'
-            f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">BAD</text>'
-        )
+        return _bad_image_badge(x, y, w, h)
 
     if shape == "mxgraph.gcp2.users":
         col = safe_color(st.get("fillColor"), "#202124")
@@ -144,8 +254,6 @@ def render_stencil_badge(x, y, w, h, st):
             "</g>"
         )
 
-    bg = "#4285F4"
-    tag = "GCP"
     if shape.startswith("mxgraph.gcp3."):
         bg = safe_color(st.get("fillColor"), "#4285F4")
         tag = shape[len("mxgraph.gcp3."):][:4].upper()
@@ -159,9 +267,6 @@ def render_stencil_badge(x, y, w, h, st):
         cand = safe_color(st.get("fillColor"), "#ED7100")
         bg = "#ED7100" if cand.lower() in ("#232f3e", "none") else cand
         tag = st.get("resIcon", shape).split(".")[-1][:4].upper()
-    elif img.startswith("img/lib/azure2/"):
-        bg = "#0078D4"
-        tag = pathlib.Path(img).stem[:3].upper()
     elif shape.startswith("mxgraph.cisco19."):
         bg = "#005073"
         tag = st.get("prIcon", shape.split(".")[-1])[:3].upper()

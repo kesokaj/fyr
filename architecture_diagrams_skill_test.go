@@ -1,8 +1,11 @@
 package fyr_test
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -375,5 +378,444 @@ func TestArchitectureDiagramsValidateAndPreviewHardening(t *testing.T) {
 	assertValidXML(t, "injection preview SVG", svgBytes)
 	if strings.Contains(strings.ToLower(string(svgBytes)), "<script") {
 		t.Fatalf("preview_drawio emitted injected <script> tag:\n%s", string(svgBytes))
+	}
+}
+
+func runBarePy(t *testing.T, dir string, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	cmd := exec.CommandContext(t.Context(), py, args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	env := make([]string, 0, len(os.Environ())+len(extraEnv))
+	for _, e := range os.Environ() {
+		if strings.HasPrefix(e, "PYTHONDONTWRITEBYTECODE=") {
+			continue
+		}
+		env = append(env, e)
+	}
+	cmd.Env = append(env, extraEnv...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func wrapDrawioCells(cells string) string {
+	return `<mxfile><diagram id="d" name="Test"><mxGraphModel><root>` +
+		`<mxCell id="0"/><mxCell id="1" parent="0"/>` +
+		cells +
+		`</root></mxGraphModel></diagram></mxfile>`
+}
+
+func b64InlineSVG(svg string) string {
+	return "data:image/svg+xml," + base64.StdEncoding.EncodeToString([]byte(svg))
+}
+
+func TestArchitectureDiagramsLicenseAndCatalogHygiene(t *testing.T) {
+	t.Parallel()
+	skillDir := filepath.Join("skills", "architecture-diagrams")
+	licPath := filepath.Join(skillDir, "references", "LICENSE")
+	licBytes, err := os.ReadFile(licPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", licPath, err)
+	}
+	licText := string(licBytes)
+	for _, want := range []string{
+		"Apache License",
+		"Version 2.0, January 2004",
+		"jgraph/drawio",
+		"9d42d1cbb3b3043971f8fbebf5b2e932db154897",
+	} {
+		if !strings.Contains(licText, want) {
+			t.Errorf("%s missing %q", licPath, want)
+		}
+	}
+
+	rawCat, err := os.ReadFile(filepath.Join(skillDir, "references", "icon-catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catObj map[string]any
+	if err := json.Unmarshal(rawCat, &catObj); err != nil {
+		t.Fatal(err)
+	}
+	gcp2, ok := catObj["gcp2"].(map[string]any)
+	if !ok {
+		t.Fatal("icon-catalog.json missing gcp2 object")
+	}
+	if _, hasDevices := gcp2["devices"]; hasDevices {
+		t.Error("icon-catalog.json gcp2 must not retain unused 'devices' key")
+	}
+	if _, hasShapes := gcp2["shapes"]; !hasShapes {
+		t.Error("icon-catalog.json gcp2 missing 'shapes' key")
+	}
+
+	vendoredBytes, err := os.ReadFile(filepath.Join("skills", "VENDORED.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vendoredText := string(vendoredBytes)
+	forksIdx := strings.Index(vendoredText, "## Forks")
+	notesIdx := strings.Index(vendoredText, "## Notes")
+	if forksIdx < 0 || notesIdx < 0 || notesIdx <= forksIdx {
+		t.Fatalf("unexpected skills/VENDORED.md section structure")
+	}
+	forksSec := vendoredText[forksIdx:notesIdx]
+	notesSec := vendoredText[notesIdx:]
+	if strings.Contains(forksSec, "architecture-diagrams") {
+		t.Error("skills/VENDORED.md must not list architecture-diagrams under ## Forks")
+	}
+	for _, want := range []string{"architecture-diagrams", "jgraph/drawio", "9d42d1cbb3b3043971f8fbebf5b2e932db154897", "Apache-2.0"} {
+		if !strings.Contains(notesSec, want) {
+			t.Errorf("skills/VENDORED.md ## Notes missing %q", want)
+		}
+	}
+}
+
+func TestArchitectureDiagramsImageAndSVGXMLHardening(t *testing.T) {
+	t.Parallel()
+	skillDir := filepath.Join("skills", "architecture-diagrams")
+	validateScript := filepath.Join(skillDir, "scripts", "validate_drawio.py")
+	previewScript := filepath.Join(skillDir, "scripts", "preview_drawio.py")
+	tmp := t.TempDir()
+
+	// 1. Unallowlisted image= schemes rejected by validator and rendered as BAD badge (never falling through to GCP badge).
+	badImgDrawio := filepath.Join(tmp, "bad_images.drawio")
+	if err := os.WriteFile(badImgDrawio, []byte(wrapDrawioCells(
+		`<mxCell id="c_file" value="" style="shape=image;image=file:///etc/passwd;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell>`+
+			`<mxCell id="c_proto" value="" style="shape=image;image=//evil.example/x.svg;" vertex="1" parent="1"><mxGeometry x="70" y="20" width="28" height="28" as="geometry"/></mxCell>`+
+			`<mxCell id="c_html" value="" style="shape=image;image=data:text/html,hi;" vertex="1" parent="1"><mxGeometry x="120" y="20" width="28" height="28" as="geometry"/></mxCell>`+
+			`<mxCell id="c_gcp_file" value="" style="shape=mxgraph.gcp3.cloudrun;image=file:///etc/passwd;" vertex="1" parent="1"><mxGeometry x="170" y="20" width="28" height="28" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	valOut, valErr := runPyScript(t, validateScript, "--strict", badImgDrawio)
+	if valErr == nil {
+		t.Fatalf("validate_drawio passed unallowlisted image= schemes:\n%s", valOut)
+	}
+	for _, id := range []string{"c_file", "c_proto", "c_html", "c_gcp_file"} {
+		if !strings.Contains(valOut, id) {
+			t.Errorf("validate_drawio missing rejection for %s in:\n%s", id, valOut)
+		}
+	}
+
+	badImgSVG := filepath.Join(tmp, "bad_images.svg")
+	if out, err := runPyScript(t, previewScript, badImgDrawio, "--out", badImgSVG); err != nil {
+		t.Fatalf("preview_drawio failed on bad_images.drawio: %v\n%s", err, out)
+	}
+	svgBytes, err := os.ReadFile(badImgSVG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidXML(t, "bad_images preview SVG", svgBytes)
+	svgStr := string(svgBytes)
+	if count := strings.Count(svgStr, ">BAD</text>"); count != 4 {
+		t.Errorf("expected 4 BAD badges for unallowlisted image= cells, got %d in:\n%s", count, svgStr)
+	}
+	if strings.Contains(svgStr, ">CLOU<") || strings.Contains(svgStr, "file:///etc/passwd") || strings.Contains(svgStr, "evil.example") || strings.Contains(svgStr, "data:text/html") {
+		t.Errorf("preview_drawio leaked unallowlisted image or fell through to GCP badge:\n%s", svgStr)
+	}
+
+	// 2. XML-evading inline SVG payloads rejected by both validate_drawio.py and preview_drawio.py.
+	evasions := []struct {
+		id  string
+		svg string
+	}{
+		{"ev_ns_script", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"><svg:script>alert(1)</svg:script></svg>`},
+		{"ev_foreign", `<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="10" height="10"/></svg>`},
+		{"ev_ent_js", `<svg xmlns="http://www.w3.org/2000/svg"><a href="&#106;avascript:alert(1)"><rect width="10" height="10"/></a></svg>`},
+		{"ev_ent_html", `<svg xmlns="http://www.w3.org/2000/svg"><a href="&#100;ata:text/html,hi"><rect width="10" height="10"/></a></svg>`},
+		{"ev_ext_href", `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image xlink:href="https://evil.example/x.png" width="10" height="10"/></svg>`},
+		{"ev_style_url", `<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:url(https://evil.example/x.svg)}</style><rect width="10" height="10"/></svg>`},
+		{"ev_style_child_url", `<svg xmlns="http://www.w3.org/2000/svg"><style><x/>rect{fill:url(https://evil.example/x.svg)}</style><rect width="10" height="10"/></svg>`},
+		{"ev_style_child_css_js", `<svg xmlns="http://www.w3.org/2000/svg"><style><x/>rect{background:url(\6a avascript:alert(1))}</style><rect width="10" height="10"/></svg>`},
+		{"ev_style_child_only", `<svg xmlns="http://www.w3.org/2000/svg"><style><x/></style><rect width="10" height="10"/></svg>`},
+		{"ev_data_xhtml", `<svg xmlns="http://www.w3.org/2000/svg"><a href="data:application/xhtml+xml,%3Chtml/%3E"><rect width="10" height="10"/></a></svg>`},
+		{"ev_data_nested_svg", `<svg xmlns="http://www.w3.org/2000/svg"><image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzY3JpcHQ+YWxlcnQoMSk8L3NjcmlwdD48L3N2Zz4=" width="10" height="10"/></svg>`},
+		{"ev_doctype", `<!DOCTYPE svg [<!ENTITY x "a">]><svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>`},
+		{"ev_non_svg_root", `<html xmlns="http://www.w3.org/1999/xhtml"><svg xmlns="http://www.w3.org/2000/svg"/></html>`},
+	}
+	var evCells strings.Builder
+	for i, tc := range evasions {
+		evCells.WriteString(fmt.Sprintf(`<mxCell id="%s" value="" style="shape=image;image=%s;" vertex="1" parent="1"><mxGeometry x="%d" y="20" width="28" height="28" as="geometry"/></mxCell>`, tc.id, b64InlineSVG(tc.svg), 20+i*40))
+	}
+	evDrawio := filepath.Join(tmp, "evasions.drawio")
+	if err := os.WriteFile(evDrawio, []byte(wrapDrawioCells(evCells.String())), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	evValOut, evValErr := runPyScript(t, validateScript, "--strict", evDrawio)
+	if evValErr == nil {
+		t.Fatalf("validate_drawio passed XML-evading inline SVG payloads:\n%s", evValOut)
+	}
+	for _, tc := range evasions {
+		if !strings.Contains(evValOut, tc.id) {
+			t.Errorf("validate_drawio did not reject %s in:\n%s", tc.id, evValOut)
+		}
+	}
+
+	evPreview := filepath.Join(tmp, "evasions.svg")
+	if out, err := runPyScript(t, previewScript, evDrawio, "--out", evPreview); err != nil {
+		t.Fatalf("preview_drawio failed on evasions.drawio: %v\n%s", err, out)
+	}
+	evSVGBytes, err := os.ReadFile(evPreview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertValidXML(t, "evasions preview SVG", evSVGBytes)
+	evSVG := string(evSVGBytes)
+	if count := strings.Count(evSVG, ">BAD</text>"); count != len(evasions) {
+		t.Errorf("expected %d BAD badges for XML-evading inline SVGs, got %d in:\n%s", len(evasions), count, evSVG)
+	}
+	if strings.Contains(evSVG, "data:image/svg+xml;base64,") {
+		t.Errorf("preview_drawio embedded rejected inline SVG payload:\n%s", evSVG)
+	}
+
+	// 3. Must-pass counterpart: safe inline SVG (with xmlns:v) and catalog azure2 path succeed.
+	goodSVG := `<svg xmlns="http://www.w3.org/2000/svg" xmlns:v="https://vecta.io/nano" viewBox="0 0 20 20"><style>.st0{fill:#4285F4;}</style><rect class="st0" width="20" height="20"/></svg>`
+	goodDrawio := filepath.Join(tmp, "good_images.drawio")
+	if err := os.WriteFile(goodDrawio, []byte(wrapDrawioCells(
+		`<mxCell id="c_ok_svg" value="" style="shape=image;image=`+b64InlineSVG(goodSVG)+`;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell>`+
+			`<mxCell id="c_ok_az" value="" style="image;aspect=fixed;html=1;image=img/lib/azure2/containers/Kubernetes_Services.svg;" vertex="1" parent="1"><mxGeometry x="70" y="20" width="28" height="28" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", goodDrawio); err != nil {
+		t.Fatalf("validate_drawio rejected valid inline SVG / azure2 icon: %v\n%s", err, out)
+	}
+	goodPreview := filepath.Join(tmp, "good_images.svg")
+	if out, err := runPyScript(t, previewScript, goodDrawio, "--out", goodPreview); err != nil {
+		t.Fatalf("preview_drawio failed on good_images.drawio: %v\n%s", err, out)
+	}
+	goodBytes, err := os.ReadFile(goodPreview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(goodBytes), ">BAD</text>") || !strings.Contains(string(goodBytes), "data:image/svg+xml;base64,") {
+		t.Errorf("preview_drawio misrendered valid inline SVG / azure2:\n%s", string(goodBytes))
+	}
+
+	// 4. Direct validate_inline_svg_xml(raw_bytes) contract across both scripts + all 48 gcp_svg catalog entries.
+	pyDirect := strings.Join([]string{
+		"import base64, json, pathlib, runpy, sys",
+		"cat = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
+		"bad_payloads = [",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><animate attributeName=\"x\" to=\"10\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><set attributeName=\"x\" to=\"10\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><iframe src=\"about:blank\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><object data=\"x\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><embed src=\"x\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><text>&#106;avascript:alert(1)</text></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><text>&#100;ata:text/html,hi</text></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><style>rect{fill:url(//evil.example/x)}</style></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><style><x/>rect{fill:url(https://evil.example/x.svg)}</style></svg>',",
+		`    br'<svg xmlns="http://www.w3.org/2000/svg"><style><x/>rect{background:url(\6a avascript:alert(1))}</style></svg>',`,
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><style><x/></style></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><a href=\"data:application/xhtml+xml,%3Chtml/%3E\"><rect width=\"10\" height=\"10\"/></a></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data:image/svg+xml;base64,PHN2Zy8+\"/></svg>',",
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"data:image/png;base64,AAAA//8=\"/></svg>',",
+		`    br'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background:url(\64 ata:image/svg+xml;base64,PHN2Zy8+)}</style></svg>',`,
+		"    b'<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"file:///etc/passwd\"/></svg>',",
+		"    b'<not-xml',",
+		"]",
+		"for script_path in sys.argv[2:]:",
+		"    ns = runpy.run_path(script_path)",
+		"    fn = ns.get('validate_inline_svg_xml')",
+		"    assert callable(fn), f'{script_path}: missing validate_inline_svg_xml'",
+		"    for slug, item in cat['gcp_svg'].items():",
+		"        raw = base64.b64decode(item['svg_b64'], validate=True)",
+		"        ok, reason = fn(raw)",
+		"        assert ok, f'{script_path}: rejected catalog gcp_svg {slug}: {reason}'",
+		"    for payload in bad_payloads:",
+		"        ok, reason = fn(payload)",
+		"        assert not ok and reason, f'{script_path}: accepted unsafe SVG {payload!r}'",
+	}, "\n")
+	if out, err := runPyScript(t, "-c", pyDirect,
+		filepath.Join(skillDir, "references", "icon-catalog.json"),
+		validateScript,
+		previewScript,
+	); err != nil {
+		t.Fatalf("direct validate_inline_svg_xml contract failed: %v\n%s", err, out)
+	}
+}
+
+func TestArchitectureDiagramsAWS4DirectAndZoneClearance(t *testing.T) {
+	t.Parallel()
+	skillDir := filepath.Join("skills", "architecture-diagrams")
+	validateScript := filepath.Join(skillDir, "scripts", "validate_drawio.py")
+	tmp := t.TempDir()
+
+	// 1. aws4_direct must reject resource-icon-only shape used directly (shape=mxgraph.aws4.lambda),
+	// while allowing resourceIcon;resIcon=mxgraph.aws4.lambda, direct_shapes, and layout helpers.
+	awsBad := filepath.Join(tmp, "aws_bad.drawio")
+	if err := os.WriteFile(awsBad, []byte(wrapDrawioCells(
+		`<mxCell id="bad_res_direct" value="Lambda" style="shape=mxgraph.aws4.lambda;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="40" height="40" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", awsBad); err == nil {
+		t.Fatalf("validate_drawio accepted resource-icon-only mxgraph.aws4.lambda as direct shape:\n%s", out)
+	}
+
+	awsGood := filepath.Join(tmp, "aws_good.drawio")
+	if err := os.WriteFile(awsGood, []byte(wrapDrawioCells(
+		`<mxCell id="ok_res" value="Lambda" style="shape=mxgraph.aws4.resourceIcon;resIcon=mxgraph.aws4.lambda;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="40" height="40" as="geometry"/></mxCell>`+
+			`<mxCell id="ok_dir" value="ALB" style="shape=mxgraph.aws4.application_load_balancer;" vertex="1" parent="1"><mxGeometry x="80" y="20" width="40" height="40" as="geometry"/></mxCell>`+
+			`<mxCell id="ok_grp" value="VPC" style="container=1;shape=mxgraph.aws4.group;" vertex="1" parent="1"><mxGeometry x="20" y="80" width="120" height="80" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", awsGood); err != nil {
+		t.Fatalf("validate_drawio rejected valid aws4 shapes: %v\n%s", err, out)
+	}
+
+	// 2. 28px zone header clearance: y=25 inside labeled top-aligned container fails --strict, y=28 passes --strict.
+	zoneTight := filepath.Join(tmp, "zone_y25.drawio")
+	if err := os.WriteFile(zoneTight, []byte(wrapDrawioCells(
+		`<mxCell id="z1" value="Zone" style="container=1;verticalAlign=top;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="200" height="120" as="geometry"/></mxCell>`+
+			`<mxCell id="c_y25" value="Card" style="rounded=1;" vertex="1" parent="z1"><mxGeometry x="20" y="25" width="120" height="48" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", zoneTight); err == nil || !strings.Contains(out, "reserve >= 28px for zone title") {
+		t.Fatalf("validate_drawio --strict did not flag y=25 inside labeled zone: err=%v\n%s", err, out)
+	}
+
+	zoneOK := filepath.Join(tmp, "zone_y28.drawio")
+	if err := os.WriteFile(zoneOK, []byte(wrapDrawioCells(
+		`<mxCell id="z1" value="Zone" style="container=1;verticalAlign=top;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="200" height="120" as="geometry"/></mxCell>`+
+			`<mxCell id="c_y28" value="Card" style="rounded=1;" vertex="1" parent="z1"><mxGeometry x="20" y="28" width="120" height="48" as="geometry"/></mxCell>`,
+	)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := runPyScript(t, validateScript, "--strict", zoneOK); err != nil {
+		t.Fatalf("validate_drawio --strict rejected y=28 boundary: %v\n%s", err, out)
+	}
+}
+
+func TestArchitectureDiagramsNoPycacheBarePython(t *testing.T) {
+	t.Parallel()
+	skillDir := filepath.Join("skills", "architecture-diagrams")
+	tmp := t.TempDir()
+	for _, sub := range []string{"scripts", "references", "assets", "probe"} {
+		if err := os.MkdirAll(filepath.Join(tmp, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scripts := []string{"drawio_icons.py", "validate_drawio.py", "preview_drawio.py"}
+	for _, s := range scripts {
+		b, err := os.ReadFile(filepath.Join(skillDir, "scripts", s))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, "scripts", s), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, rel := range []string{
+		filepath.Join("references", "icon-catalog.json"),
+		filepath.Join("assets", "starter-gcp-blueprint.drawio"),
+	} {
+		b, err := os.ReadFile(filepath.Join(skillDir, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(tmp, rel), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(tmp, "probe", "probe_mod.py"), []byte("PROBE = 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. AST check: top-level sys.dont_write_bytecode = True and zero cross-script imports.
+	astProbe := strings.Join([]string{
+		"import ast, pathlib, sys",
+		"scripts = {'drawio_icons', 'validate_drawio', 'preview_drawio'}",
+		"for p in sys.argv[1:]:",
+		"    tree = ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p)",
+		"    has_flag = False",
+		"    for node in tree.body:",
+		"        if isinstance(node, ast.Assign):",
+		"            for tgt in node.targets:",
+		"                if isinstance(tgt, ast.Attribute) and isinstance(tgt.value, ast.Name) and tgt.value.id == 'sys' and tgt.attr == 'dont_write_bytecode':",
+		"                    if isinstance(node.value, ast.Constant) and node.value.value is True:",
+		"                        has_flag = True",
+		"    if not has_flag:",
+		"        raise SystemExit(f'{p}: missing top-level sys.dont_write_bytecode = True')",
+		"    for node in ast.walk(tree):",
+		"        if isinstance(node, ast.Import):",
+		"            for alias in node.names:",
+		"                if alias.name.split('.')[0] in scripts:",
+		"                    raise SystemExit(f'{p}: forbidden cross-script import {alias.name}')",
+		"        elif isinstance(node, ast.ImportFrom) and node.module:",
+		"            if node.module.split('.')[0] in scripts:",
+		"                raise SystemExit(f'{p}: forbidden cross-script from-import {node.module}')",
+	}, "\n")
+	if out, err := runPyScript(t, "-c", astProbe,
+		filepath.Join(tmp, "scripts", "drawio_icons.py"),
+		filepath.Join(tmp, "scripts", "validate_drawio.py"),
+		filepath.Join(tmp, "scripts", "preview_drawio.py"),
+	); err != nil {
+		t.Fatalf("AST bytecode/standalone check failed: %v\n%s", err, out)
+	}
+
+	// 2. Direct execution under bare python3 (no -B) and PYTHONSAFEPATH=1 / -I.
+	directCmds := [][]string{
+		{filepath.Join(tmp, "scripts", "drawio_icons.py"), "search", "cloud run"},
+		{"-I", filepath.Join(tmp, "scripts", "drawio_icons.py"), "style", "gcp:cloud_run"},
+		{filepath.Join(tmp, "scripts", "validate_drawio.py"), "--strict", filepath.Join(tmp, "assets", "starter-gcp-blueprint.drawio")},
+		{"-I", filepath.Join(tmp, "scripts", "validate_drawio.py"), "--strict", filepath.Join(tmp, "assets", "starter-gcp-blueprint.drawio")},
+		{filepath.Join(tmp, "scripts", "preview_drawio.py"), filepath.Join(tmp, "assets", "starter-gcp-blueprint.drawio"), "--out", filepath.Join(tmp, "out1.svg")},
+		{"-I", filepath.Join(tmp, "scripts", "preview_drawio.py"), filepath.Join(tmp, "assets", "starter-gcp-blueprint.drawio"), "--out", filepath.Join(tmp, "out2.svg")},
+	}
+	for _, args := range directCmds {
+		if out, err := runBarePy(t, tmp, []string{"PYTHONSAFEPATH=1"}, args...); err != nil {
+			t.Fatalf("bare python3 %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	// 3. Imported execution via runpy.run_path under bare python3 (no -B) sets sys.dont_write_bytecode
+	// and prevents subsequent module imports from creating __pycache__.
+	importProbe := strings.Join([]string{
+		"import importlib, runpy, sys",
+		"sys.path.insert(0, sys.argv[1])",
+		"for i, script in enumerate(sys.argv[2:]):",
+		"    sys.dont_write_bytecode = False",
+		"    runpy.run_path(script)",
+		"    assert sys.dont_write_bytecode is True, f'{script} did not set sys.dont_write_bytecode = True'",
+		"    importlib.invalidate_caches()",
+		"    mod = importlib.import_module('probe_mod')",
+		"    importlib.reload(mod)",
+	}, "\n")
+	if out, err := runBarePy(t, tmp, nil, "-c", importProbe,
+		filepath.Join(tmp, "probe"),
+		filepath.Join(tmp, "scripts", "drawio_icons.py"),
+		filepath.Join(tmp, "scripts", "validate_drawio.py"),
+		filepath.Join(tmp, "scripts", "preview_drawio.py"),
+	); err != nil {
+		t.Fatalf("bare python3 import/dont_write_bytecode probe failed: %v\n%s", err, out)
+	}
+
+	// 4. Verify zero __pycache__ or .pyc/.pyo in both tmp and skills/architecture-diagrams.
+	for _, root := range []string{tmp, skillDir} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && d.Name() == "__pycache__" {
+				t.Errorf("unexpected __pycache__ directory at %s", path)
+			}
+			if strings.HasSuffix(d.Name(), ".pyc") || strings.HasSuffix(d.Name(), ".pyo") {
+				t.Errorf("unexpected bytecode file at %s", path)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
