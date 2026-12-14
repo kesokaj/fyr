@@ -251,6 +251,87 @@ func TestContextKneeCueSentinelAndDedup(t *testing.T) {
 	}
 }
 
+func TestDedupContextKneeWarningWithAutoContinue(t *testing.T) {
+	t.Parallel()
+	if len(ContextKneeAutoContinueCue) > 125 {
+		t.Fatalf("ContextKneeAutoContinueCue len = %d, want <= 125", len(ContextKneeAutoContinueCue))
+	}
+	if ContextKneeCue(false) != ContextKneeHandoffCue {
+		t.Fatalf("ContextKneeCue(false) = %q, want %q", ContextKneeCue(false), ContextKneeHandoffCue)
+	}
+	if ContextKneeCue(true) != ContextKneeAutoContinueCue {
+		t.Fatalf("ContextKneeCue(true) = %q, want %q", ContextKneeCue(true), ContextKneeAutoContinueCue)
+	}
+	for _, want := range []string{"/fyr-handoff", "auto-spawn enabled", "fresh conversation", "fyr checkpoint save", "/compact"} {
+		if !strings.Contains(ContextKneeAutoContinueCue, want) {
+			t.Fatalf("ContextKneeAutoContinueCue = %q, missing %q", ContextKneeAutoContinueCue, want)
+		}
+	}
+
+	home := t.TempDir()
+	est := 305_000
+	state := readledger.SessionState{GenerationID: 0, TurnCount: 2, EstTokens: est}
+
+	fullCompat, shortCompat := DedupContextKneeWarning(home, "conv-compat", "gemini-4-neon-high", state, nil)
+	fullOff, shortOff := DedupContextKneeWarningWithAutoContinue(home, "conv-off", "gemini-4-neon-high", state, nil, false)
+	if fullOff != fullCompat || shortOff != shortCompat {
+		t.Fatalf("autoContinue=false diverged from DedupContextKneeWarning:\n  off=(%q, %q)\n  compat=(%q, %q)", fullOff, shortOff, fullCompat, shortCompat)
+	}
+	if strings.Contains(fullOff, "auto-spawn enabled") || strings.Contains(shortOff, "auto-spawn enabled") {
+		t.Fatalf("disabled cue must not mention auto-spawn enabled: full=%q short=%q", fullOff, shortOff)
+	}
+	if len(shortOff) > 220 {
+		t.Fatalf("disabled short warning len = %d, want <= 220: %q", len(shortOff), shortOff)
+	}
+
+	seen := map[string]bool{}
+	mark := func(_ string, _, _ int, key string) bool {
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		return true
+	}
+	fullOn, shortOn := DedupContextKneeWarningWithAutoContinue(home, "conv-on", "gemini-4-neon-high", state, mark, true)
+	for _, want := range []string{"[CONTEXT_KNEE_WARNING]", "/fyr-handoff", "auto-spawn enabled", "fresh conversation", "fyr checkpoint save", "/compact"} {
+		if !strings.Contains(fullOn, want) {
+			t.Fatalf("enabled full warning missing %q: %q", want, fullOn)
+		}
+	}
+	if !strings.Contains(shortOn, ContextKneeAutoContinueCue) {
+		t.Fatalf("enabled short warning missing auto-continue cue: %q", shortOn)
+	}
+	if len(shortOn) > 220 {
+		t.Fatalf("enabled short warning len = %d, want <= 220: %q", len(shortOn), shortOn)
+	}
+	if f2, s2 := DedupContextKneeWarningWithAutoContinue(home, "conv-on", "gemini-4-neon-high", state, mark, true); f2 != "" || s2 != "" {
+		t.Fatalf("duplicate DedupContextKneeWarningWithAutoContinue emitted (%q, %q)", f2, s2)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		short        string
+		wantAutoHint bool
+	}{
+		{"disabled", shortOff, false},
+		{"enabled", shortOn, true},
+	} {
+		b := BuildPreInvocationBannerBaseWithMeta(vet.Result{Gate: vet.GateEnrichAndProceed, Intent: vet.IntentTask}, TurnBannerMeta{
+			ContextKneeWarning:   tc.short,
+			SessionModelResolved: true,
+		})
+		if len(b.TokenKneeWarning) > 220 {
+			t.Fatalf("%s TokenKneeWarning len = %d, want <= 220: %q", tc.name, len(b.TokenKneeWarning), b.TokenKneeWarning)
+		}
+		if b.TokenKneeWarning != tc.short {
+			t.Fatalf("%s TokenKneeWarning was truncated or altered:\n  got:  %q\n  want: %q", tc.name, b.TokenKneeWarning, tc.short)
+		}
+		if gotAuto := strings.Contains(b.TokenKneeWarning, "auto-spawn enabled"); gotAuto != tc.wantAutoHint {
+			t.Fatalf("%s TokenKneeWarning auto-spawn enabled = %v, want %v: %q", tc.name, gotAuto, tc.wantAutoHint, b.TokenKneeWarning)
+		}
+	}
+}
+
 func TestTelemetryFilesNoAddedSecretPatterns(t *testing.T) {
 	t.Parallel()
 	for _, rel := range []string{"telemetry_json.go", "process_artifact.go", "telemetry_test.go"} {

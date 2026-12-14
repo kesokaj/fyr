@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/hooks"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -1082,4 +1083,77 @@ func TestEmptyConvIDKneeDedupAcrossTurnsAndMidTurnCompass(t *testing.T) {
 			assertKneeBanner(t, sys3, parseStructuredBanner(t, sys3), "")
 		}
 	})
+}
+
+func TestContextKneeAutoContinueCue(t *testing.T) {
+	t.Parallel()
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name         string
+		setup        func(t *testing.T, home, dir string)
+		wantAutoHint bool
+	}{
+		{
+			name:         "disabled_default",
+			setup:        func(*testing.T, string, string) {},
+			wantAutoHint: false,
+		},
+		{
+			name: "enabled_project",
+			setup: func(t *testing.T, home, dir string) {
+				if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{ProjectRoot: dir}); err != nil {
+					t.Fatalf("ContinuationOn: %v", err)
+				}
+			},
+			wantAutoHint: true,
+		},
+		{
+			name: "on_pre_compact_false",
+			setup: func(t *testing.T, home, dir string) {
+				if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{
+					ProjectRoot:  dir,
+					OnPreCompact: boolPtr(false),
+				}); err != nil {
+					t.Fatalf("ContinuationOn(on_pre_compact=false): %v", err)
+				}
+			},
+			wantAutoHint: false,
+		},
+		{
+			name: "corrupt_config_fail_open",
+			setup: func(t *testing.T, home, _ string) {
+				cfgPath := conversations.ContinuationConfigPath(home)
+				if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cfgPath, []byte("{bad-json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantAutoHint: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := setupHookRepo(t)
+			home := t.TempDir()
+			tc.setup(t, home, dir)
+			transcript := filepath.Join(t.TempDir(), "knee-"+tc.name+".jsonl")
+			msg, b := runKneeHookTurn(t, home, dir, transcript, "conv-knee-auto-"+tc.name, 1, map[string]any{"modelName": "gemini-4-neon-high"}, 1_220_000)
+			assertKneeBanner(t, msg, b, ">= 300K 60% model knee")
+			if len(b.TokenKneeWarning) > 220 {
+				t.Fatalf("TokenKneeWarning len = %d, want <= 220: %q", len(b.TokenKneeWarning), b.TokenKneeWarning)
+			}
+			for _, want := range []string{"fyr checkpoint save", "/compact", "/fyr-handoff", "fresh conversation"} {
+				if !strings.Contains(b.TokenKneeWarning, want) {
+					t.Errorf("TokenKneeWarning missing %q: %q", want, b.TokenKneeWarning)
+				}
+			}
+			if got := strings.Contains(b.TokenKneeWarning, "auto-spawn enabled"); got != tc.wantAutoHint {
+				t.Errorf("TokenKneeWarning auto-spawn enabled = %v, want %v: %q", got, tc.wantAutoHint, b.TokenKneeWarning)
+			}
+		})
+	}
 }

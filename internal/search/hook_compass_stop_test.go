@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -541,5 +542,127 @@ func runPreCompactFallbackCase(t *testing.T, home, dir string) {
 		appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(3, ossModel, 62_000))
 		rDue, _ := runPreCompactHook(t, home, dir, tc.conv, tr, 3, tc.model, prompt, true)
 		assertCompassMsgBounds(t, rDue, "[PRE_COMPACT_DUE]")
+	}
+}
+
+func TestMidTurnPreCompactAutoContinueCues(t *testing.T) {
+	t.Parallel()
+	const (
+		prompt    = "Fix ReconcileProjectIndex in service.go"
+		neonModel = "gemini-4-neon-high"
+	)
+	boolPtr := func(v bool) *bool { return &v }
+	cases := []struct {
+		name         string
+		setup        func(t *testing.T, home, dir string)
+		wantAutoHint bool
+	}{
+		{
+			name:         "disabled_default",
+			setup:        func(*testing.T, string, string) {},
+			wantAutoHint: false,
+		},
+		{
+			name: "enabled_project",
+			setup: func(t *testing.T, home, dir string) {
+				if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{ProjectRoot: dir}); err != nil {
+					t.Fatalf("ContinuationOn: %v", err)
+				}
+			},
+			wantAutoHint: true,
+		},
+		{
+			name: "on_pre_compact_false",
+			setup: func(t *testing.T, home, dir string) {
+				if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{
+					ProjectRoot:  dir,
+					OnPreCompact: boolPtr(false),
+				}); err != nil {
+					t.Fatalf("ContinuationOn(on_pre_compact=false): %v", err)
+				}
+			},
+			wantAutoHint: false,
+		},
+		{
+			name: "corrupt_config_fail_open",
+			setup: func(t *testing.T, home, _ string) {
+				cfgPath := conversations.ContinuationConfigPath(home)
+				if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cfgPath, []byte("{corrupt-json"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantAutoHint: false,
+		},
+		{
+			name: "sentinel_blocks_auto_continue",
+			setup: func(t *testing.T, home, dir string) {
+				if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{ProjectRoot: dir}); err != nil {
+					t.Fatalf("ContinuationOn: %v", err)
+				}
+				sent := conversations.ContinuationProjectSentinelPath(dir)
+				if err := os.MkdirAll(filepath.Dir(sent), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(sent, []byte("1\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantAutoHint: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir, home := setupIndexedCompassRepo(t)
+			tc.setup(t, home, dir)
+			convID := "conv-precompact-auto-" + tc.name
+			tr := filepath.Join(t.TempDir(), "tr.jsonl")
+
+			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(1, neonModel, 100_000))
+			if r, _ := runPreCompactHook(t, home, dir, convID, tr, 1, neonModel, prompt, false); len(r.InjectSteps) != 1 {
+				t.Fatalf("turn 1 = %+v", r)
+			}
+
+			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(2, neonModel, 240_000))
+			rDue, elapsedDue := runPreCompactHook(t, home, dir, convID, tr, 2, neonModel, prompt, true)
+			if limit := compassLatencyLimit(); elapsedDue >= limit {
+				t.Errorf("[PRE_COMPACT_DUE] latency = %v, want < %v", elapsedDue, limit)
+			}
+			dueMsg := assertCompassMsgBounds(t, rDue, "[PRE_COMPACT_DUE]")
+			for _, want := range []string{"fyr checkpoint save --next", "/compact <focus + next>", "/fyr-handoff"} {
+				if !strings.Contains(dueMsg, want) {
+					t.Errorf("[PRE_COMPACT_DUE] missing %q:\n%s", want, dueMsg)
+				}
+			}
+			if got := strings.Contains(dueMsg, "auto-spawn enabled"); got != tc.wantAutoHint {
+				t.Errorf("[PRE_COMPACT_DUE] auto-spawn enabled = %v, want %v:\n%s", got, tc.wantAutoHint, dueMsg)
+			}
+
+			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(3, neonModel, 305_000))
+			rHard, elapsedHard := runPreCompactHook(t, home, dir, convID, tr, 3, neonModel, prompt, true)
+			if limit := compassLatencyLimit(); elapsedHard >= limit {
+				t.Errorf("[PRE_COMPACT_HARD] latency = %v, want < %v", elapsedHard, limit)
+			}
+			hardMsg := assertCompassMsgBounds(t, rHard, "[PRE_COMPACT_HARD]")
+			for _, want := range []string{"fyr checkpoint save", "/compact", "/fyr-handoff"} {
+				if !strings.Contains(hardMsg, want) {
+					t.Errorf("[PRE_COMPACT_HARD] missing %q:\n%s", want, hardMsg)
+				}
+			}
+			if got := strings.Contains(hardMsg, "auto-spawn enabled"); got != tc.wantAutoHint {
+				t.Errorf("[PRE_COMPACT_HARD] auto-spawn enabled = %v, want %v:\n%s", got, tc.wantAutoHint, hardMsg)
+			}
+			if tc.wantAutoHint {
+				for _, want := range []string{"fyr checkpoint save --next", "/compact <focus + next>"} {
+					if !strings.Contains(hardMsg, want) {
+						t.Errorf("[PRE_COMPACT_HARD] auto-enabled missing %q:\n%s", want, hardMsg)
+					}
+				}
+			}
+		})
 	}
 }

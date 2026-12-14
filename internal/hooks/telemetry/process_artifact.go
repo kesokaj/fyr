@@ -34,6 +34,12 @@ func ContextKneeSentinelKey(est, knee int64) string {
 
 // DedupContextKneeWarning emits a once-per-bucket context-knee warning when state crosses the model knee.
 func DedupContextKneeWarning(home, convID, sessionModel string, state readledger.SessionState, markOnce func(convID string, genID, turnNum int, key string) bool) (string, string) {
+	return DedupContextKneeWarningWithAutoContinue(home, convID, sessionModel, state, markOnce, false)
+}
+
+// DedupContextKneeWarningWithAutoContinue emits a once-per-bucket context-knee warning
+// with either the default or auto-spawn-aware /fyr-handoff cue.
+func DedupContextKneeWarningWithAutoContinue(home, convID, sessionModel string, state readledger.SessionState, markOnce func(convID string, genID, turnNum int, key string) bool, autoContinue bool) (string, string) {
 	knee := models.ContextKneeTokensForHome(home, sessionModel)
 	if knee <= 0 || int64(state.EstTokens) < knee {
 		return "", ""
@@ -46,8 +52,9 @@ func DedupContextKneeWarning(home, convID, sessionModel string, state readledger
 	if knee >= 1000 {
 		kneeLabel = fmt.Sprintf("%dK", (knee+500)/1000)
 	}
-	full := fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s.", state.EstTokens/1000, kneeLabel, ContextKneeHandoffCue)
-	short := fmt.Sprintf("%dk tokens (>= %s 60%% model knee) — %s", state.EstTokens/1000, kneeLabel, ContextKneeHandoffCue)
+	cue := ContextKneeCue(autoContinue)
+	full := fmt.Sprintf("[CONTEXT_KNEE_WARNING] Session context is ~%dk tokens (>= %s 60%% model knee) — %s.", state.EstTokens/1000, kneeLabel, cue)
+	short := fmt.Sprintf("%dk tokens (>= %s 60%% model knee) — %s", state.EstTokens/1000, kneeLabel, cue)
 	return full, short
 }
 

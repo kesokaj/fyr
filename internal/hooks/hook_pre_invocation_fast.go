@@ -252,12 +252,17 @@ func dedupContextKnee(home string, sc *Scope, convID, modelID string, state read
 		convID = readledger.NormalizeConvID(convID)
 	}
 	var db *sql.DB
+	var root string
 	if sc != nil {
 		db = sc.St.DB()
+		if len(sc.Projects) > 0 {
+			root = sc.Projects[0]
+		}
 	}
-	return telemetry.DedupContextKneeWarning(home, convID, modelID, state, func(cID string, genID, turnNum int, sent string) bool {
+	autoContinue := hookAutoContinuePreCompact(home, root)
+	return telemetry.DedupContextKneeWarningWithAutoContinue(home, convID, modelID, state, func(cID string, genID, turnNum int, sent string) bool {
 		return MarkSessionSentinelOnce(db, cID, genID, turnNum, sent)
-	})
+	}, autoContinue)
 }
 
 func buildTurnCompactRehydrate(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState) string {

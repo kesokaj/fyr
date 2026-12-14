@@ -160,7 +160,18 @@ func BuildPreInvocationBannerBaseWithMeta(res vet.Result, meta TurnBannerMeta) P
 	return b
 }
 
-const ContextKneeHandoffCue = "finish current step, run fyr checkpoint save and /compact <focus> to continue here, or /fyr-handoff for a fresh conversation"
+const (
+	ContextKneeHandoffCue      = "finish current step, run fyr checkpoint save and /compact <focus> to continue here, or /fyr-handoff for a fresh conversation"
+	ContextKneeAutoContinueCue = "finish step, run /fyr-handoff (auto-spawn enabled) for a fresh conversation, or fyr checkpoint save and /compact <focus>"
+)
+
+// ContextKneeCue returns the context-knee action cue for disabled or auto-continue-enabled sessions.
+func ContextKneeCue(autoContinue bool) string {
+	if autoContinue {
+		return ContextKneeAutoContinueCue
+	}
+	return ContextKneeHandoffCue
+}
 
 func setBannerKneeWarning(dst *string, warn string) {
 	clean := vet.CollapseOneLine(Printable(warn), 220)
