@@ -289,6 +289,8 @@ type run struct {
 	appliedReportDate string
 	installPending    bool
 	haltReason        string
+	kickoffBytes      int
+	evidenceDropped   int
 	sweepCache        *projectPassCache
 	autoLogs          map[string]*trail.LogEntry
 	autoProposalLogs  map[string]*autoProposalLog

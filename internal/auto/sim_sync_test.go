@@ -429,6 +429,18 @@ func TestSIMAutoLearningInput(t *testing.T) {
 			if beginIdx < 0 || endIdx < 0 || kSimIdx < 0 || beginIdx >= kSimIdx || kSimIdx >= endIdx {
 				t.Fatalf("%s: SIM not wrapped inside cryptographic fence (begin=%d sim=%d end=%d)", tc.Class, beginIdx, kSimIdx, endIdx)
 			}
+			if tc.Class == ClassHarnessEdit || tc.Class == ClassDistill {
+				if len(kBytes) > 8192 {
+					t.Fatalf("%s: compact Kickoff len = %d > 8192", tc.Class, len(kBytes))
+				}
+				simFile, err := os.ReadFile(filepath.Join(root, ".agents", "scratch", "auto-input", "sim.md"))
+				if err != nil || !strings.Contains(string(simFile), "SIM-P001") {
+					t.Fatalf("%s: staged sim.md missing SIM-P001: err=%v", tc.Class, err)
+				}
+				if _, err := os.Lstat(filepath.Join(root, ".agents", "scratch", "auto-input", "context.md")); !os.IsNotExist(err) {
+					t.Errorf("%s: unexpected duplicate context.md in disk-tree staging", tc.Class)
+				}
+			}
 		}
 	})
 

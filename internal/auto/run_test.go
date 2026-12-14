@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
 )
 
@@ -571,5 +572,69 @@ func TestAutoRunFifoRefused(t *testing.T) {
 				t.Fatal("the run hung on a fifo")
 			}
 		})
+	}
+}
+
+func TestAutoRunTracksKickoffBytesAndEvidenceDropped(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	root := initGitRepo(t)
+	writeTree(t, root, ".gitignore", ".agents/scratch/\n")
+	for i := 0; i < 6; i++ {
+		seedDiskTreeConversation(t, home, root, fmt.Sprintf("run-conv-%02d", i), strings.Repeat("r", 55<<10), "")
+	}
+
+	r := &run{o: Options{Home: home, RealHome: home, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
+	task := Task{Class: ClassHarnessEdit, Outcome: OutcomeEvalGate, ID: "PROPOSAL-1", Kept: []string{"skills/alpha/"}, Count: 6}
+	k, err := writeKickoff(home, runAt, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.prepareLearningWorker(root, &Project{}, task, k.Path); err != nil {
+		t.Fatalf("prepareLearningWorker: %v", err)
+	}
+	defer cleanLearningInput(root)
+
+	kBytes, err := os.ReadFile(k.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.kickoffBytes != len(kBytes) || r.kickoffBytes <= 0 || r.kickoffBytes > 8192 {
+		t.Errorf("r.kickoffBytes = %d, file len = %d (want match and <= 8192)", r.kickoffBytes, len(kBytes))
+	}
+	if r.evidenceDropped <= 0 {
+		t.Errorf("r.evidenceDropped = %d, want > 0 when 6x55KiB exceeds 256 KiB cap", r.evidenceDropped)
+	}
+
+	// Inline class also records kickoffBytes and evidenceDropped on *run.
+	g := brain.Options{Home: home, Global: true, Now: func() time.Time { return runAt }}
+	for i := 0; i < 16; i++ {
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", Status: "queued", Project: root,
+			Title: fmt.Sprintf("Inline Prop %02d", i),
+			Body:  strings.NewReader(strings.Repeat("proposal-line\n", 180)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rInline := &run{o: Options{Home: home, RealHome: home, Repo: root, Now: func() time.Time { return runAt }}, cfg: Config{ConversationIdle: "1h"}}
+	tInline := Task{Class: ClassRetroLite, Outcome: OutcomeDrafts, DraftsOnly: true, Count: 6}
+	kInline, err := writeKickoff(home, runAt.Add(time.Minute), tInline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rInline.prepareLearningWorker(root, &Project{}, tInline, kInline.Path); err != nil {
+		t.Fatalf("prepareLearningWorker(inline): %v", err)
+	}
+	kInlineBytes, err := os.ReadFile(kInline.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rInline.kickoffBytes != len(kInlineBytes) || rInline.kickoffBytes <= 0 {
+		t.Errorf("rInline.kickoffBytes = %d, file len = %d", rInline.kickoffBytes, len(kInlineBytes))
+	}
+	if rInline.evidenceDropped <= 0 {
+		t.Errorf("rInline.evidenceDropped = %d, want > 0 on oversized inline corpus", rInline.evidenceDropped)
 	}
 }
