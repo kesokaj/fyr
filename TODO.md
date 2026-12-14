@@ -8,8 +8,7 @@
 
 ## Now
 
-**Phase 6 (Coordinator closing)** — `PLAN-2026-12-14-0802-plan-harness2-learnings-2026-12-14` (`ADR-003` accepted):
-- [ ] Phase 6 — PRD/SPEC parity, benchmarks, isolated scratch smoke, live `fyr eval --runs 3`, security & reviewer DoD, `fyr verify`
+None.
 
 ## Next
 
