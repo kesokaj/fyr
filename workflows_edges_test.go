@@ -4489,7 +4489,7 @@ func TestWorkflowPhaseLoopJudgePanelEscalateHalt(t *testing.T) {
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
   gate)
-    printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"panel exhausted 3/3 tries without 2/3 consensus (pass=1 fail=1 error=1); dissent artifact: .agents/scratch/agents/dissent.md"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'
+    printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"panel exhausted 2/2 tries without 2/3 consensus (pass=1 fail=1 error=1); dissent artifact: .agents/scratch/agents/dissent.md"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'
     exit 1
     ;;
   metrics) exit 0 ;;
@@ -4530,7 +4530,7 @@ esac`
 			t.Fatalf("expected 0 defect_packets on immediate panel ESCALATE, got %+v", pkts)
 		}
 		reason, _ := s0["escalation_reason"].(string)
-		if !strings.Contains(reason, "panel exhausted 3/3 tries without 2/3 consensus") {
+		if !strings.Contains(reason, "panel exhausted 2/2 tries without 2/3 consensus") {
 			t.Fatalf("escalation_reason = %q, want finding detail", reason)
 		}
 		rawLog, err := os.ReadFile(logFile)
