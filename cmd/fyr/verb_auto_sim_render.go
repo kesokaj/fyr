@@ -41,6 +41,9 @@ type simRecordJSONDoc struct {
 	FieldStatus      string   `json:"field_status"`
 	FieldMetric      string   `json:"field_metric"`
 	FieldBaseline    *float64 `json:"field_baseline"`
+	Cue              string   `json:"cue"`
+	Attribution      string   `json:"attribution"`
+	DiffSig          string   `json:"diff_sig"`
 	Provenance       string   `json:"provenance"`
 }
 
@@ -108,6 +111,9 @@ func buildSIMRecordInput(doc simRecordJSONDoc) brain.SIMRecordInput {
 		FieldStatus:      doc.FieldStatus,
 		FieldMetric:      doc.FieldMetric,
 		FieldBaseline:    doc.FieldBaseline,
+		Cue:              doc.Cue,
+		Attribution:      doc.Attribution,
+		DiffSig:          doc.DiffSig,
 		Provenance:       doc.Provenance,
 	}
 	applySIMRecordDefaults(&in)
@@ -150,7 +156,8 @@ func autoSIMUsageErr(out io.Writer, reason string) error {
 	if reason != "" {
 		fmt.Fprintln(out, search.Printable(reason))
 	}
-	fmt.Fprintln(out, "usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S] [--limit N] [--json]")
+	fmt.Fprintln(out, "usage: fyr auto sim status [--json]")
+	fmt.Fprintln(out, "       fyr auto sim list [--signal SIG] [--path PREFIX] [--status S] [--limit N] [--json]")
 	fmt.Fprintln(out, "       fyr auto sim show <SIM-ID> [--json]")
 	fmt.Fprintln(out, "       fyr auto sim record --json-in [--json]")
 	fmt.Fprintln(out, "       fyr auto sim merge <OLD-ID> <TARGET-ID> [--provenance P] [--json]")
@@ -159,17 +166,31 @@ func autoSIMUsageErr(out io.Writer, reason string) error {
 }
 
 func autoSIMHelp() string {
-	return `usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
+	return `usage: fyr auto sim status [--json]
+       fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
                          [--limit N] [--json]
        fyr auto sim show <SIM-ID> [--json]
        fyr auto sim record --json-in [--json]
        fyr auto sim merge <OLD-ID> <TARGET-ID> [--provenance P] [--json]
 
 Manage the global Self-Improvement Memory (SIM) ledger in
-~/.config/fyr/brain.db. list and show are read-only; record and merge mutate
-brain.db. record reads a JSON payload from stdin via --json-in.
+~/.config/fyr/brain.db. status, list, and show are read-only; record and
+merge mutate brain.db. record reads a JSON payload from stdin via
+--json-in.
 
 ` + helpLast + "\n"
+}
+
+func renderAutoSIMStatus(w io.Writer, s brain.SIMStatusSummary, asJSON bool) error {
+	if asJSON {
+		return writePrettyJSON(w, s)
+	}
+	fmt.Fprintf(w, "problems: active=%d resolved=%d\n", s.ActiveProblems, s.ResolvedProblems)
+	fmt.Fprintf(w, "attempts: total=%d kept=%d not_kept=%d reverted=%d\n",
+		s.TotalAttempts, s.KeptAttempts, s.NotKeptAttempts, s.RevertedAttempts)
+	fmt.Fprintf(w, "attribution: isolated=%d confounded=%d no_observed_effect=%d dup_short_circuits=%d\n",
+		s.IsolatedCount, s.ConfoundedCount, s.NoEffectCount, s.DupShortCircuits)
+	return nil
 }
 
 func writePrettyJSON(w io.Writer, v any) error {
@@ -234,6 +255,12 @@ func renderAutoSIMShow(w io.Writer, d brain.SIMProblemDetail, asJSON bool) error
 func renderAutoSIMAttempt(w io.Writer, a brain.SIMAttempt) {
 	fmt.Fprintf(w, "  #%d  %s  source=%s  verdict=%s  field=%s  provenance=%s\n",
 		a.ID, search.Printable(a.CreatedAt), a.SourceKind, a.EvalVerdict, a.FieldStatus, a.Provenance)
+	if a.Attribution != "" {
+		fmt.Fprintf(w, "    attribution: %s\n", search.Printable(a.Attribution))
+	}
+	if a.Cue != "" {
+		fmt.Fprintf(w, "    cue: %s\n", search.Printable(a.Cue))
+	}
 	fmt.Fprintf(w, "    what: %s\n", search.Printable(a.What))
 	if a.ProposerModel != "" || a.PolicyModel != "" {
 		fmt.Fprintf(w, "    models: proposer=%s policy=%s\n",

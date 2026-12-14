@@ -3,6 +3,8 @@ package brain
 import (
 	"database/sql"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -202,5 +204,146 @@ func TestSIMOperatorGuard(t *testing.T) {
 	}
 	if _, err := MergeSIMProblem(home, opRes.ProblemID, derRes.ProblemID, "operator", fixed.Add(7*time.Minute)); err != nil {
 		t.Fatalf("operator merge of operator problem: %v", err)
+	}
+}
+
+func buildV5SIMStore(t *testing.T, home string) string {
+	t.Helper()
+	p := Path(home)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 5; i++ {
+		if _, err := db.Exec(migrations[i]); err != nil {
+			t.Fatalf("migration %d: %v", i+1, err)
+		}
+	}
+	if _, err := db.Exec(`PRAGMA user_version = 5`); err != nil {
+		t.Fatal(err)
+	}
+	ts := fixed.UTC().Format(time.RFC3339)
+	if _, err := db.Exec(`INSERT INTO sim_problems(id, root_cause, norm_root_cause, mechanism_class, signal_id, target_paths, status, provenance, opened_at, updated_at)
+		VALUES('SIM-P001', 'Legacy v5 problem', 'legacy v5 problem', 'prompt_guidance', 'sig:global:legacy_v5', 'skills/legacy/SKILL.md', 'active', 'derived', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO sim_attempts(problem_id, source_kind, what, eval_verdict, field_status, provenance, created_at, updated_at)
+		VALUES('SIM-P001', 'auto_harness_edit', 'legacy v5 attempt', 'not_kept', 'n/a', 'derived', ?, ?)`, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestSIMv6AttributionAndStatus(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	dbPath := buildV5SIMStore(t, home)
+
+	// 1. Read-only queries tolerate unmigrated v5 store without mutating user_version.
+	stV5, err := GetSIMStatus(home)
+	if err != nil || stV5.ActiveProblems != 1 || stV5.TotalAttempts != 1 || stV5.NotKeptAttempts != 1 || stV5.DupShortCircuits != 0 {
+		t.Fatalf("GetSIMStatus on v5 = (%+v, %v)", stV5, err)
+	}
+	detV5, err := GetSIMProblem(home, "SIM-P001")
+	if err != nil || len(detV5.Attempts) != 1 || detV5.Attempts[0].Attribution != "" || detV5.Attempts[0].Cue != "" {
+		t.Fatalf("GetSIMProblem on v5 = (%+v, %v)", detV5, err)
+	}
+	if uv := readUserVersion(t, dbPath); uv != 5 {
+		t.Fatalf("user_version after read-only v5 reads = %d, want 5", uv)
+	}
+
+	// 2. Write migrates v5 -> v6 cleanly, keeping existing rows and storing v6 fields.
+	sig := "+always inspect read_file path\n-skip check"
+	r1, err := RecordSIMAttempt(home, SIMRecordInput{
+		ProblemID:   "SIM-P001",
+		SourceKind:  "auto_harness_edit",
+		What:        "isolated v6 attempt",
+		EvalVerdict: "kept",
+		FieldStatus: "reverted",
+		Cue:         "when checking skill load",
+		Attribution: "isolated",
+		DiffSig:     sig,
+		Provenance:  "derived",
+		Now:         fixed.Add(time.Hour),
+	})
+	if err != nil || r1.ProblemID != "SIM-P001" {
+		t.Fatalf("RecordSIMAttempt v5->v6 = (%+v, %v)", r1, err)
+	}
+	if uv := readUserVersion(t, dbPath); uv != 6 {
+		t.Fatalf("user_version after v5->v6 = %d, want 6", uv)
+	}
+	for _, tc := range []struct {
+		root, verdict, attr, cue string
+		resolved                 bool
+	}{
+		{"Confounded problem", "kept", "confounded", "multi file edit", true},
+		{"No effect problem", "not_kept", "no_observed_effect", "skill unread", false},
+		{"Dup problem", "not_kept", "duplicate_diff", "near duplicate retry", false},
+	} {
+		fs := "n/a"
+		if tc.resolved {
+			fs = "recovered"
+		}
+		if _, err := RecordSIMAttempt(home, SIMRecordInput{
+			RootCause: tc.root, SignalID: "sig:global:v6", What: tc.root,
+			EvalVerdict: tc.verdict, FieldStatus: fs, Attribution: tc.attr, Cue: tc.cue,
+			DiffSig: sig, Provenance: "derived", Now: fixed.Add(2 * time.Hour),
+		}); err != nil {
+			t.Fatalf("record %s: %v", tc.attr, err)
+		}
+	}
+
+	st, err := GetSIMStatus(home)
+	if err != nil {
+		t.Fatalf("GetSIMStatus v6: %v", err)
+	}
+	if st.ActiveProblems != 3 || st.ResolvedProblems != 1 || st.TotalAttempts != 5 ||
+		st.KeptAttempts != 2 || st.NotKeptAttempts != 3 || st.RevertedAttempts != 1 ||
+		st.IsolatedCount != 1 || st.ConfoundedCount != 1 || st.NoEffectCount != 1 || st.DupShortCircuits != 1 {
+		t.Fatalf("GetSIMStatus v6 counts = %+v", st)
+	}
+
+	// 3. RetrieveSIMSlice appends attr= and cue= (scrubbing home paths and secrets) within <= 6 KiB.
+	if _, err := RecordSIMAttempt(home, SIMRecordInput{
+		RootCause: "Cue home scrub test", SignalID: "sig:global:cue_home",
+		What: "check cue", Attribution: "isolated", Cue: "check in " + home,
+		Now: fixed.Add(3 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sl, err := RetrieveSIMSlice(home, SIMQuery{Signals: []string{"sig:global:cue_home"}, MaxProblems: 1, Now: fixed.Add(4 * time.Hour)})
+	if err != nil || !strings.Contains(sl.Text, "attr=isolated") || !strings.Contains(sl.Text, "cue=check in ~") || strings.Contains(sl.Text, home) {
+		t.Fatalf("RetrieveSIMSlice v6 home scrub = (%+v, %v)", sl, err)
+	}
+	secret := "gh" + "p_" + strings.Repeat("a", 36)
+	if _, err := RecordSIMAttempt(home, SIMRecordInput{
+		RootCause: "Cue redaction test", SignalID: "sig:global:cue_red",
+		What: "check secret cue", Attribution: "isolated", Cue: "secret " + secret,
+		Now: fixed.Add(5 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slRed, err := RetrieveSIMSlice(home, SIMQuery{Signals: []string{"sig:global:cue_red"}, MaxProblems: 1, Now: fixed.Add(6 * time.Hour)})
+	if err != nil || !strings.Contains(slRed.Text, "[redacted by fyr]") || strings.Contains(slRed.Text, secret) {
+		t.Fatalf("RetrieveSIMSlice v6 redaction = (%+v, %v)", slRed, err)
+	}
+
+	// 4. Must-fail validation on v6 fields.
+	for name, in := range map[string]SIMRecordInput{
+		"bad attribution":  {RootCause: "x", What: "y", Attribution: "bad_enum"},
+		"oversize cue":     {RootCause: "x", What: "y", Cue: strings.Repeat("c", 161)},
+		"control cue":      {RootCause: "x", What: "y", Cue: "bad\x1b[31mcue"},
+		"oversize diff":    {RootCause: "x", What: "y", DiffSig: strings.Repeat("d", 4097)},
+		"control diff_sig": {RootCause: "x", What: "y", DiffSig: "+ok\n+\x01bad"},
+	} {
+		if _, err := RecordSIMAttempt(home, in); !IsUsage(err) {
+			t.Errorf("%s: RecordSIMAttempt err = %v, want usage error", name, err)
+		}
 	}
 }

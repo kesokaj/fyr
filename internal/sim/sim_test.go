@@ -192,3 +192,176 @@ func TestStoreDepsGuards(t *testing.T) {
 		t.Fatalf("ImportState empty home = (%v, refuseHit=%v)", err, refuseHit)
 	}
 }
+
+func TestSIMDiffJaccard(t *testing.T) {
+	t.Parallel()
+
+	diffA := strings.Join([]string{
+		"diff --git a/skills/foo/SKILL.md b/skills/foo/SKILL.md",
+		"--- a/skills/foo/SKILL.md",
+		"+++ b/skills/foo/SKILL.md",
+		"@@ -1,4 +1,5 @@",
+		" context line",
+		"-  old guidance  ",
+		"+  always use read_file",
+		"+   ",
+		"+  always use read_file",
+		"----",
+	}, "\n")
+	sigA := NormalizeDiffSignature(diffA)
+	wantA := strings.Join([]string{"+always use read_file", "----", "-old guidance"}, "\n")
+	if sigA != wantA {
+		t.Fatalf("NormalizeDiffSignature =\n%q\nwant\n%q", sigA, wantA)
+	}
+	if got := DiffJaccard(sigA, sigA); got != 1.0 {
+		t.Fatalf("DiffJaccard identical = %v, want 1.0", got)
+	}
+	if got := DiffJaccard("", sigA); got != 0.0 {
+		t.Fatalf("DiffJaccard empty left = %v, want 0.0", got)
+	}
+	if got := DiffJaccard(sigA, ""); got != 0.0 {
+		t.Fatalf("DiffJaccard empty right = %v, want 0.0", got)
+	}
+
+	diffB := "--- a/skills/foo/SKILL.md\r\n+++ b/skills/foo/SKILL.md\r\n@@ -1 +1 @@\r\n+always use read_file\r\n+extra line\r\n"
+	sigB := NormalizeDiffSignature(diffB)
+	// |A| = 3 ({+always use read_file, ----, -old guidance}), |B| = 2 ({+always use read_file, +extra line})
+	// |A∩B| = 1, |A∪B| = 4 -> 0.25
+	if got := DiffJaccard(sigA, sigB); got != 0.25 {
+		t.Fatalf("DiffJaccard partial = %v, want 0.25 (sigA=%q sigB=%q)", got, sigA, sigB)
+	}
+
+	// Byte cap at MaxDiffSigBytes preserves complete UTF-8 and lines.
+	var big strings.Builder
+	for i := 0; i < 200; i++ {
+		big.WriteString("+line-" + strings.Repeat("x", 40) + "-" + string(rune('a'+i%26)) + string(rune('A'+i/26)) + "\n")
+	}
+	if capped := NormalizeDiffSignature(big.String()); len(capped) > MaxDiffSigBytes || len(capped) == 0 {
+		t.Fatalf("NormalizeDiffSignature cap len = %d, want (0, %d]", len(capped), MaxDiffSigBytes)
+	}
+
+	// InferAttribution precedence rules.
+	if got := InferAttribution([]string{"a.md", "b.md"}, "kept", 2, 0, 1); got != "no_observed_effect" {
+		t.Fatalf("InferAttribution(checked=2, loaded=0) = %q, want no_observed_effect", got)
+	}
+	if got := InferAttribution([]string{"a.md", "b.md"}, "kept", 1, 1, 1); got != "confounded" {
+		t.Fatalf("InferAttribution(2 files) = %q, want confounded", got)
+	}
+	if got := InferAttribution([]string{"a.md"}, "kept", 0, 0, 0); got != "confounded" {
+		t.Fatalf("InferAttribution(kept tie unchecked) = %q, want confounded", got)
+	}
+	if got := InferAttribution([]string{"a.md"}, "kept", 1, 1, 0); got != "isolated" {
+		t.Fatalf("InferAttribution(kept tie loaded) = %q, want isolated", got)
+	}
+	if got := InferAttribution([]string{"a.md"}, "kept", 0, 0, 1); got != "isolated" {
+		t.Fatalf("InferAttribution(single file delta>0) = %q, want isolated", got)
+	}
+}
+
+func TestSIMAttributionEnum(t *testing.T) {
+	t.Parallel()
+	var usageHit, refuseHit bool
+	r := runner{d: StoreDeps{
+		Usage:  func(string, ...any) error { usageHit = true; return errors.New("usage") },
+		Refuse: func(string, ...any) error { refuseHit = true; return errors.New("refuse") },
+	}}
+	for _, valid := range []string{"", "isolated", "confounded", "no_observed_effect", "duplicate_diff"} {
+		in := RecordInput{RootCause: "valid rc", What: "valid what", Cue: "short cue", Attribution: valid, DiffSig: "+line1\n-line2"}
+		p, err := r.prepareRecordInput(in)
+		if err != nil {
+			t.Fatalf("prepareRecordInput(%q) unexpected err: %v", valid, err)
+		}
+		if p.Attribution != valid {
+			t.Fatalf("prepared Attribution = %q, want %q", p.Attribution, valid)
+		}
+	}
+
+	badRecords := []struct {
+		name string
+		in   RecordInput
+	}{
+		{"unknown attribution", RecordInput{RootCause: "rc", What: "w", Attribution: "guessed"}},
+		{"cue too long", RecordInput{RootCause: "rc", What: "w", Cue: strings.Repeat("c", MaxCueBytes+1)}},
+		{"cue multiline", RecordInput{RootCause: "rc", What: "w", Cue: "line1\nline2"}},
+		{"cue control", RecordInput{RootCause: "rc", What: "w", Cue: "bad\x1b[31m"}},
+		{"diff_sig too long", RecordInput{RootCause: "rc", What: "w", DiffSig: strings.Repeat("d", MaxDiffSigBytes+1)}},
+		{"diff_sig control esc", RecordInput{RootCause: "rc", What: "w", DiffSig: "+ok\n+\x1b[31mbad"}},
+		{"diff_sig invalid utf8", RecordInput{RootCause: "rc", What: "w", DiffSig: "+ok\xff"}},
+	}
+	for _, tc := range badRecords {
+		usageHit = false
+		if _, err := r.prepareRecordInput(tc.in); err == nil || !usageHit {
+			t.Errorf("%s: prepareRecordInput = (%v, usageHit=%v), want usage error", tc.name, err, usageHit)
+		}
+	}
+
+	// Must-fail in import validation as well, and v5 backward-compat empty attribution allowed.
+	ts := "2026-12-14T00:00:00Z"
+	if _, err := r.validateImportAttempt(Attempt{
+		ProblemID: "SIM-P001", SourceKind: "auto_harness_edit", What: "w",
+		EvalVerdict: "kept", FieldStatus: "n/a", Provenance: "derived",
+		CreatedAt: ts, UpdatedAt: ts,
+	}); err != nil {
+		t.Fatalf("v5-shape import attempt rejected: %v", err)
+	}
+	for _, badAtt := range []Attempt{
+		{ProblemID: "SIM-P001", What: "w", Attribution: "bogus", CreatedAt: ts, UpdatedAt: ts},
+		{ProblemID: "SIM-P001", What: "w", Cue: strings.Repeat("x", MaxCueBytes+1), CreatedAt: ts, UpdatedAt: ts},
+		{ProblemID: "SIM-P001", What: "w", DiffSig: "+bad\x01line", CreatedAt: ts, UpdatedAt: ts},
+	} {
+		refuseHit = false
+		if _, err := r.validateImportAttempt(badAtt); err == nil || !refuseHit {
+			t.Errorf("validateImportAttempt(%+v) = (%v, refuseHit=%v), want refusal", badAtt, err, refuseHit)
+		}
+	}
+}
+
+func TestSIMStatusSummary(t *testing.T) {
+	t.Parallel()
+	deps := StoreDeps{OpenReadOnly: func(string) (Querier, func() error, error) { return nil, nil, nil }}
+	empty, err := GetStatus(deps, "/missing")
+	if err != nil || empty != (StatusSummary{}) {
+		t.Fatalf("GetStatus missing store = (%+v, %v), want zero nil", empty, err)
+	}
+	wantErr := errors.New("boom")
+	errDeps := StoreDeps{OpenReadOnly: func(string) (Querier, func() error, error) { return nil, nil, wantErr }}
+	if _, err := GetStatus(errDeps, "/err"); !errors.Is(err, wantErr) {
+		t.Fatalf("GetStatus error = %v, want boom", err)
+	}
+
+	var s StatusSummary
+	for _, st := range []string{"active", "active", "resolved", "merged", "obsolete"} {
+		simAccumulateProblemStatus(&s, st)
+	}
+	for _, row := range []struct{ verdict, field, attr string }{
+		{"kept", "n/a", "isolated"},
+		{"kept", "reverted", "confounded"},
+		{"not_kept", "n/a", "no_observed_effect"},
+		{"not_kept", "n/a", "duplicate_diff"},
+		{"skipped", "n/a", ""},
+	} {
+		simAccumulateAttemptStatus(&s, row.verdict, row.field, row.attr)
+	}
+	want := StatusSummary{
+		ActiveProblems:   2,
+		ResolvedProblems: 1,
+		TotalAttempts:    5,
+		KeptAttempts:     2,
+		NotKeptAttempts:  2,
+		RevertedAttempts: 1,
+		IsolatedCount:    1,
+		ConfoundedCount:  1,
+		NoEffectCount:    1,
+		DupShortCircuits: 1,
+	}
+	if s != want {
+		t.Fatalf("StatusSummary = %+v, want %+v", s, want)
+	}
+	if line := simFormatAttemptLine(Attempt{
+		CreatedAt: "2026-12-14T00:00:00Z", SourceKind: "auto_harness_edit",
+		EvalVerdict: "kept", FieldStatus: "n/a", Attribution: "isolated",
+		Cue: "when skill lacks read check", What: "Added check",
+	}); !strings.Contains(line, "attr=isolated") || !strings.Contains(line, "cue=when skill lacks read check") {
+		t.Fatalf("simFormatAttemptLine missing attr/cue: %q", line)
+	}
+}

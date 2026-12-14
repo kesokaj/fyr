@@ -286,6 +286,9 @@ func simFormatAttemptLine(a Attempt) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "  - %s %s verdict=%s field=%s", day, a.SourceKind, a.EvalVerdict, a.FieldStatus)
+	if a.Attribution != "" {
+		fmt.Fprintf(&b, " attr=%s", a.Attribution)
+	}
 	if a.PolicyModel != "" {
 		fmt.Fprintf(&b, " policy=%s", a.PolicyModel)
 	}
@@ -294,6 +297,9 @@ func simFormatAttemptLine(a Attempt) string {
 	}
 	if len(a.FieldModels) > 0 {
 		simAppendFieldModels(&b, a.FieldModels)
+	}
+	if a.Cue != "" {
+		fmt.Fprintf(&b, " cue=%s", a.Cue)
 	}
 	fmt.Fprintf(&b, ": %s", a.What)
 	return b.String()

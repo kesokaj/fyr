@@ -75,6 +75,9 @@ func sanitizeSIMAttempt(a brain.SIMAttempt) brain.SIMAttempt {
 	a.RegressedRows = scrubSIMStrings(a.RegressedRows)
 	a.FieldMetric = scrubSIMText(a.FieldMetric)
 	a.FieldModels = scrubSIMModels(a.FieldModels)
+	a.Cue = scrubSIMText(a.Cue)
+	a.Attribution = scrubSIMText(a.Attribution)
+	a.DiffSig = scrubSIMText(a.DiffSig)
 	return a
 }
 

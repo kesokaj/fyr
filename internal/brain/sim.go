@@ -11,8 +11,9 @@ import (
 )
 
 const (
-	simSchemaVersion = sim.SchemaVersion
-	maxSIMMetaBytes  = sim.MaxMetaBytes
+	simSchemaVersion  = sim.SchemaVersion
+	simMinReadVersion = 5
+	maxSIMMetaBytes   = sim.MaxMetaBytes
 )
 
 // SIMModelStatus captures per-model stratified Stage B recovery for one attempt.
@@ -60,6 +61,9 @@ type SIMStateExport = sim.StateExport
 // SIMStateImportOpts configures ImportStateSIM.
 type SIMStateImportOpts = sim.StateImportOpts
 
+// SIMStatusSummary summarizes aggregate SIM problem, attempt, and attribution counts.
+type SIMStatusSummary = sim.StatusSummary
+
 func simDeps() sim.StoreDeps {
 	return sim.StoreDeps{
 		OpenReadOnly: openSIMReadOnlyDeps,
@@ -81,7 +85,7 @@ func openSIMReadOnlyDeps(home string) (sim.Querier, func() error, error) {
 		}
 		return nil, nil, err
 	}
-	if ver < simSchemaVersion {
+	if ver < simMinReadVersion {
 		_ = st.close()
 		return nil, nil, nil
 	}
@@ -108,6 +112,12 @@ func RecordSIMAttempt(home string, in SIMRecordInput) (SIMRecordResult, error) {
 // and limit, tolerating missing or pre-v5 brain stores read-only.
 func ListSIMProblems(home string, f SIMListFilter) ([]SIMProblemSummary, error) {
 	return sim.ListProblems(simDeps(), home, f)
+}
+
+// GetSIMStatus returns aggregate SIM problem, attempt, and attribution counts
+// read-only, tolerating missing or pre-v5 brain stores.
+func GetSIMStatus(home string) (SIMStatusSummary, error) {
+	return sim.GetStatus(simDeps(), home)
 }
 
 // GetSIMProblem returns the canonical SIMProblem (resolving any alias chain

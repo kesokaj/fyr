@@ -133,6 +133,9 @@ var migrations = []string{
 		INSERT INTO sim_fts(sim_fts, rowid, root_cause, target_paths) VALUES ('delete', old.pid, old.root_cause, old.target_paths);
 		INSERT INTO sim_fts(rowid, root_cause, target_paths) VALUES (new.pid, new.root_cause, new.target_paths);
 	END;`,
+	`ALTER TABLE sim_attempts ADD COLUMN cue TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sim_attempts ADD COLUMN attribution TEXT NOT NULL DEFAULT '';
+	ALTER TABLE sim_attempts ADD COLUMN diff_sig TEXT NOT NULL DEFAULT '';`,
 }
 
 // Path is the store's location under home, or empty when home is empty.

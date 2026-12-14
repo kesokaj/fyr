@@ -381,3 +381,99 @@ func TestVerbAutoSIMRecordRetiredCLIFlags(t *testing.T) {
 		t.Fatalf("record --json-in --json: exit=%d out=%q", code, out)
 	}
 }
+
+func TestVerbAutoSIMStatus(t *testing.T) {
+	home := t.TempDir()
+	out, code := runSIM(t, "auto", "sim", "status", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("empty status --json: exit %d out=%q", code, out)
+	}
+	var emptySum brain.SIMStatusSummary
+	if err := json.Unmarshal([]byte(out), &emptySum); err != nil || emptySum != (brain.SIMStatusSummary{}) {
+		t.Fatalf("empty status json = (%+v, %v), want zero", emptySum, err)
+	}
+	if out, code = runSIM(t, "auto", "sim", "status", "--home", home); code != 0 || !strings.Contains(out, "active=0") || !strings.Contains(out, "dup_short_circuits=0") {
+		t.Fatalf("empty status text: exit %d out=%q", code, out)
+	}
+
+	prevStdin := stdin
+	t.Cleanup(func() { stdin = prevStdin })
+	for _, payload := range []string{
+		`{"root_cause":"Skill load cue","what":"isolated fix","eval_verdict":"kept","field_status":"recovered","cue":"when editing skills","attribution":"isolated","diff_sig":"+use read_file\n-use cat","provenance":"derived"}`,
+		`{"root_cause":"Confounded edit","what":"two files","eval_verdict":"kept","field_status":"reverted","cue":"avoid multi file","attribution":"confounded","provenance":"derived"}`,
+		`{"root_cause":"Dup short circuit","what":"duplicate diff","eval_verdict":"not_kept","cue":"retry same diff","attribution":"duplicate_diff","provenance":"derived"}`,
+		`{"root_cause":"Unread skill","what":"no observed effect","eval_verdict":"not_kept","attribution":"no_observed_effect","provenance":"derived"}`,
+	} {
+		stdin = strings.NewReader(payload)
+		if out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home); code != 0 {
+			t.Fatalf("record v6 payload failed: exit %d out=%q payload=%s", code, out, payload)
+		}
+	}
+	stdin = prevStdin
+
+	out, code = runSIM(t, "auto", "sim", "status", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("status --json: exit %d out=%q", code, out)
+	}
+	var got brain.SIMStatusSummary
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("decode status json: %v\n%s", err, out)
+	}
+	want := brain.SIMStatusSummary{
+		ActiveProblems:   3,
+		ResolvedProblems: 1,
+		TotalAttempts:    4,
+		KeptAttempts:     2,
+		NotKeptAttempts:  2,
+		RevertedAttempts: 1,
+		IsolatedCount:    1,
+		ConfoundedCount:  1,
+		NoEffectCount:    1,
+		DupShortCircuits: 1,
+	}
+	if got != want {
+		t.Fatalf("status json = %+v, want %+v", got, want)
+	}
+
+	out, code = runSIM(t, "auto", "sim", "status", "--home", home)
+	if code != 0 || !strings.Contains(out, "active=3 resolved=1") || !strings.Contains(out, "dup_short_circuits=1") {
+		t.Fatalf("status text: exit %d out=%q", code, out)
+	}
+	out, code = runSIM(t, "auto", "sim", "show", "SIM-P001", "--home", home)
+	if code != 0 || !strings.Contains(out, "attribution: isolated") || !strings.Contains(out, "cue: when editing skills") {
+		t.Fatalf("show text missing attribution/cue: exit %d out=%q", code, out)
+	}
+	if out, code = runSIM(t, "auto", "sim", "-h"); code != 0 || !strings.Contains(out, "fyr auto sim status [--json]") {
+		t.Fatalf("help missing status: exit %d out=%q", code, out)
+	}
+
+	// Must-fail: stray flags, positional args, unknown attribution enum, missing --home.
+	for name, args := range map[string][]string{
+		"stray flag": {"auto", "sim", "status", "--bogus", "--home", home},
+		"extra arg":  {"auto", "sim", "status", "extra", "--home", home},
+	} {
+		if out, code = runSIM(t, args...); code != 2 || strings.TrimSpace(out) == "" {
+			t.Errorf("%s: exit %d out=%q, want exit 2", name, code, out)
+		}
+	}
+	for name, payload := range map[string]string{
+		"bad attribution": `{"root_cause":"x","what":"y","attribution":"bogus"}`,
+		"oversize cue":    `{"root_cause":"x","what":"y","cue":"` + strings.Repeat("a", 161) + `"}`,
+	} {
+		stdin = strings.NewReader(payload)
+		out, code = runSIM(t, "auto", "sim", "record", "--json-in", "--home", home)
+		stdin = prevStdin
+		if code != 2 {
+			t.Errorf("%s: exit %d out=%q, want exit 2", name, code, out)
+		}
+	}
+	guardHome(t, "")
+	var buf bytes.Buffer
+	if err := run([]string{"auto", "sim", "status"}, &buf); !isGuardRefusal(err, buf.String()) {
+		t.Errorf("auto sim status without --home: err=%v out=%q, want BUG-507 refusal", err, buf.String())
+	}
+	c := newCtx("auto", allVerbs()["auto"], &bytes.Buffer{})
+	if stop, err := c.parse(allVerbs()["auto"], []string{"sim", "status", "--home", home}); stop || err != nil || c.writesState() {
+		t.Fatalf("status writesState/parse = (stop=%v err=%v writes=%v)", stop, err, c.writesState())
+	}
+}

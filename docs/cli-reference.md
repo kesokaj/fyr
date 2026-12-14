@@ -186,7 +186,8 @@ usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
 Manage the global Self-Improvement Memory (SIM) ledger in `brain.db`.
 
 ```text
-usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
+usage: fyr auto sim status [--json]
+       fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
                          [--limit N] [--json]
        fyr auto sim show <SIM-ID> [--json]
        fyr auto sim record --json-in [--json]
@@ -195,7 +196,7 @@ usage: fyr auto sim list [--signal SIG] [--path PREFIX] [--status S]
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr auto sim --json` | — | Used by `auto sim list`, `auto sim show`, `auto sim record`, `auto sim merge`: print output as JSON. |
+| `fyr auto sim --json` | — | Used by `auto sim status`, `auto sim list`, `auto sim show`, `auto sim record`, `auto sim merge`: print output as JSON. |
 | `fyr auto sim --json-in` | — | Used by `auto sim record`: read SIM record JSON payload from stdin. |
 | `fyr auto sim --limit` | `N` | Used by `auto sim list`: pass N value. |
 | `fyr auto sim --path` | `PREFIX` | Used by `auto sim list`: pass PREFIX value. |

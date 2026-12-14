@@ -106,8 +106,8 @@ func TestSIMMigration(t *testing.T) {
 	if res.ProblemID != "SIM-P001" || !res.CreatedProblem {
 		t.Fatalf("RecordSIMAttempt result = %+v, want SIM-P001 created", res)
 	}
-	if uv := readUserVersion(t, dbPath); uv != 5 {
-		t.Fatalf("user_version after v4->v5 migration = %d, want 5", uv)
+	if uv := readUserVersion(t, dbPath); uv != len(migrations) {
+		t.Fatalf("user_version after v4->v%d migration = %d, want %d", len(migrations), uv, len(migrations))
 	}
 
 	// Existing v4 record survived migration untouched.

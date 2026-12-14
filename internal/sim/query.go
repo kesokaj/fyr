@@ -15,7 +15,48 @@ const simAttemptCols = `id, problem_id, source_kind, proposal_id, commit_sha, pa
 	what, predicted_rows, predicted_signals, eval_verdict,
 	fixed_rows, missed_rows, regressed_rows, eval_passed, eval_total,
 	field_status, field_metric, field_baseline, field_observed, field_models_json,
+	cue, attribution, diff_sig,
 	provenance, created_at, updated_at`
+
+const simAttemptV5Cols = `id, problem_id, source_kind, proposal_id, commit_sha, parent_sha,
+	harness_version, proposer_model, policy_model, project_scope, files_json,
+	what, predicted_rows, predicted_signals, eval_verdict,
+	fixed_rows, missed_rows, regressed_rows, eval_passed, eval_total,
+	field_status, field_metric, field_baseline, field_observed, field_models_json,
+	'' AS cue, '' AS attribution, '' AS diff_sig,
+	provenance, created_at, updated_at`
+
+func simHasV6AttemptCols(ctx context.Context, q Querier) (bool, error) {
+	rows, err := q.QueryContext(ctx, `PRAGMA table_info(sim_attempts)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	found := 0
+	for rows.Next() {
+		var cid, notnull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == "cue" || name == "attribution" || name == "diff_sig" {
+			found++
+		}
+	}
+	return found == 3, rows.Err()
+}
+
+func simAttemptSelectCols(ctx context.Context, q Querier) (string, error) {
+	hasV6, err := simHasV6AttemptCols(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	if hasV6 {
+		return simAttemptCols, nil
+	}
+	return simAttemptV5Cols, nil
+}
 
 type simRowScanner interface {
 	Scan(dest ...any) error
@@ -50,6 +91,7 @@ func simScanAttempt(sc simRowScanner) (Attempt, error) {
 		&a.What, &predRows, &predSigs, &a.EvalVerdict,
 		&fixedRows, &missedRows, &regRows, &a.EvalPassed, &a.EvalTotal,
 		&a.FieldStatus, &a.FieldMetric, &base, &obs, &modelsJSON,
+		&a.Cue, &a.Attribution, &a.DiffSig,
 		&a.Provenance, &a.CreatedAt, &a.UpdatedAt)
 	if err != nil {
 		return Attempt{}, err
@@ -101,12 +143,16 @@ func simQueryAttemptsForIDs(ctx context.Context, q Querier, ids []string) ([]Att
 	if len(ids) == 0 {
 		return nil, nil
 	}
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
 	args := make([]any, len(ids))
 	for i, id := range ids {
 		args[i] = id
 	}
-	rows, err := q.QueryContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM sim_attempts
 		WHERE problem_id IN (`+ph+`) ORDER BY created_at DESC, id DESC`, args...)
 	if err != nil {
 		return nil, err
@@ -275,15 +321,19 @@ func FindAttemptByProposalOrSHA(deps StoreDeps, home, proposalID, commitSHA stri
 }
 
 func simFindAttemptForUpdate(ctx context.Context, q Querier, attemptID int64, proposalID, commitSHA string) (*Attempt, error) {
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return nil, err
+	}
 	if attemptID > 0 {
-		a, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts WHERE id = ?`, attemptID))
+		a, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+cols+` FROM sim_attempts WHERE id = ?`, attemptID))
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return &a, err
 	}
 	if proposalID != "" {
-		a, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts WHERE proposal_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, proposalID))
+		a, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+cols+` FROM sim_attempts WHERE proposal_id = ? ORDER BY created_at DESC, id DESC LIMIT 1`, proposalID))
 		if err == nil {
 			return &a, nil
 		}
@@ -298,7 +348,11 @@ func simFindAttemptBySHAPrefix(ctx context.Context, q Querier, commitSHA string)
 	if !hexSHARe.MatchString(commitSHA) {
 		return nil, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM sim_attempts
 		WHERE length(commit_sha) >= 7 AND lower(substr(commit_sha, 1, 7)) = ?
 		ORDER BY created_at DESC, id DESC`, commitSHA[:7])
 	if err != nil {
@@ -326,7 +380,12 @@ func FindAttemptsForFieldSync(deps StoreDeps, home string) ([]Attempt, error) {
 		return nil, err
 	}
 	defer closeFn()
-	rows, err := q.QueryContext(context.Background(), `SELECT `+simAttemptCols+` FROM sim_attempts
+	ctx := context.Background()
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM sim_attempts
 		WHERE field_status != 'reverted'
 		  AND (field_status IN ('pending_data', 'recovered', 'still_regressing')
 		       OR (eval_verdict IN ('kept', 'operator_verified') AND commit_sha != ''))

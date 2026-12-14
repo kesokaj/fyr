@@ -135,6 +135,10 @@ func (r runner) validateImportAttemptEnums(a *Attempt) error {
 	if a.Provenance, err = r.validateEnum("provenance", a.Provenance, "derived", "operator", "derived"); err != nil {
 		return r.refuse("sim state import attempt: %v", err)
 	}
+	if a.Attribution, err = r.validateEnum("attribution", a.Attribution, "",
+		AttributionIsolated, AttributionConfounded, AttributionNoObservedEffect, AttributionDuplicateDiff); err != nil {
+		return r.refuse("sim state import attempt: %v", err)
+	}
 	return nil
 }
 
@@ -155,6 +159,9 @@ func (r runner) validateImportAttemptDetails(a *Attempt) error {
 	if a.UpdatedAt, err = r.cleanTimestamp("updated_at", a.UpdatedAt); err != nil {
 		return r.refuse("sim state import attempt: %v", err)
 	}
+	if a.DiffSig, err = r.cleanDiffSig(a.DiffSig); err != nil {
+		return r.refuse("sim state import attempt: %v", err)
+	}
 	if err := r.cleanMetaFields([]simMetaField{
 		{"proposal_id", &a.ProposalID, MaxMetaBytes},
 		{"harness_version", &a.HarnessVersion, MaxMetaBytes},
@@ -162,6 +169,7 @@ func (r runner) validateImportAttemptDetails(a *Attempt) error {
 		{"policy_model", &a.PolicyModel, MaxMetaBytes},
 		{"project_scope", &a.ProjectScope, maxScopeBytes},
 		{"field_metric", &a.FieldMetric, MaxMetaBytes},
+		{"cue", &a.Cue, MaxCueBytes},
 	}); err != nil {
 		return r.refuse("sim state import attempt: %v", err)
 	}

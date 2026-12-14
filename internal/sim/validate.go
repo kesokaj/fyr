@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 type preparedInput struct {
@@ -292,6 +293,10 @@ func (r runner) validateRecordEnums(out *preparedInput) error {
 	if out.Provenance, err = r.validateEnum("provenance", out.Provenance, "derived", "operator", "derived"); err != nil {
 		return err
 	}
+	if out.Attribution, err = r.validateEnum("attribution", out.Attribution, "",
+		AttributionIsolated, AttributionConfounded, AttributionNoObservedEffect, AttributionDuplicateDiff); err != nil {
+		return err
+	}
 	if out.EvalPassed < 0 || out.EvalTotal < 0 {
 		return r.usage("sim: eval counts must be >= 0")
 	}
@@ -324,6 +329,9 @@ func (r runner) cleanRecordDetails(out *preparedInput) error {
 	if out.RegressedRows, err = r.cleanStringSlice("regressed_rows", out.RegressedRows); err != nil {
 		return err
 	}
+	if out.DiffSig, err = r.cleanDiffSig(out.DiffSig); err != nil {
+		return err
+	}
 	return r.cleanMetaFields([]simMetaField{
 		{"signal_id", &out.SignalID, MaxMetaBytes},
 		{"proposal_id", &out.ProposalID, MaxMetaBytes},
@@ -332,7 +340,34 @@ func (r runner) cleanRecordDetails(out *preparedInput) error {
 		{"policy_model", &out.PolicyModel, MaxMetaBytes},
 		{"project_scope", &out.ProjectScope, maxScopeBytes},
 		{"field_metric", &out.FieldMetric, MaxMetaBytes},
+		{"cue", &out.Cue, MaxCueBytes},
 	})
+}
+
+func (r runner) cleanDiffSig(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", nil
+	}
+	if !simValidMultiLineText(s) {
+		return "", r.usage("sim: diff_sig must be valid UTF-8 without control characters")
+	}
+	if len(s) > MaxDiffSigBytes {
+		return "", r.usage("sim: diff_sig exceeds %d bytes", MaxDiffSigBytes)
+	}
+	return s, nil
+}
+
+func simValidMultiLineText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 func (r runner) validateFieldUpdate(upd FieldUpdate) (string, string, error) {

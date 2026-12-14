@@ -225,13 +225,14 @@ func simInsertAttempt(ctx context.Context, c *sql.Conn, problemID string, p prep
 		what, predicted_rows, predicted_signals, eval_verdict,
 		fixed_rows, missed_rows, regressed_rows, eval_passed, eval_total,
 		field_status, field_metric, field_baseline, field_models_json,
+		cue, attribution, diff_sig,
 		provenance, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?)`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)`,
 		problemID, p.SourceKind, p.ProposalID, p.CommitSHA, p.ParentSHA,
 		p.HarnessVersion, p.ProposerModel, p.PolicyModel, p.ProjectScope, simMarshalJSON(p.Files),
 		p.What, simMarshalJSON(p.PredictedRows), simMarshalJSON(p.PredictedSignals), p.EvalVerdict,
 		simMarshalJSON(p.FixedRows), simMarshalJSON(p.MissedRows), simMarshalJSON(p.RegressedRows), p.EvalPassed, p.EvalTotal,
-		p.FieldStatus, p.FieldMetric, base, p.Provenance, p.stamp, p.stamp)
+		p.FieldStatus, p.FieldMetric, base, p.Cue, p.Attribution, p.DiffSig, p.Provenance, p.stamp, p.stamp)
 	if err != nil {
 		return 0, err
 	}

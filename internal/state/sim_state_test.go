@@ -123,7 +123,7 @@ func testSIMRoundTripCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := expRes.Manifest
-	if m.BrainSchema != 5 || m.MetricsSchema != 15 || !m.IncludeSIM || !m.IncludeMemory || m.Counts.SIMProblems != 2 || m.Counts.SIMAttempts != 2 || m.Counts.SIMAliases != 1 || len(m.SHA256[SIMLedgerEntry]) != 64 {
+	if m.BrainSchema != 6 || m.MetricsSchema != 15 || !m.IncludeSIM || !m.IncludeMemory || m.Counts.SIMProblems != 2 || m.Counts.SIMAttempts != 2 || m.Counts.SIMAliases != 1 || len(m.SHA256[SIMLedgerEntry]) != 64 {
 		t.Fatalf("unexpected manifest = %+v", m)
 	}
 	if _, mode, count := readZipEntry(t, bundle, SIMLedgerEntry); count != 4 || mode.Perm() != 0o600 {
@@ -345,5 +345,82 @@ func testSIMTamperedAndInvalidRejected(t *testing.T) {
 				t.Fatalf("touched target home: %v (%v)", entries, rerr)
 			}
 		})
+	}
+}
+
+func TestStateSIMv5BackwardCompatImport(t *testing.T) {
+	t.Parallel()
+	// 1. v5 sim_ledger.ndjson (no cue/attribution/diff_sig keys) imports cleanly into v6 brain.db.
+	v5SIM := []byte(strings.Join([]string{
+		`{"table":"sim_problems","row":{"id":"SIM-P001","root_cause":"Legacy v5 root","status":"active","provenance":"derived","opened_at":"2026-11-22T10:00:00Z","updated_at":"2026-11-22T10:00:00Z"}}`,
+		`{"table":"sim_attempts","row":{"id":1,"problem_id":"SIM-P001","source_kind":"auto_harness_edit","proposal_id":"PROP-V5","commit_sha":"abcdef1","what":"v5 attempt without v6 fields","eval_verdict":"not_kept","field_status":"n/a","provenance":"derived","created_at":"2026-11-22T10:00:00Z","updated_at":"2026-11-22T10:00:00Z"}}`,
+		"",
+	}, "\n"))
+	v5Bundle := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: manifestWithSIMBytes(t, v5SIM, true, true, "")},
+		{name: BrainRecordsEntry},
+		{name: MetricsSanitizedEntry},
+		{name: SIMLedgerEntry, body: v5SIM},
+	})
+	dstHome := t.TempDir()
+	res, err := Import(ImportOptions{Home: dstHome, BundlePath: v5Bundle, IncludeMemory: true})
+	if err != nil || res.SIM.Inserted != 2 {
+		t.Fatalf("v5 backward-compat import = (%+v, %v), want Inserted=2", res, err)
+	}
+	det, err := brain.GetSIMProblem(dstHome, "SIM-P001")
+	if err != nil || len(det.Attempts) != 1 || det.Attempts[0].Cue != "" || det.Attempts[0].Attribution != "" || det.Attempts[0].DiffSig != "" {
+		t.Fatalf("imported v5 attempt = (%+v, %v), want empty v6 fields", det, err)
+	}
+
+	// 2. v6 round-trip scrubs secrets/home paths in cue & diff_sig and preserves attribution.
+	srcHome := t.TempDir()
+	tNow := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	tok := "gh" + "p_" + strings.Repeat("z", 36)
+	mustRecordSIM(t, srcHome, brain.SIMRecordInput{
+		RootCause:   "v6 export scrub test",
+		SourceKind:  "auto_harness_edit",
+		What:        "v6 scrubbed attempt",
+		EvalVerdict: "not_kept",
+		Cue:         "token " + tok + " in /Users/alice/work/fyr",
+		Attribution: "duplicate_diff",
+		DiffSig:     "+use /home/bob/work/fyr\n-secret " + tok,
+		Provenance:  "derived",
+		Now:         tNow,
+	})
+	v6Bundle := filepath.Join(t.TempDir(), "sim-v6.zip")
+	if _, err := Export(ExportOptions{Home: srcHome, IncludeMemory: true, OutPath: v6Bundle, Now: func() time.Time { return tNow }}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _, _ := readZipEntry(t, v6Bundle, SIMLedgerEntry)
+	s := string(raw)
+	if strings.Contains(s, tok) || strings.Contains(s, "/Users/alice") || strings.Contains(s, "/home/bob") {
+		t.Fatalf("v6 sim_ledger.ndjson leaked secret/home:\n%s", s)
+	}
+	if !strings.Contains(s, `"attribution":"duplicate_diff"`) || !strings.Contains(s, "[redacted by fyr]") {
+		t.Fatalf("v6 sim_ledger.ndjson missing attribution or redaction:\n%s", s)
+	}
+	v6Dst := t.TempDir()
+	if res, err := Import(ImportOptions{Home: v6Dst, BundlePath: v6Bundle, IncludeMemory: true}); err != nil || res.SIM.Inserted != 2 {
+		t.Fatalf("v6 import = (%+v, %v), want Inserted=2", res, err)
+	}
+	v6Det, err := brain.GetSIMProblem(v6Dst, "SIM-P001")
+	if err != nil || len(v6Det.Attempts) != 1 || v6Det.Attempts[0].Attribution != "duplicate_diff" || !strings.Contains(v6Det.Attempts[0].DiffSig, "[redacted by fyr]") {
+		t.Fatalf("v6 round-trip attempt = (%+v, %v)", v6Det, err)
+	}
+
+	// 3. Must-fail: invalid v6 attribution enum in sim_ledger.ndjson refused before DB touch.
+	badEnum := []byte(`{"table":"sim_attempts","row":{"id":1,"problem_id":"SIM-P001","source_kind":"auto_harness_edit","what":"w","eval_verdict":"not_kept","field_status":"n/a","attribution":"bogus","provenance":"derived","created_at":"2026-11-22T10:00:00Z","updated_at":"2026-11-22T10:00:00Z"}}` + "\n")
+	badBundle := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: manifestWithSIMBytes(t, badEnum, true, true, "")},
+		{name: BrainRecordsEntry},
+		{name: MetricsSanitizedEntry},
+		{name: SIMLedgerEntry, body: badEnum},
+	})
+	badHome := t.TempDir()
+	if _, err := Import(ImportOptions{Home: badHome, BundlePath: badBundle, IncludeMemory: true}); err == nil {
+		t.Fatal("expected refusal for invalid attribution enum in sim_ledger.ndjson")
+	}
+	if entries, rerr := os.ReadDir(badHome); rerr != nil || len(entries) != 0 {
+		t.Fatalf("touched badHome: %v (%v)", entries, rerr)
 	}
 }

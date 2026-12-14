@@ -55,7 +55,11 @@ func simExportAllProblems(ctx context.Context, q Querier) ([]Problem, error) {
 }
 
 func simExportAllAttempts(ctx context.Context, q Querier) ([]Attempt, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts ORDER BY created_at ASC, id ASC`)
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.QueryContext(ctx, `SELECT `+cols+` FROM sim_attempts ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -300,7 +304,11 @@ func simApplyImportAttempts(ctx context.Context, c *sql.Conn, incoming []Attempt
 }
 
 func simLookupAttemptByNatKey(ctx context.Context, q Querier, a Attempt) (Attempt, bool, error) {
-	cur, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+simAttemptCols+` FROM sim_attempts
+	cols, err := simAttemptSelectCols(ctx, q)
+	if err != nil {
+		return Attempt{}, false, err
+	}
+	cur, err := simScanAttempt(q.QueryRowContext(ctx, `SELECT `+cols+` FROM sim_attempts
 		WHERE problem_id = ? AND source_kind = ? AND proposal_id = ? AND commit_sha = ? AND created_at = ?
 		LIMIT 1`, a.ProblemID, a.SourceKind, a.ProposalID, a.CommitSHA, a.CreatedAt))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -342,13 +350,15 @@ func simWriteImportAttempt(ctx context.Context, c *sql.Conn, curID int64, isInse
 			what, predicted_rows, predicted_signals, eval_verdict,
 			fixed_rows, missed_rows, regressed_rows, eval_passed, eval_total,
 			field_status, field_metric, field_baseline, field_observed, field_models_json,
+			cue, attribution, diff_sig,
 			provenance, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			a.ProblemID, a.SourceKind, a.ProposalID, a.CommitSHA, a.ParentSHA,
 			a.HarnessVersion, a.ProposerModel, a.PolicyModel, a.ProjectScope, simMarshalJSON(a.Files),
 			a.What, simMarshalJSON(a.PredictedRows), simMarshalJSON(a.PredictedSignals), a.EvalVerdict,
 			simMarshalJSON(a.FixedRows), simMarshalJSON(a.MissedRows), simMarshalJSON(a.RegressedRows), a.EvalPassed, a.EvalTotal,
 			a.FieldStatus, a.FieldMetric, base, obs, simMarshalJSON(a.FieldModels),
+			a.Cue, a.Attribution, a.DiffSig,
 			a.Provenance, a.CreatedAt, a.UpdatedAt)
 		return err
 	}
@@ -358,6 +368,7 @@ func simWriteImportAttempt(ctx context.Context, c *sql.Conn, curID int64, isInse
 		    eval_verdict = ?, fixed_rows = ?, missed_rows = ?, regressed_rows = ?,
 		    eval_passed = ?, eval_total = ?, field_status = ?, field_metric = ?,
 		    field_baseline = ?, field_observed = ?, field_models_json = ?,
+		    cue = ?, attribution = ?, diff_sig = ?,
 		    provenance = ?, updated_at = ?
 		WHERE id = ?`,
 		a.ParentSHA, a.HarnessVersion, a.ProposerModel, a.PolicyModel,
@@ -365,6 +376,7 @@ func simWriteImportAttempt(ctx context.Context, c *sql.Conn, curID int64, isInse
 		a.EvalVerdict, simMarshalJSON(a.FixedRows), simMarshalJSON(a.MissedRows), simMarshalJSON(a.RegressedRows),
 		a.EvalPassed, a.EvalTotal, a.FieldStatus, a.FieldMetric,
 		base, obs, simMarshalJSON(a.FieldModels),
+		a.Cue, a.Attribution, a.DiffSig,
 		a.Provenance, a.UpdatedAt, curID)
 	return err
 }

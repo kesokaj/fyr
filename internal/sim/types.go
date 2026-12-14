@@ -14,13 +14,15 @@ import (
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-// SchemaVersion is the minimum brain.db user_version carrying SIM tables.
-const SchemaVersion = 5
+// SchemaVersion is the current brain.db user_version carrying SIM v6 tables.
+const SchemaVersion = 6
 
 const (
 	MaxRootCauseBytes       = 240
 	MaxWhatBytes            = 400
 	MaxMetaBytes            = 128
+	MaxCueBytes             = 160
+	MaxDiffSigBytes         = 4096
 	maxAliasDepth           = 16
 	maxScopeBytes           = 256
 	maxTargetPathsBytes     = 1024
@@ -159,6 +161,9 @@ type Attempt struct {
 	FieldBaseline    *float64      `json:"field_baseline,omitempty"`
 	FieldObserved    *float64      `json:"field_observed,omitempty"`
 	FieldModels      []ModelStatus `json:"field_models,omitempty"`
+	Cue              string        `json:"cue,omitempty"`
+	Attribution      string        `json:"attribution,omitempty"`
+	DiffSig          string        `json:"diff_sig,omitempty"`
 	Provenance       string        `json:"provenance"`
 	CreatedAt        string        `json:"created_at"`
 	UpdatedAt        string        `json:"updated_at"`
@@ -204,6 +209,7 @@ type RecordInput struct {
 	EvalPassed, EvalTotal                               int
 	FieldStatus, FieldMetric                            string
 	FieldBaseline                                       *float64
+	Cue, Attribution, DiffSig                           string
 	Provenance                                          string
 	Now                                                 time.Time
 }

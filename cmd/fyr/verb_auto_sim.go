@@ -145,6 +145,8 @@ func runAutoSIM(c *runtimeCtx, args []string) error {
 	}
 	sub, rest := args[0], args[1:]
 	switch sub {
+	case "status":
+		return runAutoSIMStatus(c, rest)
 	case "list":
 		return runAutoSIMList(c, rest)
 	case "show":
@@ -154,8 +156,25 @@ func runAutoSIM(c *runtimeCtx, args []string) error {
 	case "merge":
 		return runAutoSIMMerge(c, rest)
 	default:
-		return autoSIMUsageErr(c.out, fmt.Sprintf("fyr auto sim: unknown subcommand %q (list, show, record, merge)", sub))
+		return autoSIMUsageErr(c.out, fmt.Sprintf("fyr auto sim: unknown subcommand %q (status, list, show, record, merge)", sub))
 	}
+}
+
+func runAutoSIMStatus(c *runtimeCtx, rest []string) error {
+	fs := newSIMFlagSet("auto sim status", c)
+	var asJSON bool
+	fs.BoolVar(&asJSON, "json", false, "")
+	if stop, err := parseSIMFlagSet(fs, rest, c); stop {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return autoSIMUsageErr(c.out, fmt.Sprintf("fyr auto sim status takes no arguments: %q", fs.Args()))
+	}
+	sum, err := brain.GetSIMStatus(c.home)
+	if err != nil {
+		return autoSIMErr(c, err)
+	}
+	return renderAutoSIMStatus(c.out, sum, asJSON)
 }
 
 func runAutoSIMList(c *runtimeCtx, rest []string) error {
