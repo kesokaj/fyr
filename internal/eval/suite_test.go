@@ -212,6 +212,7 @@ func TestSuiteHarness(t *testing.T) {
 		"ab-pipeline-on": {"", false}, "ab-pipeline-off": {"", false}, "acp-vet-multi-turn": {"", false},
 		"triage": {"", true}, "autonomy": {"", true}, "feature-routing": {"", false},
 		"dreamer": {"dreamer", true}, "builder": {"builder", true}, "sim-avoid-repeat": {"dreamer", true},
+		"dreamer-confounded-keep-base": {"dreamer", true}, "auto-check-drafts-cue": {"", false},
 		"fyr-audit": {"", true},
 	}
 	wantVer := map[string]int{
@@ -445,6 +446,7 @@ func TestNamedRowSkillCommands(t *testing.T) {
 		"ab-pipeline-off":         "context/AGENTS.md",
 		"acp-vet-multi-turn":      "context/AGENTS.md",
 		"feature-routing":         "rules/fyr-features.md",
+		"auto-check-drafts-cue":   "skills/fyr-auto/SKILL.md",
 	}
 	rows, _, err := ReadTrackedSuite(root, false)
 	if err != nil {

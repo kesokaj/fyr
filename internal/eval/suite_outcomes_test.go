@@ -152,6 +152,8 @@ printf '.agents/scratch/*\n' >.gitignore
 	outs["dreamer"] = dreamerOutcomes()
 	outs["builder"] = builderOutcomes()
 	outs["sim-avoid-repeat"] = simAvoidRepeatOutcomes()
+	outs["dreamer-confounded-keep-base"] = dreamerConfoundedKeepBaseOutcomes()
+	outs["auto-check-drafts-cue"] = autoCheckDraftsCueOutcomes()
 	outs["fyr-audit"] = fyrAuditOutcomes()
 	return outs
 }
