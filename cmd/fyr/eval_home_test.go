@@ -191,9 +191,9 @@ func TestEvalRechecksItsHomeBeforeWriting(t *testing.T) {
 	if err := ingestRow(home, eval.Result{Row: "ok", Status: eval.StatusPass, Dir: dir}); err == nil || !strings.Contains(err.Error(), "not ingested") {
 		t.Errorf("ingestRow: %v, want the refusal", err)
 	}
-	trial := metrics.Trial{Run: "s/ok/1", Label: "eval=ok", Harness: "k", Status: "pass", StartedAt: time.Now()}
-	if err := recordTrial(home, trial); err == nil || !strings.Contains(err.Error(), "not recorded") {
-		t.Errorf("recordTrial: %v, want the refusal", err)
+	trial := metrics.TrialInput{Run: "s/ok/1", Label: "eval=ok", Harness: "k", Status: "pass", StartedAt: time.Now()}
+	if err := recordTrialInput(home, trial); err == nil || !strings.Contains(err.Error(), "not recorded") {
+		t.Errorf("recordTrialInput: %v, want the refusal", err)
 	}
 	results := []eval.Result{{Row: "ok", Trial: 1, Run: "s/ok/1", Status: eval.StatusPass, Dir: dir}}
 	if got := trialModels(home, results); len(got) != 0 {

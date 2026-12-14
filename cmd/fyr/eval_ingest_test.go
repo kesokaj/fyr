@@ -138,11 +138,11 @@ func TestEvalIngestPopulatesSessionModel(t *testing.T) {
 	if err := ingestRow(home, eval.Result{Row: "row-m", Status: eval.StatusPass, Run: runKey, Dir: dir}); err != nil {
 		t.Fatalf("ingestRow: %v", err)
 	}
-	if err := recordTrial(home, metrics.Trial{
+	if err := recordTrialInput(home, metrics.TrialInput{
 		Run: runKey, Label: "eval=row-m", Harness: "abc1234", Status: "pass",
 		StartedAt: now, Seconds: 2,
 	}); err != nil {
-		t.Fatalf("recordTrial: %v", err)
+		t.Fatalf("recordTrialInput: %v", err)
 	}
 	sessions := exported(t, home, "sessions")
 	if len(sessions) != 1 || str(sessions[0]["model"]) != "gemini-4-carbon-high" {

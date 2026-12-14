@@ -145,3 +145,46 @@ func TestRunParallel(t *testing.T) {
 		}
 	})
 }
+
+func TestRunSkillCheckedTriState(t *testing.T) {
+	t.Run("checked trials set SkillChecked true while setup ERROR leaves it false", func(t *testing.T) {
+		r := newRig(t)
+		o := r.opts()
+		o.ExpectSkills = []string{"golang"}
+		loadedSetup := `mkdir -p "$HOME/.gemini/antigravity-cli/conversations" && printf '{"Path":"/x/skills/golang/SKILL.md"}\n' > "$HOME/.gemini/antigravity-cli/conversations/main.db"`
+		rows := []Row{
+			{ID: "loaded", Setup: loadedSetup, Prompt: "p", Check: "true", Grants: "named"},
+			{ID: "missed", Prompt: "p", Check: "true", Grants: "named"},
+			{ID: "setup-err", Setup: "false", Prompt: "p", Check: "true", Grants: "named"},
+		}
+		res, err := Run(context.Background(), o, rows)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.clean(res)
+		if len(res) != 3 {
+			t.Fatalf("got %d results, want 3: %+v", len(res), res)
+		}
+		if res[0].Status != StatusPass || !res[0].SkillChecked || !res[0].SkillLoaded || strings.Join(res[0].LoadedSkills, ",") != "golang" {
+			t.Errorf("loaded trial = %+v, want PASS SkillChecked=true SkillLoaded=true LoadedSkills=[golang]", res[0])
+		}
+		if res[1].Status != StatusPass || !res[1].SkillChecked || res[1].SkillLoaded || len(res[1].LoadedSkills) != 0 {
+			t.Errorf("missed trial = %+v, want PASS SkillChecked=true SkillLoaded=false", res[1])
+		}
+		if res[2].Status != StatusError || res[2].SkillChecked || res[2].SkillLoaded || len(res[2].LoadedSkills) != 0 {
+			t.Errorf("setup-err trial = %+v, want ERROR SkillChecked=false SkillLoaded=false", res[2])
+		}
+	})
+
+	t.Run("no ExpectSkills leaves SkillChecked false", func(t *testing.T) {
+		r := newRig(t)
+		res, err := Run(context.Background(), r.opts(), []Row{named("plain", "p", "true")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.clean(res)
+		if len(res) != 1 || res[0].SkillChecked || res[0].SkillLoaded {
+			t.Errorf("plain trial = %+v, want SkillChecked=false SkillLoaded=false", res)
+		}
+	})
+}

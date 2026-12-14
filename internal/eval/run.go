@@ -72,6 +72,7 @@ type Result struct {
 	CheckSeconds   int       // step 13 (afterSession); -1 when not run
 	Tokens         int64     // summed tokens across all sessions in this trial
 	Dir            string    // the sandbox
+	SkillChecked   bool      // true when Options.ExpectSkills was non-empty and checkSkillLoad ran in afterSession
 	SkillLoaded    bool      // true when len(LoadedSkills) > 0 for Options.ExpectSkills
 	LoadedSkills   []string  // matched expected skill slugs, sorted & deduplicated
 }

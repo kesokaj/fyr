@@ -540,11 +540,11 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 		return []eval.Result{
 			{
 				Row: rows[0].ID, Trial: 1, Run: "r3", Status: eval.StatusPass, Started: now, Seconds: 1,
-				Dir: filepath.Join(o.Home, "sb3"), SkillLoaded: true, LoadedSkills: []string{"golang"},
+				Dir: filepath.Join(o.Home, "sb3"), SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
 			},
 			{
 				Row: rows[1].ID, Trial: 1, Run: "r4", Status: eval.StatusPass, Started: now, Seconds: 1,
-				Dir: filepath.Join(o.Home, "sb4"), SkillLoaded: false,
+				Dir: filepath.Join(o.Home, "sb4"), SkillChecked: true, SkillLoaded: false,
 			},
 		}, nil
 	}
@@ -583,7 +583,7 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
 		return []eval.Result{{
 			Row: rows[0].ID, Trial: 1, Run: "r5", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1,
-			Dir: filepath.Join(o.Home, "sb5"), SkillLoaded: false,
+			Dir: filepath.Join(o.Home, "sb5"), SkillChecked: true, SkillLoaded: false,
 		}}, nil
 	}
 	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
@@ -593,6 +593,70 @@ func testEvalTrialJSON(t *testing.T, repo string) {
 	obj = mustJSONObject(t, "eval --expect-skill 0/1 --json", out)
 	if v, ok := obj["skill_loaded"]; !ok || v != float64(0) || obj["skill_checked"] != float64(1) {
 		t.Errorf("0/1 counts = (skill_loaded=%v present=%v, skill_checked=%v), want (0, true, 1)", v, ok, obj["skill_checked"])
+	}
+
+	// Mixed PASS + unchecked ERROR omits per-trial skill_loaded on the ERROR item and excludes it from skill_checked.
+	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+		now := time.Now().UTC()
+		return []eval.Result{
+			{
+				Row: rows[0].ID, Trial: 1, Run: "r6", Status: eval.StatusPass, Started: now, Seconds: 1,
+				Dir: filepath.Join(o.Home, "sb6"), SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
+			},
+			{
+				Row: rows[1].ID, Trial: 1, Run: "r7", Status: eval.StatusError, Cause: eval.ReasonSetup, Started: now, Seconds: 1,
+				Dir: filepath.Join(o.Home, "sb7"), SkillChecked: false, SkillLoaded: false,
+			},
+		}, nil
+	}
+	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok", "two")
+	if code != 1 {
+		t.Fatalf("eval mixed --expect-skill --json exit %d, want 1:\n%s", code, out)
+	}
+	obj = mustJSONObject(t, "eval mixed --expect-skill --json", out)
+	if obj["skill_loaded"] != float64(1) || obj["skill_checked"] != float64(1) {
+		t.Errorf("mixed counts = (%v, %v), want (1, 1)", obj["skill_loaded"], obj["skill_checked"])
+	}
+	if outStr, _ := obj["output"].(string); !strings.Contains(outStr, ", skill_loaded=1/1") {
+		t.Errorf("mixed json output missing skill_loaded=1/1:\n%s", outStr)
+	}
+	mixedItems, _ := obj["results"].([]any)
+	if len(mixedItems) != 2 {
+		t.Fatalf("len(mixed results) = %d, want 2", len(mixedItems))
+	}
+	m0, _ := mixedItems[0].(map[string]any)
+	m1, _ := mixedItems[1].(map[string]any)
+	if m0["skill_loaded"] != true {
+		t.Errorf("mixed r0 skill_loaded = %v, want true", m0["skill_loaded"])
+	}
+	if _, has := m1["skill_loaded"]; has {
+		t.Errorf("unchecked ERROR trial unexpectedly emitted skill_loaded: %v", m1)
+	}
+
+	// All-ERROR unchecked run emits top-level 0/0, omits per-trial skill_loaded, and omits summary suffix.
+	evalRun = func(_ context.Context, o eval.Options, rows []eval.Row) ([]eval.Result, error) {
+		return []eval.Result{{
+			Row: rows[0].ID, Trial: 1, Run: "r8", Status: eval.StatusError, Cause: eval.ReasonSetup,
+			Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb8"), SkillChecked: false,
+		}}, nil
+	}
+	out, code = runCLI(t, "eval", "--expect-skill", "golang", "--json", "--repo", repo, "--dir", rig.project, "--home", rig.home, "ok")
+	if code != 1 {
+		t.Fatalf("eval all-error --expect-skill --json exit %d, want 1:\n%s", code, out)
+	}
+	obj = mustJSONObject(t, "eval all-error --expect-skill --json", out)
+	if obj["skill_loaded"] != float64(0) || obj["skill_checked"] != float64(0) {
+		t.Errorf("all-error counts = (%v, %v), want (0, 0)", obj["skill_loaded"], obj["skill_checked"])
+	}
+	if outStr, _ := obj["output"].(string); strings.Contains(outStr, "skill_loaded=") {
+		t.Errorf("all-error json output unexpectedly contained skill_loaded=:\n%s", outStr)
+	}
+	errItems, _ := obj["results"].([]any)
+	if len(errItems) != 1 {
+		t.Fatalf("len(all-error results) = %d, want 1", len(errItems))
+	}
+	if _, has := errItems[0].(map[string]any)["skill_loaded"]; has {
+		t.Errorf("all-error item unexpectedly emitted skill_loaded: %v", errItems[0])
 	}
 }
 

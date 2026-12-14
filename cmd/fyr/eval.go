@@ -365,21 +365,25 @@ func realDirs(dir string, parts ...string) bool {
 	return true
 }
 
-func evalSkillLoadedCounts(results []eval.Result) (loaded, total int) {
-	total = len(results)
+func evalSkillLoadedCounts(results []eval.Result) (loaded, checked int) {
 	for _, r := range results {
+		if !r.SkillChecked {
+			continue
+		}
+		checked++
 		if r.SkillLoaded {
 			loaded++
 		}
 	}
-	return loaded, total
+	return loaded, checked
 }
 
 func evalSummaryLine(pass, graded, errs int, id string, expectSkills []string, results []eval.Result) string {
 	line := fmt.Sprintf("eval: %d of %d PASS, %s; record %s", pass, graded, errorsText(errs), id)
 	if len(expectSkills) > 0 {
-		loaded, total := evalSkillLoadedCounts(results)
-		line += fmt.Sprintf(", skill_loaded=%d/%d", loaded, total)
+		if loaded, checked := evalSkillLoadedCounts(results); checked > 0 {
+			line += fmt.Sprintf(", skill_loaded=%d/%d", loaded, checked)
+		}
 	}
 	return search.Printable(line)
 }
@@ -388,11 +392,15 @@ func evalTrialSkillFields(expectSkills []string, r eval.Result) (string, *int) {
 	if len(expectSkills) == 0 {
 		return "", nil
 	}
+	joined := strings.Join(expectSkills, ",")
+	if !r.SkillChecked {
+		return joined, nil
+	}
 	v := 0
 	if r.SkillLoaded {
 		v = 1
 	}
-	return strings.Join(expectSkills, ","), &v
+	return joined, &v
 }
 
 func evalTrialInput(r eval.Result, row eval.Row, key, cli string, o eval.Options, policyModel string, tok int64) metrics.TrialInput {

@@ -262,6 +262,7 @@ func (w *row) checkSkillLoad(res *Result) {
 	for _, n := range notes {
 		w.b.Note("%s", n)
 	}
+	res.SkillChecked = true
 	res.LoadedSkills = loaded
 	res.SkillLoaded = len(loaded) > 0
 }

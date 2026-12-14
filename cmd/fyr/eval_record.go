@@ -420,21 +420,6 @@ func trialOf(r eval.Result, row eval.Row, key, cli string) metrics.Trial {
 	return t
 }
 
-// recordTrial stores t in home's metrics store, once (INSERT OR IGNORE).
-// Asked first, as ingestRow asks: the trial's agent may have linked
-// --home's state to the real one since the start check.
-func recordTrial(home string, t metrics.Trial) error {
-	if real, shared := sharesRealState(home); shared {
-		return fmt.Errorf("not recorded: --home now shares the real state of %s", real)
-	}
-	s, err := metrics.Open(metrics.Path(home))
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	return s.RecordTrial(t)
-}
-
 // evalRecord is what the testing record is written from: the run's
 // options, install source and keys, and its trials with their tally.
 type evalRecord struct {

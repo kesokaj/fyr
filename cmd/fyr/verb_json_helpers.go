@@ -375,7 +375,7 @@ func writeEvalRunJSON(w io.Writer, harnessRef string, results []eval.Result, exp
 			Row: r.Row, Trial: r.Trial, Run: r.Run, Status: r.Status,
 			Cause: r.Cause, Reasons: r.Reasons, AgyExit: r.AgyExit, Seconds: r.Seconds, Sandbox: r.Dir,
 		}
-		if checked {
+		if checked && r.SkillChecked {
 			loaded := r.SkillLoaded
 			item.SkillLoaded, item.LoadedSkills = &loaded, r.LoadedSkills
 		}
@@ -383,9 +383,9 @@ func writeEvalRunJSON(w io.Writer, harnessRef string, results []eval.Result, exp
 	}
 	payload := evalRunJSON{OK: ok, Interrupted: interrupted, Harness: harnessRef, Results: items, Output: out}
 	if checked {
-		loadedCount, totalCount := evalSkillLoadedCounts(results)
+		loadedCount, checkedCount := evalSkillLoadedCounts(results)
 		payload.ExpectSkills = expectSkills
-		payload.SkillLoaded, payload.SkillChecked = &loadedCount, &totalCount
+		payload.SkillLoaded, payload.SkillChecked = &loadedCount, &checkedCount
 	}
 	return writeVerbJSON(w, payload)
 }

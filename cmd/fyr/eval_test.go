@@ -726,7 +726,7 @@ func TestEvalExpectSkillFlagsAndRefusals(t *testing.T) {
 			return []eval.Result{{
 				Row: rows[0].ID, Trial: 1, Run: "2026-12-14-100000/ok/1", Status: eval.StatusPass,
 				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(o.Home, "sb1"),
-				SkillLoaded: true, LoadedSkills: []string{"golang"},
+				SkillChecked: true, SkillLoaded: true, LoadedSkills: []string{"golang"},
 			}}, nil
 		}
 		out, code := r.eval("--expect-skill", "golang, fyr-swarm, golang", "ok")
