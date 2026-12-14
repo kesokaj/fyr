@@ -224,3 +224,122 @@ func TestRunDarwinKeychainLogin(t *testing.T) {
 		t.Errorf("antigravity-oauth-token link still in sandbox: %v", err)
 	}
 }
+
+func TestRunExpectSkills(t *testing.T) {
+	t.Run("omitted leaves SkillLoaded false and output clean", func(t *testing.T) {
+		r := newRig(t)
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"Path":"/repo/skills/fyr-auto/SKILL.md"}\000' > "$d/main.db"`
+		x := one(t, r.run(named("ok", "p", check)))
+		wantVerdict(t, x, StatusPass)
+		if x.SkillLoaded || len(x.LoadedSkills) != 0 {
+			t.Errorf("ExpectSkills omitted: SkillLoaded=%v LoadedSkills=%v, want false/empty", x.SkillLoaded, x.LoadedSkills)
+		}
+	})
+
+	t.Run("matched in main session with subagents and multi-skill any-match", func(t *testing.T) {
+		r := newRig(t)
+		o := r.opts()
+		o.ExpectSkills = []string{"golang", "fyr-auto"}
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000<subagents>\n{"Path":"/repo/.agents/skills/fyr-auto/SKILL.md"}\000' > "$d/main.db"`
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusPass)
+		if !x.SkillLoaded || strings.Join(x.LoadedSkills, ",") != "fyr-auto" {
+			t.Errorf("SkillLoaded=%v LoadedSkills=%v, want true [fyr-auto]", x.SkillLoaded, x.LoadedSkills)
+		}
+	})
+
+	t.Run("catalog only keeps SkillLoaded false without failing row", func(t *testing.T) {
+		r := newRig(t)
+		o := r.opts()
+		o.ExpectSkills = []string{"fyr-auto"}
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000- fyr-auto (/repo/skills/fyr-auto/SKILL.md): desc\n' > "$d/main.db"`
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusPass)
+		if x.SkillLoaded || len(x.LoadedSkills) != 0 {
+			t.Errorf("catalog only: SkillLoaded=%v LoadedSkills=%v, want false/empty", x.SkillLoaded, x.LoadedSkills)
+		}
+	})
+
+	t.Run("oversized DB note emitted safely with percent in filename", func(t *testing.T) {
+		r := newRig(t)
+		orig := maxScan
+		maxScan = 8
+		t.Cleanup(func() { maxScan = orig })
+		o := r.opts()
+		o.ExpectSkills = []string{"fyr-auto"}
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"Path":"/repo/skills/fyr-auto/SKILL.md"}\000' > "$d/bad%s.db"`
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusPass)
+		if x.SkillLoaded {
+			t.Errorf("oversized db counted as loaded")
+		}
+		if out := r.out.String(); !strings.Contains(out, "bad%s.db") || !strings.Contains(out, "not read") {
+			t.Errorf("expected oversized note in output:\n%s", out)
+		}
+	})
+
+	t.Run("symlink DB note emitted safely with percent in filename", func(t *testing.T) {
+		r := newRig(t)
+		o := r.opts()
+		o.ExpectSkills = []string{"fyr-auto"}
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; ln -s /nonexistent "$d/bad%s.db"`
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		r.clean(res)
+		x := one(t, res)
+		wantVerdict(t, x, StatusFail, ReasonCredentials)
+		if x.SkillLoaded {
+			t.Errorf("symlink db counted as loaded")
+		}
+		if out := r.out.String(); !strings.Contains(out, "bad%s.db") || !strings.Contains(out, "symlink") {
+			t.Errorf("expected symlink note in output:\n%s", out)
+		}
+	})
+
+	t.Run("invalid slug in ExpectSkills fails preflight before running trials", func(t *testing.T) {
+		r := newRig(t)
+		o := r.opts()
+		o.ExpectSkills = []string{"../evil"}
+		if _, err := Run(context.Background(), o, []Row{named("ok", "p", "true")}); err == nil {
+			t.Fatalf("Run with invalid ExpectSkills succeeded, want error")
+		}
+		if r.read("agy.n") != "" {
+			t.Errorf("agy ran despite invalid ExpectSkills")
+		}
+	})
+
+	t.Run("replaced sandbox skips CheckSkillLoaded", func(t *testing.T) {
+		r := newRig(t)
+		r.unconfined = true
+		put(t, filepath.Join(r.real, ".gemini", "antigravity-cli", "conversations", "main.db"), `{"Path":"/x/skills/fyr-auto/SKILL.md"}`, 0o600)
+		r.on("swap", r.real)
+		o := r.opts()
+		o.ExpectSkills = []string{"fyr-auto"}
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", "true")})
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		x := one(t, res)
+		wantVerdict(t, x, StatusFail, ReasonReplaced)
+		if x.SkillLoaded {
+			t.Errorf("replaced sandbox scanned symlinked home")
+		}
+	})
+}

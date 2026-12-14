@@ -232,7 +232,7 @@ func outDone(path string) bool {
 // afterSession is steps 11-13. A sandbox the session replaced is not
 // followed: no removal through it, no check run in it. It reports whether
 // step 13 ran.
-func (w *row) afterSession(ctx context.Context) bool {
+func (w *row) afterSession(ctx context.Context, res *Result) bool {
 	if !w.b.After() || ctx.Err() != nil {
 		return false
 	}
@@ -250,7 +250,20 @@ func (w *row) afterSession(ctx context.Context) bool {
 			w.b.Fail(ReasonAgent(w.r.Agent))
 		}
 	}
+	w.checkSkillLoad(res)
 	return true
+}
+
+func (w *row) checkSkillLoad(res *Result) {
+	if len(w.o.ExpectSkills) == 0 {
+		return
+	}
+	loaded, notes := CheckSkillLoaded(w.b.Home(), w.o.ExpectSkills)
+	for _, n := range notes {
+		w.b.Note("%s", n)
+	}
+	res.LoadedSkills = loaded
+	res.SkillLoaded = len(loaded) > 0
 }
 
 // checkEnv is run.sh's check environment (:237): env -i, eval's own PATH

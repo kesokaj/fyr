@@ -21,20 +21,21 @@ import (
 
 // Options is one invocation of eval.
 type Options struct {
-	Root              string // project checkout (suite, record scope, default fixture)
-	Home              string // fyr's home: sandboxes, stores
-	RealHome          string // $HOME: the token, the fingerprint
-	Fixture           string // the repository each row clones; "" is Root
-	Self              string // os.Executable(): the fyr that installs and lists
-	Repo              string // the install source tree (D16); "" is the harness embedded in Self
-	Runner            string // sandbox runner: isolate ("" uses isolate.DefaultRunner)
-	Model             string // explicit agy --model override; "" keeps default agy model
-	Bare              bool   // skip harness install, exclude SB/bin from PATH, write bare-check.log
-	Arm               string // validated lowercase arm tag stored in trials.arm (default "" or "bare" when Bare)
-	StageModelsPolicy bool   // stage Home's models-policy.json (0400) into sandbox (never RealHome)
-	Runs              int    // trials per row, 1 to MaxRuns; 0 is 1
-	Parallel          int    // trials at once, 1 to MaxParallel; 0 is 1
-	ACP               bool   // drive trials via `agy acp --stdio --process-per-session`
+	Root              string   // project checkout (suite, record scope, default fixture)
+	Home              string   // fyr's home: sandboxes, stores
+	RealHome          string   // $HOME: the token, the fingerprint
+	Fixture           string   // the repository each row clones; "" is Root
+	Self              string   // os.Executable(): the fyr that installs and lists
+	Repo              string   // the install source tree (D16); "" is the harness embedded in Self
+	Runner            string   // sandbox runner: isolate ("" uses isolate.DefaultRunner)
+	Model             string   // explicit agy --model override; "" keeps default agy model
+	Bare              bool     // skip harness install, exclude SB/bin from PATH, write bare-check.log
+	Arm               string   // validated lowercase arm tag stored in trials.arm (default "" or "bare" when Bare)
+	StageModelsPolicy bool     // stage Home's models-policy.json (0400) into sandbox (never RealHome)
+	ExpectSkills      []string // optional expected skill slugs verified via CheckSkillLoaded
+	Runs              int      // trials per row, 1 to MaxRuns; 0 is 1
+	Parallel          int      // trials at once, 1 to MaxParallel; 0 is 1
+	ACP               bool     // drive trials via `agy acp --stdio --process-per-session`
 	Out               io.Writer
 	Now               func() time.Time
 	BrainWatch        func(dbPath, scratchDir string, scopes []string) (string, bool) // check c per-scope brain.db watch (ADR-506)
@@ -71,6 +72,8 @@ type Result struct {
 	CheckSeconds   int       // step 13 (afterSession); -1 when not run
 	Tokens         int64     // summed tokens across all sessions in this trial
 	Dir            string    // the sandbox
+	SkillLoaded    bool      // true when len(LoadedSkills) > 0 for Options.ExpectSkills
+	LoadedSkills   []string  // matched expected skill slugs, sorted & deduplicated
 }
 
 // The fixed reason strings of a FAIL or an ERROR (SPEC-fyr-eval § One row,
@@ -339,6 +342,11 @@ func validateEvalOptions(o Options) error {
 			return err
 		}
 	}
+	for _, s := range o.ExpectSkills {
+		if !ValidateSkillSlug(s) {
+			return fmt.Errorf("invalid expect-skill %q: want ^[a-z0-9][a-z0-9-]*$", s)
+		}
+	}
 	return nil
 }
 
@@ -429,7 +437,7 @@ func runRow(ctx context.Context, o Options, r Row, agy, tok, dir string) Result 
 			res.SessionSeconds = int(time.Since(s0).Seconds())
 		}
 		c0 := time.Now()
-		if w.afterSession(ctx) {
+		if w.afterSession(ctx, &res) {
 			res.CheckSeconds = int(time.Since(c0).Seconds())
 		}
 	}
