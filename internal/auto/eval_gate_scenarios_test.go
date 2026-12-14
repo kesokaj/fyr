@@ -373,3 +373,42 @@ func runEvalGateRecordsDigestCheckpoint(t *testing.T) {
 		t.Errorf("recordAppliedDigestCheckpoint created metrics.db when absent: err=%v", err)
 	}
 }
+
+func TestEvalOutcomeSkillLoadedParserAndArgv(t *testing.T) {
+	t.Parallel()
+
+	// Without suffix: byte-identical zero SkillLoaded/SkillChecked.
+	plain, err := parseEvalOutcome("alpha", "eval: 3 of 3 PASS, 0 errors; record TEST-1\n", nil)
+	if err != nil || plain.RecordID != "TEST-1" || plain.SkillLoaded != 0 || plain.SkillChecked != 0 {
+		t.Fatalf("plain parseEvalOutcome = (%+v, %v)", plain, err)
+	}
+
+	// With suffix: parses SkillLoaded and SkillChecked cleanly without comma in RecordID.
+	loaded, err := parseEvalOutcome("alpha", "eval: 3 of 3 PASS, 0 errors; record TEST-2, skill_loaded=2/3\n", nil)
+	if err != nil || loaded.RecordID != "TEST-2" || loaded.SkillLoaded != 2 || loaded.SkillChecked != 3 {
+		t.Fatalf("loaded parseEvalOutcome = (%+v, %v)", loaded, err)
+	}
+	zeroLoaded, err := parseEvalOutcome("alpha", "eval: 3 of 3 PASS, 1 error; record TEST-3, skill_loaded=0/3\n", nil)
+	if err != nil || zeroLoaded.RecordID != "TEST-3" || zeroLoaded.Errors != 1 || zeroLoaded.SkillLoaded != 0 || zeroLoaded.SkillChecked != 3 {
+		t.Fatalf("zeroLoaded parseEvalOutcome = (%+v, %v)", zeroLoaded, err)
+	}
+
+	// evalArgv sorts/deduplicates ExpectSkills into --expect-skill <csv>.
+	argv := evalArgv(EvalRequest{Home: "/h", Runs: 3, Row: "alpha", ExpectSkills: []string{"beta", "alpha", "beta", " "}})
+	idx := -1
+	for i, a := range argv {
+		if a == "--expect-skill" && i+1 < len(argv) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 || argv[idx+1] != "alpha,beta" {
+		t.Fatalf("evalArgv missing sorted --expect-skill alpha,beta: %v", argv)
+	}
+	plainArgv := evalArgv(EvalRequest{Home: "/h", Runs: 3, Row: "smoke"})
+	for _, a := range plainArgv {
+		if a == "--expect-skill" {
+			t.Fatalf("plain evalArgv unexpectedly set --expect-skill: %v", plainArgv)
+		}
+	}
+}

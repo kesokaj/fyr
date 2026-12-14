@@ -77,6 +77,9 @@ func (r *run) evalGateBranch(ctx context.Context, root string, t Task, k Kickoff
 	}
 	rows = appendPredictedGateRowsWith(ports, r.o.Home, root, rows, manifest)
 	simCtx := newGateSIMCtx(root, t, snapBefore.Head, candSHA, changed, manifest, workerModel)
+	if msg, fs, stopped := r.shortCircuitDupDiff(root, t, k, runnerWhy, simCtx, rows, seedFindings); stopped {
+		return msg, fs
+	}
 	v, fs := r.runEvalGateRows(ctx, root, t, k, runner, runnerWhy, snapBefore, snapErr, res, simCtx, rows)
 	return v, append(seedFindings, fs...)
 }
@@ -264,10 +267,8 @@ func collectGateRowsWith(p Ports, home, root, holdoutPath string, changed []stri
 
 func (r *run) runEvalGateRows(ctx context.Context, root string, t Task, k Kickoff, runner, runnerWhy string, snapBefore checkoutSnapshot, snapErr error, res isolate.WorkerResult, simCtx *gateSIMCtx, rows []gateRow) (string, []Finding) {
 	runsBefore := max(0, r.st.modelRunsToday(r.o.now())-1)
-	targetModel := ""
-	if simCtx != nil {
-		targetModel = simCtx.workerModel
-	}
+	targetModel := scWorkerModel(simCtx)
+	expectSkills := gateExpectSkills(simCtx)
 	var findings []Finding
 	var scores []gateRowScore
 	sessions := 0
@@ -289,7 +290,7 @@ func (r *run) runEvalGateRows(ctx context.Context, root string, t Task, k Kickof
 				return r.rejectEvalGateSIM(root, t, k, runnerWhy, simCtx, scores, sessions, "stopped between rows: "+stopReason, verdict, findings)
 			}
 		}
-		pOut, cOut, err := r.evalPair(ctx, root, snapBefore.Head, scCandSHA(simCtx), gr)
+		pOut, cOut, err := r.evalPair(ctx, root, snapBefore.Head, scCandSHA(simCtx), expectSkills, gr)
 		if err != nil {
 			simF := r.recordStageASIM(simCtx, scores, "skipped", scCandSHA(simCtx), "n/a", t.ID, "", "")
 			v, af := r.applyFail(runnerWhy, k.Branch, "eval gate: "+err.Error())
@@ -305,8 +306,11 @@ func (r *run) runEvalGateRows(ctx context.Context, root string, t Task, k Kickof
 	return r.applyKeptGateBranchSIM(root, t, k, runner, runnerWhy, snapBefore, snapErr, res, simCtx, scores, sessions, findings)
 }
 
-func (r *run) evalPair(ctx context.Context, root, parentSHA, candSHA string, gr gateRow) (EvalOutcome, EvalOutcome, error) {
+func (r *run) evalPair(ctx context.Context, root, parentSHA, candSHA string, expectSkills []string, gr gateRow) (EvalOutcome, EvalOutcome, error) {
 	pReq := EvalRequest{Dir: root, Home: r.o.evalHome(), Fixture: r.o.evalFixture(root), SuiteFile: gr.SuiteFile, Commit: parentSHA, Runs: gateRuns, Row: gr.ID}
+	if !gr.IsHoldout && !gr.IsRegression && len(expectSkills) > 0 {
+		pReq.ExpectSkills = expectSkills
+	}
 	pOut, err := r.runEvalRow(ctx, pReq)
 	if err != nil {
 		return EvalOutcome{}, EvalOutcome{}, err
@@ -330,7 +334,20 @@ func rowKeepError(gr gateRow, parent, cand EvalOutcome) string {
 	if cand.Passed < parent.Passed || cand.Passed == 0 {
 		return fmt.Sprintf("row %s pass count fell (%d/%d vs parent %d/%d)", gr.ID, cand.Passed, cand.Graded, parent.Passed, parent.Graded)
 	}
+	if isSkillLoadTieReject(gr, parent, cand) {
+		return fmt.Sprintf("row %s skill never loaded (0/%d trials; no_observed_effect)", gr.ID, cand.SkillChecked)
+	}
 	return ""
+}
+
+func isSkillLoadTieReject(gr gateRow, parent, cand EvalOutcome) bool {
+	if parent.Errors > 0 || cand.Errors > 0 || parent.Graded < gateRuns || cand.Graded < gateRuns {
+		return false
+	}
+	if gr.IsHoldout || gr.IsRegression {
+		return false
+	}
+	return cand.Passed > 0 && cand.Passed == parent.Passed && cand.SkillChecked > 0 && cand.SkillLoaded == 0
 }
 
 func (r *run) rejectEvalGate(root string, t Task, k Kickoff, runnerWhy, reason string, gateFindings []Finding) (string, []Finding) {

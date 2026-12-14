@@ -53,6 +53,7 @@ func (r *run) collectAutoDrafts(root, name, class string, res isolate.WorkerResu
 		return nil, nil, draftStats{}, err
 	}
 	fs, manifest, stats := r.processDraftLinesStats(root, class, data)
+	r.draftsInvalid += stats.invalid
 	return fs, manifest, stats, nil
 }
 

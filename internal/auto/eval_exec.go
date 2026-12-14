@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,27 +21,30 @@ import (
 
 // EvalRequest is one invocation of `fyr eval` from auto (eval-gate).
 type EvalRequest struct {
-	Dir       string
-	Home      string
-	Fixture   string
-	SuiteFile string
-	Commit    string
-	Runs      int
-	Row       string
+	Dir          string
+	Home         string
+	Fixture      string
+	SuiteFile    string
+	Commit       string
+	Runs         int
+	Row          string
+	ExpectSkills []string
 }
 
 // EvalOutcome is the result of one `fyr eval` invocation.
 type EvalOutcome struct {
-	Row         string
-	Passed      int
-	Graded      int
-	Errors      int
-	RecordID    string
-	PolicyModel string
-	Output      string
+	Row          string
+	Passed       int
+	Graded       int
+	Errors       int
+	RecordID     string
+	PolicyModel  string
+	SkillLoaded  int
+	SkillChecked int
+	Output       string
 }
 
-var evalSummaryRe = regexp.MustCompile(`(?m)^eval: (\d+) of (\d+) PASS, (\d+) errors?; record (\S+)\s*$`)
+var evalSummaryRe = regexp.MustCompile(`(?m)^eval: (\d+) of (\d+) PASS, (\d+) errors?; record ([^\s,]+)(?:, skill_loaded=(\d+)/(\d+))?\s*$`)
 
 func (o Options) evalHome() string {
 	if o.EvalHome != "" {
@@ -209,7 +213,21 @@ func evalArgv(req EvalRequest) []string {
 	if req.SuiteFile != "" {
 		argv = append(argv, "--suite-file", req.SuiteFile)
 	}
+	if skills := normalizeExpectSkills(req.ExpectSkills); len(skills) > 0 {
+		argv = append(argv, "--expect-skill", strings.Join(skills, ","))
+	}
 	return append(argv, req.Row)
+}
+
+func normalizeExpectSkills(raw []string) []string {
+	var out []string
+	for _, s := range raw {
+		if slug := strings.TrimSpace(s); slug != "" && !slices.Contains(out, slug) {
+			out = append(out, slug)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 func evalCleanEnv() []string {
@@ -222,16 +240,21 @@ func evalCleanEnv() []string {
 	return env
 }
 
-func parseEvalOutcome(row, out string, runErr error) (EvalOutcome, error) {
-	m := evalSummaryRe.FindStringSubmatch(out)
+func parseEvalOutcome(row, rawOut string, runErr error) (EvalOutcome, error) {
+	m := evalSummaryRe.FindStringSubmatch(rawOut)
 	if m == nil {
 		if runErr != nil {
-			return EvalOutcome{}, fmt.Errorf("fyr eval %s: %v: %s", row, runErr, oneLine(out))
+			return EvalOutcome{}, fmt.Errorf("fyr eval %s: %v: %s", row, runErr, oneLine(rawOut))
 		}
 		return EvalOutcome{}, fmt.Errorf("fyr eval %s: no summary line in output", row)
 	}
 	ok, _ := strconv.Atoi(m[1])
 	graded, _ := strconv.Atoi(m[2])
 	errs, _ := strconv.Atoi(m[3])
-	return EvalOutcome{Row: row, Passed: ok, Graded: graded, Errors: errs, RecordID: m[4], Output: out}, nil
+	res := EvalOutcome{Row: row, Passed: ok, Graded: graded, Errors: errs, RecordID: m[4], Output: rawOut}
+	if m[5] != "" && m[6] != "" {
+		res.SkillLoaded, _ = strconv.Atoi(m[5])
+		res.SkillChecked, _ = strconv.Atoi(m[6])
+	}
+	return res, nil
 }

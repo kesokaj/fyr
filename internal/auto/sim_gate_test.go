@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 func TestSIMAutoEvalGateEdgeCases(t *testing.T) {
@@ -151,5 +154,214 @@ func testSIMEvalGateSessionCapVerdicts(t *testing.T) {
 	att := mustSingleSIMDetail(t, home).Attempts[0]
 	if att.EvalVerdict != "not_kept" || att.FieldStatus != "n/a" || att.EvalTotal != 4 {
 		t.Errorf("session-cap with scores attempt = %+v, want not_kept with 4 evaluated rows", att)
+	}
+}
+
+func TestAutoPreEvalDupDiffShortCircuit(t *testing.T) {
+	t.Parallel()
+
+	alphaV2 := "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n- step 1\n- step 2\n- step 3\n- step 4\n- step 5\n- step 6\n- step 7\n- step 8\n- step 9\n- step 10\n"
+	alphaV2Dup := alphaV2 + "- step 11\n" // 12/13 lines match -> Jaccard >= 0.85
+
+	t.Run("problem-id-match-not-kept-short-circuits", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		seedDominantModelMetrics(t, home, root, "gemini-4-neon-xhigh", runAt)
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+		candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+		rawDiff, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+		prior, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "dup alpha root cause", SourceKind: "auto_harness_edit",
+			PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			What: "prior failed attempt", EvalVerdict: "not_kept", FieldStatus: "n/a",
+			DiffSig: priorSig, Provenance: "derived", Now: runAt.Add(-time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		evalCalls := 0
+		manifest := `{"kind":"sim_manifest","problem_id":"` + prior.ProblemID + `","rationale":"re-try alpha","cue":"when editing alpha"}`
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeManifestBranchWork(t, root, alphaV2Dup, manifest)
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs}, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls != 0 {
+			t.Errorf("evalCalls = %d, want 0 on duplicate-diff short-circuit", evalCalls)
+		}
+		if head := git(t, root, "rev-parse", "HEAD"); head != parentSHA {
+			t.Errorf("HEAD moved on duplicate-diff short-circuit")
+		}
+		if branches := git(t, root, "branch", "--list", "work/*"); branches == "" {
+			t.Errorf("worker branch was not kept")
+		}
+		det, err := brain.GetSIMProblem(home, prior.ProblemID)
+		if err != nil || len(det.Attempts) != 2 {
+			t.Fatalf("GetSIMProblem = %+v (err=%v), want 2 attempts", det, err)
+		}
+		newest := det.Attempts[0]
+		if newest.EvalVerdict != "not_kept" || newest.Attribution != sim.AttributionDuplicateDiff || newest.DiffSig == "" || newest.Cue != "when editing alpha" {
+			t.Errorf("newest SIM attempt = %+v", newest)
+		}
+		s, err := metrics.Open(metrics.Path(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bgRuns, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+		s.Close()
+		if err != nil || len(bgRuns) != 1 || bgRuns[0].DupShortCircuits != 1 || bgRuns[0].EvalSessionsSaved != 18 {
+			t.Fatalf("background_runs = %+v (err=%v), want DupShortCircuits=1 EvalSessionsSaved=18", bgRuns, err)
+		}
+		reps := reports(t, home)
+		if len(reps) == 0 || !strings.Contains(reps[0].Body, "eval-gate/duplicate-diff") {
+			t.Errorf("report missing eval-gate/duplicate-diff finding: %+v", reps)
+		}
+	})
+
+	t.Run("reverted-match-and-empty-problem-id-prefix-fallback", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+		candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+		rawDiff, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+		// Unrelated beta attempt with same diff_sig must NOT trigger alpha fallback;
+		// reverted alpha attempt with empty policy_model MUST trigger when current policy_model == "".
+		if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "beta problem", SourceKind: "auto_harness_edit",
+			Files: []string{"skills/beta/SKILL.md"}, What: "beta failed",
+			EvalVerdict: "not_kept", FieldStatus: "n/a", DiffSig: priorSig,
+			Provenance: "derived", Now: runAt.Add(-2 * time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		evalCalls := 0
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeCandidateBranchWork(t, root, alphaV2)
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs}, nil
+		}
+		// Only beta prior attempt exists -> novel for alpha, eval runs (and passes, applying alphaV2!).
+		// Wait: test against reverted alpha attempt directly before running eval.
+		if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "alpha reverted problem", SourceKind: "auto_harness_edit",
+			PolicyModel: "other-model", Files: []string{"skills/alpha/SKILL.md"},
+			What: "alpha reverted", EvalVerdict: "kept", FieldStatus: "reverted",
+			DiffSig: priorSig, Provenance: "derived", Now: runAt.Add(-time.Hour),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls != 0 {
+			t.Errorf("evalCalls = %d, want 0 via skills/alpha/ fallback + reverted + empty policy_model", evalCalls)
+		}
+	})
+
+	t.Run("novel-diff-below-0.85-runs-eval-and-bounded-sessions", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		seedDominantModelMetrics(t, home, root, "gemini-4-neon-xhigh", runAt)
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+		candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+		rawDiff, _ := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+		prior, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "novel test problem", SourceKind: "auto_harness_edit",
+			PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			What: "prior attempt", EvalVerdict: "not_kept", FieldStatus: "n/a",
+			DiffSig: priorSig, Provenance: "derived", Now: runAt.Add(-time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		novelAlpha := "---\nname: alpha\ndescription: alpha\n---\n# alpha completely different\n- rule A\n- rule B\n- rule C\n"
+		evalCalls := 0
+		manifest := `{"kind":"sim_manifest","problem_id":"` + prior.ProblemID + `","rationale":"novel rewrite","cue":"novel cue"}`
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeManifestBranchWork(t, root, novelAlpha, manifest)
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			p := 3
+			if req.Row == "alpha" && req.Commit == parentSHA {
+				p = 2
+			}
+			return EvalOutcome{Row: req.Row, Passed: p, Graded: req.Runs, PolicyModel: "gemini-4-neon-xhigh"}, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls == 0 {
+			t.Fatalf("novel diff (< 0.85 Jaccard) was wrongly short-circuited")
+		}
+		det, err := brain.GetSIMProblem(home, prior.ProblemID)
+		if err != nil || len(det.Attempts) != 2 {
+			t.Fatalf("GetSIMProblem = %+v (err=%v)", det, err)
+		}
+		newest := det.Attempts[0]
+		if newest.EvalVerdict != "kept" || newest.Attribution != sim.AttributionIsolated || newest.Cue != "novel cue" || newest.DiffSig == "" {
+			t.Errorf("novel kept attempt = %+v", newest)
+		}
+
+		// Verify eval_sessions_saved bound for > 4 rows: min(6*2*3, 24) == 24.
+		if got := boundedEvalSessionsSaved(6); got != maxEvalGateSessions {
+			t.Errorf("boundedEvalSessionsSaved(6) = %d, want %d", got, maxEvalGateSessions)
+		}
+		if got := boundedEvalSessionsSaved(3); got != 18 {
+			t.Errorf("boundedEvalSessionsSaved(3) = %d, want 18", got)
+		}
+		// Check policy_model mismatch does NOT match.
+		if _, matched := matchDuplicateSIMDiff(priorSig, "different-model", []string{"alpha"}, false, []brain.SIMAttempt{{
+			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", DiffSig: priorSig,
+		}}); matched {
+			t.Errorf("mismatched policy_model unexpectedly matched duplicate diff")
+		}
+	})
+}
+
+func BenchmarkPreEvalDupGate(b *testing.B) {
+	var diffLines []string
+	diffLines = append(diffLines, "diff --git a/skills/alpha/SKILL.md b/skills/alpha/SKILL.md", "--- a/skills/alpha/SKILL.md", "+++ b/skills/alpha/SKILL.md", "@@ -1,3 +1,12 @@")
+	var sigLines []string
+	for i := 0; i < 20; i++ {
+		ln := fmt.Sprintf("guidance line %02d for benchmark", i)
+		diffLines = append(diffLines, "+"+ln)
+		sigLines = append(sigLines, "+"+ln)
+	}
+	slices.Sort(sigLines)
+	candDiff := strings.Join(diffLines, "\n") + "\n"
+	priorSig := strings.Join(sigLines, "\n")
+	attempts := make([]brain.SIMAttempt, 25)
+	for i := range attempts {
+		attempts[i] = brain.SIMAttempt{
+			ID: int64(i + 1), EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh",
+			Files: []string{"skills/alpha/SKILL.md"}, DiffSig: "+unrelated line\n",
+		}
+	}
+	attempts[24].DiffSig = priorSig
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		candSig := sim.NormalizeDiffSignature(candDiff)
+		if _, ok := matchDuplicateSIMDiff(candSig, "gemini-4-neon-xhigh", []string{"alpha"}, true, attempts); !ok {
+			b.Fatal("expected duplicate diff match")
+		}
 	}
 }

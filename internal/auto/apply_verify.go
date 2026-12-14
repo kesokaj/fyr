@@ -5,15 +5,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/isolate"
 )
 
@@ -176,7 +180,145 @@ func verifyBranchForApply(root, base, branch, class string) error {
 	if err != nil {
 		return err
 	}
-	return checkRawDiff(root, base, ref, class, rawDiff)
+	if err := checkRawDiff(root, base, ref, class, rawDiff); err != nil {
+		return err
+	}
+	if spec, ok := lookupClass(class); ok && spec.Instructions {
+		return verifySkillEvalOverfit(root, base, ref, rawDiff)
+	}
+	return nil
+}
+
+var autoGuideEvalRowIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+func verifySkillEvalOverfit(root, base, ref string, rawDiff []byte) error {
+	skillMDPaths := changedSkillMDPathsFromRawDiff(rawDiff)
+	if len(skillMDPaths) == 0 {
+		return nil
+	}
+	args := append([]string{"diff", "--unified=0", "--no-color", "--end-of-options", base, ref, "--"}, skillMDPaths...)
+	diffBytes, err := applyGitBytes(root, nil, args...)
+	if err != nil {
+		return err
+	}
+	addedByPath := parseDiffAddedLinesByPath(string(diffBytes))
+	rowIDs, err := loadAutoGuideEvalRowIDs(root, base)
+	if err != nil {
+		return err
+	}
+	for _, p := range skillMDPaths {
+		added := addedByPath[p]
+		if len(added) == 0 {
+			continue
+		}
+		if hits := check.ScanSkillEvalOverfit(p, added, rowIDs); len(hits) > 0 {
+			return fmt.Errorf("eval-overfit-tripwire: %s: %s", p, hits[0].Pattern)
+		}
+	}
+	return nil
+}
+
+func changedSkillMDPathsFromRawDiff(rawDiff []byte) []string {
+	parts := strings.Split(string(rawDiff), "\x00")
+	var paths []string
+	for i := 0; i+1 < len(parts); i += 2 {
+		meta, p := parts[i], parts[i+1]
+		if meta == "" || p == "" {
+			continue
+		}
+		norm := strings.TrimPrefix(filepath.ToSlash(p), "./")
+		if strings.HasPrefix(norm, "skills/") && strings.HasSuffix(norm, ".md") && !slices.Contains(paths, norm) {
+			paths = append(paths, norm)
+		}
+	}
+	slices.Sort(paths)
+	return paths
+}
+
+func parseDiffAddedLinesByPath(unifiedDiff string) map[string][]string {
+	out := make(map[string][]string)
+	var curPath string
+	inHunk := false
+	for _, raw := range strings.Split(unifiedDiff, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk, curPath = false, ""
+		case !inHunk && strings.HasPrefix(line, "+++ "):
+			p := strings.TrimSpace(strings.TrimPrefix(line, "+++ "))
+			if u, err := strconv.Unquote(p); err == nil {
+				p = u
+			}
+			curPath = strings.TrimPrefix(filepath.ToSlash(strings.TrimPrefix(p, "b/")), "./")
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case inHunk && strings.HasPrefix(line, "+") && curPath != "":
+			out[curPath] = append(out[curPath], line[1:])
+		}
+	}
+	return out
+}
+
+func loadAutoGuideEvalRowIDs(root, base string) ([]string, error) {
+	data, err := readBounded(filepath.Join(root, filepath.FromSlash(evalSuitePath)), 1<<20)
+	if errors.Is(err, fs.ErrNotExist) {
+		if data, err = readGitBlob(root, base, evalSuitePath); err != nil {
+			return nil, err
+		}
+		if len(data) == 0 {
+			return nil, nil
+		}
+		return autoExtractGuideEvalRowIDs(data), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return autoExtractGuideEvalRowIDs(data), nil
+}
+
+func autoExtractGuideEvalRowIDs(data []byte) []string {
+	norm := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
+	inTable := false
+	seen := map[string]bool{}
+	var ids []string
+	for _, raw := range strings.Split(norm, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if !inTable {
+			inTable = autoIsGuideEvalHeader(trimmed)
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "|") {
+			break
+		}
+		if autoIsGuideEvalSepRow(trimmed) {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "|"), "|")
+		id := strings.Trim(strings.TrimSpace(first), "`")
+		if autoGuideEvalRowIDRe.MatchString(id) && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func autoIsGuideEvalHeader(trimmed string) bool {
+	if !strings.HasPrefix(trimmed, "|") {
+		return false
+	}
+	first, _, ok := strings.Cut(strings.TrimPrefix(trimmed, "|"), "|")
+	return ok && strings.EqualFold(strings.TrimSpace(first), "id")
+}
+
+func autoIsGuideEvalSepRow(trimmed string) bool {
+	for _, cell := range strings.Split(strings.Trim(trimmed, "|"), "|") {
+		c := strings.TrimSpace(cell)
+		if c == "" || strings.Trim(c, "-:") != "" || !strings.Contains(c, "-") {
+			return false
+		}
+	}
+	return true
 }
 
 func checkRawDiff(root, base, ref, class string, rawDiff []byte) error {

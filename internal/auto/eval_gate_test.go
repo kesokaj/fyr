@@ -5,12 +5,14 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 const testHarnessSuite = "# GUIDE-eval\n\n" +
@@ -437,3 +439,117 @@ func TestV910AutoPerPoolG9(t *testing.T) {
 }
 
 func TestV910Ephemeral(t *testing.T) { runV910Ephemeral(t) }
+
+func TestAutoEvalGateRejectsUnloadedSkillTie(t *testing.T) {
+	t.Parallel()
+
+	t.Run("tie-unloaded-rejected-as-no-observed-effect", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+
+		var evalCalls []EvalRequest
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeCandidateBranchWork(t, root, "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n")
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls = append(evalCalls, req)
+			ev := gateEvalOutcome(req.Row, 3, req.Runs)
+			if len(req.ExpectSkills) > 0 {
+				ev.SkillLoaded, ev.SkillChecked = 0, req.Runs
+			}
+			return ev, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if head := git(t, root, "rev-parse", "HEAD"); head != parentSHA {
+			t.Errorf("HEAD moved on unloaded skill tie: %s -> %s", parentSHA, head)
+		}
+		if len(evalCalls) != 2 || !slices.Equal(evalCalls[0].ExpectSkills, []string{"alpha"}) || !slices.Equal(evalCalls[1].ExpectSkills, []string{"alpha"}) {
+			t.Fatalf("evalCalls = %+v, want 2 target calls with ExpectSkills=[alpha]", evalCalls)
+		}
+		prop := getGlobalProposal(t, home, propID)
+		if prop.Status != "queued" || !strings.Contains(prop.Body, "row alpha skill never loaded (0/3 trials; no_observed_effect)") {
+			t.Errorf("proposal missing no_observed_effect reason:\n%s", prop.Body)
+		}
+		att := mustSingleSIMDetail(t, home).Attempts[0]
+		if att.EvalVerdict != "not_kept" || att.Attribution != sim.AttributionNoObservedEffect || att.DiffSig == "" {
+			t.Errorf("SIM attempt = %+v, want not_kept + no_observed_effect + non-empty DiffSig", att)
+		}
+	})
+
+	t.Run("tie-loaded-2-of-3-kept", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, propID := initHarnessEvalGateFixture(t, home, realHome, "")
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+
+		var evalCalls []EvalRequest
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeCandidateBranchWork(t, root, "---\nname: alpha\ndescription: alpha\n---\n# alpha v2\n")
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls = append(evalCalls, req)
+			ev := gateEvalOutcome(req.Row, 3, req.Runs)
+			if req.Row == "alpha" {
+				ev.SkillLoaded, ev.SkillChecked = 2, req.Runs
+			}
+			return ev, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if head := git(t, root, "rev-parse", "HEAD"); head == parentSHA {
+			t.Fatalf("HEAD did not advance when loaded skill tied 3/3 with 2/3 skill_loaded")
+		}
+		for _, req := range evalCalls {
+			if req.Row == "alpha" && !slices.Equal(req.ExpectSkills, []string{"alpha"}) {
+				t.Errorf("target row missing ExpectSkills=[alpha]: %+v", req)
+			}
+			if (req.Row == "smoke" || req.Row == "secret-holdout") && len(req.ExpectSkills) != 0 {
+				t.Errorf("holdout/regression row %s unexpectedly got ExpectSkills=%v", req.Row, req.ExpectSkills)
+			}
+		}
+		prop := getGlobalProposal(t, home, propID)
+		if !strings.HasPrefix(prop.Status, "applied:") {
+			t.Errorf("proposal status = %q, want applied:<sha>", prop.Status)
+		}
+		att := mustSingleSIMDetail(t, home).Attempts[0]
+		if att.EvalVerdict != "kept" || att.Attribution != sim.AttributionIsolated || att.DiffSig == "" {
+			t.Errorf("SIM attempt = %+v, want kept + isolated + non-empty DiffSig", att)
+		}
+	})
+
+	t.Run("holdout-and-regression-exempt", func(t *testing.T) {
+		tieZeroLoad := EvalOutcome{Row: "r", Passed: 3, Graded: 3, SkillLoaded: 0, SkillChecked: 3}
+		tieParent := EvalOutcome{Row: "r", Passed: 3, Graded: 3}
+		if why := rowKeepError(gateRow{ID: "secret-holdout", IsHoldout: true}, tieParent, tieZeroLoad); why != "" {
+			t.Errorf("holdout row rejected on skill_loaded=0/3: %q", why)
+		}
+		if why := rowKeepError(gateRow{ID: "smoke", IsRegression: true}, tieParent, tieZeroLoad); why != "" {
+			t.Errorf("regression row rejected on skill_loaded=0/3: %q", why)
+		}
+		if why := rowKeepError(gateRow{ID: "alpha"}, tieParent, tieZeroLoad); !strings.Contains(why, "row alpha skill never loaded (0/3 trials; no_observed_effect)") {
+			t.Errorf("target row reject = %q, want no_observed_effect message", why)
+		}
+	})
+
+	t.Run("subprocess-expect-skill-csv-and-summary-parse", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		fakeSelf := filepath.Join(t.TempDir(), "fake-fyr")
+		script := "#!/usr/bin/env bash\n" +
+			"printf '%s\\n' \"$*\" | grep -q -- '--expect-skill alpha,beta' || exit 4\n" +
+			"echo 'eval: 3 of 3 PASS, 0 errors; record TEST-skill, skill_loaded=2/3'\n"
+		writeExe(t, fakeSelf, script)
+		ev, err := runFyrEval(context.Background(), fakeSelf, EvalRequest{
+			Dir: root, Home: home, Runs: 3, Row: "alpha", ExpectSkills: []string{"beta", "alpha", "beta"},
+		})
+		if err != nil {
+			t.Fatalf("runFyrEval: %v", err)
+		}
+		if ev.RecordID != "TEST-skill" || ev.SkillLoaded != 2 || ev.SkillChecked != 3 {
+			t.Fatalf("parsed EvalOutcome = %+v, want RecordID=TEST-skill SkillLoaded=2 SkillChecked=3", ev)
+		}
+	})
+}

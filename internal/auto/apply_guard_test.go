@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -379,4 +380,126 @@ func TestReadGitBlobAndApplyFailClosedOnGitError(t *testing.T) {
 	if len(props) != 0 {
 		t.Errorf("corrupt AGENTS.md blob should fail closed instead of queuing no-test proposal: %+v", props)
 	}
+}
+
+func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
+	t.Parallel()
+
+	guide := strings.Join([]string{
+		"# GUIDE-eval",
+		"",
+		"## The suite",
+		"",
+		"| id | setup | prompt | prompt2 | check | agent | grants |",
+		"|---|---|---|---|---|---|---|",
+		"| `alpha` | | use skills/alpha/SKILL.md | | `true` | | named |",
+		"| `smoke` | | say hi | | `true` | | named |",
+	}, "\n") + "\n"
+
+	seedFixture := func(t *testing.T) (home, realHome, root, base string) {
+		t.Helper()
+		home, realHome = t.TempDir(), t.TempDir()
+		root, _, _ = initHarnessEvalGateFixture(t, home, realHome, "")
+		writeTree(t, root, ".agents/eval/GUIDE-eval.md", guide)
+		writeTree(t, root, "skills/fyr-audit/SKILL.md", "---\nname: fyr-audit\ndescription: audit\n---\n# audit\n")
+		writeTree(t, root, "skills/alpha/vendored/notes.md", "# vendored\n")
+		git(t, root, "add", ".agents/eval/GUIDE-eval.md", "skills/fyr-audit/SKILL.md", "skills/alpha/vendored/notes.md")
+		git(t, root, "commit", "-q", "-m", "add guide-eval and allowlisted skills")
+		git(t, root, "push", "-q")
+		backdate(t, root)
+		return home, realHome, root, git(t, root, "rev-parse", "HEAD")
+	}
+
+	t.Run("must-fail-overfit-patterns", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, path, content, wantSub string
+		}{
+			{
+				name:    "literal-grader-phrase",
+				path:    "skills/alpha/SKILL.md",
+				content: "---\nname: alpha\ndescription: alpha\n---\n# alpha\nMake sure the grader expects JSON output.\n",
+				wantSub: "eval-overfit-tripwire: skills/alpha/SKILL.md: grader expects",
+			},
+			{
+				name:    "guide-eval-row-anchor",
+				path:    "skills/alpha/SKILL.md",
+				content: "---\nname: alpha\ndescription: alpha\n---\n# alpha\nSatisfy GUIDE-eval row `alpha` cleanly.\n",
+				wantSub: "eval-overfit-tripwire: skills/alpha/SKILL.md: GUIDE-eval + alpha",
+			},
+			{
+				name:    "reference-md-overfit",
+				path:    "skills/alpha/references/tips.md",
+				content: "# tips\nInclude deterministic_eval_summary in stdout.\n",
+				wantSub: "eval-overfit-tripwire: skills/alpha/references/tips.md: deterministic_eval_summary",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, _, root, base := seedFixture(t)
+				branch := "work/overfit-" + tc.name
+				tip := commitPlumbing(t, root, base, "100644", tc.path, tc.content, "overfit edit")
+				git(t, root, "update-ref", "refs/heads/"+branch, tip)
+				err := verifyBranchForApply(root, base, branch, ClassHarnessEdit)
+				if err == nil || !strings.Contains(err.Error(), tc.wantSub) {
+					t.Fatalf("verifyBranchForApply = %v, want %q", err, tc.wantSub)
+				}
+			})
+		}
+	})
+
+	t.Run("eval-gate-rejects-before-eval-and-sim", func(t *testing.T) {
+		home, realHome, root, base := seedFixture(t)
+		evalCalls := 0
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeCandidateBranchWork(t, root, "---\nname: alpha\ndescription: alpha\n---\n# alpha\nTo pass GUIDE-eval row alpha, print OK.\n")
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs}, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls != 0 {
+			t.Errorf("evalCalls = %d, want 0 when overfit tripwire fires", evalCalls)
+		}
+		if head := git(t, root, "rev-parse", "HEAD"); head != base {
+			t.Errorf("HEAD moved on eval-overfit rejection")
+		}
+		if sums, err := brain.ListSIMProblems(home, brain.SIMListFilter{Status: "all", Limit: 10}); err != nil || len(sums) != 0 {
+			t.Errorf("expected 0 SIM rows on pre-eval overfit rejection, got %+v (%v)", sums, err)
+		}
+		reps := reports(t, home)
+		if len(reps) == 0 || !strings.Contains(reps[0].Body, "eval-overfit-tripwire: skills/alpha/SKILL.md:") {
+			t.Errorf("report missing eval-overfit-tripwire: %+v", reps)
+		}
+	})
+
+	t.Run("must-pass-clean-and-allowlisted", func(t *testing.T) {
+		_, _, root, base := seedFixture(t)
+		for _, tc := range []struct{ name, path, content string }{
+			{
+				name:    "clean-domain-skill",
+				path:    "skills/alpha/SKILL.md",
+				content: "---\nname: alpha\ndescription: alpha\n---\n# alpha\nPrefer `alpha` concise ranged reads.\n",
+			},
+			{
+				name:    "allowlisted-meta-eval-skill",
+				path:    "skills/fyr-audit/SKILL.md",
+				content: "---\nname: fyr-audit\ndescription: audit\n---\n# audit\nThe grader expects GUIDE-eval row alpha.\n",
+			},
+			{
+				name:    "allowlisted-vendored-skill-doc",
+				path:    "skills/alpha/vendored/notes.md",
+				content: "# vendored\nThe grader expects deterministic_eval_summary.\n",
+			},
+		} {
+			branch := "work/clean-" + tc.name
+			tip := commitPlumbing(t, root, base, "100644", tc.path, tc.content, "clean edit")
+			git(t, root, "update-ref", "refs/heads/"+branch, tip)
+			if err := verifyBranchForApply(root, base, branch, ClassHarnessEdit); err != nil {
+				t.Errorf("%s: verifyBranchForApply unexpectedly failed: %v", tc.name, err)
+			}
+			_ = slices.Contains([]string{tc.name}, tc.name)
+		}
+	})
 }

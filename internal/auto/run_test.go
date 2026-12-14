@@ -2,6 +2,7 @@ package auto
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,9 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 var runAt = time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -636,5 +640,88 @@ func TestAutoRunTracksKickoffBytesAndEvidenceDropped(t *testing.T) {
 	}
 	if rInline.evidenceDropped <= 0 {
 		t.Errorf("rInline.evidenceDropped = %d, want > 0 on oversized inline corpus", rInline.evidenceDropped)
+	}
+}
+
+func TestAutoBackgroundRunHarness2Telemetry(t *testing.T) {
+	t.Parallel()
+
+	home, realHome := t.TempDir(), t.TempDir()
+	root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+	writeTree(t, root, ".gitignore", ".agents/scratch/\n")
+	git(t, root, "add", ".gitignore")
+	git(t, root, "commit", "-q", "-m", "ignore scratch")
+	git(t, root, "push", "-q")
+	backdate(t, root)
+	for i := 0; i < 6; i++ {
+		seedDiskTreeConversation(t, home, root, fmt.Sprintf("tel-conv-%02d", i), strings.Repeat("r", 55<<10), "")
+	}
+	if err := ensureDir(home); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveState(home, State{Date: runAt.Format("2006-01-02"), Projects: map[string]Project{root: {LastClass: ClassRetroLite}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	alphaV2 := "---\nname: alpha\ndescription: alpha\n---\n# alpha telemetry\n- step 1\n- step 2\n"
+	parentSHA := git(t, root, "rev-parse", "HEAD")
+	candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+	rawDiff, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+	if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+		RootCause: "telemetry prior dup", SourceKind: "auto_harness_edit",
+		Files: []string{"skills/alpha/SKILL.md"}, What: "prior not_kept",
+		EvalVerdict: "not_kept", FieldStatus: "n/a", DiffSig: priorSig,
+		Provenance: "derived", Now: runAt.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	o := gateOpts(home, realHome, root, &out)
+	baseWork := makeCandidateBranchWork(t, root, alphaV2)
+	o.Work = func(ctx context.Context, wo isolate.WorkerOptions, kickoffs ...string) ([]isolate.WorkerResult, error) {
+		res, err := baseWork(ctx, wo, kickoffs...)
+		if err != nil || len(res) == 0 {
+			return res, err
+		}
+		relDir := filepath.ToSlash(filepath.Join(".agents", "scratch", "work", "tel-test", res[0].Name))
+		absDir := filepath.Join(root, filepath.FromSlash(relDir))
+		if err := os.MkdirAll(absDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(absDir, "auto-drafts.jsonl"), []byte(`{"kind":"bogus_kind","body":"invalid line"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		res[0].Drafts, res[0].DraftsDir = 1, relDir
+		return res, nil
+	}
+	evalCalls := 0
+	o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+		evalCalls++
+		return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs}, nil
+	}
+	if err := Run(o, false); err != nil {
+		t.Fatalf("Run: %v\n%s", err, out.String())
+	}
+	if evalCalls != 0 {
+		t.Fatalf("evalCalls = %d, want 0 on dup short-circuit", evalCalls)
+	}
+
+	s, err := metrics.Open(metrics.Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+	s.Close()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("QueryBackgroundRuns = (%+v, %v), want 1 row", rows, err)
+	}
+	row := rows[0]
+	if row.KickoffBytes <= 0 || row.EvidenceDropped <= 0 || row.DraftsInvalid != 1 || row.EvalSessionsSaved != 18 || row.DupShortCircuits != 1 {
+		t.Fatalf("background_runs v16 telemetry = %+v, want KickoffBytes>0, EvidenceDropped>0, DraftsInvalid=1, EvalSessionsSaved=18, DupShortCircuits=1", row)
 	}
 }

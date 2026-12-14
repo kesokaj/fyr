@@ -182,14 +182,19 @@ func (r *run) recordSweepRun(start time.Time, extraFail bool, say func(string)) 
 		haltReason = "RUN_FAIL"
 	}
 	err := r.o.recordBackgroundRun(metrics.BackgroundRunRow{
-		TS:              start.UnixMilli(),
-		Kind:            "auto",
-		Outcome:         outcome,
-		HaltReason:      haltReason,
-		DurationMS:      max(int64(0), r.o.now().Sub(start).Milliseconds()),
-		ProjectsChecked: r.projectsChecked,
-		WorkerRan:       workerRan,
-		Applied:         applied,
+		TS:                start.UnixMilli(),
+		Kind:              "auto",
+		Outcome:           outcome,
+		HaltReason:        haltReason,
+		DurationMS:        max(int64(0), r.o.now().Sub(start).Milliseconds()),
+		ProjectsChecked:   r.projectsChecked,
+		WorkerRan:         workerRan,
+		Applied:           applied,
+		KickoffBytes:      r.kickoffBytes,
+		EvidenceDropped:   r.evidenceDropped,
+		DraftsInvalid:     r.draftsInvalid,
+		EvalSessionsSaved: r.evalSessionsSaved,
+		DupShortCircuits:  r.dupShortCircuits,
 	})
 	if err != nil {
 		say("auto: background_runs: " + oneLine(err.Error()))
@@ -291,6 +296,9 @@ type run struct {
 	haltReason        string
 	kickoffBytes      int
 	evidenceDropped   int
+	draftsInvalid     int
+	evalSessionsSaved int
+	dupShortCircuits  int
 	sweepCache        *projectPassCache
 	autoLogs          map[string]*trail.LogEntry
 	autoProposalLogs  map[string]*autoProposalLog

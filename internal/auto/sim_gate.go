@@ -12,18 +12,23 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
+const dupDiffJaccardThreshold = 0.85
+
 type gateSIMCtx struct {
-	root        string
-	task        Task
-	parentSHA   string
-	candSHA     string
-	changed     []string
-	files       []string
-	manifest    *simManifest
-	workerModel string
+	root         string
+	task         Task
+	parentSHA    string
+	candSHA      string
+	changed      []string
+	files        []string
+	diffSig      string
+	attrOverride string
+	manifest     *simManifest
+	workerModel  string
 }
 
 type gateScoreGrade struct {
@@ -38,6 +43,7 @@ func newGateSIMCtx(root string, t Task, parentSHA, candSHA string, changed []str
 	return &gateSIMCtx{
 		root: root, task: t, parentSHA: parentSHA, candSHA: candSHA,
 		changed: changed, files: changedHarnessFiles(root, parentSHA, candSHA, changed),
+		diffSig:  candidateSkillsDiffSig(root, parentSHA, candSHA),
 		manifest: manifest, workerModel: strings.TrimSpace(workerModel),
 	}
 }
@@ -47,6 +53,140 @@ func scCandSHA(sc *gateSIMCtx) string {
 		return ""
 	}
 	return sc.candSHA
+}
+
+func scWorkerModel(sc *gateSIMCtx) string {
+	if sc == nil {
+		return ""
+	}
+	return sc.workerModel
+}
+
+func gateExpectSkills(sc *gateSIMCtx) []string {
+	if sc == nil {
+		return nil
+	}
+	return changedSkillMDSlugs(sc.files)
+}
+
+func changedSkillMDSlugs(files []string) []string {
+	var out []string
+	for _, raw := range files {
+		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+		parts := strings.Split(p, "/")
+		if len(parts) == 3 && parts[0] == "skills" && parts[1] != "" && parts[2] == "SKILL.md" {
+			if !slices.Contains(out, parts[1]) {
+				out = append(out, parts[1])
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func candidateSkillsDiffSig(root, base, ref string) string {
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(base) == "" || strings.TrimSpace(ref) == "" {
+		return ""
+	}
+	out, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", base, ref, "--", "skills/")
+	if err != nil {
+		return ""
+	}
+	return sim.NormalizeDiffSignature(string(out))
+}
+
+func boundedEvalSessionsSaved(rowCount int) int {
+	if rowCount <= 0 {
+		return 0
+	}
+	return min(rowCount*2*gateRuns, maxEvalGateSessions)
+}
+
+func (r *run) shortCircuitDupDiff(root string, t Task, k Kickoff, runnerWhy string, sc *gateSIMCtx, rows []gateRow, seedFindings []Finding) (string, []Finding, bool) {
+	if sc == nil || sc.diffSig == "" {
+		return "", nil, false
+	}
+	policyModel := r.resolveGatePolicyModel(nil)
+	dup, matched := r.findDuplicateSIMAttempt(sc, policyModel)
+	if !matched {
+		return "", nil, false
+	}
+	r.dupShortCircuits++
+	r.evalSessionsSaved += boundedEvalSessionsSaved(len(rows))
+	sc.attrOverride = sim.AttributionDuplicateDiff
+	reason := fmt.Sprintf("eval-gate: duplicate-diff (matched SIM attempt #%d)", dup.ID)
+	findings := append(slices.Clone(seedFindings), Finding{Check: "eval-gate", Rule: "duplicate-diff", Where: k.Branch, Text: reason})
+	msg, out := r.rejectEvalGateSIM(root, t, k, runnerWhy, sc, nil, 0, reason, "not_kept", findings)
+	return msg, out, true
+}
+
+func (r *run) findDuplicateSIMAttempt(sc *gateSIMCtx, policyModel string) (brain.SIMAttempt, bool) {
+	problemID := ""
+	if sc.manifest != nil {
+		problemID = sc.manifest.ProblemID
+	}
+	candidates := loadDupDiffCandidates(r.o.Home, problemID)
+	return matchDuplicateSIMDiff(sc.diffSig, policyModel, sc.changed, problemID == "", candidates)
+}
+
+func loadDupDiffCandidates(home, problemID string) []brain.SIMAttempt {
+	if strings.TrimSpace(home) == "" || !brainDBExists(home) {
+		return nil
+	}
+	if problemID != "" {
+		det, err := brain.GetSIMProblem(home, problemID)
+		if err != nil {
+			return nil
+		}
+		return det.Attempts
+	}
+	exp, err := brain.ExportStateSIM(home, time.Time{})
+	if err != nil {
+		return nil
+	}
+	return exp.Attempts
+}
+
+func matchDuplicateSIMDiff(candSig, policyModel string, changed []string, checkPrefixes bool, prior []brain.SIMAttempt) (brain.SIMAttempt, bool) {
+	if candSig == "" || len(prior) == 0 {
+		return brain.SIMAttempt{}, false
+	}
+	for _, prev := range prior {
+		if !isDupDiffCandidate(prev, policyModel, changed, checkPrefixes) {
+			continue
+		}
+		if sim.DiffJaccard(candSig, prev.DiffSig) >= dupDiffJaccardThreshold {
+			return prev, true
+		}
+	}
+	return brain.SIMAttempt{}, false
+}
+
+func isDupDiffCandidate(prev brain.SIMAttempt, policyModel string, changed []string, checkPrefixes bool) bool {
+	if prev.DiffSig == "" {
+		return false
+	}
+	if prev.EvalVerdict != "not_kept" && prev.FieldStatus != "reverted" {
+		return false
+	}
+	if policyModel != "" && prev.PolicyModel != policyModel {
+		return false
+	}
+	return !checkPrefixes || simFilesMatchSkillPrefix(prev.Files, changed)
+}
+
+func simFilesMatchSkillPrefix(files, changed []string) bool {
+	for _, slug := range changed {
+		pfx := "skills/" + normalizeTargetSlug(slug) + "/"
+		bare := strings.TrimSuffix(pfx, "/")
+		for _, raw := range files {
+			f := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
+			if f == bare || strings.HasPrefix(f, pfx) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func changedHarnessFiles(root, base, ref string, changed []string) []string {
@@ -236,6 +376,11 @@ func (r *run) buildStageASIMInput(sc *gateSIMCtx, scores []gateRowScore, evalVer
 	if r.isHarnessCheckout(sc.root) {
 		scope = "harness"
 	}
+	cue := ""
+	if sc.manifest != nil {
+		cue = sc.manifest.Cue
+	}
+	attr := stageASIMAttribution(sc, scores, evalVerdict)
 	return brain.SIMRecordInput{
 		ProblemID: problemID, RootCause: rootCause, MechanismClass: mechClass,
 		SignalID: sigID, SourceKind: simSourceKind(sc.task.Class),
@@ -246,8 +391,27 @@ func (r *run) buildStageASIMInput(sc *gateSIMCtx, scores []gateRowScore, evalVer
 		EvalVerdict: evalVerdict, FixedRows: grade.fixed, MissedRows: grade.missed,
 		RegressedRows: grade.regressed, EvalPassed: grade.passed, EvalTotal: grade.total,
 		FieldStatus: fieldStatus, FieldMetric: fieldMetric, FieldBaseline: fieldBase,
+		Cue: cue, Attribution: attr, DiffSig: sc.diffSig,
 		Provenance: "derived", Now: r.o.now(),
 	}
+}
+
+func stageASIMAttribution(sc *gateSIMCtx, scores []gateRowScore, evalVerdict string) string {
+	if sc.attrOverride != "" {
+		return sc.attrOverride
+	}
+	var checked, loaded, delta int
+	for _, s := range scores {
+		delta += s.cand.Passed - s.parent.Passed
+		if !s.row.IsHoldout && !s.row.IsRegression {
+			checked += s.cand.SkillChecked
+			loaded += s.cand.SkillLoaded
+			if evalVerdict == "not_kept" && isSkillLoadTieReject(s.row, s.parent, s.cand) {
+				return sim.AttributionNoObservedEffect
+			}
+		}
+	}
+	return sim.InferAttribution(sc.files, evalVerdict, checked, loaded, delta)
 }
 
 func (r *run) stageAManifestMeta(sc *gateSIMCtx) (problemID, rootCause, mechClass, what string, predRows, predSigs []string) {
