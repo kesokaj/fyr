@@ -252,23 +252,41 @@ func scanSIMProblemsSummary(db *sql.DB, out *r.SIMSummary) {
 }
 
 func scanSIMAttemptsSummary(db *sql.DB, out *r.SIMSummary) {
-	rows, err := db.Query(`SELECT COALESCE(eval_verdict, ''), COALESCE(field_status, '') FROM sim_attempts`)
+	attrCol := `''`
+	if r.TableCols(db, "sim_attempts")["attribution"] {
+		attrCol = `COALESCE(attribution, '')`
+	}
+	rows, err := db.Query(`SELECT COALESCE(eval_verdict, ''), COALESCE(field_status, ''), ` + attrCol + ` FROM sim_attempts`)
 	if err != nil {
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var verdict, fieldSt string
-		if rows.Scan(&verdict, &fieldSt) != nil {
+		var verdict, fieldSt, attr string
+		if rows.Scan(&verdict, &fieldSt, &attr) != nil {
 			continue
 		}
-		out.Attempts++
-		if v := search.Printable(strings.ToLower(strings.TrimSpace(verdict))); v != "" {
-			out.AttemptsByVerdict[v]++
-		}
-		if fs := search.Printable(strings.ToLower(strings.TrimSpace(fieldSt))); fs != "" {
-			out.FieldStatusCounts[fs]++
-		}
+		accumulateSIMAttemptRow(out, verdict, fieldSt, attr)
+	}
+}
+
+func accumulateSIMAttemptRow(out *r.SIMSummary, verdict, fieldSt, attr string) {
+	out.Attempts++
+	if v := search.Printable(strings.ToLower(strings.TrimSpace(verdict))); v != "" {
+		out.AttemptsByVerdict[v]++
+	}
+	if fs := search.Printable(strings.ToLower(strings.TrimSpace(fieldSt))); fs != "" {
+		out.FieldStatusCounts[fs]++
+	}
+	switch strings.ToLower(strings.TrimSpace(attr)) {
+	case "isolated":
+		out.Attribution.Isolated++
+	case "confounded":
+		out.Attribution.Confounded++
+	case "no_observed_effect":
+		out.Attribution.NoObservedEffect++
+	case "duplicate_diff":
+		out.Attribution.DuplicateDiff++
 	}
 }
 

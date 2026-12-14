@@ -192,6 +192,14 @@ var migrations = []string{
 	ALTER TABLE judge_verdicts ADD COLUMN consensus_policy TEXT NOT NULL DEFAULT '';
 	ALTER TABLE judge_verdicts ADD COLUMN row_kind TEXT NOT NULL DEFAULT 'single';
 	CREATE INDEX IF NOT EXISTS judge_verdicts_panel_id ON judge_verdicts(panel_id);`,
+	// 16: eval skill-load verification and background_runs self-improvement efficiency
+	// telemetry (ADR-003).
+	`ALTER TABLE trials ADD COLUMN skill_loaded INTEGER NOT NULL DEFAULT -1;
+	ALTER TABLE background_runs ADD COLUMN kickoff_bytes INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE background_runs ADD COLUMN evidence_dropped INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE background_runs ADD COLUMN drafts_invalid INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE background_runs ADD COLUMN eval_sessions_saved INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE background_runs ADD COLUMN dup_short_circuits INTEGER NOT NULL DEFAULT 0;`,
 }
 
 // tables is every table export writes, in dependency order.

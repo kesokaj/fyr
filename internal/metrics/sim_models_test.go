@@ -40,8 +40,8 @@ func TestSIMMetricsMigrationV13(t *testing.T) {
 
 	migrations = saved
 	s13 := openT(t, p)
-	if got := s13.meta(t, "schema"); got != "15" {
-		t.Fatalf("v15 schema = %q, want 15", got)
+	if got := s13.meta(t, "schema"); got != "16" {
+		t.Fatalf("v16 schema = %q, want 16", got)
 	}
 	var oldPM string
 	if err := s13.db.QueryRow(`SELECT policy_model FROM trials WHERE run = 'r12/smoke/1'`).Scan(&oldPM); err != nil || oldPM != "" {
@@ -57,13 +57,13 @@ func TestSIMMetricsMigrationV13(t *testing.T) {
 		t.Fatalf("v13 trial policy_model = (%q, %v), want gemini-4-neon-xhigh", newPM, err)
 	}
 
-	s13.db.Exec(`UPDATE meta SET value = '16' WHERE key = 'schema'`)
+	s13.db.Exec(`UPDATE meta SET value = '17' WHERE key = 'schema'`)
 	s13.Close()
-	if s16, err := Open(p); err == nil {
-		s16.Close()
-		t.Fatal("Open accepted schema 16")
+	if s17, err := Open(p); err == nil {
+		s17.Close()
+		t.Fatal("Open accepted schema 17")
 	} else if !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("schema 16 err = %v, want ErrNewerSchema", err)
+		t.Fatalf("schema 17 err = %v, want ErrNewerSchema", err)
 	}
 }
 
@@ -111,8 +111,8 @@ func TestSIMMetricsPolicyModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportSanitizedState: %v", err)
 	}
-	if exp.Schema != 15 || len(exp.Trials) != 2 {
-		t.Fatalf("export = schema %d trials %d, want 15 and 2", exp.Schema, len(exp.Trials))
+	if exp.Schema != 16 || len(exp.Trials) != 2 {
+		t.Fatalf("export = schema %d trials %d, want 16 and 2", exp.Schema, len(exp.Trials))
 	}
 	blob, _ := json.Marshal(exp)
 	if !strings.Contains(string(blob), `"policy_model":"gemini-4-neon-xhigh"`) {

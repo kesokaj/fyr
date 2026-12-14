@@ -26,18 +26,20 @@ const (
 )
 
 type (
-	DailyDigest           = report.DailyDigest
-	RollingKPIDeltas      = report.RollingKPIDeltas
-	ASTStructuralDiff     = report.ASTStructuralDiff
-	PreInvocationSnapshot = report.PreInvocationSnapshot
-	PreInvocationDiff     = report.PreInvocationDiff
-	DigestAppliedAction   = report.DigestAppliedAction
-	DigestAction          = report.DigestAction
-	TrajectoryOptions     = report.TrajectoryOptions
-	SessionTrajectory     = report.SessionTrajectory
-	JSONScorecard         = report.JSONScorecard
-	JSONAutonomy          = report.JSONAutonomy
-	digestASTCol          = report.DigestASTCol
+	DailyDigest               = report.DailyDigest
+	RollingKPIDeltas          = report.RollingKPIDeltas
+	ASTStructuralDiff         = report.ASTStructuralDiff
+	PreInvocationSnapshot     = report.PreInvocationSnapshot
+	PreInvocationDiff         = report.PreInvocationDiff
+	DigestAppliedAction       = report.DigestAppliedAction
+	DigestAction              = report.DigestAction
+	TrajectoryOptions         = report.TrajectoryOptions
+	SessionTrajectory         = report.SessionTrajectory
+	JSONScorecard             = report.JSONScorecard
+	JSONAutonomy              = report.JSONAutonomy
+	SelfImprovementEfficiency = report.SelfImprovementEfficiency
+	SIMAttributionCounts      = report.SIMAttributionCounts
+	digestASTCol              = report.DigestASTCol
 )
 
 // JSONReport is the JSON payload written by RenderJSONReport and WriteJSONReport.

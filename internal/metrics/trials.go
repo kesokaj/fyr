@@ -35,6 +35,7 @@ type Trial struct {
 	PolicyModel           string
 	Arm                   string
 	Tokens                int64
+	SkillLoaded           int
 }
 
 // trialText is the longest harness, cli or run value stored: each is a
@@ -72,6 +73,21 @@ func (t Trial) validate() error {
 			return fmt.Errorf("%s: not printable or over %d bytes", name, trialText)
 		}
 	}
+	if err := validateTrialCounts(t); err != nil {
+		return err
+	}
+	if err := validateSkillLoaded(t.SkillLoaded); err != nil {
+		return err
+	}
+	// Go's zero time is before 1970: stored, it would sit outside every
+	// window and the trial would vanish from every rate (BUG-181's shape).
+	if t.StartedAt.IsZero() {
+		return errors.New("no start time")
+	}
+	return nil
+}
+
+func validateTrialCounts(t Trial) error {
 	if t.RowVersion < 0 || t.Seconds < 0 || t.Tokens < 0 {
 		return errors.New("a count below 0")
 	}
@@ -80,10 +96,12 @@ func (t Trial) validate() error {
 			return errors.New("a count below 0")
 		}
 	}
-	// Go's zero time is before 1970: stored, it would sit outside every
-	// window and the trial would vanish from every rate (BUG-181's shape).
-	if t.StartedAt.IsZero() {
-		return errors.New("no start time")
+	return nil
+}
+
+func validateSkillLoaded(v int) error {
+	if v < -1 || v > 1 {
+		return fmt.Errorf("skill_loaded %d: want -1, 0 or 1", v)
 	}
 	return nil
 }
@@ -101,10 +119,10 @@ func (s *Store) RecordTrial(t Trial) error {
 		return *p
 	}
 	_, err := s.db.Exec(`INSERT OR IGNORE INTO trials(run, label, row_version, kind, cluster, expect, harness, cli,
-		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model, arm, tokens)
-		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model, arm, tokens, skill_loaded)
+		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Run, t.Label, t.RowVersion, t.Kind, t.Cluster, t.Expect, t.Harness, t.CLI,
-		t.Status, t.Cause, t.StartedAt.UnixMilli(), t.Seconds, optInt(t.SetupSeconds), optInt(t.SessionSeconds), optInt(t.CheckSeconds), t.PolicyModel, t.Arm, t.Tokens)
+		t.Status, t.Cause, t.StartedAt.UnixMilli(), t.Seconds, optInt(t.SetupSeconds), optInt(t.SessionSeconds), optInt(t.CheckSeconds), t.PolicyModel, t.Arm, t.Tokens, t.SkillLoaded)
 	if err != nil {
 		return fmt.Errorf("metrics: trial: %w", err)
 	}
@@ -245,4 +263,23 @@ func (s *Store) BackfillTrialTokens() (int64, error) {
 // sandbox home without writing to any metrics store.
 func SandboxTokens(home, sandboxHome string) int64 {
 	return ingest.SandboxTokens(home, sandboxHome)
+}
+
+// TrialSkillLoadStats returns (loaded, checked) across trials in [since, now)
+// where skill_loaded is 0 or 1. Pre-v16 stores return (0, 0, nil).
+func (s *Store) TrialSkillLoadStats(label string, since, now time.Time) (loaded, checked int, err error) {
+	if s == nil || s.db == nil || !schemaTableCols(s.db, "trials")["skill_loaded"] {
+		return 0, 0, nil
+	}
+	q := `SELECT COALESCE(SUM(CASE WHEN skill_loaded = 1 THEN 1 ELSE 0 END), 0), COUNT(*)
+		FROM trials WHERE skill_loaded IN (0, 1) AND started_at >= ? AND started_at < ?`
+	args := []any{since.UnixMilli(), now.UnixMilli()}
+	if label != "" {
+		q += ` AND label = ?`
+		args = append(args, label)
+	}
+	if err := s.db.QueryRow(q, args...).Scan(&loaded, &checked); err != nil {
+		return 0, 0, err
+	}
+	return loaded, checked, nil
 }

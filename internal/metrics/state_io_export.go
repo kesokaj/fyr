@@ -96,6 +96,7 @@ type SanitizedTrial struct {
 	Arm            string `json:"arm,omitempty"`
 	Tokens         int64  `json:"tokens,omitempty"`
 	Defects        int    `json:"defects,omitempty"`
+	SkillLoaded    *int   `json:"skill_loaded,omitempty"`
 }
 
 // SanitizedTurnVet is one portable turn_vets row without local project_root.
@@ -174,6 +175,11 @@ func populateRemainingExport(out *SanitizedMetricsExport, s *Store, repoID strin
 			runs[i].Kind = clipSanitizedText(runs[i].Kind, 64)
 			runs[i].Outcome = clipSanitizedText(runs[i].Outcome, 64)
 			runs[i].HaltReason = clipSanitizedText(runs[i].HaltReason, 128)
+			runs[i].KickoffBytes = max(0, runs[i].KickoffBytes)
+			runs[i].EvidenceDropped = max(0, runs[i].EvidenceDropped)
+			runs[i].DraftsInvalid = max(0, runs[i].DraftsInvalid)
+			runs[i].EvalSessionsSaved = max(0, runs[i].EvalSessionsSaved)
+			runs[i].DupShortCircuits = max(0, runs[i].DupShortCircuits)
 		}
 		out.BackgroundRuns = runs
 	}
@@ -304,7 +310,7 @@ func exportSanitizedTrials(db *sql.DB, repoID string, sinceMS int64) ([]Sanitize
 		return def
 	}
 	q := `SELECT DISTINCT t.run, t.label, COALESCE(t.row_version, 0), COALESCE(t.kind, ''), COALESCE(t.cluster, ''), COALESCE(t.expect, ''), t.harness, COALESCE(t.cli, ''), t.status, t.cause, t.started_at, t.seconds, t.session_seconds, t.setup_seconds, t.check_seconds, ` +
-		sel("policy_model", "''") + `, ` + sel("skill", "''") + `, ` + sel("arm", "''") + `, ` + sel("tokens", "0") + `, ` + sel("defects", "0") + ` FROM trials t`
+		sel("policy_model", "''") + `, ` + sel("skill", "''") + `, ` + sel("arm", "''") + `, ` + sel("tokens", "0") + `, ` + sel("defects", "0") + `, ` + sel("skill_loaded", "-1") + ` FROM trials t`
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -333,7 +339,8 @@ func scanSanitizedTrials(db *sql.DB, q string, args []any) ([]SanitizedTrial, er
 	for rows.Next() {
 		var r SanitizedTrial
 		var sesS, setS, chkS sql.NullInt64
-		if err := rows.Scan(&r.Run, &r.Label, &r.RowVersion, &r.Kind, &r.Cluster, &r.Expect, &r.Harness, &r.CLI, &r.Status, &r.Cause, &r.StartedAt, &r.Seconds, &sesS, &setS, &chkS, &r.PolicyModel, &r.Skill, &r.Arm, &r.Tokens, &r.Defects); err != nil {
+		var skillLoaded int
+		if err := rows.Scan(&r.Run, &r.Label, &r.RowVersion, &r.Kind, &r.Cluster, &r.Expect, &r.Harness, &r.CLI, &r.Status, &r.Cause, &r.StartedAt, &r.Seconds, &sesS, &setS, &chkS, &r.PolicyModel, &r.Skill, &r.Arm, &r.Tokens, &r.Defects, &skillLoaded); err != nil {
 			return nil, err
 		}
 		r.Run = clipSanitizedText(r.Run, trialText)
@@ -349,6 +356,10 @@ func scanSanitizedTrials(db *sql.DB, q string, args []any) ([]SanitizedTrial, er
 		r.Skill = clipSanitizedText(r.Skill, trialText)
 		r.Arm = clipSanitizedText(r.Arm, 64)
 		r.Tokens, r.Defects = max(0, r.Tokens), max(0, r.Defects)
+		if skillLoaded < -1 || skillLoaded > 1 {
+			skillLoaded = -1
+		}
+		r.SkillLoaded = &skillLoaded
 		r.SessionSeconds, r.SetupSeconds, r.CheckSeconds = ptrInt64(sesS), ptrInt64(setS), ptrInt64(chkS)
 		if r.Run != "" {
 			out = append(out, r)

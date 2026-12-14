@@ -154,6 +154,87 @@ func queryProposalStatuses(db *sql.DB, q string, args []any) ([]string, error) {
 	return out, rows.Err()
 }
 
+// SIMAttributionCounts summarizes causal attribution counts from brain.db sim_attempts.
+type SIMAttributionCounts struct {
+	Isolated         int `json:"isolated"`
+	Confounded       int `json:"confounded"`
+	NoObservedEffect int `json:"no_observed_effect"`
+	DuplicateDiff    int `json:"duplicate_diff"`
+}
+
+// SelfImprovementEfficiency summarizes unattended learning efficiency and eval skill-load telemetry.
+type SelfImprovementEfficiency struct {
+	AvgKickoffBytes    *float64 `json:"avg_kickoff_bytes"`
+	EvidenceDropped    int      `json:"evidence_dropped"`
+	InvalidDrafts      int      `json:"invalid_drafts"`
+	DupShortCircuits   int      `json:"duplicate_short_circuits"`
+	EvalSessionsSaved  int      `json:"eval_sessions_saved"`
+	SkillLoadedTrials  int      `json:"skill_loaded_trials"`
+	SkillCheckedTrials int      `json:"skill_checked_trials"`
+	SkillLoadRatePct   *float64 `json:"skill_load_rate_pct"`
+}
+
+// BuildSelfImprovementEfficiency rolls up background run efficiency and skill-load rate from s.
+func BuildSelfImprovementEfficiency(s *Summary) SelfImprovementEfficiency {
+	if s == nil {
+		return SelfImprovementEfficiency{}
+	}
+	dr, ar := s.Health.DreamRuns, s.Health.AutoRuns
+	eff := SelfImprovementEfficiency{
+		AvgKickoffBytes:    combinedAvgKickoffBytes(dr, ar),
+		EvidenceDropped:    dr.EvidenceDropped + ar.EvidenceDropped,
+		InvalidDrafts:      dr.DraftsInvalid + ar.DraftsInvalid,
+		DupShortCircuits:   dr.DupShortCircuits + ar.DupShortCircuits,
+		EvalSessionsSaved:  dr.EvalSessionsSaved + ar.EvalSessionsSaved,
+		SkillLoadedTrials:  s.Health.SkillLoadedTrials,
+		SkillCheckedTrials: s.Health.SkillCheckedTrials,
+		SkillLoadRatePct:   s.Health.SkillLoadRatePct,
+	}
+	if eff.SkillLoadRatePct == nil && eff.SkillCheckedTrials > 0 {
+		pct := Round4(float64(eff.SkillLoadedTrials) * 100.0 / float64(eff.SkillCheckedTrials))
+		eff.SkillLoadRatePct = &pct
+	}
+	return eff
+}
+
+func combinedAvgKickoffBytes(dr, ar BackgroundKindStats) *float64 {
+	if n := dr.KickoffRuns + ar.KickoffRuns; n > 0 {
+		avg := Round4(float64(dr.KickoffBytesTotal+ar.KickoffBytesTotal) / float64(n))
+		return &avg
+	}
+	if ar.AvgKickoffBytes != nil {
+		v := *ar.AvgKickoffBytes
+		return &v
+	}
+	if dr.AvgKickoffBytes != nil {
+		v := *dr.AvgKickoffBytes
+		return &v
+	}
+	return nil
+}
+
+func simAttributionOf(s *Summary) SIMAttributionCounts {
+	if s == nil || s.SIM == nil {
+		return SIMAttributionCounts{}
+	}
+	return s.SIM.Attribution
+}
+
+func selfImprovementEfficiencyTable(s *Summary) Table {
+	eff := BuildSelfImprovementEfficiency(s)
+	return Table{
+		Head: []string{"Metric", "Value"},
+		Rows: [][]string{
+			{"Avg kickoff bytes", FmtFloatPtr(eff.AvgKickoffBytes, "%.0f")},
+			{"Evidence dropped", fmt.Sprint(eff.EvidenceDropped)},
+			{"Invalid drafts", fmt.Sprint(eff.InvalidDrafts)},
+			{"Duplicate short-circuits", fmt.Sprint(eff.DupShortCircuits)},
+			{"Eval sessions saved", fmt.Sprint(eff.EvalSessionsSaved)},
+			{"Skill-load rate", FmtPctRatio(eff.SkillLoadRatePct, eff.SkillLoadedTrials, eff.SkillCheckedTrials)},
+		},
+	}
+}
+
 func backgroundAutonomySection(s *Summary) reportSection {
 	dr := s.Health.DreamRuns
 	ar := s.Health.AutoRuns
@@ -170,9 +251,11 @@ func backgroundAutonomySection(s *Summary) reportSection {
 		},
 	}
 	return reportSection{
-		Title: "Background Autonomy",
-		Note:  "Unattended dream and auto sweeps, session ratings, kept auto branches, and proposal queue.",
-		Table: t,
+		Title:    "Background Autonomy",
+		Note:     "Unattended dream and auto sweeps, session ratings, kept auto branches, and proposal queue.",
+		Table:    t,
+		SubTitle: "Self-Improvement Efficiency",
+		SubTable: selfImprovementEfficiencyTable(s),
 	}
 }
 

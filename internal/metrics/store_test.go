@@ -320,8 +320,8 @@ func TestDailyDigestsMigrationSchema12AndExport(t *testing.T) {
 	}
 	dir := t.TempDir()
 	s := openT(t, filepath.Join(dir, "metrics.db"))
-	if got := s.meta(t, "schema"); got != "15" {
-		t.Fatalf("schema = %q, want 15", got)
+	if got := s.meta(t, "schema"); got != "16" {
+		t.Fatalf("schema = %q, want 16", got)
 	}
 	if empty, err := LatestDailyDigest(s); err != nil || empty != nil {
 		t.Fatalf("empty LatestDailyDigest = (%+v, %v), want (nil, nil)", empty, err)
@@ -359,8 +359,8 @@ func TestDailyDigestsMigrationSchema12AndExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(raw, []byte(`"table":"daily_digests"`)) || !bytes.Contains(raw, []byte(`"value":"15"`)) {
-		t.Fatalf("export missing daily_digests or schema 15:\n%s", raw)
+	if !bytes.Contains(raw, []byte(`"table":"daily_digests"`)) || !bytes.Contains(raw, []byte(`"value":"16"`)) {
+		t.Fatalf("export missing daily_digests or schema 16:\n%s", raw)
 	}
 }
 
@@ -379,20 +379,20 @@ func TestV910MetricsV14Migration(t *testing.T) {
 
 	migrations = saved
 	s14 := openT(t, dbPath)
-	if got := s14.meta(t, "schema"); got != "15" {
-		t.Fatalf("schema = %q, want 15", got)
+	if got := s14.meta(t, "schema"); got != "16" {
+		t.Fatalf("schema = %q, want 16", got)
 	}
 	assertV14SchemaAndDefaults(t, s14, dir)
 
-	if _, err := s14.db.Exec(`UPDATE meta SET value = '16' WHERE key = 'schema'`); err != nil {
+	if _, err := s14.db.Exec(`UPDATE meta SET value = '17' WHERE key = 'schema'`); err != nil {
 		t.Fatal(err)
 	}
 	s14.Close()
-	if s16, err := Open(dbPath); err == nil {
-		s16.Close()
-		t.Fatal("Open accepted schema 16")
+	if s17, err := Open(dbPath); err == nil {
+		s17.Close()
+		t.Fatal("Open accepted schema 17")
 	} else if !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("schema 16 err = %v, want ErrNewerSchema", err)
+		t.Fatalf("schema 17 err = %v, want ErrNewerSchema", err)
 	}
 }
 
@@ -456,7 +456,7 @@ func assertV14SchemaAndDefaults(t *testing.T, s *Store, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(raw, []byte(`"table":"orchestration_runs"`)) || !bytes.Contains(raw, []byte(`"value":"15"`)) {
-		t.Fatalf("export missing orchestration_runs or schema 15:\n%s", raw)
+	if !bytes.Contains(raw, []byte(`"table":"orchestration_runs"`)) || !bytes.Contains(raw, []byte(`"value":"16"`)) {
+		t.Fatalf("export missing orchestration_runs or schema 16:\n%s", raw)
 	}
 }

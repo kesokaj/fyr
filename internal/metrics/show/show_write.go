@@ -38,6 +38,7 @@ func (s *Summary) WriteText(w io.Writer) {
 	s.textEfficiency(t)
 	s.textAdherence(t)
 	s.textReliability(t)
+	s.textSelfImprovement(w)
 	for _, note := range s.Notes {
 		fmt.Fprintln(w, "note: "+note)
 	}
@@ -170,5 +171,25 @@ func (s *Summary) textReliability(t textWriter) {
 		if len(s.D.SubagentToolCalls[v]) > 0 {
 			fmt.Fprintf(t.w, "  subagent tool calls (%s) %v\n", colLabel(v), safeMap(s.D.SubagentToolCalls[v]))
 		}
+	}
+}
+
+func (s *Summary) textSelfImprovement(w io.Writer) {
+	h := s.Health
+	hasSIM := s.SIM != nil && s.SIM.Available
+	if h.AutoRuns.Runs == 0 && h.DreamRuns.Runs == 0 && h.SkillCheckedTrials == 0 && !hasSIM {
+		return
+	}
+	eff := r.BuildSelfImprovementEfficiency(&r.Summary{Health: h})
+	fmt.Fprintln(w, "\nE. self-improvement")
+	fmt.Fprintf(w, "  %-28s %s\n", "avg kickoff bytes", r.FmtFloatPtr(eff.AvgKickoffBytes, "%.0f"))
+	fmt.Fprintf(w, "  %-28s %d\n", "evidence dropped", eff.EvidenceDropped)
+	fmt.Fprintf(w, "  %-28s %d\n", "invalid drafts", eff.InvalidDrafts)
+	fmt.Fprintf(w, "  %-28s %d\n", "duplicate short-circuits", eff.DupShortCircuits)
+	fmt.Fprintf(w, "  %-28s %d\n", "eval sessions saved", eff.EvalSessionsSaved)
+	fmt.Fprintf(w, "  %-28s %s\n", "skill-load rate", r.FmtPctRatio(eff.SkillLoadRatePct, eff.SkillLoadedTrials, eff.SkillCheckedTrials))
+	if hasSIM {
+		a := s.SIM.Attribution
+		fmt.Fprintf(w, "  %-28s %d / %d / %d / %d\n", "sim attribution", a.Isolated, a.Confounded, a.NoObservedEffect, a.DuplicateDiff)
 	}
 }

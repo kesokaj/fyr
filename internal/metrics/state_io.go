@@ -42,6 +42,7 @@ type TrialInput struct {
 	Arm            string    `json:"arm,omitempty"`
 	Tokens         int64     `json:"tokens,omitempty"`
 	Defects        int       `json:"defects,omitempty"`
+	SkillLoaded    *int      `json:"skill_loaded,omitempty"`
 }
 
 type trialABFields struct {
@@ -160,6 +161,10 @@ func buildValidatedTrial(row TrialInput) (Trial, error) {
 	if started.IsZero() {
 		started = time.Now().UTC()
 	}
+	skillLoaded := -1
+	if row.SkillLoaded != nil {
+		skillLoaded = *row.SkillLoaded
+	}
 	tr := Trial{
 		Run: run, Label: label, Harness: harnessVal,
 		CLI: clipSanitizedText(row.CLI, trialText), Status: status, Cause: cause,
@@ -168,6 +173,7 @@ func buildValidatedTrial(row TrialInput) (Trial, error) {
 		RowVersion: row.RowVersion, Kind: clipSanitizedText(row.Kind, trialText),
 		Cluster: clipSanitizedText(row.Cluster, trialText), Expect: clipSanitizedText(row.Expect, trialText),
 		PolicyModel: clipSanitizedText(row.PolicyModel, trialText),
+		SkillLoaded: skillLoaded,
 	}
 	if err := tr.validate(); err != nil {
 		return Trial{}, fmt.Errorf("metrics: trial: %w", err)
@@ -249,11 +255,11 @@ func insertTrialTx(tx *sql.Tx, t Trial, ab trialABFields) error {
 		return *p
 	}
 	_, err := tx.Exec(`INSERT OR IGNORE INTO trials(run, label, row_version, kind, cluster, expect, harness, cli,
-		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model, skill, arm, tokens, defects)
-		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		status, cause, started_at, seconds, setup_seconds, session_seconds, check_seconds, policy_model, skill, arm, tokens, defects, skill_loaded)
+		VALUES (?, ?, NULLIF(?, 0), NULLIF(?, ''), NULLIF(?, ''), NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.Run, t.Label, t.RowVersion, t.Kind, t.Cluster, t.Expect, t.Harness, t.CLI,
 		t.Status, t.Cause, t.StartedAt.UnixMilli(), t.Seconds, optInt(t.SetupSeconds), optInt(t.SessionSeconds), optInt(t.CheckSeconds), t.PolicyModel,
-		ab.skill, ab.arm, ab.tokCount, ab.defects)
+		ab.skill, ab.arm, ab.tokCount, ab.defects, t.SkillLoaded)
 	if err != nil {
 		return fmt.Errorf("metrics: trial: %w", err)
 	}

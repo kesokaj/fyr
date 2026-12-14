@@ -137,6 +137,7 @@ func fmtScaledFloatPtr(p *float64, scale float64, format string) string {
 }
 
 func simSummarySection(sim *SIMSummary) reportSection {
+	a := sim.Attribution
 	t := Table{
 		Head: []string{"Metric", "Value"},
 		Rows: [][]string{
@@ -145,6 +146,7 @@ func simSummarySection(sim *SIMSummary) reportSection {
 			{"Attempts", fmt.Sprint(sim.Attempts)},
 			{"Attempts by verdict", fmtTopCounts(sim.AttemptsByVerdict, 6)},
 			{"Field status counts", fmtTopCounts(sim.FieldStatusCounts, 6)},
+			{"SIM attribution (isolated / confounded / no_observed_effect / duplicate_diff)", fmt.Sprintf("%d / %d / %d / %d", a.Isolated, a.Confounded, a.NoObservedEffect, a.DuplicateDiff)},
 		},
 	}
 	return reportSection{

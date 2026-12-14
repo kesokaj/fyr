@@ -39,8 +39,8 @@ func TestJudgePanelMetricsV15Migration(t *testing.T) {
 
 	migrations = saved
 	s15 := openT(t, dbPath)
-	if got := s15.meta(t, "schema"); got != "15" {
-		t.Fatalf("v15 schema = %q, want 15", got)
+	if got := s15.meta(t, "schema"); got != "16" {
+		t.Fatalf("v16 schema = %q, want 16", got)
 	}
 
 	var idxCnt int
@@ -87,15 +87,15 @@ func TestJudgePanelMetricsV15Migration(t *testing.T) {
 		t.Errorf("panel_seat round-trip mismatch: %+v", got[1])
 	}
 
-	if _, err := s15.db.Exec(`UPDATE meta SET value = '16' WHERE key = 'schema'`); err != nil {
+	if _, err := s15.db.Exec(`UPDATE meta SET value = '17' WHERE key = 'schema'`); err != nil {
 		t.Fatal(err)
 	}
 	s15.Close()
-	if s16, err := Open(dbPath); err == nil {
-		s16.Close()
-		t.Fatal("Open accepted schema 16")
+	if s17, err := Open(dbPath); err == nil {
+		s17.Close()
+		t.Fatal("Open accepted schema 17")
 	} else if !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("schema 16 err = %v, want ErrNewerSchema", err)
+		t.Fatalf("schema 17 err = %v, want ErrNewerSchema", err)
 	}
 }
 
@@ -340,17 +340,17 @@ func TestJudgePanelMetricsV15StateIORoundTripAndDedup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExportSanitizedState: %v", err)
 	}
-	if exp.Schema != 15 {
-		t.Fatalf("exp.Schema = %d, want 15", exp.Schema)
+	if exp.Schema != 16 {
+		t.Fatalf("exp.Schema = %d, want 16", exp.Schema)
 	}
 	if len(exp.JudgeVerdicts) != 5 {
 		t.Fatalf("exported JudgeVerdicts = %d, want 5", len(exp.JudgeVerdicts))
 	}
 
 	dest := openT(t, filepath.Join(t.TempDir(), "dest.db"))
-	// Must-fail: schema 16 refused.
-	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 16}, false); !errors.Is(err, ErrNewerSchema) {
-		t.Fatalf("ImportSanitizedState(schema 16) = %v, want ErrNewerSchema", err)
+	// Must-fail: schema 17 refused.
+	if _, err := ImportSanitizedState(dest, SanitizedMetricsExport{Schema: 17}, false); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("ImportSanitizedState(schema 17) = %v, want ErrNewerSchema", err)
 	}
 
 	c1, err := ImportSanitizedState(dest, exp, false)

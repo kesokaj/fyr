@@ -33,14 +33,16 @@ type JSONScorecard struct {
 
 // JSONAutonomy is the structured Background Autonomy panel in RenderJSONReport.
 type JSONAutonomy struct {
-	DreamRuns           BackgroundKindStats `json:"dream_runs"`
-	AutoRuns            BackgroundKindStats `json:"auto_runs"`
-	RatingsCount        int                 `json:"ratings_count"`
-	MeanOutcomeScore    *float64            `json:"mean_outcome_score"`
-	MeanTokenEfficiency *float64            `json:"mean_token_efficiency"`
-	KeptAutoBranches    int                 `json:"kept_auto_branches"`
-	ProposalsQueued     int                 `json:"proposals_queued"`
-	ProposalsClosed     int                 `json:"proposals_closed"`
+	DreamRuns                 BackgroundKindStats       `json:"dream_runs"`
+	AutoRuns                  BackgroundKindStats       `json:"auto_runs"`
+	RatingsCount              int                       `json:"ratings_count"`
+	MeanOutcomeScore          *float64                  `json:"mean_outcome_score"`
+	MeanTokenEfficiency       *float64                  `json:"mean_token_efficiency"`
+	KeptAutoBranches          int                       `json:"kept_auto_branches"`
+	ProposalsQueued           int                       `json:"proposals_queued"`
+	ProposalsClosed           int                       `json:"proposals_closed"`
+	SelfImprovementEfficiency SelfImprovementEfficiency `json:"self_improvement_efficiency"`
+	SIMAttribution            SIMAttributionCounts      `json:"sim_attribution"`
 }
 
 // JSONReport is the JSON payload written by RenderJSONReport and WriteJSONReport.
@@ -127,13 +129,15 @@ func buildJSONScorecard(s *Summary) JSONScorecard {
 func buildJSONAutonomy(s *Summary) JSONAutonomy {
 	eff := s.A.MeanTokenEfficiency
 	return JSONAutonomy{
-		DreamRuns:           s.Health.DreamRuns,
-		AutoRuns:            s.Health.AutoRuns,
-		RatingsCount:        s.A.RatingsCount,
-		MeanOutcomeScore:    s.A.MeanOutcomeScore,
-		MeanTokenEfficiency: eff,
-		KeptAutoBranches:    s.Health.KeptAutoBranches,
-		ProposalsQueued:     s.Health.ProposalsQueued,
-		ProposalsClosed:     s.Health.ProposalsClosed,
+		DreamRuns:                 s.Health.DreamRuns,
+		AutoRuns:                  s.Health.AutoRuns,
+		RatingsCount:              s.A.RatingsCount,
+		MeanOutcomeScore:          s.A.MeanOutcomeScore,
+		MeanTokenEfficiency:       eff,
+		KeptAutoBranches:          s.Health.KeptAutoBranches,
+		ProposalsQueued:           s.Health.ProposalsQueued,
+		ProposalsClosed:           s.Health.ProposalsClosed,
+		SelfImprovementEfficiency: BuildSelfImprovementEfficiency(s),
+		SIMAttribution:            simAttributionOf(s),
 	}
 }

@@ -199,6 +199,10 @@ func importOneEventTx(tx *sql.Tx, r SanitizedEvent, c *StateImportCounts) error 
 }
 
 func importOneTrialTx(tx *sql.Tx, r SanitizedTrial, c *StateImportCounts) error {
+	skillLoaded := -1
+	if r.SkillLoaded != nil {
+		skillLoaded = *r.SkillLoaded
+	}
 	tr := Trial{
 		Run: clipSanitizedText(r.Run, trialText), Label: clipSanitizedText(r.Label, trialText),
 		RowVersion: r.RowVersion, Kind: clipSanitizedText(r.Kind, trialText),
@@ -208,6 +212,7 @@ func importOneTrialTx(tx *sql.Tx, r SanitizedTrial, c *StateImportCounts) error 
 		StartedAt: time.UnixMilli(r.StartedAt), Seconds: r.Seconds,
 		SessionSeconds: r.SessionSeconds, SetupSeconds: r.SetupSeconds, CheckSeconds: r.CheckSeconds,
 		PolicyModel: clipSanitizedText(r.PolicyModel, trialText),
+		SkillLoaded: skillLoaded,
 	}
 	if tr.validate() != nil {
 		c.Skipped++
@@ -342,8 +347,9 @@ func importOneBackgroundRunTx(tx *sql.Tx, r BackgroundRunRow, c *StateImportCoun
 		c.Skipped++
 		return nil
 	}
-	if _, err := tx.Exec(`INSERT INTO background_runs(ts, kind, outcome, halt_reason, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		norm.TS, norm.Kind, norm.Outcome, norm.HaltReason, norm.DurationMS, norm.ProjectsChecked, norm.ProposalsWritten, norm.RatingsWritten, norm.WorkerRan, norm.Applied); err != nil {
+	if _, err := tx.Exec(`INSERT INTO background_runs(ts, kind, outcome, halt_reason, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied, kickoff_bytes, evidence_dropped, drafts_invalid, eval_sessions_saved, dup_short_circuits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		norm.TS, norm.Kind, norm.Outcome, norm.HaltReason, norm.DurationMS, norm.ProjectsChecked, norm.ProposalsWritten, norm.RatingsWritten, norm.WorkerRan, norm.Applied,
+		norm.KickoffBytes, norm.EvidenceDropped, norm.DraftsInvalid, norm.EvalSessionsSaved, norm.DupShortCircuits); err != nil {
 		return err
 	}
 	c.BackgroundRuns++

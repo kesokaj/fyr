@@ -12,17 +12,22 @@ import (
 // BackgroundRunRow records one shape-only dream or auto background run in
 // metrics.db (schema 10+, extended in schema 14 with halt_reason, ADR-528).
 type BackgroundRunRow struct {
-	ID               int64  `json:"id,omitempty"`
-	TS               int64  `json:"ts"`
-	Kind             string `json:"kind"`
-	Outcome          string `json:"outcome"`
-	HaltReason       string `json:"halt_reason,omitempty"`
-	DurationMS       int64  `json:"duration_ms"`
-	ProjectsChecked  int    `json:"projects_checked"`
-	ProposalsWritten int    `json:"proposals_written"`
-	RatingsWritten   int    `json:"ratings_written"`
-	WorkerRan        int    `json:"worker_ran"`
-	Applied          int    `json:"applied"`
+	ID                int64  `json:"id,omitempty"`
+	TS                int64  `json:"ts"`
+	Kind              string `json:"kind"`
+	Outcome           string `json:"outcome"`
+	HaltReason        string `json:"halt_reason,omitempty"`
+	DurationMS        int64  `json:"duration_ms"`
+	ProjectsChecked   int    `json:"projects_checked"`
+	ProposalsWritten  int    `json:"proposals_written"`
+	RatingsWritten    int    `json:"ratings_written"`
+	WorkerRan         int    `json:"worker_ran"`
+	Applied           int    `json:"applied"`
+	KickoffBytes      int    `json:"kickoff_bytes,omitempty"`
+	EvidenceDropped   int    `json:"evidence_dropped,omitempty"`
+	DraftsInvalid     int    `json:"drafts_invalid,omitempty"`
+	EvalSessionsSaved int    `json:"eval_sessions_saved,omitempty"`
+	DupShortCircuits  int    `json:"dup_short_circuits,omitempty"`
 }
 
 // BackgroundKindStats aggregates shape-only background_runs rows for one kind.
@@ -50,9 +55,10 @@ func (s *Store) InsertBackgroundRun(row BackgroundRunRow) error {
 		return err
 	}
 	_, err = s.db.Exec(
-		`INSERT INTO background_runs(ts, kind, outcome, halt_reason, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO background_runs(ts, kind, outcome, halt_reason, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied, kickoff_bytes, evidence_dropped, drafts_invalid, eval_sessions_saved, dup_short_circuits) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		norm.TS, norm.Kind, norm.Outcome, norm.HaltReason, norm.DurationMS, norm.ProjectsChecked,
 		norm.ProposalsWritten, norm.RatingsWritten, norm.WorkerRan, norm.Applied,
+		norm.KickoffBytes, norm.EvidenceDropped, norm.DraftsInvalid, norm.EvalSessionsSaved, norm.DupShortCircuits,
 	)
 	return err
 }
@@ -69,7 +75,8 @@ func normalizeBackgroundRunRow(r BackgroundRunRow) (BackgroundRunRow, error) {
 	if !isValidShapeOutcome(r.Outcome) {
 		return BackgroundRunRow{}, fmt.Errorf("metrics: background_runs: invalid outcome %q", printable(r.Outcome))
 	}
-	if r.ProjectsChecked < 0 || r.ProposalsWritten < 0 || r.RatingsWritten < 0 || r.WorkerRan < 0 || r.Applied < 0 {
+	if r.ProjectsChecked < 0 || r.ProposalsWritten < 0 || r.RatingsWritten < 0 || r.WorkerRan < 0 || r.Applied < 0 ||
+		r.KickoffBytes < 0 || r.EvidenceDropped < 0 || r.DraftsInvalid < 0 || r.EvalSessionsSaved < 0 || r.DupShortCircuits < 0 {
 		return BackgroundRunRow{}, errors.New("metrics: background_runs: negative count")
 	}
 	r.HaltReason = clipSanitizedText(r.HaltReason, 128)
@@ -101,16 +108,30 @@ func (s *Store) QueryBackgroundRuns(since, until time.Time) ([]BackgroundRunRow,
 		conds = append(conds, bgRunTSMSExpr+` < ?`)
 		args = append(args, until.UnixMilli())
 	}
+	cols := schemaTableCols(s.db, "background_runs")
 	haltCol := `''`
-	if schemaTableCols(s.db, "background_runs")["halt_reason"] {
+	if cols["halt_reason"] {
 		haltCol = `COALESCE(halt_reason, '')`
 	}
-	q := `SELECT id, ts, kind, outcome, ` + haltCol + `, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied FROM background_runs`
+	q := `SELECT id, ts, kind, outcome, ` + haltCol + `, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied, ` +
+		bgRunIntColExpr(cols, "kickoff_bytes") + `, ` +
+		bgRunIntColExpr(cols, "evidence_dropped") + `, ` +
+		bgRunIntColExpr(cols, "drafts_invalid") + `, ` +
+		bgRunIntColExpr(cols, "eval_sessions_saved") + `, ` +
+		bgRunIntColExpr(cols, "dup_short_circuits") +
+		` FROM background_runs`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY ` + bgRunTSMSExpr + ` DESC, id DESC`
 	return s.scanBackgroundRuns(q, args)
+}
+
+func bgRunIntColExpr(cols map[string]bool, col string) string {
+	if cols[col] {
+		return `COALESCE(` + col + `, 0)`
+	}
+	return `0`
 }
 
 func (s *Store) scanBackgroundRuns(q string, args []any) ([]BackgroundRunRow, error) {
@@ -123,7 +144,8 @@ func (s *Store) scanBackgroundRuns(q string, args []any) ([]BackgroundRunRow, er
 	for rows.Next() {
 		var r BackgroundRunRow
 		if err := rows.Scan(&r.ID, &r.TS, &r.Kind, &r.Outcome, &r.HaltReason, &r.DurationMS, &r.ProjectsChecked,
-			&r.ProposalsWritten, &r.RatingsWritten, &r.WorkerRan, &r.Applied); err != nil {
+			&r.ProposalsWritten, &r.RatingsWritten, &r.WorkerRan, &r.Applied,
+			&r.KickoffBytes, &r.EvidenceDropped, &r.DraftsInvalid, &r.EvalSessionsSaved, &r.DupShortCircuits); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -148,11 +170,41 @@ func (s *Store) populateBackgroundRuns(sum *Summary, o ShowOptions, since, now t
 			accumulateKindStats(&sum.Health.AutoRuns, &autoDur, r)
 		}
 	}
-	if sum.Health.DreamRuns.Runs > 0 {
-		sum.Health.DreamRuns.MeanDurationMS = round4(float64(dreamDur) / float64(sum.Health.DreamRuns.Runs))
+	finalizeKindStats(&sum.Health.DreamRuns, dreamDur)
+	finalizeKindStats(&sum.Health.AutoRuns, autoDur)
+	return s.populateTrialSkillLoadRate(sum, o, since, now)
+}
+
+func finalizeKindStats(dst *BackgroundKindStats, durSum int64) {
+	if dst.Runs > 0 {
+		dst.MeanDurationMS = round4(float64(durSum) / float64(dst.Runs))
 	}
-	if sum.Health.AutoRuns.Runs > 0 {
-		sum.Health.AutoRuns.MeanDurationMS = round4(float64(autoDur) / float64(sum.Health.AutoRuns.Runs))
+	if dst.KickoffRuns > 0 {
+		avg := round4(float64(dst.KickoffBytesTotal) / float64(dst.KickoffRuns))
+		dst.AvgKickoffBytes = &avg
+	}
+}
+
+func (s *Store) populateTrialSkillLoadRate(sum *Summary, o ShowOptions, since, now time.Time) error {
+	loaded, checked, err := s.TrialSkillLoadStats(o.Label, since, now)
+	if err != nil {
+		return err
+	}
+	if checked == 0 && o.Project == "" && o.Label == "" && !o.SkipDeltas {
+		if h := resolveMetricsHome(o, s.path); h != "" {
+			if devStore, cleanup, ok := OpenDevEvalFallbackRO(h); ok {
+				if dl, dc, derr := devStore.TrialSkillLoadStats("", since, now); derr == nil && dc > 0 {
+					loaded, checked = dl, dc
+				}
+				cleanup()
+			}
+		}
+	}
+	sum.Health.SkillLoadedTrials = loaded
+	sum.Health.SkillCheckedTrials = checked
+	if checked > 0 {
+		pct := round4(float64(loaded) * 100.0 / float64(checked))
+		sum.Health.SkillLoadRatePct = &pct
 	}
 	return nil
 }
@@ -170,6 +222,14 @@ func accumulateKindStats(dst *BackgroundKindStats, durSum *int64, r BackgroundRu
 	dst.RatingsWritten += r.RatingsWritten
 	dst.WorkersRan += r.WorkerRan
 	dst.Applied += r.Applied
+	if r.KickoffBytes > 0 {
+		dst.KickoffBytesTotal += int64(r.KickoffBytes)
+		dst.KickoffRuns++
+	}
+	dst.EvidenceDropped += r.EvidenceDropped
+	dst.DraftsInvalid += r.DraftsInvalid
+	dst.EvalSessionsSaved += r.EvalSessionsSaved
+	dst.DupShortCircuits += r.DupShortCircuits
 }
 
 func isBackgroundPassOutcome(outcome string) bool {

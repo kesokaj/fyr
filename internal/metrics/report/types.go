@@ -279,15 +279,22 @@ type PoolQuota struct {
 }
 
 type BackgroundKindStats struct {
-	Runs             int     `json:"runs"`
-	Passed           int     `json:"passed"`
-	Failed           int     `json:"failed"`
-	MeanDurationMS   float64 `json:"mean_duration_ms,omitempty"`
-	ProjectsChecked  int     `json:"projects_checked,omitempty"`
-	ProposalsWritten int     `json:"proposals_written,omitempty"`
-	RatingsWritten   int     `json:"ratings_written,omitempty"`
-	WorkersRan       int     `json:"workers_ran,omitempty"`
-	Applied          int     `json:"applied,omitempty"`
+	Runs              int      `json:"runs"`
+	Passed            int      `json:"passed"`
+	Failed            int      `json:"failed"`
+	MeanDurationMS    float64  `json:"mean_duration_ms,omitempty"`
+	ProjectsChecked   int      `json:"projects_checked,omitempty"`
+	ProposalsWritten  int      `json:"proposals_written,omitempty"`
+	RatingsWritten    int      `json:"ratings_written,omitempty"`
+	WorkersRan        int      `json:"workers_ran,omitempty"`
+	Applied           int      `json:"applied,omitempty"`
+	AvgKickoffBytes   *float64 `json:"avg_kickoff_bytes,omitempty"`
+	KickoffBytesTotal int64    `json:"-"`
+	KickoffRuns       int      `json:"-"`
+	EvidenceDropped   int      `json:"evidence_dropped,omitempty"`
+	DraftsInvalid     int      `json:"drafts_invalid,omitempty"`
+	EvalSessionsSaved int      `json:"eval_sessions_saved,omitempty"`
+	DupShortCircuits  int      `json:"dup_short_circuits,omitempty"`
 }
 
 type HealthSignals struct {
@@ -326,6 +333,9 @@ type HealthSignals struct {
 	KeptAutoBranches     int                      `json:"kept_auto_branches"`
 	ProposalsQueued      int                      `json:"proposals_queued"`
 	ProposalsClosed      int                      `json:"proposals_closed"`
+	SkillLoadedTrials    int                      `json:"skill_loaded_trials,omitempty"`
+	SkillCheckedTrials   int                      `json:"skill_checked_trials,omitempty"`
+	SkillLoadRatePct     *float64                 `json:"skill_load_rate_pct,omitempty"`
 }
 
 type Day struct {
@@ -355,15 +365,16 @@ type OrchestrationSummary struct {
 }
 
 type SIMSummary struct {
-	Available         bool           `json:"available"`
-	ActiveProblems    int            `json:"active_problems"`
-	ResolvedProblems  int            `json:"resolved_problems"`
-	MergedProblems    int            `json:"merged_problems,omitempty"`
-	Workarounds       int            `json:"workarounds"`
-	ActiveWorkarounds int            `json:"active_workarounds"`
-	Attempts          int            `json:"attempts"`
-	AttemptsByVerdict map[string]int `json:"attempts_by_verdict,omitempty"`
-	FieldStatusCounts map[string]int `json:"field_status_counts,omitempty"`
+	Available         bool                 `json:"available"`
+	ActiveProblems    int                  `json:"active_problems"`
+	ResolvedProblems  int                  `json:"resolved_problems"`
+	MergedProblems    int                  `json:"merged_problems,omitempty"`
+	Workarounds       int                  `json:"workarounds"`
+	ActiveWorkarounds int                  `json:"active_workarounds"`
+	Attempts          int                  `json:"attempts"`
+	AttemptsByVerdict map[string]int       `json:"attempts_by_verdict,omitempty"`
+	FieldStatusCounts map[string]int       `json:"field_status_counts,omitempty"`
+	Attribution       SIMAttributionCounts `json:"attribution"`
 }
 
 type SkillTelemetry struct {

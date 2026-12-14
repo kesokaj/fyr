@@ -194,8 +194,8 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 		t.Fatalf("Export v14: %v", err)
 	}
 	m := expRes.Manifest
-	if m.MetricsSchema != 15 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
-		t.Fatalf("unexpected v15 manifest: %+v", m)
+	if m.MetricsSchema != 16 || m.Counts.OrchestrationRuns != 2 || m.Counts.BackgroundRuns != 1 || m.Counts.TurnVets != 1 || m.Counts.Trials != 1 {
+		t.Fatalf("unexpected v16 manifest: %+v", m)
 	}
 	if !slices.Contains(m.RepoIDs, "git:github.com/org/alpha") || !slices.Contains(m.RepoIDs, "git:github.com/org/beta") {
 		t.Fatalf("manifest RepoIDs missing orchestration repos: %v", m.RepoIDs)
@@ -206,7 +206,7 @@ func TestV910MetricsV14AndStateRoundTrip(t *testing.T) {
 	}
 
 	assertV14ImportAndIdempotency(t, bundle, tNow)
-	assertLegacyCompatAndV16Refusal(t)
+	assertLegacyCompatAndV17Refusal(t)
 }
 
 func seedV14MetricsSource(t *testing.T) (home, dirAlpha, dirBeta string, tNow time.Time) {
@@ -219,14 +219,16 @@ func seedV14MetricsSource(t *testing.T) (home, dirAlpha, dirBeta string, tNow ti
 	if err := metrics.RecordBackgroundRun(home, metrics.BackgroundRunRow{
 		TS: tNow.Add(-time.Hour).UnixMilli(), Kind: "auto", Outcome: "halted",
 		HaltReason: "BUDGET_FLOOR", DurationMS: 800, ProjectsChecked: 2,
+		KickoffBytes: 3200, EvidenceDropped: 1, DraftsInvalid: 1, EvalSessionsSaved: 4, DupShortCircuits: 2,
 	}); err != nil {
 		t.Fatal(err)
 	}
+	skillLoaded := 1
 	if err := metrics.RecordTrial(home, metrics.TrialInput{
 		Run: "ab/golang/1", Label: "eval=ab", Status: "pass", StartedAt: tNow.Add(-30 * time.Minute),
 		Seconds: 9, Model: "gemini-4-neon-high", PolicyModel: "gemini-4-neon-xhigh",
 		ProjectRoot: dirAlpha, RepoID: "git:github.com/org/alpha",
-		Skill: "golang", Arm: "treatment", Tokens: 12450, Defects: 1,
+		Skill: "golang", Arm: "treatment", Tokens: 12450, Defects: 1, SkillLoaded: &skillLoaded,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -292,13 +294,18 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(exp.BackgroundRuns) != 1 || exp.BackgroundRuns[0].HaltReason != "BUDGET_FLOOR" {
+	if len(exp.BackgroundRuns) != 1 || exp.BackgroundRuns[0].HaltReason != "BUDGET_FLOOR" ||
+		exp.BackgroundRuns[0].KickoffBytes != 3200 || exp.BackgroundRuns[0].EvidenceDropped != 1 ||
+		exp.BackgroundRuns[0].DraftsInvalid != 1 || exp.BackgroundRuns[0].EvalSessionsSaved != 4 ||
+		exp.BackgroundRuns[0].DupShortCircuits != 2 {
 		t.Fatalf("round-trip BackgroundRuns = %+v", exp.BackgroundRuns)
 	}
 	if len(exp.TurnVets) != 1 || exp.TurnVets[0].SuggestedSkills != "fyr-feature,golang" {
 		t.Fatalf("round-trip TurnVets = %+v", exp.TurnVets)
 	}
-	if len(exp.Trials) != 1 || exp.Trials[0].Skill != "golang" || exp.Trials[0].Arm != "treatment" || exp.Trials[0].Tokens != 12450 || exp.Trials[0].Defects != 1 {
+	if len(exp.Trials) != 1 || exp.Trials[0].Skill != "golang" || exp.Trials[0].Arm != "treatment" ||
+		exp.Trials[0].Tokens != 12450 || exp.Trials[0].Defects != 1 ||
+		exp.Trials[0].SkillLoaded == nil || *exp.Trials[0].SkillLoaded != 1 {
 		t.Fatalf("round-trip Trials = %+v", exp.Trials)
 	}
 	if len(exp.OrchestrationRuns) != 2 || exp.OrchestrationRuns[0].ID != "orch-alpha-1" || exp.OrchestrationRuns[0].HaltCode != "ZERO_PROGRESS" || exp.OrchestrationRuns[0].DefectRounds != 2 || exp.OrchestrationRuns[0].ProjectRoot != "" {
@@ -313,7 +320,7 @@ func assertV14ImportAndIdempotency(t *testing.T, bundle string, tNow time.Time) 
 	_ = tNow
 }
 
-func assertLegacyCompatAndV16Refusal(t *testing.T) {
+func assertLegacyCompatAndV17Refusal(t *testing.T) {
 	t.Helper()
 	// Legacy v13 bundle omitting halt_reason, suggested_skills, trials A/B cols, and orchestration_runs.
 	v13Metrics := []byte(strings.Join([]string{
@@ -345,11 +352,30 @@ func assertLegacyCompatAndV16Refusal(t *testing.T) {
 		t.Fatalf("legacy v14 import = %+v, err=%v", res14, err)
 	}
 
-	// Future v16 bundle must be refused BEFORE touching target home or opening SQLite.
-	v16Zip := writeCustomZip(t, []rawZipSpec{
-		{name: ManifestEntry, body: validManifestBytes(t, 5, 16, nil, nil)},
+	// Legacy v15 bundle omitting v16 trials.skill_loaded and background_runs efficiency columns imports cleanly.
+	v15Metrics := []byte(strings.Join([]string{
+		`{"table":"trials","row":{"run":"legacy-v15/1","label":"eval=row1","harness":"v9.10.0","status":"pass","cause":"","started_at":1763553600000,"seconds":4,"policy_model":"gemini-4-neon-high"}}`,
+		`{"table":"background_runs","row":{"ts":1763553601000,"kind":"auto","outcome":"pass","duration_ms":250,"projects_checked":1,"proposals_written":0,"ratings_written":0,"worker_ran":1,"applied":1}}`,
+	}, "\n") + "\n")
+	v15Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 6, 15, nil, v15Metrics)},
+		{name: BrainRecordsEntry},
+		{name: MetricsSanitizedEntry, body: v15Metrics},
+	})
+	v15Home := t.TempDir()
+	res15, err := Import(ImportOptions{Home: v15Home, BundlePath: v15Zip})
+	if err != nil || res15.Metrics.Trials != 1 || res15.Metrics.BackgroundRuns != 1 {
+		t.Fatalf("legacy v15 import = %+v, err=%v", res15, err)
+	}
+	if trials := readImportedTrials(t, v15Home); len(trials) != 1 || trials[0].SkillLoaded == nil || *trials[0].SkillLoaded != -1 {
+		t.Fatalf("v15 imported trial skill_loaded = %+v, want -1", trials)
+	}
+
+	// Future v17 bundle must be refused BEFORE touching target home or opening SQLite.
+	v17Zip := writeCustomZip(t, []rawZipSpec{
+		{name: ManifestEntry, body: validManifestBytes(t, 6, 17, nil, nil)},
 		{name: BrainRecordsEntry},
 		{name: MetricsSanitizedEntry},
 	})
-	assertRejectedNoDBTouch(t, v16Zip, "unsupported metrics_schema 16")
+	assertRejectedNoDBTouch(t, v17Zip, "unsupported metrics_schema 17")
 }

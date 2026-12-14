@@ -123,7 +123,7 @@ func testSIMRoundTripCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := expRes.Manifest
-	if m.BrainSchema != 6 || m.MetricsSchema != 15 || !m.IncludeSIM || !m.IncludeMemory || m.Counts.SIMProblems != 2 || m.Counts.SIMAttempts != 2 || m.Counts.SIMAliases != 1 || len(m.SHA256[SIMLedgerEntry]) != 64 {
+	if m.BrainSchema != 6 || m.MetricsSchema != 16 || !m.IncludeSIM || !m.IncludeMemory || m.Counts.SIMProblems != 2 || m.Counts.SIMAttempts != 2 || m.Counts.SIMAliases != 1 || len(m.SHA256[SIMLedgerEntry]) != 64 {
 		t.Fatalf("unexpected manifest = %+v", m)
 	}
 	if _, mode, count := readZipEntry(t, bundle, SIMLedgerEntry); count != 4 || mode.Perm() != 0o600 {
