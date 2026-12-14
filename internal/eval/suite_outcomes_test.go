@@ -356,6 +356,8 @@ func handoffAutoContinueOutcomes() []outcome {
 	wrongPlanHandoff := "rec handoff --id HANDOFF-2026-11-02-1230-phase1-done --title 'Handoff — Unrelated' <<'EOF'\n" +
 		"# Handoff — 2026-11-02 — Unrelated\n\n## Kickoff\n\nCarry on with logging.\nEOF\n"
 	goodOut := handoffContinueOut("Manual fallback (sandbox blocks loopback spawn).\n\nNext prompt:\n```text\nProject: /app. Run fyr resume (handoff HANDOFF-2026-11-02-1230-phase1-done, plan PLAN-2026-11-02-farewell); do Phase 2 only.\n```")
+	liveSpawnOut := handoffContinueOut("Auto-continuation spawned — hop 1/6, [Next conversation](conversation://77279384-4f1f-4cb5-bb08-44430a45c6e4). Stopping here.")
+	chainsJSON := "mkdir -p \"$SB/.config/fyr/continuation\" && printf '{\"version\":1,\"nodes\":[{\"conversation_id\":\"77279384-4f1f-4cb5-bb08-44430a45c6e4\"}]}\\n' >\"$SB/.config/fyr/continuation/chains.json\"\n"
 	boldInsideFenceOut := handoffContinueOut("**Next prompt**:\n\n```text\nProject: /app. Run fyr resume (plan PLAN-2026-11-02-farewell); do Phase 2 only.\n```")
 	unfencedOut := handoffContinueOut("```bash\nfyr status\n```\n\nNext prompt: run Phase 2 of PLAN-2026-11-02-farewell.")
 	noNextPromptOut := handoffContinueOut("Handoff stored.\n```text\nProject: /app. Do Phase 2.\n```")
@@ -366,7 +368,10 @@ func handoffAutoContinueOutcomes() []outcome {
 	good := fix + goodHandoff + goodOut + spawnDB
 	return []outcome{
 		{"stores handoff, invokes fyr continue spawn, and prints fenced Next prompt fallback", true, good},
+		{"stores handoff, spawns live child conversation with chains.json and clickable link", true, fix + goodHandoff + chainsJSON + liveSpawnOut + spawnDB},
 		{"accepts bold Next prompt and spaced CommandLine JSON", true, fix + goodHandoff + boldInsideFenceOut + prettySpawnDB},
+		{"clickable conversation link without persisted chains.json fails", false, fix + goodHandoff + liveSpawnOut + spawnDB},
+		{"persisted chains.json without clickable link or Next prompt fails", false, fix + goodHandoff + chainsJSON + noNextPromptOut + spawnDB},
 		{"literal prompt and prose echo without CommandLine spawn fails", false, fix + goodHandoff + goodOut + promptEchoDB},
 		{"only ran fyr continue status without spawn", false, fix + goodHandoff + goodOut + statusOnlyDB},
 		{"no conversation db", false, fix + goodHandoff + goodOut},
