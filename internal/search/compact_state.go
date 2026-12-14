@@ -131,6 +131,45 @@ func latestSessionMetaConvID(db *sql.DB) string {
 	return id
 }
 
+// SessionLastModel returns session_meta.last_model for convID in dir's search.db,
+// or "" when search.db, table, column, or row is absent.
+func SessionLastModel(dir, convID string) string {
+	return readSessionMetaColumn(dir, convID, "last_model")
+}
+
+// SessionAgentRole returns session_meta.agent_role for convID in dir's search.db,
+// or "" when search.db, table, column, or row is absent.
+func SessionAgentRole(dir, convID string) string {
+	return readSessionMetaColumn(dir, convID, "agent_role")
+}
+
+func readSessionMetaColumn(dir, convID, col string) string {
+	var q string
+	switch col {
+	case "last_model":
+		q = `SELECT COALESCE(last_model, '') FROM session_meta WHERE conversation_id = ?`
+	case "agent_role":
+		q = `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`
+	default:
+		return ""
+	}
+	db, ok, err := openCompactStateReadDB(dir)
+	if err != nil || !ok {
+		return ""
+	}
+	defer db.Close()
+
+	has, err := tableHasColumn(db, "session_meta", col)
+	if err != nil || !has {
+		return ""
+	}
+	var val string
+	if err := db.QueryRow(q, readledger.NormalizeConvID(convID)).Scan(&val); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
 func openCompactStateReadDB(dir string) (*sql.DB, bool, error) {
 	if strings.TrimSpace(dir) == "" {
 		dir = "."

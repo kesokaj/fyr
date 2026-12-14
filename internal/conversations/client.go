@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -25,9 +26,10 @@ const (
 
 // Client sentinel errors.
 var (
-	ErrNonLoopback = errors.New("non-loopback ANTIGRAVITY_LS_ADDRESS refused")
-	ErrNotFound    = errors.New("conversation not found")
-	ErrInvalidID   = errors.New("invalid conversation ID")
+	ErrNonLoopback    = errors.New("non-loopback ANTIGRAVITY_LS_ADDRESS refused")
+	ErrNotFound       = errors.New("conversation not found")
+	ErrInvalidID      = errors.New("invalid conversation ID")
+	ErrSandboxBlocked = errors.New("loopback ConversationService blocked by sandbox or unreachable")
 )
 
 // Conversation is the wire shape returned by ConversationService.
@@ -81,12 +83,38 @@ type ListResponse struct {
 	NextCursor    string         `json:"nextPageToken,omitempty"`
 }
 
+// CreatePromptItem is one text entry in a CreateConversation prompt payload.
+type CreatePromptItem struct {
+	Text string `json:"text"`
+}
+
+// CreateRequest is the JSON request body for CreateConversation.
+type CreateRequest struct {
+	ProjectID     string             `json:"projectId,omitempty"`
+	EnvironmentID string             `json:"environmentId,omitempty"`
+	Title         string             `json:"title,omitempty"`
+	Tags          []string           `json:"tags,omitempty"`
+	Model         string             `json:"model,omitempty"`
+	Prompt        []CreatePromptItem `json:"prompt,omitempty"`
+}
+
+// CreateResponse is the JSON response body for CreateConversation.
+type CreateResponse struct {
+	Conversation Conversation `json:"conversation"`
+}
+
 // Client talks to Antigravity's ConversationService.
 type Client interface {
 	List(ctx context.Context, req ListRequest) (ListResponse, error)
 	Get(ctx context.Context, id string) (Conversation, error)
 	Archive(ctx context.Context, id string) error
 	Delete(ctx context.Context, id string) error
+}
+
+// Creator is implemented by *HTTPClient alongside Client.
+type Creator interface {
+	Create(ctx context.Context, req CreateRequest) (Conversation, error)
+	Archive(ctx context.Context, id string) error
 }
 
 // HTTPClient is a loopback-only Connect HTTP+JSON client for ConversationService.
@@ -190,6 +218,49 @@ func (c *HTTPClient) List(ctx context.Context, req ListRequest) (ListResponse, e
 	return out, nil
 }
 
+// Create calls CreateConversation after validating ProjectID, EnvironmentID, and Model.
+func (c *HTTPClient) Create(ctx context.Context, req CreateRequest) (Conversation, error) {
+	if err := validateCreateRequest(req); err != nil {
+		return Conversation{}, err
+	}
+	var out CreateResponse
+	if _, err := c.call(ctx, "CreateConversation", req, &out); err != nil {
+		return Conversation{}, err
+	}
+	if err := ValidateConvID(out.Conversation.ID); err != nil {
+		return Conversation{}, fmt.Errorf("CreateConversation: %w", err)
+	}
+	return out.Conversation, nil
+}
+
+func validateCreateRequest(req CreateRequest) error {
+	if strings.TrimSpace(req.ProjectID) == "" {
+		return errors.New("CreateConversation: projectId is required")
+	}
+	if strings.TrimSpace(req.Model) == "" {
+		return errors.New("CreateConversation: model is required")
+	}
+	if retHasControlChar(req.ProjectID) {
+		return errors.New("CreateConversation: projectId contains control characters")
+	}
+	if retHasControlChar(req.EnvironmentID) {
+		return errors.New("CreateConversation: environmentId contains control characters")
+	}
+	if retHasControlChar(req.Model) {
+		return errors.New("CreateConversation: model contains control characters")
+	}
+	return nil
+}
+
+func retHasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
 // Get calls GetConversation and maps 404 or Connect not_found to ErrNotFound.
 func (c *HTTPClient) Get(ctx context.Context, id string) (Conversation, error) {
 	if err := ValidateConvID(id); err != nil {
@@ -243,7 +314,7 @@ func (c *HTTPClient) call(ctx context.Context, method string, body any, out any)
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return 0, c.scrubError(err)
+		return 0, c.classifyTransportError(err)
 	}
 	defer resp.Body.Close()
 	raw, err := retReadLimitedResp(resp.Body, retMaxRespBytes)
@@ -283,10 +354,28 @@ func (c *HTTPClient) parseHTTPError(method string, status int, raw []byte) error
 		detail = strings.TrimSpace(string(raw))
 	}
 	detail = c.scrubText(retShort(detail))
-	if code := c.scrubText(retShort(ce.Code)); code != "" {
+	code := c.scrubText(retShort(ce.Code))
+	if status == http.StatusForbidden || strings.Contains(strings.ToLower(detail), "not allowed for http") {
+		if code != "" {
+			return fmt.Errorf("%w: %s: HTTP %d (%s): %s", ErrSandboxBlocked, method, status, code, detail)
+		}
+		return fmt.Errorf("%w: %s: HTTP %d: %s", ErrSandboxBlocked, method, status, detail)
+	}
+	if code != "" {
 		return fmt.Errorf("%s: HTTP %d (%s): %s", method, status, code, detail)
 	}
 	return fmt.Errorf("%s: HTTP %d: %s", method, status, detail)
+}
+
+func (c *HTTPClient) classifyTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var opErr *net.OpError
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &opErr) {
+		return fmt.Errorf("%w: %s", ErrSandboxBlocked, c.scrubText(err.Error()))
+	}
+	return c.scrubError(err)
 }
 
 func (c *HTTPClient) scrubError(err error) error {

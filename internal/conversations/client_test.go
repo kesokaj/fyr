@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -309,5 +310,156 @@ func TestDecodeStrictConvIDRejectsLegacyAndMissing(t *testing.T) {
 		if !tc.want && (rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_argument")) {
 			t.Errorf("%s: got status=%d body=%s, want 400 invalid_argument", tc.name, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestCreateConversationContractAndValidation(t *testing.T) {
+	t.Parallel()
+
+	const wantCSRF = "csrf-create-val-42"
+	var gotReq CreateRequest
+	var gotEnvPresent bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/product.v1.ConversationService/CreateConversation" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Connect-Protocol-Version") != "1" || r.Header.Get(retCSRFHeader) != wantCSRF {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var raw map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+		_, gotEnvPresent = raw["environmentId"]
+		b, _ := json.Marshal(raw)
+		_ = json.Unmarshal(b, &gotReq)
+
+		w.Header().Set("Content-Type", "application/json")
+		if gotReq.Title == "bad-id" {
+			_ = json.NewEncoder(w).Encode(CreateResponse{Conversation: Conversation{ID: "../escape"}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(CreateResponse{
+			Conversation: Conversation{
+				ID:          "conv-new-123",
+				Metadata:    Metadata{ProjectID: gotReq.ProjectID, EnvironmentID: gotReq.EnvironmentID},
+				Annotations: Annotations{Title: gotReq.Title, Tags: gotReq.Tags},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	cli, err := NewHTTPClient(strings.TrimPrefix(srv.URL, "http://"), wantCSRF, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var _ Creator = cli
+
+	// Happy path without optional EnvironmentID.
+	conv, err := cli.Create(context.Background(), CreateRequest{
+		ProjectID: "proj-1",
+		Title:     "Phase 2",
+		Tags:      []string{"fyr", "auto-handoff"},
+		Model:     "gemini-4-neon-high",
+		Prompt:    []CreatePromptItem{{Text: "Continue phase 2"}},
+	})
+	if err != nil {
+		t.Fatalf("Create(happy): %v", err)
+	}
+	if conv.ID != "conv-new-123" || gotReq.Model != "gemini-4-neon-high" || gotEnvPresent {
+		t.Fatalf("Create(happy) = (%+v, gotReq=%+v, envPresent=%v)", conv, gotReq, gotEnvPresent)
+	}
+
+	// Optional EnvironmentID sent when populated.
+	conv2, err := cli.Create(context.Background(), CreateRequest{
+		ProjectID:     "proj-1",
+		EnvironmentID: "env-7",
+		Model:         "gemini-4-neon-high",
+	})
+	if err != nil || !gotEnvPresent || conv2.Metadata.EnvironmentID != "env-7" {
+		t.Fatalf("Create(with env) = (%+v, envPresent=%v, err=%v)", conv2, gotEnvPresent, err)
+	}
+
+	// Must-fail: missing projectId, missing model, control chars, invalid returned ID.
+	badReqs := []CreateRequest{
+		{Model: "gemini-4-neon-high"},
+		{ProjectID: "   ", Model: "gemini-4-neon-high"},
+		{ProjectID: "proj-1"},
+		{ProjectID: "proj-1", Model: "  "},
+		{ProjectID: "proj\n1", Model: "gemini-4-neon-high"},
+		{ProjectID: "proj-1", EnvironmentID: "env\x001", Model: "gemini-4-neon-high"},
+		{ProjectID: "proj-1", Model: "gemini\r4"},
+		{ProjectID: "proj-1", Model: "gemini-4-neon-high", Title: "bad-id"},
+	}
+	for i, req := range badReqs {
+		if _, err := cli.Create(context.Background(), req); err == nil {
+			t.Errorf("badReqs[%d] (%+v) succeeded, want error", i, req)
+		}
+	}
+}
+
+func TestCreateConversationSandboxErrorsAndNoCSRFLeak(t *testing.T) {
+	t.Parallel()
+
+	const csrfFixture = "fixture-csrf-val-999"
+
+	// 1. HTTP 403 -> ErrSandboxBlocked with CSRF scrubbed.
+	srv403 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"code":"permission_denied","message":"blocked hdr=` + csrfFixture + `"}`))
+	}))
+	defer srv403.Close()
+	cli403, err := NewHTTPClient(strings.TrimPrefix(srv403.URL, "http://"), csrfFixture, srv403.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli403.Create(context.Background(), CreateRequest{ProjectID: "p", Model: "m"})
+	if !errors.Is(err, ErrSandboxBlocked) {
+		t.Fatalf("HTTP 403 err = %v, want ErrSandboxBlocked", err)
+	}
+	if strings.Contains(err.Error(), csrfFixture) {
+		t.Errorf("HTTP 403 error leaked CSRF: %v", err)
+	}
+
+	// 2. Detail containing "not allowed for HTTP" (even on 502/400) -> ErrSandboxBlocked with CSRF scrubbed.
+	srvProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("host 127.0.0.1 is not allowed for HTTP proxy " + csrfFixture))
+	}))
+	defer srvProxy.Close()
+	cliProxy, err := NewHTTPClient(strings.TrimPrefix(srvProxy.URL, "http://"), csrfFixture, srvProxy.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cliProxy.Create(context.Background(), CreateRequest{ProjectID: "p", Model: "m"})
+	if !errors.Is(err, ErrSandboxBlocked) {
+		t.Fatalf("not-allowed-for-HTTP err = %v, want ErrSandboxBlocked", err)
+	}
+	if strings.Contains(err.Error(), csrfFixture) {
+		t.Errorf("not-allowed-for-HTTP error leaked CSRF: %v", err)
+	}
+
+	// 3. ECONNREFUSED on closed loopback port -> ErrSandboxBlocked with CSRF scrubbed.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	cliClosed, err := NewHTTPClient(closedAddr, csrfFixture, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = cliClosed.Create(context.Background(), CreateRequest{ProjectID: "p", Model: "m"})
+	if !errors.Is(err, ErrSandboxBlocked) {
+		t.Fatalf("ECONNREFUSED err = %v, want ErrSandboxBlocked", err)
+	}
+	if strings.Contains(err.Error(), csrfFixture) {
+		t.Errorf("ECONNREFUSED error leaked CSRF: %v", err)
 	}
 }

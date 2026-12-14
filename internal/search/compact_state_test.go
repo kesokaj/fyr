@@ -166,3 +166,87 @@ func TestHotReadLedgerFilesAndLatestConversationID(t *testing.T) {
 		t.Fatalf("LatestConversationID(vet_history fallback) = %q, want conv-old", got)
 	}
 }
+
+func TestSessionLastModelAndRole(t *testing.T) {
+	t.Parallel()
+	root := newRepo(t)
+
+	// Missing search.db returns "" without creating search.db.
+	if got := SessionLastModel(root, "conv-a"); got != "" {
+		t.Fatalf("SessionLastModel(missing DB) = %q, want empty", got)
+	}
+	if got := SessionAgentRole(root, "conv-a"); got != "" {
+		t.Fatalf("SessionAgentRole(missing DB) = %q, want empty", got)
+	}
+	if _, err := os.Lstat(projectDB(root)); !os.IsNotExist(err) {
+		t.Fatalf("SessionLastModel/Role created search.db: %v", err)
+	}
+
+	st, err := openStore(projectDB(root), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+
+	// Seed two distinct conversations to verify strict row isolation.
+	for _, q := range []string{
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_model, agent_role) VALUES ('conv-a', 1, 100, 2, 50, 'gemini-4-neon-high', 'coordinator')`,
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_model, agent_role) VALUES ('conv-b', 1, 100, 2, 50, 'claude-opus-4-6', 'builder')`,
+		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, last_model, agent_role) VALUES ('default', 0, 50, 1, 10, 'gemini-default', 'main')`,
+	} {
+		if _, err := st.db.Exec(q); err != nil {
+			t.Fatalf("seed (%s): %v", q, err)
+		}
+	}
+
+	if got := SessionLastModel(root, "conv-a"); got != "gemini-4-neon-high" {
+		t.Errorf("SessionLastModel(conv-a) = %q, want gemini-4-neon-high", got)
+	}
+	if got := SessionAgentRole(root, "conv-a"); got != "coordinator" {
+		t.Errorf("SessionAgentRole(conv-a) = %q, want coordinator", got)
+	}
+	if got := SessionLastModel(root, "conv-b"); got != "claude-opus-4-6" {
+		t.Errorf("SessionLastModel(conv-b) = %q, want claude-opus-4-6", got)
+	}
+	if got := SessionAgentRole(root, "conv-b"); got != "builder" {
+		t.Errorf("SessionAgentRole(conv-b) = %q, want builder", got)
+	}
+	// Missing conversation row never falls back to another conversation's row.
+	if got := SessionLastModel(root, "conv-missing"); got != "" {
+		t.Errorf("SessionLastModel(missing) = %q, want empty", got)
+	}
+	if got := SessionAgentRole(root, "conv-missing"); got != "" {
+		t.Errorf("SessionAgentRole(missing) = %q, want empty", got)
+	}
+	// Blank convID normalizes to "default".
+	if got := SessionLastModel(root, "  "); got != "gemini-default" {
+		t.Errorf("SessionLastModel(blank) = %q, want gemini-default", got)
+	}
+	if got := SessionAgentRole(root, "  "); got != "main" {
+		t.Errorf("SessionAgentRole(blank) = %q, want main", got)
+	}
+
+	// Legacy schema without last_model / agent_role columns returns "" cleanly.
+	legacyRoot := newRepo(t)
+	legacySt, err := openStore(projectDB(legacyRoot), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacySt.db.Exec(`DROP TABLE session_meta`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacySt.db.Exec(`CREATE TABLE session_meta (conversation_id TEXT PRIMARY KEY, generation_id INTEGER NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := legacySt.db.Exec(`INSERT INTO session_meta(conversation_id, generation_id) VALUES ('conv-a', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	legacySt.close()
+
+	if got := SessionLastModel(legacyRoot, "conv-a"); got != "" {
+		t.Errorf("SessionLastModel(legacy schema) = %q, want empty", got)
+	}
+	if got := SessionAgentRole(legacyRoot, "conv-a"); got != "" {
+		t.Errorf("SessionAgentRole(legacy schema) = %q, want empty", got)
+	}
+}
