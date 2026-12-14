@@ -200,3 +200,30 @@ func TestV910MemoryShowLimit(t *testing.T) {
 		t.Errorf("MemoryShowJSONWithOptions(Limit:2) = %+v, want [card-c, card-b]", items)
 	}
 }
+
+func TestIsValidMemorySlug(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		slug string
+		want bool
+	}{
+		{"a", true},
+		{"0", true},
+		{"good-slug-1", true},
+		{strings.Repeat("a", 64), true},
+		{"", false},
+		{"-leading-hyphen", false},
+		{"UpperCase", false},
+		{"bad_slug", false},
+		{"bad slug", false},
+		{"MEMORY-good", false},
+		{strings.Repeat("a", 65), false},
+		{"good/slash", false},
+		{"good\nslug", false},
+	}
+	for _, tc := range cases {
+		if got := IsValidMemorySlug(tc.slug); got != tc.want {
+			t.Errorf("IsValidMemorySlug(%q) = %v, want %v", tc.slug, got, tc.want)
+		}
+	}
+}

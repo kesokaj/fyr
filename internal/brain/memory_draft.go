@@ -16,6 +16,12 @@ type MemoryDraftOptions struct {
 	SourceSessions []string
 }
 
+// IsValidMemorySlug reports whether slug satisfies the memory record slug rule
+// (1..64 lowercase ASCII letters, digits, or hyphens, starting with alnum).
+func IsValidMemorySlug(slug string) bool {
+	return memorySlug.MatchString(slug)
+}
+
 // MemoryDraftWithOptions applies one validated memory draft line from `fyr auto`
 // (action: add, retire or merge) without touching trail.jsonl. Global drafts
 // refuse retire and merge.
@@ -29,7 +35,7 @@ func MemoryDraftWithOptions(o Options, action, id, body string, opts MemoryDraft
 		return "", refuse("global memory cannot be %sd via draft", action)
 	}
 	slug := strings.TrimPrefix(strings.TrimSpace(id), "MEMORY-")
-	if !memorySlug.MatchString(slug) {
+	if !IsValidMemorySlug(slug) {
 		return "", refuse("memory draft id must match %s, not %q", memorySlug, id)
 	}
 	if opts.Type != "" {

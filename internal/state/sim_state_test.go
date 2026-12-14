@@ -12,9 +12,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 func mustRecordSIM(t *testing.T, home string, in brain.SIMRecordInput) brain.SIMRecordResult {
@@ -113,6 +115,7 @@ func TestStateSIMRoundTrip(t *testing.T) {
 	t.Run("operator_provenance_preserved", testSIMOperatorProvenancePreserved)
 	t.Run("v4_v12_three_entry_compat", testSIMV4V12BackwardsCompat)
 	t.Run("tampered_and_invalid_sim_rejected", testSIMTamperedAndInvalidRejected)
+	t.Run("redaction_expansion_clamped_for_import", testSIMRedactionExpansionClamped)
 }
 
 func testSIMRoundTripCore(t *testing.T) {
@@ -422,5 +425,78 @@ func TestStateSIMv5BackwardCompatImport(t *testing.T) {
 	}
 	if entries, rerr := os.ReadDir(badHome); rerr != nil || len(entries) != 0 {
 		t.Fatalf("touched badHome: %v (%v)", entries, rerr)
+	}
+}
+
+func testSIMRedactionExpansionClamped(t *testing.T) {
+	// 1. Export -> Import round-trip where multi-line redaction expands DiffSig past 4096 B
+	// across a multi-byte UTF-8 rune boundary (227 * 18 = 4086 B + "+" + "é"*20 = 4127 B).
+	srcHome := t.TempDir()
+	tNow := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
+	tokPrefix := "gh" + "p_"
+	tokLine := "+" + tokPrefix + "1"
+	expandingDiff := strings.Repeat(tokLine+"\n", 227) + "+" + strings.Repeat("é", 20)
+	nearCapCue := strings.Repeat("a", sim.MaxCueBytes-20) + " /Users/alice/work"
+	mustRecordSIM(t, srcHome, brain.SIMRecordInput{
+		RootCause:   "Redaction expansion round-trip",
+		SourceKind:  "auto_harness_edit",
+		What:        "Clamped cue and diff_sig",
+		EvalVerdict: "not_kept",
+		Cue:         nearCapCue,
+		DiffSig:     expandingDiff,
+		Provenance:  "derived",
+		Now:         tNow,
+	})
+	bundle := filepath.Join(t.TempDir(), "clamped-sim.zip")
+	if _, err := Export(ExportOptions{Home: srcHome, IncludeMemory: true, OutPath: bundle, Now: func() time.Time { return tNow }}); err != nil {
+		t.Fatal(err)
+	}
+	dstHome := t.TempDir()
+	res, err := Import(ImportOptions{Home: dstHome, BundlePath: bundle, IncludeMemory: true})
+	if err != nil || res.SIM.Inserted != 2 {
+		t.Fatalf("Import after redaction expansion = (%+v, %v), want Inserted=2", res, err)
+	}
+	det, err := brain.GetSIMProblem(dstHome, "SIM-P001")
+	if err != nil || len(det.Attempts) != 1 {
+		t.Fatalf("GetSIMProblem = (%+v, %v)", det, err)
+	}
+	gotDiff := det.Attempts[0].DiffSig
+	if len(gotDiff) > sim.MaxDiffSigBytes || !utf8.ValidString(gotDiff) || strings.Contains(gotDiff, tokPrefix) || !strings.Contains(gotDiff, "[redacted by fyr]") {
+		t.Fatalf("imported DiffSig invalid or leaked (len=%d, validUTF8=%v)", len(gotDiff), utf8.ValidString(gotDiff))
+	}
+	gotCue := det.Attempts[0].Cue
+	if len(gotCue) > sim.MaxCueBytes || !utf8.ValidString(gotCue) || strings.Contains(gotCue, "/Users/alice") || !strings.Contains(gotCue, "~/work") {
+		t.Fatalf("imported Cue invalid or leaked: %q", gotCue)
+	}
+
+	// 2. Direct sanitizeSIMAttempt clamp for both Cue (>160 B) and DiffSig (>4096 B)
+	// straddling multi-byte UTF-8 runes, then verify round-trip through ImportStateSIM.
+	san := sanitizeSIMAttempt(brain.SIMAttempt{
+		ProblemID:   "SIM-P001",
+		SourceKind:  "auto_harness_edit",
+		What:        "Clamped direct attempt",
+		EvalVerdict: "not_kept",
+		FieldStatus: "n/a",
+		Provenance:  "derived",
+		Cue:         strings.Repeat("a", sim.MaxCueBytes-1) + "é",
+		DiffSig:     strings.Repeat("b", sim.MaxDiffSigBytes-1) + "é",
+		CreatedAt:   "2026-12-14T11:00:00Z",
+		UpdatedAt:   "2026-12-14T11:00:00Z",
+	})
+	if len(san.Cue) != sim.MaxCueBytes-1 || !utf8.ValidString(san.Cue) {
+		t.Fatalf("sanitized Cue len=%d validUTF8=%v, want %d and true", len(san.Cue), utf8.ValidString(san.Cue), sim.MaxCueBytes-1)
+	}
+	if len(san.DiffSig) != sim.MaxDiffSigBytes-1 || !utf8.ValidString(san.DiffSig) {
+		t.Fatalf("sanitized DiffSig len=%d validUTF8=%v, want %d and true", len(san.DiffSig), utf8.ValidString(san.DiffSig), sim.MaxDiffSigBytes-1)
+	}
+	exp := brain.SIMStateExport{
+		Problems: []brain.SIMProblem{{
+			ID: "SIM-P001", RootCause: "Clamped attempt import", Status: "active",
+			Provenance: "derived", OpenedAt: "2026-12-14T11:00:00Z", UpdatedAt: "2026-12-14T11:00:00Z",
+		}},
+		Attempts: []brain.SIMAttempt{san},
+	}
+	if _, err := brain.ImportStateSIM(t.TempDir(), exp, brain.SIMStateImportOpts{}); err != nil {
+		t.Fatalf("ImportStateSIM on clamped attempt failed: %v", err)
 	}
 }

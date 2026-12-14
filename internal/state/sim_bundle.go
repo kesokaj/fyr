@@ -13,6 +13,8 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/sim"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 type simNDJSONLine struct {
@@ -75,9 +77,9 @@ func sanitizeSIMAttempt(a brain.SIMAttempt) brain.SIMAttempt {
 	a.RegressedRows = scrubSIMStrings(a.RegressedRows)
 	a.FieldMetric = scrubSIMText(a.FieldMetric)
 	a.FieldModels = scrubSIMModels(a.FieldModels)
-	a.Cue = scrubSIMText(a.Cue)
+	a.Cue = trail.TruncateUTF8(scrubSIMText(a.Cue), sim.MaxCueBytes)
 	a.Attribution = scrubSIMText(a.Attribution)
-	a.DiffSig = scrubSIMText(a.DiffSig)
+	a.DiffSig = trail.TruncateUTF8(scrubSIMText(a.DiffSig), sim.MaxDiffSigBytes)
 	return a
 }
 

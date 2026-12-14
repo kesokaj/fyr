@@ -629,4 +629,23 @@ func TestAutoCheckDrafts(t *testing.T) {
 			t.Fatalf("CheckDrafts finding validation = %+v, want total=5 valid=1 invalid=4", rep)
 		}
 	})
+
+	t.Run("memory-slug-boundaries", func(t *testing.T) {
+		maxSlug := strings.Repeat("a", 64)
+		overSlug := strings.Repeat("a", 65)
+		in := strings.Join([]string{
+			`{"kind":"memory","action":"add","id":"a","body":"min slug"}`,
+			`{"kind":"memory","action":"add","id":"` + maxSlug + `","body":"max 64B slug"}`,
+			`{"kind":"memory","action":"add","id":"MEMORY-valid-1","body":"prefixed slug"}`,
+			`{"kind":"memory","action":"add","id":"","body":"empty slug"}`,
+			`{"kind":"memory","action":"add","id":"-bad","body":"leading hyphen"}`,
+			`{"kind":"memory","action":"add","id":"` + overSlug + `","body":"65B slug"}`,
+			`{"kind":"memory","action":"add","id":"Bad_Slug","body":"uppercase and underscore"}`,
+			`{"kind":"memory","action":"add","id":"bad slug","body":"space"}`,
+		}, "\n") + "\n"
+		rep := CheckDrafts("", []byte(in))
+		if rep.OK || rep.Total != 8 || rep.Valid != 3 || rep.Invalid != 5 || len(rep.Issues) != 5 {
+			t.Fatalf("CheckDrafts memory slug boundaries = %+v, want total=8 valid=3 invalid=5", rep)
+		}
+	})
 }

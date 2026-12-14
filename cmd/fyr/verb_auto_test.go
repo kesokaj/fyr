@@ -677,6 +677,70 @@ func TestAutoCheckDraftsCLI(t *testing.T) {
 		t.Errorf("missing file --json invalid: %v\n%s", jerr, out.String())
 	}
 
+	// Must-pass with -C pointing to a separate valid project directory.
+	otherDir := t.TempDir()
+	otherDrafts := filepath.Join(otherDir, ".agents", "scratch", "agents", "auto-drafts.jsonl")
+	if err := os.MkdirAll(filepath.Dir(otherDrafts), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherDrafts, []byte(`{"kind":"finding","body":"in otherDir"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"auto", "check-drafts", "--json", "-C", otherDir, "--home", home}, &out); err != nil {
+		t.Fatalf("check-drafts --json -C validDir failed: %v\n%s", err, out.String())
+	}
+	dirObj := mustJSONObject(t, "check-drafts -C validDir --json", out.String())
+	if dirObj["ok"] != true || dirObj["valid"] != float64(1) || dirObj["total"] != float64(1) {
+		t.Errorf("unexpected -C validDir payload: %v", dirObj)
+	}
+
+	// Must-fail: check-drafts --json -C /nonexistent emits JSON error envelope (ok: false) and exits 2.
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "--json", "-C", "/nonexistent", "--home", home}, &out)
+	if exitOf(err) != 2 {
+		t.Fatalf("check-drafts --json -C /nonexistent exit=%d, want 2\n%s", exitOf(err), out.String())
+	}
+	nonExObj := mustJSONObject(t, "check-drafts -C /nonexistent --json", out.String())
+	if nonExObj["ok"] != false || nonExObj["verb"] != "auto" {
+		t.Errorf("unexpected -C /nonexistent JSON envelope: %v", nonExObj)
+	}
+	if msg, _ := nonExObj["error"].(string); !strings.Contains(msg, "fyr auto check-drafts:") {
+		t.Errorf("expected sanitized check-drafts error message, got %v", nonExObj)
+	}
+
+	// Must-fail: resolveDraftsCheckPath error (relative -C when cwd is removed) uses the same exit 2 + JSON envelope.
+	gone := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(gone); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "--json", "-C", "sub", "--home", home}, &out)
+	if exitOf(err) != 2 {
+		t.Fatalf("resolveDraftsCheckPath failure --json exit=%d (err=%v), want 2\n%s", exitOf(err), err, out.String())
+	}
+	pathErrObj := mustJSONObject(t, "resolveDraftsCheckPath failure --json", out.String())
+	if pathErrObj["ok"] != false || pathErrObj["verb"] != "auto" {
+		t.Errorf("unexpected resolveDraftsCheckPath JSON envelope: %v", pathErrObj)
+	}
+	if msg, _ := pathErrObj["error"].(string); !strings.Contains(msg, "fyr auto check-drafts:") {
+		t.Errorf("expected sanitized path error message, got %v", pathErrObj)
+	}
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "-C", "sub", "--home", home}, &out)
+	if exitOf(err) != 2 || !strings.Contains(out.String(), "fyr auto check-drafts:") {
+		t.Fatalf("resolveDraftsCheckPath failure text exit=%d err=%v out=%q, want 2", exitOf(err), err, out.String())
+	}
+	_ = os.Chdir(origWD)
+
 	c := newCtx("auto", allVerbs()["auto"], &bytes.Buffer{})
 	if stop, err := c.parse(allVerbs()["auto"], []string{"check-drafts", "--file", defaultPath}); stop || err != nil || c.writesState() {
 		t.Fatalf("check-drafts writesState/parse = (stop=%v err=%v writes=%v)", stop, err, c.writesState())

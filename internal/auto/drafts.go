@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -19,8 +18,6 @@ const (
 	maxDraftLines  = 100
 	draftMaxTitleB = 512
 )
-
-var draftMemorySlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
 // DraftCheckIssue describes one invalid draft line found by CheckDrafts.
 type DraftCheckIssue struct {
@@ -412,8 +409,8 @@ func validateMemoryDraftFields(d draftLine) ([]string, error) {
 		return nil, fmt.Errorf("global memory cannot be %sd via draft", d.Action)
 	}
 	slug := strings.TrimPrefix(strings.TrimSpace(d.ID), "MEMORY-")
-	if !draftMemorySlugRe.MatchString(slug) {
-		return nil, fmt.Errorf("memory draft id must match %s, not %q", draftMemorySlugRe, d.ID)
+	if !brain.IsValidMemorySlug(slug) {
+		return nil, fmt.Errorf("memory draft id must match ^[a-z0-9][a-z0-9-]{0,63}$, not %q", d.ID)
 	}
 	if d.MemoryType != "" {
 		if _, err := brain.NormalizeMemoryType(d.MemoryType); err != nil {

@@ -123,19 +123,11 @@ func (c *runtimeCtx) runAutoCheckDrafts(ao *autoOpts) error {
 	}
 	path, err := c.resolveDraftsCheckPath(ao.file)
 	if err != nil {
-		return err
+		return c.checkDraftsExitError(ao, err)
 	}
 	data, err := readCheckDraftsFile(path)
 	if err != nil {
-		msg := "fyr auto check-drafts: " + search.Printable(err.Error())
-		if ao.jsonOut {
-			if jerr := writeVerbExitErrorJSON(c.out, "auto", msg, msg); jerr != nil {
-				return jerr
-			}
-			return exitCode(2)
-		}
-		fmt.Fprintln(c.out, msg)
-		return exitCode(2)
+		return c.checkDraftsExitError(ao, err)
 	}
 	rep := auto.CheckDrafts(ao.class, data)
 	text := formatDraftCheckDiagnostics(rep)
@@ -150,6 +142,18 @@ func (c *runtimeCtx) runAutoCheckDrafts(ao *autoOpts) error {
 		return exitCode(1)
 	}
 	return nil
+}
+
+func (c *runtimeCtx) checkDraftsExitError(ao *autoOpts, err error) error {
+	msg := "fyr auto check-drafts: " + search.Printable(err.Error())
+	if ao.jsonOut {
+		if jerr := writeVerbExitErrorJSON(c.out, "auto", msg, msg); jerr != nil {
+			return jerr
+		}
+		return exitCode(2)
+	}
+	fmt.Fprintln(c.out, msg)
+	return exitCode(2)
 }
 
 func (c *runtimeCtx) autoCheckDraftsFlagError(ao *autoOpts) string {

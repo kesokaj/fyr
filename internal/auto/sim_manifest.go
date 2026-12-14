@@ -133,10 +133,6 @@ func validateSIMManifestEntry(class string, allowAnyClass bool, d draftLine, dst
 	return nil, true
 }
 
-func parseSIMManifestDraft(class string, d draftLine) (*simManifest, error) {
-	return validateSIMManifestDraft(class, false, d)
-}
-
 func validateSIMManifestDraft(class string, allowAnyClass bool, d draftLine) (*simManifest, error) {
 	if !allowAnyClass && class != ClassHarnessEdit && class != ClassDistill {
 		return nil, fmt.Errorf("sim_manifest is not allowed in class %q", class)
