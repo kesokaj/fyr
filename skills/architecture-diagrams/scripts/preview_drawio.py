@@ -1,0 +1,563 @@
+#!/usr/bin/env python3
+"""Zero-dependency structural SVG preview renderer (and optional PNG exporter) for .drawio XML.
+
+Renders zones, rounded Product Cards, doubleRect stacked cards, validated inline SVG
+icons, provider vector badges for native stencils, wrapped HTML labels, orthogonal
+connectors with explicit anchors/waypoints, and legends so diagrams can be visually
+verified even without Draw.io Desktop installed.
+"""
+
+import argparse
+import base64
+import html
+import math
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+SAFE_COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|none)$")
+SAFE_DASH_RE = re.compile(r"^[0-9.,\s]+$")
+UNSAFE_SVG_RE = re.compile(r"<\s*script\b|javascript\s*:|on[a-z]+\s*=", re.IGNORECASE)
+
+
+def parse_float(val, default, lo=None, hi=None):
+    try:
+        n = float(val)
+        if not math.isfinite(n):
+            return default
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        n = max(lo, n)
+    if hi is not None:
+        n = min(hi, n)
+    return n
+
+
+def safe_color(val, default):
+    if not val:
+        return default
+    val = val.strip()
+    return val if SAFE_COLOR_RE.match(val) else default
+
+
+def esc_attr(val):
+    return html.escape(str(val), quote=True)
+
+
+def parse_style(style_str):
+    out = {}
+    bare = set()
+    for part in style_str.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+        else:
+            bare.add(part)
+    return out, bare
+
+
+def parse_label_lines(raw_val):
+    """Parse simple Draw.io HTML labels into list of (text, bold, color, size)."""
+    if not raw_val:
+        return []
+    text = raw_val.replace("\r\n", "\n")
+    parts = re.split(r"<br\s*/?>|\n", text, flags=re.IGNORECASE)
+    lines = []
+    for p in parts:
+        bold = bool(re.search(r"<b>|<strong>", p, flags=re.IGNORECASE))
+        m_col = re.search(r'color\s*[:=]\s*["\']?(#[0-9a-fA-F]{3,6})', p)
+        m_sz = re.search(r"font-size\s*:\s*([0-9.]+)px", p)
+        clean = html.unescape(re.sub(r"<[^>]+>", "", p)).strip()
+        if clean:
+            col = safe_color(m_col.group(1), None) if m_col else None
+            sz = parse_float(m_sz.group(1), None, lo=5.0, hi=48.0) if m_sz else None
+            lines.append((clean, bold, col, sz))
+    return lines
+
+
+def wrap_text(text, max_chars):
+    if max_chars <= 4 or len(text) <= max_chars:
+        return [text]
+    words = text.split(" ")
+    out, cur = [], ""
+    for w in words:
+        if not cur:
+            cur = w
+        elif len(cur) + 1 + len(w) <= max_chars:
+            cur += " " + w
+        else:
+            out.append(cur)
+            cur = w
+    if cur:
+        out.append(cur)
+    return out
+
+
+def sanitize_inline_svg_b64(payload):
+    """Strictly validate base64 SVG payload and reject active script content."""
+    try:
+        raw_bytes = base64.b64decode(payload, validate=True)
+        svg_text = raw_bytes.decode("utf-8")
+    except Exception:
+        return None
+    if "<svg" not in svg_text or UNSAFE_SVG_RE.search(svg_text):
+        return None
+    return base64.b64encode(raw_bytes).decode("ascii")
+
+
+def render_stencil_badge(x, y, w, h, st):
+    """Render a clean vector emblem for native Draw.io stencils in the structural preview."""
+    shape = st.get("shape", "")
+    img = st.get("image", "")
+    if img.startswith("data:image/svg+xml,"):
+        clean_b64 = sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):])
+        if clean_b64:
+            return (
+                f'  <image x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" '
+                f'preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,{clean_b64}"/>'
+            )
+        return (
+            f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="4" fill="#EA4335"/>'
+            f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">BAD</text>'
+        )
+
+    if shape == "mxgraph.gcp2.users":
+        col = safe_color(st.get("fillColor"), "#202124")
+        cx = x + w / 2
+        cy_head = y + h * 0.34
+        r = min(w, h) * 0.21
+        body_y = y + h * 0.58
+        bw = w * 0.72
+        return (
+            f'  <g fill="{esc_attr(col)}">'
+            f'<circle cx="{cx:.1f}" cy="{cy_head:.1f}" r="{r:.1f}"/>'
+            f'<path d="M {cx - bw/2:.1f} {y + h - 2:.1f} '
+            f'Q {cx - bw/2:.1f} {body_y:.1f} {cx:.1f} {body_y:.1f} '
+            f'Q {cx + bw/2:.1f} {body_y:.1f} {cx + bw/2:.1f} {y + h - 2:.1f} Z"/>'
+            "</g>"
+        )
+
+    bg = "#4285F4"
+    tag = "GCP"
+    if shape.startswith("mxgraph.gcp3."):
+        bg = safe_color(st.get("fillColor"), "#4285F4")
+        tag = shape[len("mxgraph.gcp3."):][:4].upper()
+    elif shape.startswith("mxgraph.gcp2."):
+        bg = safe_color(st.get("fillColor"), "#5F6368")
+        tag = shape[len("mxgraph.gcp2."):][:3].upper()
+    elif shape.startswith("mxgraph.kubernetes."):
+        bg = safe_color(st.get("fillColor"), "#326CE5")
+        tag = st.get("prIcon", "k8s")[:4].upper()
+    elif shape.startswith("mxgraph.aws4."):
+        cand = safe_color(st.get("fillColor"), "#ED7100")
+        bg = "#ED7100" if cand.lower() in ("#232f3e", "none") else cand
+        tag = st.get("resIcon", shape).split(".")[-1][:4].upper()
+    elif img.startswith("img/lib/azure2/"):
+        bg = "#0078D4"
+        tag = pathlib.Path(img).stem[:3].upper()
+    elif shape.startswith("mxgraph.cisco19."):
+        bg = "#005073"
+        tag = st.get("prIcon", shape.split(".")[-1])[:3].upper()
+    else:
+        return ""
+
+    if shape.startswith("mxgraph.kubernetes."):
+        cx, cy = x + w / 2, y + h / 2
+        rx, ry = w * 0.46, h * 0.46
+        pts = (
+            f"{cx:.1f},{cy-ry:.1f} {cx+rx:.1f},{cy-ry*0.45:.1f} "
+            f"{cx+rx*0.85:.1f},{cy+ry*0.75:.1f} {cx:.1f},{cy+ry:.1f} "
+            f"{cx-rx*0.85:.1f},{cy+ry*0.75:.1f} {cx-rx:.1f},{cy-ry*0.45:.1f}"
+        )
+        return (
+            f'  <polygon points="{pts}" fill="{esc_attr(bg)}" stroke="#FFFFFF" stroke-width="1"/>'
+            f'  <text x="{cx:.1f}" y="{cy + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">{html.escape(tag)}</text>'
+        )
+
+    return (
+        f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="5" fill="{esc_attr(bg)}"/>'
+        f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">{html.escape(tag)}</text>'
+    )
+
+
+def anchor_point(rect, x_frac, y_frac):
+    x, y, w, h = rect
+    return (x + w * x_frac, y + h * y_frac)
+
+
+def route_orthogonal(p1, p2, exit_xy, entry_xy, waypoints):
+    pts = [p1]
+    if waypoints:
+        pts.extend(waypoints)
+        pts.append(p2)
+        ortho = [pts[0]]
+        for nxt in pts[1:]:
+            prev = ortho[-1]
+            if abs(prev[0] - nxt[0]) > 0.5 and abs(prev[1] - nxt[1]) > 0.5:
+                ortho.append((nxt[0], prev[1]))
+            ortho.append(nxt)
+        return ortho
+
+    x1, y1 = p1
+    x2, y2 = p2
+    if abs(x1 - x2) < 1.0 or abs(y1 - y2) < 1.0:
+        return [p1, p2]
+    ex, ey = exit_xy
+    nx, ny = entry_xy
+    horiz_exit = ex in (0.0, 1.0) and ey not in (0.0, 1.0)
+    horiz_entry = nx in (0.0, 1.0) and ny not in (0.0, 1.0)
+    if horiz_exit and horiz_entry:
+        mx = (x1 + x2) / 2.0
+        return [p1, (mx, y1), (mx, y2), p2]
+    if not horiz_exit and not horiz_entry:
+        my = (y1 + y2) / 2.0
+        return [p1, (x1, my), (x2, my), p2]
+    if horiz_exit and not horiz_entry:
+        return [p1, (x2, y1), p2]
+    return [p1, (x1, y2), p2]
+
+
+def render_diagram_svg(drawio_path):
+    tree = ET.parse(drawio_path)
+    root = tree.getroot()
+    diag = root.find("diagram")
+    if diag is None:
+        raise ValueError("Missing <diagram> in .drawio file")
+    model = diag.find("mxGraphModel")
+    if model is None:
+        raise ValueError("Missing uncompressed <mxGraphModel>")
+    rnode = model.find("root")
+    if rnode is None:
+        raise ValueError("Missing <root> inside <mxGraphModel>")
+
+    cells = {}
+    order = []
+    for c in rnode.findall("mxCell"):
+        cid = c.get("id")
+        if cid:
+            cells[cid] = c
+            order.append(cid)
+
+    abs_rect = {}
+
+    def get_abs(cid, visiting=None):
+        if cid in abs_rect:
+            return abs_rect[cid]
+        if cid in ("0", "1") or cid not in cells:
+            return (0.0, 0.0, 0.0, 0.0)
+        if visiting is None:
+            visiting = set()
+        if cid in visiting:
+            return (0.0, 0.0, 0.0, 0.0)
+        visiting.add(cid)
+        c = cells[cid]
+        g = c.find("mxGeometry")
+        if g is None:
+            abs_rect[cid] = (0.0, 0.0, 0.0, 0.0)
+            return abs_rect[cid]
+        px, py, pw, ph = get_abs(c.get("parent", "1"), visiting)
+        if g.get("relative") == "1":
+            rx = parse_float(g.get("x"), 0.0)
+            ry = parse_float(g.get("y"), 0.0)
+            w = parse_float(g.get("width"), 0.0, lo=0.0)
+            h = parse_float(g.get("height"), 0.0, lo=0.0)
+            off = g.find("mxPoint[@as='offset']")
+            ox = parse_float(off.get("x"), 0.0) if off is not None else 0.0
+            oy = parse_float(off.get("y"), 0.0) if off is not None else 0.0
+            rect = (px + pw * rx + ox, py + ph * ry + oy, w, h)
+        else:
+            x = parse_float(g.get("x"), 0.0)
+            y = parse_float(g.get("y"), 0.0)
+            w = parse_float(g.get("width"), 0.0, lo=0.0)
+            h = parse_float(g.get("height"), 0.0, lo=0.0)
+            rect = (px + x, py + y, w, h)
+        abs_rect[cid] = rect
+        return rect
+
+    for cid in order:
+        if cells[cid].get("vertex") == "1":
+            get_abs(cid)
+
+    max_x = parse_float(model.get("pageWidth"), 1200.0, lo=200.0, hi=20000.0)
+    max_y = parse_float(model.get("pageHeight"), 800.0, lo=200.0, hi=20000.0)
+    if abs_rect:
+        max_x = max(200.0, max(x + w for x, y, w, h in abs_rect.values()) + 30.0)
+        max_y = max(200.0, max(y + h for x, y, w, h in abs_rect.values()) + 30.0)
+
+    svg_lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {max_x:.0f} {max_y:.0f}" width="{max_x:.0f}" height="{max_y:.0f}">',
+        "  <defs>",
+        "    <style>",
+        "      text { font-family: 'Roboto', 'Google Sans', Helvetica, Arial, sans-serif; }",
+        "    </style>",
+        '    <marker id="arr-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">',
+        '      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#202124"/>',
+        "    </marker>",
+        '    <marker id="arr-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">',
+        '      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#5F6368"/>',
+        "    </marker>",
+        '    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">',
+        '      <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4285F4"/>',
+        "    </marker>",
+        "  </defs>",
+        f'  <rect x="0" y="0" width="{max_x:.0f}" height="{max_y:.0f}" fill="#FFFFFF"/>',
+    ]
+
+    for cid in order:
+        c = cells[cid]
+        if c.get("vertex") != "1":
+            continue
+        x, y, w, h = abs_rect.get(cid, (0.0, 0.0, 0.0, 0.0))
+        if w <= 0.0 or h <= 0.0:
+            continue
+        st, bare = parse_style(c.get("style", ""))
+        shape = st.get("shape", "")
+        img = st.get("image", "")
+        is_text_only = "text" in bare
+
+        if (shape.startswith("mxgraph.") and shape != "mxgraph.gcp2.doubleRect") or img:
+            badge = render_stencil_badge(x, y, w, h, st)
+            if badge:
+                svg_lines.append(badge)
+        elif not is_text_only:
+            fill = safe_color(st.get("fillColor"), "#FFFFFF")
+            if fill == "none":
+                fill_attr = 'fill="none"'
+            else:
+                op_val = parse_float(st.get("fillOpacity"), None, lo=0.0, hi=100.0)
+                op_attr = f' fill-opacity="{op_val/100.0:.2f}"' if op_val is not None else ""
+                fill_attr = f'fill="{esc_attr(fill)}"{op_attr}'
+            stroke = safe_color(st.get("strokeColor"), "#DADCE0")
+            sw = parse_float(st.get("strokeWidth"), 1.0, lo=0.2, hi=12.0)
+            stroke_attr = 'stroke="none"' if stroke == "none" else f'stroke="{esc_attr(stroke)}" stroke-width="{sw:.1f}"'
+            dash_attr = ""
+            if st.get("dashed") == "1":
+                dp_raw = st.get("dashPattern", "6 4")
+                dp = dp_raw.replace(" ", ",") if SAFE_DASH_RE.match(dp_raw) else "6,4"
+                dash_attr = f' stroke-dasharray="{esc_attr(dp)}"'
+            rx = parse_float(st.get("arcSize"), 4.0, lo=0.0, hi=50.0) if st.get("rounded") == "1" else 0.0
+            if shape == "mxgraph.gcp2.doubleRect":
+                dw, dh = max(1.0, w - 5.0), max(1.0, h - 5.0)
+                svg_lines.append(
+                    f'  <rect x="{x+5:.1f}" y="{y+5:.1f}" width="{dw:.1f}" height="{dh:.1f}" rx="{rx:.1f}" {fill_attr} {stroke_attr}{dash_attr}/>'
+                )
+                svg_lines.append(
+                    f'  <rect x="{x:.1f}" y="{y:.1f}" width="{dw:.1f}" height="{dh:.1f}" rx="{rx:.1f}" {fill_attr} {stroke_attr}{dash_attr}/>'
+                )
+            else:
+                svg_lines.append(
+                    f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="{rx:.1f}" {fill_attr} {stroke_attr}{dash_attr}/>'
+                )
+
+        lines = parse_label_lines(c.get("value", ""))
+        if lines:
+            base_fs = parse_float(st.get("fontSize"), 11.0, lo=6.0, hi=48.0)
+            base_col = safe_color(st.get("fontColor"), "#202124")
+            align = st.get("align", "center")
+            valign = st.get("verticalAlign", "middle")
+            sp_left = parse_float(st.get("spacingLeft"), 4.0, lo=0.0, hi=200.0)
+            sp_right = parse_float(st.get("spacingRight"), 4.0, lo=0.0, hi=200.0)
+            sp_top = parse_float(st.get("spacingTop"), 6.0, lo=0.0, hi=200.0)
+            avail_w = max(24.0, w - sp_left - sp_right)
+            max_chars = max(8, int(avail_w / (base_fs * 0.56)))
+
+            rendered_lines = []
+            for txt, bold, col, sz in lines:
+                fs = sz or base_fs
+                for wrapped in wrap_text(txt, max_chars):
+                    rendered_lines.append((wrapped, bold, col or base_col, fs))
+
+            line_h = base_fs * 1.32
+            total_h = len(rendered_lines) * line_h
+            if valign == "top":
+                start_y = y + sp_top + base_fs
+            elif valign == "bottom":
+                start_y = y + h - total_h + base_fs - 4.0
+            else:
+                start_y = y + (h - total_h) / 2.0 + base_fs * 0.85
+
+            if align == "left":
+                tx, anchor = x + sp_left, "start"
+            elif align == "right":
+                tx, anchor = x + w - sp_right, "end"
+            else:
+                tx, anchor = x + w / 2.0, "middle"
+
+            for idx, (txt, bold, col, fs) in enumerate(rendered_lines):
+                ty = start_y + idx * line_h
+                fw = "600" if (bold or st.get("fontStyle") == "1") else "400"
+                svg_lines.append(
+                    f'  <text x="{tx:.1f}" y="{ty:.1f}" text-anchor="{anchor}" '
+                    f'font-size="{fs:.1f}" font-weight="{fw}" fill="{esc_attr(col)}">{html.escape(txt)}</text>'
+                )
+
+    for cid in order:
+        c = cells[cid]
+        if c.get("edge") != "1":
+            continue
+        st, _ = parse_style(c.get("style", ""))
+        g = c.find("mxGeometry")
+        src_id = c.get("source")
+        tgt_id = c.get("target")
+        p_parent = get_abs(c.get("parent", "1"))
+
+        if src_id and src_id in abs_rect and tgt_id and tgt_id in abs_rect:
+            sr = abs_rect[src_id]
+            tr = abs_rect[tgt_id]
+            ex = parse_float(st.get("exitX"), 0.5, lo=0.0, hi=1.0)
+            ey = parse_float(st.get("exitY"), 0.5, lo=0.0, hi=1.0)
+            nx = parse_float(st.get("entryX"), 0.5, lo=0.0, hi=1.0)
+            ny = parse_float(st.get("entryY"), 0.5, lo=0.0, hi=1.0)
+            if "exitX" not in st and "exitY" not in st:
+                dx = (tr[0] + tr[2] / 2) - (sr[0] + sr[2] / 2)
+                dy = (tr[1] + tr[3] / 2) - (sr[1] + sr[3] / 2)
+                if abs(dx) >= abs(dy):
+                    ex, ey = (1.0, 0.5) if dx >= 0 else (0.0, 0.5)
+                else:
+                    ex, ey = (0.5, 1.0) if dy >= 0 else (0.5, 0.0)
+            if "entryX" not in st and "entryY" not in st:
+                dx = (tr[0] + tr[2] / 2) - (sr[0] + sr[2] / 2)
+                dy = (tr[1] + tr[3] / 2) - (sr[1] + sr[3] / 2)
+                if abs(dx) >= abs(dy):
+                    nx, ny = (0.0, 0.5) if dx >= 0 else (1.0, 0.5)
+                else:
+                    nx, ny = (0.5, 0.0) if dy >= 0 else (0.5, 1.0)
+
+            p1 = anchor_point(sr, ex, ey)
+            p2 = anchor_point(tr, nx, ny)
+            waypoints = []
+            if g is not None:
+                arr = g.find("Array[@as='points']")
+                if arr is not None:
+                    for pt in arr.findall("mxPoint"):
+                        waypoints.append((
+                            p_parent[0] + parse_float(pt.get("x"), 0.0),
+                            p_parent[1] + parse_float(pt.get("y"), 0.0),
+                        ))
+            pts = route_orthogonal(p1, p2, (ex, ey), (nx, ny), waypoints)
+        elif g is not None:
+            sp = g.find("mxPoint[@as='sourcePoint']")
+            tp = g.find("mxPoint[@as='targetPoint']")
+            if sp is None or tp is None:
+                continue
+            pts = [
+                (p_parent[0] + parse_float(sp.get("x"), 0.0), p_parent[1] + parse_float(sp.get("y"), 0.0)),
+                (p_parent[0] + parse_float(tp.get("x"), 0.0), p_parent[1] + parse_float(tp.get("y"), 0.0)),
+            ]
+        else:
+            continue
+
+        stroke = safe_color(st.get("strokeColor"), "#202124")
+        sw = parse_float(st.get("strokeWidth"), 1.4, lo=0.2, hi=12.0)
+        dash = ""
+        if st.get("dashed") == "1":
+            dp_raw = st.get("dashPattern", "6 4")
+            dp = dp_raw.replace(" ", ",") if SAFE_DASH_RE.match(dp_raw) else "6,4"
+            dash = f' stroke-dasharray="{esc_attr(dp)}"'
+        marker_id = "arr-blue" if stroke.lower() == "#4285f4" else ("arr-muted" if stroke.lower() == "#5f6368" else "arr-dark")
+        m_end = "" if st.get("endArrow") == "none" else f' marker-end="url(#{marker_id})"'
+        m_start = f' marker-start="url(#{marker_id})"' if st.get("startArrow") not in (None, "none", "") else ""
+        pts_str = " ".join(f"{px:.1f},{py:.1f}" for px, py in pts)
+        svg_lines.append(
+            f'  <polyline fill="none" stroke="{esc_attr(stroke)}" stroke-width="{sw:.1f}"{dash}{m_start}{m_end} points="{pts_str}"/>'
+        )
+
+        lbl_lines = parse_label_lines(c.get("value", ""))
+        if lbl_lines:
+            best_seg = max(range(len(pts) - 1), key=lambda i: abs(pts[i + 1][0] - pts[i][0]) + abs(pts[i + 1][1] - pts[i][1]))
+            mx = (pts[best_seg][0] + pts[best_seg + 1][0]) / 2.0
+            my = (pts[best_seg][1] + pts[best_seg + 1][1]) / 2.0
+            lbl = " ".join(x[0] for x in lbl_lines)
+            pw = max(36.0, len(lbl) * 5.6 + 10.0)
+            svg_lines.append(
+                f'  <rect x="{mx - pw/2:.1f}" y="{my - 8:.1f}" width="{pw:.1f}" height="15" rx="2" fill="#FFFFFF" fill-opacity="0.92"/>'
+            )
+            svg_lines.append(
+                f'  <text x="{mx:.1f}" y="{my + 3:.1f}" text-anchor="middle" font-size="9" fill="#202124">{html.escape(lbl)}</text>'
+            )
+
+    svg_lines.append("</svg>")
+    return "\n".join(svg_lines) + "\n", int(max_x), int(max_y)
+
+
+def export_png(drawio_path, svg_path, png_path, width, height, chrome_no_sandbox=False):
+    abs_drawio = str(drawio_path.resolve())
+    abs_png = str(png_path.resolve())
+    failures = []
+
+    drawio_bin = shutil.which("drawio") or shutil.which("diagrams.net")
+    if drawio_bin:
+        try:
+            res = subprocess.run(
+                [drawio_bin, "--export", "--format", "png", "--scale", "2", "--output", abs_png, abs_drawio],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if res.returncode == 0 and png_path.exists():
+                return f"drawio CLI ({drawio_bin})"
+            failures.append(f"{drawio_bin} exited {res.returncode}: {res.stderr.strip()[:200]}")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failures.append(f"{drawio_bin}: {exc}")
+
+    chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if chrome:
+        win_w = max(width + 40, 800)
+        win_h = max(height + 40, 600)
+        cmd = [chrome, "--headless=new", "--disable-gpu"]
+        if chrome_no_sandbox:
+            cmd.append("--no-sandbox")
+        cmd.extend([
+            f"--window-size={win_w},{win_h}",
+            "--default-background-color=ffffffff",
+            f"--screenshot={abs_png}",
+            svg_path.resolve().as_uri(),
+        ])
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            if res.returncode == 0 and png_path.exists():
+                return f"headless Chrome ({chrome})"
+            failures.append(f"{chrome} exited {res.returncode}: {res.stderr.strip()[:200]}")
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            failures.append(f"{chrome}: {exc}")
+
+    if failures:
+        raise RuntimeError("PNG export failed: " + "; ".join(failures))
+    raise RuntimeError("Neither drawio CLI nor google-chrome/chromium was found to render PNG")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Render a structural Google-style SVG preview (and optional PNG) from a .drawio file.")
+    parser.add_argument("input", help="Input .drawio XML file")
+    parser.add_argument("--out", required=True, help="Output .svg preview path (place under .agents/scratch/)")
+    parser.add_argument("--png", help="Optional PNG screenshot output path (uses drawio CLI or headless Chrome)")
+    parser.add_argument("--chrome-no-sandbox", action="store_true", help="Pass --no-sandbox to Chrome (only in restricted containers)")
+    args = parser.parse_args()
+
+    in_path = pathlib.Path(args.input)
+    out_svg = pathlib.Path(args.out)
+    try:
+        out_svg.parent.mkdir(parents=True, exist_ok=True)
+        svg_text, w, h = render_diagram_svg(in_path)
+        out_svg.write_text(svg_text, encoding="utf-8")
+        print(f"Wrote SVG preview: {out_svg} ({w}x{h})")
+        if args.png:
+            out_png = pathlib.Path(args.png)
+            out_png.parent.mkdir(parents=True, exist_ok=True)
+            via = export_png(in_path, out_svg, out_png, w, h, chrome_no_sandbox=args.chrome_no_sandbox)
+            print(f"Wrote PNG preview: {out_png} via {via}")
+    except (ET.ParseError, OSError, ValueError, RuntimeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
