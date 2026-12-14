@@ -4,6 +4,7 @@
 
 ## 2026-12-14
 
+- 23:17 · [release] Released v11.5.1 — Draw.io/SVG XML+CSS+wrapper validation hardening and bytecode guard, fyr continue CLI/guard/subagent-suppression fixes, deterministic TestReorder, and Apache-2.0/docs parity (CHANGE-2026-12-14-2317-release-v11-5-1)
 - 22:10 · [session] Handoff — 2026-12-14 — v11.5.0 backlog remediation complete (HANDOFF-2026-12-14-2210-v11-5-0-backlog-remediation-complete)
 - 19:46 · [release] Released v11.5.0 — native auto-handoff conversation continuation (ADR-004: fyr continue on|off|status|spawn, loopback ConversationService creator, flock-locked continuation stores, hook cues, and behavioral evals), architecture-diagrams skill (36-skill catalog), and v11.4.0 backlog remediation (CHANGE-2026-12-14-1946-release-v11-5-0)
 - 15:23 · [session] Handoff — 2026-12-14 — v11.4.0 backlog remediation complete (HANDOFF-2026-12-14-1523-v11-4-0-backlog-complete)
