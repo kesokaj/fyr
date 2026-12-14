@@ -8,7 +8,16 @@
 
 ## Now
 
+Active plan: `PLAN-2026-12-14-2003-plan-v11-5-0-backlog-remediation-2026-12-14` — Wave 1 (`Phase 1`, `Phase 2`, `Phase 3` in parallel via `/fyr-swarm` `workflows/phase_loop.py`, `workers: yes`)
+
+- [ ] Phase 1 — `architecture-diagrams` license (`references/LICENSE` + `skills/VENDORED.md` note), drop unused `gcp2.devices`, harden `validate_drawio.py`/`preview_drawio.py`/`drawio_icons.py` (`sys.dont_write_bytecode=True`, fail-closed `image=`, `ET.fromstring` inline SVG, `aws4_direct`, `28px` clearance), and align skill doc nits
+- [ ] Phase 2 — `fyr continue` CLI `--json` error envelopes on early `projectDir()` failures and line-preserving `cliContPrintableLines` / `search.Printable` human output
+- [ ] Phase 3 — Continuation guard & hook hardening (`contHasSentinel` fail-closed, `spawnReadlink` seam, `gitIsUnbornHead`, non-`<nil>` empty picker error, `unwrapKickoffFence` outer-fence only, subagent `allowAutoContinue=false`)
+
 ## Next
+
+- Phase 4a — Secondary living docs parity (`features/hooks-and-ast-graph.md`, `features/workflows-and-build-control.md:52`, `Workflow.md:170`)
+- Phase 4b — Coordinator `SPEC-fyr-delivery` + `SPEC-fyr-pre-hook-coordinator` sync, clear `TODO.md`, full DoD (`fyr verify`, `reviewer` `--code --docs`, `security`), and closing `/fyr-handoff`
 
 ## Backlog
 
