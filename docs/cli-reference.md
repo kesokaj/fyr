@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (36)</summary>
+<summary>All commands (37)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -31,6 +31,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr check-intent`](#fyr-check-intent) | Background and measurement | check working-tree or branch changes against an intent anchor |
 | [`fyr checkpoint`](#fyr-checkpoint) | Background and measurement | save, show, or clear a compact-recovery ledger |
 | [`fyr close`](#fyr-close) | Background and measurement | write one handoff record embedding the fresh verify stamp |
+| [`fyr continue`](#fyr-continue) | Background and measurement | auto-handoff continuation: on, off, status, spawn |
 | [`fyr conversations`](#fyr-conversations) | Background and measurement | automatic retention: on, off, status, prune, log |
 | [`fyr diff`](#fyr-diff) | Harness | the diff of every drifted file |
 | [`fyr dream`](#fyr-dream) | Background and measurement | consolidate project memory and trail into proposals |
@@ -318,6 +319,80 @@ usage: fyr close --title TEXT [--id ID] [--body-file FILE] [--json]
 | `fyr close --id` | `ID` | explicit handoff record ID (HANDOFF-<stamp>-<slug>) |
 | `fyr close --json` | — | print report as JSON |
 | `fyr close --title` | `TEXT` | handoff record title TEXT (required) |
+
+### `fyr continue`
+
+Auto-handoff continuation: on, off, status, spawn.
+
+```text
+usage: fyr continue on [--global | --project] [--max-hops N]
+                       [--pre-compact | --no-pre-compact]
+                       [--phase-boundary | --no-phase-boundary]
+                       [--archive-parent | --no-archive-parent]
+                       [--model-policy POLICY] [--model ID] [--role ROLE]
+                       [--dry-run] [--json]
+       fyr continue off [--global | --project] [--dry-run] [--json]
+       fyr continue status [--json]
+       fyr continue spawn [--handoff ID | --prompt-file FILE] [--title TEXT]
+                          [--model ID] [--role ROLE] [--environment-id ID]
+                          [--tag TAG]... [--allow-dirty] [--archive-parent]
+                          [--dry-run] [--json]
+```
+
+#### `fyr continue off`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr continue off --dry-run` | — | on, off, spawn: preview changes and write or spawn nothing |
+| `fyr continue off --global` | — | on, off: apply to global config instead of this project |
+| `fyr continue off --json` | — | print the result as JSON |
+| `fyr continue off --project` | — | on, off: apply only to this project checkout |
+
+#### `fyr continue on`
+
+<details>
+<summary>Flags (14)</summary>
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr continue on --archive-parent` | — | on, spawn: archive parent conversation after spawn |
+| `fyr continue on --dry-run` | — | on, off, spawn: preview changes and write or spawn nothing |
+| `fyr continue on --global` | — | on, off: apply to global config instead of this project |
+| `fyr continue on --json` | — | print the result as JSON |
+| `fyr continue on --max-hops` | `N` | on: maximum continuation chain hops N, 1 to 20 (default 6) |
+| `fyr continue on --model` | `ID` | on --global, spawn: explicit model ID |
+| `fyr continue on --model-policy` | `POLICY` | on --global: model policy POLICY (inherit, pick, explicit) |
+| `fyr continue on --no-archive-parent` | — | on: keep parent conversation unarchived after spawn |
+| `fyr continue on --no-phase-boundary` | — | on: disable phase-boundary continuation |
+| `fyr continue on --no-pre-compact` | — | on: disable pre-compact and context-knee continuation cues |
+| `fyr continue on --phase-boundary` | — | on: enable phase-boundary continuation |
+| `fyr continue on --pre-compact` | — | on: enable pre-compact and context-knee continuation cues |
+| `fyr continue on --project` | — | on, off: apply only to this project checkout |
+| `fyr continue on --role` | `ROLE` | on --global, spawn: model catalog ROLE (default planner) |
+
+</details>
+
+#### `fyr continue spawn`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr continue spawn --allow-dirty` | — | spawn: allow dirty working tree with stored handoff or compact ledger |
+| `fyr continue spawn --archive-parent` | — | on, spawn: archive parent conversation after spawn |
+| `fyr continue spawn --dry-run` | — | on, off, spawn: preview changes and write or spawn nothing |
+| `fyr continue spawn --environment-id` | `ID` | spawn: optional Antigravity environment ID |
+| `fyr continue spawn --handoff` | `ID` | spawn: stored handoff record ID whose Kickoff seeds the next conversation |
+| `fyr continue spawn --json` | — | print the result as JSON |
+| `fyr continue spawn --model` | `ID` | on --global, spawn: explicit model ID |
+| `fyr continue spawn --prompt-file` | `FILE` | spawn: read Kickoff prompt from regular FILE |
+| `fyr continue spawn --role` | `ROLE` | on --global, spawn: model catalog ROLE (default planner) |
+| `fyr continue spawn --tag` | `TAG` | spawn: attach conversation TAG (repeatable) |
+| `fyr continue spawn --title` | `TEXT` | spawn: override the spawned conversation TEXT title |
+
+#### `fyr continue status`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr continue status --json` | — | print the result as JSON |
 
 ### `fyr conversations`
 

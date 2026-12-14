@@ -227,6 +227,7 @@ func buildVerbs() map[string]verb {
 		"dream":         dreamVerb(),
 		"auto":          autoVerb(),
 		"conversations": conversationsVerb(),
+		"continue":      continueVerb(),
 		"metrics":       metricsVerb(),
 		"report":        reportVerb(),
 		"record":        recordVerb(),
@@ -259,10 +260,14 @@ func registerStatusFlags(c *runtimeCtx) {
 }
 
 func runStatusVerb(c *runtimeCtx) error {
-	if jsonOptsOf(c).jsonOut {
-		return statusJSON(c.src, c.home, c.out)
+	wd, err := c.projectDir()
+	if err != nil {
+		return err
 	}
-	return status(c.src, c.home, c.out)
+	if jsonOptsOf(c).jsonOut {
+		return statusJSONForDir(c.src, c.home, wd, c.out)
+	}
+	return statusForDir(c.src, c.home, wd, c.out)
 }
 
 func registerGlobalFlags(fs *flag.FlagSet, c *runtimeCtx) {

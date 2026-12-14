@@ -17,6 +17,7 @@ import (
 	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 type statusSummary struct {
@@ -28,6 +29,7 @@ type statusSummary struct {
 	Dream     string   `json:"dream,omitempty"`
 	Auto      string   `json:"auto,omitempty"`
 	Convs     string   `json:"convs,omitempty"`
+	Continue  string   `json:"continue,omitempty"`
 	Inventory string   `json:"inventory,omitempty"`
 	Agy       string   `json:"agy,omitempty"`
 	Drift     string   `json:"drift,omitempty"`
@@ -47,14 +49,19 @@ var statusFieldPrefixes = []struct {
 	{"dream      ", func(s *statusSummary, v string) { s.Dream = v }},
 	{"auto       ", func(s *statusSummary, v string) { s.Auto = v }},
 	{"convs      ", func(s *statusSummary, v string) { s.Convs = v }},
+	{"continue   ", func(s *statusSummary, v string) { s.Continue = v }},
 	{"repo has   ", func(s *statusSummary, v string) { s.Inventory = v }},
 	{"agy        ", func(s *statusSummary, v string) { s.Agy = v }},
 	{"drift      ", func(s *statusSummary, v string) { s.Drift = v }},
 }
 
 func statusJSON(src harness.Source, home string, out io.Writer) error {
+	return statusJSONForDir(src, home, "", out)
+}
+
+func statusJSONForDir(src harness.Source, home, dir string, out io.Writer) error {
 	var buf bytes.Buffer
-	err := status(src, home, &buf)
+	err := statusForDir(src, home, dir, &buf)
 	var code exitCode
 	if err != nil && !errors.As(err, &code) {
 		return err
@@ -85,14 +92,36 @@ func applyStatusLine(sum *statusSummary, line string) {
 }
 
 func status(src harness.Source, home string, out io.Writer) error {
-	return statusWithAutoLine(src, home, out, auto.StatusLine)
+	return statusWithAutoLineAndDir(src, home, "", out, auto.StatusLine)
+}
+
+func statusForDir(src harness.Source, home, dir string, out io.Writer) error {
+	return statusWithAutoLineAndDir(src, home, dir, out, auto.StatusLine)
 }
 
 func statusAutoOptions(home string) auto.Options {
 	return auto.Options{Home: home, Ports: autoPorts(vocabulary())}
 }
 
+func statusProjectRoot(dir string) string {
+	wd := strings.TrimSpace(dir)
+	if wd == "" {
+		wd, _ = os.Getwd()
+	}
+	if wd == "" {
+		return ""
+	}
+	if mainRoot, _, err := trail.Roots(wd); err == nil && mainRoot != "" {
+		return mainRoot
+	}
+	return wd
+}
+
 func statusWithAutoLine(src harness.Source, home string, out io.Writer, autoLine func(auto.Options) string) error {
+	return statusWithAutoLineAndDir(src, home, "", out, autoLine)
+}
+
+func statusWithAutoLineAndDir(src harness.Source, home, dir string, out io.Writer, autoLine func(auto.Options) string) error {
 	repo := src.Dir
 	// Read first: the source line says when this home came from a zip, which
 	// the embedded files or a checkout beside it do not describe (ADR-038).
@@ -118,6 +147,7 @@ func statusWithAutoLine(src harness.Source, home string, out io.Writer, autoLine
 	fmt.Fprintln(out, "dream      "+dream.StatusLine(home))
 	fmt.Fprintln(out, "auto       "+autoLine(statusAutoOptions(home)))
 	fmt.Fprintln(out, "convs      "+conversations.StatusLine(home))
+	fmt.Fprintln(out, "continue   "+conversations.ContinuationStatusLine(home, statusProjectRoot(dir)))
 
 	inv, err := harness.LoadInventory(src)
 	if err != nil {

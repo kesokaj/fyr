@@ -24,6 +24,7 @@
 //	fyr dream       consolidate project memory and trail into proposals
 //	fyr auto        idle-time runs: on, off, status, run, log, sim
 //	fyr conversations  automatic retention: on, off, status, prune, log
+//	fyr continue    auto-handoff continuation: on, off, status, spawn
 //	fyr metrics     session shapes: ingest, show, evals, trajectory, export, record-run
 //	fyr report      project or global usage report (HTML, --md, --json, --web)
 //	fyr models      the live agy model catalog and role picks

@@ -50,6 +50,7 @@ Background and measurement
   dream        consolidate project memory and trail into proposals
   auto         idle-time runs: on, off, pause, resume, status, run, log, sim
   conversations automatic retention: on, off, status, prune, log
+  continue     auto-handoff continuation: on, off, status, spawn
   metrics      session shapes: ingest, show, evals, trajectory, export,
                record-run
   report       project or global usage report (HTML, --md, --json, --web)
@@ -355,6 +356,33 @@ var opsVerbPages = map[string]verbPage{
 			"uningested (--force skips readiness gates). Manual prune requires an active",
 			"Antigravity agent shell with ANTIGRAVITY_LS_ADDRESS and",
 			"ANTIGRAVITY_CSRF_TOKEN populated. Exit 0 ok/lock, 1 API/store err, 2 usage.",
+		},
+	},
+	"continue": {
+		synopsis: []string{
+			"usage: fyr continue on [--global | --project] [--max-hops N]",
+			"                       [--pre-compact | --no-pre-compact]",
+			"                       [--phase-boundary | --no-phase-boundary]",
+			"                       [--archive-parent | --no-archive-parent]",
+			"                       [--model-policy POLICY] [--model ID] [--role ROLE]",
+			"                       [--dry-run] [--json]",
+			"       fyr continue off [--global | --project] [--dry-run] [--json]",
+			"       fyr continue status [--json]",
+			"       fyr continue spawn [--handoff ID | --prompt-file FILE] [--title TEXT]",
+			"                          [--model ID] [--role ROLE] [--environment-id ID]",
+			"                          [--tag TAG]... [--allow-dirty] [--archive-parent]",
+			"                          [--dry-run] [--json]",
+		},
+		about: []string{
+			"Opt-in auto-handoff continuation via the loopback ConversationService API.",
+			"Does nothing until on writes ~/.config/fyr/continuation.json. on defaults",
+			"to --project (clears kill_switch; --model-policy, --model, and --role",
+			"require --global). off defaults to the global kill switch (--project scopes",
+			"to this repo). status prints effective policy and no-auto-handoff sentinels.",
+			"spawn creates the next conversation from --handoff ID, --prompt-file FILE,",
+			"or piped stdin, enforcing clean tree (or guarded --allow-dirty), hop cap,",
+			"double-spawn, zero-progress stall, worker/release, and redaction guards.",
+			"Exit 0 ok, 1 error, 2 usage, 3 manual fallback, 4 guard refusal.",
 		},
 	},
 	"dream": {

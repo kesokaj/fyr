@@ -184,6 +184,8 @@ func vocabulary() check.Vocabulary {
 			spec.Subverbs = subverbFlagMap(memoryFlags)
 		case "conversations":
 			spec.Subverbs = subverbFlagMap(conversationsFlags)
+		case "continue":
+			spec.Subverbs = subverbFlagMap(continueFlags)
 		case "checkpoint":
 			spec.Subverbs = subverbFlagMap(checkpointFlags)
 		}

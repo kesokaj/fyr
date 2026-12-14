@@ -1,0 +1,537 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/conversations"
+	"github.com/kesokaj/fyr/internal/gate"
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
+)
+
+const (
+	contTestEnvLSAddr    = "ANTIGRAVITY_LS_ADDRESS"
+	contTestEnvCSRFName  = "ANTIGRAVITY_CSRF_" + "TOKEN"
+	contTestEnvProjectID = "ANTIGRAVITY_PROJECT_ID"
+	contTestEnvConvID    = "ANTIGRAVITY_CONVERSATION_ID"
+	contTestEnvEnvID     = "ANTIGRAVITY_ENVIRONMENT_ID"
+	contTestCSRFHeader   = "x-antigravity-csrf-" + "token"
+)
+
+type mockContinueLS struct {
+	mu           sync.Mutex
+	expectedCSRF string
+	createStatus int
+	createBody   string
+	archiveErr   bool
+	createdID    string
+	createReqs   []conversations.CreateRequest
+	archivedIDs  []string
+}
+
+func newMockContinueLS(t *testing.T, csrfMarker string) (*mockContinueLS, *httptest.Server) {
+	t.Helper()
+	m := &mockContinueLS{
+		expectedCSRF: csrfMarker,
+		createStatus: http.StatusOK,
+		createdID:    "conv-child-99887766",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(m.handle))
+	t.Cleanup(srv.Close)
+	return m, srv
+}
+
+func (m *mockContinueLS) handle(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(contTestCSRFHeader) != m.expectedCSRF {
+		http.Error(w, `{"code":"unauthenticated","message":"bad header"}`, http.StatusUnauthorized)
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	method := strings.TrimPrefix(r.URL.Path, "/product.v1.ConversationService/")
+	switch method {
+	case "CreateConversation":
+		var req conversations.CreateRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, `{"code":"invalid_argument","message":"bad json"}`, http.StatusBadRequest)
+			return
+		}
+		m.createReqs = append(m.createReqs, req)
+		if m.createStatus != http.StatusOK {
+			w.WriteHeader(m.createStatus)
+			_, _ = w.Write([]byte(m.createBody))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(conversations.CreateResponse{
+			Conversation: conversations.Conversation{ID: m.createdID},
+		})
+	case "UpdateConversation":
+		if m.archiveErr {
+			http.Error(w, `{"code":"internal","message":"archive failed"}`, http.StatusInternalServerError)
+			return
+		}
+		var raw map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&raw)
+		if id, ok := raw["conversationId"].(string); ok {
+			m.archivedIDs = append(m.archivedIDs, id)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": raw["conversationId"]})
+	default:
+		http.Error(w, `{"code":"unimplemented","message":"unknown"}`, http.StatusNotFound)
+	}
+}
+
+func seedContinueCatalog(t *testing.T, home string) {
+	t.Helper()
+	now := time.Now().UTC()
+	cat := models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Format(time.RFC3339),
+		Entries: []models.CatalogEntry{
+			{
+				ID:          "gemini-4-neon-high",
+				DisplayName: "Gemini 4 Neon High",
+				Family:      "gemini",
+				Tier:        "pro",
+				Effort:      "high",
+				Status:      "active",
+			},
+		},
+		Pools: []models.Pool{
+			{Name: "Gemini Models", Five: 90, Week: 80},
+		},
+	}
+	if err := models.SaveCatalog(home, cat); err != nil {
+		t.Fatalf("SaveCatalog: %v", err)
+	}
+}
+
+func seedContinueHandoff(t *testing.T, home, repo, title, kickoff string) string {
+	t.Helper()
+	body := "## Summary\nPhase 1 done.\n\n## Kickoff\n\n```text\n" + kickoff + "\n```\n"
+	id, err := brain.Add(
+		brain.Options{Home: home, Dir: repo},
+		brain.AddInput{Kind: "handoff", Title: title, Body: strings.NewReader(body)},
+	)
+	if err != nil {
+		t.Fatalf("brain.Add handoff: %v", err)
+	}
+	return id
+}
+
+func runContinueCmd(t *testing.T, args ...string) (string, string, int) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	origStderr := stderr
+	stderr = &errBuf
+	defer func() { stderr = origStderr }()
+	err := run(args, &out)
+	return out.String(), errBuf.String(), exitOf(err)
+}
+
+func clearContinueWorkerEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv(harness.ChildEnv, "")
+	t.Setenv("FYR_EVAL_MODEL", "")
+}
+
+func setContinueLSEnv(t *testing.T, addr, csrfMarker, projectID, convID string) {
+	t.Helper()
+	t.Setenv(contTestEnvLSAddr, addr)
+	t.Setenv(contTestEnvCSRFName, csrfMarker)
+	t.Setenv(contTestEnvProjectID, projectID)
+	t.Setenv(contTestEnvConvID, convID)
+	t.Setenv(contTestEnvEnvID, "")
+}
+
+func TestContinueOnOffStatusLifecycleAndFlags(t *testing.T) {
+	home := t.TempDir()
+	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+
+	// Initial status is off (default).
+	out, _, code := runContinueCmd(t, "continue", "status", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "continue: off (source=default)") {
+		t.Fatalf("initial status: exit=%d out=%s", code, out)
+	}
+
+	// Global-only model flags must fail on project-scoped `on` with exit 2 (D8).
+	for _, flagArgs := range [][]string{
+		{"continue", "on", "--model-policy", "pick", "--dir", repo, "--home", home},
+		{"continue", "on", "--model", "gemini-4-neon-high", "--dir", repo, "--home", home},
+		{"continue", "on", "--role", "builder", "--dir", repo, "--home", home},
+		{"continue", "on", "--global", "--project", "--dir", repo, "--home", home},
+		{"continue", "on", "--pre-compact", "--no-pre-compact", "--dir", repo, "--home", home},
+		{"continue", "on", "--phase-boundary", "--no-phase-boundary", "--dir", repo, "--home", home},
+		{"continue", "on", "--archive-parent", "--no-archive-parent", "--dir", repo, "--home", home},
+		{"continue", "on", "--max-hops", "0", "--dir", repo, "--home", home},
+		{"continue", "on", "--max-hops", "21", "--dir", repo, "--home", home},
+		{"continue", "off", "--global", "--project", "--dir", repo, "--home", home},
+		{"continue", "status", "--global", "--dir", repo, "--home", home},
+		{"continue", "bogus", "--dir", repo, "--home", home},
+		{"continue", "--dir", repo, "--home", home},
+	} {
+		out, _, code = runContinueCmd(t, flagArgs...)
+		if code != 2 {
+			t.Errorf("%v: exit=%d, want 2\nout=%s", flagArgs, code, out)
+		}
+	}
+
+	// Global-only model flag error with --json must emit valid JSON with exit 2.
+	out, _, code = runContinueCmd(t, "continue", "on", "--model", "gemini-4-neon-high", "--json", "--dir", repo, "--home", home)
+	if code != 2 {
+		t.Fatalf("on --model --json: exit=%d want 2\nout=%s", code, out)
+	}
+	var errEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &errEnv); err != nil || errEnv["ok"] != false || errEnv["code"] != gate.SpawnCodeUsage {
+		t.Fatalf("on --model --json payload=%s err=%v", out, err)
+	}
+
+	// Project-scoped `on --dry-run` writes nothing.
+	out, _, code = runContinueCmd(t, "continue", "on", "--max-hops", "4", "--no-pre-compact", "--dry-run", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "[dry-run]") {
+		t.Fatalf("on --dry-run: exit=%d out=%s", code, out)
+	}
+	if _, err := os.Stat(conversations.ContinuationConfigPath(home)); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created continuation.json: err=%v", err)
+	}
+
+	// Project-scoped `on` (default scope) writes continuation.json.
+	out, _, code = runContinueCmd(t, "continue", "on", "--max-hops", "4", "--no-pre-compact", "--archive-parent", "--json", "--dir", repo, "--home", home)
+	if code != 0 {
+		t.Fatalf("on project --json: exit=%d out=%s", code, out)
+	}
+	var onEnv map[string]any
+	if err := json.Unmarshal([]byte(out), &onEnv); err != nil || onEnv["ok"] != true {
+		t.Fatalf("on project --json decode: err=%v out=%s", err, out)
+	}
+
+	// Status reflects project override.
+	out, _, code = runContinueCmd(t, "continue", "status", "--json", "--dir", repo, "--home", home)
+	if code != 0 {
+		t.Fatalf("status --json: exit=%d out=%s", code, out)
+	}
+	var rep conversations.ContinuationStatusReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("decode status json: %v\n%s", err, out)
+	}
+	if !rep.Effective.Enabled || rep.Effective.Source != "project" || rep.Effective.MaxHops != 4 || rep.Effective.OnPreCompact || !rep.Effective.ArchiveParent {
+		t.Fatalf("unexpected effective policy: %+v", rep.Effective)
+	}
+
+	// Default `off` activates global kill switch.
+	out, _, code = runContinueCmd(t, "continue", "off", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "global kill switch") {
+		t.Fatalf("off default: exit=%d out=%s", code, out)
+	}
+	out, _, code = runContinueCmd(t, "continue", "status", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "source=kill_switch") {
+		t.Fatalf("status after kill switch: exit=%d out=%s", code, out)
+	}
+
+	// `on --global` accepts model flags and clears kill switch.
+	out, _, code = runContinueCmd(t, "continue", "on", "--global", "--model-policy", "explicit", "--model", "gemini-4-neon-high", "--role", "planner", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "continuation on (global)") {
+		t.Fatalf("on --global: exit=%d out=%s", code, out)
+	}
+	out, _, code = runContinueCmd(t, "continue", "status", "--json", "--dir", repo, "--home", home)
+	if code != 0 || json.Unmarshal([]byte(out), &rep) != nil {
+		t.Fatalf("status after global on: exit=%d out=%s", code, out)
+	}
+	if !rep.Effective.Enabled || rep.Config.KillSwitch || rep.Effective.ModelPolicy != "explicit" || rep.Effective.DefaultModel != "gemini-4-neon-high" {
+		t.Fatalf("unexpected global config: cfg=%+v eff=%+v", rep.Config, rep.Effective)
+	}
+
+	// `off --project` disables only this repo without setting global kill switch.
+	out, _, code = runContinueCmd(t, "continue", "off", "--project", "--dir", repo, "--home", home)
+	if code != 0 || !strings.Contains(out, "project ") {
+		t.Fatalf("off --project: exit=%d out=%s", code, out)
+	}
+	out, _, code = runContinueCmd(t, "continue", "status", "--json", "--dir", repo, "--home", home)
+	if code != 0 || json.Unmarshal([]byte(out), &rep) != nil {
+		t.Fatalf("status after off --project: exit=%d out=%s", code, out)
+	}
+	if rep.Effective.Enabled || rep.Effective.Source != "project" || rep.Config.KillSwitch {
+		t.Fatalf("expected project off without kill switch: cfg=%+v eff=%+v", rep.Config, rep.Effective)
+	}
+}
+
+func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
+	clearContinueWorkerEnv(t)
+	home := t.TempDir()
+	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	seedContinueCatalog(t, home)
+
+	csrfMarker := "csrf-cli-val-123"
+	mock, srv := newMockContinueLS(t, csrfMarker)
+	lsAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	// Empty stdin helper so bare spawn doesn't read test runner stdin.
+	origIn := stdin
+	stdin = strings.NewReader("")
+	t.Cleanup(func() { stdin = origIn })
+
+	// Exit 2: bare spawn with no input (text & JSON).
+	out, _, code := runContinueCmd(t, "continue", "spawn", "--dir", repo, "--home", home)
+	if code != 2 || !strings.Contains(out, "spawn requires one input") {
+		t.Fatalf("bare spawn text: exit=%d want 2\nout=%s", code, out)
+	}
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--json", "--dir", repo, "--home", home)
+	var res gate.SpawnResult
+	if code != 2 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeUsage || res.ExitCode != 2 {
+		t.Fatalf("bare spawn json: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	handoffID := seedContinueHandoff(t, home, repo, "Phase 2 Kickoff", "Continue Phase 2 of PLAN-2026-12-14-1525-demo.")
+
+	// Exit 3 (disabled): toggle is off.
+	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 3 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeDisabled || !res.FallbackManual {
+		t.Fatalf("disabled spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Enable continuation for this repo.
+	if out, _, c := runContinueCmd(t, "continue", "on", "--dir", repo, "--home", home); c != 0 {
+		t.Fatalf("enable continue: exit=%d out=%s", c, out)
+	}
+
+	// Exit 3 (missing_env): unset LS address.
+	t.Setenv(contTestEnvLSAddr, "")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 3 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeMissingEnv || !res.FallbackManual {
+		t.Fatalf("missing_env spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Exit 2 (usage): non-loopback LS address.
+	setContinueLSEnv(t, "192.0.2.10:8080", csrfMarker, "proj-cli-1", "conv-parent-0001")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 2 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeUsage {
+		t.Fatalf("non-loopback spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Exit 4 (missing_handoff): unknown record ID.
+	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", "HANDOFF-does-not-exist", "--json", "--dir", repo, "--home", home)
+	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeMissingHandoff {
+		t.Fatalf("missing_handoff spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Exit 4 (dirty_tree): uncommitted file without --allow-dirty.
+	dirtyFile := filepath.Join(repo, "untracked.txt")
+	if err := os.WriteFile(dirtyFile, []byte("dirty\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeDirtyTree {
+		t.Fatalf("dirty_tree spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+	_ = os.Remove(dirtyFile)
+
+	// Exit 3 (sandbox_blocked): mock returns HTTP 403.
+	mock.mu.Lock()
+	mock.createStatus = http.StatusForbidden
+	mock.createBody = `{"code":"permission_denied","message":"not allowed for HTTP"}`
+	mock.mu.Unlock()
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 3 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeSandboxBlocked || !res.FallbackManual {
+		t.Fatalf("sandbox_blocked spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Exit 1 (api_error): mock returns HTTP 500.
+	mock.mu.Lock()
+	mock.createStatus = http.StatusInternalServerError
+	mock.createBody = `{"code":"internal","message":"boom"}`
+	mock.mu.Unlock()
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 1 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeAPIError {
+		t.Fatalf("api_error spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Restore HTTP 200.
+	mock.mu.Lock()
+	mock.createStatus = http.StatusOK
+	mock.createReqs = nil
+	mock.mu.Unlock()
+
+	// Exit 0 (--dry-run): zero HTTP calls, prints preview.
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--dry-run", "--json", "--dir", repo, "--home", home)
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || !res.DryRun || res.Hop != 1 {
+		t.Fatalf("dry-run spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+	if len(mock.createReqs) != 0 {
+		t.Fatalf("dry-run made %d HTTP calls, want 0", len(mock.createReqs))
+	}
+
+	// Exit 0 (live human output): clickable link, hop 1/6, model, repeatable --tag, --environment-id, --archive-parent.
+	out, errOut, code := runContinueCmd(t, "continue", "spawn",
+		"--handoff", handoffID,
+		"--title", "Phase 2 Run",
+		"--environment-id", "env-cli-1",
+		"--tag", "auto", "--tag", "phase2",
+		"--archive-parent",
+		"--dir", repo, "--home", home,
+	)
+	if code != 0 || errOut != "" {
+		t.Fatalf("live spawn human: exit=%d stderr=%q\nout=%s", code, errOut, out)
+	}
+	wantLink := "[Next conversation](conversation://conv-child-99887766)"
+	for _, want := range []string{wantLink, "hop 1/6", "gemini-4-neon-high", "parent_archived=true"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("live spawn human output missing %q:\n%s", want, out)
+		}
+	}
+	mock.mu.Lock()
+	gotReqs := append([]conversations.CreateRequest(nil), mock.createReqs...)
+	gotArch := append([]string(nil), mock.archivedIDs...)
+	mock.mu.Unlock()
+	if len(gotReqs) != 1 || gotReqs[0].EnvironmentID != "env-cli-1" || len(gotReqs[0].Tags) != 2 || gotReqs[0].Model != "gemini-4-neon-high" {
+		t.Fatalf("unexpected CreateConversation request: %+v", gotReqs)
+	}
+	if len(gotArch) != 1 || gotArch[0] != "conv-parent-0001" {
+		t.Fatalf("unexpected archived IDs: %v", gotArch)
+	}
+
+	// Exit 4 (already_spawned): same parent conversation cannot spawn a second child.
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--json", "--dir", repo, "--home", home)
+	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeAlreadySpawned {
+		t.Fatalf("already_spawned: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+}
+
+func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
+	clearContinueWorkerEnv(t)
+	home := t.TempDir()
+	repo := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+	seedContinueCatalog(t, home)
+	if out, _, c := runContinueCmd(t, "continue", "on", "--dir", repo, "--home", home); c != 0 {
+		t.Fatalf("enable continue: exit=%d out=%s", c, out)
+	}
+
+	csrfMarker := "csrf-cli-val-456"
+	mock, srv := newMockContinueLS(t, csrfMarker)
+	lsAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	// Piped stdin with redactable credential triggers redaction + stderr notice.
+	probe := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("A", 36)
+	origIn := stdin
+	stdin = strings.NewReader("Continue Phase 3 using " + probe + "\n")
+	t.Cleanup(func() { stdin = origIn })
+
+	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-stdin-1")
+	out, errOut, code := runContinueCmd(t, "continue", "spawn", "--dir", repo, "--home", home)
+	if code != 0 {
+		t.Fatalf("stdin spawn: exit=%d stderr=%q\nout=%s", code, errOut, out)
+	}
+	if !strings.Contains(out, "[Next conversation](conversation://conv-child-99887766)") || !strings.Contains(out, "redacted=true") {
+		t.Fatalf("stdin spawn output missing link or redacted note:\n%s", out)
+	}
+	if !strings.Contains(errOut, "redacted") {
+		t.Errorf("expected redaction notice on stderr, got %q", errOut)
+	}
+	mock.mu.Lock()
+	sentPrompt := ""
+	if len(mock.createReqs) == 1 && len(mock.createReqs[0].Prompt) == 1 {
+		sentPrompt = mock.createReqs[0].Prompt[0].Text
+	}
+	mock.mu.Unlock()
+	if strings.Contains(sentPrompt, probe) || !strings.Contains(sentPrompt, "handoff=none") {
+		t.Fatalf("sent prompt leaked secret or missed handoff=none: %q", sentPrompt)
+	}
+
+	// Secret prompt-file path refused with exit 4 (secret_path).
+	envFile := filepath.Join(t.TempDir(), ".env.local")
+	if err := os.WriteFile(envFile, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-2", "conv-parent-pf-2")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--prompt-file", envFile, "--json", "--dir", repo, "--home", home)
+	var res gate.SpawnResult
+	if code != 4 || json.Unmarshal([]byte(out), &res) != nil || res.Code != gate.SpawnCodeSecretPath {
+		t.Fatalf("secret prompt-file: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Valid prompt-file succeeds.
+	promptPath := filepath.Join(t.TempDir(), "prompt.txt")
+	if err := os.WriteFile(promptPath, []byte("Continue Phase 4 of PLAN-2026-12-14-1525-demo.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mock.mu.Lock()
+	mock.createdID = "conv-child-pf-777"
+	mock.mu.Unlock()
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--prompt-file", promptPath, "--json", "--dir", repo, "--home", home)
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || res.ConversationID != "conv-child-pf-777" {
+		t.Fatalf("valid prompt-file: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+}
+
+func TestContinueRealHomeGuardStatusAndUninstallPreservation(t *testing.T) {
+	// 1. realhome_guard refuses dev build without --home on all continue subcommands.
+	guardHome(t, "")
+	for _, args := range [][]string{
+		{"continue", "on"},
+		{"continue", "off"},
+		{"continue", "status"},
+		{"continue", "spawn", "--dry-run"},
+	} {
+		if out, err := guardFor(t, args...); !isGuardRefusal(err, out) {
+			t.Errorf("%v without --home: err=%v out=%q; want BUG-507 refusal", args, err, out)
+		}
+	}
+
+	// 2. fyr status (text & JSON) includes the continue line reflecting repo policy.
+	clearContinueWorkerEnv(t)
+	harnessRepo, home := statusHome(t)
+	proj := checkRepo(t, map[string]string{"README.md": "# demo\n"})
+
+	out, _, code := runContinueCmd(t, "status", "--repo", harnessRepo, "--dir", proj, "--home", home)
+	if code != 0 || !strings.Contains(out, "continue   off") {
+		t.Fatalf("status before continue on: exit=%d\n%s", code, out)
+	}
+	if out, _, c := runContinueCmd(t, "continue", "on", "--dir", proj, "--home", home); c != 0 {
+		t.Fatalf("continue on: exit=%d out=%s", c, out)
+	}
+	out, _, code = runContinueCmd(t, "status", "--repo", harnessRepo, "--dir", proj, "--home", home)
+	if code != 0 || !strings.Contains(out, "continue   on (project, max_hops=6, model=inherit)") {
+		t.Fatalf("status after continue on: exit=%d\n%s", code, out)
+	}
+	out, _, code = runContinueCmd(t, "status", "--json", "--repo", harnessRepo, "--dir", proj, "--home", home)
+	var sum statusSummary
+	if code != 0 || json.Unmarshal([]byte(out), &sum) != nil || !strings.Contains(sum.Continue, "on (project") {
+		t.Fatalf("status --json after continue on: exit=%d sum=%+v\n%s", code, sum, out)
+	}
+
+	// 3. Seed chains + log via live spawn, then verify `fyr uninstall` preserves continuation.json & continuation/.
+	seedContinueCatalog(t, home)
+	csrfMarker := "csrf-cli-val-789"
+	_, srv := newMockContinueLS(t, csrfMarker)
+	setContinueLSEnv(t, strings.TrimPrefix(srv.URL, "http://"), csrfMarker, "proj-uninst", "conv-parent-uninst")
+	promptPath := filepath.Join(t.TempDir(), "next.txt")
+	if err := os.WriteFile(promptPath, []byte("Continue Phase 2.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, c := runContinueCmd(t, "continue", "spawn", "--prompt-file", promptPath, "--dir", proj, "--home", home); c != 0 {
+		t.Fatalf("spawn before uninstall: exit=%d out=%s", c, out)
+	}
+	if out, _, c := runContinueCmd(t, "uninstall", "--home", home); c != 0 {
+		t.Fatalf("uninstall: exit=%d out=%s", c, out)
+	}
+	for _, keep := range []string{
+		conversations.ContinuationConfigPath(home),
+		conversations.ContinuationChainsPath(home),
+		conversations.ContinuationLogPath(home),
+	} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Errorf("uninstall removed %s: %v", keep, err)
+		}
+	}
+}
