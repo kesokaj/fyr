@@ -17,7 +17,7 @@ Write a structured handoff document summarising the current conversation so a fr
 
 Cross-repo work gets its handoff in the project that owns the next step; there is no global handoff location.
 
-Use `/fyr-handoff` when ending the conversation to store an immutable `HANDOFF-*` record and `Kickoff` for a fresh session (`rules/session-sizing.md`). To continue in the same conversation on `[PRE_COMPACT_DUE]` or `TokenKnee` instead, run `fyr checkpoint save --next "<next>"` and end the turn with `/compact <focus + next>`; `PreInvocation` rehydrates the next turn via `[FYR_COMPACT_REHYDRATE]`.
+Use `/fyr-handoff` at phase/wave boundaries or on `[PRE_COMPACT_DUE]` / `[PRE_COMPACT_HARD]` / `TokenKnee` to store an immutable `HANDOFF-*` record and `Kickoff` for a fresh session (`rules/session-sizing.md`). When auto-continuation is enabled (`fyr continue on`) and approved `who: AI` work remains, Step 6 spawns the next conversation via `fyr continue spawn --handoff <ID> --json` after commit, push, immutable handoff storage, and `fyr metrics ingest`; otherwise (or on any stop condition or refusal), Step 7 prints the manual fenced `Next prompt:` block. To continue in the same conversation on `[PRE_COMPACT_DUE]` / `[PRE_COMPACT_HARD]` / `TokenKnee` instead, run `fyr checkpoint save --next "<next>"` and end the turn with `/compact <focus + next>`; `PreInvocation` rehydrates the next turn via `[FYR_COMPACT_REHYDRATE]`.
 
 What a compaction must keep is the global context's `# Compact instructions` section; Antigravity reads it as prose. A headless or print-mode run whose dispatched agent has not returned says so in its output and names the agent rather than ending quietly. The stamp in a handoff's draft name and title comes from `date +%F-%H%M`, never memory; where the CLI refuses a joined command, run it alone and type its output.
 
@@ -192,6 +192,29 @@ fyr record add handoff --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> �
 
 3. **Ingest metrics once:** The session's last call, after storing and pushing (or after storing, when there is no remote or in no-push mode; skipped in worker mode), is `fyr metrics ingest`: the checkpoint feed of the metrics store, so `/fyr-retro` and `fyr metrics show` see this session without waiting for the next dream. Its summary line (`metrics: N sessions, M steps, K events added; …`), or its error and exit status, goes in the report. A failed ingest never edits the handoff (immutable) and never stops the session from ending: the next ingest — the next handoff, `/fyr-retro`, or the next dream — joins every session again.
 4. **Retention Path B fallback (when enabled):** If `~/.config/fyr/retention.json` is enabled and `SessionStart` Path A did not run (Path B notice in the session banner), run `fyr conversations prune --from-hook` from the agent shell after metrics ingest.
+5. **Auto-continue via `fyr continue spawn` (optional, post-ingest):** Only after Steps 6.1–6.3 complete (never skip storing the immutable `HANDOFF-*` record first), check the mandatory stop conditions below. If any stop condition applies, do not call `fyr continue spawn`; skip to Step 7 and print the manual fenced `Next prompt:` block. Otherwise, when auto-continuation is enabled (`fyr continue status` or an auto-spawn hook cue) and approved `who: AI` work remains, run:
+
+```bash
+fyr continue spawn --handoff HANDOFF-<stamp>-<slug> --json
+```
+
+Never pass `--allow-dirty` unless executing a mid-turn dirty checkpoint that already has a stored `HANDOFF-*` record or `.agents/scratch/compact-*.md` ledger.
+
+- **Exit `0`:** spawn succeeded. Proceed to Step 7, report the verdict, hop `N/M`, resolved model, and clickable `[Next conversation](conversation://<id>)`, then stop immediately without continuing work in this parent session.
+- **Exit `3` (`disabled`, `missing_env`, `sandbox_blocked`) or Exit `4` (guardrail refusal: `max_hops`, `stalled`, `already_spawned`, `dirty_tree`, `worker_mode`, `release_guard`, `model_unavailable`, `missing_handoff`, `nothing_queued`, `secret_path`):** report the code and reason cleanly, fall back to printing the manual fenced `Next prompt:` Kickoff block in Step 7, and stop.
+- **Exit `1` or `2` (API or usage error):** report the error, print the manual fenced `Next prompt:` Kickoff block in Step 7, and stop.
+
+### Mandatory stop conditions (never auto-spawn)
+
+When any row below matches, never invoke `fyr continue spawn`. Print the manual fenced `Next prompt:` block in Step 7 and stop.
+
+| Stop condition | Required action |
+|---|---|
+| Next phase or step is `who: user`, has unresolved `Open:` rows, or needs an operator decision (`ask_question`), `PRD.md` approval, or destructive action | Do not spawn; print manual fenced `Next prompt:` and stop |
+| Work is complete (`Nothing queued`) or this is a single-task close (`fyr close`) | Do not spawn; print completion summary / nothing-queued line and stop |
+| Target is `/fyr-release` or a release gate | Do not spawn; print manual fenced `Next prompt:` and stop |
+| Running as an isolated worker (`work/` branch, linked worktree, `FYR_CHILD`, `fyr-swarm` or `fyr auto` worker) | Do not spawn; follow worker-mode Kickoff rules and stop |
+| Uncommitted or dirty tree outside a guarded checkpoint (stored `HANDOFF-*` or `.agents/scratch/compact-*.md`), or failed verification gate | Do not spawn; print manual fenced `Next prompt:` and stop |
 
 ## Step 7: Report to User
 
@@ -200,7 +223,9 @@ Before citing any release tag or `fyr` version in the handoff or reply, check `g
 1. A concise 1-sentence verdict and the handoff record's ID
 2. Any **Autonomous Decisions Log** entries settled during the session (omit when none)
 3. The `fyr metrics ingest` line from Step 6, or its error and exit status
-4. Last, `Next prompt:` ("Start a new conversation, then paste:") followed by the Kickoff block in full, in a fenced block in the reply, ready to paste (the nothing-queued line when that is the case). Never a pointer to the file in its place ("paste the Kickoff from the handoff"): the paste is the whole path, and no command prints the block (ADR-058a).
+4. Continuation outcome:
+   - **If `fyr continue spawn` exited `0`:** report hop `N/M`, resolved `model` (`model_source`), and the clickable `[Next conversation](conversation://<id>)` link, then STOP immediately without executing further work in this parent session.
+   - **Otherwise (disabled, mandatory stop condition, or `fyr continue spawn` exited `3`, `4`, or non-zero):** report any refusal code/reason, then print `Next prompt:` ("Start a new conversation, then paste:") followed by the Kickoff block in full, in a fenced block in the reply, ready to paste (the nothing-queued line when nothing remains). Never substitute a file pointer ("paste the Kickoff from the handoff"): the paste is the whole path, and no command prints the block (ADR-058a).
 
 Then this session ends (`rules/session-sizing.md`): a new task in a session that has closed one re-reads that whole context on every turn.
 
