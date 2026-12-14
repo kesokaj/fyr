@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-14
+
+- 11:22 · [session] Handoff — 2026-12-14 — Harness2 learnings integration complete (ADR-003) (HANDOFF-2026-12-14-1123-harness2-learnings-complete)
+
 ## 2026-12-13
 
 - 23:23 · [release] Released v11.3.1 — single-pass raw-diff judge fencing, dissent Markdown hardening, release_gate.py diff-prefix/fallback fixes, living-doc parity, and >600-LOC splits (CHANGE-2026-12-13-2323-release-v11-3-1)
