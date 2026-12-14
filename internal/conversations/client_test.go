@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -215,7 +216,7 @@ func TestNewHTTPClientRefusalsAndPaginationCap(t *testing.T) {
 	if _, err := NewHTTPClient("10.0.0.1:8080", "val", nil); !errors.Is(err, ErrNonLoopback) {
 		t.Errorf("non-loopback err = %v, want ErrNonLoopback", err)
 	}
-	for _, bad := range []string{"", "   ", "a\nb", "a\rb"} {
+	for _, bad := range []string{"", "   ", "a\nb", "a\rb", "a\x00b", "a\tb", "a\x1bb", "a\x7fb"} {
 		if _, err := NewHTTPClient("127.0.0.1:8080", bad, nil); err == nil {
 			t.Errorf("csrf %q succeeded, want error", bad)
 		}
@@ -317,8 +318,7 @@ func TestCreateConversationContractAndValidation(t *testing.T) {
 	t.Parallel()
 
 	const wantCSRF = "csrf-create-val-42"
-	var gotReq CreateRequest
-	var gotEnvPresent bool
+	var gotWire map[string]any
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/product.v1.ConversationService/CreateConversation" {
@@ -329,25 +329,34 @@ func TestCreateConversationContractAndValidation(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		var raw map[string]json.RawMessage
-		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+		var wire map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
-		_, gotEnvPresent = raw["environmentId"]
-		b, _ := json.Marshal(raw)
-		_ = json.Unmarshal(b, &gotReq)
+		gotWire = wire
 
 		w.Header().Set("Content-Type", "application/json")
-		if gotReq.Title == "bad-id" {
+		title, _ := wire["title"].(string)
+		if title == "bad-id" {
 			_ = json.NewEncoder(w).Encode(CreateResponse{Conversation: Conversation{ID: "../escape"}})
 			return
+		}
+		projID, _ := wire["projectId"].(string)
+		envID, _ := wire["environmentId"].(string)
+		var tags []string
+		if rawTags, ok := wire["tags"].([]any); ok {
+			for _, v := range rawTags {
+				if s, ok := v.(string); ok {
+					tags = append(tags, s)
+				}
+			}
 		}
 		_ = json.NewEncoder(w).Encode(CreateResponse{
 			Conversation: Conversation{
 				ID:          "conv-new-123",
-				Metadata:    Metadata{ProjectID: gotReq.ProjectID, EnvironmentID: gotReq.EnvironmentID},
-				Annotations: Annotations{Title: gotReq.Title, Tags: gotReq.Tags},
+				Metadata:    Metadata{ProjectID: projID, EnvironmentID: envID},
+				Annotations: Annotations{Title: title, Tags: tags},
 			},
 		})
 	}))
@@ -359,7 +368,7 @@ func TestCreateConversationContractAndValidation(t *testing.T) {
 	}
 	var _ Creator = cli
 
-	// Happy path without optional EnvironmentID.
+	// Happy path without optional EnvironmentID; assert exact raw JSON wire keys.
 	conv, err := cli.Create(context.Background(), CreateRequest{
 		ProjectID: "proj-1",
 		Title:     "Phase 2",
@@ -370,8 +379,26 @@ func TestCreateConversationContractAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create(happy): %v", err)
 	}
-	if conv.ID != "conv-new-123" || gotReq.Model != "gemini-4-neon-high" || gotEnvPresent {
-		t.Fatalf("Create(happy) = (%+v, gotReq=%+v, envPresent=%v)", conv, gotReq, gotEnvPresent)
+	if conv.ID != "conv-new-123" {
+		t.Fatalf("Create(happy) ID = %q, want conv-new-123", conv.ID)
+	}
+	if _, envPresent := gotWire["environmentId"]; envPresent {
+		t.Fatalf("environmentId unexpectedly present in wire payload: %+v", gotWire)
+	}
+	if gotWire["projectId"] != "proj-1" || gotWire["title"] != "Phase 2" || gotWire["model"] != "gemini-4-neon-high" {
+		t.Fatalf("unexpected wire scalar keys: %+v", gotWire)
+	}
+	rawTags, ok := gotWire["tags"].([]any)
+	if !ok || len(rawTags) != 2 || rawTags[0] != "fyr" || rawTags[1] != "auto-handoff" {
+		t.Fatalf("unexpected wire tags: %#v", gotWire["tags"])
+	}
+	rawPrompt, ok := gotWire["prompt"].([]any)
+	if !ok || len(rawPrompt) != 1 {
+		t.Fatalf("unexpected wire prompt array: %#v", gotWire["prompt"])
+	}
+	p0, ok := rawPrompt[0].(map[string]any)
+	if !ok || p0["text"] != "Continue phase 2" {
+		t.Fatalf("unexpected wire prompt[0]: %#v", rawPrompt[0])
 	}
 
 	// Optional EnvironmentID sent when populated.
@@ -380,8 +407,8 @@ func TestCreateConversationContractAndValidation(t *testing.T) {
 		EnvironmentID: "env-7",
 		Model:         "gemini-4-neon-high",
 	})
-	if err != nil || !gotEnvPresent || conv2.Metadata.EnvironmentID != "env-7" {
-		t.Fatalf("Create(with env) = (%+v, envPresent=%v, err=%v)", conv2, gotEnvPresent, err)
+	if err != nil || gotWire["environmentId"] != "env-7" || conv2.Metadata.EnvironmentID != "env-7" {
+		t.Fatalf("Create(with env) = (%+v, wire=%+v, err=%v)", conv2, gotWire, err)
 	}
 
 	// Must-fail: missing projectId, missing model, control chars, invalid returned ID.
@@ -461,5 +488,81 @@ func TestCreateConversationSandboxErrorsAndNoCSRFLeak(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), csrfFixture) {
 		t.Errorf("ECONNREFUSED error leaked CSRF: %v", err)
+	}
+
+	// 4. >500-rune error body with CSRF marker straddling rune 500 leaks zero prefix.
+	for _, status := range []int{http.StatusForbidden, http.StatusInternalServerError} {
+		srvLong := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(strings.Repeat("x", 490) + csrfFixture + "-tail"))
+		}))
+		cliLong, err := NewHTTPClient(strings.TrimPrefix(srvLong.URL, "http://"), csrfFixture, srvLong.Client())
+		if err != nil {
+			srvLong.Close()
+			t.Fatal(err)
+		}
+		_, callErr := cliLong.Create(context.Background(), CreateRequest{ProjectID: "p", Model: "m"})
+		srvLong.Close()
+		if callErr == nil {
+			t.Fatalf("HTTP %d long body succeeded, want error", status)
+		}
+		if status == http.StatusForbidden && !errors.Is(callErr, ErrSandboxBlocked) {
+			t.Errorf("HTTP 403 long body err = %v, want ErrSandboxBlocked", callErr)
+		}
+		if strings.Contains(callErr.Error(), csrfFixture) || strings.Contains(callErr.Error(), csrfFixture[:8]) {
+			t.Errorf("HTTP %d long body leaked CSRF prefix: %v", status, callErr)
+		}
+	}
+}
+
+func TestNewHTTPClientClearsProxyOnCustomClient(t *testing.T) {
+	t.Parallel()
+
+	// Nil Transport on custom http.Client gets a direct no-proxy transport.
+	cliNilTr, err := NewHTTPClient("127.0.0.1:41234", "csrf-proxy-1", &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, ok := cliNilTr.http.Transport.(*http.Transport)
+	if !ok || tr == nil || tr.Proxy != nil {
+		t.Fatalf("custom client nil transport = (%T, %v), want *http.Transport with Proxy==nil", cliNilTr.http.Transport, tr)
+	}
+
+	// Custom *http.Transport with a Proxy func is cloned with Proxy cleared and caller transport unmutated.
+	var proxyHit bool
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHit = true
+		http.Error(w, "proxy must not be used", http.StatusBadGateway)
+	}))
+	defer proxySrv.Close()
+
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"conversations":[]}`))
+	}))
+	defer directSrv.Close()
+
+	proxyURL, err := url.Parse(proxySrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origTr := &http.Transport{Proxy: http.ProxyURL(proxyURL)}
+	proxyClient := &http.Client{Transport: origTr}
+	cliCustom, err := NewHTTPClient(strings.TrimPrefix(directSrv.URL, "http://"), "csrf-proxy-2", proxyClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clonedTr, ok := cliCustom.http.Transport.(*http.Transport)
+	if !ok || clonedTr == nil || clonedTr == origTr || clonedTr.Proxy != nil {
+		t.Fatalf("cloned transport must be distinct *http.Transport with Proxy==nil")
+	}
+	if origTr.Proxy == nil {
+		t.Fatal("caller *http.Transport.Proxy was mutated")
+	}
+	if _, err := cliCustom.List(context.Background(), ListRequest{PageSize: 10}); err != nil {
+		t.Fatalf("List via custom client failed: %v", err)
+	}
+	if proxyHit {
+		t.Fatal("proxy server was contacted")
 	}
 }

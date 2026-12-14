@@ -41,6 +41,15 @@ sequenceDiagram
 | **Escalation** | `ESCALATE` (`exit 1`) | Exhausting `2` tries writes a `0600` `O_NOFOLLOW` dissent artifact under `.agents/scratch/agents/` |
 | **Telemetry (`v15`)** | `panel_seat` / `panel_final` | `metrics.db` credits judge seats individually (`panel_seat`) and workers once (`panel_final`) |
 
+### Opt-in auto-handoff continuation (`fyr continue`)
+
+`fyr continue` (`cmd/fyr/verb_continue.go`, `internal/gate/spawn.go`, `internal/conversations/continuation_config.go`) spawns a fresh same-project conversation after `/fyr-handoff`. It stays disabled by default and creates no SQLite files (`ADR-004`).
+
+- **`fyr continue on` / `off` / `status`:** Toggle per-project or `--global` policy in `~/.config/fyr/continuation.json` (`0600`). Bare `fyr continue off` sets the global kill switch.
+- **`fyr continue spawn`:** Calls loopback `CreateConversation` (`internal/conversations/client.go`) with `--handoff`, `--prompt-file`, or stdin, then records lineage in `~/.config/fyr/continuation/chains.json`.
+- **Fail-closed guards:** Blocks dirty trees (unless `--allow-dirty` has a handoff or compact ledger), `max_hops`, zero-progress stalls, worker mode, releases, and secret paths.
+- **Redaction and fallback:** Scrubs sensitive patterns before spawning and exits `3` (`fallback_manual`) when disabled, missing environment variables, or sandbox-blocked.
+
 ## Subagents, parallel workflows, and live model routing
 
 `fyr models` (`internal/models`) caches the live catalog from `agy models` and `agy changelog` (`1 MiB` cap) at `~/.config/fyr/models.json` (`0600`) and enforces user-owned `~/.config/fyr/models-policy.json` (`fyr models policy show|set|reset|suggest`, `SPEC-fyr-model-routing-policy`). It merges role-partitioned `ModelEvidence` (plus read-only `dev/fyr-eval`) and ranks models using smooth peer hyper-priors, Empirical-Bayes, UCB, Pareto efficiency, and headroom penalties. Cross-family and cross-subfamily diversity (`--caller-model`), `40%/20%` quota shedding, and cached `/usage` pools (`<= 10m` TTL in `internal/models/usage_cache.go`) keep warm picks under `50 ms`. `fyr models --pick judge --panel 3` (`internal/models/panel.go`) picks three diverse seats, failing closed under `strict` failover.
@@ -93,6 +102,6 @@ Run `fyr git-check` after any write-capable subagent dispatch. It audits `git st
 
 Review the full engineering lifecycle, inspect installed skills and subagents, or check CLI flags:
 
-- See all flags in the [CLI Reference](../docs/cli-reference.md) ([`fyr verify`](../docs/cli-reference.md#fyr-verify), [`fyr gate`](../docs/cli-reference.md#fyr-gate), [`fyr land`](../docs/cli-reference.md#fyr-land), [`fyr close`](../docs/cli-reference.md#fyr-close), [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent), [`fyr checkpoint`](../docs/cli-reference.md#fyr-checkpoint), [`fyr check`](../docs/cli-reference.md#fyr-check), [`fyr watch`](../docs/cli-reference.md#fyr-watch), [`fyr models`](../docs/cli-reference.md#fyr-models), [`fyr state`](../docs/cli-reference.md#fyr-state)).
+- See all flags in the [CLI Reference](../docs/cli-reference.md) ([`fyr verify`](../docs/cli-reference.md#fyr-verify), [`fyr gate`](../docs/cli-reference.md#fyr-gate), [`fyr land`](../docs/cli-reference.md#fyr-land), [`fyr close`](../docs/cli-reference.md#fyr-close), [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent), [`fyr checkpoint`](../docs/cli-reference.md#fyr-checkpoint), [`fyr continue`](../docs/cli-reference.md#fyr-continue), [`fyr check`](../docs/cli-reference.md#fyr-check), [`fyr watch`](../docs/cli-reference.md#fyr-watch), [`fyr models`](../docs/cli-reference.md#fyr-models), [`fyr state`](../docs/cli-reference.md#fyr-state)).
 - Run `fyr list` for the current skills and subagents, and `fyr models --refresh` for live role picks.
 - Read the [Workflow Guide](../Workflow.md) and [Telemetry, Trajectories & Reports](metrics-and-reports.md).

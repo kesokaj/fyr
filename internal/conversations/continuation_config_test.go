@@ -237,3 +237,48 @@ func TestContinuationConfigPrecedenceAndSentinels(t *testing.T) {
 		t.Fatalf("post-recovery policy = (%+v, %v), want kill_switch", pol, ok)
 	}
 }
+
+func TestContinuationGlobalOffDoesNotResurrectSiblingProject(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	projA := t.TempDir()
+	projB := t.TempDir()
+
+	hopsB := 3
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projA}); err != nil {
+		t.Fatalf("ContinuationOn(projA): %v", err)
+	}
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projB, MaxHops: &hopsB}); err != nil {
+		t.Fatalf("ContinuationOn(projB): %v", err)
+	}
+
+	// Global off (default kill switch) disables both projects while preserving projB MaxHops.
+	if _, _, err := ContinuationOff(home, ContinuationOffOptions{}); err != nil {
+		t.Fatalf("ContinuationOff(global): %v", err)
+	}
+	if pol, ok := ContinuationEnabledForProject(home, projA); ok || pol.Source != "kill_switch" {
+		t.Fatalf("projA after global off = (%+v, %v), want kill_switch", pol, ok)
+	}
+	if pol, ok := ContinuationEnabledForProject(home, projB); ok || pol.Source != "kill_switch" {
+		t.Fatalf("projB after global off = (%+v, %v), want kill_switch", pol, ok)
+	}
+
+	// Re-enabling projA clears kill_switch but must NOT resurrect projB.
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projA}); err != nil {
+		t.Fatalf("ContinuationOn(projA again): %v", err)
+	}
+	if polA, ok := ContinuationEnabledForProject(home, projA); !ok || !polA.Enabled || polA.Source != "project" {
+		t.Fatalf("projA after re-enable = (%+v, %v), want enabled project", polA, ok)
+	}
+	if polB, ok := ContinuationEnabledForProject(home, projB); ok || polB.Enabled || polB.MaxHops != 3 {
+		t.Fatalf("projB after projA re-enable = (%+v, %v), want disabled with max_hops=3", polB, ok)
+	}
+	// Turning global on afterwards re-enables projB (which was cleared back to inherit, not permanently opted out).
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{Global: true}); err != nil {
+		t.Fatalf("ContinuationOn(global): %v", err)
+	}
+	if polB, ok := ContinuationEnabledForProject(home, projB); !ok || !polB.Enabled || polB.Source != "global" || polB.MaxHops != 3 {
+		t.Fatalf("projB after global on = (%+v, %v), want enabled global with max_hops=3", polB, ok)
+	}
+}

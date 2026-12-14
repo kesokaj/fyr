@@ -15,19 +15,63 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
-const spawnMaxPromptBytes = 1 << 20
+const (
+	spawnMaxPromptBytes        = 1 << 20
+	spawnMaxUntrackedHashBytes = 1 << 20
+	spawnGitFlagOpt            = `(?:\s+--?[a-zA-Z0-9][a-zA-Z0-9._=-]*(?:\s+(?:"[^"\n]*"|'[^'\n]*'|[^\s"'` + "`" + `-][^\s"'` + "`" + `]*))?)*`
+)
 
 var (
-	spawnReleaseDirectiveRe = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9_/-])/fyr-release(?:\s|$|[^a-zA-Z0-9_/-])|\bgit\s+tag(?:\s+-[a-zA-Z0-9]+)*\s+v(?:\d|[xX]\.)`)
-	spawnAsWorkerRe         = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
-	spawnPlanIDRe           = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
+	spawnReleaseDirectiveRe = regexp.MustCompile(
+		`(?i)(?:^|[^a-zA-Z0-9_/-])/fyr-release(?:\s|$|[^a-zA-Z0-9_/-])|\bgit` +
+			spawnGitFlagOpt + `\s+tag` + spawnGitFlagOpt + `\s+v(?:\d|[xX]\.)`,
+	)
+	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
+	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
 )
+
+func spawnValidateOptions(opts SpawnOptions) string {
+	inputs := 0
+	if strings.TrimSpace(opts.HandoffID) != "" {
+		inputs++
+	}
+	if strings.TrimSpace(opts.PromptFile) != "" {
+		inputs++
+	}
+	if opts.StdinPrompt != "" {
+		inputs++
+	}
+	if inputs == 0 {
+		return "spawn requires one input: --handoff ID, --prompt-file FILE, or stdin"
+	}
+	if inputs > 1 {
+		return "inputs are mutually exclusive: pass only one of --handoff, --prompt-file, or stdin"
+	}
+	for _, pair := range [][2]string{
+		{"environment_id", opts.EnvironmentID},
+		{"model", opts.Model},
+		{"role", opts.Role},
+		{"handoff", opts.HandoffID},
+		{"title", opts.Title},
+	} {
+		if spawnHasControlChar(pair[1]) {
+			return pair[0] + " contains control characters"
+		}
+	}
+	for _, tag := range opts.Tags {
+		if spawnHasControlChar(tag) {
+			return "tag contains control characters"
+		}
+	}
+	return ""
+}
 
 func spawnCheckWorkerEnvAndGit(ctx context.Context, mainRoot, topRoot, convID string, getenv func(string) string, opts SpawnOptions) string {
 	if !trail.SameDir(mainRoot, topRoot) {
@@ -87,16 +131,76 @@ func spawnHasReleaseDirective(kickoff string) bool {
 }
 
 func spawnIsSecretPromptPath(path string) bool {
-	base := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
+	trimmed := strings.TrimSpace(path)
+	base := strings.ToLower(filepath.Base(trimmed))
 	if base == "" || strings.HasPrefix(base, ".env") {
 		return true
 	}
-	return isSecretFilename(path)
+	switch base {
+	case ".zsh_secrets", ".netrc", ".npmrc", ".pypirc", ".git-credentials":
+		return true
+	}
+	if spawnIsSecretPathSegments(trimmed) {
+		return true
+	}
+	return isSecretFilename(trimmed)
+}
+
+func spawnIsSecretPathSegments(path string) bool {
+	segs := strings.Split(strings.ToLower(filepath.ToSlash(filepath.Clean(path))), "/")
+	for i, seg := range segs {
+		if seg == ".ssh" {
+			return true
+		}
+		if i+1 >= len(segs) {
+			continue
+		}
+		next := segs[i+1]
+		if (seg == ".aws" && next == "credentials") ||
+			(seg == ".kube" && next == "config") ||
+			(seg == ".docker" && next == "config.json") {
+			return true
+		}
+	}
+	return false
+}
+
+func spawnCheckPromptParent(path string) (int, string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return SpawnExitError, SpawnCodeAPIError, fmt.Errorf("resolve prompt file: %v", err)
+	}
+	parent := filepath.Dir(abs)
+	fi, err := os.Lstat(parent)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
+		}
+		return SpawnExitError, SpawnCodeAPIError, fmt.Errorf("stat prompt parent: %v", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
+	}
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing unresolvable parent directory for prompt file %q: %v", path, err)
+	}
+	cleanParent := filepath.Clean(parent)
+	if resolved != cleanParent && resolved != "/private"+cleanParent {
+		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
+	}
+	if spawnIsSecretPromptPath(filepath.Join(resolved, filepath.Base(abs))) {
+		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", filepath.Base(abs))
+	}
+	return SpawnExitOK, SpawnCodeOK, nil
 }
 
 func spawnReadPromptFile(path string) (string, int, string, error) {
 	if spawnIsSecretPromptPath(path) {
 		return "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", filepath.Base(path))
+	}
+	if exitCode, code, err := spawnCheckPromptParent(path); err != nil {
+		return "", exitCode, code, err
 	}
 	f, err := trail.OpenRegular(path)
 	if err != nil {
@@ -143,7 +247,7 @@ func spawnStartsNothingQueued(low string) bool {
 	if len(low) == len(prefix) {
 		return true
 	}
-	r := rune(low[len(prefix)])
+	r, _ := utf8.DecodeRuneInString(low[len(prefix):])
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 }
 
@@ -247,13 +351,14 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 		_, _ = io.WriteString(h, "mode\x00"+fi.Mode().String())
 		return
 	}
+	_, _ = fmt.Fprintf(h, "size\x00%d\x00", fi.Size())
 	f, err := trail.OpenRegular(full)
 	if err != nil {
 		_, _ = io.WriteString(h, "open-err")
 		return
 	}
 	defer f.Close()
-	_, _ = io.Copy(h, f)
+	_, _ = io.Copy(h, io.LimitReader(f, spawnMaxUntrackedHashBytes))
 }
 
 func spawnPlanCheckboxDigest(home, topRoot string) string {

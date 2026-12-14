@@ -35,7 +35,7 @@ type mockContinueLS struct {
 	createBody   string
 	archiveErr   bool
 	createdID    string
-	createReqs   []conversations.CreateRequest
+	createReqs   []map[string]any
 	archivedIDs  []string
 }
 
@@ -61,12 +61,12 @@ func (m *mockContinueLS) handle(w http.ResponseWriter, r *http.Request) {
 	method := strings.TrimPrefix(r.URL.Path, "/product.v1.ConversationService/")
 	switch method {
 	case "CreateConversation":
-		var req conversations.CreateRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var wire map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
 			http.Error(w, `{"code":"invalid_argument","message":"bad json"}`, http.StatusBadRequest)
 			return
 		}
-		m.createReqs = append(m.createReqs, req)
+		m.createReqs = append(m.createReqs, wire)
 		if m.createStatus != http.StatusOK {
 			w.WriteHeader(m.createStatus)
 			_, _ = w.Write([]byte(m.createBody))
@@ -337,6 +337,19 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	}
 	_ = os.Remove(dirtyFile)
 
+	// Exit 0 (--dry-run): zero HTTP calls, prints preview, creates ZERO continuation dir/lock on disk.
+	setContinueLSEnv(t, lsAddr, csrfMarker, "proj-cli-1", "conv-parent-0001")
+	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--dry-run", "--json", "--dir", repo, "--home", home)
+	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || !res.DryRun || res.Hop != 1 {
+		t.Fatalf("dry-run spawn: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+	if len(mock.createReqs) != 0 {
+		t.Fatalf("dry-run made %d HTTP calls, want 0", len(mock.createReqs))
+	}
+	if _, err := os.Lstat(conversations.ContinuationDir(home)); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created continuation dir %s: err=%v", conversations.ContinuationDir(home), err)
+	}
+
 	// Exit 3 (sandbox_blocked): mock returns HTTP 403.
 	mock.mu.Lock()
 	mock.createStatus = http.StatusForbidden
@@ -363,15 +376,6 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 	mock.createReqs = nil
 	mock.mu.Unlock()
 
-	// Exit 0 (--dry-run): zero HTTP calls, prints preview.
-	out, _, code = runContinueCmd(t, "continue", "spawn", "--handoff", handoffID, "--dry-run", "--json", "--dir", repo, "--home", home)
-	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || !res.DryRun || res.Hop != 1 {
-		t.Fatalf("dry-run spawn: exit=%d res=%+v\nout=%s", code, res, out)
-	}
-	if len(mock.createReqs) != 0 {
-		t.Fatalf("dry-run made %d HTTP calls, want 0", len(mock.createReqs))
-	}
-
 	// Exit 0 (live human output): clickable link, hop 1/6, model, repeatable --tag, --environment-id, --archive-parent.
 	out, errOut, code := runContinueCmd(t, "continue", "spawn",
 		"--handoff", handoffID,
@@ -391,11 +395,23 @@ func TestContinueSpawnExitCodesAndMockLS(t *testing.T) {
 		}
 	}
 	mock.mu.Lock()
-	gotReqs := append([]conversations.CreateRequest(nil), mock.createReqs...)
+	gotReqs := append([]map[string]any(nil), mock.createReqs...)
 	gotArch := append([]string(nil), mock.archivedIDs...)
 	mock.mu.Unlock()
-	if len(gotReqs) != 1 || gotReqs[0].EnvironmentID != "env-cli-1" || len(gotReqs[0].Tags) != 2 || gotReqs[0].Model != "gemini-4-neon-high" {
-		t.Fatalf("unexpected CreateConversation request: %+v", gotReqs)
+	if len(gotReqs) != 1 || gotReqs[0]["projectId"] != "proj-cli-1" || gotReqs[0]["environmentId"] != "env-cli-1" ||
+		gotReqs[0]["title"] != "Phase 2 Run" || gotReqs[0]["model"] != "gemini-4-neon-high" {
+		t.Fatalf("unexpected CreateConversation wire keys: %+v", gotReqs)
+	}
+	wireTags, ok := gotReqs[0]["tags"].([]any)
+	if !ok || len(wireTags) != 2 || wireTags[0] != "auto" || wireTags[1] != "phase2" {
+		t.Fatalf("unexpected CreateConversation wire tags: %#v", gotReqs[0]["tags"])
+	}
+	wirePrompt, ok := gotReqs[0]["prompt"].([]any)
+	if !ok || len(wirePrompt) != 1 {
+		t.Fatalf("unexpected CreateConversation wire prompt: %#v", gotReqs[0]["prompt"])
+	}
+	if p0, ok := wirePrompt[0].(map[string]any); !ok || !strings.Contains(p0["text"].(string), "Continue Phase 2") {
+		t.Fatalf("unexpected CreateConversation wire prompt[0]: %#v", wirePrompt[0])
 	}
 	if len(gotArch) != 1 || gotArch[0] != "conv-parent-0001" {
 		t.Fatalf("unexpected archived IDs: %v", gotArch)
@@ -440,8 +456,12 @@ func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
 	}
 	mock.mu.Lock()
 	sentPrompt := ""
-	if len(mock.createReqs) == 1 && len(mock.createReqs[0].Prompt) == 1 {
-		sentPrompt = mock.createReqs[0].Prompt[0].Text
+	if len(mock.createReqs) == 1 {
+		if arr, ok := mock.createReqs[0]["prompt"].([]any); ok && len(arr) == 1 {
+			if p0, ok := arr[0].(map[string]any); ok {
+				sentPrompt, _ = p0["text"].(string)
+			}
+		}
 	}
 	mock.mu.Unlock()
 	if strings.Contains(sentPrompt, probe) || !strings.Contains(sentPrompt, "handoff=none") {
@@ -471,6 +491,24 @@ func TestContinueSpawnPromptFileStdinRedactionAndGuards(t *testing.T) {
 	out, _, code = runContinueCmd(t, "continue", "spawn", "--prompt-file", promptPath, "--json", "--dir", repo, "--home", home)
 	if code != 0 || json.Unmarshal([]byte(out), &res) != nil || !res.OK || res.ConversationID != "conv-child-pf-777" {
 		t.Fatalf("valid prompt-file: exit=%d res=%+v\nout=%s", code, res, out)
+	}
+
+	// Stdout-printed res.Message and res.Warning sanitize ANSI/control chars via search.Printable.
+	var outBuf bytes.Buffer
+	ctxPrint := &runtimeCtx{out: &outBuf}
+	_ = cliContFinishSpawn(ctxPrint, &continueOpts{}, gate.SpawnResult{
+		OK: false, ExitCode: gate.SpawnExitError, Code: gate.SpawnCodeAPIError, Message: "err \x1b[31mred\x1b[0m\x07",
+	}, gate.ErrRefused)
+	if strings.Contains(outBuf.String(), "\x1b") || strings.Contains(outBuf.String(), "\x07") {
+		t.Fatalf("cliContFinishSpawn leaked control chars in Message: %q", outBuf.String())
+	}
+	outBuf.Reset()
+	cliContPrintSpawnHuman(ctxPrint, gate.SpawnResult{
+		OK: true, ConversationLink: "conversation://conv-1", Hop: 1, MaxHops: 6,
+		Model: "gemini-4-neon-high", ModelSource: "flag", Warning: "warn \x1b[31mred\x1b[0m\x07",
+	})
+	if strings.Contains(outBuf.String(), "\x1b") || strings.Contains(outBuf.String(), "\x07") {
+		t.Fatalf("cliContPrintSpawnHuman leaked control chars in Warning: %q", outBuf.String())
 	}
 }
 

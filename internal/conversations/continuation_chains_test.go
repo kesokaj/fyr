@@ -36,8 +36,9 @@ func TestContinuationChainsPersistenceLookupAndPrune(t *testing.T) {
 		Model:                "gemini-4-neon-high",
 		CreatedAt:            baseTime,
 	}
-	if _, err := RecordChainNode(home, n1, baseTime); err != nil {
-		t.Fatalf("RecordChainNode(n1): %v", err)
+	st.Record(n1, baseTime)
+	if err := SaveContinuationChains(home, st); err != nil {
+		t.Fatalf("SaveContinuationChains(n1): %v", err)
 	}
 
 	// Verify 0600 permissions on chains.json.
@@ -61,8 +62,9 @@ func TestContinuationChainsPersistenceLookupAndPrune(t *testing.T) {
 		Model:                "gemini-4-neon-high",
 		CreatedAt:            baseTime.Add(time.Minute),
 	}
-	if _, err := RecordChainNode(home, n2, baseTime.Add(time.Minute)); err != nil {
-		t.Fatalf("RecordChainNode(n2): %v", err)
+	st.Record(n2, baseTime.Add(time.Minute))
+	if err := SaveContinuationChains(home, st); err != nil {
+		t.Fatalf("SaveContinuationChains(n2): %v", err)
 	}
 
 	loaded, found, err := LoadContinuationChains(home)
@@ -97,9 +99,13 @@ func TestContinuationChainsPersistenceLookupAndPrune(t *testing.T) {
 		Model:                "gemini-4-neon-high",
 		CreatedAt:            baseTime.Add(-31 * 24 * time.Hour),
 	}
-	stAfterStale, err := RecordChainNode(home, stale, baseTime.Add(2*time.Minute))
+	loaded.Record(stale, baseTime.Add(2*time.Minute))
+	if err := SaveContinuationChains(home, loaded); err != nil {
+		t.Fatalf("SaveContinuationChains(stale): %v", err)
+	}
+	stAfterStale, _, err := LoadContinuationChains(home)
 	if err != nil {
-		t.Fatalf("RecordChainNode(stale): %v", err)
+		t.Fatalf("LoadContinuationChains(after stale): %v", err)
 	}
 	if _, ok := stAfterStale.FindByConvID("conv-stale"); ok {
 		t.Error("stale node (>30d) survived pruning")

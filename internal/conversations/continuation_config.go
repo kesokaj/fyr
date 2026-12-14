@@ -260,12 +260,9 @@ func contDecodeConfigKey(dec *json.Decoder, cfg *ContinuationConfig, key string)
 	case "max_hops":
 		return contDecodeVal(dec, &cfg.MaxHops, key, "integer")
 	case "projects":
-		projs, err := contDecodeProjects(dec)
-		if err != nil {
-			return err
-		}
-		cfg.Projects = projs
-		return nil
+		var err error
+		cfg.Projects, err = contDecodeProjects(dec)
+		return err
 	default:
 		return fmt.Errorf("unknown key %q", key)
 	}
@@ -458,11 +455,16 @@ func ContinuationOff(home string, o ContinuationOffOptions) (ContinuationConfig,
 			return ContinuationConfig{}, "", errors.New("project root is required for project-scoped continuation off")
 		}
 		p, disabled := contProjectEntry(&cfg, canon), false
-		p.Enabled = &disabled
+		p.Enabled, scopeDesc = &disabled, "project "+canon
 		cfg.Projects[canon] = p
-		scopeDesc = "project " + canon
 	} else {
 		cfg.Enabled, cfg.KillSwitch = false, true
+		for k, p := range cfg.Projects {
+			if p.Enabled != nil && *p.Enabled {
+				p.Enabled = nil
+				cfg.Projects[k] = p
+			}
+		}
 	}
 	return contSaveOrDryRun(home, cfg, "off", scopeDesc, o.DryRun)
 }

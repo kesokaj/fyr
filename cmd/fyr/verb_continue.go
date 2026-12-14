@@ -9,6 +9,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/gate"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -384,10 +385,11 @@ func cliContFinishSpawn(c *runtimeCtx, co *continueOpts, res gate.SpawnResult, e
 		return nil
 	}
 	if err != nil {
+		msg := search.Printable(res.Message)
 		if res.ExitCode == gate.SpawnExitUsage {
-			return usageErr(c.out, "continue", "fyr continue spawn: "+res.Message)
+			return usageErr(c.out, "continue", "fyr continue spawn: "+msg)
 		}
-		fmt.Fprintf(c.out, "fyr continue spawn: %s: %s\n", res.Code, res.Message)
+		fmt.Fprintf(c.out, "fyr continue spawn: %s: %s\n", search.Printable(res.Code), msg)
 		return exitCode(cliContSpawnExit(res, err))
 	}
 	cliContPrintSpawnHuman(c, res)
@@ -413,6 +415,6 @@ func cliContPrintSpawnHuman(c *runtimeCtx, res gate.SpawnResult) {
 	}
 	fmt.Fprintln(c.out, line)
 	if res.Warning != "" {
-		fmt.Fprintln(c.out, "warning:", res.Warning)
+		fmt.Fprintln(c.out, "warning:", search.Printable(res.Warning))
 	}
 }

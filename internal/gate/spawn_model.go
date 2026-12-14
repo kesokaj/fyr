@@ -15,9 +15,6 @@ import (
 // resolved for auto-handoff spawning (never silently falling back to "flash").
 var ErrSpawnModelMissing = errors.New("model unavailable")
 
-// SpawnModelMissing aliases ErrSpawnModelMissing for callers checking either name.
-var SpawnModelMissing = ErrSpawnModelMissing
-
 func spawnResolveModel(ctx context.Context, home, repoRoot, convID string, pol conversations.EffectiveContinuationPolicy, opts SpawnOptions) (string, string, error) {
 	if explicit := strings.TrimSpace(opts.Model); explicit != "" {
 		return explicit, "flag", nil
@@ -59,13 +56,17 @@ func spawnReadLastModel(repoRoot, convID string, opts SpawnOptions) string {
 func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
 	if opts.ModelPicker != nil {
 		m, src, err := opts.ModelPicker(ctx, home, role, callerModel)
-		if err != nil || strings.TrimSpace(m) == "" {
+		m = strings.TrimSpace(m)
+		if err != nil || m == "" {
 			return "", "", fmt.Errorf("%w: %v", ErrSpawnModelMissing, err)
+		}
+		if spawnHasControlChar(m) {
+			return "", "", fmt.Errorf("%w: picked model contains control characters", ErrSpawnModelMissing)
 		}
 		if src == "" {
 			src = source
 		}
-		return strings.TrimSpace(m), src, nil
+		return m, src, nil
 	}
 	cat, found, err := models.LoadCatalog(home)
 	if err != nil {
@@ -84,8 +85,12 @@ func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source 
 		CallerModel:  callerModel,
 		Policy:       &pol,
 	}, role, "")
-	if err != nil || strings.TrimSpace(pick.Model) == "" {
+	picked := strings.TrimSpace(pick.Model)
+	if err != nil || picked == "" {
 		return "", "", fmt.Errorf("%w: pick role %q: %v", ErrSpawnModelMissing, role, err)
 	}
-	return strings.TrimSpace(pick.Model), source, nil
+	if spawnHasControlChar(picked) {
+		return "", "", fmt.Errorf("%w: picked model for role %q contains control characters", ErrSpawnModelMissing, role)
+	}
+	return picked, source, nil
 }

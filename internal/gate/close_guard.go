@@ -156,13 +156,39 @@ func stripLineNever(line string) (string, bool) {
 		}
 		neverStart := loc[1] - len("Never:")
 		after := line[loc[1]:]
-		if h := kickoffHeaderRe.FindStringIndex(after); h != nil {
-			line = line[:neverStart] + " " + after[h[0]:]
+		if cut := neverClauseResume(after); cut >= 0 {
+			line = line[:neverStart] + " " + after[cut:]
 			continue
 		}
-		standalone := strings.TrimSpace(line[:neverStart]) == ""
+		standalone := strings.TrimSpace(line[:neverStart]) == "" && strings.TrimSpace(after) == ""
 		return line[:neverStart], standalone
 	}
+}
+
+func neverClauseResume(after string) int {
+	cut := -1
+	if h := kickoffHeaderRe.FindStringIndex(after); h != nil {
+		cut = h[0]
+	}
+	if s := neverSentenceEnd(after); s >= 0 && (cut < 0 || s < cut) {
+		cut = s
+	}
+	return cut
+}
+
+func neverSentenceEnd(s string) int {
+	for i := 0; i < len(s)-1; i++ {
+		if s[i] != '.' && s[i] != '!' && s[i] != '?' {
+			continue
+		}
+		if s[i+1] != ' ' && s[i+1] != '\t' {
+			continue
+		}
+		if strings.TrimSpace(s[i+1:]) != "" {
+			return i + 1
+		}
+	}
+	return -1
 }
 
 func leadingSpaces(s string) int {

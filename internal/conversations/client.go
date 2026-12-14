@@ -181,13 +181,13 @@ func retRefuseRedirect(*http.Request, []*http.Request) error {
 }
 
 // NewHTTPClient validates addr as loopback and requires a non-empty csrf value
-// free of CR/LF characters.
+// free of control characters.
 func NewHTTPClient(addr, csrf string, httpClient *http.Client) (*HTTPClient, error) {
 	norm, err := ValidateLoopbackAddress(addr)
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(csrf) == "" || strings.ContainsAny(csrf, "\r\n") {
+	if strings.TrimSpace(csrf) == "" || retHasControlChar(csrf) {
 		return nil, errors.New("invalid Antigravity CSRF header value")
 	}
 	var hc *http.Client
@@ -200,6 +200,13 @@ func NewHTTPClient(addr, csrf string, httpClient *http.Client) (*HTTPClient, err
 	} else {
 		cloned := *httpClient
 		cloned.CheckRedirect = retRefuseRedirect
+		if cloned.Transport == nil {
+			cloned.Transport = &http.Transport{Proxy: nil}
+		} else if t, ok := cloned.Transport.(*http.Transport); ok {
+			t2 := t.Clone()
+			t2.Proxy = nil
+			cloned.Transport = t2
+		}
 		hc = &cloned
 	}
 	return &HTTPClient{
@@ -353,8 +360,8 @@ func (c *HTTPClient) parseHTTPError(method string, status int, raw []byte) error
 	if detail == "" {
 		detail = strings.TrimSpace(string(raw))
 	}
-	detail = c.scrubText(retShort(detail))
-	code := c.scrubText(retShort(ce.Code))
+	detail = retShort(c.scrubText(detail))
+	code := retShort(c.scrubText(ce.Code))
 	if status == http.StatusForbidden || strings.Contains(strings.ToLower(detail), "not allowed for http") {
 		if code != "" {
 			return fmt.Errorf("%w: %s: HTTP %d (%s): %s", ErrSandboxBlocked, method, status, code, detail)

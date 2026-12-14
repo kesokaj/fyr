@@ -232,20 +232,6 @@ func (s *ChainStore) Record(node ChainNode, now time.Time) {
 	s.Prune(now)
 }
 
-// RecordChainNode loads chains.json, records node with 30-day / 1,000-entry pruning,
-// and saves atomically at mode 0600. Callers should hold AcquireContinuationLock.
-func RecordChainNode(home string, node ChainNode, now time.Time) (ChainStore, error) {
-	st, _, err := LoadContinuationChains(home)
-	if err != nil {
-		return ChainStore{}, err
-	}
-	st.Record(node, now)
-	if err := SaveContinuationChains(home, st); err != nil {
-		return ChainStore{}, err
-	}
-	return st, nil
-}
-
 // AppendContinuationLog sanitizes line to a single printable line and appends a UTC
 // RFC3339 entry to continuation.log through O_NOFOLLOW|O_NONBLOCK at mode 0600.
 func AppendContinuationLog(home string, now time.Time, line string) error {

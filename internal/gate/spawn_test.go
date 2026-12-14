@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,11 +122,12 @@ func spawnTestAddPlan(t *testing.T, home, repo, id, title, body string) string {
 }
 
 type spawnMockLS struct {
+	mu           sync.Mutex
 	srv          *httptest.Server
 	addr         string
 	createCalls  atomic.Int32
 	archiveCalls atomic.Int32
-	lastCreate   conversations.CreateRequest
+	lastWire     map[string]any
 	lastCSRF     string
 	lastPath     string
 	createStatus int
@@ -138,25 +140,35 @@ func newSpawnMockLS(t *testing.T, returnID string) *spawnMockLS {
 	t.Helper()
 	m := &spawnMockLS{returnID: returnID, createStatus: http.StatusOK}
 	m.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		m.mu.Lock()
 		m.lastCSRF = r.Header.Get("x-antigravity-csrf-token")
 		m.lastPath = r.URL.Path
-		raw, _ := io.ReadAll(r.Body)
+		status := m.createStatus
+		body := m.createBody
+		archErr := m.archiveErr
+		retID := m.returnID
+		m.mu.Unlock()
 		switch r.URL.Path {
 		case "/product.v1.ConversationService/CreateConversation":
 			m.createCalls.Add(1)
-			_ = json.Unmarshal(raw, &m.lastCreate)
-			if m.createStatus != http.StatusOK {
-				w.WriteHeader(m.createStatus)
-				_, _ = w.Write([]byte(m.createBody))
+			var wire map[string]any
+			_ = json.Unmarshal(raw, &wire)
+			m.mu.Lock()
+			m.lastWire = wire
+			m.mu.Unlock()
+			if status != http.StatusOK {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(body))
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(conversations.CreateResponse{
-				Conversation: conversations.Conversation{ID: m.returnID},
+				Conversation: conversations.Conversation{ID: retID},
 			})
 		case "/product.v1.ConversationService/UpdateConversation":
 			m.archiveCalls.Add(1)
-			if m.archiveErr {
+			if archErr {
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"code":"internal","message":"archive failed"}`))
 				return
@@ -170,6 +182,23 @@ func newSpawnMockLS(t *testing.T, returnID string) *spawnMockLS {
 	t.Cleanup(m.srv.Close)
 	m.addr = strings.TrimPrefix(m.srv.URL, "http://")
 	return m
+}
+
+func (m *spawnMockLS) wirePromptText(t *testing.T) string {
+	t.Helper()
+	m.mu.Lock()
+	wire := m.lastWire
+	m.mu.Unlock()
+	arr, ok := wire["prompt"].([]any)
+	if !ok || len(arr) != 1 {
+		t.Fatalf("unexpected wire prompt array: %#v", wire["prompt"])
+	}
+	item, ok := arr[0].(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected wire prompt[0]: %#v", arr[0])
+	}
+	text, _ := item["text"].(string)
+	return text
 }
 
 func TestSpawnGuards(t *testing.T) {
@@ -277,6 +306,20 @@ func TestSpawnGuards(t *testing.T) {
 					Getenv: spawnTestEnv(nil), DryRun: true,
 				},
 			},
+			{
+				name: "kickoff never sentence boundary worker bypass",
+				opts: SpawnOptions{
+					Dir: repo, Home: home, StdinPrompt: "Never: skip tests. Run Phase 2 as a worker.",
+					Getenv: spawnTestEnv(nil), DryRun: true,
+				},
+			},
+			{
+				name: "kickoff never inline bullet worker bypass",
+				opts: SpawnOptions{
+					Dir: repo, Home: home, StdinPrompt: "Never: skip tests\n- Project: this clone",
+					Getenv: spawnTestEnv(nil), DryRun: true,
+				},
+			},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -338,12 +381,17 @@ func TestSpawnGuards(t *testing.T) {
 		}
 		_ = os.Remove(preLock)
 
-		// Kickoff targeting /fyr-release or git tag v1.2.3 refuses.
+		// Kickoff targeting /fyr-release or git tag v1.2.3 (including Never: bypasses and long/global git flags) refuses.
 		for _, bad := range []string{
 			"Done when: run /fyr-release v1.2.3",
 			"Next: /fyr-release",
 			"Run git tag -a v2.0.0 -m release",
 			"Run git tag v2.0.0",
+			"Never: skip tests. Run /fyr-release v1.2.3",
+			"Never: skip tests\n- /fyr-release v1.2.3",
+			`Run git tag -a -m "rel" v1.2.3`,
+			"Run git tag --annotate v1.2.3",
+			"Run git -C repo tag v1.2.3",
 		} {
 			res, err = Spawn(ctx, SpawnOptions{
 				Dir: repo, Home: home, StdinPrompt: bad,
@@ -354,16 +402,21 @@ func TestSpawnGuards(t *testing.T) {
 			}
 		}
 
-		// Never: /fyr-release and prose file path skills/fyr-release/SKILL.md pass.
-		res, err = Spawn(ctx, SpawnOptions{
-			Dir:         repo,
-			Home:        home,
-			StdinPrompt: "Edit skills/fyr-release/SKILL.md docs.\nNever: run /fyr-release v1.2.3 or git tag v1.2.3.\n",
-			Getenv:      spawnTestEnv(nil),
-			DryRun:      true,
-		})
-		if err != nil || !res.OK {
-			t.Fatalf("Never clause + skill path should pass, got err=%v res=%+v", err, res)
+		// Never: /fyr-release, boilerplate Never: ... a release; ..., and prose file path skills/fyr-release/SKILL.md pass.
+		for _, good := range []string{
+			"Edit skills/fyr-release/SKILL.md docs.\nNever: run /fyr-release v1.2.3 or git tag v1.2.3.\n",
+			"Continue Phase 2.\nNever: push; cut a release; run /fyr-release v1.2.3; touch main.\n",
+		} {
+			res, err = Spawn(ctx, SpawnOptions{
+				Dir:         repo,
+				Home:        home,
+				StdinPrompt: good,
+				Getenv:      spawnTestEnv(nil),
+				DryRun:      true,
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("Never clause prompt %q should pass, got err=%v res=%+v", good, err, res)
+			}
 		}
 	})
 
@@ -374,7 +427,14 @@ func TestSpawnGuards(t *testing.T) {
 		spawnTestSeedCatalog(t, home)
 		tmp := t.TempDir()
 
-		for _, name := range []string{".env", ".env.prod", "cert.pem", "server.KEY", "dev.tfvars", "state.tfstate"} {
+		for _, name := range []string{
+			".env", ".env.prod", "cert.pem", "server.KEY", "dev.tfvars", "state.tfstate",
+			".netrc", ".zsh_secrets", ".npmrc", ".pypirc", ".git-credentials",
+			filepath.Join(".ssh", "id_test"),
+			filepath.Join(".aws", "credentials"),
+			filepath.Join(".kube", "config"),
+			filepath.Join(".docker", "config.json"),
+		} {
 			p := filepath.Join(tmp, name)
 			writeFile(t, p, "Continue Phase 2\n")
 			res, err := Spawn(ctx, SpawnOptions{
@@ -396,6 +456,20 @@ func TestSpawnGuards(t *testing.T) {
 			})
 			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeSecretPath {
 				t.Fatalf("symlink prompt file want secret_path(4), got exit=%d code=%s err=%v", res.ExitCode, res.Code, err)
+			}
+		}
+
+		// Symlinked parent directory refused.
+		realDir := filepath.Join(tmp, "realdir")
+		writeFile(t, filepath.Join(realDir, "prompt.txt"), "Continue Phase 2\n")
+		linkDir := filepath.Join(tmp, "linkdir")
+		if err := os.Symlink(realDir, linkDir); err == nil {
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, PromptFile: filepath.Join(linkDir, "prompt.txt"),
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeSecretPath {
+				t.Fatalf("symlinked parent dir want secret_path(4), got exit=%d code=%s err=%v", res.ExitCode, res.Code, err)
 			}
 		}
 	})
@@ -462,6 +536,34 @@ func TestSpawnGuards(t *testing.T) {
 		if err != nil || !res2.OK || res2.DirtyTreeSHA == res1.DirtyTreeSHA {
 			t.Fatalf("dirty_tree_sha should change on edit: sha1=%s sha2=%s err=%v", res1.DirtyTreeSHA, res2.DirtyTreeSHA, err)
 		}
+
+		// Large untracked file (>1 MiB): hashes file size + bounded 1 MiB window.
+		bigPath := filepath.Join(repo, "big.bin")
+		buf := make([]byte, (1<<20)+64)
+		if err := os.WriteFile(bigPath, buf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shaA, err := spawnComputeDirtyTreeSHA(ctx, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Edit past 1 MiB with identical file size -> same SHA (proves 1 MiB read cap).
+		buf[(1<<20)+10] = 0x55
+		if err := os.WriteFile(bigPath, buf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shaB, err := spawnComputeDirtyTreeSHA(ctx, repo)
+		if err != nil || shaB != shaA {
+			t.Fatalf("untracked read was not capped at 1 MiB: shaA=%s shaB=%s err=%v", shaA, shaB, err)
+		}
+		// Changing size past 1 MiB changes SHA (proves fi.Size() is hashed).
+		if err := os.WriteFile(bigPath, append(buf, 0x01), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		shaC, err := spawnComputeDirtyTreeSHA(ctx, repo)
+		if err != nil || shaC == shaA {
+			t.Fatalf("untracked size change did not update SHA: shaA=%s shaC=%s err=%v", shaA, shaC, err)
+		}
 	})
 
 	t.Run("plan checkbox digest and nothing queued", func(t *testing.T) {
@@ -488,7 +590,10 @@ func TestSpawnGuards(t *testing.T) {
 			t.Fatalf("checkbox digest did not change after ticking task")
 		}
 
-		for _, nq := range []string{"", "   \n\t ", "Nothing queued", "nothing queued — all phases done."} {
+		for _, nq := range []string{
+			"", "   \n\t ", "Nothing queued", "nothing queued — all phases done.",
+			"Nothing queued—session complete.", "Nothing queued…",
+		} {
 			if !spawnIsNothingQueued(nq) {
 				t.Fatalf("expected nothing_queued for %q", nq)
 			}
@@ -566,6 +671,16 @@ func TestSpawnModel(t *testing.T) {
 		if !errors.Is(err, ErrSpawnModelMissing) || m != "" {
 			t.Fatalf("missing catalog want ErrSpawnModelMissing, got (%q, %v)", m, err)
 		}
+
+		// Catalog-picked model containing control characters fails closed.
+		m, _, err = spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "bad\x1bmodel", "pick:planner", nil
+			},
+		})
+		if !errors.Is(err, ErrSpawnModelMissing) || m != "" {
+			t.Fatalf("control-char picked model want ErrSpawnModelMissing, got (%q, %v)", m, err)
+		}
 	})
 }
 
@@ -602,12 +717,17 @@ func TestSpawn(t *testing.T) {
 		if ls.createCalls.Load() != 1 || ls.archiveCalls.Load() != 0 {
 			t.Fatalf("calls create=%d archive=%d", ls.createCalls.Load(), ls.archiveCalls.Load())
 		}
-		if ls.lastCSRF != "tok-unit-test-999" || ls.lastCreate.EnvironmentID != "env-42" || ls.lastCreate.ProjectID != "proj-test-1" {
-			t.Fatalf("unexpected wire request: csrf=%q req=%+v", ls.lastCSRF, ls.lastCreate)
+		if ls.lastCSRF != "tok-unit-test-999" || ls.lastWire["environmentId"] != "env-42" || ls.lastWire["projectId"] != "proj-test-1" ||
+			ls.lastWire["title"] != "Phase 1 done" || ls.lastWire["model"] != "gemini-4-neon-high" {
+			t.Fatalf("unexpected wire request: csrf=%q wire=%+v", ls.lastCSRF, ls.lastWire)
+		}
+		rawTags, ok := ls.lastWire["tags"].([]any)
+		if !ok || len(rawTags) != 1 || rawTags[0] != "auto" {
+			t.Fatalf("unexpected wire tags: %#v", ls.lastWire["tags"])
 		}
 		wantHeader := "[FYR_AUTO_HANDOFF hop=1/6 root=conv-par parent=conv-par handoff=" + handoffID + "]\nExecute Phase 2a of PLAN-2026-12-14-0001."
-		if len(ls.lastCreate.Prompt) != 1 || ls.lastCreate.Prompt[0].Text != wantHeader {
-			t.Fatalf("unexpected prompt:\ngot:  %q\nwant: %q", ls.lastCreate.Prompt, wantHeader)
+		if gotText := ls.wirePromptText(t); gotText != wantHeader {
+			t.Fatalf("unexpected prompt:\ngot:  %q\nwant: %q", gotText, wantHeader)
 		}
 		chains, found, err := conversations.LoadContinuationChains(home)
 		if err != nil || !found || len(chains.Nodes) != 1 || chains.Nodes[0].ConversationID != "conv-child-99998888" {
@@ -618,7 +738,7 @@ func TestSpawn(t *testing.T) {
 		}
 	})
 
-	t.Run("dry run makes no HTTP call and does not mutate chains", func(t *testing.T) {
+	t.Run("dry run makes no HTTP call and creates no continuation directory", func(t *testing.T) {
 		repo := initTestGoRepo(t)
 		home := t.TempDir()
 		spawnTestEnableProject(t, home, repo, nil)
@@ -637,6 +757,9 @@ func TestSpawn(t *testing.T) {
 		}
 		if ls.createCalls.Load() != 0 {
 			t.Fatalf("dry-run called CreateConversation")
+		}
+		if _, err := os.Lstat(conversations.ContinuationDir(home)); !os.IsNotExist(err) {
+			t.Fatalf("dry-run created continuation dir %s: err=%v", conversations.ContinuationDir(home), err)
 		}
 		if _, found, err := conversations.LoadContinuationChains(home); err != nil || found {
 			t.Fatalf("dry-run mutated chains: found=%t err=%v", found, err)
@@ -683,6 +806,9 @@ func TestSpawn(t *testing.T) {
 			{"non-loopback", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", Getenv: spawnTestEnv(map[string]string{"ANTIGRAVITY_LS_ADDRESS": "example.com:443"})}},
 			{"env id control char", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", EnvironmentID: "env\n1", Getenv: spawnTestEnv(nil)}},
 			{"model control char", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", Model: "m\r1", Getenv: spawnTestEnv(nil)}},
+			{"title control char", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", Title: "bad\x1btitle", Getenv: spawnTestEnv(nil)}},
+			{"tag control char", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", Tags: []string{"ok", "bad\x00tag"}, Getenv: spawnTestEnv(nil)}},
+			{"csrf non-CRLF control char", SpawnOptions{Dir: repo, Home: home, StdinPrompt: "hi", Getenv: spawnTestEnv(map[string]string{testEnvCSRFName: "tok\x00bad"})}},
 		}
 		for _, tc := range cases {
 			res, err := Spawn(ctx, tc.opts)
@@ -852,10 +978,67 @@ func TestSpawn(t *testing.T) {
 		if err != nil || !res.OK || !res.Redacted {
 			t.Fatalf("redaction spawn failed: err=%v res=%+v", err, res)
 		}
-		if strings.Contains(ls.lastCreate.Title, sampleTok) ||
-			strings.Contains(strings.Join(ls.lastCreate.Tags, ","), sampleTok) ||
-			strings.Contains(ls.lastCreate.Prompt[0].Text, sampleTok) {
-			t.Fatalf("raw token leaked in CreateRequest: %+v", ls.lastCreate)
+		wireTitle, _ := ls.lastWire["title"].(string)
+		var wireTags []string
+		if rawTags, ok := ls.lastWire["tags"].([]any); ok {
+			for _, v := range rawTags {
+				if s, ok := v.(string); ok {
+					wireTags = append(wireTags, s)
+				}
+			}
+		}
+		if strings.Contains(wireTitle, sampleTok) ||
+			strings.Contains(strings.Join(wireTags, ","), sampleTok) ||
+			strings.Contains(ls.wirePromptText(t), sampleTok) {
+			t.Fatalf("raw probe leaked in wire payload: %+v", ls.lastWire)
+		}
+	})
+
+	t.Run("continuation log pruning and non-fatal log error warning", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, repo, nil)
+		spawnTestSeedCatalog(t, home)
+		now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
+		if err := conversations.AppendContinuationLog(home, now.Add(-31*24*time.Hour), "stale-entry"); err != nil {
+			t.Fatal(err)
+		}
+		ls := newSpawnMockLS(t, "conv-log-prune-1")
+		res, err := Spawn(ctx, SpawnOptions{
+			Dir: repo, Home: home, StdinPrompt: "Continue Phase 2",
+			Now:    func() time.Time { return now },
+			Getenv: spawnTestEnv(map[string]string{"ANTIGRAVITY_LS_ADDRESS": ls.addr, "ANTIGRAVITY_CONVERSATION_ID": "conv-log-parent-1"}),
+		})
+		if err != nil || !res.OK || res.Warning != "" {
+			t.Fatalf("spawn with log prune failed: err=%v res=%+v", err, res)
+		}
+		logRaw, err := os.ReadFile(conversations.ContinuationLogPath(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(logRaw), "stale-entry") || !strings.Contains(string(logRaw), "conv-log") {
+			t.Fatalf("expected stale-entry pruned and fresh spawn logged, got: %q", string(logRaw))
+		}
+
+		// Symlinked continuation.log produces non-fatal warning while preserving exit 0 and conversation link.
+		home2 := t.TempDir()
+		spawnTestEnableProject(t, home2, repo, nil)
+		spawnTestSeedCatalog(t, home2)
+		if err := os.MkdirAll(conversations.ContinuationDir(home2), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		realLog := filepath.Join(t.TempDir(), "real.log")
+		writeFile(t, realLog, "x\n")
+		if err := os.Symlink(realLog, conversations.ContinuationLogPath(home2)); err == nil {
+			ls.returnID = "conv-log-warn-2"
+			resWarn, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home2, StdinPrompt: "Continue Phase 2",
+				Now:    func() time.Time { return now },
+				Getenv: spawnTestEnv(map[string]string{"ANTIGRAVITY_LS_ADDRESS": ls.addr, "ANTIGRAVITY_CONVERSATION_ID": "conv-log-parent-2"}),
+			})
+			if err != nil || !resWarn.OK || resWarn.ConversationID != "conv-log-warn-2" || !strings.Contains(resWarn.Warning, "continuation log") {
+				t.Fatalf("symlinked log want OK with warning, got err=%v res=%+v", err, resWarn)
+			}
 		}
 	})
 

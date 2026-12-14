@@ -210,7 +210,7 @@ func spawnFinalizePrep(ctx context.Context, prep spawnPrepared, opts SpawnOption
 	prep.gitHead, _ = gitLine(ctx, prep.topRoot, "rev-parse", "HEAD")
 	prep.planCheckboxDigest = spawnPlanCheckboxDigest(prep.home, prep.topRoot)
 	model, src, err := spawnResolveModel(ctx, prep.home, prep.topRoot, prep.env.convID, prep.pol, opts)
-	if err != nil || strings.TrimSpace(model) == "" {
+	if err != nil || strings.TrimSpace(model) == "" || spawnHasControlChar(model) {
 		return spawnPrepFail(SpawnExitGuard, SpawnCodeModelUnavailable, fmt.Sprintf("unable to resolve model: %v", err))
 	}
 	prep.model, prep.modelSource = model, src
@@ -218,11 +218,13 @@ func spawnFinalizePrep(ctx context.Context, prep spawnPrepared, opts SpawnOption
 }
 
 func spawnExecute(ctx context.Context, p spawnPrepared, opts SpawnOptions) (SpawnResult, error) {
-	unlock, _, err := conversations.AcquireContinuationLock(p.home, false)
-	if err != nil {
-		return spawnFail(SpawnExitError, SpawnCodeAPIError, fmt.Sprintf("acquire continuation lock: %v", err))
+	if !opts.DryRun {
+		unlock, _, err := conversations.AcquireContinuationLock(p.home, false)
+		if err != nil {
+			return spawnFail(SpawnExitError, SpawnCodeAPIError, fmt.Sprintf("acquire continuation lock: %v", err))
+		}
+		defer unlock()
 	}
-	defer unlock()
 
 	chains, _, err := conversations.LoadContinuationChains(p.home)
 	if err != nil {
@@ -382,48 +384,27 @@ func spawnPersistAndArchive(ctx context.Context, creator conversations.Creator, 
 		res.OK, res.ExitCode, res.Code, res.Message = false, SpawnExitError, SpawnCodeAPIError, fmt.Sprintf("save continuation chains: %v", err)
 		return res, &SpawnError{ExitCode: SpawnExitError, Code: SpawnCodeAPIError, Message: res.Message}
 	}
-	_ = conversations.AppendContinuationLog(p.home, now, fmt.Sprintf(
+	var warns []string
+	logLine := fmt.Sprintf(
 		"spawn hop=%d/%d parent=%s child=%s model=%s handoff=%s",
 		res.Hop, res.MaxHops, spawnShortID(p.env.convID), spawnShortID(res.ConversationID), p.model, p.in.handoffLabel,
-	))
+	)
+	if err := conversations.AppendContinuationLog(p.home, now, logLine); err != nil {
+		warns = append(warns, fmt.Sprintf("append continuation log: %v", err))
+	}
+	if err := conversations.PruneContinuationLog(p.home, now); err != nil {
+		warns = append(warns, fmt.Sprintf("prune continuation log: %v", err))
+	}
 	if opts.ArchiveParent || p.pol.ArchiveParent {
 		if err := creator.Archive(ctx, p.env.convID); err != nil {
 			res.ParentArchived = false
-			res.Warning = fmt.Sprintf("spawned %s but failed to archive parent %s: %v", res.ConversationID, p.env.convID, err)
+			warns = append(warns, fmt.Sprintf("spawned %s but failed to archive parent %s: %v", res.ConversationID, p.env.convID, err))
 		} else {
 			res.ParentArchived = true
 		}
 	}
+	res.Warning = strings.Join(warns, "; ")
 	return res, nil
-}
-
-func spawnValidateOptions(opts SpawnOptions) string {
-	inputs := 0
-	if strings.TrimSpace(opts.HandoffID) != "" {
-		inputs++
-	}
-	if strings.TrimSpace(opts.PromptFile) != "" {
-		inputs++
-	}
-	if opts.StdinPrompt != "" {
-		inputs++
-	}
-	if inputs == 0 {
-		return "spawn requires one input: --handoff ID, --prompt-file FILE, or stdin"
-	}
-	if inputs > 1 {
-		return "inputs are mutually exclusive: pass only one of --handoff, --prompt-file, or stdin"
-	}
-	if spawnHasControlChar(opts.EnvironmentID) {
-		return "environment_id contains control characters"
-	}
-	if spawnHasControlChar(opts.Model) {
-		return "model contains control characters"
-	}
-	if spawnHasControlChar(opts.Role) || spawnHasControlChar(opts.HandoffID) {
-		return "flag value contains control characters"
-	}
-	return ""
 }
 
 func spawnResolveRoots(opts SpawnOptions) (home, mainRoot, topRoot string, err error) {
@@ -490,7 +471,7 @@ func spawnValidateEnv(getenv func(string) string, opts SpawnOptions) (spawnEnv, 
 		res, serr := spawnFail(SpawnExitUsage, SpawnCodeUsage, "ANTIGRAVITY_LS_ADDRESS must be a loopback host:port")
 		return spawnEnv{}, res, serr
 	}
-	if strings.ContainsAny(env.csrf, "\r\n") || spawnHasControlChar(env.projectID) || spawnHasControlChar(env.environmentID) {
+	if spawnHasControlChar(env.csrf) || spawnHasControlChar(env.projectID) || spawnHasControlChar(env.environmentID) {
 		res, serr := spawnFail(SpawnExitUsage, SpawnCodeUsage, "Antigravity environment variables contain invalid control characters")
 		return spawnEnv{}, res, serr
 	}
