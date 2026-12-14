@@ -1,7 +1,10 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -602,6 +605,233 @@ func TestSpawnGuards(t *testing.T) {
 			t.Fatalf("task mentioning Nothing queued should not trip guard")
 		}
 	})
+
+	t.Run("unborn HEAD vs unexpected git error in dirty sha and finalize prep", func(t *testing.T) {
+		// Valid 0-commit repo (unborn HEAD): clean and dirty (--allow-dirty) succeed with GitHead="".
+		unborn := t.TempDir()
+		runGit(t, unborn, "init", "-b", "main")
+		runGit(t, unborn, "config", "user.name", "Test Operator")
+		runGit(t, unborn, "config", "user.email", "test@example.com")
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, unborn, nil)
+		spawnTestSeedCatalog(t, home)
+
+		cleanRes, err := Spawn(ctx, SpawnOptions{
+			Dir: unborn, Home: home, StdinPrompt: "Continue Phase 2",
+			Getenv: spawnTestEnv(nil), DryRun: true,
+		})
+		if err != nil || !cleanRes.OK || cleanRes.GitHead != "" || cleanRes.DirtyTreeSHA != "" {
+			t.Fatalf("clean unborn repo want ok + empty GitHead, got err=%v res=%+v", err, cleanRes)
+		}
+
+		writeFile(t, filepath.Join(unborn, ".gitignore"), ".agents/scratch/\n")
+		writeFile(t, filepath.Join(unborn, "staged.txt"), "s1\n")
+		runGit(t, unborn, "add", ".gitignore", "staged.txt")
+		writeFile(t, filepath.Join(unborn, "wip.txt"), "w1\n")
+		writeFile(t, filepath.Join(unborn, ".agents", "scratch", "compact-unborn.md"), "# Compact\n")
+
+		sha1, err := spawnComputeDirtyTreeSHA(ctx, unborn)
+		if err != nil || sha1 == "" {
+			t.Fatalf("unborn dirty sha1 failed: sha=%q err=%v", sha1, err)
+		}
+		writeFile(t, filepath.Join(unborn, "staged.txt"), "s2\n")
+		runGit(t, unborn, "add", "staged.txt")
+		sha2, err := spawnComputeDirtyTreeSHA(ctx, unborn)
+		if err != nil || sha2 == "" || sha2 == sha1 {
+			t.Fatalf("unborn staged change did not update sha: sha1=%s sha2=%s err=%v", sha1, sha2, err)
+		}
+		writeFile(t, filepath.Join(unborn, "wip.txt"), "w2\n")
+		sha3, err := spawnComputeDirtyTreeSHA(ctx, unborn)
+		if err != nil || sha3 == "" || sha3 == sha2 {
+			t.Fatalf("unborn untracked change did not update sha: sha2=%s sha3=%s err=%v", sha2, sha3, err)
+		}
+
+		dirtyRes, err := Spawn(ctx, SpawnOptions{
+			Dir: unborn, Home: home, StdinPrompt: "Continue Phase 2", AllowDirty: true,
+			Getenv: spawnTestEnv(nil), DryRun: true,
+		})
+		if err != nil || !dirtyRes.OK || dirtyRes.GitHead != "" || dirtyRes.DirtyTreeSHA == "" {
+			t.Fatalf("dirty unborn repo want ok + empty GitHead + non-empty sha, got err=%v res=%+v", err, dirtyRes)
+		}
+
+		// Corrupt repo / unexpected git errors must propagate instead of silently succeeding.
+		// Corrupt branch ref: trail.Roots and git status pass, then spawnComputeDirtyTreeSHA,
+		// spawnFinalizePrep, and Spawn fail with SpawnExitError / SpawnCodeAPIError.
+		corruptRef := t.TempDir()
+		runGit(t, corruptRef, "init", "-b", "main")
+		writeFile(t, filepath.Join(corruptRef, ".git", "HEAD"), "ref: refs/heads/main\n")
+		writeFile(t, filepath.Join(corruptRef, ".git", "refs", "heads", "main"), "not-a-sha\n")
+		if _, err := spawnComputeDirtyTreeSHA(ctx, corruptRef); err == nil {
+			t.Fatal("spawnComputeDirtyTreeSHA on corrupt branch ref succeeded, want error")
+		}
+		spawnTestEnableProject(t, home, corruptRef, nil)
+		resErr, err := Spawn(ctx, SpawnOptions{
+			Dir: corruptRef, Home: home, StdinPrompt: "Continue Phase 2",
+			Getenv: spawnTestEnv(nil), DryRun: true,
+		})
+		if err == nil || resErr.ExitCode != SpawnExitError || resErr.Code != SpawnCodeAPIError {
+			t.Fatalf("corrupt ref Spawn want api_error(1), got exit=%d code=%s err=%v", resErr.ExitCode, resErr.Code, err)
+		}
+		_, prepRes, prepErr := spawnFinalizePrep(ctx, spawnPrepared{
+			home:        home,
+			mainRoot:    corruptRef,
+			topRoot:     corruptRef,
+			projectRoot: conversations.CanonicalProjectRoot(corruptRef),
+			pol:         conversations.EffectiveContinuationPolicy{Enabled: true, ModelPolicy: "explicit", DefaultModel: "gemini-4-neon-high"},
+			env:         spawnEnv{convID: "conv-parent-1"},
+			in:          spawnInput{prompt: "Continue Phase 2"},
+		}, SpawnOptions{Dir: corruptRef, Home: home})
+		if prepErr == nil || prepRes.ExitCode != SpawnExitError || prepRes.Code != SpawnCodeAPIError {
+			t.Fatalf("spawnFinalizePrep on corrupt branch ref want api_error(1), got exit=%d code=%s err=%v", prepRes.ExitCode, prepRes.Code, prepErr)
+		}
+
+		// Corrupt .git/index in 0-commit repo: diff --cached fails -> spawnComputeDirtyTreeSHA fails.
+		corruptIdx := t.TempDir()
+		runGit(t, corruptIdx, "init", "-b", "main")
+		writeFile(t, filepath.Join(corruptIdx, "a.txt"), "v1\n")
+		runGit(t, corruptIdx, "add", "a.txt")
+		writeFile(t, filepath.Join(corruptIdx, ".git", "index"), "BADINDEX")
+		if _, err := spawnComputeDirtyTreeSHA(ctx, corruptIdx); err == nil {
+			t.Fatal("spawnComputeDirtyTreeSHA on corrupt .git/index succeeded, want error")
+		}
+	})
+}
+
+// TestSpawnReadlinkError mutates package-level spawnReadlink, so it intentionally
+// omits t.Parallel() to run sequentially before parallel tests under -race.
+func TestSpawnReadlinkError(t *testing.T) {
+	repo := initTestGoRepo(t)
+	linkPath := filepath.Join(repo, "sym")
+	if err := os.Symlink("target-rel", linkPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	var goodBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "sym", &goodBuf)
+	wantGood := "\x00untracked\x00sym\x00symlink\x00target-rel"
+	if goodBuf.String() != wantGood {
+		t.Fatalf("valid symlink hash input = %q, want %q", goodBuf.String(), wantGood)
+	}
+
+	orig := spawnReadlink
+	spawnReadlink = func(string) (string, error) {
+		return "", errors.New("injected readlink error")
+	}
+	t.Cleanup(func() { spawnReadlink = orig })
+
+	var errBuf bytes.Buffer
+	spawnHashOneUntracked(repo, "sym", &errBuf)
+	wantErr := "\x00untracked\x00sym\x00readlink-err"
+	if errBuf.String() != wantErr {
+		t.Fatalf("readlink error hash input = %q, want %q", errBuf.String(), wantErr)
+	}
+
+	// Verify spawnComputeDirtyTreeSHA incorporates the "readlink-err" marker cleanly.
+	shaErr, err := spawnComputeDirtyTreeSHA(context.Background(), repo)
+	if err != nil || shaErr == "" {
+		t.Fatalf("spawnComputeDirtyTreeSHA(readlink-err) = (%q, %v)", shaErr, err)
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte("diff-head\x00\x00diff-cached\x00"))
+	_, _ = h.Write([]byte(wantErr))
+	if wantSHA := hex.EncodeToString(h.Sum(nil)); shaErr != wantSHA {
+		t.Fatalf("dirty tree SHA with readlink error = %s, want %s", shaErr, wantSHA)
+	}
+}
+
+func assertSpawnHeadFailsClosed(t *testing.T, ctx context.Context, repo string) {
+	t.Helper()
+	if gitIsUnbornHead(ctx, repo) {
+		t.Fatal("gitIsUnbornHead = true, want false")
+	}
+	if head, err := spawnResolveGitHead(ctx, repo); err == nil {
+		t.Fatalf("spawnResolveGitHead = (%q, nil), want error", head)
+	}
+	if _, err := spawnDirtyDiffHead(ctx, repo); err == nil {
+		t.Fatal("spawnDirtyDiffHead = nil error, want error")
+	}
+	if _, err := spawnComputeDirtyTreeSHA(ctx, repo); err == nil {
+		t.Fatal("spawnComputeDirtyTreeSHA = nil error, want error")
+	}
+}
+
+func TestSpawnUnbornHeadAndCorruptRefs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("genuine 0-commit unborn repo succeeds", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		if !gitIsUnbornHead(ctx, repo) {
+			t.Fatal("gitIsUnbornHead = false on genuine 0-commit repo, want true")
+		}
+		head, err := spawnResolveGitHead(ctx, repo)
+		if err != nil || head != "" {
+			t.Fatalf("spawnResolveGitHead = (%q, %v), want (\"\", nil)", head, err)
+		}
+		if sha, err := spawnComputeDirtyTreeSHA(ctx, repo); err != nil || sha == "" {
+			t.Fatalf("spawnComputeDirtyTreeSHA = (%q, %v), want non-empty sha and nil err", sha, err)
+		}
+	})
+
+	t.Run("committed repo is not unborn and resolves commit SHA", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		if gitIsUnbornHead(ctx, repo) {
+			t.Fatal("gitIsUnbornHead = true on committed repo, want false")
+		}
+		head, err := spawnResolveGitHead(ctx, repo)
+		if err != nil || len(head) != 40 {
+			t.Fatalf("spawnResolveGitHead = (%q, %v), want 40-hex SHA", head, err)
+		}
+	})
+
+	t.Run("corrupt loose target ref fails closed", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+		writeFile(t, filepath.Join(repo, ".git", "refs", "heads", "main"), "not-a-valid-sha\n")
+		assertSpawnHeadFailsClosed(t, ctx, repo)
+	})
+
+	t.Run("broken symlink loose target ref fails closed", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+		refPath := filepath.Join(repo, ".git", "refs", "heads", "main")
+		if err := os.MkdirAll(filepath.Dir(refPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/nonexistent/ref-target", refPath); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		assertSpawnHeadFailsClosed(t, ctx, repo)
+	})
+
+	for _, tc := range []struct {
+		name string
+		sha  string
+	}{
+		{name: "missing object all-zero SHA", sha: strings.Repeat("0", 40)},
+		{name: "missing object bogus 40-hex SHA", sha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := t.TempDir()
+			runGit(t, repo, "init", "-b", "main")
+			writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+			writeFile(t, filepath.Join(repo, ".git", "refs", "heads", "main"), tc.sha+"\n")
+			assertSpawnHeadFailsClosed(t, ctx, repo)
+		})
+	}
+
+	t.Run("packed ref pointing to missing object fails closed", func(t *testing.T) {
+		repo := t.TempDir()
+		runGit(t, repo, "init", "-b", "main")
+		writeFile(t, filepath.Join(repo, ".git", "HEAD"), "ref: refs/heads/main\n")
+		writeFile(t, filepath.Join(repo, ".git", "packed-refs"),
+			"# pack-refs with: peeled fully-peeled sorted\n"+
+				"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef refs/heads/main\n")
+		assertSpawnHeadFailsClosed(t, ctx, repo)
+	})
 }
 
 func TestSpawnModel(t *testing.T) {
@@ -680,6 +910,21 @@ func TestSpawnModel(t *testing.T) {
 		})
 		if !errors.Is(err, ErrSpawnModelMissing) || m != "" {
 			t.Fatalf("control-char picked model want ErrSpawnModelMissing, got (%q, %v)", m, err)
+		}
+
+		// Empty custom ModelPicker with err == nil fails closed with explicit non-<nil> reason.
+		for _, emptyModel := range []string{"", "   \t\n "} {
+			m, _, err = spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+				ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+					return emptyModel, "pick:planner", nil
+				},
+			})
+			if !errors.Is(err, ErrSpawnModelMissing) || m != "" {
+				t.Fatalf("empty custom ModelPicker (%q) want ErrSpawnModelMissing, got (%q, %v)", emptyModel, m, err)
+			}
+			if strings.Contains(err.Error(), "<nil>") || !strings.Contains(err.Error(), "empty model id") {
+				t.Fatalf("empty custom ModelPicker (%q) error = %q, want explicit non-<nil> reason", emptyModel, err.Error())
+			}
 		}
 	})
 }
@@ -1155,6 +1400,60 @@ func TestSpawn(t *testing.T) {
 		}
 		if strings.Contains(res.Message, csrfVal) {
 			t.Fatalf("CSRF value leaked on 500: %q", res.Message)
+		}
+	})
+
+	t.Run("empty picker and control-char model emit non-nil reason", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, repo, func(cfg *conversations.ContinuationConfig) {
+			cfg.ModelPolicy = "pick"
+		})
+
+		res, err := Spawn(ctx, SpawnOptions{
+			Dir: repo, Home: home, StdinPrompt: "Continue Phase 2", Getenv: spawnTestEnv(nil), DryRun: true,
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "", "pick:planner", nil
+			},
+		})
+		if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeModelUnavailable {
+			t.Fatalf("empty picker want model_unavailable(4), got exit=%d code=%s err=%v", res.ExitCode, res.Code, err)
+		}
+		if strings.Contains(res.Message, "<nil>") || !strings.Contains(res.Message, "empty model id") {
+			t.Fatalf("empty picker message = %q, want non-<nil> 'empty model id'", res.Message)
+		}
+
+		resCtl, err := Spawn(ctx, SpawnOptions{
+			Dir: repo, Home: home, StdinPrompt: "Continue Phase 2",
+			Getenv: spawnTestEnv(nil), DryRun: true,
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "bad\x1bmodel", "pick:planner", nil
+			},
+		})
+		if err == nil || resCtl.ExitCode != SpawnExitGuard || resCtl.Code != SpawnCodeModelUnavailable {
+			t.Fatalf("control-char picker model want model_unavailable(4), got exit=%d code=%s err=%v", resCtl.ExitCode, resCtl.Code, err)
+		}
+		if strings.Contains(resCtl.Message, "<nil>") || !strings.Contains(resCtl.Message, "control characters") {
+			t.Fatalf("control-char picker message = %q, want non-<nil> 'control characters'", resCtl.Message)
+		}
+
+		_, prepCtlRes, prepCtlErr := spawnFinalizePrep(ctx, spawnPrepared{
+			home:        home,
+			mainRoot:    repo,
+			topRoot:     repo,
+			projectRoot: conversations.CanonicalProjectRoot(repo),
+			pol:         conversations.EffectiveContinuationPolicy{Enabled: true, ModelPolicy: "explicit", DefaultModel: "gemini-4-neon-high"},
+			env:         spawnEnv{convID: "conv-parent-1"},
+			in:          spawnInput{prompt: "Continue Phase 2"},
+		}, SpawnOptions{Dir: repo, Home: home, Model: "bad\x1bmodel"})
+		if prepCtlErr == nil || prepCtlRes.ExitCode != SpawnExitGuard || prepCtlRes.Code != SpawnCodeModelUnavailable {
+			t.Fatalf("spawnFinalizePrep control-char model want model_unavailable(4), got exit=%d code=%s err=%v", prepCtlRes.ExitCode, prepCtlRes.Code, prepCtlErr)
+		}
+		if strings.Contains(prepCtlRes.Message, "<nil>") || !strings.Contains(prepCtlRes.Message, "model contains control characters") {
+			t.Fatalf("spawnFinalizePrep control-char message = %q, want non-<nil> 'model contains control characters'", prepCtlRes.Message)
+		}
+		if got := spawnModelFailureReason("", nil); got != "empty model id" {
+			t.Fatalf("spawnModelFailureReason empty = %q, want 'empty model id'", got)
 		}
 	})
 }

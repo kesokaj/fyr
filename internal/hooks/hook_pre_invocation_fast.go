@@ -245,7 +245,7 @@ func invokeBrainTurnContext(ctx context.Context, o Options, dir, prompt string, 
 	return o.BrainTurnContext(dir, o.Home, prompt, files)
 }
 
-func dedupContextKnee(home string, sc *Scope, convID, modelID string, state readledger.SessionState) (string, string) {
+func dedupContextKnee(home string, sc *Scope, convID, modelID string, state readledger.SessionState, allowAutoContinue bool) (string, string) {
 	if strings.TrimSpace(convID) == "" {
 		convID = resolveHookConvID(state, convID)
 	} else {
@@ -259,7 +259,7 @@ func dedupContextKnee(home string, sc *Scope, convID, modelID string, state read
 			root = sc.Projects[0]
 		}
 	}
-	autoContinue := hookAutoContinuePreCompact(home, root)
+	autoContinue := allowAutoContinue && hookAutoContinuePreCompact(home, root)
 	return telemetry.DedupContextKneeWarningWithAutoContinue(home, convID, modelID, state, func(cID string, genID, turnNum int, sent string) bool {
 		return MarkSessionSentinelOnce(db, cID, genID, turnNum, sent)
 	}, autoContinue)
@@ -291,7 +291,7 @@ func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, s
 		sections = append(sections, dirtySummary)
 		meta.DirtyFastPath = true
 	}
-	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state); warnFull != "" {
+	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state, true); warnFull != "" {
 		sections = append(sections, warnFull)
 		meta.ContextKneeWarning = warnShort
 	}

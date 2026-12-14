@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -35,6 +36,7 @@ var (
 	)
 	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
 	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
+	spawnReadlink   = os.Readlink
 )
 
 func spawnValidateOptions(opts SpawnOptions) string {
@@ -298,14 +300,50 @@ func spawnHasCompactLedger(topRoot string) bool {
 	return false
 }
 
+func gitIsUnbornHead(ctx context.Context, topRoot string) bool {
+	if _, err := gitLine(ctx, topRoot, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
+		return false
+	}
+	symref, err := gitLine(ctx, topRoot, "symbolic-ref", "-q", "HEAD")
+	if err != nil || symref == "" {
+		return false
+	}
+	var exitErr *exec.ExitError
+	if _, err := gitLine(ctx, topRoot, "show-ref", "--verify", "-q", symref); err == nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+		return false
+	}
+	refPath, err := gitLine(ctx, topRoot, "rev-parse", "--git-path", symref)
+	if err != nil || refPath == "" {
+		return false
+	}
+	if !filepath.IsAbs(refPath) {
+		refPath = filepath.Join(topRoot, refPath)
+	}
+	_, err = os.Lstat(refPath)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func spawnResolveGitHead(ctx context.Context, topRoot string) (string, error) {
+	head, err := gitLine(ctx, topRoot, "rev-parse", "--verify", "HEAD^{commit}")
+	if err == nil {
+		return head, nil
+	}
+	if gitIsUnbornHead(ctx, topRoot) {
+		return "", nil
+	}
+	return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+}
+
 func spawnComputeDirtyTreeSHA(ctx context.Context, topRoot string) (string, error) {
 	h := sha256.New()
-	diffHead, err := gitBytes(ctx, topRoot, "diff", "HEAD", "--no-color", "--no-ext-diff")
+	diffHead, err := spawnDirtyDiffHead(ctx, topRoot)
 	if err != nil {
-		diffWork, _ := gitBytes(ctx, topRoot, "diff", "--no-color", "--no-ext-diff")
-		diffHead = diffWork
+		return "", err
 	}
-	diffCached, _ := gitBytes(ctx, topRoot, "diff", "--cached", "--no-color", "--no-ext-diff")
+	diffCached, err := gitBytes(ctx, topRoot, "diff", "--cached", "--no-color", "--no-ext-diff")
+	if err != nil {
+		return "", fmt.Errorf("git diff --cached: %w", err)
+	}
 	_, _ = h.Write([]byte("diff-head\x00"))
 	_, _ = h.Write(diffHead)
 	_, _ = h.Write([]byte("\x00diff-cached\x00"))
@@ -314,6 +352,21 @@ func spawnComputeDirtyTreeSHA(ctx context.Context, topRoot string) (string, erro
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func spawnDirtyDiffHead(ctx context.Context, topRoot string) ([]byte, error) {
+	diffHead, err := gitBytes(ctx, topRoot, "diff", "HEAD", "--no-color", "--no-ext-diff")
+	if err == nil {
+		return diffHead, nil
+	}
+	if !gitIsUnbornHead(ctx, topRoot) {
+		return nil, fmt.Errorf("git diff HEAD: %w", err)
+	}
+	diffWork, err := gitBytes(ctx, topRoot, "diff", "--no-color", "--no-ext-diff")
+	if err != nil {
+		return nil, fmt.Errorf("git diff: %w", err)
+	}
+	return diffWork, nil
 }
 
 func spawnHashUntrackedFiles(ctx context.Context, topRoot string, h io.Writer) error {
@@ -343,7 +396,11 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 		return
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		target, _ := os.Readlink(full)
+		target, err := spawnReadlink(full)
+		if err != nil {
+			_, _ = io.WriteString(h, "readlink-err")
+			return
+		}
 		_, _ = io.WriteString(h, "symlink\x00"+target)
 		return
 	}

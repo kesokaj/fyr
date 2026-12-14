@@ -207,14 +207,31 @@ func spawnFinalizePrep(ctx context.Context, prep spawnPrepared, opts SpawnOption
 		return spawnPrepFail(SpawnExitGuard, SpawnCodeDirtyTree, dirtyMsg)
 	}
 	prep.dirtyTreeSHA = dirtySHA
-	prep.gitHead, _ = gitLine(ctx, prep.topRoot, "rev-parse", "HEAD")
+	head, err := spawnResolveGitHead(ctx, prep.topRoot)
+	if err != nil {
+		return spawnPrepFail(SpawnExitError, SpawnCodeAPIError, err.Error())
+	}
+	prep.gitHead = head
 	prep.planCheckboxDigest = spawnPlanCheckboxDigest(prep.home, prep.topRoot)
 	model, src, err := spawnResolveModel(ctx, prep.home, prep.topRoot, prep.env.convID, prep.pol, opts)
-	if err != nil || strings.TrimSpace(model) == "" || spawnHasControlChar(model) {
-		return spawnPrepFail(SpawnExitGuard, SpawnCodeModelUnavailable, fmt.Sprintf("unable to resolve model: %v", err))
+	if reason := spawnModelFailureReason(model, err); reason != "" {
+		return spawnPrepFail(SpawnExitGuard, SpawnCodeModelUnavailable, "unable to resolve model: "+reason)
 	}
 	prep.model, prep.modelSource = model, src
 	return prep, SpawnResult{}, nil
+}
+
+func spawnModelFailureReason(model string, err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	if strings.TrimSpace(model) == "" {
+		return "empty model id"
+	}
+	if spawnHasControlChar(model) {
+		return "model contains control characters"
+	}
+	return ""
 }
 
 func spawnExecute(ctx context.Context, p spawnPrepared, opts SpawnOptions) (SpawnResult, error) {

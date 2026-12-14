@@ -69,33 +69,33 @@ func extractKickoffSection(body string) string {
 	return strings.Join(out, "\n")
 }
 
-// unwrapKickoffFence extracts the raw text inside the first fenced block of a
-// ## Kickoff section, or returns the trimmed section when no fence wraps it.
+// unwrapKickoffFence extracts the raw text inside an outer fenced block that
+// wraps the entire ## Kickoff section, or returns the trimmed section intact.
 func unwrapKickoffFence(section string) string {
-	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(section), "\r\n", "\n"), "\n")
-	startIdx := -1
-	var fenceChar byte
-	var fenceLen int
-	for i, line := range lines {
-		ch, n := kickoffFenceRun(strings.TrimSpace(line))
-		if n >= 3 {
-			startIdx, fenceChar, fenceLen = i, ch, n
-			break
+	trimmedSection := strings.TrimSpace(section)
+	if trimmedSection == "" {
+		return ""
+	}
+	lines := strings.Split(strings.ReplaceAll(trimmedSection, "\r\n", "\n"), "\n")
+	firstTrim := strings.TrimSpace(lines[0])
+	fenceChar, fenceLen := kickoffFenceRun(firstTrim)
+	if fenceLen < 3 || len(lines) < 2 {
+		return trimmedSection
+	}
+	if fenceChar == '`' && strings.ContainsRune(firstTrim[fenceLen:], '`') {
+		return trimmedSection
+	}
+	for i := 1; i < len(lines); i++ {
+		lineTrim := strings.TrimSpace(lines[i])
+		ch, n := kickoffFenceRun(lineTrim)
+		if ch == fenceChar && n >= fenceLen && strings.TrimLeft(lineTrim, string(fenceChar)) == "" {
+			if i != len(lines)-1 {
+				return trimmedSection
+			}
+			return strings.TrimSpace(strings.Join(lines[1:i], "\n"))
 		}
 	}
-	if startIdx < 0 {
-		return strings.TrimSpace(section)
-	}
-	var inner []string
-	for _, line := range lines[startIdx+1:] {
-		trimmed := strings.TrimSpace(line)
-		ch, n := kickoffFenceRun(trimmed)
-		if ch == fenceChar && n >= fenceLen && strings.TrimLeft(trimmed, string(fenceChar)) == "" {
-			break
-		}
-		inner = append(inner, line)
-	}
-	return strings.TrimSpace(strings.Join(inner, "\n"))
+	return trimmedSection
 }
 
 func kickoffFenceRun(trimmed string) (byte, int) {

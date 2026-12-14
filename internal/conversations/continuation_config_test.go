@@ -282,3 +282,74 @@ func TestContinuationGlobalOffDoesNotResurrectSiblingProject(t *testing.T) {
 		t.Fatalf("projB after global on = (%+v, %v), want enabled global with max_hops=3", polB, ok)
 	}
 }
+
+func TestContHasSentinelFailsClosedOnNonNotExistLstatError(t *testing.T) {
+	t.Parallel()
+
+	// Must-pass: absent sentinel dirs (ENOENT -> fs.ErrNotExist) keep continuation enabled.
+	home := t.TempDir()
+	projClean := t.TempDir()
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projClean}); err != nil {
+		t.Fatalf("ContinuationOn(projClean): %v", err)
+	}
+	if g, p := contHasSentinel(home, projClean); g || p {
+		t.Fatalf("contHasSentinel(clean) = (%v, %v), want (false, false)", g, p)
+	}
+	if pol, ok := ContinuationEnabledForProject(home, projClean); !ok || !pol.Enabled || pol.Source != "project" {
+		t.Fatalf("clean project policy = (%+v, %v), want enabled project", pol, ok)
+	}
+
+	// Must-fail-closed: regular file at .agents/scratch triggers ENOTDIR on Lstat(sentinel).
+	projBad := t.TempDir()
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projBad}); err != nil {
+		t.Fatalf("ContinuationOn(projBad): %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(projBad, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projBad, ".agents", "scratch"), []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if g, p := contHasSentinel("", projBad); g || !p {
+		t.Fatalf("contHasSentinel(ENOTDIR project) = (%v, %v), want (false, true)", g, p)
+	}
+	if pol, ok := ContinuationEnabledForProject(home, projBad); ok || pol.Enabled || pol.Source != "sentinel" {
+		t.Fatalf("ENOTDIR project policy = (%+v, %v), want disabled sentinel", pol, ok)
+	}
+
+	// Must-fail-closed: regular file at global sentinel parent dir triggers ENOTDIR.
+	homeBad := t.TempDir()
+	globalStateDir := filepath.Dir(ContinuationGlobalSentinelPath(homeBad))
+	if err := os.MkdirAll(filepath.Dir(globalStateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(globalStateDir, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if g, p := contHasSentinel(homeBad, ""); !g || p {
+		t.Fatalf("contHasSentinel(ENOTDIR global) = (%v, %v), want (true, false)", g, p)
+	}
+	pol := ResolveContinuationPolicy(homeBad, projClean, ContinuationConfig{Enabled: true}, true)
+	if pol.Enabled || pol.Source != "sentinel" {
+		t.Fatalf("ResolveContinuationPolicy(ENOTDIR global) = %+v, want disabled sentinel", pol)
+	}
+
+	// Must-fail-closed on EACCES (non-root only).
+	if os.Geteuid() != 0 {
+		projPerm := t.TempDir()
+		if _, _, err := ContinuationOn(home, ContinuationOnOptions{ProjectRoot: projPerm}); err != nil {
+			t.Fatalf("ContinuationOn(projPerm): %v", err)
+		}
+		scratchDir := filepath.Join(projPerm, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(scratchDir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(scratchDir, 0o700) })
+		if pol, ok := ContinuationEnabledForProject(home, projPerm); ok || pol.Enabled || pol.Source != "sentinel" {
+			t.Fatalf("EACCES project policy = (%+v, %v), want disabled sentinel", pol, ok)
+		}
+	}
+}

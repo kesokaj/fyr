@@ -139,7 +139,7 @@ func buildLightweightSubagentSections(o Options, sc *Scope, dir string, in HookI
 			meta.CompactedGeneration = max(1, state.GenerationID)
 		}
 	}
-	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state); warnFull != "" {
+	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state, false); warnFull != "" {
 		sections = append(sections, warnFull)
 		meta.ContextKneeWarning = warnShort
 	}

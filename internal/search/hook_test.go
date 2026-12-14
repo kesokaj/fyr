@@ -1157,3 +1157,56 @@ func TestContextKneeAutoContinueCue(t *testing.T) {
 		})
 	}
 }
+
+func TestContextKneeAutoContinueSuppressedForSubagent(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name         string
+		extraFields  map[string]any
+		wantSubagent bool
+		wantAutoHint bool
+	}{
+		{
+			name:         "main_turn_retains_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high"},
+			wantSubagent: false,
+			wantAutoHint: true,
+		},
+		{
+			name:         "subagent_role_suppresses_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high", "agentName": "reviewer"},
+			wantSubagent: true,
+			wantAutoHint: false,
+		},
+		{
+			name:         "subagent_parent_conv_suppresses_auto_spawn_hint",
+			extraFields:  map[string]any{"modelName": "gemini-4-neon-high", "parentConversationId": "conv-parent-1"},
+			wantSubagent: true,
+			wantAutoHint: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := setupHookRepo(t)
+			home := t.TempDir()
+			if _, _, err := conversations.ContinuationOn(home, conversations.ContinuationOnOptions{ProjectRoot: dir}); err != nil {
+				t.Fatalf("ContinuationOn: %v", err)
+			}
+			transcript := filepath.Join(t.TempDir(), "knee-sub-"+tc.name+".jsonl")
+			msg, b := runKneeHookTurn(t, home, dir, transcript, "conv-knee-sub-"+tc.name, 1, tc.extraFields, 1_220_000)
+			assertKneeBanner(t, msg, b, ">= 300K 60% model knee")
+			if tc.wantSubagent && !strings.Contains(msg, "subagent fast-path:") {
+				t.Fatalf("expected subagent fast-path notice in systemMessage:\n%s", msg)
+			}
+			if got := strings.Contains(b.TokenKneeWarning, "auto-spawn enabled"); got != tc.wantAutoHint {
+				t.Errorf("TokenKneeWarning auto-spawn enabled = %v, want %v: %q", got, tc.wantAutoHint, b.TokenKneeWarning)
+			}
+			if gotMsg := strings.Contains(msg, "auto-spawn enabled"); gotMsg != tc.wantAutoHint {
+				t.Errorf("systemMessage auto-spawn enabled = %v, want %v:\n%s", gotMsg, tc.wantAutoHint, msg)
+			}
+		})
+	}
+}

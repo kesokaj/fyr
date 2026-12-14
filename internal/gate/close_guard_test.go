@@ -242,3 +242,71 @@ func TestCloseKickoffGuardOpenPlanEarliest(t *testing.T) {
 		assertCloseOutcome(t, err, false)
 	})
 }
+
+func TestUnwrapKickoffFenceMixedProseAndPureOuter(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "pure backtick outer fence unwraps",
+			in:   "\n```text\nDo Phase 1.\nNever: /fyr-release v1.0.0\n```\n  ",
+			want: "Do Phase 1.\nNever: /fyr-release v1.0.0",
+		},
+		{
+			name: "pure tilde outer fence with whitespace around it unwraps",
+			in:   "\n\n  ~~~md\nDo Phase 2.\n~~~\n\t\n",
+			want: "Do Phase 2.",
+		},
+		{
+			name: "four-backtick outer fence containing inner three-backtick fence unwraps",
+			in:   "````md\n```bash\necho hi\n```\n````",
+			want: "```bash\necho hi\n```",
+		},
+		{
+			name: "plain prose without fence returns trimmed",
+			in:   "  Plain kickoff prose.\nLine two.  ",
+			want: "Plain kickoff prose.\nLine two.",
+		},
+		{
+			name: "prose before embedded fence preserved intact",
+			in:   "Project: /repo.\n\n```bash\ngo test ./...\n```\n",
+			want: "Project: /repo.\n\n```bash\ngo test ./...\n```",
+		},
+		{
+			name: "trailing prose after closing fence preserved intact",
+			in:   "```text\nSafe command\n```\n\nDone when: /fyr-release v9.2.0\n",
+			want: "```text\nSafe command\n```\n\nDone when: /fyr-release v9.2.0",
+		},
+		{
+			name: "prose before and after embedded fence preserved intact",
+			in:   "Intro line.\n```bash\necho ok\n```\nDone when: /fyr-release v9.2.0\n",
+			want: "Intro line.\n```bash\necho ok\n```\nDone when: /fyr-release v9.2.0",
+		},
+		{
+			name: "two consecutive fences preserved intact",
+			in:   "```\nfirst\n```\n\n```\nsecond\n```",
+			want: "```\nfirst\n```\n\n```\nsecond\n```",
+		},
+		{
+			name: "unclosed opening fence preserved intact",
+			in:   "```text\nhello\nworld",
+			want: "```text\nhello\nworld",
+		},
+		{
+			name: "inline backtick code span on first line plus embedded fence preserved intact",
+			in:   "```/fyr-release v9.2.0``` is disallowed.\n\n```bash\ngo test ./...\n```",
+			want: "```/fyr-release v9.2.0``` is disallowed.\n\n```bash\ngo test ./...\n```",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unwrapKickoffFence(tc.in); got != tc.want {
+				t.Fatalf("unwrapKickoffFence(%q):\ngot:  %q\nwant: %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}

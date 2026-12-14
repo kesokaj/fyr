@@ -55,18 +55,7 @@ func spawnReadLastModel(repoRoot, convID string, opts SpawnOptions) string {
 
 func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
 	if opts.ModelPicker != nil {
-		m, src, err := opts.ModelPicker(ctx, home, role, callerModel)
-		m = strings.TrimSpace(m)
-		if err != nil || m == "" {
-			return "", "", fmt.Errorf("%w: %v", ErrSpawnModelMissing, err)
-		}
-		if spawnHasControlChar(m) {
-			return "", "", fmt.Errorf("%w: picked model contains control characters", ErrSpawnModelMissing)
-		}
-		if src == "" {
-			src = source
-		}
-		return m, src, nil
+		return spawnPickCustomModel(ctx, home, role, callerModel, source, opts)
 	}
 	cat, found, err := models.LoadCatalog(home)
 	if err != nil {
@@ -86,11 +75,32 @@ func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source 
 		Policy:       &pol,
 	}, role, "")
 	picked := strings.TrimSpace(pick.Model)
-	if err != nil || picked == "" {
+	if err != nil {
 		return "", "", fmt.Errorf("%w: pick role %q: %v", ErrSpawnModelMissing, role, err)
+	}
+	if picked == "" {
+		return "", "", fmt.Errorf("%w: pick role %q: empty model id", ErrSpawnModelMissing, role)
 	}
 	if spawnHasControlChar(picked) {
 		return "", "", fmt.Errorf("%w: picked model for role %q contains control characters", ErrSpawnModelMissing, role)
 	}
 	return picked, source, nil
+}
+
+func spawnPickCustomModel(ctx context.Context, home, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
+	m, src, err := opts.ModelPicker(ctx, home, role, callerModel)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: %v", ErrSpawnModelMissing, err)
+	}
+	m = strings.TrimSpace(m)
+	if m == "" {
+		return "", "", fmt.Errorf("%w: empty model id", ErrSpawnModelMissing)
+	}
+	if spawnHasControlChar(m) {
+		return "", "", fmt.Errorf("%w: picked model contains control characters", ErrSpawnModelMissing)
+	}
+	if src == "" {
+		src = source
+	}
+	return m, src, nil
 }

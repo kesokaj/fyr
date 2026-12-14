@@ -321,11 +321,11 @@ func SaveContinuationConfig(home string, cfg ContinuationConfig) error {
 func contHasSentinel(home, projectRoot string) (global, project bool) {
 	if home != "" {
 		_, err := os.Lstat(ContinuationGlobalSentinelPath(home))
-		global = err == nil
+		global = err == nil || !errors.Is(err, fs.ErrNotExist)
 	}
 	if strings.TrimSpace(projectRoot) != "" {
 		_, err := os.Lstat(ContinuationProjectSentinelPath(projectRoot))
-		project = err == nil
+		project = err == nil || !errors.Is(err, fs.ErrNotExist)
 	}
 	return global, project
 }
