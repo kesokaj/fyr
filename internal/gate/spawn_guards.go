@@ -31,7 +31,7 @@ const (
 var (
 	spawnReleaseDirectiveRe = regexp.MustCompile(
 		`(?i)(?:^|[^a-zA-Z0-9_/-])/fyr-release(?:\s|$|[^a-zA-Z0-9_/-])|\bgit` +
-			spawnGitFlagOpt + `\s+tag` + spawnGitFlagOpt + `\s+v(?:\d|[xX]\.)`,
+			spawnGitFlagOpt + `\s+tag` + spawnGitFlagOpt + `(?:\s+--)?\s+["']?v(?:\d|[xX]\.)`,
 	)
 	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
 	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)

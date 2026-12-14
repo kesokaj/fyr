@@ -6,7 +6,7 @@ For the full interview-to-DoD lifecycle, read the [Workflow Guide](../Workflow.m
 
 ## Deterministic build control
 
-Six Go verbs in `internal/gate` inspect repository state directly instead of trusting prose claims. They enforce write-lease scope, secret hygiene, clean merges, intent alignment, compaction checkpoints, and verified handoffs.
+Seven Go verbs in `internal/gate` inspect repository state directly instead of trusting prose claims. They enforce write-lease scope, secret hygiene, clean merges, intent alignment, compaction checkpoints, verified handoffs, and opt-in auto-handoff continuation.
 
 ```mermaid
 sequenceDiagram
