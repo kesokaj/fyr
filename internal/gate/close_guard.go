@@ -69,6 +69,49 @@ func extractKickoffSection(body string) string {
 	return strings.Join(out, "\n")
 }
 
+// unwrapKickoffFence extracts the raw text inside the first fenced block of a
+// ## Kickoff section, or returns the trimmed section when no fence wraps it.
+func unwrapKickoffFence(section string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.TrimSpace(section), "\r\n", "\n"), "\n")
+	startIdx := -1
+	var fenceChar byte
+	var fenceLen int
+	for i, line := range lines {
+		ch, n := kickoffFenceRun(strings.TrimSpace(line))
+		if n >= 3 {
+			startIdx, fenceChar, fenceLen = i, ch, n
+			break
+		}
+	}
+	if startIdx < 0 {
+		return strings.TrimSpace(section)
+	}
+	var inner []string
+	for _, line := range lines[startIdx+1:] {
+		trimmed := strings.TrimSpace(line)
+		ch, n := kickoffFenceRun(trimmed)
+		if ch == fenceChar && n >= fenceLen && strings.TrimLeft(trimmed, string(fenceChar)) == "" {
+			break
+		}
+		inner = append(inner, line)
+	}
+	return strings.TrimSpace(strings.Join(inner, "\n"))
+}
+
+func kickoffFenceRun(trimmed string) (byte, int) {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0
+	}
+	ch, n := trimmed[0], 0
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0
+	}
+	return ch, n
+}
+
 func stripNeverClauses(kickoff string) string {
 	lines := strings.Split(strings.ReplaceAll(kickoff, "\r\n", "\n"), "\n")
 	var out []string

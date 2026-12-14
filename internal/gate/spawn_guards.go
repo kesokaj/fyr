@@ -1,0 +1,325 @@
+package gate
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
+)
+
+const spawnMaxPromptBytes = 1 << 20
+
+var (
+	spawnReleaseDirectiveRe = regexp.MustCompile(`(?i)(?:^|[^a-zA-Z0-9_/-])/fyr-release(?:\s|$|[^a-zA-Z0-9_/-])|\bgit\s+tag(?:\s+-[a-zA-Z0-9]+)*\s+v(?:\d|[xX]\.)`)
+	spawnAsWorkerRe         = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
+	spawnPlanIDRe           = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
+)
+
+func spawnCheckWorkerEnvAndGit(ctx context.Context, mainRoot, topRoot, convID string, getenv func(string) string, opts SpawnOptions) string {
+	if !trail.SameDir(mainRoot, topRoot) {
+		return "refused in linked git worktree (worker mode)"
+	}
+	if branch, err := gitLine(ctx, topRoot, "rev-parse", "--abbrev-ref", "HEAD"); err == nil && strings.HasPrefix(branch, "work/") {
+		return fmt.Sprintf("refused on worker branch %q", branch)
+	}
+	if strings.TrimSpace(getenv("FYR_CHILD")) == "1" {
+		return "refused when FYR_CHILD=1 (worker mode)"
+	}
+	if !opts.AllowEvalModel && strings.TrimSpace(getenv("FYR_EVAL_MODEL")) != "" {
+		return "refused when FYR_EVAL_MODEL is set (eval/worker mode)"
+	}
+	roleFn := opts.SessionAgentRole
+	if roleFn == nil {
+		roleFn = search.SessionAgentRole
+	}
+	if role := strings.TrimSpace(roleFn(topRoot, convID)); role != "" && !strings.EqualFold(role, "main") {
+		return fmt.Sprintf("refused for non-main session agent_role %q", role)
+	}
+	return ""
+}
+
+func spawnHasWorkerKickoffMarkers(kickoff string) string {
+	nonNever := stripNeverClauses(kickoff)
+	low := strings.ToLower(nonNever)
+	if strings.Contains(low, "project: this clone") {
+		return "refused worker brief kickoff (Project: this clone)"
+	}
+	if spawnAsWorkerRe.MatchString(nonNever) {
+		return "refused worker brief kickoff (as a worker)"
+	}
+	if strings.Contains(low, "standing approvals") && strings.Contains(low, "work/") {
+		return "refused worker brief kickoff (Standing approvals with work/ branch)"
+	}
+	return ""
+}
+
+func spawnCheckReleaseLocks(topRoot string) string {
+	for _, name := range []string{"release.lock", "preflight.lock"} {
+		p := filepath.Join(topRoot, ".agents", "scratch", name)
+		_, err := os.Lstat(p)
+		if err == nil {
+			return fmt.Sprintf("refused while .agents/scratch/%s is active", name)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Sprintf("refused: cannot inspect .agents/scratch/%s: %v", name, err)
+		}
+	}
+	return ""
+}
+
+func spawnHasReleaseDirective(kickoff string) bool {
+	nonNever := stripNeverClauses(kickoff)
+	return spawnReleaseDirectiveRe.MatchString(nonNever)
+}
+
+func spawnIsSecretPromptPath(path string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
+	if base == "" || strings.HasPrefix(base, ".env") {
+		return true
+	}
+	return isSecretFilename(path)
+}
+
+func spawnReadPromptFile(path string) (string, int, string, error) {
+	if spawnIsSecretPromptPath(path) {
+		return "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", filepath.Base(path))
+	}
+	f, err := trail.OpenRegular(path)
+	if err != nil {
+		if errors.Is(err, trail.ErrStampSymlink) || errors.Is(err, trail.ErrStampNotRegular) {
+			return "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlink or non-regular prompt file %q", path)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
+		}
+		return "", SpawnExitError, SpawnCodeAPIError, fmt.Errorf("open prompt file: %v", err)
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, spawnMaxPromptBytes+1))
+	if err != nil {
+		return "", SpawnExitError, SpawnCodeAPIError, fmt.Errorf("read prompt file: %v", err)
+	}
+	if len(data) > spawnMaxPromptBytes {
+		return "", SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file exceeds %d bytes", spawnMaxPromptBytes)
+	}
+	return string(data), SpawnExitOK, SpawnCodeOK, nil
+}
+
+func spawnIsNothingQueued(prompt string) bool {
+	trimmed := strings.TrimSpace(prompt)
+	if trimmed == "" {
+		return true
+	}
+	if spawnStartsNothingQueued(strings.ToLower(trimmed)) {
+		return true
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(stripNeverClauses(trimmed), "\r\n", "\n"), "\n") {
+		if spawnStartsNothingQueued(strings.ToLower(strings.TrimSpace(line))) {
+			return true
+		}
+	}
+	return false
+}
+
+func spawnStartsNothingQueued(low string) bool {
+	const prefix = "nothing queued"
+	if !strings.HasPrefix(low, prefix) {
+		return false
+	}
+	if len(low) == len(prefix) {
+		return true
+	}
+	r := rune(low[len(prefix)])
+	return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+}
+
+func spawnCheckTreeAndDigest(ctx context.Context, topRoot string, allowDirty, handoffVerified bool) (string, string, error) {
+	statusOut, err := gitBytes(ctx, topRoot, "status", "--porcelain")
+	if err != nil {
+		return "", "", fmt.Errorf("git status: %w", err)
+	}
+	if len(bytes.TrimSpace(statusOut)) == 0 {
+		return "", "", nil
+	}
+	if !allowDirty {
+		return "", "working tree is dirty; commit changes or pass --allow-dirty with a stored handoff or compact ledger", nil
+	}
+	if !handoffVerified && !spawnHasCompactLedger(topRoot) {
+		return "", "--allow-dirty requires a verified --handoff ID or a regular .agents/scratch/compact-*.md ledger", nil
+	}
+	sha, err := spawnComputeDirtyTreeSHA(ctx, topRoot)
+	if err != nil {
+		return "", "", err
+	}
+	return sha, "", nil
+}
+
+func spawnHasCompactLedger(topRoot string) bool {
+	agentsDir := filepath.Join(topRoot, ".agents")
+	scratchDir := filepath.Join(agentsDir, "scratch")
+	for _, d := range []string{agentsDir, scratchDir} {
+		fi, err := os.Lstat(d)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false
+		}
+	}
+	entries, err := os.ReadDir(scratchDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, "compact-") || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		fi, err := os.Lstat(filepath.Join(scratchDir, name))
+		if err == nil && fi.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
+func spawnComputeDirtyTreeSHA(ctx context.Context, topRoot string) (string, error) {
+	h := sha256.New()
+	diffHead, err := gitBytes(ctx, topRoot, "diff", "HEAD", "--no-color", "--no-ext-diff")
+	if err != nil {
+		diffWork, _ := gitBytes(ctx, topRoot, "diff", "--no-color", "--no-ext-diff")
+		diffHead = diffWork
+	}
+	diffCached, _ := gitBytes(ctx, topRoot, "diff", "--cached", "--no-color", "--no-ext-diff")
+	_, _ = h.Write([]byte("diff-head\x00"))
+	_, _ = h.Write(diffHead)
+	_, _ = h.Write([]byte("\x00diff-cached\x00"))
+	_, _ = h.Write(diffCached)
+	if err := spawnHashUntrackedFiles(ctx, topRoot, h); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func spawnHashUntrackedFiles(ctx context.Context, topRoot string, h io.Writer) error {
+	raw, err := gitBytes(ctx, topRoot, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return fmt.Errorf("git ls-files: %w", err)
+	}
+	var paths []string
+	for _, p := range bytes.Split(raw, []byte{0}) {
+		if len(p) > 0 {
+			paths = append(paths, string(p))
+		}
+	}
+	slices.Sort(paths)
+	for _, rel := range paths {
+		spawnHashOneUntracked(topRoot, rel, h)
+	}
+	return nil
+}
+
+func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
+	_, _ = io.WriteString(h, "\x00untracked\x00"+rel+"\x00")
+	full := filepath.Join(topRoot, filepath.FromSlash(rel))
+	fi, err := os.Lstat(full)
+	if err != nil {
+		_, _ = io.WriteString(h, "stat-err")
+		return
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		target, _ := os.Readlink(full)
+		_, _ = io.WriteString(h, "symlink\x00"+target)
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		_, _ = io.WriteString(h, "mode\x00"+fi.Mode().String())
+		return
+	}
+	f, err := trail.OpenRegular(full)
+	if err != nil {
+		_, _ = io.WriteString(h, "open-err")
+		return
+	}
+	defer f.Close()
+	_, _ = io.Copy(h, f)
+}
+
+func spawnPlanCheckboxDigest(home, topRoot string) string {
+	recs, ok, err := brain.ReadScope(home, topRoot)
+	if err != nil || !ok {
+		return "none"
+	}
+	var plans []brain.Record
+	for _, r := range recs {
+		if r.Kind == "plan" && r.Status == "open" {
+			plans = append(plans, r)
+		}
+	}
+	if len(plans) == 0 {
+		return "none"
+	}
+	slices.SortFunc(plans, func(a, b brain.Record) int {
+		return strings.Compare(a.ID, b.ID)
+	})
+	h := sha256.New()
+	for _, p := range plans {
+		spawnHashPlanCheckboxes(p.ID, p.Body, h)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func spawnHashPlanCheckboxes(planID, body string, h io.Writer) {
+	var fenceChar byte
+	fenceLen := 0
+	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if fenceLen > 0 {
+			ch, n := kickoffFenceRun(trimmed)
+			if ch == fenceChar && n >= fenceLen && strings.TrimLeft(trimmed, string(fenceChar)) == "" {
+				fenceLen = 0
+			}
+			continue
+		}
+		if ch, n := kickoffFenceRun(trimmed); n >= 3 {
+			fenceChar, fenceLen = ch, n
+			continue
+		}
+		if spawnIsCheckboxLine(trimmed) {
+			_, _ = io.WriteString(h, planID+"|"+trimmed+"\n")
+		}
+	}
+}
+
+func spawnIsCheckboxLine(trimmed string) bool {
+	for _, prefix := range []string{"- [ ] ", "- [x] ", "- [X] ", "- [-] ", "* [ ] ", "* [x] ", "* [X] ", "* [-] "} {
+		if strings.HasPrefix(trimmed, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func spawnHasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func spawnExtractPlanID(text string) string {
+	return spawnPlanIDRe.FindString(text)
+}
