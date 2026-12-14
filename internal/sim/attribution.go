@@ -29,16 +29,16 @@ func NormalizeDiffSignature(unifiedDiff string) string {
 func simCollectDiffLines(unifiedDiff string) []string {
 	seen := map[string]struct{}{}
 	var out []string
-	inHunk, seenHunk := false, false
+	inHunk, seenHunk, seenGitHeader := false, false, false
 	for _, raw := range strings.Split(unifiedDiff, "\n") {
 		line := strings.TrimRight(raw, "\r")
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			inHunk = false
+			inHunk, seenGitHeader = false, true
 		case strings.HasPrefix(line, "@@ "):
 			inHunk, seenHunk = true, true
 		default:
-			if norm, ok := simNormalizeDiffLine(line, inHunk, seenHunk); ok {
+			if norm, ok := simNormalizeDiffLine(line, inHunk, seenHunk, seenGitHeader); ok {
 				if _, dup := seen[norm]; !dup {
 					seen[norm] = struct{}{}
 					out = append(out, norm)
@@ -50,11 +50,11 @@ func simCollectDiffLines(unifiedDiff string) []string {
 	return out
 }
 
-func simNormalizeDiffLine(line string, inHunk, seenHunk bool) (string, bool) {
+func simNormalizeDiffLine(line string, inHunk, seenHunk, seenGitHeader bool) (string, bool) {
 	if len(line) == 0 || (line[0] != '+' && line[0] != '-') {
 		return "", false
 	}
-	if simIsUnifiedDiffHeader(line, inHunk, seenHunk) {
+	if simIsUnifiedDiffHeader(line, inHunk, seenHunk, seenGitHeader) {
 		return "", false
 	}
 	body := strings.TrimSpace(line[1:])
@@ -64,11 +64,11 @@ func simNormalizeDiffLine(line string, inHunk, seenHunk bool) (string, bool) {
 	return line[:1] + body, true
 }
 
-func simIsUnifiedDiffHeader(line string, inHunk, seenHunk bool) bool {
+func simIsUnifiedDiffHeader(line string, inHunk, seenHunk, seenGitHeader bool) bool {
 	if inHunk {
 		return false
 	}
-	if !seenHunk {
+	if !seenHunk && !seenGitHeader {
 		return simIsExplicitGitHeader(line)
 	}
 	return line == "+++" || strings.HasPrefix(line, "+++ ") || strings.HasPrefix(line, "+++\t") ||
@@ -76,8 +76,8 @@ func simIsUnifiedDiffHeader(line string, inHunk, seenHunk bool) bool {
 }
 
 func simIsExplicitGitHeader(line string) bool {
-	return strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, "--- /dev/null") ||
-		strings.HasPrefix(line, "+++ b/") || strings.HasPrefix(line, "+++ /dev/null")
+	return strings.HasPrefix(line, "--- a/") || strings.HasPrefix(line, `--- "a/`) || strings.HasPrefix(line, "--- /dev/null") ||
+		strings.HasPrefix(line, "+++ b/") || strings.HasPrefix(line, `+++ "b/`) || strings.HasPrefix(line, "+++ /dev/null")
 }
 
 func simCompareDiffLines(a, b string) int {

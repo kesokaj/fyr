@@ -50,7 +50,7 @@ func encodeSIMNDJSON(exp brain.SIMStateExport) ([]byte, string, error) {
 }
 
 func sanitizeSIMProblem(p brain.SIMProblem) brain.SIMProblem {
-	p.RootCause = scrubSIMText(p.RootCause)
+	p.RootCause = trail.TruncateUTF8(scrubSIMText(p.RootCause), sim.MaxRootCauseBytes)
 	// NormRootCause is recomputed from RootCause on import; clearing it prevents
 	// lowercased space-separated tokens or usernames leaking past redaction.
 	p.NormRootCause = ""
@@ -69,7 +69,7 @@ func sanitizeSIMAttempt(a brain.SIMAttempt) brain.SIMAttempt {
 	a.PolicyModel = scrubSIMText(a.PolicyModel)
 	a.ProjectScope = scrubSIMText(a.ProjectScope)
 	a.Files = scrubSIMStrings(a.Files)
-	a.What = scrubSIMText(a.What)
+	a.What = trail.TruncateUTF8(scrubSIMText(a.What), sim.MaxWhatBytes)
 	a.PredictedRows = scrubSIMStrings(a.PredictedRows)
 	a.PredictedSignals = scrubSIMStrings(a.PredictedSignals)
 	a.FixedRows = scrubSIMStrings(a.FixedRows)

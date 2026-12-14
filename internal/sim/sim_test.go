@@ -442,6 +442,28 @@ func TestSIMNormalizeDiffHeaderAndPairing(t *testing.T) {
 		t.Fatalf("NormalizeDiffSignature(headersOnly) = %q, want empty", got)
 	}
 
+	// Must-fail: quoted path as the FIRST (or only) file drops file headers cleanly.
+	quotedFirst := strings.Join([]string{
+		`diff --git "a/skills/my skill/SKILL.md" "b/skills/my skill/SKILL.md"`,
+		`--- "a/skills/my skill/SKILL.md"`,
+		`+++ "b/skills/my skill/SKILL.md"`,
+		"@@ -1 +1 @@",
+		"-old",
+		"+new",
+	}, "\n")
+	if got := NormalizeDiffSignature(quotedFirst); got != "+new\n-old" {
+		t.Fatalf("NormalizeDiffSignature(quotedFirst) = %q, want %q", got, "+new\n-old")
+	}
+	quotedSynth := strings.Join([]string{
+		`--- "a/skills/my skill/SKILL.md"`,
+		`+++ "b/skills/my skill/SKILL.md"`,
+		"--- comment",
+		"+++ item",
+	}, "\n")
+	if got := NormalizeDiffSignature(quotedSynth); got != "+++ item\n--- comment" {
+		t.Fatalf("NormalizeDiffSignature(quotedSynth) = %q, want %q", got, "+++ item\n--- comment")
+	}
+
 	// Paired +/- sorting by (line[1:], line[0]) keeps paired removals and additions
 	// together under the 4 KiB cap instead of dropping all '-' lines after '+' lines.
 	var paired strings.Builder

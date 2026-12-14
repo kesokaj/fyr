@@ -433,14 +433,16 @@ func testSIMRedactionExpansionClamped(t *testing.T) {
 	// across a multi-byte UTF-8 rune boundary (227 * 18 = 4086 B + "+" + "é"*20 = 4127 B).
 	srcHome := t.TempDir()
 	tNow := time.Date(2026, 12, 14, 11, 0, 0, 0, time.UTC)
-	tokPrefix := "gh" + "p_"
+	tokPrefix := strings.Join([]string{"gh", "p_"}, "")
 	tokLine := "+" + tokPrefix + "1"
 	expandingDiff := strings.Repeat(tokLine+"\n", 227) + "+" + strings.Repeat("é", 20)
 	nearCapCue := strings.Repeat("a", sim.MaxCueBytes-20) + " /Users/alice/work"
+	nearCapRootCause := strings.Repeat("r", sim.MaxRootCauseBytes-10) + " " + tokPrefix + "1"
+	nearCapWhat := strings.Repeat("w", sim.MaxWhatBytes-10) + " " + tokPrefix + "1"
 	mustRecordSIM(t, srcHome, brain.SIMRecordInput{
-		RootCause:   "Redaction expansion round-trip",
+		RootCause:   nearCapRootCause,
 		SourceKind:  "auto_harness_edit",
-		What:        "Clamped cue and diff_sig",
+		What:        nearCapWhat,
 		EvalVerdict: "not_kept",
 		Cue:         nearCapCue,
 		DiffSig:     expandingDiff,
@@ -463,6 +465,12 @@ func testSIMRedactionExpansionClamped(t *testing.T) {
 	gotDiff := det.Attempts[0].DiffSig
 	if len(gotDiff) > sim.MaxDiffSigBytes || !utf8.ValidString(gotDiff) || strings.Contains(gotDiff, tokPrefix) || !strings.Contains(gotDiff, "[redacted by fyr]") {
 		t.Fatalf("imported DiffSig invalid or leaked (len=%d, validUTF8=%v)", len(gotDiff), utf8.ValidString(gotDiff))
+	}
+	if len(det.Problem.RootCause) > sim.MaxRootCauseBytes || !utf8.ValidString(det.Problem.RootCause) || strings.Contains(det.Problem.RootCause, tokPrefix) {
+		t.Fatalf("imported RootCause invalid or leaked (len=%d, validUTF8=%v)", len(det.Problem.RootCause), utf8.ValidString(det.Problem.RootCause))
+	}
+	if len(det.Attempts[0].What) > sim.MaxWhatBytes || !utf8.ValidString(det.Attempts[0].What) || strings.Contains(det.Attempts[0].What, tokPrefix) {
+		t.Fatalf("imported What invalid or leaked (len=%d, validUTF8=%v)", len(det.Attempts[0].What), utf8.ValidString(det.Attempts[0].What))
 	}
 	gotCue := det.Attempts[0].Cue
 	if len(gotCue) > sim.MaxCueBytes || !utf8.ValidString(gotCue) || strings.Contains(gotCue, "/Users/alice") || !strings.Contains(gotCue, "~/work") {

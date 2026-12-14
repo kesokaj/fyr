@@ -1119,7 +1119,8 @@ func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(t *testing.T) {
 		if strings.Contains(gotStr, "CAPSULE_TAIL_DROP_MARKER") {
 			t.Errorf("Kickoff unexpectedly retained tail beyond baseLimit")
 		}
-		if strings.Contains(gotStr, tok) || strings.Contains(gotStr, "gh"+"p_") {
+		ghPrefix := strings.Join([]string{"gh", "p_"}, "")
+		if strings.Contains(gotStr, tok) || strings.Contains(gotStr, ghPrefix) {
 			t.Errorf("Kickoff leaked synthetic secret")
 		}
 	})
@@ -1142,12 +1143,14 @@ func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(t *testing.T) {
 		_, smallParts := buildDiskTreeIndex(ClassHarnessEdit, top, convs, 0, "", "Proposal: alpha", "SIM_SNIPPET")
 
 		const baseLimit8K = diskTreeKickoffMaxBytes - minDiskTreePointerReserve
-		tok := strings.Join([]string{"gh", "p_", strings.Repeat("b", 36)}, "")
-		// Case A: base between baseLimit and 8 KiB (~7.9 KiB) + secret straddling baseLimit boundary
-		// where redact.Redact expands the trailing 8-byte secret fragment to 17-byte placeholder and must re-clamp.
+		npmPrefix := strings.Join([]string{"np", "m_"}, "")
+		tok := strings.Join([]string{npmPrefix, strings.Repeat("b", 36)}, "")
+		// Case A: base between baseLimit and 8 KiB (~7.9 KiB) with a length-gated
+		// 40-byte npm_ token straddling baseLimit; redacting BEFORE truncating prevents
+		// slicing the token below its regex minimum length and leaking a partial secret.
 		prefix := "STRADDLE_PREAMBLE\n"
 		lines := strings.Repeat(strings.Repeat("p", 63)+"\n", 103)
-		gap := strings.Repeat("p", baseLimit8K-8-len(prefix)-len(lines)-1) + "\n"
+		gap := strings.Repeat("p", baseLimit8K-10-len(prefix)-len(lines)-1) + "\n"
 		straddleBase := prefix + lines + gap + tok + "\n" + strings.Repeat("q", 1200)
 		pA := filepath.Join(t.TempDir(), "k-straddle.md")
 		if err := os.WriteFile(pA, []byte(straddleBase), 0o600); err != nil {
@@ -1170,8 +1173,17 @@ func TestAppendDiskTreeKickoffOversizedBaseAndReRedaction(t *testing.T) {
 				t.Errorf("case A missing %q:\n%s", want, sA)
 			}
 		}
-		if strings.Contains(sA, tok) || strings.Contains(sA, "gh"+"p_") {
-			t.Errorf("case A leaked straddling credential:\n%s", sA)
+		if strings.Contains(sA, tok) || strings.Contains(sA, npmPrefix) {
+			t.Errorf("case A leaked straddling length-gated credential:\n%s", sA)
+		}
+
+		// Case A2: tiny maxBytes smaller than heading + empty fence still clamps strictly <= maxBytes.
+		pTiny := filepath.Join(t.TempDir(), "k-tiny.md")
+		if err := os.WriteFile(pTiny, []byte("TINY_BASE\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if nTiny, err := appendDiskTreeKickoffWith(defaultPorts, pTiny, smallParts, 64); err != nil || nTiny > 64 {
+			t.Fatalf("tiny maxBytes = (%d, %v), want <= 64 and nil err", nTiny, err)
 		}
 
 		// Case B: maxBytes < 3072 clamps reserve to maxBytes/2 (2048 -> baseLimit 1024).
