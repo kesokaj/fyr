@@ -80,7 +80,7 @@ Five deterministic mechanics keep enriched turns fast (`< 30 ms` warm target) an
 2. **Directive precedence (`preInvocationDirective`):** Orders `PASS_THROUGH` > `COORDINATE_SUBTASKS` (advisory, `>= 3` feature/task slices) > `ANSWER_ONLY` / `CORRECTION` > `ENRICH_AND_PROCEED`. `VET_FIRST` and `EXECUTE_IMPROVED_PROMPT` are retired.
 3. **Lean memory recall and explicit slash routing:** Injects up to `4` relevant memories (`validity >= 0.40`) without dumping unrequested multi-KB skill digests or pivot AST slices on routine turns.
 4. **Subtask decomposition (`DecomposeSubtasks`):** Splits multi-clause or multi-package `FEATURE`/`TASK` prompts into up to `6` disjoint `SubtaskSlice` items (never on `BUG`/`REVIEW`), emitting an advisory hint at `>= 3` slices.
-5. **Card rendering and state:** Resolves exact `agy` `model`, display name, and `thinking` effort (`internal/hooks/telemetry/telemetry_model.go`). `vet_history` and `session_meta` persist turn stats, `!`-bypasses, `[CONTEXT_KNEE_WARNING]` dedup, and `CHECKPOINT` offsets.
+5. **Card rendering and state:** Resolves exact `agy` `model`, display name, and `thinking` effort (`internal/hooks/telemetry/telemetry_model.go`). `vet_history`, `session_meta`, and `internal/search/compact_state.go` persist turn stats, `!`-bypasses, `[CONTEXT_KNEE_WARNING]` dedup, and `CHECKPOINT` offsets. On main-turn pre-compact and context-knee cues, `PreInvocation` runs a `< 1 ms` read-only `~/.config/fyr/continuation.json` check to surface auto-continuation hints (suppressed on subagent turns).
 
 ## Read deduplication and file clamping
 

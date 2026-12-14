@@ -167,7 +167,7 @@ flowchart LR
 2. **Choose the close command:**
    - **Single self-contained task:** Run `fyr close --title <title> --body-file <path>` when `.agents/scratch/verify.stamp` is fresh (also syncs `TODO.md` and prepends `LOG.md`). If `verify.stamp` was skipped, run `fyr record add handoff`.
    - **In-session compaction (`[PRE_COMPACT_DUE]` or `TokenKnee`):** Run `fyr checkpoint save --next "<next>"` and `/compact <focus + next>` to continue here.
-   - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Commit, push, and run `fyr metrics ingest` once.
+   - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Commit, push, run `fyr metrics ingest` once, and optionally auto-spawn via `fyr continue spawn` when enabled for approved `who: AI` work.
 
 ### DoD Ownership Matrix
 

@@ -48,7 +48,7 @@ sequenceDiagram
 - **`fyr continue on` / `off` / `status`:** Toggle per-project or `--global` policy in `~/.config/fyr/continuation.json` (`0600`). Bare `fyr continue off` sets the global kill switch.
 - **`fyr continue spawn`:** Calls loopback `CreateConversation` (`internal/conversations/client.go`) with `--handoff`, `--prompt-file`, or stdin, then records lineage in `~/.config/fyr/continuation/chains.json`.
 - **Fail-closed guards:** Blocks dirty trees (unless `--allow-dirty` has a handoff or compact ledger), `max_hops`, zero-progress stalls, worker mode, releases, and secret paths.
-- **Redaction and fallback:** Scrubs sensitive patterns before spawning and exits `3` (`fallback_manual`) when disabled, missing environment variables, or sandbox-blocked.
+- **Redaction and fallback:** Scrubs sensitive patterns before spawning and exits `3` (`"fallback_manual": true` with `code` `"disabled"`, `"missing_env"`, or `"sandbox_blocked"`) for manual fallback.
 
 ## Subagents, parallel workflows, and live model routing
 
