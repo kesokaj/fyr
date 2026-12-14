@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -9,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/auto"
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -577,5 +580,105 @@ func TestAutoVerbPauseAndResume(t *testing.T) {
 	out.Reset()
 	if err := run([]string{"auto", "status", "--home", home}, &out); err != nil || strings.Contains(out.String(), "paused until ") {
 		t.Fatalf("status after resume: err=%v out=%q", err, out.String())
+	}
+}
+
+func TestAutoCheckDraftsCLI(t *testing.T) {
+	home := t.TempDir()
+	work := t.TempDir()
+	t.Chdir(work)
+
+	defaultPath := filepath.Join(".agents", "scratch", "agents", "auto-drafts.jsonl")
+	if err := os.MkdirAll(filepath.Dir(defaultPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	validJSONL := strings.Join([]string{
+		`{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"tighten skill","cue":"when editing skills"}`,
+		`{"kind":"finding","body":"clean note"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(defaultPath, []byte(validJSONL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err := run([]string{"auto", "check-drafts", "--home", home}, &out)
+	if err != nil {
+		t.Fatalf("check-drafts default valid failed: %v\n%s", err, out.String())
+	}
+	if _, serr := os.Stat(brain.Path(home)); !os.IsNotExist(serr) {
+		t.Errorf("check-drafts created brain.db: %v", serr)
+	}
+	if _, serr := os.Stat(metrics.Path(home)); !os.IsNotExist(serr) {
+		t.Errorf("check-drafts created metrics.db: %v", serr)
+	}
+
+	out.Reset()
+	if err := run([]string{"auto", "check-drafts", "--class", "harness-edit", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("check-drafts --json valid failed: %v\n%s", err, out.String())
+	}
+	obj := mustJSONObject(t, "check-drafts valid --json", out.String())
+	if obj["ok"] != true || obj["subcommand"] != "check-drafts" || obj["valid"] != float64(2) || obj["invalid"] != float64(0) || obj["total"] != float64(2) {
+		t.Errorf("unexpected valid --json payload: %v", obj)
+	}
+
+	badFile := filepath.Join(work, "bad.jsonl")
+	badJSONL := strings.Join([]string{
+		`{"kind":"finding","body":"ok"}`,
+		`{"kind":"memory","action":"add","id":"BAD_SLUG","body":"bad"}`,
+		`{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"` + strings.Repeat("x", 161) + `"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(badFile, []byte(badJSONL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "--file", badFile, "--home", home}, &out)
+	if exitOf(err) != 1 || !strings.Contains(out.String(), "line 2:") || !strings.Contains(out.String(), "line 3:") {
+		t.Fatalf("check-drafts invalid text: exit=%d err=%v\n%s", exitOf(err), err, out.String())
+	}
+
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "--file", badFile, "--json", "--home", home}, &out)
+	if exitOf(err) != 1 {
+		t.Fatalf("check-drafts invalid --json exit=%d, want 1\n%s", exitOf(err), out.String())
+	}
+	badObj := mustJSONObject(t, "check-drafts invalid --json", out.String())
+	if badObj["ok"] != false || badObj["valid"] != float64(1) || badObj["invalid"] != float64(2) || badObj["total"] != float64(3) {
+		t.Errorf("unexpected invalid --json payload: %v", badObj)
+	}
+	issues, _ := badObj["issues"].([]any)
+	if len(issues) != 2 {
+		t.Errorf("issues len = %d, want 2: %v", len(issues), badObj)
+	}
+
+	for name, args := range map[string][]string{
+		"missing file":  {"auto", "check-drafts", "--file", filepath.Join(work, "missing.jsonl"), "--home", home},
+		"unknown class": {"auto", "check-drafts", "--file", badFile, "--class", "bogus", "--home", home},
+		"extra arg":     {"auto", "check-drafts", "extra", "--home", home},
+		"bad flag":      {"auto", "check-drafts", "--force", "--home", home},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var uout bytes.Buffer
+			uerr := run(args, &uout)
+			if exitOf(uerr) != 2 {
+				t.Errorf("%s: exit=%d out=%q, want 2", name, exitOf(uerr), uout.String())
+			}
+		})
+	}
+
+	// Missing file with --json also exits 2 and emits valid JSON error envelope.
+	out.Reset()
+	err = run([]string{"auto", "check-drafts", "--file", filepath.Join(work, "missing.jsonl"), "--json", "--home", home}, &out)
+	if exitOf(err) != 2 {
+		t.Fatalf("missing file --json exit=%d, want 2\n%s", exitOf(err), out.String())
+	}
+	var errDoc map[string]any
+	if jerr := json.Unmarshal(out.Bytes(), &errDoc); jerr != nil || errDoc["ok"] != false {
+		t.Errorf("missing file --json invalid: %v\n%s", jerr, out.String())
+	}
+
+	c := newCtx("auto", allVerbs()["auto"], &bytes.Buffer{})
+	if stop, err := c.parse(allVerbs()["auto"], []string{"check-drafts", "--file", defaultPath}); stop || err != nil || c.writesState() {
+		t.Fatalf("check-drafts writesState/parse = (stop=%v err=%v writes=%v)", stop, err, c.writesState())
 	}
 }

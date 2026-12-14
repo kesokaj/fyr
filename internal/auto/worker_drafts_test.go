@@ -128,6 +128,7 @@ func TestCollectAutoDraftsScrubsSecretsBeforeArchiving(t *testing.T) {
 		`{"kind":"finding","body":"clean note"}`,
 		`{"kind":"finding","body":"leaked ` + rawTok + `"}`,
 		`{"kind":"finding","body":"escaped ` + escapedTok + `"}`,
+		`{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"leak ` + rawTok + `"}`,
 		`[redacted by fyr] "` + spoofEscapedTok + `"`,
 		`{"kind":"finding","body":"hdr ` + authHdr + `"}`,
 		pemOpen,
@@ -146,8 +147,8 @@ func TestCollectAutoDraftsScrubsSecretsBeforeArchiving(t *testing.T) {
 	if err != nil {
 		t.Fatalf("collectAutoDrafts: %v", err)
 	}
-	if stats.valid != 1 || stats.invalid != 10 {
-		t.Fatalf("stats = %+v, want valid=1 invalid=10", stats)
+	if stats.valid != 1 || stats.invalid != 11 {
+		t.Fatalf("stats = %+v, want valid=1 invalid=11", stats)
 	}
 	archived := readFile(t, filepath.Join(dir(home), "drafts", "scrub-run.jsonl"))
 	if !strings.Contains(archived, `{"kind":"finding","body":"clean note"}`) {
@@ -158,8 +159,8 @@ func TestCollectAutoDraftsScrubsSecretsBeforeArchiving(t *testing.T) {
 			t.Errorf("archive leaked secret %q:\n%s", secret, archived)
 		}
 	}
-	if strings.Count(archived, "[redacted by fyr: 3 lines]") != 2 || strings.Count(archived, "[redacted by fyr") != 6 {
-		t.Errorf("expected 4 single-line redactions + 2 3-line PEM block redactions, got:\n%s", archived)
+	if strings.Count(archived, "[redacted by fyr: 3 lines]") != 2 || strings.Count(archived, "[redacted by fyr") != 7 {
+		t.Errorf("expected 5 single-line redactions + 2 3-line PEM block redactions, got:\n%s", archived)
 	}
 
 	// If archiving fails (e.g. auto/drafts is a regular file), collectAutoDrafts

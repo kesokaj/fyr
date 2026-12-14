@@ -133,9 +133,18 @@ usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
        fyr auto status [--json]
        fyr auto run [--force] [--dry-run] [--json]
        fyr auto log [--lines N | --limit N | --all] [--json]
-       fyr auto sim <list|show|record|merge> [flags]
+       fyr auto check-drafts [--file PATH] [--class CLASS] [--json]
+       fyr auto sim <status|list|show|record|merge> [flags]
        fyr auto --dry-run [--json]
 ```
+
+#### `fyr auto check-drafts`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr auto check-drafts --class` | `CLASS` | check-drafts: enforce draft allowlist for CLASS |
+| `fyr auto check-drafts --file` | `PATH` | check-drafts: JSONL PATH to validate (default .agents/scratch/agents/auto-drafts.jsonl) |
+| `fyr auto check-drafts --json` | — | print the result as JSON |
 
 #### `fyr auto log`
 

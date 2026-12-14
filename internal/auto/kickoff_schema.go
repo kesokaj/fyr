@@ -40,8 +40,22 @@ func renderKickoffBody(t Task, filesLine, taskLine string) string {
 		if schema := draftsOnlySchemaBlock(t.Class); schema != "" {
 			parts = append(parts, schema)
 		}
+	} else if schema := evalGateSIMSchemaBlock(t.Class); schema != "" {
+		parts = append(parts, schema)
 	}
 	return strings.Join(parts, "\n")
+}
+
+func evalGateSIMSchemaBlock(class string) string {
+	if class != ClassHarnessEdit && class != ClassDistill {
+		return ""
+	}
+	return strings.Join([]string{
+		"## SIM manifest & drafts check",
+		"- Emit at most one `sim_manifest` line (`<= 4 KiB`, all strings, no secrets or control chars); optional `cue` (`<= 160 B` printable single-line retrieval hint).",
+		`  {"kind":"sim_manifest","problem_id":"SIM-P001","mechanism_class":"prompt_guidance","rationale":"what changed and why","predicted_rows":"alpha","predicted_signals":"sig:global:bash_read_bypass","cue":"when editing skills"}`,
+		"- Validate `.agents/scratch/agents/auto-drafts.jsonl` with `fyr auto check-drafts` before exiting; for KEEP_BASE when nothing qualifies, keep empty arrays / empty drafts.",
+	}, "\n") + "\n"
 }
 
 // draftsOnlySchemaBlock renders the exact, closed-world JSONL schema validated

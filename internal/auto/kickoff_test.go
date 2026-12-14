@@ -386,9 +386,21 @@ func TestHarnessEditKickoffGuidesFastTargetedChecks(t *testing.T) {
 			"First read ~/.gemini/config/skills/fyr-auto/SKILL.md",
 			"targeted",
 			"never run full-repo `fyr verify` or kill a running `go test`",
+			".agents/scratch/auto-input/INDEX.md",
+			"fyr auto check-drafts",
+			"cue",
+			"KEEP_BASE",
 		} {
 			if !strings.Contains(k.Text, want) {
 				t.Errorf("%s Kickoff missing %q:\n%s", tc.class, want, k.Text)
+			}
+		}
+		for _, line := range strings.Split(k.Text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, `{"kind":`) {
+				if rep := CheckDrafts(tc.class, []byte(trimmed+"\n")); !rep.OK || rep.Valid != 1 {
+					t.Errorf("%s inline example failed CheckDrafts: %+v\nline: %s", tc.class, rep, trimmed)
+				}
 			}
 		}
 	}

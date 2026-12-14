@@ -358,6 +358,10 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		}
 		assertNotJSON(t, "dream text", txt)
 
+		draftsPath := filepath.Join(t.TempDir(), "auto-drafts.jsonl")
+		if err := os.WriteFile(draftsPath, []byte(`{"kind":"finding","body":"ok"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		for _, tc := range []struct {
 			sub  string
 			args []string
@@ -366,6 +370,7 @@ func TestV910All30VerbsJSON(t *testing.T) {
 			{"status", []string{"auto", "status", "--json", "--home", home}},
 			{"run", []string{"auto", "run", "--dry-run", "--json", "--home", home}},
 			{"log", []string{"auto", "log", "--json", "--home", home}},
+			{"check-drafts", []string{"auto", "check-drafts", "--file", draftsPath, "--json"}},
 			{"off", []string{"auto", "off", "--dry-run", "--json", "--home", home}},
 		} {
 			out, code := runCLI(t, tc.args...)

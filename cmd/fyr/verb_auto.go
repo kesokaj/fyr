@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/auto"
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/eval"
@@ -26,7 +28,7 @@ import (
 
 // autoOpts holds parsed flags for `fyr auto`.
 type autoOpts struct {
-	convIdle                    string
+	convIdle, file, class       string
 	lines, limit                int
 	all, dryRun, force, jsonOut bool
 }
@@ -59,6 +61,8 @@ func registerAutoFlags(c *runtimeCtx) {
 	o := &autoOpts{}
 	c.opts = o
 	c.fs.StringVar(&o.convIdle, "conversation-idle", "", "on: how long a conversation sits untouched before rating, `D`, 5m to 7d (default 1h)")
+	c.fs.StringVar(&o.file, "file", "", "check-drafts: JSONL `PATH` to validate (default .agents/scratch/agents/auto-drafts.jsonl)")
+	c.fs.StringVar(&o.class, "class", "", "check-drafts: enforce draft allowlist for `CLASS`")
 	c.fs.IntVar(&o.limit, "limit", 0, "log: alias for --lines, print the last `N` lines of auto.log")
 	c.fs.IntVar(&o.lines, "lines", 0, "log: print the last `N` lines of auto.log (default 50)")
 	c.fs.BoolVar(&o.all, "all", false, "log: print every line of auto.log")
@@ -73,16 +77,17 @@ var autoEnv auto.Env
 
 // autoSubverbs are `fyr auto`'s subcommands, each with the flags it reads:
 // a flag another one owns is a usage error, never one parsed and dropped.
-var autoSubverbs = []string{"on", "off", "pause", "resume", "status", "run", "log", "sim"}
+var autoSubverbs = []string{"on", "off", "pause", "resume", "status", "run", "log", "check-drafts", "sim"}
 
 var autoFlags = map[string]map[string]bool{
-	"on":     {"conversation-idle": true, "dry-run": true, "json": true},
-	"off":    {"dry-run": true, "json": true},
-	"pause":  {"json": true},
-	"resume": {"json": true},
-	"status": {"json": true},
-	"run":    {"dry-run": true, "force": true, "json": true},
-	"log":    {"lines": true, "limit": true, "all": true, "json": true},
+	"on":           {"conversation-idle": true, "dry-run": true, "json": true},
+	"off":          {"dry-run": true, "json": true},
+	"pause":        {"json": true},
+	"resume":       {"json": true},
+	"status":       {"json": true},
+	"run":          {"dry-run": true, "force": true, "json": true},
+	"log":          {"lines": true, "limit": true, "all": true, "json": true},
+	"check-drafts": {"file": true, "class": true, "json": true},
 	"sim": {
 		"signal": true, "path": true, "status": true, "limit": true,
 		"provenance": true, "json-in": true, "json": true,
@@ -100,6 +105,9 @@ func runAuto(c *runtimeCtx) error {
 	if err != nil {
 		return err
 	}
+	if sub == "check-drafts" {
+		return c.runAutoCheckDrafts(ao)
+	}
 	var buf bytes.Buffer
 	out := c.out
 	if ao.jsonOut {
@@ -107,6 +115,93 @@ func runAuto(c *runtimeCtx) error {
 	}
 	err = c.dispatchAutoSub(sub, subArg, auto.Options{Home: c.home, Out: out, DryRun: ao.dryRun, Force: ao.force})
 	return finishAutoRun(c, ao, sub, &buf, err)
+}
+
+func (c *runtimeCtx) runAutoCheckDrafts(ao *autoOpts) error {
+	if msg := c.autoCheckDraftsFlagError(ao); msg != "" {
+		return usageErr(c.out, "auto", msg)
+	}
+	path, err := c.resolveDraftsCheckPath(ao.file)
+	if err != nil {
+		return err
+	}
+	data, err := readCheckDraftsFile(path)
+	if err != nil {
+		msg := "fyr auto check-drafts: " + search.Printable(err.Error())
+		if ao.jsonOut {
+			if jerr := writeVerbExitErrorJSON(c.out, "auto", msg, msg); jerr != nil {
+				return jerr
+			}
+			return exitCode(2)
+		}
+		fmt.Fprintln(c.out, msg)
+		return exitCode(2)
+	}
+	rep := auto.CheckDrafts(ao.class, data)
+	text := formatDraftCheckDiagnostics(rep)
+	if ao.jsonOut {
+		if jerr := writeAutoCheckDraftsJSON(c.out, path, rep, text); jerr != nil {
+			return jerr
+		}
+	} else {
+		fmt.Fprint(c.out, text)
+	}
+	if rep.Invalid > 0 {
+		return exitCode(1)
+	}
+	return nil
+}
+
+func (c *runtimeCtx) autoCheckDraftsFlagError(ao *autoOpts) string {
+	var fileGiven bool
+	c.fs.Visit(func(f *flag.Flag) { fileGiven = fileGiven || f.Name == "file" })
+	if fileGiven && strings.TrimSpace(ao.file) == "" {
+		return "fyr auto check-drafts: --file cannot be empty"
+	}
+	if ao.class != "" && !auto.IsValidClass(ao.class) {
+		return fmt.Sprintf("fyr auto check-drafts: unknown --class %q", ao.class)
+	}
+	return ""
+}
+
+func (c *runtimeCtx) resolveDraftsCheckPath(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" {
+		path = filepath.Join(".agents", "scratch", "agents", "auto-drafts.jsonl")
+	}
+	if !filepath.IsAbs(path) && c.dirFlag != "" {
+		wd, err := c.projectDir()
+		if err != nil {
+			return "", err
+		}
+		path = filepath.Join(wd, path)
+	}
+	return path, nil
+}
+
+func readCheckDraftsFile(path string) ([]byte, error) {
+	f, err := brain.OpenInputFile("--file", path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, errors.New("drafts file exceeds 1 MiB")
+	}
+	return data, nil
+}
+
+func formatDraftCheckDiagnostics(rep auto.DraftCheckReport) string {
+	var buf bytes.Buffer
+	for _, iss := range rep.Issues {
+		fmt.Fprintf(&buf, "line %d: %s\n", iss.Line, search.Printable(iss.Reason))
+	}
+	fmt.Fprintf(&buf, "check-drafts: %d valid, %d invalid (%d total)\n", rep.Valid, rep.Invalid, rep.Total)
+	return buf.String()
 }
 
 func parseAutoSub(c *runtimeCtx, ao *autoOpts) (string, string, error) {

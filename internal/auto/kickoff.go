@@ -96,6 +96,12 @@ func prepareTask(class string, entries []string, id string, count int) (Task, er
 	}, nil
 }
 
+// IsValidClass reports whether class is a known auto task class.
+func IsValidClass(class string) bool {
+	_, ok := lookupClass(class)
+	return ok
+}
+
 func lookupClass(name string) (classSpec, bool) {
 	for _, s := range classOrder {
 		if s.Name == name {
@@ -167,7 +173,13 @@ func kickoffFinishRule(class string, draftsOnly bool) string {
 	if draftsOnly {
 		return "- Do not explore the repository, make no git commit or handoff record, write drafts to .agents/scratch/agents/auto-drafts.jsonl, and ask no question."
 	}
-	return "- Run only fast targeted checks for your `Files:` (e.g. `fyr check` and package-scoped `go test`) and wait for every command to exit cleanly — never run full-repo `fyr verify` or kill a running `go test` (`fyr auto` runs full verification and eval after you exit).\n- Commit on your branch and store one handoff record with fyr record add handoff; ask no question."
+	return strings.Join([]string{
+		"- First read `.agents/scratch/auto-input/INDEX.md` (and the staged evidence files on disk) when present.",
+		"- KEEP_BASE: if nothing qualifies inside `Files:`, leave the tree untouched and keep empty arrays / an empty `.agents/scratch/agents/auto-drafts.jsonl` rather than inventing speculative edits.",
+		"- Before exiting, run `fyr auto check-drafts --class " + class + "` to verify `.agents/scratch/agents/auto-drafts.jsonl` without opening stores.",
+		"- Run only fast targeted checks for your `Files:` (e.g. `fyr check` and package-scoped `go test`) and wait for every command to exit cleanly — never run full-repo `fyr verify` or kill a running `go test` (`fyr auto` runs full verification and eval after you exit).",
+		"- Commit on your branch and store one handoff record with fyr record add handoff; ask no question.",
+	}, "\n")
 }
 
 // attachProjectCapsuleWith appends a structural --slice context capsule (<= 1,500
@@ -189,14 +201,14 @@ func renderClassTask(t Task) (string, error) {
 	case ClassMemoryCandidates:
 		return fmt.Sprintf("Extract memory candidates from the %d redacted conversation(s) using ONLY the redacted learning input and SessionDigest (zero tool calls / zero repo exploration) as memory add drafts in .agents/scratch/agents/auto-drafts.jsonl.", t.Count), nil
 	case ClassDistill:
-		return fmt.Sprintf("Distill the repeated verb sequence (%d sessions) into %s, write a proposal draft, and emit one sim_manifest line in .agents/scratch/agents/auto-drafts.jsonl naming problem_id or root_cause, mechanism_class, rationale, predicted_rows, and predicted_signals.", t.Count, files), nil
+		return fmt.Sprintf("Distill the repeated verb sequence (%d sessions) into %s using .agents/scratch/auto-input/INDEX.md (when present), write a proposal draft, and emit one sim_manifest line in .agents/scratch/agents/auto-drafts.jsonl naming problem_id or root_cause, mechanism_class, rationale, predicted_rows, predicted_signals, and optional cue.", t.Count, files), nil
 	case ClassMissingSkill:
 		return fmt.Sprintf("Search skills.sh for the missing skill from %s (%d candidate(s)) and write a proposal draft to .agents/scratch/agents/auto-drafts.jsonl.", t.ID, t.Count), nil
 	case ClassHarnessEdit:
 		if t.ID == "" {
 			return "", errors.New("harness-edit requires a proposal ID")
 		}
-		return fmt.Sprintf("Apply the queued harness proposal %s to %s and emit one sim_manifest line in .agents/scratch/agents/auto-drafts.jsonl naming problem_id or root_cause, mechanism_class, rationale, predicted_rows, and predicted_signals.", t.ID, files), nil
+		return fmt.Sprintf("Apply the queued harness proposal %s to %s using .agents/scratch/auto-input/INDEX.md (when present) and emit one sim_manifest line in .agents/scratch/agents/auto-drafts.jsonl naming problem_id or root_cause, mechanism_class, rationale, predicted_rows, predicted_signals, and optional cue.", t.ID, files), nil
 	default:
 		return "", fmt.Errorf("unknown auto task class %q", t.Class)
 	}

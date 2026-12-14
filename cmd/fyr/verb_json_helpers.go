@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/auto"
 	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/eval"
 	"github.com/kesokaj/fyr/internal/harness"
@@ -261,6 +262,36 @@ func writeAutoJSON(c *runtimeCtx, sub, out string) error {
 		OK:         true,
 		Subcommand: sub,
 		DryRun:     autoOptsOf(c).dryRun,
+		Output:     out,
+	})
+}
+
+type autoCheckDraftsJSON struct {
+	OK         bool                   `json:"ok"`
+	Subcommand string                 `json:"subcommand"`
+	File       string                 `json:"file"`
+	Class      string                 `json:"class,omitempty"`
+	Total      int                    `json:"total"`
+	Valid      int                    `json:"valid"`
+	Invalid    int                    `json:"invalid"`
+	Issues     []auto.DraftCheckIssue `json:"issues"`
+	Output     string                 `json:"output"`
+}
+
+func writeAutoCheckDraftsJSON(w io.Writer, file string, rep auto.DraftCheckReport, out string) error {
+	issues := make([]auto.DraftCheckIssue, len(rep.Issues))
+	for i, iss := range rep.Issues {
+		issues[i] = auto.DraftCheckIssue{Line: iss.Line, Reason: search.Printable(iss.Reason)}
+	}
+	return writeVerbJSON(w, autoCheckDraftsJSON{
+		OK:         rep.Invalid == 0,
+		Subcommand: "check-drafts",
+		File:       search.Printable(file),
+		Class:      rep.Class,
+		Total:      rep.Total,
+		Valid:      rep.Valid,
+		Invalid:    rep.Invalid,
+		Issues:     issues,
 		Output:     out,
 	})
 }

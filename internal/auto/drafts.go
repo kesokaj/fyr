@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -14,9 +15,28 @@ import (
 )
 
 const (
-	draftMaxBytes = 4096
-	maxDraftLines = 100
+	draftMaxBytes  = 4096
+	maxDraftLines  = 100
+	draftMaxTitleB = 512
 )
+
+var draftMemorySlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+// DraftCheckIssue describes one invalid draft line found by CheckDrafts.
+type DraftCheckIssue struct {
+	Line   int    `json:"line"`
+	Reason string `json:"reason"`
+}
+
+// DraftCheckReport summarizes store-free validation of an auto-drafts JSONL buffer.
+type DraftCheckReport struct {
+	OK      bool              `json:"ok"`
+	Class   string            `json:"class,omitempty"`
+	Total   int               `json:"total"`
+	Valid   int               `json:"valid"`
+	Invalid int               `json:"invalid"`
+	Issues  []DraftCheckIssue `json:"issues"`
+}
 
 type draftLine struct {
 	Kind              string
@@ -39,6 +59,7 @@ type draftLine struct {
 	Rationale         string
 	PredictedRows     string
 	PredictedSignals  string
+	Cue               string
 	hasSIMField       bool
 	hasOtherField     bool
 }
@@ -46,6 +67,50 @@ type draftLine struct {
 type draftStats struct {
 	valid   int
 	invalid int
+}
+
+// CheckDrafts validates an auto-drafts JSONL buffer without opening brain.db or
+// metrics.db. When class is empty, all known draft kinds are accepted and
+// validated against their structural, field, size, and redaction constraints.
+func CheckDrafts(class string, data []byte) DraftCheckReport {
+	rep := DraftCheckReport{OK: true, Class: class, Issues: []DraftCheckIssue{}}
+	var manifest *simManifest
+	nonEmpty := 0
+	for i, raw := range strings.Split(string(data), "\n") {
+		lineNum := i + 1
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		nonEmpty++
+		if nonEmpty > maxDraftLines {
+			rep.Invalid++
+			rep.Total++
+			rep.OK = false
+			rep.Issues = append(rep.Issues, DraftCheckIssue{Line: lineNum, Reason: fmt.Sprintf("over %d draft lines; remainder refused", maxDraftLines)})
+			break
+		}
+		rep.Total++
+		if err := checkOneDraftLine(class, line, &manifest); err != nil {
+			rep.Invalid++
+			rep.OK = false
+			rep.Issues = append(rep.Issues, DraftCheckIssue{Line: lineNum, Reason: oneLine(redact.Redact(err.Error()))})
+			continue
+		}
+		rep.Valid++
+	}
+	return rep
+}
+
+func checkOneDraftLine(class, line string, manifest **simManifest) error {
+	d, err := parseAndValidateDraft(line)
+	if err != nil {
+		return err
+	}
+	if merr, handled := validateSIMManifestEntry(class, class == "", d, manifest); handled {
+		return merr
+	}
+	return validateDraftLineStoreFree(class, d)
 }
 
 // processDraftLinesStats validates each JSONL line from a worker's
@@ -131,7 +196,7 @@ func redactorRefusesDraft(d draftLine) bool {
 		d.Kind, d.Action, d.ID, d.Target, d.Title, d.Body, d.Quote,
 		d.MemoryType, d.Scope, d.Sessions, d.SignalID, d.ReportDate,
 		d.ActionScope, d.RecommendedAction, d.ProblemID, d.RootCause,
-		d.MechanismClass, d.Rationale, d.PredictedRows, d.PredictedSignals,
+		d.MechanismClass, d.Rationale, d.PredictedRows, d.PredictedSignals, d.Cue,
 	} {
 		if redact.Redact(fld) != fld {
 			return true
@@ -145,7 +210,7 @@ func hasControlDraftMeta(d draftLine) bool {
 		d.ID, d.Title, d.MemoryType, d.Scope, d.Sessions,
 		d.SignalID, d.ReportDate, d.ActionScope, d.RecommendedAction,
 		d.ProblemID, d.RootCause, d.MechanismClass, d.Rationale,
-		d.PredictedRows, d.PredictedSignals,
+		d.PredictedRows, d.PredictedSignals, d.Cue,
 	} {
 		if strings.ContainsAny(fld, "\r\n\x00") {
 			return true
@@ -291,34 +356,111 @@ func applyFindingDraft(class string, d draftLine) (Finding, error) {
 	return Finding{"draft", "finding", class, detail}, nil
 }
 
-func (r *run) applyMemoryDraft(root string, d draftLine) (Finding, error) {
+func validateDraftLineStoreFree(class string, d draftLine) error {
+	if class != "" {
+		if err := draftAllowedForClass(class, d); err != nil {
+			return err
+		}
+	}
+	switch d.Kind {
+	case "finding":
+		_, err := applyFindingDraft(class, d)
+		return err
+	case "memory":
+		_, err := validateMemoryDraftFields(d)
+		return err
+	case "feedback":
+		return validateFeedbackDraftFields(d)
+	case "proposal":
+		_, err := validateProposalDraftFields(d)
+		return err
+	default:
+		return fmt.Errorf("unknown draft kind %q", d.Kind)
+	}
+}
+
+func hasValidDraftBodyText(s string, foldCR bool) bool {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	if foldCR {
+		s = strings.ReplaceAll(s, "\r", "\n")
+	}
+	for _, r := range s {
+		if (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func validateMemoryDraftFields(d draftLine) ([]string, error) {
 	if d.Target != "" || d.Title != "" || d.Quote != "" || hasProposalMetaFields(d) {
-		return Finding{}, errors.New("memory draft takes only action, id, body, memory_type, scope and sessions")
+		return nil, errors.New("memory draft takes only action, id, body, memory_type, scope and sessions")
+	}
+	if d.Action != "add" && d.Action != "retire" && d.Action != "merge" {
+		return nil, fmt.Errorf("memory draft action must be add, retire or merge, not %q", d.Action)
 	}
 	if d.Scope != "" && d.Scope != "project" && d.Scope != "global" {
-		return Finding{}, fmt.Errorf("memory scope must be project or global, not %q", d.Scope)
+		return nil, fmt.Errorf("memory scope must be project or global, not %q", d.Scope)
+	}
+	if d.Scope == "global" && (d.Action == "retire" || d.Action == "merge") {
+		return nil, fmt.Errorf("global memory cannot be %sd via draft", d.Action)
+	}
+	slug := strings.TrimPrefix(strings.TrimSpace(d.ID), "MEMORY-")
+	if !draftMemorySlugRe.MatchString(slug) {
+		return nil, fmt.Errorf("memory draft id must match %s, not %q", draftMemorySlugRe, d.ID)
+	}
+	if d.MemoryType != "" {
+		if _, err := brain.NormalizeMemoryType(d.MemoryType); err != nil {
+			return nil, err
+		}
+	}
+	if !hasValidDraftBodyText(d.Body, false) {
+		return nil, errors.New("memory draft body holds invalid control characters")
+	}
+	return splitDraftSessions(d.Sessions), nil
+}
+
+func splitDraftSessions(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var sessions []string
+	for _, s := range strings.Split(raw, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			sessions = append(sessions, s)
+		}
+	}
+	return sessions
+}
+
+func (r *run) applyMemoryDraft(root string, d draftLine) (Finding, error) {
+	sessions, err := validateMemoryDraftFields(d)
+	if err != nil {
+		return Finding{}, err
 	}
 	isGlobal := d.Scope == "global" || root == "" || root == globalWorkspace
 	if isGlobal && (d.Action == "retire" || d.Action == "merge") {
 		return Finding{}, fmt.Errorf("global memory cannot be %sd via draft", d.Action)
 	}
-	var sessions []string
-	if strings.TrimSpace(d.Sessions) != "" {
-		for _, s := range strings.Split(d.Sessions, ",") {
-			if s = strings.TrimSpace(s); s != "" {
-				sessions = append(sessions, s)
-			}
-		}
-	}
 	bo := brain.Options{Home: r.o.Home, Dir: root, Global: isGlobal, Now: r.o.Now}
 	opts := brain.MemoryDraftOptions{Type: d.MemoryType, EvidenceCount: 1, SourceSessions: sessions}
-	_, err := brain.MemoryDraftWithOptions(bo, d.Action, d.ID, d.Body, opts)
+	_, err = brain.MemoryDraftWithOptions(bo, d.Action, d.ID, d.Body, opts)
 	return Finding{}, err
 }
 
-func (r *run) applyFeedbackDraft(root, class string, d draftLine) (Finding, error) {
+func validateFeedbackDraftFields(d draftLine) error {
 	if d.Action != "" || d.ID != "" || d.Target != "" || d.Title != "" || d.MemoryType != "" || d.Scope != "" || d.Sessions != "" || hasProposalMetaFields(d) {
-		return Finding{}, errors.New("feedback draft takes only body and quote")
+		return errors.New("feedback draft takes only body and quote")
+	}
+	if !hasValidDraftBodyText(d.Body, false) {
+		return errors.New("feedback draft body holds invalid control characters")
+	}
+	return nil
+}
+
+func (r *run) applyFeedbackDraft(root, class string, d draftLine) (Finding, error) {
+	if err := validateFeedbackDraftFields(d); err != nil {
+		return Finding{}, err
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(d.Body), "\n")
 	title := oneLine(strings.TrimSpace(first))
@@ -340,19 +482,33 @@ func (r *run) applyFeedbackDraft(root, class string, d draftLine) (Finding, erro
 	return Finding{}, err
 }
 
-func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, error) {
+func validateProposalDraftFields(d draftLine) (string, error) {
 	if d.Action != "" || d.ID != "" || d.Quote != "" || d.MemoryType != "" || d.Scope != "" || d.Sessions != "" {
-		return Finding{}, errors.New("proposal draft takes only target, title, body, signal_id, report_date, action_scope and recommended_action")
+		return "", errors.New("proposal draft takes only target, title, body, signal_id, report_date, action_scope and recommended_action")
 	}
 	if d.Target != "project" && d.Target != "harness" {
-		return Finding{}, fmt.Errorf("proposal target must be project or harness, not %q", d.Target)
+		return "", fmt.Errorf("proposal target must be project or harness, not %q", d.Target)
 	}
 	if err := validateProposalDraftMeta(d); err != nil {
-		return Finding{}, err
+		return "", err
+	}
+	if !hasValidDraftBodyText(d.Body, true) {
+		return "", errors.New("proposal draft body holds invalid control characters")
 	}
 	title := oneLine(strings.TrimSpace(d.Title))
 	if title == "" {
-		return Finding{}, errors.New("proposal title is empty")
+		return "", errors.New("proposal title is empty")
+	}
+	if hasASCIIControlRune(title) || len(title) > draftMaxTitleB {
+		return "", fmt.Errorf("proposal title is invalid or over %d bytes", draftMaxTitleB)
+	}
+	return title, nil
+}
+
+func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, error) {
+	title, err := validateProposalDraftFields(d)
+	if err != nil {
+		return Finding{}, err
 	}
 	prefix := "Auto, " + d.Target + " — "
 	if !strings.HasPrefix(title, prefix) {

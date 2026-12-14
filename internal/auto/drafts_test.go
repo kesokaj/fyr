@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 func (r *run) processDraftLines(root, class string, data []byte) ([]Finding, *simManifest) {
@@ -532,4 +534,85 @@ func TestDraftsGlobalSignalScansAllSignalsAndRecommendedActionBound(t *testing.T
 			t.Errorf("RecommendedAction forged evidence in stored proposal:\n%s", pr.Body)
 		}
 	}
+}
+
+func TestAutoCheckDrafts(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid-lines-and-empty-input-and-json-tags", func(t *testing.T) {
+		empty := CheckDrafts("", []byte("  \n\n"))
+		if !empty.OK || empty.Total != 0 || empty.Valid != 0 || empty.Invalid != 0 || len(empty.Issues) != 0 {
+			t.Fatalf("empty CheckDrafts = %+v", empty)
+		}
+
+		validAll := strings.Join([]string{
+			`{"kind":"finding","body":"clean finding","quote":"q"}`,
+			"",
+			`{"kind":"proposal","target":"harness","title":"Fix skill","body":"Evidence: 2 runs.","signal_id":"sig:global:search_grep_low","report_date":"2026-12-14","action_scope":"auto_skill","recommended_action":"Use ast"}`,
+			`{"kind":"memory","action":"add","id":"good-slug-1","body":"Keep tests fast","memory_type":"procedural","scope":"project","sessions":"s1,s2"}`,
+			`{"kind":"memory","action":"retire","id":"MEMORY-old-slug","body":"superseded"}`,
+			`{"kind":"feedback","body":"Use ranged reads","quote":"read ranges"}`,
+			`{"kind":"sim_manifest","problem_id":"SIM-P001","mechanism_class":"prompt_guidance","rationale":"tighten cue","cue":"before editing skills"}`,
+		}, "\n") + "\n"
+		rep := CheckDrafts("", []byte(validAll))
+		if !rep.OK || rep.Valid != 6 || rep.Invalid != 0 || rep.Total != 6 || len(rep.Issues) != 0 {
+			t.Fatalf("valid CheckDrafts = %+v", rep)
+		}
+
+		b, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatalf("marshal DraftCheckReport: %v", err)
+		}
+		var round DraftCheckReport
+		if err := json.Unmarshal(b, &round); err != nil {
+			t.Fatalf("unmarshal DraftCheckReport: %v", err)
+		}
+		if round.Valid != 6 || round.Total != 6 || round.Issues == nil {
+			t.Errorf("JSON roundtrip = %+v (raw=%s)", round, b)
+		}
+	})
+
+	t.Run("invalid-lines-and-class-and-bounds-without-secrets", func(t *testing.T) {
+		rawTok := "gh" + "p_" + strings.Repeat("K", 36)
+		escTok := `\u0067` + "hp_" + strings.Repeat("M", 36)
+		badLines := []string{
+			`not-json`,
+			`{"kind":"memory","action":"add","id":"Bad_Slug","body":"bad slug"}`,
+			`{"kind":"memory","action":"add","id":"good-slug","body":"bad type","memory_type":"bogus"}`,
+			`{"kind":"memory","action":"retire","id":"MEMORY-x","body":"global retire","scope":"global"}`,
+			`{"kind":"proposal","target":"invalid","title":"t","body":"b"}`,
+			`{"kind":"proposal","target":"project","title":"   ","body":"b"}`,
+			`{"kind":"finding","body":"tok ` + rawTok + `"}`,
+			`{"kind":"finding","body":"esc ` + escTok + `"}`,
+			`{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"` + strings.Repeat("c", sim.MaxCueBytes+1) + `"}`,
+			`{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"first valid"}`,
+			`{"kind":"sim_manifest","problem_id":"SIM-P002","rationale":"duplicate"}`,
+		}
+		rep := CheckDrafts(ClassHarnessEdit, []byte(strings.Join(badLines, "\n")+"\n"))
+		// Line 10 is valid sim_manifest; lines 1..9 and 11 are invalid (including memory/feedback disallowed in ClassHarnessEdit? Wait: lines 2..4 & 11 fail, total 11, valid 1, invalid 10).
+		if rep.OK || rep.Total != 11 || rep.Valid != 1 || rep.Invalid != 10 || len(rep.Issues) != 10 {
+			t.Fatalf("CheckDrafts(ClassHarnessEdit) = %+v, want total=11 valid=1 invalid=10", rep)
+		}
+		for _, iss := range rep.Issues {
+			if iss.Line <= 0 || iss.Reason == "" {
+				t.Errorf("issue missing line/reason: %+v", iss)
+			}
+			if strings.Contains(iss.Reason, rawTok) || strings.Contains(iss.Reason, strings.Repeat("M", 20)) {
+				t.Errorf("secret leaked in issue: %+v", iss)
+			}
+		}
+
+		// >100 non-empty lines caps at line 101.
+		var over []string
+		for i := 0; i < maxDraftLines+5; i++ {
+			over = append(over, `{"kind":"finding","body":"ok"}`)
+		}
+		overRep := CheckDrafts(ClassRetroLite, []byte(strings.Join(over, "\n")+"\n"))
+		if overRep.OK || overRep.Valid != maxDraftLines || overRep.Invalid != 1 || overRep.Total != maxDraftLines+1 {
+			t.Fatalf("over-line CheckDrafts = %+v", overRep)
+		}
+		if len(overRep.Issues) != 1 || overRep.Issues[0].Line != maxDraftLines+1 {
+			t.Errorf("over-line issue = %+v, want line %d", overRep.Issues, maxDraftLines+1)
+		}
+	})
 }

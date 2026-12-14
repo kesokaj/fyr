@@ -42,7 +42,7 @@ func (c *runtimeCtx) resolveGuardedHome() error {
 // --home, the real one included, is the operator's choice and passes. Exit
 // 2, before any store opens.
 func (c *runtimeCtx) refuseRealHomeWrite() error {
-	if c.homeFlag != "" || guardFree[c.cmd] {
+	if c.homeFlag != "" || guardFree[c.cmd] || (c.cmd == "auto" && len(c.args) > 0 && c.args[0] == "check-drafts") {
 		return nil
 	}
 	installed := filepath.Join(c.home, harness.BinPath)

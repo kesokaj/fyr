@@ -14,6 +14,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 func TestSIMAutoManifest(t *testing.T) {
@@ -385,5 +386,54 @@ func TestSIMEvalExecPolicyModel(t *testing.T) {
 	s.Close()
 	if out2, err := runFyrEval(context.Background(), fakeSelf, EvalRequest{Dir: root, Home: home, Runs: 3, Row: "smoke"}); err != nil || out2.PolicyModel != "gemini-4-neon-xhigh" {
 		t.Fatalf("runFyrEval PolicyModel = %q (err=%v), want gemini-4-neon-xhigh", out2.PolicyModel, err)
+	}
+}
+
+func TestSIMManifestCue(t *testing.T) {
+	t.Parallel()
+	r := &run{o: Options{Home: t.TempDir(), Now: func() time.Time { return runAt }}}
+	root := initGitRepo(t)
+
+	maxCue := strings.Repeat("c", sim.MaxCueBytes)
+	for _, tc := range []struct {
+		name, class, line, wantCue string
+	}{
+		{"valid-cue", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"tighten skill","cue":"  when editing skills  "}`, "when editing skills"},
+		{"max-cue-160B", ClassDistill, `{"kind":"sim_manifest","root_cause":"repeated build loop","rationale":"distill loop","cue":"` + maxCue + `"}`, maxCue},
+		{"omitted-cue", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P002","rationale":"ok"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, m := r.processDraftLines(root, tc.class, []byte(tc.line+"\n"))
+			if len(fs) != 0 || m == nil || m.Cue != tc.wantCue {
+				t.Fatalf("%s: fs=%+v m=%+v, want Cue=%q", tc.name, fs, m, tc.wantCue)
+			}
+		})
+	}
+
+	rawSecret := "gh" + "p_" + strings.Repeat("Q", 36)
+	escSecret := `\u0067` + "hp_" + strings.Repeat("W", 36)
+	badCues := []struct {
+		name, class, line string
+	}{
+		{"oversize-161B", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"` + strings.Repeat("x", sim.MaxCueBytes+1) + `"}`},
+		{"ctrl-newline", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"line1\nline2"}`},
+		{"ctrl-tab", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"a\tb"}`},
+		{"ctrl-esc", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"a\u001bb"}`},
+		{"ctrl-del", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"a\u007fb"}`},
+		{"secret-raw", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"use ` + rawSecret + `"}`},
+		{"secret-escaped", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":"use ` + escSecret + `"}`},
+		{"cue-on-finding", ClassRetroLite, `{"kind":"finding","body":"ok","cue":"not allowed"}`},
+		{"cue-non-string", ClassHarnessEdit, `{"kind":"sim_manifest","problem_id":"SIM-P001","rationale":"ok","cue":123}`},
+	}
+	for _, tc := range badCues {
+		t.Run(tc.name, func(t *testing.T) {
+			fs, m := r.processDraftLines(root, tc.class, []byte(tc.line+"\n"))
+			if m != nil || len(fs) != 1 || fs[0].Check != "draft" || fs[0].Rule != "invalid" {
+				t.Fatalf("%s: got m=%+v fs=%+v, want nil manifest + 1 invalid finding", tc.name, m, fs)
+			}
+			if strings.Contains(fs[0].Text, rawSecret) || strings.Contains(fs[0].Text, strings.Repeat("W", 20)) {
+				t.Errorf("%s: secret leaked into finding: %+v", tc.name, fs[0])
+			}
+		})
 	}
 }

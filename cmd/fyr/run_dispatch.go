@@ -98,6 +98,9 @@ func (c *runtimeCtx) parse(v verb, rest []string) (stop bool, err error) {
 		// --from-zip x` would otherwise run the verb as if nothing had been said.
 		return true, usageErr(c.out, c.cmd, fmt.Sprintf("%s takes no arguments: %q", c.cmd, c.fs.Args()))
 	}
+	if v.positional {
+		c.args = c.fs.Args()
+	}
 	if v.afterParse != nil {
 		return v.afterParse(c)
 	}

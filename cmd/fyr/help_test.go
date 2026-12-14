@@ -503,3 +503,18 @@ func TestD4ShimsRetiredInHelp(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpAutoDocumentsCheckDraftsAndSIMStatus(t *testing.T) {
+	t.Parallel()
+	autoHelp := verbHelp("auto")
+	for _, want := range []string{"check-drafts", "--file PATH", "--class CLASS", "sim status"} {
+		if !strings.Contains(autoHelp, want) {
+			t.Errorf("auto help missing %q:\n%s", want, autoHelp)
+		}
+	}
+	for i, line := range strings.Split(autoHelp, "\n") {
+		if n := utf8.RuneCountInString(line); n > 79 {
+			t.Errorf("auto help line %d: %d runes (>79): %q", i+1, n, line)
+		}
+	}
+}

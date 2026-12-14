@@ -357,3 +357,42 @@ func TestResolveHomeTildeUnsetHomeFails(t *testing.T) {
 		}
 	}
 }
+
+func TestRealHomeGuardExemptsAutoCheckDrafts(t *testing.T) {
+	home := guardHome(t, "")
+	work := t.TempDir()
+	t.Chdir(work)
+	draftsPath := filepath.Join(work, "drafts.jsonl")
+	if err := os.WriteFile(draftsPath, []byte(`{"kind":"finding","body":"ok"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, args := range [][]string{
+		{"auto", "check-drafts"},
+		{"auto", "check-drafts", "--file", draftsPath, "--class", "harness-edit", "--json"},
+	} {
+		if out, err := guardFor(t, args...); err != nil {
+			t.Errorf("%v without --home: err=%v out=%q; want exempted", args, err, out)
+		}
+	}
+
+	var out bytes.Buffer
+	if err := run([]string{"auto", "check-drafts", "--file", draftsPath}, &out); err != nil {
+		t.Fatalf("run auto check-drafts without --home failed: %v\n%s", err, out.String())
+	}
+	if _, err := os.Lstat(filepath.Join(home, harness.StateDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("%s created under real home by auto check-drafts: %v", harness.StateDir, err)
+	}
+
+	// Other auto subcommands remain guarded without --home.
+	for _, args := range [][]string{
+		{"auto", "on"},
+		{"auto", "status"},
+		{"auto", "run"},
+		{"auto", "sim", "status"},
+	} {
+		if out, err := guardFor(t, args...); !isGuardRefusal(err, out) {
+			t.Errorf("%v without --home: err=%v out=%q; want BUG-507 refusal", args, err, out)
+		}
+	}
+}
