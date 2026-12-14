@@ -77,7 +77,7 @@ flowchart TB
 
   subgraph sgOps["Control, Isolation and Automation"]
     ctrl["M14 check, M20 gate, M23 watch<br/>(Drift, Leases, Hang Check)"]
-    auto["M11 dream, M13 eval, M19 auto, M28 conversations<br/>(Sweep, Evals, Self-Improve, Retention)"]
+    auto["M11 dream, M13 eval, M19 auto, M28 conversations<br/>(Sweep, Evals, Self-Improve, Retention, Continue)"]
     iso["M12 redact and M22 isolate<br/>(Redaction, Landlock, Seatbelt)"]
   end
 
@@ -112,13 +112,13 @@ flowchart TB
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
 | M1 | `context/`, `rules/` | Global context and always-on rules deployed as one size-pinned block under Antigravity's rules budget. | R0, R1, R2, R3, R7 |
-| M2 | `skills/`, `commands/` | 35 embedded Agent Skills (`SKILL.md` plus `references/`) and the empty `commands/` operator drop-in directory. | R2, R5, R7 |
+| M2 | `skills/`, `commands/` | 36 embedded Agent Skills (`SKILL.md` plus `references/`, including `architecture-diagrams`) and the empty `commands/` operator drop-in directory. | R2, R5, R7 |
 | M3 | `agents/` | Seven native Antigravity subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5, R7 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` into the release binary. | R8, R9 |
-| M5 | `cmd/fyr` | Dispatches 36 CLI commands (35 action verbs plus `help`), including `checkpoint` (`verb_gate.go`), `check-intent` (`verb_check_intent.go`), `verb_conversations.go`, `record sync-todo`, and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R0, R4, R6, R8, R9, R10 |
+| M5 | `cmd/fyr` | Dispatches 37 CLI commands (36 action verbs plus `help`), including `continue` (`verb_continue.go`), `checkpoint` (`verb_gate.go`), `check-intent` (`verb_check_intent.go`), `verb_conversations.go`, `record sync-todo`, and `SessionStart` retention Path A/B wiring, with `--json` output across action verbs (excluding write/transfer subcommands: `memory add`, `record add`/`edit`/`export`/`import`/`sync`, `metrics export`/`ingest`), help text, real-home guard, and three update paths. | R0, R4, R6, R8, R9, R10 |
 | M6 | `internal/harness` | Plans, lints, renders, and installs files, `hooks.json`, and `workflows/*.py`; manages manifests, drift, uninstall, adopt, and releases. | R1, R3, R4, R5, R6, R9, R10 |
 | M7 | `internal/brain`, `internal/sim` | Stores project trails, validity-scored memory, global SIM ledger (`internal/sim/attribution.go`, `internal/sim/status.go`, `brain.db` `v6` with `sim_attempts.cue`, `attribution`, `diff_sig`), `.agents/trail.jsonl` sync, deterministic `TODO.md`/`LOG.md` projection (`SyncRepoTodoAndLog`, `OpenRepoProposals`, `DisplayedRepoProposals` with a `20`-row cap), compact default `fyr resume` (with `--full` and 1-line partial-scaffold advisory), `fyr record get` (`--toc`/`--section`), and read-only `fyr auto sim status`. | R0, R4, R7 |
-| M8 | `internal/search`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks`, `internal/hooks/guard`, `internal/hooks/telemetry` | Maintains AST-aligned FTS5 chunks and symbol graph (`search.db` v15 with bounded GC), hybrid FTS5-seeded `fyr ast --slice`, `fyr ast --symbol` (`BuildSymbolBody`), multi-word `fyr search`, relaxed read-dedup ledger (`>= 600`-line / `32 KiB` clamp, `<= 250`-line / `12 KiB` advisory `[UNCHANGED_NOTE]`), lean `< 30 ms` `PreInvocation` (compaction rehydration, memory recall, knee cues, explicit `/fyr-release` routing, advisory `>= 3`-slice coordinator notice without `VET_FIRST`/`EXECUTE_IMPROVED_PROMPT`/hard `[COORDINATOR_GUARD]`), `SessionStart` partial-scaffold advisory, and `< 250 ms` fail-open hooks with `[GREP_GUARD]`, `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]`, `[FYR_COMPACT_REHYDRATE]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, `[LEASE_DRIFT]`, and `Stop` drift gate. | R0, R3, R4 |
+| M8 | `internal/search`, `internal/readledger`, `internal/vet`, `internal/symgraph`, `internal/hooks`, `internal/hooks/guard`, `internal/hooks/telemetry` | Maintains AST-aligned FTS5 chunks and symbol graph (`search.db` v15 with bounded GC), read-only `SessionLastModel`/`SessionAgentRole` (`internal/search/compact_state.go`), hybrid FTS5-seeded `fyr ast --slice`, `fyr ast --symbol` (`BuildSymbolBody`), multi-word `fyr search`, relaxed read-dedup ledger (`>= 600`-line / `32 KiB` clamp, `<= 250`-line / `12 KiB` advisory `[UNCHANGED_NOTE]`), lean `< 30 ms` `PreInvocation` (compaction rehydration, memory recall, knee cues, explicit `/fyr-release` routing, advisory `>= 3`-slice coordinator notice without `VET_FIRST`/`EXECUTE_IMPROVED_PROMPT`/hard `[COORDINATOR_GUARD]`), `SessionStart` partial-scaffold advisory, and `< 250 ms` fail-open hooks with `[GREP_GUARD]`, `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]`/`[CONTEXT_KNEE_WARNING]` auto-continuation cues (`< 1 ms` RO `continuation.json` read), `[FYR_COMPACT_REHYDRATE]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, `[LEASE_DRIFT]`, and `Stop` drift gate. | R0, R3, R4 |
 | M10 | `internal/metrics`, `internal/metrics/ingest`, `internal/metrics/show`, `internal/metrics/report` | Ingests session shapes, `trials.tokens` (with backfill), `trials.skill_loaded`, main-session `RunModels`, `run_workflow` child rollups, ratings, verdicts (`metrics.db` `v16` with `row_kind` panel attribution split and `background_runs` efficiency columns), and orchestration runs; builds diagnostics, digests, stratified policy evidence (`policy_evidence.go`, `policy_evidence_panel.go`), and `fyr report` (Self-Improvement Efficiency, SIM attribution telemetry, and optional `PolicySuggestPointer`). | R0, R4 |
 | M11 | `internal/dream` | Sweeps idle Antigravity workspaces, redacts inputs, deduplicates proposals against closed/memory records, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/release.lock` plus legacy `preflight.lock` and `15m` active-session checks), and runs policy-routed tool-free plan-mode rating and consolidation passes. | R0, R3, R8 |
 | M12 | `internal/redact` | Scrubs vendor tokens, credentials, and private keys before dream or worker inputs leave the machine, with surgical non-secret exemptions (`must-pass:` compounds and plural `tokens` JSON backtick fixtures) and safe `FirstNeedle` classes. | R3, R8 |
@@ -126,14 +126,14 @@ flowchart TB
 | M14 | `internal/check` | Verifies docs, CLI flags, anchors, `±2`-line pure-Go symbol citations (`symbol_citations.go`), `SPEC-*` freshness/structure, `PRD`/`SDD`/`TDD` traces, STE style, budgets, `TODO.md` sync parity (`todo-sync`, `todo-proposal-sync:`, `todo-proposal-orphan:`, `LOG.md` exemption), `eval-overfit` skill scanning (`internal/check/eval_overfit.go`), clean-room deploy notes (`clean_room.go`), and `fyr git-check`. | R0, R7 |
 | M15 | `internal/trail` | Provides safe git repository reads, worktree discovery, no-index markers, pure-Go symlink-safe `IntentStamp` IO/freshness (`intent_stamp.go`), `0600` `CompactLedger` IO (`compact_ledger.go`), deterministic `TODO.md`/`LOG.md` projection, proposal path normalization, and similarity (`todo_log.go`, `proposal_path.go`, `todo_log_sim.go`), and shared `Files:` lease matcher (`lease.go`) without outbound internal dependencies. | R7 |
 | M19 | `internal/auto` | Runs the single hourly `fyr auto` timer: supports lockless `fyr auto pause`/`resume` (`G1_PAUSED`), gates quota/AC, skips `dream` at `G9_DAILY_CAP`, deduplicates proposals, syncs clean-`main` `TODO.md`/`LOG.md` (guarded by `.agents/scratch/release.lock` plus legacy `preflight.lock` and `15m` activity), routes workers via `models-policy.json`, stages disk-tree evidence under `.agents/scratch/auto-input/` (`<= 8 KiB` Kickoff for `harness-edit`/`distill`), validates drafts store-free (`fyr auto check-drafts`) with `sim_manifest` `cue`, enforces `eval_gate.go` unloaded-skill tie rejection, `0.85` line-Jaccard duplicate-diff short-circuit, and `apply_verify.go` added-line `eval-overfit` guard, and lands eval-gated `skills/` commits. | R0, R3, R4, R8, R9, R10 |
-| M20 | `internal/gate` | Runs multi-stack `verify` (`go.work`, `--test <cmd>`, stack-agnostic git tree digest), `gate` (with `path:line (<needle-class>)` secret diagnostics and opt-in 3-sandbox `--judge-panel`), `land`, `close` (`/fyr-release` guard), `checkpoint` (`save`/`show`/`clear`), and `check-intent` (dirty-tree stamp cache and `--base`/`--target` branch judging). | R0, R3, R4, R7 |
+| M20 | `internal/gate` | Runs multi-stack `verify` (`go.work`, `--test <cmd>`, stack-agnostic git tree digest), `gate` (with `path:line (<needle-class>)` secret diagnostics and opt-in 3-sandbox `--judge-panel`), `land`, `close` (`/fyr-release` guard), `checkpoint` (`save`/`show`/`clear`), `check-intent` (dirty-tree stamp cache and `--base`/`--target` branch judging), and opt-in auto-handoff `spawn` (`spawn.go`, `spawn_guards.go`, `spawn_model.go`) with clean-tree, hop-cap, double-spawn, stall, worker/release, redaction, and explicit model guards (`ADR-004`). | R0, R3, R4, R7, R10 |
 | M21 | `internal/models` | Caches live `agy` catalog and quota pools; enforces user-owned `models-policy.json` (`policy show|set|reset|suggest`), smooth peer hyper-priors, cross-family/cross-subfamily diversity (including 3-seat `--panel 3` routing), `40%/20%` quota shedding, Empirical-Bayes/UCB scoring, and calibrated context knees. | R4, R8, R10 |
 | M22 | `internal/isolate`, `internal/isolate/acp`, `internal/isolate/creds`, `internal/isolate/worker` | Confines `eval`, `auto`, and `--judge` workers via Linux Landlock/namespaces and macOS Seatbelt, failing closed when unavailable; stages opt-in `0400` `models-policy.json` (`StageModelsPolicy`), propagates `FYR_EVAL_MODEL`, and supports `RunJudgePrint` caller-model diversity and `JSONSchema`. | R4, R6, R8, R10 |
 | M23 | `internal/watch` | Inspects active sessions, transcripts, and process tables read-only (`< 25 ms`) for interactive-stdin waits, hangs, and budget limits. | R0, R3, R10 |
 | M24 | `internal/webpreview` | Serves foreground-only, in-memory HTTP previews on loopback behind a 128-bit URL token with strict offline CSP. | R0, R3, R4, R10 |
 | M25 | `internal/graph` | Renders offline AST and co-activity repository constellations (HTML `<canvas>`, JSON, DOT, Markdown) with zero SQLite imports. | R0, R4, R7, R10 |
 | M26 | `internal/state` | Exports and imports SHA-256-verified `archive/zip` offline state bundles with zip-slip/schema guards and opt-in `--include-memory`. | R4, R7, R8, R9 |
-| M28 | `internal/conversations` | Runs opt-in two-stage retention (`2d` archive, `14d` delete) via loopback `ConversationService` with readiness gates and `SessionStart` Path A/B trigger (`cmd/fyr/verb_conversations.go`). | R0, R3, R4 |
+| M28 | `internal/conversations` | Runs opt-in two-stage retention (`2d` archive, `14d` delete) and auto-handoff continuation (`ADR-004`) via loopback `ConversationService` (`client.go` with `CreateConversation`, `Creator`, `ErrSandboxBlocked`), readiness gates, `SessionStart` Path A/B trigger (`cmd/fyr/verb_conversations.go`), zero-SQLite `~/.config/fyr/continuation.json` + `no-auto-handoff` sentinels (`continuation_config.go`), and `flock`-locked `~/.config/fyr/continuation/{chains.json,continuation.lock,continuation.log}` lineage store (`continuation_chains.go`). | R0, R3, R4, R6, R7, R10 |
 
 </details>
 
@@ -151,7 +151,7 @@ Detailed interfaces, schemas, and failure modes live in current `SPEC-*` records
 | `SPEC-fyr-eval` | Behavioural suite format, sandbox isolation, and scoring checks | M13, M22 |
 | `SPEC-fyr-graph` | AST/co-activity constellation rendering and loopback web preview | M24, M25 |
 | `SPEC-fyr-docs-harness` | Five-track doc split, `fyr check` style rules, and contract projection | M6, M8, M14 |
-| `SPEC-fyr-conversations` | Two-stage conversation retention, readiness gates, loopback client, and `SessionStart` Path A/B | M5, M8, M28 |
+| `SPEC-fyr-conversations` | Two-stage conversation retention, readiness gates, loopback `ConversationService` client, continuation config/lineage, and `SessionStart` Path A/B | M5, M8, M20, M28 |
 | `SPEC-fyr-ast-retrieval` | Pure-Go AST chunking, `fyr ast --symbol`, hybrid `--slice`, `search.db` v15, and `[GREP_GUARD]` | M5, M8, M14 |
 | `SPEC-fyr-model-routing-policy` | User-owned `models-policy.json`, cold-start calibration, diversity/shedding, and read-only `policy suggest` | M5, M10, M21, M22 |
 
@@ -179,7 +179,7 @@ sequenceDiagram
 
 ### Hooks and session turns
 
-Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon. When `retention.json` opts in, `SessionStart` spawns one throttled `fyr conversations prune --from-hook` child (Path A) or emits a 1-line notice (Path B). Mid-turn hooks emit `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, and `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` alerts, enforce `[CHURN_BREAKER]` and `[LEASE_DRIFT]`, and continue `Stop` on drift. For controlled pre-compaction (`ADR-540`), `PreToolUse` and `PreInvocation` sync `CHECKPOINT` generations while `PreInvocation` injects `[FYR_COMPACT_REHYDRATE]`. `PreToolUse` also enforces `[GREP_GUARD]` (`ADR-544`), returning self-answering AST locations or FTS5 hits ahead of broad code greps.
+Antigravity invokes `fyr` hooks as one-shot processes under a `< 250 ms` fail-open budget with no resident daemon. When `retention.json` opts in, `SessionStart` spawns one throttled `fyr conversations prune --from-hook` child (Path A) or emits a 1-line notice (Path B). Mid-turn hooks emit `[MID_FLIGHT_COMPASS]`, `[INTENT_DRIFT]`, and `[PRE_COMPACT_DUE]`/`[PRE_COMPACT_HARD]` alerts, enforce `[CHURN_BREAKER]` and `[LEASE_DRIFT]`, and continue `Stop` on drift. Pre-compact and context-knee hooks perform a `< 1 ms` fail-open read of `~/.config/fyr/continuation.json` to surface `/fyr-handoff` auto-continuation without network calls (`ADR-004`). For controlled pre-compaction (`ADR-540`), `PreToolUse` and `PreInvocation` sync `CHECKPOINT` generations while `PreInvocation` injects `[FYR_COMPACT_REHYDRATE]`. `PreToolUse` also enforces `[GREP_GUARD]` (`ADR-544`), returning self-answering AST locations or FTS5 hits ahead of broad code greps.
 
 ```mermaid
 sequenceDiagram
@@ -241,7 +241,7 @@ sequenceDiagram
 
 ## Decisions
 
-Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover AST retrieval (`ADR-544`), model routing policy (`ADR-545`), the lean adaptive harness (`ADR-546`), Clean-Room Git Sovereignty (`ADR-547`), 3-sandbox judge panels (`ADR-001`, `ADR-002`), and Harness² learning discipline (`ADR-003`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
+Architectural decisions, alternatives, and operator approvals live in immutable `ADR-*` records. Recent records cover AST retrieval (`ADR-544`), model routing policy (`ADR-545`), the lean adaptive harness (`ADR-546`), Clean-Room Git Sovereignty (`ADR-547`), 3-sandbox judge panels (`ADR-001`, `ADR-002`), Harness² learning discipline (`ADR-003`), and native auto-handoff continuation (`ADR-004`). List them with `fyr record list --kind adr`, and read any entry with `fyr record get <ID>`.
 
 ## Cross-cutting
 
@@ -271,7 +271,7 @@ Four operational risks threaten instruction delivery, CLI compatibility, doc acc
 
 ## Trace
 
-Maps every requirement in `PRD.md` to the components that satisfy it. Model routing policy and read-only `policy suggest` (`ADR-545`) trace across `M5`, `M8`, `M10`, `M11`, `M19`, `M20`, `M21`, and `M22`. Lean adaptive hooks, `/fyr-release`, two-speed DoD, and multi-stack `verify` (`ADR-546`) trace across `M1`, `M2`, `M3`, `M5`, `M6`, `M7`, `M8`, `M11`, `M12`, `M13`, `M19`, and `M20`. Clean-Room Git Sovereignty (`ADR-547`) traces under `R7` across Git-tracked `docs/deploy.md`, `M1`, `M2`, `M3`, `M7`, `M14`, and `M15`. Harness² learning discipline (`ADR-003`) traces across `M7`, `M10`, `M13`, `M14`, and `M19`.
+Maps every requirement in `PRD.md` to the components that satisfy it. Model routing policy and read-only `policy suggest` (`ADR-545`) trace across `M5`, `M8`, `M10`, `M11`, `M19`, `M20`, `M21`, and `M22`. Lean adaptive hooks, `/fyr-release`, two-speed DoD, and multi-stack `verify` (`ADR-546`) trace across `M1`, `M2`, `M3`, `M5`, `M6`, `M7`, `M8`, `M11`, `M12`, `M13`, `M19`, and `M20`. Clean-Room Git Sovereignty (`ADR-547`) traces under `R7` across Git-tracked `docs/deploy.md`, `M1`, `M2`, `M3`, `M7`, `M14`, and `M15`. Harness² learning discipline (`ADR-003`) traces across `M7`, `M10`, `M13`, `M14`, and `M19`. Native auto-handoff continuation (`ADR-004`) traces across `M5`, `M8`, `M12`, `M20`, and `M28`.
 
 | Requirement | Components |
 |---|---|
@@ -281,8 +281,8 @@ Maps every requirement in `PRD.md` to the components that satisfy it. Model rout
 | R3 | M1, M6, M8, M11, M12, M19, M20, M23, M24, M28 |
 | R4 | M5, M6, M7, M8, M10, M19, M20, M21, M22, M24, M25, M26, M28 |
 | R5 | M2, M3, M6 |
-| R6 | M5, M6, M13, M22 |
-| R7 | M1, M2, M3, M7, M14, M15, M20, M25, M26 |
+| R6 | M5, M6, M13, M22, M28 |
+| R7 | M1, M2, M3, M7, M14, M15, M20, M25, M26, M28 |
 | R8 | M4, M5, M11, M12, M13, M19, M21, M22, M26 |
 | R9 | M4, M5, M6, M19, M26 |
-| R10 | M5, M6, M19, M21, M22, M23, M24, M25 |
+| R10 | M5, M6, M19, M20, M21, M22, M23, M24, M25, M28 |
