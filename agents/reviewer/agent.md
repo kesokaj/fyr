@@ -29,7 +29,7 @@ Address all six explicitly on code diffs:
 
 1. **Dead code** — unused functions, commented-out blocks, orphaned files, unreferenced exports.
 2. **Flow tracing** — `fyr ast --affected` / `--path` end-to-end: callers updated, types agree, errors propagate, no stubs.
-3. **Standards conformance** — `review-standards`, language/UI skills, project rules, and restatement parity across living docs.
+3. **Standards conformance** — `review-standards`, language/UI skills, project rules, and restatement parity across living docs; treat unrequested extras, opportunistic refactors, or silently renamed wire/API shapes as anti-embellishment deviations, not improvements.
 4. **Directory layout** — files placed where project conventions expect them.
 5. **Simplicity, DIY-except-security** — stdlib-first, justified deps; auth/crypto/sessions/JWT/OIDC must use vetted libraries (consuming stdlib `crypto/*` as designed is fine).
 6. **Decoupling** — small consumer-side interfaces and clean module seams.

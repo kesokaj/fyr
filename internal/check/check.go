@@ -36,7 +36,7 @@ type Vocabulary map[string]VerbSpec
 type Finding struct {
 	Where string // repo-relative path or record ID
 	Line  int    // 1-based; 0 when the rule has none
-	Rule  string // verb subverb flag flag-undoc path line anchor budget frontmatter test-ref docs-style todo-sync spec-stale spec-unlinked spec-structure requirement trace
+	Rule  string // verb subverb flag flag-undoc path line anchor budget frontmatter test-ref docs-style todo-sync eval-overfit spec-stale spec-unlinked spec-structure requirement trace
 	Text  string
 }
 
@@ -129,6 +129,7 @@ func (k *checker) runDocsAndSpecRules(rep *Report, docsFiles []string, living, s
 	rep.Findings = append(rep.Findings, k.contextRulesBudgetRule()...)
 	rep.Findings = append(rep.Findings, k.projectAgentsBudgetRule()...)
 	rep.Findings = append(rep.Findings, k.skillFrontmatterRule()...)
+	rep.Findings = append(rep.Findings, k.evalOverfitRule()...)
 	rep.Findings = append(rep.Findings, k.testAttributionRule(docsFiles)...)
 	styleFindings, styleNotes := k.docsStyleRule(docsFiles, living)
 	rep.Findings = append(rep.Findings, styleFindings...)
@@ -293,7 +294,7 @@ func (k *checker) docsRule(files []string, living []brain.Record, v Vocabulary) 
 // ruleOrder puts rule (a)'s findings first, then (b)'s, (c)'s and (d)'s.
 var ruleOrder = map[string]int{
 	"verb": 0, "subverb": 0, "flag": 0, "flag-undoc": 0,
-	"path": 0, "line": 0, "anchor": 0, "budget": 0, "frontmatter": 0, "test-ref": 0, "docs-style": 0, "todo-sync": 0,
+	"path": 0, "line": 0, "anchor": 0, "budget": 0, "frontmatter": 0, "test-ref": 0, "docs-style": 0, "todo-sync": 0, "eval-overfit": 0,
 	"spec-stale": 1, "spec-unlinked": 1, "spec-structure": 1, "requirement": 2, "trace": 3,
 }
 

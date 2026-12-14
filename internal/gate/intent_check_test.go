@@ -784,3 +784,44 @@ func TestCheckIntentWorkerModelCallerCrossSubfamily(t *testing.T) {
 		t.Fatalf("FYR_WORKER_MODEL=argon -> intent judge = (%q, %v), want gemini-4-carbon-high", rep2.Model, err)
 	}
 }
+
+func missingAntiEmbellishmentMarkers(text string) []string {
+	low := strings.ToLower(text)
+	needles := []string{"unrequested extras", "opportunistic refactors", "renamed wire/api shapes", "not improvements"}
+	var missing []string
+	for _, n := range needles {
+		if !strings.Contains(low, n) {
+			missing = append(missing, n)
+		}
+	}
+	return missing
+}
+
+func TestIntentPromptConformance(t *testing.T) {
+	t.Parallel()
+
+	// Must-fail self-check on a prompt lacking anti-embellishment conformance.
+	if got := missingAntiEmbellishmentMarkers("Evaluate whether changes align."); len(got) == 0 {
+		t.Fatal("missingAntiEmbellishmentMarkers failed to flag bare prompt")
+	}
+
+	prompt, err := intentBuildJudgePrompt(IntentJudgeRequest{
+		Intent: "Update Add only",
+		Target: "main.go",
+		Diff:   "diff --git a/main.go b/main.go",
+	})
+	if err != nil {
+		t.Fatalf("intentBuildJudgePrompt: %v", err)
+	}
+	if missing := missingAntiEmbellishmentMarkers(prompt); len(missing) > 0 {
+		t.Errorf("intentBuildJudgePrompt missing anti-embellishment markers: %v", missing)
+	}
+
+	revRaw, err := os.ReadFile(filepath.Join("..", "..", "agents", "reviewer", "agent.md"))
+	if err != nil {
+		t.Fatalf("read agents/reviewer/agent.md: %v", err)
+	}
+	if missing := missingAntiEmbellishmentMarkers(string(revRaw)); len(missing) > 0 {
+		t.Errorf("agents/reviewer/agent.md missing anti-embellishment markers: %v", missing)
+	}
+}
