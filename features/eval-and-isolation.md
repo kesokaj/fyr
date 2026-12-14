@@ -26,7 +26,7 @@ sequenceDiagram
 
 Every trial executes 15 deterministic steps (`SPEC-fyr-eval`). The grader's `check` script stays outside the sandbox until `agy` exits so the agent cannot inspect or game it. Post-trial ingest passes the sandbox as `BrainHome` (`cmd/fyr/eval.go`, `internal/metrics/events_join.go`) to join sandbox trail records cleanly.
 
-With `--acp` (or an `acp-` row ID), `fyr eval` drives multi-turn sessions over a warm `agy acp --stdio --process-per-session` pipe and exposes `EVENTS=<Dir>/events.jsonl` to the grader.
+With `--acp` (or an `acp-` row ID), `fyr eval` drives multi-turn sessions over a warm `agy acp --stdio --process-per-session` pipe and exposes `EVENTS=<Dir>/events.jsonl` to the grader. Pass `--expect-skill SLUGS` to verify structured `skills/<slug>/SKILL.md` reads in committed sandbox `conversations/*.db` files. Unchecked `ERROR` trials record `-1` in `trials.skill_loaded` and stay outside the `skill_loaded=K/M` denominator.
 
 ## OS-native process confinement (`internal/isolate`)
 

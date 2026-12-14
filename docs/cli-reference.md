@@ -140,6 +140,8 @@ usage: fyr auto on [--conversation-idle D] [--dry-run] [--json]
 
 #### `fyr auto check-drafts`
 
+Validates a draft JSONL file without opening `brain.db` or `metrics.db`. With `--json`, path-resolution and read errors return a structured JSON error envelope and exit `2`.
+
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr auto check-drafts --class` | `CLASS` | check-drafts: enforce draft allowlist for CLASS |
@@ -430,7 +432,7 @@ usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
 | `fyr eval --acp` | — | drive trials via agy acp --stdio --process-per-session |
 | `fyr eval --arm` | `NAME` | tag each trial's trials.arm column with NAME (lowercase [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare) |
 | `fyr eval --bare` | — | run without installing the fyr harness (no rules, skills, agents, hooks, or sandbox fyr binary) |
-| `fyr eval --expect-skill` | `SLUGS` | verify each trial loaded skills in SLUGS (comma-separated skill slugs) |
+| `fyr eval --expect-skill` | `SLUGS` | verify each trial loaded skills in SLUGS (comma-separated skill slugs); unchecked ERROR trials record `-1` and stay outside the `skill_loaded=K/M` denominator |
 | `fyr eval --fixture` | `DIR` | the git repository DIR each row clones (default: this checkout) |
 | `fyr eval --json` | — | print the result as JSON |
 | `fyr eval --list` | — | print the suite's rows (id, agent or -, named or wide, version, kind) and run nothing |

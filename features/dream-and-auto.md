@@ -31,12 +31,12 @@ During step 2, `fyr dream --all` (`internal/dream/targets.go`) discovers every w
 - **Non-git & global:** Empty `workspace_uris` map to `search.GlobalWorkspace` (`"__global__"`). Non-git dirs stay active, and `agy remote-control serve` counts as an active session.
 - **Sliding window:** `AgyConversationTextInWindow` evaluates conversations modified in `(since, now - conversation_idle]` even while another session runs (`G4`, `G5`, `G7` retired). Watermarks advance only to the latest rated timestamp (`<= cutoff`); failures wait `24h`.
 
-## Stale-conversation rating, diagnostics, and `metrics.db` schema 15
+## Stale-conversation rating, diagnostics, and `metrics.db` schema 16
 
 `fyr dream` scrubs conversations, plans, memories, feedback, bounded SIM slices, diagnostics, and hidden-coupling hints through `internal/redact`. It invokes `agy --mode plan` with zero tools to write structured ratings and global `queued` proposals.
 
 - **Knees & diagnostics:** `DreamTrajectoryDigest.KneeExceeded` (`internal/metrics/dream_digest.go`) counts sessions reaching calibrated `[40%..60%]` knees. `unaddressedDiagnosticSignals` (`internal/auto/diagnostics.go`) triggers `retro-lite` and injects redacted diagnostics into prompts.
-- **`session_ratings` & `background_runs` (`metrics.db` v15):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and counts.
+- **`session_ratings` & `background_runs` (`metrics.db` v16):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and efficiency counts (`kickoff_bytes`, `evidence_dropped`, `drafts_invalid`, `eval_sessions_saved`, `dup_short_circuits`).
 - **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap (`>= 0.65`) and normalized `(target, file)` open-proposal deduplication.
 
 ## Dreaming worker classes and risk rubric
@@ -45,7 +45,7 @@ Each sweep runs at most one isolated worker via `internal/isolate` (`30m` timeou
 
 All four `DraftsOnly` classes run on dirty, non-git, and `__global__` roots; code tasks require a clean tree (`G8`). Consumer workspaces omit global daily digests and global SIM signals. Draft attribution routes `target: harness` and `sig:global:*` proposals to the harness repo or `__global__`, never to consumer workspaces. Sweeps unify `Auto` and `Dream` duplicates, enforce normalized `(target, file)` open-proposal deduplication, and auto-seed `holdout.md`. Sweeps edit stale proposals to `rejected` without deleting rows (`R7`): `still_regressing` expires after `14d` and idle machine proposals after `30d`. Retired or missing skill and workflow targets expire immediately, while operator proposals stay untouched.
 
-Workers write drafts to `.agents/scratch/agents/auto-drafts.jsonl` (`provenance: derived`). Go scrubs secrets before archiving under `auto/drafts/` and checks per-class allowlists before writing `brain.db` (`internal/auto/drafts.go`). If every line in a `DraftsOnly` run is invalid, the run fails without advancing watermarks.
+Workers write drafts to `.agents/scratch/agents/auto-drafts.jsonl` (`provenance: derived`). Run `fyr auto check-drafts` (`--json` supported) to validate draft JSONL store-free before ingest. Go scrubs secrets before archiving under `auto/drafts/` and checks per-class allowlists before writing `brain.db` (`internal/auto/drafts.go`). If every line in a `DraftsOnly` run is invalid, the run fails without advancing watermarks. For `harness-edit` and `distill`, `fyr auto` stages redacted evidence files under `.agents/scratch/auto-input/` and delivers a `<= 8 KiB` Kickoff pointer to `INDEX.md`. Inspect the global Self-Improvement Memory ledger read-only with `fyr auto sim status`.
 
 | Scope | Permitted Classes | Checkout Edits? |
 |---|---|---|
@@ -60,7 +60,7 @@ The risk rubric (`internal/auto/rubric.go`, mirrored in `skills/fyr-auto/SKILL.m
 
 ## The `k=3` behavioural eval gate
 
-Before landing a `harness-edit` or harness `distill` branch (`work/auto-*`), `internal/auto/eval_plan.go` verifies matching eval rows exist (`hasMatchingEvalRows`). It then runs a bounded `k=3` comparison (`<= 24` sessions) across targeted, regression, and `holdout.md` rows:
+Before landing a `harness-edit` or harness `distill` branch (`work/auto-*`), `internal/auto/sim_gate.go` short-circuits duplicate non-trail diffs (`>= 0.85` line-Jaccard similarity against rejected attempts within `30d`). `internal/auto/eval_plan.go` verifies matching eval rows exist (`hasMatchingEvalRows`). It then runs a bounded `k=3` comparison (`<= 24` sessions) with `fyr eval --expect-skill` across targeted, regression, and `holdout.md` rows, rejecting skill ties when the edited skill never loaded:
 
 ```mermaid
 sequenceDiagram
@@ -121,7 +121,7 @@ sequenceDiagram
 
 Preview automation gates safely, check full CLI flags, or inspect recent session ratings:
 
-- Run `fyr auto status`, `fyr auto log`, or `fyr auto run --dry-run` to preview gates safely.
+- Run `fyr auto status`, `fyr auto sim status`, `fyr auto check-drafts`, `fyr auto log`, or `fyr auto run --dry-run` to inspect state safely.
 - Preview conversation retention safely with `fyr conversations status` or `fyr conversations prune --dry-run`.
 - Check all `fyr dream` and `fyr auto` flags in [CLI Reference](../docs/cli-reference.md).
 - View conversation ratings and background runs in `fyr report --web` or `fyr report --md`.

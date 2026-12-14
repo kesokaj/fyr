@@ -129,7 +129,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run Go/`go.work` checks (`gofmt`, `go vet`, `go test -race`) or `--test <cmd>`, `fyr check`, and write `verify.stamp` |
 | `fyr report` | Render scorecards, diagnostics, and `--daily-digest` in HTML, `--md`, `--json`, or `--web` |
-| `fyr auto on` / `off` / `pause` / `resume` / `status` / `run` / `log` / `sim` | Control hourly rating, dreaming, daily reports, and eval-gated skill runs |
+| `fyr auto on` / `off` / `pause` / `resume` / `status` / `run` / `log` / `check-drafts` / `sim` | Control hourly rating, dreaming, draft validation, SIM status, and eval-gated skill runs |
 
 Run `fyr list` to view every installed skill, subagent, rule, and workflow script.
 
@@ -144,8 +144,8 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
 | [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |
-| [Behavioural Eval & OS Isolation](features/eval-and-isolation.md) | `eval` | Sandboxed multi-turn/ACP evals, Wilson intervals, Landlock, and Seatbelt |
-| [Dream Consolidation & Auto Mode](features/dream-and-auto.md) | `dream`, `auto` | Hourly `on`/`off` runner, session ratings, SIM ledger, and `k=3` eval gate |
+| [Behavioural Eval & OS Isolation](features/eval-and-isolation.md) | `eval` | Sandboxed multi-turn/ACP evals, `--expect-skill`, Wilson intervals, Landlock, and Seatbelt |
+| [Dream Consolidation & Auto Mode](features/dream-and-auto.md) | `dream`, `auto` | Hourly `on`/`off` runner, `.agents/scratch/auto-input/`, `check-drafts`, `sim status`, dup-diff gate, and `k=3` eval gate |
 
 ### Subagents
 

@@ -131,7 +131,8 @@ flowchart LR
 ### 4.3 Bugs and releases
 
 - **Bug to finish (`/fyr-bug`):** Follow [`skills/fyr-bug/SKILL.md`](skills/fyr-bug/SKILL.md). Write a Problem note, query `fyr ast --slice` and `--affected`, and run blind `explorer` diagnosis without sharing your hypothesis. Add a failing test, apply the smallest fix across matching call sites, run diff `reviewer`, and store a `BUG-*` record.
-- **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows. On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run Git deploy steps (`docs/deploy.md` or `README.md` `## Deploy`, merged with `DEPLOY-*` host defaults).
+- **Release to finish (`/fyr-release`):** Follow [`skills/fyr-release/SKILL.md`](skills/fyr-release/SKILL.md) on an explicit `/fyr-release vX.Y.Z` operator turn only. Complete dirty-tree DoD first, then run [`workflows/release_gate.py`](workflows/release_gate.py) and affected `fyr eval` rows (passing `--expect-skill` when checking skill loading). On `VERDICT: SHIP`, create an unsigned annotated tag, push, publish checksum-verified assets, and run Git deploy steps (`docs/deploy.md` or `README.md` `## Deploy`, merged with `DEPLOY-*` host defaults).
+- **Autonomous skill loops (`fyr auto`):** Inspect SIM history with `fyr auto sim status`, validate worker JSONL store-free with `fyr auto check-drafts`, and let `.agents/scratch/auto-input/` plus the pre-eval duplicate-diff gate bound skill retries ([Dream & Auto](features/dream-and-auto.md)).
 
 ## 5. Definition of Done (DoD)
 
