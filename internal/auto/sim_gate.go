@@ -88,7 +88,7 @@ func candidateSkillsDiffSig(root, base, ref string) string {
 	if strings.TrimSpace(root) == "" || strings.TrimSpace(base) == "" || strings.TrimSpace(ref) == "" {
 		return ""
 	}
-	out, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", base, ref, "--", "skills/")
+	out, err := applyGitBytes(root, nil, hardenedGitDiffArgs(base, ref, "skills/")...)
 	if err != nil {
 		return ""
 	}
@@ -169,7 +169,7 @@ func isDupDiffCandidate(prev brain.SIMAttempt, policyModel string, changed []str
 	if prev.EvalVerdict != "not_kept" && prev.FieldStatus != "reverted" {
 		return false
 	}
-	if policyModel != "" && prev.PolicyModel != policyModel {
+	if prev.PolicyModel != policyModel {
 		return false
 	}
 	return !checkPrefixes || simFilesMatchSkillPrefix(prev.Files, changed)

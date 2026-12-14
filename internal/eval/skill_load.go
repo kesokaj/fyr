@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"syscall"
-
-	"github.com/kesokaj/fyr/internal/isolate"
 )
 
 var skillSlugRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -63,11 +61,17 @@ func CheckSkillLoaded(sandboxHome string, skills []string) (loaded []string, not
 	if len(matchers) == 0 {
 		return nil, notes
 	}
-	files, dirNotes := listConversationDBs(sandboxHome)
+	convRoot, convDir, dirNotes := openConversationRoot(sandboxHome)
 	notes = append(notes, dirNotes...)
+	if convRoot == nil {
+		return nil, notes
+	}
+	defer convRoot.Close()
+	names, listNotes := listConversationDBNames(convRoot, convDir)
+	notes = append(notes, listNotes...)
 	found := make(map[string]bool, len(matchers))
-	for _, f := range files {
-		b, note := readConversationDBBytes(f)
+	for _, name := range names {
+		b, note := readConversationDBBytes(convRoot, filepath.Join(convDir, name), name)
 		if note != "" {
 			notes = append(notes, note)
 			continue
@@ -104,56 +108,118 @@ func buildSkillMatchers(skills []string) ([]skillMatcher, []string) {
 	return matchers, notes
 }
 
-func listConversationDBs(sandboxHome string) ([]string, []string) {
+func openConversationRoot(sandboxHome string) (*os.Root, string, []string) {
 	if sandboxHome == "" {
-		return nil, nil
+		return nil, "", nil
 	}
-	convDir := filepath.Join(sandboxHome, ".gemini", "antigravity-cli", "conversations")
-	st, err := os.Lstat(convDir)
+	cur, err := os.OpenRoot(sandboxHome)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil
+			return nil, "", nil
 		}
-		return nil, []string{fmt.Sprintf("%s: unreadable (%v), not read", convDir, err)}
+		return nil, "", []string{fmt.Sprintf("%s: unreadable (%v), not read", sandboxHome, err)}
 	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		return nil, []string{fmt.Sprintf("%s: symlink, not read", convDir)}
-	}
-	entries, err := os.ReadDir(convDir)
-	if err != nil {
-		return nil, []string{fmt.Sprintf("%s: unreadable (%v), not read", convDir, err)}
-	}
-	var paths []string
-	for _, e := range entries {
-		if strings.HasSuffix(e.Name(), ".db") {
-			paths = append(paths, filepath.Join(convDir, e.Name()))
+	curPath := sandboxHome
+	for _, seg := range []string{".gemini", "antigravity-cli", "conversations"} {
+		nextPath := filepath.Join(curPath, seg)
+		next, note := openRootSubdir(cur, seg, nextPath)
+		_ = cur.Close()
+		if next == nil {
+			if note == "" {
+				return nil, "", nil
+			}
+			return nil, "", []string{note}
 		}
+		cur, curPath = next, nextPath
 	}
-	return paths, nil
+	return cur, curPath, nil
 }
 
-func readConversationDBBytes(path string) ([]byte, string) {
-	f, err := isolate.OpenRegular(path, os.O_RDONLY)
+func openRootSubdir(parent *os.Root, seg, displayPath string) (*os.Root, string) {
+	st, err := parent.Lstat(seg)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, ""
+		}
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+			return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
+		}
+		return nil, fmt.Sprintf("%s: unreadable (%v), not read", displayPath, err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
+	}
+	if !st.IsDir() {
+		return nil, fmt.Sprintf("%s: not a directory, not read", displayPath)
+	}
+	sub, err := parent.OpenRoot(seg)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
-			return nil, fmt.Sprintf("%s: symlink, not read", path)
+			return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
 		}
-		return nil, fmt.Sprintf("%s: unreadable (%v), not read", path, err)
+		return nil, fmt.Sprintf("%s: unreadable (%v), not read", displayPath, err)
+	}
+	return sub, ""
+}
+
+func listConversationDBNames(convRoot *os.Root, convDir string) ([]string, []string) {
+	d, err := convRoot.Open(".")
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s: unreadable (%v), not read", convDir, err)}
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return nil, []string{fmt.Sprintf("%s: unreadable (%v), not read", convDir, err)}
+	}
+	slices.Sort(names)
+	var dbs []string
+	for _, name := range names {
+		if strings.HasSuffix(name, ".db") {
+			dbs = append(dbs, name)
+		}
+	}
+	return dbs, nil
+}
+
+func readConversationDBBytes(convRoot *os.Root, displayPath, name string) ([]byte, string) {
+	lst, err := convRoot.Lstat(name)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+			return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
+		}
+		return nil, fmt.Sprintf("%s: unreadable (%v), not read", displayPath, err)
+	}
+	if lst.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
+	}
+	if !lst.Mode().IsRegular() {
+		return nil, fmt.Sprintf("%s: not a regular file, not read", displayPath)
+	}
+	f, err := convRoot.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+			return nil, fmt.Sprintf("%s: symlink, not read", displayPath)
+		}
+		return nil, fmt.Sprintf("%s: unreadable (%v), not read", displayPath, err)
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Sprintf("%s: stat failed (%v), not read", path, err)
+		return nil, fmt.Sprintf("%s: stat failed (%v), not read", displayPath, err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Sprintf("%s: not a regular file, not read", displayPath)
 	}
 	if st.Size() > maxScan {
-		return nil, fmt.Sprintf("%s: over %d MiB, not read", path, maxScan>>20)
+		return nil, fmt.Sprintf("%s: over %d MiB, not read", displayPath, maxScan>>20)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxScan+1))
 	if err != nil {
-		return nil, fmt.Sprintf("%s: read error (%v), not read", path, err)
+		return nil, fmt.Sprintf("%s: read error (%v), not read", displayPath, err)
 	}
 	if int64(len(b)) > maxScan {
-		return nil, fmt.Sprintf("%s: over %d MiB, not read", path, maxScan>>20)
+		return nil, fmt.Sprintf("%s: over %d MiB, not read", displayPath, maxScan>>20)
 	}
 	return b, ""
 }

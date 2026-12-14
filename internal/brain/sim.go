@@ -19,7 +19,7 @@ const (
 // SIMModelStatus captures per-model stratified Stage B recovery for one attempt.
 type SIMModelStatus = sim.ModelStatus
 
-// SIMProblem is one root-cause entry in the global brain.db v5 SIM ledger.
+// SIMProblem is one root-cause entry in the global brain.db v6 SIM ledger.
 type SIMProblem = sim.Problem
 
 // SIMAttempt is one recorded harness-edit attempt linked to a SIMProblem.

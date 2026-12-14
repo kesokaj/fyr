@@ -259,7 +259,7 @@ func TestAutoPreEvalDupDiffShortCircuit(t *testing.T) {
 		// Wait: test against reverted alpha attempt directly before running eval.
 		if _, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
 			RootCause: "alpha reverted problem", SourceKind: "auto_harness_edit",
-			PolicyModel: "other-model", Files: []string{"skills/alpha/SKILL.md"},
+			PolicyModel: "", Files: []string{"skills/alpha/SKILL.md"},
 			What: "alpha reverted", EvalVerdict: "kept", FieldStatus: "reverted",
 			DiffSig: priorSig, Provenance: "derived", Now: runAt.Add(-time.Hour),
 		}); err != nil {
@@ -270,6 +270,47 @@ func TestAutoPreEvalDupDiffShortCircuit(t *testing.T) {
 		}
 		if evalCalls != 0 {
 			t.Errorf("evalCalls = %d, want 0 via skills/alpha/ fallback + reverted + empty policy_model", evalCalls)
+		}
+	})
+
+	t.Run("empty-policy-model-does-not-wildcard-nonempty-prior", func(t *testing.T) {
+		home, realHome := t.TempDir(), t.TempDir()
+		root, _, _ := initHarnessEvalGateFixture(t, home, realHome, "")
+		parentSHA := git(t, root, "rev-parse", "HEAD")
+		candSHA := commitPlumbing(t, root, parentSHA, "100644", "skills/alpha/SKILL.md", alphaV2, "prior")
+		rawDiff, err := applyGitBytes(root, nil, "diff", "--unified=0", "--no-color", "--end-of-options", parentSHA, candSHA, "--", "skills/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		priorSig := sim.NormalizeDiffSignature(string(rawDiff))
+		if _, matched := matchDuplicateSIMDiff(priorSig, "", []string{"alpha"}, false, []brain.SIMAttempt{{
+			EvalVerdict: "not_kept", PolicyModel: "gemini-4-neon-xhigh", DiffSig: priorSig,
+		}}); matched {
+			t.Fatalf("empty policyModel wildcarded non-empty prior PolicyModel")
+		}
+		prior, err := brain.RecordSIMAttempt(home, brain.SIMRecordInput{
+			RootCause: "alpha model-scoped failure", SourceKind: "auto_harness_edit",
+			PolicyModel: "gemini-4-neon-xhigh", Files: []string{"skills/alpha/SKILL.md"},
+			What: "failed under gemini-4-neon-xhigh", EvalVerdict: "not_kept", FieldStatus: "n/a",
+			DiffSig: priorSig, Provenance: "derived", Now: runAt.Add(-time.Hour),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		evalCalls := 0
+		manifest := `{"kind":"sim_manifest","problem_id":"` + prior.ProblemID + `","rationale":"re-try on cold metrics"}`
+		var out bytes.Buffer
+		o := gateOpts(home, realHome, root, &out)
+		o.Work = makeManifestBranchWork(t, root, alphaV2Dup, manifest)
+		o.Eval = func(_ context.Context, req EvalRequest) (EvalOutcome, error) {
+			evalCalls++
+			return EvalOutcome{Row: req.Row, Passed: 3, Graded: req.Runs}, nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\n%s", err, out.String())
+		}
+		if evalCalls == 0 {
+			t.Errorf("empty policyModel on cold metrics.db wrongly short-circuited prior non-empty PolicyModel attempt")
 		}
 	})
 

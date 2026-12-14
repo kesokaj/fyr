@@ -349,6 +349,12 @@ func applyFindingDraft(class string, d draftLine) (Finding, error) {
 	if d.Action != "" || d.ID != "" || d.Target != "" || d.Title != "" || d.MemoryType != "" || d.Scope != "" || d.Sessions != "" || hasProposalMetaFields(d) {
 		return Finding{}, errors.New("finding draft takes only body and quote")
 	}
+	if strings.TrimSpace(d.Body) == "" {
+		return Finding{}, errors.New("finding draft body is empty")
+	}
+	if !hasValidDraftBodyText(d.Body, true) {
+		return Finding{}, errors.New("finding draft body holds invalid control characters")
+	}
 	detail := oneLine(d.Body)
 	if strings.TrimSpace(d.Quote) != "" {
 		detail += " (quote: " + oneLine(d.Quote) + ")"

@@ -135,6 +135,54 @@ func TestEvalOverfitCheck(t *testing.T) {
 		same(t, rep.Findings, "skills/bad/SKILL.md:5 eval-overfit")
 	})
 
+	t.Run("utf8-byte-length-changing-runes-no-panic-and-proximity", func(t *testing.T) {
+		rowIDs := []string{"dreamer"}
+		cases := []struct {
+			name     string
+			line     string
+			wantHits []EvalOverfitHit
+		}{
+			{
+				name:     "expanding-U0130-prefix-near-end-no-panic-must-fail",
+				line:     strings.Repeat("İ", 30) + " dreamer GUIDE-eval",
+				wantHits: []EvalOverfitHit{{Line: 1, Pattern: "GUIDE-eval + dreamer"}},
+			},
+			{
+				name:     "expanding-U023A-prefix-near-end-no-panic-must-fail",
+				line:     strings.Repeat("Ⱥ", 30) + " dreamer GUIDE-eval",
+				wantHits: []EvalOverfitHit{{Line: 1, Pattern: "GUIDE-eval + dreamer"}},
+			},
+			{
+				name:     "shrinking-U212A-prefix-near-end-no-false-negative",
+				line:     strings.Repeat("K", 60) + " GUIDE-eval row dreamer",
+				wantHits: []EvalOverfitHit{{Line: 1, Pattern: "GUIDE-eval + dreamer"}},
+			},
+			{
+				name:     "shrinking-U212A-gap-within-96-bytes-must-fail",
+				line:     "dreamer " + strings.Repeat("K", 25) + " GUIDE-eval",
+				wantHits: []EvalOverfitHit{{Line: 1, Pattern: "GUIDE-eval + dreamer"}},
+			},
+			{
+				name:     "shrinking-U212A-gap-over-96-bytes-must-pass",
+				line:     "dreamer " + strings.Repeat("K", 35) + " GUIDE-eval",
+				wantHits: nil,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := ScanSkillEvalOverfit("skills/domain/SKILL.md", []string{tc.line}, rowIDs)
+				if !slices.Equal(got, tc.wantHits) {
+					t.Fatalf("ScanSkillEvalOverfit(%q) = %+v, want %+v", tc.name, got, tc.wantHits)
+				}
+			})
+		}
+
+		guide := "| scenario | desc |\n|---|---|\n| `ignored` | x |\n\n| id | setup |\n|---|---|\n| `dreamer` | s |\n| `sim-avoid-repeat` | s |\n"
+		if gotIDs := ExtractGuideEvalRowIDs([]byte(guide)); !slices.Equal(gotIDs, []string{"dreamer", "sim-avoid-repeat"}) {
+			t.Fatalf("ExtractGuideEvalRowIDs = %v, want [dreamer sim-avoid-repeat]", gotIDs)
+		}
+	})
+
 	t.Run("live-repo-checkout-has-zero-eval-overfit-findings", func(t *testing.T) {
 		absRoot, err := filepath.Abs(filepath.Join("..", ".."))
 		if err != nil {

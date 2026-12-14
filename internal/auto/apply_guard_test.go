@@ -502,4 +502,19 @@ func TestAutoApplyVerifyRejectsEvalOverfit(t *testing.T) {
 			_ = slices.Contains([]string{tc.name}, tc.name)
 		}
 	})
+
+	t.Run("mnemonic-prefix-and-hostile-diff-config-still-catch-overfit", func(t *testing.T) {
+		_, _, root, base := seedFixture(t)
+		git(t, root, "config", "diff.mnemonicPrefix", "true")
+		git(t, root, "config", "diff.noprefix", "true")
+		git(t, root, "config", "diff.external", "false")
+		branch := "work/overfit-mnemonic"
+		tip := commitPlumbing(t, root, base, "100644", "skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\n# alpha\nThe grader expects JSON.\n", "overfit")
+		git(t, root, "update-ref", "refs/heads/"+branch, tip)
+		err := verifyBranchForApply(root, base, branch, ClassHarnessEdit)
+		wantSub := "eval-overfit-tripwire: skills/alpha/SKILL.md: grader expects"
+		if err == nil || !strings.Contains(err.Error(), wantSub) {
+			t.Fatalf("verifyBranchForApply = %v, want %q", err, wantSub)
+		}
+	})
 }

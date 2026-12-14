@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -189,15 +188,24 @@ func verifyBranchForApply(root, base, branch, class string) error {
 	return nil
 }
 
-var autoGuideEvalRowIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+func hardenedGitDiffArgs(base, ref string, paths ...string) []string {
+	args := []string{
+		"-c", "diff.mnemonicPrefix=false",
+		"-c", "diff.noprefix=false",
+		"diff", "--no-ext-diff", "--no-textconv",
+		"--src-prefix=a/", "--dst-prefix=b/",
+		"--unified=0", "--no-color", "--end-of-options",
+		base, ref, "--",
+	}
+	return append(args, paths...)
+}
 
 func verifySkillEvalOverfit(root, base, ref string, rawDiff []byte) error {
 	skillMDPaths := changedSkillMDPathsFromRawDiff(rawDiff)
 	if len(skillMDPaths) == 0 {
 		return nil
 	}
-	args := append([]string{"diff", "--unified=0", "--no-color", "--end-of-options", base, ref, "--"}, skillMDPaths...)
-	diffBytes, err := applyGitBytes(root, nil, args...)
+	diffBytes, err := applyGitBytes(root, nil, hardenedGitDiffArgs(base, ref, skillMDPaths...)...)
 	if err != nil {
 		return err
 	}
@@ -268,57 +276,12 @@ func loadAutoGuideEvalRowIDs(root, base string) ([]string, error) {
 		if len(data) == 0 {
 			return nil, nil
 		}
-		return autoExtractGuideEvalRowIDs(data), nil
+		return check.ExtractGuideEvalRowIDs(data), nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return autoExtractGuideEvalRowIDs(data), nil
-}
-
-func autoExtractGuideEvalRowIDs(data []byte) []string {
-	norm := strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n")
-	inTable := false
-	seen := map[string]bool{}
-	var ids []string
-	for _, raw := range strings.Split(norm, "\n") {
-		trimmed := strings.TrimSpace(raw)
-		if !inTable {
-			inTable = autoIsGuideEvalHeader(trimmed)
-			continue
-		}
-		if !strings.HasPrefix(trimmed, "|") {
-			break
-		}
-		if autoIsGuideEvalSepRow(trimmed) {
-			continue
-		}
-		first, _, _ := strings.Cut(strings.TrimPrefix(trimmed, "|"), "|")
-		id := strings.Trim(strings.TrimSpace(first), "`")
-		if autoGuideEvalRowIDRe.MatchString(id) && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-func autoIsGuideEvalHeader(trimmed string) bool {
-	if !strings.HasPrefix(trimmed, "|") {
-		return false
-	}
-	first, _, ok := strings.Cut(strings.TrimPrefix(trimmed, "|"), "|")
-	return ok && strings.EqualFold(strings.TrimSpace(first), "id")
-}
-
-func autoIsGuideEvalSepRow(trimmed string) bool {
-	for _, cell := range strings.Split(strings.Trim(trimmed, "|"), "|") {
-		c := strings.TrimSpace(cell)
-		if c == "" || strings.Trim(c, "-:") != "" || !strings.Contains(c, "-") {
-			return false
-		}
-	}
-	return true
+	return check.ExtractGuideEvalRowIDs(data), nil
 }
 
 func checkRawDiff(root, base, ref, class string, rawDiff []byte) error {

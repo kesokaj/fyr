@@ -615,4 +615,18 @@ func TestAutoCheckDrafts(t *testing.T) {
 			t.Errorf("over-line issue = %+v, want line %d", overRep.Issues, maxDraftLines+1)
 		}
 	})
+
+	t.Run("finding-empty-and-control-chars-rejected", func(t *testing.T) {
+		in := strings.Join([]string{
+			`{"kind":"finding","body":""}`,
+			`{"kind":"finding","body":"   \t\n"}`,
+			`{"kind":"finding","body":"bad\u0007bell"}`,
+			`{"kind":"finding","body":"bad\u007fdel"}`,
+			`{"kind":"finding","body":"valid finding\twith tab\nand newline"}`,
+		}, "\n") + "\n"
+		rep := CheckDrafts("", []byte(in))
+		if rep.OK || rep.Total != 5 || rep.Valid != 1 || rep.Invalid != 4 || len(rep.Issues) != 4 {
+			t.Fatalf("CheckDrafts finding validation = %+v, want total=5 valid=1 invalid=4", rep)
+		}
+	})
 }

@@ -83,10 +83,10 @@ func evalOverfitUniqueStrings(in []string) []string {
 }
 
 func scanEvalOverfitLine(lineNum int, rawLine string, rowIDs []string) []EvalOverfitHit {
-	low := strings.ToLower(rawLine)
+	low := asciiLower(rawLine)
 	var hits []EvalOverfitHit
 	for _, phrase := range evalOverfitLiteralPhrases {
-		if strings.Contains(low, strings.ToLower(phrase)) {
+		if strings.Contains(low, asciiLower(phrase)) {
 			hits = append(hits, EvalOverfitHit{Line: lineNum, Pattern: phrase})
 		}
 	}
@@ -97,25 +97,40 @@ func scanEvalOverfitLine(lineNum int, rawLine string, rowIDs []string) []EvalOve
 	if len(anchors) == 0 {
 		return hits
 	}
-	return append(hits, evalOverfitPairedHits(lineNum, rawLine, anchors, rowIDs)...)
+	return append(hits, evalOverfitPairedHits(lineNum, low, anchors, rowIDs)...)
+}
+
+func asciiLower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			buf := []byte(s)
+			for j := i; j < len(buf); j++ {
+				if buf[j] >= 'A' && buf[j] <= 'Z' {
+					buf[j] += 'a' - 'A'
+				}
+			}
+			return string(buf)
+		}
+	}
+	return s
 }
 
 func evalOverfitAnchorSpans(lowLine string) []evalOverfitSpan {
 	var spans []evalOverfitSpan
 	for _, anchor := range evalOverfitAnchors {
-		spans = append(spans, evalOverfitBoundedSpans(lowLine, strings.ToLower(anchor), anchor)...)
+		spans = append(spans, evalOverfitBoundedSpans(lowLine, asciiLower(anchor), anchor)...)
 	}
 	return spans
 }
 
-func evalOverfitPairedHits(lineNum int, rawLine string, anchors []evalOverfitSpan, rowIDs []string) []EvalOverfitHit {
+func evalOverfitPairedHits(lineNum int, lowLine string, anchors []evalOverfitSpan, rowIDs []string) []EvalOverfitHit {
 	var hits []EvalOverfitHit
 	seen := map[string]bool{}
 	for _, id := range rowIDs {
-		for _, rSpan := range evalOverfitBoundedSpans(rawLine, id, id) {
+		for _, rSpan := range evalOverfitBoundedSpans(lowLine, asciiLower(id), id) {
 			for _, aSpan := range anchors {
 				key := aSpan.label + "\x00" + id
-				if !seen[key] && evalOverfitPairMatches(rawLine, aSpan, rSpan) {
+				if !seen[key] && evalOverfitPairMatches(lowLine, aSpan, rSpan) {
 					seen[key] = true
 					hits = append(hits, EvalOverfitHit{Line: lineNum, Pattern: aSpan.label + " + " + id})
 				}
@@ -125,7 +140,7 @@ func evalOverfitPairedHits(lineNum int, rawLine string, anchors []evalOverfitSpa
 	return hits
 }
 
-func evalOverfitPairMatches(rawLine string, a, r evalOverfitSpan) bool {
+func evalOverfitPairMatches(lowLine string, a, r evalOverfitSpan) bool {
 	if a.end > r.start && r.end > a.start {
 		return false
 	}
@@ -136,7 +151,7 @@ func evalOverfitPairMatches(rawLine string, a, r evalOverfitSpan) bool {
 	if betweenEnd-betweenStart > evalOverfitMaxAnchorGap {
 		return false
 	}
-	gapText := rawLine[betweenStart:betweenEnd]
+	gapText := lowLine[betweenStart:betweenEnd]
 	return !strings.Contains(gapText, ". ") && !strings.Contains(gapText, "; ")
 }
 
@@ -160,6 +175,12 @@ func evalOverfitBoundedSpans(haystack, needle, label string) []evalOverfitSpan {
 
 func isEvalOverfitIDByte(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// ExtractGuideEvalRowIDs extracts unique row IDs from the first ID-headed
+// Markdown table in GUIDE-eval.md.
+func ExtractGuideEvalRowIDs(data []byte) []string {
+	return extractGuideEvalRowIDs(data)
 }
 
 func extractGuideEvalRowIDs(data []byte) []string {

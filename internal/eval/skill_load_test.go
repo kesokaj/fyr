@@ -249,4 +249,20 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 			t.Errorf("notes3 = %q, want symlink and not read", notes3)
 		}
 	})
+
+	t.Run("symlink dot-gemini dir outside sandbox", func(t *testing.T) {
+		sb4 := t.TempDir()
+		outside := t.TempDir()
+		put(t, filepath.Join(outside, "antigravity-cli", "conversations", "main.db"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+		if err := os.Symlink(outside, filepath.Join(sb4, ".gemini")); err != nil {
+			t.Fatal(err)
+		}
+		got4, notes4 := CheckSkillLoaded(sb4, []string{"foo"})
+		if len(got4) != 0 {
+			t.Errorf("symlink .gemini dir matched: %v", got4)
+		}
+		if len(notes4) != 1 || !strings.Contains(notes4[0], "symlink") || !strings.Contains(notes4[0], "not read") {
+			t.Errorf("notes4 = %q, want symlink and not read", notes4)
+		}
+	})
 }

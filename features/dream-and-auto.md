@@ -19,7 +19,7 @@ flowchart TD
     machineGates -- "Yes" --> workerGate{"Clean git tree (G8)?"}
     workerGate -- "No" --> keepProposals["Keep ratings & proposals"]
     workerGate -- "Yes" --> runWorker["5. Spawn 1 isolated worker\n(30m via internal/isolate)"]
-    freeChecks --> finishStep["6. Record background_runs (v15)\n& write daily HTML report"]
+    freeChecks --> finishStep["6. Record background_runs (v16)\n& write daily HTML report"]
     keepProposals --> finishStep
     runWorker --> finishStep
 ```

@@ -118,7 +118,7 @@ type ModelStatus struct {
 	Sessions int    `json:"sessions"`
 }
 
-// Problem is one root-cause entry in the global brain.db v5 SIM ledger.
+// Problem is one root-cause entry in the global brain.db v6 SIM ledger.
 type Problem struct {
 	ID             string `json:"id"`
 	RootCause      string `json:"root_cause"`
