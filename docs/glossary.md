@@ -9,11 +9,14 @@ Local SQLite stores hold records, indexes, and session telemetry.
 | Term | Definition |
 |---|---|
 | `brain.db` | Store at `~/.config/fyr/brain.db` for project and global records, memory, proposals, and SIM. |
-| `search.db` | Derived index at `.agents/scratch/search.db` (`--global`: `~/.config/fyr/search.db`) for FTS, AST graphs, and read ledgers (`fyr index --rebuild`). |
+| `search.db` | Derived index at `.agents/scratch/search.db` (`--global`: `~/.config/fyr/search.db`) for FTS, AST graphs, and read ledgers (`fyr index --rebuild`, `fyr gc run --scope db`). |
 | `metrics.db` | Store at `~/.config/fyr/metrics.db` for session shapes (tools, verbs, tokens, evals, digests) without prose. |
 | `trail.jsonl` | Optional repo export at `.agents/trail.jsonl`. Write with `fyr record export`; load with `fyr record sync`. |
 | `SPEC-*` | Surface contract in `brain.db`, not a repo file. Read with `fyr record get SPEC-*` or list with `fyr record list --kind spec`. |
 | `SIM` | Global Self-Improvement Memory ledger in `brain.db` tracking harness issues, fixes, and verdicts (`fyr auto sim list`). |
+| `.fyr-gc.json` | Portable `0600` directory marker (`mode: dir\|children\|strip`, `ttl`, `producer`) authorizing `fyr gc` removal after expiry. |
+| `.gc-manifest.json` | `flock`-locked manifest at `.agents/scratch/.gc-manifest.json` tracking disposable single-file TTLs and `keep` pins. |
+| `.fyr-keep` | Highest-precedence protection pin (`<dir>/.fyr-keep` or `<file>.fyr-keep`) blocking `fyr gc` removal. |
 
 ## Runtime, Hooks, and Workflows
 
@@ -25,7 +28,7 @@ These terms govern hook gates, worker leases, and component IDs.
 | `Kickoff` | Zero-question brief setting goal, leased files, checks, and constraints for an autonomous run. |
 | `Files:` lease | Allowed path or glob list for a worker. `fyr gate` and `fyr land` reject diffs outside it. |
 | `GANNET` | Canary word ending assembled context (`AGENTS.md`). Tests check it to confirm full load. |
-| `M1–M28` | Component IDs in `SDD.md` traced in `TDD.md`: `M1`–`M4` harness content, `M5`–`M28` Go packages (`M9` merged; `M16`–`M18`, `M27` retired). |
+| `M1–M29` | Component IDs in `SDD.md` traced in `TDD.md`: `M1`–`M4` harness content, `M5`–`M29` Go packages (`M9` merged; `M16`–`M18`, `M27` retired). |
 | `COORDINATE_SUBTASKS` | Advisory `PreInvocation` directive for `>= 3` feature or task slices; hard `[COORDINATOR_GUARD]` blocks require an opt-in `coordinator-only` marker (`VET_FIRST` retired in `v11.0.0`, `ADR-546`). |
 | `DraftsOnly` | `fyr auto` mode using a scratch workspace without cloning git, writing JSONL drafts on dirty or non-git dirs. |
 

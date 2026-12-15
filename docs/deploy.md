@@ -98,6 +98,15 @@ Generate and verify unsigned `SHA256SUMS` (`ADR-053`) and run the `--from-zip` d
 )
 ```
 
+When `fyr` is installed, mark the release scratch directories and zipcheck output with a 24-hour TTL:
+
+```bash
+fyr gc mark --ttl 24h --producer release \
+  .agents/scratch/release-vX.Y.Z \
+  .agents/scratch/zipcheck \
+  .agents/scratch/zipcheck.out
+```
+
 ### 3. Publish GitHub Release assets
 
 Write non-empty release notes to `.agents/scratch/release-notes-vX.Y.Z.md` before running this block. On a bare clone without `brain.db`, remove the notes guard and pass `--generate-notes` instead of `--notes-file`. The script fails fast on missing or empty notes, uploads each asset independently, and exits non-zero if any upload fails.
@@ -127,6 +136,22 @@ Write non-empty release notes to `.agents/scratch/release-notes-vX.Y.Z.md` befor
   fi
   gh release view vX.Y.Z --repo github.com/kesokaj/fyr --json assets --jq '.assets[].name'
 )
+```
+
+### 4. Clean up release scratch artifacts
+
+After asset uploads and post-tag real-home install checks pass, mark the release notes and sweep the release scratch artifacts. On a bare clone without `fyr`, remove `.agents/scratch/release-vX.Y.Z`, `.agents/scratch/zipcheck`, `.agents/scratch/zipcheck.out`, and `.agents/scratch/release-notes-vX.Y.Z.md` manually after verification.
+
+> [!CAUTION]
+> Passing `--max-age 0 --force` bypasses the grace window and immediately deletes every expired labeled scratch artifact in this checkout. Confirm that GitHub Release assets and local install checks succeeded before running it.
+
+```bash
+fyr gc mark --ttl 24h --producer release \
+  .agents/scratch/release-vX.Y.Z \
+  .agents/scratch/zipcheck \
+  .agents/scratch/zipcheck.out \
+  .agents/scratch/release-notes-vX.Y.Z.md
+fyr gc run --scope project --max-age 0 --force
 ```
 
 ### SemVer policy

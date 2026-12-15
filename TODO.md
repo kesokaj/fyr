@@ -8,14 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 5 (`Phase 4` — Docs, release-doc cleanup, and `PRD.md` `enforced by:` test citation sync; Wave 1, Wave 2, Wave 3 Phase 3A, and Wave 4 Phase 3B landed on `main`):
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Coordinator Closing (Specs, E2E, Review/Security, DoD, and Operator Legacy Sweep; Waves 1–5 / Phases 1A-1 through 4 landed on `main`):
 
-- [ ] Update `SDD.md` (`M5` command count, `M29` `internal/gc`), `TDD.md` (`T5`, `T8` `search.db` v16, `T29`), `docs/cli-reference.md` (document `fyr gc`, `fyr status` `gc` field, `fyr eval --keep-sandboxes`, `fyr record --rm-body-file`), `docs/glossary.md`, `docs/deploy.md`, `skills/fyr-release/SKILL.md`, `skills/fyr-release/references/ship-procedure.md` (mark `.agents/scratch/release-vX.Y.Z`, `zipcheck*`, and `release-notes-vX.Y.Z.md` via `fyr gc mark --ttl 24h` and clean up post-upload + real-home smoke, moved from Phase 2B per D19), and `PRD.md` (restore backticked `fyr gc` references + `enforced by:` test names for R0/R3/R4/R6/R7/R10)
-- [ ] Checkpoint — `go run ./cmd/fyr check --home .agents/scratch/check-home && go test -count=1 .`
+- [ ] Store `SPEC-fyr-gc` and update `SPEC-fyr-delivery` (`uninstall` preserved `gc.json`/`gc/`) + `SPEC-fyr-eval` (drop merged `cmd/fyr/eval_home.go`) + add `SPEC-fyr-gc` link in `SDD.md`/`TDD.md`, execute live E2E verification against a scratch `--home` and scratch git checkout proving both E2E criteria, and run `fyr verify`
+- [ ] Dispatch `reviewer` (`--code --docs`) and `security` subagents over the full diff, resolve findings on the coordinator, sync `TODO.md` (`fyr record sync-todo`), close plan, and hand off
+- [ ] Operator-only legacy cleanup on this workstation (`who: user`): after installing the updated `fyr` binary (`docs/deploy.md`), run `fyr gc adopt --dry-run`, then run approved `fyr gc adopt && fyr gc --scope project,eval,db,tmp --vacuum --force` to reclaim ~10.96 GiB
 
 ## Next
-
-- Coordinator Closing: `SPEC-fyr-gc`/`SPEC-fyr-delivery`, live E2E, review/security, DoD, and operator legacy sweep (`who: user`)
 
 ## Backlog
 
