@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/vet"
@@ -54,9 +55,6 @@ func classifyHookModel(home, modelName string) (fam, tier, eff string, isOrch bo
 	}
 	fam, tier, eff = models.ClassifyModel(s, "")
 	isOrch = models.IsInteractiveOnlyID(s) || eff == "orchestrator"
-	if !isOrch && tier == "pro" && strings.Contains(strings.ToLower(s), "hydrogen") {
-		tier = "flash"
-	}
 	return fam, tier, eff, isOrch
 }
 
@@ -82,16 +80,21 @@ func isFastExecutionModelForHome(home, modelName string) bool {
 }
 
 // NeedsGuardedProUpgradeForHome reports whether a guarded subagent requires a pro model upgrade.
+// Allowed concrete models, allowed orchestrators, and homes with active model-policy
+// restrictions never rewrite to bare tier alias "pro" (D6 / ADR-006).
 func NeedsGuardedProUpgradeForHome(home, modelName string) bool {
 	s := strings.TrimSpace(modelName)
-	if s == "" {
+	if s == "" || guard.PolicyRestrictsModels(home) {
 		return false
 	}
 	if strings.EqualFold(s, "auto") {
 		return true
 	}
 	_, _, _, isOrch := classifyHookModel(home, s)
-	return isOrch || isFastExecutionModelForHome(home, s)
+	if isOrch {
+		return false
+	}
+	return isFastExecutionModelForHome(home, s)
 }
 
 func classifyModelNudge(home, s, fam, tier, eff string, res vet.Result) (string, string) {

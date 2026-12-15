@@ -360,15 +360,10 @@ func TestPreToolSubagentUpgradesOrchestratorToPro(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	upgradeCases := []string{
-		"gemini-pro-orchestrator",
-		"gemini-pro-orchestrator-argon",
-		"gemini-pro-orchestrator-neon",
 		"auto",
 		"claude-sonnet-5-5-low",
 		"gemini-3.8-flash-medium",
 		"gpt-oss-120b-medium",
-		"gemini-4-hydrogen-medium",
-		"gemini-4-hydrogen-low",
 	}
 	for _, m := range upgradeCases {
 		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-upg-"+m, m, "invoke_subagent", map[string]any{
@@ -383,6 +378,9 @@ func TestPreToolSubagentUpgradesOrchestratorToPro(t *testing.T) {
 	keepCases := []string{
 		"",
 		"   ",
+		"gemini-pro-orchestrator",
+		"gemini-pro-orchestrator-argon",
+		"gemini-pro-orchestrator-neon",
 		"claude-opus-5-5-high",
 		"gemini-4-carbon-high",
 		"gemini-4-argon-high",
@@ -390,6 +388,8 @@ func TestPreToolSubagentUpgradesOrchestratorToPro(t *testing.T) {
 		"gemini-4-neon-medium",
 		"claude-sonnet-5-5-high",
 		"claude-sonnet-5-5-medium",
+		"gemini-4-hydrogen-low",
+		"gemini-4-hydrogen-medium",
 		"gemini-4-hydrogen-high",
 		"gemini-4-hydrogen-xhigh",
 		"gemini-4-hydrogen-max",
@@ -586,7 +586,8 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 	seedGenMetadataModelT(t, filepath.Join(appDir, "conversations", convOrch+".db"), "gemini-pro-orchestrator-neon")
 	seedGenMetadataModelT(t, filepath.Join(appDir, "conversations", convNeon+".db"), "gemini-4-neon-high")
 
-	// Empty modelName + orchestrator in gen_metadata MUST upgrade guarded subagent & workflow!
+	// Empty modelName + orchestrator in gen_metadata preserves inherit (D6: no Model="pro" rewrite)
+	// and still emits [CROSS_FAMILY_NOTICE] steering concrete pinning to swarm/headless.
 	subPayload, _ := json.Marshal(map[string]any{
 		"conversationId":        convOrch,
 		"artifactDirectoryPath": filepath.Join(appDir, "brain", convOrch),
@@ -599,8 +600,8 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 	}
 	var subDec HookDecisionOutput
 	_ = json.Unmarshal(subOut.Bytes(), &subDec)
-	if subDec.Decision != "allow" || subDec.Overwrite == nil || subDec.Overwrite["Model"] != "pro" || !strings.Contains(subDec.Reason, "Orchestrator (Neon)") {
-		t.Errorf("empty modelName with orchestrator gen_metadata: got %+v, want upgrade to Model=pro citing Orchestrator (Neon)", subDec)
+	if subDec.Decision != "allow" || subDec.Overwrite != nil || !strings.Contains(subDec.Reason, "[CROSS_FAMILY_NOTICE]") {
+		t.Errorf("empty modelName with orchestrator gen_metadata: got %+v, want allow without overwrite and [CROSS_FAMILY_NOTICE]", subDec)
 	}
 
 	wfPayload, _ := json.Marshal(map[string]any{
@@ -615,8 +616,8 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 	}
 	var wfDec HookDecisionOutput
 	_ = json.Unmarshal(wfOut.Bytes(), &wfDec)
-	if wfDec.Decision != "allow" || wfDec.Overwrite == nil || !strings.Contains(fmt.Sprint(wfDec.Overwrite["Script"]), `model="pro"`) {
-		t.Errorf("empty modelName workflow with orchestrator gen_metadata: got %+v, want model=\"pro\" patch", wfDec)
+	if wfDec.Decision != "allow" || wfDec.Overwrite != nil {
+		t.Errorf("empty modelName workflow with orchestrator gen_metadata: got %+v, want clean allow without overwrite", wfDec)
 	}
 
 	// modelName="auto" + gemini-4-neon-high in gen_metadata MUST NOT trigger guarded upgrade!
@@ -634,5 +635,199 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 	_ = json.Unmarshal(neonOut.Bytes(), &neonDec)
 	if neonDec.Decision != "allow" || neonDec.Overwrite != nil {
 		t.Errorf("auto modelName with gemini-4-neon-high gen_metadata: got %+v, want clean allow without upgrade", neonDec)
+	}
+}
+
+func seedStrictGemini4PolicyAndCatalog(t *testing.T, home string) {
+	t.Helper()
+	catDir := filepath.Join(home, harness.StateDir)
+	if err := os.MkdirAll(catDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	catJSON := `{
+		"entries": [
+			{"id": "gemini-4-neon-high", "display_name": "Gemini 4 Neon (high)", "family": "gemini", "subfamily": "neon", "tier": "pro", "effort": "high", "status": "active"},
+			{"id": "gemini-4-carbon-high", "display_name": "Gemini 4 Carbon (high)", "family": "gemini", "subfamily": "carbon", "tier": "pro", "effort": "high", "status": "active"},
+			{"id": "gemini-4-hydrogen-medium", "display_name": "Gemini 4 Hydrogen (medium)", "family": "gemini", "subfamily": "hydrogen", "tier": "pro", "effort": "medium", "status": "active"},
+			{"id": "gemini-3.1-pro-low", "display_name": "Gemini 3.1 Pro (Low)", "family": "gemini", "subfamily": "pro", "tier": "pro", "effort": "low", "status": "active"},
+			{"id": "gemini-3.8-flash-medium", "display_name": "Gemini 3.8 Flash (medium)", "family": "gemini", "subfamily": "flash", "tier": "flash", "effort": "medium", "status": "active"},
+			{"id": "claude-opus-5-5-high", "display_name": "Claude Opus 5.5 (High)", "family": "anthropic", "subfamily": "opus", "tier": "pro", "effort": "high", "status": "active"},
+			{"id": "gemini-pro-orchestrator-neon", "display_name": "Orchestrator (Neon)", "family": "gemini", "subfamily": "orchestrator", "tier": "pro", "effort": "orchestrator", "interactive_only": true, "status": "active"}
+		],
+		"pools": [
+			{"name": "Anthropic Claude", "five": 80, "week": 80},
+			{"name": "Gemini Pro", "five": 80, "week": 80}
+		]
+	}`
+	if err := os.WriteFile(filepath.Join(catDir, "models.json"), []byte(catJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pol := models.DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic", "other"}
+	pol.DisabledModels = []string{"gemini-1*", "gemini-2*", "gemini-3*"}
+	pol.AllowedModels = []string{"gemini-4-*", "gemini-pro-orchestrator*"}
+	pol.DiversityMode = "cross_subfamily"
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+}
+
+func TestSwarmActionModelPolicyDeny(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	seedStrictGemini4PolicyAndCatalog(t, home)
+
+	deniedModels := []string{
+		"claude-opus-5-5-high",
+		"Claude Opus 5.5 (High)",
+		"gemini-3.1-pro-low",
+		"gemini-3.8-flash-medium",
+		"pro",
+		"flash",
+		"flash_lite",
+		"gemini-pro-orchestrator-neon",
+	}
+	for _, action := range []string{"add", "model"} {
+		for _, m := range deniedModels {
+			args := map[string]any{"action": action, "name": "worker-1", "model": m}
+			if action == "add" {
+				args["brief"] = "Implement slice."
+			}
+			dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-sw-"+action, "gemini-4-neon-high", "swarm", args, nil, "")
+			if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+				t.Errorf("swarm action=%q model=%q: got %+v, want deny [MODEL_POLICY]", action, m, dec)
+			}
+		}
+	}
+
+	// action="model" must also reject "auto" tier alias.
+	decAutoModel := runSubagentPreToolHook(t, Options{Home: home}, "conv-sw-auto", "gemini-4-neon-high", "swarm", map[string]any{
+		"action": "model", "name": "worker-1", "model": "auto",
+	}, nil, "")
+	if decAutoModel.Decision != "deny" || !strings.Contains(decAutoModel.Reason, "[MODEL_POLICY]") {
+		t.Errorf("swarm action=model model=auto: got %+v, want deny [MODEL_POLICY]", decAutoModel)
+	}
+
+	// Allowed concrete model ID and DisplayName succeed on both action="add" and action="model".
+	for _, action := range []string{"add", "model"} {
+		for _, m := range []string{"gemini-4-neon-high", "Gemini 4 Carbon (high)"} {
+			args := map[string]any{"action": action, "name": "worker-1", "model": m}
+			if action == "add" {
+				args["brief"] = "Implement slice."
+			}
+			dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-sw-ok-"+action, "gemini-4-neon-high", "swarm", args, nil, "")
+			if dec.Decision != "allow" {
+				t.Errorf("swarm action=%q model=%q: got %+v, want allow", action, m, dec)
+			}
+		}
+	}
+
+	// Omitted/auto on action="add" injects concrete allowed gemini-4-* pick.
+	autoAdd := runSubagentPreToolHook(t, Options{Home: home}, "conv-sw-pick", "gemini-4-neon-high", "swarm", map[string]any{
+		"action": "add", "name": "explorer-1", "brief": "Inspect package.",
+	}, nil, "")
+	if autoAdd.Decision != "allow" || autoAdd.Overwrite == nil || !strings.HasPrefix(fmt.Sprint(autoAdd.Overwrite["model"]), "gemini-4-") {
+		t.Errorf("swarm action=add omitted model: got %+v, want overwrite concrete gemini-4-*", autoAdd)
+	}
+
+	// Corrupt models-policy.json fails closed on explicit swarm overrides.
+	badHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(badHome, harness.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(models.PolicyPath(badHome), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"add", "model"} {
+		dec := runSubagentPreToolHook(t, Options{Home: badHome}, "conv-sw-bad", "gemini-4-neon-high", "swarm", map[string]any{
+			"action": action, "name": "worker-1", "model": "gemini-4-neon-high",
+		}, nil, "")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("corrupt policy swarm action=%q: got %+v, want deny [MODEL_POLICY]", action, dec)
+		}
+	}
+}
+
+func TestSubagentFlashAliasBlocked(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	seedStrictGemini4PolicyAndCatalog(t, home)
+
+	// 1. invoke_subagent denies flash/flash_lite on non-browser subagents when flash is blocked by policy.
+	for _, tc := range []struct {
+		subagent string
+		model    string
+	}{
+		{"explorer", "flash"},
+		{"documentation", "flash_lite"},
+		{"self", "flash"},
+		{"reviewer", "flash"},
+	} {
+		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-fl-"+tc.subagent, "gemini-4-neon-high", "invoke_subagent", map[string]any{
+			"TypeName": tc.subagent, "Model": tc.model, "Prompt": "Scan files.",
+		}, nil, "")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("invoke_subagent %s model=%s: got %+v, want deny [MODEL_POLICY]", tc.subagent, tc.model, dec)
+		}
+	}
+
+	// 2. invoke_subagent browser subagent rewrites flash/flash_lite to Model="inherit".
+	for _, m := range []string{"flash", "flash_lite"} {
+		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-browser-"+m, "gemini-4-neon-high", "invoke_subagent", map[string]any{
+			"TypeName": "browser", "Model": m, "Prompt": "Inspect page.",
+		}, nil, "")
+		if dec.Decision != "allow" || dec.Overwrite == nil || dec.Overwrite["Model"] != "inherit" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("invoke_subagent browser model=%s: got %+v, want allow+Overwrite[Model]=inherit with [MODEL_POLICY]", m, dec)
+		}
+	}
+
+	// 3. Allowed concrete and allowed orchestrator sessions allow omitted/"inherit" without rewriting to Model="pro".
+	for _, sess := range []string{"gemini-4-neon-high", "gemini-4-hydrogen-medium", "gemini-pro-orchestrator-neon"} {
+		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-inh-"+sess, sess, "invoke_subagent", map[string]any{
+			"TypeName": "reviewer", "Model": "inherit", "Prompt": "Review diff.",
+		}, nil, "")
+		if dec.Decision != "allow" || dec.Overwrite != nil {
+			t.Errorf("invoke_subagent reviewer on %s: got %+v, want clean allow without overwrite", sess, dec)
+		}
+		if sess == "gemini-pro-orchestrator-neon" && !strings.Contains(dec.Reason, "[CROSS_FAMILY_NOTICE]") {
+			t.Errorf("orchestrator reviewer missing [CROSS_FAMILY_NOTICE]: %+v", dec)
+		}
+	}
+
+	// 4. run_workflow honors policy: denies flash on non-browser, rewrites browser inline to inherit,
+	// denies browser flash in ScriptPath, and preserves inherit on allowed concrete/orchestrator sessions.
+	for _, tc := range []struct{ name, script string }{
+		{"explorer flash", `await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model="flash")`},
+		{"docs flash_lite", `await agent(prompt="Doc", schema={"type":"string"}, type_name="documentation", model="flash_lite")`},
+	} {
+		dec := runPreToolHookForTest(t, home, "gemini-4-neon-high", "run_workflow", map[string]any{"Script": tc.script, "Description": tc.name})
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("workflow %s: got %+v, want deny [MODEL_POLICY]", tc.name, dec)
+		}
+	}
+	brInline := runPreToolHookForTest(t, home, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"Script":      `await agent(prompt="Open", schema={"type":"string"}, type_name="browser", model="flash")`,
+		"Description": "browser inline",
+	})
+	if brInline.Decision != "allow" || brInline.Overwrite == nil || !strings.Contains(fmt.Sprint(brInline.Overwrite["Script"]), `model="inherit"`) || !strings.Contains(brInline.Reason, "[MODEL_POLICY]") {
+		t.Errorf("workflow inline browser flash: got %+v, want allow+overwrite model=\"inherit\" with [MODEL_POLICY]", brInline)
+	}
+	wfDir := t.TempDir()
+	brPath := filepath.Join(wfDir, "browser.py")
+	if err := os.WriteFile(brPath, []byte(`await agent(prompt="Open", schema={"type":"string"}, type_name="browser", model="flash")`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	brPathDec := runPreToolHookInDir(t, home, wfDir, "gemini-4-neon-high", "run_workflow", map[string]any{"ScriptPath": brPath, "Description": "browser path"})
+	if brPathDec.Decision != "deny" || !strings.Contains(brPathDec.Reason, "[MODEL_POLICY]") || !strings.Contains(brPathDec.Reason, "inherit") {
+		t.Errorf("workflow ScriptPath browser flash: got %+v, want deny [MODEL_POLICY] citing inherit", brPathDec)
+	}
+	for _, sess := range []string{"gemini-4-neon-high", "gemini-pro-orchestrator-neon"} {
+		inhDec := runPreToolHookForTest(t, home, sess, "run_workflow", map[string]any{
+			"Script":      `await agent(prompt="Review", schema={"type":"string"}, type_name="reviewer", model="inherit")`,
+			"Description": "inherit " + sess,
+		})
+		if inhDec.Decision != "allow" || inhDec.Overwrite != nil {
+			t.Errorf("workflow inherit on %s: got %+v, want clean allow without overwrite", sess, inhDec)
+		}
 	}
 }

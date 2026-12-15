@@ -140,7 +140,7 @@ func TestPreToolUseWorkflowOrchestratorAndAutoRequirePro(t *testing.T) {
 	omitted := `await agent(prompt="Check", schema={"type":"string"}, type_name="reviewer")`
 	inlineInherit := `await agent(prompt="Check", schema={"type":"string"}, type_name="security", model="inherit")`
 
-	for _, m := range []string{"gemini-pro-orchestrator", "auto", "claude-sonnet-5-5-low"} {
+	for _, m := range []string{"auto", "claude-sonnet-5-5-low"} {
 		dOmit := runPreToolHookForTest(t, home, m, "run_workflow", map[string]any{"Script": omitted, "Description": "omit"})
 		if dOmit.Decision != "deny" || !strings.Contains(dOmit.Reason, "[AUTO_SUBAGENT_PRO]") {
 			t.Errorf("model %q omitted model: got %+v, want [AUTO_SUBAGENT_PRO] deny", m, dOmit)
@@ -158,10 +158,14 @@ func TestPreToolUseWorkflowOrchestratorAndAutoRequirePro(t *testing.T) {
 		}
 	}
 
-	for _, m := range []string{"claude-sonnet-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"} {
+	for _, m := range []string{"gemini-pro-orchestrator", "claude-sonnet-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"} {
 		d := runPreToolHookForTest(t, home, m, "run_workflow", map[string]any{"Script": omitted, "Description": "keep"})
 		if d.Decision != "allow" || d.Overwrite != nil {
 			t.Errorf("model %q omitted model: got %+v, want clean allow", m, d)
+		}
+		dInh := runPreToolHookForTest(t, home, m, "run_workflow", map[string]any{"Script": inlineInherit, "Description": "keep-inh"})
+		if dInh.Decision != "allow" || dInh.Overwrite != nil {
+			t.Errorf("model %q inline inherit: got %+v, want clean allow without overwrite", m, dInh)
 		}
 	}
 }

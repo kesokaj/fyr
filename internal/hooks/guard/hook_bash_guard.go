@@ -1,10 +1,13 @@
 package guard
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/readledger"
 )
 
@@ -123,8 +126,94 @@ func checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string
 		return checkInteractiveSSH(args)
 	case "git":
 		return checkInteractiveGitSegment(args, stripRedirs)
+	case "curl":
+		return checkCurlCreateConversationGuard(args)
 	}
 	return ""
+}
+
+func checkCurlCreateConversationGuard(args []string) string {
+	if !curlArgsTargetCreateConversation(args) {
+		return ""
+	}
+	payloads := extractCurlDataPayloads(args)
+	if len(payloads) == 0 {
+		return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
+	}
+	for _, raw := range payloads {
+		if deny := checkCreateConversationJSONModel(raw); deny != "" {
+			return deny
+		}
+	}
+	return ""
+}
+
+func curlArgsTargetCreateConversation(args []string) bool {
+	for _, a := range args {
+		if strings.Contains(strings.ToLower(a), "createconversation") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCurlDataPayloads(args []string) []string {
+	var payloads []string
+	for i := 0; i < len(args); i++ {
+		if p, consumed, ok := parseCurlDataFlagAt(args, i); ok {
+			payloads = append(payloads, p)
+			i += consumed
+		}
+	}
+	return payloads
+}
+
+func parseCurlDataFlagAt(args []string, i int) (string, int, bool) {
+	a := args[i]
+	valFlags := []string{"-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json"}
+	if slices.Contains(valFlags, a) {
+		if i+1 < len(args) {
+			return args[i+1], 1, true
+		}
+		return "", 0, true
+	}
+	for _, f := range valFlags[1:] {
+		if strings.HasPrefix(a, f+"=") {
+			return a[len(f)+1:], 0, true
+		}
+	}
+	if strings.HasPrefix(a, "-d") && len(a) > 2 {
+		return a[2:], 0, true
+	}
+	return "", 0, false
+}
+
+func checkCreateConversationJSONModel(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return `[MODEL_POLICY] raw curl CreateConversation request has empty body; pass JSON with an allowed concrete "model"`
+	}
+	if strings.HasPrefix(trimmed, "@") {
+		return `[MODEL_POLICY] raw curl CreateConversation request with @file/@- body cannot verify concrete "model"; pass inline JSON with an allowed concrete model ID or use fyr continue spawn`
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return `[MODEL_POLICY] raw curl CreateConversation request body must be JSON with an allowed concrete "model" field`
+	}
+	for k, v := range obj {
+		if !strings.EqualFold(k, "model") {
+			continue
+		}
+		m, ok := v.(string)
+		if !ok || strings.TrimSpace(m) == "" {
+			return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
+		}
+		if models.IsTierAlias(m) {
+			return fmt.Sprintf("[MODEL_POLICY] raw curl CreateConversation request forbids tier alias %q; pass an allowed concrete model ID", strings.TrimSpace(m))
+		}
+		return ""
+	}
+	return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
 }
 
 func checkInteractiveGitSegment(args []string, stripRedirs bool) string {

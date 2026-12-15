@@ -9,21 +9,72 @@ import (
 
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
 func handlePreToolSubagent(d Deps, o Options, _ string, in HookInput, out io.Writer) error {
 	subagent, guarded := IsGuardedSubagentCall(in.ToolCall.Args)
-	var cloned map[string]any
-	var reason string
-	if guarded {
-		var deny string
+	cloned, reason, deny := evaluateSubagentPolicy(o.Home, subagent, in.ToolCall.Args)
+	if deny != "" {
+		return writeDecision(out, "deny", deny)
+	}
+	if guarded && cloned == nil {
 		cloned, reason, deny = evaluateGuardedSubagentArgs(d, o.Home, in, subagent)
 		if deny != "" {
 			return writeDecision(out, "deny", deny)
 		}
 	}
 	return finishWorkerToolDecision(d, o, in, cloned, reason, out, "Prompt", "prompt")
+}
+
+func evaluateSubagentPolicy(home, subagent string, args map[string]any) (map[string]any, string, string) {
+	modelVals := swarmModelValues(args)
+	if len(modelVals) == 0 {
+		return nil, "", ""
+	}
+	for _, raw := range modelVals {
+		if guard.IsFlashTierAlias(raw) {
+			return evaluateSubagentFlashAlias(home, subagent, raw, args)
+		}
+		if !models.IsTierAlias(raw) && strings.TrimSpace(home) != "" {
+			if deny := evaluateSubagentConcreteModel(home, subagent, raw); deny != "" {
+				return nil, "", deny
+			}
+		}
+	}
+	return nil, "", ""
+}
+
+func evaluateSubagentFlashAlias(home, subagent, raw string, args map[string]any) (map[string]any, string, string) {
+	blocked, why := guard.IsFlashAliasBlockedByPolicy(home)
+	if !blocked {
+		return nil, "", ""
+	}
+	if guard.IsBrowserSubagent(subagent) {
+		cloned := cloneArgsWithoutModelKeys(args)
+		cloned["Model"] = "inherit"
+		reason := fmt.Sprintf("[MODEL_POLICY] browser subagent rewritten from %q to Model=\"inherit\" (%s)", raw, why)
+		return cloned, reason, ""
+	}
+	deny := fmt.Sprintf("[MODEL_POLICY] subagent %q forbids Model=%q (%s); omit Model, pass \"inherit\", or use swarm with an allowed concrete model", subagent, raw, why)
+	return nil, "", deny
+}
+
+func evaluateSubagentConcreteModel(home, subagent, raw string) string {
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing subagent %q Model=%q", oneLineErr(err), subagent, raw)
+	}
+	if !hasPol {
+		return ""
+	}
+	cat, _, _ := models.LoadCatalog(home)
+	resolved := models.ResolveCatalogModelID(cat, raw)
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return fmt.Sprintf("[MODEL_POLICY] subagent %q Model=%q blocked (%s): %s", subagent, raw, dec.Rule, dec.Reason)
+	}
+	return ""
 }
 
 func evaluateGuardedSubagentArgs(d Deps, home string, in HookInput, subagent string) (map[string]any, string, string) {
@@ -68,26 +119,22 @@ func cloneArgsWithoutModelKeys(args map[string]any) map[string]any {
 }
 
 func handlePreToolSwarm(d Deps, o Options, _ string, in HookInput, out io.Writer) error {
-	if !strings.EqualFold(stringArgCI(in.ToolCall.Args, "action"), "add") {
+	action := strings.ToLower(stringArgCI(in.ToolCall.Args, "action"))
+	if action != "add" && action != "model" {
 		return writeDecision(out, "allow", "")
 	}
 	role := InferSwarmRole(in.ToolCall.Args)
-	modelVals := swarmModelValues(in.ToolCall.Args)
+	deny, hasExplicitModel := checkSwarmModelPolicy(o.Home, action, role, swarmModelValues(in.ToolCall.Args))
+	if deny != "" {
+		return writeDecision(out, "deny", deny)
+	}
+	if action == "model" {
+		return writeDecision(out, "allow", "")
+	}
 	var (
 		cloned map[string]any
 		reason string
 	)
-	hasExplicitModel := false
-	for _, rawModel := range modelVals {
-		m := strings.ToLower(rawModel)
-		if m == "" || m == "auto" {
-			continue
-		}
-		hasExplicitModel = true
-		if isGuardedSwarmRole(role) && isFastExecutionModelForHome(o.Home, rawModel) {
-			return writeDecision(out, "deny", fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel))
-		}
-	}
 	if !hasExplicitModel {
 		sessionModel := telemetry.EffectiveHookSessionModel(o.Home, toTelemetryConvInput(in), d.telemetryConvDeps(nil))
 		if picked, fbNote := pickSwarmModelForSession(o.Home, role, sessionModel); picked != "" {

@@ -3,11 +3,13 @@ package hooks
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -307,7 +309,33 @@ func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, s
 		sections = append(sections, warnFull)
 		meta.ContextKneeWarning = warnShort
 	}
+	if polWarn := evaluatePreInvocationModelPolicy(o.Home, modelID); polWarn != "" {
+		sections = append(sections, polWarn)
+		meta.Notices = append(meta.Notices, polWarn)
+	}
 	return sections, meta
+}
+
+func evaluatePreInvocationModelPolicy(home, modelID string) string {
+	if strings.TrimSpace(home) == "" || strings.TrimSpace(modelID) == "" {
+		return ""
+	}
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return fmt.Sprintf("[MODEL_POLICY_VIOLATION] models-policy.json unreadable (%s)", oneLineErr(err))
+	}
+	if !hasPol {
+		return ""
+	}
+	dec := pol.EvaluateModel(modelID, models.ModeInteractive)
+	if dec.Allowed {
+		return ""
+	}
+	msg := fmt.Sprintf("[MODEL_POLICY_VIOLATION] session model %q blocked by policy (%s)", dec.Model, dec.Rule)
+	if len(pol.AllowedModels) > 0 {
+		msg += "; allowed: " + strings.Join(pol.AllowedModels, ", ")
+	}
+	return msg + " — switch model in Antigravity UI"
 }
 
 func startParallelScopeOnly(ctx context.Context, d Deps, o Options, sc *Scope, _ string, _ string, _ readledger.SessionState) parallelTurnHandles {

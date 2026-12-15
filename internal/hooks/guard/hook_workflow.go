@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
@@ -41,6 +42,93 @@ type workflowPatch struct {
 	start int
 	end   int
 	repl  string
+	kind  string
+}
+
+// IsBrowserSubagent reports whether name refers to the browser subagent.
+func IsBrowserSubagent(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "browser", "browser_subagent":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsFlashTierAlias reports whether raw is a bare flash tier alias.
+func IsFlashTierAlias(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "flash", "flash_lite", "flash-lite":
+		return true
+	default:
+		return false
+	}
+}
+
+// PolicyRestrictsModels reports whether home configures model/family restrictions
+// (or an unreadable policy file), disabling bare "pro" tier-alias rewrites.
+func PolicyRestrictsModels(home string) bool {
+	if strings.TrimSpace(home) == "" {
+		return false
+	}
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return true
+	}
+	return hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0)
+}
+
+// IsFlashAliasBlockedByPolicy reports whether models-policy.json under home blocks
+// all catalog flash models (or rejects flash when no catalog flash entries exist).
+func IsFlashAliasBlockedByPolicy(home string) (bool, string) {
+	resolved := strings.TrimSpace(home)
+	if resolved == "" {
+		return false, ""
+	}
+	pol, hasPol, err := models.LoadPolicy(resolved)
+	if err != nil {
+		return true, "models-policy.json unreadable"
+	}
+	if !hasPol {
+		return false, ""
+	}
+	return evaluateFlashPolicyAgainstCatalog(resolved, pol)
+}
+
+func evaluateFlashPolicyAgainstCatalog(home string, pol models.Policy) (bool, string) {
+	cat, hasCat, _ := models.LoadCatalog(home)
+	if hasCat {
+		sawFlash, lastRule := false, ""
+		for _, e := range cat.Entries {
+			if !isActiveCatalogFlashEntry(e) {
+				continue
+			}
+			sawFlash = true
+			dec := pol.EvaluateModel(e.ID, models.ModeHeadless)
+			if dec.Allowed {
+				return false, ""
+			}
+			lastRule = dec.Rule
+		}
+		if sawFlash {
+			return true, lastRule
+		}
+	}
+	dec := pol.EvaluateModel("gemini-3.8-flash-medium", models.ModeHeadless)
+	if !dec.Allowed {
+		return true, dec.Rule
+	}
+	return false, ""
+}
+
+func isActiveCatalogFlashEntry(e models.CatalogEntry) bool {
+	if e.InteractiveOnly || models.IsInteractiveOnlyID(e.ID) {
+		return false
+	}
+	if e.Status != "" && !strings.EqualFold(e.Status, "active") {
+		return false
+	}
+	return strings.EqualFold(e.Tier, "flash") || strings.Contains(strings.ToLower(e.ID), "flash")
 }
 
 type workflowCallSpan struct {
@@ -100,11 +188,30 @@ func HandlePreToolWorkflow(in WorkflowInput, deps WorkflowDeps, out io.Writer) e
 			cloned = map[string]any{}
 		}
 		cloned[inlineKey] = rewritten
-		reason := fmt.Sprintf("[AUTO_MODEL_UPGRADE] upgraded guarded run_workflow subagent(s) from %s to model=\"pro\"", formatWorkflowModelTag(deps, in.Home, sessionModel))
+		reason := formatWorkflowPatchReason(deps, in.Home, sessionModel, patches)
 		deps.WriteDecisionOverwrite(out, "allow", reason, cloned)
 		return nil
 	}
 	return deps.WriteDecision(out, "allow", "")
+}
+
+func formatWorkflowPatchReason(deps WorkflowDeps, home, sessionModel string, patches []workflowPatch) string {
+	hasInherit, hasPro := false, false
+	for _, p := range patches {
+		if p.kind == "inherit" {
+			hasInherit = true
+		} else {
+			hasPro = true
+		}
+	}
+	if hasInherit && !hasPro {
+		return `[MODEL_POLICY] rewrote browser run_workflow subagent(s) from flash alias to model="inherit"`
+	}
+	base := fmt.Sprintf("[AUTO_MODEL_UPGRADE] upgraded guarded run_workflow subagent(s) from %s to model=\"pro\"", formatWorkflowModelTag(deps, home, sessionModel))
+	if hasInherit {
+		return base + `; [MODEL_POLICY] rewrote browser subagent(s) to model="inherit"`
+	}
+	return base
 }
 
 func formatWorkflowModelTag(deps WorkflowDeps, home, model string) string {
@@ -274,11 +381,15 @@ func inspectWorkflowScript(home, src, modelName string, isInline bool, deps Work
 	if deny := validateWorkflowPolicyDeps(deps); deny != "" {
 		return deny, nil
 	}
-	fast := deps.NeedsGuardedProUpgrade(home, modelName)
 	spans, scanDeny := scanWorkflowAgentCalls(src)
 	if scanDeny != "" {
 		return scanDeny, nil
 	}
+	fast := !PolicyRestrictsModels(home) && deps.NeedsGuardedProUpgrade(home, modelName)
+	return collectWorkflowScriptPatches(home, src, modelName, fast, isInline, spans, deps)
+}
+
+func collectWorkflowScriptPatches(home, src, modelName string, fast, isInline bool, spans []workflowCallSpan, deps WorkflowDeps) (string, []workflowPatch) {
 	var (
 		proDeny string
 		patches []workflowPatch
@@ -288,8 +399,8 @@ func inspectWorkflowScript(home, src, modelName string, isInline bool, deps Work
 		if denyOverride != "" {
 			return denyOverride, nil
 		}
-		if patch != nil && sp.inFString {
-			return fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" (not \"inherit\") inside f-string run_workflow call.", formatWorkflowModelTag(deps, home, modelName)), nil
+		if fDeny := workflowFStringPatchDeny(deps, home, modelName, sp.inFString, patch); fDeny != "" {
+			return fDeny, nil
 		}
 		if denyPro != "" && proDeny == "" {
 			proDeny = denyPro
@@ -304,6 +415,16 @@ func inspectWorkflowScript(home, src, modelName string, isInline bool, deps Work
 	return "", patches
 }
 
+func workflowFStringPatchDeny(deps WorkflowDeps, home, modelName string, inFString bool, patch *workflowPatch) string {
+	if !inFString || patch == nil {
+		return ""
+	}
+	if patch.kind == "inherit" {
+		return `[MODEL_POLICY] run_workflow browser subagent requires explicit model="inherit" inside f-string call.`
+	}
+	return fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" (not \"inherit\") inside f-string run_workflow call.", formatWorkflowModelTag(deps, home, modelName))
+}
+
 func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast, isInline bool, deps WorkflowDeps) (string, string, *workflowPatch) {
 	args := splitPythonCallArgs(src, sp[0], sp[1])
 	if hasPythonKwargsSplat(args) {
@@ -312,12 +433,16 @@ func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast,
 	typeArg := findWorkflowArg(args, "type_name", 3)
 	mArg := findWorkflowArg(args, "model", 5)
 	if typeArg == nil || isPythonNone(typeArg.raw) {
-		return "", "", nil
+		polDeny, polPatch := inspectWorkflowModelPolicy(home, "self", mArg, isInline)
+		return polDeny, "", polPatch
 	}
 	typeName, typeIsLit := unquotePythonLiteral(typeArg.raw)
 	typeName = strings.TrimSpace(typeName)
 	if !typeIsLit {
 		return inspectNonLiteralTypeAgent(home, typeArg, mArg, args, modelName, fast, isInline, deps)
+	}
+	if polDeny, polPatch := inspectWorkflowModelPolicy(home, typeName, mArg, isInline); polDeny != "" || polPatch != nil {
+		return polDeny, "", polPatch
 	}
 	if deps.IsModelGuardedSubagent == nil {
 		return "[MODEL_OVERRIDE] run_workflow guard misconfigured: missing IsModelGuardedSubagent callback.", "", nil
@@ -326,6 +451,57 @@ func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast,
 		return "", "", nil
 	}
 	return inspectGuardedModelArg(home, typeName, mArg, modelName, fast, isInline, deps)
+}
+
+func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInline bool) (string, *workflowPatch) {
+	if mArg == nil || isPythonNone(mArg.raw) {
+		return "", nil
+	}
+	mVal, isLit := unquotePythonLiteral(mArg.raw)
+	if !isLit {
+		return "", nil
+	}
+	trimmed := strings.TrimSpace(mVal)
+	if trimmed == "" || strings.EqualFold(trimmed, "inherit") {
+		return "", nil
+	}
+	if IsFlashTierAlias(trimmed) {
+		return inspectWorkflowFlashAlias(home, typeName, mArg, trimmed, isInline)
+	}
+	if models.IsTierAlias(trimmed) || strings.TrimSpace(home) == "" {
+		return "", nil
+	}
+	return evaluateWorkflowConcreteModel(home, typeName, trimmed)
+}
+
+func inspectWorkflowFlashAlias(home, typeName string, mArg *workflowArg, mVal string, isInline bool) (string, *workflowPatch) {
+	blocked, why := IsFlashAliasBlockedByPolicy(home)
+	if !blocked {
+		return "", nil
+	}
+	if IsBrowserSubagent(typeName) {
+		if isInline {
+			return "", &workflowPatch{start: mArg.valStart, end: mArg.valEnd, repl: `"inherit"`, kind: "inherit"}
+		}
+		return fmt.Sprintf("[MODEL_POLICY] run_workflow browser subagent forbids model=%q (%s); use model=\"inherit\".", mVal, why), nil
+	}
+	return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q forbids model=%q (%s); omit model, pass \"inherit\", or use an allowed concrete model.", typeName, mVal, why), nil
+}
+
+func evaluateWorkflowConcreteModel(home, typeName, rawModel string) (string, *workflowPatch) {
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable; refusing run_workflow subagent %q model=%q.", typeName, rawModel), nil
+	}
+	if !hasPol {
+		return "", nil
+	}
+	cat, _, _ := models.LoadCatalog(home)
+	resolved := models.ResolveCatalogModelID(cat, rawModel)
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q model=%q blocked (%s): %s", typeName, rawModel, dec.Rule, dec.Reason), nil
+	}
+	return "", nil
 }
 
 func inspectGuardedModelArg(home, typeName string, mArg *workflowArg, modelName string, fast, isInline bool, deps WorkflowDeps) (string, string, *workflowPatch) {

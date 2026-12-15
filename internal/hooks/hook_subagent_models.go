@@ -54,17 +54,60 @@ func InferSwarmRole(args map[string]any) string {
 	return "builder"
 }
 
-func swarmRoleTier(role string) string {
-	switch strings.ToLower(strings.TrimSpace(role)) {
-	case "mechanical", "explorer", "documentation":
-		return "flash"
-	default:
-		return "pro"
-	}
-}
-
 func isGuardedSwarmRole(role string) bool {
 	return models.IsCrossFamilyRole(role) || strings.EqualFold(strings.TrimSpace(role), "dreamer")
+}
+
+func checkSwarmModelPolicy(home, action, role string, modelVals []string) (string, bool) {
+	explicit := collectExplicitSwarmModels(action, modelVals)
+	if len(explicit) == 0 {
+		return "", false
+	}
+	pol, polErr := loadSwarmModelPolicy(home)
+	var cat models.Catalog
+	if strings.TrimSpace(home) != "" {
+		cat, _, _ = models.LoadCatalog(home)
+	}
+	for _, rawModel := range explicit {
+		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, polErr, cat); deny != "" {
+			return deny, true
+		}
+	}
+	return "", true
+}
+
+func collectExplicitSwarmModels(action string, modelVals []string) []string {
+	var out []string
+	for _, raw := range modelVals {
+		m := strings.ToLower(strings.TrimSpace(raw))
+		if m == "" || (action == "add" && m == "auto") {
+			continue
+		}
+		out = append(out, raw)
+	}
+	return out
+}
+
+func loadSwarmModelPolicy(home string) (models.Policy, error) {
+	if strings.TrimSpace(home) == "" {
+		return models.DefaultPolicy(), nil
+	}
+	pol, _, err := models.LoadPolicy(home)
+	return pol, err
+}
+
+func evaluateSingleSwarmModel(home, action, role, rawModel string, pol models.Policy, polErr error, cat models.Catalog) string {
+	if polErr != nil {
+		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing swarm %s model=%q", oneLineErr(polErr), action, rawModel)
+	}
+	resolved := models.ResolveCatalogModelID(cat, rawModel)
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return fmt.Sprintf("[MODEL_POLICY] swarm %s model=%q blocked (%s): %s", action, rawModel, dec.Rule, dec.Reason)
+	}
+	if isGuardedSwarmRole(role) && isFastExecutionModelForHome(home, resolved) {
+		return fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel)
+	}
+	return ""
 }
 
 // PickSwarmModel picks an eligible policy-backed model ID and optional fallback reason for role.
@@ -77,7 +120,7 @@ func PickSwarmModel(home, role string) (string, string) {
 	if err != nil || !ok || len(cat.Entries) == 0 {
 		return "", ""
 	}
-	pick, err := models.PickFromCatalogForHome(resolved, cat, role, swarmRoleTier(role))
+	pick, err := models.PickFromCatalogForHome(resolved, cat, role, "")
 	if err != nil || pick.Model == "" || models.IsInteractiveOnlyID(pick.Model) {
 		return "", ""
 	}
@@ -100,7 +143,7 @@ func pickSwarmModelForSession(home, role, sessionModel string) (string, string) 
 	if !hasPol {
 		return PickSwarmModel(home, role)
 	}
-	pick, err := models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, swarmRoleTier(role), models.PickRequest{
+	pick, err := models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, "", models.PickRequest{
 		Policy:      &pol,
 		CallerModel: sessionModel,
 	})
@@ -163,12 +206,12 @@ func pickSubagentRoleForHome(home string, cat models.Catalog, role, sessionModel
 	}
 	var pick models.RolePick
 	if hasPol {
-		pick, err = models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, "pro", models.PickRequest{
+		pick, err = models.PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, role, "", models.PickRequest{
 			Policy:      &pol,
 			CallerModel: sessionModel,
 		})
 	} else {
-		pick, err = models.PickFromCatalogForHome(home, cat, role, "pro")
+		pick, err = models.PickFromCatalogForHome(home, cat, role, "")
 	}
 	if err != nil || strings.TrimSpace(pick.Model) == "" || models.IsInteractiveOnlyID(pick.Model) {
 		return models.RolePick{}, false

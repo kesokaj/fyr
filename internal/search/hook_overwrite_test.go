@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func runPreToolHookForTest(t *testing.T, home, modelName, toolName string, args map[string]any) HookDecisionOutput {
@@ -71,16 +72,12 @@ func TestPreToolUseSubagentAutoUpgradeAndSwarmModelFill(t *testing.T) {
 		}
 	}
 
-	// 2. Guarded subagent on Carbon or Opus -> allow with NO overwrite; Orchestrator upgrades to Model="pro".
-	for _, m := range []string{"gemini-4-carbon-high", "claude-opus-5-5-high"} {
+	// 2. Guarded subagent on Carbon, Opus, or allowed Orchestrator -> allow with NO overwrite (D6: never rewrite to Model="pro").
+	for _, m := range []string{"gemini-4-carbon-high", "claude-opus-5-5-high", "gemini-pro-orchestrator"} {
 		d := runPreToolHookForTest(t, home, m, "invoke_subagent", map[string]any{"TypeName": "verifier", "Prompt": "Run tests."})
 		if d.Decision != "allow" || d.Overwrite != nil {
 			t.Errorf("model %q should allow without overwrite, got %+v", m, d)
 		}
-	}
-	orch := runPreToolHookForTest(t, home, "gemini-pro-orchestrator", "invoke_subagent", map[string]any{"TypeName": "verifier", "Prompt": "Run tests."})
-	if orch.Decision != "allow" || orch.Overwrite == nil || orch.Overwrite["Model"] != "pro" {
-		t.Errorf("orchestrator should upgrade guarded subagent to Model=\"pro\", got %+v", orch)
 	}
 
 	// 3. Explicit non-inherit override on guarded subagent -> still deny.
@@ -209,6 +206,76 @@ func TestPreInvocationModelSuggestorSessionDedupAndOrchestratorQuiet(t *testing.
 	sysOrch := runTurn("conv-orch", "gemini-pro-orchestrator", "Implement distributed locking for service.go")
 	if strings.Contains(sysOrch, "ModelTip:") {
 		t.Errorf("Orchestrator session should never emit ModelTip:\n%s", sysOrch)
+	}
+}
+
+func TestPreInvocationPolicyViolation(t *testing.T) {
+	t.Parallel()
+	dir := setupHookRepo(t)
+	home := t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	pol := models.DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic"}
+	pol.DisabledModels = []string{"gemini-1*", "gemini-2*", "gemini-3*"}
+	pol.AllowedModels = []string{"gemini-4-*", "gemini-pro-orchestrator*"}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+
+	runTurn := func(h, convID, model, prompt string) string {
+		t.Helper()
+		inJSON, _ := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{dir},
+			"modelName":      model,
+			"invocationNum":  0,
+			"lastUserInput":  prompt,
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Dir: dir, Home: h, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+			t.Fatalf("Search pre-invocation: %v", err)
+		}
+		var resp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		if len(resp.InjectSteps) == 0 {
+			return ""
+		}
+		return resp.InjectSteps[0].SystemMessage.SystemMessage
+	}
+
+	// Blocked interactive models emit non-blocking [MODEL_POLICY_VIOLATION] naming rule + allowed models.
+	for _, tc := range []struct {
+		conv, model, prompt, wantRule string
+	}{
+		{"conv-pol-g3", "gemini-3.1-pro-low", "Refactor service.go", "disabled_model"},
+		{"conv-pol-claude", "claude-opus-5-5-high", "Refactor service.go", "disabled_family"},
+		{"conv-pol-trivial", "gemini-3.8-flash-medium", "yes", "disabled_model"},
+	} {
+		sys := runTurn(home, tc.conv, tc.model, tc.prompt)
+		if !strings.Contains(sys, "[MODEL_POLICY_VIOLATION]") || !strings.Contains(sys, tc.wantRule) {
+			t.Errorf("model %q (%s): expected [MODEL_POLICY_VIOLATION] with %q, got:\n%s", tc.model, tc.conv, tc.wantRule, sys)
+		}
+	}
+
+	// Allowed concrete Gemini 4 and interactive orchestrator stay silent.
+	for _, tc := range []struct{ conv, model string }{
+		{"conv-pol-ok-g4", "gemini-4-neon-high"},
+		{"conv-pol-ok-orch", "gemini-pro-orchestrator-neon"},
+	} {
+		sys := runTurn(home, tc.conv, tc.model, "Refactor service.go")
+		if strings.Contains(sys, "[MODEL_POLICY_VIOLATION]") {
+			t.Errorf("allowed model %q unexpectedly emitted [MODEL_POLICY_VIOLATION]:\n%s", tc.model, sys)
+		}
+	}
+
+	// Without models-policy.json, PreInvocation stays silent on gemini-3.1-pro-low.
+	noPolHome := t.TempDir()
+	if sys := runTurn(noPolHome, "conv-pol-none", "gemini-3.1-pro-low", "Refactor service.go"); strings.Contains(sys, "[MODEL_POLICY_VIOLATION]") {
+		t.Errorf("home without policy unexpectedly emitted [MODEL_POLICY_VIOLATION]:\n%s", sys)
 	}
 }
 

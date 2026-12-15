@@ -473,3 +473,43 @@ func TestBashGuardProcessSubAttrSourceAndAnsiCQuote(t *testing.T) {
 		}
 	})
 }
+
+func TestBashCreateConversationAliasGuard(t *testing.T) {
+	t.Parallel()
+	const url = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/CreateConversation"
+
+	mustDeny := []string{
+		`curl -s -X POST ` + url + ` -d '{"model":"pro"}'`,
+		`curl -s ` + url + ` --data-raw '{"model":"flash"}'`,
+		`curl -s ` + url + ` --data '{"model":"flash_lite"}'`,
+		`curl -s ` + url + ` --json '{"model":"flash-lite"}'`,
+		`curl -s ` + url + ` -d'{"model":"auto"}'`,
+		`curl -s ` + url + ` --data-binary='{"model":"inherit"}'`,
+		`curl -s ` + url + ` -d '{"workspace_uris":[]}'`,
+		`curl -s ` + url + ` -d '{}'`,
+		`curl -s -X POST ` + url,
+		`curl -s ` + url + ` -d @-`,
+		`sh -c "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`,
+		`echo ok && /usr/bin/curl -s ` + url + ` -d '{}'`,
+	}
+	for _, cmd := range mustDeny {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[MODEL_POLICY]") || ow != nil {
+			t.Errorf("CreateConversation cmd %q: reason=%q ow=%v, want deny [MODEL_POLICY]", cmd, reason, ow)
+		}
+	}
+
+	mustAllow := []string{
+		`curl -s -X POST ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` --data-raw='{"model":"gemini-4-carbon-high","workspace_uris":[]}'`,
+		`curl -s ` + url + ` --json '{"model":"claude-opus-5-5-high"}'`,
+		`curl -s http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/ListConversations -d '{}'`,
+		`echo '{"model":"pro"}'`,
+	}
+	for _, cmd := range mustAllow {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if reason != "" || ow != nil {
+			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
+}

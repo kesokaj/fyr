@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,7 +41,7 @@ func checkStatelessPreToolSafety(ctx context.Context, o Options, dir string, in 
 	case "run_command":
 		return checkStatelessBashSafety(dir, in)
 	case "invoke_subagent", "invokesubagent":
-		return checkStatelessSubagentSafety(in.ToolCall.Args)
+		return checkStatelessSubagentSafety(o.Home, in.ToolCall.Args)
 	case "swarm":
 		return checkStatelessSwarmSafety(o.Home, in.ToolCall.Args)
 	case "ask_question", "askquestion":
@@ -61,9 +60,13 @@ func checkStatelessBashSafety(dir string, in HookInput) string {
 	return denyReason
 }
 
-func checkStatelessSubagentSafety(args map[string]any) string {
+func checkStatelessSubagentSafety(home string, args map[string]any) string {
 	subagent, guarded := IsGuardedSubagentCall(args)
-	if !guarded {
+	cloned, _, deny := evaluateSubagentPolicy(home, subagent, args)
+	if deny != "" {
+		return deny
+	}
+	if cloned != nil || !guarded {
 		return ""
 	}
 	if model, blocked := nonInheritModelOverride(args); blocked {
@@ -73,20 +76,12 @@ func checkStatelessSubagentSafety(args map[string]any) string {
 }
 
 func checkStatelessSwarmSafety(home string, args map[string]any) string {
-	if !strings.EqualFold(stringArgCI(args, "action"), "add") {
+	action := strings.ToLower(stringArgCI(args, "action"))
+	if action != "add" && action != "model" {
 		return ""
 	}
-	role := InferSwarmRole(args)
-	if !isGuardedSwarmRole(role) {
-		return ""
-	}
-	for _, rawModel := range swarmModelValues(args) {
-		m := strings.ToLower(rawModel)
-		if m != "" && m != "auto" && isFastExecutionModelForHome(home, rawModel) {
-			return fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel)
-		}
-	}
-	return ""
+	deny, _ := checkSwarmModelPolicy(home, action, InferSwarmRole(args), swarmModelValues(args))
+	return deny
 }
 
 func checkStatelessAskQuestionSafety(ctx context.Context) string {

@@ -59,11 +59,16 @@ func TestSubagentFlashGuardAndCrossFamilyNotice(t *testing.T) {
 		t.Errorf("self builder with flash should allow, got %+v", dec)
 	}
 
-	// Swarm dreamer with weak/flash model denies [MODEL_OVERRIDE].
+	// Swarm dreamer with bare flash_lite tier alias denies [MODEL_POLICY]; concrete weak model denies [MODEL_OVERRIDE].
 	if dec := runPreToolHookForTest(t, home, "gemini-4-carbon-high", "swarm", map[string]any{
 		"action": "add", "name": "dreamer-1", "model": "flash_lite", "brief": "Consolidate memory.",
+	}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+		t.Errorf("swarm dreamer flash_lite: got %+v, want deny [MODEL_POLICY]", dec)
+	}
+	if dec := runPreToolHookForTest(t, home, "gemini-4-carbon-high", "swarm", map[string]any{
+		"action": "add", "name": "dreamer-1", "model": "gemini-3.8-flash-low", "brief": "Consolidate memory.",
 	}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_OVERRIDE]") {
-		t.Errorf("swarm dreamer flash_lite: got %+v, want deny [MODEL_OVERRIDE]", dec)
+		t.Errorf("swarm dreamer concrete weak model: got %+v, want deny [MODEL_OVERRIDE]", dec)
 	}
 
 	// 2. Healthy Claude judge in models.json emits [CROSS_FAMILY_NOTICE] on Gemini session (< 20ms, no Overwrite).
