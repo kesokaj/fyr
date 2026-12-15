@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -283,6 +284,8 @@ func trialSpecs(o Options, rows []Row, stamp string) []trialSpec {
 // notes and result line in trial order, and stops launching once ctx has ended.
 func runTrials(ctx context.Context, o Options, rows []Row, agy, tok, stamp string) []Result {
 	specs := trialSpecs(o, rows, stamp)
+	finishRunMarker := evalStartRunMarker(ctx, o, stamp, len(specs) > 0)
+	defer finishRunMarker()
 	results := make([]Result, len(specs))
 	outs := make([]string, len(specs))
 	done := make([]bool, len(specs))
@@ -418,9 +421,14 @@ func resultLine(r Result) string {
 // Steps 1, 2, 4, 6-12 and 14 are internal/isolate's.
 func runRow(ctx context.Context, o Options, r Row, agy, tok, dir string) Result {
 	t0 := time.Now()
+	createdAt := t0.UTC().Format(time.RFC3339)
 	w := newRow(o, r, dir, o.Now().Format("2006-01-02-1504"))
 	res := Result{Row: r.ID, AgyExit: -1, Started: t0, SetupSeconds: -1, SessionSeconds: -1, CheckSeconds: -1, Dir: dir}
+	made := false
 	finish := func() Result {
+		if made {
+			evalStampDirMarker(dir, "eval-trial", createdAt, 0, evalTrialStripPaths)
+		}
 		res.Seconds = int(time.Since(t0).Seconds())
 		res.Reasons = w.b.Reasons()
 		res.Status, res.Cause = classify(res.Reasons, w.b.TimedOut())
@@ -430,6 +438,8 @@ func runRow(ctx context.Context, o Options, r Row, agy, tok, dir string) Result 
 	if !w.b.Make() {
 		return finish()
 	}
+	made = true
+	evalStampDirMarker(dir, "eval-trial", createdAt, os.Getpid(), evalTrialStripPaths)
 	if w.prepare(ctx) {
 		res.SetupSeconds = int(time.Since(t0).Seconds())
 		s0 := time.Now()
