@@ -21,6 +21,7 @@ type CloseOptions struct {
 	Title      string
 	Body       string
 	Provenance string
+	ConvID     string
 	Now        func() time.Time
 }
 
@@ -64,6 +65,10 @@ func Close(ctx context.Context, opts CloseOptions) (CloseReport, error) {
 	)
 	if err != nil {
 		return CloseReport{}, err
+	}
+	if convID := strings.TrimSpace(opts.ConvID); convID != "" {
+		// Fail-open: handoff record is saved; never fail Close on ledger cleanup errors or symlink refusals.
+		_, _ = ClearCheckpoint(top, convID)
 	}
 	return CloseReport{
 		OK:         true,

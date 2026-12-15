@@ -5030,3 +5030,114 @@ exit 1`)
 		}
 	})
 }
+
+func TestWorkflowEnsureAgentsGCMarker(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	const pyMarkerTest = `
+import ast, datetime, importlib.util, json, os, stat, sys
+sys.dont_write_bytecode = True
+lib_path, base = sys.argv[1:3]
+
+lib_src = open(lib_path, "r", encoding="utf-8").read()
+lib_tree = ast.parse(lib_src, lib_path)
+checked_fns = {
+    "ensure_agents_gc_marker", "_step_no_symlink_dir_fd", "_open_agents_dir_fd",
+    "_valid_agents_gc_marker_doc", "_agents_gc_marker_status",
+    "_place_marker_no_clobber", "_write_agents_gc_marker_atomic",
+}
+found_fns = [n for n in lib_tree.body if isinstance(n, ast.FunctionDef) and n.name in checked_fns]
+assert any(n.name == "ensure_agents_gc_marker" for n in found_fns), "ensure_agents_gc_marker missing"
+for fn in found_fns:
+    for call in ast.walk(fn):
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "open":
+            raise AssertionError(f"{fn.name} must not call bare open()")
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# 1. Creates valid 0600 marker inside .agents/scratch/agents/.fyr-gc.json with zero .tmp leftovers.
+ws1 = os.path.join(base, "ws1")
+os.makedirs(ws1, exist_ok=True)
+assert wf.ensure_agents_gc_marker(ws1) is True
+agents_dir = os.path.join(ws1, ".agents", "scratch", "agents")
+marker_path = os.path.join(agents_dir, ".fyr-gc.json")
+st = os.stat(marker_path)
+assert stat.S_IMODE(st.st_mode) == 0o600, f"marker mode {oct(stat.S_IMODE(st.st_mode))}, want 0600"
+doc = json.loads(open(marker_path, "r", encoding="utf-8").read())
+assert doc["version"] == 1 and doc["mode"] == "children" and doc["producer"] == "agents", doc
+assert doc["ttl"] == "7d" and doc["owner_pid"] == 0, doc
+ts = doc["created_at"]
+assert isinstance(ts, str) and ts.endswith("Z"), f"created_at {ts!r} not UTC Z RFC3339"
+datetime.datetime.fromisoformat(ts[:-1] + "+00:00")
+assert not [f for f in os.listdir(agents_dir) if f.endswith(".tmp")]
+
+# 2. Idempotent when valid marker already exists (preserves fixed past timestamp).
+past = "2025-01-01T00:00:00Z"
+doc["created_at"] = past
+open(marker_path, "w", encoding="utf-8").write(json.dumps(doc))
+os.chmod(marker_path, 0o600)
+assert wf.ensure_agents_gc_marker(ws1) is True
+doc2 = json.loads(open(marker_path, "r", encoding="utf-8").read())
+assert doc2["created_at"] == past, f"overwrote existing valid marker: {doc2!r}"
+
+# 3. Default root='.' works when chdir'd and ensure_artifact_file stamps marker automatically.
+ws_art = os.path.join(base, "ws-art")
+os.makedirs(ws_art, exist_ok=True)
+orig_cwd = os.getcwd()
+try:
+    os.chdir(ws_art)
+    wf.ensure_artifact_file(".agents/scratch/agents/reviewer-demo.md", "body\n")
+    art_marker = os.path.join(ws_art, ".agents", "scratch", "agents", ".fyr-gc.json")
+    assert os.path.isfile(art_marker), "ensure_artifact_file did not ensure .fyr-gc.json"
+    assert stat.S_IMODE(os.stat(art_marker).st_mode) == 0o600
+finally:
+    os.chdir(orig_cwd)
+
+# 4. Refuses symlinked .agents/scratch and leaves target untouched.
+ws_sym_scratch = os.path.join(base, "ws-sym-scratch")
+outside_dir = os.path.join(base, "outside-dir")
+os.makedirs(os.path.join(ws_sym_scratch, ".agents"), exist_ok=True)
+os.makedirs(outside_dir, exist_ok=True)
+os.symlink(outside_dir, os.path.join(ws_sym_scratch, ".agents", "scratch"))
+assert wf.ensure_agents_gc_marker(ws_sym_scratch) is False
+assert not os.path.exists(os.path.join(outside_dir, "agents"))
+
+# 5. Refuses symlinked .fyr-gc.json and leaves victim file untouched.
+ws_sym_marker = os.path.join(base, "ws-sym-marker")
+agents_sym = os.path.join(ws_sym_marker, ".agents", "scratch", "agents")
+os.makedirs(agents_sym, exist_ok=True)
+victim = os.path.join(base, "victim-marker.json")
+open(victim, "w", encoding="utf-8").write("untouched")
+os.symlink(victim, os.path.join(agents_sym, ".fyr-gc.json"))
+assert wf.ensure_agents_gc_marker(ws_sym_marker) is False
+assert open(victim, "r", encoding="utf-8").read() == "untouched"
+
+# 6. Refuses wrong-mode marker without clobbering, and ensure_artifact_file still succeeds fail-open.
+ws_wrong = os.path.join(base, "ws-wrong")
+agents_wrong = os.path.join(ws_wrong, ".agents", "scratch", "agents")
+os.makedirs(agents_wrong, exist_ok=True)
+wrong_path = os.path.join(agents_wrong, ".fyr-gc.json")
+wrong_body = json.dumps({"version": 1, "mode": "dir", "producer": "agents", "created_at": past, "ttl": "7d", "owner_pid": 0})
+open(wrong_path, "w", encoding="utf-8").write(wrong_body)
+assert wf.ensure_agents_gc_marker(ws_wrong) is False
+assert json.loads(open(wrong_path, "r", encoding="utf-8").read())["mode"] == "dir"
+try:
+    os.chdir(ws_wrong)
+    wf.ensure_artifact_file(".agents/scratch/agents/reviewer-still-works.md", "ok\n")
+    assert open(os.path.join(agents_wrong, "reviewer-still-works.md"), "r", encoding="utf-8").read() == "ok\n"
+finally:
+    os.chdir(orig_cwd)
+`
+	if out, err := exec.Command("python3", "-B", "-c", pyMarkerTest, absLib, base).CombinedOutput(); err != nil {
+		t.Fatalf("TestWorkflowEnsureAgentsGCMarker failed: %v\n%s", err, out)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -110,6 +111,13 @@ func checkpointBuildAndSave(ctx context.Context, top, baseRef, convID string, op
 	if err != nil {
 		return CheckpointResult{}, checkpointWrapScratchErr(err)
 	}
+	// Fail-open: manifest labeling errors must never break checkpoint saving.
+	_ = gc.MarkFile(top, ledgerPath, gc.ManifestEntry{
+		Producer:  "checkpoint",
+		CreatedAt: now.UTC().Format(time.RFC3339),
+		TTL:       gc.TTLDraft,
+		ConvID:    convID,
+	})
 	return CheckpointResult{
 		OK: true, Action: "save", Root: top, ConversationID: ledger.ConversationID,
 		LedgerPath: ledgerPath, Found: true, Bytes: len(content), GenerationID: genID,
@@ -169,6 +177,8 @@ func ClearCheckpoint(root, convID string) (CheckpointResult, error) {
 	if err := trail.RemoveCompactLedger(top, resolved); err != nil {
 		return CheckpointResult{}, checkpointWrapScratchErr(err)
 	}
+	// Fail-open: manifest cleanup errors must never break checkpoint clearing.
+	_ = gc.RemoveManifestEntry(top, ledgerPath)
 	return CheckpointResult{
 		OK: true, Action: "clear", Root: top, ConversationID: resolved,
 		LedgerPath: ledgerPath, Found: existed,

@@ -10,7 +10,9 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // stubFakeGoTools prepends a temp directory with fast `go` and `gofmt` shims
@@ -517,5 +519,76 @@ func TestLandCloseCheckpointNonGoStackAgnosticStamp(t *testing.T) {
 	}
 	if status, err := checkpointHarvestVerify(ctx, repo); err != nil || !strings.HasPrefix(status, "stale") {
 		t.Fatalf("checkpointHarvestVerify after non-Go edit = (%q, %v), want stale", status, err)
+	}
+}
+
+func TestCloseCleansUpCompactLedger(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "add gitignore")
+
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-close-a", Next: "A", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint A: %v", err)
+	}
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-close-b", Next: "B", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint B: %v", err)
+	}
+	if _, err := Verify(ctx, VerifyOptions{Dir: repo, Home: home, Now: fixedNow}); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+
+	// Empty or whitespace ConvID must leave ledgers intact.
+	for _, blank := range []string{"", "   "} {
+		if _, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "blank-conv", Body: "Done.\n", ConvID: blank, Now: fixedNow}); err != nil {
+			t.Fatalf("Close(ConvID=%q): %v", blank, err)
+		}
+		if _, ok, err := trail.ReadCompactLedger(repo, "conv-close-a"); err != nil || !ok {
+			t.Fatalf("Close(ConvID=%q) removed conv-close-a ledger: ok=%v err=%v", blank, ok, err)
+		}
+	}
+
+	// Closing conv-close-a removes its ledger and manifest entry without touching conv-close-b.
+	cRep, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "close-a", Body: "Done A.\n", ConvID: "conv-close-a", Now: fixedNow})
+	if err != nil || !cRep.OK {
+		t.Fatalf("Close(conv-close-a): err=%v rep=%+v", err, cRep)
+	}
+	if _, err := os.Lstat(trail.CompactLedgerPath(repo, "conv-close-a")); !os.IsNotExist(err) {
+		t.Fatalf("conv-close-a ledger still present after Close: err=%v", err)
+	}
+	if _, ok, err := trail.ReadCompactLedger(repo, "conv-close-b"); err != nil || !ok {
+		t.Fatalf("conv-close-b ledger unexpectedly removed: ok=%v err=%v", ok, err)
+	}
+	m, found, err := gc.ReadManifest(repo)
+	if err != nil || !found {
+		t.Fatalf("ReadManifest after Close = (%v, %v)", found, err)
+	}
+	if _, ok := m.Entries["compact-ledger-conv-close-a.md"]; ok {
+		t.Fatalf("manifest still has closed conv-close-a entry: %+v", m.Entries)
+	}
+	if _, ok := m.Entries["compact-ledger-conv-close-b.md"]; !ok {
+		t.Fatalf("manifest dropped unrelated conv-close-b entry: %+v", m.Entries)
+	}
+
+	// Symlinked compact ledger is refused safely (not unlinked, target untouched) while Close still succeeds fail-open.
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	writeFile(t, outside, "untouched")
+	symPath := trail.CompactLedgerPath(repo, "conv-close-sym")
+	if err := os.Symlink(outside, symPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	symRep, err := Close(ctx, CloseOptions{Dir: repo, Home: home, Title: "close-sym", Body: "Done sym.\n", ConvID: "conv-close-sym", Now: fixedNow})
+	if err != nil || !symRep.OK {
+		t.Fatalf("Close(symlink ledger) failed, want fail-open: err=%v rep=%+v", err, symRep)
+	}
+	fi, err := os.Lstat(symPath)
+	if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlinked compact ledger should remain unremoved symlink, got fi=%v err=%v", fi, err)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != "untouched" {
+		t.Fatalf("outside target modified via symlink: %q", string(b))
 	}
 }

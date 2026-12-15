@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/models"
 )
 
@@ -301,6 +302,109 @@ func TestJudgePanelLandIntegration(t *testing.T) {
 		}
 		if !strings.Contains(rep.Detail, "[judge-panel]") {
 			t.Errorf("expected [judge-panel] in LandReport.Detail, got %q", rep.Detail)
+		}
+	})
+}
+
+func TestJudgePanelDissentArtifactEnsuresAgentsGCMarker(t *testing.T) {
+	t.Parallel()
+	rep := JudgePanelReport{
+		PanelID:   "a1b2c3d4e5f60708",
+		Consensus: ConsensusThreeOfThree,
+		Verdict:   "ESCALATE",
+		Tries:     2,
+		MaxTries:  2,
+		Rounds: []PanelRoundOutcome{{
+			Round: 2,
+			Seats: []PanelSeatOutcome{{Seat: 1, Model: "m1", Verdict: "FAIL", Reason: "dissent"}},
+		}},
+	}
+
+	t.Run("creates 0600 children marker alongside dissent artifact", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		artPath, err := panelWriteDissentArtifact(repo, "pkg/mul.go", "hash123", rep, fixedNow())
+		if err != nil {
+			t.Fatalf("panelWriteDissentArtifact: %v", err)
+		}
+		if _, err := os.Lstat(artPath); err != nil {
+			t.Fatalf("dissent artifact missing: %v", err)
+		}
+		agentsDir := filepath.Join(repo, ".agents", "scratch", "agents")
+		info, err := os.Lstat(gc.DirMarkerPath(agentsDir))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("marker stat/perm = (%v, %v), want 0600", info, err)
+		}
+		m, err := gc.ReadDirMarker(agentsDir)
+		if err != nil {
+			t.Fatalf("ReadDirMarker: %v", err)
+		}
+		if m.Version != gc.MarkerVersion || m.Mode != gc.ModeChildren || m.Producer != "agents" || m.TTL != gc.TTLDraft {
+			t.Fatalf("unexpected agents marker: %+v", m)
+		}
+	})
+
+	t.Run("preserves existing valid marker idempotently", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		agentsDir := filepath.Join(repo, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const past = "2025-01-01T00:00:00Z"
+		if err := gc.WriteDirMarker(agentsDir, gc.DirMarker{
+			Version: gc.MarkerVersion, Mode: gc.ModeChildren, Producer: "agents", CreatedAt: past, TTL: gc.TTLDraft,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := panelWriteDissentArtifact(repo, "pkg/mul.go", "hash123", rep, fixedNow()); err != nil {
+			t.Fatalf("panelWriteDissentArtifact: %v", err)
+		}
+		m, err := gc.ReadDirMarker(agentsDir)
+		if err != nil || m.CreatedAt != past {
+			t.Fatalf("existing marker overwritten: got=(%+v, %v) want CreatedAt=%q", m, err, past)
+		}
+	})
+
+	t.Run("fails open when marker is symlink or invalid", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		agentsDir := filepath.Join(repo, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(agentsDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		writeFile(t, outside, "untouched")
+		if err := os.Symlink(outside, gc.DirMarkerPath(agentsDir)); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		artPath, err := panelWriteDissentArtifact(repo, "pkg/mul.go", "hash123", rep, fixedNow())
+		if err != nil {
+			t.Fatalf("panelWriteDissentArtifact(symlink marker) failed, want fail-open: %v", err)
+		}
+		if _, err := os.Lstat(artPath); err != nil {
+			t.Fatalf("dissent artifact missing: %v", err)
+		}
+		if b, _ := os.ReadFile(outside); string(b) != "untouched" {
+			t.Fatalf("outside marker target modified via symlink: %q", string(b))
+		}
+
+		// Wrong-mode marker must also fail open without aborting dissent write or overwriting wrong marker.
+		repoWrong := t.TempDir()
+		agentsWrong := filepath.Join(repoWrong, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(agentsWrong, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := gc.WriteDirMarker(agentsWrong, gc.DirMarker{
+			Version: gc.MarkerVersion, Mode: gc.ModeDir, Producer: "agents", CreatedAt: "2025-01-01T00:00:00Z", TTL: gc.TTLDraft,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := panelWriteDissentArtifact(repoWrong, "pkg/mul.go", "hash123", rep, fixedNow()); err != nil {
+			t.Fatalf("panelWriteDissentArtifact(wrong-mode marker) failed, want fail-open: %v", err)
+		}
+		if m, err := gc.ReadDirMarker(agentsWrong); err != nil || m.Mode != gc.ModeDir {
+			t.Fatalf("wrong-mode marker modified: (%+v, %v)", m, err)
 		}
 	})
 }

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -480,5 +481,71 @@ func TestCheckpointRejectsPoisonedDBConvID(t *testing.T) {
 	}
 	if _, err := ClearCheckpoint(repo, ""); !errors.Is(err, ErrRefused) {
 		t.Errorf("ClearCheckpoint with poisoned DB convID err = %v, want ErrRefused", err)
+	}
+}
+
+func TestCheckpointGCLabelingAndFailOpen(t *testing.T) {
+	t.Parallel()
+	repo := initTestGoRepo(t)
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+	runGit(t, repo, "add", ".gitignore")
+	runGit(t, repo, "commit", "-m", "add gitignore")
+
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-gc-1", Next: "One", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint(conv-gc-1): %v", err)
+	}
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-gc-2", Next: "Two", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint(conv-gc-2): %v", err)
+	}
+	m, found, err := gc.ReadManifest(repo)
+	if err != nil || !found {
+		t.Fatalf("ReadManifest after SaveCheckpoint = (%v, %v)", found, err)
+	}
+	entry, ok := m.Entries["compact-ledger-conv-gc-1.md"]
+	if !ok {
+		t.Fatalf("manifest missing compact-ledger-conv-gc-1.md: %+v", m.Entries)
+	}
+	if entry.Producer != "checkpoint" || entry.TTL != gc.TTLDraft || entry.ConvID != "conv-gc-1" || entry.Keep {
+		t.Fatalf("unexpected manifest entry: %+v", entry)
+	}
+
+	if _, err := ClearCheckpoint(repo, "conv-gc-1"); err != nil {
+		t.Fatalf("ClearCheckpoint(conv-gc-1): %v", err)
+	}
+	m, found, err = gc.ReadManifest(repo)
+	if err != nil || !found {
+		t.Fatalf("ReadManifest after ClearCheckpoint = (%v, %v)", found, err)
+	}
+	if _, ok := m.Entries["compact-ledger-conv-gc-1.md"]; ok {
+		t.Fatalf("manifest still contains cleared compact-ledger-conv-gc-1.md: %+v", m.Entries)
+	}
+	if _, ok := m.Entries["compact-ledger-conv-gc-2.md"]; !ok {
+		t.Fatalf("manifest dropped unrelated compact-ledger-conv-gc-2.md: %+v", m.Entries)
+	}
+
+	// Corrupt manifest must fail-open on both SaveCheckpoint and ClearCheckpoint.
+	writeFile(t, gc.ManifestPath(repo), "{corrupt")
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-gc-3", Next: "Three", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint(corrupt manifest) failed, want fail-open: %v", err)
+	}
+	if _, ok, err := trail.ReadCompactLedger(repo, "conv-gc-3"); err != nil || !ok {
+		t.Fatalf("ReadCompactLedger(conv-gc-3) = (%v, %v), want true, nil", ok, err)
+	}
+	if _, err := ClearCheckpoint(repo, "conv-gc-3"); err != nil {
+		t.Fatalf("ClearCheckpoint(corrupt manifest) failed, want fail-open: %v", err)
+	}
+
+	// Symlinked manifest must fail-open without touching target.
+	outside := filepath.Join(t.TempDir(), "outside-manifest.json")
+	writeFile(t, outside, "untouched")
+	_ = os.Remove(gc.ManifestPath(repo))
+	if err := os.Symlink(outside, gc.ManifestPath(repo)); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if _, err := SaveCheckpoint(CheckpointSaveOptions{Dir: repo, ConvID: "conv-gc-4", Next: "Four", Now: fixedNow}); err != nil {
+		t.Fatalf("SaveCheckpoint(symlink manifest) failed, want fail-open: %v", err)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != "untouched" {
+		t.Fatalf("outside target modified via symlinked manifest: %q", string(b))
 	}
 }

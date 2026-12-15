@@ -19,6 +19,10 @@ _MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?\Z")
 _EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low", "-minimal")
 _PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 _SAFE_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md\Z")
+_GC_MARKER_FILE = ".fyr-gc.json"
+_GC_MARKER_MAX_BYTES = 8192
+_GC_MARKER_KEYS = frozenset({"version", "mode", "producer", "created_at", "ttl", "owner_pid", "strip_paths"})
+_GC_TTL_RE = re.compile(r"^(?:0|[0-9]+d|(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))+)\Z")
 PICK_TIMEOUT_SEC = 15
 MAX_HEADLESS_PROMPT_BYTES = 120 * 1024
 MAX_HEADLESS_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -962,10 +966,223 @@ def ensure_artifact_file(artifact_rel, body):
             os.close(dfd)
         tmp_path = _write_temp_artifact(agents_dir, base_name, body)
         _place_artifact_atomic(tmp_path, full_path)
+        ensure_agents_gc_marker(base)
     except OSError:
         return
     finally:
         os.umask(old_umask)
+
+
+def _step_no_symlink_dir_fd(parent_fd, name, mode):
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        st = os.lstat(name, dir_fd=parent_fd)
+    except FileNotFoundError:
+        try:
+            os.mkdir(name, mode, dir_fd=parent_fd)
+        except FileExistsError:
+            pass
+        st = os.lstat(name, dir_fd=parent_fd)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        return None
+    fd = os.open(name, dir_flags, dir_fd=parent_fd)
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISDIR(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            os.close(fd)
+            return None
+        return fd
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def _open_agents_dir_fd(root):
+    if not isinstance(root, str) or not root.strip() or _has_control_chars(root):
+        return None
+    base = os.path.abspath(root.strip())
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        st = os.lstat(base)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return None
+        cur_fd = os.open(base, dir_flags)
+        fst = os.fstat(cur_fd)
+        if not stat.S_ISDIR(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
+            os.close(cur_fd)
+            return None
+    except OSError:
+        return None
+    for seg, mode in ((".agents", 0o755), ("scratch", 0o755), ("agents", 0o700)):
+        try:
+            nxt = _step_no_symlink_dir_fd(cur_fd, seg, mode)
+        except OSError:
+            nxt = None
+        finally:
+            os.close(cur_fd)
+        if nxt is None:
+            return None
+        cur_fd = nxt
+    return cur_fd
+
+
+def _valid_agents_gc_marker_doc(doc):
+    if not isinstance(doc, dict) or not set(doc).issubset(_GC_MARKER_KEYS):
+        return False
+    ver = doc.get("version")
+    if isinstance(ver, bool) or ver != 1 or doc.get("mode") != "children":
+        return False
+    for key in ("producer", "created_at", "ttl"):
+        val = doc.get(key)
+        if not isinstance(val, str) or not val.strip() or _has_control_chars(val):
+            return False
+    if not _GC_TTL_RE.match(doc["ttl"]):
+        return False
+    ts = doc["created_at"]
+    if "T" not in ts and "t" not in ts:
+        return False
+    try:
+        dt = datetime.fromisoformat(ts[:-1] + "+00:00" if ts.endswith(("Z", "z")) else ts)
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        return False
+    pid = doc.get("owner_pid", 0)
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
+        return False
+    if "strip_paths" in doc:
+        strip = doc["strip_paths"]
+        if not isinstance(strip, list) or not all(isinstance(s, str) for s in strip):
+            return False
+    return True
+
+
+def _agents_gc_marker_status(agents_fd):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    ro_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+    try:
+        st = os.lstat(_GC_MARKER_FILE, dir_fd=agents_fd)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "invalid"
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > _GC_MARKER_MAX_BYTES:
+        return "invalid"
+    try:
+        fd = os.open(_GC_MARKER_FILE, ro_flags, dir_fd=agents_fd)
+    except OSError:
+        return "invalid"
+    chunks, total = [], 0
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode) or fst.st_size > _GC_MARKER_MAX_BYTES:
+            return "invalid"
+        while total <= _GC_MARKER_MAX_BYTES:
+            buf = os.read(fd, _GC_MARKER_MAX_BYTES + 1 - total)
+            if not buf:
+                break
+            chunks.append(buf)
+            total += len(buf)
+    except OSError:
+        return "invalid"
+    finally:
+        os.close(fd)
+    if total > _GC_MARKER_MAX_BYTES:
+        return "invalid"
+    try:
+        doc = json.loads(b"".join(chunks).decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return "invalid"
+    return "valid" if _valid_agents_gc_marker_doc(doc) else "invalid"
+
+
+def _place_marker_no_clobber(agents_fd, tmp_name):
+    moved = False
+    try:
+        try:
+            os.link(tmp_name, _GC_MARKER_FILE, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+            return True
+        except FileExistsError:
+            return _agents_gc_marker_status(agents_fd) == "valid"
+        except OSError as exc:
+            if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV):
+                return False
+            try:
+                os.lstat(_GC_MARKER_FILE, dir_fd=agents_fd)
+                return _agents_gc_marker_status(agents_fd) == "valid"
+            except FileNotFoundError:
+                os.replace(tmp_name, _GC_MARKER_FILE, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+                moved = True
+                return True
+    except OSError:
+        return False
+    finally:
+        if not moved:
+            try:
+                os.unlink(tmp_name, dir_fd=agents_fd)
+            except OSError:
+                pass
+
+
+def _write_agents_gc_marker_atomic(agents_fd, payload):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    tmp_name = f".fyr-gc.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    try:
+        tfd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600, dir_fd=agents_fd)
+    except OSError:
+        return False
+    wrote = False
+    try:
+        try:
+            if hasattr(os, "fchmod"):
+                os.fchmod(tfd, 0o600)
+            data = payload.encode("utf-8")
+            written = 0
+            while written < len(data):
+                n = os.write(tfd, data[written:])
+                if n <= 0:
+                    raise OSError("short write")
+                written += n
+            if hasattr(os, "fsync"):
+                os.fsync(tfd)
+            wrote = True
+        finally:
+            os.close(tfd)
+        return _place_marker_no_clobber(agents_fd, tmp_name)
+    except OSError:
+        return False
+    finally:
+        if not wrote:
+            try:
+                os.unlink(tmp_name, dir_fd=agents_fd)
+            except OSError:
+                pass
+
+
+def ensure_agents_gc_marker(root="."):
+    agents_fd = _open_agents_dir_fd(root)
+    if agents_fd is None:
+        return False
+    try:
+        status = _agents_gc_marker_status(agents_fd)
+        if status == "valid":
+            return True
+        if status != "missing":
+            return False
+        payload = json.dumps(
+            {
+                "version": 1,
+                "mode": "children",
+                "producer": "agents",
+                "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "ttl": "7d",
+                "owner_pid": 0,
+            },
+            indent=2,
+        ) + "\n"
+        return _write_agents_gc_marker_atomic(agents_fd, payload)
+    finally:
+        os.close(agents_fd)
 
 
 async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):

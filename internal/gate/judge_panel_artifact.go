@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -31,6 +32,8 @@ func panelWriteDissentArtifact(root, target, critHash string, rep JudgePanelRepo
 	if err := panelWriteArtifactFile(agentsDir, filename, []byte(body)); err != nil {
 		return "", err
 	}
+	// Fail-open: marker errors must never abort writing the escalation dissent report.
+	_ = gc.EnsureAgentsDirMarker(root)
 	return filepath.Join(root, ".agents", "scratch", "agents", filename), nil
 }
 
