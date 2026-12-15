@@ -565,12 +565,12 @@ func autoParseUsage(text string) ([]auto.Pool, error) {
 	return out, nil
 }
 
-func autoPickModel(home, role, tier string) string {
+func autoPickModel(home, role string) string {
 	cat, ok, err := models.LoadCatalog(home)
 	if err != nil || !ok {
 		return ""
 	}
-	pick, err := models.PickFromCatalogForHome(home, cat, role, tier)
+	pick, err := models.PickFromCatalogForHome(home, cat, role, "")
 	if err != nil {
 		return ""
 	}

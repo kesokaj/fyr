@@ -488,7 +488,7 @@ func TestAutoPortsWiring(t *testing.T) {
 	if got := ports.InstalledCommit(home); got != "deadbeef" {
 		t.Errorf("InstalledCommit = %q, want deadbeef", got)
 	}
-	if got := ports.PickModel(home, "builder", "pro"); got != "" {
+	if got := ports.PickModel(home, "builder"); got != "" {
 		t.Errorf("PickModel(empty) = %q, want empty", got)
 	}
 	if _, err := ports.ParseUsage("not valid usage output"); err == nil {

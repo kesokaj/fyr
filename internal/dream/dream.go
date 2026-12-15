@@ -32,7 +32,7 @@ const maxPrompt = 256 * 1024
 // Options is one run.
 type Options struct {
 	Home       string // fyr's home (--home); the child CLI keeps the real environment
-	Model      string // optional --model ID; empty picks dreamer/flash from models.json + models-policy.json when present
+	Model      string // optional --model ID; empty picks dreamer from models.json + models-policy.json when present
 	All        bool
 	Project    string // --project <dir>
 	DryRun     bool
@@ -378,7 +378,7 @@ func commandFor(home, model string) []string {
 
 func (o Options) resolveModel() (string, error) {
 	if m := strings.TrimSpace(o.Model); m != "" {
-		return m, nil
+		return resolveExplicitDreamModel(o.Home, m)
 	}
 	cat, ok, err := models.LoadCatalog(o.Home)
 	if err != nil {
@@ -390,11 +390,28 @@ func (o Options) resolveModel() (string, error) {
 		}
 		return "", nil
 	}
-	pick, err := models.PickFromCatalogForHome(o.Home, cat, "dreamer", "flash")
+	pick, err := models.PickFromCatalogForHome(o.Home, cat, "dreamer", "")
 	if err != nil {
 		return "", fmt.Errorf("resolve dreamer model: %w", err)
 	}
 	return pick.Model, nil
+}
+
+func resolveExplicitDreamModel(home, model string) (string, error) {
+	pol, _, err := models.LoadPolicy(home)
+	if err != nil {
+		return "", fmt.Errorf("load models policy: %w", err)
+	}
+	resolved := model
+	if strings.TrimSpace(home) != "" {
+		if cat, ok, catErr := models.LoadCatalog(home); catErr == nil && ok {
+			resolved = models.ResolveCatalogModelID(cat, model)
+		}
+	}
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return "", fmt.Errorf("dream --model %q: %w", model, dec.Err())
+	}
+	return resolved, nil
 }
 
 // ExitError is a run's exit status: 1 when a project failed, 2 when the run

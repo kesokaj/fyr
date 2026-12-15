@@ -11,12 +11,17 @@ import (
 )
 
 // checkModels is refusal 21: when the run names a model, in a
-// Kickoff's Model: line or --model, every one must be an ID the host's agy
-// models lists. A failed call or an empty list refuses too: fail closed
-// (D103 item 3). A run naming none makes no call.
+// Kickoff's Model: line or --model, every one must be allowed by
+// models-policy.json (EvaluateModel in ModeHeadless) and listed by the host's
+// agy models. A failed call, corrupt policy, or empty list refuses too: fail
+// closed (D103 item 3, ADR-006). A run naming none makes no call.
 func checkModels(ctx context.Context, o *Options, ks []Kickoff) error {
 	if !hasNamedModel(o, ks) {
 		return nil
+	}
+	pol, _, err := models.LoadPolicy(o.Home)
+	if err != nil {
+		return fmt.Errorf("the model check: load models policy: %w", err)
 	}
 	agy, err := exec.LookPath("agy")
 	if err != nil {
@@ -33,10 +38,10 @@ func checkModels(ctx context.Context, o *Options, ks []Kickoff) error {
 	for _, id := range ids {
 		listed[id] = true
 	}
-	if err := resolveAutoModels(o, ks, listed, ids); err != nil {
+	if err := resolveAutoModelsWithPolicy(o, ks, listed, ids, pol); err != nil {
 		return err
 	}
-	return validateListedModels(o, ks, listed, ids)
+	return validateListedModelsWithPolicy(o, ks, listed, ids, pol)
 }
 
 func hasNamedModel(o *Options, ks []Kickoff) bool {
@@ -52,17 +57,38 @@ func hasNamedModel(o *Options, ks []Kickoff) bool {
 }
 
 func validateListedModels(o *Options, ks []Kickoff, listed map[string]bool, ids []string) error {
+	pol, _, err := models.LoadPolicy(o.Home)
+	if err != nil {
+		return fmt.Errorf("the model check: load models policy: %w", err)
+	}
+	return validateListedModelsWithPolicy(o, ks, listed, ids, pol)
+}
+
+func validateListedModelsWithPolicy(o *Options, ks []Kickoff, listed map[string]bool, ids []string, pol models.Policy) error {
 	all := strings.Join(ids, ", ")
 	for _, k := range ks {
-		if k.Model != "" && !listed[k.Model] {
-			return fmt.Errorf("the Kickoff %s names the model %s, which agy models does not list: %s", k.Path, k.Model, all)
+		if err := validateWorkerModel("the Kickoff "+k.Path+" names the model "+k.Model, k.Model, listed, all, pol); err != nil {
+			return err
 		}
-		if k.JudgeModel != "" && !listed[k.JudgeModel] {
-			return fmt.Errorf("the Kickoff %s names the judge model %s, which agy models does not list: %s", k.Path, k.JudgeModel, all)
+		if err := validateWorkerModel("the Kickoff "+k.Path+" names the judge model "+k.JudgeModel, k.JudgeModel, listed, all, pol); err != nil {
+			return err
 		}
 	}
-	if o.Model != "" && !listed[o.Model] {
-		return fmt.Errorf("--model %s: agy models does not list it: %s", o.Model, all)
+	return validateWorkerModel("--model "+o.Model, o.Model, listed, all, pol)
+}
+
+func validateWorkerModel(label, model string, listed map[string]bool, all string, pol models.Policy) error {
+	if model == "" {
+		return nil
+	}
+	if dec := pol.EvaluateModel(model, models.ModeHeadless); !dec.Allowed {
+		return fmt.Errorf("%s: %w", label, dec.Err())
+	}
+	if !listed[model] {
+		if strings.HasPrefix(label, "--model ") {
+			return fmt.Errorf("%s: agy models does not list it: %s", label, all)
+		}
+		return fmt.Errorf("%s, which agy models does not list: %s", label, all)
 	}
 	return nil
 }
@@ -71,29 +97,47 @@ func validateListedModels(o *Options, ks []Kickoff, listed map[string]bool, ids 
 // default/auto-pick applies) and Judge-Model: "auto" before preflight model
 // verification, and rejects interactive-only orchestrator IDs in headless work.
 func resolveAutoModels(o *Options, ks []Kickoff, listed map[string]bool, ids []string) error {
-	wantAuto := strings.EqualFold(strings.TrimSpace(o.Model), "auto")
-	for i := range ks {
-		if models.IsInteractiveOnlyID(ks[i].Model) {
-			return fmtErrInteractiveModel(ks[i].Path, ks[i].Model)
-		}
-		if models.IsInteractiveOnlyID(ks[i].JudgeModel) {
-			return fmtErrInteractiveModel(ks[i].Path, ks[i].JudgeModel)
-		}
-		if strings.EqualFold(strings.TrimSpace(ks[i].Model), "auto") || (wantAuto && ks[i].Model == "") {
-			picked, _, err := models.PickAutoModelForScope(o.Home, ks[i].Files, ks[i].Text, listed, ids)
-			if err != nil {
-				return err
-			}
-			ks[i].Model = picked
-		}
-		if strings.EqualFold(strings.TrimSpace(ks[i].JudgeModel), "auto") {
-			ks[i].JudgeModel = "" // let runJudge pick cross-family dynamically
-		}
+	pol, _, err := models.LoadPolicy(o.Home)
+	if err != nil {
+		return fmt.Errorf("the model check: load models policy: %w", err)
 	}
-	return resolveOptionAutoModel(o, ks, listed, ids)
+	return resolveAutoModelsWithPolicy(o, ks, listed, ids, pol)
 }
 
-func resolveOptionAutoModel(o *Options, ks []Kickoff, listed map[string]bool, ids []string) error {
+func resolveAutoModelsWithPolicy(o *Options, ks []Kickoff, listed map[string]bool, ids []string, pol models.Policy) error {
+	wantAuto := strings.EqualFold(strings.TrimSpace(o.Model), "auto")
+	for i := range ks {
+		if err := resolveKickoffAutoModel(o.Home, &ks[i], wantAuto, listed, ids, pol); err != nil {
+			return err
+		}
+	}
+	return resolveOptionAutoModel(o, ks, listed, ids, pol)
+}
+
+func resolveKickoffAutoModel(home string, k *Kickoff, wantAuto bool, listed map[string]bool, ids []string, pol models.Policy) error {
+	if models.IsInteractiveOnlyID(k.Model) {
+		return fmtErrInteractiveModel(k.Path, k.Model)
+	}
+	if models.IsInteractiveOnlyID(k.JudgeModel) {
+		return fmtErrInteractiveModel(k.Path, k.JudgeModel)
+	}
+	if strings.EqualFold(strings.TrimSpace(k.Model), "auto") || (wantAuto && k.Model == "") {
+		picked, _, err := models.PickAutoModelForScope(home, k.Files, k.Text, listed, ids)
+		if err != nil {
+			return err
+		}
+		if dec := pol.EvaluateModel(picked, models.ModeHeadless); !dec.Allowed {
+			return fmt.Errorf("the Kickoff %s auto-picked model %s: %w", k.Path, picked, dec.Err())
+		}
+		k.Model = picked
+	}
+	if strings.EqualFold(strings.TrimSpace(k.JudgeModel), "auto") {
+		k.JudgeModel = "" // let runJudge pick cross-family dynamically
+	}
+	return nil
+}
+
+func resolveOptionAutoModel(o *Options, ks []Kickoff, listed map[string]bool, ids []string, pol models.Policy) error {
 	if models.IsInteractiveOnlyID(o.Model) {
 		return fmtErrInteractiveModel("--model", o.Model)
 	}
@@ -108,13 +152,16 @@ func resolveOptionAutoModel(o *Options, ks []Kickoff, listed map[string]bool, id
 	if err != nil {
 		return err
 	}
+	if dec := pol.EvaluateModel(picked, models.ModeHeadless); !dec.Allowed {
+		return fmt.Errorf("--model auto picked %s: %w", picked, dec.Err())
+	}
 	o.Model = picked
 	return nil
 }
 
 func fmtErrInteractiveModel(where, model string) error {
 	if where == "--model" {
-		return errors.New("--model " + model + ": interactive orchestrator cannot run headless; use --model auto or a concrete builder model")
+		return fmt.Errorf("%w: --model %s: interactive orchestrator cannot run headless; use --model auto or a concrete builder model", models.ErrPolicyBlocked, model)
 	}
-	return errors.New("the Kickoff " + where + " names " + model + ", which is an interactive orchestrator and cannot run headless; use Model: auto or a concrete builder model")
+	return fmt.Errorf("%w: the Kickoff %s names %s, which is an interactive orchestrator and cannot run headless; use Model: auto or a concrete builder model", models.ErrPolicyBlocked, where, model)
 }

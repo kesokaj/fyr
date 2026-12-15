@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 type rig struct {
@@ -340,6 +342,75 @@ func TestRunExpectSkills(t *testing.T) {
 		wantVerdict(t, x, StatusFail, ReasonReplaced)
 		if x.SkillLoaded {
 			t.Errorf("replaced sandbox scanned symlinked home")
+		}
+	})
+}
+
+func TestEvalRejectsPolicyBlockedModel(t *testing.T) {
+	t.Run("no policy file still rejects tier aliases and interactive-only IDs", func(t *testing.T) {
+		r := newRig(t)
+		for _, bad := range []string{"pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "gemini-pro-orchestrator-neon"} {
+			o := r.opts()
+			o.Model = bad
+			_, err := Run(context.Background(), o, []Row{named("ok", "p", "true")})
+			if !errors.Is(err, models.ErrPolicyBlocked) {
+				t.Errorf("Run(Model=%q) err = %v, want ErrPolicyBlocked", bad, err)
+			}
+		}
+		if n := strings.TrimSpace(r.read("agy.n")); n != "" {
+			t.Errorf("agy ran %q times despite refused models", n)
+		}
+	})
+
+	t.Run("policy disabled_families, disabled_models, and allowed_models block explicit model", func(t *testing.T) {
+		r := newRig(t)
+		pol := models.DefaultPolicy()
+		pol.DisabledFamilies = []string{"anthropic"}
+		pol.DisabledModels = []string{"gemini-3.*"}
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(r.home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		for _, blocked := range []string{"claude-opus-5-5-high", "gemini-3.1-pro-low", "other-model-1"} {
+			o := r.opts()
+			o.Model = blocked
+			if _, err := Run(context.Background(), o, []Row{named("ok", "p", "true")}); !errors.Is(err, models.ErrPolicyBlocked) {
+				t.Errorf("Run(Model=%q) err = %v, want ErrPolicyBlocked", blocked, err)
+			}
+			if err := Preflight(o); !errors.Is(err, models.ErrPolicyBlocked) {
+				t.Errorf("Preflight(Model=%q) err = %v, want ErrPolicyBlocked", blocked, err)
+			}
+		}
+		if n := strings.TrimSpace(r.read("agy.n")); n != "" {
+			t.Errorf("agy ran %q times despite policy-blocked models", n)
+		}
+
+		// Must-pass: concrete allowed model runs cleanly.
+		o := r.opts()
+		o.Model = "gemini-4-carbon-high"
+		res, err := Run(context.Background(), o, []Row{named("ok", "p", "true")})
+		if err != nil {
+			t.Fatalf("Run(allowed Model) err = %v, want nil", err)
+		}
+		r.clean(res)
+		wantVerdict(t, one(t, res), StatusPass)
+	})
+
+	t.Run("corrupt models-policy.json fails closed", func(t *testing.T) {
+		r := newRig(t)
+		if err := os.MkdirAll(filepath.Join(r.home, harness.StateDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.home, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o := r.opts()
+		o.Model = "gemini-4-carbon-high"
+		if _, err := Run(context.Background(), o, []Row{named("ok", "p", "true")}); err == nil {
+			t.Fatalf("Run(corrupt policy) = nil, want error")
+		}
+		if n := strings.TrimSpace(r.read("agy.n")); n != "" {
+			t.Errorf("agy ran %q times despite corrupt policy", n)
 		}
 	})
 }

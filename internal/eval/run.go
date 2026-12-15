@@ -168,7 +168,7 @@ func Run(ctx context.Context, o Options, rows []Row) ([]Result, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	if err := validateEvalModel(o.Model); err != nil {
+	if err := validateEvalModel(o.Home, o.Model); err != nil {
 		return nil, err
 	}
 	if err := validateEvalOptions(o); err != nil {
@@ -332,6 +332,9 @@ func ValidArm(arm string) bool {
 }
 
 func validateEvalOptions(o Options) error {
+	if err := validateEvalModel(o.Home, o.Model); err != nil {
+		return err
+	}
 	if o.Bare && o.Repo != "" {
 		return errors.New("--bare cannot be combined with --repo")
 	}
@@ -354,15 +357,19 @@ func validateEvalOptions(o Options) error {
 	return nil
 }
 
-func validateEvalModel(model string) error {
+func validateEvalModel(home, model string) error {
 	if model == "" {
 		return nil
 	}
 	if !models.ModelIDRe.MatchString(model) {
 		return fmt.Errorf("invalid --model %q", model)
 	}
-	if models.IsInteractiveOnlyID(model) {
-		return fmt.Errorf("--model %q is interactive-only and cannot run headless", model)
+	pol, _, err := models.LoadPolicy(home)
+	if err != nil {
+		return fmt.Errorf("load models policy: %w", err)
+	}
+	if dec := pol.EvaluateModel(model, models.ModeHeadless); !dec.Allowed {
+		return fmt.Errorf("--model %q: %w", model, dec.Err())
 	}
 	return nil
 }

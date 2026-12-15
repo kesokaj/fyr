@@ -21,21 +21,21 @@ func TestDreamResolveModelHonorsPolicyAndDreamerRole(t *testing.T) {
 		t.Fatalf("SaveCatalog: %v", err)
 	}
 
-	// Default (no policy): picks flash tier model cleanly.
-	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-argon-medium" {
-		t.Fatalf("resolveModel default = (%q, %v), want gemini-4-argon-medium nil", got, err)
+	// Default (no policy): picks role-only highest-ranked active Gemini model cleanly.
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-carbon-high" {
+		t.Fatalf("resolveModel default = (%q, %v), want gemini-4-carbon-high nil", got, err)
 	}
 
 	// Policy role_preferences.dreamer overrides subfamily/effort cleanly.
 	pol := models.DefaultPolicy()
 	pol.RolePreferences = map[string]models.RolePreference{
-		"dreamer": {Subfamily: "carbon", Effort: "high"},
+		"dreamer": {Subfamily: "argon", Effort: "medium"},
 	}
 	if err := models.SavePolicy(home, pol); err != nil {
 		t.Fatalf("SavePolicy: %v", err)
 	}
-	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-carbon-high" {
-		t.Fatalf("resolveModel with dreamer role_preferences = (%q, %v), want gemini-4-carbon-high nil", got, err)
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-argon-medium" {
+		t.Fatalf("resolveModel with dreamer role_preferences = (%q, %v), want gemini-4-argon-medium nil", got, err)
 	}
 
 	// Policy disabled_families removes gemini and routes dreamer to allowed family.

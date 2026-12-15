@@ -50,7 +50,7 @@ type Ports struct {
 	CheckRepo            func(dir, home string) ([]CheckFinding, error)
 	InstalledCommit      func(home string) string
 	ParseUsage           func(text string) ([]Pool, error)
-	PickModel            func(home, role, tier string) string
+	PickModel            func(home, role string) string
 	ReadTrackedSuite     func(root string) ([]EvalRow, bool, error)
 	ReadSuiteFile        func(path string) ([]EvalRow, error)
 	ParseSuite           func(body string) ([]EvalRow, error)
@@ -119,11 +119,11 @@ func (p Ports) parseUsage(text string) ([]Pool, error) {
 	return p.ParseUsage(text)
 }
 
-func (p Ports) pickModel(home, role, tier string) string {
+func (p Ports) pickModel(home, role string) string {
 	if p.PickModel == nil {
 		return ""
 	}
-	return p.PickModel(home, role, tier)
+	return p.PickModel(home, role)
 }
 
 func (p Ports) readTrackedSuite(root string) ([]EvalRow, bool, error) {

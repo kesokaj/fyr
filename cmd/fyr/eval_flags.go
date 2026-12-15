@@ -160,8 +160,19 @@ func evalModelUsage(c *runtimeCtx, modelSet bool, model string) error {
 	if !models.ModelIDRe.MatchString(model) {
 		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: invalid --model %q", model))
 	}
-	if models.IsInteractiveOnlyID(model) {
-		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: --model %q is interactive-only and cannot run headless", model))
+	pol := models.Policy{}
+	if evalHomeRefused(c.homeFlag, c.home) == "" {
+		loaded, _, err := models.LoadPolicy(c.home)
+		if err != nil {
+			return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: load models policy: %v", err))
+		}
+		pol = loaded
+	}
+	if dec := pol.EvaluateModel(model, models.ModeHeadless); !dec.Allowed {
+		if dec.Rule == "interactive_only" {
+			return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: --model %q is interactive-only and cannot run headless (%v)", model, dec.Err()))
+		}
+		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: --model %q: %v", model, dec.Err()))
 	}
 	return nil
 }

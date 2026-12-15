@@ -21,7 +21,7 @@ func TestAutoPickModelHonorsPolicyAndFailsClosed(t *testing.T) {
 		t.Fatalf("SaveCatalog: %v", err)
 	}
 
-	if got := autoPickModel(home, "mechanical", "flash"); got != "gemini-3.8-flash-medium" {
+	if got := autoPickModel(home, "mechanical"); got != "gemini-3.8-flash-medium" {
 		t.Fatalf("autoPickModel default = %q, want gemini-3.8-flash-medium", got)
 	}
 
@@ -30,7 +30,7 @@ func TestAutoPickModelHonorsPolicyAndFailsClosed(t *testing.T) {
 	if err := models.SavePolicy(home, pol); err != nil {
 		t.Fatalf("SavePolicy: %v", err)
 	}
-	if got := autoPickModel(home, "mechanical", "flash"); got != "claude-sonnet-5-5-medium" {
+	if got := autoPickModel(home, "mechanical"); got != "claude-sonnet-5-5-medium" {
 		t.Fatalf("autoPickModel disabled gemini = %q, want claude-sonnet-5-5-medium", got)
 	}
 
@@ -42,7 +42,7 @@ func TestAutoPickModelHonorsPolicyAndFailsClosed(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(badHome, harness.StateDir, "models-policy.json"), []byte("{bad"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := autoPickModel(badHome, "mechanical", "flash"); got != "" {
+	if got := autoPickModel(badHome, "mechanical"); got != "" {
 		t.Fatalf("autoPickModel corrupt policy = %q, want empty", got)
 	}
 }

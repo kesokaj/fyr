@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 // The arms of runEval that its split moves into helpers, pinned before the
@@ -177,6 +178,74 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 					t.Fatalf("exit %d, want 2 containing %q:\n%s", code, tc.want, out)
 				}
 			})
+		}
+	})
+}
+
+func TestEvalRejectsPolicyBlockedModel(t *testing.T) {
+	t.Run("no policy file still rejects tier aliases and interactive-only IDs", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		for _, bad := range []string{"pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "gemini-pro-orchestrator-neon"} {
+			out, code := r.eval("--model", bad, "ok")
+			if code != 2 || !strings.Contains(out, "model blocked by policy") {
+				t.Errorf("eval --model %q: exit %d out=%q, want exit 2 containing policy denial", bad, code, out)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(r.rec, "agy.n")); !os.IsNotExist(err) {
+			t.Errorf("agy ran despite refused --model")
+		}
+	})
+
+	t.Run("policy disabled_families, disabled_models, and allowed_models always fail closed", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		pol := models.DefaultPolicy()
+		pol.DisabledFamilies = []string{"anthropic"}
+		pol.DisabledModels = []string{"gemini-3.*"}
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(r.home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		for _, tc := range []struct {
+			model, want string
+		}{
+			{"claude-opus-5-5-high", "disabled_family"},
+			{"gemini-3.1-pro-low", "disabled_model"},
+			{"other-model-1", "not_allowed"},
+		} {
+			out, code := r.eval("--model", tc.model, "ok")
+			if code != 2 || !strings.Contains(out, tc.want) {
+				t.Errorf("eval --model %q: exit %d out=%q, want exit 2 containing %q", tc.model, code, out, tc.want)
+			}
+		}
+		// D9: no escape-hatch flag exists.
+		out, code := r.eval("--ignore-model-policy", "--model", "gemini-3.1-pro-low", "ok")
+		if code != 2 {
+			t.Errorf("eval --ignore-model-policy: exit %d out=%q, want exit 2 unknown flag", code, out)
+		}
+		if _, err := os.Stat(filepath.Join(r.rec, "agy.n")); !os.IsNotExist(err) {
+			t.Errorf("agy ran despite policy-blocked --model")
+		}
+
+		// Must-pass: allowed concrete model runs cleanly.
+		r.template("1", "C1")
+		out, code = r.eval("--model", "gemini-4-carbon-high", "ok")
+		if code != 0 {
+			t.Fatalf("eval --model gemini-4-carbon-high: exit %d\n%s", code, out)
+		}
+	})
+
+	t.Run("corrupt models-policy.json fails closed exit 2", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		dir := filepath.Join(r.home, harness.StateDir)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, code := r.eval("--model", "gemini-4-carbon-high", "ok")
+		if code != 2 || !strings.Contains(out, "load models policy") {
+			t.Fatalf("eval corrupt policy: exit %d out=%q, want exit 2 containing load models policy", code, out)
 		}
 	})
 }

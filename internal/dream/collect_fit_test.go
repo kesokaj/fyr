@@ -405,8 +405,9 @@ func TestCommandWithModelAndPrepareAgyCatalogPick(t *testing.T) {
 	if err := r.prepareAgy(); err != nil {
 		t.Fatalf("prepareAgy: %v", err)
 	}
-	if !equalSlice(r.argv, wantWithModel) {
-		t.Fatalf("prepareAgy argv = %v, want %v", r.argv, wantWithModel)
+	wantPicked := commandWithModel("gemini-4-pro-high")
+	if !equalSlice(r.argv, wantPicked) {
+		t.Fatalf("prepareAgy argv = %v, want %v", r.argv, wantPicked)
 	}
 }
 

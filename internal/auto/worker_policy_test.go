@@ -19,23 +19,23 @@ func TestAutoPickWorkerModelRoutesMechanicalFlashAndHonorsPolicy(t *testing.T) {
 		t.Fatalf("SaveCatalog: %v", err)
 	}
 
-	var gotRole, gotTier string
+	var gotRole string
 	r := &run{o: Options{
 		Home: home,
 		Ports: Ports{
-			PickModel: func(h, role, tier string) string {
-				gotRole, gotTier = role, tier
-				return testDefaultPorts().PickModel(h, role, tier)
+			PickModel: func(h, role string) string {
+				gotRole = role
+				return testDefaultPorts().PickModel(h, role)
 			},
 		},
 	}}
 
-	// Non-DraftsOnly task routes to mechanical and picks highest-scoring non-xhigh Gemini model (role-only, no flash tier bucket).
+	// Non-DraftsOnly task routes to mechanical and picks highest-scoring non-xhigh Gemini model (role-only, no tier bucket).
 	if m := r.pickWorkerModel(Task{Class: ClassHarnessEdit, DraftsOnly: false}); m != "gemini-4-carbon-high" {
-		t.Fatalf("pickWorkerModel(non-drafts) = %q (role=%q tier=%q), want gemini-4-carbon-high", m, gotRole, gotTier)
+		t.Fatalf("pickWorkerModel(non-drafts) = %q (role=%q), want gemini-4-carbon-high", m, gotRole)
 	}
-	if gotRole != "mechanical" || gotTier != "flash" {
-		t.Fatalf("pickWorkerModel requested (%q, %q), want (mechanical, flash)", gotRole, gotTier)
+	if gotRole != "mechanical" {
+		t.Fatalf("pickWorkerModel requested role %q, want mechanical", gotRole)
 	}
 
 	// DraftsOnly task also routes to mechanical.
@@ -43,7 +43,17 @@ func TestAutoPickWorkerModelRoutesMechanicalFlashAndHonorsPolicy(t *testing.T) {
 		t.Fatalf("pickWorkerModel(drafts) = %q, want gemini-4-carbon-high", m)
 	}
 
-	// models-policy.json disabling gemini shifts auto worker to allowed flash family.
+	// models-policy.json disabled_models skips blocked Gemini models cleanly.
+	polModel := models.DefaultPolicy()
+	polModel.DisabledModels = []string{"gemini-4-*"}
+	if err := models.SavePolicy(home, polModel); err != nil {
+		t.Fatalf("SavePolicy disabled_models: %v", err)
+	}
+	if m := r.pickWorkerModel(Task{Class: ClassHarnessEdit}); m != "gemini-3.8-flash-medium" {
+		t.Fatalf("pickWorkerModel with disabled gemini-4-* = %q, want gemini-3.8-flash-medium", m)
+	}
+
+	// models-policy.json disabling gemini shifts auto worker to allowed family.
 	pol := models.DefaultPolicy()
 	pol.DisabledFamilies = []string{"gemini"}
 	if err := models.SavePolicy(home, pol); err != nil {

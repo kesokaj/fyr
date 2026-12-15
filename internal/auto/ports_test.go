@@ -43,12 +43,12 @@ func testDefaultPorts() Ports {
 			}
 			return out, nil
 		},
-		PickModel: func(home, role, tier string) string {
+		PickModel: func(home, role string) string {
 			cat, ok, err := models.LoadCatalog(home)
 			if err != nil || !ok {
 				return ""
 			}
-			pick, err := models.PickFromCatalogForHome(home, cat, role, tier)
+			pick, err := models.PickFromCatalogForHome(home, cat, role, "")
 			if err != nil {
 				return ""
 			}
@@ -144,7 +144,7 @@ func TestPortsZeroFailClosed(t *testing.T) {
 	if got := zero.installedCommit(""); got != "" {
 		t.Errorf("zero.installedCommit = %q, want empty", got)
 	}
-	if got := zero.pickModel("", "builder", "pro"); got != "" {
+	if got := zero.pickModel("", "builder"); got != "" {
 		t.Errorf("zero.pickModel = %q, want empty", got)
 	}
 	if deps := zero.capsuleDeps("s", "p"); deps.SliceFn != nil || deps.PreseedFn != nil {
@@ -169,12 +169,12 @@ func TestPortsResolvedAndFallbackFence(t *testing.T) {
 	}
 	custom := Options{Ports: Ports{
 		InstalledCommit: func(string) string { return "customsha" },
-		PickModel:       func(string, string, string) string { return "custom-model" },
+		PickModel:       func(string, string) string { return "custom-model" },
 	}}.resolvedPorts()
 	if got := custom.installedCommit("ignored-home"); got != "customsha" {
 		t.Errorf("custom.installedCommit = %q, want customsha", got)
 	}
-	if got := custom.pickModel("ignored-home", "builder", "pro"); got != "custom-model" {
+	if got := custom.pickModel("ignored-home", "builder"); got != "custom-model" {
 		t.Errorf("custom.pickModel = %q, want custom-model", got)
 	}
 	var zero Ports
