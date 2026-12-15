@@ -118,7 +118,24 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 	return res, nil
 }
 
+func evalGateHeadlessModel(home, raw string) (string, error) {
+	pol, _, err := models.LoadPolicy(home)
+	if err != nil {
+		return "", err
+	}
+	id, dec := spawnEvalHeadlessModel(home, pol, raw)
+	if !dec.Allowed {
+		return "", dec.Err()
+	}
+	return id, nil
+}
+
 func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (agyPath, model, fallback string, err error) {
+	if strings.TrimSpace(opts.JudgeModel) != "" || spawnHasControlChar(opts.JudgeModel) {
+		if _, err := evalGateHeadlessModel(home, opts.JudgeModel); err != nil {
+			return "", "", "", refusef("judge model unavailable: %v", err)
+		}
+	}
 	agyPath, lookErr := exec.LookPath("agy")
 	if (strings.TrimSpace(opts.JudgeModel) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", refusef("judge unavailable: %v", lookErr)
@@ -128,7 +145,6 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 		Home:          home,
 		AgyPath:       agyPath,
 		Role:          "judge",
-		Tier:          "pro",
 		ExplicitModel: opts.JudgeModel,
 		CallerModel:   callerModel,
 		PersistPools:  true,

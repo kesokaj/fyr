@@ -92,8 +92,8 @@ func TestCheckIntentResolutionAndTier(t *testing.T) {
 				return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
 			},
 		})
-		if err != nil || !rep.OK || rep.Model != "claude-sonnet-5-5-high" || gotReq.TurnNum != 2 || len(gotReq.PivotFiles) != 1 {
-			t.Fatalf("flash + lookup failed: err=%v rep=%+v req=%+v", err, rep, gotReq)
+		if err != nil || !rep.OK || rep.Model != "claude-opus-5-5-high" || gotReq.TurnNum != 2 || len(gotReq.PivotFiles) != 1 {
+			t.Fatalf("deprecated tier + lookup failed: err=%v rep=%+v req=%+v", err, rep, gotReq)
 		}
 
 		intentFile := filepath.Join(t.TempDir(), "intent.txt")
@@ -823,5 +823,78 @@ func TestIntentPromptConformance(t *testing.T) {
 	}
 	if missing := missingAntiEmbellishmentMarkers(string(revRaw)); len(missing) > 0 {
 		t.Errorf("agents/reviewer/agent.md missing anti-embellishment markers: %v", missing)
+	}
+}
+
+func TestCheckIntentEnforcesPolicy(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	writeFile(t, filepath.Join(repo, "main.go"), "package main\nfunc Add(a, b int) int { return a - b }\nfunc main() {}\n")
+
+	now := time.Now().UTC()
+	if err := models.SaveCatalog(home, models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Format(time.RFC3339),
+		Pools:          []models.Pool{{Name: "Gemini Models", Five: 80, Week: 80}},
+		Entries: []models.CatalogEntry{
+			{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+			{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.SavePolicy(home, models.Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-1*", "gemini-2*", "gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		FailoverPolicy:   "warn",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Must-fail: explicit blocked/alias/interactive-only/display-name models fail closed before running judge.
+	for _, bad := range []string{
+		"pro", "flash", "claude-opus-5-5-high", "Claude Opus 5.5 (High)",
+		"gemini-3.1-pro-high", "gemini-3.8-flash-medium", "gemini-pro-orchestrator-neon",
+	} {
+		called := false
+		_, err := CheckIntent(ctx, CheckIntentOptions{
+			Dir: repo, Home: home, Intent: "Fix Add", Model: bad, Force: true,
+			JudgeRunner: func(context.Context, IntentJudgeRequest) (IntentJudgeResult, error) {
+				called = true
+				return IntentJudgeResult{Verdict: "ALIGNED"}, nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) || called {
+			t.Errorf("CheckIntent(Model=%q): err=%v called=%v, want ErrRefused with runner not called", bad, err, called)
+		}
+	}
+
+	// Must-pass: explicit allowed Gemini 4 model succeeds.
+	rep, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Intent: "Fix Add", Model: "gemini-4-carbon-high", Force: true,
+		JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+		},
+	})
+	if err != nil || !rep.OK || rep.Model != "gemini-4-carbon-high" {
+		t.Fatalf("CheckIntent allowed explicit model failed: err=%v rep=%+v", err, rep)
+	}
+
+	// Must-pass: auto-pick with deprecated Tier="flash" picks an allowed Gemini 4 model (never Claude or Gemini 3.x).
+	modelsText := "gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	usageText := "Gemini Models\tWeekly Limit Remaining\t80%\tx\nGemini Models\tFive Hour Limit Remaining\t90%\tx\n"
+	testIntentAgyScript(t, modelsText, usageText, "")
+	repAuto, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Intent: "Fix Add", Tier: "flash", WorkerModel: "gemini-4-neon-high", Force: true,
+		JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+		},
+	})
+	if err != nil || !repAuto.OK || repAuto.Model != "gemini-4-carbon-high" {
+		t.Fatalf("CheckIntent auto-pick with strict policy failed: err=%v rep=%+v", err, repAuto)
 	}
 }

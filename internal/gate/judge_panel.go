@@ -106,6 +106,9 @@ func validateJudgePanelModels(explicit []string) error {
 		if id == "" {
 			return refusef("judge model entry %d is empty", i+1)
 		}
+		if models.IsTierAlias(id) {
+			return refusef("judge model entry %d %q: bare tier alias is forbidden", i+1, id)
+		}
 		key := strings.ToLower(id)
 		if seen[key] {
 			return refusef("judge models must be distinct: duplicate %q", id)
@@ -148,6 +151,11 @@ func panelResolveModels(ctx context.Context, home string, opts GateOptions) (str
 	if needAgy && lookErr != nil {
 		return "", models.PanelPickResult{}, "", refusef("judge panel unavailable: %v", lookErr)
 	}
+	for i, raw := range opts.JudgeModels {
+		if _, err := evalGateHeadlessModel(home, raw); err != nil {
+			return "", models.PanelPickResult{}, "", refusef("judge panel model entry %d: %v", i+1, err)
+		}
+	}
 	resolver := opts.PanelResolver
 	if resolver == nil {
 		resolver = models.ResolveRolePanelWithOptions
@@ -157,26 +165,28 @@ func panelResolveModels(ctx context.Context, home string, opts GateOptions) (str
 		Home:         home,
 		AgyPath:      agyPath,
 		Role:         "judge",
-		Tier:         "pro",
 		CallerModel:  callerModel,
 		PersistPools: true,
 	}, JudgePanelSize, opts.JudgeModels)
 	if err != nil {
 		return "", models.PanelPickResult{}, "", refusef("judge panel models unavailable: %v", err)
 	}
-	if err := panelValidateResolvedSeats(pickRes.Seats); err != nil {
+	if err := panelValidateResolvedSeats(home, pickRes.Seats); err != nil {
 		return "", models.PanelPickResult{}, "", err
 	}
 	return agyPath, pickRes, panelJoinFallbacks(pickRes), nil
 }
 
-func panelValidateResolvedSeats(seats []models.PanelSeatPick) error {
+func panelValidateResolvedSeats(home string, seats []models.PanelSeatPick) error {
 	if len(seats) != JudgePanelSize {
 		return refusef("judge panel resolver returned %d seat(s), want %d", len(seats), JudgePanelSize)
 	}
 	for i, s := range seats {
 		if strings.TrimSpace(s.Pick.Model) == "" {
 			return refusef("judge panel seat %d resolved empty model", i+1)
+		}
+		if _, err := evalGateHeadlessModel(home, s.Pick.Model); err != nil {
+			return refusef("judge panel seat %d: %v", i+1, err)
 		}
 	}
 	return nil

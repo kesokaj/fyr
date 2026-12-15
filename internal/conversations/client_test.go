@@ -566,3 +566,36 @@ func TestNewHTTPClientClearsProxyOnCustomClient(t *testing.T) {
 		t.Fatal("proxy server was contacted")
 	}
 }
+
+func TestCreateConversationRejectsTierAliases(t *testing.T) {
+	t.Parallel()
+
+	var serverCalls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverCalls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(CreateResponse{Conversation: Conversation{ID: "conv-ok-1"}})
+	}))
+	defer srv.Close()
+
+	cli, err := NewHTTPClient(strings.TrimPrefix(srv.URL, "http://"), "csrf-alias-1", srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Must-fail: every bare tier/inheritance alias is refused client-side before any HTTP call.
+	for _, alias := range []string{"pro", "PRO", "flash", "flash_lite", "flash-lite", "auto", "inherit", "models/pro", "  Flash  "} {
+		if _, err := cli.Create(context.Background(), CreateRequest{ProjectID: "proj-1", Model: alias}); err == nil {
+			t.Errorf("Create(Model=%q) succeeded, want tier alias refusal", alias)
+		}
+	}
+	if serverCalls != 0 {
+		t.Fatalf("server received %d call(s) on rejected tier aliases, want 0", serverCalls)
+	}
+
+	// Must-pass: concrete model ID reaches the server and succeeds.
+	conv, err := cli.Create(context.Background(), CreateRequest{ProjectID: "proj-1", Model: "gemini-4-neon-high"})
+	if err != nil || conv.ID != "conv-ok-1" || serverCalls != 1 {
+		t.Fatalf("Create(concrete) = (%+v, err=%v, calls=%d), want conv-ok-1 and 1 call", conv, err, serverCalls)
+	}
+}

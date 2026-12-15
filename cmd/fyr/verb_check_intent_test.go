@@ -11,6 +11,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/gate"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -78,15 +79,19 @@ func TestVerbCheckIntentExitsJSONTextCacheAndGuards(t *testing.T) {
 		t.Fatalf("expected cached hit, got err=%v rep=%+v", err, cachedRep)
 	}
 
-	// Restore agy stub; --force bypasses cache and --tier flash picks sonnet.
+	// Restore agy stub; --force bypasses cache and --tier flash is a deprecated no-op warning on stderr.
 	writeIntentJudgeStub(t, binDir, `printf '{"verdict":"ALIGNED","confidence":"high","summary":"matches sub goal","drifts":[],"course_correction":""}\n'; exit 0`)
 	outStr, errStr, code = runCLIWithErr("check-intent", "--home", home, "--dir", repo, "--intent", "Implement Sub in main.go", "--tier", "flash", "--force")
 	if code != 0 {
 		t.Fatalf("text --force --tier flash exit=%d, want 0; out=%s err=%s", code, outStr, errStr)
 	}
 	assertNotJSON(t, "check-intent ALIGNED text", outStr)
-	if !strings.Contains(outStr, "check-intent: ALIGNED") || !strings.Contains(outStr, "claude-sonnet-5-5-high") {
+	if !strings.Contains(outStr, "check-intent: ALIGNED") || !strings.Contains(outStr, "claude-opus-5-5-high") {
 		t.Fatalf("unexpected text output:\n%s", outStr)
+	}
+	errLines := strings.Split(strings.TrimSpace(errStr), "\n")
+	if len(errLines) != 1 || !strings.Contains(strings.ToLower(errLines[0]), "deprecated") || !strings.Contains(errLines[0], "--tier") {
+		t.Fatalf("expected 1-line --tier deprecation warning on stderr, got %q", errStr)
 	}
 
 	// 3. Exit 1 (DRIFT) text output and (BLOCKED) --json output.
@@ -243,5 +248,52 @@ printf '{"verdict":"BLOCKED","confidence":"low","summary":"unexpected prompt anc
 	}
 	if _, _, c := runCLIWithErr("check-intent", "--home", home, "--dir", repo, "--plan", "PLAN-2026-11-29-9999-missing", "--force"); c != 2 {
 		t.Fatalf("missing --plan exit=%d, want 2", c)
+	}
+}
+
+func TestVerbCheckIntentDeprecatedTierAndPolicyRefusal(t *testing.T) {
+	repo := initCLITestRepo(t)
+	home := t.TempDir()
+	binDir := t.TempDir()
+	setTestHomeWithAuth(t, home, true)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	writeCLITestFile(t, filepath.Join(repo, "main.go"), "package main\n\nfunc Sub(a, b int) int { return a - b }\n\nfunc main() {}\n")
+	writeIntentJudgeStub(t, binDir, `printf '{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""}\n'; exit 0`)
+
+	// --tier flash --json emits clean JSON on stdout and 1-line deprecation warning on stderr.
+	outStr, errStr, code := runCLIWithErr("check-intent", "--home", home, "--dir", repo, "--intent", "Implement Sub", "--tier", "flash", "--force", "--json")
+	if code != 0 {
+		t.Fatalf("--tier flash --json exit=%d, want 0; out=%q err=%q", code, outStr, errStr)
+	}
+	var rep gate.CheckIntentReport
+	if err := json.Unmarshal([]byte(outStr), &rep); err != nil || !rep.OK {
+		t.Fatalf("expected valid JSON report, got err=%v rep=%+v out=%q", err, rep, outStr)
+	}
+	if !strings.Contains(strings.ToLower(errStr), "deprecated") || !strings.Contains(errStr, "--tier") {
+		t.Fatalf("expected --tier deprecation warning on stderr with --json, got %q", errStr)
+	}
+
+	// Omitting --tier produces no deprecation warning on stderr.
+	_, errStr, code = runCLIWithErr("check-intent", "--home", home, "--dir", repo, "--intent", "Implement Sub", "--force", "--json")
+	if code != 0 || strings.Contains(strings.ToLower(errStr), "deprecated") {
+		t.Fatalf("without --tier: code=%d err=%q", code, errStr)
+	}
+
+	// Strict policy refuses blocked explicit --model values with exit 2.
+	if err := models.SavePolicy(home, models.Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*"},
+		FailoverPolicy:   "warn",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"pro", "claude-opus-5-5-high", "gemini-3.1-pro-high", "gemini-pro-orchestrator-neon"} {
+		if o, e, c := runCLIWithErr("check-intent", "--home", home, "--dir", repo, "--intent", "Implement Sub", "--model", bad, "--force"); c != 2 {
+			t.Errorf("--model %q exit=%d, want 2 (out=%q err=%q)", bad, c, o, e)
+		}
 	}
 }

@@ -854,10 +854,10 @@ func TestSpawnModel(t *testing.T) {
 		pol := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
 		m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", pol, SpawnOptions{
 			Role:             "explorer",
-			SessionLastModel: func(string, string) string { return "gemini-4-neon-high" },
+			SessionLastModel: func(string, string) string { return "claude-opus-5-5-high" },
 		})
-		if err != nil || m != "gemini-4-flash-high" || !strings.HasPrefix(src, "role:") {
-			t.Fatalf("role explorer got (%q, %q, %v), want gemini-4-flash-high", m, src, err)
+		if err != nil || m != "gemini-4-neon-high" || !strings.HasPrefix(src, "role:") {
+			t.Fatalf("role explorer got (%q, %q, %v), want gemini-4-neon-high", m, src, err)
 		}
 	})
 
@@ -1456,4 +1456,104 @@ func TestSpawn(t *testing.T) {
 			t.Fatalf("spawnModelFailureReason empty = %q, want 'empty model id'", got)
 		}
 	})
+}
+
+func TestSpawnModelEnforcesPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+
+	now := time.Now().UTC()
+	cat := models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Format(time.RFC3339),
+		Pools:          []models.Pool{{Name: "Gemini Models", Five: 90, Week: 80}},
+		Entries: []models.CatalogEntry{
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-3.1-pro-high", DisplayName: "Gemini 3.1 Pro (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+			{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-pro-orchestrator-neon", DisplayName: "Gemini Pro Orchestrator Neon", Family: "gemini", Tier: "pro", Status: "active"},
+		},
+	}
+	if err := models.SaveCatalog(home, cat); err != nil {
+		t.Fatalf("SaveCatalog: %v", err)
+	}
+	strictPol := models.Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-1*", "gemini-2*", "gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		FailoverPolicy:   "warn", // warn must never bypass EvaluateModel
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}
+	if err := models.SavePolicy(home, strictPol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+
+	// Must-pass: allowed concrete models via --model, default_model, and inherit.
+	polExplicit := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultModel: "gemini-4-carbon-high", DefaultRole: "planner"}
+	if m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polExplicit, SpawnOptions{Model: "gemini-4-neon-high"}); err != nil || m != "gemini-4-neon-high" || src != "flag" {
+		t.Fatalf("allowed --model got (%q, %q, %v)", m, src, err)
+	}
+	if m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polExplicit, SpawnOptions{}); err != nil || m != "gemini-4-carbon-high" || src != "default_model" {
+		t.Fatalf("allowed default_model got (%q, %q, %v)", m, src, err)
+	}
+	polInherit := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
+	if m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{
+		SessionLastModel: func(string, string) string { return "gemini-4-neon-high" },
+	}); err != nil || m != "gemini-4-neon-high" || src != "inherit" {
+		t.Fatalf("allowed inherit got (%q, %q, %v)", m, src, err)
+	}
+
+	// Must-fail: blocked/alias/interactive-only models rejected on --model and explicit default_model.
+	blocked := []string{
+		"pro", "flash", "flash_lite",
+		"claude-opus-5-5-high", "Claude Opus 5.5 (High)",
+		"gemini-3.1-pro-high", "gemini-3.8-flash-medium",
+		"gemini-pro-orchestrator-neon",
+	}
+	for _, bad := range blocked {
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{Model: bad}); !errors.Is(err, ErrSpawnModelMissing) || !errors.Is(err, models.ErrPolicyBlocked) || m != "" {
+			t.Errorf("--model %q got (%q, %v), want ErrSpawnModelMissing+ErrPolicyBlocked", bad, m, err)
+		}
+		expPol := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultModel: bad, DefaultRole: "planner"}
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", expPol, SpawnOptions{}); !errors.Is(err, ErrSpawnModelMissing) || !errors.Is(err, models.ErrPolicyBlocked) || m != "" {
+			t.Errorf("explicit default_model %q got (%q, %v), want ErrSpawnModelMissing+ErrPolicyBlocked", bad, m, err)
+		}
+	}
+
+	// Per D6 & ADR-006: under model_policy="inherit", if parent ran on a blocked, alias, or interactive-only model,
+	// fall back to spawnPickModelForRole("planner") and return an allowed Gemini 4 model.
+	for _, parent := range blocked {
+		m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{
+			SessionLastModel: func(string, string) string { return parent },
+		})
+		if err != nil || !strings.HasPrefix(m, "gemini-4-") || src != "pick:planner" {
+			t.Errorf("inherit fallback from %q got (%q, %q, %v), want (gemini-4-*, pick:planner, nil)", parent, m, src, err)
+		}
+	}
+
+	// Full Spawn dry-run maps blocked explicit model to exit 4 / model_unavailable.
+	spawnTestEnableProject(t, home, repo, func(c *conversations.ContinuationConfig) {
+		c.ModelPolicy = "explicit"
+		c.DefaultModel = "claude-opus-5-5-high"
+	})
+	handoffID := spawnTestAddHandoff(t, home, repo, "H", "## Summary\nDone.\n\n## Kickoff\n\n```text\nContinue Phase 2\n```\n")
+	res, err := Spawn(ctx, SpawnOptions{
+		Dir: repo, Home: home, HandoffID: handoffID, DryRun: true,
+		Getenv: spawnTestEnv(nil),
+	})
+	if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeModelUnavailable {
+		t.Fatalf("Spawn blocked explicit default_model got exit=%d code=%s err=%v, want 4/model_unavailable", res.ExitCode, res.Code, err)
+	}
+	resFlag, errFlag := Spawn(ctx, SpawnOptions{
+		Dir: repo, Home: home, HandoffID: handoffID, DryRun: true, Model: "pro",
+		Getenv: spawnTestEnv(nil),
+	})
+	if errFlag == nil || resFlag.ExitCode != SpawnExitGuard || resFlag.Code != SpawnCodeModelUnavailable {
+		t.Fatalf("Spawn --model pro got exit=%d code=%s err=%v, want 4/model_unavailable", resFlag.ExitCode, resFlag.Code, errFlag)
+	}
 }

@@ -16,33 +16,73 @@ import (
 var ErrSpawnModelMissing = errors.New("model unavailable")
 
 func spawnResolveModel(ctx context.Context, home, repoRoot, convID string, pol conversations.EffectiveContinuationPolicy, opts SpawnOptions) (string, string, error) {
-	if explicit := strings.TrimSpace(opts.Model); explicit != "" {
-		return explicit, "flag", nil
+	modelPol, _, err := models.LoadPolicy(home)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: load model policy: %v", ErrSpawnModelMissing, err)
+	}
+	if strings.TrimSpace(opts.Model) != "" || spawnHasControlChar(opts.Model) {
+		id, err := spawnRequireAllowedModel(home, modelPol, "--model", opts.Model)
+		if err != nil {
+			return "", "", err
+		}
+		return id, "flag", nil
 	}
 	lastModel := spawnReadLastModel(repoRoot, convID, opts)
 	if roleFlag := strings.TrimSpace(opts.Role); roleFlag != "" {
 		return spawnPickModelForRole(ctx, home, roleFlag, lastModel, "role:"+roleFlag, opts)
 	}
+	return spawnResolveModelByPolicy(ctx, home, pol, modelPol, lastModel, opts)
+}
+
+func spawnResolveModelByPolicy(ctx context.Context, home string, pol conversations.EffectiveContinuationPolicy, modelPol models.Policy, lastModel string, opts SpawnOptions) (string, string, error) {
 	defaultRole := strings.TrimSpace(pol.DefaultRole)
 	if defaultRole == "" {
 		defaultRole = conversations.DefaultContinuationRole
 	}
 	switch strings.ToLower(strings.TrimSpace(pol.ModelPolicy)) {
 	case "", "inherit":
-		if lastModel != "" && !spawnHasControlChar(lastModel) {
-			return lastModel, "inherit", nil
+		if id, dec := spawnEvalHeadlessModel(home, modelPol, lastModel); dec.Allowed {
+			return id, "inherit", nil
 		}
 		return spawnPickModelForRole(ctx, home, defaultRole, "", "pick:"+defaultRole, opts)
 	case "pick":
 		return spawnPickModelForRole(ctx, home, defaultRole, lastModel, "pick:"+defaultRole, opts)
 	case "explicit":
-		if dm := strings.TrimSpace(pol.DefaultModel); dm != "" && !spawnHasControlChar(dm) {
-			return dm, "default_model", nil
+		if strings.TrimSpace(pol.DefaultModel) != "" || spawnHasControlChar(pol.DefaultModel) {
+			id, err := spawnRequireAllowedModel(home, modelPol, "default_model", pol.DefaultModel)
+			if err != nil {
+				return "", "", err
+			}
+			return id, "default_model", nil
 		}
 		return "", "", fmt.Errorf("%w: model_policy=explicit requires --model or default_model", ErrSpawnModelMissing)
 	default:
 		return "", "", fmt.Errorf("%w: unknown model_policy %q", ErrSpawnModelMissing, pol.ModelPolicy)
 	}
+}
+
+func spawnEvalHeadlessModel(home string, modelPol models.Policy, raw string) (string, models.ModelPolicyDecision) {
+	if spawnHasControlChar(raw) {
+		return "", modelPol.EvaluateModel(raw, models.ModeHeadless)
+	}
+	id := strings.TrimSpace(raw)
+	if id != "" && strings.TrimSpace(home) != "" {
+		if cat, ok, err := models.LoadCatalog(home); err == nil && ok {
+			id = models.ResolveCatalogModelID(cat, id)
+		}
+	}
+	return id, modelPol.EvaluateModel(id, models.ModeHeadless)
+}
+
+func spawnRequireAllowedModel(home string, modelPol models.Policy, label, raw string) (string, error) {
+	if spawnHasControlChar(raw) {
+		return "", fmt.Errorf("%w: %s: model contains control characters", ErrSpawnModelMissing, label)
+	}
+	id, dec := spawnEvalHeadlessModel(home, modelPol, raw)
+	if !dec.Allowed {
+		return "", fmt.Errorf("%w: %s %q: %w", ErrSpawnModelMissing, label, strings.TrimSpace(raw), dec.Err())
+	}
+	return id, nil
 }
 
 func spawnReadLastModel(repoRoot, convID string, opts SpawnOptions) string {

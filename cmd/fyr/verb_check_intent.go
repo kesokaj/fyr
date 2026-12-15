@@ -55,7 +55,7 @@ func registerCheckIntentFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.model, "model", "", "explicit judge model `ID`")
 	c.fs.StringVar(&o.plan, "plan", "", "plan record `ID` in brain.db for intent anchor lookup")
 	c.fs.StringVar(&o.target, "target", "", "branch or worktree `REF` to compare against --base")
-	c.fs.StringVar(&o.tier, "tier", "", "judge model tier `TIER` (pro or flash, default pro)")
+	c.fs.StringVar(&o.tier, "tier", "", "deprecated no-op `TIER` (routing is role-only; warns on stderr)")
 	c.fs.StringVar(&o.workerModel, "worker-model", "", "worker model `ID` attributed on judge verdict")
 	c.fs.StringVar(&o.workerSession, "worker-session", "", "worker session `ID` attributed on judge verdict")
 }
@@ -64,6 +64,9 @@ func runCheckIntent(c *runtimeCtx) error {
 	o := checkIntentOptsOf(c)
 	if err := validateCheckIntentFlags(c, o); err != nil {
 		return err
+	}
+	if strings.TrimSpace(o.tier) != "" {
+		fmt.Fprintf(stderr, "fyr check-intent: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
 	}
 	wd, err := c.projectDir()
 	if err != nil {

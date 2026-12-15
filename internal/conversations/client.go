@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 const (
@@ -255,6 +257,9 @@ func validateCreateRequest(req CreateRequest) error {
 	}
 	if retHasControlChar(req.Model) {
 		return errors.New("CreateConversation: model contains control characters")
+	}
+	if models.IsTierAlias(req.Model) {
+		return fmt.Errorf("CreateConversation: bare tier alias %q is forbidden; use a concrete model ID", strings.TrimSpace(req.Model))
 	}
 	return nil
 }

@@ -408,3 +408,67 @@ func TestJudgePanelDissentArtifactEnsuresAgentsGCMarker(t *testing.T) {
 		}
 	})
 }
+
+func TestJudgePanelEnforcesPolicy(t *testing.T) {
+	ctx := context.Background()
+	repo, wt, home := setupPanelTestRepo(t, "feat-panel-policy")
+
+	if err := models.SavePolicy(home, models.Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		FailoverPolicy:   "warn",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Must-fail: explicit --judge-models containing tier alias, blocked model, disabled family, or interactive-only ID.
+	badSets := [][]string{
+		{"pro", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		{"claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		{"gemini-3.1-pro-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		{"gemini-pro-orchestrator-neon", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+	}
+	for _, set := range badSets {
+		called := false
+		_, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul ok", JudgePanel: true, JudgeModels: set,
+			JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+				called = true
+				return JudgeResult{Verdict: "PASS"}, nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) || called {
+			t.Errorf("JudgeModels=%v: err=%v called=%v, want ErrRefused with runner not called", set, err, called)
+		}
+	}
+
+	// Must-fail: custom PanelResolver returning a blocked seat is also refused by policy check.
+	if _, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul ok", JudgePanel: true,
+		PanelResolver: mockPanelResolver(), // seat 1 is claude-opus-5-5-high (disabled)
+		JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+			t.Fatal("JudgeRunner must not run when resolved seat violates policy")
+			return JudgeResult{}, nil
+		},
+	}); !errors.Is(err, ErrRefused) {
+		t.Fatalf("custom PanelResolver blocked seat err=%v, want ErrRefused", err)
+	}
+
+	// Must-pass: 3 distinct allowed Gemini 4 models pass.
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul ok", JudgePanel: true,
+		JudgeModels: []string{"gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+		},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("allowed Gemini 4 panel failed: err=%v rep=%+v", err, rep)
+	}
+}

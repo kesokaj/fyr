@@ -823,3 +823,61 @@ func TestGateJudgeWorkerModelCallerCrossSubfamily(t *testing.T) {
 		t.Fatalf("FYR_WORKER_MODEL=argon -> judge = (%q, %v), want gemini-4-carbon-high", rep2.JudgeModel, err)
 	}
 }
+
+func TestGateJudgeEnforcesPolicy(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	wt := addWorktreeBranch(t, repo, "feat-judge-policy")
+	writeFile(t, filepath.Join(wt, "pkg", "mul.go"), "package pkg\n\nfunc Mul(a, b int) int { return a * b }\n")
+	runGit(t, wt, "add", "pkg/mul.go")
+	runGit(t, wt, "commit", "-m", "add Mul")
+
+	home := t.TempDir()
+	now := time.Now().UTC()
+	if err := models.SaveCatalog(home, models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Format(time.RFC3339),
+		Entries: []models.CatalogEntry{
+			{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := models.SavePolicy(home, models.Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		FailoverPolicy:   "warn",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    models.QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bad := range []string{"pro", "flash", "claude-opus-5-5-high", "Claude Opus 5.5 (High)", "gemini-3.1-pro-high", "gemini-pro-orchestrator-neon"} {
+		called := false
+		_, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+			Judge: "Mul returns a*b", JudgeModel: bad,
+			JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+				called = true
+				return JudgeResult{Verdict: "PASS"}, nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) || called {
+			t.Errorf("JudgeModel=%q: err=%v called=%v, want ErrRefused with runner not called", bad, err, called)
+		}
+	}
+
+	rep, err := Gate(ctx, GateOptions{
+		Dir: repo, Target: wt, Home: home, Lease: []string{"pkg/**"},
+		Judge: "Mul returns a*b", JudgeModel: "gemini-4-carbon-high",
+		JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+			return JudgeResult{Model: "gemini-4-carbon-high", Verdict: "PASS", Reason: "ok"}, nil
+		},
+	})
+	if err != nil || !rep.OK || rep.JudgeModel != "gemini-4-carbon-high" {
+		t.Fatalf("allowed JudgeModel failed: err=%v rep=%+v", err, rep)
+	}
+}

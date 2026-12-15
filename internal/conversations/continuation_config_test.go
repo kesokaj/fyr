@@ -353,3 +353,45 @@ func TestContHasSentinelFailsClosedOnNonNotExistLstatError(t *testing.T) {
 		}
 	}
 }
+
+func TestContinuationConfigRejectsTierAliasDefaultModel(t *testing.T) {
+	t.Parallel()
+
+	// Must-fail: bare tier aliases in default_model are rejected on Save, Load, and ContinuationOn.
+	for _, alias := range []string{"pro", "PRO", "flash", "flash_lite", "flash-lite", "auto", "inherit", "models/flash"} {
+		home := t.TempDir()
+		cfg := DefaultContinuationConfig()
+		cfg.Enabled = true
+		cfg.ModelPolicy = "explicit"
+		cfg.DefaultModel = alias
+		if err := SaveContinuationConfig(home, cfg); err == nil {
+			t.Errorf("SaveContinuationConfig(default_model=%q) succeeded, want error", alias)
+		}
+
+		p := ContinuationConfigPath(home)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(`{"enabled":true,"model_policy":"explicit","default_model":"`+alias+`"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := LoadContinuationConfig(home); err == nil {
+			t.Errorf("LoadContinuationConfig(default_model=%q) succeeded, want error", alias)
+		}
+
+		onHome := t.TempDir()
+		if _, _, err := ContinuationOn(onHome, ContinuationOnOptions{
+			Global: true, ModelPolicy: "explicit", DefaultModel: alias,
+		}); err == nil {
+			t.Errorf("ContinuationOn(default_model=%q) succeeded, want error", alias)
+		}
+	}
+
+	// Must-pass: concrete model ID and empty default_model still validate cleanly.
+	home := t.TempDir()
+	if _, _, err := ContinuationOn(home, ContinuationOnOptions{
+		Global: true, ModelPolicy: "explicit", DefaultModel: "gemini-4-neon-high",
+	}); err != nil {
+		t.Fatalf("ContinuationOn(concrete default_model): %v", err)
+	}
+}

@@ -77,29 +77,31 @@ type CheckIntentReport struct {
 type intentRunTarget struct {
 	mainRoot, repoDir, target, label, branch, mergeBase, head, treeSHA string
 	lease                                                              []string
-	tier                                                               string
 }
 
 // CheckIntent evaluates whether working-tree or branch changes align with an
 // explicit, plan, or Turn-0 intent anchor via a cross-family isolated judge.
 func CheckIntent(ctx context.Context, opts CheckIntentOptions) (CheckIntentReport, error) {
 	tier := strings.ToLower(strings.TrimSpace(opts.Tier))
-	if tier == "" {
-		tier = "pro"
-	} else if tier != "pro" && tier != "flash" {
+	if tier != "" && tier != "pro" && tier != "flash" {
 		return CheckIntentReport{}, refusef("invalid tier %q (want pro or flash)", opts.Tier)
+	}
+	if strings.TrimSpace(opts.Model) != "" || spawnHasControlChar(opts.Model) {
+		if _, err := evalGateHeadlessModel(opts.Home, opts.Model); err != nil {
+			return CheckIntentReport{}, refusef("judge model unavailable: %v", err)
+		}
 	}
 	lease, err := loadLeasePatterns(GateOptions{Lease: opts.Lease, LeaseFile: intentResolveRelPath(strings.TrimSpace(opts.LeaseFile), opts.Dir)})
 	if err != nil {
 		return CheckIntentReport{}, err
 	}
 	if strings.TrimSpace(opts.Target) != "" {
-		return intentCheckBranch(ctx, opts, tier, lease)
+		return intentCheckBranch(ctx, opts, lease)
 	}
-	return intentCheckDirty(ctx, opts, tier, lease)
+	return intentCheckDirty(ctx, opts, lease)
 }
 
-func intentCheckBranch(ctx context.Context, opts CheckIntentOptions, tier string, lease []string) (CheckIntentReport, error) {
+func intentCheckBranch(ctx context.Context, opts CheckIntentOptions, lease []string) (CheckIntentReport, error) {
 	tgt, err := resolveGateTarget(ctx, GateOptions{Dir: opts.Dir, Target: opts.Target, Base: opts.Base})
 	if err != nil {
 		return CheckIntentReport{}, err
@@ -123,13 +125,13 @@ func intentCheckBranch(ctx context.Context, opts CheckIntentOptions, tier string
 	}
 	rt := intentRunTarget{
 		mainRoot: tgt.mainRoot, repoDir: repoDir, target: opts.Target, label: firstNonEmptyStr(tgt.branch, opts.Target),
-		branch: tgt.branch, mergeBase: tgt.mergeBase, head: tgt.head, treeSHA: treeSHA, lease: lease, tier: tier,
+		branch: tgt.branch, mergeBase: tgt.mergeBase, head: tgt.head, treeSHA: treeSHA, lease: lease,
 	}
 	rep, _, err := intentRunAndEmit(ctx, opts, rt, anchor, rawDiff, rawStat, "")
 	return rep, err
 }
 
-func intentCheckDirty(ctx context.Context, opts CheckIntentOptions, tier string, lease []string) (CheckIntentReport, error) {
+func intentCheckDirty(ctx context.Context, opts CheckIntentOptions, lease []string) (CheckIntentReport, error) {
 	mainRoot, top, err := trail.Roots(firstNonEmptyStr(opts.Dir, "."))
 	if err != nil {
 		return CheckIntentReport{}, refusef("resolve checkout root: %v", err)
@@ -162,7 +164,7 @@ func intentCheckDirty(ctx context.Context, opts CheckIntentOptions, tier string,
 	rt := intentRunTarget{
 		mainRoot: firstNonEmptyStr(mainRoot, top), repoDir: top, target: "working-tree",
 		label: firstNonEmptyStr(snap.branch, "working-tree"), branch: snap.branch, head: snap.head,
-		treeSHA: snap.treeSHA, lease: lease, tier: tier,
+		treeSHA: snap.treeSHA, lease: lease,
 	}
 	rep, now, err := intentRunAndEmit(ctx, opts, rt, anchor, rawDiff, rawStat, rawUntracked)
 	if err != nil {
@@ -248,7 +250,7 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 	if home == "" {
 		return CheckIntentReport{}, time.Time{}, refusef("judge home directory required")
 	}
-	agyPath, model, fb, err := intentResolveJudgeModel(ctx, home, opts, rt.tier)
+	agyPath, model, fb, err := intentResolveJudgeModel(ctx, home, opts)
 	if err != nil {
 		return CheckIntentReport{}, time.Time{}, err
 	}
@@ -256,7 +258,7 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 		Home: home, RealHome: resolveRealHome(opts.RealHome), RepoDir: rt.repoDir, Target: rt.target,
 		Branch: rt.branch, MergeBase: rt.mergeBase, Head: rt.head, Intent: anchor.text, IntentSource: anchor.source,
 		Lease: rt.lease, PivotFiles: anchor.pivotFiles, ConversationID: anchor.conversationID, TurnNum: anchor.turnNum,
-		Model: model, Tier: rt.tier,
+		Model:           model,
 		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
 		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
 	}
@@ -283,7 +285,7 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 	}, now, nil
 }
 
-func intentResolveJudgeModel(ctx context.Context, home string, opts CheckIntentOptions, tier string) (agyPath, model, fallback string, err error) {
+func intentResolveJudgeModel(ctx context.Context, home string, opts CheckIntentOptions) (agyPath, model, fallback string, err error) {
 	agyPath, lookErr := exec.LookPath("agy")
 	if (strings.TrimSpace(opts.Model) == "" || opts.JudgeRunner == nil) && lookErr != nil {
 		return "", "", "", refusef("judge unavailable: %v", lookErr)
@@ -293,7 +295,6 @@ func intentResolveJudgeModel(ctx context.Context, home string, opts CheckIntentO
 		Home:          home,
 		AgyPath:       agyPath,
 		Role:          "judge",
-		Tier:          tier,
 		ExplicitModel: opts.Model,
 		CallerModel:   callerModel,
 		PersistPools:  true,

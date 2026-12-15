@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 // Default continuation limits and policies for continuation.json.
@@ -160,6 +161,9 @@ func (c ContinuationConfig) validate() error {
 	}
 	if retHasControlChar(c.DefaultModel) || retHasControlChar(c.DefaultRole) {
 		return errors.New("default_model and default_role must not contain control characters")
+	}
+	if models.IsTierAlias(c.DefaultModel) {
+		return fmt.Errorf("default_model: bare tier alias %q is forbidden; use a concrete model ID", strings.TrimSpace(c.DefaultModel))
 	}
 	for k, p := range c.Projects {
 		if strings.TrimSpace(k) == "" || retHasControlChar(k) {

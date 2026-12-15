@@ -263,7 +263,7 @@ usage: fyr check-intent [--intent TEXT | --intent-file FILE] [--plan ID]
 | `fyr check-intent --model` | `ID` | explicit judge model ID |
 | `fyr check-intent --plan` | `ID` | plan record ID in brain.db for intent anchor lookup |
 | `fyr check-intent --target` | `REF` | branch or worktree REF to compare against --base |
-| `fyr check-intent --tier` | `TIER` | judge model tier TIER (pro or flash, default pro) |
+| `fyr check-intent --tier` | `TIER` | deprecated no-op TIER (routing is role-only; warns on stderr) |
 | `fyr check-intent --worker-model` | `ID` | worker model ID attributed on judge verdict |
 | `fyr check-intent --worker-session` | `ID` | worker session ID attributed on judge verdict |
 
