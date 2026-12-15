@@ -218,17 +218,17 @@ func TestWorkflowScriptsReviewParallelEdges(t *testing.T) {
 	if len(strRes.Prompts) != 1 {
 		t.Fatalf("string 'code, docs' should merge into 1 dispatch, got %d", len(strRes.Prompts))
 	}
-	if len(strRes.Calls) != 1 || strRes.Calls[0].TypeName != "reviewer" || strRes.Calls[0].Model != "pro" {
+	if len(strRes.Calls) != 1 || strRes.Calls[0].TypeName != "reviewer" || strRes.Calls[0].Model != "inherit" {
 		t.Fatalf("string 'code, docs' unexpected call: %+v", strRes.Calls)
 	}
 
-	// Mixed explorer + reviewer lenses pass literal model="flash" and model="pro".
+	// Mixed explorer + reviewer lenses pass literal model="inherit".
 	mixed := runWorkflowScript(t, "workflows/review_parallel.py", map[string]any{
 		"scope_text": "git diff HEAD",
 		"lenses":     "project, security",
 	})
-	if len(mixed.Calls) != 2 || mixed.Calls[0].Model != "flash" || mixed.Calls[1].Model != "pro" {
-		t.Fatalf("mixed explorer+security models = %+v, want [flash, pro]", mixed.Calls)
+	if len(mixed.Calls) != 2 || mixed.Calls[0].Model != "inherit" || mixed.Calls[1].Model != "inherit" {
+		t.Fatalf("mixed explorer+security models = %+v, want [inherit, inherit]", mixed.Calls)
 	}
 
 	// Valid native explorer + reviewer responses pass _validate_review_result, sanitize artifact_path, and record PASS telemetry.
@@ -352,7 +352,7 @@ exit 2`
 		}
 	})
 
-	// AST check: _build_dispatch has < 50 lines and every agent(...) call in _run_one passes literal model="flash" or model="pro".
+	// AST check: _build_dispatch has < 50 lines and every agent(...) call in _run_one passes literal model="inherit".
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not installed")
 	}
@@ -375,7 +375,7 @@ assert len(agent_calls) >= 2, f"expected >= 2 literal agent(...) calls in _run_o
 for call in agent_calls:
     kw = {k.arg: k.value for k in call.keywords}
     m = kw.get("model")
-    assert isinstance(m, ast.Constant) and m.value in ("flash", "pro"), f"non-literal or bad model arg: {ast.dump(call)}"
+    assert isinstance(m, ast.Constant) and m.value == "inherit", f"non-literal or bad model arg: {ast.dump(call)}"
 `
 	if out, err := exec.Command("python3", "-B", "-c", pyASTCheck, "workflows/review_parallel.py").CombinedOutput(); err != nil {
 		t.Fatalf("review_parallel.py AST check failed: %v\n%s", err, out)
@@ -411,8 +411,8 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 		if routing["enabled"] != true || routing["model"] != "claude-opus-5-5-high" || routing["source"] != "fyr-models-pick" {
 			t.Fatalf("unexpected model_routing: %+v", routing)
 		}
-		if len(res.Calls) != 1 || res.Calls[0].TypeName != "explorer" || res.Calls[0].Model != "flash" {
-			t.Fatalf("expected only explorer native flash call, got %+v", res.Calls)
+		if len(res.Calls) != 1 || res.Calls[0].TypeName != "explorer" || res.Calls[0].Model != "inherit" {
+			t.Fatalf("expected only explorer native inherit call, got %+v", res.Calls)
 		}
 		art, err := os.ReadFile(filepath.Join(opts.workDir, ".agents", "scratch", "agents", "reviewer-2026-11-21-demo-code.md"))
 		if err != nil || !strings.Contains(string(art), "claude-opus-5-5-high") || !strings.Contains(string(art), "headless review ok") {
@@ -441,8 +441,8 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 			if routing["source"] != tc.wantSource || routing["enabled"] != wantEnabled {
 				t.Fatalf("routing = %+v, want source=%s enabled=%v", routing, tc.wantSource, wantEnabled)
 			}
-			if len(res.Calls) != 1 || res.Calls[0].TypeName != "reviewer" || res.Calls[0].Model != "pro" {
-				t.Fatalf("expected fallback native pro call, got %+v", res.Calls)
+			if len(res.Calls) != 1 || res.Calls[0].TypeName != "reviewer" || res.Calls[0].Model != "inherit" {
+				t.Fatalf("expected fallback native inherit call, got %+v", res.Calls)
 			}
 		})
 	}
@@ -484,8 +484,8 @@ func TestWorkflowScriptsCrossFamilyRouting(t *testing.T) {
 				if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != tc.wantCalls {
 					t.Fatalf("gate=%v calls=%d (want SHIP, %d): %+v", res.Output["gate_verdict"], len(res.Calls), tc.wantCalls, res.Calls)
 				}
-				if tc.wantCalls == 1 && res.Calls[0].Model != "pro" {
-					t.Fatalf("fallback model = %q, want pro", res.Calls[0].Model)
+				if tc.wantCalls == 1 && res.Calls[0].Model != "inherit" {
+					t.Fatalf("fallback model = %q, want inherit", res.Calls[0].Model)
 				}
 				if tc.wantArt {
 					if _, err := os.Stat(filepath.Join(opts.workDir, ".agents", "scratch", "agents", "reviewer-2026-11-21-release-v9.9.0.md")); err != nil {
@@ -1697,9 +1697,9 @@ func TestWorkflowResolveBinDiagnosticAndHeadlessEnv(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeFakeBin(t, dotLocalBin, "fyr", `printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
+	writeFakeBin(t, dotLocalBin, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
 	writeFakeBin(t, dotLocalBin, "agy", `echo ok`)
-	writeFakeBin(t, extBin, "fyr", `printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
+	writeFakeBin(t, extBin, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; printf '{"model":"claude-opus-5-5-high","reason":"ok","family":"anthropic"}\n'`)
 	writeFakeBin(t, repoToolsBin, "fyr", `echo trojan`)
 
 	// Symlink traps for headless_env().
@@ -3175,7 +3175,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 
 	t.Run("FYR_EVAL_MODEL valid override routes reviewer security and verifier headless even when same-family", func(t *testing.T) {
 		binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
-		writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr pick: $*" >&2; exit 99`)
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; echo "unexpected fyr pick: $*" >&2; exit 99`)
 		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
 		res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, true, true, map[string]any{"cross_family": true}), workflowExecOpts{
@@ -3302,8 +3302,8 @@ fi; exit 2`)
 		fb := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(false, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 			workDir: t.TempDir(), pathPrefix: fbBin, homeDir: t.TempDir(), mocks: verMocks,
 		})
-		if fb.Output["gate_verdict"] != "SHIP" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "verifier" || fb.Calls[0].Model != "pro" {
-			t.Fatalf("verifier fallback want SHIP + 1 native pro call, got %v / %+v", fb.Output["gate_verdict"], fb.Calls)
+		if fb.Output["gate_verdict"] != "SHIP" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "verifier" || fb.Calls[0].Model != "inherit" {
+			t.Fatalf("verifier fallback want SHIP + 1 native inherit call, got %v / %+v", fb.Output["gate_verdict"], fb.Calls)
 		}
 		assertRoute(t, fb.Output, "verifier_routing", true, "gemini-4-neon-high", "fyr-models-pick-verifier")
 
@@ -3327,8 +3327,8 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then `+tc.verOut+`; fi; exit 2`
 				r := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 					workDir: t.TempDir(), pathPrefix: bDir, homeDir: t.TempDir(), mocks: verMocks,
 				})
-				if r.Output["gate_verdict"] != "SHIP" || len(r.Calls) != 1 || r.Calls[0].TypeName != "verifier" || r.Calls[0].Model != "pro" {
-					t.Fatalf("%s: want SHIP + 1 native pro verifier call, got %v / %+v", tc.name, r.Output["gate_verdict"], r.Calls)
+				if r.Output["gate_verdict"] != "SHIP" || len(r.Calls) != 1 || r.Calls[0].TypeName != "verifier" || r.Calls[0].Model != "inherit" {
+					t.Fatalf("%s: want SHIP + 1 native inherit verifier call, got %v / %+v", tc.name, r.Output["gate_verdict"], r.Calls)
 				}
 				assertRoute(t, r.Output, "verifier_routing", false, "", "")
 				if tc.hasSecret {
@@ -3541,7 +3541,8 @@ func writeFakePreflightMetricsFyr(t *testing.T, binDir, pyBin, rowPath string, w
 	if withJudge {
 		judgeBranch = `printf '{"model":"claude-opus-5-5-high","family":"anthropic","reason":"ok"}\n'; exit 0`
 	}
-	script := `if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","family":"gemini","reason":"non-xhigh"}\n'; exit 0; fi
+	script := `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi
+if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4-neon-high","family":"gemini","reason":"non-xhigh"}\n'; exit 0; fi
 if [ "$1" = "models" ] && [ "$3" = "judge" ]; then ` + judgeBranch + `; fi
 if [ "$1" = "metrics" ] && [ "$2" = "record-run" ] && [ "$3" = "--json-in" ]; then "` + pyBin + `" -B -c 'import sys; open(sys.argv[1], "w", encoding="utf-8").write(sys.stdin.read())' "` + rowPath + `"; exit 0; fi
 echo "unexpected fyr call: $*" >&2; exit 99`
@@ -3563,7 +3564,7 @@ func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
 		t.Skip("python3 not installed")
 	}
 	binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
-	writeFakeBin(t, binDir, "fyr", `echo "unexpected fyr call: $*" >&2; exit 99`)
+	writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; echo "unexpected fyr call: $*" >&2; exit 99`)
 	writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
 	res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, false, map[string]any{"cross_family": true}), workflowExecOpts{
@@ -3582,7 +3583,7 @@ func TestWorkflowPreflightEvalModelDisablesUnusedVerifier(t *testing.T) {
 
 	// When reviewer blocks under FYR_EVAL_MODEL with run_verifier=true, verifier never runs and stays skipped.
 	blockBin := t.TempDir()
-	writeFakeBin(t, blockBin, "fyr", `exit 99`)
+	writeFakeBin(t, blockBin, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; exit 99`)
 	writeFakeBin(t, blockBin, "agy", `printf '{"conversation_id":"c-rev","status":"SUCCESS","denied_actions":[],"structured_output":{"stage":"reviewer","agent":"reviewer","status":"COMPLETE","verdict":"REQUEST_CHANGES","blocking":true,"artifact_path":".agents/scratch/agents/reviewer-2026-12-03-release-v9.9.0.md","not_examined":"none","summary":"blocked"}}\n'`)
 	blocked := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 		workDir: t.TempDir(), pathPrefix: blockBin, homeDir: t.TempDir(),
@@ -3672,6 +3673,10 @@ func TestWorkflowCrossSubfamilyHeadlessPinning(t *testing.T) {
 		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
 		fyrLog := filepath.Join(workDir, "fyr-args.log")
 		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+fyrLog+`"
+if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  printf '{"allowed":true,"model":"%s"}\n' "$4"
+  exit 0
+fi
 case " $* " in
   *" --caller-model gemini-4-carbon-high "*)
     printf '{"model":"gemini-4-hydrogen-high","family":"gemini","subfamily":"hydrogen","diversity_satisfied":"cross_subfamily","reason":"cross-subfamily pick"}\n'
@@ -3717,8 +3722,8 @@ printf '{"conversation_id":"cs1","status":"SUCCESS","denied_actions":[],"structu
 			"caller_model": "gemini-4-same-high",
 		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
 		fbRoute, _ := fb.Output["model_routing"].(map[string]any)
-		if fbRoute["enabled"] != false || len(fb.Calls) != 1 || fb.Calls[0].Model != "pro" {
-			t.Fatalf("same_subfamily must fall back to native pro: routing=%+v calls=%+v", fbRoute, fb.Calls)
+		if fbRoute["enabled"] != false || len(fb.Calls) != 1 || fb.Calls[0].Model != "inherit" {
+			t.Fatalf("same_subfamily must fall back to native inherit: routing=%+v calls=%+v", fbRoute, fb.Calls)
 		}
 
 		// 3. Explicit judge_model / model_override differing in subfamily routes headless; same subfamily falls back.
@@ -4149,6 +4154,7 @@ func TestWorkflowPhaseLoopJudgePanelFlagForwarding(t *testing.T) {
 		logFile = filepath.Join(workDir, "fyr.log")
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[],"judgeModel":"panel:2/3","judgeVerdict":"PASS"}\n' ;;
   check-intent) printf '{"ok":true,"verdict":"ALIGNED","summary":"aligned"}\n' ;;
   land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
@@ -5018,7 +5024,7 @@ exit 1`)
 		}
 		var failLogs, exhaustedLogs int
 		for _, l := range res.Logs {
-			if strings.Contains(l, "secondary diverse gemini-4-carbon-high failed") && strings.Contains(l, "falling back to native pro") {
+			if strings.Contains(l, "secondary diverse gemini-4-carbon-high failed") && strings.Contains(l, "falling back to native inherit") {
 				failLogs++
 			}
 			if strings.Contains(l, "no healthy diverse headless candidate remaining") || strings.Contains(l, "all diverse candidates exhausted") {
@@ -5140,4 +5146,180 @@ finally:
 	if out, err := exec.Command("python3", "-B", "-c", pyMarkerTest, absLib, base).CombinedOutput(); err != nil {
 		t.Fatalf("TestWorkflowEnsureAgentsGCMarker failed: %v\n%s", err, out)
 	}
+}
+
+func TestWorkflowExplicitOverridePolicyCheckAndNoTierAliases(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("fyr_workflow_lib rejects blocked judge_model and model_override via policy check and rejects tier aliases", func(t *testing.T) {
+		binDir, workDir := t.TempDir(), t.TempDir()
+		fyrLog := filepath.Join(workDir, "fyr.log")
+		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+fyrLog+`"
+if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  case "$4" in
+    claude-opus-5-5-high|gemini-3.1-pro-low)
+      printf '{"allowed":false,"model":"%s","rule":"disabled_model","reason":"model %s blocked by test policy"}\n' "$4" "$4"
+      exit 1
+      ;;
+    *)
+      printf '{"allowed":true,"model":"%s"}\n' "$4"
+      exit 0
+      ;;
+  esac
+fi
+echo "unexpected fyr call: $*" >&2
+exit 2`)
+		writeFakeBin(t, binDir, "agy", `echo "agy must not run for blocked model: $*" >&2; exit 99`)
+
+		absLib, _ := filepath.Abs("workflows/fyr_workflow_lib.py")
+		const pyCheck = `
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# 1. Bare tier aliases must fail valid_model_id and is_tier_alias.
+for alias in ("pro", "flash", "flash_lite", "flash-lite", "auto", "inherit", "PRO", "models/pro"):
+    assert wf.is_tier_alias(alias), f"expected is_tier_alias({alias!r}) == True"
+    assert wf.valid_model_id(alias) == "", f"expected valid_model_id({alias!r}) == ''"
+assert not wf.is_tier_alias("gemini-4-neon-high")
+assert wf.valid_model_id("gemini-4-neon-high") == "gemini-4-neon-high"
+
+os.environ["PATH"] = sys.argv[2] + os.pathsep + os.environ.get("PATH", "")
+
+# 2. Policy-blocked explicit judge_model and model_override must be refused via fyr models policy check --json.
+for key in ("judge_model", "model_override"):
+    rt = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", key: "claude-opus-5-5-high"})
+    assert rt["enabled"] is False, f"{key} blocked model must not enable route: {rt}"
+    assert rt["source"] == "policy-blocked", f"{key} blocked model want source=policy-blocked, got {rt}"
+    assert rt["model"] is None, f"{key} blocked model must clear model, got {rt}"
+    assert "blocked" in rt["reason"].lower(), f"{key} blocked reason missing detail: {rt}"
+
+# 3. Bare tier aliases as explicit judge_model / model_override must be refused without spawning agy.
+for alias in ("pro", "flash", "flash_lite"):
+    rt = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": alias})
+    assert rt["enabled"] is False and rt["source"] == "policy-blocked" and rt["model"] is None, (alias, rt)
+
+# 4. Allowed explicit cross-subfamily model routes headless; allowed same-subfamily falls back without "uses native pro tier".
+rt_ok = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": "gemini-4-hydrogen-high"})
+assert rt_ok["enabled"] is True and rt_ok["source"] == "explicit" and rt_ok["model"] == "gemini-4-hydrogen-high", rt_ok
+
+rt_same = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": "gemini-4-neon-medium"})
+assert rt_same["enabled"] is False, rt_same
+assert "uses native pro tier" not in rt_same["reason"].lower(), f"legacy pro tier text leaked: {rt_same}"
+assert "native pro" not in wf.routing_log_line(rt_same).lower(), f"legacy native pro log leaked: {wf.routing_log_line(rt_same)}"
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absLib, binDir).CombinedOutput(); err != nil {
+			t.Fatalf("fyr_workflow_lib policy check failed: %v\n%s", err, out)
+		}
+		rawLog, err := os.ReadFile(fyrLog)
+		if err != nil || !strings.Contains(string(rawLog), "models policy check claude-opus-5-5-high --json") {
+			t.Fatalf("expected fyr models policy check --json invocation, err=%v log=%q", err, rawLog)
+		}
+	})
+
+	t.Run("phase_loop rejects blocked judge_model via policy check and rejects bare tier aliases", func(t *testing.T) {
+		for _, alias := range []string{"pro", "flash", "flash_lite"} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run":     true,
+				"judge_model": alias,
+				"slices":      []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}}},
+			})
+			if !strings.Contains(strings.ToLower(errOut), "tier") && !strings.Contains(strings.ToLower(errOut), "judge_model") {
+				t.Fatalf("judge_model=%q: expected tier/judge_model rejection, got:\n%s", alias, errOut)
+			}
+			errTier := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run": true,
+				"slices":  []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "model_tier": alias}},
+			})
+			if !strings.Contains(strings.ToLower(errTier), "model_tier") {
+				t.Fatalf("model_tier=%q: expected model_tier rejection, got:\n%s", alias, errTier)
+			}
+		}
+
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		fyrLog := filepath.Join(workDir, "fyr.log")
+		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+fyrLog+`"
+if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  printf '{"allowed":false,"model":"%s","rule":"disabled_model","reason":"blocked by policy"}\n' "$4"
+  exit 1
+fi
+echo "must not reach gate/check-intent: $*" >&2
+exit 99`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-pol", "phase_name": "Wave 4A", "date": "2026-12-15",
+			"exec_cli": true, "cross_family": true, "judge_model": "gemini-3.1-pro-low",
+			"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/s1"}},
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		if res.Output["status"] != "ESCALATE" || len(res.Calls) != 0 {
+			t.Fatalf("blocked judge_model must ESCALATE with 0 builder calls, got status=%v calls=%d out=%+v", res.Output["status"], len(res.Calls), res.Output)
+		}
+		if reason := fmt.Sprint(res.Output["escalation_reason"]); !strings.Contains(strings.ToLower(reason), "blocked") {
+			t.Fatalf("escalation_reason missing policy block detail: %q", reason)
+		}
+	})
+
+	t.Run("release_gate rejects policy-blocked and tier-alias FYR_EVAL_MODEL", func(t *testing.T) {
+		binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  if [ "$4" = "gemini-3.1-pro-low" ]; then
+    printf '{"allowed":false,"model":"gemini-3.1-pro-low","rule":"disabled_model","reason":"legacy generation blocked"}\n'
+    exit 1
+  fi
+  printf '{"allowed":true,"model":"%s"}\n' "$4"
+  exit 0
+fi
+if [ "$1" = "models" ] && [ "$2" = "--pick" ] && [ "$3" = "judge" ]; then
+  printf '{"model":"gemini-4-hydrogen-high","family":"gemini","subfamily":"hydrogen","diversity_satisfied":"cross_subfamily","reason":"ok"}\n'
+  exit 0
+fi
+exit 2`)
+		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
+
+		for _, blocked := range []string{"gemini-3.1-pro-low", "pro", "flash", "flash_lite"} {
+			t.Run(blocked, func(t *testing.T) {
+				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+					"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
+					"run_reviewer": true, "run_security": false, "run_verifier": false,
+					"cross_family": true, "caller_model": "gemini-4-neon-high",
+				}, workflowExecOpts{
+					workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
+					extraEnv: map[string]string{"FYR_EVAL_MODEL": blocked},
+				})
+				routing, _ := res.Output["model_routing"].(map[string]any)
+				if routing["model"] == blocked {
+					t.Fatalf("blocked FYR_EVAL_MODEL %q must never be routed: %+v", blocked, routing)
+				}
+				if routing["enabled"] != true || routing["model"] != "gemini-4-hydrogen-high" {
+					t.Fatalf("expected fallback to standard pick gemini-4-hydrogen-high, got %+v", routing)
+				}
+			})
+		}
+	})
+
+	t.Run("all workflow scripts use inherit instead of pro/flash/flash_lite in agent() calls", func(t *testing.T) {
+		const pyNoTierCheck = `
+import ast, sys
+for path in sys.argv[1:]:
+    tree = ast.parse(open(path, encoding="utf-8").read(), path)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "agent"]
+    assert calls, f"{path}: expected >= 1 agent() call"
+    for c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        m = kw.get("model")
+        assert isinstance(m, ast.Constant) and m.value == "inherit", f"{path}: bad agent() model={ast.dump(m) if m else None}"
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyNoTierCheck,
+			"workflows/phase_loop.py",
+			"workflows/review_parallel.py",
+			"workflows/audit_parallel.py",
+			"workflows/release_gate.py",
+		).CombinedOutput(); err != nil {
+			t.Fatalf("workflow agent() model AST check failed: %v\n%s", err, out)
+		}
+	})
 }

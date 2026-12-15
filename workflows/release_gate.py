@@ -702,6 +702,8 @@ def _validate_model_id(raw, label):
         return "", f"empty {label}"
     if model.startswith("-"):
         return "", f"invalid {label} ({_wf.safe_err_reason(model, max_len=80)})"
+    if _wf.is_tier_alias(model):
+        return "", f"bare tier alias {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if _is_interactive_only_model(model):
         return "", f"interactive-only {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if not _wf.MODEL_ID_RE.fullmatch(model):
@@ -722,6 +724,9 @@ def _resolve_eval_override_route(args_dict, conversation_id):
     agy_bin, agy_err = _wf.resolve_bin_with_reason("agy", bin_roots)
     if not agy_bin:
         return _wf.make_route(False, model, "fallback", agy_err), ""
+    ok_pol, _, pol_reason = _wf.check_model_policy(model, args_dict)
+    if not ok_pol:
+        return None, f"policy-blocked FYR_EVAL_MODEL ({pol_reason})"
     return _wf.make_route(True, model, "env-FYR_EVAL_MODEL", f"eval model override {model}", agy_bin), ""
 
 
@@ -769,7 +774,7 @@ def _resolve_verifier_route(args_dict, conversation_id):
 def _verifier_routing_log_line(vroute):
     if vroute["enabled"]:
         return f"Verifier routing enabled: model={vroute['model']} ({vroute['source']})"
-    return f"Verifier routing fallback to native pro: {vroute['reason']}"
+    return f"Verifier routing fallback to native inherit: {vroute['reason']}"
 
 
 def _lock_state(base, path, owned, status, reason="", ident=(None, None)):
@@ -1094,7 +1099,7 @@ async def _run_native_stage(spec):
     try:
         raw = await agent(
             spec["prompt"], schema=STAGE_SCHEMA, role=spec["role"],
-            type_name=spec["type_name"], workspace="inherit", model="pro",
+            type_name=spec["type_name"], workspace="inherit", model="inherit",
         )
     except Exception as exc:
         reason = _wf.safe_err_reason(exc)
@@ -1133,25 +1138,25 @@ async def _run_stage(spec, stage_route=None):
                     if res is not None:
                         return res
                     if not b_tripped:
-                        log(f"[{spec['stage']}] secondary diverse {b_model} failed ({_wf.safe_err_reason(b_err)}); falling back to native pro")
+                        log(f"[{spec['stage']}] secondary diverse {b_model} failed ({_wf.safe_err_reason(b_err)}); falling back to native inherit")
                         logged_backup_fail = True
                         break
                 if not logged_backup_fail and circuit_breaker.is_tripped(active_route.get("model")):
                     _log_once(
                         ("native", tuple(circuit_breaker.tripped_models())),
-                        f"[release] no healthy diverse headless candidate remaining (tripped: {', '.join(circuit_breaker.tripped_models())}); falling back to native pro",
+                        f"[release] no healthy diverse headless candidate remaining (tripped: {', '.join(circuit_breaker.tripped_models())}); falling back to native inherit",
                     )
             elif tripped:
                 _log_once(
                     ("native-stage", spec["stage"], str(active_route.get("model") or "").lower()),
-                    f"[{spec['stage']}] model {active_route['model']} circuit open; falling back to native pro",
+                    f"[{spec['stage']}] model {active_route['model']} circuit open; falling back to native inherit",
                 )
             else:
                 label = {
                     "env-FYR_EVAL_MODEL": "eval override",
                     "fyr-models-pick-verifier": "verifier pick",
                 }.get(active_route.get("source", ""), "cross-family")
-                log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
+                log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native inherit")
         return await _run_native_stage(spec)
 
 

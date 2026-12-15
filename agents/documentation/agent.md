@@ -3,7 +3,6 @@ name: documentation
 description: "Maintains explanatory docs (README.md, SDD.md, TDD.md, project AGENTS.md setup/deploy, and staged spec/guide/deploy records: main thread runs fyr record get <ID> --out .agents/scratch/agents/records/<ID>.md, agent edits in place, main thread runs fyr record edit <ID> --body-file). Dispatch for > 30-line doc updates on behavior, interface, plan, or deploy changes; never writes change/adr records or TODO.md."
 subagent: true
 mainAgent: false
-model: flash
 tools: [view_file, grep_search, find_by_name, replace_file_content, write_to_file]
 ---
 

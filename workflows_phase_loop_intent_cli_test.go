@@ -238,7 +238,7 @@ exit 1`)
 		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
 			"plan_id": "PLAN-spill", "phase_name": "Wave 3", "date": "2026-11-29",
 			"exec_cli": true, "cross_family": true, "check_intent": true, "land": false,
-			"intent_tier": "flash", "fyr_home": scratchHome, "base_ref": "main",
+			"fyr_home": scratchHome, "base_ref": "main",
 			"slices": []map[string]any{{
 				"id": "s1", "goal": longGoal, "files": []string{"target*.go"}, "branch": "work/s1",
 			}},

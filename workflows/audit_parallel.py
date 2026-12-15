@@ -944,7 +944,7 @@ async def _try_headless(prompt_text, schema, active_route, validate_fn, render_f
     except Exception as exc:
         res, err = None, str(exc)
     if res is None:
-        _log_redacted(f"[{label}] cross-family {active_route['model']} failed ({err}); falling back to native pro")
+        _log_redacted(f"[{label}] cross-family {active_route['model']} failed ({err}); falling back to native inherit")
         return None
     _write_external_artifact(ctx["agents_dir"], res["artifact_path"], render_fn(res), ctx["redact_patterns"])
     return res
@@ -955,7 +955,7 @@ async def _run_hunter(item, active_route):
     try:
         if item["type_name"] == "explorer":
             try:
-                raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name="explorer", workspace="inherit", model="flash")
+                raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name="explorer", workspace="inherit", model="inherit")
             except Exception as exc:
                 _log_redacted(f"[{label}] native explorer raised: {exc}")
                 return err_fn(str(exc))
@@ -968,7 +968,7 @@ async def _run_hunter(item, active_route):
         if res is not None:
             return res
         try:
-            raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name=item["type_name"], workspace="inherit", model="pro")
+            raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name=item["type_name"], workspace="inherit", model="inherit")
         except Exception as exc:
             _log_redacted(f"[{label}] native {item['type_name']} raised: {exc}")
             return err_fn(str(exc))
@@ -991,7 +991,7 @@ async def _run_disprover(spec, active_route):
         if res is not None:
             return res
         try:
-            raw = await agent(spec["prompt"], schema=DISPROVER_RESULT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="pro")
+            raw = await agent(spec["prompt"], schema=DISPROVER_RESULT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="inherit")
         except Exception as exc:
             _log_redacted(f"[disprover] native reviewer raised: {exc}")
             return err_fn(str(exc))

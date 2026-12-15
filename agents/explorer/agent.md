@@ -3,7 +3,6 @@ name: explorer
 description: "Read-only codebase recon and handoff cold-reader in an isolated context. Drafts a structured brief (files, flows, conventions, risks, open questions) or six-question handoff cold-read under .agents/scratch/agents/explorer-<stamp>.md. Dispatch for 10+ file surveys, /fyr-review --project, or --resume; never edits source."
 subagent: true
 mainAgent: false
-model: flash
 tools: [view_file, grep_search, find_by_name, run_command, write_to_file]
 ---
 

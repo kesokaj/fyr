@@ -42,6 +42,7 @@ func TestV910WorkflowsPhaseLoopLandJudgeTrailLeaseAndDynamicFamily(t *testing.T)
 		recFile := filepath.Join(workDir, "record_run.json")
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[],"judgeVerdict":"PASS"}\n' ;;
   land) printf '{"ok":false,"branch":"%s","verify":{"ok":false,"steps":[{"name":"go-test","ok":false,"detail":"TestFoo failed"}]}}\n' "$2"; exit 1 ;;
   metrics) cat > ` + recFile + `; printf '{"id":"ok"}\n' ;;
@@ -112,6 +113,7 @@ esac`
 		logFile := filepath.Join(workDir, "fyr.log")
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[],"judgeVerdict":"PASS"}\n' ;;
   metrics) printf '{"id":"ok"}\n' ;;
   *) echo "unexpected cmd: $*" >&2; exit 2 ;;
@@ -341,6 +343,7 @@ func TestWorkflowScriptsPhaseLoopLandIntentCLI(t *testing.T) {
 		capFile = filepath.Join(workDir, "check_intent.jsonl")
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[]}\n' ;;
   check-intent)
     python3 -B -c 'import json,os,sys
@@ -402,7 +405,7 @@ esac`
 		scratchHome := filepath.Join(homeDir, "scratch-fyr")
 		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
 			"plan_id": "PLAN-1c", "phase_name": "Wave 1", "date": "2026-11-29",
-			"exec_cli": true, "cross_family": true, "check_intent": true, "intent_tier": "flash",
+			"exec_cli": true, "cross_family": true, "check_intent": true,
 			"judge_model": "claude-opus-5-5-high", "worker_model": "gemini-4-carbon-high",
 			"worker_session": "conv-intent-1", "fyr_home": scratchHome, "base_ref": "main",
 			"slices": []map[string]any{{
@@ -437,13 +440,16 @@ esac`
 			"\x00check-intent\x00--json\x00",
 			"\x00--base\x00main\x00", "\x00--target\x00work/s1\x00",
 			"\x00--lease\x00internal/a/**\x00", "\x00--model\x00claude-opus-5-5-high\x00",
-			"\x00--tier\x00flash\x00", "\x00--worker-model\x00gemini-4-carbon-high\x00",
+			"\x00--worker-model\x00gemini-4-carbon-high\x00",
 			"\x00--worker-session\x00conv-intent-1\x00", "\x00--intent\x00" + wantCombo + "\x00",
 			"\x00--home=" + scratchHome + "\x00",
 		} {
 			if !strings.Contains(joined, pair) {
 				t.Errorf("check-intent args missing %q in %q", pair, caps[0].Args)
 			}
+		}
+		if strings.Contains(joined, "\x00--tier\x00") {
+			t.Errorf("check-intent args must not pass deprecated --tier: %q", caps[0].Args)
 		}
 	})
 

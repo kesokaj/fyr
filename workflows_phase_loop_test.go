@@ -32,6 +32,7 @@ func TestWorkflowScriptsPhaseLoop(t *testing.T) {
 		logFile := filepath.Join(workDir, "fyr.log")
 		fakeFyr := `echo "$*" >> ` + logFile + `
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[],"judgeVerdict":"PASS"}\n' ;;
   land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
   verify) printf '{"ok":true}\n' ;;
@@ -52,7 +53,7 @@ esac`
 			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
 		}
 		if len(res.Calls) != 2 || res.Calls[0].TypeName != "builder" || res.Calls[1].TypeName != "builder" ||
-			res.Calls[0].Workspace != "share" || res.Calls[0].Model != "pro" || res.Calls[0].AgentID == res.Calls[1].AgentID {
+			res.Calls[0].Workspace != "share" || res.Calls[0].Model != "inherit" || res.Calls[0].AgentID == res.Calls[1].AgentID {
 			t.Fatalf("unexpected builder calls: %+v", res.Calls)
 		}
 		landed, _ := res.Output["landed"].([]any)
@@ -133,8 +134,8 @@ esac`
 		if !strings.Contains(bCalls[1].Prompt, "Defect Packet") || !strings.Contains(bCalls[1].Prompt, "error_hash") || !strings.Contains(bCalls[1].Prompt, "missing nil guard in Parse") {
 			t.Fatalf("round-2 prompt missing structured DefectPacket:\n%s", bCalls[1].Prompt)
 		}
-		if len(rCalls) != 1 || rCalls[0].Model != "pro" {
-			t.Fatalf("expected 1 pro reviewer call after round-2 gate ok, got %+v", rCalls)
+		if len(rCalls) != 1 || rCalls[0].Model != "inherit" {
+			t.Fatalf("expected 1 inherit reviewer call after round-2 gate ok, got %+v", rCalls)
 		}
 	})
 
@@ -403,18 +404,15 @@ import ast, sys
 src = open(sys.argv[1], encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1], type_comments=False)
 calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "agent"]
-assert len(calls) == 5, f"expected 5 literal agent() calls, got {len(calls)}"
-builder_models = set()
+assert len(calls) == 4, f"expected 4 literal agent() calls, got {len(calls)}"
+types = set()
 for c in calls:
     kw = {k.arg: k.value for k in c.keywords}
     tn, m = kw.get("type_name"), kw.get("model")
     assert isinstance(tn, ast.Constant) and isinstance(m, ast.Constant), f"non-literal type_name/model: {ast.dump(c)}"
-    if tn.value == "builder":
-        assert m.value in ("pro", "flash"), f"builder model={m.value!r}"
-        builder_models.add(m.value)
-    else:
-        assert tn.value in ("reviewer", "security", "verifier") and m.value == "pro", f"guarded call {tn.value!r}/{m.value!r}"
-assert builder_models == {"pro", "flash"}, f"expected literal pro and flash builder branches, got {builder_models!r}"
+    assert m.value == "inherit", f"expected model='inherit', got {tn.value!r}/{m.value!r}"
+    types.add(tn.value)
+assert types == {"builder", "reviewer", "security", "verifier"}, f"unexpected agent types: {types!r}"
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyASTCheck, "workflows/phase_loop.py").CombinedOutput(); err != nil {
 			t.Fatalf("phase_loop.py AST check failed: %v\n%s", err, out)
@@ -533,19 +531,19 @@ func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
 		if res.Output["status"] != "ESCALATE" || len(res.Calls) != 0 {
 			t.Fatalf("expected fail-closed ESCALATE without mocks, got %+v", res.Output)
 		}
-		errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
-			"dry_run": true, "intent_tier": "opus", "slices": sliceA(nil),
-		})
-		if !strings.Contains(errOut, "intent_tier") {
-			t.Fatalf("expected intent_tier validation error, got:\n%s", errOut)
-		}
-		for _, tier := range []string{"pro", "flash", ""} {
-			dry := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
-				"dry_run": true, "intent_tier": tier, "check_intent": true, "slices": sliceA(nil),
+		for _, badTier := range []string{"opus", "pro", "flash", "flash_lite"} {
+			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
+				"dry_run": true, "intent_tier": badTier, "slices": sliceA(nil),
 			})
-			if dry.Output["status"] != "DRY_RUN" {
-				t.Fatalf("tier %q failed dry_run: %+v", tier, dry.Output)
+			if !strings.Contains(errOut, "intent_tier") {
+				t.Fatalf("intent_tier %q: expected intent_tier validation error, got:\n%s", badTier, errOut)
 			}
+		}
+		dry := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
+			"dry_run": true, "intent_tier": "", "check_intent": true, "slices": sliceA(nil),
+		})
+		if dry.Output["status"] != "DRY_RUN" {
+			t.Fatalf("empty intent_tier failed dry_run: %+v", dry.Output)
 		}
 		pyHelperCheck := `
 import ast, asyncio, os, stat, sys, tempfile
@@ -1607,16 +1605,17 @@ func TestWorkflowPhaseLoopV11TierJudgeVerifyAndMechanicalRefusal(t *testing.T) {
 	t.Parallel()
 	twoSlices := func() []map[string]any {
 		return []map[string]any{
-			{"id": "s1", "goal": "Edit alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/s1", "model_tier": "pro", "judge_criterion": "none"},
-			{"id": "s2", "goal": "Edit beta", "files": []string{"internal/beta/*.go"}, "branch": "work/s2", "model_tier": "flash", "judge_criterion": "NONE"},
+			{"id": "s1", "goal": "Edit alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/s1", "judge_criterion": "none"},
+			{"id": "s2", "goal": "Edit beta", "files": []string{"internal/beta/*.go"}, "branch": "work/s2", "judge_criterion": "NONE"},
 		}
 	}
 
-	t.Run("builder uses native pro/flash tier enum, omits --judge for none, and defaults to non-race verify", func(t *testing.T) {
+	t.Run("builder uses native inherit, omits --judge for none, and defaults to non-race verify", func(t *testing.T) {
 		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
 		logFile := filepath.Join(workDir, "fyr.log")
 		writeFakeBin(t, binDir, "fyr", `echo "$*" >> "`+logFile+`"
 case "$1" in
+  models) printf '{"allowed":true,"model":"%s"}\n' "$4" ;;
   gate) printf '{"ok":true,"findings":[]}\n' ;;
   land) printf '{"ok":true,"branch":"%s","landCommit":"abc123"}\n' "$2" ;;
   verify) printf '{"ok":true}\n' ;;
@@ -1636,8 +1635,8 @@ esac`)
 		if res.Output["status"] != "PASS" {
 			t.Fatalf("status = %v, want PASS (%+v)", res.Output["status"], res.Output)
 		}
-		if len(res.Calls) != 2 || res.Calls[0].Model != "pro" || res.Calls[1].Model != "flash" {
-			t.Fatalf("expected builder models [pro, flash], got %+v", res.Calls)
+		if len(res.Calls) != 2 || res.Calls[0].Model != "inherit" || res.Calls[1].Model != "inherit" {
+			t.Fatalf("expected builder models [inherit, inherit], got %+v", res.Calls)
 		}
 		for _, c := range res.Calls {
 			if strings.Contains(c.Prompt, "go test -race") {
@@ -1658,8 +1657,8 @@ esac`)
 		}
 	})
 
-	t.Run("rejects inherit and invalid model_tier values", func(t *testing.T) {
-		for _, badTier := range []any{"inherit", "INHERIT", "opus", "xhigh", "gemini-4-carbon-high", true} {
+	t.Run("rejects removed model_tier values including pro flash and inherit", func(t *testing.T) {
+		for _, badTier := range []any{"pro", "flash", "flash_lite", "inherit", "INHERIT", "opus", "xhigh", "gemini-4-carbon-high", true} {
 			errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", map[string]any{
 				"dry_run": true,
 				"slices": []map[string]any{
@@ -1692,13 +1691,6 @@ esac`)
 					"slices": []map[string]any{{"id": "s1", "goal": "rename var", "files": []string{"internal/a/*.go"}}},
 				},
 			},
-			{
-				"single flash slice without allow_single_slice",
-				map[string]any{
-					"dry_run": true,
-					"slices":  []map[string]any{{"id": "s1", "goal": "rename var", "files": []string{"internal/a/*.go"}, "model_tier": "flash"}},
-				},
-			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				errOut := runWorkflowScriptExpectError(t, "workflows/phase_loop.py", tc.args)
@@ -1708,12 +1700,12 @@ esac`)
 			})
 		}
 
-		// Multi-slice wave with mechanical/flash slices passes; single flash slice with allow_single_slice passes.
+		// Multi-slice wave with mechanical slices passes; single mechanical slice with allow_single_slice passes.
 		multi := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
 			"dry_run": true,
 			"slices": []map[string]any{
-				{"id": "s1", "goal": "mech 1", "files": []string{"internal/a/*.go"}, "mechanical": true, "model_tier": "flash"},
-				{"id": "s2", "goal": "mech 2", "files": []string{"internal/b/*.go"}, "mechanical": true, "model_tier": "flash"},
+				{"id": "s1", "goal": "mech 1", "files": []string{"internal/a/*.go"}, "mechanical": true},
+				{"id": "s2", "goal": "mech 2", "files": []string{"internal/b/*.go"}, "mechanical": true},
 			},
 		})
 		if multi.Output["status"] != "DRY_RUN" {
@@ -1721,10 +1713,10 @@ esac`)
 		}
 		allowedSingle := runWorkflowScript(t, "workflows/phase_loop.py", map[string]any{
 			"dry_run": true, "allow_single_slice": true,
-			"slices": []map[string]any{{"id": "s1", "goal": "flash opt-in", "files": []string{"internal/a/*.go"}, "model_tier": "flash"}},
+			"slices": []map[string]any{{"id": "s1", "goal": "mech opt-in", "files": []string{"internal/a/*.go"}, "mechanical": true}},
 		})
 		if allowedSingle.Output["status"] != "DRY_RUN" {
-			t.Fatalf("allow_single_slice flash rejected: %+v", allowedSingle.Output)
+			t.Fatalf("allow_single_slice mechanical rejected: %+v", allowedSingle.Output)
 		}
 	})
 }

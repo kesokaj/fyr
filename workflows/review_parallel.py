@@ -368,7 +368,7 @@ async def _run_one(item):
         try:
             raw = await agent(
                 item["prompt"], schema=item_schema, role=item["role"],
-                type_name="explorer", workspace="inherit", model="flash",
+                type_name="explorer", workspace="inherit", model="inherit",
             )
         except Exception as exc:
             reason = _wf.safe_err_reason(exc)
@@ -383,11 +383,11 @@ async def _run_one(item):
         )
         if res is not None:
             return res
-        log(f"[{item['lens']}] cross-family {route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native pro")
+        log(f"[{item['lens']}] cross-family {route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native inherit")
     try:
         raw = await agent(
             item["prompt"], schema=item_schema, role=item["role"],
-            type_name=item["type_name"], workspace="inherit", model="pro",
+            type_name=item["type_name"], workspace="inherit", model="inherit",
         )
     except Exception as exc:
         reason = _wf.safe_err_reason(exc)

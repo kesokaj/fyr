@@ -729,8 +729,8 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 		if res.Output["status"] != "PASS" {
 			t.Fatalf("hunters status = %v, want PASS (%+v)", res.Output["status"], res.Output)
 		}
-		if len(res.Calls) != 1 || res.Calls[0].TypeName != "explorer" || res.Calls[0].Model != "flash" || res.Calls[0].Workspace != "inherit" {
-			t.Fatalf("expected only explorer native flash call, got %+v", res.Calls)
+		if len(res.Calls) != 1 || res.Calls[0].TypeName != "explorer" || res.Calls[0].Model != "inherit" || res.Calls[0].Workspace != "inherit" {
+			t.Fatalf("expected only explorer native inherit call, got %+v", res.Calls)
 		}
 		if !strings.Contains(strings.ToLower(res.Calls[0].Prompt), "untrusted data") {
 			t.Errorf("explorer prompt missing untrusted-data framing:\n%s", res.Calls[0].Prompt)
@@ -768,7 +768,7 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 		}
 	})
 
-	t.Run("hunters native pro fallback and safe external artifact path", func(t *testing.T) {
+	t.Run("hunters native inherit fallback and safe external artifact path", func(t *testing.T) {
 		opts := newEnv(t, pickGemini, `echo "unexpected agy" >&2; exit 99`)
 		opts.mocks = map[string]map[string]any{
 			"explorer": {"group_id": "inv", "agent": "explorer", "status": "COMPLETE", "candidate_count": 0, "candidates": []any{}, "summary": "inv ok"},
@@ -784,7 +784,7 @@ printf '{"conversation_id":"a1","status":"SUCCESS","denied_actions":[],"structur
 			"lens_groups":  lensGroups,
 			"cross_family": true,
 		}, opts)
-		if len(res.Calls) != 3 || res.Calls[0].Model != "flash" || res.Calls[1].Model != "pro" || res.Calls[2].Model != "pro" {
+		if len(res.Calls) != 3 || res.Calls[0].Model != "inherit" || res.Calls[1].Model != "inherit" || res.Calls[2].Model != "inherit" {
 			t.Fatalf("unexpected fallback calls: %+v", res.Calls)
 		}
 		wantDir := filepath.Join(stateDir, "agents")
@@ -904,7 +904,7 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 			"candidates_json": []any{sampleCand},
 			"cross_family":    true,
 		}, fbOpts)
-		if fb.Output["status"] != "PASS" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "reviewer" || fb.Calls[0].Model != "pro" || fb.Calls[0].Workspace != "inherit" {
+		if fb.Output["status"] != "PASS" || len(fb.Calls) != 1 || fb.Calls[0].TypeName != "reviewer" || fb.Calls[0].Model != "inherit" || fb.Calls[0].Workspace != "inherit" {
 			t.Fatalf("disprover fallback: status=%v calls=%+v", fb.Output["status"], fb.Calls)
 		}
 		if vList, _ := fb.Output["verdicts"].([]any); len(vList) != 4 {
@@ -1314,7 +1314,7 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 		}
 	})
 
-	t.Run("invalid headless JSON falls back to native pro", func(t *testing.T) {
+	t.Run("invalid headless JSON falls back to native inherit", func(t *testing.T) {
 		hOpts := newEnv(t, pickClaude, `printf 'not valid json{{{'\n`)
 		hOpts.mocks = map[string]map[string]any{
 			"reviewer": {"group_id": "code", "agent": "reviewer", "status": "COMPLETE", "candidate_count": 1, "candidates": []any{sampleCand}, "summary": "fallback ok"},
@@ -1324,7 +1324,7 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 			"lens_groups":  []map[string]any{lensGroups[1]},
 			"cross_family": true,
 		}, hOpts)
-		if hRes.Output["status"] != "PASS" || len(hRes.Calls) != 1 || hRes.Calls[0].Model != "pro" {
+		if hRes.Output["status"] != "PASS" || len(hRes.Calls) != 1 || hRes.Calls[0].Model != "inherit" {
 			t.Fatalf("hunters bad headless JSON: status=%v calls=%+v", hRes.Output["status"], hRes.Calls)
 		}
 
@@ -1337,7 +1337,7 @@ printf '{"conversation_id":"c1","status":"SUCCESS","denied_actions":[],"structur
 			"candidates_json": []any{sampleCand},
 			"cross_family":    true,
 		}, dOpts)
-		if dRes.Output["status"] != "PASS" || len(dRes.Calls) != 1 || dRes.Calls[0].Model != "pro" {
+		if dRes.Output["status"] != "PASS" || len(dRes.Calls) != 1 || dRes.Calls[0].Model != "inherit" {
 			t.Fatalf("disprover bad headless JSON: status=%v calls=%+v", dRes.Output["status"], dRes.Calls)
 		}
 	})
@@ -3058,7 +3058,7 @@ assert len(agent_calls) >= 3, f"expected >= 3 agent(...) calls, got {len(agent_c
 for call in agent_calls:
     kw = {k.arg: k.value for k in call.keywords}
     m = kw.get("model")
-    assert isinstance(m, ast.Constant) and m.value in ("flash", "pro"), f"bad model arg: {ast.dump(call)}"
+    assert isinstance(m, ast.Constant) and m.value == "inherit", f"bad model arg: {ast.dump(call)}"
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyASTCheck, script).CombinedOutput(); err != nil {
 			t.Fatalf("audit_parallel.py AST check failed: %v\n%s", err, out)
@@ -3130,8 +3130,8 @@ esac`
 		if hRoute["enabled"] != true || hRoute["model"] != "gemini-4-alpha-high" || hRoute["diversity_satisfied"] != "cross_subfamily" {
 			t.Fatalf("hunters model_routing = %+v, want enabled alpha cross_subfamily", hRoute)
 		}
-		if len(hRes.Calls) != 1 || hRes.Calls[0].TypeName != "explorer" || hRes.Calls[0].Model != "flash" {
-			t.Fatalf("expected only explorer flash call, got %+v", hRes.Calls)
+		if len(hRes.Calls) != 1 || hRes.Calls[0].TypeName != "explorer" || hRes.Calls[0].Model != "inherit" {
+			t.Fatalf("expected only explorer inherit call, got %+v", hRes.Calls)
 		}
 
 		// 2. Disprover passes hunter_model as --caller-model to role=judge and pins distinct subfamily beta.

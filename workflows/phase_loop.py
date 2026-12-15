@@ -320,27 +320,30 @@ def _patterns_overlap(pat_a, pat_b):
         return [p.split("/")] if _has_glob(p) else [p.split("/"), p.split("/") + ["**"]]
     return any(_segs_overlap(fa, fb) for fa in forms(norm_a) for fb in forms(norm_b))
 
-def _validate_intent_tier(raw):
+def _reject_legacy_tier(raw, field_name):
+    if raw is None:
+        return
+    if isinstance(raw, bool):
+        raise ValueError(f"{field_name} is removed; bare tier aliases are forbidden (got {raw!r})")
+    val = str(raw).strip()
+    if val:
+        raise ValueError(f"{field_name} is removed; bare tier aliases like {val!r} are forbidden (use concrete model IDs or omit for inherit)")
+
+def _validate_explicit_judge_model(raw):
     if raw is None:
         return ""
-    if isinstance(raw, bool):
-        raise ValueError(f"invalid intent_tier: {raw!r} (expected 'pro' or 'flash')")
-    tier = str(raw).strip().lower()
-    if tier and tier not in ("pro", "flash"):
-        raise ValueError(f"invalid intent_tier: {tier!r} (expected 'pro' or 'flash')")
-    return tier
-
-def _validate_model_tier(raw, default="pro"):
-    if raw is None:
-        return default
-    if isinstance(raw, bool):
-        raise ValueError(f"invalid model_tier: {raw!r} (expected 'pro' or 'flash')")
-    tier = str(raw).strip().lower()
-    if not tier:
-        return default
-    if tier not in ("pro", "flash"):
-        raise ValueError(f"invalid model_tier: {tier!r} (expected 'pro' or 'flash'; 'inherit' is forbidden)")
-    return tier
+    if not isinstance(raw, str):
+        raise ValueError(f"invalid judge_model: {raw!r}")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("invalid judge_model: control characters are forbidden")
+    m = raw.strip()
+    if not m:
+        return ""
+    if _wf.is_tier_alias(m):
+        raise ValueError(f"invalid judge_model {m!r}: bare tier aliases are forbidden; use a concrete model ID")
+    if not _MODEL_ID_RE.match(m):
+        raise ValueError(f"invalid judge_model {m!r}: expected concrete model ID")
+    return m
 
 def _opt_bool_override(raw, default):
     if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -363,7 +366,7 @@ def _normalize_judge_criterion(raw):
     crit = str(raw or "").strip()
     return "" if crit.lower() == "none" else crit
 
-def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, default_model_tier="pro", mechanical=False, allow_single_slice=False, default_judge_panel=False, default_panel_consensus="2/3"):
+def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, mechanical=False, allow_single_slice=False, default_judge_panel=False, default_panel_consensus="2/3"):
     if not isinstance(raw_slices, list) or not raw_slices:
         raise ValueError("args.slices must be a non-empty list")
     validated, seen_ids = [], set()
@@ -381,13 +384,13 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
         base_ref = str(raw.get("base_ref") or default_base).strip() or "HEAD"
         if not _is_valid_branch_ref(branch) or base_ref.startswith("-") or not _BRANCH_REF_RE.match(base_ref):
             raise ValueError(f"slice {sid!r} has invalid branch/base ref: {branch!r} / {base_ref!r}")
-        model_tier = _validate_model_tier(raw.get("model_tier"), default_model_tier)
+        _reject_legacy_tier(raw.get("model_tier"), "model_tier")
         is_mech = _wf.as_bool(raw.get("mechanical"), False)
         raw_ic = raw.get("intent_criterion")
         intent_crit = ("" if raw_ic is None else str(raw_ic).strip()) or (goal if check_intent else "")
         validated.append({
             "id": sid, "goal": goal, "files": files, "branch": branch, "base_ref": base_ref,
-            "model_tier": model_tier, "mechanical": is_mech,
+            "mechanical": is_mech,
             "verify_cmd": str(raw.get("verify_cmd", "")).strip(),
             "judge_criterion": _normalize_judge_criterion(raw.get("judge_criterion")),
             "judge_panel": _opt_bool_override(raw.get("judge_panel"), default_judge_panel),
@@ -398,7 +401,7 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
         })
     if len(validated) == 1:
         s0 = validated[0]
-        if mechanical or s0["mechanical"] or (s0["model_tier"] == "flash" and not allow_single_slice):
+        if (mechanical or s0["mechanical"]) and not allow_single_slice:
             raise ValueError(
                 "refusing single-slice mechanical wrap in phase_loop.py: "
                 "run single-slice mechanical edits inline in the main session instead"
@@ -593,8 +596,6 @@ async def _run_fyr_check_intent(s, branch, round_num, cfg):
         cli_args.extend(["--lease", pat])
     if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]):
         cli_args.extend(["--model", cfg["judge_model"]])
-    if cfg["intent_tier"]:
-        cli_args.extend(["--tier", cfg["intent_tier"]])
     cli_args.extend(_worker_cli_flags(s, cfg))
     intent_file = ""
     try:
@@ -657,11 +658,11 @@ async def _run_audit(spec):
     rk = spec["role_kind"]
     try:
         if rk == "reviewer":
-            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="pro")
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="inherit")
         elif rk == "security":
-            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="security", workspace="inherit", model="pro")
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="security", workspace="inherit", model="inherit")
         else:
-            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="pro")
+            res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="inherit")
     except Exception as exc:
         reason = _safe_err_reason(exc)
         msg = f"native {rk} call failed: {reason}"
@@ -793,10 +794,7 @@ async def _check_round_gates(s, b_res, branch, round_num, cfg):
 
 async def _run_slice(s, cfg):
     standing = _builder_standing_prompt(cfg["plan_id"], cfg["phase_name"], s)
-    if s["model_tier"] == "flash":
-        worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="flash")
-    else:
-        worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="pro")
+    worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="inherit")
     seen_hashes, packets, branch, commit, rounds_run = set(), [], s["branch"], "", 0
     try:
         turn_prompt = _builder_round1_prompt(s)
@@ -882,15 +880,18 @@ def _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, total_
 run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
 phase_slug, date = _wf.safe_slug(phase_name, "phase"), _wf.safe_slug(args.get("date"), "today")
-check_intent, intent_tier = _wf.as_bool(args.get("check_intent"), False), _validate_intent_tier(args.get("intent_tier"))
+check_intent = _wf.as_bool(args.get("check_intent"), False)
+_reject_legacy_tier(args.get("intent_tier"), "intent_tier")
+_reject_legacy_tier(args.get("model_tier"), "model_tier")
 judge_panel, panel_consensus = _wf.as_bool(args.get("judge_panel"), False), _validate_panel_consensus(args.get("panel_consensus"), "2/3")
-default_model_tier = _validate_model_tier(args.get("model_tier"), "pro")
+raw_judge_override = args.get("judge_model") if args.get("judge_model") not in (None, "") else args.get("model_override")
+judge_model = _validate_explicit_judge_model(raw_judge_override)
 mechanical = _wf.as_bool(args.get("mechanical"), False)
 allow_single_slice = _wf.as_bool(args.get("allow_single_slice"), False)
 slices = _validate_slices(
     args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD",
     _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent,
-    default_model_tier=default_model_tier, mechanical=mechanical, allow_single_slice=allow_single_slice,
+    mechanical=mechanical, allow_single_slice=allow_single_slice,
     default_judge_panel=judge_panel, default_panel_consensus=panel_consensus,
 )
 fyr_home, home_err = _wf.normalize_fyr_home(args.get("fyr_home"))
@@ -902,16 +903,24 @@ cfg = {
     "run_verifier": _wf.as_bool(args.get("run_verifier"), False), "land": _wf.as_bool(args.get("land"), True),
     "land_partial": _wf.as_bool(args.get("land_partial"), False), "dry_run": _wf.as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
-    "check_intent": check_intent, "intent_tier": intent_tier,
+    "check_intent": check_intent,
     "judge_panel": judge_panel, "panel_consensus": panel_consensus,
-    "judge_model": str(args.get("judge_model", "")).strip(), "worker_model": str(args.get("worker_model", "")).strip(),
+    "judge_model": judge_model, "worker_model": str(args.get("worker_model", "")).strip(),
     "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": fyr_home,
     "cli_timeout_sec": _clamp_int(args.get("cli_timeout_sec"), 30, _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC),
     "builder_call_cap": _clamp_int(args.get("builder_call_cap"), 10, 500, _DEFAULT_BUILDER_CALL_CAP), "mocks": _load_env_mocks(),
 }
 
+_pol_err = ""
+if not cfg["dry_run"] and cfg["exec_cli"] and cfg["judge_model"]:
+    _pol_ok, _pol_rule, _pol_reason = _wf.check_model_policy(cfg["judge_model"], cfg)
+    if not _pol_ok:
+        _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
+
 if cfg["dry_run"]:
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model_tier": s["model_tier"]} for s in slices], "landed": [], "escalations": []}, indent=2))
+    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}, indent=2))
+elif _pol_err:
+    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}, indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
     print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}, indent=2))
