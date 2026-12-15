@@ -8,7 +8,16 @@
 
 ## Now
 
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 1 (`Phase 1A-1` ∥ `Phase 1B`): core `internal/gc` config/locks/labels/safety guards + `search.db` `v16` incremental `auto_vacuum`, bounded tables, and `CompactDB`.
+
+- [ ] Phase 1A-1 — Core `internal/gc` config, locks, labels, and safety guards (`internal/gc/{config,files,label,safety*}.go`)
+- [ ] Phase 1B — SQLite `search.db` `v16` migration, incremental `auto_vacuum`, bounded tables, and `CompactDB`
+
 ## Next
+
+- Wave 2 (`Phase 1A-2` ∥ `Phase 2A` ∥ `Phase 2B` ∥ `Phase 2C`): `internal/gc` sweeper/adopt + `isolate`/`eval` fixes + `gate`/compaction/release + `auto`/`SessionStart` slots
+- Wave 3–4 (`Phase 3A` -> `Phase 3B`): `cmd/fyr` `fyr gc` CLI verb + producer/hook/auto/status wiring
+- Wave 5 & Closing (`Phase 4` + Coordinator Closing): docs/`PRD.md` traces/`SPEC-fyr-gc`/E2E/review/security/DoD + operator legacy sweep
 
 ## Backlog
 
