@@ -8,17 +8,17 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 2A — Core Role-Only Catalog, Scoring, & `policy_pick.go`:
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 2B — Panel, Bench, Suggest, Usage Overrides, & `verb_models.go`:
 
-- [ ] Write failing regression tests covering: (a) `reviewer` with `CallerModel: gemini-4-neon-xhigh` on mixed Gemini 3.x/4/Claude catalog never picks `gemini-3.8-flash-medium` (even under `failover_policy: "warn"`); (b) hybrid concrete `model -> fallback_models -> subfamily/effort -> score` priority + stem-based effort shedding; (c) role-only `StandardRoles` (`10`) catalog picks
-- [ ] Replace `StandardRoleTiers` with `StandardRoles` (`10`), `NormalizeRole` (keeping `NormalizeRoleTier` forwarding shim), `ResolveScopeRole` (keeping `ResolveScopeRoleAndTier` shim), and `peerTierKey` with `peerSubfamilyKey`; drop `e.Tier == ctx.tier` filter in `policy_pick.go`; gate `selectPolicyAllowedEntries` through `EvaluateModel`; update `usage_cache.go`, `policy.go`, and tests while keeping exported `tier string` params ignored as transitional no-ops
+- [ ] Write failing tests for explicit override refusal in `ResolveRoleModelWithOptions`, `buildExplicitPanelResult`, and `SelectBenchTargetsWithPolicy`, plus `fyr models --pick <role> --tier flash` deprecated no-op stderr warning
+- [ ] Drop tier filtering in `panel.go` and gate `ResolveRoleModelWithOptions`, `buildExplicitPanelResult`, `SelectBenchTargetsWithPolicy`, and `buildSuggestEvalContext` through `EvaluateModel`; update `cmd/fyr/verb_models.go` (`--tier` deprecated no-op warning per `D5`, role-only picks formatting, `<= 600` LOC) and tests
 - [ ] Checkpoint — `go test -race ./internal/models ./cmd/fyr && go test -count=1 . -run 'TestFunctionLength|TestPackageLayering|TestNoNewInit'`
 
 ## Next
 
-- Phase 2B — Panel, Bench, Suggest, Usage Overrides, & `verb_models.go` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Wave 3 (parallel) — Phase 3A (Hooks) + Phase 3B (Conversations/Gate) + Phase 3C (Workers/Auto/Dream/Eval) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
-- Wave 4 — Phase 4A (Workflows & Agents) + Phase 4B (Harness/CLI/Feature Docs & PRD `enforced by:`) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Phase 4A — Workflows & Agents Policy Alignment (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Phase 4B — Harness Docs, CLI/Feature Docs, & `PRD.md` `enforced by:` Citations (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
