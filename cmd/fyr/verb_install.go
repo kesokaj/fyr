@@ -7,12 +7,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/auto"
 	"github.com/kesokaj/fyr/internal/dream"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 func runInstall(c *runtimeCtx) error {
@@ -175,9 +179,58 @@ func installFiles(src harness.Source, home string, dryRun bool, out io.Writer) e
 	// A dry run wrote no binary, so no statement about how PATH reaches it is
 	// true.
 	if !dryRun {
+		labelInstallScratchHome(home)
 		pathHint(home, out)
 	}
 	return nil
+}
+
+// labelInstallScratchHome stamps a 24h disposable directory marker on home
+// ONLY when home is a verified non-symlink directory strictly inside a
+// checkout's .agents/scratch/ directory (never real $HOME or .agents/scratch).
+func labelInstallScratchHome(home string) {
+	absHome, err := filepath.Abs(home)
+	if err != nil {
+		return
+	}
+	absHome = filepath.Clean(absHome)
+	realHome, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(realHome) == "" || trail.SameDir(realHome, absHome) {
+		return
+	}
+	repoRoot, scratchDir, ok := findEnclosingScratchDir(absHome)
+	if !ok || absHome == filepath.Join(scratchDir, "agents") || gc.IsPinned(absHome) {
+		return
+	}
+	if trail.CheckScratchNoSymlinks(repoRoot) != nil || gc.CheckMarkDirTarget(absHome, repoRoot, realHome) != nil {
+		return
+	}
+	canonHome, err1 := filepath.EvalSymlinks(absHome)
+	canonScratch, err2 := filepath.EvalSymlinks(scratchDir)
+	if err1 != nil || err2 != nil || !strings.HasPrefix(filepath.Clean(canonHome), filepath.Clean(canonScratch)+string(filepath.Separator)) {
+		return
+	}
+	_ = gc.WriteDirMarker(absHome, gc.DirMarker{
+		Version:   gc.MarkerVersion,
+		Mode:      gc.ModeDir,
+		Producer:  "install-scratch-home",
+		CreatedAt: gcNow().UTC().Format(time.RFC3339),
+		TTL:       gc.TTLSandbox,
+	})
+}
+
+func findEnclosingScratchDir(absPath string) (repoRoot, scratchDir string, ok bool) {
+	cur := filepath.Dir(absPath)
+	for {
+		parent := filepath.Dir(cur)
+		if filepath.Base(cur) == "scratch" && filepath.Base(parent) == ".agents" {
+			return filepath.Dir(parent), cur, true
+		}
+		if parent == cur {
+			return "", "", false
+		}
+		cur = parent
+	}
 }
 
 func runVersion(c *runtimeCtx) error {

@@ -17,6 +17,12 @@ import (
 // warning when the given ID, the stored title or the body would trip it.
 func recordAdd(c *runtimeCtx, o brain.Options, kind string, set map[string]bool) error {
 	opts := recordOptsOf(c)
+	if opts.jsonIn && (set["body-file"] || set["title-file"]) {
+		return usageErr(c.out, "record", "fyr record add: --json-in takes no --body-file or --title-file")
+	}
+	if err := preflightRmBodyFile(c, "add", o, opts, set); err != nil {
+		return err
+	}
 	body, closeBody, err := c.resolveRecordAddInput(set)
 	if err != nil {
 		return err
@@ -25,6 +31,8 @@ func recordAdd(c *runtimeCtx, o brain.Options, kind string, set map[string]bool)
 	var seen strings.Builder
 	id, err := brain.Add(o, brain.AddInput{Kind: kind, Title: opts.title, Status: opts.status, ID: opts.id, Project: opts.project, Body: teeBodyFrom(body, &seen)})
 	if err == nil {
+		closeBody()
+		finishRecordBodyFile(o, opts, set)
 		fmt.Fprintln(c.out, id)
 		warnRedactable(opts.id, opts.title, seen.String())
 	}
@@ -35,9 +43,6 @@ func (c *runtimeCtx) resolveRecordAddInput(set map[string]bool) (io.Reader, func
 	opts := recordOptsOf(c)
 	noop := func() {}
 	if opts.jsonIn {
-		if set["body-file"] || set["title-file"] {
-			return nil, noop, usageErr(c.out, "record", "fyr record add: --json-in takes no --body-file or --title-file")
-		}
 		doc, err := brain.ParseRecordJSON(stdin)
 		if err != nil {
 			return nil, noop, recordErr(c, err)
@@ -104,6 +109,9 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 	if opts.jsonIn && (opts.body || set["body-file"]) {
 		return usageErr(c.out, "record", "fyr record edit: --json-in takes no --body or --body-file")
 	}
+	if err := preflightRmBodyFile(c, "edit", o, opts, set); err != nil {
+		return err
+	}
 	in := brain.EditInput{ID: id}
 	if set["status"] {
 		in.Status = &opts.status
@@ -122,6 +130,8 @@ func recordEdit(c *runtimeCtx, o brain.Options, id string, set map[string]bool) 
 	}
 	err = brain.Edit(o, in)
 	if err == nil {
+		closeBody()
+		finishRecordBodyFile(o, opts, set)
 		title := ""
 		if in.Title != nil {
 			title = *in.Title
@@ -585,14 +595,4 @@ func printImport(c *runtimeCtx, res *brain.ImportResult) {
 	printImportPaths(p, "remove with git --literal-pathspecs rm -- and these paths (%d files):", res.Remove)
 	printImportPaths(p, "remove with rm by name, untracked memory store files (%d):", res.Memory)
 	printImportPaths(p, "read from ~/.config/fyr; remove by name once the records are checked (%d):", res.Sources)
-}
-
-func printImportPaths(p func(string, ...any), header string, paths []string) {
-	if len(paths) == 0 {
-		return
-	}
-	p(header, len(paths))
-	for _, f := range paths {
-		p("%s", brain.ShellQuote(f))
-	}
 }

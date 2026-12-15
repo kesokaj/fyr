@@ -494,12 +494,12 @@ Run behavioural rows against the CLI.
 usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
                 [--parallel N] [--model ID] [--bare] [--arm NAME]
                 [--stage-models-policy] [--expect-skill SLUGS] [--acp]
-                [--runner R] [--json] <row>...
+                [--keep-sandboxes] [--runner R] [--json] <row>...
        fyr eval [--suite-file PATH] --list [--json]
 ```
 
 <details>
-<summary>Flags (13)</summary>
+<summary>Flags (14)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -509,6 +509,7 @@ usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
 | `fyr eval --expect-skill` | `SLUGS` | verify each trial loaded skills in SLUGS (comma-separated skill slugs) |
 | `fyr eval --fixture` | `DIR` | the git repository DIR each row clones (default: this checkout) |
 | `fyr eval --json` | — | print the result as JSON |
+| `fyr eval --keep-sandboxes` | — | keep trial sandboxes untouched after ingest and recording (default deletes PASS and strips FAIL/ERROR) |
 | `fyr eval --list` | — | print the suite's rows (id, agent or -, named or wide, version, kind) and run nothing |
 | `fyr eval --model` | `ID` | pass --model ID to agy for each trial (default: agy default) |
 | `fyr eval --parallel` | `N` | run up to N trials at once, 1 to 25 (default 1; benchmark trials stay at 1) |
@@ -934,12 +935,13 @@ Add, get, edit, list or import trail records.
 
 ```text
 usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
-                      [--id ID] [--body-file FILE | --json-in]
+                      [--id ID] [--body-file FILE [--rm-body-file] | --json-in]
                       [--global [--project ROOT]]
        fyr record get <id>... [--toc | --section HEADING]
                       [--out FILE | --json] [--global]
        fyr record edit <id> [--status S] [--title T]
-                       [--body | --body-file FILE | --json-in] [--global]
+                       [--body | --body-file FILE [--rm-body-file] | --json-in]
+                       [--global]
        fyr record list [--kind K] [--open] [--limit N] [--json]
                        [--global [--project ROOT]] [--all]
        fyr record export
@@ -958,6 +960,7 @@ usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
 | `fyr record add --id` | `ID` | add: the ID to use instead of the next one |
 | `fyr record add --json-in` | — | add, edit: read JSON payload from stdin |
 | `fyr record add --project` | `ROOT` | add, list with --global: the project ROOT a global record is about |
+| `fyr record add --rm-body-file` | — | add, edit: remove --body-file after a successful write (regular files inside .agents/scratch/ only) |
 | `fyr record add --status` | `S` | add, edit: the status S; each kind takes its own, and a status it does not take is refused with the kind's list |
 | `fyr record add --title` | `T` | add, edit: the record's one-line title, T |
 | `fyr record add --title-file` | `FILE` | add: read the title from FILE, one line, instead of --title |
@@ -970,6 +973,7 @@ usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
 | `fyr record edit --body-file` | `FILE` | add, edit: read the body from FILE instead of stdin |
 | `fyr record edit --global` | — | the global scope instead of this project's |
 | `fyr record edit --json-in` | — | add, edit: read JSON payload from stdin |
+| `fyr record edit --rm-body-file` | — | add, edit: remove --body-file after a successful write (regular files inside .agents/scratch/ only) |
 | `fyr record edit --status` | `S` | add, edit: the status S; each kind takes its own, and a status it does not take is refused with the kind's list |
 | `fyr record edit --title` | `T` | add, edit: the record's one-line title, T |
 

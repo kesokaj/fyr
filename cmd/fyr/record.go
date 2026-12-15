@@ -5,18 +5,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
 // recordOpts holds parsed flags for `fyr record`.
 type recordOpts struct {
 	title, titleFile, bodyFile, out, status, id, project, kind, section string
-	global, body, jsonIn, jsonOut, open, all, dryRun, toc               bool
+	global, body, rmBodyFile, jsonIn, jsonOut, open, all, dryRun, toc   bool
 	limit                                                               int
 }
 
@@ -50,6 +53,7 @@ func registerRecordFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.title, "title", "", "add, edit: the record's one-line title, `T`")
 	c.fs.StringVar(&o.titleFile, "title-file", "", "add: read the title from `FILE`, one line, instead of --title")
 	c.fs.StringVar(&o.bodyFile, "body-file", "", "add, edit: read the body from `FILE` instead of stdin")
+	c.fs.BoolVar(&o.rmBodyFile, "rm-body-file", false, "add, edit: remove --body-file after a successful write (regular files inside .agents/scratch/ only)")
 	c.fs.StringVar(&o.out, "out", "", "get: write the record's body to `FILE` under .agents/scratch/")
 	c.fs.StringVar(&o.status, "status", "", "add, edit: the status `S`; each kind takes its own, and a status it does not take is refused with the kind's list")
 	c.fs.StringVar(&o.id, "id", "", "add: the `ID` to use instead of the next one")
@@ -71,9 +75,9 @@ func registerRecordFlags(c *runtimeCtx) {
 // --repo: one it does not take is a usage error, never parsed and ignored
 // (IN5's rule, per subverb).
 var recordFlags = map[string]map[string]bool{
-	"add":       {"title": true, "title-file": true, "body-file": true, "status": true, "id": true, "project": true, "global": true, "json-in": true},
+	"add":       {"title": true, "title-file": true, "body-file": true, "rm-body-file": true, "status": true, "id": true, "project": true, "global": true, "json-in": true},
 	"get":       {"global": true, "out": true, "json": true, "toc": true, "section": true},
-	"edit":      {"status": true, "title": true, "body": true, "body-file": true, "global": true, "json-in": true},
+	"edit":      {"status": true, "title": true, "body": true, "body-file": true, "rm-body-file": true, "global": true, "json-in": true},
 	"list":      {"kind": true, "open": true, "project": true, "all": true, "global": true, "limit": true, "json": true},
 	"export":    {},
 	"sync":      {},
@@ -306,7 +310,7 @@ func recordGetFull(c *runtimeCtx, o brain.Options, recs []brain.Record, err erro
 		if err != nil {
 			return recordErr(c, err)
 		}
-		return recordErr(c, brain.WriteScratch(o.Dir, opts.out, recs[0].Body))
+		return recordErr(c, writeRecordScratchOut(o.Dir, opts.out, recs[0].Body))
 	}
 	if opts.jsonOut {
 		if len(recs) > 0 || err == nil {
@@ -333,7 +337,7 @@ func recordGetTOC(c *runtimeCtx, o brain.Options, recs []brain.Record, err error
 		if err != nil {
 			return recordErr(c, err)
 		}
-		return recordErr(c, brain.WriteScratch(o.Dir, opts.out, brain.FormatRecordTOCBody(recs[0].Body)))
+		return recordErr(c, writeRecordScratchOut(o.Dir, opts.out, brain.FormatRecordTOCBody(recs[0].Body)))
 	}
 	if opts.jsonOut {
 		if len(recs) > 0 || err == nil {
@@ -390,7 +394,7 @@ func recordGetSectionOut(c *runtimeCtx, o brain.Options, recs []brain.Record, er
 		fmt.Fprint(c.out, brain.FormatRecordTOC(recs[0]))
 		return recordSectionMissErr(c.out, heading, []string{recs[0].ID})
 	}
-	return recordErr(c, brain.WriteScratch(o.Dir, recordOptsOf(c).out, brain.JoinSectionBodies(secs)))
+	return recordErr(c, writeRecordScratchOut(o.Dir, recordOptsOf(c).out, brain.JoinSectionBodies(secs)))
 }
 
 func recordGetSectionJSON(c *runtimeCtx, recs []brain.Record, err error, heading string) error {
@@ -450,4 +454,66 @@ func recordErrTo(w io.Writer, err error) error {
 	// archive can fill with escape bytes: filtered too (security review
 	// 2026-10-25, finding 8).
 	return errors.New(search.Printable(err.Error()))
+}
+
+func writeRecordScratchOut(dir, outPath, body string) error {
+	if err := brain.WriteScratch(dir, outPath, body); err != nil {
+		return err
+	}
+	if top, segs, err := brain.CheckScratchOut(dir, outPath); err == nil && len(segs) > 0 {
+		target := filepath.Join(append([]string{top, ".agents", "scratch"}, segs...)...)
+		_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{
+			Producer:  "record-get",
+			CreatedAt: gcNow().UTC().Format(time.RFC3339),
+			TTL:       gc.TTLDraft,
+		})
+	}
+	return nil
+}
+
+func preflightRmBodyFile(c *runtimeCtx, sub string, o brain.Options, opts *recordOpts, set map[string]bool) error {
+	if !opts.rmBodyFile {
+		return nil
+	}
+	if !set["body-file"] {
+		return usageErr(c.out, "record", "fyr record "+sub+": --rm-body-file requires --body-file")
+	}
+	if _, _, _, err := gc.VerifyScratchFileTarget(o.Dir, opts.bodyFile, true); err != nil {
+		fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("fyr record: --rm-body-file %s: %v", opts.bodyFile, err)))
+		return exitCode(1)
+	}
+	return nil
+}
+
+func finishRecordBodyFile(o brain.Options, opts *recordOpts, set map[string]bool) {
+	if !set["body-file"] {
+		return
+	}
+	top, segs, target, err := gc.VerifyScratchFileTarget(o.Dir, opts.bodyFile, opts.rmBodyFile)
+	if err != nil {
+		return
+	}
+	if opts.rmBodyFile {
+		if _, rerr := gc.RemoveFileSafe(filepath.Join(top, ".agents", "scratch"), strings.Join(segs, "/")); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+			fmt.Fprintln(stderr, search.Printable("fyr record: warning: --rm-body-file: "+rerr.Error()))
+			return
+		}
+		_ = gc.RemoveManifestEntry(top, target)
+		return
+	}
+	_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{
+		Producer:  "record-body-file",
+		CreatedAt: gcNow().UTC().Format(time.RFC3339),
+		TTL:       gc.TTLDraft,
+	})
+}
+
+func printImportPaths(p func(string, ...any), header string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	p(header, len(paths))
+	for _, f := range paths {
+		p("%s", brain.ShellQuote(f))
+	}
 }

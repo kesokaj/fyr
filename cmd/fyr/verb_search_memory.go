@@ -291,6 +291,7 @@ func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Optio
 	o.BrainSpecBodies = makeBrainSpecBodies(cache)
 	o.SkillCatalog = makeSkillCatalog()
 	o.SessionStartRetention = sessionStartRetention
+	o.SessionStartGC = sessionStartGC
 	return o
 }
 

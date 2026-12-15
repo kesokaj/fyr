@@ -16,6 +16,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/dream"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -30,6 +31,7 @@ type statusSummary struct {
 	Auto      string   `json:"auto,omitempty"`
 	Convs     string   `json:"convs,omitempty"`
 	Continue  string   `json:"continue,omitempty"`
+	GC        string   `json:"gc,omitempty"`
 	Inventory string   `json:"inventory,omitempty"`
 	Agy       string   `json:"agy,omitempty"`
 	Drift     string   `json:"drift,omitempty"`
@@ -50,6 +52,7 @@ var statusFieldPrefixes = []struct {
 	{"auto       ", func(s *statusSummary, v string) { s.Auto = v }},
 	{"convs      ", func(s *statusSummary, v string) { s.Convs = v }},
 	{"continue   ", func(s *statusSummary, v string) { s.Continue = v }},
+	{"gc         ", func(s *statusSummary, v string) { s.GC = v }},
 	{"repo has   ", func(s *statusSummary, v string) { s.Inventory = v }},
 	{"agy        ", func(s *statusSummary, v string) { s.Agy = v }},
 	{"drift      ", func(s *statusSummary, v string) { s.Drift = v }},
@@ -148,6 +151,7 @@ func statusWithAutoLineAndDir(src harness.Source, home, dir string, out io.Write
 	fmt.Fprintln(out, "auto       "+autoLine(statusAutoOptions(home)))
 	fmt.Fprintln(out, "convs      "+conversations.StatusLine(home))
 	fmt.Fprintln(out, "continue   "+conversations.ContinuationStatusLine(home, statusProjectRoot(dir)))
+	fmt.Fprintln(out, "gc         "+gc.StatusLine(home, statusProjectRoot(dir), gcNow()))
 
 	inv, err := harness.LoadInventory(src)
 	if err != nil {

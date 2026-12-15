@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 )
 
@@ -203,5 +204,87 @@ func TestInstallDryRunWithoutGoOnPath(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "[dry-run]") || !strings.Contains(out.String(), "would be copied, not rebuilt") || strings.Contains(out.String(), "was copied") {
 		t.Errorf("unexpected dry-run no-go output:\n%s", out.String())
+	}
+}
+
+func TestInstallScratchLabel(t *testing.T) {
+	t.Setenv(harness.ChildEnv, "1")
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	scratch := filepath.Join(ws, ".agents", "scratch")
+	scratchHome := filepath.Join(scratch, "test-home")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run writes no .fyr-gc.json marker.
+	var out bytes.Buffer
+	if err := run([]string{"install", "--dry-run", "--repo", repo, "--home", scratchHome}, &out); err != nil {
+		t.Fatalf("install --dry-run: %v\n%s", err, out.String())
+	}
+	if _, err := os.Lstat(gc.DirMarkerPath(scratchHome)); !os.IsNotExist(err) {
+		t.Fatalf("dry-run unexpectedly created marker: %v", err)
+	}
+
+	// Real install strictly inside .agents/scratch/ stamps 24h dir marker.
+	out.Reset()
+	if err := run([]string{"install", "--repo", repo, "--home", scratchHome}, &out); err != nil {
+		t.Fatalf("install scratch home: %v\n%s", err, out.String())
+	}
+	m, err := gc.ReadDirMarker(scratchHome)
+	if err != nil {
+		t.Fatalf("ReadDirMarker(%s): %v", scratchHome, err)
+	}
+	if m.Mode != gc.ModeDir || m.Producer != "install-scratch-home" || m.TTL != gc.TTLSandbox || m.OwnerPID != 0 {
+		t.Errorf("unexpected scratch marker: %+v", m)
+	}
+
+	// Non-scratch --home gets NO marker.
+	nonScratch := t.TempDir()
+	out.Reset()
+	if err := run([]string{"install", "--repo", repo, "--home", nonScratch}, &out); err != nil {
+		t.Fatalf("install non-scratch home: %v\n%s", err, out.String())
+	}
+	if _, err := os.Lstat(gc.DirMarkerPath(nonScratch)); !os.IsNotExist(err) {
+		t.Errorf("non-scratch home unexpectedly got marker: %v", err)
+	}
+
+	// Installing directly into .agents/scratch container itself never stamps .agents/scratch/.fyr-gc.json.
+	out.Reset()
+	if err := run([]string{"install", "--repo", repo, "--home", scratch}, &out); err != nil {
+		t.Fatalf("install into scratch container: %v\n%s", err, out.String())
+	}
+	if _, err := os.Lstat(gc.DirMarkerPath(scratch)); !os.IsNotExist(err) {
+		t.Errorf(".agents/scratch container unexpectedly got marker: %v", err)
+	}
+
+	// Symlink inside .agents/scratch/ is never followed to stamp a marker outside scratch.
+	outside := t.TempDir()
+	symHome := filepath.Join(scratch, "sym-home")
+	if err := os.Symlink(outside, symHome); err != nil {
+		t.Fatal(err)
+	}
+	labelInstallScratchHome(symHome)
+	if _, err := os.Lstat(gc.DirMarkerPath(outside)); !os.IsNotExist(err) {
+		t.Errorf("symlink scratch home unexpectedly stamped target outside scratch: %v", err)
+	}
+
+	// Pinned scratch home (.fyr-keep) is never stamped with .fyr-gc.json.
+	pinnedHome := filepath.Join(scratch, "pinned-home")
+	if err := os.MkdirAll(pinnedHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gc.PinPath(pinnedHome); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"install", "--repo", repo, "--home", pinnedHome}, &out); err != nil {
+		t.Fatalf("install pinned scratch home: %v\n%s", err, out.String())
+	}
+	if _, err := os.Lstat(gc.DirMarkerPath(pinnedHome)); !os.IsNotExist(err) {
+		t.Errorf("pinned scratch home unexpectedly got marker: %v", err)
 	}
 }

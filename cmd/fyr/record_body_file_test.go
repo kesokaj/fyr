@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/gc"
 )
 
 // TestRecordBodyFileAndOut tests --body-file on record add and edit, and
@@ -394,6 +396,140 @@ func BenchmarkRecordAddBodyFileIdlePipe(b *testing.B) {
 		out.Reset()
 		if err := run(args, &out); err != nil {
 			b.Fatalf("record add --body-file: %v (%s)", err, out.String())
+		}
+	}
+}
+
+func TestRecordBodyFileGCAndRemove(t *testing.T) {
+	root := recordRepo(t)
+	home := t.TempDir()
+	scratch := filepath.Join(root, ".agents", "scratch")
+	if err := os.MkdirAll(filepath.Join(scratch, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeScratch := func(rel, body string) string {
+		t.Helper()
+		p := filepath.Join(scratch, filepath.FromSlash(rel))
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// record add --body-file inside .agents/scratch/ auto-labels in .gc-manifest.json.
+	draftAdd := writeScratch("draft-add.md", "# Draft\n\n## Alpha\nBody.\n")
+	if out, err := recordCmd(t, "", "record", "add", "plan", "--id", "PLAN-2026-12-15-gc-body", "--title", "GC body", "--body-file", draftAdd, "--home", home); err != nil {
+		t.Fatalf("add scratch --body-file: %v (%s)", err, out)
+	}
+	m, found, err := gc.ReadManifest(root)
+	if err != nil || !found {
+		t.Fatalf("ReadManifest after add: found=%v err=%v", found, err)
+	}
+	if ent := m.Entries["draft-add.md"]; ent.Producer != "record-body-file" || ent.TTL != gc.TTLDraft {
+		t.Errorf("draft-add.md manifest entry = %+v", ent)
+	}
+
+	// record get --out (full, --toc, --section) auto-labels with producer=record-get.
+	for _, tc := range []struct {
+		rel  string
+		args []string
+	}{
+		{"sub/full.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--out", ".agents/scratch/sub/full.md", "--home", home}},
+		{"sub/toc.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--toc", "--out", ".agents/scratch/sub/toc.md", "--home", home}},
+		{"sub/sec.md", []string{"record", "get", "PLAN-2026-12-15-gc-body", "--section", "Alpha", "--out", ".agents/scratch/sub/sec.md", "--home", home}},
+	} {
+		if out, err := recordCmd(t, "", tc.args...); err != nil {
+			t.Fatalf("get --out %s: %v (%s)", tc.rel, err, out)
+		}
+		m, found, err = gc.ReadManifest(root)
+		if err != nil || !found {
+			t.Fatalf("ReadManifest after get --out %s: found=%v err=%v", tc.rel, found, err)
+		}
+		if ent := m.Entries[tc.rel]; ent.Producer != "record-get" || ent.TTL != gc.TTLDraft {
+			t.Errorf("manifest[%s] = %+v, want producer=record-get ttl=%s", tc.rel, ent, gc.TTLDraft)
+		}
+	}
+
+	// record add/edit --body-file --rm-body-file removes scratch file and prunes manifest.
+	rmAdd := writeScratch("rm-add.md", "# Remove on add\n")
+	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "RM add", "--body-file", rmAdd, "--rm-body-file", "--home", home); err != nil {
+		t.Fatalf("add --rm-body-file: %v (%s)", err, out)
+	}
+	if _, err := os.Lstat(rmAdd); !os.IsNotExist(err) {
+		t.Errorf("rmAdd still exists after --rm-body-file: %v", err)
+	}
+	rmEdit := writeScratch("sub/rm-edit.md", "# Updated body\n")
+	if err := gc.MarkFile(root, rmEdit, gc.ManifestEntry{Producer: "record-get", TTL: gc.TTLDraft}); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := recordCmd(t, "", "record", "edit", "PLAN-2026-12-15-gc-body", "--body-file", rmEdit, "--rm-body-file", "--home", home); err != nil {
+		t.Fatalf("edit --rm-body-file: %v (%s)", err, out)
+	}
+	if _, err := os.Lstat(rmEdit); !os.IsNotExist(err) {
+		t.Errorf("rmEdit still exists after --rm-body-file: %v", err)
+	}
+	m, _, _ = gc.ReadManifest(root)
+	if _, ok := m.Entries["sub/rm-edit.md"]; ok {
+		t.Errorf("manifest still contains removed sub/rm-edit.md")
+	}
+
+	// Failed write (duplicate ID) must NEVER remove --body-file even with --rm-body-file.
+	dupDraft := writeScratch("dup.md", "# Duplicate\n")
+	if out, err := recordCmd(t, "", "record", "add", "change", "--id", "CHANGE-2026-12-15-rm", "--title", "Dup", "--body-file", dupDraft, "--rm-body-file", "--home", home); exitOf(err) != 1 {
+		t.Fatalf("duplicate add exit=%d out=%q, want 1", exitOf(err), out)
+	}
+	if _, err := os.Lstat(dupDraft); err != nil {
+		t.Errorf("dupDraft was deleted despite failed brain.Add: %v", err)
+	}
+
+	// --rm-body-file without --body-file and --json-in + --body-file + --rm-body-file are exit 2 usage errors.
+	if out, err := recordCmd(t, "# body\n", "record", "add", "change", "--title", "No file", "--rm-body-file", "--home", home); exitOf(err) != 2 {
+		t.Errorf("--rm-body-file without --body-file: exit=%d out=%q, want 2", exitOf(err), out)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	if err := os.WriteFile(outside, []byte("# Outside\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := recordCmd(t, `{"title":"x","body":"y"}`, "record", "add", "change", "--json-in", "--body-file", outside, "--rm-body-file", "--home", home); exitOf(err) != 2 {
+		t.Errorf("--json-in --body-file --rm-body-file: exit=%d out=%q, want 2", exitOf(err), out)
+	}
+
+	// Must-fail refusals for --rm-body-file (all exit 1, file untouched):
+	// outside scratch, protected basename, pinned sidecar, pinned manifest, symlink leaf, symlink dir.
+	protected := writeScratch("verify.stamp", "stamp body\n")
+	pinned := writeScratch("pinned.md", "# Pinned\n")
+	if err := gc.PinPath(pinned); err != nil {
+		t.Fatal(err)
+	}
+	manifestPinned := writeScratch("manifest-pinned.md", "# Manifest Pinned\n")
+	if err := gc.MarkFile(root, manifestPinned, gc.ManifestEntry{Producer: "record-get", TTL: gc.TTLDraft, Keep: true}); err != nil {
+		t.Fatal(err)
+	}
+	symLeaf := filepath.Join(scratch, "sym-leaf.md")
+	if err := os.Symlink(outside, symLeaf); err != nil {
+		t.Fatal(err)
+	}
+	symTargetDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(symTargetDir, "escape.md"), []byte("# Escape\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(scratch, "symdir")
+	if err := os.Symlink(symTargetDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"outside":         outside,
+		"protected":       protected,
+		"pinned":          pinned,
+		"manifest_pinned": manifestPinned,
+		"symlink_leaf":    symLeaf,
+		"symlinkdir":      filepath.Join(symDir, "escape.md"),
+	} {
+		if out, err := recordCmd(t, "", "record", "add", "change", "--title", "Refuse "+name, "--body-file", path, "--rm-body-file", "--home", home); exitOf(err) != 1 {
+			t.Errorf("--rm-body-file %s: exit=%d out=%q, want 1", name, exitOf(err), out)
+		}
+		if _, err := os.Lstat(path); err != nil {
+			t.Errorf("--rm-body-file %s deleted refused target %s: %v", name, path, err)
 		}
 	}
 }

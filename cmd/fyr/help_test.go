@@ -389,7 +389,7 @@ func TestHelpEvalGolden(t *testing.T) {
 	const want = `usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
                 [--parallel N] [--model ID] [--bare] [--arm NAME]
                 [--stage-models-policy] [--expect-skill SLUGS] [--acp]
-                [--runner R] [--json] <row>...
+                [--keep-sandboxes] [--runner R] [--json] <row>...
        fyr eval [--suite-file PATH] --list [--json]
 
 Runs the named rows of HEAD's .agents/eval/GUIDE-eval.md (else GUIDE-eval or
@@ -398,9 +398,9 @@ N times (1-25, default 1), up to --parallel N at once, in per-trial sandboxes
 under --home's .config/fyr/eval/<project>/<stamp>/<row>/<i>/: a fixture clone,
 throwaway HOME with harness (or --bare for zero harness/fyr) and login linked.
 --arm tags trials.arm; --stage-models-policy stages --home's policy (0400);
---expect-skill checks skill reads. What the agent reads goes to the model
-(R8). Prints PASS, FAIL or ERROR per trial in order, writes a testing record,
-stores/ingests trials as eval=<row> (or eval=holdout/<row>); sandboxes stay.
+--expect-skill checks skill reads; reads go to the model (R8). Prints PASS,
+FAIL or ERROR per trial, writes a testing record, ingests eval=<row> (or
+eval=holdout/<row>), deletes PASS/strips FAIL unless --keep-sandboxes.
 --home is required (no real/checkout homes). Exit 0 pass, 1 fail, 2 refusal.
 
 Flags:
@@ -418,6 +418,9 @@ Flags:
       the git repository DIR each row clones (default: this checkout)
   --json
       print the result as JSON
+  --keep-sandboxes
+      keep trial sandboxes untouched after ingest and recording (default
+      deletes PASS and strips FAIL/ERROR)
   --list
       print the suite's rows (id, agent or -, named or wide, version, kind) and
       run nothing

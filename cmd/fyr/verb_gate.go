@@ -245,7 +245,7 @@ func runClose(c *runtimeCtx) error {
 	if err := brain.PreflightSyncRepoTodoAndLog(wd); err != nil {
 		return gateErrCode(c.cmd, err)
 	}
-	rep, err := gate.Close(context.Background(), gate.CloseOptions{Dir: wd, Home: c.home, ID: o.closeID, Title: o.closeTitle, Body: bodyText})
+	rep, err := gate.Close(context.Background(), gate.CloseOptions{Dir: wd, Home: c.home, ID: o.closeID, Title: o.closeTitle, Body: bodyText, ConvID: strings.TrimSpace(os.Getenv(convEnvConvID))})
 	if err != nil {
 		return gateErrCode(c.cmd, err)
 	}

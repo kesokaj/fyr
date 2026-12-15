@@ -126,7 +126,7 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out, code := r.eval("--arm", "v11-policy", "--stage-models-policy", "ok")
+		out, code := r.eval("--arm", "v11-policy", "--stage-models-policy", "--keep-sandboxes", "ok")
 		if code != 0 {
 			t.Fatalf("eval --arm --stage-models-policy ok: exit %d\n%s", code, out)
 		}

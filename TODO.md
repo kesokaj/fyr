@@ -8,15 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 4 (`Phase 3B` — `cmd/fyr` producer, hook, `fyr auto`, and `fyr status` wiring; Wave 1, Wave 2, and Wave 3 Phase 3A landed on `main`):
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 5 (`Phase 4` — Docs, release-doc cleanup, and `PRD.md` `enforced by:` test citation sync; Wave 1, Wave 2, Wave 3 Phase 3A, and Wave 4 Phase 3B landed on `main`):
 
-- [ ] Wire producer labeling & cleanup in `cmd/fyr/`: `verb_install.go` (auto-label scratch `--home` inside `.agents/scratch/`), `record.go` (auto-label `--out`), `record_write.go` (auto-label scratch `--body-file` + opt-in `--rm-body-file` with safe scratch-only refusal), `eval.go`/`eval_flags.go`/`eval_record.go` (`--keep-sandboxes`, per-trial `ingestOK` tracking, post-`brain.Add` `CleanupTrialSandbox` + `PruneEmptyRunDirs`), and `verb_gate.go` (`runClose` passing `ANTIGRAVITY_CONVERSATION_ID`)
-- [ ] Wire `SessionStart` (`verb_search_hook.go`), `fyr auto` daily GC (`verb_auto.go` checking `gc.ShouldRunDaily` and passing `CallerOwnsAutoLock: true`), and `fyr status` (`status.go` `gc` line in text + JSON)
-- [ ] Checkpoint — `go test -race ./cmd/fyr && go test -count=1 .`
+- [ ] Update `SDD.md` (`M5` command count, `M29` `internal/gc`), `TDD.md` (`T5`, `T8` `search.db` v16, `T29`), `docs/cli-reference.md` (document `fyr gc`, `fyr status` `gc` field, `fyr eval --keep-sandboxes`, `fyr record --rm-body-file`), `docs/glossary.md`, `docs/deploy.md`, `skills/fyr-release/SKILL.md`, `skills/fyr-release/references/ship-procedure.md` (mark `.agents/scratch/release-vX.Y.Z`, `zipcheck*`, and `release-notes-vX.Y.Z.md` via `fyr gc mark --ttl 24h` and clean up post-upload + real-home smoke, moved from Phase 2B per D19), and `PRD.md` (restore backticked `fyr gc` references + `enforced by:` test names for R0/R3/R4/R6/R7/R10)
+- [ ] Checkpoint — `go run ./cmd/fyr check --home .agents/scratch/check-home && go test -count=1 .`
 
 ## Next
 
-- Wave 5 (`Phase 4`): Docs, release-doc cleanup, and `PRD.md` `enforced by:` test citation sync
 - Coordinator Closing: `SPEC-fyr-gc`/`SPEC-fyr-delivery`, live E2E, review/security, DoD, and operator legacy sweep (`who: user`)
 
 ## Backlog

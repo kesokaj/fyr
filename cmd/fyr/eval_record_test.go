@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/eval"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // TestEvalVerbRecord is the trial record's golden path over the fake agy
@@ -438,6 +440,158 @@ func TestEvalExpectSkillSummaryAndTrialPersistence(t *testing.T) {
 		trials := exported(t, r.home, "trials")
 		if len(trials) != 1 || trials[0]["skill"] != "golang" || trials[0]["skill_loaded"] != float64(-1) {
 			t.Errorf("all-error trial = %v, want skill=golang skill_loaded=-1", trials)
+		}
+	})
+}
+
+func makeFakeEvalTrialDir(t *testing.T, sbRoot, stamp, row string, trial int) string {
+	t.Helper()
+	dir := filepath.Join(sbRoot, stamp, row, "1")
+	if trial == 2 {
+		dir = filepath.Join(sbRoot, stamp, row, "2")
+	}
+	appDir := filepath.Join(dir, "app")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := trail.Command(appDir, "init", "-q", "-b", "main").CombinedOutput(); err != nil {
+		t.Fatalf("git init %s: %v\n%s", appDir, err, out)
+	}
+	for _, rel := range []string{
+		"home/.cache/big.bin",
+		"home/.local/bin/fyr",
+		"home/.gemini/antigravity-cli/note.txt",
+		"tmp/scratch.txt",
+		"agy.log",
+	} {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("payload\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+func TestEvalCleanupPostRecordAndKeepSandboxes(t *testing.T) {
+	t.Run("default deletes PASS and strips FAIL and prunes empty run dir", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite+"| `failrow` |  | say fail |  | `false` |  | named |\n", true)
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		var okDir, failDir, okRunDir string
+		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+			sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
+			okDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100001", "ok", 1)
+			okRunDir = filepath.Join(sbRoot, "2026-12-15-100001")
+			failDir = makeFakeEvalTrialDir(t, sbRoot, "2026-12-15-100002", "failrow", 1)
+			return []eval.Result{
+				{Row: "ok", Trial: 1, Run: "2026-12-15-100001/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir},
+				{Row: "failrow", Trial: 1, Run: "2026-12-15-100002/failrow/1", Status: eval.StatusFail, Cause: eval.ReasonCheck, Started: time.Now().UTC(), Seconds: 1, Dir: failDir},
+			}, nil
+		}
+		out, code := r.eval("ok", "failrow")
+		if code != 1 {
+			t.Fatalf("eval mixed exit=%d, want 1:\n%s", code, out)
+		}
+		if _, err := os.Lstat(okDir); !os.IsNotExist(err) {
+			t.Errorf("PASS trial dir still exists: %v", err)
+		}
+		if _, err := os.Lstat(okRunDir); !os.IsNotExist(err) {
+			t.Errorf("empty PASS run dir not pruned: %v", err)
+		}
+		for _, gone := range []string{"home/.cache", "home/.local/bin/fyr", "app/.git", "tmp"} {
+			if _, err := os.Lstat(filepath.Join(failDir, filepath.FromSlash(gone))); !os.IsNotExist(err) {
+				t.Errorf("FAIL stripped path %s still exists: %v", gone, err)
+			}
+		}
+		for _, kept := range []string{"home/.gemini/antigravity-cli/note.txt", "agy.log", gc.DirMarkerFile} {
+			if _, err := os.Lstat(filepath.Join(failDir, filepath.FromSlash(kept))); err != nil {
+				t.Errorf("FAIL retained path %s missing: %v", kept, err)
+			}
+		}
+	})
+
+	t.Run("keep-sandboxes preserves PASS and FAIL trees and list rejects it", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		if out, code := r.eval("--list", "--keep-sandboxes"); code != 2 || !strings.Contains(out, "--keep-sandboxes") {
+			t.Fatalf("--list --keep-sandboxes exit=%d out=%q, want 2", code, out)
+		}
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		var okDir string
+		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+			okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100003", "ok", 1)
+			return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100003/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
+		}
+		if out, code := r.eval("--keep-sandboxes", "ok"); code != 0 {
+			t.Fatalf("eval --keep-sandboxes exit=%d:\n%s", code, out)
+		}
+		if _, err := os.Lstat(filepath.Join(okDir, "home", ".cache", "big.bin")); err != nil {
+			t.Errorf("--keep-sandboxes deleted PASS sandbox: %v", err)
+		}
+	})
+
+	t.Run("failed ingest preserves trial sandbox", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		var okDir string
+		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+			okDir = makeFakeEvalTrialDir(t, eval.ProjectSandboxRoot(o.Home, o.Root), "2026-12-15-100004", "ok", 1)
+			// Corrupt conversations DB so ingestRow fails while brain.Add succeeds.
+			convDir := filepath.Join(okDir, "home", ".gemini", "antigravity-cli", "conversations")
+			if err := os.MkdirAll(convDir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Make metrics.db unreadable directory to force ingestRow/recordTrialInput failure.
+			metricsPath := metrics.Path(o.Home)
+			_ = os.RemoveAll(metricsPath)
+			if err := os.MkdirAll(metricsPath, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return []eval.Result{{Row: "ok", Trial: 1, Run: "2026-12-15-100004/ok/1", Status: eval.StatusPass, Started: time.Now().UTC(), Seconds: 1, Dir: okDir}}, nil
+		}
+		if out, code := r.eval("ok"); code != 1 {
+			t.Fatalf("eval failed-ingest exit=%d, want 1:\n%s", code, out)
+		}
+		if _, err := os.Lstat(okDir); err != nil {
+			t.Errorf("failed-ingest trial sandbox was deleted: %v", err)
+		}
+	})
+
+	t.Run("symlinked runDir outside sandbox root is refused", func(t *testing.T) {
+		r := newEvalRig(t, evalSuite, true)
+		oldRun := evalRun
+		t.Cleanup(func() { evalRun = oldRun })
+		outside := t.TempDir()
+		victim := filepath.Join(outside, "ok", "1")
+		if err := os.MkdirAll(filepath.Join(victim, "home"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(victim, "keep.txt"), []byte("precious\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		evalRun = func(_ context.Context, o eval.Options, _ []eval.Row) ([]eval.Result, error) {
+			sbRoot := eval.ProjectSandboxRoot(o.Home, o.Root)
+			if err := os.MkdirAll(sbRoot, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			symRun := filepath.Join(sbRoot, "2026-12-15-100005")
+			if err := os.Symlink(outside, symRun); err != nil {
+				t.Fatal(err)
+			}
+			return []eval.Result{{
+				Row: "ok", Trial: 1, Run: "2026-12-15-100005/ok/1", Status: eval.StatusPass,
+				Started: time.Now().UTC(), Seconds: 1, Dir: filepath.Join(symRun, "ok", "1"),
+			}}, nil
+		}
+		if out, code := r.eval("ok"); code != 0 {
+			t.Fatalf("eval symlink runDir exit=%d:\n%s", code, out)
+		}
+		if _, err := os.Lstat(filepath.Join(victim, "keep.txt")); err != nil {
+			t.Errorf("symlinked runDir allowed deletion outside sandbox root: %v", err)
 		}
 	})
 }

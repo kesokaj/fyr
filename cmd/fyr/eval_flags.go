@@ -22,7 +22,7 @@ type evalOpts struct {
 	fixture, runner, model, arm, expectSkill string
 	expectSkills                             []string
 	list, acp, jsonOut                       bool
-	bare, stageModelsPolicy                  bool
+	bare, stageModelsPolicy, keepSandboxes   bool
 	runs, parallel                           int
 }
 
@@ -61,6 +61,7 @@ func registerEvalFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.arm, "arm", "", "tag each trial's trials.arm column with `NAME` (lowercase [a-z0-9][a-z0-9._-]{0,31}; default bare when --bare)")
 	c.fs.StringVar(&o.expectSkill, "expect-skill", "", "verify each trial loaded skills in `SLUGS` (comma-separated skill slugs)")
 	c.fs.BoolVar(&o.stageModelsPolicy, "stage-models-policy", false, "stage models-policy.json from --home into each sandbox (0400, never real $HOME)")
+	c.fs.BoolVar(&o.keepSandboxes, "keep-sandboxes", false, "keep trial sandboxes untouched after ingest and recording (default deletes PASS and strips FAIL/ERROR)")
 	c.fs.StringVar(&o.runner, "runner", fyrisolate.DefaultRunner, "where each trial's session runs: `R` is isolate (default "+fyrisolate.DefaultRunner+")")
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
 }
@@ -131,6 +132,9 @@ func evalListUsage(c *runtimeCtx, names []string, seen map[string]bool) error {
 		return exitCode(2)
 	case seen["stage-models-policy"]:
 		fmt.Fprintln(c.out, "fyr eval: --list takes no --stage-models-policy")
+		return exitCode(2)
+	case seen["keep-sandboxes"]:
+		fmt.Fprintln(c.out, "fyr eval: --list takes no --keep-sandboxes")
 		return exitCode(2)
 	}
 	return nil

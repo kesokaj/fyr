@@ -14,6 +14,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/eval"
 	"github.com/kesokaj/fyr/internal/harness"
+	fyrisolate "github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -34,7 +35,7 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 	for _, row := range rows {
 		byID[row.ID] = row
 	}
-	failed := recordEvalTrials(c, o, key, cli, byID, results)
+	failed, ingestOK := recordEvalTrials(c, o, key, cli, byID, results)
 	tl := tallyOf(results)
 	tl.fromSuite(byID, trialExpects(c.home, results))
 	runs := max(o.Runs, 1)
@@ -52,6 +53,7 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 		fmt.Fprintln(c.out, search.Printable("eval: record: "+err.Error()))
 		return exitCode(1)
 	}
+	cleanupEvalSandboxes(c, o, results, ingestOK)
 	fmt.Fprintln(c.out, evalSummaryLine(tl.pass, tl.graded, tl.errors, id, o.ExpectSkills, results))
 	if failed || len(results) < len(rows)*runs {
 		return exitCode(1)
@@ -59,19 +61,72 @@ func recordEval(c *runtimeCtx, root string, o eval.Options, src harness.Source, 
 	return nil
 }
 
+func cleanupEvalSandboxes(c *runtimeCtx, o eval.Options, results []eval.Result, ingestOK []bool) {
+	if evalOptsOf(c).keepSandboxes {
+		return
+	}
+	sbRoot := filepath.Clean(eval.ProjectSandboxRoot(o.Home, o.Root))
+	if fi, err := os.Lstat(sbRoot); err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return
+	}
+	runDirs := map[string]bool{}
+	for i, r := range results {
+		if i >= len(ingestOK) || !ingestOK[i] || r.Dir == "" || fyrisolate.Compromised(r.Reasons) {
+			continue
+		}
+		if !evalVerifiedPathStrictlyUnder(sbRoot, r.Dir) {
+			continue
+		}
+		if _, err := eval.CleanupTrialSandbox(r.Dir, r.Status, false); err != nil {
+			continue
+		}
+		if runDir := filepath.Dir(filepath.Dir(filepath.Clean(r.Dir))); evalVerifiedPathStrictlyUnder(sbRoot, runDir) {
+			runDirs[runDir] = true
+		}
+	}
+	for runDir := range runDirs {
+		eval.PruneEmptyRunDirs(runDir)
+	}
+}
+
+func evalVerifiedPathStrictlyUnder(root, target string) bool {
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(root, cleanTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	cur := root
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		cur = filepath.Join(cur, seg)
+		if fi, lerr := os.Lstat(cur); lerr != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return false
+		}
+	}
+	canonRoot, err1 := filepath.EvalSymlinks(root)
+	canonTarget, err2 := filepath.EvalSymlinks(cleanTarget)
+	return err1 == nil && err2 == nil && strings.HasPrefix(filepath.Clean(canonTarget), filepath.Clean(canonRoot)+string(filepath.Separator))
+}
+
 // recordEvalTrials ingests each started trial (so sessions.model and step
 // tokens can populate trials.policy_model and trials.tokens) and records its
-// trials row, returning true when any trial failed or failed to ingest/record.
-func recordEvalTrials(c *runtimeCtx, o eval.Options, key, cli string, byID map[string]eval.Row, results []eval.Result) bool {
+// trials row, returning true when any trial failed or failed to ingest/record,
+// alongside per-trial ingest/record success flags for safe post-recording cleanup.
+func recordEvalTrials(c *runtimeCtx, o eval.Options, key, cli string, byID map[string]eval.Row, results []eval.Result) (bool, []bool) {
 	failed := false
+	ingestOK := make([]bool, len(results))
 	for i := range results {
 		r := &results[i]
+		ok := true
 		if r.Status != eval.StatusPass {
 			failed = true
 		}
 		if err := ingestRow(c.home, *r); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d ingest: %v", r.Row, r.Trial, err)))
 			failed = true
+			ok = false
 		}
 		tok := trialRunTokens(c.home, r.Run)
 		r.Tokens = tok
@@ -79,9 +134,11 @@ func recordEvalTrials(c *runtimeCtx, o eval.Options, key, cli string, byID map[s
 		if err := recordTrialInput(c.home, t); err != nil {
 			fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("eval: %s#%d trial: %v", r.Row, r.Trial, err)))
 			failed = true
+			ok = false
 		}
+		ingestOK[i] = ok
 	}
-	return failed
+	return failed, ingestOK
 }
 
 // tally is a run's counts: graded trials (PASS and FAIL) and their passes,

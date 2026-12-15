@@ -18,6 +18,7 @@ import (
 	"github.com/kesokaj/fyr/internal/check"
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/eval"
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	workisolate "github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/metrics"
@@ -384,6 +385,7 @@ func (c *runtimeCtx) autoRunOptions(o auto.Options) auto.Options {
 		nowFn = time.Now
 	}
 	o.Report = func() error { return autoWriteDailyReport(home, o.Repo, nowFn()) }
+	o.GC = func(runNow time.Time) error { return autoRunDailyGC(home, o.Repo, runNow) }
 	o.Install = func() []auto.Finding { return autoInstallFindings(c.repoFlag, home) }
 	o.Metrics = func() ([]auto.Finding, error) {
 		refreshModelsBestEffort(context.Background(), home)
@@ -394,6 +396,23 @@ func (c *runtimeCtx) autoRunOptions(o auto.Options) auto.Options {
 		return fs, errors.Join(ingestErr, err)
 	}
 	return o
+}
+
+func autoRunDailyGC(home, repo string, now time.Time) error {
+	if !gc.ShouldRunDaily(home, repo, now) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	_, err := gc.Run(ctx, gc.Options{
+		Home:               home,
+		RepoRoot:           repo,
+		CallerOwnsAutoLock: true,
+		Now:                func() time.Time { return now },
+		CompactDB:          cliGCCompactDB,
+		CheckpointWAL:      cliGCCheckpointWAL,
+	})
+	return err
 }
 
 func autoDreamCallback(home, repo string, recordBg func(metrics.BackgroundRunRow) error) func() error {
