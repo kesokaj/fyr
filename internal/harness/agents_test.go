@@ -134,17 +134,8 @@ func TestCheckoutAgentsAreNative(t *testing.T) {
 		if a.Name == "security" && !strings.Contains(a.Body, "~/.gemini/config/skills/review-standards/SKILL.md") {
 			t.Errorf("the security agent does not reference the shared review-standards hygiene section")
 		}
-		wantModel := map[string]string{
-			"documentation": "flash",
-			"explorer":      "flash",
-		}[a.Name]
-		if a.Front["model"] != wantModel {
-			t.Errorf("agent %s model = %q, want %q", a.Name, a.Front["model"], wantModel)
-		}
-		if a.Name == "security" || a.Name == "builder" {
-			if _, ok := a.Front["model"]; ok {
-				t.Errorf("agent %s model = %q, want none (inherits session model)", a.Name, a.Front["model"])
-			}
+		if _, ok := a.Front["model"]; ok {
+			t.Errorf("agent %s model = %q, want none (inherits session model; no bare tier alias)", a.Name, a.Front["model"])
 		}
 		if a.Name == "builder" {
 			if a.Front["subagent"] != "true" || a.Front["mainAgent"] != "false" {
