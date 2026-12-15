@@ -897,26 +897,32 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 ```
 
 <details>
-<summary>Flags (25)</summary>
+<summary>Flags (32)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
+| `fyr models --allow-model` | `PAT` | with policy set: allow model PAT glob (repeatable or CSV) |
 | `fyr models --bench` | — | probe up to --max low-evidence active models into metrics.db |
 | `fyr models --caller-family` | `FAMILY` | with --pick: caller FAMILY (gemini, anthropic or other) |
 | `fyr models --caller-model` | `ID` | with --pick: concrete caller model ID for cross-subfamily diversity |
+| `fyr models --clear-allowed-models` | — | with policy set: clear allowed_models allowlist |
 | `fyr models --clear-role` | `ROLE` | with policy set: remove saved preference for ROLE |
 | `fyr models --disable-family` | `FAM` | with policy set: disable family FAM (repeatable or comma-separated) |
+| `fyr models --disable-model` | `PAT` | with policy set: disable model PAT glob (repeatable or CSV) |
 | `fyr models --diversity` | `MODE` | with policy set: diversity MODE (cross_family, cross_subfamily, none) |
 | `fyr models --effort` | `EFF` | with policy set --role: preferred EFF (low, medium, high, xhigh, max) |
 | `fyr models --enable-family` | `FAM` | with policy set: re-enable family FAM (repeatable or comma-separated) |
+| `fyr models --enable-model` | `PAT` | with policy set: re-enable model PAT glob (repeatable or CSV) |
 | `fyr models --exclude-family` | `FAM` | with --pick: exclude family FAM (repeatable or comma-separated) |
 | `fyr models --explain` | `ID` | print profile, score breakdown and stats for model ID (or all) |
 | `fyr models --failover` | `MODE` | with policy set: failover MODE (strict or warn) |
+| `fyr models --fallback-models` | `IDS` | with policy set --role: ordered fallback model IDS (CSV) |
 | `fyr models --hard-shed` | `PCT` | with policy set: hard shedding headroom PCT (0..100) |
 | `fyr models --include-disabled` | — | with policy suggest: include disabled families |
+| `fyr models --interactive` | — | with policy check: evaluate in interactive mode |
 | `fyr models --json` | — | print the catalog, --pick, --explain, --bench or policy result as JSON |
 | `fyr models --max` | `N` | with --bench: probe at most N active models (default 3) |
-| `fyr models --model` | `ID` | with --bench: probe only the active non-interactive model ID |
+| `fyr models --model` | `ID` | with --bench or policy set --role: target model ID |
 | `fyr models --panel` | `N` | select a diverse N-seat panel (with --pick; only 3 supported) |
 | `fyr models --pick` | `ROLE` | pick one model for ROLE (builder, planner, judge, security, ...) |
 | `fyr models --refresh` | — | re-query agy models and update .config/fyr/models.json |
@@ -926,6 +932,7 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 | `fyr models --soft-shed` | `PCT` | with policy set: soft shedding headroom PCT (0..100) |
 | `fyr models --subfamily` | `SUB` | with policy set --role: preferred subfamily SUB |
 | `fyr models --tier` | `T` | with --pick: the tier T, pro, flash or light |
+| `fyr models --unallow-model` | `PAT` | with policy set: remove model PAT glob from allowlist (repeatable or CSV) |
 
 </details>
 

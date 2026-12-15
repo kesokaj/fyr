@@ -397,6 +397,18 @@ func policyDecodeTopKey(dec *json.Decoder, pol *Policy, key string) error {
 			return err
 		}
 		pol.DisabledFamilies = vals
+	case "disabled_models":
+		vals, err := policyDecodeStringSlice(dec, key)
+		if err != nil {
+			return err
+		}
+		pol.DisabledModels = vals
+	case "allowed_models":
+		vals, err := policyDecodeStringSlice(dec, key)
+		if err != nil {
+			return err
+		}
+		pol.AllowedModels = vals
 	case "failover_policy":
 		s, err := policyDecodeString(dec, key)
 		if err != nil {
@@ -489,6 +501,18 @@ func policyDecodeOneRolePref(dec *json.Decoder, role string) (RolePreference, er
 	var pref RolePreference
 	err := policyDecodeObject(dec, "policy role_preferences."+role, func(key string) error {
 		switch key {
+		case "model":
+			val, err := policyDecodeString(dec, "role_preferences."+role+"."+key)
+			if err != nil {
+				return err
+			}
+			pref.Model = val
+		case "fallback_models":
+			vals, err := policyDecodeStringSlice(dec, "role_preferences."+role+"."+key)
+			if err != nil {
+				return err
+			}
+			pref.FallbackModels = vals
 		case "subfamily":
 			val, err := policyDecodeString(dec, "role_preferences."+role+"."+key)
 			if err != nil {

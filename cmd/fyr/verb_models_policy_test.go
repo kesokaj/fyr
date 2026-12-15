@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestVerbModelsPolicyCLIAndBenchRuns(t *testing.T) {
 		len(gotPol.DisabledFamilies) != 1 || gotPol.DisabledFamilies[0] != "anthropic" ||
 		gotPol.DiversityMode != "cross_subfamily" ||
 		gotPol.QuotaShedding.SoftHeadroomPct != 45 || gotPol.QuotaShedding.HardHeadroomPct != 15 ||
-		gotPol.RolePreferences["judge"] != (models.RolePreference{Subfamily: "alpha", Effort: "xhigh"}) {
+		gotPol.RolePreferences["judge"].Subfamily != "alpha" || gotPol.RolePreferences["judge"].Effort != "xhigh" {
 		t.Fatalf("policy set json mismatch: err=%v pol=%+v", err, gotPol)
 	}
 
@@ -388,5 +389,181 @@ func TestVerbModelsPolicySuggestCLIAndReportPointer(t *testing.T) {
 	}
 	if _, errStr, code := runCLIWithErr("models", "policy", "suggest", "--home", symHome); code != 1 || !strings.Contains(errStr, "symlink") {
 		t.Errorf("symlink metrics.db CLI policy suggest: code=%d err=%q, want exit 1 symlink error", code, errStr)
+	}
+}
+
+func TestVerbModelsPolicyCheckAndModelFlags(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+
+	// 1. writesState must be false for `policy check` (read-only).
+	for _, args := range [][]string{
+		{"policy", "check", "gemini-4-neon-high"},
+		{"policy", "check", "gemini-pro-orchestrator-neon", "--interactive", "--json"},
+	} {
+		c := newCtx("models", allVerbs()["models"], &bytes.Buffer{})
+		c.home = home
+		if stop, err := c.parse(allVerbs()["models"], args); stop || err != nil {
+			t.Fatalf("parse %v: stop=%v err=%v", args, stop, err)
+		}
+		if c.writesState() {
+			t.Errorf("writesState(%v) = true, want false", args)
+		}
+	}
+
+	// 2. Configure strict Gemini 4 + interactive orchestrator policy via CLI flags.
+	var out bytes.Buffer
+	if err := run([]string{
+		"models", "policy", "set",
+		"--disable-family", "anthropic,other",
+		"--disable-model", "gemini-1*,gemini-2*,gemini-3*",
+		"--allow-model", "gemini-4-*,gemini-pro-orchestrator*",
+		"--role", "planner", "--model", "gemini-4-neon-xhigh",
+		"--fallback-models", "gemini-4-carbon-high,gemini-4-hydrogen-high",
+		"--json", "--home", home,
+	}, &out); err != nil {
+		t.Fatalf("policy set model flags: %v\n%s", err, out.String())
+	}
+	var gotPol models.Policy
+	if err := json.Unmarshal(out.Bytes(), &gotPol); err != nil ||
+		!slices.Equal(gotPol.DisabledModels, []string{"gemini-1*", "gemini-2*", "gemini-3*"}) ||
+		!slices.Equal(gotPol.AllowedModels, []string{"gemini-4-*", "gemini-pro-orchestrator*"}) ||
+		gotPol.RolePreferences["planner"].Model != "gemini-4-neon-xhigh" ||
+		!slices.Equal(gotPol.RolePreferences["planner"].FallbackModels, []string{"gemini-4-carbon-high", "gemini-4-hydrogen-high"}) {
+		t.Fatalf("policy set json mismatch: err=%v pol=%+v", err, gotPol)
+	}
+
+	// Verify FormatPolicyText displays disabled_models, allowed_models, and role model/fallback_models.
+	out.Reset()
+	if err := run([]string{"models", "policy", "show", "--home", home}, &out); err != nil {
+		t.Fatalf("policy show text: %v", err)
+	}
+	for _, wantSub := range []string{"disabled_models:", "gemini-3*", "allowed_models:", "gemini-4-*", "model=gemini-4-neon-xhigh", "fallback_models=gemini-4-carbon-high,gemini-4-hydrogen-high"} {
+		if !strings.Contains(out.String(), wantSub) {
+			t.Errorf("policy show text missing %q:\n%s", wantSub, out.String())
+		}
+	}
+
+	// Seed catalog with display name to test DisplayName resolution in `policy check`.
+	if err := models.SaveCatalog(home, models.Catalog{
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+		Entries: []models.CatalogEntry{
+			{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Status: "active"},
+			{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (xHigh)", Family: "gemini", Status: "active"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. `policy check`: allowed exits 0, blocked exits 1 (both JSON and text).
+	out.Reset()
+	if err := run([]string{"models", "policy", "check", "gemini-4-neon-xhigh", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy check allowed json: %v\n%s", err, out.String())
+	}
+	var dec models.ModelPolicyDecision
+	if err := json.Unmarshal(out.Bytes(), &dec); err != nil || !dec.Allowed || dec.Model != "gemini-4-neon-xhigh" || dec.MatchedBy != "gemini-4-*" {
+		t.Fatalf("policy check allowed json = (%+v, %v)", dec, err)
+	}
+	out.Reset()
+	if err := run([]string{"models", "policy", "check", "gemini-pro-orchestrator-neon", "--interactive", "--home", home}, &out); err != nil {
+		t.Fatalf("policy check interactive orchestrator: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "ALLOW") || !strings.Contains(out.String(), "interactive") {
+		t.Errorf("policy check interactive text unexpected:\n%s", out.String())
+	}
+
+	blockedCases := []struct {
+		target   string
+		wantRule string
+	}{
+		{"pro", "tier_alias"},
+		{"gemini-pro-orchestrator-neon", "interactive_only"},
+		{"claude-opus-5-5-high", "disabled_family"},
+		{"Claude Opus 5.5 (High)", "disabled_family"},
+		{"gemini-3.1-pro-low", "disabled_model"},
+		{"gemini-5-alpha-high", "not_allowed"},
+	}
+	for _, bc := range blockedCases {
+		var jOut bytes.Buffer
+		code := exitOf(run([]string{"models", "policy", "check", bc.target, "--json", "--home", home}, &jOut))
+		var bdec models.ModelPolicyDecision
+		if code != 1 || json.Unmarshal(jOut.Bytes(), &bdec) != nil || bdec.Allowed || bdec.Rule != bc.wantRule {
+			t.Errorf("policy check %q --json: code=%d dec=%+v out=%q want exit 1 rule=%q", bc.target, code, bdec, jOut.String(), bc.wantRule)
+		}
+		var tOut bytes.Buffer
+		tCode := exitOf(run([]string{"models", "policy", "check", bc.target, "--home", home}, &tOut))
+		if tCode != 1 || !strings.Contains(tOut.String(), "BLOCK") || !strings.Contains(tOut.String(), bc.wantRule) {
+			t.Errorf("policy check %q text: code=%d out=%q want exit 1 mentioning %q", bc.target, tCode, tOut.String(), bc.wantRule)
+		}
+	}
+
+	// 4. Self-contradictory `policy set` fails closed exit 2 and leaves policy untouched.
+	beforeBytes, err := os.ReadFile(models.PolicyPath(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var errOut bytes.Buffer
+	if code := exitOf(run([]string{"models", "policy", "set", "--disable-model", "gemini-4-neon-*", "--home", home}, &errOut)); code != 2 {
+		t.Errorf("self-contradictory disable-model exit=%d, want 2\n%s", code, errOut.String())
+	}
+	afterBytes, err := os.ReadFile(models.PolicyPath(home))
+	if err != nil || string(afterBytes) != string(beforeBytes) {
+		t.Errorf("self-contradictory policy set mutated on-disk file")
+	}
+
+	// 5. --enable-model, --unallow-model, and --clear-allowed-models mutations.
+	out.Reset()
+	if err := run([]string{"models", "policy", "set", "--enable-model", "gemini-1*", "--unallow-model", "gemini-pro-orchestrator*", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy set enable/unallow: %v\n%s", err, out.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &gotPol); err != nil ||
+		!slices.Equal(gotPol.DisabledModels, []string{"gemini-2*", "gemini-3*"}) ||
+		!slices.Equal(gotPol.AllowedModels, []string{"gemini-4-*"}) {
+		t.Fatalf("after enable/unallow: err=%v pol=%+v", err, gotPol)
+	}
+	out.Reset()
+	if err := run([]string{"models", "policy", "set", "--clear-allowed-models", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy set clear-allowed-models: %v\n%s", err, out.String())
+	}
+	var clearedAllowPol models.Policy
+	if err := json.Unmarshal(out.Bytes(), &clearedAllowPol); err != nil || len(clearedAllowPol.AllowedModels) != 0 {
+		t.Fatalf("after clear-allowed-models: err=%v pol=%+v", err, clearedAllowPol)
+	}
+	if loaded, ok, err := models.LoadPolicy(home); err != nil || !ok || len(loaded.AllowedModels) != 0 {
+		t.Fatalf("LoadPolicy after clear-allowed-models = (%+v, %v, %v)", loaded, ok, err)
+	}
+
+	// 6. Usage error matrix (exit 2).
+	for _, bad := range [][]string{
+		{"models", "policy", "check", "--home", home},
+		{"models", "policy", "check", "a", "b", "--home", home},
+		{"models", "policy", "check", "gemini-4-neon-high", "--disable-model", "gemini-3*", "--home", home},
+		{"models", "policy", "check", "gemini-4-neon-high", "--role", "builder", "--home", home},
+		{"models", "policy", "show", "--interactive", "--home", home},
+		{"models", "policy", "show", "--model", "gemini-4-neon-high", "--home", home},
+		{"models", "policy", "set", "--interactive", "--home", home},
+		{"models", "policy", "set", "--model", "gemini-4-neon-high", "--home", home},
+		{"models", "policy", "set", "--fallback-models", "gemini-4-carbon-high", "--home", home},
+		{"models", "policy", "set", "--role", "builder", "--model", "pro", "--home", home},
+		{"models", "policy", "set", "--role", "builder", "--model", "gemini-pro-orchestrator-neon", "--home", home},
+		{"models", "policy", "set", "--disable-model", "../evil", "--home", home},
+		{"models", "--disable-model", "gemini-3*", "--home", home},
+		{"models", "--allow-model", "gemini-4-*", "--home", home},
+		{"models", "--interactive", "--home", home},
+		{"models", "--model", "gemini-4-neon-high", "--home", home},
+	} {
+		var uOut bytes.Buffer
+		if code := exitOf(run(bad, &uOut)); code != 2 {
+			t.Errorf("%v: exit=%d, want 2\n%s", bad, code, uOut.String())
+		}
+	}
+
+	// 7. Corrupt models-policy.json fails closed exit 1 on policy check.
+	if err := os.WriteFile(models.PolicyPath(home), []byte(`{"bad":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, errStr, code := runCLIWithErr("models", "policy", "check", "gemini-4-neon-high", "--home", home); code != 1 || errStr == "" {
+		t.Errorf("corrupt policy check: code=%d err=%q, want exit 1", code, errStr)
 	}
 }

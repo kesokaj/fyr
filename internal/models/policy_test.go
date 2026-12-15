@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -58,8 +59,8 @@ func TestPolicyLoadSaveResetStrictValidation(t *testing.T) {
 	if len(got.DisabledFamilies) != 1 || got.DisabledFamilies[0] != "anthropic" ||
 		got.DiversityMode != "cross_subfamily" || got.QuotaShedding.SoftHeadroomPct != 45 ||
 		got.QuotaShedding.HardHeadroomPct != 15 ||
-		got.RolePreferences["builder"] != (RolePreference{Subfamily: "alpha", Effort: "high"}) ||
-		got.RolePreferences["dreamer"] != (RolePreference{Subfamily: "beta", Effort: "medium"}) {
+		got.RolePreferences["builder"].Subfamily != "alpha" || got.RolePreferences["builder"].Effort != "high" ||
+		got.RolePreferences["dreamer"].Subfamily != "beta" || got.RolePreferences["dreamer"].Effort != "medium" {
 		t.Fatalf("round-trip mismatch: %+v", got)
 	}
 
@@ -736,3 +737,144 @@ func TestRound2ScoringMonotonicityPolicyPickAndStrictBench(t *testing.T) {
 		t.Errorf("SelectBenchTargetsWithPolicy warn explicit --model = (%+v, %v), want 1 target", got, err)
 	}
 }
+
+func TestPolicyModelGlobsAndRolePins(t *testing.T) {
+	t.Parallel()
+
+	// 1. Round-trip save/load with DisabledModels, AllowedModels, RolePreference.{Model,FallbackModels}, sorting & dedup.
+	home := t.TempDir()
+	want := Policy{
+		DisabledFamilies: []string{"other", "Anthropic"},
+		DisabledModels:   []string{"Gemini-3*", "gemini-2*", "gemini-3*"},
+		AllowedModels:    []string{"gemini-pro-orchestrator*", "Gemini-4-*", "gemini-4-*"},
+		FailoverPolicy:   "strict",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+		RolePreferences: map[string]RolePreference{
+			"planner": {
+				Model:          "Gemini-4-Neon-XHigh",
+				FallbackModels: []string{"gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+				Subfamily:      "neon",
+				Effort:         "xhigh",
+			},
+			"builder": {
+				Model: "gemini-4-hydrogen-high",
+			},
+		},
+	}
+	if err := SavePolicy(home, want); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	got, ok, err := LoadPolicy(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadPolicy = (%+v, %v, %v)", got, ok, err)
+	}
+	if !slices.Equal(got.DisabledModels, []string{"gemini-2*", "gemini-3*"}) {
+		t.Errorf("DisabledModels = %v, want [gemini-2* gemini-3*]", got.DisabledModels)
+	}
+	if !slices.Equal(got.AllowedModels, []string{"gemini-4-*", "gemini-pro-orchestrator*"}) {
+		t.Errorf("AllowedModels = %v, want [gemini-4-* gemini-pro-orchestrator*]", got.AllowedModels)
+	}
+	pl := got.RolePreferences["planner"]
+	if pl.Model != "gemini-4-neon-xhigh" || !slices.Equal(pl.FallbackModels, []string{"gemini-4-carbon-high", "gemini-4-hydrogen-high"}) || pl.Subfamily != "neon" || pl.Effort != "xhigh" {
+		t.Errorf("planner pref = %+v", pl)
+	}
+	if bld := got.RolePreferences["builder"]; bld.Model != "gemini-4-hydrogen-high" || len(bld.FallbackModels) != 0 {
+		t.Errorf("builder pref = %+v", bld)
+	}
+
+	// 2. ApplyPolicyMutations: add/remove globs, clear allowlist, role model/fallbacks, conflicts, self-contradiction.
+	m1, err := ApplyPolicyMutations(DefaultPolicy(), PolicyMutation{
+		DisableFamilies: []string{"anthropic"},
+		DisableModels:   []string{"gemini-3*", "gemini-2*"},
+		AllowModels:     []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		Role:            "builder",
+		Model:           strPtr("gemini-4-hydrogen-high"),
+		FallbackModels:  &[]string{"gemini-4-carbon-high", "gemini-4-neon-high"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyPolicyMutations valid: %v", err)
+	}
+	if !slices.Equal(m1.DisabledModels, []string{"gemini-2*", "gemini-3*"}) ||
+		!slices.Equal(m1.AllowedModels, []string{"gemini-4-*", "gemini-pro-orchestrator*"}) ||
+		m1.RolePreferences["builder"].Model != "gemini-4-hydrogen-high" {
+		t.Fatalf("ApplyPolicyMutations result mismatch: %+v", m1)
+	}
+	m2, err := ApplyPolicyMutations(m1, PolicyMutation{
+		EnableModels:       []string{"gemini-2*"},
+		UnallowModels:      []string{"gemini-pro-orchestrator*"},
+		ClearAllowedModels: false,
+	})
+	if err != nil || !slices.Equal(m2.DisabledModels, []string{"gemini-3*"}) || !slices.Equal(m2.AllowedModels, []string{"gemini-4-*"}) {
+		t.Fatalf("ApplyPolicyMutations remove globs: (%+v, %v)", m2, err)
+	}
+	m3, err := ApplyPolicyMutations(m2, PolicyMutation{ClearAllowedModels: true})
+	if err != nil || len(m3.AllowedModels) != 0 {
+		t.Fatalf("ApplyPolicyMutations clear allowlist: (%+v, %v)", m3, err)
+	}
+	// Self-contradiction: disabling a model currently pinned on builder must fail closed.
+	if _, err := ApplyPolicyMutations(m1, PolicyMutation{DisableModels: []string{"gemini-4-hydrogen-*"}}); err == nil {
+		t.Errorf("ApplyPolicyMutations allowed self-contradictory disable over pinned role model, want error")
+	}
+	// Conflict: disable and enable same pattern.
+	if _, err := ApplyPolicyMutations(DefaultPolicy(), PolicyMutation{DisableModels: []string{"gemini-3*"}, EnableModels: []string{"GEMINI-3*"}}); err == nil {
+		t.Errorf("ApplyPolicyMutations disable+enable conflict succeeded, want error")
+	}
+	// Conflict: allow and unallow same pattern.
+	if _, err := ApplyPolicyMutations(DefaultPolicy(), PolicyMutation{AllowModels: []string{"gemini-4-*"}, UnallowModels: []string{"gemini-4-*"}}); err == nil {
+		t.Errorf("ApplyPolicyMutations allow+unallow conflict succeeded, want error")
+	}
+
+	// 3. Must-fail JSON and schema validation cases.
+	over64 := make([]string, PolicyMaxModelPatterns+1)
+	for i := range over64 {
+		over64[i] = "gemini-" + string(rune('a'+(i%26))) + "-" + string(rune('0'+(i/26)))
+	}
+	if _, err := ValidateAndNormalizePolicy(Policy{
+		DisabledModels: over64, FailoverPolicy: "strict", DiversityMode: "cross_family",
+		QuotaShedding: QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err == nil {
+		t.Errorf(">64 disabled_models accepted, want error")
+	}
+	if _, err := ValidateAndNormalizePolicy(Policy{
+		AllowedModels: over64, FailoverPolicy: "strict", DiversityMode: "cross_family",
+		QuotaShedding: QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}); err == nil {
+		t.Errorf(">64 allowed_models accepted, want error")
+	}
+	badJSON := map[string]string{
+		"null disabled_models":        `{"disabled_models":null}`,
+		"null allowed_models":         `{"allowed_models":null}`,
+		"null role model":             `{"role_preferences":{"builder":{"model":null}}}`,
+		"null role fallbacks":         `{"role_preferences":{"builder":{"fallback_models":null}}}`,
+		"invalid glob slash":          `{"disabled_models":["../evil"]}`,
+		"invalid glob brackets":       `{"disabled_models":["gemini-[34]"]}`,
+		"invalid glob space":          `{"allowed_models":["gemini 4"]}`,
+		"invalid glob leading dash":   `{"disabled_models":["-gemini-3*"]}`,
+		"invalid glob empty":          `{"disabled_models":[""]}`,
+		"invalid glob too long":       `{"disabled_models":["` + strings.Repeat("a", 65) + `"]}`,
+		"role model tier alias":       `{"role_preferences":{"builder":{"model":"pro"}}}`,
+		"role model interactive only": `{"role_preferences":{"builder":{"model":"gemini-pro-orchestrator-neon"}}}`,
+		"role model glob rejected":    `{"role_preferences":{"builder":{"model":"gemini-4-*"}}}`,
+		"role fallback tier alias":    `{"role_preferences":{"builder":{"fallback_models":["flash"]}}}`,
+		"role fallback interactive":   `{"role_preferences":{"builder":{"fallback_models":["gemini-pro-orchestrator"]}}}`,
+		"role fallback duplicate":     `{"role_preferences":{"builder":{"fallback_models":["gemini-4-neon-high","gemini-4-neon-high"]}}}`,
+		"role fallback repeats model": `{"role_preferences":{"builder":{"model":"gemini-4-neon-high","fallback_models":["gemini-4-neon-high"]}}}`,
+		"role fallback >8":            `{"role_preferences":{"builder":{"fallback_models":["m1","m2","m3","m4","m5","m6","m7","m8","m9"]}}}`,
+		"self-contradictory family":   `{"disabled_families":["anthropic"],"role_preferences":{"builder":{"model":"claude-opus-5-5-high"}}}`,
+		"self-contradictory disabled": `{"disabled_models":["gemini-3*"],"role_preferences":{"builder":{"model":"gemini-3.1-pro-high"}}}`,
+		"self-contradictory allow":    `{"allowed_models":["gemini-4-*"],"role_preferences":{"builder":{"model":"claude-opus-5-5-high"}}}`,
+		"self-contradictory fallback": `{"allowed_models":["gemini-4-*"],"role_preferences":{"builder":{"model":"gemini-4-neon-high","fallback_models":["gemini-3.1-pro-high"]}}}`,
+	}
+	for name, body := range badJSON {
+		t.Run("reject_"+name, func(t *testing.T) {
+			h := t.TempDir()
+			writeRawPolicy(t, h, body)
+			if p, ok, err := LoadPolicy(h); err == nil {
+				t.Errorf("%s: LoadPolicy succeeded (%+v, ok=%v), want error", name, p, ok)
+			}
+		})
+	}
+}
+
+func strPtr(s string) *string { return &s }
