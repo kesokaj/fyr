@@ -8,18 +8,16 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 2 landing (`Phase 2C` landed at `ccbe50bf`; 5 remaining branches built, gated, and reviewer-approved, ready for sequential `fyr land` after resolving `creds` `64 MiB` `search.db` scan ceiling on `phase-1a-2`):
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 3 (`Phase 3A` — `cmd/fyr` `fyr gc` CLI verb, help, real-home guard, and uninstall preservation; Wave 1 and Wave 2 landed on `main` through `da8cb979b013`):
 
-- [ ] Phase 1A-2 — `internal/gc` sweeper, eval-home discovery, status, formatting, and legacy adoption (built & `APPROVE_WITH_NITS` on `work/wave-2b-phase-1a-2`; blocked on `TestScanCredsIgnoresFyrOwnPatterns` `search.db > 64 MiB`)
-- [ ] Phase 2A — `isolate` and `eval` producer cleanup & labeling fixes (built & reviewed on `work/wave-2c-2a-phase-2a-isolate` and `work/wave-2c-2a-phase-2a-eval`; ready to `fyr land`)
-- [ ] Phase 2B — Gate, compaction ledger cleanup, and workflow `agents/` markers (built & reviewed on `work/wave-2b-phase-2b-hooks` and `work/wave-2b-phase-2b-gate`; ready to `fyr land`; release-doc updates deferred to Phase 4 per D19)
-- [x] Phase 2C — `fyr auto` daily GC piggyback and `SessionStart` hook slot (landed `ccbe50bf`)
+- [ ] Merge `cmd/fyr/eval_home.go` into `cmd/fyr/eval_flags.go` (holding `cmd/fyr` at `35/35` prod files), implement thin `cmd/fyr/verb_gc.go` (`run|status|on|off|mark|keep|adopt|log`, `sessionStartGC` detached `--from-hook` spawner, `search.CompactDB` + `CheckpointWALOnly` adapter), and register `gc` in `main.go`, `ctx_verbs.go`, and `help_text.go` (also updating `uninstall` preserved paths at `help_text.go:143` to include `gc.json` and `gc/`)
+- [ ] Checkpoint — `go test -race ./cmd/fyr && go test -count=1 .`
 
 ## Next
 
-- Wave 3 (`Phase 3A`): `cmd/fyr` `fyr gc` CLI verb, help, real-home guard, and uninstall preservation
 - Wave 4 (`Phase 3B`): `cmd/fyr` producer, hook, `fyr auto`, and `fyr status` wiring
-- Wave 5 & Closing (`Phase 4` + Coordinator Closing): docs/`PRD.md` traces/`SPEC-fyr-gc`/E2E/review/security/DoD + operator legacy sweep
+- Wave 5 (`Phase 4`): Docs, release-doc cleanup, and `PRD.md` `enforced by:` test citation sync
+- Coordinator Closing: `SPEC-fyr-gc`/`SPEC-fyr-delivery`, live E2E, review/security, DoD, and operator legacy sweep (`who: user`)
 
 ## Backlog
 
