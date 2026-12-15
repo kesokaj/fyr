@@ -65,6 +65,8 @@ type Options struct {
 	AgyVersion func() string
 	// Report writes the daily HTML metrics report once per calendar day on real sweeps (never in DryRun).
 	Report func() error
+	// GC runs daily disposable-file garbage collection once per 24h on real sweeps (never in DryRun; throttle lives in gc/state.json).
+	GC func(time.Time) error
 	// RecordBackgroundRun records a shape-only background_runs row at the end of a real sweep (never in DryRun).
 	// Nil defaults to metrics.RecordBackgroundRun(Home, ...) when Home is non-empty.
 	RecordBackgroundRun func(metrics.BackgroundRunRow) error

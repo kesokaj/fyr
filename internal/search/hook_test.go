@@ -1284,3 +1284,87 @@ func TestMidTurnPreCompactAutoContinueSuppressedForSubagent(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionStartGCForwardingAndBounds(t *testing.T) {
+	t.Parallel()
+	dir := setupHookRepo(t)
+	home := t.TempDir()
+	req, _ := json.Marshal(map[string]any{"conversationId": "conv-gc", "workspacePaths": []string{dir}})
+
+	// 1. SessionStartGC is forwarded from search.Options -> hooks.Options and runs < 250ms.
+	var out bytes.Buffer
+	var gotHome, gotRoot string
+	var gotDeadline bool
+	t0 := time.Now()
+	err := Search(Options{
+		Home:   home,
+		Hook:   "session-start",
+		HookIn: bytes.NewReader(req),
+		SessionStartGC: func(ctx context.Context, h, r string, now time.Time) string {
+			gotHome, gotRoot = h, r
+			_, gotDeadline = ctx.Deadline()
+			if now.IsZero() {
+				t.Error("expected non-zero now")
+			}
+			return "2 expired dirs cleaned\n\x1b[32mignored"
+		},
+	}, &out)
+	if err != nil {
+		t.Fatalf("Search(session-start): %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed >= 250*time.Millisecond {
+		t.Errorf("SessionStart with SessionStartGC elapsed = %v, want < 250ms", elapsed)
+	}
+	if gotHome != home || gotRoot != dir || !gotDeadline {
+		t.Fatalf("SessionStartGC args = (home=%q root=%q hasDeadline=%v), want (%q, %q, true)", gotHome, gotRoot, gotDeadline, home, dir)
+	}
+	var resp PreInvocationOutput
+	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("unexpected SessionStart response: %+v (%v)", resp, err)
+	}
+	msg := resp.InjectSteps[0].SystemMessage.SystemMessage
+	if len(msg) > sessionStartMaxBytes || !strings.Contains(msg, "GC:        2 expired dirs cleaned") || strings.Contains(msg, "\x1b") {
+		t.Fatalf("unexpected SessionStart GC capsule (len=%d):\n%s", len(msg), msg)
+	}
+
+	// 2. Nil / empty SessionStartGC fails open cleanly without GC line.
+	for _, fn := range []func(context.Context, string, string, time.Time) string{
+		nil,
+		func(context.Context, string, string, time.Time) string { return "" },
+	} {
+		out.Reset()
+		if err := Search(Options{Home: home, Hook: "session-start", HookIn: bytes.NewReader(req), SessionStartGC: fn}, &out); err != nil {
+			t.Fatalf("Search(session-start empty/nil): %v", err)
+		}
+		var emptyResp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &emptyResp); err != nil || len(emptyResp.InjectSteps) != 1 || emptyResp.InjectSteps[0].SystemMessage == nil {
+			t.Fatalf("unexpected empty-GC SessionStart response: %+v (%v)", emptyResp, err)
+		}
+		if strings.Contains(emptyResp.InjectSteps[0].SystemMessage.SystemMessage, "GC:") {
+			t.Fatalf("empty/nil SessionStartGC rendered GC line:\n%s", emptyResp.InjectSteps[0].SystemMessage.SystemMessage)
+		}
+	}
+
+	// 3. Slow SessionStartGC respects hookDeadline and fails open under < 250ms.
+	out.Reset()
+	tSlow := time.Now()
+	if err := Search(Options{
+		Home:         home,
+		Hook:         "session-start",
+		HookIn:       bytes.NewReader(req),
+		hookDeadline: 20 * time.Millisecond,
+		SessionStartGC: func(ctx context.Context, _, _ string, _ time.Time) string {
+			<-ctx.Done()
+			return "late"
+		},
+	}, &out); err != nil {
+		t.Fatalf("Search(session-start slow): %v", err)
+	}
+	if elapsed := time.Since(tSlow); elapsed >= 250*time.Millisecond {
+		t.Errorf("slow SessionStartGC elapsed = %v, want < 250ms", elapsed)
+	}
+	var slowResp PreInvocationOutput
+	if err := json.Unmarshal(out.Bytes(), &slowResp); err != nil {
+		t.Fatalf("slow SessionStartGC emitted invalid JSON %q: %v", out.String(), err)
+	}
+}

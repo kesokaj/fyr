@@ -144,6 +144,7 @@ func (o Options) finishSweep(ctx context.Context, c Config, st State, now time.T
 	o.prune(now)
 	r.recordSweepRun(now, preFailed, say)
 	o.runDailyReport(say)
+	o.runDailyGC(now, say)
 	if err := r.exit(); err != nil {
 		return err
 	}
@@ -159,6 +160,15 @@ func (o Options) runDailyReport(say func(string)) {
 	}
 	if err := o.Report(); err != nil {
 		say("report: " + oneLine(err.Error()))
+	}
+}
+
+func (o Options) runDailyGC(now time.Time, say func(string)) {
+	if o.DryRun || o.GC == nil {
+		return
+	}
+	if err := o.GC(now); err != nil {
+		say("gc: " + oneLine(err.Error()))
 	}
 }
 

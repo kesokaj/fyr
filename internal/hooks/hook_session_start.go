@@ -57,6 +57,7 @@ func HandleSessionStart(ctx context.Context, d Deps, o Options, dir string, _ Ho
 		Now:        extractTodoNow(d, filepath.Join(root, "TODO.md"), 6),
 		DailyAlert: ExtractSessionDailyAlert(d, o.Home),
 		Retention:  extractSessionRetention(ctx, d, o, now),
+		GC:         extractSessionGC(ctx, d, o, root, now),
 		Scaffold:   sessionPartialScaffoldAdvisory(root),
 		Status:     CollectSessionGitSummary(d, root),
 	}
@@ -87,6 +88,21 @@ func extractSessionRetention(ctx context.Context, d Deps, o Options, now time.Ti
 		return ""
 	}
 	return vet.CollapseOneLine(d.printable(o.SessionStartRetention(ctx, o.Home, now)), 160)
+}
+
+func extractSessionGC(ctx context.Context, d Deps, o Options, root string, now time.Time) string {
+	if o.SessionStartGC == nil {
+		return ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return ""
+	}
+	raw := o.SessionStartGC(ctx, o.Home, root, now)
+	collapsed := vet.CollapseOneLine(d.printable(vet.CollapseOneLine(raw, 0)), 0)
+	return truncateUTF8Bytes(collapsed, 160)
 }
 
 // CollectSessionGitSummary gathers branch and dirty Go counts for SESSION_START.
@@ -238,6 +254,8 @@ func trimSessionStartCapsuleStep(cap *telemetry.SessionStartCapsule) bool {
 		cap.DailyAlert = ""
 	case cap.Retention != "":
 		cap.Retention = ""
+	case cap.GC != "":
+		cap.GC = ""
 	case cap.Scaffold != "":
 		cap.Scaffold = ""
 	case len(cap.Status.Branch) > 24:

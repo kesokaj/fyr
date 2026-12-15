@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
@@ -1909,5 +1910,87 @@ func TestSessionStartPartialScaffoldAdvisory(t *testing.T) {
 	unscaf := makePhase1GitRepo(t)
 	if msgUnscaf := runStart(unscaf); strings.Contains(msgUnscaf, "partial-scaffold:") {
 		t.Errorf("unscaffolded repo emitted partial-scaffold advisory:\n%s", msgUnscaf)
+	}
+}
+
+func TestSessionStartGCAndTrim(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	repo := makePhase1GitRepo(t)
+	fixedNow := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+
+	if got := extractSessionGC(nil, Deps{}, Options{Home: home}, repo, fixedNow); got != "" {
+		t.Fatalf("nil callback returned %q, want empty", got)
+	}
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceledCalls := 0
+	if got := extractSessionGC(canceledCtx, Deps{}, Options{
+		Home: home,
+		SessionStartGC: func(context.Context, string, string, time.Time) string {
+			canceledCalls++
+			return "should not run"
+		},
+	}, repo, fixedNow); got != "" || canceledCalls != 0 {
+		t.Fatalf("canceled ctx got=%q calls=%d, want empty and 0", got, canceledCalls)
+	}
+
+	var gotHome, gotRoot string
+	var gotNow time.Time
+	sanitized := extractSessionGC(nil, Deps{}, Options{
+		Home: home,
+		SessionStartGC: func(ctx context.Context, h, r string, now time.Time) string {
+			gotHome, gotRoot, gotNow = h, r, now
+			return "gc:\x1b[31m  2 expired\n\t" + strings.Repeat("x", 200)
+		},
+	}, repo, fixedNow)
+	if gotHome != home || gotRoot != repo || !gotNow.Equal(fixedNow) {
+		t.Fatalf("callback args = (%q, %q, %v), want (%q, %q, %v)", gotHome, gotRoot, gotNow, home, repo, fixedNow)
+	}
+	if len(sanitized) > 160 || !utf8.ValidString(sanitized) || strings.ContainsAny(sanitized, "\n\t\x1b") {
+		t.Fatalf("extractSessionGC sanitized = %q (len=%d)", sanitized, len(sanitized))
+	}
+
+	var buf bytes.Buffer
+	err := HandleSessionStart(context.Background(), Deps{}, Options{
+		Home:    home,
+		NowFunc: func() time.Time { return fixedNow },
+		SessionStartGC: func(_ context.Context, _, _ string, _ time.Time) string {
+			return "4 entries swept"
+		},
+	}, repo, HookInput{}, &buf)
+	if err != nil {
+		t.Fatalf("HandleSessionStart: %v", err)
+	}
+	var out PreInvocationOutput
+	if err := json.Unmarshal(buf.Bytes(), &out); err != nil || len(out.InjectSteps) != 1 || out.InjectSteps[0].SystemMessage == nil {
+		t.Fatalf("unexpected HandleSessionStart output: %+v (%v)", out, err)
+	}
+	if msg := out.InjectSteps[0].SystemMessage.SystemMessage; !strings.Contains(msg, "GC:        4 entries swept") {
+		t.Fatalf("capsule missing GC line:\n%s", msg)
+	}
+
+	// Trimming keeps capsule <= SessionStartMaxBytes and clears cap.GC when tight.
+	cap := telemetry.SessionStartCapsule{
+		Surface: "SESSION_START",
+		Date:    "2026-12-15",
+		Plan:    strings.Repeat("P", 70),
+		Now:     []string{strings.Repeat("N", 1200)},
+		GC:      strings.Repeat("G", 150),
+		Status:  telemetry.SessionGitSummary{Branch: "main"},
+	}
+	fitted := FitSessionStartCapsule(&cap, SessionStartMaxBytes)
+	if len(fitted) > SessionStartMaxBytes || !utf8.ValidString(fitted) {
+		t.Fatalf("FitSessionStartCapsule exceeded cap: len=%d", len(fitted))
+	}
+	tightCap := telemetry.SessionStartCapsule{
+		Surface: "SESSION_START",
+		Date:    "2026-12-15",
+		GC:      strings.Repeat("G", 140),
+		Status:  telemetry.SessionGitSummary{Branch: "main"},
+	}
+	tight := FitSessionStartCapsule(&tightCap, 160)
+	if len(tight) > 160 || tightCap.GC != "" {
+		t.Fatalf("FitSessionStartCapsule did not drop GC when tight: len=%d gc=%q", len(tight), tightCap.GC)
 	}
 }

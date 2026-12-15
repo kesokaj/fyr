@@ -275,6 +275,7 @@ func RenderSessionStartCapsule(cap *SessionStartCapsule) string {
 	writeKV(&sb, "Plan", cap.Plan)
 	writeKV(&sb, "Daily", cap.DailyAlert)
 	writeKV(&sb, "Retention", cap.Retention)
+	writeKV(&sb, "GC", cap.GC)
 	writeKV(&sb, "Scaffold", cap.Scaffold)
 	if len(cap.Now) > 0 {
 		sb.WriteString("Now:\n")
@@ -407,6 +408,7 @@ type SessionStartCapsule struct {
 	Now        []string          `json:"now,omitempty"`
 	DailyAlert string            `json:"dailyAlert,omitempty"`
 	Retention  string            `json:"retention,omitempty"`
+	GC         string            `json:"gc,omitempty"`
 	Scaffold   string            `json:"scaffold,omitempty"`
 	Status     SessionGitSummary `json:"status"`
 }

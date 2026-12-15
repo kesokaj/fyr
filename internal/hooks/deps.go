@@ -154,6 +154,7 @@ type Options struct {
 	FormatContractDigest  func(dir, home string, paths []string, maxBytes int) string
 	SkillCatalog          func(home string) []vet.SkillMeta
 	SessionStartRetention func(ctx context.Context, home string, now time.Time) string
+	SessionStartGC        func(ctx context.Context, home, root string, now time.Time) string
 	HookDeadline          time.Duration
 	HookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
 	NowFunc               func() time.Time

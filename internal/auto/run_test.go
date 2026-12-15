@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -724,4 +725,99 @@ func TestAutoBackgroundRunHarness2Telemetry(t *testing.T) {
 	if row.KickoffBytes <= 0 || row.EvidenceDropped <= 0 || row.DraftsInvalid != 1 || row.EvalSessionsSaved != 18 || row.DupShortCircuits != 1 {
 		t.Fatalf("background_runs v16 telemetry = %+v, want KickoffBytes>0, EvidenceDropped>0, DraftsInvalid=1, EvalSessionsSaved=18, DupShortCircuits=1", row)
 	}
+}
+
+func TestAutoDailyGC(t *testing.T) {
+	t.Parallel()
+
+	t.Run("normal_invocation_leaves_runs_json_untouched", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		runsPath := filepath.Join(dir(home), "runs.json")
+		var gotNow time.Time
+		var calls int
+		var runsBeforeGC []byte
+		o.GC = func(now time.Time) error {
+			calls++
+			gotNow = now
+			var err error
+			runsBeforeGC, err = os.ReadFile(runsPath)
+			if err != nil {
+				t.Fatalf("read runs.json during GC: %v", err)
+			}
+			return nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v\nout=%s", err, out.String())
+		}
+		if calls != 1 || !gotNow.Equal(runAt) {
+			t.Fatalf("GC calls=%d gotNow=%v, want 1 and %v", calls, gotNow, runAt)
+		}
+		runsAfterGC, err := os.ReadFile(runsPath)
+		if err != nil {
+			t.Fatalf("read runs.json after GC: %v", err)
+		}
+		if !bytes.Equal(runsBeforeGC, runsAfterGC) {
+			t.Fatalf("runs.json changed during GC:\nbefore: %s\nafter:  %s", runsBeforeGC, runsAfterGC)
+		}
+		if strings.Contains(strings.ToLower(string(runsAfterGC)), "gc") {
+			t.Fatalf("runs.json unexpectedly contains gc field: %s", runsAfterGC)
+		}
+	})
+
+	t.Run("dry_run_and_nil_skip", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		calls := 0
+		o.GC = func(time.Time) error {
+			calls++
+			return nil
+		}
+		if err := Run(o, true); err != nil {
+			t.Fatalf("dryRun=true: %v", err)
+		}
+		if calls != 0 {
+			t.Fatalf("dryRun=true invoked GC %d times, want 0", calls)
+		}
+		oDry := o
+		oDry.DryRun = true
+		if err := Run(oDry, false); err != nil {
+			t.Fatalf("Options.DryRun=true: %v", err)
+		}
+		if calls != 0 {
+			t.Fatalf("Options.DryRun=true invoked GC %d times, want 0", calls)
+		}
+		oNil := runOpts(home, &out)
+		oNil.GC = nil
+		if err := Run(oNil, false); err != nil {
+			t.Fatalf("nil GC: %v", err)
+		}
+	})
+
+	t.Run("error_logged_without_failing_sweep", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.GC = func(time.Time) error {
+			return errors.New("gc failed\nsecond line")
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run failed on GC error: %v", err)
+		}
+		const wantMsg = "gc: gc failed second line"
+		if !strings.Contains(out.String(), wantMsg) {
+			t.Fatalf("stdout missing %q:\n%s", wantMsg, out.String())
+		}
+		if logBody := logOf(t, home); !strings.Contains(logBody, wantMsg) {
+			t.Fatalf("auto.log missing %q:\n%s", wantMsg, logBody)
+		}
+	})
 }

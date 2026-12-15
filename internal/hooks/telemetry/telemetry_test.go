@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -344,5 +345,35 @@ func TestTelemetryFilesNoAddedSecretPatterns(t *testing.T) {
 				t.Errorf("%s:%d matched secret pattern", rel, i+1)
 			}
 		}
+	}
+}
+
+func TestSessionStartRenderGC(t *testing.T) {
+	t.Parallel()
+	withGC := RenderSessionStartCapsule(&SessionStartCapsule{
+		Surface: "SESSION_START",
+		Date:    "2026-12-15",
+		GC:      "3 expired entries cleaned",
+		Status:  SessionGitSummary{Branch: "main"},
+	})
+	if !strings.Contains(withGC, "GC:        3 expired entries cleaned\n") {
+		t.Fatalf("RenderSessionStartCapsule missing aligned GC line:\n%s", withGC)
+	}
+	emptyGC := RenderSessionStartCapsule(&SessionStartCapsule{
+		Surface: "SESSION_START",
+		Date:    "2026-12-15",
+		GC:      "  \t ",
+		Status:  SessionGitSummary{Branch: "main"},
+	})
+	if strings.Contains(emptyGC, "GC:") {
+		t.Fatalf("RenderSessionStartCapsule rendered blank GC line:\n%s", emptyGC)
+	}
+	rawWith, err := json.Marshal(SessionStartCapsule{Surface: "SESSION_START", Date: "2026-12-15", GC: "ok"})
+	if err != nil || !strings.Contains(string(rawWith), `"gc":"ok"`) {
+		t.Fatalf("json.Marshal with GC = (%s, %v)", rawWith, err)
+	}
+	rawEmpty, err := json.Marshal(SessionStartCapsule{Surface: "SESSION_START", Date: "2026-12-15"})
+	if err != nil || strings.Contains(string(rawEmpty), `"gc"`) {
+		t.Fatalf("json.Marshal empty GC should omit gc: (%s, %v)", rawEmpty, err)
 	}
 }

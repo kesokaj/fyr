@@ -47,6 +47,7 @@ type Options struct {
 	BrainSpecBodies       func(dir, home string, paths []string) []SpecContractSource                          // optional callback returning current SPEC-* and accepted ADR-* sources
 	SkillCatalog          func(home string) []SkillMeta                                                        // optional callback for --vet and --hook
 	SessionStartRetention func(ctx context.Context, home string, now time.Time) string                         // optional callback for session-start retention
+	SessionStartGC        func(ctx context.Context, home, root string, now time.Time) string                   // optional callback for session-start auto-GC
 	hookDeadline          time.Duration
 	hookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
 	nowFunc               func() time.Time
