@@ -75,21 +75,21 @@ func TestModelClassification22Lineup(t *testing.T) {
 		}
 	}
 
-	builderFlashPick, err := PickFromEntries(entries, nil, "builder", "flash")
-	if err != nil || byID[builderFlashPick.Model].Tier != "flash" {
-		t.Errorf("builder:flash = %+v (err=%v), want flash-tier Gemini model", builderFlashPick, err)
+	builderPick, err := PickFromEntries(entries, nil, "builder", "flash")
+	if err != nil || !strings.HasPrefix(builderPick.Model, "gemini-") {
+		t.Errorf("builder (legacy flash tier ignored) = %+v (err=%v), want Gemini model", builderPick, err)
 	}
-	builderLightPick, err := PickFromEntries(entries, nil, "mechanical", "light")
-	if err != nil || builderLightPick.Model != "gemini-2.5-flash-lite-low" {
-		t.Errorf("mechanical:light = %+v (err=%v), want gemini-2.5-flash-lite-low", builderLightPick, err)
+	mechPick, err := PickFromEntries(entries, nil, "mechanical", "light")
+	if err != nil || strings.HasSuffix(mechPick.Model, "-xhigh") || strings.Contains(mechPick.Model, "orchestrator") {
+		t.Errorf("mechanical = %+v (err=%v), want non-xhigh non-orchestrator model", mechPick, err)
 	}
-	for _, rt := range StandardRoleTiers {
-		p, err := PickFromEntries(entries, nil, rt[0], rt[1])
+	for _, role := range StandardRoles {
+		p, err := PickFromEntries(entries, nil, role, "")
 		if err != nil {
-			t.Fatalf("pick(%s,%s): %v", rt[0], rt[1], err)
+			t.Fatalf("pick(%s): %v", role, err)
 		}
 		if strings.Contains(p.Model, "orchestrator") || strings.Contains(p.Model, "gpt-oss") {
-			t.Errorf("pick(%s,%s) chose forbidden model %q", rt[0], rt[1], p.Model)
+			t.Errorf("pick(%s) chose forbidden model %q", role, p.Model)
 		}
 	}
 }
@@ -160,20 +160,20 @@ func TestChangelogContextWindowPrecedence(t *testing.T) {
 
 func TestResolveScopeRoleAndTier(t *testing.T) {
 	t.Parallel()
-	docsRole, docsTier, _ := ResolveScopeRoleAndTier([]string{"README.md", "SDD.md"}, "clarify section")
-	if docsRole != "mechanical" || docsTier != "flash" {
-		t.Errorf("docs scope = (%s,%s), want (mechanical,flash)", docsRole, docsTier)
+	docsRole, _ := ResolveScopeRole([]string{"README.md", "SDD.md"}, "clarify section")
+	if docsRole != "mechanical" {
+		t.Errorf("docs scope = %s, want mechanical", docsRole)
 	}
 	secRole, secTier, _ := ResolveScopeRoleAndTier([]string{"internal/search/hook.go"}, "update guard")
-	if secRole != "builder" || secTier != "pro" {
-		t.Errorf("hook scope = (%s,%s), want (builder,pro)", secRole, secTier)
+	if secRole != "builder" || secTier != "" {
+		t.Errorf("hook scope = (%s,%q), want (builder,\"\")", secRole, secTier)
 	}
-	archRole, archTier, _ := ResolveScopeRoleAndTier([]string{"cmd/fyr/a.go"}, "architecture refactor")
-	if archRole != "builder" || archTier != "pro" {
-		t.Errorf("architecture scope = (%s,%s), want (builder,pro)", archRole, archTier)
+	archRole, _ := ResolveScopeRole([]string{"cmd/fyr/a.go"}, "architecture refactor")
+	if archRole != "builder" {
+		t.Errorf("architecture scope = %s, want builder", archRole)
 	}
 	smallRole, smallTier, _ := ResolveScopeRoleAndTier([]string{"cmd/fyr/a.go", "cmd/fyr/b.go"}, "add flag")
-	if smallRole != "builder" || smallTier != "flash" {
-		t.Errorf("small code scope = (%s,%s), want (builder,flash)", smallRole, smallTier)
+	if smallRole != "builder" || smallTier != "" {
+		t.Errorf("small code scope = (%s,%q), want (builder,\"\")", smallRole, smallTier)
 	}
 }

@@ -28,8 +28,8 @@ func TestResolveRoleModelForHome(t *testing.T) {
 		t.Fatalf("builder pro: got m=%q note=%q err=%v", m, note, err)
 	}
 	mFlash, _, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{Home: home, AgyPath: "agy", Role: "builder", Tier: "flash", PersistPools: true, ListModels: listFn})
-	if err != nil || mFlash != "gemini-3.8-flash-high" {
-		t.Fatalf("builder flash: got %q err=%v, want gemini-3.8-flash-high", mFlash, err)
+	if err != nil || mFlash != "gemini-4-carbon-high" {
+		t.Fatalf("builder (legacy flash tier ignored): got %q err=%v, want gemini-4-carbon-high", mFlash, err)
 	}
 
 	usageFn := func(ctx context.Context, agy string) (string, error) {
@@ -43,8 +43,8 @@ func TestResolveRoleModelForHome(t *testing.T) {
 		t.Fatalf("judge healthy quota: got m=%q note=%q err=%v", jModel, jNote, err)
 	}
 	vModel, _, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{Home: home, AgyPath: "agy", Role: "verifier", Tier: "sonnet", PersistPools: true, ListModels: listFn, UsageProbe: usageFn})
-	if err != nil || vModel != "claude-sonnet-5-5-high" {
-		t.Fatalf("verifier sonnet healthy quota: got %q err=%v, want claude-sonnet-5-5-high", vModel, err)
+	if err != nil || vModel != "claude-opus-5-5-high" {
+		t.Fatalf("verifier (legacy sonnet tier ignored): got %q err=%v, want claude-opus-5-5-high", vModel, err)
 	}
 
 	usageFn = func(ctx context.Context, agy string) (string, error) {
@@ -58,8 +58,8 @@ func TestResolveRoleModelForHome(t *testing.T) {
 		t.Fatalf("judge low quota fallback: got m=%q note=%q err=%v", fbModel, fbNote, err)
 	}
 	fbFlash, fbFlashNote, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{Home: home, AgyPath: "agy", Role: "reviewer", Tier: "flash", PersistPools: true, ListModels: listFn, UsageProbe: usageFn})
-	if err != nil || fbFlash != "gemini-3.8-flash-high" || !strings.Contains(fbFlashNote, "fallback to Gemini") {
-		t.Fatalf("reviewer flash low quota fallback: got m=%q note=%q err=%v", fbFlash, fbFlashNote, err)
+	if err != nil || fbFlash != "gemini-4-carbon-high" || !strings.Contains(fbFlashNote, "fallback to Gemini") {
+		t.Fatalf("reviewer low quota fallback (legacy flash tier ignored): got m=%q note=%q err=%v", fbFlash, fbFlashNote, err)
 	}
 
 	expModel, expNote, _ := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{Home: home, AgyPath: "agy", Role: "judge", Tier: "pro", ExplicitModel: "custom-model", PersistPools: true, ListModels: listFn, UsageProbe: usageFn})

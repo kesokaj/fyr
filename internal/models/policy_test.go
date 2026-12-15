@@ -417,20 +417,25 @@ func TestColdStartHyperPriorExploreBonusNonXHighSkewAndBenchCalibration(t *testi
 		t.Fatalf("1/1 newcomer outranked 94/100 proven peer")
 	}
 
-	// 2. Family-tier hyper-prior boosts cold-start newcomer toward peerMean-0.05 (clamped [0.65, 0.85]) + 0.5*peerEffBonus.
-	coldPeer := CatalogEntry{ID: "gemini-4-beta-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"}
-	entries := []CatalogEntry{proven, coldPeer}
+	// 2. Family-subfamily hyper-prior boosts same-subfamily cold-start sibling toward peerMean-0.05 (clamped [0.65, 0.85]) + 0.5*peerEffBonus,
+	//    while leaving unrelated subfamilies at their neutral RoleBaseline.
+	coldSameSub := CatalogEntry{ID: "gemini-4-alpha-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"}
+	coldOtherSub := CatalogEntry{ID: "gemini-4-beta-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"}
+	entries := []CatalogEntry{proven, coldSameSub, coldOtherSub}
 	populateEntryScores(entries, nil)
-	if entries[1].Score == nil {
-		t.Fatal("coldPeer score is nil")
+	if entries[1].Score == nil || entries[2].Score == nil {
+		t.Fatal("cold peer score is nil")
 	}
-	// peerMean = 0.94 -> clamp(0.94-0.05, 0.65, 0.85) = 0.85 + 0.01 (high effort) = 0.86.
+	// peerMean = 0.94 -> clamp(0.94-0.05, 0.65, 0.85) = 0.85 + 0.01 (xhigh effort) = 0.86.
 	if math.Abs(entries[1].Score.PriorMean-0.86) > 1e-3 {
-		t.Errorf("coldPeer hyper-prior PriorMean = %v, want 0.86", entries[1].Score.PriorMean)
+		t.Errorf("coldSameSub hyper-prior PriorMean = %v, want 0.86", entries[1].Score.PriorMean)
 	}
 	wantEff := roundScore(0.5 * EfficiencyBonus(proven.Evidence))
 	if math.Abs(entries[1].Score.EfficiencyBonus-wantEff) > 1e-3 {
-		t.Errorf("coldPeer inherited EfficiencyBonus = %v, want %v", entries[1].Score.EfficiencyBonus, wantEff)
+		t.Errorf("coldSameSub inherited EfficiencyBonus = %v, want %v", entries[1].Score.EfficiencyBonus, wantEff)
+	}
+	if math.Abs(entries[2].Score.PriorMean-0.66) > 1e-3 || entries[2].Score.EfficiencyBonus != 0 {
+		t.Errorf("coldOtherSub unexpectedly inherited alpha hyper-prior: %+v", entries[2].Score)
 	}
 
 	// 3. verifier:flash / mechanical:flash sample-skew fix: 100/100 xhigh must NOT beat healthy high/medium peer,
@@ -579,7 +584,7 @@ func TestRound2PolicyStoreSecurityAndCatalogFailClosed(t *testing.T) {
 	seed := Catalog{
 		UpdatedAt: now.Add(-time.Hour).Format(time.RFC3339),
 		Entries:   entries,
-		Picks:     map[string]RolePick{"judge:pro": {Role: "judge", Tier: "pro", Model: "gemini-4-alpha-high", Reason: "sentinel"}},
+		Picks:     map[string]RolePick{"judge": {Role: "judge", Model: "gemini-4-alpha-high", Reason: "sentinel"}},
 	}
 	corrHome := t.TempDir()
 	if err := SaveCatalog(corrHome, seed); err != nil {
@@ -605,8 +610,8 @@ func TestRound2PolicyStoreSecurityAndCatalogFailClosed(t *testing.T) {
 	}
 
 	gotChangelog := EnrichCatalogChangelog(context.Background(), corrHome, "", seed)
-	if gotChangelog.Picks["judge:pro"].Model != "gemini-4-alpha-high" || gotChangelog.Picks["judge:pro"].Reason != "sentinel" {
-		t.Fatalf("EnrichCatalogChangelog recomputed picks with default policy on corrupt policy: %+v", gotChangelog.Picks["judge:pro"])
+	if gotChangelog.Picks["judge"].Model != "gemini-4-alpha-high" || gotChangelog.Picks["judge"].Reason != "sentinel" {
+		t.Fatalf("EnrichCatalogChangelog recomputed picks with default policy on corrupt policy: %+v", gotChangelog.Picks["judge"])
 	}
 	afterChangelogBytes, _ := os.ReadFile(CatalogPath(corrHome))
 	if string(afterChangelogBytes) != string(beforeBytes) {
@@ -621,8 +626,8 @@ func TestRound2PolicyStoreSecurityAndCatalogFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	enriched := EnrichCatalogChangelog(context.Background(), polHome, "", seed)
-	if enriched.Picks["judge:pro"].Model != "gemini-4-alpha-high" {
-		t.Errorf("EnrichCatalogChangelog ignored disabled_families: judge:pro = %+v", enriched.Picks["judge:pro"])
+	if enriched.Picks["judge"].Model != "gemini-4-alpha-high" {
+		t.Errorf("EnrichCatalogChangelog ignored disabled_families: judge = %+v", enriched.Picks["judge"])
 	}
 	if pick, err := PickFromCatalogForHome(polHome, seed, "judge", "pro"); err != nil || pick.Model != "gemini-4-alpha-high" {
 		t.Errorf("PickFromCatalogForHome(disabled anthropic) = (%+v, %v), want gemini-4-alpha-high", pick, err)
@@ -635,14 +640,14 @@ func TestRound2PolicyStoreSecurityAndCatalogFailClosed(t *testing.T) {
 func TestRound2ScoringMonotonicityPolicyPickAndStrictBench(t *testing.T) {
 	t.Parallel()
 
-	// 1. Monotonicity: n=1, s=1 (0 work latency) scores >= identical n=0 peer, while staying < 94/100 proven peer.
+	// 1. Monotonicity: n=1, s=1 (0 work latency) scores >= identical n=0 same-subfamily peer, while staying < 94/100 proven peer.
 	proven := CatalogEntry{ID: "gemini-4-alpha-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active",
 		Evidence: ModelEvidence{DecayedRuns: 100, DecayedSuccesses: 94, MeanTokenEfficiency: 5.0, WorkMeanSeconds: 10,
 			BuilderEvidence: RoleEvidence{Runs: 100, Pass: 94, DecayedRuns: 100, DecayedSuccesses: 94}}}
-	coldZero := CatalogEntry{ID: "gemini-4-beta-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"}
-	oneOfOne := CatalogEntry{ID: "gemini-4-gamma-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active",
+	coldZero := CatalogEntry{ID: "gemini-4-alpha-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"}
+	oneOfOne := CatalogEntry{ID: "gemini-4-alpha-max", Family: "gemini", Tier: "pro", Effort: "max", Status: "active",
 		Evidence: ModelEvidence{DecayedRuns: 1, DecayedSuccesses: 1}}
-	peers := computePeerTierStats([]CatalogEntry{proven, coldZero, oneOfOne})
+	peers := computePeerSubfamilyStats([]CatalogEntry{proven, coldZero, oneOfOne})
 	sZero := scoreCandidateWithPeers(coldZero, "builder", "pro", 101, nil, peers)
 	sOne := scoreCandidateWithPeers(oneOfOne, "builder", "pro", 101, nil, peers)
 	sProven := scoreCandidateWithPeers(proven, "builder", "pro", 101, nil, peers)
@@ -878,3 +883,234 @@ func TestPolicyModelGlobsAndRolePins(t *testing.T) {
 }
 
 func strPtr(s string) *string { return &s }
+
+func TestPolicyNoGemini3FlashLeak(t *testing.T) {
+	t.Parallel()
+	entries := []CatalogEntry{
+		{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"},
+		{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-medium", DisplayName: "Gemini 4 Carbon (Medium)", Family: "gemini", Tier: "pro", Effort: "medium", Status: "active"},
+		{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+		{ID: "gemini-3.8-flash-high", DisplayName: "Gemini 3.8 Flash (High)", Family: "gemini", Tier: "flash", Effort: "high", Status: "active"},
+		{ID: "gemini-3.1-pro-low", DisplayName: "Gemini 3.1 Pro (Low)", Family: "gemini", Tier: "pro", Effort: "low", Status: "active"},
+		{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "claude-sonnet-5-5-high", DisplayName: "Claude Sonnet 5.5 (High)", Family: "anthropic", Tier: "flash", Effort: "high", Status: "active"},
+		{ID: "gemini-pro-orchestrator-neon", DisplayName: "Orchestrator (Neon)", Family: "gemini", Tier: "pro", Effort: "orchestrator", InteractiveOnly: true, Status: "active"},
+	}
+	for i := range entries {
+		ApplyModelProfile(&entries[i])
+	}
+	healthyPools := []Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 80},
+	}
+	strictGem4Pol := Policy{
+		DisabledFamilies: []string{"anthropic", "other"},
+		DisabledModels:   []string{"gemini-1*", "gemini-2*", "gemini-3*"},
+		AllowedModels:    []string{"gemini-4-*", "gemini-pro-orchestrator*"},
+		FailoverPolicy:   "strict",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+		RolePreferences: map[string]RolePreference{
+			"reviewer": {Subfamily: "neon", Effort: "high"},
+		},
+	}
+
+	// 1. Even when caller passes legacy tier="flash" and cross_subfamily skips preferred subfamily "neon",
+	//    reviewer picks an allowed Gemini 4 non-neon peer — NEVER gemini-3.8-flash-medium or Claude.
+	for _, legacyTier := range []string{"", "pro", "flash"} {
+		pick, err := PickFromEntriesWithPolicy(entries, nil, healthyPools, "reviewer", legacyTier, PickRequest{
+			CallerModel: "gemini-4-neon-xhigh",
+			Policy:      &strictGem4Pol,
+		})
+		if err != nil {
+			t.Fatalf("tier=%q strictGem4Pol pick failed: %v", legacyTier, err)
+		}
+		if !strings.HasPrefix(pick.Model, "gemini-4-") || strings.Contains(pick.Model, "neon") {
+			t.Fatalf("tier=%q leaked model %q (sub=%q), want non-neon gemini-4-*", legacyTier, pick.Model, pick.Subfamily)
+		}
+	}
+
+	// 2. Under failover_policy="warn" with Gemini exhausted, disabled_models & allowed_models are NEVER bypassed.
+	warnGem4Pol := strictGem4Pol
+	warnGem4Pol.FailoverPolicy = "warn"
+	gemZero := []Pool{
+		{Name: "Gemini Models", Five: 0, Week: 0},
+		{Name: "Claude and GPT models", Five: 90, Week: 90},
+	}
+	if pick, err := PickFromEntriesWithPolicy(entries, nil, gemZero, "reviewer", "flash", PickRequest{
+		CallerModel: "gemini-4-neon-xhigh",
+		Policy:      &warnGem4Pol,
+	}); err == nil || (!errors.Is(err, ErrAllPoolsExhausted) && !errors.Is(err, ErrPolicyBlocked)) {
+		t.Fatalf("warn with exhausted gemini and gemini-4-* allowlist: got (%+v, %v), want fail-closed error", pick, err)
+	}
+
+	// 3. Even when all Gemini 4 models are absent and failover_policy="warn", gemini-3.8-flash-medium is NEVER picked.
+	onlyLegacyEntries := []CatalogEntry{
+		{ID: "gemini-3.8-flash-medium", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+		{ID: "gemini-3.1-pro-low", Family: "gemini", Tier: "pro", Effort: "low", Status: "active"},
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-pro-orchestrator-neon", Family: "gemini", Tier: "pro", Effort: "orchestrator", InteractiveOnly: true, Status: "active"},
+	}
+	if pick, err := PickFromEntriesWithPolicy(onlyLegacyEntries, nil, healthyPools, "reviewer", "flash", PickRequest{
+		CallerModel: "gemini-4-neon-xhigh",
+		Policy:      &warnGem4Pol,
+	}); err == nil {
+		t.Fatalf("warn on only-blocked catalog picked %+v, want fail-closed error", pick)
+	}
+
+	// 4. Without disabled_models/allowed_models, dropping e.Tier==ctx.tier prevents leaking gemini-3.8-flash-medium
+	//    when legacy tier="flash" is passed on a mixed Gemini 4 + Gemini 3.8 catalog.
+	noAnthOnly := DefaultPolicy()
+	noAnthOnly.DisabledFamilies = []string{"anthropic"}
+	noAnthOnly.DiversityMode = "cross_subfamily"
+	noAnthOnly.RolePreferences = map[string]RolePreference{"reviewer": {Subfamily: "neon", Effort: "high"}}
+	pickNoTierFilter, err := PickFromEntriesWithPolicy(entries, nil, healthyPools, "reviewer", "flash", PickRequest{
+		CallerModel: "gemini-4-neon-xhigh",
+		Policy:      &noAnthOnly,
+	})
+	if err != nil {
+		t.Fatalf("noAnthOnly reviewer pick failed: %v", err)
+	}
+	if !strings.HasPrefix(pickNoTierFilter.Model, "gemini-4-") {
+		t.Fatalf("tier=flash leaked %q instead of Gemini 4 peer", pickNoTierFilter.Model)
+	}
+}
+
+func TestRoleOnlyPicksAndFallbackOrder(t *testing.T) {
+	t.Parallel()
+	entries := []CatalogEntry{
+		{ID: "gemini-4-neon-xhigh", DisplayName: "Gemini 4 Neon (XHigh)", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active"},
+		{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-neon-medium", DisplayName: "Gemini 4 Neon (Medium)", Family: "gemini", Tier: "pro", Effort: "medium", Status: "active"},
+		{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active",
+			Evidence: ModelEvidence{DecayedRuns: 20, DecayedSuccesses: 20}},
+		{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+	}
+	for i := range entries {
+		ApplyModelProfile(&entries[i])
+	}
+	healthyPools := []Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 80},
+	}
+
+	// 1. StandardRoles has 10 roles and BuildCatalog populates exactly 10 plain-role keys in Catalog.Picks (zero "role:tier" keys).
+	if len(StandardRoles) != 10 {
+		t.Fatalf("len(StandardRoles) = %d, want 10", len(StandardRoles))
+	}
+	cat := BuildCatalog(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC), entries, nil, nil)
+	if len(cat.Picks) != 10 {
+		t.Fatalf("len(cat.Picks) = %d, want 10 plain-role keys: %v", len(cat.Picks), cat.Picks)
+	}
+	for _, role := range StandardRoles {
+		if p, ok := cat.Picks[role]; !ok || p.Model == "" {
+			t.Errorf("cat.Picks missing plain role %q: %+v", role, p)
+		}
+	}
+	for k := range cat.Picks {
+		if strings.Contains(k, ":") {
+			t.Errorf("cat.Picks still contains legacy role:tier key %q", k)
+		}
+	}
+
+	// 2. LoadCatalog strips legacy "role:tier" keys cleanly on load while keeping plain-role picks.
+	home := t.TempDir()
+	catPath := CatalogPath(home)
+	if err := os.MkdirAll(filepath.Dir(catPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	legacyJSON := `{"entries":[{"id":"gemini-4-carbon-high","family":"gemini","tier":"pro","effort":"high","status":"active"}],"picks":{"builder:pro":{"role":"builder","tier":"pro","model":"gemini-4-carbon-high"},"builder":{"role":"builder","model":"gemini-4-carbon-high"}}}`
+	if err := os.WriteFile(catPath, []byte(legacyJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, ok, err := LoadCatalog(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadCatalog legacy picks: ok=%v err=%v", ok, err)
+	}
+	if _, hasLegacy := loaded.Picks["builder:pro"]; hasLegacy {
+		t.Errorf("LoadCatalog retained legacy builder:pro key: %+v", loaded.Picks)
+	}
+	if loaded.Picks["builder"].Model != "gemini-4-carbon-high" {
+		t.Errorf("LoadCatalog dropped plain builder pick: %+v", loaded.Picks)
+	}
+
+	// 3. Priority 1: concrete Model pin wins over higher-evidence peer (carbon 20/20).
+	pol := Policy{
+		DisabledFamilies: []string{"anthropic"},
+		FailoverPolicy:   "strict",
+		DiversityMode:    "cross_subfamily",
+		QuotaShedding:    QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+		RolePreferences: map[string]RolePreference{
+			"planner": {
+				Model:          "gemini-4-neon-xhigh",
+				FallbackModels: []string{"gemini-4-hydrogen-high", "gemini-4-carbon-high"},
+				Subfamily:      "carbon",
+				Effort:         "high",
+			},
+			"reviewer": {
+				Model:          "gemini-4-neon-xhigh",
+				FallbackModels: []string{"gemini-4-hydrogen-high", "gemini-4-carbon-high"},
+				Subfamily:      "carbon",
+				Effort:         "high",
+			},
+		},
+	}
+	pExact, err := PickFromEntriesWithPolicy(entries, nil, healthyPools, "planner", "", PickRequest{Policy: &pol})
+	if err != nil || pExact.Model != "gemini-4-neon-xhigh" {
+		t.Fatalf("priority 1 exact Model = (%+v, %v), want gemini-4-neon-xhigh", pExact, err)
+	}
+
+	// 4. Same-stem effort shedding: soft (<40%) sheds neon-xhigh -> neon-high; hard (<20%) sheds -> neon-medium.
+	softPools := []Pool{{Name: "Gemini Models", Five: 35, Week: 80}}
+	pSoft, err := PickFromEntriesWithPolicy(entries, nil, softPools, "planner", "", PickRequest{Policy: &pol})
+	if err != nil || pSoft.Model != "gemini-4-neon-high" || pSoft.ShedTier != "soft" {
+		t.Fatalf("same-stem soft shed = (%+v, %v), want gemini-4-neon-high shed=soft", pSoft, err)
+	}
+	hardPools := []Pool{{Name: "Gemini Models", Five: 15, Week: 80}}
+	pHard, err := PickFromEntriesWithPolicy(entries, nil, hardPools, "planner", "", PickRequest{Policy: &pol})
+	if err != nil || pHard.Model != "gemini-4-neon-medium" || pHard.ShedTier != "hard" {
+		t.Fatalf("same-stem hard shed = (%+v, %v), want gemini-4-neon-medium shed=hard", pHard, err)
+	}
+
+	// Same-stem shedding NEVER selects a policy-blocked shed target.
+	polBlockHigh := pol
+	polBlockHigh.DisabledModels = []string{"gemini-4-neon-high"}
+	pBlockedShed, err := PickFromEntriesWithPolicy(entries, nil, softPools, "planner", "", PickRequest{Policy: &polBlockHigh})
+	if err != nil || pBlockedShed.Model == "gemini-4-neon-high" || pBlockedShed.Model != "gemini-4-neon-medium" {
+		t.Fatalf("same-stem shed with neon-high disabled = (%+v, %v), want gemini-4-neon-medium", pBlockedShed, err)
+	}
+
+	// 5. Priority 2: FallbackModels in declared order when Model is diversity-incompatible or absent.
+	pDivFB, err := PickFromEntriesWithPolicy(entries, nil, healthyPools, "reviewer", "", PickRequest{
+		CallerModel: "gemini-4-neon-xhigh",
+		Policy:      &pol,
+	})
+	if err != nil || pDivFB.Model != "gemini-4-hydrogen-high" || pDivFB.DiversitySatisfied != "cross_subfamily" {
+		t.Fatalf("priority 2 diversity FallbackModels[0] = (%+v, %v), want gemini-4-hydrogen-high (declared before higher-evidence carbon)", pDivFB, err)
+	}
+	noNeon := filterEntries(entries, func(e CatalogEntry) bool { return !strings.Contains(e.ID, "neon") })
+	pGoneFB, err := PickFromEntriesWithPolicy(noNeon, nil, healthyPools, "planner", "", PickRequest{Policy: &pol})
+	if err != nil || pGoneFB.Model != "gemini-4-hydrogen-high" || pGoneFB.FallbackReason == "" {
+		t.Fatalf("priority 2 absent-Model FallbackModels[0] = (%+v, %v), want gemini-4-hydrogen-high with FallbackReason", pGoneFB, err)
+	}
+
+	// 6. Priority 3 -> 4: when Model and all FallbackModels are unavailable, fall through to Subfamily/Effort -> score.
+	onlyCarbon := filterEntries(entries, func(e CatalogEntry) bool { return strings.Contains(e.ID, "carbon") })
+	polSubFallthrough := pol
+	polSubFallthrough.RolePreferences = map[string]RolePreference{
+		"planner": {
+			Model:          "gemini-4-neon-xhigh",
+			FallbackModels: []string{"gemini-4-hydrogen-high"},
+			Subfamily:      "carbon",
+			Effort:         "high",
+		},
+	}
+	pSub, err := PickFromEntriesWithPolicy(onlyCarbon, nil, healthyPools, "planner", "", PickRequest{Policy: &polSubFallthrough})
+	if err != nil || pSub.Model != "gemini-4-carbon-high" {
+		t.Fatalf("priority 3 subfamily/effort fallthrough = (%+v, %v), want gemini-4-carbon-high", pSub, err)
+	}
+}

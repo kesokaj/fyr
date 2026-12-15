@@ -72,8 +72,8 @@ func TestVerbModelsCLI(t *testing.T) {
 		"claude-opus-5-5-high",
 		"claude-sonnet-5-5-high",
 		"Role picks:",
-		"builder (pro): gemini-4-carbon-high",
-		"judge (pro): claude-opus-5-5-high",
+		"builder: gemini-4-carbon-high",
+		"judge: claude-opus-5-5-high",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("fyr models missing %q:\n%s", want, out.String())
@@ -257,8 +257,8 @@ func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
 	if got39 == nil || got39.Evidence.WorkRuns != 6 || got39.Evidence.WorkPass != 6 || got39.Evidence.WorkMeanSeconds != 50 {
 		t.Fatalf("gemini-3.9-carbon-high entry = %+v, want 6/6 runs and 50s mean from metrics.db", got39)
 	}
-	if bp := cat.Picks["builder:pro"]; bp.Model != "gemini-3.9-carbon-high" {
-		t.Errorf("builder:pro pick = %+v, want evidence-backed gemini-3.9-carbon-high (6/6 > 1/6)", bp)
+	if bp := cat.Picks["builder"]; bp.Model != "gemini-3.9-carbon-high" {
+		t.Errorf("builder pick = %+v, want evidence-backed gemini-3.9-carbon-high (6/6 > 1/6)", bp)
 	}
 
 	// Verify refreshModelsBestEffort also feeds metrics.Store.ModelEvidence.
@@ -268,8 +268,8 @@ func TestVerbModelsReadsMetricsEvidence(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("LoadCatalog after refreshModelsBestEffort: ok=%v err=%v", ok, err)
 	}
-	if bp := cat2.Picks["builder:pro"]; bp.Model != "gemini-3.9-carbon-high" {
-		t.Errorf("refreshModelsBestEffort builder:pro pick = %+v, want gemini-3.9-carbon-high", bp)
+	if bp := cat2.Picks["builder"]; bp.Model != "gemini-3.9-carbon-high" {
+		t.Errorf("refreshModelsBestEffort builder pick = %+v, want gemini-3.9-carbon-high", bp)
 	}
 
 	// Verify --explain and --pick planner CLI flags work cleanly and reject invalid combinations.
@@ -491,8 +491,8 @@ func TestVerbModelsBenchAndScoreBreakdownCLI(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil || rep.Probed != 3 || rep.Passed != 2 || rep.Failed != 1 {
 		t.Fatalf("BenchReport: err=%v rep=%+v", err, rep)
 	}
-	if got := rep.Picks["builder:pro"].Model; got != "gemini-4-neon-high" {
-		t.Errorf("post-bench builder:pro = %q, want gemini-4-neon-high", got)
+	if got := rep.Picks["builder"].Model; got != "gemini-4-neon-high" {
+		t.Errorf("post-bench builder = %q, want gemini-4-neon-high", got)
 	}
 	ms, err := metrics.Open(metrics.Path(home))
 	if err != nil {

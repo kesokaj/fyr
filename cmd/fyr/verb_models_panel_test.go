@@ -44,8 +44,8 @@ func TestV910ModelsCallerFamilyRolesExhaustedAndDevEval(t *testing.T) {
 	}{
 		{[]string{"models", "--pick", "security", "--caller-family", "anthropic", "--home", home}, "gemini-4-carbon-high"},
 		{[]string{"models", "--pick", "security", "--caller-family", "gemini", "--home", home}, "claude-opus-5-5-high"},
-		{[]string{"models", "--pick", "explorer", "--home", home}, "gemini-3.8-flash-high"},
-		{[]string{"models", "--pick", "documentation", "--home", home}, "gemini-3.8-flash-high"},
+		{[]string{"models", "--pick", "explorer", "--home", home}, "gemini-4-carbon-high"},
+		{[]string{"models", "--pick", "documentation", "--home", home}, "gemini-4-carbon-high"},
 		{[]string{"models", "--pick", "dreamer", "--home", home}, "gemini-4-carbon-high"},
 	} {
 		var out bytes.Buffer
@@ -165,7 +165,7 @@ func TestVerbModelsPickNonXHighForVerifierAndMechanical(t *testing.T) {
 		want string
 	}{
 		{[]string{"models", "--pick", "verifier", "--home", home}, "claude-opus-5-5-high"},
-		{[]string{"models", "--pick", "mechanical", "--home", home}, "gemini-3.8-flash-high"},
+		{[]string{"models", "--pick", "mechanical", "--home", home}, "gemini-4-neon-high"},
 	} {
 		var out bytes.Buffer
 		if err := run(tc.args, &out); err != nil {

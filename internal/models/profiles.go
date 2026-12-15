@@ -93,21 +93,21 @@ func populateDynamicGuidance(e *CatalogEntry) {
 		e.Summary = "Interactive multi-phase orchestrator; excluded from headless routing"
 	case isAnthropicFamily(e.Family):
 		if e.Tier == "pro" {
-			e.BestFor, e.AvoidFor = []string{"judge:pro", "reviewer:pro", "verifier:pro", "architecture"}, []string{"mechanical:flash"}
+			e.BestFor, e.AvoidFor = []string{"judge", "reviewer", "verifier", "architecture"}, []string{"mechanical"}
 		} else {
-			e.BestFor, e.AvoidFor = []string{"judge:flash", "reviewer:flash", "verifier:flash"}, []string{"quota-constrained-bulk"}
+			e.BestFor, e.AvoidFor = []string{"judge", "reviewer", "verifier"}, []string{"quota-constrained-bulk"}
 		}
-		e.Summary = fmt.Sprintf("Dynamic %s %s (%s) cross-family model", e.Family, e.Tier, effLabel)
+		e.Summary = fmt.Sprintf("Dynamic %s (%s) cross-family model", e.Family, effLabel)
 	case isGeminiFamily(e.Family, e.ID):
 		if e.Tier == "pro" {
-			e.BestFor, e.AvoidFor = []string{"builder:pro", "planner:pro", "architecture"}, []string{"mechanical:flash"}
+			e.BestFor, e.AvoidFor = []string{"builder", "planner", "architecture"}, []string{"mechanical"}
 		} else {
-			e.BestFor, e.AvoidFor = []string{"mechanical:flash", "builder:flash"}, []string{"architecture", "planner:pro"}
+			e.BestFor, e.AvoidFor = []string{"mechanical", "builder"}, []string{"architecture", "planner"}
 		}
-		e.Summary = fmt.Sprintf("Dynamic %s %s (%s) model", e.Family, e.Tier, effLabel)
+		e.Summary = fmt.Sprintf("Dynamic %s (%s) model", e.Family, effLabel)
 	default:
-		e.BestFor, e.AvoidFor = []string{"fallback:" + nonEmpty(e.Tier, "pro")}, []string{"cross-family-judge"}
-		e.Summary = fmt.Sprintf("Dynamic %s (%s) model", nonEmpty(e.Family, "other"), nonEmpty(e.Tier, "pro"))
+		e.BestFor, e.AvoidFor = []string{"fallback"}, []string{"cross-family-judge"}
+		e.Summary = fmt.Sprintf("Dynamic %s (%s) model", nonEmpty(e.Family, "other"), effLabel)
 	}
 }
 
@@ -249,9 +249,9 @@ func isAutoPickEligible(e CatalogEntry) bool {
 	return strings.TrimSpace(e.RetiringOn) == ""
 }
 
-// ResolveScopeRoleAndTier determines the best (role, tier) for a task based
-// on its touched files scope and prompt complexity.
-func ResolveScopeRoleAndTier(files []string, text string) (role, tier, rationale string) {
+// ResolveScopeRole determines the best role for a task based on its touched
+// files scope and prompt complexity.
+func ResolveScopeRole(files []string, text string) (role, rationale string) {
 	low := strings.ToLower(text)
 	fileCount := len(files)
 	isDocOrMechanical := fileCount > 0 && fileCount <= 2
@@ -265,21 +265,27 @@ func ResolveScopeRoleAndTier(files []string, text string) (role, tier, rationale
 		if strings.Contains(lf, "auth") || strings.Contains(lf, "crypto") ||
 			strings.Contains(lf, "sandbox") || strings.Contains(lf, "hook") ||
 			strings.Contains(lf, "search") || strings.Contains(lf, "security") {
-			return "builder", "pro", "critical/security scope -> builder:pro"
+			return "builder", "critical/security scope -> builder"
 		}
 	}
 	for _, kw := range []string{"architecture", "refactor", "security", "migration", "schema", "design"} {
 		if strings.Contains(low, kw) {
-			return "builder", "pro", "complex scope (" + kw + ") -> builder:pro"
+			return "builder", "complex scope (" + kw + ") -> builder"
 		}
 	}
 	if isDocOrMechanical || strings.Contains(low, "typo") || strings.Contains(low, "rename") {
-		return "mechanical", "flash", "small docs/mechanical scope -> mechanical:flash"
+		return "mechanical", "small docs/mechanical scope -> mechanical"
 	}
 	if fileCount > 0 && fileCount <= 3 {
-		return "builder", "flash", "focused <=3-file coding scope -> builder:flash"
+		return "builder", "focused <=3-file coding scope -> builder"
 	}
-	return "builder", "pro", "multi-file coding scope -> builder:pro"
+	return "builder", "multi-file coding scope -> builder"
+}
+
+// ResolveScopeRoleAndTier is a transitional forwarding shim around ResolveScopeRole.
+func ResolveScopeRoleAndTier(files []string, text string) (role, tier, rationale string) {
+	role, rationale = ResolveScopeRole(files, text)
+	return role, "", rationale
 }
 
 func earliestKeywordIndex(s string, keywords ...string) int {
@@ -301,16 +307,17 @@ func IsInteractiveOnlyID(id string) bool {
 
 // PickAutoModelForScope resolves the best eligible listed model for files+text.
 func PickAutoModelForScope(home string, files []string, text string, listed map[string]bool, ids []string) (string, string, error) {
-	role, tier, rationale := ResolveScopeRoleAndTier(files, text)
-	picked := PickFromListedIDs(home, listed, ids, role, tier)
+	role, rationale := ResolveScopeRole(files, text)
+	picked := PickFromListedIDs(home, listed, ids, role, "")
 	if picked == "" {
 		return "", "", errors.New("auto-pick model: no eligible non-orchestrator model listed by agy models")
 	}
 	return picked, rationale, nil
 }
 
-// PickFromListedIDs selects the best eligible listed model for role+tier using
+// PickFromListedIDs selects the best eligible listed model for role using
 // empirical evidence and models-policy.json stored under home when present.
+// The tier argument is ignored as a transitional no-op.
 // Fails closed (returns "") if policy is corrupt or all enabled pools are exhausted.
 func PickFromListedIDs(home string, listed map[string]bool, ids []string, role, tier string) string {
 	var pol *Policy

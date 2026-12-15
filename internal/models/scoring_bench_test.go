@@ -20,15 +20,15 @@ func TestScoreCandidateMathAndHeadroomCurve(t *testing.T) {
 	}{
 		{"builder", "pro", "pro", "xhigh", 0.66},
 		{"builder", "pro", "pro", "high", 0.66},
-		{"builder", "flash", "flash", "medium", 0.55},
-		{"mechanical", "light", "light", "low", 0.44},
+		{"builder", "flash", "flash", "medium", 0.65},
+		{"mechanical", "light", "light", "low", 0.64},
 	} {
 		if got := RoleBaselineForTier(tc.role, tc.wantTier, tc.candTier, tc.effort); math.Abs(got-tc.want) > 1e-6 {
 			t.Errorf("RoleBaselineForTier(%s,%s,%s,%s) = %v, want %v", tc.role, tc.wantTier, tc.candTier, tc.effort, got, tc.want)
 		}
 	}
-	if RoleBaselineForTier("mechanical", "flash", "pro", "high") >= RoleBaselineForTier("mechanical", "flash", "light", "medium") {
-		t.Errorf("mechanical pro baseline must rank below light")
+	if RoleBaseline("mechanical", "xhigh") >= RoleBaseline("mechanical", "high") {
+		t.Errorf("mechanical xhigh baseline must rank below high")
 	}
 	for _, tc := range []struct {
 		pct  int
@@ -70,11 +70,11 @@ func TestPhase1EvidenceMergeAndUnseenModelsCompete(t *testing.T) {
 	if byID["gemini-4-neon-medium"].Evidence != (ModelEvidence{}) {
 		t.Errorf("neon-medium received bare-stem evidence: %+v", byID["gemini-4-neon-medium"].Evidence)
 	}
-	if got := cat.Picks["builder:pro"].Model; !strings.HasPrefix(got, "gemini-4-neon-") {
-		t.Errorf("builder:pro picked %q, want neon over failing nova", got)
+	if got := cat.Picks["builder"].Model; !strings.HasPrefix(got, "gemini-4-neon-") {
+		t.Errorf("builder picked %q, want neon over failing nova", got)
 	}
-	if got := cat.Picks["judge:pro"].Model; got != "claude-6-titan-high" {
-		t.Errorf("judge:pro = %q, want claude-6-titan-high", got)
+	if got := cat.Picks["judge"].Model; got != "claude-6-titan-high" {
+		t.Errorf("judge = %q, want claude-6-titan-high", got)
 	}
 	cat.Pools = []Pool{{Name: "Claude", Five: 25, Week: 60}}
 	if fb, err := PickFromCatalog(cat, "judge", "pro"); err != nil || !strings.HasPrefix(fb.Model, "gemini-") || !strings.Contains(fb.FallbackReason, "fallback to Gemini") {
@@ -344,7 +344,7 @@ func TestV910ModelScoringFailoverChangelogAndBudgets(t *testing.T) {
 func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 	t.Parallel()
 
-	// 1. RoleBaselineForTier: verifier and mechanical rank high (+0.02) > medium (+0.01) > xhigh/max (-0.04).
+	// 1. RoleBaseline: verifier and mechanical rank high (+0.02 -> 0.67) > medium (+0.01 -> 0.66) > xhigh/max (-0.04 -> 0.61) regardless of legacy tier.
 	for _, tc := range []struct {
 		role, wantTier, candTier, effort string
 		want                             float64
@@ -353,13 +353,13 @@ func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 		{"verifier", "pro", "pro", "medium", 0.66},
 		{"verifier", "pro", "pro", "xhigh", 0.61},
 		{"verifier", "pro", "pro", "max", 0.61},
-		{"verifier", "flash", "flash", "high", 0.57},
-		{"verifier", "flash", "flash", "medium", 0.56},
-		{"verifier", "flash", "flash", "xhigh", 0.51},
-		{"mechanical", "flash", "flash", "high", 0.57},
-		{"mechanical", "flash", "flash", "medium", 0.56},
-		{"mechanical", "flash", "flash", "xhigh", 0.51},
-		{"mechanical", "flash", "flash", "max", 0.51},
+		{"verifier", "flash", "flash", "high", 0.67},
+		{"verifier", "flash", "flash", "medium", 0.66},
+		{"verifier", "flash", "flash", "xhigh", 0.61},
+		{"mechanical", "flash", "flash", "high", 0.67},
+		{"mechanical", "flash", "flash", "medium", 0.66},
+		{"mechanical", "flash", "flash", "xhigh", 0.61},
+		{"mechanical", "flash", "flash", "max", 0.61},
 	} {
 		if got := RoleBaselineForTier(tc.role, tc.wantTier, tc.candTier, tc.effort); math.Abs(got-tc.want) > 1e-6 {
 			t.Errorf("RoleBaselineForTier(%s,%s,%s,%s) = %v, want %v", tc.role, tc.wantTier, tc.candTier, tc.effort, got, tc.want)
@@ -411,18 +411,18 @@ func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 		{Name: "Claude and GPT models", Five: 80, Week: 17},
 	}
 
-	// verifier:pro selects high over xhigh on healthy Anthropic and on low-quota Gemini fallback.
+	// verifier selects high over xhigh on healthy Anthropic and on low-quota Gemini fallback (ignoring legacy tier).
 	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "verifier", "pro"); err != nil || pick.Model != "claude-opus-5-5-high" {
-		t.Errorf("verifier:pro healthy = (%+v, %v), want claude-opus-5-5-high", pick, err)
+		t.Errorf("verifier healthy = (%+v, %v), want claude-opus-5-5-high", pick, err)
 	}
-	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "verifier", "flash"); err != nil || pick.Model != "claude-sonnet-5-5-high" {
-		t.Errorf("verifier:flash healthy = (%+v, %v), want claude-sonnet-5-5-high", pick, err)
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "verifier", "flash"); err != nil || pick.Model != "claude-opus-5-5-high" {
+		t.Errorf("verifier (legacy flash tier ignored) = (%+v, %v), want claude-opus-5-5-high", pick, err)
 	}
 	if pick, err := PickFromEntriesWithPools(liveParsed, nil, lowAnthropicPools, "verifier", "pro"); err != nil || pick.Model != "gemini-4-neon-high" {
-		t.Errorf("verifier:pro low Anthropic fallback = (%+v, %v), want gemini-4-neon-high", pick, err)
+		t.Errorf("verifier low Anthropic fallback = (%+v, %v), want gemini-4-neon-high", pick, err)
 	}
 	if pick, err := PickFromEntriesWithPoolsAndCaller(liveParsed, nil, healthyPools, "verifier", "pro", "anthropic"); err != nil || pick.Model != "gemini-4-neon-high" {
-		t.Errorf("verifier:pro caller=anthropic = (%+v, %v), want gemini-4-neon-high", pick, err)
+		t.Errorf("verifier caller=anthropic = (%+v, %v), want gemini-4-neon-high", pick, err)
 	}
 	now := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
 	catLowAnth := Catalog{
@@ -435,9 +435,10 @@ func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 		t.Errorf("PickRoleFromCatalogForHome verifier low Anthropic = (%+v, %v), want gemini-4-neon-high", pick, err)
 	}
 
-	// mechanical:flash selects high over xhigh.
-	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "mechanical", "flash"); err != nil || pick.Model != "gemini-3.8-flash-high" {
-		t.Errorf("mechanical:flash = (%+v, %v), want gemini-3.8-flash-high", pick, err)
+	// mechanical selects non-xhigh Gemini 4 (gemini-4-neon-high) over xhigh (gemini-5-nova-xhigh / gemini-4-hydrogen-xhigh)
+	// without forcing a flash tier bucket over higher-scoring Gemini 4 non-xhigh models.
+	if pick, err := PickFromEntriesWithPools(liveParsed, nil, healthyPools, "mechanical", "flash"); err != nil || pick.Model != "gemini-4-neon-high" {
+		t.Errorf("mechanical = (%+v, %v), want gemini-4-neon-high", pick, err)
 	}
 
 	// When only medium and xhigh/max peers exist, verifier and mechanical select medium ahead of xhigh/max.

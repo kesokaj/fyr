@@ -97,7 +97,19 @@ func LoadCatalog(home string) (Catalog, bool, error) {
 	for i := range cat.Entries {
 		ApplyModelProfile(&cat.Entries[i])
 	}
+	stripLegacyRoleTierPicks(&cat)
 	return cat, true, nil
+}
+
+func stripLegacyRoleTierPicks(cat *Catalog) {
+	if len(cat.Picks) == 0 {
+		return
+	}
+	for k := range cat.Picks {
+		if strings.Contains(k, ":") {
+			delete(cat.Picks, k)
+		}
+	}
 }
 
 // SaveCatalog writes cat atomically (0600) to <home>/.config/fyr/models.json, refusing symlinks.

@@ -63,10 +63,10 @@ type CatalogEntry struct {
 	Score *ScoreBreakdown `json:"score,omitempty"`
 }
 
-// RolePick records the selected active model and rationale for a role+tier.
+// RolePick records the selected active model and rationale for a role.
 type RolePick struct {
 	Role               string `json:"role"`
-	Tier               string `json:"tier"`
+	Tier               string `json:"tier,omitempty"`
 	Model              string `json:"model"`
 	Family             string `json:"family,omitempty"`
 	Subfamily          string `json:"subfamily,omitempty"`
@@ -107,22 +107,18 @@ type Catalog struct {
 	Pools          []Pool              `json:"pools,omitempty"`
 }
 
-// StandardRoleTiers lists the default role+tier pairs persisted in Catalog.Picks.
-var StandardRoleTiers = [][2]string{
-	{"builder", "pro"},
-	{"builder", "flash"},
-	{"planner", "pro"},
-	{"judge", "pro"},
-	{"judge", "flash"},
-	{"reviewer", "pro"},
-	{"reviewer", "flash"},
-	{"verifier", "pro"},
-	{"verifier", "flash"},
-	{"security", "pro"},
-	{"explorer", "flash"},
-	{"documentation", "flash"},
-	{"dreamer", "pro"},
-	{"mechanical", "flash"},
+// StandardRoles lists the 10 canonical roles persisted in Catalog.Picks.
+var StandardRoles = []string{
+	"builder",
+	"planner",
+	"judge",
+	"reviewer",
+	"verifier",
+	"security",
+	"explorer",
+	"documentation",
+	"dreamer",
+	"mechanical",
 }
 
 // RefreshCatalog runs `agy models`, merges previous status/dates and empirical
@@ -280,11 +276,11 @@ func computeStandardPicks(entries []CatalogEntry, prevPicks map[string]RolePick,
 }
 
 func computeStandardPicksWithPolicy(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, pol *Policy) map[string]RolePick {
-	picks := make(map[string]RolePick, len(StandardRoleTiers))
+	picks := make(map[string]RolePick, len(StandardRoles))
 	req := PickRequest{Policy: pol}
-	for _, rt := range StandardRoleTiers {
-		if p, err := PickFromEntriesWithPolicy(entries, prevPicks, pools, rt[0], rt[1], req); err == nil {
-			picks[rt[0]+":"+rt[1]] = p
+	for _, role := range StandardRoles {
+		if p, err := PickFromEntriesWithPolicy(entries, prevPicks, pools, role, "", req); err == nil {
+			picks[role] = p
 		}
 	}
 	return picks
@@ -372,9 +368,10 @@ func NormalizeCallerFamily(fam string) (string, error) {
 	}
 }
 
-// NormalizeRoleTier normalizes role and tier names for catalog lookups.
-func NormalizeRoleTier(role, tier string) (normRole, normTier string, err error) {
-	normRole = strings.ToLower(strings.TrimSpace(role))
+// NormalizeRole validates and canonicalizes a routing role name.
+// Empty and "worker" map to "builder"; "dream" maps to "dreamer".
+func NormalizeRole(role string) (string, error) {
+	normRole := strings.ToLower(strings.TrimSpace(role))
 	if normRole == "" || normRole == "worker" {
 		normRole = "builder"
 	}
@@ -384,8 +381,18 @@ func NormalizeRoleTier(role, tier string) (normRole, normTier string, err error)
 	switch normRole {
 	case "builder", "planner", "judge", "reviewer", "verifier", "security",
 		"explorer", "documentation", "dreamer", "mechanical":
+		return normRole, nil
 	default:
-		return "", "", fmt.Errorf("unknown role %q (want builder, planner, judge, reviewer, verifier, security, explorer, documentation, dreamer or mechanical)", role)
+		return "", fmt.Errorf("unknown role %q (want builder, planner, judge, reviewer, verifier, security, explorer, documentation, dreamer or mechanical)", role)
+	}
+}
+
+// NormalizeRoleTier is a transitional forwarding shim around NormalizeRole for
+// callers that still accept a deprecated tier argument.
+func NormalizeRoleTier(role, tier string) (normRole, normTier string, err error) {
+	normRole, err = NormalizeRole(role)
+	if err != nil {
+		return "", "", err
 	}
 	rawTier := strings.ToLower(strings.Trim(strings.TrimSpace(tier), "[]"))
 	switch rawTier {
@@ -442,11 +449,12 @@ func PickFromEntriesWithPoolsAndCaller(entries []CatalogEntry, prevPicks map[str
 	return PickFromEntriesWithPolicy(entries, prevPicks, pools, role, tier, PickRequest{CallerFamily: callerFamily})
 }
 
-// PickFromEntriesWithPolicy selects the highest-ranked active model for
-// role+tier honoring disabled_families, ExcludeFamilies, failover_policy,
-// diversity_mode, role_preferences, and quota_shedding.
-func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, role, tier string, req PickRequest) (RolePick, error) {
-	normRole, normTier, err := NormalizeRoleTier(role, tier)
+// PickFromEntriesWithPolicy selects the highest-ranked active model for role
+// honoring disabled_families, disabled_models, allowed_models, ExcludeFamilies,
+// failover_policy, diversity_mode, role_preferences, and quota_shedding.
+// The tier argument is ignored as a transitional no-op.
+func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool, role, _ string, req PickRequest) (RolePick, error) {
+	normRole, err := NormalizeRole(role)
 	if err != nil {
 		return RolePick{}, err
 	}
@@ -465,10 +473,10 @@ func PickFromEntriesWithPolicy(entries []CatalogEntry, prevPicks map[string]Role
 	if err != nil {
 		return RolePick{}, err
 	}
-	peers := computePeerTierStats(eligible)
-	prevModel := prevPicks[normRole+":"+normTier].Model
+	peers := computePeerSubfamilyStats(eligible)
+	prevModel := prevPicks[normRole].Model
 	ctx := policyPickCtx{
-		role: normRole, tier: normTier, prevModel: prevModel,
+		role: normRole, prevModel: prevModel,
 		callerFam: callerFam, callerSub: callerSub,
 		pol: pol, pools: pools, goneIDs: goneIDs, peers: peers, warnFB: warnFB,
 	}

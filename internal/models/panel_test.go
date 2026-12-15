@@ -47,7 +47,8 @@ func TestPickPanelExclude(t *testing.T) {
 
 	t.Run("exclude specific model ID keeps same-subfamily sibling", func(t *testing.T) {
 		t.Parallel()
-		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "judge", "pro", PickRequest{
+		opusOnly := panelTestEntries("claude-opus-5-5-high", "claude-opus-5-5-medium", "gemini-4-neon-high")
+		pick, err := PickFromEntriesWithPolicy(opusOnly, nil, pools, "judge", "pro", PickRequest{
 			ExcludeModels: []string{"CLAUDE-OPUS-5-5-HIGH"},
 		})
 		if err != nil {
@@ -114,8 +115,8 @@ func TestPickPanelExclude(t *testing.T) {
 		if err != nil {
 			t.Fatalf("warn fallback failed: %v", err)
 		}
-		if pick.Model != "claude-opus-5-5-medium" {
-			t.Fatalf("got %q, want claude-opus-5-5-medium", pick.Model)
+		if pick.Model != "claude-sonnet-5-5-high" {
+			t.Fatalf("got %q, want claude-sonnet-5-5-high", pick.Model)
 		}
 		if !strings.Contains(pick.FallbackReason, "failover_policy=warn") {
 			t.Fatalf("FallbackReason=%q, want failover_policy=warn", pick.FallbackReason)

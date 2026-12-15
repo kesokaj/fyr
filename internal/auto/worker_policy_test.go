@@ -30,17 +30,17 @@ func TestAutoPickWorkerModelRoutesMechanicalFlashAndHonorsPolicy(t *testing.T) {
 		},
 	}}
 
-	// Non-DraftsOnly task must route to mechanical/flash (never builder/pro).
-	if m := r.pickWorkerModel(Task{Class: ClassHarnessEdit, DraftsOnly: false}); m != "gemini-3.8-flash-medium" {
-		t.Fatalf("pickWorkerModel(non-drafts) = %q (role=%q tier=%q), want gemini-3.8-flash-medium", m, gotRole, gotTier)
+	// Non-DraftsOnly task routes to mechanical and picks highest-scoring non-xhigh Gemini model (role-only, no flash tier bucket).
+	if m := r.pickWorkerModel(Task{Class: ClassHarnessEdit, DraftsOnly: false}); m != "gemini-4-carbon-high" {
+		t.Fatalf("pickWorkerModel(non-drafts) = %q (role=%q tier=%q), want gemini-4-carbon-high", m, gotRole, gotTier)
 	}
 	if gotRole != "mechanical" || gotTier != "flash" {
 		t.Fatalf("pickWorkerModel requested (%q, %q), want (mechanical, flash)", gotRole, gotTier)
 	}
 
-	// DraftsOnly task also routes to mechanical/flash.
-	if m := r.pickWorkerModel(Task{Class: ClassRetroLite, DraftsOnly: true}); m != "gemini-3.8-flash-medium" {
-		t.Fatalf("pickWorkerModel(drafts) = %q, want gemini-3.8-flash-medium", m)
+	// DraftsOnly task also routes to mechanical.
+	if m := r.pickWorkerModel(Task{Class: ClassRetroLite, DraftsOnly: true}); m != "gemini-4-carbon-high" {
+		t.Fatalf("pickWorkerModel(drafts) = %q, want gemini-4-carbon-high", m)
 	}
 
 	// models-policy.json disabling gemini shifts auto worker to allowed flash family.

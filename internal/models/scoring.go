@@ -11,15 +11,16 @@ const (
 	UCBExploreCap             = 0.06
 	MaxEfficiencyBonus        = 0.08
 	FamilyFailoverHeadroomPct = 5
+	defaultBasePrior          = 0.65
 	nonXHighRankPenalty       = 0.20
 )
 
-type peerTierKey struct {
-	family string
-	tier   string
+type peerSubfamilyKey struct {
+	family    string
+	subfamily string
 }
 
-type peerTierStat struct {
+type peerSubfamilyStat struct {
 	sumN      float64
 	sumS      float64
 	effSumW   float64
@@ -41,21 +42,22 @@ type ScoreBreakdown struct {
 
 // ScoreCandidate computes the hierarchical Empirical-Bayes + conservative UCB +
 // Pareto efficiency - convex headroom rank score for entry.
+// The tier argument is ignored as a transitional no-op.
 func ScoreCandidate(entry CatalogEntry, role, tier string, totalRoleSamples float64, pools []Pool) ScoreBreakdown {
 	return scoreCandidateWithPeers(entry, role, tier, totalRoleSamples, pools, nil)
 }
 
-func scoreCandidateWithPeers(entry CatalogEntry, role, tier string, totalRoleSamples float64, pools []Pool, peers map[peerTierKey]peerTierStat) ScoreBreakdown {
+func scoreCandidateWithPeers(entry CatalogEntry, role, _ string, totalRoleSamples float64, pools []Pool, peers map[peerSubfamilyKey]peerSubfamilyStat) ScoreBreakdown {
 	ApplyModelProfile(&entry)
-	nr, nt, err := NormalizeRoleTier(role, tier)
+	nr, err := NormalizeRole(role)
 	if err != nil {
-		nr, nt = nonEmpty(strings.ToLower(strings.TrimSpace(role)), "builder"), nonEmpty(strings.ToLower(strings.TrimSpace(tier)), "pro")
+		nr = nonEmpty(strings.ToLower(strings.TrimSpace(role)), "builder")
 	}
-	prior := RoleBaselineForTier(nr, nt, entry.Tier, entry.Effort)
+	prior := RoleBaseline(nr, entry.Effort)
 	nGlobal, sGlobal := EffectiveEvidence(entry.Evidence)
 	effBonus := EfficiencyBonus(entry.Evidence)
 	if len(peers) > 0 {
-		prior, effBonus = applyPeerHyperPrior(nr, nt, entry, nGlobal, prior, effBonus, peers)
+		prior, effBonus = applyPeerHyperPrior(nr, entry, nGlobal, prior, effBonus, peers)
 	}
 	globalPost := (sGlobal + PriorStrength*prior) / (nGlobal + PriorStrength)
 	post, nEff, succEff := rolePosterior(entry.Evidence, nr, globalPost, nGlobal, sGlobal)
@@ -79,8 +81,8 @@ func scoreCandidateWithPeers(entry CatalogEntry, role, tier string, totalRoleSam
 	return out
 }
 
-func computePeerTierStats(entries []CatalogEntry) map[peerTierKey]peerTierStat {
-	stats := map[peerTierKey]peerTierStat{}
+func computePeerSubfamilyStats(entries []CatalogEntry) map[peerSubfamilyKey]peerSubfamilyStat {
+	stats := map[peerSubfamilyKey]peerSubfamilyStat{}
 	for _, e := range entries {
 		ApplyModelProfile(&e)
 		if !isAutoPickEligible(e) {
@@ -90,7 +92,10 @@ func computePeerTierStats(entries []CatalogEntry) map[peerTierKey]peerTierStat {
 		if n <= 0 {
 			continue
 		}
-		key := peerTierKey{family: policyEntryFamily(e), tier: strings.ToLower(strings.TrimSpace(e.Tier))}
+		key := peerSubfamilyKey{
+			family:    policyEntryFamily(e),
+			subfamily: strings.ToLower(strings.TrimSpace(e.Subfamily)),
+		}
 		st := stats[key]
 		st.sumN += n
 		st.sumS += s
@@ -103,16 +108,22 @@ func computePeerTierStats(entries []CatalogEntry) map[peerTierKey]peerTierStat {
 	return stats
 }
 
-func applyPeerHyperPrior(nr, nt string, entry CatalogEntry, nGlobal, fallbackPrior, effBonus float64, peers map[peerTierKey]peerTierStat) (float64, float64) {
-	key := peerTierKey{family: policyEntryFamily(entry), tier: strings.ToLower(strings.TrimSpace(entry.Tier))}
+// computePeerTierStats is a transitional forwarding shim for panel.go (Phase 2B).
+func computePeerTierStats(entries []CatalogEntry) map[peerSubfamilyKey]peerSubfamilyStat {
+	return computePeerSubfamilyStats(entries)
+}
+
+func applyPeerHyperPrior(nr string, entry CatalogEntry, nGlobal, fallbackPrior, effBonus float64, peers map[peerSubfamilyKey]peerSubfamilyStat) (float64, float64) {
+	key := peerSubfamilyKey{
+		family:    policyEntryFamily(entry),
+		subfamily: strings.ToLower(strings.TrimSpace(entry.Subfamily)),
+	}
 	st, ok := peers[key]
 	if !ok || st.sumN <= 0 {
 		return fallbackPrior, effBonus
 	}
-	tierBase := modelsTierBasePrior(entry.Tier)
 	peerMean := st.sumS / st.sumN
-	base := min(max(peerMean-0.05, tierBase), 0.85)
-	base += roleTierMismatchPenalty(nr, nt, entry.Tier)
+	base := min(max(peerMean-0.05, defaultBasePrior), 0.85)
 	base += roleEffortAdjustment(nr, entry.Effort)
 	prior := min(max(base, 0.05), 0.95)
 	if effBonus == 0 && st.effWeight > 0 {
@@ -120,17 +131,6 @@ func applyPeerHyperPrior(nr, nt string, entry CatalogEntry, nGlobal, fallbackPri
 		effBonus = min(MaxEfficiencyBonus, 0.5*(st.effSumW/st.effWeight)*decay)
 	}
 	return prior, effBonus
-}
-
-func modelsTierBasePrior(candTier string) float64 {
-	switch strings.ToLower(strings.TrimSpace(candTier)) {
-	case "flash":
-		return 0.55
-	case "light":
-		return 0.45
-	default:
-		return 0.65
-	}
 }
 
 func modelsIsHeavyEffort(effort string) bool {
@@ -161,32 +161,15 @@ func effectiveRoleEvidence(re RoleEvidence) (float64, float64) {
 	return 0, 0
 }
 
-func RoleBaselineForTier(role, wantTier, candTier, effort string) float64 {
-	ct := strings.ToLower(strings.TrimSpace(candTier))
-	base := map[string]float64{"pro": 0.65, "flash": 0.55, "light": 0.45}[ct]
-	if base == 0 {
-		base = 0.65
-	}
-	base += roleTierMismatchPenalty(role, wantTier, candTier)
-	base += roleEffortAdjustment(role, effort)
+// RoleBaseline returns the role-only prior mean for effort without tier-bucket bias.
+func RoleBaseline(role, effort string) float64 {
+	base := defaultBasePrior + roleEffortAdjustment(role, effort)
 	return min(max(base, 0.05), 0.95)
 }
 
-func roleTierMismatchPenalty(role, wantTier, candTier string) float64 {
-	ct, wt := strings.ToLower(strings.TrimSpace(candTier)), strings.ToLower(strings.TrimSpace(wantTier))
-	if wt == "light" {
-		switch ct {
-		case "flash":
-			return -0.12
-		case "pro", "":
-			return -0.25
-		}
-		return 0
-	}
-	if (strings.EqualFold(strings.TrimSpace(role), "mechanical") || wt == "flash") && (ct == "pro" || ct == "") {
-		return -0.22
-	}
-	return 0
+// RoleBaselineForTier is a transitional forwarding shim around RoleBaseline.
+func RoleBaselineForTier(role, _, _, effort string) float64 {
+	return RoleBaseline(role, effort)
 }
 
 func preferNonXHighRole(role string) bool {

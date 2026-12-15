@@ -489,12 +489,12 @@ func TestSwarmAndSubagentPolicyRoutingAndCrossSubfamilyNotice(t *testing.T) {
 		t.Fatalf("SavePolicy: %v", err)
 	}
 
-	// PickSwarmModel honors policy (disabled anthropic) and flash tier for explorer/documentation/mechanical.
-	if got, _ := pickSwarmModel(home, "explorer"); got != "gemini-3.8-flash-medium" {
-		t.Errorf("pickSwarmModel(explorer) = %q, want gemini-3.8-flash-medium", got)
+	// PickSwarmModel honors policy (disabled anthropic) and role-only routing for explorer/documentation/reviewer.
+	if got, _ := pickSwarmModel(home, "explorer"); got != "gemini-4-carbon-high" {
+		t.Errorf("pickSwarmModel(explorer) = %q, want gemini-4-carbon-high", got)
 	}
-	if got, _ := pickSwarmModel(home, "documentation"); got != "gemini-3.8-flash-medium" {
-		t.Errorf("pickSwarmModel(documentation) = %q, want gemini-3.8-flash-medium", got)
+	if got, _ := pickSwarmModel(home, "documentation"); got != "gemini-4-carbon-high" {
+		t.Errorf("pickSwarmModel(documentation) = %q, want gemini-4-carbon-high", got)
 	}
 	if got, _ := pickSwarmModel(home, "reviewer"); strings.HasPrefix(got, "claude-") || got == "" {
 		t.Errorf("pickSwarmModel(reviewer) with disabled anthropic = %q, want non-anthropic active model", got)
@@ -565,8 +565,8 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 	if got, fb := pickSwarmModel(home, "builder"); got != "gemini-4-neon-high" || fb != "" {
 		t.Errorf("pickSwarmModel(builder) = (%q, %q), want (gemini-4-neon-high, \"\")", got, fb)
 	}
-	if got, _ := pickSwarmModel(home, "mechanical"); got != "gemini-3.8-flash-medium" {
-		t.Errorf("pickSwarmModel(mechanical) = %q, want gemini-3.8-flash-medium", got)
+	if got, _ := pickSwarmModel(home, "mechanical"); got != "gemini-4-neon-high" {
+		t.Errorf("pickSwarmModel(mechanical) = %q, want gemini-4-neon-high", got)
 	}
 	if got, fb := pickSwarmModel(home, "judge"); got != "gemini-4-neon-high" || !strings.Contains(fb, "quota low") {
 		t.Errorf("pickSwarmModel(judge low Anthropic quota) = (%q, %q), want fallback to gemini-4-neon-high with quota reason", got, fb)

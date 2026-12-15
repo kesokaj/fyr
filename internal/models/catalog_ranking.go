@@ -105,10 +105,10 @@ func filterEntries(in []CatalogEntry, keep func(CatalogEntry) bool) []CatalogEnt
 }
 
 func rankCandidates(candidates []CatalogEntry, role, tier string, pools []Pool) (CatalogEntry, ScoreBreakdown) {
-	return rankCandidatesWithPeers(candidates, role, tier, pools, computePeerTierStats(candidates))
+	return rankCandidatesWithPeers(candidates, role, tier, pools, computePeerSubfamilyStats(candidates))
 }
 
-func rankCandidatesWithPeers(candidates []CatalogEntry, role, tier string, pools []Pool, peers map[peerTierKey]peerTierStat) (CatalogEntry, ScoreBreakdown) {
+func rankCandidatesWithPeers(candidates []CatalogEntry, role, tier string, pools []Pool, peers map[peerSubfamilyKey]peerSubfamilyStat) (CatalogEntry, ScoreBreakdown) {
 	totalSamples := TotalRoleSamples(candidates)
 	type scored struct {
 		entry CatalogEntry
@@ -193,7 +193,7 @@ func equalHighEffortRank(effort string) int {
 func populateEntryScores(entries []CatalogEntry, pools []Pool) {
 	active := filterEntries(entries, func(e CatalogEntry) bool { return e.Status != "gone" && isAutoPickEligible(e) })
 	totalSamples := TotalRoleSamples(active)
-	peers := computePeerTierStats(active)
+	peers := computePeerSubfamilyStats(active)
 	for i := range entries {
 		if entries[i].InteractiveOnly || entries[i].Mode == "orchestrator" {
 			entries[i].Score = nil
@@ -323,12 +323,12 @@ func formatCatalogRolePicks(b *strings.Builder, picks map[string]RolePick) {
 		return
 	}
 	b.WriteString("\nRole picks:\n")
-	for _, rt := range StandardRoleTiers {
-		p, ok := picks[rt[0]+":"+rt[1]]
+	for _, role := range StandardRoles {
+		p, ok := picks[role]
 		if !ok {
 			continue
 		}
-		line := fmt.Sprintf("  %s (%s): %s — %s", p.Role, p.Tier, p.Model, p.Reason)
+		line := fmt.Sprintf("  %s: %s — %s", p.Role, p.Model, p.Reason)
 		if p.FallbackReason != "" && p.FallbackReason != p.Reason {
 			line += fmt.Sprintf(" [fallback: %s]", p.FallbackReason)
 		}

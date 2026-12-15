@@ -12,13 +12,13 @@ type policyPickCtx struct {
 	pol                   Policy
 	pools                 []Pool
 	goneIDs               map[string]bool
-	peers                 map[peerTierKey]peerTierStat
+	peers                 map[peerSubfamilyKey]peerSubfamilyStat
 	warnFB                string
 }
 
 func buildPolicyRolePick(chosen CatalogEntry, role, tier, reason, fb, divMode, divSat, shedTier string, sc ScoreBreakdown) RolePick {
 	return RolePick{
-		Role: role, Tier: tier, Model: chosen.ID,
+		Role: role, Tier: nonEmpty(tier, chosen.Tier), Model: chosen.ID,
 		Family: policyEntryFamily(chosen), Subfamily: chosen.Subfamily,
 		DiversityMode: divMode, DiversitySatisfied: divSat, ShedTier: shedTier,
 		Reason: reason, FallbackReason: fb,
@@ -132,22 +132,29 @@ func resolvePickPolicyInputs(req PickRequest) (pol Policy, callerFam, callerSub 
 
 func selectPolicyAllowedEntries(eligible []CatalogEntry, pools []Pool, pol Policy, disabledSet map[string]bool, excl pickExclusions) ([]CatalogEntry, string, error) {
 	allowed := filterEntries(eligible, func(e CatalogEntry) bool {
-		return !disabledSet[policyEntryFamily(e)] && !excl.excludes(e)
+		return !excl.excludes(e) && pol.EvaluateModel(e.ID, ModeHeadless).Allowed
 	})
 	if len(allowed) > 0 && !allActivePoolsExhausted(allowed, pools) {
 		return allowed, "", nil
 	}
 	if pol.FailoverPolicy == "strict" {
+		if len(allowed) == 0 && len(eligible) > 0 && excl.empty() {
+			return nil, "", fmt.Errorf("%w (%w): no policy-allowed headless model (failover_policy=strict)", ErrPolicyBlocked, ErrAllPoolsExhausted)
+		}
 		if len(disabledSet) == 0 && excl.empty() {
 			return nil, "", ErrAllPoolsExhausted
 		}
 		return nil, "", fmt.Errorf("%w: no healthy enabled model (failover_policy=strict)", ErrAllPoolsExhausted)
 	}
+	// Under failover_policy=warn, only disabled_families may fail over;
+	// disabled_models and allowed_models are never bypassed.
+	warnPol := pol
+	warnPol.DisabledFamilies = nil
 	warnPool := filterEntries(eligible, func(e CatalogEntry) bool {
-		return !excl.excludes(e) && disabledSet[policyEntryFamily(e)]
+		return !excl.excludes(e) && disabledSet[policyEntryFamily(e)] && warnPol.EvaluateModel(e.ID, ModeHeadless).Allowed
 	})
 	if len(warnPool) == 0 || allActivePoolsExhausted(warnPool, pools) {
-		return nil, "", fmt.Errorf("%w: no healthy model even after failover_policy=warn", ErrAllPoolsExhausted)
+		return nil, "", fmt.Errorf("%w (%w): no healthy policy-allowed model even after failover_policy=warn", ErrAllPoolsExhausted, ErrPolicyBlocked)
 	}
 	fb := "failover_policy=warn: enabled families unavailable or exhausted; falling back to disabled family"
 	return nonExhaustedOrAll(warnPool, pools), fb, nil
@@ -334,6 +341,11 @@ func pickPolicyDirect(candidates []CatalogEntry, ctx policyPickCtx) RolePick {
 
 func pickPolicyStandardRole(candidates []CatalogEntry, ctx policyPickCtx) RolePick {
 	usable := nonExhaustedOrAll(candidates, ctx.pools)
+	if pick, pinFB, handled := pickPolicyPinnedStandard(usable, ctx); handled {
+		return pick
+	} else if pinFB != "" {
+		ctx.warnFB = policyJoinFallback(ctx.warnFB, pinFB)
+	}
 	pick, missSubFB, handled := pickPolicyPreferredStandard(usable, ctx)
 	if handled {
 		return pick
@@ -354,6 +366,34 @@ func pickPolicyStandardRole(candidates []CatalogEntry, ctx policyPickCtx) RolePi
 	reason := fmt.Sprintf("role=%s -> %s (%s; %s)", ctx.role, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
 	fb := policyJoinFallback(goneFallbackNote(ctx.prevModel, chosen.ID, ctx.goneIDs), policyJoinFallback(missSubFB, pfb))
 	return finalizePolicyPick(chosen, sc, reason, fb, shed, policyObservedDiversity(chosen, ctx.callerFam, ctx.callerSub), ctx)
+}
+
+func pickPolicyPinnedStandard(usable []CatalogEntry, ctx policyPickCtx) (RolePick, string, bool) {
+	pref, hasPref := ctx.pol.RolePreferences[ctx.role]
+	if !hasPref || (pref.Model == "" && len(pref.FallbackModels) == 0) {
+		return RolePick{}, "", false
+	}
+	healthy := filterEntries(usable, func(e CatalogEntry) bool {
+		_, low := policyEntryAtOrBelowHeadroom(e, ctx.pools, FamilyFailoverHeadroomPct)
+		return !low
+	})
+	if len(healthy) > 0 {
+		if chosen, sc, shed, pfb, ok := pickPolicyPinnedInBucket(healthy, ctx); ok {
+			reason := fmt.Sprintf("role=%s -> %s (%s; %s)", ctx.role, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
+			fb := policyJoinFallback(goneFallbackNote(ctx.prevModel, chosen.ID, ctx.goneIDs), pfb)
+			return finalizePolicyPick(chosen, sc, reason, fb, shed, policyObservedDiversity(chosen, ctx.callerFam, ctx.callerSub), ctx), "", true
+		}
+	}
+	chosen, sc, shed, pfb, ok := pickPolicyPinnedInBucket(usable, ctx)
+	if !ok {
+		return RolePick{}, pfb, false
+	}
+	if len(healthy) > 0 {
+		return RolePick{}, "", false
+	}
+	reason := fmt.Sprintf("role=%s -> %s (%s; %s)", ctx.role, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
+	fb := policyJoinFallback(goneFallbackNote(ctx.prevModel, chosen.ID, ctx.goneIDs), pfb)
+	return finalizePolicyPick(chosen, sc, reason, fb, shed, policyObservedDiversity(chosen, ctx.callerFam, ctx.callerSub), ctx), "", true
 }
 
 func pickPolicyPreferredStandard(usable []CatalogEntry, ctx policyPickCtx) (RolePick, string, bool) {
@@ -390,26 +430,108 @@ func pickPolicyPreferredStandard(usable []CatalogEntry, ctx policyPickCtx) (Role
 	return RolePick{}, "", false
 }
 
-func pickFromBucketWithPolicy(bucket []CatalogEntry, ctx policyPickCtx, allowMechanicalLight, skipPrefSub bool) (CatalogEntry, ScoreBreakdown, string, string) {
+func pickFromBucketWithPolicy(bucket []CatalogEntry, ctx policyPickCtx, _, skipPrefSub bool) (CatalogEntry, ScoreBreakdown, string, string) {
+	if chosen, sc, shed, pinFB, ok := pickPolicyPinnedInBucket(bucket, ctx); ok {
+		return chosen, sc, shed, pinFB
+	} else if pinFB != "" {
+		return pickFromBucketAfterPinMiss(bucket, ctx, skipPrefSub, pinFB)
+	}
+	return pickFromBucketAfterPinMiss(bucket, ctx, skipPrefSub, "")
+}
+
+func pickFromBucketAfterPinMiss(bucket []CatalogEntry, ctx policyPickCtx, skipPrefSub bool, pinFB string) (CatalogEntry, ScoreBreakdown, string, string) {
 	pref, hasPref := ctx.pol.RolePreferences[ctx.role]
-	var prefFB string
+	prefFB := pinFB
 	if hasPref && pref.Subfamily != "" && !skipPrefSub {
 		if sub := filterEntries(bucket, func(e CatalogEntry) bool { return strings.EqualFold(e.Subfamily, pref.Subfamily) }); len(sub) > 0 {
 			bucket = sub
 		} else {
-			prefFB = fmt.Sprintf("role=%s preferred subfamily %q unavailable in catalog; falling back", ctx.role, pref.Subfamily)
+			prefFB = policyJoinFallback(prefFB, fmt.Sprintf("role=%s preferred subfamily %q unavailable in catalog; falling back", ctx.role, pref.Subfamily))
 		}
-	}
-	if tiered := filterEntries(bucket, func(e CatalogEntry) bool {
-		return e.Tier == ctx.tier || (allowMechanicalLight && ctx.role == "mechanical" && ctx.tier == "flash" && e.Tier == "light")
-	}); len(tiered) > 0 {
-		bucket = tiered
 	}
 	bucket, tierFB := policyApplyPerEntryShedding(bucket, ctx, pref, hasPref)
 	chosen, sc := rankCandidatesWithPeers(bucket, ctx.role, ctx.tier, ctx.pools, ctx.peers)
 	chosenShed, _ := policyEntryShedding(chosen, ctx.pools, ctx.pol.QuotaShedding)
 	prefFB = policyJoinFallback(prefFB, tierFB[chosenShed])
 	return chosen, sc, chosenShed, prefFB
+}
+
+func pickPolicyPinnedInBucket(bucket []CatalogEntry, ctx policyPickCtx) (CatalogEntry, ScoreBreakdown, string, string, bool) {
+	pref, hasPref := ctx.pol.RolePreferences[ctx.role]
+	if !hasPref || (pref.Model == "" && len(pref.FallbackModels) == 0) {
+		return CatalogEntry{}, ScoreBreakdown{}, "", "", false
+	}
+	var missFB string
+	if pref.Model != "" {
+		if target, ok := findEntryByID(bucket, pref.Model); ok {
+			chosen, sc, shed, shedFB := resolvePinnedWithShedding(bucket, target, ctx)
+			return chosen, sc, shed, shedFB, true
+		}
+		missFB = fmt.Sprintf("role=%s pinned model %q unavailable in eligible candidates; falling back", ctx.role, pref.Model)
+	}
+	for _, fbID := range pref.FallbackModels {
+		if target, ok := findEntryByID(bucket, fbID); ok {
+			chosen, sc, shed, shedFB := resolvePinnedWithShedding(bucket, target, ctx)
+			return chosen, sc, shed, policyJoinFallback(missFB, shedFB), true
+		}
+	}
+	if missFB == "" {
+		missFB = fmt.Sprintf("role=%s pinned fallback_models unavailable in eligible candidates; falling back", ctx.role)
+	}
+	return CatalogEntry{}, ScoreBreakdown{}, "", missFB, false
+}
+
+func resolvePinnedWithShedding(bucket []CatalogEntry, target CatalogEntry, ctx policyPickCtx) (CatalogEntry, ScoreBreakdown, string, string) {
+	shedTier, steps := policyEntryShedding(target, ctx.pools, ctx.pol.QuotaShedding)
+	chosen := target
+	var shedFB string
+	if steps > 0 {
+		if shedTarget, ok := shedPinnedEntrySameStem(bucket, target, steps); ok {
+			chosen = shedTarget
+		} else {
+			shedFB = fmt.Sprintf("role=%s shed target for %q (%s) unavailable; keeping %s", ctx.role, target.ID, shedTier, target.ID)
+		}
+	}
+	totalSamples := TotalRoleSamples(bucket)
+	sc := scoreCandidateWithPeers(chosen, ctx.role, ctx.tier, totalSamples, ctx.pools, ctx.peers)
+	return chosen, sc, shedTier, shedFB
+}
+
+func shedPinnedEntrySameStem(bucket []CatalogEntry, target CatalogEntry, steps int) (CatalogEntry, bool) {
+	origEff := entryEffort(target)
+	origIdx := slices.Index(policyEffortLadder, origEff)
+	if origIdx <= 0 || steps <= 0 {
+		return CatalogEntry{}, false
+	}
+	stem, _ := bareModelStem(target.ID)
+	wantIdx := max(origIdx-steps, 0)
+	order := make([]int, 0, origIdx)
+	order = append(order, wantIdx)
+	for idx := wantIdx - 1; idx >= 0; idx-- {
+		order = append(order, idx)
+	}
+	for idx := wantIdx + 1; idx < origIdx; idx++ {
+		order = append(order, idx)
+	}
+	for _, idx := range order {
+		wantEff := policyEffortLadder[idx]
+		for _, e := range bucket {
+			candStem, _ := bareModelStem(e.ID)
+			if candStem == stem && entryEffort(e) == wantEff {
+				return e, true
+			}
+		}
+	}
+	return CatalogEntry{}, false
+}
+
+func findEntryByID(entries []CatalogEntry, id string) (CatalogEntry, bool) {
+	for _, e := range entries {
+		if strings.EqualFold(e.ID, id) {
+			return e, true
+		}
+	}
+	return CatalogEntry{}, false
 }
 
 func policyApplyPerEntryShedding(bucket []CatalogEntry, ctx policyPickCtx, pref RolePreference, hasPref bool) ([]CatalogEntry, map[string]string) {

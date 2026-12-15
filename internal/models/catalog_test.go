@@ -91,17 +91,14 @@ func TestModelCatalogRefreshAndRoute(t *testing.T) {
 		t.Errorf("models.json perm = %o, want 0600", perm)
 	}
 
-	if got := cat1.Picks["builder:pro"].Model; got != "gemini-4-carbon-high" {
-		t.Errorf("builder:pro = %q, want gemini-4-carbon-high", got)
+	if got := cat1.Picks["builder"].Model; got != "gemini-4-carbon-high" {
+		t.Errorf("builder = %q, want gemini-4-carbon-high", got)
 	}
-	if got := cat1.Picks["judge:pro"].Model; got != "claude-opus-5-5-high" {
-		t.Errorf("judge:pro = %q, want claude-opus-5-5-high", got)
+	if got := cat1.Picks["judge"].Model; got != "claude-sonnet-5-5-high" {
+		t.Errorf("judge (evidence override) = %q, want claude-sonnet-5-5-high", got)
 	}
-	if got := cat1.Picks["judge:flash"].Model; got != "claude-sonnet-5-5-high" {
-		t.Errorf("judge:flash (evidence override) = %q, want claude-sonnet-5-5-high", got)
-	}
-	if got := cat1.Picks["mechanical:flash"].Model; got != "gemini-3.8-flash-high" {
-		t.Errorf("mechanical:flash = %q, want gemini-3.8-flash-high", got)
+	if got := cat1.Picks["mechanical"].Model; got != "gemini-4-carbon-high" {
+		t.Errorf("mechanical = %q, want gemini-4-carbon-high", got)
 	}
 
 	usageFn := func(ctx context.Context, agy string) (string, error) {
@@ -110,7 +107,7 @@ func TestModelCatalogRefreshAndRoute(t *testing.T) {
 	}
 	roleHome := t.TempDir()
 	jModel, jNote, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{Home: roleHome, AgyPath: agyScript, Role: "judge", Tier: "pro", PersistPools: true, UsageProbe: usageFn})
-	if err != nil || jModel != "claude-opus-5-5-high" || !strings.Contains(jNote, "Anthropic") {
+	if err != nil || jModel != "claude-sonnet-5-6-high" || !strings.Contains(jNote, "Anthropic") {
 		t.Fatalf("ResolveRoleModelForHome judge healthy: m=%q note=%q err=%v", jModel, jNote, err)
 	}
 
@@ -152,12 +149,12 @@ func TestModelCatalogRefreshAndRoute(t *testing.T) {
 		t.Errorf("kept model: %+v, want status=active first=2026-11-10 last=2026-11-11", e)
 	}
 
-	jp := cat2.Picks["judge:pro"]
+	jp := cat2.Picks["judge"]
 	if !slices.Contains(listedNow, jp.Model) {
-		t.Errorf("judge:pro picked unlisted model %q; listed=%v", jp.Model, listedNow)
+		t.Errorf("judge picked unlisted model %q; listed=%v", jp.Model, listedNow)
 	}
-	if jp.FallbackReason == "" || !strings.Contains(jp.FallbackReason, "claude-opus-5-5-high") {
-		t.Errorf("judge:pro FallbackReason = %q, want mention of gone claude-opus-5-5-high", jp.FallbackReason)
+	if jp.FallbackReason == "" || !strings.Contains(jp.FallbackReason, "claude-sonnet-5-5-high") {
+		t.Errorf("judge FallbackReason = %q, want mention of gone claude-sonnet-5-5-high", jp.FallbackReason)
 	}
 
 	usageFn = func(ctx context.Context, agy string) (string, error) {
@@ -288,24 +285,24 @@ func TestCatalogEvalPassDoesNotMaskFailingWorkPass(t *testing.T) {
 		t.Fatalf("joined carbon-high evidence = %+v, want Work=7/16 Eval=31/35", got)
 	}
 	// Under conservative dampened UCB, an untested 0-run peer does not hijack a 74.5% (38/51) proven model.
-	if got := catUntestedPeer.Picks["builder:pro"].Model; got != "gemini-4-carbon-high" {
-		t.Errorf("builder:pro with conservative UCB = %q, want proven gemini-4-carbon-high", got)
+	if got := catUntestedPeer.Picks["builder"].Model; got != "gemini-4-carbon-high" {
+		t.Errorf("builder with conservative UCB = %q, want proven gemini-4-carbon-high", got)
 	}
 
 	catDecayedFailure := BuildCatalog(now, parsed, nil, map[string]ModelEvidence{
 		"gemini-4-carbon-high":   {WorkRuns: 6, WorkPass: 1, DecayedRuns: 6.0, DecayedSuccesses: 1.0},
 		"gemini-4-carbon-medium": {WorkRuns: 5, WorkPass: 4, DecayedRuns: 5.0, DecayedSuccesses: 4.0},
 	})
-	if got := catDecayedFailure.Picks["builder:pro"].Model; got != "gemini-4-carbon-medium" {
-		t.Errorf("builder:pro against 4/5 decayed peer = %q, want gemini-4-carbon-medium", got)
+	if got := catDecayedFailure.Picks["builder"].Model; got != "gemini-4-carbon-medium" {
+		t.Errorf("builder against 4/5 decayed peer = %q, want gemini-4-carbon-medium", got)
 	}
 
 	catStrongHigh := BuildCatalog(now, parsed, nil, map[string]ModelEvidence{
 		"gemini-4-carbon-high":   {DecayedRuns: 12.0, DecayedSuccesses: 11.5},
 		"gemini-4-carbon-medium": {DecayedRuns: 6.0, DecayedSuccesses: 3.0},
 	})
-	if got := catStrongHigh.Picks["builder:pro"].Model; got != "gemini-4-carbon-high" {
-		t.Errorf("builder:pro strong decayed high = %q, want gemini-4-carbon-high", got)
+	if got := catStrongHigh.Picks["builder"].Model; got != "gemini-4-carbon-high" {
+		t.Errorf("builder strong decayed high = %q, want gemini-4-carbon-high", got)
 	}
 }
 
