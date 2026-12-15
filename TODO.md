@@ -8,15 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 4B — Harness Docs, CLI/Feature Docs, & `PRD.md` `enforced by:` Citations:
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Coordinator Closing (all 8 `who: AI` worker phases landed on `main`):
 
-- [ ] Update `context/AGENTS.md`, `rules/{agy-dispatch,fyr-features}.md`, `skills/fyr-{swarm,review,audit,handoff}/SKILL.md`, `docs/cli-reference.md`, and `features/workflows-and-build-control.md` for model-level policy flags, `policy check`, concrete role routing, and `--tier` deprecation
-- [ ] Sync `PRD.md` R0/R3/R4 `enforced by:` test citations with landed Phase 1–4A tests and update `TODO.md`
-- [ ] Checkpoint — `go test -race ./internal/harness && go test -count=1 . -run 'TestRenderedContextUnderTarget|TestCombinedContextAndRulesUnder13KB|TestHarnessMap' && go run ./cmd/fyr check`
+- [ ] Update `SPEC-fyr-model-routing-policy` (plus `SPEC-fyr-conversations` / `SPEC-fyr-eval` notes) and execute both scratch-home E2E golden + must-fail checks against `--home .agents/scratch/e2e-model-policy`
+- [ ] Dispatch `reviewer` (`--code --docs`) and `security` subagents over the full diff, resolve findings on coordinator, run full verification (`gofmt`, `go vet`, `go test -race -timeout 30m ./...`, `go run ./cmd/fyr check`), sync `TODO.md`, close plan, and hand off
 
 ## Next
 
-- Coordinator Closing — `SPEC-*` updates, scratch-home E2E matrix, `reviewer` + `security`, & `fyr verify` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Post-build — Operator real-home policy application (`who: user`, `PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
