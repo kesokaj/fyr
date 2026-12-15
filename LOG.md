@@ -4,6 +4,7 @@
 
 ## 2026-12-15
 
+- 19:50 · [session] Handoff — 2026-12-15 — v11.6.0 review blocking and medium fixes (HANDOFF-2026-12-15-1949-v11-6-0-blocking-fix)
 - 16:48 · [session] Handoff — 2026-12-15 — auto-gc Wave 2 landed on main, ready for Wave 3 Phase 3A (HANDOFF-2026-12-15-1647-auto-gc-wave2-landed)
 
 ## 2026-12-14
