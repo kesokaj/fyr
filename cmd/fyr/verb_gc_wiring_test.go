@@ -228,3 +228,85 @@ func TestAutoDailyGC(t *testing.T) {
 		}
 	})
 }
+
+func TestGCFromHookRepoRootErrorFailOpen(t *testing.T) {
+	home := t.TempDir()
+	missingDir := filepath.Join(t.TempDir(), "removed-repo")
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Must-fail: manual run, status, and adopt exit 1 on missing/non-dir --dir.
+	for _, tc := range [][]string{
+		{"gc", "run", "--scope", "project", "--home", home, "--dir", missingDir},
+		{"gc", "run", "--scope", "project", "--home", home, "--dir", notADir},
+		{"gc", "status", "--home", home, "--dir", missingDir},
+		{"gc", "adopt", "--scope", "project", "--home", home, "--dir", missingDir},
+	} {
+		if out, c := runGCCmd(t, tc...); c != 1 {
+			t.Errorf("%v: exit %d, want 1\n%s", tc, c, out)
+		}
+	}
+	if out, c := runGCCmd(t, "gc", "run", "--scope", "project", "--json", "--home", home, "--dir", missingDir); c != 1 {
+		t.Fatalf("manual --json missing --dir: exit %d, want 1\n%s", c, out)
+	} else if obj := mustJSONObject(t, "manual missing --dir", out); obj["ok"] != false || obj["error"] == "" {
+		t.Errorf("manual --json missing --dir = %v, want ok=false with error", obj)
+	}
+
+	// Fail-open: --from-hook exits 0 on missing/non-dir --dir (silent text, skipped=true JSON).
+	for _, dir := range []string{missingDir, notADir} {
+		if out, c := runGCCmd(t, "gc", "run", "--from-hook", "--scope", "project", "--home", home, "--dir", dir); c != 0 || strings.TrimSpace(out) != "" {
+			t.Errorf("--from-hook dir=%s: exit=%d out=%q, want exit 0 empty output", dir, c, out)
+		}
+		out, c := runGCCmd(t, "gc", "run", "--from-hook", "--scope", "project", "--json", "--home", home, "--dir", dir)
+		if c != 0 {
+			t.Fatalf("--from-hook --json dir=%s: exit %d, want 0\n%s", dir, c, out)
+		}
+		obj := mustJSONObject(t, "--from-hook --json bad --dir", out)
+		if obj["ok"] != true || obj["skipped"] != true || obj["error"] == "" {
+			t.Errorf("--from-hook --json dir=%s = %v, want ok=true skipped=true non-empty error", dir, obj)
+		}
+	}
+
+	// Usage errors still exit 2 even when --from-hook and missing --dir are combined.
+	for _, bad := range [][]string{
+		{"gc", "run", "--from-hook", "--scope", "project,", "--home", home, "--dir", missingDir},
+		{"gc", "run", "--from-hook", "--scope", "tmp", "--home", home, "--dir", missingDir},
+		{"gc", "run", "--from-hook", "--scope", "bogus", "--home", home, "--dir", missingDir},
+		{"gc", "run", "--from-hook", "--eval-home", "", "--home", home, "--dir", missingDir},
+	} {
+		if out, c := runGCCmd(t, bad...); c != 2 {
+			t.Errorf("%v: exit %d, want 2\n%s", bad, c, out)
+		}
+	}
+
+	// Deleted cwd without --dir: manual exits 1, --from-hook fails open exit 0.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	goneDir := filepath.Join(t.TempDir(), "gone-cwd")
+	if err := os.MkdirAll(goneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(goneDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	if err := os.Remove(goneDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, wdErr := os.Getwd(); wdErr != nil {
+		if out, c := runGCCmd(t, "gc", "run", "--scope", "project", "--home", home); c != 1 {
+			t.Errorf("manual deleted cwd: exit %d, want 1\n%s", c, out)
+		}
+		out, c := runGCCmd(t, "gc", "run", "--from-hook", "--scope", "project", "--json", "--home", home)
+		if c != 0 {
+			t.Fatalf("--from-hook deleted cwd: exit %d, want 0\n%s", c, out)
+		}
+		if obj := mustJSONObject(t, "--from-hook deleted cwd", out); obj["ok"] != true || obj["skipped"] != true {
+			t.Errorf("--from-hook deleted cwd json = %v, want ok=true skipped=true", obj)
+		}
+	}
+}

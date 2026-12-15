@@ -504,3 +504,142 @@ func TestOpenSearchDSNSplitsQueryOnly(t *testing.T) {
 		t.Fatalf("openSearchDSN followed symlink via os.Stat: %q", linkGot)
 	}
 }
+
+func TestVacuumCompactRetriesBusyLock(t *testing.T) {
+	t.Parallel()
+
+	seedWithFreelist := func(t *testing.T, legacyAutoVacuum bool) string {
+		t.Helper()
+		dbPath := filepath.Join(t.TempDir(), "search.db")
+		if legacyAutoVacuum {
+			raw, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(dbPath, 5000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := raw.Exec(schemaSQL + `INSERT INTO meta(key, value) VALUES ('schema', '16');`); err != nil {
+				t.Fatal(err)
+			}
+			_ = raw.Close()
+			return dbPath
+		}
+		st, err := openStore(dbPath, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := strings.Repeat("vacuum-retry-payload-", 40)
+		if err := st.withImmediateTx(func() error {
+			for i := 0; i < 80; i++ {
+				oid := fmt.Sprintf("vr-oid-%03d", i)
+				if _, err := st.db.Exec(`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES (?, 1, 0, 1)`, oid); err != nil {
+					return err
+				}
+				if _, err := st.db.Exec(`INSERT INTO chunks(oid, line, heading, body, tokens) VALUES (?, 1, 'h', ?, ?)`, oid, payload, payload); err != nil {
+					return err
+				}
+			}
+			_, err := st.db.Exec(`DELETE FROM chunks; DELETE FROM blobs;`)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.close()
+		return dbPath
+	}
+
+	holdWriteLock := func(t *testing.T, dbPath string, release <-chan struct{}) <-chan error {
+		t.Helper()
+		locker, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(dbPath, 5000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		locker.SetMaxOpenConns(1)
+		if _, err := locker.Exec(`BEGIN IMMEDIATE`); err != nil {
+			_ = locker.Close()
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			<-release
+			_, rerr := locker.Exec(`ROLLBACK`)
+			cerr := locker.Close()
+			if rerr != nil {
+				done <- rerr
+				return
+			}
+			done <- cerr
+		}()
+		return done
+	}
+
+	cases := []struct {
+		name         string
+		legacyMode   bool
+		full         bool
+		wantMigrated bool
+	}{
+		{name: "incremental_vacuum_retries_past_50ms_slice", legacyMode: false, full: false, wantMigrated: false},
+		{name: "full_vacuum_retries_past_50ms_slice", legacyMode: false, full: true, wantMigrated: false},
+		{name: "legacy_migration_vacuum_retries_past_50ms_slice", legacyMode: true, full: false, wantMigrated: true},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dbPath := seedWithFreelist(t, tc.legacyMode)
+			// Cancellable deadline context caps per-statement SQLite busy_timeout to 50ms via sqliteBusySliceMS.
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			st, err := openStoreNoRebuildCtx(ctx, dbPath)
+			if err != nil {
+				t.Fatalf("openStoreNoRebuildCtx: %v", err)
+			}
+			defer st.close()
+
+			// Hold an exclusive write lock longer than the 50ms busy_timeout slice, then release it.
+			release := make(chan struct{})
+			done := holdWriteLock(t, dbPath, release)
+			timer := time.AfterFunc(180*time.Millisecond, func() { close(release) })
+			defer timer.Stop()
+			migrated, err := st.vacuumCompact(ctx, tc.full)
+			if lockErr := <-done; lockErr != nil {
+				t.Fatalf("release write lock: %v", lockErr)
+			}
+			if err != nil {
+				t.Fatalf("vacuumCompact(full=%v) failed under transient 180ms write lock: %v", tc.full, err)
+			}
+			if migrated != tc.wantMigrated {
+				t.Fatalf("migrated = %v, want %v", migrated, tc.wantMigrated)
+			}
+		})
+	}
+
+	t.Run("must_fail_when_lock_outlives_deadline", func(t *testing.T) {
+		t.Parallel()
+		dbPath := seedWithFreelist(t, false)
+		openCtx, openCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer openCancel()
+		st, err := openStoreNoRebuildCtx(openCtx, dbPath)
+		if err != nil {
+			t.Fatalf("openStoreNoRebuildCtx: %v", err)
+		}
+		defer st.close()
+
+		release := make(chan struct{})
+		done := holdWriteLock(t, dbPath, release)
+		shortCtx, shortCancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+		defer shortCancel()
+		_, err = st.vacuumCompact(shortCtx, true)
+		close(release)
+		if lockErr := <-done; lockErr != nil {
+			t.Fatalf("release write lock: %v", lockErr)
+		}
+		if err == nil {
+			t.Fatal("vacuumCompact succeeded despite write lock outliving deadline, want error")
+		}
+		if !errors.Is(err, errBusy) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("vacuumCompact error = %v, want errBusy or context.DeadlineExceeded", err)
+		}
+	})
+}

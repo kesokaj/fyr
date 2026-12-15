@@ -191,50 +191,100 @@ func cliGCResolveRepoRoot(c *runtimeCtx) (string, string, error) {
 	return wd, "", nil
 }
 
-func cliGCResolveScopeArgs(c *runtimeCtx, o *gcOpts, sub string) (string, []string, []string, error) {
-	var scopes []string
-	if o.scope != "" {
-		for _, p := range strings.Split(o.scope, ",") {
-			if trimmed := strings.TrimSpace(p); trimmed == "" {
-				return "", nil, nil, usageErr(c.out, "gc", "fyr gc "+sub+": --scope contains an empty entry")
-			} else {
-				scopes = append(scopes, trimmed)
-			}
+func cliGCValidateScopeEntry(sub, scope string, fromHook bool) string {
+	switch scope {
+	case gc.ScopeProject, gc.ScopeEval:
+		return ""
+	case gc.ScopeDB:
+		if sub == "adopt" {
+			return "fyr gc adopt: --scope db is not supported"
 		}
+		return ""
+	case gc.ScopeTmp:
+		if fromHook {
+			return "fyr gc run: --scope tmp cannot be combined with --from-hook"
+		}
+		return ""
+	default:
+		return fmt.Sprintf("fyr gc %s: unknown scope %q", sub, scope)
+	}
+}
+
+func cliGCParseScopeList(c *runtimeCtx, raw, sub string, fromHook bool) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	var scopes []string
+	for _, p := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return nil, usageErr(c.out, "gc", "fyr gc "+sub+": --scope contains an empty entry")
+		}
+		if reason := cliGCValidateScopeEntry(sub, trimmed, fromHook); reason != "" {
+			return nil, usageErr(c.out, "gc", reason)
+		}
+		scopes = append(scopes, trimmed)
+	}
+	return scopes, nil
+}
+
+func cliGCExpandEvalHomes(c *runtimeCtx, raw []string, sub string) ([]string, error) {
+	evalHomes := make([]string, 0, len(raw))
+	for _, item := range raw {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" {
+			return nil, usageErr(c.out, "gc", "fyr gc "+sub+": --eval-home requires a path")
+		}
+		expanded, err := expandHomeFlag(trimmed)
+		if err != nil {
+			return nil, usageErr(c.out, "gc", "fyr gc "+sub+": "+err.Error())
+		}
+		evalHomes = append(evalHomes, expanded)
+	}
+	return evalHomes, nil
+}
+
+func cliGCResolveScopeArgs(c *runtimeCtx, o *gcOpts, sub string) (string, []string, []string, error) {
+	scopes, err := cliGCParseScopeList(c, o.scope, sub, o.fromHook)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	evalHomes, err := cliGCExpandEvalHomes(c, o.evalHomes, sub)
+	if err != nil {
+		return "", nil, nil, err
 	}
 	wd, repoRoot, err := cliGCResolveRepoRoot(c)
 	if err != nil {
-		return "", nil, nil, cliGCFail(c, o, sub, err)
+		return "", nil, nil, err
 	}
-	evalHomes := make([]string, 0, len(o.evalHomes))
-	for _, item := range o.evalHomes {
-		trimmed := strings.TrimSpace(item)
-		if trimmed == "" {
-			return "", nil, nil, usageErr(c.out, "gc", "fyr gc "+sub+": --eval-home requires a path")
-		}
-		expanded, eerr := expandHomeFlag(trimmed)
-		if eerr != nil {
-			return "", nil, nil, usageErr(c.out, "gc", "fyr gc "+sub+": "+eerr.Error())
-		}
+	for i, expanded := range evalHomes {
 		if !filepath.IsAbs(expanded) {
 			expanded = filepath.Join(wd, expanded)
 		}
-		evalHomes = append(evalHomes, filepath.Clean(expanded))
+		evalHomes[i] = filepath.Clean(expanded)
 	}
 	return repoRoot, scopes, evalHomes, nil
+}
+
+func cliGCScopeArgErr(c *runtimeCtx, o *gcOpts, sub string, failOpen bool, err error) error {
+	var ec exitCode
+	if errors.As(err, &ec) {
+		return err
+	}
+	return cliGCFinishReport(c, o, sub, gc.Report{}, "", false, failOpen, err)
 }
 
 func cliGCRun(c *runtimeCtx, o *gcOpts, given map[string]bool) error {
 	if o.fromHook && o.force {
 		return usageErr(c.out, "gc", "fyr gc run: --force cannot be combined with --from-hook")
 	}
-	repoRoot, scopes, evalHomes, err := cliGCResolveScopeArgs(c, o, "run")
-	if err != nil {
-		return err
-	}
 	keepPtr, maxAgePtr, err := cliGCRunOverrides(c, o, given)
 	if err != nil {
 		return err
+	}
+	repoRoot, scopes, evalHomes, err := cliGCResolveScopeArgs(c, o, "run")
+	if err != nil {
+		return cliGCScopeArgErr(c, o, "run", o.fromHook, err)
 	}
 	ctx := context.Background()
 	if o.fromHook {
@@ -300,7 +350,7 @@ func cliGCFinishReport(c *runtimeCtx, o *gcOpts, sub string, rep any, msg string
 func cliGCStatus(c *runtimeCtx, o *gcOpts) error {
 	repoRoot, _, evalHomes, err := cliGCResolveScopeArgs(c, o, "status")
 	if err != nil {
-		return err
+		return cliGCScopeArgErr(c, o, "status", false, err)
 	}
 	rep := gc.Status(c.home, repoRoot, evalHomes, gcNow())
 	if jerr := cliGCOutput(c, o.jsonOut, gc.FormatStatus(rep), rep); jerr != nil {
@@ -533,7 +583,7 @@ func cliGCKeep(c *runtimeCtx, o *gcOpts, targets []string) error {
 func cliGCAdopt(c *runtimeCtx, o *gcOpts) error {
 	repoRoot, scopes, evalHomes, err := cliGCResolveScopeArgs(c, o, "adopt")
 	if err != nil {
-		return err
+		return cliGCScopeArgErr(c, o, "adopt", false, err)
 	}
 	rep, err := gc.Adopt(context.Background(), gc.AdoptOptions{
 		Home: c.home, RepoRoot: repoRoot, Scopes: scopes, EvalHomes: evalHomes,

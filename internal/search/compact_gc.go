@@ -153,22 +153,44 @@ func (s *store) autoVacuumModeCtx(ctx context.Context) (int, error) {
 	return mode, err
 }
 
+func retryVacuumStep(ctx context.Context, fn func() error) error {
+	err := retryBusyUntilCtx(ctx, 25*time.Millisecond, func() (bool, error) {
+		serr := fn()
+		return isBusy(serr), serr
+	})
+	if err != nil && isBusy(err) {
+		return fmt.Errorf("%w: %v", errBusy, err)
+	}
+	return err
+}
+
 func (s *store) vacuumCompact(ctx context.Context, full bool) (bool, error) {
-	mode, err := s.autoVacuumModeCtx(ctx)
-	if err != nil {
+	var mode int
+	if err := retryVacuumStep(ctx, func() error {
+		var qerr error
+		mode, qerr = s.autoVacuumModeCtx(ctx)
+		return qerr
+	}); err != nil {
 		return false, err
 	}
 	if mode != 2 {
-		if _, err := s.db.ExecContext(ctx, `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;`); err != nil {
+		if err := retryVacuumStep(ctx, func() error {
+			_, eerr := s.db.ExecContext(ctx, `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;`)
+			return eerr
+		}); err != nil {
 			return false, err
 		}
 		return true, nil
 	}
 	if full {
-		_, err := s.db.ExecContext(ctx, `VACUUM`)
-		return false, err
+		return false, retryVacuumStep(ctx, func() error {
+			_, eerr := s.db.ExecContext(ctx, `VACUUM`)
+			return eerr
+		})
 	}
-	return false, s.runIncrementalVacuum(ctx, `PRAGMA incremental_vacuum`)
+	return false, retryVacuumStep(ctx, func() error {
+		return s.runIncrementalVacuum(ctx, `PRAGMA incremental_vacuum`)
+	})
 }
 
 func (s *store) runIncrementalVacuum(ctx context.Context, pragma string) error {

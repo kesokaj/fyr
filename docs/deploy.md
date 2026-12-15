@@ -140,10 +140,7 @@ Write non-empty release notes to `.agents/scratch/release-notes-vX.Y.Z.md` befor
 
 ### 4. Clean up release scratch artifacts
 
-After asset uploads and post-tag real-home install checks pass, mark the release notes and sweep the release scratch artifacts. On a bare clone without `fyr`, remove `.agents/scratch/release-vX.Y.Z`, `.agents/scratch/zipcheck`, `.agents/scratch/zipcheck.out`, and `.agents/scratch/release-notes-vX.Y.Z.md` manually after verification.
-
-> [!CAUTION]
-> Passing `--max-age 0 --force` bypasses the grace window and immediately deletes every expired labeled scratch artifact in this checkout. Confirm that GitHub Release assets and local install checks succeeded before running it.
+After asset uploads and post-tag real-home install checks pass, mark the release notes alongside the release scratch paths so auto-GC sweeps them after their `24h` TTL expires without touching other project scratch artifacts (such as `.agents/scratch/agents/` reports or scratch homes). On a bare clone without `fyr`, remove `.agents/scratch/release-vX.Y.Z`, `.agents/scratch/zipcheck`, `.agents/scratch/zipcheck.out`, and `.agents/scratch/release-notes-vX.Y.Z.md` manually after verification.
 
 ```bash
 fyr gc mark --ttl 24h --producer release \
@@ -151,7 +148,6 @@ fyr gc mark --ttl 24h --producer release \
   .agents/scratch/zipcheck \
   .agents/scratch/zipcheck.out \
   .agents/scratch/release-notes-vX.Y.Z.md
-fyr gc run --scope project --max-age 0 --force
 ```
 
 ### SemVer policy
