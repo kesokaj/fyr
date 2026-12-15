@@ -8,12 +8,12 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 2 (`Phase 1A-2` ∥ `Phase 2A` ∥ `Phase 2B` ∥ `Phase 2C`): `internal/gc` sweeper/adopt/status + `isolate`/`eval` fixes + `gate`/compaction/workflows/release cleanup + `auto`/`SessionStart` GC slots.
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 2 landing (`Phase 2C` landed at `ccbe50bf`; 5 remaining branches built, gated, and reviewer-approved, ready for sequential `fyr land` after resolving `creds` `64 MiB` `search.db` scan ceiling on `phase-1a-2`):
 
-- [ ] Phase 1A-2 — `internal/gc` sweeper, eval-home discovery, status, formatting, and legacy adoption (`internal/gc/{sweep*,status,adopt,format}.go`)
-- [ ] Phase 2A — `isolate` and `eval` producer cleanup & labeling fixes (`internal/isolate/`, `internal/eval/`)
-- [ ] Phase 2B — Gate, compaction ledger cleanup, workflow `agents/` markers, and release-doc cleanup (`internal/gate/`, `internal/hooks/`, `workflows/`, `skills/fyr-release/`, `docs/deploy.md`)
-- [ ] Phase 2C — `fyr auto` daily GC piggyback and `SessionStart` hook slot (`internal/auto/`, `internal/hooks/`, `internal/search/`)
+- [ ] Phase 1A-2 — `internal/gc` sweeper, eval-home discovery, status, formatting, and legacy adoption (built & `APPROVE_WITH_NITS` on `work/wave-2b-phase-1a-2`; blocked on `TestScanCredsIgnoresFyrOwnPatterns` `search.db > 64 MiB`)
+- [ ] Phase 2A — `isolate` and `eval` producer cleanup & labeling fixes (built & reviewed on `work/wave-2c-2a-phase-2a-isolate` and `work/wave-2c-2a-phase-2a-eval`; ready to `fyr land`)
+- [ ] Phase 2B — Gate, compaction ledger cleanup, and workflow `agents/` markers (built & reviewed on `work/wave-2b-phase-2b-hooks` and `work/wave-2b-phase-2b-gate`; ready to `fyr land`; release-doc updates deferred to Phase 4 per D19)
+- [x] Phase 2C — `fyr auto` daily GC piggyback and `SessionStart` hook slot (landed `ccbe50bf`)
 
 ## Next
 
