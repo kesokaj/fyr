@@ -8,17 +8,17 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 2B — Panel, Bench, Suggest, Usage Overrides, & `verb_models.go`:
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Wave 3 (parallel: Phase 3A Hooks + Phase 3B Conversations/Gate + Phase 3C Workers/Auto/Dream/Eval):
 
-- [ ] Write failing tests for explicit override refusal in `ResolveRoleModelWithOptions`, `buildExplicitPanelResult`, and `SelectBenchTargetsWithPolicy`, plus `fyr models --pick <role> --tier flash` deprecated no-op stderr warning
-- [ ] Drop tier filtering in `panel.go` and gate `ResolveRoleModelWithOptions`, `buildExplicitPanelResult`, `SelectBenchTargetsWithPolicy`, and `buildSuggestEvalContext` through `EvaluateModel`; update `cmd/fyr/verb_models.go` (`--tier` deprecated no-op warning per `D5`, role-only picks formatting, `<= 600` LOC) and tests
-- [ ] Checkpoint — `go test -race ./internal/models ./cmd/fyr && go test -count=1 . -run 'TestFunctionLength|TestPackageLayering|TestNoNewInit'`
+- [ ] Phase 3A — Hooks enforcement (`swarm add/model`, `invoke_subagent` orchestrator/browser `inherit`, `PreInvocation` `[MODEL_POLICY_VIOLATION]`, bash `CreateConversation` guard)
+- [ ] Phase 3B — Conversations (`IsTierAlias`), `continue` `spawn_model` (`ModeHeadless`), `gate` judge & `check-intent` (`--tier` deprecated no-op)
+- [ ] Phase 3C — Workers (`worker/models.go`), `auto` (`Ports.PickModel`), `dream`, & `eval` (`eval_flags.go` + `internal/eval/run.go`) fail-closed enforcement
 
 ## Next
 
-- Wave 3 (parallel) — Phase 3A (Hooks) + Phase 3B (Conversations/Gate) + Phase 3C (Workers/Auto/Dream/Eval) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Phase 4A — Workflows & Agents Policy Alignment (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Phase 4B — Harness Docs, CLI/Feature Docs, & `PRD.md` `enforced by:` Citations (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Coordinator Closing — `SPEC-*` updates, scratch-home E2E matrix, `reviewer` + `security`, & `fyr verify` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
