@@ -8,7 +8,18 @@
 
 ## Now
 
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 1 — Core Policy Schema, `EvaluateModel`, & CLI (`policy check` + `policy set`):
+
+- [ ] Write failing tests for `Policy.EvaluateModel` (all 7 rules, glob matching, deny-over-allow, `gemini-pro-orchestrator*` interactive vs headless, tier-alias rejection, self-contradictory `role_preferences.model` refusal) and `policy check` CLI
+- [ ] Add `DisabledModels`, `AllowedModels`, `RolePreference.{Model,FallbackModels}` to `internal/models/policy.go` and strict JSON decode in `internal/models/policy_store.go`; implement `internal/models/policy_eval.go` (`EvaluateModel`, `IsTierAlias`, `ResolveCatalogModelID`, `ErrPolicyBlocked`)
+- [ ] Extract policy CLI mutation/check/format helpers into `internal/models/policy_cli.go` and wire `--disable-model`, `--enable-model`, `--allow-model`, `--unallow-model`, `--clear-allowed-models`, `--model`, `--fallback-models`, and `policy check` in `cmd/fyr/verb_models.go` (keeping `cmd/fyr` at `35/35` prod files and `verb_models.go <= 600` LOC)
+- [ ] Checkpoint — `go test -race ./internal/models ./cmd/fyr && go test -count=1 . -run 'TestFunctionLength|TestPackageLayering|TestNoNewInit'`
+
 ## Next
+
+- Phase 2A — Core Role-Only Catalog, Scoring, & `policy_pick.go` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Phase 2B — Panel, Bench, Suggest, Usage Overrides, & `verb_models.go` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Wave 3 (parallel) — Phase 3A (Hooks) + Phase 3B (Conversations/Gate) + Phase 3C (Workers/Auto/Dream/Eval) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
