@@ -70,11 +70,22 @@ func resolveHookConvID(state readledger.SessionState, rawConvID string) string {
 	return readledger.NormalizeConvID(rawConvID)
 }
 
-func buildMidTurnRehydrateCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {
-	rehydrateRoot := root
-	if rehydrateRoot == "" {
-		rehydrateRoot = dir
+func resolveRehydrateRoot(root, dir string) string {
+	if strings.TrimSpace(root) != "" {
+		return root
 	}
+	return dir
+}
+
+func resolveScopeRehydrateRoot(sc *Scope, dir string) string {
+	if sc != nil && len(sc.Projects) > 0 && strings.TrimSpace(sc.Projects[0]) != "" {
+		return sc.Projects[0]
+	}
+	return dir
+}
+
+func buildMidTurnRehydrateCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {
+	rehydrateRoot := resolveRehydrateRoot(root, dir)
 	convID := resolveHookConvID(state, in.ConversationID)
 	brainRep := ""
 	if o.BrainReprime != nil {
@@ -84,7 +95,9 @@ func buildMidTurnRehydrateCtx(ctx context.Context, o Options, st *Store, dir, ro
 	if rep == "" {
 		return ""
 	}
-	markReprimedGenerationCtx(ctx, st.DB(), convID, state.GenerationID)
+	if markReprimedGenerationCtx(ctx, st.DB(), convID, state.GenerationID) {
+		removeConsumedCompactLedger(rehydrateRoot, convID)
+	}
 	return rep
 }
 
@@ -195,7 +208,7 @@ func HandleParallelHookTurn(ctx context.Context, d Deps, o Options, sc *Scope, d
 	vetRes.SessionModel, vetRes.SessionModelDisplay, vetRes.SessionThinking = modelInfo.ID, modelInfo.Display, modelInfo.Thinking
 	finalizeParallelMeta(o.Home, sc, convID, state.GenerationID, state.TurnCount, modelInfo.ID, &vetRes, &slice, &brainCtx, &meta, sections)
 	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, convID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, slice, brainCtx, meta, sections, start)
-	completeTurnCompactionReprime(ctx, sc, in, state, meta, sysMsg)
+	completeTurnCompactionReprime(ctx, sc, dir, in, state, meta, sysMsg)
 	return sysMsg, banner
 }
 
@@ -223,7 +236,7 @@ func finalizeParallelSections(ctx context.Context, o Options, sc *Scope, dir str
 	return buildParallelTurnSections(o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
 }
 
-func completeTurnCompactionReprime(ctx context.Context, sc *Scope, in HookInput, state readledger.SessionState, meta telemetry.TurnBannerMeta, sysMsg string) {
+func completeTurnCompactionReprime(ctx context.Context, sc *Scope, dir string, in HookInput, state readledger.SessionState, meta telemetry.TurnBannerMeta, sysMsg string) {
 	if !state.Compacted || meta.CompactedGeneration <= 0 || sysMsg == "" || sc == nil || sc.St == nil {
 		return
 	}
@@ -231,7 +244,9 @@ func completeTurnCompactionReprime(ctx context.Context, sc *Scope, in HookInput,
 		return
 	}
 	convID := resolveHookConvID(state, in.ConversationID)
-	markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID)
+	if markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID) {
+		removeConsumedCompactLedger(resolveScopeRehydrateRoot(sc, dir), convID)
+	}
 }
 
 func hasBrainTurnContext(o Options) bool {
@@ -270,10 +285,7 @@ func buildTurnCompactRehydrate(o Options, sc *Scope, dir string, in HookInput, s
 	if o.BrainReprime != nil {
 		brainRep = o.BrainReprime(dir, o.Home)
 	}
-	rehydrateRoot := dir
-	if sc != nil && len(sc.Projects) > 0 && sc.Projects[0] != "" {
-		rehydrateRoot = sc.Projects[0]
-	}
+	rehydrateRoot := resolveScopeRehydrateRoot(sc, dir)
 	convID := resolveHookConvID(state, in.ConversationID)
 	return BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep)
 }

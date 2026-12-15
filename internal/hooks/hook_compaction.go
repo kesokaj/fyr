@@ -492,13 +492,18 @@ func noSymlinksToTranscript(rootDir, targetFile string) bool {
 	return true
 }
 
-func markReprimedGenerationCtx(ctx context.Context, db *sql.DB, convID string, genID int) {
-	if db == nil || genID <= 0 || (ctx != nil && ctx.Err() != nil) {
-		return
+func markReprimedGenerationCtx(ctx context.Context, db *sql.DB, convID string, genID int) bool {
+	if ctx == nil || db == nil || genID <= 0 || ctx.Err() != nil {
+		return false
 	}
 	convID = readledger.NormalizeConvID(convID)
-	_, _ = db.ExecContext(ctx,
+	res, err := db.ExecContext(ctx,
 		`UPDATE session_meta SET last_reprimed_generation = MAX(COALESCE(last_reprimed_generation, 0), ?), updated_at = CAST(strftime('%s', 'now') AS INT) WHERE conversation_id = ?`,
 		genID, convID,
 	)
+	if err != nil || res == nil {
+		return false
+	}
+	n, err := res.RowsAffected()
+	return err == nil && n > 0
 }

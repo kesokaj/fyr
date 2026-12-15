@@ -1,9 +1,13 @@
 package hooks
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"path/filepath"
 	"strings"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -52,6 +56,24 @@ func rehydrateReadLedger(root, convID string) string {
 		return ""
 	}
 	return sanitizeRehydrateMultiline(string(data))
+}
+
+func removeConsumedCompactLedger(root, convID string) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	if absRoot, err := filepath.Abs(root); err == nil {
+		root = absRoot
+	}
+	if err := trail.CheckScratchNoSymlinks(root); err != nil {
+		return
+	}
+	ledgerPath := trail.CompactLedgerPath(root, convID)
+	scratchDir := filepath.Join(root, ".agents", "scratch")
+	if _, err := gc.RemoveFileSafe(scratchDir, filepath.Base(ledgerPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	_ = gc.RemoveManifestEntry(root, ledgerPath)
 }
 
 func collapseRehydrateToken(s string) string {

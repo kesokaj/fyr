@@ -124,9 +124,7 @@ func handleLightweightSubagentTurn(ctx context.Context, d Deps, o Options, sc *S
 	}
 	convID := resolveHookConvID(state, in.ConversationID)
 	sysMsg, banner := telemetry.FinalizeHookEnvelope(ctx, o.Home, cat, hasCat, d.telemetryArtifactDeps(sc), dir, convID, state.TurnCount, rawPrompt, cleanPrompt, toTelemetryConvInput(in), state, vetRes, vet.SliceResult{}, vet.TurnBrainContext{}, meta, sections, start)
-	if state.Compacted && meta.CompactedGeneration > 0 && sysMsg != "" && (ctx == nil || ctx.Err() == nil) && sc != nil && sc.St != nil {
-		markReprimedGenerationCtx(ctx, sc.St.SQLDB, convID, state.GenerationID)
-	}
+	completeTurnCompactionReprime(ctx, sc, dir, in, state, meta, sysMsg)
 	return sysMsg, banner
 }
 
