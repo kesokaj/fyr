@@ -8,17 +8,17 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Wave 3 (parallel: Phase 3A Hooks + Phase 3B Conversations/Gate + Phase 3C Workers/Auto/Dream/Eval):
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 4A — Workflows & Agents Policy Alignment:
 
-- [ ] Phase 3A — Hooks enforcement (`swarm add/model`, `invoke_subagent` orchestrator/browser `inherit`, `PreInvocation` `[MODEL_POLICY_VIOLATION]`, bash `CreateConversation` guard)
-- [ ] Phase 3B — Conversations (`IsTierAlias`), `continue` `spawn_model` (`ModeHeadless`), `gate` judge & `check-intent` (`--tier` deprecated no-op)
-- [ ] Phase 3C — Workers (`worker/models.go`), `auto` (`Ports.PickModel`), `dream`, & `eval` (`eval_flags.go` + `internal/eval/run.go`) fail-closed enforcement
+- [ ] Update `workflows/fyr_workflow_lib.py` (validate explicit `judge_model`/`model_override` via `fyr models policy check --json`; remove `"uses native pro tier"` fallback) and `workflows/{phase_loop,review_parallel,audit_parallel,release_gate}.py` (replace `model_tier` and native `"flash"`/`"pro"` literals with concrete headless routes or `"inherit"`) + update workflow tests (keeping `TestWorkflowPhaseLoopV11TierJudgeVerifyAndMechanicalRefusal` name intact)
+- [ ] Remove `model: flash` from `agents/explorer/agent.md` and `agents/documentation/agent.md`
+- [ ] Checkpoint — `go test -count=1 . -run 'TestWorkflow' && go test -race ./internal/harness`
 
 ## Next
 
-- Phase 4A — Workflows & Agents Policy Alignment (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Phase 4B — Harness Docs, CLI/Feature Docs, & `PRD.md` `enforced by:` Citations (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Coordinator Closing — `SPEC-*` updates, scratch-home E2E matrix, `reviewer` + `security`, & `fyr verify` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Post-build — Operator real-home policy application (`who: user`, `PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
