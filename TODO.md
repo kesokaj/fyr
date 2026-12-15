@@ -8,10 +8,10 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Coordinator Closing (Specs, E2E, Review/Security, DoD, and Operator Legacy Sweep; Waves 1–5 / Phases 1A-1 through 4 landed on `main`):
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Coordinator Closing (all `who: AI` phases and Coordinator Closing boxes landed on `main`; only the `who: user` operator legacy sweep remains):
 
-- [ ] Store `SPEC-fyr-gc` and update `SPEC-fyr-delivery` (`uninstall` preserved `gc.json`/`gc/`) + `SPEC-fyr-eval` (drop merged `cmd/fyr/eval_home.go`) + add `SPEC-fyr-gc` link in `SDD.md`/`TDD.md`, execute live E2E verification against a scratch `--home` and scratch git checkout proving both E2E criteria, and run `fyr verify`
-- [ ] Dispatch `reviewer` (`--code --docs`) and `security` subagents over the full diff, resolve findings on the coordinator, sync `TODO.md` (`fyr record sync-todo`), close plan, and hand off
+- [x] Store `SPEC-fyr-gc` and update `SPEC-fyr-delivery` (`uninstall` preserved `gc.json`/`gc/`) + `SPEC-fyr-eval` (drop merged `cmd/fyr/eval_home.go`) + add `SPEC-fyr-gc` link in `SDD.md`/`TDD.md`, execute live E2E verification against a scratch `--home` and scratch git checkout proving both E2E criteria, and run `fyr verify`
+- [x] Dispatch `reviewer` (`--code --docs`) and `security` subagents over the full diff, resolve findings on the coordinator, sync `TODO.md` (`fyr record sync-todo`), close plan, and hand off
 - [ ] Operator-only legacy cleanup on this workstation (`who: user`): after installing the updated `fyr` binary (`docs/deploy.md`), run `fyr gc adopt --dry-run`, then run approved `fyr gc adopt && fyr gc --scope project,eval,db,tmp --vacuum --force` to reclaim ~10.96 GiB
 
 ## Next

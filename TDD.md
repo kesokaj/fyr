@@ -257,7 +257,7 @@ Implements: M28 · Spec: `SPEC-fyr-conversations` · Decision: ADR-538 · Guide:
 
 Sweeps explicitly labeled expired scratch, eval, SQLite, and temp artifacts without deleting unlabeled user files or durable stores.
 
-Implements: M29 · Decision: ADR-005 (CLI contract in `fyr help gc`)
+Implements: M29 · Spec: `SPEC-fyr-gc` · Decision: ADR-005 (CLI contract in `fyr help gc`)
 
 - **Labels & pins (`label.go`, `scratch_file.go`):** Strict `0600` `.fyr-gc.json` markers (`dir`, `children`, or `strip`; `<= 8 KiB`) and `flock`-locked `.agents/scratch/.gc-manifest.json` (`<= 256 KiB`) declare disposable TTLs. `.fyr-keep` pins and `"keep": true` manifest entries override every sweep.
 - **Config & state (`config.go`, `files.go`):** `~/.config/fyr/gc.json` (`0600`, `<= 4 KiB`) stores `enabled` (default ON), `hook_interval` (`24h`), `grace_window` (`15m`), `keep_eval_runs` (`3`), and `eval_homes`. `~/.config/fyr/gc/` holds `gc.lock`, `state.json`, and `30d` `gc.log`; `fyr uninstall` preserves both paths. Kill switches: `~/.config/fyr/no-gc`, `.agents/scratch/no-gc`, and `FYR_NO_AUTO_GC=1`.
@@ -296,10 +296,10 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | `~/.config/fyr/retention/` | State | `retention.lock`, `state.json`, and `retention.log` (survives `uninstall`) | `SPEC-fyr-conversations` |
 | `~/.config/fyr/continuation.json` | State | Opt-in auto-handoff continuation switch, kill switch, per-project overrides, hop cap, and model policy (`0600`; survives `uninstall`) | `SPEC-fyr-conversations`, `ADR-004` |
 | `~/.config/fyr/continuation/` | State | `flock`-locked `chains.json` lineage, `continuation.lock`, and `30d` `continuation.log` (`0700`; survives `uninstall`) | `SPEC-fyr-conversations`, `ADR-004` |
-| `~/.config/fyr/gc.json` | State | Auto-GC switch (`enabled`, default ON), `hook_interval` (`24h`), `grace_window` (`15m`), `keep_eval_runs` (`3`), and `eval_homes` (`0600`; survives `uninstall`) | `PRD.md` R3, R4, `ADR-005` |
-| `~/.config/fyr/gc/` | State | `flock`-locked `gc.lock`, `state.json`, and `30d` `gc.log` (`0700`; survives `uninstall`) | `PRD.md` R3, R4, `ADR-005` |
-| `.fyr-gc.json` / `.fyr-keep` | Marker | Portable `0600` directory GC label (`dir`/`children`/`strip`) and highest-precedence pin override | `PRD.md` R0, R10, `ADR-005` |
-| `.agents/scratch/.gc-manifest.json` | Marker | `flock`-locked `0600` single-file scratch GC manifest (`<= 256 KiB`) with per-entry TTL, `conv_id`, and `keep` override | `PRD.md` R0, R7, `ADR-005` |
+| `~/.config/fyr/gc.json` | State | Auto-GC switch (`enabled`, default ON), `hook_interval` (`24h`), `grace_window` (`15m`), `keep_eval_runs` (`3`), and `eval_homes` (`0600`; survives `uninstall`) | `SPEC-fyr-gc`, `ADR-005` |
+| `~/.config/fyr/gc/` | State | `flock`-locked `gc.lock`, `state.json`, and `30d` `gc.log` (`0700`; survives `uninstall`) | `SPEC-fyr-gc`, `ADR-005` |
+| `.fyr-gc.json` / `.fyr-keep` | Marker | Portable `0600` directory GC label (`dir`/`children`/`strip`) and highest-precedence pin override | `SPEC-fyr-gc`, `ADR-005` |
+| `.agents/scratch/.gc-manifest.json` | Marker | `flock`-locked `0600` single-file scratch GC manifest (`<= 256 KiB`) with per-entry TTL, `conv_id`, and `keep` override | `SPEC-fyr-gc`, `ADR-005` |
 | `~/.config/fyr/models.json` | Cache | Live `agy models` + `changelog` catalog, `--bench`, `<= 10m` quotas (`0600`) | `SPEC-fyr-model-routing-policy` |
 | `~/.config/fyr/models-policy.json` | State | User-owned routing policy (`disabled_families`, `failover_policy`, `diversity_mode`, `quota_shedding`, `role_preferences`, `0600`; survives `uninstall`) | `SPEC-fyr-model-routing-policy` |
 | `<bundle>.zip` | Bundle | SHA-256-verified `manifest.json`, trail, sanitized metrics, optional SIM (`0600`) | `SPEC-fyr-delivery`, `SPEC-fyr-sim` |

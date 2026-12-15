@@ -155,6 +155,7 @@ Detailed interfaces, schemas, and failure modes live in current `SPEC-*` records
 | `SPEC-fyr-conversations` | Two-stage conversation retention, readiness gates, loopback `ConversationService` client, continuation config/lineage, and `SessionStart` Path A/B | M5, M8, M20, M28 |
 | `SPEC-fyr-ast-retrieval` | Pure-Go AST chunking, `fyr ast --symbol`, hybrid `--slice`, `search.db` v16, and `[GREP_GUARD]` | M5, M8, M14 |
 | `SPEC-fyr-model-routing-policy` | User-owned `models-policy.json`, cold-start calibration, diversity/shedding, and read-only `policy suggest` | M5, M10, M21, M22 |
+| `SPEC-fyr-gc` | Fail-closed disposable-file labeling, symlink-safe sweeping, `search.db` compaction, zero-daemon triggers, and legacy adoption | M5, M6, M8, M13, M19, M20, M22, M29 |
 
 ## Flows
 

@@ -250,7 +250,7 @@ func gcSweepScratchSubdir(ctx context.Context, s *gcRunState, scratch, parentDir
 	full := filepath.Join(parentDir, name)
 	_, merr := os.Lstat(DirMarkerPath(full))
 	if merr == nil || !errors.Is(merr, fs.ErrNotExist) {
-		gcHandleDirMarker(ctx, s, ScopeProject, parentDir, name, full, rel, m, handled)
+		gcHandleDirMarker(ctx, s, ScopeProject, scratch, full, rel, m, handled)
 		return
 	}
 	if gcDirHasManifestChildren(rel, m) || gcHasNestedDirMarker(full, 0) {
@@ -299,7 +299,7 @@ func gcHasNestedDirMarker(dir string, depth int) bool {
 	return false
 }
 
-func gcHandleDirMarker(ctx context.Context, s *gcRunState, scope, parentDir, name, fullDir, relDir string, m Manifest, handled map[string]gcHandledEntry) {
+func gcHandleDirMarker(ctx context.Context, s *gcRunState, scope, scopeRoot, fullDir, relDir string, m Manifest, handled map[string]gcHandledEntry) {
 	marker, err := ReadDirMarker(fullDir)
 	if err != nil {
 		s.addError(fullDir + ": " + err.Error())
@@ -307,15 +307,15 @@ func gcHandleDirMarker(ctx context.Context, s *gcRunState, scope, parentDir, nam
 	}
 	switch marker.Mode {
 	case ModeDir:
-		gcSweepMarkedDir(s, scope, parentDir, name, fullDir, relDir, handled, marker)
+		gcSweepMarkedDir(s, scope, scopeRoot, fullDir, relDir, handled, marker)
 	case ModeChildren:
-		gcSweepMarkedChildren(ctx, s, scope, fullDir, relDir, m, handled, marker)
+		gcSweepMarkedChildren(ctx, s, scope, scopeRoot, fullDir, relDir, m, handled, marker)
 	case ModeStrip:
-		gcSweepMarkedStrip(s, scope, fullDir, relDir, handled, marker)
+		gcSweepMarkedStrip(s, scope, scopeRoot, fullDir, relDir, handled, marker)
 	}
 }
 
-func gcSweepMarkedDir(s *gcRunState, scope, parentDir, name, fullDir, relDir string, handled map[string]gcHandledEntry, marker DirMarker) {
+func gcSweepMarkedDir(s *gcRunState, scope, scopeRoot, fullDir, relDir string, handled map[string]gcHandledEntry, marker DirMarker) {
 	bytes, _, err := gcDirTreeStatsFiltered(fullDir, relDir, handled)
 	if err != nil {
 		s.addError(fullDir + ": " + err.Error())
@@ -331,7 +331,7 @@ func gcSweepMarkedDir(s *gcRunState, scope, parentDir, name, fullDir, relDir str
 		return
 	}
 	s.addReclaimable(scope, bytes)
-	gcRemoveMarkedTree(s, scope, parentDir, name, fullDir, marker.Producer, bytes)
+	gcRemoveMarkedTree(s, scope, scopeRoot, relDir, fullDir, marker.Producer, bytes)
 }
 
 func gcMarkedDirBlocked(s *gcRunState, scope, fullDir, relDir string, handled map[string]gcHandledEntry, marker DirMarker, bytes int64) bool {
@@ -399,7 +399,7 @@ func gcMarkerTimes(s *gcRunState, p string, marker DirMarker, useCreated bool) (
 	return effTS, gcEffectiveTTL(ttl, s.opts.MaxAge), true
 }
 
-func gcRemoveMarkedTree(s *gcRunState, scope, parentDir, name, fullDir, producer string, bytes int64) {
+func gcRemoveMarkedTree(s *gcRunState, scope, scopeRoot, relPath, fullDir, producer string, bytes int64) {
 	if s.opts.DryRun {
 		s.rep.DeletedDirs++
 		s.rep.ReclaimedBytes += bytes
@@ -408,7 +408,7 @@ func gcRemoveMarkedTree(s *gcRunState, scope, parentDir, name, fullDir, producer
 		})
 		return
 	}
-	b, _, err := RemoveTreeSafe(parentDir, name)
+	b, _, err := RemoveTreeSafe(scopeRoot, relPath)
 	if err != nil {
 		s.addError(fullDir + ": " + err.Error())
 		return
@@ -420,7 +420,7 @@ func gcRemoveMarkedTree(s *gcRunState, scope, parentDir, name, fullDir, producer
 	})
 }
 
-func gcSweepMarkedChildren(ctx context.Context, s *gcRunState, scope, dir, relDir string, m Manifest, handled map[string]gcHandledEntry, marker DirMarker) {
+func gcSweepMarkedChildren(ctx context.Context, s *gcRunState, scope, scopeRoot, dir, relDir string, m Manifest, handled map[string]gcHandledEntry, marker DirMarker) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		s.addError(dir + ": " + err.Error())
@@ -431,11 +431,11 @@ func gcSweepMarkedChildren(ctx context.Context, s *gcRunState, scope, dir, relDi
 			s.addError(ctx.Err().Error())
 			return
 		}
-		gcSweepOneMarkedChild(ctx, s, scope, dir, relDir, entry.Name(), m, handled, marker)
+		gcSweepOneMarkedChild(ctx, s, scope, scopeRoot, dir, relDir, entry.Name(), m, handled, marker)
 	}
 }
 
-func gcSweepOneMarkedChild(ctx context.Context, s *gcRunState, scope, dir, relDir, name string, m Manifest, handled map[string]gcHandledEntry, parentMarker DirMarker) {
+func gcSweepOneMarkedChild(ctx context.Context, s *gcRunState, scope, scopeRoot, dir, relDir, name string, m Manifest, handled map[string]gcHandledEntry, parentMarker DirMarker) {
 	if name == DirMarkerFile || IsProtectedScratchBase(name) || strings.HasSuffix(name, KeepFile) {
 		return
 	}
@@ -457,14 +457,14 @@ func gcSweepOneMarkedChild(ctx context.Context, s *gcRunState, scope, dir, relDi
 	}
 	if fi.IsDir() {
 		if _, merr := os.Lstat(DirMarkerPath(child)); merr == nil || !errors.Is(merr, fs.ErrNotExist) {
-			gcHandleDirMarker(ctx, s, scope, dir, name, child, childRel, m, handled)
+			gcHandleDirMarker(ctx, s, scope, scopeRoot, child, childRel, m, handled)
 			return
 		}
 	}
-	gcEvalMarkedChild(s, scope, dir, childRel, name, child, fi, handled, parentMarker)
+	gcEvalMarkedChild(s, scope, scopeRoot, childRel, child, fi, handled, parentMarker)
 }
 
-func gcEvalMarkedChild(s *gcRunState, scope, dir, childRel, name, child string, fi os.FileInfo, handled map[string]gcHandledEntry, parentMarker DirMarker) {
+func gcEvalMarkedChild(s *gcRunState, scope, scopeRoot, childRel, child string, fi os.FileInfo, handled map[string]gcHandledEntry, parentMarker DirMarker) {
 	var bytes int64
 	var err error
 	if fi.IsDir() && handled != nil {
@@ -486,7 +486,7 @@ func gcEvalMarkedChild(s *gcRunState, scope, dir, childRel, name, child string, 
 		return
 	}
 	s.addReclaimable(scope, bytes)
-	gcRemoveMarkedChild(s, scope, dir, name, child, parentMarker.Producer, fi.IsDir(), bytes)
+	gcRemoveMarkedChild(s, scope, scopeRoot, childRel, child, parentMarker.Producer, fi.IsDir(), bytes)
 }
 
 func gcChildBlocked(s *gcRunState, scope, child, childRel string, handled map[string]gcHandledEntry, isDir bool, marker DirMarker, bytes int64) bool {
@@ -512,7 +512,7 @@ func gcChildBlocked(s *gcRunState, scope, child, childRel string, handled map[st
 	return false
 }
 
-func gcRemoveMarkedChild(s *gcRunState, scope, dir, name, child, producer string, isDir bool, bytes int64) {
+func gcRemoveMarkedChild(s *gcRunState, scope, scopeRoot, childRel, child, producer string, isDir bool, bytes int64) {
 	if s.opts.DryRun {
 		s.gcCountChildDelete(isDir)
 		s.rep.ReclaimedBytes += bytes
@@ -521,7 +521,7 @@ func gcRemoveMarkedChild(s *gcRunState, scope, dir, name, child, producer string
 		})
 		return
 	}
-	b, _, err := RemoveTreeSafe(dir, name)
+	b, _, err := RemoveTreeSafe(scopeRoot, childRel)
 	if err != nil {
 		s.addError(child + ": " + err.Error())
 		return

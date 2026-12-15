@@ -590,3 +590,26 @@ func TestGCMarkProtectionDryRunParityAndJSONContracts(t *testing.T) {
 		t.Errorf("expected fail-open valid JSON, got %v", obj)
 	}
 }
+
+func TestGCMarkRefusesRealHomeProtectedWhenScratchHomePassed(t *testing.T) {
+	fakeRealHome := t.TempDir()
+	t.Setenv("HOME", fakeRealHome)
+	origAccountHome := accountHomeDir
+	accountHomeDir = func() (string, error) { return fakeRealHome, nil }
+	t.Cleanup(func() { accountHomeDir = origAccountHome })
+
+	repo, scratchHome := makeGCScratchRepo(t)
+	realAutoSub := filepath.Join(fakeRealHome, harness.StateDir, "auto")
+	realCfg := filepath.Dir(filepath.Join(fakeRealHome, harness.StateDir))
+	if err := os.MkdirAll(realAutoSub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{fakeRealHome, realCfg, filepath.Join(fakeRealHome, harness.StateDir), realAutoSub} {
+		if out, c := runGCCmd(t, "gc", "mark", target, "--home", scratchHome, "--dir", repo); c != 1 {
+			t.Errorf("mark real-home target %s with scratch --home: exit %d, want 1\n%s", target, c, out)
+		}
+		if _, err := os.Stat(gc.DirMarkerPath(target)); !os.IsNotExist(err) {
+			t.Errorf("mark wrote marker inside real-home protected target %s", target)
+		}
+	}
+}

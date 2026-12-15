@@ -160,7 +160,7 @@ func gcSweepEvalRoot(ctx context.Context, s *gcRunState, evalRoot string) {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 			continue
 		}
-		gcSweepEvalProject(ctx, s, projDir)
+		gcSweepEvalProject(ctx, s, evalRoot, e.Name())
 	}
 }
 
@@ -176,7 +176,8 @@ type gcEvalRunCandidate struct {
 	livePID     bool
 }
 
-func gcSweepEvalProject(ctx context.Context, s *gcRunState, projDir string) {
+func gcSweepEvalProject(ctx context.Context, s *gcRunState, evalRoot, projName string) {
+	projDir := filepath.Join(evalRoot, projName)
 	entries, err := os.ReadDir(projDir)
 	if err != nil {
 		s.addError(projDir + ": " + err.Error())
@@ -196,8 +197,8 @@ func gcSweepEvalProject(ctx context.Context, s *gcRunState, projDir string) {
 			activeRuns = append(activeRuns, cand)
 		}
 	}
-	gcPruneEmptyEvalRuns(ctx, s, projDir, emptyRuns)
-	gcSweepRankedEvalRuns(ctx, s, projDir, activeRuns)
+	gcPruneEmptyEvalRuns(ctx, s, evalRoot, projName, emptyRuns)
+	gcSweepRankedEvalRuns(ctx, s, evalRoot, projName, activeRuns)
 }
 
 func gcInspectEvalRun(s *gcRunState, projDir, name string) (gcEvalRunCandidate, string) {
@@ -263,14 +264,15 @@ func gcBuildEvalCandidate(s *gcRunState, name, runDir string) (gcEvalRunCandidat
 	return cand, "run"
 }
 
-func gcPruneEmptyEvalRuns(ctx context.Context, s *gcRunState, projDir string, runs []gcEvalRunCandidate) {
+func gcPruneEmptyEvalRuns(ctx context.Context, s *gcRunState, evalRoot, projName string, runs []gcEvalRunCandidate) {
 	for _, r := range runs {
+		runRel := gcJoinRel(projName, r.name)
 		if r.marker.Mode == ModeChildren {
-			gcSweepMarkedChildren(ctx, s, ScopeEval, r.path, "", Manifest{}, nil, r.marker)
+			gcSweepMarkedChildren(ctx, s, ScopeEval, evalRoot, r.path, runRel, Manifest{}, nil, r.marker)
 			continue
 		}
 		if r.marker.Mode == ModeStrip {
-			gcSweepMarkedStrip(s, ScopeEval, r.path, "", nil, r.marker)
+			gcSweepMarkedStrip(s, ScopeEval, evalRoot, r.path, runRel, nil, r.marker)
 			continue
 		}
 		s.addLabeled(ScopeEval, r.bytes)
@@ -283,14 +285,14 @@ func gcPruneEmptyEvalRuns(ctx context.Context, s *gcRunState, projDir string, ru
 			continue
 		}
 		s.addReclaimable(ScopeEval, r.bytes)
-		gcRemoveMarkedTree(s, ScopeEval, projDir, r.name, r.path, r.marker.Producer, r.bytes)
+		gcRemoveMarkedTree(s, ScopeEval, evalRoot, runRel, r.path, r.marker.Producer, r.bytes)
 	}
 }
 
-func gcSweepRankedEvalRuns(ctx context.Context, s *gcRunState, projDir string, runs []gcEvalRunCandidate) {
+func gcSweepRankedEvalRuns(ctx context.Context, s *gcRunState, evalRoot, projName string, runs []gcEvalRunCandidate) {
 	gcSortEvalRuns(runs)
 	for i, r := range runs {
-		gcSweepOneEvalRun(ctx, s, projDir, i, r)
+		gcSweepOneEvalRun(ctx, s, evalRoot, projName, i, r)
 	}
 }
 
@@ -306,10 +308,11 @@ func gcSortEvalRuns(runs []gcEvalRunCandidate) {
 	})
 }
 
-func gcSweepOneEvalRun(ctx context.Context, s *gcRunState, projDir string, rank int, r gcEvalRunCandidate) {
+func gcSweepOneEvalRun(ctx context.Context, s *gcRunState, evalRoot, projName string, rank int, r gcEvalRunCandidate) {
+	runRel := gcJoinRel(projName, r.name)
 	if rank < s.keepEvalRuns {
 		if r.marker.Mode == ModeStrip {
-			gcSweepMarkedStrip(s, ScopeEval, r.path, "", nil, r.marker)
+			gcSweepMarkedStrip(s, ScopeEval, evalRoot, r.path, runRel, nil, r.marker)
 			return
 		}
 		s.addLabeled(ScopeEval, r.bytes)
@@ -322,10 +325,10 @@ func gcSweepOneEvalRun(ctx context.Context, s *gcRunState, projDir string, rank 
 	}
 	switch r.marker.Mode {
 	case ModeChildren:
-		gcSweepMarkedChildren(ctx, s, ScopeEval, r.path, "", Manifest{}, nil, r.marker)
+		gcSweepMarkedChildren(ctx, s, ScopeEval, evalRoot, r.path, runRel, Manifest{}, nil, r.marker)
 		return
 	case ModeStrip:
-		gcSweepMarkedStrip(s, ScopeEval, r.path, "", nil, r.marker)
+		gcSweepMarkedStrip(s, ScopeEval, evalRoot, r.path, runRel, nil, r.marker)
 		return
 	}
 	s.addLabeled(ScopeEval, r.bytes)
@@ -338,7 +341,7 @@ func gcSweepOneEvalRun(ctx context.Context, s *gcRunState, projDir string, rank 
 		return
 	}
 	s.addReclaimable(ScopeEval, r.bytes)
-	gcRemoveMarkedTree(s, ScopeEval, projDir, r.name, r.path, r.marker.Producer, r.bytes)
+	gcRemoveMarkedTree(s, ScopeEval, evalRoot, runRel, r.path, r.marker.Producer, r.bytes)
 }
 
 func gcIsEmptyLabeledDir(dir string) (bool, error) {
@@ -393,7 +396,7 @@ func gcOpenScratchEntryParent(root string, ancestors []string) (*os.Root, bool, 
 	return cur, pinned, nil
 }
 
-func gcSweepMarkedStrip(s *gcRunState, scope, dir, relDir string, handled map[string]gcHandledEntry, marker DirMarker) {
+func gcSweepMarkedStrip(s *gcRunState, scope, scopeRoot, dir, relDir string, handled map[string]gcHandledEntry, marker DirMarker) {
 	totalBytes, _, err := gcDirTreeStatsFiltered(dir, relDir, handled)
 	if err != nil {
 		s.addError(dir + ": " + err.Error())
@@ -416,7 +419,7 @@ func gcSweepMarkedStrip(s *gcRunState, scope, dir, relDir string, handled map[st
 	}
 	stripped := map[string]bool{}
 	for _, sp := range gcDedupStripPaths(s, dir, marker.StripPaths) {
-		if !gcHasStrippedPrefix(sp, stripped) && gcStripOneSubpath(s, scope, dir, relDir, handled, marker.Producer, sp) {
+		if !gcHasStrippedPrefix(sp, stripped) && gcStripOneSubpath(s, scope, scopeRoot, dir, relDir, handled, marker.Producer, sp) {
 			stripped[sp] = true
 		}
 	}
@@ -449,7 +452,7 @@ func gcHasStrippedPrefix(rel string, stripped map[string]bool) bool {
 	return false
 }
 
-func gcStripOneSubpath(s *gcRunState, scope, dir, relDir string, handled map[string]gcHandledEntry, producer, rel string) bool {
+func gcStripOneSubpath(s *gcRunState, scope, scopeRoot, dir, relDir string, handled map[string]gcHandledEntry, producer, rel string) bool {
 	segs, err := gcSplitLocalRel(rel)
 	if err != nil {
 		s.addError(dir + ": " + err.Error())
@@ -458,8 +461,14 @@ func gcStripOneSubpath(s *gcRunState, scope, dir, relDir string, handled map[str
 	if gcManifestSegmentsProtected(segs) || IsProtectedConfigEntry(segs[len(segs)-1]) {
 		return false
 	}
+	subRel := gcJoinRel(relDir, rel)
+	fullSegs, err := gcSplitLocalRel(subRel)
+	if err != nil {
+		s.addError(dir + ": " + err.Error())
+		return false
+	}
 	full := filepath.Join(dir, filepath.FromSlash(rel))
-	parent, ancestorPinned, err := gcOpenScratchEntryParent(dir, segs[:len(segs)-1])
+	parent, ancestorPinned, err := gcOpenScratchEntryParent(scopeRoot, fullSegs[:len(fullSegs)-1])
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
@@ -469,7 +478,7 @@ func gcStripOneSubpath(s *gcRunState, scope, dir, relDir string, handled map[str
 	}
 	defer parent.Close()
 
-	leaf := segs[len(segs)-1]
+	leaf := fullSegs[len(fullSegs)-1]
 	fi, err := parent.Lstat(leaf)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false
@@ -481,10 +490,10 @@ func gcStripOneSubpath(s *gcRunState, scope, dir, relDir string, handled map[str
 		s.addError(full + ": " + err.Error())
 		return false
 	}
-	return gcExecuteStripTarget(s, scope, dir, parent, leaf, fi, gcJoinRel(relDir, rel), rel, full, handled, ancestorPinned, producer)
+	return gcExecuteStripTarget(s, scope, scopeRoot, parent, leaf, fi, subRel, full, handled, ancestorPinned, producer)
 }
 
-func gcExecuteStripTarget(s *gcRunState, scope, dir string, parent *os.Root, leaf string, fi os.FileInfo, subRel, rel, full string, handled map[string]gcHandledEntry, ancestorPinned bool, producer string) bool {
+func gcExecuteStripTarget(s *gcRunState, scope, scopeRoot string, parent *os.Root, leaf string, fi os.FileInfo, subRel, full string, handled map[string]gcHandledEntry, ancestorPinned bool, producer string) bool {
 	if !fi.IsDir() && fi.Mode().IsRegular() && handled != nil && handled[subRel].kind != gcHandledNone {
 		return false
 	}
@@ -510,7 +519,7 @@ func gcExecuteStripTarget(s *gcRunState, scope, dir string, parent *os.Root, lea
 		})
 		return true
 	}
-	b, _, err := RemoveTreeSafe(dir, rel)
+	b, _, err := RemoveTreeSafe(scopeRoot, subRel)
 	if err != nil {
 		s.addError(full + ": " + err.Error())
 		return false

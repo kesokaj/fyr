@@ -449,7 +449,7 @@ func cliGCPreflightMarkTargets(c *runtimeCtx, o *gcOpts, targets []string, wd, r
 		case fi.Mode()&os.ModeSymlink != 0:
 			plan = append(plan, gcMarkTarget{raw: raw, abs: abs, err: errors.New("refusing symlink")})
 		case fi.IsDir():
-			plan = append(plan, gcMarkTarget{raw: raw, abs: abs, isDir: true, err: gc.CheckMarkDirTarget(abs, repoRoot, c.home)})
+			plan = append(plan, gcMarkTarget{raw: raw, abs: abs, isDir: true, err: cliGCCheckMarkDirHomes(abs, repoRoot, c.home)})
 		case !fi.Mode().IsRegular():
 			plan = append(plan, gcMarkTarget{raw: raw, abs: abs, err: errors.New("not a regular file or directory")})
 		case dirFlags:
@@ -459,6 +459,21 @@ func cliGCPreflightMarkTargets(c *runtimeCtx, o *gcOpts, targets []string, wd, r
 		}
 	}
 	return plan, nil
+}
+
+func cliGCCheckMarkDirHomes(abs, repoRoot, home string) error {
+	if err := gc.CheckMarkDirTarget(abs, repoRoot, home); err != nil {
+		return err
+	}
+	for _, rh := range realHomes() {
+		if rh == "" || trail.SameDir(rh, home) {
+			continue
+		}
+		if err := gc.CheckMarkDirTarget(abs, repoRoot, rh); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func cliGCExecuteMarkTarget(o *gcOpts, t gcMarkTarget, repoRoot, ttl, producer, mode, nowStr string) (gcMarkItem, error) {

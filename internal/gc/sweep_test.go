@@ -511,4 +511,47 @@ func TestGCSweepProjectSafetyRegressions(t *testing.T) {
 			t.Fatalf("child with live descendant PID deleted: %v", err)
 		}
 	})
+
+	t.Run("scope root confinement refuses symlinked intermediate ancestor in tree child and strip removals", func(t *testing.T) {
+		base := t.TempDir()
+		scopeRoot := filepath.Join(base, "scope")
+		outside := filepath.Join(base, "outside")
+		targetTree := filepath.Join(outside, "tree-target")
+		targetChild := filepath.Join(outside, "child-target")
+		targetStrip := filepath.Join(outside, "strip-target")
+		now := time.Date(2026, 12, 15, 18, 0, 0, 0, time.UTC)
+		old := now.Add(-48 * time.Hour)
+		gcTestWriteFile(t, filepath.Join(targetTree, "keep.txt"), "precious-tree", old)
+		gcTestWriteFile(t, filepath.Join(targetChild, "keep.txt"), "precious-child", old)
+		gcTestWriteFile(t, filepath.Join(targetStrip, "sub", "keep.txt"), "precious-strip", old)
+		gcMust(t, os.Chtimes(filepath.Join(targetStrip, "sub"), old, old))
+		gcMust(t, os.Chtimes(targetStrip, old, old))
+		gcMust(t, os.MkdirAll(scopeRoot, 0o700))
+		gcMust(t, os.Symlink(outside, filepath.Join(scopeRoot, "mid")))
+
+		s := &gcRunState{opts: Options{Force: true}, now: now, grace: 15 * time.Minute}
+
+		gcRemoveMarkedTree(s, ScopeProject, scopeRoot, "mid/tree-target", targetTree, "manual", 13)
+		gcRemoveMarkedChild(s, ScopeProject, scopeRoot, "mid/child-target", targetChild, "manual", true, 14)
+		gcSweepMarkedStrip(s, ScopeEval, scopeRoot, targetStrip, "mid/strip-target", nil, DirMarker{
+			Version: MarkerVersion, Mode: ModeStrip, Producer: "eval-trial",
+			CreatedAt: old.Format(time.RFC3339), TTL: "0", StripPaths: []string{"sub"},
+		})
+
+		if s.rep.DeletedDirs != 0 || s.rep.DeletedFiles != 0 || s.rep.StrippedEntries != 0 {
+			t.Fatalf("expected zero deletions/strips across symlink ancestor, got %+v", s.rep)
+		}
+		if len(s.rep.Errors) < 3 {
+			t.Fatalf("expected errors for all 3 symlink-ancestor refusals, got %v", s.rep.Errors)
+		}
+		for _, p := range []string{
+			filepath.Join(targetTree, "keep.txt"),
+			filepath.Join(targetChild, "keep.txt"),
+			filepath.Join(targetStrip, "sub", "keep.txt"),
+		} {
+			if _, err := os.Lstat(p); err != nil {
+				t.Fatalf("outside file %s was removed across symlink ancestor: %v", p, err)
+			}
+		}
+	})
 }

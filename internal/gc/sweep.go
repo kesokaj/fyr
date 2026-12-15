@@ -491,6 +491,12 @@ func gcPathBytes(path string) (int64, error) {
 	return 0, fmt.Errorf("refusing non-regular %s", path)
 }
 
+// HasDescendantKeepPin reports whether dir contains any .fyr-keep pin file
+// within a symlink-safe os.Root walk (fail-closed on walk/symlink errors).
+func HasDescendantKeepPin(dir string) (bool, error) {
+	return gcHasDescendantKeepPin(dir)
+}
+
 func gcHasDescendantKeepPin(dir string) (bool, error) {
 	root, err := gcOpenRootNoSymlink(dir)
 	if err != nil {

@@ -112,6 +112,9 @@ func CleanupTrialSandbox(trialDir, status string, keepSandboxes bool) (CleanupOu
 		return CleanupOutcome{}, err
 	}
 	if status == StatusPass {
+		if pinned, perr := gc.HasDescendantKeepPin(cleanDir); perr != nil || pinned {
+			return CleanupOutcome{}, fmt.Errorf("refusing pinned descendant inside trial sandbox %s", cleanDir)
+		}
 		evalMakeTrialTreeWritable(cleanDir)
 		n, cnt, err := gc.RemoveTreeSafe(filepath.Dir(cleanDir), filepath.Base(cleanDir))
 		if err != nil {
@@ -204,8 +207,14 @@ func evalCheckStripTargets(cleanDir string) error {
 		if err := evalCheckNoSymlinkChain(cleanDir, rel); err != nil {
 			return err
 		}
-		if gc.IsPinned(filepath.Join(cleanDir, filepath.FromSlash(rel))) {
+		target := filepath.Join(cleanDir, filepath.FromSlash(rel))
+		if gc.IsPinned(target) {
 			return fmt.Errorf("refusing pinned strip path %q", rel)
+		}
+		if fi, err := os.Lstat(target); err == nil && fi.IsDir() {
+			if pinned, perr := gc.HasDescendantKeepPin(target); perr != nil || pinned {
+				return fmt.Errorf("refusing pinned descendant inside strip path %q", rel)
+			}
 		}
 	}
 	return nil

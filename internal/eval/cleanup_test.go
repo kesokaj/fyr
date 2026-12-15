@@ -595,3 +595,39 @@ func TestPruneEmptyRunDirs(t *testing.T) {
 		}
 	})
 }
+
+func TestCleanupTrialSandboxRefusesDescendantKeepPins(t *testing.T) {
+	t.Parallel()
+
+	t.Run("PASS refuses descendant .fyr-keep inside sandbox", func(t *testing.T) {
+		t.Parallel()
+		trialDir := filepath.Join(t.TempDir(), "trial-pass")
+		pinPath := filepath.Join(trialDir, "app", "nested", gc.KeepFile)
+		mustWriteFile(t, pinPath, "keep\n")
+
+		if _, err := CleanupTrialSandbox(trialDir, StatusPass, false); err == nil {
+			t.Fatalf("CleanupTrialSandbox PASS succeeded despite descendant %s", pinPath)
+		}
+		if _, err := os.Lstat(pinPath); err != nil {
+			t.Fatalf("descendant pin or trialDir removed: %v", err)
+		}
+	})
+
+	t.Run("FAIL refuses descendant .fyr-keep inside strip subtree", func(t *testing.T) {
+		t.Parallel()
+		trialDir := filepath.Join(t.TempDir(), "trial-fail")
+		pinPath := filepath.Join(trialDir, "home", ".cache", "nested", gc.KeepFile)
+		mustWriteFile(t, pinPath, "keep\n")
+		mustWriteFile(t, filepath.Join(trialDir, "app", ".git", "pack.bin"), "gitdata\n")
+
+		if _, err := CleanupTrialSandbox(trialDir, StatusFail, false); err == nil {
+			t.Fatalf("CleanupTrialSandbox FAIL succeeded despite descendant %s", pinPath)
+		}
+		if _, err := os.Lstat(pinPath); err != nil {
+			t.Fatalf("descendant pin in strip subtree removed: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(trialDir, "app", ".git", "pack.bin")); err != nil {
+			t.Fatalf("other strip subtree was modified before refusal: %v", err)
+		}
+	})
+}

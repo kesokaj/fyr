@@ -135,7 +135,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 
 ## Feature Guides & Architecture
 
-`fyr` splits its runtime into seven subsystems around each Antigravity session. Start with [`Workflow.md`](Workflow.md) for practice, [`SDD.md`](SDD.md) for architecture (`M1`–`M28`), [`TDD.md`](TDD.md) for test pins, or a subsystem guide below.
+`fyr` splits its runtime into seven subsystems around each Antigravity session. Start with [`Workflow.md`](Workflow.md) for practice, [`SDD.md`](SDD.md) for architecture (`M1`–`M29`), [`TDD.md`](TDD.md) for test pins, or a subsystem guide below.
 
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
@@ -258,7 +258,7 @@ Canonical build, install, release, update, and rollback runbooks live in [`docs/
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M28`), [`TDD.md`](TDD.md) (`T1`–`T28`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

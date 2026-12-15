@@ -91,5 +91,5 @@ func gcSweepTmpEntry(ctx context.Context, s *gcRunState, tmpDir, name string) {
 		s.addError(full + ": " + merr.Error())
 		return
 	}
-	gcHandleDirMarker(ctx, s, ScopeTmp, tmpDir, name, full, "", Manifest{}, nil)
+	gcHandleDirMarker(ctx, s, ScopeTmp, tmpDir, full, name, Manifest{}, nil)
 }
