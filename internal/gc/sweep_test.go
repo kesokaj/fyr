@@ -1,0 +1,514 @@
+package gc
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kesokaj/fyr/internal/trail"
+)
+
+func gcTestWriteFile(t *testing.T, path, content string, mtime time.Time) {
+	t.Helper()
+	gcMust(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	gcMust(t, os.WriteFile(path, []byte(content), 0o600))
+	if !mtime.IsZero() {
+		gcMust(t, os.Chtimes(path, mtime, mtime))
+	}
+}
+
+func gcTestMkDirAge(t *testing.T, dir string, mtime time.Time) {
+	t.Helper()
+	gcMust(t, os.MkdirAll(dir, 0o700))
+	if !mtime.IsZero() {
+		gcMust(t, os.Chtimes(dir, mtime, mtime))
+	}
+}
+
+func gcTestWriteDirMarker(t *testing.T, dir string, m DirMarker, mtime time.Time) {
+	t.Helper()
+	gcMust(t, WriteDirMarker(dir, m))
+	if !mtime.IsZero() {
+		gcMust(t, os.Chtimes(DirMarkerPath(dir), mtime, mtime))
+		gcMust(t, os.Chtimes(dir, mtime, mtime))
+	}
+}
+
+func gcTestIntPtr(v int) *int                     { return &v }
+func gcTestDurPtr(d time.Duration) *time.Duration { return &d }
+
+func TestGCSweepProjectAndSafety(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	t.Run("dry-run is strictly read-only and matches real-run byte count", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		oldTS := now.Add(-10 * 24 * time.Hour)
+
+		expFile := filepath.Join(repo, ".agents", "scratch", "plan-exp.md")
+		gcTestWriteFile(t, expFile, "1234567890", oldTS)
+		gcMust(t, MarkFile(repo, "plan-exp.md", ManifestEntry{
+			Producer: "record-get", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLDraft,
+		}))
+		unlabeled := filepath.Join(repo, ".agents", "scratch", "drawio-research", "notes.txt")
+		gcTestWriteFile(t, unlabeled, "keep-me-forever", oldTS)
+
+		dryRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, DryRun: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if !dryRep.DryRun || dryRep.DeletedFiles != 1 || dryRep.ReclaimedBytes != 10 || dryRep.UnlabeledBytes != 15 {
+			t.Fatalf("dryRun Report = %+v, want DeletedFiles=1 ReclaimedBytes=10 UnlabeledBytes=15", dryRep)
+		}
+		if _, err := os.Lstat(Dir(home)); !os.IsNotExist(err) {
+			t.Fatalf("dry-run created %s", Dir(home))
+		}
+		if _, err := os.Lstat(expFile); err != nil {
+			t.Fatalf("dry-run deleted file: %v", err)
+		}
+
+		realRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if realRep.DeletedFiles != 1 || realRep.ReclaimedBytes != 10 || realRep.UnlabeledBytes != 15 {
+			t.Fatalf("realRun Report = %+v, want DeletedFiles=1 ReclaimedBytes=10 UnlabeledBytes=15", realRep)
+		}
+		if _, err := os.Lstat(expFile); !os.IsNotExist(err) {
+			t.Fatalf("expired file still exists: %v", err)
+		}
+		if _, err := os.Lstat(unlabeled); err != nil {
+			t.Fatalf("unlabeled file deleted: %v", err)
+		}
+		// Manifest entry was pruned.
+		m, found, err := ReadManifest(repo)
+		gcMust(t, err)
+		if !found || len(m.Entries) != 0 {
+			t.Fatalf("manifest after sweep = (%+v, %v), want empty entries", m, found)
+		}
+	})
+
+	t.Run("release.lock and preflight.lock skip project scope fail-closed", func(t *testing.T) {
+		for _, lockName := range []string{"release.lock", "preflight.lock"} {
+			home := t.TempDir()
+			repo := t.TempDir()
+			oldTS := now.Add(-10 * 24 * time.Hour)
+			expFile := filepath.Join(repo, ".agents", "scratch", "plan-locked.md")
+			gcTestWriteFile(t, expFile, "hello", oldTS)
+			gcMust(t, MarkFile(repo, "plan-locked.md", ManifestEntry{
+				Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLDraft,
+			}))
+			gcTestWriteFile(t, filepath.Join(repo, ".agents", "scratch", lockName), "locked", now.Add(-10*time.Minute))
+
+			rep, err := Run(context.Background(), Options{
+				Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Force: true, Now: func() time.Time { return now },
+			})
+			gcMust(t, err)
+			if !rep.ProjectSkipped || rep.DeletedCount() != 0 {
+				t.Fatalf("%s active: Report = %+v, want ProjectSkipped=true and 0 deletions", lockName, rep)
+			}
+			if _, err := os.Lstat(expFile); err != nil {
+				t.Fatalf("%s active: deleted file: %v", lockName, err)
+			}
+		}
+	})
+
+	t.Run("pins, protected basenames, live PID, active compact-ledger, and non-force grace cannot be bypassed", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		oldTS := now.Add(-30 * 24 * time.Hour)
+		recentTS := now.Add(-5 * time.Minute) // inside 15m default grace window
+
+		// 1. Pinned file via manifest keep:true.
+		fKeepManifest := filepath.Join(repo, ".agents", "scratch", "plan-keep-m.md")
+		gcTestWriteFile(t, fKeepManifest, "keep", oldTS)
+		gcMust(t, MarkFile(repo, "plan-keep-m.md", ManifestEntry{
+			Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0", Keep: true,
+		}))
+
+		// 2. Pinned dir via .fyr-keep and dir with descendant .fyr-keep.
+		dirKeep := filepath.Join(repo, ".agents", "scratch", "box-keep")
+		gcTestWriteFile(t, filepath.Join(dirKeep, "data.txt"), "keep", oldTS)
+		gcMust(t, WriteDirMarker(dirKeep, DirMarker{Version: 1, Mode: ModeDir, Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0"}))
+		gcMust(t, PinPath(dirKeep))
+
+		dirChildKeep := filepath.Join(repo, ".agents", "scratch", "box-child-keep")
+		gcTestWriteFile(t, filepath.Join(dirChildKeep, "sub", "important.txt"), "keep", oldTS)
+		gcMust(t, WriteDirMarker(dirChildKeep, DirMarker{Version: 1, Mode: ModeDir, Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0"}))
+		gcMust(t, PinPath(filepath.Join(dirChildKeep, "sub", "important.txt")))
+
+		// 3. Live PID dir (current process PID).
+		dirLivePID := filepath.Join(repo, ".agents", "scratch", "box-live-pid")
+		gcTestWriteFile(t, filepath.Join(dirLivePID, "work.txt"), "live", oldTS)
+		gcMust(t, WriteDirMarker(dirLivePID, DirMarker{Version: 1, Mode: ModeDir, Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0", OwnerPID: os.Getpid()}))
+
+		// 4. Active conversation compact-ledger.
+		activeLedger := trail.CompactLedgerPath(repo, "conv-active-1")
+		gcTestWriteFile(t, activeLedger, "active", oldTS)
+		gcMust(t, MarkFile(repo, activeLedger, ManifestEntry{
+			Producer: "checkpoint", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0", ConvID: "conv-active-1",
+		}))
+
+		// 5. Recent mtime inside grace window with --max-age 0s (non-force must keep!).
+		graceFile := filepath.Join(repo, ".agents", "scratch", "plan-grace.md")
+		gcTestWriteFile(t, graceFile, "fresh", recentTS)
+		gcMust(t, MarkFile(repo, "plan-grace.md", ManifestEntry{
+			Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLDraft,
+		}))
+
+		// 6. Protected files remain untouched.
+		gcTestWriteFile(t, filepath.Join(repo, ".agents", "scratch", "verify.stamp"), "ok", oldTS)
+		gcTestWriteFile(t, filepath.Join(repo, ".agents", "scratch", "search.db"), "db", oldTS)
+
+		// Run with --max-age 0s WITHOUT --force -> none of 1..6 may be deleted!
+		rep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject},
+			MaxAge: gcTestDurPtr(0), ActiveConvID: "conv-active-1", Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.DeletedCount() != 0 {
+			t.Fatalf("non-force --max-age 0s deleted protected/grace entries: %+v", rep)
+		}
+
+		// Run with --force and --max-age 0s -> only graceFile is deleted; pins, live PID, active ledger stay!
+		repForce, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Force: true,
+			MaxAge: gcTestDurPtr(0), ActiveConvID: "conv-active-1", Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if repForce.DeletedFiles != 1 {
+			t.Fatalf("force --max-age 0s Report = %+v, want only graceFile deleted", repForce)
+		}
+		if _, err := os.Lstat(graceFile); !os.IsNotExist(err) {
+			t.Fatalf("graceFile still exists after --force --max-age 0s")
+		}
+		for _, keepP := range []string{fKeepManifest, dirKeep, dirChildKeep, dirLivePID, activeLedger} {
+			if _, err := os.Lstat(keepP); err != nil {
+				t.Fatalf("protected path %s deleted by --force: %v", keepP, err)
+			}
+		}
+	})
+
+	t.Run("dir recursive Lstat mtime, mode=children, mode=strip, and manifest missing-entry prune", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		oldTS := now.Add(-10 * 24 * time.Hour)
+		freshTS := now.Add(-2 * time.Minute)
+
+		// Dir with old marker CreatedAt, old parent dir mtime, but fresh nested file -> must KEEP!
+		dirFreshLeaf := filepath.Join(repo, ".agents", "scratch", "sandbox-fresh")
+		gcTestWriteFile(t, filepath.Join(dirFreshLeaf, "a", "b", "leaf.txt"), "recent", freshTS)
+		gcMust(t, WriteDirMarker(dirFreshLeaf, DirMarker{
+			Version: 1, Mode: ModeDir, Producer: "install", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLSandbox,
+		}))
+		gcMust(t, os.Chtimes(dirFreshLeaf, oldTS, oldTS))
+
+		// ModeChildren: agents/ stays, old child deleted, fresh child and pinned child kept.
+		agentsDir := filepath.Join(repo, ".agents", "scratch", "agents")
+		gcTestWriteFile(t, filepath.Join(agentsDir, "old-builder.md"), "old-report", oldTS)
+		gcTestWriteFile(t, filepath.Join(agentsDir, "fresh-builder.md"), "new-report", freshTS)
+		gcTestWriteFile(t, filepath.Join(agentsDir, "pinned-builder.md"), "keep-report", oldTS)
+		gcMust(t, PinPath(filepath.Join(agentsDir, "pinned-builder.md")))
+		gcMust(t, WriteDirMarker(agentsDir, DirMarker{
+			Version: 1, Mode: ModeChildren, Producer: "agents", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLDraft,
+		}))
+
+		// ModeStrip: removes strip_paths when expired while keeping container and log file.
+		stripDir := filepath.Join(repo, ".agents", "scratch", "trial-strip")
+		gcTestWriteFile(t, filepath.Join(stripDir, "home", ".cache", "blob.bin"), "12345678", oldTS)
+		gcTestWriteFile(t, filepath.Join(stripDir, "trial.log"), "keep-log", oldTS)
+		gcTestWriteDirMarker(t, stripDir, DirMarker{
+			Version: 1, Mode: ModeStrip, Producer: "eval-trial", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLEval,
+			StripPaths: []string{"home/.cache"},
+		}, oldTS)
+		gcMust(t, os.Chtimes(filepath.Join(stripDir, "home", ".cache"), oldTS, oldTS))
+		gcMust(t, os.Chtimes(filepath.Join(stripDir, "home"), oldTS, oldTS))
+		gcMust(t, os.Chtimes(stripDir, oldTS, oldTS))
+
+		// Missing manifest entry gets pruned.
+		ghostFile := filepath.Join(repo, ".agents", "scratch", "plan-ghost.md")
+		gcTestWriteFile(t, ghostFile, "ghost", oldTS)
+		gcMust(t, MarkFile(repo, "plan-ghost.md", ManifestEntry{
+			Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLDraft,
+		}))
+		gcMust(t, os.Remove(ghostFile))
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.DeletedFiles != 1 || rep.StrippedEntries != 1 || rep.PrunedManifest != 1 {
+			t.Fatalf("Report = %+v, want DeletedFiles=1 StrippedEntries=1 PrunedManifest=1", rep)
+		}
+		if _, err := os.Lstat(dirFreshLeaf); err != nil {
+			t.Fatalf("dir with fresh nested leaf deleted: %v", err)
+		}
+		if _, err := os.Lstat(agentsDir); err != nil {
+			t.Fatalf("ModeChildren container deleted: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(agentsDir, "old-builder.md")); !os.IsNotExist(err) {
+			t.Fatalf("old child still exists")
+		}
+		if _, err := os.Lstat(filepath.Join(agentsDir, "fresh-builder.md")); err != nil {
+			t.Fatalf("fresh child deleted: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(agentsDir, "pinned-builder.md")); err != nil {
+			t.Fatalf("pinned child deleted: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(stripDir, "home", ".cache")); !os.IsNotExist(err) {
+			t.Fatalf("strip path still exists")
+		}
+		if _, err := os.Lstat(filepath.Join(stripDir, "trial.log")); err != nil {
+			t.Fatalf("ModeStrip deleted non-strip file: %v", err)
+		}
+		m, _, err := ReadManifest(repo)
+		gcMust(t, err)
+		if _, ok := m.Entries["plan-ghost.md"]; ok {
+			t.Fatal("missing manifest entry was not pruned")
+		}
+	})
+
+	t.Run("symlinked scratch and corrupt marker fail closed", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		scratch := filepath.Join(repo, ".agents", "scratch")
+		gcMust(t, os.MkdirAll(scratch, 0o700))
+		corruptDir := filepath.Join(scratch, "corrupt-box")
+		gcTestWriteFile(t, filepath.Join(corruptDir, DirMarkerFile), "{bad json", now.Add(-10*24*time.Hour))
+		gcTestWriteFile(t, filepath.Join(corruptDir, "data.txt"), "keep", now.Add(-10*24*time.Hour))
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Force: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(rep.Errors) == 0 {
+			t.Fatal("expected error for corrupt marker")
+		}
+		if _, statErr := os.Lstat(filepath.Join(corruptDir, "data.txt")); statErr != nil {
+			t.Fatalf("corrupt marker dir deleted: %v", statErr)
+		}
+		// Ensure LastRun did NOT advance when errors occurred (D8).
+		st, has, err := LoadState(home)
+		gcMust(t, err)
+		if has && !st.LastRun.IsZero() {
+			t.Fatalf("LastRun advanced despite errors: %v", st.LastRun)
+		}
+
+		// Symlinked .agents/scratch must fail closed with error and withhold LastRun (M5).
+		symRepo := t.TempDir()
+		gcMust(t, os.MkdirAll(filepath.Join(symRepo, ".agents"), 0o700))
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(symRepo, ".agents", "scratch")); err == nil {
+			symHome := t.TempDir()
+			rep2, err := Run(context.Background(), Options{
+				Home: symHome, RepoRoot: symRepo, Scopes: []string{ScopeProject}, Now: func() time.Time { return now },
+			})
+			gcMust(t, err)
+			if len(rep2.Errors) == 0 || rep2.ProjectSkipped {
+				t.Fatalf("symlinked scratch = %+v, want Errors>0 and ProjectSkipped=false", rep2)
+			}
+			st2, has2, err := LoadState(symHome)
+			gcMust(t, err)
+			if has2 && !st2.LastRun.IsZero() {
+				t.Fatalf("LastRun advanced on symlinked scratch: %v", st2.LastRun)
+			}
+		}
+	})
+}
+
+func TestGCSweepProjectSafetyRegressions(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
+	oldTS := now.Add(-14 * 24 * time.Hour)
+
+	t.Run("H1: multi-segment manifest and strip_paths never follow intermediate symlinks", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		scratch := filepath.Join(repo, ".agents", "scratch")
+		outside := t.TempDir()
+		gcTestWriteFile(t, filepath.Join(outside, "secret.md"), "outside-secret", oldTS)
+		gcTestWriteFile(t, filepath.Join(outside, ".cache", "blob.bin"), "outside-cache", oldTS)
+
+		// Manifest entry pointing through intermediate symlink dir.
+		gcMust(t, os.MkdirAll(scratch, 0o700))
+		if err := os.Symlink(outside, filepath.Join(scratch, "symdir")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		gcMust(t, gcWriteJSONAtomic(ManifestPath(repo), Manifest{
+			Version: ManifestVersion,
+			Entries: map[string]ManifestEntry{
+				"symdir/secret.md": {Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0"},
+			},
+		}, gcManifestLimit))
+
+		// ModeStrip with strip_paths pointing through intermediate symlink dir.
+		stripDir := filepath.Join(scratch, "trial-sym")
+		gcMust(t, os.MkdirAll(stripDir, 0o700))
+		gcMust(t, os.Symlink(outside, filepath.Join(stripDir, "home")))
+		gcTestWriteDirMarker(t, stripDir, DirMarker{
+			Version: 1, Mode: ModeStrip, Producer: "eval", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0",
+			StripPaths: []string{"home/.cache"},
+		}, oldTS)
+
+		dryRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, DryRun: true, Force: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(dryRep.Errors) < 2 || dryRep.DeletedFiles != 0 || dryRep.StrippedEntries != 0 || len(dryRep.Items) != 0 {
+			t.Fatalf("dryRun followed intermediate symlink: %+v", dryRep)
+		}
+		realRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Force: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(realRep.Errors) < 2 || realRep.PrunedManifest != 0 {
+			t.Fatalf("realRun did not fail closed or wrongly pruned manifest: %+v", realRep)
+		}
+		if _, err := os.Lstat(filepath.Join(outside, "secret.md")); err != nil {
+			t.Fatalf("outside secret damaged: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(outside, ".cache", "blob.bin")); err != nil {
+			t.Fatalf("outside cache damaged: %v", err)
+		}
+	})
+
+	t.Run("H2: manifest entries inside ModeChildren and ModeDir stay protected and never double-count", func(t *testing.T) {
+		runNow := time.Now().UTC().Truncate(time.Second).Add(2 * time.Hour)
+		runOld := runNow.Add(-14 * 24 * time.Hour)
+		home := t.TempDir()
+		repo := t.TempDir()
+		scratch := filepath.Join(repo, ".agents", "scratch")
+
+		// ModeChildren agents/ with active ledger + live PID + expired manifest file (100B).
+		agentsDir := filepath.Join(scratch, "agents")
+		activeLedger := filepath.Join(agentsDir, "compact-ledger-conv-live.md")
+		liveFile := filepath.Join(agentsDir, "worker.md")
+		expFile := filepath.Join(agentsDir, "old.md")
+		gcTestWriteFile(t, activeLedger, strings.Repeat("a", 30), runOld)
+		gcTestWriteFile(t, liveFile, strings.Repeat("b", 40), runOld)
+		gcTestWriteFile(t, expFile, strings.Repeat("c", 100), runOld)
+		gcTestWriteDirMarker(t, agentsDir, DirMarker{
+			Version: 1, Mode: ModeChildren, Producer: "agents", CreatedAt: runOld.Format(time.RFC3339), TTL: "1h",
+		}, runOld)
+
+		// ModeDir box/ containing manifest entry with longer TTL (30d) blocking whole dir deletion.
+		boxBlocked := filepath.Join(scratch, "box-blocked")
+		gcTestWriteFile(t, filepath.Join(boxBlocked, "long.md"), strings.Repeat("d", 50), runOld)
+		gcTestWriteFile(t, filepath.Join(boxBlocked, "other.txt"), strings.Repeat("e", 20), runOld)
+		gcTestWriteDirMarker(t, boxBlocked, DirMarker{
+			Version: 1, Mode: ModeDir, Producer: "box", CreatedAt: runOld.Format(time.RFC3339), TTL: "1h",
+		}, runOld)
+
+		// ModeDir box-exp/ containing expired manifest file (60B) + other.txt (25B): dryRun must match realRun!
+		boxExp := filepath.Join(scratch, "box-exp")
+		gcTestWriteFile(t, filepath.Join(boxExp, "done.md"), strings.Repeat("f", 60), runOld)
+		gcTestWriteFile(t, filepath.Join(boxExp, "extra.txt"), strings.Repeat("g", 25), runOld)
+		gcTestWriteDirMarker(t, boxExp, DirMarker{
+			Version: 1, Mode: ModeDir, Producer: "box", CreatedAt: runOld.Format(time.RFC3339), TTL: "0",
+		}, runOld)
+
+		for rel, ent := range map[string]ManifestEntry{
+			"agents/compact-ledger-conv-live.md": {Producer: "ckpt", CreatedAt: runOld.Format(time.RFC3339), TTL: "0", ConvID: "conv-live"},
+			"agents/worker.md":                   {Producer: "agent", CreatedAt: runOld.Format(time.RFC3339), TTL: "0", OwnerPID: os.Getpid()},
+			"agents/old.md":                      {Producer: "agent", CreatedAt: runOld.Format(time.RFC3339), TTL: "0"},
+			"box-blocked/long.md":                {Producer: "note", CreatedAt: runOld.Format(time.RFC3339), TTL: "30d"},
+			"box-exp/done.md":                    {Producer: "note", CreatedAt: runOld.Format(time.RFC3339), TTL: "0"},
+		} {
+			gcMust(t, MarkFile(repo, rel, ent))
+		}
+
+		// Verify Status does not double-count manifest files inside ModeDir/ModeChildren.
+		t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "conv-live")
+		stRep := gcStatus(home, repo, nil, t.TempDir(), runNow)
+		if stRep.Project.PinnedCount != 0 || stRep.Project.UnlabeledCount != 0 {
+			t.Fatalf("unexpected pinned/unlabeled in H2 Status = %+v", stRep.Project)
+		}
+
+		dryRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, DryRun: true,
+			ActiveConvID: "conv-live", Now: func() time.Time { return runNow },
+		})
+		gcMust(t, err)
+		if stRep.Project.ReclaimableBytes != dryRep.ReclaimedBytes {
+			t.Fatalf("Status reclaimable (%d) != dryRun reclaimed (%d)", stRep.Project.ReclaimableBytes, dryRep.ReclaimedBytes)
+		}
+		realRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject},
+			ActiveConvID: "conv-live", Now: func() time.Time { return runNow },
+		})
+		gcMust(t, err)
+		if dryRep.DeletedFiles != 2 || dryRep.DeletedDirs != 1 || dryRep.ReclaimedBytes != realRep.ReclaimedBytes {
+			t.Fatalf("dry=%+v vs real=%+v mismatch (want files=2 dirs=1 equal reclaimed)", dryRep, realRep)
+		}
+		for _, kept := range []string{activeLedger, liveFile, filepath.Join(boxBlocked, "long.md"), filepath.Join(boxBlocked, "other.txt")} {
+			if _, statErr := os.Lstat(kept); statErr != nil {
+				t.Fatalf("protected path %s deleted: %v", kept, statErr)
+			}
+		}
+	})
+
+	t.Run("H3 and L2: deep depth-18 pin, live descendant PID in ModeChildren, and dedup strip_paths", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		scratch := filepath.Join(repo, ".agents", "scratch")
+
+		// Depth 18 .fyr-keep pin inside ModeDir must block deletion.
+		deepBox := filepath.Join(scratch, "deep-pin")
+		cur := deepBox
+		for range 18 {
+			cur = filepath.Join(cur, "sub")
+		}
+		gcTestWriteFile(t, filepath.Join(cur, "keep.txt"), "pinned", oldTS)
+		gcMust(t, PinPath(filepath.Join(cur, "keep.txt")))
+		gcTestWriteDirMarker(t, deepBox, DirMarker{
+			Version: 1, Mode: ModeDir, Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0",
+		}, oldTS)
+
+		// ModeChildren agents/ containing unmarked subdir child with live descendant PID marker.
+		agentsDir := filepath.Join(scratch, "agents")
+		childWork := filepath.Join(agentsDir, "worktree-1")
+		gcTestWriteFile(t, filepath.Join(childWork, "nested", "state.txt"), "busy", oldTS)
+		gcTestWriteDirMarker(t, filepath.Join(childWork, "nested"), DirMarker{
+			Version: 1, Mode: ModeDir, Producer: "sub", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0", OwnerPID: os.Getpid(),
+		}, oldTS)
+		gcTestWriteDirMarker(t, agentsDir, DirMarker{
+			Version: 1, Mode: ModeChildren, Producer: "agents", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0",
+		}, oldTS)
+
+		// Duplicate normalized strip_paths must count once in dry-run and real-run.
+		dupStrip := filepath.Join(scratch, "dup-strip")
+		gcTestWriteFile(t, filepath.Join(dupStrip, "home", ".cache", "a.bin"), "12345678", oldTS)
+		gcTestWriteDirMarker(t, dupStrip, DirMarker{
+			Version: 1, Mode: ModeStrip, Producer: "test", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0",
+			StripPaths: []string{"home/.cache", "./home/.cache", "home/.cache/"},
+		}, oldTS)
+		gcMust(t, os.Chtimes(filepath.Join(dupStrip, "home", ".cache"), oldTS, oldTS))
+		gcMust(t, os.Chtimes(filepath.Join(dupStrip, "home"), oldTS, oldTS))
+		gcMust(t, os.Chtimes(dupStrip, oldTS, oldTS))
+
+		dryRep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, DryRun: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if dryRep.StrippedEntries != 1 || dryRep.ReclaimedBytes != 8 {
+			t.Fatalf("duplicate strip_paths dryRep = %+v, want StrippedEntries=1 ReclaimedBytes=8", dryRep)
+		}
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, RepoRoot: repo, Scopes: []string{ScopeProject}, Force: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.DeletedDirs != 0 || rep.StrippedEntries != 1 {
+			t.Fatalf("rep = %+v, want DeletedDirs=0 StrippedEntries=1", rep)
+		}
+		if _, err := os.Lstat(filepath.Join(cur, "keep.txt")); err != nil {
+			t.Fatalf("depth-18 pinned file deleted: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(childWork, "nested", "state.txt")); err != nil {
+			t.Fatalf("child with live descendant PID deleted: %v", err)
+		}
+	})
+}
