@@ -371,6 +371,16 @@ func TestSuggestPolicyReviewerRegressionGuards(t *testing.T) {
 	}
 }
 
+func makeEvalRow(label, model string, runs, okCount int, rate float64) EvalStratifiedRow {
+	return EvalStratifiedRow{
+		Label:    label,
+		Model:    model,
+		Runs:     runs,
+		Pass:     okCount,
+		PassRate: rate,
+	}
+}
+
 func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
 	t.Parallel()
 	cat := Catalog{
@@ -399,8 +409,8 @@ func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
 	evBlockedWin := PolicyEvidence{
 		HasStore: true,
 		EvalRows: []EvalStratifiedRow{
-			{Label: "eval=builder", Model: "gemini-4-neon-xhigh", Runs: 8, Pass: 5, PassRate: 0.625},
-			{Label: "eval=builder", Model: "gemini-3.1-pro-high", Runs: 8, Pass: 8, PassRate: 1.0},
+			makeEvalRow("eval=builder", "gemini-4-neon-xhigh", 8, 5, 0.625),
+			makeEvalRow("eval=builder", "gemini-3.1-pro-high", 8, 8, 1.0),
 		},
 	}
 	for _, incDis := range []bool{false, true} {
@@ -417,8 +427,8 @@ func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
 	evAllowedWin := PolicyEvidence{
 		HasStore: true,
 		EvalRows: []EvalStratifiedRow{
-			{Label: "eval=builder", Model: "gemini-4-neon-xhigh", Runs: 8, Pass: 5, PassRate: 0.625},
-			{Label: "eval=builder", Model: "gemini-4-carbon-high", Runs: 8, Pass: 8, PassRate: 1.0},
+			makeEvalRow("eval=builder", "gemini-4-neon-xhigh", 8, 5, 0.625),
+			makeEvalRow("eval=builder", "gemini-4-carbon-high", 8, 8, 1.0),
 		},
 	}
 	rep, err := SuggestPolicy(cat, pol, evAllowedWin, SuggestOptions{Role: "builder"})
