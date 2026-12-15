@@ -931,7 +931,7 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 | `fyr models --since` | `DATE` | with policy suggest: window start DATE (YYYY-MM-DD) |
 | `fyr models --soft-shed` | `PCT` | with policy set: soft shedding headroom PCT (0..100) |
 | `fyr models --subfamily` | `SUB` | with policy set --role: preferred subfamily SUB |
-| `fyr models --tier` | `T` | with --pick: the tier T, pro, flash or light |
+| `fyr models --tier` | `T` | with --pick: deprecated no-op T (routing is role-only; warns on stderr) |
 | `fyr models --unallow-model` | `PAT` | with policy set: remove model PAT glob from allowlist (repeatable or CSV) |
 
 </details>

@@ -370,3 +370,64 @@ func TestSuggestPolicyReviewerRegressionGuards(t *testing.T) {
 		t.Fatalf("resolvePickPolicyInputs accepted conflicting CallerFamily/CallerModel")
 	}
 }
+
+func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
+	t.Parallel()
+	cat := Catalog{
+		UpdatedAt: "2026-12-15T00:00:00Z",
+		Pools: []Pool{
+			{Name: "Gemini Models", Five: 80, Week: 80},
+			{Name: "Claude and GPT models", Five: 80, Week: 80},
+		},
+		Entries: []CatalogEntry{
+			{ID: "gemini-4-neon-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active", Evidence: ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 6}},
+			{ID: "gemini-4-carbon-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 9}},
+			{ID: "gemini-3.1-pro-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 10}},
+			{ID: "gemini-3.8-flash-medium", Family: "gemini", Tier: "flash", Effort: "medium", Status: "new", Evidence: ModelEvidence{DecayedRuns: 0}},
+		},
+	}
+	pol := DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic"}
+	pol.DisabledModels = []string{"gemini-3*"}
+	pol.AllowedModels = []string{"gemini-4-*"}
+	pol.RolePreferences = map[string]RolePreference{
+		"builder": {Model: "gemini-4-neon-xhigh"},
+	}
+
+	// 1. Blocked gemini-3.1-pro-high beats current on evals, and blocked gemini-3.8-flash-medium is unprobed:
+	// neither may be suggested for UPGRADE or PROBE_NEW (even with IncludeDisabled=true).
+	evBlockedWin := PolicyEvidence{
+		HasStore: true,
+		EvalRows: []EvalStratifiedRow{
+			{Label: "eval=builder", Model: "gemini-4-neon-xhigh", Runs: 8, Pass: 5, PassRate: 0.625},
+			{Label: "eval=builder", Model: "gemini-3.1-pro-high", Runs: 8, Pass: 8, PassRate: 1.0},
+		},
+	}
+	for _, incDis := range []bool{false, true} {
+		rep, err := SuggestPolicy(cat, pol, evBlockedWin, SuggestOptions{Role: "builder", IncludeDisabled: incDis})
+		if err != nil {
+			t.Fatalf("SuggestPolicy(includeDisabled=%v): %v", incDis, err)
+		}
+		if sg := rep.Suggestions[0]; sg.Action != SuggestActionKeep {
+			t.Fatalf("includeDisabled=%v leaked blocked gemini-3* model: %+v", incDis, sg)
+		}
+	}
+
+	// 2. Allowed challenger gemini-4-carbon-high beats pinned gemini-4-neon-xhigh -> emits concrete --model command.
+	evAllowedWin := PolicyEvidence{
+		HasStore: true,
+		EvalRows: []EvalStratifiedRow{
+			{Label: "eval=builder", Model: "gemini-4-neon-xhigh", Runs: 8, Pass: 5, PassRate: 0.625},
+			{Label: "eval=builder", Model: "gemini-4-carbon-high", Runs: 8, Pass: 8, PassRate: 1.0},
+		},
+	}
+	rep, err := SuggestPolicy(cat, pol, evAllowedWin, SuggestOptions{Role: "builder"})
+	if err != nil {
+		t.Fatalf("SuggestPolicy allowed win: %v", err)
+	}
+	sg := rep.Suggestions[0]
+	if sg.Action != SuggestActionUpgrade || sg.RecommendedModel != "gemini-4-carbon-high" ||
+		sg.Command != "fyr models policy set --role builder --model gemini-4-carbon-high" {
+		t.Fatalf("expected concrete --model UPGRADE command, got %+v", sg)
+	}
+}

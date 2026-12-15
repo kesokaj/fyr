@@ -21,10 +21,10 @@ type PanelSeatPick struct {
 	Pick RolePick `json:"pick"`
 }
 
-// PanelPickResult is the deterministic multi-seat selection for a role+tier.
+// PanelPickResult is the deterministic multi-seat selection for a role.
 type PanelPickResult struct {
 	Role           string          `json:"role"`
-	Tier           string          `json:"tier"`
+	Tier           string          `json:"tier,omitempty"`
 	Seats          []PanelSeatPick `json:"seats"`
 	FallbackReason string          `json:"fallback_reason,omitempty"`
 }
@@ -43,13 +43,14 @@ type panelPickState struct {
 }
 
 // PickPanelFromEntriesWithPolicy deterministically selects seats diverse healthy
-// models for role+tier honoring models-policy.json, failover_policy, quota
-// shedding, Anthropic 30%/20% floors, and caller_model diversity.
-func PickPanelFromEntriesWithPolicy(entries []CatalogEntry, pools []Pool, role, tier string, req PickRequest, seats int) (PanelPickResult, error) {
+// models for role honoring models-policy.json, failover_policy, quota shedding,
+// Anthropic 30%/20% floors, and caller_model diversity.
+// The tier argument is ignored as a transitional no-op.
+func PickPanelFromEntriesWithPolicy(entries []CatalogEntry, pools []Pool, role, _ string, req PickRequest, seats int) (PanelPickResult, error) {
 	if seats < 1 {
 		return PanelPickResult{}, fmt.Errorf("invalid panel seat count %d (want >= 1)", seats)
 	}
-	normRole, normTier, err := NormalizeRoleTier(role, tier)
+	normRole, err := NormalizeRole(role)
 	if err != nil {
 		return PanelPickResult{}, err
 	}
@@ -69,8 +70,8 @@ func PickPanelFromEntriesWithPolicy(entries []CatalogEntry, pools []Pool, role, 
 		return PanelPickResult{}, err
 	}
 	ctx := policyPickCtx{
-		role: normRole, tier: normTier, callerFam: callerFam, callerSub: callerSub,
-		pol: pol, pools: pools, goneIDs: goneIDs, peers: computePeerTierStats(eligible), warnFB: warnFB,
+		role: normRole, callerFam: callerFam, callerSub: callerSub,
+		pol: pol, pools: pools, goneIDs: goneIDs, peers: computePeerSubfamilyStats(eligible), warnFB: warnFB,
 	}
 	st := newPanelPickState(ctx, eligible, allowed, disabledSet, excl, seats)
 	return runPanelPickLoop(st, allowed)
@@ -86,8 +87,10 @@ func newPanelPickState(ctx policyPickCtx, eligible, allowed []CatalogEntry, disa
 	})
 	var warnDisabled []CatalogEntry
 	if ctx.pol.FailoverPolicy == "warn" && ctx.warnFB == "" && len(disabledSet) > 0 {
+		warnPol := ctx.pol
+		warnPol.DisabledFamilies = nil
 		dis := filterEntries(eligible, func(e CatalogEntry) bool {
-			return disabledSet[policyEntryFamily(e)] && !excl.excludes(e)
+			return disabledSet[policyEntryFamily(e)] && !excl.excludes(e) && warnPol.EvaluateModel(e.ID, ModeHeadless).Allowed
 		})
 		warnDisabled = healthyEntries(dis, ctx.pools)
 	}
@@ -126,7 +129,7 @@ func runPanelPickLoop(st *panelPickState, allowed []CatalogEntry) (PanelPickResu
 	}
 	return PanelPickResult{
 		Role:           st.ctx.role,
-		Tier:           st.ctx.tier,
+		Tier:           seat1.Tier,
 		Seats:          picked,
 		FallbackReason: fb,
 	}, nil
@@ -195,24 +198,21 @@ func pickWarnReuseSeat(st *panelPickState, seat int) RolePick {
 }
 
 func tryPickPanelFromPool(st *panelPickState, pool []CatalogEntry, seat int, distinctSub bool, extraFB string) (RolePick, bool) {
-	for _, t := range panelTierOrder(st.ctx.tier) {
-		inTier := filterEntries(pool, func(e CatalogEntry) bool {
-			if e.Tier != t || st.usedModels[strings.ToLower(strings.TrimSpace(e.ID))] {
-				return false
-			}
-			return !distinctSub || !st.subfamilyUsed(e)
-		})
-		if len(inTier) == 0 {
-			continue
+	avail := filterEntries(pool, func(e CatalogEntry) bool {
+		if st.usedModels[strings.ToLower(strings.TrimSpace(e.ID))] {
+			return false
 		}
-		bucket := narrowPanelDiversityBucket(inTier, st.usedFamilies, st.effCallerFam, st.ctx.callerSub)
-		chosen, sc, shed, pfb := pickFromBucketWithPolicy(bucket, st.ctx, false, true)
-		fb := buildPanelSeatFallback(seat, st.seats, st.ctx.tier, t, distinctSub, chosen, extraFB, pfb)
-		reason := fmt.Sprintf("role=%s seat=%d -> %s (%s; %s)", st.ctx.role, seat, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
-		divSat := policyObservedDiversity(chosen, st.effCallerFam, st.ctx.callerSub)
-		return finalizePolicyPick(chosen, sc, reason, fb, shed, divSat, st.ctx), true
+		return !distinctSub || !st.subfamilyUsed(e)
+	})
+	if len(avail) == 0 {
+		return RolePick{}, false
 	}
-	return RolePick{}, false
+	bucket := narrowPanelDiversityBucket(avail, st.usedFamilies, st.effCallerFam, st.ctx.callerSub)
+	chosen, sc, shed, pfb := pickFromBucketWithPolicy(bucket, st.ctx, false, true)
+	fb := buildPanelSeatFallback(seat, st.seats, distinctSub, chosen, extraFB, pfb)
+	reason := fmt.Sprintf("role=%s seat=%d -> %s (%s; %s)", st.ctx.role, seat, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
+	divSat := policyObservedDiversity(chosen, st.effCallerFam, st.ctx.callerSub)
+	return finalizePolicyPick(chosen, sc, reason, fb, shed, divSat, st.ctx), true
 }
 
 func narrowPanelDiversityBucket(inTier []CatalogEntry, usedFamilies map[string]bool, effCallerFam, callerSub string) []CatalogEntry {
@@ -252,12 +252,8 @@ func isCallerSubfamilyEntry(e CatalogEntry, callerFam, callerSub string) bool {
 	return callerFam == "" || policyEntryFamily(e) == callerFam
 }
 
-func buildPanelSeatFallback(seat, seats int, reqTier, pickedTier string, distinctSub bool, chosen CatalogEntry, extraFB, pfb string) string {
+func buildPanelSeatFallback(seat, seats int, distinctSub bool, chosen CatalogEntry, extraFB, pfb string) string {
 	var fb string
-	if pickedTier != reqTier {
-		fb = fmt.Sprintf("seat %d spilled from tier %s to %s: fewer than %d distinct subfamilies in tier %s",
-			seat, reqTier, pickedTier, seats, reqTier)
-	}
 	if !distinctSub {
 		subNote := fmt.Sprintf("seat %d reused subfamily %s: fewer than %d distinct subfamilies available",
 			seat, nonEmpty(chosen.Subfamily, chosen.Family), seats)
@@ -265,17 +261,6 @@ func buildPanelSeatFallback(seat, seats int, reqTier, pickedTier string, distinc
 	}
 	fb = joinUniqueFallback(fb, extraFB)
 	return joinUniqueFallback(fb, pfb)
-}
-
-func panelTierOrder(tier string) []string {
-	switch tier {
-	case "flash":
-		return []string{"flash", "pro", "light"}
-	case "light":
-		return []string{"light", "flash", "pro"}
-	default:
-		return []string{"pro", "flash", "light"}
-	}
 }
 
 func healthyEntries(entries []CatalogEntry, pools []Pool) []CatalogEntry {
@@ -318,22 +303,22 @@ func ResolveRolePanelWithOptions(ctx context.Context, opts ResolveRoleOptions, s
 	if seats < 1 {
 		return PanelPickResult{}, fmt.Errorf("invalid panel seat count %d (want >= 1)", seats)
 	}
-	normRole, normTier, err := NormalizeRoleTier(opts.Role, opts.Tier)
+	normRole, err := NormalizeRole(opts.Role)
+	if err != nil {
+		return PanelPickResult{}, err
+	}
+	pol, err := loadPanelPolicy(opts.Home)
 	if err != nil {
 		return PanelPickResult{}, err
 	}
 	if len(explicitModels) > 0 {
-		return buildExplicitPanelResult(normRole, normTier, seats, explicitModels)
+		return buildExplicitPanelResult(opts.Home, pol, normRole, seats, explicitModels)
 	}
 	if strings.TrimSpace(opts.ExplicitModel) != "" {
 		return PanelPickResult{}, errors.New("resolve role panel: use explicitModels instead of ExplicitModel")
 	}
 	if strings.TrimSpace(opts.AgyPath) == "" {
 		return PanelPickResult{}, errors.New("resolve role panel: agy path required")
-	}
-	pol, err := loadPanelPolicy(opts.Home)
-	if err != nil {
-		return PanelPickResult{}, err
 	}
 	ids, err := listModelsForHomeWith(ctx, opts.Home, opts.AgyPath, opts.ListModels)
 	if err != nil {
@@ -344,7 +329,7 @@ func ResolveRolePanelWithOptions(ctx context.Context, opts ResolveRoleOptions, s
 	}
 	entries := BuildListedCatalogEntries(opts.Home, ids)
 	activePools, usageNote := resolvePanelPools(ctx, opts)
-	res, err := PickPanelFromEntriesWithPolicy(entries, activePools, normRole, normTier, PickRequest{
+	res, err := PickPanelFromEntriesWithPolicy(entries, activePools, normRole, "", PickRequest{
 		CallerFamily: opts.CallerFamily,
 		CallerModel:  opts.CallerModel,
 		Policy:       &pol,
@@ -356,46 +341,58 @@ func ResolveRolePanelWithOptions(ctx context.Context, opts ResolveRoleOptions, s
 	return res, nil
 }
 
-func buildExplicitPanelResult(normRole, normTier string, seats int, explicitModels []string) (PanelPickResult, error) {
+func buildExplicitPanelResult(home string, pol Policy, normRole string, seats int, explicitModels []string) (PanelPickResult, error) {
 	if len(explicitModels) != seats {
 		return PanelPickResult{}, fmt.Errorf("explicit panel models count %d does not match seats %d", len(explicitModels), seats)
+	}
+	var cat *Catalog
+	if strings.TrimSpace(home) != "" {
+		if loaded, ok, catErr := LoadCatalog(home); catErr == nil && ok {
+			cat = &loaded
+		}
 	}
 	seen := make(map[string]bool, seats)
 	seatPicks := make([]PanelSeatPick, 0, seats)
 	for i, raw := range explicitModels {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			return PanelPickResult{}, fmt.Errorf("explicit panel model for seat %d is empty", i+1)
+		pick, err := validateExplicitPanelSeat(cat, pol, normRole, i+1, raw, seen)
+		if err != nil {
+			return PanelPickResult{}, err
 		}
-		if !ModelIDRe.MatchString(id) {
-			return PanelPickResult{}, fmt.Errorf("invalid explicit panel model %q for seat %d", id, i+1)
-		}
-		if IsInteractiveOnlyID(id) {
-			return PanelPickResult{}, fmt.Errorf("explicit panel model %q for seat %d is interactive-only", id, i+1)
-		}
-		key := strings.ToLower(id)
-		if seen[key] {
-			return PanelPickResult{}, fmt.Errorf("explicit panel models must be distinct: duplicate %q", id)
-		}
-		seen[key] = true
-		fam, _, _ := ClassifyModel(id, "")
-		sub := inferModelSubfamily(id, fam, IsInteractiveOnlyID(id))
-		seatPicks = append(seatPicks, PanelSeatPick{
-			Seat: i + 1,
-			Pick: RolePick{
-				Role:      normRole,
-				Tier:      normTier,
-				Model:     id,
-				Family:    fam,
-				Subfamily: sub,
-				Reason:    "explicit model " + id,
-			},
-		})
+		seatPicks = append(seatPicks, PanelSeatPick{Seat: i + 1, Pick: pick})
 	}
-	return PanelPickResult{
-		Role:  normRole,
-		Tier:  normTier,
-		Seats: seatPicks,
+	var tier string
+	if len(seatPicks) > 0 {
+		tier = seatPicks[0].Pick.Tier
+	}
+	return PanelPickResult{Role: normRole, Tier: tier, Seats: seatPicks}, nil
+}
+
+func validateExplicitPanelSeat(cat *Catalog, pol Policy, normRole string, seat int, raw string, seen map[string]bool) (RolePick, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return RolePick{}, fmt.Errorf("explicit panel model for seat %d is empty", seat)
+	}
+	resolved, err := evaluateExplicitHeadlessModel(cat, pol, id)
+	if err != nil {
+		return RolePick{}, fmt.Errorf("explicit panel model %q for seat %d: %w", id, seat, err)
+	}
+	if !ModelIDRe.MatchString(resolved) {
+		return RolePick{}, fmt.Errorf("invalid explicit panel model %q for seat %d", id, seat)
+	}
+	key := strings.ToLower(resolved)
+	if seen[key] {
+		return RolePick{}, fmt.Errorf("explicit panel models must be distinct: duplicate %q", resolved)
+	}
+	seen[key] = true
+	fam, tier, _ := ClassifyModel(resolved, "")
+	sub := inferModelSubfamily(resolved, fam, false)
+	return RolePick{
+		Role:      normRole,
+		Tier:      tier,
+		Model:     resolved,
+		Family:    fam,
+		Subfamily: sub,
+		Reason:    "explicit model " + resolved,
 	}, nil
 }
 

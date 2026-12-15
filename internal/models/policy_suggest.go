@@ -116,7 +116,7 @@ type SuggestMetricSnapshot struct {
 // PolicySuggestion is one read-only advisory recommendation for a role.
 type PolicySuggestion struct {
 	Role                 string                 `json:"role"`
-	Tier                 string                 `json:"tier"`
+	Tier                 string                 `json:"tier,omitempty"`
 	Action               string                 `json:"action"`
 	EvidenceTier         string                 `json:"evidence_tier"`
 	CurrentModel         string                 `json:"current_model,omitempty"`
@@ -174,6 +174,7 @@ type suggestEvalContext struct {
 	pol             Policy
 	disabledSet     map[string]bool
 	entriesByID     map[string]CatalogEntry
+	allowedIDs      map[string]bool
 	callerModel     string
 	callerFam       string
 	callerSub       string
@@ -243,44 +244,57 @@ func suggestResolveRoles(filter string) ([]string, string, error) {
 func suggestAppendMissingCatalog(rep *PolicySuggestReport, roles []string) {
 	rep.Notes = append(rep.Notes, "models.json not found; run 'fyr models --refresh' to populate catalog")
 	for _, role := range roles {
-		_, tier, _ := NormalizeRoleTier(role, "")
 		rep.Suggestions = append(rep.Suggestions, PolicySuggestion{
-			Role: role, Tier: tier, Action: SuggestActionKeep, EvidenceTier: "tier3_lifecycle",
+			Role: role, Action: SuggestActionKeep, EvidenceTier: "tier3_lifecycle",
 			Reason: "no catalog loaded; run 'fyr models --refresh' first",
 		})
 	}
 }
 
 func buildSuggestEvalContext(cat Catalog, pol Policy, ev PolicyEvidence, opts SuggestOptions) suggestEvalContext {
+	evalPol := pol
+	if opts.IncludeDisabled {
+		evalPol.DisabledFamilies = nil
+	}
 	entries := make([]CatalogEntry, len(cat.Entries))
 	byID := make(map[string]CatalogEntry, len(cat.Entries))
+	allowedIDs := make(map[string]bool, len(cat.Entries))
 	for i, e := range cat.Entries {
 		ApplyModelProfile(&e)
 		entries[i] = e
 		byID[e.ID] = e
+		if evalPol.EvaluateModel(e.ID, ModeHeadless).Allowed {
+			allowedIDs[e.ID] = true
+		}
 	}
 	cat.Entries = entries
 	disabled := make(map[string]bool, len(pol.DisabledFamilies))
 	for _, f := range pol.DisabledFamilies {
 		disabled[f] = true
 	}
-	var callerFam, callerSub string
-	cm := strings.TrimSpace(opts.CallerModel)
-	if cm != "" {
-		callerFam, _, _ = ClassifyModel(cm, "")
-		callerSub = inferModelSubfamily(cm, callerFam, IsInteractiveOnlyID(cm))
-	} else if pol.DiversityMode == "cross_subfamily" {
-		if bp, err := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, "builder", "pro", PickRequest{Policy: &pol}); err == nil && bp.Model != "" {
-			cm = bp.Model
-			callerFam, callerSub = bp.Family, bp.Subfamily
-		}
-	}
+	cm, callerFam, callerSub := suggestResolveCaller(cat, pol, opts.CallerModel)
 	return suggestEvalContext{
-		cat: cat, pol: pol, disabledSet: disabled, entriesByID: byID,
+		cat: cat, pol: pol, disabledSet: disabled, entriesByID: byID, allowedIDs: allowedIDs,
 		callerModel: cm, callerFam: callerFam, callerSub: callerSub,
 		includeDisabled: opts.IncludeDisabled,
 		idx:             buildSuggestEvidenceIndex(ev),
 	}
+}
+
+func suggestResolveCaller(cat Catalog, pol Policy, rawCaller string) (cm, callerFam, callerSub string) {
+	cm = strings.TrimSpace(rawCaller)
+	if cm != "" {
+		cm = ResolveCatalogModelID(cat, cm)
+		callerFam, _, _ = ClassifyModel(cm, "")
+		callerSub = inferModelSubfamily(cm, callerFam, IsInteractiveOnlyID(cm))
+		return cm, callerFam, callerSub
+	}
+	if pol.DiversityMode == "cross_subfamily" {
+		if bp, err := PickFromEntriesWithPolicy(cat.Entries, cat.Picks, cat.Pools, "builder", "", PickRequest{Policy: &pol}); err == nil && bp.Model != "" {
+			return bp.Model, bp.Family, bp.Subfamily
+		}
+	}
+	return "", "", ""
 }
 
 func buildSuggestEvidenceIndex(ev PolicyEvidence) suggestEvidenceIndex {
@@ -312,46 +326,51 @@ func buildSuggestEvidenceIndex(ev PolicyEvidence) suggestEvidenceIndex {
 }
 
 func suggestForRole(sctx suggestEvalContext, role string) PolicySuggestion {
-	_, tier, _ := NormalizeRoleTier(role, "")
-	if repSg, ok := suggestCheckReplace(sctx, role, tier); ok {
+	if repSg, ok := suggestCheckReplace(sctx, role); ok {
 		return repSg
 	}
-	curPick, err := PickFromEntriesWithPolicy(sctx.cat.Entries, sctx.cat.Picks, sctx.cat.Pools, role, tier, PickRequest{
+	curPick, err := PickFromEntriesWithPolicy(sctx.cat.Entries, sctx.cat.Picks, sctx.cat.Pools, role, "", PickRequest{
 		CallerModel: sctx.callerModel, Policy: &sctx.pol,
 	})
 	if err != nil {
-		return suggestNoActivePick(sctx, role, tier, err)
+		return suggestNoActivePick(sctx, role, err)
 	}
-	if repSg, ok := suggestCheckPickedLifecycle(sctx, role, tier, curPick.Model); ok {
+	if repSg, ok := suggestCheckPickedLifecycle(sctx, role, curPick.Model); ok {
 		return repSg
 	}
 	challengers := suggestEligibleChallengers(sctx, role, curPick.Model)
 	if best, ok := suggestPickBestComparison(sctx, role, curPick.Model, challengers); ok {
-		return suggestFromComparison(sctx, role, tier, curPick.Model, best)
+		return suggestFromComparison(sctx, role, "", curPick.Model, best)
 	}
-	if newcomer, ok := suggestFindProbeNewcomer(sctx, role, tier, challengers); ok {
-		return suggestBuildProbeNew(sctx, role, tier, curPick.Model, newcomer)
+	if newcomer, ok := suggestFindProbeNewcomer(challengers); ok {
+		return suggestBuildProbeNew(sctx, role, "", curPick.Model, newcomer)
 	}
 	return PolicySuggestion{
-		Role: role, Tier: tier, Action: SuggestActionKeep, EvidenceTier: "none",
+		Role: role, Action: SuggestActionKeep, EvidenceTier: "none",
 		CurrentModel: curPick.Model,
 		Reason:       suggestKeepReason(sctx, role, curPick.Model),
 	}
 }
 
-func suggestCheckReplace(sctx suggestEvalContext, role, tier string) (PolicySuggestion, bool) {
-	flaggedID, why := suggestLifecycleIssue(sctx, role, tier)
+func suggestCheckReplace(sctx suggestEvalContext, role string) (PolicySuggestion, bool) {
+	flaggedID, why := suggestLifecycleIssue(sctx, role)
 	if why == "" {
 		return PolicySuggestion{}, false
 	}
-	return suggestBuildReplace(sctx, role, tier, flaggedID, why), true
+	return suggestBuildReplace(sctx, role, flaggedID, why), true
 }
 
-func suggestLifecycleIssue(sctx suggestEvalContext, role, tier string) (string, string) {
+func suggestLifecycleIssue(sctx suggestEvalContext, role string) (string, string) {
 	if pref, ok := sctx.pol.RolePreferences[role]; ok {
 		return suggestPrefLifecycleIssue(sctx, role, pref)
 	}
-	if prev := sctx.cat.Picks[role+":"+tier].Model; prev != "" {
+	prev := sctx.cat.Picks[role].Model
+	if prev == "" {
+		if _, tier, err := NormalizeRoleTier(role, ""); err == nil {
+			prev = sctx.cat.Picks[role+":"+tier].Model
+		}
+	}
+	if prev != "" {
 		if e, ok := sctx.entriesByID[prev]; ok {
 			if e.Status == "gone" {
 				return e.ID, fmt.Sprintf("current pick %s is gone from agy models", e.ID)
@@ -364,7 +383,7 @@ func suggestLifecycleIssue(sctx suggestEvalContext, role, tier string) (string, 
 	return "", ""
 }
 
-func suggestCheckPickedLifecycle(sctx suggestEvalContext, role, tier, pickedID string) (PolicySuggestion, bool) {
+func suggestCheckPickedLifecycle(sctx suggestEvalContext, role, pickedID string) (PolicySuggestion, bool) {
 	e, ok := sctx.entriesByID[pickedID]
 	if !ok || (e.Status != "gone" && strings.TrimSpace(e.RetiringOn) == "") {
 		return PolicySuggestion{}, false
@@ -373,21 +392,21 @@ func suggestCheckPickedLifecycle(sctx suggestEvalContext, role, tier, pickedID s
 	if e.Status == "gone" {
 		why = fmt.Sprintf("active pick %s is gone from agy models", e.ID)
 	}
-	return suggestBuildReplace(sctx, role, tier, e.ID, why), true
+	return suggestBuildReplace(sctx, role, e.ID, why), true
 }
 
-func suggestBuildReplace(sctx suggestEvalContext, role, tier, flaggedID, why string) PolicySuggestion {
-	repl, ok := suggestPickReplacement(sctx, role, tier, flaggedID)
+func suggestBuildReplace(sctx suggestEvalContext, role, flaggedID, why string) PolicySuggestion {
+	repl, ok := suggestPickReplacement(sctx, role, flaggedID)
 	if !ok {
 		return PolicySuggestion{
-			Role: role, Tier: tier, Action: SuggestActionReplace, EvidenceTier: "tier3_lifecycle",
+			Role: role, Action: SuggestActionReplace, EvidenceTier: "tier3_lifecycle",
 			CurrentModel: flaggedID,
 			Reason:       why + "; no eligible active replacement in catalog",
 			Command:      suggestReplaceFallbackCmd(sctx.pol, role),
 		}
 	}
 	return PolicySuggestion{
-		Role: role, Tier: tier, Action: SuggestActionReplace, EvidenceTier: "tier3_lifecycle",
+		Role: role, Action: SuggestActionReplace, EvidenceTier: "tier3_lifecycle",
 		CurrentModel: flaggedID, RecommendedModel: repl.ID,
 		RecommendedSubfamily: repl.Subfamily, RecommendedEffort: entryEffort(repl),
 		Reason:  fmt.Sprintf("%s; replace with active %s", why, repl.ID),
@@ -428,29 +447,40 @@ func suggestPrefLifecycleIssue(sctx suggestEvalContext, role string, pref RolePr
 		if !suggestEntryMatchesPref(e, pref) {
 			continue
 		}
-		if e.Status != "gone" && strings.TrimSpace(e.RetiringOn) == "" && !sctx.disabledSet[policyEntryFamily(e)] {
+		retiring := strings.TrimSpace(e.RetiringOn) != ""
+		if e.Status != "gone" && !retiring && sctx.pol.EvaluateModel(e.ID, ModeHeadless).Allowed {
 			return "", ""
 		}
-		if flagged == nil && (e.Status == "gone" || strings.TrimSpace(e.RetiringOn) != "") {
+		if flagged == nil && (e.Status == "gone" || retiring) {
 			cp := e
 			flagged = &cp
 		}
 	}
-	if flagged == nil {
-		if pref.Subfamily != "" {
-			return pref.Subfamily, fmt.Sprintf("configured %s subfamily %q is absent from catalog", role, pref.Subfamily)
+	return suggestFormatPrefLifecycleIssue(role, pref, flagged)
+}
+
+func suggestFormatPrefLifecycleIssue(role string, pref RolePreference, flagged *CatalogEntry) (string, string) {
+	if flagged != nil {
+		if flagged.Status == "gone" {
+			return flagged.ID, fmt.Sprintf("configured %s model %s is gone from agy models", role, flagged.ID)
 		}
-		return "", ""
+		return flagged.ID, fmt.Sprintf("configured %s model %s is retiring on %s", role, flagged.ID, flagged.RetiringOn)
 	}
-	if flagged.Status == "gone" {
-		return flagged.ID, fmt.Sprintf("configured %s model %s is gone from agy models", role, flagged.ID)
+	if pref.Model != "" {
+		return pref.Model, fmt.Sprintf("configured %s model %q is absent from catalog", role, pref.Model)
 	}
-	return flagged.ID, fmt.Sprintf("configured %s model %s is retiring on %s", role, flagged.ID, flagged.RetiringOn)
+	if pref.Subfamily != "" {
+		return pref.Subfamily, fmt.Sprintf("configured %s subfamily %q is absent from catalog", role, pref.Subfamily)
+	}
+	return "", ""
 }
 
 func suggestEntryMatchesPref(e CatalogEntry, pref RolePreference) bool {
 	if e.InteractiveOnly || e.Mode == "orchestrator" {
 		return false
+	}
+	if pref.Model != "" {
+		return strings.EqualFold(e.ID, pref.Model)
 	}
 	if pref.Subfamily != "" && !strings.EqualFold(e.Subfamily, pref.Subfamily) {
 		return false
@@ -458,19 +488,19 @@ func suggestEntryMatchesPref(e CatalogEntry, pref RolePreference) bool {
 	return pref.Effort == "" || strings.EqualFold(entryEffort(e), pref.Effort)
 }
 
-func suggestPickReplacement(sctx suggestEvalContext, role, tier, excludeID string) (CatalogEntry, bool) {
+func suggestPickReplacement(sctx suggestEvalContext, role, excludeID string) (CatalogEntry, bool) {
 	polCopy := policyClone(sctx.pol)
 	delete(polCopy.RolePreferences, role)
 	if sctx.includeDisabled {
 		polCopy.DisabledFamilies = nil
 	}
 	filtered := filterEntries(sctx.cat.Entries, func(e CatalogEntry) bool {
-		return e.ID != excludeID && isAutoPickEligible(e)
+		return e.ID != excludeID && isAutoPickEligible(e) && sctx.allowedIDs[e.ID]
 	})
 	if len(filtered) == 0 {
 		return CatalogEntry{}, false
 	}
-	pick, err := PickFromEntriesWithPolicy(filtered, nil, sctx.cat.Pools, role, tier, PickRequest{
+	pick, err := PickFromEntriesWithPolicy(filtered, nil, sctx.cat.Pools, role, "", PickRequest{
 		CallerModel: sctx.callerModel, Policy: &polCopy,
 	})
 	if err != nil {
@@ -480,13 +510,13 @@ func suggestPickReplacement(sctx suggestEvalContext, role, tier, excludeID strin
 	return e, ok
 }
 
-func suggestNoActivePick(sctx suggestEvalContext, role, tier string, pickErr error) PolicySuggestion {
+func suggestNoActivePick(sctx suggestEvalContext, role string, pickErr error) PolicySuggestion {
 	sg := PolicySuggestion{
-		Role: role, Tier: tier, Action: SuggestActionKeep, EvidenceTier: "tier3_lifecycle",
+		Role: role, Action: SuggestActionKeep, EvidenceTier: "tier3_lifecycle",
 		Reason: fmt.Sprintf("no active eligible model (%v)", pickErr),
 	}
 	if sctx.includeDisabled && len(sctx.pol.DisabledFamilies) > 0 {
-		if repl, ok := suggestPickReplacement(sctx, role, tier, ""); ok {
+		if repl, ok := suggestPickReplacement(sctx, role, ""); ok {
 			sg.Action = SuggestActionReplace
 			sg.RecommendedModel = repl.ID
 			sg.RecommendedSubfamily = repl.Subfamily
@@ -502,11 +532,7 @@ func suggestEligibleChallengers(sctx suggestEvalContext, role, currentID string)
 	hasEnabledOppFam := suggestHasEnabledOppositeFamily(sctx)
 	var out []CatalogEntry
 	for _, e := range sctx.cat.Entries {
-		if e.ID == currentID || !isAutoPickEligible(e) {
-			continue
-		}
-		fam := policyEntryFamily(e)
-		if !sctx.includeDisabled && sctx.disabledSet[fam] {
+		if e.ID == currentID || !isAutoPickEligible(e) || !sctx.allowedIDs[e.ID] {
 			continue
 		}
 		if !suggestRespectsDiversity(sctx, role, e, hasEnabledOppFam) {
@@ -523,11 +549,8 @@ func suggestHasEnabledOppositeFamily(sctx suggestEvalContext) bool {
 	if sctx.callerFam == "anthropic" {
 		wantOpp = "gemini"
 	}
-	if !sctx.includeDisabled && sctx.disabledSet[wantOpp] {
-		return false
-	}
 	for _, e := range sctx.cat.Entries {
-		if isAutoPickEligible(e) && policyEntryFamily(e) == wantOpp {
+		if isAutoPickEligible(e) && sctx.allowedIDs[e.ID] && policyEntryFamily(e) == wantOpp {
 			return true
 		}
 	}
@@ -554,23 +577,12 @@ func suggestRespectsDiversity(sctx suggestEvalContext, role string, cand Catalog
 	return true
 }
 
-func suggestFindProbeNewcomer(sctx suggestEvalContext, role, tier string, challengers []CatalogEntry) (CatalogEntry, bool) {
+func suggestFindProbeNewcomer(challengers []CatalogEntry) (CatalogEntry, bool) {
 	for _, e := range challengers {
-		if !suggestTierMatchesRole(e.Tier, role, tier) {
-			continue
-		}
 		n, _ := EffectiveEvidence(e.Evidence)
 		if n < SuggestProbeMaxDecayedRuns {
 			return e, true
 		}
 	}
 	return CatalogEntry{}, false
-}
-
-func suggestTierMatchesRole(candTier, role, wantTier string) bool {
-	ct := strings.ToLower(strings.TrimSpace(candTier))
-	if ct == wantTier {
-		return true
-	}
-	return role == "mechanical" && wantTier == "flash" && ct == "light"
 }

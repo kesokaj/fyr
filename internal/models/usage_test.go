@@ -2,6 +2,7 @@ package models
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,4 +181,119 @@ func TestResolveRoleModelWithOptionsCallerModelCrossSubfamily(t *testing.T) {
 	if err != nil || m2 != "gemini-4-carbon-high" {
 		t.Fatalf("caller argon -> judge = (%q, %v), want gemini-4-carbon-high", m2, err)
 	}
+}
+
+func TestExplicitOverridePolicyRefusal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	pol := DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic"}
+	pol.DisabledModels = []string{"gemini-3*"}
+	pol.AllowedModels = []string{"gemini-4-*", "gemini-pro-orchestrator*"}
+	pol.FailoverPolicy = "warn" // warn must NEVER bypass EvaluateModel on explicit overrides
+
+	home := t.TempDir()
+	if err := SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+
+	cat := Catalog{
+		UpdatedAt: "2026-12-15T00:00:00Z",
+		Entries: []CatalogEntry{
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-4-hydrogen-high", DisplayName: "Gemini 4 Hydrogen (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-3.1-pro-high", DisplayName: "Gemini 3.1 Pro (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-pro-orchestrator-neon", DisplayName: "Gemini Pro Orchestrator Neon", Family: "gemini", Tier: "pro", Status: "active", InteractiveOnly: true},
+		},
+	}
+	if err := SaveCatalog(home, cat); err != nil {
+		t.Fatalf("SaveCatalog: %v", err)
+	}
+
+	blockedCases := []struct {
+		name     string
+		model    string
+		wantRule string
+	}{
+		{name: "disabled family claude", model: "claude-opus-5-5-high", wantRule: "disabled_family"},
+		{name: "disabled family display name", model: "Claude Opus 5.5 (High)", wantRule: "disabled_family"},
+		{name: "disabled model glob gemini-3*", model: "gemini-3.1-pro-high", wantRule: "disabled_model"},
+		{name: "tier alias pro", model: "pro", wantRule: "tier_alias"},
+		{name: "tier alias flash", model: "flash", wantRule: "tier_alias"},
+		{name: "interactive-only orchestrator", model: "gemini-pro-orchestrator-neon", wantRule: "interactive_only"},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run("ResolveRoleModelWithOptions/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, _, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{
+				Home:          home,
+				Role:          "builder",
+				ExplicitModel: tc.model,
+			})
+			if !errors.Is(err, ErrPolicyBlocked) || !strings.Contains(err.Error(), tc.wantRule) {
+				t.Fatalf("ResolveRoleModelWithOptions(%q): got err=%v, want ErrPolicyBlocked with rule %q", tc.model, err, tc.wantRule)
+			}
+		})
+
+		t.Run("ResolveRolePanelWithOptions/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := ResolveRolePanelWithOptions(ctx, ResolveRoleOptions{
+				Home: home,
+				Role: "judge",
+			}, DefaultJudgePanelSeats, []string{"gemini-4-neon-high", tc.model, "gemini-4-hydrogen-high"})
+			if !errors.Is(err, ErrPolicyBlocked) || !strings.Contains(err.Error(), tc.wantRule) {
+				t.Fatalf("ResolveRolePanelWithOptions(%q): got err=%v, want ErrPolicyBlocked with rule %q", tc.model, err, tc.wantRule)
+			}
+		})
+
+		t.Run("SelectBenchTargetsWithPolicy/"+tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := SelectBenchTargetsWithPolicy(cat, tc.model, 1, &pol)
+			if !errors.Is(err, ErrPolicyBlocked) || !strings.Contains(err.Error(), tc.wantRule) {
+				t.Fatalf("SelectBenchTargetsWithPolicy(%q): got err=%v, want ErrPolicyBlocked with rule %q", tc.model, err, tc.wantRule)
+			}
+		})
+	}
+
+	t.Run("allowed concrete gemini-4-* succeeds across all three entrypoints", func(t *testing.T) {
+		t.Parallel()
+		got, _, err := ResolveRoleModelWithOptions(ctx, ResolveRoleOptions{
+			Home:          home,
+			Role:          "builder",
+			ExplicitModel: "gemini-4-neon-high",
+		})
+		if err != nil || got != "gemini-4-neon-high" {
+			t.Fatalf("ResolveRoleModelWithOptions allowed: got (%q, %v)", got, err)
+		}
+
+		panelRes, err := ResolveRolePanelWithOptions(ctx, ResolveRoleOptions{
+			Home: home,
+			Role: "judge",
+		}, DefaultJudgePanelSeats, []string{"gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"})
+		if err != nil || len(panelRes.Seats) != 3 {
+			t.Fatalf("ResolveRolePanelWithOptions allowed: got (%+v, %v)", panelRes, err)
+		}
+
+		targets, err := SelectBenchTargetsWithPolicy(cat, "gemini-4-carbon-high", 1, &pol)
+		if err != nil || len(targets) != 1 || targets[0].ID != "gemini-4-carbon-high" {
+			t.Fatalf("SelectBenchTargetsWithPolicy allowed: got (%+v, %v)", targets, err)
+		}
+	})
+
+	t.Run("SelectBenchTargetsWithPolicy automatic targets honor disabled_models and allowed_models", func(t *testing.T) {
+		t.Parallel()
+		targets, err := SelectBenchTargetsWithPolicy(cat, "", 10, &pol)
+		if err != nil {
+			t.Fatalf("SelectBenchTargetsWithPolicy auto: %v", err)
+		}
+		for _, tg := range targets {
+			if !pol.EvaluateModel(tg.ID, ModeHeadless).Allowed {
+				t.Fatalf("auto bench selected policy-blocked model %q", tg.ID)
+			}
+		}
+	})
 }

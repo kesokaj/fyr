@@ -553,3 +553,58 @@ func TestVerbModelsBenchAndScoreBreakdownCLI(t *testing.T) {
 		t.Errorf("--bench interactive orchestrator: code=%d err=%q, want exit 1", code, errStr)
 	}
 }
+
+func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
+	home, emptyBin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", emptyBin)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	seed := models.Catalog{
+		UpdatedAt:      now.Format(time.RFC3339),
+		QuotaUpdatedAt: now.Add(-time.Minute).Format(time.RFC3339),
+		Pools: []models.Pool{
+			{Name: "Gemini Models", Five: 80, Week: 80},
+		},
+		Entries: []models.CatalogEntry{
+			{ID: "gemini-4-carbon-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+			{ID: "gemini-3.8-flash-high", Family: "gemini", Tier: "flash", Effort: "high", Status: "active"},
+		},
+	}
+	if err := models.SaveCatalog(home, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. `--pick builder --tier flash` succeeds, ignores --tier (picks role-only gemini-4-carbon-high),
+	// and prints a single-line deprecation warning to stderr.
+	outStr, errStr, code := runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--home", home)
+	if code != 0 {
+		t.Fatalf("--pick builder --tier flash: code=%d out=%q err=%q, want exit 0", code, outStr, errStr)
+	}
+	if got := strings.TrimSpace(outStr); got != "gemini-4-carbon-high" {
+		t.Fatalf("--pick builder --tier flash stdout = %q, want gemini-4-carbon-high", got)
+	}
+	errLines := strings.Split(strings.TrimSpace(errStr), "\n")
+	if len(errLines) != 1 || !strings.Contains(strings.ToLower(errLines[0]), "deprecated") || !strings.Contains(errLines[0], "--tier") {
+		t.Fatalf("expected 1-line --tier deprecation warning on stderr, got %q", errStr)
+	}
+
+	// 2. `--json` keeps stdout clean JSON while still writing the 1-line warning to stderr.
+	outStr, errStr, code = runCLIWithErr("models", "--pick", "builder", "--tier", "flash", "--json", "--home", home)
+	if code != 0 {
+		t.Fatalf("--pick builder --tier flash --json: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+	var rp models.RolePick
+	if err := json.Unmarshal([]byte(outStr), &rp); err != nil || rp.Model != "gemini-4-carbon-high" {
+		t.Fatalf("json RolePick mismatch: err=%v rp=%+v out=%q", err, rp, outStr)
+	}
+	if !strings.Contains(strings.ToLower(errStr), "deprecated") {
+		t.Fatalf("expected deprecation warning on stderr with --json, got %q", errStr)
+	}
+
+	// 3. Omitting `--tier` produces no deprecation warning on stderr.
+	outStr, errStr, code = runCLIWithErr("models", "--pick", "builder", "--home", home)
+	if code != 0 || strings.TrimSpace(outStr) != "gemini-4-carbon-high" || errStr != "" {
+		t.Fatalf("--pick builder without --tier: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+}

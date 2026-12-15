@@ -75,7 +75,7 @@ func modelsWritesState(c *runtimeCtx) bool {
 		return true
 	}
 	if o.pick != "" {
-		if normRole, _, err := models.NormalizeRoleTier(o.pick, o.tier); err == nil {
+		if normRole, err := models.NormalizeRole(o.pick); err == nil {
 			return models.IsCrossFamilyRole(normRole)
 		}
 	}
@@ -115,7 +115,7 @@ func registerModelsFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.since, "since", "", "with policy suggest: window start `DATE` (YYYY-MM-DD)")
 	c.fs.IntVar(&o.softShed, "soft-shed", models.DefaultSoftShedHeadroomPct, "with policy set: soft shedding headroom `PCT` (0..100)")
 	c.fs.StringVar(&o.subfamily, "subfamily", "", "with policy set --role: preferred subfamily `SUB`")
-	c.fs.StringVar(&o.tier, "tier", "", "with --pick: the tier `T`, pro, flash or light")
+	c.fs.StringVar(&o.tier, "tier", "", "with --pick: deprecated no-op `T` (routing is role-only; warns on stderr)")
 	c.fs.Var(&o.unallowModels, "unallow-model", "with policy set: remove model `PAT` glob from allowlist (repeatable or CSV)")
 }
 
@@ -326,7 +326,7 @@ func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, po
 		if o.refresh {
 			cat = models.EnrichCatalogChangelog(ctx, c.home, agyPath, cat)
 		}
-		if isCrossFamilyPick(o.pick, o.tier) {
+		if isCrossFamilyPick(o.pick) {
 			return cat, false, nil
 		}
 		cat, probed := models.EnrichCatalogPoolsWithStatus(ctx, c.home, agyPath, cat)
@@ -345,11 +345,11 @@ func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, po
 	return models.RebuildCatalogWithEvidenceAndPolicy(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)), pol), false, nil
 }
 
-func isCrossFamilyPick(role, tier string) bool {
+func isCrossFamilyPick(role string) bool {
 	if role == "" {
 		return false
 	}
-	normRole, _, err := models.NormalizeRoleTier(role, tier)
+	normRole, err := models.NormalizeRole(role)
 	return err == nil && models.IsCrossFamilyRole(normRole)
 }
 
@@ -386,23 +386,26 @@ func runModelsBench(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyP
 
 func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
 	o := modelsOptsOf(c)
+	if strings.TrimSpace(o.tier) != "" {
+		fmt.Fprintf(stderr, "fyr models: warning: --tier %q is deprecated and ignored (routing is role-only)\n", o.tier)
+	}
 	if o.panel > 0 {
 		return runModelsPickPanel(ctx, c, cat, agyPath, poolsProbed, pol)
 	}
-	normRole, normTier, _ := models.NormalizeRoleTier(o.pick, o.tier)
+	normRole, _ := models.NormalizeRole(o.pick)
 	pickOpts := models.PickRoleOptions{
 		Home: c.home, AgyPath: agyPath, ForceRefresh: o.refresh && !poolsProbed,
 		CallerFamily: o.callerFamily, CallerModel: o.callerModel,
 		ExcludeFamilies: o.excludeFamilies.Vals, Policy: pol,
 	}
-	pick, pools, err := models.PickRoleFromCatalogForHome(ctx, cat, pickOpts, o.pick, o.tier)
+	pick, pools, err := models.PickRoleFromCatalogForHome(ctx, cat, pickOpts, normRole, "")
 	if err != nil {
 		return modelsFail(err)
 	}
 	ttl := models.AdaptivePoolQuotaTTL(cat.Pools)
 	freshCached := !pickOpts.ForceRefresh && models.HasFreshPoolQuotas(cat, time.Now().UTC(), ttl)
 	if agyPath == "" && !freshCached && models.IsCrossFamilyRole(normRole) && models.IsAnthropicPick(cat.Entries, pick.Model) {
-		fb, fbErr := models.FallbackPickWithoutAgy(cat, normRole, normTier, pickOpts)
+		fb, fbErr := models.FallbackPickWithoutAgy(cat, normRole, "", pickOpts)
 		if fbErr != nil {
 			return modelsFail(fbErr)
 		}
@@ -423,7 +426,7 @@ func runModelsPick(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPa
 
 func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, agyPath string, poolsProbed bool, pol *models.Policy) error {
 	o := modelsOptsOf(c)
-	normRole, normTier, err := models.NormalizeRoleTier(o.pick, o.tier)
+	normRole, err := models.NormalizeRole(o.pick)
 	if err != nil {
 		return modelsFail(err)
 	}
@@ -438,7 +441,7 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 		ExcludeFamilies: o.excludeFamilies.Vals,
 		Policy:          pol,
 	}
-	res, err := models.PickPanelFromEntriesWithPolicy(cat.Entries, livePools, normRole, normTier, req, o.panel)
+	res, err := models.PickPanelFromEntriesWithPolicy(cat.Entries, livePools, normRole, "", req, o.panel)
 	if err != nil {
 		return modelsFail(err)
 	}

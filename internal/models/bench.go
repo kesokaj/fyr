@@ -94,28 +94,24 @@ func SelectBenchTargets(cat Catalog, explicitModel string, maxModels int) ([]Cat
 }
 
 // SelectBenchTargetsWithPolicy selects eligible active models with
-// NeedsBenchCalibration (skipping disabled_families when pol != nil), or the
-// explicitly requested model if explicitModel is non-empty (rejecting disabled
-// families under strict failover_policy).
+// NeedsBenchCalibration honoring pol.EvaluateModel(..., ModeHeadless), or the
+// explicitly requested model if explicitModel is non-empty (always failing
+// closed on EvaluateModel refusal).
 func SelectBenchTargetsWithPolicy(cat Catalog, explicitModel string, maxModels int, pol *Policy) ([]CatalogEntry, error) {
 	if maxModels <= 0 {
 		maxModels = DefaultBenchMax
 	}
-	disabled := map[string]bool{}
-	strict := false
+	effPol := DefaultPolicy()
 	if pol != nil {
-		for _, f := range pol.DisabledFamilies {
-			disabled[strings.ToLower(strings.TrimSpace(f))] = true
-		}
-		strict = !strings.EqualFold(strings.TrimSpace(pol.FailoverPolicy), "warn")
+		effPol = *pol
 	}
-	if target := strings.ToLower(strings.TrimSpace(explicitModel)); target != "" {
-		return selectExplicitBenchTarget(cat.Entries, explicitModel, target, disabled, strict)
+	if strings.TrimSpace(explicitModel) != "" {
+		return selectExplicitBenchTarget(cat, explicitModel, effPol)
 	}
 	var cands []CatalogEntry
 	for _, e := range cat.Entries {
 		ApplyModelProfile(&e)
-		if isAutoPickEligible(e) && !disabled[policyEntryFamily(e)] && NeedsBenchCalibration(e.Evidence) {
+		if isAutoPickEligible(e) && effPol.EvaluateModel(e.ID, ModeHeadless).Allowed && NeedsBenchCalibration(e.Evidence) {
 			cands = append(cands, e)
 		}
 	}
@@ -125,15 +121,16 @@ func SelectBenchTargetsWithPolicy(cat Catalog, explicitModel string, maxModels i
 	return cands[:min(len(cands), maxModels)], nil
 }
 
-func selectExplicitBenchTarget(entries []CatalogEntry, explicitModel, lowerTarget string, disabled map[string]bool, strict bool) ([]CatalogEntry, error) {
-	for _, e := range entries {
+func selectExplicitBenchTarget(cat Catalog, explicitModel string, pol Policy) ([]CatalogEntry, error) {
+	resolved, err := evaluateExplicitHeadlessModel(&cat, pol, explicitModel)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range cat.Entries {
 		ApplyModelProfile(&e)
-		if strings.EqualFold(e.ID, lowerTarget) {
+		if strings.EqualFold(e.ID, resolved) {
 			if e.Status == "gone" || e.InteractiveOnly || e.Mode == "orchestrator" {
 				return nil, fmt.Errorf("model %q is gone or interactive-only and cannot run headless --bench", explicitModel)
-			}
-			if fam := policyEntryFamily(e); strict && disabled[fam] {
-				return nil, fmt.Errorf("model %q belongs to disabled family %q (failover_policy=strict)", explicitModel, fam)
 			}
 			return []CatalogEntry{e}, nil
 		}

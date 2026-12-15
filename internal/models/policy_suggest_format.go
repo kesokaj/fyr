@@ -105,6 +105,14 @@ func suggestPolicySetCommand(pol Policy, role string, target CatalogEntry) strin
 		parts = append(parts, "--enable-family", fam)
 	}
 	parts = append(parts, "--role", role)
+	pref := pol.RolePreferences[role]
+	if pref.Model != "" || len(pref.FallbackModels) > 0 {
+		id := strings.TrimSpace(target.ID)
+		if id != "" && ModelIDRe.MatchString(id) && !IsTierAlias(id) && !IsInteractiveOnlyID(id) {
+			return strings.Join(append(parts, "--model", id), " ")
+		}
+		return ""
+	}
 	hasAttr := false
 	if sub := strings.ToLower(strings.TrimSpace(target.Subfamily)); sub != "" && policySubfamilyRe.MatchString(sub) {
 		parts = append(parts, "--subfamily", sub)
@@ -173,7 +181,11 @@ func FormatPolicySuggestText(r PolicySuggestReport) string {
 	for _, sg := range r.Suggestions {
 		cur := nonEmpty(sg.CurrentModel, "-")
 		rec := nonEmpty(sg.RecommendedModel, "-")
-		fmt.Fprintf(&b, "%-10s  %-14s  %s -> %s\n", sg.Action, sg.Role+":"+sg.Tier, cur, rec)
+		roleLabel := sg.Role
+		if sg.Tier != "" {
+			roleLabel += ":" + sg.Tier
+		}
+		fmt.Fprintf(&b, "%-10s  %-14s  %s -> %s\n", sg.Action, roleLabel, cur, rec)
 		fmt.Fprintf(&b, "            %s\n", sg.Reason)
 		if sg.Command != "" {
 			fmt.Fprintf(&b, "            apply: %s\n", sg.Command)

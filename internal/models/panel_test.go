@@ -169,21 +169,21 @@ func TestPickPanelHierarchyAndPolicies(t *testing.T) {
 			wantModels: []string{"claude-opus-5-5-high", "gpt-5-pro-high", "gemini-4-carbon-high"}, wantDistinct: true, wantNoFB: true,
 		},
 		{
-			name:    "2-family 5-subfamily stays in pro excluding callerSub",
+			name:    "2-family 5-subfamily excludes callerSub without tier filter",
 			entries: live2Fam5Sub, pools: healthyStandardPools(), role: "judge", tier: "pro",
 			req: PickRequest{CallerModel: "gemini-4-neon-high"}, seats: DefaultJudgePanelSeats,
-			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high"}, wantDistinct: true, wantNoFB: true,
+			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "claude-sonnet-5-5-high"}, wantDistinct: true, wantNoFB: true,
 		},
 		{
-			name:    "3 pro subfamilies includes callerSub before spilling to flash",
+			name:    "4 subfamilies across 2 families excludes callerSub without tier filter",
 			entries: threeProWithCallerSub, pools: healthyStandardPools(), role: "judge", tier: "pro",
 			req: PickRequest{CallerModel: "gemini-4-neon-high"}, seats: DefaultJudgePanelSeats,
-			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "gemini-4-neon-high"}, wantDistinct: true, wantNoFB: true,
+			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "claude-sonnet-5-5-high"}, wantDistinct: true, wantNoFB: true,
 		},
 		{
-			name:    "tier spill to flash when fewer than 3 pro subfamilies exist",
+			name:    "distinct subfamilies picked without tier-spill fallback",
 			entries: tierSpillCatalog, pools: healthyStandardPools(), role: "judge", tier: "pro", seats: DefaultJudgePanelSeats,
-			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "claude-sonnet-5-5-high"}, wantDistinct: true, wantFBContains: "spilled from tier pro to flash",
+			wantModels: []string{"claude-opus-5-5-high", "gemini-4-carbon-high", "claude-sonnet-5-5-high"}, wantDistinct: true, wantNoFB: true,
 		},
 		{
 			name:    "distinct healthy model IDs when fewer than 3 subfamilies across all tiers",

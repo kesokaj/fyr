@@ -194,11 +194,40 @@ func ResolveRoleModelForHome(ctx context.Context, home, agyPath, role, tier, exp
 	})
 }
 
+func resolveExplicitModelForHome(home, raw string) (string, error) {
+	pol, err := loadPanelPolicy(home)
+	if err != nil {
+		return "", err
+	}
+	var cat *Catalog
+	if strings.TrimSpace(home) != "" {
+		if loaded, ok, catErr := LoadCatalog(home); catErr == nil && ok {
+			cat = &loaded
+		}
+	}
+	return evaluateExplicitHeadlessModel(cat, pol, raw)
+}
+
+func evaluateExplicitHeadlessModel(cat *Catalog, pol Policy, raw string) (string, error) {
+	resolved := strings.TrimSpace(raw)
+	if cat != nil {
+		resolved = ResolveCatalogModelID(*cat, raw)
+	}
+	if dec := pol.EvaluateModel(resolved, ModeHeadless); !dec.Allowed {
+		return "", dec.Err()
+	}
+	return resolved, nil
+}
+
 // ResolveRoleModelWithOptions resolves a role model using opts, injecting
 // optional UsageProbe/ListModels/Now seams without mutating package globals.
 func ResolveRoleModelWithOptions(ctx context.Context, opts ResolveRoleOptions) (string, string, error) {
 	if exp := strings.TrimSpace(opts.ExplicitModel); exp != "" {
-		return exp, "explicit model " + exp, nil
+		resolved, err := resolveExplicitModelForHome(opts.Home, exp)
+		if err != nil {
+			return "", "", err
+		}
+		return resolved, "explicit model " + resolved, nil
 	}
 	if strings.TrimSpace(opts.AgyPath) == "" {
 		return "", "", errors.New("resolve role model: agy path required")

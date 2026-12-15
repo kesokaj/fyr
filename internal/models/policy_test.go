@@ -729,17 +729,17 @@ func TestRound2ScoringMonotonicityPolicyPickAndStrictBench(t *testing.T) {
 		t.Fatalf("standard failover before soft pref.Subfamily = (%+v, %v), want anthropic with FallbackReason", failoverPick, err)
 	}
 
-	// 7. Strict --bench --model rejects disabled family, while warn allows explicit target.
+	// 7. Explicit --bench --model enforces EvaluateModel fail-closed even under failover_policy=warn (ADR-006 § 2 & § 4).
 	benchCat := Catalog{Entries: entries}
 	strictNoAnth := DefaultPolicy()
 	strictNoAnth.DisabledFamilies = []string{"anthropic"}
-	if _, err := SelectBenchTargetsWithPolicy(benchCat, "claude-opus-5-5-high", 1, &strictNoAnth); err == nil {
-		t.Errorf("SelectBenchTargetsWithPolicy strict disabled --model succeeded, want error")
+	if _, err := SelectBenchTargetsWithPolicy(benchCat, "claude-opus-5-5-high", 1, &strictNoAnth); !errors.Is(err, ErrPolicyBlocked) {
+		t.Errorf("SelectBenchTargetsWithPolicy strict disabled --model err = %v, want ErrPolicyBlocked", err)
 	}
 	warnNoAnth := strictNoAnth
 	warnNoAnth.FailoverPolicy = "warn"
-	if got, err := SelectBenchTargetsWithPolicy(benchCat, "claude-opus-5-5-high", 1, &warnNoAnth); err != nil || len(got) != 1 {
-		t.Errorf("SelectBenchTargetsWithPolicy warn explicit --model = (%+v, %v), want 1 target", got, err)
+	if _, err := SelectBenchTargetsWithPolicy(benchCat, "claude-opus-5-5-high", 1, &warnNoAnth); !errors.Is(err, ErrPolicyBlocked) {
+		t.Errorf("SelectBenchTargetsWithPolicy warn disabled --model err = %v, want ErrPolicyBlocked", err)
 	}
 }
 

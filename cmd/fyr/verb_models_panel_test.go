@@ -280,29 +280,29 @@ func TestModelsPickPanelJSONAndText(t *testing.T) {
 		}
 	}
 
-	// 3. Tier spill populates FallbackReason in both JSON and text output.
-	spillEntries := []models.CatalogEntry{
+	// 3. Subfamily reuse populates FallbackReason in both JSON and text output.
+	reuseEntries := []models.CatalogEntry{
 		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "claude-opus-5-5-medium", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "medium", Status: "active"},
 		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
-		{ID: "gemini-3.8-flash-high", Family: "gemini", Subfamily: "flash", Tier: "flash", Effort: "high", Status: "active"},
 	}
-	seedPanelTestCatalog(t, home, spillEntries, pools, now.Add(-time.Minute))
-	var spillJSON, spillText bytes.Buffer
-	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--json", "--home", home}, &spillJSON); err != nil {
-		t.Fatalf("spill --json: %v", err)
+	seedPanelTestCatalog(t, home, reuseEntries, pools, now.Add(-time.Minute))
+	var reuseJSON, reuseText bytes.Buffer
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--json", "--home", home}, &reuseJSON); err != nil {
+		t.Fatalf("reuse --json: %v", err)
 	}
-	var spillRes models.PanelPickResult
-	if err := json.Unmarshal(spillJSON.Bytes(), &spillRes); err != nil {
-		t.Fatalf("unmarshal spill PanelPickResult: %v", err)
+	var reuseRes models.PanelPickResult
+	if err := json.Unmarshal(reuseJSON.Bytes(), &reuseRes); err != nil {
+		t.Fatalf("unmarshal reuse PanelPickResult: %v", err)
 	}
-	if spillRes.FallbackReason == "" {
-		t.Fatalf("expected non-empty FallbackReason on tier spill, got %+v", spillRes)
+	if !strings.Contains(reuseRes.FallbackReason, "reused subfamily") {
+		t.Fatalf("expected reused subfamily FallbackReason, got %+v", reuseRes)
 	}
-	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--home", home}, &spillText); err != nil {
-		t.Fatalf("spill text: %v", err)
+	if err := run([]string{"models", "--pick", "judge", "--panel", "3", "--home", home}, &reuseText); err != nil {
+		t.Fatalf("reuse text: %v", err)
 	}
-	if !strings.Contains(spillText.String(), "fallback:") {
-		t.Errorf("spill text output missing fallback note:\n%s", spillText.String())
+	if !strings.Contains(reuseText.String(), "fallback:") {
+		t.Errorf("reuse text output missing fallback note:\n%s", reuseText.String())
 	}
 }
 
