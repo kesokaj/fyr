@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-15
+
+- 16:48 · [session] Handoff — 2026-12-15 — auto-gc Wave 2 landed on main, ready for Wave 3 Phase 3A (HANDOFF-2026-12-15-1647-auto-gc-wave2-landed)
+
 ## 2026-12-14
 
 - 23:17 · [release] Released v11.5.1 — Draw.io/SVG XML+CSS+wrapper validation hardening and bytecode guard, fyr continue CLI/guard/subagent-suppression fixes, deterministic TestReorder, and Apache-2.0/docs parity (CHANGE-2026-12-14-2317-release-v11-5-1)
