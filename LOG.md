@@ -4,6 +4,7 @@
 
 ## 2026-12-15
 
+- 21:03 · [release] Released v11.6.0 — explicit disposable-file labeling and fail-closed auto-GC (ADR-005: fyr gc, SessionStart/auto throttled triggers, search.db v16 incremental auto_vacuum and bounded tables, eval trial sandbox auto-cleanup, --rm-body-file, and bounded 256 MiB SQLite cred scan) (CHANGE-2026-12-15-2103-release-v11-6-0)
 - 19:50 · [session] Handoff — 2026-12-15 — v11.6.0 review blocking and medium fixes (HANDOFF-2026-12-15-1949-v11-6-0-blocking-fix)
 - 16:48 · [session] Handoff — 2026-12-15 — auto-gc Wave 2 landed on main, ready for Wave 3 Phase 3A (HANDOFF-2026-12-15-1647-auto-gc-wave2-landed)
 
