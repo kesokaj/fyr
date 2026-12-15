@@ -47,36 +47,38 @@ sequenceDiagram
 
 - **`fyr continue on` / `off` / `status`:** Toggle per-project or `--global` policy in `~/.config/fyr/continuation.json` (`0600`). Bare `fyr continue off` sets the global kill switch.
 - **`fyr continue spawn`:** Calls loopback `CreateConversation` (`internal/conversations/client.go`) with `--handoff`, `--prompt-file`, or stdin, then records lineage in `~/.config/fyr/continuation/chains.json`.
+- **Model policy (`ModeHeadless`):** `internal/gate/spawn_model.go` evaluates models against `models-policy.json` in `ModeHeadless`. Both `CreateConversation` and `continuation.json` reject bare tier aliases (`ADR-006`).
 - **Fail-closed guards:** Blocks dirty trees (unless `--allow-dirty` has a handoff or compact ledger), `max_hops`, zero-progress stalls, worker mode, releases, and secret paths.
 - **Redaction and fallback:** Scrubs sensitive patterns before spawning and exits `3` (`"fallback_manual": true` with `code` `"disabled"`, `"missing_env"`, or `"sandbox_blocked"`) for manual fallback.
 
 ## Subagents, parallel workflows, and live model routing
 
-`fyr models` (`internal/models`) caches the live catalog from `agy models` and `agy changelog` (`1 MiB` cap) at `~/.config/fyr/models.json` (`0600`) and enforces user-owned `~/.config/fyr/models-policy.json` (`fyr models policy show|set|reset|suggest`, `SPEC-fyr-model-routing-policy`). It merges role-partitioned `ModelEvidence` (plus read-only `dev/fyr-eval`) and ranks models using smooth peer hyper-priors, Empirical-Bayes, UCB, Pareto efficiency, and headroom penalties. Cross-family and cross-subfamily diversity (`--caller-model`), `40%/20%` quota shedding, and cached `/usage` pools (`<= 10m` TTL in `internal/models/usage_cache.go`) keep warm picks under `50 ms`. `fyr models --pick judge --panel 3` (`internal/models/panel.go`) picks three diverse seats, failing closed under `strict` failover.
+`fyr models` (`internal/models`) caches `agy models` and `agy changelog` (`1 MiB` cap) at `~/.config/fyr/models.json` (`0600`). It enforces user-owned `~/.config/fyr/models-policy.json` via `fyr models policy show|set|reset|suggest|check` (`SPEC-fyr-model-routing-policy`). Policies support `disabled_models` and `allowed_models` globs plus hybrid `role_preferences` (`model`, `fallback_models`, `subfamily`, `effort`). Routing is concrete and role-only via `fyr models --pick <role>` (`--tier` is a deprecated no-op). Ranking merges role-partitioned `ModelEvidence` (plus read-only `dev/fyr-eval`) with Empirical-Bayes, UCB, Pareto efficiency, and headroom penalties. Cross-family diversity (`--caller-model`), `40%/20%` quota shedding, and cached `/usage` pools (`<= 10m` TTL, `internal/models/usage_cache.go`) keep picks under `50 ms`. `fyr models --pick judge --panel 3` (`internal/models/panel.go`) picks three diverse policy-allowed seats, failing closed under `strict` failover.
 
 `CalibratedContextKnee` computes `[40%..60%]` effective context knees capped at `180k` or `300k` tokens without hardcoding model IDs.
 
 ```mermaid
 flowchart TD
     agyCatalog["agy models + 1 MiB changelog"] --> modelsCache["~/.config/fyr/models.json"]
+    policyFile["~/.config/fyr/models-policy.json\n(EvaluateModel + role_preferences)"] --> rolePicker["fyr models --pick role [--caller-model]"]
     metricsEvidence["metrics.db ModelEvidence\n(role-partitioned + dev/fyr-eval)"] --> modelsCache
-    usageQuota["agy -p /usage pools"] --> rolePicker["fyr models --pick role [--caller-family]"]
+    usageQuota["agy -p /usage pools"] --> rolePicker
     modelsCache --> rolePicker
-    rolePicker --> geminiRoles["planner / builder / mechanical\n(Gemini family)"]
-    rolePicker --> judgeRoles["judge / reviewer / verifier\n(opposite-family cross-check)"]
+    rolePicker --> geminiRoles["planner / builder / mechanical\n(concrete allowed pick)"]
+    rolePicker --> judgeRoles["judge / reviewer / verifier\n(cross-family / cross-subfamily)"]
     judgeRoles -- "Pool headroom <= 5%" --> fallbackGemini["Automatic opposite-family failover"]
 ```
 
 Five Python files under `workflows/` coordinate parallel `run_workflow` subagents with shared routing and telemetry:
 
-- **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` and `--caller-model` cross-family/cross-subfamily routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`. Binary lookup excludes enclosing git repositories (including a dotfiles `$HOME/.git`) and reports git-repo exclusion instead of missing `PATH` binaries; `headless_env()` appends validated outside-repo, non-symlink-escaped `GOPATH/bin` (or `~/go/bin`), `/usr/local/go/bin`, and `~/.local/bin` to `PATH`.
+- **`workflows/fyr_workflow_lib.py`:** Shares `--caller-family` and `--caller-model` cross-family/cross-subfamily routing, headless `agy` execution, and `orchestration_runs` recording via `fyr metrics record-run --json-in`. It validates explicit overrides via `fyr models policy check` and rejects bare tier aliases. Binary lookup excludes enclosing git repositories (including a dotfiles `$HOME/.git`) and reports git-repo exclusion instead of missing `PATH` binaries; `headless_env()` appends validated outside-repo, non-symlink-escaped `GOPATH/bin` (or `~/go/bin`), `/usr/local/go/bin`, and `~/.local/bin` to `PATH`.
 - **`workflows/review_parallel.py`:** Runs requested `/fyr-review` lenses concurrently across read-only reviewers and merges structured JSON verdicts.
-- **`workflows/release_gate.py`:** Shards `reviewer` and `security` by directory and diff byte weight (`<= 6` balanced shards when `base..HEAD` exceeds `20` files or `96 KiB` diff bytes, capping large `>400`-line test files) with bounded concurrency, shared HTTP 429/`RESOURCE_EXHAUSTED` circuit breaker, and secondary diverse-model fallback before native `pro`; manages `.agents/scratch/release.lock`; refuses 0-tag root-commit fallbacks without explicit semver versions; assigns range-wide `--docs` to one primary docs shard and repo-wide dependency scans once to security shard 1, annotating prompts with `Resolved SHAs` and exact verdict enums without builds.
-- **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs `"pro"`/`"flash"` builders, uses non-`-race` inner loops, and refuses single-slice mechanical wraps. It defaults to `judge: none`, runs up to `2` `DefectPacket` rounds, and lands passing slices via `fyr land`. Opt-in `judge_panel` and `panel_consensus` forward `--judge-panel` and `--panel-consensus 2/3|3/3`, halting immediately on `ESCALATE`.
+- **`workflows/release_gate.py`:** Shards `reviewer` and `security` by directory and diff byte weight (`<= 6` balanced shards when `base..HEAD` exceeds `20` files or `96 KiB` diff bytes, capping large `>400`-line test files) with bounded concurrency, shared HTTP 429/`RESOURCE_EXHAUSTED` circuit breaker, and secondary diverse-model fallback before native `inherit`; manages `.agents/scratch/release.lock`; refuses 0-tag root-commit fallbacks without explicit semver versions; assigns range-wide `--docs` to one primary docs shard and repo-wide dependency scans once to security shard 1, annotating prompts with `Resolved SHAs` and exact verdict enums without builds.
+- **`workflows/phase_loop.py`:** Enforces disjoint `files` leases, runs stateful `inherit` builders, rejects bare tier aliases, and refuses single-slice mechanical wraps. It uses non-`-race` inner loops, defaults to `judge: none`, runs up to `2` `DefectPacket` rounds, and lands slices via `fyr land`. Opt-in `judge_panel` and `panel_consensus` forward `--judge-panel` and `--panel-consensus 2/3|3/3`, halting immediately on `ESCALATE`.
 - **Intent gating (`phase_loop.py`):** Opt-in `check_intent` runs `fyr check-intent` (`--intent-file` over `2,048` bytes), skips duplicate judging, and feeds `DRIFT` to Round 2.
 - **`workflows/audit_parallel.py`:** Runs dual-track `/project-audit` and `/fyr-audit` hunters (`phase="hunters"`) and a cross-family/cross-subfamily disprover (`phase="disprover"`), separating Hunter and Disprover models and writing artifacts under `<state_dir>/agents/`.
 
-`PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the dual-root `~/.gemini/config/workflows/*.py` allowlist), and `swarm` workers. It keeps guarded roles on capable models, emits `[CROSS_FAMILY_NOTICE]` on tier enums, and lets `security` and `builder` inherit the session model.
+`PreToolUse` guards `invoke_subagent`, `run_workflow` (enforcing the `~/.gemini/config/workflows/*.py` allowlist), `swarm`, and bash `CreateConversation` curls. On `invoke_subagent`, allowed concrete or orchestrator sessions and `browser` stay on omitted or `inherit` without forcing `"pro"`. Policy-blocked models and `flash` aliases fail with `[MODEL_POLICY]`, while `swarm` injects concrete catalog picks. `PreInvocation` emits a non-blocking `[MODEL_POLICY_VIOLATION]` warning when an interactive session uses a blocked model.
 
 ## Drift and trace checking
 

@@ -11,7 +11,7 @@ description: "Map every session trigger to its fyr feature."
 | Session start (scaffolded) | `fyr resume` | Reading root files one by one |
 | New behaviour or design question | `/fyr-feature` (`ask_question`) | Building straight away |
 | 3+ independent slices or multi-phase waves | `/fyr-swarm` | Sequential hand-execution |
-| Choosing a model for any role | `fyr models --pick <role> [--tier pro\|flash]` | Hardcoded or guessed model IDs |
+| Choosing a model for any role | `fyr models --pick <role>` · `fyr models policy check` | Hardcoded IDs or bare tiers |
 | Anything broken or failing | `/fyr-bug` | Patching straight away |
 | Queue of issues, PRs, or Backlog | `/fyr-triage` -> `/fyr-swarm` | Ad-hoc cherry-picking |
 | Review or judgement needed | `reviewer` / `security` / `verifier` (`--judge` cross-family) | Unchecked self-review |

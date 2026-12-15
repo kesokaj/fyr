@@ -28,7 +28,7 @@ Checkpoints/end: `/fyr-handoff` (commit, push, `handoff`, `fyr metrics ingest`, 
 | Start / end | `fyr resume` -> `/fyr-handoff` |
 | Feature / design | `/fyr-feature` (`ask_question` interview; cold-read multi-wave/`PRD`/arch only) |
 | 3+ slices / waves | `/fyr-swarm` (`Files:` leases, `fyr gate` -> `fyr land`) |
-| Model / policy | `fyr models --pick <role> [--tier pro\|flash]` · `fyr models policy show\|set\|reset\|suggest` |
+| Model / policy | `fyr models --pick <role>` · `fyr models policy show\|set\|reset\|suggest\|check` |
 | Bug / queue | `/fyr-bug` · `/fyr-triage` -> `/fyr-swarm` |
 | Review / docs / eval | `reviewer`/`security`/`verifier` (`--judge`) · `docs-ste100-80` + `fyr check` · `fyr eval <row>` |
 

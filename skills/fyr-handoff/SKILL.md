@@ -198,7 +198,7 @@ fyr record add handoff --id HANDOFF-<stamp>-<slug> --title "Handoff â€” <date> â
 fyr continue spawn --handoff HANDOFF-<stamp>-<slug> --json
 ```
 
-Never pass `--allow-dirty` unless executing a mid-turn dirty checkpoint that already has a stored `HANDOFF-*` record or `.agents/scratch/compact-*.md` ledger.
+Never pass `--allow-dirty` unless executing a mid-turn dirty checkpoint that already has a stored `HANDOFF-*` record or `.agents/scratch/compact-*.md` ledger. `fyr continue spawn` enforces `~/.config/fyr/models-policy.json` in `ModeHeadless` (rejecting bare tier aliases such as `pro`/`flash`/`flash_lite` and any policy-blocked or `orchestrator` model, falling back to an allowed concrete role pick or exiting `4` `model_unavailable`); never bypass it with raw `curl ... CreateConversation` calls (blocked by the bash `[MODEL_POLICY]` guard).
 
 - **Exit `0`:** spawn succeeded. Proceed to Step 7, report the verdict, hop `N/M`, resolved model, and clickable `[Next conversation](conversation://<id>)`, then stop immediately without continuing work in this parent session.
 - **Exit `3` (`disabled`, `missing_env`, `sandbox_blocked`) or Exit `4` (guardrail refusal: `max_hops`, `stalled`, `already_spawned`, `dirty_tree`, `worker_mode`, `release_guard`, `model_unavailable`, `missing_handoff`, `nothing_queued`, `secret_path`):** report the code and reason cleanly, fall back to printing the manual fenced `Next prompt:` Kickoff block in Step 7, and stop.
