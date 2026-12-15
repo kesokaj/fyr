@@ -372,13 +372,7 @@ func TestSuggestPolicyReviewerRegressionGuards(t *testing.T) {
 }
 
 func makeEvalRow(label, model string, runs, okCount int, rate float64) EvalStratifiedRow {
-	return EvalStratifiedRow{
-		Label:    label,
-		Model:    model,
-		Runs:     runs,
-		Pass:     okCount,
-		PassRate: rate,
-	}
+	return EvalStratifiedRow{label, "", model, runs, okCount, rate, 0, 0, 0, 0}
 }
 
 func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
