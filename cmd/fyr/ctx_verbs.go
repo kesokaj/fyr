@@ -228,6 +228,7 @@ func buildVerbs() map[string]verb {
 		"auto":          autoVerb(),
 		"conversations": conversationsVerb(),
 		"continue":      continueVerb(),
+		"gc":            gcVerb(),
 		"metrics":       metricsVerb(),
 		"report":        reportVerb(),
 		"record":        recordVerb(),

@@ -49,9 +49,9 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Run("all_36_verbs_declare_json_and_help_fits", func(t *testing.T) {
-		if len(allVerbs()) != 36 {
-			t.Fatalf("len(verbs) = %d, want 36", len(allVerbs()))
+	t.Run("all_37_verbs_declare_json_and_help_fits", func(t *testing.T) {
+		if len(allVerbs()) != 37 {
+			t.Fatalf("len(verbs) = %d, want 37", len(allVerbs()))
 		}
 		for _, name := range verbKeys() {
 			c := newCtx(name, allVerbs()[name], io.Discard)
@@ -73,6 +73,11 @@ func TestV910All30VerbsJSON(t *testing.T) {
 		for sub := range continueFlags {
 			if !vocab["continue"].Subverbs[sub]["json"] {
 				t.Errorf("vocabulary continue %s missing --json", sub)
+			}
+		}
+		for sub := range gcFlags {
+			if !vocab["gc"].Subverbs[sub]["json"] {
+				t.Errorf("vocabulary gc %s missing --json", sub)
 			}
 		}
 	})

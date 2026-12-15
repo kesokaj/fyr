@@ -237,6 +237,10 @@ func TestUsageErrSites(t *testing.T) {
 		"bare checkpoint":        {[]string{"checkpoint"}, "checkpoint", ""},
 		"checkpoint frob":        {[]string{"checkpoint", "frob"}, "checkpoint", `fyr checkpoint: unknown subcommand "frob"`},
 		"checkpoint show --next": {[]string{"checkpoint", "show", "--next", "x"}, "checkpoint", "fyr checkpoint show takes no --next"},
+		"gc frob":                {[]string{"gc", "frob"}, "gc", `fyr gc: unknown subcommand "frob"`},
+		"gc status --force":      {[]string{"gc", "status", "--force"}, "gc", "fyr gc status takes no --force"},
+		"gc mark without path":   {[]string{"gc", "mark"}, "gc", "fyr gc mark requires at least one path"},
+		"gc log --lines --all":   {[]string{"gc", "log", "--lines", "10", "--all"}, "gc", "fyr gc log: --lines and --all exclude each other"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, code := helpRun(t, append(tc.args, "--home", home)...)
@@ -515,6 +519,16 @@ func TestHelpAutoDocumentsCheckDraftsAndSIMStatus(t *testing.T) {
 	for i, line := range strings.Split(autoHelp, "\n") {
 		if n := utf8.RuneCountInString(line); n > 79 {
 			t.Errorf("auto help line %d: %d runes (>79): %q", i+1, n, line)
+		}
+	}
+}
+
+func TestHelpUninstallNamesGCPreserved(t *testing.T) {
+	t.Parallel()
+	uninst := verbHelp("uninstall")
+	for _, want := range []string{"gc.json", "gc/"} {
+		if !strings.Contains(uninst, want) {
+			t.Errorf("uninstall help missing %q:\n%s", want, uninst)
 		}
 	}
 }

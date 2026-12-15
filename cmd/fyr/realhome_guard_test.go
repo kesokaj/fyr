@@ -100,6 +100,13 @@ var guardedInvocations = [][]string{
 	{"auto", "run"},
 	{"eval", "row"},
 	{"models", "--refresh"},
+	{"gc"},
+	{"gc", "run"},
+	{"gc", "on"},
+	{"gc", "off"},
+	{"gc", "adopt"},
+	{"gc", "mark", "x"},
+	{"gc", "keep", "x"},
 	{"uninstall"},
 	{"adopt", "skill"},
 }
@@ -173,6 +180,8 @@ func TestRealHomeGuardRefusesReads(t *testing.T) {
 		{"metrics", "evals"}, {"record", "import", "--dry-run"}, {"auto", "status"},
 		{"auto", "run", "--dry-run"}, {"dream", "--dry-run"}, {"uninstall", "--dry-run"},
 		{"eval", "--list"}, {"models"}, {"resume"}, {"git-check"},
+		{"gc", "status"}, {"gc", "run", "--dry-run"}, {"gc", "log"}, {"gc", "adopt", "--dry-run"},
+		{"gc", "on", "--dry-run"}, {"gc", "off", "--dry-run"},
 	} {
 		if out, err := guardFor(t, args...); !isGuardRefusal(err, out) {
 			t.Errorf("%v: err = %v, out %q; want the BUG-507 refusal", args, err, out)

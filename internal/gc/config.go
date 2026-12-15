@@ -281,3 +281,15 @@ func SaveConfig(home string, cfg Config) error {
 	}
 	return gcWriteJSONAtomic(ConfigPath(home), cfg, gcConfigLimit)
 }
+
+// CheckConfigWritePath verifies without writing that gc.json and its existing
+// parent directories under home are safe to write (no symlinks or non-regular files).
+func CheckConfigWritePath(home string) error {
+	if strings.TrimSpace(home) == "" {
+		return errors.New("gc home required")
+	}
+	if err := gcCheckStateDirsIfExist(home); err != nil {
+		return err
+	}
+	return gcRefuseSymlinkOrNonRegular(ConfigPath(home))
+}

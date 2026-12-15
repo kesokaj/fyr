@@ -51,6 +51,8 @@ Background and measurement
   auto         idle-time runs: on, off, pause, resume, status, run, log, sim
   conversations automatic retention: on, off, status, prune, log
   continue     auto-handoff continuation: on, off, status, spawn
+  gc           garbage-collect artifacts: run, status, on, off, mark, keep,
+               adopt, log
   metrics      session shapes: ingest, show, evals, trajectory, export,
                record-run
   report       project or global usage report (HTML, --md, --json, --web)
@@ -140,8 +142,8 @@ var coreVerbPages = map[string]verbPage{
 		about: []string{
 			"Removes exactly the files install wrote, and the auto timer or any",
 			"legacy dream timer when installed; nothing else. The metrics store,",
-			"eval's sandboxes, auto.json, auto/, retention.json and retention/ stay.",
-			"--dry-run names what would go.",
+			"eval's sandboxes, auto.json, auto/, retention.json, retention/, gc.json",
+			"and gc/ stay. --dry-run names what would go.",
 		},
 	},
 	"list": {
@@ -383,6 +385,32 @@ var opsVerbPages = map[string]verbPage{
 			"or piped stdin, enforcing clean tree (or guarded --allow-dirty), hop cap,",
 			"double-spawn, zero-progress stall, worker/release, and redaction guards.",
 			"Exit 0 ok, 1 error, 2 usage, 3 manual fallback, 4 guard refusal.",
+		},
+	},
+	"gc": {
+		synopsis: []string{
+			"usage: fyr gc [run] [--dry-run] [--scope LIST] [--eval-home DIR]",
+			"              [--vacuum] [--force] [--from-hook] [--keep-eval-runs N]",
+			"              [--max-age D] [--json]",
+			"       fyr gc status [--eval-home DIR] [--json]",
+			"       fyr gc on [--hook-interval D] [--grace D] [--keep-eval-runs N]",
+			"                 [--dry-run] [--json]",
+			"       fyr gc off [--dry-run] [--json]",
+			"       fyr gc mark <path>... [--ttl D] [--producer NAME] [--mode MODE]",
+			"                   [--strip-path SUB]... [--json]",
+			"       fyr gc keep <path>... [--json]",
+			"       fyr gc adopt [--dry-run] [--scope LIST] [--eval-home DIR] [--json]",
+			"       fyr gc log [--lines N | --all] [--json]",
+		},
+		about: []string{
+			"Fail-closed garbage collection of labeled disposable artifacts across",
+			"project (.agents/scratch/), eval sandboxes, search.db/WALs, and /tmp.",
+			"Never deletes unlabeled user files, brain.db/metrics.db rows, or pinned",
+			"(.fyr-keep) paths. Default subcommand is run. status shows config, last",
+			"run, and labeled/unlabeled disk footprint; on/off manage ~/.config/fyr/",
+			"gc.json; mark writes .fyr-gc.json or .gc-manifest.json; keep pins via",
+			".fyr-keep; adopt labels verified legacy fyr artifacts; log reads gc.log.",
+			"Exit 0 ok/skip, 1 error, 2 usage or refusal.",
 		},
 	},
 	"dream": {

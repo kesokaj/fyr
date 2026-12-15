@@ -4,7 +4,7 @@
 
 ## Sandboxed trial lifecycle
 
-`fyr eval` loads suite rows from HEAD's `.agents/eval/GUIDE-eval.md`, a `GUIDE-eval` record, or `--suite-file`. It expands `--runs` (`1`–`25`) trials up to `--parallel` concurrent sessions (`kind: benchmark` stays serialized at `1`). Trials require a non-checkout `--home` outside every git repo and never `$HOME` (`cmd/fyr/eval_home.go`).
+`fyr eval` loads suite rows from HEAD's `.agents/eval/GUIDE-eval.md`, a `GUIDE-eval` record, or `--suite-file`. It expands `--runs` (`1`–`25`) trials up to `--parallel` concurrent sessions (`kind: benchmark` stays serialized at `1`). Trials require a non-checkout `--home` outside every git repo and never `$HOME` (`cmd/fyr/eval_flags.go`).
 
 ```mermaid
 sequenceDiagram

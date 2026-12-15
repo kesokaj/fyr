@@ -476,3 +476,91 @@ func gcScratchDirChainClean(repoRoot, rel string) bool {
 	}
 	return true
 }
+
+// ValidateStripPath verifies a single relative strip_path against marker rules.
+func ValidateStripPath(raw string) error {
+	return gcValidateStripPaths(ModeStrip, []string{raw})
+}
+
+// CheckMarkDirTarget verifies absPath is a non-symlink directory safe to label
+// with .fyr-gc.json, refusing root, home, ~/.config, protected fyr state subtrees,
+// repoRoot, .agents, .agents/scratch, non-scratch .agents/* dirs, and symlink ancestors.
+func CheckMarkDirTarget(absPath, repoRoot, home string) error {
+	clean := filepath.Clean(absPath)
+	if err := gcCheckDir(clean); err != nil {
+		return err
+	}
+	canon, err := filepath.EvalSymlinks(clean)
+	if err != nil {
+		return err
+	}
+	canon = filepath.Clean(canon)
+	for _, pair := range [][3]string{
+		{clean, filepath.Clean(repoRoot), filepath.Clean(home)},
+		{canon, gcCanonOrClean(repoRoot), gcCanonOrClean(home)},
+	} {
+		if err := gcCheckProtectedMarkPath(pair[0], pair[1], pair[2]); err != nil {
+			return err
+		}
+	}
+	if strings.HasPrefix(clean, filepath.Clean(repoRoot)+string(filepath.Separator)) {
+		if err := gcCheckNoSymlinkBetween(filepath.Clean(repoRoot), clean); err != nil {
+			return err
+		}
+	}
+	if strings.HasPrefix(clean, filepath.Clean(home)+string(filepath.Separator)) {
+		return gcCheckNoSymlinkBetween(filepath.Clean(home), clean)
+	}
+	return nil
+}
+
+func gcCanonOrClean(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(r)
+	}
+	return filepath.Clean(p)
+}
+
+func gcCheckProtectedMarkPath(target, repoRoot, home string) error {
+	sep := string(filepath.Separator)
+	stateDir := filepath.Clean(filepath.Join(home, harness.StateDir))
+	agentsDir := filepath.Clean(filepath.Join(repoRoot, ".agents"))
+	scratchDir := filepath.Join(agentsDir, "scratch")
+	switch {
+	case target == "/" || target == home || target == repoRoot || target == filepath.Dir(stateDir) || target == stateDir:
+		return errors.New("refusing to mark root, home, or fyr config directory")
+	case target == agentsDir || target == scratchDir:
+		return errors.New("refusing to mark .agents or .agents/scratch container")
+	case strings.HasPrefix(target, agentsDir+sep) && !strings.HasPrefix(target, scratchDir+sep):
+		return errors.New("refusing to mark non-scratch .agents directory")
+	case IsProtectedScratchBase(filepath.Base(target)):
+		return fmt.Errorf("refusing protected name %q", filepath.Base(target))
+	}
+	if strings.HasPrefix(target, stateDir+sep) {
+		first := strings.SplitN(strings.TrimPrefix(target, stateDir+sep), sep, 2)[0]
+		if IsProtectedConfigEntry(first) {
+			return fmt.Errorf("refusing to mark protected fyr config subtree %q", first)
+		}
+	}
+	return nil
+}
+
+func gcCheckNoSymlinkBetween(root, target string) error {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return err
+	}
+	cur := root
+	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
+		if seg == "" || seg == "." {
+			continue
+		}
+		cur = filepath.Join(cur, seg)
+		if fi, lerr := os.Lstat(cur); lerr != nil {
+			return lerr
+		} else if fi.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symlink component %s", cur)
+		}
+	}
+	return nil
+}

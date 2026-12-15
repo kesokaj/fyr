@@ -20,7 +20,7 @@ Every `fyr` command accepts these flags before or after the command name. Withou
 Use this index to jump to any `fyr` command.
 
 <details>
-<summary>All commands (37)</summary>
+<summary>All commands (38)</summary>
 
 | Command | Group | Summary |
 |---|---|---|
@@ -37,6 +37,7 @@ Use this index to jump to any `fyr` command.
 | [`fyr dream`](#fyr-dream) | Background and measurement | consolidate project memory and trail into proposals |
 | [`fyr eval`](#fyr-eval) | Background and measurement | run behavioural rows against the CLI |
 | [`fyr gate`](#fyr-gate) | Background and measurement | run lease, numstat, secret and trailer checks on a diff |
+| [`fyr gc`](#fyr-gc) | Background and measurement | garbage-collect artifacts: run, status, on, off, mark, keep, adopt, log |
 | [`fyr git-check`](#fyr-git-check) | Background and measurement | read-only post-dispatch git status, log and tag check |
 | [`fyr graph`](#fyr-graph) | Records and search | interactive AST and telemetry constellation |
 | [`fyr help`](#fyr-help) | Harness | print the short command list or one command help page |
@@ -548,6 +549,98 @@ usage: fyr gate <worktree> [--base REF] [--lease GLOB] [--lease-file FILE]
 | `fyr gate --worker-session` | `ID` | worker session ID attributed on judge verdict |
 
 </details>
+
+### `fyr gc`
+
+Garbage-collect artifacts: run, status, on, off, mark, keep, adopt, log.
+
+> **Caution:** This command includes a destructive or force flag. Preview changes before running it.
+
+```text
+usage: fyr gc [run] [--dry-run] [--scope LIST] [--eval-home DIR]
+              [--vacuum] [--force] [--from-hook] [--keep-eval-runs N]
+              [--max-age D] [--json]
+       fyr gc status [--eval-home DIR] [--json]
+       fyr gc on [--hook-interval D] [--grace D] [--keep-eval-runs N]
+                 [--dry-run] [--json]
+       fyr gc off [--dry-run] [--json]
+       fyr gc mark <path>... [--ttl D] [--producer NAME] [--mode MODE]
+                   [--strip-path SUB]... [--json]
+       fyr gc keep <path>... [--json]
+       fyr gc adopt [--dry-run] [--scope LIST] [--eval-home DIR] [--json]
+       fyr gc log [--lines N | --all] [--json]
+```
+
+#### `fyr gc adopt`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc adopt --dry-run` | — | run, on, off, adopt: preview changes and change nothing |
+| `fyr gc adopt --eval-home` | `DIR` | run, status, adopt: extra eval home DIR (repeatable) |
+| `fyr gc adopt --json` | — | print the result as JSON |
+| `fyr gc adopt --scope` | `LIST` | run, adopt: comma-separated LIST (project,eval,db,tmp; adopt omits db) |
+
+#### `fyr gc keep`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc keep --json` | — | print the result as JSON |
+
+#### `fyr gc log`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc log --all` | — | log: print every line of gc.log |
+| `fyr gc log --json` | — | print the result as JSON |
+| `fyr gc log --lines` | `N` | log: print the last N lines of gc.log (default 50) |
+
+#### `fyr gc mark`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc mark --json` | — | print the result as JSON |
+| `fyr gc mark --mode` | `MODE` | mark: directory marker mode MODE (dir, children, strip; default dir) |
+| `fyr gc mark --producer` | `NAME` | mark: producer label NAME (default manual) |
+| `fyr gc mark --strip-path` | `SUB` | mark: relative subpath SUB to strip (repeatable; requires --mode strip) |
+| `fyr gc mark --ttl` | `D` | mark: time-to-live D (such as 24h, 7d, 0; default 7d) |
+
+#### `fyr gc off`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc off --dry-run` | — | run, on, off, adopt: preview changes and change nothing |
+| `fyr gc off --json` | — | print the result as JSON |
+
+#### `fyr gc on`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc on --dry-run` | — | run, on, off, adopt: preview changes and change nothing |
+| `fyr gc on --grace` | `D` | on: mtime grace window before deletion, D, 1m to 24h (default 15m) |
+| `fyr gc on --hook-interval` | `D` | on: minimum interval between hook sweeps, D, 15m to 7d (default 24h) |
+| `fyr gc on --json` | — | print the result as JSON |
+| `fyr gc on --keep-eval-runs` | `N` | run, on: surviving eval runs to keep per project, N, 0 to 50 (default 3) |
+
+#### `fyr gc run`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc run --dry-run` | — | run, on, off, adopt: preview changes and change nothing |
+| `fyr gc run --eval-home` | `DIR` | run, status, adopt: extra eval home DIR (repeatable) |
+| `fyr gc run --force` | — | run: bypass grace_window on manual sweeps (cannot combine with --from-hook) |
+| `fyr gc run --from-hook` | — | run: enforce hook_interval throttle, kill switches, and skip tmp scope |
+| `fyr gc run --json` | — | print the result as JSON |
+| `fyr gc run --keep-eval-runs` | `N` | run, on: surviving eval runs to keep per project, N, 0 to 50 (default 3) |
+| `fyr gc run --max-age` | `D` | run: cap entry TTL to D for this sweep (such as 24h, 7d, 0) |
+| `fyr gc run --scope` | `LIST` | run, adopt: comma-separated LIST (project,eval,db,tmp; adopt omits db) |
+| `fyr gc run --vacuum` | — | run: run full SQLite VACUUM on search.db instead of incremental_vacuum |
+
+#### `fyr gc status`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr gc status --eval-home` | `DIR` | run, status, adopt: extra eval home DIR (repeatable) |
+| `fyr gc status --json` | — | print the result as JSON |
 
 ### `fyr git-check`
 

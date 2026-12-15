@@ -8,14 +8,14 @@
 
 ## Now
 
-`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 3 (`Phase 3A` — `cmd/fyr` `fyr gc` CLI verb, help, real-home guard, and uninstall preservation; Wave 1 and Wave 2 landed on `main` through `da8cb979b013`):
+`PLAN-2026-12-15-1234-plan-auto-gc-2026-12-15` — Wave 4 (`Phase 3B` — `cmd/fyr` producer, hook, `fyr auto`, and `fyr status` wiring; Wave 1, Wave 2, and Wave 3 Phase 3A landed on `main`):
 
-- [ ] Merge `cmd/fyr/eval_home.go` into `cmd/fyr/eval_flags.go` (holding `cmd/fyr` at `35/35` prod files), implement thin `cmd/fyr/verb_gc.go` (`run|status|on|off|mark|keep|adopt|log`, `sessionStartGC` detached `--from-hook` spawner, `search.CompactDB` + `CheckpointWALOnly` adapter), and register `gc` in `main.go`, `ctx_verbs.go`, and `help_text.go` (also updating `uninstall` preserved paths at `help_text.go:143` to include `gc.json` and `gc/`)
+- [ ] Wire producer labeling & cleanup in `cmd/fyr/`: `verb_install.go` (auto-label scratch `--home` inside `.agents/scratch/`), `record.go` (auto-label `--out`), `record_write.go` (auto-label scratch `--body-file` + opt-in `--rm-body-file` with safe scratch-only refusal), `eval.go`/`eval_flags.go`/`eval_record.go` (`--keep-sandboxes`, per-trial `ingestOK` tracking, post-`brain.Add` `CleanupTrialSandbox` + `PruneEmptyRunDirs`), and `verb_gate.go` (`runClose` passing `ANTIGRAVITY_CONVERSATION_ID`)
+- [ ] Wire `SessionStart` (`verb_search_hook.go`), `fyr auto` daily GC (`verb_auto.go` checking `gc.ShouldRunDaily` and passing `CallerOwnsAutoLock: true`), and `fyr status` (`status.go` `gc` line in text + JSON)
 - [ ] Checkpoint — `go test -race ./cmd/fyr && go test -count=1 .`
 
 ## Next
 
-- Wave 4 (`Phase 3B`): `cmd/fyr` producer, hook, `fyr auto`, and `fyr status` wiring
 - Wave 5 (`Phase 4`): Docs, release-doc cleanup, and `PRD.md` `enforced by:` test citation sync
 - Coordinator Closing: `SPEC-fyr-gc`/`SPEC-fyr-delivery`, live E2E, review/security, DoD, and operator legacy sweep (`who: user`)
 
