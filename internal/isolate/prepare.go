@@ -10,7 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -35,10 +37,25 @@ func PrepareSelf(ctx context.Context, repo, self string) (string, func()) {
 	if _, err := exec.LookPath("go"); err != nil {
 		return self, nop
 	}
-	dir := filepath.Join(repo, ".agents", "scratch", fmt.Sprintf("fyr-build-%d-%d", os.Getpid(), buildSeq.Add(1)))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := trail.CheckScratchNoSymlinks(repo); err != nil {
 		return self, nop
 	}
+	scratchDir := filepath.Join(repo, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		return self, nop
+	}
+	dir := filepath.Join(scratchDir, fmt.Sprintf("fyr-build-%d-%d", os.Getpid(), buildSeq.Add(1)))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return self, nop
+	}
+	_ = gc.WriteDirMarker(dir, gc.DirMarker{
+		Version:   gc.MarkerVersion,
+		Mode:      gc.ModeDir,
+		Producer:  "prepare-self",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		TTL:       gc.TTLPrepareSelf,
+		OwnerPID:  os.Getpid(),
+	})
 	bin := filepath.Join(dir, "fyr")
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", bin, "./cmd/fyr")
 	cmd.Dir = repo

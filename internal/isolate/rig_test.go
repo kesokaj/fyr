@@ -174,6 +174,7 @@ func sharedFyrBin(t *testing.T) (bin, root string) {
 		cmd.Env = append(FyrEnv(), "GOTOOLCHAIN=local", "CGO_ENABLED=0", "GOMODCACHE="+goModCache, "GOCACHE="+goBuildCache)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(dir)
+			sharedFyrPath = ""
 			sharedFyrErr = fmt.Errorf("go build ./cmd/fyr: %w\n%s", err, out)
 		}
 	})
@@ -181,6 +182,71 @@ func sharedFyrBin(t *testing.T) (bin, root string) {
 		t.Fatal(sharedFyrErr)
 	}
 	return sharedFyrPath, sharedFyrRoot
+}
+
+func cleanupSharedFyrBin() {
+	cleanupSharedFyrBinAt(&sharedFyrPath)
+}
+
+func cleanupSharedFyrBinAt(binPath *string) {
+	if binPath == nil || *binPath == "" {
+		return
+	}
+	dir := filepath.Dir(*binPath)
+	if strings.HasPrefix(filepath.Base(dir), "fyr-isolate-bin-") {
+		_ = os.RemoveAll(dir)
+	}
+	*binPath = ""
+}
+
+func TestSharedFyrBinCleanup(t *testing.T) {
+	if p := os.Getenv("FYR_TEST_SHARED_BIN_PATH"); p != "" {
+		sharedFyrPath = p
+		return
+	}
+
+	base := t.TempDir()
+	// Must-pass: TestMain invokes cleanupSharedFyrBin() before os.Exit(code)
+	// and removes filepath.Dir(sharedFyrPath) when base starts with fyr-isolate-bin-.
+	subDir, err := os.MkdirTemp(base, "fyr-isolate-bin-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	subBin := filepath.Join(subDir, "fyr")
+	put(t, subBin, "bin", 0o755)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSharedFyrBinCleanup$")
+	cmd.Env = append(os.Environ(), "FYR_TEST_SHARED_BIN_PATH="+subBin)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cleanup subprocess failed: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(subDir); !os.IsNotExist(err) {
+		t.Fatalf("TestMain did not remove %s: err=%v", subDir, err)
+	}
+
+	// Must-fail guard: non-matching directory base must NOT be removed.
+	keepDir := filepath.Join(base, "keep-other-dir")
+	keepBin := filepath.Join(keepDir, "fyr")
+	put(t, keepBin, "bin", 0o755)
+	cleanupSharedFyrBinAt(&keepBin)
+	if _, err := os.Stat(keepDir); err != nil {
+		t.Fatalf("cleanupSharedFyrBinAt removed non-matching dir %s: %v", keepDir, err)
+	}
+
+	// Empty path must be a safe no-op.
+	empty := ""
+	cleanupSharedFyrBinAt(&empty)
+
+	// Direct helper removal on matching prefix.
+	matchDir := filepath.Join(base, "fyr-isolate-bin-unit")
+	matchBin := filepath.Join(matchDir, "fyr")
+	put(t, matchBin, "bin", 0o755)
+	cleanupSharedFyrBinAt(&matchBin)
+	if _, err := os.Stat(matchDir); !os.IsNotExist(err) {
+		t.Fatalf("cleanupSharedFyrBinAt did not remove %s: err=%v", matchDir, err)
+	}
+	if matchBin != "" {
+		t.Fatalf("cleanupSharedFyrBinAt did not clear path: got %q", matchBin)
+	}
 }
 
 // TestScanCredsIgnoresFyrOwnPatterns covers BUG-538 and BUG-544: compiled fyr

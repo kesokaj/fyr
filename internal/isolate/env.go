@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -53,6 +54,9 @@ func baseSandboxEnv(pathVal, scratchHome, tmpDir string) []string {
 		// docstring into $TMPDIR/node-compile-cache so fail-closed credential
 		// scans stay clean without weakening creds.go.
 		"NODE_DISABLE_COMPILE_CACHE=1",
+		// Suppress background auto-GC spawns inside isolated sandboxes so
+		// Box.ExitChecks stays clean and sandboxes never mutate GC state (ADR-005).
+		gc.EnvNoAutoGC + "=1",
 	}
 }
 
