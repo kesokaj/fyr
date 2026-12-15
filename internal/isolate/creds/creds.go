@@ -95,6 +95,7 @@ type Finding struct {
 // package defaults.
 type Options struct {
 	MaxScan        int64
+	MaxSQLiteScan  int64
 	MaxTestLogScan int64
 	TestLogChunk   int
 	TestLogOverlap int
@@ -108,6 +109,12 @@ var maxScan int64 = 64 << 20
 func normalizeCredOptions(opts Options) Options {
 	if opts.MaxScan <= 0 {
 		opts.MaxScan = maxScan
+	}
+	if opts.MaxSQLiteScan <= 0 {
+		opts.MaxSQLiteScan = maxSQLiteScan
+	}
+	if opts.MaxSQLiteScan > hardMaxSQLiteScan {
+		opts.MaxSQLiteScan = hardMaxSQLiteScan
 	}
 	if opts.MaxTestLogScan <= 0 {
 		opts.MaxTestLogScan = maxTestLogScan
@@ -340,6 +347,9 @@ func checkUnscannedReadable(p string, link bool, opts Options) (Finding, bool) {
 func scanRegularContent(root, p string, d fs.DirEntry, size int64, opts Options) (Finding, bool) {
 	if size > opts.MaxScan {
 		if f, handled, ok := scanGoBuildTestLog(root, p, d, opts); handled {
+			return f, ok
+		}
+		if f, handled, ok := scanLargeSQLite(root, p, d, opts); handled {
 			return f, ok
 		}
 		return Finding{problem: fmt.Sprintf("larger than %d bytes, not read", opts.MaxScan)}, true

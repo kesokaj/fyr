@@ -178,12 +178,11 @@ func scanSQLiteOverflow(b []byte, maxPayload int64, kinds, unparsed map[string]i
 		if usedPage[pageNo] {
 			continue
 		}
-		cells, spans := extractLeafOverflowCells(b, pageNo, pageSize, usable, nPages, maxPayload, usedPage)
+		spans := scanLeafOverflowCells(b, pageNo, pageSize, usable, nPages, maxPayload, usedPage, func(cell []byte) {
+			recordWindowCredsSkip(cell, len(cell), nil, sqliteOrigin{mode: sqliteOverflowCell}, kinds, unparsed, digests)
+		})
 		if len(spans) > 0 {
 			usedPage[pageNo] = true
-		}
-		for _, cell := range cells {
-			recordWindowCredsSkip(cell, len(cell), nil, sqliteOrigin{mode: sqliteOverflowCell}, kinds, unparsed, digests)
 		}
 		covered = append(covered, spans...)
 	}
@@ -191,38 +190,53 @@ func scanSQLiteOverflow(b []byte, maxPayload int64, kinds, unparsed map[string]i
 	return covered
 }
 
-func sqliteGeometry(b []byte) (pageSize, usable, nPages int, ok bool) {
-	if len(b) < 100 || string(b[:16]) != sqliteHeaderMagic {
-		return 0, 0, 0, false
+func sqliteDBHeader(hdr []byte) (pageSize, usable int, ok bool) {
+	if len(hdr) < 100 || string(hdr[:16]) != sqliteHeaderMagic {
+		return 0, 0, false
 	}
-	ps := int(binary.BigEndian.Uint16(b[16:18]))
+	ps := int(binary.BigEndian.Uint16(hdr[16:18]))
 	if ps == 1 {
 		ps = 65536
 	}
 	if ps < 512 || ps > 65536 || ps&(ps-1) != 0 {
-		return 0, 0, 0, false
+		return 0, 0, false
 	}
-	usable = ps - int(b[20])
-	if usable < 480 || len(b) < ps {
+	usable = ps - int(hdr[20])
+	if usable < 480 {
+		return 0, 0, false
+	}
+	return ps, usable, true
+}
+
+func sqliteGeometry(b []byte) (pageSize, usable, nPages int, ok bool) {
+	ps, usable, ok := sqliteDBHeader(b)
+	if !ok || len(b) < ps {
 		return 0, 0, 0, false
 	}
 	return ps, usable, len(b) / ps, true
 }
 
 func extractLeafOverflowCells(b []byte, pageNo, pageSize, usable, nPages int, maxPayload int64, usedPage map[int]bool) ([][]byte, [][2]int) {
+	var cells [][]byte
+	spans := scanLeafOverflowCells(b, pageNo, pageSize, usable, nPages, maxPayload, usedPage, func(cell []byte) {
+		cells = append(cells, cell)
+	})
+	return cells, spans
+}
+
+func scanLeafOverflowCells(b []byte, pageNo, pageSize, usable, nPages int, maxPayload int64, usedPage map[int]bool, visit func([]byte)) [][2]int {
 	pOff := (pageNo - 1) * pageSize
 	hdrOff := 0
 	if pageNo == 1 {
 		hdrOff = 100
 	}
 	if pOff+hdrOff+8 > len(b) || b[pOff+hdrOff] != 0x0d {
-		return nil, nil
+		return nil
 	}
 	cellCount := int(binary.BigEndian.Uint16(b[pOff+hdrOff+3 : pOff+hdrOff+5]))
 	if hdrOff+8+2*cellCount > usable {
-		return nil, nil
+		return nil
 	}
-	var cells [][]byte
 	var spans [][2]int
 	var pageLocals [][2]int
 	seen := make(map[int]bool, cellCount)
@@ -236,11 +250,13 @@ func extractLeafOverflowCells(b []byte, pageNo, pageSize, usable, nPages int, ma
 		cell, cSpans, ok := reassembleOverflowCell(b, pOff, cOff, pageSize, usable, nPages, maxPayload, usedPage, pageLocals)
 		if ok {
 			pageLocals = append(pageLocals, cSpans[0])
-			cells = append(cells, cell)
+			if visit != nil {
+				visit(cell)
+			}
 			spans = append(spans, cSpans...)
 		}
 	}
-	return cells, spans
+	return spans
 }
 
 func reassembleOverflowCell(b []byte, pOff, cOff, pageSize, usable, nPages int, maxPayload int64, usedPage map[int]bool, pageLocals [][2]int) ([]byte, [][2]int, bool) {
