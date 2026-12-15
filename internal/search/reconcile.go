@@ -13,9 +13,13 @@ import (
 const (
 	maxFileBytes           = 1 << 20
 	binarySniff            = 8 << 10
-	gcAge                  = 3 * 24 * 60 * 60  // seconds an unreferenced blob is kept
-	gcTelemetryAge         = 14 * 24 * 60 * 60 // seconds read_ledger and watchdog_ring rows are kept
-	touchEvery             = 24 * 60 * 60      // seconds between last_seen refreshes
+	gcAge                  = 24 * 60 * 60       // seconds an unreferenced blob is kept
+	gcTelemetryAge         = 14 * 24 * 60 * 60  // seconds read_ledger, read_ledger_stats, and watchdog_ring rows are kept
+	gcVetHistoryAge        = 30 * 24 * 60 * 60  // seconds vet_history rows are kept
+	gcSessionMetaAge       = 30 * 24 * 60 * 60  // seconds inactive session_meta rows are kept
+	gcCoActivityWeakAge    = 90 * 24 * 60 * 60  // seconds weak (count <= 2) co_activity pairs are kept
+	gcCoActivityMaxAge     = 180 * 24 * 60 * 60 // maximum seconds any co_activity pair is kept
+	touchEvery             = 24 * 60 * 60       // seconds between last_seen refreshes
 	walCheckpointThreshold = 50
 )
 
@@ -62,9 +66,16 @@ func (s *store) apply(src source) (int, error) {
 		return 0, err
 	}
 	if n >= walCheckpointThreshold {
-		s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		s.checkpointPostCommit()
 	}
 	return n, nil
+}
+
+func (s *store) checkpointPostCommit() {
+	if mode, err := s.autoVacuumMode(); err == nil && mode == 2 {
+		_ = s.runIncrementalVacuum(context.Background(), `PRAGMA incremental_vacuum(256)`)
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 // current reads the project's files rows and the blob table's skip marks.

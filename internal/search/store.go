@@ -10,12 +10,14 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,8 +25,8 @@ import (
 )
 
 // schemaVersion is stored in meta; a database with any older value (< 9) is
-// rebuilt, while v9..v14 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540, ADR-544).
-const schemaVersion = "15"
+// rebuilt, while v9..v15 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540, ADR-544, ADR-005).
+const schemaVersion = "16"
 
 // busyTimeoutMS is how long a writer waits for another process's write lock
 // before the command refuses. A variable so tests can shorten it.
@@ -64,7 +66,7 @@ CREATE INDEX sym_refs_to_name ON sym_refs(to_name);
 CREATE INDEX sym_refs_from_sym ON sym_refs(from_sym);
 CREATE TABLE read_ledger(conversation_id TEXT, generation_id INT, resolved_path TEXT, start_line INT, end_line INT, sha256 TEXT, turn_num INT, hit_count INT, updated_at INT, PRIMARY KEY(conversation_id, generation_id, resolved_path, start_line, end_line));
 CREATE TABLE read_ledger_stats(conversation_id TEXT, turn_num INT, saved_count INT, updated_at INT, PRIMARY KEY(conversation_id, turn_num));
-CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, last_transcript_bytes INT, turn_count INT, est_tokens INT, agent_role TEXT DEFAULT '', agent_name TEXT DEFAULT '', tool_calls INT DEFAULT 0, last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0, last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0);
+CREATE TABLE session_meta(conversation_id TEXT PRIMARY KEY, generation_id INT, last_transcript_bytes INT, turn_count INT, est_tokens INT, agent_role TEXT DEFAULT '', agent_name TEXT DEFAULT '', tool_calls INT DEFAULT 0, last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0, last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0, updated_at INT DEFAULT 0);
 CREATE TABLE co_activity(file_a TEXT, file_b TEXT, kind TEXT, count INT, updated_at INT, PRIMARY KEY(file_a, file_b, kind));
 CREATE TABLE vet_history(conversation_id TEXT, turn_num INT, intent TEXT, gate TEXT, score INT, raw_prompt TEXT, improved_prompt TEXT, present_anchors TEXT, missing_anchors TEXT, suggested_skills TEXT, pivot_files TEXT, subtask_count INT DEFAULT 0, directive TEXT DEFAULT '', duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0, created_at INT, PRIMARY KEY(conversation_id, turn_num));
 CREATE TABLE watchdog_ring(conversation_id TEXT, seq INTEGER PRIMARY KEY AUTOINCREMENT, tool_call_id TEXT DEFAULT '', tool TEXT, arg_hash TEXT, is_error INT DEFAULT 0, ts INT, target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0);
@@ -80,6 +82,48 @@ type store struct {
 }
 
 func dsn(path string) string { return sqliteutil.DSNWithBusyTimeout(path, busyTimeoutMS) }
+
+func openSearchDSN(path string) string {
+	return openSearchDSNCtx(context.Background(), path)
+}
+
+func openSearchDSNCtx(ctx context.Context, path string) string {
+	base := sqliteutil.DSNWithBusyTimeout(path, sqliteBusySliceMS(ctx))
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		return base
+	}
+	prefix, query, ok := strings.Cut(base, "?")
+	if !ok {
+		return base
+	}
+	return prefix + "?_pragma=auto_vacuum(INCREMENTAL)&" + query
+}
+
+func effectiveBusyTimeoutMS(ctx context.Context) int {
+	ms := busyTimeoutMS
+	if ctx == nil {
+		return ms
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		rem := int(time.Until(dl).Milliseconds())
+		if rem < 1 {
+			rem = 1
+		}
+		if ms < 0 || rem < ms {
+			ms = rem
+		}
+	}
+	return ms
+}
+
+func sqliteBusySliceMS(ctx context.Context) int {
+	ms := effectiveBusyTimeoutMS(ctx)
+	if ctx != nil && ctx.Done() != nil && (ms < 0 || ms > 50) {
+		return 50
+	}
+	return ms
+}
 
 // IsBusy reports whether err is SQLite's busy or locked answer.
 func IsBusy(err error) bool { return sqliteutil.IsBusy(err) }
@@ -167,14 +211,99 @@ type staleSchemaError struct{ found string }
 
 func (e staleSchemaError) Error() string { return "schema " + e.found }
 
+// openStoreNoRebuildCtx opens an existing search.db at path without deleting
+// or rebuilding foreign or unreadable databases.
+func openStoreNoRebuildCtx(ctx context.Context, path string) (*store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s, err := tryOpenWaitingCtx(ctx, path)
+	if err == nil {
+		return s, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if isBusy(err) {
+		return nil, errBusy
+	}
+	return nil, fmt.Errorf("search: %s: %w", path, err)
+}
+
+func openDBWithRetryCtx(ctx context.Context, openFn func() (*sql.DB, error)) (*sql.DB, error) {
+	var opened *sql.DB
+	err := retryBusyUntilCtx(ctx, 50*time.Millisecond, func() (bool, error) {
+		db, err := openFn()
+		if err == nil {
+			opened = db
+			return false, nil
+		}
+		if db != nil {
+			_ = db.Close()
+		}
+		return isBusy(err), err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return opened, nil
+}
+
+func retryBusyUntilCtx(ctx context.Context, step time.Duration, fn func() (retry bool, err error)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timeout := time.Duration(effectiveBusyTimeoutMS(ctx)) * time.Millisecond
+	if timeout <= 0 {
+		timeout = sqliteutil.OpenWait
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		retry, err := fn()
+		if !retry {
+			return err
+		}
+		if !time.Now().Before(deadline) {
+			return err
+		}
+		wait := min(step, time.Until(deadline))
+		if err := sleepSearchCtx(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
+func sleepSearchCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 // tryOpenWaiting is tryOpen, retried while it fails busy, for as long as the
 // busy timeout. Two processes opening a new index at once race to switch it
 // to WAL, and SQLite answers that race with SQLITE_BUSY without waiting on
 // the busy timeout (BUG-187; the brain store's openStore retries the same way).
 func tryOpenWaiting(path string) (*store, error) {
-	timeout := time.Duration(busyTimeoutMS) * time.Millisecond
-	db, err := sqliteutil.OpenDBWithRetry(timeout, func() (*sql.DB, error) {
-		s, err := tryOpen(path)
+	return tryOpenWaitingCtx(context.Background(), path)
+}
+
+func tryOpenWaitingCtx(ctx context.Context, path string) (*store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	db, err := openDBWithRetryCtx(ctx, func() (*sql.DB, error) {
+		s, err := tryOpenSearchCtx(ctx, path)
 		if err != nil {
 			return nil, err
 		}
@@ -187,6 +316,16 @@ func tryOpenWaiting(path string) (*store, error) {
 }
 
 func tryOpen(path string) (*store, error) {
+	return tryOpenSearchCtx(context.Background(), path)
+}
+
+func tryOpenSearchCtx(ctx context.Context, path string) (*store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// 0700: ~/.config/fyr holds the brain store's global feedback (ConfigDir).
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -194,7 +333,7 @@ func tryOpen(path string) (*store, error) {
 	if err := prepareFiles(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", dsn(path))
+	db, err := sql.Open("sqlite", openSearchDSNCtx(ctx, path))
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +341,7 @@ func tryOpen(path string) (*store, error) {
 	// and a command is single-threaded anyway.
 	db.SetMaxOpenConns(1)
 	s := &store{db: db, path: path}
-	if err := s.ensureSchema(); err != nil {
+	if err := s.ensureSchemaCtx(ctx); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -210,33 +349,44 @@ func tryOpen(path string) (*store, error) {
 }
 
 func (s *store) ensureSchema() error {
+	return s.ensureSchemaCtx(context.Background())
+}
+
+func (s *store) ensureSchemaCtx(ctx context.Context) error {
 	var v string
-	err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v)
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema'`).Scan(&v)
 	switch {
 	case err == nil && v == schemaVersion:
-		return s.ensureRefsOIDIndex()
-	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13" || v == "14"):
-		return s.migrateFromSchema(v)
+		return s.ensureRefsOIDIndexCtx(ctx)
+	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15"):
+		return s.migrateFromSchemaCtx(ctx, v)
 	case err == nil:
 		return staleSchemaError{v}
 	case errors.Is(err, sql.ErrNoRows):
 		return staleSchemaError{"none"}
 	}
-	return s.initEmptySchema()
+	return s.initEmptySchemaCtx(ctx)
 }
 
 func (s *store) initEmptySchema() error {
+	return s.initEmptySchemaCtx(context.Background())
+}
+
+func (s *store) initEmptySchemaCtx(ctx context.Context) error {
 	var n int
-	if qerr := s.db.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); qerr != nil {
+	if qerr := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n); qerr != nil {
 		return qerr
 	}
 	if n != 0 {
 		return staleSchemaError{"unknown"}
 	}
-	if _, err := s.db.Exec(`BEGIN IMMEDIATE`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `PRAGMA auto_vacuum = INCREMENTAL`); err != nil {
 		return err
 	}
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
+	if _, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return err
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n); err != nil {
 		s.db.Exec(`ROLLBACK`)
 		return err
 	}
@@ -244,46 +394,64 @@ func (s *store) initEmptySchema() error {
 		if _, err := s.db.Exec(`ROLLBACK`); err != nil {
 			return err
 		}
-		return s.ensureSchema()
+		return s.ensureSchemaCtx(ctx)
 	}
-	if _, err := s.db.Exec(schemaSQL); err != nil {
+	if _, err := s.db.ExecContext(ctx, schemaSQL); err != nil {
 		s.db.Exec(`ROLLBACK`)
 		return err
 	}
-	if _, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES ('schema', ?)`, schemaVersion); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES ('schema', ?)`, schemaVersion); err != nil {
 		s.db.Exec(`ROLLBACK`)
 		return err
 	}
-	_, err := s.db.Exec(`COMMIT`)
+	_, err := s.db.ExecContext(ctx, `COMMIT`)
 	return err
 }
 
 func (s *store) ensureRefsOIDIndex() error {
+	return s.ensureRefsOIDIndexCtx(context.Background())
+}
+
+func (s *store) ensureRefsOIDIndexCtx(ctx context.Context) error {
 	var n int
-	if err := s.db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'refs_oid'`).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'refs_oid'`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return nil
 	}
-	_, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS refs_oid ON refs(oid)`)
+	_, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS refs_oid ON refs(oid)`)
 	return err
 }
 
 func (s *store) withImmediateTx(fn func() error) error {
-	if _, err := s.db.Exec(`BEGIN IMMEDIATE`); err != nil {
+	return s.withImmediateTxCtx(context.Background(), fn)
+}
+
+func (s *store) withImmediateTxCtx(ctx context.Context, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.beginImmediateRetryCtx(ctx); err != nil {
 		return err
 	}
 	if err := fn(); err != nil {
 		_, _ = s.db.Exec(`ROLLBACK`)
 		return err
 	}
-	if _, err := s.db.Exec(`COMMIT`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `COMMIT`); err != nil {
 		_, _ = s.db.Exec(`ROLLBACK`)
 		return err
 	}
 	s.clearFTSTurnCache()
 	return nil
+}
+
+func (s *store) beginImmediateRetryCtx(ctx context.Context) error {
+	return retryBusyUntilCtx(ctx, 25*time.Millisecond, func() (bool, error) {
+		_, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`)
+		return isBusy(err), err
+	})
 }
 
 func (s *store) close() error {

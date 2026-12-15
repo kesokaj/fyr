@@ -25,8 +25,8 @@ func StampPlannedCompact(dir, convID string, nowUnix int64) (int, error) {
 		if errors.Is(qErr, sql.ErrNoRows) {
 			genID = 0
 			_, iErr := st.db.Exec(
-				`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_gen, planned_compact_at) VALUES (?, 0, 0, 0, 0, 0, ?)`,
-				id, nowUnix,
+				`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_gen, planned_compact_at, updated_at) VALUES (?, 0, 0, 0, 0, 0, ?, ?)`,
+				id, nowUnix, nowUnix,
 			)
 			return iErr
 		}
@@ -34,8 +34,8 @@ func StampPlannedCompact(dir, convID string, nowUnix int64) (int, error) {
 			return qErr
 		}
 		_, uErr := st.db.Exec(
-			`UPDATE session_meta SET planned_compact_gen = generation_id, planned_compact_at = ? WHERE conversation_id = ?`,
-			nowUnix, id,
+			`UPDATE session_meta SET planned_compact_gen = generation_id, planned_compact_at = ?, updated_at = ? WHERE conversation_id = ?`,
+			nowUnix, nowUnix, id,
 		)
 		return uErr
 	})

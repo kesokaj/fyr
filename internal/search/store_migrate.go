@@ -1,18 +1,26 @@
 package search
 
-import "database/sql"
+import (
+	"context"
+	"database/sql"
+)
 
 func (s *store) migrateFromSchema(v string) error {
+	return s.migrateFromSchemaCtx(context.Background(), v)
+}
+
+func (s *store) migrateFromSchemaCtx(ctx context.Context, v string) error {
 	steps := []struct {
 		from, to string
 		fn       func() error
 	}{
-		{"9", "10", s.migrateV9ToV10},
-		{"10", "11", s.migrateV10ToV11},
-		{"11", "12", s.migrateV11ToV12},
-		{"12", "13", s.migrateV12ToV13},
-		{"13", "14", s.migrateV13ToV14},
-		{"14", "15", s.migrateV14ToV15},
+		{"9", "10", s.migrateV9ToV10Tx},
+		{"10", "11", s.migrateV10ToV11Tx},
+		{"11", "12", s.migrateV11ToV12Tx},
+		{"12", "13", s.migrateV12ToV13Tx},
+		{"13", "14", s.migrateV13ToV14Tx},
+		{"14", "15", s.migrateV14ToV15Tx},
+		{"15", "16", s.migrateV15ToV16Tx},
 	}
 	matched := false
 	for _, step := range steps {
@@ -20,7 +28,7 @@ func (s *store) migrateFromSchema(v string) error {
 			continue
 		}
 		matched = true
-		if err := step.fn(); err != nil {
+		if err := s.withImmediateTxCtx(ctx, step.fn); err != nil {
 			return err
 		}
 		v = step.to
@@ -55,6 +63,10 @@ func (s *store) migrateV14ToV15() error {
 	return s.withImmediateTx(s.migrateV14ToV15Tx)
 }
 
+func (s *store) migrateV15ToV16() error {
+	return s.withImmediateTx(s.migrateV15ToV16Tx)
+}
+
 const chunksDeleteTriggerSQL = `CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, heading, body, tokens) VALUES ('delete', old.id, old.heading, old.body, old.tokens);
 END;`
@@ -81,7 +93,7 @@ func (s *store) migrateV9ToV10Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" {
+	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "9" {
@@ -104,7 +116,7 @@ func (s *store) migrateV10ToV11Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "11" || v == "12" || v == "13" || v == "14" {
+	if v == schemaVersion || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "10" {
@@ -126,7 +138,7 @@ func (s *store) migrateV11ToV12Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "12" || v == "13" || v == "14" {
+	if v == schemaVersion || v == "12" || v == "13" || v == "14" || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "11" {
@@ -148,7 +160,7 @@ func (s *store) migrateV12ToV13Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "13" || v == "14" {
+	if v == schemaVersion || v == "13" || v == "14" || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "12" {
@@ -179,7 +191,7 @@ func (s *store) migrateV13ToV14Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "14" {
+	if v == schemaVersion || v == "14" || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "13" {
@@ -212,7 +224,7 @@ func (s *store) migrateV14ToV15Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion {
+	if v == schemaVersion || v == "15" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "14" {
@@ -222,6 +234,26 @@ func (s *store) migrateV14ToV15Tx() error {
 		return err
 	}
 	if _, err := s.db.Exec(`UPDATE meta SET value = '15' WHERE key = 'schema'`); err != nil {
+		return err
+	}
+	return s.ensureRefsOIDIndex()
+}
+
+func (s *store) migrateV15ToV16Tx() error {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
+		return err
+	}
+	if v == schemaVersion {
+		return s.ensureRefsOIDIndex()
+	}
+	if v != "15" {
+		return staleSchemaError{v}
+	}
+	if err := ensureColumnDefaultZero(s.db, "session_meta", "updated_at"); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE meta SET value = '16' WHERE key = 'schema'`); err != nil {
 		return err
 	}
 	return s.ensureRefsOIDIndex()

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/models"
@@ -285,7 +286,7 @@ func applyTranscriptScanCtx(ctx context.Context, db *sql.DB, nowUnix int64, conv
 	convID = readledger.NormalizeConvID(convID)
 	next, compacted := computeTranscriptTransition(nowUnix, rawPrompt, scan, st)
 	if (!orig.exists || next != orig) && db != nil && (ctx == nil || ctx.Err() == nil) {
-		if err := persistTranscriptMetaCtx(ctx, db, convID, next); err != nil {
+		if err := persistTranscriptMetaCtx(ctx, db, convID, next, nowUnix); err != nil {
 			return readledger.SessionState{}, err
 		}
 	}
@@ -307,14 +308,17 @@ func applyTranscriptScanCtx(ctx context.Context, db *sql.DB, nowUnix int64, conv
 	}, nil
 }
 
-func persistTranscriptMetaCtx(ctx context.Context, db *sql.DB, convID string, next sessionMetaRow) error {
+func persistTranscriptMetaCtx(ctx context.Context, db *sql.DB, convID string, next sessionMetaRow, nowUnix int64) error {
+	if nowUnix <= 0 {
+		nowUnix = time.Now().Unix()
+	}
 	_, err := db.ExecContext(ctx,
 		`INSERT INTO session_meta(
 			conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens,
 			last_invocation_num, last_checkpoint_offset, last_reprimed_generation,
 			last_actual_tokens, last_model, planned_compact_gen, planned_compact_at,
-			planned_compactions, emergency_compactions
-		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
+			planned_compactions, emergency_compactions, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(conversation_id) DO UPDATE SET
 			generation_id = excluded.generation_id,
 			last_transcript_bytes = excluded.last_transcript_bytes,
@@ -329,11 +333,12 @@ func persistTranscriptMetaCtx(ctx context.Context, db *sql.DB, convID string, ne
 			planned_compact_gen = excluded.planned_compact_gen,
 			planned_compact_at = excluded.planned_compact_at,
 			planned_compactions = excluded.planned_compactions,
-			emergency_compactions = excluded.emergency_compactions`,
+			emergency_compactions = excluded.emergency_compactions,
+			updated_at = excluded.updated_at`,
 		convID, next.generationID, next.lastTranscriptBytes, next.turnCount, next.estTokens,
 		next.lastInvocationNum, next.lastCheckpointOffset,
 		next.lastActualTokens, next.lastModel, next.plannedCompactGen, next.plannedCompactAt,
-		next.plannedCompactions, next.emergencyCompactions,
+		next.plannedCompactions, next.emergencyCompactions, nowUnix,
 	)
 	return err
 }
@@ -493,7 +498,7 @@ func markReprimedGenerationCtx(ctx context.Context, db *sql.DB, convID string, g
 	}
 	convID = readledger.NormalizeConvID(convID)
 	_, _ = db.ExecContext(ctx,
-		`UPDATE session_meta SET last_reprimed_generation = MAX(COALESCE(last_reprimed_generation, 0), ?) WHERE conversation_id = ?`,
+		`UPDATE session_meta SET last_reprimed_generation = MAX(COALESCE(last_reprimed_generation, 0), ?), updated_at = CAST(strftime('%s', 'now') AS INT) WHERE conversation_id = ?`,
 		genID, convID,
 	)
 }

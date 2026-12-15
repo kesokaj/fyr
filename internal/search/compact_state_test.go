@@ -24,15 +24,15 @@ func TestStampPlannedCompact(t *testing.T) {
 	}
 	db := openDB(t, root)
 	var gotGen, plannedGen int
-	var plannedAt int64
-	if err := db.QueryRow(`SELECT generation_id, planned_compact_gen, planned_compact_at FROM session_meta WHERE conversation_id = 'conv-a'`).Scan(&gotGen, &plannedGen, &plannedAt); err != nil {
+	var plannedAt, updatedAt int64
+	if err := db.QueryRow(`SELECT generation_id, planned_compact_gen, planned_compact_at, updated_at FROM session_meta WHERE conversation_id = 'conv-a'`).Scan(&gotGen, &plannedGen, &plannedAt, &updatedAt); err != nil {
 		t.Fatalf("query conv-a: %v", err)
 	}
-	if gotGen != 0 || plannedGen != 0 || plannedAt != 1764430001 {
-		t.Fatalf("conv-a = (gen=%d, planned=%d, at=%d), want (0, 0, 1764430001)", gotGen, plannedGen, plannedAt)
+	if gotGen != 0 || plannedGen != 0 || plannedAt != 1764430001 || updatedAt != 1764430001 {
+		t.Fatalf("conv-a = (gen=%d, planned=%d, at=%d, updated_at=%d), want (0, 0, 1764430001, 1764430001)", gotGen, plannedGen, plannedAt, updatedAt)
 	}
 
-	// Existing row preserves generation_id and updates planned_compact_gen = generation_id.
+	// Existing row preserves generation_id and updates planned_compact_gen = generation_id and updated_at.
 	if _, err := db.Exec(`UPDATE session_meta SET generation_id = 3, turn_count = 7, last_model = 'gemini-test' WHERE conversation_id = 'conv-a'`); err != nil {
 		t.Fatal(err)
 	}
@@ -42,11 +42,11 @@ func TestStampPlannedCompact(t *testing.T) {
 	}
 	var turnCount int
 	var model string
-	if err := db.QueryRow(`SELECT generation_id, turn_count, last_model, planned_compact_gen, planned_compact_at FROM session_meta WHERE conversation_id = 'conv-a'`).Scan(&gotGen, &turnCount, &model, &plannedGen, &plannedAt); err != nil {
+	if err := db.QueryRow(`SELECT generation_id, turn_count, last_model, planned_compact_gen, planned_compact_at, updated_at FROM session_meta WHERE conversation_id = 'conv-a'`).Scan(&gotGen, &turnCount, &model, &plannedGen, &plannedAt, &updatedAt); err != nil {
 		t.Fatal(err)
 	}
-	if gotGen != 3 || turnCount != 7 || model != "gemini-test" || plannedGen != 3 || plannedAt != 1764430123 {
-		t.Fatalf("updated conv-a = (%d, %d, %q, %d, %d)", gotGen, turnCount, model, plannedGen, plannedAt)
+	if gotGen != 3 || turnCount != 7 || model != "gemini-test" || plannedGen != 3 || plannedAt != 1764430123 || updatedAt != 1764430123 {
+		t.Fatalf("updated conv-a = (%d, %d, %q, %d, %d, %d)", gotGen, turnCount, model, plannedGen, plannedAt, updatedAt)
 	}
 
 	// Blank convID normalizes to "default".

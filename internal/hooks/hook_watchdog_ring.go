@@ -132,8 +132,8 @@ func recordWatchdogAllowWithStore(ctx context.Context, d Deps, st *Store, dir st
 			return err
 		}
 		if _, err := st.SQLDB.ExecContext(ctx,
-			`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls) VALUES (?, 0, 0, 0, 0, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET agent_role = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_role ELSE session_meta.agent_role END, agent_name = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_name ELSE session_meta.agent_name END, tool_calls = session_meta.tool_calls + ?`,
-			convID, wd.role, wd.agentName, inc, inc,
+			`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls, updated_at) VALUES (?, 0, 0, 0, 0, ?, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET agent_role = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_role ELSE session_meta.agent_role END, agent_name = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_name ELSE session_meta.agent_name END, tool_calls = session_meta.tool_calls + ?, updated_at = excluded.updated_at`,
+			convID, wd.role, wd.agentName, inc, ts, inc,
 		); err != nil {
 			return err
 		}

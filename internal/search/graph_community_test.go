@@ -152,14 +152,15 @@ func seedStructuralSignalsRepo(t *testing.T) string {
 	db := openDB(t, root)
 	defer db.Close()
 	hubAbs := CanonicalizePath(root, "internal/core/hub.go")
+	recent := time.Now().Unix() - 60
 	if _, err := db.Exec(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES
-		('s1', 0, ?, -5, -5, 'h1', 1, 2, 100),
-		('s1', 0, ?, 1, 50, 'h1', 2, 4, 100)`, hubAbs, hubAbs); err != nil {
+		('s1', 0, ?, -5, -5, 'h1', 1, 2, ?),
+		('s1', 0, ?, 1, 50, 'h1', 2, 4, ?)`, hubAbs, recent, hubAbs, recent); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
-		('internal/api/api.go', 'internal/cli/cli.go', 'co_modified', 5, 100),
-		('internal/api/api.go', 'internal/core/hub.go', 'co_modified', 4, 100)`); err != nil {
+		('internal/api/api.go', 'internal/cli/cli.go', 'co_modified', 5, ?),
+		('internal/api/api.go', 'internal/core/hub.go', 'co_modified', 4, ?)`, recent, recent); err != nil {
 		t.Fatal(err)
 	}
 	return root
@@ -344,9 +345,10 @@ func TestHiddenCouplingSplitEditAndRead(t *testing.T) {
 	root := seedStructuralSignalsRepo(t)
 	home := t.TempDir()
 	db := openDB(t, root)
+	recent := time.Now().Unix() - 60
 	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
-		('internal/api/api.go', 'internal/cli/cli.go', 'co_read', 6, 100),
-		('internal/cli/cli.go', 'internal/core/hub.go', 'co_read', 4, 100)`); err != nil {
+		('internal/api/api.go', 'internal/cli/cli.go', 'co_read', 6, ?),
+		('internal/cli/cli.go', 'internal/core/hub.go', 'co_read', 4, ?)`, recent, recent); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -356,7 +358,7 @@ func TestHiddenCouplingSplitEditAndRead(t *testing.T) {
 	commitAll(t, root, "add aux")
 	mustSearch(t, Options{Dir: root, Home: home, Words: []string{"Aux"}})
 	db2 := openDB(t, root)
-	if _, err := db2.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('internal/aux/aux.go', 'internal/cli/cli.go', 'co_read', 7, 100)`); err != nil {
+	if _, err := db2.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('internal/aux/aux.go', 'internal/cli/cli.go', 'co_read', 7, ?)`, recent); err != nil {
 		db2.Close()
 		t.Fatal(err)
 	}
@@ -467,17 +469,19 @@ func TestHiddenCouplingExcludesNonCodeDocsAndDataFiles(t *testing.T) {
 	}
 
 	db := openDB(t, root)
+	recent := time.Now().Unix() - 60
 	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
-		('PRD.md', 'TODO.md', 'co_modified', 8, 100),
-		('TODO.md', 'LOG.md', 'co_read', 7, 100),
-		('.agents/rules/x.md', 'skills/a/SKILL.md', 'co_modified', 6, 100),
-		('.agents/trail.jsonl', 'package.json', 'co_modified', 5, 100),
-		('config.json', 'PRD.md', 'co_read', 5, 100),
-		('pkg/a/a.go', 'TODO.md', 'co_modified', 9, 100),
-		('pkg/a/a.go', 'package.json', 'co_read', 9, 100),
-		('pkg/a/a.go', 'pkg/b/b.go', 'co_modified', 5, 100),
-		('scripts/x.py', 'scripts/y.py', 'co_read', 4, 100),
-		('web/a.ts', 'web/b.ts', 'co_modified', 3, 100)`); err != nil {
+		('PRD.md', 'TODO.md', 'co_modified', 8, ?),
+		('TODO.md', 'LOG.md', 'co_read', 7, ?),
+		('.agents/rules/x.md', 'skills/a/SKILL.md', 'co_modified', 6, ?),
+		('.agents/trail.jsonl', 'package.json', 'co_modified', 5, ?),
+		('config.json', 'PRD.md', 'co_read', 5, ?),
+		('pkg/a/a.go', 'TODO.md', 'co_modified', 9, ?),
+		('pkg/a/a.go', 'package.json', 'co_read', 9, ?),
+		('pkg/a/a.go', 'pkg/b/b.go', 'co_modified', 5, ?),
+		('scripts/x.py', 'scripts/y.py', 'co_read', 4, ?),
+		('web/a.ts', 'web/b.ts', 'co_modified', 3, ?)`,
+		recent, recent, recent, recent, recent, recent, recent, recent, recent, recent); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}

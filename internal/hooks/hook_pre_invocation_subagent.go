@@ -38,9 +38,10 @@ func resolvePreInvocationSubagentCtx(ctx context.Context, d Deps, home string, s
 	if role == "" {
 		role, name, hasParent = inferPreInvocationSubagentRole(ctx, d, home, convID, rawPrompt, meta, hasParent)
 		if role != "" && st != nil && st.SQLDB != nil && ctx.Err() == nil {
+			nowUnix := d.now().Unix()
 			_, _ = st.SQLDB.ExecContext(ctx,
-				`UPDATE session_meta SET agent_role = CASE WHEN agent_role = '' THEN ? ELSE agent_role END, agent_name = CASE WHEN agent_role = '' THEN ? ELSE agent_name END WHERE conversation_id = ?`,
-				role, name, convID,
+				`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, updated_at) VALUES (?, 0, 0, 0, 0, ?, ?, ?) ON CONFLICT(conversation_id) DO UPDATE SET agent_role = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_role ELSE session_meta.agent_role END, agent_name = CASE WHEN session_meta.agent_role = '' THEN excluded.agent_name ELSE session_meta.agent_name END, updated_at = excluded.updated_at`,
+				convID, role, name, nowUnix,
 			)
 		}
 	}

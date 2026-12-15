@@ -31,6 +31,7 @@ func seedLegacyV9SearchDB(t *testing.T, dbPath string) {
 	v9Schema = strings.Replace(v9Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v9Schema = strings.Replace(v9Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
+	v9Schema = strings.Replace(v9Schema, ", updated_at INT DEFAULT 0", "", 1)
 	if _, err := db.Exec(v9Schema); err != nil {
 		t.Fatalf("exec v9 schema: %v", err)
 	}
@@ -44,11 +45,11 @@ func seedLegacyV9SearchDB(t *testing.T, dbPath string) {
 		`INSERT INTO refs(oid, line, target) VALUES ('oid1', 1, 'ADR-001')`,
 		`INSERT INTO symbols(oid, name, recv, kind, pkg, start_line, end_line, sig, exported, body_hash) VALUES ('oid1', 'F', '', 'func', 'main', 1, 2, 'func F()', 1, 'h1')`,
 		`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES ('oid1', 'F', '', 'G', 'call', 'EXTRACTED', 1.0, 1)`,
-		`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('a.go', 'b.go', 'co_modified', 4, 100)`,
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('a.go', 'b.go', 'co_modified', 4, %d)`, recent),
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('c1', 0, '/proj/a.go', -5, -5, 'sha1', 1, 2, %d)`, recent),
-		`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('c1', 1, 3, 100)`,
+		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('c1', 1, 3, %d)`, recent),
 		`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens) VALUES ('c1', 1, 500, 2, 1200)`,
-		`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('c1', 1, 'TASK', 'PASS_THROUGH', 80, 'p', 'p', '[]', '[]', '[]', '[]', 100)`,
+		fmt.Sprintf(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('c1', 1, 'TASK', 'PASS_THROUGH', 80, 'p', 'p', '[]', '[]', '[]', '[]', %d)`, recent),
 		fmt.Sprintf(`INSERT INTO watchdog_ring(conversation_id, tool, arg_hash, is_error, ts) VALUES ('c1', 'read_file', 'h', 0, %d)`, recent),
 	}
 	for _, st := range stmts {
@@ -77,8 +78,8 @@ func TestSchemaV10InPlaceUpgrade(t *testing.T) {
 	}
 	db := openDB(t, root)
 	var schema string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("schema = %q, err = %v; want 15", schema, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("schema = %q, err = %v; want 16", schema, err)
 	}
 	for _, tbl := range []string{"projects", "co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -121,6 +122,7 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	v10Schema = strings.Replace(v10Schema, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
 	v10Schema = strings.Replace(v10Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v10Schema = strings.Replace(v10Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
+	v10Schema = strings.Replace(v10Schema, ", updated_at INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v10Schema); err != nil {
 		t.Fatalf("exec v10 schema: %v", err)
 	}
@@ -148,15 +150,15 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	_ = rawDB.Close()
 
-	// Full openStore chains v11->v15, clearing derived chunks for AST re-indexing while preserving vet_history.
+	// Full openStore chains v11->v16, clearing derived chunks for AST re-indexing while preserving vet_history.
 	st, err := openStore(dbPath, io.Discard)
 	if err != nil {
-		t.Fatalf("openStore v11->v15: %v", err)
+		t.Fatalf("openStore v11->v16: %v", err)
 	}
 	defer st.close()
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("v10->v15 schema = %q, err=%v; want 15", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("v10->v16 schema = %q, err=%v; want 16", schema, err)
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v10preserved'`); n != 0 {
 		t.Errorf("v10->v15 left stale pre-v15 chunks_fts rows: got %d, want 0", n)
@@ -193,6 +195,7 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 	v11Schema := strings.Replace(schemaSQL, ", last_invocation_num INT DEFAULT 0, last_checkpoint_offset INT DEFAULT 0", "", 1)
 	v11Schema = strings.Replace(v11Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	v11Schema = strings.Replace(v11Schema, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
+	v11Schema = strings.Replace(v11Schema, ", updated_at INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v11Schema); err != nil {
 		t.Fatalf("exec v11 schema: %v", err)
 	}
@@ -223,8 +226,8 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatalf("v11->v12 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("v11->v15 schema = %q, err=%v; want 15", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("v11->v16 schema = %q, err=%v; want 16", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -307,6 +310,7 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 	}
 	v12Schema := strings.Replace(schemaSQL, ", target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0", "", 1)
 	v12Schema = strings.Replace(v12Schema, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
+	v12Schema = strings.Replace(v12Schema, ", updated_at INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v12Schema); err != nil {
 		t.Fatalf("exec v12 schema: %v", err)
 	}
@@ -343,8 +347,8 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("v12->v13 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("v12->v15 schema = %q, err=%v; want 15", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("v12->v16 schema = %q, err=%v; want 16", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -396,7 +400,10 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("idempotent migrateV13ToV14 on v15: %v", err)
 	}
 	if err := st2.migrateV14ToV15(); err != nil {
-		t.Fatalf("idempotent migrateV14ToV15 on v15: %v", err)
+		t.Fatalf("idempotent migrateV14ToV15 on v16: %v", err)
+	}
+	if err := st2.migrateV15ToV16(); err != nil {
+		t.Fatalf("idempotent migrateV15ToV16 on v16: %v", err)
 	}
 	if _, err := st2.db.Exec(`UPDATE meta SET value = '11' WHERE key = 'schema'`); err != nil {
 		t.Fatal(err)
@@ -427,6 +434,12 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 	}
 	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
 		t.Fatalf("step migrateV14ToV15 schema = %q, err=%v; want 15", schema, err)
+	}
+	if err := st2.migrateV15ToV16(); err != nil {
+		t.Fatalf("step migrateV15ToV16: %v", err)
+	}
+	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("step migrateV15ToV16 schema = %q, err=%v; want 16", schema, err)
 	}
 }
 
@@ -498,6 +511,7 @@ func TestSchemaV13ToV14InPlaceUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	v13Schema := strings.Replace(schemaSQL, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
+	v13Schema = strings.Replace(v13Schema, ", updated_at INT DEFAULT 0", "", 1)
 	if _, err := rawDB.Exec(v13Schema); err != nil {
 		t.Fatalf("exec v13 schema: %v", err)
 	}
@@ -533,8 +547,8 @@ func TestSchemaV13ToV14InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("v13->v14 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("v13->v15 schema = %q, err=%v; want 15", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("v13->v16 schema = %q, err=%v; want 16", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -863,7 +877,7 @@ func seedV14BehavioralAndDerivedDB(t *testing.T, dbPath, root, schemaVer string,
 	}
 	defer rawDB.Close()
 
-	ddl := schemaSQL
+	ddl := strings.Replace(schemaSQL, ", updated_at INT DEFAULT 0", "", 1)
 	if schemaVer == "13" {
 		ddl = strings.Replace(ddl, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	}
@@ -948,8 +962,8 @@ func TestSchemaV14ToV15InPlaceUpgrade(t *testing.T) {
 			t.Fatalf("v14->v15 unexpectedly rebuilt DB: %s", note.String())
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-			t.Fatalf("v14->v15 schema = %q, err=%v; want 15", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+			t.Fatalf("v14->v16 schema = %q, err=%v; want 16", schema, err)
 		}
 		for _, tbl := range []string{"chunks", "refs", "symbols", "sym_refs", "files", "blobs"} {
 			if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 0 {
@@ -1033,8 +1047,8 @@ func TestSchemaV14ToV15InPlaceUpgrade(t *testing.T) {
 			t.Fatalf("v13->v14->v15 unexpectedly rebuilt DB: %s", note.String())
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-			t.Fatalf("v13->v15 schema = %q, err=%v; want 15", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+			t.Fatalf("v13->v16 schema = %q, err=%v; want 16", schema, err)
 		}
 		for _, tbl := range []string{"chunks", "refs", "symbols", "sym_refs", "files", "blobs"} {
 			if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 0 {
@@ -1077,6 +1091,106 @@ func TestSchemaV14ToV15InPlaceUpgrade(t *testing.T) {
 	})
 }
 
+func TestSchemaV15ToV16(t *testing.T) {
+	t.Parallel()
+	recent := time.Now().Unix() - 60
+
+	t.Run("fresh_db_sets_incremental_auto_vacuum", func(t *testing.T) {
+		t.Parallel()
+		dbPath := filepath.Join(t.TempDir(), "fresh.db")
+		st, err := openStore(dbPath, io.Discard)
+		if err != nil {
+			t.Fatalf("openStore fresh: %v", err)
+		}
+		defer st.close()
+		var av int
+		if err := st.db.QueryRow(`PRAGMA auto_vacuum`).Scan(&av); err != nil || av != 2 {
+			t.Fatalf("fresh DB PRAGMA auto_vacuum = (%d, %v), want 2", av, err)
+		}
+		var schema string
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+			t.Fatalf("fresh DB schema = (%q, %v), want 16", schema, err)
+		}
+		if has, err := tableHasColumn(st.db, "session_meta", "updated_at"); err != nil || !has {
+			t.Fatalf("fresh DB session_meta missing updated_at (has=%v, err=%v)", has, err)
+		}
+	})
+
+	t.Run("v15_to_v16_instant_alter_preserves_derived_and_behavioral", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t)
+		dbPath := projectDB(root)
+		seedV14BehavioralAndDerivedDB(t, dbPath, root, "15", recent)
+
+		// Seed deleted pages in the v15 DB so PRAGMA freelist_count > 0 before openStore.
+		rawV15, err := sql.Open("sqlite", dsn(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rawV15.Exec(`CREATE TABLE _freelist_seed(body TEXT)`); err != nil {
+			t.Fatal(err)
+		}
+		pad := strings.Repeat("freelist-seed-", 80)
+		for i := 0; i < 60; i++ {
+			if _, err := rawV15.Exec(`INSERT INTO _freelist_seed(body) VALUES (?)`, pad); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := rawV15.Exec(`DROP TABLE _freelist_seed; PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+			t.Fatal(err)
+		}
+		var freelistBefore int
+		if err := rawV15.QueryRow(`PRAGMA freelist_count`).Scan(&freelistBefore); err != nil || freelistBefore <= 0 {
+			t.Fatalf("seeded v15 PRAGMA freelist_count = (%d, %v), want > 0", freelistBefore, err)
+		}
+		_ = rawV15.Close()
+
+		var note bytes.Buffer
+		st, err := openStore(dbPath, &note)
+		if err != nil {
+			t.Fatalf("openStore v15->v16: %v", err)
+		}
+		defer st.close()
+		if strings.Contains(note.String(), "rebuilt") {
+			t.Fatalf("v15->v16 unexpectedly rebuilt DB: %s", note.String())
+		}
+		var avAfter, freelistAfter int
+		if err := st.db.QueryRow(`PRAGMA auto_vacuum`).Scan(&avAfter); err != nil || avAfter != 0 {
+			t.Fatalf("v15->v16 openStore PRAGMA auto_vacuum = (%d, %v), want 0 (must not VACUUM on v15->v16)", avAfter, err)
+		}
+		if err := st.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelistAfter); err != nil || freelistAfter <= 0 {
+			t.Fatalf("v15->v16 openStore PRAGMA freelist_count = (%d, %v), want > 0 (proving no VACUUM ran)", freelistAfter, err)
+		}
+		var schema string
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+			t.Fatalf("v15->v16 schema = (%q, %v), want 16", schema, err)
+		}
+		if has, err := tableHasColumn(st.db, "session_meta", "updated_at"); err != nil || !has {
+			t.Fatalf("v15->v16 missing session_meta.updated_at (has=%v, err=%v)", has, err)
+		}
+		if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'stalev15token'`); n != 1 {
+			t.Fatalf("v15->v16 unexpectedly cleared existing chunks_fts rows: %d", n)
+		}
+		assertAllSixBehavioralTablesIntact(t, st.db, "conv-v15")
+		var upd int64
+		if err := st.db.QueryRow(`SELECT updated_at FROM session_meta WHERE conversation_id = 'conv-v15'`).Scan(&upd); err != nil || upd != 0 {
+			t.Fatalf("legacy session_meta.updated_at = (%d, %v), want 0", upd, err)
+		}
+		if _, err := st.db.Exec(`UPDATE session_meta SET updated_at = ? WHERE conversation_id = 'conv-v15'`, recent); err != nil {
+			t.Fatalf("update session_meta.updated_at: %v", err)
+		}
+		if err := st.migrateV15ToV16(); err != nil {
+			t.Fatalf("idempotent migrateV15ToV16 on v16: %v", err)
+		}
+		if _, err := st.db.Exec(`UPDATE meta SET value = '14' WHERE key = 'schema'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.migrateV15ToV16(); err == nil || !strings.Contains(err.Error(), "schema 14") {
+			t.Fatalf("migrateV15ToV16 on v14 = %v, want staleSchemaError(14)", err)
+		}
+	})
+}
+
 func TestSearchDBBoundedGC(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "search.db")
@@ -1090,11 +1204,11 @@ func TestSearchDBBoundedGC(t *testing.T) {
 	const now = int64(1_760_000_000)
 
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "15" {
-		t.Fatalf("fresh DB schema = %q, err=%v; want 15", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
+		t.Fatalf("fresh DB schema = %q, err=%v; want 16", schema, err)
 	}
-	if gcAge != 3*day {
-		t.Errorf("gcAge = %d, want %d (3d)", gcAge, 3*day)
+	if gcAge != day {
+		t.Errorf("gcAge = %d, want %d (24h)", gcAge, day)
 	}
 
 	seedBlob := func(oid string, lastSeen int64, tok string, referenced bool) {
@@ -1117,22 +1231,39 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		}
 	}
 
-	seedBlob("orphan_old", now-3*day-1, "orphanoldtoken", false)
-	seedBlob("orphan_boundary", now-3*day, "orphanboundarytoken", false)
-	seedBlob("orphan_fresh", now-3*day+60, "orphanfreshtoken", false)
+	seedBlob("orphan_old", now-day-1, "orphanoldtoken", false)
+	seedBlob("orphan_boundary", now-day, "orphanboundarytoken", false)
+	seedBlob("orphan_fresh", now-day+60, "orphanfreshtoken", false)
 	seedBlob("ref_old", now-30*day, "refoldtoken", true)
 
 	for _, stmt := range []string{
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-old', 0, '/p/old.go', 1, 10, 's1', 1, 1, %d)`, now-14*day-1),
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-boundary', 0, '/p/b.go', 1, 10, 's2', 1, 1, %d)`, now-14*day),
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-fresh', 0, '/p/new.go', 1, 10, 's3', 1, 1, %d)`, now-14*day+60),
+		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-old', 1, 4, %d)`, now-14*day-1),
+		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-boundary', 1, 2, %d)`, now-14*day),
+		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-fresh', 1, 2, %d)`, now-14*day+60),
 		fmt.Sprintf(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('wd-old', 'tc1', 'read_file', 'h1', 0, %d)`, now-14*day-1),
 		fmt.Sprintf(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('wd-boundary', 'tc2', 'read_file', 'h2', 0, %d)`, now-14*day),
 		fmt.Sprintf(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('wd-fresh', 'tc3', 'read_file', 'h3', 0, %d)`, now-14*day+60),
-		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at) VALUES ('sm-old', 1, 1000, 2, 250, %d)`, now-90*day),
-		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('a.go', 'b.go', 'co_modified', 5, %d)`, now-90*day),
-		fmt.Sprintf(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('vh-old', 1, 'TASK', 'PASS_THROUGH', 85, 'p', '', '', '', '', '', %d)`, now-90*day),
-		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-old', 1, 4, %d)`, now-90*day),
+		fmt.Sprintf(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('vh-old', 1, 'TASK', 'PASS_THROUGH', 85, 'p', '', '', '', '', '', %d)`, now-30*day-1),
+		fmt.Sprintf(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('vh-fresh', 1, 'TASK', 'PASS_THROUGH', 85, 'p', '', '', '', '', '', %d)`, now-30*day),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-old-upd', 1, 1000, 2, 250, %d, %d)`, now-30*day-1, now-30*day-1),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-recent-planned', 1, 1000, 2, 250, %d, %d)`, now-5*day, now-30*day-1),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-recent-planned-legacy', 1, 1000, 2, 250, %d, 0)`, now-5*day),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-old-legacy', 1, 1000, 2, 250, %d, 0)`, now-30*day-1),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-pinned-vh', 1, 1000, 2, 250, 0, %d)`, now-40*day),
+		fmt.Sprintf(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, created_at) VALUES ('sm-pinned-vh', 1, 'TASK', 'PASS_THROUGH', 85, 'p', '', '', '', '', '', %d)`, now-5*day),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-pinned-rl', 1, 1000, 2, 250, 0, %d)`, now-40*day),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('sm-pinned-rl', 0, '/p/keep.go', 1, 10, 'sk', 1, 1, %d)`, now-5*day),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-pinned-wd', 1, 1000, 2, 250, 0, %d)`, now-40*day),
+		fmt.Sprintf(`INSERT INTO watchdog_ring(conversation_id, tool_call_id, tool, arg_hash, is_error, ts) VALUES ('sm-pinned-wd', 'tc-keep', 'read_file', 'hk', 0, %d)`, now-5*day),
+		fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, planned_compact_at, updated_at) VALUES ('sm-fresh', 1, 1000, 2, 250, 0, %d)`, now-30*day),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('weak-old.go', 'b.go', 'co_modified', 2, %d)`, now-90*day-1),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('weak-boundary.go', 'b.go', 'co_modified', 2, %d)`, now-90*day),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-95d.go', 'b.go', 'co_modified', 3, %d)`, now-95*day),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-old.go', 'b.go', 'co_modified', 99, %d)`, now-180*day-1),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-boundary.go', 'b.go', 'co_modified', 3, %d)`, now-180*day),
 	} {
 		if _, err := st.db.Exec(stmt); err != nil {
 			t.Fatalf("seed behavioral (%s): %v", stmt, err)
@@ -1143,17 +1274,15 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		t.Fatalf("st.gc(now): %v", err)
 	}
 
-	// > 3d orphan blob and all its derived rows must be pruned.
 	for _, tbl := range []string{"blobs", "chunks", "refs", "symbols", "sym_refs"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl+` WHERE oid = 'orphan_old'`); n != 0 {
-			t.Errorf("> 3d orphan blob survived in %s: count=%d, want 0", tbl, n)
+			t.Errorf("> 24h orphan blob survived in %s: count=%d, want 0", tbl, n)
 		}
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'orphanoldtoken'`); n != 0 {
-		t.Errorf("> 3d orphan blob survived in chunks_fts: count=%d", n)
+		t.Errorf("> 24h orphan blob survived in chunks_fts: count=%d", n)
 	}
 
-	// <= 3d orphan blobs and referenced > 3d blob must survive (including FTS rows).
 	for _, tc := range []struct{ oid, tok string }{
 		{"orphan_boundary", "orphanboundarytoken"},
 		{"orphan_fresh", "orphanfreshtoken"},
@@ -1172,28 +1301,37 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		t.Errorf("chunks_fts integrity-check after gc: %v", err)
 	}
 
-	// > 14d read_ledger and watchdog_ring rows must be pruned; <= 14d rows must survive.
-	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = 'rl-old'`); n != 0 {
-		t.Errorf("> 14d read_ledger row survived GC: count=%d", n)
-	}
-	for _, conv := range []string{"rl-boundary", "rl-fresh"} {
-		if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = ?`, conv); n != 1 {
-			t.Errorf("read_ledger %s unexpectedly pruned: count=%d, want 1", conv, n)
-		}
-	}
-	if n := count(t, st.db, `SELECT count(*) FROM watchdog_ring WHERE conversation_id = 'wd-old'`); n != 0 {
-		t.Errorf("> 14d watchdog_ring row survived GC: count=%d", n)
-	}
-	for _, conv := range []string{"wd-boundary", "wd-fresh"} {
-		if n := count(t, st.db, `SELECT count(*) FROM watchdog_ring WHERE conversation_id = ?`, conv); n != 1 {
-			t.Errorf("watchdog_ring %s unexpectedly pruned: count=%d, want 1", conv, n)
-		}
-	}
-
-	// session_meta, co_activity, vet_history, and read_ledger_stats are NEVER pruned even at 90d.
-	for _, tbl := range []string{"session_meta", "co_activity", "vet_history", "read_ledger_stats"} {
-		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
-			t.Errorf("%s row unexpectedly pruned by GC: count=%d, want 1", tbl, n)
+	for _, tc := range []struct {
+		tbl, col, id string
+		want         int
+	}{
+		{"read_ledger", "conversation_id", "rl-old", 0},
+		{"read_ledger", "conversation_id", "rl-boundary", 1},
+		{"read_ledger", "conversation_id", "rl-fresh", 1},
+		{"read_ledger_stats", "conversation_id", "rls-old", 0},
+		{"read_ledger_stats", "conversation_id", "rls-boundary", 1},
+		{"read_ledger_stats", "conversation_id", "rls-fresh", 1},
+		{"watchdog_ring", "conversation_id", "wd-old", 0},
+		{"watchdog_ring", "conversation_id", "wd-boundary", 1},
+		{"watchdog_ring", "conversation_id", "wd-fresh", 1},
+		{"vet_history", "conversation_id", "vh-old", 0},
+		{"vet_history", "conversation_id", "vh-fresh", 1},
+		{"session_meta", "conversation_id", "sm-old-upd", 0},
+		{"session_meta", "conversation_id", "sm-recent-planned", 1},
+		{"session_meta", "conversation_id", "sm-recent-planned-legacy", 1},
+		{"session_meta", "conversation_id", "sm-old-legacy", 0},
+		{"session_meta", "conversation_id", "sm-pinned-vh", 1},
+		{"session_meta", "conversation_id", "sm-pinned-rl", 1},
+		{"session_meta", "conversation_id", "sm-pinned-wd", 1},
+		{"session_meta", "conversation_id", "sm-fresh", 1},
+		{"co_activity", "file_a", "weak-old.go", 0},
+		{"co_activity", "file_a", "weak-boundary.go", 1},
+		{"co_activity", "file_a", "strong-95d.go", 1},
+		{"co_activity", "file_a", "strong-old.go", 0},
+		{"co_activity", "file_a", "strong-boundary.go", 1},
+	} {
+		if n := count(t, st.db, `SELECT count(*) FROM `+tc.tbl+` WHERE `+tc.col+` = ?`, tc.id); n != tc.want {
+			t.Errorf("%s[%s=%q] count = %d, want %d", tc.tbl, tc.col, tc.id, n, tc.want)
 		}
 	}
 }

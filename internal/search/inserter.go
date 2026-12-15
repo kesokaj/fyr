@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 
 	"github.com/kesokaj/fyr/internal/sqliteutil"
@@ -66,26 +67,50 @@ func (in *inserter) content(e entry, text string) error {
 
 // gc drops blobs no project's view references that were last seen more
 // than gcAge ago, with everything derived from them (the chunks trigger
-// keeps chunks_fts in step), and prunes bounded telemetry rows older than
-// gcTelemetryAge from read_ledger and watchdog_ring without touching
-// session_meta, co_activity, vet_history, or read_ledger_stats.
+// keeps chunks_fts in step), and prunes bounded telemetry and behavioral rows
+// according to ADR-005 retention windows.
 func (s *store) gc(now int64) error {
+	return s.gcCtx(context.Background(), now)
+}
+
+func (s *store) gcCtx(ctx context.Context, now int64) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cut := now - gcAge
 	old := `SELECT oid FROM blobs WHERE last_seen < ? AND oid NOT IN (SELECT oid FROM files)`
 	for _, t := range []string{"chunks", "refs", "symbols", "sym_refs"} {
-		if _, err := s.db.Exec(`DELETE FROM `+t+` WHERE oid IN (`+old+`)`, cut); err != nil {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+t+` WHERE oid IN (`+old+`)`, cut); err != nil {
 			return err
 		}
 	}
-	if _, err := s.db.Exec(`DELETE FROM blobs WHERE oid IN (`+old+`)`, cut); err != nil {
-		return err
-	}
 	telemetryCut := now - gcTelemetryAge
-	if _, err := s.db.Exec(`DELETE FROM read_ledger WHERE updated_at < ?`, telemetryCut); err != nil {
-		return err
+	vetCut := now - gcVetHistoryAge
+	sessCut := now - gcSessionMetaAge
+	weakCut := now - gcCoActivityWeakAge
+	maxCut := now - gcCoActivityMaxAge
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`DELETE FROM blobs WHERE oid IN (` + old + `)`, []any{cut}},
+		{`DELETE FROM read_ledger WHERE updated_at < ?`, []any{telemetryCut}},
+		{`DELETE FROM read_ledger_stats WHERE updated_at < ?`, []any{telemetryCut}},
+		{`DELETE FROM watchdog_ring WHERE ts < ?`, []any{telemetryCut}},
+		{`DELETE FROM vet_history WHERE created_at < ?`, []any{vetCut}},
+		{`DELETE FROM session_meta
+WHERE MAX(COALESCE(updated_at, 0), COALESCE(planned_compact_at, 0)) < ?
+  AND NOT EXISTS (SELECT 1 FROM read_ledger r WHERE r.conversation_id = session_meta.conversation_id)
+  AND NOT EXISTS (SELECT 1 FROM vet_history v WHERE v.conversation_id = session_meta.conversation_id)
+  AND NOT EXISTS (SELECT 1 FROM watchdog_ring w WHERE w.conversation_id = session_meta.conversation_id)`, []any{sessCut}},
+		{`DELETE FROM co_activity WHERE (updated_at < ? AND count <= 2) OR updated_at < ?`, []any{weakCut, maxCut}},
 	}
-	_, err := s.db.Exec(`DELETE FROM watchdog_ring WHERE ts < ?`, telemetryCut)
-	return err
+	for _, st := range stmts {
+		if _, err := s.db.ExecContext(ctx, st.q, st.args...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func boolInt(b bool) int { return sqliteutil.BoolInt(b) }

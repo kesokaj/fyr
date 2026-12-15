@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type coActivityRow struct {
@@ -307,7 +308,8 @@ func TestCoActivityIgnoresPreExistingDirtyReadOnlyAndCapsBulk(t *testing.T) {
 	if rows, err := queryTestCoActivityDB(st, "", "co_read", 1); err != nil || len(rows) != 1 || rows[0].FileA != "pkg/alpha/alpha.go" || rows[0].FileB != "pkg/beta/beta.go" {
 		t.Fatalf("bulk session >%d files should be skipped, got rows=%+v err=%v", maxCoActivityFiles, rows, err)
 	}
-	if _, err := st.db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('pkg/alpha/alpha.go', 'pkg/beta/beta.go', 'co_modified', 4, 1), ('pkg/other1.go', 'pkg/other2.go', 'co_modified', 10, 1)`); err != nil {
+	recent := time.Now().Unix() - 60
+	if _, err := st.db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('pkg/alpha/alpha.go', 'pkg/beta/beta.go', 'co_modified', 4, ?), ('pkg/other1.go', 'pkg/other2.go', 'co_modified', 10, ?)`, recent, recent); err != nil {
 		t.Fatalf("seed co_activity: %v", err)
 	}
 	hints := (&scope{st: st}).activeCoChangeHints(map[string]bool{"pkg/alpha/alpha.go": true})
@@ -335,9 +337,10 @@ def _load_workflow_lib():
 	}
 
 	db := openDB(t, dir)
+	recent := time.Now().Unix() - 60
 	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
-		('workflows/fyr_workflow_lib.py', 'workflows/phase_loop.py', 'co_modified', 6, 100),
-		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, 100)`); err != nil {
+		('workflows/fyr_workflow_lib.py', 'workflows/phase_loop.py', 'co_modified', 6, ?),
+		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, ?)`, recent, recent); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
@@ -382,17 +385,19 @@ func TestCrossLanguageTestAndWorkflowScriptHiddenCouplingFiltered(t *testing.T) 
 	}
 
 	db := openDB(t, dir)
+	recent := time.Now().Unix() - 60
 	if _, err := db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
-		('workflows/fyr_workflow_lib.py', 'workflows_test.go', 'co_modified', 9, 100),
-		('workflows/release_gate.py', 'workflows_edges_test.go', 'co_read', 8, 100),
-		('embed.go', 'workflows/release_gate.py', 'co_modified', 7, 100),
-		('internal/eval/run.go', 'workflows/fyr_workflow_lib.py', 'co_read', 6, 100),
-		('skills/handoff/scripts/check.sh', 'workflows/release_gate.py', 'co_read', 5, 100),
-		('api/users_test.go', 'web/users.ts', 'co_modified', 6, 100),
-		('cmd/tool/main.go', 'skills/handoff/scripts/check.sh', 'co_read', 5, 100),
-		('api/users_test.go', 'internal/eval/run.go', 'co_read', 4, 100),
-		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, 100),
-		('api/users.go', 'web/users.ts', 'co_modified', 4, 100)`); err != nil {
+		('workflows/fyr_workflow_lib.py', 'workflows_test.go', 'co_modified', 9, ?),
+		('workflows/release_gate.py', 'workflows_edges_test.go', 'co_read', 8, ?),
+		('embed.go', 'workflows/release_gate.py', 'co_modified', 7, ?),
+		('internal/eval/run.go', 'workflows/fyr_workflow_lib.py', 'co_read', 6, ?),
+		('skills/handoff/scripts/check.sh', 'workflows/release_gate.py', 'co_read', 5, ?),
+		('api/users_test.go', 'web/users.ts', 'co_modified', 6, ?),
+		('cmd/tool/main.go', 'skills/handoff/scripts/check.sh', 'co_read', 5, ?),
+		('api/users_test.go', 'internal/eval/run.go', 'co_read', 4, ?),
+		('workflows/fyr_workflow_lib.py', 'workflows/unlinked.py', 'co_modified', 4, ?),
+		('api/users.go', 'web/users.ts', 'co_modified', 4, ?)`,
+		recent, recent, recent, recent, recent, recent, recent, recent, recent, recent); err != nil {
 		db.Close()
 		t.Fatal(err)
 	}
