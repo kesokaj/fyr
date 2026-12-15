@@ -8,18 +8,17 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 1 — Core Policy Schema, `EvaluateModel`, & CLI (`policy check` + `policy set`):
+`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Phase 2A — Core Role-Only Catalog, Scoring, & `policy_pick.go`:
 
-- [ ] Write failing tests for `Policy.EvaluateModel` (all 7 rules, glob matching, deny-over-allow, `gemini-pro-orchestrator*` interactive vs headless, tier-alias rejection, self-contradictory `role_preferences.model` refusal) and `policy check` CLI
-- [ ] Add `DisabledModels`, `AllowedModels`, `RolePreference.{Model,FallbackModels}` to `internal/models/policy.go` and strict JSON decode in `internal/models/policy_store.go`; implement `internal/models/policy_eval.go` (`EvaluateModel`, `IsTierAlias`, `ResolveCatalogModelID`, `ErrPolicyBlocked`)
-- [ ] Extract policy CLI mutation/check/format helpers into `internal/models/policy_cli.go` and wire `--disable-model`, `--enable-model`, `--allow-model`, `--unallow-model`, `--clear-allowed-models`, `--model`, `--fallback-models`, and `policy check` in `cmd/fyr/verb_models.go` (keeping `cmd/fyr` at `35/35` prod files and `verb_models.go <= 600` LOC)
+- [ ] Write failing regression tests covering: (a) `reviewer` with `CallerModel: gemini-4-neon-xhigh` on mixed Gemini 3.x/4/Claude catalog never picks `gemini-3.8-flash-medium` (even under `failover_policy: "warn"`); (b) hybrid concrete `model -> fallback_models -> subfamily/effort -> score` priority + stem-based effort shedding; (c) role-only `StandardRoles` (`10`) catalog picks
+- [ ] Replace `StandardRoleTiers` with `StandardRoles` (`10`), `NormalizeRole` (keeping `NormalizeRoleTier` forwarding shim), `ResolveScopeRole` (keeping `ResolveScopeRoleAndTier` shim), and `peerTierKey` with `peerSubfamilyKey`; drop `e.Tier == ctx.tier` filter in `policy_pick.go`; gate `selectPolicyAllowedEntries` through `EvaluateModel`; update `usage_cache.go`, `policy.go`, and tests while keeping exported `tier string` params ignored as transitional no-ops
 - [ ] Checkpoint — `go test -race ./internal/models ./cmd/fyr && go test -count=1 . -run 'TestFunctionLength|TestPackageLayering|TestNoNewInit'`
 
 ## Next
 
-- Phase 2A — Core Role-Only Catalog, Scoring, & `policy_pick.go` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Phase 2B — Panel, Bench, Suggest, Usage Overrides, & `verb_models.go` (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - Wave 3 (parallel) — Phase 3A (Hooks) + Phase 3B (Conversations/Gate) + Phase 3C (Workers/Auto/Dream/Eval) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
+- Wave 4 — Phase 4A (Workflows & Agents) + Phase 4B (Harness/CLI/Feature Docs & PRD `enforced by:`) (`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
