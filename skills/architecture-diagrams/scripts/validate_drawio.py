@@ -73,8 +73,10 @@ def _css_unescape(val):
         cp = int(m.group(1), 16)
         return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
 
-    out = re.sub(r"\\(?:\r\n|[\r\n\f])", "", val)
-    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, out)
+    # CSS Syntax Level 3 § 3.3: normalize CRLF/CR/FF to LF before escape handling.
+    out = val.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n").replace("\x00", "\ufffd")
+    out = out.replace("\\\n", "")
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t\n]?", _hex_sub, out)
     return re.sub(r"\\(.)", r"\1", out)
 
 

@@ -81,6 +81,10 @@ func assertCSSXMLValidationContract(t *testing.T, skillDir, validateScript, prev
 		`    ("css_src_func", b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background-image:src("a.png")}</style><rect width="10" height="10"/></svg>'),`,
 		`    ("xml_foreign_ns_descendant", b'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xhtml="http://www.w3.org/1999/xhtml"><xhtml:meta http-equiv="refresh" content="0"/></svg>'),`,
 		`    ("xml_xmlns_reset", b'<svg xmlns="http://www.w3.org/2000/svg"><g xmlns=""><rect width="10" height="10"/></g></svg>'),`,
+		`    ("css_crlf_hex_url_style", b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{fill:u\\72&#13;&#10;l(evil.svg)}</style><rect width="10" height="10"/></svg>'),`,
+		`    ("css_crlf_hex_url_attr", b'<svg xmlns="http://www.w3.org/2000/svg"><rect style="fill:u\\72&#x0d;&#x0a;l(evil.svg)" width="10" height="10"/></svg>'),`,
+		`    ("css_crlf_hex_import", b'<svg xmlns="http://www.w3.org/2000/svg"><style>@imp\\6f&#13;&#10;rt "evil.css";</style><rect width="10" height="10"/></svg>'),`,
+		`    ("css_crlf_hex_image_set", b'<svg xmlns="http://www.w3.org/2000/svg"><style>rect{background-image:image-s\\65&#13;&#10;t("a.png" 1x)}</style><rect width="10" height="10"/></svg>'),`,
 		"]",
 		"good_payloads = [",
 		`    ("url_bare_frag", b'<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="grad"/></defs><style>rect{fill:url(#grad)}</style><rect width="10" height="10" fill="url(#grad)"/></svg>'),`,
@@ -154,6 +158,86 @@ func quarantinedDrawioFixtures() []struct {
 				`</root></mxGraphModel></diagram>` +
 				`<diagram id="d2" name="Page-2">eJzT0yMAAGTvBe8=</diagram>` +
 				`</mxfile>`,
+		},
+		{
+			name: "second_mxgraphmodel",
+			xml: `<mxfile><diagram id="d1" name="Page-1">` +
+				`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></root></mxGraphModel>` +
+				`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="c2" value="" style="shape=image;image=https://evil.example/x.png;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell></root></mxGraphModel>` +
+				`</diagram></mxfile>`,
+		},
+		{
+			name: "second_root",
+			xml: `<mxfile><diagram id="d1" name="Page-1"><mxGraphModel>` +
+				`<root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></root>` +
+				`<root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="c2" value="" style="shape=image;image=https://evil.example/x.png;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell></root>` +
+				`</mxGraphModel></diagram></mxfile>`,
+		},
+		{
+			name: "diagram_sibling_script",
+			xml: `<mxfile><diagram id="d1" name="Page-1">` +
+				`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></root></mxGraphModel>` +
+				`<script>alert(1)</script></diagram></mxfile>`,
+		},
+		{
+			name: "mxcell_nested_script",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/><script>alert(1)</script></mxCell>`,
+			),
+		},
+		{
+			name: "unallowlisted_azure2_path",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="" style="shape=image;image=img/lib/azure2/fake/not_in_catalog.svg;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="28" height="28" as="geometry"/></mxCell>`,
+			),
+		},
+		{
+			name: "html_label_img_external",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="&lt;img src=&quot;https://evil.example/p.png&quot;&gt;" style="rounded=1;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`,
+			),
+		},
+		{
+			name: "html_label_css_url",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="&lt;span style=&quot;background:url(evil.png)&quot;&gt;Hi&lt;/span&gt;" style="rounded=1;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`,
+			),
+		},
+		{
+			name: "model_background_image",
+			xml: `<mxfile><diagram id="d1" name="Page-1"><mxGraphModel backgroundImage="https://evil.example/bg.png"><root><mxCell id="0"/><mxCell id="1" parent="0"/>` +
+				`<mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>` +
+				`</root></mxGraphModel></diagram></mxfile>`,
+		},
+		{
+			name: "model_background_css_url",
+			xml: `<mxfile><diagram id="d1" name="Page-1"><mxGraphModel background="url(evil.png)"><root><mxCell id="0"/><mxCell id="1" parent="0"/>` +
+				`<mxCell id="c1" value="OK" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>` +
+				`</root></mxGraphModel></diagram></mxfile>`,
+		},
+		{
+			name: "userobject_placeholders",
+			xml: wrapDrawioCells(
+				`<UserObject id="u1" label="%p%" placeholders="1" p="&lt;img src=&quot;https://evil.example/p.png&quot;&gt;"><mxCell style="rounded=1;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></UserObject>`,
+			),
+		},
+		{
+			name: "userobject_uppercase_link",
+			xml: wrapDrawioCells(
+				`<UserObject id="u1" label="Bad" LINK="javascript:alert(1)"><mxCell style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell></UserObject>`,
+			),
+		},
+		{
+			name: "shape_stencil_compressed",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="" style="shape=stencil(rZJBCsIwEEVv07kD);" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`,
+			),
+		},
+		{
+			name: "cell_style_placeholders",
+			xml: wrapDrawioCells(
+				`<mxCell id="c1" value="%p%" style="rounded=1;html=1;placeholders=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`,
+			),
 		},
 	}
 }
@@ -264,10 +348,11 @@ func TestArchitectureDiagramsCSSXMLAndExportPNGHardening(t *testing.T) {
 	assertExportPNGFakeDrawioOnly(t, previewScript, tmp)
 	assertExportPNGFakeDrawioAndChromium(t, previewScript, tmp)
 
-	// Verify backwards-compatible 3-tuple render_diagram_svg alongside 4-tuple render_diagram_svg_checked.
+	// Verify backwards-compatible 3-tuple render_diagram_svg, starter files, and cataloged azure2 pass unquarantined.
 	cleanPath := filepath.Join(tmp, "compat.drawio")
 	if err := os.WriteFile(cleanPath, []byte(wrapDrawioCells(
-		`<mxCell id="c1" value="Compat" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`,
+		`<mxCell id="c1" value="&lt;b&gt;Compat&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:9px;color:#5F6368;&quot;&gt;OK&lt;/font&gt;" style="rounded=1;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="80" height="40" as="geometry"/></mxCell>`+
+			`<mxCell id="c2" value="" style="shape=image;image=img/lib/azure2/web/SignalR.svg;" vertex="1" parent="1"><mxGeometry x="120" y="20" width="28" height="28" as="geometry"/></mxCell>`,
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +362,14 @@ func TestArchitectureDiagramsCSSXMLAndExportPNGHardening(t *testing.T) {
 		"svg3, w3, h3 = ns['render_diagram_svg'](sys.argv[2])",
 		"svg4, w4, h4, q = ns['render_diagram_svg_checked'](sys.argv[2])",
 		"assert (svg3, w3, h3) == (svg4, w4, h4) and q == [], f'mismatch: {(w3, h3)} vs {(w4, h4, q)}'",
+		"for starter in sys.argv[3:]:",
+		"    _, _, _, qs = ns['render_diagram_svg_checked'](starter)",
+		"    assert qs == [], f'starter {starter} unexpectedly quarantined: {qs}'",
 	}, "\n")
-	if out, err := runPyScript(t, "-c", pyCompat, previewScript, cleanPath); err != nil {
+	if out, err := runPyScript(t, "-c", pyCompat, previewScript, cleanPath,
+		filepath.Join(skillDir, "assets", "starter-gcp-blueprint.drawio"),
+		filepath.Join(skillDir, "assets", "starter-multicloud-k8s.drawio"),
+	); err != nil {
 		t.Fatalf("render_diagram_svg compatibility check failed: %v\n%s", err, out)
 	}
 }

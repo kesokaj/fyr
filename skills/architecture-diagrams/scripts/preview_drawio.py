@@ -14,6 +14,8 @@ sys.dont_write_bytecode = True
 import argparse
 import base64
 import html
+import html.parser
+import json
 import math
 import pathlib
 import re
@@ -21,6 +23,22 @@ import shutil
 import subprocess
 import urllib.parse
 import xml.etree.ElementTree as ET
+
+CATALOG_PATH = pathlib.Path(__file__).resolve().parent.parent / "references" / "icon-catalog.json"
+_AZURE2_CATALOG_CACHE = None
+SAFE_LABEL_HTML_TAGS = frozenset({
+    "b", "br", "div", "em", "font", "i", "p", "small", "span", "strong", "sub", "sup", "u",
+})
+SAFE_LABEL_HTML_ATTRS = frozenset({"align", "class", "color", "dir", "face", "size", "style"})
+SAFE_MXFILE_ATTRS = frozenset({"agent", "compressed", "etag", "host", "modified", "pages", "type", "version"})
+SAFE_DIAGRAM_ATTRS = frozenset({"id", "name"})
+SAFE_MODEL_ATTRS = frozenset({
+    "arrows", "background", "connect", "dx", "dy", "fold", "grid", "gridSize",
+    "guides", "math", "page", "pageHeight", "pageScale", "pageWidth", "shadow", "tooltips",
+})
+SAFE_WRAPPER_ATTRS = frozenset({"id", "label", "link", "tooltip"})
+SAFE_CELL_ATTRS = frozenset({"connectable", "edge", "id", "parent", "source", "style", "target", "value", "vertex"})
+SAFE_MODEL_NUM_RE = re.compile(r"^[0-9.+-]+$")
 
 SAFE_COLOR_RE = re.compile(r"^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|none)$")
 SAFE_DASH_RE = re.compile(r"^[0-9.,\s]+$")
@@ -44,8 +62,10 @@ def _css_unescape(val):
         cp = int(m.group(1), 16)
         return chr(cp) if 0 < cp <= 0x10FFFF else "\ufffd"
 
-    out = re.sub(r"\\(?:\r\n|[\r\n\f])", "", val)
-    out = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", _hex_sub, out)
+    # CSS Syntax Level 3 § 3.3: normalize CRLF/CR/FF to LF before escape handling.
+    out = val.replace("\r\n", "\n").replace("\r", "\n").replace("\f", "\n").replace("\x00", "\ufffd")
+    out = out.replace("\\\n", "")
+    out = re.sub(r"\\([0-9a-fA-F]{1,6})[ \t\n]?", _hex_sub, out)
     return re.sub(r"\\(.)", r"\1", out)
 
 
@@ -291,13 +311,15 @@ def render_stencil_badge(x, y, w, h, st):
                     f'preserveAspectRatio="xMidYMid meet" href="data:image/svg+xml;base64,{clean_b64}"/>'
                 )
             return _bad_image_badge(x, y, w, h)
-        if img.startswith("img/lib/azure2/") and img.endswith(".svg") and ".." not in img and "\\" not in img:
-            bg = "#0078D4"
-            tag = pathlib.Path(img).stem[:3].upper()
-            return (
-                f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="5" fill="{esc_attr(bg)}"/>'
-                f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">{html.escape(tag)}</text>'
-            )
+        if img.startswith("img/lib/azure2/"):
+            azure2 = _load_azure2_catalog()
+            if azure2 is not None and img in azure2:
+                bg = "#0078D4"
+                tag = pathlib.Path(img).stem[:3].upper()
+                return (
+                    f'  <rect x="{x:.1f}" y="{y:.1f}" width="{w:.1f}" height="{h:.1f}" rx="5" fill="{esc_attr(bg)}"/>'
+                    f'  <text x="{x + w/2:.1f}" y="{y + h/2 + 3:.1f}" text-anchor="middle" font-size="7.5" font-weight="700" fill="#FFFFFF">{html.escape(tag)}</text>'
+                )
         return _bad_image_badge(x, y, w, h)
 
     if shape == "mxgraph.gcp2.users":
@@ -400,32 +422,177 @@ def _is_unsafe_drawio_link(link):
     )
 
 
-def _check_cell_image_quarantine(dname, cid, cell, reasons):
-    st, _ = parse_style(cell.get("style", ""))
+def _load_azure2_catalog():
+    global _AZURE2_CATALOG_CACHE
+    if _AZURE2_CATALOG_CACHE is None:
+        try:
+            cat = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+            paths = cat.get("azure2", {}).get("svg_paths")
+            if isinstance(paths, list) and all(isinstance(p, str) for p in paths):
+                _AZURE2_CATALOG_CACHE = frozenset(paths)
+            else:
+                _AZURE2_CATALOG_CACHE = False
+        except (OSError, ValueError, TypeError):
+            _AZURE2_CATALOG_CACHE = False
+    return _AZURE2_CATALOG_CACHE if _AZURE2_CATALOG_CACHE is not False else None
+
+
+class _SafeLabelHTMLParser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.bad_reasons = []
+
+    def _check_tag(self, tag, attrs):
+        tl = (tag or "").lower()
+        if tl not in SAFE_LABEL_HTML_TAGS:
+            self.bad_reasons.append(f"disallowed HTML tag <{tag}>")
+        for k, v in attrs:
+            kl = (k or "").lower()
+            if kl not in SAFE_LABEL_HTML_ATTRS:
+                self.bad_reasons.append(f"disallowed HTML attr {k!r} on <{tag}>")
+                continue
+            if not v:
+                continue
+            is_style = kl == "style"
+            if _svg_has_unsafe_scheme(v, decode_css=is_style) or _svg_has_external_url(v, decode_css=is_style):
+                self.bad_reasons.append(f"unsafe URI in HTML attr {k!r}")
+            elif is_style and _svg_has_disallowed_css(v):
+                self.bad_reasons.append("disallowed CSS in HTML style attr")
+
+    def handle_starttag(self, tag, attrs):
+        self._check_tag(tag, attrs)
+
+    def handle_startendtag(self, tag, attrs):
+        self._check_tag(tag, attrs)
+
+    def handle_decl(self, decl):
+        self.bad_reasons.append("disallowed HTML declaration")
+
+    def handle_pi(self, data):
+        self.bad_reasons.append("disallowed HTML processing instruction")
+
+    def unknown_decl(self, data):
+        self.bad_reasons.append("disallowed HTML declaration")
+
+
+def _check_html_label_quarantine(dname, cid, text, is_html, reasons):
+    if not text:
+        return
+    if not is_html and "<" not in text:
+        return
+    parser = _SafeLabelHTMLParser()
+    parser.feed(text)
+    parser.close()
+    for tag in re.findall(r"<\s*/?\s*([a-zA-Z][a-zA-Z0-9:-]*)", text):
+        if tag.lower() not in SAFE_LABEL_HTML_TAGS:
+            parser.bad_reasons.append(f"disallowed HTML tag <{tag}>")
+    if re.search(r"<\s*[!?]", text):
+        parser.bad_reasons.append("disallowed HTML declaration/comment/PI")
+    if parser.bad_reasons:
+        reasons.append(f"[{dname}] {cid}: unsafe HTML label ({parser.bad_reasons[0]})")
+
+
+def _check_cell_geometry_quarantine(dname, cid, cell, reasons):
+    if (cell.text or "").strip():
+        reasons.append(f"[{dname}] {cid}: unexpected text inside <mxCell>")
+    geom_count = 0
+    for ch in list(cell):
+        if ch.tag != "mxGeometry":
+            reasons.append(f"[{dname}] {cid}: disallowed child <{ch.tag}> inside <mxCell>")
+            continue
+        geom_count += 1
+        if geom_count > 1:
+            reasons.append(f"[{dname}] {cid}: multiple <mxGeometry> children inside <mxCell>")
+        for gch in list(ch):
+            if gch.tag in ("mxPoint", "mxRectangle"):
+                if list(gch):
+                    reasons.append(f"[{dname}] {cid}: disallowed nested children inside <{gch.tag}>")
+            elif gch.tag == "Array":
+                for ach in list(gch):
+                    if ach.tag != "mxPoint" or list(ach):
+                        reasons.append(f"[{dname}] {cid}: disallowed child <{ach.tag}> inside <Array>")
+            else:
+                reasons.append(f"[{dname}] {cid}: disallowed child <{gch.tag}> inside <mxGeometry>")
+
+
+def _check_cell_image_quarantine(dname, cid, cell, reasons, wrapper=None):
+    for ck in cell.attrib:
+        if ck not in SAFE_CELL_ATTRS:
+            reasons.append(f"[{dname}] {cid}: disallowed attribute {ck!r} on <mxCell>")
+    style_raw = cell.get("style", "")
+    if re.search(r"\bstencil\s*\(", style_raw.lower()) or re.search(r"\bstencil\s*\(", _css_unescape(style_raw).lower()):
+        reasons.append(f"[{dname}] {cid}: disallowed stencil() in cell style")
+    st, bare = parse_style(style_raw)
+    if "placeholders" in {b.lower() for b in bare} or (st.get("placeholders") or "0").strip() not in ("", "0"):
+        reasons.append(f"[{dname}] {cid}: disallowed placeholders in cell style")
     img = st.get("image", "")
-    if not img:
-        return
-    if img.startswith("data:image/svg+xml,"):
-        if sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):]) is None:
-            reasons.append(f"[{dname}] {cid}: rejected inline SVG in image=")
-    elif img.startswith("img/lib/azure2/") and img.endswith(".svg") and ".." not in img and "\\" not in img:
-        return
-    else:
-        reasons.append(f"[{dname}] {cid}: disallowed image= value")
+    if img:
+        if img.startswith("data:image/svg+xml,"):
+            if sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):]) is None:
+                reasons.append(f"[{dname}] {cid}: rejected inline SVG in image=")
+        elif img.startswith("img/lib/azure2/"):
+            azure2 = _load_azure2_catalog()
+            if azure2 is None or img not in azure2:
+                reasons.append(f"[{dname}] {cid}: unallowlisted azure2 image= value")
+        else:
+            reasons.append(f"[{dname}] {cid}: disallowed image= value")
+    for k, v in st.items():
+        if k == "image" or not v:
+            continue
+        if _svg_has_unsafe_scheme(v, decode_css=True) or _svg_has_external_url(v, decode_css=True) or _svg_has_disallowed_css(v):
+            reasons.append(f"[{dname}] {cid}: disallowed URI/CSS in style key {k!r}")
+    for tok in bare:
+        if _svg_has_unsafe_scheme(tok, decode_css=True) or _svg_has_external_url(tok, decode_css=True) or _svg_has_disallowed_css(tok):
+            reasons.append(f"[{dname}] {cid}: disallowed URI/CSS in bare style token")
+    is_html = st.get("html") == "1"
+    _check_html_label_quarantine(dname, cid, cell.get("value") or "", is_html, reasons)
+    if wrapper is not None:
+        if (wrapper.text or "").strip():
+            reasons.append(f"[{dname}] {cid}: unexpected text inside <{wrapper.tag}>")
+        for wk in wrapper.attrib:
+            if wk not in SAFE_WRAPPER_ATTRS:
+                reasons.append(f"[{dname}] {cid}: disallowed attribute {wk!r} on <{wrapper.tag}>")
+        _check_html_label_quarantine(dname, cid, wrapper.get("label") or "", is_html, reasons)
+        tooltip = wrapper.get("tooltip") or ""
+        if tooltip:
+            _check_html_label_quarantine(dname, cid, tooltip, True, reasons)
+    _check_cell_geometry_quarantine(dname, cid, cell, reasons)
 
 
 def _collect_quarantine_reasons(diagrams):
     reasons = []
     for diag in diagrams:
         dname = diag.get("name", diag.get("id", "diagram"))
-        model = diag.find("mxGraphModel")
-        if model is None:
-            reasons.append(f"[{dname}] missing uncompressed <mxGraphModel>")
+        for dk in diag.attrib:
+            if dk not in SAFE_DIAGRAM_ATTRS:
+                reasons.append(f"[{dname}] disallowed attribute {dk!r} on <diagram>")
+        if (diag.text or "").strip():
+            reasons.append(f"[{dname}] stray or compressed text inside <diagram>")
+        diag_children = list(diag)
+        if len(diag_children) != 1 or diag_children[0].tag != "mxGraphModel":
+            reasons.append(f"[{dname}] expected exact single <mxGraphModel> inside <diagram>")
             continue
-        rnode = model.find("root")
-        if rnode is None:
-            reasons.append(f"[{dname}] missing <root> inside <mxGraphModel>")
+        model = diag_children[0]
+        if (model.text or "").strip() or (model.tail or "").strip():
+            reasons.append(f"[{dname}] unexpected text around <mxGraphModel>")
+        for mk, mv in model.attrib.items():
+            if mk not in SAFE_MODEL_ATTRS:
+                reasons.append(f"[{dname}] disallowed attribute {mk!r} on <mxGraphModel>")
+            elif mk == "background":
+                if mv and not SAFE_COLOR_RE.match(mv.strip()):
+                    reasons.append(f"[{dname}] disallowed background attribute on <mxGraphModel>")
+            elif mk == "math":
+                if mv.strip() not in ("", "0"):
+                    reasons.append(f"[{dname}] disallowed math attribute on <mxGraphModel>")
+            elif mv and not SAFE_MODEL_NUM_RE.match(mv.strip()):
+                reasons.append(f"[{dname}] disallowed value in <mxGraphModel> attribute {mk!r}")
+        model_children = list(model)
+        if len(model_children) != 1 or model_children[0].tag != "root":
+            reasons.append(f"[{dname}] expected exact single <root> inside <mxGraphModel>")
             continue
+        rnode = model_children[0]
+        if (rnode.text or "").strip() or (rnode.tail or "").strip():
+            reasons.append(f"[{dname}] unexpected text around <root>")
         for node in list(rnode):
             if node.tag == "mxCell":
                 _check_cell_image_quarantine(dname, node.get("id") or "", node, reasons)
@@ -440,7 +607,9 @@ def _collect_quarantine_reasons(diagrams):
                         f"[{dname}] <{node.tag}> id={node.get('id')!r}: expected exactly 1 nested <mxCell>"
                     )
                 for sub in sub_cells:
-                    _check_cell_image_quarantine(dname, sub.get("id") or node.get("id") or "", sub, reasons)
+                    _check_cell_image_quarantine(
+                        dname, sub.get("id") or node.get("id") or "", sub, reasons, wrapper=node
+                    )
             else:
                 reasons.append(f"[{dname}] disallowed element <{node.tag}> inside <root>")
     return reasons
@@ -467,6 +636,13 @@ def render_diagram_svg_checked(drawio_path):
     quarantine_reasons = []
     if root.tag != "mxfile":
         quarantine_reasons.append(f"unexpected root element <{root.tag}>")
+    if (root.text or "").strip():
+        quarantine_reasons.append(f"unexpected text inside <{root.tag}>")
+    for rk, rv in root.attrib.items():
+        if rk not in SAFE_MXFILE_ATTRS:
+            quarantine_reasons.append(f"disallowed attribute {rk!r} on <{root.tag}>")
+        elif rk == "compressed" and rv.strip().lower() not in ("", "false", "0"):
+            quarantine_reasons.append(f"disallowed compressed={rv!r} on <{root.tag}>")
     for child in list(root):
         if child.tag != "diagram":
             quarantine_reasons.append(f"disallowed element <{child.tag}> inside <{root.tag}>")
