@@ -8,7 +8,7 @@
 
 ## Now
 
-`PLAN-2026-12-16-1134-plan-v11-7-0-backlog-cleanup-v11-7-1-patch-relea` — Wave 1 (parallel 1A–1F via `workflows/phase_loop.py`):
+`PLAN-2026-12-16-1134-plan-v11-7-0-backlog-cleanup-v11-7-1-patch-relea` — Wave 1 (parallel 1A–1F via `/swarm`, `/goal`, and `/fyr-handoff` auto-continue):
 
 - [ ] Phase 1A (`hooks-guard`): harden `stripShellQuoteEscapes`/`rawSegHasCurlRCParamAssign`/`hook_workflow.go`, gate Turn-0 `allowAutoContinue` + `ctx != nil` guard, add fail-open `_ =` comment
 - [ ] Phase 1B (`models-policy`): harden `policyNormalizeModelID` + `LoadCatalog`/`ModelIDRe`, delete dead helpers, add fallback-only `RolePreference` lifecycle check, split `policy_cli.go`/`policy_pick.go`
