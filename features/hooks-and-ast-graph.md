@@ -29,7 +29,7 @@ sequenceDiagram
     Hook-->>Agy: allow, [VERIFY_STAMP], or [INTENT_DRIFT] continue
 ```
 
-At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, dirty Go count, and a 1-line partial-scaffold advisory when `.agents/` lacks root `AGENTS.md`. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v15`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
+At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, dirty Go count, and a 1-line partial-scaffold advisory when `.agents/` lacks root `AGENTS.md`. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v16`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
 
 ## Pure-Go AST and Markdown symbol graph
 

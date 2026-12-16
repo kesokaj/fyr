@@ -789,7 +789,7 @@ func TestArchitectureDiagramsNoPycacheBarePython(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	scripts := []string{"drawio_icons.py", "validate_drawio.py", "preview_drawio.py"}
+	scripts := []string{"drawio_icons.py", "validate_drawio.py", "preview_drawio.py", "svg_validate.py"}
 	for _, s := range scripts {
 		b, err := os.ReadFile(filepath.Join(skillDir, "scripts", s))
 		if err != nil {
@@ -818,7 +818,7 @@ func TestArchitectureDiagramsNoPycacheBarePython(t *testing.T) {
 	// 1. AST check: top-level sys.dont_write_bytecode = True and zero cross-script imports.
 	astProbe := strings.Join([]string{
 		"import ast, pathlib, sys",
-		"scripts = {'drawio_icons', 'validate_drawio', 'preview_drawio'}",
+		"scripts = {'drawio_icons', 'validate_drawio', 'preview_drawio', 'svg_validate'}",
 		"for p in sys.argv[1:]:",
 		"    tree = ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p)",
 		"    has_flag = False",
@@ -843,6 +843,7 @@ func TestArchitectureDiagramsNoPycacheBarePython(t *testing.T) {
 		filepath.Join(tmp, "scripts", "drawio_icons.py"),
 		filepath.Join(tmp, "scripts", "validate_drawio.py"),
 		filepath.Join(tmp, "scripts", "preview_drawio.py"),
+		filepath.Join(tmp, "scripts", "svg_validate.py"),
 	); err != nil {
 		t.Fatalf("AST bytecode/standalone check failed: %v\n%s", err, out)
 	}
@@ -880,6 +881,7 @@ func TestArchitectureDiagramsNoPycacheBarePython(t *testing.T) {
 		filepath.Join(tmp, "scripts", "drawio_icons.py"),
 		filepath.Join(tmp, "scripts", "validate_drawio.py"),
 		filepath.Join(tmp, "scripts", "preview_drawio.py"),
+		filepath.Join(tmp, "scripts", "svg_validate.py"),
 	); err != nil {
 		t.Fatalf("bare python3 import/dont_write_bytecode probe failed: %v\n%s", err, out)
 	}

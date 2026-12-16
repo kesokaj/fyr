@@ -82,3 +82,4 @@ When diagramming AWS, Azure, Kubernetes, Docker, on-prem Linux, or hybrid archit
 | `scripts/drawio_icons.py` | Search verified icons, emit Product Card XML, resolve `icon=` tokens | Steps 2 & 4 |
 | `scripts/validate_drawio.py` | Validate XML, bounds, overlaps, orthogonal routing, and verified Draw.io shapes | Step 5 |
 | `scripts/preview_drawio.py` | Render structural SVG preview (and optional Chrome/Draw.io PNG) for visual inspection | Step 6 |
+| `scripts/svg_validate.py` | Shared inline SVG XML and CSS validation helpers loaded by `validate_drawio.py` and `preview_drawio.py` | Steps 5–6 |

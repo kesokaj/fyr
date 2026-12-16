@@ -60,7 +60,7 @@ PYEOF
 func assertCSSXMLValidationContract(t *testing.T, skillDir, validateScript, previewScript string) {
 	t.Helper()
 	pyCheck := strings.Join([]string{
-		"import base64, json, pathlib, runpy, sys",
+		"import ast, base64, json, pathlib, runpy, sys",
 		"cat = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))",
 		"assert len(cat['gcp_svg']) == 48, f\"expected 48 gcp_svg icons, got {len(cat['gcp_svg'])}\"",
 		"bad_payloads = [",
@@ -92,6 +92,11 @@ func assertCSSXMLValidationContract(t *testing.T, skillDir, validateScript, prev
 		`    ("url_squote_frag", b'<svg xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="grad"/></defs><style>rect{fill:url(\'#grad\')}</style><rect width="10" height="10" mask-image="url(\'#grad\')"/></svg>'),`,
 		"]",
 		"for script_path in sys.argv[2:]:",
+		"    tree = ast.parse(pathlib.Path(script_path).read_text(encoding='utf-8'), filename=script_path)",
+		"    defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}",
+		"    if pathlib.Path(script_path).name != 'svg_validate.py':",
+		"        for dup in ('validate_inline_svg_xml', '_css_unescape', '_svg_has_disallowed_css'):",
+		"            assert dup not in defined, f'{script_path}: duplicated {dup} (must share svg_validate.py)'",
 		"    ns = runpy.run_path(script_path)",
 		"    fn = ns['validate_inline_svg_xml']",
 		"    attrs = ns['SVG_FUNCIRI_ATTRS']",
@@ -110,6 +115,7 @@ func assertCSSXMLValidationContract(t *testing.T, skillDir, validateScript, prev
 	}, "\n")
 	if out, err := runPyScript(t, "-c", pyCheck,
 		filepath.Join(skillDir, "references", "icon-catalog.json"),
+		filepath.Join(skillDir, "scripts", "svg_validate.py"),
 		validateScript,
 		previewScript,
 	); err != nil {

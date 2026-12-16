@@ -416,7 +416,7 @@ func resolveExplicitDreamModel(home, model string) (string, error) {
 			return "", fmt.Errorf("load model catalog: %w", catErr)
 		}
 		if ok {
-			resolved = models.ResolveCatalogModelID(cat, model)
+			resolved = models.ResolveCatalogModelID(cat, resolved)
 		}
 	}
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
