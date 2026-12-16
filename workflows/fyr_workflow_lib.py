@@ -1066,11 +1066,22 @@ def _open_agents_dir_fd(root):
         if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
             return None
         cur_fd = os.open(base, dir_flags)
-        fst = os.fstat(cur_fd)
-        if not stat.S_ISDIR(fst.st_mode) or (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino):
-            os.close(cur_fd)
-            return None
     except OSError:
+        return None
+    ok = False
+    try:
+        fst = os.fstat(cur_fd)
+        if stat.S_ISDIR(fst.st_mode) and (fst.st_dev, fst.st_ino) == (st.st_dev, st.st_ino):
+            ok = True
+    except OSError:
+        return None
+    finally:
+        if not ok:
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
+    if not ok:
         return None
     for seg, mode in ((".agents", 0o755), ("scratch", 0o755), ("agents", 0o700)):
         try:
@@ -1078,7 +1089,10 @@ def _open_agents_dir_fd(root):
         except OSError:
             nxt = None
         finally:
-            os.close(cur_fd)
+            try:
+                os.close(cur_fd)
+            except OSError:
+                pass
         if nxt is None:
             return None
         cur_fd = nxt
@@ -1089,7 +1103,7 @@ def _valid_agents_gc_marker_doc(doc):
     if not isinstance(doc, dict) or not set(doc).issubset(_GC_MARKER_KEYS):
         return False
     ver = doc.get("version")
-    if isinstance(ver, bool) or ver != 1 or doc.get("mode") != "children":
+    if not (isinstance(ver, int) and not isinstance(ver, bool)) or ver != 1 or doc.get("mode") != "children":
         return False
     for key in ("producer", "created_at", "ttl"):
         val = doc.get(key)
@@ -1107,7 +1121,7 @@ def _valid_agents_gc_marker_doc(doc):
     if dt.tzinfo is None:
         return False
     pid = doc.get("owner_pid", 0)
-    if isinstance(pid, bool) or not isinstance(pid, int) or pid < 0:
+    if not (isinstance(pid, int) and not isinstance(pid, bool)) or pid < 0:
         return False
     if "strip_paths" in doc:
         strip = doc["strip_paths"]

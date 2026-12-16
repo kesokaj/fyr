@@ -117,6 +117,10 @@ def validate_inline_svg_xml(raw_bytes):
             is_xmlns = attr_local == "xmlns" or attr_name.startswith("xmlns:") or attr_name.startswith("{http://www.w3.org/2000/xmlns/}")
             if not is_xmlns and _svg_has_external_url(attr_val, decode_css=is_css_attr):
                 return False, f"external URL in attribute {attr_local!r} is not allowed"
+            if not is_xmlns and attr_local in ("href", "src"):
+                target = attr_val.strip()
+                if target and not target.startswith("#"):
+                    return False, f"non-fragment URL in attribute {attr_local!r} is not allowed"
             if is_css_attr and _svg_has_disallowed_css(attr_val):
                 return False, f"disallowed CSS @import or non-fragment url() in attribute {attr_local!r}"
         for txt in (el.text, el.tail):

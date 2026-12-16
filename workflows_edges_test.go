@@ -5152,6 +5152,53 @@ try:
     assert open(os.path.join(agents_wrong, "reviewer-still-works.md"), "r", encoding="utf-8").read() == "ok\n"
 finally:
     os.chdir(orig_cwd)
+
+# 7. _valid_agents_gc_marker_doc strictly requires int (not bool, not float) for version and owner_pid.
+base_doc = {"version": 1, "mode": "children", "producer": "agents", "created_at": past, "ttl": "7d", "owner_pid": 0}
+assert wf._valid_agents_gc_marker_doc(dict(base_doc)) is True
+assert wf._valid_agents_gc_marker_doc({**base_doc, "owner_pid": 42}) is True
+for bad_ver in (1.0, True, False, "1", 2, None):
+    assert wf._valid_agents_gc_marker_doc({**base_doc, "version": bad_ver}) is False, f"accepted bad version {bad_ver!r}"
+for bad_pid in (0.0, 1.0, True, False, -1, "0"):
+    assert wf._valid_agents_gc_marker_doc({**base_doc, "owner_pid": bad_pid}) is False, f"accepted bad owner_pid {bad_pid!r}"
+
+ws_float = os.path.join(base, "ws-float-version")
+agents_float = os.path.join(ws_float, ".agents", "scratch", "agents")
+os.makedirs(agents_float, exist_ok=True)
+float_path = os.path.join(agents_float, ".fyr-gc.json")
+float_raw = json.dumps({**base_doc, "version": 1.0})
+open(float_path, "w", encoding="utf-8").write(float_raw)
+assert wf.ensure_agents_gc_marker(ws_float) is False
+assert open(float_path, "r", encoding="utf-8").read() == float_raw
+
+# 8. _open_agents_dir_fd closes cur_fd on os.fstat OSError and dev/ino mismatch with zero leaked/double-closed FDs.
+ws_fd_err = os.path.join(base, "ws-fd-err")
+os.makedirs(ws_fd_err, exist_ok=True)
+real_open, real_fstat, real_close = os.open, os.fstat, os.close
+
+def _assert_no_fd_leak(fstat_fn, label):
+    opened, closed = [], []
+    def tracked_open(path, flags, *rest, **kw):
+        fd = real_open(path, flags, *rest, **kw)
+        opened.append(fd)
+        return fd
+    def tracked_close(fd):
+        closed.append(fd)
+        return real_close(fd)
+    os.open, os.fstat, os.close = tracked_open, fstat_fn, tracked_close
+    try:
+        assert wf._open_agents_dir_fd(ws_fd_err) is None, f"{label}: expected None"
+    finally:
+        os.open, os.fstat, os.close = real_open, real_fstat, real_close
+    assert opened, f"{label}: expected os.open to be called"
+    assert opened == closed, f"{label}: fd mismatch opened={opened} closed={closed}"
+
+_assert_no_fd_leak(lambda fd: (_ for _ in ()).throw(OSError("injected fstat error")), "fstat_oserror")
+class _FakeStat:
+    st_mode = stat.S_IFDIR | 0o755
+    st_dev = -1
+    st_ino = -1
+_assert_no_fd_leak(lambda fd: _FakeStat(), "fstat_dev_ino_mismatch")
 `
 	if out, err := exec.Command("python3", "-B", "-c", pyMarkerTest, absLib, base).CombinedOutput(); err != nil {
 		t.Fatalf("TestWorkflowEnsureAgentsGCMarker failed: %v\n%s", err, out)
