@@ -101,6 +101,9 @@ func compassIsSubagentCtx(ctx context.Context, db *sql.DB, convID string) bool {
 	if db == nil {
 		return false
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var role string
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(agent_role, '') FROM session_meta WHERE conversation_id = ?`, convID).Scan(&role); err == nil {
 		if r := strings.TrimSpace(role); r != "" && !strings.EqualFold(r, "main") {

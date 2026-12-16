@@ -235,7 +235,7 @@ func finalizeParallelSections(ctx context.Context, o Options, sc *Scope, dir str
 	if ctx.Err() != nil {
 		return nil, telemetry.TurnBannerMeta{}
 	}
-	return buildParallelTurnSections(o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
+	return buildParallelTurnSections(ctx, o, sc, dir, in, state, modelID, sliceOut.dirtySummary, sliceOut.fastPath)
 }
 
 func completeTurnCompactionReprime(ctx context.Context, sc *Scope, dir string, in HookInput, state readledger.SessionState, meta telemetry.TurnBannerMeta, sysMsg string) {
@@ -292,7 +292,7 @@ func buildTurnCompactRehydrate(o Options, sc *Scope, dir string, in HookInput, s
 	return BuildCompactRehydrateSection(rehydrateRoot, convID, max(1, state.GenerationID), brainRep)
 }
 
-func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID, dirtySummary string, fastPath bool) ([]string, telemetry.TurnBannerMeta) {
+func buildParallelTurnSections(ctx context.Context, o Options, sc *Scope, dir string, in HookInput, state readledger.SessionState, modelID, dirtySummary string, fastPath bool) ([]string, telemetry.TurnBannerMeta) {
 	var sections []string
 	var meta telemetry.TurnBannerMeta
 	if state.Compacted {
@@ -305,7 +305,13 @@ func buildParallelTurnSections(o Options, sc *Scope, dir string, in HookInput, s
 		sections = append(sections, dirtySummary)
 		meta.DirtyFastPath = true
 	}
-	if warnFull, warnShort := dedupContextKnee(o.Home, sc, resolveHookConvID(state, in.ConversationID), modelID, state, true); warnFull != "" {
+	convID := resolveHookConvID(state, in.ConversationID)
+	var db *sql.DB
+	if sc != nil {
+		db = sc.St.DB()
+	}
+	allowAutoContinue := !compassIsSubagentCtx(ctx, db, convID)
+	if warnFull, warnShort := dedupContextKnee(o.Home, sc, convID, modelID, state, allowAutoContinue); warnFull != "" {
 		sections = append(sections, warnFull)
 		meta.ContextKneeWarning = warnShort
 	}

@@ -265,7 +265,9 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 
 func rawSegHasCurlRCParamAssign(s string) bool {
 	clean := strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(s)
-	return strings.Contains(clean, "$((") || strings.Contains(clean, "$[") || strings.Contains(clean, "${")
+	return strings.Contains(clean, "$(") || strings.Contains(clean, "$[") ||
+		strings.Contains(clean, "${") || strings.Contains(clean, "`") ||
+		strings.Contains(clean, "<(") || strings.Contains(clean, ">(")
 }
 
 func hasCurlRCEnvAssignToken(toks []string) bool {

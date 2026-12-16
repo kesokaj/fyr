@@ -199,6 +199,7 @@ func rawTokenMatchesCurlRPCService(raw string) bool {
 }
 
 func stripShellQuoteEscapes(s string) string {
+	s = strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(s)
 	return strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
 }
 

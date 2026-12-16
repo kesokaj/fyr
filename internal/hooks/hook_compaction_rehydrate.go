@@ -73,7 +73,7 @@ func removeConsumedCompactLedger(root, convID string) {
 	if _, err := gc.RemoveFileSafe(scratchDir, filepath.Base(ledgerPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	_ = gc.RemoveManifestEntry(root, ledgerPath)
+	_ = gc.RemoveManifestEntry(root, ledgerPath) // fail-open: manifest cleanup is best-effort after ledger deletion
 }
 
 func collapseRehydrateToken(s string) string {

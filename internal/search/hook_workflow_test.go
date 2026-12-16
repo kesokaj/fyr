@@ -552,3 +552,87 @@ func TestHookWorkflowWorkspaceDotDotSymlinkEscape(t *testing.T) {
 		t.Fatalf("symlink/../outside.py: got %+v, want deny [MODEL_OVERRIDE]", d)
 	}
 }
+
+func TestHookWorkflowDualScriptKeysAndGuardedRemediationHints(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	seedStrictGemini4PolicyAndCatalog(t, home)
+	wsDir := t.TempDir()
+	okPy := filepath.Join(wsDir, "ok.py")
+	if err := os.WriteFile(okPy, []byte("print('ok')\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Conflicting dual Script/ScriptPath keys and non-string script args must deny fail-closed.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"Script+ScriptPath", map[string]any{"Script": "print('a')", "ScriptPath": okPy, "Description": "dual"}},
+		{"script+scriptPath", map[string]any{"script": "print('a')", "scriptPath": okPy, "Description": "dual lower"}},
+		{"Script+script", map[string]any{"Script": "print('a')", "script": "print('b')", "Description": "dual inline"}},
+		{"ScriptPath+script_path", map[string]any{"ScriptPath": okPy, "script_path": okPy, "Description": "dual path"}},
+		{"non-string Script", map[string]any{"Script": 42, "Description": "non-string"}},
+	} {
+		d := runPreToolHookInDir(t, home, wsDir, "gemini-4-neon-high", "run_workflow", tc.args)
+		if d.Decision != "deny" || !strings.Contains(d.Reason, "[MODEL_OVERRIDE]") {
+			t.Errorf("%s: got %+v, want deny [MODEL_OVERRIDE]", tc.name, d)
+		}
+	}
+
+	// Must-allow: single populated key with empty/nil counterpart.
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"Script with empty ScriptPath", map[string]any{"Script": "print('ok')", "ScriptPath": "", "Description": "single inline"}},
+		{"ScriptPath with nil Script", map[string]any{"Script": nil, "ScriptPath": okPy, "Description": "single path"}},
+	} {
+		d := runPreToolHookInDir(t, home, wsDir, "gemini-4-neon-high", "run_workflow", tc.args)
+		if d.Decision != "allow" {
+			t.Errorf("%s: got %+v, want allow", tc.name, d)
+		}
+	}
+
+	// 2. Under restrictive policy, guarded and dynamic-type subagent denials omit contradictory
+	// "use an allowed concrete model" and "or \"pro\"" remediation advice.
+	for _, tc := range []struct {
+		name, script, wantTag string
+	}{
+		{"guarded tier pro", `await agent(prompt="R", schema={"type":"string"}, type_name="reviewer", model="pro")`, "[MODEL_POLICY]"},
+		{"guarded flash", `await agent(prompt="R", schema={"type":"string"}, type_name="reviewer", model="flash")`, "[MODEL_POLICY]"},
+		{"guarded concrete", `await agent(prompt="R", schema={"type":"string"}, type_name="reviewer", model="gemini-4-neon-high")`, "[MODEL_OVERRIDE]"},
+		{"dynamic tier pro", `t = "reviewer"; await agent(prompt="R", schema={"type":"string"}, type_name=t, model="pro")`, "[MODEL_POLICY]"},
+		{"dynamic flash", `t = "reviewer"; await agent(prompt="R", schema={"type":"string"}, type_name=t, model="flash")`, "[MODEL_POLICY]"},
+		{"dynamic concrete", `t = "reviewer"; await agent(prompt="R", schema={"type":"string"}, type_name=t, model="gemini-4-neon-high")`, "[MODEL_OVERRIDE]"},
+	} {
+		d := runPreToolHookForTest(t, home, "gemini-4-neon-high", "run_workflow", map[string]any{"Script": tc.script, "Description": tc.name})
+		if d.Decision != "deny" || !strings.Contains(d.Reason, tc.wantTag) {
+			t.Fatalf("%s: got %+v, want deny %s", tc.name, d, tc.wantTag)
+		}
+		if strings.Contains(d.Reason, "use an allowed concrete model") || strings.Contains(d.Reason, `or "pro"`) || strings.Contains(d.Reason, `"pro" or`) {
+			t.Errorf("%s: contradictory remediation advice in %q", tc.name, d.Reason)
+		}
+		if !strings.Contains(d.Reason, `"inherit"`) {
+			t.Errorf("%s: expected inherit remediation in %q", tc.name, d.Reason)
+		}
+	}
+
+	// Contrast: unguarded subagent (explorer) under restrictive policy still allows concrete models and advises them.
+	expDeny := runPreToolHookForTest(t, home, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"Script":      `await agent(prompt="S", schema={"type":"string"}, type_name="explorer", model="pro")`,
+		"Description": "unguarded pro deny",
+	})
+	if expDeny.Decision != "deny" || !strings.Contains(expDeny.Reason, "use an allowed concrete model") {
+		t.Errorf("unguarded explorer tier deny: got %+v, want concrete-model advice", expDeny)
+	}
+	// Unrestricted policy preserves "(or \"pro\" on fast turns)" on guarded concrete override.
+	noPolHome := t.TempDir()
+	unrestricted := runPreToolHookForTest(t, noPolHome, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"Script":      `await agent(prompt="R", schema={"type":"string"}, type_name="reviewer", model="gemini-4-neon-high")`,
+		"Description": "unrestricted guarded concrete",
+	})
+	if unrestricted.Decision != "deny" || !strings.Contains(unrestricted.Reason, `or "pro" on fast turns`) {
+		t.Errorf("unrestricted guarded concrete deny: got %+v, want fast-turn pro hint", unrestricted)
+	}
+}

@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/conversations"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -2009,5 +2010,71 @@ func TestSessionStartGCAndTrim(t *testing.T) {
 	tight := FitSessionStartCapsule(&tightCap, 160)
 	if len(tight) > 160 || tightCap.GC != "" {
 		t.Fatalf("FitSessionStartCapsule did not drop GC when tight: len=%d gc=%q", len(tight), tightCap.GC)
+	}
+}
+
+func TestCompassIsSubagentCtxNilContextAndTurn0AutoContinue(t *testing.T) {
+	t.Parallel()
+	mock := &stopStampMockDB{
+		roles: map[string]string{
+			"conv-builder": "builder",
+			"conv-main":    "main",
+		},
+	}
+	db := newStopStampMockDB(t, mock)
+
+	// 1. compassIsSubagentCtx tolerates nil ctx without panicking and still checks persisted agent_role.
+	if compassIsSubagentCtx(nil, nil, "conv-builder") {
+		t.Fatal("compassIsSubagentCtx(nil, nil, ...) = true, want false")
+	}
+	if !compassIsSubagentCtx(nil, db, "conv-builder") {
+		t.Fatal("compassIsSubagentCtx(nil, db, conv-builder) = false, want true")
+	}
+	if compassIsSubagentCtx(nil, db, "conv-main") {
+		t.Fatal("compassIsSubagentCtx(nil, db, conv-main) = true, want false")
+	}
+	if compassIsSubagentCtx(nil, db, "conv-unknown") {
+		t.Fatal("compassIsSubagentCtx(nil, db, conv-unknown) = true, want false")
+	}
+
+	// 2. Turn-0 buildParallelTurnSections suppresses auto-continue cue for parentless non-audit subagents
+	// (via ctx AgentName or persisted session_meta.agent_role) while keeping it for main sessions.
+	home := t.TempDir()
+	root := t.TempDir()
+	if err := conversations.SaveContinuationConfig(home, conversations.ContinuationConfig{
+		Enabled:         true,
+		MaxHops:         4,
+		OnPreCompact:    true,
+		OnPhaseBoundary: true,
+		ModelPolicy:     "inherit",
+	}); err != nil {
+		t.Fatalf("SaveContinuationConfig: %v", err)
+	}
+	const kneeModel = "gemini-4-neon-high"
+	sc := &Scope{St: &Store{SQLDB: db}, Projects: []string{root}}
+	o := Options{Home: home}
+
+	cases := []struct {
+		name     string
+		ctx      context.Context
+		convID   string
+		wantAuto bool
+	}{
+		{"main_session", context.Background(), "conv-main", true},
+		{"subagent_via_ctx_name", withHookSubagentMeta(context.Background(), hookSubagentMeta{AgentName: "builder"}), "conv-unknown", false},
+		{"subagent_via_persisted_role", context.Background(), "conv-builder", false},
+		{"subagent_via_persisted_role_nil_ctx", nil, "conv-builder", false},
+	}
+	est := 305 * 1000
+	for i, tc := range cases {
+		st := readledger.SessionState{ConversationID: tc.convID, GenerationID: i + 1, TurnCount: 1, EstTokens: est}
+		sections, meta := buildParallelTurnSections(tc.ctx, o, sc, root, HookInput{ConversationID: tc.convID, ModelName: kneeModel}, st, kneeModel, "", false)
+		if meta.ContextKneeWarning == "" || len(sections) == 0 {
+			t.Fatalf("%s: expected ContextKneeWarning section, got meta=%+v sections=%v", tc.name, meta, sections)
+		}
+		gotAuto := strings.Contains(sections[0], "auto-spawn enabled")
+		if gotAuto != tc.wantAuto {
+			t.Errorf("%s: auto-spawn enabled=%v, want %v; section=%q", tc.name, gotAuto, tc.wantAuto, sections[0])
+		}
 	}
 }
