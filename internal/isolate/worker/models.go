@@ -14,7 +14,9 @@ import (
 // Kickoff's Model: line or --model, every one must be allowed by
 // models-policy.json (EvaluateModel in ModeHeadless) and listed by the host's
 // agy models. A failed call, corrupt policy, or empty list refuses too: fail
-// closed (D103 item 3, ADR-006). A run naming none makes no call.
+// closed (D103 item 3, ADR-006). An unpinned run still loads models-policy.json
+// and fails closed (ErrPolicyBlocked) when pol.RestrictsModels() is true;
+// otherwise it makes no agy call.
 func checkModels(ctx context.Context, o *Options, ks []Kickoff) error {
 	pol, hasPol, err := models.LoadPolicy(o.Home)
 	if err != nil {

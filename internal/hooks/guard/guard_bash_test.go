@@ -559,7 +559,7 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 		t.Errorf("corrupt-policy curl CreateConversation: reason=%q ow=%v, want fail-closed deny", reason, ow)
 	}
 
-	// Shell expansion in data payloads, post-'--' -d, bundled -sd, and -K/--config/--next/-:/-T/-F fail closed even without a restrictive policy.
+	// Shell expansion in data payloads, bare --, value-taking flag differentials, --variable/--expand-*, bundled -sd, and -K/--config/--next/-:/-T/-F fail closed even without a restrictive policy.
 	for _, cmd := range []string{
 		`curl -s ` + url + ` -d "{\"model\":\"$M\"}"`,
 		`curl -s ` + url + ` --data-raw="{\"model\":\"${M}\"}"`,
@@ -568,6 +568,22 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 		`curl -s --config=/tmp/c.cfg -d '{"model":"gemini-4-neon-high"}' ` + url,
 		`curl -sK /tmp/c.cfg -d '{"model":"gemini-4-neon-high"}' ` + url,
 		`curl -s -X POST ` + url + ` -- -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s -d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop -H -- --next -d '{"model":"claude-opus-5-5-high"}' ` + url,
+		`curl -s -d '{"model":"gemini-4-neon-high"}' -H -- -K /tmp/evil.cfg ` + url,
+		`curl -s -d '{"model":"gemini-4-neon-high"}' -A -- -d '{"model":"claude-opus-5-5-high"}' ` + url,
+		`curl -s ` + url + ` -H -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` -sH -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` --header -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' -H -d -K /tmp/evil.cfg`,
+		`curl -s ` + url + ` -c/var/jar-d'{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` --variable body='{"model":"pro"}' --expand-data '{{body}}'`,
+		`curl -s ` + url + ` --variable=body='{"model":"pro"}' -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' --expand-data '{"model":"pro"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' --expand-data-raw='{"model":"pro"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' --expand-json '{"model":"pro"}'`,
+		`curl -s ` + url + ` --expand-url 'http://127.0.0.1:42100/{{p}}' -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` --unknown-curl-flag -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' --ca-native -d '{"model":"claude-opus-5-5-high"}'`,
 		`curl -s -T /tmp/evil.json -d '{"model":"gemini-4-neon-high"}' ` + url,
 		`curl -s -F 'file=@/tmp/evil.json' -d '{"model":"gemini-4-neon-high"}' ` + url,
 		`curl -s -d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop --next -sd '{"model":"pro"}' ` + url,
@@ -581,9 +597,12 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 			t.Errorf("dynamic/config curl CreateConversation %q: reason=%q ow=%v, want deny [MODEL_POLICY]", cmd, reason, ow)
 		}
 	}
-	// Must-pass: header expansion with literal JSON body, double-quoted literal JSON without expansion, and bundled -sd with allowed concrete model.
+	// Must-pass: header expansion with literal JSON body, double-quoted literal JSON without expansion, attached short value flags, known long flags, and bundled -sd with allowed concrete model.
 	for _, cmd := range []string{
 		`curl -s -H "Authorization: Bearer $TOK" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s -H"Content-Type: application/json" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl --silent --show-error --fail --connect-timeout 5 -o - ` + url + ` --data-raw '{"model":"gemini-4-neon-high"}'`,
+		`curl -s --header "Content-Type: application/json" --url ` + url + ` --json '{"model":"gemini-4-neon-high"}'`,
 		`curl -s ` + url + ` -d "{\"model\":\"gemini-4-neon-high\"}"`,
 		`curl -sd '{"model":"gemini-4-neon-high"}' ` + url,
 	} {

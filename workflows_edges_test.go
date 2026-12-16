@@ -3225,7 +3225,7 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		assertRoute(t, convRes.Output, "verifier_routing", true, "gemini-4-neon-high", "env-FYR_EVAL_MODEL")
 	})
 
-	t.Run("FYR_EVAL_MODEL invalid and interactive-only values log sanitized warning and fall back cleanly", func(t *testing.T) {
+	t.Run("FYR_EVAL_MODEL invalid values fall back cleanly and interactive-only values fail closed", func(t *testing.T) {
 		secretVal := "sk" + "-liveEvalSecretToken1234567890abcd"
 		binDir := t.TempDir()
 		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$3" = "judge" ]; then printf '{"model":"claude-opus-5-5-high","reason":"ok"}\n'; exit 0; fi

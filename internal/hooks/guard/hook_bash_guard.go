@@ -13,7 +13,8 @@ import (
 )
 
 type bashGuardCtx struct {
-	home string
+	home      string
+	curlRCEnv bool
 }
 
 var bashCmdArgKeys = []string{"CommandLine", "commandLine", "command_line", "Command", "command", "cmd"}
@@ -152,12 +153,63 @@ type curlDataPayload struct {
 	hasExp bool
 }
 
+const (
+	curlShortValueFlags    = "ECbcDPHmoxUQreXYytzuAw"
+	curlUnverifiableErrMsg = `[MODEL_POLICY] raw curl CreateConversation request with -K/--config, --next/-:, -T/--upload-file, -F/--form, --variable/--expand-*, or -- cannot verify concrete "model"; pass inline JSON with an allowed concrete model ID or use fyr continue spawn`
+	curlFlagExpErrMsg      = `[MODEL_POLICY] raw curl CreateConversation request uses shell expansion in curl flag; pass static flags and a literal JSON body with an allowed concrete "model"`
+)
+
+var curlValueLongFlags = map[string]bool{
+	"--abstract-unix-socket": true, "--alt-svc": true, "--aws-sigv4": true,
+	"--cacert": true, "--capath": true, "--cert": true, "--ciphers": true,
+	"--connect-timeout": true, "--connect-to": true, "--continue-at": true,
+	"--cookie": true, "--cookie-jar": true, "--dns-servers": true, "--doh-url": true,
+	"--dump-header": true, "--etag-compare": true, "--etag-save": true,
+	"--expect100-timeout": true, "--ftp-port": true, "--header": true, "--hsts": true,
+	"--interface": true, "--keepalive-time": true, "--key": true, "--limit-rate": true,
+	"--max-redirs": true, "--max-time": true, "--netrc-file": true, "--noproxy": true,
+	"--oauth2-bearer": true, "--output": true, "--output-dir": true, "--proto": true,
+	"--proto-redir": true, "--proxy": true, "--proxy-header": true, "--proxy-user": true,
+	"--quote": true, "--range": true, "--referer": true, "--request": true,
+	"--request-target": true, "--resolve": true, "--retry": true, "--retry-delay": true,
+	"--retry-max-time": true, "--speed-limit": true, "--speed-time": true, "--stderr": true,
+	"--telnet-option": true, "--time-cond": true, "--trace": true, "--trace-ascii": true,
+	"--unix-socket": true, "--url": true, "--url-query": true, "--user": true,
+	"--user-agent": true, "--write-out": true,
+}
+
+var curlBoolLongFlags = map[string]bool{
+	"--anyauth": true, "--append": true, "--basic": true, "--compressed": true,
+	"--create-dirs": true, "--digest": true, "--disable": true, "--disable-eprt": true,
+	"--disable-epsv": true, "--disallow-username-in-url": true, "--fail": true,
+	"--fail-early": true, "--fail-with-body": true, "--follow": true, "--get": true,
+	"--globoff": true, "--head": true, "--http1.0": true, "--http1.1": true,
+	"--http2": true, "--http2-prior-knowledge": true, "--http3": true, "--http3-only": true,
+	"--include": true, "--insecure": true, "--ipv4": true, "--ipv6": true,
+	"--junk-session-cookies": true, "--list-only": true, "--location": true,
+	"--location-trusted": true, "--negotiate": true, "--netrc": true, "--netrc-optional": true,
+	"--no-alpn": true, "--no-buffer": true, "--no-clobber": true, "--no-keepalive": true,
+	"--no-npn": true, "--no-progress-meter": true, "--no-sessionid": true,
+	"--ntlm": true, "--out-null": true, "--parallel": true, "--path-as-is": true,
+	"--post301": true, "--post302": true, "--post303": true, "--progress-bar": true,
+	"--proxytunnel": true, "--raw": true, "--remote-header-name": true, "--remote-name": true,
+	"--remote-time": true, "--remove-on-error": true, "--retry-all-errors": true,
+	"--retry-connrefused": true, "--show-error": true, "--show-headers": true, "--silent": true,
+	"--ssl": true, "--ssl-reqd": true, "--styled-output": true, "--suppress-connect-headers": true,
+	"--tcp-nodelay": true, "--tlsv1": true, "--tlsv1.0": true, "--tlsv1.1": true,
+	"--tlsv1.2": true, "--tlsv1.3": true, "--tr-encoding": true, "--use-ascii": true,
+	"--verbose": true,
+}
+
 func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string, argsExp []tokenExpandInfo) string {
-	if !curlArgsTargetCreateConversation(args) {
+	if !curlArgsTargetCreateConversation(args, argsExp) {
 		return ""
 	}
-	if curlArgsUseUnverifiableFlag(args) {
-		return `[MODEL_POLICY] raw curl CreateConversation request with -K/--config, --next/-:, -T/--upload-file, or -F/--form cannot verify concrete "model"; pass inline JSON with an allowed concrete model ID or use fyr continue spawn`
+	if g.curlRCEnv && !curlHasLeadingDisableFlag(args) {
+		return `[MODEL_POLICY] raw curl CreateConversation request with CURL_HOME/HOME override can load implicit .curlrc; pass -q/--disable as the first curl flag or use fyr continue spawn`
+	}
+	if deny := curlArgsUnverifiableReason(args, argsExp); deny != "" {
+		return deny
 	}
 	payloads := extractCurlDataPayloads(args, argsExp)
 	if len(payloads) == 0 {
@@ -174,38 +226,306 @@ func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string, argsExp []
 	return ""
 }
 
-func curlArgsTargetCreateConversation(args []string) bool {
-	for _, a := range args {
-		if strings.Contains(strings.ToLower(a), "createconversation") {
+func curlHasLeadingDisableFlag(args []string) bool {
+	return len(args) > 0 && (args[0] == "-q" || args[0] == "--disable")
+}
+
+func hasCurlRCEnvOverride(assignToks, toks []string) bool {
+	for _, t := range assignToks {
+		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
+			return true
+		}
+	}
+	return hasLeadingEnvAssign(toks, "CURL_HOME") || hasLeadingEnvAssign(toks, "HOME")
+}
+
+func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
+	toks, _ := tokenizeGuardShellSegmentMode(segText, allowCRLFCont)
+	if len(toks) == 0 {
+		return false
+	}
+	if toks[0] == "export" || toks[0] == "declare" || toks[0] == "typeset" {
+		return hasCurlRCEnvAssignToken(toks[1:])
+	}
+	return isCurlRCEnvAssignOnlySegment(toks)
+}
+
+func hasCurlRCEnvAssignToken(toks []string) bool {
+	for _, t := range toks {
+		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
 			return true
 		}
 	}
 	return false
 }
 
-func curlArgsUseUnverifiableFlag(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			break
+func isCurlRCEnvAssignOnlySegment(toks []string) bool {
+	hasTarget := false
+	for _, t := range toks {
+		if !isGuardEnvAssignToken(t) {
+			return false
 		}
-		if _, consumed, ok := parseCurlDataFlagAt(args, nil, i); ok {
-			i += consumed
-			continue
+		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
+			hasTarget = true
 		}
-		if isCurlUnverifiableFlag(a) {
+	}
+	return hasTarget
+}
+
+func curlArgsTargetCreateConversation(args []string, argsExp []tokenExpandInfo) bool {
+	for i, a := range args {
+		if curlGlobMatchesSubstring(a, "createconversation") {
 			return true
+		}
+		if curlGlobMatchesSubstring(a, "languageserverservice") || curlGlobMatchesSubstring(a, "exa.language_server_pb") {
+			exp := expandAt(argsExp, i)
+			if exp.hasUnquoted || curlRPCMethodIsDynamic(a, exp) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// curlGlobMatchesSubstring reports whether any expansion of curl's native URL
+// globbing ({a,b}, [a-z], [a-z:step]) over percent-decoded raw can contain
+// lowercase needle (len <= 63) as a contiguous substring.
+func curlGlobMatchesSubstring(raw, needle string) bool {
+	if len(needle) == 0 || len(needle) > 63 {
+		return false
+	}
+	win := uint64(1) << len(needle)
+	dp := curlGlobAdvance(1, decodeCurlPercentHex(raw), needle, win)
+	return dp&win != 0
+}
+
+func curlGlobAdvance(dp uint64, s, needle string, win uint64) uint64 {
+	for i := 0; i < len(s); i++ {
+		if dp&win != 0 {
+			return win
+		}
+		next, skip := curlGlobStepAt(dp, s, i, needle, win)
+		dp = next
+		i += skip
+	}
+	return dp
+}
+
+func curlGlobStepAt(dp uint64, s string, i int, needle string, win uint64) (uint64, int) {
+	if s[i] == '{' {
+		if end := strings.IndexByte(s[i+1:], '}'); end >= 0 {
+			return curlGlobStepBrace(dp, s[i+1:i+1+end], needle, win), end + 1
+		}
+	}
+	if s[i] == '[' {
+		if end := strings.IndexByte(s[i+1:], ']'); end >= 0 {
+			return curlGlobStepBracket(dp, s[i+1:i+1+end], needle, win), end + 1
+		}
+	}
+	return curlGlobStepByte(dp, s[i], needle, win), 0
+}
+
+func curlGlobStepBrace(dp uint64, body, needle string, win uint64) uint64 {
+	var merged uint64
+	for _, alt := range strings.Split(body, ",") {
+		merged |= curlGlobAdvance(dp, alt, needle, win)
+	}
+	return merged | 1
+}
+
+func curlGlobStepByte(dp uint64, b byte, needle string, win uint64) uint64 {
+	if dp&win != 0 {
+		return win
+	}
+	lb := asciiLowerByte(b)
+	next := uint64(1)
+	for k := 0; k < len(needle); k++ {
+		if dp&(uint64(1)<<k) != 0 && needle[k] == lb {
+			next |= uint64(1) << (k + 1)
+		}
+	}
+	return next
+}
+
+func curlGlobStepBracket(dp uint64, inner, needle string, win uint64) uint64 {
+	if dp&win != 0 {
+		return win
+	}
+	if len(inner) == 1 {
+		return curlGlobStepByte(dp, inner[0], needle, win)
+	}
+	if lo, hi, ok := parseCurlBracketRange(inner); ok {
+		return curlGlobStepRange(dp, lo, hi, needle)
+	}
+	dp = curlGlobStepByte(dp, '[', needle, win)
+	for i := 0; i < len(inner); i++ {
+		dp = curlGlobStepByte(dp, inner[i], needle, win)
+	}
+	return curlGlobStepByte(dp, ']', needle, win)
+}
+
+func parseCurlBracketRange(inner string) (byte, byte, bool) {
+	rangePart := inner
+	if colon := strings.IndexByte(inner, ':'); colon >= 0 {
+		rangePart = inner[:colon]
+	}
+	if len(rangePart) == 3 && rangePart[1] == '-' && rangePart[0] <= rangePart[2] {
+		return rangePart[0], rangePart[2], true
+	}
+	return 0, 0, false
+}
+
+func curlGlobStepRange(dp uint64, lo, hi byte, needle string) uint64 {
+	next := uint64(1)
+	for k := 0; k < len(needle); k++ {
+		if dp&(uint64(1)<<k) != 0 && asciiInRangeFold(needle[k], lo, hi) {
+			next |= uint64(1) << (k + 1)
+		}
+	}
+	return next
+}
+
+func asciiLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func asciiInRangeFold(needleByte, lo, hi byte) bool {
+	if needleByte >= lo && needleByte <= hi {
+		return true
+	}
+	if needleByte >= 'a' && needleByte <= 'z' {
+		up := needleByte - ('a' - 'A')
+		return up >= lo && up <= hi
+	}
+	return false
+}
+
+func decodeCurlPercentHex(s string) string {
+	if !strings.ContainsRune(s, '%') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			if v, ok := parseHexByte(s[i+1], s[i+2]); ok {
+				b.WriteByte(v)
+				i += 2
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func parseHexByte(hi, lo byte) (byte, bool) {
+	h, ok1 := parseHexNibble(hi)
+	l, ok2 := parseHexNibble(lo)
+	if !ok1 || !ok2 {
+		return 0, false
+	}
+	return (h << 4) | l, true
+}
+
+func parseHexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	case c >= 'A' && c <= 'F':
+		return c - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func stripURLQueryAndFragment(a string) string {
+	if idx := strings.IndexAny(a, "?#"); idx >= 0 {
+		return a[:idx]
+	}
+	return a
+}
+
+func curlRPCMethodIsDynamic(a string, exp tokenExpandInfo) bool {
+	clean := stripURLQueryAndFragment(a)
+	idx := strings.LastIndexByte(clean, '/')
+	if idx < 0 || idx+1 >= len(clean) {
+		return true
+	}
+	if exp.hasAny() && exp.firstExp > idx {
+		return true
+	}
+	return strings.ContainsAny(clean[idx+1:], "{}[]%$`")
+}
+
+func curlArgsUnverifiableReason(args []string, argsExp []tokenExpandInfo) string {
+	for i := 0; i < len(args); i++ {
+		reason, skip := checkCurlArgAt(args, argsExp, i)
+		if reason != "" {
+			return reason
+		}
+		i += skip
+	}
+	return ""
+}
+
+func checkCurlArgAt(args []string, argsExp []tokenExpandInfo, i int) (string, int) {
+	a, exp := args[i], expandAt(argsExp, i)
+	if isCurlUnverifiableFlag(a) {
+		return curlUnverifiableErrMsg, 0
+	}
+	if _, consumed, ok := parseCurlDataFlagAt(args, argsExp, i); ok {
+		return "", consumed
+	}
+	if curlFlagTakesSeparateValue(a) {
+		return checkCurlSeparateValueArg(args, argsExp, i, exp)
+	}
+	if strings.HasPrefix(a, "-") {
+		return checkCurlFlagArg(a, exp), 0
+	}
+	if exp.hasUnquoted || exp.firstExp == 0 {
+		return `[MODEL_POLICY] raw curl CreateConversation request uses shell expansion in argument position; quote URLs with a static prefix and pass static flags with a literal JSON body`, 0
+	}
+	return "", 0
+}
+
+func checkCurlSeparateValueArg(args []string, argsExp []tokenExpandInfo, i int, exp tokenExpandInfo) (string, int) {
+	if exp.hasAny() {
+		return curlFlagExpErrMsg, 0
+	}
+	if i+1 >= len(args) {
+		return "", 0
+	}
+	if args[i+1] == "--" {
+		return curlUnverifiableErrMsg, 0
+	}
+	if expandAt(argsExp, i+1).hasUnquoted {
+		return `[MODEL_POLICY] raw curl CreateConversation request uses unquoted shell expansion in option value; quote non-data option values and pass a literal JSON body with an allowed concrete "model"`, 0
+	}
+	return "", 1
+}
+
+func checkCurlFlagArg(a string, exp tokenExpandInfo) string {
+	if exp.hasAny() && !isSafeCurlAttachedValueExp(a, exp) {
+		return curlFlagExpErrMsg
+	}
+	if isCurlUnknownLongFlag(a) {
+		return `[MODEL_POLICY] raw curl CreateConversation request uses unrecognized long flag; pass standard curl flags and inline JSON with an allowed concrete "model"`
+	}
+	return ""
 }
 
 func isCurlUnverifiableFlag(a string) bool {
 	switch a {
-	case "-K", "--config", "-:", "--next", "-T", "--upload-file", "-F", "--form", "--form-string":
+	case "--", "-K", "--config", "-:", "--next", "-T", "--upload-file", "-F", "--form", "--form-string", "--variable":
 		return true
 	}
-	for _, pfx := range []string{"--config=", "--upload-file=", "--form=", "--form-string="} {
+	for _, pfx := range []string{"--config=", "--upload-file=", "--form=", "--form-string=", "--variable=", "--expand-"} {
 		if strings.HasPrefix(a, pfx) {
 			return true
 		}
@@ -218,22 +538,85 @@ func curlShortBundleHasUnverifiable(flags string) bool {
 		if r == 'K' || r == ':' || r == 'T' || r == 'F' {
 			return true
 		}
-		if strings.ContainsRune("dHuAeboCwXm", r) {
+		if r == 'd' || strings.ContainsRune(curlShortValueFlags, r) {
 			return false
 		}
 	}
 	return false
 }
 
+func curlFlagTakesSeparateValue(a string) bool {
+	if strings.HasPrefix(a, "--") {
+		return curlValueLongFlags[a]
+	}
+	return curlShortFlagTakesSeparateValue(a)
+}
+
+func curlShortFlagTakesSeparateValue(a string) bool {
+	if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") || len(a) < 2 {
+		return false
+	}
+	for j := 1; j < len(a); j++ {
+		if strings.ContainsRune(curlShortValueFlags, rune(a[j])) {
+			return j == len(a)-1
+		}
+		if a[j] == 'd' || a[j] == 'K' || a[j] == 'T' || a[j] == 'F' || a[j] == ':' {
+			return false
+		}
+	}
+	return false
+}
+
+func curlShortAttachedValueOffset(a string) (int, bool) {
+	if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") || len(a) < 3 {
+		return 0, false
+	}
+	for j := 1; j < len(a); j++ {
+		if strings.ContainsRune(curlShortValueFlags, rune(a[j])) {
+			if j+1 < len(a) {
+				return j + 1, true
+			}
+			return 0, false
+		}
+		if a[j] == 'd' || a[j] == 'K' || a[j] == 'T' || a[j] == 'F' || a[j] == ':' {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+func isSafeCurlAttachedValueExp(a string, exp tokenExpandInfo) bool {
+	if exp.hasUnquoted {
+		return false
+	}
+	if strings.HasPrefix(a, "--") {
+		eq := strings.IndexByte(a, '=')
+		return eq > 0 && curlValueLongFlags[a[:eq]] && exp.firstExp > eq
+	}
+	valOff, ok := curlShortAttachedValueOffset(a)
+	return ok && exp.firstExp >= valOff
+}
+
+func isCurlUnknownLongFlag(a string) bool {
+	if !strings.HasPrefix(a, "--") || a == "--" {
+		return false
+	}
+	if eq := strings.IndexByte(a, '='); eq > 0 {
+		return !curlValueLongFlags[a[:eq]]
+	}
+	return !curlValueLongFlags[a] && !curlBoolLongFlags[a]
+}
+
 func extractCurlDataPayloads(args []string, argsExp []tokenExpandInfo) []curlDataPayload {
 	var payloads []curlDataPayload
 	for i := 0; i < len(args); i++ {
-		if args[i] == "--" {
-			break
-		}
 		if p, consumed, ok := parseCurlDataFlagAt(args, argsExp, i); ok {
 			payloads = append(payloads, p)
 			i += consumed
+			continue
+		}
+		if curlFlagTakesSeparateValue(args[i]) && i+1 < len(args) {
+			i++
 		}
 	}
 	return payloads
@@ -277,7 +660,7 @@ func parseCurlShortDataFlag(args []string, argsExp []tokenExpandInfo, i int) (cu
 			}
 			return consumeCurlNextArgPayload(args, argsExp, i), min(1, len(args)-1-i), true
 		}
-		if strings.ContainsRune("HFuAeboCwXmTK:", rune(a[j])) {
+		if strings.ContainsRune(curlShortValueFlags+"FTK:", rune(a[j])) {
 			return curlDataPayload{}, 0, false
 		}
 	}

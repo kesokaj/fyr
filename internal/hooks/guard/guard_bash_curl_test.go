@@ -1,0 +1,104 @@
+package guard
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestBashCreateConversationCurlHardening(t *testing.T) {
+	t.Parallel()
+	const (
+		url  = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/CreateConversation"
+		base = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService"
+	)
+
+	type denyCase struct {
+		name        string
+		cmd         string
+		wantContain string
+	}
+	mustDeny := []denyCase{
+		// Unverifiable flags & bare "--" (asserts the unverifiable-flag refusal path specifically, not JSON decoding).
+		{"header_dashdash_next", `curl -s -d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop -H -- --next -d '{"model":"claude-opus-5-5-high"}' ` + url, "-K/--config"},
+		{"header_dashdash_config", `curl -s -d '{"model":"gemini-4-neon-high"}' -H -- -K /tmp/evil.cfg ` + url, "-K/--config"},
+		{"header_swallows_d_exposes_K", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' -H -d -K /tmp/evil.cfg`, "-K/--config"},
+		{"variable_and_expand_data", `curl -s ` + url + ` --variable body='{"model":"pro"}' --expand-data '{{body}}'`, "-K/--config"},
+		{"expand_url_alone_var_target", `curl -s --variable ep=CreateConversation --expand-url '` + base + `/{{ep}}' -d '{"model":"gemini-4-neon-high"}'`, "-K/--config"},
+		{"expand_url_split_var_target", `curl -s --variable a=Create --variable b=Conversation --expand-url '` + base + `/{{a}}{{b}}' -d '{"model":"gemini-4-neon-high"}'`, "-K/--config"},
+
+		// Value-taking flags consuming spoofed -d body (asserts missing-model refusal).
+		{"header_consumes_d", `curl -s ` + url + ` -H -d '{"model":"gemini-4-neon-high"}'`, `omits concrete "model"`},
+		{"bundled_sH_consumes_d", `curl -s ` + url + ` -sH -d '{"model":"gemini-4-neon-high"}'`, `omits concrete "model"`},
+		{"long_header_consumes_d", `curl -s ` + url + ` --header -d '{"model":"gemini-4-neon-high"}'`, `omits concrete "model"`},
+		{"attached_short_c_hides_d", `curl -s ` + url + ` -c/var/jar-d'{"model":"gemini-4-neon-high"}'`, `omits concrete "model"`},
+
+		// Unrecognized long flags (asserts dedicated unrecognized-flag refusal).
+		{"unknown_long_before_d", `curl -s ` + url + ` --unknown-curl-flag -d '{"model":"gemini-4-neon-high"}'`, "unrecognized long flag"},
+		{"unknown_long_eq_val", `curl -s ` + url + ` --unknown-curl-flag=foo -d '{"model":"gemini-4-neon-high"}'`, "unrecognized long flag"},
+		{"unlisted_bool_before_d", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' --ca-native -d '{"model":"claude-opus-5-5-high"}'`, "unrecognized long flag"},
+
+		// Shell expansions in non-data curl arguments, flags, and unquoted option values.
+		{"unquoted_extra_arg", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' $EXTRA`, "shell expansion"},
+		{"quoted_leading_opt_arg", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "$OPT" "$VAL"`, "shell expansion"},
+		{"cmd_sub_arg", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' $(echo --config /tmp/evil.cfg)`, "shell expansion"},
+		{"quoted_cmd_sub_arg", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "$(echo --next)"`, "shell expansion"},
+		{"expanded_short_flag", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "-$V"`, "shell expansion"},
+		{"expanded_bundled_flag", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "-s$V"`, "shell expansion"},
+		{"expanded_brace_H_flag", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "-${H}foo"`, "shell expansion"},
+		{"expanded_long_flag_name", `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}' "--$OPT=val"`, "shell expansion"},
+		{"unquoted_header_val", `curl -s ` + url + ` -H $HDR -d '{"model":"gemini-4-neon-high"}'`, "shell expansion"},
+		{"unquoted_attached_short_H", `curl -s ` + url + ` -H$HDR -d '{"model":"gemini-4-neon-high"}'`, "shell expansion"},
+		{"unquoted_long_header_eq", `curl -s ` + url + ` --header=$HDR -d '{"model":"gemini-4-neon-high"}'`, "shell expansion"},
+		{"unquoted_url_port", `curl -s http://127.0.0.1:$PORT/exa.language_server_pb.LanguageServerService/CreateConversation -d '{"model":"gemini-4-neon-high"}'`, "shell expansion"},
+
+		// Target detection normalization: curl URL globbing, alternations, ranges, fragment/query suffix, percent encoding, and dynamic RPC method.
+		{"url_glob_braces", `curl -s '` + base + `/Create{Conversation}' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_glob_brackets", `curl -s '` + base + `/Create[C]onversation' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_glob_range", `curl -s '` + base + `/Create[C-D]onversation' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_glob_service_and_method_braces", `curl -s 'http://127.0.0.1:42100/exa.language_server_{x,pb}.LanguageServer{x,Service}/Create{x,Conversation}' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_glob_service_and_method_ranges", `curl -s 'http://127.0.0.1:42100/exa.language_server_p[a-b].LanguageServerServic[d-e]/Create[B-C]onversation' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_glob_with_fragment_slash", `curl -s '` + base + `/Create{x,Conversation}#/x' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_percent_encoded", `curl -s '` + base + `/Create%43onversation' -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"url_dynamic_method_empty_body", `curl -s "` + base + `/$EP" -d '{}'`, `omits concrete "model"`},
+		{"url_dynamic_method_fragment_slash", `curl -s "` + base + `/$EP#/x" -d '{}'`, `omits concrete "model"`},
+		{"url_dynamic_method_query_slash", `curl -s "` + base + `/$EP?a/b" -d '{}'`, `omits concrete "model"`},
+		{"url_dynamic_method_alias", `curl -s "` + base + `/$EP" -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+
+		// Implicit .curlrc loading via CURL_HOME / HOME env overrides without leading -q/--disable.
+		{"inline_curl_home_no_q", `CURL_HOME=/tmp/evil curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"inline_home_no_q", `HOME=/tmp/evil curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"env_wrapper_curl_home", `env CURL_HOME=/tmp/evil curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"export_curl_home_and_curl", `export CURL_HOME=/tmp/evil && curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"bare_home_assign_and_curl", `HOME=/tmp/evil; curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"non_leading_q_still_denied", `CURL_HOME=/tmp/evil curl -s -q ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"inline_curl_home_nested_sh", `CURL_HOME=/tmp/evil sh -c "curl -s ` + url + ` -d '{\"model\":\"gemini-4-neon-high\"}'"`, ".curlrc"},
+		{"env_curl_home_nested_bash", `env CURL_HOME=/tmp/evil bash -c "curl -s ` + url + ` -d '{\"model\":\"gemini-4-neon-high\"}'"`, ".curlrc"},
+		{"inline_curl_home_sudo", `CURL_HOME=/tmp/evil sudo -n curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+	}
+
+	for _, tc := range mustDeny {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": tc.cmd})
+		if !strings.Contains(reason, "[MODEL_POLICY]") || !strings.Contains(reason, tc.wantContain) || ow != nil {
+			t.Errorf("%s (%q): reason=%q ow=%v, want [MODEL_POLICY] containing %q", tc.name, tc.cmd, reason, ow, tc.wantContain)
+		}
+	}
+
+	mustAllow := []string{
+		`curl -s -H "Authorization: Bearer $TOK" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s -H"Authorization: Bearer $TOK" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s --header="Authorization: Bearer $TOK" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s "http://127.0.0.1:$PORT/exa.language_server_pb.LanguageServerService/CreateConversation" -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s "http://127.0.0.1:$PORT/exa.language_server_pb.LanguageServerService/ListConversations" -d '{}'`,
+		`curl -s "http://127.0.0.1:$PORT/exa.language_server_pb.LanguageServerService/ListConversations?a=1#frag" -d '{}'`,
+		`curl -s 'http://127.0.0.1:8080/api/{foo,bar}/[1-3]' -d '{}'`,
+		`CURL_HOME=/tmp/safe curl -q -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`HOME=/tmp/safe curl --disable -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`env -u CURL_HOME curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`CURL_HOME=/tmp/other curl -s https://example.com -d '{}'`,
+	}
+	for _, cmd := range mustAllow {
+		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); reason != "" || ow != nil {
+			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
+}

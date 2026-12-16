@@ -71,7 +71,7 @@ func (g bashGuardCtx) inspectBashPOSIXLF(cmd string, depth int, inheritedSep str
 	return "", needPromptGuard, exportedPrompt
 }
 
-func (g bashGuardCtx) inspectBashSegmentsMode(segs []ShellSegment, depth int, inheritedSep string, allowCRLFCont bool) (string, bool, bool) {
+func (g *bashGuardCtx) inspectBashSegmentsMode(segs []ShellSegment, depth int, inheritedSep string, allowCRLFCont bool) (string, bool, bool) {
 	needPromptGuard, exportedPrompt, listSep, inDB := false, false, "", false
 	for _, seg := range segs {
 		listSep = nextListSep(listSep, seg.PrevSep)
@@ -86,6 +86,7 @@ func (g bashGuardCtx) inspectBashSegmentsMode(segs []ShellSegment, depth int, in
 		if reason != "" {
 			return reason, false, exportedPrompt
 		}
+		g.curlRCEnv = g.curlRCEnv || segmentExportsCurlRCEnv(seg.Text, allowCRLFCont)
 		needPromptGuard = needPromptGuard || segPrompt
 	}
 	if inDB {
@@ -168,17 +169,21 @@ func nonRelayBraceOverflowReason(ur unwrapResult, braceOv braceOverflowInfo) str
 }
 
 func (g bashGuardCtx) inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
-	if reason, guardPrompt, handled := g.inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {
+	segGuard := g
+	if hasCurlRCEnvOverride(ur.assignToks, toks) {
+		segGuard.curlRCEnv = true
+	}
+	if reason, guardPrompt, handled := segGuard.inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {
 		return reason, guardPrompt
 	}
-	if reason := g.checkSegmentGuards(ur.cmd, ur.rest, ur.restExp, chainSep, ur.stripRedirs); reason != "" {
+	if reason := segGuard.checkSegmentGuards(ur.cmd, ur.rest, ur.restExp, chainSep, ur.stripRedirs); reason != "" {
 		return reason, false
 	}
-	if reason, subGuard := g.inspectBuiltinArraySubscripts(ur.cmd, ur.rest, depth, chainSep, exportedPrompt, allowCRLFCont); reason != "" || subGuard {
+	if reason, subGuard := segGuard.inspectBuiltinArraySubscripts(ur.cmd, ur.rest, depth, chainSep, exportedPrompt, allowCRLFCont); reason != "" || subGuard {
 		return reason, subGuard
 	}
 	if ur.cmd == "sudo" {
-		return g.inspectSudoInvocation(ur.rest, ur.restExp, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont)
+		return segGuard.inspectSudoInvocation(ur.rest, ur.restExp, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont)
 	}
 	if ur.cmd == "git" && needsGitPromptGuard(ur.rest, ur.stripRedirs) && !exportedPrompt && !hasLeadingEnvAssign(toks, "GIT_TERMINAL_PROMPT") {
 		return "", true

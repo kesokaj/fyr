@@ -72,7 +72,7 @@ func checkSwarmModelPolicy(home, action, role string, modelVals []string) (strin
 		cat, _, _ = models.LoadCatalog(home)
 	}
 	for _, rawModel := range explicit {
-		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, nil, cat); deny != "" {
+		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, cat); deny != "" {
 			return deny, true
 		}
 	}
@@ -103,10 +103,7 @@ func loadSwarmModelPolicy(home string) (models.Policy, error) {
 	return pol, err
 }
 
-func evaluateSingleSwarmModel(home, action, role, rawModel string, pol models.Policy, polErr error, cat models.Catalog) string {
-	if polErr != nil {
-		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing swarm %s model=%q", oneLineErr(polErr), action, rawModel)
-	}
+func evaluateSingleSwarmModel(home, action, role, rawModel string, pol models.Policy, cat models.Catalog) string {
 	resolved := models.ResolveCatalogModelID(cat, rawModel)
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] swarm %s model=%q blocked (%s): %s", action, rawModel, dec.Rule, dec.Reason)
