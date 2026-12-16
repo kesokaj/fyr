@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-16
+
+- 08:36 · [session] Handoff — 2026-12-16 — Curl CreateConversation guard hardening & v11.7.0 review nits (HANDOFF-2026-12-16-0836-curl-guard-fix)
+
 ## 2026-12-15
 
 - 21:03 · [release] Released v11.6.0 — explicit disposable-file labeling and fail-closed auto-GC (ADR-005: fyr gc, SessionStart/auto throttled triggers, search.db v16 incremental auto_vacuum and bounded tables, eval trial sandbox auto-cleanup, --rm-body-file, and bounded 256 MiB SQLite cred scan) (CHANGE-2026-12-15-2103-release-v11-6-0)
