@@ -3204,9 +3204,11 @@ func TestWorkflowPreflightPhase5B(t *testing.T) {
 		}
 		assertRoute(t, offRes.Output, "model_routing", false, "", "disabled")
 
+		fyrOnlyBin := t.TempDir()
+		writeFakeBin(t, fyrOnlyBin, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":true,"model":"%s"}\n' "$4"; exit 0; fi; exit 2`)
 		noAgyRes := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 			workDir: t.TempDir(), homeDir: t.TempDir(), mocks: verMocks,
-			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high", "PATH": "/nonexistent-bin-dir"},
+			extraEnv: map[string]string{"FYR_EVAL_MODEL": "gemini-4-neon-high", "PATH": fyrOnlyBin},
 		})
 		if noAgyRes.Output["gate_verdict"] != "SHIP" || len(noAgyRes.Calls) != 2 {
 			t.Fatalf("missing agy want SHIP + 2 native calls, got %v / %d", noAgyRes.Output["gate_verdict"], len(noAgyRes.Calls))
@@ -3232,25 +3234,33 @@ if [ "$1" = "models" ] && [ "$3" = "verifier" ]; then printf '{"model":"gemini-4
 		for _, tc := range []struct {
 			name, val string
 			hasSecret bool
+			blocked   bool
 		}{
-			{"leading dash", "-evil", false},
-			{"double dash flag", "--model=evil", false},
-			{"newline control char", "gemini-4-neon-high\ninjected", false},
-			{"esc control char", "gemini\x1b[31m", false},
-			{"spaces in id", "gemini 4 high", false},
-			{"shell metachars", "gemini;id", false},
-			{"orchestrator bare", "orchestrator", false},
-			{"orchestrator prefix", "orchestrator-pro", false},
-			{"models/orchestrator", "models/orchestrator", false},
-			{"models/orchestrator-high", "models/orchestrator-high", false},
-			{"uppercase orchestrator", "ORCHESTRATOR-v2", false},
-			{"secret bearing invalid value", "bad " + secretVal, true},
+			{"leading dash", "-evil", false, false},
+			{"double dash flag", "--model=evil", false, false},
+			{"newline control char", "gemini-4-neon-high\ninjected", false, false},
+			{"esc control char", "gemini\x1b[31m", false, false},
+			{"spaces in id", "gemini 4 high", false, false},
+			{"shell metachars", "gemini;id", false, false},
+			{"orchestrator bare", "orchestrator", false, true},
+			{"orchestrator prefix", "orchestrator-pro", false, true},
+			{"models/orchestrator", "models/orchestrator", false, true},
+			{"models/orchestrator-high", "models/orchestrator-high", false, true},
+			{"uppercase orchestrator", "ORCHESTRATOR-v2", false, true},
+			{"secret bearing invalid value", "bad " + secretVal, true, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", preflightArgs(true, false, true, map[string]any{"cross_family": true}), workflowExecOpts{
 					workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir(),
 					extraEnv: map[string]string{"FYR_EVAL_MODEL": tc.val},
 				})
+				if tc.blocked {
+					if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 0 {
+						t.Fatalf("%s: interactive-only FYR_EVAL_MODEL must fail closed NO-SHIP + 0 calls, got %v / %d", tc.name, res.Output["gate_verdict"], len(res.Calls))
+					}
+					assertRoute(t, res.Output, "model_routing", false, "", "policy-blocked")
+					return
+				}
 				if res.Output["gate_verdict"] != "SHIP" || len(res.Calls) != 0 {
 					t.Fatalf("%s: want fallback SHIP + 0 calls, got %v / %d", tc.name, res.Output["gate_verdict"], len(res.Calls))
 				}
@@ -5204,6 +5214,10 @@ for alias in ("pro", "flash", "flash_lite"):
     rt = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": alias})
     assert rt["enabled"] is False and rt["source"] == "policy-blocked" and rt["model"] is None, (alias, rt)
 
+# 3b. Policy check errors (invalid fyr_home / corrupt policy / fyr error) on explicit override must also fail closed as policy-blocked.
+rt_err = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": "gemini-4-hydrogen-high", "fyr_home": "-bad-home"})
+assert rt_err["enabled"] is False and rt_err["source"] == "policy-blocked" and rt_err["model"] is None, rt_err
+
 # 4. Allowed explicit cross-subfamily model routes headless; allowed same-subfamily falls back without "uses native pro tier".
 rt_ok = wf.resolve_cross_family_route({"cross_family": True, "caller_model": "gemini-4-neon-high", "judge_model": "gemini-4-hydrogen-high"})
 assert rt_ok["enabled"] is True and rt_ok["source"] == "explicit" and rt_ok["model"] == "gemini-4-hydrogen-high", rt_ok
@@ -5318,7 +5332,7 @@ fi
 exit 2`)
 		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
-		for _, blocked := range []string{"gemini-3.1-pro-low", "pro", "flash", "flash_lite"} {
+		for _, blocked := range []string{"gemini-3.1-pro-low", "pro", "flash", "flash_lite", "gemini-pro-orchestrator"} {
 			t.Run("env_"+blocked, func(t *testing.T) {
 				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
@@ -5334,6 +5348,37 @@ exit 2`)
 				}
 			})
 		}
+		t.Run("env_blocked_even_when_agy_missing", func(t *testing.T) {
+			noAgyBin := t.TempDir()
+			writeFakeBin(t, noAgyBin, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  printf '{"allowed":false,"model":"%s","rule":"disabled_model","reason":"legacy generation blocked"}\n' "$4"
+  exit 1
+fi
+exit 2`)
+			var cleanPath []string
+			cleanPath = append(cleanPath, noAgyBin)
+			for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+				if _, err := os.Stat(filepath.Join(dir, "agy")); err == nil {
+					continue
+				}
+				cleanPath = append(cleanPath, dir)
+			}
+			res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+				"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
+				"run_reviewer": true, "run_security": false, "run_verifier": false,
+				"cross_family": true, "caller_model": "gemini-4-neon-high",
+			}, workflowExecOpts{
+				workDir: t.TempDir(), homeDir: t.TempDir(),
+				extraEnv: map[string]string{
+					"PATH":           strings.Join(cleanPath, string(os.PathListSeparator)),
+					"FYR_EVAL_MODEL": "gemini-3.1-pro-low",
+				},
+			})
+			routing, _ := res.Output["model_routing"].(map[string]any)
+			if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 0 || routing["source"] != "policy-blocked" {
+				t.Fatalf("blocked FYR_EVAL_MODEL without agy must fail closed NO-SHIP with policy-blocked, got verdict=%v calls=%d routing=%+v", res.Output["gate_verdict"], len(res.Calls), routing)
+			}
+		})
 		resArg := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 			"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
 			"run_reviewer": true, "run_security": false, "run_verifier": false,

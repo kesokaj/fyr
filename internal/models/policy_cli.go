@@ -289,6 +289,9 @@ func policyApplyRoleMutation(p *Policy, m PolicyMutation) error {
 	pref := p.RolePreferences[normRole]
 	if m.Model != nil {
 		pref.Model = *m.Model
+		if m.FallbackModels == nil && len(pref.FallbackModels) > 0 {
+			pref.FallbackModels = pruneModelFromFallbacks(pref.FallbackModels, pref.Model)
+		}
 	}
 	if m.FallbackModels != nil {
 		pref.FallbackModels = append([]string{}, (*m.FallbackModels)...)
@@ -301,6 +304,20 @@ func policyApplyRoleMutation(p *Policy, m PolicyMutation) error {
 	}
 	p.RolePreferences[normRole] = pref
 	return nil
+}
+
+func pruneModelFromFallbacks(fallbacks []string, model string) []string {
+	norm := policyNormalizeModelID(model)
+	if norm == "" {
+		return fallbacks
+	}
+	var out []string
+	for _, fb := range fallbacks {
+		if policyNormalizeModelID(fb) != norm {
+			out = append(out, fb)
+		}
+	}
+	return out
 }
 
 // ParseModelsPolicyArgs validates positional arguments for `fyr models` and
@@ -543,16 +560,20 @@ func CheckPolicyForHome(home, rawModel string, mode ModelUsageMode) (ModelPolicy
 
 // FormatPolicyCheckText renders a 1-line human summary for `fyr models policy check`.
 func FormatPolicyCheckText(dec ModelPolicyDecision, mode ModelUsageMode) string {
+	model := nonEmpty(strings.TrimSpace(sanitizePolicyDisplay(dec.Model)), "<empty>")
+	rule := sanitizePolicyDisplay(dec.Rule)
+	matchedBy := sanitizePolicyDisplay(dec.MatchedBy)
+	reason := sanitizePolicyDisplay(dec.Reason)
 	if dec.Allowed {
-		if dec.MatchedBy != "" {
-			return fmt.Sprintf("ALLOW %s (%s, matched_by=%s)\n", dec.Model, mode.String(), dec.MatchedBy)
+		if matchedBy != "" {
+			return fmt.Sprintf("ALLOW %s (%s, matched_by=%s)\n", model, mode.String(), matchedBy)
 		}
-		return fmt.Sprintf("ALLOW %s (%s)\n", dec.Model, mode.String())
+		return fmt.Sprintf("ALLOW %s (%s)\n", model, mode.String())
 	}
-	if dec.MatchedBy != "" {
-		return fmt.Sprintf("BLOCK %s (%s, rule=%s, matched_by=%s): %s\n", dec.Model, mode.String(), dec.Rule, dec.MatchedBy, dec.Reason)
+	if matchedBy != "" {
+		return fmt.Sprintf("BLOCK %s (%s, rule=%s, matched_by=%s): %s\n", model, mode.String(), rule, matchedBy, reason)
 	}
-	return fmt.Sprintf("BLOCK %s (%s, rule=%s): %s\n", dec.Model, mode.String(), dec.Rule, dec.Reason)
+	return fmt.Sprintf("BLOCK %s (%s, rule=%s): %s\n", model, mode.String(), rule, reason)
 }
 
 // FormatPolicyText renders pol for human CLI output.

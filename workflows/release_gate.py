@@ -707,6 +707,8 @@ def _validate_model_id(raw, label):
             return "", f"policy-blocked {label} (bare tier alias {_wf.safe_err_reason(model, max_len=80)})"
         return "", f"bare tier alias {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if _is_interactive_only_model(model):
+        if label == "FYR_EVAL_MODEL":
+            return "", f"policy-blocked {label} (interactive-only {_wf.safe_err_reason(model, max_len=80)})"
         return "", f"interactive-only {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if not _wf.MODEL_ID_RE.fullmatch(model):
         return "", f"invalid {label} ({_wf.safe_err_reason(model, max_len=80)})"
@@ -722,13 +724,13 @@ def _resolve_eval_override_route(args_dict, conversation_id):
         return None, err
     if not _wf.cross_family_enabled(args_dict, conversation_id):
         return None, ""
+    ok_pol, _, pol_reason = _wf.check_model_policy(model, args_dict)
+    if not ok_pol:
+        return None, f"policy-blocked FYR_EVAL_MODEL ({pol_reason})"
     bin_roots = [args_dict.get("project_root"), args_dict.get("cwd")]
     agy_bin, agy_err = _wf.resolve_bin_with_reason("agy", bin_roots)
     if not agy_bin:
         return _wf.make_route(False, model, "fallback", agy_err), ""
-    ok_pol, _, pol_reason = _wf.check_model_policy(model, args_dict)
-    if not ok_pol:
-        return None, f"policy-blocked FYR_EVAL_MODEL ({pol_reason})"
     return _wf.make_route(True, model, "env-FYR_EVAL_MODEL", f"eval model override {model}", agy_bin), ""
 
 

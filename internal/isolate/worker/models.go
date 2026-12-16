@@ -21,8 +21,8 @@ func checkModels(ctx context.Context, o *Options, ks []Kickoff) error {
 		return fmt.Errorf("the model check: load models policy: %w", err)
 	}
 	if !hasNamedModel(o, ks) {
-		if hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0) {
-			return errors.New("the model check: unpinned worker run is forbidden under restrictive models-policy.json; set Model: or --model to an allowed concrete model")
+		if hasPol && pol.RestrictsModels() {
+			return fmt.Errorf("the model check: %w: unpinned worker run is forbidden under restrictive models-policy.json; set Model: or --model to an allowed concrete model", models.ErrPolicyBlocked)
 		}
 		return nil
 	}
@@ -68,6 +68,11 @@ func validateListedModels(o *Options, ks []Kickoff, listed map[string]bool, ids 
 }
 
 func validateListedModelsWithPolicy(o *Options, ks []Kickoff, listed map[string]bool, ids []string, pol models.Policy) error {
+	if pol.RestrictsModels() {
+		if err := requirePinnedWorkerModels(o, ks); err != nil {
+			return err
+		}
+	}
 	all := strings.Join(ids, ", ")
 	for _, k := range ks {
 		if err := validateWorkerModel("the Kickoff "+k.Path+" names the model "+k.Model, k.Model, listed, all, pol); err != nil {
@@ -78,6 +83,21 @@ func validateListedModelsWithPolicy(o *Options, ks []Kickoff, listed map[string]
 		}
 	}
 	return validateWorkerModel("--model "+o.Model, o.Model, listed, all, pol)
+}
+
+func requirePinnedWorkerModels(o *Options, ks []Kickoff) error {
+	if strings.TrimSpace(o.Model) != "" {
+		return nil
+	}
+	if len(ks) == 0 {
+		return fmt.Errorf("the model check: %w: unpinned worker run is forbidden under restrictive models-policy.json; set Model: or --model to an allowed concrete model", models.ErrPolicyBlocked)
+	}
+	for _, k := range ks {
+		if strings.TrimSpace(k.Model) == "" {
+			return fmt.Errorf("the model check: %w: Kickoff %s has no pinned Model: and --model is empty under restrictive models-policy.json; set Model: or --model to an allowed concrete model", models.ErrPolicyBlocked, k.Path)
+		}
+	}
+	return nil
 }
 
 func validateWorkerModel(label, model string, listed map[string]bool, all string, pol models.Policy) error {

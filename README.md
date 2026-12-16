@@ -154,9 +154,9 @@ Seven native subagents handle isolated roles. Run `fyr list` for the 36-skill ca
 | Subagent | Model | Role |
 |---|---|---|
 | `builder` | inherit | Implements one write-leased slice in an isolated worktree |
-| `documentation` | `flash` | Updates living docs when changes exceed 100 lines |
+| `documentation` | inherit | Updates living docs when changes exceed 100 lines |
 | `dreamer` | inherit | Consolidates skills and low-validity memory for `/fyr-retro` |
-| `explorer` | `flash` | Runs read-only codebase reconnaissance across 10+ files |
+| `explorer` | inherit | Runs read-only codebase reconnaissance across 10+ files |
 | `reviewer` | inherit | Ranks code, doc, and prompt defects by severity |
 | `security` | inherit | Audits auth, crypto, secrets, IAM, and parsing (inherits session model) |
 | `verifier` | inherit | Runs browser e2e, container smoke, and live HTTP checks |

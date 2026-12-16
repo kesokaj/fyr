@@ -558,4 +558,37 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 	}); !strings.Contains(reason, "[MODEL_POLICY]") || ow != nil {
 		t.Errorf("corrupt-policy curl CreateConversation: reason=%q ow=%v, want fail-closed deny", reason, ow)
 	}
+
+	// Shell expansion in data payloads, post-'--' -d, bundled -sd, and -K/--config/--next/-:/-T/-F fail closed even without a restrictive policy.
+	for _, cmd := range []string{
+		`curl -s ` + url + ` -d "{\"model\":\"$M\"}"`,
+		`curl -s ` + url + ` --data-raw="{\"model\":\"${M}\"}"`,
+		`curl -s ` + url + ` -d "{\"model\":\"$(echo claude-opus-5-5-high)\"}"`,
+		`curl -s -K /tmp/c.cfg -d '{"model":"gemini-4-neon-high"}' ` + url,
+		`curl -s --config=/tmp/c.cfg -d '{"model":"gemini-4-neon-high"}' ` + url,
+		`curl -sK /tmp/c.cfg -d '{"model":"gemini-4-neon-high"}' ` + url,
+		`curl -s -X POST ` + url + ` -- -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s -T /tmp/evil.json -d '{"model":"gemini-4-neon-high"}' ` + url,
+		`curl -s -F 'file=@/tmp/evil.json' -d '{"model":"gemini-4-neon-high"}' ` + url,
+		`curl -s -d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop --next -sd '{"model":"pro"}' ` + url,
+		`curl -s -d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop -: ` + url,
+		`curl -s -X POST ` + url + ` -s:d '{"model":"gemini-4-neon-high"}' http://127.0.0.1:1/noop`,
+		`curl -sd '{"model":"pro"}' ` + url,
+		`curl -sd "{\"model\":\"$M\"}" ` + url,
+	} {
+		reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[MODEL_POLICY]") || ow != nil {
+			t.Errorf("dynamic/config curl CreateConversation %q: reason=%q ow=%v, want deny [MODEL_POLICY]", cmd, reason, ow)
+		}
+	}
+	// Must-pass: header expansion with literal JSON body, double-quoted literal JSON without expansion, and bundled -sd with allowed concrete model.
+	for _, cmd := range []string{
+		`curl -s -H "Authorization: Bearer $TOK" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`curl -s ` + url + ` -d "{\"model\":\"gemini-4-neon-high\"}"`,
+		`curl -sd '{"model":"gemini-4-neon-high"}' ` + url,
+	} {
+		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); reason != "" || ow != nil {
+			t.Errorf("literal curl CreateConversation %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
 }

@@ -82,6 +82,10 @@ func checkSwarmModelPolicy(home, action, role string, modelVals []string) (strin
 func collectExplicitSwarmModels(action string, modelVals []string) []string {
 	var out []string
 	for _, raw := range modelVals {
+		if models.HasUnsafePolicyRune(raw) {
+			out = append(out, raw)
+			continue
+		}
 		m := strings.ToLower(strings.TrimSpace(raw))
 		if m == "" || (action == "add" && m == "auto") {
 			continue

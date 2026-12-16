@@ -434,4 +434,42 @@ func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
 		sg.Command != "fyr models policy set --role builder --model gemini-4-carbon-high" {
 		t.Fatalf("expected concrete --model UPGRADE command, got %+v", sg)
 	}
+
+	// 3. Promoting a model already present in role_preferences.<role>.fallback_models:
+	// - with other fallbacks remaining, emits --fallback-models without the promoted ID;
+	// - when it was the sole fallback, omits --fallback-models and ApplyPolicyMutations prunes it cleanly.
+	polWithFB := policyClone(pol)
+	polWithFB.RolePreferences["builder"] = RolePreference{
+		Model:          "gemini-4-neon-xhigh",
+		FallbackModels: []string{"gemini-4-carbon-high", "gemini-4-hydrogen-high"},
+	}
+	repFB, err := SuggestPolicy(cat, polWithFB, evAllowedWin, SuggestOptions{Role: "builder"})
+	if err != nil {
+		t.Fatalf("SuggestPolicy promote from fallback_models: %v", err)
+	}
+	wantCmd := "fyr models policy set --role builder --model gemini-4-carbon-high --fallback-models gemini-4-hydrogen-high"
+	if got := repFB.Suggestions[0].Command; got != wantCmd {
+		t.Fatalf("promote from multi-fallback command = %q, want %q", got, wantCmd)
+	}
+	polSoleFB := policyClone(pol)
+	polSoleFB.RolePreferences["builder"] = RolePreference{
+		Model:          "gemini-4-neon-xhigh",
+		FallbackModels: []string{"gemini-4-carbon-high"},
+	}
+	repSole, err := SuggestPolicy(cat, polSoleFB, evAllowedWin, SuggestOptions{Role: "builder"})
+	if err != nil {
+		t.Fatalf("SuggestPolicy promote sole fallback: %v", err)
+	}
+	wantSole := "fyr models policy set --role builder --model gemini-4-carbon-high"
+	if got := repSole.Suggestions[0].Command; got != wantSole {
+		t.Fatalf("promote sole fallback command = %q, want %q", got, wantSole)
+	}
+	promoted := "gemini-4-carbon-high"
+	applied, err := ApplyPolicyMutations(polSoleFB, PolicyMutation{Role: "builder", Model: &promoted})
+	if err != nil {
+		t.Fatalf("ApplyPolicyMutations promoting sole fallback failed: %v", err)
+	}
+	if applied.RolePreferences["builder"].Model != promoted || len(applied.RolePreferences["builder"].FallbackModels) != 0 {
+		t.Fatalf("promoted sole fallback pref = %+v, want Model=%q FallbackModels=[]", applied.RolePreferences["builder"], promoted)
+	}
 }

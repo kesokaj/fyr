@@ -642,7 +642,7 @@ func TestWorkflowGuardNilCallbacksFailClosed(t *testing.T) {
 				t.Fatalf("expected fail-closed deny mentioning %q, got %s", tc.want, buf.String())
 			}
 			if tc.checkInspect {
-				deny, patches := inspectWorkflowScript("", script, "gemini-2.5-flash", true, deps)
+				deny, patches := inspectWorkflowScript("", script, "gemini-2.5-flash", true, false, deps)
 				if deny == "" || !strings.Contains(deny, tc.want) || len(patches) != 0 {
 					t.Fatalf("inspectWorkflowScript = (%q, %v), want deny mentioning %q", deny, patches, tc.want)
 				}

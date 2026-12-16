@@ -498,6 +498,44 @@ func TestVerbModelsPolicyCheckAndModelFlags(t *testing.T) {
 		}
 	}
 
+	// Control/ANSI/bidi input to `policy check` returns empty Model in JSON and emits no raw control/bidi chars in text.
+	var ctlJSON, ctlText bytes.Buffer
+	ctlTarget := "\x1b[31mclaude\u202e-evil"
+	if code := exitOf(run([]string{"models", "policy", "check", ctlTarget, "--json", "--home", home}, &ctlJSON)); code != 1 {
+		t.Errorf("policy check control json exit=%d, want 1", code)
+	}
+	var ctlDec models.ModelPolicyDecision
+	if err := json.Unmarshal(ctlJSON.Bytes(), &ctlDec); err != nil || ctlDec.Allowed || ctlDec.Rule != "empty" || ctlDec.Model != "" {
+		t.Errorf("policy check control json = (%+v, %v), want denied rule=empty Model=\"\"", ctlDec, err)
+	}
+	if code := exitOf(run([]string{"models", "policy", "check", ctlTarget, "--home", home}, &ctlText)); code != 1 {
+		t.Errorf("policy check control text exit=%d, want 1", code)
+	}
+	if strings.ContainsAny(ctlText.String(), "\x1b\u202e\r") {
+		t.Errorf("policy check control text leaked raw control/bidi chars: %q", ctlText.String())
+	}
+
+	// Promoting a model already in fallback_models without --fallback-models prunes it cleanly; explicit duplicate still fails exit 2.
+	var dupOut bytes.Buffer
+	if code := exitOf(run([]string{"models", "policy", "set", "--role", "planner", "--model", "gemini-4-carbon-high", "--fallback-models", "gemini-4-carbon-high", "--home", home}, &dupOut)); code != 2 {
+		t.Errorf("explicit duplicate --model/--fallback-models exit=%d, want 2\n%s", code, dupOut.String())
+	}
+	var promOut bytes.Buffer
+	if err := run([]string{"models", "policy", "set", "--role", "planner", "--model", "gemini-4-carbon-high", "--json", "--home", home}, &promOut); err != nil {
+		t.Fatalf("promote fallback model without --fallback-models: %v\n%s", err, promOut.String())
+	}
+	var promPol models.Policy
+	if err := json.Unmarshal(promOut.Bytes(), &promPol); err != nil ||
+		promPol.RolePreferences["planner"].Model != "gemini-4-carbon-high" ||
+		!slices.Equal(promPol.RolePreferences["planner"].FallbackModels, []string{"gemini-4-hydrogen-high"}) {
+		t.Fatalf("promoted planner pref mismatch: err=%v pref=%+v", err, promPol.RolePreferences["planner"])
+	}
+	// Restore original planner pin for subsequent assertions below.
+	out.Reset()
+	if err := run([]string{"models", "policy", "set", "--role", "planner", "--model", "gemini-4-neon-xhigh", "--fallback-models", "gemini-4-carbon-high,gemini-4-hydrogen-high", "--home", home}, &out); err != nil {
+		t.Fatalf("restore planner pref: %v", err)
+	}
+
 	// 4. Self-contradictory `policy set` fails closed exit 2 and leaves policy untouched.
 	beforeBytes, err := os.ReadFile(models.PolicyPath(home))
 	if err != nil {

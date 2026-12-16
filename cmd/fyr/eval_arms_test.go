@@ -116,8 +116,8 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 	t.Run("explicit --arm and --stage-models-policy from bench --home only", func(t *testing.T) {
 		r := newEvalRig(t, evalSuite, true)
 		r.template("1", "C1")
-		realPol := `{"version":1,"disabled_families":["real-must-not-stage"]}` + "\n"
-		benchPol := `{"version":1,"disabled_families":["anthropic"]}` + "\n"
+		realPol := `{"disabled_families":["openai"]}` + "\n"
+		benchPol := `{"disabled_families":["anthropic"]}` + "\n"
 		for _, p := range []struct{ home, body string }{{r.real, realPol}, {r.home, benchPol}} {
 			dir := filepath.Join(p.home, harness.StateDir)
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -127,7 +127,7 @@ func TestEvalVerbBareArmAndStageModelsPolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		out, code := r.eval("--arm", "v11-policy", "--stage-models-policy", "--keep-sandboxes", "ok")
+		out, code := r.eval("--arm", "v11-policy", "--model", "gemini-4-neon-high", "--stage-models-policy", "--keep-sandboxes", "ok")
 		if code != 0 {
 			t.Fatalf("eval --arm --stage-models-policy ok: exit %d\n%s", code, out)
 		}

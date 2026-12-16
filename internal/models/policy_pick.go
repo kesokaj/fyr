@@ -14,6 +14,7 @@ type policyPickCtx struct {
 	goneIDs               map[string]bool
 	peers                 map[peerSubfamilyKey]peerSubfamilyStat
 	warnFB                string
+	pinFB                 string
 }
 
 func buildPolicyRolePick(chosen CatalogEntry, role, tier, reason, fb, divMode, divSat, shedTier string, sc ScoreBreakdown) RolePick {
@@ -175,7 +176,7 @@ func pickPolicyCandidate(candidates []CatalogEntry, ctx policyPickCtx) RolePick 
 }
 
 func finalizePolicyPick(chosen CatalogEntry, sc ScoreBreakdown, reason, fb, shedTier, divSat string, ctx policyPickCtx) RolePick {
-	fb = policyJoinFallback(ctx.warnFB, fb)
+	fb = policyJoinFallback(ctx.warnFB, policyJoinFallback(ctx.pinFB, fb))
 	if ctx.warnFB != "" && !strings.Contains(reason, "failover_policy=warn") {
 		reason = ctx.warnFB + "; " + reason
 	}
@@ -344,7 +345,7 @@ func pickPolicyStandardRole(candidates []CatalogEntry, ctx policyPickCtx) RolePi
 	if pick, pinFB, handled := pickPolicyPinnedStandard(usable, ctx); handled {
 		return pick
 	} else if pinFB != "" {
-		ctx.warnFB = policyJoinFallback(ctx.warnFB, pinFB)
+		ctx.pinFB = policyJoinFallback(ctx.pinFB, pinFB)
 	}
 	pick, missSubFB, handled := pickPolicyPreferredStandard(usable, ctx)
 	if handled {
@@ -663,12 +664,21 @@ func policyCountSubfamilies(entries []CatalogEntry) int {
 }
 
 func policyJoinFallback(a, b string) string {
-	switch {
-	case a == "":
+	if a == "" {
 		return b
-	case b == "", a == b:
-		return a
-	default:
-		return a + "; " + b
 	}
+	if b == "" {
+		return a
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, s := range []string{a, b} {
+		for _, part := range strings.Split(s, ";") {
+			if p := strings.TrimSpace(part); p != "" && !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return strings.Join(out, "; ")
 }

@@ -136,4 +136,28 @@ func TestPolicyEvaluateModel(t *testing.T) {
 			t.Errorf("display name -> EvaluateModel = %+v, want disabled_family for claude-opus-5-5-high", dec)
 		}
 	})
+
+	t.Run("control and bidi characters clear Model and sanitize FormatPolicyCheckText", func(t *testing.T) {
+		for _, bad := range []string{"\x1b[31mgemini-4-neon-high", "gemini-4\x07-high", "gemini-4\u202ehigh", "gemini-4\r\nhigh"} {
+			dec := strictGemini4.EvaluateModel(bad, ModeHeadless)
+			if dec.Allowed || dec.Rule != "empty" || dec.Model != "" {
+				t.Errorf("EvaluateModel(%q) = %+v, want denied rule=empty with empty Model", bad, dec)
+			}
+			txt := FormatPolicyCheckText(dec, ModeHeadless)
+			if strings.ContainsAny(txt, "\x1b\x07\r\u202e") || !strings.Contains(txt, "BLOCK <empty>") {
+				t.Errorf("FormatPolicyCheckText(%q) leaked control/bidi or bad label: %q", bad, txt)
+			}
+		}
+		// Defense in depth: even a hand-crafted ModelPolicyDecision with raw control/bidi chars is sanitized.
+		rawTxt := FormatPolicyCheckText(ModelPolicyDecision{
+			Allowed:   false,
+			Model:     "bad\x1b[31m\u202emodel",
+			Rule:      "r\x07",
+			MatchedBy: "m\u202e",
+			Reason:    "evil\x1b]0;title\x07reason",
+		}, ModeHeadless)
+		if strings.ContainsAny(rawTxt, "\x1b\x07\u202e") {
+			t.Errorf("FormatPolicyCheckText leaked raw control/bidi chars: %q", rawTxt)
+		}
+	})
 }

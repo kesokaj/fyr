@@ -886,4 +886,74 @@ func TestSubagentFlashAliasBlocked(t *testing.T) {
 			t.Errorf("workflow inherit on %s: got %+v, want clean allow without overwrite", sess, inhDec)
 		}
 	}
+
+	// 5. Workspace ScriptPath with non-literal model fails closed under restrictive policy,
+	// whereas an installed workflow under <home>/.gemini/config/workflows/*.py is allowed.
+	wsDynPath := filepath.Join(wfDir, "dyn.py")
+	dynScript := "m = 'claude-opus-5-5-high'\nawait agent(prompt='Scan', schema={'type':'string'}, type_name='explorer', model=m)\n"
+	if err := os.WriteFile(wsDynPath, []byte(dynScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := runPreToolHookInDir(t, home, wfDir, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"ScriptPath": wsDynPath, "Description": "workspace dynamic model",
+	}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+		t.Errorf("workspace ScriptPath non-literal model: got %+v, want deny [MODEL_POLICY]", dec)
+	}
+	wsOmitDynPath := filepath.Join(wfDir, "dyn_self.py")
+	if err := os.WriteFile(wsOmitDynPath, []byte("m = 'claude-opus-5-5-high'\nawait agent(prompt='Work', schema={'type':'string'}, model=m)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := runPreToolHookInDir(t, home, wfDir, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"ScriptPath": wsOmitDynPath, "Description": "workspace dynamic self model",
+	}); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+		t.Errorf("workspace ScriptPath omitted-type non-literal model: got %+v, want deny [MODEL_POLICY]", dec)
+	}
+	instDir := filepath.Join(home, ".gemini", "config", "workflows")
+	if err := os.MkdirAll(instDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	instPath := filepath.Join(instDir, "trusted.py")
+	if err := os.WriteFile(instPath, []byte(dynScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := runPreToolHookInDir(t, home, wfDir, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"ScriptPath": instPath, "Description": "installed workflow dynamic model",
+	}); dec.Decision != "allow" {
+		t.Errorf("installed workflow ScriptPath non-literal model: got %+v, want allow", dec)
+	}
+
+	// 6. DefaultPolicy enforcement when models-policy.json is absent or home is empty:
+	// interactive-only orchestrators, slashes, and control characters fail closed on invoke_subagent and run_workflow.
+	noPolHome := t.TempDir()
+	for _, h := range []string{noPolHome, ""} {
+		for _, bad := range []string{"gemini-pro-orchestrator", "bad/model", "bad\x1bmodel", "\u0085", "\ninherit\r", "\npro\r", "\ngemini-4-neon-high\r", "\n\r"} {
+			subDec := runSubagentPreToolHook(t, Options{Home: h}, "conv-def-sub", "gemini-4-neon-high", "invoke_subagent", map[string]any{
+				"TypeName": "explorer", "Model": bad, "Prompt": "Scan.",
+			}, nil, "")
+			if subDec.Decision != "deny" || !strings.Contains(subDec.Reason, "[MODEL_POLICY]") {
+				t.Errorf("invoke_subagent(home=%q, model=%q): got %+v, want deny [MODEL_POLICY]", h, bad, subDec)
+			}
+			wfDec := runPreToolHookForTest(t, h, "gemini-4-neon-high", "run_workflow", map[string]any{
+				"Script":      `await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model="` + bad + `")`,
+				"Description": "default policy concrete check",
+			})
+			if wfDec.Decision != "deny" || !strings.Contains(wfDec.Reason, "[MODEL_POLICY]") {
+				t.Errorf("run_workflow(home=%q, model=%q): got %+v, want deny [MODEL_POLICY]", h, bad, wfDec)
+			}
+		}
+		// Must-pass: concrete non-orchestrator model allowed under DefaultPolicy.
+		okSub := runSubagentPreToolHook(t, Options{Home: h}, "conv-def-sub-ok", "gemini-4-neon-high", "invoke_subagent", map[string]any{
+			"TypeName": "explorer", "Model": "gemini-4-neon-high", "Prompt": "Scan.",
+		}, nil, "")
+		if okSub.Decision != "allow" {
+			t.Errorf("invoke_subagent(home=%q, allowed concrete): got %+v, want allow", h, okSub)
+		}
+		okWf := runPreToolHookForTest(t, h, "gemini-4-neon-high", "run_workflow", map[string]any{
+			"Script":      `await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model="gemini-4-neon-high")`,
+			"Description": "default policy concrete ok",
+		})
+		if okWf.Decision != "allow" {
+			t.Errorf("run_workflow(home=%q, allowed concrete): got %+v, want allow", h, okWf)
+		}
+	}
 }

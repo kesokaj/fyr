@@ -1,11 +1,16 @@
 package eval
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/isolate"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 // TestEvalModelPlumbing verifies that Options.Model is threaded through newRow
@@ -68,6 +73,47 @@ func TestEvalModelValidationRefusesInvalidAndInteractiveOnly(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEvalUnpinnedModelFailsClosedUnderRestrictiveOrCorruptPolicy(t *testing.T) {
+	t.Run("restrictive policy rejects omitted model", func(t *testing.T) {
+		r := newRig(t)
+		pol := models.DefaultPolicy()
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(r.home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		o := r.opts()
+		o.Model = ""
+		if _, err := Run(t.Context(), o, []Row{named("m", "hi", "true")}); !errors.Is(err, models.ErrPolicyBlocked) {
+			t.Fatalf("Run(empty model, restrictive policy) = %v, want ErrPolicyBlocked", err)
+		}
+		if n := strings.TrimSpace(r.read("agy.n")); n != "" {
+			t.Errorf("agy ran %q times for refused unpinned run", n)
+		}
+		// Must-pass: explicit allowed model succeeds.
+		o.Model = "gemini-4-carbon-high"
+		res, err := Run(t.Context(), o, []Row{named("m", "hi", "true")})
+		if err != nil {
+			t.Fatalf("Run(allowed model, restrictive policy) = %v, want nil", err)
+		}
+		r.clean(res)
+	})
+
+	t.Run("corrupt policy rejects omitted model", func(t *testing.T) {
+		r := newRig(t)
+		if err := os.MkdirAll(filepath.Join(r.home, harness.StateDir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(r.home, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		o := r.opts()
+		o.Model = ""
+		if _, err := Run(t.Context(), o, []Row{named("m", "hi", "true")}); err == nil {
+			t.Fatal("Run(empty model, corrupt policy) = nil, want error")
+		}
+	})
 }
 
 func assertModelArg(t *testing.T, session int, args []string, want string) {

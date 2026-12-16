@@ -125,7 +125,7 @@ func isIgnoredEnvExecFlag(kind, a string) bool {
 	}
 }
 
-func (g bashGuardCtx) checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string {
+func (g bashGuardCtx) checkInteractiveSegment(cmd string, args []string, argsExp []tokenExpandInfo, stripRedirs bool) string {
 	switch cmd {
 	case "vim", "nvim", "vi", "nano", "less", "more":
 		return "[INTERACTIVE_STDIN] interactive editor/pager " + cmd + " blocks on stdin; use non-interactive read/edit tools"
@@ -142,21 +142,32 @@ func (g bashGuardCtx) checkInteractiveSegment(cmd string, args []string, stripRe
 	case "git":
 		return checkInteractiveGitSegment(args, stripRedirs)
 	case "curl":
-		return g.checkCurlCreateConversationGuard(args)
+		return g.checkCurlCreateConversationGuard(args, argsExp)
 	}
 	return ""
 }
 
-func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string) string {
+type curlDataPayload struct {
+	raw    string
+	hasExp bool
+}
+
+func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string, argsExp []tokenExpandInfo) string {
 	if !curlArgsTargetCreateConversation(args) {
 		return ""
 	}
-	payloads := extractCurlDataPayloads(args)
+	if curlArgsUseUnverifiableFlag(args) {
+		return `[MODEL_POLICY] raw curl CreateConversation request with -K/--config, --next/-:, -T/--upload-file, or -F/--form cannot verify concrete "model"; pass inline JSON with an allowed concrete model ID or use fyr continue spawn`
+	}
+	payloads := extractCurlDataPayloads(args, argsExp)
 	if len(payloads) == 0 {
 		return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
 	}
-	for _, raw := range payloads {
-		if deny := g.checkCreateConversationJSONModel(raw); deny != "" {
+	for _, p := range payloads {
+		if p.hasExp {
+			return `[MODEL_POLICY] raw curl CreateConversation request data payload uses shell expansion; pass a literal JSON body with an allowed concrete "model" or use fyr continue spawn`
+		}
+		if deny := g.checkCreateConversationJSONModel(p.raw); deny != "" {
 			return deny
 		}
 	}
@@ -172,10 +183,55 @@ func curlArgsTargetCreateConversation(args []string) bool {
 	return false
 }
 
-func extractCurlDataPayloads(args []string) []string {
-	var payloads []string
+func curlArgsUseUnverifiableFlag(args []string) bool {
 	for i := 0; i < len(args); i++ {
-		if p, consumed, ok := parseCurlDataFlagAt(args, i); ok {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if _, consumed, ok := parseCurlDataFlagAt(args, nil, i); ok {
+			i += consumed
+			continue
+		}
+		if isCurlUnverifiableFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCurlUnverifiableFlag(a string) bool {
+	switch a {
+	case "-K", "--config", "-:", "--next", "-T", "--upload-file", "-F", "--form", "--form-string":
+		return true
+	}
+	for _, pfx := range []string{"--config=", "--upload-file=", "--form=", "--form-string="} {
+		if strings.HasPrefix(a, pfx) {
+			return true
+		}
+	}
+	return strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 && curlShortBundleHasUnverifiable(a[1:])
+}
+
+func curlShortBundleHasUnverifiable(flags string) bool {
+	for _, r := range flags {
+		if r == 'K' || r == ':' || r == 'T' || r == 'F' {
+			return true
+		}
+		if strings.ContainsRune("dHuAeboCwXm", r) {
+			return false
+		}
+	}
+	return false
+}
+
+func extractCurlDataPayloads(args []string, argsExp []tokenExpandInfo) []curlDataPayload {
+	var payloads []curlDataPayload
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			break
+		}
+		if p, consumed, ok := parseCurlDataFlagAt(args, argsExp, i); ok {
 			payloads = append(payloads, p)
 			i += consumed
 		}
@@ -183,24 +239,49 @@ func extractCurlDataPayloads(args []string) []string {
 	return payloads
 }
 
-func parseCurlDataFlagAt(args []string, i int) (string, int, bool) {
+func curlTokenHasExp(argsExp []tokenExpandInfo, idx int) bool {
+	return idx >= 0 && idx < len(argsExp) && argsExp[idx].hasAny()
+}
+
+func parseCurlDataFlagAt(args []string, argsExp []tokenExpandInfo, i int) (curlDataPayload, int, bool) {
 	a := args[i]
 	valFlags := []string{"-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json"}
 	if slices.Contains(valFlags, a) {
-		if i+1 < len(args) {
-			return args[i+1], 1, true
-		}
-		return "", 0, true
+		return consumeCurlNextArgPayload(args, argsExp, i), min(1, len(args)-1-i), true
 	}
 	for _, f := range valFlags[1:] {
 		if strings.HasPrefix(a, f+"=") {
-			return a[len(f)+1:], 0, true
+			return curlDataPayload{raw: a[len(f)+1:], hasExp: curlTokenHasExp(argsExp, i)}, 0, true
 		}
 	}
-	if strings.HasPrefix(a, "-d") && len(a) > 2 {
-		return a[2:], 0, true
+	return parseCurlShortDataFlag(args, argsExp, i)
+}
+
+func consumeCurlNextArgPayload(args []string, argsExp []tokenExpandInfo, i int) curlDataPayload {
+	if i+1 < len(args) {
+		hasExp := curlTokenHasExp(argsExp, i) || curlTokenHasExp(argsExp, i+1)
+		return curlDataPayload{raw: args[i+1], hasExp: hasExp}
 	}
-	return "", 0, false
+	return curlDataPayload{hasExp: curlTokenHasExp(argsExp, i)}
+}
+
+func parseCurlShortDataFlag(args []string, argsExp []tokenExpandInfo, i int) (curlDataPayload, int, bool) {
+	a := args[i]
+	if !strings.HasPrefix(a, "-") || strings.HasPrefix(a, "--") || len(a) < 3 {
+		return curlDataPayload{}, 0, false
+	}
+	for j := 1; j < len(a); j++ {
+		if a[j] == 'd' {
+			if j+1 < len(a) {
+				return curlDataPayload{raw: a[j+1:], hasExp: curlTokenHasExp(argsExp, i)}, 0, true
+			}
+			return consumeCurlNextArgPayload(args, argsExp, i), min(1, len(args)-1-i), true
+		}
+		if strings.ContainsRune("HFuAeboCwXmTK:", rune(a[j])) {
+			return curlDataPayload{}, 0, false
+		}
+	}
+	return curlDataPayload{}, 0, false
 }
 
 func (g bashGuardCtx) checkCreateConversationJSONModel(raw string) string {

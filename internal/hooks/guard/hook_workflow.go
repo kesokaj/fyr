@@ -75,11 +75,11 @@ func PolicyRestrictsModels(home string) bool {
 	if err != nil {
 		return true
 	}
-	return hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0)
+	return hasPol && pol.RestrictsModels()
 }
 
 // IsFlashAliasBlockedByPolicy reports whether models-policy.json under home blocks
-// all catalog flash models (or rejects flash when no catalog flash entries exist).
+// any active catalog flash model (or rejects flash when no catalog flash entries exist).
 func IsFlashAliasBlockedByPolicy(home string) (bool, string) {
 	resolved := strings.TrimSpace(home)
 	if resolved == "" {
@@ -164,28 +164,28 @@ func HandlePreToolWorkflow(in WorkflowInput, deps WorkflowDeps, out io.Writer) e
 	if deny := validateWorkflowDeps(deps); deny != "" {
 		return deps.WriteDecision(out, "deny", deny)
 	}
-	script, inlineKey, isInline, loadDeny := loadWorkflowScriptSource(in.Home, in.Dir, in.ToolArgs)
+	src, loadDeny := loadWorkflowScriptSource(in.Home, in.Dir, in.ToolArgs)
 	if loadDeny != "" {
 		return deps.WriteDecision(out, "deny", loadDeny)
 	}
-	if strings.TrimSpace(script) == "" {
+	if strings.TrimSpace(src.script) == "" {
 		return deps.WriteDecision(out, "allow", "")
 	}
 	sessionModel := ""
 	if deps.EffectiveSessionModel != nil {
 		sessionModel = deps.EffectiveSessionModel()
 	}
-	denyReason, patches := inspectWorkflowScript(in.Home, script, sessionModel, isInline, deps)
+	denyReason, patches := inspectWorkflowScript(in.Home, src.script, sessionModel, src.isInline, src.isInstalled, deps)
 	if denyReason != "" {
 		return deps.WriteDecision(out, "deny", denyReason)
 	}
-	if len(patches) > 0 && isInline {
-		rewritten := applyWorkflowPatches(script, patches)
+	if len(patches) > 0 && src.isInline {
+		rewritten := applyWorkflowPatches(src.script, patches)
 		cloned := maps.Clone(in.ToolArgs)
 		if cloned == nil {
 			cloned = map[string]any{}
 		}
-		cloned[inlineKey] = rewritten
+		cloned[src.inlineKey] = rewritten
 		reason := formatWorkflowPatchReason(deps, in.Home, sessionModel, patches)
 		deps.WriteDecisionOverwrite(out, "allow", reason, cloned)
 		return nil
@@ -226,21 +226,32 @@ func sanitizeWorkflowText(deps WorkflowDeps, s string) string {
 	return s
 }
 
-func loadWorkflowScriptSource(home, dir string, args map[string]any) (string, string, bool, string) {
+type workflowScriptSource struct {
+	script      string
+	inlineKey   string
+	isInline    bool
+	isInstalled bool
+}
+
+func loadWorkflowScriptSource(home, dir string, args map[string]any) (workflowScriptSource, string) {
 	for _, key := range []string{"Script", "script"} {
 		if s, ok := args[key].(string); ok && strings.TrimSpace(s) != "" {
-			return s, key, true, ""
+			return workflowScriptSource{script: s, inlineKey: key, isInline: true}, ""
 		}
 	}
 	path := ExtractStringArg(args, "ScriptPath", "scriptPath", "script_path")
 	if path == "" {
-		return "", "", false, ""
+		return workflowScriptSource{}, ""
 	}
 	rootDir, rel, isInstalled, deny := resolveAllowedWorkflowRoot(home, dir, path)
 	if deny != "" {
-		return "", "", false, deny
+		return workflowScriptSource{}, deny
 	}
-	return readContainedWorkflowScript(rootDir, rel, isInstalled)
+	src, readDeny := readContainedWorkflowScript(rootDir, rel, isInstalled)
+	if readDeny != "" {
+		return workflowScriptSource{}, readDeny
+	}
+	return workflowScriptSource{script: src, isInstalled: isInstalled}, ""
 }
 
 func resolveAllowedWorkflowRoot(home, dir, path string) (string, string, bool, string) {
@@ -341,41 +352,41 @@ func hasSymlinkRelSegment(baseDir, rel string) bool {
 	return false
 }
 
-func readContainedWorkflowScript(cleanDir, rel string, requireRegular bool) (string, string, bool, string) {
+func readContainedWorkflowScript(cleanDir, rel string, requireRegular bool) (string, string) {
 	root, err := os.OpenRoot(cleanDir)
 	if err != nil {
 		if !requireRegular && errors.Is(err, os.ErrNotExist) {
-			return "", "", false, ""
+			return "", ""
 		}
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses unreadable ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow refuses unreadable ScriptPath."
 	}
 	defer root.Close()
 	f, err := root.Open(rel)
 	if err != nil {
 		if !requireRegular && errors.Is(err, os.ErrNotExist) {
-			return "", "", false, ""
+			return "", ""
 		}
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses symlink or unreadable ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow refuses symlink or unreadable ScriptPath."
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow failed to stat ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow failed to stat ScriptPath."
 	}
 	if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
 	}
 	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if err != nil {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow failed to read ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow failed to read ScriptPath."
 	}
 	if len(data) > 1<<20 {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
+		return "", "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
 	}
-	return string(data), "", false, ""
+	return string(data), ""
 }
 
-func inspectWorkflowScript(home, src, modelName string, isInline bool, deps WorkflowDeps) (string, []workflowPatch) {
+func inspectWorkflowScript(home, src, modelName string, isInline, isInstalled bool, deps WorkflowDeps) (string, []workflowPatch) {
 	if deny := validateWorkflowPolicyDeps(deps); deny != "" {
 		return deny, nil
 	}
@@ -384,16 +395,16 @@ func inspectWorkflowScript(home, src, modelName string, isInline bool, deps Work
 		return scanDeny, nil
 	}
 	fast := !PolicyRestrictsModels(home) && deps.NeedsGuardedProUpgrade(home, modelName)
-	return collectWorkflowScriptPatches(home, src, modelName, fast, isInline, spans, deps)
+	return collectWorkflowScriptPatches(home, src, modelName, fast, isInline, isInstalled, spans, deps)
 }
 
-func collectWorkflowScriptPatches(home, src, modelName string, fast, isInline bool, spans []workflowCallSpan, deps WorkflowDeps) (string, []workflowPatch) {
+func collectWorkflowScriptPatches(home, src, modelName string, fast, isInline, isInstalled bool, spans []workflowCallSpan, deps WorkflowDeps) (string, []workflowPatch) {
 	var (
 		proDeny string
 		patches []workflowPatch
 	)
 	for _, sp := range spans {
-		denyOverride, denyPro, patch := inspectSingleAgentCall(home, src, [2]int{sp.start, sp.end}, modelName, fast, isInline, deps)
+		denyOverride, denyPro, patch := inspectSingleAgentCall(home, src, [2]int{sp.start, sp.end}, modelName, fast, isInline, isInstalled, deps)
 		if denyOverride != "" {
 			return denyOverride, nil
 		}
@@ -423,7 +434,7 @@ func workflowFStringPatchDeny(deps WorkflowDeps, home, modelName string, inFStri
 	return fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" (not \"inherit\") inside f-string run_workflow call.", formatWorkflowModelTag(deps, home, modelName))
 }
 
-func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast, isInline bool, deps WorkflowDeps) (string, string, *workflowPatch) {
+func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast, isInline, isInstalled bool, deps WorkflowDeps) (string, string, *workflowPatch) {
 	args := splitPythonCallArgs(src, sp[0], sp[1])
 	if hasPythonKwargsSplat(args) {
 		return "[MODEL_OVERRIDE] run_workflow subagent forbids *args/**kwargs splat that could override type_name or model.", "", nil
@@ -431,15 +442,15 @@ func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast,
 	typeArg := findWorkflowArg(args, "type_name", 3)
 	mArg := findWorkflowArg(args, "model", 5)
 	if typeArg == nil || isPythonNone(typeArg.raw) {
-		polDeny, polPatch := inspectWorkflowModelPolicy(home, "self", mArg, isInline)
+		polDeny, polPatch := inspectWorkflowModelPolicy(home, "self", mArg, isInline, isInstalled)
 		return polDeny, "", polPatch
 	}
 	typeName, typeIsLit := unquotePythonLiteral(typeArg.raw)
 	typeName = strings.TrimSpace(typeName)
 	if !typeIsLit {
-		return inspectNonLiteralTypeAgent(home, typeArg, mArg, args, modelName, fast, isInline, deps)
+		return inspectNonLiteralTypeAgent(home, typeArg, mArg, args, modelName, fast, isInline, isInstalled, deps)
 	}
-	if polDeny, polPatch := inspectWorkflowModelPolicy(home, typeName, mArg, isInline); polDeny != "" || polPatch != nil {
+	if polDeny, polPatch := inspectWorkflowModelPolicy(home, typeName, mArg, isInline, isInstalled); polDeny != "" || polPatch != nil {
 		return polDeny, "", polPatch
 	}
 	if deps.IsModelGuardedSubagent == nil {
@@ -451,16 +462,16 @@ func inspectSingleAgentCall(home, src string, sp [2]int, modelName string, fast,
 	return inspectGuardedModelArg(home, typeName, mArg, modelName, fast, isInline, deps)
 }
 
-func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInline bool) (string, *workflowPatch) {
+func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInline, isInstalled bool) (string, *workflowPatch) {
 	if mArg == nil || isPythonNone(mArg.raw) {
 		return "", nil
 	}
 	mVal, isLit := unquotePythonLiteral(mArg.raw)
 	if !isLit {
-		if isInline && PolicyRestrictsModels(home) {
-			return fmt.Sprintf("[MODEL_POLICY] inline run_workflow subagent %q forbids non-literal model=%s under active models-policy.json; omit model or pass \"inherit\".", typeName, vet.CollapseOneLine(mArg.raw, 64)), nil
-		}
-		return "", nil
+		return inspectWorkflowNonLiteralModel(home, typeName, mArg.raw, isInline, isInstalled), nil
+	}
+	if models.HasUnsafePolicyRune(mVal) {
+		return evaluateWorkflowConcreteModel(home, typeName, mVal)
 	}
 	trimmed := strings.TrimSpace(mVal)
 	if trimmed == "" || strings.EqualFold(trimmed, "inherit") {
@@ -470,15 +481,27 @@ func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInli
 		return inspectWorkflowFlashAlias(home, typeName, mArg, trimmed, isInline)
 	}
 	if models.IsTierAlias(trimmed) {
-		if PolicyRestrictsModels(home) {
-			return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q forbids tier alias model=%q under active models-policy.json; omit model, pass \"inherit\", or use an allowed concrete model.", typeName, trimmed), nil
-		}
-		return "", nil
+		return inspectWorkflowTierAlias(home, typeName, trimmed), nil
 	}
-	if strings.TrimSpace(home) == "" {
-		return "", nil
+	return evaluateWorkflowConcreteModel(home, typeName, mVal)
+}
+
+func inspectWorkflowNonLiteralModel(home, typeName, rawExpr string, isInline, isInstalled bool) string {
+	if isInstalled || !PolicyRestrictsModels(home) {
+		return ""
 	}
-	return evaluateWorkflowConcreteModel(home, typeName, trimmed)
+	kind := "inline"
+	if !isInline {
+		kind = "workspace ScriptPath"
+	}
+	return fmt.Sprintf("[MODEL_POLICY] %s run_workflow subagent %q forbids non-literal model=%s under active models-policy.json; omit model or pass \"inherit\".", kind, typeName, vet.CollapseOneLine(rawExpr, 64))
+}
+
+func inspectWorkflowTierAlias(home, typeName, trimmed string) string {
+	if !PolicyRestrictsModels(home) {
+		return ""
+	}
+	return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q forbids tier alias model=%q under active models-policy.json; omit model, pass \"inherit\", or use an allowed concrete model.", typeName, trimmed)
 }
 
 func inspectWorkflowFlashAlias(home, typeName string, mArg *workflowArg, mVal string, isInline bool) (string, *workflowPatch) {
@@ -496,15 +519,18 @@ func inspectWorkflowFlashAlias(home, typeName string, mArg *workflowArg, mVal st
 }
 
 func evaluateWorkflowConcreteModel(home, typeName, rawModel string) (string, *workflowPatch) {
-	pol, hasPol, err := models.LoadPolicy(home)
-	if err != nil {
-		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable; refusing run_workflow subagent %q model=%q.", typeName, rawModel), nil
+	pol := models.DefaultPolicy()
+	resolved := rawModel
+	if h := strings.TrimSpace(home); h != "" {
+		loaded, _, err := models.LoadPolicy(h)
+		if err != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable; refusing run_workflow subagent %q model=%q.", typeName, rawModel), nil
+		}
+		pol = loaded
+		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+			resolved = models.ResolveCatalogModelID(cat, rawModel)
+		}
 	}
-	if !hasPol {
-		return "", nil
-	}
-	cat, _, _ := models.LoadCatalog(home)
-	resolved := models.ResolveCatalogModelID(cat, rawModel)
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q model=%q blocked (%s): %s", typeName, rawModel, dec.Rule, dec.Reason), nil
 	}
@@ -530,12 +556,12 @@ func inspectGuardedModelArg(home, typeName string, mArg *workflowArg, modelName 
 	return "", "", nil
 }
 
-func inspectNonLiteralTypeAgent(home string, typeArg, mArg *workflowArg, args []workflowArg, modelName string, fast, isInline bool, deps WorkflowDeps) (string, string, *workflowPatch) {
+func inspectNonLiteralTypeAgent(home string, typeArg, mArg *workflowArg, args []workflowArg, modelName string, fast, isInline, isInstalled bool, deps WorkflowDeps) (string, string, *workflowPatch) {
 	if hasPythonKwargsSplat(args) {
 		safeType := vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64)
 		return fmt.Sprintf("[MODEL_OVERRIDE] run_workflow subagent type_name=%s forbids **kwargs splat.", safeType), "", nil
 	}
-	if polDeny, polPatch := inspectWorkflowModelPolicy(home, vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64), mArg, isInline); polDeny != "" || polPatch != nil {
+	if polDeny, polPatch := inspectWorkflowModelPolicy(home, vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64), mArg, isInline, isInstalled); polDeny != "" || polPatch != nil {
 		return polDeny, "", polPatch
 	}
 	if mArg == nil || isPythonNone(mArg.raw) {

@@ -1113,4 +1113,37 @@ func TestRoleOnlyPicksAndFallbackOrder(t *testing.T) {
 	if err != nil || pSub.Model != "gemini-4-carbon-high" {
 		t.Fatalf("priority 3 subfamily/effort fallthrough = (%+v, %v), want gemini-4-carbon-high", pSub, err)
 	}
+	if strings.Contains(pSub.Reason, "unavailable") || strings.Contains(pSub.Reason, "pinned") {
+		t.Errorf("pin-miss text leaked into RolePick.Reason: %q", pSub.Reason)
+	}
+	if pSub.FallbackReason == "" {
+		t.Errorf("expected pin-miss detail in FallbackReason, got empty")
+	}
+
+	// 7. Standard role pin-miss fallthrough to score bucket must not duplicate pin-miss clauses or pollute Reason.
+	polScoreFallthrough := pol
+	polScoreFallthrough.RolePreferences = map[string]RolePreference{
+		"planner": {
+			Model:          "gemini-4-neon-xhigh",
+			FallbackModels: []string{"gemini-4-hydrogen-high"},
+		},
+	}
+	pScore, err := PickFromEntriesWithPolicy(onlyCarbon, nil, healthyPools, "planner", "", PickRequest{Policy: &polScoreFallthrough})
+	if err != nil || pScore.Model != "gemini-4-carbon-high" {
+		t.Fatalf("priority 4 score fallthrough = (%+v, %v), want gemini-4-carbon-high", pScore, err)
+	}
+	if strings.Contains(pScore.Reason, "unavailable") || strings.Contains(pScore.Reason, "pinned") {
+		t.Errorf("pin-miss text polluted RolePick.Reason: %q", pScore.Reason)
+	}
+	parts := strings.Split(pScore.FallbackReason, "; ")
+	seenPart := map[string]bool{}
+	for _, part := range parts {
+		if seenPart[part] {
+			t.Errorf("duplicate clause %q in FallbackReason: %q", part, pScore.FallbackReason)
+		}
+		seenPart[part] = true
+	}
+	if got := policyJoinFallback("a; b", "b; c; a"); got != "a; b; c" {
+		t.Errorf("policyJoinFallback dedup = %q, want %q", got, "a; b; c")
+	}
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -222,7 +223,8 @@ func runModelsPolicyCheck(c *runtimeCtx, o *modelsOpts, target string) error {
 			return err
 		}
 	} else {
-		fmt.Fprint(c.out, models.FormatPolicyCheckText(dec, mode))
+		line := strings.TrimRight(models.FormatPolicyCheckText(dec, mode), "\r\n")
+		fmt.Fprintln(c.out, search.Printable(line))
 	}
 	if !dec.Allowed {
 		return exitCode(1)

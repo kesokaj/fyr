@@ -13,7 +13,9 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/eval"
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func runSIM(t *testing.T, args ...string) (string, int) {
@@ -122,6 +124,35 @@ func TestEvalModelFlag(t *testing.T) {
 		}
 		if got := metrics.LatestTrialModel(r2.home, "ok", 0); got != "gemini-session-m1" {
 			t.Errorf("LatestTrialModel from session = %q, want gemini-session-m1", got)
+		}
+	})
+
+	t.Run("unpinned eval fails closed under restrictive or corrupt policy", func(t *testing.T) {
+		r3 := newEvalRig(t, evalSuite, true)
+		pol := models.DefaultPolicy()
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(r3.home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		out, code := r3.eval("ok")
+		if code != 2 || !strings.Contains(out, "--model is required under restrictive models-policy.json") {
+			t.Fatalf("eval unpinned under restrictive policy: exit %d out=%q", code, out)
+		}
+		// Must-pass: --list still works without --model under restrictive policy.
+		if out, code := r3.eval("--list"); code != 0 {
+			t.Fatalf("eval --list under restrictive policy: exit %d out=%q", code, out)
+		}
+		// Must-pass: explicit allowed --model works under restrictive policy.
+		if out, code := r3.eval("--model", "gemini-4-carbon-high", "ok"); code != 0 {
+			t.Fatalf("eval allowed --model under restrictive policy: exit %d out=%q", code, out)
+		}
+		// Corrupt policy also fails closed without --model.
+		if err := os.WriteFile(filepath.Join(r3.home, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		out, code = r3.eval("ok")
+		if code != 2 || !strings.Contains(out, "load models policy") {
+			t.Fatalf("eval unpinned under corrupt policy: exit %d out=%q", code, out)
 		}
 	})
 }

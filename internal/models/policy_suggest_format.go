@@ -109,7 +109,11 @@ func suggestPolicySetCommand(pol Policy, role string, target CatalogEntry) strin
 	if pref.Model != "" || len(pref.FallbackModels) > 0 {
 		id := strings.TrimSpace(target.ID)
 		if id != "" && ModelIDRe.MatchString(id) && !IsTierAlias(id) && !IsInteractiveOnlyID(id) {
-			return strings.Join(append(parts, "--model", id), " ")
+			parts = append(parts, "--model", id)
+			if pruned := pruneModelFromFallbacks(pref.FallbackModels, id); len(pruned) != len(pref.FallbackModels) && len(pruned) > 0 {
+				parts = append(parts, "--fallback-models", strings.Join(pruned, ","))
+			}
+			return strings.Join(parts, " ")
 		}
 		return ""
 	}

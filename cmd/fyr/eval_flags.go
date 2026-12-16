@@ -153,9 +153,26 @@ func evalBareAndArmUsage(c *runtimeCtx, o *evalOpts, seen map[string]bool) error
 	return nil
 }
 
-func evalModelUsage(c *runtimeCtx, modelSet bool, model string) error {
-	if !modelSet && model == "" {
+func evalUnpinnedModelUsage(c *runtimeCtx) error {
+	if evalHomeRefused(c.homeFlag, c.home) != "" {
 		return nil
+	}
+	pol, hasPol, err := models.LoadPolicy(c.home)
+	if err != nil {
+		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: load models policy: %v", err))
+	}
+	if hasPol && pol.RestrictsModels() {
+		return usageErr(c.out, "eval", "fyr eval: --model is required under restrictive models-policy.json; pass an allowed concrete model")
+	}
+	return nil
+}
+
+func evalModelUsage(c *runtimeCtx, modelSet bool, model string) error {
+	if evalOptsOf(c).list {
+		return nil
+	}
+	if !modelSet && model == "" {
+		return evalUnpinnedModelUsage(c)
 	}
 	if !models.ModelIDRe.MatchString(model) {
 		return usageErr(c.out, "eval", fmt.Sprintf("fyr eval: invalid --model %q", model))

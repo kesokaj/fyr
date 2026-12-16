@@ -37,7 +37,7 @@ func (g bashGuardCtx) checkSegmentGuards(cmdTok string, rest []string, restExp [
 	if reason := checkRelayBashGuard(cmdTok, rest, restExp, stripRedirs); reason != "" {
 		return reason
 	}
-	if reason := g.checkInteractiveSegment(cmdTok, rest, stripRedirs); reason != "" {
+	if reason := g.checkInteractiveSegment(cmdTok, rest, restExp, stripRedirs); reason != "" {
 		return reason
 	}
 	return checkGitSafetySegment(cmdTok, rest, chainSep, stripRedirs)

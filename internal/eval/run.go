@@ -168,9 +168,6 @@ func Run(ctx context.Context, o Options, rows []Row) ([]Result, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	if err := validateEvalModel(o.Home, o.Model); err != nil {
-		return nil, err
-	}
 	if err := validateEvalOptions(o); err != nil {
 		return nil, err
 	}
@@ -358,15 +355,18 @@ func validateEvalOptions(o Options) error {
 }
 
 func validateEvalModel(home, model string) error {
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return fmt.Errorf("load models policy: %w", err)
+	}
 	if model == "" {
+		if hasPol && pol.RestrictsModels() {
+			return fmt.Errorf("--model is required under restrictive models-policy.json: %w", models.ErrPolicyBlocked)
+		}
 		return nil
 	}
 	if !models.ModelIDRe.MatchString(model) {
 		return fmt.Errorf("invalid --model %q", model)
-	}
-	pol, _, err := models.LoadPolicy(home)
-	if err != nil {
-		return fmt.Errorf("load models policy: %w", err)
 	}
 	if dec := pol.EvaluateModel(model, models.ModeHeadless); !dec.Allowed {
 		return fmt.Errorf("--model %q: %w", model, dec.Err())

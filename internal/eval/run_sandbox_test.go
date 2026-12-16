@@ -284,11 +284,12 @@ func TestRunBareIsolationAndStageModelsPolicy(t *testing.T) {
 
 	t.Run("stage-models-policy sources from o.Home never o.RealHome", func(t *testing.T) {
 		r := newRig(t)
-		realPol := `{"version":1,"disabled_families":["real-only"]}` + "\n"
-		homePol := `{"version":1,"disabled_families":["anthropic"]}` + "\n"
+		realPol := `{"disabled_families":["openai"]}` + "\n"
+		homePol := `{"disabled_families":["anthropic"]}` + "\n"
 		put(t, filepath.Join(r.real, harness.StateDir, "models-policy.json"), realPol, 0o600)
 		put(t, filepath.Join(r.home, harness.StateDir, "models-policy.json"), homePol, 0o600)
 		o := r.opts()
+		o.Model = "gemini-4-neon-high"
 		o.StageModelsPolicy = true
 		res, err := Run(context.Background(), o, []Row{named("p", "p", "true")})
 		if err != nil {

@@ -50,6 +50,9 @@ func evaluateSubagentPolicy(home, subagent string, args map[string]any) (map[str
 }
 
 func evaluateSubagentModelValue(home, subagent, raw string, args map[string]any) (map[string]any, string, string) {
+	if models.HasUnsafePolicyRune(raw) {
+		return nil, "", evaluateSubagentConcreteModel(home, subagent, raw)
+	}
 	if guard.IsFlashTierAlias(raw) {
 		return evaluateSubagentFlashAlias(home, subagent, raw, args)
 	}
@@ -63,10 +66,8 @@ func evaluateSubagentModelValue(home, subagent, raw string, args map[string]any)
 		}
 		return nil, "", ""
 	}
-	if strings.TrimSpace(home) != "" {
-		if deny := evaluateSubagentConcreteModel(home, subagent, raw); deny != "" {
-			return nil, "", deny
-		}
+	if deny := evaluateSubagentConcreteModel(home, subagent, raw); deny != "" {
+		return nil, "", deny
 	}
 	return nil, "", ""
 }
@@ -87,15 +88,18 @@ func evaluateSubagentFlashAlias(home, subagent, raw string, args map[string]any)
 }
 
 func evaluateSubagentConcreteModel(home, subagent, raw string) string {
-	pol, hasPol, err := models.LoadPolicy(home)
-	if err != nil {
-		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing subagent %q Model=%q", oneLineErr(err), subagent, raw)
+	pol := models.DefaultPolicy()
+	resolved := raw
+	if h := strings.TrimSpace(home); h != "" {
+		loaded, _, err := models.LoadPolicy(h)
+		if err != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing subagent %q Model=%q", oneLineErr(err), subagent, raw)
+		}
+		pol = loaded
+		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+			resolved = models.ResolveCatalogModelID(cat, raw)
+		}
 	}
-	if !hasPol {
-		return ""
-	}
-	cat, _, _ := models.LoadCatalog(home)
-	resolved := models.ResolveCatalogModelID(cat, raw)
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] subagent %q Model=%q blocked (%s): %s", subagent, raw, dec.Rule, dec.Reason)
 	}
@@ -207,8 +211,8 @@ func swarmModelValues(args map[string]any) []string {
 	var vals []string
 	for _, k := range keys {
 		if s, ok := args[k].(string); ok {
-			if t := strings.TrimSpace(s); t != "" {
-				vals = append(vals, t)
+			if strings.TrimSpace(s) != "" || models.HasUnsafePolicyRune(s) {
+				vals = append(vals, s)
 			}
 		}
 	}

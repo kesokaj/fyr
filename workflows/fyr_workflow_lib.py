@@ -832,10 +832,9 @@ def resolve_cross_family_route(args_dict, conversation_id="", role="judge", call
     agy_bin, agy_err = resolve_bin_with_reason("agy", bin_roots)
     explicit = str(args_dict.get("judge_model") or args_dict.get("model_override") or "").strip()
     if explicit:
-        ok_pol, pol_rule, pol_reason = check_model_policy(explicit, args_dict)
+        ok_pol, _, pol_reason = check_model_policy(explicit, args_dict)
         if not ok_pol:
-            src = "fallback" if pol_rule == "error" else "policy-blocked"
-            return make_route(False, None, src, pol_reason)
+            return make_route(False, None, "policy-blocked", pol_reason)
         explicit_sub = model_subfamily(explicit)
         if is_cross_family_model(explicit, caller_fam):
             div = "cross_family"

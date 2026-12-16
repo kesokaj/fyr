@@ -59,6 +59,12 @@ func IsTierAlias(id string) bool {
 	}
 }
 
+// RestrictsModels reports whether p restricts eligible models via
+// disabled_families, disabled_models, or allowed_models.
+func (p Policy) RestrictsModels() bool {
+	return len(p.DisabledFamilies) > 0 || len(p.DisabledModels) > 0 || len(p.AllowedModels) > 0
+}
+
 // EvaluateModel evaluates modelID against p in strict fail-closed precedence:
 //  1. empty / control-char -> "empty"
 //  2. bare tier alias -> "tier_alias"
@@ -73,7 +79,7 @@ func (p Policy) EvaluateModel(modelID string, mode ModelUsageMode) ModelPolicyDe
 	norm := policyNormalizeModelID(modelID)
 	if strings.TrimSpace(modelID) == "" || policyHasControlChar(modelID) || norm == "" {
 		return ModelPolicyDecision{
-			Model:  norm,
+			Model:  "",
 			Rule:   "empty",
 			Reason: "model ID is empty or contains control characters",
 		}
@@ -176,13 +182,37 @@ func policyNormalizeModelID(id string) string {
 	return strings.TrimPrefix(low, "models/")
 }
 
+// HasUnsafePolicyRune reports whether s contains any control, line/paragraph
+// separator, bidi/format, or default-ignorable Unicode rune.
+func HasUnsafePolicyRune(s string) bool {
+	return policyHasControlChar(s)
+}
+
 func policyHasControlChar(s string) bool {
 	for _, r := range s {
-		if unicode.IsControl(r) {
+		if isUnsafePolicyRune(r) {
 			return true
 		}
 	}
 	return false
+}
+
+func isUnsafePolicyRune(r rune) bool {
+	return unicode.IsControl(r) ||
+		unicode.Is(unicode.Zl, r) ||
+		unicode.Is(unicode.Zp, r) ||
+		unicode.Is(unicode.Cf, r) ||
+		unicode.Is(unicode.Variation_Selector, r) ||
+		unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r)
+}
+
+func sanitizePolicyDisplay(s string) string {
+	return strings.Map(func(r rune) rune {
+		if isUnsafePolicyRune(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func policyPatternMatch(pat, norm string) (string, bool) {

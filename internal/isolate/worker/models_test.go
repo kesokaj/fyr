@@ -145,9 +145,44 @@ func TestWorkerRejectsPolicyBlockedModels(t *testing.T) {
 		if err := models.SavePolicy(home, pol); err != nil {
 			t.Fatalf("SavePolicy: %v", err)
 		}
-		unpinnedOpt := Options{Home: home}
-		if err := checkModels(context.Background(), &unpinnedOpt, []Kickoff{{Path: "k.md"}}); err == nil {
-			t.Fatalf("checkModels unpinned under restrictive policy = nil, want error")
+		cases := []struct {
+			name string
+			opt  Options
+			ks   []Kickoff
+		}{
+			{"no models at all", Options{Home: home}, []Kickoff{{Path: "k.md"}}},
+			{"judge model auto without kickoff or opt model", Options{Home: home}, []Kickoff{{Path: "k.md", JudgeModel: "auto"}}},
+			{"concrete judge model without kickoff or opt model", Options{Home: home}, []Kickoff{{Path: "k.md", JudgeModel: "gemini-4-carbon-high"}}},
+			{"multi-kickoff batch with second kickoff unpinned", Options{Home: home}, []Kickoff{
+				{Path: "k1.md", Model: "gemini-4-carbon-high"},
+				{Path: "k2.md"},
+			}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opt := tc.opt
+				ks := append([]Kickoff(nil), tc.ks...)
+				err := checkModels(context.Background(), &opt, ks)
+				if !errors.Is(err, models.ErrPolicyBlocked) {
+					t.Fatalf("checkModels(%s) = %v, want ErrPolicyBlocked", tc.name, err)
+				}
+			})
+		}
+
+		// Must-pass: option --model pins unpinned kickoffs under restrictive policy.
+		pinnedOpt := Options{Home: home, Model: "gemini-4-carbon-high"}
+		pinnedKs := []Kickoff{{Path: "k1.md", JudgeModel: "auto"}, {Path: "k2.md"}}
+		if err := checkModels(context.Background(), &pinnedOpt, pinnedKs); err != nil {
+			t.Fatalf("checkModels with pinned --model = %v, want nil", err)
+		}
+		// Must-pass: every kickoff pinned with allowed model passes without --model.
+		allPinnedOpt := Options{Home: home}
+		allPinnedKs := []Kickoff{
+			{Path: "k1.md", Model: "gemini-4-carbon-high", JudgeModel: "auto"},
+			{Path: "k2.md", Model: "gemini-4-carbon-high"},
+		}
+		if err := checkModels(context.Background(), &allPinnedOpt, allPinnedKs); err != nil {
+			t.Fatalf("checkModels with all kickoffs pinned = %v, want nil", err)
 		}
 	})
 }
