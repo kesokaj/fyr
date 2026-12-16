@@ -347,7 +347,11 @@ func buildExplicitPanelResult(home string, pol Policy, normRole string, seats in
 	}
 	var cat *Catalog
 	if strings.TrimSpace(home) != "" {
-		if loaded, ok, catErr := LoadCatalog(home); catErr == nil && ok {
+		loaded, ok, catErr := LoadCatalog(home)
+		if catErr != nil {
+			return PanelPickResult{}, fmt.Errorf("load catalog: %w", catErr)
+		}
+		if ok {
 			cat = &loaded
 		}
 	}

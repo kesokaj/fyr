@@ -56,8 +56,8 @@ func ParseModelsPolicyArgs(args []string) (string, string, error) {
 	}
 }
 
-// IsModelsPolicyOnlyFlag reports whether flag name belongs exclusively to `fyr models policy set`.
-func IsModelsPolicyOnlyFlag(name string) bool {
+// isModelsPolicyOnlyFlag reports whether flag name belongs exclusively to `fyr models policy set`.
+func isModelsPolicyOnlyFlag(name string) bool {
 	switch name {
 	case "disable-family", "enable-family", "disable-model", "enable-model",
 		"allow-model", "unallow-model", "clear-allowed-models",
@@ -69,13 +69,13 @@ func IsModelsPolicyOnlyFlag(name string) bool {
 	}
 }
 
-// IsModelsSuggestOnlyFlag reports whether flag name belongs exclusively to `fyr models policy suggest`.
-func IsModelsSuggestOnlyFlag(name string) bool {
+// isModelsSuggestOnlyFlag reports whether flag name belongs exclusively to `fyr models policy suggest`.
+func isModelsSuggestOnlyFlag(name string) bool {
 	return name == "since" || name == "include-disabled"
 }
 
-// IsModelsCheckOnlyFlag reports whether flag name belongs exclusively to `fyr models policy check`.
-func IsModelsCheckOnlyFlag(name string) bool {
+// isModelsCheckOnlyFlag reports whether flag name belongs exclusively to `fyr models policy check`.
+func isModelsCheckOnlyFlag(name string) bool {
 	return name == "interactive"
 }
 
@@ -85,13 +85,13 @@ func ValidateModelsCLIFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) 
 		return policyValidateCLISubFlags(chk, isGlobal)
 	}
 	for name := range chk.SetFlags {
-		if IsModelsPolicyOnlyFlag(name) {
+		if isModelsPolicyOnlyFlag(name) {
 			return fmt.Errorf("fyr models: --%s requires 'fyr models policy set'", name)
 		}
-		if IsModelsSuggestOnlyFlag(name) {
+		if isModelsSuggestOnlyFlag(name) {
 			return fmt.Errorf("fyr models: --%s requires 'fyr models policy suggest'", name)
 		}
-		if IsModelsCheckOnlyFlag(name) {
+		if isModelsCheckOnlyFlag(name) {
 			return fmt.Errorf("fyr models: --%s requires 'fyr models policy check'", name)
 		}
 	}
@@ -113,7 +113,7 @@ func policyValidateCLISubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) boo
 		if (isGlobal != nil && isGlobal(name)) || name == "json" {
 			continue
 		}
-		if IsModelsPolicyOnlyFlag(name) || name == "model" {
+		if isModelsPolicyOnlyFlag(name) || name == "model" {
 			polCount++
 			continue
 		}
@@ -133,7 +133,7 @@ func policyValidateCLISubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) boo
 
 func policyValidateCheckSubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
 	for name := range chk.SetFlags {
-		if (isGlobal != nil && isGlobal(name)) || name == "json" || IsModelsCheckOnlyFlag(name) {
+		if (isGlobal != nil && isGlobal(name)) || name == "json" || isModelsCheckOnlyFlag(name) {
 			continue
 		}
 		return fmt.Errorf("fyr models policy check does not take --%s", name)
@@ -146,7 +146,7 @@ func policyValidateCheckSubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) b
 
 func policyValidateSuggestSubFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
 	for name := range chk.SetFlags {
-		if (isGlobal != nil && isGlobal(name)) || name == "json" || name == "role" || IsModelsSuggestOnlyFlag(name) {
+		if (isGlobal != nil && isGlobal(name)) || name == "json" || name == "role" || isModelsSuggestOnlyFlag(name) {
 			continue
 		}
 		return fmt.Errorf("fyr models policy suggest does not take --%s", name)
