@@ -659,6 +659,7 @@ func sessionStartGC(ctx context.Context, home, root string, now time.Time) strin
 		return ""
 	}
 	unlock()
+	// Fail-open: hook startup must never fail or block the session if detached GC spawn fails.
 	_ = gcSpawnDetached(home, root)
 	return ""
 }

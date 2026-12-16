@@ -892,6 +892,7 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
                   [--json]
        fyr models policy show|reset [--json]
        fyr models policy set [policy flags] [--json]
+       fyr models policy check <id> [--interactive] [--json]
        fyr models policy suggest [--role ROLE] [--since YYYY-MM-DD]
                   [--include-disabled] [--json]
 ```

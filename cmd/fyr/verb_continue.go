@@ -192,10 +192,6 @@ func cliContProjectRoot(c *runtimeCtx) (string, error) {
 	return wd, nil
 }
 
-func cliContProjectDirErr(c *runtimeCtx, jsonOut bool, err error) error {
-	return cliContAPIError(c, jsonOut, err)
-}
-
 func cliContAPIError(c *runtimeCtx, jsonOut bool, err error) error {
 	if !jsonOut {
 		return err
@@ -286,7 +282,7 @@ func cliContRunOn(c *runtimeCtx, co *continueOpts, given map[string]bool) error 
 	if !co.global {
 		root, err := cliContProjectRoot(c)
 		if err != nil {
-			return cliContProjectDirErr(c, co.jsonOut, err)
+			return cliContAPIError(c, co.jsonOut, err)
 		}
 		opts.ProjectRoot = root
 	}
@@ -313,7 +309,7 @@ func cliContRunOff(c *runtimeCtx, co *continueOpts) error {
 	if co.project {
 		root, err := cliContProjectRoot(c)
 		if err != nil {
-			return cliContProjectDirErr(c, co.jsonOut, err)
+			return cliContAPIError(c, co.jsonOut, err)
 		}
 		opts.ProjectRoot = root
 	}
@@ -338,7 +334,7 @@ func cliContWriteAction(c *runtimeCtx, sub string, co *continueOpts, cfg convers
 func cliContRunStatus(c *runtimeCtx, co *continueOpts) error {
 	root, err := cliContProjectRoot(c)
 	if err != nil {
-		return cliContProjectDirErr(c, co.jsonOut, err)
+		return cliContAPIError(c, co.jsonOut, err)
 	}
 	rep, msg, err := conversations.ContinuationStatus(c.home, root)
 	if !co.jsonOut {
@@ -355,7 +351,7 @@ func cliContRunStatus(c *runtimeCtx, co *continueOpts) error {
 func cliContRunSpawn(c *runtimeCtx, co *continueOpts) error {
 	wd, err := cliContProjectDir(c)
 	if err != nil {
-		return cliContProjectDirErr(c, co.jsonOut, err)
+		return cliContAPIError(c, co.jsonOut, err)
 	}
 	opts := gate.SpawnOptions{
 		Dir:           wd,

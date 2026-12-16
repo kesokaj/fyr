@@ -210,6 +210,7 @@ func labelInstallScratchHome(home string) {
 	if err1 != nil || err2 != nil || !strings.HasPrefix(filepath.Clean(canonHome), filepath.Clean(canonScratch)+string(filepath.Separator)) {
 		return
 	}
+	// Fail-open: scratch-home GC marker labeling is best-effort and must not fail install.
 	_ = gc.WriteDirMarker(absHome, gc.DirMarker{
 		Version:   gc.MarkerVersion,
 		Mode:      gc.ModeDir,

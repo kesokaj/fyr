@@ -605,3 +605,27 @@ func TestVerbModelsPolicyCheckAndModelFlags(t *testing.T) {
 		t.Errorf("corrupt policy check: code=%d err=%q, want exit 1", code, errStr)
 	}
 }
+
+func TestVerbModelsHelpIncludesPolicyCheck(t *testing.T) {
+	t.Parallel()
+	var helpOut bytes.Buffer
+	if err := run([]string{"help", "models"}, &helpOut); err != nil {
+		t.Fatalf("fyr help models: %v\n%s", err, helpOut.String())
+	}
+	wantSynopsis := "fyr models policy check <id> [--interactive] [--json]"
+	for _, want := range []string{
+		wantSynopsis,
+		"policy check <id> evaluates allow/block decisions",
+	} {
+		if !strings.Contains(helpOut.String(), want) {
+			t.Errorf("fyr help models missing %q:\n%s", want, helpOut.String())
+		}
+	}
+	var errOut bytes.Buffer
+	if code := exitOf(run([]string{"models", "policy", "check", "--home", t.TempDir()}, &errOut)); code != 2 {
+		t.Fatalf("models policy check without id: exit=%d, want 2\n%s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), wantSynopsis) {
+		t.Errorf("models policy check usage error missing synopsis %q:\n%s", wantSynopsis, errOut.String())
+	}
+}
