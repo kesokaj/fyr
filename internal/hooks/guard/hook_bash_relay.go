@@ -125,8 +125,8 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 	if reason, stop := checkShellUnwrapStatus(ur); stop {
 		return reason, false, false
 	}
-	if ur.envSplitDynamic && curlArgsTargetCreateConversation(toks, tokExp) {
-		return `[MODEL_POLICY] raw curl CreateConversation request via dynamic/unparsed env -S cannot verify environment or concrete "model"; pass static env flags or use fyr continue spawn`, false, false
+	if reason := checkDynamicEnvCurlGuard(ur, toks, tokExp); reason != "" {
+		return reason, false, false
 	}
 	assignReason, assignGuard := g.inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
 	if assignReason != "" {
@@ -151,6 +151,16 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 	return reason, assignGuard || guardPrompt, ur.opensDoubleBracket
 }
 
+func checkDynamicEnvCurlGuard(ur unwrapResult, toks []string, tokExp []tokenExpandInfo) string {
+	if !ur.envSplitDynamic && !ur.cmdExp.hasAny() {
+		return ""
+	}
+	if curlArgsTargetCreateConversation(toks, tokExp) || curlArgsTargetCreateConversation(ur.rest, ur.restExp) || curlArgsTargetCreateConversation([]string{ur.cmd}, []tokenExpandInfo{ur.cmdExp}) {
+		return `[MODEL_POLICY] raw curl CreateConversation request via dynamic command or env -S cannot verify environment or concrete "model"; invoke curl directly with static flags or use fyr continue spawn`
+	}
+	return ""
+}
+
 func checkShellUnwrapStatus(ur unwrapResult) (string, bool) {
 	if ur.stepLimitExceeded {
 		if reason := relayFailClosed("[RELAY_GUARD] shell wrapper unwrap limit exceeded during fyr relay session (fail-closed)"); reason != "" {
@@ -173,7 +183,7 @@ func nonRelayBraceOverflowReason(ur unwrapResult, braceOv braceOverflowInfo) str
 
 func (g bashGuardCtx) inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
 	segGuard := g
-	if hasCurlRCEnvOverride(ur.assignToks, toks) || ur.envSplitDynamic {
+	if hasCurlRCEnvOverride(ur.assignToks, toks) || ur.envSplitDynamic || ur.envDynamicAssign {
 		segGuard.curlRCEnv = true
 	}
 	if reason, guardPrompt, handled := segGuard.inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {

@@ -253,10 +253,6 @@ func isCurlRCEnvAssignToken(tok string) bool {
 	return !isValidShellIdent(key) && !isGuardArrayAssignToken(t)
 }
 
-func isCurlRCEnvExportArg(tok string) bool {
-	return isCurlRCEnvAssignToken(tok) || isCurlRCEnvVarName(strings.TrimLeft(tok, "({"))
-}
-
 func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 	if hasCurlRCEnvAssignToken(assignToks) {
 		return true
@@ -265,60 +261,37 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 }
 
 func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
-	if rawSegHasCurlRCParamAssign(segText) {
+	if rawSegMentionsCurlRCEnv(segText) {
 		return true
 	}
 	rawSeg, armReason := stripSegmentCaseArm(segText, false, allowCRLFCont)
 	if armReason != "" {
-		return false
+		return true
 	}
 	toks, tokExp, _, stripRedirs, _, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
-	if redirReason != "" || len(toks) == 0 {
+	if redirReason != "" {
+		return true
+	}
+	if len(toks) == 0 {
 		return false
 	}
 	return unwrapMutatesCurlRCEnv(unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont))
 }
 
-func rawSegHasCurlRCParamAssign(s string) bool {
-	for _, p := range []string{"${CURL_HOME=", "${CURL_HOME:=", "${XDG_CONFIG_HOME=", "${XDG_CONFIG_HOME:=", "${HOME=", "${HOME:="} {
-		if strings.Contains(s, p) {
-			return true
-		}
-	}
-	return false
-}
-
-func isPOSIXSpecialBuiltin(cmd string) bool {
-	switch cmd {
-	case ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset":
-		return true
-	default:
-		return false
-	}
+func rawSegMentionsCurlRCEnv(s string) bool {
+	return strings.Contains(s, "CURL_HOME") || strings.Contains(s, "XDG_CONFIG_HOME") || strings.Contains(s, "HOME")
 }
 
 func unwrapMutatesCurlRCEnv(ur unwrapResult) bool {
-	if (ur.cmd == "" || isPOSIXSpecialBuiltin(ur.cmd)) && hasCurlRCEnvAssignToken(ur.assignToks) {
+	if ur.unparsed || ur.stepLimitExceeded || ur.envSplitDynamic || ur.envDynamicAssign || ur.cmdExp.hasAny() {
 		return true
 	}
-	if hasCurlRCEnvExportArg(ur.exportArgs) || hasDynamicEnvKey(ur.exportArgs, ur.exportArgsExp) {
+	if len(ur.assignToks) > 0 || len(ur.exportArgs) > 0 {
 		return true
 	}
 	switch ur.cmd {
-	case "export", "readonly":
-		return hasCurlRCEnvExportArg(ur.rest) || hasDynamicEnvKey(ur.rest, ur.restExp)
-	case "declare", "typeset", "local":
-		return hasDeclareNamerefFlag(ur.rest) || hasCurlRCEnvDeclareArg(ur.rest) || hasDynamicEnvKey(ur.rest, ur.restExp)
-	case "set":
-		return setEnablesAllexport(ur.rest)
-	case "source", ".":
+	case "export", "readonly", "declare", "typeset", "local", "set", "source", ".", "eval", "printf", "read", "for", "select", "mapfile", "readarray", "let", "unset", "alias", "shopt":
 		return true
-	case "printf":
-		return printfTargetsCurlRCEnv(ur.rest, ur.restExp)
-	case "read":
-		return readTargetsCurlRCEnv(ur.rest, ur.restExp)
-	case "eval":
-		return evalMentionsCurlRCEnv(ur.rest) || hasAnyExpand(ur.restExp)
 	default:
 		return false
 	}
@@ -327,136 +300,6 @@ func unwrapMutatesCurlRCEnv(ur unwrapResult) bool {
 func hasCurlRCEnvAssignToken(toks []string) bool {
 	for _, t := range toks {
 		if isCurlRCEnvAssignToken(t) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasCurlRCEnvExportArg(toks []string) bool {
-	for _, t := range toks {
-		if isCurlRCEnvExportArg(t) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasCurlRCEnvDeclareArg(toks []string) bool {
-	for _, t := range toks {
-		if isCurlRCEnvExportArg(t) {
-			return true
-		}
-		if _, val, ok := strings.Cut(strings.TrimLeft(t, "({"), "="); ok && isCurlRCEnvVarName(val) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDeclareNamerefFlag(args []string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if !isDeclareOptionToken(a) {
-			return false
-		}
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'n') {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDynamicEnvKey(args []string, argsExp []tokenExpandInfo) bool {
-	pastFlags := false
-	for i, a := range args {
-		exp := expandAt(argsExp, i)
-		if !pastFlags && isDeclareOptionToken(a) {
-			if exp.hasAny() {
-				return true
-			}
-			pastFlags = a == "--"
-			continue
-		}
-		pastFlags = true
-		if eq := strings.IndexByte(a, '='); eq >= 0 {
-			if exp.hasAny() && exp.firstExp < eq {
-				return true
-			}
-		} else if exp.hasAny() {
-			return true
-		}
-	}
-	return false
-}
-
-func setEnablesAllexport(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			return false
-		}
-		if a == "-o" && i+1 < len(args) {
-			if args[i+1] == "allexport" {
-				return true
-			}
-			i++
-			continue
-		}
-		if a == "-oallexport" {
-			return true
-		}
-		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'a') {
-			return true
-		}
-	}
-	return false
-}
-
-func printfTargetsCurlRCEnv(args []string, argsExp []tokenExpandInfo) bool {
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
-			return false
-		}
-		if a == "-v" && i+1 < len(args) {
-			return isCurlRCEnvVarName(args[i+1]) || expandAt(argsExp, i+1).hasAny()
-		}
-		if strings.HasPrefix(a, "-v") && len(a) > 2 {
-			return isCurlRCEnvVarName(a[2:]) || expandAt(argsExp, i).hasAny()
-		}
-	}
-	return false
-}
-
-func readTargetsCurlRCEnv(args []string, argsExp []tokenExpandInfo) bool {
-	i := 0
-	for ; i < len(args); i++ {
-		a := args[i]
-		if a == "--" {
-			i++
-			break
-		}
-		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
-			break
-		}
-		if _, skipVal := scanGitShortCluster(a[1:], "", "dinNptua", ""); skipVal {
-			i++
-		}
-	}
-	for ; i < len(args); i++ {
-		if isCurlRCEnvVarName(args[i]) || expandAt(argsExp, i).hasAny() {
-			return true
-		}
-	}
-	return false
-}
-
-func evalMentionsCurlRCEnv(args []string) bool {
-	for _, a := range args {
-		if strings.Contains(a, "CURL_HOME") || strings.Contains(a, "XDG_CONFIG_HOME") || strings.Contains(a, "HOME") {
 			return true
 		}
 	}
@@ -642,8 +485,8 @@ func curlGlobStepBracket(st curlGlobState, inner, needle string, win uint64) cur
 	if lo, hi, ok := parseCurlBracketCharRange(inner); ok {
 		return curlGlobStepCharRange(st, lo, hi, needle, win)
 	}
-	if lo, hi, padWidth, minLen, maxLen, ok := parseCurlNumericRange(inner); ok {
-		return curlGlobStepNumericRange(st, lo, hi, padWidth, minLen, maxLen, needle, win)
+	if r, ok := parseCurlNumericRange(inner); ok {
+		return curlGlobStepNumericRange(st, r, needle, win)
 	}
 	st = curlGlobStepStateByte(st, '[', needle, win)
 	st = curlGlobStepStateStr(st, inner, needle, win)
@@ -670,23 +513,64 @@ func curlGlobStepCharRange(st curlGlobState, lo, hi byte, needle string, win uin
 	return merged
 }
 
-func parseCurlNumericRange(inner string) (lo, hi uint64, padWidth, minLen, maxLen int, ok bool) {
+type curlNumRange struct {
+	lo, hi   uint64
+	padWidth int
+	minLen   int
+	maxLen   int
+	huge     bool
+}
+
+func parseCurlNumericRange(inner string) (curlNumRange, bool) {
 	rangePart, _, _ := strings.Cut(inner, ":")
 	loStr, hiStr, cutOK := strings.Cut(rangePart, "-")
-	if !cutOK {
-		return 0, 0, 0, 0, 0, false
+	if !cutOK || !isAllASCIIDigits(loStr) || !isAllASCIIDigits(hiStr) {
+		return curlNumRange{}, false
 	}
-	loVal, ok1 := parseCurlUint(loStr)
-	hiVal, ok2 := parseCurlUint(hiStr)
-	if !ok1 || !ok2 || loVal > hiVal {
-		return 0, 0, 0, 0, 0, false
+	loTrim, hiTrim := trimLeadingZeros(loStr), trimLeadingZeros(hiStr)
+	if compareDecimalStrings(loTrim, hiTrim) > 0 {
+		return curlNumRange{}, false
 	}
+	padWidth := 0
 	if len(loStr) > 1 && loStr[0] == '0' {
 		padWidth = len(loStr)
 	}
-	minLen = max(len(loStr), padWidth)
-	maxLen = max(len(hiStr), padWidth)
-	return loVal, hiVal, padWidth, minLen, maxLen, true
+	minLen := max(len(loTrim), padWidth)
+	maxLen := max(len(hiTrim), padWidth)
+	loVal, ok1 := parseCurlUint(loTrim)
+	hiVal, ok2 := parseCurlUint(hiTrim)
+	huge := !ok1 || !ok2 || hiVal-loVal > 256 || padWidth > 20
+	return curlNumRange{lo: loVal, hi: hiVal, padWidth: padWidth, minLen: minLen, maxLen: maxLen, huge: huge}, true
+}
+
+func isAllASCIIDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func trimLeadingZeros(s string) string {
+	trimmed := strings.TrimLeft(s, "0")
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
+}
+
+func compareDecimalStrings(a, b string) int {
+	if len(a) != len(b) {
+		if len(a) < len(b) {
+			return -1
+		}
+		return 1
+	}
+	return strings.Compare(a, b)
 }
 
 func parseCurlUint(s string) (uint64, bool) {
@@ -695,19 +579,16 @@ func parseCurlUint(s string) (uint64, bool) {
 	}
 	var v uint64
 	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
 		v = v*10 + uint64(s[i]-'0')
 	}
 	return v, true
 }
 
-func curlGlobStepNumericRange(st curlGlobState, lo, hi uint64, padWidth, minLen, maxLen int, needle string, win uint64) curlGlobState {
+func curlGlobStepNumericRange(st curlGlobState, r curlNumRange, needle string, win uint64) curlGlobState {
 	var merged curlGlobState
-	if hi-lo <= 256 {
-		for n := lo; n <= hi; n++ {
-			merged = mergeCurlGlobStates(merged, curlGlobStepStateStr(st, formatCurlUint(n, padWidth), needle, win))
+	if !r.huge {
+		for n := r.lo; n <= r.hi; n++ {
+			merged = mergeCurlGlobStates(merged, curlGlobStepStateStr(st, formatCurlUint(n, r.padWidth), needle, win))
 			if merged.won(win) {
 				return merged
 			}
@@ -716,10 +597,11 @@ func curlGlobStepNumericRange(st curlGlobState, lo, hi uint64, padWidth, minLen,
 		return merged
 	}
 	cur := st
-	capLen := min(maxLen, 10)
+	capLen := max(min(r.maxLen, 10), 1)
+	effMin := min(r.minLen, capLen)
 	for d := 1; d <= capLen; d++ {
 		cur = curlGlobStepCharRange(cur, '0', '9', needle, win)
-		if d >= minLen {
+		if d >= effMin {
 			merged = mergeCurlGlobStates(merged, cur)
 			if merged.won(win) {
 				return merged

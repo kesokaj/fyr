@@ -21,6 +21,7 @@ type unwrapResult struct {
 	sawWrapper         bool
 	sawEnvSplit        bool
 	envSplitDynamic    bool
+	envDynamicAssign   bool
 	stepLimitExceeded  bool
 	unparsed           bool
 }
@@ -42,6 +43,7 @@ type unwrapState struct {
 	sawWrapper        bool
 	sawEnvSplit       bool
 	envSplitDynamic   bool
+	envDynamicAssign  bool
 	stepLimitExceeded bool
 }
 
@@ -69,15 +71,15 @@ func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg st
 	for steps := 0; len(st.toks) > 0 && steps < limit; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if st.stepLimitExceeded || unparsed {
-			return unwrapResult{cmdExp: noExpand(), braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, stepLimitExceeded: st.stepLimitExceeded, unparsed: true}
+			return unwrapResult{cmdExp: noExpand(), braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, envDynamicAssign: st.envDynamicAssign, stepLimitExceeded: st.stepLimitExceeded, unparsed: true}
 		}
 		if done {
 			opensDB := cmd == "[[" && !st.disallowDB && st.opensUnclosedDoubleBracket()
-			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, exportArgsExp: st.exportArgsExp, assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic}
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, exportArgsExp: st.exportArgsExp, assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, envDynamicAssign: st.envDynamicAssign}
 		}
 	}
 	stepExceeded := len(st.toks) > 0
-	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, stepLimitExceeded: stepExceeded, unparsed: stepExceeded}
+	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, envDynamicAssign: st.envDynamicAssign, stepLimitExceeded: stepExceeded, unparsed: stepExceeded}
 }
 
 func (st *unwrapState) dbRawSeg() string {
@@ -198,17 +200,7 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 	}
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
 		res := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
-		st.toks, st.tokExp = res.toks, res.tokExp
-		if len(res.assignToks) > 0 {
-			st.assignToks = append(st.assignToks, res.assignToks...)
-		}
-		st.sawWrapper = true
-		st.sawEnvSplit = st.sawEnvSplit || res.sawEnvSplit
-		st.envSplitDynamic = st.envSplitDynamic || res.envSplitDynamic
-		st.stepLimitExceeded = st.stepLimitExceeded || res.stepLimitExceeded
-		if base != "time" {
-			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
-		}
+		st.applyEnvUnwrapResult(base, res)
 		return "", noExpand(), false, res.unparsed
 	}
 	if rem, remExp, ok, unparsed := unwrapPassThroughWrapperDetailed(base, rest, restExp, st.stripRedirs); ok || unparsed {
@@ -219,6 +211,19 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 	}
 	st.shiftBy(1)
 	return base, cmdExp, true, false
+}
+
+func (st *unwrapState) applyEnvUnwrapResult(base string, res envUnwrapResult) {
+	st.toks, st.tokExp = res.toks, res.tokExp
+	st.assignToks = append(st.assignToks, res.assignToks...)
+	st.sawWrapper = true
+	st.sawEnvSplit = st.sawEnvSplit || res.sawEnvSplit
+	st.envSplitDynamic = st.envSplitDynamic || res.envSplitDynamic
+	st.envDynamicAssign = st.envDynamicAssign || res.envDynamicAssign
+	st.stepLimitExceeded = st.stepLimitExceeded || res.stepLimitExceeded
+	if base != "time" {
+		st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0
+	}
 }
 
 func isCompoundCloseToken(t string) bool {

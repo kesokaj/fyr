@@ -280,42 +280,48 @@ type envUnwrapResult struct {
 	assignToks        []string
 	sawEnvSplit       bool
 	envSplitDynamic   bool
+	envDynamicAssign  bool
 	stepLimitExceeded bool
 	unparsed          bool
 }
 
 type envStepRes struct {
-	toks      []string
-	tokExp    []tokenExpandInfo
-	assignTok string
-	sawSplit  bool
-	splitDyn  bool
-	consumed  bool
-	unparsed  bool
+	toks         []string
+	tokExp       []tokenExpandInfo
+	assignTok    string
+	sawSplit     bool
+	splitDyn     bool
+	dynAssign    bool
+	pastDashDash bool
+	consumed     bool
+	unparsed     bool
 }
 
 func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) envUnwrapResult {
 	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
-	sawSplit, splitDyn := false, false
+	sawSplit, splitDyn, dynAssign, pastDash := false, false, false, false
 	var assigns []string
 	for steps := 0; len(toks) > 0; steps++ {
 		if steps >= limit {
-			return envUnwrapResult{toks: toks, tokExp: tokExp, assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn, stepLimitExceeded: true, unparsed: true}
+			return envUnwrapResult{toks: toks, tokExp: tokExp, assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn, envDynamicAssign: dynAssign, stepLimitExceeded: true, unparsed: true}
 		}
-		sr := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		sr := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs, pastDash)
 		if sr.assignTok != "" {
 			assigns = append(assigns, sr.assignTok)
 		}
-		sawSplit, splitDyn = sawSplit || sr.sawSplit, splitDyn || sr.splitDyn
+		sawSplit = sawSplit || sr.sawSplit
+		splitDyn = splitDyn || sr.splitDyn
+		dynAssign = dynAssign || sr.dynAssign
+		pastDash = pastDash || sr.pastDashDash
 		if !sr.consumed || sr.unparsed {
-			return envUnwrapResult{toks: sr.toks, tokExp: sr.tokExp, assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn, unparsed: sr.unparsed}
+			return envUnwrapResult{toks: sr.toks, tokExp: sr.tokExp, assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn, envDynamicAssign: dynAssign, unparsed: sr.unparsed}
 		}
 		toks, tokExp = sr.toks, sr.tokExp
 	}
-	return envUnwrapResult{assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn}
+	return envUnwrapResult{assignToks: assigns, sawEnvSplit: sawSplit, envSplitDynamic: splitDyn, envDynamicAssign: dynAssign}
 }
 
-func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) envStepRes {
+func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs, pastDash bool) envStepRes {
 	next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
 	if unparsed {
 		return envStepRes{toks: toks, tokExp: tokExp, unparsed: true}
@@ -323,22 +329,36 @@ func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, str
 	if skipped {
 		return envStepRes{toks: next, tokExp: tailExpand(tokExp, len(toks), len(next)), consumed: true}
 	}
-	if toks[0] == "--" {
+	if !pastDash && toks[0] == "--" {
 		if relayHasAnyExp(expandAt(tokExp, 0)) {
 			return envStepRes{toks: toks, tokExp: tokExp, unparsed: true}
 		}
 		rem := toks[1:]
+		if kind == "env" {
+			return envStepRes{toks: rem, tokExp: tailExpand(tokExp, len(toks), len(rem)), pastDashDash: true, consumed: true}
+		}
 		return envStepRes{toks: rem, tokExp: tailExpand(tokExp, len(toks), len(rem))}
 	}
-	head := toks[0]
-	sr := stepEnvOrExecToken(kind, toks, tokExp)
+	head, headExp := toks[0], expandAt(tokExp, 0)
+	sr := stepEnvOrExecToken(kind, toks, tokExp, pastDash)
 	if sr.unparsed {
-		return envStepRes{toks: toks, tokExp: tokExp, sawSplit: sr.sawSplit, splitDyn: sr.splitDyn, unparsed: true}
+		return envStepRes{toks: toks, tokExp: tokExp, sawSplit: sr.sawSplit, splitDyn: sr.splitDyn, dynAssign: sr.dynAssign, unparsed: true}
 	}
-	if sr.consumed && !sr.sawSplit && (isGuardEnvAssignToken(head) || (kind == "env" && isEnvCommandAssignToken(head))) {
-		sr.assignTok = head
-	}
+	recordEnvAssignToken(kind, head, headExp, &sr)
 	return sr
+}
+
+func recordEnvAssignToken(kind, head string, headExp tokenExpandInfo, sr *envStepRes) {
+	if !sr.consumed || sr.sawSplit {
+		return
+	}
+	if !isGuardEnvAssignToken(head) && !(kind == "env" && isEnvCommandAssignToken(head)) {
+		return
+	}
+	sr.assignTok = head
+	if kind == "env" && (headExp.hasUnquoted || hasExpandBeforeByte(head, headExp.firstExp, 0)) {
+		sr.dynAssign = true
+	}
 }
 
 func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) {
@@ -349,10 +369,10 @@ func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) 
 	return next, skipped, unparsed
 }
 
-func stepEnvOrExecToken(kind string, toks []string, tokExp []tokenExpandInfo) envStepRes {
+func stepEnvOrExecToken(kind string, toks []string, tokExp []tokenExpandInfo, pastDash bool) envStepRes {
 	a, aExp := toks[0], expandAt(tokExp, 0)
 	if kind == "env" {
-		return stepEnvToken(toks, tokExp)
+		return stepEnvToken(toks, tokExp, pastDash)
 	}
 	if kind == "exec" {
 		rem, remExp, consumed, unparsed := stepExecToken(toks, tokExp, a, aExp)
@@ -406,11 +426,14 @@ func stepEnvAssignToken(toks []string, tokExp []tokenExpandInfo, a string, aExp 
 	return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), true, false
 }
 
-func stepEnvToken(toks []string, tokExp []tokenExpandInfo) envStepRes {
+func stepEnvToken(toks []string, tokExp []tokenExpandInfo, pastDash bool) envStepRes {
 	a, aExp := toks[0], expandAt(tokExp, 0)
 	if isGuardEnvAssignToken(a) || isEnvCommandAssignToken(a) {
 		rem, remExp, consumed, unparsed := stepEnvAssignToken(toks, tokExp, a, aExp)
 		return envStepRes{toks: rem, tokExp: remExp, consumed: consumed, unparsed: unparsed}
+	}
+	if pastDash {
+		return envStepRes{toks: toks, tokExp: tokExp}
 	}
 	if expanded, expandedExp, ok, unparsed, splitDyn := expandEnvSplitArg(toks, tokExp); ok {
 		return envStepRes{toks: expanded, tokExp: expandedExp, sawSplit: true, splitDyn: splitDyn, consumed: !unparsed, unparsed: unparsed}
