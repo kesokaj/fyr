@@ -5261,9 +5261,47 @@ exit 99`)
 		if reason := fmt.Sprint(res.Output["escalation_reason"]); !strings.Contains(strings.ToLower(reason), "blocked") {
 			t.Fatalf("escalation_reason missing policy block detail: %q", reason)
 		}
+		// Dry-run parity: dry_run=true with exec_cli=true also escalates on policy-blocked judge_model.
+		dryRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-pol", "phase_name": "Wave 4A", "date": "2026-12-15",
+			"dry_run": true, "exec_cli": true, "cross_family": true, "judge_model": "gemini-3.1-pro-low",
+			"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/s1"}},
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		if dryRes.Output["status"] != "ESCALATE" || len(dryRes.Calls) != 0 {
+			t.Fatalf("dry_run blocked judge_model must ESCALATE with 0 calls, got status=%v calls=%d out=%+v", dryRes.Output["status"], len(dryRes.Calls), dryRes.Output)
+		}
 	})
 
-	t.Run("release_gate rejects policy-blocked and tier-alias FYR_EVAL_MODEL", func(t *testing.T) {
+	t.Run("review_parallel and audit_parallel fail closed on policy-blocked override without falling back to inherit", func(t *testing.T) {
+		binDir := t.TempDir()
+		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
+  printf '{"allowed":false,"model":"%s","rule":"disabled_model","reason":"blocked by test policy"}\n' "$4"
+  exit 1
+fi
+exit 2`)
+		writeFakeBin(t, binDir, "agy", `echo "agy must not run" >&2; exit 99`)
+
+		revRes := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text": "git diff HEAD", "lenses": []string{"code"},
+			"cross_family": true, "judge_model": "gemini-3.1-pro-low",
+		}, workflowExecOpts{workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir()})
+		revResults, _ := revRes.Output["results"].([]any)
+		revFirst, _ := revResults[0].(map[string]any)
+		if len(revRes.Calls) != 0 || revFirst["verdict"] != "BLOCKED" {
+			t.Fatalf("review_parallel blocked judge_model must return BLOCKED with 0 native calls, got verdict=%v calls=%d out=%+v", revFirst["verdict"], len(revRes.Calls), revRes.Output)
+		}
+
+		audRes := runWorkflowScriptWithOpts(t, "workflows/audit_parallel.py", map[string]any{
+			"phase": "hunters", "scope_slug": "pol-check", "date": "2026-12-16",
+			"cross_family": true, "judge_model": "gemini-3.1-pro-low",
+			"lens_groups": []map[string]any{{"id": "g1", "agent": "reviewer", "lenses": []string{"correctness"}}},
+		}, workflowExecOpts{workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir()})
+		if audRes.Output["status"] != "FAIL" || len(audRes.Calls) != 0 {
+			t.Fatalf("audit_parallel blocked judge_model must FAIL with 0 native calls, got status=%v calls=%d out=%+v", audRes.Output["status"], len(audRes.Calls), audRes.Output)
+		}
+	})
+
+	t.Run("release_gate fails closed NO-SHIP on policy-blocked and tier-alias FYR_EVAL_MODEL or judge_model", func(t *testing.T) {
 		binDir, agyLog := t.TempDir(), filepath.Join(t.TempDir(), "agy.jsonl")
 		writeFakeBin(t, binDir, "fyr", `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then
   if [ "$4" = "gemini-3.1-pro-low" ]; then
@@ -5281,7 +5319,7 @@ exit 2`)
 		writeFakeBin(t, binDir, "agy", fakePreflightAgyScript(pyBin, agyLog, ""))
 
 		for _, blocked := range []string{"gemini-3.1-pro-low", "pro", "flash", "flash_lite"} {
-			t.Run(blocked, func(t *testing.T) {
+			t.Run("env_"+blocked, func(t *testing.T) {
 				res := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
 					"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
 					"run_reviewer": true, "run_security": false, "run_verifier": false,
@@ -5291,13 +5329,18 @@ exit 2`)
 					extraEnv: map[string]string{"FYR_EVAL_MODEL": blocked},
 				})
 				routing, _ := res.Output["model_routing"].(map[string]any)
-				if routing["model"] == blocked {
-					t.Fatalf("blocked FYR_EVAL_MODEL %q must never be routed: %+v", blocked, routing)
-				}
-				if routing["enabled"] != true || routing["model"] != "gemini-4-hydrogen-high" {
-					t.Fatalf("expected fallback to standard pick gemini-4-hydrogen-high, got %+v", routing)
+				if res.Output["gate_verdict"] != "NO-SHIP" || len(res.Calls) != 0 || routing["source"] != "policy-blocked" {
+					t.Fatalf("blocked FYR_EVAL_MODEL %q must fail closed NO-SHIP with 0 calls, got verdict=%v calls=%d routing=%+v", blocked, res.Output["gate_verdict"], len(res.Calls), routing)
 				}
 			})
+		}
+		resArg := runWorkflowScriptWithOpts(t, "workflows/release_gate.py", map[string]any{
+			"base_ref": "v1.0.0", "version": "v9.9.0", "date": "2026-12-15",
+			"run_reviewer": true, "run_security": false, "run_verifier": false,
+			"cross_family": true, "caller_model": "gemini-4-neon-high", "judge_model": "gemini-3.1-pro-low",
+		}, workflowExecOpts{workDir: t.TempDir(), pathPrefix: binDir, homeDir: t.TempDir()})
+		if resArg.Output["gate_verdict"] != "NO-SHIP" || len(resArg.Calls) != 0 {
+			t.Fatalf("blocked judge_model must fail closed NO-SHIP with 0 calls, got verdict=%v calls=%d out=%+v", resArg.Output["gate_verdict"], len(resArg.Calls), resArg.Output)
 		}
 	})
 

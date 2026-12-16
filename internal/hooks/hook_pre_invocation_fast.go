@@ -327,7 +327,11 @@ func evaluatePreInvocationModelPolicy(home, modelID string) string {
 	if !hasPol {
 		return ""
 	}
-	dec := pol.EvaluateModel(modelID, models.ModeInteractive)
+	resolved := modelID
+	if cat, ok, catErr := models.LoadCatalog(home); catErr == nil && ok {
+		resolved = models.ResolveCatalogModelID(cat, modelID)
+	}
+	dec := pol.EvaluateModel(resolved, models.ModeInteractive)
 	if dec.Allowed {
 		return ""
 	}

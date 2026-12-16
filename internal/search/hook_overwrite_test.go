@@ -223,6 +223,10 @@ func TestPreInvocationPolicyViolation(t *testing.T) {
 	if err := models.SavePolicy(home, pol); err != nil {
 		t.Fatalf("SavePolicy: %v", err)
 	}
+	catJSON := `{"entries":[{"id":"gemini-3.1-pro-low","display_name":"Gemini 3.1 Pro (Low)","family":"gemini","tier":"pro","status":"active"},{"id":"claude-opus-5-5-high","display_name":"Claude Opus 5.5 (High)","family":"anthropic","tier":"pro","status":"active"}]}`
+	if err := os.WriteFile(filepath.Join(home, harness.StateDir, "models.json"), []byte(catJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	runTurn := func(h, convID, model, prompt string) string {
 		t.Helper()
@@ -252,6 +256,7 @@ func TestPreInvocationPolicyViolation(t *testing.T) {
 		conv, model, prompt, wantRule string
 	}{
 		{"conv-pol-g3", "gemini-3.1-pro-low", "Refactor service.go", "disabled_model"},
+		{"conv-pol-g3-disp", "Gemini 3.1 Pro (Low)", "Refactor service.go", "disabled_model"},
 		{"conv-pol-claude", "claude-opus-5-5-high", "Refactor service.go", "disabled_family"},
 		{"conv-pol-trivial", "gemini-3.8-flash-medium", "yes", "disabled_model"},
 	} {
@@ -323,18 +328,11 @@ func TestPreToolUseRunWorkflowGuard(t *testing.T) {
 		}
 	}
 
-	// 2. Fast session rewrites model="inherit" to "pro" in inline Script while keeping other args intact.
+	// 2. Fast session preserves explicit model="inherit" in inline Script without rewriting to legacy "pro" alias (ADR-006).
 	inheritScript := "a = await agent(prompt='Check', schema={'type':'string'}, type_name='security', model='inherit')\nb = await agent(prompt='Scan', schema={'type':'string'}, type_name='explorer', model='flash')\n"
 	upg := runPreToolHookForTest(t, home, fastModel, "run_workflow", map[string]any{"Script": inheritScript, "Description": "audit", "WaitMsBeforeAsync": 5000})
-	if upg.Decision != "allow" || upg.Overwrite == nil {
-		t.Fatalf("fast session model=inherit expected allow+overwrite, got %+v", upg)
-	}
-	rewritten, _ := upg.Overwrite["Script"].(string)
-	if !strings.Contains(rewritten, `model="pro"`) || !strings.Contains(rewritten, `type_name='explorer', model='flash'`) {
-		t.Errorf("unexpected rewritten Script:\n%s", rewritten)
-	}
-	if upg.Overwrite["Description"] != "audit" {
-		t.Errorf("overwrite dropped Description: %+v", upg.Overwrite)
+	if upg.Decision != "allow" || upg.Overwrite != nil {
+		t.Fatalf("fast session model=inherit expected clean allow without overwrite, got %+v", upg)
 	}
 
 	// 3. Fast session denies omitted model on guarded subagent with [AUTO_SUBAGENT_PRO].
@@ -353,7 +351,7 @@ func TestPreToolUseRunWorkflowGuard(t *testing.T) {
 		t.Errorf("fast session explicit model='pro' expected clean allow, got %+v", d)
 	}
 
-	// 5. ScriptPath with flash override denies [MODEL_OVERRIDE]; inherit on fast denies [AUTO_SUBAGENT_PRO].
+	// 5. ScriptPath with flash override denies [MODEL_OVERRIDE]; explicit inherit on fast allows cleanly (ADR-006).
 	wfDir := t.TempDir()
 	spFlash := filepath.Join(wfDir, "bad.py")
 	if err := os.WriteFile(spFlash, []byte("agent('p', {'type':'string'}, 'r', 'reviewer', 'inherit', 'flash')\n"), 0o600); err != nil {
@@ -366,8 +364,8 @@ func TestPreToolUseRunWorkflowGuard(t *testing.T) {
 	if err := os.WriteFile(spInherit, []byte("await agent(prompt='p=1', schema={'type':'string'}, type_name='dreamer', model='inherit')\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if d := runPreToolHookInDir(t, home, wfDir, fastModel, "run_workflow", map[string]any{"ScriptPath": spInherit, "Description": "dream"}); d.Decision != "deny" || !strings.Contains(d.Reason, "[AUTO_SUBAGENT_PRO]") {
-		t.Errorf("fast ScriptPath inherit expected [AUTO_SUBAGENT_PRO] deny, got %+v", d)
+	if d := runPreToolHookInDir(t, home, wfDir, fastModel, "run_workflow", map[string]any{"ScriptPath": spInherit, "Description": "dream"}); d.Decision != "allow" || d.Overwrite != nil {
+		t.Errorf("fast ScriptPath inherit expected clean allow, got %+v", d)
 	}
 
 	// 6. Symlink or >1 MiB ScriptPath fails closed with [MODEL_OVERRIDE]; missing file still allows.
@@ -409,9 +407,15 @@ func TestPreToolUseRunWorkflowGuard(t *testing.T) {
 	commentInherit := `agent # note
 (type_name="verifier", prompt="p", role="V", model = "inherit" # trail
 )`
-	commentUpg := runPreToolHookForTest(t, home, fastModel, "run_workflow", map[string]any{"Script": commentInherit, "Description": "comment-upgrade"})
-	if commentUpg.Decision != "allow" || commentUpg.Overwrite == nil {
-		t.Fatalf("fast session with comment-trivia inherit expected overwrite upgrade, got %+v", commentUpg)
+	commentInh := runPreToolHookForTest(t, home, fastModel, "run_workflow", map[string]any{"Script": commentInherit, "Description": "comment-inherit"})
+	if commentInh.Decision != "allow" || commentInh.Overwrite != nil {
+		t.Fatalf("fast session with comment-trivia inherit expected clean allow without pro rewrite, got %+v", commentInh)
+	}
+	commentOmit := `agent # note
+(type_name="verifier", prompt="p", role="V" # trail
+)`
+	if d := runPreToolHookForTest(t, home, fastModel, "run_workflow", map[string]any{"Script": commentOmit, "Description": "comment-omit"}); d.Decision != "deny" || !strings.Contains(d.Reason, "[AUTO_SUBAGENT_PRO]") {
+		t.Fatalf("fast session with comment-trivia omitted model expected [AUTO_SUBAGENT_PRO] deny, got %+v", d)
 	}
 
 	// 8. Non-literal model expressions and non-literal type_name with model= fail closed,

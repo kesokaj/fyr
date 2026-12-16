@@ -1,9 +1,14 @@
 package guard
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func TestCheckInteractiveBashGuardGitSafety(t *testing.T) {
@@ -485,6 +490,9 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 		`curl -s ` + url + ` --json '{"model":"flash-lite"}'`,
 		`curl -s ` + url + ` -d'{"model":"auto"}'`,
 		`curl -s ` + url + ` --data-binary='{"model":"inherit"}'`,
+		`curl -s ` + url + ` -d '{"MODEL":"gemini-4-neon-high","model":"pro"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-4-neon-high","model":"pro"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-pro-orchestrator-neon"}'`,
 		`curl -s ` + url + ` -d '{"workspace_uris":[]}'`,
 		`curl -s ` + url + ` -d '{}'`,
 		`curl -s -X POST ` + url,
@@ -511,5 +519,43 @@ func TestBashCreateConversationAliasGuard(t *testing.T) {
 		if reason != "" || ow != nil {
 			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
 		}
+	}
+
+	// Home-scoped models-policy.json enforcement on raw curl CreateConversation.
+	home := t.TempDir()
+	pol := models.DefaultPolicy()
+	pol.DisabledFamilies = []string{"anthropic"}
+	pol.DisabledModels = []string{"gemini-3*"}
+	pol.AllowedModels = []string{"gemini-4-*"}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	for _, cmd := range []string{
+		`curl -s ` + url + ` -d '{"model":"claude-opus-5-5-high"}'`,
+		`curl -s ` + url + ` -d '{"model":"gemini-3.1-pro-low"}'`,
+		`sh -c "curl -s ` + url + ` -d '{\"model\":\"claude-opus-5-5-high\"}'"`,
+	} {
+		reason, ow := CheckInteractiveBashGuardForHome(home, map[string]any{"CommandLine": cmd})
+		if !strings.Contains(reason, "[MODEL_POLICY]") || ow != nil {
+			t.Errorf("home-policy cmd %q: reason=%q ow=%v, want deny [MODEL_POLICY]", cmd, reason, ow)
+		}
+	}
+	if reason, ow := CheckInteractiveBashGuardForHome(home, map[string]any{
+		"CommandLine": `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+	}); reason != "" || ow != nil {
+		t.Errorf("home-policy allowed cmd unexpectedly guarded: reason=%q ow=%v", reason, ow)
+	}
+
+	corruptHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(corruptHome, harness.StateDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptHome, harness.StateDir, "models-policy.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reason, ow := CheckInteractiveBashGuardForHome(corruptHome, map[string]any{
+		"CommandLine": `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+	}); !strings.Contains(reason, "[MODEL_POLICY]") || ow != nil {
+		t.Errorf("corrupt-policy curl CreateConversation: reason=%q ow=%v, want fail-closed deny", reason, ow)
 	}
 }

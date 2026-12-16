@@ -60,16 +60,19 @@ func isGuardedSwarmRole(role string) bool {
 
 func checkSwarmModelPolicy(home, action, role string, modelVals []string) (string, bool) {
 	explicit := collectExplicitSwarmModels(action, modelVals)
+	pol, polErr := loadSwarmModelPolicy(home)
+	if polErr != nil {
+		return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing swarm %s", oneLineErr(polErr), action), len(explicit) > 0
+	}
 	if len(explicit) == 0 {
 		return "", false
 	}
-	pol, polErr := loadSwarmModelPolicy(home)
 	var cat models.Catalog
 	if strings.TrimSpace(home) != "" {
 		cat, _, _ = models.LoadCatalog(home)
 	}
 	for _, rawModel := range explicit {
-		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, polErr, cat); deny != "" {
+		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, nil, cat); deny != "" {
 			return deny, true
 		}
 	}

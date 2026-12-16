@@ -399,7 +399,12 @@ async def _run_one(item):
 phase("Dispatch review lenses")
 log(_wf.routing_log_line(route))
 
-results = await parallel(dispatches, _run_one)
+if route.get("source") == "policy-blocked":
+    pol_reason = f"policy-blocked: {route.get('reason') or 'explicit model override blocked by models-policy.json'}"
+    log(f"[review] fail-closed: {pol_reason}")
+    results = [_review_error_result(item, pol_reason) for item in dispatches]
+else:
+    results = await parallel(dispatches, _run_one)
 for res in results:
     log(f"[{res.get('lens')}] {res.get('agent')}: {res.get('verdict')} (high={res.get('high_findings')}) -> {res.get('artifact_path')}")
 

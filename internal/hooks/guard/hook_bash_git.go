@@ -33,23 +33,23 @@ func effectiveChainSep(inheritedSep, listSep string) string {
 	return ""
 }
 
-func checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo, chainSep string, stripRedirs bool) string {
+func (g bashGuardCtx) checkSegmentGuards(cmdTok string, rest []string, restExp []tokenExpandInfo, chainSep string, stripRedirs bool) string {
 	if reason := checkRelayBashGuard(cmdTok, rest, restExp, stripRedirs); reason != "" {
 		return reason
 	}
-	if reason := checkInteractiveSegment(cmdTok, rest, stripRedirs); reason != "" {
+	if reason := g.checkInteractiveSegment(cmdTok, rest, stripRedirs); reason != "" {
 		return reason
 	}
 	return checkGitSafetySegment(cmdTok, rest, chainSep, stripRedirs)
 }
 
-func inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
-	reason, segPrompt, segExported, nextInDB := inspectShellSegmentOnce(segText, prevSep, exportedPrompt, inDB, depth, chainSep, allowCRLFCont)
+func (g bashGuardCtx) inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
+	reason, segPrompt, segExported, nextInDB := g.inspectShellSegmentOnce(segText, prevSep, exportedPrompt, inDB, depth, chainSep, allowCRLFCont)
 	if reason != "" {
 		return reason, segPrompt, segExported, nextInDB
 	}
 	if zshBody, ok := extractZshBracketCaseBodyMode(segText, allowCRLFCont); ok {
-		zReason, zPrompt, _, _ := inspectShellSegmentOnce(zshBody, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
+		zReason, zPrompt, _, _ := g.inspectShellSegmentOnce(zshBody, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
 		if zReason != "" {
 			return zReason, false, segExported, nextInDB
 		}
@@ -57,7 +57,7 @@ func inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB
 	}
 	if !IsRelaySession() {
 		if ifsSeg, changed := splitRawUnquotedIFSMode(segText, allowCRLFCont); changed {
-			ifsReason, ifsPrompt, _, _ := inspectShellSegmentOnce(ifsSeg, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
+			ifsReason, ifsPrompt, _, _ := g.inspectShellSegmentOnce(ifsSeg, prevSep, exportedPrompt, false, depth, chainSep, allowCRLFCont)
 			if ifsReason != "" {
 				return ifsReason, false, segExported, nextInDB
 			}
@@ -67,7 +67,7 @@ func inspectShellSegmentWithDBMode(segText, prevSep string, exportedPrompt, inDB
 	return "", segPrompt, segExported, nextInDB
 }
 
-func inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
+func (g bashGuardCtx) inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool, depth int, chainSep string, allowCRLFCont bool) (string, bool, bool, bool) {
 	rawSeg, armReason := stripSegmentCaseArm(segText, inDB, allowCRLFCont)
 	if armReason != "" {
 		return armReason, false, false, false
@@ -77,19 +77,19 @@ func inspectShellSegmentOnce(segText, prevSep string, exportedPrompt, inDB bool,
 		return redirReason, false, false, false
 	}
 	segExported := isExportEnvAssign(toks, "GIT_TERMINAL_PROMPT")
-	reason, segPrompt, opensDB := inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, inDB, depth, chainSep, allowCRLFCont, braceOv)
+	reason, segPrompt, opensDB := g.inspectShellTokensMode(toks, tokExp, rawSeg, prevSep, exportedPrompt || segExported, hasStdinRedir, stripRedirs, inDB, depth, chainSep, allowCRLFCont, braceOv)
 	if reason != "" {
 		return reason, false, segExported, false
 	}
 	nextInDB := opensDB
 	if inDB {
-		dbReason, dbGuard, stillOpen := inspectDoubleBracketClause(toks, rawSeg, depth, chainSep, exportedPrompt || segExported, allowCRLFCont)
+		dbReason, dbGuard, stillOpen := g.inspectDoubleBracketClause(toks, rawSeg, depth, chainSep, exportedPrompt || segExported, allowCRLFCont)
 		if dbReason != "" {
 			return dbReason, false, segExported, false
 		}
 		segPrompt, nextInDB = segPrompt || dbGuard, stillOpen
 	}
-	if subReason := inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
+	if subReason := g.inspectChainedSubshells(segText, depth, chainSep); subReason != "" {
 		return subReason, false, segExported, false
 	}
 	return "", segPrompt, segExported, nextInDB
@@ -166,7 +166,7 @@ func hasChainedSubshellMarker(segText string) bool {
 	return strings.ContainsAny(segText, "$`(")
 }
 
-func inspectChainedSubshells(segText string, depth int, chainSep string) string {
+func (g bashGuardCtx) inspectChainedSubshells(segText string, depth int, chainSep string) string {
 	if !isChainedCommitSep(chainSep) || !hasChainedSubshellMarker(segText) {
 		return ""
 	}
@@ -177,7 +177,7 @@ func inspectChainedSubshells(segText string, depth int, chainSep string) string 
 		}
 	}
 	for _, sub := range subs {
-		if reason, _ := inspectBashCommandTreeDepth(sub, depth+1, chainSep); reason != "" {
+		if reason, _ := g.inspectBashCommandTreeDepth(sub, depth+1, chainSep); reason != "" {
 			return reason
 		}
 	}

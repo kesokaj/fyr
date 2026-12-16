@@ -108,11 +108,6 @@ func computePeerSubfamilyStats(entries []CatalogEntry) map[peerSubfamilyKey]peer
 	return stats
 }
 
-// computePeerTierStats is a transitional forwarding shim for panel.go (Phase 2B).
-func computePeerTierStats(entries []CatalogEntry) map[peerSubfamilyKey]peerSubfamilyStat {
-	return computePeerSubfamilyStats(entries)
-}
-
 func applyPeerHyperPrior(nr string, entry CatalogEntry, nGlobal, fallbackPrior, effBonus float64, peers map[peerSubfamilyKey]peerSubfamilyStat) (float64, float64) {
 	key := peerSubfamilyKey{
 		family:    policyEntryFamily(entry),
@@ -165,11 +160,6 @@ func effectiveRoleEvidence(re RoleEvidence) (float64, float64) {
 func RoleBaseline(role, effort string) float64 {
 	base := defaultBasePrior + roleEffortAdjustment(role, effort)
 	return min(max(base, 0.05), 0.95)
-}
-
-// RoleBaselineForTier is a transitional forwarding shim around RoleBaseline.
-func RoleBaselineForTier(role, _, _, effort string) float64 {
-	return RoleBaseline(role, effort)
 }
 
 func preferNonXHighRole(role string) bool {

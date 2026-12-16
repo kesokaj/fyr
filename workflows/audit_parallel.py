@@ -1060,7 +1060,12 @@ if audit_phase == "hunters":
     dispatches = [_build_hunter_dispatch(g, ctx, rejected_digest, used_slugs) for g in _parse_lens_groups(args.get("lens_groups"))]
     phase("Dispatch audit hunters")
     _log_redacted(_wf.routing_log_line(hunter_route))
-    results = await parallel(dispatches, lambda item: _run_hunter(item, hunter_route))
+    if hunter_route.get("source") == "policy-blocked":
+        pol_reason = f"policy-blocked: {hunter_route.get('reason') or 'explicit model override blocked by models-policy.json'}"
+        _log_redacted(f"[hunters] fail-closed: {pol_reason}")
+        results = [_hunter_error_result(item, pol_reason) for item in dispatches]
+    else:
+        results = await parallel(dispatches, lambda item: _run_hunter(item, hunter_route))
     for res in results:
         _log_redacted(f"[{res.get('group_id')}] {res.get('agent')}: {res.get('status')} (candidates={res.get('candidate_count')}) -> {res.get('artifact_path')}")
     failed_n = sum(1 for r in results if str(r.get("status") or "").upper() in ("ERROR", "BLOCKED"))
@@ -1080,7 +1085,12 @@ else:
     spec = _build_disprover_dispatch(_parse_candidates_json(args.get("candidates_json")), ctx)
     phase("Dispatch audit disprover")
     _log_redacted(_wf.routing_log_line(disprover_route))
-    disprover_res = await _run_disprover(spec, disprover_route)
+    if disprover_route.get("source") == "policy-blocked":
+        pol_reason = f"policy-blocked: {disprover_route.get('reason') or 'explicit model override blocked by models-policy.json'}"
+        _log_redacted(f"[disprover] fail-closed: {pol_reason}")
+        disprover_res = _disprover_error_result(spec, pol_reason)
+    else:
+        disprover_res = await _run_disprover(spec, disprover_route)
     _log_redacted(
         f"[disprover] status={disprover_res.get('status')} confirmed={disprover_res.get('confirmed_count')} "
         f"rejected={disprover_res.get('rejected_count')} needs_validation={disprover_res.get('needs_validation_count')} "

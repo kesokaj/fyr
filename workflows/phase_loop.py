@@ -912,15 +912,15 @@ cfg = {
 }
 
 _pol_err = ""
-if not cfg["dry_run"] and cfg["exec_cli"] and cfg["judge_model"]:
+if cfg["exec_cli"] and cfg["judge_model"]:
     _pol_ok, _pol_rule, _pol_reason = _wf.check_model_policy(cfg["judge_model"], cfg)
     if not _pol_ok:
         _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
 
-if cfg["dry_run"]:
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}, indent=2))
-elif _pol_err:
+if _pol_err:
     print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}, indent=2))
+elif cfg["dry_run"]:
+    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}, indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
     print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}, indent=2))

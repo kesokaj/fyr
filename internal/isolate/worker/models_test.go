@@ -132,5 +132,22 @@ func TestWorkerRejectsPolicyBlockedModels(t *testing.T) {
 		if err := checkModels(context.Background(), &opt, nil); err == nil {
 			t.Fatalf("checkModels with corrupt policy = nil, want error")
 		}
+		unpinnedOpt := Options{Home: home}
+		if err := checkModels(context.Background(), &unpinnedOpt, nil); err == nil {
+			t.Fatalf("checkModels unpinned with corrupt policy = nil, want error")
+		}
+	})
+
+	t.Run("unpinned worker run fails closed under restrictive policy", func(t *testing.T) {
+		home := t.TempDir()
+		pol := models.DefaultPolicy()
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		unpinnedOpt := Options{Home: home}
+		if err := checkModels(context.Background(), &unpinnedOpt, []Kickoff{{Path: "k.md"}}); err == nil {
+			t.Fatalf("checkModels unpinned under restrictive policy = nil, want error")
+		}
 	})
 }

@@ -43,7 +43,7 @@ type delayedEvalCollector struct {
 // subscript builtins, [[ ... -eq/-ne/-lt/-le/-gt/-ge ... ]], and ${var@P}
 // paired with variable bindings (assignments, compound arrays, for/select,
 // printf -v, set --, herestrings, heredocs, and piped/procsub read/mapfile).
-func inspectDelayedEvalMode(cmd string, segs []ShellSegment, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectDelayedEvalMode(cmd string, segs []ShellSegment, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	c := delayedEvalCollector{allowCRLFCont: allowCRLFCont}
 	c.scanSyntax(cmd, 0)
 	if !c.triggers.any() && !c.subCapExceeded && !strings.ContainsAny(cmd, "$`\\") && !strings.Contains(cmd, "..") {
@@ -62,13 +62,13 @@ func inspectDelayedEvalMode(cmd string, segs []ShellSegment, depth int, inherite
 	all := c.allOperands()
 	sig := scanDelayedOperandSignals(all)
 	rhsList := c.filteredOperands(all)
-	reason, needGuard := inspectDelayedEvalRHSList(rhsList, c.triggers, sig.hasBracket, depth, inheritedSep, exportedPrompt, allowCRLFCont)
+	reason, needGuard := g.inspectDelayedEvalRHSList(rhsList, c.triggers, sig.hasBracket, depth, inheritedSep, exportedPrompt, allowCRLFCont)
 	if reason != "" {
 		return reason, false
 	}
 	if sig.hasBracket && sig.hasDollarOrBT && (sig.hasParen || sig.hasBacktick) {
 		cands := extractSplitSubCandidates(all, maxDelayedEvalSubCmds, allowCRLFCont)
-		return inspectBashSubshells(cands, depth, inheritedSep, exportedPrompt, needGuard)
+		return g.inspectBashSubshells(cands, depth, inheritedSep, exportedPrompt, needGuard)
 	}
 	return "", needGuard
 }

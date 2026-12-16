@@ -16,12 +16,15 @@ import (
 // agy models. A failed call, corrupt policy, or empty list refuses too: fail
 // closed (D103 item 3, ADR-006). A run naming none makes no call.
 func checkModels(ctx context.Context, o *Options, ks []Kickoff) error {
-	if !hasNamedModel(o, ks) {
-		return nil
-	}
-	pol, _, err := models.LoadPolicy(o.Home)
+	pol, hasPol, err := models.LoadPolicy(o.Home)
 	if err != nil {
 		return fmt.Errorf("the model check: load models policy: %w", err)
+	}
+	if !hasNamedModel(o, ks) {
+		if hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0) {
+			return errors.New("the model check: unpinned worker run is forbidden under restrictive models-policy.json; set Model: or --model to an allowed concrete model")
+		}
+		return nil
 	}
 	agy, err := exec.LookPath("agy")
 	if err != nil {

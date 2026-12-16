@@ -33,14 +33,39 @@ func evaluateSubagentPolicy(home, subagent string, args map[string]any) (map[str
 	if len(modelVals) == 0 {
 		return nil, "", ""
 	}
+	var (
+		rewrite       map[string]any
+		rewriteReason string
+	)
 	for _, raw := range modelVals {
-		if guard.IsFlashTierAlias(raw) {
-			return evaluateSubagentFlashAlias(home, subagent, raw, args)
+		cl, rsn, deny := evaluateSubagentModelValue(home, subagent, raw, args)
+		if deny != "" {
+			return nil, "", deny
 		}
-		if !models.IsTierAlias(raw) && strings.TrimSpace(home) != "" {
-			if deny := evaluateSubagentConcreteModel(home, subagent, raw); deny != "" {
-				return nil, "", deny
-			}
+		if cl != nil {
+			rewrite, rewriteReason = cl, rsn
+		}
+	}
+	return rewrite, rewriteReason, ""
+}
+
+func evaluateSubagentModelValue(home, subagent, raw string, args map[string]any) (map[string]any, string, string) {
+	if guard.IsFlashTierAlias(raw) {
+		return evaluateSubagentFlashAlias(home, subagent, raw, args)
+	}
+	if strings.EqualFold(strings.TrimSpace(raw), "inherit") {
+		return nil, "", ""
+	}
+	if models.IsTierAlias(raw) {
+		if guard.PolicyRestrictsModels(home) {
+			deny := fmt.Sprintf("[MODEL_POLICY] subagent %q forbids tier alias Model=%q under active models-policy.json; omit Model, pass \"inherit\", or use swarm with an allowed concrete model", subagent, raw)
+			return nil, "", deny
+		}
+		return nil, "", ""
+	}
+	if strings.TrimSpace(home) != "" {
+		if deny := evaluateSubagentConcreteModel(home, subagent, raw); deny != "" {
+			return nil, "", deny
 		}
 	}
 	return nil, "", ""
@@ -141,6 +166,8 @@ func handlePreToolSwarm(d Deps, o Options, _ string, in HookInput, out io.Writer
 			cloned = cloneArgsWithoutModelKeys(in.ToolCall.Args)
 			cloned["model"] = picked
 			reason = formatSwarmPickReason(o.Home, picked, fbNote)
+		} else if guard.PolicyRestrictsModels(o.Home) {
+			return writeDecision(out, "deny", fmt.Sprintf("[MODEL_POLICY] swarm add (role=%s) cannot auto-pick an allowed concrete model under active models-policy.json; run `fyr models --refresh` or pass an explicit allowed concrete model", role))
 		}
 	}
 	return finishWorkerToolDecision(d, o, in, cloned, reason, out, "brief", "Brief")

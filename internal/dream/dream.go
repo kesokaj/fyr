@@ -385,8 +385,12 @@ func (o Options) resolveModel() (string, error) {
 		return "", fmt.Errorf("load model catalog: %w", err)
 	}
 	if !ok {
-		if _, _, perr := models.LoadPolicy(o.Home); perr != nil {
+		pol, hasPol, perr := models.LoadPolicy(o.Home)
+		if perr != nil {
 			return "", fmt.Errorf("load models policy: %w", perr)
+		}
+		if hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0) {
+			return "", errors.New("resolve dreamer model: model catalog missing under restrictive models-policy.json; run `fyr models --refresh` or pass an allowed --model")
 		}
 		return "", nil
 	}

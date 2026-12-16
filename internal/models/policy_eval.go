@@ -78,6 +78,13 @@ func (p Policy) EvaluateModel(modelID string, mode ModelUsageMode) ModelPolicyDe
 			Reason: "model ID is empty or contains control characters",
 		}
 	}
+	if strings.Contains(norm, "/") {
+		return ModelPolicyDecision{
+			Model:  norm,
+			Rule:   "invalid_model",
+			Reason: fmt.Sprintf("model ID %q contains invalid path separator '/'", norm),
+		}
+	}
 	if IsTierAlias(norm) {
 		return ModelPolicyDecision{
 			Model:     norm,

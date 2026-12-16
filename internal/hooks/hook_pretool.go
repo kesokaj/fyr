@@ -39,7 +39,7 @@ func handlePreToolUse(ctx context.Context, d Deps, o Options, dir string, in Hoo
 func checkStatelessPreToolSafety(ctx context.Context, o Options, dir string, in HookInput) string {
 	switch NormalizeHookToolName(in.ToolCall.Name) {
 	case "run_command":
-		return checkStatelessBashSafety(dir, in)
+		return checkStatelessBashSafety(o.Home, dir, in)
 	case "invoke_subagent", "invokesubagent":
 		return checkStatelessSubagentSafety(o.Home, in.ToolCall.Args)
 	case "swarm":
@@ -50,13 +50,13 @@ func checkStatelessPreToolSafety(ctx context.Context, o Options, dir string, in 
 	return ""
 }
 
-func checkStatelessBashSafety(dir string, in HookInput) string {
+func checkStatelessBashSafety(home, dir string, in HookInput) string {
 	if !isRelaySession() {
 		if toolDir := bashToolProjectDir(dir, in); toolDir != "" && !sameCleanPath(dir, toolDir) && HooksDisabled(toolDir) {
 			return ""
 		}
 	}
-	denyReason, _ := guard.CheckInteractiveBashGuard(in.ToolCall.Args)
+	denyReason, _ := guard.CheckInteractiveBashGuardForHome(home, in.ToolCall.Args)
 	return denyReason
 }
 
@@ -268,7 +268,7 @@ func HandlePreToolBashCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	denyReason, overwrite := guard.CheckInteractiveBashGuard(in.ToolCall.Args)
+	denyReason, overwrite := guard.CheckInteractiveBashGuardForHome(home, in.ToolCall.Args)
 	if denyReason != "" {
 		return writeDecision(out, "deny", denyReason)
 	}

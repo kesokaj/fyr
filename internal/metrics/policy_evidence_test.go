@@ -273,7 +273,7 @@ func TestLoadPolicyEvidenceROReadOnlyAndSymlinkRefusal(t *testing.T) {
 			{ID: "gemini-4-alpha-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", RetiringOn: "2026-12-31"},
 			{ID: "gemini-4-beta-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: models.ModelEvidence{DecayedRuns: 5, DecayedSuccesses: 5}},
 		},
-		Picks: map[string]models.RolePick{"builder:pro": {Role: "builder", Tier: "pro", Model: "gemini-4-alpha-high"}},
+		Picks: map[string]models.RolePick{"builder": {Role: "builder", Model: "gemini-4-alpha-high"}},
 	}
 	if err := models.SaveCatalog(targetHome, cat); err != nil {
 		t.Fatal(err)

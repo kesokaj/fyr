@@ -8,17 +8,11 @@
 
 ## Now
 
-`PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model` — Coordinator Closing (all 8 `who: AI` worker phases landed on `main`):
-
-- [ ] Update `SPEC-fyr-model-routing-policy` (plus `SPEC-fyr-conversations` / `SPEC-fyr-eval` notes) and execute both scratch-home E2E golden + must-fail checks against `--home .agents/scratch/e2e-model-policy`
-- [ ] Dispatch `reviewer` (`--code --docs`) and `security` subagents over the full diff, resolve findings on coordinator, run full verification (`gofmt`, `go vet`, `go test -race -timeout 30m ./...`, `go run ./cmd/fyr check`), sync `TODO.md`, close plan, and hand off
-
 ## Next
-
-- Post-build — Operator real-home policy application (`who: user`, `PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 
 ## Backlog
 
+- 2026-12-16 — [operator] After `/fyr-release v11.7.0` installs the new binary, apply strict Gemini 4 + Orchestrator policy to real `~/.config/fyr/models-policy.json` (`disabled_families: ["anthropic","other"]`, `disabled_models: ["gemini-1*","gemini-2*","gemini-3*"]`, `allowed_models: ["gemini-4-*","gemini-pro-orchestrator*"]`, concrete `role_preferences`) and switch `~/.config/fyr/continuation.json` `model_policy` to `"pick"` (`who: user`, `PLAN-2026-12-15-2109-plan-model-level-policy-blocking-concrete-model`)
 - 2026-12-14 — Gate Turn-0 `buildParallelTurnSections` `allowAutoContinue` with `!compassIsSubagentCtx(ctx, db, convID)` (`internal/hooks/hook_pre_invocation_fast.go:281-298`, `hook_pre_invocation_subagent.go:27-70`) and guard `ctx != nil` in `compassIsSubagentCtx` (`internal/hooks/hook_compass.go:93-111`) (`left: operator`, `REVIEW-2026-12-14-2316-release-v11-5-1`)
 - 2026-12-14 — Inline redundant single-line forwarding wrapper `cliContProjectDirErr` into `cliContAPIError` call sites (`cmd/fyr/verb_continue.go:195-197`) (`left: operator`, `REVIEW-2026-12-14-2316-release-v11-5-1`)
 - 2026-12-14 — Tighten `validate_inline_svg_xml` (`skills/architecture-diagrams/scripts/{validate_drawio.py,preview_drawio.py}`) so `href`, `xlink:href`, and `src` inside untrusted inline SVG payloads require empty or fragment-only (`#...`) values (`left: operator`, `REVIEW-2026-12-14-2316-release-v11-5-1`)

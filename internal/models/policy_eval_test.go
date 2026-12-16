@@ -78,6 +78,10 @@ func TestPolicyEvaluateModel(t *testing.T) {
 		{"not_allowed_gemini5", strictGemini4, "gemini-5-alpha-high", ModeHeadless, false, "not_allowed", ""},
 		{"not_allowed_claude_no_disabled_fam", Policy{AllowedModels: []string{"gemini-4-*"}}, "claude-opus-5-5-high", ModeHeadless, false, "not_allowed", ""},
 
+		// Rule 1b: slash after single models/ prefix (prevents path.Match * bypass)
+		{"slash_double_models_prefix", strictGemini4, "models/models/claude-opus-5-5-high", ModeHeadless, false, "invalid_model", ""},
+		{"slash_publisher_prefix", Policy{DisabledModels: []string{"claude-*"}}, "publishers/anthropic/models/claude-opus-5-5-high", ModeHeadless, false, "invalid_model", ""},
+
 		// Rule 7: allow (with allowlist and with unrestricted default policy)
 		{"allow_gemini4_neon", strictGemini4, "gemini-4-neon-xhigh", ModeHeadless, true, "", "gemini-4-*"},
 		{"allow_gemini4_models_prefix_case", strictGemini4, "models/Gemini-4-Hydrogen-High", ModeHeadless, true, "", "gemini-4-*"},

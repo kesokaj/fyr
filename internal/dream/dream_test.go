@@ -73,4 +73,16 @@ func TestDreamExplicitModelEnforcesPolicy(t *testing.T) {
 			t.Fatalf("resolveModel(corrupt policy) = (%q, %v), want error", got, err)
 		}
 	})
+
+	t.Run("unpinned dream with missing catalog fails closed under restrictive policy", func(t *testing.T) {
+		home := t.TempDir()
+		pol := models.DefaultPolicy()
+		pol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		if got, err := (Options{Home: home}).resolveModel(); err == nil || got != "" {
+			t.Fatalf("resolveModel(unpinned, missing catalog, restrictive policy) = (%q, %v), want error", got, err)
+		}
+	})
 }

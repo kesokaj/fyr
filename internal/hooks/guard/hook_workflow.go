@@ -98,20 +98,18 @@ func IsFlashAliasBlockedByPolicy(home string) (bool, string) {
 func evaluateFlashPolicyAgainstCatalog(home string, pol models.Policy) (bool, string) {
 	cat, hasCat, _ := models.LoadCatalog(home)
 	if hasCat {
-		sawFlash, lastRule := false, ""
+		sawFlash := false
 		for _, e := range cat.Entries {
 			if !isActiveCatalogFlashEntry(e) {
 				continue
 			}
 			sawFlash = true
-			dec := pol.EvaluateModel(e.ID, models.ModeHeadless)
-			if dec.Allowed {
-				return false, ""
+			if dec := pol.EvaluateModel(e.ID, models.ModeHeadless); !dec.Allowed {
+				return true, dec.Rule
 			}
-			lastRule = dec.Rule
 		}
 		if sawFlash {
-			return true, lastRule
+			return false, ""
 		}
 	}
 	dec := pol.EvaluateModel("gemini-3.8-flash-medium", models.ModeHeadless)
@@ -459,6 +457,9 @@ func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInli
 	}
 	mVal, isLit := unquotePythonLiteral(mArg.raw)
 	if !isLit {
+		if isInline && PolicyRestrictsModels(home) {
+			return fmt.Sprintf("[MODEL_POLICY] inline run_workflow subagent %q forbids non-literal model=%s under active models-policy.json; omit model or pass \"inherit\".", typeName, vet.CollapseOneLine(mArg.raw, 64)), nil
+		}
 		return "", nil
 	}
 	trimmed := strings.TrimSpace(mVal)
@@ -468,7 +469,13 @@ func inspectWorkflowModelPolicy(home, typeName string, mArg *workflowArg, isInli
 	if IsFlashTierAlias(trimmed) {
 		return inspectWorkflowFlashAlias(home, typeName, mArg, trimmed, isInline)
 	}
-	if models.IsTierAlias(trimmed) || strings.TrimSpace(home) == "" {
+	if models.IsTierAlias(trimmed) {
+		if PolicyRestrictsModels(home) {
+			return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q forbids tier alias model=%q under active models-policy.json; omit model, pass \"inherit\", or use an allowed concrete model.", typeName, trimmed), nil
+		}
+		return "", nil
+	}
+	if strings.TrimSpace(home) == "" {
 		return "", nil
 	}
 	return evaluateWorkflowConcreteModel(home, typeName, trimmed)
@@ -520,12 +527,6 @@ func inspectGuardedModelArg(home, typeName string, mArg *workflowArg, modelName 
 		safeVal := vet.CollapseOneLine(sanitizeWorkflowText(deps, mVal), 64)
 		return fmt.Sprintf("[MODEL_OVERRIDE] run_workflow subagent %q forbids model=%q; omit model or pass \"inherit\" (or \"pro\" on fast turns).", typeName, safeVal), "", nil
 	}
-	if strings.EqualFold(strings.TrimSpace(mVal), "inherit") && fast {
-		if !isInline {
-			return "", fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" (not \"inherit\") inside ScriptPath for guarded subagent %q.", formatWorkflowModelTag(deps, home, modelName), typeName), nil
-		}
-		return "", "", &workflowPatch{start: mArg.valStart, end: mArg.valEnd, repl: `"pro"`}
-	}
 	return "", "", nil
 }
 
@@ -533,6 +534,9 @@ func inspectNonLiteralTypeAgent(home string, typeArg, mArg *workflowArg, args []
 	if hasPythonKwargsSplat(args) {
 		safeType := vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64)
 		return fmt.Sprintf("[MODEL_OVERRIDE] run_workflow subagent type_name=%s forbids **kwargs splat.", safeType), "", nil
+	}
+	if polDeny, polPatch := inspectWorkflowModelPolicy(home, vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64), mArg, isInline); polDeny != "" || polPatch != nil {
+		return polDeny, "", polPatch
 	}
 	if mArg == nil || isPythonNone(mArg.raw) {
 		if fast {
@@ -554,12 +558,6 @@ func inspectNonLiteralTypeAgent(home string, typeArg, mArg *workflowArg, args []
 		safeType := vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64)
 		safeVal := vet.CollapseOneLine(sanitizeWorkflowText(deps, mVal), 64)
 		return fmt.Sprintf("[MODEL_OVERRIDE] run_workflow subagent type_name=%s forbids model=%q; pass \"pro\" or \"inherit\".", safeType, safeVal), "", nil
-	}
-	if strings.EqualFold(strings.TrimSpace(mVal), "inherit") && fast {
-		if !isInline {
-			return "", fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" (not \"inherit\") inside ScriptPath for dynamic subagent %s.", formatWorkflowModelTag(deps, home, modelName), vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64)), nil
-		}
-		return "", "", &workflowPatch{start: mArg.valStart, end: mArg.valEnd, repl: `"pro"`}
 	}
 	return "", "", nil
 }

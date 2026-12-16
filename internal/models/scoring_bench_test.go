@@ -15,16 +15,16 @@ import (
 func TestScoreCandidateMathAndHeadroomCurve(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		role, wantTier, candTier, effort string
-		want                             float64
+		role, effort string
+		want         float64
 	}{
-		{"builder", "pro", "pro", "xhigh", 0.66},
-		{"builder", "pro", "pro", "high", 0.66},
-		{"builder", "flash", "flash", "medium", 0.65},
-		{"mechanical", "light", "light", "low", 0.64},
+		{"builder", "xhigh", 0.66},
+		{"builder", "high", 0.66},
+		{"builder", "medium", 0.65},
+		{"mechanical", "low", 0.64},
 	} {
-		if got := RoleBaselineForTier(tc.role, tc.wantTier, tc.candTier, tc.effort); math.Abs(got-tc.want) > 1e-6 {
-			t.Errorf("RoleBaselineForTier(%s,%s,%s,%s) = %v, want %v", tc.role, tc.wantTier, tc.candTier, tc.effort, got, tc.want)
+		if got := RoleBaseline(tc.role, tc.effort); math.Abs(got-tc.want) > 1e-6 {
+			t.Errorf("RoleBaseline(%s,%s) = %v, want %v", tc.role, tc.effort, got, tc.want)
 		}
 	}
 	if RoleBaseline("mechanical", "xhigh") >= RoleBaseline("mechanical", "high") {
@@ -346,31 +346,28 @@ func TestModelsPreferNonXHighForVerifierAndMechanical(t *testing.T) {
 
 	// 1. RoleBaseline: verifier and mechanical rank high (+0.02 -> 0.67) > medium (+0.01 -> 0.66) > xhigh/max (-0.04 -> 0.61) regardless of legacy tier.
 	for _, tc := range []struct {
-		role, wantTier, candTier, effort string
-		want                             float64
+		role, effort string
+		want         float64
 	}{
-		{"verifier", "pro", "pro", "high", 0.67},
-		{"verifier", "pro", "pro", "medium", 0.66},
-		{"verifier", "pro", "pro", "xhigh", 0.61},
-		{"verifier", "pro", "pro", "max", 0.61},
-		{"verifier", "flash", "flash", "high", 0.67},
-		{"verifier", "flash", "flash", "medium", 0.66},
-		{"verifier", "flash", "flash", "xhigh", 0.61},
-		{"mechanical", "flash", "flash", "high", 0.67},
-		{"mechanical", "flash", "flash", "medium", 0.66},
-		{"mechanical", "flash", "flash", "xhigh", 0.61},
-		{"mechanical", "flash", "flash", "max", 0.61},
+		{"verifier", "high", 0.67},
+		{"verifier", "medium", 0.66},
+		{"verifier", "xhigh", 0.61},
+		{"verifier", "max", 0.61},
+		{"mechanical", "high", 0.67},
+		{"mechanical", "medium", 0.66},
+		{"mechanical", "xhigh", 0.61},
+		{"mechanical", "max", 0.61},
 	} {
-		if got := RoleBaselineForTier(tc.role, tc.wantTier, tc.candTier, tc.effort); math.Abs(got-tc.want) > 1e-6 {
-			t.Errorf("RoleBaselineForTier(%s,%s,%s,%s) = %v, want %v", tc.role, tc.wantTier, tc.candTier, tc.effort, got, tc.want)
+		if got := RoleBaseline(tc.role, tc.effort); math.Abs(got-tc.want) > 1e-6 {
+			t.Errorf("RoleBaseline(%s,%s) = %v, want %v", tc.role, tc.effort, got, tc.want)
 		}
 	}
 
 	// 2. planner/builder/reviewer/judge/security treat high, xhigh, and max equally (+0.01).
 	for _, role := range []string{"planner", "builder", "reviewer", "judge", "security"} {
-		highB := RoleBaselineForTier(role, "pro", "pro", "high")
-		xhighB := RoleBaselineForTier(role, "pro", "pro", "xhigh")
-		maxB := RoleBaselineForTier(role, "pro", "pro", "max")
+		highB := RoleBaseline(role, "high")
+		xhighB := RoleBaseline(role, "xhigh")
+		maxB := RoleBaseline(role, "max")
 		if math.Abs(highB-0.66) > 1e-6 || math.Abs(xhighB-0.66) > 1e-6 || math.Abs(maxB-0.66) > 1e-6 {
 			t.Errorf("role=%s baselines high=%v xhigh=%v max=%v, want all 0.66", role, highB, xhighB, maxB)
 		}

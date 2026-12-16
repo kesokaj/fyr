@@ -746,6 +746,32 @@ func TestSwarmActionModelPolicyDeny(t *testing.T) {
 			t.Errorf("corrupt policy swarm action=%q: got %+v, want deny [MODEL_POLICY]", action, dec)
 		}
 	}
+
+	// Omitted model and model="auto" on swarm add also fail closed on corrupt policy or missing catalog under restrictive policy.
+	for _, args := range []map[string]any{
+		{"action": "add", "name": "builder-1", "brief": "build"},
+		{"action": "add", "name": "builder-2", "model": "auto", "brief": "build"},
+	} {
+		dec := runSubagentPreToolHook(t, Options{Home: badHome}, "conv-swarm-corrupt-auto", "gemini-4-neon-high", "swarm", args, nil, "")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("corrupt policy swarm add %v: got %+v, want deny [MODEL_POLICY]", args, dec)
+		}
+	}
+	noCatHome := t.TempDir()
+	restrictPol := models.DefaultPolicy()
+	restrictPol.AllowedModels = []string{"gemini-4-*"}
+	if err := models.SavePolicy(noCatHome, restrictPol); err != nil {
+		t.Fatalf("SavePolicy noCatHome: %v", err)
+	}
+	for _, args := range []map[string]any{
+		{"action": "add", "name": "builder-1", "brief": "build"},
+		{"action": "add", "name": "builder-2", "model": "auto", "brief": "build"},
+	} {
+		dec := runSubagentPreToolHook(t, Options{Home: noCatHome}, "conv-swarm-nocat", "gemini-4-neon-high", "swarm", args, nil, "")
+		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+			t.Errorf("missing catalog restrictive policy swarm add %v: got %+v, want deny [MODEL_POLICY]", args, dec)
+		}
+	}
 }
 
 func TestSubagentFlashAliasBlocked(t *testing.T) {
@@ -753,7 +779,7 @@ func TestSubagentFlashAliasBlocked(t *testing.T) {
 	home := t.TempDir()
 	seedStrictGemini4PolicyAndCatalog(t, home)
 
-	// 1. invoke_subagent denies flash/flash_lite on non-browser subagents when flash is blocked by policy.
+	// 1. invoke_subagent denies flash/flash_lite/pro/auto on non-browser subagents when models-policy.json restricts models.
 	for _, tc := range []struct {
 		subagent string
 		model    string
@@ -762,13 +788,38 @@ func TestSubagentFlashAliasBlocked(t *testing.T) {
 		{"documentation", "flash_lite"},
 		{"self", "flash"},
 		{"reviewer", "flash"},
+		{"explorer", "pro"},
+		{"self", "auto"},
+		{"reviewer", "pro"},
 	} {
-		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-fl-"+tc.subagent, "gemini-4-neon-high", "invoke_subagent", map[string]any{
+		dec := runSubagentPreToolHook(t, Options{Home: home}, "conv-fl-"+tc.subagent+"-"+tc.model, "gemini-4-neon-high", "invoke_subagent", map[string]any{
 			"TypeName": tc.subagent, "Model": tc.model, "Prompt": "Scan files.",
 		}, nil, "")
 		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
 			t.Errorf("invoke_subagent %s model=%s: got %+v, want deny [MODEL_POLICY]", tc.subagent, tc.model, dec)
 		}
+	}
+
+	// Mixed-case duplicate model keys cannot hide a blocked concrete model behind an allowed flash alias.
+	partialFlashHome := t.TempDir()
+	partialPol := models.DefaultPolicy()
+	partialPol.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(partialFlashHome, partialPol); err != nil {
+		t.Fatalf("SavePolicy partialFlashHome: %v", err)
+	}
+	partialCat := `{"entries":[{"id":"gemini-3.8-flash-medium","family":"gemini","tier":"flash","status":"active"},{"id":"claude-sonnet-5-5-medium","family":"anthropic","tier":"flash","status":"active"}]}`
+	if err := os.WriteFile(filepath.Join(partialFlashHome, harness.StateDir, "models.json"), []byte(partialCat), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec := runSubagentPreToolHook(t, Options{Home: partialFlashHome}, "conv-partial-flash", "gemini-4-neon-high", "invoke_subagent", map[string]any{
+		"TypeName": "explorer", "Model": "flash", "Prompt": "Scan files.",
+	}, nil, ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+		t.Errorf("partial blocked flash catalog should fail closed on flash alias, got %+v", dec)
+	}
+	if dec := runSubagentPreToolHook(t, Options{Home: partialFlashHome}, "conv-mixed-keys", "gemini-4-neon-high", "invoke_subagent", map[string]any{
+		"TypeName": "explorer", "Model": "flash", "model": "claude-opus-5-5-high", "Prompt": "Scan files.",
+	}, nil, ""); dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {
+		t.Errorf("mixed model keys with blocked concrete model must deny, got %+v", dec)
 	}
 
 	// 2. invoke_subagent browser subagent rewrites flash/flash_lite to Model="inherit".
@@ -794,11 +845,16 @@ func TestSubagentFlashAliasBlocked(t *testing.T) {
 		}
 	}
 
-	// 4. run_workflow honors policy: denies flash on non-browser, rewrites browser inline to inherit,
+	// 4. run_workflow honors policy: denies flash/pro/auto and inline non-literal model, rewrites browser inline to inherit,
 	// denies browser flash in ScriptPath, and preserves inherit on allowed concrete/orchestrator sessions.
 	for _, tc := range []struct{ name, script string }{
 		{"explorer flash", `await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model="flash")`},
 		{"docs flash_lite", `await agent(prompt="Doc", schema={"type":"string"}, type_name="documentation", model="flash_lite")`},
+		{"explorer pro", `await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model="pro")`},
+		{"reviewer pro", `await agent(prompt="Review", schema={"type":"string"}, type_name="reviewer", model="pro")`},
+		{"self auto", `await agent(prompt="Work", schema={"type":"string"}, type_name="self", model="auto")`},
+		{"inline non-literal model", `m = "pro"; await agent(prompt="Scan", schema={"type":"string"}, type_name="explorer", model=m)`},
+		{"dynamic type pro", `t = "explorer"; await agent(prompt="Scan", schema={"type":"string"}, type_name=t, model="pro")`},
 	} {
 		dec := runPreToolHookForTest(t, home, "gemini-4-neon-high", "run_workflow", map[string]any{"Script": tc.script, "Description": tc.name})
 		if dec.Decision != "deny" || !strings.Contains(dec.Reason, "[MODEL_POLICY]") {

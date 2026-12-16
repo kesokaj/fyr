@@ -122,13 +122,13 @@ flowchart LR
     dispatchCall --> modelGate["Apply models-policy.json;\nupgrade guarded roles"]
     modelGate --> jitGate{"Target anchor AND context\n(or coordinator-only)?"}
     jitGate -- "Yes" --> capOverwrite["Overwrite Model +\n[FYR_WORKER_CAPSULE] <= 1,200 B"]
-    wfCall --> wfCheck["Enforce model=pro on guarded\nagent() calls; skip trivia"]
+    wfCall --> wfCheck["Enforce models-policy.json on\nagent() calls; skip trivia"]
 ```
 
 - **Advisory coordinator (`[COORDINATOR_GUARD]`):** Automatic `COORDINATE_SUBTASKS` turns (`>= 3` feature/task slices) stay advisory with zero hard edit denials (`ADR-546`). Hard denials fire only when an explicit regular `coordinator-only` marker exists (exempting `.agents/scratch/**`, `TODO.md`, linked git worktrees, `!`-bypasses, and worker briefs).
-- **Policy-backed model routing:** Enforces `~/.config/fyr/models-policy.json` (`disabled_families`, `diversity_mode`, `quota_shedding`, `role_preferences`) across all 10 roles, blocks weak overrides on guarded roles (`reviewer`, `verifier`, `security`, `dreamer`), and routes cross-family or cross-subfamily fallbacks (`internal/hooks/hook_subagent_models.go`).
+- **Policy-backed model routing:** Enforces `~/.config/fyr/models-policy.json` (`disabled_families`, `disabled_models`, `allowed_models`, `diversity_mode`, `quota_shedding`, hybrid `role_preferences`) across all 10 roles, blocks weak or policy-denied overrides on `invoke_subagent` / `swarm` / raw `curl CreateConversation`, warns on interactive policy violations (`[MODEL_POLICY_VIOLATION]`), and routes cross-family or cross-subfamily fallbacks (`internal/hooks/hook_subagent_models.go`).
 - **`[FYR_WORKER_CAPSULE]` (`<= 1,200 B`):** Triggers once when a target path exists and context is non-empty (or `coordinator-only` is active). It keeps `Files:` verbatim and packs fenced blocks in priority order: files, `<= 3` records (`140 B`), top skill (`<= 400 B`), `Hop-0` slice, and `<= 600 B` `spec_contracts`.
-- **`run_workflow` allowlist (`internal/hooks/guard/hook_workflow.go`):** Limits scripts to workspace files or `~/.gemini/config/workflows/*.py` (`<= 1 MiB`), rejecting `..` and symlinks. It enforces `model="pro"` on guarded Python `agent(...)` calls while skipping string literals and comments.
+- **`run_workflow` allowlist (`internal/hooks/guard/hook_workflow.go`):** Limits scripts to workspace files or `~/.gemini/config/workflows/*.py` (`<= 1 MiB`), rejecting `..` and symlinks. It enforces `models-policy.json` and guarded `model="inherit"` / concrete checks on Python `agent(...)` calls while skipping string literals and comments.
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 

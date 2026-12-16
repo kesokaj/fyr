@@ -420,10 +420,10 @@ func appendSetPositionalOperands(dst, args []string) []string {
 	return dst
 }
 
-func inspectDelayedEvalRHSList(rhsList []string, triggers delayedEvalTriggers, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectDelayedEvalRHSList(rhsList []string, triggers delayedEvalTriggers, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	needGuard, hasDirectSub, hasIndirectArith := false, false, false
 	for _, rhs := range rhsList {
-		reason, subGuard, direct, indirect := inspectOneDelayedOperand(rhs, triggers.hasPromptXform, hasAnyBracket, depth, inheritedSep, exportedPrompt, allowCRLFCont)
+		reason, subGuard, direct, indirect := g.inspectOneDelayedOperand(rhs, triggers.hasPromptXform, hasAnyBracket, depth, inheritedSep, exportedPrompt, allowCRLFCont)
 		if reason != "" {
 			return reason, false
 		}
@@ -442,7 +442,7 @@ func inspectDelayedEvalRHSList(rhsList []string, triggers delayedEvalTriggers, h
 	return "", needGuard
 }
 
-func inspectOneDelayedOperand(rhs string, isPrompt, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool, bool) {
+func (g bashGuardCtx) inspectOneDelayedOperand(rhs string, isPrompt, hasAnyBracket bool, depth int, inheritedSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool, bool) {
 	direct := hasDelayedSubSigil(rhs)
 	indirect := hasIndirectArithDollarWithBracket(rhs, hasAnyBracket, allowCRLFCont)
 	var subs []string
@@ -457,6 +457,6 @@ func inspectOneDelayedOperand(rhs string, isPrompt, hasAnyBracket bool, depth in
 			indirect = true
 		}
 	}
-	reason, subGuard := inspectBashSubshells(subs, depth, inheritedSep, exportedPrompt, false)
+	reason, subGuard := g.inspectBashSubshells(subs, depth, inheritedSep, exportedPrompt, false)
 	return reason, subGuard, direct, indirect
 }

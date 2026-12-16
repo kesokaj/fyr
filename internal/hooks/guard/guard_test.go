@@ -547,12 +547,20 @@ func TestWorkflowGuardAndWatchdogPreamble(t *testing.T) {
 		t.Fatalf("expected MODEL_OVERRIDE deny, got %s", denyBuf.String())
 	}
 
-	var upgBuf bytes.Buffer
+	var inhBuf bytes.Buffer
 	_ = HandlePreToolWorkflow(WorkflowInput{
 		ToolArgs: map[string]any{"script": `agent("a", "b", "c", type_name="reviewer", model="inherit")`},
-	}, makeDeps(true), &upgBuf)
-	if !strings.Contains(upgBuf.String(), "[AUTO_MODEL_UPGRADE]") || !strings.Contains(upgBuf.String(), `model=\"pro\"`) {
-		t.Fatalf("expected AUTO_MODEL_UPGRADE rewrite, got %s", upgBuf.String())
+	}, makeDeps(true), &inhBuf)
+	if !strings.Contains(inhBuf.String(), `"decision":"allow"`) || strings.Contains(inhBuf.String(), `model=\"pro\"`) {
+		t.Fatalf("expected clean allow for model=inherit without pro rewrite, got %s", inhBuf.String())
+	}
+
+	var omitBuf bytes.Buffer
+	_ = HandlePreToolWorkflow(WorkflowInput{
+		ToolArgs: map[string]any{"script": `agent("a", "b", "c", type_name="reviewer")`},
+	}, makeDeps(true), &omitBuf)
+	if !strings.Contains(omitBuf.String(), `"decision":"deny"`) || !strings.Contains(omitBuf.String(), "[AUTO_SUBAGENT_PRO]") {
+		t.Fatalf("expected AUTO_SUBAGENT_PRO deny for omitted model on fast turn, got %s", omitBuf.String())
 	}
 
 	var litBuf bytes.Buffer

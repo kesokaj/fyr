@@ -248,7 +248,7 @@ func captureGuardDollarBracketMode(cmd string, start, depth int, allowCRLFCont b
 	return end, true, u || innerU
 }
 
-func inspectBuiltinArraySubscripts(cmd string, args []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectBuiltinArraySubscripts(cmd string, args []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	if !slices.Contains(arraySubscriptBuiltins, cmd) || len(args) == 0 {
 		return "", false
 	}
@@ -258,7 +258,7 @@ func inspectBuiltinArraySubscripts(cmd string, args []string, depth int, chainSe
 		if !ok {
 			continue
 		}
-		reason, subGuard := inspectArithExprArg(expr, depth, chainSep, exportedPrompt, allowCRLFCont)
+		reason, subGuard := g.inspectArithExprArg(expr, depth, chainSep, exportedPrompt, allowCRLFCont)
 		if reason != "" {
 			return reason, false
 		}
@@ -282,7 +282,7 @@ func extractBuiltinArithExpr(cmd, arg string, idx int) (string, bool) {
 	return arg[openIdx+1 : closeIdx], true
 }
 
-func inspectArithExprArg(expr string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectArithExprArg(expr string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	var subs []string
 	_, unparsed := scanArithExpansionsMode(expr, 0, allowCRLFCont, &subs)
 	if allowCRLFCont && strings.Contains(expr, "\\\r\n") {
@@ -296,10 +296,10 @@ func inspectArithExprArg(expr string, depth int, chainSep string, exportedPrompt
 			return reason, false
 		}
 	}
-	return inspectBashSubshells(subs, depth, chainSep, exportedPrompt, false)
+	return g.inspectBashSubshells(subs, depth, chainSep, exportedPrompt, false)
 }
 
-func inspectAssignSubscripts(assignToks []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectAssignSubscripts(assignToks []string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool) {
 	needGuard := false
 	for _, tok := range assignToks {
 		rhs, ok := splitAssignRHS(tok)
@@ -315,7 +315,7 @@ func inspectAssignSubscripts(assignToks []string, depth int, chainSep string, ex
 		if !hasSubscriptExpansionSigil(inner) {
 			continue
 		}
-		reason, subGuard := inspectArithExprArg(inner, depth, chainSep, exportedPrompt, allowCRLFCont)
+		reason, subGuard := g.inspectArithExprArg(inner, depth, chainSep, exportedPrompt, allowCRLFCont)
 		if reason != "" {
 			return reason, false
 		}

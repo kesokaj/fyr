@@ -333,8 +333,8 @@ func isDBCloseTokenBoundary(s string, first, second int, allowCRLFCont bool) boo
 	return isRedir
 }
 
-func inspectDoubleBracketClause(toks []string, rawSeg string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool) {
-	reason, subGuard := inspectBuiltinArraySubscripts("[[", toks, depth, chainSep, exportedPrompt, allowCRLFCont)
+func (g bashGuardCtx) inspectDoubleBracketClause(toks []string, rawSeg string, depth int, chainSep string, exportedPrompt, allowCRLFCont bool) (string, bool, bool) {
+	reason, subGuard := g.inspectBuiltinArraySubscripts("[[", toks, depth, chainSep, exportedPrompt, allowCRLFCont)
 	if reason != "" {
 		return reason, false, false
 	}

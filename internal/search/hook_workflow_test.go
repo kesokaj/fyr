@@ -146,15 +146,12 @@ func TestPreToolUseWorkflowOrchestratorAndAutoRequirePro(t *testing.T) {
 			t.Errorf("model %q omitted model: got %+v, want [AUTO_SUBAGENT_PRO] deny", m, dOmit)
 		}
 		dInh := runPreToolHookForTest(t, home, m, "run_workflow", map[string]any{"Script": inlineInherit, "Description": "inh"})
-		if dInh.Decision != "allow" || dInh.Overwrite == nil {
-			t.Fatalf("model %q inline inherit: got %+v, want allow+overwrite", m, dInh)
-		}
-		if s, _ := dInh.Overwrite["Script"].(string); !strings.Contains(s, `model="pro"`) {
-			t.Errorf("model %q expected model=\"pro\" patch, got:\n%s", m, s)
+		if dInh.Decision != "allow" || dInh.Overwrite != nil {
+			t.Fatalf("model %q inline inherit: got %+v, want clean allow without rewriting to legacy pro alias", m, dInh)
 		}
 		dPath := runPreToolHookInDir(t, home, wfDir, m, "run_workflow", map[string]any{"ScriptPath": spInherit, "Description": "path-inh"})
-		if dPath.Decision != "deny" || !strings.Contains(dPath.Reason, "[AUTO_SUBAGENT_PRO]") {
-			t.Errorf("model %q ScriptPath inherit: got %+v, want [AUTO_SUBAGENT_PRO] deny", m, dPath)
+		if dPath.Decision != "allow" || dPath.Overwrite != nil {
+			t.Errorf("model %q ScriptPath inherit: got %+v, want clean allow without requiring legacy pro alias", m, dPath)
 		}
 	}
 

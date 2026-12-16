@@ -3,6 +3,7 @@ package guard
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -10,6 +11,10 @@ import (
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/readledger"
 )
+
+type bashGuardCtx struct {
+	home string
+}
 
 var bashCmdArgKeys = []string{"CommandLine", "commandLine", "command_line", "Command", "command", "cmd"}
 
@@ -25,11 +30,16 @@ func ExtractBashCmdArg(args map[string]any) (string, string) {
 
 // CheckInteractiveBashGuard inspects a shell tool's args for interactive/git-safety/relay hazards or git prompt guards.
 func CheckInteractiveBashGuard(args map[string]any) (string, map[string]any) {
+	return CheckInteractiveBashGuardForHome("", args)
+}
+
+// CheckInteractiveBashGuardForHome inspects a shell tool's args with home-scoped model policy enforcement.
+func CheckInteractiveBashGuardForHome(home string, args map[string]any) (string, map[string]any) {
 	key, cmd := ExtractBashCmdArg(args)
 	if key == "" {
 		return "", nil
 	}
-	reason, needPromptGuard := InspectBashCommandTree(cmd)
+	reason, needPromptGuard := InspectBashCommandTreeForHome(home, cmd)
 	if reason != "" {
 		return reason, nil
 	}
@@ -43,7 +53,12 @@ func CheckInteractiveBashGuard(args map[string]any) (string, map[string]any) {
 
 // InspectBashCommandTree analyzes a shell command tree for interactive prompts, git safety, or relay violations.
 func InspectBashCommandTree(cmd string) (string, bool) {
-	return inspectBashCommandTreeDepth(cmd, 0, "")
+	return InspectBashCommandTreeForHome("", cmd)
+}
+
+// InspectBashCommandTreeForHome analyzes a shell command tree with home-scoped model policy enforcement.
+func InspectBashCommandTreeForHome(home, cmd string) (string, bool) {
+	return (bashGuardCtx{home: home}).inspectBashCommandTreeDepth(cmd, 0, "")
 }
 
 func needsGitPromptGuard(rest []string, stripRedirs bool) bool {
@@ -110,7 +125,7 @@ func isIgnoredEnvExecFlag(kind, a string) bool {
 	}
 }
 
-func checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string {
+func (g bashGuardCtx) checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string {
 	switch cmd {
 	case "vim", "nvim", "vi", "nano", "less", "more":
 		return "[INTERACTIVE_STDIN] interactive editor/pager " + cmd + " blocks on stdin; use non-interactive read/edit tools"
@@ -127,12 +142,12 @@ func checkInteractiveSegment(cmd string, args []string, stripRedirs bool) string
 	case "git":
 		return checkInteractiveGitSegment(args, stripRedirs)
 	case "curl":
-		return checkCurlCreateConversationGuard(args)
+		return g.checkCurlCreateConversationGuard(args)
 	}
 	return ""
 }
 
-func checkCurlCreateConversationGuard(args []string) string {
+func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string) string {
 	if !curlArgsTargetCreateConversation(args) {
 		return ""
 	}
@@ -141,7 +156,7 @@ func checkCurlCreateConversationGuard(args []string) string {
 		return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
 	}
 	for _, raw := range payloads {
-		if deny := checkCreateConversationJSONModel(raw); deny != "" {
+		if deny := g.checkCreateConversationJSONModel(raw); deny != "" {
 			return deny
 		}
 	}
@@ -188,7 +203,7 @@ func parseCurlDataFlagAt(args []string, i int) (string, int, bool) {
 	return "", 0, false
 }
 
-func checkCreateConversationJSONModel(raw string) string {
+func (g bashGuardCtx) checkCreateConversationJSONModel(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return `[MODEL_POLICY] raw curl CreateConversation request has empty body; pass JSON with an allowed concrete "model"`
@@ -196,24 +211,92 @@ func checkCreateConversationJSONModel(raw string) string {
 	if strings.HasPrefix(trimmed, "@") {
 		return `[MODEL_POLICY] raw curl CreateConversation request with @file/@- body cannot verify concrete "model"; pass inline JSON with an allowed concrete model ID or use fyr continue spawn`
 	}
-	var obj map[string]any
-	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-		return `[MODEL_POLICY] raw curl CreateConversation request body must be JSON with an allowed concrete "model" field`
+	modelVal, deny := extractCreateConversationModel(trimmed)
+	if deny != "" {
+		return deny
 	}
-	for k, v := range obj {
-		if !strings.EqualFold(k, "model") {
+	return evaluateCreateConversationModel(g.home, modelVal)
+}
+
+func extractCreateConversationModel(trimmed string) (string, string) {
+	const badBody = `[MODEL_POLICY] raw curl CreateConversation request body must be JSON with an allowed concrete "model" field`
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
+		return "", badBody
+	}
+	found, modelVal, deny := scanCreateConversationModelFields(dec, badBody)
+	if deny != "" {
+		return "", deny
+	}
+	if endTok, err := dec.Token(); err != nil || endTok != json.Delim('}') {
+		return "", badBody
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", badBody
+	}
+	if found == 0 {
+		return "", `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
+	}
+	return modelVal, ""
+}
+
+func scanCreateConversationModelFields(dec *json.Decoder, badBody string) (int, string, string) {
+	found, modelVal := 0, ""
+	for dec.More() {
+		key, rawVal, ok := readCreateConversationKeyVal(dec)
+		if !ok {
+			return 0, "", badBody
+		}
+		if !strings.EqualFold(key, "model") {
 			continue
 		}
-		m, ok := v.(string)
-		if !ok || strings.TrimSpace(m) == "" {
-			return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
+		found++
+		if found > 1 {
+			return 0, "", `[MODEL_POLICY] raw curl CreateConversation request has duplicate "model" JSON keys; pass one allowed concrete "model"`
 		}
-		if models.IsTierAlias(m) {
-			return fmt.Sprintf("[MODEL_POLICY] raw curl CreateConversation request forbids tier alias %q; pass an allowed concrete model ID", strings.TrimSpace(m))
+		var s string
+		if err := json.Unmarshal(rawVal, &s); err != nil || strings.TrimSpace(s) == "" {
+			return 0, "", `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
 		}
-		return ""
+		modelVal = s
 	}
-	return `[MODEL_POLICY] raw curl CreateConversation request omits concrete "model"; pass an allowed concrete model ID`
+	return found, modelVal, ""
+}
+
+func readCreateConversationKeyVal(dec *json.Decoder) (string, json.RawMessage, bool) {
+	kt, err := dec.Token()
+	if err != nil {
+		return "", nil, false
+	}
+	key, ok := kt.(string)
+	if !ok {
+		return "", nil, false
+	}
+	var val json.RawMessage
+	if err := dec.Decode(&val); err != nil {
+		return "", nil, false
+	}
+	return key, val, true
+}
+
+func evaluateCreateConversationModel(home, rawModel string) string {
+	pol := models.DefaultPolicy()
+	resolved := rawModel
+	if h := strings.TrimSpace(home); h != "" {
+		loaded, _, err := models.LoadPolicy(h)
+		if err != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing raw curl CreateConversation", strings.TrimSpace(err.Error()))
+		}
+		pol = loaded
+		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+			resolved = models.ResolveCatalogModelID(cat, rawModel)
+		}
+	}
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return fmt.Sprintf("[MODEL_POLICY] raw curl CreateConversation model=%q blocked (%s): %s", strings.TrimSpace(rawModel), dec.Rule, dec.Reason)
+	}
+	return ""
 }
 
 func checkInteractiveGitSegment(args []string, stripRedirs bool) string {

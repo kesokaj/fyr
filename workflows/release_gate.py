@@ -703,6 +703,8 @@ def _validate_model_id(raw, label):
     if model.startswith("-"):
         return "", f"invalid {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if _wf.is_tier_alias(model):
+        if label == "FYR_EVAL_MODEL":
+            return "", f"policy-blocked {label} (bare tier alias {_wf.safe_err_reason(model, max_len=80)})"
         return "", f"bare tier alias {label} ({_wf.safe_err_reason(model, max_len=80)})"
     if _is_interactive_only_model(model):
         return "", f"interactive-only {label} ({_wf.safe_err_reason(model, max_len=80)})"
@@ -1007,14 +1009,21 @@ run_verifier = _wf.as_bool(args.get("run_verifier"), False)
 verify_tiers = str(args.get("verify_tiers", "")).strip()
 headless_timeout_sec = _wf.clamp_timeout(args.get("headless_timeout_sec"))
 eval_route, eval_err = _resolve_eval_override_route(args, _CONVERSATION_ID)
-if eval_err:
-    log(f"[release] ignoring {eval_err}; falling back to standard routing")
-if eval_route is not None:
-    route = eval_route if (run_reviewer or run_security) else _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
-elif run_reviewer or run_security:
-    route = _wf.resolve_cross_family_route(args, conversation_id=_CONVERSATION_ID)
+policy_blocked_reason = ""
+if eval_err and eval_err.startswith("policy-blocked"):
+    policy_blocked_reason = eval_err
+    route = _wf.make_route(False, None, "policy-blocked", eval_err)
 else:
-    route = _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
+    if eval_err:
+        log(f"[release] ignoring {eval_err}; falling back to standard routing")
+    if eval_route is not None:
+        route = eval_route if (run_reviewer or run_security) else _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
+    elif run_reviewer or run_security:
+        route = _wf.resolve_cross_family_route(args, conversation_id=_CONVERSATION_ID)
+    else:
+        route = _wf.make_route(False, source="disabled", reason="reviewer and security disabled")
+    if route.get("source") == "policy-blocked":
+        policy_blocked_reason = f"policy-blocked model override: {route.get('reason') or 'blocked by models-policy.json'}"
 verifier_route = _wf.make_route(
     False,
     source="disabled" if not run_verifier else "skipped",
@@ -1172,25 +1181,27 @@ stages = []
 try:
     if lock_refused:
         pass
+    elif policy_blocked_reason:
+        log(f"[release] fail-closed NO-SHIP: {policy_blocked_reason}")
     elif unsafe_changed_paths:
         log(f"[release] fail-closed NO-SHIP: {len(unsafe_changed_paths)} unsafe/non-UTF-8 changed path(s): {', '.join(unsafe_changed_paths[:5])}")
     elif parallel_specs:
         phase("Parallel review and security")
         stages = await parallel(parallel_specs, _run_stage)
 
-    if not lock_refused and not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
+    if not lock_refused and not policy_blocked_reason and not unsafe_changed_paths and run_verifier and not any(_stage_blocked(r) for r in stages):
         verifier_route = eval_route if eval_route is not None else _resolve_verifier_route(args, _CONVERSATION_ID)
         log(_verifier_routing_log_line(verifier_route))
         phase("Live e2e verification")
         stages.append(await _run_stage(_verifier_spec(scope_text, version, date, verify_tiers), verifier_route))
 
-    gate_verdict = "NO-SHIP" if (lock_refused or unsafe_changed_paths or not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
+    gate_verdict = "NO-SHIP" if (lock_refused or policy_blocked_reason or unsafe_changed_paths or not stages or any(_stage_blocked(r) for r in stages)) else "SHIP"
     for res in stages:
         log(f"[{res.get('stage')}] status={res.get('status')} verdict={res.get('verdict')} blocking={res.get('blocking')} -> {res.get('artifact_path')}")
 
     failed_n = sum(1 for r in stages if _stage_blocked(r))
     units_n = len(stages)
-    if lock_refused or unsafe_changed_paths:
+    if lock_refused or policy_blocked_reason or unsafe_changed_paths:
         units_n = max(units_n, 1)
         failed_n = max(failed_n, 1)
     overall_status = "PASS" if gate_verdict == "SHIP" else "FAIL"
