@@ -4,6 +4,7 @@
 
 ## 2026-12-16
 
+- 14:28 · [release] Released v11.7.1 — v11.7.0 backlog cleanup: hook-guard/Turn-0 subagent suppression hardening, Unix FD-based auto-GC Futimes & fail-closed manifest safety, model-policy/dream/gate validation & splits, inline SVG fragment-only & workflow FD/marker hardening, and living-docs/spec parity (CHANGE-2026-12-16-1428-release-v11-7-1)
 - 13:13 · [session] Handoff — 2026-12-16 — v11.7.0 backlog cleanup complete (Waves 1-2 + Phase 3A); ready for Phase 3B (HANDOFF-2026-12-16-1312-v11-7-0-backlog-cleanup-ready-for-3b)
 - 11:26 · [release] Released v11.7.0 — model-level policy blocking, fail-closed EvaluateModel, and role-only concrete routing (ADR-006: disabled_models/allowed_models/hybrid role_preferences, fyr models policy check, universal 12-site enforcement, [MODEL_POLICY]/[MODEL_POLICY_VIOLATION] hook guards, and BUG-002 curl CreateConversation guard hardening) (CHANGE-2026-12-16-1126-release-v11-7-0)
 - 08:36 · [session] Handoff — 2026-12-16 — Curl CreateConversation guard hardening & v11.7.0 review nits (HANDOFF-2026-12-16-0836-curl-guard-fix)
