@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/harness"
 )
 
 func TestBashCreateConversationCurlHardening(t *testing.T) {
@@ -231,7 +233,7 @@ func TestBashCreateConversationCatalogAndModelIDHardening(t *testing.T) {
 	t.Parallel()
 	const url = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/CreateConversation"
 	home := t.TempDir()
-	cfgDir := filepath.Join(home, ".config", "fyr")
+	cfgDir := harness.StateDir(home)
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

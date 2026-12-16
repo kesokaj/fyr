@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/kesokaj/fyr/internal/harness"
 	_ "modernc.org/sqlite"
 )
 
@@ -645,10 +646,11 @@ func TestHookWorkflowDualScriptKeysAndGuardedRemediationHints(t *testing.T) {
 		t.Errorf("non-ModelIDRe workflow model: got %+v, want deny invalid_model", badID)
 	}
 	corruptHome := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(corruptHome, ".config", "fyr"), 0o700); err != nil {
+	corruptStateDir := harness.StateDir(corruptHome)
+	if err := os.MkdirAll(corruptStateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(corruptHome, ".config", "fyr", "models.json"), []byte("{bad"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(corruptStateDir, "models.json"), []byte("{bad"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	corruptRes := runPreToolHookForTest(t, corruptHome, "gemini-4-neon-high", "run_workflow", map[string]any{
