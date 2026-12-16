@@ -425,7 +425,8 @@ Flags:
       print the suite's rows (id, agent or -, named or wide, version, kind) and
       run nothing
   --model ID
-      pass --model ID to agy for each trial (default: agy default)
+      pass --model ID to agy for each trial (default: agy default; required
+      under restrictive models-policy.json)
   --parallel N
       run up to N trials at once, 1 to 25 (default 1; benchmark trials stay at
       1)

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/models"
@@ -96,7 +94,10 @@ func IsFlashAliasBlockedByPolicy(home string) (bool, string) {
 }
 
 func evaluateFlashPolicyAgainstCatalog(home string, pol models.Policy) (bool, string) {
-	cat, hasCat, _ := models.LoadCatalog(home)
+	cat, hasCat, catErr := models.LoadCatalog(home)
+	if catErr != nil {
+		return true, "models.json unreadable"
+	}
 	if hasCat {
 		sawFlash := false
 		for _, e := range cat.Entries {
@@ -297,138 +298,6 @@ func loadWorkflowScriptSource(home, dir string, args map[string]any) (workflowSc
 	return workflowScriptSource{script: src, isInstalled: isInstalled}, ""
 }
 
-func resolveAllowedWorkflowRoot(home, dir, path string) (string, string, bool, string) {
-	if strings.TrimSpace(dir) != "" {
-		cleanDir, err := filepath.Abs(dir)
-		if err != nil {
-			return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses unreadable ScriptPath."
-		}
-		if rel, contained, deny := matchContainedWorkspaceScript(cleanDir, path); contained || deny != "" {
-			return cleanDir, rel, false, deny
-		}
-	}
-	if !filepath.IsAbs(path) {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses ScriptPath outside workspace directory."
-	}
-	if strings.TrimSpace(home) != "" {
-		if wfDir, rel, matched, deny := matchInstalledWorkflowScript(home, path); matched || deny != "" {
-			return wfDir, rel, true, deny
-		}
-	}
-	return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses ScriptPath outside workspace or installed workflows directory."
-}
-
-func matchContainedWorkspaceScript(cleanDir, path string) (string, bool, string) {
-	if hasDotDotSegment(path) {
-		return "", true, "[MODEL_OVERRIDE] run_workflow refuses ScriptPath with '..' segment."
-	}
-	absPath := path
-	if !filepath.IsAbs(absPath) {
-		absPath = filepath.Join(cleanDir, absPath)
-	}
-	rel, err := filepath.Rel(cleanDir, filepath.Clean(absPath))
-	if err != nil || !isContainedRelPath(rel) {
-		return "", false, ""
-	}
-	if hasSymlinkRelSegment(cleanDir, rel) {
-		return "", true, "[MODEL_OVERRIDE] run_workflow refuses symlink ScriptPath; pass a regular workspace file."
-	}
-	return rel, true, ""
-}
-
-func matchInstalledWorkflowScript(home, path string) (string, string, bool, string) {
-	if hasDotDotSegment(path) {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses ScriptPath with '..' segment."
-	}
-	cleanHome, err := filepath.Abs(home)
-	if err != nil {
-		return "", "", false, "[MODEL_OVERRIDE] run_workflow refuses unreadable ScriptPath."
-	}
-	wfRelFromHome := filepath.Join(".gemini", "config", "workflows")
-	wfDir := filepath.Join(cleanHome, wfRelFromHome)
-	rel, err := filepath.Rel(wfDir, filepath.Clean(path))
-	if err != nil || !isContainedRelPath(rel) {
-		return "", "", false, ""
-	}
-	if hasSymlinkRelSegment(cleanHome, wfRelFromHome) || !isRegularDirNoSymlink(wfDir) {
-		return "", "", true, "[MODEL_OVERRIDE] run_workflow refuses symlink or invalid installed workflows directory."
-	}
-	if hasSymlinkRelSegment(wfDir, rel) {
-		return "", "", true, "[MODEL_OVERRIDE] run_workflow refuses symlink ScriptPath; pass a regular .py workflow file."
-	}
-	if filepath.Ext(rel) != ".py" {
-		return "", "", true, "[MODEL_OVERRIDE] run_workflow refuses non-.py ScriptPath in installed workflows directory."
-	}
-	fi, err := os.Lstat(filepath.Join(wfDir, rel))
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-		return "", "", true, "[MODEL_OVERRIDE] run_workflow refuses missing, non-regular, or > 1 MiB installed workflow ScriptPath."
-	}
-	return wfDir, rel, true, ""
-}
-
-func isContainedRelPath(rel string) bool {
-	return rel != "" && rel != "." && rel != ".." &&
-		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) &&
-		!filepath.IsAbs(rel)
-}
-
-func hasDotDotSegment(p string) bool {
-	for _, seg := range strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if seg == ".." {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSymlinkRelSegment(baseDir, rel string) bool {
-	cur := baseDir
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		if part == "" || part == "." {
-			continue
-		}
-		cur = filepath.Join(cur, part)
-		if fi, err := os.Lstat(cur); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return true
-		}
-	}
-	return false
-}
-
-func readContainedWorkflowScript(cleanDir, rel string, requireRegular bool) (string, string) {
-	root, err := os.OpenRoot(cleanDir)
-	if err != nil {
-		if !requireRegular && errors.Is(err, os.ErrNotExist) {
-			return "", ""
-		}
-		return "", "[MODEL_OVERRIDE] run_workflow refuses unreadable ScriptPath."
-	}
-	defer root.Close()
-	f, err := root.Open(rel)
-	if err != nil {
-		if !requireRegular && errors.Is(err, os.ErrNotExist) {
-			return "", ""
-		}
-		return "", "[MODEL_OVERRIDE] run_workflow refuses symlink or unreadable ScriptPath."
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return "", "[MODEL_OVERRIDE] run_workflow failed to stat ScriptPath."
-	}
-	if !fi.Mode().IsRegular() || fi.Size() > 1<<20 {
-		return "", "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
-	}
-	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil {
-		return "", "[MODEL_OVERRIDE] run_workflow failed to read ScriptPath."
-	}
-	if len(data) > 1<<20 {
-		return "", "[MODEL_OVERRIDE] run_workflow refuses non-regular or > 1 MiB ScriptPath."
-	}
-	return string(data), ""
-}
-
 func inspectWorkflowScript(home, src, modelName string, isInline, isInstalled bool, deps WorkflowDeps) (string, []workflowPatch) {
 	if deny := validateWorkflowPolicyDeps(deps); deny != "" {
 		return deny, nil
@@ -577,12 +446,20 @@ func evaluateWorkflowConcreteModel(home, typeName, rawModel string) (string, *wo
 			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable; refusing run_workflow subagent %q model=%q.", typeName, rawModel), nil
 		}
 		pol = loaded
-		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+		cat, ok, catErr := models.LoadCatalog(h)
+		if catErr != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models.json unreadable; refusing run_workflow subagent %q model=%q.", typeName, rawModel), nil
+		}
+		if ok {
 			resolved = models.ResolveCatalogModelID(cat, rawModel)
 		}
 	}
-	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+	dec := pol.EvaluateModel(resolved, models.ModeHeadless)
+	if !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q model=%q blocked (%s): %s", typeName, rawModel, dec.Rule, dec.Reason), nil
+	}
+	if !models.ModelIDRe.MatchString(dec.Model) {
+		return fmt.Sprintf("[MODEL_POLICY] run_workflow subagent %q model=%q blocked (invalid_model): not a valid concrete model identifier", typeName, rawModel), nil
 	}
 	return "", nil
 }
@@ -609,7 +486,7 @@ func nonLiteralTypeModelHint(home string, literal bool) string {
 
 func inspectGuardedModelArg(home, typeName string, mArg *workflowArg, modelName string, fast, isInline bool, deps WorkflowDeps) (string, string, *workflowPatch) {
 	if mArg == nil || isPythonNone(mArg.raw) {
-		if fast {
+		if fast && !PolicyRestrictsModels(home) {
 			return "", fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) forbids omitted model on guarded run_workflow subagent %q; pass model=\"pro\".", formatWorkflowModelTag(deps, home, modelName), typeName), nil
 		}
 		return "", "", nil
@@ -635,7 +512,7 @@ func inspectNonLiteralTypeAgent(home string, typeArg, mArg *workflowArg, args []
 		return polDeny, "", polPatch
 	}
 	if mArg == nil || isPythonNone(mArg.raw) {
-		if fast {
+		if fast && !PolicyRestrictsModels(home) {
 			safeType := vet.CollapseOneLine(sanitizeWorkflowText(deps, typeArg.raw), 64)
 			if !isInline {
 				return "", fmt.Sprintf("[AUTO_SUBAGENT_PRO] fast session (%s) requires explicit model=\"pro\" inside ScriptPath for dynamic subagent %s.", formatWorkflowModelTag(deps, home, modelName), safeType), nil

@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -222,5 +224,28 @@ func TestBashEnvOperandRelayAndGuardUnwrap(t *testing.T) {
 		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); !strings.Contains(reason, "[RELAY_GUARD]") || ow != nil {
 			t.Errorf("relay env operand %q: reason=%q ow=%v, want [RELAY_GUARD]", cmd, reason, ow)
 		}
+	}
+}
+
+func TestBashCreateConversationCatalogAndModelIDHardening(t *testing.T) {
+	t.Parallel()
+	const url = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/CreateConversation"
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "fyr")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Non-ModelIDRe concrete model is rejected even without catalog/policy.
+	badIDCmd := `curl -s ` + url + ` -d '{"model":"Gemini 4 Neon (High)"}'`
+	if reason, _ := CheckInteractiveBashGuardForHome(home, map[string]any{"CommandLine": badIDCmd}); !strings.Contains(reason, "invalid_model") {
+		t.Errorf("non-ModelIDRe model: reason=%q, want invalid_model", reason)
+	}
+	// Corrupt models.json fails closed.
+	if err := os.WriteFile(filepath.Join(cfgDir, "models.json"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	goodCmd := `curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`
+	if reason, _ := CheckInteractiveBashGuardForHome(home, map[string]any{"CommandLine": goodCmd}); !strings.Contains(reason, "models.json unreadable") {
+		t.Errorf("corrupt catalog: reason=%q, want models.json unreadable", reason)
 	}
 }

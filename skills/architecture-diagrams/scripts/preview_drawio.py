@@ -73,6 +73,22 @@ def _svg_has_external_url(val, decode_css=False):
     return False
 
 
+SVG_FUNCIRI_ATTRS = frozenset({
+    "clip",
+    "clip-path",
+    "cursor",
+    "fill",
+    "filter",
+    "marker-end",
+    "marker-mid",
+    "marker-start",
+    "mask",
+    "shape-inside",
+    "shape-subtract",
+    "stroke",
+})
+
+
 def _svg_has_disallowed_css(val):
     for cand in _svg_variants(val, decode_css=True):
         low = re.sub(r"/\*.*?\*/", "", cand, flags=re.DOTALL).lower()
@@ -121,7 +137,7 @@ def validate_inline_svg_xml(raw_bytes):
                 target = attr_val.strip()
                 if target and not target.startswith("#"):
                     return False, f"non-fragment URL in attribute {attr_local!r} is not allowed"
-            if is_css_attr and _svg_has_disallowed_css(attr_val):
+            if (is_css_attr or (not is_xmlns and attr_local in SVG_FUNCIRI_ATTRS)) and _svg_has_disallowed_css(attr_val):
                 return False, f"disallowed CSS @import or non-fragment url() in attribute {attr_local!r}"
         for txt in (el.text, el.tail):
             if txt:

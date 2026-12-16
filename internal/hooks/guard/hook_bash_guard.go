@@ -934,12 +934,20 @@ func evaluateCreateConversationModel(home, rawModel string) string {
 			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing raw curl CreateConversation", strings.TrimSpace(err.Error()))
 		}
 		pol = loaded
-		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+		cat, ok, catErr := models.LoadCatalog(h)
+		if catErr != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models.json unreadable (%s); refusing raw curl CreateConversation", strings.TrimSpace(catErr.Error()))
+		}
+		if ok {
 			resolved = models.ResolveCatalogModelID(cat, rawModel)
 		}
 	}
-	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+	dec := pol.EvaluateModel(resolved, models.ModeHeadless)
+	if !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] raw curl CreateConversation model=%q blocked (%s): %s", strings.TrimSpace(rawModel), dec.Rule, dec.Reason)
+	}
+	if !models.ModelIDRe.MatchString(dec.Model) {
+		return fmt.Sprintf("[MODEL_POLICY] raw curl CreateConversation model=%q blocked (invalid_model): not a valid concrete model identifier", strings.TrimSpace(rawModel))
 	}
 	return ""
 }

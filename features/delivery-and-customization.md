@@ -77,6 +77,10 @@ An unknown tool in `agents/<name>/agent.md` hangs Antigravity subagents. `knownT
 
 </details>
 
+## Garbage collection (`fyr gc`)
+
+`fyr gc` reclaims explicitly labeled disposable artifacts across project scratch directories, eval sandboxes, temporary files, and `search.db` (`SPEC-fyr-gc`, `ADR-005`). Unlabeled files are never deleted, and `.fyr-keep` pins override every sweep. `fyr install --home` auto-labels scratch homes, `SessionStart` triggers a throttled daily sweep, and `fyr gc status` reports labeled footprints ([CLI Reference](../docs/cli-reference.md#fyr-gc)).
+
 ## Next steps
 
 Explore runtime hooks, read the delivery contract, or inspect installer CLI flags:

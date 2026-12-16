@@ -635,4 +635,27 @@ func TestHookWorkflowDualScriptKeysAndGuardedRemediationHints(t *testing.T) {
 	if unrestricted.Decision != "deny" || !strings.Contains(unrestricted.Reason, `or "pro" on fast turns`) {
 		t.Errorf("unrestricted guarded concrete deny: got %+v, want fast-turn pro hint", unrestricted)
 	}
+
+	// 3. Non-ModelIDRe concrete model and corrupt models.json fail closed in run_workflow.
+	badID := runPreToolHookForTest(t, noPolHome, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"Script":      `await agent(prompt="S", schema={"type":"string"}, type_name="explorer", model="Gemini 4 Neon (High)")`,
+		"Description": "unresolved display name",
+	})
+	if badID.Decision != "deny" || !strings.Contains(badID.Reason, "invalid_model") {
+		t.Errorf("non-ModelIDRe workflow model: got %+v, want deny invalid_model", badID)
+	}
+	corruptHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(corruptHome, ".config", "fyr"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corruptHome, ".config", "fyr", "models.json"), []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptRes := runPreToolHookForTest(t, corruptHome, "gemini-4-neon-high", "run_workflow", map[string]any{
+		"Script":      `await agent(prompt="S", schema={"type":"string"}, type_name="explorer", model="gemini-4-neon-high")`,
+		"Description": "corrupt catalog",
+	})
+	if corruptRes.Decision != "deny" || !strings.Contains(corruptRes.Reason, "models.json unreadable") {
+		t.Errorf("corrupt catalog workflow model: got %+v, want deny models.json unreadable", corruptRes)
+	}
 }
