@@ -264,9 +264,19 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 }
 
 func rawSegHasCurlRCParamAssign(s string) bool {
-	for _, p := range []string{"${CURL_HOME=", "${CURL_HOME:=", "${XDG_CONFIG_HOME=", "${XDG_CONFIG_HOME:=", "${HOME=", "${HOME:="} {
-		if strings.Contains(s, p) {
-			return true
+	clean := strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(s)
+	if strings.Contains(clean, "$((") {
+		return true
+	}
+	for i := 0; i < len(clean); i++ {
+		if clean[i] == '$' && i+1 < len(clean) && clean[i+1] == '{' {
+			body := clean[i+2:]
+			if end := strings.IndexByte(body, '}'); end >= 0 {
+				body = body[:end]
+			}
+			if strings.Contains(body, "=") || strings.Contains(body, "++") || strings.Contains(body, "--") {
+				return true
+			}
 		}
 	}
 	return false

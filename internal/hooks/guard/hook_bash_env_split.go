@@ -441,6 +441,9 @@ func stepEnvToken(toks []string, tokExp []tokenExpandInfo, pastDash bool) envSte
 	if pastDash {
 		return envStepRes{toks: toks, tokExp: tokExp}
 	}
+	if a == "-" {
+		return stepEnvLoneDash(toks, tokExp, aExp)
+	}
 	if expanded, expandedExp, ok, unparsed, splitDyn := expandEnvSplitArg(toks, tokExp); ok {
 		return envStepRes{toks: expanded, tokExp: expandedExp, sawSplit: true, splitDyn: splitDyn, consumed: !unparsed, unparsed: unparsed}
 	}
@@ -462,6 +465,13 @@ func stepEnvToken(toks []string, tokExp []tokenExpandInfo, pastDash bool) envSte
 		return envStepRes{toks: toks[1:], tokExp: tailExpand(tokExp, len(toks), len(toks)-1), splitDyn: true, dynAssign: true, consumed: true}
 	}
 	return envStepRes{toks: toks, tokExp: tokExp}
+}
+
+func stepEnvLoneDash(toks []string, tokExp []tokenExpandInfo, aExp tokenExpandInfo) envStepRes {
+	if IsRelaySession() && aExp.hasAny() {
+		return envStepRes{toks: toks, tokExp: tokExp, unparsed: true}
+	}
+	return envStepRes{toks: toks[1:], tokExp: tailExpand(tokExp, len(toks), len(toks)-1), splitDyn: aExp.hasAny(), dynAssign: aExp.hasAny(), pastDashDash: true, consumed: true}
 }
 
 func envOptConsumedDynamic(toks []string, tokExp []tokenExpandInfo, nextLen int) bool {
@@ -510,12 +520,6 @@ func consumeEnvLongValOpt(toks []string, tokExp []tokenExpandInfo, a string, aEx
 
 func stepEnvShortCluster(toks []string, tokExp []tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool, bool, bool) {
 	a, aExp := toks[0], expandAt(tokExp, 0)
-	if a == "-" {
-		if IsRelaySession() && aExp.hasAny() {
-			return toks, tokExp, false, false, false, true
-		}
-		return toks[1:], tailExpand(tokExp, len(toks), len(toks)-1), false, false, true, false
-	}
 	if len(a) < 2 || a[0] != '-' || a[1] == '-' {
 		return nil, nil, false, false, false, false
 	}

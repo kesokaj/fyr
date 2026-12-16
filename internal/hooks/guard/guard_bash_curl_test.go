@@ -95,6 +95,13 @@ func TestBashCreateConversationCurlHardening(t *testing.T) {
 		{"env_assign_then_dash_assign", `env X=1 -Y=2 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
 		{"env_dynamic_dash_flag_split", `env "-$(echo S)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
 		{"env_dynamic_dash_flag_inner_quotes", `env "-$(echo S)" "curl -s http://127.0.0.1:42100/exa.language_server_'pb'.LanguageServer'Service'/Create'Conversation' -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_dynamic_dash_flag_dynamic_method_trailing_path", `env "-$(echo S)" "curl -s ` + base + `/$EP -o /tmp/out -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_dynamic_dash_flag_double_escaped_glob", `env "-$(echo S)" "curl -s ` + base + `/Create{\\C\\o\\n\\v\\e\\r\\s\\a\\t\\i\\o\\n} -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_lone_dash_past_opts_curl", `env - --split-string=echo curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_lone_dash_ignore_env_eq_curl", `env - --ignore-environment=1 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"inline_param_assign_line_cont", "curl -s -H \"${XDG_CONFIG_\\\nHOME:=/tmp/evil}\" " + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"inline_arith_assign_home", `curl -s -H "$((HOME=0))" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"inline_subscript_inc_home", `curl -s -H "${a[HOME++]}" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
 		{"env_dynamic_bundled_flag_split", `env "-i$(echo S)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
 		{"env_dynamic_long_flag_split", `env "--$(echo split-string)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
 		{"env_unquoted_u_var_split", `env -u $VAR curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, "env -S"},
@@ -191,6 +198,8 @@ func TestBashEnvOperandRelayAndGuardUnwrap(t *testing.T) {
 		`env -- --foo=bar git push`,
 		`env =1 git push`,
 		`env X=1 -Y=2 git push`,
+		`env - --split-string=echo git push`,
+		`env - --ignore-environment=1 git push`,
 	} {
 		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); !strings.Contains(reason, "[RELAY_GUARD]") || ow != nil {
 			t.Errorf("relay env operand %q: reason=%q ow=%v, want [RELAY_GUARD]", cmd, reason, ow)

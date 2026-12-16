@@ -167,21 +167,42 @@ func checkDynamicEnvCurlGuard(ur unwrapResult, toks []string, tokExp []tokenExpa
 	if !ur.unparsed && !ur.envSplitDynamic && !ur.cmdExp.hasAny() {
 		return ""
 	}
-	if curlArgsTargetCreateConversation(toks, tokExp) ||
-		curlArgsTargetCreateConversation(stripInnerQuotesSlice(toks), tokExp) ||
-		curlArgsTargetCreateConversation(ur.rest, ur.restExp) ||
-		curlArgsTargetCreateConversation([]string{ur.cmd}, []tokenExpandInfo{ur.cmdExp}) {
+	if tokensMentionCurlRPCService(toks) || tokensMentionCurlRPCService(ur.rest) || tokensMentionCurlRPCService([]string{ur.cmd}) {
 		return `[MODEL_POLICY] raw curl CreateConversation request via dynamic command or env -S cannot verify environment or concrete "model"; invoke curl directly with static flags or use fyr continue spawn`
 	}
 	return ""
 }
 
-func stripInnerQuotesSlice(toks []string) []string {
-	out := make([]string, len(toks))
-	for i, t := range toks {
-		out[i] = strings.NewReplacer("'", "", `"`, "").Replace(t)
+func tokensMentionCurlRPCService(toks []string) bool {
+	for _, raw := range toks {
+		if rawTokenMatchesCurlRPCService(raw) {
+			return true
+		}
 	}
-	return out
+	return false
+}
+
+func rawTokenMatchesCurlRPCService(raw string) bool {
+	if tokenMatchesCurlRPCService(raw) {
+		return true
+	}
+	if stripped := strings.NewReplacer("'", "", `"`, "").Replace(raw); stripped != raw && tokenMatchesCurlRPCService(stripped) {
+		return true
+	}
+	sub, _ := tokenizeEnvSplitString(raw)
+	for _, st := range sub {
+		if st != raw && tokenMatchesCurlRPCService(st) {
+			return true
+		}
+	}
+	return false
+}
+
+func tokenMatchesCurlRPCService(s string) bool {
+	return curlGlobMatchesSubstring(s, "createconversation") ||
+		curlGlobMatchesSubstring(s, "languageserverservice") ||
+		curlGlobMatchesSubstring(s, "conversationservice") ||
+		curlGlobMatchesSubstring(s, "exa.language_server_pb")
 }
 
 func checkShellUnwrapStatus(ur unwrapResult) (string, bool) {
