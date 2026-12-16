@@ -89,6 +89,19 @@ func TestBashCreateConversationCurlHardening(t *testing.T) {
 		{"env_dashdash_curl_home", `env -- CURL_HOME=/tmp/evil curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
 		{"env_dashdash_dynamic_key_pro", `env -- "$K=1" curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
 		{"env_dashdash_nonident_key_pro", `env -- a.b=1 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_dashdash_leading_dash_assign", `env -- -X=1 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_dashdash_double_dash_assign", `env -- --foo=bar curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_empty_key_assign", `env =1 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_assign_then_dash_assign", `env X=1 -Y=2 curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
+		{"env_dynamic_dash_flag_split", `env "-$(echo S)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_dynamic_dash_flag_inner_quotes", `env "-$(echo S)" "curl -s http://127.0.0.1:42100/exa.language_server_'pb'.LanguageServer'Service'/Create'Conversation' -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_dynamic_bundled_flag_split", `env "-i$(echo S)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_dynamic_long_flag_split", `env "--$(echo split-string)" "curl -s ` + url + ` -d '{\"model\":\"pro\"}'"`, "env -S"},
+		{"env_unquoted_u_var_split", `env -u $VAR curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, "env -S"},
+		{"env_unparsed_missing_u_val", `env -u && curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, "[MODEL_POLICY]"},
+		{"env_unparsed_long_flag_eq", `env --ignore-environment=1 curl -s ` + url + ` -d '{"model":"pro"}'`, "env -S"},
+		{"trap_ansi_c_home_override", `trap $'\x48\x4f\x4d\x45=/tmp/evil' DEBUG; curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
+		{"inline_param_assign_home", `curl -s -H "${XDG_CONFIG_HOME:=/tmp/evil}" ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
 		{"env_dynamic_assign_var_no_eq", `ASSIGN="X=1"; env "$ASSIGN" curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
 		{"env_dynamic_flag_var", `FLAG=-i; env "$FLAG" curl -s ` + url + ` -d '{"model":"pro"}'`, "[MODEL_POLICY]"},
 		{"env_unquoted_rhs_ifs_split", `env FOO=$BAR curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`, ".curlrc"},
@@ -160,13 +173,27 @@ func TestBashCreateConversationCurlHardening(t *testing.T) {
 		`HOME=/tmp/safe curl --disable -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
 		`nohup env CURL_HOME=/tmp/safe curl -q -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
 		`env -u CURL_HOME curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
-		`echo ok && curl -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
+		`echo ok && curl -q -s ` + url + ` -d '{"model":"gemini-4-neon-high"}'`,
 		`env -S "$FOO" echo hello`,
 		`CURL_HOME=/tmp/other curl -s https://example.com -d '{}'`,
 	}
 	for _, cmd := range mustAllow {
 		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); reason != "" || ow != nil {
 			t.Errorf("allowed cmd %q unexpectedly guarded: reason=%q ow=%v", cmd, reason, ow)
+		}
+	}
+}
+
+func TestBashEnvOperandRelayAndGuardUnwrap(t *testing.T) {
+	t.Setenv("FYR_RELAY", "1")
+	for _, cmd := range []string{
+		`env -- -X=1 git push`,
+		`env -- --foo=bar git push`,
+		`env =1 git push`,
+		`env X=1 -Y=2 git push`,
+	} {
+		if reason, ow := CheckInteractiveBashGuard(map[string]any{"CommandLine": cmd}); !strings.Contains(reason, "[RELAY_GUARD]") || ow != nil {
+			t.Errorf("relay env operand %q: reason=%q ow=%v, want [RELAY_GUARD]", cmd, reason, ow)
 		}
 	}
 }

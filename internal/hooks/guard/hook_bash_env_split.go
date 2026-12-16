@@ -204,8 +204,11 @@ func isGuardArrayAssignToken(tok string) bool {
 	return strings.Contains(rest, "]=") || strings.Contains(rest, "]+=")
 }
 
-func isEnvCommandAssignToken(tok string) bool {
-	return !strings.HasPrefix(tok, "-") && strings.IndexByte(tok, '=') > 0
+func isEnvCommandAssignToken(tok string, pastOpts bool) bool {
+	if pastOpts {
+		return strings.IndexByte(tok, '=') >= 0
+	}
+	return !strings.HasPrefix(tok, "-") && strings.IndexByte(tok, '=') >= 0
 }
 
 func envSplitStartsWithRedir(raw string, toks []string) bool {
@@ -344,20 +347,23 @@ func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, str
 	if sr.unparsed {
 		return envStepRes{toks: toks, tokExp: tokExp, sawSplit: sr.sawSplit, splitDyn: sr.splitDyn, dynAssign: sr.dynAssign, unparsed: true}
 	}
-	recordEnvAssignToken(kind, head, headExp, &sr)
+	recordEnvAssignToken(kind, head, headExp, pastDash, &sr)
 	return sr
 }
 
-func recordEnvAssignToken(kind, head string, headExp tokenExpandInfo, sr *envStepRes) {
+func recordEnvAssignToken(kind, head string, headExp tokenExpandInfo, pastOpts bool, sr *envStepRes) {
 	if !sr.consumed || sr.sawSplit {
 		return
 	}
-	if !isGuardEnvAssignToken(head) && !(kind == "env" && isEnvCommandAssignToken(head)) {
+	if !isGuardEnvAssignToken(head) && !(kind == "env" && isEnvCommandAssignToken(head, pastOpts)) {
 		return
 	}
 	sr.assignTok = head
-	if kind == "env" && (headExp.hasUnquoted || hasExpandBeforeByte(head, headExp.firstExp, 0)) {
-		sr.dynAssign = true
+	if kind == "env" {
+		sr.pastDashDash = true
+		if headExp.hasUnquoted || hasExpandBeforeByte(head, headExp.firstExp, 0) {
+			sr.dynAssign = true
+		}
 	}
 }
 
@@ -428,9 +434,9 @@ func stepEnvAssignToken(toks []string, tokExp []tokenExpandInfo, a string, aExp 
 
 func stepEnvToken(toks []string, tokExp []tokenExpandInfo, pastDash bool) envStepRes {
 	a, aExp := toks[0], expandAt(tokExp, 0)
-	if isGuardEnvAssignToken(a) || isEnvCommandAssignToken(a) {
+	if isGuardEnvAssignToken(a) || isEnvCommandAssignToken(a, pastDash) {
 		rem, remExp, consumed, unparsed := stepEnvAssignToken(toks, tokExp, a, aExp)
-		return envStepRes{toks: rem, tokExp: remExp, consumed: consumed, unparsed: unparsed}
+		return envStepRes{toks: rem, tokExp: remExp, pastDashDash: consumed, consumed: consumed, unparsed: unparsed}
 	}
 	if pastDash {
 		return envStepRes{toks: toks, tokExp: tokExp}
@@ -442,18 +448,27 @@ func stepEnvToken(toks []string, tokExp []tokenExpandInfo, pastDash bool) envSte
 		return envStepRes{toks: toks, tokExp: tokExp, sawSplit: true, splitDyn: true, unparsed: true}
 	}
 	if next, nextExp, ok, unparsed := stepEnvLongOpt(toks, tokExp, a, aExp); ok || unparsed {
-		return envStepRes{toks: next, tokExp: nextExp, consumed: !unparsed, unparsed: unparsed}
+		optDyn := envOptConsumedDynamic(toks, tokExp, len(next))
+		return envStepRes{toks: next, tokExp: nextExp, splitDyn: optDyn, dynAssign: optDyn, consumed: !unparsed, unparsed: unparsed}
 	}
 	if next, nextExp, sawSplit, splitDyn, ok, unparsed := stepEnvShortCluster(toks, tokExp); ok || unparsed {
-		return envStepRes{toks: next, tokExp: nextExp, sawSplit: sawSplit, splitDyn: splitDyn, consumed: !unparsed, unparsed: unparsed}
+		optDyn := splitDyn || (!sawSplit && envOptConsumedDynamic(toks, tokExp, len(next)))
+		return envStepRes{toks: next, tokExp: nextExp, sawSplit: sawSplit, splitDyn: optDyn, dynAssign: optDyn, consumed: !unparsed, unparsed: unparsed}
 	}
 	if strings.HasPrefix(a, "-") {
 		if IsRelaySession() {
 			return envStepRes{toks: toks, tokExp: tokExp, unparsed: true}
 		}
-		return envStepRes{toks: toks[1:], tokExp: tailExpand(tokExp, len(toks), len(toks)-1), consumed: true}
+		return envStepRes{toks: toks[1:], tokExp: tailExpand(tokExp, len(toks), len(toks)-1), splitDyn: true, dynAssign: true, consumed: true}
 	}
 	return envStepRes{toks: toks, tokExp: tokExp}
+}
+
+func envOptConsumedDynamic(toks []string, tokExp []tokenExpandInfo, nextLen int) bool {
+	if expandAt(tokExp, 0).hasAny() {
+		return true
+	}
+	return len(toks)-nextLen >= 2 && expandAt(tokExp, 1).hasAny()
 }
 
 func stepEnvLongOpt(toks []string, tokExp []tokenExpandInfo, a string, aExp tokenExpandInfo) ([]string, []tokenExpandInfo, bool, bool) {

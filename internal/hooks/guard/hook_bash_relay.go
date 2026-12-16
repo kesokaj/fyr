@@ -86,7 +86,9 @@ func (g *bashGuardCtx) inspectBashSegmentsMode(segs []ShellSegment, depth int, i
 		if reason != "" {
 			return reason, false, exportedPrompt
 		}
-		g.curlRCEnv = g.curlRCEnv || segmentExportsCurlRCEnv(seg.Text, allowCRLFCont)
+		// Any prior segment can mutate CURL_HOME/XDG_CONFIG_HOME/HOME (e.g. via trap/set/export/assignments),
+		// so require leading -q/--disable on any subsequent raw curl CreateConversation invocation.
+		g.curlRCEnv = true
 		needPromptGuard = needPromptGuard || segPrompt
 	}
 	if inDB {
@@ -122,10 +124,7 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 		return reason, false, false
 	}
 	ur := unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont)
-	if reason, stop := checkShellUnwrapStatus(ur); stop {
-		return reason, false, false
-	}
-	if reason := checkDynamicEnvCurlGuard(ur, toks, tokExp); reason != "" {
+	if reason, stop := checkShellUnwrapOrCurlStatus(ur, toks, tokExp); stop {
 		return reason, false, false
 	}
 	assignReason, assignGuard := g.inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
@@ -144,21 +143,45 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 			return reason, false, false
 		}
 	}
-	reason, guardPrompt := g.inspectUnwrappedCommandMode(ur, toks, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep, allowCRLFCont)
+	reason, guardPrompt := g.inspectUnwrappedCommandMode(ur, toks, rawSeg, prevSep, exportedPrompt, hasStdinRedir, depth, chainSep, allowCRLFCont)
 	if reason == "" {
 		reason = nonRelayBraceOverflowReason(ur, braceOv)
 	}
 	return reason, assignGuard || guardPrompt, ur.opensDoubleBracket
 }
 
+func checkShellUnwrapOrCurlStatus(ur unwrapResult, toks []string, tokExp []tokenExpandInfo) (string, bool) {
+	if reason, stop := checkShellUnwrapStatus(ur); stop {
+		if reason != "" {
+			return reason, true
+		}
+		return checkDynamicEnvCurlGuard(ur, toks, tokExp), true
+	}
+	if reason := checkDynamicEnvCurlGuard(ur, toks, tokExp); reason != "" {
+		return reason, true
+	}
+	return "", false
+}
+
 func checkDynamicEnvCurlGuard(ur unwrapResult, toks []string, tokExp []tokenExpandInfo) string {
-	if !ur.envSplitDynamic && !ur.cmdExp.hasAny() {
+	if !ur.unparsed && !ur.envSplitDynamic && !ur.cmdExp.hasAny() {
 		return ""
 	}
-	if curlArgsTargetCreateConversation(toks, tokExp) || curlArgsTargetCreateConversation(ur.rest, ur.restExp) || curlArgsTargetCreateConversation([]string{ur.cmd}, []tokenExpandInfo{ur.cmdExp}) {
+	if curlArgsTargetCreateConversation(toks, tokExp) ||
+		curlArgsTargetCreateConversation(stripInnerQuotesSlice(toks), tokExp) ||
+		curlArgsTargetCreateConversation(ur.rest, ur.restExp) ||
+		curlArgsTargetCreateConversation([]string{ur.cmd}, []tokenExpandInfo{ur.cmdExp}) {
 		return `[MODEL_POLICY] raw curl CreateConversation request via dynamic command or env -S cannot verify environment or concrete "model"; invoke curl directly with static flags or use fyr continue spawn`
 	}
 	return ""
+}
+
+func stripInnerQuotesSlice(toks []string) []string {
+	out := make([]string, len(toks))
+	for i, t := range toks {
+		out[i] = strings.NewReplacer("'", "", `"`, "").Replace(t)
+	}
+	return out
 }
 
 func checkShellUnwrapStatus(ur unwrapResult) (string, bool) {
@@ -181,9 +204,9 @@ func nonRelayBraceOverflowReason(ur unwrapResult, braceOv braceOverflowInfo) str
 	return checkNonRelayBraceOverflow(ur, braceOv)
 }
 
-func (g bashGuardCtx) inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
+func (g bashGuardCtx) inspectUnwrappedCommandMode(ur unwrapResult, toks []string, rawSeg, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
 	segGuard := g
-	if hasCurlRCEnvOverride(ur.assignToks, toks) || ur.envSplitDynamic || ur.envDynamicAssign {
+	if hasCurlRCEnvOverride(ur.assignToks, toks) || ur.envSplitDynamic || ur.envDynamicAssign || rawSegHasCurlRCParamAssign(rawSeg) {
 		segGuard.curlRCEnv = true
 	}
 	if reason, guardPrompt, handled := segGuard.inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {

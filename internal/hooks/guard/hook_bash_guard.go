@@ -238,8 +238,11 @@ func isCurlRCEnvVarName(name string) bool {
 func isCurlRCEnvAssignToken(tok string) bool {
 	t := strings.TrimLeft(tok, "({")
 	eq := strings.IndexByte(t, '=')
-	if eq <= 0 {
+	if eq < 0 {
 		return false
+	}
+	if eq == 0 {
+		return true
 	}
 	key := strings.TrimSuffix(t[:eq], "+")
 	if br := strings.IndexByte(key, '['); br > 0 {
@@ -260,41 +263,13 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 	return hasLeadingEnvAssign(toks, "CURL_HOME") || hasLeadingEnvAssign(toks, "XDG_CONFIG_HOME") || hasLeadingEnvAssign(toks, "HOME")
 }
 
-func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
-	if rawSegMentionsCurlRCEnv(segText) {
-		return true
+func rawSegHasCurlRCParamAssign(s string) bool {
+	for _, p := range []string{"${CURL_HOME=", "${CURL_HOME:=", "${XDG_CONFIG_HOME=", "${XDG_CONFIG_HOME:=", "${HOME=", "${HOME:="} {
+		if strings.Contains(s, p) {
+			return true
+		}
 	}
-	rawSeg, armReason := stripSegmentCaseArm(segText, false, allowCRLFCont)
-	if armReason != "" {
-		return true
-	}
-	toks, tokExp, _, stripRedirs, _, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
-	if redirReason != "" {
-		return true
-	}
-	if len(toks) == 0 {
-		return false
-	}
-	return unwrapMutatesCurlRCEnv(unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont))
-}
-
-func rawSegMentionsCurlRCEnv(s string) bool {
-	return strings.Contains(s, "CURL_HOME") || strings.Contains(s, "XDG_CONFIG_HOME") || strings.Contains(s, "HOME")
-}
-
-func unwrapMutatesCurlRCEnv(ur unwrapResult) bool {
-	if ur.unparsed || ur.stepLimitExceeded || ur.envSplitDynamic || ur.envDynamicAssign || ur.cmdExp.hasAny() {
-		return true
-	}
-	if len(ur.assignToks) > 0 || len(ur.exportArgs) > 0 {
-		return true
-	}
-	switch ur.cmd {
-	case "export", "readonly", "declare", "typeset", "local", "set", "source", ".", "eval", "printf", "read", "for", "select", "mapfile", "readarray", "let", "unset", "alias", "shopt":
-		return true
-	default:
-		return false
-	}
+	return false
 }
 
 func hasCurlRCEnvAssignToken(toks []string) bool {
