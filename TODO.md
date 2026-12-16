@@ -8,7 +8,20 @@
 
 ## Now
 
+`PLAN-2026-12-16-1134-plan-v11-7-0-backlog-cleanup-v11-7-1-patch-relea` — Wave 1 (parallel 1A–1F via `workflows/phase_loop.py`):
+
+- [ ] Phase 1A (`hooks-guard`): harden `stripShellQuoteEscapes`/`rawSegHasCurlRCParamAssign`/`hook_workflow.go`, gate Turn-0 `allowAutoContinue` + `ctx != nil` guard, add fail-open `_ =` comment
+- [ ] Phase 1B (`models-policy`): harden `policyNormalizeModelID` + `LoadCatalog`/`ModelIDRe`, delete dead helpers, add fallback-only `RolePreference` lifecycle check, split `policy_cli.go`/`policy_pick.go`
+- [ ] Phase 1C (`gc-isolate`): harden `gcSetAdoptedMtime` TOCTOU, switch `State.{LastAttempt,LastRun}` to `omitzero`, deduplicate `MarkFile`, guard `fp != nil`, fail-closed `gcPinnedInScratchManifest`, fix `creds_sqlite_large_test.go` needles & `_ =` comments
+- [ ] Phase 1D (`python-svg-workflow`): tighten `validate_inline_svg_xml` `href`/`xlink:href`/`src` in `validate_drawio.py` & `preview_drawio.py`, tighten `_open_agents_dir_fd` & `_valid_agents_gc_marker_doc` in `fyr_workflow_lib.py`
+- [ ] Phase 1E (`dream-gate`): fail closed on non-missing `LoadCatalog` errors + `ModelIDRe` in `dream.go` & `spawn_model.go`, validate custom `ModelPicker` in `spawnPickCustomModel`
+- [ ] Phase 1F (`cmd-fyr-cli`): inline `cliContProjectDirErr`, add `policy check` to `fyr models` usage synopsis, add fail-open `_ =` comments in `verb_gc.go`/`verb_install.go`
+
 ## Next
+
+- Wave 2 (Phase 2A `docs-sync`): sync `SDD.md`, `TDD.md`, `README.md`, `Workflow.md`, `docs/cli-reference.md`, `features/eval-and-isolation.md`, `prompt-audit.md`, and `SPEC-fyr-pre-hook-coordinator`
+- Phase 3A–3B (`closing` + `operator-policy`): run `fyr verify` + DoD review, clear all `left: operator` rows, apply real-home `models-policy.json` + `continuation.json` (`who: user`), close plan so `TODO.md` is 100% empty
+- Phase 3C (`release-v11-7-1`): operator runs `/fyr-release v11.7.1`
 
 ## Backlog
 
