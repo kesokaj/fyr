@@ -8,6 +8,15 @@
 
 ## Now
 
+**Plan:** `PLAN-2026-12-16-1444-plan-v11-7-1-release-gate-backlog-remediation-20` — Wave 1 (`1A`–`1E`, landing) -> Phase 2 (Integration, Review/Security & Closeout)
+
+- [ ] Phase 1A (`1a-hooks-guard-catalog`) — land `work/Wave-1-v11.7.1-Backlog-Remediation-1a-hooks-guard-catalog`
+- [ ] Phase 1B (`1b-models-catalog-flags`) — land `work/Wave-1-v11.7.1-Backlog-Remediation-1b-models-catalog-flags`
+- [ ] Phase 1C (`1c-dream-test-hygiene`) — land `work/Wave-1-v11.7.1-Backlog-Remediation-1c-dream-test-hygiene`
+- [ ] Phase 1D (`1d-drawio-svg-hardening`) — land `work/Wave-1-v11.7.1-Backlog-Remediation-1d-drawio-svg-hardening`
+- [ ] Phase 1E (`1e-workflow-lib-docs`) — land `work/Wave-1-v11.7.1-Backlog-Remediation-1e-workflow-lib-docs`
+- [ ] Phase 2 (Coordinator) — combined `fyr verify`, `reviewer`/`security` review, clear Backlog rows, close plan
+
 ## Next
 
 ## Backlog
