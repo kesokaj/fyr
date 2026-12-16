@@ -333,8 +333,12 @@ func evaluatePreInvocationModelPolicy(home, modelID string) string {
 	if !hasPol {
 		return ""
 	}
+	cat, ok, catErr := models.LoadCatalog(home)
+	if catErr != nil {
+		return fmt.Sprintf("[MODEL_POLICY_VIOLATION] models.json unreadable (%s)", oneLineErr(catErr))
+	}
 	resolved := modelID
-	if cat, ok, catErr := models.LoadCatalog(home); catErr == nil && ok {
+	if ok {
 		resolved = models.ResolveCatalogModelID(cat, modelID)
 	}
 	dec := pol.EvaluateModel(resolved, models.ModeInteractive)

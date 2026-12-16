@@ -96,7 +96,11 @@ func evaluateSubagentConcreteModel(home, subagent, raw string) string {
 			return fmt.Sprintf("[MODEL_POLICY] models-policy.json unreadable (%s); refusing subagent %q Model=%q", oneLineErr(err), subagent, raw)
 		}
 		pol = loaded
-		if cat, ok, catErr := models.LoadCatalog(h); catErr == nil && ok {
+		cat, ok, catErr := models.LoadCatalog(h)
+		if catErr != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models.json unreadable (%s); refusing subagent %q Model=%q", oneLineErr(catErr), subagent, raw)
+		}
+		if ok {
 			resolved = models.ResolveCatalogModelID(cat, raw)
 		}
 	}

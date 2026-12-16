@@ -69,7 +69,11 @@ func checkSwarmModelPolicy(home, action, role string, modelVals []string) (strin
 	}
 	var cat models.Catalog
 	if strings.TrimSpace(home) != "" {
-		cat, _, _ = models.LoadCatalog(home)
+		var catErr error
+		cat, _, catErr = models.LoadCatalog(home)
+		if catErr != nil {
+			return fmt.Sprintf("[MODEL_POLICY] models.json unreadable (%s); refusing swarm %s", oneLineErr(catErr), action), true
+		}
 	}
 	for _, rawModel := range explicit {
 		if deny := evaluateSingleSwarmModel(home, action, role, rawModel, pol, cat); deny != "" {

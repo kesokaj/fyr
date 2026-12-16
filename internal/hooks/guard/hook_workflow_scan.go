@@ -138,11 +138,7 @@ func unquotePythonLiteral(raw string) (string, bool) {
 		return "", false
 	}
 	for i := 1; i < len(s)-1; i++ {
-		if s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == q {
+		if s[i] == '\\' || s[i] == q {
 			return "", false
 		}
 	}
