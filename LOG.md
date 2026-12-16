@@ -4,6 +4,7 @@
 
 ## 2026-12-16
 
+- 21:46 · [session] Handoff — 2026-12-16 — v11.7.2 backlog cleanup ready for v11.7.3 (HANDOFF-2026-12-16-2146-handoff-2026-12-16-v11-7-2-backlog-cleanup-ready)
 - 20:46 · [release] Released v11.7.2 — v11.7.1 release-gate backlog remediation: hook workflow escape & fail-closed LoadCatalog parity across hooks/models, dream control-rune preservation, draw.io inline SVG CSS/XML & export_png quarantine hardening, fyr_workflow_lib.py dir_fd artifact placement & is_tier_alias parity, test hygiene, and doc sync (CHANGE-2026-12-16-2046-release-v11-7-2)
 - 18:10 · [session] Handoff — 2026-12-16 — v11.7.1 release-gate backlog remediation complete (HANDOFF-2026-12-16-1809-v11-7-1-backlog-remediation-complete)
 - 14:28 · [release] Released v11.7.1 — v11.7.0 backlog cleanup: hook-guard/Turn-0 subagent suppression hardening, Unix FD-based auto-GC Futimes & fail-closed manifest safety, model-policy/dream/gate validation & splits, inline SVG fragment-only & workflow FD/marker hardening, and living-docs/spec parity (CHANGE-2026-12-16-1428-release-v11-7-1)
