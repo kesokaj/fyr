@@ -377,8 +377,8 @@ func commandFor(home, model string) []string {
 }
 
 func (o Options) resolveModel() (string, error) {
-	if m := strings.TrimSpace(o.Model); m != "" {
-		return resolveExplicitDreamModel(o.Home, m)
+	if strings.TrimSpace(o.Model) != "" || models.HasUnsafePolicyRune(o.Model) {
+		return resolveExplicitDreamModel(o.Home, o.Model)
 	}
 	cat, ok, err := models.LoadCatalog(o.Home)
 	if err != nil {

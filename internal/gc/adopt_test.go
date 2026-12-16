@@ -454,8 +454,10 @@ func TestGCSetAdoptedMtimeSymlinkRefused(t *testing.T) {
 		if err := gcSetAdoptedMtime(dirExt, wantTS); err == nil {
 			t.Fatal("gcSetAdoptedMtime(external symlink marker) succeeded, want error")
 		}
-		if fi, err := os.Lstat(outside); err != nil || !fi.ModTime().UTC().Equal(origTS) {
-			t.Fatalf("external target mtime changed: %v (%v)", fi.ModTime().UTC(), err)
+		fi, err := os.Lstat(outside)
+		gcMust(t, err)
+		if !fi.ModTime().UTC().Equal(origTS) {
+			t.Fatalf("external target mtime changed: %v, want %v", fi.ModTime().UTC(), origTS)
 		}
 
 		dirIntra := filepath.Join(t.TempDir(), "intra")
@@ -465,8 +467,10 @@ func TestGCSetAdoptedMtimeSymlinkRefused(t *testing.T) {
 		if err := gcSetAdoptedMtime(dirIntra, wantTS); err == nil {
 			t.Fatal("gcSetAdoptedMtime(intra-root symlink marker) succeeded, want error")
 		}
-		if fi, err := os.Lstat(sibling); err != nil || !fi.ModTime().UTC().Equal(origTS) {
-			t.Fatalf("intra-root target mtime changed: %v (%v)", fi.ModTime().UTC(), err)
+		fi, err = os.Lstat(sibling)
+		gcMust(t, err)
+		if !fi.ModTime().UTC().Equal(origTS) {
+			t.Fatalf("intra-root target mtime changed: %v, want %v", fi.ModTime().UTC(), origTS)
 		}
 
 		dirFifo := filepath.Join(t.TempDir(), "fifo-dir")

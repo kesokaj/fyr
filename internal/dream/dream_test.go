@@ -112,10 +112,11 @@ func TestDreamExplicitModelCatalogAndFormatHardening(t *testing.T) {
 		if err := os.WriteFile(realCat, []byte(`{"entries":[]}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(realCat, models.CatalogPath(symHome)); err == nil {
-			if got, err := (Options{Home: symHome, Model: "gemini-4-argon-medium"}).resolveModel(); err == nil || got != "" || !strings.Contains(err.Error(), "load model catalog") {
-				t.Fatalf("symlink catalog = (%q, %v), want load model catalog error", got, err)
-			}
+		if err := os.Symlink(realCat, models.CatalogPath(symHome)); err != nil {
+			t.Fatalf("os.Symlink: %v", err)
+		}
+		if got, err := (Options{Home: symHome, Model: "gemini-4-argon-medium"}).resolveModel(); err == nil || got != "" || !strings.Contains(err.Error(), "load model catalog") {
+			t.Fatalf("symlink catalog = (%q, %v), want load model catalog error", got, err)
 		}
 	})
 
@@ -162,4 +163,46 @@ func TestDreamExplicitModelCatalogAndFormatHardening(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDreamExplicitModelControlWhitespace(t *testing.T) {
+	t.Parallel()
+	badInputs := []string{
+		"gemini-4-argon-medium\n",
+		"\ngemini-4-argon-medium",
+		"\tgemini-4-argon-medium",
+		"\n",
+		"\r",
+	}
+	homes := []struct {
+		name        string
+		withCatalog bool
+	}{
+		{name: "catalog-absent", withCatalog: false},
+		{name: "catalog-present", withCatalog: true},
+	}
+	for _, tc := range homes {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if tc.withCatalog {
+				cat := models.BuildCatalog(now, []models.CatalogEntry{
+					{ID: "gemini-4-argon-medium", DisplayName: "Gemini 4 Argon (Medium)", Family: "gemini", Subfamily: "argon", Tier: "pro", Effort: "medium", Status: "active"},
+				}, nil, nil)
+				if err := models.SaveCatalog(home, cat); err != nil {
+					t.Fatalf("SaveCatalog: %v", err)
+				}
+			}
+			for _, bad := range badInputs {
+				got, err := (Options{Home: home, Model: bad}).resolveModel()
+				if !errors.Is(err, models.ErrPolicyBlocked) || got != "" {
+					t.Errorf("resolveModel(Model=%q) = (%q, %v), want (\"\", ErrPolicyBlocked)", bad, got, err)
+				}
+			}
+			got, err := (Options{Home: home, Model: " gemini-4-argon-medium "}).resolveModel()
+			if err != nil || got != "gemini-4-argon-medium" {
+				t.Errorf("resolveModel(ASCII-padded) = (%q, %v), want (\"gemini-4-argon-medium\", nil)", got, err)
+			}
+		})
+	}
 }
