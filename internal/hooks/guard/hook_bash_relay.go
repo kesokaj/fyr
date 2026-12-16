@@ -124,7 +124,7 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 		return reason, false, false
 	}
 	ur := unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont)
-	if reason, stop := checkShellUnwrapOrCurlStatus(ur, toks, tokExp); stop {
+	if reason, stop := checkShellUnwrapOrCurlStatus(ur, toks); stop {
 		return reason, false, false
 	}
 	assignReason, assignGuard := g.inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
@@ -150,20 +150,20 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 	return reason, assignGuard || guardPrompt, ur.opensDoubleBracket
 }
 
-func checkShellUnwrapOrCurlStatus(ur unwrapResult, toks []string, tokExp []tokenExpandInfo) (string, bool) {
+func checkShellUnwrapOrCurlStatus(ur unwrapResult, toks []string) (string, bool) {
 	if reason, stop := checkShellUnwrapStatus(ur); stop {
 		if reason != "" {
 			return reason, true
 		}
-		return checkDynamicEnvCurlGuard(ur, toks, tokExp), true
+		return checkDynamicEnvCurlGuard(ur, toks), true
 	}
-	if reason := checkDynamicEnvCurlGuard(ur, toks, tokExp); reason != "" {
+	if reason := checkDynamicEnvCurlGuard(ur, toks); reason != "" {
 		return reason, true
 	}
 	return "", false
 }
 
-func checkDynamicEnvCurlGuard(ur unwrapResult, toks []string, tokExp []tokenExpandInfo) string {
+func checkDynamicEnvCurlGuard(ur unwrapResult, toks []string) string {
 	if !ur.unparsed && !ur.envSplitDynamic && !ur.cmdExp.hasAny() {
 		return ""
 	}
@@ -186,16 +186,20 @@ func rawTokenMatchesCurlRPCService(raw string) bool {
 	if tokenMatchesCurlRPCService(raw) {
 		return true
 	}
-	if stripped := strings.NewReplacer("'", "", `"`, "").Replace(raw); stripped != raw && tokenMatchesCurlRPCService(stripped) {
+	if stripped := stripShellQuoteEscapes(raw); stripped != raw && tokenMatchesCurlRPCService(stripped) {
 		return true
 	}
 	sub, _ := tokenizeEnvSplitString(raw)
 	for _, st := range sub {
-		if st != raw && tokenMatchesCurlRPCService(st) {
+		if st != raw && (tokenMatchesCurlRPCService(st) || tokenMatchesCurlRPCService(stripShellQuoteEscapes(st))) {
 			return true
 		}
 	}
 	return false
+}
+
+func stripShellQuoteEscapes(s string) string {
+	return strings.NewReplacer("'", "", `"`, "", `\`, "").Replace(s)
 }
 
 func tokenMatchesCurlRPCService(s string) bool {

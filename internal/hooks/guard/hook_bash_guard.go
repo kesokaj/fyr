@@ -206,11 +206,11 @@ func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string, argsExp []
 	if !curlArgsTargetCreateConversation(args, argsExp) {
 		return ""
 	}
-	if g.curlRCEnv && !curlHasLeadingDisableFlag(args) {
-		return `[MODEL_POLICY] raw curl CreateConversation request with CURL_HOME/XDG_CONFIG_HOME/HOME override can load implicit .curlrc; pass -q/--disable as the first curl flag or use fyr continue spawn`
-	}
 	if deny := curlArgsUnverifiableReason(args, argsExp); deny != "" {
 		return deny
+	}
+	if g.curlRCEnv && !curlHasLeadingDisableFlag(args) {
+		return `[MODEL_POLICY] raw curl CreateConversation request with CURL_HOME/XDG_CONFIG_HOME/HOME override can load implicit .curlrc; pass -q/--disable as the first curl flag or use fyr continue spawn`
 	}
 	payloads := extractCurlDataPayloads(args, argsExp)
 	if len(payloads) == 0 {
@@ -265,21 +265,7 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 
 func rawSegHasCurlRCParamAssign(s string) bool {
 	clean := strings.NewReplacer("\\\r\n", "", "\\\n", "").Replace(s)
-	if strings.Contains(clean, "$((") {
-		return true
-	}
-	for i := 0; i < len(clean); i++ {
-		if clean[i] == '$' && i+1 < len(clean) && clean[i+1] == '{' {
-			body := clean[i+2:]
-			if end := strings.IndexByte(body, '}'); end >= 0 {
-				body = body[:end]
-			}
-			if strings.Contains(body, "=") || strings.Contains(body, "++") || strings.Contains(body, "--") {
-				return true
-			}
-		}
-	}
-	return false
+	return strings.Contains(clean, "$((") || strings.Contains(clean, "$[") || strings.Contains(clean, "${")
 }
 
 func hasCurlRCEnvAssignToken(toks []string) bool {
