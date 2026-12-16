@@ -76,13 +76,16 @@ def _svg_has_external_url(val, decode_css=False):
 SVG_FUNCIRI_ATTRS = frozenset({
     "clip",
     "clip-path",
+    "color-profile",
     "cursor",
     "fill",
     "filter",
+    "marker",
     "marker-end",
     "marker-mid",
     "marker-start",
     "mask",
+    "mask-image",
     "shape-inside",
     "shape-subtract",
     "stroke",
@@ -91,12 +94,23 @@ SVG_FUNCIRI_ATTRS = frozenset({
 
 def _svg_has_disallowed_css(val):
     for cand in _svg_variants(val, decode_css=True):
-        low = re.sub(r"/\*.*?\*/", "", cand, flags=re.DOTALL).lower()
+        low = cand.lower()
+        if "/*" in low or "*/" in low:
+            return True
         if re.search(r"@\s*import\b", low):
             return True
-        for m in re.finditer(r"url\s*\(([^)]*)\)", low):
-            target = m.group(1).strip().strip("\"'").strip()
-            if target and not target.startswith("#"):
+        if re.search(r"(?<![a-z0-9_-])(?:-webkit-)?image-set\s*\(", low):
+            return True
+        if re.search(r"(?<![a-z0-9_-])src\s*\(", low):
+            return True
+        for m in re.finditer(r"(?<![a-z0-9_-])url\s*\(", low):
+            close = low.find(")", m.end())
+            if close == -1:
+                return True
+            inner = low[m.end():close].strip()
+            if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
+                inner = inner[1:-1].strip()
+            if not inner.startswith("#") or any(ch in inner for ch in ('"', "'", "(", ")")):
                 return True
     return False
 
@@ -117,10 +131,21 @@ def validate_inline_svg_xml(raw_bytes):
     root_local = root.tag.rsplit("}", 1)[-1].lower()
     if root_local != "svg":
         return False, f"root element <{root_local}> is not <svg>"
-    if root.tag.startswith("{") and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
+    root_has_ns = root.tag.startswith("{")
+    if root_has_ns and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
         return False, "unexpected XML namespace on <svg> root"
     for el in root.iter():
-        local_tag = el.tag.rsplit("}", 1)[-1].lower() if isinstance(el.tag, str) else ""
+        if not isinstance(el.tag, str):
+            return False, "unexpected non-element node in inline SVG"
+        if el.tag.startswith("{"):
+            el_ns, local_tag = el.tag[1:].split("}", 1)
+            if el_ns != "http://www.w3.org/2000/svg":
+                return False, f"unexpected XML namespace {el_ns!r} on <{local_tag}> in inline SVG"
+            local_tag = local_tag.lower()
+        else:
+            if root_has_ns:
+                return False, f"unexpected unnamespaced element <{el.tag}> inside namespaced <svg>"
+            local_tag = el.tag.lower()
         if local_tag in DISALLOWED_SVG_TAGS:
             return False, f"disallowed element <{local_tag}> in inline SVG"
         for attr_name, attr_val in el.attrib.items():
@@ -366,22 +391,86 @@ def route_orthogonal(p1, p2, exit_xy, entry_xy, waypoints):
     return [p1, (x1, y2), p2]
 
 
-def render_diagram_svg(drawio_path):
+def _is_unsafe_drawio_link(link):
+    if _svg_has_unsafe_scheme(link):
+        return True
+    return any(
+        re.sub(r"[\x00-\x20\x7f]+", "", cand).lower().startswith("file:")
+        for cand in _svg_variants(link)
+    )
+
+
+def _check_cell_image_quarantine(dname, cid, cell, reasons):
+    st, _ = parse_style(cell.get("style", ""))
+    img = st.get("image", "")
+    if not img:
+        return
+    if img.startswith("data:image/svg+xml,"):
+        if sanitize_inline_svg_b64(img[len("data:image/svg+xml,"):]) is None:
+            reasons.append(f"[{dname}] {cid}: rejected inline SVG in image=")
+    elif img.startswith("img/lib/azure2/") and img.endswith(".svg") and ".." not in img and "\\" not in img:
+        return
+    else:
+        reasons.append(f"[{dname}] {cid}: disallowed image= value")
+
+
+def _collect_quarantine_reasons(diagrams):
+    reasons = []
+    for diag in diagrams:
+        dname = diag.get("name", diag.get("id", "diagram"))
+        model = diag.find("mxGraphModel")
+        if model is None:
+            reasons.append(f"[{dname}] missing uncompressed <mxGraphModel>")
+            continue
+        rnode = model.find("root")
+        if rnode is None:
+            reasons.append(f"[{dname}] missing <root> inside <mxGraphModel>")
+            continue
+        for node in list(rnode):
+            if node.tag == "mxCell":
+                _check_cell_image_quarantine(dname, node.get("id") or "", node, reasons)
+            elif node.tag in ("UserObject", "object"):
+                link = (node.get("link") or "").strip()
+                if link and _is_unsafe_drawio_link(link):
+                    reasons.append(f"[{dname}] <{node.tag}> id={node.get('id')!r}: disallowed link scheme")
+                sub_children = list(node)
+                sub_cells = [ch for ch in sub_children if ch.tag == "mxCell"]
+                if len(sub_cells) != 1 or len(sub_children) != 1:
+                    reasons.append(
+                        f"[{dname}] <{node.tag}> id={node.get('id')!r}: expected exactly 1 nested <mxCell>"
+                    )
+                for sub in sub_cells:
+                    _check_cell_image_quarantine(dname, sub.get("id") or node.get("id") or "", sub, reasons)
+            else:
+                reasons.append(f"[{dname}] disallowed element <{node.tag}> inside <root>")
+    return reasons
+
+
+def render_diagram_svg_checked(drawio_path):
     raw_xml = pathlib.Path(drawio_path).read_text(encoding="utf-8")
     if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", raw_xml, re.IGNORECASE):
         raise ValueError("DOCTYPE/ENTITY declarations are not allowed in .drawio XML")
     if re.search(r"<\?(?!xml(?:\s|\?>))", raw_xml, re.IGNORECASE):
         raise ValueError("Disallowed processing instruction in .drawio XML")
     root = ET.fromstring(raw_xml)
-    diag = root.find("diagram")
-    if diag is None:
+    diagrams = root.findall("diagram")
+    if not diagrams:
         raise ValueError("Missing <diagram> in .drawio file")
+    diag = diagrams[0]
     model = diag.find("mxGraphModel")
     if model is None:
         raise ValueError("Missing uncompressed <mxGraphModel>")
     rnode = model.find("root")
     if rnode is None:
         raise ValueError("Missing <root> inside <mxGraphModel>")
+
+    quarantine_reasons = []
+    if root.tag != "mxfile":
+        quarantine_reasons.append(f"unexpected root element <{root.tag}>")
+    for child in list(root):
+        if child.tag != "diagram":
+            quarantine_reasons.append(f"disallowed element <{child.tag}> inside <{root.tag}>")
+    quarantine_reasons.extend(_collect_quarantine_reasons(diagrams))
 
     cells = {}
     order = []
@@ -642,28 +731,39 @@ def render_diagram_svg(drawio_path):
             )
 
     svg_lines.append("</svg>")
-    return "\n".join(svg_lines) + "\n", int(max_x), int(max_y)
+    return "\n".join(svg_lines) + "\n", int(max_x), int(max_y), quarantine_reasons
 
 
-def export_png(drawio_path, svg_path, png_path, width, height, chrome_no_sandbox=False):
+def render_diagram_svg(drawio_path):
+    svg_text, width, height, _ = render_diagram_svg_checked(drawio_path)
+    return svg_text, width, height
+
+
+def export_png(drawio_path, svg_path, png_path, width, height, chrome_no_sandbox=False, quarantine_reasons=None):
     abs_drawio = str(drawio_path.resolve())
     abs_png = str(png_path.resolve())
     failures = []
 
-    drawio_bin = shutil.which("drawio") or shutil.which("diagrams.net")
-    if drawio_bin:
-        try:
-            res = subprocess.run(
-                [drawio_bin, "--export", "--format", "png", "--scale", "2", "--output", abs_png, abs_drawio],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if res.returncode == 0 and png_path.exists():
-                return f"drawio CLI ({drawio_bin})"
-            failures.append(f"{drawio_bin} exited {res.returncode}: {res.stderr.strip()[:200]}")
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            failures.append(f"{drawio_bin}: {exc}")
+    if quarantine_reasons:
+        summary = "; ".join(quarantine_reasons[:3])
+        if len(quarantine_reasons) > 3:
+            summary += f" (+{len(quarantine_reasons) - 3} more)"
+        failures.append(f"skipped drawio CLI on quarantined input ({summary})")
+    else:
+        drawio_bin = shutil.which("drawio") or shutil.which("diagrams.net")
+        if drawio_bin:
+            try:
+                res = subprocess.run(
+                    [drawio_bin, "--export", "--format", "png", "--scale", "2", "--output", abs_png, abs_drawio],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                if res.returncode == 0 and png_path.exists():
+                    return f"drawio CLI ({drawio_bin})"
+                failures.append(f"{drawio_bin} exited {res.returncode}: {res.stderr.strip()[:200]}")
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                failures.append(f"{drawio_bin}: {exc}")
 
     chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
     if chrome:
@@ -703,13 +803,21 @@ def main():
     out_svg = pathlib.Path(args.out)
     try:
         out_svg.parent.mkdir(parents=True, exist_ok=True)
-        svg_text, w, h = render_diagram_svg(in_path)
+        svg_text, w, h, quarantine_reasons = render_diagram_svg_checked(in_path)
         out_svg.write_text(svg_text, encoding="utf-8")
         print(f"Wrote SVG preview: {out_svg} ({w}x{h})")
         if args.png:
             out_png = pathlib.Path(args.png)
             out_png.parent.mkdir(parents=True, exist_ok=True)
-            via = export_png(in_path, out_svg, out_png, w, h, chrome_no_sandbox=args.chrome_no_sandbox)
+            via = export_png(
+                in_path,
+                out_svg,
+                out_png,
+                w,
+                h,
+                chrome_no_sandbox=args.chrome_no_sandbox,
+                quarantine_reasons=quarantine_reasons,
+            )
             print(f"Wrote PNG preview: {out_png} via {via}")
     except (ET.ParseError, OSError, ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

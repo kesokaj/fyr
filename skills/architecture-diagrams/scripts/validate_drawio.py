@@ -105,13 +105,16 @@ def _svg_has_external_url(val, decode_css=False):
 SVG_FUNCIRI_ATTRS = frozenset({
     "clip",
     "clip-path",
+    "color-profile",
     "cursor",
     "fill",
     "filter",
+    "marker",
     "marker-end",
     "marker-mid",
     "marker-start",
     "mask",
+    "mask-image",
     "shape-inside",
     "shape-subtract",
     "stroke",
@@ -120,12 +123,23 @@ SVG_FUNCIRI_ATTRS = frozenset({
 
 def _svg_has_disallowed_css(val):
     for cand in _svg_variants(val, decode_css=True):
-        low = re.sub(r"/\*.*?\*/", "", cand, flags=re.DOTALL).lower()
+        low = cand.lower()
+        if "/*" in low or "*/" in low:
+            return True
         if re.search(r"@\s*import\b", low):
             return True
-        for m in re.finditer(r"url\s*\(([^)]*)\)", low):
-            target = m.group(1).strip().strip("\"'").strip()
-            if target and not target.startswith("#"):
+        if re.search(r"(?<![a-z0-9_-])(?:-webkit-)?image-set\s*\(", low):
+            return True
+        if re.search(r"(?<![a-z0-9_-])src\s*\(", low):
+            return True
+        for m in re.finditer(r"(?<![a-z0-9_-])url\s*\(", low):
+            close = low.find(")", m.end())
+            if close == -1:
+                return True
+            inner = low[m.end():close].strip()
+            if len(inner) >= 2 and inner[0] == inner[-1] and inner[0] in ("'", '"'):
+                inner = inner[1:-1].strip()
+            if not inner.startswith("#") or any(ch in inner for ch in ('"', "'", "(", ")")):
                 return True
     return False
 
@@ -146,10 +160,21 @@ def validate_inline_svg_xml(raw_bytes):
     root_local = root.tag.rsplit("}", 1)[-1].lower()
     if root_local != "svg":
         return False, f"root element <{root_local}> is not <svg>"
-    if root.tag.startswith("{") and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
+    root_has_ns = root.tag.startswith("{")
+    if root_has_ns and root.tag[1:].split("}", 1)[0] != "http://www.w3.org/2000/svg":
         return False, "unexpected XML namespace on <svg> root"
     for el in root.iter():
-        local_tag = el.tag.rsplit("}", 1)[-1].lower() if isinstance(el.tag, str) else ""
+        if not isinstance(el.tag, str):
+            return False, "unexpected non-element node in inline SVG"
+        if el.tag.startswith("{"):
+            el_ns, local_tag = el.tag[1:].split("}", 1)
+            if el_ns != "http://www.w3.org/2000/svg":
+                return False, f"unexpected XML namespace {el_ns!r} on <{local_tag}> in inline SVG"
+            local_tag = local_tag.lower()
+        else:
+            if root_has_ns:
+                return False, f"unexpected unnamespaced element <{el.tag}> inside namespaced <svg>"
+            local_tag = el.tag.lower()
         if local_tag in DISALLOWED_SVG_TAGS:
             return False, f"disallowed element <{local_tag}> in inline SVG"
         for attr_name, attr_val in el.attrib.items():
