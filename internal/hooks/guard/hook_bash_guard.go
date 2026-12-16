@@ -241,7 +241,16 @@ func isCurlRCEnvAssignToken(tok string) bool {
 	if eq <= 0 {
 		return false
 	}
-	return isCurlRCEnvVarName(strings.TrimSuffix(t[:eq], "+"))
+	key := strings.TrimSuffix(t[:eq], "+")
+	if br := strings.IndexByte(key, '['); br > 0 {
+		if isCurlRCEnvVarName(key[:br]) {
+			return true
+		}
+	}
+	if isCurlRCEnvVarName(key) {
+		return true
+	}
+	return !isValidShellIdent(key) && !isGuardArrayAssignToken(t)
 }
 
 func isCurlRCEnvExportArg(tok string) bool {
@@ -256,6 +265,9 @@ func hasCurlRCEnvOverride(assignToks, toks []string) bool {
 }
 
 func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
+	if rawSegHasCurlRCParamAssign(segText) {
+		return true
+	}
 	rawSeg, armReason := stripSegmentCaseArm(segText, false, allowCRLFCont)
 	if armReason != "" {
 		return false
@@ -267,24 +279,46 @@ func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
 	return unwrapMutatesCurlRCEnv(unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont))
 }
 
+func rawSegHasCurlRCParamAssign(s string) bool {
+	for _, p := range []string{"${CURL_HOME=", "${CURL_HOME:=", "${XDG_CONFIG_HOME=", "${XDG_CONFIG_HOME:=", "${HOME=", "${HOME:="} {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPOSIXSpecialBuiltin(cmd string) bool {
+	switch cmd {
+	case ":", ".", "break", "continue", "eval", "exec", "exit", "export", "readonly", "return", "set", "shift", "times", "trap", "unset":
+		return true
+	default:
+		return false
+	}
+}
+
 func unwrapMutatesCurlRCEnv(ur unwrapResult) bool {
-	if ur.cmd == "" && hasCurlRCEnvAssignToken(ur.assignToks) {
+	if (ur.cmd == "" || isPOSIXSpecialBuiltin(ur.cmd)) && hasCurlRCEnvAssignToken(ur.assignToks) {
 		return true
 	}
-	if hasCurlRCEnvExportArg(ur.exportArgs) {
+	if hasCurlRCEnvExportArg(ur.exportArgs) || hasDynamicEnvKey(ur.exportArgs, ur.exportArgsExp) {
 		return true
 	}
 	switch ur.cmd {
 	case "export", "readonly":
-		return hasCurlRCEnvExportArg(ur.rest)
+		return hasCurlRCEnvExportArg(ur.rest) || hasDynamicEnvKey(ur.rest, ur.restExp)
 	case "declare", "typeset", "local":
-		return hasCurlRCEnvDeclareArg(ur.rest)
+		return hasDeclareNamerefFlag(ur.rest) || hasCurlRCEnvDeclareArg(ur.rest) || hasDynamicEnvKey(ur.rest, ur.restExp)
+	case "set":
+		return setEnablesAllexport(ur.rest)
+	case "source", ".":
+		return true
 	case "printf":
-		return printfTargetsCurlRCEnv(ur.rest)
+		return printfTargetsCurlRCEnv(ur.rest, ur.restExp)
 	case "read":
-		return readTargetsCurlRCEnv(ur.rest)
+		return readTargetsCurlRCEnv(ur.rest, ur.restExp)
 	case "eval":
-		return evalMentionsCurlRCEnv(ur.rest)
+		return evalMentionsCurlRCEnv(ur.rest) || hasAnyExpand(ur.restExp)
 	default:
 		return false
 	}
@@ -320,23 +354,84 @@ func hasCurlRCEnvDeclareArg(toks []string) bool {
 	return false
 }
 
-func printfTargetsCurlRCEnv(args []string) bool {
+func hasDeclareNamerefFlag(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if !isDeclareOptionToken(a) {
+			return false
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.ContainsRune(a[1:], 'n') {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDynamicEnvKey(args []string, argsExp []tokenExpandInfo) bool {
+	pastFlags := false
+	for i, a := range args {
+		exp := expandAt(argsExp, i)
+		if !pastFlags && isDeclareOptionToken(a) {
+			if exp.hasAny() {
+				return true
+			}
+			pastFlags = a == "--"
+			continue
+		}
+		pastFlags = true
+		if eq := strings.IndexByte(a, '='); eq >= 0 {
+			if exp.hasAny() && exp.firstExp < eq {
+				return true
+			}
+		} else if exp.hasAny() {
+			return true
+		}
+	}
+	return false
+}
+
+func setEnablesAllexport(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return false
+		}
+		if a == "-o" && i+1 < len(args) {
+			if args[i+1] == "allexport" {
+				return true
+			}
+			i++
+			continue
+		}
+		if a == "-oallexport" {
+			return true
+		}
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a[1:], 'a') {
+			return true
+		}
+	}
+	return false
+}
+
+func printfTargetsCurlRCEnv(args []string, argsExp []tokenExpandInfo) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
 			return false
 		}
 		if a == "-v" && i+1 < len(args) {
-			return isCurlRCEnvVarName(args[i+1])
+			return isCurlRCEnvVarName(args[i+1]) || expandAt(argsExp, i+1).hasAny()
 		}
 		if strings.HasPrefix(a, "-v") && len(a) > 2 {
-			return isCurlRCEnvVarName(a[2:])
+			return isCurlRCEnvVarName(a[2:]) || expandAt(argsExp, i).hasAny()
 		}
 	}
 	return false
 }
 
-func readTargetsCurlRCEnv(args []string) bool {
+func readTargetsCurlRCEnv(args []string, argsExp []tokenExpandInfo) bool {
 	i := 0
 	for ; i < len(args); i++ {
 		a := args[i]
@@ -352,7 +447,7 @@ func readTargetsCurlRCEnv(args []string) bool {
 		}
 	}
 	for ; i < len(args); i++ {
-		if isCurlRCEnvVarName(args[i]) {
+		if isCurlRCEnvVarName(args[i]) || expandAt(argsExp, i).hasAny() {
 			return true
 		}
 	}
@@ -383,56 +478,61 @@ func curlArgsTargetCreateConversation(args []string, argsExp []tokenExpandInfo) 
 	return false
 }
 
+// curlGlobState tracks substring-match bitmasks across HTTP percent-hex
+// decoding states: [0]=normal, [1]=after '%', [2..17]=after '%0'..'%'f.
+type curlGlobState [18]uint64
+
+func (st *curlGlobState) won(win uint64) bool {
+	return st[0]&win != 0
+}
+
+func mergeCurlGlobStates(a, b curlGlobState) curlGlobState {
+	for i := range a {
+		a[i] |= b[i]
+	}
+	return a
+}
+
 // curlGlobMatchesSubstring reports whether any expansion of curl's native URL
-// globbing ({a,b} with backslash escapes, [a-z], [a-z:step]) and percent-hex
-// decoding can contain lowercase needle (len <= 63) as a contiguous substring.
+// globbing ({a,b} with backslash escapes, [a-z], [0-99:step]) followed by HTTP
+// percent-hex decoding can contain lowercase needle (len <= 63).
 func curlGlobMatchesSubstring(raw, needle string) bool {
 	if len(needle) == 0 || len(needle) > 63 {
 		return false
 	}
-	if curlGlobMatchesRaw(raw, needle) {
-		return true
-	}
-	return strings.ContainsRune(raw, '%') && curlGlobMatchesRaw(decodeCurlPercentHex(raw), needle)
-}
-
-func curlGlobMatchesRaw(s, needle string) bool {
 	win := uint64(1) << len(needle)
-	return curlGlobAdvance(1, s, needle, win)&win != 0
+	st := curlGlobState{0: 1}
+	st = curlGlobAdvance(st, raw, needle, win)
+	return st.won(win)
 }
 
-func curlGlobAdvance(dp uint64, s, needle string, win uint64) uint64 {
+func curlGlobAdvance(st curlGlobState, s, needle string, win uint64) curlGlobState {
 	for i := 0; i < len(s); i++ {
-		if dp&win != 0 {
-			return win
+		if st.won(win) {
+			return st
 		}
-		next, skip := curlGlobStepAt(dp, s, i, needle, win)
-		dp = next
+		next, skip := curlGlobStepAt(st, s, i, needle, win)
+		st = next
 		i += skip
 	}
-	return dp
+	return st
 }
 
-func curlGlobStepAt(dp uint64, s string, i int, needle string, win uint64) (uint64, int) {
+func curlGlobStepAt(st curlGlobState, s string, i int, needle string, win uint64) (curlGlobState, int) {
 	if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '[') {
-		return curlGlobStepByte(dp, s[i+1], needle, win), 1
+		return curlGlobStepStateByte(st, s[i+1], needle, win), 1
 	}
 	if s[i] == '{' {
 		if closeIdx := findCurlBraceClose(s, i+1); closeIdx >= 0 {
-			return curlGlobStepBrace(dp, s[i+1:closeIdx], needle, win), closeIdx - i
+			return curlGlobStepBrace(st, s[i+1:closeIdx], needle, win), closeIdx - i
 		}
 	}
 	if s[i] == '[' {
 		if end := strings.IndexByte(s[i+1:], ']'); end >= 0 {
-			return curlGlobStepBracket(dp, s[i+1:i+1+end], needle, win), end + 1
+			return curlGlobStepBracket(st, s[i+1:i+1+end], needle, win), end + 1
 		}
 	}
-	if s[i] == '%' && i+2 < len(s) {
-		if v, ok := parseHexByte(s[i+1], s[i+2]); ok {
-			return curlGlobStepByte(dp, v, needle, win), 2
-		}
-	}
-	return curlGlobStepByte(dp, s[i], needle, win), 0
+	return curlGlobStepStateByte(st, s[i], needle, win), 0
 }
 
 func findCurlBraceClose(s string, start int) int {
@@ -448,13 +548,13 @@ func findCurlBraceClose(s string, start int) int {
 	return -1
 }
 
-func curlGlobStepBrace(dp uint64, body, needle string, win uint64) uint64 {
-	var merged uint64
+func curlGlobStepBrace(st curlGlobState, body, needle string, win uint64) curlGlobState {
+	var merged curlGlobState
 	for _, alt := range splitCurlBraceAlts(body) {
-		lit := decodeCurlPercentHex(unescapeCurlBraceAlt(alt))
-		merged |= curlGlobAdvanceLiteral(dp, lit, needle, win)
+		merged = mergeCurlGlobStates(merged, curlGlobStepStateStr(st, unescapeCurlBraceAlt(alt), needle, win))
 	}
-	return merged | 1
+	merged[0] |= 1
+	return merged
 }
 
 func splitCurlBraceAlts(body string) []string {
@@ -488,14 +588,34 @@ func unescapeCurlBraceAlt(alt string) string {
 	return b.String()
 }
 
-func curlGlobAdvanceLiteral(dp uint64, lit, needle string, win uint64) uint64 {
+func curlGlobStepStateStr(st curlGlobState, lit, needle string, win uint64) curlGlobState {
 	for i := 0; i < len(lit); i++ {
-		if dp&win != 0 {
-			return win
+		if st.won(win) {
+			return st
 		}
-		dp = curlGlobStepByte(dp, lit[i], needle, win)
+		st = curlGlobStepStateByte(st, lit[i], needle, win)
 	}
-	return dp
+	return st
+}
+
+func curlGlobStepStateByte(st curlGlobState, b byte, needle string, win uint64) curlGlobState {
+	if st.won(win) {
+		return st
+	}
+	var next curlGlobState
+	next[0] = 1 | curlGlobStepByte(st[0], b, needle, win)
+	if b == '%' {
+		next[1] |= st[0]
+	}
+	if nib, ok := parseHexNibble(b); ok {
+		next[2+nib] |= st[1]
+		for hi := byte(0); hi < 16; hi++ {
+			if st[2+hi] != 0 {
+				next[0] |= curlGlobStepByte(st[2+hi], (hi<<4)|nib, needle, win)
+			}
+		}
+	}
+	return next
 }
 
 func curlGlobStepByte(dp uint64, b byte, needle string, win uint64) uint64 {
@@ -512,42 +632,122 @@ func curlGlobStepByte(dp uint64, b byte, needle string, win uint64) uint64 {
 	return next
 }
 
-func curlGlobStepBracket(dp uint64, inner, needle string, win uint64) uint64 {
-	if dp&win != 0 {
-		return win
+func curlGlobStepBracket(st curlGlobState, inner, needle string, win uint64) curlGlobState {
+	if st.won(win) {
+		return st
 	}
 	if len(inner) == 1 {
-		return curlGlobStepByte(dp, inner[0], needle, win)
+		return curlGlobStepStateByte(st, inner[0], needle, win)
 	}
-	if lo, hi, ok := parseCurlBracketRange(inner); ok {
-		return curlGlobStepRange(dp, lo, hi, needle)
+	if lo, hi, ok := parseCurlBracketCharRange(inner); ok {
+		return curlGlobStepCharRange(st, lo, hi, needle, win)
 	}
-	dp = curlGlobStepByte(dp, '[', needle, win)
-	for i := 0; i < len(inner); i++ {
-		dp = curlGlobStepByte(dp, inner[i], needle, win)
+	if lo, hi, padWidth, minLen, maxLen, ok := parseCurlNumericRange(inner); ok {
+		return curlGlobStepNumericRange(st, lo, hi, padWidth, minLen, maxLen, needle, win)
 	}
-	return curlGlobStepByte(dp, ']', needle, win)
+	st = curlGlobStepStateByte(st, '[', needle, win)
+	st = curlGlobStepStateStr(st, inner, needle, win)
+	return curlGlobStepStateByte(st, ']', needle, win)
 }
 
-func parseCurlBracketRange(inner string) (byte, byte, bool) {
-	rangePart := inner
-	if colon := strings.IndexByte(inner, ':'); colon >= 0 {
-		rangePart = inner[:colon]
-	}
+func parseCurlBracketCharRange(inner string) (byte, byte, bool) {
+	rangePart, _, _ := strings.Cut(inner, ":")
 	if len(rangePart) == 3 && rangePart[1] == '-' && rangePart[0] <= rangePart[2] {
 		return rangePart[0], rangePart[2], true
 	}
 	return 0, 0, false
 }
 
-func curlGlobStepRange(dp uint64, lo, hi byte, needle string) uint64 {
-	next := uint64(1)
-	for k := 0; k < len(needle); k++ {
-		if dp&(uint64(1)<<k) != 0 && asciiInRangeFold(needle[k], lo, hi) {
-			next |= uint64(1) << (k + 1)
+func curlGlobStepCharRange(st curlGlobState, lo, hi byte, needle string, win uint64) curlGlobState {
+	var merged curlGlobState
+	for c := int(lo); c <= int(hi); c++ {
+		merged = mergeCurlGlobStates(merged, curlGlobStepStateByte(st, byte(c), needle, win))
+		if merged.won(win) {
+			return merged
 		}
 	}
-	return next
+	merged[0] |= 1
+	return merged
+}
+
+func parseCurlNumericRange(inner string) (lo, hi uint64, padWidth, minLen, maxLen int, ok bool) {
+	rangePart, _, _ := strings.Cut(inner, ":")
+	loStr, hiStr, cutOK := strings.Cut(rangePart, "-")
+	if !cutOK {
+		return 0, 0, 0, 0, 0, false
+	}
+	loVal, ok1 := parseCurlUint(loStr)
+	hiVal, ok2 := parseCurlUint(hiStr)
+	if !ok1 || !ok2 || loVal > hiVal {
+		return 0, 0, 0, 0, 0, false
+	}
+	if len(loStr) > 1 && loStr[0] == '0' {
+		padWidth = len(loStr)
+	}
+	minLen = max(len(loStr), padWidth)
+	maxLen = max(len(hiStr), padWidth)
+	return loVal, hiVal, padWidth, minLen, maxLen, true
+}
+
+func parseCurlUint(s string) (uint64, bool) {
+	if len(s) == 0 || len(s) > 18 {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, false
+		}
+		v = v*10 + uint64(s[i]-'0')
+	}
+	return v, true
+}
+
+func curlGlobStepNumericRange(st curlGlobState, lo, hi uint64, padWidth, minLen, maxLen int, needle string, win uint64) curlGlobState {
+	var merged curlGlobState
+	if hi-lo <= 256 {
+		for n := lo; n <= hi; n++ {
+			merged = mergeCurlGlobStates(merged, curlGlobStepStateStr(st, formatCurlUint(n, padWidth), needle, win))
+			if merged.won(win) {
+				return merged
+			}
+		}
+		merged[0] |= 1
+		return merged
+	}
+	cur := st
+	capLen := min(maxLen, 10)
+	for d := 1; d <= capLen; d++ {
+		cur = curlGlobStepCharRange(cur, '0', '9', needle, win)
+		if d >= minLen {
+			merged = mergeCurlGlobStates(merged, cur)
+			if merged.won(win) {
+				return merged
+			}
+		}
+	}
+	merged[0] |= 1
+	return merged
+}
+
+func formatCurlUint(n uint64, padWidth int) string {
+	var buf [20]byte
+	pos := len(buf)
+	if n == 0 {
+		pos--
+		buf[pos] = '0'
+	} else {
+		for n > 0 {
+			pos--
+			buf[pos] = byte('0' + n%10)
+			n /= 10
+		}
+	}
+	for len(buf)-pos < padWidth && pos > 0 {
+		pos--
+		buf[pos] = '0'
+	}
+	return string(buf[pos:])
 }
 
 func asciiLowerByte(b byte) byte {
@@ -555,45 +755,6 @@ func asciiLowerByte(b byte) byte {
 		return b + ('a' - 'A')
 	}
 	return b
-}
-
-func asciiInRangeFold(needleByte, lo, hi byte) bool {
-	if needleByte >= lo && needleByte <= hi {
-		return true
-	}
-	if needleByte >= 'a' && needleByte <= 'z' {
-		up := needleByte - ('a' - 'A')
-		return up >= lo && up <= hi
-	}
-	return false
-}
-
-func decodeCurlPercentHex(s string) string {
-	if !strings.ContainsRune(s, '%') {
-		return s
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			if v, ok := parseHexByte(s[i+1], s[i+2]); ok {
-				b.WriteByte(v)
-				i += 2
-				continue
-			}
-		}
-		b.WriteByte(s[i])
-	}
-	return b.String()
-}
-
-func parseHexByte(hi, lo byte) (byte, bool) {
-	h, ok1 := parseHexNibble(hi)
-	l, ok2 := parseHexNibble(lo)
-	if !ok1 || !ok2 {
-		return 0, false
-	}
-	return (h << 4) | l, true
 }
 
 func parseHexNibble(c byte) (byte, bool) {

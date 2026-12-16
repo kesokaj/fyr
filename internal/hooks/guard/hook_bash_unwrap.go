@@ -20,6 +20,7 @@ type unwrapResult struct {
 	opensDoubleBracket bool
 	sawWrapper         bool
 	sawEnvSplit        bool
+	envSplitDynamic    bool
 	stepLimitExceeded  bool
 	unparsed           bool
 }
@@ -40,6 +41,7 @@ type unwrapState struct {
 	sawFuncHeader     bool
 	sawWrapper        bool
 	sawEnvSplit       bool
+	envSplitDynamic   bool
 	stepLimitExceeded bool
 }
 
@@ -67,15 +69,15 @@ func unwrapSegmentCommandMode(toks []string, tokExp []tokenExpandInfo, rawSeg st
 	for steps := 0; len(st.toks) > 0 && steps < limit; steps++ {
 		cmd, cmdExp, done, unparsed := st.stepOnce()
 		if st.stepLimitExceeded || unparsed {
-			return unwrapResult{cmdExp: noExpand(), braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, stepLimitExceeded: st.stepLimitExceeded, unparsed: true}
+			return unwrapResult{cmdExp: noExpand(), braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, stepLimitExceeded: st.stepLimitExceeded, unparsed: true}
 		}
 		if done {
 			opensDB := cmd == "[[" && !st.disallowDB && st.opensUnclosedDoubleBracket()
-			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, exportArgsExp: st.exportArgsExp, assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit}
+			return unwrapResult{cmd: cmd, cmdExp: cmdExp, rest: st.toks, restExp: st.tokExp, exportArgs: st.exportArgs, exportArgsExp: st.exportArgsExp, assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, opensDoubleBracket: opensDB, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic}
 		}
 	}
 	stepExceeded := len(st.toks) > 0
-	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, stepLimitExceeded: stepExceeded, unparsed: stepExceeded}
+	return unwrapResult{cmdExp: noExpand(), assignToks: st.assignToks, braceOv: st.braceOv, stripRedirs: st.stripRedirs, sawWrapper: st.sawWrapper, sawEnvSplit: st.sawEnvSplit, envSplitDynamic: st.envSplitDynamic, stepLimitExceeded: stepExceeded, unparsed: stepExceeded}
 }
 
 func (st *unwrapState) dbRawSeg() string {
@@ -202,6 +204,7 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 		}
 		st.sawWrapper = true
 		st.sawEnvSplit = st.sawEnvSplit || res.sawEnvSplit
+		st.envSplitDynamic = st.envSplitDynamic || res.envSplitDynamic
 		st.stepLimitExceeded = st.stepLimitExceeded || res.stepLimitExceeded
 		if base != "time" {
 			st.disallowDB, st.rawSeg, st.skippedAssigns = true, "", 0

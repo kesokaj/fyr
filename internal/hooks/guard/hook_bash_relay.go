@@ -125,6 +125,9 @@ func (g bashGuardCtx) inspectShellTokensMode(toks []string, tokExp []tokenExpand
 	if reason, stop := checkShellUnwrapStatus(ur); stop {
 		return reason, false, false
 	}
+	if ur.envSplitDynamic && curlArgsTargetCreateConversation(toks, tokExp) {
+		return `[MODEL_POLICY] raw curl CreateConversation request via dynamic/unparsed env -S cannot verify environment or concrete "model"; pass static env flags or use fyr continue spawn`, false, false
+	}
 	assignReason, assignGuard := g.inspectAssignSubscripts(ur.assignToks, depth, chainSep, exportedPrompt, allowCRLFCont)
 	if assignReason != "" {
 		return assignReason, false, false
@@ -170,7 +173,7 @@ func nonRelayBraceOverflowReason(ur unwrapResult, braceOv braceOverflowInfo) str
 
 func (g bashGuardCtx) inspectUnwrappedCommandMode(ur unwrapResult, toks []string, prevSep string, exportedPrompt, hasStdinRedir bool, depth int, chainSep string, allowCRLFCont bool) (string, bool) {
 	segGuard := g
-	if hasCurlRCEnvOverride(ur.assignToks, toks) {
+	if hasCurlRCEnvOverride(ur.assignToks, toks) || ur.envSplitDynamic {
 		segGuard.curlRCEnv = true
 	}
 	if reason, guardPrompt, handled := segGuard.inspectNestedShellTokens(ur.cmd, ur.rest, ur.restExp, prevSep, exportedPrompt, hasStdinRedir, ur.stripRedirs, depth, chainSep, allowCRLFCont); handled {
