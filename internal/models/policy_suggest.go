@@ -469,6 +469,9 @@ func suggestFormatPrefLifecycleIssue(role string, pref RolePreference, flagged *
 	if pref.Model != "" {
 		return pref.Model, fmt.Sprintf("configured %s model %q is absent from catalog", role, pref.Model)
 	}
+	if len(pref.FallbackModels) > 0 && pref.Subfamily == "" && pref.Effort == "" {
+		return pref.FallbackModels[0], fmt.Sprintf("configured %s fallback_models (%s) are absent from catalog", role, strings.Join(pref.FallbackModels, ", "))
+	}
 	if pref.Subfamily != "" {
 		return pref.Subfamily, fmt.Sprintf("configured %s subfamily %q is absent from catalog", role, pref.Subfamily)
 	}
@@ -481,6 +484,14 @@ func suggestEntryMatchesPref(e CatalogEntry, pref RolePreference) bool {
 	}
 	if pref.Model != "" {
 		return strings.EqualFold(e.ID, pref.Model)
+	}
+	if len(pref.FallbackModels) > 0 && pref.Subfamily == "" && pref.Effort == "" {
+		for _, fb := range pref.FallbackModels {
+			if strings.EqualFold(e.ID, fb) {
+				return true
+			}
+		}
+		return false
 	}
 	if pref.Subfamily != "" && !strings.EqualFold(e.Subfamily, pref.Subfamily) {
 		return false

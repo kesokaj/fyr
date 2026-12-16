@@ -473,3 +473,50 @@ func TestSuggestPolicyHonorsEvaluateModelAndConcreteModelCommand(t *testing.T) {
 		t.Fatalf("promoted sole fallback pref = %+v, want Model=%q FallbackModels=[]", applied.RolePreferences["builder"], promoted)
 	}
 }
+
+func TestSuggestPolicyFallbackOnlyRolePreferenceLifecycle(t *testing.T) {
+	t.Parallel()
+	cat := Catalog{
+		UpdatedAt: "2026-12-16T00:00:00Z",
+		Pools: []Pool{
+			{Name: "Gemini Models", Five: 80, Week: 80},
+		},
+		Entries: []CatalogEntry{
+			{ID: "gemini-4-neon-xhigh", Family: "gemini", Tier: "pro", Effort: "xhigh", Status: "active", Evidence: ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 9}},
+			{ID: "gemini-4-gone-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "gone"},
+			{ID: "gemini-4-retiring-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", RetiringOn: "2026-12-31"},
+		},
+	}
+
+	cases := []struct {
+		name       string
+		fallbacks  []string
+		wantAction string
+		wantCur    string
+	}{
+		{"all_gone", []string{"gemini-4-gone-high"}, SuggestActionReplace, "gemini-4-gone-high"},
+		{"all_retiring", []string{"gemini-4-retiring-high"}, SuggestActionReplace, "gemini-4-retiring-high"},
+		{"all_absent", []string{"gemini-4-vanished-high"}, SuggestActionReplace, "gemini-4-vanished-high"},
+		{"mixed_gone_and_active_keeps", []string{"gemini-4-gone-high", "gemini-4-neon-xhigh"}, SuggestActionKeep, "gemini-4-neon-xhigh"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pol := DefaultPolicy()
+			pol.DisabledFamilies = []string{"anthropic"}
+			pol.RolePreferences = map[string]RolePreference{
+				"builder": {FallbackModels: tc.fallbacks},
+			}
+			rep, err := SuggestPolicy(cat, pol, PolicyEvidence{HasStore: true}, SuggestOptions{Role: "builder"})
+			if err != nil {
+				t.Fatalf("SuggestPolicy(%s): %v", tc.name, err)
+			}
+			sg := rep.Suggestions[0]
+			if sg.Action != tc.wantAction || sg.CurrentModel != tc.wantCur {
+				t.Fatalf("SuggestPolicy(%s) = %+v, want Action=%s CurrentModel=%q", tc.name, sg, tc.wantAction, tc.wantCur)
+			}
+			if tc.wantAction == SuggestActionReplace && sg.RecommendedModel != "gemini-4-neon-xhigh" {
+				t.Fatalf("SuggestPolicy(%s) RecommendedModel = %q, want gemini-4-neon-xhigh", tc.name, sg.RecommendedModel)
+			}
+		})
+	}
+}

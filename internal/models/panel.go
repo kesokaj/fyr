@@ -208,7 +208,7 @@ func tryPickPanelFromPool(st *panelPickState, pool []CatalogEntry, seat int, dis
 		return RolePick{}, false
 	}
 	bucket := narrowPanelDiversityBucket(avail, st.usedFamilies, st.effCallerFam, st.ctx.callerSub)
-	chosen, sc, shed, pfb := pickFromBucketWithPolicy(bucket, st.ctx, false, true)
+	chosen, sc, shed, pfb := pickFromBucketWithPolicy(bucket, st.ctx, true)
 	fb := buildPanelSeatFallback(seat, st.seats, distinctSub, chosen, extraFB, pfb)
 	reason := fmt.Sprintf("role=%s seat=%d -> %s (%s; %s)", st.ctx.role, seat, policyFamilyLabel(chosen), chosen.ID, formatScoreSummary(sc))
 	divSat := policyObservedDiversity(chosen, st.effCallerFam, st.ctx.callerSub)

@@ -10,7 +10,7 @@ func TestPolicyEvaluateModel(t *testing.T) {
 	t.Parallel()
 
 	t.Run("IsTierAlias", func(t *testing.T) {
-		for _, id := range []string{"pro", "PRO", "flash", "flash_lite", "flash-lite", "auto", "inherit", "models/pro", "  Flash  "} {
+		for _, id := range []string{"pro", "PRO", "flash", "flash_lite", "flash-lite", "auto", "inherit", "models/pro", "models/ pro", "  Flash  "} {
 			if !IsTierAlias(id) {
 				t.Errorf("IsTierAlias(%q) = false, want true", id)
 			}
@@ -43,6 +43,7 @@ func TestPolicyEvaluateModel(t *testing.T) {
 		{"empty_string", strictGemini4, "", ModeHeadless, false, "empty", ""},
 		{"whitespace_only", strictGemini4, "   ", ModeHeadless, false, "empty", ""},
 		{"models_prefix_only", strictGemini4, "models/", ModeHeadless, false, "empty", ""},
+		{"models_prefix_whitespace_only", strictGemini4, "models/   ", ModeHeadless, false, "empty", ""},
 		{"newline_control", strictGemini4, "gemini-4-neon-high\n", ModeHeadless, false, "empty", ""},
 		{"nul_control", strictGemini4, "gemini-4\x00neon-high", ModeHeadless, false, "empty", ""},
 		{"esc_control", strictGemini4, "gemini-4\x1b[31m", ModeHeadless, false, "empty", ""},
@@ -55,6 +56,7 @@ func TestPolicyEvaluateModel(t *testing.T) {
 		{"alias_auto", strictGemini4, "AUTO", ModeInteractive, false, "tier_alias", "auto"},
 		{"alias_inherit", strictGemini4, "inherit", ModeHeadless, false, "tier_alias", "inherit"},
 		{"alias_models_prefix", strictGemini4, "models/pro", ModeHeadless, false, "tier_alias", "pro"},
+		{"alias_models_prefix_space", strictGemini4, "models/ pro", ModeHeadless, false, "tier_alias", "pro"},
 
 		// Rule 3: interactive_only (headless denied, interactive allowed if permitted)
 		{"orchestrator_headless", strictGemini4, "gemini-pro-orchestrator-neon", ModeHeadless, false, "interactive_only", "orchestrator"},
@@ -71,6 +73,8 @@ func TestPolicyEvaluateModel(t *testing.T) {
 		// Rule 5: disabled_model beats allowed_models, supports globs + models/ prefix + case-insensitive
 		{"disabled_model_glob_gemini3", strictGemini4, "gemini-3.1-pro-low", ModeHeadless, false, "disabled_model", "gemini-3*"},
 		{"disabled_model_glob_flash", strictGemini4, "models/Gemini-3.8-Flash-Medium", ModeHeadless, false, "disabled_model", "gemini-3*"},
+		{"disabled_model_glob_space_after_models_prefix", Policy{DisabledModels: []string{"gemini-3*"}}, "models/ gemini-3.8-flash-medium", ModeHeadless, false, "disabled_model", "gemini-3*"},
+		{"disabled_model_glob_nbsp_after_models_prefix", Policy{DisabledModels: []string{"gemini-3*"}}, "models/\u00a0gemini-3.8-flash-medium", ModeHeadless, false, "disabled_model", "gemini-3*"},
 		{"disabled_model_beats_allow", strictGemini4, "gemini-4-neon-low", ModeHeadless, false, "disabled_model", "gemini-4-neon-low"},
 		{"disabled_model_qmark", Policy{DisabledModels: []string{"gemini-?-flash-*"}, AllowedModels: []string{"*"}}, "gemini-3-flash-high", ModeHeadless, false, "disabled_model", "gemini-?-flash-*"},
 
@@ -80,6 +84,7 @@ func TestPolicyEvaluateModel(t *testing.T) {
 
 		// Rule 1b: slash after single models/ prefix (prevents path.Match * bypass)
 		{"slash_double_models_prefix", strictGemini4, "models/models/claude-opus-5-5-high", ModeHeadless, false, "invalid_model", ""},
+		{"slash_double_models_prefix_space", strictGemini4, "models/ models/gemini-3.8-flash-medium", ModeHeadless, false, "invalid_model", ""},
 		{"slash_publisher_prefix", Policy{DisabledModels: []string{"claude-*"}}, "publishers/anthropic/models/claude-opus-5-5-high", ModeHeadless, false, "invalid_model", ""},
 
 		// Rule 7: allow (with allowlist and with unrestricted default policy)
@@ -124,6 +129,9 @@ func TestPolicyEvaluateModel(t *testing.T) {
 		}
 		if got := ResolveCatalogModelID(cat, "models/Gemini-4-Neon-XHigh"); got != "gemini-4-neon-xhigh" {
 			t.Errorf("id resolve = %q, want gemini-4-neon-xhigh", got)
+		}
+		if got := ResolveCatalogModelID(cat, "models/ Gemini-4-Neon-XHigh"); got != "gemini-4-neon-xhigh" {
+			t.Errorf("id resolve with space after models/ = %q, want gemini-4-neon-xhigh", got)
 		}
 		if got := ResolveCatalogModelID(cat, "pro"); got != "pro" {
 			t.Errorf("unknown passthrough = %q, want pro", got)

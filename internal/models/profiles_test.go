@@ -158,22 +158,22 @@ func TestChangelogContextWindowPrecedence(t *testing.T) {
 	}
 }
 
-func TestResolveScopeRoleAndTier(t *testing.T) {
+func TestResolveScopeRole(t *testing.T) {
 	t.Parallel()
 	docsRole, _ := ResolveScopeRole([]string{"README.md", "SDD.md"}, "clarify section")
 	if docsRole != "mechanical" {
 		t.Errorf("docs scope = %s, want mechanical", docsRole)
 	}
-	secRole, secTier, _ := ResolveScopeRoleAndTier([]string{"internal/search/hook.go"}, "update guard")
-	if secRole != "builder" || secTier != "" {
-		t.Errorf("hook scope = (%s,%q), want (builder,\"\")", secRole, secTier)
+	secRole, _ := ResolveScopeRole([]string{"internal/search/hook.go"}, "update guard")
+	if secRole != "builder" {
+		t.Errorf("hook scope = %s, want builder", secRole)
 	}
 	archRole, _ := ResolveScopeRole([]string{"cmd/fyr/a.go"}, "architecture refactor")
 	if archRole != "builder" {
 		t.Errorf("architecture scope = %s, want builder", archRole)
 	}
-	smallRole, smallTier, _ := ResolveScopeRoleAndTier([]string{"cmd/fyr/a.go", "cmd/fyr/b.go"}, "add flag")
-	if smallRole != "builder" || smallTier != "" {
-		t.Errorf("small code scope = (%s,%q), want (builder,\"\")", smallRole, smallTier)
+	smallRole, _ := ResolveScopeRole([]string{"cmd/fyr/a.go", "cmd/fyr/b.go"}, "add flag")
+	if smallRole != "builder" {
+		t.Errorf("small code scope = %s, want builder", smallRole)
 	}
 }

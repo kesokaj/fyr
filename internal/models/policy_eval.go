@@ -179,7 +179,7 @@ func policyIDFamily(norm string) string {
 
 func policyNormalizeModelID(id string) string {
 	low := strings.ToLower(strings.TrimSpace(id))
-	return strings.TrimPrefix(low, "models/")
+	return strings.TrimSpace(strings.TrimPrefix(low, "models/"))
 }
 
 // HasUnsafePolicyRune reports whether s contains any control, line/paragraph

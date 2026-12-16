@@ -1147,3 +1147,89 @@ func TestRoleOnlyPicksAndFallbackOrder(t *testing.T) {
 		t.Errorf("policyJoinFallback dedup = %q, want %q", got, "a; b; c")
 	}
 }
+
+func TestCheckPolicyForHomeCatalogErrorsAndModelIDRe(t *testing.T) {
+	t.Parallel()
+
+	// 1. Missing catalog: valid concrete ID and models/-prefixed ID succeed;
+	// unresolved DisplayName and non-ModelIDRe strings fail closed with rule=invalid_model.
+	noCatHome := t.TempDir()
+	pol := DefaultPolicy()
+	pol.DisabledModels = []string{"gemini-3*"}
+	if err := SavePolicy(noCatHome, pol); err != nil {
+		t.Fatal(err)
+	}
+	for _, okID := range []string{"gemini-4-neon-high", "models/Gemini-4-Neon-High"} {
+		dec, err := CheckPolicyForHome(noCatHome, okID, ModeHeadless)
+		if err != nil || !dec.Allowed || dec.Model != "gemini-4-neon-high" {
+			t.Errorf("CheckPolicyForHome(no-cat, %q) = (%+v, %v), want allowed gemini-4-neon-high", okID, dec, err)
+		}
+	}
+	for _, badID := range []string{
+		"Gemini 3.8 Flash (Medium)",
+		"--flag-like",
+		"gemini 4 neon",
+		strings.Repeat("a", 65),
+	} {
+		dec, err := CheckPolicyForHome(noCatHome, badID, ModeHeadless)
+		if err != nil || dec.Allowed || dec.Rule != "invalid_model" {
+			t.Errorf("CheckPolicyForHome(no-cat, %q) = (%+v, %v), want denied rule=invalid_model err=nil", badID, dec, err)
+		}
+	}
+	// Control chars and tier aliases keep their specific EvaluateModel rules.
+	if dec, err := CheckPolicyForHome(noCatHome, "\x1b[31mevil", ModeHeadless); err != nil || dec.Allowed || dec.Rule != "empty" || dec.Model != "" {
+		t.Errorf("CheckPolicyForHome(control) = (%+v, %v), want rule=empty Model=\"\"", dec, err)
+	}
+	if dec, err := CheckPolicyForHome(noCatHome, "pro", ModeHeadless); err != nil || dec.Allowed || dec.Rule != "tier_alias" {
+		t.Errorf("CheckPolicyForHome(pro) = (%+v, %v), want rule=tier_alias", dec, err)
+	}
+
+	// 2. Present valid catalog: DisplayName resolves to concrete ID before ModelIDRe & EvaluateModel.
+	catHome := t.TempDir()
+	if err := SavePolicy(catHome, pol); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveCatalog(catHome, Catalog{
+		UpdatedAt: "2026-12-16T00:00:00Z",
+		Entries: []CatalogEntry{
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Status: "active"},
+			{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)", Family: "gemini", Status: "active"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := CheckPolicyForHome(catHome, "Gemini 4 Neon (High)", ModeHeadless); err != nil || !dec.Allowed || dec.Model != "gemini-4-neon-high" {
+		t.Errorf("CheckPolicyForHome(valid-cat allowed display) = (%+v, %v), want allowed gemini-4-neon-high", dec, err)
+	}
+	if dec, err := CheckPolicyForHome(catHome, "Gemini 3.8 Flash (Medium)", ModeHeadless); err != nil || dec.Allowed || dec.Rule != "disabled_model" {
+		t.Errorf("CheckPolicyForHome(valid-cat blocked display) = (%+v, %v), want denied disabled_model", dec, err)
+	}
+
+	// 3. Corrupt models.json fails closed with a non-nil error.
+	corruptHome := t.TempDir()
+	if err := SavePolicy(corruptHome, pol); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(CatalogPath(corruptHome), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := CheckPolicyForHome(corruptHome, "gemini-4-neon-high", ModeHeadless); err == nil {
+		t.Errorf("CheckPolicyForHome(corrupt models.json) = (%+v, nil), want non-nil fail-closed error", dec)
+	}
+
+	// 4. Symlink models.json fails closed with a non-nil error.
+	symHome := t.TempDir()
+	if err := SavePolicy(symHome, pol); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "real.json")
+	if err := os.WriteFile(target, []byte(`{"entries":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, CatalogPath(symHome)); err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := CheckPolicyForHome(symHome, "gemini-4-neon-high", ModeHeadless); err == nil {
+		t.Errorf("CheckPolicyForHome(symlink models.json) = (%+v, nil), want non-nil fail-closed error", dec)
+	}
+}

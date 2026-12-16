@@ -282,12 +282,6 @@ func ResolveScopeRole(files []string, text string) (role, rationale string) {
 	return "builder", "multi-file coding scope -> builder"
 }
 
-// ResolveScopeRoleAndTier is a transitional forwarding shim around ResolveScopeRole.
-func ResolveScopeRoleAndTier(files []string, text string) (role, tier, rationale string) {
-	role, rationale = ResolveScopeRole(files, text)
-	return role, "", rationale
-}
-
 func earliestKeywordIndex(s string, keywords ...string) int {
 	best := -1
 	for _, kw := range keywords {
