@@ -4,6 +4,7 @@
 
 ## 2026-12-16
 
+- 11:26 · [release] Released v11.7.0 — model-level policy blocking, fail-closed EvaluateModel, and role-only concrete routing (ADR-006: disabled_models/allowed_models/hybrid role_preferences, fyr models policy check, universal 12-site enforcement, [MODEL_POLICY]/[MODEL_POLICY_VIOLATION] hook guards, and BUG-002 curl CreateConversation guard hardening) (CHANGE-2026-12-16-1126-release-v11-7-0)
 - 08:36 · [session] Handoff — 2026-12-16 — Curl CreateConversation guard hardening & v11.7.0 review nits (HANDOFF-2026-12-16-0836-curl-guard-fix)
 
 ## 2026-12-15
