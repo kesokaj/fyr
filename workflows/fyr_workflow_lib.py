@@ -412,7 +412,7 @@ def model_subfamily(model_id):
 def is_tier_alias(raw):
     m = str(raw or "").strip().lower()
     if m.startswith("models/"):
-        m = m[7:]
+        m = m[7:].strip()
     return m in _TIER_ALIASES
 
 
@@ -927,10 +927,10 @@ def safe_artifact_rel(candidate, default_rel):
     return default_rel
 
 
-def _write_temp_artifact(agents_dir, base_name, body):
+def _write_temp_artifact(agents_fd, base_name, body):
     nofollow = getattr(os, "O_NOFOLLOW", 0)
-    tmp_path = os.path.join(agents_dir, f".{base_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+    tmp_name = f".{base_name}.{os.getpid()}.{os.urandom(6).hex()}.tmp"
+    fd = os.open(tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600, dir_fd=agents_fd)
     try:
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
@@ -938,7 +938,7 @@ def _write_temp_artifact(agents_dir, base_name, body):
     except Exception:
         os.close(fd)
         try:
-            os.unlink(tmp_path)
+            os.unlink(tmp_name, dir_fd=agents_fd)
         except OSError:
             pass
         raise
@@ -947,32 +947,34 @@ def _write_temp_artifact(agents_dir, base_name, body):
             fh.write(body)
     except Exception:
         try:
-            os.unlink(tmp_path)
+            os.unlink(tmp_name, dir_fd=agents_fd)
         except OSError:
             pass
         raise
-    return tmp_path
+    return tmp_name
 
 
-def _place_artifact_atomic(tmp_path, full_path):
+def _place_artifact_atomic(agents_fd, tmp_name, base_name):
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     moved = False
     try:
         try:
-            os.link(tmp_path, full_path)
+            os.link(tmp_name, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
             return
         except FileExistsError:
             pass
         except OSError as exc:
             if exc.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.EXDEV):
                 raise
-            if not os.path.lexists(full_path):
-                os.replace(tmp_path, full_path)
+            try:
+                os.lstat(base_name, dir_fd=agents_fd)
+            except FileNotFoundError:
+                os.replace(tmp_name, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
                 moved = True
                 return
         ro_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
         try:
-            ex_fd = os.open(full_path, ro_flags)
+            ex_fd = os.open(base_name, ro_flags, dir_fd=agents_fd)
         except OSError:
             return
         try:
@@ -981,12 +983,12 @@ def _place_artifact_atomic(tmp_path, full_path):
                 return
         finally:
             os.close(ex_fd)
-        os.replace(tmp_path, full_path)
+        os.replace(tmp_name, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
         moved = True
     finally:
         if not moved:
             try:
-                os.unlink(tmp_path)
+                os.unlink(tmp_name, dir_fd=agents_fd)
             except OSError:
                 pass
 
@@ -995,40 +997,34 @@ def ensure_artifact_file(artifact_rel, body):
     if not isinstance(artifact_rel, str) or not artifact_rel or any(ch in artifact_rel for ch in ("\x00", "\r", "\n")):
         return
     base = os.path.realpath(os.getcwd())
-    rel_dirs = (".agents", os.path.join(".agents", "scratch"), os.path.join(".agents", "scratch", "agents"))
-    for rel_dir in rel_dirs:
-        if os.path.islink(os.path.join(base, rel_dir)):
-            return
     agents_dir = os.path.join(base, ".agents", "scratch", "agents")
     full_path = os.path.normpath(os.path.join(base, artifact_rel))
     base_name = os.path.basename(full_path)
     if os.path.dirname(full_path) != agents_dir or not _SAFE_ARTIFACT_NAME_RE.match(base_name) or ".." in base_name:
         return
-    if os.path.islink(full_path):
-        return
     old_umask = os.umask(0o077)
+    agents_fd = None
     try:
-        for rel_dir in rel_dirs:
-            d = os.path.join(base, rel_dir)
-            try:
-                os.mkdir(d, 0o700 if rel_dir.endswith("agents") else 0o755)
-            except FileExistsError:
-                pass
-            if os.path.islink(d) or not os.path.isdir(d):
-                return
-        dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-        dfd = os.open(agents_dir, dir_flags)
+        agents_fd = _open_agents_dir_fd(base)
+        if agents_fd is None:
+            return
         try:
-            if not stat.S_ISDIR(os.fstat(dfd).st_mode):
-                return
-        finally:
-            os.close(dfd)
-        tmp_path = _write_temp_artifact(agents_dir, base_name, body)
-        _place_artifact_atomic(tmp_path, full_path)
-        ensure_agents_gc_marker(base)
+            st = os.lstat(base_name, dir_fd=agents_fd)
+        except FileNotFoundError:
+            st = None
+        if st is not None and stat.S_ISLNK(st.st_mode):
+            return
+        tmp_name = _write_temp_artifact(agents_fd, base_name, body)
+        _place_artifact_atomic(agents_fd, tmp_name, base_name)
+        _ensure_agents_gc_marker_fd(agents_fd)
     except OSError:
         return
     finally:
+        if agents_fd is not None:
+            try:
+                os.close(agents_fd)
+            except OSError:
+                pass
         os.umask(old_umask)
 
 
@@ -1232,28 +1228,32 @@ def _write_agents_gc_marker_atomic(agents_fd, payload):
                 pass
 
 
+def _ensure_agents_gc_marker_fd(agents_fd):
+    status = _agents_gc_marker_status(agents_fd)
+    if status == "valid":
+        return True
+    if status != "missing":
+        return False
+    payload = json.dumps(
+        {
+            "version": 1,
+            "mode": "children",
+            "producer": "agents",
+            "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "ttl": "7d",
+            "owner_pid": 0,
+        },
+        indent=2,
+    ) + "\n"
+    return _write_agents_gc_marker_atomic(agents_fd, payload)
+
+
 def ensure_agents_gc_marker(root="."):
     agents_fd = _open_agents_dir_fd(root)
     if agents_fd is None:
         return False
     try:
-        status = _agents_gc_marker_status(agents_fd)
-        if status == "valid":
-            return True
-        if status != "missing":
-            return False
-        payload = json.dumps(
-            {
-                "version": 1,
-                "mode": "children",
-                "producer": "agents",
-                "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "ttl": "7d",
-                "owner_pid": 0,
-            },
-            indent=2,
-        ) + "\n"
-        return _write_agents_gc_marker_atomic(agents_fd, payload)
+        return _ensure_agents_gc_marker_fd(agents_fd)
     finally:
         os.close(agents_fd)
 

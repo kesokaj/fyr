@@ -139,7 +139,7 @@ flowchart LR
     preCall["PreToolUse"] --> bashGuard["checkInteractiveBashGuard"]
     preCall --> watchPre["evaluateWatchdogPre"]
     bashGuard -- "Interactive, git safety, or net git" --> bashOut["Deny INTERACTIVE_STDIN, GIT_SAFETY,\nor GIT_TERMINAL_PROMPT=0"]
-    watchPre --> ringDB[("search.db v15\nwatchdog_ring + session_meta")]
+    watchPre --> ringDB[("search.db v16\nwatchdog_ring + session_meta")]
     ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
     postCall["PostToolUse"] --> postMark["wdMarkPostToolCtx\n(completed=1); returns {}"]
     postMark -.-> ringDB

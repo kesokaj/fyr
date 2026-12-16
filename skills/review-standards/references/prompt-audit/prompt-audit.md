@@ -33,7 +33,7 @@ Ask of every paragraph: **does this provide project/harness context, a fragile-o
 - **1a. Inflated pressure or vague hedges:** repeated `CRITICAL/MUST/NEVER/!!` without a `"because"`, or `"try to / if possible"` on hard requirements -> state requirements plainly once.
 - **1b. Reasoning & output-cap crutches:** `"think step by step"`, `<scratchpad>` tags, `"don't overthink"`, `"summarize every N tool calls"`, or arbitrary word ceilings -> let model thinking config and concise format shapes govern depth.
 - **1c. Over-choreographed judgment:** rigid `STEP 1..N` scripts for open-ended reasoning, unreasoned prohibition walls, or eval-grader leaks (`"you will be graded on"`).
-- **1d. Hardcoded model fossils & update suppressors:** pinned model version strings or static codenames instead of `fyr models --pick <role>` / `auto`, migration-relative phrasing (`"no longer"`), or blanket silence rules that clash with ~5-minute long-loop progress updates.
+- **1d. Hardcoded model fossils & update suppressors:** pinned model version strings or static codenames instead of `fyr models --pick <role>` / `model: inherit`, migration-relative phrasing (`"no longer"`), or blanket silence rules that clash with ~5-minute long-loop progress updates.
 
 ### Group 2 — Brittle skill, rule, and context files
 - **Volatile specifics & dead paths:** hardcoded repo-internal `.go` implementation paths leaked into global skills, deleted skill/command names, or flags/paths contradicted by the working tree (`high` confidence `rewrite` or `remove`).
