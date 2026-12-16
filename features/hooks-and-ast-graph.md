@@ -119,7 +119,7 @@ flowchart LR
     writeCall --> exemptCheck{"Opt-in coordinator-only\nmarker present?"}
     exemptCheck -- "No" --> allowWrite["allow\n(pre-write hash check)"]
     exemptCheck -- "Yes (unexempt path)" --> denyWrite["deny [COORDINATOR_GUARD]"]
-    dispatchCall --> modelGate["Apply models-policy.json;\nupgrade guarded roles"]
+    dispatchCall --> modelGate["Enforce models-policy.json\n([MODEL_POLICY])"]
     modelGate --> jitGate{"Target anchor AND context\n(or coordinator-only)?"}
     jitGate -- "Yes" --> capOverwrite["Overwrite Model +\n[FYR_WORKER_CAPSULE] <= 1,200 B"]
     wfCall --> wfCheck["Enforce models-policy.json on\nagent() calls; skip trivia"]
@@ -132,7 +132,7 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v15`) break loops and budget overruns before burning context. Schema `v15` builds on `v13`–`v14` (`watchdog_ring`, `session_meta` compaction fields) with AST-aligned code chunks and bounded GC (`3d` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks and bounded GC (`3d` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
 
 ```mermaid
 flowchart LR

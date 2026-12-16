@@ -511,7 +511,7 @@ usage: fyr eval --home DIR [--fixture DIR] [--suite-file PATH] [--runs N]
 | `fyr eval --json` | — | print the result as JSON |
 | `fyr eval --keep-sandboxes` | — | keep trial sandboxes untouched after ingest and recording (default deletes PASS and strips FAIL/ERROR) |
 | `fyr eval --list` | — | print the suite's rows (id, agent or -, named or wide, version, kind) and run nothing |
-| `fyr eval --model` | `ID` | pass --model ID to agy for each trial (default: agy default) |
+| `fyr eval --model` | `ID` | pass --model ID to agy for each trial (default: agy default; required under restrictive models-policy.json) |
 | `fyr eval --parallel` | `N` | run up to N trials at once, 1 to 25 (default 1; benchmark trials stay at 1) |
 | `fyr eval --runner` | `R` | where each trial's session runs: R is isolate (default isolate) |
 | `fyr eval --runs` | `N` | run each named row N times, 1 to 25, each trial in its own sandbox |

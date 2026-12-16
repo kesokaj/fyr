@@ -8,15 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-16-1134-plan-v11-7-0-backlog-cleanup-v11-7-1-patch-relea` — Wave 2 (Phase 2A `docs-sync`):
+`PLAN-2026-12-16-1134-plan-v11-7-0-backlog-cleanup-v11-7-1-patch-relea` — Phase 3A (`closing`):
 
-- [ ] Sync `SDD.md:130,157,246,276`, `TDD.md:194,304,348`, `docs/cli-reference.md:888-897`, `Workflow.md:122`, and `skills/review-standards/references/prompt-audit/prompt-audit.md:16`
-- [ ] Add `gc` to `README.md:140-149` `Key Verbs` and document `--keep-sandboxes` / post-record trial sandbox cleanup in `features/eval-and-isolation.md`
-- [ ] Update `SPEC-fyr-pre-hook-coordinator` in `brain.db` (`search.db` v16, `PreInvocation` `[MODEL_POLICY_VIOLATION]`, `PreToolUse` `[MODEL_POLICY]`)
+- [ ] Run `fyr verify` (`gofmt`, `go vet`, `go test -race ./...`, `fyr check`) and `go test -count=1 .` on `main`
+- [ ] Dispatch independent `reviewer` (`--code --docs`) and `security` subagents over `v11.7.0..HEAD`, resolve any findings, remove all 10 resolved `left: operator` rows from `TODO.md` `## Backlog`, commit and push to `main`
 
 ## Next
 
-- Phase 3A (`closing`): run `fyr verify` + `go test -count=1 .`, independent `reviewer` (`--code --docs`) + `security` over `v11.7.0..HEAD`, clear all 10 `left: operator` rows
 - Phase 3B (`operator-policy`, `who: user`): apply real-home `models-policy.json` + `continuation.json`, close plan so `TODO.md` is 100% empty
 - Phase 3C (`release-v11-7-1`, `who: user`): operator runs `/fyr-release v11.7.1`
 

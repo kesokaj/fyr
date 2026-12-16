@@ -119,7 +119,7 @@ flowchart LR
     land --> knee["7. Wave Audit\nfyr metrics ingest +\ntrajectory"]
 ```
 
-1. **Pick models once:** Run `fyr models --pick builder` and `fyr models --pick judge` (or `fyr models --pick judge --panel 3`). `PreToolUse` blocks weak overrides on guarded roles.
+1. **Pick models once:** Run `fyr models --pick builder` and `fyr models --pick judge` (or `fyr models --pick judge --panel 3`). `PreToolUse` enforces `models-policy.json` (`[MODEL_POLICY]`) across `invoke_subagent`, `swarm`, `run_workflow`, and raw `curl CreateConversation`, while `PreInvocation` warns on policy-blocked interactive sessions (`[MODEL_POLICY_VIOLATION]`).
 2. **Assign disjoint write leases:** Declare exact `Files:` globs per slice. Dispatch `builder` ([`agents/builder/agent.md`](agents/builder/agent.md)) for `<= 2` slices. For `>= 3` slices, run [`workflows/phase_loop.py`](workflows/phase_loop.py) (default `judge: none`, fast non-`-race` loop) or native `swarm`.
 3. **Gate worker branches:** Workers commit on `work/<slice>`, detach `HEAD`, and never push or touch `main`. Run `fyr gate` to reject out-of-lease files, forbidden modes, numstat spikes, secrets, and trailers.
 4. **Judge across families:** Give a cross-family judge only the diff and test output. Route defect packets back to the same worker for at most `2` rounds.

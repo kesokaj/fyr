@@ -139,7 +139,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
-| [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state` | Atomic deploy, three install paths, offline bundles, budgets, and allowlists |
+| [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state`, `gc` | Atomic deploy, three install paths, offline bundles, budgets, auto-GC, and allowlists |
 | [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `ast`, `search`, `index`, `graph`, `hook`, `vet` | `< 250 ms` fail-open hooks, vetting, `[GREP_GUARD]`, read ledger, compaction/churn/lease guards, and AST slicing |
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
 | [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `continue`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, opt-in auto-handoff continuation, and fail-closed gates |

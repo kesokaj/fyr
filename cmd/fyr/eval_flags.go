@@ -52,7 +52,7 @@ func registerEvalFlags(c *runtimeCtx) {
 	c.opts = o
 	c.fs.StringVar(&o.fixture, "fixture", "", "the git repository `DIR` each row clones (default: this checkout)")
 	c.fs.BoolVar(&o.list, "list", false, "print the suite's rows (id, agent or -, named or wide, version, kind) and run nothing")
-	c.fs.StringVar(&o.model, "model", "", "pass --model `ID` to agy for each trial (default: agy default)")
+	c.fs.StringVar(&o.model, "model", "", "pass --model `ID` to agy for each trial (default: agy default; required under restrictive models-policy.json)")
 	c.fs.IntVar(&o.parallel, "parallel", 1, "run up to `N` trials at once, 1 to 25 (default 1; benchmark trials stay at 1)")
 	c.fs.IntVar(&o.runs, "runs", 1, "run each named row `N` times, 1 to 25, each trial in its own sandbox")
 	c.fs.String("suite-file", "", "read the suite from `PATH` outside every checkout; labels rows eval=holdout/<id>")
