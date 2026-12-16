@@ -233,7 +233,7 @@ func TestBashCreateConversationCatalogAndModelIDHardening(t *testing.T) {
 	t.Parallel()
 	const url = "http://127.0.0.1:42100/exa.language_server_pb.LanguageServerService/CreateConversation"
 	home := t.TempDir()
-	cfgDir := harness.StateDir(home)
+	cfgDir := filepath.Join(home, harness.StateDir)
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

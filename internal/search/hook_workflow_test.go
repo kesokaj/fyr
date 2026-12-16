@@ -646,7 +646,7 @@ func TestHookWorkflowDualScriptKeysAndGuardedRemediationHints(t *testing.T) {
 		t.Errorf("non-ModelIDRe workflow model: got %+v, want deny invalid_model", badID)
 	}
 	corruptHome := t.TempDir()
-	corruptStateDir := harness.StateDir(corruptHome)
+	corruptStateDir := filepath.Join(corruptHome, harness.StateDir)
 	if err := os.MkdirAll(corruptStateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
