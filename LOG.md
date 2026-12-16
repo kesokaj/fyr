@@ -4,6 +4,7 @@
 
 ## 2026-12-16
 
+- 22:12 · [release] Released v11.7.3 — v11.7.2 backlog cleanup: shared draw.io inline SVG XML/CSS validator (`svg_validate.py`) loaded via `spec_from_file_location` with `sys.dont_write_bytecode = True`, uniform `resolved` explicit dream model handoff, and `search.db v16` doc/spec/guide parity (CHANGE-2026-12-16-2212-release-v11-7-3)
 - 21:46 · [session] Handoff — 2026-12-16 — v11.7.2 backlog cleanup ready for v11.7.3 (HANDOFF-2026-12-16-2146-handoff-2026-12-16-v11-7-2-backlog-cleanup-ready)
 - 20:46 · [release] Released v11.7.2 — v11.7.1 release-gate backlog remediation: hook workflow escape & fail-closed LoadCatalog parity across hooks/models, dream control-rune preservation, draw.io inline SVG CSS/XML & export_png quarantine hardening, fyr_workflow_lib.py dir_fd artifact placement & is_tier_alias parity, test hygiene, and doc sync (CHANGE-2026-12-16-2046-release-v11-7-2)
 - 18:10 · [session] Handoff — 2026-12-16 — v11.7.1 release-gate backlog remediation complete (HANDOFF-2026-12-16-1809-v11-7-1-backlog-remediation-complete)
