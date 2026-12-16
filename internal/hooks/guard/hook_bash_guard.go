@@ -524,7 +524,7 @@ type curlNumRange struct {
 func parseCurlNumericRange(inner string) (curlNumRange, bool) {
 	rangePart, _, _ := strings.Cut(inner, ":")
 	loStr, hiStr, cutOK := strings.Cut(rangePart, "-")
-	if !cutOK || !isAllASCIIDigits(loStr) || !isAllASCIIDigits(hiStr) {
+	if !cutOK || !isCurlRangeDigits(loStr) || !isCurlRangeDigits(hiStr) {
 		return curlNumRange{}, false
 	}
 	loTrim, hiTrim := trimLeadingZeros(loStr), trimLeadingZeros(hiStr)
@@ -543,7 +543,7 @@ func parseCurlNumericRange(inner string) (curlNumRange, bool) {
 	return curlNumRange{lo: loVal, hi: hiVal, padWidth: padWidth, minLen: minLen, maxLen: maxLen, huge: huge}, true
 }
 
-func isAllASCIIDigits(s string) bool {
+func isCurlRangeDigits(s string) bool {
 	if len(s) == 0 {
 		return false
 	}
