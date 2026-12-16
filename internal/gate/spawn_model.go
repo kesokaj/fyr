@@ -29,7 +29,7 @@ func spawnResolveModel(ctx context.Context, home, repoRoot, convID string, pol c
 	}
 	lastModel := spawnReadLastModel(repoRoot, convID, opts)
 	if roleFlag := strings.TrimSpace(opts.Role); roleFlag != "" {
-		return spawnPickModelForRole(ctx, home, roleFlag, lastModel, "role:"+roleFlag, opts)
+		return spawnPickModelForRole(ctx, home, modelPol, roleFlag, lastModel, "role:"+roleFlag, opts)
 	}
 	return spawnResolveModelByPolicy(ctx, home, pol, modelPol, lastModel, opts)
 }
@@ -41,12 +41,16 @@ func spawnResolveModelByPolicy(ctx context.Context, home string, pol conversatio
 	}
 	switch strings.ToLower(strings.TrimSpace(pol.ModelPolicy)) {
 	case "", "inherit":
-		if id, dec := spawnEvalHeadlessModel(home, modelPol, lastModel); dec.Allowed {
+		id, dec, err := spawnResolveHeadlessModel(home, modelPol, lastModel)
+		if err != nil {
+			return "", "", fmt.Errorf("%w: inherit: %w", ErrSpawnModelMissing, err)
+		}
+		if dec.Allowed {
 			return id, "inherit", nil
 		}
-		return spawnPickModelForRole(ctx, home, defaultRole, "", "pick:"+defaultRole, opts)
+		return spawnPickModelForRole(ctx, home, modelPol, defaultRole, "", "pick:"+defaultRole, opts)
 	case "pick":
-		return spawnPickModelForRole(ctx, home, defaultRole, lastModel, "pick:"+defaultRole, opts)
+		return spawnPickModelForRole(ctx, home, modelPol, defaultRole, lastModel, "pick:"+defaultRole, opts)
 	case "explicit":
 		if strings.TrimSpace(pol.DefaultModel) != "" || spawnHasControlChar(pol.DefaultModel) {
 			id, err := spawnRequireAllowedModel(home, modelPol, "default_model", pol.DefaultModel)
@@ -61,24 +65,54 @@ func spawnResolveModelByPolicy(ctx context.Context, home string, pol conversatio
 	}
 }
 
-func spawnEvalHeadlessModel(home string, modelPol models.Policy, raw string) (string, models.ModelPolicyDecision) {
-	if spawnHasControlChar(raw) {
-		return "", modelPol.EvaluateModel(raw, models.ModeHeadless)
+func spawnResolveHeadlessModel(home string, modelPol models.Policy, raw string) (string, models.ModelPolicyDecision, error) {
+	if spawnHasControlChar(raw) || models.HasUnsafePolicyRune(raw) {
+		return "", modelPol.EvaluateModel(raw, models.ModeHeadless), nil
 	}
 	id := strings.TrimSpace(raw)
 	if id != "" && strings.TrimSpace(home) != "" {
-		if cat, ok, err := models.LoadCatalog(home); err == nil && ok {
+		cat, ok, err := models.LoadCatalog(home)
+		if err != nil {
+			return "", models.ModelPolicyDecision{}, fmt.Errorf("load model catalog: %w", err)
+		}
+		if ok {
 			id = models.ResolveCatalogModelID(cat, id)
 		}
 	}
-	return id, modelPol.EvaluateModel(id, models.ModeHeadless)
+	dec := modelPol.EvaluateModel(id, models.ModeHeadless)
+	if !dec.Allowed {
+		return id, dec, nil
+	}
+	if !models.ModelIDRe.MatchString(id) {
+		return "", models.ModelPolicyDecision{
+			Model:  id,
+			Rule:   "invalid_model",
+			Reason: fmt.Sprintf("model ID %q does not match valid model ID format", id),
+		}, nil
+	}
+	return id, dec, nil
+}
+
+func spawnEvalHeadlessModel(home string, modelPol models.Policy, raw string) (string, models.ModelPolicyDecision) {
+	id, dec, err := spawnResolveHeadlessModel(home, modelPol, raw)
+	if err != nil {
+		return "", models.ModelPolicyDecision{
+			Model:  "",
+			Rule:   "catalog_error",
+			Reason: err.Error(),
+		}
+	}
+	return id, dec
 }
 
 func spawnRequireAllowedModel(home string, modelPol models.Policy, label, raw string) (string, error) {
 	if spawnHasControlChar(raw) {
 		return "", fmt.Errorf("%w: %s: model contains control characters", ErrSpawnModelMissing, label)
 	}
-	id, dec := spawnEvalHeadlessModel(home, modelPol, raw)
+	id, dec, err := spawnResolveHeadlessModel(home, modelPol, raw)
+	if err != nil {
+		return "", fmt.Errorf("%w: %s: %w", ErrSpawnModelMissing, label, err)
+	}
 	if !dec.Allowed {
 		return "", fmt.Errorf("%w: %s %q: %w", ErrSpawnModelMissing, label, strings.TrimSpace(raw), dec.Err())
 	}
@@ -93,9 +127,9 @@ func spawnReadLastModel(repoRoot, convID string, opts SpawnOptions) string {
 	return strings.TrimSpace(fn(repoRoot, convID))
 }
 
-func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
+func spawnPickModelForRole(ctx context.Context, home string, modelPol models.Policy, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
 	if opts.ModelPicker != nil {
-		return spawnPickCustomModel(ctx, home, role, callerModel, source, opts)
+		return spawnPickCustomModel(ctx, home, modelPol, role, callerModel, source, opts)
 	}
 	cat, found, err := models.LoadCatalog(home)
 	if err != nil {
@@ -104,15 +138,11 @@ func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source 
 	if !found || len(cat.Entries) == 0 {
 		return "", "", fmt.Errorf("%w: no cached model catalog (run `fyr models --refresh`)", ErrSpawnModelMissing)
 	}
-	pol, _, err := models.LoadPolicy(home)
-	if err != nil {
-		return "", "", fmt.Errorf("%w: load model policy: %v", ErrSpawnModelMissing, err)
-	}
 	pick, _, err := models.PickRoleFromCatalogForHome(ctx, cat, models.PickRoleOptions{
 		Home:         home,
 		ForceRefresh: false,
 		CallerModel:  callerModel,
-		Policy:       &pol,
+		Policy:       &modelPol,
 	}, role, "")
 	picked := strings.TrimSpace(pick.Model)
 	if err != nil {
@@ -121,26 +151,29 @@ func spawnPickModelForRole(ctx context.Context, home, role, callerModel, source 
 	if picked == "" {
 		return "", "", fmt.Errorf("%w: pick role %q: empty model id", ErrSpawnModelMissing, role)
 	}
-	if spawnHasControlChar(picked) {
+	if spawnHasControlChar(pick.Model) {
 		return "", "", fmt.Errorf("%w: picked model for role %q contains control characters", ErrSpawnModelMissing, role)
+	}
+	if !models.ModelIDRe.MatchString(picked) {
+		return "", "", fmt.Errorf("%w: picked model %q for role %q is invalid", ErrSpawnModelMissing, picked, role)
 	}
 	return picked, source, nil
 }
 
-func spawnPickCustomModel(ctx context.Context, home, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
+func spawnPickCustomModel(ctx context.Context, home string, modelPol models.Policy, role, callerModel, source string, opts SpawnOptions) (string, string, error) {
 	m, src, err := opts.ModelPicker(ctx, home, role, callerModel)
 	if err != nil {
 		return "", "", fmt.Errorf("%w: %v", ErrSpawnModelMissing, err)
 	}
-	m = strings.TrimSpace(m)
-	if m == "" {
+	if strings.TrimSpace(m) == "" {
 		return "", "", fmt.Errorf("%w: empty model id", ErrSpawnModelMissing)
 	}
-	if spawnHasControlChar(m) {
-		return "", "", fmt.Errorf("%w: picked model contains control characters", ErrSpawnModelMissing)
+	id, err := spawnRequireAllowedModel(home, modelPol, "picked model", m)
+	if err != nil {
+		return "", "", err
 	}
 	if src == "" {
 		src = source
 	}
-	return m, src, nil
+	return id, src, nil
 }

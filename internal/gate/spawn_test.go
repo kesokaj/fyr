@@ -1557,3 +1557,169 @@ func TestSpawnModelEnforcesPolicy(t *testing.T) {
 		t.Fatalf("Spawn --model pro got exit=%d code=%s err=%v, want 4/model_unavailable", resFlag.ExitCode, resFlag.Code, errFlag)
 	}
 }
+
+func TestSpawnModelCatalogFormatAndCustomPickerHardening(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+
+	t.Run("corrupt and symlinked catalog fail closed across explicit, inherit, eval, and custom picker", func(t *testing.T) {
+		home := t.TempDir()
+		catPath := models.CatalogPath(home)
+		writeFile(t, catPath, "{corrupt")
+
+		polExplicit := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultModel: "gemini-4-neon-high", DefaultRole: "planner"}
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polExplicit, SpawnOptions{Model: "gemini-4-neon-high"}); !errors.Is(err, ErrSpawnModelMissing) || !strings.Contains(err.Error(), "load model catalog") || m != "" {
+			t.Fatalf("corrupt catalog --model = (%q, %v), want ErrSpawnModelMissing+load model catalog", m, err)
+		}
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polExplicit, SpawnOptions{}); !errors.Is(err, ErrSpawnModelMissing) || !strings.Contains(err.Error(), "load model catalog") || m != "" {
+			t.Fatalf("corrupt catalog default_model = (%q, %v), want ErrSpawnModelMissing+load model catalog", m, err)
+		}
+		polInherit := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{
+			SessionLastModel: func(string, string) string { return "gemini-4-neon-high" },
+		}); !errors.Is(err, ErrSpawnModelMissing) || !strings.Contains(err.Error(), "load model catalog") || m != "" {
+			t.Fatalf("corrupt catalog inherit = (%q, %v), want ErrSpawnModelMissing+load model catalog", m, err)
+		}
+		polPick := conversations.EffectiveContinuationPolicy{ModelPolicy: "pick", DefaultRole: "planner"}
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "gemini-4-neon-high", "custom", nil
+			},
+		}); !errors.Is(err, ErrSpawnModelMissing) || !strings.Contains(err.Error(), "load model catalog") || m != "" {
+			t.Fatalf("corrupt catalog custom picker = (%q, %v), want ErrSpawnModelMissing+load model catalog", m, err)
+		}
+		if id, dec := spawnEvalHeadlessModel(home, models.DefaultPolicy(), "gemini-4-neon-high"); dec.Allowed || dec.Rule != "catalog_error" || id != "" {
+			t.Fatalf("spawnEvalHeadlessModel corrupt catalog = (%q, %+v), want disallowed catalog_error", id, dec)
+		}
+
+		symHome := t.TempDir()
+		realCat := filepath.Join(t.TempDir(), "real-models.json")
+		writeFile(t, realCat, `{"entries":[]}`)
+		symCat := models.CatalogPath(symHome)
+		if err := os.MkdirAll(filepath.Dir(symCat), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realCat, symCat); err == nil {
+			if m, _, err := spawnResolveModel(ctx, symHome, repo, "conv-1", polExplicit, SpawnOptions{Model: "gemini-4-neon-high"}); !errors.Is(err, ErrSpawnModelMissing) || !strings.Contains(err.Error(), "load model catalog") || m != "" {
+				t.Fatalf("symlink catalog --model = (%q, %v), want ErrSpawnModelMissing+load model catalog", m, err)
+			}
+		}
+	})
+
+	t.Run("missing catalog enforces ModelIDRe after DisplayName resolution", func(t *testing.T) {
+		home := t.TempDir()
+		pol := models.DefaultPolicy()
+		pol.DisabledModels = []string{"gemini-3*"}
+		if err := models.SavePolicy(home, pol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+		polInherit := conversations.EffectiveContinuationPolicy{ModelPolicy: "inherit", DefaultRole: "planner"}
+		for _, bad := range []string{
+			"Gemini 3.8 Flash (Medium)",
+			"--flag-inject",
+			"-x",
+			"bad model",
+			strings.Repeat("a", 65),
+		} {
+			if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{Model: bad}); !errors.Is(err, ErrSpawnModelMissing) || !errors.Is(err, models.ErrPolicyBlocked) || m != "" {
+				t.Errorf("missing catalog --model %q = (%q, %v), want ErrSpawnModelMissing+ErrPolicyBlocked", bad, m, err)
+			}
+			expPol := conversations.EffectiveContinuationPolicy{ModelPolicy: "explicit", DefaultModel: bad, DefaultRole: "planner"}
+			if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", expPol, SpawnOptions{}); !errors.Is(err, ErrSpawnModelMissing) || !errors.Is(err, models.ErrPolicyBlocked) || m != "" {
+				t.Errorf("missing catalog default_model %q = (%q, %v), want ErrSpawnModelMissing+ErrPolicyBlocked", bad, m, err)
+			}
+		}
+		// Inheriting an unresolved DisplayName without a catalog must not succeed.
+		if m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{
+			SessionLastModel: func(string, string) string { return "Gemini 3.8 Flash (Medium)" },
+		}); !errors.Is(err, ErrSpawnModelMissing) || m != "" {
+			t.Fatalf("inherit unresolved DisplayName without catalog = (%q, %v), want ErrSpawnModelMissing", m, err)
+		}
+		// Must-pass: concrete allowed model succeeds when catalog is missing.
+		if m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polInherit, SpawnOptions{
+			SessionLastModel: func(string, string) string { return "gemini-4-neon-high" },
+		}); err != nil || m != "gemini-4-neon-high" || src != "inherit" {
+			t.Fatalf("inherit concrete allowed without catalog = (%q, %q, %v), want gemini-4-neon-high/inherit", m, src, err)
+		}
+	})
+
+	t.Run("custom ModelPicker validated via spawnRequireAllowedModel and resolves DisplayName", func(t *testing.T) {
+		home := t.TempDir()
+		now := time.Now().UTC()
+		cat := models.Catalog{
+			UpdatedAt:      now.Format(time.RFC3339),
+			QuotaUpdatedAt: now.Format(time.RFC3339),
+			Pools:          []models.Pool{{Name: "Gemini Models", Five: 90, Week: 80}},
+			Entries: []models.CatalogEntry{
+				{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Family: "gemini", Tier: "pro", Effort: "high", Status: "active"},
+				{ID: "gemini-3.8-flash-medium", DisplayName: "Gemini 3.8 Flash (Medium)", Family: "gemini", Tier: "flash", Effort: "medium", Status: "active"},
+				{ID: "claude-opus-5-5-high", DisplayName: "Claude Opus 5.5 (High)", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active"},
+			},
+		}
+		if err := models.SaveCatalog(home, cat); err != nil {
+			t.Fatalf("SaveCatalog: %v", err)
+		}
+		strictPol := models.DefaultPolicy()
+		strictPol.DisabledFamilies = []string{"anthropic"}
+		strictPol.DisabledModels = []string{"gemini-3*"}
+		strictPol.AllowedModels = []string{"gemini-4-*"}
+		if err := models.SavePolicy(home, strictPol); err != nil {
+			t.Fatalf("SavePolicy: %v", err)
+		}
+
+		polPick := conversations.EffectiveContinuationPolicy{ModelPolicy: "pick", DefaultRole: "planner"}
+		// Must-fail: aliases, interactive-only, blocked family/model, invalid format, and bidi runes.
+		for _, bad := range []string{
+			"pro", "flash", "auto", "inherit",
+			"gemini-pro-orchestrator-neon",
+			"claude-opus-5-5-high", "Claude Opus 5.5 (High)",
+			"gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)",
+			"other-model-1",
+			"--bad", "bad model",
+			"gemini-4-neon-high\u202e",
+		} {
+			m, _, err := spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+				ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+					return bad, "custom:picker", nil
+				},
+			})
+			if !errors.Is(err, ErrSpawnModelMissing) || !errors.Is(err, models.ErrPolicyBlocked) || m != "" {
+				t.Errorf("custom ModelPicker(%q) = (%q, %v), want ErrSpawnModelMissing+ErrPolicyBlocked", bad, m, err)
+			}
+		}
+
+		// Must-pass: DisplayName resolved to concrete allowed ID, preserving custom or default source.
+		m, src, err := spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "Gemini 4 Neon (High)", "custom:picker", nil
+			},
+		})
+		if err != nil || m != "gemini-4-neon-high" || src != "custom:picker" {
+			t.Fatalf("custom ModelPicker(DisplayName) = (%q, %q, %v), want (gemini-4-neon-high, custom:picker, nil)", m, src, err)
+		}
+		m, src, err = spawnResolveModel(ctx, home, repo, "conv-1", polPick, SpawnOptions{
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "gemini-4-neon-high", "", nil
+			},
+		})
+		if err != nil || m != "gemini-4-neon-high" || src != "pick:planner" {
+			t.Fatalf("custom ModelPicker(empty src) = (%q, %q, %v), want (gemini-4-neon-high, pick:planner, nil)", m, src, err)
+		}
+
+		// End-to-end Spawn dry-run maps blocked custom ModelPicker output to exit 4 / model_unavailable.
+		spawnTestEnableProject(t, home, repo, func(c *conversations.ContinuationConfig) {
+			c.ModelPolicy = "pick"
+		})
+		res, err := Spawn(ctx, SpawnOptions{
+			Dir: repo, Home: home, StdinPrompt: "Continue Phase 2", DryRun: true,
+			Getenv: spawnTestEnv(nil),
+			ModelPicker: func(context.Context, string, string, string) (string, string, error) {
+				return "claude-opus-5-5-high", "custom:picker", nil
+			},
+		})
+		if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeModelUnavailable {
+			t.Fatalf("Spawn blocked custom picker = (exit=%d, code=%s, err=%v), want 4/model_unavailable", res.ExitCode, res.Code, err)
+		}
+	})
+}

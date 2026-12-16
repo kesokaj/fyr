@@ -407,13 +407,23 @@ func resolveExplicitDreamModel(home, model string) (string, error) {
 		return "", fmt.Errorf("load models policy: %w", err)
 	}
 	resolved := model
+	if !models.HasUnsafePolicyRune(model) {
+		resolved = strings.TrimSpace(model)
+	}
 	if strings.TrimSpace(home) != "" {
-		if cat, ok, catErr := models.LoadCatalog(home); catErr == nil && ok {
+		cat, ok, catErr := models.LoadCatalog(home)
+		if catErr != nil {
+			return "", fmt.Errorf("load model catalog: %w", catErr)
+		}
+		if ok {
 			resolved = models.ResolveCatalogModelID(cat, model)
 		}
 	}
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
 		return "", fmt.Errorf("dream --model %q: %w", model, dec.Err())
+	}
+	if !models.ModelIDRe.MatchString(resolved) {
+		return "", fmt.Errorf("dream --model %q: invalid model ID %q", model, resolved)
 	}
 	return resolved, nil
 }
