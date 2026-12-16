@@ -82,9 +82,10 @@ func isExportEnvAssign(toks []string, name string) bool {
 
 func hasLeadingEnvAssign(toks []string, name string) bool {
 	prefix := name + "="
+	appendPrefix := name + "+="
 	for i := 0; i < len(toks); i++ {
 		t := strings.TrimLeft(toks[i], "({")
-		if strings.HasPrefix(t, prefix) {
+		if strings.HasPrefix(t, prefix) || strings.HasPrefix(t, appendPrefix) {
 			return true
 		}
 		if readledger.IsEnvAssignToken(t) || t == "export" || t == "command" || t == "exec" || t == "time" || t == "env" ||
@@ -206,7 +207,7 @@ func (g bashGuardCtx) checkCurlCreateConversationGuard(args []string, argsExp []
 		return ""
 	}
 	if g.curlRCEnv && !curlHasLeadingDisableFlag(args) {
-		return `[MODEL_POLICY] raw curl CreateConversation request with CURL_HOME/HOME override can load implicit .curlrc; pass -q/--disable as the first curl flag or use fyr continue spawn`
+		return `[MODEL_POLICY] raw curl CreateConversation request with CURL_HOME/XDG_CONFIG_HOME/HOME override can load implicit .curlrc; pass -q/--disable as the first curl flag or use fyr continue spawn`
 	}
 	if deny := curlArgsUnverifiableReason(args, argsExp); deny != "" {
 		return deny
@@ -230,46 +231,141 @@ func curlHasLeadingDisableFlag(args []string) bool {
 	return len(args) > 0 && (args[0] == "-q" || args[0] == "--disable")
 }
 
-func hasCurlRCEnvOverride(assignToks, toks []string) bool {
-	for _, t := range assignToks {
-		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
-			return true
-		}
+func isCurlRCEnvVarName(name string) bool {
+	return name == "CURL_HOME" || name == "XDG_CONFIG_HOME" || name == "HOME"
+}
+
+func isCurlRCEnvAssignToken(tok string) bool {
+	t := strings.TrimLeft(tok, "({")
+	eq := strings.IndexByte(t, '=')
+	if eq <= 0 {
+		return false
 	}
-	return hasLeadingEnvAssign(toks, "CURL_HOME") || hasLeadingEnvAssign(toks, "HOME")
+	return isCurlRCEnvVarName(strings.TrimSuffix(t[:eq], "+"))
+}
+
+func isCurlRCEnvExportArg(tok string) bool {
+	return isCurlRCEnvAssignToken(tok) || isCurlRCEnvVarName(strings.TrimLeft(tok, "({"))
+}
+
+func hasCurlRCEnvOverride(assignToks, toks []string) bool {
+	if hasCurlRCEnvAssignToken(assignToks) {
+		return true
+	}
+	return hasLeadingEnvAssign(toks, "CURL_HOME") || hasLeadingEnvAssign(toks, "XDG_CONFIG_HOME") || hasLeadingEnvAssign(toks, "HOME")
 }
 
 func segmentExportsCurlRCEnv(segText string, allowCRLFCont bool) bool {
-	toks, _ := tokenizeGuardShellSegmentMode(segText, allowCRLFCont)
-	if len(toks) == 0 {
+	rawSeg, armReason := stripSegmentCaseArm(segText, false, allowCRLFCont)
+	if armReason != "" {
 		return false
 	}
-	if toks[0] == "export" || toks[0] == "declare" || toks[0] == "typeset" {
-		return hasCurlRCEnvAssignToken(toks[1:])
+	toks, tokExp, _, stripRedirs, _, redirReason := tokenizeSegmentWithFallback(rawSeg, allowCRLFCont)
+	if redirReason != "" || len(toks) == 0 {
+		return false
 	}
-	return isCurlRCEnvAssignOnlySegment(toks)
+	return unwrapMutatesCurlRCEnv(unwrapSegmentCommandMode(toks, tokExp, rawSeg, stripRedirs, allowCRLFCont))
+}
+
+func unwrapMutatesCurlRCEnv(ur unwrapResult) bool {
+	if ur.cmd == "" && hasCurlRCEnvAssignToken(ur.assignToks) {
+		return true
+	}
+	if hasCurlRCEnvExportArg(ur.exportArgs) {
+		return true
+	}
+	switch ur.cmd {
+	case "export", "readonly":
+		return hasCurlRCEnvExportArg(ur.rest)
+	case "declare", "typeset", "local":
+		return hasCurlRCEnvDeclareArg(ur.rest)
+	case "printf":
+		return printfTargetsCurlRCEnv(ur.rest)
+	case "read":
+		return readTargetsCurlRCEnv(ur.rest)
+	case "eval":
+		return evalMentionsCurlRCEnv(ur.rest)
+	default:
+		return false
+	}
 }
 
 func hasCurlRCEnvAssignToken(toks []string) bool {
 	for _, t := range toks {
-		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
+		if isCurlRCEnvAssignToken(t) {
 			return true
 		}
 	}
 	return false
 }
 
-func isCurlRCEnvAssignOnlySegment(toks []string) bool {
-	hasTarget := false
+func hasCurlRCEnvExportArg(toks []string) bool {
 	for _, t := range toks {
-		if !isGuardEnvAssignToken(t) {
-			return false
-		}
-		if strings.HasPrefix(t, "CURL_HOME=") || strings.HasPrefix(t, "HOME=") {
-			hasTarget = true
+		if isCurlRCEnvExportArg(t) {
+			return true
 		}
 	}
-	return hasTarget
+	return false
+}
+
+func hasCurlRCEnvDeclareArg(toks []string) bool {
+	for _, t := range toks {
+		if isCurlRCEnvExportArg(t) {
+			return true
+		}
+		if _, val, ok := strings.Cut(strings.TrimLeft(t, "({"), "="); ok && isCurlRCEnvVarName(val) {
+			return true
+		}
+	}
+	return false
+}
+
+func printfTargetsCurlRCEnv(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" || !strings.HasPrefix(a, "-") || a == "-" {
+			return false
+		}
+		if a == "-v" && i+1 < len(args) {
+			return isCurlRCEnvVarName(args[i+1])
+		}
+		if strings.HasPrefix(a, "-v") && len(a) > 2 {
+			return isCurlRCEnvVarName(a[2:])
+		}
+	}
+	return false
+}
+
+func readTargetsCurlRCEnv(args []string) bool {
+	i := 0
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			i++
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || strings.HasPrefix(a, "--") {
+			break
+		}
+		if _, skipVal := scanGitShortCluster(a[1:], "", "dinNptua", ""); skipVal {
+			i++
+		}
+	}
+	for ; i < len(args); i++ {
+		if isCurlRCEnvVarName(args[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func evalMentionsCurlRCEnv(args []string) bool {
+	for _, a := range args {
+		if strings.Contains(a, "CURL_HOME") || strings.Contains(a, "XDG_CONFIG_HOME") || strings.Contains(a, "HOME") {
+			return true
+		}
+	}
+	return false
 }
 
 func curlArgsTargetCreateConversation(args []string, argsExp []tokenExpandInfo) bool {
@@ -277,7 +373,7 @@ func curlArgsTargetCreateConversation(args []string, argsExp []tokenExpandInfo) 
 		if curlGlobMatchesSubstring(a, "createconversation") {
 			return true
 		}
-		if curlGlobMatchesSubstring(a, "languageserverservice") || curlGlobMatchesSubstring(a, "exa.language_server_pb") {
+		if curlGlobMatchesSubstring(a, "languageserverservice") || curlGlobMatchesSubstring(a, "conversationservice") || curlGlobMatchesSubstring(a, "exa.language_server_pb") {
 			exp := expandAt(argsExp, i)
 			if exp.hasUnquoted || curlRPCMethodIsDynamic(a, exp) {
 				return true
@@ -288,15 +384,21 @@ func curlArgsTargetCreateConversation(args []string, argsExp []tokenExpandInfo) 
 }
 
 // curlGlobMatchesSubstring reports whether any expansion of curl's native URL
-// globbing ({a,b}, [a-z], [a-z:step]) over percent-decoded raw can contain
-// lowercase needle (len <= 63) as a contiguous substring.
+// globbing ({a,b} with backslash escapes, [a-z], [a-z:step]) and percent-hex
+// decoding can contain lowercase needle (len <= 63) as a contiguous substring.
 func curlGlobMatchesSubstring(raw, needle string) bool {
 	if len(needle) == 0 || len(needle) > 63 {
 		return false
 	}
+	if curlGlobMatchesRaw(raw, needle) {
+		return true
+	}
+	return strings.ContainsRune(raw, '%') && curlGlobMatchesRaw(decodeCurlPercentHex(raw), needle)
+}
+
+func curlGlobMatchesRaw(s, needle string) bool {
 	win := uint64(1) << len(needle)
-	dp := curlGlobAdvance(1, decodeCurlPercentHex(raw), needle, win)
-	return dp&win != 0
+	return curlGlobAdvance(1, s, needle, win)&win != 0
 }
 
 func curlGlobAdvance(dp uint64, s, needle string, win uint64) uint64 {
@@ -312,9 +414,12 @@ func curlGlobAdvance(dp uint64, s, needle string, win uint64) uint64 {
 }
 
 func curlGlobStepAt(dp uint64, s string, i int, needle string, win uint64) (uint64, int) {
+	if s[i] == '\\' && i+1 < len(s) && (s[i+1] == '{' || s[i+1] == '[') {
+		return curlGlobStepByte(dp, s[i+1], needle, win), 1
+	}
 	if s[i] == '{' {
-		if end := strings.IndexByte(s[i+1:], '}'); end >= 0 {
-			return curlGlobStepBrace(dp, s[i+1:i+1+end], needle, win), end + 1
+		if closeIdx := findCurlBraceClose(s, i+1); closeIdx >= 0 {
+			return curlGlobStepBrace(dp, s[i+1:closeIdx], needle, win), closeIdx - i
 		}
 	}
 	if s[i] == '[' {
@@ -322,15 +427,75 @@ func curlGlobStepAt(dp uint64, s string, i int, needle string, win uint64) (uint
 			return curlGlobStepBracket(dp, s[i+1:i+1+end], needle, win), end + 1
 		}
 	}
+	if s[i] == '%' && i+2 < len(s) {
+		if v, ok := parseHexByte(s[i+1], s[i+2]); ok {
+			return curlGlobStepByte(dp, v, needle, win), 2
+		}
+	}
 	return curlGlobStepByte(dp, s[i], needle, win), 0
+}
+
+func findCurlBraceClose(s string, start int) int {
+	for j := start; j < len(s); j++ {
+		if s[j] == '\\' && j+1 < len(s) {
+			j++
+			continue
+		}
+		if s[j] == '}' {
+			return j
+		}
+	}
+	return -1
 }
 
 func curlGlobStepBrace(dp uint64, body, needle string, win uint64) uint64 {
 	var merged uint64
-	for _, alt := range strings.Split(body, ",") {
-		merged |= curlGlobAdvance(dp, alt, needle, win)
+	for _, alt := range splitCurlBraceAlts(body) {
+		lit := decodeCurlPercentHex(unescapeCurlBraceAlt(alt))
+		merged |= curlGlobAdvanceLiteral(dp, lit, needle, win)
 	}
 	return merged | 1
+}
+
+func splitCurlBraceAlts(body string) []string {
+	var alts []string
+	start := 0
+	for j := 0; j < len(body); j++ {
+		if body[j] == '\\' && j+1 < len(body) {
+			j++
+			continue
+		}
+		if body[j] == ',' {
+			alts = append(alts, body[start:j])
+			start = j + 1
+		}
+	}
+	return append(alts, body[start:])
+}
+
+func unescapeCurlBraceAlt(alt string) string {
+	if !strings.ContainsRune(alt, '\\') {
+		return alt
+	}
+	var b strings.Builder
+	b.Grow(len(alt))
+	for i := 0; i < len(alt); i++ {
+		if alt[i] == '\\' && i+1 < len(alt) {
+			i++
+		}
+		b.WriteByte(alt[i])
+	}
+	return b.String()
+}
+
+func curlGlobAdvanceLiteral(dp uint64, lit, needle string, win uint64) uint64 {
+	for i := 0; i < len(lit); i++ {
+		if dp&win != 0 {
+			return win
+		}
+		dp = curlGlobStepByte(dp, lit[i], needle, win)
+	}
+	return dp
 }
 
 func curlGlobStepByte(dp uint64, b byte, needle string, win uint64) uint64 {
@@ -460,7 +625,7 @@ func curlRPCMethodIsDynamic(a string, exp tokenExpandInfo) bool {
 	if exp.hasAny() && exp.firstExp > idx {
 		return true
 	}
-	return strings.ContainsAny(clean[idx+1:], "{}[]%$`")
+	return strings.ContainsAny(clean[idx+1:], "{}[]%$`\\")
 }
 
 func curlArgsUnverifiableReason(args []string, argsExp []tokenExpandInfo) string {

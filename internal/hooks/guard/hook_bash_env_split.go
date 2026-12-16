@@ -270,6 +270,7 @@ func finishEnvSplitExpand(raw string, rawExp tokenExpandInfo, origToks []string,
 type envUnwrapResult struct {
 	toks              []string
 	tokExp            []tokenExpandInfo
+	assignToks        []string
 	sawEnvSplit       bool
 	stepLimitExceeded bool
 	unparsed          bool
@@ -278,40 +279,49 @@ type envUnwrapResult struct {
 func unwrapEnvOrExecDetailed(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) envUnwrapResult {
 	limit := min(max(maxUnwrapSteps, len(toks)+16), 4096)
 	sawSplit := false
+	var assigns []string
 	for steps := 0; len(toks) > 0; steps++ {
 		if steps >= limit {
-			return envUnwrapResult{toks: toks, tokExp: tokExp, sawEnvSplit: sawSplit, stepLimitExceeded: true, unparsed: true}
+			return envUnwrapResult{toks: toks, tokExp: tokExp, assignToks: assigns, sawEnvSplit: sawSplit, stepLimitExceeded: true, unparsed: true}
 		}
-		next, nextExp, stepSplit, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		next, nextExp, assignTok, stepSplit, done, unparsed := stepEnvUnwrapOnce(kind, toks, tokExp, stripRedirs)
+		if assignTok != "" {
+			assigns = append(assigns, assignTok)
+		}
 		sawSplit = sawSplit || stepSplit
 		if done || unparsed {
-			return envUnwrapResult{toks: next, tokExp: nextExp, sawEnvSplit: sawSplit, unparsed: unparsed}
+			return envUnwrapResult{toks: next, tokExp: nextExp, assignToks: assigns, sawEnvSplit: sawSplit, unparsed: unparsed}
 		}
 		toks, tokExp = next, nextExp
 	}
-	return envUnwrapResult{sawEnvSplit: sawSplit}
+	return envUnwrapResult{assignToks: assigns, sawEnvSplit: sawSplit}
 }
 
-func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, bool, bool, bool) {
+func stepEnvUnwrapOnce(kind string, toks []string, tokExp []tokenExpandInfo, stripRedirs bool) ([]string, []tokenExpandInfo, string, bool, bool, bool) {
 	next, skipped, unparsed := trySkipEnvRedirect(toks, stripRedirs)
 	if unparsed {
-		return toks, tokExp, false, true, true
+		return toks, tokExp, "", false, true, true
 	}
 	if skipped {
-		return next, tailExpand(tokExp, len(toks), len(next)), false, false, false
+		return next, tailExpand(tokExp, len(toks), len(next)), "", false, false, false
 	}
 	if toks[0] == "--" {
 		if relayHasAnyExp(expandAt(tokExp, 0)) {
-			return toks, tokExp, false, true, true
+			return toks, tokExp, "", false, true, true
 		}
 		rem := toks[1:]
-		return rem, tailExpand(tokExp, len(toks), len(rem)), false, true, false
+		return rem, tailExpand(tokExp, len(toks), len(rem)), "", false, true, false
 	}
+	head := toks[0]
 	rem, remExp, sawSplit, consumed, stepUnparsed := stepEnvOrExecToken(kind, toks, tokExp)
 	if stepUnparsed {
-		return toks, tokExp, sawSplit, true, true
+		return toks, tokExp, "", sawSplit, true, true
 	}
-	return rem, remExp, sawSplit, !consumed, false
+	assignTok := ""
+	if consumed && !sawSplit && isGuardEnvAssignToken(head) {
+		assignTok = head
+	}
+	return rem, remExp, assignTok, sawSplit, !consumed, false
 }
 
 func trySkipEnvRedirect(toks []string, stripRedirs bool) ([]string, bool, bool) {

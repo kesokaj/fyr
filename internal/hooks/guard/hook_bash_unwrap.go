@@ -197,6 +197,9 @@ func (st *unwrapState) stepWrapperOrCommand(base string, cmdExp tokenExpandInfo)
 	if base == "command" || base == "env" || base == "exec" || base == "time" {
 		res := unwrapEnvOrExecDetailed(base, rest, restExp, st.stripRedirs)
 		st.toks, st.tokExp = res.toks, res.tokExp
+		if len(res.assignToks) > 0 {
+			st.assignToks = append(st.assignToks, res.assignToks...)
+		}
 		st.sawWrapper = true
 		st.sawEnvSplit = st.sawEnvSplit || res.sawEnvSplit
 		st.stepLimitExceeded = st.stepLimitExceeded || res.stepLimitExceeded
