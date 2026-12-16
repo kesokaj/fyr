@@ -33,34 +33,38 @@ func (s *gcRunState) addUnlabeled(scope, p string, isDir bool, bytes int64, file
 		Scope: scope, Path: p, IsDir: isDir, Bytes: bytes, Files: files,
 	})
 	if s.footprint != nil {
-		fp := s.footprint.scopePtr(scope)
-		fp.UnlabeledCount++
-		fp.UnlabeledBytes += bytes
+		if fp := s.footprint.scopePtr(scope); fp != nil {
+			fp.UnlabeledCount++
+			fp.UnlabeledBytes += bytes
+		}
 	}
 }
 
 func (s *gcRunState) addLabeled(scope string, bytes int64) {
 	if s.footprint != nil {
-		fp := s.footprint.scopePtr(scope)
-		fp.LabeledCount++
-		fp.LabeledBytes += bytes
+		if fp := s.footprint.scopePtr(scope); fp != nil {
+			fp.LabeledCount++
+			fp.LabeledBytes += bytes
+		}
 	}
 }
 
 func (s *gcRunState) addPinned(scope string, bytes int64) {
 	s.rep.KeptEntries++
 	if s.footprint != nil {
-		fp := s.footprint.scopePtr(scope)
-		fp.PinnedCount++
-		fp.PinnedBytes += bytes
+		if fp := s.footprint.scopePtr(scope); fp != nil {
+			fp.PinnedCount++
+			fp.PinnedBytes += bytes
+		}
 	}
 }
 
 func (s *gcRunState) addReclaimable(scope string, bytes int64) {
 	if s.footprint != nil {
-		fp := s.footprint.scopePtr(scope)
-		fp.ReclaimableCount++
-		fp.ReclaimableBytes += bytes
+		if fp := s.footprint.scopePtr(scope); fp != nil {
+			fp.ReclaimableCount++
+			fp.ReclaimableBytes += bytes
+		}
 	}
 }
 

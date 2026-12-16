@@ -16,6 +16,10 @@ import (
 // MarkFilePreserveKeep records or updates target in .agents/scratch/.gc-manifest.json
 // under .gc-manifest.lock, atomically preserving an existing Keep=true pin.
 func MarkFilePreserveKeep(repoRoot, target string, entry ManifestEntry) error {
+	return gcMarkFile(repoRoot, target, entry, true)
+}
+
+func gcMarkFile(repoRoot, target string, entry ManifestEntry, preserveKeep bool) error {
 	rel, err := gcScratchKey(repoRoot, target)
 	if err != nil {
 		return err
@@ -46,7 +50,7 @@ func MarkFilePreserveKeep(repoRoot, target string, entry ManifestEntry) error {
 		if !found {
 			m = Manifest{Version: ManifestVersion, Entries: map[string]ManifestEntry{}}
 		}
-		if prev, ok := m.Entries[rel]; ok && prev.Keep {
+		if preserveKeep && m.Entries[rel].Keep {
 			entry.Keep = true
 		}
 		m.Entries[rel] = entry

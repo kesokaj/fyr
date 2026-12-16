@@ -27,8 +27,8 @@ const (
 
 // State is <StateDir>/gc/state.json.
 type State struct {
-	LastAttempt        time.Time `json:"last_attempt,omitempty"`
-	LastRun            time.Time `json:"last_run,omitempty"`
+	LastAttempt        time.Time `json:"last_attempt,omitzero"`
+	LastRun            time.Time `json:"last_run,omitzero"`
 	LastReclaimedBytes int64     `json:"last_reclaimed_bytes,omitempty"`
 	LastDeletedCount   int       `json:"last_deleted_count,omitempty"`
 	LastError          string    `json:"last_error,omitempty"`
@@ -204,12 +204,12 @@ func AcquireLock(home string) (unlock func(), held bool, err error) {
 	}
 	held, err = gcFlockNonBlock(f)
 	if err != nil || held {
-		_ = f.Close()
+		_ = f.Close() // fail-open: lock not acquired; primary held/err result already returned
 		return nil, held, err
 	}
 	return func() {
-		_ = gcFlockUnlock(f)
-		_ = f.Close()
+		_ = gcFlockUnlock(f) // fail-open: best-effort unlock; closing fd releases flock
+		_ = f.Close()        // fail-open: best-effort close on lock release
 	}, false, nil
 }
 
@@ -231,16 +231,16 @@ func AppendLogAt(home string, now time.Time, entry string) error {
 	}
 	info, err := f.Stat()
 	if err != nil {
-		_ = f.Close()
+		_ = f.Close() // fail-open: best-effort close before returning stat error
 		return err
 	}
 	line := fmt.Sprintf("%s %s\n", now.UTC().Format(time.RFC3339), gcShortLine(entry))
 	if info.Size() > gcLogLimit {
-		_ = f.Close()
+		_ = f.Close() // fail-open: best-effort close before returning size-cap error
 		return fmt.Errorf("%s exceeds %d bytes", path, gcLogLimit)
 	}
 	if info.Size()+int64(len(line)) > gcLogLimit {
-		_ = f.Close()
+		_ = f.Close() // fail-open: best-effort close before atomic cap rewrite
 		return gcRewriteCappedLog(path, line)
 	}
 	_, werr := io.WriteString(f, line)
@@ -471,7 +471,7 @@ func gcWriteAtomic(dest string, data []byte) error {
 }
 
 func gcAbandonTemp(tmp *os.File, err error) error {
-	_ = tmp.Close()
+	_ = tmp.Close() // fail-open: best-effort close before unlinking abandoned temp file
 	if rm := os.Remove(tmp.Name()); rm != nil {
 		return fmt.Errorf("%w; temp file %s left behind: %v", err, tmp.Name(), rm)
 	}

@@ -24,7 +24,7 @@ func TestScanCredsLargeSQLiteBounded(t *testing.T) {
 	opts := Options{MaxScan: 2048, MaxSQLiteScan: 16384}
 
 	sb := t.TempDir()
-	privHdr := "-----" + "BEGIN OPENSSH " + "PRIVATE " + "KEY-----"
+	privHdr := strings.Join([]string{"-----", "BEGIN OPENSSH ", "PRIVATE ", "KEY-----"}, "")
 	baseLine := `var hdr = "` + privHdr + `"`
 	put(t, filepath.Join(sb, "app", "sample_test.go"), baseLine+"\n", 0o644)
 	base := ScanWith(sb, opts)
@@ -48,7 +48,7 @@ func TestScanCredsLargeSQLiteBounded(t *testing.T) {
 	_ = os.Remove(wal)
 
 	// Planted novel credential inside oversized search.db fails closed.
-	novelAnt := "sk-" + "ant-" + strings.Repeat("Q", 24)
+	novelAnt := strings.Join([]string{"sk", "ant", strings.Repeat("Q", 24)}, "-")
 	dirtyRec := encodeTestChunkRecord(oid, 1, "app/sample_test.go :: Sample", baseLine+"\n"+novelAnt+"\n", "hdr")
 	put(t, sdb, string(stampValidSQLiteHeader(wrapSQLiteLeafPage(dirtyRec), 4096)), 0o600)
 	if got := New(base, ScanWith(sb, opts)); len(got) != 1 || !strings.Contains(got[0], "(anthropic-key)") {

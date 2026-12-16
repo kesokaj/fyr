@@ -1,6 +1,7 @@
 package gc
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -446,5 +447,60 @@ func TestGCProtectedAllowlists(t *testing.T) {
 		if IsProtectedConfigEntry(ok) {
 			t.Errorf("IsProtectedConfigEntry(%q) = true, want false", ok)
 		}
+	}
+}
+
+func TestGCMarkFilePreserveKeepAndPinnedAbsError(t *testing.T) {
+	t.Parallel()
+	repo := t.TempDir()
+	scratch := filepath.Join(repo, ".agents", "scratch")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f1 := filepath.Join(scratch, "draft-keep.md")
+	f2 := filepath.Join(scratch, "draft-fresh.md")
+	for _, p := range []string{f1, f2} {
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := MarkFile(repo, f1, ManifestEntry{Producer: "first", TTL: "1d", Keep: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkFilePreserveKeep(repo, f1, ManifestEntry{Producer: "second", TTL: "7d", Keep: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkFilePreserveKeep(repo, f2, ManifestEntry{Producer: "fresh", TTL: "7d", Keep: false}); err != nil {
+		t.Fatal(err)
+	}
+	m, found, err := ReadManifest(repo)
+	if err != nil || !found {
+		t.Fatalf("ReadManifest = (%v, %v)", found, err)
+	}
+	if got := m.Entries["draft-keep.md"]; !got.Keep || got.Producer != "second" || got.TTL != "7d" {
+		t.Fatalf("MarkFilePreserveKeep did not preserve Keep=true: %+v", got)
+	}
+	if got := m.Entries["draft-fresh.md"]; got.Keep || got.Producer != "fresh" {
+		t.Fatalf("MarkFilePreserveKeep on fresh entry = %+v, want Keep=false", got)
+	}
+
+	// MarkFile without preserveKeep overwrites Keep=true with Keep=false.
+	if err := MarkFile(repo, f1, ManifestEntry{Producer: "reset", TTL: "1d", Keep: false}); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err = ReadManifest(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Entries["draft-keep.md"].Keep {
+		t.Fatalf("MarkFile did not clear Keep: %+v", m.Entries["draft-keep.md"])
+	}
+
+	// gcPinnedInScratchManifestWith must fail closed (true) on filepath.Abs error.
+	if !gcPinnedInScratchManifestWith("relative/path.md", func(string) (string, error) {
+		return "", errors.New("getwd failed")
+	}) {
+		t.Fatal("gcPinnedInScratchManifestWith(abs error) = false, want fail-closed true")
 	}
 }

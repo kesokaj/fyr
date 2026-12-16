@@ -310,39 +310,7 @@ func gcDecodeManifestEntryField(dec *json.Decoder, e *ManifestEntry, key string)
 // MarkFile records or updates target inside <repoRoot>/.agents/scratch/.gc-manifest.json
 // under .gc-manifest.lock, refusing protected basenames, outside paths, and symlinks.
 func MarkFile(repoRoot, target string, entry ManifestEntry) error {
-	rel, err := gcScratchKey(repoRoot, target)
-	if err != nil {
-		return err
-	}
-	if IsProtectedScratchBase(path.Base(rel)) {
-		return fmt.Errorf("refusing protected scratch file %q", rel)
-	}
-	if entry.CreatedAt == "" {
-		entry.CreatedAt = time.Now().UTC().Format(time.RFC3339)
-	}
-	if err := entry.validate(); err != nil {
-		return err
-	}
-	if err := trail.CheckScratchNoSymlinks(repoRoot); err != nil {
-		return err
-	}
-	if err := gcEnsureScratchSubdir(repoRoot, ""); err != nil {
-		return err
-	}
-	if err := gcCheckScratchTargetRegular(repoRoot, rel); err != nil {
-		return err
-	}
-	return gcWithManifestLock(repoRoot, func() error {
-		m, found, err := ReadManifest(repoRoot)
-		if err != nil {
-			return err
-		}
-		if !found {
-			m = Manifest{Version: ManifestVersion, Entries: map[string]ManifestEntry{}}
-		}
-		m.Entries[rel] = entry
-		return gcWriteJSONAtomic(ManifestPath(repoRoot), m, gcManifestLimit)
-	})
+	return gcMarkFile(repoRoot, target, entry, false)
 }
 
 // RemoveManifestEntry deletes target's entry from .gc-manifest.json under .gc-manifest.lock.
@@ -510,9 +478,13 @@ func gcHasAncestorKeepPin(dir string) bool {
 }
 
 func gcPinnedInScratchManifest(clean string) bool {
-	abs, err := filepath.Abs(clean)
+	return gcPinnedInScratchManifestWith(clean, filepath.Abs)
+}
+
+func gcPinnedInScratchManifestWith(clean string, absFn func(string) (string, error)) bool {
+	abs, err := absFn(clean)
 	if err != nil {
-		return false
+		return true
 	}
 	const needle = "/.agents/scratch/"
 	slash := filepath.ToSlash(abs)

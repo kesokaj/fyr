@@ -2,6 +2,7 @@ package gc
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -227,4 +228,56 @@ func TestGCStatusAndFormatting(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGCStatusUnknownScopeFootprintNoPanic(t *testing.T) {
+	t.Parallel()
+	acc := &gcFootprintAcc{}
+	s := &gcRunState{footprint: acc}
+
+	for _, scope := range []string{ScopeDB, "unknown", ""} {
+		s.addUnlabeled(scope, "item", false, 10, 1)
+		s.addLabeled(scope, 20)
+		s.addPinned(scope, 30)
+		s.addReclaimable(scope, 40)
+	}
+	if s.rep.UnlabeledBytes != 30 || len(s.rep.Unlabeled) != 3 || s.rep.KeptEntries != 3 {
+		t.Fatalf("unexpected rep totals after unknown scopes: %+v", s.rep)
+	}
+	if acc.project != (ScopeFootprint{}) || acc.eval != (ScopeFootprint{}) || acc.tmp != (ScopeFootprint{}) {
+		t.Fatalf("unknown scope mutated known footprints: %+v", acc)
+	}
+
+	s.addUnlabeled(ScopeProject, "p", false, 5, 1)
+	s.addLabeled(ScopeProject, 15)
+	s.addPinned(ScopeProject, 25)
+	s.addReclaimable(ScopeProject, 35)
+	if acc.project.UnlabeledBytes != 5 || acc.project.LabeledBytes != 15 || acc.project.PinnedBytes != 25 || acc.project.ReclaimableBytes != 35 {
+		t.Fatalf("known scope accumulation failed: %+v", acc.project)
+	}
+}
+
+func TestGCStateOmitZeroJSON(t *testing.T) {
+	t.Parallel()
+	raw, err := json.Marshal(State{})
+	gcMust(t, err)
+	if string(raw) != "{}" {
+		t.Fatalf("json.Marshal(State{}) = %s, want {}", raw)
+	}
+
+	home := t.TempDir()
+	t1 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+	gcMust(t, SaveState(home, State{LastAttempt: t1}))
+	data, err := os.ReadFile(StatePath(home))
+	gcMust(t, err)
+	if !strings.Contains(string(data), `"last_attempt"`) || strings.Contains(string(data), `"last_run"`) {
+		t.Fatalf("state.json with zero LastRun = %s, want last_attempt only", data)
+	}
+	gcMust(t, SaveState(home, State{LastAttempt: t1, LastRun: t2}))
+	got, found, err := LoadState(home)
+	gcMust(t, err)
+	if !found || !got.LastAttempt.Equal(t1) || !got.LastRun.Equal(t2) {
+		t.Fatalf("LoadState round-trip = (%+v, %v)", got, found)
+	}
 }

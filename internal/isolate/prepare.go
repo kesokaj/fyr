@@ -48,6 +48,7 @@ func PrepareSelf(ctx context.Context, repo, self string) (string, func()) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return self, nop
 	}
+	// Fail-open: GC dir marker is best-effort hygiene; cleanup still removes dir.
 	_ = gc.WriteDirMarker(dir, gc.DirMarker{
 		Version:   gc.MarkerVersion,
 		Mode:      gc.ModeDir,
@@ -61,10 +62,12 @@ func PrepareSelf(ctx context.Context, repo, self string) (string, func()) {
 	cmd.Dir = repo
 	cmd.Env = append(FyrEnv(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	if err := cmd.Run(); err != nil {
-		_ = os.RemoveAll(dir)
+		_ = os.RemoveAll(dir) // fail-open: best-effort cleanup of failed scratch build dir
 		return self, nop
 	}
-	return bin, func() { _ = os.RemoveAll(dir) }
+	return bin, func() {
+		_ = os.RemoveAll(dir) // fail-open: best-effort cleanup of scratch build dir
+	}
 }
 
 func isPreparedSelf(repo, self string) bool {
@@ -173,7 +176,7 @@ func (b *Box) cloneApp(ctx context.Context) bool {
 	// see a racily clean index and re-hash every tracked file (Item 30).
 	ref := exec.CommandContext(ctx, "git", "-C", b.app, "update-index", "-q", "--refresh")
 	ref.Env = WithoutGit(os.Environ())
-	_ = ref.Run()
+	_ = ref.Run() // fail-open: index refresh is an optimization; sandbox still runs
 	return true
 }
 

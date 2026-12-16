@@ -5,6 +5,7 @@ package gc
 import (
 	"fmt"
 	"os"
+	"time"
 )
 
 func gcOpenOrCreateRegular(path string, flags int) (*os.File, error) {
@@ -45,4 +46,34 @@ func OwnerPIDAlive(pid int) bool {
 // IsOwnedByCurrentUID reports whether info is non-nil on non-Unix platforms without UIDs.
 func IsOwnedByCurrentUID(info os.FileInfo) bool {
 	return info != nil
+}
+
+func gcChtimesAdoptedRoot(r *os.Root, dir string, markerLstat os.FileInfo, ts time.Time) error {
+	if err := gcVerifyDirUnchanged(r, dir); err != nil {
+		return err
+	}
+	mPath := DirMarkerPath(dir)
+	mInfo, err := os.Lstat(mPath)
+	if err != nil || mInfo.Mode()&os.ModeSymlink != 0 || !mInfo.Mode().IsRegular() || !os.SameFile(markerLstat, mInfo) {
+		return fmt.Errorf("%s changed or became symlink", DirMarkerFile)
+	}
+	if err := os.Chtimes(mPath, ts, ts); err != nil {
+		return err
+	}
+	if err := gcVerifyDirUnchanged(r, dir); err != nil {
+		return err
+	}
+	return os.Chtimes(dir, ts, ts)
+}
+
+func gcVerifyDirUnchanged(r *os.Root, dir string) error {
+	dInfo, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	rootInfo, err := r.Stat(".")
+	if err != nil || dInfo.Mode()&os.ModeSymlink != 0 || !dInfo.IsDir() || !os.SameFile(dInfo, rootInfo) {
+		return fmt.Errorf("%s changed or became symlink", dir)
+	}
+	return nil
 }

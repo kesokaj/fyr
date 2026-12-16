@@ -363,18 +363,7 @@ func gcSetAdoptedMtime(dir string, ts time.Time) error {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is symlink or non-regular file", DirMarkerFile)
 	}
-	if err := os.Chtimes(DirMarkerPath(dir), ts, ts); err != nil {
-		return err
-	}
-	dInfo, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	rootInfo, err := r.Stat(".")
-	if err != nil || dInfo.Mode()&os.ModeSymlink != 0 || !dInfo.IsDir() || !os.SameFile(dInfo, rootInfo) {
-		return fmt.Errorf("%s changed or became symlink", dir)
-	}
-	return os.Chtimes(dir, ts, ts)
+	return gcChtimesAdoptedRoot(r, dir, fi, ts)
 }
 
 func gcAdoptEval(ctx context.Context, s *gcAdoptState) {

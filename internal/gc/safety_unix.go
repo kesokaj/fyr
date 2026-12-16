@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"syscall"
+	"time"
 )
 
 func gcOpenOrCreateRegular(path string, flags int) (*os.File, error) {
@@ -77,4 +78,34 @@ func IsOwnedByCurrentUID(info os.FileInfo) bool {
 		return false
 	}
 	return int(st.Uid) == os.Geteuid()
+}
+
+func gcChtimesAdoptedRoot(r *os.Root, _ string, markerLstat os.FileInfo, ts time.Time) error {
+	mf, err := r.OpenFile(DirMarkerFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer mf.Close()
+	mInfo, err := mf.Stat()
+	if err != nil || !mInfo.Mode().IsRegular() || !os.SameFile(markerLstat, mInfo) {
+		return fmt.Errorf("%s changed or is not a regular file", DirMarkerFile)
+	}
+	if err := gcFutimesFile(mf, ts); err != nil {
+		return err
+	}
+	df, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	defer df.Close()
+	dInfo, err := df.Stat()
+	if err != nil || !dInfo.IsDir() {
+		return fmt.Errorf("adopted directory changed")
+	}
+	return gcFutimesFile(df, ts)
+}
+
+func gcFutimesFile(f *os.File, ts time.Time) error {
+	tv := syscall.NsecToTimeval(ts.UnixNano())
+	return syscall.Futimes(int(f.Fd()), []syscall.Timeval{tv, tv})
 }
