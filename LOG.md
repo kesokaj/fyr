@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-17
+
+- 09:50 · [session] Handoff — 2026-12-17 — Audit Cards 1-4 remediation complete (HANDOFF-2026-12-17-0950-audit-cards-1-4-complete)
+
 ## 2026-12-16
 
 - 22:12 · [release] Released v11.7.3 — v11.7.2 backlog cleanup: shared draw.io inline SVG XML/CSS validator (`svg_validate.py`) loaded via `spec_from_file_location` with `sys.dont_write_bytecode = True`, uniform `resolved` explicit dream model handoff, and `search.db v16` doc/spec/guide parity (CHANGE-2026-12-16-2212-release-v11-7-3)
