@@ -4,6 +4,7 @@
 
 ## 2026-12-17
 
+- 11:20 · [release] Released v11.7.4 — Audit Cards 1–4 remediation: SQLite busy_timeout & search.db schema guard, Linux Landlock/cap-drop & os.Root wrapper/pgid isolation hardening, hoisted workflow redaction/CSPRNG fencing/bounded subprocess/circuit-breaker failover, brain/metrics/dream/conversations/gate security fixes, and docs/ratchets parity (CHANGE-2026-12-17-1120-release-v11-7-4)
 - 09:50 · [session] Handoff — 2026-12-17 — Audit Cards 1-4 remediation complete (HANDOFF-2026-12-17-0950-audit-cards-1-4-complete)
 
 ## 2026-12-16
