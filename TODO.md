@@ -15,4 +15,5 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-17 · [harness/memory] Honor ~/.config/shells/env.sh dot-directory paths to keep $HOME clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
 <!-- fyr:auto-proposals:end -->
