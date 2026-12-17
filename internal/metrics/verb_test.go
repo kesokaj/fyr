@@ -328,3 +328,50 @@ func TestASTSearchAndGrepVerbClassifiers(t *testing.T) {
 		t.Errorf("Verb(git grep) = %q, want [git grep -n]", got)
 	}
 }
+
+func TestExtractASTSubverbs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		v    string
+		want []string
+	}{
+		// Canonical allowlist in allowlist order regardless of CLI order.
+		{"fyr ast --map --path --affected --skeleton --slice --symbol --contracts", []string{"--contracts", "--symbol", "--slice", "--skeleton", "--affected", "--path", "--map"}},
+		{"fyr ast --contracts", []string{"--contracts"}},
+		{"fyr ast --symbol", []string{"--symbol"}},
+		{"fyr ast --slice", []string{"--slice"}},
+		{"fyr ast --skeleton", []string{"--skeleton"}},
+		{"fyr ast --affected", []string{"--affected"}},
+		{"fyr ast --path", []string{"--path"}},
+		{"fyr ast --map", []string{"--map"}},
+		// Deduplicated multi-flag in allowlist order.
+		{"fyr ast --slice --symbol --slice", []string{"--symbol", "--slice"}},
+		// = syntax.
+		{"fyr ast --symbol=Foo", []string{"--symbol"}},
+		{"fyr ast --contracts=internal/a.go --slice=Bar", []string{"--contracts", "--slice"}},
+		// Mixed canonical and non-mode flags.
+		{"fyr ast --json --budget 500 --contracts --dir /x --global", []string{"--contracts"}},
+		// Must-fail non-mode flags and bare verb.
+		{"fyr ast", nil},
+		{"fyr ast --help", nil},
+		{"fyr ast --budget 500", nil},
+		{"fyr ast --dir /x", nil},
+		{"fyr ast --global", nil},
+		{"fyr ast --json", nil},
+		{"fyr ast --help --budget 500 --dir /x --global --json", nil},
+		{"fyr ast --contracts-extra", nil},
+		{"fyr ast --slice2", nil},
+		// Must-fail non-AST verbs.
+		{"fyr search --slice", nil},
+		{"fyr search --contracts", nil},
+		{"sh-agent ast --slice", nil},
+		{"grep --slice", nil},
+		{"", nil},
+	}
+	for _, tc := range cases {
+		got := show.ExtractASTSubverbs(tc.v)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ExtractASTSubverbs(%q) = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}

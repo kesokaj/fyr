@@ -342,3 +342,93 @@ func TestDailyDigestProjectIsolationAndHyphenatedRecovery(t *testing.T) {
 		t.Fatalf("parseAppliedActionRecord(autoBody) = (%+v, %v)", parsed, ok)
 	}
 }
+
+func TestDailyDigestRolling7dASTAndGrepDeltas(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	home := t.TempDir()
+	s := openT(t, Path(home))
+
+	// Prior 7d window (10 days ago) and current 7d window (1 day ago).
+	prevTS := now.AddDate(0, 0, -10).UnixMilli()
+	curTS := now.AddDate(0, 0, -1).UnixMilli()
+
+	// Include historical claude rows to prove RollingKPIDeltas stays agy-scoped.
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES
+		('P_AGY', 'agy', '/work/proof', ?, ?),
+		('P_CL', 'claude', '/work/proof', ?, ?),
+		('C_AGY', 'agy', '/work/proof', ?, ?),
+		('C_CL', 'claude', '/work/proof', ?, ?)`,
+		prevTS, prevTS+5000, prevTS+1000, prevTS+6000,
+		curTS, curTS+5000, curTS+1000, curTS+6000); err != nil {
+		t.Fatal(err)
+	}
+	seedStep := func(sid, ext string, ts int64, tool, cmd string, denied int) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool, denied) VALUES (?, ?, ?, 'tool', ?, ?)`,
+			sid, ext, ts, tool, denied); err != nil {
+			t.Fatal(err)
+		}
+		for n, v := range Verb(cmd) {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES (?, ?, ?, ?)`, sid, ext, n, v); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Prior agy: ast=1 (contracts=0), search=2, grep_blocked=1.
+	seedStep("P_AGY", "p1", prevTS+10, "Bash", "fyr ast --slice Foo", 0)
+	seedStep("P_AGY", "p2", prevTS+20, "Bash", "fyr search --refs A", 0)
+	seedStep("P_AGY", "p3", prevTS+30, "Bash", "fyr search --open", 0)
+	seedStep("P_AGY", "p4", prevTS+40, "Grep", "", 1)
+	// Prior claude (must NOT pollute agy RollingKPIDeltas).
+	seedStep("P_CL", "pc1", prevTS+1100, "Bash", "fyr ast --contracts Foo", 0)
+	seedStep("P_CL", "pc2", prevTS+1110, "Grep", "", 1)
+	// Current agy: ast=3 (contracts=2), search=1, grep_blocked=2.
+	seedStep("C_AGY", "c1", curTS+10, "Bash", "fyr ast --contracts Foo", 0)
+	seedStep("C_AGY", "c2", curTS+20, "Bash", "fyr ast --contracts Bar", 1)
+	seedStep("C_AGY", "c3", curTS+30, "Bash", "fyr ast --skeleton Baz", 0)
+	seedStep("C_AGY", "c4", curTS+40, "Bash", "fyr search --refs B", 0)
+	seedStep("C_AGY", "c5", curTS+50, "Bash", "rg needle", 1)
+	seedStep("C_AGY", "c6", curTS+60, "Grep", "", 1)
+	// Current claude (must NOT pollute agy RollingKPIDeltas).
+	seedStep("C_CL", "cc1", curTS+1100, "Bash", "fyr ast --contracts X", 0)
+
+	d, err := BuildDailyDigest(s, home, "/work/proof", now)
+	if err != nil {
+		t.Fatalf("BuildDailyDigest: %v", err)
+	}
+	r7 := d.Rolling7d
+	checkDelta := func(name string, got *MetricDelta, wantCur, wantPrev, wantDelta float64) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("Rolling7d.%s = nil, want cur=%v prev=%v delta=%v", name, wantCur, wantPrev, wantDelta)
+		}
+		if got.Current != wantCur || got.Previous != wantPrev || got.Delta != wantDelta {
+			t.Errorf("Rolling7d.%s = %+v, want {Current:%v Previous:%v Delta:%v}", name, *got, wantCur, wantPrev, wantDelta)
+		}
+	}
+	checkDelta("ASTVerbs", r7.ASTVerbs, 3, 1, 2)
+	checkDelta("SearchVerbs", r7.SearchVerbs, 1, 2, -1)
+	checkDelta("GrepBlocked", r7.GrepBlocked, 2, 1, 1)
+	checkDelta("ASTContracts", r7.ASTContracts, 2, 0, 2)
+
+	// Empty store omits all four optional RollingKPIDeltas fields from JSON.
+	emptyHome := t.TempDir()
+	emptyStore := openT(t, Path(emptyHome))
+	emptyD, err := BuildDailyDigest(emptyStore, emptyHome, "/work/empty", now)
+	if err != nil {
+		t.Fatalf("BuildDailyDigest(empty): %v", err)
+	}
+	if emptyD.Rolling7d.ASTVerbs != nil || emptyD.Rolling7d.SearchVerbs != nil || emptyD.Rolling7d.GrepBlocked != nil || emptyD.Rolling7d.ASTContracts != nil {
+		t.Fatalf("empty Rolling7d expected nil optional deltas, got %+v", emptyD.Rolling7d)
+	}
+	raw, err := json.Marshal(emptyD.Rolling7d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{`"ast_verbs"`, `"search_verbs"`, `"grep_blocked"`, `"ast_contracts"`} {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("empty Rolling7d JSON unexpectedly contains %s: %s", k, raw)
+		}
+	}
+}

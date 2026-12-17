@@ -167,6 +167,7 @@ type SessionPeak struct {
 type Adherence struct {
 	SQLiteVerbs     map[string]int            `json:"sqlite_verbs"`
 	ASTVerbs        map[string]int            `json:"ast_verbs,omitempty"`
+	ASTSubverbs     map[string]map[string]int `json:"ast_subverbs,omitempty"`
 	SearchVerbs     map[string]int            `json:"search_verbs,omitempty"`
 	GrepCalls       map[string]int            `json:"grep_calls"`
 	GrepBlocked     map[string]int            `json:"grep_blocked,omitempty"`
@@ -217,7 +218,11 @@ type CohortMetrics struct {
 	Sessions                int      `json:"sessions"`
 	ToolCalls               int      `json:"tool_calls"`
 	SQLiteVerbs             int      `json:"sqlite_verbs"`
+	ASTVerbs                int      `json:"ast_verbs,omitempty"`
+	SearchVerbs             int      `json:"search_verbs,omitempty"`
 	GrepCalls               int      `json:"grep_calls"`
+	GrepBlocked             int      `json:"grep_blocked,omitempty"`
+	ASTContracts            int      `json:"ast_contracts,omitempty"`
 	SearchGrepRatio         *float64 `json:"search_grep_ratio"`
 	BashReadSkips           int      `json:"bash_read_bypasses"`
 	TurnVets                int      `json:"turn_vets"`
@@ -242,7 +247,11 @@ type AgentRoleMetrics struct {
 	HookDenials     int      `json:"hook_denials,omitempty"`
 	ToolErrorRate   *float64 `json:"tool_error_rate"`
 	SQLiteVerbs     int      `json:"sqlite_verbs"`
+	ASTVerbs        int      `json:"ast_verbs,omitempty"`
+	SearchVerbs     int      `json:"search_verbs,omitempty"`
 	GrepCalls       int      `json:"grep_calls"`
+	GrepBlocked     int      `json:"grep_blocked,omitempty"`
+	ASTContracts    int      `json:"ast_contracts,omitempty"`
 	SearchGrepRatio *float64 `json:"search_grep_ratio"`
 	TurnVets        int      `json:"turn_vets"`
 	TimedOutTurns   int      `json:"timed_out_turns"`
@@ -348,7 +357,10 @@ type Day struct {
 	Tokens      map[string]int64   `json:"tokens"`
 	CostUSD     map[string]float64 `json:"cost_usd"`
 	SQLiteVerbs map[string]int     `json:"sqlite_verbs"`
+	ASTVerbs    map[string]int     `json:"ast_verbs,omitempty"`
+	SearchVerbs map[string]int     `json:"search_verbs,omitempty"`
 	GrepCalls   map[string]int     `json:"grep_calls"`
+	GrepBlocked map[string]int     `json:"grep_blocked,omitempty"`
 	Errors      map[string]int     `json:"errors"`
 	Denials     map[string]int     `json:"denials,omitempty"`
 }

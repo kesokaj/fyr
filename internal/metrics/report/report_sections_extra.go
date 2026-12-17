@@ -86,6 +86,9 @@ func tagCohortSection(tc *TagCohort) reportSection {
 			{"Sessions", fmt.Sprint(tc.Pre.Sessions), fmt.Sprint(tc.Post.Sessions)},
 			{"Tool calls", fmt.Sprint(tc.Pre.ToolCalls), fmt.Sprint(tc.Post.ToolCalls)},
 			{"Search : grep ratio", fmtCohortSearchGrep(tc.Pre), fmtCohortSearchGrep(tc.Post)},
+			{"AST vs Search verbs (ast / search)", fmt.Sprintf("%d / %d", tc.Pre.ASTVerbs, tc.Pre.SearchVerbs), fmt.Sprintf("%d / %d", tc.Post.ASTVerbs, tc.Post.SearchVerbs)},
+			{"AST --contracts calls", fmt.Sprint(tc.Pre.ASTContracts), fmt.Sprint(tc.Post.ASTContracts)},
+			{"Grep calls (allowed / blocked)", fmt.Sprintf("%d / %d", max(0, tc.Pre.GrepCalls-tc.Pre.GrepBlocked), tc.Pre.GrepBlocked), fmt.Sprintf("%d / %d", max(0, tc.Post.GrepCalls-tc.Post.GrepBlocked), tc.Post.GrepBlocked)},
 			{"Bash read bypasses", fmt.Sprint(tc.Pre.BashReadSkips), fmt.Sprint(tc.Post.BashReadSkips)},
 			{"PreInvocation timeout %", FmtPctRatio(tc.Pre.PreInvocationTimeoutPct, tc.Pre.PreInvocationTimedOut, tc.Pre.TurnVets), FmtPctRatio(tc.Post.PreInvocationTimeoutPct, tc.Post.PreInvocationTimedOut, tc.Post.TurnVets)},
 			{"PreInvocation latency (p50 / p95)", FmtP50P95MS(tc.Pre.PreInvocationP50MS, tc.Pre.PreInvocationP95MS), FmtP50P95MS(tc.Post.PreInvocationP50MS, tc.Post.PreInvocationP95MS)},
@@ -99,7 +102,7 @@ func tagCohortSection(tc *TagCohort) reportSection {
 }
 
 func agentRolesSection(roles []AgentRoleMetrics) reportSection {
-	t := Table{Head: []string{"Role", "Sessions", "Tool calls", "Tool error %", "Hook denials", "Search : grep", "PreInvocation timeouts"}}
+	t := Table{Head: []string{"Role", "Sessions", "Tool calls", "Tool error %", "Hook denials", "Search : grep", "AST / Search (contracts)", "PreInvocation timeouts"}}
 	for _, r := range roles {
 		t.Rows = append(t.Rows, []string{
 			search.Printable(r.Role),
@@ -108,6 +111,7 @@ func agentRolesSection(roles []AgentRoleMetrics) reportSection {
 			fmtScaledFloatPtr(r.ToolErrorRate, 100.0, "%.2f%%"),
 			fmt.Sprint(r.HookDenials),
 			fmtRatioCounts(r.SearchGrepRatio, r.SQLiteVerbs, r.GrepCalls),
+			fmt.Sprintf("%d / %d (%d)", r.ASTVerbs, r.SearchVerbs, r.ASTContracts),
 			FmtPctRatio(r.TimeoutRatePct, r.TimedOutTurns, r.TurnVets),
 		})
 	}

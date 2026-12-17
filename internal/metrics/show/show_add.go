@@ -224,12 +224,15 @@ func (s *Summary) recordToolOutcome(sr *stepRun, v string, st Stp) {
 	}
 	sr.a.denials++
 	if st.TS > 0 {
-		day := s.day(st.TS)
-		if day.Denials == nil {
-			day.Denials = map[string]int{}
-		}
-		day.Denials[v]++
+		incDayMap(&s.day(st.TS).Denials, v)
 	}
+}
+
+func incDayMap(m *map[string]int, key string) {
+	if *m == nil {
+		*m = map[string]int{}
+	}
+	(*m)[key]++
 }
 
 func (s *Summary) recordToolUsage(sr *stepRun, v string, st Stp) {
@@ -242,7 +245,11 @@ func (s *Summary) recordToolUsage(sr *stepRun, v string, st Stp) {
 			sr.a.grepBlocked++
 		}
 		if st.TS > 0 {
-			s.day(st.TS).GrepCalls[v]++
+			day := s.day(st.TS)
+			day.GrepCalls[v]++
+			if st.Denied {
+				incDayMap(&day.GrepBlocked, v)
+			}
 		}
 	}
 	if sr.main && st.KindOf != "" && sr.reads < 3 && (st.Tool == "Read" || st.Tool == "Bash") {
@@ -322,23 +329,54 @@ func (s *Summary) verbs(v string, st Stp) {
 func (s *Summary) recordSearchVerb(a *acc, v string, ts int64, verb string, isFirst, denied bool) {
 	switch {
 	case IsSQLiteVerb(verb):
-		a.sqlite++
-		if IsASTVerb(verb) {
-			a.ast++
-		} else if IsSearchVerb(verb) {
-			a.search++
-		}
-		if ts > 0 {
-			s.day(ts).SQLiteVerbs[v]++
-		}
+		s.recordSQLiteVerb(a, v, ts, verb)
 	case isFirst && IsGrepVerb(verb):
 		a.grep++
 		if denied {
 			a.grepBlocked++
 		}
 		if ts > 0 {
-			s.day(ts).GrepCalls[v]++
+			day := s.day(ts)
+			day.GrepCalls[v]++
+			if denied {
+				incDayMap(&day.GrepBlocked, v)
+			}
 		}
+	}
+}
+
+func (s *Summary) recordSQLiteVerb(a *acc, v string, ts int64, verb string) {
+	a.sqlite++
+	isAST := IsASTVerb(verb)
+	isSearch := !isAST && IsSearchVerb(verb)
+	if isAST {
+		a.ast++
+		recordASTSubverbs(a, verb)
+	} else if isSearch {
+		a.search++
+	}
+	if ts <= 0 {
+		return
+	}
+	day := s.day(ts)
+	day.SQLiteVerbs[v]++
+	if isAST {
+		incDayMap(&day.ASTVerbs, v)
+	} else if isSearch {
+		incDayMap(&day.SearchVerbs, v)
+	}
+}
+
+func recordASTSubverbs(a *acc, verb string) {
+	subs := ExtractASTSubverbs(verb)
+	if len(subs) == 0 {
+		return
+	}
+	if a.astSubverbs == nil {
+		a.astSubverbs = map[string]int{}
+	}
+	for _, sub := range subs {
+		a.astSubverbs[sub]++
 	}
 }
 

@@ -34,7 +34,9 @@ func (d Deps) populateCohorts(sum *Summary, o Options, all []Sess, data *ShowDat
 type roleAcc struct {
 	role                           string
 	sessions, tools, errs, denials int
-	sqlite, grep                   int
+	sqlite, ast, search            int
+	grep, grepBlocked              int
+	astContracts                   int
 	turnVets, timedOut             int
 }
 
@@ -70,19 +72,51 @@ func normalizeAgentRole(agent string) string {
 	return role
 }
 
-func countStepSearchVerbs(st Stp) (sqliteCnt, grepCnt int) {
+type stepSearchCounts struct {
+	sqlite, ast, search, grep, grepBlocked, astContracts int
+}
+
+func countStepSearchVerbs(st Stp) (int, int) {
+	c := countStepSearchDetail(st)
+	return c.sqlite, c.grep
+}
+
+func countStepSearchDetail(st Stp) stepSearchCounts {
+	var c stepSearchCounts
 	if st.Tool == "Grep" {
-		grepCnt++
+		c.grep++
+		if st.Denied {
+			c.grepBlocked++
+		}
 	}
 	firstVerb := st.FirstNonCDVerbIdx()
 	for i, v := range st.Verbs {
 		if IsSQLiteVerb(v) {
-			sqliteCnt++
+			countSQLiteStepVerb(&c, v)
 		} else if i == firstVerb && IsGrepVerb(v) {
-			grepCnt++
+			c.grep++
+			if st.Denied {
+				c.grepBlocked++
+			}
 		}
 	}
-	return sqliteCnt, grepCnt
+	return c
+}
+
+func countSQLiteStepVerb(c *stepSearchCounts, v string) {
+	c.sqlite++
+	if IsASTVerb(v) {
+		c.ast++
+		for _, sub := range ExtractASTSubverbs(v) {
+			if sub == "--contracts" {
+				c.astContracts++
+			}
+		}
+		return
+	}
+	if IsSearchVerb(v) {
+		c.search++
+	}
 }
 
 func accumulateRoleSteps(a *roleAcc, x Sess, steps []Stp, seen map[string]bool) {
@@ -97,9 +131,13 @@ func accumulateRoleSteps(a *roleAcc, x Sess, steps []Stp, seen map[string]bool) 
 		if st.Denied {
 			a.denials++
 		}
-		sq, gr := countStepSearchVerbs(st)
-		a.sqlite += sq
-		a.grep += gr
+		c := countStepSearchDetail(st)
+		a.sqlite += c.sqlite
+		a.ast += c.ast
+		a.search += c.search
+		a.grep += c.grep
+		a.grepBlocked += c.grepBlocked
+		a.astContracts += c.astContracts
 	}
 }
 
@@ -111,7 +149,9 @@ func finalizeAgentRoles(accs map[string]*roleAcc) []r.AgentRoleMetrics {
 	for _, a := range accs {
 		m := r.AgentRoleMetrics{
 			Role: a.role, Sessions: a.sessions, ToolCalls: a.tools, ToolErrors: a.errs, HookDenials: a.denials,
-			SQLiteVerbs: a.sqlite, GrepCalls: a.grep, TurnVets: a.turnVets, TimedOutTurns: a.timedOut,
+			SQLiteVerbs: a.sqlite, ASTVerbs: a.ast, SearchVerbs: a.search,
+			GrepCalls: a.grep, GrepBlocked: a.grepBlocked, ASTContracts: a.astContracts,
+			TurnVets: a.turnVets, TimedOutTurns: a.timedOut,
 		}
 		if a.tools > 0 {
 			rate := r.Round4(float64(a.errs) / float64(a.tools))
@@ -267,8 +307,12 @@ func accumulateCohortSteps(cm *r.CohortMetrics, x Sess, steps []Stp, seen map[st
 		if tracker.IsUnguardedSkip(st) {
 			cm.BashReadSkips++
 		}
-		sq, gr := countStepSearchVerbs(st)
-		cm.SQLiteVerbs += sq
-		cm.GrepCalls += gr
+		c := countStepSearchDetail(st)
+		cm.SQLiteVerbs += c.sqlite
+		cm.ASTVerbs += c.ast
+		cm.SearchVerbs += c.search
+		cm.GrepCalls += c.grep
+		cm.GrepBlocked += c.grepBlocked
+		cm.ASTContracts += c.astContracts
 	}
 }

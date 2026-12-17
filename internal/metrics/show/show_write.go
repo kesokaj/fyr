@@ -141,12 +141,19 @@ func (s *Summary) textEfficiency(t textWriter) {
 func (s *Summary) textAdherence(t textWriter) {
 	t.head("C. process adherence")
 	t.row("fyr ast|search|index", countCol(s.C.SQLiteVerbs))
+	t.row("AST / search verbs", func(v string) string { return fmt.Sprintf("%d / %d", s.C.ASTVerbs[v], s.C.SearchVerbs[v]) })
 	t.row("grep/rg/git grep/Grep", countCol(s.C.GrepCalls))
+	t.row("grep allowed / blocked", func(v string) string {
+		return fmt.Sprintf("%d / %d", max(0, s.C.GrepCalls[v]-s.C.GrepBlocked[v]), s.C.GrepBlocked[v])
+	})
 	t.row("search : grep", floatCol(s.C.SearchGrepRatio, "%.3f"))
 	t.row("redundant reads", countCol(s.C.RedundantReads))
 	t.row("ranged read %", floatCol(s.C.RangedReadPct, "%.1f%%"))
 	fmt.Fprintf(t.w, "  forbidden shapes %v\n  first reads %v\n", safeMap(s.C.Forbidden), safeMap(s.C.FirstReads))
 	for _, v := range t.cols {
+		if len(s.C.ASTSubverbs[v]) > 0 {
+			fmt.Fprintf(t.w, "  AST sub-verbs (%s) %s\n", colLabel(v), r.FmtASTSubverbs(s.C.ASTSubverbs[v]))
+		}
 		if len(s.C.Skills[v]) > 0 {
 			fmt.Fprintf(t.w, "  skills (%s) %v\n", colLabel(v), safeMap(s.C.Skills[v]))
 		}

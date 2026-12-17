@@ -157,7 +157,11 @@ func (s *Summary) putColumn(put func(string, float64), v string) {
 
 func (s *Summary) putColumnAdherenceAndReliability(put func(string, float64), v string) {
 	put("C.sqlite_verbs."+v, float64(s.C.SQLiteVerbs[v]))
+	put("C.ast_verbs."+v, float64(s.C.ASTVerbs[v]))
+	put("C.search_verbs."+v, float64(s.C.SearchVerbs[v]))
 	put("C.grep_calls."+v, float64(s.C.GrepCalls[v]))
+	put("C.grep_blocked."+v, float64(s.C.GrepBlocked[v]))
+	put("C.ast_contracts."+v, float64(s.C.ASTSubverbs[v]["--contracts"]))
 	if p := s.C.SearchGrepRatio[v]; p != nil {
 		put("C.search_grep_ratio."+v, *p)
 	}

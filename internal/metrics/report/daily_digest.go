@@ -47,6 +47,10 @@ type RollingKPIDeltas struct {
 	PreInvTimeoutRatePct *MetricDelta `json:"pre_invocation_timeout_rate_pct,omitempty"`
 	PreInvP50MS          *MetricDelta `json:"pre_invocation_p50_ms,omitempty"`
 	PreInvP95MS          *MetricDelta `json:"pre_invocation_p95_ms,omitempty"`
+	ASTVerbs             *MetricDelta `json:"ast_verbs,omitempty"`
+	SearchVerbs          *MetricDelta `json:"search_verbs,omitempty"`
+	GrepBlocked          *MetricDelta `json:"grep_blocked,omitempty"`
+	ASTContracts         *MetricDelta `json:"ast_contracts,omitempty"`
 }
 
 // ASTStructuralDiff compares today's AST snapshot against the prior digest day.
@@ -192,6 +196,10 @@ func buildRolling7d(cur, prev *Summary) RollingKPIDeltas {
 		PreInvTimeoutRatePct: PtrOptionalDelta(cur.E.TimeoutRatePct, prev.E.TimeoutRatePct, 1),
 		PreInvP50MS:          PtrOptionalDelta(cur.E.P50DurationMS, prev.E.P50DurationMS, 1),
 		PreInvP95MS:          PtrOptionalDelta(cur.E.P95DurationMS, prev.E.P95DurationMS, 1),
+		ASTVerbs:             ptrNonZeroCountDelta(cur.C.ASTVerbs["agy"], prev.C.ASTVerbs["agy"]),
+		SearchVerbs:          ptrNonZeroCountDelta(cur.C.SearchVerbs["agy"], prev.C.SearchVerbs["agy"]),
+		GrepBlocked:          ptrNonZeroCountDelta(cur.C.GrepBlocked["agy"], prev.C.GrepBlocked["agy"]),
+		ASTContracts:         ptrNonZeroCountDelta(cur.C.ASTSubverbs["agy"]["--contracts"], prev.C.ASTSubverbs["agy"]["--contracts"]),
 	}
 	curRR, _, _, ok1 := RepeatReadsCounts(cur)
 	prevRR, _, _, ok2 := RepeatReadsCounts(prev)
@@ -199,6 +207,13 @@ func buildRolling7d(cur, prev *Summary) RollingKPIDeltas {
 		r.RedundantReadRatePct = PtrMetricDelta(curRR, prevRR)
 	}
 	return r
+}
+
+func ptrNonZeroCountDelta(cur, prev int) *MetricDelta {
+	if cur+prev <= 0 {
+		return nil
+	}
+	return PtrMetricDelta(float64(cur), float64(prev))
 }
 
 func preInvFromSummary(sum *Summary) PreInvocationSnapshot {

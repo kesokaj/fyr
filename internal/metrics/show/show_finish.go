@@ -133,6 +133,16 @@ func (s *Summary) finishColumnReadsAndSearch(v string, a *acc) {
 	s.C.SearchVerbs[v] = a.search
 	s.C.GrepCalls[v] = a.grep
 	s.C.GrepBlocked[v] = a.grepBlocked
+	if len(a.astSubverbs) > 0 {
+		if s.C.ASTSubverbs == nil {
+			s.C.ASTSubverbs = map[string]map[string]int{}
+		}
+		cp := make(map[string]int, len(a.astSubverbs))
+		for k, n := range a.astSubverbs {
+			cp[k] = n
+		}
+		s.C.ASTSubverbs[v] = cp
+	}
 	if a.grep > 0 {
 		ratio := float64(a.sqlite) / float64(a.grep)
 		s.C.SearchGrepRatio[v] = &ratio

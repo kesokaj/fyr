@@ -2,6 +2,7 @@ package report
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/search"
@@ -80,6 +81,9 @@ func secondBrainSection(s *Summary, series []Serie) reportSection {
 	})
 	addSeriesRow(&t, series, "AST vs Search verbs (ast / search)", func(v string) string {
 		return fmt.Sprintf("%d / %d", s.C.ASTVerbs[v], s.C.SearchVerbs[v])
+	})
+	addSeriesRow(&t, series, "AST sub-verbs", func(v string) string {
+		return FmtASTSubverbs(s.C.ASTSubverbs[v])
 	})
 	addSeriesRow(&t, series, "Grep calls (allowed / blocked)", func(v string) string {
 		return fmt.Sprintf("%d / %d", max(0, s.C.GrepCalls[v]-s.C.GrepBlocked[v]), s.C.GrepBlocked[v])
@@ -307,6 +311,37 @@ func fmtTopVerbCounts(verbs []VerbCount, limit int) string {
 	parts := make([]string, 0, n)
 	for _, vc := range verbs[:n] {
 		parts = append(parts, fmt.Sprintf("%s:%d", search.Printable(vc.Verb), vc.Count))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// FmtASTSubverbs formats AST sub-verb counts sorted by count desc then flag asc, or "none" when empty.
+func FmtASTSubverbs(m map[string]int) string {
+	if len(m) == 0 {
+		return "none"
+	}
+	type kv struct {
+		flag  string
+		count int
+	}
+	items := make([]kv, 0, len(m))
+	for k, n := range m {
+		if n > 0 {
+			items = append(items, kv{flag: k, count: n})
+		}
+	}
+	if len(items) == 0 {
+		return "none"
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].count != items[j].count {
+			return items[i].count > items[j].count
+		}
+		return items[i].flag < items[j].flag
+	})
+	parts := make([]string, 0, len(items))
+	for _, it := range items {
+		parts = append(parts, fmt.Sprintf("%s:%d", search.Printable(it.flag), it.count))
 	}
 	return strings.Join(parts, ", ")
 }

@@ -388,7 +388,9 @@ func assertLiveV9ReportSections(t *testing.T, md, html string) {
 		"PreInvocation timeouts",
 		"Mean injected bytes",
 		"Pivots used / skills loaded",
+		"AST sub-verbs",
 		"Agent Roles",
+		"AST / Search (contracts)",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing live v9 field %q:\n%s", want, md)

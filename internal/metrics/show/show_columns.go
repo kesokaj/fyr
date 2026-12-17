@@ -11,6 +11,7 @@ import (
 
 type acc struct {
 	tools, errs, sqlite, ast, search, grep, grepBlocked, denials, interrupts, compactions int
+	astSubverbs                                                                           map[string]int
 }
 
 func (s *Summary) acc(v string) *acc {
@@ -49,6 +50,45 @@ func IsSQLiteVerb(v string) bool {
 // IsASTVerb reports whether v is a fyr ast verb.
 func IsASTVerb(v string) bool {
 	return v == "fyr ast" || strings.HasPrefix(v, "fyr ast ")
+}
+
+var astSubverbAllowlist = []string{"--contracts", "--symbol", "--slice", "--skeleton", "--affected", "--path", "--map"}
+
+// ExtractASTSubverbs returns deduplicated canonical fyr ast mode flags present in v
+// in allowlist order, or nil when v is not a fyr ast verb or has no mode flag.
+func ExtractASTSubverbs(v string) []string {
+	if !IsASTVerb(v) {
+		return nil
+	}
+	fields := strings.Fields(v)
+	if len(fields) <= 2 {
+		return nil
+	}
+	found := map[string]bool{}
+	for _, tok := range fields[2:] {
+		if flag := matchASTSubverb(tok); flag != "" {
+			found[flag] = true
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(found))
+	for _, flag := range astSubverbAllowlist {
+		if found[flag] {
+			out = append(out, flag)
+		}
+	}
+	return out
+}
+
+func matchASTSubverb(tok string) string {
+	for _, flag := range astSubverbAllowlist {
+		if tok == flag || strings.HasPrefix(tok, flag+"=") {
+			return flag
+		}
+	}
+	return ""
 }
 
 // IsSearchVerb reports whether v is a fyr or sh-agent search verb (excluding index).

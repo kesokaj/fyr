@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -261,5 +262,236 @@ func TestMetricsASTSearchAndBlockedGrepSplit(t *testing.T) {
 		if !strings.Contains(jsonBuf.String(), key) {
 			t.Errorf("JSON report missing key %s", key)
 		}
+	}
+}
+
+func TestMetricsProofDeltasRolesSubverbsAndTagCohort(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	since := now.Add(-24 * time.Hour)
+	tsPre := since.Add(-6 * time.Hour).UnixMilli()
+	tsPost := now.Add(-2 * time.Hour).UnixMilli()
+	root := "/proj/proof-layer"
+
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, parent_id, agent_type, started_at, ended_at) VALUES
+		('PRE_M', 'agy', ?, '', '', ?, ?),
+		('POST_M', 'agy', ?, '', '', ?, ?),
+		('POST_B', 'agy', ?, 'POST_M', 'builder', ?, ?)`,
+		root, tsPre, tsPre+10000,
+		root, tsPost, tsPost+20000,
+		root, tsPost+1000, tsPost+15000); err != nil {
+		t.Fatal(err)
+	}
+
+	seedStep := func(sid, ext string, ts int64, tool, cmd string, denied int) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool, denied) VALUES (?, ?, ?, 'tool', ?, ?)`,
+			sid, ext, ts, tool, denied); err != nil {
+			t.Fatalf("insert step %s/%s: %v", sid, ext, err)
+		}
+		for n, v := range Verb(cmd) {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES (?, ?, ?, ?)`, sid, ext, n, v); err != nil {
+				t.Fatalf("insert step_verbs %s/%s (%q): %v", sid, ext, cmd, err)
+			}
+		}
+	}
+
+	// Pre-tag / prior 24h window: ast=1 (slice=1, contracts=0), search=1, grep=2 (blocked=1).
+	seedStep("PRE_M", "p1", tsPre+10, "Bash", "fyr ast --slice Foo", 0)
+	seedStep("PRE_M", "p2", tsPre+20, "Bash", "fyr search --refs BUG-1", 0)
+	seedStep("PRE_M", "p3", tsPre+30, "Bash", "rg needle", 0)
+	seedStep("PRE_M", "p4", tsPre+40, "Grep", "", 1)
+
+	// Post-tag main session: ast=3 (contracts=2 incl. denied+deduped D9, symbol=1, skeleton=1), search=1, grep=3 (blocked=2).
+	seedStep("POST_M", "m1", tsPost+10, "Bash", "fyr ast --contracts internal/x.go", 0)
+	seedStep("POST_M", "m2", tsPost+20, "Bash", "fyr ast --contracts --symbol=Bar --contracts", 1)
+	seedStep("POST_M", "m3", tsPost+30, "Bash", "fyr ast --skeleton internal/y.go", 0)
+	seedStep("POST_M", "m4", tsPost+40, "Bash", "fyr search --refs Foo", 0)
+	seedStep("POST_M", "m5", tsPost+50, "Bash", "rg secret", 1)
+	seedStep("POST_M", "m6", tsPost+60, "Grep", "", 1)
+	seedStep("POST_M", "m7", tsPost+70, "Grep", "", 0)
+
+	// Post-tag builder subagent: ast=3 (slice=1, contracts=1, --help ignored), search=1, grep=1 (blocked=1).
+	seedStep("POST_B", "b1", tsPost+1010, "Bash", "fyr ast --slice Baz", 0)
+	seedStep("POST_B", "b2", tsPost+1020, "Bash", "fyr ast --contracts internal/z.go", 0)
+	seedStep("POST_B", "b3", tsPost+1030, "Bash", "fyr ast --help", 0)
+	seedStep("POST_B", "b4", tsPost+1040, "Bash", "fyr search --open", 0)
+	seedStep("POST_B", "b5", tsPost+1050, "Bash", "cd sub && git grep needle", 1)
+
+	sum, err := s.Show(ShowOptions{Since: since, Now: now, SinceTag: "v11.7.6"})
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+
+	// Adherence totals + canonical ASTSubverbs.
+	if sum.C.ASTVerbs["agy"] != 6 || sum.C.SearchVerbs["agy"] != 2 || sum.C.GrepCalls["agy"] != 4 || sum.C.GrepBlocked["agy"] != 3 {
+		t.Fatalf("Adherence = ast:%d search:%d grep:%d blocked:%d, want 6/2/4/3",
+			sum.C.ASTVerbs["agy"], sum.C.SearchVerbs["agy"], sum.C.GrepCalls["agy"], sum.C.GrepBlocked["agy"])
+	}
+	wantSubverbs := map[string]int{"--contracts": 3, "--skeleton": 1, "--slice": 1, "--symbol": 1}
+	if !reflect.DeepEqual(sum.C.ASTSubverbs["agy"], wantSubverbs) {
+		t.Fatalf("ASTSubverbs[agy] = %v, want %v", sum.C.ASTSubverbs["agy"], wantSubverbs)
+	}
+
+	// Daily breakdown (including denied Grep tool + denied Bash grep in Day.GrepBlocked).
+	if len(sum.Daily) != 1 {
+		t.Fatalf("Daily len = %d, want 1", len(sum.Daily))
+	}
+	day := sum.Daily[0]
+	if day.ASTVerbs["agy"] != 6 || day.SearchVerbs["agy"] != 2 || day.GrepBlocked["agy"] != 3 {
+		t.Fatalf("Daily[0] = ast:%v search:%v blocked:%v, want 6/2/3", day.ASTVerbs, day.SearchVerbs, day.GrepBlocked)
+	}
+
+	// AgentRoles breakdown.
+	roles := map[string]AgentRoleMetrics{}
+	for _, r := range sum.AgentRoles {
+		roles[r.Role] = r
+	}
+	if r := roles["main"]; r.ASTVerbs != 3 || r.SearchVerbs != 1 || r.GrepCalls != 3 || r.GrepBlocked != 2 || r.ASTContracts != 2 {
+		t.Fatalf("AgentRoles[main] = %+v, want ast=3 search=1 grep=3 blocked=2 contracts=2", r)
+	}
+	if r := roles["builder"]; r.ASTVerbs != 3 || r.SearchVerbs != 1 || r.GrepCalls != 1 || r.GrepBlocked != 1 || r.ASTContracts != 1 {
+		t.Fatalf("AgentRoles[builder] = %+v, want ast=3 search=1 grep=1 blocked=1 contracts=1", r)
+	}
+
+	// TagCohort Pre vs Post.
+	if sum.TagCohort == nil {
+		t.Fatal("TagCohort is nil")
+	}
+	pre, post := sum.TagCohort.Pre, sum.TagCohort.Post
+	if pre.ASTVerbs != 1 || pre.SearchVerbs != 1 || pre.GrepCalls != 2 || pre.GrepBlocked != 1 || pre.ASTContracts != 0 {
+		t.Fatalf("TagCohort.Pre = %+v, want ast=1 search=1 grep=2 blocked=1 contracts=0", pre)
+	}
+	if post.ASTVerbs != 6 || post.SearchVerbs != 2 || post.GrepCalls != 4 || post.GrepBlocked != 3 || post.ASTContracts != 3 {
+		t.Fatalf("TagCohort.Post = %+v, want ast=6 search=2 grep=4 blocked=3 contracts=3", post)
+	}
+
+	// Summary.Numbers() keys and WindowDeltas.Metrics propagation.
+	nums := sum.Numbers()
+	for k, want := range map[string]float64{
+		"C.ast_verbs.agy":     6,
+		"C.search_verbs.agy":  2,
+		"C.grep_blocked.agy":  3,
+		"C.ast_contracts.agy": 3,
+	} {
+		if nums[k] != want {
+			t.Errorf("Numbers()[%q] = %v, want %v", k, nums[k], want)
+		}
+	}
+	if sum.Deltas == nil {
+		t.Fatal("Deltas is nil")
+	}
+	for k, want := range map[string]MetricDelta{
+		"C.ast_verbs.agy":     {Current: 6, Previous: 1, Delta: 5},
+		"C.search_verbs.agy":  {Current: 2, Previous: 1, Delta: 1},
+		"C.grep_blocked.agy":  {Current: 3, Previous: 1, Delta: 2},
+		"C.ast_contracts.agy": {Current: 3, Previous: 0, Delta: 3},
+	} {
+		got, ok := sum.Deltas.Metrics[k]
+		if !ok || got != want {
+			t.Errorf("Deltas.Metrics[%q] = (%+v, ok=%v), want %+v", k, got, ok, want)
+		}
+	}
+
+	// Markdown, HTML, JSON, and WriteText rendering parity.
+	var mdBuf, htmlBuf, jsonBuf, txtBuf bytes.Buffer
+	if err := RenderMarkdownReport(&mdBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderMarkdownReport: %v", err)
+	}
+	if err := RenderReport(&htmlBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderReport: %v", err)
+	}
+	if err := RenderJSONReport(&jsonBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderJSONReport: %v", err)
+	}
+	sum.WriteText(&txtBuf)
+
+	md := mdBuf.String()
+	iAST := strings.Index(md, "| AST vs Search verbs (ast / search) | 6 / 2 |")
+	iSub := strings.Index(md, "| AST sub-verbs | --contracts:3, --skeleton:1, --slice:1, --symbol:1 |")
+	iGrep := strings.Index(md, "| Grep calls (allowed / blocked) | 1 / 3 |")
+	if iAST < 0 || iSub < 0 || iGrep < 0 || !(iAST < iSub && iSub < iGrep) {
+		t.Fatalf("markdown Second-Brain rows missing or misordered (ast=%d sub=%d grep=%d):\n%s", iAST, iSub, iGrep, md)
+	}
+	for _, want := range []string{
+		"| Role | Sessions | Tool calls | Tool error % | Hook denials | Search : grep | AST / Search (contracts) | PreInvocation timeouts |",
+		"| 3 / 1 (2) |",
+		"| 3 / 1 (1) |",
+		"| AST vs Search verbs (ast / search) | 1 / 1 | 6 / 2 |",
+		"| AST --contracts calls | 0 | 3 |",
+		"| Grep calls (allowed / blocked) | 1 / 1 | 1 / 3 |",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Markdown missing %q:\n%s", want, md)
+		}
+	}
+
+	html := htmlBuf.String()
+	for _, want := range []string{
+		"<td>AST sub-verbs</td><td>--contracts:3, --skeleton:1, --slice:1, --symbol:1</td>",
+		"<th>AST / Search (contracts)</th>",
+		"<td>3 / 1 (2)</td>",
+		"<td>3 / 1 (1)</td>",
+		"<td>AST vs Search verbs (ast / search)</td><td>1 / 1</td><td>6 / 2</td>",
+		"<td>AST --contracts calls</td><td>0</td><td>3</td>",
+		"<td>Grep calls (allowed / blocked)</td><td>1 / 1</td><td>1 / 3</td>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML missing %q", want)
+		}
+	}
+
+	txt := txtBuf.String()
+	for _, want := range []string{
+		"AST / search verbs",
+		"6 / 2",
+		"grep allowed / blocked",
+		"1 / 3",
+		"AST sub-verbs (agy) --contracts:3, --skeleton:1, --slice:1, --symbol:1",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("WriteText missing %q:\n%s", want, txt)
+		}
+	}
+
+	// Empty ASTSubverbs omits cleanly from JSON, prints "none" in Markdown, and omits line in WriteText.
+	sEmpty := openT(t, filepath.Join(t.TempDir(), "empty.db"))
+	if _, err := sEmpty.db.Exec(`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('E1', 'agy', ?, ?, ?)`,
+		root, tsPost, tsPost+5000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sEmpty.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES ('E1', 'e1', ?, 'tool', 'Bash')`, tsPost+10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sEmpty.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('E1', 'e1', 0, 'fyr search --refs')`); err != nil {
+		t.Fatal(err)
+	}
+	sumEmpty, err := sEmpty.Show(ShowOptions{Since: since, Now: now})
+	if err != nil {
+		t.Fatalf("Show(empty): %v", err)
+	}
+	if sumEmpty.C.ASTSubverbs != nil {
+		t.Fatalf("empty ASTSubverbs = %v, want nil", sumEmpty.C.ASTSubverbs)
+	}
+	if len(sumEmpty.Daily) != 1 || sumEmpty.Daily[0].ASTVerbs != nil || sumEmpty.Daily[0].GrepBlocked != nil || sumEmpty.Daily[0].SearchVerbs["agy"] != 1 {
+		t.Fatalf("empty Daily[0] = %+v, want nil ASTVerbs/GrepBlocked and SearchVerbs[agy]=1", sumEmpty.Daily)
+	}
+	var eJSON, eMD, eTxt bytes.Buffer
+	if err := RenderJSONReport(&eJSON, sumEmpty, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(eJSON.String(), `"ast_subverbs"`) {
+		t.Errorf("empty JSON unexpectedly contains ast_subverbs:\n%s", eJSON.String())
+	}
+	if err := RenderMarkdownReport(&eMD, sumEmpty, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(eMD.String(), "| AST sub-verbs | none |") {
+		t.Errorf("empty Markdown missing AST sub-verbs none row:\n%s", eMD.String())
+	}
+	sumEmpty.WriteText(&eTxt)
+	if strings.Contains(eTxt.String(), "AST sub-verbs (") {
+		t.Errorf("empty WriteText unexpectedly printed AST sub-verbs line:\n%s", eTxt.String())
 	}
 }

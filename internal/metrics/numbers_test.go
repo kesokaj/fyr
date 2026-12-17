@@ -37,6 +37,11 @@ func TestNumbersOnly(t *testing.T) {
 	if _, ok := sum.Numbers()["B.sessions_over_context_target.agy"]; ok {
 		t.Error("a null over-target count is present (must be absent, never 0)")
 	}
+	for _, k := range []string{"C.ast_verbs.agy", "C.search_verbs.agy", "C.grep_blocked.agy", "C.ast_contracts.agy"} {
+		if _, ok := n[k]; !ok {
+			t.Errorf("Numbers() missing proof-layer key %q", k)
+		}
+	}
 }
 
 // A snapshot reads a copy: the store's directory gains no -wal or -shm and
