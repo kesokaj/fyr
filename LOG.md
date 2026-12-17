@@ -4,6 +4,7 @@
 
 ## 2026-12-17
 
+- 16:05 · [dream] queued 2 proposals (add linux-provisioning skill for defensive bash host setup and hardened systemd units) (PROPOSAL-2026-12-17-1605-dream-harness-add-linux-provisioning-skill-for-d)
 - 16:05 · [dream] queued 2 proposals (gate wave ordering on baseline fyr check and commit log.md after fyr close) (PROPOSAL-2026-12-17-1605-dream-harness-gate-wave-ordering-on-baseline-fyr)
 - 16:05 · [dream] queued honor ~/.config/shells/env.sh dot-directory paths to keep $home clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
 - 15:10 · [release] Released v11.7.6 — v11.7.5 backlog clearance: Reinstall CGO_ENABLED=0 debug/buildinfo regression tests & comment, TDD.md header date sync, and TODO.md cleanup (CHANGE-2026-12-17-1510-release-v11-7-6)

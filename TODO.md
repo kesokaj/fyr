@@ -18,4 +18,6 @@
 - 2026-12-17 · [harness/procedure] Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
 - 2026-12-17 · [harness/memory] Honor ~/.config/shells/env.sh dot-directory paths to keep $HOME clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
 - 2026-12-17 · [harness/procedure] Gate wave ordering on baseline fyr check and commit LOG.md after fyr close (PROPOSAL-2026-12-17-1605-dream-harness-gate-wave-ordering-on-baseline-fyr)
+- 2026-12-17 · [harness/proposal] draft skills for dave-bootstrap (PROPOSAL-2026-12-17-1605-dream-harness-draft-skills-for-dave-bootstrap)
+- 2026-12-17 · [harness/skill] Add linux-provisioning skill for defensive Bash host setup and hardened systemd units (PROPOSAL-2026-12-17-1605-dream-harness-add-linux-provisioning-skill-for-d)
 <!-- fyr:auto-proposals:end -->
