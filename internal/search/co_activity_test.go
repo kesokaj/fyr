@@ -574,3 +574,83 @@ func TestCoActivityExcludesScratchAndGCPrunesSentinels(t *testing.T) {
 		t.Errorf("RecordStopCoActivity on empty repo = %v, want nil", err)
 	}
 }
+
+func TestCoActivityGCDeletesLegacyIgnoredPaths(t *testing.T) {
+	t.Parallel()
+	st, err := openStore(filepath.Join(t.TempDir(), "search.db"), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+
+	const now = int64(1_760_000_000)
+	recent := now - 60
+
+	type seedCase struct {
+		fileA, fileB, kind string
+		wantSurvive        bool
+	}
+	cases := []seedCase{
+		// Ignored paths in file_a position (must be deleted despite fresh timestamp & high count).
+		{".agents/scratch", "tracked.go", "co_modified", false},
+		{".agents/scratch/foo.txt", "tracked.go", "co_modified", false},
+		{".git", "tracked.go", "co_read", false},
+		{".git/HEAD", "tracked.go", "co_read", false},
+		{"node_modules", "tracked.go", "co_modified", false},
+		{"node_modules/pkg/index.js", "tracked.go", "co_modified", false},
+		{"web/node_modules/pkg/index.js", "tracked.go", "co_read", false},
+		// Ignored paths in file_b position (must also be deleted).
+		{"tracked.go", ".agents/scratch", "co_modified", false},
+		{"tracked.go", ".agents/scratch/foo.txt", "co_read", false},
+		{"tracked.go", ".git", "co_modified", false},
+		{"tracked.go", ".git/HEAD", "co_read", false},
+		{"tracked.go", "node_modules", "co_read", false},
+		{"tracked.go", "node_modules/pkg/index.js", "co_modified", false},
+		{"tracked.go", "web/node_modules/pkg/index.js", "co_modified", false},
+		// Lookalike and valid tracked rows (must NOT be deleted).
+		{".agents/scratchpad.md", "pkg/a.go", "co_modified", true},
+		{"pkg/a.go", ".agents/scratchpad.md", "co_read", true},
+		{".gitignore", "pkg/b.go", "co_modified", true},
+		{"pkg/b.go", ".gitignore", "co_read", true},
+		{"nodeXmodules/x.js", "pkg/c.go", "co_modified", true},
+		{"pkg/c.go", "nodeXmodules/x.js", "co_read", true},
+		{"node-modules/x.js", "pkg/d.go", "co_modified", true},
+		{"pkg/d.go", "node-modules/x.js", "co_read", true},
+		{"NODE_MODULES/x.js", "pkg/e.go", "co_modified", true},
+		{"pkg/e.go", "NODE_MODULES/x.js", "co_read", true},
+		{"internal/my_node_modules_helper.go", "pkg/f.go", "co_modified", true},
+		{"pkg/f.go", "internal/my_node_modules_helper.go", "co_read", true},
+		{"a.go", "b.go", "co_modified", true},
+	}
+
+	for _, tc := range cases {
+		if _, err := st.db.Exec(
+			`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES (?, ?, ?, 10, ?)`,
+			tc.fileA, tc.fileB, tc.kind, recent,
+		); err != nil {
+			t.Fatalf("seed (%s, %s, %s): %v", tc.fileA, tc.fileB, tc.kind, err)
+		}
+	}
+
+	if err := st.gc(now); err != nil {
+		t.Fatalf("st.gc(now): %v", err)
+	}
+	// Verify second GC pass is idempotent.
+	if err := st.gc(now); err != nil {
+		t.Fatalf("second st.gc(now): %v", err)
+	}
+
+	for _, tc := range cases {
+		want := 0
+		if tc.wantSurvive {
+			want = 1
+		}
+		got := count(t, st.db,
+			`SELECT count(*) FROM co_activity WHERE file_a = ? AND file_b = ? AND kind = ?`,
+			tc.fileA, tc.fileB, tc.kind,
+		)
+		if got != want {
+			t.Errorf("co_activity(%q, %q, %q) count = %d, want %d", tc.fileA, tc.fileB, tc.kind, got, want)
+		}
+	}
+}

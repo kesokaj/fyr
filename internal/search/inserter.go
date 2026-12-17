@@ -106,6 +106,13 @@ WHERE MAX(COALESCE(updated_at, 0), COALESCE(planned_compact_at, 0)) < ?
   AND NOT EXISTS (SELECT 1 FROM vet_history v WHERE v.conversation_id = session_meta.conversation_id)
   AND NOT EXISTS (SELECT 1 FROM watchdog_ring w WHERE w.conversation_id = session_meta.conversation_id)`, []any{sessCut}},
 		{`DELETE FROM co_activity WHERE (updated_at < ? AND count <= 2) OR updated_at < ?`, []any{weakCut, maxCut}},
+		{`DELETE FROM co_activity
+WHERE file_a = '.agents/scratch' OR file_a GLOB '.agents/scratch/*'
+   OR file_b = '.agents/scratch' OR file_b GLOB '.agents/scratch/*'
+   OR file_a = '.git' OR file_a GLOB '.git/*'
+   OR file_b = '.git' OR file_b GLOB '.git/*'
+   OR INSTR('/' || file_a || '/', '/node_modules/') > 0
+   OR INSTR('/' || file_b || '/', '/node_modules/') > 0`, nil},
 	}
 	for _, st := range stmts {
 		if _, err := s.db.ExecContext(ctx, st.q, st.args...); err != nil {

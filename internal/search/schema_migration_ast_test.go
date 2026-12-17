@@ -1272,6 +1272,11 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-95d.go', 'b.go', 'co_modified', 3, %d)`, now-95*day),
 		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-old.go', 'b.go', 'co_modified', 99, %d)`, now-180*day-1),
 		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('strong-boundary.go', 'b.go', 'co_modified', 3, %d)`, now-180*day),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('.agents/scratch/legacy.txt', 'b.go', 'co_modified', 12, %d)`, now-60),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('b.go', '.git/HEAD', 'co_read', 12, %d)`, now-60),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('web/node_modules/pkg/index.js', 'b.go', 'co_modified', 12, %d)`, now-60),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('.agents/scratchpad.md', 'b.go', 'co_modified', 12, %d)`, now-60),
+		fmt.Sprintf(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('nodeXmodules/x.js', 'b.go', 'co_modified', 12, %d)`, now-60),
 	} {
 		if _, err := st.db.Exec(stmt); err != nil {
 			t.Fatalf("seed behavioral (%s): %v", stmt, err)
@@ -1342,6 +1347,11 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		{"co_activity", "file_a", "strong-95d.go", 1},
 		{"co_activity", "file_a", "strong-old.go", 0},
 		{"co_activity", "file_a", "strong-boundary.go", 1},
+		{"co_activity", "file_a", ".agents/scratch/legacy.txt", 0},
+		{"co_activity", "file_b", ".git/HEAD", 0},
+		{"co_activity", "file_a", "web/node_modules/pkg/index.js", 0},
+		{"co_activity", "file_a", ".agents/scratchpad.md", 1},
+		{"co_activity", "file_a", "nodeXmodules/x.js", 1},
 	} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tc.tbl+` WHERE `+tc.col+` = ?`, tc.id); n != tc.want {
 			t.Errorf("%s[%s=%q] count = %d, want %d", tc.tbl, tc.col, tc.id, n, tc.want)
