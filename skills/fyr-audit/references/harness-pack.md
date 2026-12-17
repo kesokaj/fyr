@@ -55,7 +55,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 
 - **Scope:** `cmd/fyr/` and installer/CLI/eval/gate/check/isolate packages discovered dynamically by `preflight_scan.py`, `embed.go`, `go.mod`, `features/`, `SPEC-fyr-delivery`, `SPEC-fyr-eval`, `statedir_test.go`, `arch_fitness_test.go`, `funclen_test.go`, and README command table.
 - **Baseline (Phase 0):**
-  - `gofmt -l cmd internal` and `go vet ./...`
+  - `test -z "$(gofmt -l .)"` and `go vet ./...`
   - `go test -race -timeout 30m ./...`
   - `go test . -run 'TestEmbedHoldsOnlyTrackedFiles|TestFunctionLength|TestStateDirHasOneHome|TestEmbeddedPlanEqualsCheckout' -v`
   - `go test ./internal/watch -run TestWatch -v`

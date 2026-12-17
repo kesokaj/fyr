@@ -67,7 +67,7 @@ Computes atomic install plans, lints customizations, and tracks `~/.config/fyr/s
 Implements: M6 · Spec: `SPEC-fyr-delivery` (`fyr record get SPEC-fyr-delivery`) · Rules: `AGENTS.md` § Rules for working here
 
 - **Install plan:** `internal/harness/plan.go` installs `~/.gemini/config/{rules,skills,agents,workflows}/` (including `phase_loop.py`, `review_parallel.py`, `release_gate.py`, `audit_parallel.py`, `fyr_workflow_lib.py`), `~/.gemini/config/hooks.json` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`), and `~/.local/bin/fyr`, pruning orphaned files on upgrade.
-- **Rebuild vs copy:** Checkout installs rebuild via `go build`. Plain copies without `.git` and release binaries copy the running binary.
+- **Rebuild vs copy:** Checkout installs rebuild via `CGO_ENABLED=0 go build`. Plain copies without `.git` and release binaries copy the running binary.
 - **Lint & updates:** `internal/harness/inventory.go` and `frontmatter.go` reject flat `agents/*.md`, `> 140`-char skill descriptions, `> 1,024`-char agent descriptions, invalid names, and permission keys. Release updates verify `SHA256SUMS` over HTTPS; checkout updates refuse dirty trees.
 
 ## T7 — The brain store

@@ -1829,13 +1829,17 @@ for n in tree.body:
         if any(t.startswith("_") and not t.startswith("_wf") and not t.startswith("_CONVERSATION") for t in targets):
             keep.append(n)
     elif isinstance(n, ast.FunctionDef) and n.name in (
-        "_os_ancestor_symlinks", "_is_realpath_clean", "_redact_key_blocks", "_redact_text",
+        "_os_ancestor_symlinks", "_is_realpath_clean", "_redact_text",
         "_mkdir_0700_no_symlink", "_write_temp_file", "_place_artifact_atomic", "_write_external_artifact",
     ):
         keep.append(n)
 mod = ast.Module(body=keep, type_ignores=[])
 errors = []
-ns = {"errno": errno, "os": os, "re": re, "stat": stat, "sys": sys, "log": lambda msg: errors.append(msg)}
+import importlib.util as _iu
+_lib_spec = _iu.spec_from_file_location("fyr_workflow_lib", os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "fyr_workflow_lib.py"))
+_wf_mod = _iu.module_from_spec(_lib_spec)
+_lib_spec.loader.exec_module(_wf_mod)
+ns = {"errno": errno, "os": os, "re": re, "stat": stat, "sys": sys, "_wf": _wf_mod, "log": lambda msg: errors.append(msg)}
 exec(compile(mod, sys.argv[1], "exec"), ns)
 
 orig_mkdir = os.mkdir
@@ -2782,19 +2786,16 @@ finally:
 		safeCrossLine := "tok" + "en:\nNextLineSafe"
 
 		const pyYamlRedactTest = `
-import ast, re, sys
+import ast, importlib.util, os, re, sys
 sys.dont_write_bytecode = True
+lib_path = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "fyr_workflow_lib.py")
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
 src = open(sys.argv[1], "r", encoding="utf-8").read()
 tree = ast.parse(src, sys.argv[1])
-keep = []
-for n in tree.body:
-    if isinstance(n, ast.Assign):
-        names = [t.id for t in n.targets if isinstance(t, ast.Name)]
-        if any(name in ("_PEM_BEG", "_PEM_END", "_PRIV_KEY", "_PEM_OPEN_RE", "_PEM_CLOSE_RE", "_ASSIGN_KEY", "_REDACT_PATTERNS") for name in names):
-            keep.append(n)
-    elif isinstance(n, ast.FunctionDef) and n.name in ("_redact_key_blocks", "_redact_text"):
-        keep.append(n)
-ns = {"re": re}
+keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_redact_text"]
+ns = {"re": re, "_wf": wf}
 exec(compile(ast.Module(body=keep, type_ignores=[]), sys.argv[1], "exec"), ns)
 rt = ns["_redact_text"]
 
@@ -2953,22 +2954,19 @@ printf '{"conversation_id":"dp1","status":"SUCCESS","denied_actions":[],"structu
 			t.Skip("python3 not installed")
 		}
 		const pyR3 = `
-import ast, os, re, sys
+import ast, importlib.util, os, re, sys
+sys.dont_write_bytecode = True
+lib_path = os.path.join(os.path.dirname(os.path.abspath(sys.argv[1])), "fyr_workflow_lib.py")
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     src = f.read()
 tree = ast.parse(src, sys.argv[1])
-ns = {"os": os, "re": re}
-keep_assign = {
-    "_PEM_BEG", "_PEM_END", "_PRIV_KEY", "_PEM_OPEN_RE", "_PEM_CLOSE_RE",
-    "_ASSIGN_KEY", "_SENSITIVE_KEY_RE", "_REDACT_PATTERNS",
-}
-keep_fn = {"_redact_key_blocks", "_redact_text", "_redact_value"}
+ns = {"os": os, "re": re, "_wf": wf}
+keep_fn = {"_redact_text", "_redact_value"}
 for node in tree.body:
-    if isinstance(node, ast.Assign):
-        names = {t.id for t in node.targets if isinstance(t, ast.Name)}
-        if names & keep_assign:
-            exec(compile(ast.Module(body=[node], type_ignores=[]), sys.argv[1], "exec"), ns)
-    elif isinstance(node, ast.FunctionDef) and node.name in keep_fn:
+    if isinstance(node, ast.FunctionDef) and node.name in keep_fn:
         exec(compile(ast.Module(body=[node], type_ignores=[]), sys.argv[1], "exec"), ns)
 
 redact_text = ns["_redact_text"]

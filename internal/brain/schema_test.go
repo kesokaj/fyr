@@ -87,6 +87,32 @@ func TestNewerSchemaRefused(t *testing.T) {
 	}
 }
 
+// A corrupted store with a negative PRAGMA user_version is rejected cleanly
+// without a slice-bounds panic.
+func TestNegativeSchemaRefused(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	p := Path(home)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", "file:"+p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`PRAGMA user_version = -1`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if _, err := List(Options{Home: home, Global: true}, ListFilter{}); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("negative schema List err = %v, want negative-version error", err)
+	}
+	if _, _, err := ReadScope(home, home); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("negative schema ReadScope err = %v, want negative-version error", err)
+	}
+}
+
 // D16: a project whose trail is still files refuses every record verb and
 // names the command; a migrated project (trail.jsonl present) does not.
 func TestUnmigratedProjectRefused(t *testing.T) {

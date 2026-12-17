@@ -1080,11 +1080,15 @@ async def _run_native_stage(spec):
         reason = _wf.safe_err_reason(exc)
         log(f"[{spec['stage']}] native {spec['type_name']} call failed ({reason}); failing closed")
         return _stage_error_result(spec, reason, raised=True)
+    finally:
+        _wf.scrub_artifact_file(spec["artifact"])
     validated, err = _validate_stage_result(raw, spec)
     if validated is None:
         safe_err = _wf.safe_err_reason(err)
         log(f"[{spec['stage']}] native invalid result ({safe_err}); failing closed")
         return _stage_error_result(spec, safe_err, raised=False)
+    if validated["artifact_path"] != spec["artifact"]:
+        _wf.scrub_artifact_file(validated["artifact_path"])
     return validated
 
 

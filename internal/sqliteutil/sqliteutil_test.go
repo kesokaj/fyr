@@ -203,6 +203,12 @@ func TestTempDBReadWriteAndUserVersion(t *testing.T) {
 	if err != nil || ver != 7 {
 		t.Fatalf("UserVersion = %d (%v), want 7", ver, err)
 	}
+	if _, err := db.Exec(`PRAGMA user_version = -1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := UserVersion(context.Background(), db); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("UserVersion on negative version = %v, want negative-version error", err)
+	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}

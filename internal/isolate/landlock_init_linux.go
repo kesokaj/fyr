@@ -133,21 +133,17 @@ var (
 )
 
 func capgetSyscall(hdr *capUserHeader, data *[2]capUserData) syscall.Errno {
-	_, _, errno := landlockSyscall(syscall.SYS_CAPGET, uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
-	return errno
-}
-
-func capsetSyscall(hdr *capUserHeader, data *[2]capUserData) syscall.Errno {
-	_, _, errno := landlockSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
+	_, _, errno := syscall.Syscall(syscall.SYS_CAPGET, uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
 	return errno
 }
 
 // dropCapabilities clears ambient caps, drops the bounding set, locks
-// SECBIT_NOROOT, and zeroes CapEff/CapPrm/CapInh via capset(v3) before exec.
+// SECBIT_NOROOT, zeroes CapEff/CapPrm/CapInh via capset(v3), and disables
+// dumpability (PR_SET_DUMPABLE=0) across all OS threads before exec.
 // EPERM on bounding-set or securebits calls is tolerated only when running
 // unprivileged without CAP_SETPCAP; root and CAP_SETPCAP holders fail closed.
 func dropCapabilities() error {
-	if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrCapAmbient, llPrCapAmbientClearAll, 0, 0, 0, 0); errno != 0 {
+	if _, _, errno := landlockAllThreadsSyscall6(syscall.SYS_PRCTL, llPrCapAmbient, llPrCapAmbientClearAll, 0, 0, 0, 0); errno != 0 {
 		return fmt.Errorf("clear ambient caps: %w", errno)
 	}
 	hasSetpcap, err := hasEffectiveCap(llCapSetpcap)
@@ -161,7 +157,10 @@ func dropCapabilities() error {
 	if err := setNoRootSecurebit(strict); err != nil {
 		return err
 	}
-	return clearProcessCaps()
+	if err := clearProcessCaps(); err != nil {
+		return err
+	}
+	return disableDumpable()
 }
 
 func hasEffectiveCap(capBit uint) (bool, error) {
@@ -189,7 +188,7 @@ func dropBoundingSet(strict bool) error {
 		if r1 == 0 {
 			continue
 		}
-		if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrCapBsetDrop, capNum, 0, 0, 0, 0); errno != 0 {
+		if _, _, errno := landlockAllThreadsSyscall6(syscall.SYS_PRCTL, llPrCapBsetDrop, capNum, 0, 0, 0, 0); errno != 0 {
 			if errno == syscall.EPERM && !strict {
 				return nil
 			}
@@ -208,7 +207,7 @@ func setNoRootSecurebit(strict bool) error {
 	if want == cur {
 		return nil
 	}
-	if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrSetSecurebits, want, 0, 0, 0, 0); errno != 0 {
+	if _, _, errno := landlockAllThreadsSyscall6(syscall.SYS_PRCTL, llPrSetSecurebits, want, 0, 0, 0, 0); errno != 0 {
 		if errno == syscall.EPERM && !strict {
 			return nil
 		}
@@ -222,6 +221,13 @@ func clearProcessCaps() error {
 	var zero [2]capUserData
 	if errno := capSetFn(&hdr, &zero); errno != 0 {
 		return fmt.Errorf("capset zero: %w", errno)
+	}
+	return nil
+}
+
+func disableDumpable() error {
+	if _, _, errno := landlockAllThreadsSyscall6(syscall.SYS_PRCTL, llPrSetDumpable, 0, 0, 0, 0, 0); errno != 0 {
+		return fmt.Errorf("prctl PR_SET_DUMPABLE=0: %w", errno)
 	}
 	return nil
 }

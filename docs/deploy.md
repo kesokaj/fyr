@@ -17,7 +17,7 @@ Clone `git@github.com:kesokaj/fyr.git` (or HTTPS `https://github.com/kesokaj/fyr
 
 ```bash
 test -z "$(gofmt -l .)" && go vet ./... && go test -race -timeout 30m ./...
-go build ./cmd/fyr
+CGO_ENABLED=0 go build ./cmd/fyr
 go run ./cmd/fyr install --home .agents/scratch/home   # scratch install
 ```
 

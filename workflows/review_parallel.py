@@ -318,6 +318,8 @@ def _finalize_native_review(raw, item):
         safe_err = _wf.safe_err_reason(err)
         log(f"[{item['lens']}] native invalid result ({safe_err}); failing closed")
         return _review_error_result(item, safe_err, raised=False)
+    if validated["artifact_path"] != item["artifact"]:
+        _wf.scrub_artifact_file(validated["artifact_path"])
     return validated
 
 
@@ -381,6 +383,8 @@ async def _run_one(item):
                 reason = _wf.safe_err_reason(exc)
                 log(f"[{item['lens']}] native explorer call failed ({reason}); failing closed")
                 return _review_error_result(item, reason, raised=True)
+            finally:
+                _wf.scrub_artifact_file(item["artifact"])
             return _finalize_native_review(raw, item)
 
     async def _native_fallback():
@@ -393,6 +397,8 @@ async def _run_one(item):
             reason = _wf.safe_err_reason(exc)
             log(f"[{item['lens']}] native {item['type_name']} call failed ({reason}); failing closed")
             return _review_error_result(item, reason, raised=True)
+        finally:
+            _wf.scrub_artifact_file(item["artifact"])
         return _finalize_native_review(raw, item)
 
     return await runner.run(

@@ -220,6 +220,23 @@ func TestSchemaV15ToV16(t *testing.T) {
 	}
 }
 
+func TestNegativeSchemaRefused(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "metrics.db")
+	s := openT(t, dbPath)
+	if _, err := s.db.Exec(`UPDATE meta SET value = '-1' WHERE key = 'schema'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if bad, err := Open(dbPath); err == nil {
+		bad.Close()
+		t.Fatal("Open accepted negative schema -1")
+	}
+}
+
 func jsonInt64(v int64) string {
 	b, _ := json.Marshal(v)
 	return string(b)

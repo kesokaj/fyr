@@ -338,7 +338,7 @@ func readSchemaVersion(q rowQuerier, path string) (int, bool, error) {
 		return 0, false, fmt.Errorf("metrics: %s: %w", path, err)
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil {
+	if err != nil || n < 0 {
 		return 0, false, fmt.Errorf("metrics: %s: unreadable schema %q", path, v)
 	}
 	return n, true, nil

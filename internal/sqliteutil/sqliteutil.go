@@ -111,11 +111,15 @@ func BoolInt(b bool) int {
 	return 0
 }
 
-// UserVersion reads SQLite's PRAGMA user_version from q.
+// UserVersion reads SQLite's PRAGMA user_version from q and rejects negative
+// versions from corrupted or tampered databases.
 func UserVersion(ctx context.Context, q RowQuerier) (int, error) {
 	var v int
 	if err := q.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&v); err != nil {
 		return 0, err
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("sqliteutil: invalid negative user_version %d", v)
 	}
 	return v, nil
 }

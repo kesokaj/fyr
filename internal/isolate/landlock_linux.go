@@ -22,6 +22,7 @@ const (
 
 	llCreateRulesetVersion = 1 << 0
 	llRulePathBeneath      = 1
+	llPrSetDumpable        = 4
 	llPrCapBsetRead        = 23
 	llPrCapBsetDrop        = 24
 	llPrGetSecurebits      = 27
@@ -115,7 +116,7 @@ func applyLandlock(p Policy) error {
 	handled := abiMask(abi)
 	var attr [8]byte
 	binary.NativeEndian.PutUint64(attr[:], handled)
-	rsFD, _, errno := landlockSyscall(sysLandlockCreateRuleset, uintptr(unsafe.Pointer(&attr[0])), uintptr(len(attr)), 0)
+	rsFD, errno := landlockCreateRuleset(&attr)
 	if errno != 0 {
 		return fmt.Errorf("landlock create ruleset: %w", errno)
 	}
@@ -126,15 +127,25 @@ func applyLandlock(p Policy) error {
 	if err := addPathRules(int(rsFD), p.ROPaths, llROMask&handled); err != nil {
 		return err
 	}
-	_, _, errno = landlockSyscall6(syscall.SYS_PRCTL, llPrSetNoNewPrivs, 1, 0, 0, 0, 0)
+	_, _, errno = landlockAllThreadsSyscall6(syscall.SYS_PRCTL, llPrSetNoNewPrivs, 1, 0, 0, 0, 0)
 	if errno != 0 {
 		return fmt.Errorf("prctl NO_NEW_PRIVS: %w", errno)
 	}
-	_, _, errno = landlockSyscall(sysLandlockRestrictSelf, uintptr(rsFD), 0, 0)
+	_, _, errno = landlockAllThreadsSyscall(sysLandlockRestrictSelf, uintptr(rsFD), 0, 0)
 	if errno != 0 {
 		return fmt.Errorf("landlock restrict self: %w", errno)
 	}
 	return nil
+}
+
+func landlockCreateRuleset(attr *[8]byte) (uintptr, syscall.Errno) {
+	rsFD, _, errno := syscall.Syscall(sysLandlockCreateRuleset, uintptr(unsafe.Pointer(&attr[0])), uintptr(len(attr)), 0)
+	return rsFD, errno
+}
+
+func landlockAddPathRule(rsFD int, pb *[12]byte) syscall.Errno {
+	_, _, errno := syscall.Syscall6(sysLandlockAddRule, uintptr(rsFD), llRulePathBeneath, uintptr(unsafe.Pointer(&pb[0])), 0, 0, 0)
+	return errno
 }
 
 func addPathRules(rsFD int, paths []string, access uint64) error {
@@ -169,8 +180,7 @@ func addOnePathRule(rsFD int, path string, access uint64) error {
 	var pb [12]byte
 	binary.NativeEndian.PutUint64(pb[0:8], access)
 	binary.NativeEndian.PutUint32(pb[8:12], uint32(fd))
-	_, _, errno := landlockSyscall6(sysLandlockAddRule, uintptr(rsFD), llRulePathBeneath, uintptr(unsafe.Pointer(&pb[0])), 0, 0, 0)
-	if errno != 0 {
+	if errno := landlockAddPathRule(rsFD, &pb); errno != 0 {
 		return fmt.Errorf("landlock add rule %s: %w", resolved, errno)
 	}
 	return nil

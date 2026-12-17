@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -502,6 +503,18 @@ func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
 	// every exported step must have its parent session in the same export snapshot (no torn reads).
 	stop := make(chan struct{})
 	writerErr := make(chan error, 1)
+	var stopOnce sync.Once
+	var drainErr error
+	stopWriter := func() error {
+		stopOnce.Do(func() {
+			close(stop)
+			drainErr = <-writerErr
+		})
+		return drainErr
+	}
+	t.Cleanup(func() {
+		_ = stopWriter()
+	})
 	go func() {
 		defer close(writerErr)
 		for i := 1; i <= 80; i++ {
@@ -536,12 +549,10 @@ func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		out := filepath.Join(dir, "conc-"+strconv.Itoa(i)+".jsonl")
 		if err := s.Export(out); err != nil {
-			close(stop)
 			t.Fatalf("Export #%d: %v", i, err)
 		}
 		f, err := os.Open(out)
 		if err != nil {
-			close(stop)
 			t.Fatal(err)
 		}
 		sessions := map[string]bool{}
@@ -554,7 +565,6 @@ func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
 			}
 			if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
 				f.Close()
-				close(stop)
 				t.Fatalf("unmarshal: %v", err)
 			}
 			switch line.Table {
@@ -568,20 +578,21 @@ func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
 				}
 			}
 		}
+		scanErr := sc.Err()
 		f.Close()
+		if scanErr != nil {
+			t.Fatalf("export #%d scanner: %v", i, scanErr)
+		}
 		if len(sessions) != len(steps) {
-			close(stop)
 			t.Fatalf("export #%d torn snapshot: %d sessions vs %d steps", i, len(sessions), len(steps))
 		}
 		for sid := range steps {
 			if !sessions[sid] {
-				close(stop)
 				t.Fatalf("export #%d torn snapshot: step for %q missing session", i, sid)
 			}
 		}
 	}
-	close(stop)
-	if err := <-writerErr; err != nil {
+	if err := stopWriter(); err != nil {
 		t.Fatalf("concurrent writer: %v", err)
 	}
 }

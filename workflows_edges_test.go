@@ -2990,14 +2990,12 @@ land_env = wf.headless_env(base_env={"PATH": "/usr/bin", "GIT_DIR": "/evil", "GI
 assert "GIT_CONFIG_GLOBAL" not in land_env and "GIT_CONFIG_NOSYSTEM" not in land_env and "GIT_DIR" not in land_env
 assert land_env["GIT_TERMINAL_PROMPT"] == "0" and land_env["GIT_NO_LAZY_FETCH"] == "1"
 
-# audit_parallel._redact_text delegates to _wf.redact_text when loaded, AND standalone fallback handles NUL variants:
+# audit_parallel._redact_text delegates directly to _wf.redact_text (including NUL variants):
 tree = ast.parse(open(audit_path, encoding="utf-8").read(), audit_path)
-keep_assign = {"_PEM_BEG", "_PEM_END", "_PRIV_KEY", "_PEM_OPEN_RE", "_PEM_CLOSE_RE", "_ASSIGN_KEY", "_REDACT_PATTERNS"}
-keep_fn = {"_redact_key_blocks", "_redact_text", "_resolve_headless_cwd"}
+keep_fn = {"_redact_text", "_resolve_headless_cwd"}
 body = [
     n for n in tree.body
-    if (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in keep_assign for t in n.targets))
-    or (isinstance(n, ast.FunctionDef) and n.name in keep_fn)
+    if isinstance(n, ast.FunctionDef) and n.name in keep_fn
 ]
 # Delegated mode:
 called = []
@@ -3017,12 +3015,9 @@ assert ns_del["_resolve_headless_cwd"](good_dir + "\n", good_dir) is None
 assert ns_del["_resolve_headless_cwd"]("~otheruser", good_dir) is None
 assert ns_del["_resolve_headless_cwd"](123, good_dir) is None
 
-# Standalone mode (no _wf):
-ns_solo = {"os": os, "re": re}
-exec(compile(ast.Module(body=body, type_ignores=[]), audit_path, "exec"), ns_solo)
 for raw, needle in ((pw_nul, "topsecret99"), (br_sp_nul, "tokNul123456"), (pem_nul_sp, "MIIEvAIBADANBgkqh"), (combo, "liveSecretToken1234567890abcd")):
-    got = ns_solo["_redact_text"](raw)
-    assert needle not in got and "[REDACTED]" in got, f"standalone _redact_text missed {raw!r} -> {got!r}"
+    got = ns_del["_redact_text"](raw)
+    assert needle not in got and "[REDACTED]" in got, f"delegated _redact_text missed {raw!r} -> {got!r}"
 `
 		if out, err := exec.Command("python3", "-B", "-c", pySec2, absLib, absAudit, outsideCwd).CombinedOutput(); err != nil {
 			t.Fatalf("Round 2 redaction / isolation unit checks failed: %v\n%s", err, out)
@@ -5743,7 +5738,6 @@ shift
 printf '%s\n' "$!" > "`+filepath.Join(pidDir, "agy_grandchild.pid")+`"
 sleep 60
 `)
-	hangFyr := filepath.Join(binDir, "fyr")
 	writeFakeBin(t, binDir, "fyr", `if [ "$1" = "hang-test" ]; then
   (
     trap '' TERM
@@ -5774,7 +5768,6 @@ else
   yes "oooooooooooooooooooooooooooooooo"
 fi
 `)
-	_ = hangFyr
 
 	const pySubprocCheck = `
 import ast, asyncio, importlib.util, os, sys, time

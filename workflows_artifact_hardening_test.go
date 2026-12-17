@@ -255,3 +255,164 @@ assert wf.valid_model_id("models/\tflash") == ""
 		t.Fatalf("TestWorkflowArtifactDirFDAndTierAliasParity failed: %v\n%s", err, out)
 	}
 }
+
+func TestWorkflowNativeArtifactScrubAndAuditReadCap(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absReview, err := filepath.Abs("workflows/review_parallel.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absRelease, err := filepath.Abs("workflows/release_gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absAudit, err := filepath.Abs("workflows/audit_parallel.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+
+	const pyScrubTest = `
+import ast, importlib.util, os, stat, sys
+sys.dont_write_bytecode = True
+lib_path, review_path, release_path, audit_path, base = sys.argv[1:6]
+
+def _attr_chain(expr):
+    parts = []
+    cur = expr
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return ""
+
+# 1. AST: scrub_artifact_file & _scrub_existing_artifact_fd use dir_fd and zero banned string-path ops.
+lib_tree = ast.parse(open(lib_path, encoding="utf-8").read(), lib_path)
+lib_fns = {n.name: n for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
+banned_ops = {"os.path.islink", "os.path.isdir", "os.path.lexists"}
+for name in ("scrub_artifact_file", "_scrub_existing_artifact_fd"):
+    assert name in lib_fns, f"missing {name}"
+    for node in ast.walk(lib_fns[name]):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name):
+                assert node.func.id != "open", f"{name} must not call bare open()"
+            assert _attr_chain(node.func) not in banned_ops, f"{name} used banned path op"
+
+# 2. AST: review_parallel.py and release_gate.py call _wf.scrub_artifact_file in finally blocks.
+for wf_path, want_count in ((review_path, 2), (release_path, 1)):
+    src = open(wf_path, encoding="utf-8").read()
+    tree = ast.parse(src, wf_path, feature_version=(3, 10)) if hasattr(ast, "parse") else ast.parse(src, wf_path)
+    finally_calls = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try) and node.finalbody:
+            for sub in node.finalbody:
+                for call in ast.walk(sub):
+                    if isinstance(call, ast.Call) and _attr_chain(call.func) == "_wf.scrub_artifact_file":
+                        finally_calls += 1
+    assert finally_calls >= want_count, f"{wf_path}: expected >= {want_count} finally scrub calls, got {finally_calls}"
+
+# 3. Functional: scrub_artifact_file redacts secrets, ignores missing dirs, skips symlinks and > 8 MiB files.
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+def _in_dir(path, fn):
+    orig = os.getcwd()
+    try:
+        os.chdir(path)
+        return fn()
+    finally:
+        os.chdir(orig)
+
+secret_tok = "".join(["gh", "p_", "A" * 36])
+goc_tok = "".join(["GOC", "SPX-", "AbCdEfGhIjKlMnOpQrStUvWxYz12"])
+
+ws_empty = os.path.join(base, "ws-empty")
+os.makedirs(ws_empty, exist_ok=True)
+_in_dir(ws_empty, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-empty.md"))
+assert not os.path.exists(os.path.join(ws_empty, ".agents")), "scrub_artifact_file must not create missing .agents dir"
+
+ws = os.path.join(base, "ws-scrub")
+adir = os.path.join(ws, ".agents", "scratch", "agents")
+os.makedirs(adir, exist_ok=True)
+art = os.path.join(adir, "reviewer-native.md")
+with open(art, "w", encoding="utf-8") as fh:
+    fh.write(f"finding token={secret_tok} client={goc_tok}\n")
+_in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-native.md"))
+body = open(art, encoding="utf-8").read()
+assert secret_tok not in body and goc_tok not in body and "[REDACTED]" in body, f"not scrubbed: {body!r}"
+assert stat.S_IMODE(os.stat(art).st_mode) == 0o600
+assert [f for f in os.listdir(adir) if f.endswith(".tmp")] == []
+
+# Symlink target untouched.
+victim = os.path.join(base, "victim.md")
+with open(victim, "w", encoding="utf-8") as fh:
+    fh.write(f"keep {secret_tok}\n")
+os.symlink(victim, os.path.join(adir, "reviewer-link.md"))
+_in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-link.md"))
+assert secret_tok in open(victim, encoding="utf-8").read(), "symlink victim was modified"
+
+# Oversized (> 8 MiB) file skipped without OOM or modification.
+big_art = os.path.join(adir, "reviewer-big.md")
+with open(big_art, "wb") as fh:
+    fh.truncate(8 * 1024 * 1024 + 64)
+_in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-big.md"))
+assert os.stat(big_art).st_size == 8 * 1024 * 1024 + 64
+
+# 4. audit_parallel.py: dead fallback tables removed, delegates to _wf, _read_regular_text caps at 8 MiB.
+audit_src = open(audit_path, encoding="utf-8").read()
+audit_tree = ast.parse(audit_src, audit_path)
+top_names = set()
+for node in audit_tree.body:
+    if isinstance(node, ast.FunctionDef):
+        top_names.add(node.name)
+    elif isinstance(node, ast.Assign):
+        for tgt in node.targets:
+            if isinstance(tgt, ast.Name):
+                top_names.add(tgt.id)
+for dead in ("_FENCE", "_PEM_OPEN_RE", "_PEM_CLOSE_RE", "_ASSIGN_KEY", "_SENSITIVE_KEY_RE", "_REDACT_PATTERNS", "_redact_key_blocks"):
+    assert dead not in top_names, f"dead fallback symbol {dead} still in audit_parallel.py"
+
+keep_fns = {"_fence_data", "_redact_text", "_redact_value", "_read_regular_text"}
+keep_vars = {"_MAX_ARTIFACT_READ_BYTES"}
+extract_body = []
+for node in audit_tree.body:
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        extract_body.append(node)
+    elif isinstance(node, ast.FunctionDef) and node.name in keep_fns:
+        extract_body.append(node)
+    elif isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in keep_vars for t in node.targets):
+        extract_body.append(node)
+ns = {"_wf": wf}
+exec(compile(ast.Module(body=extract_body, type_ignores=[]), audit_path, "exec"), ns)
+
+redacted = ns["_redact_text"](f"secret={goc_tok}")
+assert goc_tok not in redacted and "[REDACTED]" in redacted, f"audit _redact_text missed GOCSPX: {redacted!r}"
+fenced = ns["_fence_data"]("lbl", "payload")
+assert "BEGIN UNTRUSTED DATA (lbl)" in fenced and "payload" in fenced
+
+small_f = os.path.join(base, "small.md")
+with open(small_f, "w", encoding="utf-8") as fh:
+    fh.write("hello\n")
+txt, dev_ino = ns["_read_regular_text"](small_f)
+assert txt == "hello\n" and dev_ino is not None
+
+big_f = os.path.join(base, "big.md")
+with open(big_f, "wb") as fh:
+    fh.truncate(8 * 1024 * 1024 + 1)
+txt_big, dev_big = ns["_read_regular_text"](big_f)
+assert txt_big is None and dev_big is None, f"expected (None, None) for >8 MiB file, got ({type(txt_big)}, {dev_big})"
+`
+	if out, err := exec.Command("python3", "-B", "-c", pyScrubTest, absLib, absReview, absRelease, absAudit, base).CombinedOutput(); err != nil {
+		t.Fatalf("TestWorkflowNativeArtifactScrubAndAuditReadCap failed: %v\n%s", err, out)
+	}
+}

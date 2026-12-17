@@ -634,6 +634,8 @@ func TestHTTPClientDialContextEnforcesLoopback(t *testing.T) {
 	}
 	if _, err := cli.List(context.Background(), ListRequest{PageSize: 10}); !errors.Is(err, ErrNonLoopback) {
 		t.Fatalf("List with non-loopback DNS resolution err = %v, want ErrNonLoopback", err)
+	} else if got := strings.Count(err.Error(), ErrNonLoopback.Error()); got != 1 {
+		t.Fatalf("List non-loopback error repeated ErrNonLoopback %d times: %v", got, err)
 	}
 	if dialed != 0 || serverHits != 0 {
 		t.Fatalf("non-loopback resolution attempted dial=%d serverHits=%d, want 0/0", dialed, serverHits)

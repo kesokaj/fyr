@@ -84,43 +84,9 @@ _ROLE_PREAMBLES = {
     "security": "You are the security auditor. Defensive review only: never build exploits and never edit source, tests, or config; never write files inside the audited repository.",
     "disprover": "You are an independent audit disprover. Verify each candidate against primary code/evidence and try to falsify it. Report only: never edit source, tests, docs, or config; never write files inside the audited repository.",
 }
-_FENCE = f"====={os.urandom(8).hex()}====="
 _MAX_REDACT_LITERALS = 200
 _MAX_REDACT_LITERAL_CHARS = 512
-_PEM_BEG = "-----BEG" + "IN"
-_PEM_END = "-----E" + "ND"
-_PRIV_KEY = r"PRIV" + r"ATE ?KEY"
-_PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
-_PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
-_ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
-    + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
-)
-_SENSITIVE_KEY_RE = re.compile(
-    r"(?i)^(?:"
-    + _ASSIGN_KEY
-    + r"|(?:[A-Za-z0-9_-]{0,48}[_-])?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
-)
-_REDACT_PATTERNS = (
-    re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
-    re.compile(r"\bya" + r"29\.[0-9A-Za-z\-_.]{10,}"),
-    re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
-    re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
-    re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
-    re.compile(r"\bsk" + r"_(?:live|test)_[A-Za-z0-9]{16,}\b"),
-    re.compile(r"\bnpm" + r"_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bhf" + r"_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bdckr" + r"_(?:pat|oat)_[A-Za-z0-9_\-]{15,}"),
-    re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"),
-    re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_])[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"),
-    re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
-)
+_MAX_ARTIFACT_READ_BYTES = 8 * 1024 * 1024
 
 def _os_ancestor_symlinks():
     if sys.platform != "darwin":
@@ -196,30 +162,8 @@ def _single_line(val):
     return " ".join(str(val or "").replace("\x00", " ").replace("\r", "\n").splitlines()).strip()
 
 def _fence_data(label, text):
-    wf_mod = globals().get("_wf")
-    wf_fence = getattr(wf_mod, "fence_data", None) if wf_mod is not None else None
-    if callable(wf_fence):
-        return wf_fence(label, text)
-    safe = str(text or "").replace(_FENCE, "[fence-redacted]")
-    return f"{_FENCE} BEGIN UNTRUSTED DATA ({label}) {_FENCE}\n{safe}\n{_FENCE} END UNTRUSTED DATA {_FENCE}"
+    return _wf.fence_data(label, text)
 
-def _redact_key_blocks(text):
-    s = str(text or "")
-    if "-----" not in s:
-        return s
-    out, pos, n = [], 0, len(s)
-    while pos < n:
-        m_open = _PEM_OPEN_RE.search(s, pos)
-        if m_open is None:
-            out.append(s[pos:])
-            break
-        out.append(s[pos:m_open.start()])
-        out.append("[REDACTED]")
-        m_close = _PEM_CLOSE_RE.search(s, m_open.end())
-        if m_close is None:
-            break
-        pos = m_close.end()
-    return _PEM_CLOSE_RE.sub("[REDACTED]", "".join(out))
 
 def _parse_redact_literals(raw):
     if raw is None or raw == "":
@@ -239,73 +183,13 @@ def _parse_redact_literals(raw):
             out.append(re.compile(re.escape(entry)))
     return tuple(out)
 
+
 def _redact_text(text, extra_patterns=()):
-    wf_mod = globals().get("_wf")
-    wf_redact = getattr(wf_mod, "redact_text", None) if wf_mod is not None else None
-    if callable(wf_redact):
-        return wf_redact(text, extra_patterns)
-    out = _redact_key_blocks(text)
-    for pat in (*_REDACT_PATTERNS, *extra_patterns):
-        out = pat.sub("[REDACTED]", out)
-    if "\x00" in out:
-        def _spans(s):
-            found = []
-            if "-----" in s:
-                pos, n = 0, len(s)
-                while pos < n:
-                    mo = _PEM_OPEN_RE.search(s, pos)
-                    if mo is None:
-                        break
-                    mc = _PEM_CLOSE_RE.search(s, mo.end())
-                    end = mc.end() if mc is not None else n
-                    found.append((mo.start(), end))
-                    pos = end
-                for mc in _PEM_CLOSE_RE.finditer(s):
-                    found.append((mc.start(), mc.end()))
-            for pat in (*_REDACT_PATTERNS, *extra_patterns):
-                for m in pat.finditer(s):
-                    if m.start() < m.end():
-                        found.append((m.start(), m.end()))
-            return found
-        idx_map = [i for i, ch in enumerate(out) if ch != "\x00"]
-        nul_stripped = "".join(out[i] for i in idx_map)
-        spans = [(idx_map[s], idx_map[e - 1] + 1) for s, e in _spans(nul_stripped) if s < e <= len(idx_map)]
-        spans.extend(_spans(out.replace("\x00", " ")))
-        if spans:
-            merged = []
-            for start, end in sorted(spans):
-                if merged and start <= merged[-1][1]:
-                    merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-                else:
-                    merged.append((start, end))
-            parts, pos = [], 0
-            for start, end in merged:
-                parts.append(out[pos:start])
-                parts.append("[REDACTED]")
-                pos = end
-            parts.append(out[pos:])
-            out = "".join(parts)
-    return out
+    return _wf.redact_text(text, extra_patterns)
+
 
 def _redact_value(val, extra_patterns=()):
-    wf_mod = globals().get("_wf")
-    wf_redact_val = getattr(wf_mod, "redact_value", None) if wf_mod is not None else None
-    if callable(wf_redact_val):
-        return wf_redact_val(val, extra_patterns)
-    if isinstance(val, str):
-        return _redact_text(val, extra_patterns)
-    if isinstance(val, (list, tuple)):
-        return [_redact_value(item, extra_patterns) for item in val]
-    if isinstance(val, dict):
-        out = {}
-        for k, v in val.items():
-            rk = _redact_text(k, extra_patterns) if isinstance(k, str) else k
-            if isinstance(k, str) and _SENSITIVE_KEY_RE.match(k) and isinstance(v, str) and v and v != "[REDACTED]":
-                out[rk] = "[REDACTED]"
-            else:
-                out[rk] = _redact_value(v, extra_patterns)
-        return out
-    return val
+    return _wf.redact_value(val, extra_patterns)
 
 def _is_within(path, root):
     if not path or not root:
@@ -587,14 +471,19 @@ def _read_regular_text(path):
     fd = os.open(path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0))
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > _MAX_ARTIFACT_READ_BYTES:
             return None, None
         chunks = []
-        while True:
-            chunk = os.read(fd, 65536)
+        total = 0
+        limit = _MAX_ARTIFACT_READ_BYTES + 1
+        while total < limit:
+            chunk = os.read(fd, min(65536, limit - total))
             if not chunk:
                 break
             chunks.append(chunk)
+            total += len(chunk)
+        if total > _MAX_ARTIFACT_READ_BYTES:
+            return None, None
         return b"".join(chunks).decode("utf-8", errors="replace"), (st.st_dev, st.st_ino)
     finally:
         os.close(fd)

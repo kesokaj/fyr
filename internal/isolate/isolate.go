@@ -275,7 +275,7 @@ func openConfinedBinRoot(sbRoot *os.Root, binDir string) (*os.Root, error) {
 	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
 		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: symlink or non-directory refused", binDir)
 	}
-	binFD, err := sbRoot.OpenFile("bin", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	binFD, err := sbRoot.OpenFile("bin", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: %w", binDir, err)
 	}

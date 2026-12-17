@@ -199,35 +199,114 @@ func TestIsolateLandlockDropsCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("confined cat /proc/self/status: %v\n%s", err, string(out))
 	}
+	assertZeroCapsAndNoNewPrivs(t, "/proc/self/status", string(out))
+
+	// Inspect every OS thread of PID 1 from PID 2 inside the PID namespace.
+	// Use open-only redirection (`: < /proc/.../mem`) instead of `cat` because
+	// reading offset 0 fails with EIO even on dumpable processes; /proc/self/mem
+	// serves as the positive control proving open succeeds when dumpable.
+	script := `for f in /proc/1/task/*/status; do echo "=== $f ==="; cat "$f"; done; if (/bin/true </proc/self/mem) 2>/dev/null; then echo "SELF_MEM_OPENED=1"; else echo "SELF_MEM_OPENED=0"; fi; if (/bin/true </proc/1/mem) 2>/dev/null; then echo "PID1_MEM_OPENED=1"; else echo "PID1_MEM_OPENED=0"; fi`
+	cmd2, cleanup2, err := Command(CommandOpts{
+		Dir:         app,
+		ScratchHome: home,
+		TmpDir:      tmp,
+		RealHome:    base,
+		Argv:        []string{"/bin/sh", "-c", script},
+	})
+	if err != nil {
+		t.Fatalf("Command (PID 1 threads): %v", err)
+	}
+	defer cleanup2()
+	out2, err := cmd2.CombinedOutput()
+	if err != nil {
+		t.Fatalf("confined PID 1 thread inspection: %v\n%s", err, string(out2))
+	}
+	body := string(out2)
+	if !strings.Contains(body, "SELF_MEM_OPENED=1") {
+		t.Fatalf("positive control /proc/self/mem open failed (assertion invalid), got:\n%s", body)
+	}
+	if !strings.Contains(body, "PID1_MEM_OPENED=0") {
+		t.Fatalf("expected /proc/1/mem open to fail (PR_SET_DUMPABLE=0), got:\n%s", body)
+	}
+	if isolateAllThreadsSyscallActive {
+		sections := strings.Split(body, "=== /proc/1/task/")
+		threadCount := 0
+		for _, sec := range sections[1:] {
+			hdr, rest, ok := strings.Cut(sec, " ===\n")
+			if !ok {
+				continue
+			}
+			threadCount++
+			assertZeroCapsAndNoNewPrivs(t, "/proc/1/task/"+hdr, rest)
+		}
+		if threadCount < 2 {
+			t.Fatalf("expected >= 2 Go OS threads in PID 1 to verify AllThreadsSyscall, got %d:\n%s", threadCount, body)
+		}
+	}
+}
+
+func assertZeroCapsAndNoNewPrivs(t *testing.T, label, text string) {
+	t.Helper()
 	status := map[string]string{}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(text, "\n") {
 		if k, v, ok := strings.Cut(line, ":"); ok {
 			status[strings.TrimSpace(k)] = strings.TrimSpace(v)
 		}
 	}
 	for _, key := range []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"} {
 		if got := status[key]; got != "0000000000000000" {
-			t.Errorf("/proc/self/status %s = %q, want 0000000000000000", key, got)
+			t.Errorf("%s %s = %q, want 0000000000000000", label, key, got)
 		}
+	}
+	if got := status["NoNewPrivs"]; got != "1" {
+		t.Errorf("%s NoNewPrivs = %q, want 1", label, got)
+	}
+}
+
+func TestOpenConfinedBinRootRefusesFIFOWithoutBlocking(t *testing.T) {
+	t.Parallel()
+	sb := t.TempDir()
+	fifo := filepath.Join(sb, "bin")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	root, err := os.OpenRoot(sb)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer root.Close()
+	binRoot, err := openConfinedBinRoot(root, fifo)
+	if err == nil {
+		if binRoot != nil {
+			_ = binRoot.Close()
+		}
+		t.Fatal("openConfinedBinRoot succeeded on FIFO, want refusal")
+	}
+	if !strings.Contains(err.Error(), "symlink or non-directory refused") {
+		t.Fatalf("unexpected error: %v", err)
 	}
 }
 
 type capSyscallMock struct {
-	euid           int
-	effCaps        uint32
-	bset           map[uintptr]bool
-	lastCap        uintptr
-	bsetDropErr    syscall.Errno
-	secbitsCur     uintptr
-	secbitsSetErr  syscall.Errno
-	capsetErr      syscall.Errno
-	ambientCleared bool
-	droppedCaps    []uintptr
-	secbitsSetTo   uintptr
-	secbitsSetCall bool
-	capsetCalled   bool
-	capsetVersion  uint32
-	capsetData     [2]capUserData
+	euid                int
+	effCaps             uint32
+	bset                map[uintptr]bool
+	lastCap             uintptr
+	bsetDropErr         syscall.Errno
+	secbitsCur          uintptr
+	secbitsSetErr       syscall.Errno
+	capsetErr           syscall.Errno
+	dumpableErr         syscall.Errno
+	ambientCleared      bool
+	droppedCaps         []uintptr
+	secbitsSetTo        uintptr
+	secbitsSetCall      bool
+	capsetCalled        bool
+	capsetVersion       uint32
+	capsetData          [2]capUserData
+	dumpableSetCall     bool
+	dumpableSetTo       uintptr
+	dumpableAfterCapset bool
 }
 
 func (m *capSyscallMock) install(t *testing.T) {
@@ -235,11 +314,13 @@ func (m *capSyscallMock) install(t *testing.T) {
 	prevCapGet := capGetFn
 	prevCapSet := capSetFn
 	prevSys6 := landlockSyscall6
+	prevAllSys6 := landlockAllThreadsSyscall6
 	prevEuid := capGeteuid
 	t.Cleanup(func() {
 		capGetFn = prevCapGet
 		capSetFn = prevCapSet
 		landlockSyscall6 = prevSys6
+		landlockAllThreadsSyscall6 = prevAllSys6
 		capGeteuid = prevEuid
 	})
 	capGeteuid = func() int { return m.euid }
@@ -256,7 +337,27 @@ func (m *capSyscallMock) install(t *testing.T) {
 		m.capsetData = *data
 		return m.capsetErr
 	}
+	// Read-only prctl queries use single-thread syscall.
 	landlockSyscall6 = func(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, syscall.Errno) {
+		if trap != syscall.SYS_PRCTL {
+			return 0, 0, syscall.ENOSYS
+		}
+		switch a1 {
+		case llPrCapBsetRead:
+			if a2 > m.lastCap {
+				return 0, 0, syscall.EINVAL
+			}
+			if m.bset[a2] {
+				return 1, 0, 0
+			}
+			return 0, 0, 0
+		case llPrGetSecurebits:
+			return m.secbitsCur, 0, 0
+		}
+		return 0, 0, syscall.EINVAL
+	}
+	// Mutating prctl transitions must use AllThreadsSyscall6.
+	landlockAllThreadsSyscall6 = func(trap, a1, a2, a3, a4, a5, a6 uintptr) (uintptr, uintptr, syscall.Errno) {
 		if trap != syscall.SYS_PRCTL {
 			return 0, 0, syscall.ENOSYS
 		}
@@ -266,27 +367,25 @@ func (m *capSyscallMock) install(t *testing.T) {
 				m.ambientCleared = true
 				return 0, 0, 0
 			}
-		case llPrCapBsetRead:
-			if a2 > m.lastCap {
-				return 0, 0, syscall.EINVAL
-			}
-			if m.bset[a2] {
-				return 1, 0, 0
-			}
-			return 0, 0, 0
 		case llPrCapBsetDrop:
 			if m.bsetDropErr != 0 {
 				return 0, 0, m.bsetDropErr
 			}
 			m.droppedCaps = append(m.droppedCaps, a2)
 			return 0, 0, 0
-		case llPrGetSecurebits:
-			return m.secbitsCur, 0, 0
 		case llPrSetSecurebits:
 			m.secbitsSetCall = true
 			m.secbitsSetTo = a2
 			if m.secbitsSetErr != 0 {
 				return 0, 0, m.secbitsSetErr
+			}
+			return 0, 0, 0
+		case llPrSetDumpable:
+			m.dumpableSetCall = true
+			m.dumpableSetTo = a2
+			m.dumpableAfterCapset = m.capsetCalled
+			if m.dumpableErr != 0 {
+				return 0, 0, m.dumpableErr
 			}
 			return 0, 0, 0
 		}
@@ -320,6 +419,9 @@ func TestDropCapabilitiesUnit(t *testing.T) {
 		if !m.capsetCalled || m.capsetVersion != llCapVersion3 || m.capsetData != [2]capUserData{} {
 			t.Errorf("capset = (called=%v, ver=%#x, data=%+v), want v3 all-zero", m.capsetCalled, m.capsetVersion, m.capsetData)
 		}
+		if !m.dumpableSetCall || m.dumpableSetTo != 0 || !m.dumpableAfterCapset {
+			t.Errorf("PR_SET_DUMPABLE = (called=%v, val=%d, afterCapset=%v), want (true, 0, true)", m.dumpableSetCall, m.dumpableSetTo, m.dumpableAfterCapset)
+		}
 	})
 
 	t.Run("unprivileged without CAP_SETPCAP tolerates EPERM and still zeroes caps", func(t *testing.T) {
@@ -335,8 +437,8 @@ func TestDropCapabilitiesUnit(t *testing.T) {
 		if err := dropCapabilities(); err != nil {
 			t.Fatalf("unprivileged dropCapabilities returned error: %v", err)
 		}
-		if !m.ambientCleared || !m.capsetCalled || m.capsetVersion != llCapVersion3 || m.capsetData != [2]capUserData{} {
-			t.Errorf("expected ambient clear + capset v3 zero; ambient=%v capset=%v ver=%#x data=%+v", m.ambientCleared, m.capsetCalled, m.capsetVersion, m.capsetData)
+		if !m.ambientCleared || !m.capsetCalled || m.capsetVersion != llCapVersion3 || m.capsetData != [2]capUserData{} || !m.dumpableSetCall || m.dumpableSetTo != 0 || !m.dumpableAfterCapset {
+			t.Errorf("expected ambient clear + capset v3 zero + PR_SET_DUMPABLE=0; ambient=%v capset=%v ver=%#x data=%+v dumpable=(%v,%d,%v)", m.ambientCleared, m.capsetCalled, m.capsetVersion, m.capsetData, m.dumpableSetCall, m.dumpableSetTo, m.dumpableAfterCapset)
 		}
 	})
 
@@ -380,6 +482,20 @@ func TestDropCapabilitiesUnit(t *testing.T) {
 		m.install(t)
 		if err := dropCapabilities(); err == nil {
 			t.Fatal("dropCapabilities succeeded despite SYS_CAPSET error")
+		}
+	})
+
+	t.Run("fails closed when PR_SET_DUMPABLE returns error", func(t *testing.T) {
+		m := &capSyscallMock{
+			euid:        1000,
+			effCaps:     1 << llCapSetpcap,
+			bset:        map[uintptr]bool{},
+			lastCap:     0,
+			dumpableErr: syscall.EPERM,
+		}
+		m.install(t)
+		if err := dropCapabilities(); err == nil {
+			t.Fatal("dropCapabilities succeeded despite PR_SET_DUMPABLE error")
 		}
 	})
 }

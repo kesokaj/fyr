@@ -439,12 +439,24 @@ func (c *HTTPClient) parseHTTPError(method string, status int, raw []byte) error
 	return fmt.Errorf("%s: HTTP %d: %s", method, status, detail)
 }
 
+type scrubbedSentinelError struct {
+	sentinel error
+	msg      string
+}
+
+func (e scrubbedSentinelError) Error() string { return e.msg }
+func (e scrubbedSentinelError) Unwrap() error { return e.sentinel }
+
 func (c *HTTPClient) classifyTransportError(err error) error {
 	if err == nil {
 		return nil
 	}
 	if errors.Is(err, ErrNonLoopback) {
-		return fmt.Errorf("%w: %s", ErrNonLoopback, c.scrubText(err.Error()))
+		msg := c.scrubText(err.Error())
+		if strings.Contains(msg, ErrNonLoopback.Error()) {
+			return scrubbedSentinelError{sentinel: ErrNonLoopback, msg: msg}
+		}
+		return fmt.Errorf("%w: %s", ErrNonLoopback, msg)
 	}
 	var opErr *net.OpError
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &opErr) {

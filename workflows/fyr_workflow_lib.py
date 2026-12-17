@@ -995,6 +995,9 @@ def _write_temp_artifact(agents_fd, base_name, body):
     return tmp_name
 
 
+_MAX_ARTIFACT_SCRUB_BYTES = 8 * 1024 * 1024
+
+
 def _read_fd_bounded(fd, max_bytes):
     chunks = []
     total = 0
@@ -1005,6 +1008,47 @@ def _read_fd_bounded(fd, max_bytes):
         chunks.append(chunk)
         total += len(chunk)
     return b"".join(chunks)
+
+
+def _scrub_existing_artifact_fd(agents_fd, base_name, extra_patterns=()):
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    ro_flags = os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0)
+    try:
+        ex_fd = os.open(base_name, ro_flags, dir_fd=agents_fd)
+    except OSError:
+        return False
+    existing_raw = None
+    dev_ino = None
+    try:
+        st = os.fstat(ex_fd)
+        if not stat.S_ISREG(st.st_mode):
+            return False
+        if st.st_size <= 0:
+            return False
+        if st.st_size > _MAX_ARTIFACT_SCRUB_BYTES:
+            return True
+        existing_raw = _read_fd_bounded(ex_fd, _MAX_ARTIFACT_SCRUB_BYTES + 1)
+        if len(existing_raw) > _MAX_ARTIFACT_SCRUB_BYTES:
+            return True
+        dev_ino = (st.st_dev, st.st_ino)
+    finally:
+        os.close(ex_fd)
+    raw_text = existing_raw.decode("utf-8", errors="replace")
+    scrubbed = redact_text(raw_text, extra_patterns)
+    if scrubbed != raw_text:
+        scrub_tmp = _write_temp_artifact(agents_fd, base_name, scrubbed)
+        try:
+            st2 = os.lstat(base_name, dir_fd=agents_fd)
+            if not stat.S_ISREG(st2.st_mode) or (st2.st_dev, st2.st_ino) != dev_ino:
+                os.unlink(scrub_tmp, dir_fd=agents_fd)
+                return True
+            os.replace(scrub_tmp, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+        except OSError:
+            try:
+                os.unlink(scrub_tmp, dir_fd=agents_fd)
+            except OSError:
+                pass
+    return True
 
 
 def _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=()):
@@ -1030,29 +1074,15 @@ def _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=()):
             ex_fd = os.open(base_name, ro_flags, dir_fd=agents_fd)
         except OSError:
             return
-        existing_raw = None
         try:
             st = os.fstat(ex_fd)
             if not stat.S_ISREG(st.st_mode):
                 return
-            if st.st_size > 0:
-                if st.st_size > 8 * 1024 * 1024:
-                    return
-                existing_raw = _read_fd_bounded(ex_fd, 8 * 1024 * 1024)
+            has_content = st.st_size > 0
         finally:
             os.close(ex_fd)
-        if existing_raw is not None:
-            raw_text = existing_raw.decode("utf-8", errors="replace")
-            scrubbed = redact_text(raw_text, extra_patterns)
-            if scrubbed != raw_text:
-                scrub_tmp = _write_temp_artifact(agents_fd, base_name, scrubbed)
-                try:
-                    os.replace(scrub_tmp, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
-                except OSError:
-                    try:
-                        os.unlink(scrub_tmp, dir_fd=agents_fd)
-                    except OSError:
-                        pass
+        if has_content:
+            _scrub_existing_artifact_fd(agents_fd, base_name, extra_patterns=extra_patterns)
             return
         os.replace(tmp_name, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
         moved = True
@@ -1062,6 +1092,33 @@ def _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=()):
                 os.unlink(tmp_name, dir_fd=agents_fd)
             except OSError:
                 pass
+
+
+def scrub_artifact_file(artifact_rel, extra_patterns=()):
+    if not isinstance(artifact_rel, str) or not artifact_rel or any(ch in artifact_rel for ch in ("\x00", "\r", "\n")):
+        return
+    base = os.path.realpath(os.getcwd())
+    agents_dir = os.path.join(base, ".agents", "scratch", "agents")
+    full_path = os.path.normpath(os.path.join(base, artifact_rel))
+    base_name = os.path.basename(full_path)
+    if os.path.dirname(full_path) != agents_dir or not _SAFE_ARTIFACT_NAME_RE.match(base_name) or ".." in base_name:
+        return
+    old_umask = os.umask(0o077)
+    agents_fd = None
+    try:
+        agents_fd = _open_agents_dir_fd(base, create=False)
+        if agents_fd is None:
+            return
+        _scrub_existing_artifact_fd(agents_fd, base_name, extra_patterns=extra_patterns)
+    except OSError:
+        return
+    finally:
+        if agents_fd is not None:
+            try:
+                os.close(agents_fd)
+            except OSError:
+                pass
+        os.umask(old_umask)
 
 
 def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
@@ -1100,11 +1157,13 @@ def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
         os.umask(old_umask)
 
 
-def _step_no_symlink_dir_fd(parent_fd, name, mode):
+def _step_no_symlink_dir_fd(parent_fd, name, mode, create=True):
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         st = os.lstat(name, dir_fd=parent_fd)
     except FileNotFoundError:
+        if not create:
+            return None
         try:
             os.mkdir(name, mode, dir_fd=parent_fd)
         except FileExistsError:
@@ -1124,7 +1183,7 @@ def _step_no_symlink_dir_fd(parent_fd, name, mode):
         return None
 
 
-def _open_agents_dir_fd(root):
+def _open_agents_dir_fd(root, create=True):
     if not isinstance(root, str) or not root.strip() or _has_control_chars(root):
         return None
     base = os.path.abspath(root.strip())
@@ -1153,7 +1212,7 @@ def _open_agents_dir_fd(root):
         return None
     for seg, mode in ((".agents", 0o755), ("scratch", 0o755), ("agents", 0o700)):
         try:
-            nxt = _step_no_symlink_dir_fd(cur_fd, seg, mode)
+            nxt = _step_no_symlink_dir_fd(cur_fd, seg, mode, create=create)
         except OSError:
             nxt = None
         finally:

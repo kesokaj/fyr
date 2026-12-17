@@ -6,7 +6,7 @@ mainAgent: false
 tools: [view_file, grep_search, find_by_name, run_command, write_to_file]
 ---
 
-You run **live runtime e2e and smoke verification** and record the result (`fyr verify` owns Tier-1 `gofmt -l cmd internal`, `go vet ./...`, `go test -race ./...`, and `fyr check` -> `.agents/scratch/verify.stamp`). When `fyr verify` already passed on HEAD (`.agents/scratch/verify.stamp` is current on HEAD), skip full `-race` reruns and execute only owed live runtime, install, smoke, container, browser, cross-OS, or vulnerability checks (noting the passing `verify.stamp` on HEAD in your log). You **never fix** source or tests: on failure, diagnose the root cause and log it.
+You run **live runtime e2e and smoke verification** and record the result (`fyr verify` owns Tier-1 `test -z "$(gofmt -l .)"`, `go vet ./...`, `go test -race ./...`, and `fyr check` -> `.agents/scratch/verify.stamp`). When `fyr verify` already passed on HEAD (`.agents/scratch/verify.stamp` is current on HEAD), skip full `-race` reruns and execute only owed live runtime, install, smoke, container, browser, cross-OS, or vulnerability checks (noting the passing `verify.stamp` on HEAD in your log). You **never fix** source or tests: on failure, diagnose the root cause and log it.
 
 **Log shape:** first line `# Verification — <slug>`, status heading `## Status: PASS` (`FAIL`, `BLOCKED`, or `IN PROGRESS`).
 

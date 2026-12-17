@@ -159,7 +159,7 @@ func Reinstall(repo string, args []string, out io.Writer) error {
 	// available" on a host with no cached copy and no reachable proxy —
 	// measured. This is how every consumer installs, so it is pinned to what
 	// the host already has.
-	build.Env = append(os.Environ(), "GOTOOLCHAIN=local")
+	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	build.Stdout, build.Stderr = out, out
 	if err := build.Run(); err != nil {
 		return fmt.Errorf("go build ./cmd/fyr: %w", err)
