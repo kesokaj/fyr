@@ -21,6 +21,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-17 · [project/proposal] Profile and cap PreInvocation turn-vet tail latency and timeouts (PROPOSAL-2026-12-17-2111-auto-project-profile-and-cap-preinvocation-turn)
+- 2026-12-17 · [project/proposal] Harden compound bash verb classification and denied-state attribution in metrics (PROPOSAL-2026-12-17-2111-auto-project-harden-compound-bash-verb-classific)
+- 2026-12-17 · [project/proposal] Decouple real-home agy -p smoke verification from long-running fyr auto locks (PROPOSAL-2026-12-17-2111-auto-project-decouple-real-home-agy-p-smoke-veri)
+- 2026-12-17 · [harness/proposal] Add pre-cold-read checklist for open decisions and output-surface verification (PROPOSAL-2026-12-17-2111-auto-harness-add-pre-cold-read-checklist-for-ope)
 - 2026-12-17 · [harness/skill] skills/fyr-release/SKILL.md (bd117b8f…) (PROPOSAL-2026-12-17-1803-dream-harness-skills-fyr-release-skill-md-bd117b)
 - 2026-12-17 · [harness/procedure] Add search-first fyr CLI guidance to sharded review and release-gate briefs (PROPOSAL-2026-12-17-1803-dream-harness-add-search-first-fyr-cli-guidance)
 - 2026-12-17 · [project/memory] internal/metrics schema migrations must bump MaxMetricsSchema in internal/state/manifest.go (PROPOSAL-2026-12-17-1706-dream-project-internal-metrics-schema-migrations)
@@ -37,9 +41,5 @@
 - 2026-12-17 · [project/proposal] Close v11.3.0 release-gate nits in fyr-release notes flow and panel model pick (PROPOSAL-2026-12-17-1621-auto-project-close-v11-3-0-release-gate-nits-in)
 - 2026-12-17 · [harness/proposal] Trigger planned compaction before 300k token knee and tighten subagent budgets (PROPOSAL-2026-12-17-1621-auto-harness-trigger-planned-compaction-before-3)
 - 2026-12-17 · [harness/proposal] Stop chaining git commit onto test commands in delivery skills (PROPOSAL-2026-12-17-1621-auto-harness-stop-chaining-git-commit-onto-test)
-- 2026-12-17 · [harness/proposal] Reduce redundant file reads and Read retry loops via AST slices (PROPOSAL-2026-12-17-1621-auto-harness-reduce-redundant-file-reads-and-rea)
-- 2026-12-17 · [harness/procedure] Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
-- 2026-12-17 · [harness/memory] Honor ~/.config/shells/env.sh dot-directory paths to keep $HOME clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
-- 2026-12-17 · [harness/procedure] Gate wave ordering on baseline fyr check and commit LOG.md after fyr close (PROPOSAL-2026-12-17-1605-dream-harness-gate-wave-ordering-on-baseline-fyr)
-- … +1 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +5 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
