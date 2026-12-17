@@ -21,6 +21,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-17 · [harness/skill] skills/fyr-release/SKILL.md (bd117b8f…) (PROPOSAL-2026-12-17-1803-dream-harness-skills-fyr-release-skill-md-bd117b)
+- 2026-12-17 · [harness/procedure] Add search-first fyr CLI guidance to sharded review and release-gate briefs (PROPOSAL-2026-12-17-1803-dream-harness-add-search-first-fyr-cli-guidance)
 - 2026-12-17 · [project/memory] internal/metrics schema migrations must bump MaxMetricsSchema in internal/state/manifest.go (PROPOSAL-2026-12-17-1706-dream-project-internal-metrics-schema-migrations)
 - 2026-12-17 · [project/memory] fyr verify and fyr land run go test -race exclusively so !race guards are unexecuted (PROPOSAL-2026-12-17-1706-dream-project-fyr-verify-and-fyr-land-run-go-tes)
 - 2026-12-17 · [harness/procedure] Sweep existing flag and verb mentions across feature docs, usage synopses, and skills before closing review (PROPOSAL-2026-12-17-1706-dream-harness-sweep-existing-flag-and-verb-menti)
@@ -39,5 +41,5 @@
 - 2026-12-17 · [harness/procedure] Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
 - 2026-12-17 · [harness/memory] Honor ~/.config/shells/env.sh dot-directory paths to keep $HOME clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
 - 2026-12-17 · [harness/procedure] Gate wave ordering on baseline fyr check and commit LOG.md after fyr close (PROPOSAL-2026-12-17-1605-dream-harness-gate-wave-ordering-on-baseline-fyr)
-- 2026-12-17 · [harness/proposal] draft skills for dave-bootstrap (PROPOSAL-2026-12-17-1605-dream-harness-draft-skills-for-dave-bootstrap)
+- … +1 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
