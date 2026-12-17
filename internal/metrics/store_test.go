@@ -460,3 +460,128 @@ func assertV14SchemaAndDefaults(t *testing.T, s *Store, dir string) {
 		t.Fatalf("export missing orchestration_runs or schema 16:\n%s", raw)
 	}
 }
+
+func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "metrics.db")
+	s := openT(t, dbPath)
+
+	// Seed baseline paired session + step.
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, started_at) VALUES ('s0', 'agy', 1);
+		INSERT INTO steps(session_id, ext_id, ts, kind) VALUES ('s0', 'e0', 1, 'model')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Open a second writer connection holding BEGIN IMMEDIATE with an uncommitted pair.
+	// Export uses BEGIN DEFERRED so it must succeed immediately without blocking and must NOT see uncommitted rows.
+	w := openT(t, dbPath)
+	tx, err := w.db.Begin()
+	if err != nil {
+		t.Fatalf("writer begin: %v", err)
+	}
+	if _, err := tx.Exec(`INSERT INTO sessions(id, vendor, started_at) VALUES ('uncommitted', 'agy', 2)`); err != nil {
+		tx.Rollback()
+		t.Fatal(err)
+	}
+	out1 := filepath.Join(dir, "export-while-locked.jsonl")
+	if err := s.Export(out1); err != nil {
+		tx.Rollback()
+		t.Fatalf("Export while writer holds BEGIN IMMEDIATE: %v", err)
+	}
+	tx.Rollback()
+	raw1, err := os.ReadFile(out1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw1, []byte(`"uncommitted"`)) {
+		t.Fatalf("Export saw uncommitted row")
+	}
+
+	// 2. Concurrent atomic (session + step) commits while Export dumps repeatedly:
+	// every exported step must have its parent session in the same export snapshot (no torn reads).
+	stop := make(chan struct{})
+	writerErr := make(chan error, 1)
+	go func() {
+		defer close(writerErr)
+		for i := 1; i <= 80; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			id := "conc-" + strconv.Itoa(i)
+			wtx, err := w.db.Begin()
+			if err != nil {
+				writerErr <- err
+				return
+			}
+			if _, err := wtx.Exec(`INSERT INTO sessions(id, vendor, started_at) VALUES (?, 'agy', ?)`, id, i); err != nil {
+				wtx.Rollback()
+				writerErr <- err
+				return
+			}
+			if _, err := wtx.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind) VALUES (?, 'e1', ?, 'model')`, id, i); err != nil {
+				wtx.Rollback()
+				writerErr <- err
+				return
+			}
+			if err := wtx.Commit(); err != nil {
+				writerErr <- err
+				return
+			}
+		}
+	}()
+
+	for i := 0; i < 15; i++ {
+		out := filepath.Join(dir, "conc-"+strconv.Itoa(i)+".jsonl")
+		if err := s.Export(out); err != nil {
+			close(stop)
+			t.Fatalf("Export #%d: %v", i, err)
+		}
+		f, err := os.Open(out)
+		if err != nil {
+			close(stop)
+			t.Fatal(err)
+		}
+		sessions := map[string]bool{}
+		steps := map[string]bool{}
+		sc := bufio.NewScanner(f)
+		for sc.Scan() {
+			var line struct {
+				Table string         `json:"table"`
+				Row   map[string]any `json:"row"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &line); err != nil {
+				f.Close()
+				close(stop)
+				t.Fatalf("unmarshal: %v", err)
+			}
+			switch line.Table {
+			case "sessions":
+				if id, _ := line.Row["id"].(string); id != "" {
+					sessions[id] = true
+				}
+			case "steps":
+				if sid, _ := line.Row["session_id"].(string); sid != "" {
+					steps[sid] = true
+				}
+			}
+		}
+		f.Close()
+		if len(sessions) != len(steps) {
+			close(stop)
+			t.Fatalf("export #%d torn snapshot: %d sessions vs %d steps", i, len(sessions), len(steps))
+		}
+		for sid := range steps {
+			if !sessions[sid] {
+				close(stop)
+				t.Fatalf("export #%d torn snapshot: step for %q missing session", i, sid)
+			}
+		}
+	}
+	close(stop)
+	if err := <-writerErr; err != nil {
+		t.Fatalf("concurrent writer: %v", err)
+	}
+}

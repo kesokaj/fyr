@@ -187,24 +187,47 @@ func Edit(o Options, in EditInput) error {
 		if err != nil {
 			return err
 		}
-		if in.Status != nil {
-			if r.Status, err = resolveStatus(r.Kind, *in.Status, r.Body); err != nil {
-				return err
-			}
+		if err := applyEditChanges(ctx, c, s, &r, in, title, body, now); err != nil {
+			return err
 		}
-		if in.Title != nil {
-			r.Title = title
-		}
-		if in.Body != nil {
-			r.Body = body
-			if r.Kind == "plan" {
-				r.Status = planStatus(body)
-			}
-		}
-		_, err = c.ExecContext(ctx, `UPDATE records SET repo_id = CASE WHEN repo_id = '' THEN ? ELSE repo_id END, status = ?, title = ?, body = ?, updated = ? WHERE scope = ? AND id = ?`,
-			recordRepoID(s.repoID, r.Project), r.Status, r.Title, r.Body, now.UTC().Format(time.RFC3339), s.scope, in.ID)
+		_, err = c.ExecContext(ctx, `UPDATE records SET repo_id = CASE WHEN repo_id = '' THEN ? ELSE repo_id END, status = ?, title = ?, body = ?, memory_kind = ?, validity = ?, verified_at = ?, updated = ? WHERE scope = ? AND id = ?`,
+			recordRepoID(s.repoID, r.Project), r.Status, r.Title, r.Body, r.MemoryKind, r.Validity, r.VerifiedAt, r.Updated, s.scope, in.ID)
 		return err
 	})
+}
+
+func applyEditChanges(ctx context.Context, c *sql.Conn, s *session, r *Record, in EditInput, title, body string, now time.Time) error {
+	var err error
+	if in.Status != nil {
+		if r.Status, err = resolveStatus(r.Kind, *in.Status, r.Body); err != nil {
+			return err
+		}
+	}
+	if in.Title != nil {
+		r.Title = title
+	}
+	if in.Body != nil {
+		r.Body = body
+		if r.Kind == "plan" {
+			r.Status = planStatus(body)
+		}
+	}
+	stamp := now.UTC().Format(time.RFC3339)
+	r.Updated = stamp
+	if r.Kind != "memory" {
+		return nil
+	}
+	if in.Body != nil {
+		r.MemoryKind = ""
+	}
+	r.MemoryKind = resolveMemoryKind(*r)
+	r.VerifiedAt = stamp
+	feedbacks, err := queryFeedbacksConn(ctx, c, s.scope)
+	if err != nil {
+		return err
+	}
+	r.Validity = ComputeMemoryValidity(s.top, *r, CountMemoryContradictions(*r, feedbacks), now)
+	return nil
 }
 
 // List returns the scope's records, newest first: with All every scope's.

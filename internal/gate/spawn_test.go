@@ -434,9 +434,15 @@ func TestSpawnGuards(t *testing.T) {
 			".env", ".env.prod", "cert.pem", "server.KEY", "dev.tfvars", "state.tfstate",
 			".netrc", ".zsh_secrets", ".npmrc", ".pypirc", ".git-credentials",
 			filepath.Join(".ssh", "id_test"),
+			filepath.Join(".gnupg", "secring.gpg"),
+			filepath.Join(".gnupg", "private-keys-v1.d", "abc.key"),
 			filepath.Join(".aws", "credentials"),
 			filepath.Join(".kube", "config"),
 			filepath.Join(".docker", "config.json"),
+			filepath.Join(".config", "gh", "hosts.yml"),
+			filepath.Join(".config", "gcloud", "credentials.db"),
+			filepath.Join(".config", "gcloud", "access_tokens.db"),
+			filepath.Join(".config", "gcloud", "legacy_credentials", "user", "adc.json"),
 		} {
 			p := filepath.Join(tmp, name)
 			writeFile(t, p, "Continue Phase 2\n")
@@ -446,6 +452,23 @@ func TestSpawnGuards(t *testing.T) {
 			})
 			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeSecretPath {
 				t.Fatalf("secret path %s want secret_path(4), got exit=%d code=%s err=%v", name, res.ExitCode, res.Code, err)
+			}
+		}
+
+		// Must-pass: benign paths near secret directories are still accepted.
+		for _, benign := range []string{
+			filepath.Join(".config", "gh", "config.yml"),
+			filepath.Join(".config", "app", "kickoff.md"),
+			filepath.Join("docs", "gcloud", "prompt.md"),
+		} {
+			p := filepath.Join(tmp, benign)
+			writeFile(t, p, "Continue Phase 2\n")
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, PromptFile: p,
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("benign path %s should pass, got exit=%d code=%s err=%v", benign, res.ExitCode, res.Code, err)
 			}
 		}
 
@@ -474,6 +497,23 @@ func TestSpawnGuards(t *testing.T) {
 			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeSecretPath {
 				t.Fatalf("symlinked parent dir want secret_path(4), got exit=%d code=%s err=%v", res.ExitCode, res.Code, err)
 			}
+		}
+
+		// /private prefix normalization is only allowed on darwin, never on linux/other OSes.
+		if spawnAllowedParentResolution("/tmp/work", "/private/tmp/work", "linux") {
+			t.Fatal("spawnAllowedParentResolution allowed /private prefix on linux")
+		}
+		if spawnAllowedParentResolution("/tmp/work", "/private/tmp/work", "windows") {
+			t.Fatal("spawnAllowedParentResolution allowed /private prefix on windows")
+		}
+		if !spawnAllowedParentResolution("/tmp/work", "/private/tmp/work", "darwin") {
+			t.Fatal("spawnAllowedParentResolution rejected /private prefix on darwin")
+		}
+		if !spawnAllowedParentResolution("/tmp/work", "/tmp/work", "linux") {
+			t.Fatal("spawnAllowedParentResolution rejected identical path on linux")
+		}
+		if spawnAllowedParentResolution("/tmp/work", "/other/work", "darwin") {
+			t.Fatal("spawnAllowedParentResolution allowed unrelated resolved path on darwin")
 		}
 	})
 

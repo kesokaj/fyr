@@ -71,10 +71,19 @@ func policyEvCreditOrchJudge(judgeAccs map[string]*policyEvJudgeAcc, status, nor
 	}
 	jv := normVerdict
 	if jv == "" {
-		clean := status == "pass" || status == "ok" || status == "passed" || status == "completed" || status == "ship"
-		jv = policyEvOptCol(clean, "COMPLETED", "ERROR")
+		jv = policyEvOrchStatusJudgeVerdict(status)
 	}
 	policyEvCreditJudgeVerdict(judgeAccs, judgeModel, jv, "", jSec)
+}
+
+func policyEvOrchStatusJudgeVerdict(status string) string {
+	switch status {
+	case "pass", "ok", "passed", "completed", "ship",
+		"fail", "failed", "no-ship", "no_ship", "escalate", "escalated":
+		return "COMPLETED"
+	default:
+		return "ERROR"
+	}
 }
 
 func policyEvCreditJudgeVerdict(judgeAccs map[string]*policyEvJudgeAcc, judgeModel, normVerdict, fb string, sec float64) {

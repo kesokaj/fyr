@@ -1,14 +1,17 @@
 package brain
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 // The store is created under the home's ~/.config/fyr, private: the
@@ -256,5 +259,79 @@ func TestMigrationThreeToFourAndReadOnlyV3(t *testing.T) {
 	var metaRepoID string
 	if err := ro2.QueryRow(`SELECT repo_id FROM meta WHERE scope = ?`, dir).Scan(&metaRepoID); err != nil || metaRepoID != "" {
 		t.Fatalf("migrated meta.repo_id = %q, err = %v", metaRepoID, err)
+	}
+}
+
+// A store upgraded to a newer schema while migrate() waits for BEGIN IMMEDIATE
+// must still be refused inside the write lock, never opened silently.
+func TestMigrateRefusesConcurrentFutureSchemaUpgrade(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	p := Path(home)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a v1 WAL store so migrate() sees have=1 < len(migrations) outside the lock.
+	initDB, err := sql.Open("sqlite", sqliteutil.DSN(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initDB.Exec(migrations[0]); err != nil {
+		initDB.Close()
+		t.Fatal(err)
+	}
+	if _, err := initDB.Exec(`PRAGMA user_version = 1`); err != nil {
+		initDB.Close()
+		t.Fatal(err)
+	}
+	if err := initDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold BEGIN IMMEDIATE on a separate connection and stage user_version = 99
+	// uncommitted so the reader sees v1 and blocks waiting for the write lock.
+	ctx := context.Background()
+	lockerDB, err := sql.Open("sqlite", sqliteutil.DSN(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockerDB.Close()
+	lockerConn, err := lockerDB.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockerConn.Close()
+	if _, err := lockerConn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lockerConn.ExecContext(ctx, `PRAGMA user_version = 99`); err != nil {
+		_, _ = lockerConn.ExecContext(ctx, `ROLLBACK`)
+		t.Fatal(err)
+	}
+
+	db, err := sql.Open("sqlite", sqliteutil.DSN(p))
+	if err != nil {
+		_, _ = lockerConn.ExecContext(ctx, `ROLLBACK`)
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	defer db.Close()
+	s := &store{db: db, path: p}
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- s.migrate()
+	}()
+
+	// Give migrate() time to read have=1 outside the lock and block on BEGIN IMMEDIATE.
+	time.Sleep(100 * time.Millisecond)
+	if _, err := lockerConn.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+
+	err = <-errCh
+	if !IsRefusal(err) || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("migrate() after concurrent upgrade to v99 = %v, want newer-schema refusal", err)
 	}
 }

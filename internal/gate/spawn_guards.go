@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"unicode"
@@ -150,21 +151,46 @@ func spawnIsSecretPromptPath(path string) bool {
 
 func spawnIsSecretPathSegments(path string) bool {
 	segs := strings.Split(strings.ToLower(filepath.ToSlash(filepath.Clean(path))), "/")
-	for i, seg := range segs {
-		if seg == ".ssh" {
-			return true
-		}
-		if i+1 >= len(segs) {
-			continue
-		}
-		next := segs[i+1]
-		if (seg == ".aws" && next == "credentials") ||
-			(seg == ".kube" && next == "config") ||
-			(seg == ".docker" && next == "config.json") {
+	for i := range segs {
+		if spawnIsSecretSegmentAt(segs, i) {
 			return true
 		}
 	}
 	return false
+}
+
+func spawnIsSecretSegmentAt(segs []string, i int) bool {
+	switch segs[i] {
+	case ".ssh", ".gnupg":
+		return true
+	case ".aws":
+		return i+1 < len(segs) && segs[i+1] == "credentials"
+	case ".kube":
+		return i+1 < len(segs) && segs[i+1] == "config"
+	case ".docker":
+		return i+1 < len(segs) && segs[i+1] == "config.json"
+	case ".config":
+		return spawnIsSecretConfigSegment(segs[i+1:])
+	default:
+		return false
+	}
+}
+
+func spawnIsSecretConfigSegment(rest []string) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	if rest[0] == "gcloud" {
+		return true
+	}
+	return rest[0] == "gh" && len(rest) >= 2 && rest[1] == "hosts.yml"
+}
+
+func spawnAllowedParentResolution(cleanParent, resolved, goos string) bool {
+	if resolved == cleanParent {
+		return true
+	}
+	return goos == "darwin" && resolved == "/private"+cleanParent
 }
 
 func spawnCheckPromptParent(path string) (int, string, error) {
@@ -188,7 +214,7 @@ func spawnCheckPromptParent(path string) (int, string, error) {
 		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing unresolvable parent directory for prompt file %q: %v", path, err)
 	}
 	cleanParent := filepath.Clean(parent)
-	if resolved != cleanParent && resolved != "/private"+cleanParent {
+	if !spawnAllowedParentResolution(cleanParent, resolved, runtime.GOOS) {
 		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
 	}
 	if spawnIsSecretPromptPath(filepath.Join(resolved, filepath.Base(abs))) {

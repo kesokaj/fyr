@@ -599,3 +599,81 @@ func TestCreateConversationRejectsTierAliases(t *testing.T) {
 		t.Fatalf("Create(concrete) = (%+v, err=%v, calls=%d), want conv-ok-1 and 1 call", conv, err, serverCalls)
 	}
 }
+
+func TestHTTPClientDialContextEnforcesLoopback(t *testing.T) {
+	var serverHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serverHits++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ListResponse{Conversations: []Conversation{{ID: "loopback-ok"}}})
+	}))
+	defer srv.Close()
+
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	origLookup := retLookupIPAddr
+	t.Cleanup(func() { retLookupIPAddr = origLookup })
+
+	// 1. Must-fail: localhost resolves to non-loopback IP -> rejected at dial time BEFORE TCP connect / CSRF transmission.
+	var dialed int
+	customTransport := &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialed++
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		},
+	}
+	retLookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("198.51.100.10")}}, nil
+	}
+	cli, err := NewHTTPClient("localhost:"+port, "csrf-secret-xyz", &http.Client{Transport: customTransport})
+	if err != nil {
+		t.Fatalf("NewHTTPClient: %v", err)
+	}
+	if _, err := cli.List(context.Background(), ListRequest{PageSize: 10}); !errors.Is(err, ErrNonLoopback) {
+		t.Fatalf("List with non-loopback DNS resolution err = %v, want ErrNonLoopback", err)
+	}
+	if dialed != 0 || serverHits != 0 {
+		t.Fatalf("non-loopback resolution attempted dial=%d serverHits=%d, want 0/0", dialed, serverHits)
+	}
+
+	// 2. Must-fail: mixed loopback + non-loopback DNS result -> rejected before dialing any IP.
+	retLookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP("127.0.0.1")},
+			{IP: net.ParseIP("10.0.0.5")},
+		}, nil
+	}
+	if _, err := cli.List(context.Background(), ListRequest{PageSize: 10}); !errors.Is(err, ErrNonLoopback) {
+		t.Fatalf("List with mixed DNS resolution err = %v, want ErrNonLoopback", err)
+	}
+	if dialed != 0 || serverHits != 0 {
+		t.Fatalf("mixed DNS resolution attempted dial=%d serverHits=%d, want 0/0", dialed, serverHits)
+	}
+
+	// 3. Must-fail: literal non-loopback IP passed to dialer directly is refused before dialing.
+	dialFn := retLoopbackDialContext(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed++
+		return nil, errors.New("should not dial")
+	})
+	if _, err := dialFn(context.Background(), "tcp", "198.51.100.10:8080"); !errors.Is(err, ErrNonLoopback) {
+		t.Fatalf("literal non-loopback dial err = %v, want ErrNonLoopback", err)
+	}
+	if dialed != 0 {
+		t.Fatalf("literal non-loopback dialed %d times, want 0", dialed)
+	}
+
+	// 4. Must-pass: localhost resolves solely to loopback IP -> dials literal 127.0.0.1 and succeeds.
+	retLookupIPAddr = func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{{IP: net.ParseIP("127.0.0.1")}}, nil
+	}
+	resp, err := cli.List(context.Background(), ListRequest{PageSize: 10})
+	if err != nil || len(resp.Conversations) != 1 || resp.Conversations[0].ID != "loopback-ok" {
+		t.Fatalf("List with loopback resolution = (%+v, %v), want loopback-ok nil", resp, err)
+	}
+	if dialed != 1 || serverHits != 1 {
+		t.Fatalf("loopback resolution dial=%d serverHits=%d, want 1/1", dialed, serverHits)
+	}
+}

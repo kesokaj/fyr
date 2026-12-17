@@ -385,20 +385,43 @@ func (o Options) resolveModel() (string, error) {
 		return "", fmt.Errorf("load model catalog: %w", err)
 	}
 	if !ok {
-		pol, hasPol, perr := models.LoadPolicy(o.Home)
-		if perr != nil {
-			return "", fmt.Errorf("load models policy: %w", perr)
-		}
-		if hasPol && (len(pol.DisabledFamilies) > 0 || len(pol.DisabledModels) > 0 || len(pol.AllowedModels) > 0) {
-			return "", errors.New("resolve dreamer model: model catalog missing under restrictive models-policy.json; run `fyr models --refresh` or pass an allowed --model")
-		}
-		return "", nil
+		return resolveModelWithoutCatalog(o.Home)
 	}
 	pick, err := models.PickFromCatalogForHome(o.Home, cat, "dreamer", "")
 	if err != nil {
 		return "", fmt.Errorf("resolve dreamer model: %w", err)
 	}
 	return pick.Model, nil
+}
+
+func resolveModelWithoutCatalog(home string) (string, error) {
+	pol, hasPol, err := models.LoadPolicy(home)
+	if err != nil {
+		return "", fmt.Errorf("load models policy: %w", err)
+	}
+	if hasPol {
+		if pin := pol.RolePreferences["dreamer"].Model; strings.TrimSpace(pin) != "" || models.HasUnsafePolicyRune(pin) {
+			return validateDreamModel(pol, pin, "policy role_preferences.dreamer.model")
+		}
+		if pol.RestrictsModels() {
+			return "", errors.New("resolve dreamer model: model catalog missing under restrictive models-policy.json; run `fyr models --refresh` or pass an allowed --model")
+		}
+	}
+	return "", nil
+}
+
+func validateDreamModel(pol models.Policy, raw, source string) (string, error) {
+	resolved := raw
+	if !models.HasUnsafePolicyRune(raw) {
+		resolved = strings.TrimSpace(raw)
+	}
+	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
+		return "", fmt.Errorf("%s %q: %w", source, raw, dec.Err())
+	}
+	if !models.ModelIDRe.MatchString(resolved) {
+		return "", fmt.Errorf("%s %q: invalid model ID %q", source, raw, resolved)
+	}
+	return resolved, nil
 }
 
 func resolveExplicitDreamModel(home, model string) (string, error) {

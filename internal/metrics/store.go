@@ -7,6 +7,7 @@
 package metrics
 
 import (
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -396,13 +397,10 @@ func (s *Store) Export(file string) error {
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(f)
-	for _, t := range tables {
-		if err := s.exportTable(enc, t); err != nil {
-			f.Close()
-			_ = os.Remove(file)
-			return err
-		}
+	if err := s.exportTablesToFile(f); err != nil {
+		f.Close()
+		_ = os.Remove(file)
+		return err
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(file)
@@ -411,7 +409,36 @@ func (s *Store) Export(file string) error {
 	return nil
 }
 
-func (s *Store) exportTable(enc *json.Encoder, table string) error {
+func (s *Store) exportTablesToFile(f *os.File) error {
+	ctx := context.Background()
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = c.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+	enc := json.NewEncoder(f)
+	for _, t := range tables {
+		if err := s.exportTable(ctx, c, enc, t); err != nil {
+			return err
+		}
+	}
+	if _, err := c.ExecContext(ctx, `COMMIT`); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func (s *Store) exportTable(ctx context.Context, c *sql.Conn, enc *json.Encoder, table string) error {
 	q := `SELECT * FROM ` + table + ` ORDER BY rowid`
 	if table == "meta" {
 		// The salt stays in the store: with it, an export would let anyone
@@ -419,7 +446,7 @@ func (s *Store) exportTable(enc *json.Encoder, table string) error {
 		// 2026-10-08).
 		q = `SELECT * FROM meta WHERE key <> 'salt' ORDER BY rowid`
 	}
-	rows, err := s.db.Query(q)
+	rows, err := c.QueryContext(ctx, q)
 	if err != nil {
 		return err
 	}

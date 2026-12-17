@@ -311,3 +311,58 @@ func sha256HexBytes(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
+
+func TestPolicyEvidenceOrchNonPassStatusesNotJudgeErrors(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	s, err := Open(Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	// Legitimate non-passing orchestration outcomes with empty verdict must count as
+	// judge Completed (not ErrorVerdicts).
+	for i, st := range []string{"no-ship", "no_ship", "fail", "failed", "escalate", "escalated"} {
+		if err := s.InsertOrchestrationRun(OrchestrationRunRow{
+			ID:          "orch-nonpass-" + st,
+			TS:          now.Add(-time.Duration(i+1) * time.Minute).Format(time.RFC3339),
+			Kind:        "release",
+			Status:      st,
+			DurationMS:  10000,
+			WorkerModel: "gemini-4-worker-high",
+			JudgeModel:  "gemini-4-judge-xhigh",
+			Verdict:     "",
+		}); err != nil {
+			t.Fatalf("InsertOrchestrationRun(%s): %v", st, err)
+		}
+	}
+	// True error statuses with empty verdict must still count as judge ErrorVerdicts.
+	for i, st := range []string{"error", "timeout", "parse_error"} {
+		if err := s.InsertOrchestrationRun(OrchestrationRunRow{
+			ID:          "orch-err-" + st,
+			TS:          now.Add(-time.Duration(i+10) * time.Minute).Format(time.RFC3339),
+			Kind:        "phase_loop",
+			Status:      st,
+			DurationMS:  15000,
+			WorkerModel: "gemini-4-worker-high",
+			JudgeModel:  "gemini-4-judge-xhigh",
+			Verdict:     "",
+		}); err != nil {
+			t.Fatalf("InsertOrchestrationRun(%s): %v", st, err)
+		}
+	}
+
+	ev, err := s.PolicyEvidence(now.AddDate(0, 0, -7), now)
+	if err != nil {
+		t.Fatalf("PolicyEvidence: %v", err)
+	}
+	if len(ev.JudgeRows) != 1 {
+		t.Fatalf("JudgeRows = %+v, want 1 row", ev.JudgeRows)
+	}
+	jr := ev.JudgeRows[0]
+	if jr.Runs != 9 || jr.Completed != 6 || jr.ErrorVerdicts != 3 {
+		t.Fatalf("JudgeRow = %+v, want Runs=9 Completed=6 ErrorVerdicts=3", jr)
+	}
+}

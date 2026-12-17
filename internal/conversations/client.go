@@ -182,6 +182,59 @@ func retRefuseRedirect(*http.Request, []*http.Request) error {
 	return errors.New("redirects are refused")
 }
 
+var retLookupIPAddr = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+	return net.DefaultResolver.LookupIPAddr(ctx, host)
+}
+
+func retLoopbackDialContext(base func(ctx context.Context, network, addr string) (net.Conn, error)) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	if base == nil {
+		base = (&net.Dialer{Timeout: retDefaultTimeout}).DialContext
+	}
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid dial address %q", ErrNonLoopback, addr)
+		}
+		ips, err := retResolveLoopbackIPs(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var lastErr error
+		for _, ip := range ips {
+			conn, dialErr := base(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}
+
+func retResolveLoopbackIPs(ctx context.Context, host string) ([]net.IP, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		if !ip.IsLoopback() {
+			return nil, fmt.Errorf("%w: resolved %q to non-loopback IP %s", ErrNonLoopback, host, ip)
+		}
+		return []net.IP{ip}, nil
+	}
+	resolved, err := retLookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	if len(resolved) == 0 {
+		return nil, fmt.Errorf("%w: host %q resolved to no addresses", ErrNonLoopback, host)
+	}
+	ips := make([]net.IP, 0, len(resolved))
+	for _, r := range resolved {
+		if !r.IP.IsLoopback() {
+			return nil, fmt.Errorf("%w: host %q resolved to non-loopback IP %s", ErrNonLoopback, host, r.IP)
+		}
+		ips = append(ips, r.IP)
+	}
+	return ips, nil
+}
+
 // NewHTTPClient validates addr as loopback and requires a non-empty csrf value
 // free of control characters.
 func NewHTTPClient(addr, csrf string, httpClient *http.Client) (*HTTPClient, error) {
@@ -195,18 +248,25 @@ func NewHTTPClient(addr, csrf string, httpClient *http.Client) (*HTTPClient, err
 	var hc *http.Client
 	if httpClient == nil {
 		hc = &http.Client{
-			Timeout:       retDefaultTimeout,
-			Transport:     &http.Transport{Proxy: nil},
+			Timeout: retDefaultTimeout,
+			Transport: &http.Transport{
+				Proxy:       nil,
+				DialContext: retLoopbackDialContext(nil),
+			},
 			CheckRedirect: retRefuseRedirect,
 		}
 	} else {
 		cloned := *httpClient
 		cloned.CheckRedirect = retRefuseRedirect
 		if cloned.Transport == nil {
-			cloned.Transport = &http.Transport{Proxy: nil}
+			cloned.Transport = &http.Transport{
+				Proxy:       nil,
+				DialContext: retLoopbackDialContext(nil),
+			}
 		} else if t, ok := cloned.Transport.(*http.Transport); ok {
 			t2 := t.Clone()
 			t2.Proxy = nil
+			t2.DialContext = retLoopbackDialContext(t2.DialContext)
 			cloned.Transport = t2
 		}
 		hc = &cloned
@@ -382,6 +442,9 @@ func (c *HTTPClient) parseHTTPError(method string, status int, raw []byte) error
 func (c *HTTPClient) classifyTransportError(err error) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, ErrNonLoopback) {
+		return fmt.Errorf("%w: %s", ErrNonLoopback, c.scrubText(err.Error()))
 	}
 	var opErr *net.OpError
 	if errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &opErr) {

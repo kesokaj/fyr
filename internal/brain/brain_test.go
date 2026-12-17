@@ -211,3 +211,90 @@ func TestResumeMemoryStalenessAndPlanReadyPhases(t *testing.T) {
 		t.Errorf("Refs memory hits missing [STALE] flag: %+v", refHits)
 	}
 }
+
+func TestEditMemoryRecomputesKindVerifiedAtAndValidity(t *testing.T) {
+	t.Parallel()
+	dir := repo(t)
+	home := t.TempDir()
+
+	t1 := time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+
+	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte("package tracked\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "tracked.go"), t1.Add(-time.Hour), t1.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", "tracked.go")
+	git(t, dir, "commit", "-q", "-m", "init tracked")
+
+	o1 := Options{Home: home, Dir: dir, Now: func() time.Time { return t1 }}
+	id, err := MemoryAdd(o1, MemoryEntry{
+		Type:        "procedural",
+		Name:        "edit-check",
+		Description: "Tracked invariant",
+		Provenance:  "derived",
+	}, strings.NewReader("Keep tracked.go clean."))
+	if err != nil {
+		t.Fatalf("MemoryAdd: %v", err)
+	}
+
+	// Modify tracked.go and insert a stale validity via direct update/newer file so pre-edit state is stale.
+	if err := os.WriteFile(filepath.Join(dir, "tracked.go"), []byte("package tracked\n// changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(dir, "tracked.go"), t2.Add(-time.Hour), t2.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Edit the memory at t2: change type from procedural -> episodic and remove stale file ref.
+	o2 := Options{Home: home, Dir: dir, Now: func() time.Time { return t2 }}
+	if err := Edit(o2, EditInput{
+		ID:    id,
+		Title: str("Updated episodic invariant"),
+		Body:  strings.NewReader("type: episodic\n\nUpdated body with no stale file pin."),
+	}); err != nil {
+		t.Fatalf("Edit memory: %v", err)
+	}
+
+	recs, missing, err := Get(o2, []string{id})
+	if err != nil || len(missing) != 0 || len(recs) != 1 {
+		t.Fatalf("Get after Edit: recs=%+v missing=%v err=%v", recs, missing, err)
+	}
+	r := recs[0]
+	wantStamp := t2.UTC().Format(time.RFC3339)
+	if r.MemoryKind != "episodic" {
+		t.Errorf("MemoryKind = %q, want episodic", r.MemoryKind)
+	}
+	if r.VerifiedAt != wantStamp {
+		t.Errorf("VerifiedAt = %q, want %q", r.VerifiedAt, wantStamp)
+	}
+	if r.Validity != 0.80 {
+		t.Errorf("Validity = %.2f, want 0.80 (fresh derived memory)", r.Validity)
+	}
+
+	// Now edit the memory at t3 with a stale sha256 pin -> validity drops by 0.45 (0.80 - 0.45 = 0.35).
+	t3 := time.Date(2026, 10, 25, 15, 0, 0, 0, time.UTC)
+	o3 := Options{Home: home, Dir: dir, Now: func() time.Time { return t3 }}
+	if err := Edit(o3, EditInput{
+		ID:   id,
+		Body: strings.NewReader("type: semantic\n\ntracked.go (sha256 deadbeef01234567) pinned."),
+	}); err != nil {
+		t.Fatalf("Edit memory stale pin: %v", err)
+	}
+	recs, _, err = Get(o3, []string{id})
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("Get after stale Edit: %v %v", recs, err)
+	}
+	r2 := recs[0]
+	if r2.MemoryKind != "semantic" {
+		t.Errorf("MemoryKind after second edit = %q, want semantic", r2.MemoryKind)
+	}
+	if r2.VerifiedAt != t3.UTC().Format(time.RFC3339) {
+		t.Errorf("VerifiedAt after second edit = %q, want %q", r2.VerifiedAt, t3.UTC().Format(time.RFC3339))
+	}
+	if r2.Validity != 0.35 {
+		t.Errorf("Validity after stale pin edit = %.2f, want 0.35", r2.Validity)
+	}
+}

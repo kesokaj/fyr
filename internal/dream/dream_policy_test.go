@@ -123,3 +123,60 @@ func TestDreamPrepareAgyFailsClosedOnPolicyErrors(t *testing.T) {
 		t.Fatalf("prepareAgy without catalog + corrupt policy = (err=%v, argv=%v), want error and empty argv", err, rNoCat.argv)
 	}
 }
+
+func TestDreamResolveModelHonorsDreamerPinWithoutCatalog(t *testing.T) {
+	t.Parallel()
+
+	// 1. models.json absent, no blocklists, role_preferences.dreamer.model set -> honored.
+	home := t.TempDir()
+	pol := models.DefaultPolicy()
+	pol.RolePreferences = map[string]models.RolePreference{
+		"dreamer": {Model: "gemini-4-argon-medium"},
+	}
+	if err := models.SavePolicy(home, pol); err != nil {
+		t.Fatalf("SavePolicy: %v", err)
+	}
+	if got, err := (Options{Home: home}).resolveModel(); err != nil || got != "gemini-4-argon-medium" {
+		t.Fatalf("resolveModel without catalog + dreamer pin = (%q, %v), want gemini-4-argon-medium nil", got, err)
+	}
+
+	// 2. models.json absent, restrictive policy WITH allowed dreamer pin -> honored.
+	homeRestrictOK := t.TempDir()
+	polRestrictOK := models.DefaultPolicy()
+	polRestrictOK.DisabledFamilies = []string{"anthropic"}
+	polRestrictOK.RolePreferences = map[string]models.RolePreference{
+		"dreamer": {Model: "gemini-4-argon-medium"},
+	}
+	if err := models.SavePolicy(homeRestrictOK, polRestrictOK); err != nil {
+		t.Fatalf("SavePolicy restrict ok: %v", err)
+	}
+	if got, err := (Options{Home: homeRestrictOK}).resolveModel(); err != nil || got != "gemini-4-argon-medium" {
+		t.Fatalf("resolveModel without catalog + restrictive policy + allowed pin = (%q, %v), want gemini-4-argon-medium nil", got, err)
+	}
+
+	// 3. models.json absent, restrictive policy WITHOUT dreamer pin -> still fails closed.
+	homeRestrictNoPin := t.TempDir()
+	polRestrictNoPin := models.DefaultPolicy()
+	polRestrictNoPin.DisabledFamilies = []string{"anthropic"}
+	if err := models.SavePolicy(homeRestrictNoPin, polRestrictNoPin); err != nil {
+		t.Fatalf("SavePolicy restrict no pin: %v", err)
+	}
+	if got, err := (Options{Home: homeRestrictNoPin}).resolveModel(); err == nil || got != "" {
+		t.Fatalf("resolveModel without catalog + restrictive policy without pin = (%q, %v), want error", got, err)
+	}
+
+	// 4. models.json absent, no policy -> returns "", nil (unchanged default).
+	emptyHome := t.TempDir()
+	if got, err := (Options{Home: emptyHome}).resolveModel(); err != nil || got != "" {
+		t.Fatalf("resolveModel without catalog or policy = (%q, %v), want empty nil", got, err)
+	}
+
+	// 5. Must-fail: validateDreamModel rejects unsafe runes, bare tier aliases, and blocked models.
+	polBlocked := models.DefaultPolicy()
+	polBlocked.DisabledModels = []string{"gemini-4-argon-*"}
+	for _, bad := range []string{"gemini-4-argon-medium", "flash", "gemini-4-argon\x00", "bad model id!"} {
+		if got, err := validateDreamModel(polBlocked, bad, "policy role_preferences.dreamer.model"); err == nil || got != "" {
+			t.Errorf("validateDreamModel(%q) = (%q, %v), want error", bad, got, err)
+		}
+	}
+}

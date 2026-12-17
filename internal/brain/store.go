@@ -323,28 +323,40 @@ func (s *store) migrate() error {
 		return refuse("brain.db schema %d is newer than this binary (%d); update fyr", have, len(migrations))
 	}
 	for have < len(migrations) {
-		err := s.tx(func(c *sql.Conn) error {
-			// Another process may have migrated while this one waited for
-			// the lock: look again under it.
-			v, err := s.version(c)
-			if err != nil || v != have {
-				have = v
-				return err
-			}
-			if _, err := c.ExecContext(context.Background(), migrations[v]); err != nil {
-				return fmt.Errorf("brain: migration %d: %w", v+1, err)
-			}
-			if _, err := c.ExecContext(context.Background(), fmt.Sprintf(`PRAGMA user_version = %d`, v+1)); err != nil {
-				return err
-			}
-			have = v + 1
-			return nil
-		})
+		have, err = s.migrateOneStep(have)
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (s *store) migrateOneStep(have int) (int, error) {
+	next := have
+	err := s.tx(func(c *sql.Conn) error {
+		// Another process may have migrated while this one waited for
+		// the lock: look again under it.
+		v, err := s.version(c)
+		if err != nil {
+			return err
+		}
+		if v > len(migrations) {
+			return refuse("brain.db schema %d is newer than this binary (%d); update fyr", v, len(migrations))
+		}
+		if v != have {
+			next = v
+			return nil
+		}
+		if _, err := c.ExecContext(context.Background(), migrations[v]); err != nil {
+			return fmt.Errorf("brain: migration %d: %w", v+1, err)
+		}
+		if _, err := c.ExecContext(context.Background(), fmt.Sprintf(`PRAGMA user_version = %d`, v+1)); err != nil {
+			return err
+		}
+		next = v + 1
+		return nil
+	})
+	return next, err
 }
 
 // tx runs fn inside BEGIN IMMEDIATE on one connection: every write, and every
