@@ -8,14 +8,14 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Wave 1 (`Phase 1A`, `Phase 1B`, `Phase 1C` via `/fyr-swarm`)
-- [ ] Phase 1A — AST-First Builder & Main Guidance (`agents/builder/agent.md`, `rules/fyr-features.md`, `internal/harness/ast_guidance_test.go`)
-- [ ] Phase 1B — Lean `search.db` Co-Activity & Synchronized 24h Sentinel GC (`internal/search/co_activity.go`, `inserter.go`, `reconcile.go`)
-- [ ] Phase 1C — Honest AST-vs-Search & Blocked-Grep Telemetry in `fyr report` (`internal/metrics/show/`, `internal/metrics/report/`)
+**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Phase 2 (main orchestrator)
+- [ ] Update `features/hooks-and-ast-graph.md`, `features/metrics-and-reports.md`, `SDD.md`, `TDD.md` (and `SPEC-*` if wording shifted) and pass `fyr check`
+- [ ] Run scratch-home E2E verification (`.agents/scratch/e2e-ast-util` install, report rows, scratch exclusion & 25h GC)
+- [ ] Run unconditional `reviewer` (`--code --docs`) over Wave 1 + Phase 2 diff and scoped `fyr eval` on feature-routing row (`~/.config/fyr/dev/fyr-eval`)
+- [ ] Checkpoint: full `fyr verify`, update `TODO.md` + `LOG.md`, commit/push `main`, close AI phases via `/fyr-handoff` before `who: user` Phase 3
 
 ## Next
 
-- Phase 2 — Docs Sync, `/fyr-review --docs`, Scoped `fyr eval`, Full `fyr verify` & Scratch E2E (main orchestrator, auto-handoff eligible)
 - Phase 3 — Operator Activation: Model Policy Bench, Secondary Repo Registration, Overnight Auto Check & `/fyr-release` (`who: user`)
 
 ## Backlog
