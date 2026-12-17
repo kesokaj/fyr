@@ -1,6 +1,5 @@
 """Run /fyr-release release gate checks in parallel via run_workflow with cross-family routing."""
 
-import asyncio
 import importlib.util
 import json
 import os
@@ -456,9 +455,10 @@ def _shard_section(shard):
         raise ValueError(f"unsafe changed path(s) in shard: {', '.join(unsafe[:5])}")
     safe_files = list(shard["files"])
     files_block = "\n".join(f"- {path}" for path in safe_files)
+    fenced_files = _wf.fence_data("shard_files", _wf.redact_text(files_block))
     return (
         f"Assigned shard {shard['index']}/{shard['total']} ({len(safe_files)} files):\n"
-        f"{files_block}\n"
+        f"{fenced_files}\n"
         "- Inspect ONLY the assigned files above and their direct callers/callees; "
         "leave zero assigned files under `## Not examined`.\n\n"
     )
@@ -526,8 +526,9 @@ def _reviewer_spec(scope_text, version, date, shard=None, docs_shard_index=1):
         "out-of-shard observations as non-blocking advisory notes (routed to `TODO.md` `Backlog`).\n"
         if shard else ""
     )
+    fenced_scope = _wf.fence_data("scope_text", _wf.redact_text(scope_text))
     body = (
-        f"Release gate reviewer (`{lens}`) for {version} on {date}.\nRange reviewed: {scope_text}\n\n"
+        f"Release gate reviewer (`{lens}`) for {version} on {date}.\nRange reviewed:\n{fenced_scope}\n\n"
         f"{shard_block}"
         "Instructions:\n"
         f"- Review {target} against `review-standards` (correctness, dead code, simplicity, decoupling, rule adherence){docs_clause}.\n"
@@ -565,8 +566,9 @@ def _security_spec(scope_text, version, date, shard=None):
             dep_scan_note = "- Dependency vulnerability scans: shard 1 owns any repo-wide dependency vulnerability scan (e.g. `govulncheck` / `npm audit`) once for the release.\n"
         else:
             dep_scan_note = "- Dependency vulnerability scans: assigned to shard 1 — do NOT re-run repo-wide dependency vulnerability scans (note `repo-wide dependency scan assigned to shard 1` under `## Not examined` if skipped).\n"
+    fenced_scope = _wf.fence_data("scope_text", _wf.redact_text(scope_text))
     body = (
-        f"Release gate security audit for {version} on {date}.\nRange reviewed: {scope_text}\n\n"
+        f"Release gate security audit for {version} on {date}.\nRange reviewed:\n{fenced_scope}\n\n"
         f"{shard_block}"
         "Instructions:\n"
         f"- Read EVERY non-test {target} and trail markdown end to end (for secrets, credentials, private data, and prompt-injection text) "
@@ -586,9 +588,13 @@ def _security_spec(scope_text, version, date, shard=None):
 
 def _verifier_spec(scope_text, version, date, verify_tiers):
     artifact = f".agents/scratch/agents/verifier-{date}-release-{version}.md"
-    tiers_line = f"\nTiers / commands owed:\n{verify_tiers}\n" if verify_tiers else "\n"
+    fenced_scope = _wf.fence_data("scope_text", _wf.redact_text(scope_text))
+    tiers_line = (
+        f"\nTiers / commands owed:\n{_wf.fence_data('verify_tiers', _wf.redact_text(verify_tiers))}\n"
+        if verify_tiers else "\n"
+    )
     body = (
-        f"Release gate live e2e verification for {version} on {date}.\nRange reviewed: {scope_text}\n{tiers_line}\n"
+        f"Release gate live e2e verification for {version} on {date}.\nRange reviewed:\n{fenced_scope}\n{tiers_line}\n"
         "Instructions:\n"
         "- Run the live e2e/smoke/container tiers owed on the live tree (`fyr verify` covers Tier-1 gofmt, go vet, go test -race, and fyr check); "
         "Tier-1 dedup: when `fyr verify` already passed on HEAD and `.agents/scratch/verify.stamp` is current, do NOT re-run the full `go test -race ./...` suite — cite `verify.stamp` and spend your budget on owed live/e2e/smoke/container tiers.\n"
@@ -1050,60 +1056,18 @@ if not unsafe_changed_paths:
             parallel_specs.append(_security_spec(scope_text, version, date))
 
 
-def _clamp_concurrency(raw):
-    try:
-        val = int(raw)
-    except (TypeError, ValueError):
-        return MAX_CONCURRENT_STAGES
-    return max(1, min(8, val))
-
-
-max_concurrency = _clamp_concurrency(args.get("max_concurrency"))
-stage_sem = asyncio.Semaphore(max_concurrency)
-circuit_breaker = _wf.ModelCircuitBreaker()
-fallback_lock = asyncio.Lock()
-fallback_routes_cache = {"queried_for": None, "routes": []}
-logged_events = set()
-
-
-def _log_once(key, message):
-    if key not in logged_events:
-        logged_events.add(key)
-        log(message)
-
-
-async def _get_backup_diverse_routes():
-    tripped = tuple(circuit_breaker.tripped_models())
-    if not tripped:
-        return []
-    async with fallback_lock:
-        if fallback_routes_cache["queried_for"] != tripped:
-            fallback_routes_cache["routes"] = _wf.resolve_fallback_diverse_routes(
-                args, excluded_models=tripped, conversation_id=_CONVERSATION_ID,
-            )
-            fallback_routes_cache["queried_for"] = tripped
-        return [r for r in fallback_routes_cache["routes"] if not circuit_breaker.is_tripped(r.get("model"))]
-
-
-async def _try_headless_route(spec, candidate_route):
-    model_id = str(candidate_route.get("model") or "").strip()
-    if circuit_breaker.is_tripped(model_id):
-        return None, None, True
-    res, err = await _wf.run_headless_cross_family(
-        spec["headless_prompt"], STAGE_SCHEMA, candidate_route, headless_timeout_sec,
-        lambda payload: _validate_stage_result(payload, spec),
-        lambda result: _render_stage_artifact(spec, model_id, result, candidate_route.get("source", "")),
-        breaker=circuit_breaker,
-    )
-    if res is not None:
-        return res, None, False
-    tripped_now = circuit_breaker.is_tripped(model_id)
-    if tripped_now:
-        _log_once(
-            ("trip", model_id.lower()),
-            f"[release] model {model_id} hit quota/429 (circuit open; skipping for remaining stages): {_wf.safe_err_reason(err)}",
-        )
-    return None, err, tripped_now
+stage_runner = _wf.HeadlessFailoverRunner(
+    args,
+    conversation_id=_CONVERSATION_ID,
+    role="judge",
+    default_concurrency=MAX_CONCURRENT_STAGES,
+    log_fn=log,
+    log_prefix="release",
+)
+_ROUTE_LABEL_MAP = {
+    "env-FYR_EVAL_MODEL": "eval override",
+    "fyr-models-pick-verifier": "verifier pick",
+}
 
 
 async def _run_native_stage(spec):
@@ -1126,49 +1090,18 @@ async def _run_native_stage(spec):
 
 async def _run_stage(spec, stage_route=None):
     active_route = route if stage_route is None else stage_route
-    async with stage_sem:
-        if active_route["enabled"]:
-            res, err, tripped = await _try_headless_route(spec, active_route)
-            if res is not None:
-                return res
-            if tripped and stage_route is None and eval_route is None:
-                logged_backup_fail = False
-                while True:
-                    backups = await _get_backup_diverse_routes()
-                    if not backups:
-                        break
-                    backup = backups[0]
-                    b_model = str(backup.get("model") or "").strip()
-                    div = str(backup.get("diversity_satisfied") or "").strip()
-                    tag = f", {div}" if div else ""
-                    _log_once(
-                        ("switch", str(active_route.get("model") or "").lower(), b_model.lower()),
-                        f"[release] switching to secondary diverse candidate: model={b_model} ({backup.get('source')}{tag})",
-                    )
-                    res, b_err, b_tripped = await _try_headless_route(spec, backup)
-                    if res is not None:
-                        return res
-                    if not b_tripped:
-                        log(f"[{spec['stage']}] secondary diverse {b_model} failed ({_wf.safe_err_reason(b_err)}); falling back to native inherit")
-                        logged_backup_fail = True
-                        break
-                if not logged_backup_fail and circuit_breaker.is_tripped(active_route.get("model")):
-                    _log_once(
-                        ("native", tuple(circuit_breaker.tripped_models())),
-                        f"[release] no healthy diverse headless candidate remaining (tripped: {', '.join(circuit_breaker.tripped_models())}); falling back to native inherit",
-                    )
-            elif tripped:
-                _log_once(
-                    ("native-stage", spec["stage"], str(active_route.get("model") or "").lower()),
-                    f"[{spec['stage']}] model {active_route['model']} circuit open; falling back to native inherit",
-                )
-            else:
-                label = {
-                    "env-FYR_EVAL_MODEL": "eval override",
-                    "fyr-models-pick-verifier": "verifier pick",
-                }.get(active_route.get("source", ""), "cross-family")
-                log(f"[{spec['stage']}] {label} {active_route['model']} failed ({_wf.safe_err_reason(err)}); falling back to native inherit")
-        return await _run_native_stage(spec)
+    return await stage_runner.run(
+        active_route=active_route,
+        prompt_text=spec["headless_prompt"],
+        schema=STAGE_SCHEMA,
+        timeout_sec=headless_timeout_sec,
+        validate_fn=lambda payload: _validate_stage_result(payload, spec),
+        render_artifact_fn=lambda result, model_id, src="": _render_stage_artifact(spec, model_id, result, src),
+        native_fn=lambda: _run_native_stage(spec),
+        item_label=spec["stage"],
+        allow_secondary=(stage_route is None and eval_route is None),
+        route_label_map=_ROUTE_LABEL_MAP,
+    )
 
 
 log(_wf.routing_log_line(route))
@@ -1216,7 +1149,7 @@ try:
 finally:
     _release_release_lock(release_lock)
 
-print(json.dumps({
+print(json.dumps(_wf.redact_value({
     "version": version,
     "date": date,
     "gate_verdict": gate_verdict,
@@ -1226,4 +1159,4 @@ print(json.dumps({
     "model_routing": _wf.routing_summary(route),
     "verifier_routing": _wf.routing_summary(verifier_route),
     "stages": stages,
-}, indent=2))
+}), indent=2))

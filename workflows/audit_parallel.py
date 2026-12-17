@@ -196,6 +196,10 @@ def _single_line(val):
     return " ".join(str(val or "").replace("\x00", " ").replace("\r", "\n").splitlines()).strip()
 
 def _fence_data(label, text):
+    wf_mod = globals().get("_wf")
+    wf_fence = getattr(wf_mod, "fence_data", None) if wf_mod is not None else None
+    if callable(wf_fence):
+        return wf_fence(label, text)
     safe = str(text or "").replace(_FENCE, "[fence-redacted]")
     return f"{_FENCE} BEGIN UNTRUSTED DATA ({label}) {_FENCE}\n{safe}\n{_FENCE} END UNTRUSTED DATA {_FENCE}"
 
@@ -284,6 +288,10 @@ def _redact_text(text, extra_patterns=()):
     return out
 
 def _redact_value(val, extra_patterns=()):
+    wf_mod = globals().get("_wf")
+    wf_redact_val = getattr(wf_mod, "redact_value", None) if wf_mod is not None else None
+    if callable(wf_redact_val):
+        return wf_redact_val(val, extra_patterns)
     if isinstance(val, str):
         return _redact_text(val, extra_patterns)
     if isinstance(val, (list, tuple)):
@@ -934,68 +942,73 @@ def _resolve_disprover_route(wf_args_dict, conversation_id, hunter_model=""):
     eff_caller = _wf.valid_model_id(hunter_model) or _wf.resolve_caller_model(wf_args_dict)
     return _wf.resolve_cross_family_route(wf_args_dict, conversation_id=conversation_id, role="judge", caller_model=eff_caller)
 
-async def _try_headless(prompt_text, schema, active_route, validate_fn, render_fn, label):
-    if not active_route["enabled"]:
-        return None
-    try:
-        res, err = await _wf.run_headless_cross_family(
-            prompt_text, schema, active_route, headless_timeout_sec, validate_fn, None, cwd=ctx["headless_cwd"],
-        )
-    except Exception as exc:
-        res, err = None, str(exc)
-    if res is None:
-        _log_redacted(f"[{label}] cross-family {active_route['model']} failed ({err}); falling back to native inherit")
-        return None
-    _write_external_artifact(ctx["agents_dir"], res["artifact_path"], render_fn(res), ctx["redact_patterns"])
-    return res
-
-async def _run_hunter(item, active_route):
+async def _run_hunter(item, active_route, runner):
     label = item["group_id"]
     validate_fn, err_fn = (lambda p: _validate_hunter_result(p, item)), (lambda r: _hunter_error_result(item, r))
     try:
         if item["type_name"] == "explorer":
+            async with runner.semaphore:
+                try:
+                    raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name="explorer", workspace="inherit", model="inherit")
+                except Exception as exc:
+                    _log_redacted(f"[{label}] native explorer raised: {exc}")
+                    return err_fn(str(exc))
+                return _finalize_native(raw, validate_fn, err_fn, label)
+
+        async def _native_hunter():
             try:
-                raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name="explorer", workspace="inherit", model="inherit")
+                raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name=item["type_name"], workspace="inherit", model="inherit")
             except Exception as exc:
-                _log_redacted(f"[{label}] native explorer raised: {exc}")
+                _log_redacted(f"[{label}] native {item['type_name']} raised: {exc}")
                 return err_fn(str(exc))
             return _finalize_native(raw, validate_fn, err_fn, label)
-        res = await _try_headless(
-            item["headless_prompt"], HUNTER_RESULT_SCHEMA, active_route, validate_fn,
-            lambda r: _render_artifact(item["role"], r["status"], active_route["model"], f"- Candidates: `{r['candidate_count']}`", r["summary"]),
-            label,
+
+        return await runner.run(
+            active_route=active_route,
+            prompt_text=item["headless_prompt"],
+            schema=HUNTER_RESULT_SCHEMA,
+            timeout_sec=headless_timeout_sec,
+            validate_fn=validate_fn,
+            native_fn=_native_hunter,
+            on_headless_result=lambda r, cand: _write_external_artifact(
+                ctx["agents_dir"], r["artifact_path"],
+                _render_artifact(item["role"], r["status"], cand["model"], f"- Candidates: `{r['candidate_count']}`", r["summary"]),
+                ctx["redact_patterns"],
+            ),
+            item_label=label,
         )
-        if res is not None:
-            return res
-        try:
-            raw = await agent(item["prompt"], schema=HUNTER_RESULT_SCHEMA, role=item["role"], type_name=item["type_name"], workspace="inherit", model="inherit")
-        except Exception as exc:
-            _log_redacted(f"[{label}] native {item['type_name']} raised: {exc}")
-            return err_fn(str(exc))
-        return _finalize_native(raw, validate_fn, err_fn, label)
     finally:
         _scrub_existing_artifact(ctx["agents_dir"], item["artifact"], ctx["redact_patterns"])
 
-async def _run_disprover(spec, active_route):
+async def _run_disprover(spec, active_route, runner):
     validate_fn, err_fn = (lambda p: _validate_disprover_result(p, spec)), (lambda r: _disprover_error_result(spec, r))
     try:
-        res = await _try_headless(
-            spec["headless_prompt"], DISPROVER_RESULT_SCHEMA, active_route, validate_fn,
-            lambda r: _render_artifact(
-                spec["role"], "COMPLETE", active_route["model"],
-                f"- Counts: confirmed={r['confirmed_count']} rejected={r['rejected_count']} needs_validation={r['needs_validation_count']} resolved={r['resolved_count']}",
-                r["summary"],
+        async def _native_disprover():
+            try:
+                raw = await agent(spec["prompt"], schema=DISPROVER_RESULT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="inherit")
+            except Exception as exc:
+                _log_redacted(f"[disprover] native reviewer raised: {exc}")
+                return err_fn(str(exc))
+            return _finalize_native(raw, validate_fn, err_fn, "disprover")
+
+        return await runner.run(
+            active_route=active_route,
+            prompt_text=spec["headless_prompt"],
+            schema=DISPROVER_RESULT_SCHEMA,
+            timeout_sec=headless_timeout_sec,
+            validate_fn=validate_fn,
+            native_fn=_native_disprover,
+            on_headless_result=lambda r, cand: _write_external_artifact(
+                ctx["agents_dir"], r["artifact_path"],
+                _render_artifact(
+                    spec["role"], "COMPLETE", cand["model"],
+                    f"- Counts: confirmed={r['confirmed_count']} rejected={r['rejected_count']} needs_validation={r['needs_validation_count']} resolved={r['resolved_count']}",
+                    r["summary"],
+                ),
+                ctx["redact_patterns"],
             ),
-            "disprover",
+            item_label="disprover",
         )
-        if res is not None:
-            return res
-        try:
-            raw = await agent(spec["prompt"], schema=DISPROVER_RESULT_SCHEMA, role=spec["role"], type_name="reviewer", workspace="inherit", model="inherit")
-        except Exception as exc:
-            _log_redacted(f"[disprover] native reviewer raised: {exc}")
-            return err_fn(str(exc))
-        return _finalize_native(raw, validate_fn, err_fn, "disprover")
     finally:
         _scrub_existing_artifact(ctx["agents_dir"], spec["artifact"], ctx["redact_patterns"])
 
@@ -1065,7 +1078,11 @@ if audit_phase == "hunters":
         _log_redacted(f"[hunters] fail-closed: {pol_reason}")
         results = [_hunter_error_result(item, pol_reason) for item in dispatches]
     else:
-        results = await parallel(dispatches, lambda item: _run_hunter(item, hunter_route))
+        hunter_runner = _wf.HeadlessFailoverRunner(
+            wf_args, conversation_id=_CONVERSATION_ID, role="reviewer",
+            log_fn=_log_redacted, log_prefix="audit", cwd=ctx["headless_cwd"],
+        )
+        results = await parallel(dispatches, lambda item: _run_hunter(item, hunter_route, hunter_runner))
     for res in results:
         _log_redacted(f"[{res.get('group_id')}] {res.get('agent')}: {res.get('status')} (candidates={res.get('candidate_count')}) -> {res.get('artifact_path')}")
     failed_n = sum(1 for r in results if str(r.get("status") or "").upper() in ("ERROR", "BLOCKED"))
@@ -1090,7 +1107,12 @@ else:
         _log_redacted(f"[disprover] fail-closed: {pol_reason}")
         disprover_res = _disprover_error_result(spec, pol_reason)
     else:
-        disprover_res = await _run_disprover(spec, disprover_route)
+        eff_caller = _wf.valid_model_id(hunter_model) or _wf.resolve_caller_model(wf_args)
+        disprover_runner = _wf.HeadlessFailoverRunner(
+            wf_args, conversation_id=_CONVERSATION_ID, role="judge", caller_model=eff_caller,
+            log_fn=_log_redacted, log_prefix="audit", cwd=ctx["headless_cwd"],
+        )
+        disprover_res = await _run_disprover(spec, disprover_route, disprover_runner)
     _log_redacted(
         f"[disprover] status={disprover_res.get('status')} confirmed={disprover_res.get('confirmed_count')} "
         f"rejected={disprover_res.get('rejected_count')} needs_validation={disprover_res.get('needs_validation_count')} "

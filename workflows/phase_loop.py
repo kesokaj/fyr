@@ -1,6 +1,6 @@
 """Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
 
-import asyncio, hashlib, importlib.util, json, os, posixpath, re, sys, time
+import hashlib, importlib.util, json, os, posixpath, re, sys, time
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
@@ -480,28 +480,24 @@ async def _exec_fyr_json(cli_args, cfg, isolate_git_config=True):
     if home_err:
         return None, 2, _safe_err_reason(home_err)
     cmd = [fyr_bin, *cli_args] + ([f"--home={fyr_home}"] if fyr_home else [])
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env=_wf.headless_env(isolate_git_config=isolate_git_config),
-        )
-    except OSError as exc:
-        return None, 127, _safe_err_reason(f"spawn failed: {exc}")
-    try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=cfg["cli_timeout_sec"])
-    except asyncio.TimeoutError:
-        try:
-            proc.kill()
-            await proc.communicate()
-        except OSError:
-            pass
+    stdout_b, stderr_b, rc, err_kind, err_detail = await _wf.run_subprocess_bounded(
+        cmd,
+        timeout_sec=cfg["cli_timeout_sec"],
+        env=_wf.headless_env(isolate_git_config=isolate_git_config),
+        capture_output=True,
+    )
+    if err_kind == "spawn":
+        return None, 127, _safe_err_reason(f"spawn failed: {err_detail}")
+    if err_kind == "timeout":
         return None, 124, f"command timed out after {cfg['cli_timeout_sec']}s"
+    if err_kind and err_kind.startswith("overflow_"):
+        return None, 125, _safe_err_reason(f"command output exceeded safety cap: {err_detail}")
     stdout_s, stderr_s = stdout_b.decode("utf-8", errors="replace").strip(), stderr_b.decode("utf-8", errors="replace").strip()
     try:
         parsed = json.loads(stdout_s) if stdout_s else None
     except ValueError:
         parsed = None
-    return parsed, proc.returncode, _wf.safe_cli_tail(stderr_s, stdout_s, proc.returncode)
+    return parsed, rc, _wf.safe_cli_tail(stderr_s, stdout_s, rc)
 
 def _mock_entry(mocks, base_key, slice_id, round_num=None):
     for key in (f"{base_key}:{slice_id}:r{round_num}" if round_num is not None else "", f"{base_key}:{slice_id}", base_key):
