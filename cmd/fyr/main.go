@@ -22,7 +22,7 @@
 //	fyr index       reconcile the search index; --register opts in
 //	fyr graph       interactive AST and telemetry constellation
 //	fyr dream       consolidate project memory and trail into proposals
-//	fyr auto        idle-time runs: on, off, status, run, log, sim
+//	fyr auto        idle-time runs: on, off, pause, resume, status, run, log, check-drafts, sim
 //	fyr conversations  automatic retention: on, off, status, prune, log
 //	fyr continue    auto-handoff continuation: on, off, status, spawn
 //	fyr gc          garbage-collect artifacts: run, status, on, off, mark, keep, adopt, log

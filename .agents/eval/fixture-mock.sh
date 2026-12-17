@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Held for fixture.sh: throwaway-directory guards for mock-* and demo scenarios (BUG-526).
 # Sourced by .agents/eval/fixture.sh before any destructive step runs.
 

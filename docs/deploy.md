@@ -16,7 +16,7 @@ Install these tools on the build or release machine before running commands belo
 Clone `git@github.com:kesokaj/fyr.git` (or HTTPS `https://github.com/kesokaj/fyr.git`) and run verification checks before building or installing. For development testing, always pass `--home .agents/scratch/<name>` so real user state stays untouched.
 
 ```bash
-gofmt -l cmd internal && go vet ./... && go test -race -timeout 30m ./...
+test -z "$(gofmt -l .)" && go vet ./... && go test -race -timeout 30m ./...
 go build ./cmd/fyr
 go run ./cmd/fyr install --home .agents/scratch/home   # scratch install
 ```

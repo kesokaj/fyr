@@ -26,7 +26,7 @@ Use this index to jump to any `fyr` command.
 |---|---|---|
 | [`fyr adopt`](#fyr-adopt) | Harness | copy a skill from elsewhere into skills/ |
 | [`fyr ast`](#fyr-ast) | Records and search | AST slices, contracts, skeletons, paths, blast radius and map |
-| [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, pause, resume, status, run, log, sim |
+| [`fyr auto`](#fyr-auto) | Background and measurement | idle-time runs: on, off, pause, resume, status, run, log, check-drafts, sim |
 | [`fyr check`](#fyr-check) | Background and measurement | read-only drift check of this checkout's docs |
 | [`fyr check-intent`](#fyr-check-intent) | Background and measurement | check working-tree or branch changes against an intent anchor |
 | [`fyr checkpoint`](#fyr-checkpoint) | Background and measurement | save, show, or clear a compact-recovery ledger |
@@ -123,7 +123,7 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
 
 ### `fyr auto`
 
-Idle-time runs: on, off, pause, resume, status, run, log, sim.
+Idle-time runs: on, off, pause, resume, status, run, log, check-drafts, sim.
 
 > **Caution:** Passing `--force` to `fyr auto run` bypasses the 4-hour model-run cooldown.
 

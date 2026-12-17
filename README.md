@@ -263,7 +263,7 @@ Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 
 ```bash
-gofmt -l cmd internal && go vet ./... && go test -race -timeout 30m ./... # auto: test
+test -z "$(gofmt -l .)" && go vet ./... && go test -race -timeout 30m ./... # auto: test
 go run ./cmd/fyr install --home .agents/scratch/home
 go run ./cmd/fyr list
 go mod download

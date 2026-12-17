@@ -9,7 +9,7 @@ The agent harness (`context/`, `rules/`, `skills/`, `agents/`) and `fyr` binary 
 ## Setup commands
 
 ```bash
-gofmt -l cmd internal && go vet ./... && go test -race -timeout 30m ./... # auto: test
+test -z "$(gofmt -l .)" && go vet ./... && go test -race -timeout 30m ./... # auto: test
 go run ./cmd/fyr install --home .agents/scratch/home   # scratch install
 go run ./cmd/fyr list   # check skills & agents
 go mod download   # offline cache (R4)

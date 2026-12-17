@@ -1,8 +1,12 @@
 package fyr_test
 
 import (
+	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -178,52 +182,177 @@ func TestV910SkillDietBudget(t *testing.T) {
 	}
 }
 
-// TestV910SkillDietNoSecretPatterns pins Round 2 of Phase 17: no line in the
-// trimmed core skills or the new Phase 17 progressive references/*.md files may
+// TestV910SkillDietNoSecretPatterns pins Round 2 of Phase 17 (broadened across
+// every markdown file under skills/ plus the skill test files): no line may
 // trip internal/redact or the PEM private-key header check used by fyr gate.
 func TestV910SkillDietNoSecretPatterns(t *testing.T) {
 	t.Parallel()
+	assertSkillsMarkdownNoSecrets(t)
+}
+
+// TestSkillAllBudgetAndSecrets enforces byte ceilings across every skill
+// directory under skills/*/SKILL.md (keeping tighter caps on the 7 diet-pinned
+// skills) and dynamically scans all skills/**/*.md files for secret patterns.
+func TestSkillAllBudgetAndSecrets(t *testing.T) {
+	t.Parallel()
+	assertAllSkillByteCeilings(t)
+	assertSkillsMarkdownNoSecrets(t)
+}
+
+func checkSkillSizeCeiling(path string, size, ceiling int) error {
+	if size > ceiling {
+		return fmt.Errorf("%s is %d B, want <= %d B", path, size, ceiling)
+	}
+	return nil
+}
+
+func assertAllSkillByteCeilings(t *testing.T) {
+	t.Helper()
+	const (
+		maxAnySkillBytes = 25 * 1024 // 25,600 B ceiling for all skills/*/SKILL.md
+		maxDietBytes     = 13 * 1024 // 13,312 B tighter cap for the 6 trimmed core skills
+		maxGolangBytes   = 12 * 1024 // 12,288 B tighter cap for golang
+	)
+	if err := checkSkillSizeCeiling("sample/SKILL.md", maxAnySkillBytes+1, maxAnySkillBytes); err == nil {
+		t.Fatal("checkSkillSizeCeiling self-check failed to reject oversized skill")
+	}
+	if err := checkSkillSizeCeiling("sample/SKILL.md", maxAnySkillBytes, maxAnySkillBytes); err != nil {
+		t.Fatalf("checkSkillSizeCeiling self-check rejected in-budget skill: %v", err)
+	}
+	caps := map[string]int{
+		"fyr-feature":           maxDietBytes,
+		"frontend-ui-economist": maxDietBytes,
+		"fyr-release":           maxDietBytes,
+		"fyr-review":            maxDietBytes,
+		"frontend-ui-modern":    maxDietBytes,
+		"fyr-retro":             maxDietBytes,
+		"golang":                maxGolangBytes,
+	}
+	entries, err := os.ReadDir("skills")
+	if err != nil {
+		t.Fatalf("readdir skills: %v", err)
+	}
+	checked := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		p := filepath.Join("skills", e.Name(), "SKILL.md")
+		raw := readSkill(t, p)
+		limit := maxAnySkillBytes
+		if c, ok := caps[e.Name()]; ok {
+			limit = c
+		}
+		if err := checkSkillSizeCeiling(p, len(raw), limit); err != nil {
+			t.Error(err)
+		}
+		checked++
+	}
+	if checked < 36 {
+		t.Errorf("checked only %d skill directories under skills/, want >= 36", checked)
+	}
+}
+
+// baselineSkillDocRedactionHits pins pre-existing benign documentation example
+// lines in technical reference skills that trip generic keyword redaction
+// needles. Vendor-prefix and private-key needles are NEVER allowed in any file,
+// and no file may exceed its pinned baseline (0 for all unlisted markdown).
+var baselineSkillDocRedactionHits = map[string]int{
+	"skills/api-auth-gcp/SKILL.md":                              5,
+	"skills/api-auth-gcp/references/go-samples.md":              3,
+	"skills/bash/references/testing-linting.md":                 1,
+	"skills/cloud-run-deploy/SKILL.md":                          2,
+	"skills/data-gcp/SKILL.md":                                  2,
+	"skills/data-gcp/references/connect.md":                     1,
+	"skills/docker/SKILL.md":                                    1,
+	"skills/docker/references/setup.md":                         2,
+	"skills/frontend-ui-economist/references/charts.md":         1,
+	"skills/frontend-ui-economist/references/token-contract.md": 1,
+	"skills/golang/references/service.md":                       2,
+	"skills/json-api-style/SKILL.md":                            1,
+	"skills/json-api-style/references/json-api-conventions.md":  1,
+	"skills/terraform/references/resources-gcp.md":              8,
+	"skills/terraform/references/upgrades.md":                   1,
+}
+
+var hardVendorClasses = []string{
+	"private key",
+	"aws access key",
+	"aws session key",
+	"google api key",
+	"google oauth token",
+	"google oauth secret",
+	"github token",
+	"gitlab token",
+	"anthropic key",
+	"openai key",
+	"stripe webhook secret",
+	"pypi token",
+	"age secret key",
+	"digitalocean token",
+}
+
+func assertSkillsMarkdownNoSecrets(t *testing.T) {
+	t.Helper()
 	privKeyRe := regexp.MustCompile("-----BEG" + "IN ([A-Z0-9 ]+ )?PRIV" + "ATE KEY-----")
 	hasSecret := func(line string) bool {
 		return line != "" && (redact.Redact(line) != line || privKeyRe.MatchString(line))
 	}
-	// Must-fail self-check on the detector (constructed via concat so the test line itself does not trip diff scanners).
+	// Must-fail self-checks on the detector (constructed via concat so the test line itself does not trip diff scanners).
 	if !hasSecret("scan for " + "tok" + "en=examplevalue") {
 		t.Fatal("secret detector self-check failed to flag literal credential assignment")
 	}
-	checked := []string{
-		"skills/fyr-feature/SKILL.md",
-		"skills/fyr-feature/references/plan-template.md",
-		"skills/fyr-feature/references/cold-reader-and-gates.md",
-		"skills/frontend-ui-economist/SKILL.md",
-		"skills/frontend-ui-economist/references/token-blocks.md",
-		"skills/frontend-ui-economist/references/shadcn-mapping.md",
-		"skills/fyr-release/SKILL.md",
-		"skills/fyr-release/references/verification-and-gates.md",
-		"skills/fyr-release/references/ship-procedure.md",
-		"skills/fyr-review/SKILL.md",
-		"skills/fyr-review/references/lens-briefs.md",
-		"skills/fyr-review/references/fix-and-record.md",
-		"skills/fyr-review/references/security-checklist.md",
-		"skills/frontend-ui-modern/SKILL.md",
-		"skills/frontend-ui-modern/references/theme-quickref.md",
-		"skills/fyr-retro/SKILL.md",
-		"skills/fyr-retro/references/sources-and-harness.md",
-		"skills/fyr-retro/references/record-and-apply.md",
-		"skills/fyr-project-memory/SKILL.md",
-		"skills/fyr-audit/SKILL.md",
-		"skills/fyr-audit/references/harness-pack.md",
-		"skills/project-audit/SKILL.md",
-		"skills/review-standards/references/go-review.md",
-		"skills/golang/SKILL.md",
-		"skills_text_test.go",
-		"skills_diet_test.go",
+	if cls, ok := redact.FirstNeedle("val " + "AK" + "IAIOSFODNN7EXAMPLE"); !ok || !slices.Contains(hardVendorClasses, cls) {
+		t.Fatalf("hard vendor needle self-check failed: ok=%v cls=%q", ok, cls)
 	}
+	checked := walkSkillMarkdownFiles(t)
 	for _, p := range checked {
-		for i, line := range strings.Split(readSkill(t, p), "\n") {
-			if hasSecret(line) {
-				t.Errorf("%s:%d matched secret/redaction pattern: %s", p, i+1, strings.TrimSpace(line))
+		scanSkillFileForSecrets(t, p, privKeyRe, hasSecret)
+	}
+}
+
+func walkSkillMarkdownFiles(t *testing.T) []string {
+	t.Helper()
+	checked := []string{"skills_text_test.go", "skills_diet_test.go"}
+	err := filepath.WalkDir("skills", func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), ".md") {
+			checked = append(checked, filepath.ToSlash(path))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skills markdown: %v", err)
+	}
+	if len(checked) < 38 {
+		t.Fatalf("dynamic skills markdown walk found only %d files", len(checked))
+	}
+	return checked
+}
+
+func scanSkillFileForSecrets(t *testing.T, p string, privKeyRe *regexp.Regexp, hasSecret func(string) bool) {
+	t.Helper()
+	hits := 0
+	var firstHit string
+	for i, line := range strings.Split(readSkill(t, p), "\n") {
+		if privKeyRe.MatchString(line) {
+			t.Errorf("%s:%d matched PEM private key header", p, i+1)
+			continue
+		}
+		if cls, ok := redact.FirstNeedle(line); ok && slices.Contains(hardVendorClasses, cls) {
+			t.Errorf("%s:%d matched hard vendor class %q", p, i+1, cls)
+			continue
+		}
+		if hasSecret(line) {
+			hits++
+			if firstHit == "" {
+				firstHit = fmt.Sprintf("%s:%d: %s", p, i+1, strings.TrimSpace(line))
 			}
 		}
+	}
+	if limit := baselineSkillDocRedactionHits[p]; hits > limit {
+		t.Errorf("%s has %d redaction hits (ratchet limit %d); first hit: %s", p, hits, limit, firstHit)
 	}
 }

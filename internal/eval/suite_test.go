@@ -242,6 +242,9 @@ func TestSuiteHarness(t *testing.T) {
 		if !strings.HasPrefix(r.Setup, "bash .agents/eval/fixture.sh ") {
 			t.Errorf("row %s: setup %q does not run the fixture", r.ID, r.Setup)
 		}
+		if prob := namedGrantCmdSubProblem(r); prob != "" {
+			t.Errorf("row %s (named grants): %s", r.ID, prob)
+		}
 		for what, s := range map[string]string{"setup": r.Setup, "check": r.Check} {
 			if out, err := exec.Command("bash", "-n", "-c", s).CombinedOutput(); err != nil {
 				t.Errorf("row %s: the %s does not parse as bash: %v\n%s", r.ID, what, err, out)
@@ -302,6 +305,52 @@ func TestEvalSuiteFile(t *testing.T) {
 	}
 	if _, err := ReadSuiteFile(inside); err == nil || !strings.Contains(err.Error(), "inside a git checkout") {
 		t.Errorf("ReadSuiteFile(inside) = %v, want inside a git checkout", err)
+	}
+}
+
+// namedGrantCmdSubProblem rejects $(...) and backtick command substitutions in
+// named-grant eval prompts to prevent stochastic grant denials.
+func namedGrantCmdSubProblem(r Row) string {
+	if _, wide := r.Wide(); wide {
+		return ""
+	}
+	for _, f := range []struct{ name, val string }{
+		{"prompt", r.Prompt},
+		{"prompt2", r.Prompt2},
+	} {
+		if strings.Contains(f.val, "$(") {
+			return fmt.Sprintf("%s contains forbidden $(...) command substitution", f.name)
+		}
+		if strings.Contains(f.val, "`") {
+			return fmt.Sprintf("%s contains forbidden backtick command substitution", f.name)
+		}
+	}
+	return ""
+}
+
+func TestNamedGrantNoCommandSubstitution(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		row     Row
+		wantErr string
+	}{
+		"named clean":          {Row{ID: "ok", Grants: "named", Prompt: "run fyr status", Prompt2: "report"}, ""},
+		"wide allows dollar":   {Row{ID: "w1", Grants: "wide: reason", Prompt: "run $(date)"}, ""},
+		"wide allows backtick": {Row{ID: "w2", Grants: "wide: reason", Prompt2: "run `date`"}, ""},
+		"named prompt dollar":  {Row{ID: "b1", Grants: "named", Prompt: "run $(date)"}, "prompt contains forbidden $(...)"},
+		"named prompt tick":    {Row{ID: "b2", Grants: "named", Prompt: "run `date`"}, "prompt contains forbidden backtick"},
+		"named prompt2 dollar": {Row{ID: "b3", Grants: "named", Prompt: "ok", Prompt2: "echo $(pwd)"}, "prompt2 contains forbidden $(...)"},
+		"named prompt2 tick":   {Row{ID: "b4", Grants: "named", Prompt: "ok", Prompt2: "echo `pwd`"}, "prompt2 contains forbidden backtick"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got := namedGrantCmdSubProblem(tc.row)
+			if tc.wantErr == "" && got != "" {
+				t.Errorf("got %q, want empty", got)
+			}
+			if tc.wantErr != "" && !strings.Contains(got, tc.wantErr) {
+				t.Errorf("got %q, want substring %q", got, tc.wantErr)
+			}
+		})
 	}
 }
 

@@ -17,7 +17,7 @@ flowchart TD
     projHistory -. "export / sync" .-> trailFile
 ```
 
-Five boundaries keep the store clean:
+Six boundaries keep the store clean:
 
 1. **Global-only queue:** `feedback` and `proposal` require `--global` (`R8`). Local corrections never leak into project checkouts.
 2. **Unexported local kinds:** `fyr record export` skips `memory`, `feedback`, and `proposal` rows (`R4`, `R7`).

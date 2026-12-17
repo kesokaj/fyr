@@ -48,7 +48,8 @@ Records and search
 
 Background and measurement
   dream        consolidate project memory and trail into proposals
-  auto         idle-time runs: on, off, pause, resume, status, run, log, sim
+  auto         idle-time runs: on, off, pause, resume, status, run, log,
+               check-drafts, sim
   conversations automatic retention: on, off, status, prune, log
   continue     auto-handoff continuation: on, off, status, spawn
   gc           garbage-collect artifacts: run, status, on, off, mark, keep,

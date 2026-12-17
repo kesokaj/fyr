@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Held for fixture.sh so both files stay under the 600-line ceiling:
 # multi-package AST graph, read-ledger, and prompt-vetter scenarios.
 

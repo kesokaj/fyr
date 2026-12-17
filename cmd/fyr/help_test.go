@@ -74,22 +74,33 @@ func TestHelpShortPageListsEveryVerb(t *testing.T) {
 	if _, ok := pageOf("sync"); ok {
 		t.Error("retired sync still has a help page")
 	}
-	// The metrics line names every subcommand runMetrics serves (P7's
-	// review: evals was missing from it and from main.go's doc comment).
-	line := regexp.MustCompile(`(?m)^  metrics +session shapes: ([^\n]+(?:\n               [^\n]+)*)`).FindStringSubmatch(shortPage)
-	gotMetrics := ""
-	if line != nil {
-		gotMetrics = regexp.MustCompile(`\s*\n\s+`).ReplaceAllString(line[1], " ")
-	}
-	if line == nil || gotMetrics != strings.Join(metricsSubverbs, ", ") {
-		t.Errorf("the short page's metrics line %q, want %q", gotMetrics, strings.Join(metricsSubverbs, ", "))
-	}
+	// The metrics and auto lines name every subcommand runMetrics/runAuto serve
+	// (P7's review; F-10 check-drafts ratchet).
 	src, err := os.ReadFile("main.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(src), "fyr metrics     session shapes: "+strings.Join(metricsSubverbs, ", ")+"\n") {
-		t.Errorf("main.go's doc comment does not list %v", metricsSubverbs)
+	for _, sub := range []struct {
+		verb, prefix string
+		subs         []string
+	}{
+		{"metrics", "session shapes: ", metricsSubverbs},
+		{"auto", "idle-time runs: ", autoSubverbs},
+	} {
+		re := regexp.MustCompile(`(?m)^  ` + sub.verb + ` +` + regexp.QuoteMeta(sub.prefix) + `([^\n]+(?:\n               [^\n]+)*)`)
+		m := re.FindStringSubmatch(shortPage)
+		got := ""
+		if m != nil {
+			got = regexp.MustCompile(`\s*\n\s+`).ReplaceAllString(m[1], " ")
+		}
+		wantSubs := strings.Join(sub.subs, ", ")
+		if m == nil || got != wantSubs {
+			t.Errorf("the short page's %s line %q, want %q", sub.verb, got, wantSubs)
+		}
+		docRe := regexp.MustCompile(`(?m)^//\tfyr ` + sub.verb + ` +` + regexp.QuoteMeta(sub.prefix) + regexp.QuoteMeta(wantSubs) + `$`)
+		if !docRe.Match(src) {
+			t.Errorf("main.go's doc comment does not list %s subverbs %v", sub.verb, sub.subs)
+		}
 	}
 }
 

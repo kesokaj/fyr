@@ -132,7 +132,7 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks and bounded GC (`3d` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks and bounded GC (`> 24h` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
 
 ```mermaid
 flowchart LR

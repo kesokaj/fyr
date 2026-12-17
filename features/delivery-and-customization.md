@@ -46,18 +46,18 @@ Every customization is a file drop with zero manifest code. Global flags (`--hom
 
 ## Context budget and installer lint
 
-Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `35` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
+Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `36` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
 
 - **Skill descriptions:** `LintSkillFrontmatter` (`internal/harness/frontmatter.go`) enforces the `140`-char skill cap alongside the `1,024`-char agent cap.
 - **Skill diets:** Core skills move templates into `references/` so `SKILL.md` files stay compact and keyword overlaps stay `<= 5`.
-- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v5, `metrics.db` v15) offline.
+- **Offline transfer:** `fyr state export` and `fyr state import` move trails and sanitized telemetry (`brain.db` v6, `metrics.db` v16) offline.
 
 | Pin Test | Ceiling | Scope |
 |---|---|---|
 | `TestAlwaysOnContextBudget` | `9,000` B | Rendered `context/*.md` + `always_on` rules |
 | `TestRenderedContextUnderTarget` | `13,000` B | Rendered `context/*.md` (`PRD.md` G1 `15,000` B) |
 | `TestRepoAgentsUnderTarget` | `4,500` B | Repo root `AGENTS.md` (`PRD.md` G2) |
-| `TestCombinedContextRulesAndRepoAgentsUnder15KB` | `15,000` B | Combined `context/*.md`, `rules/*.md`, and `AGENTS.md` |
+| `TestCombinedContextAndRulesUnder13KB` | `13,000` B / `15,000` B | Combined `context/*.md` + `rules/*.md` (`13,000` B), plus `AGENTS.md` (`15,000` B) |
 | `TestRenderedContextFitsAntigravityBlock` | `19,500` B | Context + all `rules/*.md` (inside `24,000` B) |
 | `TestSkillListingBudget` | `19,500` B | Model-invocable skill names and descriptions |
 
