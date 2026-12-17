@@ -8,14 +8,13 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-17-1921-plan-metrics-proof-layer-legacy-co-activity-gc-2` — Phase 2B (Local Reinstall, Live `co_activity` GC & Real-Home Smoke, coordinator-only)
-- [ ] Verify `fyr auto` is idle, reinstall locally from clean pushed `main`, run live `fyr gc run --scope db --vacuum --json`, and confirm `0` ignored `co_activity` rows (`who: AI`)
-- [ ] Run real-home `agy -p` smoke, `fyr metrics ingest`, verify `0` new `Failed to parse` lines and `--since-tag v11.7.6` proof metrics, and store `TEST-*` record (`who: AI`)
-- [ ] Checkpoint: `fyr verify && git status -sb` clean pushed `main`, `TODO.md` synced to `PLAN-2026-12-17-1659` Phase 3, and closing handoff (`who: AI`)
+**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Phase 3 (Operator Activation: Policy Bench, Cross-Repo Registration, Auto-Loop Check & Release)
+- [ ] Benchmark newcomer models (`gemini-4-carbon-high`, `gemini-4-carbon-low`) to resolve `10` `PROBE_NEW` policy suggestions (`who: user`)
+- [ ] Register secondary workspaces (`shells`, `dave-bootstrap`) via `fyr index --register` (`who: user`)
+- [ ] Verify overnight `fyr auto` / `fyr dream` populated `daily_digests` and `session_ratings` after the first `1h` idle window (`who: user`)
+- [ ] Cut a versioned release (`/fyr-release v11.8.0`) to deploy the updated harness and binary to real `$HOME` (`who: user`)
 
 ## Next
-
-- `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` Phase 3 (`who: user`): model benchmarks (`gemini-4-carbon-high`/`low`), `fyr index --register` (`shells`, `dave-bootstrap`), overnight `fyr auto`/`dream` check, `/fyr-release v11.8.0`
 
 ## Backlog
 
