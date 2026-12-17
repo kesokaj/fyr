@@ -8,16 +8,32 @@
 
 ## Now
 
+**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Wave 1 (`Phase 1A`, `Phase 1B`, `Phase 1C` via `/fyr-swarm`)
+- [ ] Phase 1A — AST-First Builder & Main Guidance (`agents/builder/agent.md`, `rules/fyr-features.md`, `internal/harness/ast_guidance_test.go`)
+- [ ] Phase 1B — Lean `search.db` Co-Activity & Synchronized 24h Sentinel GC (`internal/search/co_activity.go`, `inserter.go`, `reconcile.go`)
+- [ ] Phase 1C — Honest AST-vs-Search & Blocked-Grep Telemetry in `fyr report` (`internal/metrics/show/`, `internal/metrics/report/`)
+
 ## Next
+
+- Phase 2 — Docs Sync, `/fyr-review --docs`, Scoped `fyr eval`, Full `fyr verify` & Scratch E2E (main orchestrator, auto-handoff eligible)
+- Phase 3 — Operator Activation: Model Policy Bench, Secondary Repo Registration, Overnight Auto Check & `/fyr-release` (`who: user`)
 
 ## Backlog
 
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-17 · [project/proposal] Surface Ubuntu AppArmor userns guidance on fyr isolate mount denial (PROPOSAL-2026-12-17-1621-auto-project-surface-ubuntu-apparmor-userns-guid)
+- 2026-12-17 · [project/proposal] Split high-churn production files exceeding the 350-line modularity limit (PROPOSAL-2026-12-17-1621-auto-project-split-high-churn-production-files-e)
+- 2026-12-17 · [project/proposal] Schedule structural debt burn-down for co-edit and large-file regression (PROPOSAL-2026-12-17-1621-auto-project-schedule-structural-debt-burn-down)
+- 2026-12-17 · [project/proposal] Reduce hidden co-edit coupling across CLI, gate, and workflow layers (PROPOSAL-2026-12-17-1621-auto-project-reduce-hidden-co-edit-coupling-acro)
+- 2026-12-17 · [project/proposal] Diagnose 53.6% judge fail rate and cover intent denied_actions precedence (PROPOSAL-2026-12-17-1621-auto-project-diagnose-53-6-judge-fail-rate-and-c)
+- 2026-12-17 · [project/proposal] Close v11.3.0 release-gate nits in fyr-release notes flow and panel model pick (PROPOSAL-2026-12-17-1621-auto-project-close-v11-3-0-release-gate-nits-in)
+- 2026-12-17 · [harness/proposal] Trigger planned compaction before 300k token knee and tighten subagent budgets (PROPOSAL-2026-12-17-1621-auto-harness-trigger-planned-compaction-before-3)
+- 2026-12-17 · [harness/proposal] Stop chaining git commit onto test commands in delivery skills (PROPOSAL-2026-12-17-1621-auto-harness-stop-chaining-git-commit-onto-test)
+- 2026-12-17 · [harness/proposal] Reduce redundant file reads and Read retry loops via AST slices (PROPOSAL-2026-12-17-1621-auto-harness-reduce-redundant-file-reads-and-rea)
 - 2026-12-17 · [harness/procedure] Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
 - 2026-12-17 · [harness/memory] Honor ~/.config/shells/env.sh dot-directory paths to keep $HOME clean (PROPOSAL-2026-12-17-1605-dream-harness-honor-config-shells-env-sh-dot-dir)
 - 2026-12-17 · [harness/procedure] Gate wave ordering on baseline fyr check and commit LOG.md after fyr close (PROPOSAL-2026-12-17-1605-dream-harness-gate-wave-ordering-on-baseline-fyr)
 - 2026-12-17 · [harness/proposal] draft skills for dave-bootstrap (PROPOSAL-2026-12-17-1605-dream-harness-draft-skills-for-dave-bootstrap)
-- 2026-12-17 · [harness/skill] Add linux-provisioning skill for defensive Bash host setup and hardened systemd units (PROPOSAL-2026-12-17-1605-dream-harness-add-linux-provisioning-skill-for-d)
 <!-- fyr:auto-proposals:end -->
