@@ -3,6 +3,7 @@ package isolate
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -296,14 +297,14 @@ func openConfinedBinRoot(sbRoot *os.Root, binDir string) (*os.Root, error) {
 }
 
 func writeOrVerifyAgyWrapper(binRoot *os.Root, dst, bin string) error {
+	script := "#!/usr/bin/env bash\nexec " + ShellQuote(bin) + " \"$@\"\n"
 	f, err := binRoot.OpenFile("agy", os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o755)
 	if err != nil {
 		if errors.Is(err, os.ErrExist) {
-			return verifyAgyWrapper(binRoot, dst)
+			return verifyAgyWrapper(binRoot, dst, script)
 		}
 		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, err)
 	}
-	script := "#!/usr/bin/env bash\nexec " + ShellQuote(bin) + " \"$@\"\n"
 	_, werr := f.WriteString(script)
 	if werr == nil {
 		werr = f.Chmod(0o755)
@@ -314,12 +315,13 @@ func writeOrVerifyAgyWrapper(binRoot *os.Root, dst, bin string) error {
 		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, werr)
 	}
 	if cerr != nil {
+		_ = binRoot.Remove("agy")
 		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, cerr)
 	}
 	return nil
 }
 
-func verifyAgyWrapper(binRoot *os.Root, dst string) error {
+func verifyAgyWrapper(binRoot *os.Root, dst, wantScript string) error {
 	st, err := binRoot.Lstat("agy")
 	if err != nil {
 		return fmt.Errorf("isolate agy wrapper %s: %w", dst, err)
@@ -331,10 +333,17 @@ func verifyAgyWrapper(binRoot *os.Root, dst string) error {
 	if err != nil {
 		return fmt.Errorf("isolate agy wrapper %s: %w", dst, err)
 	}
+	defer f.Close()
 	fst, serr := f.Stat()
-	_ = f.Close()
 	if serr != nil || !fst.Mode().IsRegular() {
 		return fmt.Errorf("isolate agy wrapper %s: not a regular file", dst)
+	}
+	got, rerr := io.ReadAll(io.LimitReader(f, int64(len(wantScript))+1))
+	if rerr != nil {
+		return fmt.Errorf("isolate agy wrapper %s: %w", dst, rerr)
+	}
+	if string(got) != wantScript {
+		return fmt.Errorf("isolate agy wrapper %s: unexpected contents (tampered)", dst)
 	}
 	return nil
 }

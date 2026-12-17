@@ -78,28 +78,34 @@ _PRIV_KEY = r"PRIV" + r"ATE ?KEY"
 _PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
 _PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----")
 _ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_-]{0,48}[_-])?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
-    + r"|(?:client_|app_)?" + r"sec" + r"ret|p" + r"wd)"
+    r"(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
+    + r"|(?:client[_-]?|app[_-]?)?" + r"sec" + r"ret|p" + r"wd)"
 )
 _SENSITIVE_KEY_RE = re.compile(
     r"(?i)^(?:"
     + _ASSIGN_KEY
-    + r"|(?:[A-Za-z0-9_-]{0,48}[_-])?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+    + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
 )
 _REDACT_PATTERNS = (
     re.compile(r"\bAI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
     re.compile(r"\bya" + r"29\.[0-9A-Za-z\-_.]{10,}"),
+    re.compile(r"\bGOC" + r"SPX-[0-9A-Za-z\-_]{15,}\b"),
     re.compile(r"\bgh" + r"[pousr]_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgithub_" + r"pat_[A-Za-z0-9_]{20,}\b"),
     re.compile(r"\bgl" + r"pat-[A-Za-z0-9\-_]{15,}\b"),
     re.compile(r"\bxo" + r"x[baprs]-[A-Za-z0-9\-]{10,}\b"),
     re.compile(r"\bsk" + r"-[A-Za-z0-9\-_]{20,}\b"),
     re.compile(r"\bsk" + r"_(?:live|test)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bwh" + r"sec_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bpy" + r"pi-[A-Za-z0-9\-_]{20,}\b"),
+    re.compile(r"\bAGE-" + r"SECRET-KEY-1[0-9A-Z]{20,}\b"),
+    re.compile(r"\bdo" + r"[por]_v1_[0-9a-fA-F]{32,}\b"),
     re.compile(r"\bnpm" + r"_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bhf" + r"_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bdckr" + r"_(?:pat|oat)_[A-Za-z0-9_\-]{15,}"),
     re.compile(r"\b(?:AK" + r"IA|AS" + r"IA)[0-9A-Z]{16}\b"),
-    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?bear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]+=*"),
+    re.compile(r"(?i)\bauth" + r"orization[\"']?\s*[:=]\s*[\"']?(?:bear" + r"er|basic|token|digest|apikey|aws4-hmac-sha256)\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/=:,]+"),
+    re.compile(r"(?i)\bbear" + r"er\s+(?!\[REDACTED\](?![^\s,;\"']))(?:\[REDACTED\])?[A-Za-z0-9._\-~+/]{12,}=*"),
     re.compile(r"\bey" + r"J[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{3,}\.[A-Za-z0-9_\-]{8,}"),
     re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
     re.compile(r"(?i)(?<![A-Za-z0-9_-])" + _ASSIGN_KEY + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
@@ -194,7 +200,7 @@ def redact_value(val, extra_patterns=()):
         out = {}
         for k, v in val.items():
             rk = redact_text(k, extra_patterns) if isinstance(k, str) else k
-            if isinstance(k, str) and _SENSITIVE_KEY_RE.match(k) and isinstance(v, str) and v and v != "[REDACTED]":
+            if isinstance(k, str) and _SENSITIVE_KEY_RE.match(k) and v not in (None, "", [], {}, "[REDACTED]"):
                 out[rk] = "[REDACTED]"
             else:
                 out[rk] = redact_value(v, extra_patterns)
@@ -989,7 +995,19 @@ def _write_temp_artifact(agents_fd, base_name, body):
     return tmp_name
 
 
-def _place_artifact_atomic(agents_fd, tmp_name, base_name):
+def _read_fd_bounded(fd, max_bytes):
+    chunks = []
+    total = 0
+    while total < max_bytes:
+        chunk = os.read(fd, min(65536, max_bytes - total))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+def _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=()):
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     moved = False
     try:
@@ -1012,12 +1030,30 @@ def _place_artifact_atomic(agents_fd, tmp_name, base_name):
             ex_fd = os.open(base_name, ro_flags, dir_fd=agents_fd)
         except OSError:
             return
+        existing_raw = None
         try:
             st = os.fstat(ex_fd)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 0:
+            if not stat.S_ISREG(st.st_mode):
                 return
+            if st.st_size > 0:
+                if st.st_size > 8 * 1024 * 1024:
+                    return
+                existing_raw = _read_fd_bounded(ex_fd, 8 * 1024 * 1024)
         finally:
             os.close(ex_fd)
+        if existing_raw is not None:
+            raw_text = existing_raw.decode("utf-8", errors="replace")
+            scrubbed = redact_text(raw_text, extra_patterns)
+            if scrubbed != raw_text:
+                scrub_tmp = _write_temp_artifact(agents_fd, base_name, scrubbed)
+                try:
+                    os.replace(scrub_tmp, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
+                except OSError:
+                    try:
+                        os.unlink(scrub_tmp, dir_fd=agents_fd)
+                    except OSError:
+                        pass
+            return
         os.replace(tmp_name, base_name, src_dir_fd=agents_fd, dst_dir_fd=agents_fd)
         moved = True
     finally:
@@ -1051,7 +1087,7 @@ def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
         if st is not None and stat.S_ISLNK(st.st_mode):
             return
         tmp_name = _write_temp_artifact(agents_fd, base_name, redacted_body)
-        _place_artifact_atomic(agents_fd, tmp_name, base_name)
+        _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=extra_patterns)
         _ensure_agents_gc_marker_fd(agents_fd)
     except OSError:
         return
@@ -1551,7 +1587,8 @@ class HeadlessFailoverRunner:
             return []
         async with self._fallback_lock:
             if self._fallback_cache["queried_for"] != tripped:
-                self._fallback_cache["routes"] = resolve_fallback_diverse_routes(
+                self._fallback_cache["routes"] = await asyncio.to_thread(
+                    resolve_fallback_diverse_routes,
                     self.args_dict,
                     excluded_models=tripped,
                     conversation_id=self.conversation_id,
@@ -1640,7 +1677,7 @@ class HeadlessFailoverRunner:
                 )
                 if res is not None:
                     return res
-                if tripped and allow_secondary:
+                if tripped and allow_secondary and active_route.get("source") != "explicit":
                     res = await self._try_secondary_backups(
                         active_route, prompt_text, schema, timeout_sec, validate_fn, render_artifact_fn, on_headless_result, item_label,
                     )

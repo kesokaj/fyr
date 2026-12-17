@@ -5470,9 +5470,10 @@ func TestWorkflowCard3RedactionAndPromptFencing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fakeTok := "gh" + "p_card3SampleToken1234567890abcd"
-	pemBody := "MIIEowIBAAKCAQEA" + "card3sample"
-	fakePEM := "-----BEG" + "IN RSA PRIV" + "ATE KEY-----\n" + pemBody + "\n-----E" + "ND RSA PRIV" + "ATE KEY-----"
+	// Runtime non-constant construction avoids Go constant folding into the compiled test binary.
+	fakeTok := strings.Join([]string{"gh", "p_", "card3SampleToken1234567890abcd"}, "")
+	pemBody := strings.Join([]string{"MIIEowIBAAKCAQEA", "card3sample"}, "")
+	fakePEM := strings.Join([]string{"-----", "BEG", "IN RSA PRIV", "ATE KEY-----\n", pemBody, "\n-----", "E", "ND RSA PRIV", "ATE KEY-----"}, "")
 
 	t.Run("fyr_workflow_lib hoisted redact_value, fence_data, and ensure_artifact_file redaction", func(t *testing.T) {
 		workDir := t.TempDir()
@@ -5498,25 +5499,50 @@ assert f"{wf1._FENCE} BEGIN UNTRUSTED DATA (scope_text) {wf1._FENCE}" in f1
 assert f"{wf1._FENCE} END UNTRUSTED DATA {wf1._FENCE}" in f1
 assert "[fence-redacted]" in f1
 
-# Recursive redact_value on nested structures, sensitive keys, and clean passthrough.
+# Recursive redact_value on nested structures, sensitive keys (including camelCase & non-string), vendor prefixes, and clean passthrough.
 sens_k = "api_" + "key"
+camel_k = "access" + "Token"
+sec_k = "client" + "Sec" + "ret"
 val = {
     "summary": f"leaked {tok} and {pem}",
-    "nested": [{sens_k: "plain-sample-val", "ok": "clean-value"}],
+    "nested": [{sens_k: "plain-sample-val", camel_k: [1, 2, 3], sec_k: 987654, "ok": "clean-value"}],
     f"key-{tok}": "v",
 }
 red = wf1.redact_value(val)
 assert tok not in str(red) and pem_body not in str(red), f"cred leaked: {red!r}"
 assert red["nested"][0][sens_k] == "[REDACTED]"
+assert red["nested"][0][camel_k] == "[REDACTED]"
+assert red["nested"][0][sec_k] == "[REDACTED]"
 assert red["nested"][0]["ok"] == "clean-value"
 
-# ensure_artifact_file redacts body before writing.
+# Vendor prefixes and auth header scheme coverage.
+extra_samples = [
+    "".join(["GOC", "SPX-", "sampleSecret1234567890"]),
+    "".join(["wh", "sec_", "sampleWebhookSecret1234"]),
+    "".join(["py", "pi-", "sampleToken12345678901234"]),
+    "".join(["AGE-", "SECRET-KEY-1", "QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"]),
+    "".join(["do", "p_v1_", "0123456789abcdef0123456789abcdef"]),
+    "".join(["Auth", "orization", ": ", "Basic ", "dXNlcjpzZWNyZXQ="]),
+    "".join(["Bear", "er ", "sampleOpaqueToken1234567890"]),
+]
+for sample in extra_samples:
+    r = wf1.redact_text(sample)
+    assert r != sample and "[REDACTED]" in r, f"missed redaction for {sample!r} -> {r!r}"
+
+# ensure_artifact_file redacts body before writing and scrubs pre-existing non-empty artifacts.
 os.chdir(sys.argv[5])
 rel = ".agents/scratch/agents/reviewer-card3-redact.md"
 wf1.ensure_artifact_file(rel, f"# Report\n\nVal {tok}\n\n{pem}\n")
 written = open(rel, encoding="utf-8").read()
 assert tok not in written and pem_body not in written, f"artifact leaked cred:\n{written}"
 assert "[REDACTED]" in written
+
+pre_rel = ".agents/scratch/agents/reviewer-card3-preexisting.md"
+with open(pre_rel, "w", encoding="utf-8") as fh:
+    fh.write(f"# Agent report\n\nUnscrubbed {tok}\n")
+wf1.ensure_artifact_file(pre_rel, "# Fallback body\n")
+scrubbed = open(pre_rel, encoding="utf-8").read()
+assert "# Agent report" in scrubbed and tok not in scrubbed and "[REDACTED]" in scrubbed, f"existing artifact not scrubbed:\n{scrubbed}"
 `
 		if out, err := exec.Command(pyBin, "-B", "-c", pyCheck, absLib, fakeTok, fakePEM, pemBody, workDir).CombinedOutput(); err != nil {
 			t.Fatalf("fyr_workflow_lib card3 unit check failed: %v\n%s", err, out)
@@ -6078,6 +6104,95 @@ exit 1`)
 		lines := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
 		if len(lines) != 2 || lines[0] != "claude-opus-5-5-high" || lines[1] != "gemini-4-carbon-high" {
 			t.Fatalf("expected exactly 2 429 calls [opus, carbon] before native inherit, got %v", lines)
+		}
+	})
+
+	t.Run("explicit model override 429 falls back to native inherit without switching to secondary model", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		callLog := filepath.Join(t.TempDir(), "explicit-429.log")
+		writeFakeBin(t, binDir, "fyr", `case "$*" in
+  *"policy check"*) printf '{"allowed":true}\n'; exit 0 ;;
+esac
+`+fyrPickScript)
+		writeFakeBin(t, binDir, "agy", `model=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --model) model="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+printf '%s\n' "$model" >> "`+callLog+`"
+echo 'RESOURCE_EXHAUSTED (code 429): quota reached' >&2
+exit 1`)
+		res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", map[string]any{
+			"scope_text":      "git diff HEAD",
+			"scope_slug":      "card3",
+			"date":            "2026-12-17",
+			"lenses":          []string{"code"},
+			"cross_family":    true,
+			"judge_model":     "claude-opus-5-5-high",
+			"caller_model":    "gemini-4-neon-high",
+			"max_concurrency": 1,
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		if len(res.Calls) != 1 {
+			t.Fatalf("expected 1 native inherit fallback call, got %d (logs=%v)", len(res.Calls), res.Logs)
+		}
+		rawCalls, err := os.ReadFile(callLog)
+		if err != nil {
+			t.Fatalf("read explicit-429 agy log: %v", err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
+		if len(lines) != 1 || lines[0] != "claude-opus-5-5-high" {
+			t.Fatalf("explicit model override must not switch to secondary model, got calls=%v", lines)
+		}
+	})
+
+	t.Run("phase_loop fences round2 defect packet and redacts stdout JSON", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		gateCount := filepath.Join(t.TempDir(), "gate-count")
+		tok := strings.Join([]string{"gh", "p_", "phaseLoopLeak1234567890abcdef"}, "")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate)
+    if [ ! -f "`+gateCount+`" ]; then
+      touch "`+gateCount+`"
+      printf '{"ok":false,"findings":[{"kind":"verify","message":"failed with `+tok+` INJECT_DEFECT"}]}\n'
+      exit 1
+    fi
+    printf '{"ok":true,"findings":[]}\n'
+    exit 0
+    ;;
+  metrics) exit 0 ;;
+  *) exit 0 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":      "PLAN-card3",
+			"phase":        "p1",
+			"exec_cli":     true,
+			"cross_family": false,
+			"land":         false,
+			"max_rounds":   2,
+			"slices": []map[string]any{
+				{"id": "s1", "goal": "fix slice", "files": []string{"a.go"}, "branch": "work/s1"},
+			},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "abc1234", "tool_calls": 5, "summary": "done " + tok},
+			},
+		})
+		if len(res.Prompts) < 2 {
+			t.Fatalf("expected >= 2 builder prompts (round 1 + round 2), got %d (output=%v)", len(res.Prompts), res.Output)
+		}
+		round2Prompt := res.Prompts[1]
+		if !strings.Contains(round2Prompt, "BEGIN UNTRUSTED DATA (defect_packet)") || !strings.Contains(round2Prompt, "END UNTRUSTED DATA") {
+			t.Fatalf("phase_loop round2 prompt missing defect_packet fence:\n%s", round2Prompt)
+		}
+		if strings.Contains(round2Prompt, tok) {
+			t.Fatalf("phase_loop round2 prompt leaked raw cred:\n%s", round2Prompt)
+		}
+		outBytes, _ := json.Marshal(res.Output)
+		if strings.Contains(string(outBytes), tok) {
+			t.Fatalf("phase_loop stdout JSON leaked raw cred:\n%s", outBytes)
 		}
 	})
 }

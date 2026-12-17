@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -193,52 +194,107 @@ func spawnAllowedParentResolution(cleanParent, resolved, goos string) bool {
 	return goos == "darwin" && resolved == "/private"+cleanParent
 }
 
-func spawnCheckPromptParent(path string) (int, string, error) {
+func spawnOpenPromptParentRoot(path string) (*os.Root, string, int, string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return SpawnExitError, SpawnCodeAPIError, fmt.Errorf("resolve prompt file: %v", err)
+		return nil, "", SpawnExitError, SpawnCodeAPIError, fmt.Errorf("resolve prompt file: %v", err)
 	}
 	parent := filepath.Dir(abs)
 	fi, err := os.Lstat(parent)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
+			return nil, "", SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
 		}
-		return SpawnExitError, SpawnCodeAPIError, fmt.Errorf("stat prompt parent: %v", err)
+		return nil, "", SpawnExitError, SpawnCodeAPIError, fmt.Errorf("stat prompt parent: %v", err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
+		return nil, "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
 	}
 	resolved, err := filepath.EvalSymlinks(parent)
 	if err != nil {
-		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing unresolvable parent directory for prompt file %q: %v", path, err)
+		return nil, "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing unresolvable parent directory for prompt file %q: %v", path, err)
 	}
-	cleanParent := filepath.Clean(parent)
-	if !spawnAllowedParentResolution(cleanParent, resolved, runtime.GOOS) {
-		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
+	if !spawnAllowedParentResolution(filepath.Clean(parent), resolved, runtime.GOOS) {
+		return nil, "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlinked parent directory for prompt file %q", path)
 	}
-	if spawnIsSecretPromptPath(filepath.Join(resolved, filepath.Base(abs))) {
-		return SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", filepath.Base(abs))
+	base := filepath.Base(abs)
+	if spawnIsSecretPromptPath(filepath.Join(resolved, base)) {
+		return nil, "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", base)
 	}
-	return SpawnExitOK, SpawnCodeOK, nil
+	root, err := spawnPinParentRoot(resolved, fi)
+	if err != nil {
+		return nil, "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing changed or symlinked parent directory for prompt file %q: %v", path, err)
+	}
+	return root, base, SpawnExitOK, SpawnCodeOK, nil
+}
+
+func spawnPinParentRoot(resolved string, lstatInfo os.FileInfo) (*os.Root, error) {
+	dirFD, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer dirFD.Close()
+	fdStat, err := dirFD.Stat()
+	if err != nil || !fdStat.IsDir() || !os.SameFile(lstatInfo, fdStat) {
+		return nil, fmt.Errorf("parent directory changed during verification")
+	}
+	root, err := os.OpenRoot(resolved)
+	if err != nil {
+		return nil, err
+	}
+	rootStat, err := root.Stat(".")
+	if err != nil || !os.SameFile(fdStat, rootStat) {
+		_ = root.Close()
+		return nil, fmt.Errorf("parent directory changed while opening root")
+	}
+	return root, nil
+}
+
+func spawnOpenPromptInRoot(root *os.Root, base, origPath string) (*os.File, int, string, error) {
+	lst, err := root.Lstat(base)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
+		}
+		return nil, SpawnExitError, SpawnCodeAPIError, fmt.Errorf("open prompt file: %v", err)
+	}
+	if lst.Mode()&os.ModeSymlink != 0 || !lst.Mode().IsRegular() {
+		return nil, SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlink or non-regular prompt file %q", origPath)
+	}
+	f, err := root.OpenFile(base, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) || strings.Contains(err.Error(), "escapes from parent") {
+			return nil, SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlink or non-regular prompt file %q", origPath)
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
+		}
+		return nil, SpawnExitError, SpawnCodeAPIError, fmt.Errorf("open prompt file: %v", err)
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, SpawnExitError, SpawnCodeAPIError, fmt.Errorf("stat prompt file: %v", err)
+	}
+	if !st.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlink or non-regular prompt file %q", origPath)
+	}
+	return f, SpawnExitOK, SpawnCodeOK, nil
 }
 
 func spawnReadPromptFile(path string) (string, int, string, error) {
 	if spawnIsSecretPromptPath(path) {
 		return "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing secret prompt file path %q", filepath.Base(path))
 	}
-	if exitCode, code, err := spawnCheckPromptParent(path); err != nil {
+	parentRoot, base, exitCode, code, err := spawnOpenPromptParentRoot(path)
+	if err != nil {
 		return "", exitCode, code, err
 	}
-	f, err := trail.OpenRegular(path)
+	defer parentRoot.Close()
+	f, exitCode, code, err := spawnOpenPromptInRoot(parentRoot, base, path)
 	if err != nil {
-		if errors.Is(err, trail.ErrStampSymlink) || errors.Is(err, trail.ErrStampNotRegular) {
-			return "", SpawnExitGuard, SpawnCodeSecretPath, fmt.Errorf("refusing symlink or non-regular prompt file %q", path)
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", SpawnExitUsage, SpawnCodeUsage, fmt.Errorf("prompt file not found: %v", err)
-		}
-		return "", SpawnExitError, SpawnCodeAPIError, fmt.Errorf("open prompt file: %v", err)
+		return "", exitCode, code, err
 	}
 	defer f.Close()
 	data, err := io.ReadAll(io.LimitReader(f, spawnMaxPromptBytes+1))

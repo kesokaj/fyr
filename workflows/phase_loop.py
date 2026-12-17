@@ -460,11 +460,13 @@ def _builder_round1_prompt(s):
     )
 
 def _builder_round2_prompt(s, packet):
+    redacted_packet = json.dumps(_wf.redact_value(packet), indent=2)
+    fenced_packet = _wf.fence_data("defect_packet", redacted_packet)
     return (
         f"Files: {', '.join(s['files'])}\n"
         f"Round {packet['round'] + 1} Defect Packet for slice `{s['id']}` (branch `{s['branch']}`).\n"
         "Fix every finding strictly inside `Files:`, add a failing-first regression test per defect, re-verify, commit (zero trailers), detach HEAD, and call `finish`.\n\n"
-        f"```json\n{json.dumps(packet, indent=2)}\n```"
+        f"{fenced_packet}"
     )
 
 def _audit_spec(role_kind, s, branch, date, round_num):
@@ -914,12 +916,12 @@ if cfg["exec_cli"] and cfg["judge_model"]:
         _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
 
 if _pol_err:
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}, indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
 elif cfg["dry_run"]:
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}, indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}), indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}, indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
 else:
     phase(f"Parallel build & gate ({phase_name})")
     slice_results = await parallel(slices, lambda s: _run_slice(s, cfg))
@@ -945,4 +947,4 @@ else:
     if not any(str(e.get("reason", "")).startswith("invalid branch ref from builder") for e in escalations):
         row = _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start)
         await _wf.record_orchestration_run(cfg, row, conversation_id=_CONVERSATION_ID)
-    print(json.dumps({"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations}, indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations}), indent=2))

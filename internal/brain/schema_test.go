@@ -334,4 +334,11 @@ func TestMigrateRefusesConcurrentFutureSchemaUpgrade(t *testing.T) {
 	if !IsRefusal(err) || !strings.Contains(err.Error(), "newer") {
 		t.Fatalf("migrate() after concurrent upgrade to v99 = %v, want newer-schema refusal", err)
 	}
+
+	// Deterministic direct check of the in-lock guard inside migrateOneStep:
+	// calling migrateOneStep(1) against a DB already at v99 must refuse inside
+	// BEGIN IMMEDIATE regardless of goroutine scheduling.
+	if _, err := s.migrateOneStep(1); !IsRefusal(err) || !strings.Contains(err.Error(), "newer") {
+		t.Fatalf("migrateOneStep(1) on v99 store = %v, want newer-schema refusal", err)
+	}
 }
