@@ -1210,6 +1210,9 @@ func TestSearchDBBoundedGC(t *testing.T) {
 	if gcAge != day {
 		t.Errorf("gcAge = %d, want %d (24h)", gcAge, day)
 	}
+	if gcCoActivitySentinelAge != day {
+		t.Errorf("gcCoActivitySentinelAge = %d, want %d (24h)", gcCoActivitySentinelAge, day)
+	}
 
 	seedBlob := func(oid string, lastSeen int64, tok string, referenced bool) {
 		t.Helper()
@@ -1240,6 +1243,11 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-old', 0, '/p/old.go', 1, 10, 's1', 1, 1, %d)`, now-14*day-1),
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-boundary', 0, '/p/b.go', 1, 10, 's2', 1, 1, %d)`, now-14*day),
 		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-fresh', 0, '/p/new.go', 1, 10, 's3', 1, 1, %d)`, now-14*day+60),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-normal-2d', 0, '/p/2d.go', 1, 10, 's2d', 1, 1, %d)`, now-2*day),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-mod-2d', 0, '/p/mod2d.go', -1, -1, '', 1, 1, %d)`, now-2*day),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-sentinel-old', -1, 'co_read:a.go'||char(0)||'b.go', -2, -2, '', 0, 1, %d)`, now-day-1),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-sentinel-boundary', -1, 'co_read:a.go'||char(0)||'b.go', -2, -2, '', 0, 1, %d)`, now-day),
+		fmt.Sprintf(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES ('rl-sentinel-fresh', -1, 'co_read:a.go'||char(0)||'b.go', -2, -2, '', 0, 1, %d)`, now-day+60),
 		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-old', 1, 4, %d)`, now-14*day-1),
 		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-boundary', 1, 2, %d)`, now-14*day),
 		fmt.Sprintf(`INSERT INTO read_ledger_stats(conversation_id, turn_num, saved_count, updated_at) VALUES ('rls-fresh', 1, 2, %d)`, now-14*day+60),
@@ -1308,6 +1316,11 @@ func TestSearchDBBoundedGC(t *testing.T) {
 		{"read_ledger", "conversation_id", "rl-old", 0},
 		{"read_ledger", "conversation_id", "rl-boundary", 1},
 		{"read_ledger", "conversation_id", "rl-fresh", 1},
+		{"read_ledger", "conversation_id", "rl-normal-2d", 1},
+		{"read_ledger", "conversation_id", "rl-mod-2d", 1},
+		{"read_ledger", "conversation_id", "rl-sentinel-old", 0},
+		{"read_ledger", "conversation_id", "rl-sentinel-boundary", 1},
+		{"read_ledger", "conversation_id", "rl-sentinel-fresh", 1},
 		{"read_ledger_stats", "conversation_id", "rls-old", 0},
 		{"read_ledger_stats", "conversation_id", "rls-boundary", 1},
 		{"read_ledger_stats", "conversation_id", "rls-fresh", 1},

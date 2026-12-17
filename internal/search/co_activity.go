@@ -55,7 +55,8 @@ func RecordStopCoActivity(dir, conversationID string) error {
 	if conversationID == "" {
 		conversationID = "default"
 	}
-	reads, mods, err := collectSessionCoActivity(st, root, conversationID)
+	now := time.Now().Unix()
+	reads, mods, err := collectSessionCoActivity(st, root, conversationID, now)
 	if err != nil {
 		return err
 	}
@@ -79,25 +80,43 @@ type ledgerRow struct {
 	sha   string
 }
 
-func collectSessionCoActivity(st *store, root, conversationID string) ([]string, []string, error) {
-	rows, err := st.db.Query(`SELECT resolved_path, start_line, end_line, sha256 FROM read_ledger WHERE conversation_id = ? AND start_line >= -1`, conversationID)
-	if err != nil {
-		return nil, nil, err
+func isIgnoredCoActivityPath(rel string) bool {
+	clean := filepath.ToSlash(filepath.Clean(rel))
+	for _, prefix := range []string{".agents/scratch", ".git", "node_modules"} {
+		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return true
+		}
 	}
+	return false
+}
+
+func loadSessionLedgerRows(st *store, root, conversationID string, minUpdatedAt int64) ([]ledgerRow, error) {
+	rows, err := st.db.Query(
+		`SELECT resolved_path, start_line, end_line, sha256 FROM read_ledger WHERE conversation_id = ? AND start_line >= -1 AND updated_at >= ?`,
+		conversationID, minUpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var list []ledgerRow
 	for rows.Next() {
 		var p, sha string
 		var start, end int
 		if err := rows.Scan(&p, &start, &end, &sha); err != nil {
-			rows.Close()
-			return nil, nil, err
+			return nil, err
 		}
-		if rel := relPathInRepo(root, p); rel != "" {
-			list = append(list, ledgerRow{rel: rel, start: start, end: end, sha: sha})
+		rel := relPathInRepo(root, p)
+		if rel == "" || isIgnoredCoActivityPath(rel) {
+			continue
 		}
+		list = append(list, ledgerRow{rel: rel, start: start, end: end, sha: sha})
 	}
-	err = rows.Err()
-	rows.Close()
+	return list, rows.Err()
+}
+
+func collectSessionCoActivity(st *store, root, conversationID string, now int64) ([]string, []string, error) {
+	list, err := loadSessionLedgerRows(st, root, conversationID, now-gcCoActivitySentinelAge)
 	if err != nil {
 		return nil, nil, err
 	}

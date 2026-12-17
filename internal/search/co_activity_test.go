@@ -428,3 +428,147 @@ func TestCrossLanguageTestAndWorkflowScriptHiddenCouplingFiltered(t *testing.T) 
 		t.Fatalf("signals = %+v, want total=3 edit=2 read=1", sig)
 	}
 }
+
+func TestCoActivityExcludesScratchAndGCPrunesSentinels(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rel  string
+		want bool
+	}{
+		{".agents/scratch", true},
+		{".agents/scratch/note.md", true},
+		{"./.agents/scratch/foo", true},
+		{".git", true},
+		{".git/HEAD", true},
+		{"./.git/config", true},
+		{"node_modules", true},
+		{"node_modules/pkg/index.js", true},
+		{"./node_modules/pkg/index.js", true},
+		{".agents/scratchpad.md", false},
+		{".agents/rules/delivery-map.md", false},
+		{".gitignore", false},
+		{".github/workflows/ci.yml", false},
+		{"node_modules_custom/a.js", false},
+		{"pkg/alpha/alpha.go", false},
+	} {
+		if got := isIgnoredCoActivityPath(tc.rel); got != tc.want {
+			t.Errorf("isIgnoredCoActivityPath(%q) = %v, want %v", tc.rel, got, tc.want)
+		}
+	}
+
+	dir := initCoActivityRepo(t)
+	home := t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, io.Discard); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	alphaPath := filepath.Join(dir, "pkg", "alpha", "alpha.go")
+	betaPath := filepath.Join(dir, "pkg", "beta", "beta.go")
+	scratchPath := filepath.Join(dir, ".agents", "scratch", "note.md")
+	gitHeadPath := filepath.Join(dir, ".git", "HEAD")
+	nodeModPath := filepath.Join(dir, "node_modules", "pkg", "index.js")
+	writeFile(t, dir, ".agents/scratch/note.md", "scratch note\n")
+	writeFile(t, dir, "node_modules/pkg/index.js", "module.exports = 1;\n")
+
+	sess := "sess-gc-sentinel"
+	now := time.Now().Unix()
+	const day = int64(24 * 60 * 60)
+
+	// Record tracked reads & edits plus ignored scratch, .git, and node_modules paths.
+	for _, p := range []string{alphaPath, betaPath, scratchPath, gitHeadPath, nodeModPath} {
+		if _, err := CheckAndRecordRead(dir, sess, p, 1, 10, 1); err != nil {
+			t.Fatalf("CheckAndRecordRead %s: %v", p, err)
+		}
+	}
+	for _, p := range []string{alphaPath, betaPath, scratchPath, nodeModPath} {
+		if _, err := CheckPreWriteHashWithEdit(dir, "", dir, sess, p, nil); err != nil {
+			t.Fatalf("CheckPreWriteHashWithEdit %s: %v", p, err)
+		}
+	}
+	// Also seed a relative path needing Clean+ToSlash normalization (./.agents/scratch/foo).
+	st, err := openStore(projectDB(dir), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+	if _, err := st.db.Exec(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at)
+		VALUES (?, 0, './.agents/scratch/foo', 1, 5, 'sfoo', 1, 1, ?),
+		       (?, 0, './.agents/scratch/foo', -1, -1, '', 1, 1, ?)`, sess, now, sess, now); err != nil {
+		t.Fatalf("seed relative scratch path: %v", err)
+	}
+
+	if err := RecordStopCoActivity(dir, sess); err != nil {
+		t.Fatalf("RecordStopCoActivity #1: %v", err)
+	}
+
+	// Verify tracked-file pair recorded and ignored paths excluded.
+	allRows := queryTestCoActivity(t, dir, "", "", 1)
+	if len(allRows) != 2 {
+		t.Fatalf("co_activity rows = %+v, want exactly 2 (co_read + co_modified for alpha<->beta)", allRows)
+	}
+	for _, r := range allRows {
+		if r.FileA != "pkg/alpha/alpha.go" || r.FileB != "pkg/beta/beta.go" || r.Count != 1 {
+			t.Errorf("unexpected co_activity row: %+v", r)
+		}
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = ? AND start_line = -2 AND end_line = -2`, sess); n != 2 {
+		t.Fatalf("expected 2 pair-dedup sentinels after Stop #1, got %d", n)
+	}
+
+	// Simulate 25h elapsed: backdate this session's ledger rows and sentinels by 25h,
+	// and seed fresh/boundary sentinels plus an active <14d normal read_ledger row.
+	oldTS := now - 25*60*60
+	if _, err := st.db.Exec(`UPDATE read_ledger SET updated_at = ? WHERE conversation_id = ?`, oldTS, sess); err != nil {
+		t.Fatalf("backdate read_ledger: %v", err)
+	}
+	if _, err := st.db.Exec(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES
+		('sess-fresh-sentinel', -1, 'co_read:a.go'||char(0)||'b.go', -2, -2, '', 0, 1, ?),
+		('sess-boundary-sentinel', -1, 'co_read:a.go'||char(0)||'b.go', -2, -2, '', 0, 1, ?),
+		('sess-active-5d', 0, ?, 1, 10, 's5d', 1, 1, ?)`,
+		now-60, now-day, alphaPath, now-5*day); err != nil {
+		t.Fatalf("seed sentinel/active rows: %v", err)
+	}
+
+	if err := st.gc(now); err != nil {
+		t.Fatalf("st.gc(now): %v", err)
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = ? AND start_line = -2 AND end_line = -2`, sess); n != 0 {
+		t.Errorf("stale 25h -2 sentinels survived GC: count=%d, want 0", n)
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = 'sess-fresh-sentinel' AND start_line = -2 AND end_line = -2`); n != 1 {
+		t.Errorf("fresh -2 sentinel pruned: count=%d, want 1", n)
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = 'sess-boundary-sentinel' AND start_line = -2 AND end_line = -2`); n != 1 {
+		t.Errorf("exact 24h boundary -2 sentinel pruned: count=%d, want 1", n)
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = ? AND start_line >= 0`, sess); n == 0 {
+		t.Errorf("25h normal read_ledger rows (<14d) should survive GC, got 0")
+	}
+	if n := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = 'sess-active-5d' AND start_line >= 0`); n != 1 {
+		t.Errorf("5d active normal read_ledger row (<14d) pruned: count=%d, want 1", n)
+	}
+
+	// Stop fires again at now (25h after the session's reads/edits): must NOT double-count.
+	if err := RecordStopCoActivity(dir, sess); err != nil {
+		t.Fatalf("RecordStopCoActivity #2 at +25h: %v", err)
+	}
+	for _, r := range queryTestCoActivity(t, dir, "pkg/alpha/alpha.go", "", 1) {
+		if r.Count != 1 {
+			t.Errorf("double-counted %s at +25h: count=%d, want 1", r.Kind, r.Count)
+		}
+	}
+
+	// Fail-open nil on empty DB / zero stale sentinels.
+	emptyStore, err := openStore(filepath.Join(t.TempDir(), "empty.db"), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore empty: %v", err)
+	}
+	defer emptyStore.close()
+	if err := emptyStore.gc(now); err != nil {
+		t.Errorf("emptyStore.gc(now) = %v, want nil", err)
+	}
+	emptyDir := newRepo(t)
+	if err := RecordStopCoActivity(emptyDir, "empty-sess"); err != nil {
+		t.Errorf("RecordStopCoActivity on empty repo = %v, want nil", err)
+	}
+}

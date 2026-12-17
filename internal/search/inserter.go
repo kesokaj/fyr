@@ -85,6 +85,7 @@ func (s *store) gcCtx(ctx context.Context, now int64) error {
 		}
 	}
 	telemetryCut := now - gcTelemetryAge
+	sentinelCut := now - gcCoActivitySentinelAge
 	vetCut := now - gcVetHistoryAge
 	sessCut := now - gcSessionMetaAge
 	weakCut := now - gcCoActivityWeakAge
@@ -95,6 +96,7 @@ func (s *store) gcCtx(ctx context.Context, now int64) error {
 	}{
 		{`DELETE FROM blobs WHERE oid IN (` + old + `)`, []any{cut}},
 		{`DELETE FROM read_ledger WHERE updated_at < ?`, []any{telemetryCut}},
+		{`DELETE FROM read_ledger WHERE start_line = -2 AND end_line = -2 AND updated_at < ?`, []any{sentinelCut}},
 		{`DELETE FROM read_ledger_stats WHERE updated_at < ?`, []any{telemetryCut}},
 		{`DELETE FROM watchdog_ring WHERE ts < ?`, []any{telemetryCut}},
 		{`DELETE FROM vet_history WHERE created_at < ?`, []any{vetCut}},

@@ -11,16 +11,17 @@ import (
 // maxFileBytes is the largest file indexed; larger files, and files with a
 // NUL byte in their first 8 KiB, are skipped.
 const (
-	maxFileBytes           = 1 << 20
-	binarySniff            = 8 << 10
-	gcAge                  = 24 * 60 * 60       // seconds an unreferenced blob is kept
-	gcTelemetryAge         = 14 * 24 * 60 * 60  // seconds read_ledger, read_ledger_stats, and watchdog_ring rows are kept
-	gcVetHistoryAge        = 30 * 24 * 60 * 60  // seconds vet_history rows are kept
-	gcSessionMetaAge       = 30 * 24 * 60 * 60  // seconds inactive session_meta rows are kept
-	gcCoActivityWeakAge    = 90 * 24 * 60 * 60  // seconds weak (count <= 2) co_activity pairs are kept
-	gcCoActivityMaxAge     = 180 * 24 * 60 * 60 // maximum seconds any co_activity pair is kept
-	touchEvery             = 24 * 60 * 60       // seconds between last_seen refreshes
-	walCheckpointThreshold = 50
+	maxFileBytes            = 1 << 20
+	binarySniff             = 8 << 10
+	gcAge                   = 24 * 60 * 60       // seconds an unreferenced blob is kept
+	gcTelemetryAge          = 14 * 24 * 60 * 60  // seconds read_ledger, read_ledger_stats, and watchdog_ring rows are kept
+	gcCoActivitySentinelAge = 24 * 60 * 60       // seconds -2 co-activity dedup sentinels are kept and co-activity lookback window
+	gcVetHistoryAge         = 30 * 24 * 60 * 60  // seconds vet_history rows are kept
+	gcSessionMetaAge        = 30 * 24 * 60 * 60  // seconds inactive session_meta rows are kept
+	gcCoActivityWeakAge     = 90 * 24 * 60 * 60  // seconds weak (count <= 2) co_activity pairs are kept
+	gcCoActivityMaxAge      = 180 * 24 * 60 * 60 // maximum seconds any co_activity pair is kept
+	touchEvery              = 24 * 60 * 60       // seconds between last_seen refreshes
+	walCheckpointThreshold  = 50
 )
 
 // source is what apply needs to know about one project.
