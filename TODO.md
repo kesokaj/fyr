@@ -16,7 +16,7 @@
 
 - Phase 2A: Docs sync (`features/`, `SDD.md`, `TDD.md`, `SPEC-fyr-*`), `reviewer --code --docs`, `fyr verify`, push (`PLAN-2026-12-17-1921`, coordinator-only)
 - Phase 2B: Local reinstall clean `main`, live `fyr gc --vacuum` (`0` ignored `co_activity` rows), real-home `agy -p` smoke & `--since-tag v11.7.6` proof (`PLAN-2026-12-17-1921`, coordinator-only)
-- `PLAN-2026-12-17-1659` Phase 3 (`who: user`): model benchmarks (`gemini-4-carbon-high`/`low`), `fyr index --register` (`shells`, `dave-bootstrap`), overnight `fyr auto`/`dream` check, `/fyr-release v11.8.0`
+- `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` Phase 3 (`who: user`): model benchmarks (`gemini-4-carbon-high`/`low`), `fyr index --register` (`shells`, `dave-bootstrap`), overnight `fyr auto`/`dream` check, `/fyr-release v11.8.0`
 
 ## Backlog
 
