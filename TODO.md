@@ -8,14 +8,14 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-17-1921-plan-metrics-proof-layer-legacy-co-activity-gc-2` — Wave 1 (`Phase 1A` + `Phase 1B`, `workers: yes`)
-- [ ] Phase 1A: Legacy ignored-path `co_activity` purge in `internal/search/inserter.go` (`GLOB`/`INSTR`) + unit tests (`who: AI`)
-- [ ] Phase 1B: Metrics proof layer in `internal/metrics` (`Numbers()`/`deltas.metrics`, `RollingKPIDeltas`, `Day`, `AgentRoles`, `TagCohort`, `ASTSubverbs`) + unit tests (`who: AI`)
+**Active plan:** `PLAN-2026-12-17-1921-plan-metrics-proof-layer-legacy-co-activity-gc-2` — Phase 2A (Docs Sync, Review, Full Verify & Push, coordinator-only)
+- [ ] Update `features/metrics-and-reports.md`, `features/hooks-and-ast-graph.md`, `SDD.md`, `TDD.md`, and `brain.db` specs (`SPEC-fyr-metrics`, `SPEC-fyr-ast-retrieval`, `SPEC-fyr-gc`) (`who: AI`)
+- [ ] Dispatch `reviewer` (`--code --docs`) on the full Wave 1 + docs diff and resolve any findings (`who: AI`)
+- [ ] Checkpoint: `fyr verify && git status -sb` clean pushed `main` (`who: AI`)
 
 ## Next
 
-- Phase 2A: Docs sync (`features/`, `SDD.md`, `TDD.md`, `SPEC-fyr-*`), `reviewer --code --docs`, `fyr verify`, push (`PLAN-2026-12-17-1921`, coordinator-only)
-- Phase 2B: Local reinstall clean `main`, live `fyr gc --vacuum` (`0` ignored `co_activity` rows), real-home `agy -p` smoke & `--since-tag v11.7.6` proof (`PLAN-2026-12-17-1921`, coordinator-only)
+- Phase 2B: Local reinstall clean `main`, live `fyr gc --vacuum` (`0` ignored `co_activity` rows), real-home `agy -p` smoke & `--since-tag v11.7.6` proof (`PLAN-2026-12-17-1921-plan-metrics-proof-layer-legacy-co-activity-gc-2`, coordinator-only)
 - `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` Phase 3 (`who: user`): model benchmarks (`gemini-4-carbon-high`/`low`), `fyr index --register` (`shells`, `dave-bootstrap`), overnight `fyr auto`/`dream` check, `/fyr-release v11.8.0`
 
 ## Backlog
