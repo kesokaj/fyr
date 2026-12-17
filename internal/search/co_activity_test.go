@@ -444,11 +444,13 @@ func TestCoActivityExcludesScratchAndGCPrunesSentinels(t *testing.T) {
 		{"node_modules", true},
 		{"node_modules/pkg/index.js", true},
 		{"./node_modules/pkg/index.js", true},
+		{"web/node_modules/pkg/index.js", true},
 		{".agents/scratchpad.md", false},
 		{".agents/rules/delivery-map.md", false},
 		{".gitignore", false},
 		{".github/workflows/ci.yml", false},
 		{"node_modules_custom/a.js", false},
+		{"web/node_modules_custom/a.js", false},
 		{"pkg/alpha/alpha.go", false},
 	} {
 		if got := isIgnoredCoActivityPath(tc.rel); got != tc.want {

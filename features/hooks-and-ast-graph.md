@@ -132,7 +132,7 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks and bounded GC (`> 24h` orphan blobs, `14d` `read_ledger` and `watchdog_ring`).
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks and bounded GC (`> 24h` orphan blobs, `> 24h` `-2` co-activity sentinels, `14d` `read_ledger` and `watchdog_ring`).
 
 ```mermaid
 flowchart LR
@@ -161,7 +161,7 @@ flowchart LR
 
 ## Stop verification nudge and co-activity
 
-When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Read-only roles in `readOnlyStopRoles` (`ADR-543`) bypass `[INTENT_DRIFT]` and skip `[VERIFY_STAMP]` unless that session wrote dirty Go files. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
+When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. Co-activity collection excludes `.agents/scratch/`, `.git/`, and `node_modules/` and scans a synchronized `24h` window (`gcCoActivitySentinelAge`) so pruned `-2` pair-dedup sentinels never double-count older `14d` reads. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Read-only roles in `readOnlyStopRoles` (`ADR-543`) bypass `[INTENT_DRIFT]` and skip `[VERIFY_STAMP]` unless that session wrote dirty Go files. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
 
 ## Repository constellation and web preview (`fyr graph`)
 

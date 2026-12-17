@@ -166,7 +166,7 @@ func buildReportCharts(sum *Summary, series []Serie) []Chart {
 			return d.CostUSD[v], sum.B.CostUSD[v] != nil
 		}, "%.2f")
 	}
-	day("fyr search : grep per day", "searches of the index divided by grep, rg and Grep calls; a day with no grep call has no point", func(d Day, v string) (float64, bool) {
+	day("fyr search : grep per day", "searches of the index divided by grep, rg, git grep and Grep calls; a day with no grep call has no point", func(d Day, v string) (float64, bool) {
 		if d.GrepCalls[v] == 0 {
 			return 0, false
 		}

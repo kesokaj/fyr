@@ -140,8 +140,8 @@ func (s *Summary) textEfficiency(t textWriter) {
 
 func (s *Summary) textAdherence(t textWriter) {
 	t.head("C. process adherence")
-	t.row("fyr search|index", countCol(s.C.SQLiteVerbs))
-	t.row("grep/rg/Grep", countCol(s.C.GrepCalls))
+	t.row("fyr ast|search|index", countCol(s.C.SQLiteVerbs))
+	t.row("grep/rg/git grep/Grep", countCol(s.C.GrepCalls))
 	t.row("search : grep", floatCol(s.C.SearchGrepRatio, "%.3f"))
 	t.row("redundant reads", countCol(s.C.RedundantReads))
 	t.row("ranged read %", floatCol(s.C.RangedReadPct, "%.1f%%"))

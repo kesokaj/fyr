@@ -8,21 +8,25 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Phase 2 (main orchestrator)
-- [ ] Update `features/hooks-and-ast-graph.md`, `features/metrics-and-reports.md`, `SDD.md`, `TDD.md` (and `SPEC-*` if wording shifted) and pass `fyr check`
-- [ ] Run scratch-home E2E verification (`.agents/scratch/e2e-ast-util` install, report rows, scratch exclusion & 25h GC)
-- [ ] Run unconditional `reviewer` (`--code --docs`) over Wave 1 + Phase 2 diff and scoped `fyr eval` on feature-routing row (`~/.config/fyr/dev/fyr-eval`)
-- [ ] Checkpoint: full `fyr verify`, update `TODO.md` + `LOG.md`, commit/push `main`, close AI phases via `/fyr-handoff` before `who: user` Phase 3
+**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Phase 3 (`who: user`: operator activation)
+- [ ] Benchmark newcomer models (`gemini-4-carbon-high`, `gemini-4-carbon-low`) to resolve `PROBE_NEW` policy suggestions (`who: user`)
+- [ ] Register secondary workspaces (`shells`, `dave-bootstrap`) via `fyr index --register` (`who: user`)
+- [ ] Verify overnight `fyr auto` / `fyr dream` populated `daily_digests` and `session_ratings` (`who: user`)
+- [ ] Cut a versioned release (`/fyr-release v11.8.0` or `v11.7.7`) to deploy updated harness & binary to real `$HOME` (`who: user`)
 
 ## Next
-
-- Phase 3 — Operator Activation: Model Policy Bench, Secondary Repo Registration, Overnight Auto Check & `/fyr-release` (`who: user`)
 
 ## Backlog
 
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-17 · [project/memory] internal/metrics schema migrations must bump MaxMetricsSchema in internal/state/manifest.go (PROPOSAL-2026-12-17-1706-dream-project-internal-metrics-schema-migrations)
+- 2026-12-17 · [project/memory] fyr verify and fyr land run go test -race exclusively so !race guards are unexecuted (PROPOSAL-2026-12-17-1706-dream-project-fyr-verify-and-fyr-land-run-go-tes)
+- 2026-12-17 · [harness/procedure] Sweep existing flag and verb mentions across feature docs, usage synopses, and skills before closing review (PROPOSAL-2026-12-17-1706-dream-harness-sweep-existing-flag-and-verb-menti)
+- 2026-12-17 · [harness/skill] skills/fyr-feature/SKILL.md (ddaa48f9…) (PROPOSAL-2026-12-17-1706-dream-harness-skills-fyr-feature-skill-md-ddaa48)
+- 2026-12-17 · [harness/procedure] Keep coupled contracts in slice leases and handle self-hosted CLI vocabulary lag on land (PROPOSAL-2026-12-17-1706-dream-harness-keep-coupled-contracts-in-slice-le)
+- 2026-12-17 · [harness/procedure] Add hardened installer, download, and privilege-hygiene checklist to bash skill (PROPOSAL-2026-12-17-1706-dream-harness-add-hardened-installer-download-an)
 - 2026-12-17 · [project/proposal] Surface Ubuntu AppArmor userns guidance on fyr isolate mount denial (PROPOSAL-2026-12-17-1621-auto-project-surface-ubuntu-apparmor-userns-guid)
 - 2026-12-17 · [project/proposal] Split high-churn production files exceeding the 350-line modularity limit (PROPOSAL-2026-12-17-1621-auto-project-split-high-churn-production-files-e)
 - 2026-12-17 · [project/proposal] Schedule structural debt burn-down for co-edit and large-file regression (PROPOSAL-2026-12-17-1621-auto-project-schedule-structural-debt-burn-down)

@@ -41,8 +41,9 @@ func markPreWriteInLedger(dir, conversationID, resolvedPath string) error {
 	return err
 }
 
-// RecordStopCoActivity inspects the session's read_ledger on the Stop hook and
-// increments co_read and co_modified pairs in co_activity at most once per conversation.
+// RecordStopCoActivity inspects the session's recent (24h) read_ledger entries
+// on the Stop hook and increments co_read and co_modified pairs in co_activity
+// at most once per conversation within the 24h sentinel window.
 func RecordStopCoActivity(dir, conversationID string) error {
 	st, root, err := openLedgerStore(dir)
 	if err != nil {
@@ -82,8 +83,13 @@ type ledgerRow struct {
 
 func isIgnoredCoActivityPath(rel string) bool {
 	clean := filepath.ToSlash(filepath.Clean(rel))
-	for _, prefix := range []string{".agents/scratch", ".git", "node_modules"} {
+	for _, prefix := range []string{".agents/scratch", ".git"} {
 		if clean == prefix || strings.HasPrefix(clean, prefix+"/") {
+			return true
+		}
+	}
+	for _, seg := range strings.Split(clean, "/") {
+		if seg == "node_modules" {
 			return true
 		}
 	}
