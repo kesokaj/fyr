@@ -2,7 +2,9 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -195,4 +197,134 @@ func TestFirstOpenWaitsForALock(t *testing.T) {
 		t.Fatalf("after %v: %v", time.Since(began), err)
 	}
 	s.close()
+}
+
+func seedHealthySearchDB(t *testing.T, path string) {
+	t.Helper()
+	s, err := openStore(path, io.Discard)
+	if err != nil {
+		t.Fatalf("seed openStore: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO read_ledger VALUES ('conv-busy', 0, 'keep.go', 1, 20, 'sha', 1, 2, 100)`); err != nil {
+		s.close()
+		t.Fatalf("seed read_ledger: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens) VALUES ('conv-busy', 2, 512, 4, 128)`); err != nil {
+		s.close()
+		t.Fatalf("seed session_meta: %v", err)
+	}
+	if err := s.close(); err != nil {
+		t.Fatalf("seed close: %v", err)
+	}
+}
+
+func lockSearchDBExclusive(t *testing.T, path string) (*sql.DB, func()) {
+	t.Helper()
+	holder, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder.SetMaxOpenConns(1)
+	if _, err := holder.Exec(`PRAGMA locking_mode = EXCLUSIVE`); err != nil {
+		holder.Close()
+		t.Fatalf("locking_mode=EXCLUSIVE: %v", err)
+	}
+	if _, err := holder.Exec(`BEGIN EXCLUSIVE`); err != nil {
+		holder.Close()
+		t.Fatalf("BEGIN EXCLUSIVE: %v", err)
+	}
+	if _, err := holder.Exec(`UPDATE meta SET value = value WHERE key = 'schema'`); err != nil {
+		holder.Close()
+		t.Fatalf("exclusive write: %v", err)
+	}
+	unlock := func() {
+		_, _ = holder.Exec(`ROLLBACK`)
+		_, _ = holder.Exec(`PRAGMA locking_mode = NORMAL`)
+		_, _ = holder.Exec(`SELECT 1`)
+		_ = holder.Close()
+	}
+	return holder, unlock
+}
+
+func assertHealthySearchDBIntact(t *testing.T, path string) {
+	t.Helper()
+	s, err := openStore(path, io.Discard)
+	if err != nil {
+		t.Fatalf("reopen after unlock: %v", err)
+	}
+	defer s.close()
+	var ledgerHits, metaTurns int
+	if err := s.db.QueryRow(`SELECT hit_count FROM read_ledger WHERE conversation_id = 'conv-busy'`).Scan(&ledgerHits); err != nil || ledgerHits != 2 {
+		t.Fatalf("read_ledger lost or altered after SQLITE_BUSY: hits=%d err=%v", ledgerHits, err)
+	}
+	if err := s.db.QueryRow(`SELECT turn_count FROM session_meta WHERE conversation_id = 'conv-busy'`).Scan(&metaTurns); err != nil || metaTurns != 4 {
+		t.Fatalf("session_meta lost or altered after SQLITE_BUSY: turns=%d err=%v", metaTurns, err)
+	}
+}
+
+// Transient or sustained SQLITE_BUSY during openStore must NEVER delete a
+// healthy search.db or wipe behavioral tables (read_ledger, session_meta).
+func TestOpenStoreBusyPreservesHealthyDB(t *testing.T) {
+	old := busyTimeoutMS
+	busyTimeoutMS = 100
+	t.Cleanup(func() { busyTimeoutMS = old })
+
+	// 1. Transient busy releasing between meta probe (~100ms) and sqlite_master fallback (~200ms).
+	path := filepath.Join(t.TempDir(), "search.db")
+	seedHealthySearchDB(t, path)
+	holder, unlock := lockSearchDBExclusive(t, path)
+	done := make(chan struct{})
+	time.AfterFunc(140*time.Millisecond, func() {
+		unlock()
+		close(done)
+	})
+	var out bytes.Buffer
+	s, err := openStore(path, &out)
+	<-done
+	holder.Close()
+	if s != nil {
+		s.close()
+	}
+	if err != nil && !errors.Is(err, errBusy) {
+		t.Fatalf("transient busy openStore err = %v, want nil or errBusy", err)
+	}
+	if strings.Contains(out.String(), "rebuilt") {
+		t.Fatalf("transient SQLITE_BUSY triggered destructive rebuild:\n%s", out.String())
+	}
+	assertHealthySearchDBIntact(t, path)
+
+	// 2. Sustained busy returns errBusy and never deletes the DB; canceled ctx propagates directly.
+	path2 := filepath.Join(t.TempDir(), "search2.db")
+	seedHealthySearchDB(t, path2)
+	holder2, unlock2 := lockSearchDBExclusive(t, path2)
+	var out2 bytes.Buffer
+	s2, err2 := openStore(path2, &out2)
+	if s2 != nil {
+		s2.close()
+	}
+	if !errors.Is(err2, errBusy) {
+		unlock2()
+		holder2.Close()
+		t.Fatalf("sustained busy openStore err = %v, want errBusy", err2)
+	}
+	if out2.Len() != 0 {
+		unlock2()
+		holder2.Close()
+		t.Fatalf("sustained busy wrote unexpected rebuild note: %q", out2.String())
+	}
+	unlock2()
+	holder2.Close()
+	assertHealthySearchDBIntact(t, path2)
+
+	// Canceled context propagates ctx.Err() directly from ensureSchemaCtx.
+	s3, err := openStore(path2, io.Discard)
+	if err != nil {
+		t.Fatalf("open for ctx check: %v", err)
+	}
+	defer s3.close()
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s3.ensureSchemaCtx(cctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ensureSchemaCtx(canceled) = %v, want context.Canceled", err)
+	}
 }

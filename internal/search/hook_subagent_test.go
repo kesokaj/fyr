@@ -30,6 +30,9 @@ func runSubagentPreToolHook(t *testing.T, opts Options, convID, modelName, toolN
 	}
 	opts.Hook = "pre-tool-use"
 	opts.HookIn = bytes.NewReader(payload)
+	if opts.hookDeadline == 0 {
+		opts.hookDeadline = testHookDeadline
+	}
 	var out bytes.Buffer
 	if err := Search(opts, &out); err != nil {
 		t.Fatalf("Search pre-tool-use (%s): %v", toolName, err)

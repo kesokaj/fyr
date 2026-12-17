@@ -135,7 +135,7 @@ func TestPreToolUseGrepGuardIntegration(t *testing.T) {
 			"toolCall":       map[string]any{"name": tool, "args": args},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(payload)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(payload), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use (%s): %v", tool, err)
 		}
 		var dec HookDecisionOutput
@@ -229,7 +229,7 @@ func TestPreToolUseAskQuestionKickoffGuard(t *testing.T) {
 		t.Helper()
 		raw, _ := json.Marshal(payload)
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -279,7 +279,7 @@ func TestPreToolUseAskQuestionKickoffGuard(t *testing.T) {
 		"invocationNum":  0,
 		"lastUserInput":  "Files: service.go\nProject: this clone\nImplement Phase 2B.",
 	})
-	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq)}, &bytes.Buffer{}); err != nil {
+	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq), hookDeadline: testHookDeadline}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("pre-invocation: %v", err)
 	}
 	if d := invokeRaw(map[string]any{

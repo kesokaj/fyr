@@ -22,7 +22,7 @@ func runWatchdogRaw(t *testing.T, home, dir string, payload map[string]any) stri
 	}
 	var out bytes.Buffer
 	hookEv, _ := payload["hook_event_name"].(string)
-	if err := RunHook(Options{Home: home, Dir: dir, Hook: hookEv}, bytes.NewReader(raw), &out); err != nil {
+	if err := RunHook(Options{Home: home, Dir: dir, Hook: hookEv, hookDeadline: testHookDeadline}, bytes.NewReader(raw), &out); err != nil {
 		t.Fatalf("RunHook(%v): %v", payload["hook_event_name"], err)
 	}
 	return out.String()

@@ -364,6 +364,8 @@ func (s *store) ensureSchemaCtx(ctx context.Context) error {
 		return staleSchemaError{v}
 	case errors.Is(err, sql.ErrNoRows):
 		return staleSchemaError{"none"}
+	case !strings.Contains(strings.ToLower(err.Error()), "no such table"):
+		return err
 	}
 	return s.initEmptySchemaCtx(ctx)
 }

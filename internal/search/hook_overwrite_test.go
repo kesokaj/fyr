@@ -36,7 +36,7 @@ func runPreToolHookInDir(t *testing.T, home, dir, modelName, toolName string, ar
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := RunHook(Options{Home: home, Hook: "pre-tool-use"}, bytes.NewReader(payload), &out); err != nil {
+	if err := RunHook(Options{Home: home, Hook: "pre-tool-use", hookDeadline: testHookDeadline}, bytes.NewReader(payload), &out); err != nil {
 		t.Fatalf("RunHook pre-tool-use: %v", err)
 	}
 	var dec HookDecisionOutput
@@ -179,7 +179,7 @@ func TestPreInvocationModelSuggestorSessionDedupAndOrchestratorQuiet(t *testing.
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("Search pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput
@@ -238,7 +238,7 @@ func TestPreInvocationPolicyViolation(t *testing.T) {
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: h, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: h, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("Search pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput

@@ -46,7 +46,7 @@ func (h *kickoffAskHarness) invokePreTool(t *testing.T, body map[string]any) Hoo
 		t.Fatalf("marshal pre-tool-use: %v", err)
 	}
 	var out bytes.Buffer
-	if err := Search(Options{Home: h.home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+	if err := Search(Options{Home: h.home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-tool-use: %v", err)
 	}
 	var dec HookDecisionOutput
@@ -77,7 +77,7 @@ func (h *kickoffAskHarness) invokePreInv(t *testing.T, convID string, invNum int
 	if err != nil {
 		t.Fatalf("marshal pre-invocation: %v", err)
 	}
-	if err := Search(Options{Dir: h.dir, Home: h.home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &bytes.Buffer{}); err != nil {
+	if err := Search(Options{Dir: h.dir, Home: h.home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("pre-invocation (conv=%s inv=%d): %v", convID, invNum, err)
 	}
 }

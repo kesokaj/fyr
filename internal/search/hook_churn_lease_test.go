@@ -27,7 +27,7 @@ func runChurnPreInv(t *testing.T, home, dir, convID, prompt string) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-invocation"}, bytes.NewReader(raw), &out); err != nil {
+	if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-invocation", hookDeadline: testHookDeadline}, bytes.NewReader(raw), &out); err != nil {
 		t.Fatalf("pre-invocation(%s): %v", convID, err)
 	}
 }

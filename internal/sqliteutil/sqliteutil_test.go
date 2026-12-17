@@ -29,17 +29,22 @@ func TestDSN(t *testing.T) {
 		t.Fatalf("decoded path = %q, lost special characters", u.Path)
 	}
 	for _, want := range []string{
+		"_pragma=busy_timeout(10000)",
 		"_pragma=journal_mode(WAL)",
 		"_pragma=synchronous(NORMAL)",
-		"_pragma=busy_timeout(10000)",
 		"_pragma=foreign_keys(0)",
 	} {
 		if !strings.Contains(u.RawQuery, want) {
 			t.Errorf("DSN query %q missing %q", u.RawQuery, want)
 		}
 	}
+	if bt, wal := strings.Index(u.RawQuery, "_pragma=busy_timeout(10000)"), strings.Index(u.RawQuery, "_pragma=journal_mode(WAL)"); bt < 0 || wal < 0 || bt >= wal {
+		t.Errorf("DSN query %q must set busy_timeout before journal_mode(WAL) (busy=%d wal=%d)", u.RawQuery, bt, wal)
+	}
 	if custom := DSNWithBusyTimeout(tricky, 250); !strings.Contains(custom, "_pragma=busy_timeout(250)") {
 		t.Errorf("DSNWithBusyTimeout(250) = %q", custom)
+	} else if bt, wal := strings.Index(custom, "_pragma=busy_timeout(250)"), strings.Index(custom, "_pragma=journal_mode(WAL)"); bt < 0 || wal < 0 || bt >= wal {
+		t.Errorf("DSNWithBusyTimeout(250) %q must set busy_timeout before journal_mode(WAL)", custom)
 	}
 	if fallback := DSNWithBusyTimeout(tricky, -5); !strings.Contains(fallback, "_pragma=busy_timeout(10000)") {
 		t.Errorf("DSNWithBusyTimeout(-5) = %q, want default 10000", fallback)

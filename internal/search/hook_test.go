@@ -42,6 +42,10 @@ func DeltaNotifier(code int) error {
 }
 `
 
+// testHookDeadline gives non-latency functional hook tests headroom under
+// parallel full-suite CPU load without tripping the 200ms production fail-open.
+const testHookDeadline = 5 * time.Second
+
 func setupHookRepo(t *testing.T) string {
 	t.Helper()
 	dir := newRepo(t)
@@ -74,10 +78,11 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 	start := time.Now()
 	// Set Dir to an unrelated directory to verify workspacePaths[0] resolution (D6).
 	err = Search(Options{
-		Dir:    home,
-		Home:   home,
-		Hook:   "pre-invocation",
-		HookIn: bytes.NewReader(inJSON),
+		Dir:          home,
+		Home:         home,
+		Hook:         "pre-invocation",
+		HookIn:       bytes.NewReader(inJSON),
+		hookDeadline: testHookDeadline,
 		BrainTurnContext: func(d, h, prompt string, files []string) TurnBrainContext {
 			seenBrainDir = d
 			return TurnBrainContext{}
@@ -131,7 +136,7 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 		},
 	})
 	var readOut1 bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(readReq)}, &readOut1); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(readReq), hookDeadline: testHookDeadline}, &readOut1); err != nil {
 		t.Fatalf("pre-tool-use 1: %v", err)
 	}
 	var dec1 HookDecisionOutput
@@ -144,7 +149,7 @@ func TestRunHookPreInvocationCapsuleAndPreseed(t *testing.T) {
 
 	// Retry remains denied with [UNCHANGED] because the persistent hash-keyed stamp stays active.
 	var readOut2 bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(readReq)}, &readOut2); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(readReq), hookDeadline: testHookDeadline}, &readOut2); err != nil {
 		t.Fatalf("pre-tool-use 2: %v", err)
 	}
 	var dec2 HookDecisionOutput
@@ -175,7 +180,7 @@ func TestRunHookPreInvocationConfidenceGate(t *testing.T) {
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("Search(%q): %v", prompt, err)
 		}
 		var resp PreInvocationOutput
@@ -222,7 +227,7 @@ func TestRunHookPreInvocationCompactionReprimeAndKneeWarning(t *testing.T) {
 		"lastUserInput":  "Check ReconcileProjectIndex",
 	})
 	var out1 bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(in1), BrainReprime: reprime}, &out1); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(in1), BrainReprime: reprime, hookDeadline: testHookDeadline}, &out1); err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
 	var resp1 PreInvocationOutput
@@ -251,7 +256,7 @@ func TestRunHookPreInvocationCompactionReprimeAndKneeWarning(t *testing.T) {
 		"lastUserInput":  "Continue with ReconcileProjectIndex",
 	})
 	var out2 bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(in2), BrainReprime: reprime}, &out2); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(in2), BrainReprime: reprime, hookDeadline: testHookDeadline}, &out2); err != nil {
 		t.Fatalf("turn 2: %v", err)
 	}
 	var resp2 PreInvocationOutput
@@ -284,7 +289,7 @@ func runKneeHookTurn(t *testing.T, home, dir, transcript, convID string, inv int
 	}
 	rawIn, _ := json.Marshal(payload)
 	var out bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(rawIn)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(rawIn), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("PreInvocation inv=%d: %v", inv, err)
 	}
 	var resp PreInvocationOutput
@@ -415,7 +420,7 @@ func TestRunHookPreInvocationDirtyFastPath(t *testing.T) {
 		"lastUserInput":  "Inspect ReconcileProjectIndex behavior in service.go",
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("Search: %v", err)
 	}
 	var resp PreInvocationOutput
@@ -448,7 +453,7 @@ func TestRunHookPreInvocationStoreDegradationFailOpen(t *testing.T) {
 		"lastUserInput":  "Inspect ReconcileProjectIndex",
 	})
 	var out bytes.Buffer
-	err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out)
+	err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out)
 	if err != nil {
 		t.Fatalf("expected fail-open nil error on store failure, got: %v", err)
 	}
@@ -481,7 +486,7 @@ func TestRunHookPreInvocationStoreDegradationFailOpen(t *testing.T) {
 		"lastUserInput":  "Inspect ReconcileProjectIndex",
 	})
 	var midOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inMid)}, &midOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inMid), hookDeadline: testHookDeadline}, &midOut); err != nil {
 		t.Fatalf("mid-turn degraded: %v", err)
 	}
 	var midResp PreInvocationOutput
@@ -582,7 +587,7 @@ func TestRunHookPreToolUseAndStop(t *testing.T) {
 			},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("read_file hook: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -597,7 +602,7 @@ func TestRunHookPreToolUseAndStop(t *testing.T) {
 	// 2. Bash single-file cat on already-read service.go is denied with [UNCHANGED]; persistent stamp stays active.
 	bashReq, _ := json.Marshal(map[string]any{"conversationId": "conv-tools", "workspacePaths": []string{dir}, "toolCall": map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "cat service.go"}}})
 	var bashOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(bashReq)}, &bashOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(bashReq), hookDeadline: testHookDeadline}, &bashOut); err != nil {
 		t.Fatalf("run_command hook: %v", err)
 	}
 	var bashDec HookDecisionOutput
@@ -615,7 +620,7 @@ func TestRunHookPreToolUseAndStop(t *testing.T) {
 	writeFile(t, dir, "service.go", "package sample\nfunc ReconcileProjectIndex(root string) error { return nil }\n")
 	editReq, _ := json.Marshal(map[string]any{"conversationId": "conv-tools", "workspacePaths": []string{dir}, "toolCall": map[string]any{"name": "edit_file", "args": map[string]any{"Path": "service.go"}}})
 	var editOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(editReq)}, &editOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(editReq), hookDeadline: testHookDeadline}, &editOut); err != nil {
 		t.Fatalf("edit_file hook: %v", err)
 	}
 	var editDec HookDecisionOutput
@@ -634,7 +639,7 @@ func TestRunHookPreToolUseAndStop(t *testing.T) {
 		"fullyIdle":         true,
 	})
 	var stopOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "stop", HookIn: bytes.NewReader(stopReq)}, &stopOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "stop", HookIn: bytes.NewReader(stopReq), hookDeadline: testHookDeadline}, &stopOut); err != nil {
 		t.Fatalf("stop hook: %v", err)
 	}
 	var stopDec HookDecisionOutput
@@ -667,6 +672,7 @@ func TestRunHookPreInvocationFenceAndTurnContract(t *testing.T) {
 		Home:         home,
 		Hook:         "pre-invocation",
 		HookIn:       bytes.NewReader(inJSON),
+		hookDeadline: testHookDeadline,
 		SkillCatalog: func(_ string) []SkillMeta { return catalog },
 		BrainTurnContext: func(d, h, p string, files []string) TurnBrainContext {
 			return TurnBrainContext{
@@ -716,7 +722,7 @@ func invokePreToolBashT(t *testing.T, dir, home, convID, cmd string) HookDecisio
 		"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": cmd}},
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-tool-use %q: %v", cmd, err)
 	}
 	var dec HookDecisionOutput
@@ -814,7 +820,7 @@ func TestRunHookPreToolBashHonorsArgsCwdNoHooks(t *testing.T) {
 		},
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-tool-use with Args.Cwd no-hooks: %v", err)
 	}
 	var dec HookDecisionOutput
@@ -842,7 +848,7 @@ func TestRunHookPreToolBashHonorsArgsCwdNoHooks(t *testing.T) {
 		},
 	})
 	out.Reset()
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(reqSub)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(reqSub), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-tool-use with nested Args.cwd no-hooks: %v", err)
 	}
 	dec = HookDecisionOutput{}
@@ -894,7 +900,7 @@ func TestMidTurnSkipRehydrationAndOncePerGenGuard(t *testing.T) {
 		raw, _ := json.Marshal(p)
 		var out bytes.Buffer
 		if err := Search(Options{
-			Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw),
+			Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline,
 			BrainReprime: func(_, _ string) string { return "# Re-primed Memory\n- MEM-1: pure Go" },
 		}, &out); err != nil {
 			t.Fatalf("pre-invocation inv=%d: %v", inv, err)
@@ -1259,7 +1265,7 @@ func TestMidTurnPreCompactAutoContinueSuppressedForSubagent(t *testing.T) {
 				t1Payload[k] = v
 			}
 			var r1 PreInvocationOutput
-			runCompassHookJSON(t, home, dir, "pre-invocation", t1Payload, 0, &r1)
+			runCompassHookJSON(t, home, dir, "pre-invocation", t1Payload, testHookDeadline, &r1)
 
 			// Cross 80% soft knee (240k) on mid-turn invocation (continuationActive=true -> skip == true).
 			appendCompassTranscriptLine(t, tr, formatCompassPlannerLine(2, "gemini-4-neon-high", 242_000))
@@ -1276,7 +1282,7 @@ func TestMidTurnPreCompactAutoContinueSuppressedForSubagent(t *testing.T) {
 				t2Payload[k] = v
 			}
 			var r2 PreInvocationOutput
-			runCompassHookJSON(t, home, dir, "pre-invocation", t2Payload, 0, &r2)
+			runCompassHookJSON(t, home, dir, "pre-invocation", t2Payload, testHookDeadline, &r2)
 			msg := assertCompassMsgBounds(t, r2, "[PRE_COMPACT_DUE]")
 			if got := strings.Contains(msg, "auto-spawn enabled"); got != tc.wantAutoHint {
 				t.Errorf("mid-turn [PRE_COMPACT_DUE] auto-spawn enabled = %v, want %v:\n%s", got, tc.wantAutoHint, msg)

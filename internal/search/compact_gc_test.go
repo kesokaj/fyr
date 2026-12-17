@@ -492,8 +492,9 @@ func TestOpenSearchDSNSplitsQueryOnly(t *testing.T) {
 	if strings.Contains(pathPart, "auto_vacuum(INCREMENTAL)") {
 		t.Fatalf("openSearchDSN mutated URI path instead of query: %q", got)
 	}
-	if !strings.HasPrefix(queryPart, "_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)") {
-		t.Fatalf("openSearchDSN query = %q, want prefix _pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)", queryPart)
+	if !strings.HasPrefix(queryPart, "_pragma=auto_vacuum(INCREMENTAL)&_pragma=busy_timeout(") ||
+		!strings.Contains(queryPart, ")&_pragma=journal_mode(WAL)") {
+		t.Fatalf("openSearchDSN query = %q, want auto_vacuum(INCREMENTAL) then busy_timeout then journal_mode(WAL)", queryPart)
 	}
 
 	linkPath := filepath.Join(dir, "link.db")

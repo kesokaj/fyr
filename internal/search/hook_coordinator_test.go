@@ -35,7 +35,7 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation(%s): %v", convID, err)
 		}
 	}
@@ -51,7 +51,7 @@ func TestPreToolWriteCoordinatorGuard(t *testing.T) {
 			},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: h, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: h, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use(%s, %s): %v", tool, target, err)
 		}
 		var dec HookDecisionOutput
@@ -230,7 +230,7 @@ func TestCoordinatorGuardSpoofNonGitAndSymlinks(t *testing.T) {
 			"toolCall":       map[string]any{"name": tool, "args": map[string]any{"Path": target}},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: h, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: h, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use(%s): %v", target, err)
 		}
 		var dec HookDecisionOutput

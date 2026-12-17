@@ -42,7 +42,7 @@ func TestReadLedgerClampsEndLineAtByteLimit(t *testing.T) {
 		t.Helper()
 		req, _ := json.Marshal(map[string]any{"conversationId": convID, "workspacePaths": []string{dir}, "toolCall": map[string]any{"name": "read_file", "args": args}})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -232,7 +232,7 @@ func TestUnrangedReadOf600LineFileDeniedWithSkeletonAndRangedRetryAllowed(t *tes
 			"toolCall":       map[string]any{"name": "read_file", "args": args},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -325,7 +325,7 @@ func TestPreToolUseReadReusesStoreAndRecordsAtomicWatchdog(t *testing.T) {
 			"toolCall":       map[string]any{"id": id, "name": "read_file", "args": args},
 		})
 		var out bytes.Buffer
-		if err := RunHook(Options{Dir: dir, Home: home, Hook: "pre-tool-use"}, bytes.NewReader(raw), &out); err != nil {
+		if err := RunHook(Options{Dir: dir, Home: home, Hook: "pre-tool-use", hookDeadline: testHookDeadline}, bytes.NewReader(raw), &out); err != nil {
 			t.Fatalf("RunHook: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -385,7 +385,7 @@ func TestBashReadLossyPipesAndWCMeasurementExemption(t *testing.T) {
 			"toolCall":       map[string]any{"name": tool, "args": args},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use(%s): %v", tool, err)
 		}
 		var dec HookDecisionOutput
@@ -551,7 +551,7 @@ func TestOpenEndedStartLineContinuationClampWindow(t *testing.T) {
 			"toolCall":       map[string]any{"name": "read_file", "args": args},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput

@@ -35,9 +35,10 @@ func DSN(path string) string {
 	return DSNWithBusyTimeout(path, defaultBusyTimeoutMS)
 }
 
-// DSNWithBusyTimeout returns the escaped read-write SQLite file: URI with WAL,
-// NORMAL sync, foreign_keys(0), and the given busy_timeout in milliseconds
-// (falling back to defaultBusyTimeoutMS when busyTimeoutMS < 0).
+// DSNWithBusyTimeout returns the escaped read-write SQLite file: URI with the
+// given busy_timeout in milliseconds (falling back to defaultBusyTimeoutMS when
+// busyTimeoutMS < 0) ordered before WAL so WAL initialization respects the busy
+// timeout, followed by NORMAL sync and foreign_keys(0).
 // Escaping prevents raw '?', '#', or '%' in a path from injecting pragmas.
 func DSNWithBusyTimeout(path string, busyTimeoutMS int) string {
 	if busyTimeoutMS < 0 {
@@ -50,7 +51,7 @@ func DSNWithBusyTimeout(path string, busyTimeoutMS int) string {
 		Scheme: "file",
 		Path:   filepath.ToSlash(path),
 		RawQuery: fmt.Sprintf(
-			"_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(%d)&_pragma=foreign_keys(0)",
+			"_pragma=busy_timeout(%d)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(0)",
 			busyTimeoutMS,
 		),
 	}

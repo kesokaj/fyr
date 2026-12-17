@@ -189,7 +189,7 @@ func TestSearchHooksCharacterization(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := Search(Options{Dir: home, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Dir: home, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput
@@ -221,7 +221,7 @@ func TestSearchHooksCharacterization(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use (%s): %v", toolName, err)
 		}
 		var dec HookDecisionOutput
@@ -283,7 +283,7 @@ func TestSearchHooksCharacterization(t *testing.T) {
 			t.Fatal(err)
 		}
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "stop", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "stop", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("stop hook: %v", err)
 		}
 		var dec HookDecisionOutput

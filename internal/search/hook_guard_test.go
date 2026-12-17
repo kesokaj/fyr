@@ -86,7 +86,7 @@ func TestCheckTurnOrMidTurn(t *testing.T) {
 		}
 		inJSON, _ := json.Marshal(payload)
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation(%d): %v", invNum, err)
 		}
 		var resp PreInvocationOutput
@@ -267,7 +267,7 @@ func TestHooksDisabledMarker(t *testing.T) {
 		"lastUserInput":  "Investigate ReconcileProjectIndex in service.go",
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON)}, &out); err != nil {
+	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(inJSON), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-invocation with no-hooks: %v", err)
 	}
 	var resp PreInvocationOutput
