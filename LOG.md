@@ -4,6 +4,7 @@
 
 ## 2026-12-17
 
+- 14:41 · [session] Clear v11.7.5 Backlog (HANDOFF-2026-12-17-1441-clear-v11-7-5-backlog)
 - 14:27 · [release] Released v11.7.5 — v11.7.4 backlog remediation: Linux PID 1 AllThreadsSyscall/PR_SET_DUMPABLE=0/O_NONBLOCK hardening, CGO_ENABLED=0 checkout reinstall, SQLite negative schema version rejection, workflow dir_fd native artifact scrubbing & 8 MiB audit read cap, client/test hygiene, and doc sync (CHANGE-2026-12-17-1427-release-v11-7-5)
 - 12:24 · [session] Handoff — 2026-12-17 — v11.7.4 Backlog remediation complete (HANDOFF-2026-12-17-1225-v11-7-4-backlog-complete)
 - 11:20 · [release] Released v11.7.4 — Audit Cards 1–4 remediation: SQLite busy_timeout & search.db schema guard, Linux Landlock/cap-drop & os.Root wrapper/pgid isolation hardening, hoisted workflow redaction/CSPRNG fencing/bounded subprocess/circuit-breaker failover, brain/metrics/dream/conversations/gate security fixes, and docs/ratchets parity (CHANGE-2026-12-17-1120-release-v11-7-4)
