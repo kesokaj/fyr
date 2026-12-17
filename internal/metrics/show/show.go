@@ -269,7 +269,7 @@ func NewSummary(since, now time.Time) *Summary {
 			ModelMin: vf(), ToolMin: vf(), WaitMin: vf(), IdleMin: vf(),
 			PeakContext: map[string]int64{}, Compactions: map[string]*int{},
 			SessionsOverContextTarget: map[string]*int{}, SessionPeaks: map[string][]r.SessionPeak{}},
-		C: r.Adherence{SQLiteVerbs: vi(), GrepCalls: vi(), SearchGrepRatio: map[string]*float64{},
+		C: r.Adherence{SQLiteVerbs: vi(), ASTVerbs: vi(), SearchVerbs: vi(), GrepCalls: vi(), GrepBlocked: vi(), SearchGrepRatio: map[string]*float64{},
 			Forbidden:  map[string]int{"git add -A": 0, "git add .": 0, "git push --force": 0, "--no-verify": 0, "commit chained to test": 0},
 			FirstReads: vi(), Skills: vm()},
 		D: r.Reliability{ToolErrorRate: map[string]*float64{}, Denials: map[string]*int{}, Interrupts: map[string]*int{},

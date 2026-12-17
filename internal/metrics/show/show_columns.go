@@ -9,7 +9,9 @@ import (
 	"github.com/kesokaj/fyr/internal/search"
 )
 
-type acc struct{ tools, errs, sqlite, grep, denials, interrupts, compactions int }
+type acc struct {
+	tools, errs, sqlite, ast, search, grep, grepBlocked, denials, interrupts, compactions int
+}
 
 func (s *Summary) acc(v string) *acc {
 	if s.accs == nil {
@@ -44,8 +46,26 @@ func IsSQLiteVerb(v string) bool {
 	return false
 }
 
-// IsGrepVerb reports whether v opens with grep or rg.
+// IsASTVerb reports whether v is a fyr ast verb.
+func IsASTVerb(v string) bool {
+	return v == "fyr ast" || strings.HasPrefix(v, "fyr ast ")
+}
+
+// IsSearchVerb reports whether v is a fyr or sh-agent search verb (excluding index).
+func IsSearchVerb(v string) bool {
+	for _, p := range []string{"fyr search", "sh-agent search"} {
+		if v == p || strings.HasPrefix(v, p+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+// IsGrepVerb reports whether v opens with grep, rg, or git grep.
 func IsGrepVerb(v string) bool {
+	if v == "git grep" || strings.HasPrefix(v, "git grep ") {
+		return true
+	}
 	p, _, _ := strings.Cut(v, " ")
 	return p == "grep" || p == "rg"
 }

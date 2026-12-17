@@ -119,8 +119,20 @@ func (s *Summary) finishColumn(v string) {
 }
 
 func (s *Summary) finishColumnReadsAndSearch(v string, a *acc) {
+	if s.C.ASTVerbs == nil {
+		s.C.ASTVerbs = map[string]int{}
+	}
+	if s.C.SearchVerbs == nil {
+		s.C.SearchVerbs = map[string]int{}
+	}
+	if s.C.GrepBlocked == nil {
+		s.C.GrepBlocked = map[string]int{}
+	}
 	s.C.SQLiteVerbs[v] = a.sqlite
+	s.C.ASTVerbs[v] = a.ast
+	s.C.SearchVerbs[v] = a.search
 	s.C.GrepCalls[v] = a.grep
+	s.C.GrepBlocked[v] = a.grepBlocked
 	if a.grep > 0 {
 		ratio := float64(a.sqlite) / float64(a.grep)
 		s.C.SearchGrepRatio[v] = &ratio

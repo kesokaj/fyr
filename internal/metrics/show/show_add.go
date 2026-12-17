@@ -238,6 +238,9 @@ func (s *Summary) recordToolUsage(sr *stepRun, v string, st Stp) {
 	}
 	if st.Tool == "Grep" {
 		sr.a.grep++
+		if st.Denied {
+			sr.a.grepBlocked++
+		}
 		if st.TS > 0 {
 			s.day(st.TS).GrepCalls[v]++
 		}
@@ -300,7 +303,7 @@ func (s *Summary) verbs(v string, st Stp) {
 	commit, test := false, false
 	firstVerb := st.FirstNonCDVerbIdx()
 	for i, verb := range st.Verbs {
-		s.recordSearchVerb(a, v, st.TS, verb, i == firstVerb)
+		s.recordSearchVerb(a, v, st.TS, verb, i == firstVerb, st.Denied)
 		if s.recordGitVerb(strings.Fields(verb)) {
 			commit = true
 		}
@@ -316,15 +319,23 @@ func (s *Summary) verbs(v string, st Stp) {
 	}
 }
 
-func (s *Summary) recordSearchVerb(a *acc, v string, ts int64, verb string, isFirst bool) {
+func (s *Summary) recordSearchVerb(a *acc, v string, ts int64, verb string, isFirst, denied bool) {
 	switch {
 	case IsSQLiteVerb(verb):
 		a.sqlite++
+		if IsASTVerb(verb) {
+			a.ast++
+		} else if IsSearchVerb(verb) {
+			a.search++
+		}
 		if ts > 0 {
 			s.day(ts).SQLiteVerbs[v]++
 		}
 	case isFirst && IsGrepVerb(verb):
 		a.grep++
+		if denied {
+			a.grepBlocked++
+		}
 		if ts > 0 {
 			s.day(ts).GrepCalls[v]++
 		}

@@ -166,7 +166,10 @@ type SessionPeak struct {
 
 type Adherence struct {
 	SQLiteVerbs     map[string]int            `json:"sqlite_verbs"`
+	ASTVerbs        map[string]int            `json:"ast_verbs,omitempty"`
+	SearchVerbs     map[string]int            `json:"search_verbs,omitempty"`
 	GrepCalls       map[string]int            `json:"grep_calls"`
+	GrepBlocked     map[string]int            `json:"grep_blocked,omitempty"`
 	SearchGrepRatio map[string]*float64       `json:"search_grep_ratio"`
 	RedundantReads  map[string]int            `json:"redundant_reads"`
 	RangedReadPct   map[string]*float64       `json:"ranged_read_pct"`

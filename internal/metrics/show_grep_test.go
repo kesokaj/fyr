@@ -1,7 +1,10 @@
 package metrics
 
 import (
+	"bytes"
+	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -141,5 +144,122 @@ func TestShowSQLiteVerbCountsFyrAst(t *testing.T) {
 	}
 	if len(sum.Projects) != 1 || sum.Projects[0].SearchGrepRatio == nil || *sum.Projects[0].SearchGrepRatio != 3.0 {
 		t.Fatalf("Projects SearchGrepRatio = %+v, want 3.0", sum.Projects)
+	}
+}
+
+func TestMetricsASTSearchAndBlockedGrepSplit(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-2 * time.Hour).UnixMilli()
+	root := "/proj/ast-grep-split"
+
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('S1', 'agy', ?, ?, ?)`,
+		root, ts, ts+60000); err != nil {
+		t.Fatal(err)
+	}
+
+	type stepCase struct {
+		ext    string
+		tool   string
+		cmd    string
+		denied int
+	}
+	cases := []stepCase{
+		{"e01", "Bash", "fyr ast --slice Foo", 0},
+		{"e02", "Bash", "fyr ast --affected Bar", 1},
+		{"e03", "Bash", "fyr search --refs BUG-1", 0},
+		{"e04", "Bash", "fyr search --open", 1},
+		{"e05", "Bash", "sh-agent search foo", 0},
+		{"e06", "Bash", "fyr index --rebuild", 0},
+		{"e07", "Bash", "git grep -n needle", 0},
+		{"e08", "Bash", "git status", 0},
+		{"e09", "Bash", "git diff", 1},
+		{"e10", "Bash", "rg needle", 1},
+		{"e11", "Bash", "cd sub && git grep needle", 1},
+		{"e12", "Bash", "go test ./... | grep FAIL", 1},
+		{"e13", "Grep", "", 0},
+		{"e14", "Grep", "", 1},
+	}
+	for i, c := range cases {
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool, denied) VALUES ('S1', ?, ?, 'tool', ?, ?)`,
+			c.ext, ts+int64(i+1)*100, c.tool, c.denied); err != nil {
+			t.Fatalf("insert step %s: %v", c.ext, err)
+		}
+		for n, v := range Verb(c.cmd) {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('S1', ?, ?, ?)`,
+				c.ext, n, v); err != nil {
+				t.Fatalf("insert step_verbs %s (%q): %v", c.ext, c.cmd, err)
+			}
+		}
+	}
+
+	sum, err := s.Show(ShowOptions{Since: now.Add(-3 * time.Hour), Now: now})
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	if sum.C.SQLiteVerbs["agy"] != 6 || sum.C.ASTVerbs["agy"] != 2 || sum.C.SearchVerbs["agy"] != 3 {
+		t.Fatalf("verbs sqlite=%d ast=%d search=%d, want 6, 2, 3",
+			sum.C.SQLiteVerbs["agy"], sum.C.ASTVerbs["agy"], sum.C.SearchVerbs["agy"])
+	}
+	if sum.C.GrepCalls["agy"] != 5 || sum.C.GrepBlocked["agy"] != 3 {
+		t.Fatalf("grep total=%d blocked=%d, want 5, 3", sum.C.GrepCalls["agy"], sum.C.GrepBlocked["agy"])
+	}
+	if sum.C.SearchGrepRatio["agy"] == nil || *sum.C.SearchGrepRatio["agy"] != 1.2 {
+		t.Fatalf("SearchGrepRatio = %v, want 1.2", sum.C.SearchGrepRatio["agy"])
+	}
+	if len(sum.Daily) != 1 || sum.Daily[0].SQLiteVerbs["agy"] != 6 || sum.Daily[0].GrepCalls["agy"] != 5 {
+		t.Fatalf("Daily = %+v, want SQLiteVerbs=6 GrepCalls=5", sum.Daily)
+	}
+	if len(sum.Projects) != 1 || sum.Projects[0].SearchGrepRatio == nil || *sum.Projects[0].SearchGrepRatio != 1.2 {
+		t.Fatalf("Projects SearchGrepRatio = %+v, want 1.2", sum.Projects)
+	}
+	if len(sum.AgentRoles) != 1 || sum.AgentRoles[0].SQLiteVerbs != 6 || sum.AgentRoles[0].GrepCalls != 5 {
+		t.Fatalf("AgentRoles = %+v, want SQLiteVerbs=6 GrepCalls=5", sum.AgentRoles)
+	}
+
+	var mdBuf, htmlBuf, jsonBuf bytes.Buffer
+	if err := RenderMarkdownReport(&mdBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderMarkdownReport: %v", err)
+	}
+	if err := RenderReport(&htmlBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderReport: %v", err)
+	}
+	if err := RenderJSONReport(&jsonBuf, sum, nil, now); err != nil {
+		t.Fatalf("RenderJSONReport: %v", err)
+	}
+
+	md := mdBuf.String()
+	ratioRow := "| Search : grep ratio (SQLite / grep) | 1.200 (6 / 5) |"
+	astRow := "| AST vs Search verbs (ast / search) | 2 / 3 |"
+	grepRow := "| Grep calls (allowed / blocked) | 2 / 3 |"
+	iRatio := strings.Index(md, ratioRow)
+	iAST := strings.Index(md, astRow)
+	iGrep := strings.Index(md, grepRow)
+	if iRatio < 0 || iAST < 0 || iGrep < 0 || !(iRatio < iAST && iAST < iGrep) {
+		t.Fatalf("markdown rows missing or out of order (ratio=%d ast=%d grep=%d):\n%s", iRatio, iAST, iGrep, md)
+	}
+
+	html := htmlBuf.String()
+	for _, want := range []string{
+		"<td>AST vs Search verbs (ast / search)</td><td>2 / 3</td>",
+		"<td>Grep calls (allowed / blocked)</td><td>2 / 3</td>",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("HTML report missing %q", want)
+		}
+	}
+
+	var parsed JSONReport
+	if err := json.Unmarshal(jsonBuf.Bytes(), &parsed); err != nil {
+		t.Fatalf("unmarshal JSON report: %v\n%s", err, jsonBuf.String())
+	}
+	if parsed.C.ASTVerbs["agy"] != 2 || parsed.C.SearchVerbs["agy"] != 3 || parsed.C.GrepBlocked["agy"] != 3 {
+		t.Fatalf("JSON C = %+v, want ast=2 search=3 blocked=3", parsed.C)
+	}
+	for _, key := range []string{`"ast_verbs"`, `"search_verbs"`, `"grep_blocked"`} {
+		if !strings.Contains(jsonBuf.String(), key) {
+			t.Errorf("JSON report missing key %s", key)
+		}
 	}
 }

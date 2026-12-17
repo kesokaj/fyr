@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/metrics/show"
 )
 
 func TestVerb(t *testing.T) {
@@ -251,5 +253,78 @@ func TestSQLiteVerbBothNames(t *testing.T) {
 		if got := isSQLiteVerb(v); got != want {
 			t.Errorf("isSQLiteVerb(%q) = %v, want %v", v, got, want)
 		}
+	}
+}
+
+func TestASTSearchAndGrepVerbClassifiers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"fyr ast", true},
+		{"fyr ast --slice", true},
+		{"fyr ast --affected", true},
+		{"fyr astral", false},
+		{"fyr search", false},
+		{"fyr search --refs", false},
+		{"fyr index", false},
+		{"sh-agent ast", false},
+		{"sh-agent search", false},
+		{"grep -rn", false},
+		{"", false},
+	} {
+		if got := show.IsASTVerb(tc.v); got != tc.want {
+			t.Errorf("show.IsASTVerb(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"fyr search", true},
+		{"fyr search --refs", true},
+		{"sh-agent search", true},
+		{"sh-agent search --refs", true},
+		{"fyr index", false},
+		{"fyr index --rebuild", false},
+		{"sh-agent index", false},
+		{"fyr ast", false},
+		{"fyr ast --slice", false},
+		{"fyr searching", false},
+		{"fyr memory show", false},
+		{"", false},
+	} {
+		if got := show.IsSearchVerb(tc.v); got != tc.want {
+			t.Errorf("show.IsSearchVerb(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"grep", true},
+		{"grep -rn", true},
+		{"rg", true},
+		{"rg -n", true},
+		{"git grep", true},
+		{"git grep -n", true},
+		{"git status", false},
+		{"git diff", false},
+		{"git grepp", false},
+		{"grepper", false},
+		{"rgfoo", false},
+		{"fyr search", false},
+		{"", false},
+	} {
+		if got := show.IsGrepVerb(tc.v); got != tc.want {
+			t.Errorf("show.IsGrepVerb(%q) = %v, want %v", tc.v, got, tc.want)
+		}
+	}
+
+	if got := Verb("git -C /repo grep -n needle"); !reflect.DeepEqual(got, []string{"git grep -n"}) {
+		t.Errorf("Verb(git grep) = %q, want [git grep -n]", got)
 	}
 }

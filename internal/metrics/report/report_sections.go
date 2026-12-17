@@ -78,6 +78,12 @@ func secondBrainSection(s *Summary, series []Serie) reportSection {
 	addSeriesRow(&t, series, "Search : grep ratio (SQLite / grep)", func(v string) string {
 		return fmt.Sprintf("%s (%d / %d)", FmtFloatPtr(s.C.SearchGrepRatio[v], "%.3f"), s.C.SQLiteVerbs[v], s.C.GrepCalls[v])
 	})
+	addSeriesRow(&t, series, "AST vs Search verbs (ast / search)", func(v string) string {
+		return fmt.Sprintf("%d / %d", s.C.ASTVerbs[v], s.C.SearchVerbs[v])
+	})
+	addSeriesRow(&t, series, "Grep calls (allowed / blocked)", func(v string) string {
+		return fmt.Sprintf("%d / %d", max(0, s.C.GrepCalls[v]-s.C.GrepBlocked[v]), s.C.GrepBlocked[v])
+	})
 	addSeriesRow(&t, series, "Ranged read %", func(v string) string { return FmtFloatPtr(s.C.RangedReadPct[v], "%.1f%%") })
 	addSeriesRow(&t, series, "Redundant reads", func(v string) string { return fmt.Sprint(s.C.RedundantReads[v]) })
 	addSeriesRow(&t, series, "Bash read bypasses", func(v string) string { return fmt.Sprint(s.C.BashReadSkips[v]) })
