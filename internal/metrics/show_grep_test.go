@@ -494,4 +494,99 @@ func TestMetricsProofDeltasRolesSubverbsAndTagCohort(t *testing.T) {
 	if strings.Contains(eTxt.String(), "AST sub-verbs (") {
 		t.Errorf("empty WriteText unexpectedly printed AST sub-verbs line:\n%s", eTxt.String())
 	}
+
+	assertProofReportJSON(t, jsonBuf.Bytes(), eJSON.Bytes())
+}
+
+func assertProofReportJSON(t *testing.T, populated, empty []byte) {
+	t.Helper()
+	var doc map[string]any
+	if err := json.Unmarshal(populated, &doc); err != nil {
+		t.Fatalf("unmarshal populated JSON: %v", err)
+	}
+	cMap, _ := doc["C"].(map[string]any)
+	subMap, _ := cMap["ast_subverbs"].(map[string]any)
+	agySub, _ := subMap["agy"].(map[string]any)
+	for flag, want := range map[string]float64{"--contracts": 3, "--skeleton": 1, "--slice": 1, "--symbol": 1} {
+		if got, _ := agySub[flag].(float64); got != want {
+			t.Errorf("JSON C.ast_subverbs.agy[%q] = %v, want %v", flag, agySub[flag], want)
+		}
+	}
+
+	daily, _ := doc["daily"].([]any)
+	if len(daily) != 1 {
+		t.Fatalf("JSON daily len = %d, want 1", len(daily))
+	}
+	day0, _ := daily[0].(map[string]any)
+	for field, want := range map[string]float64{"ast_verbs": 6, "search_verbs": 2, "grep_blocked": 3} {
+		m, _ := day0[field].(map[string]any)
+		if got, _ := m["agy"].(float64); got != want {
+			t.Errorf("JSON daily[0].%s.agy = %v, want %v", field, m["agy"], want)
+		}
+	}
+
+	roles, _ := doc["agent_roles"].([]any)
+	roleByName := map[string]map[string]any{}
+	for _, raw := range roles {
+		if m, ok := raw.(map[string]any); ok {
+			if name, ok := m["role"].(string); ok {
+				roleByName[name] = m
+			}
+		}
+	}
+	for name, want := range map[string]map[string]float64{
+		"main":    {"ast_verbs": 3, "search_verbs": 1, "grep_blocked": 2, "ast_contracts": 2},
+		"builder": {"ast_verbs": 3, "search_verbs": 1, "grep_blocked": 1, "ast_contracts": 1},
+	} {
+		got := roleByName[name]
+		for k, w := range want {
+			if v, _ := got[k].(float64); v != w {
+				t.Errorf("JSON agent_roles[%q].%s = %v, want %v", name, k, got[k], w)
+			}
+		}
+	}
+
+	tc, _ := doc["tag_cohort"].(map[string]any)
+	for side, want := range map[string]map[string]float64{
+		"pre":  {"ast_verbs": 1, "search_verbs": 1, "grep_blocked": 1},
+		"post": {"ast_verbs": 6, "search_verbs": 2, "grep_blocked": 3, "ast_contracts": 3},
+	} {
+		cm, _ := tc[side].(map[string]any)
+		for k, w := range want {
+			if v, _ := cm[k].(float64); v != w {
+				t.Errorf("JSON tag_cohort.%s.%s = %v, want %v", side, k, cm[k], w)
+			}
+		}
+	}
+	preMap, _ := tc["pre"].(map[string]any)
+	if _, exists := preMap["ast_contracts"]; exists {
+		t.Errorf("JSON tag_cohort.pre.ast_contracts unexpectedly present for zero count: %v", preMap["ast_contracts"])
+	}
+
+	deltas, _ := doc["deltas"].(map[string]any)
+	metricsMap, _ := deltas["metrics"].(map[string]any)
+	for _, k := range []string{"C.ast_verbs.agy", "C.search_verbs.agy", "C.grep_blocked.agy", "C.ast_contracts.agy"} {
+		if _, ok := metricsMap[k]; !ok {
+			t.Errorf("JSON deltas.metrics missing %q", k)
+		}
+	}
+
+	var emptyDoc map[string]any
+	if err := json.Unmarshal(empty, &emptyDoc); err != nil {
+		t.Fatalf("unmarshal empty JSON: %v", err)
+	}
+	eDaily, _ := emptyDoc["daily"].([]any)
+	if len(eDaily) != 1 {
+		t.Fatalf("empty JSON daily len = %d, want 1", len(eDaily))
+	}
+	eDay0, _ := eDaily[0].(map[string]any)
+	for _, omitted := range []string{"ast_verbs", "grep_blocked"} {
+		if _, exists := eDay0[omitted]; exists {
+			t.Errorf("empty JSON daily[0].%s unexpectedly present: %v", omitted, eDay0[omitted])
+		}
+	}
+	eSearch, _ := eDay0["search_verbs"].(map[string]any)
+	if got, _ := eSearch["agy"].(float64); got != 1 {
+		t.Errorf("empty JSON daily[0].search_verbs.agy = %v, want 1", eSearch["agy"])
+	}
 }
