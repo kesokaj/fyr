@@ -12,9 +12,6 @@
 
 ## Backlog
 
-- [ ] 2026-12-16 · `features/delivery-and-customization.md:53` — update `fyr state export`/`import` schema versions from `brain.db v5` / `metrics.db v15` to current `brain.db v6` / `metrics.db v16` (preserving backward-compat note) (source: `REVIEW-2026-12-16-2211-release-v11-7-3`, `left: operator`).
-- [ ] 2026-12-16 · `features/hooks-and-ast-graph.md:135` vs `TDD.md:95` — verify `internal/search` orphan-blob GC retention window (`3d` vs `> 24h`) and reconcile the two docs (source: `REVIEW-2026-12-16-2211-release-v11-7-3`, `left: operator`).
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
