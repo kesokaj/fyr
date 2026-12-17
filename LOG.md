@@ -4,6 +4,7 @@
 
 ## 2026-12-17
 
+- 21:04 · [session] Handoff — 2026-12-17 — Metrics proof layer & legacy co-activity GC Phase 2A complete (HANDOFF-2026-12-17-2103-metrics-proof-phase2a-complete)
 - 20:48 · [session] Handoff — 2026-12-17 — Metrics proof layer & legacy co-activity GC Wave 1 landed (HANDOFF-2026-12-17-2047-metrics-proof-wave1-landed)
 - 18:14 · [session] Handoff — 2026-12-17 — AST utilization Waves 1 & 2 complete, ready for operator Phase 3 (HANDOFF-2026-12-17-1813-ast-util-waves-1-2-complete)
 - 16:05 · [dream] queued 2 proposals (add linux-provisioning skill for defensive bash host setup and hardened systemd units) (PROPOSAL-2026-12-17-1605-dream-harness-add-linux-provisioning-skill-for-d)
