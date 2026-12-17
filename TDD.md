@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-15 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-17 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR

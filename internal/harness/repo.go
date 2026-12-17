@@ -157,8 +157,10 @@ func Reinstall(repo string, args []string, out io.Writer) error {
 	// line, or a `go` directive above the host's version, makes this build
 	// try to DOWNLOAD a toolchain, which exits 1 with "toolchain not
 	// available" on a host with no cached copy and no reachable proxy —
-	// measured. This is how every consumer installs, so it is pinned to what
-	// the host already has.
+	// measured. Pin CGO_ENABLED=0 alongside it so checkout reinstalls always
+	// build pure-Go static binaries (no host C compiler required, and Linux
+	// internal/isolate selects the !cgo syscall.AllThreadsSyscall path). This
+	// is how every consumer installs, so it is pinned to what the host has.
 	build.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	build.Stdout, build.Stderr = out, out
 	if err := build.Run(); err != nil {

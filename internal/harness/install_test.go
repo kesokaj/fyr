@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bytes"
+	"debug/buildinfo"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -257,6 +258,7 @@ func TestReinstallBuildsAndInstalls(t *testing.T) {
 	if v := strings.TrimSpace(string(ver)); strings.Contains(v, "(devel)") || strings.Contains(v, "unknown") {
 		t.Errorf("installed binary is unstamped: %q", v)
 	}
+	assertBuildSetting(t, bin, "CGO_ENABLED", "0")
 	// Reinstall uses os.MkdirTemp under .agents/scratch; an isolated repo
 	// check for no leftover fyr-build-* dirs runs in TestReinstallNeverNeedsToDownloadAToolchain.
 }
@@ -325,4 +327,107 @@ func TestReinstallNeverNeedsToDownloadAToolchain(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(repo, ".agents", "scratch", "fyr-build-*")); len(left) != 0 {
 		t.Errorf("build directories left behind: %v", left)
 	}
+}
+
+func assertBuildSetting(t *testing.T, bin, key, want string) {
+	t.Helper()
+	info, err := buildinfo.ReadFile(bin)
+	if err != nil {
+		t.Fatalf("buildinfo.ReadFile(%s): %v", bin, err)
+	}
+	for _, s := range info.Settings {
+		if s.Key == key {
+			if s.Value != want {
+				t.Errorf("%s build setting %s = %q, want %q", bin, key, s.Value, want)
+			}
+			return
+		}
+	}
+	t.Errorf("%s buildinfo missing %s setting", bin, key)
+}
+
+// TestReinstallPinsCGOEnabledZero verifies Reinstall builds with CGO_ENABLED=0
+// even when the caller exports CGO_ENABLED=1.
+func TestReinstallPinsCGOEnabledZero(t *testing.T) {
+	for _, bin := range []string{"go", "git"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s is not on PATH", bin)
+		}
+	}
+	repo := initFixtureReinstallRepo(t, `package main
+
+import (
+	"os"
+	"path/filepath"
+)
+
+func main() {
+	home := ""
+	for i := 1; i+1 < len(os.Args); i++ {
+		if os.Args[i] == "--home" {
+			home = os.Args[i+1]
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "built-fyr"), data, 0o755); err != nil {
+		panic(err)
+	}
+}
+`)
+	t.Setenv("CGO_ENABLED", "1")
+	t.Setenv("GOTOOLCHAIN", "local")
+	t.Setenv("GOFLAGS", "")
+
+	// Must-fail control when a C compiler is present: ambient CGO_ENABLED=1
+	// would leak into go build unless Reinstall overrides it.
+	probeBin := filepath.Join(t.TempDir(), "probe")
+	probe := exec.Command("go", "build", "-o", probeBin, "./cmd/fyr")
+	probe.Dir = repo
+	if err := probe.Run(); err == nil {
+		assertBuildSetting(t, probeBin, "CGO_ENABLED", "1")
+	}
+
+	home := t.TempDir()
+	var out bytes.Buffer
+	if err := Reinstall(repo, []string{"--home", home}, &out); err != nil {
+		t.Fatalf("Reinstall with ambient CGO_ENABLED=1: %v\n%s", err, out.String())
+	}
+	assertBuildSetting(t, filepath.Join(home, "built-fyr"), "CGO_ENABLED", "0")
+}
+
+func initFixtureReinstallRepo(t *testing.T, mainSrc string) string {
+	t.Helper()
+	repo := t.TempDir()
+	write := func(rel, content string) {
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module fixture\n\ngo 1.24.4\n")
+	write("cmd/fyr/main.go", mainSrc)
+	for _, args := range [][]string{
+		{"init", "--quiet", "-b", "main"},
+		{"config", "user.email", "fixture@example.invalid"},
+		{"config", "user.name", "fixture"},
+		{"add", "-A"},
+		{"commit", "--quiet", "-m", "fixture"},
+	} {
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(t.TempDir(), "gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	return repo
 }
