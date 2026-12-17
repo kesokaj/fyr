@@ -4,6 +4,7 @@
 
 ## 2026-12-17
 
+- 22:34 · [release] Released v11.8.0 — AST-first builder/main guidance, lean search.db co-activity scratch exclusion + synchronized 24h sentinel GC & legacy ignored-path purge, and metrics proof layer (AST sub-verbs, AST/search/blocked-grep splits, rolling 7d deltas, agent roles, tag cohort) (CHANGE-2026-12-17-2234-release-v11-8-0)
 - 21:15 · [session] Handoff — 2026-12-17 — Metrics proof layer & legacy co-activity GC Phase 2B complete (HANDOFF-2026-12-17-2115-metrics-proof-phase2b-complete)
 - 21:04 · [session] Handoff — 2026-12-17 — Metrics proof layer & legacy co-activity GC Phase 2A complete (HANDOFF-2026-12-17-2103-metrics-proof-phase2a-complete)
 - 20:48 · [session] Handoff — 2026-12-17 — Metrics proof layer & legacy co-activity GC Wave 1 landed (HANDOFF-2026-12-17-2047-metrics-proof-wave1-landed)

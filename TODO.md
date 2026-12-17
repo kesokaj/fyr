@@ -12,11 +12,13 @@
 - [ ] Benchmark newcomer models (`gemini-4-carbon-high`, `gemini-4-carbon-low`) to resolve `10` `PROBE_NEW` policy suggestions (`who: user`)
 - [ ] Register secondary workspaces (`shells`, `dave-bootstrap`) via `fyr index --register` (`who: user`)
 - [ ] Verify overnight `fyr auto` / `fyr dream` populated `daily_digests` and `session_ratings` after the first `1h` idle window (`who: user`)
-- [ ] Cut a versioned release (`/fyr-release v11.8.0`) to deploy the updated harness and binary to real `$HOME` (`who: user`)
+- [x] Cut a versioned release (`/fyr-release v11.8.0`) to deploy the updated harness and binary to real `$HOME` (`who: user`)
 
 ## Next
 
 ## Backlog
+
+- 2026-12-17 · Extract shell-verb accumulation cluster (`verbs`, `recordSearchVerb`, `recordSQLiteVerb`, `recordASTSubverbs`, `recordGitVerb`, `recordForbiddenGitAdd`) from `internal/metrics/show/show_add.go` (458 LOC) into `internal/metrics/show/show_verbs.go` (`left: operator`, `REVIEW-2026-12-17-2234-release-v11-8-0`)
 
 ## Auto / Proposals
 
