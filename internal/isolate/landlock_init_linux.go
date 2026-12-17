@@ -33,6 +33,10 @@ func MaybeRunInit() {
 		fmt.Fprintf(os.Stderr, "fyr isolate: %v\n", err)
 		os.Exit(126)
 	}
+	if err := dropCapabilities(); err != nil {
+		fmt.Fprintf(os.Stderr, "fyr isolate: %v\n", err)
+		os.Exit(126)
+	}
 	pol.RWPaths = append(pol.RWPaths, "/dev/pts")
 	if err := applyLandlock(pol); err != nil {
 		fmt.Fprintf(os.Stderr, "fyr isolate: %v\n", err)
@@ -109,8 +113,115 @@ func mountIsolatedFS(bringLoopback bool) error {
 			return err
 		}
 	}
+	return nil
+}
+
+type capUserHeader struct {
+	version uint32
+	pid     int32
+}
+
+type capUserData struct {
+	effective   uint32
+	permitted   uint32
+	inheritable uint32
+}
+
+var (
+	capGetFn = capgetSyscall
+	capSetFn = capsetSyscall
+)
+
+func capgetSyscall(hdr *capUserHeader, data *[2]capUserData) syscall.Errno {
+	_, _, errno := landlockSyscall(syscall.SYS_CAPGET, uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
+	return errno
+}
+
+func capsetSyscall(hdr *capUserHeader, data *[2]capUserData) syscall.Errno {
+	_, _, errno := landlockSyscall(syscall.SYS_CAPSET, uintptr(unsafe.Pointer(hdr)), uintptr(unsafe.Pointer(&data[0])), 0)
+	return errno
+}
+
+// dropCapabilities clears ambient caps, drops the bounding set, locks
+// SECBIT_NOROOT, and zeroes CapEff/CapPrm/CapInh via capset(v3) before exec.
+// EPERM on bounding-set or securebits calls is tolerated only when running
+// unprivileged without CAP_SETPCAP; root and CAP_SETPCAP holders fail closed.
+func dropCapabilities() error {
 	if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrCapAmbient, llPrCapAmbientClearAll, 0, 0, 0, 0); errno != 0 {
 		return fmt.Errorf("clear ambient caps: %w", errno)
+	}
+	hasSetpcap, err := hasEffectiveCap(llCapSetpcap)
+	if err != nil {
+		return err
+	}
+	strict := capGeteuid() == 0 || hasSetpcap
+	if err := dropBoundingSet(strict); err != nil {
+		return err
+	}
+	if err := setNoRootSecurebit(strict); err != nil {
+		return err
+	}
+	return clearProcessCaps()
+}
+
+func hasEffectiveCap(capBit uint) (bool, error) {
+	hdr := capUserHeader{version: llCapVersion3}
+	var data [2]capUserData
+	if errno := capGetFn(&hdr, &data); errno != 0 {
+		return false, fmt.Errorf("capget: %w", errno)
+	}
+	word := capBit / 32
+	if int(word) >= len(data) {
+		return false, nil
+	}
+	return data[word].effective&(1<<(capBit%32)) != 0, nil
+}
+
+func dropBoundingSet(strict bool) error {
+	for capNum := uintptr(0); capNum < llMaxCapCount; capNum++ {
+		r1, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrCapBsetRead, capNum, 0, 0, 0, 0)
+		if errno == syscall.EINVAL {
+			return nil
+		}
+		if errno != 0 {
+			return fmt.Errorf("read cap bounding set %d: %w", capNum, errno)
+		}
+		if r1 == 0 {
+			continue
+		}
+		if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrCapBsetDrop, capNum, 0, 0, 0, 0); errno != 0 {
+			if errno == syscall.EPERM && !strict {
+				return nil
+			}
+			return fmt.Errorf("drop cap bounding set %d: %w", capNum, errno)
+		}
+	}
+	return nil
+}
+
+func setNoRootSecurebit(strict bool) error {
+	cur, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrGetSecurebits, 0, 0, 0, 0, 0)
+	if errno != 0 {
+		return fmt.Errorf("get securebits: %w", errno)
+	}
+	want := cur | llSecbitNoroot | llSecbitNorootLocked
+	if want == cur {
+		return nil
+	}
+	if _, _, errno := landlockSyscall6(syscall.SYS_PRCTL, llPrSetSecurebits, want, 0, 0, 0, 0); errno != 0 {
+		if errno == syscall.EPERM && !strict {
+			return nil
+		}
+		return fmt.Errorf("set SECBIT_NOROOT: %w", errno)
+	}
+	return nil
+}
+
+func clearProcessCaps() error {
+	hdr := capUserHeader{version: llCapVersion3}
+	var zero [2]capUserData
+	if errno := capSetFn(&hdr, &zero); errno != 0 {
+		return fmt.Errorf("capset zero: %w", errno)
 	}
 	return nil
 }

@@ -22,11 +22,20 @@ const (
 
 	llCreateRulesetVersion = 1 << 0
 	llRulePathBeneath      = 1
+	llPrCapBsetRead        = 23
+	llPrCapBsetDrop        = 24
+	llPrGetSecurebits      = 27
+	llPrSetSecurebits      = 28
 	llPrSetNoNewPrivs      = 38
 	llPrCapAmbient         = 47
 	llPrCapAmbientClearAll = 4
+	llSecbitNoroot         = 1 << 0
+	llSecbitNorootLocked   = 1 << 1
+	llCapSetpcap           = 8
 	llCapNetAdmin          = 12
 	llCapSysAdmin          = 21
+	llCapVersion3          = 0x20080522
+	llMaxCapCount          = 64
 	llOPath                = 0o10000000
 	siocGIFFlags           = 0x8913
 	siocSIFFlags           = 0x8914
@@ -48,6 +57,7 @@ const (
 var (
 	landlockSyscall  = syscall.Syscall
 	landlockSyscall6 = syscall.Syscall6
+	capGeteuid       = os.Geteuid
 	testSkipLandlock bool
 )
 
@@ -186,7 +196,7 @@ func prepareIsolatedCmd(pol Policy) (*exec.Cmd, func(), error) {
 	}
 	uid, gid := os.Getuid(), os.Getgid()
 	cloneFlags := uintptr(syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID)
-	ambientCaps := []uintptr{llCapSysAdmin}
+	ambientCaps := []uintptr{llCapSysAdmin, llCapSetpcap}
 	if !pol.Network {
 		cloneFlags |= syscall.CLONE_NEWNET
 		ambientCaps = append(ambientCaps, llCapNetAdmin)

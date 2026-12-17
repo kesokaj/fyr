@@ -206,11 +206,29 @@ func agyExit(err error) int {
 // Bash runs a setup or check script in the clone with env, its output to
 // logName in the sandbox directory, and reports exit 0 (eval's steps 5 and
 // 13). A log it cannot open fails the box as fileFailed says, and the
-// script does not run.
+// script does not run. It runs in its own process group so context
+// cancellation terminates the entire process tree (SIGTERM, then SIGKILL
+// after StopGrace / post-Wait sweep).
 func (b *Box) Bash(ctx context.Context, script string, env []string, logName string) bool {
+	grace := b.c.StopGrace
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
 	cmd := exec.CommandContext(ctx, "bash", "-c", script)
 	cmd.Dir = b.app
 	cmd.Env = env
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = grace
+	cmd.Cancel = func() error {
+		if cmd.Process == nil || cmd.Process.Pid <= 0 {
+			return nil
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
 	log, err := OpenRegular(filepath.Join(b.dir, logName), os.O_CREATE|os.O_WRONLY|os.O_TRUNC)
 	if err != nil {
 		b.fileFailed(err, "%v", err)
@@ -218,5 +236,9 @@ func (b *Box) Bash(ctx context.Context, script string, env []string, logName str
 	}
 	defer log.Close()
 	cmd.Stdout, cmd.Stderr = log, log
-	return cmd.Run() == nil
+	err = cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	return err == nil && ctx.Err() == nil
 }

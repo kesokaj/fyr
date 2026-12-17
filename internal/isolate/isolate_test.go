@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 const outsideProbeScript = `#!/bin/bash
@@ -358,4 +360,186 @@ func TestIsolatePackageDeps(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestEnsureAgyWrapperRefusesSymlinks(t *testing.T) {
+	t.Parallel()
+	const fakeAgy = "/opt/antigravity/bin/agy"
+
+	t.Run("creates regular wrapper and allows multi-turn recheck", func(t *testing.T) {
+		t.Parallel()
+		sb := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(sb, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(sb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = root.Close() })
+		b := &Box{sb: sb, root: root}
+		if err := b.ensureAgyWrapper(fakeAgy); err != nil {
+			t.Fatalf("first ensureAgyWrapper: %v", err)
+		}
+		dst := filepath.Join(sb, "bin", "agy")
+		st, err := os.Lstat(dst)
+		if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("wrapper stat = (%v, %v), want executable regular file", st, err)
+		}
+		if err := b.ensureAgyWrapper(fakeAgy); err != nil {
+			t.Fatalf("second ensureAgyWrapper: %v", err)
+		}
+	})
+
+	t.Run("refuses symlinked bin/agy targeting existing external file", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		sb := filepath.Join(base, "sb")
+		if err := os.MkdirAll(filepath.Join(sb, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(base, "victim.txt")
+		if err := os.WriteFile(outside, []byte("untouched\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(sb, "bin", "agy")); err != nil {
+			t.Fatal(err)
+		}
+		b := &Box{sb: sb}
+		if err := b.ensureAgyWrapper(fakeAgy); err == nil {
+			t.Fatal("ensureAgyWrapper accepted symlinked bin/agy targeting existing external file")
+		}
+		got, err := os.ReadFile(outside)
+		if err != nil || string(got) != "untouched\n" {
+			t.Fatalf("external target modified: (%q, %v)", string(got), err)
+		}
+	})
+
+	t.Run("refuses dangling symlinked bin/agy targeting nonexistent external path", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		sb := filepath.Join(base, "sb")
+		if err := os.MkdirAll(filepath.Join(sb, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		outside := filepath.Join(base, "must-not-exist.txt")
+		if err := os.Symlink(outside, filepath.Join(sb, "bin", "agy")); err != nil {
+			t.Fatal(err)
+		}
+		b := &Box{sb: sb}
+		if err := b.ensureAgyWrapper(fakeAgy); err == nil {
+			t.Fatal("ensureAgyWrapper accepted dangling symlinked bin/agy")
+		}
+		if _, err := os.Lstat(outside); !os.IsNotExist(err) {
+			t.Fatalf("dangling symlink target was created: err=%v", err)
+		}
+	})
+
+	t.Run("refuses symlinked bin directory targeting external dir", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		sb := filepath.Join(base, "sb")
+		outsideDir := filepath.Join(base, "outside-bin")
+		for _, d := range []string{sb, outsideDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(sb, "bin")); err != nil {
+			t.Fatal(err)
+		}
+		b := &Box{sb: sb}
+		if err := b.ensureAgyWrapper(fakeAgy); err == nil {
+			t.Fatal("ensureAgyWrapper accepted symlinked bin directory")
+		}
+		if _, err := os.Lstat(filepath.Join(outsideDir, "agy")); !os.IsNotExist(err) {
+			t.Fatalf("wrapper created inside external symlink target dir: err=%v", err)
+		}
+	})
+
+	t.Run("refuses symlinked bin directory targeting internal dir", func(t *testing.T) {
+		t.Parallel()
+		sb := t.TempDir()
+		altDir := filepath.Join(sb, "alt")
+		if err := os.MkdirAll(altDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("alt", filepath.Join(sb, "bin")); err != nil {
+			t.Fatal(err)
+		}
+		b := &Box{sb: sb}
+		if err := b.ensureAgyWrapper(fakeAgy); err == nil {
+			t.Fatal("ensureAgyWrapper accepted internal symlinked bin directory")
+		}
+		if _, err := os.Lstat(filepath.Join(altDir, "agy")); !os.IsNotExist(err) {
+			t.Fatalf("wrapper created inside internal symlink target dir: err=%v", err)
+		}
+	})
+}
+
+func TestBoxBashCancelsGrandchildProcessGroup(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	dir := t.TempDir()
+	app := filepath.Join(dir, "app")
+	if err := os.MkdirAll(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	b := New(Config{Dir: dir, StopGrace: 100 * time.Millisecond})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Grandchild ignores SIGTERM so only a -pgid SIGKILL sweep terminates it.
+	script := "trap '' TERM; (trap '' TERM; exec sleep 60) & echo $! > " + ShellQuote(pidFile) + "; wait"
+	done := make(chan bool, 1)
+	go func() {
+		done <- b.Bash(ctx, script, os.Environ(), "bash.log")
+	}()
+
+	var pid int
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(pidFile)
+		if err == nil {
+			if n, perr := strconv.Atoi(strings.TrimSpace(string(raw))); perr == nil && n > 0 {
+				pid = n
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if pid <= 0 {
+		cancel()
+		t.Fatalf("grandchild pid not written to %s", pidFile)
+	}
+	t.Cleanup(func() {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+	if err := syscall.Kill(pid, 0); err != nil {
+		cancel()
+		t.Fatalf("grandchild pid %d not alive before cancel: %v", pid, err)
+	}
+
+	cancel()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Error("Bash returned true on canceled context")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Bash did not return promptly after context cancellation")
+	}
+
+	killDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(killDeadline) {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("grandchild pid %d survived Box.Bash context cancellation", pid)
 }

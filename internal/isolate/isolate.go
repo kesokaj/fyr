@@ -1,11 +1,14 @@
 package isolate
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -243,17 +246,95 @@ func (b *Box) ensureAgyWrapper(bin string) error {
 	if b.c.Bare || !isAgyExecutableName(bin) {
 		return nil
 	}
-	binDir := filepath.Join(b.sb, "bin")
-	if st, err := os.Lstat(binDir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return nil
+	sbRoot, done, err := b.sandboxRoot()
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("isolate open sandbox root %s: %w", b.sb, err)
 	}
-	dst := filepath.Join(binDir, "agy")
-	if _, err := os.Lstat(dst); err == nil {
-		return nil
+	defer done()
+	binDir := filepath.Join(b.sb, "bin")
+	binRoot, err := openConfinedBinRoot(sbRoot, binDir)
+	if err != nil || binRoot == nil {
+		return err
+	}
+	defer binRoot.Close()
+	return writeOrVerifyAgyWrapper(binRoot, filepath.Join(binDir, "agy"), bin)
+}
+
+func openConfinedBinRoot(sbRoot *os.Root, binDir string) (*os.Root, error) {
+	st, err := sbRoot.Lstat("bin")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: %w", binDir, err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: symlink or non-directory refused", binDir)
+	}
+	binFD, err := sbRoot.OpenFile("bin", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: %w", binDir, err)
+	}
+	defer binFD.Close()
+	fdStat, err := binFD.Stat()
+	if err != nil || !fdStat.IsDir() {
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: not a directory", binDir)
+	}
+	binRoot, err := sbRoot.OpenRoot("bin")
+	if err != nil {
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: %w", binDir, err)
+	}
+	rootStat, err := binRoot.Stat(".")
+	if err != nil || !os.SameFile(fdStat, rootStat) {
+		_ = binRoot.Close()
+		return nil, fmt.Errorf("isolate agy wrapper bin dir %s: changed while opening", binDir)
+	}
+	return binRoot, nil
+}
+
+func writeOrVerifyAgyWrapper(binRoot *os.Root, dst, bin string) error {
+	f, err := binRoot.OpenFile("agy", os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o755)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return verifyAgyWrapper(binRoot, dst)
+		}
+		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, err)
 	}
 	script := "#!/usr/bin/env bash\nexec " + ShellQuote(bin) + " \"$@\"\n"
-	if err := os.WriteFile(dst, []byte(script), 0o755); err != nil {
-		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, err)
+	_, werr := f.WriteString(script)
+	if werr == nil {
+		werr = f.Chmod(0o755)
+	}
+	cerr := f.Close()
+	if werr != nil {
+		_ = binRoot.Remove("agy")
+		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, werr)
+	}
+	if cerr != nil {
+		return fmt.Errorf("isolate write agy wrapper %s: %w", dst, cerr)
+	}
+	return nil
+}
+
+func verifyAgyWrapper(binRoot *os.Root, dst string) error {
+	st, err := binRoot.Lstat("agy")
+	if err != nil {
+		return fmt.Errorf("isolate agy wrapper %s: %w", dst, err)
+	}
+	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+		return fmt.Errorf("isolate agy wrapper %s: symlink or non-regular file refused", dst)
+	}
+	f, err := binRoot.OpenFile("agy", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return fmt.Errorf("isolate agy wrapper %s: %w", dst, err)
+	}
+	fst, serr := f.Stat()
+	_ = f.Close()
+	if serr != nil || !fst.Mode().IsRegular() {
+		return fmt.Errorf("isolate agy wrapper %s: not a regular file", dst)
 	}
 	return nil
 }
