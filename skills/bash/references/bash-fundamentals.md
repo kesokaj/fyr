@@ -424,6 +424,46 @@ result=`command`       # Avoid
 real_dir="$(dirname "$(readlink -f "$0")")"
 ```
 
+### Portable Timeout Watchdog (No GNU `timeout`)
+
+When GNU `timeout` is unavailable (for example stock macOS or minimal containers), run the command in the background and poll in the foreground instead of spawning a background `sleep` timer that can outlive the command. Always inspect process state inside the loop: `kill -0 "$pid"` still succeeds on an unreaped zombie (`Z*`), which would spin until the full timeout expires.
+
+```bash
+# Run a command with a wall-clock timeout without GNU timeout.
+# Returns the command's exit status, or 124 on timeout.
+run_with_timeout() {
+    local secs="$1"
+    shift
+
+    "$@" &
+    local pid=$!
+    local deadline=$((SECONDS + secs))
+    local state=""
+
+    while kill -0 "$pid" 2>/dev/null; do
+        # Break immediately when the child is already an unreaped zombie (Z/Z+)
+        # or has disappeared so wait "$pid" reaps it instead of spinning.
+        state="$(ps -o stat= -p "$pid" 2>/dev/null)" || state=""
+        state="${state#"${state%%[![:space:]]*}"}"
+        case "$state" in
+            ""|Z*) break ;;
+        esac
+        if (( SECONDS >= deadline )); then
+            kill -TERM "$pid" 2>/dev/null || true
+            sleep 1
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 124
+        fi
+        sleep 0.2
+    done
+
+    local rc=0
+    wait "$pid" || rc=$?
+    return "$rc"
+}
+```
+
 ---
 
 ## Portability

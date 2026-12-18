@@ -53,12 +53,22 @@ A file tool can turn an escape into its character (`\u0041` written as `A`). Aft
 
 An installed COMMAND is verified by the shell that will run it — the bare name, after `hash -r` (bash) or `rehash` (zsh), then `type <name>` when it disagrees — never by the file that was moved into place: an earlier `PATH` entry or the shell's command hash shadows it with every file-level check green. Before claiming a script is done, apply `review-standards` § 8 (the code-shape rules).
 
+## CLI, Database & Non-AST Lookup Hygiene
+
+- **Structured CLI output first:** Prefer `fyr` subcommands with `--json` (for example `fyr report --json`, `fyr record list --json`, `fyr search --json`) over ad-hoc database queries. Inspect CLI flags and capabilities via `--help` rather than dumping strings from compiled binaries.
+- **Verify SQLite schemas before querying:** When a raw `sqlite3` fallback is genuinely required, run `PRAGMA table_info(<table>);` first instead of guessing column names.
+- **Parse JSON safely:** Use `jq` (checking the producer's exit status first so empty stdout never trips a parser) or a single-quoted heredoc (`python3 - <<'PY' ... PY`) rather than double-quoted `python3 -c` one-liners that break on shell quoting or line continuations.
+- **Search-first for non-AST files:** For Bash scripts, systemd units, Makefiles, and config files outside the Go/TS AST graph, run `fyr search <words>` first to locate paths and line numbers, then issue bounded `StartLine`/`EndLine` `read_file` calls instead of full-file reads, shell `cat`/`head`/`tail` skips, or raw `grep`.
+
 ## Reference Library
 
 For detailed patterns, examples, and templates, consult the reference files:
 
-* **Script Foundations, Variables, Error Handling, Functions, Conditionals, Loops, Arrays**
+* **Script Foundations, Variables, Error Handling, Functions, Conditionals, Loops, Arrays, Portable Timeout Watchdogs**
   Read → `./references/bash-fundamentals.md`
+
+* **Hardened Installers, Archive Verification & Privilege Hygiene (errexit, tar traversal, `sudo -k`, Bash 5.2+ `patsub_replacement`)**
+  Read → `./references/installer-and-privilege-hardening.md`
 
 * **Testing, ShellCheck, Linting, CI Validation**
   Read → `./references/testing-linting.md`

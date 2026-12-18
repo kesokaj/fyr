@@ -106,6 +106,7 @@ After `fyr status` reports `drift none`, run these steps inside any repository. 
 4. **Query the AST graph first:** Use targeted slices and symbol bodies instead of reading whole source files (`[GREP_GUARD]` blocks broad code `grep`/`rg` calls).
    ```bash
    fyr ast --slice "handlePreInvocation"      # tiered AST capsule and linked records
+   fyr ast --contracts internal/search/vet.go # signatures, linked SPEC-* contracts, and ADRs
    fyr ast --symbol internal/search/vet.go    # exported symbol bodies within budget
    fyr ast --affected "CheckAndRecordRead"    # callers, importers, and blast radius
    fyr ast --skeleton internal/search/vet.go

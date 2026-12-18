@@ -11,6 +11,11 @@ Install these tools on the build or release machine before running commands belo
 - **Antigravity CLI (`agy`):** Required to use the installed harness. `fyr install` writes only `~/.gemini/config/` and `~/.local/bin/fyr`.
 - **GitHub CLI (`gh`):** Required only when creating GitHub Releases and uploading assets (`gh auth status`).
 
+> [!NOTE]
+> **Ubuntu 26.04 (Linux namespace isolation):** Ubuntu 26.04 restricts unprivileged user namespaces via AppArmor, blocking `internal/isolate` mounts (`fyr eval` and isolate-dependent tests) with `permission denied`.
+> Add an AppArmor profile granting `userns,` to `~/.local/bin/fyr`, or run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` on dev hosts.
+> Persist the sysctl in `/etc/sysctl.d/99-fyr-userns.conf` if you prefer the host-wide toggle over a dedicated profile.
+
 ## Local build and install
 
 Clone `git@github.com:kesokaj/fyr.git` (or HTTPS `https://github.com/kesokaj/fyr.git`) and run verification checks before building or installing. For development testing, always pass `--home .agents/scratch/<name>` so real user state stays untouched.
