@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -1717,6 +1718,301 @@ esac`)
 		})
 		if allowedSingle.Output["status"] != "DRY_RUN" {
 			t.Fatalf("allow_single_slice mechanical rejected: %+v", allowedSingle.Output)
+		}
+	})
+}
+
+func TestWorkflowPhaseLoopHardeningF14F15F16(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	fakeTok := strings.Join([]string{"gh", "p_", "phaseLoopHardeningSample123456"}, "")
+	fakeGoc := strings.Join([]string{"GOC", "SPX-", "phaseLoopSampleSecret123456"}, "")
+
+	assertFenced := func(t *testing.T, prompt, label, mustContain string) {
+		t.Helper()
+		fenceRe := regexp.MustCompile(`=====[0-9a-f]{16}=====`)
+		tok := fenceRe.FindString(prompt)
+		if tok == "" {
+			t.Fatalf("prompt missing random-nonce fence token for %s:\n%s", label, prompt)
+		}
+		blockRe := regexp.MustCompile(`(?s)` + regexp.QuoteMeta(tok) + ` BEGIN UNTRUSTED DATA \(` + regexp.QuoteMeta(label) + `\) ` + regexp.QuoteMeta(tok) + `\n(.*?)\n` + regexp.QuoteMeta(tok) + ` END UNTRUSTED DATA ` + regexp.QuoteMeta(tok))
+		m := blockRe.FindStringSubmatch(prompt)
+		if len(m) < 2 {
+			t.Fatalf("prompt missing fenced block (%s) with nonce %s:\n%s", label, tok, prompt)
+		}
+		if mustContain != "" && !strings.Contains(m[1], mustContain) {
+			t.Fatalf("fenced block (%s) missing %q, got:\n%s", label, mustContain, m[1])
+		}
+	}
+
+	t.Run("F-14 round1 standing and turn prompts fence and redact untrusted fields while preserving line-1 Files lease", func(t *testing.T) {
+		res := runWorkflowScriptWithMocks(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":      "PLAN-14 " + fakeTok + "\nINJECT_PLAN",
+			"phase_name":   "wave1 " + fakeGoc + "\nINJECT_PHASE",
+			"cross_family": false,
+			"land":         false,
+			"slices": []map[string]any{
+				{
+					"id":         "s14",
+					"goal":       "implement feature " + fakeTok + "\nINJECT_GOAL",
+					"files":      []string{"internal/a/*.go", "internal/b/*.go"},
+					"verify_cmd": "go test ./internal/a/... # " + fakeGoc + "\nINJECT_VERIFY",
+					"branch":     "work/s14",
+				},
+			},
+		}, map[string]map[string]any{
+			"gate": {"ok": true, "findings": []any{}},
+		})
+		if len(res.Calls) != 1 || res.Calls[0].TypeName != "builder" {
+			t.Fatalf("expected 1 builder call, got %+v", res.Calls)
+		}
+		standing := res.Calls[0].StandingPrompt
+		turn1 := res.Calls[0].Prompt
+		wantPrefix := "Files: internal/a/*.go, internal/b/*.go\n"
+		if !strings.HasPrefix(standing, wantPrefix) {
+			t.Fatalf("standing prompt must keep verbatim Files: header on line 1:\n%s", standing)
+		}
+		if !strings.HasPrefix(turn1, wantPrefix) {
+			t.Fatalf("round-1 turn prompt must keep verbatim Files: header on line 1:\n%s", turn1)
+		}
+		assertFenced(t, standing, "plan_id", "INJECT_PLAN")
+		assertFenced(t, standing, "phase_name", "INJECT_PHASE")
+		assertFenced(t, standing, "verify_cmd", "INJECT_VERIFY")
+		assertFenced(t, turn1, "goal", "INJECT_GOAL")
+		assertFenced(t, turn1, "verify_cmd", "INJECT_VERIFY")
+		for label, body := range map[string]string{"standing": standing, "round1": turn1} {
+			if strings.Contains(body, fakeTok) || strings.Contains(body, fakeGoc) {
+				t.Fatalf("%s prompt leaked raw cred:\n%s", label, body)
+			}
+			if !strings.Contains(body, "[REDACTED]") {
+				t.Fatalf("%s prompt missing [REDACTED] marker:\n%s", label, body)
+			}
+		}
+	})
+
+	t.Run("F-15 phase_loop scrubs builder and audit artifacts in finally blocks including error paths", func(t *testing.T) {
+		workDir := t.TempDir()
+		agentsDir := filepath.Join(workDir, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		builderExpected := filepath.Join(agentsDir, "builder-s15.md")
+		builderReturned := filepath.Join(agentsDir, "builder-s15-custom.md")
+		auditExpected := filepath.Join(agentsDir, "reviewer-2026-12-18-s15-r1.md")
+		auditReturned := filepath.Join(agentsDir, "reviewer-s15-extra.md")
+		for _, p := range []string{builderExpected, builderReturned, auditExpected, auditReturned} {
+			if err := os.WriteFile(p, []byte("report leak "+fakeTok+" and "+fakeGoc+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":      "PLAN-15",
+			"phase_name":   "wave1",
+			"date":         "2026-12-18",
+			"run_reviewer": true,
+			"cross_family": false,
+			"land":         false,
+			"slices": []map[string]any{
+				{"id": "s15", "goal": "g15", "files": []string{"internal/a/*.go"}, "branch": "work/s15"},
+			},
+		}, workflowExecOpts{
+			workDir: workDir,
+			homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"gate":     {"ok": true, "findings": []any{}},
+				"builder":  {"status": "DONE", "verify_ok": true, "artifact_path": ".agents/scratch/agents/builder-s15-custom.md"},
+				"reviewer": {"role": "reviewer", "verdict": "APPROVE", "blocking": false, "artifact_path": ".agents/scratch/agents/reviewer-s15-extra.md"},
+			},
+		})
+		if res.Output["status"] != "PASS" {
+			t.Fatalf("expected PASS, got %+v", res.Output)
+		}
+		for _, p := range []string{builderExpected, builderReturned, auditExpected, auditReturned} {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			body := string(data)
+			if strings.Contains(body, fakeTok) || strings.Contains(body, fakeGoc) || !strings.Contains(body, "[REDACTED]") {
+				t.Fatalf("artifact %s was not scrubbed:\n%s", p, body)
+			}
+		}
+
+		// Also verify finally-block scrubbing runs when builder or auditor raises an exception.
+		errDir := t.TempDir()
+		errAgents := filepath.Join(errDir, ".agents", "scratch", "agents")
+		if err := os.MkdirAll(errAgents, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		errBuilderArt := filepath.Join(errAgents, "builder-s15e.md")
+		errAuditArt := filepath.Join(errAgents, "security-2026-12-18-s15a-r1.md")
+		if err := os.WriteFile(errBuilderArt, []byte("boom "+fakeTok+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(errAuditArt, []byte("boom "+fakeGoc+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id":      "PLAN-15E",
+			"date":         "2026-12-18",
+			"run_security": true,
+			"cross_family": false,
+			"land":         false,
+			"max_rounds":   1,
+			"slices": []map[string]any{
+				{"id": "s15e", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/s15e"},
+				{"id": "s15a", "goal": "g2", "files": []string{"internal/b/*.go"}, "branch": "work/s15a"},
+			},
+		}, workflowExecOpts{
+			workDir: errDir,
+			homeDir: t.TempDir(),
+			mocks: map[string]map[string]any{
+				"gate":         {"ok": true, "findings": []any{}},
+				"builder:s15e": {"__raise__": "builder crash"},
+				"builder:s15a": {"status": "DONE", "verify_ok": true},
+				"security":     {"__raise__": "security crash"},
+			},
+		})
+		for _, p := range []string{errBuilderArt, errAuditArt} {
+			data, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatalf("read %s: %v", p, err)
+			}
+			body := string(data)
+			if strings.Contains(body, fakeTok) || strings.Contains(body, fakeGoc) || !strings.Contains(body, "[REDACTED]") {
+				t.Fatalf("exception-path artifact %s was not scrubbed:\n%s", p, body)
+			}
+		}
+	})
+
+	t.Run("F-16 dir_fd intent file refuses symlinked .agents and .agents/scratch, redacts secrets, and unlinks via dir_fd", func(t *testing.T) {
+		absPhase, err := filepath.Abs("workflows/phase_loop.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := t.TempDir()
+		const pyF16 = `
+import ast, asyncio, os, stat, sys
+sys.dont_write_bytecode = True
+phase_path, base, sample_tok = sys.argv[1:4]
+src = open(phase_path, encoding="utf-8").read()
+tree = ast.parse(src, phase_path)
+
+def _attr_chain(expr):
+    parts = []
+    cur = expr
+    while isinstance(cur, ast.Attribute):
+        parts.append(cur.attr)
+        cur = cur.value
+    if isinstance(cur, ast.Name):
+        parts.append(cur.id)
+        return ".".join(reversed(parts))
+    return ""
+
+fns = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+for name in ("_write_intent_file", "_run_fyr_check_intent"):
+    assert name in fns, f"missing {name}"
+    for node in ast.walk(fns[name]):
+        if isinstance(node, ast.Call):
+            ch = _attr_chain(node.func)
+            assert ch not in ("os.makedirs", "os.path.islink", "os.remove"), f"{name} used unsafe path op {ch}"
+
+# Verify O_EXCL and dir_fd unlink are present across intent helpers.
+intent_nodes = [n for name, n in fns.items() if "intent" in name or "scratch_dir_fd" in name]
+seen_excl, seen_dir_fd_unlink = False, False
+for fn in intent_nodes:
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Attribute) and node.attr == "O_EXCL":
+            seen_excl = True
+        if isinstance(node, ast.Call) and _attr_chain(node.func) == "os.unlink":
+            if any(kw.arg == "dir_fd" for kw in node.keywords):
+                seen_dir_fd_unlink = True
+assert seen_excl, "intent file creation must use O_EXCL"
+assert seen_dir_fd_unlink, "intent cleanup must unlink via dir_fd"
+
+defs = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {}
+exec(compile(ast.Module(body=defs, type_ignores=[]), phase_path, "exec"), ns)
+
+def _in_dir(path, fn):
+    orig = os.getcwd()
+    try:
+        os.chdir(path)
+        return fn()
+    finally:
+        os.chdir(orig)
+
+# 1. Symlinked .agents and symlinked .agents/scratch must be refused without writing into outside victim dir.
+for kind in ("agents_root", "scratch"):
+    ws = os.path.join(base, f"ws-{kind}")
+    victim = os.path.join(base, f"victim-{kind}")
+    os.makedirs(ws, exist_ok=True)
+    os.makedirs(victim, exist_ok=True)
+    if kind == "agents_root":
+        os.symlink(victim, os.path.join(ws, ".agents"))
+    else:
+        os.makedirs(os.path.join(ws, ".agents"), exist_ok=True)
+        os.symlink(victim, os.path.join(ws, ".agents", "scratch"))
+    p, err = _in_dir(ws, lambda: ns["_write_intent_file"]("s16", 1, "payload " + sample_tok))
+    assert p == "" and err, f"{kind}: expected refusal, got p={p!r}, err={err!r}"
+    assert os.listdir(victim) == [], f"{kind}: wrote inside outside victim dir: {os.listdir(victim)}"
+
+# 1b. Leaf symlink at .agents/scratch/intent-s16-r1.txt (both existing target and dangling) must hit FileExistsError -> os.lstat -> S_ISLNK and refuse.
+for leaf_kind, create_target in (("leaf_existing", True), ("leaf_dangling", False)):
+    ws_leaf = os.path.join(base, f"ws-{leaf_kind}")
+    os.makedirs(os.path.join(ws_leaf, ".agents", "scratch"), exist_ok=True)
+    victim_file = os.path.join(base, f"victim-{leaf_kind}.txt")
+    if create_target:
+        with open(victim_file, "w", encoding="utf-8") as fh:
+            fh.write("SENTINEL_UNTOUCHED")
+    leaf_link = os.path.join(ws_leaf, ".agents", "scratch", "intent-s16-r1.txt")
+    os.symlink(victim_file, leaf_link)
+    p, err = _in_dir(ws_leaf, lambda: ns["_write_intent_file"]("s16", 1, "payload " + sample_tok))
+    assert p == "" and "refusing symlink intent file" in err, f"{leaf_kind}: expected leaf symlink refusal, got p={p!r}, err={err!r}"
+    assert os.path.islink(leaf_link), f"{leaf_kind}: leaf symlink should remain untouched"
+    if create_target:
+        assert open(victim_file, encoding="utf-8").read() == "SENTINEL_UNTOUCHED", f"{leaf_kind}: overwrote victim file"
+    else:
+        assert not os.path.exists(victim_file), f"{leaf_kind}: created dangling symlink target"
+
+# 2. Written intent file redacts secrets and enforces 0600 mode.
+ws_ok = os.path.join(base, "ws-ok")
+os.makedirs(ws_ok, exist_ok=True)
+p, err = _in_dir(ws_ok, lambda: ns["_write_intent_file"]("s16", 1, "Goal: check " + sample_tok))
+assert err == "" and p == ".agents/scratch/intent-s16-r1.txt", f"write failed: p={p!r}, err={err!r}"
+body = open(os.path.join(ws_ok, p), encoding="utf-8").read()
+assert sample_tok not in body and "[REDACTED]" in body, f"intent file leaked cred: {body!r}"
+assert stat.S_IMODE(os.stat(os.path.join(ws_ok, p)).st_mode) == 0o600
+
+# 3. _run_fyr_check_intent with > 2048 bytes writes redacted intent file, passes --intent-file, unlinks via dir_fd, and closes scratch_fd cleanly.
+ws_run = os.path.join(base, "ws-run")
+os.makedirs(ws_run, exist_ok=True)
+seen_file_body = []
+async def _fake_exec_fyr_json(cli_args, cfg, isolate_git_config=True):
+    idx = cli_args.index("--intent-file")
+    rel = cli_args[idx + 1]
+    seen_file_body.append(open(rel, encoding="utf-8").read())
+    return {"ok": True, "verdict": "ALIGNED", "summary": "aligned"}, 0, ""
+
+ns["_exec_fyr_json"] = _fake_exec_fyr_json
+long_goal = ("A" * 2100) + " " + sample_tok
+s = {"id": "s16run", "goal": long_goal, "intent_criterion": long_goal, "judge_criterion": "", "files": ["a/**"], "base_ref": "HEAD"}
+cfg = {"exec_cli": True, "mocks": {}, "cross_family": True, "check_intent": True, "judge_model": "", "fyr_home": ""}
+res = _in_dir(ws_run, lambda: asyncio.run(ns["_run_fyr_check_intent"](s, "work/s16run", 1, cfg)))
+assert res.get("ok") is True and res.get("verdict") == "ALIGNED", res
+assert len(seen_file_body) == 1 and sample_tok not in seen_file_body[0] and "[REDACTED]" in seen_file_body[0]
+assert not os.path.exists(os.path.join(ws_run, ".agents", "scratch", "intent-s16run-r1.txt")), "intent file not unlinked in finally"
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyF16, absPhase, base, fakeTok).CombinedOutput(); err != nil {
+			t.Fatalf("F-16 intent file hardening test failed: %v\n%s", err, out)
 		}
 	})
 }

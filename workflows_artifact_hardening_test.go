@@ -21,9 +21,10 @@ import ast, errno, importlib.util, json, os, stat, sys
 sys.dont_write_bytecode = True
 lib_path, base = sys.argv[1:3]
 
-with open(lib_path, "r", encoding="utf-8") as fh:
+art_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_artifacts.py")
+with open(art_path, "r", encoding="utf-8") as fh:
     lib_src = fh.read()
-lib_tree = ast.parse(lib_src, lib_path)
+lib_tree = ast.parse(lib_src, art_path)
 fns = {n.name: n for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
 
 # 1. AST checks: pinned dir_fd/src_dir_fd/dst_dir_fd, zero bare open(), zero string-path dir lookups.
@@ -277,12 +278,16 @@ func TestWorkflowNativeArtifactScrubAndAuditReadCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	absPhase, err := filepath.Abs("workflows/phase_loop.py")
+	if err != nil {
+		t.Fatal(err)
+	}
 	base := t.TempDir()
 
 	const pyScrubTest = `
 import ast, importlib.util, os, stat, sys
 sys.dont_write_bytecode = True
-lib_path, review_path, release_path, audit_path, base = sys.argv[1:6]
+lib_path, review_path, release_path, audit_path, phase_path, base = sys.argv[1:7]
 
 def _attr_chain(expr):
     parts = []
@@ -296,7 +301,8 @@ def _attr_chain(expr):
     return ""
 
 # 1. AST: scrub_artifact_file & _scrub_existing_artifact_fd use dir_fd and zero banned string-path ops.
-lib_tree = ast.parse(open(lib_path, encoding="utf-8").read(), lib_path)
+art_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_artifacts.py")
+lib_tree = ast.parse(open(art_path, encoding="utf-8").read(), art_path)
 lib_fns = {n.name: n for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
 banned_ops = {"os.path.islink", "os.path.isdir", "os.path.lexists"}
 for name in ("scrub_artifact_file", "_scrub_existing_artifact_fd"):
@@ -307,8 +313,8 @@ for name in ("scrub_artifact_file", "_scrub_existing_artifact_fd"):
                 assert node.func.id != "open", f"{name} must not call bare open()"
             assert _attr_chain(node.func) not in banned_ops, f"{name} used banned path op"
 
-# 2. AST: review_parallel.py and release_gate.py call _wf.scrub_artifact_file in finally blocks.
-for wf_path, want_count in ((review_path, 2), (release_path, 1)):
+# 2. AST: review_parallel.py, release_gate.py, and phase_loop.py call _wf.scrub_artifact_file in finally blocks.
+for wf_path, want_count in ((review_path, 2), (release_path, 1), (phase_path, 2)):
     src = open(wf_path, encoding="utf-8").read()
     tree = ast.parse(src, wf_path, feature_version=(3, 10)) if hasattr(ast, "parse") else ast.parse(src, wf_path)
     finally_calls = 0
@@ -412,7 +418,7 @@ with open(big_f, "wb") as fh:
 txt_big, dev_big = ns["_read_regular_text"](big_f)
 assert txt_big is None and dev_big is None, f"expected (None, None) for >8 MiB file, got ({type(txt_big)}, {dev_big})"
 `
-	if out, err := exec.Command("python3", "-B", "-c", pyScrubTest, absLib, absReview, absRelease, absAudit, base).CombinedOutput(); err != nil {
+	if out, err := exec.Command("python3", "-B", "-c", pyScrubTest, absLib, absReview, absRelease, absAudit, absPhase, base).CombinedOutput(); err != nil {
 		t.Fatalf("TestWorkflowNativeArtifactScrubAndAuditReadCap failed: %v\n%s", err, out)
 	}
 }

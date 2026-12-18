@@ -309,6 +309,24 @@ func assertSafeArtifactPrompt(t *testing.T, prompt string) {
 	}
 }
 
+func copyWorkflowLibToDir(t *testing.T, dstDir string) {
+	t.Helper()
+	libFiles, err := filepath.Glob(filepath.Join("workflows", "fyr_wf_*.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	libFiles = append([]string{filepath.Join("workflows", "fyr_workflow_lib.py")}, libFiles...)
+	for _, src := range libFiles {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dstDir, filepath.Base(src)), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestWorkflowScriptsSharedLibAndSyntax(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
@@ -371,7 +389,8 @@ else:
 	if err := os.MkdirAll(instDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"fyr_workflow_lib.py", "release_gate.py", "review_parallel.py", "audit_parallel.py", "phase_loop.py"} {
+	copyWorkflowLibToDir(t, instDir)
+	for _, name := range []string{"release_gate.py", "review_parallel.py", "audit_parallel.py", "phase_loop.py"} {
 		data, err := os.ReadFile(filepath.Join("workflows", name))
 		if err != nil {
 			t.Fatal(err)
@@ -1011,7 +1030,8 @@ printf '{"conversation_id":"d1","status":"SUCCESS","denied_actions":[],"structur
 		if err := os.MkdirAll(instDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"fyr_workflow_lib.py", "audit_parallel.py"} {
+		copyWorkflowLibToDir(t, instDir)
+		for _, name := range []string{"audit_parallel.py"} {
 			data, err := os.ReadFile(filepath.Join("workflows", name))
 			if err != nil {
 				t.Fatal(err)
@@ -2481,10 +2501,12 @@ import ast, importlib.util, os, shutil, stat, subprocess, sys
 sys.dont_write_bytecode = True
 audit_path, lib_path, base, repo_sub, repo_bin, ext_bin, ext_sym_bin, repo_sym_bin, wt_sub, wt_bin = sys.argv[1:11]
 
-# 1. Verify ensure_artifact_file in fyr_workflow_lib.py never uses bare open(...).
-lib_src = open(lib_path, "r", encoding="utf-8").read()
-lib_tree = ast.parse(lib_src, lib_path)
-ensure_fn = [n for n in lib_tree.body if isinstance(n, ast.FunctionDef) and n.name == "ensure_artifact_file"]
+# 1. Verify ensure_artifact_file in workflow library helpers never uses bare open(...).
+lib_dir = os.path.dirname(os.path.abspath(lib_path))
+art_path = os.path.join(lib_dir, "fyr_wf_artifacts.py")
+art_src = open(art_path, "r", encoding="utf-8").read()
+art_tree = ast.parse(art_src, art_path)
+ensure_fn = [n for n in art_tree.body if isinstance(n, ast.FunctionDef) and n.name == "ensure_artifact_file"]
 assert len(ensure_fn) == 1, "ensure_artifact_file missing"
 for call in ast.walk(ensure_fn[0]):
     if isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "open":
@@ -3207,4 +3229,295 @@ assert ns["_extract_hunter_model"]({"hunter_model": "gemini-4-alpha-high"}) == "
 			t.Fatalf("subfamily/hunter_model unit check failed: %v\n%s", err, out)
 		}
 	})
+}
+
+func TestWorkflowRedactionGoPythonParity(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+	absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := func(parts ...string) string { return strings.Join(parts, "") }
+
+	type parityCase struct {
+		Name       string `json:"name"`
+		Input      string `json:"input"`
+		MustRedact bool   `json:"must_redact"`
+		LeakNeedle string `json:"leak_needle,omitempty"`
+	}
+
+	cases := []parityCase{
+		// Synthetic secret fixtures covering Go internal/redact/redact.go:44-233
+		{Name: "google_refresh_token", Input: "refresh " + j("1/", "/0", "AbCdEfGhIjKlMnOpQrStUvWxYz12345"), MustRedact: true, LeakNeedle: "AbCdEfGhIjKlMnOpQrStUvWxYz12345"},
+		{Name: "discord_webhook", Input: "url " + j("https://disc", "ord.com/api/web", "hooks/123456789/SyntheticHookSecret99"), MustRedact: true, LeakNeedle: "SyntheticHookSecret99"},
+		{Name: "discord_v10_webhook", Input: "url " + j("https://disc", "ordapp.com/api/v10/web", "hooks/987654321/SyntheticHookV10"), MustRedact: true, LeakNeedle: "SyntheticHookV10"},
+		{Name: "teams_webhook_office", Input: "url " + j("https://contoso.web", "hook.office.com/web", "hookb2/aaa-bbb/IncomingWebhook/SyntheticTeams99"), MustRedact: true, LeakNeedle: "SyntheticTeams99"},
+		{Name: "teams_sas_sig", Input: "url " + j("https://logic.azure.com/w?api-version=1&si", "g=SyntheticSasSigValue123456"), MustRedact: true, LeakNeedle: "SyntheticSasSigValue123456"},
+		{Name: "sendgrid_key", Input: "key " + j("S", "G.SyntheticPartOne12345.SyntheticPartTwo67890"), MustRedact: true, LeakNeedle: "SyntheticPartTwo67890"},
+		{Name: "azure_account_key", Input: "conn " + j("DefaultEndpointsProtocol=https;Account", "Key=SyntheticAzureKeyVal99==;EndpointSuffix=core.windows.net"), MustRedact: true, LeakNeedle: "SyntheticAzureKeyVal99"},
+		{Name: "azure_shared_access_key", Input: "conn " + j("SharedAccess", "Key=SyntheticSharedAccess99"), MustRedact: true, LeakNeedle: "SyntheticSharedAccess99"},
+		{Name: "azure_storage_key", Input: "env " + j("AZURE_STORAGE_", "KEY=SyntheticStorageKey99"), MustRedact: true, LeakNeedle: "SyntheticStorageKey99"},
+		{Name: "cookie_header", Input: j("Cook", "ie: session=SyntheticCookieVal99"), MustRedact: true, LeakNeedle: "SyntheticCookieVal99"},
+		{Name: "set_cookie_header", Input: j("Set-Cook", "ie: sid=SyntheticSetCookie99; HttpOnly"), MustRedact: true, LeakNeedle: "SyntheticSetCookie99"},
+		{Name: "curl_b_cookie", Input: j("curl -", "b sid=SyntheticCurlCookie99 https://example.com"), MustRedact: true, LeakNeedle: "SyntheticCurlCookie99"},
+		{Name: "curl_long_cookie", Input: j("curl --cook", "ie sid=SyntheticLongCookie99 https://example.com"), MustRedact: true, LeakNeedle: "SyntheticLongCookie99"},
+		{Name: "document_cookie", Input: j("document.cook", "ie = 'sid=SyntheticDocCookie99'"), MustRedact: true, LeakNeedle: "SyntheticDocCookie99"},
+		{Name: "vault_hvs", Input: "tok " + j("hv", "s.SyntheticVaultToken1234567890"), MustRedact: true, LeakNeedle: "SyntheticVaultToken1234567890"},
+		{Name: "vault_hvb", Input: "tok " + j("hv", "b.SyntheticVaultBatch1234567890"), MustRedact: true, LeakNeedle: "SyntheticVaultBatch1234567890"},
+		{Name: "vault_hvr", Input: "tok " + j("hv", "r.SyntheticVaultRoot12345678901"), MustRedact: true, LeakNeedle: "SyntheticVaultRoot12345678901"},
+		{Name: "terraform_atlasv1", Input: "tok " + j("abcdef12", ".at", "lasv1.SyntheticTfeSecret99"), MustRedact: true, LeakNeedle: "SyntheticTfeSecret99"},
+		{Name: "cli_curl_u", Input: j("curl -", "u admin:SyntheticCurlPass99 https://example.com"), MustRedact: true, LeakNeedle: "SyntheticCurlPass99"},
+		{Name: "cli_curl_user_eq", Input: j("curl --us", "er=admin:SyntheticUserEq99 https://example.com"), MustRedact: true, LeakNeedle: "SyntheticUserEq99"},
+		{Name: "cli_db_p", Input: j("my", "sql -u root -", "pSyntheticMysql99 appdb"), MustRedact: true, LeakNeedle: "SyntheticMysql99"},
+		{Name: "cli_sshpass_p", Input: j("ssh", "pass -p SyntheticSshPass99 ssh host"), MustRedact: true, LeakNeedle: "SyntheticSshPass99"},
+		{Name: "cli_redis_a", Input: j("redis-", "cli -a SyntheticRedis99 ping"), MustRedact: true, LeakNeedle: "SyntheticRedis99"},
+		{Name: "cli_htpasswd_b", Input: j("ht", "passwd -b .htpasswd alice SyntheticHtPass99"), MustRedact: true, LeakNeedle: "SyntheticHtPass99"},
+		{Name: "cli_dir_w", Input: j("ld", "apsearch -x -D cn=admin -", "w SyntheticLdap99"), MustRedact: true, LeakNeedle: "SyntheticLdap99"},
+		{Name: "cli_openssl_passin", Input: j("openssl rsa -pa", "ssin pa", "ss:SyntheticOpenssl99"), MustRedact: true, LeakNeedle: "SyntheticOpenssl99"},
+		{Name: "cli_keytool_storepass", Input: j("keytool -list -sto", "repa", "ss SyntheticKeytool99"), MustRedact: true, LeakNeedle: "SyntheticKeytool99"},
+		{Name: "cli_lftp_u", Input: j("lf", "tp -u user,SyntheticLftp99 sftp://example.com"), MustRedact: true, LeakNeedle: "SyntheticLftp99"},
+		{Name: "gitlab_gldt", Input: "tok " + j("gl", "dt-SyntheticGitlabDeploy99"), MustRedact: true, LeakNeedle: "SyntheticGitlabDeploy99"},
+		{Name: "gitlab_glrt", Input: "tok " + j("gl", "rt-SyntheticGitlabRunner99"), MustRedact: true, LeakNeedle: "SyntheticGitlabRunner99"},
+		{Name: "gitlab_glptt", Input: "tok " + j("gl", "ptt-SyntheticGitlabTrigger99"), MustRedact: true, LeakNeedle: "SyntheticGitlabTrigger99"},
+		{Name: "stripe_rk_live", Input: "key " + j("rk_", "live_SyntheticStripeRkLive99"), MustRedact: true, LeakNeedle: "SyntheticStripeRkLive99"},
+		{Name: "stripe_rk_test", Input: "key " + j("rk_", "test_SyntheticStripeRkTest99"), MustRedact: true, LeakNeedle: "SyntheticStripeRkTest99"},
+		{Name: "docker_pat_short_10", Input: "tok " + j("dckr_", "pat_124509ugsd"), MustRedact: true, LeakNeedle: "124509ugsd"},
+		{Name: "docker_oat_short_12", Input: "tok " + j("dckr_", "oat_124509ugsdjg"), MustRedact: true, LeakNeedle: "124509ugsdjg"},
+		{Name: "auth_json_base64", Input: j(`{"au`, `th": "RkFLRVZBTFVF="}`), MustRedact: true, LeakNeedle: "RkFLRVZBTFVF="},
+		{Name: "npmrc_auth", Input: j("_au", "th=SyntheticBaseSixtyFour99"), MustRedact: true, LeakNeedle: "SyntheticBaseSixtyFour99"},
+		{Name: "k8s_dockerconfigjson", Input: j(".dockerconfig", "json: SyntheticDockerCfgJson99"), MustRedact: true, LeakNeedle: "SyntheticDockerCfgJson99"},
+		{Name: "credentials_key", Input: j("creden", "tials: SyntheticCredValue012345"), MustRedact: true, LeakNeedle: "SyntheticCredValue012345"},
+		{Name: "url_userinfo_token", Input: "git clone " + j("https://", "SyntheticUrlToken1234@github.com/org/repo.git"), MustRedact: true, LeakNeedle: "SyntheticUrlToken1234"},
+		{Name: "jwt_short_payload", Input: "jwt " + j("ey", "JhbGciOiJIUzI1NiJ9.e30.SyntheticJwtSig99"), MustRedact: true, LeakNeedle: "SyntheticJwtSig99"},
+		{Name: "jwt_unsigned", Input: "jwt " + j("ey", "JhbGciOiJub25lIn0.eyJzdWIiOiIxMjM0NTY3ODkwIn0."), MustRedact: true, LeakNeedle: "eyJzdWIiOiIxMjM0NTY3ODkwIn0"},
+		{Name: "age_pq_secret", Input: "key " + j("AGE-", "SECRET-KEY-PQ-1SYNTHETICAGEKEY9999999999"), MustRedact: true, LeakNeedle: "SYNTHETICAGEKEY9999999999"},
+		{Name: "github_pat", Input: "tok " + j("gh", "p_SyntheticGithubToken1234567890"), MustRedact: true, LeakNeedle: "SyntheticGithubToken1234567890"},
+		{Name: "aws_akia", Input: "key " + j("AK", "IAIOSFODNN7EXAMPLE"), MustRedact: true, LeakNeedle: "IOSFODNN7EXAMPLE"},
+		{Name: "pem_block", Input: j("-----BEG", "IN RSA PRIV", "ATE KEY-----\nMIIESyntheticPemBody\n-----E", "ND RSA PRIV", "ATE KEY-----"), MustRedact: true, LeakNeedle: "MIIESyntheticPemBody"},
+		{Name: "cli_htpasswd_bc", Input: j("ht", "passwd -bc /etc/nginx/.htpasswd alice SyntheticHtPass99"), MustRedact: true, LeakNeedle: "SyntheticHtPass99"},
+		{Name: "cli_htpasswd_nbm", Input: j("ht", "passwd -nbm alice SyntheticHtPassNbm99"), MustRedact: true, LeakNeedle: "SyntheticHtPassNbm99"},
+		{Name: "curl_b_quoted_multi", Input: j("curl -", "b \"a=1; session=SyntheticCookie2\" https://example.com"), MustRedact: true, LeakNeedle: "SyntheticCookie2"},
+		{Name: "curl_long_cookie_single_quoted", Input: j("curl --cook", "ie 'a=1; session=SyntheticSingleCookie2' https://example.com"), MustRedact: true, LeakNeedle: "SyntheticSingleCookie2"},
+		{Name: "escaped_nl_github_pat", Input: j("line1\\n", "gh", "p_SyntheticEscapedGh1234567890"), MustRedact: true, LeakNeedle: "SyntheticEscapedGh1234567890"},
+		{Name: "escaped_nl_aws_akia", Input: j("line1\\n", "AK", "IAIOSFODNN7EXAMPLE"), MustRedact: true, LeakNeedle: "IOSFODNN7EXAMPLE"},
+		{Name: "escaped_nl_jwt", Input: j("line1\\n", "ey", "JhbGciOiJIUzI1NiJ9.e30.SyntheticEscJwt99"), MustRedact: true, LeakNeedle: "SyntheticEscJwt99"},
+		{Name: "escaped_tab_github_pat", Input: j("col1\\t", "gh", "p_SyntheticTabGh123456789012"), MustRedact: true, LeakNeedle: "SyntheticTabGh123456789012"},
+		{Name: "escaped_cr_aws_akia", Input: j("line1\\r", "AK", "IAIOSFODNN7EXAMPLE"), MustRedact: true, LeakNeedle: "IOSFODNN7EXAMPLE"},
+		{Name: "cli_flag_password_space", Input: j("run it with --pass", "word SyntheticFlagPass99 now"), MustRedact: true, LeakNeedle: "SyntheticFlagPass99"},
+		{Name: "cli_flag_password_quoted", Input: j("cli --pass", "word \"Synthetic Quoted Pass 99\" now"), MustRedact: true, LeakNeedle: "Synthetic Quoted Pass 99"},
+		{Name: "cli_flag_token_space", Input: j("cli --tok", "en SyntheticFlagTok99 --verbose"), MustRedact: true, LeakNeedle: "SyntheticFlagTok99"},
+		{Name: "auth_custom_scheme", Input: j("Auth", "orization: CustomScheme SyntheticCustomCred99"), MustRedact: true, LeakNeedle: "SyntheticCustomCred99"},
+		{Name: "auth_custom_scheme_json", Input: j("{\"Auth", "orization\": \"CustomScheme SyntheticJsonCred99\", \"Accept\": \"application/json\"}"), MustRedact: true, LeakNeedle: "SyntheticJsonCred99"},
+		{Name: "pem_block_lowercase", Input: j("-----beg", "in rsa priv", "ate key-----\nMIIESyntheticLowerPemBody\n-----e", "nd rsa priv", "ate key-----"), MustRedact: true, LeakNeedle: "MIIESyntheticLowerPemBody"},
+
+		// Benign near-misses (MUST NOT be redacted by either Go or Python)
+		{Name: "benign_git_checkout_b", Input: "git checkout -b feat/new-branch", MustRedact: false},
+		{Name: "benign_git_checkout_b_quoted", Input: `git checkout -b "feat/new-branch"`, MustRedact: false},
+		{Name: "benign_go_bench_b", Input: "go test -bench . -b 3", MustRedact: false},
+		{Name: "benign_date_u_fmt", Input: "date -u +%FT%TZ", MustRedact: false},
+		{Name: "benign_db_prompt", Input: j("my", "sql -u root -p"), MustRedact: false},
+		{Name: "benign_htpasswd_c", Input: "htpasswd -c /etc/nginx/.htpasswd alice", MustRedact: false},
+		{Name: "benign_mkdir_p", Input: "mkdir -p /var/data/app", MustRedact: false},
+		{Name: "benign_ssh_git", Input: "ssh://git@github.com/org/repo.git", MustRedact: false},
+		{Name: "benign_task_test_helper", Input: "func task_test_helper_12345678901234567() {}", MustRedact: false},
+		{Name: "benign_auth_required", Input: "auth: required", MustRedact: false},
+		{Name: "benign_auth_prose", Input: "authorization is required for the admin routes", MustRedact: false},
+		{Name: "benign_credentials_none", Input: "credentials: none", MustRedact: false},
+		{Name: "benign_gac_path", Input: "GOOGLE_APPLICATION_CREDENTIALS=/etc/gcp/adc.json", MustRedact: false},
+		{Name: "benign_openssl_env", Input: "openssl rsa -passin env:MY_VAR", MustRedact: false},
+		{Name: "benign_ldap_upper_W", Input: "ldapsearch -x -D cn=admin -W", MustRedact: false},
+		{Name: "benign_run_usage", Input: "run-usage foo:bar", MustRedact: false},
+		{Name: "benign_flag_password_file_prose", Input: "use --password-file to read from disk", MustRedact: false},
+		{Name: "benign_flag_password_alone", Input: "cli --password", MustRedact: false},
+		{Name: "benign_pem_prose_lowercase", Input: "a private key file in lowercase", MustRedact: false},
+		{Name: "benign_plain_prose", Input: "build completed with 0 warnings in 1.2s", MustRedact: false},
+	}
+
+	// 1. Verify Go internal/redact.Redact on the shared corpus.
+	for _, tc := range cases {
+		got := redact.Redact(tc.Input)
+		if tc.MustRedact {
+			if got == tc.Input {
+				t.Errorf("Go redact.Redact missed %s (%q)", tc.Name, tc.Input)
+			}
+			if tc.LeakNeedle != "" && strings.Contains(got, tc.LeakNeedle) {
+				t.Errorf("Go redact.Redact leaked %q in %s: %q", tc.LeakNeedle, tc.Name, got)
+			}
+		} else if got != tc.Input {
+			t.Errorf("Go redact.Redact over-redacted benign %s: got %q, want %q", tc.Name, got, tc.Input)
+		}
+	}
+
+	// 2. Verify Python fyr_workflow_lib.redact_text on the exact same corpus.
+	corpusJSON, err := json.Marshal(cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pyParity = `
+import importlib.util, json, sys
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+cases = json.loads(sys.argv[2])
+errs = []
+for tc in cases:
+    inp = tc["input"]
+    out = wf.redact_text(inp)
+    if tc["must_redact"]:
+        if out == inp or "[REDACTED]" not in out:
+            errs.append(f"Python missed {tc['name']}: out={out!r}")
+        elif tc.get("leak_needle") and tc["leak_needle"] in out:
+            errs.append(f"Python leaked needle in {tc['name']}: out={out!r}")
+        # Idempotency check
+        out2 = wf.redact_text(out)
+        if out2 != out:
+            errs.append(f"Python non-idempotent on {tc['name']}: {out!r} -> {out2!r}")
+    else:
+        if out != inp:
+            errs.append(f"Python over-redacted benign {tc['name']}: got {out!r}, want {inp!r}")
+if errs:
+    raise AssertionError("\n".join(errs))
+
+# Python-specific benign near-misses & idempotency preservation checks.
+py_benign = [
+    "cli --pass" + "word-file /etc/secrets/pw",
+    "cli --tok" + "en-file /etc/secrets/tok",
+    "cli --pass" + "word --help",
+    "cli --pass" + "word [REDACTED]",
+    "Auth" + "orization: [REDACTED]",
+    '{"Auth' + 'orization": "[REDACTED]", "Accept": "application/json"}',
+    "Auth" + "orization:\nNextLineSafe",
+]
+for raw in py_benign:
+    out = wf.redact_text(raw)
+    if out != raw:
+        raise AssertionError(f"Python over-redacted benign near-miss: got {out!r}, want {raw!r}")
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pyParity, absLib, string(corpusJSON)).CombinedOutput(); err != nil {
+		t.Fatalf("Python redaction parity failed: %v\n%s", err, out)
+	}
+}
+
+func TestWorkflowLibModularSplitAndSymlinkRefusal(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	countLines := func(path string) int {
+		t.Helper()
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read %s: %v", path, err)
+		}
+		return strings.Count(string(raw), "\n")
+	}
+
+	// 1. Verify LOC bounds and naming conventions (alphanumeric 'f' start, <= 600 LOC per helper/facade, <= 1030 LOC phase_loop).
+	if n := countLines("workflows/fyr_workflow_lib.py"); n > 600 {
+		t.Errorf("workflows/fyr_workflow_lib.py has %d LOC, want <= 600", n)
+	}
+	if n := countLines("workflows/phase_loop.py"); n > 1030 {
+		t.Errorf("workflows/phase_loop.py has %d LOC, want <= 1030", n)
+	}
+	helpers, err := filepath.Glob("workflows/fyr_wf_*.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(helpers) < 3 {
+		t.Fatalf("expected >= 3 workflows/fyr_wf_*.py sibling modules, got %v", helpers)
+	}
+	for _, h := range helpers {
+		base := filepath.Base(h)
+		if !strings.HasPrefix(base, "fyr_wf_") {
+			t.Errorf("unexpected helper name %s", h)
+		}
+		if n := countLines(h); n > 600 {
+			t.Errorf("%s has %d LOC, want <= 600", h, n)
+		}
+	}
+
+	// 2. Verify all public/private symbols are re-exported on fyr_workflow_lib and symlinked helper is refused.
+	baseDir := t.TempDir()
+	goodDir := filepath.Join(baseDir, "good")
+	symDir := filepath.Join(baseDir, "sym")
+	for _, d := range []string{goodDir, symDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	allLibFiles := append([]string{"workflows/fyr_workflow_lib.py"}, helpers...)
+	for _, src := range allLibFiles {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := filepath.Base(src)
+		if err := os.WriteFile(filepath.Join(goodDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if name == filepath.Base(helpers[0]) {
+			if err := os.Symlink(filepath.Join(goodDir, name), filepath.Join(symDir, name)); err != nil {
+				t.Skip("symlinks unavailable")
+			}
+		} else {
+			if err := os.WriteFile(filepath.Join(symDir, name), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	const pySplitCheck = `
+import importlib.util, sys
+sys.dont_write_bytecode = True
+orig_path = list(sys.path)
+good_lib, sym_lib = sys.argv[1:3]
+
+spec = importlib.util.spec_from_file_location("fyr_workflow_lib_good", good_lib)
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+assert sys.path == orig_path, f"sys.path mutated: {sys.path!r}"
+
+required_exports = (
+    "MODEL_ID_RE", "_TIER_ALIASES", "_FENCE", "_REDACT_PATTERNS", "_SENSITIVE_KEY_RE",
+    "PICK_TIMEOUT_SEC", "MAX_HEADLESS_PROMPT_BYTES", "MAX_HEADLESS_OUTPUT_BYTES", "MAX_HEADLESS_STDERR_BYTES",
+    "DEFAULT_MAX_CONCURRENCY", "_HEADLESS_TIMEOUT_GRACE_SEC",
+    "is_quota_exhausted_error", "ModelCircuitBreaker",
+    "redact_text", "redact_value", "fence_data", "safe_err_reason", "safe_cli_tail",
+    "safe_slug", "as_bool", "clamp_timeout", "_has_control_chars",
+    "expand_home_path", "normalize_fyr_home", "resolve_bin_with_reason", "resolve_bin", "headless_env",
+    "normalize_family", "model_family", "model_subfamily", "is_tier_alias", "valid_model_id", "_valid_model_id",
+    "resolve_caller_model", "resolve_caller_family", "is_cross_family_model", "is_cross_subfamily_model",
+    "exec_cli_enabled", "cross_family_enabled", "make_route", "_pick_judge_model", "_pick_judge_panel",
+    "resolve_fallback_diverse_routes", "_evaluate_picked_diversity", "check_model_policy", "resolve_cross_family_route",
+    "strip_json_fences", "unwrap_agy_json", "safe_artifact_rel",
+    "_write_temp_artifact", "_place_artifact_atomic", "_scrub_existing_artifact_fd",
+    "scrub_artifact_file", "ensure_artifact_file", "_step_no_symlink_dir_fd", "_open_agents_dir_fd",
+    "_ensure_agents_gc_marker_fd", "ensure_agents_gc_marker",
+    "run_subprocess_bounded", "_exec_agy_headless", "clamp_concurrency", "HeadlessFailoverRunner",
+    "run_headless_cross_family", "record_orchestration_run", "make_run_row", "routing_summary", "routing_log_line",
+)
+missing = [name for name in required_exports if not hasattr(wf, name)]
+assert not missing, f"missing re-exports on fyr_workflow_lib: {missing}"
+
+# Symlinked sibling helper must be refused with ImportError.
+try:
+    spec2 = importlib.util.spec_from_file_location("fyr_workflow_lib_sym", sym_lib)
+    wf2 = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(wf2)
+except ImportError as exc:
+    assert "symlink" in str(exc).lower(), f"expected symlink ImportError, got {exc!r}"
+else:
+    raise AssertionError("symlinked fyr_wf_*.py sibling was loaded instead of refused")
+assert sys.path == orig_path, f"sys.path mutated on error: {sys.path!r}"
+`
+	if out, err := exec.Command(pyBin, "-B", "-c", pySplitCheck, filepath.Join(goodDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")).CombinedOutput(); err != nil {
+		t.Fatalf("modular split/symlink check failed: %v\n%s", err, out)
+	}
 }

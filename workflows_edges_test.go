@@ -1617,13 +1617,9 @@ func TestWorkflowLibLoaderNoSysPathMutation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	libSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
-	if err != nil {
-		t.Fatal(err)
-	}
+	copyWorkflowLibToDir(t, sibDir)
+	copyWorkflowLibToDir(t, instDir)
 	for dst, data := range map[string][]byte{
-		filepath.Join(sibDir, "fyr_workflow_lib.py"):              libSrc,
-		filepath.Join(instDir, "fyr_workflow_lib.py"):             libSrc,
 		filepath.Join(poisonDir, "fyr_workflow_lib.py"):           []byte("raise RuntimeError('cwd hijack loaded')\n"),
 		filepath.Join(poisonDir, "workflows/fyr_workflow_lib.py"): []byte("raise RuntimeError('cwd hijack loaded')\n"),
 	} {
@@ -1735,7 +1731,8 @@ sys.dont_write_bytecode = True
 lib_path, base, dot_home, dot_proj, clean_home, gp1, gp2, ext_bin, repo_top, repo_sub, sym_home, sym_gp, file_home = sys.argv[1:14]
 
 # 1. Pure-Python AST check: headless_env and its helpers must not call subprocess.
-tree = ast.parse(open(lib_path, encoding="utf-8").read(), lib_path)
+env_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_env.py")
+tree = ast.parse(open(env_path, encoding="utf-8").read(), env_path)
 fns = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
 assert "headless_env" in fns, "missing headless_env"
 for name in ("headless_env", "_candidate_tool_dirs", "_is_clean_dir_under", "_env_home"):
@@ -2054,20 +2051,12 @@ finally:
 		if err := os.MkdirAll(symAncHome, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		libSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(realInst, "fyr_workflow_lib.py"), libSrc, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		copyWorkflowLibToDir(t, realInst)
 		relHomeInst := filepath.Join(base, "rel-home", ".gemini", "config", "workflows")
 		if err := os.MkdirAll(relHomeInst, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(relHomeInst, "fyr_workflow_lib.py"), libSrc, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		copyWorkflowLibToDir(t, relHomeInst)
 		if err := os.Symlink(filepath.Join(realHome, ".gemini"), filepath.Join(symAncHome, ".gemini")); err != nil {
 			t.Skip("symlinks unavailable")
 		}
@@ -5058,8 +5047,9 @@ import ast, datetime, importlib.util, json, os, stat, sys
 sys.dont_write_bytecode = True
 lib_path, base = sys.argv[1:3]
 
-lib_src = open(lib_path, "r", encoding="utf-8").read()
-lib_tree = ast.parse(lib_src, lib_path)
+art_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_artifacts.py")
+lib_src = open(art_path, "r", encoding="utf-8").read()
+lib_tree = ast.parse(lib_src, art_path)
 checked_fns = {
     "ensure_agents_gc_marker", "_step_no_symlink_dir_fd", "_open_agents_dir_fd",
     "_valid_agents_gc_marker_doc", "_agents_gc_marker_status",
