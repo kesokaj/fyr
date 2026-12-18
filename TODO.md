@@ -8,12 +8,15 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-18-1148-plan-v11-8-1-proposal-triage-code-hardening-harn` — Wave 1 (`1A` Go hardening, `1B` delivery/review/workflow skills, `1C` bash skill & docs) -> Phase 2 (sync, review, E2E, verify) -> Phase 3 (`/fyr-release v11.8.1`)
-- [ ] Land Wave 1 slices (`work/v11-8-1-phase-1a`, `work/v11-8-1-phase-1b`, `work/v11-8-1-phase-1c`) via sequential `fyr land --judge` (`who: AI`)
-- [ ] Complete Phase 2 (mark 15 proposals `applied:<sha>`, `reviewer --code --docs`, scratch E2E, `fyr verify`, push `main`) (`who: AI`)
-- [ ] Cut patch release `/fyr-release v11.8.1` (`who: user`)
+**Active plan:** `PLAN-2026-12-18-1148-plan-v11-8-1-proposal-triage-code-hardening-harn` — Phase 2 (Proposal Status Sync, Review `--code --docs`, Scratch E2E & Full Verify)
+- [ ] Mark the `15` landed `INCLUDE-v11.8.1` proposals as `applied:<sha>` (`8` `DROP` proposals already rejected) and run `fyr record sync-todo` (`who: AI`)
+- [ ] Dispatch unconditional `reviewer` (`--code --docs`) over `47c6aa4c..HEAD`, resolve findings within 2-round cap (`fyr eval` deferred to `/fyr-release v11.8.1` per `D8`) (`who: AI`)
+- [ ] Run scratch-home E2E check in `.agents/scratch/e2e-v11-8-1` (install `drift none` + seeded single-family `models.json` panel stdout/stderr fallback) (`who: AI`)
+- [ ] Checkpoint — run bare `fyr verify` (`GOMAXPROCS=6` if needed) + `GOOS=darwin GOARCH=arm64 go build ./...`, update `TODO.md` + `LOG.md`, commit, push `main`, and stop via `/fyr-handoff` before Phase 3 (`who: AI`)
 
 ## Next
+
+- Phase 3 — Cut patch release `/fyr-release v11.8.1` (`PLAN-2026-12-18-1148-plan-v11-8-1-proposal-triage-code-hardening-harn`, `who: user`)
 
 ## Backlog
 
