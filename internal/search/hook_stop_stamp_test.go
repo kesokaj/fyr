@@ -46,7 +46,6 @@ func initGitGoRepoForHooks(t *testing.T) string {
 }
 
 func TestSessionStartCapsuleAndSizeCap(t *testing.T) {
-	t.Parallel()
 	dir := initGitGoRepoForHooks(t)
 	home := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "PLAN.md"), []byte("# PLAN — demo\n\n### Phase 2b — Hook events and routing\n- [x] Done step\n- [ ] Pending step\n"), 0o600); err != nil {
@@ -74,7 +73,7 @@ func TestSessionStartCapsuleAndSizeCap(t *testing.T) {
 		t.Fatalf("Search(session-start): %v", err)
 	}
 	if elapsed >= 250*time.Millisecond {
-		t.Logf("note: SessionStart elapsed %v under parallel load", elapsed)
+		t.Errorf("SessionStart elapsed = %v, want < 250ms", elapsed)
 	}
 	var resp PreInvocationOutput
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {
@@ -440,7 +439,6 @@ func TestSessionStartReftableBranch(t *testing.T) {
 }
 
 func TestSessionStartDailyAlertAndFailOpen(t *testing.T) {
-	t.Parallel()
 	dir := initGitGoRepoForHooks(t)
 	home := t.TempDir()
 	digestPath := filepath.Join(home, harness.StateDir, "reports", "latest-daily-digest.json")
@@ -469,7 +467,7 @@ func TestSessionStartDailyAlertAndFailOpen(t *testing.T) {
 		t.Fatalf("Search(session-start): %v", err)
 	}
 	if elapsed := time.Since(t0); elapsed >= 250*time.Millisecond {
-		t.Logf("note: SessionStart with dailyAlert elapsed %v under parallel load", elapsed)
+		t.Errorf("SessionStart with dailyAlert elapsed = %v, want < 250ms", elapsed)
 	}
 	var resp PreInvocationOutput
 	if err := json.Unmarshal(out.Bytes(), &resp); err != nil || len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {

@@ -13,13 +13,15 @@ _PRIV_KEY = r"PRIV" + r"ATE ?KEY"
 _PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _ASSIGN_KEY = (
-    r"(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pass" + r"(?:word|wd|phrase)|api[_-]?" + r"key|tok" + r"en"
+    r"(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pass" + r"(?:word|wd|phrase)"
+    + r"|(?:api|sec" + r"ret|acc" + r"ess)[_-]?" + r"key|tok" + r"en"
     + r"|(?:client[_-]?|app[_-]?)?" + r"sec" + r"ret|p" + r"wd)"
 )
 _SENSITIVE_KEY_RE = re.compile(
     r"(?i)^(?:"
     + _ASSIGN_KEY
-    + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key))$"
+    + r"|(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:auth" + r"(?:orization)?|priv" + r"ate[_-]?key"
+    + r"|(?:set[_-]?)?cook" + r"ie|creden" + r"tials?|bear" + r"er))$"
 )
 _TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
@@ -92,9 +94,25 @@ _REDACT_PATTERNS = (
         r"|\[REDACTED\][^\s,;)\"']+"
         r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![-\"'])[^\s,;)\"']{4,})"
     ),
-    re.compile(r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"\s*=\s*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)\b)[A-Za-z0-9._\-+/@]{4,})"),
-    re.compile(r"(?i)" + _WORD_BOUNDARY + r"[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*[\"'](?!\[REDACTED\][\"'])[^\"'\n]{4,}[\"']"),
-    re.compile(r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"[ \t]*:[ \t]*(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))(?:\"[^\"\n]{3,}\"|'[^'\n]{3,}'|(?:\[REDACTED\])?(?!(?:true|false|null|none)(?![A-Za-z0-9._\-+/@=]))[A-Za-z0-9._\-+/@=]{4,})"),
+    re.compile(
+        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"\s*=\s*"
+        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        r"(?:\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
+        r"|\[REDACTED\][^\s,;)\"']+"
+        r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![\"'])[^\s,;)\"']{4,})"
+    ),
+    re.compile(
+        r"(?i)" + _WORD_BOUNDARY + r"[\"']" + _ASSIGN_KEY + r"[\"']\s*:\s*"
+        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]')"
+        r"(?:\"(?:[^\"\\\r\n]|\\.){4,}\"|'(?:[^'\\\r\n]|\\.){4,}')"
+    ),
+    re.compile(
+        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"[ \t]*:[ \t]*"
+        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        r"(?:\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
+        r"|\[REDACTED\][^\s,;)\"']+"
+        r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![\"'])[^\s,;)\"']{4,})"
+    ),
 )
 
 

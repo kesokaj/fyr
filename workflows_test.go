@@ -3383,6 +3383,41 @@ for tc in cases:
 if errs:
     raise AssertionError("\n".join(errs))
 
+# Python-specific punctuation, quoted JSON escape, and sensitive-key redaction checks.
+py_redact_cases = [
+    ("DB_PASS" + "WORD=!s3cr3t99", "s3cr3t99"),
+    ("TOK" + "EN=abc:mysecretvalue1234", "mysecretvalue1234"),
+    ("API_" + "KEY=v1~secretvalue1234", "secretvalue1234"),
+    ("pass" + "word: !s3cr3t99", "s3cr3t99"),
+    ("DB_PASS" + "WORD=ab!word#123", "word#123"),
+    ("DB_PASS" + "WORD=myvalue==", "=="),
+    ('{"pass' + 'word": "it\'s_a_secret_123"}', "secret_123"),
+    ('{"pass' + 'word": "abc\\"def_secret"}', "def_secret"),
+    ("sec" + "ret_key=my_secret_value_123", "my_secret_value_123"),
+    ("acc" + "ess_key=my_access_value_123", "my_access_value_123"),
+]
+for raw, needle in py_redact_cases:
+    out = wf.redact_text(raw)
+    if "[REDACTED]" not in out or needle in out:
+        raise AssertionError(f"Python missed or leaked in {raw!r}: got {out!r}")
+    if wf.redact_text(out) != out:
+        raise AssertionError(f"Python non-idempotent on {raw!r}: {out!r} -> {wf.redact_text(out)!r}")
+
+sensitive_dict = {
+    "sec" + "ret_key": "val_sec_1",
+    "acc" + "ess_key": "val_acc_2",
+    "cook" + "ie": "sid=abc123",
+    "set-cook" + "ie": "sid=xyz789",
+    "creden" + "tials": "cred_val_3",
+    "bear" + "er": "bearer_val_4",
+    "safe_key": "normal_value",
+}
+redacted_dict = wf.redact_value(sensitive_dict)
+for k in sensitive_dict:
+    want = "normal_value" if k == "safe_key" else "[REDACTED]"
+    if redacted_dict.get(k) != want:
+        raise AssertionError(f"redact_value({k!r}) = {redacted_dict.get(k)!r}, want {want!r}")
+
 # Python-specific benign near-misses & idempotency preservation checks.
 py_benign = [
     "cli --pass" + "word-file /etc/secrets/pw",
@@ -3392,6 +3427,9 @@ py_benign = [
     "Auth" + "orization: [REDACTED]",
     '{"Auth' + 'orization": "[REDACTED]", "Accept": "application/json"}',
     "Auth" + "orization:\nNextLineSafe",
+    "DB_PASS" + "WORD=true",
+    "DB_PASS" + "WORD=[REDACTED]",
+    '{"pass' + 'word": "[REDACTED]"}',
 ]
 for raw in py_benign:
     out = wf.redact_text(raw)

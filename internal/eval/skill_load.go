@@ -259,21 +259,18 @@ func hasReadToolCallContext(b []byte, matchStart, matchEnd int) bool {
 	if hasProtoReadToolPrefix(b, argsStart, argsEnd-argsStart+1) {
 		return true
 	}
-	if hasTopLevelReadToolName(b, argsStart, argsEnd, -1, -1) {
-		return true
-	}
 	prefixStart := max(0, argsStart-64)
 	if idx := bytes.LastIndexByte(b[prefixStart:argsStart], 0); idx >= 0 {
 		prefixStart += idx + 1
 	}
-	if !argsPropPrefixRe.Match(b[prefixStart:argsStart]) {
-		return false
+	if argsPropPrefixRe.Match(b[prefixStart:argsStart]) {
+		parentStart, parentEnd, ok := enclosingJSONObject(b, argsStart, argsEnd+1)
+		if !ok {
+			return false
+		}
+		return hasTopLevelReadToolName(b, parentStart, parentEnd, argsStart, argsEnd)
 	}
-	parentStart, parentEnd, ok := enclosingJSONObject(b, argsStart, argsEnd+1)
-	if !ok {
-		return false
-	}
-	return hasTopLevelReadToolName(b, parentStart, parentEnd, argsStart, argsEnd)
+	return hasTopLevelReadToolName(b, argsStart, argsEnd, -1, -1)
 }
 
 func hasProtoReadToolPrefix(b []byte, argsStart, argsLen int) bool {
@@ -308,7 +305,7 @@ func enclosingJSONObject(b []byte, innerStart, innerEnd int) (int, int, bool) {
 		winEnd = innerEnd + idx
 	}
 	for pos := innerStart - 1; pos >= winStart; pos-- {
-		if b[pos] != '{' {
+		if b[pos] != '{' || !hasJSONObjectKeyStart(b, pos, winEnd) {
 			continue
 		}
 		end, atDepth1, closed := scanJSONObject(b, pos, winEnd, innerStart)
@@ -318,9 +315,27 @@ func enclosingJSONObject(b []byte, innerStart, innerEnd int) (int, int, bool) {
 		if end >= innerEnd && atDepth1 {
 			return pos, end, true
 		}
-		return 0, 0, false
 	}
 	return 0, 0, false
+}
+
+func hasJSONObjectKeyStart(b []byte, pos, limit int) bool {
+	i := pos + 1
+	for i < limit && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+		i++
+	}
+	if i >= limit || b[i] != '"' {
+		return false
+	}
+	keyEnd := advanceJSONString(b, i, limit)
+	if keyEnd < 0 {
+		return false
+	}
+	j := keyEnd + 1
+	for j < limit && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\r') {
+		j++
+	}
+	return j < limit && b[j] == ':'
 }
 
 func advanceJSONString(b []byte, start, limit int) int {

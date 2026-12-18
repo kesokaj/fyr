@@ -1292,7 +1292,6 @@ func TestMidTurnPreCompactAutoContinueSuppressedForSubagent(t *testing.T) {
 }
 
 func TestSessionStartGCForwardingAndBounds(t *testing.T) {
-	t.Parallel()
 	dir := setupHookRepo(t)
 	home := t.TempDir()
 	req, _ := json.Marshal(map[string]any{"conversationId": "conv-gc", "workspacePaths": []string{dir}})
@@ -1320,7 +1319,7 @@ func TestSessionStartGCForwardingAndBounds(t *testing.T) {
 		t.Fatalf("Search(session-start): %v", err)
 	}
 	if elapsed := time.Since(t0); elapsed >= 250*time.Millisecond {
-		t.Logf("note: SessionStart with SessionStartGC elapsed %v under parallel load", elapsed)
+		t.Errorf("SessionStart with SessionStartGC elapsed = %v, want < 250ms", elapsed)
 	}
 	if gotHome != home || gotRoot != dir || !gotDeadline {
 		t.Fatalf("SessionStartGC args = (home=%q root=%q hasDeadline=%v), want (%q, %q, true)", gotHome, gotRoot, gotDeadline, home, dir)

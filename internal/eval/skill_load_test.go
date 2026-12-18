@@ -111,6 +111,22 @@ func TestCheckSkillLoadedStructuredToolKeys(t *testing.T) {
 			want:   []string{"golang"},
 		},
 		{
+			name: "earlier sibling string containing opening brace before read_file args",
+			files: map[string]string{
+				"brace.db": "SQLite format 3\x00{\"note\":\"see {ctx}\",\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/skills/golang/SKILL.md\"}}\x00",
+			},
+			skills: []string{"golang"},
+			want:   []string{"golang"},
+		},
+		{
+			name: "earlier sibling string ending in brace or key containing brace before read_file args",
+			files: map[string]string{
+				"brace2.db": "SQLite format 3\x00{\"a{\":\"{\",\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/skills/golang/SKILL.md\"}}\x00",
+			},
+			skills: []string{"golang"},
+			want:   []string{"golang"},
+		},
+		{
 			name: "protobuf step metadata read_file and view_file",
 			files: map[string]string{
 				"proto.db": "SQLite format 3\x00" +
@@ -221,6 +237,10 @@ func TestCheckSkillLoadedNegativeCases(t *testing.T) {
 		{
 			name: "non-read write_file tool payload JSON",
 			body: "SQLite format 3\x00{\"name\":\"write_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\",\"Content\":\"read_file\"}}\x00",
+		},
+		{
+			name: "non-read tool whose args carry a decoy name=read_file key",
+			body: "SQLite format 3\x00{\"name\":\"write_file\",\"args\":{\"name\":\"read_file\",\"Path\":\"/x/skills/foo/SKILL.md\"}}\x00",
 		},
 		{
 			name: "non-read edit_file tool payload JSON",
