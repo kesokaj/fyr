@@ -4,6 +4,20 @@
 
 ## 2026-12-18
 
+- 13:04 · [proposal] applied:55d60577: Add hardened installer, download, and privilege-hygiene checklist to bash skill (PROPOSAL-2026-12-17-1706-dream-harness-add-hardened-installer-download-an)
+- 13:04 · [proposal] applied:55d60577: Add explicit flag example to quick start block from v11.8.0 docs review (PROPOSAL-2026-12-18-0312-auto-project-add-explicit-flag-example-to-quick)
+- 13:04 · [proposal] applied:55d60577: Guard portable Bash timeout poll loop in skills/bash/SKILL.md against zombie processes (PROPOSAL-2026-12-18-0611-auto-harness-guard-portable-bash-timeout-poll-lo)
+- 13:04 · [proposal] applied:55d60577: Prefer fyr JSON subcommands and heredoc/jq over raw sqlite3 guesses and binary string dumps (PROPOSAL-2026-12-18-0611-auto-harness-prefer-fyr-json-subcommands-and-her)
+- 13:04 · [proposal] applied:68cd1dda: Stop chaining git commit onto test commands in delivery skills (PROPOSAL-2026-12-17-1621-auto-harness-stop-chaining-git-commit-onto-test)
+- 13:04 · [proposal] applied:68cd1dda: Keep coupled contracts in slice leases and handle self-hosted CLI vocabulary lag on land (PROPOSAL-2026-12-17-1706-dream-harness-keep-coupled-contracts-in-slice-le)
+- 13:04 · [proposal] applied:68cd1dda: Sweep existing flag and verb mentions across feature docs, usage synopses, and skills before closing review (PROPOSAL-2026-12-17-1706-dream-harness-sweep-existing-flag-and-verb-menti)
+- 13:04 · [proposal] applied:68cd1dda: Add search-first fyr CLI guidance to sharded review and release-gate briefs (PROPOSAL-2026-12-17-1803-dream-harness-add-search-first-fyr-cli-guidance)
+- 13:04 · [proposal] applied:68cd1dda: Add pre-cold-read checklist for open decisions and output-surface verification (PROPOSAL-2026-12-17-2111-auto-harness-add-pre-cold-read-checklist-for-ope)
+- 13:04 · [proposal] applied:68cd1dda: Reduce redundant file reads and Read retry loops via AST slices (PROPOSAL-2026-12-17-1621-auto-harness-reduce-redundant-file-reads-and-rea)
+- 13:04 · [proposal] applied:a138fa40: Close v11.3.0 release-gate nits in fyr-release notes flow and panel model pick (PROPOSAL-2026-12-17-1621-auto-project-close-v11-3-0-release-gate-nits-in)
+- 13:04 · [proposal] applied:a138fa40: Surface Ubuntu AppArmor userns guidance on fyr isolate mount denial (PROPOSAL-2026-12-17-1621-auto-project-surface-ubuntu-apparmor-userns-guid)
+- 13:04 · [proposal] applied:a138fa40: internal/metrics schema migrations must bump MaxMetricsSchema in internal/state/manifest.go (PROPOSAL-2026-12-17-1706-dream-project-internal-metrics-schema-migrations)
+- 13:04 · [proposal] applied:a138fa40: Harden compound bash verb classification and denied-state attribution in metrics (PROPOSAL-2026-12-17-2111-auto-project-harden-compound-bash-verb-classific)
 - 11:48 · [proposal] rejected: draft skills for dave-bootstrap (PROPOSAL-2026-12-17-1605-dream-harness-draft-skills-for-dave-bootstrap)
 - 11:48 · [proposal] rejected: Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
 - 11:48 · [proposal] rejected: Reduce hidden co-edit coupling across CLI, gate, and workflow layers (PROPOSAL-2026-12-17-1621-auto-project-reduce-hidden-co-edit-coupling-acro)

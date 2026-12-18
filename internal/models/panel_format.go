@@ -43,12 +43,6 @@ func ResolvePanelPoolsWithStatus(ctx context.Context, home, agyPath string, cat 
 	return nil, false
 }
 
-// ResolvePanelPools returns fresh cached quota pools or probes live pools when agy is available.
-func ResolvePanelPools(ctx context.Context, home, agyPath string, cat Catalog, forceRefresh bool) []Pool {
-	pools, _ := ResolvePanelPoolsWithStatus(ctx, home, agyPath, cat, forceRefresh)
-	return pools
-}
-
 // FormatPanelPickText renders a PanelPickResult as concise seat lines for CLI text output.
 func FormatPanelPickText(res PanelPickResult) string {
 	var b strings.Builder

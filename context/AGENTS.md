@@ -18,7 +18,7 @@ Checkpoints/end: `/fyr-handoff` (commit, push, `handoff`, `fyr metrics ingest`, 
 
 1. **Verify:** `fyr verify` (Go/`go.work`/`--test` -> `.agents/scratch/verify.stamp`; `go test` override adds `gofmt -l .` + `go vet ./...`). `verifier` only on UI/container/live HTTP.
 2. **Review & Docs:** `reviewer` (diff) on 200+ LOC/8+ files/`fyr-bug` (`--docs` on interface/cmd/deploy; self-review smaller in `handoff`); `security` on auth/crypto/secrets/IAM/parsing/deps. Docs `<= 100` LOC self, else `documentation`. Draft in `.agents/scratch/`, batch `adr`/`bug`, tick plan, sync `TODO.md` (`PLAN`/`BUG`/`[operator]`).
-3. **Close:** export `.agents/trail.jsonl` if tracked; commit/push; single tasks: `fyr close --id <ID> --title <t> --body-file <p>` (or `handoff` sans stamp; skips `/fyr-handoff`/ingest/auto-spawn). Phase/knee: `/fyr-handoff` or compact.
+3. **Close:** export `.agents/trail.jsonl` if tracked; single tasks: `fyr close --id <ID> --title <t> --body-file <p>` (appends `LOG.md`) then commit/push (sans stamp: commit/push, `handoff`; skips `/fyr-handoff`/ingest/auto-spawn). Phase/knee: `/fyr-handoff` or compact.
 
 ## Work, search, and routing
 

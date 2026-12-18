@@ -1,8 +1,10 @@
 package harness
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,16 +18,6 @@ type guidanceCase struct {
 }
 
 var proposalGuidanceCases = []guidanceCase{
-	{
-		name:     "release_gate_search_first",
-		rel:      filepath.Join("workflows", "release_gate.py"),
-		required: []string{"fyr ast --slice", "--contracts", "--skeleton", "--symbol", "fyr search --refs", "StartLine", "EndLine"},
-	},
-	{
-		name:     "review_parallel_search_first",
-		rel:      filepath.Join("workflows", "review_parallel.py"),
-		required: []string{"fyr ast --slice", "--contracts", "--skeleton", "--symbol", "fyr search --refs", "StartLine", "EndLine"},
-	},
 	{
 		name:      "review_lens_briefs_no_git_grep",
 		rel:       filepath.Join("skills", "fyr-review", "references", "lens-briefs.md"),
@@ -169,6 +161,85 @@ func TestProposalDeliveryAndWorkflowGuidance(t *testing.T) {
 		rel := filepath.Join("skills", "fyr-release", "SKILL.md")
 		if n := len(readRepoFile(t, rel)); n > 13*1024 {
 			t.Errorf("%s is %d B, want <= %d B", rel, n, 13*1024)
+		}
+	})
+
+	t.Run("single_task_close_before_commit_parity", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			rel    string
+			anchor string
+			commit string
+		}{
+			{filepath.Join("context", "AGENTS.md"), "3. **Close:**", "commit/push"},
+			{filepath.Join("skills", "fyr-bug", "SKILL.md"), "4. **Close, commit, and push:**", "commit, and push"},
+			{filepath.Join("skills", "fyr-handoff", "SKILL.md"), "(Single tasks outside", "commit+push"},
+			{filepath.Join("skills", "fyr-requirements", "SKILL.md"), "Store the ADR in `brain.db`", "commit and push"},
+		} {
+			text := readRepoFile(t, tc.rel)
+			_, rest, ok := strings.Cut(text, tc.anchor)
+			if !ok {
+				t.Fatalf("%s missing anchor %q", tc.rel, tc.anchor)
+			}
+			line, _, _ := strings.Cut(rest, "\n")
+			if err := checkOrderBefore(tc.rel, line, "fyr close", tc.commit); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+
+	t.Run("workflow_rendered_prompts_search_first", func(t *testing.T) {
+		t.Parallel()
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyDump = `
+import ast, json, os, sys
+wf_dir = os.path.join(sys.argv[1], "workflows")
+def load_defs(name):
+    p = os.path.join(wf_dir, name + ".py")
+    with open(p, "r", encoding="utf-8") as f:
+        src = f.read()
+    tree = compile(src, p, "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT | ast.PyCF_ONLY_AST)
+    kept = []
+    for node in tree.body:
+        if any(isinstance(sub, ast.Await) for sub in ast.walk(node)):
+            break
+        if any(isinstance(sub, ast.Name) and sub.id == "args" for sub in ast.walk(node)):
+            break
+        kept.append(node)
+    mod = ast.fix_missing_locations(ast.Module(body=kept, type_ignores=[]))
+    ns = {"__file__": p, "__name__": name}
+    exec(compile(mod, p, "exec"), ns)
+    return ns
+rg = load_defs("release_gate")
+rp = load_defs("review_parallel")
+out = {
+    "release_gate._reviewer_spec": rg["_reviewer_spec"]("v1..HEAD", "v1.0.1", "2026-12-18"),
+    "release_gate._security_spec": rg["_security_spec"]("v1..HEAD", "v1.0.1", "2026-12-18"),
+    "review_parallel._build_dispatch": rp["_build_dispatch"]("code", "v1..HEAD", "demo", "2026-12-18", "", ""),
+}
+print(json.dumps({k: {"prompt": v["prompt"], "headless_prompt": v["headless_prompt"]} for k, v in out.items()}))
+`
+		raw, err := exec.Command("python3", "-B", "-c", pyDump, repoRoot).CombinedOutput()
+		if err != nil {
+			t.Fatalf("render workflow prompts failed: %v\n%s", err, raw)
+		}
+		var rendered map[string]map[string]string
+		if err := json.Unmarshal(raw, &rendered); err != nil {
+			t.Fatalf("decode rendered prompts: %v\n%s", err, raw)
+		}
+		want := []string{"fyr ast --slice", "--contracts", "--skeleton", "--symbol", "fyr search --refs", "StartLine", "EndLine"}
+		for fn, fields := range rendered {
+			for field, text := range fields {
+				if err := checkGuidanceTokens(fn+"."+field, text, want, nil); err != nil {
+					t.Error(err)
+				}
+			}
 		}
 	})
 }

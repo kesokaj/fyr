@@ -26,9 +26,11 @@ func guidanceScope(path, text, start, end string) (string, error) {
 	}
 	sub := text[idx:]
 	if end != "" {
-		if endIdx := strings.Index(sub, end); endIdx >= 0 {
-			sub = sub[:endIdx]
+		endIdx := strings.Index(sub, end)
+		if endIdx < 0 {
+			return "", fmt.Errorf("%s missing section end %q", path, end)
 		}
+		sub = sub[:endIdx]
 	}
 	return sub, nil
 }
@@ -149,6 +151,16 @@ func runBashDocsGuidanceNegatives(t *testing.T) {
 				sectionStart: "## Prerequisites",
 				sectionEnd:   "## Local build and install",
 				want:         []string{"kernel.apparmor_restrict_unprivileged_userns=0"},
+			},
+		},
+		{
+			name: "missing_section_end",
+			text: "## First 5 Minutes\nfyr ast --contracts x\n## Renamed Heading\n",
+			rule: guidanceRule{
+				rel:          "README.md",
+				sectionStart: "## First 5 Minutes",
+				sectionEnd:   "## Top-10 Daily CLI Commands",
+				want:         []string{"fyr ast --contracts"},
 			},
 		},
 	}
