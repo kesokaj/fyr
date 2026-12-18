@@ -19,6 +19,8 @@ _No active plan._
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-18 · [harness/proposal] Prefer fyr JSON subcommands and heredoc/jq over raw sqlite3 guesses and binary string dumps (PROPOSAL-2026-12-18-0611-auto-harness-prefer-fyr-json-subcommands-and-her)
+- 2026-12-18 · [harness/proposal] Guard portable Bash timeout poll loop in skills/bash/SKILL.md against zombie processes (PROPOSAL-2026-12-18-0611-auto-harness-guard-portable-bash-timeout-poll-lo)
 - 2026-12-18 · [project/proposal] Invalidate fyr verify stamp on spec, skill, and doc edits (PROPOSAL-2026-12-18-0312-auto-project-invalidate-fyr-verify-stamp-on-spec)
 - 2026-12-18 · [project/proposal] Decouple remaining co-edited file pairs persisting after live co_activity GC (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
 - 2026-12-18 · [project/proposal] Add explicit flag example to quick start block from v11.8.0 docs review (PROPOSAL-2026-12-18-0312-auto-project-add-explicit-flag-example-to-quick)
@@ -37,7 +39,5 @@ _No active plan._
 - 2026-12-17 · [project/proposal] Surface Ubuntu AppArmor userns guidance on fyr isolate mount denial (PROPOSAL-2026-12-17-1621-auto-project-surface-ubuntu-apparmor-userns-guid)
 - 2026-12-17 · [project/proposal] Split high-churn production files exceeding the 350-line modularity limit (PROPOSAL-2026-12-17-1621-auto-project-split-high-churn-production-files-e)
 - 2026-12-17 · [project/proposal] Schedule structural debt burn-down for co-edit and large-file regression (PROPOSAL-2026-12-17-1621-auto-project-schedule-structural-debt-burn-down)
-- 2026-12-17 · [project/proposal] Reduce hidden co-edit coupling across CLI, gate, and workflow layers (PROPOSAL-2026-12-17-1621-auto-project-reduce-hidden-co-edit-coupling-acro)
-- 2026-12-17 · [project/proposal] Diagnose 53.6% judge fail rate and cover intent denied_actions precedence (PROPOSAL-2026-12-17-1621-auto-project-diagnose-53-6-judge-fail-rate-and-c)
-- … +8 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +10 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
