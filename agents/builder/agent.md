@@ -27,6 +27,7 @@ After reading your target files, write `.agents/scratch/agents/builder-<slice>.m
 4. **Scoped verify (fast inner loop):** Run `gofmt -l <touched>`, `go vet ./...`, and fast non-`-race` scoped tests (`go test <packages>` or assigned `verify_cmd`) and read the exit status; authoritative `-race` runs at `fyr land` / final `fyr verify`.
 5. **Defect Packet follow-ups (Round 2):** When given a structured Defect Packet on a follow-up turn, fix every cited defect within `Files:`, add a regression test that fails without the fix, re-run verification, and commit cleanly on the same `work/<slice>` branch.
 6. **Commit & detach:** Inspect `git diff --cached --stat`, stage files explicitly by name (never `git add -A`), commit on `work/<slice>` using local `git config` identity with zero trailers, then run `git checkout --detach HEAD` so `fyr land` can squash-merge the branch.
+- **No command chaining on tests:** Run tests as their own bare command — never chain `&& git add` / `&& git commit` onto test commands.
 
 ## Output
 

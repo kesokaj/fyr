@@ -6,7 +6,7 @@ argument-hint: "[plan-id or task slices]"
 
 # Swarm — Multi-Agent Parallel Execution
 
-Use parallel execution only when 3+ genuinely independent slices justify coordination overhead (never wrap a single-slice or trivial mechanical edit in a workflow), and keep workers isolated (`workspace="share"`), write-bounded (`Files:`), and deterministically gated (`fyr gate` + `fyr land`). On `PRE_INVOCATION` turns with `Directive: COORDINATE_SUBTASKS`, the `fyr` pre-hooks supply pre-split `Subtasks`, advisory `[COORDINATOR_GUARD]` reminders, and automatic `[FYR_WORKER_CAPSULE]` worker enrichment.
+Use parallel execution only when 3+ genuinely independent slices justify coordination overhead (never wrap a single-slice or trivial mechanical edit in a workflow), and keep workers isolated (`workspace="share"`), write-bounded (`Files:`), and deterministically gated (`fyr gate` + `fyr land`). Before dispatching Wave 1, run a baseline `fyr check` on the coordinator checkout to separate pre-existing doc/spec drift from wave changes; see `references/slice-leases-and-landing.md` for coupled-contract slice leases and pre-gate repo-root ratchet tests. On `PRE_INVOCATION` turns with `Directive: COORDINATE_SUBTASKS`, the `fyr` pre-hooks supply pre-split `Subtasks`, advisory `[COORDINATOR_GUARD]` reminders, and automatic `[FYR_WORKER_CAPSULE]` worker enrichment.
 
 ## Orchestration routing table
 

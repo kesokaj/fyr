@@ -10,6 +10,13 @@ For the pre-build interview and standalone invocations of skills that cite this 
 - When waived in the invocation turn, settle recommended defaults as dated D-rows (`by: planner`), queue any closed-set item (secrets, unapproved `PRD.md` edits, new structural ADRs, `who: user` boxes, releases, deploys, unapproved real-home installs) in `TODO.md` `Backlog` (summarized in handoff `Next Steps`), and tick the cold-read box without asking.
 - When no reply can arrive at an unwaived gate (a print-mode run like `agy -p`, or a user who said they will not answer), record the questions with recommended options in `TODO.md` `Backlog` and handoff `Next Steps` (creating the handoff if absent) and stop before editing source.
 
+## Pre-Cold-Read Checklist
+
+Before dispatching `reviewer` for the Step 3 cold-reader check, verify both items on the plan draft:
+
+1. **Every non-trivial design choice is settled or surfaced:** Confirm each architectural, behavioral, error-handling, or compatibility choice is already recorded as a dated `D-row` or an explicit `Open:` row carrying a concrete recommended default (no silent assumptions left for an implementer to guess).
+2. **Every touched output surface has a task + `verify:` clause:** Walk every user-visible or machine-parsed output surface the change touches — CLI text/banners, `--json` schemas, HTML/Markdown reports, flags/help text, and docs — and verify each surface has an explicit task box with a concrete `verify:` and `expect:` clause.
+
 ## Verbatim cold-reader dispatch brief (Step 3)
 
 Run only for multi-wave plans or plans touching `PRD.md` or architecture (skip for narrow single-phase/non-arch plans). Dispatch `reviewer` with **only the plan file**, nothing from the conversation, a budget of 15 tool calls, `"write the artifact early, then update it"`, and this verbatim brief:
