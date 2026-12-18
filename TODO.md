@@ -8,11 +8,17 @@
 
 ## Now
 
+**Active plan:** `PLAN-2026-12-18-1907-plan-v11-8-2-project-audit-p2-hardening-ratchets` — Wave 1 (`/fyr-swarm`: Phases 1A, 1B, 1C)
+- [ ] Phase 1A — Python Workflows Hardening, Redaction Parity & Modularization (`F-02`, `F-04` split, `F-14`, `F-15`, `F-16`; `who: AI`)
+- [ ] Phase 1B — Data Provenance, SQLite Consistency & GC Safety (`F-08`, `F-09`, `F-10`, `F-11`, `F-12`; `who: AI`)
+- [ ] Phase 1C — Test Reality, Docs Parity & Executable Ratchets (`F-01`, `F-03`, `F-04` ratchet, `F-05`, `F-06`, `F-07`, `F-13`; `who: AI`)
+
 ## Next
 
-## Backlog
+- Phase 2 — Wave 1 Landing, Ceiling Tightening, Review, Security & Full Verify (`who: AI`)
+- Phase 3 — Cut patch release `/fyr-release v11.8.2` (`who: user`)
 
-- 2026-12-18 · Update `Workflow.md:147-148,166-168,182-183` single-task `fyr close` ordering so `fyr close` precedes commit/push when `verify.stamp` is fresh (`left: operator`, `REVIEW-2026-12-18-1748-release-v11-8-1`)
+## Backlog
 
 ## Auto / Proposals
 
