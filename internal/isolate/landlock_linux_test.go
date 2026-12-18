@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -244,7 +245,46 @@ func TestIsolateLandlockDropsCapabilities(t *testing.T) {
 		if threadCount < 2 {
 			t.Fatalf("expected >= 2 Go OS threads in PID 1 to verify AllThreadsSyscall, got %d:\n%s", threadCount, body)
 		}
+		t.Logf("verified %d PID 1 OS threads with AllThreadsSyscall active (CGO_ENABLED=0)", threadCount)
+		return
 	}
+	if os.Getenv(isolateNoCGOInnerEnv) == "1" {
+		t.Fatalf("%s=1 ran with isolateAllThreadsSyscallActive=false; expected CGO_ENABLED=0", isolateNoCGOInnerEnv)
+	}
+	t.Log("cgo build (isolateAllThreadsSyscallActive=false): running CGO_ENABLED=0 subtest for multi-thread PID 1 cap verification")
+	t.Run("nocgo_all_threads_caps", func(t *testing.T) {
+		goBin, err := exec.LookPath("go")
+		if err != nil {
+			t.Skip("go binary not on PATH; cannot verify CGO_ENABLED=0 multi-thread PID 1 caps")
+		}
+		cmd := exec.Command(goBin, "test", "-v", "-count=1", "-run", "^TestIsolateLandlockDropsCapabilities$", ".")
+		cmd.Env = replaceEnvVars(os.Environ(), map[string]string{"CGO_ENABLED": "0", isolateNoCGOInnerEnv: "1"})
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("CGO_ENABLED=0 multi-thread PID 1 cap test failed: %v\n%s", err, string(out))
+		}
+		if !strings.Contains(string(out), "AllThreadsSyscall active (CGO_ENABLED=0)") {
+			t.Fatalf("CGO_ENABLED=0 subtest did not confirm AllThreadsSyscall verification:\n%s", string(out))
+		}
+	})
+}
+
+const isolateNoCGOInnerEnv = "FYR_TEST_NOCGO_INNER"
+
+func replaceEnvVars(env []string, overrides map[string]string) []string {
+	out := make([]string, 0, len(env)+len(overrides))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			if _, drop := overrides[k]; drop {
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+	return out
 }
 
 func assertZeroCapsAndNoNewPrivs(t *testing.T, label, text string) {

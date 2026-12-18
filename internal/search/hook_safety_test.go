@@ -128,7 +128,7 @@ func TestGlobalNoHooksSwitch(t *testing.T) {
 		"lastUserInput":  "Investigate ReconcileProjectIndex in service.go",
 	})
 	var preOut bytes.Buffer
-	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preIn)}, &preOut); err != nil {
+	if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preIn), hookDeadline: testHookDeadline}, &preOut); err != nil {
 		t.Fatalf("pre-invocation with global no-hooks: %v", err)
 	}
 	var preResp PreInvocationOutput
@@ -173,7 +173,7 @@ func TestGlobalNoHooksSwitch(t *testing.T) {
 	} {
 		raw, _ := json.Marshal(ev.body)
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: ev.hook, HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: ev.hook, HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("%s with global no-hooks: %v", ev.hook, err)
 		}
 		var dec HookDecisionOutput
@@ -223,7 +223,7 @@ Use jittered backoff delays when transient 503 responses interrupt downstream de
 		"lastUserInput":  nlPrompt,
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req)}, &out); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-invocation nl prompt: %v", err)
 	}
 	var resp PreInvocationOutput

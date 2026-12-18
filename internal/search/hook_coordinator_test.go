@@ -359,7 +359,7 @@ func TestCoordinatorGuardExternalRepoAndNoHooks(t *testing.T) {
 			"lastUserInput":  prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: ws, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Dir: ws, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation(%s, %s): %v", ws, convID, err)
 		}
 	}
@@ -372,7 +372,7 @@ func TestCoordinatorGuardExternalRepoAndNoHooks(t *testing.T) {
 			"toolCall":       map[string]any{"name": tool, "args": map[string]any{"Path": target}},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use(%s, %s): %v", tool, target, err)
 		}
 		var dec HookDecisionOutput
@@ -502,7 +502,7 @@ func TestCoordinatorGuardNonGitRelayNoHooks(t *testing.T) {
 		"lastUserInput":  "1. Update AlphaWork in internal/alpha/alpha.go and verify with go test 2. Update BetaWork in internal/beta/beta.go and verify with go test",
 	})
 	var preOut bytes.Buffer
-	if err := Search(Options{Dir: extLoaded, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq)}, &preOut); err != nil {
+	if err := Search(Options{Dir: extLoaded, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(preReq), hookDeadline: testHookDeadline}, &preOut); err != nil {
 		t.Fatalf("pre-invocation: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(extLoaded, ".agents", "scratch", "coordinator-only"), []byte("1\n"), 0o600); err != nil {
@@ -521,7 +521,7 @@ func TestCoordinatorGuardNonGitRelayNoHooks(t *testing.T) {
 			"toolCall":       map[string]any{"name": "write_file", "args": map[string]any{"Path": filepath.Join(extLoaded, "escape.go")}},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput

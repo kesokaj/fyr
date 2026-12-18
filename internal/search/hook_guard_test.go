@@ -327,7 +327,7 @@ func TestHookInputNormalizationAndProjectDirResolution(t *testing.T) {
 		"toolCall":       map[string]any{"name": "view_file", "args": map[string]any{"absolutePath": targetFile}},
 	})
 	var out bytes.Buffer
-	if err := Search(Options{Dir: otherRepo, Home: t.TempDir(), Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+	if err := Search(Options{Dir: otherRepo, Home: t.TempDir(), Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 		t.Fatalf("pre-tool-use with target no-hooks: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(targetRepo, ".agents", "scratch", "search.db")); err == nil {
@@ -678,7 +678,7 @@ func TestRelayPostToolUseNotBypassedByGlobalNoHooks(t *testing.T) {
 		"toolCall":       map[string]any{"id": "call-1", "name": "run_command", "args": map[string]any{"CommandLine": "false"}},
 	})
 	var preOut bytes.Buffer
-	if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-tool-use"}, bytes.NewReader(prePayload), &preOut); err != nil {
+	if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-tool-use", hookDeadline: testHookDeadline}, bytes.NewReader(prePayload), &preOut); err != nil {
 		t.Fatalf("RunHook pre-tool-use: %v", err)
 	}
 	payload, _ := json.Marshal(map[string]any{
@@ -688,7 +688,7 @@ func TestRelayPostToolUseNotBypassedByGlobalNoHooks(t *testing.T) {
 		"error":          "exit status 1",
 	})
 	var out bytes.Buffer
-	if err := RunHook(Options{Home: home, Dir: dir, Hook: "post-tool-use"}, bytes.NewReader(payload), &out); err != nil {
+	if err := RunHook(Options{Home: home, Dir: dir, Hook: "post-tool-use", hookDeadline: testHookDeadline}, bytes.NewReader(payload), &out); err != nil {
 		t.Fatalf("RunHook post-tool-use: %v", err)
 	}
 	st, _, err := openLedgerStore(dir)
@@ -724,7 +724,7 @@ func TestGitCtxAndBrainTurnContextCtxCancellation(t *testing.T) {
 	fallbackCalled := false
 	var out bytes.Buffer
 	if err := Search(Options{
-		Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(payload),
+		Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(payload), hookDeadline: testHookDeadline,
 		BrainTurnContext: func(string, string, string, []string) TurnBrainContext {
 			fallbackCalled = true
 			return TurnBrainContext{}
@@ -756,7 +756,7 @@ func TestRelayBashPreservesGitTerminalPromptOverwriteWithNoHooks(t *testing.T) {
 			"toolCall":       map[string]any{"name": "run_command", "args": map[string]any{"CommandLine": "git fetch origin"}},
 		})
 		var out bytes.Buffer
-		if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-tool-use"}, bytes.NewReader(payload), &out); err != nil {
+		if err := RunHook(Options{Home: home, Dir: dir, Hook: "pre-tool-use", hookDeadline: testHookDeadline}, bytes.NewReader(payload), &out); err != nil {
 			t.Fatalf("RunHook pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput
@@ -1080,7 +1080,7 @@ func TestStampPreInvocationFallbackAndSlashCompactFlushOrders(t *testing.T) {
 			"transcriptPath": trPath, "invocationNum": inv, "lastUserInput": prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput
@@ -1183,7 +1183,7 @@ func TestScanTranscriptStateSplitPartialLineAcrossWrites(t *testing.T) {
 			"transcriptPath": tr, "invocationNum": inv, "lastUserInput": prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-invocation: %v", err)
 		}
 		var resp PreInvocationOutput
@@ -1368,7 +1368,7 @@ func TestSlashCompactPromptDelimiter(t *testing.T) {
 			"invocationNum": 0, "lastUserInput": tc.prompt,
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw)}, &out); err != nil {
+		if err := Search(Options{Dir: dir, Home: home, Hook: "pre-invocation", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("%s: pre-invocation: %v", tc.name, err)
 		}
 		var plannedGen int

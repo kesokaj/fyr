@@ -332,7 +332,7 @@ func TestHookPreToolUseSubagentModelGuard(t *testing.T) {
 			"toolCall":       map[string]any{"name": tc.tool, "args": tc.args},
 		})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("%s: Search error: %v", tc.name, err)
 		}
 		var dec HookDecisionOutput
@@ -598,7 +598,7 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 		"toolCall":              map[string]any{"name": "invoke_subagent", "args": map[string]any{"TypeName": "reviewer", "Prompt": "Review diff."}},
 	})
 	var subOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(subPayload)}, &subOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(subPayload), hookDeadline: testHookDeadline}, &subOut); err != nil {
 		t.Fatal(err)
 	}
 	var subDec HookDecisionOutput
@@ -614,7 +614,7 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 		"toolCall":              map[string]any{"name": "run_workflow", "args": map[string]any{"Script": `await agent(prompt="Check", schema={"type":"string"}, type_name="security", model="inherit")`}},
 	})
 	var wfOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(wfPayload)}, &wfOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(wfPayload), hookDeadline: testHookDeadline}, &wfOut); err != nil {
 		t.Fatal(err)
 	}
 	var wfDec HookDecisionOutput
@@ -631,7 +631,7 @@ func TestPickSwarmModelCatalogAndGenMetadataInheritance(t *testing.T) {
 		"toolCall":              map[string]any{"name": "invoke_subagent", "args": map[string]any{"TypeName": "reviewer", "Prompt": "Review diff."}},
 	})
 	var neonOut bytes.Buffer
-	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(neonPayload)}, &neonOut); err != nil {
+	if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(neonPayload), hookDeadline: testHookDeadline}, &neonOut); err != nil {
 		t.Fatal(err)
 	}
 	var neonDec HookDecisionOutput

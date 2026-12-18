@@ -144,8 +144,9 @@ flowchart LR
     step1 --> step2a["Step 2a: Review\nreviewer + security"]
     e2eCheck --> step2a
     step2a --> step2b["Step 2b: Docs & Trail\ndocs + brain.db + TODO.md"]
-    step2b --> step3a["Step 3a: Stage & Push\nexplicit git add + push"]
-    step3a --> step3b["Step 3b: Close\nfyr close or /fyr-handoff"]
+    step2b --> step3a["Step 3a: Close Single Task\nfyr close (when stamp fresh)"]
+    step3a --> step3b["Step 3b: Stage & Push\nexplicit git add + push"]
+    step3b --> step3c["Step 3c: Handoff (if needed)\nfyr record add handoff or /fyr-handoff"]
 ```
 
 ### Step 1: Verify
@@ -163,11 +164,12 @@ flowchart LR
 
 ### Step 3: Close
 
-1. **Export, stage, commit, and push:** If `.agents/trail.jsonl` is tracked, run `fyr record export` first. Inspect `git diff --numstat` and `git diff --cached --stat`, then stage files by name (never `git add -A`). Abort on credential files (`.env*`, `*.pem`, `*.key`, `*.tfvars`, `*.tfstate`), commit with zero trailers, and push.
-2. **Choose the close command:**
-   - **Single self-contained task:** Run `fyr close --title <title> --body-file <path>` when `.agents/scratch/verify.stamp` is fresh (also syncs `TODO.md` and prepends `LOG.md`). If `verify.stamp` was skipped, run `fyr record add handoff`.
+1. **Close stamped single tasks before commit:** For a single self-contained task with a fresh `.agents/scratch/verify.stamp`, run `fyr close --title <title> --body-file <path>` first. It writes the record, syncs `TODO.md`, and prepends to tracked `LOG.md`.
+2. **Export, stage, commit, and push:** If `.agents/trail.jsonl` is tracked, run `fyr record export` first. Inspect `git diff --numstat` and `git diff --cached --stat`, then stage files by name (never `git add -A`). Abort on credential files (`.env*`, `*.pem`, `*.key`, `*.tfvars`, `*.tfstate`), commit with zero trailers, and push.
+3. **Run post-push handoff or compaction when needed:**
+   - **Stamp-less single task:** Run `fyr record add handoff` after committing and pushing.
    - **In-session compaction (`[PRE_COMPACT_DUE]` or `TokenKnee`):** Run `fyr checkpoint save --next "<next>"` and `/compact <focus + next>` to continue here.
-   - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Commit, push, run `fyr metrics ingest` once, and optionally auto-spawn via `fyr continue spawn` when enabled for approved `who: AI` work.
+   - **Phase checkpoint, `TokenKnee`, or pause:** Run `/fyr-handoff` after committing and pushing to audit trail parity and write `HANDOFF-*` with a verbatim `## Kickoff`. Run `fyr metrics ingest` once, and optionally auto-spawn via `fyr continue spawn` when enabled for approved `who: AI` work.
 
 ### DoD Ownership Matrix
 
@@ -179,5 +181,6 @@ flowchart LR
 | **2b** | `security` | Auth, crypto, credentials, IAM, parsing, allowlists, deps | `security` | `REVIEW-*` record |
 | **2c** | Living docs + `fyr check` | Behavior, interface, plan, or deploy changed | Main (`<= 100` L) / `documentation` | Updated docs (`0` findings) |
 | **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `PLAN-*`, `TODO.md`, `LOG.md` |
-| **3a** | Stage, check trailers, push | Clean tracked diff ready to land | Main agent | Zero-trailer remote commit |
-| **3b** | `fyr close` / `/fyr-handoff` | Single task (`close`) or checkpoint (`handoff`) | Main agent | Immutable `HANDOFF-*` record |
+| **3a** | `fyr close` (pre-commit) | Single task with fresh `verify.stamp` | Main agent | `LOG.md` prepend + `TODO.md` sync |
+| **3b** | Stage, check trailers, push | Clean tracked diff (including `LOG.md`) ready to land | Main agent | Zero-trailer remote commit |
+| **3c** | `fyr record add handoff` / `/fyr-handoff` | Stamp-less task or phase checkpoint (post-push) | Main agent | Immutable `HANDOFF-*` record |

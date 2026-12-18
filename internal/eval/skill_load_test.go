@@ -54,6 +54,22 @@ func TestParseExpectSkills(t *testing.T) {
 	}
 }
 
+func pbBytes(fieldNum byte, data []byte) []byte {
+	var out []byte
+	out = append(out, (fieldNum<<3)|2)
+	n := len(data)
+	for n >= 0x80 {
+		out = append(out, byte(n)|0x80)
+		n >>= 7
+	}
+	out = append(out, byte(n))
+	return append(out, data...)
+}
+
+func agyProtoToolRecord(tool, argsJSON string) string {
+	return string(pbBytes(4, append(pbBytes(2, []byte(tool)), pbBytes(3, []byte(argsJSON))...)))
+}
+
 func TestCheckSkillLoadedStructuredToolKeys(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -63,33 +79,53 @@ func TestCheckSkillLoadedStructuredToolKeys(t *testing.T) {
 		want   []string
 	}{
 		{
-			name: "Path in main session containing subagents marker",
+			name: "Path in main session containing subagents marker via read_file JSON",
 			files: map[string]string{
-				"main.db": "SQLite format 3\x00<subagents>\n{\"Path\":\"/repo/.agents/skills/fyr-auto/SKILL.md\"}\x00",
+				"main.db": "SQLite format 3\x00<subagents>\n{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/.agents/skills/fyr-auto/SKILL.md\"}}\x00",
 			},
 			skills: []string{"fyr-auto"},
 			want:   []string{"fyr-auto"},
 		},
 		{
-			name: "AbsolutePath with spaces around colon",
+			name: "AbsolutePath with spaces around colon via view_file JSON",
 			files: map[string]string{
-				"sub.db": "SQLite format 3\x00{\"AbsolutePath\" : \"/home/u/.agents/skills/golang/SKILL.md\"}\x00",
+				"sub.db": "SQLite format 3\x00{\"name\" : \"view_file\" , \"arguments\" : {\"AbsolutePath\" : \"/home/u/.agents/skills/golang/SKILL.md\"}}\x00",
 			},
 			skills: []string{"golang"},
 			want:   []string{"golang"},
 		},
 		{
-			name: "file_path with backslash before skills",
+			name: "file_path with backslash before skills via read_file JSON",
 			files: map[string]string{
-				"win.db": "SQLite format 3\x00{\"file_path\":\"C:\\repo\\.agents\\skills/fyr-review/SKILL.md\"}\x00",
+				"win.db": "SQLite format 3\x00{\"tool\":\"read_file\",\"input\":{\"file_path\":\"C:\\repo\\.agents\\skills/fyr-review/SKILL.md\"}}\x00",
 			},
 			skills: []string{"fyr-review"},
 			want:   []string{"fyr-review"},
 		},
 		{
+			name: "reversed JSON key order with args before name",
+			files: map[string]string{
+				"rev.db": "SQLite format 3\x00{\"args\":{\"StartLine\":1,\"Path\":\"/repo/skills/golang/SKILL.md\"},\"name\":\"read_file\"}\x00",
+			},
+			skills: []string{"golang"},
+			want:   []string{"golang"},
+		},
+		{
+			name: "protobuf step metadata read_file and view_file",
+			files: map[string]string{
+				"proto.db": "SQLite format 3\x00" +
+					agyProtoToolRecord("read_file", `{"Path":"/repo/skills/golang/SKILL.md","StartLine":1,"EndLine":50}`) +
+					"\x00" +
+					agyProtoToolRecord("view_file", `{"AbsolutePath":"/home/u/.gemini/config/skills/fyr-auto/SKILL.md"}`) +
+					"\x00",
+			},
+			skills: []string{"golang", "fyr-auto"},
+			want:   []string{"fyr-auto", "golang"},
+		},
+		{
 			name: "multi-skill any-match when only one loaded",
 			files: map[string]string{
-				"main.db": "SQLite format 3\x00{\"Path\":\"/repo/skills/golang/SKILL.md\"}\x00",
+				"main.db": "SQLite format 3\x00{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/skills/golang/SKILL.md\"}}\x00",
 			},
 			skills: []string{"fyr-auto", "golang"},
 			want:   []string{"golang"},
@@ -97,8 +133,8 @@ func TestCheckSkillLoadedStructuredToolKeys(t *testing.T) {
 		{
 			name: "multi-skill across multiple DBs sorted and deduplicated",
 			files: map[string]string{
-				"a.db": "SQLite format 3\x00{\"Path\":\"/repo/skills/golang/SKILL.md\"}\x00",
-				"b.db": "SQLite format 3\x00{\"AbsolutePath\":\"/repo/skills/fyr-auto/SKILL.md\"}\x00",
+				"a.db": "SQLite format 3\x00{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/skills/golang/SKILL.md\"}}\x00",
+				"b.db": "SQLite format 3\x00{\"name\":\"view_file\",\"args\":{\"AbsolutePath\":\"/repo/skills/fyr-auto/SKILL.md\"}}\x00",
 			},
 			skills: []string{"golang", "fyr-auto", "golang"},
 			want:   []string{"fyr-auto", "golang"},
@@ -142,18 +178,80 @@ func TestCheckSkillLoadedNegativeCases(t *testing.T) {
 		"SQLite format 3\x00<subagents>",
 		"- foo (/x/skills/foo/SKILL.md): desc",
 		"User prompt: please read /x/skills/foo/SKILL.md now",
-		`{"Path":"/x/other.go","Content":"see /x/skills/foo/SKILL.md"}`,
-		`{"Path":"/x/skills/foo-extra/SKILL.md"}`,
-		`{"Path":"/x/skills/foo/other.md"}`,
-		`{"Path":"/x/my-skills/foo/SKILL.md"}`,
+		`{"name":"read_file","args":{"Path":"/x/other.go","Content":"see /x/skills/foo/SKILL.md"}}`,
+		`{"name":"read_file","args":{"Path":"/x/skills/foo-extra/SKILL.md"}}`,
+		`{"name":"read_file","args":{"Path":"/x/skills/foo/other.md"}}`,
+		`{"name":"read_file","args":{"Path":"/x/my-skills/foo/SKILL.md"}}`,
 	}, "\n"), 0o600)
-	put(t, filepath.Join(conv, "main.db-wal"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
-	put(t, filepath.Join(conv, "main.db-shm"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
-	put(t, filepath.Join(conv, "notes.txt"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+	put(t, filepath.Join(conv, "main.db-wal"), `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
+	put(t, filepath.Join(conv, "main.db-shm"), `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
+	put(t, filepath.Join(conv, "notes.txt"), `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
 
 	got, notes := CheckSkillLoaded(sb, []string{"foo"})
 	if len(got) != 0 || len(notes) != 0 {
 		t.Errorf("negative fixtures matched: got=%v notes=%v", got, notes)
+	}
+
+	// Context-requiring negative cases: bare Path, prompt text, assistant prose,
+	// non-read tools, and adjacent separate records must NOT attribute skill_loaded.
+	falsePositiveFixtures := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "bare Path object without tool call context",
+			body: "SQLite format 3\x00{\"Path\":\"/x/skills/foo/SKILL.md\"}\x00",
+		},
+		{
+			name: "prompt text mentioning read_file and raw Path JSON snippet",
+			body: "SQLite format 3\x00User prompt: call read_file with {\"Path\":\"/x/skills/foo/SKILL.md\"}\x00",
+		},
+		{
+			name: "prompt JSON message with escaped Path snippet",
+			body: `SQLite format 3` + "\x00" + `{"role":"user","text":"Invoke read_file {\"Path\":\"/x/skills/foo/SKILL.md\"}"}` + "\x00",
+		},
+		{
+			name: "assistant prose quoting view_file and file_path snippet",
+			body: "SQLite format 3\x00Assistant prose: you could run view_file {\"file_path\":\"/x/skills/foo/SKILL.md\"} later\x00",
+		},
+		{
+			name: "assistant JSON prose with escaped read_file tool snippet",
+			body: `SQLite format 3` + "\x00" + `{"role":"assistant","content":"Example: {\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}"}` + "\x00",
+		},
+		{
+			name: "non-read write_file tool payload JSON",
+			body: "SQLite format 3\x00{\"name\":\"write_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\",\"Content\":\"read_file\"}}\x00",
+		},
+		{
+			name: "non-read edit_file tool payload JSON",
+			body: "SQLite format 3\x00{\"name\":\"edit_file\",\"args\":{\"file_path\":\"/x/skills/foo/SKILL.md\",\"Target\":\"a\",\"Replacement\":\"b\"}}\x00",
+		},
+		{
+			name: "non-read run_command payload quoting Path JSON",
+			body: `SQLite format 3` + "\x00" + `{"name":"run_command","args":{"CommandLine":"echo '{\"Path\":\"/x/skills/foo/SKILL.md\"}'"}}` + "\x00",
+		},
+		{
+			name: "non-read protobuf write_file step",
+			body: "SQLite format 3\x00" + agyProtoToolRecord("write_file", `{"Path":"/x/skills/foo/SKILL.md"}`) + "\x00",
+		},
+		{
+			name: "separate read_file record adjacent to edit_file record",
+			body: "SQLite format 3\x00{\"name\":\"read_file\",\"args\":{\"Path\":\"/x/other.go\"}}\n{\"name\":\"edit_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}\x00",
+		},
+		{
+			name: "separate protobuf read_file adjacent to bare Path",
+			body: "SQLite format 3\x00" + agyProtoToolRecord("read_file", `{"Path":"/x/other.go"}`) + "\x00{\"Path\":\"/x/skills/foo/SKILL.md\"}\x00",
+		},
+	}
+	for _, tc := range falsePositiveFixtures {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sbFP := t.TempDir()
+			put(t, filepath.Join(sbFP, ".gemini", "antigravity-cli", "conversations", "main.db"), tc.body, 0o600)
+			if gotFP, notesFP := CheckSkillLoaded(sbFP, []string{"foo"}); len(gotFP) != 0 || len(notesFP) != 0 {
+				t.Errorf("false positive for %s: got=%v notes=%v", tc.name, gotFP, notesFP)
+			}
+		})
 	}
 
 	gotBad, notesBad := CheckSkillLoaded(sb, []string{"../evil"})
@@ -165,7 +263,7 @@ func TestCheckSkillLoadedNegativeCases(t *testing.T) {
 func TestCheckSkillLoadedOversizedDB(t *testing.T) {
 	sb := t.TempDir()
 	conv := filepath.Join(sb, ".gemini", "antigravity-cli", "conversations")
-	put(t, filepath.Join(conv, "big.db"), `SQLite format 3\x00{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+	put(t, filepath.Join(conv, "big.db"), "SQLite format 3\x00{\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}", 0o600)
 	orig := maxScan
 	maxScan = 8
 	t.Cleanup(func() { maxScan = orig })
@@ -184,7 +282,7 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 	sb := t.TempDir()
 	conv := filepath.Join(sb, ".gemini", "antigravity-cli", "conversations")
 	target := filepath.Join(t.TempDir(), "real.db")
-	put(t, target, `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+	put(t, target, `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
 	if err := os.MkdirAll(conv, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +316,7 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 		}
 		sb2 := t.TempDir()
 		locked := filepath.Join(sb2, ".gemini", "antigravity-cli", "conversations", "locked.db")
-		put(t, locked, `{"Path":"/x/skills/foo/SKILL.md"}`, 0o000)
+		put(t, locked, `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o000)
 		t.Cleanup(func() { _ = os.Chmod(locked, 0o600) })
 
 		got2, notes2 := CheckSkillLoaded(sb2, []string{"foo"})
@@ -233,7 +331,7 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 	t.Run("symlink conversations dir", func(t *testing.T) {
 		sb3 := t.TempDir()
 		realConv := t.TempDir()
-		put(t, filepath.Join(realConv, "main.db"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+		put(t, filepath.Join(realConv, "main.db"), `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
 		cliDir := filepath.Join(sb3, ".gemini", "antigravity-cli")
 		if err := os.MkdirAll(cliDir, 0o755); err != nil {
 			t.Fatal(err)
@@ -253,7 +351,7 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 	t.Run("symlink dot-gemini dir outside sandbox", func(t *testing.T) {
 		sb4 := t.TempDir()
 		outside := t.TempDir()
-		put(t, filepath.Join(outside, "antigravity-cli", "conversations", "main.db"), `{"Path":"/x/skills/foo/SKILL.md"}`, 0o600)
+		put(t, filepath.Join(outside, "antigravity-cli", "conversations", "main.db"), `{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`, 0o600)
 		if err := os.Symlink(outside, filepath.Join(sb4, ".gemini")); err != nil {
 			t.Fatal(err)
 		}

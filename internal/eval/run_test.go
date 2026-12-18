@@ -230,7 +230,7 @@ func TestRunDarwinKeychainLogin(t *testing.T) {
 func TestRunExpectSkills(t *testing.T) {
 	t.Run("omitted leaves SkillLoaded false and output clean", func(t *testing.T) {
 		r := newRig(t)
-		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"Path":"/repo/skills/fyr-auto/SKILL.md"}\000' > "$d/main.db"`
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"name":"read_file","args":{"Path":"/repo/skills/fyr-auto/SKILL.md"}}\000' > "$d/main.db"`
 		x := one(t, r.run(named("ok", "p", check)))
 		wantVerdict(t, x, StatusPass)
 		if x.SkillLoaded || len(x.LoadedSkills) != 0 {
@@ -242,7 +242,7 @@ func TestRunExpectSkills(t *testing.T) {
 		r := newRig(t)
 		o := r.opts()
 		o.ExpectSkills = []string{"golang", "fyr-auto"}
-		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000<subagents>\n{"Path":"/repo/.agents/skills/fyr-auto/SKILL.md"}\000' > "$d/main.db"`
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000<subagents>\n{"name":"read_file","args":{"Path":"/repo/.agents/skills/fyr-auto/SKILL.md"}}\000' > "$d/main.db"`
 		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
@@ -279,7 +279,7 @@ func TestRunExpectSkills(t *testing.T) {
 		t.Cleanup(func() { maxScan = orig })
 		o := r.opts()
 		o.ExpectSkills = []string{"fyr-auto"}
-		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"Path":"/repo/skills/fyr-auto/SKILL.md"}\000' > "$d/bad%s.db"`
+		check := `d="$SB/.gemini/antigravity-cli/conversations"; mkdir -p "$d"; printf 'SQLite format 3\000{"name":"read_file","args":{"Path":"/repo/skills/fyr-auto/SKILL.md"}}\000' > "$d/bad%s.db"`
 		res, err := Run(context.Background(), o, []Row{named("ok", "p", check)})
 		if err != nil {
 			t.Fatalf("Run: %v", err)
@@ -330,7 +330,7 @@ func TestRunExpectSkills(t *testing.T) {
 	t.Run("replaced sandbox skips CheckSkillLoaded", func(t *testing.T) {
 		r := newRig(t)
 		r.unconfined = true
-		put(t, filepath.Join(r.real, ".gemini", "antigravity-cli", "conversations", "main.db"), `{"Path":"/x/skills/fyr-auto/SKILL.md"}`, 0o600)
+		put(t, filepath.Join(r.real, ".gemini", "antigravity-cli", "conversations", "main.db"), `{"name":"read_file","args":{"Path":"/x/skills/fyr-auto/SKILL.md"}}`, 0o600)
 		r.on("swap", r.real)
 		o := r.opts()
 		o.ExpectSkills = []string{"fyr-auto"}

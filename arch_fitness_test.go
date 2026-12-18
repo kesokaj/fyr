@@ -1,10 +1,13 @@
 package fyr
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -16,7 +19,32 @@ import (
 	"testing"
 )
 
-const fyrModulePath = "github.com/kesokaj/fyr"
+const (
+	fyrModulePath      = "github.com/kesokaj/fyr"
+	defaultFileLOCCeil = 600
+)
+
+// fileLOCCeilingTable grandfathers existing non-test .go and workflows/*.py
+// files above defaultFileLOCCeil (600 LOC). Ceiling ratchet: shrinking or
+// removing entries passes; unlisted >600-LOC files or growth above ceiling fail.
+// workflows/phase_loop.py holds ceiling 1050 during Wave 1 before Phase 2 tightens.
+const fileLOCCeilingTable = `
+	cmd/fyr/help_text.go=684
+	cmd/fyr/verb_auto.go=736
+	cmd/fyr/verb_gc.go=665
+	internal/auto/proposal_dedupe.go=613
+	internal/brain/export_sync.go=659
+	internal/check/flags_ast.go=627
+	internal/dream/todo_log_sync.go=610
+	internal/hooks/guard/hook_bash_guard.go=1310
+	internal/hooks/guard/hook_bash_relay.go=612
+	internal/hooks/guard/hook_pretool_nudge.go=941
+	internal/isolate/guard.go=606
+	workflows/audit_parallel.py=1029
+	workflows/fyr_workflow_lib.py=1838
+	workflows/phase_loop.py=1050
+	workflows/release_gate.py=1175
+`
 
 var (
 	leafPackages = map[string]bool{
@@ -322,4 +350,137 @@ func TestNoNewInitOrDuplicateHelpersBites(t *testing.T) {
 	if len(inits) != 0 || len(dups) != 0 {
 		t.Fatalf("same-package helpers flagged: inits=%v dups=%v", inits, dups)
 	}
+}
+
+// TestGoModNoToolchainDirective enforces AGENTS.md / ADR-029: go.mod must not
+// contain a non-comment toolchain directive.
+func TestGoModNoToolchainDirective(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	for _, msg := range goModToolchainFindings(string(data)) {
+		t.Error(msg)
+	}
+	t.Run("rejects_synthetic_toolchain_directive", func(t *testing.T) {
+		t.Parallel()
+		clean := "module example.com/clean\n\ngo 1.24.4\n// toolchain go1.99.0\n"
+		if msgs := goModToolchainFindings(clean); len(msgs) != 0 {
+			t.Fatalf("clean go.mod flagged: %v", msgs)
+		}
+		bad := "module example.com/bad\n\ngo 1.24.4\n\ntoolchain go1.99.0\n"
+		msgs := goModToolchainFindings(bad)
+		if len(msgs) != 1 || !strings.Contains(msgs[0], "toolchain go1.99.0") {
+			t.Fatalf("bad go.mod findings = %v, want 1 finding mentioning toolchain go1.99.0", msgs)
+		}
+	})
+}
+
+func goModToolchainFindings(content string) []string {
+	var msgs []string
+	for i, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "//") {
+			continue
+		}
+		if strings.HasPrefix(line, "toolchain ") || strings.HasPrefix(line, "toolchain\t") || line == "toolchain" {
+			msgs = append(msgs, fmt.Sprintf("go.mod:%d: forbidden toolchain directive %q (ADR-029)", i+1, line))
+		}
+	}
+	return msgs
+}
+
+// TestFileLOCCeilingRatchet enforces the 600-LOC file ceiling on all non-test
+// .go files and workflows/*.py files, using fileLOCCeilingTable as a strict
+// grandfather ratchet (shrinking/removal passes; unlisted >600 LOC or growth
+// above a grandfathered ceiling fails).
+func TestFileLOCCeilingRatchet(t *testing.T) {
+	t.Parallel()
+	requireGitCheckout(t)
+	files := append(guardedGoFiles(t), guardedWorkflowPyFiles(t)...)
+	if len(files) == 0 {
+		t.Fatal("git lists no guarded .go or workflows/*.py files")
+	}
+	got := make(map[string]int, len(files))
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		got[f] = countFileLines(data)
+	}
+	ceilings := parseCeilingTable(t, fileLOCCeilingTable)
+	for _, msg := range fileLOCCeilingFindings(got, defaultFileLOCCeil, ceilings) {
+		t.Error(msg)
+	}
+	t.Run("catches_unlisted_and_grown_files", testFileLOCCeilingRatchetBites)
+}
+
+func testFileLOCCeilingRatchetBites(t *testing.T) {
+	t.Parallel()
+	ceilings := map[string]int{"big.go": 700, "gone.py": 800}
+	clean := map[string]int{"ok.go": 600, "big.go": 650}
+	if msgs := fileLOCCeilingFindings(clean, defaultFileLOCCeil, ceilings); len(msgs) != 0 {
+		t.Fatalf("clean/shrunk files flagged: %v", msgs)
+	}
+	bad := map[string]int{"unlisted.go": 601, "big.go": 701, "workflows/new.py": 605}
+	got := fileLOCCeilingFindings(bad, defaultFileLOCCeil, ceilings)
+	if len(got) != 3 {
+		t.Fatalf("bad LOC findings (%d) = %v, want 3", len(got), got)
+	}
+	for _, want := range []string{"big.go", "unlisted.go", "workflows/new.py"} {
+		if !slices.ContainsFunc(got, func(m string) bool { return strings.Contains(m, want) }) {
+			t.Errorf("missing expected LOC finding for %q in %v", want, got)
+		}
+	}
+}
+
+func guardedWorkflowPyFiles(t *testing.T) []string {
+	t.Helper()
+	out, err := exec.Command("git", "ls-files", "-z", "-co", "--exclude-standard", "--", "workflows/*.py").Output()
+	if err != nil {
+		t.Fatalf("git ls-files workflows/*.py: %v", err)
+	}
+	var files []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p == "" {
+			continue
+		}
+		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+			continue
+		} else if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		files = append(files, p)
+	}
+	return files
+}
+
+func countFileLines(data []byte) int {
+	if len(data) == 0 {
+		return 0
+	}
+	n := bytes.Count(data, []byte{'\n'})
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+func fileLOCCeilingFindings(got map[string]int, defaultCeiling int, ceiling map[string]int) []string {
+	var msgs []string
+	for file, loc := range got {
+		if maxLOC, ok := ceiling[file]; ok {
+			if loc > maxLOC {
+				msgs = append(msgs, fmt.Sprintf("%s has %d LOC (grandfathered ceiling %d): split before growing", file, loc, maxLOC))
+			}
+			continue
+		}
+		if loc > defaultCeiling {
+			msgs = append(msgs, fmt.Sprintf("%s has %d LOC (default ceiling %d): split into cohesive files", file, loc, defaultCeiling))
+		}
+	}
+	sort.Strings(msgs)
+	return msgs
 }

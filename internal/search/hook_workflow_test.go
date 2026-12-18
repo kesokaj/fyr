@@ -359,7 +359,7 @@ func TestV910Clamp(t *testing.T) {
 		t.Helper()
 		req, _ := json.Marshal(map[string]any{"conversationId": conv, "workspacePaths": []string{dir}, "toolCall": map[string]any{"name": "read_file", "args": args}})
 		var out bytes.Buffer
-		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req)}, &out); err != nil {
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
 			t.Fatalf("pre-tool-use: %v", err)
 		}
 		var dec HookDecisionOutput

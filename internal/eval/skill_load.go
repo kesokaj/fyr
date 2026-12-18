@@ -1,6 +1,7 @@
 package eval
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -224,10 +225,156 @@ func readConversationDBBytes(convRoot *os.Root, displayPath, name string) ([]byt
 	return b, ""
 }
 
+const maxSkillRecordWindow = 4096
+
+var (
+	readToolKeyValueRe = regexp.MustCompile(`^"(?:name|tool|tool_name|toolName)"\s*:\s*"(?:read_file|view_file)"`)
+	argsPropPrefixRe   = regexp.MustCompile(`"(?:args|arguments|input|params|tool_input)"\s*:\s*$`)
+	protoReadFileTag   = []byte("\x12\x09read_file")
+	protoViewFileTag   = []byte("\x12\x09view_file")
+)
+
 func matchSkillMatchers(b []byte, matchers []skillMatcher, found map[string]bool) {
 	for _, m := range matchers {
-		if !found[m.slug] && m.re.Match(b) {
-			found[m.slug] = true
+		if found[m.slug] {
+			continue
+		}
+		for _, loc := range m.re.FindAllIndex(b, -1) {
+			if hasReadToolCallContext(b, loc[0], loc[1]) {
+				found[m.slug] = true
+				break
+			}
 		}
 	}
+}
+
+func hasReadToolCallContext(b []byte, matchStart, matchEnd int) bool {
+	if matchStart > 0 && b[matchStart-1] == '\\' {
+		return false
+	}
+	argsStart, argsEnd, ok := enclosingJSONObject(b, matchStart, matchEnd)
+	if !ok {
+		return false
+	}
+	if hasProtoReadToolPrefix(b, argsStart, argsEnd-argsStart+1) {
+		return true
+	}
+	if hasTopLevelReadToolName(b, argsStart, argsEnd, -1, -1) {
+		return true
+	}
+	prefixStart := max(0, argsStart-64)
+	if idx := bytes.LastIndexByte(b[prefixStart:argsStart], 0); idx >= 0 {
+		prefixStart += idx + 1
+	}
+	if !argsPropPrefixRe.Match(b[prefixStart:argsStart]) {
+		return false
+	}
+	parentStart, parentEnd, ok := enclosingJSONObject(b, argsStart, argsEnd+1)
+	if !ok {
+		return false
+	}
+	return hasTopLevelReadToolName(b, parentStart, parentEnd, argsStart, argsEnd)
+}
+
+func hasProtoReadToolPrefix(b []byte, argsStart, argsLen int) bool {
+	var vbuf [10]byte
+	n := encodeProtoVarint(vbuf[:0], argsLen)
+	prefixLen := 1 + len(n)
+	if argsStart < prefixLen || b[argsStart-prefixLen] != 0x1a {
+		return false
+	}
+	if !bytes.Equal(b[argsStart-len(n):argsStart], n) {
+		return false
+	}
+	toolEnd := argsStart - prefixLen
+	return bytes.HasSuffix(b[:toolEnd], protoReadFileTag) || bytes.HasSuffix(b[:toolEnd], protoViewFileTag)
+}
+
+func encodeProtoVarint(dst []byte, v int) []byte {
+	for v >= 0x80 {
+		dst = append(dst, byte(v)|0x80)
+		v >>= 7
+	}
+	return append(dst, byte(v))
+}
+
+func enclosingJSONObject(b []byte, innerStart, innerEnd int) (int, int, bool) {
+	winStart := max(0, innerStart-maxSkillRecordWindow)
+	if idx := bytes.LastIndexByte(b[winStart:innerStart], 0); idx >= 0 {
+		winStart += idx + 1
+	}
+	winEnd := min(len(b), innerEnd+maxSkillRecordWindow)
+	if idx := bytes.IndexByte(b[innerEnd:winEnd], 0); idx >= 0 {
+		winEnd = innerEnd + idx
+	}
+	for pos := innerStart - 1; pos >= winStart; pos-- {
+		if b[pos] != '{' {
+			continue
+		}
+		end, atDepth1, closed := scanJSONObject(b, pos, winEnd, innerStart)
+		if !closed || end < innerStart {
+			continue
+		}
+		if end >= innerEnd && atDepth1 {
+			return pos, end, true
+		}
+		return 0, 0, false
+	}
+	return 0, 0, false
+}
+
+func advanceJSONString(b []byte, start, limit int) int {
+	for i := start + 1; i < limit; i++ {
+		if b[i] == '\\' && i+1 < limit && (b[i+1] == '"' || b[i+1] == '\\') {
+			i++
+			continue
+		}
+		if b[i] == '"' {
+			return i
+		}
+	}
+	return limit - 1
+}
+
+func scanJSONObject(b []byte, openPos, limit, target int) (end int, targetAtDepth1 bool, closed bool) {
+	depth := 0
+	for i := openPos; i < limit; i++ {
+		if i == target {
+			targetAtDepth1 = depth == 1
+		}
+		switch b[i] {
+		case '"':
+			i = advanceJSONString(b, i, limit)
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i, targetAtDepth1, true
+			}
+		}
+	}
+	return 0, false, false
+}
+
+func hasTopLevelReadToolName(b []byte, objStart, objEnd, skipStart, skipEnd int) bool {
+	depth := 1
+	for i := objStart + 1; i < objEnd; i++ {
+		if skipStart >= 0 && i == skipStart {
+			i = skipEnd
+			continue
+		}
+		switch b[i] {
+		case '"':
+			if depth == 1 && readToolKeyValueRe.Match(b[i:objEnd]) {
+				return true
+			}
+			i = advanceJSONString(b, i, objEnd)
+		case '{':
+			depth++
+		case '}':
+			depth--
+		}
+	}
+	return false
 }

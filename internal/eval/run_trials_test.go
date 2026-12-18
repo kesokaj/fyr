@@ -151,7 +151,7 @@ func TestRunSkillCheckedTriState(t *testing.T) {
 		r := newRig(t)
 		o := r.opts()
 		o.ExpectSkills = []string{"golang"}
-		loadedSetup := `mkdir -p "$HOME/.gemini/antigravity-cli/conversations" && printf '{"Path":"/x/skills/golang/SKILL.md"}\n' > "$HOME/.gemini/antigravity-cli/conversations/main.db"`
+		loadedSetup := `mkdir -p "$HOME/.gemini/antigravity-cli/conversations" && printf '{"name":"read_file","args":{"Path":"/x/skills/golang/SKILL.md"}}\n' > "$HOME/.gemini/antigravity-cli/conversations/main.db"`
 		rows := []Row{
 			{ID: "loaded", Setup: loadedSetup, Prompt: "p", Check: "true", Grants: "named"},
 			{ID: "missed", Prompt: "p", Check: "true", Grants: "named"},
