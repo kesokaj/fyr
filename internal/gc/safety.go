@@ -17,10 +17,9 @@ import (
 
 // Safety bounds and lock TTLs.
 const (
-	MaxMtimeDepth  = 16
-	ReleaseLockTTL = 2 * time.Hour
-
 	gcMaxRemoveDepth = 64
+	MaxMtimeDepth    = gcMaxRemoveDepth
+	ReleaseLockTTL   = 2 * time.Hour
 )
 
 var gcReleaseLockNames = [2]string{"release.lock", "preflight.lock"}
@@ -248,7 +247,8 @@ func gcStepRootVerified(parent *os.Root, seg string, fi os.FileInfo) (*os.Root, 
 }
 
 // MaxMtimeRecursive computes the latest modification time under path using Lstat and
-// verified os.Root handles, never following symlinks, capped at MaxMtimeDepth (16).
+// verified os.Root handles, never following symlinks. Fails closed with an error if
+// directory depth exceeds MaxMtimeDepth (64).
 func MaxMtimeRecursive(targetPath string) (time.Time, error) {
 	if strings.TrimSpace(targetPath) == "" {
 		return time.Time{}, errors.New("mtime path required")
@@ -269,8 +269,8 @@ func MaxMtimeRecursive(targetPath string) (time.Time, error) {
 }
 
 func gcMaxMtimeAt(r *os.Root, best time.Time, depth int) (time.Time, error) {
-	if depth >= MaxMtimeDepth {
-		return best, nil
+	if depth > MaxMtimeDepth {
+		return time.Time{}, fmt.Errorf("directory depth exceeded %d", MaxMtimeDepth)
 	}
 	entries, err := fs.ReadDir(r.FS(), ".")
 	if err != nil {
@@ -294,8 +294,11 @@ func gcMaxMtimeEntry(parent *os.Root, name string, depth int) (time.Time, error)
 		return time.Time{}, err
 	}
 	best := info.ModTime()
-	if !info.IsDir() || depth >= MaxMtimeDepth {
+	if !info.IsDir() {
 		return best, nil
+	}
+	if depth > MaxMtimeDepth {
+		return time.Time{}, fmt.Errorf("directory depth exceeded %d", MaxMtimeDepth)
 	}
 	subRoot, err := gcStepRootVerified(parent, name, info)
 	if err != nil {

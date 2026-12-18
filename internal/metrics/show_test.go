@@ -547,7 +547,7 @@ func TestShowTagCohortSecondsZeroNullAndSandboxFilter(t *testing.T) {
 	cutoff := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	now := cutoff.AddDate(0, 0, 5)
 	preSec := cutoff.Add(-48 * time.Hour).Unix()    // 10-digit epoch seconds -> 2026-11-08
-	postSec := cutoff.Add(2 * time.Hour).Unix()     // 10-digit epoch seconds after cutoff (excluded from Pre)
+	postSec := cutoff.Add(2 * time.Hour).Unix()     // 10-digit epoch seconds after cutoff (included in Post, excluded from Pre)
 	postMS := cutoff.Add(3 * time.Hour).UnixMilli() // 13-digit epoch ms in Post
 	preSBMS := cutoff.Add(-72 * time.Hour).UnixMilli()
 	postSBMS := cutoff.Add(4 * time.Hour).UnixMilli()
@@ -589,8 +589,8 @@ func TestShowTagCohortSecondsZeroNullAndSandboxFilter(t *testing.T) {
 	if sum.TagCohort.Pre.Sessions != 1 || sum.TagCohort.Pre.Since != "2026-11-08" {
 		t.Fatalf("Pre cohort = %+v, want sessions=1 since=2026-11-08", sum.TagCohort.Pre)
 	}
-	if sum.TagCohort.Post.Sessions != 1 {
-		t.Fatalf("Post cohort = %+v, want sessions=1 (sandbox excluded)", sum.TagCohort.Post)
+	if sum.TagCohort.Post.Sessions != 2 {
+		t.Fatalf("Post cohort = %+v, want sessions=2 (POST_SEC + POST_MS, sandbox excluded)", sum.TagCohort.Post)
 	}
 
 	withSB, err := s.Show(ShowOptions{Home: home, Since: cutoff, Now: now, SinceTag: "v9.6.3", IncludeSandboxes: true})
@@ -600,7 +600,7 @@ func TestShowTagCohortSecondsZeroNullAndSandboxFilter(t *testing.T) {
 	if withSB.TagCohort.Pre.Sessions != 2 || withSB.TagCohort.Pre.Since != "2026-11-07" {
 		t.Fatalf("IncludeSandboxes Pre cohort = %+v, want sessions=2 since=2026-11-07", withSB.TagCohort.Pre)
 	}
-	if withSB.TagCohort.Post.Sessions != 2 {
-		t.Fatalf("IncludeSandboxes Post cohort = %+v, want sessions=2", withSB.TagCohort.Post)
+	if withSB.TagCohort.Post.Sessions != 3 {
+		t.Fatalf("IncludeSandboxes Post cohort = %+v, want sessions=3 (POST_SEC + POST_MS + POST_SB)", withSB.TagCohort.Post)
 	}
 }

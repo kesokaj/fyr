@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -8,6 +9,14 @@ import (
 
 	"github.com/kesokaj/fyr/internal/search"
 )
+
+type sqlQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func exportTSMSExpr(raw string) string {
+	return `(CASE WHEN ` + raw + ` >= 100000000 AND ` + raw + ` < 100000000000 THEN ` + raw + ` * 1000 ELSE ` + raw + ` END)`
+}
 
 // SanitizedMetricsExport carries portable, secret-free metrics rows filtered by
 // repo_id and optional since window (ADR-531). It never includes meta.salt,
@@ -122,51 +131,78 @@ type SanitizedTurnVet struct {
 	CreatedAt         int64  `json:"created_at"`
 }
 
-// ExportSanitizedState exports portable metrics rows from s, stripping salts,
-// command hashes, secrets, and local paths, filtered by repoID and optional since.
+// ExportSanitizedState exports portable metrics rows from s inside a single
+// DEFERRED read snapshot transaction, stripping salts, command hashes, secrets,
+// and local paths, filtered by repoID and optional since.
 func ExportSanitizedState(s *Store, repoID string, since time.Time) (SanitizedMetricsExport, error) {
 	if s == nil || s.db == nil {
 		return SanitizedMetricsExport{}, errors.New("metrics: nil store")
 	}
-	repoID = strings.TrimSpace(repoID)
+	ctx := context.Background()
+	c, err := s.db.Conn(ctx)
+	if err != nil {
+		return SanitizedMetricsExport{}, err
+	}
+	defer c.Close()
+	if _, err := c.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+		return SanitizedMetricsExport{}, err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = c.ExecContext(ctx, `ROLLBACK`)
+		}
+	}()
+	out, err := exportSanitizedStateConn(ctx, c, strings.TrimSpace(repoID), since)
+	if err != nil {
+		return SanitizedMetricsExport{}, err
+	}
+	if _, err := c.ExecContext(ctx, `COMMIT`); err != nil {
+		return SanitizedMetricsExport{}, err
+	}
+	committed = true
+	return out, nil
+}
+
+func exportSanitizedStateConn(ctx context.Context, db sqlQueryer, repoID string, since time.Time) (SanitizedMetricsExport, error) {
 	var sinceMS int64
 	if !since.IsZero() {
 		sinceMS = since.UnixMilli()
 	}
 	out := SanitizedMetricsExport{Schema: len(migrations), RepoID: repoID, SinceMS: sinceMS}
-	sess, sids, err := exportSanitizedSessions(s.db, repoID, sinceMS)
+	sess, sids, err := exportSanitizedSessions(ctx, db, repoID, sinceMS)
 	if err != nil {
 		return SanitizedMetricsExport{}, err
 	}
 	out.Sessions = sess
-	if out.Steps, err = exportSanitizedSteps(s.db, sids); err != nil {
+	if out.Steps, err = exportSanitizedSteps(ctx, db, sids); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	if out.Events, err = exportSanitizedEvents(s.db, sids); err != nil {
+	if out.Events, err = exportSanitizedEvents(ctx, db, sids); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	return populateRemainingExport(&out, s, repoID, since, sinceMS)
+	return populateRemainingExport(ctx, &out, db, repoID, since, sinceMS)
 }
 
-func populateRemainingExport(out *SanitizedMetricsExport, s *Store, repoID string, since time.Time, sinceMS int64) (SanitizedMetricsExport, error) {
+func populateRemainingExport(ctx context.Context, out *SanitizedMetricsExport, db sqlQueryer, repoID string, since time.Time, sinceMS int64) (SanitizedMetricsExport, error) {
 	var err error
-	if out.Trials, err = exportSanitizedTrials(s.db, repoID, sinceMS); err != nil {
+	if out.Trials, err = exportSanitizedTrials(ctx, db, repoID, sinceMS); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	if out.TurnVets, err = exportSanitizedTurnVets(s.db, repoID, sinceMS); err != nil {
+	if out.TurnVets, err = exportSanitizedTurnVets(ctx, db, repoID, sinceMS); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	if out.SessionRatings, err = exportSanitizedRatings(s.db, repoID, sinceMS); err != nil {
+	if out.SessionRatings, err = exportSanitizedRatings(ctx, db, repoID, sinceMS); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	if out.JudgeVerdicts, err = exportSanitizedVerdicts(s.db, repoID, sinceMS); err != nil {
+	if out.JudgeVerdicts, err = exportSanitizedVerdicts(ctx, db, repoID, sinceMS); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
-	if out.OrchestrationRuns, err = exportSanitizedOrchestrationRuns(s.db, repoID, since); err != nil {
+	if out.OrchestrationRuns, err = exportSanitizedOrchestrationRuns(ctx, db, repoID, since); err != nil {
 		return SanitizedMetricsExport{}, err
 	}
 	if repoID == "" {
-		runs, err := s.QueryBackgroundRuns(since, time.Time{})
+		runs, err := queryBackgroundRuns(ctx, db, since, time.Time{})
 		if err != nil {
 			return SanitizedMetricsExport{}, err
 		}
@@ -186,7 +222,7 @@ func populateRemainingExport(out *SanitizedMetricsExport, s *Store, repoID strin
 	return *out, nil
 }
 
-func exportSanitizedSessions(db *sql.DB, repoID string, sinceMS int64) ([]SanitizedSession, map[string]bool, error) {
+func exportSanitizedSessions(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]SanitizedSession, map[string]bool, error) {
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -194,7 +230,8 @@ func exportSanitizedSessions(db *sql.DB, repoID string, sinceMS int64) ([]Saniti
 		args = append(args, repoID)
 	}
 	if sinceMS > 0 {
-		conds = append(conds, `(COALESCE(ended_at, started_at, 0) >= ? OR (run IS NOT NULL AND run IN (SELECT run FROM trials WHERE started_at >= ?)))`)
+		tsExpr := exportTSMSExpr(`COALESCE(ended_at, started_at, 0)`)
+		conds = append(conds, `(`+tsExpr+` >= ? OR (run IS NOT NULL AND run IN (SELECT run FROM trials WHERE started_at >= ?)))`)
 		args = append(args, sinceMS, sinceMS)
 	}
 	q := `SELECT id, COALESCE(vendor, ''), COALESCE(repo_id, ''), COALESCE(parent_id, ''), COALESCE(agent_type, ''), COALESCE(model, ''), COALESCE(label, ''), COALESCE(outcome, ''), COALESCE(run, ''), started_at, ended_at, cost_usd, duration_ms FROM sessions`
@@ -202,11 +239,11 @@ func exportSanitizedSessions(db *sql.DB, repoID string, sinceMS int64) ([]Saniti
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY id`
-	return scanSanitizedSessions(db, q, args)
+	return scanSanitizedSessions(ctx, db, q, args)
 }
 
-func scanSanitizedSessions(db *sql.DB, q string, args []any) ([]SanitizedSession, map[string]bool, error) {
-	rows, err := db.Query(q, args...)
+func scanSanitizedSessions(ctx context.Context, db sqlQueryer, q string, args []any) ([]SanitizedSession, map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -242,11 +279,11 @@ func scanSanitizedSessions(db *sql.DB, q string, args []any) ([]SanitizedSession
 	return out, sids, rows.Err()
 }
 
-func exportSanitizedSteps(db *sql.DB, sids map[string]bool) ([]SanitizedStep, error) {
+func exportSanitizedSteps(ctx context.Context, db sqlQueryer, sids map[string]bool) ([]SanitizedStep, error) {
 	if len(sids) == 0 {
 		return nil, nil
 	}
-	rows, err := db.Query(`SELECT session_id, ext_id, ts, COALESCE(kind, ''), COALESCE(tool, ''), COALESCE(skill, ''), COALESCE(target_kind, ''), is_error, denied, tok_in, tok_out, cache_read, cache_write, context, started_ms, ended_ms, wait_ms FROM steps ORDER BY session_id, ext_id`)
+	rows, err := db.QueryContext(ctx, `SELECT session_id, ext_id, ts, COALESCE(kind, ''), COALESCE(tool, ''), COALESCE(skill, ''), COALESCE(target_kind, ''), is_error, denied, tok_in, tok_out, cache_read, cache_write, context, started_ms, ended_ms, wait_ms FROM steps ORDER BY session_id, ext_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -275,11 +312,11 @@ func exportSanitizedSteps(db *sql.DB, sids map[string]bool) ([]SanitizedStep, er
 	return out, rows.Err()
 }
 
-func exportSanitizedEvents(db *sql.DB, sids map[string]bool) ([]SanitizedEvent, error) {
+func exportSanitizedEvents(ctx context.Context, db sqlQueryer, sids map[string]bool) ([]SanitizedEvent, error) {
 	if len(sids) == 0 {
 		return nil, nil
 	}
-	rows, err := db.Query(`SELECT session_id, COALESCE(ts, 0), COALESCE(kind, ''), COALESCE(ref, ''), COALESCE(value, '') FROM events ORDER BY session_id, kind, ref`)
+	rows, err := db.QueryContext(ctx, `SELECT session_id, COALESCE(ts, 0), COALESCE(kind, ''), COALESCE(ref, ''), COALESCE(value, '') FROM events ORDER BY session_id, kind, ref`)
 	if err != nil {
 		return nil, err
 	}
@@ -301,7 +338,7 @@ func exportSanitizedEvents(db *sql.DB, sids map[string]bool) ([]SanitizedEvent, 
 	return out, rows.Err()
 }
 
-func exportSanitizedTrials(db *sql.DB, repoID string, sinceMS int64) ([]SanitizedTrial, error) {
+func exportSanitizedTrials(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]SanitizedTrial, error) {
 	cols := schemaTableCols(db, "trials")
 	sel := func(col, def string) string {
 		if cols[col] {
@@ -326,11 +363,11 @@ func exportSanitizedTrials(db *sql.DB, repoID string, sinceMS int64) ([]Sanitize
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY t.started_at, t.run`
-	return scanSanitizedTrials(db, q, args)
+	return scanSanitizedTrials(ctx, db, q, args)
 }
 
-func scanSanitizedTrials(db *sql.DB, q string, args []any) ([]SanitizedTrial, error) {
-	rows, err := db.Query(q, args...)
+func scanSanitizedTrials(ctx context.Context, db sqlQueryer, q string, args []any) ([]SanitizedTrial, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +405,7 @@ func scanSanitizedTrials(db *sql.DB, q string, args []any) ([]SanitizedTrial, er
 	return out, rows.Err()
 }
 
-func exportSanitizedTurnVets(db *sql.DB, repoID string, sinceMS int64) ([]SanitizedTurnVet, error) {
+func exportSanitizedTurnVets(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]SanitizedTurnVet, error) {
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -376,8 +413,7 @@ func exportSanitizedTurnVets(db *sql.DB, repoID string, sinceMS int64) ([]Saniti
 		args = append(args, repoID)
 	}
 	if sinceMS > 0 {
-		tsExpr := `(CASE WHEN created_at >= 100000000 AND created_at < 100000000000 THEN created_at * 1000 ELSE created_at END)`
-		conds = append(conds, tsExpr+` >= ?`)
+		conds = append(conds, exportTSMSExpr(`created_at`)+` >= ?`)
 		args = append(args, sinceMS)
 	}
 	skCol := `''`
@@ -389,11 +425,11 @@ func exportSanitizedTurnVets(db *sql.DB, repoID string, sinceMS int64) ([]Saniti
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY conversation_id, turn_num`
-	return scanSanitizedTurnVets(db, q, args)
+	return scanSanitizedTurnVets(ctx, db, q, args)
 }
 
-func scanSanitizedTurnVets(db *sql.DB, q string, args []any) ([]SanitizedTurnVet, error) {
-	rows, err := db.Query(q, args...)
+func scanSanitizedTurnVets(ctx context.Context, db sqlQueryer, q string, args []any) ([]SanitizedTurnVet, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -416,7 +452,7 @@ func scanSanitizedTurnVets(db *sql.DB, q string, args []any) ([]SanitizedTurnVet
 	return out, rows.Err()
 }
 
-func exportSanitizedRatings(db *sql.DB, repoID string, sinceMS int64) ([]SessionRating, error) {
+func exportSanitizedRatings(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]SessionRating, error) {
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -432,11 +468,11 @@ func exportSanitizedRatings(db *sql.DB, repoID string, sinceMS int64) ([]Session
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY session_id`
-	return scanSanitizedRatings(db, q, args, repoID)
+	return scanSanitizedRatings(ctx, db, q, args, repoID)
 }
 
-func scanSanitizedRatings(db *sql.DB, q string, args []any, filterRepoID string) ([]SessionRating, error) {
-	rows, err := db.Query(q, args...)
+func scanSanitizedRatings(ctx context.Context, db sqlQueryer, q string, args []any, filterRepoID string) ([]SessionRating, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +501,7 @@ func scanSanitizedRatings(db *sql.DB, q string, args []any, filterRepoID string)
 	return out, rows.Err()
 }
 
-func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeVerdictRow, error) {
+func exportSanitizedVerdicts(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]JudgeVerdictRow, error) {
 	cols := schemaTableCols(db, "judge_verdicts")
 	sel := func(col, def string) string {
 		if cols[col] {
@@ -489,11 +525,11 @@ func exportSanitizedVerdicts(db *sql.DB, repoID string, sinceMS int64) ([]JudgeV
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY ts, id`
-	return scanSanitizedVerdicts(db, q, args)
+	return scanSanitizedVerdicts(ctx, db, q, args)
 }
 
-func scanSanitizedVerdicts(db *sql.DB, q string, args []any) ([]JudgeVerdictRow, error) {
-	rows, err := db.Query(q, args...)
+func scanSanitizedVerdicts(ctx context.Context, db sqlQueryer, q string, args []any) ([]JudgeVerdictRow, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -529,13 +565,13 @@ func ptrInt64(n sql.NullInt64) *int64 {
 	return &v
 }
 
-func schemaTableCols(db *sql.DB, table string) map[string]bool {
+func schemaTableCols(db sqlQueryer, table string) map[string]bool {
 	switch table {
 	case "trials", "turn_vets", "orchestration_runs", "background_runs", "judge_verdicts":
 	default:
 		return nil
 	}
-	rows, err := db.Query(`PRAGMA table_info(` + table + `)`)
+	rows, err := db.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
 	if err != nil {
 		return nil
 	}

@@ -155,9 +155,14 @@ func ResolveMetricsHome(o Options, storePath string) string {
 	return ""
 }
 
+func showTSMSExpr(raw string) string {
+	return `(CASE WHEN ` + raw + ` >= 100000000 AND ` + raw + ` < 100000000000 THEN ` + raw + ` * 1000 ELSE ` + raw + ` END)`
+}
+
 // ShowWhere builds the WHERE clause and arguments for sessions matching o in [since, now).
 func ShowWhere(o Options, since, now time.Time) (string, []any) {
-	w := `COALESCE(started_at, ended_at, 0) >= ? AND COALESCE(started_at, ended_at, 0) < ?`
+	tsExpr := showTSMSExpr(`COALESCE(started_at, ended_at, 0)`)
+	w := tsExpr + ` >= ? AND ` + tsExpr + ` < ?`
 	args := []any{since.UnixMilli(), now.UnixMilli()}
 	switch {
 	case o.Label != "":

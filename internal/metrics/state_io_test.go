@@ -1,11 +1,14 @@
 package metrics
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -388,5 +391,159 @@ func TestSuggestedSkills512RoundTripAndCommaTrim(t *testing.T) {
 	}
 	if gotRaw != norm {
 		t.Errorf("imported raw >512 suggested_skills = %q (len %d), want comma-trimmed %q (len %d)", gotRaw, len(gotRaw), norm, len(norm))
+	}
+}
+
+func TestExportSanitizedStateUnixSecondsSinceFilter(t *testing.T) {
+	t.Parallel()
+	src := openT(t, filepath.Join(t.TempDir(), "src.db"))
+	since := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	const repo = "git:github.com/org/sec"
+	oldSec := since.Add(-2 * time.Hour).Unix()
+	curSec := since.Add(2 * time.Hour).Unix()
+	curStartOnlySec := since.Add(3 * time.Hour).Unix()
+	curMS := since.Add(4 * time.Hour).UnixMilli()
+
+	if _, err := src.db.Exec(`INSERT INTO sessions(id, vendor, project_root, repo_id, started_at, ended_at) VALUES
+		('s-old-sec', 'agy', '/p/a', ?, ?, ?),
+		('s-cur-sec', 'agy', '/p/a', ?, ?, ?),
+		('s-start-only-sec', 'agy', '/p/a', ?, ?, NULL),
+		('s-cur-ms', 'agy', '/p/a', ?, ?, ?),
+		('s-zero', 'agy', '/p/a', ?, 0, 0),
+		('s-null', 'agy', '/p/a', ?, NULL, NULL)`,
+		repo, oldSec, oldSec+60,
+		repo, curSec, curSec+60,
+		repo, curStartOnlySec,
+		repo, curMS, curMS+60000,
+		repo, repo,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	exp, err := ExportSanitizedState(src, repo, since)
+	if err != nil {
+		t.Fatalf("ExportSanitizedState: %v", err)
+	}
+	var gotIDs []string
+	for _, s := range exp.Sessions {
+		gotIDs = append(gotIDs, s.ID)
+	}
+	slices.Sort(gotIDs)
+	wantIDs := []string{"s-cur-ms", "s-cur-sec", "s-start-only-sec"}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("exported session IDs = %v, want %v", gotIDs, wantIDs)
+	}
+}
+
+func insertAtomicMetricsBatchT(t *testing.T, s *Store, idx int, ts time.Time) {
+	t.Helper()
+	tx, err := s.db.Begin()
+	if err != nil {
+		t.Fatalf("begin batch %d: %v", idx, err)
+	}
+	ms := ts.UnixMilli()
+	sid := fmt.Sprintf("sess-%03d", idx)
+	run := fmt.Sprintf("run-%03d", idx)
+	oid := fmt.Sprintf("orch-%03d", idx)
+	const repo = "git:github.com/org/snap"
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO sessions(id, vendor, project_root, repo_id, model, outcome, run, started_at, ended_at) VALUES (?, 'agy', '/p', ?, 'gemini-4-neon-high', 'pass', ?, ?, ?)`, []any{sid, repo, run, ms, ms + 1000}},
+		{`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES (?, ?, ?, 'tool', 'Bash')`, []any{sid, sid + ":1", ms}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, 'commit', ?, '')`, []any{sid, ms, sid}},
+		{`INSERT INTO trials(run, label, harness, status, cause, started_at, seconds) VALUES (?, 'eval=s', 'h1', 'pass', '', ?, 5)`, []any{run, ms}},
+		{`INSERT INTO turn_vets(project_root, repo_id, conversation_id, turn_num, intent, gate, score, created_at) VALUES ('/p', ?, ?, 1, 'TASK', 'PROCEED', 90, ?)`, []any{repo, sid, ms}},
+		{`INSERT INTO session_ratings(session_id, project_root, repo_id, evaluated_at, outcome_score, token_efficiency, plan_alignment, skill_action, target_skill, summary) VALUES (?, '/p', ?, ?, 5, 5, 'matched', 'none', '', 'ok')`, []any{sid, repo, ms}},
+		{`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, fallback_reason, criterion_hash, verdict) VALUES (?, '/p', ?, ?, 'claude-opus-5-5-high', '', 'h', 'PASS')`, []any{ms, repo, sid}},
+		{`INSERT INTO background_runs(ts, kind, outcome, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied) VALUES (?, 'dream', 'pass', 100, 1, 0, 0, 0, 0)`, []any{ms}},
+		{`INSERT INTO orchestration_runs(id, ts, kind, project_root, repo_id, status, units, defect_rounds, passed, failed, duration_ms) VALUES (?, ?, 'swarm', '/p', ?, 'COMPLETE', 1, 0, 1, 0, 500)`, []any{oid, ts.UTC().Format(time.RFC3339), repo}},
+	}
+	for _, st := range stmts {
+		if _, err := tx.Exec(st.q, st.args...); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("batch %d exec %q: %v", idx, st.q, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit batch %d: %v", idx, err)
+	}
+}
+
+func TestExportSanitizedStateTransactionalSnapshot(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "snap.db")
+	writer := openT(t, dbPath)
+	reader := openT(t, dbPath)
+	base := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	insertAtomicMetricsBatchT(t, writer, 0, base)
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer close(done)
+		for i := 1; i <= 25; i++ {
+			insertAtomicMetricsBatchT(t, writer, i, base.Add(time.Duration(i)*time.Second))
+		}
+	}()
+
+	exports := 0
+	for {
+		exp, err := ExportSanitizedState(reader, "", time.Time{})
+		if err != nil {
+			t.Fatalf("ExportSanitizedState during concurrent writes: %v", err)
+		}
+		exports++
+		n := len(exp.Sessions)
+		if len(exp.Steps) != n || len(exp.Events) != n || len(exp.Trials) != n ||
+			len(exp.TurnVets) != n || len(exp.SessionRatings) != n || len(exp.JudgeVerdicts) != n ||
+			len(exp.BackgroundRuns) != n || len(exp.OrchestrationRuns) != n {
+			t.Fatalf("torn cross-table snapshot on export #%d: sessions=%d steps=%d events=%d trials=%d vets=%d ratings=%d verdicts=%d bg=%d orch=%d",
+				exports, n, len(exp.Steps), len(exp.Events), len(exp.Trials),
+				len(exp.TurnVets), len(exp.SessionRatings), len(exp.JudgeVerdicts),
+				len(exp.BackgroundRuns), len(exp.OrchestrationRuns))
+		}
+		select {
+		case <-done:
+			wg.Wait()
+			break
+		default:
+			continue
+		}
+		break
+	}
+
+	// Deterministic pinned-conn snapshot check: anchor a DEFERRED read snapshot at
+	// count N, commit batch N+1 on writer, and verify all 9 helpers read strictly
+	// from the anchored snapshot.
+	ctx := context.Background()
+	conn, err := reader.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("reader Conn: %v", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN DEFERRED`); err != nil {
+		t.Fatalf("BEGIN DEFERRED: %v", err)
+	}
+	defer func() { _, _ = conn.ExecContext(ctx, `ROLLBACK`) }()
+	var anchored int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions`).Scan(&anchored); err != nil {
+		t.Fatalf("anchor snapshot: %v", err)
+	}
+	insertAtomicMetricsBatchT(t, writer, 99, base.Add(99*time.Second))
+	snap, err := exportSanitizedStateConn(ctx, conn, "", time.Time{})
+	if err != nil {
+		t.Fatalf("exportSanitizedStateConn: %v", err)
+	}
+	if len(snap.Sessions) != anchored || len(snap.Steps) != anchored || len(snap.Events) != anchored ||
+		len(snap.Trials) != anchored || len(snap.TurnVets) != anchored || len(snap.SessionRatings) != anchored ||
+		len(snap.JudgeVerdicts) != anchored || len(snap.BackgroundRuns) != anchored || len(snap.OrchestrationRuns) != anchored {
+		t.Fatalf("pinned conn snapshot leaked post-anchor write (anchored=%d): sessions=%d steps=%d events=%d trials=%d vets=%d ratings=%d verdicts=%d bg=%d orch=%d",
+			anchored, len(snap.Sessions), len(snap.Steps), len(snap.Events), len(snap.Trials),
+			len(snap.TurnVets), len(snap.SessionRatings), len(snap.JudgeVerdicts),
+			len(snap.BackgroundRuns), len(snap.OrchestrationRuns))
 	}
 }

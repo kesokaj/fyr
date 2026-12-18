@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -189,8 +190,12 @@ func (s *Store) QueryOrchestrationRuns(kind string, since, until time.Time, limi
 	return scanOrchestrationRuns(s.db, q, args)
 }
 
-func scanOrchestrationRuns(db *sql.DB, q string, args []any) ([]OrchestrationRunRow, error) {
-	rows, err := db.Query(q, args...)
+func scanOrchestrationRuns(db sqlQueryer, q string, args []any) ([]OrchestrationRunRow, error) {
+	return scanOrchestrationRunsCtx(context.Background(), db, q, args)
+}
+
+func scanOrchestrationRunsCtx(ctx context.Context, db sqlQueryer, q string, args []any) ([]OrchestrationRunRow, error) {
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -210,7 +215,7 @@ func scanOrchestrationRuns(db *sql.DB, q string, args []any) ([]OrchestrationRun
 	return out, rows.Err()
 }
 
-func exportSanitizedOrchestrationRuns(db *sql.DB, repoID string, since time.Time) ([]OrchestrationRunRow, error) {
+func exportSanitizedOrchestrationRuns(ctx context.Context, db sqlQueryer, repoID string, since time.Time) ([]OrchestrationRunRow, error) {
 	if len(schemaTableCols(db, "orchestration_runs")) == 0 {
 		return nil, nil
 	}
@@ -229,7 +234,7 @@ func exportSanitizedOrchestrationRuns(db *sql.DB, repoID string, since time.Time
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
 	q += ` ORDER BY ts, id`
-	raw, err := scanOrchestrationRuns(db, q, args)
+	raw, err := scanOrchestrationRunsCtx(ctx, db, q, args)
 	if err != nil {
 		return nil, err
 	}

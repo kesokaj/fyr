@@ -220,8 +220,7 @@ func (d Deps) buildTagCohort(o Options, postAll []Sess, postData *ShowData, cuto
 }
 
 func beforeCutoffShowQuery(o Options, cutoff time.Time) (string, []any) {
-	rawTS := `COALESCE(started_at, ended_at, 0)`
-	expr := `(CASE WHEN ` + rawTS + ` >= 100000000 AND ` + rawTS + ` < 100000000000 THEN ` + rawTS + ` * 1000 ELSE ` + rawTS + ` END)`
+	expr := showTSMSExpr(`COALESCE(started_at, ended_at, 0)`)
 	w := expr + ` > 0 AND ` + expr + ` < ? AND vendor != ?`
 	args := []any{cutoff.UnixMilli(), Historical}
 	switch {

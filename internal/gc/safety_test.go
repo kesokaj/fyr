@@ -148,8 +148,11 @@ func TestGCRemoveSafe(t *testing.T) {
 func TestGCSafetyMtimeAndPIDAndUID(t *testing.T) {
 	t.Parallel()
 
-	t.Run("MaxMtimeRecursive uses Lstat and enforces depth cap 16", func(t *testing.T) {
+	t.Run("MaxMtimeRecursive uses Lstat and traverses up to MaxMtimeDepth 64", func(t *testing.T) {
 		t.Parallel()
+		if gotDepth, wantDepth := MaxMtimeDepth, gcMaxRemoveDepth; gotDepth != wantDepth || gotDepth != 64 {
+			t.Fatalf("MaxMtimeDepth = %d, gcMaxRemoveDepth = %d, want both 64", gotDepth, wantDepth)
+		}
 		base := t.TempDir()
 		oldTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 		newTime := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
@@ -213,36 +216,34 @@ func TestGCSafetyMtimeAndPIDAndUID(t *testing.T) {
 			}
 		}
 
-		// Depth > 16 test: place future file at depth 18, keep depth 0..17 old.
-		deep := filepath.Join(base, "deep")
-		cur := deep
-		var chain []string
-		chain = append(chain, cur)
-		for i := 0; i < 18; i++ {
-			cur = filepath.Join(cur, "d")
-			chain = append(chain, cur)
-		}
-		if err := os.MkdirAll(cur, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		deepFile := filepath.Join(cur, "leaf.txt")
-		if err := os.WriteFile(deepFile, []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chtimes(deepFile, future, future); err != nil {
-			t.Fatal(err)
-		}
-		for i := len(chain) - 1; i >= 0; i-- {
-			if err := os.Chtimes(chain[i], oldTime, oldTime); err != nil {
-				t.Fatal(err)
+		// Depth 18 and boundary depth MaxMtimeDepth (64): must traverse and find future leaf mtime.
+		for _, depth := range []int{18, MaxMtimeDepth} {
+			deep := makeNestedMtimeTreeT(t, t.TempDir(), depth, oldTime, future)
+			gotDeep, err := MaxMtimeRecursive(deep)
+			if err != nil {
+				t.Fatalf("MaxMtimeRecursive(depth=%d): %v", depth, err)
+			}
+			if !gotDeep.Equal(future) {
+				t.Fatalf("MaxMtimeRecursive(depth=%d) = %v, want %v", depth, gotDeep, future)
 			}
 		}
-		gotDeep, err := MaxMtimeRecursive(deep)
-		if err != nil {
-			t.Fatalf("MaxMtimeRecursive(deep): %v", err)
+	})
+
+	t.Run("MaxMtimeRecursive fails closed on depth overflow", func(t *testing.T) {
+		t.Parallel()
+		base := t.TempDir()
+		oldTime := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		future := time.Now().Add(24 * time.Hour).Truncate(time.Second)
+		tooDeep := makeNestedMtimeTreeT(t, filepath.Join(base, "overflow"), MaxMtimeDepth+1, oldTime, future)
+		got, err := MaxMtimeRecursive(tooDeep)
+		if err == nil {
+			t.Fatalf("MaxMtimeRecursive(depth=%d) = (%v, nil), want depth-overflow error", MaxMtimeDepth+1, got)
 		}
-		if !gotDeep.Equal(oldTime) {
-			t.Fatalf("MaxMtimeRecursive(deep) = %v, want %v (exceeded depth cap 16)", gotDeep, oldTime)
+		if !strings.Contains(err.Error(), "depth exceeded") {
+			t.Fatalf("MaxMtimeRecursive(depth=%d) err = %v, want 'depth exceeded'", MaxMtimeDepth+1, err)
+		}
+		if !got.IsZero() {
+			t.Fatalf("MaxMtimeRecursive(depth=%d) time = %v, want zero time on error", MaxMtimeDepth+1, got)
 		}
 	})
 
@@ -413,4 +414,30 @@ func TestGCLocksSafety(t *testing.T) {
 			}
 		}
 	})
+}
+
+func makeNestedMtimeTreeT(t *testing.T, root string, depth int, dirTime, leafTime time.Time) string {
+	t.Helper()
+	cur := root
+	chain := []string{cur}
+	for range depth {
+		cur = filepath.Join(cur, "d")
+		chain = append(chain, cur)
+	}
+	if err := os.MkdirAll(cur, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leaf := filepath.Join(cur, "leaf.txt")
+	if err := os.WriteFile(leaf, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(leaf, leafTime, leafTime); err != nil {
+		t.Fatal(err)
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		if err := os.Chtimes(chain[i], dirTime, dirTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }

@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -98,6 +99,10 @@ func isValidShapeOutcome(s string) bool {
 
 // QueryBackgroundRuns reads background_runs rows in [since, until), newest first.
 func (s *Store) QueryBackgroundRuns(since, until time.Time) ([]BackgroundRunRow, error) {
+	return queryBackgroundRuns(context.Background(), s.db, since, until)
+}
+
+func queryBackgroundRuns(ctx context.Context, q sqlQueryer, since, until time.Time) ([]BackgroundRunRow, error) {
 	var conds []string
 	var args []any
 	if !since.IsZero() {
@@ -108,12 +113,12 @@ func (s *Store) QueryBackgroundRuns(since, until time.Time) ([]BackgroundRunRow,
 		conds = append(conds, bgRunTSMSExpr+` < ?`)
 		args = append(args, until.UnixMilli())
 	}
-	cols := schemaTableCols(s.db, "background_runs")
+	cols := schemaTableCols(q, "background_runs")
 	haltCol := `''`
 	if cols["halt_reason"] {
 		haltCol = `COALESCE(halt_reason, '')`
 	}
-	q := `SELECT id, ts, kind, outcome, ` + haltCol + `, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied, ` +
+	sqlText := `SELECT id, ts, kind, outcome, ` + haltCol + `, duration_ms, projects_checked, proposals_written, ratings_written, worker_ran, applied, ` +
 		bgRunIntColExpr(cols, "kickoff_bytes") + `, ` +
 		bgRunIntColExpr(cols, "evidence_dropped") + `, ` +
 		bgRunIntColExpr(cols, "drafts_invalid") + `, ` +
@@ -121,10 +126,10 @@ func (s *Store) QueryBackgroundRuns(since, until time.Time) ([]BackgroundRunRow,
 		bgRunIntColExpr(cols, "dup_short_circuits") +
 		` FROM background_runs`
 	if len(conds) > 0 {
-		q += ` WHERE ` + strings.Join(conds, ` AND `)
+		sqlText += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
-	q += ` ORDER BY ` + bgRunTSMSExpr + ` DESC, id DESC`
-	return s.scanBackgroundRuns(q, args)
+	sqlText += ` ORDER BY ` + bgRunTSMSExpr + ` DESC, id DESC`
+	return scanBackgroundRuns(ctx, q, sqlText, args)
 }
 
 func bgRunIntColExpr(cols map[string]bool, col string) string {
@@ -134,8 +139,8 @@ func bgRunIntColExpr(cols map[string]bool, col string) string {
 	return `0`
 }
 
-func (s *Store) scanBackgroundRuns(q string, args []any) ([]BackgroundRunRow, error) {
-	rows, err := s.db.Query(q, args...)
+func scanBackgroundRuns(ctx context.Context, q sqlQueryer, sqlText string, args []any) ([]BackgroundRunRow, error) {
+	rows, err := q.QueryContext(ctx, sqlText, args...)
 	if err != nil {
 		return nil, err
 	}
