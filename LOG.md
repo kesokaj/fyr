@@ -4,6 +4,7 @@
 
 ## 2026-12-18
 
+- 17:48 · [release] Released v11.8.1 — proposal triage, show_verbs extraction, panel picker parity, AppArmor userns diagnostic, and harness search-first/bash polish (CHANGE-2026-12-18-1748-release-v11-8-1)
 - 13:26 · [session] Handoff — 2026-12-18 — v11.8.1 Phase 2 verified, ready for operator release (HANDOFF-2026-12-18-1325-v11-8-1-phase2-verified)
 - 13:04 · [proposal] applied:55d60577: Add hardened installer, download, and privilege-hygiene checklist to bash skill (PROPOSAL-2026-12-17-1706-dream-harness-add-hardened-installer-download-an)
 - 13:04 · [proposal] applied:55d60577: Add explicit flag example to quick start block from v11.8.0 docs review (PROPOSAL-2026-12-18-0312-auto-project-add-explicit-flag-example-to-quick)

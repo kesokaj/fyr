@@ -8,12 +8,11 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-18-1148-plan-v11-8-1-proposal-triage-code-hardening-harn` — Phase 3 (Operator Release)
-- [ ] Cut patch release `/fyr-release v11.8.1` to deploy the updated binary and harness to real `$HOME` (`who: user`)
-
 ## Next
 
 ## Backlog
+
+- 2026-12-18 · Update `Workflow.md:147-148,166-168,182-183` single-task `fyr close` ordering so `fyr close` precedes commit/push when `verify.stamp` is fresh (`left: operator`, `REVIEW-2026-12-18-1748-release-v11-8-1`)
 
 ## Auto / Proposals
 
