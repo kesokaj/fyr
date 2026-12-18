@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-18
+
+- 03:12 · [auto] queued 3 proposals (Decouple remaining co-edited file pairs persisting after live co_activity GC) (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
+
 ## 2026-12-17
 
 - 22:34 · [release] Released v11.8.0 — AST-first builder/main guidance, lean search.db co-activity scratch exclusion + synchronized 24h sentinel GC & legacy ignored-path purge, and metrics proof layer (AST sub-verbs, AST/search/blocked-grep splits, rolling 7d deltas, agent roles, tag cohort) (CHANGE-2026-12-17-2234-release-v11-8-0)
