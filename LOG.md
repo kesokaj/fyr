@@ -4,6 +4,7 @@
 
 ## 2026-12-18
 
+- 08:24 · [session] Handoff — 2026-12-18 — Extract show_verbs.go from show_add.go (HANDOFF-2026-12-18-0816-show-verbs-extract)
 - 06:00 · [session] Handoff — 2026-12-18 — AST utilization Phase 3 complete, plan closed (HANDOFF-2026-12-18-0559-ast-util-phase3-closed)
 - 03:12 · [auto] queued 3 proposals (Decouple remaining co-edited file pairs persisting after live co_activity GC) (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
 

@@ -14,8 +14,6 @@ _No active plan._
 
 ## Backlog
 
-- 2026-12-17 · Extract shell-verb accumulation cluster (`verbs`, `recordSearchVerb`, `recordSQLiteVerb`, `recordASTSubverbs`, `recordGitVerb`, `recordForbiddenGitAdd`) from `internal/metrics/show/show_add.go` (458 LOC) into `internal/metrics/show/show_verbs.go` (`left: operator`, `REVIEW-2026-12-17-2234-release-v11-8-0`)
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
