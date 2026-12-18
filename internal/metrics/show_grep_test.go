@@ -590,3 +590,101 @@ func assertProofReportJSON(t *testing.T, populated, empty []byte) {
 		t.Errorf("empty JSON daily[0].search_verbs.agy = %v, want 1", eSearch["agy"])
 	}
 }
+
+func TestCompoundBashAndDeniedVerbAttribution(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-2 * time.Hour).UnixMilli()
+	root := "/proj/compound-denied"
+
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('C1', 'agy', ?, ?, ?)`,
+		root, ts, ts+60000); err != nil {
+		t.Fatal(err)
+	}
+
+	type stepSpec struct {
+		ext    string
+		cmd    string
+		denied int
+	}
+	// Exercises &&, ||, ; chains under allowed & denied states while pinning D9:
+	// denied fyr ast / fyr search still increment SQLiteVerbs/ASTVerbs/SearchVerbs unconditionally,
+	// fyr index counts in SQLiteVerbs only, and non-leading rg/grep is not counted as grep.
+	steps := []stepSpec{
+		// Allowed: cd + ast(--slice) + search -> sqlite=2, ast=1 (--slice=1), search=1, grep=0.
+		{"c1", "cd sub && fyr ast --slice Foo && fyr search --refs Bar", 0},
+		// Denied: cd + rg (first non-cd -> grep=1, blocked=1) || fyr search (D9 -> sqlite=1, search=1).
+		{"c2", "cd sub && rg needle || fyr search --refs Fallback", 1},
+		// Allowed: ast(--contracts) ; index ; trailing rg -> sqlite=2, ast=1 (--contracts=1), search=0, grep=0.
+		{"c3", "fyr ast --contracts internal/a.go; fyr index --rebuild; rg trailing", 0},
+		// Denied: cd && cd && git -C /repo grep -n needle || echo miss -> grep=1, blocked=1.
+		{"c4", "cd a && cd b && git -C /repo grep -n needle || echo miss", 1},
+		// Denied: ast(--symbol) && ast(--contracts) || search -> sqlite=3, ast=2 (--symbol=1,--contracts=1), search=1, grep=0.
+		{"c5", "fyr ast --symbol Foo && fyr ast --contracts internal/b.go || fyr search --open", 1},
+		// Denied: go test && grep -q || true -> non-leading grep ignored (grep=0, blocked=0).
+		{"c6", "go test ./... && grep -q FAIL out.log || true", 1},
+		// Allowed: leading grep || echo miss -> grep=1, blocked=0.
+		{"c7", "grep -rn needle . || echo miss", 0},
+	}
+	for i, st := range steps {
+		if _, err := s.db.Exec(`INSERT INTO steps(session_id, ext_id, ts, kind, tool, denied) VALUES ('C1', ?, ?, 'tool', 'Bash', ?)`,
+			st.ext, ts+int64(i+1)*100, st.denied); err != nil {
+			t.Fatalf("insert step %s: %v", st.ext, err)
+		}
+		for n, v := range Verb(st.cmd) {
+			if _, err := s.db.Exec(`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('C1', ?, ?, ?)`,
+				st.ext, n, v); err != nil {
+				t.Fatalf("insert step_verbs %s (%q): %v", st.ext, st.cmd, err)
+			}
+		}
+	}
+
+	sum, err := s.Show(ShowOptions{Since: now.Add(-3 * time.Hour), Now: now, SinceTag: "v11.8.0"})
+	if err != nil {
+		t.Fatalf("Show: %v", err)
+	}
+	// Totals: sqlite=8 (2+1+2+3), ast=4 (1+1+2), search=3 (1+1+1), grep=3 (1+1+1), blocked=2 (c2, c4).
+	if sum.C.SQLiteVerbs["agy"] != 8 || sum.C.ASTVerbs["agy"] != 4 || sum.C.SearchVerbs["agy"] != 3 {
+		t.Fatalf("Summary sqlite=%d ast=%d search=%d, want 8, 4, 3",
+			sum.C.SQLiteVerbs["agy"], sum.C.ASTVerbs["agy"], sum.C.SearchVerbs["agy"])
+	}
+	if sum.C.GrepCalls["agy"] != 3 || sum.C.GrepBlocked["agy"] != 2 {
+		t.Fatalf("Summary grep=%d blocked=%d, want 3, 2", sum.C.GrepCalls["agy"], sum.C.GrepBlocked["agy"])
+	}
+	wantSub := map[string]int{"--contracts": 2, "--slice": 1, "--symbol": 1}
+	if !reflect.DeepEqual(sum.C.ASTSubverbs["agy"], wantSub) {
+		t.Fatalf("ASTSubverbs = %v, want %v", sum.C.ASTSubverbs["agy"], wantSub)
+	}
+	// Daily, AgentRoles, TagCohort, and Projects parity.
+	if len(sum.Daily) != 1 || sum.Daily[0].SQLiteVerbs["agy"] != 8 || sum.Daily[0].ASTVerbs["agy"] != 4 ||
+		sum.Daily[0].SearchVerbs["agy"] != 3 || sum.Daily[0].GrepCalls["agy"] != 3 || sum.Daily[0].GrepBlocked["agy"] != 2 {
+		t.Fatalf("Daily[0] mismatch: %+v", sum.Daily)
+	}
+	if len(sum.AgentRoles) != 1 || sum.AgentRoles[0].SQLiteVerbs != 8 || sum.AgentRoles[0].ASTVerbs != 4 ||
+		sum.AgentRoles[0].SearchVerbs != 3 || sum.AgentRoles[0].GrepCalls != 3 || sum.AgentRoles[0].GrepBlocked != 2 || sum.AgentRoles[0].ASTContracts != 2 {
+		t.Fatalf("AgentRoles[0] mismatch: %+v", sum.AgentRoles)
+	}
+	if sum.TagCohort == nil || sum.TagCohort.Post.SQLiteVerbs != 8 || sum.TagCohort.Post.ASTVerbs != 4 ||
+		sum.TagCohort.Post.SearchVerbs != 3 || sum.TagCohort.Post.GrepCalls != 3 || sum.TagCohort.Post.GrepBlocked != 2 || sum.TagCohort.Post.ASTContracts != 2 {
+		t.Fatalf("TagCohort.Post mismatch: %+v", sum.TagCohort)
+	}
+	if len(sum.Projects) != 1 || sum.Projects[0].SearchGrepRatio == nil || *sum.Projects[0].SearchGrepRatio != round4(8.0/3.0) {
+		t.Fatalf("Projects SearchGrepRatio = %+v, want %.4f", sum.Projects, round4(8.0/3.0))
+	}
+	// WriteText parity.
+	var txtBuf bytes.Buffer
+	sum.WriteText(&txtBuf)
+	txt := txtBuf.String()
+	for _, want := range []string{
+		"AST / search verbs",
+		"4 / 3",
+		"grep allowed / blocked",
+		"1 / 2",
+		"AST sub-verbs (agy) --contracts:2, --slice:1, --symbol:1",
+	} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("WriteText missing %q:\n%s", want, txt)
+		}
+	}
+}

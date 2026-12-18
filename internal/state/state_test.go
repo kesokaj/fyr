@@ -379,3 +379,10 @@ func assertLegacyCompatAndV17Refusal(t *testing.T) {
 	})
 	assertRejectedNoDBTouch(t, v17Zip, "unsupported metrics_schema 17")
 }
+
+func TestMaxMetricsSchemaMatchesMetrics(t *testing.T) {
+	t.Parallel()
+	if got, want := MaxMetricsSchema, metrics.SchemaVersion(); got != want {
+		t.Fatalf("MaxMetricsSchema = %d, want metrics.SchemaVersion() = %d (bump internal/state/manifest.go)", got, want)
+	}
+}

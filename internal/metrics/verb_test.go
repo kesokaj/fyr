@@ -375,3 +375,23 @@ func TestExtractASTSubverbs(t *testing.T) {
 		}
 	}
 }
+
+func TestVerbCompoundConditionalOperators(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cmd  string
+		want []string
+	}{
+		{"cd sub && fyr ast --slice Foo && fyr search --refs Bar", []string{"cd", "fyr ast --slice", "fyr search --refs"}},
+		{"cd sub && rg needle || fyr search --refs Fallback", []string{"cd", "rg", "fyr search --refs"}},
+		{"fyr ast --contracts internal/a.go; fyr index --rebuild; rg trailing", []string{"fyr ast --contracts", "fyr index --rebuild", "rg"}},
+		{"cd a && cd b && git -C /repo grep -n needle || echo miss", []string{"cd", "cd", "git grep -n", "echo"}},
+		{"fyr ast --symbol Foo && fyr ast --contracts a.go || fyr search --open", []string{"fyr ast --symbol", "fyr ast --contracts", "fyr search --open"}},
+		{"go test ./... && grep -q FAIL out.log || true", []string{"go test", "grep -q", "true"}},
+	}
+	for _, tc := range cases {
+		if got := Verb(tc.cmd); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Verb(%q)\n got %q\nwant %q", tc.cmd, got, tc.want)
+		}
+	}
+}

@@ -27,19 +27,26 @@ func ValidatePanelFlag(set bool, panel int, pick, explain string, bench bool) er
 	return nil
 }
 
-// ResolvePanelPools returns fresh cached quota pools or probes live pools when agy is available.
-func ResolvePanelPools(ctx context.Context, home, agyPath string, cat Catalog, forceRefresh bool) []Pool {
+// ResolvePanelPoolsWithStatus returns fresh cached quota pools or probes live
+// pools when agy is available, reporting whether live pools were freshly probed.
+func ResolvePanelPoolsWithStatus(ctx context.Context, home, agyPath string, cat Catalog, forceRefresh bool) ([]Pool, bool) {
 	ttl := AdaptivePoolQuotaTTL(cat.Pools)
 	if !forceRefresh && HasFreshPoolQuotas(cat, time.Now().UTC(), ttl) {
-		return cat.Pools
+		return cat.Pools, false
 	}
 	if agyPath == "" {
-		return nil
+		return nil, false
 	}
 	if enriched, probed := EnrichCatalogPoolsWithStatus(ctx, home, agyPath, cat); probed {
-		return enriched.Pools
+		return enriched.Pools, true
 	}
-	return nil
+	return nil, false
+}
+
+// ResolvePanelPools returns fresh cached quota pools or probes live pools when agy is available.
+func ResolvePanelPools(ctx context.Context, home, agyPath string, cat Catalog, forceRefresh bool) []Pool {
+	pools, _ := ResolvePanelPoolsWithStatus(ctx, home, agyPath, cat, forceRefresh)
+	return pools
 }
 
 // FormatPanelPickText renders a PanelPickResult as concise seat lines for CLI text output.

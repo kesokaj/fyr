@@ -95,9 +95,30 @@ func runInitChild(pol Policy) int {
 	return 1
 }
 
+const appArmorUserNSRestrictPath = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"
+
+func readAppArmorUserNSRestrict() bool {
+	return readAppArmorUserNSRestrictFrom(appArmorUserNSRestrictPath)
+}
+
+func readAppArmorUserNSRestrictFrom(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(b)) == "1"
+}
+
+func formatMountPrivateError(err error, apparmorRestricted bool) error {
+	if apparmorRestricted && (errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
+		return fmt.Errorf("mount / private: %w (hint: Ubuntu 26.04 AppArmor blocks unprivileged userns; set kernel.apparmor_restrict_unprivileged_userns=0 or install an AppArmor profile for ~/.local/bin/fyr; see docs/deploy.md)", err)
+	}
+	return fmt.Errorf("mount / private: %w", err)
+}
+
 func mountIsolatedFS(bringLoopback bool) error {
 	if err := syscall.Mount("none", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("mount / private: %w", err)
+		return formatMountPrivateError(err, readAppArmorUserNSRestrict())
 	}
 	if err := syscall.Mount("proc", "/proc", "proc", syscall.MS_NOSUID|syscall.MS_NOEXEC|syscall.MS_NODEV, ""); err != nil {
 		return fmt.Errorf("mount /proc: %w", err)

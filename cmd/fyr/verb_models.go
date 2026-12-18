@@ -436,7 +436,7 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	if err != nil {
 		return modelsFail(err)
 	}
-	livePools := models.ResolvePanelPools(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
+	livePools, probed := models.ResolvePanelPoolsWithStatus(ctx, c.home, agyPath, cat, o.refresh && !poolsProbed)
 	req := models.PickRequest{
 		CallerFamily:    normCaller,
 		CallerModel:     o.callerModel,
@@ -447,8 +447,14 @@ func runModelsPickPanel(ctx context.Context, c *runtimeCtx, cat models.Catalog, 
 	if err != nil {
 		return modelsFail(err)
 	}
+	if probed && len(livePools) > 0 && c.home != "" && models.CheckHomeDir(c.home) == nil {
+		models.PersistCatalogPoolsBestEffort(c.home, livePools)
+	}
 	if o.jsonOut {
 		return writeIndentedJSON(c, res)
+	}
+	if res.FallbackReason != "" {
+		fmt.Fprintf(stderr, "fyr models: %s\n", res.FallbackReason)
 	}
 	fmt.Fprint(c.out, models.FormatPanelPickText(res))
 	return nil

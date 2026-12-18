@@ -341,6 +341,10 @@ func ResolveRolePanelWithOptions(ctx context.Context, opts ResolveRoleOptions, s
 	return res, nil
 }
 
+// buildExplicitPanelResult validates an operator-supplied --judge-models list
+// as an explicit, silent override: seats must be distinct and pass policy
+// checks (ADR-002), while family diversity against CallerModel is intentionally
+// not enforced and no FallbackReason warning is emitted on same-family overrides.
 func buildExplicitPanelResult(home string, pol Policy, normRole string, seats int, explicitModels []string) (PanelPickResult, error) {
 	if len(explicitModels) != seats {
 		return PanelPickResult{}, fmt.Errorf("explicit panel models count %d does not match seats %d", len(explicitModels), seats)

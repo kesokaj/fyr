@@ -4,6 +4,8 @@ package isolate
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -496,6 +498,80 @@ func TestDropCapabilitiesUnit(t *testing.T) {
 		m.install(t)
 		if err := dropCapabilities(); err == nil {
 			t.Fatal("dropCapabilities succeeded despite PR_SET_DUMPABLE error")
+		}
+	})
+}
+
+func TestFormatMountPrivateError(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name               string
+		err                error
+		target             error
+		apparmorRestricted bool
+		wantHint           bool
+	}{
+		{"EPERM restricted", syscall.EPERM, syscall.EPERM, true, true},
+		{"EACCES restricted", syscall.EACCES, syscall.EACCES, true, true},
+		{"wrapped EPERM restricted", fmt.Errorf("mount failed: %w", syscall.EPERM), syscall.EPERM, true, true},
+		{"EPERM unrestricted", syscall.EPERM, syscall.EPERM, false, false},
+		{"EACCES unrestricted", syscall.EACCES, syscall.EACCES, false, false},
+		{"ENOENT restricted", syscall.ENOENT, syscall.ENOENT, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := formatMountPrivateError(tc.err, tc.apparmorRestricted)
+			if got == nil {
+				t.Fatal("formatMountPrivateError returned nil")
+			}
+			if !errors.Is(got, tc.target) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", got, tc.target)
+			}
+			msg := got.Error()
+			if !strings.HasPrefix(msg, "mount / private: ") {
+				t.Errorf("message %q missing prefix", msg)
+			}
+			for _, sub := range []string{
+				"Ubuntu 26.04 AppArmor",
+				"kernel.apparmor_restrict_unprivileged_userns=0",
+				"AppArmor profile",
+				"docs/deploy.md",
+			} {
+				has := strings.Contains(msg, sub)
+				if tc.wantHint && !has {
+					t.Errorf("message %q missing expected hint substring %q", msg, sub)
+				}
+				if !tc.wantHint && has {
+					t.Errorf("message %q unexpectedly contains hint substring %q", msg, sub)
+				}
+			}
+		})
+	}
+
+	t.Run("readAppArmorUserNSRestrictFrom parses sysctl fail-open", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if readAppArmorUserNSRestrictFrom(filepath.Join(dir, "missing")) {
+			t.Error("missing sysctl path returned true, want false")
+		}
+		for _, tc := range []struct {
+			name string
+			body string
+			want bool
+		}{
+			{"enabled", "1\n", true},
+			{"enabled-trimmed", " 1 \n", true},
+			{"disabled", "0\n", false},
+			{"unexpected", "2\n", false},
+		} {
+			p := filepath.Join(dir, tc.name)
+			if err := os.WriteFile(p, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := readAppArmorUserNSRestrictFrom(p); got != tc.want {
+				t.Errorf("readAppArmorUserNSRestrictFrom(%q=%q) = %v, want %v", tc.name, tc.body, got, tc.want)
+			}
 		}
 	})
 }

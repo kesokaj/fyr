@@ -203,6 +203,10 @@ var migrations = []string{
 	ALTER TABLE background_runs ADD COLUMN dup_short_circuits INTEGER NOT NULL DEFAULT 0;`,
 }
 
+// SchemaVersion returns the latest metrics store schema version supported by
+// this binary.
+func SchemaVersion() int { return len(migrations) }
+
 // tables is every table export writes, in dependency order.
 var tables = []string{"meta", "sessions", "steps", "step_verbs", "events", "ingest_state", "trials", "turn_vets", "work_waves", "session_ratings", "judge_verdicts", "background_runs", "daily_digests", "orchestration_runs"}
 

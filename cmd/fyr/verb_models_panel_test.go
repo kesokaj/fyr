@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -414,5 +415,145 @@ func TestModelsPickPanelUsageErrors(t *testing.T) {
 		if strings.Contains(out.String(), "flag provided but not defined") {
 			t.Errorf("%v: rejected as unknown flag instead of validation error:\n%s", args, out.String())
 		}
+	}
+}
+
+func TestModelsPickPanelPersistsPoolsAndStderrFallback(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	bin := filepath.Join(tmp, "bin")
+	usageLog := filepath.Join(tmp, "usage.log")
+	for _, d := range []string{home, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	agyPath := filepath.Join(bin, "agy")
+	agyScript := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then\n" +
+		"  echo probed >> \"" + usageLog + "\"\n" +
+		"  printf 'Gemini\\tWeekly Limit Remaining\\t85%%\\tx\\n'\n" +
+		"  printf 'Gemini\\tFive Hour Limit Remaining\\t90%%\\tx\\n'\n" +
+		"  printf 'Claude\\tWeekly Limit Remaining\\t10%%\\tx\\n'\n" +
+		"  printf 'Claude\\tFive Hour Limit Remaining\\t10%%\\tx\\n'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(agyPath, []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	entries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini", Subfamily: "hydrogen", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "gemini-4-neon-high", Family: "gemini", Subfamily: "neon", Tier: "pro", Effort: "high", Status: "active"},
+	}
+	stalePools := []models.Pool{
+		{Name: "Gemini Models", Five: 80, Week: 80},
+		{Name: "Claude and GPT models", Five: 80, Week: 80},
+	}
+	staleAt := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	seedPanelTestCatalog(t, home, entries, stalePools, staleAt)
+
+	// 1. Direct ResolvePanelPoolsWithStatus check: stale cache + agy probes live pools (probed=true);
+	// stale cache without agy returns (nil, false).
+	catBefore, ok, err := models.LoadCatalog(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadCatalog: ok=%v err=%v", ok, err)
+	}
+	if poolsNoAgy, probedNoAgy := models.ResolvePanelPoolsWithStatus(context.Background(), home, "", catBefore, false); poolsNoAgy != nil || probedNoAgy {
+		t.Fatalf("ResolvePanelPoolsWithStatus(no agy, stale) = (%+v, %v), want (nil, false)", poolsNoAgy, probedNoAgy)
+	}
+	if probedPools, probed := models.ResolvePanelPoolsWithStatus(context.Background(), home, agyPath, catBefore, false); !probed || len(probedPools) == 0 {
+		t.Fatalf("ResolvePanelPoolsWithStatus(agy, stale) = (%+v, %v), want non-empty pools with probed=true", probedPools, probed)
+	}
+	// Re-seed stale catalog and reset usageLog so step 2 exercises the CLI cold-probe path cleanly.
+	seedPanelTestCatalog(t, home, entries, stalePools, staleAt)
+	_ = os.Remove(usageLog)
+
+	// 2. Stale cache via CLI: probes live pools once and persists updated pools + QuotaUpdatedAt to models.json.
+	outStr, _, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
+	if code != 0 || !strings.Contains(outStr, "seat 1:") {
+		t.Fatalf("stale panel pick: code=%d out=%q", code, outStr)
+	}
+	logBytes, err := os.ReadFile(usageLog)
+	if err != nil {
+		t.Fatalf("expected live /usage probe log: %v", err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(logBytes)), "\n"); len(lines) != 1 {
+		t.Fatalf("usage probe count = %d, want 1", len(lines))
+	}
+	catAfter, ok, err := models.LoadCatalog(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadCatalog after probe: ok=%v err=%v", ok, err)
+	}
+	if catAfter.QuotaUpdatedAt == staleAt.Format(time.RFC3339) {
+		t.Fatalf("models.json QuotaUpdatedAt was not persisted after live probe (still %s)", catAfter.QuotaUpdatedAt)
+	}
+	var gotClaudeWeek = -1
+	for _, p := range catAfter.Pools {
+		if strings.Contains(strings.ToLower(p.Name), "claude") {
+			gotClaudeWeek = p.Week
+		}
+	}
+	if gotClaudeWeek != 10 {
+		t.Fatalf("persisted pools did not reflect live probe (Claude Week=%d, pools=%+v)", gotClaudeWeek, catAfter.Pools)
+	}
+
+	// 3. Warm cached hit: must NOT probe again and must NOT rewrite models.json.
+	if cachedPools, probed := models.ResolvePanelPoolsWithStatus(context.Background(), home, agyPath, catAfter, false); probed || len(cachedPools) == 0 {
+		t.Fatalf("ResolvePanelPoolsWithStatus(fresh cache) = (%+v, %v), want cached pools with probed=false", cachedPools, probed)
+	}
+	catPath := models.CatalogPath(home)
+	sentinelMtime := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(catPath, sentinelMtime, sentinelMtime); err != nil {
+		t.Fatalf("Chtimes: %v", err)
+	}
+	if _, _, code := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home); code != 0 {
+		t.Fatalf("cached panel pick failed with code %d", code)
+	}
+	logBytes2, err := os.ReadFile(usageLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Split(strings.TrimSpace(string(logBytes2)), "\n"); len(lines) != 1 {
+		t.Fatalf("cached panel pick triggered extra /usage probe: count=%d", len(lines))
+	}
+	fi, err := os.Stat(catPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().UTC().Truncate(time.Second).Equal(sentinelMtime) {
+		t.Fatalf("cached panel pick rewrote models.json: mtime=%v want %v", fi.ModTime().UTC(), sentinelMtime)
+	}
+
+	// 4. Text mode emits res.FallbackReason to package stderr; --json keeps stderr silent.
+	reuseEntries := []models.CatalogEntry{
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "high", Status: "active"},
+		{ID: "claude-opus-5-5-medium", Family: "anthropic", Subfamily: "opus", Tier: "pro", Effort: "medium", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Subfamily: "carbon", Tier: "pro", Effort: "high", Status: "active"},
+	}
+	seedPanelTestCatalog(t, home, reuseEntries, stalePools, time.Now().UTC().Add(-time.Minute))
+	txtOut, txtErr, txtCode := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--home", home)
+	if txtCode != 0 {
+		t.Fatalf("reuse text mode: code=%d out=%q err=%q", txtCode, txtOut, txtErr)
+	}
+	if !strings.Contains(txtErr, "fyr models:") || !strings.Contains(txtErr, "reused subfamily") {
+		t.Errorf("text mode stderr = %q, want 'fyr models:' + 'reused subfamily'", txtErr)
+	}
+	if !strings.Contains(txtOut, "seat 1:") || !strings.Contains(txtOut, "fallback:") {
+		t.Errorf("text mode stdout missing seat/fallback lines:\n%s", txtOut)
+	}
+	jsonOut, jsonErr, jsonCode := runCLIWithErr("models", "--pick", "judge", "--panel", "3", "--json", "--home", home)
+	if jsonCode != 0 || jsonErr != "" {
+		t.Fatalf("reuse json mode: code=%d err=%q (want silent stderr)", jsonCode, jsonErr)
+	}
+	var parsed models.PanelPickResult
+	if err := json.Unmarshal([]byte(jsonOut), &parsed); err != nil || !strings.Contains(parsed.FallbackReason, "reused subfamily") {
+		t.Fatalf("reuse json FallbackReason = %+v (err=%v)", parsed, err)
 	}
 }
