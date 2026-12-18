@@ -8,17 +8,14 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-18-1907-plan-v11-8-2-project-audit-p2-hardening-ratchets` — Wave 1 (`/fyr-swarm`: Phases 1A, 1B, 1C)
-- [ ] Phase 1A — Python Workflows Hardening, Redaction Parity & Modularization (`F-02`, `F-04` split, `F-14`, `F-15`, `F-16`; `who: AI`)
-- [ ] Phase 1B — Data Provenance, SQLite Consistency & GC Safety (`F-08`, `F-09`, `F-10`, `F-11`, `F-12`; `who: AI`)
-- [ ] Phase 1C — Test Reality, Docs Parity & Executable Ratchets (`F-01`, `F-03`, `F-04` ratchet, `F-05`, `F-06`, `F-07`, `F-13`; `who: AI`)
+**Active plan:** `PLAN-2026-12-18-1907-plan-v11-8-2-project-audit-p2-hardening-ratchets` — Phase 3 (`who: user`)
+- [ ] Cut patch release `/fyr-release v11.8.2` to deploy the hardened binary and harness to real `$HOME` (`who: user`)
 
 ## Next
 
-- Phase 2 — Wave 1 Landing, Ceiling Tightening, Review, Security & Full Verify (`who: AI`)
-- Phase 3 — Cut patch release `/fyr-release v11.8.2` (`who: user`)
-
 ## Backlog
+
+- 2026-12-18 · Low/advisory follow-ups from `REVIEW-2026-12-18-2047-review-v11-8-1-8a55809e-merged-code-docs-securit`: avoid per-call `_mod_headless` global mutation in `workflows/fyr_workflow_lib.py:114-145`, tighten URL-credential regex backtracking in `workflows/fyr_wf_redact.py:76-77`, and trim dead `keyEnd < 0` branch in `internal/eval/skill_load.go:331-333`
 
 ## Auto / Proposals
 
