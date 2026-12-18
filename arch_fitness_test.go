@@ -27,7 +27,6 @@ const (
 // fileLOCCeilingTable grandfathers existing non-test .go and workflows/*.py
 // files above defaultFileLOCCeil (600 LOC). Ceiling ratchet: shrinking or
 // removing entries passes; unlisted >600-LOC files or growth above ceiling fail.
-// workflows/phase_loop.py holds ceiling 1050 during Wave 1 before Phase 2 tightens.
 const fileLOCCeilingTable = `
 	cmd/fyr/help_text.go=684
 	cmd/fyr/verb_auto.go=736
@@ -41,8 +40,7 @@ const fileLOCCeilingTable = `
 	internal/hooks/guard/hook_pretool_nudge.go=941
 	internal/isolate/guard.go=606
 	workflows/audit_parallel.py=1029
-	workflows/fyr_workflow_lib.py=1838
-	workflows/phase_loop.py=1050
+	workflows/phase_loop.py=1020
 	workflows/release_gate.py=1175
 `
 
