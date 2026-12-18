@@ -8,11 +8,7 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-17-1659-plan-maximize-fyr-ast-speed-learning-loop-utiliz` — Phase 3 (Operator Activation: Policy Bench, Cross-Repo Registration, Auto-Loop Check & Release)
-- [ ] Benchmark newcomer models (`gemini-4-carbon-high`, `gemini-4-carbon-low`) to resolve `10` `PROBE_NEW` policy suggestions (`who: user`)
-- [ ] Register secondary workspaces (`shells`, `dave-bootstrap`) via `fyr index --register` (`who: user`)
-- [ ] Verify overnight `fyr auto` / `fyr dream` populated `daily_digests` and `session_ratings` after the first `1h` idle window (`who: user`)
-- [x] Cut a versioned release (`/fyr-release v11.8.0`) to deploy the updated harness and binary to real `$HOME` (`who: user`)
+_No active plan._
 
 ## Next
 
