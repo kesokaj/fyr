@@ -4,6 +4,13 @@
 
 ## 2026-12-18
 
+- 11:48 · [proposal] rejected: draft skills for dave-bootstrap (PROPOSAL-2026-12-17-1605-dream-harness-draft-skills-for-dave-bootstrap)
+- 11:48 · [proposal] rejected: Portable Bash command timeout watchdog without GNU timeout (PROPOSAL-2026-12-17-1605-dream-harness-portable-bash-command-timeout-watc)
+- 11:48 · [proposal] rejected: Reduce hidden co-edit coupling across CLI, gate, and workflow layers (PROPOSAL-2026-12-17-1621-auto-project-reduce-hidden-co-edit-coupling-acro)
+- 11:48 · [proposal] rejected: skills/fyr-feature/SKILL.md (ddaa48f9…) (PROPOSAL-2026-12-17-1706-dream-harness-skills-fyr-feature-skill-md-ddaa48)
+- 11:48 · [proposal] rejected: skills/fyr-release/SKILL.md (bd117b8f…) (PROPOSAL-2026-12-17-1803-dream-harness-skills-fyr-release-skill-md-bd117b)
+- 11:48 · [proposal] rejected: Schedule structural debt burn-down for co-edit and large-file regression (PROPOSAL-2026-12-17-1621-auto-project-schedule-structural-debt-burn-down)
+- 11:48 · [proposal] rejected: Invalidate fyr verify stamp on spec, skill, and doc edits (PROPOSAL-2026-12-18-0312-auto-project-invalidate-fyr-verify-stamp-on-spec)
 - 08:24 · [session] Handoff — 2026-12-18 — Extract show_verbs.go from show_add.go (HANDOFF-2026-12-18-0816-show-verbs-extract)
 - 06:00 · [session] Handoff — 2026-12-18 — AST utilization Phase 3 complete, plan closed (HANDOFF-2026-12-18-0559-ast-util-phase3-closed)
 - 03:12 · [auto] queued 3 proposals (Decouple remaining co-edited file pairs persisting after live co_activity GC) (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
