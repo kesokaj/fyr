@@ -171,6 +171,19 @@ func ImportStateSIM(home string, exp SIMStateExport, opts SIMStateImportOpts) (S
 	return StateImportStats(stats), err
 }
 
+func hasSIMStateRows(exp SIMStateExport) bool {
+	return len(exp.Problems)+len(exp.Attempts)+len(exp.Aliases) > 0
+}
+
+func importStateSIMOnConn(c *sql.Conn, home string, exp SIMStateExport) (StateImportStats, error) {
+	deps := simDeps()
+	deps.WithTx = func(_ string, fn func(*sql.Conn) error) error {
+		return fn(c)
+	}
+	stats, err := sim.ImportState(deps, home, exp, SIMStateImportOpts{})
+	return StateImportStats(stats), err
+}
+
 // SIMValidProblemID reports whether id matches the SIM-PNNN problem ID format.
 func SIMValidProblemID(id string) bool {
 	return sim.ValidProblemID(id)

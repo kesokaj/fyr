@@ -157,7 +157,7 @@ func feedbackQueryVer(ver int, scope string) (string, []any) {
 	if scope != "" {
 		return q + ` AND (project = '' OR project = ?)`, []any{scope}
 	}
-	return q, nil
+	return q + ` AND project = ''`, nil
 }
 
 func queryFeedbacksDB(db *sql.DB, scope string) ([]Record, error) {

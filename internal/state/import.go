@@ -189,17 +189,16 @@ func applyStateStores(opts ImportOptions, repoID, localScope, localRepoID string
 		RepoID: repoID, LocalScope: localScope, LocalRepoID: localRepoID,
 		IncludeMemory: opts.IncludeMemory, DryRun: true,
 	}
-	dryBrain, err := brain.ImportStateRecords(opts.Home, recs, bOpts)
+	dryBrain, drySIM, err := applyBrainAndSIMImport(opts, bOpts, recs, simExp)
 	if err != nil {
 		return ImportResult{}, err
 	}
-	drySIM, err := applySIMImport(opts, simExp, true)
+	dryMetrics, err := dryRunMetricsImport(opts.Home, mexp)
 	if err != nil {
 		return ImportResult{}, err
 	}
 	if opts.DryRun {
-		mCounts, err := dryRunMetricsImport(opts.Home, mexp)
-		return buildImportResult(opts, dryBrain, drySIM, mCounts), err
+		return buildImportResult(opts, dryBrain, drySIM, dryMetrics), nil
 	}
 	var ms *metrics.Store
 	if mPath := metrics.Path(opts.Home); shouldOpenMetrics(mPath, mexp) {
@@ -207,13 +206,12 @@ func applyStateStores(opts ImportOptions, repoID, localScope, localRepoID string
 			return ImportResult{}, err
 		}
 		defer ms.Close()
+		if _, err := metrics.ImportSanitizedState(ms, mexp, true); err != nil {
+			return ImportResult{}, err
+		}
 	}
 	bOpts.DryRun = false
-	bStats, err := brain.ImportStateRecords(opts.Home, recs, bOpts)
-	if err != nil {
-		return ImportResult{}, err
-	}
-	simStats, err := applySIMImport(opts, simExp, false)
+	bStats, simStats, err := applyBrainAndSIMImport(opts, bOpts, recs, simExp)
 	if err != nil || ms == nil {
 		return buildImportResult(opts, bStats, simStats, metrics.StateImportCounts{}), err
 	}
@@ -225,7 +223,7 @@ func dryRunMetricsImport(home string, mexp metrics.SanitizedMetricsExport) (metr
 	mPath := metrics.Path(home)
 	_, statErr := os.Lstat(mPath)
 	if errors.Is(statErr, os.ErrNotExist) {
-		if !hasMetricsRows(mexp) {
+		if !hasMetricsRows(mexp) && mexp.Schema <= metrics.SchemaVersion() {
 			return metrics.StateImportCounts{}, nil
 		}
 		ms, err := metrics.OpenMemory()
@@ -234,6 +232,9 @@ func dryRunMetricsImport(home string, mexp metrics.SanitizedMetricsExport) (metr
 		}
 		defer ms.Close()
 		return metrics.ImportSanitizedState(ms, mexp, true)
+	}
+	if statErr != nil {
+		return metrics.StateImportCounts{}, statErr
 	}
 	sandbox, err := ensureSafeSandboxDir(home, filepath.Dir(mPath))
 	if err != nil {

@@ -38,7 +38,8 @@ var memoryMatchStopwords = map[string]bool{
 
 // CountMemoryContradictions counts FEEDBACK-* records strictly newer than
 // max(r.VerifiedAt, r.Updated) that match r's memory slug or >= 2 non-stopword
-// title tokens (len >= 4).
+// title tokens (len >= 4). Project-scoped feedbacks only contradict memories in
+// the same project scope and never degrade global memories.
 func CountMemoryContradictions(r Record, feedbacks []Record) int {
 	slug := strings.ToLower(strings.TrimPrefix(r.ID, "MEMORY-"))
 	tokens := titleMatchTokens(r.Title)
@@ -46,6 +47,9 @@ func CountMemoryContradictions(r Record, feedbacks []Record) int {
 	count := 0
 	for _, fb := range feedbacks {
 		if fb.Kind != "feedback" && !strings.HasPrefix(fb.ID, "FEEDBACK-") {
+			continue
+		}
+		if fb.Project != "" && fb.Project != r.Scope {
 			continue
 		}
 		fbTime := parseRecordTimestamp(fb)

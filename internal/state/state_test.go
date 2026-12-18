@@ -2,6 +2,7 @@ package state
 
 import (
 	"archive/zip"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 func initGitRepo(t *testing.T, remoteURL string) string {
@@ -384,5 +386,107 @@ func TestMaxMetricsSchemaMatchesMetrics(t *testing.T) {
 	t.Parallel()
 	if got, want := MaxMetricsSchema, metrics.SchemaVersion(); got != want {
 		t.Fatalf("MaxMetricsSchema = %d, want metrics.SchemaVersion() = %d (bump internal/state/manifest.go)", got, want)
+	}
+}
+
+func execSQLiteTrigger(t *testing.T, dbPath, ddl string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", sqliteutil.DSN(dbPath))
+	if err != nil {
+		t.Fatalf("sql.Open(%s): %v", dbPath, err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ddl); err != nil {
+		t.Fatalf("exec %q on %s: %v", ddl, dbPath, err)
+	}
+}
+
+func TestImportMetricsPrevalidationLeavesBrainUntouched(t *testing.T) {
+	t.Parallel()
+	srcHome, dirAlpha, _, _, tNew := seedSourceState(t)
+	bundle := filepath.Join(t.TempDir(), "valid.zip")
+	if _, err := Export(ExportOptions{
+		Home: srcHome, Dir: dirAlpha, IncludeMemory: true, OutPath: bundle, Now: func() time.Time { return tNew },
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Incompatible metrics payload schema in applyStateStores must fail BEFORE opening brain.db.
+	dstIncompat := t.TempDir()
+	dstAlpha := initGitRepo(t, "https://github.com/org/alpha.git")
+	recs := []brain.Record{{
+		Scope: dirAlpha, RepoID: "git:github.com/org/alpha", ID: "ADR-001", Kind: "adr",
+		Status: "accepted", Date: "2026-11-20", Title: "Should not be written", Body: "body",
+		Updated: tNew.Format(time.RFC3339),
+	}}
+	badMexp := metrics.SanitizedMetricsExport{
+		Schema: metrics.SchemaVersion() + 1,
+		Sessions: []metrics.SanitizedSession{{
+			ID: "sess-future", RepoID: "git:github.com/org/alpha", Vendor: "agy",
+		}},
+	}
+	if _, err := applyStateStores(
+		ImportOptions{Home: dstIncompat, Dir: dstAlpha, IncludeMemory: true},
+		"", dstAlpha, "git:github.com/org/alpha", recs, brain.SIMStateExport{}, badMexp,
+	); err == nil {
+		t.Fatal("expected error for incompatible metrics schema in applyStateStores")
+	}
+	if _, err := os.Lstat(brain.Path(dstIncompat)); !os.IsNotExist(err) {
+		t.Fatalf("brain.db was created/touched on incompatible metrics payload: %v", err)
+	}
+
+	// 2. Failing metrics write (e.g. corrupt/failing trigger in metrics.db) must fail BEFORE opening brain.db.
+	dstCorrupt := t.TempDir()
+	ms, err := metrics.Open(metrics.Path(dstCorrupt))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ms.Close(); err != nil {
+		t.Fatal(err)
+	}
+	execSQLiteTrigger(t, metrics.Path(dstCorrupt), `CREATE TRIGGER abort_trial_insert BEFORE INSERT ON trials BEGIN SELECT RAISE(ABORT, 'injected metrics failure'); END`)
+	if _, err := Import(ImportOptions{Home: dstCorrupt, Dir: dstAlpha, BundlePath: bundle, IncludeMemory: true}); err == nil {
+		t.Fatal("expected Import to fail on injected metrics failure")
+	}
+	if _, err := os.Lstat(brain.Path(dstCorrupt)); !os.IsNotExist(err) {
+		t.Fatalf("brain.db was created/touched despite metrics failure: %v", err)
+	}
+}
+
+func TestImportSIMFailureRollsBackBrainAtomically(t *testing.T) {
+	t.Parallel()
+	srcHome, dirAlpha, _, _, tNew := seedSourceState(t)
+	mustRecordSIM(t, srcHome, brain.SIMRecordInput{
+		RootCause: "Atomic rollback test problem", SourceKind: "auto_harness_edit",
+		What: "Attempt bundled with brain records", EvalVerdict: "not_kept",
+		Provenance: "derived", Now: tNew,
+	})
+	bundle := filepath.Join(t.TempDir(), "brain-and-sim.zip")
+	if _, err := Export(ExportOptions{
+		Home: srcHome, Dir: dirAlpha, IncludeMemory: true, OutPath: bundle, Now: func() time.Time { return tNew },
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dstHome := t.TempDir()
+	dstAlpha := initGitRepo(t, "https://github.com/org/alpha.git")
+	oDst := brain.Options{Home: dstHome, Dir: dstAlpha, Now: func() time.Time { return tNew }}
+	if _, err := brain.Add(oDst, brain.AddInput{
+		Kind: "adr", ID: "ADR-099", Title: "Existing pre-import ADR", Body: strings.NewReader("keep only this"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	execSQLiteTrigger(t, brain.Path(dstHome), `CREATE TRIGGER abort_sim_insert BEFORE INSERT ON sim_problems BEGIN SELECT RAISE(ABORT, 'injected sim failure'); END`)
+
+	_, err := Import(ImportOptions{Home: dstHome, Dir: dstAlpha, BundlePath: bundle, IncludeMemory: true})
+	if err == nil || !strings.Contains(err.Error(), "injected sim failure") {
+		t.Fatalf("Import error = %v, want injected sim failure", err)
+	}
+	recs, err := brain.ExportStateRecords(dstHome, brain.StateExportOpts{IncludeMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 || recs[0].ID != "ADR-099" {
+		t.Fatalf("brain records were NOT rolled back on SIM failure: got %+v, want only [ADR-099]", recs)
 	}
 }

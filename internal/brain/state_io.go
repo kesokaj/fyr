@@ -158,6 +158,71 @@ func ImportStateRecords(home string, recs []Record, opts StateImportOpts) (State
 	return stats, err
 }
 
+// ImportStateWithSIM merges recs and optional SIM state (when opts.IncludeMemory
+// is true) into brain.db under home inside a single SQLite write transaction
+// (or read-only simulation when opts.DryRun is true). Any failure in either
+// phase rolls back the entire brain.db transaction atomically.
+func ImportStateWithSIM(home string, recs []Record, opts StateImportOpts, simExp SIMStateExport) (StateImportStats, StateImportStats, error) {
+	if strings.TrimSpace(home) == "" {
+		return StateImportStats{}, StateImportStats{}, refuse("brain: home directory is required")
+	}
+	eligible, err := filterStateImport(recs, opts)
+	if err != nil {
+		return StateImportStats{}, StateImportStats{}, err
+	}
+	hasSIM := opts.IncludeMemory && hasSIMStateRows(simExp)
+	if len(eligible) == 0 && !hasSIM {
+		return StateImportStats{}, StateImportStats{}, nil
+	}
+	if opts.DryRun {
+		return importStateWithSIMDryRun(home, eligible, opts, simExp, hasSIM)
+	}
+	return importStateWithSIMTx(home, eligible, opts, simExp, hasSIM)
+}
+
+func importStateWithSIMDryRun(home string, eligible []Record, opts StateImportOpts, simExp SIMStateExport, hasSIM bool) (StateImportStats, StateImportStats, error) {
+	var bStats, simStats StateImportStats
+	var err error
+	if len(eligible) > 0 {
+		if bStats, err = importStateDryRun(home, eligible, opts); err != nil {
+			return StateImportStats{}, StateImportStats{}, err
+		}
+	}
+	if hasSIM {
+		if simStats, err = ImportStateSIM(home, simExp, SIMStateImportOpts{DryRun: true}); err != nil {
+			return StateImportStats{}, StateImportStats{}, err
+		}
+	}
+	return bStats, simStats, nil
+}
+
+func importStateWithSIMTx(home string, eligible []Record, opts StateImportOpts, simExp SIMStateExport, hasSIM bool) (StateImportStats, StateImportStats, error) {
+	st, err := openStore(home)
+	if err != nil {
+		return StateImportStats{}, StateImportStats{}, err
+	}
+	defer st.close()
+	var bStats, simStats StateImportStats
+	err = st.tx(func(c *sql.Conn) error {
+		var txErr error
+		if len(eligible) > 0 {
+			if bStats, txErr = applyStateImportTx(context.Background(), c, eligible, opts); txErr != nil {
+				return txErr
+			}
+		}
+		if hasSIM {
+			if simStats, txErr = importStateSIMOnConn(c, home, simExp); txErr != nil {
+				return txErr
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return StateImportStats{}, StateImportStats{}, err
+	}
+	return bStats, simStats, nil
+}
+
 func filterStateImport(recs []Record, opts StateImportOpts) ([]Record, error) {
 	var out []Record
 	for _, r := range recs {

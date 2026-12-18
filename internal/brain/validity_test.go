@@ -291,6 +291,115 @@ func TestCountMemoryContradictions(t *testing.T) {
 	}
 }
 
+func TestProjectFeedbackIsolatesGlobalMemory(t *testing.T) {
+	t.Parallel()
+	t0 := fixed
+	t1 := fixed.Add(24 * time.Hour)
+	ts0 := t0.UTC().Format(time.RFC3339)
+	ts1 := t1.UTC().Format(time.RFC3339)
+
+	// 1. SQL query in global mode (scope == "") must exclude project-scoped feedback.
+	qGlob, argsGlob := feedbackQueryVer(len(migrations), "")
+	if !strings.Contains(qGlob, "AND project = ''") || len(argsGlob) != 0 {
+		t.Fatalf("feedbackQueryVer(ver, \"\") = (%q, %v), want AND project = '' with nil args", qGlob, argsGlob)
+	}
+
+	// 2. CountMemoryContradictions must isolate global and other-project memories from project-scoped feedback.
+	projA, projB := "/work/alpha", "/work/beta"
+	globalMem := Record{
+		Scope: "", ID: "MEMORY-shared-cache", Kind: "memory",
+		Title: "Shared cache invalidation rules", VerifiedAt: ts0, Updated: ts0,
+	}
+	projAMem := globalMem
+	projAMem.Scope = projA
+	projBMem := globalMem
+	projBMem.Scope = projB
+
+	projAFB := Record{
+		ID: "FEEDBACK-2026-10-26-0001-proja", Kind: "feedback", Project: projA,
+		Title: "shared-cache broke alpha tests", Body: "disable shared-cache in alpha", Updated: ts1,
+	}
+	globalFB := Record{
+		ID: "FEEDBACK-2026-10-26-0002-global", Kind: "feedback", Project: "",
+		Title: "shared-cache is deprecated globally", Body: "stop using shared-cache", Updated: ts1,
+	}
+
+	if got := CountMemoryContradictions(globalMem, []Record{projAFB}); got != 0 {
+		t.Errorf("global memory vs project-scoped feedback = %d, want 0", got)
+	}
+	if got := CountMemoryContradictions(projAMem, []Record{projAFB}); got != 1 {
+		t.Errorf("same-project memory vs project-scoped feedback = %d, want 1", got)
+	}
+	if got := CountMemoryContradictions(projBMem, []Record{projAFB}); got != 0 {
+		t.Errorf("other-project memory vs project-scoped feedback = %d, want 0", got)
+	}
+	if got := CountMemoryContradictions(globalMem, []Record{projAFB, globalFB}); got != 1 {
+		t.Errorf("global memory vs project+global feedback = %d, want 1 (only global)", got)
+	}
+	if got := CountMemoryContradictions(projAMem, []Record{projAFB, globalFB}); got != 2 {
+		t.Errorf("same-project memory vs project+global feedback = %d, want 2", got)
+	}
+
+	// 3. End-to-end brain.db check: project-scoped feedback penalizes same-project memory, never global memory.
+	dirA, home := repo(t), t.TempDir()
+	oGlob0 := Options{Home: home, Global: true, Now: func() time.Time { return t0 }}
+	oProj0 := Options{Home: home, Dir: dirA, Now: func() time.Time { return t0 }}
+	oGlob1 := Options{Home: home, Global: true, Now: func() time.Time { return t1 }}
+	oProj1 := Options{Home: home, Dir: dirA, Now: func() time.Time { return t1 }}
+
+	if _, err := MemoryAdd(oGlob0, MemoryEntry{
+		Type: "semantic", Name: "shared-cache", Description: "Shared cache invalidation rules", Global: true,
+	}, strings.NewReader("global cache guidance")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MemoryAdd(oProj0, MemoryEntry{
+		Type: "semantic", Name: "shared-cache", Description: "Shared cache invalidation rules",
+	}, strings.NewReader("project A cache guidance")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Add(oGlob1, AddInput{
+		Kind: "feedback", Title: "shared-cache failed in alpha", Project: dirA,
+		Body: strings.NewReader("shared-cache must not be used in alpha"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rawProj, err := MemoryShowJSONWithOptions(oProj1, MemoryShowOptions{IncludeLow: true})
+	if err != nil {
+		t.Fatalf("MemoryShowJSONWithOptions(proj): %v", err)
+	}
+	var projItems []MemorySummary
+	if err := json.Unmarshal([]byte(rawProj), &projItems); err != nil {
+		t.Fatalf("unmarshal projItems: %v", err)
+	}
+	var gotGlobalVal, gotProjVal float64
+	for _, it := range projItems {
+		if it.Global {
+			gotGlobalVal = it.Validity
+		} else {
+			gotProjVal = it.Validity
+		}
+	}
+	if math.Abs(gotGlobalVal-1.00) > 0.001 {
+		t.Errorf("project view global memory validity = %.2f, want 1.00 (unpenalized by project feedback)", gotGlobalVal)
+	}
+	if math.Abs(gotProjVal-0.75) > 0.001 {
+		t.Errorf("project view same-project memory validity = %.2f, want 0.75 (penalized by same-project feedback)", gotProjVal)
+	}
+
+	rawGlob, err := MemoryShowJSONWithOptions(oGlob1, MemoryShowOptions{IncludeLow: true})
+	if err != nil {
+		t.Fatalf("MemoryShowJSONWithOptions(global): %v", err)
+	}
+	var globItems []MemorySummary
+	if err := json.Unmarshal([]byte(rawGlob), &globItems); err != nil || len(globItems) != 1 {
+		t.Fatalf("unmarshal globItems = (%+v, %v), want 1 item", globItems, err)
+	}
+	if math.Abs(globItems[0].Validity-1.00) > 0.001 {
+		t.Errorf("global view global memory validity = %.2f, want 1.00", globItems[0].Validity)
+	}
+}
+
 func writeTestDoc(t *testing.T, root, rel, body string) {
 	t.Helper()
 	p := filepath.Join(root, filepath.FromSlash(rel))

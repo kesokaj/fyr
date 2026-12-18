@@ -343,3 +343,104 @@ func TestStateExportAndImportEndToEnd(t *testing.T) {
 		t.Fatalf("trusted incoming operator = %+v, err = %v; want provenance=operator", gotTrusted, err)
 	}
 }
+
+func TestImportStateWithSIMAtomicRollback(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	dir := repo(t)
+	git(t, dir, "remote", "add", "origin", "https://github.com/org/alpha.git")
+	repoID := ResolveRepoID(dir)
+	tNow := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ts := tNow.Format(time.RFC3339)
+
+	o := Options{Home: home, Dir: dir, Now: func() time.Time { return tNow }}
+	if _, err := Add(o, AddInput{
+		Kind: "adr", ID: "ADR-001", Title: "Baseline ADR", Body: strings.NewReader("baseline"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a write-time SQLite failure on sim_problems so brain record inserts
+	// run first inside the transaction and then SIM fails mid-transaction.
+	st, err := openStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`CREATE TRIGGER abort_sim_insert BEFORE INSERT ON sim_problems BEGIN SELECT RAISE(ABORT, 'injected sim failure'); END`); err != nil {
+		st.close()
+		t.Fatal(err)
+	}
+	if err := st.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	incRecs := []Record{{
+		Scope: dir, RepoID: repoID, ID: "ADR-002", Kind: "adr", Status: "accepted",
+		Date: "2026-12-18", Title: "Must roll back", Body: "atomic tx check", Updated: ts,
+	}}
+	simExp := SIMStateExport{
+		Problems: []SIMProblem{{
+			ID: "SIM-P001", RootCause: "Atomic SIM row", Status: "active",
+			Provenance: "derived", OpenedAt: ts, UpdatedAt: ts,
+		}},
+	}
+
+	bStats, simStats, err := ImportStateWithSIM(home, incRecs, StateImportOpts{IncludeMemory: true}, simExp)
+	if err == nil || !strings.Contains(err.Error(), "injected sim failure") {
+		t.Fatalf("ImportStateWithSIM = (%+v, %+v, %v), want injected sim failure", bStats, simStats, err)
+	}
+	if bStats != (StateImportStats{}) || simStats != (StateImportStats{}) {
+		t.Errorf("failed ImportStateWithSIM returned non-zero stats: brain=%+v sim=%+v", bStats, simStats)
+	}
+	afterFail, err := ExportStateRecords(home, StateExportOpts{IncludeMemory: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterFail) != 1 || afterFail[0].ID != "ADR-001" {
+		t.Fatalf("brain records not rolled back on SIM failure: got %+v, want only [ADR-001]", afterFail)
+	}
+	if probs, err := ListSIMProblems(home, SIMListFilter{Status: "all"}); err != nil || len(probs) != 0 {
+		t.Fatalf("SIM problems leaked after rollback: %+v (%v)", probs, err)
+	}
+
+	// Must-fail validation on fresh home: invalid SIM payload must not commit brain records.
+	freshHome := t.TempDir()
+	badSIM := SIMStateExport{
+		Problems: []SIMProblem{{
+			ID: "SIM-P001", RootCause: "Invalid status", Status: "bogus",
+			Provenance: "derived", OpenedAt: ts, UpdatedAt: ts,
+		}},
+	}
+	if _, _, err := ImportStateWithSIM(freshHome, incRecs, StateImportOpts{IncludeMemory: true}, badSIM); err == nil {
+		t.Fatal("expected error for invalid SIM status")
+	}
+	if recs, err := ExportStateRecords(freshHome, StateExportOpts{IncludeMemory: true}); err != nil || len(recs) != 0 {
+		t.Fatalf("brain records committed despite invalid SIM: %+v (%v)", recs, err)
+	}
+
+	// Must-pass: drop trigger and verify dry-run + live single-tx commit of both brain and SIM.
+	st, err = openStore(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DROP TRIGGER abort_sim_insert`); err != nil {
+		st.close()
+		t.Fatal(err)
+	}
+	if err := st.close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dryB, dryS, err := ImportStateWithSIM(home, incRecs, StateImportOpts{IncludeMemory: true, DryRun: true}, simExp)
+	if err != nil || dryB.Inserted != 1 || dryS.Inserted != 1 {
+		t.Fatalf("dry-run ImportStateWithSIM = (%+v, %+v, %v), want 1/1", dryB, dryS, err)
+	}
+	liveB, liveS, err := ImportStateWithSIM(home, incRecs, StateImportOpts{IncludeMemory: true}, simExp)
+	if err != nil || liveB != dryB || liveS != dryS {
+		t.Fatalf("live ImportStateWithSIM = (%+v, %+v, %v), want (%+v, %+v)", liveB, liveS, err, dryB, dryS)
+	}
+	probs, err := ListSIMProblems(home, SIMListFilter{Status: "all"})
+	if err != nil || len(probs) != 1 || probs[0].Problem.ID != "SIM-P001" {
+		t.Fatalf("SIM problems after atomic commit = %+v (%v)", probs, err)
+	}
+}

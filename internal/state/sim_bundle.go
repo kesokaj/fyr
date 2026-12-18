@@ -158,15 +158,11 @@ func decodeOptionalSIM(arch verifiedArchive) (brain.SIMStateExport, error) {
 	return decodeSIMNDJSON(arch.simBytes)
 }
 
-func applySIMImport(opts ImportOptions, simExp brain.SIMStateExport, dryRun bool) (brain.StateImportStats, error) {
-	if !opts.IncludeMemory || !hasSIMRows(simExp) {
-		return brain.StateImportStats{}, nil
+func applyBrainAndSIMImport(opts ImportOptions, bOpts brain.StateImportOpts, recs []brain.Record, simExp brain.SIMStateExport) (brain.StateImportStats, brain.StateImportStats, error) {
+	if !opts.IncludeMemory {
+		simExp = brain.SIMStateExport{}
 	}
-	return brain.ImportStateSIM(opts.Home, simExp, brain.SIMStateImportOpts{DryRun: dryRun})
-}
-
-func hasSIMRows(exp brain.SIMStateExport) bool {
-	return len(exp.Problems)+len(exp.Attempts)+len(exp.Aliases) > 0
+	return brain.ImportStateWithSIM(opts.Home, recs, bOpts, simExp)
 }
 
 func shouldOpenMetrics(mPath string, mexp metrics.SanitizedMetricsExport) bool {
