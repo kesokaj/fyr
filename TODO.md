@@ -8,13 +8,16 @@
 
 ## Now
 
-**Active plan:** `PLAN-2026-12-18-1907-plan-v11-8-2-project-audit-p2-hardening-ratchets` — Phase 3 (`who: user`)
-- [ ] Cut patch release `/fyr-release v11.8.2` to deploy the hardened binary and harness to real `$HOME` (`who: user`)
-
 ## Next
 
 ## Backlog
 
+- 2026-12-18 · Quoted Azure/storage key assignments (`accountkey`, `sharedaccesskey`, `storage_key`) bypass Python `redact_text`/`redact_value` in `workflows/fyr_wf_redact.py:20-25,57` vs Go `internal/redact/redact.go:174` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
+- 2026-12-18 · Thread `ctx`, return error, and check `rows.Err()` in `internal/metrics/state_io_export.go:568-589 (schemaTableCols)` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
+- 2026-12-18 · Fail closed in unbound `workflows/fyr_wf_{artifacts,headless,routing}.py` stubs before `_bind_deps()`; validate `route["model"]`, wrap `unwrap_agy_json` errors, and note/stdin `-p` argv exposure in `workflows/fyr_wf_headless.py:81,268-272`; warn/stream `> 8 MiB` artifacts in `workflows/fyr_wf_artifacts.py:97-101,153-155` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
+- 2026-12-18 · Add PID+random hex and `(st_dev, st_ino)` unlink check for `intent-*.txt` in `workflows/phase_loop.py:587-626,666-676`, reject `..` in `base_ref` (`:385`), and remove test-only `_write_intent_file` wrapper (`:628-631`) (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
+- 2026-12-18 · Low/advisory hardening & test-hygiene batch: `internal/eval/skill_load.go:251-333` (raw-byte spoofability, quadratic scan budget, `4096`B window, dead `keyEnd < 0`), `internal/state/import.go:20-22,203-220,291-299` (two-DB doc wording, `-wal` `Lstat` errors, JSON `null` `env.Row`), `internal/metrics/state_io_export.go:234,257,359,440,483,540` (clip `RepoID`/`CriterionHash`, `trials.started_at` ms), `internal/brain/state_io.go:165-224` (validate `simExp` before `openStore`), `workflows/fyr_wf_artifacts.py:175,203` (remove `os.umask`), `workflows_test.go:3451-3476`, `internal/metrics/state_io_test.go:510-539`, `internal/harness/audit_parity_test.go:286-291`, `internal/isolate/landlock_linux_test.go:260` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
+- 2026-12-18 · Docs freshness: bump `Last updated` and `T10`/`T26`/`T29` details in `TDD.md:4,110,240,262`, `SDD.md:4`, and `SPEC-fyr-metrics` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
 - 2026-12-18 · Low/advisory follow-ups from `REVIEW-2026-12-18-2047-review-v11-8-1-8a55809e-merged-code-docs-securit`: avoid per-call `_mod_headless` global mutation in `workflows/fyr_workflow_lib.py:114-145`, tighten URL-credential regex backtracking in `workflows/fyr_wf_redact.py:76-77`, and trim dead `keyEnd < 0` branch in `internal/eval/skill_load.go:331-333`
 
 ## Auto / Proposals

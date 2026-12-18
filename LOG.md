@@ -4,6 +4,7 @@
 
 ## 2026-12-18
 
+- 21:04 · [release] Released v11.8.2 — 16 v11.8.1 project-audit P2 fixes/ratchets: workflow modular split, redaction/phase_loop hardening, SQLite snapshot/import/provenance/GC safety, CheckSkillLoaded context, and Workflow.md close order (CHANGE-2026-12-18-2104-release-v11-8-2)
 - 20:48 · [session] Handoff — 2026-12-18 — v11.8.2 Project Audit P2 Wave 1 & Phase 2 verified, ready for operator release (HANDOFF-2026-12-18-2048-v11-8-2-phase2-verified)
 - 17:48 · [release] Released v11.8.1 — proposal triage, show_verbs extraction, panel picker parity, AppArmor userns diagnostic, and harness search-first/bash polish (CHANGE-2026-12-18-1748-release-v11-8-1)
 - 13:26 · [session] Handoff — 2026-12-18 — v11.8.1 Phase 2 verified, ready for operator release (HANDOFF-2026-12-18-1325-v11-8-1-phase2-verified)
