@@ -2,9 +2,100 @@ package search
 
 import (
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+// ContractsSession holds a single read-only copy of .agents/scratch/search.db
+// so callers can project multiple targets without copying search.db repeatedly.
+type ContractsSession struct {
+	sc  *scope
+	tmp string
+}
+
+// OpenContractsSnapshot copies .agents/scratch/search.db once into an ADR-005
+// GC-labeled scratch temp dir and opens it strictly read-only.
+func OpenContractsSnapshot(dir string) (*ContractsSession, error) {
+	root, err := checkoutRoot(dir)
+	if err != nil {
+		return nil, errNotCheckout
+	}
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return nil, err
+	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
+	dbPath := filepath.Join(scratchDir, "search.db")
+	fi, err := os.Lstat(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("search: contracts snapshot: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("search: contracts snapshot: %s: %w", dbPath, ErrNotRegular)
+	}
+	tmp, err := os.MkdirTemp(scratchDir, "fyr-contracts-*")
+	if err != nil {
+		return nil, fmt.Errorf("search: contracts temp dir: %w", err)
+	}
+	marker := fmt.Sprintf("{\"version\":1,\"mode\":\"dir\",\"producer\":\"fyr-contracts\",\"created_at\":%q,\"ttl\":\"24h\",\"owner_pid\":%d}\n", time.Now().UTC().Format(time.RFC3339), os.Getpid())
+	_ = os.WriteFile(filepath.Join(tmp, ".fyr-gc.json"), []byte(marker), 0o600)
+	db, err := openCopy(scratchDir, "search.db", tmp)
+	if err != nil {
+		_ = os.RemoveAll(tmp)
+		return nil, fmt.Errorf("search: contracts snapshot: %w", err)
+	}
+	return &ContractsSession{sc: &scope{st: &store{db: db, path: filepath.Join(tmp, "search.db")}, projects: []string{root}}, tmp: tmp}, nil
+}
+
+// Project writes one target's contracts projection from the opened snapshot.
+func (cs *ContractsSession) Project(o Options, out io.Writer) error {
+	if cs == nil || cs.sc == nil {
+		return usageError{"search: contracts snapshot session is closed"}
+	}
+	if strings.TrimSpace(o.Contracts) == "" {
+		return usageError{"search: --contracts requires a target path, directory, or symbol"}
+	}
+	if out == nil {
+		return usageError{"search: contracts snapshot requires a non-nil output writer"}
+	}
+	return cs.sc.buildContractsProjection(o, out)
+}
+
+// Close releases the read-only DB copy and removes its temporary directory.
+func (cs *ContractsSession) Close() error {
+	if cs == nil {
+		return nil
+	}
+	var err error
+	if cs.sc != nil && cs.sc.st != nil && cs.sc.st.db != nil {
+		err = cs.sc.st.db.Close()
+	}
+	if cs.tmp != "" {
+		_ = os.RemoveAll(cs.tmp)
+	}
+	cs.sc, cs.tmp = nil, ""
+	return err
+}
+
+// ContractsSnapshot projects AST code signatures and linked SPEC/ADR contracts
+// from a read-only copy of .agents/scratch/search.db without mutating it.
+func ContractsSnapshot(o Options, out io.Writer) error {
+	if strings.TrimSpace(o.Contracts) == "" {
+		return usageError{"search: --contracts requires a target path, directory, or symbol"}
+	}
+	if out == nil {
+		return usageError{"search: contracts snapshot requires a non-nil output writer"}
+	}
+	cs, err := OpenContractsSnapshot(o.Dir)
+	if err != nil {
+		return err
+	}
+	defer cs.Close()
+	return cs.Project(o, out)
+}
 
 type faultTable struct {
 	headers []string

@@ -62,11 +62,16 @@ func buildGateContractsContext(ctx context.Context, home, repoDir, mainRoot, dif
 	if len(targets) == 0 {
 		return ""
 	}
+	snap, err := search.OpenContractsSnapshot(indexDir)
+	if err != nil {
+		return ""
+	}
+	defer snap.Close()
 	bl := judgeContractsLoadBrain(ctx, home, indexDir)
-	return capGateContractsContext(redact.Redact(judgeContractsBundleTargets(ctx, indexDir, home, targets, bl)))
+	return capGateContractsContext(redact.Redact(judgeContractsBundleTargets(ctx, snap, indexDir, home, targets, bl)))
 }
 
-func judgeContractsBundleTargets(ctx context.Context, indexDir, home string, targets []string, bl *judgeContractsBrain) string {
+func judgeContractsBundleTargets(ctx context.Context, snap *search.ContractsSession, indexDir, home string, targets []string, bl *judgeContractsBrain) string {
 	var out strings.Builder
 	queried := make(map[string]bool, len(targets)*2)
 	for i, target := range targets {
@@ -79,7 +84,7 @@ func judgeContractsBundleTargets(ctx context.Context, indexDir, home string, tar
 		}
 		remTargets := len(targets) - i
 		tokBudget := max(200, min(1500, remBytes/(4*remTargets)))
-		chunk := judgeContractsQueryTargetWithFallback(indexDir, home, target, tokBudget, bl, queried)
+		chunk := judgeContractsQueryTargetWithFallback(snap, indexDir, home, target, tokBudget, bl, queried)
 		if chunk == "" {
 			continue
 		}
@@ -91,25 +96,25 @@ func judgeContractsBundleTargets(ctx context.Context, indexDir, home string, tar
 	return strings.TrimSpace(out.String())
 }
 
-func judgeContractsQueryTargetWithFallback(indexDir, home, target string, tokBudget int, bl *judgeContractsBrain, queried map[string]bool) string {
+func judgeContractsQueryTargetWithFallback(snap *search.ContractsSession, indexDir, home, target string, tokBudget int, bl *judgeContractsBrain, queried map[string]bool) string {
 	if !queried[target] {
 		queried[target] = true
-		if chunk := judgeContractsQueryOne(indexDir, home, target, tokBudget, bl); chunk != "" {
+		if chunk := judgeContractsQueryOne(snap, indexDir, home, target, tokBudget, bl); chunk != "" {
 			return chunk
 		}
 	}
 	dir := path.Dir(target)
 	if dir != "." && dir != "/" && dir != target && !queried[dir] {
 		queried[dir] = true
-		return judgeContractsQueryOne(indexDir, home, dir, tokBudget, bl)
+		return judgeContractsQueryOne(snap, indexDir, home, dir, tokBudget, bl)
 	}
 	return ""
 }
 
-func judgeContractsQueryOne(indexDir, home, target string, tokBudget int, bl *judgeContractsBrain) string {
+func judgeContractsQueryOne(snap *search.ContractsSession, indexDir, home, target string, tokBudget int, bl *judgeContractsBrain) string {
 	bl.resetPending()
 	var buf bytes.Buffer
-	err := search.ContractsSnapshot(search.Options{
+	err := snap.Project(search.Options{
 		Dir:             indexDir,
 		Home:            home,
 		Contracts:       target,

@@ -276,7 +276,7 @@ func intentNormalizeResult(res IntentJudgeResult, model, fb string, req IntentJu
 		if len(drifts) >= 16 {
 			break
 		}
-		if c := trail.TruncateUTF8(search.Printable(strings.Join(strings.Fields(d), " ")), 512); c != "" {
+		if c := trail.TruncateUTF8(search.Printable(redact.Redact(strings.Join(strings.Fields(d), " "))), 512); c != "" {
 			drifts = append(drifts, c)
 		}
 	}

@@ -229,3 +229,31 @@ func fileSHA256(path string) (string, error) {
 	sum := sha256.Sum256(data)
 	return fmt.Sprintf("%x", sum), nil
 }
+
+func openNoSymlinkSubroot(base string, segs ...string) (*os.Root, bool) {
+	cur, err := os.OpenRoot(base)
+	if err != nil {
+		return nil, false
+	}
+	for _, seg := range segs {
+		next, ok := stepAutoRootDir(cur, seg)
+		_ = cur.Close()
+		if !ok {
+			return nil, false
+		}
+		cur = next
+	}
+	return cur, true
+}
+
+func stepAutoRootDir(parent *os.Root, seg string) (*os.Root, bool) {
+	info, err := parent.Lstat(seg)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return nil, false
+	}
+	sub, err := parent.OpenRoot(seg)
+	if err != nil {
+		return nil, false
+	}
+	return sub, true
+}

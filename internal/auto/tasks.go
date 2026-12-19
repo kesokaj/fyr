@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -181,21 +182,27 @@ func isSelfReferentialLog(raw string) bool {
 }
 
 func appendDirConversations(out []convSource, seen map[string]bool, home, root string, since, cutoff time.Time) []convSource {
-	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain")
-	entries, err := os.ReadDir(brainDir)
+	brainRoot, ok := openNoSymlinkSubroot(home, ".gemini", "antigravity-cli", "brain")
+	if !ok {
+		return out
+	}
+	defer brainRoot.Close()
+	d, err := brainRoot.Open(".")
 	if err != nil {
 		return out
 	}
-	for _, e := range entries {
-		convID := e.Name()
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return out
+	}
+	slices.Sort(names)
+	for _, convID := range names {
 		if seen[convID] || convID == "" || convID == "." || convID == ".." {
 			continue
 		}
-		p, info, ok := openBrainTranscript(brainDir, convID)
-		if !ok || (!since.IsZero() && !info.ModTime().After(since)) || (!cutoff.IsZero() && info.ModTime().After(cutoff)) {
-			continue
-		}
-		if raw, ok := readFileMentionsRoot(p, root); ok && !isSelfReferentialLog(raw) {
+		raw, ok := readBrainTranscriptForRoot(brainRoot, convID, root, since, cutoff)
+		if ok && !isSelfReferentialLog(raw) {
 			seen[convID] = true
 			out = append(out, convSource{label: convID, text: redact.RedactJSONL(raw)})
 		}
@@ -203,21 +210,37 @@ func appendDirConversations(out []convSource, seen map[string]bool, home, root s
 	return out
 }
 
-func openBrainTranscript(brainDir, convID string) (string, os.FileInfo, bool) {
-	cur := brainDir
-	for _, seg := range []string{convID, ".system_generated", "logs"} {
-		cur = filepath.Join(cur, seg)
-		info, err := os.Lstat(cur)
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return "", nil, false
+func readBrainTranscriptForRoot(brainRoot *os.Root, convID, root string, since, cutoff time.Time) (string, bool) {
+	if root == "" {
+		return "", false
+	}
+	cur, ok := stepAutoRootDir(brainRoot, convID)
+	if !ok {
+		return "", false
+	}
+	for _, seg := range []string{".system_generated", "logs"} {
+		next, ok := stepAutoRootDir(cur, seg)
+		_ = cur.Close()
+		if !ok {
+			return "", false
 		}
+		cur = next
 	}
-	p := filepath.Join(cur, "transcript.jsonl")
-	info, err := os.Lstat(p)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", nil, false
+	defer cur.Close()
+	f, err := cur.OpenFile("transcript.jsonl", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", false
 	}
-	return p, info, true
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || (!since.IsZero() && !info.ModTime().After(since)) || (!cutoff.IsZero() && info.ModTime().After(cutoff)) {
+		return "", false
+	}
+	s, err := readBoundedTranscriptFile(f, brainTranscriptMaxBytes)
+	if err != nil {
+		return "", false
+	}
+	return s, transcriptMatchesRoot(s, root)
 }
 
 func readFileMentionsRoot(path, root string) (string, bool) {

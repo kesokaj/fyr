@@ -1046,5 +1046,18 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 				t.Errorf("%s: expected 8 KiB contracts truncation footer", tc.name)
 			}
 		}
+
+		// Must-pass: buildGateJudgePrompt also redacts secrets in Diff, Criterion, and StampSummary.
+		secPrompt := buildGateJudgePrompt(JudgeRequest{
+			Criterion:    "check " + fakeTok,
+			StampSummary: "stamp " + fakeTok,
+			Diff:         "+const k = \"" + fakeTok + "\"\n",
+		})
+		if strings.Contains(secPrompt, fakeTok) {
+			t.Errorf("buildGateJudgePrompt leaked unredacted token from Diff/Criterion/StampSummary")
+		}
+		if !strings.Contains(secPrompt, "[redacted by fyr]") {
+			t.Errorf("buildGateJudgePrompt missing redaction marker")
+		}
 	})
 }

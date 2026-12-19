@@ -250,14 +250,18 @@ var (
 )
 
 func matchSkillMatchers(b []byte, matchers []skillMatcher, found map[string]bool) {
-	budget := maxSkillDBScanSteps
+	if len(matchers) == 0 {
+		return
+	}
+	perBudget := max(1, maxSkillDBScanSteps/len(matchers))
 	for _, m := range matchers {
-		if found[m.slug] || budget <= 0 {
+		if found[m.slug] {
 			continue
 		}
+		budget := perBudget
 		for _, loc := range m.re.FindAllIndex(b, -1) {
 			if budget <= 0 {
-				return
+				break
 			}
 			if hasReadToolCallContext(b, loc[0], loc[1], &budget) {
 				found[m.slug] = true

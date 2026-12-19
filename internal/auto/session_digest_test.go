@@ -871,4 +871,50 @@ func TestBuildSessionDigestExcludesResumeAndListingOutputs(t *testing.T) {
 			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
 		}
 	})
+
+	t.Run("compound_non_listing_commands_and_unrelated_sections_preserved", func(t *testing.T) {
+		t.Parallel()
+		for _, nonListing := range []string{
+			`fyr resume && env CGO_ENABLED=0 go test ./...`,
+			`fyr record list; grep ERROR build.log`,
+			`fyr resume && cat /etc/hosts`,
+			`fyr resume | tee out.log`,
+			`fyr resume && echo "a\"; go test ./..."`,
+		} {
+			if isFyrListingCommand(nonListing) {
+				t.Errorf("isFyrListingCommand(%q) = true, want false", nonListing)
+			}
+		}
+		for _, listing := range []string{
+			`fyr resume | head -n 40`,
+			`cd repo && fyr record list | grep -v closed`,
+			`fyr memory show --json | jq .`,
+		} {
+			if !isFyrListingCommand(listing) {
+				t.Errorf("isFyrListingCommand(%q) = false, want true", listing)
+			}
+		}
+		if workspaceMatchesRoot("/home/user/repo", "/") {
+			t.Errorf("workspaceMatchesRoot(/home/user/repo, /) = true, want false")
+		}
+		raw := strings.Join([]string{
+			"Investigate lock timeout",
+			"## Open plans",
+			"PLAN-2026-12-18-0100-old  plan  open  2026-12-18  old plan",
+			"",
+			"## Real Decision",
+			"We decided ADR-909 because of deadlock risk.",
+			"error: lock acquisition failed",
+			"",
+			"## Memory",
+			"- stale (semantic, 0.90) — ignored error: stale",
+		}, "\n")
+		got := buildSessionDigest("conv-kind2-bound", "antigravity conv-kind2-bound", raw)
+		if !slices.Contains(got.Decisions, "We decided ADR-909 because of deadlock risk.") {
+			t.Errorf("unrelated ## Real Decision was swallowed: Decisions=%#v", got.Decisions)
+		}
+		if !slices.Contains(got.Errors, "error: lock acquisition failed") {
+			t.Errorf("unrelated ## Real Decision error was swallowed: Errors=%#v", got.Errors)
+		}
+	})
 }

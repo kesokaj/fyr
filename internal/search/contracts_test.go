@@ -488,6 +488,32 @@ func TestContractsSnapshotReadOnlyAndSafety(t *testing.T) {
 				t.Errorf("leaked temp dir in scratch: %s", e.Name())
 			}
 		}
+
+		// Reusable ContractsSession labels its temp dir with .fyr-gc.json (ADR-005) and serves multiple queries.
+		cs, err := OpenContractsSnapshot(root)
+		if err != nil {
+			t.Fatalf("OpenContractsSnapshot: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(cs.tmp, ".fyr-gc.json")); err != nil {
+			_ = cs.Close()
+			t.Fatalf("ContractsSession missing .fyr-gc.json marker: %v", err)
+		}
+		var b1, b2 bytes.Buffer
+		if err := cs.Project(Options{Dir: root, Home: home, Contracts: "pkg/api/service.go"}, &b1); err != nil || !strings.Contains(b1.String(), "HandleOrder") {
+			_ = cs.Close()
+			t.Fatalf("ContractsSession query 1 failed: err=%v out=%s", err, b1.String())
+		}
+		if err := cs.Project(Options{Dir: root, Home: home, Contracts: "pkg/api/"}, &b2); err != nil || !strings.Contains(b2.String(), "HandleOrder") {
+			_ = cs.Close()
+			t.Fatalf("ContractsSession query 2 failed: err=%v out=%s", err, b2.String())
+		}
+		tmpDir := cs.tmp
+		if err := cs.Close(); err != nil {
+			t.Fatalf("ContractsSession.Close: %v", err)
+		}
+		if _, err := os.Lstat(tmpDir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("ContractsSession.Close left temp dir %s: err=%v", tmpDir, err)
+		}
 	})
 
 	t.Run("rejects empty target nil writer missing db and symlinks", func(t *testing.T) {

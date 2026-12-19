@@ -511,4 +511,19 @@ func TestEnclosingJSONObjectBudgetAndKeyStart(t *testing.T) {
 			t.Errorf("crafted DB got=%v notes=%v, want empty", got, notes)
 		}
 	})
+
+	t.Run("per-matcher budget prevents starvation of later skills", func(t *testing.T) {
+		t.Parallel()
+		sb := t.TempDir()
+		noise := strings.Repeat(`{"a":`+strings.Repeat(`{"b":`, 50)+`"skills/alpha/SKILL.md"`, 80)
+		valid := `{"name":"read_file","args":{"Path":"/x/skills/beta/SKILL.md"}}`
+		put(t, filepath.Join(sb, ".gemini", "antigravity-cli", "conversations", "starve.db"), "SQLite format 3\x00"+noise+"\x00"+valid, 0o600)
+		got, notes := CheckSkillLoaded(sb, []string{"alpha", "beta"})
+		if len(notes) != 0 {
+			t.Errorf("unexpected notes: %v", notes)
+		}
+		if len(got) != 1 || got[0] != "beta" {
+			t.Errorf("got=%v, want [beta] (earlier matcher noise must not starve beta)", got)
+		}
+	})
 }

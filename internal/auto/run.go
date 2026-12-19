@@ -2,6 +2,7 @@ package auto
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -471,7 +472,7 @@ func workspaceMatchesRoot(ws, root string) bool {
 	if cleanWS == cleanRoot {
 		return true
 	}
-	if cleanRoot != "/" && !strings.HasPrefix(cleanWS, cleanRoot+string(filepath.Separator)) {
+	if cleanRoot == "/" || !strings.HasPrefix(cleanWS, cleanRoot+string(filepath.Separator)) {
 		return false
 	}
 	rootMain, _, err := trail.Roots(cleanRoot)
@@ -508,4 +509,68 @@ func nearestExistingDir(ws, root string) string {
 		}
 	}
 	return root
+}
+
+func skipResumeSection(lines []string, idx int) (int, bool) {
+	kind := resumeHeadingKind(strings.TrimSpace(lines[idx]))
+	if kind == 0 {
+		return idx, false
+	}
+	if kind == 2 {
+		if end, ok := findResumeSectionEnd(lines, idx); ok {
+			return end, true
+		}
+	}
+	for j := idx + 1; j < len(lines); j++ {
+		if isResumeBlockStop(strings.TrimSpace(lines[j])) {
+			return j - 1, true
+		}
+	}
+	return len(lines) - 1, true
+}
+
+func findResumeSectionEnd(lines []string, idx int) (int, bool) {
+	for j := idx + 1; j < len(lines); j++ {
+		t := strings.TrimSpace(lines[j])
+		if isResumeBoundaryLine(t) || strings.HasPrefix(t, "# ") {
+			return 0, false
+		}
+		if rk := resumeHeadingKind(t); rk > 0 {
+			return j - 1, true
+		} else if strings.HasPrefix(t, "## ") {
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+func isResumeBlockStop(t string) bool {
+	return t == "" || isResumeBoundaryLine(t) || strings.HasPrefix(t, "# ") || strings.HasPrefix(t, "## ")
+}
+
+func resumeHeadingKind(line string) int {
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "## memory", "## open records", "## daily health & auto actions":
+		return 1
+	case "## recent changes", "## newest handoff", "## open plans", "## todo.md now", "## agents.md":
+		return 2
+	}
+	return 0
+}
+
+func isResumeBoundaryLine(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return false
+	}
+	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
+		return true
+	}
+	low := strings.ToLower(t)
+	return isToolMetadataLine(low) || isCommandExitLine(low) || isPromptMetaTagLine(low)
+}
+
+func isListingOutputLine(text string) bool {
+	t := strings.TrimSpace(text)
+	return memoryIndexLineRe.MatchString(t) || recordListLineRe.MatchString(t) || memoryFooterRe.MatchString(t)
 }

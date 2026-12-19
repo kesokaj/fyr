@@ -418,70 +418,89 @@ func isFyrListingCommand(cmd string) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
-	sawListing := false
+	sawListing, inPipe := false, false
 	for _, seg := range splitShellSegments(cmd) {
-		s := strings.TrimSpace(seg)
+		s := strings.TrimSpace(seg.text)
 		if s == "" {
 			continue
 		}
 		if isFyrListingSegment(s) {
-			sawListing = true
-		} else if !isBenignShellSegment(s) {
+			sawListing, inPipe = true, true
+			continue
+		}
+		if seg.afterPipe && inPipe && isPipeFilterSegment(s) {
+			continue
+		}
+		inPipe = false
+		if !isBenignShellSegment(s) {
 			return false
 		}
 	}
 	return sawListing
 }
 
-func splitShellSegments(cmd string) []string {
-	var out []string
+type shellSeg struct {
+	text      string
+	afterPipe bool
+}
+
+func splitShellSegments(cmd string) []shellSeg {
+	var out []shellSeg
 	var cur strings.Builder
 	var quote byte
+	afterPipe := false
 	for i := 0; i < len(cmd); i++ {
 		c := cmd[i]
-		if quote != 0 {
+		if c == '\\' && quote != '\'' && i+1 < len(cmd) {
 			cur.WriteByte(c)
-			if c == quote {
+			i++
+			cur.WriteByte(cmd[i])
+			continue
+		}
+		if quote != 0 || c == '\'' || c == '"' {
+			cur.WriteByte(c)
+			if quote == 0 {
+				quote = c
+			} else if c == quote {
 				quote = 0
 			}
 			continue
 		}
-		if c == '\'' || c == '"' {
-			quote = c
-			cur.WriteByte(c)
-			continue
-		}
-		if adv := shellSepLen(cmd, i); adv > 0 {
-			out = append(out, cur.String())
+		if adv, isPipe := shellSepKind(cmd, i); adv > 0 {
+			out, afterPipe, i = append(out, shellSeg{cur.String(), afterPipe}), isPipe, i+adv-1
 			cur.Reset()
-			i += adv - 1
 			continue
 		}
 		cur.WriteByte(c)
 	}
-	return append(out, cur.String())
+	return append(out, shellSeg{cur.String(), afterPipe})
 }
 
-func shellSepLen(s string, i int) int {
+func shellSepKind(s string, i int) (int, bool) {
 	if s[i] == ';' || s[i] == '\n' {
-		return 1
+		return 1, false
 	}
 	if (s[i] == '&' || s[i] == '|') && i+1 < len(s) && s[i+1] == s[i] {
-		return 2
+		return 2, false
 	}
 	if s[i] == '|' {
-		return 1
+		return 1, true
 	}
-	return 0
+	return 0, false
 }
 
 func isBenignShellSegment(seg string) bool {
 	fields := strings.Fields(seg)
+	return len(fields) == 0 || fields[0] == "cd" || fields[0] == "export" || fields[0] == "true"
+}
+
+func isPipeFilterSegment(seg string) bool {
+	fields := strings.Fields(seg)
 	if len(fields) == 0 {
-		return true
+		return false
 	}
 	switch fields[0] {
-	case "cd", "export", "env", "head", "tail", "cat", "wc", "sed", "grep", "rg", "jq", "tee", "sort", "cut", "awk", "true":
+	case "head", "tail", "cat", "wc", "sed", "grep", "rg", "jq", "sort", "cut", "awk":
 		return true
 	}
 	return false
@@ -535,56 +554,4 @@ func nextNonFlagArg(fields []string) (string, []string) {
 		}
 	}
 	return "", nil
-}
-
-func skipResumeSection(lines []string, idx int) (int, bool) {
-	heading := strings.TrimSpace(lines[idx])
-	kind := resumeHeadingKind(heading)
-	if kind == 0 {
-		return idx, false
-	}
-	if kind == 2 {
-		for j := idx + 1; j < len(lines); j++ {
-			if isResumeBoundaryLine(lines[j]) {
-				break
-			}
-			if resumeHeadingKind(lines[j]) > 0 {
-				return j - 1, true
-			}
-		}
-	}
-	for j := idx + 1; j < len(lines); j++ {
-		t := strings.TrimSpace(lines[j])
-		if t == "" || isResumeBoundaryLine(t) || strings.HasPrefix(t, "# ") || strings.HasPrefix(t, "## ") {
-			return j - 1, true
-		}
-	}
-	return len(lines) - 1, true
-}
-
-func resumeHeadingKind(line string) int {
-	switch strings.ToLower(strings.TrimSpace(line)) {
-	case "## memory", "## open records", "## daily health & auto actions":
-		return 1
-	case "## recent changes", "## newest handoff", "## open plans", "## todo.md now", "## agents.md":
-		return 2
-	}
-	return 0
-}
-
-func isResumeBoundaryLine(raw string) bool {
-	t := strings.TrimSpace(raw)
-	if t == "" {
-		return false
-	}
-	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
-		return true
-	}
-	low := strings.ToLower(t)
-	return isToolMetadataLine(low) || isCommandExitLine(low) || isPromptMetaTagLine(low)
-}
-
-func isListingOutputLine(text string) bool {
-	t := strings.TrimSpace(text)
-	return memoryIndexLineRe.MatchString(t) || recordListLineRe.MatchString(t) || memoryFooterRe.MatchString(t)
 }

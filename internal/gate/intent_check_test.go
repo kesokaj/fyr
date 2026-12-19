@@ -1042,4 +1042,21 @@ func TestCheckIntentBundlesASTContracts(t *testing.T) {
 	if !strings.Contains(cappedPrompt, "[contracts truncated at 8 KiB]") {
 		t.Errorf("intent prompt missing 8 KiB contracts truncation footer")
 	}
+
+	// Must-pass: intentNormalizeResult redacts secrets in Summary, CourseCorrection, AND Drifts.
+	norm := intentNormalizeResult(IntentJudgeResult{
+		Verdict:          "DRIFT",
+		Confidence:       "high",
+		Summary:          "leaked " + tok,
+		CourseCorrection: "remove " + tok,
+		Drifts:           []string{"drift token=" + tok},
+	}, "m-judge", "", IntentJudgeRequest{})
+	for _, field := range append([]string{norm.Summary, norm.CourseCorrection}, norm.Drifts...) {
+		if strings.Contains(field, tok) {
+			t.Errorf("intentNormalizeResult leaked secret token in %q", field)
+		}
+		if !strings.Contains(field, "[redacted by fyr]") {
+			t.Errorf("intentNormalizeResult missing redaction marker in %q", field)
+		}
+	}
 }
