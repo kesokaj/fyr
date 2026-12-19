@@ -48,7 +48,7 @@ type fencedBlock struct {
 }
 
 func isTrack1RootDoc(p string) bool {
-	return p == "README.md" || p == "SDD.md" || p == "TDD.md" || p == "Workflow.md"
+	return p == "README.md" || p == "SDD.md" || p == "TDD.md" || p == "Workflow.md" || p == "DESIGN.md"
 }
 
 func isTrack1File(p string) bool {

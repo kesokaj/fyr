@@ -3,8 +3,10 @@ package brain
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -16,7 +18,10 @@ import (
 const (
 	resumeHandoffCapBytes   = 4096
 	resumeOpenPlansCapBytes = 3072
+	designStatusReadCap     = 4096
 )
+
+var designStatusRe = regexp.MustCompile(`(?m)^Status:\s*([a-z][a-z0-9-]*)`)
 
 // ResumeOptions configures ResumeWithOptions. Full=false emits the compact
 // default view; Full=true preserves verbatim legacy output.
@@ -150,6 +155,9 @@ func writeResumeAgents(b *strings.Builder, top string, count int, full bool) err
 	if _, err := os.Stat(filepath.Join(top, "PRD.md")); errors.Is(err, os.ErrNotExist) {
 		b.WriteString("(missing: PRD.md)\n")
 	}
+	if line := resumeDesignSummary(top); line != "" {
+		b.WriteString(line + "\n")
+	}
 	if count == 0 && hasFileEraTrail(top) {
 		b.WriteString("(trail is still files; run 'fyr record import')\n")
 	}
@@ -157,6 +165,66 @@ func writeResumeAgents(b *strings.Builder, top string, count int, full bool) err
 		b.WriteString(adv + "\n")
 	}
 	return nil
+}
+
+func resumeDesignSummary(top string) string {
+	designPath := filepath.Join(top, "DESIGN.md")
+	fi, err := os.Lstat(designPath)
+	if err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	f, err := openNonBlocking(designPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	fi2, err := f.Stat()
+	if err != nil || !fi2.Mode().IsRegular() || !os.SameFile(fi, fi2) {
+		return ""
+	}
+	head, err := io.ReadAll(io.LimitReader(f, designStatusReadCap))
+	if err != nil {
+		return ""
+	}
+	status := "unknown"
+	if m := designStatusRe.FindSubmatch(head); m != nil {
+		status = string(m[1])
+	}
+	return fmt.Sprintf("DESIGN.md: present (%s; %d ref image(s))", status, countDesignRefImages(top))
+}
+
+func countDesignRefImages(top string) int {
+	refsDir := top
+	for _, seg := range []string{"docs", "design", "references"} {
+		refsDir = filepath.Join(refsDir, seg)
+		fi, err := os.Lstat(refsDir)
+		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+			return 0
+		}
+	}
+	entries, err := os.ReadDir(refsDir)
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !isRefImageExt(entry.Name()) {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(refsDir, entry.Name())); err == nil && fi.Mode().IsRegular() {
+			count++
+		}
+	}
+	return count
+}
+
+func isRefImageExt(name string) bool {
+	switch strings.ToLower(filepath.Ext(name)) {
+	case ".png", ".webp", ".jpg", ".jpeg", ".svg":
+		return true
+	default:
+		return false
+	}
 }
 
 func resumePartialScaffoldAdvisory(top string) string {

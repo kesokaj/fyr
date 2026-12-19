@@ -853,3 +853,140 @@ func TestResumeFileEraNoticePrefixFiltering(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeDesignSummary(t *testing.T) {
+	t.Parallel()
+	write := func(t *testing.T, dir, rel, content string) {
+		t.Helper()
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		t.Parallel()
+		dir, home := repo(t), t.TempDir()
+		out, err := Resume(opts(dir, home))
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if strings.Contains(out, "DESIGN.md:") {
+			t.Errorf("unexpected DESIGN.md line when absent:\n%s", out)
+		}
+	})
+
+	t.Run("present_zero_refs", func(t *testing.T) {
+		t.Parallel()
+		dir, home := repo(t), t.TempDir()
+		write(t, dir, "DESIGN.md", "# Design\n\nStatus: draft · Last updated: 2026-12-19\n")
+		out, err := Resume(opts(dir, home))
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if !strings.Contains(out, "DESIGN.md: present (draft; 0 ref image(s))\n") {
+			t.Errorf("missing draft/0 summary:\n%s", out)
+		}
+	})
+
+	t.Run("present_two_refs_and_skips_non_images", func(t *testing.T) {
+		t.Parallel()
+		dir, home := repo(t), t.TempDir()
+		write(t, dir, "DESIGN.md", "# Design\n\nStatus: current · Last updated: 2026-12-19\n")
+		write(t, dir, "docs/design/references/home.png", "png")
+		write(t, dir, "docs/design/references/card.WEBP", "webp")
+		write(t, dir, "docs/design/references/.gitkeep", "")
+		write(t, dir, "docs/design/references/notes.md", "# note\n")
+		out, err := Resume(opts(dir, home))
+		if err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if !strings.Contains(out, "DESIGN.md: present (current; 2 ref image(s))\n") {
+			t.Errorf("missing current/2 summary:\n%s", out)
+		}
+	})
+
+	t.Run("unknown_and_past_4kib_cap", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct{ name, body string }{
+			{"no_status", "# Design\n\nNo status line here.\n"},
+			{"past_cap", "# Design\n\n" + strings.Repeat("x", designStatusReadCap) + "\nStatus: current\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir, home := repo(t), t.TempDir()
+				write(t, dir, "DESIGN.md", tc.body)
+				out, err := Resume(opts(dir, home))
+				if err != nil {
+					t.Fatalf("Resume: %v", err)
+				}
+				if !strings.Contains(out, "DESIGN.md: present (unknown; 0 ref image(s))\n") {
+					t.Errorf("%s: missing unknown summary:\n%s", tc.name, out)
+				}
+			})
+		}
+	})
+
+	t.Run("symlink_guards", func(t *testing.T) {
+		t.Parallel()
+		// Symlinked DESIGN.md emits nothing.
+		dir1, home := repo(t), t.TempDir()
+		ext := filepath.Join(t.TempDir(), "DESIGN.md")
+		if err := os.WriteFile(ext, []byte("Status: current\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(ext, filepath.Join(dir1, "DESIGN.md")); err != nil {
+			t.Fatal(err)
+		}
+		out1, err := Resume(opts(dir1, home))
+		if err != nil {
+			t.Fatalf("Resume symlink DESIGN.md: %v", err)
+		}
+		if strings.Contains(out1, "DESIGN.md:") {
+			t.Errorf("symlinked DESIGN.md must emit nothing:\n%s", out1)
+		}
+
+		// Symlinked references/ dir counts 0.
+		dir2 := repo(t)
+		write(t, dir2, "DESIGN.md", "Status: current\n")
+		extDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(extDir, "a.png"), []byte("png"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(dir2, "docs", "design"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(extDir, filepath.Join(dir2, "docs", "design", "references")); err != nil {
+			t.Fatal(err)
+		}
+		out2, err := Resume(opts(dir2, home))
+		if err != nil {
+			t.Fatalf("Resume symlink refs dir: %v", err)
+		}
+		if !strings.Contains(out2, "DESIGN.md: present (current; 0 ref image(s))\n") {
+			t.Errorf("symlinked references/ dir must count 0:\n%s", out2)
+		}
+
+		// Symlinked image inside real references/ dir is skipped.
+		dir3 := repo(t)
+		write(t, dir3, "DESIGN.md", "Status: current\n")
+		write(t, dir3, "docs/design/references/real.png", "png")
+		extImg := filepath.Join(t.TempDir(), "ext.png")
+		if err := os.WriteFile(extImg, []byte("png"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(extImg, filepath.Join(dir3, "docs", "design", "references", "sym.png")); err != nil {
+			t.Fatal(err)
+		}
+		out3, err := Resume(opts(dir3, home))
+		if err != nil {
+			t.Fatalf("Resume symlink img: %v", err)
+		}
+		if !strings.Contains(out3, "DESIGN.md: present (current; 1 ref image(s))\n") {
+			t.Errorf("symlinked image must be skipped:\n%s", out3)
+		}
+	})
+}
