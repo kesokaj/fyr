@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 05:08 · [dream] queued 2 proposals (use scratch-built fyr binary with --home when landing unreleased cli flags or subverbs) (PROPOSAL-2026-12-19-0508-dream-project-use-scratch-built-fyr-binary-with)
 - 03:07 · [dream] queued 2 proposals (avoid stop-hook turn-end loops during background go verification and add in-flight verify lock) (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
 - 00:00 · [dream] queued 3 proposals (stage head fyr check before self-hosted release gates and forbid mid-gate binary installs) (PROPOSAL-2026-12-19-0000-dream-project-stage-head-fyr-check-before-self-h)
 
