@@ -177,18 +177,27 @@ Optional rubric used by `/fyr-review --resume` (not required on routine `/fyr-ha
 
 When run, fix what comes back at the source (plan, `TODO.md`, or the mutable draft) before locking the immutable record in Step 6.
 
-## Step 6: Commit, push, store handoff, and ingest once
+## Step 6: Close, commit, push, and ingest once
 
-1. **Commit and push first:** Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gemini/config/skills/fyr-handoff/scripts/check-trailers.sh` or `.agents/skills/fyr-handoff/scripts/check-trailers.sh`, whichever exists first). Stage the conversation's and Step 3's changes by name, read `git diff --cached --stat`, then commit in a separate call (`git commit -m "<phase, task or handoff summary>"`) when there are staged changes — one commit, one push and one `fyr metrics ingest` per conversation, never a second set after a checkpoint commit. Before the push, run the trailer check, `bash <handoff skill directory>/scripts/check-trailers.sh` (the skill directory: `~/.gemini/config/skills/fyr-handoff` or the project's `.agents/skills/fyr-handoff`, the first that exists): exit 1 names each unpushed commit whose message carries a `Claude-Session:` or `Co-Authored-By:` line, and any non-zero exit stops the push until those commits are reworded. Then push, except in worker mode (§ The worker-mode Kickoff), which neither pushes nor ingests.
-2. **Store the immutable handoff record (after commit+push):** Confirm `## Environment State` in `.agents/scratch/handoff-<stamp>.md` matches the committed tree, then store it with the ID chosen for the Kickoff (`fyr close` when `fyr verify` wrote a fresh `.agents/scratch/verify.stamp` on the current tree — `fyr close` embeds `## Verification Digest`, creates the handoff record, syncs fenced `TODO.md` `## Auto / Proposals`, and prepends a `[session]` entry to `LOG.md` without auto-committing (`ADR-541`); commit and push any updated `TODO.md`/`LOG.md` before finishing if modified after Step 6.1; otherwise `fyr record add handoff` when `fyr verify` did not run):
+Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gemini/config/skills/fyr-handoff/scripts/check-trailers.sh` or `.agents/skills/fyr-handoff/scripts/check-trailers.sh`, whichever exists first). Run verification, closure, staging, committing, trailer check, and pushing as **separate ordered commands** — never chain commits onto tests or verification (forbid `go test ... && git commit`, `fyr verify && git commit`, or `git add ... && git commit`). One commit, one push, and one `fyr metrics ingest` per conversation.
+
+1. **Stamped closure (when `fyr verify` wrote a valid `.agents/scratch/verify.stamp`):** Run in strict order:
+   1. Run `fyr verify` as its own bare command if `.agents/scratch/verify.stamp` is not yet fresh on the current tree.
+   2. Run `fyr close` **while `verify.stamp` is valid** (`ADR-541` — embeds `## Verification Digest`, stores the immutable `HANDOFF-*` record, prepends `[session]` to `LOG.md`, and syncs fenced `TODO.md` `## Auto / Proposals` without auto-committing):
+      ```bash
+      fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
+      ```
+   3. Stage the conversation's, Step 3's, and `fyr close`'s changes (`LOG.md`, `TODO.md`, tracked `.agents/trail.jsonl` if any) by name (`git add <paths...>`), then inspect `git diff --cached --stat`.
+   4. Run `git commit -m "<phase, task or handoff summary>"` as its own separate command when changes are staged.
+   5. Run the trailer check by its installed path: `bash <handoff skill directory>/scripts/check-trailers.sh` (`~/.gemini/config/skills/fyr-handoff` or `.agents/skills/fyr-handoff`, whichever exists first); exit 1 lists unpushed commits carrying `Claude-Session:` or `Co-Authored-By:`, and any non-zero exit stops the push until reworded.
+   6. Run `git push` as a separate command (skipped in worker mode, § The worker-mode Kickoff, which neither pushes nor ingests).
+2. **Stamp-less closure (when `fyr verify` did not run — docs-only, mid-task stop, or explicit test override):** Run named `git add <paths...>`, inspect `git diff --cached --stat`, run a separate `git commit -m "<phase, task or handoff summary>"` (never chained onto tests), run `bash <handoff skill directory>/scripts/check-trailers.sh`, then `git push` (skipped in worker mode). Confirm `## Environment State` in `.agents/scratch/handoff-<stamp>.md` matches the committed tree, then store the immutable handoff record **after** commit+push:
 
 ```bash
-fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
-# or, when no fresh .agents/scratch/verify.stamp exists (docs-only, mid-task stop, or explicit test override):
 fyr record add handoff --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
 ```
 
-(Single tasks outside `/fyr-handoff` run `fyr close` first — appending `LOG.md` — then commit+push per Definition of Done step 3, skipping `/fyr-handoff` and `fyr metrics ingest`.)
+(Single tasks outside `/fyr-handoff` run `fyr verify`, then `fyr close` — updating `LOG.md` and syncing `TODO.md` while `verify.stamp` is valid — then named `git add`, `git diff --cached --stat`, separate `git commit`, trailer check, and `git push` (`commit+push` after `fyr close`) per Definition of Done step 3, skipping `/fyr-handoff` and `fyr metrics ingest`.)
 
 3. **Ingest metrics once:** The session's last call, after storing and pushing (or after storing, when there is no remote or in no-push mode; skipped in worker mode), is `fyr metrics ingest`: the checkpoint feed of the metrics store, so `/fyr-retro` and `fyr metrics show` see this session without waiting for the next dream. Its summary line (`metrics: N sessions, M steps, K events added; …`), or its error and exit status, goes in the report. A failed ingest never edits the handoff (immutable) and never stops the session from ending: the next ingest — the next handoff, `/fyr-retro`, or the next dream — joins every session again.
 4. **Retention Path B fallback (when enabled):** If `~/.config/fyr/retention.json` is enabled and `SessionStart` Path A did not run (Path B notice in the session banner), run `fyr conversations prune --from-hook` from the agent shell after metrics ingest.
