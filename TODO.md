@@ -23,6 +23,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-19 · [harness/skill] skills/fyr-swarm/SKILL.md (ce4bf8ec…) (PROPOSAL-2026-12-19-0708-dream-harness-skills-fyr-swarm-skill-md-ce4bf8ec)
+- 2026-12-19 · [harness/procedure] Redact untruncated inputs before UTF-8 clamping and re-clamp after redaction (PROPOSAL-2026-12-19-0708-dream-harness-redact-untruncated-inputs-before-u)
+- 2026-12-19 · [harness/procedure] Close deleted-symbol Files leases with fyr ast --affected and cap /fyr-swarm slices at <=6 files (PROPOSAL-2026-12-19-0708-dream-harness-close-deleted-symbol-files-leases)
 - 2026-12-19 · [project/proposal] Decompose >350-LOC hotspot files and replace implicit schema/CLI co-edits with AST contracts (PROPOSAL-2026-12-19-0517-auto-project-decompose-350-loc-hotspot-files-and)
 - 2026-12-19 · [project/proposal] Bound PreInvocation R3 pivot-seeding latency to stop turn-vet timeouts (PROPOSAL-2026-12-19-0517-auto-project-bound-preinvocation-r3-pivot-seedin)
 - 2026-12-19 · [project/proposal] Block fyr continue auto-spawn when next plan phase or Kickoff requires who: user or /fyr-release (PROPOSAL-2026-12-19-0517-auto-project-block-fyr-continue-auto-spawn-when)
@@ -40,8 +43,5 @@
 - 2026-12-19 · [harness/skill] skills/fyr-release/SKILL.md (4fbb0358…) (PROPOSAL-2026-12-19-0000-dream-harness-skills-fyr-release-skill-md-4fbb03)
 - 2026-12-19 · [harness/procedure] Short-circuit empty bug queries and dereference annotated tags in review shard pre-flight (PROPOSAL-2026-12-19-0000-dream-harness-short-circuit-empty-bug-queries-an)
 - 2026-12-18 · [project/proposal] Decouple remaining co-edited file pairs persisting after live co_activity GC (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
-- 2026-12-17 · [project/proposal] Profile and cap PreInvocation turn-vet tail latency and timeouts (PROPOSAL-2026-12-17-2111-auto-project-profile-and-cap-preinvocation-turn)
-- 2026-12-17 · [project/proposal] Decouple real-home agy -p smoke verification from long-running fyr auto locks (PROPOSAL-2026-12-17-2111-auto-project-decouple-real-home-agy-p-smoke-veri)
-- 2026-12-17 · [project/memory] fyr verify and fyr land run go test -race exclusively so !race guards are unexecuted (PROPOSAL-2026-12-17-1706-dream-project-fyr-verify-and-fyr-land-run-go-tes)
-- … +3 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +6 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
