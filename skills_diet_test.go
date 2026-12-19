@@ -77,8 +77,8 @@ func TestV910SkillDietBudget(t *testing.T) {
 	const (
 		maxDietBytes    = 13 * 1024 // 13,312 B per trimmed skill
 		maxGolangBytes  = 12 * 1024 // 12,288 B for golang SKILL.md
-		baselineSix     = 141567    // 26094+25499+23509+23247+22834+20384
-		maxCombinedSix  = 106175    // >= 25% byte reduction from baseline
+		baselineFive    = 116068    // 26094+23509+23247+22834+20384
+		maxCombinedFive = 87051     // >= 25% byte reduction from baseline
 		maxOverlapPairs = 5         // down from 23 pairs sharing >= 2 keywords
 	)
 	// Must-fail self-check on the overlap detector itself.
@@ -92,7 +92,6 @@ func TestV910SkillDietBudget(t *testing.T) {
 
 	dietSkills := []string{
 		"fyr-feature",
-		"frontend-ui-economist",
 		"fyr-release",
 		"fyr-review",
 		"frontend-ui-modern",
@@ -122,11 +121,11 @@ func TestV910SkillDietBudget(t *testing.T) {
 			t.Errorf("%s must link at least one local references/*.md file", p)
 		}
 	}
-	if combined > maxCombinedSix {
-		t.Errorf("combined 6 core SKILL.md bytes = %d B, want <= %d B (>= 25%% reduction from %d B)", combined, maxCombinedSix, baselineSix)
+	if combined > maxCombinedFive {
+		t.Errorf("combined 5 core SKILL.md bytes = %d B, want <= %d B (>= 25%% reduction from %d B)", combined, maxCombinedFive, baselineFive)
 	} else {
-		pct := float64(baselineSix-combined) * 100 / float64(baselineSix)
-		t.Logf("6 trimmed skills combined: %d B (%.1f%% reduction from %d B)", combined, pct, baselineSix)
+		pct := float64(baselineFive-combined) * 100 / float64(baselineFive)
+		t.Logf("5 trimmed skills combined: %d B (%.1f%% reduction from %d B)", combined, pct, baselineFive)
 	}
 
 	goSkill := readSkill(t, "skills/golang/SKILL.md")
@@ -137,7 +136,7 @@ func TestV910SkillDietBudget(t *testing.T) {
 		t.Errorf("skills/golang/SKILL.md must link to references/service.md and references/testing.md")
 	}
 
-	// Verify all 7 core skills open with a concise actionable rule digest right below the H1.
+	// Verify all 6 core skills open with a concise actionable rule digest right below the H1.
 	for _, name := range append(append([]string{}, dietSkills...), "golang") {
 		p := filepath.Join("skills", name, "SKILL.md")
 		raw := readSkill(t, p)
@@ -191,7 +190,7 @@ func TestV910SkillDietNoSecretPatterns(t *testing.T) {
 }
 
 // TestSkillAllBudgetAndSecrets enforces byte ceilings across every skill
-// directory under skills/*/SKILL.md (keeping tighter caps on the 7 diet-pinned
+// directory under skills/*/SKILL.md (keeping tighter caps on the 6 diet-pinned
 // skills) and dynamically scans all skills/**/*.md files for secret patterns.
 func TestSkillAllBudgetAndSecrets(t *testing.T) {
 	t.Parallel()
@@ -210,7 +209,7 @@ func assertAllSkillByteCeilings(t *testing.T) {
 	t.Helper()
 	const (
 		maxAnySkillBytes = 25 * 1024 // 25,600 B ceiling for all skills/*/SKILL.md
-		maxDietBytes     = 13 * 1024 // 13,312 B tighter cap for the 6 trimmed core skills
+		maxDietBytes     = 13 * 1024 // 13,312 B tighter cap for the 5 trimmed core skills
 		maxGolangBytes   = 12 * 1024 // 12,288 B tighter cap for golang
 	)
 	if err := checkSkillSizeCeiling("sample/SKILL.md", maxAnySkillBytes+1, maxAnySkillBytes); err == nil {
@@ -220,13 +219,12 @@ func assertAllSkillByteCeilings(t *testing.T) {
 		t.Fatalf("checkSkillSizeCeiling self-check rejected in-budget skill: %v", err)
 	}
 	caps := map[string]int{
-		"fyr-feature":           maxDietBytes,
-		"frontend-ui-economist": maxDietBytes,
-		"fyr-release":           maxDietBytes,
-		"fyr-review":            maxDietBytes,
-		"frontend-ui-modern":    maxDietBytes,
-		"fyr-retro":             maxDietBytes,
-		"golang":                maxGolangBytes,
+		"fyr-feature":        maxDietBytes,
+		"fyr-release":        maxDietBytes,
+		"fyr-review":         maxDietBytes,
+		"frontend-ui-modern": maxDietBytes,
+		"fyr-retro":          maxDietBytes,
+		"golang":             maxGolangBytes,
 	}
 	entries, err := os.ReadDir("skills")
 	if err != nil {
@@ -258,21 +256,19 @@ func assertAllSkillByteCeilings(t *testing.T) {
 // needles. Vendor-prefix and private-key needles are NEVER allowed in any file,
 // and no file may exceed its pinned baseline (0 for all unlisted markdown).
 var baselineSkillDocRedactionHits = map[string]int{
-	"skills/api-auth-gcp/SKILL.md":                              5,
-	"skills/api-auth-gcp/references/go-samples.md":              3,
-	"skills/bash/references/testing-linting.md":                 1,
-	"skills/cloud-run-deploy/SKILL.md":                          2,
-	"skills/data-gcp/SKILL.md":                                  2,
-	"skills/data-gcp/references/connect.md":                     1,
-	"skills/docker/SKILL.md":                                    1,
-	"skills/docker/references/setup.md":                         2,
-	"skills/frontend-ui-economist/references/charts.md":         1,
-	"skills/frontend-ui-economist/references/token-contract.md": 1,
-	"skills/golang/references/service.md":                       2,
-	"skills/json-api-style/SKILL.md":                            1,
-	"skills/json-api-style/references/json-api-conventions.md":  1,
-	"skills/terraform/references/resources-gcp.md":              8,
-	"skills/terraform/references/upgrades.md":                   1,
+	"skills/api-auth-gcp/SKILL.md":                             5,
+	"skills/api-auth-gcp/references/go-samples.md":             3,
+	"skills/bash/references/testing-linting.md":                1,
+	"skills/cloud-run-deploy/SKILL.md":                         2,
+	"skills/data-gcp/SKILL.md":                                 2,
+	"skills/data-gcp/references/connect.md":                    1,
+	"skills/docker/SKILL.md":                                   1,
+	"skills/docker/references/setup.md":                        2,
+	"skills/golang/references/service.md":                      2,
+	"skills/json-api-style/SKILL.md":                           1,
+	"skills/json-api-style/references/json-api-conventions.md": 1,
+	"skills/terraform/references/resources-gcp.md":             8,
+	"skills/terraform/references/upgrades.md":                  1,
 }
 
 var hardVendorClasses = []string{

@@ -297,7 +297,7 @@ func TestMatchSkillsFrontendSlateUIRouting(t *testing.T) {
 		t.Fatalf("Angular/SlateUI feature skills = %+v, want [fyr-feature, frontend-slate-ui, ...]", featSkills)
 	}
 
-	// Positive: ng-primitives + .component.html outranks frontend-ui-economist.
+	// Positive: ng-primitives + .component.html routes to frontend-slate-ui.
 	htmlSkills, _ := MatchSkills(
 		"Wire ng-primitives dialog focus trap in user-dialog.component.html",
 		IntentTask,
@@ -574,7 +574,7 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		}
 	}
 
-	// 3. Dynamic coverage of all 35 installed skills + synthetic 36th skill.
+	// 3. Dynamic coverage of installed skills + synthetic extra skill.
 	probes := []struct {
 		want   string
 		prompt string
@@ -588,7 +588,6 @@ func TestV910DynamicSkillPrefetch(t *testing.T) {
 		{"docker", "Fix Dockerfile and Colima compose services volumes networking", IntentTask, []string{"Dockerfile"}},
 		{"docs-ste100-80", "Write ASD-STE100 technical docs with BLUF short active prose and safety callouts", IntentTask, []string{"README.md"}},
 		{"frontend-slate-ui", "Build Angular 20 UI with SlateUI directives and ng-primitives Signals", IntentTask, []string{"app.component.ts"}},
-		{"frontend-ui-economist", "Design an editorial plain HTML SVG chart report with white-space checks", IntentTask, []string{"report.html"}},
 		{"frontend-ui-modern", "Build a modern React Tailwind shadcn dashboard mockup", IntentTask, []string{"App.tsx"}},
 		{"fyr-audit", "Run /fyr-audit --reaudit with Harness Pack and cross-family Disprover", IntentReview, nil},
 		{"fyr-auto", "This is a Kickoff written by fyr auto: follow unattended worker risk rubric and drafts JSONL", IntentTask, nil},

@@ -63,7 +63,7 @@ When diagramming AWS, Azure, Kubernetes, Docker, on-prem Linux, or hybrid archit
 ## Boundary with sibling skills
 
 - Use `mermaid-syntax` for lightweight inline Markdown flowcharts, sequence diagrams, ERDs, and state machines embedded directly in prose.
-- Use `frontend-ui-economist` for data charts, editorial web pages, and HTML/CSS UI design.
+- Use `frontend-ui-modern` or `frontend-slate-ui` for web application UI and data charts.
 - Use `architecture-diagrams` for system, cloud, Kubernetes, network, and deployment architecture diagrams in Google Cloud Architecture Center style.
 
 ## Files in this skill

@@ -32,7 +32,7 @@ Use ASD-STE100 as a pragmatic target (~80% adherence) for human-facing docs (Tra
 
 - **No strict STE dictionary:** Keep normal software and cloud verbs (`create`, `deploy`, `delete`, `enable`, `configure`, `override`, `default`, `optional`), exact code/vendor names, and quoted error, log, or UI strings verbatim; update inbound `#heading` links when renaming headings.
 - **Clarity over word-counting:** Do not force awkward rewrites just to eliminate every `-ing` word or shave one word off a natural sentence.
-- **Ergonomic formats:** Keep concise non-sentence table cells, diagram labels, and standard Markdown or clean HTML (`frontend-ui-economist` **Airy** theme default; tokens-only CSS; opaque copy buttons; safe `.textContent`-only JS; `<= 400` LOC per UI file).
+- **Ergonomic formats:** Keep concise non-sentence table cells, diagram labels, and standard Markdown or clean HTML (tokens-only CSS; WCAG AA contrast; opaque copy buttons; safe `.textContent`-only JS; `<= 400` LOC per UI file).
 
 ## Auditing a Docset (`--audit`)
 
@@ -44,4 +44,4 @@ Use ASD-STE100 as a pragmatic target (~80% adherence) for human-facing docs (Tra
 
 - **Drift & deterministic rules (`fyr check`):** Run `fyr check` to verify commands, flags, paths, anchors, `SPEC-*` freshness/links, `PRD.md`/`SDD.md`/`TDD.md` traces, context/rules budgets, and skill frontmatter, plus three hard ADR-535/ADR-536 rules: `docs-style` (5 hard checks on Track 1 git human docs: no YAML frontmatter on root docs, `Caution`/`Warning` before destructive commands, `<= 12` Mermaid nodes, `<details>` folding for `> 12`-row tables, no banned fluff/Latin `seamless`/`foundational`/`zero-ops`/`e.g.`/`i.e.`/`etc.`; plus agent-safety checks only — no YAML frontmatter and `Caution`/`Warning` before destructive commands — on 100% agent-only `brain.db` `current` `guide`/`deploy` records), `budget` (project root `AGENTS.md <= 4,500 B` and no `> 15`-line box-drawing tree dump), and `spec-structure` (5 required `##` headings: `Purpose`, `Interfaces`, `Data`, `Failure modes`, `Verification`; plus an advisory note when `## Failure modes` lacks a 4-column table).
 - **Advisory notes (`docs-style-note`, `>= 80%` STE):** `fyr check` emits non-failing `docs-style-note` hints on Track 1 git human docs only (never `brain.db` records) when a file drops below `>= 80%` STE sentence-length compliance (`<= 25` words prose, `<= 20` words list items) or when prose uses a discouraged term in optional `<repo>/.agents/glossary.json`.
-- **HTML checks:** Run `node ~/.gemini/config/skills/frontend-ui-economist/scripts/check_theme.js <css>` (or `.agents/skills/frontend-ui-economist/scripts/check_theme.js`; 0 fails), `node -c` on JS, and check desktop (`1280px`) and mobile (`400px`) renders for clipping or overflow.
+- **HTML checks:** Verify WCAG AA contrast on CSS tokens, run `node -c` on JS, and check desktop (`1280px`) and mobile (`400px`) renders for clipping or overflow.

@@ -5,9 +5,9 @@ description: "TypeScript standards: strict tsconfig, narrowing, generics, ESM bo
 
 # TypeScript
 
-Language-level standards for all TypeScript code. UI conventions live in the `frontend-ui-modern` and `frontend-ui-economist` skills.
+Language-level standards for all TypeScript code. UI conventions live in the `frontend-ui-modern` and `frontend-slate-ui` skills.
 
-- **Frontend: TanStack Start + TypeScript + Tailwind** in one `web/` or `ui/` directory (`typescript` skill; `frontend-ui-modern` for shadcn/ui app UI; `frontend-ui-economist` for plain HTML/CSS editorial/report UI). Client JS runs on plain V8: no Node APIs outside server entry.
+- **Frontend: TanStack Start + TypeScript + Tailwind** in one `web/` or `ui/` directory (`typescript` skill; `frontend-ui-modern` for shadcn/ui app UI; `frontend-slate-ui` for Angular UI). Client JS runs on plain V8: no Node APIs outside server entry.
 
 ## Compiler Baseline
 

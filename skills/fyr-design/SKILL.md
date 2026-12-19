@@ -6,7 +6,7 @@ argument-hint: "[init | audit | baseline [promote <dir>]]"
 
 # Design Contract & Baselines
 
-**Owns:** authoring, auditing, and updating a project's opt-in `DESIGN.md` visual contract and committed `<project>/docs/design/references/` UI baseline screenshots. **Does not own:** per-feature planning (`fyr-feature`), UI framework implementation (`frontend-ui-modern`, `frontend-ui-economist`, `frontend-slate-ui`), or `PRD.md` requirements (`fyr-requirements`).
+**Owns:** authoring, auditing, and updating a project's opt-in `DESIGN.md` visual contract and committed `<project>/docs/design/references/` UI baseline screenshots. **Does not own:** per-feature planning (`fyr-feature`), UI framework implementation (`frontend-ui-modern`, `frontend-slate-ui`), or `PRD.md` requirements (`fyr-requirements`).
 
 ## Usage
 
