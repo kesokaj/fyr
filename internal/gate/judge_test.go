@@ -7,6 +7,7 @@ import (
 	"errors"
 	"go/parser"
 	"go/token"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 func shSingleQuote(s string) string {
@@ -880,4 +883,168 @@ func TestGateJudgeEnforcesPolicy(t *testing.T) {
 	if err != nil || !rep.OK || rep.JudgeModel != "gemini-4-carbon-high" {
 		t.Fatalf("allowed JudgeModel failed: err=%v rep=%+v", err, rep)
 	}
+}
+
+func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("extract changed paths filters traversal scratch and dev null", func(t *testing.T) {
+		diff := strings.Join([]string{
+			"diff --git a/pkg/add.go b/pkg/add.go",
+			"--- a/pkg/add.go",
+			"+++ b/pkg/add.go",
+			"@@ -1 +1 @@",
+			"+++ not-a-file-path",
+			"--- also-not-a-file-path",
+			"diff --git a/pkg/old.go b/dev/null",
+			"--- a/pkg/old.go",
+			"+++ /dev/null",
+			"diff --git a/.agents/scratch/tmp.go b/.agents/scratch/tmp.go",
+			"+++ b/.agents/scratch/tmp.go",
+			"+++ b/../escape.go",
+		}, "\n")
+		got := judgeContractsExtractPaths(diff, "+++ untracked: pkg/new.go (12 bytes)\n")
+		want := []string{"pkg/add.go", "pkg/new.go", "pkg/old.go"}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("judgeContractsExtractPaths = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("indexed repo bundles AST contracts SPEC and ADR in EvaluateJudge and panelPrepareBaseRequest", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+		writeFile(t, filepath.Join(repo, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n")
+		runGit(t, repo, "add", ".gitignore", "pkg/add.go")
+		runGit(t, repo, "commit", "-m", "ignore scratch and seed pkg/add.go")
+		if err := search.Index(search.Options{Dir: repo, Home: home}, io.Discard); err != nil {
+			t.Fatalf("search.Index: %v", err)
+		}
+		if _, err := brain.Add(brain.Options{Dir: repo, Home: home}, brain.AddInput{
+			Kind:   "spec",
+			ID:     "SPEC-demo-pkg",
+			Status: "current",
+			Title:  "Demo pkg spec",
+			Body:   strings.NewReader("## Purpose\nCovers `pkg/add.go` and ADR-009.\n\n## Interfaces\n```text\nAdd(a, b int) int\n```\n\n## Invariants\n- `Add` stays pure.\n\n## Faults\n| Trigger | Observable result | Retry | Action |\n| --- | --- | --- | --- |\n| overflow | wraps | no | check |\n"),
+		}); err != nil {
+			t.Fatalf("brain.Add spec: %v", err)
+		}
+		if _, err := brain.Add(brain.Options{Dir: repo, Home: home}, brain.AddInput{
+			Kind:   "adr",
+			ID:     "ADR-009",
+			Status: "accepted",
+			Title:  "Keep pkg arithmetic deterministic",
+			Body:   strings.NewReader("Covers `pkg/add.go`.\n"),
+		}); err != nil {
+			t.Fatalf("brain.Add adr: %v", err)
+		}
+
+		wt := addWorktreeBranch(t, repo, "feat-contracts")
+		writeFile(t, filepath.Join(wt, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b + 0 }\n")
+		runGit(t, wt, "add", "pkg/add.go")
+		runGit(t, wt, "commit", "-m", "touch Add")
+
+		tgt, err := resolveGateTarget(ctx, GateOptions{Dir: repo, Target: wt})
+		if err != nil {
+			t.Fatalf("resolveGateTarget: %v", err)
+		}
+
+		var gotEvalReq JudgeRequest
+		_, err = EvaluateJudge(ctx, GateOptions{
+			Dir: repo, Target: wt, Home: home, Judge: "check Add", JudgeModel: "gemini-4-carbon-high",
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				gotEvalReq = req
+				return JudgeResult{Model: "gemini-4-carbon-high", Verdict: "PASS", Reason: "ok"}, nil
+			},
+		}, tgt)
+		if err != nil {
+			t.Fatalf("EvaluateJudge: %v", err)
+		}
+		panelReq, _, err := panelPrepareBaseRequest(ctx, home, GateOptions{
+			Dir: repo, Target: wt, Home: home, Judge: "check Add",
+		}, tgt)
+		if err != nil {
+			t.Fatalf("panelPrepareBaseRequest: %v", err)
+		}
+		for name, req := range map[string]JudgeRequest{"EvaluateJudge": gotEvalReq, "panelPrepareBaseRequest": panelReq} {
+			if len(req.ContractsContext) == 0 || len(req.ContractsContext) > maxGateJudgeContractsBytes {
+				t.Fatalf("%s ContractsContext len = %d, want (0, %d]", name, len(req.ContractsContext), maxGateJudgeContractsBytes)
+			}
+			for _, want := range []string{"func Add(", "SPEC-demo-pkg", "ADR-009"} {
+				if !strings.Contains(req.ContractsContext, want) {
+					t.Errorf("%s ContractsContext missing %q:\n%s", name, want, req.ContractsContext)
+				}
+			}
+			prompt := buildGateJudgePrompt(req)
+			for _, want := range []string{"BEGIN DATA ast-contracts", "END DATA ast-contracts", "func Add(", "SPEC-demo-pkg", "ADR-009"} {
+				if !strings.Contains(prompt, want) {
+					t.Errorf("%s prompt missing %q", name, want)
+				}
+			}
+		}
+	})
+
+	t.Run("unindexed repo fails open without creating search.db", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		wt := addWorktreeBranch(t, repo, "feat-unindexed")
+		writeFile(t, filepath.Join(wt, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n// note\n")
+		runGit(t, wt, "add", "pkg/add.go")
+		runGit(t, wt, "commit", "-m", "touch Add")
+
+		tgt, err := resolveGateTarget(ctx, GateOptions{Dir: repo, Target: wt})
+		if err != nil {
+			t.Fatalf("resolveGateTarget: %v", err)
+		}
+		panelReq, _, err := panelPrepareBaseRequest(ctx, home, GateOptions{Dir: repo, Target: wt, Home: home, Judge: "check"}, tgt)
+		if err != nil {
+			t.Fatalf("panelPrepareBaseRequest: %v", err)
+		}
+		if panelReq.ContractsContext != "" {
+			t.Fatalf("expected empty ContractsContext on unindexed repo, got %q", panelReq.ContractsContext)
+		}
+		for _, root := range []string{repo, wt} {
+			if _, statErr := os.Lstat(filepath.Join(root, ".agents", "scratch", "search.db")); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("unindexed repo unexpectedly created search.db under %s: err=%v", root, statErr)
+			}
+		}
+	})
+
+	t.Run("redacts secrets caps at 8 KiB and honors 120 KiB prompt budget with shrinkage", func(t *testing.T) {
+		fakeTok := "gh" + "p_" + strings.Repeat("a1b2c3d4", 5)
+		hugeContracts := "tok=" + fakeTok + "\n" + strings.Repeat("func ContractLine() {}\n", 600)
+		bigDiff := strings.Repeat("+func diffLine() {}\n", 6100) // ~122 KiB raw diff
+		prior := panelBuildPriorRoundBlock(PanelRoundOutcome{
+			Round: 1,
+			Seats: []PanelSeatOutcome{{Seat: 1, Verdict: "FAIL", Reason: "check boundary"}},
+		})
+
+		for _, tc := range []struct {
+			name  string
+			prior string
+		}{
+			{"single judge with contracts overflow", ""},
+			{"panel judge with contracts and prior round overflow", prior},
+		} {
+			prompt := buildGateJudgePrompt(JudgeRequest{
+				Criterion:        "verify contracts",
+				StampSummary:     "ok=true",
+				Diff:             bigDiff,
+				ContractsContext: hugeContracts,
+				PriorRoundBlock:  tc.prior,
+			})
+			if len(prompt) >= maxGateJudgePromptBytes {
+				t.Fatalf("%s: prompt len = %d, want < %d", tc.name, len(prompt), maxGateJudgePromptBytes)
+			}
+			if strings.Contains(prompt, fakeTok) {
+				t.Errorf("%s: leaked unredacted token into prompt", tc.name)
+			}
+			if !strings.Contains(prompt, "BEGIN DATA ast-contracts") || !strings.Contains(prompt, "END DATA ast-contracts") {
+				t.Errorf("%s: missing ast-contracts fence", tc.name)
+			}
+			if !strings.Contains(prompt, "[contracts truncated at 8 KiB]") {
+				t.Errorf("%s: expected 8 KiB contracts truncation footer", tc.name)
+			}
+		}
+	})
 }

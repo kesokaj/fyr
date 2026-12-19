@@ -3,7 +3,9 @@ package search
 import (
 	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
@@ -37,6 +39,49 @@ type SpecContractSource struct {
 	Title  string
 	Body   string
 	ADRs   []SpecADRRef
+}
+
+// ContractsSnapshot projects AST code signatures and linked SPEC/ADR contracts
+// from a read-only copy of .agents/scratch/search.db without opening,
+// reconciling, or mutating the live database.
+func ContractsSnapshot(o Options, out io.Writer) error {
+	if strings.TrimSpace(o.Contracts) == "" {
+		return usageError{"search: --contracts requires a target path, directory, or symbol"}
+	}
+	if out == nil {
+		return usageError{"search: contracts snapshot requires a non-nil output writer"}
+	}
+	root, err := checkoutRoot(o.Dir)
+	if err != nil {
+		return errNotCheckout
+	}
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return err
+	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
+	dbPath := filepath.Join(scratchDir, "search.db")
+	fi, err := os.Lstat(dbPath)
+	if err != nil {
+		return fmt.Errorf("search: contracts snapshot: %w", err)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("search: contracts snapshot: %s: %w", dbPath, ErrNotRegular)
+	}
+	tmp, err := os.MkdirTemp(scratchDir, "fyr-contracts-*")
+	if err != nil {
+		return fmt.Errorf("search: contracts temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmp)
+	db, err := openCopy(scratchDir, "search.db", tmp)
+	if err != nil {
+		return fmt.Errorf("search: contracts snapshot: %w", err)
+	}
+	defer db.Close()
+	sc := &scope{
+		st:       &store{db: db, path: filepath.Join(tmp, "search.db")},
+		projects: []string{root},
+	}
+	return sc.buildContractsProjection(o, out)
 }
 
 func (sc *scope) buildContractsProjection(o Options, out io.Writer) error {

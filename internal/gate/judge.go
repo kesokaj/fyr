@@ -48,23 +48,24 @@ type JudgeVerdictRecord struct {
 
 // JudgeRequest carries the raw unfenced diff, verification summary, and criterion to JudgeRunner.
 type JudgeRequest struct {
-	Home            string
-	RealHome        string
-	RepoDir         string
-	Target          string
-	MergeBase       string
-	Head            string
-	Criterion       string
-	ExplicitModel   string
-	WorkerModel     string
-	WorkerSessionID string
-	Diff            string
-	StampSummary    string
-	DiffTruncated   bool
-	Seat            int
-	Round           int
-	ResolvedModel   string
-	PriorRoundBlock string
+	Home             string
+	RealHome         string
+	RepoDir          string
+	Target           string
+	MergeBase        string
+	Head             string
+	Criterion        string
+	ExplicitModel    string
+	WorkerModel      string
+	WorkerSessionID  string
+	Diff             string
+	StampSummary     string
+	ContractsContext string
+	DiffTruncated    bool
+	Seat             int
+	Round            int
+	ResolvedModel    string
+	PriorRoundBlock  string
 }
 
 // JudgeResult summarizes a cross-family judge evaluation outcome.
@@ -108,7 +109,8 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 		Head: tgt.head, Criterion: opts.Judge, ExplicitModel: opts.JudgeModel,
 		WorkerModel: opts.WorkerModel, WorkerSessionID: opts.WorkerSessionID,
 		Diff: diffText, StampSummary: stampSummary,
-		DiffTruncated: truncated,
+		ContractsContext: readGateJudgeContracts(ctx, home, repoDir, tgt.mainRoot, tgt.mergeBase, tgt.head, diffText, truncated),
+		DiffTruncated:    truncated,
 	}
 	res, err := runGateJudge(ctx, opts, agyPath, model, fb, req)
 	if err != nil {
@@ -334,7 +336,8 @@ func sanitizeJudgeReason(raw string) string {
 }
 
 func buildGateJudgePrompt(req JudgeRequest) string {
-	f := search.New(req.Criterion, req.Diff, req.StampSummary, req.PriorRoundBlock)
+	contracts := capGateContractsContext(redact.Redact(strings.TrimSpace(req.ContractsContext)))
+	f := search.New(req.Criterion, req.Diff, req.StampSummary, contracts, req.PriorRoundBlock)
 	diffBlock := f.Data("git-diff", "branch", req.Diff)
 	prefix := "Evaluate the git diff and verify.stamp summary strictly against the criterion. " +
 		"Do NOT call any tools, run commands, or read files; judge strictly from the BEGIN DATA blocks provided below. " +
@@ -342,13 +345,18 @@ func buildGateJudgePrompt(req JudgeRequest) string {
 		"Respond ONLY with JSON {\"verdict\":\"PASS\"|\"FAIL\",\"reason\":\"...\"}.\n\n" +
 		f.Data("criterion", "gate", req.Criterion) + "\n\n" +
 		f.Data("verify-stamp", "repo", req.StampSummary) + "\n\n"
-	priorBlock := strings.TrimSpace(req.PriorRoundBlock)
-	if priorBlock == "" {
-		return prefix + diffBlock
+	if contracts != "" {
+		prefix += f.Data("ast-contracts", "repo", contracts) + "\n\n"
 	}
-	suffix := "\n\n" + priorBlock
+	suffix := ""
+	if priorBlock := strings.TrimSpace(req.PriorRoundBlock); priorBlock != "" {
+		suffix = "\n\n" + priorBlock
+	}
 	if prompt := prefix + diffBlock + suffix; len(prompt) < maxGateJudgePromptBytes {
 		return prompt
+	}
+	if contracts == "" && suffix == "" {
+		return prefix + diffBlock
 	}
 	return panelShrinkPromptDiff(f, prefix, req.Diff, suffix)
 }

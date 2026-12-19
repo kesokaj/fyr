@@ -480,3 +480,100 @@ func TestWorkerJudgeCallerModelCrossSubfamilyAndPolicyStage(t *testing.T) {
 		t.Fatal("prepareJudgeScratch ignored StageModelsPolicy error")
 	}
 }
+
+func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	home, repoDir, binDir := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "bin")
+	for _, d := range []string{home, repoDir, binDir} {
+		_ = os.MkdirAll(d, 0o755)
+	}
+	agentFlagOut := filepath.Join(tmp, "agent_flag.txt")
+	agentCopyOut := filepath.Join(tmp, "agent.md")
+	agentPermOut := filepath.Join(tmp, "agent_perm.txt")
+	settingsCopyOut := filepath.Join(tmp, "settings.json")
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\nset -e\nprev=''\nfor a in \"$@\"; do\n" +
+		"  if [ \"$prev\" = '--agent' ]; then printf '%s' \"$a\" > '" + agentFlagOut + "'; fi\n" +
+		"  prev=\"$a\"\ndone\n" +
+		"agent_file=\"$HOME/.gemini/config/agents/fyr-judge/agent.md\"\n" +
+		"cp \"$agent_file\" '" + agentCopyOut + "'\n" +
+		"stat -c '%a' \"$agent_file\" > '" + agentPermOut + "' 2>/dev/null || stat -f '%Lp' \"$agent_file\" > '" + agentPermOut + "'\n" +
+		"cp \"$HOME/.gemini/antigravity-cli/settings.json\" '" + settingsCopyOut + "'\n" +
+		"printf '{\"verdict\":\"PASS\",\"reason\":\"ok\"}\\n'\n"
+	writeTestFile(t, agyPath, script, 0o755)
+
+	deps := JudgeDeps{OAuthRel: "oauth.tok", WorkAuthRel: "work.tok"}
+	out, err := RunJudgePrint(context.Background(), deps, JudgeExecOptions{
+		Home: home, RepoDir: repoDir, AgyPath: agyPath, Prompt: "check", Unconfined: true,
+	})
+	if err != nil || out.ExitCode != 0 {
+		t.Fatalf("RunJudgePrint err=%v out=%+v", err, out)
+	}
+	if got, _ := os.ReadFile(agentFlagOut); string(got) != "fyr-judge" {
+		t.Fatalf("--agent flag = %q, want %q", string(got), "fyr-judge")
+	}
+	agentBytes, err := os.ReadFile(agentCopyOut)
+	if err != nil {
+		t.Fatalf("staged agent.md missing: %v", err)
+	}
+	agentText := string(agentBytes)
+	for _, want := range []string{"name: fyr-judge", "description:", "mainAgent: true", "subagent: false", "tools: []"} {
+		if !strings.Contains(agentText, want) {
+			t.Errorf("staged agent.md missing %q:\n%s", want, agentText)
+		}
+	}
+	if perm := strings.TrimSpace(string(mustReadTestFile(t, agentPermOut))); perm != "600" {
+		t.Errorf("staged agent.md perm = %q, want 600", perm)
+	}
+	settingsBytes, err := os.ReadFile(settingsCopyOut)
+	if err != nil || strings.TrimSpace(string(settingsBytes)) != `{"permissions":{"allow":[]}}` {
+		t.Errorf("defense-in-depth settings.json = %q err=%v", string(settingsBytes), err)
+	}
+}
+
+func mustReadTestFile(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatalf("read %s: %v", p, err)
+	}
+	return b
+}
+
+func TestParseIntentVerdictDeniedActionsPrecedence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "denied_actions beats structured_output ALIGNED",
+			raw:  `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"looks good","drifts":[],"course_correction":""},"denied_actions":[{"action":"read_file","display_name":"Read file"}]}`,
+		},
+		{
+			name: "denied_actions beats response ALIGNED with null structured_output",
+			raw:  `{"conversation_id":"c2","status":"SUCCESS","structured_output":null,"response":"{\"verdict\":\"ALIGNED\",\"confidence\":\"high\",\"summary\":\"ok\",\"drifts\":[],\"course_correction\":\"\"}","denied_actions":[{"action":"run_command","display_name":"Run shell"}]}`,
+		},
+		{
+			name: "denied_actions beats response ALIGNED with omitted structured_output",
+			raw:  `{"conversation_id":"c3","status":"SUCCESS","response":"{\"verdict\":\"ALIGNED\",\"confidence\":\"high\",\"summary\":\"ok\",\"drifts\":[],\"course_correction\":\"\"}","denied_actions":[{"action":"grep_search"}]}`,
+		},
+		{
+			name: "denied_actions beats both structured_output and response ALIGNED",
+			raw:  `{"conversation_id":"c4","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"ok","drifts":[],"course_correction":""},"response":"{\"verdict\":\"ALIGNED\",\"confidence\":\"high\",\"summary\":\"ok\",\"drifts\":[],\"course_correction\":\"\"}","denied_actions":[{"action":"view_file","display_name":"View file"}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := ParseIntentVerdict(tc.raw)
+			if !errors.Is(err, ErrJudgeDeniedActions) {
+				t.Fatalf("ParseIntentVerdict() got=(%+v, %v), want ErrJudgeDeniedActions", got, err)
+			}
+			if got.Verdict != "" {
+				t.Errorf("expected zero IntentVerdict on ErrJudgeDeniedActions, got %+v", got)
+			}
+		})
+	}
+}

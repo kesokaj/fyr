@@ -32,7 +32,7 @@ type IntentJudgeRequest struct {
 	WorkerModel, WorkerSessionID, ConversationID             string
 	Lease, PivotFiles                                        []string
 	TurnNum                                                  int
-	Diff, UntrackedPreview                                   string
+	Diff, UntrackedPreview, ContractsContext                 string
 	DiffTruncated                                            bool
 }
 
@@ -258,9 +258,10 @@ func intentRunAndEmit(ctx context.Context, opts CheckIntentOptions, rt intentRun
 		Home: home, RealHome: resolveRealHome(opts.RealHome), RepoDir: rt.repoDir, Target: rt.target,
 		Branch: rt.branch, MergeBase: rt.mergeBase, Head: rt.head, Intent: anchor.text, IntentSource: anchor.source,
 		Lease: rt.lease, PivotFiles: anchor.pivotFiles, ConversationID: anchor.conversationID, TurnNum: anchor.turnNum,
-		Model:           model,
-		WorkerModel:     firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
-		WorkerSessionID: firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		Model:            model,
+		WorkerModel:      firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL")),
+		WorkerSessionID:  firstNonEmptyStr(opts.WorkerSessionID, os.Getenv("FYR_WORKER_SESSION")),
+		ContractsContext: buildGateContractsContext(ctx, home, rt.repoDir, rt.mainRoot, rawDiff, rawUntracked, nil),
 	}
 	mat, err := intentPrepareMaterials(req, rawDiff, rawStat, rawUntracked)
 	if err != nil {

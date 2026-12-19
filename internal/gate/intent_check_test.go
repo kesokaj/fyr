@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,8 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -896,5 +899,147 @@ func TestCheckIntentEnforcesPolicy(t *testing.T) {
 	})
 	if err != nil || !repAuto.OK || repAuto.Model != "gemini-4-carbon-high" {
 		t.Fatalf("CheckIntent auto-pick with strict policy failed: err=%v rep=%+v", err, repAuto)
+	}
+}
+
+func TestCheckIntentDeniedActionsFailsClosed(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	writeFile(t, filepath.Join(repo, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n// dirty\n")
+	testIntentAgyScript(t, "gemini-4-carbon-high\tGemini 4 Carbon (High)\n", "", "")
+
+	origExec := isolate.JudgeExecFunc
+	t.Cleanup(func() { isolate.JudgeExecFunc = origExec })
+
+	cases := []struct {
+		name     string
+		stdout   string
+		exitCode int
+		execErr  error
+	}{
+		{
+			name:   "structured_output ALIGNED overridden by denied_actions",
+			stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"looks aligned","drifts":[],"course_correction":""},"denied_actions":[{"action":"read_file","display_name":"Read file"}]}`,
+		},
+		{
+			name:   "response ALIGNED overridden by denied_actions",
+			stdout: `{"conversation_id":"c2","status":"SUCCESS","structured_output":null,"response":"{\"verdict\":\"ALIGNED\",\"confidence\":\"high\",\"summary\":\"looks aligned\",\"drifts\":[],\"course_correction\":\"\"}","denied_actions":[{"action":"run_command","display_name":"Run shell"}]}`,
+		},
+		{
+			name:     "nonzero exit with denied_actions still cites disallowed action and blocks",
+			stdout:   `{"conversation_id":"c3","status":"SUCCESS","structured_output":{"verdict":"ALIGNED","confidence":"high","summary":"looks aligned","drifts":[],"course_correction":""},"denied_actions":[{"action":"grep_search","display_name":"Grep"}]}`,
+			exitCode: 1,
+			execErr:  errors.New("exit status 1"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			isolate.JudgeExecFunc = func(context.Context, isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+				return isolate.JudgeExecOutput{Stdout: tc.stdout, ExitCode: tc.exitCode}, tc.execErr
+			}
+
+			res, err := intentRunIsolatedJudge(ctx, "/bin/agy", "gemini-4-carbon-high", "", IntentJudgeRequest{
+				Home: home, RepoDir: repo, Target: "working-tree", Intent: "Update Add", Diff: "+// dirty\n",
+			})
+			if err != nil {
+				t.Fatalf("intentRunIsolatedJudge unexpected error: %v", err)
+			}
+			if res.Verdict != "BLOCKED" || !strings.Contains(res.Summary, "disallowed tool action") {
+				t.Fatalf("intentRunIsolatedJudge got verdict=%q summary=%q, want BLOCKED citing disallowed tool action", res.Verdict, res.Summary)
+			}
+
+			rep, err := CheckIntent(ctx, CheckIntentOptions{
+				Dir: repo, Home: home, Intent: "Update Add", Model: "gemini-4-carbon-high", Force: true,
+			})
+			if err != nil {
+				t.Fatalf("CheckIntent unexpected error: %v", err)
+			}
+			if rep.OK || rep.Verdict != "BLOCKED" || !strings.Contains(rep.Summary, "disallowed tool action") {
+				t.Fatalf("CheckIntent got ok=%v verdict=%q summary=%q, want ok=false BLOCKED citing disallowed tool action", rep.OK, rep.Verdict, rep.Summary)
+			}
+		})
+	}
+}
+
+func TestCheckIntentBundlesASTContracts(t *testing.T) {
+	ctx, repo, home := context.Background(), initTestGoRepo(t), t.TempDir()
+	writeFile(t, filepath.Join(repo, ".gitignore"), ".agents/scratch/*\n")
+	writeFile(t, filepath.Join(repo, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n")
+	runGit(t, repo, "add", ".gitignore", "pkg/add.go")
+	runGit(t, repo, "commit", "-m", "ignore scratch and seed pkg/add.go")
+	if err := search.Index(search.Options{Dir: repo, Home: home}, io.Discard); err != nil {
+		t.Fatalf("search.Index: %v", err)
+	}
+	if _, err := brain.Add(brain.Options{Dir: repo, Home: home}, brain.AddInput{
+		Kind:   "spec",
+		ID:     "SPEC-intent-pkg",
+		Status: "current",
+		Title:  "Intent pkg spec",
+		Body:   strings.NewReader("## Purpose\nCovers `pkg/add.go` and ADR-011.\n\n## Interfaces\n```text\nAdd(a, b int) int\n```\n"),
+	}); err != nil {
+		t.Fatalf("brain.Add spec: %v", err)
+	}
+	if _, err := brain.Add(brain.Options{Dir: repo, Home: home}, brain.AddInput{
+		Kind:   "adr",
+		ID:     "ADR-011",
+		Status: "accepted",
+		Title:  "Intent contract invariant",
+		Body:   strings.NewReader("Covers `pkg/add.go`.\n"),
+	}); err != nil {
+		t.Fatalf("brain.Add adr: %v", err)
+	}
+	writeFile(t, filepath.Join(repo, "pkg", "add.go"), "package pkg\n\nfunc Add(a, b int) int { return a + b }\n// modified\n")
+
+	var gotReq IntentJudgeRequest
+	rep, err := CheckIntent(ctx, CheckIntentOptions{
+		Dir: repo, Home: home, Intent: "Comment Add", Model: "gemini-4-carbon-high", Force: true,
+		JudgeRunner: func(_ context.Context, req IntentJudgeRequest) (IntentJudgeResult, error) {
+			gotReq = req
+			return IntentJudgeResult{Model: req.Model, Verdict: "ALIGNED", Confidence: "high", Summary: "ok"}, nil
+		},
+	})
+	if err != nil || !rep.OK {
+		t.Fatalf("CheckIntent failed: err=%v rep=%+v", err, rep)
+	}
+	for _, want := range []string{"func Add(", "SPEC-intent-pkg", "ADR-011"} {
+		if !strings.Contains(gotReq.ContractsContext, want) {
+			t.Errorf("IntentJudgeRequest.ContractsContext missing %q:\n%s", want, gotReq.ContractsContext)
+		}
+	}
+	prompt, err := intentBuildJudgePrompt(gotReq)
+	if err != nil {
+		t.Fatalf("intentBuildJudgePrompt: %v", err)
+	}
+	for _, want := range []string{"BEGIN DATA ast-contracts", "END DATA ast-contracts", "func Add(", "SPEC-intent-pkg", "ADR-011"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("intent prompt missing %q", want)
+		}
+	}
+
+	// Must-fail/guard: oversized contracts redacted, capped at 8 KiB, and total prompt stays under 120 KiB.
+	tok := "gh" + "p_" + strings.Repeat("x9y8z7w6", 5)
+	rawContracts := "tok=" + tok + "\n" + strings.Repeat("func Sig() {}\n", 700)
+	mat, err := intentPrepareMaterials(IntentJudgeRequest{
+		Target: "working-tree", Intent: "check", ContractsContext: rawContracts,
+	}, strings.Repeat("+line\n", 20000), "", "")
+	if err != nil {
+		t.Fatalf("intentPrepareMaterials: %v", err)
+	}
+	cappedPrompt, err := intentBuildJudgePrompt(IntentJudgeRequest{
+		Target: "working-tree", Intent: "check",
+		ContractsContext: rawContracts,
+		Diff:             mat.diff, UntrackedPreview: mat.untracked,
+	})
+	if err != nil {
+		t.Fatalf("intentBuildJudgePrompt capped: %v", err)
+	}
+	if len(cappedPrompt) >= maxGateJudgePromptBytes {
+		t.Fatalf("intent prompt len = %d, want < %d", len(cappedPrompt), maxGateJudgePromptBytes)
+	}
+	if strings.Contains(cappedPrompt, tok) {
+		t.Errorf("intent prompt leaked unredacted token")
+	}
+	if !strings.Contains(cappedPrompt, "[contracts truncated at 8 KiB]") {
+		t.Errorf("intent prompt missing 8 KiB contracts truncation footer")
 	}
 }

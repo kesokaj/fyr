@@ -226,18 +226,19 @@ func panelPrepareBaseRequest(ctx context.Context, home string, opts GateOptions,
 		repoDir = tgt.mainRoot
 	}
 	return JudgeRequest{
-		Home:            home,
-		RealHome:        resolveRealHome(opts.RealHome),
-		RepoDir:         repoDir,
-		Target:          opts.Target,
-		MergeBase:       tgt.mergeBase,
-		Head:            tgt.head,
-		Criterion:       opts.Judge,
-		WorkerModel:     opts.WorkerModel,
-		WorkerSessionID: opts.WorkerSessionID,
-		Diff:            diffText,
-		StampSummary:    stampSummary,
-		DiffTruncated:   truncated,
+		Home:             home,
+		RealHome:         resolveRealHome(opts.RealHome),
+		RepoDir:          repoDir,
+		Target:           opts.Target,
+		MergeBase:        tgt.mergeBase,
+		Head:             tgt.head,
+		Criterion:        opts.Judge,
+		WorkerModel:      opts.WorkerModel,
+		WorkerSessionID:  opts.WorkerSessionID,
+		Diff:             diffText,
+		StampSummary:     stampSummary,
+		ContractsContext: readGateJudgeContracts(ctx, home, repoDir, tgt.mainRoot, tgt.mergeBase, tgt.head, diffText, truncated),
+		DiffTruncated:    truncated,
 	}, truncated, nil
 }
 

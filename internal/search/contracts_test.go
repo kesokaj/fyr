@@ -2,7 +2,12 @@ package search
 
 import (
 	"bytes"
+	"database/sql"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -394,4 +399,149 @@ func TestContractsRootTargetAndEscapedPipeTable(t *testing.T) {
 			t.Errorf("target %q dropped escaped trailing pipe in Failure modes:\n%s", target, out)
 		}
 	}
+}
+
+func TestContractsSnapshotReadOnlyAndSafety(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns contracts without mutating search.db or pruning old vet_history", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t)
+		home := t.TempDir()
+		writeFile(t, root, "pkg/api/service.go", "package api\n\nfunc HandleOrder(id string) error { return nil }\nfunc helperStep() {}\n")
+		commitAll(t, root, "seed snapshot service")
+
+		if err := Index(Options{Dir: root, Home: home}, io.Discard); err != nil {
+			t.Fatalf("Index: %v", err)
+		}
+		sdbPath := filepath.Join(root, ".agents", "scratch", "search.db")
+		db, err := sql.Open("sqlite", DSN(sdbPath))
+		if err != nil {
+			t.Fatalf("open search.db: %v", err)
+		}
+		if _, err := db.Exec(`INSERT INTO vet_history(conversation_id, turn_num, intent, gate, score, raw_prompt, improved_prompt, present_anchors, missing_anchors, suggested_skills, pivot_files, subtask_count, directive, duration_ms, timed_out, injected_bytes, created_at) VALUES
+			('conv-old-1', 1, 'TASK', 'PROCEED', 90, 'keep old vet row', '', '', '', '', 'pkg/api/service.go', 1, 'PROCEED', 10, 0, 50, 1000)`); err != nil {
+			_ = db.Close()
+			t.Fatalf("insert vet_history: %v", err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("close search.db: %v", err)
+		}
+		beforeStat, err := os.Stat(sdbPath)
+		if err != nil {
+			t.Fatalf("stat search.db before: %v", err)
+		}
+
+		var buf bytes.Buffer
+		err = ContractsSnapshot(Options{
+			Dir:       root,
+			Home:      home,
+			Contracts: "pkg/api/service.go",
+			BrainSpecBodies: func(_, _ string, _ []string) []SpecContractSource {
+				return []SpecContractSource{{
+					ID: "SPEC-snap", Kind: "spec", Status: "current", Title: "Snap",
+					Body: "## Data\n- Snapshot stays read-only.\n",
+				}}
+			},
+		}, &buf)
+		if err != nil {
+			t.Fatalf("ContractsSnapshot: %v", err)
+		}
+		got := buf.String()
+		for _, want := range []string{"# contracts: pkg/api/service.go", "HandleOrder", "SPEC-snap"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("ContractsSnapshot missing %q:\n%s", want, got)
+			}
+		}
+		if strings.Contains(got, "helperStep") {
+			t.Errorf("ContractsSnapshot leaked unexported helperStep:\n%s", got)
+		}
+
+		afterStat, err := os.Stat(sdbPath)
+		if err != nil {
+			t.Fatalf("stat search.db after: %v", err)
+		}
+		if !afterStat.ModTime().Equal(beforeStat.ModTime()) || afterStat.Size() != beforeStat.Size() {
+			t.Errorf("search.db mutated: before=(size=%d mtime=%v) after=(size=%d mtime=%v)",
+				beforeStat.Size(), beforeStat.ModTime(), afterStat.Size(), afterStat.ModTime())
+		}
+
+		// Verify ancient vet_history row was not pruned and no snapshot temp dir leaked.
+		verifyDB, err := openCopy(filepath.Join(root, ".agents", "scratch"), "search.db", t.TempDir())
+		if err != nil {
+			t.Fatalf("openCopy verify: %v", err)
+		}
+		defer verifyDB.Close()
+		var cnt int
+		if err := verifyDB.QueryRow(`SELECT count(*) FROM vet_history WHERE conversation_id = 'conv-old-1'`).Scan(&cnt); err != nil {
+			t.Fatalf("query vet_history: %v", err)
+		}
+		if cnt != 1 {
+			t.Fatalf("vet_history row count = %d, want 1 (must not prune)", cnt)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, ".agents", "scratch"))
+		if err != nil {
+			t.Fatalf("readdir scratch: %v", err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "fyr-contracts-") {
+				t.Errorf("leaked temp dir in scratch: %s", e.Name())
+			}
+		}
+	})
+
+	t.Run("rejects empty target nil writer missing db and symlinks", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t)
+		home := t.TempDir()
+		writeFile(t, root, "pkg/a.go", "package pkg\n\nfunc Exported() {}\n")
+		commitAll(t, root, "seed")
+
+		var buf bytes.Buffer
+		if err := ContractsSnapshot(Options{Dir: root, Home: home, Contracts: "   "}, &buf); err == nil || !IsUsage(err) {
+			t.Errorf("empty target err = %v (IsUsage=%v), want usageError", err, IsUsage(err))
+		}
+		if err := ContractsSnapshot(Options{Dir: root, Home: home, Contracts: "pkg/a.go"}, nil); err == nil {
+			t.Errorf("nil writer succeeded, want error")
+		}
+		// Missing search.db must fail without creating it.
+		if err := ContractsSnapshot(Options{Dir: root, Home: home, Contracts: "pkg/a.go"}, &buf); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("missing search.db err = %v, want os.ErrNotExist", err)
+		}
+		sdbPath := filepath.Join(root, ".agents", "scratch", "search.db")
+		if _, statErr := os.Lstat(sdbPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("missing search.db created file: err=%v", statErr)
+		}
+
+		// Symlinked search.db must be refused with ErrNotRegular.
+		realDir := t.TempDir()
+		realDB := filepath.Join(realDir, "real.db")
+		if err := os.WriteFile(realDB, []byte("not-a-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		scratchDir := filepath.Join(root, ".agents", "scratch")
+		if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realDB, sdbPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := ContractsSnapshot(Options{Dir: root, Home: home, Contracts: "pkg/a.go"}, &buf); !errors.Is(err, ErrNotRegular) {
+			t.Errorf("symlinked search.db err = %v, want ErrNotRegular", err)
+		}
+
+		// Symlinked .agents/scratch must be refused by checkScratchNoSymlinks.
+		symRoot := newRepo(t)
+		writeFile(t, symRoot, "pkg/a.go", "package pkg\n\nfunc Exported() {}\n")
+		commitAll(t, symRoot, "seed symRoot")
+		if err := os.MkdirAll(filepath.Join(symRoot, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realDir, filepath.Join(symRoot, ".agents", "scratch")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ContractsSnapshot(Options{Dir: symRoot, Home: home, Contracts: "pkg/a.go"}, &buf); err == nil {
+			t.Errorf("symlinked .agents/scratch succeeded, want error")
+		}
+	})
 }
