@@ -165,7 +165,13 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if !shouldGuardReadTarget(d, home, candRoot, toolDir, target, resolved) {
 		return writeDecision(out, "allow", "")
 	}
+	if isBinaryOrMediaExt(resolved) {
+		return writeDecision(out, "allow", "")
+	}
 	snap := loadReadFileSnapshot(resolved)
+	if snap.ok && hasBinaryContentHeader(snap.data) {
+		return writeDecision(out, "allow", "")
+	}
 	ledgerSt, ledgerRoot, ownSt := resolveReusableReadLedgerStore(d, dir, home, toolDir, wdSt, wdRoot)
 	if ownSt && ledgerSt != nil {
 		defer ledgerSt.Close()

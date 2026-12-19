@@ -416,22 +416,32 @@ func checkDesignTemplatePlaceholders(t *testing.T, path, text string) {
 
 func checkDesignTemplateWithChecker(t *testing.T, designText string) {
 	t.Helper()
-	// Check both as root DESIGN.md and under docs/ so Track 1 style + STE
-	// rules apply even before Phase 1 adds DESIGN.md to isTrack1RootDoc.
-	repo := initTempGitRepo(t, map[string]string{
-		"DESIGN.md":                       designText,
-		"docs/design.md":                  designText,
-		"docs/design/references/.gitkeep": "",
-	})
-	rep, err := check.Run(repo, nil, t.TempDir())
-	if err != nil {
-		t.Fatalf("check.Run: %v", err)
-	}
-	if len(rep.Findings) > 0 {
-		t.Errorf("assets/DESIGN.md triggered check.Run findings: %+v", rep.Findings)
-	}
-	if ste := steSentenceRatchetViolations(rep.Notes); len(ste) > 0 {
-		t.Errorf("assets/DESIGN.md failed STE sentence-length ratchet: %v", ste)
+	// Check both raw template and <project>/-stripped init output (where only
+	// docs/design/references/.gitkeep exists and optional docs/design/inspiration/
+	// does not yet exist) so Track 1 style, path, design-ref, and STE rules all hold.
+	stripped := strings.ReplaceAll(designText, "<project>/", "")
+	for _, tc := range []struct {
+		name string
+		text string
+	}{
+		{"raw-template", designText},
+		{"init-stripped", stripped},
+	} {
+		repo := initTempGitRepo(t, map[string]string{
+			"DESIGN.md":                       tc.text,
+			"docs/design.md":                  tc.text,
+			"docs/design/references/.gitkeep": "",
+		})
+		rep, err := check.Run(repo, nil, t.TempDir())
+		if err != nil {
+			t.Fatalf("%s check.Run: %v", tc.name, err)
+		}
+		if len(rep.Findings) > 0 {
+			t.Errorf("%s assets/DESIGN.md triggered check.Run findings: %+v", tc.name, rep.Findings)
+		}
+		if ste := steSentenceRatchetViolations(rep.Notes); len(ste) > 0 {
+			t.Errorf("%s assets/DESIGN.md failed STE sentence-length ratchet: %v", tc.name, ste)
+		}
 	}
 }
 

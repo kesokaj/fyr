@@ -104,7 +104,7 @@ stateDiagram-v2
 ```
 
 - **Relaxed dual-gate clamping:** First unranged reads of `>= 600` lines or `>= 32,768` bytes receive a `[CLAMPED]` denial with a `60`-line skeleton (zero arg rewrites). A `-5` sentinel (`clampOnceSentinelLine`) permits ranged reads or an explicit retry.
-- **Out-of-root bypass:** `PreToolUse` `read_file` passes through immediately for paths outside the workspace root or in unindexed directories.
+- **Out-of-root and binary/media bypass:** `PreToolUse` `read_file` and Bash read guards pass through immediately for paths outside the workspace root, unindexed directories, canonicalized binary/media extensions (images, PDFs, Office docs, spreadsheets, audio, and video; excluding text `.svg`), and binary magic headers (`internal/hooks/hook_clamp_binary.go`), skipping both `[CLAMPED]` and line-based `read_ledger` dedup.
 - **SHA-256 read ledger:** Tracks `800`-line / `46,080`-byte windows per generation (`StartLine > 0` counts as an explicit ranged read). Small files (`<= 250` lines and `<= 12,288` bytes) allow re-reads with a 1-line `[UNCHANGED_NOTE]` advisory; larger unchanged files keep hard `[UNCHANGED]` dedup. `ParseBashFileReads` (`internal/readledger/`) enforces `[CLAMPED]` and `[UNCHANGED]` across 18 Bash read patterns and read-only pipes: lossy summarizing pipes (`wc`, `grep`, `rg`, `cut`, `awk`, `jq`, `sort`, `uniq`) never stamp `read_ledger`, and `wc` (`MeasureOnly`) also skips `[CLAMPED]` and `[UNCHANGED]`. Edits keep `-5` sentinels, invalidate overlapping spans, and require a prior read before modifying existing files.
 
 ## Advisory coordinator and worker JIT capsules

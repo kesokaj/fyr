@@ -226,7 +226,7 @@ func isWideDocExplicitRange(resolved string, dataLen int, args map[string]any) b
 }
 
 func shouldClampRead(snap readFileSnapshot, args map[string]any) bool {
-	if !snap.ok {
+	if !snap.ok || isBinaryOrMediaRead(snap.resolved, snap.data) {
 		return false
 	}
 	if !hasExplicitReadRange(args) {
@@ -270,6 +270,9 @@ func hasClampBypassOrCoverage(ctx context.Context, db *sql.DB, convID string, ge
 }
 
 func buildClampSkeleton(resolvedPath, text string) string {
+	if isBinaryOrMediaRead(resolvedPath, []byte(text[:min(len(text), binaryMagicMaxBytes)])) {
+		return ""
+	}
 	syms, _ := symgraph.ExtractSymbolsAndRefs(resolvedPath, text)
 	if len(syms) > 0 {
 		lines := make([]string, 0, min(len(syms), clampMaxSkeletonLines))

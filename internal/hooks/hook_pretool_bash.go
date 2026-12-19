@@ -89,7 +89,7 @@ func resolveBashReadTargets(ctx context.Context, d Deps, home, dir string, wdSt 
 		}
 		resolved := readledger.CanonicalizePath(toolDir, r.Path)
 		candRoot := resolveReadGuardRoot(d, dir, toolDir, wdRoot)
-		if !shouldGuardReadInRoot(d, candRoot, resolved) {
+		if !shouldGuardReadInRoot(d, candRoot, resolved) || isBinaryOrMediaExt(resolved) {
 			continue
 		}
 		st, root := cache.resolve(d, dir, home, toolDir, wdSt, wdRoot)
@@ -97,7 +97,7 @@ func resolveBashReadTargets(ctx context.Context, d Deps, home, dir string, wdSt 
 			continue
 		}
 		snap := loadReadFileSnapshot(resolved)
-		if !snap.ok {
+		if !snap.ok || hasBinaryContentHeader(snap.data) {
 			continue
 		}
 		items = append(items, resolvedBashRead{read: r, snap: snap, st: st, root: root, unranged: isUnrangedBashRead(r)})

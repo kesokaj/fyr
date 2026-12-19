@@ -31,12 +31,13 @@ func trailRecords(t *testing.T) []brain.Record {
 	return recs
 }
 
-// trailSentinel is a record every store that imported this repository's
-// trail holds (a bug record is never deleted). A store without it is one
-// that never imported the trail (D1 of PLAN-2026-11-02-1806-fyr-speed: a
-// second machine), where a missing record is a skip, not a failure; with it,
-// a missing record still fails.
-const trailSentinel = "BUG-004"
+// trailSentinel is a dated historical record every store that imported this
+// repository's original trail holds (never a low auto-numbered BUG-00N ID,
+// which collides once a fresh brain.db records its Nth bug). A store without
+// it is one that never imported the historical trail (D1 of
+// PLAN-2026-11-02-1806-fyr-speed: a second machine), where a missing record is
+// a skip or fixture fallback, not a failure; with it, a missing record still fails.
+const trailSentinel = "PLAN-2026-09-03-research-hooks"
 
 // holdsTrail reports whether recs hold the imported trail (trailSentinel).
 func holdsTrail(recs []brain.Record) bool {
