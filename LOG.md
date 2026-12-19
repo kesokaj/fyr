@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 16:37 · [session] Fix and graduate BUG-005 (eval fake agy lock race) (HANDOFF-2026-12-19-1637-fix-bug-005-eval-lock)
 - 14:45 · [session] Remove frontend-ui-economist, fix BUG-003/BUG-004, and rebuild sandbox (HANDOFF-2026-12-19-1445-remove-economist-and-fix-v11-9-0-bugs)
 - 13:01 · [release] Released v11.9.0 — opt-in DESIGN.md validation in fyr check, summary in fyr resume, /fyr-design skill and template, frontend/fyr-feature/verifier baseline wiring, and review/security hardening (CHANGE-2026-12-19-1301-release-v11-9-0)
 - 11:25 · [session] Opt-in DESIGN.md and UI Reference Baselines (HANDOFF-2026-12-19-1125-opt-in-design-md-and-ui-reference-baselines)

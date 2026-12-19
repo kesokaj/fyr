@@ -11,7 +11,7 @@ import (
 // agy is the -p form (plan § Verification).
 const fakeAgy = `#!/bin/bash
 CTL=@CTL@; REC=@REC@
-while ! mkdir "$REC/agy.lock" 2>/dev/null; do sleep 0.01; done
+while ! (set -C; : > "$REC/agy.lock") 2>/dev/null; do sleep 0.01; done
 n=$(( $(cat "$REC/agy.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$REC/agy.n"
 if [ -e "$CTL/barrier" ]; then
   inf=$(( $(cat "$REC/inflight" 2>/dev/null || echo 0) + 1 )); echo "$inf" > "$REC/inflight"
@@ -19,7 +19,7 @@ if [ -e "$CTL/barrier" ]; then
   [ "$inf" -gt "$pk" ] && echo "$inf" > "$REC/peak"
   mkdir -p "$REC/arrived"; : > "$REC/arrived/$n"
 fi
-rmdir "$REC/agy.lock"
+rm -f "$REC/agy.lock"
 if [ -e "$CTL/barrier" ]; then
   b=$(cat "$CTL/barrier")
   for _ in $(seq 1 500); do
@@ -37,11 +37,11 @@ if [ -e "$CTL/after.$n" ]; then
 fi
 if [ -e "$CTL/sleep.$n" ]; then sleep "$(cat "$CTL/sleep.$n")"; fi
 if [ -e "$CTL/barrier" ]; then
-  while ! mkdir "$REC/agy.lock" 2>/dev/null; do sleep 0.01; done
+  while ! (set -C; : > "$REC/agy.lock") 2>/dev/null; do sleep 0.01; done
   inf=$(( $(cat "$REC/inflight" 2>/dev/null || echo 1) - 1 )); echo "$inf" > "$REC/inflight"
   echo "$n" >> "$REC/finish.order"
   : > "$REC/finished.$n"
-  rmdir "$REC/agy.lock"
+  rm -f "$REC/agy.lock"
 fi
 printf '%s\n' "$@" > "$REC/agy.args.$n"
 env > "$REC/agy.env.$n"; pwd > "$REC/agy.cwd.$n"
