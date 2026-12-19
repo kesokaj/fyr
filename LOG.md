@@ -4,6 +4,17 @@
 
 ## 2026-12-19
 
+- 19:06 · [proposal] rejected: Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)
+- 19:06 · [proposal] rejected: Include state manifest bounds, TableCols guards, and version pins in brain.db and metrics.db schema bumps (PROPOSAL-2026-12-19-0508-dream-project-include-state-manifest-bounds-tabl)
+- 19:06 · [proposal] rejected: fyr verify and fyr land run go test -race exclusively so !race guards are unexecuted (PROPOSAL-2026-12-17-1706-dream-project-fyr-verify-and-fyr-land-run-go-tes)
+- 19:06 · [proposal] rejected: Diagnose 53.6% judge fail rate and cover intent denied_actions precedence (PROPOSAL-2026-12-17-1621-auto-project-diagnose-53-6-judge-fail-rate-and-c)
+- 19:06 · [proposal] rejected: Profile and cap PreInvocation turn-vet tail latency and timeouts (PROPOSAL-2026-12-17-2111-auto-project-profile-and-cap-preinvocation-turn)
+- 19:06 · [proposal] rejected: Split high-churn production files exceeding the 350-line modularity limit (PROPOSAL-2026-12-17-1621-auto-project-split-high-churn-production-files-e)
+- 19:06 · [proposal] rejected: Scrub and redact secrets before string truncation or control-char normalization (PROPOSAL-2026-12-19-0801-dream-harness-scrub-and-redact-secrets-before-st)
+- 19:06 · [proposal] rejected: skills/fyr-release/SKILL.md (4fbb0358…) (PROPOSAL-2026-12-19-0000-dream-harness-skills-fyr-release-skill-md-4fbb03)
+- 19:06 · [proposal] rejected: skills/fyr-swarm/SKILL.md (ce4bf8ec…) (PROPOSAL-2026-12-19-0708-dream-harness-skills-fyr-swarm-skill-md-ce4bf8ec)
+- 19:06 · [proposal] rejected: Trigger planned compaction before 300k token knee and tighten subagent budgets (PROPOSAL-2026-12-17-1621-auto-harness-trigger-planned-compaction-before-3)
+- 19:06 · [proposal] rejected: Replace git grep with fyr search in fyr-review lens-briefs reference (PROPOSAL-2026-12-19-0517-auto-harness-replace-git-grep-with-fyr-search-in)
 - 16:57 · [release] Released v11.9.1 — PreToolUse binary/media read clamp exemption (BUG-003), DESIGN.md template optional inspiration fix (BUG-004), eval POSIX set -C lock files (BUG-005), trailSentinel fix, and frontend-ui-economist removal (CHANGE-2026-12-19-1657-release-v11-9-1)
 - 16:37 · [session] Fix and graduate BUG-005 (eval fake agy lock race) (HANDOFF-2026-12-19-1637-fix-bug-005-eval-lock)
 - 14:45 · [session] Remove frontend-ui-economist, fix BUG-003/BUG-004, and rebuild sandbox (HANDOFF-2026-12-19-1445-remove-economist-and-fix-v11-9-0-bugs)
