@@ -23,6 +23,12 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-19 · [harness/proposal] Scope retro-lite transcript selection to target workspace root and reconcile auto.proposals_written (PROPOSAL-2026-12-19-0811-auto-harness-scope-retro-lite-transcript-selecti)
+- 2026-12-19 · [harness/proposal] Require fyr ast --contracts and --slice before Go symbol search in golang and feature skills (PROPOSAL-2026-12-19-0811-auto-harness-require-fyr-ast-contracts-and-slice)
+- 2026-12-19 · [harness/proposal] Replace ad-hoc sqlite3 brain.db queries with fyr report and fyr record CLI commands in skills (PROPOSAL-2026-12-19-0811-auto-harness-replace-ad-hoc-sqlite3-brain-db-que)
+- 2026-12-19 · [harness/proposal] Harden fyr-release CLI log smoke check against grep exit codes 1 and 2 and avoid echo-piped records (PROPOSAL-2026-12-19-0811-auto-harness-harden-fyr-release-cli-log-smoke-ch)
+- 2026-12-19 · [harness/proposal] Exclude fyr resume memory listings from SessionDigest Decisions and Errors extraction (PROPOSAL-2026-12-19-0811-auto-harness-exclude-fyr-resume-memory-listings)
+- 2026-12-19 · [harness/proposal] Eliminate judge denied_actions tool attempts via no-tool mode and pre-bundled AST contracts (PROPOSAL-2026-12-19-0811-auto-harness-eliminate-judge-denied-actions-tool)
 - 2026-12-19 · [project/memory] Order CLI verb registration ahead of PRD/doc verb prose and lease all verb ratchets (PROPOSAL-2026-12-19-0801-dream-project-order-cli-verb-registration-ahead)
 - 2026-12-19 · [harness/rule] Scrub and redact secrets before string truncation or control-char normalization (PROPOSAL-2026-12-19-0801-dream-harness-scrub-and-redact-secrets-before-st)
 - 2026-12-19 · [harness/skill] skills/fyr-swarm/SKILL.md (ce4bf8ec…) (PROPOSAL-2026-12-19-0708-dream-harness-skills-fyr-swarm-skill-md-ce4bf8ec)
@@ -37,11 +43,5 @@
 - 2026-12-19 · [project/memory] Include state manifest bounds, TableCols guards, and version pins in brain.db and metrics.db schema bumps (PROPOSAL-2026-12-19-0508-dream-project-include-state-manifest-bounds-tabl)
 - 2026-12-19 · [project/proposal] Graduate fyr verify -race contention sizing and Go-only verify.stamp rules into GUIDE-testing (PROPOSAL-2026-12-19-0318-auto-project-graduate-fyr-verify-race-contention)
 - 2026-12-19 · [project/proposal] Codify go 1.24.4 no-toolchain pin and GO-2026-5024 wontfix rationale in ADR-029 and go.mod test (PROPOSAL-2026-12-19-0318-auto-project-codify-go-1-24-4-no-toolchain-pin-a)
-- 2026-12-19 · [harness/proposal] Graduate /fyr-swarm 1-2 package slice budget and 96 KiB judge fallback into fyr-swarm skill (PROPOSAL-2026-12-19-0318-auto-harness-graduate-fyr-swarm-1-2-package-slic)
-- 2026-12-19 · [harness/proposal] Add 15-call cold-reader blueprint traceability checklist to fyr-feature references (PROPOSAL-2026-12-19-0318-auto-harness-add-15-call-cold-reader-blueprint-t)
-- 2026-12-19 · [project/memory] Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)
-- 2026-12-19 · [project/memory] Avoid Stop-hook turn-end loops during background Go verification and add in-flight verify lock (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
-- 2026-12-19 · [project/procedure] Stage HEAD fyr check before self-hosted release gates and forbid mid-gate binary installs (PROPOSAL-2026-12-19-0000-dream-project-stage-head-fyr-check-before-self-h)
-- 2026-12-19 · [harness/skill] skills/fyr-release/SKILL.md (4fbb0358…) (PROPOSAL-2026-12-19-0000-dream-harness-skills-fyr-release-skill-md-4fbb03)
-- … +8 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +14 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
