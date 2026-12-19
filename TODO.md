@@ -8,6 +8,12 @@
 
 ## Now
 
+- `PLAN-2026-12-19-1016-plan-opt-in-design-md-and-ui-reference-baselines` — Opt-in `DESIGN.md` and UI Reference Baselines (Wave 1: Phases 1–3 in parallel, then Phase 4 coordinator close)
+  - [ ] Phase 1 — `fyr check` `design-ref` + Track 1 `DESIGN.md` + `fyr resume` line
+  - [ ] Phase 2 — `DESIGN.md` template + `/fyr-init-project` opt-in + `/fyr-design` skill
+  - [ ] Phase 3 — Wire `frontend-*` skills, `/fyr-feature`, and `verifier`
+  - [ ] Phase 4 — Docs/spec parity, E2E smoke, and `fyr verify`
+
 ## Next
 
 ## Backlog
