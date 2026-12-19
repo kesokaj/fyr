@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -268,7 +269,14 @@ func SandboxTokens(home, sandboxHome string) int64 {
 // TrialSkillLoadStats returns (loaded, checked) across trials in [since, now)
 // where skill_loaded is 0 or 1. Pre-v16 stores return (0, 0, nil).
 func (s *Store) TrialSkillLoadStats(label string, since, now time.Time) (loaded, checked int, err error) {
-	if s == nil || s.db == nil || !schemaTableCols(s.db, "trials")["skill_loaded"] {
+	if s == nil || s.db == nil {
+		return 0, 0, nil
+	}
+	cols, err := schemaTableCols(context.Background(), s.db, "trials")
+	if err != nil {
+		return 0, 0, err
+	}
+	if !cols["skill_loaded"] {
 		return 0, 0, nil
 	}
 	q := `SELECT COALESCE(SUM(CASE WHEN skill_loaded = 1 THEN 1 ELSE 0 END), 0), COUNT(*)

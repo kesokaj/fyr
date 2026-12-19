@@ -216,7 +216,11 @@ func scanOrchestrationRunsCtx(ctx context.Context, db sqlQueryer, q string, args
 }
 
 func exportSanitizedOrchestrationRuns(ctx context.Context, db sqlQueryer, repoID string, since time.Time) ([]OrchestrationRunRow, error) {
-	if len(schemaTableCols(db, "orchestration_runs")) == 0 {
+	cols, err := schemaTableCols(ctx, db, "orchestration_runs")
+	if err != nil {
+		return nil, err
+	}
+	if len(cols) == 0 {
 		return nil, nil
 	}
 	var conds []string

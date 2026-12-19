@@ -3,6 +3,7 @@ package brain
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -442,5 +443,89 @@ func TestImportStateWithSIMAtomicRollback(t *testing.T) {
 	probs, err := ListSIMProblems(home, SIMListFilter{Status: "all"})
 	if err != nil || len(probs) != 1 || probs[0].Problem.ID != "SIM-P001" {
 		t.Fatalf("SIM problems after atomic commit = %+v (%v)", probs, err)
+	}
+}
+
+func TestImportStateWithSIMValidatesBeforeOpenStore(t *testing.T) {
+	t.Parallel()
+	dir := repo(t)
+	git(t, dir, "remote", "add", "origin", "https://github.com/org/alpha.git")
+	repoID := ResolveRepoID(dir)
+	ts := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339)
+
+	incRecs := []Record{{
+		Scope: dir, RepoID: repoID, ID: "ADR-002", Kind: "adr", Status: "accepted",
+		Date: "2026-12-18", Title: "Valid ADR", Body: "body", Updated: ts,
+	}}
+	badCases := []struct {
+		name    string
+		simExp  SIMStateExport
+		wantErr string
+	}{
+		{
+			name: "invalid problem status",
+			simExp: SIMStateExport{Problems: []SIMProblem{{
+				ID: "SIM-P001", RootCause: "Bad status", Status: "bogus",
+				Provenance: "derived", OpenedAt: ts, UpdatedAt: ts,
+			}}},
+			wantErr: "invalid status",
+		},
+		{
+			name: "invalid alias self-loop",
+			simExp: SIMStateExport{Aliases: []SIMAlias{{
+				OldID: "SIM-P001", TargetID: "SIM-P001", MergedAt: ts,
+			}}},
+			wantErr: "invalid alias",
+		},
+		{
+			name: "invalid attempt commit_sha",
+			simExp: SIMStateExport{Attempts: []SIMAttempt{{
+				ProblemID: "SIM-P001", SourceKind: "operator_commit", CommitSHA: "not-hex!",
+				What: "fix", EvalVerdict: "kept", FieldStatus: "n/a", Provenance: "derived",
+				CreatedAt: ts, UpdatedAt: ts,
+			}}},
+			wantErr: "commit_sha",
+		},
+	}
+
+	for _, tc := range badCases {
+		// 1. Fresh home: invalid simExp must fail BEFORE openStore creates brain.db.
+		freshHome := t.TempDir()
+		bStats, simStats, err := ImportStateWithSIM(freshHome, incRecs, StateImportOpts{IncludeMemory: true}, tc.simExp)
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("%s (fresh): err = %v, want substring %q", tc.name, err, tc.wantErr)
+		}
+		if bStats != (StateImportStats{}) || simStats != (StateImportStats{}) {
+			t.Errorf("%s (fresh): non-zero stats brain=%+v sim=%+v", tc.name, bStats, simStats)
+		}
+		if _, statErr := os.Lstat(Path(freshHome)); !os.IsNotExist(statErr) {
+			t.Fatalf("%s (fresh): ImportStateWithSIM created brain.db before validating simExp: lstat err=%v", tc.name, statErr)
+		}
+
+		// 2. Symlinked brain.db target: must fail with SIM validation error, NOT openStore symlink error.
+		symHome := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(Path(symHome)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(symHome, "outside.db"), Path(symHome)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ImportStateWithSIM(symHome, incRecs, StateImportOpts{IncludeMemory: true}, tc.simExp); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("%s (symlink): err = %v, want SIM validation error %q before openStore", tc.name, err, tc.wantErr)
+		}
+		if _, _, err := ImportStateWithSIM(symHome, incRecs, StateImportOpts{IncludeMemory: true, DryRun: true}, tc.simExp); err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Fatalf("%s (symlink dry-run): err = %v, want SIM validation error %q before openStore", tc.name, err, tc.wantErr)
+		}
+	}
+
+	// Must-pass: valid simExp still opens store and commits atomically on fresh home.
+	okHome := t.TempDir()
+	goodSIM := SIMStateExport{Problems: []SIMProblem{{
+		ID: "SIM-P001", RootCause: "Valid root cause", Status: "active",
+		Provenance: "derived", OpenedAt: ts, UpdatedAt: ts,
+	}}}
+	bStats, simStats, err := ImportStateWithSIM(okHome, incRecs, StateImportOpts{IncludeMemory: true}, goodSIM)
+	if err != nil || bStats.Inserted != 1 || simStats.Inserted != 1 {
+		t.Fatalf("valid ImportStateWithSIM = (%+v, %+v, %v), want 1/1 nil", bStats, simStats, err)
 	}
 }

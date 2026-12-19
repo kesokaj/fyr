@@ -113,7 +113,10 @@ func queryBackgroundRuns(ctx context.Context, q sqlQueryer, since, until time.Ti
 		conds = append(conds, bgRunTSMSExpr+` < ?`)
 		args = append(args, until.UnixMilli())
 	}
-	cols := schemaTableCols(q, "background_runs")
+	cols, err := schemaTableCols(ctx, q, "background_runs")
+	if err != nil {
+		return nil, err
+	}
 	haltCol := `''`
 	if cols["halt_reason"] {
 		haltCol = `COALESCE(halt_reason, '')`

@@ -169,7 +169,7 @@ func exportSanitizedStateConn(ctx context.Context, db sqlQueryer, repoID string,
 	if !since.IsZero() {
 		sinceMS = since.UnixMilli()
 	}
-	out := SanitizedMetricsExport{Schema: len(migrations), RepoID: repoID, SinceMS: sinceMS}
+	out := SanitizedMetricsExport{Schema: len(migrations), RepoID: clipSanitizedText(repoID, 256), SinceMS: sinceMS}
 	sess, sids, err := exportSanitizedSessions(ctx, db, repoID, sinceMS)
 	if err != nil {
 		return SanitizedMetricsExport{}, err
@@ -208,14 +208,10 @@ func populateRemainingExport(ctx context.Context, out *SanitizedMetricsExport, d
 		}
 		for i := range runs {
 			runs[i].ID = 0
-			runs[i].Kind = clipSanitizedText(runs[i].Kind, 64)
-			runs[i].Outcome = clipSanitizedText(runs[i].Outcome, 64)
+			runs[i].Kind, runs[i].Outcome = clipSanitizedText(runs[i].Kind, 64), clipSanitizedText(runs[i].Outcome, 64)
 			runs[i].HaltReason = clipSanitizedText(runs[i].HaltReason, 128)
-			runs[i].KickoffBytes = max(0, runs[i].KickoffBytes)
-			runs[i].EvidenceDropped = max(0, runs[i].EvidenceDropped)
-			runs[i].DraftsInvalid = max(0, runs[i].DraftsInvalid)
-			runs[i].EvalSessionsSaved = max(0, runs[i].EvalSessionsSaved)
-			runs[i].DupShortCircuits = max(0, runs[i].DupShortCircuits)
+			runs[i].KickoffBytes, runs[i].EvidenceDropped, runs[i].DraftsInvalid = max(0, runs[i].KickoffBytes), max(0, runs[i].EvidenceDropped), max(0, runs[i].DraftsInvalid)
+			runs[i].EvalSessionsSaved, runs[i].DupShortCircuits = max(0, runs[i].EvalSessionsSaved), max(0, runs[i].DupShortCircuits)
 		}
 		out.BackgroundRuns = runs
 	}
@@ -231,6 +227,7 @@ func exportSanitizedSessions(ctx context.Context, db sqlQueryer, repoID string, 
 	}
 	if sinceMS > 0 {
 		tsExpr := exportTSMSExpr(`COALESCE(ended_at, started_at, 0)`)
+		// trials.started_at is always Unix ms (RecordTrial/insertTrialTx store UnixMilli).
 		conds = append(conds, `(`+tsExpr+` >= ? OR (run IS NOT NULL AND run IN (SELECT run FROM trials WHERE started_at >= ?)))`)
 		args = append(args, sinceMS, sinceMS)
 	}
@@ -261,13 +258,10 @@ func scanSanitizedSessions(ctx context.Context, db sqlQueryer, q string, args []
 		if r.ID == "" {
 			continue
 		}
-		r.Vendor = clipSanitizedText(r.Vendor, 32)
-		r.ParentID = clipSanitizedText(r.ParentID, 128)
-		r.AgentType = clipSanitizedText(r.AgentType, 64)
-		r.Model = clipSanitizedText(r.Model, 128)
-		r.Label = clipSanitizedText(r.Label, trialText)
-		r.Outcome = clipSanitizedText(r.Outcome, 32)
-		r.Run = clipSanitizedText(r.Run, trialText)
+		r.Vendor, r.RepoID = clipSanitizedText(r.Vendor, 32), clipSanitizedText(r.RepoID, 256)
+		r.ParentID, r.AgentType = clipSanitizedText(r.ParentID, 128), clipSanitizedText(r.AgentType, 64)
+		r.Model, r.Label = clipSanitizedText(r.Model, 128), clipSanitizedText(r.Label, trialText)
+		r.Outcome, r.Run = clipSanitizedText(r.Outcome, 32), clipSanitizedText(r.Run, trialText)
 		r.StartedAt, r.EndedAt, r.DurationMS = ptrInt64(st), ptrInt64(en), ptrInt64(dur)
 		if cost.Valid {
 			v := cost.Float64
@@ -339,15 +333,12 @@ func exportSanitizedEvents(ctx context.Context, db sqlQueryer, sids map[string]b
 }
 
 func exportSanitizedTrials(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]SanitizedTrial, error) {
-	cols := schemaTableCols(db, "trials")
-	sel := func(col, def string) string {
-		if cols[col] {
-			return `COALESCE(t.` + col + `, ` + def + `)`
-		}
-		return def
+	cols, err := schemaTableCols(ctx, db, "trials")
+	if err != nil {
+		return nil, err
 	}
 	q := `SELECT DISTINCT t.run, t.label, COALESCE(t.row_version, 0), COALESCE(t.kind, ''), COALESCE(t.cluster, ''), COALESCE(t.expect, ''), t.harness, COALESCE(t.cli, ''), t.status, t.cause, t.started_at, t.seconds, t.session_seconds, t.setup_seconds, t.check_seconds, ` +
-		sel("policy_model", "''") + `, ` + sel("skill", "''") + `, ` + sel("arm", "''") + `, ` + sel("tokens", "0") + `, ` + sel("defects", "0") + `, ` + sel("skill_loaded", "-1") + ` FROM trials t`
+		coalesceCol(cols, "t.", "policy_model", "''") + `, ` + coalesceCol(cols, "t.", "skill", "''") + `, ` + coalesceCol(cols, "t.", "arm", "''") + `, ` + coalesceCol(cols, "t.", "tokens", "0") + `, ` + coalesceCol(cols, "t.", "defects", "0") + `, ` + coalesceCol(cols, "t.", "skill_loaded", "-1") + ` FROM trials t`
 	var conds []string
 	var args []any
 	if repoID != "" {
@@ -356,6 +347,7 @@ func exportSanitizedTrials(ctx context.Context, db sqlQueryer, repoID string, si
 		args = append(args, repoID)
 	}
 	if sinceMS > 0 {
+		// trials.started_at is always Unix ms (RecordTrial/insertTrialTx store UnixMilli).
 		conds = append(conds, `t.started_at >= ?`)
 		args = append(args, sinceMS)
 	}
@@ -416,10 +408,11 @@ func exportSanitizedTurnVets(ctx context.Context, db sqlQueryer, repoID string, 
 		conds = append(conds, exportTSMSExpr(`created_at`)+` >= ?`)
 		args = append(args, sinceMS)
 	}
-	skCol := `''`
-	if schemaTableCols(db, "turn_vets")["suggested_skills"] {
-		skCol = `COALESCE(suggested_skills, '')`
+	cols, err := schemaTableCols(ctx, db, "turn_vets")
+	if err != nil {
+		return nil, err
 	}
+	skCol := coalesceCol(cols, "", "suggested_skills", `''`)
 	q := `SELECT COALESCE(repo_id, ''), conversation_id, turn_num, intent, gate, score, bypassed, skills_count, pivots_count, ledger_saved, COALESCE(directive, ''), COALESCE(subtask_count, 0), COALESCE(duration_ms, 0), COALESCE(timed_out, 0), COALESCE(injected_bytes, 0), COALESCE(pivots_used_count, 0), COALESCE(skills_loaded_count, 0), ` + skCol + `, created_at FROM turn_vets`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
@@ -440,9 +433,8 @@ func scanSanitizedTurnVets(ctx context.Context, db sqlQueryer, q string, args []
 		if err := rows.Scan(&r.RepoID, &r.ConversationID, &r.TurnNum, &r.Intent, &r.Gate, &r.Score, &r.Bypassed, &r.SkillsCount, &r.PivotsCount, &r.LedgerSaved, &r.Directive, &r.SubtaskCount, &r.DurationMS, &r.TimedOut, &r.InjectedBytes, &r.PivotsUsedCount, &r.SkillsLoadedCount, &r.SuggestedSkills, &r.CreatedAt); err != nil {
 			return nil, err
 		}
-		r.ConversationID = clipSanitizedText(r.ConversationID, 128)
-		r.Intent = clipSanitizedText(r.Intent, 64)
-		r.Gate = clipSanitizedText(r.Gate, 64)
+		r.RepoID, r.ConversationID = clipSanitizedText(r.RepoID, 256), clipSanitizedText(r.ConversationID, 128)
+		r.Intent, r.Gate = clipSanitizedText(r.Intent, 64), clipSanitizedText(r.Gate, 64)
 		r.Directive = clipSanitizedText(r.Directive, 128)
 		r.SuggestedSkills = clipSanitizedSuggestedSkills(r.SuggestedSkills)
 		if r.ConversationID != "" {
@@ -489,6 +481,7 @@ func scanSanitizedRatings(ctx context.Context, db sqlQueryer, q string, args []a
 		if r.RepoID == "" && filterRepoID != "" {
 			r.RepoID = filterRepoID
 		}
+		r.RepoID = clipSanitizedText(r.RepoID, 256)
 		r.SessionID = clipSanitizedText(r.SessionID, 128)
 		if r.SessionID == "" {
 			continue
@@ -502,12 +495,9 @@ func scanSanitizedRatings(ctx context.Context, db sqlQueryer, q string, args []a
 }
 
 func exportSanitizedVerdicts(ctx context.Context, db sqlQueryer, repoID string, sinceMS int64) ([]JudgeVerdictRow, error) {
-	cols := schemaTableCols(db, "judge_verdicts")
-	sel := func(col, def string) string {
-		if cols[col] {
-			return `COALESCE(` + col + `, ` + def + `)`
-		}
-		return def
+	cols, err := schemaTableCols(ctx, db, "judge_verdicts")
+	if err != nil {
+		return nil, err
 	}
 	var conds []string
 	var args []any
@@ -520,7 +510,7 @@ func exportSanitizedVerdicts(ctx context.Context, db sqlQueryer, repoID string, 
 		args = append(args, sinceMS)
 	}
 	q := `SELECT ts, COALESCE(repo_id, ''), target, model, COALESCE(worker_model, ''), COALESCE(worker_session_id, ''), fallback_reason, criterion_hash, verdict, ` +
-		sel("panel_id", "''") + `, ` + sel("panel_round", "0") + `, ` + sel("panel_seat", "0") + `, ` + sel("consensus_policy", "''") + `, ` + sel("row_kind", "'single'") + ` FROM judge_verdicts`
+		coalesceCol(cols, "", "panel_id", "''") + `, ` + coalesceCol(cols, "", "panel_round", "0") + `, ` + coalesceCol(cols, "", "panel_seat", "0") + `, ` + coalesceCol(cols, "", "consensus_policy", "''") + `, ` + coalesceCol(cols, "", "row_kind", "'single'") + ` FROM judge_verdicts`
 	if len(conds) > 0 {
 		q += ` WHERE ` + strings.Join(conds, ` AND `)
 	}
@@ -540,21 +530,25 @@ func scanSanitizedVerdicts(ctx context.Context, db sqlQueryer, q string, args []
 		if err := rows.Scan(&r.TS, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
 		}
-		r.Target = clipSanitizedText(r.Target, 256)
-		r.Model = clipSanitizedText(r.Model, 128)
-		r.WorkerModel = clipSanitizedText(r.WorkerModel, 128)
-		r.WorkerSessionID = clipSanitizedText(r.WorkerSessionID, 128)
-		r.FallbackReason = clipSanitizedText(r.FallbackReason, 400)
-		r.Verdict = clipSanitizedText(r.Verdict, 32)
-		r.PanelID = clipSanitizedText(r.PanelID, 128)
+		r.RepoID, r.Target = clipSanitizedText(r.RepoID, 256), clipSanitizedText(r.Target, 256)
+		r.Model, r.WorkerModel = clipSanitizedText(r.Model, 128), clipSanitizedText(r.WorkerModel, 128)
+		r.WorkerSessionID, r.CriterionHash = clipSanitizedText(r.WorkerSessionID, 128), clipSanitizedText(r.CriterionHash, 128)
+		r.FallbackReason, r.Verdict = clipSanitizedText(r.FallbackReason, 400), clipSanitizedText(r.Verdict, 32)
+		r.PanelID, r.ConsensusPolicy = clipSanitizedText(r.PanelID, 128), clipSanitizedText(r.ConsensusPolicy, 32)
 		r.PanelRound, r.PanelSeat = max(0, r.PanelRound), max(0, r.PanelSeat)
-		r.ConsensusPolicy = clipSanitizedText(r.ConsensusPolicy, 32)
 		if r.RowKind = strings.ToLower(clipSanitizedText(r.RowKind, 32)); r.RowKind == "" {
 			r.RowKind = "single"
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func coalesceCol(cols map[string]bool, prefix, col, def string) string {
+	if cols[col] {
+		return `COALESCE(` + prefix + col + `, ` + def + `)`
+	}
+	return def
 }
 
 func ptrInt64(n sql.NullInt64) *int64 {
@@ -565,15 +559,15 @@ func ptrInt64(n sql.NullInt64) *int64 {
 	return &v
 }
 
-func schemaTableCols(db sqlQueryer, table string) map[string]bool {
+func schemaTableCols(ctx context.Context, db sqlQueryer, table string) (map[string]bool, error) {
 	switch table {
 	case "trials", "turn_vets", "orchestration_runs", "background_runs", "judge_verdicts":
 	default:
-		return nil
+		return nil, errors.New("metrics: unsupported schema table: " + table)
 	}
-	rows, err := db.QueryContext(context.Background(), `PRAGMA table_info(`+table+`)`)
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	defer rows.Close()
 	cols := map[string]bool{}
@@ -581,9 +575,13 @@ func schemaTableCols(db sqlQueryer, table string) map[string]bool {
 		var cid, notnull, pk int
 		var name, typ string
 		var dflt sql.NullString
-		if rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk) == nil {
-			cols[strings.ToLower(strings.TrimSpace(name))] = true
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return nil, err
 		}
+		cols[strings.ToLower(strings.TrimSpace(name))] = true
 	}
-	return cols
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return cols, nil
 }

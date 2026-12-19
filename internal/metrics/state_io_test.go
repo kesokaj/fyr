@@ -2,10 +2,12 @@ package metrics
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -509,16 +511,16 @@ func TestExportSanitizedStateTransactionalSnapshot(t *testing.T) {
 		select {
 		case <-done:
 			wg.Wait()
-			break
 		default:
+			runtime.Gosched()
 			continue
 		}
 		break
 	}
 
-	// Deterministic pinned-conn snapshot check: anchor a DEFERRED read snapshot at
-	// count N, commit batch N+1 on writer, and verify all 9 helpers read strictly
-	// from the anchored snapshot.
+	// Deterministic pinned-conn snapshot check: verifies all 9 table helpers
+	// read strictly from the caller's pinned DEFERRED snapshot conn (while the
+	// concurrent writer loop above exercises ExportSanitizedState's own BEGIN DEFERRED).
 	ctx := context.Background()
 	conn, err := reader.db.Conn(ctx)
 	if err != nil {
@@ -545,5 +547,173 @@ func TestExportSanitizedStateTransactionalSnapshot(t *testing.T) {
 			anchored, len(snap.Sessions), len(snap.Steps), len(snap.Events), len(snap.Trials),
 			len(snap.TurnVets), len(snap.SessionRatings), len(snap.JudgeVerdicts),
 			len(snap.BackgroundRuns), len(snap.OrchestrationRuns))
+	}
+}
+
+type pragmaFailQueryer struct {
+	inner sqlQueryer
+	err   error
+}
+
+func (p pragmaFailQueryer) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if strings.HasPrefix(strings.TrimSpace(query), "PRAGMA table_info(") {
+		return nil, p.err
+	}
+	return p.inner.QueryContext(ctx, query, args...)
+}
+
+func TestSchemaTableColsErrorAndCtxPropagation(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "cols.db"))
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Must-pass: allowlisted table returns expected columns with nil error.
+	cols, err := schemaTableCols(context.Background(), s.db, "trials")
+	if err != nil || !cols["skill_loaded"] || !cols["started_at"] {
+		t.Fatalf("schemaTableCols(trials) = (%v, %v), want skill_loaded & started_at", cols, err)
+	}
+	// Must-fail: unsupported table name is refused before querying.
+	if _, err := schemaTableCols(context.Background(), s.db, "sessions"); err == nil {
+		t.Errorf("schemaTableCols(sessions) = nil, want unsupported table error")
+	}
+
+	// Must-fail: PRAGMA table_info error must propagate instead of silently dropping
+	// orchestration_runs rows or zeroing optional columns.
+	errBoom := errors.New("injected pragma failure")
+	fq := pragmaFailQueryer{inner: s.db, err: errBoom}
+	if _, err := schemaTableCols(context.Background(), fq, "trials"); !errors.Is(err, errBoom) {
+		t.Errorf("schemaTableCols PRAGMA err = %v, want %v", err, errBoom)
+	}
+	if _, err := exportSanitizedTrials(context.Background(), fq, "", 0); !errors.Is(err, errBoom) {
+		t.Errorf("exportSanitizedTrials PRAGMA err = %v, want %v", err, errBoom)
+	}
+	if _, err := exportSanitizedTurnVets(context.Background(), fq, "", 0); !errors.Is(err, errBoom) {
+		t.Errorf("exportSanitizedTurnVets PRAGMA err = %v, want %v", err, errBoom)
+	}
+	if _, err := exportSanitizedVerdicts(context.Background(), fq, "", 0); !errors.Is(err, errBoom) {
+		t.Errorf("exportSanitizedVerdicts PRAGMA err = %v, want %v", err, errBoom)
+	}
+	if _, err := exportSanitizedOrchestrationRuns(context.Background(), fq, "", time.Time{}); !errors.Is(err, errBoom) {
+		t.Errorf("exportSanitizedOrchestrationRuns PRAGMA err = %v, want %v", err, errBoom)
+	}
+	if _, err := queryBackgroundRuns(context.Background(), fq, time.Time{}, time.Time{}); !errors.Is(err, errBoom) {
+		t.Errorf("queryBackgroundRuns PRAGMA err = %v, want %v", err, errBoom)
+	}
+
+	// Must-fail: canceled context must fail schemaTableCols and callers cleanly.
+	cctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := schemaTableCols(cctx, s.db, "trials"); !errors.Is(err, context.Canceled) {
+		t.Errorf("schemaTableCols canceled ctx err = %v, want context.Canceled", err)
+	}
+	if _, err := exportSanitizedOrchestrationRuns(cctx, s.db, "", time.Time{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("exportSanitizedOrchestrationRuns canceled ctx err = %v, want context.Canceled", err)
+	}
+	if _, err := queryBackgroundRuns(cctx, s.db, time.Time{}, time.Time{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("queryBackgroundRuns canceled ctx err = %v, want context.Canceled", err)
+	}
+	if _, err := exportSanitizedStateConn(cctx, s.db, "", time.Time{}); !errors.Is(err, context.Canceled) {
+		t.Errorf("exportSanitizedStateConn canceled ctx err = %v, want context.Canceled", err)
+	}
+
+	// Must-pass: valid TrialSkillLoadStats works; closed DB must return error instead of (0,0,nil).
+	if err := s.RecordTrial(Trial{
+		Run: "r-skill-1", Label: "eval=a", Harness: "h1", Status: "pass",
+		StartedAt: now, Seconds: 3, SkillLoaded: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, checked, err := s.TrialSkillLoadStats("", now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || loaded != 1 || checked != 1 {
+		t.Fatalf("TrialSkillLoadStats = (%d, %d, %v), want (1, 1, nil)", loaded, checked, err)
+	}
+	closed := openT(t, filepath.Join(t.TempDir(), "closed.db"))
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := closed.TrialSkillLoadStats("", now.Add(-time.Hour), now.Add(time.Hour)); err == nil {
+		t.Errorf("TrialSkillLoadStats on closed DB = nil, want non-nil error")
+	}
+}
+
+func TestExportSanitizedStateClipsRepoIDCriterionHashAndTrialsMS(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "clip.db"))
+	base := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	ms := base.UnixMilli()
+
+	longRepo := "git:github.com/org/" + strings.Repeat("r", 300)
+	longHash := strings.Repeat("h", 200)
+	secretTok := strings.Join([]string{"gh", "p_", "POISONEDREPOID1234567890ABCD"}, "")
+	homeRepo := "/Users/alice/private/repo"
+
+	// Insert raw rows directly to simulate poisoned/unclipped local DB contents.
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO sessions(id, vendor, project_root, repo_id, model, outcome, run, started_at, ended_at) VALUES ('s-long', 'agy', '/p', ?, 'gemini-4-neon-high', 'pass', 'run-at', ?, ?)`, []any{longRepo, ms, ms}},
+		{`INSERT INTO sessions(id, vendor, project_root, repo_id, model, outcome, run, started_at, ended_at) VALUES ('s-sec', 'agy', '/p', ?, 'gemini-4-neon-high', 'pass', 'run-old', ?, ?)`, []any{secretTok, ms - 1, ms - 1}},
+		{`INSERT INTO sessions(id, vendor, project_root, repo_id, model, outcome, run, started_at, ended_at) VALUES ('s-home', 'agy', '/p', ?, 'gemini-4-neon-high', 'pass', '', ?, ?)`, []any{homeRepo, ms, ms}},
+		{`INSERT INTO trials(run, label, harness, status, cause, started_at, seconds) VALUES ('run-old', 'eval=t', 'h1', 'pass', '', ?, 2)`, []any{ms - 1}},
+		{`INSERT INTO trials(run, label, harness, status, cause, started_at, seconds) VALUES ('run-at', 'eval=t', 'h1', 'pass', '', ?, 2)`, []any{ms}},
+		{`INSERT INTO turn_vets(project_root, repo_id, conversation_id, turn_num, intent, gate, score, created_at) VALUES ('/p', ?, 's-long', 1, 'TASK', 'PROCEED', 90, ?)`, []any{longRepo, ms}},
+		{`INSERT INTO turn_vets(project_root, repo_id, conversation_id, turn_num, intent, gate, score, created_at) VALUES ('/p', ?, 's-sec', 1, 'TASK', 'PROCEED', 90, ?)`, []any{secretTok, ms}},
+		{`INSERT INTO session_ratings(session_id, project_root, repo_id, evaluated_at, outcome_score, token_efficiency, plan_alignment, skill_action, target_skill, summary) VALUES ('s-long', '/p', ?, ?, 5, 5, 'matched', 'none', '', 'ok')`, []any{longRepo, ms}},
+		{`INSERT INTO session_ratings(session_id, project_root, repo_id, evaluated_at, outcome_score, token_efficiency, plan_alignment, skill_action, target_skill, summary) VALUES ('s-sec', '/p', ?, ?, 5, 5, 'matched', 'none', '', 'ok')`, []any{secretTok, ms}},
+		{`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, fallback_reason, criterion_hash, verdict) VALUES (?, '/p', ?, 't1', 'claude-opus-5-5-high', '', ?, 'PASS')`, []any{ms, longRepo, longHash}},
+		{`INSERT INTO judge_verdicts(ts, project_root, repo_id, target, model, fallback_reason, criterion_hash, verdict) VALUES (?, '/p', ?, 't2', 'claude-opus-5-5-high', '', ?, 'PASS')`, []any{ms, secretTok, secretTok}},
+	}
+	for _, st := range stmts {
+		if _, err := s.db.Exec(st.q, st.args...); err != nil {
+			t.Fatalf("seed %q: %v", st.q, err)
+		}
+	}
+
+	// Exact millisecond since filter: ms-1 trial/session excluded, ms trial included.
+	exp, err := ExportSanitizedState(s, "", base)
+	if err != nil {
+		t.Fatalf("ExportSanitizedState: %v", err)
+	}
+	raw, err := json.Marshal(exp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{secretTok, "/Users/alice/"} {
+		if strings.Contains(string(raw), forbidden) {
+			t.Errorf("export leaked %q:\n%s", forbidden, string(raw))
+		}
+	}
+	if len(exp.Trials) != 1 || exp.Trials[0].Run != "run-at" || exp.Trials[0].StartedAt != ms {
+		t.Errorf("trials at exact ms since = %+v, want only run-at (%d)", exp.Trials, ms)
+	}
+	for _, sess := range exp.Sessions {
+		if len(sess.RepoID) > 256 {
+			t.Errorf("session %s RepoID len=%d, want <= 256", sess.ID, len(sess.RepoID))
+		}
+		if sess.ID == "s-home" && sess.RepoID != "~/private/repo" {
+			t.Errorf("session s-home RepoID = %q, want ~/private/repo", sess.RepoID)
+		}
+	}
+	for _, tv := range exp.TurnVets {
+		if len(tv.RepoID) > 256 {
+			t.Errorf("turn_vet %s RepoID len=%d, want <= 256", tv.ConversationID, len(tv.RepoID))
+		}
+	}
+	for _, rt := range exp.SessionRatings {
+		if len(rt.RepoID) > 256 {
+			t.Errorf("rating %s RepoID len=%d, want <= 256", rt.SessionID, len(rt.RepoID))
+		}
+	}
+	for _, v := range exp.JudgeVerdicts {
+		if len(v.RepoID) > 256 {
+			t.Errorf("verdict %s RepoID len=%d, want <= 256", v.Target, len(v.RepoID))
+		}
+		if len(v.CriterionHash) > 128 {
+			t.Errorf("verdict %s CriterionHash len=%d, want <= 128", v.Target, len(v.CriterionHash))
+		}
 	}
 }

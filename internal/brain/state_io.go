@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/sim"
 )
 
 // StateExportOpts configures ExportStateRecords for portable NDJSON state sync.
@@ -174,10 +176,27 @@ func ImportStateWithSIM(home string, recs []Record, opts StateImportOpts, simExp
 	if len(eligible) == 0 && !hasSIM {
 		return StateImportStats{}, StateImportStats{}, nil
 	}
+	if hasSIM {
+		if err := validateSIMStateExport(home, simExp); err != nil {
+			return StateImportStats{}, StateImportStats{}, err
+		}
+	}
 	if opts.DryRun {
 		return importStateWithSIMDryRun(home, eligible, opts, simExp, hasSIM)
 	}
 	return importStateWithSIMTx(home, eligible, opts, simExp, hasSIM)
+}
+
+func validateSIMStateExport(home string, exp SIMStateExport) error {
+	deps := simDeps()
+	deps.OpenReadOnly = func(string) (sim.Querier, func() error, error) {
+		return nil, nil, errors.New("sim: unexpected store open during validation")
+	}
+	deps.WithTx = func(string, func(*sql.Conn) error) error {
+		return nil
+	}
+	_, err := sim.ImportState(deps, home, exp, SIMStateImportOpts{})
+	return err
 }
 
 func importStateWithSIMDryRun(home string, eligible []Record, opts StateImportOpts, simExp SIMStateExport, hasSIM bool) (StateImportStats, StateImportStats, error) {
