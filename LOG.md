@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 19:22 · [session] Handoff — 2026-12-19 — Triage cleanup and Wave 1 kickoff (HANDOFF-2026-12-19-1921-triage-cleanup-and-wave1-kickoff)
 - 19:21 · [proposal] rejected: Decouple real-home agy -p smoke verification from long-running fyr auto locks (PROPOSAL-2026-12-17-2111-auto-project-decouple-real-home-agy-p-smoke-veri)
 - 19:06 · [proposal] rejected: Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)
 - 19:06 · [proposal] rejected: Include state manifest bounds, TableCols guards, and version pins in brain.db and metrics.db schema bumps (PROPOSAL-2026-12-19-0508-dream-project-include-state-manifest-bounds-tabl)
