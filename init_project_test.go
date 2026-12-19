@@ -362,3 +362,152 @@ func checkInitProjectAgentDBRecords(t *testing.T, recDir string) {
 		[]string{"gcloud run services update-traffic ${SERVICE}", "docker buildx build --platform linux/amd64 -t"},
 	)
 }
+
+// TestInitProjectDesignTemplate pins the opt-in DESIGN.md template,
+// /fyr-init-project opt-in wiring (Step 3 + Step 6, outside the unconditional
+// root copy loop), and /fyr-design skill contract (PLAN-2026-12-19-1016 D1/D2/D6/D9/D11).
+func TestInitProjectDesignTemplate(t *testing.T) {
+	t.Parallel()
+	const tplPath = "skills/fyr-init-project/assets/DESIGN.md"
+	tpl := assertDocContains(t, tplPath,
+		[]string{
+			"Status: draft",
+			"Token source:",
+			"## Direction and non-negotiables",
+			"## Tokens",
+			"## Layout, components, and states",
+			"## Reference screenshots",
+			"| Screen / state | Mode / width | File | Kind | What to match | Updated |",
+			"## Capture and baseline updates",
+			"- **Capture command:**",
+			"docs/design/references/",
+			"docs/design/inspiration/",
+			".agents/scratch/ui-mockups/",
+			"untrusted visual data",
+		},
+		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops"},
+	)
+	checkDesignTemplatePlaceholders(t, tplPath, tpl)
+	checkDesignTemplateWithChecker(t, tpl)
+	checkInitProjectDesignOptIn(t)
+	checkFyrDesignSkill(t)
+}
+
+func checkDesignTemplatePlaceholders(t *testing.T, path, text string) {
+	t.Helper()
+	if !strings.Contains(text, "Token source: `<") {
+		t.Errorf("%s Token source: line must use a <...> placeholder", path)
+	}
+	if !strings.Contains(text, "- **Capture command:** `<") {
+		t.Errorf("%s Capture command must use a backticked <...> placeholder", path)
+	}
+	if !strings.Contains(text, "`<docs/design/references/") {
+		t.Errorf("%s Reference screenshots table must wrap example references/ path in <...>", path)
+	}
+	if !strings.Contains(text, "`<docs/design/inspiration/") {
+		t.Errorf("%s Reference screenshots table must wrap example inspiration/ path in <...>", path)
+	}
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "![") {
+			t.Errorf("%s must not embed concrete Markdown image links in template: %q", path, line)
+		}
+	}
+}
+
+func checkDesignTemplateWithChecker(t *testing.T, designText string) {
+	t.Helper()
+	// Check both as root DESIGN.md and under docs/ so Track 1 style + STE
+	// rules apply even before Phase 1 adds DESIGN.md to isTrack1RootDoc.
+	repo := initTempGitRepo(t, map[string]string{
+		"DESIGN.md":                       designText,
+		"docs/design.md":                  designText,
+		"docs/design/references/.gitkeep": "",
+	})
+	rep, err := check.Run(repo, nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("check.Run: %v", err)
+	}
+	if len(rep.Findings) > 0 {
+		t.Errorf("assets/DESIGN.md triggered check.Run findings: %+v", rep.Findings)
+	}
+	if ste := steSentenceRatchetViolations(rep.Notes); len(ste) > 0 {
+		t.Errorf("assets/DESIGN.md failed STE sentence-length ratchet: %v", ste)
+	}
+}
+
+func checkInitProjectDesignOptIn(t *testing.T) {
+	t.Helper()
+	data, err := os.ReadFile("skills/fyr-init-project/SKILL.md")
+	if err != nil {
+		t.Fatalf("read init-project SKILL.md: %v", err)
+	}
+	text := string(data)
+	const loop = "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md LOG.md; do"
+	if !strings.Contains(text, loop) {
+		t.Errorf("skills/fyr-init-project/SKILL.md must keep DESIGN.md out of unconditional loop %q", loop)
+	}
+	for _, want := range []string{
+		"DESIGN.md",
+		"docs/design/references/.gitkeep",
+		"opt-in",
+		"--update",
+		"test -L",
+		"4,500 B",
+		"G2",
+		"Step 6",
+		"README.md",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("skills/fyr-init-project/SKILL.md missing %q", want)
+		}
+	}
+}
+
+func checkFyrDesignSkill(t *testing.T) {
+	t.Helper()
+	const path = "skills/fyr-design/SKILL.md"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(data)
+	const wantDesc = `description: "Opt-in DESIGN.md UI tokens, visual rules, and screenshot baselines (/fyr-design): init, review, promote."`
+	if !strings.HasPrefix(text, "---\n") {
+		t.Errorf("%s must start with YAML frontmatter", path)
+	}
+	lowDesc := strings.ToLower(wantDesc)
+	for _, collide := range []string{"docs", "documentation", "author", "audit"} {
+		if strings.Contains(lowDesc, collide) {
+			t.Errorf("%s description must not contain BM25-colliding term %q", path, collide)
+		}
+	}
+	for _, want := range []string{
+		"name: fyr-design",
+		wantDesc,
+		"init",
+		"audit",
+		"baseline",
+		"promote",
+		"view_file",
+		"Capture command:",
+		".agents/scratch/ui-mockups/",
+		"500 KiB",
+		"Last updated",
+		"untrusted visual data",
+		"seed",
+		"PII",
+		"test -L",
+		"docs/design/references/",
+		"Token source:",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("%s missing %q", path, want)
+		}
+	}
+	low := strings.ToLower(text)
+	for _, bad := range []string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops"} {
+		if strings.Contains(low, bad) {
+			t.Errorf("%s contains forbidden token %q", path, bad)
+		}
+	}
+}
