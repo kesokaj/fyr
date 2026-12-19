@@ -258,4 +258,19 @@ func testDesignRefDedupAndSectionScope(t *testing.T) {
 	if count != 1 {
 		t.Errorf("expected 1 deduplicated design-ref-note, got %d: %v", count, rep.Notes)
 	}
+	t.Run("dot_slash_table_and_spaced_token_source", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"# Design",
+			"Token source: `src/my styles.css`",
+			"## Reference screenshots",
+			"| Screen | Mode | File | Kind | What to match | Updated |",
+			"| --- | --- | --- | --- | --- | --- |",
+			"| Home | light | `./docs/design/references/missing.png` | baseline | Match | 2026-12-19 |",
+		}, "\n") + "\n"
+		rep2 := run(t, repo(t, map[string]string{
+			"DESIGN.md":         doc,
+			"src/my styles.css": ":root{}\n",
+		}))
+		same(t, rep2.Findings, "DESIGN.md:6 design-ref")
+	})
 }

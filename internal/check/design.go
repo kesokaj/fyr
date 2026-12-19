@@ -13,7 +13,7 @@ import (
 const maxDesignImageBytes = 500 * 1024
 
 var (
-	designSourceLineRe = regexp.MustCompile("^Token source:\\s*`?(<[^>]+>|[^\\s`·]+)`?")
+	designSourceLineRe = regexp.MustCompile("^Token source:[ \\t]*(?:`([^`]+)`|(<[^>]+>|[^\\s`·]+))")
 	designImageLinkRe  = regexp.MustCompile(`!\[[^\]]*\]\((<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\)`)
 )
 
@@ -113,8 +113,14 @@ func isTableHeaderRow(rawLines []string, fenced []bool, i int) bool {
 
 func extractLineDesignRefs(lineNum int, line string) []designRef {
 	var refs []designRef
-	if m := designSourceLineRe.FindStringSubmatch(line); m != nil && !shouldSkipDesignPath(m[1]) {
-		refs = append(refs, designRef{line: lineNum, raw: m[1]})
+	if m := designSourceLineRe.FindStringSubmatch(line); m != nil {
+		raw := strings.TrimSpace(m[1])
+		if raw == "" {
+			raw = m[2]
+		}
+		if !shouldSkipDesignPath(raw) {
+			refs = append(refs, designRef{line: lineNum, raw: raw})
+		}
 	}
 	masked, _ := lineCodeSpans(line)
 	for _, m := range designImageLinkRe.FindAllStringSubmatch(masked, -1) {
@@ -252,7 +258,7 @@ func shouldSkipDesignPath(raw string) bool {
 }
 
 func isDesignTablePathCandidate(raw string) bool {
-	return strings.HasPrefix(raw, "docs/design/") || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || hasParentDirSegment(raw)
+	return strings.HasPrefix(strings.TrimPrefix(raw, "./"), "docs/design/") || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || hasParentDirSegment(raw)
 }
 
 func unwrapBackticks(s string) string {

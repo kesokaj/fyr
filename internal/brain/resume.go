@@ -21,7 +21,7 @@ const (
 	designStatusReadCap     = 4096
 )
 
-var designStatusRe = regexp.MustCompile(`(?m)^Status:\s*([a-z][a-z0-9-]*)`)
+var designStatusRe = regexp.MustCompile(`(?m)^Status:[ \t]*([a-z][a-z0-9-]{0,31})`)
 
 // ResumeOptions configures ResumeWithOptions. Full=false emits the compact
 // default view; Full=true preserves verbatim legacy output.

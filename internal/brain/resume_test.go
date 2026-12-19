@@ -988,5 +988,15 @@ func TestResumeDesignSummary(t *testing.T) {
 		if !strings.Contains(out3, "DESIGN.md: present (current; 1 ref image(s))\n") {
 			t.Errorf("symlinked image must be skipped:\n%s", out3)
 		}
+		// Newline after Status: must not match next line.
+		dir4 := repo(t)
+		write(t, dir4, "DESIGN.md", "Status:\ncurrent\n")
+		out4, err := Resume(opts(dir4, home))
+		if err != nil {
+			t.Fatalf("Resume newline Status: %v", err)
+		}
+		if !strings.Contains(out4, "DESIGN.md: present (unknown; 0 ref image(s))\n") {
+			t.Errorf("newline after Status: must parse unknown:\n%s", out4)
+		}
 	})
 }

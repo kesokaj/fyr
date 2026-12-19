@@ -8,15 +8,11 @@
 
 ## Now
 
-- `PLAN-2026-12-19-1016-plan-opt-in-design-md-and-ui-reference-baselines` — Opt-in `DESIGN.md` and UI Reference Baselines (Wave 1: Phases 1–3 in parallel, then Phase 4 coordinator close)
-  - [ ] Phase 1 — `fyr check` `design-ref` + Track 1 `DESIGN.md` + `fyr resume` line
-  - [ ] Phase 2 — `DESIGN.md` template + `/fyr-init-project` opt-in + `/fyr-design` skill
-  - [ ] Phase 3 — Wire `frontend-*` skills, `/fyr-feature`, and `verifier`
-  - [ ] Phase 4 — Docs/spec parity, E2E smoke, and `fyr verify`
-
 ## Next
 
 ## Backlog
+
+- 2026-12-19 · Pre-existing parallel `-race` load flakes: `internal/dream/call_test.go:59,85` (`ETXTBSY` on freshly written temp `holder` script) and `internal/search/hook_safety_test.go:85` (`259–268ms` wall-clock vs `250ms` deadline under full `-race ./...` CPU contention) (observed during `PLAN-2026-12-19-1016` Phase 1/2 `fyr land`)
 
 - 2026-12-18 · Quoted Azure/storage key assignments (`accountkey`, `sharedaccesskey`, `storage_key`) bypass Python `redact_text`/`redact_value` in `workflows/fyr_wf_redact.py:20-25,57` vs Go `internal/redact/redact.go:174` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
 - 2026-12-18 · Thread `ctx`, return error, and check `rows.Err()` in `internal/metrics/state_io_export.go:568-589 (schemaTableCols)` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
