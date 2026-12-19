@@ -23,6 +23,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-19 · [project/memory] Order CLI verb registration ahead of PRD/doc verb prose and lease all verb ratchets (PROPOSAL-2026-12-19-0801-dream-project-order-cli-verb-registration-ahead)
+- 2026-12-19 · [harness/rule] Scrub and redact secrets before string truncation or control-char normalization (PROPOSAL-2026-12-19-0801-dream-harness-scrub-and-redact-secrets-before-st)
 - 2026-12-19 · [harness/skill] skills/fyr-swarm/SKILL.md (ce4bf8ec…) (PROPOSAL-2026-12-19-0708-dream-harness-skills-fyr-swarm-skill-md-ce4bf8ec)
 - 2026-12-19 · [harness/procedure] Redact untruncated inputs before UTF-8 clamping and re-clamp after redaction (PROPOSAL-2026-12-19-0708-dream-harness-redact-untruncated-inputs-before-u)
 - 2026-12-19 · [harness/procedure] Close deleted-symbol Files leases with fyr ast --affected and cap /fyr-swarm slices at <=6 files (PROPOSAL-2026-12-19-0708-dream-harness-close-deleted-symbol-files-leases)
@@ -41,7 +43,5 @@
 - 2026-12-19 · [project/memory] Avoid Stop-hook turn-end loops during background Go verification and add in-flight verify lock (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
 - 2026-12-19 · [project/procedure] Stage HEAD fyr check before self-hosted release gates and forbid mid-gate binary installs (PROPOSAL-2026-12-19-0000-dream-project-stage-head-fyr-check-before-self-h)
 - 2026-12-19 · [harness/skill] skills/fyr-release/SKILL.md (4fbb0358…) (PROPOSAL-2026-12-19-0000-dream-harness-skills-fyr-release-skill-md-4fbb03)
-- 2026-12-19 · [harness/procedure] Short-circuit empty bug queries and dereference annotated tags in review shard pre-flight (PROPOSAL-2026-12-19-0000-dream-harness-short-circuit-empty-bug-queries-an)
-- 2026-12-18 · [project/proposal] Decouple remaining co-edited file pairs persisting after live co_activity GC (PROPOSAL-2026-12-18-0312-auto-project-decouple-remaining-co-edited-file-p)
-- … +6 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +8 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->

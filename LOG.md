@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 08:01 · [dream] queued 2 proposals (order cli verb registration ahead of prd/doc verb prose and lease all verb ratchets) (PROPOSAL-2026-12-19-0801-dream-project-order-cli-verb-registration-ahead)
 - 07:08 · [dream] queued 3 proposals (redact untruncated inputs before utf-8 clamping and re-clamp after redaction) (PROPOSAL-2026-12-19-0708-dream-harness-redact-untruncated-inputs-before-u)
 - 05:08 · [dream] queued 2 proposals (use scratch-built fyr binary with --home when landing unreleased cli flags or subverbs) (PROPOSAL-2026-12-19-0508-dream-project-use-scratch-built-fyr-binary-with)
 - 03:07 · [dream] queued 2 proposals (avoid stop-hook turn-end loops during background go verification and add in-flight verify lock) (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
