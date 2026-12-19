@@ -214,20 +214,46 @@ func RegisterCapsulePivots(h Hooks, dir, home, conversationID string, turnNum in
 
 // UpsertCapsulePivotsTx atomically inserts pre-resolved capsule pivots into read_ledger.
 func UpsertCapsulePivotsTx(st DBStore, nowFn func() time.Time, conversationID string, turnNum int, pivots []ResolvedCapsulePivot) error {
+	return UpsertCapsulePivotsTxCtx(context.Background(), st, nowFn, conversationID, turnNum, pivots)
+}
+
+// UpsertCapsulePivotsTxCtx atomically inserts pre-resolved capsule pivots into read_ledger, honoring ctx cancellation.
+func UpsertCapsulePivotsTxCtx(ctx context.Context, st DBStore, nowFn func() time.Time, conversationID string, turnNum int, pivots []ResolvedCapsulePivot) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if st == nil || st.DB() == nil || len(pivots) == 0 {
+		return nil
+	}
 	conversationID = NormalizeConvID(conversationID)
-	genID, defTurn := CurrentGeneration(st.DB(), conversationID)
+	genID, defTurn, err := CurrentGenerationCtx(ctx, st.DB(), conversationID)
+	if err != nil {
+		return err
+	}
 	if turnNum <= 0 {
 		turnNum = defTurn
 	}
 	now := hooksNow(nowFn).Unix()
-	return st.WithImmediateTx(func() error {
-		for _, p := range pivots {
-			if err := UpsertStamp(st.DB(), conversationID, genID, p.Resolved, p.Start, p.End, p.SumHex, turnNum, now); err != nil {
-				return err
-			}
+	tx, err := st.DB().BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, p := range pivots {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		return nil
-	})
+		if err := upsertStampCtx(ctx, tx, conversationID, genID, p.Resolved, p.Start, p.End, p.SumHex, turnNum, now); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // CheckAndRecordReadInSession records or deduplicates a read in the session's ledger store
@@ -334,27 +360,45 @@ func RecordBlock(db *sql.DB, conversationID string, turnNum int, now int64) {
 	}
 }
 
+type sqlExecQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 // UpsertStamp writes a read_ledger row, coalescing adjacent/overlapping ranges with matching sha256.
 func UpsertStamp(db *sql.DB, conversationID string, genID int, resolved string, start, end int, sumHex string, turnNum int, now int64) error {
+	return upsertStampCtx(context.Background(), db, conversationID, genID, resolved, start, end, sumHex, turnNum, now)
+}
+
+func upsertStampCtx(ctx context.Context, db sqlExecQuerier, conversationID string, genID int, resolved string, start, end int, sumHex string, turnNum int, now int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if start > 0 && end >= start && sumHex != "" {
 		var minS, maxE int
-		if err := db.QueryRow(
+		if err := db.QueryRowContext(
+			ctx,
 			`SELECT COALESCE(MIN(start_line), 0), COALESCE(MAX(end_line), 0) FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND sha256 = ? AND start_line > 0 AND start_line <= ? AND end_line >= ?`,
 			conversationID, genID, resolved, sumHex, end+1, start-1,
 		).Scan(&minS, &maxE); err == nil && minS > 0 {
 			start, end = min(start, minS), max(end, maxE)
-			_, _ = db.Exec(
+			if _, err := db.ExecContext(
+				ctx,
 				`DELETE FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND sha256 = ? AND start_line > 0 AND start_line <= ? AND end_line >= ?`,
 				conversationID, genID, resolved, sumHex, end, start,
-			)
+			); err != nil && ctx.Err() != nil {
+				return ctx.Err()
+			}
+		} else if err := ctx.Err(); err != nil {
+			return err
 		}
 	}
 	const q = `INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(conversation_id, generation_id, resolved_path, start_line, end_line) DO UPDATE SET sha256 = excluded.sha256, turn_num = excluded.turn_num, hit_count = CASE WHEN excluded.start_line = -5 AND excluded.end_line = -5 THEN read_ledger.hit_count + 1 ELSE 1 END, updated_at = excluded.updated_at`
-	if _, err := db.Exec(q, conversationID, genID, resolved, start, end, sumHex, turnNum, now); err != nil {
+	if _, err := db.ExecContext(ctx, q, conversationID, genID, resolved, start, end, sumHex, turnNum, now); err != nil {
 		return err
 	}
 	if start > 0 && sumHex != "" {
-		_, err := db.Exec(q, conversationID, genID, resolved, 0, 0, sumHex, turnNum, now)
+		_, err := db.ExecContext(ctx, q, conversationID, genID, resolved, 0, 0, sumHex, turnNum, now)
 		return err
 	}
 	return nil

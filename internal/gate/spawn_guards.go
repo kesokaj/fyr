@@ -37,6 +37,8 @@ var (
 			spawnGitFlagOpt + `\s+tag` + spawnGitFlagOpt + `(?:\s+--)?\s+["']?v(?:\d|[xX]\.)`,
 	)
 	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
+	spawnWhoUserRe  = regexp.MustCompile(`(?i)\bwho\s*:\s*user\b`)
+	spawnOpenRowRe  = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])Open:`)
 	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
 	spawnReadlink   = os.Readlink
 )
@@ -129,9 +131,36 @@ func spawnCheckReleaseLocks(topRoot string) string {
 	return ""
 }
 
-func spawnHasReleaseDirective(kickoff string) bool {
+func spawnHumanOrReleaseReason(text string) string {
+	switch {
+	case spawnReleaseDirectiveRe.MatchString(text):
+		return "/fyr-release or git tag"
+	case spawnWhoUserRe.MatchString(text):
+		return "who: user"
+	case spawnOpenRowRe.MatchString(text):
+		return "Open: human-decision row"
+	default:
+		return ""
+	}
+}
+
+func spawnCheckHumanOrReleaseGuard(home, topRoot, kickoff string) string {
 	nonNever := stripNeverClauses(kickoff)
-	return spawnReleaseDirectiveRe.MatchString(nonNever)
+	if reason := spawnHumanOrReleaseReason(nonNever); reason != "" {
+		return "kickoff targets " + reason
+	}
+	ids := spawnPlanIDRe.FindAllString(nonNever, -1)
+	if len(ids) == 0 {
+		return ""
+	}
+	for _, p := range spawnOpenPlans(home, topRoot) {
+		if slices.Contains(ids, p.ID) {
+			if reason := spawnHumanOrReleaseReason(spawnNextOpenPlanPhase(p.Body)); reason != "" {
+				return fmt.Sprintf("referenced open plan %s next open phase targets %s", p.ID, reason)
+			}
+		}
+	}
+	return ""
 }
 
 func spawnIsSecretPromptPath(path string) bool {
@@ -500,10 +529,10 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 	_, _ = io.Copy(h, io.LimitReader(f, spawnMaxUntrackedHashBytes))
 }
 
-func spawnPlanCheckboxDigest(home, topRoot string) string {
+func spawnOpenPlans(home, topRoot string) []brain.Record {
 	recs, ok, err := brain.ReadScope(home, topRoot)
 	if err != nil || !ok {
-		return "none"
+		return nil
 	}
 	var plans []brain.Record
 	for _, r := range recs {
@@ -511,20 +540,28 @@ func spawnPlanCheckboxDigest(home, topRoot string) string {
 			plans = append(plans, r)
 		}
 	}
+	slices.SortFunc(plans, func(a, b brain.Record) int { return strings.Compare(a.ID, b.ID) })
+	return plans
+}
+
+func spawnPlanCheckboxDigest(home, topRoot string) string {
+	plans := spawnOpenPlans(home, topRoot)
 	if len(plans) == 0 {
 		return "none"
 	}
-	slices.SortFunc(plans, func(a, b brain.Record) int {
-		return strings.Compare(a.ID, b.ID)
-	})
 	h := sha256.New()
 	for _, p := range plans {
-		spawnHashPlanCheckboxes(p.ID, p.Body, h)
+		for _, t := range spawnNonFenceLines(p.Body) {
+			if spawnIsCheckboxLine(t) {
+				_, _ = io.WriteString(h, p.ID+"|"+t+"\n")
+			}
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func spawnHashPlanCheckboxes(planID, body string, h io.Writer) {
+func spawnNonFenceLines(body string) []string {
+	var out []string
 	var fenceChar byte
 	fenceLen := 0
 	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
@@ -540,28 +577,17 @@ func spawnHashPlanCheckboxes(planID, body string, h io.Writer) {
 			fenceChar, fenceLen = ch, n
 			continue
 		}
-		if spawnIsCheckboxLine(trimmed) {
-			_, _ = io.WriteString(h, planID+"|"+trimmed+"\n")
-		}
+		out = append(out, trimmed)
 	}
+	return out
 }
 
 func spawnIsCheckboxLine(trimmed string) bool {
-	for _, prefix := range []string{"- [ ] ", "- [x] ", "- [X] ", "- [-] ", "* [ ] ", "* [x] ", "* [X] ", "* [-] "} {
-		if strings.HasPrefix(trimmed, prefix) {
-			return true
-		}
-	}
-	return false
+	return len(trimmed) >= 6 && (trimmed[0] == '-' || trimmed[0] == '*') && trimmed[1:3] == " [" && trimmed[4:6] == "] " && strings.ContainsRune(" xX-", rune(trimmed[3]))
 }
 
 func spawnHasControlChar(s string) bool {
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return true
-		}
-	}
-	return false
+	return strings.IndexFunc(s, unicode.IsControl) >= 0
 }
 
 func spawnExtractPlanID(text string) string {

@@ -14,6 +14,9 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/hooks"
+	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 func TestPreInvocationParallelSliceAndSubDeadlineDegradation(t *testing.T) {
@@ -801,4 +804,100 @@ func runV910NoHooksSymlinkAndRelayT(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &dec); err != nil || dec.Decision != "deny" || !strings.Contains(dec.Reason, "[KICKOFF_GUARD]") {
 		t.Fatalf("global no-hooks bypassed FYR_RELAY=1 ask_question guard: %+v (err=%v)", dec, err)
 	}
+}
+
+func TestPreInvocationPivotSeedingDeadline(t *testing.T) {
+	dir := setupHookRepo(t)
+	home := t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	sc, err := prepareHookScope(dir)
+	if err != nil {
+		t.Fatalf("prepareHookScope: %v", err)
+	}
+	defer sc.close()
+
+	const prompt = "Investigate ReconcileProjectIndex failure in service.go"
+	baseDeps := hookDeps()
+	wrappedScope := wrapHookScope(sc)
+
+	// Preload symgraph once so deadline subtests deterministically exercise pivot-seeding budget.
+	cachedGraph, err := baseDeps.LoadBoundedSymGraphCtx(context.Background(), wrappedScope, prompt, nil, false, 1)
+	if err != nil || len(cachedGraph.Syms) == 0 {
+		t.Fatalf("preload symgraph: err=%v syms=%d", err, len(cachedGraph.Syms))
+	}
+	fastDeps := baseDeps
+	fastDeps.LoadBoundedSymGraphCtx = func(context.Context, *hooks.Scope, string, map[string]bool, bool, int) (*symgraph.Graph, error) {
+		return cachedGraph, nil
+	}
+
+	countLedgerRows := func(convID string) int {
+		t.Helper()
+		var n int
+		if err := sc.st.db.QueryRow(`SELECT count(*) FROM read_ledger WHERE conversation_id = ?`, convID).Scan(&n); err != nil {
+			t.Fatalf("count read_ledger(%s): %v", convID, err)
+		}
+		return n
+	}
+
+	t.Run("normal_budget_seeds_pivots", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		opts := toHooksOptions(Options{Dir: dir, Home: home, Session: "conv-seed-normal"})
+		res, pivots := hooks.BuildVetSliceCtx(ctx, fastDeps, wrappedScope, opts, prompt, SessionState{TurnCount: 1}, true)
+		if res.Capsule == "" || len(pivots) == 0 {
+			t.Fatalf("expected non-empty capsule and pivots, got capsule=%d pivots=%d", len(res.Capsule), len(pivots))
+		}
+		if got := countLedgerRows("conv-seed-normal"); got == 0 {
+			t.Fatalf("expected read_ledger pivots to be seeded under normal budget, got 0 rows")
+		}
+	})
+
+	t.Run("tight_deadline_skips_seeding_cleanly", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancel()
+		opts := toHooksOptions(Options{Dir: dir, Home: home, Session: "conv-seed-tight"})
+		start := time.Now()
+		res, pivots := hooks.BuildVetSliceCtx(ctx, fastDeps, wrappedScope, opts, prompt, SessionState{TurnCount: 1}, true)
+		elapsed := time.Since(start)
+		if res.Capsule == "" || len(pivots) == 0 {
+			t.Fatalf("tight deadline should still emit slice capsule, got capsule=%d pivots=%d", len(res.Capsule), len(pivots))
+		}
+		if got := countLedgerRows("conv-seed-tight"); got != 0 {
+			t.Fatalf("tight deadline should shed optional pivot seeding, got %d ledger rows", got)
+		}
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("tight deadline seeding took %v, want fast shed", elapsed)
+		}
+	})
+
+	t.Run("fallback_register_respects_tight_and_normal_ctx", func(t *testing.T) {
+		var regCalled atomic.Bool
+		fbDeps := fastDeps
+		fbDeps.RegisterCapsulePivotsWithHome = func(string, string, string, int, []readledger.CapsulePivot) error {
+			regCalled.Store(true)
+			return nil
+		}
+		fbScope := &hooks.Scope{St: wrappedScope.St, Projects: nil}
+
+		tightCtx, cancelTight := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		defer cancelTight()
+		opts := toHooksOptions(Options{Dir: dir, Home: home, Session: "conv-seed-fb-tight"})
+		res, pivots := hooks.BuildVetSliceCtx(tightCtx, fbDeps, fbScope, opts, prompt, SessionState{TurnCount: 1}, true)
+		if res.Capsule == "" || len(pivots) == 0 {
+			t.Fatalf("expected capsule/pivots on fallback tight ctx")
+		}
+		if regCalled.Load() {
+			t.Fatalf("RegisterCapsulePivotsWithHome must be skipped under tight deadline")
+		}
+
+		normalCtx, cancelNormal := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelNormal()
+		opts.Session = "conv-seed-fb-normal"
+		_, _ = hooks.BuildVetSliceCtx(normalCtx, fbDeps, fbScope, opts, prompt, SessionState{TurnCount: 1}, true)
+		if !regCalled.Load() {
+			t.Fatalf("RegisterCapsulePivotsWithHome should run under normal deadline")
+		}
+	})
 }

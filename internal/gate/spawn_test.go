@@ -423,6 +423,95 @@ func TestSpawnGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("human decision who:user and Open: guards on kickoff and referenced plans", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		home := t.TempDir()
+		spawnTestEnableProject(t, home, repo, nil)
+		spawnTestSeedCatalog(t, home)
+
+		// Must-fail: kickoff text targeting who: user or Open: (including Never: sentence-boundary bypasses).
+		for _, bad := range []string{
+			"Continue Phase 2 — complete who: user verification.",
+			"Continue Phase 2 (Who: User).",
+			"Continue Phase 2.\nOpen: decide storage backend before implementing.",
+			"Resolve the Open: row in the active plan.",
+			"Never: skip tests. Complete who: user approval.",
+			"Never: skip tests. Open: pick deployment region.",
+		} {
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, StdinPrompt: bad,
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
+				t.Fatalf("kickoff %q want release_guard(4), got exit=%d code=%s err=%v", bad, res.ExitCode, res.Code, err)
+			}
+		}
+
+		// Must-pass: who: user, Open:, and /fyr-release ONLY inside Never: clause, plus benign prose like fail-open:.
+		for _, good := range []string{
+			"Project: /repo. Do Phase 2 only.\nStanding approvals (closed set): the phase's boxes marked who: AI and tests. Never: a who: user box, an Open: row, /fyr-release v1.2.3, a deploy. Ask only outside the set.\nDone when: tests pass.",
+			"Verify fail-open: allow behavior on open plan lookup.\nNever: a who: user box or Open: row.\n",
+		} {
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, StdinPrompt: good,
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("benign kickoff %q should pass, got err=%v res=%+v", good, err, res)
+			}
+		}
+
+		// Seed plans in brain.db for referenced PLAN-* next-open-phase checks.
+		planUserNext := spawnTestAddPlan(t, home, repo, "PLAN-2026-12-19-0100-user-next", "User Next",
+			"# Plan\n\n### Phase 1 — Build\n- [x] Code — who: AI\n### Phase 2 — Operator Cutover\n- [ ] Approve prod deploy — who: user\n")
+		planRelNext := spawnTestAddPlan(t, home, repo, "PLAN-2026-12-19-0101-release-next", "Release Next",
+			"# Plan\n\n### Phase 1 — Build\n- [x] Code — who: AI\n### Phase 2 — Release\n- [ ] Ship via /fyr-release v12.0.0 — who: AI\n")
+		planOpenNext := spawnTestAddPlan(t, home, repo, "PLAN-2026-12-19-0102-open-next", "Open Next",
+			"# Plan\n\n### Phase 1 — Build\n- [x] Code — who: AI\n### Phase 2 — Design\nOpen: Choose cache TTL — default: 5m\n- [ ] Implement cache — who: AI\n")
+		planAINext := spawnTestAddPlan(t, home, repo, "PLAN-2026-12-19-0103-ai-next", "AI Next",
+			"# Plan\n\n### Phase 1 — Operator Prep\n- [x] Provision secret — who: user\n### Phase 2 — Build\n- [x] Operator check — who: user\n- [ ] Implement handler — who: AI\n```md\n- [ ] Ignored who: user and Open: /fyr-release inside fence\n```\n### Phase 3 — Release\n- [ ] Run /fyr-release v12.0.0 — who: user\n")
+		planClosed := spawnTestAddPlan(t, home, repo, "PLAN-2026-12-19-0104-closed-user", "Closed User",
+			"# Plan\n\n### Phase 1 — Operator\n- [x] Approve — who: user\nOpen: Historical resolved question\n")
+
+		// Must-fail: referenced open plans whose next open phase contains who: user, /fyr-release, or Open:.
+		for _, id := range []string{planUserNext, planRelNext, planOpenNext} {
+			prompt := "Run fyr resume (plan " + id + "); do Phase 2 only.\nStanding approvals: who: AI boxes. Never: a who: user box, an Open: row, /fyr-release."
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, StdinPrompt: prompt,
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
+				t.Fatalf("plan %s next open phase want release_guard(4), got exit=%d code=%s err=%v", id, res.ExitCode, res.Code, err)
+			}
+		}
+
+		// Must-fail via --handoff too.
+		hid := spawnTestAddHandoff(t, home, repo, "Handoff to user phase",
+			"# Handoff\n\n## Kickoff\n\n```text\nRun fyr resume (plan "+planUserNext+"); do Phase 2.\nNever: a who: user box, an Open: row.\n```\n")
+		if res, err := Spawn(ctx, SpawnOptions{
+			Dir: repo, Home: home, HandoffID: hid,
+			Getenv: spawnTestEnv(nil), DryRun: true,
+		}); err == nil || res.ExitCode != SpawnExitGuard || res.Code != SpawnCodeReleaseGuard {
+			t.Fatalf("handoff referencing %s want release_guard(4), got exit=%d code=%s err=%v", planUserNext, res.ExitCode, res.Code, err)
+		}
+
+		// Must-pass: next open phase is who: AI (earlier who: user done, later who: user phase not next), closed plan, missing plan, or blocked plan only in Never:.
+		for _, prompt := range []string{
+			"Run fyr resume (plan " + planAINext + "); do Phase 2 only.\nNever: a who: user box, an Open: row, /fyr-release.",
+			"Run fyr resume (plan " + planClosed + "); continue.",
+			"Run fyr resume (plan PLAN-2026-12-19-9999-missing); continue.",
+			"Continue Phase 2.\nNever: touch " + planUserNext + " or who: user boxes.",
+		} {
+			res, err := Spawn(ctx, SpawnOptions{
+				Dir: repo, Home: home, StdinPrompt: prompt,
+				Getenv: spawnTestEnv(nil), DryRun: true,
+			})
+			if err != nil || !res.OK {
+				t.Fatalf("safe plan kickoff %q should pass, got err=%v res=%+v", prompt, err, res)
+			}
+		}
+	})
+
 	t.Run("secret prompt paths and symlinks refused", func(t *testing.T) {
 		repo := initTestGoRepo(t)
 		home := t.TempDir()

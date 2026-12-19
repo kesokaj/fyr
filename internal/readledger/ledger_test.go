@@ -151,3 +151,60 @@ func TestSmallFileUnchangedAdvisoryVsLargeFileHardDeny(t *testing.T) {
 		t.Errorf("formatSmallUnchangedAdvisory leaked control/bidi runes: %q", adv)
 	}
 }
+
+func TestUpsertCapsulePivotsTxCtx(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db := openTestLedgerDB(t, filepath.Join(dir, "ledger.db"))
+	t.Cleanup(func() { _ = db.Close() })
+	st := testSQLiteStore{db: db}
+	fixedNow := func() time.Time { return time.Unix(1700000200, 0) }
+	pivots := []ResolvedCapsulePivot{
+		{Resolved: "/repo/a.go", SumHex: "aaaa1111", Start: 1, End: 25},
+		{Resolved: "/repo/b.go", SumHex: "bbbb2222", Start: 10, End: 40},
+	}
+
+	countRows := func(convID string) int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM read_ledger WHERE conversation_id = ?`, convID).Scan(&n); err != nil {
+			t.Fatalf("count read_ledger(%s): %v", convID, err)
+		}
+		return n
+	}
+
+	// Must-pass: normal context upserts all resolved pivots (range row + file-level row per pivot).
+	if err := UpsertCapsulePivotsTxCtx(context.Background(), st, fixedNow, "conv-normal", 2, pivots); err != nil {
+		t.Fatalf("UpsertCapsulePivotsTxCtx(normal): %v", err)
+	}
+	if got := countRows("conv-normal"); got != 4 {
+		t.Fatalf("conv-normal rows = %d, want 4", got)
+	}
+
+	// Must-pass: backwards-compatible wrapper UpsertCapsulePivotsTx still seeds rows.
+	if err := UpsertCapsulePivotsTx(st, fixedNow, "conv-compat", 3, pivots[:1]); err != nil {
+		t.Fatalf("UpsertCapsulePivotsTx(compat): %v", err)
+	}
+	if got := countRows("conv-compat"); got != 2 {
+		t.Fatalf("conv-compat rows = %d, want 2", got)
+	}
+
+	// Must-fail: pre-canceled ctx aborts before DB and writes zero rows.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	closedDB := openTestLedgerDB(t, filepath.Join(dir, "closed.db"))
+	_ = closedDB.Close()
+	if err := UpsertCapsulePivotsTxCtx(canceledCtx, testSQLiteStore{db: closedDB}, fixedNow, "conv-canceled", 1, pivots); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpsertCapsulePivotsTxCtx(canceled) err = %v, want context.Canceled", err)
+	}
+
+	// Must-fail: expired deadline ctx returns DeadlineExceeded and writes zero rows.
+	expiredCtx, expireCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	if err := UpsertCapsulePivotsTxCtx(expiredCtx, st, fixedNow, "conv-expired", 1, pivots); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("UpsertCapsulePivotsTxCtx(expired) err = %v, want context.DeadlineExceeded", err)
+	}
+	if got := countRows("conv-expired"); got != 0 {
+		t.Fatalf("conv-expired rows = %d, want 0", got)
+	}
+}

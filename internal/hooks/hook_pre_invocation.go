@@ -182,7 +182,7 @@ func BuildVetSliceCtx(ctx context.Context, d Deps, sc *Scope, o Options, prompt 
 	}
 	capsule, pivots, symFiles, symCount := renderHookOrVetCapsule(d, sc, o, g, prompt, ranked)
 	if capsule != "" && preseedLedger && len(pivots) > 0 {
-		preseedCapsulePivots(d, sc, o, state.TurnCount, pivots)
+		preseedCapsulePivots(ctx, d, sc, o, state.TurnCount, pivots)
 	}
 	return vet.SliceResult{
 		Capsule:        capsule,
@@ -194,25 +194,69 @@ func BuildVetSliceCtx(ctx context.Context, d Deps, sc *Scope, o Options, prompt 
 	}, pivots
 }
 
-func preseedCapsulePivots(d Deps, sc *Scope, o Options, turnNum int, pivots []readledger.CapsulePivot) {
+const (
+	preseedPivotMaxBudget    = 85 * time.Millisecond
+	preseedPivotSafetyMargin = 15 * time.Millisecond
+	preseedPivotMinRemaining = 20 * time.Millisecond
+)
+
+func preseedPivotBudget(ctx context.Context) (time.Duration, bool) {
+	maxBudget := preseedPivotMaxBudget
+	if DefaultHookDeadline > 200*time.Millisecond {
+		maxBudget = min(500*time.Millisecond, DefaultHookDeadline/2)
+	}
+	if ctx == nil {
+		return maxBudget, true
+	}
+	if ctx.Err() != nil {
+		return 0, false
+	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return maxBudget, true
+	}
+	rem := time.Until(dl)
+	if rem < preseedPivotMinRemaining {
+		return 0, false
+	}
+	return min(rem-preseedPivotSafetyMargin, maxBudget), true
+}
+
+func preseedCapsulePivots(ctx context.Context, d Deps, sc *Scope, o Options, turnNum int, pivots []readledger.CapsulePivot) {
+	budget, ok := preseedPivotBudget(ctx)
+	if !ok {
+		return
+	}
+	parent := ctx
+	if parent == nil {
+		parent = context.Background()
+	}
+	seedCtx, cancel := context.WithTimeout(parent, budget)
+	defer cancel()
 	if sc != nil && sc.St != nil && len(sc.Projects) == 1 && sc.Projects[0] != "" {
-		root := sc.Projects[0]
-		resolved := make([]readledger.ResolvedCapsulePivot, 0, len(pivots))
-		for _, p := range pivots {
-			rp := readledger.CanonicalizePath(root, p.Path)
-			if sumHex, _, totalLines, ok := readledger.ReadFileDigestAndLines(rp); ok {
-				s, e := readledger.NormalizeLineRange(p.StartLine, p.EndLine, totalLines)
-				resolved = append(resolved, readledger.ResolvedCapsulePivot{Resolved: rp, SumHex: sumHex, Start: s, End: e})
-			}
-		}
-		if len(resolved) > 0 {
-			_ = readledger.UpsertCapsulePivotsTx(sc.St, d.now, o.Session, turnNum, resolved)
+		if resolved := resolveCapsulePivotsCtx(seedCtx, sc.Projects[0], pivots); len(resolved) > 0 && seedCtx.Err() == nil {
+			_ = readledger.UpsertCapsulePivotsTxCtx(seedCtx, sc.St, d.now, o.Session, turnNum, resolved)
 		}
 		return
 	}
-	if d.RegisterCapsulePivotsWithHome != nil {
+	if d.RegisterCapsulePivotsWithHome != nil && seedCtx.Err() == nil {
 		_ = d.RegisterCapsulePivotsWithHome(o.Dir, o.Home, o.Session, turnNum, pivots)
 	}
+}
+
+func resolveCapsulePivotsCtx(ctx context.Context, root string, pivots []readledger.CapsulePivot) []readledger.ResolvedCapsulePivot {
+	resolved := make([]readledger.ResolvedCapsulePivot, 0, len(pivots))
+	for _, p := range pivots {
+		if ctx.Err() != nil {
+			return nil
+		}
+		rp := readledger.CanonicalizePath(root, p.Path)
+		if sumHex, _, totalLines, ok := readledger.ReadFileDigestAndLines(rp); ok {
+			s, e := readledger.NormalizeLineRange(p.StartLine, p.EndLine, totalLines)
+			resolved = append(resolved, readledger.ResolvedCapsulePivot{Resolved: rp, SumHex: sumHex, Start: s, End: e})
+		}
+	}
+	return resolved
 }
 
 func countMatchingSymbols(g *symgraph.Graph, prompt string) (int, map[string]bool) {

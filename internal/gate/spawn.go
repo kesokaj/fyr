@@ -196,8 +196,8 @@ func spawnFinalizePrep(ctx context.Context, prep spawnPrepared, opts SpawnOption
 	if msg := spawnHasWorkerKickoffMarkers(prep.in.prompt); msg != "" {
 		return spawnPrepFail(SpawnExitGuard, SpawnCodeWorkerMode, msg)
 	}
-	if spawnHasReleaseDirective(prep.in.prompt) {
-		return spawnPrepFail(SpawnExitGuard, SpawnCodeReleaseGuard, "kickoff targets /fyr-release or git tag")
+	if msg := spawnCheckHumanOrReleaseGuard(prep.home, prep.topRoot, prep.in.prompt); msg != "" {
+		return spawnPrepFail(SpawnExitGuard, SpawnCodeReleaseGuard, msg)
 	}
 	dirtySHA, dirtyMsg, err := spawnCheckTreeAndDigest(ctx, prep.topRoot, opts.AllowDirty, prep.in.handoffVerified)
 	if err != nil {
@@ -565,4 +565,28 @@ func spawnShortID(id string) string {
 		return id
 	}
 	return id[:8]
+}
+
+func spawnNextOpenPlanPhase(body string) string {
+	var lines []string
+	hasOpen := false
+	for _, t := range spawnNonFenceLines(body) {
+		if strings.HasPrefix(t, "## ") || strings.HasPrefix(t, "### ") {
+			if hasOpen {
+				return strings.Join(lines, "\n")
+			}
+			lines = []string{t}
+			continue
+		}
+		if strings.HasPrefix(t, "- [ ] ") || strings.HasPrefix(t, "* [ ] ") {
+			hasOpen = true
+			lines = append(lines, t)
+		} else if !spawnIsCheckboxLine(t) {
+			lines = append(lines, t)
+		}
+	}
+	if hasOpen {
+		return strings.Join(lines, "\n")
+	}
+	return ""
 }
