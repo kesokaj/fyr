@@ -19,9 +19,10 @@ const (
 	resumeHandoffCapBytes   = 4096
 	resumeOpenPlansCapBytes = 3072
 	designStatusReadCap     = 4096
+	designRefEntryCap       = 256
 )
 
-var designStatusRe = regexp.MustCompile(`(?m)^Status:[ \t]*([a-z][a-z0-9-]{0,31})`)
+var designStatusRe = regexp.MustCompile(`^Status:[ \t]*([a-z][a-z0-9-]{0,31})`)
 
 // ResumeOptions configures ResumeWithOptions. Full=false emits the compact
 // default view; Full=true preserves verbatim legacy output.
@@ -186,36 +187,92 @@ func resumeDesignSummary(top string) string {
 	if err != nil {
 		return ""
 	}
-	status := "unknown"
-	if m := designStatusRe.FindSubmatch(head); m != nil {
-		status = string(m[1])
+	return fmt.Sprintf("DESIGN.md: present (%s; %d ref image(s))", parseDesignStatus(head), countDesignRefImages(top))
+}
+
+func parseDesignStatus(head []byte) string {
+	var fenceChar byte
+	fenceLen := 0
+	for _, raw := range strings.Split(string(head), "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if ch, n, ok := updateMarkdownFence(line, fenceChar, fenceLen); ok {
+			fenceChar, fenceLen = ch, n
+			continue
+		}
+		if fenceLen > 0 {
+			continue
+		}
+		if m := designStatusRe.FindStringSubmatch(line); m != nil {
+			return m[1]
+		}
 	}
-	return fmt.Sprintf("DESIGN.md: present (%s; %d ref image(s))", status, countDesignRefImages(top))
+	return "unknown"
 }
 
 func countDesignRefImages(top string) int {
-	refsDir := top
-	for _, seg := range []string{"docs", "design", "references"} {
-		refsDir = filepath.Join(refsDir, seg)
-		fi, err := os.Lstat(refsDir)
-		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			return 0
-		}
+	refsRoot, dirFile, ok := openDesignRefsDir(top)
+	if !ok {
+		return 0
 	}
-	entries, err := os.ReadDir(refsDir)
-	if err != nil {
+	defer refsRoot.Close()
+	defer dirFile.Close()
+	entries, err := dirFile.ReadDir(designRefEntryCap)
+	if err != nil && !errors.Is(err, io.EOF) && len(entries) == 0 {
 		return 0
 	}
 	count := 0
 	for _, entry := range entries {
-		if entry.IsDir() || !isRefImageExt(entry.Name()) {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !isRefImageExt(entry.Name()) {
 			continue
 		}
-		if fi, err := os.Lstat(filepath.Join(refsDir, entry.Name())); err == nil && fi.Mode().IsRegular() {
+		if fi, err := refsRoot.Lstat(entry.Name()); err == nil && fi.Mode().IsRegular() {
 			count++
 		}
 	}
 	return count
+}
+
+func openDesignRefsDir(top string) (*os.Root, *os.File, bool) {
+	cur, err := os.OpenRoot(top)
+	if err != nil {
+		return nil, nil, false
+	}
+	var dirFile *os.File
+	for _, seg := range []string{"docs", "design", "references"} {
+		next, df, ok := stepDesignDir(cur, seg)
+		_ = cur.Close()
+		if dirFile != nil {
+			_ = dirFile.Close()
+		}
+		if !ok {
+			return nil, nil, false
+		}
+		cur, dirFile = next, df
+	}
+	return cur, dirFile, true
+}
+
+func stepDesignDir(parent *os.Root, seg string) (*os.Root, *os.File, bool) {
+	fi, err := parent.Lstat(seg)
+	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return nil, nil, false
+	}
+	child, err := parent.OpenRoot(seg)
+	if err != nil {
+		return nil, nil, false
+	}
+	df, err := child.Open(".")
+	if err != nil {
+		_ = child.Close()
+		return nil, nil, false
+	}
+	fi2, err := df.Stat()
+	if err != nil || !fi2.IsDir() || !os.SameFile(fi, fi2) {
+		_ = df.Close()
+		_ = child.Close()
+		return nil, nil, false
+	}
+	return child, df, true
 }
 
 func isRefImageExt(name string) bool {

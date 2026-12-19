@@ -8,13 +8,21 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const maxDesignImageBytes = 500 * 1024
 
 var (
-	designSourceLineRe = regexp.MustCompile("^Token source:[ \\t]*(?:`([^`]+)`|(<[^>]+>|[^\\s`·]+))")
-	designImageLinkRe  = regexp.MustCompile(`!\[[^\]]*\]\((<[^>]+>|[^\s)]+)(?:\s+"[^"]*")?\)`)
+	designSourceLineRe = regexp.MustCompile("^Token source:[ \\t]*(?:`([^`]+)`|(<[^>\\r\\n]+>|[^\\s`·]+))")
+	designImageLinkRe  = regexp.MustCompile(`!\[[^\]]*\]\([ \t]*(<[^>\r\n]+>|[^\s)]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)`)
+	designRefDefRe     = regexp.MustCompile(`^[ ]{0,3}\[([^\]]+)\]:[ \t]*(<[^>\r\n]+>|[^\s]+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^)]*\)))?[ \t]*$`)
+	designRefImageRe   = regexp.MustCompile(`!\[([^\]]*)\]\[([^\]]*)\]`)
+	designRefLinkRe    = regexp.MustCompile(`\[([^\]]*)\]\[([^\]]*)\]`)
+	designInlineLinkRe = regexp.MustCompile(`^\[[^\]]*\]\([ \t]*(<[^>\r\n]+>|[^\s)]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)$`)
+	designShortcutRe   = regexp.MustCompile(`!\[([^\]]+)\]`)
+	designCellRefRe    = regexp.MustCompile(`^\[([^\]]+)\](?:\[([^\]]*)\])?$`)
 )
 
 type designRef struct {
@@ -27,26 +35,32 @@ type designRefKey struct {
 	target string
 }
 
+type refTableState struct {
+	inRefs  bool
+	fileCol int
+}
+
 // designRefRule validates optional root DESIGN.md references (Token source:,
-// Markdown image links, and ## Reference screenshots File cells) against the
-// checkout via per-segment Lstat and git tracking. Silent when absent.
+// Markdown inline and reference-style image/file links, and ## Reference
+// screenshots File cells) against the checkout via per-segment Lstat and git
+// tracking. Silent when absent.
 func (k *checker) designRefRule() (findings []Finding, notes []string) {
 	fi, err := k.root.Lstat("DESIGN.md")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return []Finding{{Where: "DESIGN.md", Line: 1, Rule: "design-ref", Text: fmt.Sprintf("DESIGN.md: %v", err)}}, nil
+		return []Finding{*designFinding(1, fmt.Sprintf("DESIGN.md: %v", err))}, nil
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return []Finding{{Where: "DESIGN.md", Line: 1, Rule: "design-ref", Text: "DESIGN.md is a symlink"}}, nil
+		return []Finding{*designFinding(1, "DESIGN.md is a symlink")}, nil
 	}
 	if !fi.Mode().IsRegular() {
-		return []Finding{{Where: "DESIGN.md", Line: 1, Rule: "design-ref", Text: "DESIGN.md is not a regular file"}}, nil
+		return []Finding{*designFinding(1, "DESIGN.md is not a regular file")}, nil
 	}
 	data, err := k.readFile("DESIGN.md")
 	if err != nil {
-		return []Finding{{Where: "DESIGN.md", Line: 1, Rule: "design-ref", Text: fmt.Sprintf("DESIGN.md: %v", err)}}, nil
+		return []Finding{*designFinding(1, fmt.Sprintf("DESIGN.md: %v", err))}, nil
 	}
 	tracked := make(map[string]bool, len(k.tracked))
 	for _, p := range k.tracked {
@@ -68,82 +82,216 @@ func (k *checker) designRefRule() (findings []Finding, notes []string) {
 func extractDesignRefs(text string) []designRef {
 	rawLines := splitNormalizedLines(text)
 	fenced, _ := scanFences(rawLines)
+	refDefs := collectDesignRefDefs(rawLines, fenced)
 	var refs []designRef
-	inRefs := false
+	state := refTableState{fileCol: -1}
 	for i, line := range rawLines {
 		if fenced[i] {
 			continue
 		}
-		if next, isHeading := updateRefSection(line, inRefs); isHeading {
-			inRefs = next
+		if state.updateHeading(line) {
 			continue
 		}
-		refs = append(refs, extractLineDesignRefs(i+1, line)...)
-		if ref, ok := extractRefTableRow(inRefs, rawLines, fenced, i); ok {
+		refs = append(refs, extractLineDesignRefs(i+1, line, refDefs)...)
+		if ref, ok := state.step(rawLines, fenced, i, refDefs); ok {
 			refs = append(refs, ref)
 		}
 	}
 	return refs
 }
 
-func updateRefSection(line string, inRefs bool) (next bool, isHeading bool) {
-	lvl, title := designHeadingLevel(line)
-	if lvl == 0 {
-		return inRefs, false
+func collectDesignRefDefs(rawLines []string, fenced []bool) map[string]designRef {
+	defs := map[string]designRef{}
+	for i, line := range rawLines {
+		if fenced[i] {
+			continue
+		}
+		m := designRefDefRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		key := normalizeDesignRefLabel(m[1])
+		if key == "" {
+			continue
+		}
+		if _, exists := defs[key]; !exists {
+			raw, _ := unwrapAngleBrackets(strings.TrimSpace(m[2]))
+			defs[key] = designRef{line: i + 1, raw: raw}
+		}
 	}
-	if lvl == 2 {
-		return title == "Reference screenshots", true
-	}
-	if lvl == 1 {
-		return false, true
-	}
-	return inRefs, true
+	return defs
 }
 
-func extractRefTableRow(inRefs bool, rawLines []string, fenced []bool, i int) (designRef, bool) {
-	if !inRefs || isTableSeparator(rawLines[i]) || isTableHeaderRow(rawLines, fenced, i) {
+func (s *refTableState) updateHeading(line string) bool {
+	lvl, title := designHeadingLevel(line)
+	if lvl == 0 {
+		return false
+	}
+	s.inRefs = lvl == 2 && title == "Reference screenshots"
+	s.fileCol = -1
+	return true
+}
+
+func (s *refTableState) step(rawLines []string, fenced []bool, i int, refDefs map[string]designRef) (designRef, bool) {
+	if !s.inRefs {
 		return designRef{}, false
 	}
-	return extractRefTableCell(i+1, rawLines[i])
+	line := rawLines[i]
+	if isTableHeaderRow(rawLines, fenced, i) {
+		s.fileCol = findDesignFileColumn(tableCells(line))
+		return designRef{}, false
+	}
+	if isTableSeparator(line) {
+		return designRef{}, false
+	}
+	if !isTableDataLine(line) {
+		s.fileCol = -1
+		return designRef{}, false
+	}
+	if s.fileCol < 0 {
+		return designRef{}, false
+	}
+	return extractRefTableCell(i+1, line, s.fileCol, refDefs)
+}
+
+func findDesignFileColumn(cells []string) int {
+	for i, c := range cells {
+		name := strings.Trim(strings.TrimSpace(c), "`*")
+		if strings.EqualFold(name, "file") {
+			return i
+		}
+	}
+	return -1
 }
 
 func isTableHeaderRow(rawLines []string, fenced []bool, i int) bool {
 	return i+1 < len(rawLines) && !fenced[i+1] && isTableSeparator(rawLines[i+1])
 }
 
-func extractLineDesignRefs(lineNum int, line string) []designRef {
+func extractLineDesignRefs(lineNum int, line string, refDefs map[string]designRef) []designRef {
 	var refs []designRef
-	if m := designSourceLineRe.FindStringSubmatch(line); m != nil {
-		raw := strings.TrimSpace(m[1])
-		if raw == "" {
-			raw = m[2]
-		}
-		if !shouldSkipDesignPath(raw) {
-			refs = append(refs, designRef{line: lineNum, raw: raw})
-		}
+	if ref, ok := extractTokenSourceRef(lineNum, line); ok {
+		refs = append(refs, ref)
 	}
 	masked, _ := lineCodeSpans(line)
 	for _, m := range designImageLinkRe.FindAllStringSubmatch(masked, -1) {
-		if !shouldSkipDesignPath(m[1]) {
-			refs = append(refs, designRef{line: lineNum, raw: m[1]})
+		raw, _ := unwrapAngleBrackets(strings.TrimSpace(m[1]))
+		if !isExternalOrEmptyDesignPath(raw) {
+			refs = append(refs, designRef{line: lineNum, raw: raw})
+		}
+	}
+	if len(refDefs) > 0 {
+		refs = append(refs, extractRefImageRefs(masked, refDefs)...)
+		refs = append(refs, extractRefFileLinkRefs(masked, refDefs)...)
+	}
+	return refs
+}
+
+func extractTokenSourceRef(lineNum int, line string) (designRef, bool) {
+	m := designSourceLineRe.FindStringSubmatch(line)
+	if m == nil {
+		return designRef{}, false
+	}
+	raw := strings.TrimSpace(m[1])
+	if raw == "" {
+		raw = strings.TrimSpace(m[2])
+	}
+	if inner, wrapped := unwrapAngleBrackets(raw); wrapped {
+		if !hasConcreteDesignPathShape(inner) {
+			return designRef{}, false
+		}
+		raw = inner
+	}
+	if isExternalOrEmptyDesignPath(raw) {
+		return designRef{}, false
+	}
+	return designRef{line: lineNum, raw: raw}, true
+}
+
+func extractRefImageRefs(masked string, refDefs map[string]designRef) []designRef {
+	var refs []designRef
+	for _, m := range designRefImageRe.FindAllStringSubmatch(masked, -1) {
+		label := strings.TrimSpace(m[2])
+		if label == "" {
+			label = m[1]
+		}
+		if def, ok := refDefs[normalizeDesignRefLabel(label)]; ok && !isExternalOrEmptyDesignPath(def.raw) {
+			refs = append(refs, def)
+		}
+	}
+	for _, idx := range designShortcutRe.FindAllStringSubmatchIndex(masked, -1) {
+		if idx[1] < len(masked) && (masked[idx[1]] == '(' || masked[idx[1]] == '[') {
+			continue
+		}
+		label := masked[idx[2]:idx[3]]
+		if def, ok := refDefs[normalizeDesignRefLabel(label)]; ok && !isExternalOrEmptyDesignPath(def.raw) {
+			refs = append(refs, def)
 		}
 	}
 	return refs
 }
 
-func extractRefTableCell(lineNum int, line string) (designRef, bool) {
-	if !isTableDataLine(line) {
-		return designRef{}, false
+func extractRefFileLinkRefs(masked string, refDefs map[string]designRef) []designRef {
+	var refs []designRef
+	for _, idx := range designRefLinkRe.FindAllStringSubmatchIndex(masked, -1) {
+		if idx[0] > 0 && masked[idx[0]-1] == '!' {
+			continue
+		}
+		label := strings.TrimSpace(masked[idx[4]:idx[5]])
+		if label == "" {
+			label = masked[idx[2]:idx[3]]
+		}
+		def, ok := refDefs[normalizeDesignRefLabel(label)]
+		if ok && !isExternalOrEmptyDesignPath(def.raw) && isDesignTablePathCandidate(def.raw) {
+			refs = append(refs, def)
+		}
 	}
+	return refs
+}
+
+func extractRefTableCell(lineNum int, line string, fileCol int, refDefs map[string]designRef) (designRef, bool) {
 	cells := tableCells(line)
-	if len(cells) < 3 {
+	if fileCol < 0 || fileCol >= len(cells) {
 		return designRef{}, false
 	}
-	raw := unwrapBackticks(strings.TrimSpace(cells[2]))
-	if shouldSkipDesignPath(raw) || !isDesignTablePathCandidate(raw) {
+	cell := strings.TrimSpace(cells[fileCol])
+	if ref, ok := extractRefCellLink(lineNum, cell, refDefs); ok {
+		return ref, true
+	}
+	raw, backticked := unwrapBackticks(cell)
+	if inner, wrapped := unwrapAngleBrackets(raw); wrapped {
+		if backticked && !hasDangerousOrDotSlashPrefix(inner) {
+			return designRef{}, false
+		}
+		raw = inner
+	}
+	if isExternalOrEmptyDesignPath(raw) || !isDesignTablePathCandidate(raw) {
 		return designRef{}, false
 	}
 	return designRef{line: lineNum, raw: raw}, true
+}
+
+func extractRefCellLink(lineNum int, cell string, refDefs map[string]designRef) (designRef, bool) {
+	if m := designInlineLinkRe.FindStringSubmatch(cell); m != nil {
+		raw, _ := unwrapAngleBrackets(strings.TrimSpace(m[1]))
+		if !isExternalOrEmptyDesignPath(raw) && isDesignTablePathCandidate(raw) {
+			return designRef{line: lineNum, raw: raw}, true
+		}
+		return designRef{}, false
+	}
+	m := designCellRefRe.FindStringSubmatch(cell)
+	if m == nil || len(refDefs) == 0 {
+		return designRef{}, false
+	}
+	label := strings.TrimSpace(m[2])
+	if label == "" {
+		label = m[1]
+	}
+	def, ok := refDefs[normalizeDesignRefLabel(label)]
+	if ok && !isExternalOrEmptyDesignPath(def.raw) && isDesignTablePathCandidate(def.raw) {
+		return def, true
+	}
+	return designRef{}, false
 }
 
 func (k *checker) validateDesignRef(ref designRef, tracked map[string]bool, seen map[designRefKey]bool) (*Finding, string) {
@@ -204,7 +352,8 @@ func checkFinalDesignFile(line int, clean string, fi os.FileInfo, tracked map[st
 		return designFinding(line, fmt.Sprintf("%s is not tracked by git", clean)), ""
 	}
 	if isDesignImageExt(clean) && fi.Size() > maxDesignImageBytes {
-		return nil, fmt.Sprintf("design-ref-note: DESIGN.md:%d: %s is %d KiB (> 500 KiB target)", line, clean, (fi.Size()+1023)/1024)
+		note := fmt.Sprintf("design-ref-note: DESIGN.md:%d: %s is %d KiB (> 500 KiB target)", line, clean, (fi.Size()+1023)/1024)
+		return nil, sanitizeDesignText(note)
 	}
 	return nil, ""
 }
@@ -219,7 +368,16 @@ func dedupDesignFinding(seen map[designRefKey]bool, line int, raw, text string) 
 }
 
 func designFinding(line int, text string) *Finding {
-	return &Finding{Where: "DESIGN.md", Line: line, Rule: "design-ref", Text: text}
+	return &Finding{Where: "DESIGN.md", Line: line, Rule: "design-ref", Text: sanitizeDesignText(text)}
+}
+
+func sanitizeDesignText(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == utf8.RuneError || unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 func invalidRawDesignPath(raw string) string {
@@ -246,26 +404,49 @@ func hasParentDirSegment(p string) bool {
 	return false
 }
 
-func shouldSkipDesignPath(raw string) bool {
+func isExternalOrEmptyDesignPath(raw string) bool {
 	if raw == "" || raw == "none" || raw == "—" {
-		return true
-	}
-	if strings.HasPrefix(raw, "<") && strings.HasSuffix(raw, ">") {
 		return true
 	}
 	low := strings.ToLower(raw)
 	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") || strings.HasPrefix(low, "data:")
 }
 
-func isDesignTablePathCandidate(raw string) bool {
-	return strings.HasPrefix(strings.TrimPrefix(raw, "./"), "docs/design/") || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || hasParentDirSegment(raw)
+func hasDangerousOrDotSlashPrefix(s string) bool {
+	return strings.HasPrefix(s, "/") || strings.Contains(s, "\\") || hasParentDirSegment(s) || strings.HasPrefix(s, "./")
 }
 
-func unwrapBackticks(s string) string {
-	if len(s) >= 2 && s[0] == '`' && s[len(s)-1] == '`' {
-		return strings.TrimSpace(s[1 : len(s)-1])
+func hasConcreteDesignPathShape(s string) bool {
+	return hasDangerousOrDotSlashPrefix(s) || strings.HasPrefix(trimLeadingDotSlash(s), "docs/design/")
+}
+
+func isDesignTablePathCandidate(raw string) bool {
+	return strings.HasPrefix(trimLeadingDotSlash(raw), "docs/design/") || strings.HasPrefix(raw, "/") || strings.Contains(raw, "\\") || hasParentDirSegment(raw)
+}
+
+func trimLeadingDotSlash(s string) string {
+	for strings.HasPrefix(s, "./") {
+		s = strings.TrimLeft(s[2:], "/")
 	}
 	return s
+}
+
+func unwrapAngleBrackets(s string) (string, bool) {
+	if len(s) >= 2 && s[0] == '<' && s[len(s)-1] == '>' {
+		return strings.TrimSpace(s[1 : len(s)-1]), true
+	}
+	return s, false
+}
+
+func unwrapBackticks(s string) (string, bool) {
+	if len(s) >= 2 && s[0] == '`' && s[len(s)-1] == '`' {
+		return strings.TrimSpace(s[1 : len(s)-1]), true
+	}
+	return s, false
+}
+
+func normalizeDesignRefLabel(label string) string {
+	return strings.ToLower(strings.Join(strings.Fields(label), " "))
 }
 
 func designHeadingLevel(line string) (int, string) {

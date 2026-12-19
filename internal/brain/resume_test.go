@@ -998,5 +998,110 @@ func TestResumeDesignSummary(t *testing.T) {
 		if !strings.Contains(out4, "DESIGN.md: present (unknown; 0 ref image(s))\n") {
 			t.Errorf("newline after Status: must parse unknown:\n%s", out4)
 		}
+
+		// Intra-repo symlinked references/ dir and intermediate docs/design symlink must count 0.
+		dir5 := repo(t)
+		write(t, dir5, "DESIGN.md", "Status: current\n")
+		write(t, dir5, "real_refs/a.png", "png")
+		if err := os.MkdirAll(filepath.Join(dir5, "docs", "design"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("../../real_refs", filepath.Join(dir5, "docs", "design", "references")); err != nil {
+			t.Fatal(err)
+		}
+		out5, err := Resume(opts(dir5, home))
+		if err != nil {
+			t.Fatalf("Resume intra-repo symlink refs dir: %v", err)
+		}
+		if !strings.Contains(out5, "DESIGN.md: present (current; 0 ref image(s))\n") {
+			t.Errorf("intra-repo symlinked references/ dir must count 0:\n%s", out5)
+		}
+
+		// Intra-repo symlinked image inside real references/ dir is skipped.
+		dir6 := repo(t)
+		write(t, dir6, "DESIGN.md", "Status: current\n")
+		write(t, dir6, "real.png", "png")
+		write(t, dir6, "docs/design/references/ok.png", "png")
+		if err := os.Symlink("../../../real.png", filepath.Join(dir6, "docs", "design", "references", "inlink.png")); err != nil {
+			t.Fatal(err)
+		}
+		out6, err := Resume(opts(dir6, home))
+		if err != nil {
+			t.Fatalf("Resume intra-repo symlink img: %v", err)
+		}
+		if !strings.Contains(out6, "DESIGN.md: present (current; 1 ref image(s))\n") {
+			t.Errorf("intra-repo symlinked image must be skipped:\n%s", out6)
+		}
+	})
+
+	t.Run("skips_fenced_code_blocks", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			body string
+			want string
+		}{
+			{
+				name: "backtick_fence_then_real_status",
+				body: "# Design\n\n```md\nStatus: draft\n```\n\nStatus: current · Last updated: 2026-12-19\n",
+				want: "DESIGN.md: present (current; 0 ref image(s))\n",
+			},
+			{
+				name: "tilde_fence_then_real_status",
+				body: "# Design\n\n~~~\nStatus: draft\n~~~\n\nStatus: approved\n",
+				want: "DESIGN.md: present (approved; 0 ref image(s))\n",
+			},
+			{
+				name: "only_fenced_backtick_status",
+				body: "# Design\n\n```md\nStatus: current\n```\n",
+				want: "DESIGN.md: present (unknown; 0 ref image(s))\n",
+			},
+			{
+				name: "only_fenced_tilde_status",
+				body: "# Design\n\n~~~markdown\nStatus: current\n~~~\n",
+				want: "DESIGN.md: present (unknown; 0 ref image(s))\n",
+			},
+			{
+				name: "unclosed_fence_hides_status",
+				body: "# Design\n\n```md\nStatus: current\n",
+				want: "DESIGN.md: present (unknown; 0 ref image(s))\n",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dir, home := repo(t), t.TempDir()
+				write(t, dir, "DESIGN.md", tc.body)
+				out, err := Resume(opts(dir, home))
+				if err != nil {
+					t.Fatalf("Resume(%s): %v", tc.name, err)
+				}
+				if !strings.Contains(out, tc.want) {
+					t.Errorf("%s: want %q in:\n%s", tc.name, tc.want, out)
+				}
+			})
+		}
+	})
+
+	t.Run("entry_cap_bounds_ref_image_scan", func(t *testing.T) {
+		t.Parallel()
+		dir, home := repo(t), t.TempDir()
+		write(t, dir, "DESIGN.md", "Status: current\n")
+		const total = 300
+		for i := range total {
+			write(t, dir, fmt.Sprintf("docs/design/references/img-%03d.png", i), "png")
+		}
+		got := countDesignRefImages(dir)
+		if got <= 0 || got >= total {
+			t.Errorf("countDesignRefImages(%d files) = %d, want bounded 0 < count < %d", total, got, total)
+		}
+		out, err := Resume(opts(dir, home))
+		if err != nil {
+			t.Fatalf("Resume capped refs: %v", err)
+		}
+		want := fmt.Sprintf("DESIGN.md: present (current; %d ref image(s))\n", got)
+		if !strings.Contains(out, want) {
+			t.Errorf("missing capped summary %q in:\n%s", want, out)
+		}
 	})
 }

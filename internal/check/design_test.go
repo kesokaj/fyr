@@ -17,6 +17,9 @@ func TestDesignRef(t *testing.T) {
 	t.Run("oversize_image_advisory_note", testDesignRefOversizeNote)
 	t.Run("track1_frontmatter_and_docs_rule", testDesignRefTrack1AndDocsRule)
 	t.Run("dedup_and_section_scope", testDesignRefDedupAndSectionScope)
+	t.Run("dynamic_file_column_and_subsection_scope", testDesignRefDynamicColumnAndSubsection)
+	t.Run("angle_brackets_dot_slash_and_ref_links", testDesignRefAngleDotSlashAndRefLinks)
+	t.Run("sanitizes_control_chars_in_findings_and_notes", testDesignRefSanitizesControlChars)
 }
 
 func testDesignRefAbsent(t *testing.T) {
@@ -81,7 +84,7 @@ func testDesignRefIgnored(t *testing.T) {
 		"![Remote](https://example.invalid/home.png)",
 		"![HTTP](http://example.invalid/card.png)",
 		"![Inline](data:image/png;base64,AAAA)",
-		"![Placeholder](<docs/design/references/todo.png>)",
+		"![RemoteAngle](<https://example.invalid/home.png>)",
 		"",
 		"Inline code example: `![Example](docs/design/references/never-exists.png)`.",
 		"",
@@ -273,4 +276,200 @@ func testDesignRefDedupAndSectionScope(t *testing.T) {
 		}))
 		same(t, rep2.Findings, "DESIGN.md:6 design-ref")
 	})
+}
+
+func testDesignRefDynamicColumnAndSubsection(t *testing.T) {
+	t.Run("file_col_first_and_last_valid_and_missing", func(t *testing.T) {
+		design := strings.Join([]string{
+			"# Design",
+			"",
+			"## Reference screenshots",
+			"",
+			"| File | Screen | Mode |",
+			"| --- | --- | --- |",
+			"| `docs/design/references/ok.png` | Home | light |",
+			"| `docs/design/references/missing-first.png` | About | light |",
+			"",
+			"| Screen | Mode | Kind | Notes | File |",
+			"| --- | --- | --- | --- | --- |",
+			"| Card | dark | baseline | ok | docs/design/references/ok.png |",
+			"| Hero | dark | baseline | miss | docs/design/references/missing-last.png |",
+			"",
+			"| Screen | Mode | Notes |",
+			"| --- | --- | --- |",
+			"| NonFileTable | light | docs/design/references/not-a-file-col.png |",
+			"",
+			"### Subsection notes",
+			"",
+			"| Screen | Mode | File |",
+			"| --- | --- | --- |",
+			"| SubRow | light | docs/design/references/ignored-in-subsection.png |",
+			"",
+			"![SubImg](docs/design/references/missing-in-subsection.png)",
+			"",
+		}, "\n")
+		rep := run(t, repo(t, map[string]string{
+			"DESIGN.md":                     design,
+			"docs/design/references/ok.png": "png",
+		}))
+		same(t, rep.Findings,
+			"DESIGN.md:8 design-ref",
+			"DESIGN.md:8 path",
+			"DESIGN.md:13 design-ref",
+			"DESIGN.md:25 design-ref",
+		)
+	})
+}
+
+func testDesignRefAngleDotSlashAndRefLinks(t *testing.T) {
+	t.Run("valid_angle_spaced_dot_slash_and_ref_links", func(t *testing.T) {
+		design := strings.Join([]string{
+			"# Design",
+			"",
+			"Token source: `<path-to-css-tokens>`",
+			"",
+			"![Spaced](<docs/design/references/home desktop.png>)",
+			"![FullRef][home-ref]",
+			"![home-ref][]",
+			"![home-ref]",
+			"![SpacedRef][spaced-ref]",
+			"See [Home file][home-ref] and [Readme][readme-doc].",
+			"",
+			"## Reference screenshots",
+			"",
+			"| Screen | Mode | File |",
+			"| --- | --- | --- |",
+			"| Home | light | `././docs/design/references/home.png` |",
+			"| Linked | light | [home-ref] |",
+			"| TemplatePlaceholder | light | `<docs/design/references/home-desktop.png>` |",
+			"",
+			"[home-ref]: docs/design/references/home.png",
+			"[spaced-ref]: <docs/design/references/home desktop.png> \"Desktop\"",
+			"[readme-doc]: README.md",
+			"",
+		}, "\n")
+		rep := run(t, repo(t, map[string]string{
+			"DESIGN.md":                       design,
+			"README.md":                       "# Readme\n",
+			"docs/design/references/home.png": "png",
+			"docs/design/references/home desktop.png": "png",
+		}))
+		same(t, rep.Findings)
+	})
+
+	t.Run("rejects_angle_dot_slash_and_ref_link_bypasses", func(t *testing.T) {
+		design := strings.Join([]string{
+			"# Design",
+			"",
+			"Token source: `</etc/passwd>`",
+			"",
+			"![AngleMissing](<docs/design/references/missing.png>)",
+			"![AngleTrav](<../../etc/passwd>)",
+			"![AngleAbs](</etc/passwd>)",
+			"![AngleBS](<docs\\design\\win.png>)",
+			"![RefMissing][bad-img]",
+			"![RefTrav][bad-trav]",
+			"See [RefFile][bad-file].",
+			"",
+			"## Reference screenshots",
+			"",
+			"| Screen | Mode | File |",
+			"| --- | --- | --- |",
+			"| DoubleDotSlash | light | `././docs/design/references/missing-ds.png` |",
+			"| MultiSlash | light | `.//./docs/design/references/missing-ms.png` |",
+			"| UnbacktickedAngle | light | <docs/design/references/missing-angle.png> |",
+			"| BacktickedTravAngle | light | `<../../etc/passwd>` |",
+			"| BacktickedAbsAngle | light | `</etc/passwd>` |",
+			"| RefCell | light | [bad-cell] |",
+			"",
+			"[bad-img]: docs/design/references/missing-ref-img.png",
+			"[bad-trav]: <../../etc/passwd>",
+			"[bad-file]: docs/design/references/missing-ref-file.png",
+			"[bad-cell]: docs/design/references/missing-ref-cell.png",
+			"",
+		}, "\n")
+		rep := run(t, repo(t, map[string]string{"DESIGN.md": design}))
+		same(t, rep.Findings,
+			"DESIGN.md:3 design-ref",
+			"DESIGN.md:5 design-ref",
+			"DESIGN.md:6 design-ref",
+			"DESIGN.md:7 design-ref",
+			"DESIGN.md:8 design-ref",
+			"DESIGN.md:17 design-ref",
+			"DESIGN.md:18 design-ref",
+			"DESIGN.md:19 design-ref",
+			"DESIGN.md:20 design-ref",
+			"DESIGN.md:21 design-ref",
+			"DESIGN.md:24 design-ref",
+			"DESIGN.md:25 design-ref",
+			"DESIGN.md:26 design-ref",
+			"DESIGN.md:27 design-ref",
+		)
+	})
+
+	t.Run("rejects_token_source_concrete_angle_paths", func(t *testing.T) {
+		for _, line := range []string{
+			"Token source: <../../etc/passwd>",
+			"Token source: <docs/design/missing.css>",
+			"Token source: `<src\\tokens.css>`",
+		} {
+			rep := run(t, repo(t, map[string]string{
+				"DESIGN.md": "# Design\n\n" + line + "\n",
+			}))
+			same(t, rep.Findings, "DESIGN.md:3 design-ref")
+		}
+	})
+}
+
+func testDesignRefSanitizesControlChars(t *testing.T) {
+	unsafe := "\x1b\x07\x08\u009b\u202e\u202c"
+	design := strings.Join([]string{
+		"# Design",
+		"",
+		"Token source: `src/bad\x1b[31m\x07.css`",
+		"",
+		"![CtrlImg](docs/design/references/evil\x1b[31mRED\x1b[0m\u202e.png)",
+		"",
+		"## Reference screenshots",
+		"",
+		"| Screen | Mode | File |",
+		"| --- | --- | --- |",
+		"| CtrlCell | light | `docs/design/references/cell\x08\u009b31m.png` |",
+		"",
+	}, "\n")
+	rep := run(t, repo(t, map[string]string{"DESIGN.md": design}))
+	same(t, rep.Findings,
+		"DESIGN.md:3 design-ref",
+		"DESIGN.md:5 design-ref",
+		"DESIGN.md:11 design-ref",
+	)
+	for _, f := range rep.Findings {
+		if strings.ContainsAny(f.Text, unsafe) {
+			t.Errorf("finding at line %d leaked unsanitized control/bidi runes: %q", f.Line, f.Text)
+		}
+	}
+
+	// Oversize tracked image with control characters in its path must sanitize design-ref-note.
+	ctrlPath := "docs/design/references/big\x1b[31m\x07.png"
+	big := strings.Repeat("x", 500*1024+1)
+	repNote := run(t, repo(t, map[string]string{
+		"DESIGN.md": "# Design\n\n![Big](" + ctrlPath + ")\n",
+		ctrlPath:    big,
+	}))
+	same(t, repNote.Findings)
+	foundNote := false
+	for _, n := range repNote.Notes {
+		if strings.HasPrefix(n, "design-ref-note:") {
+			foundNote = true
+			if strings.ContainsAny(n, unsafe) {
+				t.Errorf("design-ref-note leaked unsanitized control runes: %q", n)
+			}
+			if !strings.Contains(n, "big?[31m?.png") {
+				t.Errorf("design-ref-note missing sanitized path: %q", n)
+			}
+		}
+	}
+	if !foundNote {
+		t.Errorf("expected design-ref-note for oversize image, got notes: %v", repNote.Notes)
+	}
 }
