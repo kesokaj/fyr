@@ -1,6 +1,6 @@
 """Run a parallel build -> gate/review -> defect loop-back -> sequential land phase loop via run_workflow."""
 
-import hashlib, importlib.util, json, os, posixpath, re, stat, sys, time
+import hashlib, importlib.util, json, os, posixpath, re, secrets, stat, sys, time
 from datetime import datetime, timezone
 
 sys.dont_write_bytecode = True
@@ -369,6 +369,8 @@ def _normalize_judge_criterion(raw):
 def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, check_intent=False, mechanical=False, allow_single_slice=False, default_judge_panel=False, default_panel_consensus="2/3"):
     if not isinstance(raw_slices, list) or not raw_slices:
         raise ValueError("args.slices must be a non-empty list")
+    if not _is_valid_branch_ref(default_base):
+        raise ValueError(f"invalid base_ref: {default_base!r}")
     validated, seen_ids = [], set()
     for idx, raw in enumerate(raw_slices):
         if not isinstance(raw, dict):
@@ -382,7 +384,7 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
             raise ValueError(f"slice {sid!r} requires non-empty goal and files lease")
         branch = str(raw.get("branch") or "").strip() or f"work/{_wf.safe_slug(f'{phase_slug}-{sid}', sid)}"
         base_ref = str(raw.get("base_ref") or default_base).strip() or "HEAD"
-        if not _is_valid_branch_ref(branch) or base_ref.startswith("-") or not _BRANCH_REF_RE.match(base_ref):
+        if not _is_valid_branch_ref(branch) or not _is_valid_branch_ref(base_ref):
             raise ValueError(f"slice {sid!r} has invalid branch/base ref: {branch!r} / {base_ref!r}")
         _reject_legacy_tier(raw.get("model_tier"), "model_tier")
         is_mech = _wf.as_bool(raw.get("mechanical"), False)
@@ -584,51 +586,54 @@ def _open_scratch_dir_fd(base=None, create=True):
     fd = _wf._open_scratch_dir_fd(root, create=create)
     return (fd, "") if fd is not None else (None, "refusing symlink or invalid scratch dir: .agents/scratch")
 
+def _unlink_intent_if_same(scratch_fd, fname, dev_ino):
+    if not fname:
+        return
+    try:
+        st = os.lstat(fname, dir_fd=scratch_fd)
+        if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode) and (dev_ino is None or (st.st_dev, st.st_ino) == dev_ino):
+            os.unlink(fname, dir_fd=scratch_fd)
+    except OSError:
+        pass
+
 def _write_intent_file_fd(slice_id, round_num, text):
     scratch_fd, err = _open_scratch_dir_fd(create=True)
     if scratch_fd is None:
-        return None, "", "", err
-    fname = f"intent-{_wf.safe_slug(slice_id, 'slice')}-r{round_num}.txt"
-    path = f".agents/scratch/{fname}"
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-    redacted, ok, created, fd = _wf.redact_text(text), False, False, None
+        return None, "", "", None, err
+    slug, flags = _wf.safe_slug(slice_id, "slice"), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    redacted, ok, created, fd, fname, path, dev_ino = _wf.redact_text(text), False, False, None, "", "", None
     try:
-        for attempt in range(2):
+        for attempt in range(3):
+            fname = f"intent-{slug}-r{round_num}-{os.getpid()}-{secrets.token_hex(4)}.txt"
+            path = f".agents/scratch/{fname}"
             try:
-                fd = os.open(fname, flags, 0o600, dir_fd=scratch_fd)
-                created = True
+                fd, created = os.open(fname, flags, 0o600, dir_fd=scratch_fd), True
                 break
             except FileExistsError:
                 st = os.lstat(fname, dir_fd=scratch_fd)
                 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-                    return None, "", "", f"refusing symlink intent file: {path}"
-                if attempt == 0:
-                    os.unlink(fname, dir_fd=scratch_fd)
-                    continue
-                return None, "", "", f"intent file contention: {path}"
+                    return None, "", "", None, f"refusing symlink intent file: {path}"
+                if attempt == 2:
+                    return None, "", "", None, f"intent file contention: {path}"
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None, "", "", None, f"refusing non-regular intent file: {path}"
+        dev_ino = (fst.st_dev, fst.st_ino)
         if hasattr(os, "fchmod"):
             os.fchmod(fd, 0o600)
         fh, fd = os.fdopen(fd, "w", encoding="utf-8"), None
         with fh:
             fh.write(redacted)
         ok = True
-        return scratch_fd, fname, path, ""
+        return scratch_fd, fname, path, dev_ino, ""
     except OSError as exc:
-        return None, "", "", _safe_err_reason(f"intent file write failed: {exc}")
+        return None, "", "", None, _safe_err_reason(f"intent file write failed: {exc}")
     finally:
         _close_fd_quiet(fd)
         if not ok:
             if created:
-                try:
-                    os.unlink(fname, dir_fd=scratch_fd)
-                except OSError:
-                    pass
+                _unlink_intent_if_same(scratch_fd, fname, dev_ino)
             _close_fd_quiet(scratch_fd)
-
-def _write_intent_file(slice_id, round_num, text):
-    scratch_fd, _fname, path, err = _write_intent_file_fd(slice_id, round_num, text)
-    _close_fd_quiet(scratch_fd)
-    return path, err
 
 async def _run_fyr_check_intent(s, branch, round_num, cfg):
     mocked = _mock_entry(cfg["mocks"], "check-intent", s["id"], round_num)
@@ -645,11 +650,11 @@ async def _run_fyr_check_intent(s, branch, round_num, cfg):
     if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]):
         cli_args.extend(["--model", cfg["judge_model"]])
     cli_args.extend(_worker_cli_flags(s, cfg))
-    scratch_fd, intent_name = None, ""
+    scratch_fd, intent_name, intent_dev_ino = None, "", None
     try:
         if len(text.encode("utf-8")) > 2048:
             try:
-                scratch_fd, intent_name, intent_file, err = _write_intent_file_fd(s["id"], round_num, text)
+                scratch_fd, intent_name, intent_file, intent_dev_ino, err = _write_intent_file_fd(s["id"], round_num, text)
             except OSError as exc:
                 return {"ok": False, "verdict": "BLOCKED", "summary": _safe_err_reason(f"intent file write failed: {exc}")}
             if err:
@@ -665,15 +670,9 @@ async def _run_fyr_check_intent(s, branch, round_num, cfg):
         return {"ok": False, "verdict": "BLOCKED", "summary": err_tail or f"fyr check-intent failed (exit {rc})"}
     finally:
         if scratch_fd is not None:
-            try:
-                if intent_name:
-                    st = os.lstat(intent_name, dir_fd=scratch_fd)
-                    if stat.S_ISREG(st.st_mode) and not stat.S_ISLNK(st.st_mode):
-                        os.unlink(intent_name, dir_fd=scratch_fd)
-            except OSError:
-                pass
-            finally:
-                _close_fd_quiet(scratch_fd)
+            if intent_dev_ino is not None:
+                _unlink_intent_if_same(scratch_fd, intent_name, intent_dev_ino)
+            _close_fd_quiet(scratch_fd)
 
 async def _run_fyr_land(s, branch, cfg):
     mocked = _mock_entry(cfg["mocks"], "land", s["id"])

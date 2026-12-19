@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -476,11 +477,13 @@ esac`
 			t.Fatalf("expected --intent-file capture matching longGoal, got %+v", caps)
 		}
 		joined := strings.Join(caps[0].Args, " ")
-		if strings.Contains(joined, "--intent ") || !strings.Contains(joined, "--intent-file .agents/scratch/intent-s1-r1.txt") {
-			t.Fatalf("expected --intent-file .agents/scratch/intent-s1-r1.txt without --intent, got %q", caps[0].Args)
+		intentFileRe := regexp.MustCompile(`--intent-file \.agents/scratch/intent-s1-r1-[0-9]+-[0-9a-f]{8}\.txt\b`)
+		if strings.Contains(joined, "--intent ") || !intentFileRe.MatchString(joined) {
+			t.Fatalf("expected --intent-file .agents/scratch/intent-s1-r1-<pid>-<hex>.txt without --intent, got %q", caps[0].Args)
 		}
-		if _, err := os.Stat(filepath.Join(workDir, ".agents", "scratch", "intent-s1-r1.txt")); !os.IsNotExist(err) {
-			t.Fatalf("intent spill file was not cleaned up in finally (err=%v)", err)
+		leftovers, err := filepath.Glob(filepath.Join(workDir, ".agents", "scratch", "intent-*.txt"))
+		if err != nil || len(leftovers) != 0 {
+			t.Fatalf("intent spill file was not cleaned up in finally (leftovers=%v, err=%v)", leftovers, err)
 		}
 	})
 

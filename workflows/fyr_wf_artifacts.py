@@ -16,9 +16,17 @@ _GC_MARKER_MAX_BYTES = 8192
 _GC_MARKER_KEYS = frozenset({"version", "mode", "producer", "created_at", "ttl", "owner_pid", "strip_paths"})
 _GC_TTL_RE = re.compile(r"^(?:0|[0-9]+d|(?:[0-9]+(?:\.[0-9]+)?(?:ns|us|µs|ms|s|m|h))+)\Z")
 _MAX_ARTIFACT_SCRUB_BYTES = 8 * 1024 * 1024
+_TRUNCATED_SCRUB_BANNER = "\n\n[TRUNCATED: artifact exceeded 8 MiB scrub cap; unscrubbed tail dropped]\n"
 
-_has_control_chars = lambda s: any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
-redact_text = lambda text, extra_patterns=(): str(text or "")
+
+def _unbound_dep(name):
+    def _fail(*_args, **_kwargs):
+        raise RuntimeError(f"fyr_wf_artifacts dependency {name!r} called before _bind_deps()")
+    return _fail
+
+
+_has_control_chars = _unbound_dep("_has_control_chars")
+redact_text = _unbound_dep("redact_text")
 
 
 def _bind_deps(redact_mod):
@@ -88,23 +96,32 @@ def _scrub_existing_artifact_fd(agents_fd, base_name, extra_patterns=()):
         return False
     existing_raw = None
     dev_ino = None
+    oversized = False
     try:
         st = os.fstat(ex_fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0:
             return False
-        if st.st_size <= 0:
-            return False
-        if st.st_size > _MAX_ARTIFACT_SCRUB_BYTES:
-            return True
+        dev_ino = (st.st_dev, st.st_ino)
+        oversized = st.st_size > _MAX_ARTIFACT_SCRUB_BYTES
         existing_raw = _read_fd_bounded(ex_fd, _MAX_ARTIFACT_SCRUB_BYTES + 1)
         if len(existing_raw) > _MAX_ARTIFACT_SCRUB_BYTES:
-            return True
-        dev_ino = (st.st_dev, st.st_ino)
+            oversized = True
     finally:
         os.close(ex_fd)
+    banner_bytes = len(_TRUNCATED_SCRUB_BANNER.encode("utf-8"))
+    cap = max(0, _MAX_ARTIFACT_SCRUB_BYTES - banner_bytes)
+    if oversized:
+        existing_raw = existing_raw[:cap]
     raw_text = existing_raw.decode("utf-8", errors="replace")
     scrubbed = redact_text(raw_text, extra_patterns)
-    if scrubbed != raw_text:
+    if oversized:
+        scrubbed_b = scrubbed.rstrip("\r\n").encode("utf-8")
+        if len(scrubbed_b) > cap:
+            scrubbed = scrubbed_b[:cap].decode("utf-8", errors="ignore")
+        else:
+            scrubbed = scrubbed_b.decode("utf-8")
+        scrubbed += _TRUNCATED_SCRUB_BANNER
+    if oversized or scrubbed != raw_text:
         scrub_tmp = _write_temp_artifact(agents_fd, base_name, scrubbed)
         try:
             st2 = os.lstat(base_name, dir_fd=agents_fd)
@@ -172,7 +189,6 @@ def scrub_artifact_file(artifact_rel, extra_patterns=()):
     base_name = os.path.basename(full_path)
     if os.path.dirname(full_path) != agents_dir or not _SAFE_ARTIFACT_NAME_RE.match(base_name) or ".." in base_name:
         return
-    old_umask = os.umask(0o077)
     agents_fd = None
     try:
         agents_fd = _open_agents_dir_fd(base, create=False)
@@ -187,10 +203,9 @@ def scrub_artifact_file(artifact_rel, extra_patterns=()):
                 os.close(agents_fd)
             except OSError:
                 pass
-        os.umask(old_umask)
 
 
-def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
+def ensure_artifact_file(artifact_rel, body, extra_patterns=(), *, _open_dir_fd=None, _write_temp=None):
     if not isinstance(artifact_rel, str) or not artifact_rel or any(ch in artifact_rel for ch in ("\x00", "\r", "\n")):
         return
     base = os.path.realpath(os.getcwd())
@@ -200,10 +215,9 @@ def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
     if os.path.dirname(full_path) != agents_dir or not _SAFE_ARTIFACT_NAME_RE.match(base_name) or ".." in base_name:
         return
     redacted_body = redact_text(body, extra_patterns)
-    old_umask = os.umask(0o077)
     agents_fd = None
     try:
-        agents_fd = _open_agents_dir_fd(base)
+        agents_fd = _open_dir_fd(base) if _open_dir_fd is not None else _open_agents_dir_fd(base)
         if agents_fd is None:
             return
         try:
@@ -212,7 +226,7 @@ def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
             st = None
         if st is not None and stat.S_ISLNK(st.st_mode):
             return
-        tmp_name = _write_temp_artifact(agents_fd, base_name, redacted_body)
+        tmp_name = _write_temp(agents_fd, base_name, redacted_body) if _write_temp is not None else _write_temp_artifact(agents_fd, base_name, redacted_body)
         _place_artifact_atomic(agents_fd, tmp_name, base_name, extra_patterns=extra_patterns)
         _ensure_agents_gc_marker_fd(agents_fd)
     except OSError:
@@ -223,7 +237,6 @@ def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
                 os.close(agents_fd)
             except OSError:
                 pass
-        os.umask(old_umask)
 
 
 def _step_no_symlink_dir_fd(parent_fd, name, mode, create=True):

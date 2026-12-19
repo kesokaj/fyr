@@ -19,14 +19,20 @@ _QUOTA_EXHAUSTED_RE = re.compile(
     r"|(?:http|status|code|error_code)[\"':\s=]+429\b)"
 )
 
-_has_control_chars = lambda s: any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
-as_bool = lambda raw, default=False: bool(raw) if raw is not None else default
-safe_err_reason = lambda exc, max_len=500: str(exc)[:max_len]
-safe_cli_tail = lambda stderr_s, stdout_s, returncode, max_len=500: f"exit {returncode}"
-headless_env = lambda base_env=None, repo_root=None, isolate_git_config=True: dict(os.environ)
-normalize_fyr_home = lambda raw: ("", None)
-resolve_bin = lambda name, root=None: None
-resolve_bin_with_reason = lambda name, root=None: (None, "not bound")
+def _unbound_dep(name):
+    def _fail(*_args, **_kwargs):
+        raise RuntimeError(f"fyr_wf_routing dependency {name!r} called before _bind_deps()")
+    return _fail
+
+
+_has_control_chars = _unbound_dep("_has_control_chars")
+as_bool = _unbound_dep("as_bool")
+safe_err_reason = _unbound_dep("safe_err_reason")
+safe_cli_tail = _unbound_dep("safe_cli_tail")
+headless_env = _unbound_dep("headless_env")
+normalize_fyr_home = _unbound_dep("normalize_fyr_home")
+resolve_bin = _unbound_dep("resolve_bin")
+resolve_bin_with_reason = _unbound_dep("resolve_bin_with_reason")
 
 
 def _bind_deps(redact_mod, env_mod):

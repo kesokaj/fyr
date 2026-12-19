@@ -3259,8 +3259,13 @@ func TestWorkflowRedactionGoPythonParity(t *testing.T) {
 		{Name: "teams_sas_sig", Input: "url " + j("https://logic.azure.com/w?api-version=1&si", "g=SyntheticSasSigValue123456"), MustRedact: true, LeakNeedle: "SyntheticSasSigValue123456"},
 		{Name: "sendgrid_key", Input: "key " + j("S", "G.SyntheticPartOne12345.SyntheticPartTwo67890"), MustRedact: true, LeakNeedle: "SyntheticPartTwo67890"},
 		{Name: "azure_account_key", Input: "conn " + j("DefaultEndpointsProtocol=https;Account", "Key=SyntheticAzureKeyVal99==;EndpointSuffix=core.windows.net"), MustRedact: true, LeakNeedle: "SyntheticAzureKeyVal99"},
+		{Name: "azure_account_key_dquote", Input: "conn " + j("Account", `Key="SyntheticAzureDquote99=="`), MustRedact: true, LeakNeedle: "SyntheticAzureDquote99"},
+		{Name: "azure_account_key_squote", Input: "conn " + j("Account", `Key='SyntheticAzureSquote99=='`), MustRedact: true, LeakNeedle: "SyntheticAzureSquote99"},
 		{Name: "azure_shared_access_key", Input: "conn " + j("SharedAccess", "Key=SyntheticSharedAccess99"), MustRedact: true, LeakNeedle: "SyntheticSharedAccess99"},
+		{Name: "azure_shared_access_key_dquote", Input: "conn " + j("SharedAccess", `Key="SyntheticSharedDquote99"`), MustRedact: true, LeakNeedle: "SyntheticSharedDquote99"},
 		{Name: "azure_storage_key", Input: "env " + j("AZURE_STORAGE_", "KEY=SyntheticStorageKey99"), MustRedact: true, LeakNeedle: "SyntheticStorageKey99"},
+		{Name: "azure_storage_key_dquote", Input: "env " + j("AZURE_STORAGE_", `KEY="SyntheticStorageDquote99"`), MustRedact: true, LeakNeedle: "SyntheticStorageDquote99"},
+		{Name: "azure_storage_key_squote", Input: "env " + j("storage_", `key='SyntheticStorageSquote99'`), MustRedact: true, LeakNeedle: "SyntheticStorageSquote99"},
 		{Name: "cookie_header", Input: j("Cook", "ie: session=SyntheticCookieVal99"), MustRedact: true, LeakNeedle: "SyntheticCookieVal99"},
 		{Name: "set_cookie_header", Input: j("Set-Cook", "ie: sid=SyntheticSetCookie99; HttpOnly"), MustRedact: true, LeakNeedle: "SyntheticSetCookie99"},
 		{Name: "curl_b_cookie", Input: j("curl -", "b sid=SyntheticCurlCookie99 https://example.com"), MustRedact: true, LeakNeedle: "SyntheticCurlCookie99"},
@@ -3395,6 +3400,12 @@ py_redact_cases = [
     ('{"pass' + 'word": "abc\\"def_secret"}', "def_secret"),
     ("sec" + "ret_key=my_secret_value_123", "my_secret_value_123"),
     ("acc" + "ess_key=my_access_value_123", "my_access_value_123"),
+    ("Account" + 'Key = "SyntheticSpacedAcct99=="', "SyntheticSpacedAcct99"),
+    ("SharedAccess" + "Key = 'SyntheticSpacedShared99'", "SyntheticSpacedShared99"),
+    ("storage_" + 'key = "SyntheticSpacedStorage99"', "SyntheticSpacedStorage99"),
+    ('{"Account' + 'Key": "SyntheticJsonAcct99=="}', "SyntheticJsonAcct99"),
+    ('{"storage_' + 'key": "SyntheticJsonStorage99"}', "SyntheticJsonStorage99"),
+    ("line1\\nhttps://" + "user:SyntheticEscUrlPass99" + "@example.com/repo", "SyntheticEscUrlPass99"),
 ]
 for raw, needle in py_redact_cases:
     out = wf.redact_text(raw)
@@ -3403,18 +3414,44 @@ for raw, needle in py_redact_cases:
     if wf.redact_text(out) != out:
         raise AssertionError(f"Python non-idempotent on {raw!r}: {out!r} -> {wf.redact_text(out)!r}")
 
+# URL-credential regex ReDoS regression guard: adversarial long non-matching strings must stay linear and fast.
+import time
+url_pats = [p for p in wf._REDACT_PATTERNS if "//" in p.pattern and "@" in p.pattern]
+if len(url_pats) < 2:
+    raise AssertionError(f"expected >= 2 URL-credential patterns, got {len(url_pats)}")
+for label, adv in (
+    ("long_alpha", "a" * 50000),
+    ("long_dotted", "a." * 25000),
+    ("long_url_no_at", "https://" + "a" * 50000),
+    ("long_url_colons", "https://" + "a:" * 15000),
+    ("long_url_user_pass_no_at", "https://" + "a" * 25000 + ":" + "b" * 25000),
+):
+    t0 = time.monotonic()
+    for up in url_pats:
+        if up.sub("[REDACTED]", adv) != adv:
+            raise AssertionError(f"adversarial benign string {label} was modified by URL regex")
+    dt = time.monotonic() - t0
+    if dt > 0.5:
+        raise AssertionError(f"URL regex backtracking too slow on {label}: {dt:.3f}s")
+
 sensitive_dict = {
     "sec" + "ret_key": "val_sec_1",
     "acc" + "ess_key": "val_acc_2",
+    "Account" + "Key": "val_acct_3",
+    "SharedAccess" + "Key": "val_shared_4",
+    "storage_" + "key": "val_stor_5",
+    "AZURE_STORAGE_" + "KEY": "val_azstor_6",
     "cook" + "ie": "sid=abc123",
     "set-cook" + "ie": "sid=xyz789",
     "creden" + "tials": "cred_val_3",
     "bear" + "er": "bearer_val_4",
     "safe_key": "normal_value",
+    "storage_key_name": "bucket-alpha",
+    "account_name": "acct-alpha",
 }
 redacted_dict = wf.redact_value(sensitive_dict)
 for k in sensitive_dict:
-    want = "normal_value" if k == "safe_key" else "[REDACTED]"
+    want = sensitive_dict[k] if k in ("safe_key", "storage_key_name", "account_name") else "[REDACTED]"
     if redacted_dict.get(k) != want:
         raise AssertionError(f"redact_value({k!r}) = {redacted_dict.get(k)!r}, want {want!r}")
 
@@ -3430,6 +3467,12 @@ py_benign = [
     "DB_PASS" + "WORD=true",
     "DB_PASS" + "WORD=[REDACTED]",
     '{"pass' + 'word": "[REDACTED]"}',
+    "Account" + 'Key="[REDACTED]"',
+    "Account" + "Key='[REDACTED]'",
+    "Account" + "Key=[REDACTED];EndpointSuffix=core.windows.net",
+    "storage_" + 'key=""',
+    "storage_" + "key_name=my-bucket",
+    "Account" + "Key=\nNextLineSafe",
 ]
 for raw in py_benign:
     out = wf.redact_text(raw)
@@ -3454,16 +3497,28 @@ func TestWorkflowLibModularSplitAndSymlinkRefusal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		return strings.Count(string(raw), "\n")
+		if len(raw) == 0 {
+			return 0
+		}
+		n := strings.Count(string(raw), "\n")
+		if raw[len(raw)-1] != '\n' {
+			n++
+		}
+		return n
 	}
 
-	// 1. Verify LOC bounds and naming conventions (alphanumeric 'f' start, <= 600 LOC per helper/facade, <= 1030 LOC phase_loop).
+	// 1. Verify LOC bounds and workflow helper invariants (valid stem, loaded by facade, bytecode disabled, <= 600 LOC).
 	if n := countLines("workflows/fyr_workflow_lib.py"); n > 600 {
 		t.Errorf("workflows/fyr_workflow_lib.py has %d LOC, want <= 600", n)
 	}
 	if n := countLines("workflows/phase_loop.py"); n > 1030 {
 		t.Errorf("workflows/phase_loop.py has %d LOC, want <= 1030", n)
 	}
+	facadeSrc, err := os.ReadFile("workflows/fyr_workflow_lib.py")
+	if err != nil {
+		t.Fatalf("read workflows/fyr_workflow_lib.py: %v", err)
+	}
+	helperNameRe := regexp.MustCompile(`^fyr_wf_[a-z][a-z0-9_]*\.py$`)
 	helpers, err := filepath.Glob("workflows/fyr_wf_*.py")
 	if err != nil {
 		t.Fatal(err)
@@ -3473,8 +3528,18 @@ func TestWorkflowLibModularSplitAndSymlinkRefusal(t *testing.T) {
 	}
 	for _, h := range helpers {
 		base := filepath.Base(h)
-		if !strings.HasPrefix(base, "fyr_wf_") {
-			t.Errorf("unexpected helper name %s", h)
+		if !helperNameRe.MatchString(base) {
+			t.Errorf("helper %s violates naming pattern ^fyr_wf_[a-z][a-z0-9_]*\\.py$", h)
+		}
+		if !strings.Contains(string(facadeSrc), `"`+base+`"`) {
+			t.Errorf("orphan helper %s is not loaded by workflows/fyr_workflow_lib.py", h)
+		}
+		hSrc, err := os.ReadFile(h)
+		if err != nil {
+			t.Fatalf("read %s: %v", h, err)
+		}
+		if !strings.Contains(string(hSrc), "sys.dont_write_bytecode = True") {
+			t.Errorf("%s missing sys.dont_write_bytecode = True", h)
 		}
 		if n := countLines(h); n > 600 {
 			t.Errorf("%s has %d LOC, want <= 600", h, n)
@@ -3554,6 +3619,62 @@ except ImportError as exc:
 else:
     raise AssertionError("symlinked fyr_wf_*.py sibling was loaded instead of refused")
 assert sys.path == orig_path, f"sys.path mutated on error: {sys.path!r}"
+
+# Backlog #10: Unbound sibling modules must fail closed with RuntimeError before _bind_deps().
+import asyncio, json, os
+good_dir = os.path.dirname(good_lib)
+for mod_file, calls in (
+    ("fyr_wf_artifacts.py", [("redact_text", ("secret",)), ("_has_control_chars", ("abc",))]),
+    ("fyr_wf_routing.py", [("safe_err_reason", ("err",)), ("headless_env", ()), ("resolve_bin", ("fyr",))]),
+    ("fyr_wf_headless.py", [("safe_err_reason", ("err",)), ("headless_env", ()), ("ensure_artifact_file", ("a", "b"))]),
+):
+    sp = importlib.util.spec_from_file_location("unbound_" + mod_file[:-3], os.path.join(good_dir, mod_file))
+    um = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(um)
+    for fn_name, fn_args in calls:
+        try:
+            getattr(um, fn_name)(*fn_args)
+        except RuntimeError as exc:
+            assert "_bind_deps" in str(exc), f"{mod_file}.{fn_name} RuntimeError missing _bind_deps hint: {exc}"
+        else:
+            raise AssertionError(f"{mod_file}.{fn_name} failed open instead of raising RuntimeError before _bind_deps")
+
+# Backlog #10: _exec_agy_headless must validate route["model"] strictly before spawning subprocess.
+for bad_model in ("", "   ", "--flag-inject", "claude opus", "model\nnewline", "pro", None, 123):
+    out, err = asyncio.run(wf._exec_agy_headless("hi", {"type": "object"}, {"agy_bin": "/bin/echo", "model": bad_model}, 5))
+    assert out is None and err and "model" in err.lower(), f"bad model {bad_model!r} was not rejected: {(out, err)!r}"
+
+# Backlog #10: unwrap_agy_json error/status/JSON messages must be sanitized via safe_err_reason (redact creds + strip ctrl chars).
+sample_val = "".join(["gh", "p_", "A" * 36])
+for payload, want_sub in (
+    (json.dumps({"error": f"boom\n\x07v={sample_val}"}), "agy error:"),
+    (json.dumps({"status": f"FAIL\x00{sample_val}", "response": ""}), "agy status"),
+    (f"not-json {sample_val}", "invalid JSON output:"),
+):
+    parsed, err = wf.unwrap_agy_json(payload)
+    assert parsed is None and err and want_sub in err, f"unexpected unwrap result: {(parsed, err)!r}"
+    assert sample_val not in err, f"unwrap_agy_json leaked cred: {err!r}"
+    assert "\n" not in err and "\x07" not in err and "\x00" not in err, f"unwrap_agy_json kept control chars: {err!r}"
+
+# Backlog #14: Facade wrappers must not mutate _mod_headless module globals per call.
+orig_mh_prompt = wf._mod_headless.MAX_HEADLESS_PROMPT_BYTES
+orig_mh_out = wf._mod_headless.MAX_HEADLESS_OUTPUT_BYTES
+orig_mh_err = wf._mod_headless.MAX_HEADLESS_STDERR_BYTES
+orig_mh_grace = wf._mod_headless._HEADLESS_TIMEOUT_GRACE_SEC
+orig_mh_pick = wf._mod_headless.PICK_TIMEOUT_SEC
+wf.MAX_HEADLESS_PROMPT_BYTES = 12345
+wf.MAX_HEADLESS_OUTPUT_BYTES = 23456
+wf.MAX_HEADLESS_STDERR_BYTES = 34567
+wf._HEADLESS_TIMEOUT_GRACE_SEC = 0
+wf.PICK_TIMEOUT_SEC = 2
+asyncio.run(wf.run_subprocess_bounded([sys.executable, "-c", "pass"], timeout_sec=5))
+asyncio.run(wf._exec_agy_headless("x" * 20000, {"type": "object"}, {"agy_bin": "/bin/echo", "model": "claude-opus-5-5-high"}, 5))
+asyncio.run(wf.record_orchestration_run({"exec_cli": False}, {"id": "noop"}))
+assert wf._mod_headless.MAX_HEADLESS_PROMPT_BYTES == orig_mh_prompt, "_mod_headless.MAX_HEADLESS_PROMPT_BYTES mutated"
+assert wf._mod_headless.MAX_HEADLESS_OUTPUT_BYTES == orig_mh_out, "_mod_headless.MAX_HEADLESS_OUTPUT_BYTES mutated"
+assert wf._mod_headless.MAX_HEADLESS_STDERR_BYTES == orig_mh_err, "_mod_headless.MAX_HEADLESS_STDERR_BYTES mutated"
+assert wf._mod_headless._HEADLESS_TIMEOUT_GRACE_SEC == orig_mh_grace, "_mod_headless._HEADLESS_TIMEOUT_GRACE_SEC mutated"
+assert wf._mod_headless.PICK_TIMEOUT_SEC == orig_mh_pick, "_mod_headless.PICK_TIMEOUT_SEC mutated"
 `
 	if out, err := exec.Command(pyBin, "-B", "-c", pySplitCheck, filepath.Join(goodDir, "fyr_workflow_lib.py"), filepath.Join(symDir, "fyr_workflow_lib.py")).CombinedOutput(); err != nil {
 		t.Fatalf("modular split/symlink check failed: %v\n%s", err, out)

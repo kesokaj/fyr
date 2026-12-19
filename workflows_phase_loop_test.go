@@ -547,7 +547,7 @@ func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
 			t.Fatalf("empty intent_tier failed dry_run: %+v", dry.Output)
 		}
 		pyHelperCheck := `
-import ast, asyncio, os, stat, sys, tempfile
+import ast, asyncio, os, re, stat, sys, tempfile
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
 defs = [
     n for n in tree.body
@@ -556,39 +556,61 @@ defs = [
 ]
 ns = {}
 exec(compile(ast.Module(body=defs, type_ignores=[]), sys.argv[1], "exec"), ns)
+assert "_write_intent_file" not in ns, "test-only _write_intent_file wrapper must be removed"
 res = asyncio.run(ns["_run_fyr_check_intent"]({"id": "s1", "goal": "g", "files": ["a/**"], "base_ref": "HEAD", "judge_criterion": "", "intent_criterion": "g"}, "work/s1", 1, {"exec_cli": False, "mocks": {}, "cross_family": True, "check_intent": True, "intent_tier": "", "judge_model": "", "fyr_home": ""}))
 assert res.get("ok") is False and res.get("verdict") == "BLOCKED", f"expected BLOCKED fail-closed, got {res}"
 f1, s1 = ns["_extract_intent_defects"]({})
 assert s1 == ["intent"] and f1 and "[intent]" in f1[0], f"empty dict must extract intent defect: {f1}, {s1}"
 
+# Backlog #11: base_ref must reject '..' segments (both slice-level and default_base) while accepting valid refs.
+for bad_base in ("main..HEAD", "foo/../bar", "..", "a..b"):
+    for slice_base, def_base in ((bad_base, "HEAD"), ("", bad_base)):
+        try:
+            ns["_validate_slices"]([{"id": "s1", "goal": "g", "files": ["a.go"], "base_ref": slice_base}], "p", def_base, 1000)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"bad base_ref ({slice_base!r}, {def_base!r}) was accepted")
+for ok_base in ("HEAD", "main", "origin/main", "v1.2.3"):
+    vs = ns["_validate_slices"]([{"id": "s1", "goal": "g", "files": ["a.go"], "base_ref": ok_base}], "p", "HEAD", 1000)
+    assert vs[0]["base_ref"] == ok_base
+
+intent_pat = re.compile(rf"^\.agents/scratch/intent-s1-r1-{os.getpid()}-[0-9a-f]{{8}}\.txt\Z")
 old_cwd = os.getcwd()
 with tempfile.TemporaryDirectory() as td:
     os.chdir(td)
     try:
-        p, err = ns["_write_intent_file"]("s1", 1, "intent payload")
-        assert err == "" and p == ".agents/scratch/intent-s1-r1.txt", f"write failed: p={p!r}, err={err!r}"
+        sfd, fname, p, dev_ino, err = ns["_write_intent_file_fd"]("s1", 1, "intent payload")
+        assert err == "" and sfd is not None and dev_ino is not None and intent_pat.match(p), f"write failed: fname={fname!r} p={p!r}, err={err!r}"
+        ns["_close_fd_quiet"](sfd)
         mode = stat.S_IMODE(os.stat(p).st_mode)
         assert mode == 0o600, f"expected 0o600 mode, got {oct(mode)}"
-        os.chmod(p, 0o644)
-        p2, err2 = ns["_write_intent_file"]("s1", 1, "overwritten")
-        assert err2 == "" and p2 == p, f"overwrite failed: p={p2!r}, err={err2!r}"
+        sfd2, fname2, p2, dev_ino2, err2 = ns["_write_intent_file_fd"]("s1", 1, "second payload")
+        assert err2 == "" and sfd2 is not None and p2 != p and intent_pat.match(p2), f"second write should use fresh random suffix: p={p!r} p2={p2!r} err2={err2!r}"
+        ns["_close_fd_quiet"](sfd2)
         mode2 = stat.S_IMODE(os.stat(p2).st_mode)
-        assert mode2 == 0o600, f"expected 0o600 mode on overwrite, got {oct(mode2)}"
+        assert mode2 == 0o600, f"expected 0o600 mode on second write, got {oct(mode2)}"
         victim = os.path.join(td, "victim.txt")
         with open(victim, "w", encoding="utf-8") as vf:
             vf.write("original")
-        sym_path = ".agents/scratch/intent-sym-r1.txt"
-        os.symlink(victim, sym_path)
-        psym, errsym = ns["_write_intent_file"]("sym", 1, "clobber")
-        assert psym == "" and errsym, f"expected symlink refusal, got p={psym!r}, err={errsym!r}"
-        if hasattr(os, "O_NOFOLLOW"):
-            orig_islink = os.path.islink
-            os.path.islink = lambda _: False
-            try:
-                pno, errno = ns["_write_intent_file"]("sym", 1, "clobber")
-            finally:
-                os.path.islink = orig_islink
-            assert pno == "" and errno, f"expected O_NOFOLLOW refusal, got p={pno!r}, err={errno!r}"
+        hex_attr = "token_" + "hex"
+        orig_hex = getattr(ns["secrets"], hex_attr)
+        setattr(ns["secrets"], hex_attr, lambda n=4: "deadbeef")
+        try:
+            sym_path = f".agents/scratch/intent-sym-r1-{os.getpid()}-deadbeef.txt"
+            os.symlink(victim, sym_path)
+            sfd_s, _, psym, _, errsym = ns["_write_intent_file_fd"]("sym", 1, "clobber")
+            assert sfd_s is None and psym == "" and errsym, f"expected symlink refusal, got p={psym!r}, err={errsym!r}"
+            if hasattr(os, "O_NOFOLLOW"):
+                orig_islink = os.path.islink
+                os.path.islink = lambda _: False
+                try:
+                    sfd_n, _, pno, _, errno_s = ns["_write_intent_file_fd"]("sym", 1, "clobber")
+                finally:
+                    os.path.islink = orig_islink
+                assert sfd_n is None and pno == "" and errno_s, f"expected O_NOFOLLOW refusal, got p={pno!r}, err={errno_s!r}"
+        finally:
+            setattr(ns["secrets"], hex_attr, orig_hex)
         with open(victim, "r", encoding="utf-8") as vf:
             assert vf.read() == "original", "symlink target modified"
     finally:
@@ -1914,7 +1936,8 @@ def _attr_chain(expr):
     return ""
 
 fns = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
-for name in ("_write_intent_file", "_run_fyr_check_intent"):
+assert "_write_intent_file" not in fns, "test-only _write_intent_file wrapper must be removed"
+for name in ("_write_intent_file_fd", "_run_fyr_check_intent"):
     assert name in fns, f"missing {name}"
     for node in ast.walk(fns[name]):
         if isinstance(node, ast.Call):
@@ -1961,44 +1984,54 @@ for kind in ("agents_root", "scratch"):
     else:
         os.makedirs(os.path.join(ws, ".agents"), exist_ok=True)
         os.symlink(victim, os.path.join(ws, ".agents", "scratch"))
-    p, err = _in_dir(ws, lambda: ns["_write_intent_file"]("s16", 1, "payload " + sample_tok))
-    assert p == "" and err, f"{kind}: expected refusal, got p={p!r}, err={err!r}"
+    sfd, _, p, _, err = _in_dir(ws, lambda: ns["_write_intent_file_fd"]("s16", 1, "payload " + sample_tok))
+    assert sfd is None and p == "" and err, f"{kind}: expected refusal, got p={p!r}, err={err!r}"
     assert os.listdir(victim) == [], f"{kind}: wrote inside outside victim dir: {os.listdir(victim)}"
 
-# 1b. Leaf symlink at .agents/scratch/intent-s16-r1.txt (both existing target and dangling) must hit FileExistsError -> os.lstat -> S_ISLNK and refuse.
-for leaf_kind, create_target in (("leaf_existing", True), ("leaf_dangling", False)):
-    ws_leaf = os.path.join(base, f"ws-{leaf_kind}")
-    os.makedirs(os.path.join(ws_leaf, ".agents", "scratch"), exist_ok=True)
-    victim_file = os.path.join(base, f"victim-{leaf_kind}.txt")
-    if create_target:
-        with open(victim_file, "w", encoding="utf-8") as fh:
-            fh.write("SENTINEL_UNTOUCHED")
-    leaf_link = os.path.join(ws_leaf, ".agents", "scratch", "intent-s16-r1.txt")
-    os.symlink(victim_file, leaf_link)
-    p, err = _in_dir(ws_leaf, lambda: ns["_write_intent_file"]("s16", 1, "payload " + sample_tok))
-    assert p == "" and "refusing symlink intent file" in err, f"{leaf_kind}: expected leaf symlink refusal, got p={p!r}, err={err!r}"
-    assert os.path.islink(leaf_link), f"{leaf_kind}: leaf symlink should remain untouched"
-    if create_target:
-        assert open(victim_file, encoding="utf-8").read() == "SENTINEL_UNTOUCHED", f"{leaf_kind}: overwrote victim file"
-    else:
-        assert not os.path.exists(victim_file), f"{leaf_kind}: created dangling symlink target"
+# 1b. Leaf symlink at predicted intent file (both existing target and dangling) must hit FileExistsError -> os.lstat -> S_ISLNK and refuse.
+hex_attr = "token_" + "hex"
+orig_hex = getattr(ns["secrets"], hex_attr)
+setattr(ns["secrets"], hex_attr, lambda n=4: "cafebabe")
+try:
+    for leaf_kind, create_target in (("leaf_existing", True), ("leaf_dangling", False)):
+        ws_leaf = os.path.join(base, f"ws-{leaf_kind}")
+        os.makedirs(os.path.join(ws_leaf, ".agents", "scratch"), exist_ok=True)
+        victim_file = os.path.join(base, f"victim-{leaf_kind}.txt")
+        if create_target:
+            with open(victim_file, "w", encoding="utf-8") as fh:
+                fh.write("SENTINEL_UNTOUCHED")
+        leaf_link = os.path.join(ws_leaf, ".agents", "scratch", f"intent-s16-r1-{os.getpid()}-cafebabe.txt")
+        os.symlink(victim_file, leaf_link)
+        sfd, _, p, _, err = _in_dir(ws_leaf, lambda: ns["_write_intent_file_fd"]("s16", 1, "payload " + sample_tok))
+        assert sfd is None and p == "" and "refusing symlink intent file" in err, f"{leaf_kind}: expected leaf symlink refusal, got p={p!r}, err={err!r}"
+        assert os.path.islink(leaf_link), f"{leaf_kind}: leaf symlink should remain untouched"
+        if create_target:
+            assert open(victim_file, encoding="utf-8").read() == "SENTINEL_UNTOUCHED", f"{leaf_kind}: overwrote victim file"
+        else:
+            assert not os.path.exists(victim_file), f"{leaf_kind}: created dangling symlink target"
+finally:
+    setattr(ns["secrets"], hex_attr, orig_hex)
 
-# 2. Written intent file redacts secrets and enforces 0600 mode.
+# 2. Written intent file uses PID+random hex, redacts secrets, and enforces 0600 mode.
+import re
 ws_ok = os.path.join(base, "ws-ok")
 os.makedirs(ws_ok, exist_ok=True)
-p, err = _in_dir(ws_ok, lambda: ns["_write_intent_file"]("s16", 1, "Goal: check " + sample_tok))
-assert err == "" and p == ".agents/scratch/intent-s16-r1.txt", f"write failed: p={p!r}, err={err!r}"
+sfd_ok, fname_ok, p, dev_ino_ok, err = _in_dir(ws_ok, lambda: ns["_write_intent_file_fd"]("s16", 1, "Goal: check " + sample_tok))
+assert err == "" and sfd_ok is not None and dev_ino_ok is not None
+assert re.match(rf"^\.agents/scratch/intent-s16-r1-{os.getpid()}-[0-9a-f]{{8}}\.txt\Z", p), f"unexpected path: {p!r}"
+ns["_close_fd_quiet"](sfd_ok)
 body = open(os.path.join(ws_ok, p), encoding="utf-8").read()
 assert sample_tok not in body and "[REDACTED]" in body, f"intent file leaked cred: {body!r}"
 assert stat.S_IMODE(os.stat(os.path.join(ws_ok, p)).st_mode) == 0o600
 
-# 3. _run_fyr_check_intent with > 2048 bytes writes redacted intent file, passes --intent-file, unlinks via dir_fd, and closes scratch_fd cleanly.
+# 3. _run_fyr_check_intent with > 2048 bytes writes redacted intent file, passes --intent-file, unlinks via dir_fd on matching inode, and closes scratch_fd cleanly.
 ws_run = os.path.join(base, "ws-run")
 os.makedirs(ws_run, exist_ok=True)
-seen_file_body = []
+seen_file_body, seen_rels = [], []
 async def _fake_exec_fyr_json(cli_args, cfg, isolate_git_config=True):
     idx = cli_args.index("--intent-file")
     rel = cli_args[idx + 1]
+    seen_rels.append(rel)
     seen_file_body.append(open(rel, encoding="utf-8").read())
     return {"ok": True, "verdict": "ALIGNED", "summary": "aligned"}, 0, ""
 
@@ -2009,7 +2042,27 @@ cfg = {"exec_cli": True, "mocks": {}, "cross_family": True, "check_intent": True
 res = _in_dir(ws_run, lambda: asyncio.run(ns["_run_fyr_check_intent"](s, "work/s16run", 1, cfg)))
 assert res.get("ok") is True and res.get("verdict") == "ALIGNED", res
 assert len(seen_file_body) == 1 and sample_tok not in seen_file_body[0] and "[REDACTED]" in seen_file_body[0]
-assert not os.path.exists(os.path.join(ws_run, ".agents", "scratch", "intent-s16run-r1.txt")), "intent file not unlinked in finally"
+assert re.match(rf"^\.agents/scratch/intent-s16run-r1-{os.getpid()}-[0-9a-f]{{8}}\.txt\Z", seen_rels[0]), seen_rels[0]
+assert not os.path.exists(os.path.join(ws_run, seen_rels[0])), "intent file not unlinked in finally"
+
+# 4. Inode-mismatch guard: if the intent file is swapped with a different regular file before finally, unlink MUST NOT remove the swapped file.
+ws_swap = os.path.join(base, "ws-swap")
+os.makedirs(ws_swap, exist_ok=True)
+swapped_rel = []
+async def _swap_exec_fyr_json(cli_args, cfg, isolate_git_config=True):
+    idx = cli_args.index("--intent-file")
+    rel = cli_args[idx + 1]
+    swapped_rel.append(rel)
+    os.unlink(rel)
+    with open(rel, "w", encoding="utf-8") as fh:
+        fh.write("SWAPPED_DIFFERENT_INODE\n")
+    return {"ok": True, "verdict": "ALIGNED", "summary": "aligned"}, 0, ""
+
+ns["_exec_fyr_json"] = _swap_exec_fyr_json
+res_swap = _in_dir(ws_swap, lambda: asyncio.run(ns["_run_fyr_check_intent"](s, "work/s16run", 1, cfg)))
+assert res_swap.get("ok") is True
+assert os.path.exists(os.path.join(ws_swap, swapped_rel[0])), "finally unlinked a replaced file with different inode!"
+assert open(os.path.join(ws_swap, swapped_rel[0]), encoding="utf-8").read() == "SWAPPED_DIFFERENT_INODE\n"
 `
 		if out, err := exec.Command(pyBin, "-B", "-c", pyF16, absPhase, base, fakeTok).CombinedOutput(); err != nil {
 			t.Fatalf("F-16 intent file hardening test failed: %v\n%s", err, out)

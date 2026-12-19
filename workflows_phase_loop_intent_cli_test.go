@@ -251,8 +251,9 @@ exit 1`)
 		if res.Output["status"] != "PASS" {
 			t.Fatalf("long intent spill status = %v, want PASS (%+v)", res.Output["status"], res.Output)
 		}
-		if _, err := os.Stat(filepath.Join(workDir, ".agents", "scratch", "intent-s1-r1.txt")); !os.IsNotExist(err) {
-			t.Fatalf("spill file not removed after real CLI run (err=%v)", err)
+		leftovers, err := filepath.Glob(filepath.Join(workDir, ".agents", "scratch", "intent-*.txt"))
+		if err != nil || len(leftovers) != 0 {
+			t.Fatalf("spill file not removed after real CLI run (leftovers=%v, err=%v)", leftovers, err)
 		}
 	})
 }

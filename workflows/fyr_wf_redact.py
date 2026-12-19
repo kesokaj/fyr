@@ -14,7 +14,7 @@ _PEM_OPEN_RE = re.compile(_PEM_BEG + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(
 _PEM_CLOSE_RE = re.compile(_PEM_END + r" ?(?:[A-Z0-9 ]{1,40})?" + _PRIV_KEY + r"(?: ?BLOCK)?-----", re.IGNORECASE)
 _ASSIGN_KEY = (
     r"(?:[A-Za-z0-9_-]{0,48}[_-]|[a-z0-9]{1,32})?(?:pass" + r"(?:word|wd|phrase)"
-    + r"|(?:api|sec" + r"ret|acc" + r"ess)[_-]?" + r"key|tok" + r"en"
+    + r"|(?:api|sec" + r"ret|acc" + r"ess|acc" + r"ount|sto" + r"rage)[_-]?" + r"key|tok" + r"en"
     + r"|(?:client[_-]?|app[_-]?)?" + r"sec" + r"ret|p" + r"wd)"
 )
 _SENSITIVE_KEY_RE = re.compile(
@@ -26,6 +26,7 @@ _SENSITIVE_KEY_RE = re.compile(
 _TOK_BOUNDARY = r"(?:(?<![A-Za-z0-9])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _WORD_BOUNDARY = r"(?:(?<![A-Za-z0-9_])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _FLAG_BOUNDARY = r"(?:(?<![A-Za-z0-9_-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
+_SCHEME_BOUNDARY = r"(?:(?<![A-Za-z0-9+.\-])|(?<=\\n)|(?<=\\r)|(?<=\\t))"
 _REDACT_PATTERNS = (
     # Vendor API keys & tokens (kept in parity with internal/redact/redact.go:44-233)
     re.compile(_TOK_BOUNDARY + r"AI" + r"za[0-9A-Za-z\-_]{30,50}\b"),
@@ -54,7 +55,11 @@ _REDACT_PATTERNS = (
     re.compile(r"(?i)(?:https?://)?disc" + r"ord(?:app)?\.com[:.]?[0-9]*/api(?:/v[0-9]+)?/web" + r"hooks/[^\s\"'<>]*"),
     re.compile(r"(?i)(?:https?://[^\s\"'<>]*)?(?:web" + r"hook\.office\.com/|/web" + r"hookb2/)[^\s\"'<>]*"),
     re.compile(r"(?i)[?&]si" + r"g=[A-Za-z0-9%_\-]{16,}"),
-    re.compile(r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)\s*=\s*(?!\[REDACTED\](?![^\s,;\"']))[^\s;\"']+"),
+    re.compile(
+        r"(?i)(?:account" + r"key|sharedaccess" + r"key|storage_" + r"key|access_" + r"key)[ \t]*=[ \t]*"
+        r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
+        r"(?:\"(?:[^\"\\\r\n]|\\.)+\"|'(?:[^'\\\r\n]|\\.)+'|[^\s;\"']+)"
+    ),
     # Headers, cookies, JWTs, URL credentials & tokens
     re.compile(
         r"(?i)" + _WORD_BOUNDARY + r"auth" + r"orization[\"']?[ \t]*(?:"
@@ -73,8 +78,8 @@ _REDACT_PATTERNS = (
     ),
     re.compile(r"(?i)document\.cook" + r"ie\s*=\s*(?!\[REDACTED\])[^\r\n;]+"),
     re.compile(_TOK_BOUNDARY + r"ey" + r"J[A-Za-z0-9_\-]{8,}\.(?:[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*|[A-Za-z0-9_\-]*\.[A-Za-z0-9_\-]{8,})"),
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
-    re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
+    re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//[^/\s:@\"'<>]*:(?!\[REDACTED\]@)[^/\s@\"'<>]+@"),
+    re.compile(_SCHEME_BOUNDARY + r"[A-Za-z][A-Za-z0-9+.\-]{0,31}:" + r"//(?!\[REDACTED\]@)[^/\s:@\"'<>]{16,}:?@"),
     # Command-line credentials
     re.compile(r"(?i)" + _FLAG_BOUNDARY + r"(?:-" + r"u|--us" + r"er|--user" + r"name)(?:\s+|=|[\"']\s*,\s*[\"'])?\\?[\"']?(?:[A-Za-z0-9_.][^\s:%\"']*)?[\"']?[:%][\"']?(?!\[REDACTED\])[^\s\"']+"),
     re.compile(r"(?i)\b(?:ssh" + r"pass|my" + r"sql\S*|maria" + r"db\S*|redis-" + r"cli|docker\s+lo" + r"gin|podman\s+lo" + r"gin|mon" + r"go(?:sh)?|sql" + r"cmd)\b[^\n]*?\s-[pa]\s*(?!\[REDACTED\])\S+"),
@@ -95,7 +100,7 @@ _REDACT_PATTERNS = (
         r"|(?!(?:true|false|null|none)(?![^\s,;)\"']))(?![-\"'])[^\s,;)\"']{4,})"
     ),
     re.compile(
-        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"\s*=\s*"
+        r"(?i)" + _FLAG_BOUNDARY + _ASSIGN_KEY + r"[ \t]*=[ \t]*"
         r"(?!\"\[REDACTED\]\"|'\[REDACTED\]'|\[REDACTED\](?![^\s,;\"']))"
         r"(?:\"(?:[^\"\\\r\n]|\\.){3,}\"|'(?:[^'\\\r\n]|\\.){3,}'"
         r"|\[REDACTED\][^\s,;)\"']+"

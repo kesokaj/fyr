@@ -304,14 +304,14 @@ def _attr_chain(expr):
 art_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_artifacts.py")
 lib_tree = ast.parse(open(art_path, encoding="utf-8").read(), art_path)
 lib_fns = {n.name: n for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
-banned_ops = {"os.path.islink", "os.path.isdir", "os.path.lexists"}
-for name in ("scrub_artifact_file", "_scrub_existing_artifact_fd"):
+banned_ops = {"os.path.islink", "os.path.isdir", "os.path.lexists", "os.umask"}
+for name in ("scrub_artifact_file", "_scrub_existing_artifact_fd", "ensure_artifact_file"):
     assert name in lib_fns, f"missing {name}"
     for node in ast.walk(lib_fns[name]):
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Name):
                 assert node.func.id != "open", f"{name} must not call bare open()"
-            assert _attr_chain(node.func) not in banned_ops, f"{name} used banned path op"
+            assert _attr_chain(node.func) not in banned_ops, f"{name} used banned op {_attr_chain(node.func)}"
 
 # 2. AST: review_parallel.py, release_gate.py, and phase_loop.py call _wf.scrub_artifact_file in finally blocks.
 for wf_path, want_count in ((review_path, 2), (release_path, 1), (phase_path, 2)):
@@ -367,12 +367,41 @@ os.symlink(victim, os.path.join(adir, "reviewer-link.md"))
 _in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-link.md"))
 assert secret_tok in open(victim, encoding="utf-8").read(), "symlink victim was modified"
 
-# Oversized (> 8 MiB) file skipped without OOM or modification.
-big_art = os.path.join(adir, "reviewer-big.md")
-with open(big_art, "wb") as fh:
-    fh.truncate(8 * 1024 * 1024 + 64)
-_in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-big.md"))
-assert os.stat(big_art).st_size == 8 * 1024 * 1024 + 64
+# Oversized (> _MAX_ARTIFACT_SCRUB_BYTES) file must NOT silently skip scrubbing: truncate-and-scrub fail-closed.
+assert wf._mod_artifacts._MAX_ARTIFACT_SCRUB_BYTES == 8 * 1024 * 1024
+orig_cap = wf._mod_artifacts._MAX_ARTIFACT_SCRUB_BYTES
+wf._mod_artifacts._MAX_ARTIFACT_SCRUB_BYTES = 4096
+try:
+    big_art = os.path.join(adir, "reviewer-big.md")
+    tail_tok = "".join(["gh", "p_", "Z" * 36])
+    tok_lbl = "to" + "ken="
+    with open(big_art, "wb") as fh:
+        fh.write(("prefix " + tok_lbl + secret_tok + "\n").encode("utf-8"))
+        fh.write(b"x" * 5000)
+        fh.write(("\ntail " + tok_lbl + tail_tok + "\n").encode("utf-8"))
+    _in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-big.md"))
+    big_st = os.stat(big_art)
+    assert big_st.st_size <= 4096, f"oversized artifact not capped: {big_st.st_size}"
+    assert stat.S_IMODE(big_st.st_mode) == 0o600
+    big_body = open(big_art, encoding="utf-8").read()
+    assert secret_tok not in big_body, "oversized artifact leaked prefix secret"
+    assert tail_tok not in big_body, "oversized artifact leaked tail secret"
+    assert "[REDACTED]" in big_body and "[TRUNCATED:" in big_body, f"oversized artifact missing redaction/truncation markers: {big_body[:120]!r} ... {big_body[-160:]!r}"
+    # Second scrub is idempotent (size <= cap so no duplicate banner).
+    _in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-big.md"))
+    assert open(big_art, encoding="utf-8").read() == big_body, "second scrub of truncated artifact was not idempotent"
+    # ensure_artifact_file on a pre-existing > cap artifact also truncates and scrubs fail-closed.
+    big_pre = os.path.join(adir, "reviewer-big-pre.md")
+    with open(big_pre, "wb") as fh:
+        fh.write(("pre " + tok_lbl + secret_tok + "\n").encode("utf-8"))
+        fh.write(b"y" * 5000)
+    _in_dir(ws, lambda: wf.ensure_artifact_file(".agents/scratch/agents/reviewer-big-pre.md", "fallback\n"))
+    pre_body = open(big_pre, encoding="utf-8").read()
+    assert secret_tok not in pre_body and "[REDACTED]" in pre_body and "[TRUNCATED:" in pre_body
+    assert os.stat(big_pre).st_size <= 4096
+    assert [f for f in os.listdir(adir) if f.endswith(".tmp")] == []
+finally:
+    wf._mod_artifacts._MAX_ARTIFACT_SCRUB_BYTES = orig_cap
 
 # 4. audit_parallel.py: dead fallback tables removed, delegates to _wf, _read_regular_text caps at 8 MiB.
 audit_src = open(audit_path, encoding="utf-8").read()

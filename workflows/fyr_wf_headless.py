@@ -19,26 +19,35 @@ _HEADLESS_TIMEOUT_GRACE_SEC = 15
 _TERM_GRACE_SEC = 0.5
 _POST_KILL_WAIT_SEC = 5.0
 PICK_TIMEOUT_SEC = 15
+_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 
-_has_control_chars = lambda s: any(ord(ch) < 32 or ord(ch) == 127 for ch in s)
-as_bool = lambda raw, default=False: bool(raw) if raw is not None else default
-safe_err_reason = lambda exc, max_len=500: str(exc)[:max_len]
-safe_cli_tail = lambda stderr_s, stdout_s, returncode, max_len=500: f"exit {returncode}"
-headless_env = lambda base_env=None, repo_root=None, isolate_git_config=True: dict(os.environ)
-normalize_fyr_home = lambda raw: ("", None)
-resolve_bin = lambda name, root=None: None
-is_quota_exhausted_error = lambda err_text: False
-ModelCircuitBreaker = None
-exec_cli_enabled = lambda args_dict, conversation_id="": False
-resolve_fallback_diverse_routes = lambda *a, **kw: []
-ensure_artifact_file = lambda artifact_rel, body, extra_patterns=(): None
+
+def _unbound_dep(name):
+    def _fail(*_args, **_kwargs):
+        raise RuntimeError(f"fyr_wf_headless dependency {name!r} called before _bind_deps()")
+    return _fail
+
+
+_has_control_chars = _unbound_dep("_has_control_chars")
+as_bool = _unbound_dep("as_bool")
+safe_err_reason = _unbound_dep("safe_err_reason")
+safe_cli_tail = _unbound_dep("safe_cli_tail")
+headless_env = _unbound_dep("headless_env")
+normalize_fyr_home = _unbound_dep("normalize_fyr_home")
+resolve_bin = _unbound_dep("resolve_bin")
+is_quota_exhausted_error = _unbound_dep("is_quota_exhausted_error")
+ModelCircuitBreaker = _unbound_dep("ModelCircuitBreaker")
+exec_cli_enabled = _unbound_dep("exec_cli_enabled")
+resolve_fallback_diverse_routes = _unbound_dep("resolve_fallback_diverse_routes")
+valid_model_id = _unbound_dep("valid_model_id")
+ensure_artifact_file = _unbound_dep("ensure_artifact_file")
 
 
 def _bind_deps(redact_mod, env_mod, routing_mod, artifacts_mod):
     global _has_control_chars, as_bool, safe_err_reason, safe_cli_tail
     global headless_env, normalize_fyr_home, resolve_bin
     global PICK_TIMEOUT_SEC, is_quota_exhausted_error, ModelCircuitBreaker
-    global exec_cli_enabled, resolve_fallback_diverse_routes, ensure_artifact_file
+    global exec_cli_enabled, resolve_fallback_diverse_routes, valid_model_id, ensure_artifact_file
     _has_control_chars = redact_mod._has_control_chars
     as_bool = redact_mod.as_bool
     safe_err_reason = redact_mod.safe_err_reason
@@ -51,6 +60,7 @@ def _bind_deps(redact_mod, env_mod, routing_mod, artifacts_mod):
     ModelCircuitBreaker = routing_mod.ModelCircuitBreaker
     exec_cli_enabled = routing_mod.exec_cli_enabled
     resolve_fallback_diverse_routes = routing_mod.resolve_fallback_diverse_routes
+    valid_model_id = routing_mod.valid_model_id
     ensure_artifact_file = artifacts_mod.ensure_artifact_file
 
 
@@ -72,16 +82,16 @@ def unwrap_agy_json(raw_stdout):
         try:
             parsed = json.loads(strip_json_fences(trimmed))
         except ValueError as exc:
-            return None, f"invalid JSON output: {exc}"
+            return None, safe_err_reason(f"invalid JSON output: {exc}")
     if not isinstance(parsed, dict):
         return None, "headless JSON root is not an object"
     if not any(k in parsed for k in ("conversation_id", "response", "error", "structured_output", "denied_actions")):
         return parsed, None
     if str(parsed.get("error") or "").strip():
-        return None, f"agy error: {str(parsed.get('error')).strip()}"
+        return None, safe_err_reason(f"agy error: {str(parsed.get('error')).strip()}")
     status = str(parsed.get("status") or "").strip()
     if status and status.upper() != "SUCCESS":
-        return None, f"agy status {status}"
+        return None, safe_err_reason(f"agy status {status}")
     denied = parsed.get("denied_actions")
     if isinstance(denied, list) and denied:
         return None, f"headless agy had {len(denied)} denied tool action(s)"
@@ -92,7 +102,7 @@ def unwrap_agy_json(raw_stdout):
         try:
             inner = json.loads(resp)
         except ValueError as exc:
-            return None, f"invalid JSON in response: {exc}"
+            return None, safe_err_reason(f"invalid JSON in response: {exc}")
         if isinstance(inner, dict):
             return inner, None
     return None, "missing structured_output in agy envelope"
@@ -259,14 +269,42 @@ async def run_subprocess_bounded(
     return stdout_b, stderr_b, proc.returncode, None, None
 
 
-async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
-    if len(prompt_text.encode("utf-8")) >= MAX_HEADLESS_PROMPT_BYTES:
+async def _exec_agy_headless(
+    prompt_text,
+    schema,
+    route,
+    timeout_sec,
+    cwd=None,
+    *,
+    max_prompt_bytes=None,
+    max_stdout_bytes=None,
+    max_stderr_bytes=None,
+    timeout_grace_sec=None,
+):
+    prompt_cap = MAX_HEADLESS_PROMPT_BYTES if max_prompt_bytes is None else int(max_prompt_bytes)
+    if len(prompt_text.encode("utf-8")) >= prompt_cap:
         return None, "headless prompt exceeds 120 KiB safety cap"
+    if not isinstance(route, dict):
+        return None, "invalid agy route"
     agy_bin = route.get("agy_bin")
     if not isinstance(agy_bin, str) or not os.path.isabs(agy_bin) or _has_control_chars(agy_bin):
         return None, "invalid agy binary path"
+    model_id = route.get("model")
+    if (
+        not isinstance(model_id, str)
+        or model_id != model_id.strip()
+        or _has_control_chars(model_id)
+        or not _MODEL_ID_RE.fullmatch(model_id)
+        or not valid_model_id(model_id)
+    ):
+        return None, "invalid agy model id"
+    # Security note: `agy -p` passes prompt_text via argv because `agy --input-format text`
+    # does not read prompts from stdin (`stream-json` requires `--output-format stream-json`
+    # and changes the wire contract). On Linux hosts mounted with `/proc` hidepid=0, argv
+    # is readable via `/proc/<pid>/cmdline`, so callers MUST redact secrets from prompt_text
+    # before invoking `_exec_agy_headless`.
     cmd = [
-        agy_bin, "-p", prompt_text, "--model", route["model"],
+        agy_bin, "-p", prompt_text, "--model", model_id,
         "--disable-slash-commands", "--output-format", "json",
         "--json-schema", json.dumps(schema), "--print-timeout", f"{timeout_sec}s",
     ]
@@ -277,12 +315,15 @@ async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
         cand = cwd.strip()
         if cand and os.path.isdir(cand):
             run_cwd = cand
+    grace = _HEADLESS_TIMEOUT_GRACE_SEC if timeout_grace_sec is None else timeout_grace_sec
     stdout_b, stderr_b, rc, err_kind, err_detail = await run_subprocess_bounded(
         cmd,
-        timeout_sec=timeout_sec + _HEADLESS_TIMEOUT_GRACE_SEC,
+        timeout_sec=timeout_sec + grace,
         env=headless_env(repo_root=run_cwd),
         cwd=run_cwd,
         capture_output=True,
+        max_stdout_bytes=max_stdout_bytes,
+        max_stderr_bytes=max_stderr_bytes,
     )
     if err_kind == "spawn":
         return None, safe_err_reason(f"spawn agy failed: {err_detail}")
@@ -485,7 +526,15 @@ async def run_headless_cross_family(prompt_text, schema, route, timeout_sec, val
     return validated, None
 
 
-async def record_orchestration_run(args_dict, payload, conversation_id=""):
+async def record_orchestration_run(
+    args_dict,
+    payload,
+    conversation_id="",
+    *,
+    pick_timeout_sec=None,
+    max_stdout_bytes=None,
+    max_stderr_bytes=None,
+):
     if not exec_cli_enabled(args_dict, conversation_id) or as_bool(args_dict.get("dry_run"), False):
         return
     bin_roots = [args_dict.get("project_root"), args_dict.get("cwd"), payload.get("project_root") if isinstance(payload, dict) else None]
@@ -498,13 +547,16 @@ async def record_orchestration_run(args_dict, payload, conversation_id=""):
         return
     if fyr_home:
         cmd.append(f"--home={fyr_home}")
+    timeout = PICK_TIMEOUT_SEC if pick_timeout_sec is None else pick_timeout_sec
     try:
         await run_subprocess_bounded(
             cmd,
-            timeout_sec=PICK_TIMEOUT_SEC,
+            timeout_sec=timeout,
             env=headless_env(repo_root=bin_roots),
             stdin_bytes=json.dumps(payload).encode("utf-8"),
             capture_output=False,
+            max_stdout_bytes=max_stdout_bytes,
+            max_stderr_bytes=max_stderr_bytes,
         )
     except Exception:
         pass

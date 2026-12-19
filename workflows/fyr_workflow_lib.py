@@ -76,7 +76,7 @@ _mod_artifacts._bind_deps(_mod_redact)
 _mod_headless = _load_sibling_module("fyr_wf_headless", "fyr_wf_headless.py")
 _mod_headless._bind_deps(_mod_redact, _mod_env, _mod_routing, _mod_artifacts)
 
-_REEXPORT_SKIP = frozenset({"_bind_deps", "datetime", "timezone"})
+_REEXPORT_SKIP = frozenset({"_bind_deps", "_unbound_dep", "datetime", "timezone"})
 
 
 def _reexport_from(mod):
@@ -94,15 +94,13 @@ for _m in (_mod_redact, _mod_env, _mod_routing, _mod_artifacts, _mod_headless):
 
 
 def ensure_artifact_file(artifact_rel, body, extra_patterns=()):
-    orig_open = _mod_artifacts._open_agents_dir_fd
-    orig_write = _mod_artifacts._write_temp_artifact
-    _mod_artifacts._open_agents_dir_fd = _open_agents_dir_fd
-    _mod_artifacts._write_temp_artifact = _write_temp_artifact
-    try:
-        return _mod_artifacts.ensure_artifact_file(artifact_rel, body, extra_patterns=extra_patterns)
-    finally:
-        _mod_artifacts._open_agents_dir_fd = orig_open
-        _mod_artifacts._write_temp_artifact = orig_write
+    return _mod_artifacts.ensure_artifact_file(
+        artifact_rel,
+        body,
+        extra_patterns=extra_patterns,
+        _open_dir_fd=_open_agents_dir_fd,
+        _write_temp=_write_temp_artifact,
+    )
 
 
 async def run_subprocess_bounded(
@@ -116,8 +114,6 @@ async def run_subprocess_bounded(
     max_stdout_bytes=None,
     max_stderr_bytes=None,
 ):
-    _mod_headless.MAX_HEADLESS_OUTPUT_BYTES = MAX_HEADLESS_OUTPUT_BYTES
-    _mod_headless.MAX_HEADLESS_STDERR_BYTES = MAX_HEADLESS_STDERR_BYTES
     return await _mod_headless.run_subprocess_bounded(
         cmd,
         timeout_sec=timeout_sec,
@@ -125,21 +121,31 @@ async def run_subprocess_bounded(
         cwd=cwd,
         stdin_bytes=stdin_bytes,
         capture_output=capture_output,
-        max_stdout_bytes=max_stdout_bytes,
-        max_stderr_bytes=max_stderr_bytes,
+        max_stdout_bytes=MAX_HEADLESS_OUTPUT_BYTES if max_stdout_bytes is None else max_stdout_bytes,
+        max_stderr_bytes=MAX_HEADLESS_STDERR_BYTES if max_stderr_bytes is None else max_stderr_bytes,
     )
 
 
 async def _exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=None):
-    _mod_headless.MAX_HEADLESS_PROMPT_BYTES = MAX_HEADLESS_PROMPT_BYTES
-    _mod_headless.MAX_HEADLESS_OUTPUT_BYTES = MAX_HEADLESS_OUTPUT_BYTES
-    _mod_headless.MAX_HEADLESS_STDERR_BYTES = MAX_HEADLESS_STDERR_BYTES
-    _mod_headless._HEADLESS_TIMEOUT_GRACE_SEC = _HEADLESS_TIMEOUT_GRACE_SEC
-    return await _mod_headless._exec_agy_headless(prompt_text, schema, route, timeout_sec, cwd=cwd)
+    return await _mod_headless._exec_agy_headless(
+        prompt_text,
+        schema,
+        route,
+        timeout_sec,
+        cwd=cwd,
+        max_prompt_bytes=MAX_HEADLESS_PROMPT_BYTES,
+        max_stdout_bytes=MAX_HEADLESS_OUTPUT_BYTES,
+        max_stderr_bytes=MAX_HEADLESS_STDERR_BYTES,
+        timeout_grace_sec=_HEADLESS_TIMEOUT_GRACE_SEC,
+    )
 
 
 async def record_orchestration_run(args_dict, payload, conversation_id=""):
-    _mod_headless.PICK_TIMEOUT_SEC = PICK_TIMEOUT_SEC
-    _mod_headless.MAX_HEADLESS_OUTPUT_BYTES = MAX_HEADLESS_OUTPUT_BYTES
-    _mod_headless.MAX_HEADLESS_STDERR_BYTES = MAX_HEADLESS_STDERR_BYTES
-    return await _mod_headless.record_orchestration_run(args_dict, payload, conversation_id=conversation_id)
+    return await _mod_headless.record_orchestration_run(
+        args_dict,
+        payload,
+        conversation_id=conversation_id,
+        pick_timeout_sec=PICK_TIMEOUT_SEC,
+        max_stdout_bytes=MAX_HEADLESS_OUTPUT_BYTES,
+        max_stderr_bytes=MAX_HEADLESS_STDERR_BYTES,
+    )
