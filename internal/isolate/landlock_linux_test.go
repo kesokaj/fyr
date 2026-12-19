@@ -257,7 +257,7 @@ func TestIsolateLandlockDropsCapabilities(t *testing.T) {
 		if err != nil {
 			t.Skip("go binary not on PATH; cannot verify CGO_ENABLED=0 multi-thread PID 1 caps")
 		}
-		cmd := exec.Command(goBin, "test", "-v", "-count=1", "-run", "^TestIsolateLandlockDropsCapabilities$", ".")
+		cmd := exec.CommandContext(t.Context(), goBin, "test", "-v", "-count=1", "-timeout=2m", "-run", "^TestIsolateLandlockDropsCapabilities$", ".")
 		cmd.Env = replaceEnvVars(os.Environ(), map[string]string{"CGO_ENABLED": "0", isolateNoCGOInnerEnv: "1"})
 		out, err := cmd.CombinedOutput()
 		if err != nil {

@@ -19,7 +19,10 @@ import (
 
 // Import verifies bundle safety, manifest schema caps, and all SHA-256 entry
 // digests before opening any SQLite database, then previews (--dry-run) or
-// transactionally merges records and sanitized telemetry into opts.Home.
+// merges records and sanitized telemetry into opts.Home. Pre-validation dry-runs
+// both stores before mutating either; actual commits are atomic per SQLite
+// database (brain.db+SIM in one transaction, then metrics.db in a second
+// transaction) rather than cross-DB two-phase atomic.
 func Import(opts ImportOptions) (ImportResult, error) {
 	if strings.TrimSpace(opts.Home) == "" {
 		return ImportResult{}, errors.New("state import: home directory required")
@@ -96,28 +99,29 @@ func decodeOneMetricsLine(raw []byte, out *metrics.SanitizedMetricsExport) error
 	if err := json.Unmarshal(raw, &env); err != nil {
 		return err
 	}
-	if len(env.Row) == 0 {
+	row := bytes.TrimSpace(env.Row)
+	if len(row) == 0 || bytes.Equal(row, []byte("null")) {
 		return fmt.Errorf("missing row for table %q", env.Table)
 	}
 	switch env.Table {
 	case "sessions":
-		return appendDecoded(env.Row, &out.Sessions)
+		return appendDecoded(row, &out.Sessions)
 	case "steps":
-		return appendDecoded(env.Row, &out.Steps)
+		return appendDecoded(row, &out.Steps)
 	case "events":
-		return appendDecoded(env.Row, &out.Events)
+		return appendDecoded(row, &out.Events)
 	case "trials":
-		return appendDecoded(env.Row, &out.Trials)
+		return appendDecoded(row, &out.Trials)
 	case "turn_vets":
-		return appendDecoded(env.Row, &out.TurnVets)
+		return appendDecoded(row, &out.TurnVets)
 	case "session_ratings":
-		return appendDecoded(env.Row, &out.SessionRatings)
+		return appendDecoded(row, &out.SessionRatings)
 	case "judge_verdicts":
-		return appendDecoded(env.Row, &out.JudgeVerdicts)
+		return appendDecoded(row, &out.JudgeVerdicts)
 	case "background_runs":
-		return appendDecoded(env.Row, &out.BackgroundRuns)
+		return appendDecoded(row, &out.BackgroundRuns)
 	case "orchestration_runs":
-		return appendDecoded(env.Row, &out.OrchestrationRuns)
+		return appendDecoded(row, &out.OrchestrationRuns)
 	default:
 		return fmt.Errorf("unknown metrics table %q", env.Table)
 	}
@@ -216,7 +220,10 @@ func applyStateStores(opts ImportOptions, repoID, localScope, localRepoID string
 		return buildImportResult(opts, bStats, simStats, metrics.StateImportCounts{}), err
 	}
 	mCounts, err := metrics.ImportSanitizedState(ms, mexp, false)
-	return buildImportResult(opts, bStats, simStats, mCounts), err
+	if err != nil {
+		return buildImportResult(opts, bStats, simStats, mCounts), fmt.Errorf("state import: brain.db committed, metrics.db rolled back (safe to re-run import to finish idempotently): %w", err)
+	}
+	return buildImportResult(opts, bStats, simStats, mCounts), nil
 }
 
 func dryRunMetricsImport(home string, mexp metrics.SanitizedMetricsExport) (metrics.StateImportCounts, error) {
@@ -294,6 +301,8 @@ func copyMetricsSnapshot(mPath, tmpDB string) error {
 	}
 	if _, werr := os.Lstat(mPath + "-wal"); werr == nil {
 		return copyFileIfRegular(mPath+"-wal", tmpDB+"-wal")
+	} else if !errors.Is(werr, os.ErrNotExist) {
+		return werr
 	}
 	return nil
 }

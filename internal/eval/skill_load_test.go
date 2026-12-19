@@ -155,6 +155,22 @@ func TestCheckSkillLoadedStructuredToolKeys(t *testing.T) {
 			skills: []string{"golang", "fyr-auto", "golang"},
 			want:   []string{"fyr-auto", "golang"},
 		},
+		{
+			name: "pretty-printed functionCall wrapper and Gemini model envelope",
+			files: map[string]string{
+				"gemini.db": "SQLite format 3\x00{\"role\":\"model\",\"parts\":[{\"functionCall\": {\"name\": \"read_file\", \"args\": {\"Path\": \"/repo/skills/golang/SKILL.md\"}}}]}\x00",
+			},
+			skills: []string{"golang"},
+			want:   []string{"golang"},
+		},
+		{
+			name: "SQLite adjacent text column directly before JSON tool object",
+			files: map[string]string{
+				"sqlite.db": "SQLite format 3\x00tool_call{\"name\":\"read_file\",\"args\":{\"Path\":\"/repo/skills/golang/SKILL.md\"}}\x00",
+			},
+			skills: []string{"golang"},
+			want:   []string{"golang"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,6 +277,50 @@ func TestCheckSkillLoadedNegativeCases(t *testing.T) {
 		{
 			name: "separate protobuf read_file adjacent to bare Path",
 			body: "SQLite format 3\x00" + agyProtoToolRecord("read_file", `{"Path":"/x/other.go"}`) + "\x00{\"Path\":\"/x/skills/foo/SKILL.md\"}\x00",
+		},
+		{
+			name: "nested read_file object inside non-read write_file args",
+			body: `SQLite format 3` + "\x00" + `{"name":"write_file","args":{"content":{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}}}` + "\x00",
+		},
+		{
+			name: "nested flat read_file object inside non-read edit_file args",
+			body: `SQLite format 3` + "\x00" + `{"name":"edit_file","args":{"payload":{"name":"read_file","Path":"/x/skills/foo/SKILL.md"}}}` + "\x00",
+		},
+		{
+			name: "conflicting top-level non-read name and read tool keys",
+			body: `SQLite format 3` + "\x00" + `{"name":"write_file","tool":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}` + "\x00",
+		},
+		{
+			name: "conflicting top-level read name followed by non-read tool key",
+			body: `SQLite format 3` + "\x00" + `{"name":"read_file","tool":"write_file","args":{"Path":"/x/skills/foo/SKILL.md"}}` + "\x00",
+		},
+		{
+			name: "user chat message envelope carrying nested read_file object",
+			body: `SQLite format 3` + "\x00" + `{"role":"user","example":{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}}` + "\x00",
+		},
+		{
+			name: "same object carrying role and name=read_file",
+			body: `SQLite format 3` + "\x00" + `{"role":"user","name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}` + "\x00",
+		},
+		{
+			name: "inline prose prefix before literal read_file JSON snippet",
+			body: "SQLite format 3\x00User prompt: {\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}\x00",
+		},
+		{
+			name: "inline prose word before literal read_file JSON snippet",
+			body: "SQLite format 3\x00call read_file with {\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}\x00",
+		},
+		{
+			name: "backtick-quoted literal read_file JSON snippet",
+			body: "SQLite format 3\x00`{\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}`\x00",
+		},
+		{
+			name: "single-quoted literal read_file JSON snippet",
+			body: "SQLite format 3\x00'{\"name\":\"read_file\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}'\x00",
+		},
+		{
+			name: "outer JSON object beyond maxSkillRecordWindow 4096-byte bound",
+			body: "SQLite format 3\x00{\"name\":\"read_file\",\"pad\":\"" + strings.Repeat("x", maxSkillRecordWindow+64) + "\",\"args\":{\"Path\":\"/x/skills/foo/SKILL.md\"}}\x00",
 		},
 	}
 	for _, tc := range falsePositiveFixtures {
@@ -381,6 +441,74 @@ func TestCheckSkillLoadedSymlinkUnreadableAndNonRegularDBs(t *testing.T) {
 		}
 		if len(notes4) != 1 || !strings.Contains(notes4[0], "symlink") || !strings.Contains(notes4[0], "not read") {
 			t.Errorf("notes4 = %q, want symlink and not read", notes4)
+		}
+	})
+}
+
+func TestEnclosingJSONObjectBudgetAndKeyStart(t *testing.T) {
+	t.Parallel()
+
+	t.Run("crafted repeated object prefixes stay within per-call budget", func(t *testing.T) {
+		t.Parallel()
+		prefix := strings.Repeat(`{"a":`, 800)
+		payload := []byte(prefix + `{"Path":"/x/skills/foo/SKILL.md"`)
+		matchStart := strings.Index(string(payload), `"Path"`)
+		budget := maxSkillDBScanSteps
+		_, _, ok := enclosingJSONObject(payload, matchStart, len(payload), &budget)
+		if ok {
+			t.Fatal("enclosingJSONObject matched unclosed crafted object")
+		}
+		spent := maxSkillDBScanSteps - budget
+		if spent <= 0 || spent > maxSkillObjectScanSteps {
+			t.Fatalf("enclosingJSONObject spent %d steps, want in (0, %d]", spent, maxSkillObjectScanSteps)
+		}
+	})
+
+	t.Run("zero budget fails closed immediately", func(t *testing.T) {
+		t.Parallel()
+		payload := []byte(`{"name":"read_file","args":{"Path":"/x/skills/foo/SKILL.md"}}`)
+		matchStart := strings.Index(string(payload), `"Path"`)
+		budget := 0
+		if _, _, ok := enclosingJSONObject(payload, matchStart, len(payload)-2, &budget); ok {
+			t.Fatal("enclosingJSONObject succeeded with zero budget")
+		}
+		if budget != 0 {
+			t.Fatalf("budget mutated from 0 to %d", budget)
+		}
+	})
+
+	t.Run("hasJSONObjectKeyStart handles valid and unclosed keys", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			raw  string
+			want bool
+		}{
+			{`{"key":1}`, true},
+			{"{ \t\n \"k\\\"v\" : 1}", true},
+			{`{"unclosed`, false},
+			{`{"no_colon"}`, false},
+			{`{123:4}`, false},
+			{`{`, false},
+		}
+		for _, tc := range cases {
+			got, steps := hasJSONObjectKeyStart([]byte(tc.raw), 0, len(tc.raw))
+			if got != tc.want {
+				t.Errorf("hasJSONObjectKeyStart(%q) = %v, want %v", tc.raw, got, tc.want)
+			}
+			if steps < 0 || steps > len(tc.raw) {
+				t.Errorf("hasJSONObjectKeyStart(%q) steps = %d, out of [0,%d]", tc.raw, steps, len(tc.raw))
+			}
+		}
+	})
+
+	t.Run("crafted DB with many unclosed prefixes respects DB scan budget", func(t *testing.T) {
+		t.Parallel()
+		sb := t.TempDir()
+		chunk := strings.Repeat(`{"a":`, 400) + `{"Path":"/x/skills/foo/SKILL.md"` + "\x00"
+		put(t, filepath.Join(sb, ".gemini", "antigravity-cli", "conversations", "crafted.db"), "SQLite format 3\x00"+strings.Repeat(chunk, 80), 0o600)
+		got, notes := CheckSkillLoaded(sb, []string{"foo"})
+		if len(got) != 0 || len(notes) != 0 {
+			t.Errorf("crafted DB got=%v notes=%v, want empty", got, notes)
 		}
 	})
 }

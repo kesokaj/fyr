@@ -270,14 +270,35 @@ print(json.dumps(out))
 		t.Errorf("redact_obj corpus parity drift:\nproject-audit: %#v\nfyr-audit:     %#v", res["proj_obj"], res["fyr_obj"])
 	}
 	projTexts, _ := res["proj_texts"].([]any)
+	fyrTexts, _ := res["fyr_texts"].([]any)
 	benign, _ := res["benign"].(string)
-	if len(projTexts) == 0 || projTexts[len(projTexts)-1] != benign {
-		t.Errorf("benign near-miss altered: got %#v, want %q", projTexts[len(projTexts)-1], benign)
+	if len(projTexts) == 0 {
+		t.Errorf("project-audit proj_texts empty; want benign tail %q", benign)
+	} else if projTexts[len(projTexts)-1] != benign {
+		t.Errorf("project-audit benign near-miss altered: got %#v, want %q", projTexts[len(projTexts)-1], benign)
 	}
-	redactedDump, _ := json.Marshal(map[string]any{"t": res["proj_texts"], "o": res["proj_obj"]})
-	for _, s := range res["raw_secrets"].([]any) {
-		if sec, _ := s.(string); sec != "" && strings.Contains(string(redactedDump), sec) {
-			t.Errorf("redaction corpus leaked raw secret %q in %s", sec, string(redactedDump))
+	if len(fyrTexts) == 0 {
+		t.Errorf("fyr-audit fyr_texts empty; want benign tail %q", benign)
+	} else if fyrTexts[len(fyrTexts)-1] != benign {
+		t.Errorf("fyr-audit benign near-miss altered: got %#v, want %q", fyrTexts[len(fyrTexts)-1], benign)
+	}
+	rawSecrets, ok := res["raw_secrets"].([]any)
+	if !ok || len(rawSecrets) == 0 {
+		t.Fatalf("missing or empty raw_secrets in redaction corpus output: %#v", res["raw_secrets"])
+	}
+	dumps := map[string]any{
+		"project-audit": map[string]any{"t": res["proj_texts"], "o": res["proj_obj"]},
+		"fyr-audit":     map[string]any{"t": res["fyr_texts"], "o": res["fyr_obj"]},
+	}
+	for label, payload := range dumps {
+		redactedDump, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal %s redacted dump: %v", label, err)
+		}
+		for _, s := range rawSecrets {
+			if sec, _ := s.(string); sec != "" && strings.Contains(string(redactedDump), sec) {
+				t.Errorf("%s redaction corpus leaked raw secret %q in %s", label, sec, string(redactedDump))
+			}
 		}
 	}
 }
