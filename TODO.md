@@ -23,6 +23,8 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-19 · [project/memory] Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)
+- 2026-12-19 · [project/memory] Avoid Stop-hook turn-end loops during background Go verification and add in-flight verify lock (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
 - 2026-12-19 · [project/procedure] Stage HEAD fyr check before self-hosted release gates and forbid mid-gate binary installs (PROPOSAL-2026-12-19-0000-dream-project-stage-head-fyr-check-before-self-h)
 - 2026-12-19 · [harness/skill] skills/fyr-release/SKILL.md (4fbb0358…) (PROPOSAL-2026-12-19-0000-dream-harness-skills-fyr-release-skill-md-4fbb03)
 - 2026-12-19 · [harness/procedure] Short-circuit empty bug queries and dereference annotated tags in review shard pre-flight (PROPOSAL-2026-12-19-0000-dream-harness-short-circuit-empty-bug-queries-an)
