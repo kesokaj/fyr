@@ -27,15 +27,16 @@ type Entry struct {
 
 // Store is an opaque database handle passed between internal/search and internal/hooks.
 type Store struct {
-	SQLDB             *sql.DB
-	Path              string
-	Raw               any
-	CloseFn           func() error
-	WithImmediateTxFn func(func() error) error
-	LookupFTSFn       func(string) ([]symgraph.FTSChunkHit, bool)
-	StoreFTSFn        func(string, []symgraph.FTSChunkHit)
-	ftsMu             sync.Mutex
-	ftsCache          map[string][]symgraph.FTSChunkHit
+	SQLDB                *sql.DB
+	Path                 string
+	Raw                  any
+	CloseFn              func() error
+	WithImmediateTxFn    func(func() error) error
+	WithImmediateTxCtxFn func(context.Context, func() error) error
+	LookupFTSFn          func(string) ([]symgraph.FTSChunkHit, bool)
+	StoreFTSFn           func(string, []symgraph.FTSChunkHit)
+	ftsMu                sync.Mutex
+	ftsCache             map[string][]symgraph.FTSChunkHit
 }
 
 // DB implements readledger.DBStore.
@@ -52,6 +53,20 @@ func (s *Store) WithImmediateTx(fn func() error) error {
 		return fn()
 	}
 	return s.WithImmediateTxFn(fn)
+}
+
+// WithImmediateTxCtx runs fn inside a context-aware BEGIN IMMEDIATE transaction.
+func (s *Store) WithImmediateTxCtx(ctx context.Context, fn func() error) error {
+	if s == nil {
+		return fn()
+	}
+	if s.WithImmediateTxCtxFn != nil {
+		return s.WithImmediateTxCtxFn(ctx, fn)
+	}
+	if s.WithImmediateTxFn != nil {
+		return s.WithImmediateTxFn(fn)
+	}
+	return fn()
 }
 
 // Close implements readledger.DBStore.

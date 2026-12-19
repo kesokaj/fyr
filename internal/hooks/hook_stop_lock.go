@@ -2,13 +2,11 @@ package hooks
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/trail"
@@ -17,6 +15,7 @@ import (
 const (
 	// VerifyLockRelPath is the workspace-relative path of the in-flight verify lock.
 	VerifyLockRelPath       = ".agents/scratch/verify.lock"
+	verifyLockFileName      = "verify.lock"
 	maxVerifyLockBytes      = 4096
 	verifyLockMaxAge        = 45 * time.Minute
 	verifyLockMaxFutureSkew = 5 * time.Minute
@@ -35,7 +34,12 @@ func verifyLockMatchesLiveRun(root, treeSHA string, now time.Time) bool {
 	if trail.CheckScratchNoSymlinks(root) != nil {
 		return false
 	}
-	doc, ok := readVerifyLockDoc(filepath.Join(root, filepath.FromSlash(VerifyLockRelPath)))
+	dirRoot, err := os.OpenRoot(filepath.Join(root, ".agents", "scratch"))
+	if err != nil {
+		return false
+	}
+	defer dirRoot.Close()
+	doc, ok := readVerifyLockDocFromRoot(dirRoot)
 	if !ok {
 		return false
 	}
@@ -48,12 +52,19 @@ func verifyLockMatchesLiveRun(root, treeSHA string, now time.Time) bool {
 	return verifyLockPIDAlive(doc.PID)
 }
 
-func readVerifyLockDoc(lockPath string) (verifyLockDoc, bool) {
-	f, err := trail.OpenRegular(lockPath)
+func readVerifyLockDocFromRoot(dirRoot *os.Root) (verifyLockDoc, bool) {
+	info, err := dirRoot.Lstat(verifyLockFileName)
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return verifyLockDoc{}, false
+	}
+	f, err := dirRoot.Open(verifyLockFileName)
 	if err != nil {
 		return verifyLockDoc{}, false
 	}
 	defer f.Close()
+	if !verifyLockFlockHeld(f) {
+		return verifyLockDoc{}, false
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxVerifyLockBytes+1))
 	if err != nil || len(data) == 0 || len(data) > maxVerifyLockBytes {
 		return verifyLockDoc{}, false
@@ -62,7 +73,7 @@ func readVerifyLockDoc(lockPath string) (verifyLockDoc, bool) {
 	if json.Unmarshal(data, &doc) != nil {
 		return verifyLockDoc{}, false
 	}
-	if doc.PID <= 0 || strings.TrimSpace(doc.TreeSHA256) == "" {
+	if doc.PID <= 1 || strings.TrimSpace(doc.TreeSHA256) == "" {
 		return verifyLockDoc{}, false
 	}
 	return doc, true
@@ -81,10 +92,10 @@ func verifyLockTimestampFresh(raw string, now time.Time) bool {
 }
 
 func verifyLockPIDAlive(pid int) bool {
-	if pid <= 0 {
+	if pid <= 1 {
 		return false
 	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	if !verifyLockSignalOwnedAlive(pid) {
 		return false
 	}
 	return !isVerifyLockPIDZombie(pid)

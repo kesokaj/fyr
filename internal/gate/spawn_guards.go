@@ -20,7 +20,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -38,8 +37,8 @@ var (
 	)
 	spawnAsWorkerRe = regexp.MustCompile(`(?i)\bas\s+a\s+worker\b`)
 	spawnWhoUserRe  = regexp.MustCompile(`(?i)\bwho\s*:\s*user\b`)
-	spawnOpenRowRe  = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])Open:`)
-	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}-[a-z0-9._-]+\b`)
+	spawnOpenRowRe  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_/-])(?:\*\*)?Open(?:\*\*)?\s*:`)
+	spawnPlanIDRe   = regexp.MustCompile(`\bPLAN-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:-[0-9]{4})?-[A-Za-z0-9._-]+\b`)
 	spawnReadlink   = os.Readlink
 )
 
@@ -126,38 +125,6 @@ func spawnCheckReleaseLocks(topRoot string) string {
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Sprintf("refused: cannot inspect .agents/scratch/%s: %v", name, err)
-		}
-	}
-	return ""
-}
-
-func spawnHumanOrReleaseReason(text string) string {
-	switch {
-	case spawnReleaseDirectiveRe.MatchString(text):
-		return "/fyr-release or git tag"
-	case spawnWhoUserRe.MatchString(text):
-		return "who: user"
-	case spawnOpenRowRe.MatchString(text):
-		return "Open: human-decision row"
-	default:
-		return ""
-	}
-}
-
-func spawnCheckHumanOrReleaseGuard(home, topRoot, kickoff string) string {
-	nonNever := stripNeverClauses(kickoff)
-	if reason := spawnHumanOrReleaseReason(nonNever); reason != "" {
-		return "kickoff targets " + reason
-	}
-	ids := spawnPlanIDRe.FindAllString(nonNever, -1)
-	if len(ids) == 0 {
-		return ""
-	}
-	for _, p := range spawnOpenPlans(home, topRoot) {
-		if slices.Contains(ids, p.ID) {
-			if reason := spawnHumanOrReleaseReason(spawnNextOpenPlanPhase(p.Body)); reason != "" {
-				return fmt.Sprintf("referenced open plan %s next open phase targets %s", p.ID, reason)
-			}
 		}
 	}
 	return ""
@@ -527,63 +494,6 @@ func spawnHashOneUntracked(topRoot, rel string, h io.Writer) {
 	}
 	defer f.Close()
 	_, _ = io.Copy(h, io.LimitReader(f, spawnMaxUntrackedHashBytes))
-}
-
-func spawnOpenPlans(home, topRoot string) []brain.Record {
-	recs, ok, err := brain.ReadScope(home, topRoot)
-	if err != nil || !ok {
-		return nil
-	}
-	var plans []brain.Record
-	for _, r := range recs {
-		if r.Kind == "plan" && r.Status == "open" {
-			plans = append(plans, r)
-		}
-	}
-	slices.SortFunc(plans, func(a, b brain.Record) int { return strings.Compare(a.ID, b.ID) })
-	return plans
-}
-
-func spawnPlanCheckboxDigest(home, topRoot string) string {
-	plans := spawnOpenPlans(home, topRoot)
-	if len(plans) == 0 {
-		return "none"
-	}
-	h := sha256.New()
-	for _, p := range plans {
-		for _, t := range spawnNonFenceLines(p.Body) {
-			if spawnIsCheckboxLine(t) {
-				_, _ = io.WriteString(h, p.ID+"|"+t+"\n")
-			}
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-func spawnNonFenceLines(body string) []string {
-	var out []string
-	var fenceChar byte
-	fenceLen := 0
-	for _, line := range strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fenceLen > 0 {
-			ch, n := kickoffFenceRun(trimmed)
-			if ch == fenceChar && n >= fenceLen && strings.TrimLeft(trimmed, string(fenceChar)) == "" {
-				fenceLen = 0
-			}
-			continue
-		}
-		if ch, n := kickoffFenceRun(trimmed); n >= 3 {
-			fenceChar, fenceLen = ch, n
-			continue
-		}
-		out = append(out, trimmed)
-	}
-	return out
-}
-
-func spawnIsCheckboxLine(trimmed string) bool {
-	return len(trimmed) >= 6 && (trimmed[0] == '-' || trimmed[0] == '*') && trimmed[1:3] == " [" && trimmed[4:6] == "] " && strings.ContainsRune(" xX-", rune(trimmed[3]))
 }
 
 func spawnHasControlChar(s string) bool {

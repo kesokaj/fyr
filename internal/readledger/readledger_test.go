@@ -1,6 +1,7 @@
 package readledger
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -19,15 +20,22 @@ type testSQLiteStore struct {
 func (s testSQLiteStore) DB() *sql.DB { return s.db }
 
 func (s testSQLiteStore) WithImmediateTx(fn func() error) error {
-	if _, err := s.db.Exec(`BEGIN IMMEDIATE`); err != nil {
+	return s.WithImmediateTxCtx(context.Background(), fn)
+}
+
+func (s testSQLiteStore) WithImmediateTxCtx(ctx context.Context, fn func() error) error {
+	if _, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		return err
 	}
 	if err := fn(); err != nil {
 		_, _ = s.db.Exec(`ROLLBACK`)
 		return err
 	}
-	_, err := s.db.Exec(`COMMIT`)
-	return err
+	if _, err := s.db.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = s.db.Exec(`ROLLBACK`)
+		return err
+	}
+	return nil
 }
 
 func (s testSQLiteStore) Close() { _ = s.db.Close() }

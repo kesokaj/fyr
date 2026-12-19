@@ -4,6 +4,8 @@
 
 ## 2026-12-19
 
+- 20:24 · [proposal] applied:d089853f: Block fyr continue auto-spawn when next plan phase or Kickoff requires who: user or /fyr-release (PROPOSAL-2026-12-19-0517-auto-project-block-fyr-continue-auto-spawn-when)
+- 20:24 · [proposal] applied:d089853f: Bound PreInvocation R3 pivot-seeding latency to stop turn-vet timeouts (PROPOSAL-2026-12-19-0517-auto-project-bound-preinvocation-r3-pivot-seedin)
 - 19:22 · [session] Handoff — 2026-12-19 — Triage cleanup and Wave 1 kickoff (HANDOFF-2026-12-19-1921-triage-cleanup-and-wave1-kickoff)
 - 19:21 · [proposal] rejected: Decouple real-home agy -p smoke verification from long-running fyr auto locks (PROPOSAL-2026-12-17-2111-auto-project-decouple-real-home-agy-p-smoke-veri)
 - 19:06 · [proposal] rejected: Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)

@@ -1,8 +1,11 @@
 package gate
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -11,6 +14,8 @@ import (
 // VerifyLockRelPath is the workspace-relative path of the in-flight verify lock
 // written while `fyr verify` runs so the Stop hook allows turn termination.
 const VerifyLockRelPath = ".agents/scratch/verify.lock"
+
+const verifyLockFileName = "verify.lock"
 
 // VerifyLock records an active `fyr verify` run bound to the current PID and
 // source tree digest.
@@ -35,11 +40,16 @@ func ensureVerifyLockNotSymlink(root string) error {
 	return nil
 }
 
+func verifyLockTempName() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("verify.lock.%d.%s", os.Getpid(), hex.EncodeToString(b[:])), nil
+}
+
 func acquireVerifyLock(root, treeSHA string, nowFn func() time.Time) (func(), error) {
 	if err := checkScratchNoSymlinks(root); err != nil {
-		return nil, err
-	}
-	if err := ensureVerifyLockNotSymlink(root); err != nil {
 		return nil, err
 	}
 	scratchDir := filepath.Join(root, ".agents", "scratch")
@@ -49,6 +59,63 @@ func acquireVerifyLock(root, treeSHA string, nowFn func() time.Time) (func(), er
 	if err := checkScratchNoSymlinks(root); err != nil {
 		return nil, err
 	}
+	dirRoot, err := os.OpenRoot(scratchDir)
+	if err != nil {
+		return nil, err
+	}
+	f, ownedInfo, err := createAndPlaceVerifyLock(root, scratchDir, dirRoot, treeSHA, nowFn)
+	if err != nil {
+		_ = dirRoot.Close()
+		return nil, err
+	}
+	return func() { releaseOwnedVerifyLock(dirRoot, f, ownedInfo) }, nil
+}
+
+func createAndPlaceVerifyLock(root, scratchDir string, dirRoot *os.Root, treeSHA string, nowFn func() time.Time) (*os.File, os.FileInfo, error) {
+	if info, err := dirRoot.Lstat(verifyLockFileName); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return nil, nil, refusef("verify lock path %s is not a regular file", VerifyLockRelPath)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, nil, err
+	}
+	tmpName, err := verifyLockTempName()
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := dirRoot.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, nil, refusef("create verify lock temp: %v", err)
+	}
+	fail := func(err error) (*os.File, os.FileInfo, error) {
+		unlockVerifyFile(f)
+		_ = f.Close()
+		_ = dirRoot.Remove(tmpName)
+		return nil, nil, err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if held, err := lockVerifyFile(f); err != nil || !held {
+		return fail(refusef("lock verify temp file: %v", err))
+	}
+	if err := writeVerifyLockPayload(f, treeSHA, nowFn); err != nil {
+		return fail(err)
+	}
+	ownedInfo, err := f.Stat()
+	if err != nil || !ownedInfo.Mode().IsRegular() {
+		return fail(refusef("stat verify lock temp: %v", err))
+	}
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(filepath.Join(scratchDir, tmpName), filepath.Join(scratchDir, verifyLockFileName)); err != nil {
+		return fail(err)
+	}
+	return f, ownedInfo, nil
+}
+
+func writeVerifyLockPayload(f *os.File, treeSHA string, nowFn func() time.Time) error {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
@@ -58,61 +125,33 @@ func acquireVerifyLock(root, treeSHA string, nowFn func() time.Time) (func(), er
 		StartedAt:  nowFn().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	lockPath := filepath.Join(root, filepath.FromSlash(VerifyLockRelPath))
-	ownedInfo, err := writeVerifyLockTemp(root, scratchDir, lockPath, append(data, '\n'))
-	if err != nil {
-		return nil, err
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		return err
 	}
-	return func() { releaseOwnedVerifyLock(root, lockPath, ownedInfo) }, nil
+	return f.Sync()
 }
 
-func writeVerifyLockTemp(root, scratchDir, lockPath string, data []byte) (os.FileInfo, error) {
-	tmp, err := os.CreateTemp(scratchDir, "verify.lock.*")
-	if err != nil {
-		return nil, err
-	}
-	tmpName := tmp.Name()
-	cleanup := func() { _ = tmp.Close(); _ = os.Remove(tmpName) }
-	if err := tmp.Chmod(0o600); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return nil, err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return nil, err
-	}
-	ownedInfo, err := os.Lstat(tmpName)
-	if err != nil {
-		_ = os.Remove(tmpName)
-		return nil, err
-	}
-	if err := ensureVerifyLockNotSymlink(root); err != nil {
-		_ = os.Remove(tmpName)
-		return nil, err
-	}
-	if err := os.Rename(tmpName, lockPath); err != nil {
-		_ = os.Remove(tmpName)
-		return nil, err
-	}
-	return ownedInfo, nil
-}
-
-func releaseOwnedVerifyLock(root, lockPath string, ownedInfo os.FileInfo) {
-	if checkScratchNoSymlinks(root) != nil {
+func releaseOwnedVerifyLock(dirRoot *os.Root, f *os.File, ownedInfo os.FileInfo) {
+	defer func() {
+		unlockVerifyFile(f)
+		if f != nil {
+			_ = f.Close()
+		}
+		if dirRoot != nil {
+			_ = dirRoot.Close()
+		}
+	}()
+	if dirRoot == nil || ownedInfo == nil {
 		return
 	}
-	curInfo, err := os.Lstat(lockPath)
+	curInfo, err := dirRoot.Lstat(verifyLockFileName)
 	if err != nil || curInfo.Mode()&os.ModeSymlink != 0 || !curInfo.Mode().IsRegular() {
 		return
 	}
 	if !os.SameFile(ownedInfo, curInfo) {
 		return
 	}
-	_ = os.Remove(lockPath)
+	_ = dirRoot.Remove(verifyLockFileName)
 }

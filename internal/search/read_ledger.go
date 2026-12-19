@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -26,7 +27,10 @@ type storeLedgerAdapter struct{ *store }
 
 func (a storeLedgerAdapter) DB() *sql.DB                           { return a.db }
 func (a storeLedgerAdapter) WithImmediateTx(fn func() error) error { return a.withImmediateTx(fn) }
-func (a storeLedgerAdapter) Close()                                { _ = a.close() }
+func (a storeLedgerAdapter) WithImmediateTxCtx(ctx context.Context, fn func() error) error {
+	return a.withImmediateTxCtx(ctx, fn)
+}
+func (a storeLedgerAdapter) Close() { _ = a.close() }
 
 func ledgerHooks() readledger.Hooks {
 	return readledger.Hooks{

@@ -74,13 +74,14 @@ func wrapHookStore(st *store) *hooks.Store {
 		return nil
 	}
 	return &hooks.Store{
-		SQLDB:             st.db,
-		Path:              st.path,
-		Raw:               st,
-		CloseFn:           st.close,
-		WithImmediateTxFn: st.withImmediateTx,
-		LookupFTSFn:       st.lookupFTSTurnCache,
-		StoreFTSFn:        st.storeFTSTurnCache,
+		SQLDB:                st.db,
+		Path:                 st.path,
+		Raw:                  st,
+		CloseFn:              st.close,
+		WithImmediateTxFn:    st.withImmediateTx,
+		WithImmediateTxCtxFn: st.withImmediateTxCtx,
+		LookupFTSFn:          st.lookupFTSTurnCache,
+		StoreFTSFn:           st.storeFTSTurnCache,
 	}
 }
 

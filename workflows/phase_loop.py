@@ -544,12 +544,13 @@ def _worker_cli_flags(s, cfg):
 def _judge_and_worker_cli_flags(s, cfg):
     out = []
     if s["judge_criterion"] and cfg["cross_family"] and not _intent_active(s, cfg):
+        redacted_crit = _wf.redact_text(s["judge_criterion"])
         eff_panel = _opt_bool_override(s.get("judge_panel"), _wf.as_bool(cfg.get("judge_panel"), False))
         if eff_panel:
             eff_consensus = _validate_panel_consensus(s.get("panel_consensus"), _validate_panel_consensus(cfg.get("panel_consensus"), "2/3"))
-            out += ["--judge", s["judge_criterion"], "--judge-panel", "--panel-consensus", eff_consensus]
+            out += ["--judge", redacted_crit, "--judge-panel", "--panel-consensus", eff_consensus]
         else:
-            out += ["--judge", s["judge_criterion"]] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
+            out += ["--judge", redacted_crit] + (["--judge-model", cfg["judge_model"]] if cfg["judge_model"] and _MODEL_ID_RE.match(cfg["judge_model"]) else [])
     return out + _worker_cli_flags(s, cfg)
 
 async def _run_fyr_gate(s, branch, round_num, cfg):

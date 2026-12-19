@@ -399,6 +399,21 @@ try:
     pre_body = open(big_pre, encoding="utf-8").read()
     assert secret_tok not in pre_body and "[REDACTED]" in pre_body and "[TRUNCATED:" in pre_body
     assert os.stat(big_pre).st_size <= 4096
+    # Quoted secret straddling the truncation boundary (cap) must be redacted BEFORE slicing, never leaked as a partial prefix.
+    straddle = os.path.join(adir, "reviewer-straddle.md")
+    banner_len = len(wf._mod_artifacts._TRUNCATED_SCRUB_BANNER.encode("utf-8"))
+    cap = 4096 - banner_len
+    key_lbl = "api" + "_key="
+    straddle_val = "SuperSecretBoundaryValue9876543210"
+    pad_len = cap - len(key_lbl) - 12
+    with open(straddle, "wb") as fh:
+        fh.write(b"a" * (pad_len - 1) + b" ")
+        fh.write((key_lbl + '"' + straddle_val + '"\n').encode("utf-8"))
+        fh.write(b"z" * 1000)
+    _in_dir(ws, lambda: wf.scrub_artifact_file(".agents/scratch/agents/reviewer-straddle.md"))
+    straddle_body = open(straddle, encoding="utf-8").read()
+    assert "SuperSecret" not in straddle_body and straddle_val not in straddle_body, f"boundary-straddling secret leaked: {straddle_body[-180:]!r}"
+    assert "[TRUNCATED:" in straddle_body and os.stat(straddle).st_size <= 4096
     assert [f for f in os.listdir(adir) if f.endswith(".tmp")] == []
 finally:
     wf._mod_artifacts._MAX_ARTIFACT_SCRUB_BYTES = orig_cap

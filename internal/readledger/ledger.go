@@ -69,6 +69,10 @@ type DBStore interface {
 	Close()
 }
 
+type immediateTxCtxStore interface {
+	WithImmediateTxCtx(ctx context.Context, fn func() error) error
+}
+
 // Hooks injects caller-owned store resolution, symbol skeletons, notice formatting, and clock.
 type Hooks struct {
 	OpenSessionStore func(sessionDir, home string) (DBStore, string, error)
@@ -217,6 +221,25 @@ func UpsertCapsulePivotsTx(st DBStore, nowFn func() time.Time, conversationID st
 	return UpsertCapsulePivotsTxCtx(context.Background(), st, nowFn, conversationID, turnNum, pivots)
 }
 
+func runImmediateTxCtx(ctx context.Context, st DBStore, fn func() error) error {
+	if ctxStore, ok := st.(immediateTxCtxStore); ok {
+		return ctxStore.WithImmediateTxCtx(ctx, fn)
+	}
+	return st.WithImmediateTx(fn)
+}
+
+func upsertResolvedPivotsCtx(ctx context.Context, db *sql.DB, convID string, genID, turnNum int, now int64, pivots []ResolvedCapsulePivot) error {
+	for _, p := range pivots {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := upsertStampCtx(ctx, db, convID, genID, p.Resolved, p.Start, p.End, p.SumHex, turnNum, now); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
 // UpsertCapsulePivotsTxCtx atomically inserts pre-resolved capsule pivots into read_ledger, honoring ctx cancellation.
 func UpsertCapsulePivotsTxCtx(ctx context.Context, st DBStore, nowFn func() time.Time, conversationID string, turnNum int, pivots []ResolvedCapsulePivot) error {
 	if ctx == nil {
@@ -237,23 +260,9 @@ func UpsertCapsulePivotsTxCtx(ctx context.Context, st DBStore, nowFn func() time
 		turnNum = defTurn
 	}
 	now := hooksNow(nowFn).Unix()
-	tx, err := st.DB().BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for _, p := range pivots {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := upsertStampCtx(ctx, tx, conversationID, genID, p.Resolved, p.Start, p.End, p.SumHex, turnNum, now); err != nil {
-			return err
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return runImmediateTxCtx(ctx, st, func() error {
+		return upsertResolvedPivotsCtx(ctx, st.DB(), conversationID, genID, turnNum, now, pivots)
+	})
 }
 
 // CheckAndRecordReadInSession records or deduplicates a read in the session's ledger store

@@ -103,21 +103,28 @@ def _scrub_existing_artifact_fd(agents_fd, base_name, extra_patterns=()):
             return False
         dev_ino = (st.st_dev, st.st_ino)
         oversized = st.st_size > _MAX_ARTIFACT_SCRUB_BYTES
-        existing_raw = _read_fd_bounded(ex_fd, _MAX_ARTIFACT_SCRUB_BYTES + 1)
+        read_limit = (_MAX_ARTIFACT_SCRUB_BYTES + 4096) if oversized else (_MAX_ARTIFACT_SCRUB_BYTES + 1)
+        existing_raw = _read_fd_bounded(ex_fd, read_limit)
         if len(existing_raw) > _MAX_ARTIFACT_SCRUB_BYTES:
             oversized = True
     finally:
         os.close(ex_fd)
     banner_bytes = len(_TRUNCATED_SCRUB_BANNER.encode("utf-8"))
     cap = max(0, _MAX_ARTIFACT_SCRUB_BYTES - banner_bytes)
-    if oversized:
-        existing_raw = existing_raw[:cap]
     raw_text = existing_raw.decode("utf-8", errors="replace")
     scrubbed = redact_text(raw_text, extra_patterns)
     if oversized:
         scrubbed_b = scrubbed.rstrip("\r\n").encode("utf-8")
         if len(scrubbed_b) > cap:
-            scrubbed = scrubbed_b[:cap].decode("utf-8", errors="ignore")
+            cut = scrubbed_b[:cap]
+            nl = cut.rfind(b"\n")
+            if nl > 0 and cap - nl <= 4096:
+                cut = cut[:nl]
+            else:
+                rb = cut.rfind(b"[REDACTED")
+                if rb >= 0 and b"]" not in cut[rb:]:
+                    cut = cut[:rb]
+            scrubbed = cut.decode("utf-8", errors="ignore").rstrip("\r\n")
         else:
             scrubbed = scrubbed_b.decode("utf-8")
         scrubbed += _TRUNCATED_SCRUB_BANNER

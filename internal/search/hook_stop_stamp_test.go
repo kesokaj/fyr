@@ -678,22 +678,61 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 
 	nowStr := time.Now().UTC().Format(time.RFC3339)
 
-	// 1. Must-pass: live PID + matching treeSha256 + fresh startedAt allows stop.
+	// 1. Must-pass: live PID + held exclusive flock + matching treeSha256 + fresh startedAt allows stop.
 	validLock, _ := json.Marshal(map[string]any{
 		"pid":        os.Getpid(),
 		"treeSha256": state.TreeSHA256,
 		"startedAt":  nowStr,
 	})
 	writeLock(t, append(validLock, '\n'))
+	heldFile, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open lock for flock: %v", err)
+	}
+	if err := syscall.Flock(int(heldFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = heldFile.Close()
+		t.Fatalf("flock verify.lock: %v", err)
+	}
 	if dec := runStop(t, "conv-lock-live"); dec.Decision != "allow" {
+		_ = syscall.Flock(int(heldFile.Fd()), syscall.LOCK_UN)
+		_ = heldFile.Close()
 		t.Fatalf("valid live verify.lock Stop = %+v, want allow", dec)
 	}
+	_ = syscall.Flock(int(heldFile.Fd()), syscall.LOCK_UN)
+	_ = heldFile.Close()
 
 	// 2. Must-fail cases: all must fail closed (continue + [VERIFY_STAMP]).
 	mustBlockCases := []struct {
 		name  string
 		setup func(t *testing.T)
 	}{
+		{
+			name:  "unflocked_stale_lock",
+			setup: func(t *testing.T) { writeLock(t, append(validLock, '\n')) },
+		},
+		{
+			name: "pid_one_init_eperm",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        1,
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  nowStr,
+				})
+				writeLock(t, b)
+				f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					_ = f.Close()
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+					_ = f.Close()
+				})
+			},
+		},
 		{
 			name:  "missing_lock",
 			setup: func(t *testing.T) { _ = os.Remove(lockPath) },

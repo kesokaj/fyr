@@ -144,7 +144,7 @@ def _pgroup_alive(pid):
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        return False
 
 
 async def _terminate_process_group(proc, grace_sec=_TERM_GRACE_SEC, wait_sec=_POST_KILL_WAIT_SEC):
@@ -283,7 +283,8 @@ async def _exec_agy_headless(
 ):
     prompt_cap = MAX_HEADLESS_PROMPT_BYTES if max_prompt_bytes is None else int(max_prompt_bytes)
     if len(prompt_text.encode("utf-8")) >= prompt_cap:
-        return None, "headless prompt exceeds 120 KiB safety cap"
+        cap_label = "120 KiB" if prompt_cap == MAX_HEADLESS_PROMPT_BYTES else f"{prompt_cap} B"
+        return None, f"headless prompt exceeds {cap_label} safety cap"
     if not isinstance(route, dict):
         return None, "invalid agy route"
     agy_bin = route.get("agy_bin")

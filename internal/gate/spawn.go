@@ -566,27 +566,3 @@ func spawnShortID(id string) string {
 	}
 	return id[:8]
 }
-
-func spawnNextOpenPlanPhase(body string) string {
-	var lines []string
-	hasOpen := false
-	for _, t := range spawnNonFenceLines(body) {
-		if strings.HasPrefix(t, "## ") || strings.HasPrefix(t, "### ") {
-			if hasOpen {
-				return strings.Join(lines, "\n")
-			}
-			lines = []string{t}
-			continue
-		}
-		if strings.HasPrefix(t, "- [ ] ") || strings.HasPrefix(t, "* [ ] ") {
-			hasOpen = true
-			lines = append(lines, t)
-		} else if !spawnIsCheckboxLine(t) {
-			lines = append(lines, t)
-		}
-	}
-	if hasOpen {
-		return strings.Join(lines, "\n")
-	}
-	return ""
-}
