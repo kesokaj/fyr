@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 13:01 · [release] Released v11.9.0 — opt-in DESIGN.md validation in fyr check, summary in fyr resume, /fyr-design skill and template, frontend/fyr-feature/verifier baseline wiring, and review/security hardening (CHANGE-2026-12-19-1301-release-v11-9-0)
 - 11:25 · [session] Opt-in DESIGN.md and UI Reference Baselines (HANDOFF-2026-12-19-1125-opt-in-design-md-and-ui-reference-baselines)
 - 08:01 · [dream] queued 2 proposals (order cli verb registration ahead of prd/doc verb prose and lease all verb ratchets) (PROPOSAL-2026-12-19-0801-dream-project-order-cli-verb-registration-ahead)
 - 07:08 · [dream] queued 3 proposals (redact untruncated inputs before utf-8 clamping and re-clamp after redaction) (PROPOSAL-2026-12-19-0708-dream-harness-redact-untruncated-inputs-before-u)
