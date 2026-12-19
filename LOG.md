@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 20:34 · [session] Handoff — 2026-12-19 — Wave 1 complete and Wave 2 kickoff (HANDOFF-2026-12-19-2034-wave1-complete-wave2-kickoff)
 - 20:24 · [proposal] applied:d089853f: Block fyr continue auto-spawn when next plan phase or Kickoff requires who: user or /fyr-release (PROPOSAL-2026-12-19-0517-auto-project-block-fyr-continue-auto-spawn-when)
 - 20:24 · [proposal] applied:d089853f: Bound PreInvocation R3 pivot-seeding latency to stop turn-vet timeouts (PROPOSAL-2026-12-19-0517-auto-project-bound-preinvocation-r3-pivot-seedin)
 - 19:22 · [session] Handoff — 2026-12-19 — Triage cleanup and Wave 1 kickoff (HANDOFF-2026-12-19-1921-triage-cleanup-and-wave1-kickoff)
