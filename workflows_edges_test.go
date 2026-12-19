@@ -3498,7 +3498,8 @@ with tempfile.TemporaryDirectory() as td:
     w2 = os.path.join(td, "w2"); os.makedirs(w2)
     lk2 = ns["_acquire_release_lock"](base_dir=w2, version="v1")
     lp2 = os.path.join(w2, ".agents", "scratch", "release.lock")
-    os.unlink(lp2); open(lp2, "w").write("other")
+    lp2_tmp = lp2 + ".swap"
+    open(lp2_tmp, "w").write("other"); os.replace(lp2_tmp, lp2)
     assert lk2["owned"] and ns["_release_release_lock"](lk2) is False and open(lp2).read() == "other"
     w3 = os.path.join(td, "w3"); os.makedirs(os.path.join(w3, ".agents", "scratch", "release.lock"))
     lk3 = ns["_acquire_release_lock"](base_dir=w3, version="v1")

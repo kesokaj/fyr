@@ -69,7 +69,12 @@ func TestRecordBodyFileAndOut(t *testing.T) {
 	if b, err := os.ReadFile(absOut); err != nil || string(b) != edited {
 		t.Fatalf("after edit --body-file, get --out = %q (%v), want %q", string(b), err, edited)
 	}
-	oldFi, err := os.Lstat(absOut)
+	oldF, err := os.Open(absOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldF.Close()
+	oldFi, err := oldF.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}

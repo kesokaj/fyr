@@ -2053,9 +2053,10 @@ async def _swap_exec_fyr_json(cli_args, cfg, isolate_git_config=True):
     idx = cli_args.index("--intent-file")
     rel = cli_args[idx + 1]
     swapped_rel.append(rel)
-    os.unlink(rel)
-    with open(rel, "w", encoding="utf-8") as fh:
+    swap_tmp = rel + ".swap"
+    with open(swap_tmp, "w", encoding="utf-8") as fh:
         fh.write("SWAPPED_DIFFERENT_INODE\n")
+    os.replace(swap_tmp, rel)
     return {"ok": True, "verdict": "ALIGNED", "summary": "aligned"}, 0, ""
 
 ns["_exec_fyr_json"] = _swap_exec_fyr_json
