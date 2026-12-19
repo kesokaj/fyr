@@ -23,6 +23,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-19 · [project/proposal] Graduate fyr verify -race contention sizing and Go-only verify.stamp rules into GUIDE-testing (PROPOSAL-2026-12-19-0318-auto-project-graduate-fyr-verify-race-contention)
+- 2026-12-19 · [project/proposal] Codify go 1.24.4 no-toolchain pin and GO-2026-5024 wontfix rationale in ADR-029 and go.mod test (PROPOSAL-2026-12-19-0318-auto-project-codify-go-1-24-4-no-toolchain-pin-a)
+- 2026-12-19 · [harness/proposal] Graduate /fyr-swarm 1-2 package slice budget and 96 KiB judge fallback into fyr-swarm skill (PROPOSAL-2026-12-19-0318-auto-harness-graduate-fyr-swarm-1-2-package-slic)
+- 2026-12-19 · [harness/proposal] Add 15-call cold-reader blueprint traceability checklist to fyr-feature references (PROPOSAL-2026-12-19-0318-auto-harness-add-15-call-cold-reader-blueprint-t)
 - 2026-12-19 · [project/memory] Smoke-test judge-panel edits live via isolated scratch --home and cross-subfamily fallback (PROPOSAL-2026-12-19-0307-dream-project-smoke-test-judge-panel-edits-live)
 - 2026-12-19 · [project/memory] Avoid Stop-hook turn-end loops during background Go verification and add in-flight verify lock (PROPOSAL-2026-12-19-0307-dream-project-avoid-stop-hook-turn-end-loops-dur)
 - 2026-12-19 · [project/procedure] Stage HEAD fyr check before self-hosted release gates and forbid mid-gate binary installs (PROPOSAL-2026-12-19-0000-dream-project-stage-head-fyr-check-before-self-h)
