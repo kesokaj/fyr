@@ -4,6 +4,7 @@
 
 ## 2026-12-19
 
+- 23:11 · [session] Handoff — 2026-12-19 — Wave 2 complete and Wave 3 kickoff (HANDOFF-2026-12-19-2310-wave2-complete-wave3-kickoff)
 - 23:00 · [proposal] applied:39fe9b76: Exclude fyr resume memory listings from SessionDigest Decisions and Errors extraction (PROPOSAL-2026-12-19-0811-auto-harness-exclude-fyr-resume-memory-listings)
 - 23:00 · [proposal] applied:39fe9b76: Scope retro-lite transcript selection to target workspace root and reconcile auto.proposals_written (PROPOSAL-2026-12-19-0811-auto-harness-scope-retro-lite-transcript-selecti)
 - 23:00 · [proposal] applied:90d6b5a5: Eliminate judge denied_actions tool attempts via no-tool mode and pre-bundled AST contracts (PROPOSAL-2026-12-19-0811-auto-harness-eliminate-judge-denied-actions-tool)
