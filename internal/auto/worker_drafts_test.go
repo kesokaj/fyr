@@ -309,3 +309,49 @@ func TestWorkerDraftsTestFileHasNoSecretPatterns(t *testing.T) {
 		t.Errorf("worker_drafts_test.go matched a multi-line secret pattern")
 	}
 }
+
+func TestCollectAutoDraftsAccumulatesProposalsWritten(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	root := initGitRepo(t)
+	now := time.Date(2026, 12, 19, 11, 0, 0, 0, time.UTC)
+	r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+
+	writeDrafts := func(name, content string) isolate.WorkerResult {
+		t.Helper()
+		d := filepath.Join(isolate.Root(home, "sandbox"), "drafts", name)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, "auto-drafts.jsonl"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return isolate.WorkerResult{Name: name, Verdict: "PASS", Drafts: 1, DraftsDir: d}
+	}
+
+	res1 := writeDrafts("run-a", strings.Join([]string{
+		`{"kind":"proposal","target":"project","title":"Alpha proposal","body":"Details A."}`,
+		`{"kind":"finding","body":"Non-proposal finding"}`,
+		`{"kind":"proposal","target":"bad","title":"Rejected","body":"No."}`,
+	}, "\n")+"\n")
+	_, _, st1, err := r.collectAutoDrafts(root, "run-a", ClassRetroLite, res1)
+	if err != nil {
+		t.Fatalf("collectAutoDrafts run-a: %v", err)
+	}
+	if st1.proposalsWritten != 1 || r.proposalsWritten != 1 {
+		t.Fatalf("after run-a: stats.proposalsWritten=%d r.proposalsWritten=%d, want 1/1", st1.proposalsWritten, r.proposalsWritten)
+	}
+
+	res2 := writeDrafts("run-b", strings.Join([]string{
+		`{"kind":"proposal","target":"harness","title":"Beta proposal","body":"Details B."}`,
+		`{"kind":"proposal","target":"project","title":"Alpha proposal","body":"Dup of A."}`,
+	}, "\n")+"\n")
+	_, _, st2, err := r.collectAutoDrafts(root, "run-b", ClassRetroLite, res2)
+	if err != nil {
+		t.Fatalf("collectAutoDrafts run-b: %v", err)
+	}
+	if st2.proposalsWritten != 1 || r.proposalsWritten != 2 {
+		t.Fatalf("after run-b: stats.proposalsWritten=%d r.proposalsWritten=%d, want 1/2", st2.proposalsWritten, r.proposalsWritten)
+	}
+}

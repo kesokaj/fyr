@@ -2,8 +2,10 @@ package auto
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -356,4 +358,233 @@ func (r *run) redactedDailyDigest() string {
 		return ""
 	}
 	return marshalRedactedJSON(func() (any, error) { return d, nil })
+}
+
+var (
+	memoryIndexLineRe = regexp.MustCompile(`^-\s+[a-z0-9][a-z0-9-]*\s+\((?:semantic|procedural|episodic|user|feedback|project|reference),\s*[0-9]+\.[0-9]{2}\)(?:\s+\[global\])?\s+(?:—|--)\s+`)
+	recordListLineRe  = regexp.MustCompile(`^(?:global:)?(?:ADR|BUG|CHANGE|DEPLOY|FEEDBACK|GUIDE|HANDOFF|MEMORY|PLAN|PROPOSAL|RESEARCH|REVIEW|SPEC|TEST)-[A-Za-z0-9_-]+\s+(?:adr|bug|change|deploy|feedback|guide|handoff|memory|plan|proposal|research|review|spec|testing)\s+(?:open|closed|current|queued|accepted|superseded|retired|graduated|draft|rejected|applied:\S+|-)\s+\d{4}-\d{2}-\d{2}\s+`)
+	memoryFooterRe    = regexp.MustCompile(`^\(…\s+\d+\s+more:\s+fyr record list\b`)
+)
+
+type pendingToolCall struct{ name, cmd string }
+
+func (w *digestWalker) consumePendingTool(stepTool, stepCmd string) (string, string) {
+	if len(w.pendingTools) == 0 {
+		return stepTool, stepCmd
+	}
+	head := w.pendingTools[0]
+	if stepTool == "" || strings.EqualFold(head.name, stepTool) {
+		w.pendingTools = w.pendingTools[1:]
+		return cmp.Or(stepTool, head.name), cmp.Or(stepCmd, head.cmd)
+	}
+	return stepTool, stepCmd
+}
+
+func extractToolCallCommand(m map[string]any) string { return extractCommandFromMap(m, 0) }
+
+func extractCommandFromMap(m map[string]any, depth int) string {
+	if depth > 4 || len(m) == 0 {
+		return ""
+	}
+	if cmd := firstString(m, "CommandLine", "command_line", "command", "cmd"); cmd != "" {
+		return cmd
+	}
+	for _, k := range []string{"args", "arguments", "input", "function"} {
+		if cmd := extractCommandFromValue(m[k], depth+1); cmd != "" {
+			return cmd
+		}
+	}
+	return ""
+}
+
+func extractCommandFromValue(v any, depth int) string {
+	switch x := v.(type) {
+	case map[string]any:
+		return extractCommandFromMap(x, depth)
+	case string:
+		var sub map[string]any
+		if strings.HasPrefix(strings.TrimSpace(x), "{") && json.Unmarshal([]byte(x), &sub) == nil {
+			return extractCommandFromMap(sub, depth)
+		}
+	}
+	return ""
+}
+
+func hasNonZeroCommandExit(content string) bool {
+	return nonZeroExitRe.MatchString(strings.ToLower(content))
+}
+
+func isFyrListingCommand(cmd string) bool {
+	if strings.TrimSpace(cmd) == "" {
+		return false
+	}
+	sawListing := false
+	for _, seg := range splitShellSegments(cmd) {
+		s := strings.TrimSpace(seg)
+		if s == "" {
+			continue
+		}
+		if isFyrListingSegment(s) {
+			sawListing = true
+		} else if !isBenignShellSegment(s) {
+			return false
+		}
+	}
+	return sawListing
+}
+
+func splitShellSegments(cmd string) []string {
+	var out []string
+	var cur strings.Builder
+	var quote byte
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if quote != 0 {
+			cur.WriteByte(c)
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quote = c
+			cur.WriteByte(c)
+			continue
+		}
+		if adv := shellSepLen(cmd, i); adv > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+			i += adv - 1
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	return append(out, cur.String())
+}
+
+func shellSepLen(s string, i int) int {
+	if s[i] == ';' || s[i] == '\n' {
+		return 1
+	}
+	if (s[i] == '&' || s[i] == '|') && i+1 < len(s) && s[i+1] == s[i] {
+		return 2
+	}
+	if s[i] == '|' {
+		return 1
+	}
+	return 0
+}
+
+func isBenignShellSegment(seg string) bool {
+	fields := strings.Fields(seg)
+	if len(fields) == 0 {
+		return true
+	}
+	switch fields[0] {
+	case "cd", "export", "env", "head", "tail", "cat", "wc", "sed", "grep", "rg", "jq", "tee", "sort", "cut", "awk", "true":
+		return true
+	}
+	return false
+}
+
+func isFyrListingSegment(seg string) bool {
+	fields := strings.Fields(seg)
+	for len(fields) > 0 && !strings.HasPrefix(fields[0], "-") && strings.Contains(fields[0], "=") {
+		fields = fields[1:]
+	}
+	rest, ok := stripFyrInvocation(fields)
+	if !ok {
+		return false
+	}
+	verb, tail := nextNonFlagArg(rest)
+	switch verb {
+	case "resume":
+		return true
+	case "memory":
+		sub, _ := nextNonFlagArg(tail)
+		return sub == "show"
+	case "record":
+		sub, _ := nextNonFlagArg(tail)
+		return sub == "list"
+	}
+	return false
+}
+
+func stripFyrInvocation(fields []string) ([]string, bool) {
+	if len(fields) == 0 {
+		return nil, false
+	}
+	if fields[0] == "fyr" || strings.HasSuffix(fields[0], "/fyr") {
+		return fields[1:], true
+	}
+	if len(fields) >= 3 && fields[0] == "go" && fields[1] == "run" &&
+		(fields[2] == "./cmd/fyr" || strings.HasSuffix(fields[2], "/cmd/fyr")) {
+		return fields[3:], true
+	}
+	return nil, false
+}
+
+func nextNonFlagArg(fields []string) (string, []string) {
+	for i := 0; i < len(fields); i++ {
+		tok := fields[i]
+		if !strings.HasPrefix(tok, "-") {
+			return tok, fields[i+1:]
+		}
+		if (tok == "-C" || tok == "--home" || tok == "--dir") && i+1 < len(fields) {
+			i++
+		}
+	}
+	return "", nil
+}
+
+func skipResumeSection(lines []string, idx int) (int, bool) {
+	heading := strings.TrimSpace(lines[idx])
+	kind := resumeHeadingKind(heading)
+	if kind == 0 {
+		return idx, false
+	}
+	if kind == 2 {
+		for j := idx + 1; j < len(lines); j++ {
+			if isResumeBoundaryLine(lines[j]) {
+				break
+			}
+			if resumeHeadingKind(lines[j]) > 0 {
+				return j - 1, true
+			}
+		}
+	}
+	for j := idx + 1; j < len(lines); j++ {
+		t := strings.TrimSpace(lines[j])
+		if t == "" || isResumeBoundaryLine(t) || strings.HasPrefix(t, "# ") || strings.HasPrefix(t, "## ") {
+			return j - 1, true
+		}
+	}
+	return len(lines) - 1, true
+}
+
+func resumeHeadingKind(line string) int {
+	switch strings.ToLower(strings.TrimSpace(line)) {
+	case "## memory", "## open records", "## daily health & auto actions":
+		return 1
+	case "## recent changes", "## newest handoff", "## open plans", "## todo.md now", "## agents.md":
+		return 2
+	}
+	return 0
+}
+
+func isResumeBoundaryLine(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return false
+	}
+	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
+		return true
+	}
+	low := strings.ToLower(t)
+	return isToolMetadataLine(low) || isCommandExitLine(low) || isPromptMetaTagLine(low)
+}
+
+func isListingOutputLine(text string) bool {
+	t := strings.TrimSpace(text)
+	return memoryIndexLineRe.MatchString(t) || recordListLineRe.MatchString(t) || memoryFooterRe.MatchString(t)
 }

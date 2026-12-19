@@ -111,6 +111,11 @@ func walkDigestLines(raw string, fn func(string)) {
 			i = next
 			continue
 		}
+		if next, skipped := skipResumeSection(lines, i); skipped {
+			inShowingLines = false
+			i = next
+			continue
+		}
 		if inShowingLines && isNumberedFileLine(line) {
 			continue
 		}
@@ -125,12 +130,13 @@ type transcriptStep struct {
 	content   string
 	rawJSON   bool
 	stepTool  string
-	callTools []string
+	stepCmd   string
+	callTools []pendingToolCall
 }
 
 type digestWalker struct {
 	d            SessionDigest
-	pendingTools []string
+	pendingTools []pendingToolCall
 }
 
 func (w *digestWalker) ingestLine(line string) {
@@ -171,7 +177,7 @@ func redactStepContent(st transcriptStep, line string) string {
 
 func (w *digestWalker) recordStepActions(st transcriptStep) {
 	for _, tc := range st.callTools {
-		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(tc), 6, 160)
+		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(tc.name), 6, 160)
 	}
 	if st.stepTool != "" {
 		w.d.Actions = appendUniqueBounded(w.d.Actions, redact.Redact(st.stepTool), 6, 160)
@@ -182,19 +188,14 @@ func (w *digestWalker) skipToolResultStep(st transcriptStep) bool {
 	if !isToolResultRole(st.role) {
 		return false
 	}
-	toolName := st.stepTool
-	if len(w.pendingTools) > 0 {
-		if toolName == "" {
-			toolName = w.pendingTools[0]
-			w.pendingTools = w.pendingTools[1:]
-		} else if strings.EqualFold(w.pendingTools[0], toolName) {
-			w.pendingTools = w.pendingTools[1:]
-		}
-	}
+	toolName, toolCmd := w.consumePendingTool(st.stepTool, st.stepCmd)
 	if st.status == "ERROR" || isToolExecutionError(st.content) {
 		return false
 	}
 	if strings.EqualFold(toolName, "read_file") {
+		return true
+	}
+	if isFyrListingCommand(toolCmd) && !hasNonZeroCommandExit(st.content) {
 		return true
 	}
 	return toolName == "" && hasShowingLinesBody(st.content)
@@ -206,7 +207,7 @@ func (d *SessionDigest) ingestText(role, status, raw string) {
 		return
 	}
 	low := strings.ToLower(text)
-	if isNoiseMetadataLine(low) {
+	if isNoiseMetadataLine(low) || isListingOutputLine(text) {
 		return
 	}
 	capped := trail.TruncateUTF8(text, 320)
@@ -240,6 +241,7 @@ func parseTranscriptStep(line string) transcriptStep {
 		status:    strings.ToUpper(firstString(m, "status")),
 		content:   firstString(m, "content", "text", "msg", "prompt", "response"),
 		stepTool:  firstString(m, "tool"),
+		stepCmd:   extractToolCallCommand(m),
 		callTools: extractCallTools(m["tool_calls"]),
 	}
 	if st.content == "" {
@@ -249,16 +251,16 @@ func parseTranscriptStep(line string) transcriptStep {
 	return st
 }
 
-func extractCallTools(raw any) []string {
+func extractCallTools(raw any) []pendingToolCall {
 	tcs, ok := raw.([]any)
 	if !ok {
 		return nil
 	}
-	var tools []string
+	var tools []pendingToolCall
 	for _, rawTC := range tcs {
 		if tm, ok := rawTC.(map[string]any); ok {
 			if name := firstString(tm, "name", "tool"); name != "" {
-				tools = append(tools, name)
+				tools = append(tools, pendingToolCall{name: name, cmd: extractToolCallCommand(tm)})
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -138,20 +139,40 @@ func (r *run) conversationsSinceCutoff(root string, since, cutoff time.Time) []c
 		if h == "" {
 			continue
 		}
-		if agy, err := r.o.resolvedPorts().readAgyConversations(h, root, since, cutoff); err == nil {
-			for _, a := range agy {
-				if !seen[a.ID] && strings.TrimSpace(a.Text) != "" && !isSelfReferentialLog(a.Text) {
-					seen[a.ID] = true
-					out = append(out, convSource{label: "antigravity " + a.ID, text: redact.Redact(a.Text)})
-				}
-			}
-		}
-		out = appendDirConversations(out, seen, h, root, since, cutoff)
+		out = r.appendHomeConversations(out, seen, h, root, since, cutoff)
 	}
 	if r.sweepCache != nil && r.sweepCache.root == root {
 		r.sweepCache.convs[makeConvCacheKey(since, cutoff)] = slices.Clone(out)
 	}
 	return out
+}
+
+func (r *run) appendHomeConversations(out []convSource, seen map[string]bool, h, root string, since, cutoff time.Time) []convSource {
+	ports := r.o.resolvedPorts()
+	if ports.ReadAgyConversations != nil {
+		if agy, err := ports.ReadAgyConversations(h, root, since, cutoff); err == nil {
+			out = appendAgyConversations(out, seen, agy)
+			if hasConversationSummariesDB(h) {
+				return out
+			}
+		}
+	}
+	return appendDirConversations(out, seen, h, root, since, cutoff)
+}
+
+func appendAgyConversations(out []convSource, seen map[string]bool, agy []AgyConversation) []convSource {
+	for _, a := range agy {
+		if !seen[a.ID] && strings.TrimSpace(a.Text) != "" && !isSelfReferentialLog(a.Text) {
+			seen[a.ID] = true
+			out = append(out, convSource{label: "antigravity " + a.ID, text: redact.Redact(a.Text)})
+		}
+	}
+	return out
+}
+
+func hasConversationSummariesDB(home string) bool {
+	info, err := os.Lstat(filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func isSelfReferentialLog(raw string) bool {
@@ -212,7 +233,126 @@ func readFileMentionsRoot(path, root string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	return s, textMentionsPath(s, root)
+	return s, transcriptMatchesRoot(s, root)
+}
+
+func transcriptMatchesRoot(text, root string) bool {
+	if primary := extractWorkspaceFromLines(text, true); primary != "" {
+		return workspaceMatchesRoot(primary, root)
+	}
+	return textMentionsPath(text, root)
+}
+
+func extractWorkspaceFromLines(text string, parseJSON bool) string {
+	expectBullet := false
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			expectBullet = false
+			continue
+		}
+		if p, next := extractWorkspaceLineStep(line, parseJSON, expectBullet); p != "" {
+			return p
+		} else {
+			expectBullet = next
+		}
+	}
+	return ""
+}
+
+func extractWorkspaceLineStep(line string, parseJSON, expectBullet bool) (string, bool) {
+	if expectBullet {
+		if rest, ok := strings.CutPrefix(line, "-"); ok {
+			if p := parseWorkspacePathToken(rest); p != "" {
+				return p, false
+			}
+		}
+	}
+	if parseJSON && strings.HasPrefix(line, "{") {
+		return extractWorkspaceFromJSONLine(line), false
+	}
+	return extractPlainWorkspaceLine(line)
+}
+
+func extractWorkspaceFromJSONLine(line string) string {
+	var obj map[string]any
+	if json.Unmarshal([]byte(line), &obj) != nil {
+		return ""
+	}
+	if p := findJSONWorkspaceInMap(obj, 0); p != "" {
+		return p
+	}
+	return extractWorkspaceFromJSONStrings(obj)
+}
+
+func findJSONWorkspacePath(v any, depth int) string {
+	if depth > 6 {
+		return ""
+	}
+	if m, ok := v.(map[string]any); ok {
+		return findJSONWorkspaceInMap(m, depth)
+	}
+	list, _ := v.([]any)
+	for _, elem := range list {
+		if p := findJSONWorkspacePath(elem, depth+1); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func findJSONWorkspaceInMap(m map[string]any, depth int) string {
+	for _, k := range []string{"workspace_paths", "workspacePaths"} {
+		if p := firstWorkspacePathFromJSON(m[k]); p != "" {
+			return p
+		}
+	}
+	for _, k := range []string{"metadata", "context", "session", "payload", "data", "args"} {
+		if p := findJSONWorkspacePath(m[k], depth+1); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
+func firstWorkspacePathFromJSON(raw any) string {
+	if s, ok := raw.(string); ok {
+		return parseWorkspacePathToken(s)
+	}
+	list, _ := raw.([]any)
+	for _, elem := range list {
+		if s, ok := elem.(string); ok {
+			if p := parseWorkspacePathToken(s); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func extractWorkspaceFromJSONStrings(obj map[string]any) string {
+	for _, k := range []string{"content", "text", "prompt", "msg", "system", "system_prompt"} {
+		if s, ok := obj[k].(string); ok {
+			if p := extractWorkspaceFromLines(s, false); p != "" {
+				return p
+			}
+		}
+	}
+	if msg, ok := obj["message"].(map[string]any); ok {
+		return extractWorkspaceFromJSONStrings(msg)
+	}
+	return ""
+}
+
+func extractPlainWorkspaceLine(line string) (string, bool) {
+	if rest, ok := recordFieldVal(line, "active workspaces:"); ok {
+		p := parseWorkspacePathToken(rest)
+		return p, p == ""
+	}
+	if rest, ok := recordFieldVal(line, "command working directory:", "project:"); ok {
+		return parseWorkspacePathToken(rest), false
+	}
+	return "", false
 }
 
 func readBoundedTranscriptFile(f *os.File, maxBytes int64) (string, error) {

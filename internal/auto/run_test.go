@@ -821,3 +821,46 @@ func TestAutoDailyGC(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordSweepRunPersistsProposalsWritten(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	root := initGitRepo(t)
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+
+	r := &run{
+		o: Options{Home: home, Now: func() time.Time { return now }},
+	}
+	draftsDir := filepath.Join(isolate.Root(home, "sandbox"), "drafts", "prop-run")
+	if err := os.MkdirAll(draftsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jsonl := strings.Join([]string{
+		`{"kind":"proposal","target":"project","title":"Persist count one","body":"Body 1."}`,
+		`{"kind":"proposal","target":"harness","title":"Persist count two","body":"Body 2."}`,
+		`{"kind":"finding","body":"Does not count as proposal"}`,
+		`{"kind":"proposal","target":"invalid","title":"Invalid","body":"Does not count."}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(draftsDir, "auto-drafts.jsonl"), []byte(jsonl), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := isolate.WorkerResult{Name: "prop-run", Verdict: "PASS", Drafts: 1, DraftsDir: draftsDir}
+	if _, _, _, err := r.collectAutoDrafts(root, "prop-run", ClassRetroLite, res); err != nil {
+		t.Fatalf("collectAutoDrafts: %v", err)
+	}
+	r.recordSweepRun(now, false, func(string) {})
+
+	s, err := metrics.Open(metrics.Path(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+	s.Close()
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("QueryBackgroundRuns = (%+v, %v), want 1 row", rows, err)
+	}
+	if rows[0].ProposalsWritten != 2 || rows[0].DraftsInvalid != 1 {
+		t.Fatalf("background_runs row = %+v, want ProposalsWritten=2 DraftsInvalid=1", rows[0])
+	}
+}

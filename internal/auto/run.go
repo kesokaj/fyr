@@ -3,8 +3,11 @@ package auto
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -198,6 +201,7 @@ func (r *run) recordSweepRun(start time.Time, extraFail bool, say func(string)) 
 		HaltReason:        haltReason,
 		DurationMS:        max(int64(0), r.o.now().Sub(start).Milliseconds()),
 		ProjectsChecked:   r.projectsChecked,
+		ProposalsWritten:  r.proposalsWritten,
 		WorkerRan:         workerRan,
 		Applied:           applied,
 		KickoffBytes:      r.kickoffBytes,
@@ -307,6 +311,7 @@ type run struct {
 	kickoffBytes      int
 	evidenceDropped   int
 	draftsInvalid     int
+	proposalsWritten  int
 	evalSessionsSaved int
 	dupShortCircuits  int
 	sweepCache        *projectPassCache
@@ -436,4 +441,71 @@ func (r *run) cooldownStopFor(targetModel, text string, readErr error) string {
 	shown := max(time.Duration(0), elapsed).Round(time.Minute)
 	rem := max(time.Minute, (cd - max(time.Duration(0), elapsed)).Round(time.Minute))
 	return fmt.Sprintf("G9 cooldown: last model run %s ago (%s remaining of %dh cooldown; pass --force to override)", shown, rem, int(cd/time.Hour))
+}
+
+func parseWorkspacePathToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == s[len(s)-1] && strings.ContainsRune("\"'`", rune(s[0])) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
+		return ""
+	}
+	if strings.HasPrefix(s, "file://") {
+		if u, err := url.Parse(s); err == nil && u.Scheme == "file" && filepath.IsAbs(u.Path) {
+			return filepath.Clean(u.Path)
+		}
+		return ""
+	}
+	if !filepath.IsAbs(s) {
+		return ""
+	}
+	return filepath.Clean(s)
+}
+
+func workspaceMatchesRoot(ws, root string) bool {
+	cleanWS, cleanRoot := canonicalWorkspacePath(ws), canonicalWorkspacePath(root)
+	if cleanWS == "" || cleanRoot == "" {
+		return false
+	}
+	if cleanWS == cleanRoot {
+		return true
+	}
+	if cleanRoot != "/" && !strings.HasPrefix(cleanWS, cleanRoot+string(filepath.Separator)) {
+		return false
+	}
+	rootMain, _, err := trail.Roots(cleanRoot)
+	if err != nil {
+		return true
+	}
+	wsMain, _, wErr := trail.Roots(nearestExistingDir(cleanWS, cleanRoot))
+	return wErr == nil && wsMain == rootMain
+}
+
+func canonicalWorkspacePath(p string) string {
+	clean := filepath.Clean(p)
+	if !filepath.IsAbs(clean) {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	for cur := clean; filepath.Dir(cur) != cur; cur = filepath.Dir(cur) {
+		tail = append(tail, filepath.Base(cur))
+		if resolved, err := filepath.EvalSymlinks(filepath.Dir(cur)); err == nil {
+			slices.Reverse(tail)
+			return filepath.Join(append([]string{filepath.Clean(resolved)}, tail...)...)
+		}
+	}
+	return clean
+}
+
+func nearestExistingDir(ws, root string) string {
+	for d := ws; d != root && filepath.Dir(d) != d; d = filepath.Dir(d) {
+		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
+			return d
+		}
+	}
+	return root
 }

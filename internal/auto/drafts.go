@@ -62,8 +62,9 @@ type draftLine struct {
 }
 
 type draftStats struct {
-	valid   int
-	invalid int
+	valid            int
+	invalid          int
+	proposalsWritten int
 }
 
 // CheckDrafts validates an auto-drafts JSONL buffer without opening brain.db or
@@ -148,7 +149,7 @@ func (r *run) processDraftLinesStats(root, class string, data []byte) ([]Finding
 			}
 			continue
 		}
-		f, err := r.applyDraftLine(root, class, d)
+		f, err := r.applyDraftLineWithStats(root, class, d, &stats)
 		if err != nil {
 			stats.invalid++
 			out = append(out, Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(err.Error()))})
@@ -294,6 +295,10 @@ func setDraftField(d *draftLine, key, val string) error {
 }
 
 func (r *run) applyDraftLine(root, class string, d draftLine) (Finding, error) {
+	return r.applyDraftLineWithStats(root, class, d, nil)
+}
+
+func (r *run) applyDraftLineWithStats(root, class string, d draftLine, stats *draftStats) (Finding, error) {
 	if err := draftAllowedForClass(class, d); err != nil {
 		return Finding{}, err
 	}
@@ -305,7 +310,7 @@ func (r *run) applyDraftLine(root, class string, d draftLine) (Finding, error) {
 	case "feedback":
 		return r.applyFeedbackDraft(root, class, d)
 	case "proposal":
-		return r.applyProposalDraft(root, class, d)
+		return r.applyProposalDraft(root, class, d, stats)
 	default:
 		return Finding{}, fmt.Errorf("unknown draft kind %q", d.Kind)
 	}
@@ -508,7 +513,7 @@ func validateProposalDraftFields(d draftLine) (string, error) {
 	return title, nil
 }
 
-func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, error) {
+func (r *run) applyProposalDraft(root, class string, d draftLine, stats *draftStats) (Finding, error) {
 	title, err := validateProposalDraftFields(d)
 	if err != nil {
 		return Finding{}, err
@@ -527,6 +532,9 @@ func (r *run) applyProposalDraft(root, class string, d draftLine) (Finding, erro
 	}
 	if created {
 		r.st.OpenAsks++
+		if stats != nil {
+			stats.proposalsWritten++
+		}
 	}
 	return Finding{}, nil
 }

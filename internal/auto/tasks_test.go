@@ -745,3 +745,141 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 		}
 	})
 }
+
+func TestConversationsSinceScopesBySummariesDBAndPrimaryWorkspace(t *testing.T) {
+	t.Parallel()
+
+	writeBrainConv := func(t *testing.T, home, id, body string) {
+		t.Helper()
+		p := filepath.Join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ts := runAt.Add(-2 * time.Hour)
+		_ = os.Chtimes(p, ts, ts)
+	}
+
+	t.Run("authoritative_summaries_db_skips_loose_brain_scraping", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		shellsRoot := initGitRepo(t)
+		fyrRoot := initGitRepo(t)
+		dbPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dbPath, []byte("placeholder-regular-db"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Loose brain/ transcript from fyr mentioning shellsRoot must NOT leak when DB read succeeds.
+		writeBrainConv(t, home, "leaked-fyr-conv", `{"type":"USER_INPUT","content":"checking `+shellsRoot+` from `+fyrRoot+`"}`+"\n")
+
+		r := &run{
+			o: Options{
+				Home:     home,
+				RealHome: home,
+				Now:      func() time.Time { return runAt },
+				Ports: Ports{
+					ReadAgyConversations: func(h, root string, since, cutoff time.Time) ([]AgyConversation, error) {
+						return []AgyConversation{{ID: "db-shells-1", Text: "real shells session"}}, nil
+					},
+				},
+			},
+		}
+		convs := r.conversationsSince(shellsRoot, time.Time{})
+		if len(convs) != 1 || convs[0].label != "antigravity db-shells-1" {
+			t.Fatalf("conversationsSince with authoritative DB = %+v, want only [antigravity db-shells-1]", convs)
+		}
+
+		// When authoritative DB returns 0 rows (err==nil), still skip loose brain/ scraping.
+		rEmpty := &run{
+			o: Options{
+				Home:     home,
+				RealHome: home,
+				Now:      func() time.Time { return runAt },
+				Ports: Ports{
+					ReadAgyConversations: func(h, root string, since, cutoff time.Time) ([]AgyConversation, error) {
+						return nil, nil
+					},
+				},
+			},
+		}
+		if gotEmpty := rEmpty.conversationsSince(shellsRoot, time.Time{}); len(gotEmpty) != 0 {
+			t.Fatalf("conversationsSince with empty authoritative DB = %+v, want empty", gotEmpty)
+		}
+
+		// When ReadAgyConversations fails (err != nil), fallback brain/ scraping still runs.
+		rErr := &run{
+			o: Options{
+				Home:     home,
+				RealHome: home,
+				Now:      func() time.Time { return runAt },
+				Ports: Ports{
+					ReadAgyConversations: func(h, root string, since, cutoff time.Time) ([]AgyConversation, error) {
+						return nil, os.ErrInvalid
+					},
+				},
+			},
+		}
+		if gotFallback := rErr.conversationsSince(shellsRoot, time.Time{}); len(gotFallback) != 1 || gotFallback[0].label != "leaked-fyr-conv" {
+			t.Fatalf("conversationsSince on DB error = %+v, want fallback [leaked-fyr-conv]", gotFallback)
+		}
+	})
+
+	t.Run("fallback_primary_workspace_root_filters_cross_repo_leaks", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		shellsRoot := initGitRepo(t)
+		fyrRoot := initGitRepo(t)
+		subDir := filepath.Join(shellsRoot, "pkg", "sub")
+		if err := os.MkdirAll(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		nestedRepo := initGitRepo(t)
+		nestedInside := filepath.Join(shellsRoot, "nested-other")
+		if err := os.Rename(nestedRepo, nestedInside); err != nil {
+			t.Fatal(err)
+		}
+
+		// Must-fail: explicit primary workspace root belongs to another repo (or nested/sibling repo) even though shellsRoot is mentioned.
+		writeBrainConv(t, home, "reject-active-ws", `{"type":"USER_INPUT","content":"Active Workspaces:\n- `+fyrRoot+`\nDiscussing `+shellsRoot+`"}`+"\n")
+		writeBrainConv(t, home, "reject-cwd", "Command Working Directory: "+fyrRoot+"\nChecking "+shellsRoot+"\n")
+		writeBrainConv(t, home, "reject-project", "Project: "+fyrRoot+"\nMentions "+shellsRoot+"\n")
+		writeBrainConv(t, home, "reject-json-snake", `{"workspace_paths":["`+fyrRoot+`"],"content":"mentions `+shellsRoot+`"}`+"\n")
+		writeBrainConv(t, home, "reject-json-camel", `{"workspacePaths":["file://`+fyrRoot+`"],"content":"mentions `+shellsRoot+`"}`+"\n")
+		writeBrainConv(t, home, "reject-nested-git", "Active Workspaces:\n- "+nestedInside+"\nInside "+shellsRoot+"\n")
+		writeBrainConv(t, home, "reject-sibling", "Active Workspaces:\n- "+shellsRoot+"-sibling\nMentions "+shellsRoot+"\n")
+
+		// Must-pass: matching primary root, subdirectory inside checkout, or minimal fixture with no workspace header.
+		writeBrainConv(t, home, "keep-active-ws", `{"type":"USER_INPUT","content":"Active Workspaces:\n- `+shellsRoot+`\nWork in repo"}`+"\n")
+		writeBrainConv(t, home, "keep-subdir", "Command Working Directory: "+subDir+"\nWork in sub\n")
+		writeBrainConv(t, home, "keep-project", "Project: "+shellsRoot+"\nFix bug\n")
+		writeBrainConv(t, home, "keep-json-ws", `{"workspace_paths":["`+shellsRoot+`"],"content":"work"}`+"\n")
+		writeBrainConv(t, home, "keep-minimal-no-header", `{"role":"user","content":"working in `+shellsRoot+`"}`+"\n")
+		writeBrainConv(t, home, "keep-nonpath-project", "Project: this clone, current directory\nMentions "+shellsRoot+"\n")
+
+		r := &run{o: Options{Home: home, RealHome: home, Now: func() time.Time { return runAt }}}
+		convs := r.conversationsSince(shellsRoot, time.Time{})
+		got := map[string]bool{}
+		for _, c := range convs {
+			got[c.label] = true
+		}
+		for _, want := range []string{
+			"keep-active-ws", "keep-subdir", "keep-project", "keep-json-ws", "keep-minimal-no-header", "keep-nonpath-project",
+		} {
+			if !got[want] {
+				t.Errorf("missing expected conversation %q; got=%v", want, got)
+			}
+		}
+		for _, forbid := range []string{
+			"reject-active-ws", "reject-cwd", "reject-project", "reject-json-snake", "reject-json-camel", "reject-nested-git", "reject-sibling",
+		} {
+			if got[forbid] {
+				t.Errorf("cross-workspace conversation %q leaked into %s; got=%v", forbid, shellsRoot, got)
+			}
+		}
+	})
+}

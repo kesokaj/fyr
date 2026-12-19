@@ -649,3 +649,28 @@ func TestAutoCheckDrafts(t *testing.T) {
 		}
 	})
 }
+
+func TestProcessDraftLinesStatsProposalsWritten(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := initGitRepo(t)
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+	lines := strings.Join([]string{
+		`{"kind": "proposal", "target": "project", "title": "First unique proposal", "body": "Evidence A."}`,
+		`{"kind": "proposal", "target": "harness", "title": "Second unique proposal", "body": "Evidence B."}`,
+		`{"kind": "proposal", "target": "project", "title": "First unique proposal", "body": "Duplicate evidence A."}`,
+		`{"kind": "proposal", "target": "bogus", "title": "Invalid target", "body": "Rejected."}`,
+		`{"kind": "finding", "body": "Just a finding"}`,
+		`{"kind": "feedback", "body": "Just feedback", "quote": "q"}`,
+	}, "\n") + "\n"
+
+	_, _, stats := r.processDraftLinesStats(root, ClassRetroLite, []byte(lines))
+	if stats.proposalsWritten != 2 {
+		t.Fatalf("stats.proposalsWritten = %d, want 2 (full stats: %+v)", stats.proposalsWritten, stats)
+	}
+	if stats.valid != 5 || stats.invalid != 1 {
+		t.Fatalf("stats = %+v, want valid=5 invalid=1 proposalsWritten=2", stats)
+	}
+}

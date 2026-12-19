@@ -780,3 +780,95 @@ func TestBuildSessionDigestUserRequestAndReadFileFiltering(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildSessionDigestExcludesResumeAndListingOutputs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("structured_tool_call_skips_resume_memory_show_and_record_list", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Fix cache eviction race"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"fyr resume"}},{"name":"run_command","args":{"CommandLine":"go test ./internal/cache"}}],"content":"Resuming and running tests."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 0\nCommand output:\n## Open records\nBUG-2026-12-18-0100-old  bug  open  2026-12-18  Bug — permission denied failed because ADR-045\n\n## Memory\n- ubuntu-26-04-apparmor-userns-isolate (semantic, 0.95) [global] — apparmor blocks isolate with permission denied failing tests\n- cache-policy (semantic, 0.90) — We decided PLAN-123 because of R4"}`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 1\nCommand output:\nerror: TestCacheEviction failed on race"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"fyr memory show --global"}},{"name":"run_command","args":{"CommandLine":"fyr record list --kind proposal"}}],"content":"Checking memories and proposals."}`,
+			`{"type":"GENERIC","status":"DONE","content":"- old-mem (semantic, 0.85) [global] — error: stale memory failed because ADR-010"}`,
+			`{"type":"GENERIC","status":"DONE","content":"PROPOSAL-2026-12-18-0100-x  proposal  queued  2026-12-18  We decided ADR-999 panic: stale"}`,
+			`{"type":"PLANNER_RESPONSE","content":"We decided to guard eviction with a mutex because concurrent readers raced."}`,
+		}, "\n")
+
+		got := buildSessionDigest("conv-resume-struct", "antigravity conv-resume-struct", raw)
+		wantDecisions := []string{"We decided to guard eviction with a mutex because concurrent readers raced."}
+		wantErrors := []string{"Command exited with code 1", "error: TestCacheEviction failed on race"}
+		if !slices.Equal(got.Decisions, wantDecisions) {
+			t.Errorf("Decisions = %#v, want %#v", got.Decisions, wantDecisions)
+		}
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+	})
+
+	t.Run("failing_listing_command_stderr_is_preserved", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Start session"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"fyr resume"}},{"name":"run_command","args":{"CommandLine":"fyr record list"}}],"content":"Running resume and list."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 1\nCommand output:\nerror: brain.db is locked"}`,
+			`{"type":"GENERIC","status":"ERROR","content":"permission denied opening brain.db"}`,
+		}, "\n")
+
+		got := buildSessionDigest("conv-resume-fail", "antigravity conv-resume-fail", raw)
+		wantErrors := []string{
+			"Command exited with code 1",
+			"error: brain.db is locked",
+			"permission denied opening brain.db",
+		}
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+	})
+
+	t.Run("plain_text_resume_sections_and_listing_lines_excluded_while_real_lines_kept", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			"Fix cache eviction race",
+			"## Open records",
+			"PLAN-2026-12-18-0100-old  plan  open  2026-12-18  Plan — old failed migration",
+			"BUG-2026-12-18-0200-old  bug  open  2026-12-18  Bug — permission denied in mount",
+			"",
+			"## Newest handoff",
+			"HANDOFF-2026-12-18-1000-prev  handoff  -  2026-12-18  Handoff — previous session",
+			"We decided ADR-111 because of old error: timeout",
+			"",
+			"### Next step",
+			"Investigate old panic: stale crash",
+			"",
+			"## Recent changes",
+			"CHANGE-2026-12-18-0900-fix  change  closed  2026-12-18  Fixed error: old bug",
+			"",
+			"## Memory",
+			"- ubuntu-26-04-apparmor-userns-isolate (semantic, 0.95) [global] — permission denied failing tests",
+			"- stale-decision (procedural, 0.80) — We decided ADR-222 because of legacy hook",
+			"",
+			"## Daily Health & Auto Actions",
+			"Direction: regressing (2026-12-19)",
+			"I did: sig:global:retry_loops [auto_skill/pending_data]",
+			"We need to do: fix error: tool_error_rate_high because ADR-333",
+			"",
+			"- standalone-mem (semantic, 0.90) [global] — standalone memory error: failed because ADR-444",
+			"BUG-2026-12-18-0300-standalone  bug  closed  2026-12-18  standalone listing panic: old",
+			"We decided to cap the cache at 256 entries because of RSS limits.",
+			"error: go test failed on TestCacheCap",
+		}, "\n")
+
+		got := buildSessionDigest("conv-resume-plain", "antigravity conv-resume-plain", raw)
+		wantDecisions := []string{"We decided to cap the cache at 256 entries because of RSS limits."}
+		wantErrors := []string{"error: go test failed on TestCacheCap"}
+		if !slices.Equal(got.Decisions, wantDecisions) {
+			t.Errorf("Decisions = %#v, want %#v", got.Decisions, wantDecisions)
+		}
+		if !slices.Equal(got.Errors, wantErrors) {
+			t.Errorf("Errors = %#v, want %#v", got.Errors, wantErrors)
+		}
+	})
+}
