@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -620,5 +621,178 @@ func TestSessionStartReadBoundedTextSymlinkSizeAndRedact(t *testing.T) {
 	})
 	if strings.Contains(msgBrain, tokBrain) || !strings.Contains(msgBrain, "[redacted by fyr]") {
 		t.Fatalf("SessionStart leaked ActivePlan fallback credential:\n%s", msgBrain)
+	}
+}
+
+func TestStopHookVerifyLockCoordination(t *testing.T) {
+	t.Parallel()
+	dir := initGitGoRepoForHooks(t)
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n\nfunc MainHelper() int { return 99 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := ComputeGoTreeState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(dir, ".agents", "scratch", "verify.lock")
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	runStop := func(t *testing.T, convID string) HookDecisionOutput {
+		t.Helper()
+		req, _ := json.Marshal(map[string]any{
+			"conversationId":    convID,
+			"workspacePaths":    []string{dir},
+			"terminationReason": "NO_TOOL_CALL",
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "stop", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
+			t.Fatalf("Search(stop): %v", err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal stop: %v (%s)", err, out.String())
+		}
+		return dec
+	}
+
+	writeLock := func(t *testing.T, raw []byte) {
+		t.Helper()
+		_ = os.Remove(lockPath)
+		if err := os.WriteFile(lockPath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Obtain a guaranteed dead PID from a short-lived exited process.
+	deadCmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatalf("spawn dead-pid helper: %v", err)
+	}
+	deadPID := deadCmd.Process.Pid
+	if syscall.Kill(deadPID, 0) == nil {
+		t.Skipf("pid %d was immediately reused", deadPID)
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	// 1. Must-pass: live PID + matching treeSha256 + fresh startedAt allows stop.
+	validLock, _ := json.Marshal(map[string]any{
+		"pid":        os.Getpid(),
+		"treeSha256": state.TreeSHA256,
+		"startedAt":  nowStr,
+	})
+	writeLock(t, append(validLock, '\n'))
+	if dec := runStop(t, "conv-lock-live"); dec.Decision != "allow" {
+		t.Fatalf("valid live verify.lock Stop = %+v, want allow", dec)
+	}
+
+	// 2. Must-fail cases: all must fail closed (continue + [VERIFY_STAMP]).
+	mustBlockCases := []struct {
+		name  string
+		setup func(t *testing.T)
+	}{
+		{
+			name:  "missing_lock",
+			setup: func(t *testing.T) { _ = os.Remove(lockPath) },
+		},
+		{
+			name: "dead_pid",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        deadPID,
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  nowStr,
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "non_positive_pid",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        0,
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  nowStr,
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "mismatched_tree_sha",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        os.Getpid(),
+					"treeSha256": strings.Repeat("a", 64),
+					"startedAt":  nowStr,
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "corrupt_json",
+			setup: func(t *testing.T) {
+				writeLock(t, []byte("{corrupt"))
+			},
+		},
+		{
+			name: "oversized_lock",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        os.Getpid(),
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  nowStr,
+					"padding":    strings.Repeat("x", 5000),
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "stale_timestamp",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        os.Getpid(),
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339),
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "future_timestamp",
+			setup: func(t *testing.T) {
+				b, _ := json.Marshal(map[string]any{
+					"pid":        os.Getpid(),
+					"treeSha256": state.TreeSHA256,
+					"startedAt":  time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
+				})
+				writeLock(t, b)
+			},
+		},
+		{
+			name: "symlinked_lock",
+			setup: func(t *testing.T) {
+				outside := filepath.Join(t.TempDir(), "outside.lock")
+				if err := os.WriteFile(outside, validLock, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				_ = os.Remove(lockPath)
+				if err := os.Symlink(outside, lockPath); err != nil {
+					t.Skipf("symlink unsupported: %v", err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range mustBlockCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup(t)
+			dec := runStop(t, "conv-lock-"+tc.name)
+			if dec.Decision != "continue" || !strings.Contains(dec.Reason, "[VERIFY_STAMP]") {
+				t.Fatalf("%s Stop = %+v, want continue + [VERIFY_STAMP]", tc.name, dec)
+			}
+		})
 	}
 }

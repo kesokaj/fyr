@@ -13,11 +13,20 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/hooks"
 )
+
+func hookHardDeadlineCeiling() (maxElapsed, slowDelay time.Duration) {
+	if hooks.DefaultHookDeadline > 250*time.Millisecond {
+		return time.Second, 1500 * time.Millisecond
+	}
+	return 250 * time.Millisecond, 400 * time.Millisecond
+}
 
 func TestHookHardDeadlineFallsBackToAllow(t *testing.T) {
 	dir := setupHookRepo(t)
 	home := t.TempDir()
+	maxElapsed, slowDelay := hookHardDeadlineCeiling()
 
 	cases := []struct {
 		name      string
@@ -27,9 +36,9 @@ func TestHookHardDeadlineFallsBackToAllow(t *testing.T) {
 		retErr    error
 		wantEmpty bool
 	}{
-		{name: "slow_pre_tool_use", hook: "pre-tool-use", delay: 400 * time.Millisecond},
-		{name: "slow_stop", hook: "stop", delay: 400 * time.Millisecond},
-		{name: "slow_pre_invocation", hook: "pre-invocation", delay: 400 * time.Millisecond, wantEmpty: true},
+		{name: "slow_pre_tool_use", hook: "pre-tool-use", delay: slowDelay},
+		{name: "slow_stop", hook: "stop", delay: slowDelay},
+		{name: "slow_pre_invocation", hook: "pre-invocation", delay: slowDelay, wantEmpty: true},
 		{name: "panic_pre_tool_use", hook: "pre-tool-use", panicVal: "boom"},
 		{name: "err_stop", hook: "stop", retErr: errors.New("boom")},
 	}
@@ -81,8 +90,8 @@ func TestHookHardDeadlineFallsBackToAllow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Search --hook %s returned error %v, want fail-open nil", tc.hook, err)
 			}
-			if elapsed >= 250*time.Millisecond {
-				t.Fatalf("Search --hook %s took %v, want < 250ms hard deadline", tc.hook, elapsed)
+			if elapsed >= maxElapsed {
+				t.Fatalf("Search --hook %s took %v, want < %v hard deadline", tc.hook, elapsed, maxElapsed)
 			}
 			if tc.wantEmpty {
 				var resp PreInvocationOutput

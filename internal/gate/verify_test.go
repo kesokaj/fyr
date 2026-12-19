@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -375,6 +376,162 @@ func TestVerifyGoWorkSafeTestCmdAndNonGoDigest(t *testing.T) {
 		legacyNonGo := Stamp{OK: true, TreeSHA256: curGo.TreeSHA256, GitTreeSHA256: ""}
 		if fresh, err := isStampFresh(ctx, repo, legacyNonGo); err != nil || fresh {
 			t.Fatalf("non-Go stamp missing GitTreeSHA256 = (fresh=%v, err=%v), want (false, nil)", fresh, err)
+		}
+	})
+}
+
+func TestVerifyInFlightLock(t *testing.T) {
+	ctx := context.Background()
+	const lockRel = ".agents/scratch/verify.lock"
+
+	t.Run("writes 0600 lock during verify and cleans up on pass", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		writeFile(t, filepath.Join(repo, "lock_inspect_test.go"), `package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestInspectVerifyLock(t *testing.T) {
+	lockPath := filepath.FromSlash(".agents/scratch/verify.lock")
+	info, err := os.Lstat(lockPath)
+	if err != nil {
+		t.Fatalf("expected verify.lock during verify: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("verify.lock mode = %o, want 0600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(lockPath)
+	if err != nil {
+		t.Fatalf("read verify.lock: %v", err)
+	}
+	if err := os.WriteFile(filepath.FromSlash(".agents/scratch/observed-lock.json"), data, 0o600); err != nil {
+		t.Fatalf("record observed lock: %v", err)
+	}
+}
+`)
+		rep, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		if err != nil {
+			t.Fatalf("Verify failed: %v", err)
+		}
+		lockPath := filepath.Join(repo, filepath.FromSlash(lockRel))
+		if _, statErr := os.Lstat(lockPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("verify.lock still exists after Verify pass: %v", statErr)
+		}
+		raw, err := os.ReadFile(filepath.Join(repo, ".agents", "scratch", "observed-lock.json"))
+		if err != nil {
+			t.Fatalf("read observed lock: %v", err)
+		}
+		var got struct {
+			PID        int    `json:"pid"`
+			TreeSHA256 string `json:"treeSha256"`
+			StartedAt  string `json:"startedAt"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal observed lock %q: %v", string(raw), err)
+		}
+		if got.PID != os.Getpid() {
+			t.Fatalf("lock pid = %d, want %d", got.PID, os.Getpid())
+		}
+		if got.TreeSHA256 != rep.TreeSHA256 {
+			t.Fatalf("lock treeSha256 = %q, want %q", got.TreeSHA256, rep.TreeSHA256)
+		}
+		if got.StartedAt != fixedNow().UTC().Format(time.RFC3339) {
+			t.Fatalf("lock startedAt = %q, want %q", got.StartedAt, fixedNow().UTC().Format(time.RFC3339))
+		}
+	})
+
+	t.Run("cleans up lock on verify failure", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		writeFile(t, filepath.Join(repo, "lock_fail_test.go"), `package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestFailAfterSeeingLock(t *testing.T) {
+	if _, err := os.Lstat(filepath.FromSlash(".agents/scratch/verify.lock")); err != nil {
+		t.Fatalf("missing verify.lock before failure: %v", err)
+	}
+	t.Fatal("intentional failure")
+}
+`)
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		if !errors.Is(err, ErrFailed) {
+			t.Fatalf("expected ErrFailed, got %v", err)
+		}
+		lockPath := filepath.Join(repo, filepath.FromSlash(lockRel))
+		if _, statErr := os.Lstat(lockPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("verify.lock still exists after Verify failure: %v", statErr)
+		}
+	})
+
+	t.Run("must-fail symlinked verify.lock", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		outside := filepath.Join(t.TempDir(), "outside-lock.txt")
+		writeFile(t, outside, "keep")
+		lockPath := filepath.Join(repo, filepath.FromSlash(lockRel))
+		if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, lockPath); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("expected ErrRefused for symlinked verify.lock, got %v", err)
+		}
+		got, _ := os.ReadFile(outside)
+		if string(got) != "keep" {
+			t.Fatalf("symlink target was modified: %q", string(got))
+		}
+	})
+
+	t.Run("must-fail symlinked scratch directory", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		outsideDir := t.TempDir()
+		agentsDir := filepath.Join(repo, ".agents")
+		if err := os.MkdirAll(agentsDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(agentsDir, "scratch")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		_, err := Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("expected ErrRefused for symlinked scratch dir, got %v", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(outsideDir, "verify.lock")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("verify.lock written through symlinked scratch dir: %v", statErr)
+		}
+	})
+
+	t.Run("release skips lock replaced by newer inode", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		release1, err := acquireVerifyLock(repo, "sha-one", fixedNow)
+		if err != nil {
+			t.Fatalf("acquireVerifyLock 1: %v", err)
+		}
+		release2, err := acquireVerifyLock(repo, "sha-two", fixedNow)
+		if err != nil {
+			t.Fatalf("acquireVerifyLock 2: %v", err)
+		}
+		release1()
+		lockPath := filepath.Join(repo, filepath.FromSlash(lockRel))
+		raw, err := os.ReadFile(lockPath)
+		if err != nil {
+			t.Fatalf("release1 removed newer lock: %v", err)
+		}
+		if !strings.Contains(string(raw), "sha-two") {
+			t.Fatalf("unexpected lock contents after release1: %q", string(raw))
+		}
+		release2()
+		if _, statErr := os.Lstat(lockPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("release2 did not remove owned lock: %v", statErr)
 		}
 	})
 }

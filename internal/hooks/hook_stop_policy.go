@@ -104,7 +104,7 @@ func stopIntentEvaluateVerify(ctx context.Context, d Deps, root, convID string) 
 		return false, ""
 	}
 	state, err := guard.ComputeGoTreeState(root, ReadGitBranchReftable)
-	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) {
+	if err != nil || len(state.DirtyGo) == 0 || verifyStampMatchesTree(root, state.TreeSHA256) || verifyLockMatchesLiveRun(root, state.TreeSHA256, d.now()) {
 		return false, ""
 	}
 	if ctx.Err() != nil {

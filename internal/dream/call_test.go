@@ -50,7 +50,7 @@ func TestCallReturnsAtTheDeadlineDespiteAGrandchild(t *testing.T) {
 			})
 			done := make(chan error, 1)
 			go func() {
-				_, _, err := callWithin([]string{cli}, "", dir, append(os.Environ(), "PIDFILE="+pidfile), time.Second, 2*time.Second)
+				_, _, err := callWithin([]string{"/bin/sh", cli}, "", dir, append(os.Environ(), "PIDFILE="+pidfile), time.Second, 2*time.Second)
 				done <- err
 			}()
 			select {
@@ -80,7 +80,7 @@ func TestCallKeepsTheAnswerWhenAHelperOutlivesTheCLI(t *testing.T) {
 	}
 	t.Cleanup(func() { killPidFile(pidfile) })
 	t0 := time.Now()
-	out, _, err := callWithin([]string{cli}, "", dir, append(os.Environ(), "PIDFILE="+pidfile), 30*time.Second, 2*time.Second)
+	out, _, err := callWithin([]string{"/bin/sh", cli}, "", dir, append(os.Environ(), "PIDFILE="+pidfile), 30*time.Second, 2*time.Second)
 	if err != nil || out != "answer\n" {
 		t.Fatalf("call = %q, %v; want the answer and no error after %s", out, err, time.Since(t0))
 	}
@@ -106,7 +106,7 @@ func TestHelperCall(t *testing.T) {
 	if os.Getenv("DREAM_HELPER_RESET_SIGNALS") == "1" {
 		signal.Reset(syscall.SIGHUP, syscall.SIGINT)
 	}
-	callWithin([]string{filepath.Join(dir, "holder")}, "", dir, append(os.Environ(), "PIDFILE="+filepath.Join(dir, "pid")), 5*time.Second, time.Second)
+	callWithin([]string{"/bin/sh", filepath.Join(dir, "holder")}, "", dir, append(os.Environ(), "PIDFILE="+filepath.Join(dir, "pid")), 5*time.Second, time.Second)
 }
 
 // Ctrl-C on a hand-run `fyr dream` reached the CLI while it shared

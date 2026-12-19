@@ -75,6 +75,12 @@ func Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, error) {
 	rep.TreeSHA256 = selectVerifyTreeDigest(isGo, goBefore.TreeSHA256, gitBefore)
 	rep.Branch = goBefore.Branch
 
+	releaseLock, err := acquireVerifyLock(top, rep.TreeSHA256, opts.Now)
+	if err != nil {
+		return rep, err
+	}
+	defer releaseLock()
+
 	if err := runVerifySteps(ctx, top, opts, testArgv, &rep); err != nil {
 		return rep, joinRemoveStaleStamp(top, err)
 	}
@@ -142,6 +148,9 @@ func initVerify(ctx context.Context, opts VerifyOptions) (VerifyReport, string, 
 		return VerifyReport{Root: top}, "", err
 	}
 	if err := ensureStampNotSymlink(top); err != nil {
+		return VerifyReport{Root: top}, "", err
+	}
+	if err := ensureVerifyLockNotSymlink(top); err != nil {
 		return VerifyReport{Root: top}, "", err
 	}
 	head, _ := gitLine(ctx, top, "rev-parse", "HEAD")
