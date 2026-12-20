@@ -8,6 +8,7 @@ description: "Go conventions: cmd/<app> + internal/ layout, stdlib-first package
 - **Layout & wiring:** `cmd/<app>/` + `internal/` (`pkg/` only for cross-module imports); wire dependencies by hand in `main()` (no DI framework, no global mutable state, no `init()` except driver registration).
 - **Errors & guards:** Never `panic()` for recoverable errors; wrap with `fmt.Errorf("...: %w", err)`, match with `errors.Is`/`errors.As`, handle every error, and fail closed when a destructive-action guard errors.
 - **Stdlib, logging & concurrency:** Stdlib first (justify any external module); `log/slog` JSON (`InfoContext`, never log secrets/PII); `context.Context` first; `wg.Go`/`errgroup` + `-race` table tests + `synctest.Test` (no real sleeps); no `toolchain` directive in `go.mod`.
+- **Symbol & contract lookups:** Run `fyr ast --contracts <target>` and `fyr ast --slice <Symbol>` / `fyr ast --affected <Symbol>` for exported Go symbols and contracts before reading full files or grepping.
 - **References:** Load `references/service.md` (HTTP, Cloud Logging, pgx, lint, Go versions) and `references/testing.md` (red-first, fakes, `httptest`, `-race`, fuzzing) on demand.
 
 ## Coding standards
@@ -24,6 +25,10 @@ description: "Go conventions: cmd/<app> + internal/ layout, stdlib-first package
 - Exported symbols carry doc comments; comments explain why, not what.
 - Never pass user, home, env, or flag paths into `filepath.Glob` (`[`, `*`, `?` escape directories): read the parent with `os.ReadDir` and match names; `filepath.Glob` takes literal patterns only.
 - JSON struct tags use lowerCamelCase (`json:"pageSize"`, `json:"createTime"`) per `json-api-style`; prefer `omitzero` (Go 1.24+) over `omitempty` for structs and times.
+
+### Symbol and contract lookups
+- Before reading full Go files or running text/regex grep for exported Go identifiers, interfaces, or package contracts, run `fyr ast --contracts <target>` to inspect exported contract surfaces and `fyr ast --slice <Symbol>` or `fyr ast --affected <Symbol>` to trace definitions and blast radius.
+- Follow AST lookups with ranged file reads (`StartLine`..`EndLine`) instead of whole-file reads; use `fyr search --refs <Symbol>` only after AST lookup or for non-AST text references.
 
 ### Go version
 - Raise the `go` line in `go.mod` before using newer stdlib APIs (`go vet`/`go test` fail with `requires go1.N or later` otherwise); the version table and supported-release rule live in `references/service.md` § Go version. `go.mod` carries no `toolchain` directive (pins break offline builds).

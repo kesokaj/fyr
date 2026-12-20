@@ -49,6 +49,12 @@ Concrete checks for Go diffs. Idiom authority: the `golang` skill. Cite file:lin
 - [ ] Incremental JSONL tailing/chunk scanning tracks the last confirmed `\n` (rewinding backward to the prior newline on chunk boundaries or discarding a leading partial line on non-zero seeks) and never falls back to substring matching (`bytes.Contains`) on unparseable or partial lines.
 - [ ] Shell/CLI argument parsers check empty-arg bounds, `--`/`-` termination, global value-taking flags before subcommands, `env -S` splitting, and filter `--` bypasses.
 
+### Bounded Redaction and UTF-8 Clamping
+
+1. Run secret/PII redaction on the full untruncated input before UTF-8 slicing or length clamping so length- or delimiter-gated tokens (such as 40-byte token patterns) straddling the cut boundary cannot escape matching.
+2. Apply a UTF-8 rune-safe byte clamp (`maxBytes`) after redaction as well, because replacement markers (such as `[REDACTED]`) can expand short matches past fixed schema or envelope caps.
+3. Add a boundary regression test placing a runtime-assembled synthetic token (`strings.Join`) across the exact truncation offset, asserting zero secret-prefix leakage and `len(out) <= maxBytes`.
+
 ## Cloud & ops (GCP)
 
 - [ ] Structured logging via `log/slog` with JSON output; no secrets, tokens, or PII in log fields.
