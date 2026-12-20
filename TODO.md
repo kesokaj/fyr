@@ -8,12 +8,20 @@
 
 ## Now
 
+**Wave 1 (Phases 1–6) — `BUG-006` and `v11.10.0` release-gate backlog cleanup** (`PLAN-2026-12-20-1743-plan-bug-006-work-waves-evidence-and-v11-10-0-re`, `/fyr-swarm` parallel slices):
+- [ ] Phase 1: Fix `BUG-006` (`work_waves` decay, max-dedup stem join, omit `work 0/0 @ 0s` in `--explain`) and rename `TestRootEnvStripsAntigravityVars` (`internal/metrics`, `internal/models`)
+- [ ] Phase 2: Validate feedback draft `quote` control chars and delete dead `applyDraftLine` / `readFileMentionsRoot` (`internal/auto`)
+- [ ] Phase 3: Harden `verify.lock` hook open (`O_NOFOLLOW|O_NONBLOCK` + `IsRegular`) and add `"verify.lock"` to GC `IsProtectedScratchBase` (`internal/hooks`, `internal/gc`)
+- [ ] Phase 4: Pin `verify_lock` `.agents/scratch` via `os.Root` + `SameFile`, unexport internal lock symbols, and tighten `judgeContractsCleanPath` / `judge_test.go` (`internal/gate`)
+- [ ] Phase 5: Fix `enclosingJSONObject` boundary budget overshoot and remove `sqlExecQuerier` / propagate coalescing `DELETE` error (`internal/eval`, `internal/readledger`)
+- [ ] Phase 6: Sync Track 1 living docs for `60%` (`180k`/`300k`) context knees, `TDD.md:306` `tokens_per_sec`, `fyr auto` Rank piggyback, and `FYR_OFFLINE=1`
+
 ## Next
 
-## Backlog
+- Wave 2 (Phase 7): Fix quoted `fyr` command stripping (`stripFyrInvocation`) and stale `workflows_artifact_hardening_test.go` comments (`PLAN-2026-12-20-1743-plan-bug-006-work-waves-evidence-and-v11-10-0-re`)
+- Wave 3 (Phase 8, Coordinator Closing): Sync `SPEC-fyr-model-routing-policy`, graduate `BUG-006`, run blind `reviewer` + `security` + `fyr verify`, close plan, and clear `TODO.md` to `Auto / Proposals` only (`PLAN-2026-12-20-1743-plan-bug-006-work-waves-evidence-and-v11-10-0-re`)
 
-- 2026-12-20 · Fix `BUG-006`: `work_waves` evidence dropped on bare-stem joins (`mergeStemEvidence`) and excluded from `DecayedRuns`/`BuilderEvidence` (`accumulateWaveModelEvidence`), source: `BUG-006`
-- 2026-12-20 · Clean up `v11.10.0` non-blocking release-gate advisories & low nits: sync stale `[40%..60%]` context-knee wording (`TDD.md:195`, `docs/glossary.md:27`, `features/{dream-and-auto,metrics-and-reports,workflows-and-build-control}.md`, `SPEC-fyr-model-routing-policy`), add `features/{dream-and-auto,eval-and-isolation}.md` Rank/offline notes, rename `TestRootEnvStripsAntigravityVars`, and address shard 1–5 low hardening/cleanup nits (`drafts.go` quote control chars, `hook_stop_lock.go` `O_NOFOLLOW|O_NONBLOCK` + `verify.lock` GC protection, `verify_lock.go` `os.Root`/`SameFile`, `skill_load.go` budget off-by-one, `judge_contracts.go` prefix trim, `ledger.go` minor cleanup, `TDD.md:306` duplicate word), source: `REVIEW-2026-12-20-1616-release-v11-10-0`
+## Backlog
 
 ## Auto / Proposals
 
