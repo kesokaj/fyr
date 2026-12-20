@@ -19,10 +19,12 @@ type ModelsCLIFlagCheck struct {
 	Max, Runs       int
 	Failover        string
 	Diversity       string
+	RankFeed        string
 	Role, ClearRole string
 	Since           string
 	IncludeDisabled bool
 	Interactive     bool
+	Offline         bool
 }
 
 // ParseModelsPolicyArgs validates positional arguments for `fyr models` and
@@ -61,7 +63,7 @@ func isModelsPolicyOnlyFlag(name string) bool {
 	switch name {
 	case "disable-family", "enable-family", "disable-model", "enable-model",
 		"allow-model", "unallow-model", "clear-allowed-models",
-		"failover", "diversity", "soft-shed", "hard-shed",
+		"failover", "diversity", "rank-feed", "soft-shed", "hard-shed",
 		"role", "fallback-models", "subfamily", "effort", "clear-role":
 		return true
 	default:
@@ -82,6 +84,9 @@ func isModelsCheckOnlyFlag(name string) bool {
 // ValidateModelsCLIFlags validates flag combinations and values for `fyr models`.
 func ValidateModelsCLIFlags(chk ModelsCLIFlagCheck, isGlobal func(string) bool) error {
 	if chk.PolicySub != "" {
+		if chk.Offline || chk.SetFlags["offline"] {
+			return fmt.Errorf("fyr models policy %s does not take --offline", chk.PolicySub)
+		}
 		return policyValidateCLISubFlags(chk, isGlobal)
 	}
 	for name := range chk.SetFlags {
@@ -183,6 +188,19 @@ func policyValidateSetRequiredValues(chk ModelsCLIFlagCheck) error {
 		return fmt.Errorf("fyr models policy set: --role cannot be empty")
 	case chk.SetFlags["clear-role"] && strings.TrimSpace(chk.ClearRole) == "":
 		return fmt.Errorf("fyr models policy set: --clear-role cannot be empty")
+	}
+	if chk.SetFlags["rank-feed"] {
+		return policyValidateRankFeedFlag(chk.RankFeed)
+	}
+	return nil
+}
+
+func policyValidateRankFeedFlag(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return fmt.Errorf("fyr models policy set: --rank-feed cannot be empty")
+	}
+	if _, err := NormalizePolicyRankFeed(raw); err != nil {
+		return fmt.Errorf("fyr models policy set: %w", err)
 	}
 	return nil
 }

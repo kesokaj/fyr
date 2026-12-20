@@ -392,35 +392,17 @@ func policyDecodeObject(dec *json.Decoder, label string, onKey func(key string) 
 func policyDecodeTopKey(dec *json.Decoder, pol *Policy, key string) error {
 	switch key {
 	case "disabled_families":
-		vals, err := policyDecodeStringSlice(dec, key)
-		if err != nil {
-			return err
-		}
-		pol.DisabledFamilies = vals
+		return policyDecodeStringSliceInto(dec, key, &pol.DisabledFamilies)
 	case "disabled_models":
-		vals, err := policyDecodeStringSlice(dec, key)
-		if err != nil {
-			return err
-		}
-		pol.DisabledModels = vals
+		return policyDecodeStringSliceInto(dec, key, &pol.DisabledModels)
 	case "allowed_models":
-		vals, err := policyDecodeStringSlice(dec, key)
-		if err != nil {
-			return err
-		}
-		pol.AllowedModels = vals
+		return policyDecodeStringSliceInto(dec, key, &pol.AllowedModels)
 	case "failover_policy":
-		s, err := policyDecodeString(dec, key)
-		if err != nil {
-			return err
-		}
-		pol.FailoverPolicy = s
+		return policyDecodeStringInto(dec, key, &pol.FailoverPolicy)
 	case "diversity_mode":
-		s, err := policyDecodeString(dec, key)
-		if err != nil {
-			return err
-		}
-		pol.DiversityMode = s
+		return policyDecodeStringInto(dec, key, &pol.DiversityMode)
+	case "rank_feed":
+		return policyDecodeStringInto(dec, key, &pol.RankFeed)
 	case "quota_shedding":
 		return policyDecodeQuota(dec, &pol.QuotaShedding)
 	case "role_preferences":
@@ -429,9 +411,27 @@ func policyDecodeTopKey(dec *json.Decoder, pol *Policy, key string) error {
 			return err
 		}
 		pol.RolePreferences = prefs
+		return nil
 	default:
 		return fmt.Errorf("unknown key %q in models policy", key)
 	}
+}
+
+func policyDecodeStringInto(dec *json.Decoder, key string, dst *string) error {
+	s, err := policyDecodeString(dec, key)
+	if err != nil {
+		return err
+	}
+	*dst = s
+	return nil
+}
+
+func policyDecodeStringSliceInto(dec *json.Decoder, key string, dst *[]string) error {
+	vals, err := policyDecodeStringSlice(dec, key)
+	if err != nil {
+		return err
+	}
+	*dst = vals
 	return nil
 }
 

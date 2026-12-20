@@ -53,8 +53,26 @@ type Policy struct {
 	AllowedModels    []string                  `json:"allowed_models,omitempty"`
 	FailoverPolicy   string                    `json:"failover_policy"`
 	DiversityMode    string                    `json:"diversity_mode"`
+	RankFeed         string                    `json:"rank_feed,omitempty"`
 	QuotaShedding    QuotaSheddingPolicy       `json:"quota_shedding"`
 	RolePreferences  map[string]RolePreference `json:"role_preferences,omitempty"`
+}
+
+// RankFeedDisabled reports whether external Rank feed refreshes are disabled by policy.
+func (p Policy) RankFeedDisabled() bool {
+	return strings.EqualFold(strings.TrimSpace(p.RankFeed), "off")
+}
+
+// NormalizePolicyRankFeed validates and lowercases a rank_feed setting ("auto" or "off").
+func NormalizePolicyRankFeed(raw string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto":
+		return "auto", nil
+	case "off":
+		return "off", nil
+	default:
+		return "", fmt.Errorf("invalid rank_feed %q (want auto or off)", raw)
+	}
 }
 
 // PolicyPath returns <home>/.config/fyr/models-policy.json.
@@ -139,12 +157,17 @@ func ValidateAndNormalizePolicy(p Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	rankFeed, err := policyValidateRankFeed(p.RankFeed)
+	if err != nil {
+		return Policy{}, err
+	}
 	norm := Policy{
 		DisabledFamilies: disabled,
 		DisabledModels:   disabledModels,
 		AllowedModels:    allowedModels,
 		FailoverPolicy:   failover,
 		DiversityMode:    div,
+		RankFeed:         rankFeed,
 		QuotaShedding:    qs,
 	}
 	prefs, err := policyValidateRolePrefs(norm, p.RolePreferences)
@@ -153,6 +176,14 @@ func ValidateAndNormalizePolicy(p Policy) (Policy, error) {
 	}
 	norm.RolePreferences = prefs
 	return norm, nil
+}
+
+func policyValidateRankFeed(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	return NormalizePolicyRankFeed(trimmed)
 }
 
 func policyValidateScalars(p Policy) (string, string, QuotaSheddingPolicy, error) {

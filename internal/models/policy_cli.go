@@ -34,7 +34,7 @@ type PolicySetFlags struct {
 	AllowModels, UnallowModels      []string
 	FallbackModels                  []string
 	ClearAllowedModels              bool
-	Failover, Diversity             string
+	Failover, Diversity, RankFeed   string
 	SoftShed, HardShed              int
 	Role, Model, Subfamily, Effort  string
 	ClearRole                       string
@@ -47,7 +47,7 @@ func BuildPolicyMutation(in PolicySetFlags, set map[string]bool) PolicyMutation 
 		DisableModels: in.DisableModels, EnableModels: in.EnableModels,
 		AllowModels: in.AllowModels, UnallowModels: in.UnallowModels,
 		ClearAllowedModels: in.ClearAllowedModels,
-		FailoverPolicy:     in.Failover, DiversityMode: in.Diversity,
+		FailoverPolicy:     in.Failover, DiversityMode: in.Diversity, RankFeed: in.RankFeed,
 		Role: in.Role, ClearRole: in.ClearRole,
 	}
 	if set["soft-shed"] {
@@ -88,6 +88,7 @@ type PolicyMutation struct {
 	ClearAllowedModels bool
 	FailoverPolicy     string
 	DiversityMode      string
+	RankFeed           string
 	SoftHeadroomPct    *int
 	HardHeadroomPct    *int
 	Role               string
@@ -112,7 +113,9 @@ func ApplyPolicyMutations(base Policy, m PolicyMutation) (Policy, error) {
 	if err := policyApplyAllowedMutations(&p, m); err != nil {
 		return Policy{}, err
 	}
-	policyApplyScalarMutations(&p, m)
+	if err := policyApplyScalarMutations(&p, m); err != nil {
+		return Policy{}, err
+	}
 	if err := policyApplyRoleMutation(&p, m); err != nil {
 		return Policy{}, err
 	}
@@ -135,12 +138,19 @@ func policyApplyAllowedMutations(p *Policy, m PolicyMutation) error {
 	return nil
 }
 
-func policyApplyScalarMutations(p *Policy, m PolicyMutation) {
+func policyApplyScalarMutations(p *Policy, m PolicyMutation) error {
 	if m.FailoverPolicy != "" {
 		p.FailoverPolicy = m.FailoverPolicy
 	}
 	if m.DiversityMode != "" {
 		p.DiversityMode = m.DiversityMode
+	}
+	if m.RankFeed != "" {
+		rf, err := NormalizePolicyRankFeed(m.RankFeed)
+		if err != nil {
+			return err
+		}
+		p.RankFeed = rf
 	}
 	if m.SoftHeadroomPct != nil {
 		p.QuotaShedding.SoftHeadroomPct = *m.SoftHeadroomPct
@@ -148,6 +158,7 @@ func policyApplyScalarMutations(p *Policy, m PolicyMutation) {
 	if m.HardHeadroomPct != nil {
 		p.QuotaShedding.HardHeadroomPct = *m.HardHeadroomPct
 	}
+	return nil
 }
 
 func policyClone(p Policy) Policy {

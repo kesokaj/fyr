@@ -68,10 +68,18 @@ func FormatPolicyText(pol Policy, exists bool, path string) string {
 	fmt.Fprintf(&b, "  allowed_models:    %s\n", policyJoinOrNone(pol.AllowedModels, "none (unrestricted)"))
 	fmt.Fprintf(&b, "  failover_policy:   %s\n", pol.FailoverPolicy)
 	fmt.Fprintf(&b, "  diversity_mode:    %s\n", pol.DiversityMode)
+	fmt.Fprintf(&b, "  rank_feed:         %s\n", policyEffectiveRankFeed(pol))
 	fmt.Fprintf(&b, "  quota_shedding:    soft<%d%% (-1 notch), hard<%d%% (-2 notches)\n",
 		pol.QuotaShedding.SoftHeadroomPct, pol.QuotaShedding.HardHeadroomPct)
 	policyFormatRolePrefs(&b, pol.RolePreferences)
 	return b.String()
+}
+
+func policyEffectiveRankFeed(pol Policy) string {
+	if pol.RankFeedDisabled() {
+		return "off"
+	}
+	return "auto"
 }
 
 func policyJoinOrNone(items []string, empty string) string {

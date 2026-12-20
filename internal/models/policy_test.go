@@ -1233,3 +1233,243 @@ func TestCheckPolicyForHomeCatalogErrorsAndModelIDRe(t *testing.T) {
 		t.Errorf("CheckPolicyForHome(symlink models.json) = (%+v, nil), want non-nil fail-closed error", dec)
 	}
 }
+
+func TestPolicyRankFeed(t *testing.T) {
+	t.Parallel()
+	testPolicyRankFeedPersistAndFormat(t)
+	testPolicyRankFeedStrictValidation(t)
+	testPolicyRankFeedMutations(t)
+	testPolicyRankFeedCLIFlags(t)
+}
+
+func testPolicyRankFeedPersistAndFormat(t *testing.T) {
+	t.Helper()
+	if DefaultPolicy().RankFeedDisabled() || (Policy{RankFeed: ""}).RankFeedDisabled() ||
+		(Policy{RankFeed: " AUTO "}).RankFeedDisabled() {
+		t.Fatalf("default/empty/auto RankFeedDisabled() = true, want false")
+	}
+	if !(Policy{RankFeed: "off"}).RankFeedDisabled() || !(Policy{RankFeed: "  OFF  "}).RankFeedDisabled() {
+		t.Fatalf("off RankFeedDisabled() = false, want true")
+	}
+	for _, tc := range []struct {
+		name, in, wantStored, wantText string
+		wantDisabled                   bool
+	}{
+		{"default_empty", "", "", "rank_feed:         auto", false},
+		{"auto_upper", "  AUTO  ", "auto", "rank_feed:         auto", false},
+		{"off_mixed", " Off ", "off", "rank_feed:         off", true},
+	} {
+		t.Run("persist_"+tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			pol := DefaultPolicy()
+			pol.RankFeed = tc.in
+			if err := SavePolicy(home, pol); err != nil {
+				t.Fatalf("SavePolicy(%q): %v", tc.in, err)
+			}
+			got, ok, err := LoadPolicy(home)
+			if err != nil || !ok || got.RankFeed != tc.wantStored || got.RankFeedDisabled() != tc.wantDisabled {
+				t.Fatalf("LoadPolicy(%q) = (%+v, %v, %v)", tc.in, got, ok, err)
+			}
+			if txt := FormatPolicyText(got, true, PolicyPath(home)); !strings.Contains(txt, tc.wantText) {
+				t.Errorf("FormatPolicyText missing %q:\n%s", tc.wantText, txt)
+			}
+		})
+	}
+}
+
+func testPolicyRankFeedStrictValidation(t *testing.T) {
+	t.Helper()
+	badPayloads := map[string]string{
+		"invalid_value": `{"rank_feed":"on"}`,
+		"invalid_true":  `{"rank_feed":"true"}`,
+		"null_value":    `{"rank_feed":null}`,
+		"bool_value":    `{"rank_feed":false}`,
+		"int_value":     `{"rank_feed":0}`,
+		"array_value":   `{"rank_feed":["off"]}`,
+		"object_value":  `{"rank_feed":{"mode":"off"}}`,
+		"duplicate_key": `{"rank_feed":"auto","rank_feed":"off"}`,
+	}
+	for name, body := range badPayloads {
+		t.Run("reject_json_"+name, func(t *testing.T) {
+			home := t.TempDir()
+			writeRawPolicy(t, home, body)
+			if got, ok, err := LoadPolicy(home); err == nil {
+				t.Errorf("%s: LoadPolicy succeeded (%+v, ok=%v), want error", name, got, ok)
+			}
+		})
+	}
+	if _, err := ValidateAndNormalizePolicy(Policy{
+		FailoverPolicy: "strict", DiversityMode: "cross_family", RankFeed: "disabled",
+	}); err == nil {
+		t.Errorf("ValidateAndNormalizePolicy accepted invalid rank_feed, want error")
+	}
+}
+
+func testPolicyRankFeedMutations(t *testing.T) {
+	t.Helper()
+	mutOff := BuildPolicyMutation(PolicySetFlags{RankFeed: "OFF"}, map[string]bool{"rank-feed": true})
+	polOff, err := ApplyPolicyMutations(DefaultPolicy(), mutOff)
+	if err != nil || polOff.RankFeed != "off" || !polOff.RankFeedDisabled() {
+		t.Fatalf("ApplyPolicyMutations(OFF) = (%+v, %v), want rank_feed=off", polOff, err)
+	}
+	polPreserved, err := ApplyPolicyMutations(polOff, PolicyMutation{FailoverPolicy: "warn"})
+	if err != nil || polPreserved.RankFeed != "off" || !polPreserved.RankFeedDisabled() {
+		t.Fatalf("ApplyPolicyMutations(unrelated) clobbered rank_feed: (%+v, %v)", polPreserved, err)
+	}
+	polAuto, err := ApplyPolicyMutations(polOff, PolicyMutation{RankFeed: " auto "})
+	if err != nil || polAuto.RankFeed != "auto" || polAuto.RankFeedDisabled() {
+		t.Fatalf("ApplyPolicyMutations(auto) = (%+v, %v), want rank_feed=auto", polAuto, err)
+	}
+	for _, bad := range []string{"   ", "on", "yes", "manual"} {
+		if got, err := ApplyPolicyMutations(DefaultPolicy(), PolicyMutation{RankFeed: bad}); err == nil {
+			t.Errorf("ApplyPolicyMutations(RankFeed=%q) succeeded (%+v), want error", bad, got)
+		}
+	}
+}
+
+type policyFlagCheckCase struct {
+	name string
+	chk  ModelsCLIFlagCheck
+}
+
+func testPolicyRankFeedCLIFlags(t *testing.T) {
+	t.Helper()
+	for _, tc := range policyRankFeedValidFlagCases() {
+		t.Run("flags_ok_"+tc.name, func(t *testing.T) {
+			if err := ValidateModelsCLIFlags(tc.chk, nil); err != nil {
+				t.Errorf("ValidateModelsCLIFlags(%s) unexpected error: %v", tc.name, err)
+			}
+		})
+	}
+	for _, tc := range policyRankFeedInvalidFlagCases() {
+		t.Run("flags_reject_"+tc.name, func(t *testing.T) {
+			if err := ValidateModelsCLIFlags(tc.chk, nil); err == nil {
+				t.Errorf("ValidateModelsCLIFlags(%s) succeeded, want error", tc.name)
+			}
+		})
+	}
+}
+
+func policyRankFeedValidFlagCases() []policyFlagCheckCase {
+	return []policyFlagCheckCase{
+		{"set_rank_feed_off", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"set_rank_feed_auto", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: " AUTO "}},
+		{"models_offline", ModelsCLIFlagCheck{SetFlags: map[string]bool{"offline": true}, Offline: true}},
+		{"models_offline_refresh_json", ModelsCLIFlagCheck{SetFlags: map[string]bool{"offline": true, "refresh": true, "json": true}, Offline: true}},
+		{"models_offline_explain", ModelsCLIFlagCheck{SetFlags: map[string]bool{"offline": true, "explain": true}, Explain: "gemini-4-neon-high", Offline: true}},
+		{"models_offline_pick", ModelsCLIFlagCheck{SetFlags: map[string]bool{"offline": true, "pick": true}, Pick: "builder", Offline: true}},
+		{"models_offline_bench", ModelsCLIFlagCheck{SetFlags: map[string]bool{"offline": true, "bench": true}, Bench: true, Max: 3, Runs: 1, Offline: true}},
+	}
+}
+
+func policyRankFeedInvalidFlagCases() []policyFlagCheckCase {
+	return []policyFlagCheckCase{
+		{"top_level_rank_feed", ModelsCLIFlagCheck{SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"policy_show_rank_feed", ModelsCLIFlagCheck{PolicySub: "show", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"policy_reset_rank_feed", ModelsCLIFlagCheck{PolicySub: "reset", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"policy_suggest_rank_feed", ModelsCLIFlagCheck{PolicySub: "suggest", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"policy_check_rank_feed", ModelsCLIFlagCheck{PolicySub: "check", CheckTarget: "gemini-4-neon-high", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "off"}},
+		{"policy_set_rank_feed_empty", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: ""}},
+		{"policy_set_rank_feed_spaces", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "   "}},
+		{"policy_set_rank_feed_invalid", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true}, RankFeed: "enabled"}},
+		{"policy_show_offline_flag", ModelsCLIFlagCheck{PolicySub: "show", SetFlags: map[string]bool{"offline": true}, Offline: true}},
+		{"policy_show_offline_bool_only", ModelsCLIFlagCheck{PolicySub: "show", Offline: true}},
+		{"policy_set_offline", ModelsCLIFlagCheck{PolicySub: "set", SetFlags: map[string]bool{"rank-feed": true, "offline": true}, RankFeed: "off", Offline: true}},
+		{"policy_reset_offline", ModelsCLIFlagCheck{PolicySub: "reset", SetFlags: map[string]bool{"offline": true}, Offline: true}},
+		{"policy_suggest_offline", ModelsCLIFlagCheck{PolicySub: "suggest", SetFlags: map[string]bool{"offline": true}, Offline: true}},
+		{"policy_check_offline", ModelsCLIFlagCheck{PolicySub: "check", CheckTarget: "gemini-4-neon-high", SetFlags: map[string]bool{"offline": true}, Offline: true}},
+	}
+}
+
+func TestPolicyExcludesRankModels(t *testing.T) {
+	t.Parallel()
+	pol, entries, pools, evMap := policyExcludesRankFixture()
+	for _, id := range []string{"gemini-1.5-pro-high", "gemini-2.5-pro-high", "gemini-3.8-flash-high", "claude-opus-5-5-high", "claude-sonnet-5-5-high"} {
+		if dec := pol.EvaluateModel(id, ModeHeadless); dec.Allowed {
+			t.Errorf("EvaluateModel(%q) allowed, want blocked", id)
+		}
+	}
+	for _, id := range []string{"gemini-4-carbon-high", "gemini-4-hydrogen-high"} {
+		if dec := pol.EvaluateModel(id, ModeHeadless); !dec.Allowed {
+			t.Errorf("EvaluateModel(%q) blocked (%+v), want allowed", id, dec)
+		}
+	}
+	// Sanity check: without policy restrictions, a high-evidence blocked model wins ranking.
+	unrestricted := DefaultPolicy()
+	if rawPick, err := PickFromEntriesWithPolicy(entries, nil, pools, "builder", "", PickRequest{Policy: &unrestricted}); err != nil {
+		t.Fatalf("unrestricted pick failed: %v", err)
+	} else if pol.EvaluateModel(rawPick.Model, ModeHeadless).Allowed {
+		t.Fatalf("expected high-evidence blocked model to outrank weak allowed models, got %q", rawPick.Model)
+	}
+	assertPolicyExcludesBlockedPicks(t, pol, entries, pools, evMap)
+}
+
+func policyExcludesRankFixture() (Policy, []CatalogEntry, []Pool, map[string]ModelEvidence) {
+	pol := Policy{
+		DisabledFamilies: []string{"anthropic"},
+		DisabledModels:   []string{"gemini-1*", "gemini-2*", "gemini-3*"},
+		FailoverPolicy:   "strict",
+		DiversityMode:    "cross_subfamily",
+		RankFeed:         "auto",
+		QuotaShedding:    QuotaSheddingPolicy{SoftHeadroomPct: 40, HardHeadroomPct: 20},
+	}
+	strongEv := ModelEvidence{
+		WorkRuns: 30, WorkPass: 30, EvalRuns: 20, EvalPass: 20, JudgeRuns: 20, JudgePass: 20,
+		DecayedRuns: 50, DecayedSuccesses: 50,
+		BuilderEvidence: RoleEvidence{Runs: 20, Pass: 20, DecayedRuns: 20, DecayedSuccesses: 20},
+		JudgeEvidence:   RoleEvidence{Runs: 20, Pass: 20, DecayedRuns: 20, DecayedSuccesses: 20},
+	}
+	weakEv := ModelEvidence{DecayedRuns: 2, DecayedSuccesses: 1}
+	entries := []CatalogEntry{
+		{ID: "gemini-1.5-pro-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: strongEv},
+		{ID: "gemini-2.5-pro-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: strongEv},
+		{ID: "gemini-3.8-flash-high", Family: "gemini", Tier: "flash", Effort: "high", Status: "active", Evidence: strongEv},
+		{ID: "claude-opus-5-5-high", Family: "anthropic", Tier: "pro", Effort: "high", Status: "active", Evidence: strongEv},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Tier: "pro", Effort: "high", Status: "active", Evidence: weakEv},
+		{ID: "gemini-4-hydrogen-high", Family: "gemini", Tier: "flash", Effort: "high", Status: "active", Evidence: weakEv},
+	}
+	for i := range entries {
+		ApplyModelProfile(&entries[i])
+	}
+	pools := []Pool{{Name: "Gemini Models", Five: 80, Week: 80}, {Name: "Claude and GPT models", Five: 95, Week: 95}}
+	evMap := map[string]ModelEvidence{
+		"gemini-1.5-pro-high": strongEv, "gemini-2.5-pro-high": strongEv,
+		"gemini-3.8-flash-high": strongEv, "claude-opus-5-5-high": strongEv,
+		"gemini-4-carbon-high": weakEv, "gemini-4-hydrogen-high": weakEv,
+	}
+	return pol, entries, pools, evMap
+}
+
+func assertPolicyExcludesBlockedPicks(t *testing.T, pol Policy, entries []CatalogEntry, pools []Pool, evMap map[string]ModelEvidence) {
+	t.Helper()
+	warnPol := pol
+	warnPol.FailoverPolicy = "warn"
+	for _, p := range []*Policy{&pol, &warnPol} {
+		for _, role := range []string{"builder", "planner", "reviewer", "mechanical", "judge"} {
+			pick, err := PickFromEntriesWithPolicy(entries, nil, pools, role, "", PickRequest{Policy: p})
+			if err != nil {
+				t.Fatalf("failover=%s role=%s pick failed: %v", p.FailoverPolicy, role, err)
+			}
+			if dec := p.EvaluateModel(pick.Model, ModeHeadless); !dec.Allowed {
+				t.Errorf("failover=%s role=%s picked blocked model %q (%s)", p.FailoverPolicy, role, pick.Model, dec.Rule)
+			}
+		}
+	}
+	rebuilt := RebuildCatalogWithEvidenceAndPolicy(
+		time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC),
+		Catalog{Entries: entries, Pools: pools}, evMap, &pol,
+	)
+	for role, pick := range rebuilt.Picks {
+		if dec := pol.EvaluateModel(pick.Model, ModeHeadless); !dec.Allowed {
+			t.Errorf("RebuildCatalogWithEvidenceAndPolicy role=%s picked blocked model %q (%s)", role, pick.Model, dec.Rule)
+		}
+	}
+	if pick, err := PickFromEntriesWithPolicy(entries[:4], nil, pools, "builder", "", PickRequest{Policy: &pol}); err == nil {
+		t.Errorf("only-blocked catalog failover=strict picked %+v, want fail-closed error", pick)
+	}
+	for _, p := range []*Policy{&pol, &warnPol} {
+		if pick, err := PickFromEntriesWithPolicy(entries[:3], nil, pools, "builder", "", PickRequest{Policy: p}); err == nil {
+			t.Errorf("only-disabled-models catalog failover=%s picked %+v, want fail-closed error", p.FailoverPolicy, pick)
+		}
+	}
+}
