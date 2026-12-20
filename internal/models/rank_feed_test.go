@@ -1,0 +1,595 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func floatPtr(v float64) *float64 { return &v }
+func int64Ptr(v int64) *int64     { return &v }
+
+func TestComputeCodingPrior(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		version    string
+		components []RankIndexComponent
+		wantNil    bool
+		wantPrior  float64
+		wantCount  int
+		wantSource string
+	}{
+		{
+			name:    "full four coding components with default weights",
+			version: "v1",
+			components: []RankIndexComponent{
+				{Key: "agentic", NormalizedScore: floatPtr(0.80)},
+				{Key: "terminal", NormalizedScore: floatPtr(0.70)},
+				{Key: "reasoning", RawScore: floatPtr(90.0)},
+				{Key: "coding", RawScore: floatPtr(60.0)},
+				{Key: "vision", NormalizedScore: floatPtr(0.10)},
+			},
+			wantPrior:  0.781,
+			wantCount:  4,
+			wantSource: "rank:v1 (4/4 coding)",
+		},
+		{
+			name:    "gemini-helium partial coverage with 2 valid coding components never zero-fills",
+			version: "v2",
+			components: []RankIndexComponent{
+				{Key: "agentic", Weight: floatPtr(0.20), NormalizedScore: floatPtr(0.90)},
+				{Key: "terminal", Weight: floatPtr(0.15), RawScore: floatPtr(80.0)},
+				{Key: "reasoning", Weight: floatPtr(0.10)},
+				{Key: "coding", Weight: floatPtr(0.05)},
+				{Key: "math", NormalizedScore: floatPtr(0.10)},
+			},
+			wantPrior:  0.8071,
+			wantCount:  2,
+			wantSource: "rank:v2 (2/4 coding, partial)",
+		},
+		{
+			name:    "fewer than 2 valid coding components returns neutral nil",
+			version: "v2",
+			components: []RankIndexComponent{
+				{Key: "agentic", NormalizedScore: floatPtr(0.95)},
+				{Key: "terminal"},
+				{Key: "vision", NormalizedScore: floatPtr(0.99)},
+			},
+			wantNil:   true,
+			wantCount: 1,
+		},
+		{
+			name:    "reported weights override defaults and invalid values ignored",
+			version: "v3",
+			components: []RankIndexComponent{
+				{Key: "agentic", Weight: floatPtr(3.0), NormalizedScore: floatPtr(1.0)},
+				{Key: "coding", Weight: floatPtr(1.0), NormalizedScore: floatPtr(0.0)},
+				{Key: "terminal", Weight: floatPtr(-1.0), NormalizedScore: floatPtr(math.NaN())},
+				{Key: "reasoning", NormalizedScore: floatPtr(150.0)},
+			},
+			wantPrior:  0.775,
+			wantCount:  2,
+			wantSource: "rank:v3 (2/4 coding, partial)",
+		},
+		{
+			name:    "clamps at 0.85 ceiling and ignores duplicate keys",
+			version: "v1",
+			components: []RankIndexComponent{
+				{Key: "agentic", NormalizedScore: floatPtr(1.0)},
+				{Key: "agentic", NormalizedScore: floatPtr(0.0)},
+				{Key: "terminal", RawScore: floatPtr(100.0)},
+			},
+			wantPrior:  0.85,
+			wantCount:  2,
+			wantSource: "rank:v1 (2/4 coding, partial)",
+		},
+		{
+			name:    "clamps at 0.55 floor",
+			version: "v1",
+			components: []RankIndexComponent{
+				{Key: "agentic", NormalizedScore: floatPtr(0.0)},
+				{Key: "terminal", NormalizedScore: floatPtr(0.0)},
+			},
+			wantPrior:  0.55,
+			wantCount:  2,
+			wantSource: "rank:v1 (2/4 coding, partial)",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			prior, count, src := ComputeCodingPrior(tc.components, tc.version)
+			if count != tc.wantCount {
+				t.Fatalf("count = %d, want %d", count, tc.wantCount)
+			}
+			if tc.wantNil {
+				if prior != nil || src != "" {
+					t.Fatalf("got prior=%v src=%q, want nil/empty", prior, src)
+				}
+				return
+			}
+			if prior == nil || math.Abs(*prior-tc.wantPrior) > 1e-9 || src != tc.wantSource {
+				t.Fatalf("got (%v, %q), want (%.4f, %q)", prior, src, tc.wantPrior, tc.wantSource)
+			}
+		})
+	}
+}
+
+func TestClassifyCostTier(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		in   *float64
+		out  *float64
+		want string
+	}{
+		{"free light", floatPtr(0), floatPtr(0), "light"},
+		{"light boundary", floatPtr(0.5), floatPtr(2.0), "light"},
+		{"flash by output", floatPtr(0.5), floatPtr(2.01), "flash"},
+		{"flash by input", floatPtr(0.51), floatPtr(1.0), "flash"},
+		{"flash boundary", floatPtr(2.0), floatPtr(10.0), "flash"},
+		{"pro by input", floatPtr(2.01), floatPtr(10.0), "pro"},
+		{"pro by output", floatPtr(2.0), floatPtr(10.01), "pro"},
+		{"nil input", nil, floatPtr(1.0), "unknown"},
+		{"nil output", floatPtr(1.0), nil, "unknown"},
+		{"negative input", floatPtr(-0.1), floatPtr(1.0), "unknown"},
+		{"nan input", floatPtr(math.NaN()), floatPtr(1.0), "unknown"},
+		{"inf output", floatPtr(1.0), floatPtr(math.Inf(1)), "unknown"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ClassifyCostTier(tc.in, tc.out); got != tc.want {
+				t.Fatalf("ClassifyCostTier = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRankCacheSaveLoadSymlinkOversizedAndLookup(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	if got := RankCachePath(home); !strings.HasSuffix(filepath.ToSlash(got), "/.config/fyr/"+RankCacheFileName) {
+		t.Fatalf("RankCachePath = %q", got)
+	}
+	if _, ok, err := LoadRankCache(home); err != nil || ok {
+		t.Fatalf("LoadRankCache(missing) = (_, %v, %v)", ok, err)
+	}
+	want := RankCache{
+		SchemaVersion: 1,
+		Source:        DefaultRankBaseURL,
+		ETag:          `"etag-1"`,
+		LastCheckedAt: "2026-12-20T08:00:00Z",
+		Models: map[string]RankModelSnapshot{
+			"gemini-4-neon":    {ModelID: "gemini-4-neon", InputPricePer1M: floatPtr(2.5), ContextWindow: 1000000},
+			"gemini-3-8-flash": {ModelID: "gemini-3-8-flash", ContextWindow: 256000},
+			"claude-opus-5-5":  {ModelID: "claude-opus-5-5", ContextWindow: 200000},
+		},
+	}
+	if err := SaveRankCache(home, want); err != nil {
+		t.Fatalf("SaveRankCache: %v", err)
+	}
+	if st, err := os.Lstat(RankCachePath(home)); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("saved cache stat = (%v, %v), want 0600", st, err)
+	}
+	got, ok, err := LoadRankCache(home)
+	if err != nil || !ok || got.ETag != want.ETag || len(got.Models) != 3 {
+		t.Fatalf("LoadRankCache = (%+v, %v, %v)", got, ok, err)
+	}
+	for _, lc := range []struct {
+		id, wantID string
+		wantOK     bool
+	}{
+		{"gemini-4-neon", "gemini-4-neon", true},
+		{"models/GEMINI-4-NEON", "gemini-4-neon", true},
+		{"gemini-4-neon-high", "gemini-4-neon", true},
+		{"gemini-4-neon-xhigh", "gemini-4-neon", true},
+		{"gemini-3.8-flash", "gemini-3-8-flash", true},
+		{"gemini-3.8-flash-low", "gemini-3-8-flash", true},
+		{"claude-opus-5.5-max", "claude-opus-5-5", true},
+		{"unknown-model-xyz", "", false},
+	} {
+		snap, found := got.Lookup(lc.id)
+		if found != lc.wantOK || (found && snap.ModelID != lc.wantID) {
+			t.Errorf("Lookup(%q) = (%q, %v), want (%q, %v)", lc.id, snap.ModelID, found, lc.wantID, lc.wantOK)
+		}
+	}
+
+	// Symlink cache file refused by LoadRankCache & SaveRankCache.
+	symHome := t.TempDir()
+	symTarget := filepath.Join(t.TempDir(), "real.json")
+	if err := os.WriteFile(symTarget, []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(RankCachePath(symHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(symTarget, RankCachePath(symHome)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadRankCache(symHome); err == nil {
+		t.Fatalf("LoadRankCache accepted symlink")
+	}
+	if err := SaveRankCache(symHome, want); err == nil {
+		t.Fatalf("SaveRankCache accepted symlink")
+	}
+
+	// Oversized (>4 MiB) cache file refused by LoadRankCache.
+	bigHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(RankCachePath(bigHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(RankCachePath(bigHome), make([]byte, RankFeedMaxBodyBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadRankCache(bigHome); err == nil {
+		t.Fatalf("LoadRankCache accepted >4 MiB file")
+	}
+}
+
+func TestRankCacheDueAndBackoff(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name string
+		ok   bool
+		c    RankCache
+		want bool
+	}{
+		{"missing cache", false, RankCache{}, true},
+		{"fresh checked", true, RankCache{LastCheckedAt: now.Add(-2 * time.Hour).Format(time.RFC3339)}, false},
+		{"stale checked", true, RankCache{LastCheckedAt: now.Add(-25 * time.Hour).Format(time.RFC3339)}, true},
+		{"exact 24h boundary", true, RankCache{LastCheckedAt: now.Add(-24 * time.Hour).Format(time.RFC3339)}, true},
+		{"recent failed attempt backs off", true, RankCache{
+			LastCheckedAt:   now.Add(-48 * time.Hour).Format(time.RFC3339),
+			LastAttemptedAt: now.Add(-1 * time.Hour).Format(time.RFC3339),
+			LastError:       "503",
+		}, false},
+		{"both stale", true, RankCache{
+			LastCheckedAt:   now.Add(-48 * time.Hour).Format(time.RFC3339),
+			LastAttemptedAt: now.Add(-25 * time.Hour).Format(time.RFC3339),
+		}, true},
+		{"corrupt timestamps", true, RankCache{LastCheckedAt: "bad", LastAttemptedAt: "bad"}, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := RankFeedDue(tc.c, tc.ok, now, DefaultRankFeedTTL); got != tc.want {
+				t.Fatalf("RankFeedDue = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRankFeedDedupeOrder(t *testing.T) {
+	t.Parallel()
+	rows := []rankComparisonRow{
+		{ID: "z", ModelID: "m-price", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1)},
+		{ID: "a", ModelID: "m-price", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1), Output: floatPtr(2)},
+		{ID: "a", ModelID: "m-speed", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1), Output: floatPtr(2)},
+		{ID: "z", ModelID: "m-speed", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1), Output: floatPtr(2), Speed: floatPtr(50)},
+		{ID: "a", ModelID: "m-ctx", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1), Output: floatPtr(2), Speed: floatPtr(50)},
+		{ID: "z", ModelID: "m-ctx", CreatorID: "c", HostingProviderID: "h", Input: floatPtr(1), Output: floatPtr(2), Speed: floatPtr(50), Context: int64Ptr(128000)},
+		{ModelID: "m-tie", CreatorID: "c", HostingProviderID: "beta", Provider: "P2"},
+		{ModelID: "m-tie", CreatorID: "c", HostingProviderID: "alpha", Provider: "P1"},
+	}
+	best := dedupeComparisonRows(rows)
+	if best["m-price"].ID != "a" || best["m-speed"].ID != "z" || best["m-ctx"].ID != "z" || best["m-tie"].HostingProviderID != "alpha" {
+		t.Fatalf("unexpected dedupe winners: %+v", best)
+	}
+}
+
+func TestRankFeedSnapshotFields(t *testing.T) {
+	t.Parallel()
+	snap := snapshotFromComparisonRow("gemini-4-argon", rankComparisonRow{
+		Speed:     floatPtr(112.5),
+		Latency:   floatPtr(0.42),
+		Context:   int64Ptr(1000000),
+		MaxOutput: int64Ptr(65536),
+	})
+	if snap.TokensPerSec != 112.5 || snap.LatencySeconds != 0.42 || snap.ContextWindow != 1000000 || snap.MaxOutputTokens != 65536 {
+		t.Fatalf("unexpected snapshot metrics: %+v", snap)
+	}
+	bad := snapshotFromComparisonRow("bad", rankComparisonRow{
+		Speed:     floatPtr(math.NaN()),
+		Latency:   floatPtr(-1),
+		Context:   int64Ptr(0),
+		MaxOutput: int64Ptr(-64),
+	})
+	if bad.TokensPerSec != 0 || bad.LatencySeconds != 0 || bad.ContextWindow != 0 || bad.MaxOutputTokens != 0 {
+		t.Fatalf("invalid metrics were not dropped: %+v", bad)
+	}
+}
+
+func TestRankFeedRefresh200And304AndDedupe(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	var changesHits, compHits, indexHits, subsHits atomic.Int32
+	var return200SameETag atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/subscriptions") {
+			subsHits.Add(1)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if r.Header.Get("User-Agent") == "" {
+			http.Error(w, "missing ua", http.StatusBadRequest)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/changes":
+			changesHits.Add(1)
+			if r.URL.Query().Get("limit") != "1" {
+				http.Error(w, "missing limit=1", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("ETag", `"etag-v1"`)
+			if !return200SameETag.Load() && r.Header.Get("If-None-Match") == `"etag-v1"` {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+			_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+		case "/api/models/comparison":
+			compHits.Add(1)
+			_, _ = w.Write([]byte(`{"models":[
+				{"id":"openrouter/gemini-4-argon","modelId":"gemini-4-argon","creatorId":"google","hostingProviderId":"openrouter","provider":"OpenRouter","input":3.0,"output":15.0,"speed":95.0,"latency":0.8,"context":1000000,"maxOutput":65536,"cutoff":"2026-06"},
+				{"id":"google/gemini-4-argon-b","modelId":"gemini-4-argon","creatorId":"google","hostingProviderId":"google","provider":"Google","input":2.0,"output":12.0,"speed":110.0,"latency":0.5,"context":1000000,"maxOutput":65536,"cutoff":"2026-09"},
+				{"id":"google/gemini-4-argon-a","modelId":"gemini-4-argon","creatorId":"google","hostingProviderId":"google","provider":"Google\u001b[31m","input":2.0,"output":12.0,"speed":110.0,"latency":0.5,"context":1000000,"maxOutput":65536,"cutoff":"2026-09\n"},
+				{"id":"google/gemini-helium","modelId":"gemini-helium","creatorId":"google","hostingProviderId":"google","provider":"Google","input":0.8,"output":3.2,"speed":180.0,"latency":0.3,"context":1000000,"maxOutput":65536,"cutoff":"2026-10"},
+				{"id":"x/bad-nums","modelId":"bad-nums","creatorId":"x","hostingProviderId":"x","provider":"X","input":-5,"output":-1,"speed":-10,"latency":-1,"context":-100,"maxOutput":-50}
+			]}`))
+		case "/api/rank-index":
+			indexHits.Add(1)
+			_, _ = w.Write([]byte(`{
+				"version":"rank-2026.12","calculatedAt":"2026-12-20T06:00:00Z",
+				"scores":[
+					{"modelId":"gemini-4-argon","score":84.5,"rank":2,"coverage":7,"status":"ranked"},
+					{"modelId":"gemini-helium","score":null,"rank":null,"coverage":3,"status":"insufficient_coverage"},
+					{"modelId":"sparse-model","score":null,"rank":null,"coverage":1,"status":"insufficient_coverage"}
+				],
+				"components":[
+					{"modelId":"gemini-4-argon","key":"agentic","weight":0.20,"normalizedScore":0.88},
+					{"modelId":"gemini-4-argon","key":"terminal","weight":0.15,"normalizedScore":0.82},
+					{"modelId":"gemini-4-argon","key":"reasoning","weight":0.10,"normalizedScore":0.85},
+					{"modelId":"gemini-4-argon","key":"coding","weight":0.05,"normalizedScore":0.80},
+					{"modelId":"gemini-helium","key":"agentic","weight":0.20,"normalizedScore":0.90},
+					{"modelId":"gemini-helium","key":"terminal","weight":0.15,"rawScore":80.0},
+					{"modelId":"gemini-helium","key":"reasoning","weight":0.10,"normalizedScore":null,"rawScore":null},
+					{"modelId":"gemini-helium","key":"coding","weight":0.05,"normalizedScore":null,"rawScore":null},
+					{"modelId":"sparse-model","key":"agentic","weight":0.20,"normalizedScore":0.92}
+				]
+			}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	t0 := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	opts := RankFeedOptions{BaseURL: srv.URL, Now: func() time.Time { return t0 }, UserAgent: "fyr/test"}
+
+	cache, attempted, err := RefreshRankFeedIfDue(context.Background(), home, opts)
+	if err != nil || !attempted || subsHits.Load() != 0 {
+		t.Fatalf("cold refresh = (_, %v, %v), subsHits=%d", attempted, err, subsHits.Load())
+	}
+	if changesHits.Load() != 1 || compHits.Load() != 1 || indexHits.Load() != 1 {
+		t.Fatalf("hits = (%d,%d,%d), want (1,1,1)", changesHits.Load(), compHits.Load(), indexHits.Load())
+	}
+	argon, ok := cache.Lookup("gemini-4-argon-high")
+	if !ok || argon.HostingProviderID != "google" || argon.InputPricePer1M == nil || *argon.InputPricePer1M != 2.0 || argon.IndexRank != 2 || argon.CodingComponentCount != 4 {
+		t.Fatalf("argon mismatch: %+v (ok=%v)", argon, ok)
+	}
+	if strings.ContainsAny(argon.Provider, "\x1b\n") || strings.ContainsAny(argon.KnowledgeCutoff, "\x1b\n") {
+		t.Fatalf("unsanitized control chars in argon: provider=%q cutoff=%q", argon.Provider, argon.KnowledgeCutoff)
+	}
+	helium, ok := cache.Lookup("gemini-helium-low")
+	if !ok || helium.IndexScore != nil || helium.IndexStatus != "insufficient_coverage" || helium.CodingPrior == nil || math.Abs(*helium.CodingPrior-0.8071) > 1e-4 {
+		t.Fatalf("helium mismatch: %+v (ok=%v)", helium, ok)
+	}
+	if sparse, ok := cache.Lookup("sparse-model"); !ok || sparse.CodingPrior != nil || sparse.CodingComponentCount != 1 {
+		t.Fatalf("sparse-model should have nil CodingPrior: %+v", sparse)
+	}
+	if bad, ok := cache.Lookup("bad-nums"); !ok || bad.InputPricePer1M != nil || bad.TokensPerSec != 0 || bad.ContextWindow != 0 {
+		t.Fatalf("bad-nums not sanitized: %+v", bad)
+	}
+
+	// Warm TTL skip (1h later -> 0 HTTP hits).
+	opts.Now = func() time.Time { return t0.Add(time.Hour) }
+	if _, attempted, err := RefreshRankFeedIfDue(context.Background(), home, opts); err != nil || attempted || changesHits.Load() != 1 {
+		t.Fatalf("warm skip failed: attempted=%v err=%v hits=%d", attempted, err, changesHits.Load())
+	}
+
+	// Seed a prior LastError and confirm 304 Not Modified clears it while skipping payload downloads.
+	cache.LastError = "previous transient error"
+	if err := SaveRankCache(home, cache); err != nil {
+		t.Fatal(err)
+	}
+	opts.Now = func() time.Time { return t0.Add(25 * time.Hour) }
+	cache304, attempted, err := RefreshRankFeedIfDue(context.Background(), home, opts)
+	if err != nil || !attempted || cache304.LastError != "" || changesHits.Load() != 2 || compHits.Load() != 1 || indexHits.Load() != 1 {
+		t.Fatalf("304 refresh failed: err=%v attempted=%v lastErr=%q hits=(%d,%d,%d)", err, attempted, cache304.LastError, changesHits.Load(), compHits.Load(), indexHits.Load())
+	}
+
+	// 200 OK with identical ETag under Force=true also skips payload downloads.
+	return200SameETag.Store(true)
+	opts.Force = true
+	opts.Now = func() time.Time { return t0.Add(26 * time.Hour) }
+	if _, attempted, err := RefreshRankFeedIfDue(context.Background(), home, opts); err != nil || !attempted || changesHits.Load() != 3 || compHits.Load() != 1 || indexHits.Load() != 1 {
+		t.Fatalf("200-same-etag failed: err=%v attempted=%v hits=(%d,%d,%d)", err, attempted, changesHits.Load(), compHits.Load(), indexHits.Load())
+	}
+}
+
+func TestRankFeedOffline(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	home := t.TempDir()
+
+	if _, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{BaseURL: srv.URL, Offline: true, Force: true}); err != nil || attempted || hits.Load() != 0 {
+		t.Fatalf("opts.Offline: attempted=%v err=%v hits=%d", attempted, err, hits.Load())
+	}
+	t.Setenv(EnvOffline, "1")
+	if _, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{BaseURL: srv.URL, Force: true}); err != nil || attempted || hits.Load() != 0 {
+		t.Fatalf("FYR_OFFLINE=1: attempted=%v err=%v hits=%d", attempted, err, hits.Load())
+	}
+}
+
+func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC)
+	now := t0.Add(30 * time.Hour)
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T) (string, *http.Client)
+	}{
+		{"500 on changes", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "boom\nline2", http.StatusInternalServerError)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"429 on comparison", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/changes" {
+					w.Header().Set("ETag", `"new"`)
+					_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+					return
+				}
+				http.Error(w, "rate limited", http.StatusTooManyRequests)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"malformed JSON on rank-index", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/changes":
+					w.Header().Set("ETag", `"new"`)
+					_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+				case "/api/models/comparison":
+					_, _ = w.Write([]byte(`{"models":[]}`))
+				default:
+					_, _ = w.Write([]byte(`{not valid json`))
+				}
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"oversized body > 4 MiB", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/changes" {
+					w.Header().Set("ETag", `"new"`)
+					_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"models":[{"modelId":"` + strings.Repeat("a", RankFeedMaxBodyBytes+64) + `"}]}`))
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"timeout fails open", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				time.Sleep(200 * time.Millisecond)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, &http.Client{Timeout: 30 * time.Millisecond}
+		}},
+		{"cross-host redirect refused", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "https://evil.example.com/api/changes", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"more than 3 redirects refused", func(t *testing.T) (string, *http.Client) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, srv.URL+"/api/changes?limit=1", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"https downgrade redirect refused", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "http://"+r.Host+"/api/changes?limit=1", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, srv.Client()
+		}},
+		{"non-loopback http baseURL refused", func(t *testing.T) (string, *http.Client) {
+			return "http://llmleaderboard.com", nil
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if err := SaveRankCache(home, RankCache{
+				SchemaVersion: 1,
+				Source:        DefaultRankBaseURL,
+				ETag:          `"keep-me"`,
+				LastCheckedAt: t0.Format(time.RFC3339),
+				Models:        map[string]RankModelSnapshot{"gemini-4-neon": {ModelID: "gemini-4-neon", ContextWindow: 1000000}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			baseURL, client := tc.setup(t)
+			got, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{
+				BaseURL: baseURL, HTTPClient: client, Now: func() time.Time { return now },
+			})
+			if err == nil || !attempted {
+				t.Fatalf("expected fail-open error with attempted=true, got attempted=%v err=%v", attempted, err)
+			}
+			if got.ETag != `"keep-me"` || len(got.Models) != 1 || got.LastAttemptedAt != now.Format(time.RFC3339) || got.LastError == "" || strings.Contains(got.LastError, "\n") {
+				t.Fatalf("unexpected failure cache state: %+v", got)
+			}
+			if persisted, ok, lerr := LoadRankCache(home); lerr != nil || !ok || RankFeedDue(persisted, ok, now.Add(2*time.Hour), DefaultRankFeedTTL) {
+				t.Fatalf("expected 24h backoff after persisted failure: ok=%v err=%v", ok, lerr)
+			}
+		})
+	}
+
+	t.Run("same-host 2-hop redirect succeeds", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/changes":
+				http.Redirect(w, r, srv.URL+"/r1", http.StatusFound)
+			case "/r1":
+				http.Redirect(w, r, srv.URL+"/r2", http.StatusFound)
+			case "/r2":
+				w.Header().Set("ETag", `"redir-ok"`)
+				_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+			case "/api/models/comparison":
+				_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
+			case "/api/rank-index":
+				_ = json.NewEncoder(w).Encode(map[string]any{"version": "v1", "scores": []any{}, "components": []any{}})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+		got, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{BaseURL: srv.URL, Now: func() time.Time { return now }})
+		if err != nil || !attempted || got.ETag != `"redir-ok"` {
+			t.Fatalf("2-hop redirect failed: got=%+v attempted=%v err=%v", got, attempted, err)
+		}
+	})
+}
