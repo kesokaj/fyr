@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 08:04 · [dream] queued dereference annotated tag shas and bound shard diff reads in release gate (PROPOSAL-2026-12-20-0804-dream-harness-dereference-annotated-tag-shas-and)
 - 06:59 · [session] Handoff — 2026-12-20 — Wave 4 complete (HANDOFF-2026-12-20-0658-wave4-complete)
 - 06:58 · [proposal] applied:8bee69bb: Codify go 1.24.4 no-toolchain pin and GO-2026-5024 wontfix rationale in ADR-029 and go.mod test (PROPOSAL-2026-12-19-0318-auto-project-codify-go-1-24-4-no-toolchain-pin-a)
 - 06:07 · [dream] queued 2 proposals (stub os.executable detached hook spawners in cmd/fyr testmain) (PROPOSAL-2026-12-20-0607-dream-project-stub-os-executable-detached-hook-s)
