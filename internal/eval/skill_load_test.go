@@ -527,3 +527,61 @@ func TestEnclosingJSONObjectBudgetAndKeyStart(t *testing.T) {
 		}
 	})
 }
+
+func TestEnclosingJSONObjectExactBudgetBoundaryOnBrace(t *testing.T) {
+	t.Parallel()
+
+	t.Run("explicit budget landing on brace never overshoots", func(t *testing.T) {
+		t.Parallel()
+		payload := []byte(`{"k":1234"Path"}`)
+		innerStart := strings.Index(string(payload), `"Path"`)
+		objBudget := innerStart // pos==0 ('{') is reached at used==objBudget
+		budget := objBudget
+		if _, _, ok := enclosingJSONObject(payload, innerStart, innerStart+len(`"Path"`), &budget); ok {
+			t.Fatal("enclosingJSONObject matched when budget exhausted on opening brace")
+		}
+		spent := objBudget - budget
+		if spent > objBudget || budget < 0 {
+			t.Fatalf("enclosingJSONObject spent %d steps (remaining budget=%d), want spent <= %d", spent, budget, objBudget)
+		}
+	})
+
+	t.Run("maxSkillObjectScanSteps boundary landing on brace never overshoots", func(t *testing.T) {
+		t.Parallel()
+		// Three unclosed {"a": prefixes + 4096-byte tail spend 12363 steps; 4020 'x' bytes + '{' hit 16384 exactly.
+		payload := []byte("{" + strings.Repeat("x", 4020) + strings.Repeat(`{"a":`, 3) + `"Path"` + strings.Repeat("x", maxSkillRecordWindow))
+		innerStart := strings.Index(string(payload), `"Path"`)
+		budget := maxSkillDBScanSteps
+		if _, _, ok := enclosingJSONObject(payload, innerStart, innerStart+len(`"Path"`), &budget); ok {
+			t.Fatal("enclosingJSONObject matched unclosed boundary payload")
+		}
+		spent := maxSkillDBScanSteps - budget
+		if spent != maxSkillObjectScanSteps {
+			t.Fatalf("enclosingJSONObject spent %d steps, want exact cap %d", spent, maxSkillObjectScanSteps)
+		}
+	})
+
+	t.Run("hasJSONObjectKeyStart empty slice after pos spends zero steps", func(t *testing.T) {
+		t.Parallel()
+		for _, limit := range []int{0, 1} {
+			ok, steps := hasJSONObjectKeyStart([]byte("{"), 0, limit)
+			if ok || steps != 0 {
+				t.Errorf("hasJSONObjectKeyStart('{', 0, %d) = (%v, %d), want (false, 0)", limit, ok, steps)
+			}
+		}
+	})
+
+	t.Run("sufficient budget still matches valid enclosing object", func(t *testing.T) {
+		t.Parallel()
+		payload := []byte(`{"Path":"/x/skills/foo/SKILL.md"}`)
+		innerStart := strings.Index(string(payload), `"Path"`)
+		budget := maxSkillObjectScanSteps
+		start, end, ok := enclosingJSONObject(payload, innerStart, len(payload)-1, &budget)
+		if !ok || start != 0 || end != len(payload)-1 {
+			t.Fatalf("enclosingJSONObject valid object = (%d, %d, %v), want (0, %d, true)", start, end, ok, len(payload)-1)
+		}
+		if spent := maxSkillObjectScanSteps - budget; spent <= 0 || spent > maxSkillObjectScanSteps {
+			t.Fatalf("valid object spent %d steps, want in (0, %d]", spent, maxSkillObjectScanSteps)
+		}
+	})
+}

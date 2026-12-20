@@ -336,6 +336,9 @@ func enclosingJSONObject(b []byte, innerStart, innerEnd int, budget *int) (int, 
 		if b[pos] != '{' {
 			continue
 		}
+		if used >= objBudget {
+			break
+		}
 		keyOK, keySteps := hasJSONObjectKeyStart(b, pos, min(winEnd, pos+objBudget-used))
 		used += keySteps
 		if !keyOK || used >= objBudget {
@@ -365,6 +368,9 @@ func skillJSONWindowBounds(b []byte, innerStart, innerEnd int) (int, int) {
 }
 
 func hasJSONObjectKeyStart(b []byte, pos, limit int) (bool, int) {
+	if pos+1 >= limit {
+		return false, 0
+	}
 	i := skipSkillJSONSpaces(b, pos+1, limit)
 	if i >= limit || b[i] != '"' {
 		return false, i - pos

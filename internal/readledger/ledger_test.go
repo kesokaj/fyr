@@ -275,3 +275,44 @@ func (s *ctxSpyLedgerStore) WithImmediateTxCtx(ctx context.Context, fn func() er
 		return fn()
 	})
 }
+
+func TestUpsertStampCtxPropagatesDeleteError(t *testing.T) {
+	t.Parallel()
+	db := openTestLedgerDB(t, filepath.Join(t.TempDir(), "ledger.db"))
+	t.Cleanup(func() { _ = db.Close() })
+
+	if err := upsertStampCtx(context.Background(), db, "conv-del", 0, "/repo/a.go", 1, 20, "aaaa1111", 1, 1700000300); err != nil {
+		t.Fatalf("seed initial stamp: %v", err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER block_read_ledger_delete BEFORE DELETE ON read_ledger BEGIN SELECT RAISE(ABORT, 'blocked coalescing delete'); END;`); err != nil {
+		t.Fatalf("create BEFORE DELETE trigger: %v", err)
+	}
+
+	// Must-fail: overlapping range triggers coalescing DELETE; non-context SQL error must propagate.
+	err := upsertStampCtx(context.Background(), db, "conv-del", 0, "/repo/a.go", 15, 35, "aaaa1111", 2, 1700000301)
+	if err == nil || !strings.Contains(err.Error(), "blocked coalescing delete") {
+		t.Fatalf("upsertStampCtx with BEFORE DELETE ABORT trigger err = %v, want error containing 'blocked coalescing delete'", err)
+	}
+	var rangeCount int
+	if err := db.QueryRow(`SELECT count(*) FROM read_ledger WHERE conversation_id = 'conv-del' AND start_line > 0`).Scan(&rangeCount); err != nil {
+		t.Fatalf("count range rows after failed delete: %v", err)
+	}
+	if rangeCount != 1 {
+		t.Fatalf("range rows after failed coalescing delete = %d, want 1", rangeCount)
+	}
+
+	// Must-pass: once trigger is removed, coalescing DELETE + INSERT succeeds cleanly.
+	if _, err := db.Exec(`DROP TRIGGER block_read_ledger_delete`); err != nil {
+		t.Fatalf("drop trigger: %v", err)
+	}
+	if err := upsertStampCtx(context.Background(), db, "conv-del", 0, "/repo/a.go", 15, 35, "aaaa1111", 2, 1700000302); err != nil {
+		t.Fatalf("upsertStampCtx after dropping trigger: %v", err)
+	}
+	var gotStart, gotEnd int
+	if err := db.QueryRow(`SELECT start_line, end_line FROM read_ledger WHERE conversation_id = 'conv-del' AND start_line > 0`).Scan(&gotStart, &gotEnd); err != nil {
+		t.Fatalf("query coalesced row: %v", err)
+	}
+	if gotStart != 1 || gotEnd != 35 {
+		t.Fatalf("coalesced range = [%d,%d], want [1,35]", gotStart, gotEnd)
+	}
+}
