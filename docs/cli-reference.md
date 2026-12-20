@@ -887,18 +887,18 @@ The live agy model catalog and role picks.
 ```text
 usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
                   [--caller-family FAM] [--caller-model ID]
-                  [--exclude-family FAM]] [--refresh]
+                  [--exclude-family FAM]] [--refresh] [--offline]
        fyr models --bench [--model ID] [--max N] [--runs N] [--refresh]
-                  [--json]
+                  [--offline] [--json]
        fyr models policy show|reset [--json]
-       fyr models policy set [policy flags] [--json]
+       fyr models policy set [--rank-feed auto|off] [flags] [--json]
        fyr models policy check <id> [--interactive] [--json]
        fyr models policy suggest [--role ROLE] [--since YYYY-MM-DD]
                   [--include-disabled] [--json]
 ```
 
 <details>
-<summary>Flags (32)</summary>
+<summary>Flags (34)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -924,8 +924,10 @@ usage: fyr models [--explain [ID]] [--json] [--pick ROLE [--tier T]
 | `fyr models --json` | — | print the catalog, --pick, --explain, --bench or policy result as JSON |
 | `fyr models --max` | `N` | with --bench: probe at most N active models (default 3) |
 | `fyr models --model` | `ID` | with --bench or policy set --role: target model ID |
+| `fyr models --offline` | — | skip external Rank feed fetches |
 | `fyr models --panel` | `N` | select a diverse N-seat panel (with --pick; only 3 supported) |
 | `fyr models --pick` | `ROLE` | pick one model for ROLE (builder, planner, judge, security, ...) |
+| `fyr models --rank-feed` | `MODE` | with policy set: Rank feed MODE (auto or off) |
 | `fyr models --refresh` | — | re-query agy models and update .config/fyr/models.json |
 | `fyr models --role` | `ROLE` | with policy set\|suggest: target ROLE |
 | `fyr models --runs` | `N` | with --bench: probes per target N (1..5, default 1) |

@@ -7,6 +7,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -15,8 +17,10 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/dream"
 	"github.com/kesokaj/fyr/internal/metrics"
+	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/state"
+	"github.com/kesokaj/fyr/internal/trail"
 	"github.com/kesokaj/fyr/internal/watch"
 )
 
@@ -380,4 +384,149 @@ func resolveStateOutPath(c *runtimeCtx, wd string, set map[string]bool) (string,
 		return filepath.Join(wd, raw), nil
 	}
 	return raw, nil
+}
+
+const modelsRankFeedTimeout = 20 * time.Second
+
+// Test seams for external Rank feed refresh; default values use production
+// models.DefaultRankBaseURL, default HTTP client, time.Now, and 24h TTL.
+var (
+	modelsRankFeedBaseURL    string
+	modelsRankFeedHTTPClient *http.Client
+	modelsRankFeedNow        func() time.Time
+	modelsRankFeedTTL        time.Duration
+)
+
+func modelsRankFeedOpts(force, offline bool) models.RankFeedOptions {
+	return models.RankFeedOptions{
+		BaseURL:    modelsRankFeedBaseURL,
+		HTTPClient: modelsRankFeedHTTPClient,
+		Now:        modelsRankFeedNow,
+		TTL:        modelsRankFeedTTL,
+		Force:      force,
+		Offline:    offline,
+		UserAgent:  "fyr/" + buildVersion(),
+	}
+}
+
+func modelsRankFeedAllowed(offline bool, pol *models.Policy) bool {
+	if offline || os.Getenv(models.EnvOffline) == "1" {
+		return false
+	}
+	return pol == nil || !pol.RankFeedDisabled()
+}
+
+func modelsRankFeedCurrentTime() time.Time {
+	if modelsRankFeedNow != nil {
+		return modelsRankFeedNow().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func modelsRankFeedEffectiveTTL() time.Duration {
+	if modelsRankFeedTTL > 0 {
+		return modelsRankFeedTTL
+	}
+	return models.DefaultRankFeedTTL
+}
+
+func modelsInteractiveFeedDue(home string, o *modelsOpts) bool {
+	if o.pick != "" || o.bench || o.offline || os.Getenv(models.EnvOffline) == "1" {
+		return false
+	}
+	pol, _, err := models.LoadPolicy(home)
+	if err != nil || pol.RankFeedDisabled() {
+		return false
+	}
+	rc, ok, _ := models.LoadRankCache(home)
+	return models.RankFeedDue(rc, ok, modelsRankFeedCurrentTime(), modelsRankFeedEffectiveTTL())
+}
+
+func refreshRankFeedWithTimeout(parent context.Context, home string, force, offline bool) (models.RankCache, bool) {
+	ctx, cancel := context.WithTimeout(parent, modelsRankFeedTimeout)
+	defer cancel()
+	rc, attempted, _ := models.RefreshRankFeedIfDue(ctx, home, modelsRankFeedOpts(force, offline))
+	return rc, attempted
+}
+
+func refreshCatalogWithFeed(ctx context.Context, home, agyPath string, o *modelsOpts, pol *models.Policy) (models.Catalog, bool, error) {
+	if o.pick == "" && (o.refresh || !o.bench) && modelsRankFeedAllowed(o.offline, pol) {
+		refreshRankFeedWithTimeout(ctx, home, o.refresh, o.offline)
+	}
+	cat, err := models.RefreshCatalog(ctx, home, agyPath, loadMetricsModelEvidence(home))
+	if err != nil {
+		return cat, false, err
+	}
+	if o.refresh {
+		cat = models.EnrichCatalogChangelog(ctx, home, agyPath, cat)
+	}
+	if isCrossFamilyPick(o.pick) {
+		return cat, false, nil
+	}
+	cat, probed := models.EnrichCatalogPoolsWithStatus(ctx, home, agyPath, cat)
+	return cat, probed, nil
+}
+
+func loadLocalCatalogOptions(home string, refreshedRC *models.RankCache) (models.CatalogOptions, error) {
+	var opts models.CatalogOptions
+	if ov, ok, err := models.LoadOverrides(home); err != nil {
+		return models.CatalogOptions{}, err
+	} else if ok {
+		opts.Overrides = &ov
+	}
+	if refreshedRC != nil {
+		rcCopy := *refreshedRC
+		opts.RankCache = &rcCopy
+	} else if rc, ok, err := models.LoadRankCache(home); err == nil && ok {
+		opts.RankCache = &rc
+	}
+	return opts, nil
+}
+
+func rebuildWarmCatalog(ctx context.Context, home string, o *modelsOpts, cat models.Catalog, pol *models.Policy) (models.Catalog, error) {
+	ev := models.AggregateWorkEvidence(home, loadMetricsModelEvidence(home))
+	now := modelsRankFeedCurrentTime()
+	if !o.bench && modelsRankFeedAllowed(o.offline, pol) {
+		rc, ok, _ := models.LoadRankCache(home)
+		if models.RankFeedDue(rc, ok, now, modelsRankFeedEffectiveTTL()) {
+			updatedRC, attempted := refreshRankFeedWithTimeout(ctx, home, false, o.offline)
+			if attempted {
+				return persistWarmRankCatalog(home, now, cat, ev, pol, &updatedRC)
+			}
+		}
+	}
+	return models.RebuildCatalogWithEvidenceAndPolicy(now, cat, ev, pol), nil
+}
+
+func persistWarmRankCatalog(home string, now time.Time, cat models.Catalog, ev map[string]models.ModelEvidence, pol *models.Policy, rc *models.RankCache) (models.Catalog, error) {
+	opts, err := loadLocalCatalogOptions(home, rc)
+	if err != nil {
+		return models.Catalog{}, err
+	}
+	rebuilt, err := models.RebuildCatalogWithOptions(now, cat, ev, pol, opts)
+	if err != nil {
+		return models.Catalog{}, err
+	}
+	if home != "" && models.CheckHomeDir(home) == nil {
+		_ = models.SaveCatalog(home, rebuilt)
+	}
+	return rebuilt, nil
+}
+
+func refreshModelsBestEffort(parent context.Context, home string) {
+	if home == "" || models.CheckHomeDir(home) != nil || trail.Command(home, "rev-parse", "--git-dir").Run() == nil {
+		return
+	}
+	pol, _, err := models.LoadPolicy(home)
+	if err != nil {
+		return
+	}
+	if modelsRankFeedAllowed(false, &pol) {
+		refreshRankFeedWithTimeout(parent, home, false, false)
+	}
+	if agyPath, ok := dream.ResolveBinary("agy", home); ok {
+		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+		defer cancel()
+		_, _ = models.RefreshCatalog(ctx, home, agyPath, loadMetricsModelEvidence(home))
+	}
 }

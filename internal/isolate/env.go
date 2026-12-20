@@ -57,6 +57,9 @@ func baseSandboxEnv(pathVal, scratchHome, tmpDir string) []string {
 		// Suppress background auto-GC spawns inside isolated sandboxes so
 		// Box.ExitChecks stays clean and sandboxes never mutate GC state (ADR-005).
 		gc.EnvNoAutoGC + "=1",
+		// Keep isolated eval/worker/judge sandboxes strictly offline for external
+		// Rank feed fetches so sandboxes never make outbound HTTPS calls (ADR-007).
+		models.EnvOffline + "=1",
 	}
 }
 

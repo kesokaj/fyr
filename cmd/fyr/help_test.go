@@ -541,9 +541,29 @@ func TestHelpAutoDocumentsCheckDraftsAndSIMStatus(t *testing.T) {
 func TestHelpUninstallNamesGCPreserved(t *testing.T) {
 	t.Parallel()
 	uninst := verbHelp("uninstall")
-	for _, want := range []string{"gc.json", "gc/"} {
+	for _, want := range []string{"gc.json", "gc/", "models-overrides.json"} {
 		if !strings.Contains(uninst, want) {
 			t.Errorf("uninstall help missing %q:\n%s", want, uninst)
+		}
+	}
+	for i, line := range strings.Split(uninst, "\n") {
+		if n := utf8.RuneCountInString(line); n > 79 {
+			t.Errorf("uninstall help line %d: %d runes (>79): %q", i+1, n, line)
+		}
+	}
+}
+
+func TestHelpModelsDocumentsOfflineAndRankFeed(t *testing.T) {
+	t.Parallel()
+	modelsHelp := verbHelp("models")
+	for _, want := range []string{"--offline", "--rank-feed", "models-overrides.json"} {
+		if !strings.Contains(modelsHelp, want) {
+			t.Errorf("models help missing %q:\n%s", want, modelsHelp)
+		}
+	}
+	for i, line := range strings.Split(modelsHelp, "\n") {
+		if n := utf8.RuneCountInString(line); n > 79 {
+			t.Errorf("models help line %d: %d runes (>79): %q", i+1, n, line)
 		}
 	}
 }

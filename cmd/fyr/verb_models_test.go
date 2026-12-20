@@ -5,9 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,6 +19,19 @@ import (
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/models"
 )
+
+type loopbackOnlyRankTransport struct{}
+
+func (loopbackOnlyRankTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if modelsRankFeedBaseURL == "" {
+		return nil, errors.New("test guard: live external Rank feed blocked")
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func init() {
+	modelsRankFeedHTTPClient = &http.Client{Transport: loopbackOnlyRankTransport{}}
+}
 
 func TestVerbModelsCLI(t *testing.T) {
 	tmp := t.TempDir()
@@ -606,5 +623,414 @@ func TestVerbModelsDeprecatedTierWarning(t *testing.T) {
 	outStr, errStr, code = runCLIWithErr("models", "--pick", "builder", "--home", home)
 	if code != 0 || strings.TrimSpace(outStr) != "gemini-4-carbon-high" || errStr != "" {
 		t.Fatalf("--pick builder without --tier: code=%d out=%q err=%q", code, outStr, errStr)
+	}
+}
+
+type mockRankFeedState struct {
+	mu          sync.Mutex
+	etag        string
+	statusCode  int
+	novaPrior   float64
+	novaInput   float64
+	novaOutput  float64
+	novaContext int64
+	sleep       time.Duration
+	changesHits atomic.Int32
+	compHits    atomic.Int32
+	rankIdxHits atomic.Int32
+	totalHits   atomic.Int32
+}
+
+func newMockRankFeedServer(t *testing.T, st *mockRankFeedState) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st.totalHits.Add(1)
+		st.mu.Lock()
+		etag, status, prior, inP, outP, ctxWin, delay := st.etag, st.statusCode, st.novaPrior, st.novaInput, st.novaOutput, st.novaContext, st.sleep
+		st.mu.Unlock()
+		if delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if status != 0 && status != http.StatusOK {
+			http.Error(w, "upstream failure", status)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/changes":
+			st.changesHits.Add(1)
+			if etag != "" {
+				w.Header().Set("ETag", etag)
+				if r.Header.Get("If-None-Match") == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+		case "/api/models/comparison":
+			st.compHits.Add(1)
+			payload := map[string]any{
+				"models": []map[string]any{
+					{
+						"id": "self-nova", "modelId": "gemini-5-nova", "creatorId": "google",
+						"hostingProviderId": "google", "provider": "Google",
+						"input": inP, "output": outP, "speed": 140.0, "context": ctxWin,
+					},
+					{
+						"id": "self-zephyr", "modelId": "gemini-5-zephyr", "creatorId": "google",
+						"hostingProviderId": "google", "provider": "Google",
+						"input": 3.0, "output": 15.0, "speed": 140.0, "context": 1000000,
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(payload)
+		case "/api/rank-index":
+			st.rankIdxHits.Add(1)
+			payload := map[string]any{
+				"version": "2026-12", "calculatedAt": "2026-12-20T00:00:00Z",
+				"scores": []map[string]any{
+					{"modelId": "gemini-5-nova", "score": prior * 100, "rank": 1, "coverage": 4, "status": "complete"},
+					{"modelId": "gemini-5-zephyr", "score": 45.0, "rank": 5, "coverage": 4, "status": "complete"},
+				},
+				"components": []map[string]any{
+					{"modelId": "gemini-5-nova", "key": "agentic", "weight": 0.20, "normalizedScore": prior * 100},
+					{"modelId": "gemini-5-nova", "key": "terminal", "weight": 0.15, "normalizedScore": prior * 100},
+					{"modelId": "gemini-5-nova", "key": "reasoning", "weight": 0.10, "normalizedScore": prior * 100},
+					{"modelId": "gemini-5-nova", "key": "coding", "weight": 0.05, "normalizedScore": prior * 100},
+					{"modelId": "gemini-5-zephyr", "key": "agentic", "weight": 0.20, "normalizedScore": 45.0},
+					{"modelId": "gemini-5-zephyr", "key": "terminal", "weight": 0.15, "normalizedScore": 45.0},
+					{"modelId": "gemini-5-zephyr", "key": "reasoning", "weight": 0.10, "normalizedScore": 45.0},
+					{"modelId": "gemini-5-zephyr", "key": "coding", "weight": 0.05, "normalizedScore": 45.0},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func setupRankFeedTestEnv(t *testing.T, srvURL string, nowFn func() time.Time) (home, bin string) {
+	t.Helper()
+	tmp := t.TempDir()
+	home = filepath.Join(tmp, "home")
+	bin = filepath.Join(tmp, "bin")
+	for _, d := range []string{home, bin} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	modelsList := "gemini-5-nova-high\tGemini 5 Nova (High)\n" +
+		"gemini-5-zephyr-high\tGemini 5 Zephyr (High)\n"
+	usageOut := "Gemini Models\tWeekly Limit Remaining\t80%\tx\n" +
+		"Gemini Models\tFive Hour Limit Remaining\t90%\tx\n"
+	agyScript := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"models\" ]; then printf '%s' '" + modelsList + "'; exit 0; fi\n" +
+		"if [ \"$1\" = \"-p\" ] && [ \"$2\" = \"/usage\" ]; then printf '%s' '" + usageOut + "'; exit 0; fi\n" +
+		"exit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte(agyScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv(models.EnvOffline, "")
+
+	oldBase, oldNow, oldTTL := modelsRankFeedBaseURL, modelsRankFeedNow, modelsRankFeedTTL
+	modelsRankFeedBaseURL = srvURL
+	modelsRankFeedNow = nowFn
+	modelsRankFeedTTL = 24 * time.Hour
+	t.Cleanup(func() {
+		modelsRankFeedBaseURL = oldBase
+		modelsRankFeedNow = oldNow
+		modelsRankFeedTTL = oldTTL
+	})
+	return home, bin
+}
+
+func findCatalogEntryByID(t *testing.T, entries []models.CatalogEntry, id string) models.CatalogEntry {
+	t.Helper()
+	for _, e := range entries {
+		if e.ID == id {
+			return e
+		}
+	}
+	t.Fatalf("entry %q not found in %d catalog entries", id, len(entries))
+	return models.CatalogEntry{}
+}
+
+func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	st := &mockRankFeedState{
+		etag: `"v1"`, novaPrior: 0.90, novaInput: 3.0, novaOutput: 15.0, novaContext: 1000000,
+	}
+	srv := newMockRankFeedServer(t, st)
+	home, _ := setupRankFeedTestEnv(t, srv.URL, func() time.Time { return now })
+
+	// 1. Cold --pick builder (!CatalogExists): ZERO Rank HTTP hits.
+	var out bytes.Buffer
+	if err := run([]string{"models", "--pick", "builder", "--home", home}, &out); err != nil {
+		t.Fatalf("cold --pick builder: %v\n%s", err, out.String())
+	}
+	if hits := st.totalHits.Load(); hits != 0 {
+		t.Fatalf("cold --pick made %d HTTP hits, want 0", hits)
+	}
+
+	// 2. Warm --pick builder (even without rank cache or with --refresh): ZERO Rank HTTP hits.
+	out.Reset()
+	if err := run([]string{"models", "--pick", "builder", "--home", home}, &out); err != nil {
+		t.Fatalf("warm --pick builder: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"models", "--pick", "builder", "--refresh", "--home", home}, &out); err != nil {
+		t.Fatalf("--pick builder --refresh: %v\n%s", err, out.String())
+	}
+	if hits := st.totalHits.Load(); hits != 0 {
+		t.Fatalf("warm/--refresh --pick made %d HTTP hits, want 0", hits)
+	}
+
+	// 3. --refresh --offline and FYR_OFFLINE=1: ZERO Rank HTTP hits.
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--offline", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh --offline: %v\n%s", err, out.String())
+	}
+	if hits := st.totalHits.Load(); hits != 0 {
+		t.Fatalf("--refresh --offline made %d HTTP hits, want 0", hits)
+	}
+	t.Setenv(models.EnvOffline, "1")
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh with FYR_OFFLINE=1: %v\n%s", err, out.String())
+	}
+	if hits := st.totalHits.Load(); hits != 0 {
+		t.Fatalf("FYR_OFFLINE=1 made %d HTTP hits, want 0", hits)
+	}
+	t.Setenv(models.EnvOffline, "")
+
+	// 4. --refresh populates models-rank-cache.json and models.json with Rank prior & metadata.
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh --json: %v\n%s", err, out.String())
+	}
+	if st.changesHits.Load() != 1 || st.compHits.Load() != 1 || st.rankIdxHits.Load() != 1 {
+		t.Fatalf("expected 1 hit each to changes/comparison/rank-index, got %d/%d/%d",
+			st.changesHits.Load(), st.compHits.Load(), st.rankIdxHits.Load())
+	}
+	var cat models.Catalog
+	if err := json.Unmarshal(out.Bytes(), &cat); err != nil {
+		t.Fatalf("unmarshal catalog: %v", err)
+	}
+	nova := findCatalogEntryByID(t, cat.Entries, "gemini-5-nova-high")
+	if nova.MetadataSource != "rank" || nova.ContextWindow != 1000000 || nova.ExternalPrior == nil || *nova.ExternalPrior < 0.80 {
+		t.Fatalf("nova after --refresh = %+v, want rank metadata + 1M ctx + ~0.82 prior", nova)
+	}
+
+	// 5. Interactive `fyr models` within 24h TTL: ZERO additional HTTP hits (TTL skip).
+	now = now.Add(6 * time.Hour)
+	hitsBefore := st.totalHits.Load()
+	out.Reset()
+	if err := run([]string{"models", "--home", home}, &out); err != nil {
+		t.Fatalf("interactive fyr models within TTL: %v\n%s", err, out.String())
+	}
+	if st.totalHits.Load() != hitsBefore {
+		t.Fatalf("TTL skip failed: hits grew from %d to %d", hitsBefore, st.totalHits.Load())
+	}
+
+	// 6. Advance >24h with same ETag -> 304 Not Modified (1 hit to /api/changes, 0 to comparison/rank-index).
+	now = now.Add(25 * time.Hour)
+	compBefore, idxBefore := st.compHits.Load(), st.rankIdxHits.Load()
+	out.Reset()
+	if err := run([]string{"models", "--home", home}, &out); err != nil {
+		t.Fatalf("interactive fyr models 304: %v\n%s", err, out.String())
+	}
+	if st.changesHits.Load() != 2 || st.compHits.Load() != compBefore || st.rankIdxHits.Load() != idxBefore {
+		t.Fatalf("304 check mismatch: changes=%d comp=%d (was %d) idx=%d (was %d)",
+			st.changesHits.Load(), st.compHits.Load(), compBefore, st.rankIdxHits.Load(), idxBefore)
+	}
+
+	// 7. Advance >24h with new ETag & updated prior -> interactive `fyr models` persists fresh priors to models.json
+	// so a subsequent zero-network `--pick` sees the updated prior!
+	now = now.Add(25 * time.Hour)
+	st.mu.Lock()
+	st.etag = `"v2"`
+	st.novaPrior = 0.25 // drop nova below zephyr (0.45)
+	st.mu.Unlock()
+	out.Reset()
+	if err := run([]string{"models", "--home", home}, &out); err != nil {
+		t.Fatalf("interactive fyr models v2 refresh: %v\n%s", err, out.String())
+	}
+	savedCat, ok, err := models.LoadCatalog(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadCatalog after interactive refresh: ok=%v err=%v", ok, err)
+	}
+	novaV2 := findCatalogEntryByID(t, savedCat.Entries, "gemini-5-nova-high")
+	if novaV2.ExternalPrior == nil || *novaV2.ExternalPrior > 0.65 {
+		t.Fatalf("persisted models.json did not update nova prior: %+v", novaV2)
+	}
+	// Verify zero-network --pick uses persisted priors with zero HTTP hits.
+	hitsBeforePick := st.totalHits.Load()
+	out.Reset()
+	if err := run([]string{"models", "--pick", "builder", "--home", home}, &out); err != nil {
+		t.Fatalf("zero-network --pick after interactive persist: %v", err)
+	}
+	if st.totalHits.Load() != hitsBeforePick {
+		t.Fatalf("--pick after interactive persist made HTTP hits")
+	}
+	if got := strings.TrimSpace(out.String()); got != "gemini-5-zephyr-high" {
+		t.Errorf("--pick builder after interactive persist = %q, want gemini-5-zephyr-high", got)
+	}
+
+	// 8. 500 error fail-open + failure backoff: --refresh succeeds via agy, preserves cached models,
+	// records last_error, and subsequent interactive `fyr models` within 24h makes 0 HTTP hits.
+	now = now.Add(25 * time.Hour)
+	st.mu.Lock()
+	st.statusCode = http.StatusInternalServerError
+	st.mu.Unlock()
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh on 500 should fail-open: %v\n%s", err, out.String())
+	}
+	rcAfter500, ok, err := models.LoadRankCache(home)
+	if err != nil || !ok || len(rcAfter500.Models) == 0 || rcAfter500.LastError == "" {
+		t.Fatalf("rank cache after 500 mismatch: ok=%v err=%v models=%d lastErr=%q",
+			ok, err, len(rcAfter500.Models), rcAfter500.LastError)
+	}
+	hitsAfter500 := st.totalHits.Load()
+	now = now.Add(2 * time.Hour)
+	out.Reset()
+	if err := run([]string{"models", "--home", home}, &out); err != nil {
+		t.Fatalf("interactive fyr models during failure backoff: %v", err)
+	}
+	if st.totalHits.Load() != hitsAfter500 {
+		t.Fatalf("failure backoff violated: hits grew from %d to %d", hitsAfter500, st.totalHits.Load())
+	}
+
+	// 9. Timeout fail-open: short client timeout still succeeds via agy without failing --refresh.
+	oldClient := modelsRankFeedHTTPClient
+	modelsRankFeedHTTPClient = &http.Client{Timeout: 50 * time.Millisecond}
+	t.Cleanup(func() { modelsRankFeedHTTPClient = oldClient })
+	st.mu.Lock()
+	st.statusCode = http.StatusOK
+	st.sleep = 300 * time.Millisecond
+	st.mu.Unlock()
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh on timeout should fail-open: %v\n%s", err, out.String())
+	}
+	modelsRankFeedHTTPClient = oldClient
+	st.mu.Lock()
+	st.sleep = 0
+	st.etag = `"v3"`
+	st.novaPrior = 0.88
+	st.mu.Unlock()
+
+	// 10. Local models-overrides.json precedence survives --refresh above Rank feed.
+	ovPath := models.OverridesPath(home)
+	ovJSON := `{"models":{"gemini-5-nova-high":{"class":"light","context_window":128000,"external_prior":0.94}}}`
+	if err := os.WriteFile(ovPath, []byte(ovJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("--refresh with overrides: %v\n%s", err, out.String())
+	}
+	var ovCat models.Catalog
+	if err := json.Unmarshal(out.Bytes(), &ovCat); err != nil {
+		t.Fatalf("unmarshal override catalog: %v", err)
+	}
+	novaOv := findCatalogEntryByID(t, ovCat.Entries, "gemini-5-nova-high")
+	if novaOv.MetadataSource != "override" || novaOv.Class != "light" || novaOv.ContextWindow != 128000 || novaOv.ExternalPrior == nil || *novaOv.ExternalPrior != 0.94 {
+		t.Fatalf("override precedence lost across --refresh: %+v", novaOv)
+	}
+
+	// 11. Interactive --explain honors --offline (0 hits) and triggers due refresh when online.
+	now = now.Add(25 * time.Hour)
+	hitsBeforeExplain := st.totalHits.Load()
+	out.Reset()
+	if err := run([]string{"models", "--explain", "gemini-5-nova-high", "--offline", "--home", home}, &out); err != nil {
+		t.Fatalf("--explain --offline: %v\n%s", err, out.String())
+	}
+	if st.totalHits.Load() != hitsBeforeExplain {
+		t.Fatalf("--explain --offline made HTTP hits")
+	}
+	out.Reset()
+	if err := run([]string{"models", "--explain", "gemini-5-nova-high", "--home", home}, &out); err != nil {
+		t.Fatalf("--explain due refresh: %v\n%s", err, out.String())
+	}
+	if st.totalHits.Load() <= hitsBeforeExplain {
+		t.Fatalf("--explain past 24h TTL did not check Rank feed")
+	}
+
+	// 12. Real-home guard stays intact for dev builds without --home (exit 2).
+	for _, unflagged := range [][]string{
+		{"models", "--offline"},
+		{"models", "policy", "set", "--rank-feed", "off"},
+	} {
+		out.Reset()
+		if code := exitOf(run(unflagged, &out)); code != 2 {
+			t.Errorf("unflagged %v: exit=%d, want 2\n%s", unflagged, code, out.String())
+		}
+	}
+}
+
+func TestRefreshModelsBestEffortRankFeedPolicyAndOffline(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	st := &mockRankFeedState{
+		etag: `"auto-v1"`, novaPrior: 0.91, novaInput: 0.4, novaOutput: 1.6, novaContext: 1000000,
+	}
+	srv := newMockRankFeedServer(t, st)
+	home, _ := setupRankFeedTestEnv(t, srv.URL, func() time.Time { return now })
+
+	// 1. FYR_OFFLINE=1 suppresses Rank HTTP while still refreshing models.json via agy.
+	t.Setenv(models.EnvOffline, "1")
+	refreshModelsBestEffort(context.Background(), home)
+	if st.totalHits.Load() != 0 {
+		t.Fatalf("refreshModelsBestEffort under FYR_OFFLINE=1 made %d HTTP hits, want 0", st.totalHits.Load())
+	}
+	if !models.CatalogExists(home) {
+		t.Fatalf("refreshModelsBestEffort under FYR_OFFLINE=1 did not create models.json")
+	}
+	t.Setenv(models.EnvOffline, "")
+
+	// 2. rank_feed: "off" in models-policy.json suppresses Rank HTTP.
+	var out bytes.Buffer
+	if err := run([]string{"models", "policy", "set", "--rank-feed", "off", "--home", home}, &out); err != nil {
+		t.Fatalf("policy set --rank-feed off: %v", err)
+	}
+	refreshModelsBestEffort(context.Background(), home)
+	if st.totalHits.Load() != 0 {
+		t.Fatalf("refreshModelsBestEffort with rank_feed:off made %d HTTP hits, want 0", st.totalHits.Load())
+	}
+
+	// 3. Corrupt models-policy.json skips fail-closed (0 HTTP hits).
+	if err := os.WriteFile(models.PolicyPath(home), []byte(`{"bad_field":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refreshModelsBestEffort(context.Background(), home)
+	if st.totalHits.Load() != 0 {
+		t.Fatalf("refreshModelsBestEffort with corrupt policy made %d HTTP hits, want 0", st.totalHits.Load())
+	}
+
+	// 4. Valid policy (auto) with due Rank cache fetches Rank feed and writes Rank metadata into models.json.
+	if err := models.ResetPolicy(home); err != nil {
+		t.Fatal(err)
+	}
+	refreshModelsBestEffort(context.Background(), home)
+	if st.changesHits.Load() != 1 || st.compHits.Load() != 1 || st.rankIdxHits.Load() != 1 {
+		t.Fatalf("refreshModelsBestEffort normal run hits=%d/%d/%d, want 1/1/1",
+			st.changesHits.Load(), st.compHits.Load(), st.rankIdxHits.Load())
+	}
+	cat, ok, err := models.LoadCatalog(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadCatalog after refreshModelsBestEffort: ok=%v err=%v", ok, err)
+	}
+	nova := findCatalogEntryByID(t, cat.Entries, "gemini-5-nova-high")
+	if nova.MetadataSource != "rank" || nova.ContextWindow != 1000000 {
+		t.Fatalf("nova after refreshModelsBestEffort = %+v, want rank metadata", nova)
 	}
 }

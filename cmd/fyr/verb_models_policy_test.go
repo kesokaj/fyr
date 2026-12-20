@@ -629,3 +629,76 @@ func TestVerbModelsHelpIncludesPolicyCheck(t *testing.T) {
 		t.Errorf("models policy check usage error missing synopsis %q:\n%s", wantSynopsis, errOut.String())
 	}
 }
+
+func TestVerbModelsPolicyRankFeedCLI(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", t.TempDir())
+
+	// Must-pass: policy set --rank-feed off -> persists rank_feed:"off" and shows in policy show.
+	var out bytes.Buffer
+	if err := run([]string{"models", "policy", "set", "--rank-feed", "off", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy set --rank-feed off: %v\n%s", err, out.String())
+	}
+	var gotPol models.Policy
+	if err := json.Unmarshal(out.Bytes(), &gotPol); err != nil || gotPol.RankFeed != "off" || !gotPol.RankFeedDisabled() {
+		t.Fatalf("policy set --rank-feed off mismatch: err=%v pol=%+v", err, gotPol)
+	}
+	out.Reset()
+	if err := run([]string{"models", "policy", "show", "--home", home}, &out); err != nil {
+		t.Fatalf("policy show after --rank-feed off: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "off") {
+		t.Errorf("policy show missing rank_feed off:\n%s", out.String())
+	}
+
+	// Must-pass: policy set --rank-feed auto -> re-enables auto.
+	out.Reset()
+	if err := run([]string{"models", "policy", "set", "--rank-feed", "auto", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("policy set --rank-feed auto: %v\n%s", err, out.String())
+	}
+	if err := json.Unmarshal(out.Bytes(), &gotPol); err != nil || gotPol.RankFeed != "auto" || gotPol.RankFeedDisabled() {
+		t.Fatalf("policy set --rank-feed auto mismatch: err=%v pol=%+v", err, gotPol)
+	}
+
+	// Must-fail: invalid --rank-feed values, --rank-feed outside policy set, and --offline on policy subcommands.
+	for _, bad := range [][]string{
+		{"models", "policy", "set", "--rank-feed", "bogus", "--home", home},
+		{"models", "policy", "set", "--rank-feed", "", "--home", home},
+		{"models", "--rank-feed", "off", "--home", home},
+		{"models", "policy", "show", "--offline", "--home", home},
+		{"models", "policy", "set", "--failover", "warn", "--offline", "--home", home},
+		{"models", "policy", "reset", "--offline", "--home", home},
+		{"models", "policy", "suggest", "--offline", "--home", home},
+		{"models", "policy", "check", "gemini-4-neon-high", "--offline", "--home", home},
+	} {
+		var uOut bytes.Buffer
+		if code := exitOf(run(bad, &uOut)); code != 2 {
+			t.Errorf("%v: exit=%d, want 2\n%s", bad, code, uOut.String())
+		}
+	}
+
+	// Verify `policy set --rank-feed off` suppresses Rank HTTP on --refresh and interactive `fyr models`.
+	st := &mockRankFeedState{
+		etag: `"pol-v1"`, novaPrior: 0.90, novaInput: 0.5, novaOutput: 2.0, novaContext: 1000000,
+	}
+	srv := newMockRankFeedServer(t, st)
+	polHome, _ := setupRankFeedTestEnv(t, srv.URL, func() time.Time {
+		return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	})
+	out.Reset()
+	if err := run([]string{"models", "policy", "set", "--rank-feed", "off", "--home", polHome}, &out); err != nil {
+		t.Fatalf("policy set --rank-feed off: %v", err)
+	}
+	out.Reset()
+	if err := run([]string{"models", "--refresh", "--home", polHome}, &out); err != nil {
+		t.Fatalf("fyr models --refresh with rank_feed:off: %v\n%s", err, out.String())
+	}
+	out.Reset()
+	if err := run([]string{"models", "--home", polHome}, &out); err != nil {
+		t.Fatalf("fyr models with rank_feed:off: %v\n%s", err, out.String())
+	}
+	if hits := st.totalHits.Load(); hits != 0 {
+		t.Fatalf("rank_feed:off still made %d Rank HTTP hits, want 0", hits)
+	}
+}

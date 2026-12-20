@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/kesokaj/fyr/internal/gc"
+	"github.com/kesokaj/fyr/internal/models"
 )
 
 func TestAgyEnvZone(t *testing.T) {
@@ -83,6 +84,37 @@ func TestBaseSandboxEnvDisablesAutoGC(t *testing.T) {
 		})
 		if got := byPrefix(cmdEnv, gc.EnvNoAutoGC+"="); !slices.Equal(got, want) {
 			t.Errorf("buildCommandEnv(Unconfined=%v) %s = %q, want %q", unconfined, gc.EnvNoAutoGC, got, want)
+		}
+	}
+}
+
+func TestBaseSandboxEnvSetsOffline(t *testing.T) {
+	// Even if the host sets FYR_OFFLINE=0, sandbox envs must emit =1 unconditionally.
+	t.Setenv(models.EnvOffline, "0")
+	byPrefix := func(env []string, pfx string) []string {
+		return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return !strings.HasPrefix(kv, pfx) })
+	}
+	want := []string{models.EnvOffline + "=1"}
+
+	if got := byPrefix(baseSandboxEnv("/bin", "/sb", "/tmp"), models.EnvOffline+"="); !slices.Equal(got, want) {
+		t.Errorf("baseSandboxEnv %s = %q, want %q", models.EnvOffline, got, want)
+	}
+
+	b := New(Config{Dir: "/w/s1/w1"})
+	if got := byPrefix(b.agyEnv(), models.EnvOffline+"="); !slices.Equal(got, want) {
+		t.Errorf("agyEnv %s = %q, want %q", models.EnvOffline, got, want)
+	}
+
+	tmp := t.TempDir()
+	for _, unconfined := range []bool{false, true} {
+		cmdEnv, _, _ := buildCommandEnv(CommandOpts{
+			Dir:         tmp,
+			ScratchHome: filepath.Join(tmp, "home"),
+			TmpDir:      filepath.Join(tmp, "tmp"),
+			Unconfined:  unconfined,
+		})
+		if got := byPrefix(cmdEnv, models.EnvOffline+"="); !slices.Equal(got, want) {
+			t.Errorf("buildCommandEnv(Unconfined=%v) %s = %q, want %q", unconfined, models.EnvOffline, got, want)
 		}
 	}
 }

@@ -17,7 +17,6 @@ import (
 	"github.com/kesokaj/fyr/internal/metrics"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
-	"github.com/kesokaj/fyr/internal/trail"
 )
 
 const bareExplainSentinel = "\x00all"
@@ -26,7 +25,7 @@ const bareExplainSentinel = "\x00all"
 type modelsOpts struct {
 	pick, tier, explain                  string
 	callerFamily, callerModel            string
-	model, failover, diversity           string
+	model, failover, diversity, rankFeed string
 	role, subfamily, effort              string
 	clearRole, since                     string
 	excludeFamilies                      models.PolicyCSVFlag
@@ -35,7 +34,7 @@ type modelsOpts struct {
 	allowModels, unallowModels           models.PolicyCSVFlag
 	fallbackModels                       models.PolicyCSVFlag
 	max, runs, softShed, hardShed, panel int
-	bench, refresh, jsonOut              bool
+	bench, refresh, offline, jsonOut     bool
 	includeDisabled, clearAllowedModels  bool
 	interactive                          bool
 }
@@ -79,8 +78,9 @@ func modelsWritesState(c *runtimeCtx) bool {
 		if normRole, err := models.NormalizeRole(o.pick); err == nil {
 			return models.IsCrossFamilyRole(normRole)
 		}
+		return false
 	}
-	return false
+	return modelsInteractiveFeedDue(c.home, o)
 }
 
 func registerModelsFlags(c *runtimeCtx) {
@@ -108,8 +108,10 @@ func registerModelsFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the catalog, --pick, --explain, --bench or policy result as JSON")
 	c.fs.IntVar(&o.max, "max", models.DefaultBenchMax, "with --bench: probe at most `N` active models (default 3)")
 	c.fs.StringVar(&o.model, "model", "", "with --bench or policy set --role: target model `ID`")
+	c.fs.BoolVar(&o.offline, "offline", false, "skip external Rank feed fetches")
 	c.fs.IntVar(&o.panel, "panel", 0, "select a diverse `N`-seat panel (with --pick; only 3 supported)")
 	c.fs.StringVar(&o.pick, "pick", "", "pick one model for `ROLE` (builder, planner, judge, security, ...)")
+	c.fs.StringVar(&o.rankFeed, "rank-feed", "", "with policy set: Rank feed `MODE` (auto or off)")
 	c.fs.BoolVar(&o.refresh, "refresh", false, "re-query agy models and update .config/fyr/models.json")
 	c.fs.StringVar(&o.role, "role", "", "with policy set|suggest: target `ROLE`")
 	c.fs.IntVar(&o.runs, "runs", 1, "with --bench: probes per target `N` (1..5, default 1)")
@@ -135,9 +137,10 @@ func parseAndValidateModels(c *runtimeCtx) (modelsParsedFlags, error) {
 		CallerFamily: o.callerFamily, CallerModel: o.callerModel,
 		ExcludeFamilies: o.excludeFamilies.Vals,
 		Bench:           o.bench, Max: o.max, Runs: o.runs,
-		Failover: o.failover, Diversity: o.diversity,
+		Failover: o.failover, Diversity: o.diversity, RankFeed: o.rankFeed,
 		Role: o.role, ClearRole: o.clearRole,
-		Since: o.since, IncludeDisabled: o.includeDisabled, Interactive: o.interactive,
+		Since: o.since, IncludeDisabled: o.includeDisabled,
+		Interactive: o.interactive, Offline: o.offline,
 	}
 	if err := models.ValidateModelsCLIFlags(chk, isGlobalFlag); err != nil {
 		return pf, usageErr(c.out, "models", err.Error())
@@ -294,7 +297,7 @@ func runModelsPolicySet(c *runtimeCtx, o *modelsOpts, set map[string]bool) error
 		DisableModels: o.disableModels.Vals, EnableModels: o.enableModels.Vals,
 		AllowModels: o.allowModels.Vals, UnallowModels: o.unallowModels.Vals,
 		FallbackModels: o.fallbackModels.Vals, ClearAllowedModels: o.clearAllowedModels,
-		Failover: o.failover, Diversity: o.diversity, SoftShed: o.softShed, HardShed: o.hardShed,
+		Failover: o.failover, Diversity: o.diversity, RankFeed: o.rankFeed, SoftShed: o.softShed, HardShed: o.hardShed,
 		Role: o.role, Model: o.model, Subfamily: o.subfamily, Effort: o.effort, ClearRole: o.clearRole,
 	}, set)
 	var mutErr error
@@ -321,18 +324,7 @@ func runModelsPolicySet(c *runtimeCtx, o *modelsOpts, set map[string]bool) error
 func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, pol *models.Policy) (models.Catalog, bool, error) {
 	o := modelsOptsOf(c)
 	if o.refresh || !models.CatalogExists(c.home) {
-		cat, err := models.RefreshCatalog(ctx, c.home, agyPath, loadMetricsModelEvidence(c.home))
-		if err != nil {
-			return cat, false, err
-		}
-		if o.refresh {
-			cat = models.EnrichCatalogChangelog(ctx, c.home, agyPath, cat)
-		}
-		if isCrossFamilyPick(o.pick) {
-			return cat, false, nil
-		}
-		cat, probed := models.EnrichCatalogPoolsWithStatus(ctx, c.home, agyPath, cat)
-		return cat, probed, nil
+		return refreshCatalogWithFeed(ctx, c.home, agyPath, o, pol)
 	}
 	cat, ok, err := models.LoadCatalog(c.home)
 	if err != nil {
@@ -344,7 +336,8 @@ func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, po
 	if o.pick != "" {
 		return cat, false, nil
 	}
-	return models.RebuildCatalogWithEvidenceAndPolicy(time.Now().UTC(), cat, models.AggregateWorkEvidence(c.home, loadMetricsModelEvidence(c.home)), pol), false, nil
+	rebuilt, err := rebuildWarmCatalog(ctx, c.home, o, cat, pol)
+	return rebuilt, false, err
 }
 
 func isCrossFamilyPick(role string) bool {
@@ -492,17 +485,6 @@ func runModelsExplainAll(c *runtimeCtx, cat models.Catalog, jsonOut bool) error 
 	}
 	fmt.Fprint(c.out, models.FormatCatalogEntriesDetail(cat.Entries))
 	return nil
-}
-
-func refreshModelsBestEffort(parent context.Context, home string) {
-	if home == "" || models.CheckHomeDir(home) != nil || trail.Command(home, "rev-parse", "--git-dir").Run() == nil {
-		return
-	}
-	if agyPath, ok := dream.ResolveBinary("agy", home); ok {
-		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-		defer cancel()
-		_, _ = models.RefreshCatalog(ctx, home, agyPath, loadMetricsModelEvidence(home))
-	}
 }
 
 func loadMetricsModelEvidence(home string) map[string]models.ModelEvidence {
