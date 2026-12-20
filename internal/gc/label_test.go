@@ -413,7 +413,7 @@ func TestGCProtectedAllowlists(t *testing.T) {
 		".gitkeep", "search.db", "search.db-wal", "search.db-shm",
 		"verify.stamp", "intent.stamp", "intent-check.stamp",
 		"no-hooks", "no-gc", "coordinator-only",
-		"release.lock", "preflight.lock",
+		"release.lock", "preflight.lock", "verify.lock",
 		".gc-manifest.json", ".gc-manifest.lock", ".fyr-gc.json", ".fyr-keep",
 		"foo.md.fyr-keep",
 	}

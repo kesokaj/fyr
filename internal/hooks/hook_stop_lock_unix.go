@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+// verifyLockOpenFlags opens verify.lock read-only without following symlinks
+// or blocking on a FIFO swapped in at the path.
+const verifyLockOpenFlags = os.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+
 func verifyLockFlockHeld(f *os.File) bool {
 	if f == nil {
 		return false

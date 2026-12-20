@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// VerifyLockRelPath is the workspace-relative path of the in-flight verify lock.
-	VerifyLockRelPath       = ".agents/scratch/verify.lock"
+	// verifyLockRelPath is the workspace-relative path of the in-flight verify lock.
+	verifyLockRelPath       = ".agents/scratch/verify.lock"
 	verifyLockFileName      = "verify.lock"
 	maxVerifyLockBytes      = 4096
 	verifyLockMaxAge        = 45 * time.Minute
@@ -57,11 +57,15 @@ func readVerifyLockDocFromRoot(dirRoot *os.Root) (verifyLockDoc, bool) {
 	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return verifyLockDoc{}, false
 	}
-	f, err := dirRoot.Open(verifyLockFileName)
+	f, err := dirRoot.OpenFile(verifyLockFileName, verifyLockOpenFlags, 0)
 	if err != nil {
 		return verifyLockDoc{}, false
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(info, fi) {
+		return verifyLockDoc{}, false
+	}
 	if !verifyLockFlockHeld(f) {
 		return verifyLockDoc{}, false
 	}
