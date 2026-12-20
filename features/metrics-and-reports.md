@@ -34,7 +34,7 @@ flowchart TD
     rootSess["Main session (root parent)"] --> childSub["Child subagents (linked to parent)"]
     rootSess --> stepScan["Scan step sequence and tokens"]
     childSub --> stepScan
-    stepScan --> kneeCheck{"Peak context >= calibrated\n40-60% model knee?"}
+    stepScan --> kneeCheck{"Peak context >= calibrated\n60% model knee (180k/300k cap)?"}
     kneeCheck -- "Yes" --> anomKnee["Flag KNEE_EXCEEDED"]
     stepScan --> readCheck{"Same file hash read twice\nwithout write or compaction?"}
     readCheck -- "Yes" --> anomRead["Flag REDUNDANT_READ"]
@@ -42,7 +42,7 @@ flowchart TD
     bashCheck -- "Yes" --> anomRetry["Flag RETRY_LOOP"]
 ```
 
-During consolidation, `Store.DreamTrajectoryDigest` (`internal/metrics/dream_digest.go`) feeds session counts, median peak tokens, anomaly counts, and model pass rates into `fyr dream` and `fyr auto`. Context-knee counts use calibrated `[40%..60%]` effective windows (`models.CalibratedContextKnee`, capped at `180,000` or `300,000` tokens) plus logged `KNEE_EXCEEDED` events. The digest remains strictly shape-only and leaks no session prose.
+During consolidation, `Store.DreamTrajectoryDigest` (`internal/metrics/dream_digest.go`) feeds session counts, median peak tokens, anomaly counts, and model pass rates into `fyr dream` and `fyr auto`. Context-knee counts use `60%` effective windows (`models.CalibratedContextKnee`, capped at `180k`/`300k` degradation onset) plus logged `KNEE_EXCEEDED` events. The digest remains strictly shape-only and leaks no session prose.
 
 ## Scorecard, diagnostics, and usage reports (`fyr report`)
 

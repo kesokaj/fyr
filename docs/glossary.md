@@ -24,7 +24,7 @@ These terms govern hook gates, worker leases, and component IDs.
 
 | Term | Definition |
 |---|---|
-| `TokenKnee` | Calibrated context limit (40%–60% of window, cap 180k–300k tokens) where quality drops. Hooks warn here to trigger handoff. |
+| `TokenKnee` | Calibrated context limit (`60%` of window, capped at `180k`/`300k` degradation onset) where quality drops. Hooks warn here to trigger handoff. |
 | `Kickoff` | Zero-question brief setting goal, leased files, checks, and constraints for an autonomous run. |
 | `Files:` lease | Allowed path or glob list for a worker. `fyr gate` and `fyr land` reject diffs outside it. |
 | `GANNET` | Canary word ending assembled context (`AGENTS.md`). Tests check it to confirm full load. |
