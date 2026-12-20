@@ -30,7 +30,7 @@ func AggregateWorkEvidence(home string, extra map[string]ModelEvidence) map[stri
 	}
 	for id, ex := range extra {
 		cur := out[id]
-		mergeModelEvidence(&cur, ex)
+		mergeModelEvidence(&cur, ex, false)
 		out[id] = cur
 	}
 	return out
@@ -115,7 +115,7 @@ func joinCatalogEvidence(entries []CatalogEntry, evidence map[string]ModelEviden
 		}
 		targetID := entries[idx].ID
 		cur := joined[targetID]
-		mergeModelEvidence(&cur, evidence[k])
+		mergeModelEvidence(&cur, evidence[k], true)
 		if cur != (ModelEvidence{}) {
 			joined[targetID] = cur
 		}
@@ -202,8 +202,9 @@ func buildListedCatalogEntriesAndPools(home string, ids []string) ([]CatalogEntr
 	return entries, pools
 }
 
-func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence) {
+func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence, additiveWorkIfBothDecayed bool) {
 	prevRatings := dst.RatingRuns
+	mergeWorkStats(dst, ex, additiveWorkIfBothDecayed)
 	dst.EvalRuns += ex.EvalRuns
 	dst.EvalPass += ex.EvalPass
 	dst.TrialRuns += ex.TrialRuns
@@ -216,13 +217,6 @@ func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence) {
 	dst.DecayedSuccesses += ex.DecayedSuccesses
 	mergeRoleEvidence(&dst.BuilderEvidence, ex.BuilderEvidence)
 	mergeRoleEvidence(&dst.JudgeEvidence, ex.JudgeEvidence)
-	if ex.WorkRuns > dst.WorkRuns {
-		dst.WorkRuns = ex.WorkRuns
-		dst.WorkPass = ex.WorkPass
-		dst.WorkMeanSeconds = ex.WorkMeanSeconds
-	} else if dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0 {
-		dst.WorkMeanSeconds = ex.WorkMeanSeconds
-	}
 	if ex.MeanTokenEfficiency > 0 {
 		eff := ex.MeanTokenEfficiency
 		if dst.MeanTokenEfficiency > 0 && prevRatings > 0 && ex.RatingRuns > 0 {
@@ -233,6 +227,32 @@ func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence) {
 	}
 	if dst.MeanLatencySeconds <= 0 && ex.MeanLatencySeconds > 0 {
 		dst.MeanLatencySeconds = ex.MeanLatencySeconds
+	}
+}
+
+func mergeWorkStats(dst *ModelEvidence, ex ModelEvidence, additiveIfBothDecayed bool) {
+	bothDecayed := additiveIfBothDecayed &&
+		dst.WorkRuns > 0 && ex.WorkRuns > 0 &&
+		dst.DecayedRuns > 0 && ex.DecayedRuns > 0 &&
+		dst.BuilderEvidence.Runs > 0 && ex.BuilderEvidence.Runs > 0
+	if bothDecayed {
+		totRuns := dst.WorkRuns + ex.WorkRuns
+		switch {
+		case dst.WorkMeanSeconds > 0 && ex.WorkMeanSeconds > 0:
+			dst.WorkMeanSeconds = (dst.WorkMeanSeconds*float64(dst.WorkRuns) + ex.WorkMeanSeconds*float64(ex.WorkRuns)) / float64(totRuns)
+		case dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0:
+			dst.WorkMeanSeconds = ex.WorkMeanSeconds
+		}
+		dst.WorkRuns = totRuns
+		dst.WorkPass += ex.WorkPass
+		return
+	}
+	if ex.WorkRuns > dst.WorkRuns {
+		dst.WorkRuns = ex.WorkRuns
+		dst.WorkPass = ex.WorkPass
+		dst.WorkMeanSeconds = ex.WorkMeanSeconds
+	} else if dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0 {
+		dst.WorkMeanSeconds = ex.WorkMeanSeconds
 	}
 }
 

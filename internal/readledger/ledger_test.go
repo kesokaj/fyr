@@ -316,3 +316,18 @@ func TestUpsertStampCtxPropagatesDeleteError(t *testing.T) {
 		t.Fatalf("coalesced range = [%d,%d], want [1,35]", gotStart, gotEnd)
 	}
 }
+
+func TestCoalesceStampRangeCtxPropagatesSelectError(t *testing.T) {
+	t.Parallel()
+	db := openTestLedgerDB(t, filepath.Join(t.TempDir(), "ledger-select-err.db"))
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.Exec(`DROP TABLE read_ledger`); err != nil {
+		t.Fatalf("drop read_ledger: %v", err)
+	}
+	// Must-fail: non-context SQL error from coalescing SELECT must propagate instead of returning nil.
+	_, _, err := coalesceStampRangeCtx(context.Background(), db, "conv-sel", 0, "/repo/a.go", 1, 20, "aaaa1111")
+	if err == nil || !strings.Contains(err.Error(), "no such table") {
+		t.Fatalf("coalesceStampRangeCtx on missing table err = %v, want 'no such table'", err)
+	}
+}

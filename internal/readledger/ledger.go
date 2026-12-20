@@ -384,8 +384,14 @@ func coalesceStampRangeCtx(ctx context.Context, db *sql.DB, conversationID strin
 		`SELECT COALESCE(MIN(start_line), 0), COALESCE(MAX(end_line), 0) FROM read_ledger WHERE conversation_id = ? AND generation_id = ? AND resolved_path = ? AND sha256 = ? AND start_line > 0 AND start_line <= ? AND end_line >= ?`,
 		conversationID, genID, resolved, sumHex, end+1, start-1,
 	).Scan(&minS, &maxE)
-	if err != nil || minS <= 0 {
-		return start, end, ctx.Err()
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return 0, 0, ctxErr
+		}
+		return 0, 0, err
+	}
+	if minS <= 0 {
+		return start, end, nil
 	}
 	start, end = min(start, minS), max(end, maxE)
 	if _, err := db.ExecContext(

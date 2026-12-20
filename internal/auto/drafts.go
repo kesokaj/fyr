@@ -353,6 +353,9 @@ func applyFindingDraft(class string, d draftLine) (Finding, error) {
 	if !hasValidDraftBodyText(d.Body, true) {
 		return Finding{}, errors.New("finding draft body holds invalid control characters")
 	}
+	if d.Quote != "" && !hasValidDraftBodyText(d.Quote, true) {
+		return Finding{}, errors.New("finding draft quote holds invalid control characters")
+	}
 	detail := oneLine(d.Body)
 	if strings.TrimSpace(d.Quote) != "" {
 		detail += " (quote: " + oneLine(d.Quote) + ")"

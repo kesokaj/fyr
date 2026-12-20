@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -842,6 +843,7 @@ func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
 		{ID: "claude-opus-5-5-high", Family: "claude", Effort: "high", Status: "active"},
 		{ID: "claude-sonnet-5-high", Family: "claude", Effort: "high", Status: "active"},
 		{ID: "gpt-5-codex-high", Family: "openai", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Effort: "high", Status: "active"},
 	}
 	ev := map[string]ModelEvidence{
 		// Bare-stem only: must propagate WorkRuns/WorkPass/WorkMeanSeconds to canonical highest-effort entry.
@@ -871,6 +873,17 @@ func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
 		"gpt-5-codex-high": {
 			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 42,
 		},
+		// Both bare-stem and exact keys carry decayed metrics.db wave evidence: sum WorkRuns/WorkPass + weighted mean so TotalEvidenceRuns >= DecayedRuns.
+		"gemini-4-carbon": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 20,
+			DecayedRuns: 1.8, DecayedSuccesses: 1.8,
+			BuilderEvidence: RoleEvidence{Runs: 2, Pass: 2, DecayedRuns: 1.8, DecayedSuccesses: 1.8},
+		},
+		"gemini-4-carbon-high": {
+			WorkRuns: 1, WorkPass: 1, WorkMeanSeconds: 50,
+			DecayedRuns: 0.9, DecayedSuccesses: 0.9,
+			BuilderEvidence: RoleEvidence{Runs: 1, Pass: 1, DecayedRuns: 0.9, DecayedSuccesses: 0.9},
+		},
 	}
 
 	joined := joinCatalogEvidence(entries, ev)
@@ -893,6 +906,13 @@ func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
 	codex := joined["gpt-5-codex-high"]
 	if codex.WorkRuns != 2 || codex.WorkPass != 2 || codex.WorkMeanSeconds != 42 {
 		t.Errorf("exact+stem dedup (equal WorkRuns timing fallback) = %+v, want WorkRuns=2 WorkPass=2 WorkMeanSeconds=42", codex)
+	}
+	carbon := joined["gemini-4-carbon-high"]
+	if carbon.WorkRuns != 3 || carbon.WorkPass != 3 || carbon.WorkMeanSeconds != 30 || math.Abs(carbon.DecayedRuns-2.7) > 1e-9 || carbon.BuilderEvidence.Runs != 3 {
+		t.Errorf("distinct metrics.db stem+exact merge = %+v, want WorkRuns=3 WorkPass=3 WorkMeanSeconds=30 DecayedRuns=2.7 BuilderRuns=3", carbon)
+	}
+	if float64(TotalEvidenceRuns(carbon)) < carbon.DecayedRuns {
+		t.Errorf("TotalEvidenceRuns(%d) < DecayedRuns(%v)", TotalEvidenceRuns(carbon), carbon.DecayedRuns)
 	}
 }
 

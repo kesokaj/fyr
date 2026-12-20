@@ -13,8 +13,6 @@ import (
 )
 
 const (
-	// verifyLockRelPath is the workspace-relative path of the in-flight verify lock.
-	verifyLockRelPath       = ".agents/scratch/verify.lock"
 	verifyLockFileName      = "verify.lock"
 	maxVerifyLockBytes      = 4096
 	verifyLockMaxAge        = 45 * time.Minute

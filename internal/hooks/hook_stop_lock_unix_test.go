@@ -103,9 +103,6 @@ func TestReadVerifyLockDocFromRootRefusesFIFOAndNonRegular(t *testing.T) {
 	if verifyLockOpenFlags&syscall.O_NOFOLLOW == 0 || verifyLockOpenFlags&syscall.O_NONBLOCK == 0 {
 		t.Fatalf("verifyLockOpenFlags = %#x, want O_NOFOLLOW|O_NONBLOCK set", verifyLockOpenFlags)
 	}
-	if verifyLockRelPath != ".agents/scratch/verify.lock" {
-		t.Fatalf("verifyLockRelPath = %q, want .agents/scratch/verify.lock", verifyLockRelPath)
-	}
 	t.Run("valid_flocked_regular_file_passes", testVerifyLockValidRegular)
 	t.Run("fifo_refused_without_hanging", testVerifyLockFIFORefused)
 	t.Run("intra_root_symlink_refused", testVerifyLockIntraRootSymlinkRefused)

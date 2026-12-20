@@ -725,4 +725,13 @@ func TestFeedbackDraftQuoteControlCharsRefused(t *testing.T) {
 	if fbs, err := brain.List(g, brain.ListFilter{Kind: "feedback", Project: root}); err != nil || len(fbs) != len(goodLines) {
 		t.Fatalf("stored feedback = %d (err=%v), want %d", len(fbs), err, len(goodLines))
 	}
+
+	badFinding := []byte(`{"kind":"finding","body":"clean finding","quote":"bad\u001besc"}` + "\n")
+	if rep := CheckDrafts(ClassRetroLite, badFinding); rep.OK || rep.Invalid != 1 || !strings.Contains(rep.Issues[0].Reason, "finding draft quote holds invalid control characters") {
+		t.Fatalf("CheckDrafts(bad finding quote) = %+v, want invalid finding quote control-char refusal", rep)
+	}
+	goodFinding := []byte(`{"kind":"finding","body":"clean finding","quote":"clean quote"}` + "\n")
+	if rep := CheckDrafts(ClassRetroLite, goodFinding); !rep.OK || rep.Valid != 1 {
+		t.Fatalf("CheckDrafts(good finding quote) = %+v, want valid=1", rep)
+	}
 }
