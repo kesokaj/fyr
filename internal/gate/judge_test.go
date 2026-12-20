@@ -1011,7 +1011,7 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 	})
 
 	t.Run("redacts secrets caps at 8 KiB and honors 120 KiB prompt budget with shrinkage", func(t *testing.T) {
-		fakeTok := "gh" + "p_" + strings.Repeat("a1b2c3d4", 5)
+		fakeTok := strings.Join([]string{"gh", "p_"}, "") + strings.Repeat("a1b2c3d4", 5)
 		hugeContracts := "tok=" + fakeTok + "\n" + strings.Repeat("func ContractLine() {}\n", 600)
 		bigDiff := strings.Repeat("+func diffLine() {}\n", 6100) // ~122 KiB raw diff
 		prior := panelBuildPriorRoundBlock(PanelRoundOutcome{
@@ -1060,4 +1060,36 @@ func TestGateJudgeContractsBundlingAndPromptBudget(t *testing.T) {
 			t.Errorf("buildGateJudgePrompt missing redaction marker")
 		}
 	})
+}
+
+func TestJudgeContractsCleanPathSinglePrefixAndCleanBeforeScratch(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		raw     string
+		stripAB bool
+		want    string
+	}{
+		{name: "strips single a/ preserving nested b/", raw: "a/b/foo.go", stripAB: true, want: "b/foo.go"},
+		{name: "strips single b/ preserving nested a/", raw: "b/a/foo.go", stripAB: true, want: "a/foo.go"},
+		{name: "strips single a/ preserving nested a/", raw: "a/a/foo.go", stripAB: true, want: "a/foo.go"},
+		{name: "preserves a/b/foo.go when stripAB false", raw: "a/b/foo.go", stripAB: false, want: "a/b/foo.go"},
+		{name: "cleans dotted relative path", raw: "./pkg/add.go", stripAB: false, want: "pkg/add.go"},
+		{name: "rejects dot-normalized scratch file", raw: ".agents/./scratch/x.go", stripAB: false, want: ""},
+		{name: "rejects dot-normalized scratch file with stripAB", raw: "a/.agents/./scratch/x.go", stripAB: true, want: ""},
+		{name: "rejects double-slash scratch file", raw: "./.agents//scratch/x.go", stripAB: false, want: ""},
+		{name: "rejects dot-normalized scratch dir", raw: ".agents/./scratch", stripAB: false, want: ""},
+		{name: "rejects parent traversal", raw: "pkg/../secret.go", stripAB: false, want: ""},
+		{name: "rejects absolute path after stripAB", raw: "a//etc/passwd", stripAB: true, want: ""},
+		{name: "rejects dot-normalized dev/null", raw: "./dev/null", stripAB: false, want: ""},
+		{name: "rejects bare dot", raw: "././", stripAB: false, want: ""},
+		{name: "rejects a/dev/null", raw: "a/dev/null", stripAB: true, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := judgeContractsCleanPath(tc.raw, tc.stripAB); got != tc.want {
+				t.Fatalf("judgeContractsCleanPath(%q, %v) = %q, want %q", tc.raw, tc.stripAB, got, tc.want)
+			}
+		})
+	}
 }

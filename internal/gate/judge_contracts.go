@@ -194,7 +194,7 @@ func judgeContractsParseGitHeader(rest string) []string {
 	return nil
 }
 
-func judgeContractsCleanPath(raw string, stripAB bool) string {
+func judgeContractsUnquotePath(raw string) string {
 	s := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
 	if tab := strings.IndexByte(s, '\t'); tab >= 0 {
 		s = strings.TrimSpace(s[:tab])
@@ -204,18 +204,23 @@ func judgeContractsCleanPath(raw string, stripAB bool) string {
 			s = uq
 		}
 	}
+	return s
+}
+
+func judgeContractsCleanPath(raw string, stripAB bool) string {
+	s := judgeContractsUnquotePath(raw)
 	if s == "" || s == "/dev/null" {
 		return ""
 	}
 	if stripAB {
-		s = strings.TrimPrefix(s, "a/")
-		s = strings.TrimPrefix(s, "b/")
+		if strings.HasPrefix(s, "a/") {
+			s = strings.TrimPrefix(s, "a/")
+		} else if strings.HasPrefix(s, "b/") {
+			s = strings.TrimPrefix(s, "b/")
+		}
 	}
-	s = strings.TrimPrefix(filepath.ToSlash(s), "./")
-	if s == "" || s == "." || strings.HasPrefix(s, "/") || s == "dev/null" {
-		return ""
-	}
-	if s == ".agents/scratch" || strings.HasPrefix(s, ".agents/scratch/") {
+	s = filepath.ToSlash(s)
+	if s == "" || strings.HasPrefix(s, "/") {
 		return ""
 	}
 	for _, seg := range strings.Split(s, "/") {
@@ -223,7 +228,11 @@ func judgeContractsCleanPath(raw string, stripAB bool) string {
 			return ""
 		}
 	}
-	return path.Clean(s)
+	s = path.Clean(s)
+	if s == "." || s == "dev/null" || s == ".agents/scratch" || strings.HasPrefix(s, ".agents/scratch/") {
+		return ""
+	}
+	return s
 }
 
 func judgeContractsMergePaths(a, b []string) []string {

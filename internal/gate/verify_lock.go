@@ -11,22 +11,22 @@ import (
 	"time"
 )
 
-// VerifyLockRelPath is the workspace-relative path of the in-flight verify lock
+// verifyLockRelPath is the workspace-relative path of the in-flight verify lock
 // written while `fyr verify` runs so the Stop hook allows turn termination.
-const VerifyLockRelPath = ".agents/scratch/verify.lock"
+const verifyLockRelPath = ".agents/scratch/verify.lock"
 
 const verifyLockFileName = "verify.lock"
 
-// VerifyLock records an active `fyr verify` run bound to the current PID and
+// verifyLock records an active `fyr verify` run bound to the current PID and
 // source tree digest.
-type VerifyLock struct {
+type verifyLock struct {
 	PID        int    `json:"pid"`
 	TreeSHA256 string `json:"treeSha256"`
 	StartedAt  string `json:"startedAt"`
 }
 
 func ensureVerifyLockNotSymlink(root string) error {
-	p := filepath.Join(root, filepath.FromSlash(VerifyLockRelPath))
+	p := filepath.Join(root, filepath.FromSlash(verifyLockRelPath))
 	info, err := os.Lstat(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -48,21 +48,31 @@ func verifyLockTempName() (string, error) {
 	return fmt.Sprintf("verify.lock.%d.%s", os.Getpid(), hex.EncodeToString(b[:])), nil
 }
 
+func openScratchRoot(root string) (*os.Root, error) {
+	curRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, refusef("open verify lock scratch dir: %v", err)
+	}
+	for _, seg := range []string{".agents", "scratch"} {
+		next, err := panelStepNoSymlinkDir(curRoot, seg)
+		_ = curRoot.Close()
+		if err != nil {
+			return nil, refusef("open verify lock scratch dir: %v", err)
+		}
+		curRoot = next
+	}
+	return curRoot, nil
+}
+
 func acquireVerifyLock(root, treeSHA string, nowFn func() time.Time) (func(), error) {
 	if err := checkScratchNoSymlinks(root); err != nil {
 		return nil, err
 	}
-	scratchDir := filepath.Join(root, ".agents", "scratch")
-	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
-		return nil, err
-	}
-	if err := checkScratchNoSymlinks(root); err != nil {
-		return nil, err
-	}
-	dirRoot, err := os.OpenRoot(scratchDir)
+	dirRoot, err := openScratchRoot(root)
 	if err != nil {
 		return nil, err
 	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
 	f, ownedInfo, err := createAndPlaceVerifyLock(root, scratchDir, dirRoot, treeSHA, nowFn)
 	if err != nil {
 		_ = dirRoot.Close()
@@ -74,7 +84,7 @@ func acquireVerifyLock(root, treeSHA string, nowFn func() time.Time) (func(), er
 func createAndPlaceVerifyLock(root, scratchDir string, dirRoot *os.Root, treeSHA string, nowFn func() time.Time) (*os.File, os.FileInfo, error) {
 	if info, err := dirRoot.Lstat(verifyLockFileName); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return nil, nil, refusef("verify lock path %s is not a regular file", VerifyLockRelPath)
+			return nil, nil, refusef("verify lock path %s is not a regular file", verifyLockRelPath)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
@@ -119,7 +129,7 @@ func writeVerifyLockPayload(f *os.File, treeSHA string, nowFn func() time.Time) 
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	data, err := json.Marshal(VerifyLock{
+	data, err := json.Marshal(verifyLock{
 		PID:        os.Getpid(),
 		TreeSHA256: treeSHA,
 		StartedAt:  nowFn().UTC().Format(time.RFC3339),

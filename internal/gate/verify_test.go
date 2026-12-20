@@ -510,6 +510,42 @@ func TestFailAfterSeeingLock(t *testing.T) {
 		}
 	})
 
+	t.Run("must-fail symlinked .agents parent directory", func(t *testing.T) {
+		repo := initTestGoRepo(t)
+		outsideDir := t.TempDir()
+		if err := os.Symlink(outsideDir, filepath.Join(repo, ".agents")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		assertRefusal := func(name string, err error) {
+			t.Helper()
+			if !errors.Is(err, ErrRefused) {
+				t.Fatalf("%s: expected ErrRefused for symlinked .agents dir, got %v", name, err)
+			}
+			var ref *Refusal
+			if !errors.As(err, &ref) {
+				t.Fatalf("%s: expected *Refusal, got %T (%v)", name, err, err)
+			}
+		}
+		dirRoot, err := openScratchRoot(repo)
+		if dirRoot != nil {
+			_ = dirRoot.Close()
+		}
+		assertRefusal("openScratchRoot", err)
+
+		release, err := acquireVerifyLock(repo, "sha-symlink", fixedNow)
+		if release != nil {
+			release()
+		}
+		assertRefusal("acquireVerifyLock", err)
+
+		_, err = Verify(ctx, VerifyOptions{Dir: repo, Now: fixedNow})
+		assertRefusal("Verify", err)
+
+		if _, statErr := os.Lstat(filepath.Join(outsideDir, "scratch", "verify.lock")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("verify.lock written through symlinked .agents dir: %v", statErr)
+		}
+	})
+
 	t.Run("release skips lock replaced by newer inode", func(t *testing.T) {
 		repo := initTestGoRepo(t)
 		release1, err := acquireVerifyLock(repo, "sha-one", fixedNow)
