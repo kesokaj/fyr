@@ -36,7 +36,7 @@ Modified or untracked source paths (other than tracked `.agents/trail.jsonl`) ar
    - Scoped release-gate `fyr eval` matrix (`ADR-543` O2 / `PRD.md` R9): on **PATCH** releases run fast targeted `fyr eval` rows matching changed surfaces only; run wide rows (`release`, `fyr-audit`, `feature`) when those skills/workflows change or on **MINOR** / **MAJOR** releases. Passing `--model <id>` to `fyr eval` propagates `FYR_EVAL_MODEL` into the isolated sandbox (omit `--model` to leave `FYR_EVAL_MODEL` unset).
    - Subagent-runnable tiers need a `verifier` `testing` log reaching HEAD (live e2e/runtime/install/smoke/cross-OS/vuln only when `verify.stamp` covers Tier-1 on HEAD); main-agent-only tiers (behavioural/sandbox/real-home) need the main agent's own `testing` log reaching HEAD (`n of N` per row, stored via `--body-file .agents/scratch/<name>.md` — never pipe `echo` into `fyr record`). When Git deploy docs (`docs/deploy.md` or `README.md` `## Deploy`) or `DEPLOY-local` apply, install the clean `main` build into the local real home before tagging (`fyr status` confirms `drift none` and a warning-free `binary` line), then run scoped `fyr eval --runner isolate`, real-home `agy -p` checks for changed skills lacking `GUIDE-eval.md` rows, and `GUIDE-testing` § 5 real-home smoke (`TEST-2026-09-03-verify-real-home`) sequentially with real `$HOME` idle — never concurrently. To confirm `~/.gemini/antigravity-cli/log/cli-*.log` has zero new `Failed to parse` lines without bare `grep` failing with exit code `1` (zero matches) or `2` (missing glob), run before and after `agy -p` smoke so missing globs and zero-match counts both exit `0`:
      ```bash
-     for f in "$HOME"/.gemini/antigravity-cli/log/cli-*.log; do [ -f "$f" ] || continue; grep -FHc "Failed to parse" "$f" || true; done
+     for f in "$HOME"/.gemini/antigravity-cli/log/cli-*.log; do [ -f "$f" ] || continue; grep -FHc -- "Failed to parse" "$f"; rc=$?; [ "$rc" -le 1 ] || exit "$rc"; done
      ```
      Gaps go back for re-run (`fyr record edit <ID> --body-file .agents/scratch/<name>.md` when clearing an in-place `BLOCKED` draft).
 3. **No failure left standing:**
@@ -47,8 +47,8 @@ Modified or untracked source paths (other than tracked `.agents/trail.jsonl`) ar
 
 When releasing `fyr` itself and `<base>..HEAD` modifies `cmd/fyr` flags or `internal/check` rules, `$HOME/.local/bin/fyr` still runs the prior release until post-`SHIP` live cutover:
 
-1. Build a temporary `HEAD` binary under `.agents/scratch/` — never `/tmp` or `$HOME/.local/bin` (for example create `<tmp>` via `mktemp -d .agents/scratch/fyr-head.XXXXXX`, run `go build -o <tmp>/fyr ./cmd/fyr`) — during pre-flight verification and run `<tmp>/fyr check` once so new `HEAD` flags and check rules execute without mutating the live installation, then remove `<tmp>`.
-2. Treat flag or trace-category warnings emitted by pre-cutover `"$HOME/.local/bin/fyr" check` on newly added `HEAD` flags as expected version skew once `<tmp>/fyr check` and `go test ./internal/check/... ./cmd/fyr/...` pass.
+1. Build a temporary `HEAD` binary file under `.agents/scratch/` — never `/tmp` or `$HOME/.local/bin` (`go build -o .agents/scratch/fyr-head ./cmd/fyr`) — during pre-flight verification and run `./.agents/scratch/fyr-head check` once so new `HEAD` flags and check rules execute without mutating the live installation, then remove that single file (`rm -f .agents/scratch/fyr-head`) or mark it via `fyr gc mark --ttl 24h --producer release .agents/scratch/fyr-head`.
+2. Treat flag or trace-category warnings emitted by pre-cutover `"$HOME/.local/bin/fyr" check` on newly added `HEAD` flags as expected version skew once `./.agents/scratch/fyr-head check` and `go test ./internal/check/... ./cmd/fyr/...` pass.
 3. Never run `go install` or overwrite `$HOME/.local/bin/fyr` inside a read-only release-gate shard; update `$HOME/.local/bin/fyr` only during post-`SHIP` live cutover.
 
 ## Steps 3–5: Trail, docs, and blocking matrix

@@ -17,7 +17,7 @@ Sessions save memory one record per fact through `fyr memory add` (the `fyr-proj
 
 **Trail:** `~/.gemini/config/skills/fyr-init-project/references/trail.md`; dates from `date +%F`, timestamps from `date -u +%FT%TZ`, never memory.
 
-**Canonical CLI inspection only:** Inspect overnight digests, project registration, and trail/memory records exclusively with canonical `fyr` CLI commands (`fyr report --md`, `fyr record list`, `fyr record get`, `fyr memory show`, `fyr index`) — never run ad-hoc raw `sqlite3` queries against `brain.db` internal tables.
+**Canonical CLI inspection only:** Inspect overnight digests, project registration, and trail/memory records exclusively with read-only `fyr` CLI commands (`fyr report --md`, `fyr record list`, `fyr record get`, `fyr memory show`, `fyr status`, `fyr auto status`) — never run ad-hoc raw `sqlite3` queries against `brain.db` internal tables (reserve mutating `fyr index` for explicit index rebuilds, with `--home` in harness checkouts).
 
 ## Step 1: The memory
 
