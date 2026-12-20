@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 04:08 · [dream] queued lease cross-package session_meta writers/fixtures and use non-destructive opens in search.db changes (PROPOSAL-2026-12-20-0408-dream-project-lease-cross-package-session-meta-w)
 - 01:06 · [dream] queued 3 proposals (embedded skill bytecode and vendored licenses) (PROPOSAL-2026-12-20-0106-dream-project-embedded-skill-bytecode-and-vendor)
 - 00:49 · [session] Handoff — 2026-12-20 — Wave 3 complete and Wave 4 kickoff (HANDOFF-2026-12-20-0048-wave3-complete-wave4-kickoff)
 - 00:38 · [proposal] applied:efc92e84: Graduate fyr verify -race contention sizing and Go-only verify.stamp rules into GUIDE-testing (PROPOSAL-2026-12-19-0318-auto-project-graduate-fyr-verify-race-contention)
