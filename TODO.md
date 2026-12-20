@@ -12,8 +12,6 @@
 
 ## Backlog
 
-- 2026-12-20 · Append `TestDraftControlAndBidiRunesRefused` (and `TestFeedbackDraftQuoteControlCharsRefused`) to `SPEC-fyr-sim` `## Verification` (optional low docs advisory), source: `REVIEW-2026-12-20-2151-release-v11-10-2`
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
