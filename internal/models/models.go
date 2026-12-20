@@ -242,8 +242,10 @@ func isHeaderRow(id, disp string) bool {
 }
 
 // ClassifyModel derives family ("gemini"|"anthropic"|"other"),
-// tier ("pro"|"flash"|"light"), and effort ("max"|"xhigh"|"high"|"medium"|"low"|"orchestrator"|"")
-// from a model ID and display name without hardcoded codename tables.
+// tier ("pro"|"flash"|"light"|"unknown"), and effort
+// ("max"|"xhigh"|"high"|"medium"|"low"|"orchestrator"|"")
+// from a model ID and display name using explicit tier keywords and curated
+// Antigravity element tokens, falling back to "unknown" for unrecognized models.
 func ClassifyModel(id, displayName string) (family, tier, effort string) {
 	low := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(id), "models/"))
 	lowDisp := strings.ToLower(displayName)
@@ -291,5 +293,16 @@ func parseModelTier(lowAll string) string {
 			return "flash"
 		}
 	}
-	return "pro"
+	if hasModelToken(lowAll, "helium", "hydrogen") {
+		return "flash"
+	}
+	for _, kw := range []string{"opus", "orchestrator"} {
+		if strings.Contains(lowAll, kw) {
+			return "pro"
+		}
+	}
+	if hasModelToken(lowAll, "pro", "neon", "carbon", "argon") {
+		return "pro"
+	}
+	return "unknown"
 }

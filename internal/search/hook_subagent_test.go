@@ -366,6 +366,8 @@ func TestPreToolSubagentUpgradesOrchestratorToPro(t *testing.T) {
 		"auto",
 		"claude-sonnet-5-5-low",
 		"gemini-3.8-flash-medium",
+		"gemini-4-hydrogen-low",
+		"gemini-4-hydrogen-medium",
 		"gpt-oss-120b-medium",
 	}
 	for _, m := range upgradeCases {
@@ -391,8 +393,6 @@ func TestPreToolSubagentUpgradesOrchestratorToPro(t *testing.T) {
 		"gemini-4-neon-medium",
 		"claude-sonnet-5-5-high",
 		"claude-sonnet-5-5-medium",
-		"gemini-4-hydrogen-low",
-		"gemini-4-hydrogen-medium",
 		"gemini-4-hydrogen-high",
 		"gemini-4-hydrogen-xhigh",
 		"gemini-4-hydrogen-max",

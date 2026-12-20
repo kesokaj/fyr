@@ -306,8 +306,13 @@ func TestV910ModelScoringFailoverChangelogAndBudgets(t *testing.T) {
 	t.Run("TestV910ContextBudget", func(t *testing.T) {
 		e := CatalogEntry{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)"}
 		ApplyModelProfile(&e)
-		if e.ContextWindow != 1_000_000 {
-			t.Errorf("gemini-4 ContextWindow = %d, want 1000000", e.ContextWindow)
+		if e.ContextWindow != 512_000 {
+			t.Errorf("gemini-4-neon ContextWindow = %d, want 512000", e.ContextWindow)
+		}
+		carb := CatalogEntry{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)"}
+		ApplyModelProfile(&carb)
+		if carb.ContextWindow != 1_000_000 {
+			t.Errorf("gemini-4-carbon ContextWindow = %d, want 1000000", carb.ContextWindow)
 		}
 		orch := CatalogEntry{ID: "gemini-pro-orchestrator", DisplayName: "Orchestrator"}
 		ApplyModelProfile(&orch)

@@ -49,9 +49,9 @@ func TestModelClassification22Lineup(t *testing.T) {
 		retiring    bool
 	}{
 		{"gemini-4-neon-high", "gemini", "neon", "pro", "high", false, false},
-		{"gemini-5-nova-medium", "gemini", "nova", "pro", "medium", false, false},
-		{"gemini-4-hydrogen-xhigh", "gemini", "hydrogen", "pro", "xhigh", false, false},
-		{"gemini-4-hydrogen-medium", "gemini", "hydrogen", "pro", "medium", false, false},
+		{"gemini-5-nova-medium", "gemini", "nova", "unknown", "medium", false, false},
+		{"gemini-4-hydrogen-xhigh", "gemini", "hydrogen", "flash", "xhigh", false, false},
+		{"gemini-4-hydrogen-medium", "gemini", "hydrogen", "flash", "medium", false, false},
 		{"gemini-4-argon-high", "gemini", "argon", "pro", "high", false, false},
 		{"gemini-4-carbon-high", "gemini", "carbon", "pro", "high", false, false},
 		{"gemini-pro-orchestrator", "gemini", "orchestrator", "pro", "orchestrator", true, false},
@@ -175,5 +175,153 @@ func TestResolveScopeRole(t *testing.T) {
 	smallRole, _ := ResolveScopeRole([]string{"cmd/fyr/a.go", "cmd/fyr/b.go"}, "add flag")
 	if smallRole != "builder" {
 		t.Errorf("small code scope = %s, want builder", smallRole)
+	}
+}
+
+func TestUnknownModelFallback(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		id        string
+		disp      string
+		wantFam   string
+		wantSpeed string
+	}{
+		{"gemini-lithium-high", "Gemini Lithium (High)", "gemini", "balanced"},
+		{"gemini-lithium-low", "Gemini Lithium (Low)", "gemini", "fast"},
+		{"acme-future-xhigh", "Acme Future (XHigh)", "other", "balanced"},
+		{"gemini-5-nova-medium", "Gemini 5 Nova (Medium)", "gemini", "balanced"},
+		// Arbitrary substrings containing element or tier names must NOT false-match.
+		{"gemini-neonic-high", "Gemini Neonic (High)", "gemini", "balanced"},
+		{"gemini-superhelium-medium", "Gemini Superhelium (Medium)", "gemini", "balanced"},
+		{"gemini-carbonated-high", "Gemini Carbonated (High)", "gemini", "balanced"},
+		{"gemini-prototype-high", "Gemini Prototype (High)", "gemini", "balanced"},
+	}
+	for _, tc := range cases {
+		e := CatalogEntry{ID: tc.id, DisplayName: tc.disp}
+		ApplyModelProfile(&e)
+		if e.Family != tc.wantFam {
+			t.Errorf("%s: Family = %q, want %q", tc.id, e.Family, tc.wantFam)
+		}
+		if e.Tier != "unknown" {
+			t.Errorf("%s: Tier = %q, want unknown", tc.id, e.Tier)
+		}
+		if e.Speed != tc.wantSpeed || e.Speed == "deep" {
+			t.Errorf("%s: Speed = %q, want %q (never deep)", tc.id, e.Speed, tc.wantSpeed)
+		}
+		if len(e.BestFor) != 0 {
+			t.Errorf("%s: BestFor = %v, want empty", tc.id, e.BestFor)
+		}
+		if len(e.AvoidFor) != 0 {
+			t.Errorf("%s: AvoidFor = %v, want empty (never [mechanical])", tc.id, e.AvoidFor)
+		}
+		if !strings.Contains(e.Summary, "(unclassified)") {
+			t.Errorf("%s: Summary = %q, want (unclassified)", tc.id, e.Summary)
+		}
+	}
+}
+
+func TestCuratedDefaults(t *testing.T) {
+	t.Parallel()
+	profileCases := []struct {
+		id          string
+		disp        string
+		wantTier    string
+		wantSpeed   string
+		wantCtx     int64
+		forbidAvoid string
+	}{
+		{"gemini-helium-high", "Gemini Helium (High)", "flash", "fast", 512000, "mechanical"},
+		{"gemini-helium-low", "Gemini Helium (Low)", "flash", "fast", 512000, "mechanical"},
+		{"gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)", "flash", "fast", 1000000, "mechanical"},
+		{"gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)", "flash", "balanced", 1000000, "mechanical"},
+		{"gemini-4-neon-high", "Gemini 4 Neon (High)", "pro", "deep", 512000, ""},
+		{"gemini-4-carbon-high", "Gemini 4 Carbon (High)", "pro", "deep", 1000000, ""},
+		{"gemini-4-argon-high", "Gemini 4 Argon (High)", "pro", "deep", 1000000, ""},
+	}
+	for _, tc := range profileCases {
+		e := CatalogEntry{ID: tc.id, DisplayName: tc.disp}
+		ApplyModelProfile(&e)
+		if e.Tier != tc.wantTier {
+			t.Errorf("%s: Tier = %q, want %q", tc.id, e.Tier, tc.wantTier)
+		}
+		if e.Speed != tc.wantSpeed {
+			t.Errorf("%s: Speed = %q, want %q", tc.id, e.Speed, tc.wantSpeed)
+		}
+		if e.ContextWindow != tc.wantCtx {
+			t.Errorf("%s: ContextWindow = %d, want %d", tc.id, e.ContextWindow, tc.wantCtx)
+		}
+		if tc.forbidAvoid != "" {
+			for _, a := range e.AvoidFor {
+				if a == tc.forbidAvoid {
+					t.Errorf("%s: AvoidFor = %v must not contain %q", tc.id, e.AvoidFor, tc.forbidAvoid)
+				}
+			}
+		}
+	}
+
+	// CuratedModelDefault must-pass and must-fail cases.
+	if d, ok := CuratedModelDefault("gemini-helium-high", "helium"); !ok || d.Tier != "flash" || d.ContextWindow != 512000 || d.Generation != 4 {
+		t.Errorf("CuratedModelDefault(helium) = (%+v, %v), want flash/512000/gen4", d, ok)
+	}
+	if d, ok := CuratedModelDefault("gemini-4-neon-high", ""); !ok || d.Tier != "pro" || d.ContextWindow != 512000 || d.Generation != 4 {
+		t.Errorf("CuratedModelDefault(neon) = (%+v, %v), want pro/512000/gen4", d, ok)
+	}
+	if d, ok := CuratedModelDefault("gemini-4-hydrogen-low", "hydrogen"); !ok || d.Tier != "flash" || d.ContextWindow != 0 || d.Generation != 4 {
+		t.Errorf("CuratedModelDefault(hydrogen) = (%+v, %v), want flash/0/gen4", d, ok)
+	}
+	for _, neg := range [][2]string{
+		{"gemini-pro-orchestrator-neon", "orchestrator"},
+		{"gemini-pro-orchestrator-neon", ""},
+		{"acme-neon-high", "neon"},
+		{"gemini-neonic-high", "neonic"},
+		{"gemini-lithium-high", "lithium"},
+	} {
+		if d, ok := CuratedModelDefault(neg[0], neg[1]); ok {
+			t.Errorf("CuratedModelDefault(%q, %q) = (%+v, true), want false", neg[0], neg[1], d)
+		}
+	}
+
+	for _, sub := range []string{"helium", "hydrogen", "neon", "carbon", "argon"} {
+		if !IsCuratedGen4Subfamily(sub) {
+			t.Errorf("IsCuratedGen4Subfamily(%q) = false, want true", sub)
+		}
+	}
+	for _, sub := range []string{"nova", "lithium", "flash", "orchestrator", ""} {
+		if IsCuratedGen4Subfamily(sub) {
+			t.Errorf("IsCuratedGen4Subfamily(%q) = true, want false", sub)
+		}
+	}
+
+	for tier, want := range map[string]string{
+		"pro":     "frontier",
+		"flash":   "fast",
+		"light":   "light",
+		"unknown": "unknown",
+		"":        "unknown",
+		"bogus":   "unknown",
+	} {
+		if got := DisplayClassForTier(tier); got != want {
+			t.Errorf("DisplayClassForTier(%q) = %q, want %q", tier, got, want)
+		}
+	}
+
+	// Lossless profile application when metadata is already resolved.
+	resolved := CatalogEntry{
+		ID:            "gemini-helium-high",
+		DisplayName:   "Gemini Helium (High, Retiring 2027-01-15)",
+		Tier:          "pro",
+		Speed:         "deep",
+		BestFor:       []string{"custom-role"},
+		AvoidFor:      []string{"custom-avoid"},
+		Summary:       "Operator override summary",
+		ContextWindow: 256000,
+	}
+	applyBaseModelProfile(&resolved, true)
+	if resolved.Family != "gemini" || resolved.Subfamily != "helium" || resolved.Effort != "high" || resolved.Mode != "standard" || resolved.RetiringOn != "2027-01-15" {
+		t.Errorf("structural fields not normalized on resolved entry: %+v", resolved)
+	}
+	if resolved.Tier != "pro" || resolved.Speed != "deep" || resolved.ContextWindow != 256000 || resolved.Summary != "Operator override summary" ||
+		len(resolved.BestFor) != 1 || resolved.BestFor[0] != "custom-role" || len(resolved.AvoidFor) != 1 || resolved.AvoidFor[0] != "custom-avoid" {
+		t.Errorf("applyBaseModelProfile(preserveMetadata=true) clobbered resolved metadata: %+v", resolved)
 	}
 }

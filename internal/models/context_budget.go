@@ -25,9 +25,10 @@ const (
 	// DefaultContextKneeTokens is 60% of DefaultContextBudgetTokens.
 	DefaultContextKneeTokens int64 = (DefaultContextBudgetTokens * ContextKneePercent) / 100
 
-	extendedContextBudgetTokens int64 = 500000
-	millionContextWindowTokens  int64 = 1000000
-	gptOSSContextBudgetTokens   int64 = 128000
+	extendedContextBudgetTokens  int64 = 500000
+	antigravity512KContextTokens int64 = 512000
+	millionContextWindowTokens   int64 = 1000000
+	gptOSSContextBudgetTokens    int64 = 128000
 )
 
 var (
@@ -60,34 +61,19 @@ func ParseContextWindowHint(text string) int64 {
 }
 
 // DefaultContextWindow returns the raw nominal context window for modelID
-// (1M defaults for Gemini 4+ and orchestrator models).
+// (512K for curated Antigravity Neon/Helium, 1M for other Gemini 4+ and orchestrators).
 func DefaultContextWindow(modelID string) int64 {
-	low := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(modelID)), "models/")
+	low := normalizeContextModelID(modelID)
 	if low == "" {
 		return DefaultContextBudgetTokens
 	}
 	if strings.Contains(low, "orchestrator") {
 		return millionContextWindowTokens
 	}
-	if strings.HasPrefix(low, "gemini-") {
-		if strings.Contains(low, "flash-worker") {
-			return millionContextWindowTokens
-		}
-		if nums := parseVersionNums(low); len(nums) > 0 && nums[0] >= 4 {
-			return millionContextWindowTokens
-		}
-		return DefaultContextBudgetTokens
+	if curated, ok := CuratedModelDefault(low, ""); ok && curated.ContextWindow > 0 {
+		return curated.ContextWindow
 	}
-	if strings.HasPrefix(low, "claude-") {
-		if nums := parseVersionNums(low); len(nums) > 0 && nums[0] >= 5 {
-			return extendedContextBudgetTokens
-		}
-		return DefaultContextBudgetTokens
-	}
-	if strings.HasPrefix(low, "gpt-") {
-		return gptOSSContextBudgetTokens
-	}
-	return DefaultContextBudgetTokens
+	return familyDefaultContextTokens(low, millionContextWindowTokens)
 }
 
 // CalibratedContextKnee maps a context window or budget to its KNEE_EXCEEDED
@@ -123,7 +109,7 @@ func kneePercentForWindow(window int64) int64 {
 // EffectiveContextBudget returns the effective pre-compaction token budget
 // for modelID based on its family/generation or orchestrator wrapper.
 func EffectiveContextBudget(modelID string) int64 {
-	low := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(modelID)), "models/")
+	low := normalizeContextModelID(modelID)
 	if low == "" {
 		return DefaultContextBudgetTokens
 	}
@@ -133,25 +119,41 @@ func EffectiveContextBudget(modelID string) int64 {
 	if strings.Contains(low, "orchestrator") {
 		return extendedContextBudgetTokens
 	}
-	if strings.HasPrefix(low, "gemini-") {
-		if strings.Contains(low, "flash-worker") {
-			return extendedContextBudgetTokens
-		}
-		if nums := parseVersionNums(low); len(nums) > 0 && nums[0] >= 4 {
-			return extendedContextBudgetTokens
+	return familyDefaultContextTokens(low, extendedContextBudgetTokens)
+}
+
+func normalizeContextModelID(modelID string) string {
+	return strings.TrimPrefix(strings.ToLower(strings.TrimSpace(modelID)), "models/")
+}
+
+func familyDefaultContextTokens(low string, geminiExtended int64) int64 {
+	switch {
+	case strings.HasPrefix(low, "gemini-"):
+		if isGeminiExtendedWindow(low) {
+			return geminiExtended
 		}
 		return DefaultContextBudgetTokens
-	}
-	if strings.HasPrefix(low, "claude-") {
+	case strings.HasPrefix(low, "claude-"):
 		if nums := parseVersionNums(low); len(nums) > 0 && nums[0] >= 5 {
 			return extendedContextBudgetTokens
 		}
 		return DefaultContextBudgetTokens
-	}
-	if strings.HasPrefix(low, "gpt-") {
+	case strings.HasPrefix(low, "gpt-"):
 		return gptOSSContextBudgetTokens
+	default:
+		return DefaultContextBudgetTokens
 	}
-	return DefaultContextBudgetTokens
+}
+
+func isGeminiExtendedWindow(low string) bool {
+	if strings.Contains(low, "flash-worker") {
+		return true
+	}
+	if nums := parseVersionNums(low); len(nums) > 0 && nums[0] >= 4 {
+		return true
+	}
+	curated, ok := CuratedModelDefault(low, "")
+	return ok && (curated.ContextWindow > DefaultContextBudgetTokens || curated.Generation >= 4)
 }
 
 func orchestratorCompositeBudget(inner string, overrides map[string]int64) int64 {

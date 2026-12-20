@@ -14,6 +14,9 @@ func TestEffectiveContextBudgetAndKnee(t *testing.T) {
 	}{
 		{"gemini-4-neon-high", 500000, 300000},
 		{"models/gemini-4-neon-high", 500000, 300000},
+		{"gemini-helium-high", 500000, 300000},
+		{"gemini-helium-low", 500000, 300000},
+		{"models/gemini-helium-high", 500000, 300000},
 		{"gemini-4-carbon-medium", 500000, 300000},
 		{"gemini-4-argon-low", 500000, 300000},
 		{"gemini-4-hydrogen-xhigh", 500000, 300000},
@@ -80,5 +83,30 @@ func TestContextWindowOverridesAndPreserveOnMerge(t *testing.T) {
 	overrides := ContextWindowOverrides(home)
 	if got := ContextBudgetWithOverrides("orchestrator(gemini-4-neon-high+gpt-oss-120b)", overrides); got != 700000 {
 		t.Fatalf("composite override budget = %d, want 700000", got)
+	}
+}
+
+func TestContextWindowCuratedDefaults(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		model string
+		want  int64
+	}{
+		{"gemini-4-neon-high", 512000},
+		{"models/gemini-4-neon-high", 512000},
+		{"gemini-helium-high", 512000},
+		{"gemini-helium-low", 512000},
+		{"models/gemini-helium-high", 512000},
+		{"gemini-4-hydrogen-xhigh", 1000000},
+		{"gemini-4-carbon-high", 1000000},
+		{"gemini-4-argon-high", 1000000},
+		{"gemini-pro-orchestrator-neon", 1000000},
+		{"gemini-lithium-high", 300000},
+		{"acme-neon-high", 300000},
+	}
+	for _, tc := range cases {
+		if got := DefaultContextWindow(tc.model); got != tc.want {
+			t.Errorf("DefaultContextWindow(%q) = %d, want %d", tc.model, got, tc.want)
+		}
 	}
 }

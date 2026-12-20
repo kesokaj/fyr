@@ -15,14 +15,17 @@ var (
 )
 
 // ApplyModelProfile populates dynamic capability metadata and role guidance on
-// a CatalogEntry from its normalized ID and display name without static codenames.
+// a CatalogEntry from its normalized ID and display name.
 func ApplyModelProfile(e *CatalogEntry) {
+	applyBaseModelProfile(e, false)
+}
+
+func applyBaseModelProfile(e *CatalogEntry, preserveMetadata bool) {
 	if e == nil {
 		return
 	}
 	fam, tier, eff := ClassifyModel(e.ID, e.DisplayName)
 	e.Family = nonEmpty(e.Family, fam)
-	e.Tier = nonEmpty(e.Tier, tier)
 	if e.Effort == "" || eff == "orchestrator" {
 		e.Effort = eff
 	}
@@ -32,15 +35,21 @@ func ApplyModelProfile(e *CatalogEntry) {
 		e.Mode = "standard"
 	}
 	e.Subfamily = inferModelSubfamily(e.ID, e.Family, e.InteractiveOnly)
-	e.Speed = inferModelSpeed(e)
-	populateDynamicGuidance(e)
+	if e.RetiringOn == "" {
+		lowDisp := strings.ToLower(e.DisplayName)
+		if kwIdx := earliestKeywordIndex(lowDisp, "retir", "deprecat"); kwIdx >= 0 {
+			e.RetiringOn = changelogDateRe.FindString(lowDisp[kwIdx:])
+		}
+	}
+	e.Tier = nonEmpty(e.Tier, tier)
+	if !preserveMetadata {
+		e.Speed = inferModelSpeed(e)
+		populateDynamicGuidance(e)
+	} else if e.Speed == "" {
+		e.Speed = inferModelSpeed(e)
+	}
 	if e.ContextWindow <= 0 {
 		e.ContextWindow = inferEntryContextWindow(*e)
-	}
-	if e.RetiringOn == "" {
-		if kwIdx := earliestKeywordIndex(strings.ToLower(e.DisplayName), "retir", "deprecat"); kwIdx >= 0 {
-			e.RetiringOn = changelogDateRe.FindString(strings.ToLower(e.DisplayName)[kwIdx:])
-		}
 	}
 }
 
@@ -50,6 +59,9 @@ func inferEntryContextWindow(e CatalogEntry) int64 {
 	}
 	if hint := ParseContextWindowHint(e.ChangelogNote); hint > 0 {
 		return hint
+	}
+	if curated, ok := CuratedModelDefault(e.ID, e.Subfamily); ok && curated.ContextWindow > 0 {
+		return curated.ContextWindow
 	}
 	return DefaultContextWindow(e.ID)
 }
@@ -76,6 +88,12 @@ func inferModelSpeed(e *CatalogEntry) string {
 	if e.InteractiveOnly || e.Mode == "orchestrator" {
 		return "balanced"
 	}
+	if e.Tier == "unknown" {
+		if e.Effort == "low" {
+			return "fast"
+		}
+		return "balanced"
+	}
 	if e.Tier == "light" || (e.Tier == "flash" && e.Effort != "xhigh" && e.Effort != "max") || e.Effort == "low" {
 		return "fast"
 	}
@@ -91,6 +109,9 @@ func populateDynamicGuidance(e *CatalogEntry) {
 	case e.InteractiveOnly || e.Mode == "orchestrator":
 		e.BestFor, e.AvoidFor = []string{"interactive-sessions"}, []string{"headless-work", "eval", "bench"}
 		e.Summary = "Interactive multi-phase orchestrator; excluded from headless routing"
+	case e.Tier == "unknown":
+		e.BestFor, e.AvoidFor = nil, nil
+		e.Summary = fmt.Sprintf("Dynamic %s (%s) model (unclassified)", nonEmpty(e.Family, "other"), effLabel)
 	case isAnthropicFamily(e.Family):
 		if e.Tier == "pro" {
 			e.BestFor, e.AvoidFor = []string{"judge", "reviewer", "verifier", "architecture"}, []string{"mechanical"}
