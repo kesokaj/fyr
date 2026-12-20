@@ -40,27 +40,45 @@ type ModelEvidence struct {
 
 // CatalogEntry describes one model tracked in .config/fyr/models.json.
 type CatalogEntry struct {
-	ID              string        `json:"id"`
-	DisplayName     string        `json:"display_name"`
-	Family          string        `json:"family"`
-	Subfamily       string        `json:"subfamily,omitempty"`
-	Tier            string        `json:"tier"`
-	Effort          string        `json:"effort"`
-	Mode            string        `json:"mode,omitempty"`
-	Speed           string        `json:"speed,omitempty"`
-	Summary         string        `json:"summary,omitempty"`
-	BestFor         []string      `json:"best_for,omitempty"`
-	AvoidFor        []string      `json:"avoid_for,omitempty"`
-	InteractiveOnly bool          `json:"interactive_only,omitempty"`
-	RetiringOn      string        `json:"retiring_on,omitempty"`
-	ChangelogNote   string        `json:"changelog_note,omitempty"`
-	Status          string        `json:"status"`
-	FirstSeen       string        `json:"first_seen"`
-	LastSeen        string        `json:"last_seen"`
-	ContextWindow   int64         `json:"context_window,omitempty"`
-	Evidence        ModelEvidence `json:"evidence"`
+	ID                  string        `json:"id"`
+	DisplayName         string        `json:"display_name"`
+	Family              string        `json:"family"`
+	Subfamily           string        `json:"subfamily,omitempty"`
+	Class               string        `json:"class,omitempty"`
+	Tier                string        `json:"tier"`
+	Effort              string        `json:"effort"`
+	Mode                string        `json:"mode,omitempty"`
+	Speed               string        `json:"speed,omitempty"`
+	Summary             string        `json:"summary,omitempty"`
+	BestFor             []string      `json:"best_for,omitempty"`
+	AvoidFor            []string      `json:"avoid_for,omitempty"`
+	InteractiveOnly     bool          `json:"interactive_only,omitempty"`
+	RetiringOn          string        `json:"retiring_on,omitempty"`
+	ChangelogNote       string        `json:"changelog_note,omitempty"`
+	Status              string        `json:"status"`
+	FirstSeen           string        `json:"first_seen"`
+	LastSeen            string        `json:"last_seen"`
+	ContextWindow       int64         `json:"context_window,omitempty"`
+	MetadataSource      string        `json:"metadata_source,omitempty"`
+	InputPricePer1M     *float64      `json:"input_price_per_1m,omitempty"`
+	OutputPricePer1M    *float64      `json:"output_price_per_1m,omitempty"`
+	TokensPerSec        float64       `json:"tokens_per_sec,omitempty"`
+	LatencySeconds      float64       `json:"latency_seconds,omitempty"`
+	MaxOutputTokens     int64         `json:"max_output_tokens,omitempty"`
+	KnowledgeCutoff     string        `json:"knowledge_cutoff,omitempty"`
+	ExternalPrior       *float64      `json:"external_prior,omitempty"`
+	ExternalPriorSource string        `json:"external_prior_source,omitempty"`
+	MetadataResolved    bool          `json:"metadata_resolved,omitempty"`
+	Evidence            ModelEvidence `json:"evidence"`
 
 	Score *ScoreBreakdown `json:"score,omitempty"`
+}
+
+// CatalogOptions passes optional preloaded overrides and Rank cache snapshots
+// into catalog refresh and rebuild operations without performing network calls.
+type CatalogOptions struct {
+	Overrides *Overrides
+	RankCache *RankCache
 }
 
 // RolePick records the selected active model and rationale for a role.
@@ -122,19 +140,34 @@ var StandardRoles = []string{
 }
 
 // RefreshCatalog runs `agy models`, merges previous status/dates and empirical
-// evidence, and atomically writes <home>/.config/fyr/models.json. On command or
-// empty-list error, any existing models.json is left untouched.
+// evidence, enriches metadata from local overrides and cached Rank snapshots
+// (strictly zero-network), and atomically writes <home>/.config/fyr/models.json.
+// On command, empty-list, policy, or override error, any existing models.json is left untouched.
 func RefreshCatalog(ctx context.Context, home, agyPath string, extra map[string]ModelEvidence) (Catalog, error) {
-	return refreshCatalogAt(ctx, home, agyPath, extra, time.Now().UTC())
+	return refreshCatalogAtWithOptions(ctx, home, agyPath, extra, time.Now().UTC(), CatalogOptions{})
+}
+
+// RefreshCatalogWithOptions behaves like RefreshCatalog using explicit opts
+// overrides/rank cache (loading local files from home when nil, zero-network).
+func RefreshCatalogWithOptions(ctx context.Context, home, agyPath string, extra map[string]ModelEvidence, opts CatalogOptions) (Catalog, error) {
+	return refreshCatalogAtWithOptions(ctx, home, agyPath, extra, time.Now().UTC(), opts)
 }
 
 func refreshCatalogAt(ctx context.Context, home, agyPath string, extra map[string]ModelEvidence, now time.Time) (Catalog, error) {
+	return refreshCatalogAtWithOptions(ctx, home, agyPath, extra, now, CatalogOptions{})
+}
+
+func refreshCatalogAtWithOptions(ctx context.Context, home, agyPath string, extra map[string]ModelEvidence, now time.Time, opts CatalogOptions) (Catalog, error) {
 	if agyPath == "" {
 		var err error
 		agyPath, err = exec.LookPath("agy")
 		if err != nil {
 			return Catalog{}, errors.New("agy models: agy not found on PATH")
 		}
+	}
+	resolvedOpts, err := resolveCatalogOptions(home, opts)
+	if err != nil {
+		return Catalog{}, err
 	}
 	raw, err := runAgyModelsForHome(ctx, home, agyPath)
 	if err != nil {
@@ -151,7 +184,7 @@ func refreshCatalogAt(ctx context.Context, home, agyPath string, extra map[strin
 		prevPicks = prev.Picks
 	}
 	ev := AggregateWorkEvidence(home, extra)
-	cat := BuildCatalog(now, parsed, prevPtr, ev)
+	cat := buildCatalogWithOptions(now, parsed, prevPtr, ev, resolvedOpts)
 	if home != "" {
 		pol, ok, perr := LoadPolicy(home)
 		if perr != nil {
@@ -230,8 +263,13 @@ func probeCatalogPoolsBestEffort(ctx context.Context, home, agyPath string, now 
 
 // BuildCatalog merges freshly parsed entries with optional previous state and evidence.
 func BuildCatalog(now time.Time, parsed []CatalogEntry, prev *Catalog, evidence map[string]ModelEvidence) Catalog {
+	return buildCatalogWithOptions(now, parsed, prev, evidence, CatalogOptions{})
+}
+
+func buildCatalogWithOptions(now time.Time, parsed []CatalogEntry, prev *Catalog, evidence map[string]ModelEvidence, opts CatalogOptions) Catalog {
 	today := now.UTC().Format("2006-01-02")
 	entries := mergeCatalogEntries(today, parsed, prev, evidence)
+	EnrichCatalogMetadata(entries, opts.Overrides, opts.RankCache)
 	var prevPicks map[string]RolePick
 	var quotaUpdatedAt string
 	var prevPools []Pool
@@ -269,6 +307,23 @@ func RebuildCatalogWithEvidenceAndPolicy(now time.Time, cat Catalog, evidence ma
 	cat.Picks = computeStandardPicksWithPolicy(entries, cat.Picks, cat.Pools, pol)
 	cat.UpdatedAt = now.UTC().Format(time.RFC3339)
 	return cat
+}
+
+// RebuildCatalogWithOptions re-enriches metadata using opts (failing closed on
+// invalid overrides), refreshes evidence, scores, and picks using pol, with zero network calls.
+func RebuildCatalogWithOptions(now time.Time, cat Catalog, evidence map[string]ModelEvidence, pol *Policy, opts CatalogOptions) (Catalog, error) {
+	resolved, err := resolveCatalogOptions("", opts)
+	if err != nil {
+		return Catalog{}, err
+	}
+	entries := append([]CatalogEntry(nil), cat.Entries...)
+	EnrichCatalogMetadata(entries, resolved.Overrides, resolved.RankCache)
+	applyCatalogEvidence(entries, evidence)
+	populateEntryScores(entries, cat.Pools)
+	cat.Entries = entries
+	cat.Picks = computeStandardPicksWithPolicy(entries, cat.Picks, cat.Pools, pol)
+	cat.UpdatedAt = now.UTC().Format(time.RFC3339)
+	return cat, nil
 }
 
 func computeStandardPicks(entries []CatalogEntry, prevPicks map[string]RolePick, pools []Pool) map[string]RolePick {

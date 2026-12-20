@@ -15,15 +15,16 @@ var (
 )
 
 // ApplyModelProfile populates dynamic capability metadata and role guidance on
-// a CatalogEntry from its normalized ID and display name.
+// a CatalogEntry from its normalized ID and display name. When e.MetadataResolved
+// is true, only structural fields are normalized so resolved metadata is preserved.
 func ApplyModelProfile(e *CatalogEntry) {
-	applyBaseModelProfile(e, false)
-}
-
-func applyBaseModelProfile(e *CatalogEntry, preserveMetadata bool) {
 	if e == nil {
 		return
 	}
+	applyBaseModelProfile(e, e.MetadataResolved)
+}
+
+func normalizeEntryStructural(e *CatalogEntry) string {
 	fam, tier, eff := ClassifyModel(e.ID, e.DisplayName)
 	e.Family = nonEmpty(e.Family, fam)
 	if e.Effort == "" || eff == "orchestrator" {
@@ -41,13 +42,35 @@ func applyBaseModelProfile(e *CatalogEntry, preserveMetadata bool) {
 			e.RetiringOn = changelogDateRe.FindString(lowDisp[kwIdx:])
 		}
 	}
-	e.Tier = nonEmpty(e.Tier, tier)
-	if !preserveMetadata {
-		e.Speed = inferModelSpeed(e)
-		populateDynamicGuidance(e)
-	} else if e.Speed == "" {
-		e.Speed = inferModelSpeed(e)
+	return NormalizeModelClass("", tier)
+}
+
+func applyBaseModelProfile(e *CatalogEntry, preserveMetadata bool) {
+	if e == nil {
+		return
 	}
+	classifiedClass := normalizeEntryStructural(e)
+	if preserveMetadata {
+		if e.Class == "" {
+			e.Class = NormalizeModelClass(e.Class, e.Tier)
+		}
+		e.Tier = TierForClass(e.Class)
+		if e.Speed == "" {
+			e.Speed = inferModelSpeed(e)
+		}
+		if e.ContextWindow <= 0 {
+			e.ContextWindow = inferEntryContextWindow(*e)
+		}
+		return
+	}
+	if e.Class != "" || e.Tier != "" {
+		e.Class = NormalizeModelClass(e.Class, e.Tier)
+	} else {
+		e.Class = classifiedClass
+	}
+	e.Tier = TierForClass(e.Class)
+	e.Speed = inferModelSpeed(e)
+	populateDynamicGuidance(e)
 	if e.ContextWindow <= 0 {
 		e.ContextWindow = inferEntryContextWindow(*e)
 	}
@@ -88,16 +111,17 @@ func inferModelSpeed(e *CatalogEntry) string {
 	if e.InteractiveOnly || e.Mode == "orchestrator" {
 		return "balanced"
 	}
-	if e.Tier == "unknown" {
+	class := NormalizeModelClass(e.Class, e.Tier)
+	if class == "unknown" {
 		if e.Effort == "low" {
 			return "fast"
 		}
 		return "balanced"
 	}
-	if e.Tier == "light" || (e.Tier == "flash" && e.Effort != "xhigh" && e.Effort != "max") || e.Effort == "low" {
+	if class == "light" || (class == "fast" && e.Effort != "xhigh" && e.Effort != "max") || e.Effort == "low" {
 		return "fast"
 	}
-	if e.Tier == "pro" && (e.Effort == "high" || e.Effort == "xhigh" || e.Effort == "max") {
+	if class == "frontier" && (e.Effort == "high" || e.Effort == "xhigh" || e.Effort == "max") {
 		return "deep"
 	}
 	return "balanced"
@@ -105,25 +129,26 @@ func inferModelSpeed(e *CatalogEntry) string {
 
 func populateDynamicGuidance(e *CatalogEntry) {
 	effLabel := nonEmpty(e.Effort, "default")
+	class := NormalizeModelClass(e.Class, e.Tier)
 	switch {
 	case e.InteractiveOnly || e.Mode == "orchestrator":
 		e.BestFor, e.AvoidFor = []string{"interactive-sessions"}, []string{"headless-work", "eval", "bench"}
 		e.Summary = "Interactive multi-phase orchestrator; excluded from headless routing"
-	case e.Tier == "unknown":
+	case class == "unknown":
 		e.BestFor, e.AvoidFor = nil, nil
 		e.Summary = fmt.Sprintf("Dynamic %s (%s) model (unclassified)", nonEmpty(e.Family, "other"), effLabel)
 	case isAnthropicFamily(e.Family):
-		if e.Tier == "pro" {
+		if class == "frontier" {
 			e.BestFor, e.AvoidFor = []string{"judge", "reviewer", "verifier", "architecture"}, []string{"mechanical"}
 		} else {
 			e.BestFor, e.AvoidFor = []string{"judge", "reviewer", "verifier"}, []string{"quota-constrained-bulk"}
 		}
 		e.Summary = fmt.Sprintf("Dynamic %s (%s) cross-family model", e.Family, effLabel)
 	case isGeminiFamily(e.Family, e.ID):
-		if e.Tier == "pro" {
+		if class == "frontier" {
 			e.BestFor, e.AvoidFor = []string{"builder", "planner", "architecture"}, []string{"mechanical"}
 		} else {
-			e.BestFor, e.AvoidFor = []string{"mechanical", "builder"}, []string{"architecture", "planner"}
+			e.BestFor, e.AvoidFor = []string{"mechanical", "builder"}, nil
 		}
 		e.Summary = fmt.Sprintf("Dynamic %s (%s) model", e.Family, effLabel)
 	default:

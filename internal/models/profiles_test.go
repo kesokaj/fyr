@@ -306,22 +306,123 @@ func TestCuratedDefaults(t *testing.T) {
 	}
 
 	// Lossless profile application when metadata is already resolved.
+	priorVal := 0.81
 	resolved := CatalogEntry{
-		ID:            "gemini-helium-high",
-		DisplayName:   "Gemini Helium (High, Retiring 2027-01-15)",
-		Tier:          "pro",
-		Speed:         "deep",
-		BestFor:       []string{"custom-role"},
-		AvoidFor:      []string{"custom-avoid"},
-		Summary:       "Operator override summary",
-		ContextWindow: 256000,
+		ID:               "gemini-helium-high",
+		DisplayName:      "Gemini Helium (High, Retiring 2027-01-15)",
+		Class:            "frontier",
+		Tier:             "pro",
+		Speed:            "deep",
+		BestFor:          []string{"custom-role"},
+		AvoidFor:         []string{"custom-avoid"},
+		Summary:          "Operator override summary",
+		ContextWindow:    256000,
+		ExternalPrior:    &priorVal,
+		MetadataResolved: true,
 	}
-	applyBaseModelProfile(&resolved, true)
+	ApplyModelProfile(&resolved)
 	if resolved.Family != "gemini" || resolved.Subfamily != "helium" || resolved.Effort != "high" || resolved.Mode != "standard" || resolved.RetiringOn != "2027-01-15" {
 		t.Errorf("structural fields not normalized on resolved entry: %+v", resolved)
 	}
-	if resolved.Tier != "pro" || resolved.Speed != "deep" || resolved.ContextWindow != 256000 || resolved.Summary != "Operator override summary" ||
-		len(resolved.BestFor) != 1 || resolved.BestFor[0] != "custom-role" || len(resolved.AvoidFor) != 1 || resolved.AvoidFor[0] != "custom-avoid" {
-		t.Errorf("applyBaseModelProfile(preserveMetadata=true) clobbered resolved metadata: %+v", resolved)
+	if resolved.Class != "frontier" || resolved.Tier != "pro" || resolved.Speed != "deep" || resolved.ContextWindow != 256000 || resolved.Summary != "Operator override summary" ||
+		len(resolved.BestFor) != 1 || resolved.BestFor[0] != "custom-role" || len(resolved.AvoidFor) != 1 || resolved.AvoidFor[0] != "custom-avoid" ||
+		resolved.ExternalPrior == nil || *resolved.ExternalPrior != 0.81 {
+		t.Errorf("ApplyModelProfile(MetadataResolved=true) clobbered resolved metadata: %+v", resolved)
+	}
+}
+
+func TestCanonicalClassAndZeroStaticAvoidFor(t *testing.T) {
+	t.Parallel()
+	// NormalizeModelClass must-pass & fallback cases.
+	for _, tc := range []struct {
+		class, tier, want string
+	}{
+		{"frontier", "", "frontier"},
+		{"pro", "", "frontier"},
+		{"fast", "", "fast"},
+		{"flash", "", "fast"},
+		{"light", "", "light"},
+		{"unknown", "", "unknown"},
+		{"", "pro", "frontier"},
+		{"", "flash", "fast"},
+		{"", "light", "light"},
+		{"", "unknown", "unknown"},
+		{"", "", "unknown"},
+		{"bogus", "flash", "fast"},
+		{"bogus", "bogus", "unknown"},
+		{"unknown", "pro", "unknown"},
+	} {
+		if got := NormalizeModelClass(tc.class, tc.tier); got != tc.want {
+			t.Errorf("NormalizeModelClass(%q, %q) = %q, want %q", tc.class, tc.tier, got, tc.want)
+		}
+	}
+
+	// TierForClass compat mirror.
+	for _, tc := range []struct {
+		class, want string
+	}{
+		{"frontier", "pro"},
+		{"fast", "flash"},
+		{"light", "light"},
+		{"unknown", "unknown"},
+		{"pro", "pro"},
+		{"flash", "flash"},
+		{"", "unknown"},
+		{"bogus", "unknown"},
+	} {
+		if got := TierForClass(tc.class); got != tc.want {
+			t.Errorf("TierForClass(%q) = %q, want %q", tc.class, got, tc.want)
+		}
+	}
+
+	// CuratedDefault exposes canonical Class alongside compat Tier.
+	for id, wantClass := range map[string]string{
+		"gemini-helium-high":    "fast",
+		"gemini-4-hydrogen-low": "fast",
+		"gemini-4-neon-high":    "frontier",
+		"gemini-4-carbon-high":  "frontier",
+		"gemini-4-argon-high":   "frontier",
+	} {
+		d, ok := CuratedModelDefault(id, "")
+		if !ok || d.Class != wantClass || d.Tier != TierForClass(wantClass) {
+			t.Errorf("CuratedModelDefault(%q) = (%+v, %v), want Class=%q Tier=%q", id, d, ok, wantClass, TierForClass(wantClass))
+		}
+	}
+
+	// ADR-008: zero static avoid_for on Gemini fast/light models (helium, hydrogen, flash, flash-lite).
+	for _, id := range []string{
+		"gemini-helium-high",
+		"gemini-4-hydrogen-medium",
+		"gemini-3.8-flash-high",
+		"gemini-2.5-flash-lite-low",
+	} {
+		e := CatalogEntry{ID: id}
+		ApplyModelProfile(&e)
+		if e.AvoidFor != nil {
+			t.Errorf("%s: AvoidFor = %v, want nil per ADR-008", id, e.AvoidFor)
+		}
+		if len(e.BestFor) != 2 || e.BestFor[0] != "mechanical" || e.BestFor[1] != "builder" {
+			t.Errorf("%s: BestFor = %v, want [mechanical builder]", id, e.BestFor)
+		}
+		if e.Class != "fast" && e.Class != "light" {
+			t.Errorf("%s: Class = %q, want fast or light", id, e.Class)
+		}
+	}
+
+	// Explicit frontier models keep AvoidFor=["mechanical"], unknown keeps nil, orchestrator keeps headless exclusions.
+	neon := CatalogEntry{ID: "gemini-4-neon-high"}
+	ApplyModelProfile(&neon)
+	if neon.Class != "frontier" || neon.Tier != "pro" || len(neon.AvoidFor) != 1 || neon.AvoidFor[0] != "mechanical" {
+		t.Errorf("gemini-4-neon-high: got class=%q tier=%q avoid=%v", neon.Class, neon.Tier, neon.AvoidFor)
+	}
+	lithium := CatalogEntry{ID: "gemini-lithium-high"}
+	ApplyModelProfile(&lithium)
+	if lithium.Class != "unknown" || lithium.Tier != "unknown" || lithium.AvoidFor != nil || lithium.BestFor != nil {
+		t.Errorf("gemini-lithium-high: got class=%q tier=%q best=%v avoid=%v", lithium.Class, lithium.Tier, lithium.BestFor, lithium.AvoidFor)
+	}
+	orch := CatalogEntry{ID: "gemini-pro-orchestrator"}
+	ApplyModelProfile(&orch)
+	if !orch.InteractiveOnly || len(orch.AvoidFor) == 0 {
+		t.Errorf("orchestrator lost headless avoid_for: %+v", orch)
 	}
 }

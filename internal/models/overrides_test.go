@@ -120,6 +120,9 @@ func TestOverridesLoadValidAndNormalization(t *testing.T) {
 	if !found {
 		t.Fatalf("normalized key gemini-helium-high missing: %+v", ov.Models)
 	}
+	if got.Class == nil || *got.Class != "fast" {
+		t.Errorf("Class = %v, want fast (normalized from legacy tier FLASH)", got.Class)
+	}
 	if got.Tier == nil || *got.Tier != "flash" {
 		t.Errorf("Tier = %v, want flash", got.Tier)
 	}
@@ -517,6 +520,79 @@ func TestOverridesFieldBoundsRefusals(t *testing.T) {
 				t.Errorf("validateAndNormalizeOverrides(%s=%v) succeeded, want error", tc.name, bad)
 			}
 		}
+	}
+}
+
+func TestOverridesCanonicalClassAndLegacyTierAlias(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeOverridesFixture(t, home, `{
+  "models": {
+    "m-frontier": {"class": "FRONTIER"},
+    "m-fast": {"class": "fast"},
+    "m-light": {"class": "Light"},
+    "m-unknown": {"class": "unknown"},
+    "m-legacy-pro": {"tier": "pro"},
+    "m-legacy-flash": {"tier": "flash"},
+    "m-legacy-light": {"tier": "light"},
+    "m-legacy-unknown": {"tier": "unknown"},
+    "m-agree-frontier": {"class": "frontier", "tier": "pro"},
+    "m-agree-fast": {"class": "fast", "tier": "flash"},
+    "m-agree-light": {"class": "light", "tier": "light"},
+    "m-agree-unknown": {"class": "unknown", "tier": "unknown"}
+  }
+}`, 0o600)
+
+	ov, ok, err := LoadOverrides(home)
+	if err != nil || !ok {
+		t.Fatalf("LoadOverrides valid class/tier aliases: ok=%v err=%v", ok, err)
+	}
+	wantClass := map[string]string{
+		"m-frontier":       "frontier",
+		"m-fast":           "fast",
+		"m-light":          "light",
+		"m-unknown":        "unknown",
+		"m-legacy-pro":     "frontier",
+		"m-legacy-flash":   "fast",
+		"m-legacy-light":   "light",
+		"m-legacy-unknown": "unknown",
+		"m-agree-frontier": "frontier",
+		"m-agree-fast":     "fast",
+		"m-agree-light":    "light",
+		"m-agree-unknown":  "unknown",
+	}
+	for id, want := range wantClass {
+		got, found := ov.Lookup(id)
+		if !found || got.Class == nil || *got.Class != want {
+			t.Errorf("%s: got Class=%v (found=%v), want %q", id, got.Class, found, want)
+		}
+	}
+
+	// Must-fail: invalid class values and conflicting class + legacy tier pairs.
+	badCases := []struct {
+		name string
+		body string
+	}{
+		{"class_empty", `{"models":{"m":{"class":""}}}`},
+		{"class_legacy_pro", `{"models":{"m":{"class":"pro"}}}`},
+		{"class_legacy_flash", `{"models":{"m":{"class":"flash"}}}`},
+		{"class_invalid", `{"models":{"m":{"class":"turbo"}}}`},
+		{"class_null", `{"models":{"m":{"class":null}}}`},
+		{"class_ctrl", `{"models":{"m":{"class":"fast\n"}}}`},
+		{"conflict_fast_pro", `{"models":{"m":{"class":"fast","tier":"pro"}}}`},
+		{"conflict_frontier_flash", `{"models":{"m":{"class":"frontier","tier":"flash"}}}`},
+		{"conflict_light_unknown", `{"models":{"m":{"class":"light","tier":"unknown"}}}`},
+		{"conflict_unknown_pro", `{"models":{"m":{"class":"unknown","tier":"pro"}}}`},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := t.TempDir()
+			writeOverridesFixture(t, h, tc.body, 0o600)
+			if _, _, err := LoadOverrides(h); err == nil {
+				t.Fatalf("LoadOverrides(%s) succeeded, want fail-closed error", tc.name)
+			}
+		})
 	}
 }
 

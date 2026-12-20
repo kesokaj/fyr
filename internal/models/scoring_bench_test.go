@@ -617,3 +617,113 @@ func TestRankingStrictWeakOrderingAndEmptyEffortTieBreak(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalPriorPrecedenceAndEmpiricalDominance(t *testing.T) {
+	t.Parallel()
+	// 1. Override ExternalPrior skips applyPeerHyperPrior even with abundant peer evidence (sumN >= PriorStrength).
+	ovPrior := 0.88
+	ovEntry := CatalogEntry{
+		ID: "gemini-helium-medium", Family: "gemini", Subfamily: "helium",
+		Class: "fast", Tier: "flash", Effort: "medium", Status: "active",
+		ExternalPrior: &ovPrior, ExternalPriorSource: "override", MetadataResolved: true,
+	}
+	strongPeer := CatalogEntry{
+		ID: "gemini-helium-high", Family: "gemini", Subfamily: "helium",
+		Class: "fast", Tier: "flash", Effort: "high", Status: "active",
+		Evidence: ModelEvidence{DecayedRuns: 20, DecayedSuccesses: 10}, MetadataResolved: true,
+	}
+	peers := computePeerSubfamilyStats([]CatalogEntry{strongPeer})
+	scOv := scoreCandidateWithPeers(ovEntry, "builder", "", 20, nil, peers)
+	if math.Abs(scOv.PriorMean-0.88) > 1e-4 {
+		t.Errorf("override ExternalPrior was overwritten by peer hyper-prior: got PriorMean=%v, want 0.88", scOv.PriorMean)
+	}
+
+	// 2. Rank ExternalPrior keeps its prior when peer sumN < PriorStrength (4.0),
+	//    and yields to peer hyper-prior when peer sumN >= PriorStrength.
+	rankPrior := 0.80
+	rankEntry := CatalogEntry{
+		ID: "gemini-helium-high", Family: "gemini", Subfamily: "helium",
+		Class: "fast", Tier: "flash", Effort: "high", Status: "active",
+		ExternalPrior: &rankPrior, ExternalPriorSource: "rank", MetadataResolved: true,
+	}
+	weakPeers := computePeerSubfamilyStats([]CatalogEntry{
+		{ID: "gemini-helium-low", Family: "gemini", Subfamily: "helium", Effort: "low", Status: "active",
+			Evidence: ModelEvidence{DecayedRuns: 2.0, DecayedSuccesses: 1.0}},
+	})
+	scWeak := scoreCandidateWithPeers(rankEntry, "builder", "", 2, nil, weakPeers)
+	// builder high effort adj is +0.01 => 0.81
+	if math.Abs(scWeak.PriorMean-0.81) > 1e-4 {
+		t.Errorf("rank ExternalPrior yielded to weak peer (sumN=2 < 4): got PriorMean=%v, want 0.81", scWeak.PriorMean)
+	}
+	strongPeers := computePeerSubfamilyStats([]CatalogEntry{
+		{ID: "gemini-helium-low", Family: "gemini", Subfamily: "helium", Effort: "low", Status: "active",
+			Evidence: ModelEvidence{DecayedRuns: 6.0, DecayedSuccesses: 4.5}},
+	})
+	scStrong := scoreCandidateWithPeers(rankEntry, "builder", "", 6, nil, strongPeers)
+	// peerMean = 0.75 => base = 0.70 + 0.01 = 0.71 (replaces 0.81 rank prior).
+	if math.Abs(scStrong.PriorMean-0.71) > 1e-4 {
+		t.Errorf("rank ExternalPrior did not yield to strong peer (sumN=6 >= 4): got PriorMean=%v, want 0.71", scStrong.PriorMean)
+	}
+
+	// 3. Cold-start lift vs empirical dominance (PriorStrength = 4.0).
+	coldNeutral := CatalogEntry{
+		ID: "gemini-4-argon-high", Family: "gemini", Subfamily: "argon",
+		Class: "frontier", Tier: "pro", Effort: "high", Status: "active", MetadataResolved: true,
+	}
+	if ScoreCandidate(rankEntry, "builder", "", 0, nil).RankScore <= ScoreCandidate(coldNeutral, "builder", "", 0, nil).RankScore {
+		t.Errorf("Rank ExternalPrior 0.80 did not lift cold-start model over neutral 0.66 peer")
+	}
+	// Failing local runs pull high-Rank-prior model below a proven peer.
+	failingRanked := rankEntry
+	failingRanked.Evidence = ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 2}
+	provenNeutral := coldNeutral
+	provenNeutral.Evidence = ModelEvidence{DecayedRuns: 10, DecayedSuccesses: 9}
+	if ScoreCandidate(failingRanked, "builder", "", 20, nil).RankScore >= ScoreCandidate(provenNeutral, "builder", "", 20, nil).RankScore {
+		t.Errorf("empirical evidence did not dominate over Rank cold-start prior")
+	}
+
+	// 4. Clamping bounds [0.05, 0.95] with effort adjustment.
+	hi := 0.95
+	hiEntry := ovEntry
+	hiEntry.Effort = "high"
+	hiEntry.ExternalPrior = &hi
+	if got := ScoreCandidate(hiEntry, "builder", "", 0, nil).PriorMean; math.Abs(got-0.95) > 1e-4 {
+		t.Errorf("upper clamp prior = %v, want 0.95", got)
+	}
+	lo := 0.05
+	loEntry := ovEntry
+	loEntry.Effort = "xhigh"
+	loEntry.ExternalPrior = &lo
+	if got := ScoreCandidate(loEntry, "mechanical", "", 0, nil).PriorMean; math.Abs(got-0.05) > 1e-4 {
+		t.Errorf("lower clamp prior = %v, want 0.05", got)
+	}
+}
+
+func TestHeliumVersionParity(t *testing.T) {
+	t.Parallel()
+	if cmp := compareModelVersions("gemini-helium-high", "gemini-4-neon-high"); cmp != 0 {
+		t.Errorf("compareModelVersions(helium, gemini-4-neon) = %d, want 0 (gen-4 parity)", cmp)
+	}
+	if cmp := compareModelVersions("gemini-helium-high", "gemini-4-hydrogen-high"); cmp != 0 {
+		t.Errorf("compareModelVersions(helium, gemini-4-hydrogen) = %d, want 0 (gen-4 parity)", cmp)
+	}
+	if cmp := compareModelVersions("gemini-helium-high", "gemini-3.8-flash-high"); cmp <= 0 {
+		t.Errorf("compareModelVersions(helium, gemini-3.8-flash) = %d, want >0", cmp)
+	}
+	if cmp := compareModelVersions("gemini-5-nova-high", "gemini-helium-high"); cmp <= 0 {
+		t.Errorf("compareModelVersions(gemini-5-nova, helium) = %d, want >0", cmp)
+	}
+	if cmp := compareModelVersions("gemini-lithium-high", "gemini-4-neon-high"); cmp >= 0 {
+		t.Errorf("compareModelVersions(lithium, gemini-4-neon) = %d, want <0", cmp)
+	}
+	ids := []string{
+		"gemini-5-nova-high",
+		"gemini-4-neon-high",
+		"gemini-helium-high",
+		"gemini-3.8-flash-high",
+		"gemini-lithium-high",
+	}
+	assertStrictWeakOrder(t, "compareModelVersions", ids, func(a, b string) bool {
+		return compareModelVersions(a, b) > 0
+	})
+}

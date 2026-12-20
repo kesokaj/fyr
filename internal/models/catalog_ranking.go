@@ -206,18 +206,19 @@ func populateEntryScores(entries []CatalogEntry, pools []Pool) {
 }
 
 func defaultEntryRoleTier(e CatalogEntry) (string, string) {
-	tier := nonEmpty(e.Tier, "pro")
+	class := NormalizeModelClass(e.Class, e.Tier)
+	tier := TierForClass(class)
 	if isAnthropicFamily(e.Family) {
 		return "judge", tier
 	}
-	if tier == "light" || tier == "flash" {
+	if class == "light" || class == "fast" {
 		return "mechanical", tier
 	}
 	return "builder", tier
 }
 
 func compareModelVersions(idA, idB string) int {
-	va, vb := parseVersionNums(idA), parseVersionNums(idB)
+	va, vb := effectiveVersionNums(idA), effectiveVersionNums(idB)
 	n := max(len(va), len(vb))
 	for i := 0; i < n; i++ {
 		var xa, xb int
@@ -237,6 +238,17 @@ func compareModelVersions(idA, idB string) int {
 	return 0
 }
 
+func effectiveVersionNums(id string) []int {
+	nums := parseVersionNums(id)
+	if len(nums) > 0 {
+		return nums
+	}
+	if curated, ok := CuratedModelDefault(id, ""); ok && curated.Generation > 0 {
+		return []int{curated.Generation}
+	}
+	return nums
+}
+
 func parseVersionNums(id string) []int {
 	raw := numTokenRe.FindAllString(id, -1)
 	nums := make([]int, 0, len(raw))
@@ -252,8 +264,13 @@ func parseVersionNums(id string) []int {
 func FormatCatalogEntryDetail(e CatalogEntry) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ID: %s (%s)\n", e.ID, e.Status)
-	fmt.Fprintf(&b, "Family/Subfamily: %s / %s · Tier: %s · Effort: %s · Speed: %s · Mode: %s\n",
-		e.Family, e.Subfamily, e.Tier, e.Effort, e.Speed, e.Mode)
+	fmt.Fprintf(&b, "Family/Subfamily: %s / %s · Class: %s · Effort: %s · Speed: %s · Mode: %s\n",
+		e.Family, e.Subfamily, NormalizeModelClass(e.Class, e.Tier), e.Effort, e.Speed, e.Mode)
+	formatCatalogEntryMetadata(&b, e)
+	formatCatalogEntryPricing(&b, e)
+	if e.ExternalPrior != nil {
+		fmt.Fprintf(&b, "External prior: %.3f (%s)\n", *e.ExternalPrior, nonEmpty(e.ExternalPriorSource, "external"))
+	}
 	if e.Summary != "" {
 		fmt.Fprintf(&b, "Summary: %s\n", e.Summary)
 	}
@@ -263,8 +280,59 @@ func FormatCatalogEntryDetail(e CatalogEntry) string {
 	if len(e.AvoidFor) > 0 {
 		fmt.Fprintf(&b, "Avoid-for: %s\n", strings.Join(e.AvoidFor, ", "))
 	}
+	formatCatalogEntryEvidenceAndScore(&b, e)
+	if e.RetiringOn != "" {
+		fmt.Fprintf(&b, "Retiring: %s\n", e.RetiringOn)
+	}
+	if e.ChangelogNote != "" {
+		fmt.Fprintf(&b, "Changelog: %s\n", e.ChangelogNote)
+	}
+	return b.String()
+}
+
+func formatCatalogEntryMetadata(b *strings.Builder, e CatalogEntry) {
+	var parts []string
+	if e.MetadataSource != "" {
+		parts = append(parts, "source="+e.MetadataSource)
+	}
+	if e.ContextWindow > 0 {
+		parts = append(parts, "context="+formatTokenCount(e.ContextWindow))
+	}
+	if e.MaxOutputTokens > 0 {
+		parts = append(parts, "max_output="+formatTokenCount(e.MaxOutputTokens))
+	}
+	if e.KnowledgeCutoff != "" {
+		parts = append(parts, "cutoff="+e.KnowledgeCutoff)
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "Metadata: %s\n", strings.Join(parts, " · "))
+	}
+}
+
+func formatCatalogEntryPricing(b *strings.Builder, e CatalogEntry) {
+	var parts []string
+	switch {
+	case e.InputPricePer1M != nil && e.OutputPricePer1M != nil:
+		parts = append(parts, fmt.Sprintf("$%.2f/$%.2f per 1M", *e.InputPricePer1M, *e.OutputPricePer1M))
+	case e.InputPricePer1M != nil:
+		parts = append(parts, fmt.Sprintf("in=$%.2f/1M", *e.InputPricePer1M))
+	case e.OutputPricePer1M != nil:
+		parts = append(parts, fmt.Sprintf("out=$%.2f/1M", *e.OutputPricePer1M))
+	}
+	if e.TokensPerSec > 0 {
+		parts = append(parts, fmt.Sprintf("%.1f tok/s", e.TokensPerSec))
+	}
+	if e.LatencySeconds > 0 {
+		parts = append(parts, fmt.Sprintf("%.2fs TTFT", e.LatencySeconds))
+	}
+	if len(parts) > 0 {
+		fmt.Fprintf(b, "Pricing/Speed: %s\n", strings.Join(parts, " · "))
+	}
+}
+
+func formatCatalogEntryEvidenceAndScore(b *strings.Builder, e CatalogEntry) {
 	if tot := TotalEvidenceRuns(e.Evidence); tot > 0 || e.Evidence.DecayedRuns > 0 {
-		fmt.Fprintf(&b, "Evidence: %d runs (decayed %.2f/%.2f, work %d/%d @ %.0fs, trials %d/%d, judge %d/%d, ratings %d)\n",
+		fmt.Fprintf(b, "Evidence: %d runs (decayed %.2f/%.2f, work %d/%d @ %.0fs, trials %d/%d, judge %d/%d, ratings %d)\n",
 			tot, e.Evidence.DecayedSuccesses, e.Evidence.DecayedRuns, e.Evidence.WorkPass, e.Evidence.WorkRuns, e.Evidence.WorkMeanSeconds,
 			max(e.Evidence.EvalPass, e.Evidence.TrialPass), max(e.Evidence.EvalRuns, e.Evidence.TrialRuns), e.Evidence.JudgePass, e.Evidence.JudgeRuns, e.Evidence.RatingRuns)
 	} else {
@@ -275,23 +343,26 @@ func FormatCatalogEntryDetail(e CatalogEntry) string {
 		if e.Score.RoleEffortPenalty > 0 {
 			extra = fmt.Sprintf(", role_effort_penalty=%.3f", e.Score.RoleEffortPenalty)
 		}
-		fmt.Fprintf(&b, "Score: %.3f (posterior=%.3f, ucb1=%.3f, headroom_penalty=%.3f%s, decayed_runs=%.2f)\n",
+		fmt.Fprintf(b, "Score: %.3f (posterior=%.3f, ucb1=%.3f, headroom_penalty=%.3f%s, decayed_runs=%.2f)\n",
 			e.Score.RankScore, e.Score.PosteriorMean, e.Score.ExploreBonus, e.Score.HeadroomPenalty, extra, e.Score.DecayedRuns)
 	}
-	if e.RetiringOn != "" {
-		fmt.Fprintf(&b, "Retiring: %s\n", e.RetiringOn)
+}
+
+func formatTokenCount(n int64) string {
+	if n >= 1_000_000 && n%1_000_000 == 0 {
+		return fmt.Sprintf("%dM", n/1_000_000)
 	}
-	if e.ChangelogNote != "" {
-		fmt.Fprintf(&b, "Changelog: %s\n", e.ChangelogNote)
+	if n >= 1_000 && n%1_000 == 0 {
+		return fmt.Sprintf("%dK", n/1_000)
 	}
-	return b.String()
+	return fmt.Sprintf("%d", n)
 }
 
 // FormatCatalogText renders the catalog table and role picks for `fyr models`.
 func FormatCatalogText(cat Catalog) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%-30s  %-6s  %-9s  %-5s  %-10s  %-7s  %-22s  %s\n",
-		"MODEL", "STATUS", "FAMILY", "TIER", "EFFORT", "DECAYED", "SCORE (POST/UCB/PEN)", "BEST FOR")
+	fmt.Fprintf(&b, "%-30s  %-6s  %-9s  %-8s  %-10s  %-7s  %-22s  %s\n",
+		"MODEL", "STATUS", "FAMILY", "CLASS", "EFFORT", "DECAYED", "SCORE (POST/UCB/PEN)", "BEST FOR")
 	for _, e := range cat.Entries {
 		eff := nonEmpty(e.Effort, "-")
 		runs := "-"
@@ -311,8 +382,8 @@ func FormatCatalogText(cat Catalog) string {
 		if e.RetiringOn != "" {
 			best += " [retiring " + e.RetiringOn + "]"
 		}
-		fmt.Fprintf(&b, "%-30s  %-6s  %-9s  %-5s  %-10s  %-7s  %-22s  %s\n",
-			e.ID, e.Status, e.Family, e.Tier, eff, runs, spd, best)
+		fmt.Fprintf(&b, "%-30s  %-6s  %-9s  %-8s  %-10s  %-7s  %-22s  %s\n",
+			e.ID, e.Status, e.Family, NormalizeModelClass(e.Class, e.Tier), eff, runs, spd, best)
 	}
 	formatCatalogRolePicks(&b, cat.Picks)
 	return b.String()

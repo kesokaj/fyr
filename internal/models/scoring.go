@@ -53,12 +53,9 @@ func scoreCandidateWithPeers(entry CatalogEntry, role, _ string, totalRoleSample
 	if err != nil {
 		nr = nonEmpty(strings.ToLower(strings.TrimSpace(role)), "builder")
 	}
-	prior := RoleBaseline(nr, entry.Effort)
 	nGlobal, sGlobal := EffectiveEvidence(entry.Evidence)
 	effBonus := EfficiencyBonus(entry.Evidence)
-	if len(peers) > 0 {
-		prior, effBonus = applyPeerHyperPrior(nr, entry, nGlobal, prior, effBonus, peers)
-	}
+	prior, effBonus := resolveCandidatePrior(nr, entry, nGlobal, effBonus, peers)
 	globalPost := (sGlobal + PriorStrength*prior) / (nGlobal + PriorStrength)
 	post, nEff, succEff := rolePosterior(entry.Evidence, nr, globalPost, nGlobal, sGlobal)
 	explore := ExploreBonus(totalRoleSamples, nEff)
@@ -108,7 +105,30 @@ func computePeerSubfamilyStats(entries []CatalogEntry) map[peerSubfamilyKey]peer
 	return stats
 }
 
-func applyPeerHyperPrior(nr string, entry CatalogEntry, nGlobal, fallbackPrior, effBonus float64, peers map[peerSubfamilyKey]peerSubfamilyStat) (float64, float64) {
+func resolveCandidatePrior(nr string, entry CatalogEntry, nGlobal, effBonus float64, peers map[peerSubfamilyKey]peerSubfamilyStat) (float64, float64) {
+	hasExt := entry.ExternalPrior != nil && isFinite(*entry.ExternalPrior)
+	if hasExt && entry.ExternalPriorSource == "override" {
+		return clampPrior(*entry.ExternalPrior + roleEffortAdjustment(nr, entry.Effort)), effBonus
+	}
+	if hasExt {
+		prior := clampPrior(*entry.ExternalPrior + roleEffortAdjustment(nr, entry.Effort))
+		if len(peers) > 0 {
+			prior, effBonus = applyPeerHyperPrior(nr, entry, nGlobal, prior, effBonus, peers, PriorStrength)
+		}
+		return prior, effBonus
+	}
+	prior := RoleBaseline(nr, entry.Effort)
+	if len(peers) > 0 {
+		prior, effBonus = applyPeerHyperPrior(nr, entry, nGlobal, prior, effBonus, peers, 0)
+	}
+	return prior, effBonus
+}
+
+func clampPrior(v float64) float64 {
+	return min(max(v, 0.05), 0.95)
+}
+
+func applyPeerHyperPrior(nr string, entry CatalogEntry, nGlobal, fallbackPrior, effBonus float64, peers map[peerSubfamilyKey]peerSubfamilyStat, minPeerN float64) (float64, float64) {
 	key := peerSubfamilyKey{
 		family:    policyEntryFamily(entry),
 		subfamily: strings.ToLower(strings.TrimSpace(entry.Subfamily)),
@@ -117,10 +137,12 @@ func applyPeerHyperPrior(nr string, entry CatalogEntry, nGlobal, fallbackPrior, 
 	if !ok || st.sumN <= 0 {
 		return fallbackPrior, effBonus
 	}
-	peerMean := st.sumS / st.sumN
-	base := min(max(peerMean-0.05, defaultBasePrior), 0.85)
-	base += roleEffortAdjustment(nr, entry.Effort)
-	prior := min(max(base, 0.05), 0.95)
+	prior := fallbackPrior
+	if minPeerN <= 0 || st.sumN >= minPeerN {
+		peerMean := st.sumS / st.sumN
+		base := min(max(peerMean-0.05, defaultBasePrior), 0.85)
+		prior = clampPrior(base + roleEffortAdjustment(nr, entry.Effort))
+	}
 	if effBonus == 0 && st.effWeight > 0 {
 		decay := PriorStrength / (nGlobal + PriorStrength)
 		effBonus = min(MaxEfficiencyBonus, 0.5*(st.effSumW/st.effWeight)*decay)

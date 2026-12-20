@@ -94,11 +94,65 @@ func LoadCatalog(home string) (Catalog, bool, error) {
 	if err := json.Unmarshal(data, &cat); err != nil {
 		return Catalog{}, false, err
 	}
+	var legacyIdx []int
 	for i := range cat.Entries {
-		ApplyModelProfile(&cat.Entries[i])
+		if !cat.Entries[i].MetadataResolved {
+			legacyIdx = append(legacyIdx, i)
+		} else {
+			ApplyModelProfile(&cat.Entries[i])
+		}
+	}
+	if len(legacyIdx) > 0 {
+		reenrichLegacyCatalogEntries(home, cat.Entries, legacyIdx)
 	}
 	stripLegacyRoleTierPicks(&cat)
 	return cat, true, nil
+}
+
+func reenrichLegacyCatalogEntries(home string, entries []CatalogEntry, legacyIdx []int) {
+	var ovPtr *Overrides
+	if ov, ok, err := LoadOverrides(home); err == nil && ok {
+		ovPtr = &ov
+	}
+	var rankPtr *RankCache
+	if rc, ok, err := LoadRankCache(home); err == nil && ok {
+		rankPtr = &rc
+	}
+	legacy := make([]CatalogEntry, len(legacyIdx))
+	customCtx := make([]int64, len(legacyIdx))
+	for i, idx := range legacyIdx {
+		e := entries[idx]
+		if e.ContextWindow > 0 && !isLegacyDefaultContextWindow(e.ContextWindow) {
+			customCtx[i] = e.ContextWindow
+		}
+		e.Class = ""
+		e.Tier = ""
+		e.ContextWindow = 0
+		legacy[i] = e
+	}
+	EnrichCatalogMetadata(legacy, ovPtr, rankPtr)
+	for i, idx := range legacyIdx {
+		if customCtx[i] > 0 && !hasOverrideContextWindow(ovPtr, legacy[i].ID) {
+			legacy[i].ContextWindow = customCtx[i]
+		}
+		entries[idx] = legacy[i]
+	}
+}
+
+func isLegacyDefaultContextWindow(ctx int64) bool {
+	return ctx == DefaultContextBudgetTokens ||
+		ctx == extendedContextBudgetTokens ||
+		ctx == antigravity512KContextTokens ||
+		ctx == millionContextWindowTokens ||
+		ctx == gptOSSContextBudgetTokens
+}
+
+func hasOverrideContextWindow(ov *Overrides, id string) bool {
+	if ov == nil {
+		return false
+	}
+	m, ok := ov.Lookup(id)
+	return ok && m.ContextWindow != nil
 }
 
 func stripLegacyRoleTierPicks(cat *Catalog) {

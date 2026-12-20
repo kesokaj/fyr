@@ -43,6 +43,7 @@ var overrideTagRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // bare model stem. Pointer fields distinguish explicit empty values (such as
 // "avoid_for": [] to clear defaults) from omitted fields.
 type ModelOverride struct {
+	Class            *string   `json:"class,omitempty"`
 	Tier             *string   `json:"tier,omitempty"`
 	Speed            *string   `json:"speed,omitempty"`
 	ContextWindow    *int64    `json:"context_window,omitempty"`
@@ -283,7 +284,13 @@ func validateModelOverride(modelID string, in ModelOverride) (ModelOverride, err
 
 func validateOverrideTextFields(modelID string, in ModelOverride, out *ModelOverride) error {
 	var err error
+	if out.Class, err = validateOverrideEnum(modelID, "class", in.Class, "frontier", "fast", "light", "unknown"); err != nil {
+		return err
+	}
 	if out.Tier, err = validateOverrideEnum(modelID, "tier", in.Tier, "pro", "flash", "light", "unknown"); err != nil {
+		return err
+	}
+	if err = reconcileOverrideClassTier(modelID, out); err != nil {
 		return err
 	}
 	if out.Speed, err = validateOverrideEnum(modelID, "speed", in.Speed, "fast", "balanced", "deep"); err != nil {
@@ -297,6 +304,20 @@ func validateOverrideTextFields(modelID string, in ModelOverride, out *ModelOver
 	}
 	out.Summary, err = validateOverrideSummary(modelID, in.Summary)
 	return err
+}
+
+func reconcileOverrideClassTier(modelID string, out *ModelOverride) error {
+	if out.Tier == nil {
+		return nil
+	}
+	fromTier := NormalizeModelClass("", *out.Tier)
+	if out.Class != nil && *out.Class != fromTier {
+		return fmt.Errorf("override %s has conflicting class %q and legacy tier %q (maps to %q)", modelID, *out.Class, *out.Tier, fromTier)
+	}
+	if out.Class == nil {
+		out.Class = &fromTier
+	}
+	return nil
 }
 
 func validateOverrideNumFields(modelID string, in ModelOverride, out *ModelOverride) error {
