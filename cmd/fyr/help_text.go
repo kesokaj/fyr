@@ -141,10 +141,10 @@ var coreVerbPages = map[string]verbPage{
 	"uninstall": {
 		synopsis: []string{"usage: fyr uninstall [--dry-run] [--json]"},
 		about: []string{
-			"Removes install-written files and the auto/legacy dream timer; nothing",
-			"else. Metrics, eval sandboxes, auto.json, auto/, retention.json,",
-			"retention/, gc.json, gc/, models-policy.json and models-overrides.json",
-			"stay. --dry-run names what would go.",
+			"Removes install-written files and the auto/legacy dream timer; nothing else.",
+			"Metrics, eval sandboxes, auto.json, auto/, continuation.json, continuation/,",
+			"retention.json, retention/, gc.json, gc/, models-policy.json and",
+			"models-overrides.json stay. --dry-run names what would go.",
 		},
 	},
 	"list": {

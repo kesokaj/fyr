@@ -334,7 +334,8 @@ func loadOrRefreshCatalog(ctx context.Context, c *runtimeCtx, agyPath string, po
 		return models.Catalog{}, false, fmt.Errorf("catalog missing at %s", models.CatalogPath(c.home))
 	}
 	if o.pick != "" {
-		return cat, false, nil
+		rebuilt, err := rebuildWarmPickCatalog(c.home, cat, pol)
+		return rebuilt, false, err
 	}
 	rebuilt, err := rebuildWarmCatalog(ctx, c.home, o, cat, pol)
 	return rebuilt, false, err

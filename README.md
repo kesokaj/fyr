@@ -219,6 +219,7 @@ flowchart LR
     evalRun["fyr eval rows\ntyped by you, each row an OS-isolated clone and HOME"]
     autoRun["fyr auto run\nsingle hourly user timer, when turned on\ndream + one OS-isolated dreaming worker: skills/, distilled skills, skills.sh asks, derived memory cards"]
     provider[("the CLI's model provider")]
+    rankFeed[("llmleaderboard.com\nopt-out 24h Rank feed")]
     homeFiles -- "read at session start" --> sessions
     sessions -- "logs" --> configDir
     sessions -- "memory, trail, transcripts" --> dreamer
@@ -229,9 +230,10 @@ flowchart LR
     evalRun -. "a sandbox's prompts and the files its agent reads, unredacted" .-> provider
     autoRun -- "report records, runs.json; on clean harness checkout, eval-gated skills/ commit" --> configDir
     autoRun -. "a dreaming worker's prompts and files, unredacted; redacted learning inputs; skills.sh asks" .-> provider
+    autoRun -. "opt-out 24h read-only GET" .-> rankFeed
     linkStyle 0 stroke:#3B4FB8,stroke-width:2px
     linkStyle 1 stroke:#A8660F,stroke-width:2px
-    linkStyle 2,3,4,5,6,7,8,9 stroke:#5B7F1E,stroke-width:2px
+    linkStyle 2,3,4,5,6,7,8,9,10 stroke:#5B7F1E,stroke-width:2px
 ```
 
 | Colour | Path | Meaning |

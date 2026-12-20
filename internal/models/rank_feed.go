@@ -110,11 +110,14 @@ func recordRankFailure(existing RankCache, rawBase, nowStr string, err error) Ra
 func sanitizeRankBaseSource(raw string) string {
 	effective := nonEmpty(strings.TrimSpace(raw), DefaultRankBaseURL)
 	u, err := url.Parse(effective)
-	if err != nil || u.Host == "" {
+	if err != nil || u.Host == "" || u.Opaque != "" {
 		return DefaultRankBaseURL
 	}
-	u.User = nil
-	return strings.TrimRight(u.String(), "/")
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return DefaultRankBaseURL
+	}
+	return nonEmpty(rankPrintable(scheme+"://"+u.Host), DefaultRankBaseURL)
 }
 
 func fetchAndMergeRankFeed(ctx context.Context, existing RankCache, opts RankFeedOptions, nowStr string) (RankCache, error) {
@@ -164,15 +167,18 @@ func parseRankBaseURL(raw string) (*url.URL, string, bool, error) {
 	if u.User != nil {
 		return nil, "", false, errors.New("invalid rank base URL: userinfo not allowed")
 	}
-	if u.Host == "" {
+	if u.Host == "" || u.Opaque != "" {
 		return nil, "", false, errors.New("invalid rank base URL: missing host")
+	}
+	if u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, "", false, errors.New("invalid rank base URL: path, query, and fragment not allowed")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	allowLoopbackHTTP := custom != "" && scheme == "http" && isLoopbackHost(u.Hostname())
 	if scheme != "https" && !allowLoopbackHTTP {
 		return nil, "", false, fmt.Errorf("disallowed rank base URL scheme %q", u.Scheme)
 	}
-	return u, strings.TrimRight(effective, "/"), allowLoopbackHTTP, nil
+	return u, scheme + "://" + u.Host, allowLoopbackHTTP, nil
 }
 
 func isLoopbackHost(host string) bool {
@@ -212,22 +218,36 @@ func rankCheckRedirect(base *url.URL, allowLoopbackHTTP bool) func(*http.Request
 		if len(via) > rankMaxRedirects {
 			return fmt.Errorf("rank feed exceeded %d redirects", rankMaxRedirects)
 		}
-		scheme := strings.ToLower(req.URL.Scheme)
-		if scheme != "https" && !(allowLoopbackHTTP && scheme == "http") {
-			return fmt.Errorf("rank feed redirect to disallowed scheme %q", req.URL.Scheme)
-		}
-		if canonicalHostPort(req.URL) != wantHostPort {
-			return fmt.Errorf("rank feed redirect to disallowed host %q", req.URL.Host)
-		}
-		cleanPath := path.Clean("/" + strings.ToLower(req.URL.Path))
-		if cleanPath == "/api/subscriptions" || strings.HasPrefix(cleanPath, "/api/subscriptions/") {
-			return errors.New("rank feed redirect to forbidden subscriptions endpoint")
-		}
-		if !isAllowedRankFeedPath(cleanPath) {
-			return fmt.Errorf("rank feed redirect to disallowed path %q", cleanPath)
-		}
-		return nil
+		return validateRankRedirectURL(req.URL, wantHostPort, allowLoopbackHTTP)
 	}
+}
+
+func validateRankRedirectURL(u *url.URL, wantHostPort string, allowLoopbackHTTP bool) error {
+	if u.User != nil {
+		return errors.New("rank feed redirect with userinfo not allowed")
+	}
+	if u.Opaque != "" {
+		return errors.New("rank feed redirect to opaque URL not allowed")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(allowLoopbackHTTP && scheme == "http") {
+		return fmt.Errorf("rank feed redirect to disallowed scheme %q", u.Scheme)
+	}
+	if canonicalHostPort(u) != wantHostPort {
+		return fmt.Errorf("rank feed redirect to disallowed host %q", u.Host)
+	}
+	escaped := u.EscapedPath()
+	if u.RawPath != "" || strings.ContainsAny(escaped, "%\\") || strings.ContainsAny(u.Path, "%\\") {
+		return errors.New("rank feed redirect with encoded path not allowed")
+	}
+	cleanPath := path.Clean("/" + strings.ToLower(escaped))
+	if cleanPath == "/api/subscriptions" || strings.HasPrefix(cleanPath, "/api/subscriptions/") {
+		return errors.New("rank feed redirect to forbidden subscriptions endpoint")
+	}
+	if !isAllowedRankFeedPath(cleanPath) {
+		return fmt.Errorf("rank feed redirect to disallowed path %q", cleanPath)
+	}
+	return nil
 }
 
 func isAllowedRankFeedPath(cleanPath string) bool {

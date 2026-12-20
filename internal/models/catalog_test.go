@@ -722,6 +722,23 @@ func TestLoadCatalogReenrichesLegacyEntries(t *testing.T) {
 	if _, _, err := LoadCatalog(home); err == nil {
 		t.Fatal("LoadCatalog legacy re-enrichment succeeded with 0644 models-overrides.json, want fail-closed error")
 	}
+
+	// In-memory applyRankLayer sanitizes control characters in CodingPriorSource.
+	memEntries := []CatalogEntry{{ID: "gemini-lithium-high", Family: "gemini", Status: "active"}}
+	EnrichCatalogMetadata(memEntries, nil, &RankCache{
+		SchemaVersion: 1,
+		Source:        DefaultRankBaseURL,
+		Models: map[string]RankModelSnapshot{
+			"gemini-lithium": {
+				ModelID:           "gemini-lithium",
+				CodingPrior:       f64Ptr(0.75),
+				CodingPriorSource: "rank:v1\x1b[31m\n(4/4)",
+			},
+		},
+	})
+	if strings.ContainsAny(memEntries[0].ExternalPriorSource, "\x1b\n") || memEntries[0].ExternalPriorSource == "" {
+		t.Fatalf("EnrichCatalogMetadata did not sanitize in-memory CodingPriorSource: %q", memEntries[0].ExternalPriorSource)
+	}
 }
 
 func TestPolicyExcludesHighExternalPriorBeforeRanking(t *testing.T) {

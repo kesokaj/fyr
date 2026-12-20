@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -273,6 +274,46 @@ func TestRankCacheSaveLoadSymlinkOversizedAndLookup(t *testing.T) {
 		LastError:     strings.Repeat("x", RankFeedMaxBodyBytes+64),
 	}); err == nil {
 		t.Fatalf("SaveRankCache accepted >4 MiB payload")
+	}
+
+	// SaveRankCache falls back to compact JSON when indented output exceeds 4 MiB
+	// but compact JSON fits <= 4 MiB, and LoadRankCache round-trips it cleanly.
+	compactHome := t.TempDir()
+	compactModels := make(map[string]RankModelSnapshot, 22000)
+	for i := 0; i < 22000; i++ {
+		id := fmt.Sprintf("m%05d", i)
+		compactModels[id] = RankModelSnapshot{
+			ModelID:           id,
+			CreatorID:         "c",
+			HostingProviderID: "h",
+			Provider:          "p",
+			ContextWindow:     128000,
+			IndexStatus:       "active",
+			CodingPriorSource: "rank:v1",
+		}
+	}
+	compactCache := RankCache{SchemaVersion: 1, Source: DefaultRankBaseURL, Models: compactModels}
+	indentedBytes, err := json.MarshalIndent(compactCache, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactBytes, err := json.Marshal(compactCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(indentedBytes)+1 <= RankFeedMaxBodyBytes || len(compactBytes)+1 > RankFeedMaxBodyBytes {
+		t.Fatalf("compact fallback fixture bounds invalid: indented=%d compact=%d limit=%d", len(indentedBytes)+1, len(compactBytes)+1, RankFeedMaxBodyBytes)
+	}
+	if err := SaveRankCache(compactHome, compactCache); err != nil {
+		t.Fatalf("SaveRankCache compact fallback failed: %v", err)
+	}
+	stCompact, err := os.Stat(RankCachePath(compactHome))
+	if err != nil || stCompact.Size() > RankFeedMaxBodyBytes {
+		t.Fatalf("compact cache file stat: size=%d err=%v", stCompact.Size(), err)
+	}
+	loadedCompact, ok, err := LoadRankCache(compactHome)
+	if err != nil || !ok || len(loadedCompact.Models) != len(compactModels) {
+		t.Fatalf("LoadRankCache compact round-trip: ok=%v len=%d err=%v", ok, len(loadedCompact.Models), err)
 	}
 
 	// LoadRankCache sanitizes control chars via rankPrintable.
@@ -607,6 +648,32 @@ func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
 			t.Cleanup(srv.Close)
 			return srv.URL, nil
 		}},
+		{"percent-encoded slash subscriptions bypass redirect refused", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "/api/subscriptions/..%2Fchanges")
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"percent-encoded slash path differential redirect refused", func(t *testing.T) (string, *http.Client) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Location", "/other%2F..%2Fapi/changes")
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"userinfo in redirect target refused", func(t *testing.T) (string, *http.Client) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				target := strings.Replace(srv.URL, "http://", "http://rediruser:redirpass@", 1) + "/api/changes"
+				w.Header().Set("Location", target)
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
 	}
 
 	for _, tc := range cases {
@@ -651,6 +718,32 @@ func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
 		for _, field := range []string{err.Error(), got.LastError, got.Source} {
 			if strings.Contains(field, "secretuser") || strings.Contains(field, "secretpass") {
 				t.Fatalf("credential leaked into %q", field)
+			}
+		}
+	})
+
+	t.Run("baseURL with query fragment or subpath refused and sanitized in source", func(t *testing.T) {
+		t.Parallel()
+		for _, rawBase := range []string{
+			"https://llmleaderboard.com?token=secretquery#frag",
+			"https://llmleaderboard.com/subpath?token=secretquery",
+			"https://llmleaderboard.com#secretfrag",
+		} {
+			home := t.TempDir()
+			got, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{
+				BaseURL: rawBase,
+				Now:     func() time.Time { return now },
+			})
+			if err == nil || !attempted {
+				t.Fatalf("BaseURL %q: expected refusal, got attempted=%v err=%v", rawBase, attempted, err)
+			}
+			if got.Source != "https://llmleaderboard.com" {
+				t.Fatalf("BaseURL %q: Source = %q, want https://llmleaderboard.com", rawBase, got.Source)
+			}
+			for _, field := range []string{err.Error(), got.LastError, got.Source} {
+				if strings.Contains(field, "secretquery") || strings.Contains(field, "secretfrag") {
+					t.Fatalf("BaseURL %q: secret leaked into %q", rawBase, field)
+				}
 			}
 		}
 	})

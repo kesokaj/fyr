@@ -541,7 +541,7 @@ func TestHelpAutoDocumentsCheckDraftsAndSIMStatus(t *testing.T) {
 func TestHelpUninstallNamesGCPreserved(t *testing.T) {
 	t.Parallel()
 	uninst := verbHelp("uninstall")
-	for _, want := range []string{"gc.json", "gc/", "models-overrides.json"} {
+	for _, want := range []string{"continuation.json", "continuation/", "gc.json", "gc/", "models-overrides.json"} {
 		if !strings.Contains(uninst, want) {
 			t.Errorf("uninstall help missing %q:\n%s", want, uninst)
 		}

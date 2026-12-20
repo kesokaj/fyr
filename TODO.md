@@ -8,14 +8,9 @@
 
 ## Now
 
-`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 4 (Phase 6: Coordinator Docs, PRD/Spec Parity, Security/Code Review & Verify)
-- [x] Update `PRD.md` (R0/R3/R4/R8 + `enforced by:`), `SDD.md`, `TDD.md`, `docs/cli-reference.md`, `rules/agy-dispatch.md`, `features/workflows-and-build-control.md`, `TODO.md`, and `SPEC-fyr-{model-routing-policy,delivery,pre-hook-coordinator}`
-- [ ] Run independent `reviewer` (`--code --docs`) and `security` review (resolve any findings) + E2E scratch-home golden-path and 500/timeout edge-case check
-- [ ] Run final `fyr verify`, close `PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a`, sync `TODO.md`, commit and push on `main`
-
 ## Next
 
-- Operator runs `/fyr-release v11.10.0` (human turn only) after Phase 6 closes
+- Operator runs `/fyr-release v11.10.0` (human turn only)
 
 ## Backlog
 

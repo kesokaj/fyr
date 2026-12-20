@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 13:45 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed complete, ready for v11.10.0 release (HANDOFF-2026-12-20-1344-models-rank-feed-complete)
 - 13:16 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed Round 1 review fixes verified (HANDOFF-2026-12-20-1315-models-rank-feed-r1-fixes-verified)
 - 12:13 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed Wave 2 + Phase 5A complete; Phase 5B paused on O5 (HANDOFF-2026-12-20-1211-models-rank-feed-wave2-and-5a-complete)
 - 10:02 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed Wave 1 complete (HANDOFF-2026-12-20-1001-models-rank-feed-wave1-complete)

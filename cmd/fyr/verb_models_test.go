@@ -976,6 +976,53 @@ func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
 	if code := exitOf(run([]string{"models", "--offline", "--home", home}, &out)); code != 1 {
 		t.Fatalf("warm --offline with 0644 models-overrides.json: exit=%d, want 1", code)
 	}
+	out.Reset()
+	if code := exitOf(run([]string{"models", "--pick", "builder", "--home", home}, &out)); code != 1 {
+		t.Fatalf("warm --pick with 0644 models-overrides.json: exit=%d, want 1", code)
+	}
+	out.Reset()
+	if code := exitOf(run([]string{"models", "--pick", "judge", "--panel", "3", "--home", home}, &out)); code != 1 {
+		t.Fatalf("warm --pick --panel 3 with 0644 models-overrides.json: exit=%d, want 1", code)
+	}
+
+	// 10c. Warm --pick honors live models-overrides.json edits with zero HTTP hits
+	// and preserves persisted empirical evidence from models.json.
+	livePickOv := `{"models":{"gemini-5-nova-high":{"class":"frontier","external_prior":0.95,"best_for":["coding","builder"],"avoid_for":[]},"gemini-4-neon-high":{"avoid_for":["builder"]}}}`
+	if err := os.WriteFile(ovPath, []byte(livePickOv), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ovPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed non-zero persisted evidence on gemini-5-nova-high in models.json to confirm warm --pick preserves it.
+	persistedCat, okCat, errCat := models.LoadCatalog(home)
+	if errCat != nil || !okCat {
+		t.Fatalf("LoadCatalog before warm --pick evidence check: ok=%v err=%v", okCat, errCat)
+	}
+	for i := range persistedCat.Entries {
+		if persistedCat.Entries[i].ID == "gemini-5-nova-high" {
+			persistedCat.Entries[i].Evidence = models.ModelEvidence{DecayedRuns: 5.0, DecayedSuccesses: 4.5, EvalRuns: 5, EvalPass: 5}
+		}
+	}
+	if err := models.SaveCatalog(home, persistedCat); err != nil {
+		t.Fatal(err)
+	}
+	hitsBeforeWarmPick := st.totalHits.Load()
+	out.Reset()
+	if err := run([]string{"models", "--pick", "builder", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("warm --pick builder with live override: %v\n%s", err, out.String())
+	}
+	if st.totalHits.Load() != hitsBeforeWarmPick {
+		t.Fatalf("warm --pick made HTTP hits")
+	}
+	var warmPick models.RolePick
+	if err := json.Unmarshal(out.Bytes(), &warmPick); err != nil {
+		t.Fatalf("unmarshal warm --pick JSON: %v\n%s", err, out.String())
+	}
+	if warmPick.Model != "gemini-5-nova-high" || warmPick.DecayedRuns < 4.9 {
+		t.Fatalf("warm --pick did not apply live override or dropped cached evidence: %+v", warmPick)
+	}
+
 	if err := os.WriteFile(ovPath, []byte(ovJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}

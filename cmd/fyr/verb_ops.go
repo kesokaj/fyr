@@ -483,6 +483,20 @@ func loadLocalCatalogOptions(home string, refreshedRC *models.RankCache) (models
 	return opts, nil
 }
 
+func rebuildWarmPickCatalog(home string, cat models.Catalog, pol *models.Policy) (models.Catalog, error) {
+	opts, err := loadLocalCatalogOptions(home, nil)
+	if err != nil {
+		return models.Catalog{}, err
+	}
+	cachedEv := make(map[string]models.ModelEvidence, len(cat.Entries))
+	for _, e := range cat.Entries {
+		if e.Evidence != (models.ModelEvidence{}) {
+			cachedEv[e.ID] = e.Evidence
+		}
+	}
+	return models.RebuildCatalogWithOptions(modelsRankFeedCurrentTime(), cat, cachedEv, pol, opts)
+}
+
 func rebuildWarmCatalog(ctx context.Context, home string, o *modelsOpts, cat models.Catalog, pol *models.Policy) (models.Catalog, error) {
 	ev := models.AggregateWorkEvidence(home, loadMetricsModelEvidence(home))
 	now := modelsRankFeedCurrentTime()

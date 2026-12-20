@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/harness"
@@ -182,7 +183,10 @@ func overridesWalkStrictObject(dec *json.Decoder, depth int) error {
 		if err != nil {
 			return err
 		}
-		folded := strings.ToLower(key)
+		if (depth == 1 || depth == 3) && !isCanonicalOverrideFieldKey(key) {
+			return fmt.Errorf("non-canonical key %q in models overrides", key)
+		}
+		folded := canonicalFoldKey(key)
 		if seen[folded] {
 			return fmt.Errorf("duplicate key %q in models overrides", key)
 		}
@@ -199,6 +203,34 @@ func overridesWalkStrictObject(dec *json.Decoder, depth int) error {
 		return errors.New("models overrides truncated JSON object")
 	}
 	return nil
+}
+
+func isCanonicalOverrideFieldKey(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func canonicalFoldKey(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		minR := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < minR {
+				minR = f
+			}
+		}
+		b.WriteRune(minR)
+	}
+	return b.String()
 }
 
 func overridesWalkStrictValue(dec *json.Decoder, tok json.Token, depth int) error {

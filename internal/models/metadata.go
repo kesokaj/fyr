@@ -180,7 +180,7 @@ func applyRankLayer(e *CatalogEntry, rank *RankCache) {
 	if snap.CodingPrior != nil && isFinite(*snap.CodingPrior) &&
 		*snap.CodingPrior >= overridesMinExternalPrior && *snap.CodingPrior <= overridesMaxExternalPrior {
 		e.ExternalPrior = cloneFloat64Ptr(snap.CodingPrior)
-		e.ExternalPriorSource = nonEmpty(strings.TrimSpace(snap.CodingPriorSource), "rank")
+		e.ExternalPriorSource = nonEmpty(rankPrintable(strings.TrimSpace(snap.CodingPriorSource)), "rank")
 		applied = true
 	}
 	if applied {
