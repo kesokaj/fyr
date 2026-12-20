@@ -12,9 +12,6 @@
 
 ## Backlog
 
-- 2026-12-19 · Docs freshness (`v11.9.0`): add optional `DESIGN.md` to `docs/glossary.md:41` Track 1, update `--out ui-mockups/` → `.agents/scratch/ui-mockups/round-<n>` in `skills/frontend-ui-modern/references/workflow.md:96,110,116,136,156`, and note optional `DESIGN.md` / `fyr resume` summary in `README.md:104,127,262` and `SPEC-fyr-record` (`left: operator`, `REVIEW-2026-12-19-1301-release-v11-9-0`)
-- 2026-12-18 · Docs freshness: bump `Last updated` and `T10`/`T26`/`T29` details in `TDD.md:4,110,240,262`, `SDD.md:4`, and `SPEC-fyr-metrics` (`left: operator`, `REVIEW-2026-12-18-2104-release-v11-8-2`)
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->

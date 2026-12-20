@@ -101,7 +101,7 @@ fyr status
 After `fyr status` reports `drift none`, run these steps inside any repository. Read [`docs/glossary.md`](docs/glossary.md) for store names, hook terms, and documentation tracks.
 
 1. **Index the repository:** Run `fyr index` for zero-scaffold AST indexing, or `/fyr-init-project` to scaffold project docs.
-2. **Resume every session:** Run `fyr resume` to print `AGENTS.md`, open plans, the newest handoff, `TODO.md`, and memory.
+2. **Resume every session:** Run `fyr resume` to print `AGENTS.md`, optional `DESIGN.md` summary, open plans, newest handoff, `TODO.md`, and memory.
 3. **Read specs from `brain.db`:** Specs (`SPEC-*`), plans, ADRs, and guides live in `~/.config/fyr/brain.db`, not as tracked repo files. Run `fyr record list --kind spec` and `fyr record get SPEC-*` to read contracts.
 4. **Query the AST graph first:** Use targeted slices and symbol bodies instead of reading whole source files (`[GREP_GUARD]` blocks broad code `grep`/`rg` calls).
    ```bash
@@ -124,7 +124,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr install` | Deploy context, skills, subagents, rules, workflows, and hooks |
 | `fyr update` | Update a checkout, release binary, or `--from-zip` install |
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
-| `fyr resume` | Print the seven-step read-only resume and daily health brief |
+| `fyr resume` | Print the seven-step read-only resume (including optional `DESIGN.md` summary) and daily health brief |
 | `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--map`, or search `brain.db` |
 | `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
@@ -259,7 +259,7 @@ Canonical build, install, release, update, and rollback runbooks live in [`docs/
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

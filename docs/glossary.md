@@ -38,7 +38,7 @@ These terms govern hook gates, worker leases, and component IDs.
 
 | Track | Scope |
 |---|---|
-| Track 1 | Git human docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `docs/`, `features/`), checked for STE (~80%). |
+| Track 1 | Git human docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, optional `DESIGN.md`, `docs/`, `features/`), checked for STE (~80%). |
 | Track 2 | Agent files (`AGENTS.md`, `context/`, `rules/`, `skills/`, `agents/`) and SQLite stores (`brain.db`, `search.db`, `metrics.db`). |
 | Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `LOG.md` ledger, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
 | Track 4 | Ephemeral projections (`fyr ast --slice`, `--symbol`, `--contracts`, `--skeleton`), never committed. |

@@ -350,41 +350,87 @@ func TestNoNewInitOrDuplicateHelpersBites(t *testing.T) {
 	}
 }
 
-// TestGoModNoToolchainDirective enforces AGENTS.md / ADR-029: go.mod must not
-// contain a non-comment toolchain directive.
+// TestGoModNoToolchainDirective enforces AGENTS.md / ADR-029: go.mod must stay
+// pinned at `go 1.24.4` and must not contain a non-comment `toolchain` directive.
+//
+// GO-2026-5024 (B6, closed wontfix per ADR-029 and HANDOFF-2026-12-12-0111-close-b6-wontfix):
+// Enters transitively via modernc.org/sqlite -> golang.org/x/sys@v0.37.0
+// (NewNTUnicodeString in golang.org/x/sys/windows), is Windows-only and unreachable
+// on fyr's Linux/macOS targets (0 reachable findings on `govulncheck ./...`), and
+// bumping golang.org/x/sys to v0.44.0 would force `go 1.25.0`, breaking offline
+// GOTOOLCHAIN=local builds on Go 1.24.4 hosts. Do not raise `go 1.24.4` or bump
+// golang.org/x/sys to v0.44.0 unless intentionally adopting Go 1.25+ with a new ADR.
 func TestGoModNoToolchainDirective(t *testing.T) {
 	t.Parallel()
 	data, err := os.ReadFile("go.mod")
 	if err != nil {
 		t.Fatalf("read go.mod: %v", err)
 	}
-	for _, msg := range goModToolchainFindings(string(data)) {
+	for _, msg := range goModPinFindings(string(data)) {
 		t.Error(msg)
 	}
-	t.Run("rejects_synthetic_toolchain_directive", func(t *testing.T) {
+	t.Run("accepts_pinned_go_1_24_4_without_toolchain", func(t *testing.T) {
 		t.Parallel()
-		clean := "module example.com/clean\n\ngo 1.24.4\n// toolchain go1.99.0\n"
-		if msgs := goModToolchainFindings(clean); len(msgs) != 0 {
+		clean := "module example.com/clean\n\ngo 1.24.4\n// toolchain go1.99.0\n// go 1.25.0\n"
+		if msgs := goModPinFindings(clean); len(msgs) != 0 {
 			t.Fatalf("clean go.mod flagged: %v", msgs)
 		}
+	})
+	t.Run("rejects_synthetic_toolchain_directive", func(t *testing.T) {
+		t.Parallel()
 		bad := "module example.com/bad\n\ngo 1.24.4\n\ntoolchain go1.99.0\n"
-		msgs := goModToolchainFindings(bad)
+		msgs := goModPinFindings(bad)
 		if len(msgs) != 1 || !strings.Contains(msgs[0], "toolchain go1.99.0") {
 			t.Fatalf("bad go.mod findings = %v, want 1 finding mentioning toolchain go1.99.0", msgs)
 		}
 	})
+	t.Run("rejects_bumped_go_version", func(t *testing.T) {
+		t.Parallel()
+		bumped := "module example.com/bumped\n\ngo 1.25.0\n"
+		msgs := goModPinFindings(bumped)
+		if len(msgs) != 1 || !strings.Contains(msgs[0], "go 1.24.4") || !strings.Contains(msgs[0], "ADR-029") {
+			t.Fatalf("bumped go.mod findings = %v, want 1 finding mentioning go 1.24.4 and ADR-029", msgs)
+		}
+	})
+	t.Run("rejects_missing_and_duplicate_go_directive", func(t *testing.T) {
+		t.Parallel()
+		missing := "module example.com/missing\n"
+		if msgs := goModPinFindings(missing); len(msgs) != 1 || !strings.Contains(msgs[0], "missing") {
+			t.Fatalf("missing go directive findings = %v, want 1 finding mentioning missing", msgs)
+		}
+		dup := "module example.com/dup\n\ngo 1.24.4\ngo 1.24.4\n"
+		if msgs := goModPinFindings(dup); len(msgs) != 1 || !strings.Contains(msgs[0], "duplicate") {
+			t.Fatalf("duplicate go directive findings = %v, want 1 finding mentioning duplicate", msgs)
+		}
+	})
 }
 
-func goModToolchainFindings(content string) []string {
+const pinnedGoModVersion = "1.24.4"
+
+func goModPinFindings(content string) []string {
 	var msgs []string
+	goLines := 0
 	for i, raw := range strings.Split(content, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "//") {
+		code, _, _ := strings.Cut(raw, "//")
+		line := strings.TrimSpace(code)
+		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "toolchain ") || strings.HasPrefix(line, "toolchain\t") || line == "toolchain" {
+		fields := strings.Fields(line)
+		switch fields[0] {
+		case "toolchain":
 			msgs = append(msgs, fmt.Sprintf("go.mod:%d: forbidden toolchain directive %q (ADR-029)", i+1, line))
+		case "go":
+			goLines++
+			if goLines > 1 {
+				msgs = append(msgs, fmt.Sprintf("go.mod:%d: duplicate go directive %q (ADR-029)", i+1, line))
+			} else if len(fields) != 2 || fields[1] != pinnedGoModVersion {
+				msgs = append(msgs, fmt.Sprintf("go.mod:%d: go directive %q must stay pinned at %q (ADR-029; GO-2026-5024 wontfix)", i+1, line, "go "+pinnedGoModVersion))
+			}
 		}
+	}
+	if goLines == 0 {
+		msgs = append(msgs, fmt.Sprintf("go.mod: missing required %q directive (ADR-029)", "go "+pinnedGoModVersion))
 	}
 	return msgs
 }

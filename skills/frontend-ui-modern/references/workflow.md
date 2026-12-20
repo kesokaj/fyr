@@ -50,7 +50,7 @@ clickable. Rewrite views/shells into the project's screens:
   `?dir=A&view=overview&theme=catppuccin&dark=1&style=nova&radius=default`.
 
 Show it in whatever way the environment supports: open `ui-sim/index.html` locally (`open ui-sim/index.html` / `xdg-open`), or capture it with
-`node <skill>/scripts/mockup.mjs ui-sim/index.html --themes a,b --views overview,customers,settings-general --states normal,empty --overlays none,dialog --modes light,dark --widths 1280,390 --full`
+`node <skill>/scripts/mockup.mjs ui-sim/index.html --out .agents/scratch/ui-mockups/sim --themes a,b --views overview,customers,settings-general --states normal,empty --overlays none,dialog --modes light,dark --widths 1280,390 --full`
 and send the PNGs. Capture every view the operator will decide on; the home screen alone hides most layout decisions (tables, forms, overlays, empty states).
 
 Then say which direction you recommend and why (one line each for layout, theme, style, radius), list contrast
@@ -93,10 +93,10 @@ Order of operations (each step is verifiable before the next):
 5. **Charts**: one `ChartConfig` per chart with `color: "var(--chart-n)"`, `ChartContainer className="min-h-[200px] w-full"`
    (or `aspect-auto h-[250px] w-full`), `ChartTooltip` + `ChartLegend`, `accessibilityLayer`. See `references/charts.md`.
 6. **Typecheck and run**: `npx tsc --noEmit` (or the project's `lint`/`typecheck` script) and start the dev server.
-7. **Proof trail.** Every milestone ends with a capture: `node <skill>/scripts/mockup.mjs http://localhost:3000/<route> --out ui-mockups/01-shell`
+7. **Proof trail.** Every milestone ends with a capture: `node <skill>/scripts/mockup.mjs http://localhost:3000/<route> --out .agents/scratch/ui-mockups/01-shell`
    (then `02-theme`, `03-<screen>`, …). Open the capture and compare it with `ui-sim/index.html` and `DECISION.md` for the chosen
    theme: page/card/sidebar tiers, primary button, chart colors, muted text, border weight. Fix mismatches before the next milestone.
-   The rounds stay in the repo (or are listed in the hand-off) as evidence of what was built and when.
+   The rounds stay in `.agents/scratch/ui-mockups/` (or are promoted via `/fyr-design baseline promote <dir>` when `DESIGN.md` exists) as evidence of what was built and when.
 
 Code rules that matter most (full list in `references/components.md`): semantic tokens only (`bg-background`,
 `text-muted-foreground`, never `bg-zinc-900` or a hex); `className` for layout, variants for looks; `flex gap-*` not
@@ -107,13 +107,13 @@ Base UI uses `render={<a/>}`, Radix uses `asChild`; every Dialog/Sheet/Drawer ha
 ## Phase 4 — Mockup (the second gate)
 
 ```bash
-node <skill>/scripts/mockup.mjs http://localhost:3000/<route> --out ui-mockups/round-1 --widths 1440,390 --modes light,dark
+node <skill>/scripts/mockup.mjs http://localhost:3000/<route> --out .agents/scratch/ui-mockups/round-1 --widths 1440,390 --modes light,dark
 ```
 
 Options: `--dark class` (default; adds `.dark` to `<html>` and primes next-themes/vite storage keys),
 `--dark media` (prefers-color-scheme), `--dark attr=data-theme:dark`, `--wait "[data-slot=sidebar]"`, `--full`,
 `--query "tab=members"`. The script flags horizontal overflow and console errors per capture and writes
-`ui-mockups/round-1/index.html` (contact sheet + checklist). Capture each screen, tab, overlay and state in scope (one URL or `--query` per tab/state), in both modes, at both widths.
+`.agents/scratch/ui-mockups/round-1/index.html` (contact sheet + checklist); `scripts/mockup.mjs` keeps default `--out ui-mockups`, so always pass `--out .agents/scratch/ui-mockups/round-<n>`. Capture each screen, tab, overlay and state in scope (one URL or `--query` per tab/state), in both modes, at both widths.
 
 If the app cannot run where you are (no dev server, missing env), update the simulation to the built state and
 capture that instead — and say so explicitly; a simulation screenshot is not evidence the code works.
@@ -129,13 +129,13 @@ Review the captures yourself before showing them (open the PNGs, and keep the re
 - Numbers use `tabular-nums`; dates/currency formatted; truncation with `truncate`, not overflow.
 
 Send the contact sheet (or the PNGs) with a short list: what matches, what deviates from the simulation and why,
-anything left open. Ask for sign-off. Fix → recapture into `round-2/` → repeat until the operator says done.
+anything left open. Ask for sign-off. Fix → recapture into `.agents/scratch/ui-mockups/round-2/` → repeat until the operator says done.
 
 ## Phase 5 — Sign-off and hand-off
 
-Done means: operator approved the mockup; DECISION.md status is `APPROVED`; `ui-sim/` and `ui-mockups/` are
-gitignored or committed deliberately; the hand-off lists the files added/changed, the theme file used, how to
-switch themes/modes, and the two commands to regenerate the simulation and the mockups.
+Done means: operator approved the mockup; DECISION.md status is `APPROVED`; `ui-sim/` is gitignored or committed deliberately
+and `.agents/scratch/ui-mockups/` stays in scratch (promote approved baselines via `/fyr-design baseline promote <dir>` when `DESIGN.md` exists);
+the hand-off lists the files added/changed, the theme file used, how to switch themes/modes, and the two commands to regenerate the simulation and the mockups.
 
 ## Templates
 
@@ -153,7 +153,7 @@ Decide: direction · theme · default mode · style · radius   (toolbar → "co
 **Sign-off request (post with the mockups):**
 
 ```
-Mockups: ui-mockups/round-1/index.html — <n> captures (light/dark × 1440/390)
+Mockups: .agents/scratch/ui-mockups/round-1/index.html — <n> captures (light/dark × 1440/390)
 Matches decision: <list>
 Deviations: <what, why, proposal>
 Checks: overflow none · console clean · contrast ok except <…> · states: loading/empty/error present
