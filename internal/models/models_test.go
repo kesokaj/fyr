@@ -41,7 +41,7 @@ func TestModelsPackageDeps(t *testing.T) {
 	}
 }
 
-func TestRootEnvStripsAntigravityVars(t *testing.T) {
+func TestRootEnvWithPWDStripsAntigravityVars(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_LS_ADDRESS", "localhost:1234")
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "tok")
 	t.Setenv("GIT_DIR", "/tmp/bad-git")

@@ -162,3 +162,88 @@ func TestModelEvidenceEvalEmptyAndDefaultSessionCoexistence(t *testing.T) {
 		t.Errorf("default-model sibling shadowed valid-model session: got %+v, want EvalRuns=1 EvalPass=1", got)
 	}
 }
+
+func TestWaveModelEvidenceDecayedAndBuilder(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	s := openT(t, Path(t.TempDir()))
+
+	// Wave-only model: 1 PASS (1d ago, seconds), 1 FAIL (14d ago, ms), plus ignored RUNNING & default rows.
+	if _, err := s.db.Exec(
+		`INSERT INTO work_waves(stamp, worker, project_root, state, model, updated_at, setup_s, agy_s, check_s) VALUES
+			('w1', 'a', '/repo', 'PASS', 'gemini-wave-only', ?, 5, 20, 5),
+			('w1', 'b', '/repo', 'FAIL', 'gemini-wave-only', ?, 2, 8, 0),
+			('w1', 'c', '/repo', 'RUNNING', 'gemini-wave-only', ?, 1, 1, 1),
+			('w1', 'd', '/repo', 'PASS', 'default', ?, 1, 1, 1)`,
+		now.Add(-day).Unix(),
+		now.Add(-14*day).UnixMilli(),
+		now.Add(-time.Hour).Unix(),
+		now.Add(-time.Hour).Unix(),
+	); err != nil {
+		t.Fatalf("insert wave-only rows: %v", err)
+	}
+
+	// Coexisting wave + trial model: 1 PASS wave (7d ago), 1 FAIL wave (14d ago), 1 PASS trial (1d ago).
+	if _, err := s.db.Exec(
+		`INSERT INTO work_waves(stamp, worker, project_root, state, model, updated_at, setup_s, agy_s, check_s) VALUES
+			('w2', 'a', '/repo', 'PASS', 'gemini-wave-trial-high', ?, 10, 30, 10),
+			('w2', 'b', '/repo', 'FAIL', 'gemini-wave-trial-high', ?, 5, 15, 0)`,
+		now.Add(-7*day).Unix(),
+		now.Add(-14*day).Unix(),
+	); err != nil {
+		t.Fatalf("insert wave+trial wave rows: %v", err)
+	}
+	if err := s.RecordTrialInput(TrialInput{
+		Run: "eval/wave-coexist/1", Label: "eval=builder", Kind: "capability",
+		Status: "pass", StartedAt: now.Add(-day), Seconds: 15,
+		Model: "gemini-wave-trial-high", PolicyModel: "gemini-wave-trial-high",
+	}); err != nil {
+		t.Fatalf("RecordTrialInput: %v", err)
+	}
+
+	ev, err := s.ModelEvidence(now.AddDate(0, 0, -30), now)
+	if err != nil {
+		t.Fatalf("ModelEvidence: %v", err)
+	}
+	if _, leaked := ev["default"]; leaked {
+		t.Errorf("default model leaked into ModelEvidence: %+v", ev["default"])
+	}
+
+	w1 := math.Pow(0.5, 1.0/14.0)
+	w7 := math.Pow(0.5, 7.0/14.0)
+	w14 := 0.5
+
+	only := ev["gemini-wave-only"]
+	if only.WorkRuns != 2 || only.WorkPass != 1 || only.WorkMeanSeconds != 20 {
+		t.Errorf("wave-only work stats = %+v, want WorkRuns=2 WorkPass=1 WorkMeanSeconds=20", only)
+	}
+	wantOnlyRuns := w1 + w14
+	wantOnlySucc := w1
+	if math.Abs(only.DecayedRuns-wantOnlyRuns) > 1e-9 || math.Abs(only.DecayedSuccesses-wantOnlySucc) > 1e-9 {
+		t.Errorf("wave-only decayed = (%v, %v), want (%v, %v)", only.DecayedRuns, only.DecayedSuccesses, wantOnlyRuns, wantOnlySucc)
+	}
+	if only.BuilderEvidence.Runs != 2 || only.BuilderEvidence.Pass != 1 ||
+		math.Abs(only.BuilderEvidence.DecayedRuns-wantOnlyRuns) > 1e-9 ||
+		math.Abs(only.BuilderEvidence.DecayedSuccesses-wantOnlySucc) > 1e-9 ||
+		only.JudgeEvidence.Runs != 0 {
+		t.Errorf("wave-only role evidence = (builder=%+v, judge=%+v), want builder Runs=2 Pass=1 Decayed=(%v,%v)",
+			only.BuilderEvidence, only.JudgeEvidence, wantOnlyRuns, wantOnlySucc)
+	}
+
+	both := ev["gemini-wave-trial-high"]
+	if both.WorkRuns != 2 || both.WorkPass != 1 || both.TrialRuns != 1 || both.TrialPass != 1 {
+		t.Errorf("wave+trial counts = %+v, want Work=2/1 Trial=1/1", both)
+	}
+	wantBothRuns := w7 + w14 + w1
+	wantBothSucc := w7 + w1
+	if math.Abs(both.DecayedRuns-wantBothRuns) > 1e-9 || math.Abs(both.DecayedSuccesses-wantBothSucc) > 1e-9 {
+		t.Errorf("wave+trial decayed = (%v, %v), want (%v, %v)", both.DecayedRuns, both.DecayedSuccesses, wantBothRuns, wantBothSucc)
+	}
+	if both.BuilderEvidence.Runs != 3 || both.BuilderEvidence.Pass != 2 ||
+		math.Abs(both.BuilderEvidence.DecayedRuns-wantBothRuns) > 1e-9 ||
+		math.Abs(both.BuilderEvidence.DecayedSuccesses-wantBothSucc) > 1e-9 {
+		t.Errorf("wave+trial BuilderEvidence = %+v, want Runs=3 Pass=2 Decayed=(%v,%v)",
+			both.BuilderEvidence, wantBothRuns, wantBothSucc)
+	}
+}

@@ -53,6 +53,7 @@ const (
 	evidenceHalfLifeDays = 14.0
 	evidenceWindowDays   = 56 // 4 * halfLife
 	msPerDay             = 86_400_000.0
+	workEvidenceWeight   = 1.0
 	trialEvidenceWeight  = 1.0
 	benchEvidenceWeight  = 0.20
 	judgeEvidenceWeight  = 0.9
@@ -188,24 +189,24 @@ func (s *Store) queryWorkRunDurations() (map[string]float64, error) {
 
 func (s *Store) accumulateWaveModelEvidence(accs map[string]*modelEvidenceAcc, workDurs map[string]float64, since, now time.Time) error {
 	where, args := windowAndProjectWhere("updated_at", ShowOptions{}, since, now)
-	q := `SELECT stamp, worker, state, model, COALESCE(setup_s, 0), COALESCE(agy_s, 0), COALESCE(check_s, 0) FROM work_waves WHERE ` + where
+	q := `SELECT stamp, worker, state, model, COALESCE(updated_at, 0), COALESCE(setup_s, 0), COALESCE(agy_s, 0), COALESCE(check_s, 0) FROM work_waves WHERE ` + where
 	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		if err := scanWaveModelRow(rows, accs, workDurs); err != nil {
+		if err := scanWaveModelRow(rows, accs, workDurs, now); err != nil {
 			return err
 		}
 	}
 	return rows.Err()
 }
 
-func scanWaveModelRow(rows *sql.Rows, accs map[string]*modelEvidenceAcc, workDurs map[string]float64) error {
+func scanWaveModelRow(rows *sql.Rows, accs map[string]*modelEvidenceAcc, workDurs map[string]float64, now time.Time) error {
 	var stamp, worker, state, model string
-	var setupS, agyS, checkS int64
-	if err := rows.Scan(&stamp, &worker, &state, &model, &setupS, &agyS, &checkS); err != nil {
+	var updatedAt, setupS, agyS, checkS int64
+	if err := rows.Scan(&stamp, &worker, &state, &model, &updatedAt, &setupS, &agyS, &checkS); err != nil {
 		return err
 	}
 	m := strings.TrimSpace(model)
@@ -214,10 +215,19 @@ func scanWaveModelRow(rows *sql.Rows, accs map[string]*modelEvidenceAcc, workDur
 		return nil
 	}
 	a := ensureModelAcc(accs, m)
+	passed := st == "PASS"
 	a.ev.WorkRuns++
-	if st == "PASS" {
+	if passed {
 		a.ev.WorkPass++
 	}
+	w := workEvidenceWeight * decayWeight(updatedAt, now)
+	a.ev.DecayedRuns += w
+	succW := 0.0
+	if passed {
+		succW = w
+		a.ev.DecayedSuccesses += w
+	}
+	addRoleObservation(a, false, passed, w, succW)
 	sec := float64(setupS + agyS + checkS)
 	if sec <= 0 {
 		sec = workDurs[workRunKey(stamp, worker)]

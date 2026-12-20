@@ -30,7 +30,7 @@ func AggregateWorkEvidence(home string, extra map[string]ModelEvidence) map[stri
 	}
 	for id, ex := range extra {
 		cur := out[id]
-		mergeExactEvidence(&cur, ex)
+		mergeModelEvidence(&cur, ex)
 		out[id] = cur
 	}
 	return out
@@ -109,18 +109,13 @@ func joinCatalogEvidence(entries []CatalogEntry, evidence map[string]ModelEviden
 	keys := sortedEvidenceKeys(evidence)
 	joined := make(map[string]ModelEvidence, len(entries))
 	for _, k := range keys {
-		idx, exact := routeEvidenceKey(entries, exactActive, exactGone, k)
+		idx := routeEvidenceKey(entries, exactActive, exactGone, k)
 		if idx < 0 {
 			continue
 		}
 		targetID := entries[idx].ID
 		cur := joined[targetID]
-		ex := evidence[k]
-		if exact {
-			mergeExactEvidence(&cur, ex)
-		} else {
-			mergeStemEvidence(&cur, ex)
-		}
+		mergeModelEvidence(&cur, evidence[k])
 		if cur != (ModelEvidence{}) {
 			joined[targetID] = cur
 		}
@@ -207,7 +202,7 @@ func buildListedCatalogEntriesAndPools(home string, ids []string) ([]CatalogEntr
 	return entries, pools
 }
 
-func mergeStemEvidence(dst *ModelEvidence, ex ModelEvidence) {
+func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence) {
 	prevRatings := dst.RatingRuns
 	dst.EvalRuns += ex.EvalRuns
 	dst.EvalPass += ex.EvalPass
@@ -221,6 +216,13 @@ func mergeStemEvidence(dst *ModelEvidence, ex ModelEvidence) {
 	dst.DecayedSuccesses += ex.DecayedSuccesses
 	mergeRoleEvidence(&dst.BuilderEvidence, ex.BuilderEvidence)
 	mergeRoleEvidence(&dst.JudgeEvidence, ex.JudgeEvidence)
+	if ex.WorkRuns > dst.WorkRuns {
+		dst.WorkRuns = ex.WorkRuns
+		dst.WorkPass = ex.WorkPass
+		dst.WorkMeanSeconds = ex.WorkMeanSeconds
+	} else if dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0 {
+		dst.WorkMeanSeconds = ex.WorkMeanSeconds
+	}
 	if ex.MeanTokenEfficiency > 0 {
 		eff := ex.MeanTokenEfficiency
 		if dst.MeanTokenEfficiency > 0 && prevRatings > 0 && ex.RatingRuns > 0 {
@@ -241,17 +243,6 @@ func mergeRoleEvidence(dst *RoleEvidence, ex RoleEvidence) {
 	dst.DecayedSuccesses += ex.DecayedSuccesses
 }
 
-func mergeExactEvidence(dst *ModelEvidence, ex ModelEvidence) {
-	mergeStemEvidence(dst, ex)
-	if ex.WorkRuns > dst.WorkRuns {
-		dst.WorkRuns = ex.WorkRuns
-		dst.WorkPass = ex.WorkPass
-		dst.WorkMeanSeconds = ex.WorkMeanSeconds
-	} else if dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0 {
-		dst.WorkMeanSeconds = ex.WorkMeanSeconds
-	}
-}
-
 // HasZeroEvidence reports whether ev carries zero recorded runs across all sources.
 func HasZeroEvidence(ev ModelEvidence) bool {
 	return TotalEvidenceRuns(ev) == 0 && ev.DecayedRuns <= 0
@@ -262,29 +253,29 @@ func TotalEvidenceRuns(ev ModelEvidence) int {
 	return max(ev.WorkRuns, 0) + max(max(ev.EvalRuns, ev.TrialRuns), 0) + max(ev.JudgeRuns, 0) + max(ev.RatingRuns, 0)
 }
 
-func routeEvidenceKey(entries []CatalogEntry, exactActive, exactGone map[string]int, key string) (int, bool) {
+func routeEvidenceKey(entries []CatalogEntry, exactActive, exactGone map[string]int, key string) int {
 	low := strings.ToLower(strings.TrimSpace(key))
 	if low == "" {
-		return -1, false
+		return -1
 	}
 	if idx, ok := exactActive[low]; ok {
-		return idx, true
+		return idx
 	}
 	stem, hasEffort := bareModelStem(low)
 	if !hasEffort && stem != "" {
 		if idx := bestBareStemMatch(entries, stem, false); idx >= 0 {
-			return idx, false
+			return idx
 		}
 	}
 	if idx, ok := exactGone[low]; ok {
-		return idx, true
+		return idx
 	}
 	if !hasEffort && stem != "" {
 		if idx := bestBareStemMatch(entries, stem, true); idx >= 0 {
-			return idx, false
+			return idx
 		}
 	}
-	return -1, false
+	return -1
 }
 
 func bestBareStemMatch(entries []CatalogEntry, stem string, wantGone bool) int {

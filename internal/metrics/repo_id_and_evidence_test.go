@@ -303,7 +303,7 @@ func TestModelEvidenceDecayedSourcesAndWaveSeparation(t *testing.T) {
 	since := now.AddDate(0, 0, -30)
 	day := 24 * time.Hour
 
-	// 1. Legacy work_waves: populates WorkRuns/WorkPass/WorkMeanSeconds ONLY, NOT DecayedRuns/DecayedSuccesses.
+	// 1. work_waves: populates WorkRuns/WorkPass/WorkMeanSeconds AND contributes 1.0*w1 to DecayedRuns/DecayedSuccesses/BuilderEvidence.
 	if _, err := s.db.Exec(
 		`INSERT INTO work_waves(stamp, worker, project_root, state, model, updated_at, setup_s, agy_s, check_s) VALUES ('st1', 'w1', '/repo', 'PASS', 'gemini-4-neon-high', ?, 5, 20, 5)`,
 		now.Add(-day).Unix(),
@@ -366,12 +366,21 @@ func TestModelEvidenceDecayedSourcesAndWaveSeparation(t *testing.T) {
 		t.Errorf("rating counts = %+v, want 1 run / 0.75 score sum", ev)
 	}
 
+	w1 := math.Pow(0.5, 1.0/14.0)
 	w0 := math.Pow(0.5, 1.0/(86400.0*14.0))
 	w7 := math.Pow(0.5, 7.0/14.0)
-	wantRuns := 1.0*w0 + 1.0*0.5 + 0.9*w7 + 0.75*0.5
-	wantSucc := 1.0*w0 + 1.0*0.5*0.0 + 0.9*w7*1.0 + 0.75*0.5*0.75
+	wantRuns := 1.0*w1 + 1.0*w0 + 1.0*0.5 + 0.9*w7 + 0.75*0.5
+	wantSucc := 1.0*w1 + 1.0*w0 + 1.0*0.5*0.0 + 0.9*w7*1.0 + 0.75*0.5*0.75
 	if math.Abs(ev.DecayedRuns-wantRuns) > 1e-9 || math.Abs(ev.DecayedSuccesses-wantSucc) > 1e-9 {
 		t.Errorf("decayed = (runs=%v, succ=%v), want (runs=%v, succ=%v)", ev.DecayedRuns, ev.DecayedSuccesses, wantRuns, wantSucc)
+	}
+	if ev.BuilderEvidence.Runs != 5 || ev.BuilderEvidence.Pass != 4 ||
+		math.Abs(ev.BuilderEvidence.DecayedRuns-wantRuns) > 1e-9 ||
+		math.Abs(ev.BuilderEvidence.DecayedSuccesses-wantSucc) > 1e-9 {
+		t.Errorf("BuilderEvidence = %+v, want Runs=5 Pass=4 Decayed=(%v,%v)", ev.BuilderEvidence, wantRuns, wantSucc)
+	}
+	if ev.JudgeEvidence.Runs != 0 {
+		t.Errorf("JudgeEvidence = %+v, want zero", ev.JudgeEvidence)
 	}
 }
 

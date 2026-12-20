@@ -833,3 +833,104 @@ func TestCatalogFormattingClassAndExplain(t *testing.T) {
 		t.Errorf("FormatCatalogEntryDetail should render Class:, not Tier::\n%s", detail)
 	}
 }
+
+func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
+	t.Parallel()
+	entries := []CatalogEntry{
+		{ID: "gemini-4-neon-high", Family: "gemini", Effort: "high", Status: "active"},
+		{ID: "gemini-4-neon-low", Family: "gemini", Effort: "low", Status: "active"},
+		{ID: "claude-opus-5-5-high", Family: "claude", Effort: "high", Status: "active"},
+		{ID: "claude-sonnet-5-high", Family: "claude", Effort: "high", Status: "active"},
+		{ID: "gpt-5-codex-high", Family: "openai", Effort: "high", Status: "active"},
+	}
+	ev := map[string]ModelEvidence{
+		// Bare-stem only: must propagate WorkRuns/WorkPass/WorkMeanSeconds to canonical highest-effort entry.
+		"gemini-4-neon": {
+			WorkRuns: 4, WorkPass: 3, WorkMeanSeconds: 32,
+			DecayedRuns: 3.5, DecayedSuccesses: 2.6,
+			BuilderEvidence: RoleEvidence{Runs: 4, Pass: 3, DecayedRuns: 3.5, DecayedSuccesses: 2.6},
+		},
+		// Exact has higher WorkRuns than bare stem: max-WorkRuns keeps exact (3/2 @ 40s), never double-counts to 5.
+		"claude-opus-5-5": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 50,
+		},
+		"claude-opus-5-5-high": {
+			WorkRuns: 3, WorkPass: 2, WorkMeanSeconds: 40,
+		},
+		// Bare stem has higher WorkRuns than exact: max-WorkRuns keeps stem (5/4 @ 35s), never double-counts to 7.
+		"claude-sonnet-5": {
+			WorkRuns: 5, WorkPass: 4, WorkMeanSeconds: 35,
+		},
+		"claude-sonnet-5-high": {
+			WorkRuns: 2, WorkPass: 1, WorkMeanSeconds: 60,
+		},
+		// Equal WorkRuns where stem lacks timing: exact fills WorkMeanSeconds without double-counting WorkRuns.
+		"gpt-5-codex": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 0,
+		},
+		"gpt-5-codex-high": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 42,
+		},
+	}
+
+	joined := joinCatalogEvidence(entries, ev)
+
+	neonHigh := joined["gemini-4-neon-high"]
+	if neonHigh.WorkRuns != 4 || neonHigh.WorkPass != 3 || neonHigh.WorkMeanSeconds != 32 || neonHigh.DecayedRuns != 3.5 {
+		t.Errorf("bare-stem work_waves did not join onto gemini-4-neon-high: %+v", neonHigh)
+	}
+	if neonLow := joined["gemini-4-neon-low"]; neonLow.WorkRuns != 0 {
+		t.Errorf("bare-stem work_waves leaked onto non-canonical gemini-4-neon-low: %+v", neonLow)
+	}
+	opus := joined["claude-opus-5-5-high"]
+	if opus.WorkRuns != 3 || opus.WorkPass != 2 || opus.WorkMeanSeconds != 40 {
+		t.Errorf("exact+stem dedup (exact>stem) = %+v, want WorkRuns=3 WorkPass=2 WorkMeanSeconds=40", opus)
+	}
+	sonnet := joined["claude-sonnet-5-high"]
+	if sonnet.WorkRuns != 5 || sonnet.WorkPass != 4 || sonnet.WorkMeanSeconds != 35 {
+		t.Errorf("exact+stem dedup (stem>exact) = %+v, want WorkRuns=5 WorkPass=4 WorkMeanSeconds=35", sonnet)
+	}
+	codex := joined["gpt-5-codex-high"]
+	if codex.WorkRuns != 2 || codex.WorkPass != 2 || codex.WorkMeanSeconds != 42 {
+		t.Errorf("exact+stem dedup (equal WorkRuns timing fallback) = %+v, want WorkRuns=2 WorkPass=2 WorkMeanSeconds=42", codex)
+	}
+}
+
+func TestFormatCatalogEntryDetailOmitsZeroWork(t *testing.T) {
+	t.Parallel()
+	noWork := CatalogEntry{
+		ID: "gemini-4-neon-high", Family: "gemini", Class: "frontier", Tier: "pro",
+		Effort: "high", Status: "active", MetadataResolved: true,
+		Evidence: ModelEvidence{
+			TrialRuns: 12, TrialPass: 10, JudgeRuns: 2, JudgePass: 2, RatingRuns: 3,
+			DecayedRuns: 15.0, DecayedSuccesses: 12.5,
+		},
+	}
+	detailNoWork := FormatCatalogEntryDetail(noWork)
+	if strings.Contains(detailNoWork, "work ") || strings.Contains(detailNoWork, "work 0/0 @ 0s") {
+		t.Errorf("detail with WorkRuns==0 should omit work clause:\n%s", detailNoWork)
+	}
+	for _, want := range []string{"Evidence: 17 runs (decayed 12.50/15.00, trials 10/12, judge 2/2, ratings 3)"} {
+		if !strings.Contains(detailNoWork, want) {
+			t.Errorf("detail with WorkRuns==0 missing %q:\n%s", want, detailNoWork)
+		}
+	}
+
+	withWork := noWork
+	withWork.Evidence.WorkRuns = 4
+	withWork.Evidence.WorkPass = 3
+	withWork.Evidence.WorkMeanSeconds = 45
+	detailWithWork := FormatCatalogEntryDetail(withWork)
+	wantWithWork := "Evidence: 21 runs (decayed 12.50/15.00, work 3/4 @ 45s, trials 10/12, judge 2/2, ratings 3)"
+	if !strings.Contains(detailWithWork, wantWithWork) {
+		t.Errorf("detail with WorkRuns>0 missing %q:\n%s", wantWithWork, detailWithWork)
+	}
+
+	zeroAll := CatalogEntry{
+		ID: "gemini-lithium-high", Family: "gemini", Class: "unknown", Tier: "unknown",
+		Effort: "high", Status: "active", MetadataResolved: true,
+	}
+	if detailZero := FormatCatalogEntryDetail(zeroAll); !strings.Contains(detailZero, "Evidence: 0 runs (unprobed --bench candidate)") {
+		t.Errorf("detail with zero evidence missing unprobed line:\n%s", detailZero)
+	}
+}

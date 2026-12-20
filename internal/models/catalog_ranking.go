@@ -332,9 +332,18 @@ func formatCatalogEntryPricing(b *strings.Builder, e CatalogEntry) {
 
 func formatCatalogEntryEvidenceAndScore(b *strings.Builder, e CatalogEntry) {
 	if tot := TotalEvidenceRuns(e.Evidence); tot > 0 || e.Evidence.DecayedRuns > 0 {
-		fmt.Fprintf(b, "Evidence: %d runs (decayed %.2f/%.2f, work %d/%d @ %.0fs, trials %d/%d, judge %d/%d, ratings %d)\n",
-			tot, e.Evidence.DecayedSuccesses, e.Evidence.DecayedRuns, e.Evidence.WorkPass, e.Evidence.WorkRuns, e.Evidence.WorkMeanSeconds,
-			max(e.Evidence.EvalPass, e.Evidence.TrialPass), max(e.Evidence.EvalRuns, e.Evidence.TrialRuns), e.Evidence.JudgePass, e.Evidence.JudgeRuns, e.Evidence.RatingRuns)
+		parts := []string{
+			fmt.Sprintf("decayed %.2f/%.2f", e.Evidence.DecayedSuccesses, e.Evidence.DecayedRuns),
+		}
+		if e.Evidence.WorkRuns > 0 {
+			parts = append(parts, fmt.Sprintf("work %d/%d @ %.0fs", e.Evidence.WorkPass, e.Evidence.WorkRuns, e.Evidence.WorkMeanSeconds))
+		}
+		parts = append(parts,
+			fmt.Sprintf("trials %d/%d", max(e.Evidence.EvalPass, e.Evidence.TrialPass), max(e.Evidence.EvalRuns, e.Evidence.TrialRuns)),
+			fmt.Sprintf("judge %d/%d", e.Evidence.JudgePass, e.Evidence.JudgeRuns),
+			fmt.Sprintf("ratings %d", e.Evidence.RatingRuns),
+		)
+		fmt.Fprintf(b, "Evidence: %d runs (%s)\n", tot, strings.Join(parts, ", "))
 	} else {
 		b.WriteString("Evidence: 0 runs (unprobed --bench candidate)\n")
 	}
