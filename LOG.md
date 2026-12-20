@@ -2,6 +2,19 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-20
+
+- 00:49 · [session] Handoff — 2026-12-20 — Wave 3 complete and Wave 4 kickoff (HANDOFF-2026-12-20-0048-wave3-complete-wave4-kickoff)
+- 00:38 · [proposal] applied:efc92e84: Graduate fyr verify -race contention sizing and Go-only verify.stamp rules into GUIDE-testing (PROPOSAL-2026-12-19-0318-auto-project-graduate-fyr-verify-race-contention)
+- 00:38 · [proposal] applied:4315cbb2: Require fyr ast --contracts and --slice before Go symbol search in golang and feature skills (PROPOSAL-2026-12-19-0811-auto-harness-require-fyr-ast-contracts-and-slice)
+- 00:38 · [proposal] applied:efc92e84: Replace ad-hoc sqlite3 brain.db queries with fyr report and fyr record CLI commands in skills (PROPOSAL-2026-12-19-0811-auto-harness-replace-ad-hoc-sqlite3-brain-db-que)
+- 00:38 · [proposal] applied:fe5a3ea8: Short-circuit empty bug queries and dereference annotated tags in review shard pre-flight (PROPOSAL-2026-12-19-0000-dream-harness-short-circuit-empty-bug-queries-an)
+- 00:38 · [proposal] applied:fe5a3ea8: Add 15-call cold-reader blueprint traceability checklist to fyr-feature references (PROPOSAL-2026-12-19-0318-auto-harness-add-15-call-cold-reader-blueprint-t)
+- 00:38 · [proposal] applied:7aeb05b3: Graduate /fyr-swarm 1-2 package slice budget and 96 KiB judge fallback into fyr-swarm skill (PROPOSAL-2026-12-19-0318-auto-harness-graduate-fyr-swarm-1-2-package-slic)
+- 00:38 · [proposal] applied:7aeb05b3: Close deleted-symbol Files leases with fyr ast --affected and cap /fyr-swarm slices at <=6 files (PROPOSAL-2026-12-19-0708-dream-harness-close-deleted-symbol-files-leases)
+- 00:38 · [proposal] applied:f7f87dfb: Order task closure ahead of git push and forbid test-chained commits in release and close workflows (PROPOSAL-2026-12-19-0517-auto-harness-order-task-closure-ahead-of-git-pus)
+- 00:38 · [proposal] applied:efc92e84: Harden fyr-release CLI log smoke check against grep exit codes 1 and 2 and avoid echo-piped records (PROPOSAL-2026-12-19-0811-auto-harness-harden-fyr-release-cli-log-smoke-ch)
+
 ## 2026-12-19
 
 - 23:11 · [session] Handoff — 2026-12-19 — Wave 2 complete and Wave 3 kickoff (HANDOFF-2026-12-19-2310-wave2-complete-wave3-kickoff)
