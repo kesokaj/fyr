@@ -8,7 +8,17 @@
 
 ## Now
 
+- **Phase 0 — Root Doc Kickoff & Hook SQLite Lock-Wait Hardening** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): apply pre-approved `PRD.md`/`SDD.md`/`TDD.md` amendments (`ADR-030`) and bound hook SQLite `busy_timeout <= 40 ms` with fail-open degradation
+  - [ ] Apply pre-approved `PRD.md` (`R0`, `R3`, `R4`, `R6`, `R7`), `SDD.md`, and `TDD.md` amendments referencing `ADR-030`
+  - [ ] Add `DSNReadOnlyWithBusyTimeout` and bounded RO hook openers (`<= 30 ms`) in `internal/brain`, `internal/metrics`, and `cmd/fyr/verb_search_memory.go`
+  - [ ] Cap hook-context RW `busy_timeout <= 40 ms`, skip non-essential writes under `SQLITE_BUSY`, and add `TestHookBoundedSQLiteLockDegradation`
+  - [ ] Checkpoint (`fyr verify`)
+
 ## Next
+
+- Phase 1 — `search.db` `v17` & Git Historical Co-Change Miner (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 2 parallel with Phase 2)
+- Phase 2 — Pure-Go Virtual Boundary & Doc-Link Extractors (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 2 parallel with Phase 1)
+- Phase 3 — Detached Continuous Re-Mapping (`fyr index --from-hook` & `fyr auto`) (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 3)
 
 ## Backlog
 
