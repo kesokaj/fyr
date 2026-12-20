@@ -112,10 +112,55 @@ func evaluateSingleSwarmModel(home, action, role, rawModel string, pol models.Po
 	if dec := pol.EvaluateModel(resolved, models.ModeHeadless); !dec.Allowed {
 		return fmt.Sprintf("[MODEL_POLICY] swarm %s model=%q blocked (%s): %s", action, rawModel, dec.Rule, dec.Reason)
 	}
-	if isGuardedSwarmRole(role) && isFastExecutionModelForHome(home, resolved) {
+	if isGuardedSwarmRole(role) && !isExplicitPolicyRoleModel(pol, cat, role, resolved) && isFastExecutionModelForHome(home, resolved) {
 		return fmt.Sprintf("[MODEL_OVERRIDE] swarm review/security worker forbids weak model=%q override", rawModel)
 	}
 	return ""
+}
+
+func isExplicitPolicyRoleModel(pol models.Policy, cat models.Catalog, role, resolved string) bool {
+	pref, ok := lookupPolicyRolePreference(pol, role)
+	if !ok {
+		return false
+	}
+	target := normalizeSwarmPolicyModelID(cat, resolved)
+	if target == "" {
+		return false
+	}
+	if pref.Model != "" && normalizeSwarmPolicyModelID(cat, pref.Model) == target {
+		return true
+	}
+	for _, fb := range pref.FallbackModels {
+		if fb != "" && normalizeSwarmPolicyModelID(cat, fb) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupPolicyRolePreference(pol models.Policy, role string) (models.RolePreference, bool) {
+	if len(pol.RolePreferences) == 0 {
+		return models.RolePreference{}, false
+	}
+	normRole, err := models.NormalizePolicyRole(role)
+	if err != nil {
+		return models.RolePreference{}, false
+	}
+	if pref, ok := pol.RolePreferences[normRole]; ok {
+		return pref, true
+	}
+	for k, pref := range pol.RolePreferences {
+		if nk, err := models.NormalizePolicyRole(k); err == nil && nk == normRole {
+			return pref, true
+		}
+	}
+	return models.RolePreference{}, false
+}
+
+func normalizeSwarmPolicyModelID(cat models.Catalog, raw string) string {
+	res := models.ResolveCatalogModelID(cat, raw)
+	low := strings.ToLower(strings.TrimSpace(res))
+	return strings.TrimSpace(strings.TrimPrefix(low, "models/"))
 }
 
 // PickSwarmModel picks an eligible policy-backed model ID and optional fallback reason for role.

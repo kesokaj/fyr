@@ -127,7 +127,7 @@ func isActiveCatalogFlashEntry(e models.CatalogEntry) bool {
 	if e.Status != "" && !strings.EqualFold(e.Status, "active") {
 		return false
 	}
-	return strings.EqualFold(e.Tier, "flash") || strings.Contains(strings.ToLower(e.ID), "flash")
+	return strings.EqualFold(e.Class, "fast") || strings.EqualFold(e.Tier, "flash") || strings.Contains(strings.ToLower(e.ID), "flash")
 }
 
 type workflowCallSpan struct {

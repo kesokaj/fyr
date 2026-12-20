@@ -28,7 +28,14 @@ func FormatModelTag(home, raw string) string {
 	return lbl
 }
 
-func lookupCatalogHookModel(home, s string) (fam, tier, eff string, isOrch, found bool) {
+func matchesCatalogHookEntry(e models.CatalogEntry, raw, norm string) bool {
+	if strings.EqualFold(e.ID, raw) || strings.EqualFold(e.ID, norm) {
+		return true
+	}
+	return e.DisplayName != "" && strings.EqualFold(e.DisplayName, raw)
+}
+
+func lookupCatalogHookModel(home, s string) (fam, class, eff string, isOrch, found bool) {
 	if strings.TrimSpace(home) == "" {
 		return "", "", "", false, false
 	}
@@ -36,26 +43,31 @@ func lookupCatalogHookModel(home, s string) (fam, tier, eff string, isOrch, foun
 	if err != nil || !ok {
 		return "", "", "", false, false
 	}
+	norm := strings.TrimPrefix(strings.ToLower(s), "models/")
 	for _, e := range cat.Entries {
-		if strings.EqualFold(e.ID, s) || (e.DisplayName != "" && strings.EqualFold(e.DisplayName, s)) {
+		if matchesCatalogHookEntry(e, s, norm) {
 			orch := e.InteractiveOnly || e.Mode == "orchestrator" || e.Effort == "orchestrator" || models.IsInteractiveOnlyID(e.ID)
-			return strings.ToLower(e.Family), strings.ToLower(e.Tier), strings.ToLower(e.Effort), orch, true
+			return strings.ToLower(e.Family), models.NormalizeModelClass(e.Class, e.Tier), strings.ToLower(e.Effort), orch, true
 		}
 	}
 	return "", "", "", false, false
 }
 
-func classifyHookModel(home, modelName string) (fam, tier, eff string, isOrch bool) {
+func classifyHookModel(home, modelName string) (fam, class, eff string, isOrch bool) {
 	s := strings.TrimSpace(modelName)
 	if s == "" {
 		return "", "", "", false
 	}
-	if f, t, e, orch, ok := lookupCatalogHookModel(home, s); ok {
-		return f, t, e, orch
+	if f, c, e, orch, ok := lookupCatalogHookModel(home, s); ok {
+		return f, c, e, orch
 	}
-	fam, tier, eff = models.ClassifyModel(s, "")
+	fam, tier, eff := models.ClassifyModel(s, "")
 	isOrch = models.IsInteractiveOnlyID(s) || eff == "orchestrator"
-	return fam, tier, eff, isOrch
+	return fam, models.NormalizeModelClass("", tier), eff, isOrch
+}
+
+func isHighEffort(eff string) bool {
+	return eff == "high" || eff == "xhigh" || eff == "max"
 }
 
 func isFastExecutionModelForHome(home, modelName string) bool {
@@ -63,20 +75,21 @@ func isFastExecutionModelForHome(home, modelName string) bool {
 	if s == "" || strings.EqualFold(s, "auto") {
 		return false
 	}
-	fam, tier, eff, isOrch := classifyHookModel(home, s)
-	if isOrch || tier == "pro" {
+	fam, class, eff, isOrch := classifyHookModel(home, s)
+	if isOrch {
 		return false
 	}
-	if tier == "light" {
+	switch class {
+	case "light":
 		return true
+	case "fast":
+		if fam == "anthropic" {
+			return eff == "low"
+		}
+		return !isHighEffort(eff)
+	default:
+		return false
 	}
-	if fam == "anthropic" {
-		return eff == "low"
-	}
-	if strings.Contains(strings.ToLower(s), "flash") || fam == "other" {
-		return true
-	}
-	return eff != "high" && eff != "xhigh" && eff != "max"
 }
 
 // NeedsGuardedProUpgradeForHome reports whether a guarded subagent requires a pro model upgrade.
@@ -97,11 +110,16 @@ func NeedsGuardedProUpgradeForHome(home, modelName string) bool {
 	return isFastExecutionModelForHome(home, s)
 }
 
-func classifyModelNudge(home, s, fam, tier, eff string, res vet.Result) (string, string) {
-	if isFastExecutionModelForHome(home, s) && (res.Intent == vet.IntentFeature || (res.Intent == vet.IntentBug && res.Score < 70)) {
+func isDeepWorkIntent(res vet.Result) bool {
+	return res.Intent == vet.IntentFeature || (res.Intent == vet.IntentBug && res.Score < 70)
+}
+
+func classifyModelNudge(home, s, fam, class, eff string, res vet.Result) (string, string) {
+	if isFastExecutionModelForHome(home, s) && isDeepWorkIntent(res) {
 		return "__model_nudge__:pro", "model tip: architecture/deep-debug turn on fast model — consider a pro builder/planner model or orchestrator"
 	}
-	isHeavyPro := tier == "pro" && (eff == "high" || eff == "xhigh" || eff == "max" || fam == "anthropic")
+	normClass := models.NormalizeModelClass(class, "")
+	isHeavyPro := normClass == "frontier" && (isHighEffort(eff) || fam == "anthropic")
 	if isHeavyPro && res.Intent == vet.IntentTrivial {
 		return "__model_nudge__:fast", "model tip: trivial turn on heavy pro reasoning model — consider a flash-tier model or orchestrator"
 	}
@@ -116,11 +134,11 @@ func suggestSessionModelNudgeForHome(home string, sc *Scope, convID string, genI
 	if s == "" || strings.EqualFold(s, "auto") {
 		return ""
 	}
-	fam, tier, eff, isOrch := classifyHookModel(home, s)
+	fam, class, eff, isOrch := classifyHookModel(home, s)
 	if isOrch {
 		return ""
 	}
-	sent, tip := classifyModelNudge(home, s, fam, tier, eff, res)
+	sent, tip := classifyModelNudge(home, s, fam, class, eff, res)
 	if sent == "" {
 		return ""
 	}
