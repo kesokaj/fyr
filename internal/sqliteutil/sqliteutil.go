@@ -58,6 +58,27 @@ func DSNWithBusyTimeout(path string, busyTimeoutMS int) string {
 	return u.String()
 }
 
+// DSNReadOnlyWithBusyTimeout returns the escaped read-only SQLite file: URI
+// with mode=ro, busy_timeout(N), and query_only(ON) (ADR-030). Negative
+// busyTimeoutMS falls back to defaultBusyTimeoutMS.
+func DSNReadOnlyWithBusyTimeout(path string, busyTimeoutMS int) string {
+	if busyTimeoutMS < 0 {
+		busyTimeoutMS = defaultBusyTimeoutMS
+	}
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	u := url.URL{
+		Scheme: "file",
+		Path:   filepath.ToSlash(path),
+		RawQuery: fmt.Sprintf(
+			"mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(ON)",
+			busyTimeoutMS,
+		),
+	}
+	return u.String()
+}
+
 func sqliteResultCode(err error) int {
 	var se *sqlite.Error
 	if errors.As(err, &se) {

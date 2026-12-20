@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 )
 
 func openT(t *testing.T, path string) *Store {
@@ -594,5 +595,78 @@ func TestExportReadTransactionSnapshotConsistency(t *testing.T) {
 	}
 	if err := stopWriter(); err != nil {
 		t.Fatalf("concurrent writer: %v", err)
+	}
+}
+
+func TestOpenReadOnlyBounded(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := filepath.Join(dir, "metrics.db")
+
+	// Missing DB returns os.ErrNotExist.
+	if s, err := OpenReadOnlyBounded(p, 20); !errors.Is(err, os.ErrNotExist) {
+		if s != nil {
+			_ = s.Close()
+		}
+		t.Fatalf("missing metrics.db err = %v, want os.ErrNotExist", err)
+	}
+
+	// Create valid metrics.db with one row.
+	rw := openT(t, p)
+	if _, err := rw.db.Exec(`INSERT INTO sessions(id, vendor) VALUES ('sess-ro-1', 'agy')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Happy path read-only open; writes must fail.
+	ro, err := OpenReadOnlyBounded(p, 25)
+	if err != nil {
+		t.Fatalf("OpenReadOnlyBounded: %v", err)
+	}
+	defer ro.Close()
+	var n int
+	if err := ro.db.QueryRow(`SELECT count(*) FROM sessions WHERE id = 'sess-ro-1'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("count = %d (%v), want 1", n, err)
+	}
+	if _, err := ro.db.Exec(`DELETE FROM sessions`); err == nil {
+		t.Fatal("OpenReadOnlyBounded unexpectedly allowed DELETE")
+	}
+
+	// Symlinked metrics.db is refused.
+	sym := filepath.Join(dir, "sym-metrics.db")
+	if err := os.Symlink(p, sym); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := OpenReadOnlyBounded(sym, 25); err == nil {
+		_ = s.Close()
+		t.Fatal("OpenReadOnlyBounded followed symlink")
+	}
+
+	// Close prior handles and switch to DELETE journal mode so BEGIN EXCLUSIVE
+	// blocks readers with SQLITE_BUSY, proving OpenReadOnlyBounded fails fast
+	// without entering the 10s openWait retry loop.
+	_ = ro.Close()
+	_ = rw.Close()
+	lockDB, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(p, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lockDB.Close()
+	if _, err := lockDB.Exec(`PRAGMA journal_mode=DELETE`); err != nil {
+		t.Fatalf("PRAGMA journal_mode=DELETE: %v", err)
+	}
+	if _, err := lockDB.Exec(`BEGIN EXCLUSIVE`); err != nil {
+		t.Fatalf("BEGIN EXCLUSIVE: %v", err)
+	}
+	defer func() { _, _ = lockDB.Exec(`ROLLBACK`) }()
+
+	start := time.Now()
+	if s, err := OpenReadOnlyBounded(p, 20); err == nil {
+		_ = s.Close()
+		t.Fatal("OpenReadOnlyBounded succeeded under BEGIN EXCLUSIVE, want SQLITE_BUSY")
+	} else if !sqliteutil.IsBusy(err) {
+		t.Fatalf("OpenReadOnlyBounded err = %v, want SQLITE_BUSY", err)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Fatalf("OpenReadOnlyBounded busy return took %v, want <= 250ms (no 10s openWait)", elapsed)
 	}
 }

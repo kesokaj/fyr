@@ -89,6 +89,18 @@ func CheckPreWriteHashWithEdit(sessionDir, home, toolDir, conversationID, target
 }
 
 func openLedgerStore(dir string) (*store, string, error) {
+	return openLedgerStoreWithOpener(dir, func(p string) (*store, error) {
+		return openStore(p, io.Discard)
+	})
+}
+
+func openLedgerStoreBounded(dir string) (*store, string, error) {
+	return openLedgerStoreWithOpener(dir, func(p string) (*store, error) {
+		return openStoreBoundedCtx(context.Background(), p)
+	})
+}
+
+func openLedgerStoreWithOpener(dir string, opener func(string) (*store, error)) (*store, string, error) {
 	if dir == "" {
 		dir = "."
 	}
@@ -99,7 +111,7 @@ func openLedgerStore(dir string) (*store, string, error) {
 	if err := guardLedgerFast(root, commonDir); err != nil {
 		return nil, "", err
 	}
-	st, err := openStore(projectDB(root), io.Discard)
+	st, err := opener(projectDB(root))
 	return st, root, err
 }
 

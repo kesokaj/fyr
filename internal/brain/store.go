@@ -278,6 +278,125 @@ func checkRegularReadOnly(path string) error {
 	return nil
 }
 
+// HookReadOnlyBusyTimeoutMS caps hook-path read-only SQLite busy_timeout waits
+// on brain.db so hooks fail open instead of stalling (ADR-030).
+const HookReadOnlyBusyTimeoutMS = 30
+
+func clampHookReadOnlyBusyMS(busyTimeoutMS int) int {
+	if busyTimeoutMS <= 0 || busyTimeoutMS > HookReadOnlyBusyTimeoutMS {
+		return HookReadOnlyBusyTimeoutMS
+	}
+	return busyTimeoutMS
+}
+
+// OpenReadOnlyBounded opens an existing brain.db read-only with busy_timeout
+// capped at HookReadOnlyBusyTimeoutMS (<= 30 ms) and zero 10s openWait retry
+// loop (ADR-030). Missing databases return os.ErrNotExist.
+func OpenReadOnlyBounded(home string, busyTimeoutMS int) (*sql.DB, int, error) {
+	s, ver, err := openStoreReadOnlyBounded(home, busyTimeoutMS)
+	if err != nil {
+		return nil, 0, err
+	}
+	return s.db, ver, nil
+}
+
+func openStoreReadOnlyBounded(home string, busyTimeoutMS int) (*store, int, error) {
+	if strings.TrimSpace(home) == "" {
+		return nil, 0, refuse("brain: home directory is required")
+	}
+	path := Path(home)
+	if err := checkRegularReadOnly(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, 0, err
+		}
+		return nil, 0, refuse("brain: %v", err)
+	}
+	dsn := sqliteutil.DSNReadOnlyWithBusyTimeout(path, clampHookReadOnlyBusyMS(busyTimeoutMS))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, 0, err
+	}
+	db.SetMaxOpenConns(1)
+	s := &store{db: db, path: path}
+	ver, err := s.version(db)
+	if err != nil {
+		_ = db.Close()
+		return nil, 0, fmt.Errorf("brain: %s: %w", path, err)
+	}
+	if ver > len(migrations) {
+		_ = db.Close()
+		return nil, 0, refuse("brain.db schema %d is newer than this binary (%d); update fyr", ver, len(migrations))
+	}
+	return s, ver, nil
+}
+
+// ReprimeHookBounded loads active project memories and open plans read-only
+// under a bounded busy_timeout (<= 30 ms) for hook rehydration without opening
+// a writable store or entering a 10s retry loop (ADR-030).
+func ReprimeHookBounded(ctx context.Context, o Options, busyTimeoutMS int) (string, []Record, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", nil, err
+	}
+	st, _, err := openStoreReadOnlyBounded(o.Home, busyTimeoutMS)
+	if err != nil {
+		return "", nil, err
+	}
+	defer st.close()
+	sc, top, err := trail.Roots(o.Dir)
+	if err != nil {
+		return "", nil, err
+	}
+	memText := reprimeBoundedMemoryText(st.db, sc, top, o)
+	plans := reprimeBoundedOpenPlans(ctx, st.db, sc)
+	return memText, plans, nil
+}
+
+func reprimeBoundedMemoryText(db *sql.DB, scope, top string, o Options) string {
+	recs, feedbacks, err := loadShowMemories(db, scope)
+	if err != nil {
+		return ""
+	}
+	now := o.now()
+	var mems []scoredMemory
+	for _, r := range recs {
+		staleTag := MemoryStalenessTag(top, r)
+		val := computeMemoryValidityWithStale(r, staleTag != "", CountMemoryContradictions(r, feedbacks), now)
+		if val < MinActiveValidity {
+			continue
+		}
+		mems = append(mems, scoredMemory{rec: r, val: val, staleTag: staleTag})
+	}
+	sortScoredMemories(mems)
+	lines := make([]string, len(mems))
+	for i, m := range mems {
+		lines[i] = formatMemoryIndexLineWithStale(m.rec, m.val, m.staleTag)
+	}
+	return capMemoryLines(lines)
+}
+
+func reprimeBoundedOpenPlans(ctx context.Context, db *sql.DB, scope string) []Record {
+	rows, err := db.QueryContext(ctx,
+		`SELECT id, title, body FROM records WHERE scope = ? AND kind = 'plan' AND status IN ('open', '') ORDER BY date DESC, id DESC`,
+		scope,
+	)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var plans []Record
+	for rows.Next() {
+		var r Record
+		if err := rows.Scan(&r.ID, &r.Title, &r.Body); err != nil {
+			break
+		}
+		plans = append(plans, r)
+	}
+	return plans
+}
+
 func tryOpenReadOnly(path string) (*store, int, error) {
 	tmp, err := os.MkdirTemp(filepath.Dir(path), ".brain-ro-")
 	if err != nil {

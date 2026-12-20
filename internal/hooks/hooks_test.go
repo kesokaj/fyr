@@ -2078,3 +2078,36 @@ func TestCompassIsSubagentCtxNilContextAndTurn0AutoContinue(t *testing.T) {
 		}
 	}
 }
+
+func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
+	t.Parallel()
+	root := makePhase1GitRepo(t)
+	home := t.TempDir()
+	deps := Deps{
+		OpenLedgerStore: func(string) (*Store, string, error) {
+			return nil, "", errors.New("search: index busy (another fyr is indexing); retry, or use grep")
+		},
+	}
+	var out bytes.Buffer
+	err := handlePreInvocation(context.Background(), deps, Options{
+		Home: home,
+		BrainTurnContextCtx: func(ctx context.Context, d, h, prompt string, files []string) vet.TurnBrainContext {
+			return vet.TurnBrainContext{
+				ADRs: []vet.MatchedRecord{{ID: "ADR-030", Kind: "adr", Status: "accepted", Title: "Bounded hook SQLite lock waits"}},
+			}
+		},
+	}, root, HookInput{
+		ConversationID: "conv-hooks-busy",
+		InvocationNum:  0,
+		LastUserInput:  "Inspect hook lock handling in hook_pre_invocation_fast.go",
+	}, &out)
+	if err != nil {
+		t.Fatalf("handlePreInvocation busy err = %v", err)
+	}
+	if strings.Contains(out.String(), "STORE_DEGRADED") {
+		t.Fatalf("busy OpenLedgerStore should degrade to read-only enrichment, not STORE_DEGRADED: %s", out.String())
+	}
+	if !strings.Contains(out.String(), "ADR-030") {
+		t.Fatalf("busy OpenLedgerStore missing read-only ADR-030 enrichment: %s", out.String())
+	}
+}

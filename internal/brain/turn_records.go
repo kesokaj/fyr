@@ -5,13 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -267,19 +266,35 @@ func openTurnStoreCtx(ctx context.Context, home string) (*store, int, error) {
 	return openExistingTurnStoreCtx(ctx, home, path)
 }
 
-func openExistingTurnStoreCtx(ctx context.Context, home, path string) (*store, int, error) {
-	busyMS := 1000
-	if ctx != nil {
-		if dl, ok := ctx.Deadline(); ok && time.Until(dl) <= 200*time.Millisecond {
-			busyMS = 25
-		}
+func turnStoreBusyMS(ctx context.Context) (int, bool) {
+	if ctx == nil {
+		return 1000, false
 	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return 1000, false
+	}
+	if time.Until(dl) <= 500*time.Millisecond {
+		return min(HookReadOnlyBusyTimeoutMS, 25), true
+	}
+	return HookReadOnlyBusyTimeoutMS, true
+}
+
+func openTurnStoreFallback(home, path string, bounded bool) (*store, int, error) {
+	if bounded {
+		return tryOpenReadOnly(path)
+	}
+	return openStoreReadOnly(home)
+}
+
+func openExistingTurnStoreCtx(ctx context.Context, home, path string) (*store, int, error) {
+	busyMS, bounded := turnStoreBusyMS(ctx)
 	walInfo, werr := os.Lstat(path + "-wal")
 	walNonEmpty := werr == nil && walInfo.Size() > 0
 	_, serr := os.Lstat(path + "-shm")
 	shmAbsent := errors.Is(serr, os.ErrNotExist)
 	if walNonEmpty && shmAbsent {
-		return openStoreReadOnly(home)
+		return openTurnStoreFallback(home, path, bounded)
 	}
 	s, ver, err := openTurnSQLite(turnReadOnlyDSN(path, false, busyMS), path)
 	if err == nil || IsRefusal(err) {
@@ -291,7 +306,7 @@ func openExistingTurnStoreCtx(ctx context.Context, home, path string) (*store, i
 		}
 	}
 	if walNonEmpty {
-		return openStoreReadOnly(home)
+		return openTurnStoreFallback(home, path, bounded)
 	}
 	return nil, 0, err
 }
@@ -316,19 +331,11 @@ func openTurnSQLite(dsn, path string) (*store, int, error) {
 }
 
 func turnReadOnlyDSN(path string, immutable bool, busyMS int) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
-	q := fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", busyMS)
+	dsn := sqliteutil.DSNReadOnlyWithBusyTimeout(path, busyMS)
 	if immutable {
-		q += "&immutable=1"
+		return dsn + "&immutable=1"
 	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(path),
-		RawQuery: q,
-	}
-	return u.String()
+	return dsn
 }
 
 func turnMetaColsForVer(ver int) string {

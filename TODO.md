@@ -8,17 +8,19 @@
 
 ## Now
 
-- **Phase 0 — Root Doc Kickoff & Hook SQLite Lock-Wait Hardening** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): apply pre-approved `PRD.md`/`SDD.md`/`TDD.md` amendments (`ADR-030`) and bound hook SQLite `busy_timeout <= 40 ms` with fail-open degradation
-  - [ ] Apply pre-approved `PRD.md` (`R0`, `R3`, `R4`, `R6`, `R7`), `SDD.md`, and `TDD.md` amendments referencing `ADR-030`
-  - [ ] Add `DSNReadOnlyWithBusyTimeout` and bounded RO hook openers (`<= 30 ms`) in `internal/brain`, `internal/metrics`, and `cmd/fyr/verb_search_memory.go`
-  - [ ] Cap hook-context RW `busy_timeout <= 40 ms`, skip non-essential writes under `SQLITE_BUSY`, and add `TestHookBoundedSQLiteLockDegradation`
-  - [ ] Checkpoint (`fyr verify`)
+- **Wave 2: Phase 1 || Phase 2** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): execute Phase 1 (`search.db` `v17` & pure-stdlib `internal/cochange`) and Phase 2 (pure-Go virtual boundary & doc-link extractors in `internal/symgraph`) in parallel via `/fyr-swarm`
+  - [ ] Phase 1: Create pure-stdlib `internal/cochange/` (`miner.go`, `score.go`, `miner_test.go`) with `MineIncremental` (`Delta.Reset`), `DirectionalProb`, bulk/ignored filtering, and shallow/non-git skip
+  - [ ] Phase 1: Bump `search.db` `v16 -> v17` (`git_cochange_files`, `git_cochange`, `git_cochange_state`) preserving all 6 behavioral tables and wire `reconcile.go` + `co_activity_hints.go` union merge
+  - [ ] Phase 1: Checkpoint (`go test -count=1 . && go test -race -count=1 ./internal/cochange ./internal/search`)
+  - [ ] Phase 2: Implement normalized HTTP route extractor (`internal/symgraph/boundary_routes.go`) with negative prose/comment corpus tests
+  - [ ] Phase 2: Implement env-var key & SQL-table extractor (`internal/symgraph/boundary_env_sql.go`) and Markdown/OpenAPI doc-reference extractor (`internal/symgraph/boundary_docs.go`), wired into `symbols_code.go` and `sym_graph.go`
+  - [ ] Phase 2: Checkpoint (`go test -count=1 . && go test -race -count=1 ./internal/symgraph`)
 
 ## Next
 
-- Phase 1 — `search.db` `v17` & Git Historical Co-Change Miner (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 2 parallel with Phase 2)
-- Phase 2 — Pure-Go Virtual Boundary & Doc-Link Extractors (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 2 parallel with Phase 1)
 - Phase 3 — Detached Continuous Re-Mapping (`fyr index --from-hook` & `fyr auto`) (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 3)
+- Phase 4 — Weighted `fyr ast --impact` / `--impact-diff`, `fyr graph --md`, & `fyr check` Route Drift (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 4)
+- Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 5)
 
 ## Backlog
 

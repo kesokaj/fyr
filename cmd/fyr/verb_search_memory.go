@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -286,6 +288,9 @@ func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Optio
 	o.BrainRefs = makeBrainRefs(cache, wd)
 	o.BrainRefsForDir = makeBrainRefsForDir(cache)
 	o.BrainReprime = makeBrainReprime()
+	if o.Hook != "" {
+		o.BrainReprime = makeBrainReprimeBounded()
+	}
 	o.BrainTurnContext = makeBrainTurnContext(cache)
 	o.BrainTurnContextCtx = makeBrainTurnContextCtx(cache)
 	o.BrainSpecBodies = makeBrainSpecBodies(cache)
@@ -293,6 +298,49 @@ func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Optio
 	o.SessionStartRetention = sessionStartRetention
 	o.SessionStartGC = sessionStartGC
 	return o
+}
+
+func makeBrainReprimeBounded() func(dir, home string) string {
+	return func(dir, home string) string {
+		if home == "" {
+			return ""
+		}
+		if _, err := os.Stat(brain.Path(home)); err != nil {
+			return ""
+		}
+		qctx, cancel := boundedBrainQueryCtx(context.Background())
+		defer cancel()
+		mem, plans, err := brain.ReprimeHookBounded(qctx, brain.Options{Home: home, Dir: dir}, brain.HookReadOnlyBusyTimeoutMS)
+		if err != nil {
+			return ""
+		}
+		return formatReprimeBoundedSections(mem, plans)
+	}
+}
+
+func formatReprimeBoundedSections(mem string, plans []brain.Record) string {
+	var parts []string
+	if trimmed := strings.TrimSpace(mem); trimmed != "" {
+		parts = append(parts, "# Re-primed Project Memory\n"+redact.Redact(trimmed))
+	}
+	if len(plans) > 0 {
+		parts = append(parts, formatReprimeOpenPlans(plans))
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func formatReprimeOpenPlans(plans []brain.Record) string {
+	lines := make([]string, 0, len(plans))
+	for _, p := range plans {
+		title := redact.Redact(strings.TrimSpace(p.Title))
+		ready := redact.Redact(summarizePlanReadyPhases(p.Body))
+		line := fmt.Sprintf("- %s: %s (%s)", p.ID, title, ready)
+		if active := summarizeActivePhaseAndNextBox(p.Body); active != "" {
+			line += " — " + active
+		}
+		lines = append(lines, line)
+	}
+	return "# Active Open Plans\n" + strings.Join(lines, "\n")
 }
 
 // runSearch serves `search`; it needs no harness tree, and a release-binary or

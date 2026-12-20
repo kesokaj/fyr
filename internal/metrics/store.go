@@ -265,6 +265,55 @@ func open(path string) (*Store, error) {
 	return s, nil
 }
 
+// HookReadOnlyBusyTimeoutMS caps hook-path read-only SQLite busy_timeout waits
+// on metrics.db so hooks fail open instead of stalling (ADR-030).
+const HookReadOnlyBusyTimeoutMS = 30
+
+// OpenReadOnlyBounded opens an existing metrics.db read-only with busy_timeout
+// capped at HookReadOnlyBusyTimeoutMS (<= 30 ms), bypassing the 10s openWait
+// retry loop and running zero migrations (ADR-030). Missing stores return
+// os.ErrNotExist.
+func OpenReadOnlyBounded(path string, busyTimeoutMS int) (*Store, error) {
+	if err := checkRegularMetricsReadOnly(path); err != nil {
+		return nil, err
+	}
+	if busyTimeoutMS <= 0 || busyTimeoutMS > HookReadOnlyBusyTimeoutMS {
+		busyTimeoutMS = HookReadOnlyBusyTimeoutMS
+	}
+	db, err := sql.Open("sqlite", sqliteutil.DSNReadOnlyWithBusyTimeout(path, busyTimeoutMS))
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	have, _, err := readSchemaVersion(db, path)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if have > len(migrations) {
+		_ = db.Close()
+		return nil, fmt.Errorf("metrics.db schema %d is newer than this binary (%d); update fyr: %w", have, len(migrations), ErrNewerSchema)
+	}
+	return &Store{db: db, path: path}, nil
+}
+
+func checkRegularMetricsReadOnly(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			if p == path {
+				return err
+			}
+		case err != nil:
+			return err
+		case !fi.Mode().IsRegular():
+			return fmt.Errorf("metrics: %s is not a regular file; refusing to open", filepath.Base(p))
+		}
+	}
+	return nil
+}
+
 // OpenMemory opens a transient in-memory schema-migrated Store for diskless dry-run previews.
 func OpenMemory() (*Store, error) {
 	db, err := sql.Open("sqlite", "file::memory:?_pragma=foreign_keys(0)")

@@ -216,3 +216,79 @@ func TestTempDBReadWriteAndUserVersion(t *testing.T) {
 		t.Fatal("UserVersion on closed db succeeded, want error")
 	}
 }
+
+func TestDSNReadOnlyWithBusyTimeout(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	tricky := filepath.Join(dir, "dir?a=1#frag%20", "ro.sqlite")
+	got := DSNReadOnlyWithBusyTimeout(tricky, 25)
+	u, err := url.Parse(got)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", got, err)
+	}
+	if u.Scheme != "file" {
+		t.Fatalf("scheme = %q, want file", u.Scheme)
+	}
+	if !strings.HasSuffix(u.Path, "dir?a=1#frag%20/ro.sqlite") {
+		t.Fatalf("decoded path = %q, lost special characters", u.Path)
+	}
+	for _, want := range []string{"mode=ro", "_pragma=busy_timeout(25)", "_pragma=query_only(ON)"} {
+		if !strings.Contains(u.RawQuery, want) {
+			t.Errorf("DSNReadOnlyWithBusyTimeout query %q missing %q", u.RawQuery, want)
+		}
+	}
+	if fb := DSNReadOnlyWithBusyTimeout(tricky, -1); !strings.Contains(fb, "_pragma=busy_timeout(10000)") {
+		t.Errorf("negative busyTimeoutMS fallback = %q, want 10000", fb)
+	}
+
+	p := filepath.Join(dir, "live.db")
+	rw, err := sql.Open("sqlite", DSNWithBusyTimeout(p, 50))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	if _, err := rw.Exec(`CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT); INSERT INTO kv VALUES ('x', '42')`); err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := sql.Open("sqlite", DSNReadOnlyWithBusyTimeout(p, 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	var val string
+	if err := ro.QueryRow(`SELECT v FROM kv WHERE k = 'x'`).Scan(&val); err != nil || val != "42" {
+		t.Fatalf("RO select = %q (%v), want 42", val, err)
+	}
+	if _, err := ro.Exec(`INSERT INTO kv VALUES ('y', '99')`); err == nil {
+		t.Fatal("RO DSN unexpectedly allowed INSERT")
+	}
+
+	// Switch lock connection to DELETE journal mode so BEGIN EXCLUSIVE truly
+	// blocks readers with SQLITE_BUSY and proves busy_timeout(20) bounds the wait.
+	if err := ro.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.Exec(`PRAGMA journal_mode=DELETE`); err != nil {
+		t.Fatalf("PRAGMA journal_mode=DELETE: %v", err)
+	}
+	ro2, err := sql.Open("sqlite", DSNReadOnlyWithBusyTimeout(p, 20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro2.Close()
+	if _, err := rw.Exec(`BEGIN EXCLUSIVE`); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = rw.Exec(`ROLLBACK`) }()
+	start := time.Now()
+	var ignored string
+	err = ro2.QueryRow(`SELECT v FROM kv WHERE k = 'x'`).Scan(&ignored)
+	elapsed := time.Since(start)
+	if !IsBusy(err) {
+		t.Fatalf("RO query under BEGIN EXCLUSIVE = %v, want SQLITE_BUSY", err)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("RO busy wait took %v, want bounded <= 200ms", elapsed)
+	}
+}

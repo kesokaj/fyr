@@ -11,6 +11,7 @@ import (
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/vet"
 )
 
@@ -23,25 +24,19 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 	}
 	st, root, err := d.OpenLedgerStore(dir)
 	if err != nil {
-		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
+		return handlePreInvocationOpenErr(d, dir, in, err)
 	}
 	ref := hookTimeoutStoreRefFromCtx(ctx)
-	if ref != nil {
-		ref.attach(st, root)
-	}
+	ref.attach(st, root)
 	ownSt := true
 	defer func() {
-		if ownSt && st != nil {
-			if ref != nil {
-				ref.release()
-			} else {
-				st.Close()
-			}
+		if ownSt {
+			releaseHookStore(ref, st)
 		}
 	}()
 	state, skip, err := CheckTurnOrMidTurnWithStore(ctx, d, st, in, rawPrompt)
 	if err != nil {
-		return nil, state, preInvocationSubagentInfo{}, false, "", err
+		return handlePreInvocationTurnErr(root, in, err)
 	}
 	if skip {
 		msg := buildMidTurnSkipMessageCtx(ctx, o, st, dir, root, in, state)
@@ -50,6 +45,53 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 	subInfo := resolvePreInvocationSubagentCtx(ctx, d, o.Home, st, state.ConversationID, rawPrompt)
 	ownSt = false
 	return &Scope{St: st, Projects: []string{root}}, state, subInfo, false, "", nil
+}
+
+func releaseHookStore(ref *hookTimeoutStoreRef, st *Store) {
+	if st == nil {
+		return
+	}
+	if ref != nil {
+		ref.release()
+		return
+	}
+	st.Close()
+}
+
+func handlePreInvocationOpenErr(d Deps, dir string, in HookInput, err error) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
+	if sqliteutil.IsBusy(err) || strings.Contains(strings.ToLower(err.Error()), "index busy") {
+		return degradedBusyPreInvocationScope(d, dir, in)
+	}
+	return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
+}
+
+func handlePreInvocationTurnErr(root string, in HookInput, err error) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
+	if !sqliteutil.IsBusy(err) {
+		return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
+	}
+	// Release the RW store via caller defer so downstream non-essential writes
+	// (vet_history, sentinels) are skipped cleanly instead of waiting again (ADR-030).
+	state := readledger.SessionState{
+		ConversationID: readledger.NormalizeConvID(in.ConversationID),
+		TurnCount:      max(1, in.InvocationNum+1),
+	}
+	return &Scope{St: nil, Projects: []string{root}}, state, preInvocationSubagentInfo{}, false, "", nil
+}
+
+func degradedBusyPreInvocationScope(d Deps, dir string, in HookInput) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
+	root := dir
+	if r, _, ok := guard.FindGitRootFast(dir); ok {
+		root = r
+	}
+	var st *Store
+	if d.OpenSliceReadOnlyStore != nil && d.ProjectDB != nil {
+		st = d.OpenSliceReadOnlyStore(d.ProjectDB(root))
+	}
+	state := readledger.SessionState{
+		ConversationID: readledger.NormalizeConvID(in.ConversationID),
+		TurnCount:      max(1, in.InvocationNum+1),
+	}
+	return &Scope{St: st, Projects: []string{root}}, state, preInvocationSubagentInfo{}, false, "", nil
 }
 
 func buildMidTurnSkipMessageCtx(ctx context.Context, o Options, st *Store, dir, root string, in HookInput, state readledger.SessionState) string {

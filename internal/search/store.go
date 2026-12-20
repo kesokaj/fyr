@@ -32,6 +32,10 @@ const schemaVersion = "16"
 // before the command refuses. A variable so tests can shorten it.
 var busyTimeoutMS = 10000
 
+// hookMaxBusyTimeoutMS caps hook-context SQLite busy_timeout waits (<= 40 ms)
+// so hooks degrade fail-open under write lock contention instead of timing out (ADR-030).
+const hookMaxBusyTimeoutMS = 30
+
 // nowFunc is the clock, replaceable in tests (garbage collection by age).
 var nowFunc = time.Now
 
@@ -88,7 +92,11 @@ func openSearchDSN(path string) string {
 }
 
 func openSearchDSNCtx(ctx context.Context, path string) string {
-	base := sqliteutil.DSNWithBusyTimeout(path, sqliteBusySliceMS(ctx))
+	return openSearchDSNWithBusyMS(path, sqliteBusySliceMS(ctx))
+}
+
+func openSearchDSNWithBusyMS(path string, busyMS int) string {
+	base := sqliteutil.DSNWithBusyTimeout(path, busyMS)
 	fi, err := os.Lstat(path)
 	if err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
 		return base
@@ -119,10 +127,45 @@ func effectiveBusyTimeoutMS(ctx context.Context) int {
 
 func sqliteBusySliceMS(ctx context.Context) int {
 	ms := effectiveBusyTimeoutMS(ctx)
-	if ctx != nil && ctx.Done() != nil && (ms < 0 || ms > 50) {
-		return 50
+	if ctx != nil && ctx.Done() != nil && (ms < 0 || ms > hookMaxBusyTimeoutMS) {
+		return hookMaxBusyTimeoutMS
 	}
 	return ms
+}
+
+// openStoreBoundedCtx opens search.db for hook-context callers with SQLite
+// busy_timeout capped at hookMaxBusyTimeoutMS (<= 40 ms) and zero 10s retry
+// loop, without artificially truncating cold DDL creation under -race (ADR-030).
+func openStoreBoundedCtx(ctx context.Context, path string) (*store, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	busyMS := min(hookMaxBusyTimeoutMS, sqliteBusySliceMS(ctx))
+	if busyMS < 1 {
+		busyMS = hookMaxBusyTimeoutMS
+	}
+	s, err := tryOpenSearchWithBusyMS(ctx, path, busyMS)
+	if err == nil {
+		return s, nil
+	}
+	var stale staleSchemaError
+	if !isUnreadable(err) && !errors.As(err, &stale) {
+		if isBusy(err) {
+			return nil, errBusy
+		}
+		return nil, fmt.Errorf("search: %s: %w", path, err)
+	}
+	if err := removeDB(path); err != nil {
+		return nil, fmt.Errorf("search: removing the unreadable index %s: %w", path, err)
+	}
+	s, err = tryOpenSearchWithBusyMS(ctx, path, busyMS)
+	if err != nil {
+		if isBusy(err) {
+			return nil, errBusy
+		}
+		return nil, fmt.Errorf("search: %s: %w", path, err)
+	}
+	return s, nil
 }
 
 // IsBusy reports whether err is SQLite's busy or locked answer.
@@ -320,6 +363,10 @@ func tryOpen(path string) (*store, error) {
 }
 
 func tryOpenSearchCtx(ctx context.Context, path string) (*store, error) {
+	return tryOpenSearchWithBusyMS(ctx, path, sqliteBusySliceMS(ctx))
+}
+
+func tryOpenSearchWithBusyMS(ctx context.Context, path string, busyMS int) (*store, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -333,7 +380,7 @@ func tryOpenSearchCtx(ctx context.Context, path string) (*store, error) {
 	if err := prepareFiles(path); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", openSearchDSNCtx(ctx, path))
+	db, err := sql.Open("sqlite", openSearchDSNWithBusyMS(path, busyMS))
 	if err != nil {
 		return nil, err
 	}

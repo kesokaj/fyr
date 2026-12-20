@@ -3,6 +3,7 @@ package search
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/hooks"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
@@ -898,6 +900,110 @@ func TestPreInvocationPivotSeedingDeadline(t *testing.T) {
 		_, _ = hooks.BuildVetSliceCtx(normalCtx, fbDeps, fbScope, opts, prompt, SessionState{TurnCount: 1}, true)
 		if !regCalled.Load() {
 			t.Fatalf("RegisterCapsulePivotsWithHome should run under normal deadline")
+		}
+	})
+}
+
+func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
+	dir := setupHookRepo(t)
+	home := t.TempDir()
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+
+	// Hold an external BEGIN IMMEDIATE write lock on search.db to simulate
+	// concurrent indexer or sibling-hook contention (ADR-030).
+	lockDB, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(projectDB(dir), 50))
+	if err != nil {
+		t.Fatalf("open lockDB: %v", err)
+	}
+	defer lockDB.Close()
+	if _, err := lockDB.Exec(`BEGIN IMMEDIATE`); err != nil {
+		t.Fatalf("BEGIN IMMEDIATE: %v", err)
+	}
+	defer func() { _, _ = lockDB.Exec(`ROLLBACK`) }()
+
+	const testDeadline = 120 * time.Millisecond
+
+	t.Run("pre_invocation_degrades_fail_open_within_deadline", func(t *testing.T) {
+		inJSON, _ := json.Marshal(map[string]any{
+			"conversationId": "conv-busy-preinv",
+			"workspacePaths": []string{dir},
+			"invocationNum":  0,
+			"lastUserInput":  "Investigate ReconcileProjectIndex in service.go",
+		})
+		var out bytes.Buffer
+		start := time.Now()
+		err := Search(Options{
+			Dir:          dir,
+			Home:         home,
+			Hook:         "pre-invocation",
+			HookIn:       bytes.NewReader(inJSON),
+			hookDeadline: testDeadline,
+			BrainTurnContextCtx: func(ctx context.Context, d, h, prompt string, files []string) TurnBrainContext {
+				return TurnBrainContext{
+					ADRs: []MatchedRecord{{ID: "ADR-030", Kind: "adr", Status: "accepted", Title: "Bounded hook SQLite lock waits"}},
+				}
+			},
+		}, &out)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("PreInvocation under held write lock err = %v", err)
+		}
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("PreInvocation took %v under held BEGIN IMMEDIATE lock, want bounded degradation", elapsed)
+		}
+		var resp PreInvocationOutput
+		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		if len(resp.InjectSteps) != 1 || resp.InjectSteps[0].SystemMessage == nil {
+			t.Fatalf("expected degraded read-only enrichment (not empty timeout fallback), got %+v (elapsed=%v)", resp, elapsed)
+		}
+		sysMsg := resp.InjectSteps[0].SystemMessage.SystemMessage
+		if !strings.Contains(sysMsg, "ADR-030") {
+			t.Errorf("degraded PreInvocation missing ADR-030 enrichment:\n%s", sysMsg)
+		}
+		if strings.Contains(sysMsg, "STORE_DEGRADED") {
+			t.Errorf("degraded PreInvocation emitted STORE_DEGRADED instead of fail-open enrichment:\n%s", sysMsg)
+		}
+	})
+
+	t.Run("pre_tool_use_degrades_fail_open_within_deadline", func(t *testing.T) {
+		inJSON, _ := json.Marshal(map[string]any{
+			"conversationId": "conv-busy-pretool",
+			"workspacePaths": []string{dir},
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{
+					"Path":      filepath.Join(dir, "service.go"),
+					"StartLine": 1,
+					"EndLine":   10,
+				},
+			},
+		})
+		var out bytes.Buffer
+		start := time.Now()
+		err := Search(Options{
+			Dir:          dir,
+			Home:         home,
+			Hook:         "pre-tool-use",
+			HookIn:       bytes.NewReader(inJSON),
+			hookDeadline: testDeadline,
+		}, &out)
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("PreToolUse under held write lock err = %v", err)
+		}
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("PreToolUse took %v under held BEGIN IMMEDIATE lock, want bounded degradation", elapsed)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		if dec.Decision != "allow" {
+			t.Fatalf("PreToolUse decision = %q, want allow (reason=%q)", dec.Decision, dec.Reason)
 		}
 	})
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"io"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/symgraph"
 	"github.com/kesokaj/fyr/internal/trail"
 	"github.com/kesokaj/fyr/internal/vet"
@@ -152,7 +152,7 @@ func fillHookStoreDeps(d *hooks.Deps) {
 		return wrapHookStore(st), err
 	}
 	d.OpenLedgerStore = func(dir string) (*hooks.Store, string, error) {
-		st, root, err := openLedgerStore(dir)
+		st, root, err := openLedgerStoreBounded(dir)
 		return wrapHookStore(st), root, err
 	}
 	d.OpenSessionLedgerStore = func(sessionDir, home string) (*hooks.Store, string, error) {
@@ -277,16 +277,7 @@ func openShortTimeoutStoreCtx(ctx context.Context, path string) *store {
 	if ctx.Err() != nil || os.MkdirAll(filepath.Dir(path), 0o700) != nil || prepareFiles(path) != nil {
 		return nil
 	}
-	absPath := path
-	if abs, err := filepath.Abs(path); err == nil {
-		absPath = abs
-	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(absPath),
-		RawQuery: "_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(25)&_pragma=foreign_keys(0)",
-	}
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteutil.DSNWithBusyTimeout(path, 25))
 	if err != nil {
 		return nil
 	}
@@ -296,7 +287,7 @@ func openShortTimeoutStoreCtx(ctx context.Context, path string) *store {
 	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err == nil && v == schemaVersion {
 		return s
 	}
-	if ctx.Err() != nil || s.ensureSchema() != nil {
+	if ctx.Err() != nil || s.ensureSchemaCtx(ctx) != nil {
 		_ = db.Close()
 		return nil
 	}
@@ -307,16 +298,7 @@ func openSliceReadOnlyStore(path string) *store {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	absPath := path
-	if abs, err := filepath.Abs(path); err == nil {
-		absPath = abs
-	}
-	u := url.URL{
-		Scheme:   "file",
-		Path:     filepath.ToSlash(absPath),
-		RawQuery: "mode=ro&_pragma=busy_timeout(15)&_pragma=foreign_keys(0)",
-	}
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteutil.DSNReadOnlyWithBusyTimeout(path, 15))
 	if err != nil {
 		return nil
 	}

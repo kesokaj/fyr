@@ -13,6 +13,7 @@ import (
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/sqliteutil"
 	"github.com/kesokaj/fyr/internal/trail"
 	"github.com/kesokaj/fyr/internal/vet"
 )
@@ -256,7 +257,9 @@ func recordPreInvocationTimeoutBestEffort(tctx context.Context, d Deps, o Option
 	cleanPrompt := strings.TrimSpace(strings.TrimPrefix(rawPrompt, "!"))
 	stampedTurn := stampPreInvocationFallbackCtx(tctx, d, st, convID, m.input, rawPrompt)
 	var maxTurn int
-	_ = st.SQLDB.QueryRowContext(tctx, `SELECT COALESCE(MAX(turn_num), 0) FROM vet_history WHERE conversation_id = ?`, convID).Scan(&maxTurn)
+	if err := st.SQLDB.QueryRowContext(tctx, `SELECT COALESCE(MAX(turn_num), 0) FROM vet_history WHERE conversation_id = ?`, convID).Scan(&maxTurn); err != nil && sqliteutil.IsBusy(err) {
+		return
+	}
 	if tctx.Err() != nil {
 		return
 	}

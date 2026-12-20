@@ -24,7 +24,7 @@ func markPreWriteInLedger(dir, conversationID, resolvedPath string) error {
 	if resolvedPath == "" {
 		return nil
 	}
-	st, _, err := openLedgerStore(dir)
+	st, _, err := openLedgerStoreBounded(dir)
 	if err != nil {
 		return err
 	}
@@ -45,7 +45,7 @@ func markPreWriteInLedger(dir, conversationID, resolvedPath string) error {
 // on the Stop hook and increments co_read and co_modified pairs in co_activity
 // at most once per conversation within the 24h sentinel window.
 func RecordStopCoActivity(dir, conversationID string) error {
-	st, root, err := openLedgerStore(dir)
+	st, root, err := openLedgerStoreBounded(dir)
 	if err != nil {
 		return err
 	}
