@@ -556,7 +556,7 @@ func IsProtectedConfigEntry(name string) bool {
 	}
 	switch name {
 	case "auto", "auto.json", "retention", "retention.json", "continuation",
-		"continuation.json", "gc", ConfigFile, "models-policy.json", "state.json",
+		"continuation.json", "gc", ConfigFile, "models-policy.json", "models-overrides.json", "state.json",
 		"no-hooks", "no-gc", "coordinator-only", KeepFile:
 		return true
 	default:

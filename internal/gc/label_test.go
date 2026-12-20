@@ -434,7 +434,7 @@ func TestGCProtectedAllowlists(t *testing.T) {
 		"search.db", "search.db-shm",
 		"auto", "auto.json", "retention", "retention.json",
 		"continuation", "continuation.json", "gc",
-		"gc.json", "models-policy.json", "state.json",
+		"gc.json", "models-policy.json", "models-overrides.json", "state.json",
 		"no-hooks", "no-gc", "coordinator-only",
 		".fyr-keep", "foo.json.fyr-keep",
 	}

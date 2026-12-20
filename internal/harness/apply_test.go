@@ -27,6 +27,11 @@ func TestUninstallKeepsModelsPolicy(t *testing.T) {
 	if err := os.WriteFile(policyPath, []byte(wantBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	overridesPath := filepath.Join(home, StateDir, "models-overrides.json")
+	wantOverridesBody := "{\"models\":{\"gemini-helium\":{\"tier\":\"flash\",\"avoid_for\":[]}}}\n"
+	if err := os.WriteFile(overridesPath, []byte(wantOverridesBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	out.Reset()
 	if err := Uninstall(home, true, &out); err != nil {
@@ -34,6 +39,9 @@ func TestUninstallKeepsModelsPolicy(t *testing.T) {
 	}
 	if _, err := os.Stat(policyPath); err != nil {
 		t.Fatalf("dry-run uninstall removed models-policy.json: %v", err)
+	}
+	if _, err := os.Stat(overridesPath); err != nil {
+		t.Fatalf("dry-run uninstall removed models-overrides.json: %v", err)
 	}
 
 	out.Reset()
@@ -47,15 +55,24 @@ func TestUninstallKeepsModelsPolicy(t *testing.T) {
 		t.Errorf("state.json survived uninstall: err=%v", err)
 	}
 
-	info, err := os.Lstat(policyPath)
-	if err != nil {
-		t.Fatalf("models-policy.json did not survive uninstall: %v", err)
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-		t.Errorf("models-policy.json mode = %v, want regular 0600", info.Mode())
-	}
-	gotBody, err := os.ReadFile(policyPath)
-	if err != nil || string(gotBody) != wantBody {
-		t.Errorf("models-policy.json content = %q (err=%v), want %q", string(gotBody), err, wantBody)
+	for _, tc := range []struct {
+		name string
+		path string
+		want string
+	}{
+		{"models-policy.json", policyPath, wantBody},
+		{"models-overrides.json", overridesPath, wantOverridesBody},
+	} {
+		info, err := os.Lstat(tc.path)
+		if err != nil {
+			t.Fatalf("%s did not survive uninstall: %v", tc.name, err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, want regular 0600", tc.name, info.Mode())
+		}
+		gotBody, err := os.ReadFile(tc.path)
+		if err != nil || string(gotBody) != tc.want {
+			t.Errorf("%s content = %q (err=%v), want %q", tc.name, string(gotBody), err, tc.want)
+		}
 	}
 }
