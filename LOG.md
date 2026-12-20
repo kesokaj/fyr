@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 16:17 · [release] Released v11.10.0 — 4-layer model metadata & 24h Rank feed, Wave 1–4 security/workflow/skill hardening, and ADR-029 go 1.24.4 pin (CHANGE-2026-12-20-1617-release-v11-10-0)
 - 15:17 · [session] Resolve v11.10.0 release-gate blocking and medium findings (HANDOFF-2026-12-20-1517-release-v11-10-0-review-fixes)
 - 13:45 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed complete, ready for v11.10.0 release (HANDOFF-2026-12-20-1344-models-rank-feed-complete)
 - 13:16 · [session] Handoff — 2026-12-20 — Models metadata & Rank feed Round 1 review fixes verified (HANDOFF-2026-12-20-1315-models-rank-feed-r1-fixes-verified)

@@ -10,11 +10,10 @@
 
 ## Next
 
-- Operator runs `/fyr-release v11.10.0` (human turn only)
-
 ## Backlog
 
 - 2026-12-20 · Fix `BUG-006`: `work_waves` evidence dropped on bare-stem joins (`mergeStemEvidence`) and excluded from `DecayedRuns`/`BuilderEvidence` (`accumulateWaveModelEvidence`), source: `BUG-006`
+- 2026-12-20 · Clean up `v11.10.0` non-blocking release-gate advisories & low nits: sync stale `[40%..60%]` context-knee wording (`TDD.md:195`, `docs/glossary.md:27`, `features/{dream-and-auto,metrics-and-reports,workflows-and-build-control}.md`, `SPEC-fyr-model-routing-policy`), add `features/{dream-and-auto,eval-and-isolation}.md` Rank/offline notes, rename `TestRootEnvStripsAntigravityVars`, and address shard 1–5 low hardening/cleanup nits (`drafts.go` quote control chars, `hook_stop_lock.go` `O_NOFOLLOW|O_NONBLOCK` + `verify.lock` GC protection, `verify_lock.go` `os.Root`/`SameFile`, `skill_load.go` budget off-by-one, `judge_contracts.go` prefix trim, `ledger.go` minor cleanup, `TDD.md:306` duplicate word), source: `REVIEW-2026-12-20-1616-release-v11-10-0`
 
 ## Auto / Proposals
 
