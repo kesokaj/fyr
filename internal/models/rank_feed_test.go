@@ -234,6 +234,63 @@ func TestRankCacheSaveLoadSymlinkOversizedAndLookup(t *testing.T) {
 	if _, _, err := LoadRankCache(bigHome); err == nil {
 		t.Fatalf("LoadRankCache accepted >4 MiB file")
 	}
+
+	// Group/world-readable (0644) rank cache refused by LoadRankCache.
+	permHome := t.TempDir()
+	if err := SaveRankCache(permHome, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(RankCachePath(permHome), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadRankCache(permHome); err == nil {
+		t.Fatalf("LoadRankCache accepted 0644 cache file")
+	}
+
+	// Symlinked state dir (.config/fyr) refused by LoadRankCache & SaveRankCache.
+	symDirHome := t.TempDir()
+	realState := t.TempDir()
+	if err := os.WriteFile(filepath.Join(realState, RankCacheFileName), []byte(`{"schema_version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symDirHome, ".config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realState, filepath.Dir(RankCachePath(symDirHome))); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadRankCache(symDirHome); err == nil {
+		t.Fatalf("LoadRankCache accepted symlinked state dir")
+	}
+	if err := SaveRankCache(symDirHome, want); err == nil {
+		t.Fatalf("SaveRankCache accepted symlinked state dir")
+	}
+
+	// SaveRankCache refuses payloads that exceed 4 MiB even when compact.
+	if err := SaveRankCache(t.TempDir(), RankCache{
+		SchemaVersion: 1,
+		Source:        DefaultRankBaseURL,
+		LastError:     strings.Repeat("x", RankFeedMaxBodyBytes+64),
+	}); err == nil {
+		t.Fatalf("SaveRankCache accepted >4 MiB payload")
+	}
+
+	// LoadRankCache sanitizes control chars via rankPrintable.
+	ctlHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(RankCachePath(ctlHome)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctlPayload := `{"schema_version":1,"source":"https://llmleaderboard.com","last_error":"bad\u001b[31merr","models":{"m1":{"model_id":"m1","coding_prior_source":"rank:v1\n(4/4)"}}}`
+	if err := os.WriteFile(RankCachePath(ctlHome), []byte(ctlPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctlGot, ok, err := LoadRankCache(ctlHome)
+	if err != nil || !ok {
+		t.Fatalf("LoadRankCache control-char fixture: ok=%v err=%v", ok, err)
+	}
+	if strings.Contains(ctlGot.LastError, "\x1b") || strings.Contains(ctlGot.Models["m1"].CodingPriorSource, "\n") {
+		t.Fatalf("LoadRankCache did not sanitize control chars: err=%q src=%q", ctlGot.LastError, ctlGot.Models["m1"].CodingPriorSource)
+	}
 }
 
 func TestRankCacheDueAndBackoff(t *testing.T) {
@@ -534,6 +591,22 @@ func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
 		{"non-loopback http baseURL refused", func(t *testing.T) (string, *http.Client) {
 			return "http://llmleaderboard.com", nil
 		}},
+		{"double-slash subscriptions redirect refused", func(t *testing.T) (string, *http.Client) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, srv.URL+"//api/subscriptions", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
+		{"arbitrary same-host path redirect refused", func(t *testing.T) (string, *http.Client) {
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, srv.URL+"/r1", http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			return srv.URL, nil
+		}},
 	}
 
 	for _, tc := range cases {
@@ -565,6 +638,23 @@ func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
 		})
 	}
 
+	t.Run("baseURL with userinfo redacts credentials on error and source", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		got, attempted, err := RefreshRankFeedIfDue(context.Background(), home, RankFeedOptions{
+			BaseURL: "https://secretuser:secretpass@llmleaderboard.com",
+			Now:     func() time.Time { return now },
+		})
+		if err == nil || !attempted {
+			t.Fatalf("expected userinfo baseURL refusal, got attempted=%v err=%v", attempted, err)
+		}
+		for _, field := range []string{err.Error(), got.LastError, got.Source} {
+			if strings.Contains(field, "secretuser") || strings.Contains(field, "secretpass") {
+				t.Fatalf("credential leaked into %q", field)
+			}
+		}
+	})
+
 	t.Run("same-host 2-hop redirect succeeds", func(t *testing.T) {
 		t.Parallel()
 		home := t.TempDir()
@@ -572,12 +662,17 @@ func TestRankFeedFailOpenAndRedirectSecurity(t *testing.T) {
 		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch r.URL.Path {
 			case "/api/changes":
-				http.Redirect(w, r, srv.URL+"/r1", http.StatusFound)
-			case "/r1":
-				http.Redirect(w, r, srv.URL+"/r2", http.StatusFound)
-			case "/r2":
-				w.Header().Set("ETag", `"redir-ok"`)
-				_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+				switch r.URL.Query().Get("hop") {
+				case "":
+					http.Redirect(w, r, srv.URL+"/api/changes/?hop=1", http.StatusFound)
+				case "2":
+					w.Header().Set("ETag", `"redir-ok"`)
+					_, _ = w.Write([]byte(`{"schemaVersion":1}`))
+				default:
+					http.NotFound(w, r)
+				}
+			case "/api/changes/":
+				http.Redirect(w, r, srv.URL+"/api/changes?hop=2", http.StatusFound)
 			case "/api/models/comparison":
 				_ = json.NewEncoder(w).Encode(map[string]any{"models": []any{}})
 			case "/api/rank-index":

@@ -394,6 +394,8 @@ func TestOverridesStrictJSONRefusals(t *testing.T) {
 		{"duplicate_model_key", `{"models":{"gemini-helium":{"tier":"flash"},"gemini-helium":{"tier":"pro"}}}`},
 		{"duplicate_normalized_key", `{"models":{"Gemini-Helium":{"tier":"flash"},"models/gemini-helium":{"tier":"pro"}}}`},
 		{"duplicate_field_key", `{"models":{"gemini-helium":{"tier":"flash","tier":"pro"}}}`},
+		{"case_folded_duplicate_field_key", `{"models":{"gemini-helium":{"class":"frontier","Class":"fast"}}}`},
+		{"case_folded_duplicate_model_key", `{"models":{"Gemini-Helium":{"class":"frontier"},"gemini-helium":{"class":"fast"}}}`},
 		{"null_models", `{"models":null}`},
 		{"null_tier", `{"models":{"gemini-helium":{"tier":null}}}`},
 		{"null_avoid_for", `{"models":{"gemini-helium":{"avoid_for":null}}}`},

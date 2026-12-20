@@ -257,10 +257,14 @@ func policyStepStateRoot(cur *os.Root, part string, create bool) (*os.Root, erro
 }
 
 func policyWriteLocked(root *os.Root, fullTarget string, data []byte) error {
-	if err := policyCheckTargetInRoot(root, fullTarget); err != nil {
+	return stateWriteFileInRoot(root, policyFileName, fullTarget, data)
+}
+
+func stateWriteFileInRoot(root *os.Root, name, fullTarget string, data []byte) error {
+	if err := stateCheckTargetInRoot(root, name, fullTarget); err != nil {
 		return err
 	}
-	tmp, tmpName, err := policyCreateTempInRoot(root)
+	tmp, tmpName, err := stateCreateTempInRoot(root, name)
 	if err != nil {
 		return err
 	}
@@ -272,7 +276,7 @@ func policyWriteLocked(root *os.Root, fullTarget string, data []byte) error {
 		_ = root.Remove(tmpName)
 		return err
 	}
-	if err := policyCheckTargetInRoot(root, fullTarget); err != nil {
+	if err := stateCheckTargetInRoot(root, name, fullTarget); err != nil {
 		_ = root.Remove(tmpName)
 		return err
 	}
@@ -283,8 +287,8 @@ func policyWriteLocked(root *os.Root, fullTarget string, data []byte) error {
 	return nil
 }
 
-func policyCheckTargetInRoot(root *os.Root, fullTarget string) error {
-	st, err := root.Lstat(policyFileName)
+func stateCheckTargetInRoot(root *os.Root, name, fullTarget string) error {
+	st, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -300,13 +304,13 @@ func policyCheckTargetInRoot(root *os.Root, fullTarget string) error {
 	return nil
 }
 
-func policyCreateTempInRoot(root *os.Root) (*os.File, string, error) {
+func stateCreateTempInRoot(root *os.Root, baseName string) (*os.File, string, error) {
 	var buf [8]byte
 	for range 8 {
 		if _, err := rand.Read(buf[:]); err != nil {
 			return nil, "", err
 		}
-		name := policyFileName + "." + hex.EncodeToString(buf[:]) + ".tmp"
+		name := baseName + "." + hex.EncodeToString(buf[:]) + ".tmp"
 		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if errors.Is(err, fs.ErrExist) {
 			continue
@@ -316,7 +320,7 @@ func policyCreateTempInRoot(root *os.Root) (*os.File, string, error) {
 		}
 		return f, name, nil
 	}
-	return nil, "", errors.New("could not allocate temporary policy file")
+	return nil, "", fmt.Errorf("could not allocate temporary file for %s", baseName)
 }
 
 func policyFlushTemp(tmp *os.File, data []byte) error {

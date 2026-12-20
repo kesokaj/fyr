@@ -292,19 +292,6 @@ func TestCuratedDefaults(t *testing.T) {
 		}
 	}
 
-	for tier, want := range map[string]string{
-		"pro":     "frontier",
-		"flash":   "fast",
-		"light":   "light",
-		"unknown": "unknown",
-		"":        "unknown",
-		"bogus":   "unknown",
-	} {
-		if got := DisplayClassForTier(tier); got != want {
-			t.Errorf("DisplayClassForTier(%q) = %q, want %q", tier, got, want)
-		}
-	}
-
 	// Lossless profile application when metadata is already resolved.
 	priorVal := 0.81
 	resolved := CatalogEntry{

@@ -30,7 +30,7 @@ Three local guardrails protect updates and removals:
 
 1. **Dirty checkout refusal:** `fyr update` refuses git checkouts with uncommitted tracked or untracked changes. Run `fyr install` to deploy local edits.
 2. **Read-only update check:** `fyr update --check` exits `2` when behind without writing files or binaries.
-3. **Store-preserving uninstall:** `fyr uninstall` removes only manifest-tracked files and background timers. It keeps `brain.db`, `metrics.db`, `auto.json`, `auto/`, `retention.json`, `retention/`, `continuation.json`, `continuation/`, `gc.json`, `gc/`, `models-policy.json`, and `audit/`.
+3. **Store-preserving uninstall:** `fyr uninstall` removes only manifest-tracked files and background timers. It keeps `brain.db`, `metrics.db`, `auto.json`, `auto/`, `retention.json`, `retention/`, `continuation.json`, `continuation/`, `gc.json`, `gc/`, `models-policy.json`, `models-overrides.json`, and `audit/`.
 
 ## Customizing for your stack
 

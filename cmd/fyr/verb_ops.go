@@ -495,7 +495,11 @@ func rebuildWarmCatalog(ctx context.Context, home string, o *modelsOpts, cat mod
 			}
 		}
 	}
-	return models.RebuildCatalogWithEvidenceAndPolicy(now, cat, ev, pol), nil
+	opts, err := loadLocalCatalogOptions(home, nil)
+	if err != nil {
+		return models.Catalog{}, err
+	}
+	return models.RebuildCatalogWithOptions(now, cat, ev, pol, opts)
 }
 
 func persistWarmRankCatalog(home string, now time.Time, cat models.Catalog, ev map[string]models.ModelEvidence, pol *models.Policy, rc *models.RankCache) (models.Catalog, error) {

@@ -96,31 +96,26 @@ func RankCachePath(home string) string {
 	return filepath.Join(home, harness.StateDir, RankCacheFileName)
 }
 
-// LoadRankCache reads <home>/.config/fyr/models-rank-cache.json if present,
-// refusing symlinks, non-regular files, and payloads exceeding 4 MiB.
+// LoadRankCache reads <home>/.config/fyr/models-rank-cache.json via os.Root
+// confinement if present, refusing symlinks (including intermediate directory
+// hops), non-regular files, group/world-accessible permissions, and payloads
+// exceeding 4 MiB.
 func LoadRankCache(home string) (RankCache, bool, error) {
 	if strings.TrimSpace(home) == "" {
 		return RankCache{}, false, nil
 	}
-	home = filepath.Clean(strings.TrimSpace(home))
-	if err := CheckHomeDir(home); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return RankCache{}, false, err
-	}
-	p := RankCachePath(home)
-	st, err := os.Lstat(p)
+	root, err := policyOpenStateRoot(home, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return RankCache{}, false, nil
 	}
 	if err != nil {
 		return RankCache{}, false, err
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return RankCache{}, false, fmt.Errorf("rank cache %s is not a regular file", p)
+	defer root.Close()
+	data, err := readRankCacheInRoot(root, RankCachePath(home), RankFeedMaxBodyBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return RankCache{}, false, nil
 	}
-	if st.Size() > RankFeedMaxBodyBytes {
-		return RankCache{}, false, fmt.Errorf("rank cache %s exceeds 4 MiB", p)
-	}
-	data, err := readRankCacheFile(p, st, RankFeedMaxBodyBytes)
 	if err != nil {
 		return RankCache{}, false, err
 	}
@@ -128,11 +123,12 @@ func LoadRankCache(home string) (RankCache, bool, error) {
 	if err := json.Unmarshal(data, &cache); err != nil {
 		return RankCache{}, false, err
 	}
+	sanitizeRankCache(&cache)
 	return cache, true, nil
 }
 
-func readRankCacheFile(path string, lstatInfo os.FileInfo, maxBytes int64) ([]byte, error) {
-	f, err := os.Open(path)
+func readRankCacheInRoot(root *os.Root, fullPath string, maxBytes int64) ([]byte, error) {
+	f, err := policyOpenRegularInRoot(root, RankCacheFileName, fullPath)
 	if err != nil {
 		return nil, err
 	}
@@ -141,58 +137,82 @@ func readRankCacheFile(path string, lstatInfo os.FileInfo, maxBytes int64) ([]by
 	if err != nil {
 		return nil, err
 	}
-	if !fi.Mode().IsRegular() || !os.SameFile(lstatInfo, fi) {
-		return nil, fmt.Errorf("rank cache %s changed or is not a regular file", path)
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return nil, fmt.Errorf("rank cache %s has insecure permissions %04o (want 0600)", fullPath, perm)
+	}
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("rank cache %s exceeds %d bytes", fullPath, maxBytes)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("rank cache %s exceeds %d bytes", path, maxBytes)
+		return nil, fmt.Errorf("rank cache %s exceeds %d bytes", fullPath, maxBytes)
 	}
 	return data, nil
 }
 
-// SaveRankCache writes c atomically (0600) to <home>/.config/fyr/models-rank-cache.json,
-// refusing symlinks on home, state directories, and target file.
+func sanitizeRankCache(c *RankCache) {
+	c.Source = rankPrintable(c.Source)
+	c.ETag = rankPrintable(c.ETag)
+	c.LastCheckedAt = rankPrintable(c.LastCheckedAt)
+	c.LastAttemptedAt = rankPrintable(c.LastAttemptedAt)
+	c.LastError = rankPrintable(c.LastError)
+	c.RankIndexVersion = rankPrintable(c.RankIndexVersion)
+	c.RankIndexCalculatedAt = rankPrintable(c.RankIndexCalculatedAt)
+	for k, snap := range c.Models {
+		snap.ModelID = rankPrintable(snap.ModelID)
+		snap.CreatorID = rankPrintable(snap.CreatorID)
+		snap.HostingProviderID = rankPrintable(snap.HostingProviderID)
+		snap.Provider = rankPrintable(snap.Provider)
+		snap.KnowledgeCutoff = rankPrintable(snap.KnowledgeCutoff)
+		snap.IndexStatus = rankPrintable(snap.IndexStatus)
+		snap.CodingPriorSource = rankPrintable(snap.CodingPriorSource)
+		c.Models[k] = snap
+	}
+}
+
+func marshalRankCacheBounded(c RankCache) ([]byte, error) {
+	data, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	if len(data) <= RankFeedMaxBodyBytes {
+		return data, nil
+	}
+	data, err = json.Marshal(c)
+	if err != nil {
+		return nil, err
+	}
+	data = append(data, '\n')
+	if len(data) > RankFeedMaxBodyBytes {
+		return nil, fmt.Errorf("rank cache exceeds %d bytes", RankFeedMaxBodyBytes)
+	}
+	return data, nil
+}
+
+// SaveRankCache writes c atomically (0600, <= 4 MiB, fsynced) to
+// <home>/.config/fyr/models-rank-cache.json via os.Root confinement, refusing
+// symlinks on home, state directories, and target file.
 func SaveRankCache(home string, c RankCache) error {
 	if strings.TrimSpace(home) == "" {
 		return errors.New("save rank cache: empty home")
 	}
-	home = filepath.Clean(strings.TrimSpace(home))
-	if err := ensureHomeDirSafe(home); err != nil {
-		return err
-	}
-	target := RankCachePath(home)
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing non-directory state path %s", dir)
-	}
-	if st, err := os.Lstat(target); err == nil {
-		if st.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing symlink %s", target)
-		}
-		if !st.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular %s", target)
-		}
-	}
 	if c.SchemaVersion == 0 {
 		c.SchemaVersion = rankCacheSchemaVersion
 	}
-	data, err := json.MarshalIndent(c, "", "  ")
+	data, err := marshalRankCacheBounded(c)
 	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	tmp, err := os.CreateTemp(dir, RankCacheFileName+".*.tmp")
+	root, err := policyOpenStateRoot(home, true)
 	if err != nil {
 		return err
 	}
-	return writeTempAndRename(tmp, data, target)
+	defer root.Close()
+	return stateWriteFileInRoot(root, RankCacheFileName, RankCachePath(home), data)
 }
 
 // RankFeedDue reports whether the Rank feed should be checked at now.

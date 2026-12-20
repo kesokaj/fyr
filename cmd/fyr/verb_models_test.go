@@ -948,6 +948,41 @@ func TestVerbModelsRankFeedAndOfflineCLI(t *testing.T) {
 		t.Fatalf("override precedence lost across --refresh: %+v", novaOv)
 	}
 
+	// 10b. Warm-cache --offline honors live models-overrides.json edits and fails closed on invalid/0644 overrides.
+	hitsWarm := st.totalHits.Load()
+	warmOvJSON := `{"models":{"gemini-5-nova-high":{"class":"frontier","context_window":320000,"external_prior":0.91}}}`
+	if err := os.WriteFile(ovPath, []byte(warmOvJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"models", "--offline", "--json", "--home", home}, &out); err != nil {
+		t.Fatalf("warm --offline with updated override: %v\n%s", err, out.String())
+	}
+	if st.totalHits.Load() != hitsWarm {
+		t.Fatalf("warm --offline made HTTP hits")
+	}
+	var warmCat models.Catalog
+	if err := json.Unmarshal(out.Bytes(), &warmCat); err != nil {
+		t.Fatalf("unmarshal warm override catalog: %v", err)
+	}
+	novaWarm := findCatalogEntryByID(t, warmCat.Entries, "gemini-5-nova-high")
+	if novaWarm.MetadataSource != "override" || novaWarm.Class != "frontier" || novaWarm.ContextWindow != 320000 || novaWarm.ExternalPrior == nil || *novaWarm.ExternalPrior != 0.91 {
+		t.Fatalf("warm --offline ignored live override edit: %+v", novaWarm)
+	}
+	if err := os.Chmod(ovPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := exitOf(run([]string{"models", "--offline", "--home", home}, &out)); code != 1 {
+		t.Fatalf("warm --offline with 0644 models-overrides.json: exit=%d, want 1", code)
+	}
+	if err := os.WriteFile(ovPath, []byte(ovJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(ovPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	// 11. Interactive --explain honors --offline (0 hits) and triggers due refresh when online.
 	now = now.Add(25 * time.Hour)
 	hitsBeforeExplain := st.totalHits.Load()

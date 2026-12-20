@@ -685,11 +685,12 @@ func TestLoadCatalogReenrichesLegacyEntries(t *testing.T) {
 		Source:        DefaultRankBaseURL,
 		Models: map[string]RankModelSnapshot{
 			"gemini-lithium": {
-				ModelID:          "gemini-lithium",
-				InputPricePer1M:  f64Ptr(1.0),
-				OutputPricePer1M: f64Ptr(5.0),
-				ContextWindow:    250_000,
-				CodingPrior:      f64Ptr(0.75),
+				ModelID:           "gemini-lithium",
+				InputPricePer1M:   f64Ptr(1.0),
+				OutputPricePer1M:  f64Ptr(5.0),
+				ContextWindow:     250_000,
+				CodingPrior:       f64Ptr(0.75),
+				CodingPriorSource: "rank:v1 (4/4 coding)",
 			},
 		},
 	}); err != nil {
@@ -708,12 +709,18 @@ func TestLoadCatalogReenrichesLegacyEntries(t *testing.T) {
 		t.Errorf("legacy helium not re-enriched: %+v", helium)
 	}
 	lithium := byID["gemini-lithium-high"]
-	if lithium.Class != "fast" || lithium.Tier != "flash" || lithium.ContextWindow != 250_000 || lithium.MetadataSource != "rank" || lithium.ExternalPrior == nil || *lithium.ExternalPrior != 0.75 {
+	if lithium.Class != "fast" || lithium.Tier != "flash" || lithium.ContextWindow != 250_000 || lithium.MetadataSource != "rank" || lithium.ExternalPrior == nil || *lithium.ExternalPrior != 0.75 || lithium.ExternalPriorSource != "rank:v1 (4/4 coding)" {
 		t.Errorf("legacy lithium not re-enriched from Rank cache: %+v", lithium)
 	}
 	neon := byID["gemini-4-neon-high"]
 	if neon.Class != "frontier" || neon.Tier != "pro" || neon.ContextWindow != 512_000 || !neon.MetadataResolved {
 		t.Errorf("legacy neon not re-enriched to 512K: %+v", neon)
+	}
+
+	// Corrupt/insecure models-overrides.json fails closed during legacy re-enrichment.
+	writeOverridesFixture(t, home, `{"models":{"gemini-helium":{"class":"fast"}}}`, 0o644)
+	if _, _, err := LoadCatalog(home); err == nil {
+		t.Fatal("LoadCatalog legacy re-enrichment succeeded with 0644 models-overrides.json, want fail-closed error")
 	}
 }
 

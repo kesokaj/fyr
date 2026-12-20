@@ -98,12 +98,6 @@ func IsCuratedGen4Subfamily(subfamily string) bool {
 	return ok && d.Generation >= 4
 }
 
-// DisplayClassForTier maps an internal JSON tier ("pro"|"flash"|"light"|"unknown")
-// to its canonical human-facing CLASS label ("frontier"|"fast"|"light"|"unknown").
-func DisplayClassForTier(tier string) string {
-	return NormalizeModelClass("", tier)
-}
-
 // EnrichCatalogMetadata resets derived fields on each entry and applies the
 // 4-layer metadata precedence stack (ADR-007, ADR-008):
 //
@@ -186,7 +180,7 @@ func applyRankLayer(e *CatalogEntry, rank *RankCache) {
 	if snap.CodingPrior != nil && isFinite(*snap.CodingPrior) &&
 		*snap.CodingPrior >= overridesMinExternalPrior && *snap.CodingPrior <= overridesMaxExternalPrior {
 		e.ExternalPrior = cloneFloat64Ptr(snap.CodingPrior)
-		e.ExternalPriorSource = "rank"
+		e.ExternalPriorSource = nonEmpty(strings.TrimSpace(snap.CodingPriorSource), "rank")
 		applied = true
 	}
 	if applied {

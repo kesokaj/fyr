@@ -240,7 +240,7 @@ flowchart LR
 | Indigo | **install** | Writes managed harness files to `~/.gemini/config/` |
 | Amber | **local loop** | Proposals stay local until `/fyr-retro --harness` or an eval-gated `fyr auto` branch commit |
 | Plum | **release** | `/fyr-release` tags `main` and publishes binaries, zip, and `SHA256SUMS` |
-| Olive | **learn** | Local `fyr dream`, `fyr eval`, and `fyr auto` under Landlock or Seatbelt; dashed lines show outbound provider or `skills.sh` calls |
+| Olive | **learn** | Local `fyr dream`, `fyr eval`, and `fyr auto` under Landlock or Seatbelt; dashed lines show outbound provider, `skills.sh`, or opt-out `llmleaderboard.com` Rank feed calls |
 
 A dashed line marks a manual step or single-machine gap. See [`SDD.md`](SDD.md) and `SPEC-fyr-delivery` § The model for delivery guarantees.
 

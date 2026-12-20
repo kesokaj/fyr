@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -101,9 +102,19 @@ func recordRankFailure(existing RankCache, rawBase, nowStr string, err error) Ra
 		existing.SchemaVersion = rankCacheSchemaVersion
 	}
 	if existing.Source == "" {
-		existing.Source = strings.TrimRight(nonEmpty(strings.TrimSpace(rawBase), DefaultRankBaseURL), "/")
+		existing.Source = sanitizeRankBaseSource(rawBase)
 	}
 	return existing
+}
+
+func sanitizeRankBaseSource(raw string) string {
+	effective := nonEmpty(strings.TrimSpace(raw), DefaultRankBaseURL)
+	u, err := url.Parse(effective)
+	if err != nil || u.Host == "" {
+		return DefaultRankBaseURL
+	}
+	u.User = nil
+	return strings.TrimRight(u.String(), "/")
 }
 
 func fetchAndMergeRankFeed(ctx context.Context, existing RankCache, opts RankFeedOptions, nowStr string) (RankCache, error) {
@@ -148,10 +159,13 @@ func parseRankBaseURL(raw string) (*url.URL, string, bool, error) {
 	effective := nonEmpty(custom, DefaultRankBaseURL)
 	u, err := url.Parse(effective)
 	if err != nil {
-		return nil, "", false, fmt.Errorf("invalid rank base URL: %w", err)
+		return nil, "", false, errors.New("invalid rank base URL")
 	}
-	if u.Host == "" || u.User != nil {
-		return nil, "", false, fmt.Errorf("invalid rank base URL %q", effective)
+	if u.User != nil {
+		return nil, "", false, errors.New("invalid rank base URL: userinfo not allowed")
+	}
+	if u.Host == "" {
+		return nil, "", false, errors.New("invalid rank base URL: missing host")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	allowLoopbackHTTP := custom != "" && scheme == "http" && isLoopbackHost(u.Hostname())
@@ -205,10 +219,23 @@ func rankCheckRedirect(base *url.URL, allowLoopbackHTTP bool) func(*http.Request
 		if canonicalHostPort(req.URL) != wantHostPort {
 			return fmt.Errorf("rank feed redirect to disallowed host %q", req.URL.Host)
 		}
-		if strings.HasPrefix(strings.ToLower(req.URL.Path), "/api/subscriptions") {
+		cleanPath := path.Clean("/" + strings.ToLower(req.URL.Path))
+		if cleanPath == "/api/subscriptions" || strings.HasPrefix(cleanPath, "/api/subscriptions/") {
 			return errors.New("rank feed redirect to forbidden subscriptions endpoint")
 		}
+		if !isAllowedRankFeedPath(cleanPath) {
+			return fmt.Errorf("rank feed redirect to disallowed path %q", cleanPath)
+		}
 		return nil
+	}
+}
+
+func isAllowedRankFeedPath(cleanPath string) bool {
+	switch cleanPath {
+	case "/api/changes", "/api/models/comparison", "/api/rank-index":
+		return true
+	default:
+		return false
 	}
 }
 

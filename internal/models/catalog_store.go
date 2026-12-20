@@ -94,24 +94,35 @@ func LoadCatalog(home string) (Catalog, bool, error) {
 	if err := json.Unmarshal(data, &cat); err != nil {
 		return Catalog{}, false, err
 	}
-	var legacyIdx []int
-	for i := range cat.Entries {
-		if !cat.Entries[i].MetadataResolved {
-			legacyIdx = append(legacyIdx, i)
-		} else {
-			ApplyModelProfile(&cat.Entries[i])
-		}
-	}
-	if len(legacyIdx) > 0 {
-		reenrichLegacyCatalogEntries(home, cat.Entries, legacyIdx)
+	if err := hydrateCatalogEntries(home, cat.Entries); err != nil {
+		return Catalog{}, false, err
 	}
 	stripLegacyRoleTierPicks(&cat)
 	return cat, true, nil
 }
 
-func reenrichLegacyCatalogEntries(home string, entries []CatalogEntry, legacyIdx []int) {
+func hydrateCatalogEntries(home string, entries []CatalogEntry) error {
+	var legacyIdx []int
+	for i := range entries {
+		if !entries[i].MetadataResolved {
+			legacyIdx = append(legacyIdx, i)
+		} else {
+			ApplyModelProfile(&entries[i])
+		}
+	}
+	if len(legacyIdx) == 0 {
+		return nil
+	}
+	return reenrichLegacyCatalogEntries(home, entries, legacyIdx)
+}
+
+func reenrichLegacyCatalogEntries(home string, entries []CatalogEntry, legacyIdx []int) error {
 	var ovPtr *Overrides
-	if ov, ok, err := LoadOverrides(home); err == nil && ok {
+	ov, ok, err := LoadOverrides(home)
+	if err != nil {
+		return err
+	}
+	if ok {
 		ovPtr = &ov
 	}
 	var rankPtr *RankCache
@@ -137,6 +148,7 @@ func reenrichLegacyCatalogEntries(home string, entries []CatalogEntry, legacyIdx
 		}
 		entries[idx] = legacy[i]
 	}
+	return nil
 }
 
 func isLegacyDefaultContextWindow(ctx int64) bool {

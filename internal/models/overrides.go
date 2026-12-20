@@ -182,10 +182,11 @@ func overridesWalkStrictObject(dec *json.Decoder, depth int) error {
 		if err != nil {
 			return err
 		}
-		if seen[key] {
+		folded := strings.ToLower(key)
+		if seen[folded] {
 			return fmt.Errorf("duplicate key %q in models overrides", key)
 		}
-		seen[key] = true
+		seen[folded] = true
 		vtok, err := dec.Token()
 		if err != nil {
 			return fmt.Errorf("models overrides value for %q: %w", key, err)
