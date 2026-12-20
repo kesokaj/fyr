@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 20:53 · [session] Handoff — 2026-12-20 — v11.10.1 release-gate backlog cleanup (HANDOFF-2026-12-20-2052-v11-10-1-backlog-cleanup)
 - 20:22 · [release] Released v11.10.1 — BUG-006 work_waves evidence fix, verify.lock/draft/parser hardening, readledger/skill_load fixes, and living docs sync (CHANGE-2026-12-20-2022-release-v11-10-1)
 - 19:52 · [session] Handoff — 2026-12-20 — BUG-006 and v11.10.0 backlog cleanup complete (HANDOFF-2026-12-20-1951-v11-10-0-backlog-cleanup)
 - 16:17 · [release] Released v11.10.0 — 4-layer model metadata & 24h Rank feed, Wave 1–4 security/workflow/skill hardening, and ADR-029 go 1.24.4 pin (CHANGE-2026-12-20-1617-release-v11-10-0)

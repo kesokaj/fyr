@@ -735,3 +735,75 @@ func TestFeedbackDraftQuoteControlCharsRefused(t *testing.T) {
 		t.Fatalf("CheckDrafts(good finding quote) = %+v, want valid=1", rep)
 	}
 }
+
+func TestDraftControlAndBidiRunesRefused(t *testing.T) {
+	t.Parallel()
+	home, root := t.TempDir(), initGitRepo(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+	const wantErr = "draft metadata contains control characters"
+
+	badLines := []string{
+		`{"kind":"proposal","target":"project","title":"Esc rec","body":"evidence","recommended_action":"use \u001b[31mred"}`,
+		`{"kind":"proposal","target":"project","title":"Bell rec","body":"evidence","recommended_action":"ping\u0007now"}`,
+		`{"kind":"proposal","target":"project","title":"Del rec","body":"evidence","recommended_action":"drop\u007fchar"}`,
+		`{"kind":"proposal","target":"project","title":"Tab rec","body":"evidence","recommended_action":"step\tone"}`,
+		`{"kind":"proposal","target":"project","title":"C1 CSI rec","body":"evidence","recommended_action":"csi\u009b31m"}`,
+		`{"kind":"proposal","target":"project","title":"Bidi rec","body":"evidence","recommended_action":"spoof\u202etext"}`,
+		`{"kind":"proposal","target":"project","title":"LineSep rec","body":"evidence","recommended_action":"a\u2028b"}`,
+		`{"kind":"memory","action":"add","id":"ctrl-sess-esc","body":"keep clean","sessions":"s1,\u001b[2Js2"}`,
+		`{"kind":"memory","action":"add","id":"ctrl-sess-bel","body":"keep clean","sessions":"s1\u0007"}`,
+		`{"kind":"memory","action":"add","id":"ctrl-sess-del","body":"keep clean","sessions":"s1\u007f"}`,
+		`{"kind":"memory","action":"add","id":"ctrl-sess-tab","body":"keep clean","sessions":"s1\ts2"}`,
+		`{"kind":"memory","action":"add","id":"ctrl-sess-c1","body":"keep clean","sessions":"s1,\u009ds2"}`,
+		`{"kind":"proposal","target":"project","title":"Esc\u001btitle","body":"evidence"}`,
+	}
+	badPayload := []byte(strings.Join(badLines, "\n") + "\n")
+	repBad := CheckDrafts("", badPayload)
+	if repBad.OK || repBad.Valid != 0 || repBad.Invalid != len(badLines) {
+		t.Fatalf("CheckDrafts(bad meta control chars) = %+v, want all %d invalid", repBad, len(badLines))
+	}
+	for _, iss := range repBad.Issues {
+		if !strings.Contains(iss.Reason, wantErr) {
+			t.Errorf("line %d reason = %q, want %q", iss.Line, iss.Reason, wantErr)
+		}
+	}
+	fsBad, _ := r.processDraftLines(root, ClassRetroLite, badPayload)
+	if len(fsBad) != len(badLines) {
+		t.Fatalf("processDraftLines(bad meta control chars) findings = %d, want %d: %+v", len(fsBad), len(badLines), fsBad)
+	}
+	for _, f := range fsBad {
+		if f.Rule != "invalid" || !strings.Contains(f.Text, wantErr) {
+			t.Errorf("bad meta finding = %+v, want invalid with %q", f, wantErr)
+		}
+	}
+
+	// Body and quote reject C1 controls, line separators, and BiDi overrides.
+	badBodyLines := []string{
+		`{"kind":"finding","body":"c1 \u009b31m in body"}`,
+		`{"kind":"finding","body":"bidi \u202e in body"}`,
+		`{"kind":"feedback","body":"clean body","quote":"bidi \u2066 in quote"}`,
+		`{"kind":"feedback","body":"clean body","quote":"sep \u2029 in quote"}`,
+	}
+	repBody := CheckDrafts("", []byte(strings.Join(badBodyLines, "\n")+"\n"))
+	if repBody.OK || repBody.Valid != 0 || repBody.Invalid != len(badBodyLines) {
+		t.Fatalf("CheckDrafts(bad body/quote C1/BiDi) = %+v, want all %d invalid", repBody, len(badBodyLines))
+	}
+
+	// Unknown JSON key holding a JSON-escaped secret must never leak unredacted into processDraftLines findings.
+	escKeySecret := `\u0067hp_` + strings.Repeat("Z", 36)
+	rawSecretTail := strings.Repeat("Z", 20)
+	fsKey, _ := r.processDraftLines(root, ClassRetroLite, []byte(`{"kind":"finding","`+escKeySecret+`":"v","body":"clean"}`+"\n"))
+	if len(fsKey) != 1 || fsKey[0].Rule != "invalid" || strings.Contains(fsKey[0].Text, rawSecretTail) {
+		t.Fatalf("escaped secret in unknown key leaked or accepted: %+v", fsKey)
+	}
+
+	goodLines := []string{
+		`{"kind":"proposal","target":"project","title":"Clean proposal — UTF-8 ok","body":"evidence","recommended_action":"Run fyr check before commit"}`,
+		`{"kind":"memory","action":"add","id":"clean-sess","body":"keep clean","sessions":"sess-1, sess-2"}`,
+	}
+	goodPayload := []byte(strings.Join(goodLines, "\n") + "\n")
+	if rep := CheckDrafts("", goodPayload); !rep.OK || rep.Valid != len(goodLines) || rep.Invalid != 0 {
+		t.Fatalf("CheckDrafts(good meta) = %+v, want all %d valid", rep, len(goodLines))
+	}
+}

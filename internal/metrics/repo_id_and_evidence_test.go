@@ -296,7 +296,7 @@ func TestDynamicVetHistoryIngestSchemas(t *testing.T) {
 	}
 }
 
-func TestModelEvidenceDecayedSourcesAndWaveSeparation(t *testing.T) {
+func TestModelEvidenceDecayedSourcesAndWaveContribution(t *testing.T) {
 	t.Parallel()
 	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)

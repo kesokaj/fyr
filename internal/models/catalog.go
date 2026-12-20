@@ -36,6 +36,11 @@ type ModelEvidence struct {
 	MeanTokenEfficiency float64      `json:"mean_token_efficiency,omitempty"`
 	BuilderEvidence     RoleEvidence `json:"builder_evidence,omitzero"`
 	JudgeEvidence       RoleEvidence `json:"judge_evidence,omitzero"`
+
+	// WorkFromMetrics reports whether WorkRuns/WorkPass/WorkMeanSeconds came
+	// from metrics.db work_waves (disjoint per raw model key) rather than
+	// undecayed work/*/status.json snapshots. Never persisted to models.json.
+	WorkFromMetrics bool `json:"-"`
 }
 
 // CatalogEntry describes one model tracked in .config/fyr/models.json.

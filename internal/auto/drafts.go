@@ -137,7 +137,7 @@ func (r *run) processDraftLinesStats(root, class string, data []byte) ([]Finding
 		d, err := parseAndValidateDraft(line)
 		if err != nil {
 			stats.invalid++
-			out = append(out, Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(err.Error()))})
+			out = append(out, Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(redact.Redact(err.Error())))})
 			continue
 		}
 		if mf, handled := handleSIMManifestDraft(class, lineNum, d, &manifest); handled {
@@ -152,7 +152,7 @@ func (r *run) processDraftLinesStats(root, class string, data []byte) ([]Finding
 		f, err := r.applyDraftLineWithStats(root, class, d, &stats)
 		if err != nil {
 			stats.invalid++
-			out = append(out, Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(err.Error()))})
+			out = append(out, Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(redact.Redact(err.Error())))})
 			continue
 		}
 		stats.valid++
@@ -210,11 +210,11 @@ func hasControlDraftMeta(d draftLine) bool {
 		d.ProblemID, d.RootCause, d.MechanismClass, d.Rationale,
 		d.PredictedRows, d.PredictedSignals, d.Cue,
 	} {
-		if strings.ContainsAny(fld, "\r\n\x00") {
+		if hasControlRune(fld) {
 			return true
 		}
 	}
-	return hasSIMControlChar(d)
+	return false
 }
 
 // decodeDraftObject reads one JSON object key by key, refusing repeated keys,
@@ -392,7 +392,10 @@ func hasValidDraftBodyText(s string, foldCR bool) bool {
 		s = strings.ReplaceAll(s, "\r", "\n")
 	}
 	for _, r := range s {
-		if (r < 0x20 && r != '\t' && r != '\n') || r == 0x7f {
+		if r == '\t' || r == '\n' {
+			continue
+		}
+		if isDisallowedDraftRune(r) {
 			return false
 		}
 	}
@@ -509,7 +512,7 @@ func validateProposalDraftFields(d draftLine) (string, error) {
 	if title == "" {
 		return "", errors.New("proposal title is empty")
 	}
-	if hasASCIIControlRune(title) || len(title) > draftMaxTitleB {
+	if hasControlRune(title) || len(title) > draftMaxTitleB {
 		return "", fmt.Errorf("proposal title is invalid or over %d bytes", draftMaxTitleB)
 	}
 	return title, nil

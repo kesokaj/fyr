@@ -878,11 +878,13 @@ func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
 			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 20,
 			DecayedRuns: 1.8, DecayedSuccesses: 1.8,
 			BuilderEvidence: RoleEvidence{Runs: 2, Pass: 2, DecayedRuns: 1.8, DecayedSuccesses: 1.8},
+			WorkFromMetrics: true,
 		},
 		"gemini-4-carbon-high": {
 			WorkRuns: 1, WorkPass: 1, WorkMeanSeconds: 50,
 			DecayedRuns: 0.9, DecayedSuccesses: 0.9,
 			BuilderEvidence: RoleEvidence{Runs: 1, Pass: 1, DecayedRuns: 0.9, DecayedSuccesses: 0.9},
+			WorkFromMetrics: true,
 		},
 	}
 
@@ -913,6 +915,97 @@ func TestJoinCatalogEvidenceStemWorkWaves(t *testing.T) {
 	}
 	if float64(TotalEvidenceRuns(carbon)) < carbon.DecayedRuns {
 		t.Errorf("TotalEvidenceRuns(%d) < DecayedRuns(%v)", TotalEvidenceRuns(carbon), carbon.DecayedRuns)
+	}
+	if carbon.WorkFromMetrics {
+		t.Errorf("joinCatalogEvidence leaked internal WorkFromMetrics flag on returned entry")
+	}
+}
+
+func TestJoinCatalogEvidenceWorkFromMetricsProvenance(t *testing.T) {
+	t.Parallel()
+	entries := []CatalogEntry{
+		{ID: "gemini-4-neon-high", Family: "gemini", Effort: "high", Status: "active"},
+		{ID: "gemini-4-carbon-high", Family: "gemini", Effort: "high", Status: "active"},
+		{ID: "claude-opus-5-5-high", Family: "claude", Effort: "high", Status: "active"},
+	}
+
+	// End-to-end AggregateWorkEvidence + joinCatalogEvidence with real work/*/status.json:
+	// 1. gemini-4-neon: status.json bare-stem (2 runs) + metrics.db bare-stem trial only (DecayedRuns>0, BuilderEvidence>0, WorkRuns=0)
+	//    + metrics.db exact work_waves (3 runs) MUST deduplicate WorkRuns to 3, NOT over-add to 5.
+	// 2. gemini-4-carbon: status.json bare-stem (2 runs) + metrics.db bare-stem work_waves (2 runs)
+	//    + metrics.db exact work_waves (1 run) MUST sum the two disjoint metrics.db wave keys to 3 @ 30s.
+	// 3. claude-opus-5-5: status.json exact (4 runs) + metrics.db bare-stem work_waves (2 runs)
+	//    MUST deduplicate to 4, NOT double-count to 6.
+	home := t.TempDir()
+	waveDir := filepath.Join(home, harness.StateDir, "work", "2026-12-20-wave")
+	if err := os.MkdirAll(waveDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statusJSON := `{
+  "workers": [
+    {"model": "gemini-4-neon", "state": "PASS", "elapsed_sec": 25},
+    {"model": "gemini-4-neon", "state": "PASS", "elapsed_sec": 35},
+    {"model": "gemini-4-carbon", "state": "PASS", "elapsed_sec": 20},
+    {"model": "gemini-4-carbon", "state": "PASS", "elapsed_sec": 20},
+    {"model": "claude-opus-5-5-high", "state": "PASS", "elapsed_sec": 50},
+    {"model": "claude-opus-5-5-high", "state": "PASS", "elapsed_sec": 50},
+    {"model": "claude-opus-5-5-high", "state": "PASS", "elapsed_sec": 50},
+    {"model": "claude-opus-5-5-high", "state": "FAIL", "elapsed_sec": 50}
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(waveDir, "status.json"), []byte(statusJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	metricsExtra := map[string]ModelEvidence{
+		"gemini-4-neon": {
+			TrialRuns: 1, TrialPass: 1, EvalRuns: 1, EvalPass: 1,
+			DecayedRuns: 0.9, DecayedSuccesses: 0.9,
+			BuilderEvidence: RoleEvidence{Runs: 1, Pass: 1, DecayedRuns: 0.9, DecayedSuccesses: 0.9},
+		},
+		"gemini-4-neon-high": {
+			WorkRuns: 3, WorkPass: 2, WorkMeanSeconds: 40,
+			DecayedRuns: 2.7, DecayedSuccesses: 1.8,
+			BuilderEvidence: RoleEvidence{Runs: 3, Pass: 2, DecayedRuns: 2.7, DecayedSuccesses: 1.8},
+		},
+		"gemini-4-carbon": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 20,
+			DecayedRuns: 1.8, DecayedSuccesses: 1.8,
+			BuilderEvidence: RoleEvidence{Runs: 2, Pass: 2, DecayedRuns: 1.8, DecayedSuccesses: 1.8},
+		},
+		"gemini-4-carbon-high": {
+			WorkRuns: 1, WorkPass: 1, WorkMeanSeconds: 50,
+			DecayedRuns: 0.9, DecayedSuccesses: 0.9,
+			BuilderEvidence: RoleEvidence{Runs: 1, Pass: 1, DecayedRuns: 0.9, DecayedSuccesses: 0.9},
+		},
+		"claude-opus-5-5": {
+			WorkRuns: 2, WorkPass: 2, WorkMeanSeconds: 30,
+			DecayedRuns: 1.8, DecayedSuccesses: 1.8,
+			BuilderEvidence: RoleEvidence{Runs: 2, Pass: 2, DecayedRuns: 1.8, DecayedSuccesses: 1.8},
+		},
+	}
+
+	agg := AggregateWorkEvidence(home, metricsExtra)
+	if agg["gemini-4-neon"].WorkFromMetrics {
+		t.Errorf("status.json WorkRuns + metrics.db trial-only must keep WorkFromMetrics=false")
+	}
+	if !agg["gemini-4-carbon"].WorkFromMetrics || !agg["gemini-4-carbon-high"].WorkFromMetrics {
+		t.Errorf("metrics.db work_waves keys must carry WorkFromMetrics=true: stem=%+v exact=%+v", agg["gemini-4-carbon"], agg["gemini-4-carbon-high"])
+	}
+
+	joined := joinCatalogEvidence(entries, agg)
+
+	neon := joined["gemini-4-neon-high"]
+	if neon.WorkRuns != 3 || neon.WorkPass != 2 || neon.WorkMeanSeconds != 40 || neon.TrialRuns != 1 || math.Abs(neon.DecayedRuns-3.6) > 1e-9 || neon.WorkFromMetrics {
+		t.Errorf("status.json+trial stem merged with metrics exact = %+v, want Work=2/3@40s Trial=1 Decayed=3.6 WorkFromMetrics=false", neon)
+	}
+	carbon := joined["gemini-4-carbon-high"]
+	if carbon.WorkRuns != 3 || carbon.WorkPass != 3 || carbon.WorkMeanSeconds != 30 || math.Abs(carbon.DecayedRuns-2.7) > 1e-9 || carbon.WorkFromMetrics {
+		t.Errorf("both metrics.db work_waves keys = %+v, want Work=3/3@30s Decayed=2.7 WorkFromMetrics=false", carbon)
+	}
+	opus := joined["claude-opus-5-5-high"]
+	if opus.WorkRuns != 4 || opus.WorkPass != 3 || opus.WorkMeanSeconds != 50 || math.Abs(opus.DecayedRuns-1.8) > 1e-9 || opus.WorkFromMetrics {
+		t.Errorf("status.json exact + metrics.db stem = %+v, want Work=3/4@50s Decayed=1.8 WorkFromMetrics=false", opus)
 	}
 }
 

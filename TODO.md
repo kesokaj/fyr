@@ -12,8 +12,6 @@
 
 ## Backlog
 
-- 2026-12-20 · Clean up `v11.10.1` non-blocking release-gate low findings & advisories: harden `hasControlDraftMeta` (`internal/auto/drafts.go:189-201`) to use `hasASCIIControlRune` on `recommended_action`/`sessions`, rename `TestModelEvidenceDecayedSourcesAndWaveSeparation` (`internal/metrics/repo_id_and_evidence_test.go:300-384`), track `workFromMetrics` explicitly in `mergeWorkStats` (`internal/models/catalog_evidence.go:240-260`), name `verify.lock` in `SPEC-fyr-gc` `Protection precedence`, and append `BUG-006` test names in `SPEC-fyr-model-routing-policy` `Verification`, source: `REVIEW-2026-12-20-2021-release-v11-10-1`
-
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->

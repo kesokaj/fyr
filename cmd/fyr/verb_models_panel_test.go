@@ -130,8 +130,8 @@ func TestMergeMetricsEvidenceWeightedMeans(t *testing.T) {
 	if got.MeanLatencySeconds != 34.0 {
 		t.Errorf("MeanLatencySeconds = %.4f, want 34.0", got.MeanLatencySeconds)
 	}
-	if got.WorkRuns != 8 || got.EvalRuns != 2 {
-		t.Errorf("counts mismatch: WorkRuns=%d EvalRuns=%d", got.WorkRuns, got.EvalRuns)
+	if got.WorkRuns != 8 || got.EvalRuns != 2 || !got.WorkFromMetrics {
+		t.Errorf("counts/provenance mismatch: WorkRuns=%d EvalRuns=%d WorkFromMetrics=%v", got.WorkRuns, got.EvalRuns, got.WorkFromMetrics)
 	}
 }
 

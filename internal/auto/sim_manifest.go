@@ -6,9 +6,11 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/sim"
 )
 
@@ -67,21 +69,25 @@ func hasNonSIMManifestFields(d draftLine) bool {
 		d.Scope != "" || d.Sessions != "" || hasProposalMetaFields(d)
 }
 
-func hasASCIIControlRune(s string) bool {
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			return true
-		}
+func isDisallowedDraftRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
 	}
-	return false
+	switch {
+	case r == 0x061c, r == 0x200e, r == 0x200f, r == 0x2028, r == 0x2029:
+		return true
+	case r >= 0x202a && r <= 0x202e:
+		return true
+	case r >= 0x2066 && r <= 0x2069:
+		return true
+	default:
+		return false
+	}
 }
 
-func hasSIMControlChar(d draftLine) bool {
-	for _, fld := range []string{
-		d.ProblemID, d.RootCause, d.MechanismClass,
-		d.Rationale, d.PredictedRows, d.PredictedSignals, d.Cue,
-	} {
-		if hasASCIIControlRune(fld) {
+func hasControlRune(s string) bool {
+	for _, r := range s {
+		if isDisallowedDraftRune(r) {
 			return true
 		}
 	}
@@ -113,7 +119,7 @@ func handleSIMManifestDraft(class string, lineNum int, d draftLine, dst **simMan
 		return Finding{}, false
 	}
 	if err != nil {
-		return Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(err.Error()))}, true
+		return Finding{"draft", "invalid", class, fmt.Sprintf("line %d: %s", lineNum, oneLine(redact.Redact(err.Error())))}, true
 	}
 	return Finding{}, true
 }
@@ -177,7 +183,7 @@ func parseSIMCue(raw string) (string, error) {
 	if s == "" {
 		return "", nil
 	}
-	if !utf8.ValidString(s) || hasASCIIControlRune(s) {
+	if !utf8.ValidString(s) || hasControlRune(s) {
 		return "", errors.New("sim_manifest cue must be printable UTF-8 without control characters")
 	}
 	if len(s) > sim.MaxCueBytes {

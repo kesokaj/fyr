@@ -30,6 +30,9 @@ func AggregateWorkEvidence(home string, extra map[string]ModelEvidence) map[stri
 	}
 	for id, ex := range extra {
 		cur := out[id]
+		if ex.WorkRuns > 0 {
+			ex.WorkFromMetrics = true
+		}
 		mergeModelEvidence(&cur, ex, false)
 		out[id] = cur
 	}
@@ -120,6 +123,10 @@ func joinCatalogEvidence(entries []CatalogEntry, evidence map[string]ModelEviden
 			joined[targetID] = cur
 		}
 	}
+	for id, ev := range joined {
+		ev.WorkFromMetrics = false
+		joined[id] = ev
+	}
 	return joined
 }
 
@@ -202,9 +209,9 @@ func buildListedCatalogEntriesAndPools(home string, ids []string) ([]CatalogEntr
 	return entries, pools
 }
 
-func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence, additiveWorkIfBothDecayed bool) {
+func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence, additiveWorkIfBothMetrics bool) {
 	prevRatings := dst.RatingRuns
-	mergeWorkStats(dst, ex, additiveWorkIfBothDecayed)
+	mergeWorkStats(dst, ex, additiveWorkIfBothMetrics)
 	dst.EvalRuns += ex.EvalRuns
 	dst.EvalPass += ex.EvalPass
 	dst.TrialRuns += ex.TrialRuns
@@ -230,30 +237,34 @@ func mergeModelEvidence(dst *ModelEvidence, ex ModelEvidence, additiveWorkIfBoth
 	}
 }
 
-func mergeWorkStats(dst *ModelEvidence, ex ModelEvidence, additiveIfBothDecayed bool) {
-	bothDecayed := additiveIfBothDecayed &&
-		dst.WorkRuns > 0 && ex.WorkRuns > 0 &&
-		dst.DecayedRuns > 0 && ex.DecayedRuns > 0 &&
-		dst.BuilderEvidence.Runs > 0 && ex.BuilderEvidence.Runs > 0
-	if bothDecayed {
-		totRuns := dst.WorkRuns + ex.WorkRuns
-		switch {
-		case dst.WorkMeanSeconds > 0 && ex.WorkMeanSeconds > 0:
-			dst.WorkMeanSeconds = (dst.WorkMeanSeconds*float64(dst.WorkRuns) + ex.WorkMeanSeconds*float64(ex.WorkRuns)) / float64(totRuns)
-		case dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0:
-			dst.WorkMeanSeconds = ex.WorkMeanSeconds
-		}
-		dst.WorkRuns = totRuns
-		dst.WorkPass += ex.WorkPass
+func mergeWorkStats(dst *ModelEvidence, ex ModelEvidence, additiveIfBothMetrics bool) {
+	if additiveIfBothMetrics && dst.WorkFromMetrics && ex.WorkFromMetrics && dst.WorkRuns > 0 && ex.WorkRuns > 0 {
+		addMetricsWorkStats(dst, ex)
 		return
 	}
-	if ex.WorkRuns > dst.WorkRuns {
+	switch {
+	case ex.WorkRuns > dst.WorkRuns:
 		dst.WorkRuns = ex.WorkRuns
 		dst.WorkPass = ex.WorkPass
 		dst.WorkMeanSeconds = ex.WorkMeanSeconds
-	} else if dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0 {
+		dst.WorkFromMetrics = ex.WorkFromMetrics
+	case ex.WorkRuns == dst.WorkRuns && ex.WorkRuns > 0 && ex.WorkFromMetrics && !dst.WorkFromMetrics:
+		dst.WorkPass = ex.WorkPass
+		if ex.WorkMeanSeconds > 0 {
+			dst.WorkMeanSeconds = ex.WorkMeanSeconds
+		}
+		dst.WorkFromMetrics = true
+	case dst.WorkMeanSeconds == 0 && ex.WorkMeanSeconds > 0:
 		dst.WorkMeanSeconds = ex.WorkMeanSeconds
 	}
+}
+
+func addMetricsWorkStats(dst *ModelEvidence, ex ModelEvidence) {
+	totRuns := dst.WorkRuns + ex.WorkRuns
+	dst.WorkMeanSeconds = MergeWeightedMean(dst.WorkMeanSeconds, dst.WorkRuns, ex.WorkMeanSeconds, ex.WorkRuns)
+	dst.WorkRuns = totRuns
+	dst.WorkPass += ex.WorkPass
+	dst.WorkFromMetrics = true
 }
 
 func mergeRoleEvidence(dst *RoleEvidence, ex RoleEvidence) {
