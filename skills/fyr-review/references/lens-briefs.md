@@ -7,6 +7,14 @@ Reference for `skills/fyr-review/SKILL.md` Step 3.
 - **2+ lenses via `run_workflow`:** Invoke `run_workflow` with `ScriptPath` set to `<HOME>/.gemini/config/workflows/review_parallel.py` (expanded absolute `$HOME`, never literal `~` because the pre-hook validates `ScriptPath` with `os.Lstat`; `<repo>/workflows/review_parallel.py` also works in a harness checkout) and `Args: {"scope_text": "<verbatim scope text>", "scope_slug": "<scope>", "date": "<YYYY-MM-DD>", "lenses": [...]}` (plus `"judge_criterion"` for `--judge`, `"verify_tiers"` for `--tests`, or optional `"cross_family"` / `"judge_model"` overrides). In live `run_workflow` turns (`CONVERSATION_ID` set, no `FYR_WORKFLOW_MOCKS`), `review_parallel.py` resolves cross-family routing via `fyr models --pick judge --json` and runs guarded lenses (`reviewer`, `security`, `verifier`) via isolated headless `agy -p --model <id>` (`--disable-slash-commands --output-format json --json-schema`), rejecting non-empty `denied_actions` and falling back to native `model="inherit"` when quota picks Gemini or headless execution fails (`explorer` stays on native `model="inherit"`). It automatically merges `--code` + `--docs` into one dispatch and returns JSON per lens. Use direct `invoke_subagent` for 1-lens runs or Round 2 `send_message` resumes.
 - **Deterministic CLI cross-family judge:** Run `fyr gate --judge "<criterion>" [--judge-model <id>] <worktree-or-branch>` or `fyr land --judge "<criterion>" [--judge-model <id>] <branch>` for an isolated, read-only `Network: true` `agy -p` verdict over the git diff and `verify.stamp` summary (logged to `metrics.db` `judge_verdicts`).
 
+### Sharded Review Pre-Flight Budget Hygiene
+
+Inside capped review and security shards (30 tool calls max), keep pre-flight checks single-pass:
+
+1. **Short-circuit empty bug queries:** When a bug-trail query exits `0` with zero matching `BUG-*` records, treat the bug store as clean and move directly to diff inspection; do not probe `.agents/`, `LOG.md`, or alternate flags to confirm empty output.
+2. **Dereference annotated tags:** When verifying a tag-based range against `Resolved SHAs:`, dereference annotated tags with `git rev-parse <tag>^{commit}` (or use the prompt's pre-resolved commit SHA directly) instead of `git rev-parse <tag>`, which returns the tag object hash.
+3. **Avoid `&&` chaining on independent pre-flight reads:** Run independent pre-flight commands without `&&` chaining so a non-zero path or filter miss does not abort unrelated reads in the same turn.
+
 ## Docs brief (`--docs`) — pass verbatim as one numbered list
 
 1. Keep your report template; report only. Alone, mark every criterion `n/a — docs lens`; inside a `--code --docs` dispatch the code brief fills the criteria and this list is the `## Docs lens` section.

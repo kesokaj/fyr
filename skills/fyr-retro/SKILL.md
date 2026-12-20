@@ -25,7 +25,7 @@ Suggest `/fyr-retro` naturally at session end when **2+** friction signals occur
 
 ## Step 1: Read evidence sources
 
-Collect all 11 evidence sources (`references/sources-and-harness.md` for full queries and rules):
+Collect all 11 evidence sources (`references/sources-and-harness.md` for full queries and rules) using canonical `fyr` CLI commands (`fyr report --md`, `fyr record list`, `fyr record get`, `fyr index`) for digest, registration, and trail inspection — never run ad-hoc raw `sqlite3` queries against `brain.db` internal tables:
 1. Explicit corrections, re-stated preferences, missing knowledge, output format friction, and architecture/tooling mismatches from this transcript and global `feedback` records (`fyr record list --global --kind feedback --project <root>`).
 2. Unwritten bug prevention rules and `Diagnosis missed:` lines from `bug` records since the newest retro.
 3. Memory verdicts from `fyr-dream` Steps 1–4 (`--dry-run`) + `dreamer` dispatch (skip if no memory; store draft as `Dreamer — <project> (<date>)`).

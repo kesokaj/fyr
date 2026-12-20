@@ -17,6 +17,8 @@ Sessions save memory one record per fact through `fyr memory add` (the `fyr-proj
 
 **Trail:** `~/.gemini/config/skills/fyr-init-project/references/trail.md`; dates from `date +%F`, timestamps from `date -u +%FT%TZ`, never memory.
 
+**Canonical CLI inspection only:** Inspect overnight digests, project registration, and trail/memory records exclusively with canonical `fyr` CLI commands (`fyr report --md`, `fyr record list`, `fyr record get`, `fyr memory show`, `fyr index`) — never run ad-hoc raw `sqlite3` queries against `brain.db` internal tables.
+
 ## Step 1: The memory
 
 The project's memory is its `memory` records in `fyr`'s brain store, in the scope of the main worktree's root (plus shared cross-project `--global` cards), so every worktree shares it (`fyr memory show --include-low` and `fyr memory show --global --include-low` list both active cards and cards whose validity fell `< 0.40`; `fyr record get MEMORY-<name>` prints one in full). Count it: `n` = the lines `fyr memory show --include-low` prints (a last `(… N more …)` line adds its N; `fyr record list --kind memory` lists every one, retired ones too, with their status).

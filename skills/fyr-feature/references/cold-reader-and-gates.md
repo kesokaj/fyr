@@ -1,6 +1,6 @@
 # Cold-Reader Brief, Gate Rule, and Build Details
 
-Reference for `skills/fyr-feature/SKILL.md` Steps 3–6.
+Reference for `skills/fyr-feature/SKILL.md` Steps 1–6.
 
 ## Gate rule (waivers and headless runs)
 
@@ -12,10 +12,21 @@ For the pre-build interview and standalone invocations of skills that cite this 
 
 ## Pre-Cold-Read Checklist
 
-Before dispatching `reviewer` for the Step 3 cold-reader check, verify both items on the plan draft:
+Before dispatching `reviewer` for the Step 3 cold-reader check, verify all five items on the plan draft so an isolated cold-reader within its 15-tool-call budget does not reject the `PLAN-*` blueprint for avoidable traceability or command-path defects:
 
 1. **Every non-trivial design choice is settled or surfaced:** Confirm each architectural, behavioral, error-handling, or compatibility choice is already recorded as a dated `D-row` or an explicit `Open:` row carrying a concrete recommended default (no silent assumptions left for an implementer to guess).
 2. **Every touched output surface has a task + `verify:` clause:** Walk every user-visible or machine-parsed output surface the change touches — CLI text/banners, `--json` schemas, HTML/Markdown reports, flags/help text, and docs — and verify each surface has an explicit task box with a concrete `verify:` and `expect:` clause.
+3. **Internal symbol `file:line` citations:** Cite explicit `path:line` (or `path:start-end`) locations for every internal function, type, constant, or helper named in `## Surfaces touched`, `## Interfaces`, or phase tasks so the 15-call cold-reader does not exhaust its budget hunting for definitions.
+4. **Requirement and ADR traceability links:** Link every behavioral constraint, invariant, or structural decision explicitly to its `PRD.md` requirement ID and governing `ADR-*` record ID (or state `none`) instead of asserting policy from memory.
+5. **Installed binary paths in `PLAN-*` command blocks:** Write `verify:`, `base-check:`, and example commands with installed binary paths (such as `fyr` or `"$HOME/.local/bin/fyr"`) — never direct interpreter invocations (e.g., `python3 <script>` or `node <script>`) that binary guards block during execution.
+
+### Go Symbol and Contract Lookups (Steps 1–3)
+
+Before reading full Go files or running text `grep` during Step 1 recon, Step 2 interface/surface drafting, or Step 3 cold-read checks, resolve exported Go symbols and package contracts via AST:
+
+- Run `fyr ast --contracts <target>` for exported signatures, struct fields, and linked `SPEC-*`/`ADR-*` guardrails.
+- Run `fyr ast --slice <symbol>` and `fyr ast --affected <symbol>` for symbol bodies, callers, and reverse-BFS blast radius.
+- Follow up with bounded `read_file` ranges (`StartLine`/`EndLine`) only after AST lookup confirms the exact file and line range.
 
 ## Verbatim cold-reader dispatch brief (Step 3)
 
