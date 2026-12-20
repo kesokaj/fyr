@@ -300,7 +300,7 @@ def _attr_chain(expr):
         return ".".join(reversed(parts))
     return ""
 
-# 1. AST: scrub_artifact_file & _scrub_existing_artifact_fd use dir_fd and zero banned string-path ops.
+# 1. AST: scrub_artifact_file, _scrub_existing_artifact_fd, and ensure_artifact_file avoid bare open(), banned string-path ops, and os.umask.
 art_path = os.path.join(os.path.dirname(os.path.abspath(lib_path)), "fyr_wf_artifacts.py")
 lib_tree = ast.parse(open(art_path, encoding="utf-8").read(), art_path)
 lib_fns = {n.name: n for n in lib_tree.body if isinstance(n, ast.FunctionDef)}
@@ -326,7 +326,7 @@ for wf_path, want_count in ((review_path, 2), (release_path, 1), (phase_path, 2)
                         finally_calls += 1
     assert finally_calls >= want_count, f"{wf_path}: expected >= {want_count} finally scrub calls, got {finally_calls}"
 
-# 3. Functional: scrub_artifact_file redacts secrets, ignores missing dirs, skips symlinks and > 8 MiB files.
+# 3. Functional: scrub_artifact_file redacts secrets, ignores missing dirs, skips symlinks, and truncates-and-scrubs > 8 MiB files fail-closed.
 spec = importlib.util.spec_from_file_location("fyr_workflow_lib", lib_path)
 wf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wf)

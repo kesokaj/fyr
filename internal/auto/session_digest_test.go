@@ -889,6 +889,9 @@ func TestBuildSessionDigestExcludesResumeAndListingOutputs(t *testing.T) {
 			`fyr resume | head -n 40`,
 			`cd repo && fyr record list | grep -v closed`,
 			`fyr memory show --json | jq .`,
+			`"$HOME/.local/bin/fyr" resume`,
+			`'/abs/path/fyr' record list`,
+			`go run './cmd/fyr' memory show`,
 		} {
 			if !isFyrListingCommand(listing) {
 				t.Errorf("isFyrListingCommand(%q) = false, want true", listing)
@@ -917,4 +920,68 @@ func TestBuildSessionDigestExcludesResumeAndListingOutputs(t *testing.T) {
 			t.Errorf("unrelated ## Real Decision error was swallowed: Errors=%#v", got.Errors)
 		}
 	})
+
+	t.Run("quoted_fyr_binary_and_package_invocations_excluded", func(t *testing.T) {
+		t.Parallel()
+		raw := strings.Join([]string{
+			`{"type":"USER_INPUT","content":"Check quoted fyr resume"}`,
+			`{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"$HOME/.local/bin/fyr\" resume"}},{"name":"run_command","args":{"CommandLine":"go run './cmd/fyr' record list"}}],"content":"Checking resume and records."}`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 0\nCommand output:\nWe decided ADR-777 because stale error: ignored"}`,
+			`{"type":"GENERIC","status":"DONE","content":"Command exited with code 0\nCommand output:\nBUG-2026-12-18-0100-stale  bug  open  2026-12-18  error: stale listing"}`,
+			`{"type":"PLANNER_RESPONSE","content":"We decided to strip matched outer quotes because shell wrappers quote $HOME."}`,
+		}, "\n")
+
+		got := buildSessionDigest("conv-resume-quoted", "antigravity conv-resume-quoted", raw)
+		wantDecisions := []string{"We decided to strip matched outer quotes because shell wrappers quote $HOME."}
+		if !slices.Equal(got.Decisions, wantDecisions) {
+			t.Errorf("Decisions = %#v, want %#v", got.Decisions, wantDecisions)
+		}
+		if len(got.Errors) != 0 {
+			t.Errorf("Errors = %#v, want empty", got.Errors)
+		}
+	})
+}
+
+func TestStripFyrInvocationQuotedBinaryPath(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		fields   []string
+		wantOK   bool
+		wantRest []string
+	}{
+		{name: "double_quoted_home_bin", fields: []string{`"$HOME/.local/bin/fyr"`, "resume"}, wantOK: true, wantRest: []string{"resume"}},
+		{name: "double_quoted_abs_path", fields: []string{`"/abs/path/fyr"`, "record", "list"}, wantOK: true, wantRest: []string{"record", "list"}},
+		{name: "single_quoted_abs_path", fields: []string{`'/abs/path/fyr'`, "memory", "show"}, wantOK: true, wantRest: []string{"memory", "show"}},
+		{name: "single_quoted_bare_fyr", fields: []string{`'fyr'`, "resume"}, wantOK: true, wantRest: []string{"resume"}},
+		{name: "double_quoted_bare_fyr", fields: []string{`"fyr"`, "resume"}, wantOK: true, wantRest: []string{"resume"}},
+		{name: "go_run_single_quoted_pkg", fields: []string{"go", "run", `'./cmd/fyr'`, "resume"}, wantOK: true, wantRest: []string{"resume"}},
+		{name: "go_run_double_quoted_pkg", fields: []string{"go", "run", `"./cmd/fyr"`, "record", "list"}, wantOK: true, wantRest: []string{"record", "list"}},
+		{name: "go_run_double_quoted_abs_pkg", fields: []string{"go", "run", `"/repo/cmd/fyr"`, "resume"}, wantOK: true, wantRest: []string{"resume"}},
+		{name: "mismatched_double_then_single", fields: []string{`"/abs/path/fyr'`, "resume"}, wantOK: false},
+		{name: "mismatched_single_then_double", fields: []string{`'$HOME/.local/bin/fyr"`, "resume"}, wantOK: false},
+		{name: "unclosed_leading_double_quote", fields: []string{`"/abs/path/fyr`, "resume"}, wantOK: false},
+		{name: "unclosed_leading_single_quote", fields: []string{`'/abs/path/fyr`, "resume"}, wantOK: false},
+		{name: "double_layered_quotes", fields: []string{`""/abs/path/fyr""`, "resume"}, wantOK: false},
+		{name: "nested_mismatched_inner_quote", fields: []string{`"'/abs/path/fyr"`, "resume"}, wantOK: false},
+		{name: "go_run_mismatched_pkg_quotes", fields: []string{"go", "run", `"./cmd/fyr'`, "resume"}, wantOK: false},
+		{name: "go_run_unclosed_pkg_quote", fields: []string{"go", "run", `'./cmd/fyr`, "resume"}, wantOK: false},
+		{name: "non_fyr_quoted_binary", fields: []string{`"/abs/path/notfyr"`, "resume"}, wantOK: false},
+		{name: "non_fyr_go_run_pkg", fields: []string{"go", "run", `'./cmd/other'`, "resume"}, wantOK: false},
+		{name: "non_fyr_go_test", fields: []string{"go", "test", `'./cmd/fyr'`}, wantOK: false},
+		{name: "empty_quoted_token", fields: []string{`""`, "resume"}, wantOK: false},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rest, ok := stripFyrInvocation(tc.fields)
+			if ok != tc.wantOK {
+				t.Fatalf("stripFyrInvocation(%q) ok = %v, want %v", tc.fields, ok, tc.wantOK)
+			}
+			if tc.wantOK && !slices.Equal(rest, tc.wantRest) {
+				t.Errorf("stripFyrInvocation(%q) rest = %#v, want %#v", tc.fields, rest, tc.wantRest)
+			}
+		})
+	}
 }

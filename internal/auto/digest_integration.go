@@ -529,16 +529,34 @@ func isFyrListingSegment(seg string) bool {
 	return false
 }
 
+func unquoteShellToken(tok string) string {
+	if len(tok) >= 2 && ((tok[0] == '"' && tok[len(tok)-1] == '"') || (tok[0] == '\'' && tok[len(tok)-1] == '\'')) {
+		return tok[1 : len(tok)-1]
+	}
+	return tok
+}
+
+func hasEdgeQuote(tok string) bool {
+	if len(tok) == 0 {
+		return false
+	}
+	first, last := tok[0], tok[len(tok)-1]
+	return first == '"' || first == '\'' || last == '"' || last == '\''
+}
+
 func stripFyrInvocation(fields []string) ([]string, bool) {
 	if len(fields) == 0 {
 		return nil, false
 	}
-	if fields[0] == "fyr" || strings.HasSuffix(fields[0], "/fyr") {
+	bin := unquoteShellToken(fields[0])
+	if !hasEdgeQuote(bin) && (bin == "fyr" || strings.HasSuffix(bin, "/fyr")) {
 		return fields[1:], true
 	}
-	if len(fields) >= 3 && fields[0] == "go" && fields[1] == "run" &&
-		(fields[2] == "./cmd/fyr" || strings.HasSuffix(fields[2], "/cmd/fyr")) {
-		return fields[3:], true
+	if len(fields) >= 3 && bin == "go" && fields[1] == "run" {
+		pkg := unquoteShellToken(fields[2])
+		if !hasEdgeQuote(pkg) && (pkg == "./cmd/fyr" || strings.HasSuffix(pkg, "/cmd/fyr")) {
+			return fields[3:], true
+		}
 	}
 	return nil, false
 }
