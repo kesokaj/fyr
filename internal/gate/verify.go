@@ -278,7 +278,7 @@ func runGofmtBatches(ctx context.Context, top string, files []string, batchSize 
 	var unformatted []string
 	for i := 0; i < len(files); i += batchSize {
 		end := min(i+batchSize, len(files))
-		args := append([]string{"-l"}, files[i:end]...)
+		args := append([]string{"-l", "--"}, files[i:end]...)
 		out, err := runTool(ctx, top, "gofmt", args...)
 		if err != nil {
 			return nil, out, err

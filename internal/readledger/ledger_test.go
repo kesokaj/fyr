@@ -207,4 +207,71 @@ func TestUpsertCapsulePivotsTxCtx(t *testing.T) {
 	if got := countRows("conv-expired"); got != 0 {
 		t.Fatalf("conv-expired rows = %d, want 0", got)
 	}
+
+	// Must-pass: runImmediateTxCtx invokes WithImmediateTxCtx with caller ctx (not WithImmediateTx).
+	type ctxKey struct{}
+	taggedCtx := context.WithValue(context.Background(), ctxKey{}, "trace-1")
+	spyPass := &ctxSpyLedgerStore{testSQLiteStore: st}
+	if err := UpsertCapsulePivotsTxCtx(taggedCtx, spyPass, fixedNow, "conv-spy-pass", 4, pivots[:1]); err != nil {
+		t.Fatalf("UpsertCapsulePivotsTxCtx(spyPass): %v", err)
+	}
+	if spyPass.withTxCtxCalls != 1 || spyPass.withTxCalls != 0 || spyPass.gotCtx != taggedCtx {
+		t.Fatalf("spyPass calls=(ctx:%d, plain:%d) gotCtx=%v, want (1, 0, taggedCtx)", spyPass.withTxCtxCalls, spyPass.withTxCalls, spyPass.gotCtx)
+	}
+	if got := countRows("conv-spy-pass"); got != 2 {
+		t.Fatalf("conv-spy-pass rows = %d, want 2", got)
+	}
+
+	// Must-fail: mid-tx cancellation after BEGIN IMMEDIATE rolls back in-tx writes and persists zero rows.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	spyCancel := &ctxSpyLedgerStore{
+		testSQLiteStore: st,
+		onBegin: func() {
+			if _, err := db.Exec(`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES (?, 0, '/repo/pre.go', 1, 10, 'deadbeef', 1, 1, 1700000200)`, "conv-mid-cancel"); err != nil {
+				t.Errorf("seed in-tx sentinel row: %v", err)
+			}
+			midCancel()
+		},
+	}
+	if err := UpsertCapsulePivotsTxCtx(midCtx, spyCancel, fixedNow, "conv-mid-cancel", 5, pivots); !errors.Is(err, context.Canceled) {
+		t.Fatalf("UpsertCapsulePivotsTxCtx(mid-tx cancel) err = %v, want context.Canceled", err)
+	}
+	if spyCancel.withTxCtxCalls != 1 || spyCancel.withTxCalls != 0 || spyCancel.gotCtx != midCtx {
+		t.Fatalf("spyCancel calls=(ctx:%d, plain:%d) gotCtx=%v, want (1, 0, midCtx)", spyCancel.withTxCtxCalls, spyCancel.withTxCalls, spyCancel.gotCtx)
+	}
+	if got := countRows("conv-mid-cancel"); got != 0 {
+		t.Fatalf("conv-mid-cancel rows = %d after rollback, want 0", got)
+	}
+
+	// Must-fail: direct upsertStampCtx honors canceled ctx without persisting rows.
+	if err := upsertStampCtx(canceledCtx, db, "conv-stamp-canceled", 0, "/repo/c.go", 1, 10, "cccc3333", 1, 1700000200); !errors.Is(err, context.Canceled) {
+		t.Fatalf("upsertStampCtx(canceled) err = %v, want context.Canceled", err)
+	}
+	if got := countRows("conv-stamp-canceled"); got != 0 {
+		t.Fatalf("conv-stamp-canceled rows = %d, want 0", got)
+	}
+}
+
+type ctxSpyLedgerStore struct {
+	testSQLiteStore
+	withTxCtxCalls int
+	withTxCalls    int
+	gotCtx         context.Context
+	onBegin        func()
+}
+
+func (s *ctxSpyLedgerStore) WithImmediateTx(fn func() error) error {
+	s.withTxCalls++
+	return s.testSQLiteStore.WithImmediateTx(fn)
+}
+
+func (s *ctxSpyLedgerStore) WithImmediateTxCtx(ctx context.Context, fn func() error) error {
+	s.withTxCtxCalls++
+	s.gotCtx = ctx
+	return s.testSQLiteStore.WithImmediateTxCtx(ctx, func() error {
+		if s.onBegin != nil {
+			s.onBegin()
+		}
+		return fn()
+	})
 }

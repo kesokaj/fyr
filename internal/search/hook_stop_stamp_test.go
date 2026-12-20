@@ -665,6 +665,26 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	flockFile := func(t *testing.T, p string) {
+		t.Helper()
+		f, err := os.OpenFile(p, os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		})
+	}
+	writeFlockedLock := func(t *testing.T, raw []byte) {
+		t.Helper()
+		writeLock(t, raw)
+		flockFile(t, lockPath)
+	}
 
 	// Obtain a guaranteed dead PID from a short-lived exited process.
 	deadCmd := exec.Command("/bin/sh", "-c", "exit 0")
@@ -718,19 +738,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": state.TreeSHA256,
 					"startedAt":  nowStr,
 				})
-				writeLock(t, b)
-				f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-					_ = f.Close()
-					t.Fatal(err)
-				}
-				t.Cleanup(func() {
-					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-					_ = f.Close()
-				})
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -745,7 +753,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": state.TreeSHA256,
 					"startedAt":  nowStr,
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -756,7 +764,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": state.TreeSHA256,
 					"startedAt":  nowStr,
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -767,13 +775,13 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": strings.Repeat("a", 64),
 					"startedAt":  nowStr,
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
 			name: "corrupt_json",
 			setup: func(t *testing.T) {
-				writeLock(t, []byte("{corrupt"))
+				writeFlockedLock(t, []byte("{corrupt"))
 			},
 		},
 		{
@@ -785,7 +793,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"startedAt":  nowStr,
 					"padding":    strings.Repeat("x", 5000),
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -796,7 +804,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": state.TreeSHA256,
 					"startedAt":  time.Now().UTC().Add(-2 * time.Hour).Format(time.RFC3339),
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -807,7 +815,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 					"treeSha256": state.TreeSHA256,
 					"startedAt":  time.Now().UTC().Add(time.Hour).Format(time.RFC3339),
 				})
-				writeLock(t, b)
+				writeFlockedLock(t, b)
 			},
 		},
 		{
@@ -817,6 +825,7 @@ func TestStopHookVerifyLockCoordination(t *testing.T) {
 				if err := os.WriteFile(outside, validLock, 0o600); err != nil {
 					t.Fatal(err)
 				}
+				flockFile(t, outside)
 				_ = os.Remove(lockPath)
 				if err := os.Symlink(outside, lockPath); err != nil {
 					t.Skipf("symlink unsupported: %v", err)

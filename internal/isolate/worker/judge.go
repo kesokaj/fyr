@@ -9,12 +9,14 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/trail"
@@ -75,7 +77,7 @@ func RunJudgePrint(ctx context.Context, deps JudgeDeps, opts JudgeExecOptions) (
 		return JudgeExecOutput{ExitCode: -1}, err
 	}
 	defer cleanScratch()
-	cmd, cleanCmd, err := buildJudgeCmd(deps, opts, absRepo, scratchHome, tmpDir, tok)
+	cmd, cleanCmd, err := buildJudgeCmd(deps, opts, absReal, absRepo, scratchHome, tmpDir, tok)
 	if err != nil {
 		return JudgeExecOutput{ExitCode: -1}, err
 	}
@@ -209,7 +211,7 @@ func linkJudgeToken(deps JudgeDeps, scratchHome, absHome, absReal, goos string, 
 	return tok, nil
 }
 
-func buildJudgeCmd(deps JudgeDeps, opts JudgeExecOptions, absRepo, scratchHome, tmpDir, tok string) (*exec.Cmd, func(), error) {
+func buildJudgeCmd(deps JudgeDeps, opts JudgeExecOptions, absReal, absRepo, scratchHome, tmpDir, tok string) (*exec.Cmd, func(), error) {
 	if len(opts.Prompt) >= maxJudgePromptBytes {
 		return nil, nil, fmt.Errorf("judge prompt too large: %d bytes (limit < %d)", len(opts.Prompt), maxJudgePromptBytes)
 	}
@@ -229,28 +231,57 @@ func buildJudgeCmd(deps JudgeDeps, opts JudgeExecOptions, absRepo, scratchHome, 
 	if m := strings.TrimSpace(opts.Model); m != "" {
 		args = append(args, "--model", m)
 	}
-	env := judgeEnv(scratchHome, tmpDir, dir)
 	if opts.Unconfined {
+		env := judgeEnv(os.Getenv("PATH"), scratchHome, tmpDir, dir)
 		cmd := exec.Command(bin, args...)
 		cmd.Dir, cmd.Env = dir, env
 		setWorkerCmdSetsid(cmd)
 		return cmd, func() {}, nil
 	}
+	if deps.ConfinedPATH == nil {
+		return nil, nil, errors.New("judge exec: ConfinedPATH unavailable for confined judge")
+	}
+	if deps.BuildConfinedCmd == nil {
+		return nil, nil, errors.New("judge exec: BuildConfinedCmd unavailable for confined judge")
+	}
+	pathVal := deps.ConfinedPATH(absReal, []string{scratchHome, tmpDir, dir, absRepo})
+	env := judgeEnv(pathVal, scratchHome, tmpDir, dir)
 	return deps.BuildConfinedCmd(JudgeConfinedRequest{
-		RealHome: opts.RealHome, Bin: bin, Args: args, Dir: dir,
+		RealHome: absReal, Bin: bin, Args: args, Dir: dir,
 		AbsRepo: absRepo, ScratchHome: scratchHome, TmpDir: tmpDir, Tok: tok, Env: env,
 	})
 }
 
-func judgeEnv(scratchHome, tmpDir, dir string) []string {
-	var out []string
-	for _, kv := range models.RootEnv() {
-		if k, _, _ := strings.Cut(kv, "="); k != "HOME" && k != "TMPDIR" && k != "PWD" && k != "STYRMAN_SKIP_CRED_PULL" {
-			out = append(out, kv)
-		}
+func judgeEnv(pathVal, scratchHome, tmpDir, dir string) []string {
+	name := ""
+	if u, err := user.Current(); err == nil {
+		name = u.Username
 	}
-	return append(out, "HOME="+scratchHome, "TMPDIR="+tmpDir, "PW"+"D="+dir,
-		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "STYRMAN_SKIP_CRED_PULL=1")
+	return []string{
+		"PATH=" + pathVal,
+		"TERM=" + judgeEnvOr("TERM", "dumb"),
+		"LANG=" + judgeEnvOr("LANG", "C.UTF-8"),
+		"USER=" + judgeEnvOr("USER", name),
+		"LOGNAME=" + judgeEnvOr("LOGNAME", name),
+		"SHELL=/bin/bash",
+		"HOME=" + scratchHome,
+		"TMPDIR=" + tmpDir,
+		"PW" + "D=" + dir,
+		"NODE_DISABLE_COMPILE_CACHE=1",
+		gc.EnvNoAutoGC + "=1",
+		models.EnvOffline + "=1",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"STYRMAN_SKIP_CRED_PULL=1",
+	}
+}
+
+func judgeEnvOr(k, def string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return def
 }
 
 func execJudgeCmd(ctx context.Context, cmd *exec.Cmd, cleanup func(), timeout time.Duration) (JudgeExecOutput, error) {

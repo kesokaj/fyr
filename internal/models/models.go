@@ -68,10 +68,6 @@ func runAgyModelsForHome(run context.Context, home, agy string) (string, error) 
 	return runAgyProbe(run, home, agy, ModelsTimeout, 5*time.Second, "models")
 }
 
-// RootEnv returns the process environment stripped of git overrides, fyr
-// recursion markers, PWD/OLDPWD, and ANTIGRAVITY_* vars, with PWD=/.
-func RootEnv() []string { return rootEnvWithPWD("/") }
-
 func rootEnvWithPWD(pwd string) []string {
 	var out []string
 	for _, kv := range os.Environ() {
@@ -258,7 +254,7 @@ func ClassifyModel(id, displayName string) (family, tier, effort string) {
 		family = "other"
 	}
 	effort = parseModelEffort(low, lowDisp)
-	tier = parseModelTier(low + " " + lowDisp)
+	tier = parseModelTier(family, low+" "+lowDisp)
 	return family, tier, effort
 }
 
@@ -282,7 +278,12 @@ func parseModelEffort(low, lowDisp string) string {
 	}
 }
 
-func parseModelTier(lowAll string) string {
+func parseModelTier(family, lowAll string) string {
+	for _, kw := range []string{"opus", "orchestrator"} {
+		if strings.Contains(lowAll, kw) {
+			return "pro"
+		}
+	}
 	for _, kw := range []string{"-lite", " lite", "(lite)", "haiku", "-mini", " mini", "-nano", " nano", "-micro", "-small"} {
 		if strings.Contains(lowAll, kw) {
 			return "light"
@@ -293,15 +294,10 @@ func parseModelTier(lowAll string) string {
 			return "flash"
 		}
 	}
-	if hasModelToken(lowAll, "helium", "hydrogen") {
+	if family == "gemini" && hasModelToken(lowAll, "helium", "hydrogen") {
 		return "flash"
 	}
-	for _, kw := range []string{"opus", "orchestrator"} {
-		if strings.Contains(lowAll, kw) {
-			return "pro"
-		}
-	}
-	if hasModelToken(lowAll, "pro", "neon", "carbon", "argon") {
+	if hasModelToken(lowAll, "pro") || (family == "gemini" && hasModelToken(lowAll, "neon", "carbon", "argon")) {
 		return "pro"
 	}
 	return "unknown"

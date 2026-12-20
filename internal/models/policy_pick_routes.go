@@ -12,11 +12,30 @@ func pickPolicyCrossFamily(candidates []CatalogEntry, ctx policyPickCtx) RolePic
 	return pickPolicyCrossFamilyAnthropic(candidates, ctx)
 }
 
+func policyPreferCrossSubfamily(bucket []CatalogEntry, ctx policyPickCtx) ([]CatalogEntry, bool) {
+	if ctx.callerSub == "" {
+		return bucket, false
+	}
+	alt := filterEntries(bucket, func(e CatalogEntry) bool {
+		if ctx.callerFam != "" && policyEntryFamily(e) != ctx.callerFam {
+			return true
+		}
+		return e.Subfamily != "" && !strings.EqualFold(e.Subfamily, ctx.callerSub)
+	})
+	if len(alt) == 0 {
+		return bucket, false
+	}
+	pref := ctx.pol.RolePreferences[ctx.role]
+	skipPrefSub := pref.Subfamily != "" && strings.EqualFold(pref.Subfamily, ctx.callerSub)
+	return alt, skipPrefSub
+}
+
 func pickPolicyCrossFamilyGemini(candidates []CatalogEntry, ctx policyPickCtx) RolePick {
 	usable := nonExhaustedOrAll(candidates, ctx.pools)
 	anthHealthy := filterEntries(usable, func(e CatalogEntry) bool { return policyEntryFamily(e) == "anthropic" })
 	if pool, low := familyPoolAtOrBelow(ctx.pools, true, FamilyFailoverHeadroomPct); low && len(anthHealthy) > 0 {
-		best, sc, shed, pfb := pickFromBucketWithPolicy(anthHealthy, ctx, false)
+		fbBucket, skipPrefSub := policyPreferCrossSubfamily(anthHealthy, ctx)
+		best, sc, shed, pfb := pickFromBucketWithPolicy(fbBucket, ctx, skipPrefSub)
 		fb := fmt.Sprintf("role=%s fallback to Anthropic (%s): %s quota low (5h=%s, week=%s; floor %d%%)",
 			ctx.role, best.ID, pool.Name, formatPoolPct(pool.Five), formatPoolPct(pool.Week), FamilyFailoverHeadroomPct)
 		divSat := policyObservedDiversity(best, "anthropic", ctx.callerSub)
@@ -30,7 +49,8 @@ func pickPolicyCrossFamilyGemini(candidates []CatalogEntry, ctx policyPickCtx) R
 		return finalizePolicyPick(best, sc, reason, fb, shed, "cross_family", ctx)
 	}
 	if len(anthHealthy) > 0 {
-		best, sc, shed, pfb := pickFromBucketWithPolicy(anthHealthy, ctx, false)
+		fbBucket, skipPrefSub := policyPreferCrossSubfamily(anthHealthy, ctx)
+		best, sc, shed, pfb := pickFromBucketWithPolicy(fbBucket, ctx, skipPrefSub)
 		fb := fmt.Sprintf("role=%s fallback to Anthropic (%s): no active Gemini model in agy models", ctx.role, best.ID)
 		divSat := policyObservedDiversity(best, "anthropic", ctx.callerSub)
 		return finalizePolicyPick(best, sc, fb, policyJoinFallback(fb, pfb), shed, divSat, ctx)
@@ -42,7 +62,8 @@ func pickPolicyCrossFamilyAnthropic(candidates []CatalogEntry, ctx policyPickCtx
 	usable := nonExhaustedOrAll(candidates, ctx.pools)
 	gemHealthy := filterEntries(usable, func(e CatalogEntry) bool { return policyEntryFamily(e) == "gemini" })
 	if pool, ok := findAnthropicPool(ctx.pools); ok && (pool.Week < AnthropicJudgeFloorWeek || pool.Five < AnthropicJudgeFloorFive) && len(gemHealthy) > 0 {
-		gem, sc, shed, pfb := pickFromBucketWithPolicy(gemHealthy, ctx, false)
+		fbBucket, skipPrefSub := policyPreferCrossSubfamily(gemHealthy, ctx)
+		gem, sc, shed, pfb := pickFromBucketWithPolicy(fbBucket, ctx, skipPrefSub)
 		fb := fmt.Sprintf("role=%s fallback to Gemini (%s): %s quota low (5h=%s, week=%s; floor %d%%/%d%%)",
 			ctx.role, gem.ID, pool.Name, formatPoolPct(pool.Five), formatPoolPct(pool.Week), AnthropicJudgeFloorFive, AnthropicJudgeFloorWeek)
 		divSat := policyObservedDiversity(gem, nonEmpty(ctx.callerFam, "gemini"), ctx.callerSub)
@@ -55,7 +76,8 @@ func pickPolicyCrossFamilyAnthropic(candidates []CatalogEntry, ctx policyPickCtx
 		fb := policyJoinFallback(goneFallbackNote(ctx.prevModel, best.ID, ctx.goneIDs), pfb)
 		return finalizePolicyPick(best, sc, reason, fb, shed, "cross_family", ctx)
 	}
-	chosen, sc, shed, pfb := pickFromBucketWithPolicy(usable, ctx, false)
+	fbBucket, skipPrefSub := policyPreferCrossSubfamily(usable, ctx)
+	chosen, sc, shed, pfb := pickFromBucketWithPolicy(fbBucket, ctx, skipPrefSub)
 	fb := fmt.Sprintf("role=%s fallback to %s (%s): no active Anthropic model in agy models", ctx.role, policyFamilyLabel(chosen), chosen.ID)
 	if ctx.prevModel != "" && ctx.goneIDs[ctx.prevModel] {
 		fb = fmt.Sprintf("role=%s fallback to %s (%s): previous model %s is gone and no Anthropic model is active", ctx.role, policyFamilyLabel(chosen), chosen.ID, ctx.prevModel)

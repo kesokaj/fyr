@@ -33,6 +33,26 @@ func TestSpawnHumanPlanAndDBErrorGuards(t *testing.T) {
 		}
 	})
 
+	t.Run("nested ### heading after checked box under ## Phase (who: user) preserves parent guard", func(t *testing.T) {
+		home := t.TempDir()
+		id := "PLAN-2026-12-19-1200-nested-h3-checked"
+		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phase 1 (who: AI)\n- [x] done\n\n## Phase 2 (who: user)\n- [x] pre-check complete\n\n### Subtasks\n- [ ] approve production cutover\n")
+		got := spawnCheckHumanOrReleaseGuard(home, repo, "Execute "+id+" Phase 2.")
+		if !strings.Contains(got, "who: user") {
+			t.Fatalf("guard = %q, want who: user block", got)
+		}
+	})
+
+	t.Run("nested ### heading after checked box under ## Phase with fenced /fyr-release preserves parent guard", func(t *testing.T) {
+		home := t.TempDir()
+		id := "PLAN-2026-12-19-1200-nested-h3-release"
+		spawnTestAddPlan(t, home, repo, id, "Test plan", "## Phase 2 — Release\n```bash\n/fyr-release v11.10.0\n```\n- [x] verify gate\n\n### Cutover\n- [ ] push release tag\n")
+		got := spawnCheckHumanOrReleaseGuard(home, repo, "Execute "+id+" Phase 2.")
+		if !strings.Contains(got, "/fyr-release") {
+			t.Fatalf("guard = %q, want /fyr-release block", got)
+		}
+	})
+
 	t.Run("fenced /fyr-release inside next open phase blocks auto-spawn", func(t *testing.T) {
 		home := t.TempDir()
 		id := "PLAN-2026-12-19-1200-fenced-rel"

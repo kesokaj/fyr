@@ -173,14 +173,14 @@ func applyRankLayer(e *CatalogEntry, rank *RankCache) {
 		return
 	}
 	applied := applyRankNumericFields(e, snap)
-	if costClass := NormalizeModelClass("", ClassifyCostTier(snap.InputPricePer1M, snap.OutputPricePer1M)); costClass != "unknown" {
+	if costClass := NormalizeModelClass("", ClassifyCostTier(e.InputPricePer1M, e.OutputPricePer1M)); costClass != "unknown" {
 		e.Class = costClass
 		applied = true
 	}
 	if snap.CodingPrior != nil && isFinite(*snap.CodingPrior) &&
 		*snap.CodingPrior >= overridesMinExternalPrior && *snap.CodingPrior <= overridesMaxExternalPrior {
 		e.ExternalPrior = cloneFloat64Ptr(snap.CodingPrior)
-		e.ExternalPriorSource = nonEmpty(rankPrintable(strings.TrimSpace(snap.CodingPriorSource)), "rank")
+		e.ExternalPriorSource = nonEmpty(rankBoundString(snap.CodingPriorSource, rankMaxSourceBytes), "rank")
 		applied = true
 	}
 	if applied {
@@ -190,31 +190,31 @@ func applyRankLayer(e *CatalogEntry, rank *RankCache) {
 
 func applyRankNumericFields(e *CatalogEntry, snap RankModelSnapshot) bool {
 	applied := false
-	if validNonNegFloat(snap.InputPricePer1M) {
+	if validRankPrice(snap.InputPricePer1M) {
 		e.InputPricePer1M = cloneFloat64Ptr(snap.InputPricePer1M)
 		applied = true
 	}
-	if validNonNegFloat(snap.OutputPricePer1M) {
+	if validRankPrice(snap.OutputPricePer1M) {
 		e.OutputPricePer1M = cloneFloat64Ptr(snap.OutputPricePer1M)
 		applied = true
 	}
-	if v := snap.TokensPerSec; v > 0 && isFinite(v) {
-		e.TokensPerSec = v
+	if validRankTPS(snap.TokensPerSec) {
+		e.TokensPerSec = snap.TokensPerSec
 		applied = true
 	}
-	if v := snap.LatencySeconds; v > 0 && isFinite(v) {
-		e.LatencySeconds = v
+	if validRankLatency(snap.LatencySeconds) {
+		e.LatencySeconds = snap.LatencySeconds
 		applied = true
 	}
-	if v := snap.MaxOutputTokens; v > 0 {
-		e.MaxOutputTokens = v
+	if snap.MaxOutputTokens > 0 && snap.MaxOutputTokens <= overridesMaxContextWindow {
+		e.MaxOutputTokens = snap.MaxOutputTokens
 		applied = true
 	}
-	if c := strings.TrimSpace(snap.KnowledgeCutoff); c != "" {
-		e.KnowledgeCutoff = rankPrintable(c)
+	if c := rankSafeToken(snap.KnowledgeCutoff, rankMaxShortFieldBytes); c != "" {
+		e.KnowledgeCutoff = c
 		applied = true
 	}
-	if snap.ContextWindow > 0 {
+	if validRankContextWindow(snap.ContextWindow) {
 		e.ContextWindow = snap.ContextWindow
 		applied = true
 	}

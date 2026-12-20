@@ -1473,3 +1473,113 @@ func assertPolicyExcludesBlockedPicks(t *testing.T, pol Policy, entries []Catalo
 		}
 	}
 }
+
+func TestCrossFamilyFallbackPrefersCrossSubfamily(t *testing.T) {
+	t.Parallel()
+	mk := func(ids ...string) []CatalogEntry {
+		out := make([]CatalogEntry, 0, len(ids))
+		for _, id := range ids {
+			e := CatalogEntry{ID: id, Status: "active"}
+			ApplyModelProfile(&e)
+			out = append(out, e)
+		}
+		return out
+	}
+
+	pol := DefaultPolicy()
+	pol.DiversityMode = "cross_family"
+
+	t.Run("low Anthropic quota falls back to non-caller Gemini subfamily", func(t *testing.T) {
+		t.Parallel()
+		entries := mk("gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high", "gemini-4-hydrogen-high", "claude-opus-5-5-high")
+		pools := []Pool{
+			{Name: "Gemini Models", Five: 85, Week: 85},
+			{Name: "Claude and GPT models", Five: 15, Week: 10},
+		}
+		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "judge", "", PickRequest{
+			Policy:       &pol,
+			CallerFamily: "gemini",
+			CallerModel:  "gemini-4-neon-high",
+		})
+		if err != nil {
+			t.Fatalf("pick failed: %v", err)
+		}
+		if pick.Family != "gemini" || pick.Subfamily == "neon" || pick.DiversitySatisfied != "cross_subfamily" {
+			t.Fatalf("low-Anthropic fallback = %+v, want non-neon Gemini cross_subfamily", pick)
+		}
+	})
+
+	t.Run("no active Anthropic model falls back to non-caller Gemini subfamily", func(t *testing.T) {
+		t.Parallel()
+		entries := mk("gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-4-carbon-high")
+		pools := []Pool{{Name: "Gemini Models", Five: 85, Week: 85}}
+		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "reviewer", "", PickRequest{
+			Policy:       &pol,
+			CallerFamily: "gemini",
+			CallerModel:  "gemini-4-neon-high",
+		})
+		if err != nil {
+			t.Fatalf("pick failed: %v", err)
+		}
+		if pick.Family != "gemini" || pick.Subfamily == "neon" || pick.DiversitySatisfied != "cross_subfamily" {
+			t.Fatalf("no-Anthropic fallback = %+v, want non-neon Gemini cross_subfamily", pick)
+		}
+	})
+
+	t.Run("low Gemini quota with Anthropic caller falls back to non-caller Anthropic subfamily", func(t *testing.T) {
+		t.Parallel()
+		entries := mk("gemini-4-neon-high", "claude-opus-5-5-high", "claude-sonnet-5-5-high")
+		pools := []Pool{
+			{Name: "Gemini Models", Five: 5, Week: 5},
+			{Name: "Claude and GPT models", Five: 90, Week: 90},
+		}
+		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "judge", "", PickRequest{
+			Policy:       &pol,
+			CallerFamily: "anthropic",
+			CallerModel:  "claude-opus-5-5-high",
+		})
+		if err != nil {
+			t.Fatalf("pick failed: %v", err)
+		}
+		if pick.Family != "anthropic" || pick.Subfamily == "opus" || pick.DiversitySatisfied != "cross_subfamily" {
+			t.Fatalf("low-Gemini fallback = %+v, want non-opus Anthropic cross_subfamily", pick)
+		}
+	})
+
+	t.Run("no active Gemini model with Anthropic caller falls back to non-caller Anthropic subfamily", func(t *testing.T) {
+		t.Parallel()
+		entries := mk("claude-opus-5-5-high", "claude-sonnet-5-5-high")
+		pools := []Pool{{Name: "Claude and GPT models", Five: 90, Week: 90}}
+		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "verifier", "", PickRequest{
+			Policy:       &pol,
+			CallerFamily: "anthropic",
+			CallerModel:  "claude-opus-5-5-high",
+		})
+		if err != nil {
+			t.Fatalf("pick failed: %v", err)
+		}
+		if pick.Family != "anthropic" || pick.Subfamily == "opus" || pick.DiversitySatisfied != "cross_subfamily" {
+			t.Fatalf("no-Gemini fallback = %+v, want non-opus Anthropic cross_subfamily", pick)
+		}
+	})
+
+	t.Run("single subfamily falls back cleanly to same_subfamily", func(t *testing.T) {
+		t.Parallel()
+		entries := mk("gemini-4-neon-high", "claude-opus-5-5-high")
+		pools := []Pool{
+			{Name: "Gemini Models", Five: 85, Week: 85},
+			{Name: "Claude and GPT models", Five: 10, Week: 10},
+		}
+		pick, err := PickFromEntriesWithPolicy(entries, nil, pools, "judge", "", PickRequest{
+			Policy:       &pol,
+			CallerFamily: "gemini",
+			CallerModel:  "gemini-4-neon-high",
+		})
+		if err != nil {
+			t.Fatalf("pick failed: %v", err)
+		}
+		if pick.Model != "gemini-4-neon-high" || pick.DiversitySatisfied != "same_subfamily" {
+			t.Fatalf("single-subfamily fallback = %+v, want gemini-4-neon-high same_subfamily", pick)
+		}
+	})
+}

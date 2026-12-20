@@ -1,6 +1,7 @@
 package models
 
 import (
+	"math"
 	"testing"
 	"time"
 )
@@ -107,6 +108,31 @@ func TestContextWindowCuratedDefaults(t *testing.T) {
 	for _, tc := range cases {
 		if got := DefaultContextWindow(tc.model); got != tc.want {
 			t.Errorf("DefaultContextWindow(%q) = %d, want %d", tc.model, got, tc.want)
+		}
+	}
+}
+
+func TestCalibratedContextKneeNoOverflow(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		window int64
+		want   int64
+	}{
+		{0, DefaultContextKneeTokens},
+		{-100, DefaultContextKneeTokens},
+		{128000, 76800},
+		{300000, StandardDegradationOnsetTokens},
+		{400000, 240000},
+		{500000, ExtendedDegradationOnsetTokens},
+		{512000, ExtendedDegradationOnsetTokens},
+		{750000, ExtendedDegradationOnsetTokens},
+		{1000000, ExtendedDegradationOnsetTokens},
+		{10000000, ExtendedDegradationOnsetTokens},
+		{math.MaxInt64 / 40, ExtendedDegradationOnsetTokens},
+		{math.MaxInt64, ExtendedDegradationOnsetTokens},
+	} {
+		if got := CalibratedContextKnee(tc.window); got != tc.want {
+			t.Errorf("CalibratedContextKnee(%d) = %d, want %d", tc.window, got, tc.want)
 		}
 	}
 }

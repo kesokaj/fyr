@@ -14,6 +14,7 @@ import (
 	"unicode"
 
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 const (
@@ -37,6 +38,12 @@ const (
 
 	rankCacheSchemaVersion = 1
 	rankMaxClockSkew       = time.Minute
+	rankMaxVersionBytes    = 64
+	rankMaxShortFieldBytes = 64
+	rankMaxModelIDBytes    = 128
+	rankMaxSourceBytes     = 128
+	rankMaxETagBytes       = 256
+	rankMaxLatencySeconds  = 3600.0
 )
 
 var codingComponentDefaultWeights = map[string]float64{
@@ -154,22 +161,81 @@ func readRankCacheInRoot(root *os.Root, fullPath string, maxBytes int64) ([]byte
 }
 
 func sanitizeRankCache(c *RankCache) {
-	c.Source = rankPrintable(c.Source)
-	c.ETag = rankPrintable(c.ETag)
-	c.LastCheckedAt = rankPrintable(c.LastCheckedAt)
-	c.LastAttemptedAt = rankPrintable(c.LastAttemptedAt)
-	c.LastError = rankPrintable(c.LastError)
-	c.RankIndexVersion = rankPrintable(c.RankIndexVersion)
-	c.RankIndexCalculatedAt = rankPrintable(c.RankIndexCalculatedAt)
+	c.Source = rankBoundString(c.Source, rankMaxSourceBytes)
+	c.ETag = rankBoundETag(c.ETag)
+	c.LastCheckedAt = rankBoundString(c.LastCheckedAt, rankMaxShortFieldBytes)
+	c.LastAttemptedAt = rankBoundString(c.LastAttemptedAt, rankMaxShortFieldBytes)
+	c.LastError = rankBoundString(c.LastError, rankMaxErrBytes)
+	c.RankIndexVersion = rankSafeToken(c.RankIndexVersion, rankMaxVersionBytes)
+	c.RankIndexCalculatedAt = rankBoundString(c.RankIndexCalculatedAt, rankMaxShortFieldBytes)
+	if len(c.Models) == 0 {
+		return
+	}
+	clean := make(map[string]RankModelSnapshot, len(c.Models))
+	exact := make(map[string]bool, len(c.Models))
 	for k, snap := range c.Models {
-		snap.ModelID = rankPrintable(snap.ModelID)
-		snap.CreatorID = rankPrintable(snap.CreatorID)
-		snap.HostingProviderID = rankPrintable(snap.HostingProviderID)
-		snap.Provider = rankPrintable(snap.Provider)
-		snap.KnowledgeCutoff = rankPrintable(snap.KnowledgeCutoff)
-		snap.IndexStatus = rankPrintable(snap.IndexStatus)
-		snap.CodingPriorSource = rankPrintable(snap.CodingPriorSource)
-		c.Models[k] = snap
+		norm := normalizeRankModelKey(k)
+		if norm == "" {
+			continue
+		}
+		if exact[norm] && k != norm {
+			continue
+		}
+		sanitizeRankSnapshot(&snap)
+		if snap.ModelID == "" {
+			snap.ModelID = norm
+		}
+		clean[norm] = snap
+		if k == norm {
+			exact[norm] = true
+		}
+	}
+	c.Models = clean
+}
+
+func sanitizeRankSnapshot(snap *RankModelSnapshot) {
+	snap.ModelID = rankBoundString(snap.ModelID, rankMaxModelIDBytes)
+	snap.CreatorID = rankBoundString(snap.CreatorID, rankMaxShortFieldBytes)
+	snap.HostingProviderID = rankBoundString(snap.HostingProviderID, rankMaxShortFieldBytes)
+	snap.Provider = rankBoundString(snap.Provider, rankMaxShortFieldBytes)
+	snap.KnowledgeCutoff = rankSafeToken(snap.KnowledgeCutoff, rankMaxShortFieldBytes)
+	snap.IndexStatus = rankBoundString(snap.IndexStatus, rankMaxShortFieldBytes)
+	snap.CodingPriorSource = rankBoundString(snap.CodingPriorSource, rankMaxSourceBytes)
+	if !validRankPrice(snap.InputPricePer1M) {
+		snap.InputPricePer1M = nil
+	}
+	if !validRankPrice(snap.OutputPricePer1M) {
+		snap.OutputPricePer1M = nil
+	}
+	if !validRankTPS(snap.TokensPerSec) {
+		snap.TokensPerSec = 0
+	}
+	if !validRankLatency(snap.LatencySeconds) {
+		snap.LatencySeconds = 0
+	}
+	if !validRankContextWindow(snap.ContextWindow) {
+		snap.ContextWindow = 0
+	}
+	if snap.MaxOutputTokens <= 0 || snap.MaxOutputTokens > overridesMaxContextWindow {
+		snap.MaxOutputTokens = 0
+	}
+	if !validNonNegFloat(snap.IndexScore) {
+		snap.IndexScore = nil
+	}
+	if snap.IndexRank < 0 {
+		snap.IndexRank = 0
+	}
+	if snap.IndexCoverage < 0 {
+		snap.IndexCoverage = 0
+	}
+	if snap.CodingComponentCount < 0 {
+		snap.CodingComponentCount = 0
+	}
+	if snap.CodingPrior != nil && (!isFinite(*snap.CodingPrior) ||
+		*snap.CodingPrior < overridesMinExternalPrior || *snap.CodingPrior > overridesMaxExternalPrior) {
+		snap.CodingPrior = nil
+		snap.CodingPriorSource = ""
+		snap.CodingComponentCount = 0
 	}
 }
 
@@ -284,30 +350,43 @@ func ComputeCodingPrior(components []RankIndexComponent, version string) (prior 
 		if !ok {
 			continue
 		}
-		w := defWeight
-		if comp.Weight != nil && isFinite(*comp.Weight) && *comp.Weight > 0 {
-			w = *comp.Weight
-		}
+		w := codingComponentWeight(comp, defWeight)
 		seen[key] = true
 		weightedSum += w * score
 		weightSum += w
 		count++
 	}
-	if count < 2 || weightSum <= 0 {
+	if count < 2 || weightSum <= 0 || !isFinite(weightSum) || !isFinite(weightedSum) {
 		return nil, count, ""
 	}
-	p := math.Round(math.Max(0.55, math.Min(0.85, 0.55+0.30*(weightedSum/weightSum)))*10000) / 10000
-	ver := strings.TrimSpace(rankPrintable(version))
+	ratio := weightedSum / weightSum
+	if !isFinite(ratio) {
+		return nil, count, ""
+	}
+	p := math.Round(math.Max(0.55, math.Min(0.85, 0.55+0.30*ratio))*10000) / 10000
+	if !isFinite(p) {
+		return nil, count, ""
+	}
+	return &p, count, formatCodingPriorSource(version, count)
+}
+
+func codingComponentWeight(comp RankIndexComponent, defWeight float64) float64 {
+	if comp.Weight != nil && isFinite(*comp.Weight) && *comp.Weight > 0 {
+		return *comp.Weight
+	}
+	return defWeight
+}
+
+func formatCodingPriorSource(version string, count int) string {
+	ver := rankSafeToken(version, rankMaxVersionBytes)
 	prefix := "rank"
 	if ver != "" {
 		prefix += ":" + ver
 	}
 	if count < len(codingComponentDefaultWeights) {
-		source = fmt.Sprintf("%s (%d/%d coding, partial)", prefix, count, len(codingComponentDefaultWeights))
-	} else {
-		source = fmt.Sprintf("%s (%d/%d coding)", prefix, count, len(codingComponentDefaultWeights))
+		return fmt.Sprintf("%s (%d/%d coding, partial)", prefix, count, len(codingComponentDefaultWeights))
 	}
-	return &p, count, source
+	return fmt.Sprintf("%s (%d/%d coding)", prefix, count, len(codingComponentDefaultWeights))
 }
 
 func extractComponentScore(normPtr, rawPtr *float64) (float64, bool) {
@@ -348,7 +427,53 @@ func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func validNonNegFloat(p *float64) bool { return p != nil && isFinite(*p) && *p >= 0 }
 
-func validPosFloat(p *float64) bool { return p != nil && isFinite(*p) && *p > 0 }
+func validRankPrice(p *float64) bool { return validNonNegFloat(p) && *p <= overridesMaxPricePer1M }
+
+func validRankTPS(v float64) bool { return v > 0 && isFinite(v) && v <= overridesMaxTPS }
+
+func validRankLatency(v float64) bool { return v > 0 && isFinite(v) && v <= rankMaxLatencySeconds }
+
+func validRankContextWindow(n int64) bool {
+	return n >= overridesMinContextWindow && n <= overridesMaxContextWindow
+}
+
+func rankBoundString(s string, maxBytes int) string {
+	trimmed := strings.TrimSpace(s)
+	if maxBytes <= 0 || trimmed == "" {
+		return ""
+	}
+	return strings.TrimSpace(rankPrintable(trail.TruncateUTF8(trimmed, maxBytes)))
+}
+
+func rankSafeToken(raw string, maxBytes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if maxBytes <= 0 || trimmed == "" || len(trimmed) > maxBytes {
+		return ""
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == ':' || c == '+') {
+			return ""
+		}
+	}
+	return trimmed
+}
+
+func rankBoundETag(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > rankMaxETagBytes {
+		return ""
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r) || unicode.Is(unicode.Cf, r) ||
+			unicode.Is(unicode.Variation_Selector, r) || unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) {
+			return ""
+		}
+	}
+	return trimmed
+}
 
 // rankPrintable matches search.Printable / isolate.Printable without importing
 // forbidden sibling packages (TestModelsPackageDeps).

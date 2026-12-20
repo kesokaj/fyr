@@ -535,3 +535,34 @@ func TestFailAfterSeeingLock(t *testing.T) {
 		}
 	})
 }
+
+func TestRunGofmtBatchesEndOfFlagsSeparator(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	dashFile := "-cpuprofile=pwned.go"
+	pwnPath := filepath.Join(dir, "pwned.go")
+
+	// Unformatted leading-dash file must be checked literally (not parsed as a gofmt flag).
+	writeFile(t, filepath.Join(dir, dashFile), "package main\nfunc   Bad()   {}\n")
+	unformatted, out, err := runGofmtBatches(ctx, dir, []string{dashFile}, gofmtBatchSize)
+	if err != nil {
+		t.Fatalf("runGofmtBatches(unformatted dash file) err=%v out=%q", err, out)
+	}
+	if _, statErr := os.Lstat(pwnPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("gofmt flag injection created %s (stat err=%v)", pwnPath, statErr)
+	}
+	if len(unformatted) != 1 || unformatted[0] != dashFile {
+		t.Fatalf("unformatted = %v, want [%q]", unformatted, dashFile)
+	}
+
+	// Formatted leading-dash file must pass cleanly without creating pwned.go.
+	writeFile(t, filepath.Join(dir, dashFile), "package main\n\nfunc Good() {}\n")
+	unformatted, out, err = runGofmtBatches(ctx, dir, []string{dashFile}, gofmtBatchSize)
+	if err != nil || len(unformatted) != 0 {
+		t.Fatalf("runGofmtBatches(formatted dash file) = (%v, %q, %v), want clean", unformatted, out, err)
+	}
+	if _, statErr := os.Lstat(pwnPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("gofmt flag injection created %s on formatted pass (stat err=%v)", pwnPath, statErr)
+	}
+}

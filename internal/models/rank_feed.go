@@ -292,7 +292,7 @@ func fetchRankChanges(ctx context.Context, client *http.Client, endpoint, ua, ca
 		return "", false, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotModified {
+	if resp.StatusCode == http.StatusNotModified && cachedETag != "" {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		return cachedETag, true, nil
 	}
@@ -309,7 +309,7 @@ func fetchRankChanges(ctx context.Context, client *http.Client, endpoint, ua, ca
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return "", false, fmt.Errorf("rank /api/changes json: %w", err)
 	}
-	etag = strings.TrimSpace(rankPrintable(resp.Header.Get("ETag")))
+	etag = rankBoundETag(resp.Header.Get("ETag"))
 	if etag != "" && cachedETag != "" && etag == cachedETag {
 		return etag, true, nil
 	}
@@ -352,17 +352,17 @@ func buildMergedRankCache(baseStr, etag, nowStr string, compRows []rankCompariso
 	for key, row := range bestRows {
 		modelsMap[key] = snapshotFromComparisonRow(key, row)
 	}
-	version := strings.TrimSpace(rankPrintable(idx.Version))
+	version := rankSafeToken(idx.Version, rankMaxVersionBytes)
 	applyRankIndexScores(modelsMap, idx.Scores)
 	applyRankIndexComponents(modelsMap, idx.Components, version)
 	return RankCache{
 		SchemaVersion:         rankCacheSchemaVersion,
-		Source:                baseStr,
-		ETag:                  etag,
+		Source:                rankBoundString(baseStr, rankMaxSourceBytes),
+		ETag:                  rankBoundETag(etag),
 		LastCheckedAt:         nowStr,
 		LastAttemptedAt:       nowStr,
 		RankIndexVersion:      version,
-		RankIndexCalculatedAt: strings.TrimSpace(rankPrintable(idx.CalculatedAt)),
+		RankIndexCalculatedAt: rankBoundString(idx.CalculatedAt, rankMaxShortFieldBytes),
 		Models:                modelsMap,
 	}
 }
@@ -387,7 +387,7 @@ func applyRankIndexScores(modelsMap map[string]RankModelSnapshot, scores []rankI
 		if sc.Coverage != nil && *sc.Coverage >= 0 {
 			snap.IndexCoverage = *sc.Coverage
 		}
-		snap.IndexStatus = strings.TrimSpace(rankPrintable(sc.Status))
+		snap.IndexStatus = rankBoundString(sc.Status, rankMaxShortFieldBytes)
 		modelsMap[key] = snap
 	}
 }
@@ -430,13 +430,13 @@ func betterComparisonRow(a, b rankComparisonRow) bool {
 	if aSelf, bSelf := rowIsSelfHosted(a), rowIsSelfHosted(b); aSelf != bSelf {
 		return aSelf
 	}
-	if aPriced, bPriced := validNonNegFloat(a.Input) && validNonNegFloat(a.Output), validNonNegFloat(b.Input) && validNonNegFloat(b.Output); aPriced != bPriced {
+	if aPriced, bPriced := validRankPrice(a.Input) && validRankPrice(a.Output), validRankPrice(b.Input) && validRankPrice(b.Output); aPriced != bPriced {
 		return aPriced
 	}
-	if aSpeed, bSpeed := validPosFloat(a.Speed), validPosFloat(b.Speed); aSpeed != bSpeed {
+	if aSpeed, bSpeed := a.Speed != nil && validRankTPS(*a.Speed), b.Speed != nil && validRankTPS(*b.Speed); aSpeed != bSpeed {
 		return aSpeed
 	}
-	if aCtx, bCtx := a.Context != nil && *a.Context > 0, b.Context != nil && *b.Context > 0; aCtx != bCtx {
+	if aCtx, bCtx := a.Context != nil && validRankContextWindow(*a.Context), b.Context != nil && validRankContextWindow(*b.Context); aCtx != bCtx {
 		return aCtx
 	}
 	aTie := nonEmpty(strings.TrimSpace(a.ID), nonEmpty(strings.TrimSpace(a.HostingProviderID), strings.TrimSpace(a.Provider)))
@@ -456,42 +456,43 @@ func rowIsSelfHosted(r rankComparisonRow) bool {
 }
 
 func snapshotFromComparisonRow(key string, row rankComparisonRow) RankModelSnapshot {
-	var tps float64
-	if validPosFloat(row.Speed) {
-		tps = *row.Speed
-	}
-	var maxOut int64
-	if row.MaxOutput != nil && *row.MaxOutput > 0 {
-		maxOut = *row.MaxOutput
-	}
 	snap := RankModelSnapshot{
 		ModelID:           key,
-		CreatorID:         strings.TrimSpace(rankPrintable(row.CreatorID)),
-		HostingProviderID: strings.TrimSpace(rankPrintable(row.HostingProviderID)),
-		Provider:          strings.TrimSpace(rankPrintable(row.Provider)),
-		KnowledgeCutoff:   strings.TrimSpace(rankPrintable(row.Cutoff)),
-		TokensPerSec:      tps,
-		MaxOutputTokens:   maxOut,
+		CreatorID:         row.CreatorID,
+		HostingProviderID: row.HostingProviderID,
+		Provider:          row.Provider,
+		KnowledgeCutoff:   row.Cutoff,
 	}
-	if validNonNegFloat(row.Input) {
+	if validRankPrice(row.Input) {
 		v := *row.Input
 		snap.InputPricePer1M = &v
 	}
-	if validNonNegFloat(row.Output) {
+	if validRankPrice(row.Output) {
 		v := *row.Output
 		snap.OutputPricePer1M = &v
 	}
-	if validPosFloat(row.Latency) {
+	if row.Speed != nil && validRankTPS(*row.Speed) {
+		snap.TokensPerSec = *row.Speed
+	}
+	if row.Latency != nil && validRankLatency(*row.Latency) {
 		snap.LatencySeconds = *row.Latency
 	}
-	if row.Context != nil && *row.Context > 0 {
+	if row.Context != nil && validRankContextWindow(*row.Context) {
 		snap.ContextWindow = *row.Context
 	}
+	if row.MaxOutput != nil && *row.MaxOutput > 0 && *row.MaxOutput <= overridesMaxContextWindow {
+		snap.MaxOutputTokens = *row.MaxOutput
+	}
+	sanitizeRankSnapshot(&snap)
 	return snap
 }
 
 func normalizeRankModelKey(id string) string {
-	return strings.ToLower(strings.TrimSpace(rankPrintable(id)))
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" || len(trimmed) > rankMaxModelIDBytes {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(rankPrintable(trimmed)))
 }
 
 func sanitizeRankErr(err error) string {

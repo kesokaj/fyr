@@ -87,6 +87,7 @@ type JudgeDeps struct {
 	StageModelsCatalog func(realHome, scratchHome string) error
 	StageModelsPolicy  func(realHome, scratchHome string) error
 	BuildConfinedCmd   func(req JudgeConfinedRequest) (*exec.Cmd, func(), error)
+	ConfinedPATH       func(realHome string, allowPaths []string) string
 	WithoutGit         func(env []string) []string
 	Printable          func(s string) string
 }

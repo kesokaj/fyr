@@ -169,7 +169,6 @@ type spawnPhaseScan struct {
 	h2Prose, h3Prose   []string
 	h2Fenced, h3Fenced []string
 	inH3, hasOpen      bool
-	h2SawChecked       bool
 	openLevel          int
 	fenceChar          byte
 	fenceLen           int
@@ -203,11 +202,8 @@ func (s *spawnPhaseScan) onHeading(lvl int, trimmed string) bool {
 	if lvl == 2 {
 		s.h2Prose, s.h2Fenced = []string{trimmed}, nil
 		s.h3Prose, s.h3Fenced = nil, nil
-		s.inH3, s.h2SawChecked = false, false
+		s.inH3 = false
 		return false
-	}
-	if s.h2SawChecked {
-		s.h2Prose, s.h2Fenced = nil, nil
 	}
 	s.h3Prose, s.h3Fenced = []string{trimmed}, nil
 	s.inH3 = true
@@ -227,9 +223,6 @@ func (s *spawnPhaseScan) onLine(trimmed string) {
 		return
 	}
 	if spawnIsCheckboxLine(trimmed) {
-		if !s.inH3 {
-			s.h2SawChecked = true
-		}
 		return
 	}
 	s.appendLine(trimmed, false)

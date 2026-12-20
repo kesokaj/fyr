@@ -106,8 +106,11 @@ func judgeDeps() worker.JudgeDeps {
 		StageModelsCatalog: StageModelsCatalog,
 		StageModelsPolicy:  StageModelsPolicy,
 		BuildConfinedCmd:   buildJudgeConfinedCmd,
-		WithoutGit:         WithoutGit,
-		Printable:          Printable,
+		ConfinedPATH: func(realHome string, allowPaths []string) string {
+			return confinedPATH("", realHome, allowPaths)
+		},
+		WithoutGit: WithoutGit,
+		Printable:  Printable,
 	}
 }
 

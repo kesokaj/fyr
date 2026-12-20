@@ -1,6 +1,9 @@
 package models
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -411,5 +414,157 @@ func TestCanonicalClassAndZeroStaticAvoidFor(t *testing.T) {
 	ApplyModelProfile(&orch)
 	if !orch.InteractiveOnly || len(orch.AvoidFor) == 0 {
 		t.Errorf("orchestrator lost headless avoid_for: %+v", orch)
+	}
+}
+
+func TestEnrichCatalogChangelogRespectsOverrides(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	writeMockAgy := func(t *testing.T, changelog string) string {
+		t.Helper()
+		p := filepath.Join(t.TempDir(), "agy")
+		script := "#!/bin/sh\nif [ \"$1\" = \"changelog\" ]; then\n  cat <<'EOF'\n" + changelog + "\nEOF\n  exit 0\nfi\nexit 0\n"
+		if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	changelog := strings.Join([]string{
+		"2026-12-20: Gemini 4 Neon now supports a 1M context window.",
+		"2026-12-20: Gemini 4 Carbon now supports a 2M context window.",
+		"2026-12-20: Gemini 4 Argon now supports a 2M context window.",
+	}, "\n")
+	agyPath := writeMockAgy(t, changelog)
+
+	t.Run("Layer 1 overrides survive changelog context hints while non-overridden entries enrich", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		ovPath := OverridesPath(home)
+		if err := os.MkdirAll(filepath.Dir(ovPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ovBody := `{"models":{"gemini-4-neon-high":{"context_window":777000},"gemini-4-carbon":{"context_window":654000}}}` + "\n"
+		if err := os.WriteFile(ovPath, []byte(ovBody), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		entries := []CatalogEntry{
+			{ID: "gemini-4-neon-high", DisplayName: "Gemini 4 Neon (High)", Status: "active"},
+			{ID: "gemini-4-carbon-high", DisplayName: "Gemini 4 Carbon (High)", Status: "active"},
+			{ID: "gemini-4-argon-high", DisplayName: "Gemini 4 Argon (High)", Status: "active"},
+		}
+		ov, ok, err := LoadOverrides(home)
+		if err != nil || !ok {
+			t.Fatalf("LoadOverrides: ok=%v err=%v", ok, err)
+		}
+		EnrichCatalogMetadata(entries, &ov, nil)
+		cat := Catalog{Entries: entries}
+
+		got := EnrichCatalogChangelog(ctx, home, agyPath, cat)
+		byID := map[string]CatalogEntry{}
+		for _, e := range got.Entries {
+			byID[e.ID] = e
+		}
+		if byID["gemini-4-neon-high"].ContextWindow != 777000 {
+			t.Errorf("exact override ContextWindow clobbered: got %d, want 777000", byID["gemini-4-neon-high"].ContextWindow)
+		}
+		if byID["gemini-4-neon-high"].ChangelogNote == "" {
+			t.Errorf("expected ChangelogNote to still populate on overridden neon entry")
+		}
+		if byID["gemini-4-carbon-high"].ContextWindow != 654000 {
+			t.Errorf("stem override ContextWindow clobbered: got %d, want 654000", byID["gemini-4-carbon-high"].ContextWindow)
+		}
+		if byID["gemini-4-argon-high"].ContextWindow != 2_000_000 {
+			t.Errorf("non-overridden argon ContextWindow = %d, want 2000000", byID["gemini-4-argon-high"].ContextWindow)
+		}
+
+		// Persisted models.json must also preserve Layer 1 overrides.
+		loaded, ok, err := LoadCatalog(home)
+		if err != nil || !ok {
+			t.Fatalf("LoadCatalog: ok=%v err=%v", ok, err)
+		}
+		for _, e := range loaded.Entries {
+			if e.ID == "gemini-4-neon-high" && e.ContextWindow != 777000 {
+				t.Errorf("persisted neon ContextWindow = %d, want 777000", e.ContextWindow)
+			}
+			if e.ID == "gemini-4-carbon-high" && e.ContextWindow != 654000 {
+				t.Errorf("persisted carbon ContextWindow = %d, want 654000", e.ContextWindow)
+			}
+		}
+	})
+
+	t.Run("invalid models-overrides.json fails closed without mutating or saving catalog", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name string
+			body string
+			perm os.FileMode
+		}{
+			{"corrupt json", `{"models": broken`, 0o600},
+			{"insecure permissions 0644", `{"models":{"gemini-4-neon-high":{"context_window":777000}}}`, 0o644},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				home := t.TempDir()
+				ovPath := OverridesPath(home)
+				if err := os.MkdirAll(filepath.Dir(ovPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(ovPath, []byte(tc.body), tc.perm); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(ovPath, tc.perm); err != nil {
+					t.Fatal(err)
+				}
+				cat := Catalog{
+					Entries: []CatalogEntry{
+						{ID: "gemini-4-argon-high", DisplayName: "Gemini 4 Argon (High)", Status: "active", ContextWindow: 1_000_000},
+					},
+				}
+				got := EnrichCatalogChangelog(ctx, home, agyPath, cat)
+				if got.Entries[0].ContextWindow != 1_000_000 || got.Entries[0].ChangelogNote != "" {
+					t.Errorf("fail-closed violated: entry mutated to %+v", got.Entries[0])
+				}
+				if _, err := os.Stat(CatalogPath(home)); !os.IsNotExist(err) {
+					t.Errorf("fail-closed violated: models.json should not be saved, stat err=%v", err)
+				}
+			})
+		}
+	})
+}
+
+func TestParseModelTierElementGatingAndOrchestratorPrecedence(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		id, disp  string
+		wantFam   string
+		wantTier  string
+		wantClass string
+		wantSrc   string
+	}{
+		{"acme-neon-high", "Acme Neon (High)", "other", "unknown", "unknown", "unknown"},
+		{"acme-helium-high", "Acme Helium (High)", "other", "unknown", "unknown", "unknown"},
+		{"acme-hydrogen-medium", "Acme Hydrogen (Medium)", "other", "unknown", "unknown", "unknown"},
+		{"acme-carbon-high", "Acme Carbon (High)", "other", "unknown", "unknown", "unknown"},
+		{"acme-argon-high", "Acme Argon (High)", "other", "unknown", "unknown", "unknown"},
+		{"acme-pro-high", "Acme Pro (High)", "other", "pro", "frontier", "curated"},
+		{"gemini-pro-orchestrator-helium", "Orchestrator (Helium)", "gemini", "pro", "frontier", "curated"},
+		{"gemini-pro-orchestrator-hydrogen", "Orchestrator (Hydrogen)", "gemini", "pro", "frontier", "curated"},
+		{"gemini-4-neon-high", "Gemini 4 Neon (High)", "gemini", "pro", "frontier", "curated"},
+		{"gemini-helium-high", "Gemini Helium (High)", "gemini", "flash", "fast", "curated"},
+	}
+	for _, tc := range cases {
+		fam, tier, _ := ClassifyModel(tc.id, tc.disp)
+		if fam != tc.wantFam || tier != tc.wantTier {
+			t.Errorf("ClassifyModel(%q) = (fam=%q tier=%q), want (%q, %q)", tc.id, fam, tier, tc.wantFam, tc.wantTier)
+		}
+		entries := []CatalogEntry{{ID: tc.id, DisplayName: tc.disp, Status: "active"}}
+		EnrichCatalogMetadata(entries, nil, nil)
+		if entries[0].Class != tc.wantClass || entries[0].Tier != tc.wantTier || entries[0].MetadataSource != tc.wantSrc {
+			t.Errorf("EnrichCatalogMetadata(%q) = (class=%q tier=%q src=%q), want (%q, %q, %q)",
+				tc.id, entries[0].Class, entries[0].Tier, entries[0].MetadataSource, tc.wantClass, tc.wantTier, tc.wantSrc)
+		}
 	}
 }

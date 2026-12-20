@@ -177,9 +177,10 @@ func runAgyChangelogForHome(ctx context.Context, home, agyPath string) string {
 // EnrichCatalogChangelog runs `agy changelog` best-effort (never failing the
 // caller), enriches ChangelogNote/RetiringOn on cat.Entries, and saves cat.
 // Fails closed without updating picks or saving models.json when
-// models-policy.json under home is invalid.
+// models-policy.json or models-overrides.json under home is invalid.
 func EnrichCatalogChangelog(ctx context.Context, home, agyPath string, cat Catalog) Catalog {
 	var polPtr *Policy
+	var ovPtr *Overrides
 	if strings.TrimSpace(home) != "" {
 		pol, ok, err := LoadPolicy(home)
 		if err != nil {
@@ -188,8 +189,15 @@ func EnrichCatalogChangelog(ctx context.Context, home, agyPath string, cat Catal
 		if ok {
 			polPtr = &pol
 		}
+		ov, ok, err := LoadOverrides(home)
+		if err != nil {
+			return cat
+		}
+		if ok {
+			ovPtr = &ov
+		}
 	}
-	enrichEntriesFromChangelog(ctx, home, agyPath, cat.Entries)
+	enrichEntriesFromChangelog(ctx, home, agyPath, cat.Entries, ovPtr)
 	populateEntryScores(cat.Entries, cat.Pools)
 	cat.Picks = computeStandardPicksWithPolicy(cat.Entries, cat.Picks, cat.Pools, polPtr)
 	if strings.TrimSpace(home) != "" {
@@ -198,30 +206,38 @@ func EnrichCatalogChangelog(ctx context.Context, home, agyPath string, cat Catal
 	return cat
 }
 
-func enrichEntriesFromChangelog(ctx context.Context, home, agyPath string, entries []CatalogEntry) {
+func enrichEntriesFromChangelog(ctx context.Context, home, agyPath string, entries []CatalogEntry, ov *Overrides) {
 	raw := runAgyChangelogForHome(ctx, home, agyPath)
 	if strings.TrimSpace(raw) == "" {
 		return
 	}
-	applyChangelogText(raw, entries)
+	applyChangelogTextWithOverrides(raw, entries, ov)
 }
 
 func applyChangelogText(raw string, entries []CatalogEntry) {
+	applyChangelogTextWithOverrides(raw, entries, nil)
+}
+
+func applyChangelogTextWithOverrides(raw string, entries []CatalogEntry, ov *Overrides) {
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	for i := range entries {
-		preserveCtx := false
-		if hint := ParseContextWindowHint(entries[i].DisplayName); hint > 0 {
-			if entries[i].ContextWindow <= 0 {
-				entries[i].ContextWindow = hint
-			}
-			preserveCtx = true
+		applyChangelogLinesToEntry(&entries[i], lines, ov)
+	}
+}
+
+func applyChangelogLinesToEntry(e *CatalogEntry, lines []string, ov *Overrides) {
+	preserveCtx := hasOverrideContextWindow(ov, e.ID)
+	if hint := ParseContextWindowHint(e.DisplayName); hint > 0 {
+		if !preserveCtx && e.ContextWindow <= 0 {
+			e.ContextWindow = hint
 		}
-		appliedCtx := false
-		for _, line := range lines {
-			for _, clause := range splitChangelogClauses(line) {
-				if applyChangelogClause(&entries[i], clause, preserveCtx || appliedCtx) {
-					appliedCtx = true
-				}
+		preserveCtx = true
+	}
+	appliedCtx := false
+	for _, line := range lines {
+		for _, clause := range splitChangelogClauses(line) {
+			if applyChangelogClause(e, clause, preserveCtx || appliedCtx) {
+				appliedCtx = true
 			}
 		}
 	}

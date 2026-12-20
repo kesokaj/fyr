@@ -48,11 +48,11 @@ func TestRootEnvStripsAntigravityVars(t *testing.T) {
 	t.Setenv("FYR_REPO", "/tmp/bad-repo")
 	t.Setenv("SSH_CONNECTION", "192.168.5.181 1234 192.168.5.10 22")
 
-	env := RootEnv()
+	env := rootEnvWithPWD("/")
 	var hasSSH, hasPWD bool
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "ANTIGRAVITY_") || strings.HasPrefix(kv, "GIT_") || kv == "FYR_REPO=/tmp/bad-repo" {
-			t.Errorf("RootEnv leaked %q", kv)
+			t.Errorf("rootEnvWithPWD leaked %q", kv)
 		}
 		if kv == "SSH_CONNECTION=192.168.5.181 1234 192.168.5.10 22" {
 			hasSSH = true
@@ -62,7 +62,7 @@ func TestRootEnvStripsAntigravityVars(t *testing.T) {
 		}
 	}
 	if !hasSSH || !hasPWD {
-		t.Errorf("RootEnv missing expected vars: hasSSH=%v hasPWD=%v", hasSSH, hasPWD)
+		t.Errorf("rootEnvWithPWD missing expected vars: hasSSH=%v hasPWD=%v", hasSSH, hasPWD)
 	}
 }
 

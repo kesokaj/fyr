@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/models"
 )
@@ -575,5 +576,103 @@ func TestParseIntentVerdictDeniedActionsPrecedence(t *testing.T) {
 				t.Errorf("expected zero IntentVerdict on ErrJudgeDeniedActions, got %+v", got)
 			}
 		})
+	}
+}
+
+func TestJudgeEnvAllowlistAndIsolation(t *testing.T) {
+	t.Setenv("JUDGE_AMBIENT_SECRET", "must-not-leak")
+	t.Setenv("CUSTOM_CLOUD_CRED", "also-must-not-leak")
+	t.Setenv(models.EnvOffline, "0")
+	t.Setenv(gc.EnvNoAutoGC, "0")
+	t.Setenv("NODE_DISABLE_COMPILE_CACHE", "0")
+
+	tmp := t.TempDir()
+	home, repoDir, binDir := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "bin")
+	for _, d := range []string{home, repoDir, binDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envOut := filepath.Join(tmp, "env.txt")
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\nenv > '" + envOut + "'\nprintf '{\"verdict\":\"PASS\",\"reason\":\"ok\"}\\n'\n"
+	writeTestFile(t, agyPath, script, 0o755)
+
+	deps := JudgeDeps{OAuthRel: "oauth.tok", WorkAuthRel: "work.tok"}
+	out, err := RunJudgePrint(context.Background(), deps, JudgeExecOptions{
+		Home: home, RepoDir: repoDir, AgyPath: agyPath, Prompt: "check", Unconfined: true,
+	})
+	if err != nil || out.ExitCode != 0 {
+		t.Fatalf("RunJudgePrint err=%v out=%+v", err, out)
+	}
+	gotEnv := map[string]string{}
+	for _, line := range strings.Split(string(mustReadTestFile(t, envOut)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			gotEnv[k] = v
+		}
+	}
+	for _, leaked := range []string{"JUDGE_AMBIENT_SECRET", "CUSTOM_CLOUD_CRED"} {
+		if v, exists := gotEnv[leaked]; exists {
+			t.Errorf("judgeEnv leaked ambient host env %s=%q", leaked, v)
+		}
+	}
+	for k, want := range map[string]string{
+		models.EnvOffline:            "1",
+		gc.EnvNoAutoGC:               "1",
+		"NODE_DISABLE_COMPILE_CACHE": "1",
+		"GIT_CONFIG_GLOBAL":          "/dev/null",
+		"GIT_CONFIG_NOSYSTEM":        "1",
+		"GIT_TERMINAL_PROMPT":        "0",
+		"STYRMAN_SKIP_CRED_PULL":     "1",
+	} {
+		if gotEnv[k] != want {
+			t.Errorf("judgeEnv %s = %q, want %q", k, gotEnv[k], want)
+		}
+	}
+
+	// Confined judge build must route absReal through ConfinedPATH and still omit ambient secrets.
+	var gotReq JudgeConfinedRequest
+	var gotPathRealHome string
+	confinedDeps := JudgeDeps{
+		ConfinedPATH: func(realHome string, allowPaths []string) string {
+			gotPathRealHome = realHome
+			return "/usr/bin:/bin"
+		},
+		BuildConfinedCmd: func(req JudgeConfinedRequest) (*exec.Cmd, func(), error) {
+			gotReq = req
+			return exec.Command(req.Bin), func() {}, nil
+		},
+	}
+	if _, _, err := buildJudgeCmd(confinedDeps, JudgeExecOptions{
+		RealHome: "  ./relative-home  ", AgyPath: agyPath, Prompt: "check", Unconfined: false,
+	}, home, repoDir, filepath.Join(tmp, "sb"), filepath.Join(tmp, "tmp"), ""); err != nil {
+		t.Fatalf("buildJudgeCmd(confined): %v", err)
+	}
+	if gotPathRealHome != home || gotReq.RealHome != home {
+		t.Errorf("confined judge did not use absReal: pathRealHome=%q reqRealHome=%q want=%q", gotPathRealHome, gotReq.RealHome, home)
+	}
+	confinedEnv := map[string]string{}
+	for _, kv := range gotReq.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			confinedEnv[k] = v
+		}
+	}
+	if confinedEnv["PATH"] != "/usr/bin:/bin" || confinedEnv[models.EnvOffline] != "1" || confinedEnv[gc.EnvNoAutoGC] != "1" {
+		t.Errorf("confined judge env mismatch: PATH=%q OFFLINE=%q NO_AUTO_GC=%q", confinedEnv["PATH"], confinedEnv[models.EnvOffline], confinedEnv[gc.EnvNoAutoGC])
+	}
+	if _, leaked := confinedEnv["JUDGE_AMBIENT_SECRET"]; leaked {
+		t.Errorf("confined judge env leaked JUDGE_AMBIENT_SECRET")
+	}
+
+	// Must-fail: confined judge fails closed when ConfinedPATH or BuildConfinedCmd is nil.
+	if _, _, err := buildJudgeCmd(JudgeDeps{BuildConfinedCmd: confinedDeps.BuildConfinedCmd}, JudgeExecOptions{
+		AgyPath: agyPath, Prompt: "check", Unconfined: false,
+	}, home, repoDir, filepath.Join(tmp, "sb"), filepath.Join(tmp, "tmp"), ""); err == nil || !strings.Contains(err.Error(), "ConfinedPATH") {
+		t.Fatalf("confined judge with nil ConfinedPATH err = %v, want fail-closed error", err)
+	}
+	if _, _, err := buildJudgeCmd(JudgeDeps{ConfinedPATH: confinedDeps.ConfinedPATH}, JudgeExecOptions{
+		AgyPath: agyPath, Prompt: "check", Unconfined: false,
+	}, home, repoDir, filepath.Join(tmp, "sb"), filepath.Join(tmp, "tmp"), ""); err == nil || !strings.Contains(err.Error(), "BuildConfinedCmd") {
+		t.Fatalf("confined judge with nil BuildConfinedCmd err = %v, want fail-closed error", err)
 	}
 }

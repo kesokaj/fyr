@@ -10,7 +10,6 @@ import (
 const (
 	// ContextKneePercent is the nominal pre-compaction context knee percentage.
 	ContextKneePercent    = 60
-	ContextKneeMinPercent = 40
 	ContextKneeMaxPercent = 60
 
 	// Empirical degradation onset caps (F-025): standard <=300k windows degrade
@@ -77,13 +76,16 @@ func DefaultContextWindow(modelID string) int64 {
 }
 
 // CalibratedContextKnee maps a context window or budget to its KNEE_EXCEEDED
-// threshold using a [40%..60%] knee ratio capped at empirical degradation onset.
+// threshold at 60% of the window capped at empirical degradation onset
+// (180k for <=300k windows, 300k for >=500k windows).
 func CalibratedContextKnee(window int64) int64 {
 	if window <= 0 {
 		return DefaultContextKneeTokens
 	}
-	pct := kneePercentForWindow(window)
-	knee := (window * pct) / 100
+	if window >= extendedContextBudgetTokens {
+		return ExtendedDegradationOnsetTokens
+	}
+	knee := (window * ContextKneeMaxPercent) / 100
 	capLimit := ExtendedDegradationOnsetTokens
 	if window <= DefaultContextBudgetTokens {
 		capLimit = StandardDegradationOnsetTokens
@@ -92,18 +94,6 @@ func CalibratedContextKnee(window int64) int64 {
 		return capLimit
 	}
 	return knee
-}
-
-func kneePercentForWindow(window int64) int64 {
-	if window <= extendedContextBudgetTokens {
-		return ContextKneeMaxPercent
-	}
-	if window >= millionContextWindowTokens {
-		return ContextKneeMinPercent
-	}
-	span := millionContextWindowTokens - extendedContextBudgetTokens
-	drop := ((window - extendedContextBudgetTokens) * (ContextKneeMaxPercent - ContextKneeMinPercent)) / span
-	return ContextKneeMaxPercent - drop
 }
 
 // EffectiveContextBudget returns the effective pre-compaction token budget
@@ -217,8 +207,8 @@ func ContextBudgetWithOverrides(modelID string, overrides map[string]int64) int6
 // ContextKneeWithOverrides returns the calibrated KNEE_EXCEEDED token threshold
 // for modelID using optional overrides from ContextWindowOverrides. Explicit
 // operator overrides below 1M that differ from the model's default window keep
-// the 60% override ratio; 1M+ physical windows and defaults are calibrated to
-// [40%..60%] capped at empirical degradation onset (180k-300k).
+// the 60% override ratio; 1M+ physical windows and defaults use 60% capped at
+// empirical degradation onset (180k for <=300k windows, 300k for >=500k windows).
 func ContextKneeWithOverrides(modelID string, overrides map[string]int64) int64 {
 	low := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(modelID)), "models/")
 	if len(overrides) > 0 && low != "" {
@@ -229,15 +219,15 @@ func ContextKneeWithOverrides(modelID string, overrides map[string]int64) int64 
 	return CalibratedContextKnee(ContextBudgetWithOverrides(modelID, overrides))
 }
 
-// ContextKneeTokens returns the calibrated [40%..60%] empirical-onset
-// KNEE_EXCEEDED token threshold for modelID (via ContextKneeWithOverrides).
+// ContextKneeTokens returns the calibrated empirical-onset KNEE_EXCEEDED token
+// threshold for modelID (via ContextKneeWithOverrides).
 func ContextKneeTokens(modelID string) int64 {
 	return ContextKneeWithOverrides(modelID, nil)
 }
 
-// ContextKneeTokensForHome resolves the calibrated [40%..60%] empirical-onset
-// KNEE_EXCEEDED token threshold for modelID (via ContextKneeWithOverrides),
-// including any models.json context_window overrides under home.
+// ContextKneeTokensForHome resolves the calibrated empirical-onset KNEE_EXCEEDED
+// token threshold for modelID (via ContextKneeWithOverrides), including any
+// models.json context_window overrides under home.
 func ContextKneeTokensForHome(home, modelID string) int64 {
 	return ContextKneeWithOverrides(modelID, ContextWindowOverrides(home))
 }
