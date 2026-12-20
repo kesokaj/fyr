@@ -8,15 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 1 (Phases 1–3: Rank feed client/cache, `models-overrides.json` store & preservation, unknown fallback & curated 512K defaults)
-- [ ] Phase 1 — Rank Feed Client, Cache & Coding Prior (`internal/models/rank_feed.go`, `rank_cache.go`, `rank_feed_test.go`)
-- [ ] Phase 2 — Persistent Local Overrides Store & Preservation (`internal/models/overrides.go`, `overrides_test.go`, `internal/harness/apply_test.go`, `internal/gc/label*.go`)
-- [ ] Phase 3 — Unknown Fallback, Curated Element Defaults & Context Windows (`internal/models/metadata.go`, `models.go`, `profiles.go`, `context_budget.go`, `*_test.go`)
+`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 2 (Phases 4A & 4B: canonical `class` unification per `ADR-008`, 4-layer precedence merge, `ExternalPrior`, `CLASS` formatting, and `models-policy.json` `rank_feed` toggle)
+- [ ] Phase 4A — Canonical `class` Unification, 4-Layer Precedence Merge, Cold-Start Prior & Formatting (`internal/models/metadata.go`, `overrides*.go`, `profiles*.go`, `catalog*.go`, `scoring*.go`)
+- [ ] Phase 4B — Policy `rank_feed` Toggle & CLI Flag Validation (`internal/models/policy*.go`)
 
 ## Next
 
-- Wave 2 (Phases 4A–4B): 4-layer precedence merge, `ExternalPrior`, `CLASS` formatting, and `models-policy.json` `rank_feed` toggle
-- Wave 3 (Phase 5): CLI `--offline`/`--rank-feed`, 24h auto-refresh, zero-network `--pick`/sandboxes (`FYR_OFFLINE=1`), help text
+- Wave 3 (Phases 5A & 5B): CLI `--offline`/`--rank-feed`, 24h auto-refresh, zero-network `--pick`/sandboxes (`FYR_OFFLINE=1`), help text, and `internal/hooks` `class`/`unknown` classification parity (`ADR-008`)
 - Wave 4 (Phase 6): Coordinator `PRD.md`/`SDD.md`/`TDD.md`/`SPEC-fyr-model-routing-policy`/docs, `reviewer` + `security` review, `fyr verify`
 
 ## Backlog
