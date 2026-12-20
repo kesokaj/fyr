@@ -351,8 +351,8 @@ func TestDraftsOnlyKickoffSelfContainedSchemaAndExamplesValid(t *testing.T) {
 					t.Errorf("%s Kickoff example failed parseAndValidateDraft: %v\nline: %s", tc.class, err, trimmed)
 					continue
 				}
-				if _, err := r.applyDraftLine(root, tc.class, d); err != nil {
-					t.Errorf("%s Kickoff example failed applyDraftLine: %v\nline: %s", tc.class, err, trimmed)
+				if _, err := r.applyDraftLineWithStats(root, tc.class, d, nil); err != nil {
+					t.Errorf("%s Kickoff example failed applyDraftLineWithStats: %v\nline: %s", tc.class, err, trimmed)
 				}
 			}
 			if examples == 0 {

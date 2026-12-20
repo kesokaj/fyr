@@ -588,14 +588,35 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 
 	dir := t.TempDir()
 	root := filepath.Join(dir, "repo")
+	brainDir := filepath.Join(dir, "brain")
+	if err := os.MkdirAll(brainDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeConv := func(t *testing.T, convID, body string) string {
+		t.Helper()
+		p := filepath.Join(brainDir, convID, ".system_generated", "logs", "transcript.jsonl")
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	readConv := func(t *testing.T, convID, targetRoot string) (string, bool) {
+		t.Helper()
+		brainRoot, err := os.OpenRoot(brainDir)
+		if err != nil {
+			t.Fatalf("os.OpenRoot(%s): %v", brainDir, err)
+		}
+		defer brainRoot.Close()
+		return readBrainTranscriptForRoot(brainRoot, convID, targetRoot, time.Time{}, time.Time{})
+	}
 
 	t.Run("small_file_unchanged", func(t *testing.T) {
 		t.Parallel()
-		p := filepath.Join(dir, "small.jsonl")
 		want := `{"type":"USER_INPUT","content":"inspect ` + root + `"}` + "\n" + `{"type":"PLANNER_RESPONSE","content":"done"}` + "\n"
-		if err := os.WriteFile(p, []byte(want), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		p := writeConv(t, "small", want)
 		f, err := os.Open(p)
 		if err != nil {
 			t.Fatal(err)
@@ -608,11 +629,11 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 		if got != want {
 			t.Fatalf("got %q, want %q", got, want)
 		}
-		if body, ok := readFileMentionsRoot(p, root); !ok || body != want {
-			t.Fatalf("readFileMentionsRoot(mention) = (%d bytes, %v), want true", len(body), ok)
+		if body, ok := readConv(t, "small", root); !ok || body != want {
+			t.Fatalf("readBrainTranscriptForRoot(mention) = (%d bytes, %v), want true", len(body), ok)
 		}
-		if _, ok := readFileMentionsRoot(p, filepath.Join(dir, "other")); ok {
-			t.Fatal("readFileMentionsRoot(other) = true, want false")
+		if _, ok := readConv(t, "small", filepath.Join(dir, "other")); ok {
+			t.Fatal("readBrainTranscriptForRoot(other) = true, want false")
 		}
 	})
 
@@ -629,13 +650,10 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 		}
 		big.WriteString(tailLine)
 
-		pTail := filepath.Join(dir, "oversized-tail.jsonl")
-		if err := os.WriteFile(pTail, []byte(big.String()), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		got, ok := readFileMentionsRoot(pTail, tailOnlyRoot)
+		writeConv(t, "oversized-tail", big.String())
+		got, ok := readConv(t, "oversized-tail", tailOnlyRoot)
 		if !ok {
-			t.Fatalf("readFileMentionsRoot missed root in tail of %d-byte transcript", big.Len())
+			t.Fatalf("readBrainTranscriptForRoot missed root in tail of %d-byte transcript", big.Len())
 		}
 		if int64(len(got)) > brainTranscriptMaxBytes {
 			t.Fatalf("len(got) = %d > %d", len(got), brainTranscriptMaxBytes)
@@ -649,17 +667,14 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 			}
 		}
 
-		pHead := filepath.Join(dir, "oversized-head.jsonl")
 		headOnly := strings.Replace(big.String(), "HEAD_ANCHOR", root, 1)
 		headOnly = strings.Replace(headOnly, tailOnlyRoot, "other", 1)
-		if err := os.WriteFile(pHead, []byte(headOnly), 0o600); err != nil {
-			t.Fatal(err)
+		writeConv(t, "oversized-head", headOnly)
+		if _, ok := readConv(t, "oversized-head", root); !ok {
+			t.Fatal("readBrainTranscriptForRoot missed root in head of oversized transcript")
 		}
-		if _, ok := readFileMentionsRoot(pHead, root); !ok {
-			t.Fatal("readFileMentionsRoot missed root in head of oversized transcript")
-		}
-		if _, ok := readFileMentionsRoot(pHead, filepath.Join(dir, "absent")); ok {
-			t.Fatal("readFileMentionsRoot(absent) = true, want false")
+		if _, ok := readConv(t, "oversized-head", filepath.Join(dir, "absent")); ok {
+			t.Fatal("readBrainTranscriptForRoot(absent) = true, want false")
 		}
 	})
 

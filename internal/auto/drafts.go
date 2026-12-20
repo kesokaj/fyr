@@ -294,10 +294,6 @@ func setDraftField(d *draftLine, key, val string) error {
 	return nil
 }
 
-func (r *run) applyDraftLine(root, class string, d draftLine) (Finding, error) {
-	return r.applyDraftLineWithStats(root, class, d, nil)
-}
-
 func (r *run) applyDraftLineWithStats(root, class string, d draftLine, stats *draftStats) (Finding, error) {
 	if err := draftAllowedForClass(class, d); err != nil {
 		return Finding{}, err
@@ -462,6 +458,9 @@ func validateFeedbackDraftFields(d draftLine) error {
 	}
 	if !hasValidDraftBodyText(d.Body, false) {
 		return errors.New("feedback draft body holds invalid control characters")
+	}
+	if d.Quote != "" && !hasValidDraftBodyText(d.Quote, false) {
+		return errors.New("feedback draft quote holds invalid control characters")
 	}
 	return nil
 }

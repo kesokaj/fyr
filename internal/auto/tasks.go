@@ -243,22 +243,6 @@ func readBrainTranscriptForRoot(brainRoot *os.Root, convID, root string, since, 
 	return s, transcriptMatchesRoot(s, root)
 }
 
-func readFileMentionsRoot(path, root string) (string, bool) {
-	if root == "" {
-		return "", false
-	}
-	f, err := trail.OpenRegular(path)
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	s, err := readBoundedTranscriptFile(f, brainTranscriptMaxBytes)
-	if err != nil {
-		return "", false
-	}
-	return s, transcriptMatchesRoot(s, root)
-}
-
 func transcriptMatchesRoot(text, root string) bool {
 	if primary := extractWorkspaceFromLines(text, true); primary != "" {
 		return workspaceMatchesRoot(primary, root)

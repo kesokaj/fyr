@@ -674,3 +674,55 @@ func TestProcessDraftLinesStatsProposalsWritten(t *testing.T) {
 		t.Fatalf("stats = %+v, want valid=5 invalid=1 proposalsWritten=2", stats)
 	}
 }
+
+func TestFeedbackDraftQuoteControlCharsRefused(t *testing.T) {
+	t.Parallel()
+	home, root := t.TempDir(), initGitRepo(t)
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	r := &run{o: Options{Home: home, Now: func() time.Time { return now }}}
+	const wantErr = "feedback draft quote holds invalid control characters"
+
+	badLines := []string{
+		`{"kind":"feedback","body":"clean body","quote":"bad\u0000nul"}`,
+		`{"kind":"feedback","body":"clean body","quote":"bad\u0007bell"}`,
+		`{"kind":"feedback","body":"clean body","quote":"bad\u001besc"}`,
+		`{"kind":"feedback","body":"clean body","quote":"bad\u007fdel"}`,
+		`{"kind":"feedback","body":"clean body","quote":"bad\rcr"}`,
+	}
+	badPayload := []byte(strings.Join(badLines, "\n") + "\n")
+	repBad := CheckDrafts(ClassRetroLite, badPayload)
+	if repBad.OK || repBad.Valid != 0 || repBad.Invalid != len(badLines) {
+		t.Fatalf("CheckDrafts(bad quotes) = %+v, want all %d invalid", repBad, len(badLines))
+	}
+	for _, iss := range repBad.Issues {
+		if !strings.Contains(iss.Reason, wantErr) {
+			t.Errorf("line %d reason = %q, want %q", iss.Line, iss.Reason, wantErr)
+		}
+	}
+	fsBad, _ := r.processDraftLines(root, ClassRetroLite, badPayload)
+	if len(fsBad) != len(badLines) {
+		t.Fatalf("processDraftLines(bad quotes) findings = %d, want %d: %+v", len(fsBad), len(badLines), fsBad)
+	}
+	for _, f := range fsBad {
+		if f.Rule != "invalid" || !strings.Contains(f.Text, wantErr) {
+			t.Errorf("bad quote finding = %+v, want invalid with %q", f, wantErr)
+		}
+	}
+
+	goodLines := []string{
+		`{"kind":"feedback","body":"multiline quote ok","quote":"first line\nsecond line\tindented"}`,
+		`{"kind":"feedback","body":"crlf quote ok","quote":"first line\r\nsecond line"}`,
+		`{"kind":"feedback","body":"empty quote ok","quote":""}`,
+	}
+	goodPayload := []byte(strings.Join(goodLines, "\n") + "\n")
+	if rep := CheckDrafts(ClassRetroLite, goodPayload); !rep.OK || rep.Valid != len(goodLines) || rep.Invalid != 0 {
+		t.Fatalf("CheckDrafts(good quotes) = %+v, want all %d valid", rep, len(goodLines))
+	}
+	if fs, _ := r.processDraftLines(root, ClassRetroLite, goodPayload); len(fs) != 0 {
+		t.Fatalf("processDraftLines(good quotes) unexpected findings: %+v", fs)
+	}
+	g := brain.Options{Home: home, Global: true, Now: r.o.Now}
+	if fbs, err := brain.List(g, brain.ListFilter{Kind: "feedback", Project: root}); err != nil || len(fbs) != len(goodLines) {
+		t.Fatalf("stored feedback = %d (err=%v), want %d", len(fbs), err, len(goodLines))
+	}
+}
