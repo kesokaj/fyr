@@ -8,13 +8,14 @@
 
 ## Now
 
-`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 3 remaining (Phase 5B: hook classification parity — paused on `Open: O5` operator decision on `ADR-008` § 3 vs `gemini-4-hydrogen-high` in `models-policy.json` / `hook_subagent_models.go:115`)
-- [ ] Resolve `Open: O5` (`who: user`) — choose Option 1 (effort-gate `class == "fast"` + policy respect, Recommended), Option 2 (exempt explicit policy role preferences in `evaluateSingleSwarmModel` + update `internal/search/hook_*_test.go`), or Option 3 (strict `ADR-008` § 3 everywhere)
-- [ ] Phase 5B — Hook Classification Parity (`internal/hooks/hook_subagent_args.go`, `internal/hooks/guard/hook_workflow.go`, tests)
+`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 4 (Phase 6: Coordinator Docs, PRD/Spec Parity, Security/Code Review & Verify)
+- [x] Update `PRD.md` (R0/R3/R4/R8 + `enforced by:`), `SDD.md`, `TDD.md`, `docs/cli-reference.md`, `rules/agy-dispatch.md`, `features/workflows-and-build-control.md`, `TODO.md`, and `SPEC-fyr-{model-routing-policy,delivery,pre-hook-coordinator}`
+- [ ] Run independent `reviewer` (`--code --docs`) and `security` review (resolve any findings) + E2E scratch-home golden-path and 500/timeout edge-case check
+- [ ] Run final `fyr verify`, close `PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a`, sync `TODO.md`, commit and push on `main`
 
 ## Next
 
-- Wave 4 (Phase 6): Coordinator `PRD.md` R0/R3/R4/R8 + `enforced by:` citations, `SDD.md`, `TDD.md`, `SPEC-fyr-model-routing-policy`, `rules/agy-dispatch.md`, independent `reviewer` (`--code --docs`) + `security` review, E2E scratch-home check, and final `fyr verify`
+- Operator runs `/fyr-release v11.10.0` (human turn only) after Phase 6 closes
 
 ## Backlog
 
