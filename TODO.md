@@ -18,6 +18,9 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-20 · [project/memory] Split worker slices from coordinator closing (PROPOSAL-2026-12-20-0106-dream-project-split-worker-slices-from-coordinat)
+- 2026-12-20 · [project/memory] Embedded skill bytecode and vendored licenses (PROPOSAL-2026-12-20-0106-dream-project-embedded-skill-bytecode-and-vendor)
+- 2026-12-20 · [project/memory] CLI JSON preflight errors and Printable lines (PROPOSAL-2026-12-20-0106-dream-project-cli-json-preflight-errors-and-prin)
 - 2026-12-20 · [harness/procedure] Scope sharded review diffs and use native read/fyr tools within the 30-call budget (PROPOSAL-2026-12-20-0001-dream-harness-scope-sharded-review-diffs-and-use)
 - 2026-12-19 · [project/proposal] Decompose >350-LOC hotspot files and replace implicit schema/CLI co-edits with AST contracts (PROPOSAL-2026-12-19-0517-auto-project-decompose-350-loc-hotspot-files-and)
 - 2026-12-19 · [project/proposal] Codify go 1.24.4 no-toolchain pin and GO-2026-5024 wontfix rationale in ADR-029 and go.mod test (PROPOSAL-2026-12-19-0318-auto-project-codify-go-1-24-4-no-toolchain-pin-a)

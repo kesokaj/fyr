@@ -4,6 +4,7 @@
 
 ## 2026-12-20
 
+- 01:06 · [dream] queued 3 proposals (embedded skill bytecode and vendored licenses) (PROPOSAL-2026-12-20-0106-dream-project-embedded-skill-bytecode-and-vendor)
 - 00:49 · [session] Handoff — 2026-12-20 — Wave 3 complete and Wave 4 kickoff (HANDOFF-2026-12-20-0048-wave3-complete-wave4-kickoff)
 - 00:38 · [proposal] applied:efc92e84: Graduate fyr verify -race contention sizing and Go-only verify.stamp rules into GUIDE-testing (PROPOSAL-2026-12-19-0318-auto-project-graduate-fyr-verify-race-contention)
 - 00:38 · [proposal] applied:4315cbb2: Require fyr ast --contracts and --slice before Go symbol search in golang and feature skills (PROPOSAL-2026-12-19-0811-auto-harness-require-fyr-ast-contracts-and-slice)
