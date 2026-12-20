@@ -8,14 +8,13 @@
 
 ## Now
 
-`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 2 (Phases 4A & 4B: canonical `class` unification per `ADR-008`, 4-layer precedence merge, `ExternalPrior`, `CLASS` formatting, and `models-policy.json` `rank_feed` toggle)
-- [ ] Phase 4A — Canonical `class` Unification, 4-Layer Precedence Merge, Cold-Start Prior & Formatting (`internal/models/metadata.go`, `overrides*.go`, `profiles*.go`, `catalog*.go`, `scoring*.go`)
-- [ ] Phase 4B — Policy `rank_feed` Toggle & CLI Flag Validation (`internal/models/policy*.go`)
+`PLAN-2026-12-20-0822-plan-fix-fyr-models-tier-metadata-guessing-and-a` — Wave 3 remaining (Phase 5B: hook classification parity — paused on `Open: O5` operator decision on `ADR-008` § 3 vs `gemini-4-hydrogen-high` in `models-policy.json` / `hook_subagent_models.go:115`)
+- [ ] Resolve `Open: O5` (`who: user`) — choose Option 1 (effort-gate `class == "fast"` + policy respect, Recommended), Option 2 (exempt explicit policy role preferences in `evaluateSingleSwarmModel` + update `internal/search/hook_*_test.go`), or Option 3 (strict `ADR-008` § 3 everywhere)
+- [ ] Phase 5B — Hook Classification Parity (`internal/hooks/hook_subagent_args.go`, `internal/hooks/guard/hook_workflow.go`, tests)
 
 ## Next
 
-- Wave 3 (Phases 5A & 5B): CLI `--offline`/`--rank-feed`, 24h auto-refresh, zero-network `--pick`/sandboxes (`FYR_OFFLINE=1`), help text, and `internal/hooks` `class`/`unknown` classification parity (`ADR-008`)
-- Wave 4 (Phase 6): Coordinator `PRD.md`/`SDD.md`/`TDD.md`/`SPEC-fyr-model-routing-policy`/docs, `reviewer` + `security` review, `fyr verify`
+- Wave 4 (Phase 6): Coordinator `PRD.md` R0/R3/R4/R8 + `enforced by:` citations, `SDD.md`, `TDD.md`, `SPEC-fyr-model-routing-policy`, `rules/agy-dispatch.md`, independent `reviewer` (`--code --docs`) + `security` review, E2E scratch-home check, and final `fyr verify`
 
 ## Backlog
 
