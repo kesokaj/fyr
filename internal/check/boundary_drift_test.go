@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 func initRouteDriftRepo(t *testing.T, files map[string]string) string {
@@ -252,4 +255,172 @@ func TestCheckBoundaryRouteDrift(t *testing.T) {
 			t.Fatalf("client-route-drift = %+v, want POST:/readonly/items, GET:/commented/dead, and GET:/unmounted/dead", cdrift)
 		}
 	})
+}
+
+func TestBoundaryDriftSecretShaped(t *testing.T) {
+	t.Parallel()
+	noMark := func(string) bool { return false }
+	for _, secret := range []string{"deploy/sa-key.json", "config/gcp-credentials.json", "secrets/server.pem", ".env", "sub/.env.local", "certs/tls.key"} {
+		if !shouldSkipBoundaryCheckPath(secret, nil, noMark) {
+			t.Errorf("shouldSkipBoundaryCheckPath(%q) = false, want true", secret)
+		}
+	}
+	for _, normal := range []string{"api/openapi.json", "docs/api.md", "api/routes.go", "web/app.ts"} {
+		if shouldSkipBoundaryCheckPath(normal, nil, noMark) {
+			t.Errorf("shouldSkipBoundaryCheckPath(%q) = true, want false", normal)
+		}
+	}
+
+	repo := initRouteDriftRepo(t, map[string]string{
+		"api/routes.go":               "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) { mux.HandleFunc(\"GET /api/v1/health\", nil) }\n",
+		"deploy/sa-key.json":          `{"openapi":"3.0.3","paths":{"/api/v1/skipped-key":{"get":{"summary":"S"}}}}`,
+		"config/gcp-credentials.json": `{"openapi":"3.0.3","paths":{"/api/v1/skipped-cred":{"get":{"summary":"C"}}}}`,
+		"api/openapi.json":            `{"openapi":"3.0.3","paths":{"/api/v1/real-drift":{"get":{"summary":"D"}}}}`,
+	})
+	rep, err := Run(repo, Vocabulary{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	drift := filterRule(rep.Findings, "route-drift")
+	if len(drift) != 1 || drift[0].Where != "api/openapi.json" || !strings.Contains(drift[0].Text, "GET:/api/v1/real-drift") {
+		t.Fatalf("route-drift = %+v, want only api/openapi.json GET:/api/v1/real-drift (secret-shaped JSON skipped)", drift)
+	}
+}
+
+func TestBoundaryDriftTestFileNoSecretPatterns(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile("boundary_drift_test.go")
+	if err != nil {
+		t.Fatalf("read boundary_drift_test.go: %v", err)
+	}
+	for i, line := range strings.Split(string(data), "\n") {
+		if cls, ok := redact.FirstNeedle(line); ok {
+			t.Errorf("boundary_drift_test.go:%d matched secret needle %q", i+1, cls)
+		}
+	}
+}
+
+func TestRoutePathMatchesPatternRootSlash(t *testing.T) {
+	t.Parallel()
+	if routePathMatchesPattern("/", "/{param}") {
+		t.Error(`routePathMatchesPattern("/", "/{param}") = true, want false`)
+	}
+	if routePathMatchesPattern("", "/{param}") {
+		t.Error(`routePathMatchesPattern("", "/{param}") = true, want false`)
+	}
+	if !routePathMatchesPattern("/42", "/{param}") {
+		t.Error(`routePathMatchesPattern("/42", "/{param}") = false, want true`)
+	}
+	if !routePathMatchesPattern("/v1/users/42", "/v1/users/{param}") {
+		t.Error(`routePathMatchesPattern("/v1/users/42", "/v1/users/{param}") = false, want true`)
+	}
+	if routeMatchesCodeDef("GET:/", map[string]map[string]bool{"/{param}": {"GET": true}}) {
+		t.Error(`routeMatchesCodeDef("GET:/", {"/{param}": GET}) = true, want false`)
+	}
+	if !routeMatchesCodeDef("GET:/", map[string]map[string]bool{"/": {"GET": true}}) {
+		t.Error(`routeMatchesCodeDef("GET:/", {"/": GET}) = false, want true`)
+	}
+
+	repo := initRouteDriftRepo(t, map[string]string{
+		"api/routes.go": "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) { mux.HandleFunc(\"GET /{id}\", nil) }\n",
+		"openapi.yaml":  "openapi: 3.0.3\npaths:\n  /:\n    get:\n      summary: Root\n",
+	})
+	rep, err := Run(repo, Vocabulary{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	drift := filterRule(rep.Findings, "route-drift")
+	if len(drift) != 1 || !strings.Contains(drift[0].Text, "GET:/ ") {
+		t.Fatalf("route-drift = %+v, want 1 finding for root GET:/ against GET /{id}", drift)
+	}
+}
+
+func TestParameterizedPrefixMount(t *testing.T) {
+	t.Parallel()
+	goMounts := symgraph.ExtractRoutePrefixMounts("api/routes.go", `package api
+func Reg(mux *http.ServeMux) {
+	mux.Handle("/orgs/{org}/", h)
+	mux.HandleFunc("GET /teams/{team}/", h)
+	mux.Handle("/", h)
+}`)
+	tsMounts := symgraph.ExtractRoutePrefixMounts("server/app.ts", "app.use('/v1/:tenant', r);\napp.use('/', root);\n")
+	pyMounts := symgraph.ExtractRoutePrefixMounts("py/app.py", "app.include_router(r, prefix='/v2/{tenant}')\napp.register_blueprint(bp, url_prefix='/v3/<int:org_id>')\n")
+	wantMounts := map[string]bool{
+		"ANY:/orgs/{param}":  false,
+		"GET:/teams/{param}": false,
+		"ANY:/v1/{param}":    false,
+		"ANY:/v2/{param}":    false,
+		"ANY:/v3/{param}":    false,
+	}
+	for _, m := range append(append(goMounts, tsMounts...), pyMounts...) {
+		if _, ok := wantMounts[m]; !ok {
+			t.Errorf("unexpected extracted prefix mount %q", m)
+		}
+		wantMounts[m] = true
+	}
+	for want, seen := range wantMounts {
+		if !seen {
+			t.Errorf("missing normalized prefix mount %q", want)
+		}
+	}
+
+	prefixes := map[string]map[string]bool{
+		"/orgs/{param}":  {"ANY": true},
+		"/teams/{param}": {"GET": true},
+		"/{param}":       {"ANY": true},
+	}
+	for _, hit := range []string{"GET:/orgs/acme/projects", "GET:/orgs/acme", "GET:/teams/core/members"} {
+		if !routeMatchesPrefixMount(hit, prefixes) {
+			t.Errorf("routeMatchesPrefixMount(%q) = false, want true", hit)
+		}
+	}
+	if routeMatchesPrefixMount("POST:/teams/core/members", map[string]map[string]bool{"/teams/{param}": {"GET": true}}) {
+		t.Error("POST must not match GET-only parameterized prefix mount")
+	}
+	for _, miss := range []string{"GET:/orgs", "GET:/", "GET:/other/acme/projects"} {
+		if routeMatchesPrefixMount(miss, map[string]map[string]bool{"/orgs/{param}": {"ANY": true}}) {
+			t.Errorf("routeMatchesPrefixMount(%q, /orgs/{param}) = true, want false", miss)
+		}
+	}
+	if routeMatchesPrefixMount("GET:/", map[string]map[string]bool{"/{param}": {"ANY": true}}) {
+		t.Error(`routeMatchesPrefixMount("GET:/", "/{param}") = true, want false`)
+	}
+
+	repo := initRouteDriftRepo(t, map[string]string{
+		"api/routes.go": "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) {\n" +
+			"mux.HandleFunc(\"/healthz\", nil)\n" +
+			"mux.Handle(\"/orgs/{org}/\", http.NotFoundHandler())\n" +
+			"mux.HandleFunc(\"GET /teams/{team}/\", nil)\n}\n",
+		"server/express.ts": "app.use('/v1/:tenant', tenantRouter);\n",
+		"py/app.py":         "app.include_router(notes_router, prefix='/v2/{tenant}')\n",
+		"web/app.js": strings.Join([]string{
+			"export async function load() {",
+			"  await fetch('/orgs/acme/projects');",
+			"  await fetch('/teams/core/members');",
+			"  await fetch('/v1/acme/invoices');",
+			"  await fetch('/v2/acme/notes');",
+			"  await fetch('/teams/core/members', { method: 'POST' });",
+			"  await fetch('/orgs');",
+			"  await fetch('/v1');",
+			"  await fetch('/unknown/acme/items');",
+			"}",
+		}, "\n") + "\n",
+	})
+	rep, err := Run(repo, Vocabulary{}, t.TempDir())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	cdrift := filterRule(rep.Findings, "client-route-drift")
+	var texts []string
+	for _, f := range cdrift {
+		texts = append(texts, f.Text)
+	}
+	joined := strings.Join(texts, "\n")
+	if len(cdrift) != 4 ||
+		!strings.Contains(joined, "POST:/teams/core/members") ||
+		!strings.Contains(joined, "GET:/orgs ") ||
+		!strings.Contains(joined, "GET:/v1 ") ||
+		!strings.Contains(joined, "GET:/unknown/acme/items") {
+		t.Fatalf("client-route-drift = %+v, want 4 findings (POST:/teams/core/members, GET:/orgs, GET:/v1, GET:/unknown/acme/items)", cdrift)
+	}
 }

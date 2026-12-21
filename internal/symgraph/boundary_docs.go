@@ -182,8 +182,9 @@ func (st *openAPIYAMLState) stepPathItem(key string, indent, lineNum int) (SymRe
 
 func (st *openAPIYAMLState) enterPath(key string, indent int) {
 	st.methodIndent = -1
+	st.pathIndent = indent
 	if strings.HasPrefix(key, "/") {
-		st.curPath, st.pathIndent = key, indent
+		st.curPath = key
 		return
 	}
 	st.curPath = ""

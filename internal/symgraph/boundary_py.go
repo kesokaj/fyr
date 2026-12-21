@@ -20,9 +20,10 @@ var (
 )
 
 // ExtractRoutePrefixMounts returns canonical method-qualified mounted route
-// prefixes (e.g. "ANY:/api", "GET:/readonly", "ANY:/v2") from comment-stripped
-// Go, JS/TS, or Python source so route-drift checks respect sub-router mounts
-// and Go 1.22 method verbs without matching comments.
+// prefixes (e.g. "ANY:/api", "GET:/readonly", "ANY:/orgs/{param}") from
+// comment-stripped Go, JS/TS, or Python source so route-drift checks respect
+// sub-router mounts (including parameterized segments) and Go 1.22 method verbs
+// without matching comments.
 func ExtractRoutePrefixMounts(filePath, text string) []string {
 	if IsExcludedASTPath(filePath) || isSecretEnvFile(filePath) {
 		return nil
@@ -63,8 +64,8 @@ func collectAnyPrefixMounts(clean string, re *regexp.Regexp) []string {
 }
 
 func appendUniquePrefixMount(out []string, seen map[string]bool, method, rawPath string) []string {
-	norm := strings.TrimRight(rawPath, "/")
-	if norm == "" || norm == "/" {
+	norm, ok := normalizeRoutePath(rawPath)
+	if !ok || norm == "" || norm == "/" {
 		return out
 	}
 	spec := method + ":" + norm
@@ -177,11 +178,13 @@ func stripPyCommentsAndDocstrings(text string) string {
 			continue
 		}
 		if keepTriple != "" {
-			out[i] = raw
 			if idx := strings.Index(raw, keepTriple); idx >= 0 {
 				tail := stripPyComment(raw[idx+len(keepTriple):])
+				out[i] = raw[:idx+len(keepTriple)] + tail
 				parenDepth = max(0, parenDepth+pyBracketDelta(tail))
 				keepTriple = ""
+			} else {
+				out[i] = raw
 			}
 			continue
 		}

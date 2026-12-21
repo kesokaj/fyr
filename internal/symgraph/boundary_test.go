@@ -381,19 +381,23 @@ func seedBoundaryGraphDB(t *testing.T, project string, fixtures map[string]strin
 		CREATE TABLE files (project TEXT, path TEXT, oid TEXT);
 		CREATE TABLE symbols (oid TEXT, name TEXT, recv TEXT, kind TEXT, pkg TEXT, start_line INT, end_line INT, sig TEXT, exported INT, body_hash TEXT);
 		CREATE TABLE sym_refs (oid TEXT, from_sym TEXT, to_pkg TEXT, to_name TEXT, kind TEXT, confidence TEXT, weight REAL, line INT);`
-	if _, err := db.Exec(schema); err != nil {
-		t.Fatal(err)
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, args...); err != nil {
+			t.Fatalf("seedBoundaryGraphDB %q: %v", q, err)
+		}
 	}
+	exec(schema)
 	for p, content := range fixtures {
 		oid := HashString(p)
-		_, _ = db.Exec(`INSERT INTO blobs(oid, line_count) VALUES (?, ?)`, oid, len(SplitLines(content)))
-		_, _ = db.Exec(`INSERT INTO files(project, path, oid) VALUES (?, ?, ?)`, project, p, oid)
+		exec(`INSERT INTO blobs(oid, line_count) VALUES (?, ?)`, oid, len(SplitLines(content)))
+		exec(`INSERT INTO files(project, path, oid) VALUES (?, ?, ?)`, project, p, oid)
 		syms, refs := ExtractSymbolsAndRefsForIndex(p, content)
 		for _, sy := range syms {
-			_, _ = db.Exec(`INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?)`, oid, sy.Name, sy.Recv, sy.Kind, sy.Pkg, sy.StartLine, sy.EndLine, sy.Sig, sy.Exported, sy.BodyHash)
+			exec(`INSERT INTO symbols VALUES (?,?,?,?,?,?,?,?,?,?)`, oid, sy.Name, sy.Recv, sy.Kind, sy.Pkg, sy.StartLine, sy.EndLine, sy.Sig, sy.Exported, sy.BodyHash)
 		}
 		for _, r := range refs {
-			_, _ = db.Exec(`INSERT INTO sym_refs VALUES (?,?,?,?,?,?,?,?)`, oid, r.FromSym, r.ToPkg, r.ToName, r.Kind, r.Confidence, r.Weight, r.Line)
+			exec(`INSERT INTO sym_refs VALUES (?,?,?,?,?,?,?,?)`, oid, r.FromSym, r.ToPkg, r.ToName, r.Kind, r.Confidence, r.Weight, r.Line)
 		}
 	}
 	return db
@@ -537,4 +541,53 @@ func TestBoundaryDocs(t *testing.T) {
 			t.Errorf("includeDocs=false expected client=true openapi=false, got client=%v openapi=%v", foundClient, foundOpenAPI)
 		}
 	})
+}
+
+func TestStripPyCommentsClosingLine(t *testing.T) {
+	t.Parallel()
+	src := strings.Join([]string{
+		`SCHEMA = (`,
+		`    """`,
+		`    -- # kept hash inside string`,
+		`    CREATE TABLE IF NOT EXISTS notes (id INT)`,
+		`    """ + os.getenv("LIVE_CLOSING_ENV")  # os.getenv("FAKE_CLOSING_ENV") requests.get("/v1/fake-closing")`,
+		`)`,
+	}, "\n")
+	cleaned := stripPyCommentsAndDocstrings(src)
+	if !strings.Contains(cleaned, "# kept hash inside string") {
+		t.Errorf("stripPyCommentsAndDocstrings dropped in-string hash: %q", cleaned)
+	}
+	if strings.Contains(cleaned, "FAKE_CLOSING_ENV") || strings.Contains(cleaned, "/v1/fake-closing") {
+		t.Errorf("stripPyCommentsAndDocstrings retained trailing comment on closing line: %q", cleaned)
+	}
+	refs := ExtractBoundaryRefs("svc/repo.py", src)
+	assertHasBoundaryRefs(t, "py-closing-tbl", refs, "table", [][2]string{{KindBoundaryDef, "notes"}})
+	assertHasBoundaryRefs(t, "py-closing-env", refs, "env", [][2]string{{KindBoundaryRef, "LIVE_CLOSING_ENV"}})
+	assertNoRefSub(t, "py-closing", refs, "FAKE_CLOSING_ENV", "fake-closing")
+}
+
+func TestOpenAPILeadingExtensionKey(t *testing.T) {
+	t.Parallel()
+	spec := strings.Join([]string{
+		"openapi: 3.0.3",
+		"paths:",
+		"  x-internal:",
+		"    enabled: true",
+		"    /fake/nested:",
+		"      get:",
+		"        summary: Nested inside extension must not parse",
+		"  x-version: 1",
+		"  /api/v1/users/{id}:",
+		"    get:",
+		"      summary: Get user",
+		"  /api/v1/orders:",
+		"    post:",
+		"      summary: Create order",
+	}, "\n") + "\n"
+	refs := ExtractRouteRefs("api/openapi.yaml", spec)
+	assertHasBoundaryRefs(t, "openapi-ext", refs, "route", [][2]string{
+		{KindDocRef, "GET:/api/v1/users/{param}"},
+		{KindDocRef, "POST:/api/v1/orders"},
+	})
+	assertNoRefSub(t, "openapi-ext", refs, "fake")
 }

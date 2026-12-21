@@ -25,6 +25,9 @@ func (sc *Scope) resolveImpactInputTargets(o ImpactOptions) ([]string, bool, err
 				out = append(out, s)
 			}
 		}
+		if len(out) == 0 {
+			return nil, false, fmt.Errorf("search: impact requires a target or --impact-diff base")
+		}
 		return out, false, nil
 	}
 	if strings.TrimSpace(o.DiffBase) != "" {

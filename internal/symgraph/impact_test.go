@@ -258,6 +258,28 @@ func TestASTImpactDiffModes(t *testing.T) {
 	}
 }
 
+func TestASTImpactWhitespaceTargetsError(t *testing.T) {
+	t.Parallel()
+	db := seedImpactGraphDB(t, "/repo", map[string]string{
+		"api/users.go":     "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) { mux.HandleFunc(\"GET /api/v1/users/{id}\", h) }\nfunc h(w http.ResponseWriter, r *http.Request) {}\n",
+		"api/openapi.yaml": "openapi: 3.0.3\npaths:\n  /api/v1/users/{id}:\n    get:\n      summary: Get\n",
+	}, nil, nil)
+	sc := &Scope{DB: db, Projects: []string{"/repo"}}
+
+	for _, ws := range [][]string{{"   "}, {"", " \t ", "\n"}} {
+		if _, err := sc.ComputeImpact(ImpactOptions{Targets: ws}); err == nil {
+			t.Errorf("ComputeImpact(Targets=%q) = nil error, want usage error", ws)
+		}
+	}
+	res, err := sc.ComputeImpact(ImpactOptions{Targets: []string{"  ", "api/users.go", "\t"}})
+	if err != nil {
+		t.Fatalf("ComputeImpact trimmed valid target: %v", err)
+	}
+	if len(res.Targets) != 1 || res.Targets[0] != "api/users.go" || len(res.DocsSpecs) != 1 || res.DocsSpecs[0].Path != "api/openapi.yaml" {
+		t.Errorf("ComputeImpact trimmed target = %+v, want api/users.go -> api/openapi.yaml", res)
+	}
+}
+
 func TestASTImpactExactPathNoSuffixCollisionAndSecretFilter(t *testing.T) {
 	t.Parallel()
 	repo := t.TempDir()

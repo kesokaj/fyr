@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/symgraph"
 )
@@ -136,11 +137,35 @@ func routeMatchesPrefixMount(route string, prefixes map[string]map[string]bool) 
 		return false
 	}
 	for prefix, methods := range prefixes {
-		if (routePath == prefix || strings.HasPrefix(routePath, prefix+"/")) && routeMethodMatches(method, methods) {
+		if routePathMatchesPrefix(routePath, prefix) && routeMethodMatches(method, methods) {
 			return true
 		}
 	}
 	return false
+}
+
+func routePathMatchesPrefix(wantPath, prefix string) bool {
+	pTrim, wTrim := strings.Trim(prefix, "/"), strings.Trim(wantPath, "/")
+	if pTrim == "" || wTrim == "" {
+		return false
+	}
+	pSegs, wSegs := strings.Split(pTrim, "/"), strings.Split(wTrim, "/")
+	return len(wSegs) >= len(pSegs) && routeSegmentsMatch(wSegs, pSegs)
+}
+
+func routeSegmentsMatch(wantSegs, patSegs []string) bool {
+	for i := range patSegs {
+		if patSegs[i] == "{param}" {
+			if wantSegs[i] == "" {
+				return false
+			}
+			continue
+		}
+		if wantSegs[i] != patSegs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func addCodeFileRouteDefsText(defByPath map[string]map[string]bool, p, text string) {
@@ -194,7 +219,7 @@ func (k *checker) collectTrackedDocRouteRefs(skip []vendoredSkip, isMarked func(
 }
 
 func shouldSkipBoundaryCheckPath(p string, skip []vendoredSkip, isMarked func(string) bool) bool {
-	if symgraph.IsExcludedASTPath(p) || isMarked(path.Dir(p)) {
+	if symgraph.IsExcludedASTPath(p) || harness.SecretShaped(path.Base(p)) || isMarked(path.Dir(p)) {
 		return true
 	}
 	for _, s := range skip {
@@ -248,15 +273,10 @@ func routePathMatchesPattern(wantPath, defPath string) bool {
 	if !strings.Contains(defPath, "{param}") {
 		return false
 	}
-	wSegs := strings.Split(strings.Trim(wantPath, "/"), "/")
-	dSegs := strings.Split(strings.Trim(defPath, "/"), "/")
-	if len(wSegs) != len(dSegs) {
+	wTrim := strings.Trim(wantPath, "/")
+	if wTrim == "" {
 		return false
 	}
-	for i := range dSegs {
-		if dSegs[i] != "{param}" && wSegs[i] != dSegs[i] {
-			return false
-		}
-	}
-	return true
+	wSegs, dSegs := strings.Split(wTrim, "/"), strings.Split(strings.Trim(defPath, "/"), "/")
+	return len(wSegs) == len(dSegs) && routeSegmentsMatch(wSegs, dSegs)
 }
