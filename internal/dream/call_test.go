@@ -37,7 +37,9 @@ func TestCallReturnsAtTheDeadlineDespiteAGrandchild(t *testing.T) {
 			}
 			dir := t.TempDir()
 			cli := filepath.Join(dir, "holder")
-			if err := os.WriteFile(cli, []byte(script), 0o755); err != nil {
+			// Keep script non-executable (0o644) and invoke via /bin/sh so parallel
+			// go test -race runs never hit Linux ETXTBSY on freshly written scripts.
+			if err := os.WriteFile(cli, []byte(script), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			pidfile := filepath.Join(dir, "pid")
@@ -75,7 +77,8 @@ func TestCallKeepsTheAnswerWhenAHelperOutlivesTheCLI(t *testing.T) {
 	dir := t.TempDir()
 	cli := filepath.Join(dir, "holder")
 	pidfile := filepath.Join(dir, "pid")
-	if err := os.WriteFile(cli, []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\necho answer\nexit 0\n"), 0o755); err != nil {
+	// Non-executable (0o644) invoked via /bin/sh avoids Linux ETXTBSY races.
+	if err := os.WriteFile(cli, []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\necho answer\nexit 0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { killPidFile(pidfile) })
@@ -126,7 +129,7 @@ func TestCallKillsTheGroupOnInterrupt(t *testing.T) {
 func callKilledBy(t *testing.T, sig os.Signal) {
 	dir := t.TempDir()
 	pidfile := filepath.Join(dir, "pid")
-	if err := os.WriteFile(filepath.Join(dir, "holder"), []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\nsleep 60\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "holder"), []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\nsleep 60\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { killPidFile(pidfile) })
@@ -191,7 +194,7 @@ func TestCallLeavesTheGroupOnAnIgnoredSignal(t *testing.T) {
 func callIgnoring(t *testing.T, trap string, sig os.Signal) {
 	dir := t.TempDir()
 	pidfile := filepath.Join(dir, "pid")
-	if err := os.WriteFile(filepath.Join(dir, "holder"), []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\nsleep 60\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "holder"), []byte("#!/bin/sh\nsleep 60 &\necho $! > \"$PIDFILE\"\nsleep 60\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	// The shell's trap sets the ignore and exec keeps it, as nohup does.

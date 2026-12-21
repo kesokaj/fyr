@@ -165,8 +165,13 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if !shouldGuardReadTarget(d, home, candRoot, toolDir, target, resolved) {
 		return writeDecision(out, "allow", "")
 	}
-	if isBinaryOrMediaExt(resolved) {
-		return writeDecision(out, "allow", "")
+	if !isSymlinkFreeBrainStepOutput(home, toolDir, target) {
+		if bin, _ := IsBinaryFilePrefix(resolved); bin {
+			return writeDecision(out, "allow", "")
+		}
+		if fi, err := os.Lstat(resolved); err == nil && !fi.Mode().IsRegular() {
+			return writeDecision(out, "allow", "")
+		}
 	}
 	snap := loadReadFileSnapshot(resolved)
 	if snap.ok && hasBinaryContentHeader(snap.data) {

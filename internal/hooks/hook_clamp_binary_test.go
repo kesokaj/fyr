@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -217,5 +218,199 @@ func TestPreToolReadSkipsBinaryAndImageFiles(t *testing.T) {
 	// 6. buildClampSkeleton defense-in-depth never emits raw PNG bytes.
 	if skel := buildClampSkeleton("docs/home-desktop.png", string(makeLargeBinaryPayload(pngHeader, 4096))); skel != "" {
 		t.Errorf("buildClampSkeleton(png) = %q, want empty string", skel)
+	}
+}
+
+func makePlainTextPayload(totalBytes int) []byte {
+	var b strings.Builder
+	b.Grow(totalBytes + 128)
+	for i := 1; b.Len() < totalBytes; i++ {
+		fmt.Fprintf(&b, "line %06d %s\n", i, strings.Repeat("a", 48))
+	}
+	return []byte(b.String())
+}
+
+func makeTestFIFO(t *testing.T, path string) bool {
+	t.Helper()
+	mkfifo, err := exec.LookPath("mkfifo")
+	if err != nil {
+		return false
+	}
+	if err := exec.Command(mkfifo, path).Run(); err != nil {
+		return false
+	}
+	return true
+}
+
+func TestIsBinaryFilePrefix(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	over1MiB := 1<<20 + 4096
+	write := func(name string, data []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	elfLarge := write("raw-elf", makeLargeBinaryPayload([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, over1MiB))
+	nulLarge := write("raw-nul", makeLargeBinaryPayload(append(bytes.Repeat([]byte("A"), 64), 0x00, 'B'), over1MiB))
+	plainLarge := write("plain-large", makePlainTextPayload(over1MiB))
+	symToELF, symPNGToText := filepath.Join(dir, "link-elf"), filepath.Join(dir, "sneaky.png")
+	if err := os.Symlink(elfLarge, symToELF); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(plainLarge, symPNGToText); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, path string
+		want       bool
+	}{
+		{"regular png ext", write("shot.png", []byte("not-opened")), true},
+		{"missing png ext", filepath.Join(dir, "missing.PNG"), true},
+		{"over-1MiB extensionless ELF", elfLarge, true},
+		{"over-1MiB extensionless NUL", nulLarge, true},
+		{"NUL at offset 511", write("nul-511", append(bytes.Repeat([]byte("x"), 511), 0x00, 'y')), true},
+		{"NUL at offset 512", write("nul-512", append(bytes.Repeat([]byte("x"), 512), 0x00, 'y')), false},
+		{"over-1MiB plain text", plainLarge, false},
+		{"empty file", write("empty", nil), false},
+		{"symlink to ELF", symToELF, false},
+		{"symlink png to text", symPNGToText, false},
+		{"directory", dir, false},
+		{"missing extensionless", filepath.Join(dir, "missing"), false},
+		{"empty path", "", false},
+	}
+	for _, tc := range cases {
+		if got, err := IsBinaryFilePrefix(tc.path); err != nil || got != tc.want {
+			t.Errorf("%s: IsBinaryFilePrefix(%q) = (%v, %v), want (%v, nil)", tc.name, tc.path, got, err, tc.want)
+		}
+	}
+	assertPrefixFIFONonBlocking(t, filepath.Join(dir, "pipe"))
+}
+
+func assertPrefixFIFONonBlocking(t *testing.T, fifo string) {
+	t.Helper()
+	if !makeTestFIFO(t, fifo) {
+		return
+	}
+	done := make(chan bool, 1)
+	go func() {
+		got, err := IsBinaryFilePrefix(fifo)
+		if err != nil {
+			t.Errorf("fifo unexpected err: %v", err)
+		}
+		done <- got
+	}()
+	select {
+	case got := <-done:
+		if got {
+			t.Errorf("IsBinaryFilePrefix(fifo) = true, want false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("IsBinaryFilePrefix blocked on FIFO without writer")
+	}
+}
+
+func seedLargeExtensionlessBlobs(t *testing.T, repo string) string {
+	t.Helper()
+	over1MiB := 1<<20 + 4096
+	blobsDir := filepath.Join(repo, "blobs")
+	if err := os.MkdirAll(blobsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nulHeader := append(bytes.Repeat([]byte("header"), 12), 0x00, 0x01, 0x02)
+	files := map[string][]byte{
+		"large-elf":  makeLargeBinaryPayload([]byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0}, over1MiB),
+		"large-nul":  makeLargeBinaryPayload(nulHeader, over1MiB),
+		"mid-nul":    makeLargeBinaryPayload(nulHeader, 48*1024),
+		"large-text": makePlainTextPayload(over1MiB),
+		"mid-text":   makePlainTextPayload(48 * 1024),
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(blobsDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(blobsDir, "mid-text"), filepath.Join(blobsDir, "link-text")); err != nil {
+		t.Fatal(err)
+	}
+	return blobsDir
+}
+
+func newCountingReadDeps(repo, dbPath string, st *Store, openCalls, ledgerCalls *int) Deps {
+	return Deps{
+		Now:                     func() time.Time { return time.Unix(1700000400, 0) },
+		ProjectDB:               func(r string) string { return filepath.Join(r, ".agents", "scratch", "search.db") },
+		ResolveSessionLedgerDir: func(sessionDir, _ string) string { return sessionDir },
+		OpenSessionLedgerStore: func(_, _ string) (*Store, string, error) {
+			*openCalls++
+			return &Store{SQLDB: st.SQLDB, Path: dbPath, CloseFn: func() error { return nil }}, repo, nil
+		},
+		CheckAndRecordResolvedRead: func(s *Store, root, convID, resolved string, start, end, turn int) (readledger.ReadDecision, error) {
+			*ledgerCalls++
+			return readledger.CheckAndRecordResolvedRead(s, readledger.Hooks{
+				Now: func() time.Time { return time.Unix(1700000400, 0) },
+			}, root, convID, resolved, start, end, turn)
+		},
+	}
+}
+
+func TestPreToolReadLargeExtensionlessBinary(t *testing.T) {
+	t.Parallel()
+	repo := makePhase1GitRepo(t)
+	st, dbPath := openPhase1TestStore(t, repo)
+	home, ctx := t.TempDir(), context.Background()
+	var openCalls, ledgerCalls int
+	d := newCountingReadDeps(repo, dbPath, st, &openCalls, &ledgerCalls)
+	blobsDir := seedLargeExtensionlessBlobs(t, repo)
+
+	callRead := func(convID, rel string) HookDecisionOutput {
+		t.Helper()
+		var buf bytes.Buffer
+		in := HookInput{
+			ConversationID: convID,
+			WorkspacePaths: []string{repo},
+			ToolCall:       HookToolCall{Name: "read_file", Args: map[string]any{"Path": rel}},
+		}
+		if err := handlePreToolReadCtx(ctx, d, home, repo, nil, "", in, &buf); err != nil {
+			t.Fatalf("handlePreToolReadCtx(%s): %v", rel, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(buf.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", buf.String(), err)
+		}
+		return dec
+	}
+
+	for _, rel := range []string{"blobs/large-elf", "blobs/large-nul", "blobs/mid-nul"} {
+		for pass := 1; pass <= 2; pass++ {
+			if dec := callRead("conv-bin-"+rel, rel); dec.Decision != "allow" || dec.Reason != "" {
+				t.Errorf("pass %d %s = %+v, want allow with empty reason", pass, rel, dec)
+			}
+		}
+	}
+	if openCalls != 0 || ledgerCalls != 0 {
+		t.Errorf("binary reads touched ledger: openCalls=%d ledgerCalls=%d, want 0/0", openCalls, ledgerCalls)
+	}
+	if dec := callRead("conv-large-text", "blobs/large-text"); dec.Decision != "allow" || openCalls == 0 || ledgerCalls == 0 {
+		t.Errorf("large plain text = %+v (open=%d ledger=%d), want allow via ledger", dec, openCalls, ledgerCalls)
+	}
+	for _, rel := range []string{"blobs/mid-text", "blobs/link-text"} {
+		if dec := callRead("conv-"+rel, rel); dec.Decision != "deny" || !strings.HasPrefix(dec.Reason, "[CLAMPED]\n") {
+			t.Errorf("%s = %+v, want deny [CLAMPED]", rel, dec)
+		}
+	}
+	if makeTestFIFO(t, filepath.Join(blobsDir, "pipe")) {
+		done := make(chan HookDecisionOutput, 1)
+		go func() { done <- callRead("conv-fifo", "blobs/pipe") }()
+		select {
+		case dec := <-done:
+			if dec.Decision != "allow" {
+				t.Errorf("fifo read = %+v, want allow fail-open", dec)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("handlePreToolReadCtx blocked on FIFO")
+		}
 	}
 }

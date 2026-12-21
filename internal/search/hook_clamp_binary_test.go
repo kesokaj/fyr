@@ -3,10 +3,13 @@ package search
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPreToolUseHookAllowsInWorkspacePNGAndImages(t *testing.T) {
@@ -75,5 +78,97 @@ func TestPreToolUseHookAllowsInWorkspacePNGAndImages(t *testing.T) {
 	}
 	if dec := callRead("conv-e2e-webp", map[string]any{"Path": "shot.webp", "ImageOptions": map[string]any{"MediaResolution": "high"}}); dec.Decision != "allow" {
 		t.Fatalf("2nd read_file shot.webp = %+v, want allow", dec)
+	}
+}
+
+func seedLargeExtensionlessFiles(t *testing.T, dir string) string {
+	t.Helper()
+	blobsDir := filepath.Join(dir, "blobs")
+	if err := os.MkdirAll(blobsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	over1MiB := 1<<20 + 4096
+	elfData := make([]byte, over1MiB)
+	copy(elfData, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1, 0})
+	for i := 16; i < len(elfData); i += 128 {
+		elfData[i] = '\n'
+	}
+	nulData := bytes.Repeat([]byte("x"), over1MiB)
+	nulData[120] = 0x00
+	for i := 256; i < len(nulData); i += 128 {
+		nulData[i] = '\n'
+	}
+	var largeText, midText strings.Builder
+	for i := 1; largeText.Len() < over1MiB; i++ {
+		fmt.Fprintf(&largeText, "plain text line %06d %s\n", i, strings.Repeat("t", 48))
+	}
+	for i := 1; i <= 700; i++ {
+		fmt.Fprintf(&midText, "plain text line %04d %s\n", i, strings.Repeat("m", 50))
+	}
+	for name, data := range map[string][]byte{
+		"big-elf":  elfData,
+		"big-nul":  nulData,
+		"big-text": []byte(largeText.String()),
+		"mid-text": []byte(midText.String()),
+	} {
+		if err := os.WriteFile(filepath.Join(blobsDir, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return blobsDir
+}
+
+func TestPreToolReadLargeExtensionlessBinary(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+	blobsDir := seedLargeExtensionlessFiles(t, dir)
+
+	callRead := func(convID, rel string) HookDecisionOutput {
+		t.Helper()
+		req, err := json.Marshal(map[string]any{
+			"conversationId": convID,
+			"workspacePaths": []string{dir},
+			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": rel}},
+		})
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
+			t.Fatalf("pre-tool-use(%s): %v", rel, err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		return dec
+	}
+
+	for _, rel := range []string{"blobs/big-elf", "blobs/big-nul"} {
+		for pass := 1; pass <= 2; pass++ {
+			if dec := callRead("conv-e2e-"+rel, rel); dec.Decision != "allow" || dec.Reason != "" {
+				t.Fatalf("pass %d %s = %+v, want allow with empty reason", pass, rel, dec)
+			}
+		}
+	}
+	if dec := callRead("conv-e2e-big-text", "blobs/big-text"); dec.Decision != "allow" {
+		t.Fatalf("big-text = %+v, want allow", dec)
+	}
+	if dec := callRead("conv-e2e-mid-text", "blobs/mid-text"); dec.Decision != "deny" || !strings.HasPrefix(dec.Reason, "[CLAMPED]\n") {
+		t.Fatalf("mid-text = %+v, want deny [CLAMPED]", dec)
+	}
+	if mkfifo, err := exec.LookPath("mkfifo"); err == nil {
+		if err := exec.Command(mkfifo, filepath.Join(blobsDir, "pipe")).Run(); err == nil {
+			done := make(chan HookDecisionOutput, 1)
+			go func() { done <- callRead("conv-e2e-fifo", "blobs/pipe") }()
+			select {
+			case dec := <-done:
+				if dec.Decision != "allow" {
+					t.Fatalf("fifo = %+v, want allow", dec)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("pre-tool-use hook blocked on FIFO")
+			}
+		}
 	}
 }
