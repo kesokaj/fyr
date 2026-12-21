@@ -504,7 +504,7 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo --json skip decode: err=%v res=%+v out=%q", jerr, skipRes, out)
 	}
 
-	// 2. Add a queued proposal for this repo and project into TODO.md.
+	// 2. Add a queued proposal for this repo and project into DREAM.md.
 	if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n## Now\n\n- [ ] Active task\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -516,21 +516,27 @@ func TestRecordSyncTodo(t *testing.T) {
 	propID = strings.TrimSpace(propID)
 
 	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
-	if err != nil || out != "sync-todo: 1 open proposals (TODO.md updated)\n" {
+	if err != nil || out != "sync-todo: 1 open proposals (DREAM.md updated)\n" {
 		t.Fatalf("sync-todo add: out=%q err=%v", out, err)
+	}
+	dreamBytes, err := os.ReadFile(filepath.Join(root, "DREAM.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dreamBytes), "[project/rule] run go vet first ("+propID+")") {
+		t.Fatalf("unexpected DREAM.md:\n%s", string(dreamBytes))
 	}
 	todoBytes, err := os.ReadFile(filepath.Join(root, "TODO.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	todoText := string(todoBytes)
-	if !strings.Contains(todoText, "[project/rule] run go vet first ("+propID+")") || !strings.Contains(todoText, "- [ ] Active task") {
-		t.Fatalf("unexpected TODO.md:\n%s", todoText)
+	if !strings.Contains(string(todoBytes), "- [ ] Active task") || strings.Contains(string(todoBytes), propID) {
+		t.Fatalf("unexpected TODO.md:\n%s", string(todoBytes))
 	}
 
 	// 3. Repeat sync-todo reports unchanged (text and --json).
 	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
-	if err != nil || out != "sync-todo: 1 open proposals (TODO.md unchanged)\n" {
+	if err != nil || out != "sync-todo: 1 open proposals (DREAM.md unchanged)\n" {
 		t.Fatalf("sync-todo repeat: out=%q err=%v", out, err)
 	}
 	out, err = recordCmd(t, "", "record", "sync-todo", "--json", "--home", home)
@@ -538,17 +544,17 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo repeat --json: %q %v", out, err)
 	}
 	var jsonRes brain.TodoSyncResult
-	if jerr := json.Unmarshal([]byte(out), &jsonRes); jerr != nil || jsonRes.TodoChanged || jsonRes.ProposalCount != 1 {
+	if jerr := json.Unmarshal([]byte(out), &jsonRes); jerr != nil || jsonRes.DreamChanged || jsonRes.TodoChanged || jsonRes.ProposalCount != 1 {
 		t.Fatalf("sync-todo --json repeat decode: err=%v res=%+v out=%q", jerr, jsonRes, out)
 	}
 
-	// 4. Reject proposal via CLI record edit: updates TODO.md and prepends [proposal] to LOG.md without auto-committing.
+	// 4. Reject proposal via CLI record edit: updates DREAM.md and prepends [proposal] to LOG.md without auto-committing.
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
 		t.Fatalf("reject proposal: %q %v", out, err)
 	}
-	todoAfterEdit, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
-	if strings.Contains(string(todoAfterEdit), propID) {
-		t.Fatalf("rejected proposal remained in TODO.md after record edit:\n%s", string(todoAfterEdit))
+	dreamAfterEdit, _ := os.ReadFile(filepath.Join(root, "DREAM.md"))
+	if strings.Contains(string(dreamAfterEdit), propID) {
+		t.Fatalf("rejected proposal remained in DREAM.md after record edit:\n%s", string(dreamAfterEdit))
 	}
 	logAfterEdit, err := os.ReadFile(filepath.Join(root, "LOG.md"))
 	if err != nil {
@@ -561,17 +567,17 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("record edit unexpectedly committed: out=%q err=%v", string(cntOut), cntErr)
 	}
 	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
-	if err != nil || out != "sync-todo: 0 open proposals (TODO.md unchanged)\n" {
+	if err != nil || out != "sync-todo: 0 open proposals (DREAM.md unchanged)\n" {
 		t.Fatalf("sync-todo after edit: out=%q err=%v", out, err)
 	}
 
-	// 4a. Reopen rejected proposal via record edit: restores TODO.md without writing a closure LOG.md entry.
+	// 4a. Reopen rejected proposal via record edit: restores DREAM.md without writing a closure LOG.md entry.
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "queued", "--global", "--home", home); err != nil {
 		t.Fatalf("reopen proposal: %q %v", out, err)
 	}
-	todoReopened, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
-	if !strings.Contains(string(todoReopened), propID) {
-		t.Fatalf("reopened proposal missing from TODO.md:\n%s", string(todoReopened))
+	dreamReopened, _ := os.ReadFile(filepath.Join(root, "DREAM.md"))
+	if !strings.Contains(string(dreamReopened), propID) {
+		t.Fatalf("reopened proposal missing from DREAM.md:\n%s", string(dreamReopened))
 	}
 	logReopened, _ := os.ReadFile(filepath.Join(root, "LOG.md"))
 	if count := strings.Count(string(logReopened), "[proposal]"); count != 1 {
@@ -581,7 +587,7 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("re-reject proposal: %q %v", out, err)
 	}
 
-	// 4b. Direct brain.Edit closure clears TODO.md on subsequent sync-todo (TODO.md updated).
+	// 4b. Direct brain.Edit closure clears DREAM.md on subsequent sync-todo (DREAM.md updated).
 	prop2ID, err := recordCmd(t, "Target: project   Kind: rule   File: AGENTS.md\n\n    Second rule.\n",
 		"record", "add", "proposal", "--global", "--project", root, "--title", "Dream, project — second rule", "--home", home)
 	if err != nil {
@@ -596,12 +602,12 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("direct brain.Edit: %v", err)
 	}
 	out, err = recordCmd(t, "", "record", "sync-todo", "--home", home)
-	if err != nil || out != "sync-todo: 0 open proposals (TODO.md updated)\n" {
+	if err != nil || out != "sync-todo: 0 open proposals (DREAM.md updated)\n" {
 		t.Fatalf("sync-todo after direct brain.Edit reject: out=%q err=%v", out, err)
 	}
-	todoAfter, _ := os.ReadFile(filepath.Join(root, "TODO.md"))
-	if strings.Contains(string(todoAfter), prop2ID) {
-		t.Fatalf("rejected proposal remained in TODO.md:\n%s", string(todoAfter))
+	dreamAfter, _ := os.ReadFile(filepath.Join(root, "DREAM.md"))
+	if strings.Contains(string(dreamAfter), prop2ID) {
+		t.Fatalf("rejected proposal remained in DREAM.md:\n%s", string(dreamAfter))
 	}
 
 	// 5. --global and extra args are usage errors (exit 2).
@@ -640,7 +646,7 @@ func TestRecordEditGlobalProposalSyncsTargetRepoFromOtherCheckout(t *testing.T) 
 		t.Fatalf("add proposal: %q %v", propID, err)
 	}
 	propID = strings.TrimSpace(propID)
-	if out, err := recordCmd(t, "", "record", "sync-todo", "--dir", repoTarget, "--home", home); err != nil || !strings.Contains(out, "TODO.md updated") {
+	if out, err := recordCmd(t, "", "record", "sync-todo", "--dir", repoTarget, "--home", home); err != nil || !strings.Contains(out, "DREAM.md updated") {
 		t.Fatalf("initial sync-todo: out=%q err=%v", out, err)
 	}
 
@@ -650,12 +656,12 @@ func TestRecordEditGlobalProposalSyncsTargetRepoFromOtherCheckout(t *testing.T) 
 		t.Fatalf("edit --global from other repo: %q %v", out, err)
 	}
 
-	todoBytes, err := os.ReadFile(filepath.Join(repoTarget, "TODO.md"))
+	dreamBytes, err := os.ReadFile(filepath.Join(repoTarget, "DREAM.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(todoBytes), propID) {
-		t.Fatalf("rejected proposal %s remained in target TODO.md:\n%s", propID, string(todoBytes))
+	if strings.Contains(string(dreamBytes), propID) {
+		t.Fatalf("rejected proposal %s remained in target DREAM.md:\n%s", propID, string(dreamBytes))
 	}
 	logBytes, err := os.ReadFile(filepath.Join(repoTarget, "LOG.md"))
 	if err != nil {

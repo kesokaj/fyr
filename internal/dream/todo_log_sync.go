@@ -19,23 +19,24 @@ import (
 )
 
 const (
-	todoSyncCommitSubject    = "chore(fyr): sync TODO and LOG"
+	todoSyncCommitSubject    = "chore(fyr): sync DREAM, TODO and LOG"
 	todoSyncMaxSnapshotBytes = 16 << 20
 )
 
-// TodoLogSyncResult reports the outcome of syncing TODO.md and LOG.md on a
-// clean main checkout.
+// TodoLogSyncResult reports the outcome of syncing DREAM.md, TODO.md, and
+// LOG.md on a clean main checkout.
 type TodoLogSyncResult struct {
-	Root        string
-	TodoChanged bool
-	LogChanged  bool
-	Committed   bool
-	Skipped     string
+	Root         string
+	DreamChanged bool
+	TodoChanged  bool
+	LogChanged   bool
+	Committed    bool
+	Skipped      string
 }
 
-// SyncCleanMainTodoAndLog updates TODO.md and optional LOG.md entry in root
-// only when root is a clean git checkout on refs/heads/main, committing only
-// the changed files without pushing.
+// SyncCleanMainTodoAndLog updates DREAM.md, cleans legacy TODO.md blocks, and
+// prepends optional LOG.md entry in root only when root is a clean git checkout
+// on refs/heads/main, committing only the changed files without pushing.
 func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.LogEntry) (TodoLogSyncResult, error) {
 	if now.IsZero() {
 		now = time.Now()
@@ -79,14 +80,14 @@ type todoSyncSnapshot struct {
 }
 
 func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntry *trail.LogEntry) (TodoLogSyncResult, error) {
-	snaps := todoSyncCaptureSnapshots(top, []string{"TODO.md", "LOG.md"})
+	snaps := todoSyncCaptureSnapshots(top, todoSyncTargetFiles)
 	syncRes, err := brain.SyncRepoTodoAndLog(brain.Options{
 		Home: home,
 		Dir:  top,
 		Now:  func() time.Time { return now },
 	}, logEntry)
 	if err != nil {
-		todoSyncRestoreSnapshots(top, headBefore, snaps, []string{"TODO.md", "LOG.md"})
+		todoSyncRestoreSnapshots(top, headBefore, snaps, todoSyncTargetFiles)
 		return TodoLogSyncResult{Root: top}, err
 	}
 	paths := todoSyncChangedPaths(syncRes)
@@ -108,7 +109,13 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 		todoSyncRollbackIndexAndFiles(top, headBefore, snaps, paths)
 		return TodoLogSyncResult{Root: top}, err
 	}
-	return TodoLogSyncResult{Root: top, TodoChanged: syncRes.TodoChanged, LogChanged: syncRes.LogChanged, Committed: true}, nil
+	return TodoLogSyncResult{
+		Root:         top,
+		DreamChanged: syncRes.DreamChanged,
+		TodoChanged:  syncRes.TodoChanged,
+		LogChanged:   syncRes.LogChanged,
+		Committed:    true,
+	}, nil
 }
 
 func todoSyncOpenRegular(fsRoot *os.Root, top, name string) (*os.File, os.FileInfo, error) {
@@ -262,50 +269,6 @@ func todoSyncRollbackIndexAndFiles(top, headBefore string, snaps map[string]todo
 		}
 	}
 	todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
-}
-
-func todoSyncChangedPaths(res brain.TodoSyncResult) []string {
-	var paths []string
-	if res.TodoChanged {
-		paths = append(paths, "TODO.md")
-	}
-	if res.LogChanged {
-		paths = append(paths, "LOG.md")
-	}
-	return paths
-}
-
-func todoSyncCheckTargetFiles(top string) (bool, error) {
-	fsRoot, err := os.OpenRoot(top)
-	if err != nil {
-		return false, err
-	}
-	defer fsRoot.Close()
-	todoOK, err := todoSyncCheckRegular(fsRoot, "TODO.md")
-	if err != nil || !todoOK {
-		return todoOK, err
-	}
-	if _, err := todoSyncCheckRegular(fsRoot, "LOG.md"); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func todoSyncCheckRegular(fsRoot *os.Root, name string) (bool, error) {
-	fi, err := fsRoot.Lstat(name)
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("%w: %s is a symlink", trail.ErrStampSymlink, name)
-	}
-	if !fi.Mode().IsRegular() {
-		return false, fmt.Errorf("%w: %s is not a regular file", trail.ErrStampNotRegular, name)
-	}
-	return true, nil
 }
 
 func todoSyncCheckCleanMain(top string) (headBefore, skip string) {
@@ -466,7 +429,7 @@ func todoSyncCommitPaths(top, headBefore string, paths []string) error {
 		return err
 	}
 	if !todoSyncStagedOnly(stagedOut, paths) {
-		return errors.New("unexpected paths staged for TODO/LOG sync")
+		return errors.New("unexpected paths staged for DREAM/TODO/LOG sync")
 	}
 	treeOut, err := todoSyncGitBytes(top, nil, "write-tree")
 	if err != nil {

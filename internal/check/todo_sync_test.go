@@ -25,7 +25,7 @@ func runWithHome(t *testing.T, dir, home string) Report {
 func todoSyncNoteLines(rep Report) []string {
 	var out []string
 	for _, n := range rep.Notes {
-		if strings.HasPrefix(n, "todo-proposal-sync:") {
+		if strings.HasPrefix(n, "dream-proposal-sync:") {
 			out = append(out, n)
 		}
 	}
@@ -35,7 +35,7 @@ func todoSyncNoteLines(rep Report) []string {
 func todoOrphanNoteLines(rep Report) []string {
 	var out []string
 	for _, n := range rep.Notes {
-		if strings.HasPrefix(n, "todo-proposal-orphan:") {
+		if strings.HasPrefix(n, "dream-proposal-orphan:") {
 			out = append(out, n)
 		}
 	}
@@ -201,8 +201,8 @@ func TestTodoSyncCheck(t *testing.T) {
 			t.Fatalf("note leaked non-matching/rejected/harness proposal: %q", pNotes[0])
 		}
 
-		// Proposal ID hidden inside HTML comment or fence within markers still emits note.
-		writeRepoFile(t, dir, "TODO.md", "# TODO\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n<!-- "+propMatch+" -->\n```\n"+propMatch+"\n```\n"+trail.TodoProposalsEnd+"\n")
+		// Proposal ID hidden inside HTML comment or fence within DREAM.md markers still emits note.
+		writeRepoFile(t, dir, "DREAM.md", "# DREAM\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n<!-- "+propMatch+" -->\n```\n"+propMatch+"\n```\n"+trail.TodoProposalsEnd+"\n")
 		repMasked := runWithHome(t, dir, home)
 		same(t, repMasked.Findings)
 		if len(todoSyncNoteLines(repMasked)) != 1 {
@@ -216,7 +216,7 @@ func TestTodoSyncCheck(t *testing.T) {
 		repSynced := runWithHome(t, dir, home)
 		same(t, repSynced.Findings)
 		if len(todoSyncNoteLines(repSynced)) != 0 {
-			t.Fatalf("expected 0 todo-proposal-sync notes after sync, got %v", repSynced.Notes)
+			t.Fatalf("expected 0 dream-proposal-sync notes after sync, got %v", repSynced.Notes)
 		}
 
 		// Harness-tree repo sees harness proposal note until synced.
@@ -259,15 +259,15 @@ func TestTodoSyncCheck(t *testing.T) {
 			t.Fatalf("bounded note = %v, want 7 open and +2 more", manyNotes)
 		}
 
-		// Malformed markers emit an advisory note naming the marker error and 0 findings.
+		// Malformed markers in DREAM.md emit an advisory note naming the marker error and 0 findings.
 		malformedCases := map[string]string{
-			"unmatched_start": "# TODO\n\n" + trail.TodoProposalsStart + "\n",
-			"duplicate_start": "# TODO\n\n" + trail.TodoProposalsStart + "\n" + trail.TodoProposalsStart + "\n" + trail.TodoProposalsEnd + "\n",
-			"end_before":      "# TODO\n\n" + trail.TodoProposalsEnd + "\n" + trail.TodoProposalsStart + "\n",
+			"unmatched_start": "# DREAM\n\n" + trail.TodoProposalsStart + "\n",
+			"duplicate_start": "# DREAM\n\n" + trail.TodoProposalsStart + "\n" + trail.TodoProposalsStart + "\n" + trail.TodoProposalsEnd + "\n",
+			"end_before":      "# DREAM\n\n" + trail.TodoProposalsEnd + "\n" + trail.TodoProposalsStart + "\n",
 		}
 		for name, body := range malformedCases {
 			t.Run("malformed_"+name, func(t *testing.T) {
-				mDir := repo(t, map[string]string{"TODO.md": body})
+				mDir := repo(t, map[string]string{"TODO.md": "# TODO\n", "DREAM.md": body})
 				repM := runWithHome(t, mDir, t.TempDir())
 				same(t, repM.Findings)
 				mNotes := todoSyncNoteLines(repM)
@@ -484,10 +484,10 @@ func TestTodoSyncCheckCapParity(t *testing.T) {
 	repSynced := runWithHome(t, dir, home)
 	same(t, repSynced.Findings)
 	if notes := todoSyncNoteLines(repSynced); len(notes) != 0 {
-		t.Fatalf("expected 0 todo-proposal-sync notes for capped TODO.md, got %v", notes)
+		t.Fatalf("expected 0 dream-proposal-sync notes for capped DREAM.md, got %v", notes)
 	}
 
-	// 2. Uncapped 25-row TODO.md -> emits non-blocking surplus advisory note (0 findings).
+	// 2. Uncapped 25-row DREAM.md -> emits non-blocking surplus advisory note (0 findings).
 	var uncappedRows []string
 	for _, id := range topIDs {
 		uncappedRows = append(uncappedRows, "- 2026-11-30 · [project/rule] row ("+id+")")
@@ -495,11 +495,11 @@ func TestTodoSyncCheckCapParity(t *testing.T) {
 	for _, id := range omittedIDs {
 		uncappedRows = append(uncappedRows, "- 2026-11-20 · [project/rule] row ("+id+")")
 	}
-	writeRepoFile(t, dir, "TODO.md", "# TODO\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(uncappedRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
+	writeRepoFile(t, dir, "DREAM.md", "# DREAM\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(uncappedRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
 	repUncapped := runWithHome(t, dir, home)
 	same(t, repUncapped.Findings)
 	uncappedNotes := todoSyncNoteLines(repUncapped)
-	wantCapNote := "todo-proposal-sync: TODO.md lists 25 proposals (display cap 20); run fyr record sync-todo"
+	wantCapNote := "dream-proposal-sync: DREAM.md lists 25 proposals (display cap 20); run fyr record sync-todo"
 	if len(uncappedNotes) != 1 || uncappedNotes[0] != wantCapNote {
 		t.Fatalf("uncapped notes = %v, want [%q]", uncappedNotes, wantCapNote)
 	}
@@ -509,7 +509,7 @@ func TestTodoSyncCheckCapParity(t *testing.T) {
 	for _, id := range topIDs[1:] {
 		missingTopRows = append(missingTopRows, "- 2026-11-30 · [project/rule] row ("+id+")")
 	}
-	writeRepoFile(t, dir, "TODO.md", "# TODO\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(missingTopRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
+	writeRepoFile(t, dir, "DREAM.md", "# DREAM\n\n## Auto / Proposals\n\n"+trail.TodoProposalsStart+"\n"+strings.Join(missingTopRows, "\n")+"\n"+trail.TodoProposalsEnd+"\n")
 	repMissingTop := runWithHome(t, dir, home)
 	same(t, repMissingTop.Findings)
 	missingNotes := todoSyncNoteLines(repMissingTop)
@@ -543,12 +543,12 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			t.Fatalf("brain.Add %s (%s): %v", id, status, err)
 		}
 	}
-	todoWithProposals := func(ids []string, extra string) string {
+	dreamWithProposals := func(ids []string, extra string) string {
 		rows := make([]string, 0, len(ids))
 		for _, id := range ids {
 			rows = append(rows, "- 2026-11-30 · [project/rule] row ("+id+")")
 		}
-		return "# TODO\n\n## Now\n\nNone.\n\n## Auto / Proposals\n\n" +
+		return "# DREAM\n\n## Auto / Proposals\n\n" +
 			trail.TodoProposalsStart + "\n" + strings.Join(rows, "\n") + extra + "\n" + trail.TodoProposalsEnd + "\n"
 	}
 
@@ -558,14 +558,15 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		orphanB := "PROPOSAL-2026-11-30-1200-orphan-b"
 		orphanA := "PROPOSAL-2026-11-30-1200-orphan-a"
 		dir := repo(t, map[string]string{
-			"TODO.md": todoWithProposals([]string{orphanB, validID, orphanA}, ""),
+			"TODO.md":  "# TODO\n\n## Now\n\nNone.\n",
+			"DREAM.md": dreamWithProposals([]string{orphanB, validID, orphanA}, ""),
 		})
 		addProposal(t, home, dir, validID, "queued")
 
 		rep := runWithHome(t, dir, home)
 		same(t, rep.Findings)
 		if got := todoSyncNoteLines(rep); len(got) != 0 {
-			t.Fatalf("unexpected todo-proposal-sync notes: %v", got)
+			t.Fatalf("unexpected dream-proposal-sync notes: %v", got)
 		}
 		orphans := todoOrphanNoteLines(rep)
 		if len(orphans) != 1 {
@@ -587,7 +588,8 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		rejectedID := "PROPOSAL-2026-11-30-1200-rejected"
 		appliedID := "PROPOSAL-2026-11-30-1200-applied"
 		dir := repo(t, map[string]string{
-			"TODO.md": todoWithProposals([]string{rejectedID, liveID, appliedID}, ""),
+			"TODO.md":  "# TODO\n\n## Now\n\nNone.\n",
+			"DREAM.md": dreamWithProposals([]string{rejectedID, liveID, appliedID}, ""),
 		})
 		addProposal(t, home, dir, liveID, "queued")
 		addProposal(t, home, dir, rejectedID, "rejected")
@@ -607,7 +609,8 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 	t.Run("outside_markers_and_masked_ids_ignored", func(t *testing.T) {
 		home := t.TempDir()
 		dir := repo(t, map[string]string{
-			"TODO.md": "# TODO\n\n## Backlog\n\n- PROPOSAL-2026-11-30-1200-backlog\n\n## Auto / Proposals\n\n" +
+			"TODO.md": "# TODO\n\n## Backlog\n\n- PROPOSAL-2026-11-30-1200-backlog\n",
+			"DREAM.md": "# DREAM\n\n## Auto / Proposals\n\n" +
 				trail.TodoProposalsStart + "\n<!-- PROPOSAL-2026-11-30-1200-commented -->\n```\nPROPOSAL-2026-11-30-1200-fenced\n```\n" +
 				trail.TodoProposalsEnd + "\n",
 		})
@@ -635,7 +638,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			"PROPOSAL-2026-11-30-1200-b",
 			"PROPOSAL-2026-11-30-1200-a-" + tok,
 		}
-		dir := repo(t, map[string]string{"TODO.md": todoWithProposals(ids, "")})
+		dir := repo(t, map[string]string{"TODO.md": "# TODO\n", "DREAM.md": dreamWithProposals(ids, "")})
 		if _, err := brain.Add(brain.Options{Home: home, Dir: dir, Now: fixedNow}, brain.AddInput{
 			Kind: "plan", ID: "PLAN-2026-11-30-init", Title: "Init", Body: strings.NewReader("- [x] Done\n"),
 		}); err != nil {
@@ -652,7 +655,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		if strings.Contains(note, tok) || !strings.Contains(note, "[redacted by fyr]") {
 			t.Fatalf("orphan note leaked or missed redaction: %q", note)
 		}
-		wantPrefix := "todo-proposal-orphan: 7 TODO.md proposals absent or not open in brain.db ([redacted by fyr], PROPOSAL-2026-11-30-1200-b, PROPOSAL-2026-11-30-1200-c, PROPOSAL-2026-11-30-1200-d, PROPOSAL-2026-11-30-1200-e, +2 more)"
+		wantPrefix := "dream-proposal-orphan: 7 DREAM.md proposals absent or not open in brain.db ([redacted by fyr], PROPOSAL-2026-11-30-1200-b, PROPOSAL-2026-11-30-1200-c, PROPOSAL-2026-11-30-1200-d, PROPOSAL-2026-11-30-1200-e, +2 more)"
 		if !strings.HasPrefix(note, wantPrefix) {
 			t.Fatalf("orphan note = %q, want prefix %q", note, wantPrefix)
 		}
@@ -666,7 +669,8 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 	t.Run("missing_unreadable_or_empty_brain_db_no_false_positive", func(t *testing.T) {
 		orphanID := "PROPOSAL-2026-11-30-1200-ghost"
 		dir := repo(t, map[string]string{
-			"TODO.md": todoWithProposals([]string{orphanID}, ""),
+			"TODO.md":  "# TODO\n",
+			"DREAM.md": dreamWithProposals([]string{orphanID}, ""),
 		})
 
 		// Missing brain.db: no orphan note and brain.db is never created.
@@ -687,7 +691,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			t.Fatalf("empty home emitted false orphan note: %v", orphans)
 		}
 
-		// Corrupt brain.db: Run refuses (ReadScope fails closed), and direct todoProposalSyncNotes
+		// Corrupt brain.db: Run refuses (ReadScope fails closed), and direct dreamProposalSyncNotes
 		// emits only the read-error note with zero false orphan notes.
 		corruptHome := t.TempDir()
 		if err := os.MkdirAll(filepath.Dir(brain.Path(corruptHome)), 0o700); err != nil {
@@ -701,7 +705,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		}
 		k := &checker{top: dir}
 		propSet := map[string]bool{orphanID: true}
-		corruptNotes := k.todoProposalSyncNotes(corruptHome, propSet, "")
+		corruptNotes := k.dreamProposalSyncNotes(corruptHome, propSet, "")
 		if orphans := todoOrphanNoteLines(Report{Notes: corruptNotes}); len(orphans) != 0 {
 			t.Fatalf("corrupt brain.db emitted false orphan note: %v", orphans)
 		}
@@ -723,7 +727,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			t.Fatalf("zero-byte brain.db emitted false orphan note: %v", orphans)
 		}
 
-		// Symlinked brain.db: Run refuses and direct todoProposalSyncNotes emits no false orphan note.
+		// Symlinked brain.db: Run refuses and direct dreamProposalSyncNotes emits no false orphan note.
 		symHome := t.TempDir()
 		if err := os.MkdirAll(filepath.Dir(brain.Path(symHome)), 0o700); err != nil {
 			t.Fatal(err)
@@ -738,12 +742,12 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		if repSym, err := Run(dir, vocab, symHome); err == nil {
 			t.Fatalf("Run with symlinked brain.db succeeded unexpectedly: %+v", repSym)
 		}
-		symNotes := k.todoProposalSyncNotes(symHome, propSet, "")
+		symNotes := k.dreamProposalSyncNotes(symHome, propSet, "")
 		if orphans := todoOrphanNoteLines(Report{Notes: symNotes}); len(orphans) != 0 {
 			t.Fatalf("symlinked brain.db emitted false orphan note: %v", orphans)
 		}
 
-		// Unreadable chmod 0000 brain.db: Run refuses and direct todoProposalSyncNotes emits read-error note only.
+		// Unreadable chmod 0000 brain.db: Run refuses and direct dreamProposalSyncNotes emits read-error note only.
 		if os.Geteuid() != 0 {
 			chmodHome := t.TempDir()
 			if err := os.MkdirAll(filepath.Dir(brain.Path(chmodHome)), 0o700); err != nil {
@@ -756,7 +760,7 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			if repChmod, err := Run(dir, vocab, chmodHome); err == nil {
 				t.Fatalf("Run with unreadable brain.db succeeded unexpectedly: %+v", repChmod)
 			}
-			chmodNotes := k.todoProposalSyncNotes(chmodHome, propSet, "")
+			chmodNotes := k.dreamProposalSyncNotes(chmodHome, propSet, "")
 			if orphans := todoOrphanNoteLines(Report{Notes: chmodNotes}); len(orphans) != 0 {
 				t.Fatalf("unreadable brain.db emitted false orphan note: %v", orphans)
 			}
@@ -797,10 +801,10 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 			t.Fatalf("brain.Add %s: %v", omittedID, err)
 		}
 
-		// TODO.md includes top-20, the 21st queued proposal (beyond MaxTodoProposals), and 1 real orphan.
+		// DREAM.md includes top-20, the 21st queued proposal (beyond MaxTodoProposals), and 1 real orphan.
 		realOrphan := "PROPOSAL-2026-11-30-1200-real-orphan"
 		listed := append(append([]string{}, topIDs...), omittedID, realOrphan)
-		writeRepoFile(t, dir, "TODO.md", todoWithProposals(listed, ""))
+		writeRepoFile(t, dir, "DREAM.md", dreamWithProposals(listed, ""))
 
 		rep := runWithHome(t, dir, home)
 		same(t, rep.Findings)
@@ -814,5 +818,136 @@ func TestTodoSyncProposalOrphanAdvisory(t *testing.T) {
 		if strings.Contains(orphans[0], omittedID) {
 			t.Fatalf("beyond-cap queued proposal %s falsely flagged as orphan: %q", omittedID, orphans[0])
 		}
+	})
+}
+
+func TestDreamProposalSyncCheck(t *testing.T) {
+	t.Parallel()
+	fixedNow := func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+
+	t.Run("dream_md_sync_and_orphans", func(t *testing.T) {
+		home := t.TempDir()
+		liveID := "PROPOSAL-2026-12-01-1200-live"
+		orphanID := "PROPOSAL-2026-12-01-1200-stale"
+		dir := repo(t, map[string]string{
+			"TODO.md":  "# TODO\n\n## Now\n\nNone.\n",
+			"DREAM.md": "# DREAM\n\n## Auto / Proposals\n\n" + trail.TodoProposalsStart + "\n- 2026-12-01 · [project/rule] stale (" + orphanID + ")\n" + trail.TodoProposalsEnd + "\n",
+		})
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: fixedNow}
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", ID: liveID, Title: "Dream, project — live rule", Project: dir,
+			Body: strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add live: %v", err)
+		}
+
+		rep := runWithHome(t, dir, home)
+		same(t, rep.Findings)
+		syncNotes := todoSyncNoteLines(rep)
+		if len(syncNotes) != 1 || !strings.Contains(syncNotes[0], liveID) || !strings.Contains(syncNotes[0], "DREAM.md") {
+			t.Fatalf("dream-proposal-sync notes = %v, want missing %s in DREAM.md", syncNotes, liveID)
+		}
+		orphanNotes := todoOrphanNoteLines(rep)
+		if len(orphanNotes) != 1 || !strings.Contains(orphanNotes[0], orphanID) || !strings.Contains(orphanNotes[0], "DREAM.md") {
+			t.Fatalf("dream-proposal-orphan notes = %v, want orphan %s in DREAM.md", orphanNotes, orphanID)
+		}
+
+		if _, err := brain.SyncRepoTodoAndLog(brain.Options{Home: home, Dir: dir}, nil); err != nil {
+			t.Fatalf("SyncRepoTodoAndLog: %v", err)
+		}
+		repSynced := runWithHome(t, dir, home)
+		same(t, repSynced.Findings)
+		if len(todoSyncNoteLines(repSynced)) != 0 || len(todoOrphanNoteLines(repSynced)) != 0 {
+			t.Fatalf("expected 0 dream proposal notes after sync, got %v", repSynced.Notes)
+		}
+	})
+
+	t.Run("symlink_dream_md_fails_closed", func(t *testing.T) {
+		outside := filepath.Join(t.TempDir(), "outside-dream.md")
+		if err := os.WriteFile(outside, []byte("# DREAM\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dir := repo(t, map[string]string{"TODO.md": "# TODO\n"})
+		if err := os.Symlink(outside, filepath.Join(dir, "DREAM.md")); err != nil {
+			t.Fatal(err)
+		}
+		rep := runWithHome(t, dir, t.TempDir())
+		same(t, rep.Findings, "DREAM.md:0 todo-sync")
+
+		dirOnly := repo(t, map[string]string{"README.md": "# Repo\n"})
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing.md"), filepath.Join(dirOnly, "DREAM.md")); err != nil {
+			t.Fatal(err)
+		}
+		repDangling := runWithHome(t, dirOnly, t.TempDir())
+		same(t, repDangling.Findings, "DREAM.md:0 todo-sync")
+	})
+
+	t.Run("legacy_todo_markers_emit_advisory_note_not_finding", func(t *testing.T) {
+		home := t.TempDir()
+		dir := repo(t, map[string]string{
+			"TODO.md": "# TODO\n\n## Now\n\nNone.\n\n## Auto / Proposals\n\n" +
+				trail.TodoProposalsStart + "\n" + trail.TodoProposalsEnd + "\n",
+			"DREAM.md": trail.DreamProposalsHeader,
+		})
+		rep := runWithHome(t, dir, home)
+		same(t, rep.Findings)
+		notes := todoSyncNoteLines(rep)
+		if len(notes) != 1 || !strings.Contains(notes[0], "legacy") || !strings.Contains(notes[0], "TODO.md") {
+			t.Fatalf("expected 1 legacy TODO.md advisory note, got %v", rep.Notes)
+		}
+
+		if _, err := brain.SyncRepoTodoAndLog(brain.Options{Home: home, Dir: dir}, nil); err != nil {
+			t.Fatalf("SyncRepoTodoAndLog: %v", err)
+		}
+		repAfter := runWithHome(t, dir, home)
+		same(t, repAfter.Findings)
+		if got := todoSyncNoteLines(repAfter); len(got) != 0 {
+			t.Fatalf("expected 0 notes after migration, got %v", got)
+		}
+	})
+}
+
+func TestDreamExemptFromRuleA(t *testing.T) {
+	t.Parallel()
+	fixedNow := func() time.Time { return time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC) }
+	unbuiltRef := "`fyr search --fake-flag` and `internal/unbuilt/ghost.go`"
+
+	t.Run("must_pass_dream_md_exempt_with_advisories_active", func(t *testing.T) {
+		home := t.TempDir()
+		liveID := "PROPOSAL-2026-12-01-1200-live"
+		orphanID := "PROPOSAL-2026-12-01-1200-orphan"
+		dreamBody := "# DREAM\n\n## Auto / Proposals\n\n" + trail.TodoProposalsStart + "\n" +
+			"- 2026-12-01 · [project/rule] Add " + unbuiltRef + " (" + orphanID + ")\n" +
+			trail.TodoProposalsEnd + "\n"
+		dir := repo(t, map[string]string{
+			"internal/existing.go": "package internal\n",
+			"TODO.md":              "# TODO\n\n## Now\n\nNone.\n",
+			"DREAM.md":             dreamBody,
+		})
+		g := brain.Options{Home: home, Dir: dir, Global: true, Now: fixedNow}
+		if _, err := brain.Add(g, brain.AddInput{
+			Kind: "proposal", ID: liveID, Title: "Dream, project — add unbuilt feature", Project: dir,
+			Body: strings.NewReader("Target: project   Kind: rule\n\n    Body\n"),
+		}); err != nil {
+			t.Fatalf("Add live: %v", err)
+		}
+
+		rep := runWithHome(t, dir, home)
+		same(t, rep.Findings)
+		if syncNotes := todoSyncNoteLines(rep); len(syncNotes) != 1 || !strings.Contains(syncNotes[0], liveID) {
+			t.Fatalf("dream-proposal-sync notes = %v, want missing %s", syncNotes, liveID)
+		}
+		if orphanNotes := todoOrphanNoteLines(rep); len(orphanNotes) != 1 || !strings.Contains(orphanNotes[0], orphanID) {
+			t.Fatalf("dream-proposal-orphan notes = %v, want orphan %s", orphanNotes, orphanID)
+		}
+	})
+
+	t.Run("must_fail_non_exempt_doc_with_same_unbuilt_refs", func(t *testing.T) {
+		dir := repo(t, map[string]string{
+			"internal/existing.go": "package internal\n",
+			"README.md":            "# Repo\n\nSee " + unbuiltRef + ".\n",
+		})
+		rep := runWithHome(t, dir, t.TempDir())
+		same(t, rep.Findings, "README.md:3 flag", "README.md:3 path")
 	})
 }

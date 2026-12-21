@@ -282,22 +282,26 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SyncCleanMainTodoAndLog: %v", err)
 		}
-		if !res.TodoChanged || !res.LogChanged || !res.Committed || res.Skipped != "" {
+		if !res.DreamChanged || res.TodoChanged || !res.LogChanged || !res.Committed || res.Skipped != "" {
 			t.Fatalf("unexpected result: %+v", res)
 		}
-		if got := gitOutputDream(t, repo, "log", "-1", "--format=%s"); got != "chore(fyr): sync TODO and LOG" {
+		if got := gitOutputDream(t, repo, "log", "-1", "--format=%s"); got != "chore(fyr): sync DREAM, TODO and LOG" {
 			t.Errorf("commit subject = %q", got)
 		}
 		if tr := gitOutputDream(t, repo, "log", "-1", "--format=%(trailers)"); tr != "" {
 			t.Errorf("unexpected git trailers: %q", tr)
 		}
 		files := gitOutputDream(t, repo, "show", "--name-only", "--format=", "HEAD")
-		if files != "LOG.md\nTODO.md" && files != "TODO.md\nLOG.md" {
-			t.Errorf("committed files = %q, want only TODO.md and LOG.md", files)
+		if files != "DREAM.md\nLOG.md" && files != "LOG.md\nDREAM.md" {
+			t.Errorf("committed files = %q, want only DREAM.md and LOG.md", files)
 		}
 		todoBytes, _ := os.ReadFile(filepath.Join(repo, "TODO.md"))
-		if !strings.Contains(string(todoBytes), "- [ ] Human task stays exact") || !strings.Contains(string(todoBytes), propID) {
+		if !strings.Contains(string(todoBytes), "- [ ] Human task stays exact") || strings.Contains(string(todoBytes), propID) {
 			t.Errorf("unexpected TODO.md:\n%s", string(todoBytes))
+		}
+		dreamBytes, _ := os.ReadFile(filepath.Join(repo, "DREAM.md"))
+		if !strings.Contains(string(dreamBytes), propID) {
+			t.Errorf("unexpected DREAM.md:\n%s", string(dreamBytes))
 		}
 		logBytes, _ := os.ReadFile(filepath.Join(repo, "LOG.md"))
 		if strings.Contains(string(logBytes), ghTok) || !strings.Contains(string(logBytes), "[redacted by fyr]") || !strings.Contains(string(logBytes), "[dream]") {
@@ -311,7 +315,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		// Repeat no-op sync produces zero new commits.
 		headBefore := gitOutputDream(t, repo, "rev-parse", "HEAD")
 		res2, err := SyncCleanMainTodoAndLog(home, repo, refNow, entry)
-		if err != nil || res2.Committed || res2.TodoChanged || res2.LogChanged {
+		if err != nil || res2.Committed || res2.DreamChanged || res2.TodoChanged || res2.LogChanged {
 			t.Fatalf("repeat sync should be no-op: res=%+v err=%v", res2, err)
 		}
 		if headAfter := gitOutputDream(t, repo, "rev-parse", "HEAD"); headAfter != headBefore {
@@ -402,6 +406,22 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		if got := read(t, targetLog); got != "keep-log\n" {
 			t.Errorf("symlink LOG target modified: %q", got)
 		}
+
+		repo3 := initDreamSyncRepo(t, true)
+		targetDream := filepath.Join(t.TempDir(), "dream-target.md")
+		if err := os.WriteFile(targetDream, []byte("keep-dream\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetDream, filepath.Join(repo3, "DREAM.md")); err != nil {
+			t.Fatal(err)
+		}
+		_, err = SyncCleanMainTodoAndLog(home, repo3, refNow, nil)
+		if !errors.Is(err, trail.ErrStampSymlink) {
+			t.Fatalf("symlink DREAM.md err = %v, want trail.ErrStampSymlink", err)
+		}
+		if got := read(t, targetDream); got != "keep-dream\n" {
+			t.Errorf("symlink DREAM target modified: %q", got)
+		}
 	})
 
 	t.Run("no-checkout-and-missing-todo-skip-cleanly", func(t *testing.T) {
@@ -434,7 +454,7 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		if n, _, err := o.writeCounts(conf, col, resp, "agy", refNow); err != nil || n != 1 {
 			t.Fatalf("writeCounts n=%d err=%v", n, err)
 		}
-		if subj := gitOutputDream(t, repo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync TODO and LOG" {
+		if subj := gitOutputDream(t, repo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM, TODO and LOG" {
 			t.Errorf("writeCounts commit subject = %q", subj)
 		}
 		if !strings.Contains(read(t, filepath.Join(repo, "LOG.md")), "[dream]") {
@@ -509,6 +529,9 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		todoAfterRollback, _ := os.ReadFile(filepath.Join(repoIgn, "TODO.md"))
 		if !bytes.Equal(todoOrig, todoAfterRollback) {
 			t.Errorf("TODO.md not rolled back after commit failure:\n%s", string(todoAfterRollback))
+		}
+		if _, err := os.Stat(filepath.Join(repoIgn, "DREAM.md")); !os.IsNotExist(err) {
+			t.Errorf("newly created DREAM.md not removed after commit failure")
 		}
 		if _, err := os.Stat(filepath.Join(repoIgn, "LOG.md")); !os.IsNotExist(err) {
 			t.Errorf("newly created LOG.md not removed after commit failure")

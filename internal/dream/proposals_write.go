@@ -169,7 +169,7 @@ func dreamSyncLogOutcome(logf func(string), home, root string, res TodoLogSyncRe
 		return
 	}
 	if res.Committed {
-		logf(root + " todo-sync committed TODO/LOG")
+		logf(root + " todo-sync committed DREAM/TODO/LOG")
 		return
 	}
 	if res.Skipped != "" && res.Skipped != "no TODO.md" && res.Skipped != "not a git checkout" && res.Skipped != "no checkout" {

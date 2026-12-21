@@ -597,13 +597,20 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 	}
 	handoffID := strings.TrimSpace(outStr)
 
-	// 1. TODO.md synced open proposal while keeping ## Now exact.
+	// 1. DREAM.md synced open proposal while keeping TODO.md ## Now exact.
 	todoBytes, err := os.ReadFile(filepath.Join(repo, "TODO.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(todoBytes), "- [ ] Active work") || !strings.Contains(string(todoBytes), propID) {
-		t.Errorf("TODO.md not synced on close:\n%s", string(todoBytes))
+	if !strings.Contains(string(todoBytes), "- [ ] Active work") || strings.Contains(string(todoBytes), propID) {
+		t.Errorf("TODO.md unexpected on close:\n%s", string(todoBytes))
+	}
+	dreamBytes, err := os.ReadFile(filepath.Join(repo, "DREAM.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(dreamBytes), propID) {
+		t.Errorf("DREAM.md not synced on close:\n%s", string(dreamBytes))
 	}
 
 	// 2. LOG.md contains redacted [session] entry for handoffID.

@@ -517,3 +517,14 @@ func printImportPaths(p func(string, ...any), header string, paths []string) {
 		p("%s", brain.ShellQuote(f))
 	}
 }
+
+func formatSyncTodoState(res brain.TodoSyncResult) string {
+	state := "DREAM.md unchanged"
+	if res.DreamChanged {
+		state = "DREAM.md updated"
+	}
+	if res.TodoChanged {
+		state += ", TODO.md cleaned"
+	}
+	return state
+}

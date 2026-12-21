@@ -546,16 +546,20 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 			t.Fatalf("sweep failed unexpectedly:\n%s", out.String())
 		}
 
-		// cleanRepo has updated TODO.md, [auto] LOG.md, and clean git commit chore(fyr): sync TODO and LOG.
+		// cleanRepo has DREAM.md, untouched TODO.md, [auto] LOG.md, and clean git commit chore(fyr): sync DREAM, TODO and LOG.
 		todoClean, _ := os.ReadFile(filepath.Join(cleanRepo, "TODO.md"))
-		if !strings.Contains(string(todoClean), "- [ ] Keep human item") || !strings.Contains(string(todoClean), "Auto / Proposals") {
-			t.Errorf("cleanRepo TODO.md not synced:\n%s", string(todoClean))
+		if !strings.Contains(string(todoClean), "- [ ] Keep human item") || strings.Contains(string(todoClean), "Auto / Proposals") {
+			t.Errorf("cleanRepo TODO.md unexpected:\n%s", string(todoClean))
+		}
+		dreamClean, _ := os.ReadFile(filepath.Join(cleanRepo, "DREAM.md"))
+		if !strings.Contains(string(dreamClean), "Auto / Proposals") || !strings.Contains(string(dreamClean), "Verify inputs") {
+			t.Errorf("cleanRepo DREAM.md not synced:\n%s", string(dreamClean))
 		}
 		logClean, _ := os.ReadFile(filepath.Join(cleanRepo, "LOG.md"))
 		if !strings.Contains(string(logClean), "[auto]") || !strings.Contains(string(logClean), "abc1234") {
 			t.Errorf("cleanRepo LOG.md missing [auto] entry:\n%s", string(logClean))
 		}
-		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync TODO and LOG" {
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM, TODO and LOG" {
 			t.Errorf("cleanRepo commit subject = %q", subj)
 		}
 		if tr := git(t, cleanRepo, "log", "-1", "--format=%(trailers)"); tr != "" {
@@ -566,16 +570,14 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		}
 
 		// dirtyRepo and branchRepo stayed untouched.
-		todoDirty, _ := os.ReadFile(filepath.Join(dirtyRepo, "TODO.md"))
-		if strings.Contains(string(todoDirty), "Auto / Proposals") {
-			t.Errorf("dirtyRepo TODO.md was mutated:\n%s", string(todoDirty))
+		if _, err := os.Stat(filepath.Join(dirtyRepo, "DREAM.md")); !os.IsNotExist(err) {
+			t.Error("dirtyRepo DREAM.md should not exist")
 		}
 		if _, err := os.Stat(filepath.Join(dirtyRepo, "LOG.md")); !os.IsNotExist(err) {
 			t.Error("dirtyRepo LOG.md should not exist")
 		}
-		todoBranch, _ := os.ReadFile(filepath.Join(branchRepo, "TODO.md"))
-		if strings.Contains(string(todoBranch), "Auto / Proposals") {
-			t.Errorf("branchRepo TODO.md was mutated:\n%s", string(todoBranch))
+		if _, err := os.Stat(filepath.Join(branchRepo, "DREAM.md")); !os.IsNotExist(err) {
+			t.Error("branchRepo DREAM.md should not exist")
 		}
 		if _, err := os.Stat(filepath.Join(branchRepo, "LOG.md")); !os.IsNotExist(err) {
 			t.Error("branchRepo LOG.md should not exist")
@@ -621,11 +623,11 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 			t.Errorf("symlink target mutated: %q", string(data))
 		}
 		// Other clean workspace MUST still sync and commit cleanly!
-		todoClean, _ := os.ReadFile(filepath.Join(cleanRepo, "TODO.md"))
-		if !strings.Contains(string(todoClean), "Clean repo rule") {
-			t.Errorf("cleanRepo failed to sync after earlier symlink refusal:\n%s\nout:\n%s", string(todoClean), out.String())
+		dreamClean, _ := os.ReadFile(filepath.Join(cleanRepo, "DREAM.md"))
+		if !strings.Contains(string(dreamClean), "Clean repo rule") {
+			t.Errorf("cleanRepo failed to sync after earlier symlink refusal:\n%s\nout:\n%s", string(dreamClean), out.String())
 		}
-		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync TODO and LOG" {
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM, TODO and LOG" {
 			t.Errorf("cleanRepo commit subject = %q", subj)
 		}
 	})

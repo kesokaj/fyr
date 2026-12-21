@@ -16,15 +16,15 @@ import (
 )
 
 const (
-	// TodoProposalsStart marks the start of the fenced Auto / Proposals block in TODO.md.
+	// TodoProposalsStart marks the start of the fenced Auto / Proposals block in DREAM.md (and legacy TODO.md).
 	TodoProposalsStart = "<!-- fyr:auto-proposals:start -->"
-	// TodoProposalsEnd marks the end of the fenced Auto / Proposals block in TODO.md.
+	// TodoProposalsEnd marks the end of the fenced Auto / Proposals block in DREAM.md (and legacy TODO.md).
 	TodoProposalsEnd = "<!-- fyr:auto-proposals:end -->"
 	// TodoProposalsHeading is the Markdown heading prepended when appending a new block.
 	TodoProposalsHeading = "## Auto / Proposals"
 	// MaxLogEntryRunes caps formatted LOG.md bullet lines in Unicode runes.
 	MaxLogEntryRunes = 240
-	// MaxTodoProposals caps rendered rows in TODO.md ## Auto / Proposals.
+	// MaxTodoProposals caps rendered rows in DREAM.md (and legacy TODO.md) ## Auto / Proposals.
 	MaxTodoProposals = 20
 )
 
@@ -33,7 +33,7 @@ const (
 	todoLogHeader       = "# LOG\n\n<!-- Reverse-chronological activity ledger managed deterministically by fyr. -->\n"
 )
 
-// TodoProposalEntry represents one open proposal line projected into TODO.md.
+// TodoProposalEntry represents one open proposal line projected into DREAM.md (and legacy TODO.md).
 type TodoProposalEntry struct {
 	Date    string
 	Target  string
@@ -140,8 +140,8 @@ func PrependLogEntry(root string, entry LogEntry) (bool, error) {
 	return true, nil
 }
 
-// ValidateTodoAndLogFiles verifies root/TODO.md and root/LOG.md are regular,
-// size-bounded files and that any auto-proposals markers in TODO.md are valid.
+// ValidateTodoAndLogFiles verifies root/TODO.md, root/DREAM.md, and root/LOG.md
+// are regular, size-bounded files with valid auto-proposals markers.
 func ValidateTodoAndLogFiles(root string) error {
 	if strings.TrimSpace(root) == "" {
 		return os.ErrInvalid
@@ -151,11 +151,17 @@ func ValidateTodoAndLogFiles(root string) error {
 		return err
 	}
 	defer fsRoot.Close()
-	orig, _, exists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
-	if err != nil || !exists {
+	orig, _, todoExists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
+	if err != nil {
 		return err
 	}
-	if _, _, _, err := todoLogFindMarkers(orig); err != nil {
+	if todoExists {
+		if _, _, _, err := todoLogFindMarkers(orig); err != nil {
+			return err
+		}
+	}
+	dreamExists, err := dreamValidateFile(fsRoot, root)
+	if err != nil || (!todoExists && !dreamExists) {
 		return err
 	}
 	_, _, _, err = todoLogReadRegular(fsRoot, root, "LOG.md")

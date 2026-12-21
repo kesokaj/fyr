@@ -543,22 +543,26 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SyncRepoTodoAndLog cloneA: %v", err)
 		}
-		if !res.TodoChanged || !res.LogChanged || res.ProposalCount != 2 {
-			t.Fatalf("cloneA res = %+v, want TodoChanged=true LogChanged=true ProposalCount=2", res)
+		if !res.DreamChanged || res.TodoChanged || !res.LogChanged || res.ProposalCount != 2 {
+			t.Fatalf("cloneA res = %+v, want DreamChanged=true TodoChanged=false LogChanged=true ProposalCount=2", res)
+		}
+		dreamBytes, _ := os.ReadFile(filepath.Join(cloneA, "DREAM.md"))
+		dreamText := string(dreamBytes)
+		if strings.Contains(dreamText, token) {
+			t.Fatalf("secret leaked into DREAM.md:\n%s", dreamText)
+		}
+		if !strings.Contains(dreamText, "[redacted by fyr]") || !strings.Contains(dreamText, "[project/rule]") || !strings.Contains(dreamText, "[project/proposal]") {
+			t.Fatalf("unexpected DREAM.md content:\n%s", dreamText)
+		}
+		if !strings.Contains(dreamText, "("+idProjA+")") || !strings.Contains(dreamText, "("+idProjB+")") || strings.Contains(dreamText, "("+idHarness+")") {
+			t.Fatalf("DREAM.md proposal filtering mismatch:\n%s", dreamText)
+		}
+		if strings.Contains(dreamText, "Dream, project —") || strings.Contains(dreamText, "Auto, project —") {
+			t.Fatalf("DREAM.md retained proposal prefix:\n%s", dreamText)
 		}
 		todoBytes, _ := os.ReadFile(filepath.Join(cloneA, "TODO.md"))
-		todoText := string(todoBytes)
-		if strings.Contains(todoText, token) {
-			t.Fatalf("secret leaked into TODO.md:\n%s", todoText)
-		}
-		if !strings.Contains(todoText, "[redacted by fyr]") || !strings.Contains(todoText, "[project/rule]") || !strings.Contains(todoText, "[project/proposal]") {
-			t.Fatalf("unexpected TODO.md content:\n%s", todoText)
-		}
-		if !strings.Contains(todoText, "("+idProjA+")") || !strings.Contains(todoText, "("+idProjB+")") || strings.Contains(todoText, "("+idHarness+")") {
-			t.Fatalf("TODO.md proposal filtering mismatch:\n%s", todoText)
-		}
-		if strings.Contains(todoText, "Dream, project —") || strings.Contains(todoText, "Auto, project —") {
-			t.Fatalf("TODO.md retained proposal prefix:\n%s", todoText)
+		if string(todoBytes) != "## Now\n\n- [ ] Task\n" {
+			t.Fatalf("TODO.md unexpectedly modified:\n%s", string(todoBytes))
 		}
 
 		logBytes, _ := os.ReadFile(filepath.Join(cloneA, "LOG.md"))
@@ -572,8 +576,8 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("repeat SyncRepoTodoAndLog: %v", err)
 		}
-		if res2.TodoChanged || res2.LogChanged || res2.ProposalCount != 2 {
-			t.Fatalf("repeat res = %+v, want TodoChanged=false LogChanged=false ProposalCount=2", res2)
+		if res2.DreamChanged || res2.TodoChanged || res2.LogChanged || res2.ProposalCount != 2 {
+			t.Fatalf("repeat res = %+v, want DreamChanged=false TodoChanged=false LogChanged=false ProposalCount=2", res2)
 		}
 
 		// Harness checkout receives harness proposals too.
@@ -590,12 +594,12 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("harness SyncRepoTodoAndLog: %v", err)
 		}
-		if !resH.TodoChanged || resH.LogChanged || resH.ProposalCount != 3 {
-			t.Fatalf("harness res = %+v, want TodoChanged=true LogChanged=false ProposalCount=3", resH)
+		if !resH.DreamChanged || resH.TodoChanged || resH.LogChanged || resH.ProposalCount != 3 {
+			t.Fatalf("harness res = %+v, want DreamChanged=true TodoChanged=false LogChanged=false ProposalCount=3", resH)
 		}
-		todoH, _ := os.ReadFile(filepath.Join(cloneA, "TODO.md"))
-		if !strings.Contains(string(todoH), "[harness/skill] tighten golang skill ("+idHarness+")") {
-			t.Fatalf("harness proposal missing from TODO.md:\n%s", string(todoH))
+		dreamH, _ := os.ReadFile(filepath.Join(cloneA, "DREAM.md"))
+		if !strings.Contains(string(dreamH), "[harness/skill] tighten golang skill ("+idHarness+")") {
+			t.Fatalf("harness proposal missing from DREAM.md:\n%s", string(dreamH))
 		}
 	})
 
@@ -639,17 +643,17 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SyncRepoTodoAndLog: %v", err)
 		}
-		if !res.TodoChanged || !res.LogChanged {
-			t.Fatalf("expected TodoChanged and LogChanged, got %+v", res)
+		if !res.DreamChanged || res.TodoChanged || !res.LogChanged {
+			t.Fatalf("expected DreamChanged and LogChanged, got %+v", res)
 		}
-		todoText, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
+		dreamText, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
 		for _, leak := range []string{tokKind, tokUpperKind, strings.ToLower(tokUpperKind), tokID} {
-			if strings.Contains(string(todoText), leak) {
-				t.Fatalf("TODO.md leaked %q:\n%s", leak, string(todoText))
+			if strings.Contains(string(dreamText), leak) {
+				t.Fatalf("DREAM.md leaked %q:\n%s", leak, string(dreamText))
 			}
 		}
-		if !strings.Contains(string(todoText), "[project/[redacted by fyr]]") || !strings.Contains(string(todoText), "([redacted by fyr])") {
-			t.Fatalf("TODO.md missing redacted placeholders:\n%s", string(todoText))
+		if !strings.Contains(string(dreamText), "[project/[redacted by fyr]]") || !strings.Contains(string(dreamText), "([redacted by fyr])") {
+			t.Fatalf("DREAM.md missing redacted placeholders:\n%s", string(dreamText))
 		}
 		logText, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
 		for _, leak := range []string{tokTag, tokID} {
@@ -693,19 +697,19 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("symlink LOG target modified: %q", string(got))
 		}
 
-		// Regular sync elides 36-char UUIDs in TODO.md and LOG.md while preserving record IDs.
+		// Regular sync elides 36-char UUIDs in DREAM.md and LOG.md while preserving record IDs.
 		if err := os.Remove(filepath.Join(dir, "LOG.md")); err != nil {
 			t.Fatal(err)
 		}
 		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
 			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
 		})
-		if err != nil || !res.TodoChanged || !res.LogChanged {
+		if err != nil || !res.DreamChanged || res.TodoChanged || !res.LogChanged {
 			t.Fatalf("SyncRepoTodoAndLog valid: res=%+v err=%v", res, err)
 		}
-		todoAfter, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
-		if strings.Contains(string(todoAfter), uuidStr) || !strings.Contains(string(todoAfter), "(55a48056…)") || !strings.Contains(string(todoAfter), "("+propID+")") {
-			t.Fatalf("TODO.md UUID elision mismatch:\n%s", string(todoAfter))
+		dreamAfter, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
+		if strings.Contains(string(dreamAfter), uuidStr) || !strings.Contains(string(dreamAfter), "(55a48056…)") || !strings.Contains(string(dreamAfter), "("+propID+")") {
+			t.Fatalf("DREAM.md UUID elision mismatch:\n%s", string(dreamAfter))
 		}
 		logAfter, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
 		if strings.Contains(string(logAfter), uuidStr) || !strings.Contains(string(logAfter), "(55a48056…)") || !strings.Contains(string(logAfter), "("+propID+")") {
@@ -776,8 +780,8 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SyncRepoTodoAndLog: %v", err)
 	}
-	if !res.TodoChanged || res.ProposalCount != trail.MaxTodoProposals {
-		t.Fatalf("SyncRepoTodoAndLog res = %+v, want TodoChanged=true ProposalCount=%d", res, trail.MaxTodoProposals)
+	if !res.DreamChanged || res.TodoChanged || res.ProposalCount != trail.MaxTodoProposals {
+		t.Fatalf("SyncRepoTodoAndLog res = %+v, want DreamChanged=true TodoChanged=false ProposalCount=%d", res, trail.MaxTodoProposals)
 	}
 
 	rawJSON, err := json.Marshal(res)
@@ -788,22 +792,22 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("json.Unmarshal: %v", err)
 	}
-	if _, hasOmitted := decoded["omittedCount"]; hasOmitted || len(decoded) != 4 {
+	if _, hasOmitted := decoded["omittedCount"]; hasOmitted || decoded["dreamChanged"] != true || len(decoded) != 5 {
 		t.Fatalf("TodoSyncResult JSON keys mutated: %v", decoded)
 	}
 
-	todoBytes, err := os.ReadFile(filepath.Join(dir, "TODO.md"))
+	dreamBytes, err := os.ReadFile(filepath.Join(dir, "DREAM.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	todoText := string(todoBytes)
-	_, afterStart, ok := strings.Cut(todoText, trail.TodoProposalsStart+"\n")
+	dreamText := string(dreamBytes)
+	_, afterStart, ok := strings.Cut(dreamText, trail.TodoProposalsStart+"\n")
 	if !ok {
-		t.Fatalf("missing start marker in:\n%s", todoText)
+		t.Fatalf("missing start marker in:\n%s", dreamText)
 	}
 	inside, _, ok := strings.Cut(afterStart, "\n"+trail.TodoProposalsEnd)
 	if !ok {
-		t.Fatalf("missing end marker in:\n%s", todoText)
+		t.Fatalf("missing end marker in:\n%s", dreamText)
 	}
 	lines := strings.Split(inside, "\n")
 	if len(lines) != trail.MaxTodoProposals+1 {
@@ -818,8 +822,8 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	if lines[trail.MaxTodoProposals] != wantFooter {
 		t.Fatalf("footer = %q, want %q", lines[trail.MaxTodoProposals], wantFooter)
 	}
-	if strings.Contains(todoText, "PROPOSAL-2026-10-20-0001-old") {
-		t.Fatalf("omitted proposal leaked into TODO.md:\n%s", todoText)
+	if strings.Contains(dreamText, "PROPOSAL-2026-10-20-0001-old") {
+		t.Fatalf("omitted proposal leaked into DREAM.md:\n%s", dreamText)
 	}
 
 	// Composite lookup key matches SortAndCapTodoProposalEntries when two IDs redact identically at the cap boundary.
@@ -863,5 +867,71 @@ func TestSyncRepoTodoAndLogCap(t *testing.T) {
 	}
 	if tieShown[trail.MaxTodoProposals-1].ID != alphaID {
 		t.Fatalf("slot 20 = %q, want alphaID %q", tieShown[trail.MaxTodoProposals-1].ID, alphaID)
+	}
+}
+
+func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
+	t.Parallel()
+	home, dir := t.TempDir(), repo(t)
+	keepTodo := "# TODO\n\n## Now\n\n- [ ] Keep active task\n"
+	legacyTodo := keepTodo + "\n" + trail.TodoProposalsHeading + "\n\n" +
+		trail.TodoProposalsStart + "\n- 2026-10-20 · [project/rule] stale (PROPOSAL-OLD)\n" + trail.TodoProposalsEnd + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte(legacyTodo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g := Options{Home: home, Dir: dir, Global: true, Now: func() time.Time { return fixed }}
+	propID := add(t, g, "proposal", "Dream, project — migrate to DREAM.md", "Target: project   Kind: rule\n\n    Body\n", "project", dir)
+
+	res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, nil)
+	if err != nil {
+		t.Fatalf("SyncRepoTodoAndLog migration: %v", err)
+	}
+	if !res.DreamChanged || !res.TodoChanged || res.LogChanged || res.ProposalCount != 1 {
+		t.Fatalf("migration res = %+v, want DreamChanged=true TodoChanged=true ProposalCount=1", res)
+	}
+	gotTodo, _ := os.ReadFile(filepath.Join(dir, "TODO.md"))
+	if string(gotTodo) != keepTodo {
+		t.Fatalf("migrated TODO.md =\n%q\nwant:\n%q", string(gotTodo), keepTodo)
+	}
+	gotDream, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
+	if !strings.Contains(string(gotDream), "("+propID+")") || strings.Contains(string(gotDream), "PROPOSAL-OLD") {
+		t.Fatalf("unexpected migrated DREAM.md:\n%s", string(gotDream))
+	}
+
+	// Repeat is idempotent.
+	res2, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, nil)
+	if err != nil || res2.DreamChanged || res2.TodoChanged || res2.ProposalCount != 1 {
+		t.Fatalf("repeat res = (%+v, %v)", res2, err)
+	}
+
+	// Symlink DREAM.md refuses fail-closed.
+	symDir := repo(t)
+	outside := filepath.Join(t.TempDir(), "outside-dream.md")
+	if err := os.WriteFile(outside, []byte("keep\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(symDir, "DREAM.md")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: symDir}, nil); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+		t.Fatalf("symlink DREAM.md err = %v, want refusal wrapping ErrStampSymlink", err)
+	}
+	if b, _ := os.ReadFile(outside); string(b) != "keep\n" {
+		t.Fatalf("symlink DREAM.md target modified: %q", string(b))
+	}
+
+	// Repo with DREAM.md only (no TODO.md) syncs DREAM.md cleanly.
+	dreamOnlyDir := repo(t)
+	if err := os.WriteFile(filepath.Join(dreamOnlyDir, "DREAM.md"), []byte(trail.DreamProposalsHeader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	propOnly := add(t, g, "proposal", "Dream, project — dream-only repo", "Target: project   Kind: rule\n\n    Body\n", "project", dreamOnlyDir)
+	resOnly, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dreamOnlyDir}, nil)
+	if err != nil || !resOnly.DreamChanged || resOnly.TodoChanged || resOnly.Skipped != "" || resOnly.ProposalCount != 1 {
+		t.Fatalf("dream-only res = (%+v, %v)", resOnly, err)
+	}
+	gotOnly, _ := os.ReadFile(filepath.Join(dreamOnlyDir, "DREAM.md"))
+	if !strings.Contains(string(gotOnly), "("+propOnly+")") {
+		t.Fatalf("dream-only DREAM.md missing %s:\n%s", propOnly, string(gotOnly))
 	}
 }

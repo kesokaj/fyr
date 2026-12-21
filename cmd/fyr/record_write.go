@@ -524,7 +524,7 @@ func recordSync(c *runtimeCtx, o brain.Options) error {
 }
 
 // recordSyncTodo serves `record sync-todo`: projects open repository proposals
-// into TODO.md and prints text or JSON output.
+// into DREAM.md and prints text or JSON output.
 func recordSyncTodo(c *runtimeCtx, o brain.Options) error {
 	res, err := brain.SyncRepoTodoAndLog(o, nil)
 	if err != nil {
@@ -539,11 +539,7 @@ func recordSyncTodo(c *runtimeCtx, o brain.Options) error {
 		fmt.Fprintf(c.out, "sync-todo: skipped (%s)\n", search.Printable(res.Skipped))
 		return nil
 	}
-	state := "TODO.md unchanged"
-	if res.TodoChanged {
-		state = "TODO.md updated"
-	}
-	fmt.Fprintf(c.out, "sync-todo: %d open proposals (%s)\n", res.ProposalCount, state)
+	fmt.Fprintf(c.out, "sync-todo: %d open proposals (%s)\n", res.ProposalCount, formatSyncTodoState(res))
 	return nil
 }
 

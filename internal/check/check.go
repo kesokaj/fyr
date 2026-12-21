@@ -61,8 +61,8 @@ func (r refusal) Is(target error) bool { return target == ErrRefused }
 var livingKinds = map[string]bool{"spec": true, "guide": true, "deploy": true}
 
 // notInRuleA are root files that name what is not built yet (plan D6;
-// PLAN.md item 38) or historical activity logs (ADR-541 D4/D6).
-var notInRuleA = map[string]bool{"ROADMAP.md": true, "TODO.md": true, "PLAN.md": true, "LOG.md": true}
+// PLAN.md item 38; ADR-548 DREAM.md) or historical activity logs (ADR-541 D4/D6).
+var notInRuleA = map[string]bool{"ROADMAP.md": true, "TODO.md": true, "DREAM.md": true, "PLAN.md": true, "LOG.md": true}
 
 // vendoredRow is a table row of skills/VENDORED.md naming a vendored skill
 // or catalog, read as restatement-grep.sh reads it (plan D5).

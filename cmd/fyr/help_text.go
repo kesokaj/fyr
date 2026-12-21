@@ -190,7 +190,7 @@ var coreVerbPages = map[string]verbPage{
 			"(provenance P) on memory and feedback; --toc, --section, --out to",
 			".agents/scratch/, or --json). export writes .agents/trail.jsonl on demand;",
 			"sync loads it into the store and FTS index; sync-todo projects open",
-			"proposals into TODO.md; import migrates file-era trails. Exit 0/1/2.",
+			"proposals into DREAM.md; import migrates file-era trails. Exit 0/1/2.",
 		},
 	},
 	"memory": {

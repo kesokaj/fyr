@@ -337,9 +337,10 @@ func syncScopeTx(c *sql.Conn, scope, repoID, sha string, recs []Record) error {
 }
 
 // TodoSyncResult reports the outcome of syncing open proposals and an optional
-// activity log entry into a repository's TODO.md and LOG.md.
+// activity log entry into a repository's DREAM.md, TODO.md, and LOG.md.
 type TodoSyncResult struct {
 	Root          string `json:"root"`
+	DreamChanged  bool   `json:"dreamChanged"`
 	TodoChanged   bool   `json:"todoChanged"`
 	LogChanged    bool   `json:"logChanged"`
 	ProposalCount int    `json:"proposalCount"`
@@ -378,7 +379,7 @@ func OpenRepoProposals(home, root string) ([]Record, error) {
 }
 
 // DisplayedRepoProposals returns up to trail.MaxTodoProposals open repo
-// proposals in the display order rendered into TODO.md.
+// proposals in the display order rendered into DREAM.md.
 func DisplayedRepoProposals(home, root string) ([]Record, error) {
 	recs, err := OpenRepoProposals(home, root)
 	if err != nil || len(recs) == 0 {
@@ -403,8 +404,8 @@ func DisplayedRepoProposals(home, root string) ([]Record, error) {
 	return out, nil
 }
 
-// PreflightSyncRepoTodoAndLog validates TODO.md and LOG.md writability before
-// persisting a handoff record in dir.
+// PreflightSyncRepoTodoAndLog validates DREAM.md, TODO.md, and LOG.md
+// writability before persisting a handoff record in dir.
 func PreflightSyncRepoTodoAndLog(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return refuse("project directory is required")
@@ -419,8 +420,8 @@ func PreflightSyncRepoTodoAndLog(dir string) error {
 	return nil
 }
 
-// SyncRepoTodoAndLog projects open repository proposals into TODO.md and
-// optionally prepends a redacted logEntry to LOG.md.
+// SyncRepoTodoAndLog projects open repository proposals into DREAM.md, strips
+// any legacy fenced block from TODO.md, and optionally prepends logEntry to LOG.md.
 func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, error) {
 	if o.Global {
 		return TodoSyncResult{}, usage("fyr record sync-todo takes no --global")
@@ -445,7 +446,7 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 		return TodoSyncResult{}, err
 	}
 	entries := syncTodoMapEntries(recs)
-	todoChanged, err := trail.ReplaceTodoProposalsBlock(top, entries)
+	dreamChanged, todoChanged, err := trail.ReplaceDreamProposalsBlock(top, entries)
 	if err != nil {
 		return TodoSyncResult{}, syncTodoRefuseWrap(err)
 	}
@@ -455,6 +456,7 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	}
 	return TodoSyncResult{
 		Root:          top,
+		DreamChanged:  dreamChanged,
 		TodoChanged:   todoChanged,
 		LogChanged:    logChanged,
 		ProposalCount: min(len(entries), trail.MaxTodoProposals),
@@ -484,22 +486,19 @@ func syncTodoResolveTop(dir string) (top, skipped string, err error) {
 		}
 		return "", "", refuse("%v", err)
 	}
-	exists, err := syncTodoCheckFile(top)
-	if err != nil {
+	if exists, err := syncTodoCheckFile(top); err != nil {
 		return "", "", err
-	}
-	if !exists {
+	} else if !exists {
 		return top, "no TODO.md", nil
 	}
 	return top, "", nil
 }
 
 func syncTodoCleanAbs(dir string) string {
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return filepath.Clean(dir)
+	if abs, err := filepath.Abs(dir); err == nil {
+		return filepath.Clean(abs)
 	}
-	return filepath.Clean(abs)
+	return filepath.Clean(dir)
 }
 
 func syncTodoCheckFile(root string) (bool, error) {
@@ -508,20 +507,24 @@ func syncTodoCheckFile(root string) (bool, error) {
 		return false, refuse("%v", err)
 	}
 	defer fsRoot.Close()
-	fi, err := fsRoot.Lstat("TODO.md")
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+	anyExists := false
+	for _, name := range []string{"TODO.md", "DREAM.md"} {
+		fi, err := fsRoot.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return false, syncTodoRefuseWrap(fmt.Errorf("%w: %s is a symlink", trail.ErrStampSymlink, name))
+		}
+		if !fi.Mode().IsRegular() {
+			return false, syncTodoRefuseWrap(fmt.Errorf("%w: %s is not a regular file", trail.ErrStampNotRegular, name))
+		}
+		anyExists = true
 	}
-	if err != nil {
-		return false, err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return false, syncTodoRefuseWrap(fmt.Errorf("%w: TODO.md is a symlink", trail.ErrStampSymlink))
-	}
-	if !fi.Mode().IsRegular() {
-		return false, syncTodoRefuseWrap(fmt.Errorf("%w: TODO.md is not a regular file", trail.ErrStampNotRegular))
-	}
-	return true, nil
+	return anyExists, nil
 }
 
 func syncTodoRefuseWrap(err error) error {
@@ -634,14 +637,10 @@ func syncTodoParseHeaderLine(line string) (target, kind string) {
 }
 
 var syncTodoTitlePrefixes = []string{
-	"dream, harness —",
-	"dream, harness -",
-	"dream, project —",
-	"dream, project -",
-	"auto, harness —",
-	"auto, harness -",
-	"auto, project —",
-	"auto, project -",
+	"dream, harness —", "dream, harness -",
+	"dream, project —", "dream, project -",
+	"auto, harness —", "auto, harness -",
+	"auto, project —", "auto, project -",
 }
 
 func syncTodoStripPrefix(title string) string {
