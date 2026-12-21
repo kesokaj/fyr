@@ -4,6 +4,7 @@
 
 ## 2026-12-21
 
+- 20:29 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Wave 1 complete; Wave 2 Kickoff (HANDOFF-2026-12-21-2028-final-todo-dream-md-wave2-kickoff)
 - 18:38 · [proposal] applied:23dc499c: Inject untruncated shard file counts and unexamined-schema fields into release_gate.py prompts (PROPOSAL-2026-12-20-0317-auto-harness-inject-untruncated-shard-file-count)
 - 18:38 · [proposal] rejected: Unify CLI verb and flag metadata in a shared internal registry package (PROPOSAL-2026-12-20-0614-auto-project-unify-cli-verb-and-flag-metadata-in)
 - 17:52 · [proposal] rejected: CLI JSON preflight errors and Printable lines (PROPOSAL-2026-12-20-0106-dream-project-cli-json-preflight-errors-and-prin)
