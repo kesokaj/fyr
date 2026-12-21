@@ -9,4 +9,5 @@ const (
 	DefaultHookDeadline                = 200 * time.Millisecond
 	defaultHookSliceDeadline           = 120 * time.Millisecond
 	preInvocationTimeoutRecorderBudget = 45 * time.Millisecond
+	hookImpactDefaultBudget            = 20 * time.Millisecond
 )

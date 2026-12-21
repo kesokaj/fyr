@@ -2111,6 +2111,136 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 	if !strings.Contains(out.String(), "ADR-030") {
 		t.Fatalf("busy OpenLedgerStore missing read-only ADR-030 enrichment: %s", out.String())
 	}
+
+	t.Run("run_hook_with_deadline_closes_busy_ro_store", func(t *testing.T) {
+		t.Parallel()
+		var roClosed int
+		roDB, _ := newHookSQLRecorderDB(t)
+		roSt := &Store{
+			SQLDB: roDB,
+			Path:  filepath.Join(root, ".agents", "scratch", "search.db"),
+			CloseFn: func() error {
+				roClosed++
+				return nil
+			},
+		}
+		d2 := Deps{
+			ProjectDB: func(string) string { return roSt.Path },
+			OpenLedgerStore: func(string) (*Store, string, error) {
+				return nil, "", errors.New("search: index busy (another fyr is indexing); retry, or use grep")
+			},
+			OpenSliceReadOnlyStore: func(string) *Store { return roSt },
+		}
+		payload, err := json.Marshal(HookInput{
+			ConversationID: "conv-hooks-busy-deadline",
+			InvocationNum:  0,
+			LastUserInput:  "Inspect hook lock handling in hook_pre_invocation_fast.go",
+			WorkspacePaths: []string{root},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		err = runHookWithDeadline(d2, Options{
+			Home:         home,
+			Dir:          root,
+			HookDeadline: 2 * time.Second,
+			BrainTurnContextCtx: func(ctx context.Context, d, h, prompt string, files []string) vet.TurnBrainContext {
+				return vet.TurnBrainContext{
+					ADRs: []vet.MatchedRecord{{ID: "ADR-030", Kind: "adr", Status: "accepted", Title: "Bounded hook SQLite lock waits"}},
+				}
+			},
+		}, "pre-invocation", bytes.NewReader(payload), &buf)
+		if err != nil {
+			t.Fatalf("runHookWithDeadline busy RO err = %v", err)
+		}
+		if roClosed != 1 {
+			t.Fatalf("busy read-only store CloseFn calls = %d, want 1 (store leaked under runHookWithDeadline)", roClosed)
+		}
+		if strings.Contains(buf.String(), "STORE_DEGRADED") {
+			t.Fatalf("busy RO fallback emitted STORE_DEGRADED: %s", buf.String())
+		}
+		if !strings.Contains(buf.String(), "ADR-030") {
+			t.Fatalf("busy RO fallback missing ADR-030 enrichment: %s", buf.String())
+		}
+	})
+
+	t.Run("run_hook_with_deadline_timeout_never_reuses_busy_ro_store_and_closes_it", func(t *testing.T) {
+		t.Parallel()
+		closedCh := make(chan struct{}, 2)
+		roDB, rec := newHookSQLRecorderDB(t)
+		roSt := &Store{
+			SQLDB: roDB,
+			Path:  filepath.Join(root, ".agents", "scratch", "search.db"),
+			CloseFn: func() error {
+				closedCh <- struct{}{}
+				return nil
+			},
+		}
+		d2 := Deps{
+			GuardProject: func(string) error { return nil },
+			ProjectDB:    func(string) string { return roSt.Path },
+			OpenLedgerStore: func(string) (*Store, string, error) {
+				return nil, "", errors.New("search: index busy (another fyr is indexing); retry, or use grep")
+			},
+			OpenSliceReadOnlyStore: func(string) *Store { return roSt },
+			ProtoFields: func([]byte) []telemetry.ProtoField {
+				return nil
+			},
+		}
+		// Block on the first SQL query against roSt until ctx.Done() triggers handleHookTimeout.
+		blockConn := &blockingHookSQLRecorder{inner: rec}
+		blockDB := sql.OpenDB(blockConn)
+		t.Cleanup(func() { _ = blockDB.Close() })
+		roSt.SQLDB = blockDB
+
+		payload, err := json.Marshal(HookInput{
+			ConversationID: "conv-hooks-busy-timeout",
+			InvocationNum:  0,
+			LastUserInput:  "Inspect hook lock handling in hook_pre_invocation_fast.go",
+			WorkspacePaths: []string{root},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		err = runHookWithDeadline(d2, Options{
+			Home:         home,
+			Dir:          root,
+			HookDeadline: 30 * time.Millisecond,
+		}, "pre-invocation", bytes.NewReader(payload), &buf)
+		if err != nil {
+			t.Fatalf("runHookWithDeadline busy RO timeout err = %v", err)
+		}
+		select {
+		case <-closedCh:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("busy RO store was not closed after timed-out worker unwound")
+		}
+		rec.mu.Lock()
+		execCount := len(rec.sentinelConvs) + len(rec.vetHistoryConvs) + len(rec.reprimeConvs)
+		rec.mu.Unlock()
+		if execCount != 0 {
+			t.Fatalf("timeout recorder executed %d writes against read-only fallback store, want 0", execCount)
+		}
+	})
+}
+
+type blockingHookSQLRecorder struct{ inner *hookSQLRecorder }
+
+func (b *blockingHookSQLRecorder) Connect(context.Context) (driver.Conn, error) { return b, nil }
+func (b *blockingHookSQLRecorder) Driver() driver.Driver                        { return nil }
+func (b *blockingHookSQLRecorder) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unused")
+}
+func (b *blockingHookSQLRecorder) Close() error              { return nil }
+func (b *blockingHookSQLRecorder) Begin() (driver.Tx, error) { return nil, errors.New("unused") }
+func (b *blockingHookSQLRecorder) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+func (b *blockingHookSQLRecorder) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	return b.inner.ExecContext(ctx, query, args)
 }
 
 func TestSessionStartIndexSpawn(t *testing.T) {

@@ -106,6 +106,29 @@ func (r *hookTimeoutStoreRef) release() {
 	}
 }
 
+func (r *hookTimeoutStoreRef) releaseIfOwned(st *Store) bool {
+	if r == nil || st == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.st != st || r.refs <= 0 || r.closed {
+		r.mu.Unlock()
+		return false
+	}
+	r.refs--
+	var toClose *Store
+	if r.refs == 0 {
+		toClose = r.st
+		r.st = nil
+		r.closed = true
+	}
+	r.mu.Unlock()
+	if toClose != nil {
+		_ = toClose.CloseErr()
+	}
+	return true
+}
+
 func runHookWithDeadline(d Deps, o Options, event string, in io.Reader, out io.Writer) error {
 	if in == nil {
 		in = os.Stdin

@@ -2,6 +2,7 @@ package symgraph
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -306,5 +307,62 @@ func seedTestFileSym(t *testing.T, db *sql.DB, project, relPath, oid string, sym
 		); err != nil {
 			t.Fatalf("insert ref %s: %v", r.ToName, err)
 		}
+	}
+}
+
+func TestLoadGoModulesForDirAndMatchQualifiedPkgRef(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for rel, body := range map[string]string{
+		"go.mod":     "module example.com/root\n\ngo 1.24.4\n",
+		"sub/go.mod": "module example.com/sub\n\ngo 1.24.4\n",
+	} {
+		abs := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(abs, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	mods := LoadGoModulesForDir(root, "sub/api")
+	if mods["example.com/sub"] != "sub" || mods["example.com/root"] != "." {
+		t.Fatalf("LoadGoModulesForDir(sub/api) = %v, want sub and root modules", mods)
+	}
+	rootMods := LoadGoModulesForDir(root, ".")
+	if rootMods["example.com/root"] != "." || len(rootMods) != 1 {
+		t.Fatalf("LoadGoModulesForDir(.) = %v, want only root module", rootMods)
+	}
+
+	cases := []struct {
+		name      string
+		rel       string
+		defPkg    string
+		peer      string
+		toPkg     string
+		goMods    map[string]string
+		wantMatch bool
+	}{
+		{"go_subpkg_module_match", "internal/api/handler.go", "internal/api", "cmd/main.go", "example.com/root/internal/api", rootMods, true},
+		{"go_nested_submodule_match", "sub/api/handler.go", "sub/api", "sub/cmd/main.go", "example.com/sub/api", mods, true},
+		{"go_root_pkg_match", "root.go", ".", "cmd/main.go", "example.com/root", rootMods, true},
+		{"go_root_pkg_subpkg_reject", "root.go", ".", "cmd/main.go", "example.com/root/internal/api", rootMods, false},
+		{"go_stdlib_collision_reject_under_gomod", "errors/errors.go", "errors", "cmd/main.go", "errors", rootMods, false},
+		{"go_local_errors_pkg_match_under_gomod", "errors/errors.go", "errors", "cmd/main.go", "example.com/root/errors", rootMods, true},
+		{"go_third_party_same_suffix_reject", "internal/api/handler.go", "internal/api", "cmd/main.go", "github.com/other/internal/api", rootMods, false},
+		{"go_nomod_suffix_fallback", "internal/api/handler.go", "internal/api", "cmd/main.go", "example.com/nomod/internal/api", nil, true},
+		{"go_nomod_short_pkg_match", "api/handler.go", "api", "cmd/main.go", "api", nil, true},
+		{"go_peer_cross_lang_ts_reject", "lib/helper.ts", "lib", "cmd/main.go", "github.com/vendor/lib", nil, false},
+		{"ts_relative_import_match", "web/api/users.ts", "web/api", "web/app/page.ts", "./web/api/users", nil, true},
+		{"ts_relative_other_file_reject", "web/api/other.ts", "web/api", "web/app/page.ts", "./web/api/users", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := MatchQualifiedPkgRef(tc.rel, tc.defPkg, tc.peer, tc.toPkg, tc.goMods)
+			if got != tc.wantMatch {
+				t.Fatalf("MatchQualifiedPkgRef(%q, %q, %q, %q) = %v, want %v", tc.rel, tc.defPkg, tc.peer, tc.toPkg, got, tc.wantMatch)
+			}
+		})
 	}
 }

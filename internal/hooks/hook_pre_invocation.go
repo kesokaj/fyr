@@ -36,11 +36,7 @@ func handlePreInvocation(ctx context.Context, d Deps, o Options, dir string, in 
 		writePreInvocation(out, compassMsg, "")
 		return nil
 	}
-	if ref := hookTimeoutStoreRefFromCtx(ctx); ref != nil {
-		defer ref.release()
-	} else {
-		defer sc.Close()
-	}
+	defer releaseHookScope(hookTimeoutStoreRefFromCtx(ctx), sc)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

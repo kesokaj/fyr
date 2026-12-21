@@ -491,7 +491,7 @@ func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, w
 			return writeDecision(out, "allow", "fyr brain: pre-write ledger unavailable ("+oneLineErr(mErr)+")")
 		}
 	}
-	return finalizePreToolWriteDecision(ctx, d, wdSt, wdRoot, toolDir, in.ConversationID, target, dec, err, out)
+	return finalizePreToolWriteDecision(ctx, d, o.HookDeadline, wdSt, wdRoot, toolDir, in.ConversationID, target, dec, err, out)
 }
 
 func syncPreWriteCompactionCtx(ctx context.Context, d Deps, home, dir, toolDir string, wdSt *Store, wdRoot string, in HookInput) {

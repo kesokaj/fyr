@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -362,9 +363,197 @@ func TestPreToolImpactCapsule(t *testing.T) {
 	// 10. Cancelled context fails open silently.
 	cancelCtx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := evaluatePreToolImpact(cancelCtx, baseDeps(), st, repo, repo, "conv-imp", handlerAbs); got != "" {
+	if got := evaluatePreToolImpact(cancelCtx, baseDeps(), 0, st, repo, repo, "conv-imp", handlerAbs); got != "" {
 		t.Fatalf("cancelled ctx returned %q, want empty", got)
 	}
+}
+
+func TestPreToolImpactCrossPackageGoCallers(t *testing.T) {
+	t.Parallel()
+	files := map[string]string{
+		"go.mod":                  "module example.com/app\n\ngo 1.24.4\n",
+		"internal/api/handler.go": "package api\n\nfunc HandleUsers() {}\n",
+		"root.go":                 "package app\n\nfunc RootHelper() {}\n",
+		"cmd/server/main.go":      "package main\n\nimport (\n\t\"example.com/app\"\n\t\"example.com/app/internal/api\"\n)\n\nfunc main() {\n\tapi.HandleUsers()\n\tapp.RootHelper()\n}\n",
+		"cmd/other/main.go":       "package main\n\nimport otherapi \"github.com/unrelated/internal/api\"\n\nfunc main() {\n\totherapi.HandleUsers()\n}\n",
+	}
+	repo := makeImpactGitRepo(t, files)
+	st, dbPath := openImpactTestStore(t, repo)
+	if _, err := st.SQLDB.Exec(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, updated_at) VALUES ('conv-go', 0, 0, 1, 0, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	for rel, content := range files {
+		if !strings.HasSuffix(rel, ".go") {
+			continue
+		}
+		oid := "oid-" + rel
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, ?, ?, 'tracked')`, repo, rel, oid); err != nil {
+			t.Fatal(err)
+		}
+		syms, refs := symgraph.ExtractSymbolsAndRefsForIndex(rel, content)
+		for _, sy := range syms {
+			if _, err := st.SQLDB.Exec(`INSERT INTO symbols(oid, name, recv, kind, pkg, start_line, end_line, sig, exported, body_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				oid, sy.Name, sy.Recv, sy.Kind, sy.Pkg, sy.StartLine, sy.EndLine, sy.Sig, sy.Exported, sy.BodyHash); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, r := range refs {
+			if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				oid, r.FromSym, r.ToPkg, r.ToName, r.Kind, r.Confidence, r.Weight, r.Line); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	d := Deps{
+		Now:       func() time.Time { return time.Unix(1700000100, 0) },
+		ProjectDB: func(string) string { return dbPath },
+		CheckPreWriteHashWithEdit: func(_, _, _, _, target string, _ map[string]any) (readledger.ReadDecision, error) {
+			return readledger.ReadDecision{Allowed: true, ResolvedPath: readledger.CanonicalizePath(repo, target)}, nil
+		},
+	}
+	opts := Options{Home: t.TempDir(), Dir: repo}
+	runEdit := func(rel string) HookDecisionOutput {
+		t.Helper()
+		var out bytes.Buffer
+		in := HookInput{
+			ConversationID: "conv-go",
+			WorkspacePaths: []string{repo},
+			ToolCall:       HookToolCall{Name: "edit_file", Args: map[string]any{"Path": filepath.Join(repo, filepath.FromSlash(rel))}},
+		}
+		if err := handlePreToolWriteCtx(context.Background(), d, opts, repo, watchdogPreState{}, st, repo, in, &out); err != nil {
+			t.Fatalf("handlePreToolWriteCtx(%s): %v", rel, err)
+		}
+		return decodeDecision(t, out.Bytes())
+	}
+
+	// Cross-package Go caller matches internal/api/handler.go, while unrelated third-party import is excluded.
+	decSub := runEdit("internal/api/handler.go")
+	if decSub.Decision != "allow" || !strings.Contains(decSub.Reason, "callers: cmd/server/main.go") {
+		t.Fatalf("subpkg Go edit = %+v, want callers: cmd/server/main.go", decSub)
+	}
+	if strings.Contains(decSub.Reason, "cmd/other/main.go") {
+		t.Fatalf("unrelated 3rd-party Go import matched internal/api/handler.go: %q", decSub.Reason)
+	}
+
+	// Root-package "." Go definition matches module-path caller.
+	decRoot := runEdit("root.go")
+	if decRoot.Decision != "allow" || !strings.Contains(decRoot.Reason, "callers: cmd/server/main.go") {
+		t.Fatalf("root-pkg Go edit = %+v, want callers: cmd/server/main.go", decRoot)
+	}
+
+	// Repo without go.mod falls back to suffix match on full Go import path.
+	noModRepo := makeImpactGitRepo(t, map[string]string{
+		"internal/api/handler.go": "package api\n\nfunc HandleUsers() {}\n",
+		"cmd/server/main.go":      "package main\n\nimport \"example.com/nomod/internal/api\"\n\nfunc main() { api.HandleUsers() }\n",
+	})
+	stNoMod, _ := openImpactTestStore(t, noModRepo)
+	for rel, content := range map[string]string{
+		"internal/api/handler.go": "package api\n\nfunc HandleUsers() {}\n",
+		"cmd/server/main.go":      "package main\n\nimport \"example.com/nomod/internal/api\"\n\nfunc main() { api.HandleUsers() }\n",
+	} {
+		oid := "oid-nomod-" + rel
+		if _, err := stNoMod.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, ?, ?, 'tracked')`, noModRepo, rel, oid); err != nil {
+			t.Fatal(err)
+		}
+		syms, refs := symgraph.ExtractSymbolsAndRefsForIndex(rel, content)
+		for _, sy := range syms {
+			if _, err := stNoMod.SQLDB.Exec(`INSERT INTO symbols(oid, name, recv, kind, pkg, start_line, end_line, sig, exported, body_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				oid, sy.Name, sy.Recv, sy.Kind, sy.Pkg, sy.StartLine, sy.EndLine, sy.Sig, sy.Exported, sy.BodyHash); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, r := range refs {
+			if _, err := stNoMod.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				oid, r.FromSym, r.ToPkg, r.ToName, r.Kind, r.Confidence, r.Weight, r.Line); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	edges, ok := impactQueryFileCtx(context.Background(), stNoMod.SQLDB, noModRepo, "internal/api/handler.go", hookImpactMinGitProb, false)
+	if !ok || len(edges.callers) != 1 || edges.callers[0] != "cmd/server/main.go" {
+		t.Fatalf("no-go.mod cross-pkg callers = (%+v, ok=%v), want [cmd/server/main.go]", edges.callers, ok)
+	}
+}
+
+func TestHookImpactBudgetOptionsPropagation(t *testing.T) {
+	t.Parallel()
+	if got := hookImpactBudgetFor(0); got != hookImpactDefaultBudget {
+		t.Fatalf("hookImpactBudgetFor(0) = %v, want %v", got, hookImpactDefaultBudget)
+	}
+	if got := hookImpactBudgetFor(100 * time.Millisecond); got != 10*time.Millisecond {
+		t.Fatalf("hookImpactBudgetFor(100ms) = %v, want 10ms", got)
+	}
+	if got := hookImpactBudgetFor(200 * time.Millisecond); got != 20*time.Millisecond {
+		t.Fatalf("hookImpactBudgetFor(200ms) = %v, want 20ms", got)
+	}
+	if got := hookImpactBudgetFor(500 * time.Millisecond); got != 50*time.Millisecond {
+		t.Fatalf("hookImpactBudgetFor(500ms) = %v, want 50ms", got)
+	}
+	if got := hookImpactBudgetFor(3 * time.Second); got != 200*time.Millisecond {
+		t.Fatalf("hookImpactBudgetFor(3s) = %v, want 200ms", got)
+	}
+
+	// Verify Options.HookDeadline actually propagates to query context deadlines
+	// in both evaluatePreToolImpact (via handlePreToolWriteCtx) and evaluateStopImpactGap.
+	repo := makeImpactGitRepo(t, map[string]string{"api/handler.go": "package api\n"})
+	dbFile := filepath.Join(repo, ".agents", "scratch", "search.db")
+	if err := os.MkdirAll(filepath.Dir(dbFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var observed []time.Duration
+	probeDB := sql.OpenDB(&impactDeadlineProbeConnector{onQuery: func(ctx context.Context) {
+		if dl, ok := ctx.Deadline(); ok {
+			observed = append(observed, time.Until(dl))
+		}
+	}})
+	t.Cleanup(func() { _ = probeDB.Close() })
+	probeSt := &Store{SQLDB: probeDB, CloseFn: func() error { return nil }}
+	d := Deps{
+		ProjectDB:       func(string) string { return dbFile },
+		OpenLedgerStore: func(string) (*Store, string, error) { return probeSt, repo, nil },
+		CheckPreWriteHashWithEdit: func(_, _, _, _, target string, _ map[string]any) (readledger.ReadDecision, error) {
+			return readledger.ReadDecision{Allowed: true, ResolvedPath: readledger.CanonicalizePath(repo, target)}, nil
+		},
+	}
+	opts := Options{Home: t.TempDir(), Dir: repo, HookDeadline: 1200 * time.Millisecond} // want 120ms budget
+	var out bytes.Buffer
+	inEdit := HookInput{
+		ConversationID: "conv-budget",
+		WorkspacePaths: []string{repo},
+		ToolCall:       HookToolCall{Name: "edit_file", Args: map[string]any{"Path": filepath.Join(repo, "api", "handler.go")}},
+	}
+	if err := handlePreToolWriteCtx(context.Background(), d, opts, repo, watchdogPreState{}, probeSt, repo, inEdit, &out); err != nil {
+		t.Fatalf("handlePreToolWriteCtx budget probe: %v", err)
+	}
+	if len(observed) == 0 || observed[0] <= 25*time.Millisecond || observed[0] > 150*time.Millisecond {
+		t.Fatalf("PreToolUse observed query budget = %v, want ~120ms from Options.HookDeadline=1200ms", observed)
+	}
+
+	observed = nil
+	_, _ = evaluateStopImpactGap(context.Background(), d, opts, repo, HookInput{ConversationID: "conv-budget", WorkspacePaths: []string{repo}})
+	if len(observed) == 0 || observed[0] <= 25*time.Millisecond || observed[0] > 150*time.Millisecond {
+		t.Fatalf("Stop observed query budget = %v, want ~120ms from Options.HookDeadline=1200ms", observed)
+	}
+}
+
+type impactDeadlineProbeConnector struct{ onQuery func(context.Context) }
+
+func (c *impactDeadlineProbeConnector) Connect(context.Context) (driver.Conn, error) { return c, nil }
+func (c *impactDeadlineProbeConnector) Driver() driver.Driver                        { return nil }
+func (c *impactDeadlineProbeConnector) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("unused")
+}
+func (c *impactDeadlineProbeConnector) Close() error              { return nil }
+func (c *impactDeadlineProbeConnector) Begin() (driver.Tx, error) { return nil, errors.New("unused") }
+func (c *impactDeadlineProbeConnector) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.onQuery != nil {
+		c.onQuery(ctx)
+	}
+	return nil, errors.New("probe stop")
 }
 
 func TestStopImpactGapAdvisory(t *testing.T) {
@@ -649,6 +838,66 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 		edges, ok := impactQueryFileCtx(context.Background(), st.SQLDB, repo, "pkg/core.go", hookStopGapMinGitProb, true)
 		if !ok || len(edges.docs) == 0 || edges.docs[0] != "zzz/api.md" {
 			t.Fatalf("docsOnly query with 55 earlier code callers = (%+v, ok=%v), want zzz/api.md", edges, ok)
+		}
+	})
+
+	t.Run("docs_only_boundary_query_not_evicted_by_32_code_peers", func(t *testing.T) {
+		t.Parallel()
+		repo := makeImpactGitRepo(t, map[string]string{"pkg/config.go": "package pkg\n"})
+		st, _ := openImpactTestStore(t, repo)
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, 'pkg/config.go', 'oid-cfg', 'tracked')`, repo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES ('oid-cfg', 'Init', 'env', 'APP_MODE', 'boundary_def', 'EXTRACTED', 1.0, 1)`); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 36; i++ {
+			p := fmt.Sprintf("a/use_%02d.go", i)
+			oid := fmt.Sprintf("oid-b-%02d", i)
+			if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, ?, ?, 'tracked')`, repo, p, oid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES (?, 'Use', 'env', 'APP_MODE', 'boundary_ref', 'EXTRACTED', 0.9, 2)`, oid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, 'zzz/docs.md', 'oid-bdoc', 'tracked')`, repo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES ('oid-bdoc', '<md>', 'env', 'APP_MODE', 'doc_ref', 'EXTRACTED', 0.85, 3)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, 'zzz/config.yaml', 'oid-byaml', 'tracked')`, repo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES ('oid-byaml', '<yaml>', 'env', 'APP_MODE', 'boundary_ref', 'EXTRACTED', 0.85, 4)`); err != nil {
+			t.Fatal(err)
+		}
+		// Nested secret-shaped JSON/PEM/tfvars peers must be excluded even under docsOnly JSON filtering.
+		for idx, sp := range []string{"deploy/sa-key.json", "config/credentials.json", "certs/server.pem", "infra/prod.tfvars", "sub/.env.production"} {
+			oid := fmt.Sprintf("oid-sec-%d", idx)
+			if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, ?, ?, 'tracked')`, repo, sp, oid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES (?, '<sec>', 'env', 'APP_MODE', 'boundary_ref', 'EXTRACTED', 0.9, 5)`, oid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if impactIsSecretPath("config/.env.example") {
+			t.Fatalf("config/.env.example should remain allowed")
+		}
+		edges, ok := impactQueryFileCtx(context.Background(), st.SQLDB, repo, "pkg/config.go", hookStopGapMinGitProb, true)
+		if !ok {
+			t.Fatalf("impactQueryFileCtx docsOnly boundary failed")
+		}
+		joined := strings.Join(edges.docs, " | ")
+		if !strings.Contains(joined, "zzz/docs.md") || !strings.Contains(joined, "zzz/config.yaml") {
+			t.Fatalf("docsOnly boundary peers with 36 earlier code peers = %v, want zzz/docs.md and zzz/config.yaml", edges.docs)
+		}
+		for _, forbid := range []string{"sa-key.json", "credentials.json", "server.pem", "prod.tfvars", ".env.production"} {
+			if strings.Contains(joined, forbid) {
+				t.Fatalf("nested secret path %q leaked into docsOnly boundary peers: %v", forbid, edges.docs)
+			}
 		}
 	})
 

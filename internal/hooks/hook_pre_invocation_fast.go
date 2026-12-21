@@ -24,7 +24,7 @@ func preparePreInvocationFast(ctx context.Context, d Deps, o Options, dir string
 	}
 	st, root, err := d.OpenLedgerStore(dir)
 	if err != nil {
-		return handlePreInvocationOpenErr(d, dir, in, err)
+		return handlePreInvocationOpenErr(ctx, d, dir, in, err)
 	}
 	ref := hookTimeoutStoreRefFromCtx(ctx)
 	ref.attach(st, root)
@@ -51,16 +51,22 @@ func releaseHookStore(ref *hookTimeoutStoreRef, st *Store) {
 	if st == nil {
 		return
 	}
-	if ref != nil {
-		ref.release()
+	if ref.releaseIfOwned(st) {
 		return
 	}
 	st.Close()
 }
 
-func handlePreInvocationOpenErr(d Deps, dir string, in HookInput, err error) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
+func releaseHookScope(ref *hookTimeoutStoreRef, sc *Scope) {
+	if sc == nil {
+		return
+	}
+	releaseHookStore(ref, sc.St)
+}
+
+func handlePreInvocationOpenErr(ctx context.Context, d Deps, dir string, in HookInput, err error) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
 	if sqliteutil.IsBusy(err) || strings.Contains(strings.ToLower(err.Error()), "index busy") {
-		return degradedBusyPreInvocationScope(d, dir, in)
+		return degradedBusyPreInvocationScope(ctx, d, dir, in)
 	}
 	return nil, readledger.SessionState{}, preInvocationSubagentInfo{}, false, "", err
 }
@@ -78,13 +84,13 @@ func handlePreInvocationTurnErr(root string, in HookInput, err error) (*Scope, r
 	return &Scope{St: nil, Projects: []string{root}}, state, preInvocationSubagentInfo{}, false, "", nil
 }
 
-func degradedBusyPreInvocationScope(d Deps, dir string, in HookInput) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
+func degradedBusyPreInvocationScope(ctx context.Context, d Deps, dir string, in HookInput) (*Scope, readledger.SessionState, preInvocationSubagentInfo, bool, string, error) {
 	root := dir
 	if r, _, ok := guard.FindGitRootFast(dir); ok {
 		root = r
 	}
 	var st *Store
-	if d.OpenSliceReadOnlyStore != nil && d.ProjectDB != nil {
+	if (ctx == nil || ctx.Err() == nil) && d.OpenSliceReadOnlyStore != nil && d.ProjectDB != nil {
 		st = d.OpenSliceReadOnlyStore(d.ProjectDB(root))
 	}
 	state := readledger.SessionState{
@@ -417,11 +423,11 @@ func startParallelTurnWork(ctx context.Context, d Deps, o Options, sc *Scope, di
 }
 
 func loadTurnHistoryCtx(ctx context.Context, sc *Scope, convID string, state readledger.SessionState) (*vet.HistoryRow, map[string]bool, []string) {
-	if sc == nil || sc.St == nil || sc.St.SQLDB == nil {
+	if sc == nil || sc.St == nil || sc.St.SQLDB == nil || (ctx != nil && ctx.Err() != nil) {
 		return nil, nil, nil
 	}
 	prev, _ := vet.LastHistoryCtx(ctx, sc.St.SQLDB, convID, state.TurnCount)
-	if state.Compacted {
+	if state.Compacted || (ctx != nil && ctx.Err() != nil) {
 		return prev, nil, nil
 	}
 	recSk, recPiv, _ := vet.RecentSuggestedSkills(sc.St.SQLDB, convID, state.TurnCount)

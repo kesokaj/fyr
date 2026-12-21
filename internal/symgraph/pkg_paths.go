@@ -314,3 +314,55 @@ func trimTSExtension(p string) string {
 	}
 	return p
 }
+
+// LoadGoModulesForDir reads go.mod files along relPkgDir's ancestor chain up to root.
+func LoadGoModulesForDir(root, relPkgDir string) map[string]string {
+	mods := map[string]string{}
+	cur := normalizeASTPath(relPkgDir)
+	for cur != "" && cur != "." && !strings.HasPrefix(cur, "..") {
+		ReadGoModAt(root, path.Join(cur, "go.mod"), mods)
+		next := path.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	ReadGoModAt(root, "go.mod", mods)
+	return mods
+}
+
+// MatchQualifiedPkgRef reports whether a symbol reference from peerPath targeting
+// toPkg matches a symbol defined in relPath (package defPkg).
+func MatchQualifiedPkgRef(relPath, defPkg, peerPath, toPkg string, goMods map[string]string) bool {
+	if toPkg == "" {
+		return true
+	}
+	peerIsGo := isGoSource(peerPath)
+	if peerIsGo && !isGoSource(relPath) {
+		return false
+	}
+	if defPkg == toPkg && (!peerIsGo || len(goMods) == 0) {
+		return true
+	}
+	relPkgDir := CanonicalPkgDir(relPath)
+	pkgSet := map[string]bool{relPkgDir: true}
+	if defPkg != "" {
+		pkgSet[defPkg] = true
+	}
+	fileByStem := map[string]string{relPath: relPath}
+	if isTSSource(relPath) {
+		fileByStem[trimTSExtension(relPath)] = relPath
+	}
+	if targetPkg, _, ok := ResolveImportTarget(peerPath, toPkg, goMods, pkgSet, fileByStem); ok {
+		return pkgSet[targetPkg]
+	}
+	if peerIsGo {
+		return len(goMods) == 0 && (pkgHasImportSuffix(toPkg, defPkg) || pkgHasImportSuffix(toPkg, relPkgDir))
+	}
+	return pkgHasImportSuffix(toPkg, defPkg) || pkgHasImportSuffix(defPkg, toPkg) ||
+		(relPkgDir != "" && relPkgDir != "." && path.Base(relPkgDir) == toPkg)
+}
+
+func pkgHasImportSuffix(full, suffix string) bool {
+	return suffix != "" && suffix != "." && strings.HasSuffix(full, "/"+suffix)
+}

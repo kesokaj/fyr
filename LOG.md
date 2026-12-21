@@ -4,6 +4,7 @@
 
 ## 2026-12-21
 
+- 10:29 · [session] Handoff — 2026-12-21 — Fix v11.11.0 release-gate hook findings (HANDOFF-2026-12-21-1029-fix-v11-11-0-review-findings)
 - 09:20 · [session] Handoff — 2026-12-21 — Phase 6 complete; continuous-dep-mapping plan closed (HANDOFF-2026-12-21-0919-phase6-continuous-dep-mapping-closed)
 - 08:40 · [session] Handoff — 2026-12-21 — Phase 6 specs synced and Round 1+2 fixes verified (HANDOFF-2026-12-21-0840-phase6-fixes-verified-closing-kickoff)
 - 04:47 · [session] Handoff — 2026-12-21 — Wave 6 complete (Phase 5B landed); ready for Phase 6 Coordinator Closing (HANDOFF-2026-12-21-0446-wave6-complete-phase6-kickoff)
