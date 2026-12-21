@@ -366,3 +366,275 @@ func TestLoadGoModulesForDirAndMatchQualifiedPkgRef(t *testing.T) {
 		})
 	}
 }
+
+func TestQualifiedGoSymbolLookup(t *testing.T) {
+	t.Parallel()
+
+	t.Run("parseQualifiedSymbolQuery", func(t *testing.T) {
+		cases := []struct {
+			raw      string
+			wantPkg  string
+			wantRecv string
+			wantBare string
+		}{
+			{"alpha.Process", "alpha", "", "Process"},
+			{"internal/alpha.Process", "internal/alpha", "", "Process"},
+			{"(*Beta).Process", "", "Beta", "Process"},
+			{"Beta.Process", "", "Beta", "Process"},
+			{"beta.(*Beta).Process", "beta", "Beta", "Process"},
+			{"internal/beta.(*Beta).Process", "internal/beta", "Beta", "Process"},
+			{"beta.Beta.Process", "beta", "Beta", "Process"},
+			{"(*Store[T]).Load", "", "Store", "Load"},
+			{"(*Runner).Go", "", "Runner", "Go"},
+			{"Runner.Go", "", "Runner", "Go"},
+			{"Process", "", "", "Process"},
+			// Must-fail: file paths and malformed expressions
+			{"internal/alpha/a.go", "", "", ""},
+			{"search.go", "", "", ""},
+			{"", "", "", ""},
+			{"(*).Process", "", "", ""},
+			{"alpha.", "", "", ""},
+			{".Process", "", "", ""},
+			{"a b", "", "", ""},
+		}
+		for _, tc := range cases {
+			pkg, recv, bare := parseQualifiedSymbolQuery(tc.raw)
+			if pkg != tc.wantPkg || recv != tc.wantRecv || bare != tc.wantBare {
+				t.Errorf("parseQualifiedSymbolQuery(%q) = (%q, %q, %q), want (%q, %q, %q)",
+					tc.raw, pkg, recv, bare, tc.wantPkg, tc.wantRecv, tc.wantBare)
+			}
+		}
+	})
+
+	t.Run("collectExactSymbolCandidates_extracts_bare_tokens", func(t *testing.T) {
+		got := collectExactSymbolCandidates([]string{"internal/alpha.Process", "beta.Execute", "(*Store).Load", "internal/a/a.go"})
+		for _, want := range []string{"Process", "Execute", "Load"} {
+			if !slices.Contains(got, want) {
+				t.Errorf("collectExactSymbolCandidates missing %q; got %v", want, got)
+			}
+		}
+		if slices.Contains(got, "a.go") || slices.Contains(got, "internal/a/a.go") {
+			t.Errorf("collectExactSymbolCandidates should not include file path; got %v", got)
+		}
+	})
+
+	t.Run("slice_tiers_filter_and_boost_qualified_queries", func(t *testing.T) {
+		files := []FileMeta{
+			{Path: "internal/alpha/a.go", OID: "o1", Pkg: "internal/alpha", LineCount: 40},
+			{Path: "internal/beta/b.go", OID: "o2", Pkg: "internal/beta", LineCount: 40},
+		}
+		syms := []RankedSymbol{
+			{Idx: 0, Path: "internal/alpha/a.go", OID: "o1", Name: "Alpha", Kind: "type", Pkg: "internal/alpha", StartLine: 3, EndLine: 5, Sig: "type Alpha struct{}", Exported: true},
+			{Idx: 1, Path: "internal/alpha/a.go", OID: "o1", Name: "Process", Recv: "Alpha", Kind: "method", Pkg: "internal/alpha", StartLine: 7, EndLine: 12, Sig: "func (a *Alpha) Process()", Exported: true},
+			{Idx: 2, Path: "internal/alpha/a.go", OID: "o1", Name: "Helper", Kind: "func", Pkg: "internal/alpha", StartLine: 14, EndLine: 18, Sig: "func Helper()", Exported: true},
+			{Idx: 3, Path: "internal/beta/b.go", OID: "o2", Name: "Beta", Kind: "type", Pkg: "internal/beta", StartLine: 3, EndLine: 5, Sig: "type Beta struct{}", Exported: true},
+			{Idx: 4, Path: "internal/beta/b.go", OID: "o2", Name: "Process", Recv: "Beta", Kind: "method", Pkg: "internal/beta", StartLine: 7, EndLine: 12, Sig: "func (b *Beta) Process()", Exported: true},
+			{Idx: 5, Path: "internal/beta/b.go", OID: "o2", Name: "Helper", Kind: "func", Pkg: "internal/beta", StartLine: 14, EndLine: 18, Sig: "func Helper()", Exported: true},
+		}
+		g := NewGraphWithMeta(syms, files, nil)
+
+		cases := []struct {
+			query   string
+			wantIdx []int
+		}{
+			{"alpha.Helper", []int{2}},
+			{"internal/beta.Helper", []int{5}},
+			{"(*Beta).Process", []int{4}},
+			{"Beta.Process", []int{4}},
+			{"alpha.(*Alpha).Process", []int{1}},
+			{"Helper", []int{2, 5}},
+			// Must-fail: non-matching package or receiver must not select wrong symbols
+			{"gamma.Helper", nil},
+			{"(*Gamma).Process", nil},
+		}
+		for _, tc := range cases {
+			ranked := g.Rank(tc.query, nil)
+			tiers := g.SelectSliceTiers(tc.query, ranked, 1)
+			if len(tc.wantIdx) == 0 {
+				if len(tiers.Hop0) != 0 {
+					t.Errorf("SelectSliceTiers(%q).Hop0 = %v, want empty", tc.query, tiers.Hop0)
+				}
+				continue
+			}
+			for _, want := range tc.wantIdx {
+				if !slices.Contains(tiers.Hop0, want) {
+					t.Errorf("SelectSliceTiers(%q).Hop0 = %v, missing idx %d", tc.query, tiers.Hop0, want)
+				}
+			}
+			if len(tc.wantIdx) == 1 && len(tiers.Hop0) != 1 {
+				t.Errorf("SelectSliceTiers(%q).Hop0 = %v, want exact single idx %v", tc.query, tiers.Hop0, tc.wantIdx)
+			}
+		}
+	})
+
+	t.Run("build_symbol_body_qualified_queries", func(t *testing.T) {
+		db, root := openTestSymDB(t)
+		seedTestFileSym(t, db, root, "internal/alpha/a.go", "o1", []SymbolRow{
+			{Name: "Process", Recv: "Alpha", Kind: "method", Pkg: "internal/alpha", StartLine: 5, EndLine: 7, Sig: "func (a *Alpha) Process()", Exported: 1},
+			{Name: "Helper", Kind: "func", Pkg: "internal/alpha", StartLine: 9, EndLine: 11, Sig: "func Helper()", Exported: 1},
+		}, nil)
+		seedTestFileSym(t, db, root, "internal/beta/b.go", "o2", []SymbolRow{
+			{Name: "Process", Recv: "Beta", Kind: "method", Pkg: "internal/beta", StartLine: 5, EndLine: 7, Sig: "func (b *Beta) Process()", Exported: 1},
+			{Name: "Helper", Kind: "func", Pkg: "internal/beta", StartLine: 9, EndLine: 11, Sig: "func Helper()", Exported: 1},
+		}, nil)
+		sc := &Scope{DB: db, Projects: []string{root}}
+
+		mustMatch := []struct {
+			target  string
+			filters []string
+			wantSub string
+			forbid  string
+		}{
+			{"alpha.Helper", nil, "internal/alpha/a.go", "internal/beta/b.go"},
+			{"alpha.helper", nil, "internal/alpha/a.go", "internal/beta/b.go"},
+			{"internal/beta.Helper", nil, "internal/beta/b.go", "internal/alpha/a.go"},
+			{"(*Beta).Process", nil, "Beta.Process", "Alpha.Process"},
+			{"(*beta).process", nil, "Beta.Process", "Alpha.Process"},
+			{"Alpha.Process", nil, "Alpha.Process", "Beta.Process"},
+			{"beta.(*Beta).Process", nil, "Beta.Process", "Alpha.Process"},
+			{"internal/beta/b.go", []string{"(*Beta).Process"}, "Beta.Process", "Helper"},
+			{"internal/alpha/a.go", []string{"alpha.Helper"}, "Helper", "Process"},
+			{"internal/alpha/a.go", []string{"Helper"}, "Helper", "Process"},
+		}
+		for _, tc := range mustMatch {
+			var buf strings.Builder
+			if err := sc.BuildSymbolBody(tc.target, tc.filters, 2000, &buf); err != nil {
+				t.Errorf("BuildSymbolBody(%q, %v): unexpected err: %v", tc.target, tc.filters, err)
+				continue
+			}
+			got := buf.String()
+			if !strings.Contains(got, tc.wantSub) || strings.Contains(got, tc.forbid) {
+				t.Errorf("BuildSymbolBody(%q, %v) = %q, want %q and not %q", tc.target, tc.filters, got, tc.wantSub, tc.forbid)
+			}
+		}
+
+		mustFail := []struct {
+			target  string
+			filters []string
+		}{
+			{"gamma.Helper", nil},
+			{"(*Gamma).Process", nil},
+			{"internal/alpha/a.go", []string{"(*Beta).Process"}},
+			{"internal/alpha/a.go", []string{"beta.Helper"}},
+		}
+		for _, tc := range mustFail {
+			var buf strings.Builder
+			if err := sc.BuildSymbolBody(tc.target, tc.filters, 2000, &buf); err == nil {
+				t.Errorf("BuildSymbolBody(%q, %v) unexpectedly succeeded:\n%s", tc.target, tc.filters, buf.String())
+			}
+		}
+	})
+
+	t.Run("build_symbol_body_fold_fallback_when_other_pkg_has_exact_case", func(t *testing.T) {
+		db, root := openTestSymDB(t)
+		seedTestFileSym(t, db, root, "internal/alpha/a.go", "o1", []SymbolRow{
+			{Name: "helper", Kind: "func", Pkg: "internal/alpha", StartLine: 3, EndLine: 5, Sig: "func helper()", Exported: 0},
+		}, nil)
+		seedTestFileSym(t, db, root, "internal/beta/b.go", "o2", []SymbolRow{
+			{Name: "Helper", Kind: "func", Pkg: "internal/beta", StartLine: 3, EndLine: 5, Sig: "func Helper()", Exported: 1},
+		}, nil)
+		sc := &Scope{DB: db, Projects: []string{root}}
+
+		var betaBuf strings.Builder
+		if err := sc.BuildSymbolBody("beta.helper", nil, 2000, &betaBuf); err != nil {
+			t.Fatalf("BuildSymbolBody(beta.helper): %v", err)
+		}
+		if got := betaBuf.String(); !strings.Contains(got, "internal/beta/b.go") || strings.Contains(got, "internal/alpha/a.go") {
+			t.Fatalf("BuildSymbolBody(beta.helper) = %q, want beta only", got)
+		}
+
+		var alphaBuf strings.Builder
+		if err := sc.BuildSymbolBody("alpha.helper", nil, 2000, &alphaBuf); err != nil {
+			t.Fatalf("BuildSymbolBody(alpha.helper): %v", err)
+		}
+		if got := alphaBuf.String(); !strings.Contains(got, "internal/alpha/a.go") || strings.Contains(got, "internal/beta/b.go") {
+			t.Fatalf("BuildSymbolBody(alpha.helper) = %q, want alpha only", got)
+		}
+
+		var missBuf strings.Builder
+		if err := sc.BuildSymbolBody("gamma.helper", nil, 2000, &missBuf); err == nil {
+			t.Fatalf("BuildSymbolBody(gamma.helper) unexpectedly succeeded:\n%s", missBuf.String())
+		}
+	})
+
+	t.Run("bounded_seed_and_ppr_qualified_slice", func(t *testing.T) {
+		db, root := openTestSymDB(t)
+		seedTestFileSym(t, db, root, "internal/alpha/a.go", "o1", []SymbolRow{
+			{Name: "Alpha", Kind: "type", Pkg: "internal/alpha", StartLine: 3, EndLine: 4, Sig: "type Alpha struct{}", Exported: 1},
+			{Name: "Process", Recv: "Alpha", Kind: "method", Pkg: "internal/alpha", StartLine: 6, EndLine: 8, Sig: "func (a *Alpha) Process()", Exported: 1},
+			{Name: "Dispatch", Kind: "func", Pkg: "internal/alpha", StartLine: 10, EndLine: 12, Sig: "func Dispatch()", Exported: 1},
+		}, nil)
+		seedTestFileSym(t, db, root, "internal/beta/b.go", "o2", []SymbolRow{
+			{Name: "Beta", Kind: "type", Pkg: "internal/beta", StartLine: 3, EndLine: 4, Sig: "type Beta struct{}", Exported: 1},
+			{Name: "Process", Recv: "Beta", Kind: "method", Pkg: "internal/beta", StartLine: 6, EndLine: 8, Sig: "func (b *Beta) Process()", Exported: 1},
+			{Name: "Dispatch", Kind: "func", Pkg: "internal/beta", StartLine: 10, EndLine: 12, Sig: "func Dispatch()", Exported: 1},
+		}, nil)
+		seedTestFileSym(t, db, root, "internal/gamma/process.go", "o3", []SymbolRow{
+			{Name: "Gamma", Kind: "type", Pkg: "internal/gamma", StartLine: 3, EndLine: 4, Sig: "type Gamma struct{}", Exported: 1},
+			{Name: "Process", Recv: "Gamma", Kind: "method", Pkg: "internal/gamma", StartLine: 6, EndLine: 8, Sig: "func (g *Gamma) Process()", Exported: 1},
+		}, nil)
+		sc := &Scope{DB: db, Projects: []string{root}}
+
+		// Bounded seeding for (*Beta).Process must not load Alpha.Process or gamma/process.go.
+		bg, err := sc.LoadBoundedSymGraph("(*Beta).Process", nil, false, 1)
+		if err != nil {
+			t.Fatalf("LoadBoundedSymGraph((*Beta).Process): %v", err)
+		}
+		var hasBetaProc, hasOtherProc bool
+		for _, s := range bg.Syms {
+			if s.Path == "internal/beta/b.go" && s.Recv == "Beta" && s.Name == "Process" {
+				hasBetaProc = true
+			}
+			if s.Path != "internal/beta/b.go" {
+				hasOtherProc = true
+			}
+		}
+		if !hasBetaProc || hasOtherProc {
+			t.Fatalf("LoadBoundedSymGraph((*Beta).Process) syms=%+v, want only internal/beta/b.go", bg.Syms)
+		}
+
+		// Must-fail: non-existent qualified receiver loads zero symbols.
+		if missG, err := sc.LoadBoundedSymGraph("(*Missing).Process", nil, false, 1); err != nil || len(missG.Syms) != 0 {
+			t.Fatalf("LoadBoundedSymGraph((*Missing).Process) = (%d syms, %v), want (0, nil)", len(missG.Syms), err)
+		}
+
+		// PPR boost: on a graph containing both alpha and beta, qualified queries must boost only the target.
+		fullG, err := sc.LoadSymGraphOpts(false)
+		if err != nil {
+			t.Fatalf("LoadSymGraphOpts: %v", err)
+		}
+		rankedDisp := fullG.Rank("internal/beta.Dispatch", nil)
+		if len(rankedDisp) == 0 || rankedDisp[0].Path != "internal/beta/b.go" || rankedDisp[0].Name != "Dispatch" {
+			t.Fatalf("Rank(internal/beta.Dispatch) top = %+v, want internal/beta/b.go Dispatch", rankedDisp)
+		}
+		var alphaDispScore, betaDispScore float64
+		for _, s := range rankedDisp {
+			if s.Name == "Dispatch" && s.Path == "internal/alpha/a.go" {
+				alphaDispScore = s.Score
+			}
+			if s.Name == "Dispatch" && s.Path == "internal/beta/b.go" {
+				betaDispScore = s.Score
+			}
+		}
+		if betaDispScore <= alphaDispScore*5 {
+			t.Fatalf("Rank(internal/beta.Dispatch) scores beta=%g alpha=%g, want strong PPR boost for beta", betaDispScore, alphaDispScore)
+		}
+
+		rankedProc := fullG.Rank("(*Beta).Process", nil)
+		if len(rankedProc) == 0 || rankedProc[0].Path != "internal/beta/b.go" || rankedProc[0].Name != "Process" {
+			t.Fatalf("Rank((*Beta).Process) top = %+v, want internal/beta/b.go Beta.Process", rankedProc)
+		}
+
+		// End-to-end --slice for both qualified forms includes only beta.
+		for _, q := range []string{"internal/beta.Dispatch", "(*Beta).Process", "(*beta).process"} {
+			var sliceBuf strings.Builder
+			if err := sc.BuildContextSlice(SliceOptions{Slice: q, Hops: 1, Budget: 2000}, &sliceBuf); err != nil {
+				t.Fatalf("BuildContextSlice(%q): %v", q, err)
+			}
+			got := sliceBuf.String()
+			if !strings.Contains(got, "internal/beta/b.go") || strings.Contains(got, "internal/alpha/a.go") || strings.Contains(got, "internal/gamma/process.go") {
+				t.Fatalf("BuildContextSlice(%q) = %q, want beta only", q, got)
+			}
+		}
+	})
+}

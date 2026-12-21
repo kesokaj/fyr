@@ -197,6 +197,9 @@ func buildSessionCoChangeHints(paths map[string]bool, rows []sessionCoChangeRow,
 }
 
 func (sc *scope) fetchGitCoChangeFileCommits(pairs []gitCoChangePairRow) map[gitCoChangeFileKey]int {
+	if len(pairs) == 0 || sc == nil || sc.st == nil || sc.st.db == nil {
+		return nil
+	}
 	byProject := map[string][]string{}
 	seen := make(map[gitCoChangeFileKey]bool, len(pairs)*2)
 	for _, p := range pairs {
@@ -213,55 +216,46 @@ func (sc *scope) fetchGitCoChangeFileCommits(pairs []gitCoChangePairRow) map[git
 		projects = append(projects, proj)
 	}
 	sort.Strings(projects)
-	clauses := make([]string, 0, len(projects))
-	args := make([]any, 0, len(seen)+len(projects))
+	out := make(map[gitCoChangeFileKey]int, len(seen))
 	for _, proj := range projects {
 		files := byProject[proj]
 		sort.Strings(files)
-		clauses = append(clauses, `(project = ? AND file IN (`+placeholders(len(files))+`))`)
-		args = append(args, proj)
-		args = appendAnyStrings(args, files)
-	}
-	q := `SELECT project, file, commits FROM git_cochange_files WHERE ` + strings.Join(clauses, " OR ")
-	rows, err := sc.st.db.Query(q, args...)
-	if err != nil {
-		return nil
-	}
-	defer rows.Close()
-	out := make(map[gitCoChangeFileKey]int, len(seen))
-	for rows.Next() {
-		var k gitCoChangeFileKey
-		var commits int
-		if err := rows.Scan(&k.project, &k.file, &commits); err == nil {
-			out[k] = commits
-		}
+		sc.fetchProjectFileCommitsBatched(proj, files, out)
 	}
 	return out
 }
 
+func (sc *scope) fetchProjectFileCommitsBatched(proj string, files []string, out map[gitCoChangeFileKey]int) {
+	const batchSize = 200
+	for start := 0; start < len(files); start += batchSize {
+		chunk := files[start:min(start+batchSize, len(files))]
+		args := make([]any, 0, 1+len(chunk))
+		args = append(args, proj)
+		args = appendAnyStrings(args, chunk)
+		q := `SELECT file, commits FROM git_cochange_files WHERE project = ? AND file IN (` + placeholders(len(chunk)) + `)`
+		rows, err := sc.st.db.Query(q, args...)
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var file string
+			var commits int
+			if err := rows.Scan(&file, &commits); err == nil {
+				out[gitCoChangeFileKey{project: proj, file: file}] = commits
+			}
+		}
+		_ = rows.Close()
+	}
+}
+
 func (sc *scope) buildGitCoChangeHints(paths map[string]bool, pairs []gitCoChangePairRow, limit int, minProb float64) []coChangeHintItem {
-	if len(pairs) == 0 {
+	candidates := filterExcludedGitCoChangePairs(pairs)
+	if len(candidates) == 0 {
 		return nil
 	}
-	sort.Slice(pairs, func(i, j int) bool {
-		if pairs[i].coCommits != pairs[j].coCommits {
-			return pairs[i].coCommits > pairs[j].coCommits
-		}
-		if pairs[i].fileA != pairs[j].fileA {
-			return pairs[i].fileA < pairs[j].fileA
-		}
-		if pairs[i].fileB != pairs[j].fileB {
-			return pairs[i].fileB < pairs[j].fileB
-		}
-		return pairs[i].project < pairs[j].project
-	})
-	filtered := filterGitCoChangePairs(pairs, limit)
-	if len(filtered) == 0 {
-		return nil
-	}
-	fileCommits := sc.fetchGitCoChangeFileCommits(filtered)
+	fileCommits := sc.fetchGitCoChangeFileCommits(candidates)
 	var out []coChangeHintItem
-	for _, p := range filtered {
+	for _, p := range candidates {
 		commitsA := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileA}]
 		commitsB := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileB}]
 		prob := targetDirectionalProb(paths, p.fileA, p.fileB, p.coCommits, commitsA, commitsB)
@@ -276,18 +270,19 @@ func (sc *scope) buildGitCoChangeHints(paths map[string]bool, pairs []gitCoChang
 			count:      p.coCommits,
 		})
 	}
+	sort.Slice(out, func(i, j int) bool { return coChangeHintRanksHigher(out[i], out[j]) })
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
 	return out
 }
 
-func filterGitCoChangePairs(pairs []gitCoChangePairRow, limit int) []gitCoChangePairRow {
+func filterExcludedGitCoChangePairs(pairs []gitCoChangePairRow) []gitCoChangePairRow {
 	filtered := make([]gitCoChangePairRow, 0, len(pairs))
 	for _, p := range pairs {
 		if !isExcludedGraphCoChangePair(p.fileA, p.fileB) {
 			filtered = append(filtered, p)
 		}
-	}
-	if limit > 0 && len(filtered) > limit {
-		filtered = filtered[:limit]
 	}
 	return filtered
 }

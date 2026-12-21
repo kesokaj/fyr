@@ -146,6 +146,75 @@ WHERE file_a = '.agents/scratch' OR file_a GLOB '.agents/scratch/*'
 
 func boolInt(b bool) int { return sqliteutil.BoolInt(b) }
 
+func (s *store) indexOneBlob(fsRoot *os.Root, e entry, blobs map[string]bool, now int64, blobStmt **sql.Stmt, in **inserter) error {
+	if *blobStmt == nil {
+		stmt, err := s.db.Prepare(`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES (?, ?, ?, ?)`)
+		if err != nil {
+			return err
+		}
+		*blobStmt = stmt
+	}
+	text, ok := readIndexable(fsRoot, filepath.FromSlash(e.path))
+	lineCount := 0
+	if ok {
+		lineCount = len(splitLines(text))
+	}
+	if _, err := (*blobStmt).Exec(e.oid, now, boolInt(!ok), lineCount); err != nil {
+		return err
+	}
+	blobs[e.oid] = !ok
+	if !ok {
+		return nil
+	}
+	if *in == nil {
+		created, err := s.newInserter()
+		if err != nil {
+			return err
+		}
+		*in = created
+	}
+	return (*in).content(e, text)
+}
+
+func deleteStaleFiles(ctx context.Context, del *sql.Stmt, project string, files map[string]string, w map[string]entry) (int, error) {
+	n := 0
+	for p, oid := range files {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if e, ok := w[p]; !ok || e.oid != oid {
+			if _, err := del.Exec(project, p); err != nil {
+				return 0, err
+			}
+			n++
+		}
+	}
+	return n, nil
+}
+
+func upsertWantedFiles(ctx context.Context, stmts fileWriteStmts, project string, files map[string]string, w map[string]entry) (int, error) {
+	n := 0
+	for p, e := range w {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		old, existed := files[p]
+		if existed && old == e.oid {
+			if _, err := stmts.upd.Exec(e.state, project, p, e.state); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		if !existed {
+			n++
+		}
+		if _, err := stmts.ins.Exec(project, p, e.oid, e.state); err != nil {
+			return 0, err
+		}
+	}
+	return n, nil
+}
+
 // IndexHookDisabled reports whether detached/auto index refreshes are disabled
 // by FYR_NO_AUTO_INDEX=1 or global/project no-hooks markers.
 func IndexHookDisabled(home, dir string) bool {
@@ -376,6 +445,9 @@ func RefreshIndexCleanTree(dir, home string) {
 // extraRepo if non-empty) during hourly fyr auto finishSweep without mutating
 // auto state or fighting active hook locks.
 func RefreshRegisteredProjects(ctx context.Context, home, extraRepo string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if os.Getenv(EnvNoAutoIndex) == "1" || hooks.HooksDisabledGlobal(home) {
 		return nil
 	}
@@ -386,12 +458,15 @@ func RefreshRegisteredProjects(ctx context.Context, home, extraRepo string) erro
 	roots := dedupeIndexRoots(filepath.Join(home, harness.StateDir), projects, extraRepo)
 	var errs []error
 	for _, root := range roots {
-		if ctx != nil && ctx.Err() != nil {
+		if ctx.Err() != nil {
 			errs = append(errs, ctx.Err())
 			break
 		}
-		if err := refreshOneAutoProject(home, root); err != nil {
+		if err := refreshOneAutoProject(ctx, home, root); err != nil {
 			errs = append(errs, err)
+			if ctx.Err() != nil {
+				break
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -430,7 +505,10 @@ func hasRegularProjectDB(root string) bool {
 	return err == nil && fi.Mode().IsRegular()
 }
 
-func refreshOneAutoProject(home, root string) error {
+func refreshOneAutoProject(ctx context.Context, home, root string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if IndexHookDisabled(home, root) {
 		return nil
 	}
@@ -443,5 +521,43 @@ func refreshOneAutoProject(home, root string) error {
 		return nil
 	}
 	defer unlock()
-	return Index(Options{Dir: gitRoot, Home: home}, io.Discard)
+	return indexProjectCtx(ctx, Options{Dir: gitRoot, Home: home}, io.Discard)
+}
+
+func indexProjectCtx(ctx context.Context, o Options, out io.Writer) error {
+	if err := validate(&o, "index"); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := checkoutRoot(o.Dir)
+	if err != nil {
+		return errNotCheckout
+	}
+	if err := guardProject(root); err != nil {
+		return err
+	}
+	st, err := openStore(projectDB(root), out)
+	if err != nil {
+		return err
+	}
+	defer st.close()
+	view, leftOut, err := gitView(root)
+	if err != nil {
+		return fmt.Errorf("search: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, err := st.applyCtx(ctx, source{project: root, dir: root, view: view}); err != nil {
+		return err
+	}
+	if len(leftOut) == 0 && ctx.Err() == nil {
+		st.saveGitWarmSig(root)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return registerConsented(o, root, out)
 }

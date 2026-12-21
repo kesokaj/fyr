@@ -3,6 +3,7 @@ package search
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -884,5 +885,70 @@ func TestCoChangeHintsFilterSanitizeAndPreV17Fallback(t *testing.T) {
 	sRows, gRows := sc.queryCombinedCoChangeRows([]string{"api/a.go"}, 3, 3)
 	if len(sRows) != 1 || sRows[0].fileB != "docs/a.md" || len(gRows) != 0 {
 		t.Fatalf("pre-v17 fallback = (session=%+v, git=%+v), want 1 session hint and 0 git rows", sRows, gRows)
+	}
+}
+
+func TestCoActivityHintsEmptyGuard(t *testing.T) {
+	t.Parallel()
+	st, err := openStore(filepath.Join(t.TempDir(), "search.db"), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+	sc := &scope{st: st, projects: []string{"/repo"}}
+
+	// Empty pairs slice must return nil cleanly without issuing broken SQL.
+	if got := sc.fetchGitCoChangeFileCommits(nil); got != nil {
+		t.Fatalf("fetchGitCoChangeFileCommits(nil) = %v, want nil", got)
+	}
+	if got := sc.fetchGitCoChangeFileCommits([]gitCoChangePairRow{}); got != nil {
+		t.Fatalf("fetchGitCoChangeFileCommits(empty) = %v, want nil", got)
+	}
+
+	// Pre-filter LIMIT 50 in buildGitCoChangeHints must not drop a high-prob pair
+	// ranked behind >50 low-probability high-co_commits pairs.
+	const proj = "/repo"
+	if _, err := st.db.Exec(`INSERT INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, 'api/target.go', 100, 1700000000)`, proj); err != nil {
+		t.Fatal(err)
+	}
+	var pairs []gitCoChangePairRow
+	for i := 0; i < 60; i++ {
+		noisy := filepath.ToSlash(filepath.Join("pkg", "noisy_"+string(rune('a'+(i/26)))+string(rune('a'+(i%26)))+".go"))
+		if _, err := st.db.Exec(`INSERT INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, ?, 100, 1700000000)`, proj, noisy); err != nil {
+			t.Fatal(err)
+		}
+		pairs = append(pairs, gitCoChangePairRow{project: proj, fileA: "api/target.go", fileB: noisy, coCommits: 10})
+	}
+	if _, err := st.db.Exec(`INSERT INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, 'api/strong_pair.go', 4, 1700000000), (?, 'api/strong_target.go', 4, 1700000000)`, proj, proj); err != nil {
+		t.Fatal(err)
+	}
+	pairs = append(pairs, gitCoChangePairRow{project: proj, fileA: "api/strong_pair.go", fileB: "api/strong_target.go", coCommits: 3})
+
+	hints := sc.buildGitCoChangeHints(map[string]bool{"api/target.go": true, "api/strong_target.go": true}, pairs, gitCoChangePairLimit, gitCoChangeMinProb)
+	if len(hints) != 1 || !strings.Contains(hints[0].text, "api/strong_pair.go") {
+		t.Fatalf("buildGitCoChangeHints dropped high-prob pair behind low-prob pairs: got %+v", hints)
+	}
+
+	// Pre-filter LIMIT 200 in queryGraphGitCoChange must not drop a high-prob pair
+	// ranked behind >200 low-probability high-co_commits pairs.
+	for i := 0; i < 210; i++ {
+		fa := fmt.Sprintf("noisy/f%03d_a.go", i)
+		fb := fmt.Sprintf("noisy/f%03d_b.go", i)
+		if _, err := st.db.Exec(`INSERT INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, ?, 100, 1700000000), (?, ?, 100, 1700000000)`, proj, fa, proj, fb); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.db.Exec(`INSERT INTO git_cochange(project, file_a, file_b, co_commits, last_commit_ts) VALUES (?, ?, ?, 10, 1700000000)`, proj, fa, fb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.Exec(`INSERT INTO git_cochange(project, file_a, file_b, co_commits, last_commit_ts) VALUES (?, 'api/strong_pair.go', 'api/strong_target.go', 3, 1700000000)`, proj); err != nil {
+		t.Fatal(err)
+	}
+	exported, err := sc.queryGraphGitCoChange(3, gitCoChangeMinProb)
+	if err != nil {
+		t.Fatalf("queryGraphGitCoChange: %v", err)
+	}
+	if len(exported) != 1 || exported[0].FileA != "api/strong_pair.go" || exported[0].FileB != "api/strong_target.go" {
+		t.Fatalf("queryGraphGitCoChange dropped high-prob pair behind >200 low-prob pairs: got %+v", exported)
 	}
 }

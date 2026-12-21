@@ -2,6 +2,7 @@ package symgraph
 
 import (
 	"database/sql"
+	"path"
 	"strings"
 )
 
@@ -30,6 +31,96 @@ func (s RankedSymbol) QualName() string {
 		return s.Recv + "." + s.Name
 	}
 	return s.Name
+}
+
+// MatchesQualified scores how closely s matches a parsed qualified Go symbol
+// query (pkgHint, recvHint, bareName) against s.Name, s.Recv, s.Pkg, and s.Path.
+// Returns 0 when s does not match; higher values indicate stronger matches.
+func (s RankedSymbol) MatchesQualified(pkgHint, recvHint, bareName string) int {
+	if bareName == "" {
+		return 0
+	}
+	score := 0
+	switch {
+	case s.Name == bareName:
+		score += 4
+	case strings.EqualFold(s.Name, bareName):
+		score += 2
+	default:
+		return 0
+	}
+	if recvHint != "" {
+		recv := strings.TrimPrefix(s.Recv, "*")
+		switch {
+		case recv == recvHint:
+			score += 4
+		case strings.EqualFold(recv, recvHint):
+			score += 2
+		default:
+			return 0
+		}
+	}
+	if pkgHint != "" {
+		pkgScore := matchSymbolPkgHint(s, pkgHint, recvHint == "")
+		if pkgScore == 0 {
+			return 0
+		}
+		score += pkgScore
+		if recvHint == "" && pkgScore >= 4 && s.Recv == "" {
+			score++
+		}
+	}
+	return score
+}
+
+func matchSymbolPkgHint(s RankedSymbol, pkgHint string, allowRecvFallback bool) int {
+	hint := strings.Trim(strings.ReplaceAll(pkgHint, "\\", "/"), "/")
+	if hint == "" {
+		return 0
+	}
+	best := 0
+	for _, rawPkg := range [2]string{s.Pkg, CanonicalPkgDir(s.Path)} {
+		pkg := strings.Trim(strings.ReplaceAll(rawPkg, "\\", "/"), "/")
+		if pkg == "" || pkg == "." {
+			continue
+		}
+		if sc := scorePkgHintMatch(pkg, hint); sc > best {
+			best = sc
+		}
+	}
+	if best > 0 {
+		return best
+	}
+	if allowRecvFallback && !strings.Contains(hint, "/") && s.Recv != "" {
+		recv := strings.TrimPrefix(s.Recv, "*")
+		if recv == hint {
+			return 3
+		}
+		if strings.EqualFold(recv, hint) {
+			return 2
+		}
+	}
+	return 0
+}
+
+func scorePkgHintMatch(pkg, hint string) int {
+	hasSlash := strings.Contains(hint, "/")
+	switch {
+	case pkg == hint:
+		return 8
+	case !hasSlash && path.Base(pkg) == hint:
+		return 6
+	case hasSlash && strings.HasSuffix(pkg, "/"+hint):
+		return 6
+	case strings.EqualFold(pkg, hint):
+		return 4
+	case !hasSlash && strings.EqualFold(path.Base(pkg), hint):
+		return 4
+	case hasSlash && strings.HasSuffix(strings.ToLower(pkg), "/"+strings.ToLower(hint)):
+		return 4
+	default:
+		return 0
+	}
 }
 
 // FileMeta holds indexed file metadata used to build a symbol graph.

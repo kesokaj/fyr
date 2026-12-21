@@ -73,15 +73,17 @@ func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt str
 		return g, nil, err
 	}
 	lim := boundedGraphLimitsForHops(maxHops)
+	quals, remTerms := splitQualifiedQueryTokens(prompt)
 	terms := ParseQueryTerms(prompt)
-	seedOIDs, seedSyms, ftsChunks, err := sc.collectBoundedSeedsCtx(ctx, prompt, active, includeDocs, terms, lim, allowStopwordBypass)
+	seedOIDs, seedSyms, ftsChunks, err := sc.collectBoundedSeedsCtx(ctx, prompt, active, includeDocs, terms, quals, remTerms, lim, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(seedOIDs) == 0 && len(seedSyms) == 0 {
 		return NewGraphWithMeta(nil, nil, nil), nil, nil
 	}
-	allOIDs, inRefs, err := sc.expandBoundedNeighborhoodCtx(ctx, includeDocs, maxHops, lim, seedOIDs, seedSyms, ftsChunks, terms, allowStopwordBypass)
+	expandTerms := appendQualifiedBareTerms(terms, quals)
+	allOIDs, inRefs, err := sc.expandBoundedNeighborhoodCtx(ctx, includeDocs, maxHops, lim, seedOIDs, seedSyms, ftsChunks, expandTerms, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -92,30 +94,40 @@ func (sc *Scope) loadBoundedSymGraphWithSeedsCtx(ctx context.Context, prompt str
 	return g, mapFTSChunksToGraphSeeds(g, ftsChunks), nil
 }
 
-func (sc *Scope) collectBoundedSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, terms []string, lim boundedGraphLimits, allowStopwordBypass bool) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
-	seedOIDs, hasExplicitFileSeed, err := querySeedFileOIDsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, active, terms, lim.seedFiles, allowStopwordBypass)
+func (sc *Scope) collectBoundedSeedsCtx(ctx context.Context, prompt string, active map[string]bool, includeDocs bool, terms []string, quals []qualifiedSymQuery, remTerms []string, lim boundedGraphLimits, allowStopwordBypass bool) (map[string]bool, []RankedSymbol, []FTSChunkHit, error) {
+	seedTerms := terms
+	if len(quals) > 0 {
+		seedTerms = remTerms
+	}
+	seedOIDs, hasExplicitFileSeed, err := querySeedFileOIDsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, active, seedTerms, lim.seedFiles, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	seedSyms, err := sc.queryBoundedExactSeedSymbolsCtx(ctx, includeDocs, seedOIDs, terms, allowStopwordBypass)
+	seedSyms, err := sc.queryBoundedExactSeedSymbolsCtx(ctx, includeDocs, seedOIDs, quals, seedTerms, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	seedOIDs, seedSyms, ftsChunks, err := sc.mergeBoundedFTSSeedsOptsCtx(ctx, prompt, active, hasExplicitFileSeed, includeDocs, seedOIDs, seedSyms, terms, lim.seedFiles, allowStopwordBypass)
+	if len(quals) > 0 && len(remTerms) == 0 {
+		return seedOIDs, seedSyms, nil, nil
+	}
+	seedOIDs, seedSyms, ftsChunks, err := sc.mergeBoundedFTSSeedsOptsCtx(ctx, prompt, active, hasExplicitFileSeed, includeDocs, seedOIDs, seedSyms, seedTerms, lim.seedFiles, allowStopwordBypass)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	if needBoundedLikeFallbackOpts(seedSyms, ftsChunks, hasExplicitFileSeed, terms, allowStopwordBypass) {
-		seedSyms, err = queryLikeSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedSyms, terms, lim.seedNames, allowStopwordBypass)
+	if needBoundedLikeFallbackOpts(seedSyms, ftsChunks, hasExplicitFileSeed, seedTerms, allowStopwordBypass) {
+		seedSyms, err = queryLikeSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedSyms, seedTerms, lim.seedNames, allowStopwordBypass)
 		if err != nil {
 			return nil, nil, nil, err
+		}
+		if len(quals) > 0 {
+			seedSyms = filterExactSeedSymbolsByQualifiedTerms(seedSyms, quals, remTerms)
 		}
 	}
 	return seedOIDs, seedSyms, ftsChunks, nil
 }
 
-func (sc *Scope) queryBoundedExactSeedSymbolsCtx(ctx context.Context, includeDocs bool, seedOIDs map[string]bool, terms []string, allowStopwordBypass bool) ([]RankedSymbol, error) {
-	syms, err := queryExactSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedOIDs, terms)
+func (sc *Scope) queryBoundedExactSeedSymbolsCtx(ctx context.Context, includeDocs bool, seedOIDs map[string]bool, quals []qualifiedSymQuery, terms []string, allowStopwordBypass bool) ([]RankedSymbol, error) {
+	syms, err := queryExactSeedSymbolsDBCtx(ctx, sc.DB, sc.Projects, includeDocs, seedOIDs, quals, terms)
 	if err != nil || !allowStopwordBypass {
 		return syms, err
 	}
@@ -127,7 +139,26 @@ func (sc *Scope) queryBoundedExactSeedSymbolsCtx(ctx context.Context, includeDoc
 	if err != nil {
 		return nil, err
 	}
+	byName = filterExactSeedSymbolsByQualifiedTerms(byName, quals, terms)
 	return mergeAndSortSeedSymbols(append(syms, byName...)), ctx.Err()
+}
+
+func appendQualifiedBareTerms(terms []string, quals []qualifiedSymQuery) []string {
+	if len(quals) == 0 {
+		return terms
+	}
+	out := append([]string(nil), terms...)
+	seen := make(map[string]bool, len(out)+len(quals))
+	for _, t := range out {
+		seen[t] = true
+	}
+	for _, q := range quals {
+		if q.bareName != "" && !seen[q.bareName] {
+			seen[q.bareName] = true
+			out = append(out, q.bareName)
+		}
+	}
+	return out
 }
 
 func collectBypassedExactNames(terms []string) []string {

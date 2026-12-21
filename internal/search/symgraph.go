@@ -175,6 +175,10 @@ func (sc *scope) buildFileSkeleton(targetPath string, out io.Writer) error {
 	return sc.symScope().BuildFileSkeleton(targetPath, out)
 }
 
+func (sc *scope) buildSymbolBody(o Options, out io.Writer) error {
+	return sc.symScope().BuildSymbolBody(o.Symbol, o.Words, o.Budget, out)
+}
+
 func (sc *scope) normalizePath(p string) string {
 	return sc.symScope().NormalizePath(p)
 }

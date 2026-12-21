@@ -115,8 +115,11 @@ func validateSearchModes(o *Options) error {
 	case modes == 0:
 		return usageError{"search: give words, --refs <BUG-NNN|ADR-NNN|path>, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff, --map, --vet or --hook; see fyr help search"}
 	}
-	if o.ImpactDiff != "" && (strings.HasPrefix(strings.TrimSpace(o.ImpactDiff), "-") || strings.ContainsRune(o.ImpactDiff, 0)) {
-		return usageError{"search: --impact-diff ref must not start with '-' or contain NUL; see fyr help ast"}
+	if o.ImpactDiff != "" {
+		trimmed := strings.TrimSpace(o.ImpactDiff)
+		if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.ContainsRune(o.ImpactDiff, 0) {
+			return usageError{"search: --impact-diff ref must be non-empty, must not start with '-', and must not contain NUL; see fyr help ast"}
+		}
 	}
 	if o.Global && (o.Impact != "" || o.ImpactDiff != "") {
 		return usageError{"search: --impact and --impact-diff do not take --global; see fyr help ast"}
@@ -238,7 +241,7 @@ func Search(o Options, out io.Writer) error {
 	case o.Skeleton != "":
 		return sc.buildFileSkeleton(o.Skeleton, out)
 	case o.Symbol != "":
-		return sc.symScope().BuildSymbolBody(o.Symbol, o.Words, o.Budget, out)
+		return sc.buildSymbolBody(o, out)
 	case o.Path != "":
 		return sc.findSymbolPath(o, out)
 	case o.Affected != "":

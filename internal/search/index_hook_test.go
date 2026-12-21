@@ -8,6 +8,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -226,5 +229,131 @@ INSERT INTO projects(root, name, last_seen) VALUES (?, 'reg-a', 1), (?, 'unreg-b
 	}
 	if _, err := os.Stat(projectDB(repoSkipped)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("FYR_NO_AUTO_INDEX=1 still indexed %s", repoSkipped)
+	}
+}
+
+type cancelOnCallerCtx struct {
+	context.Context
+	cancel    context.CancelFunc
+	targetSub string
+	skipCalls int32
+	seen      atomic.Int32
+	triggered atomic.Bool
+}
+
+func newCancelOnCallerCtx(targetSub string, skipCalls int32) (*cancelOnCallerCtx, context.CancelFunc) {
+	base, cancel := context.WithCancel(context.Background())
+	return &cancelOnCallerCtx{
+		Context:   base,
+		cancel:    cancel,
+		targetSub: targetSub,
+		skipCalls: skipCalls,
+	}, cancel
+}
+
+func (c *cancelOnCallerCtx) maybeCancel() {
+	if c.Context.Err() != nil {
+		return
+	}
+	var pcs [16]uintptr
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, c.targetSub) {
+			if c.seen.Add(1) > c.skipCalls {
+				c.triggered.Store(true)
+				c.cancel()
+			}
+			return
+		}
+		if !more {
+			return
+		}
+	}
+}
+
+func (c *cancelOnCallerCtx) Err() error {
+	c.maybeCancel()
+	return c.Context.Err()
+}
+
+func (c *cancelOnCallerCtx) Done() <-chan struct{} {
+	c.maybeCancel()
+	return c.Context.Done()
+}
+
+func TestRefreshRegisteredProjectsMidProjectCancel(t *testing.T) {
+	t.Setenv(EnvNoAutoIndex, "")
+
+	cases := []struct {
+		name      string
+		targetSub string
+		skipCalls int32
+	}{
+		{name: "cancel_mid_indexBlobs", targetSub: "(*store).indexBlobs", skipCalls: 1},
+		{name: "cancel_mid_writeFiles", targetSub: "(*store).writeFiles", skipCalls: 1},
+		{name: "cancel_mid_gcCtx", targetSub: "(*store).gcCtx", skipCalls: 2},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			home := t.TempDir()
+			stateDir := filepath.Join(home, harness.StateDir)
+
+			repoA := initIndexHookTestRepo(t, filepath.Join(base, "mid-a"))
+			repoB := initIndexHookTestRepo(t, filepath.Join(base, "mid-b"))
+			for i := 0; i < 6; i++ {
+				name := filepath.Join(repoA, "extra_"+string(rune('a'+i))+".go")
+				if err := os.WriteFile(name, []byte("package demo\n\nfunc Fn"+string(rune('A'+i))+"() {}\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, r := range []string{repoA, repoB} {
+				if _, err := trail.Register(stateDir, r, time.Now()); err != nil {
+					t.Fatalf("trail.Register(%s): %v", r, err)
+				}
+			}
+			gdbPath := globalDB(home)
+			if err := os.MkdirAll(filepath.Dir(gdbPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			db, err := sql.Open("sqlite", gdbPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = db.Exec(`CREATE TABLE projects(root TEXT PRIMARY KEY, name TEXT, last_seen INTEGER);
+INSERT INTO projects(root, name, last_seen) VALUES (?, 'mid-a', 1), (?, 'mid-b', 2);`, repoA, repoB)
+			db.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			// Cancel inside the open applyCtx transaction after at least one iteration has started.
+			ctx, cancel := newCancelOnCallerCtx(tc.targetSub, tc.skipCalls)
+			defer cancel()
+			err = RefreshRegisteredProjects(ctx, home, "")
+			if !ctx.triggered.Load() {
+				t.Fatalf("cancellation never triggered inside %s (err=%v)", tc.targetSub, err)
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("mid-tx canceled RefreshRegisteredProjects err = %v, want context.Canceled", err)
+			}
+			// repoB must never have been indexed after mid-project cancellation in repoA.
+			if _, statErr := os.Stat(projectDB(repoB)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("repoB unexpectedly indexed after mid-project cancel: statErr=%v", statErr)
+			}
+			// repoA's search.db must exist (tx started) and rollback must leave zero files, blobs, and symbols.
+			if _, statErr := os.Stat(projectDB(repoA)); statErr != nil {
+				t.Fatalf("expected repoA projectDB to exist after tx start: %v", statErr)
+			}
+			adb := openDB(t, repoA)
+			for _, tbl := range []string{"files", "blobs", "symbols"} {
+				if n := count(t, adb, `SELECT count(*) FROM `+tbl); n != 0 {
+					t.Fatalf("repoA committed %d rows in %s despite mid-tx cancel in %s, want 0", n, tbl, tc.targetSub)
+				}
+			}
+		})
 	}
 }

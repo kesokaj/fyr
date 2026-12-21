@@ -75,19 +75,18 @@ func (g *Graph) SelectSliceTiers(query string, ranked []RankedSymbol, maxHops in
 }
 
 func (g *Graph) selectSliceTiers(query string, ranked []RankedSymbol, maxHops int, ftsSeeds map[int]float64, allowFallback, allowStopwordBypass bool) SliceTiers {
-	terms := ParseQueryTerms(query)
+	qualQueries, remTerms := splitQualifiedQueryTokens(query)
 	hop := map[int]int{}
 	var t SliceTiers
-	for _, s := range ranked {
-		if matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsSeeds[s.Idx] > 0 {
-			hop[s.Idx] = 0
-			t.Hop0 = append(t.Hop0, s.Idx)
-			if len(t.Hop0) >= 5 {
-				break
-			}
+	appendHop0Indices(&t, hop, selectQualifiedHop0(ranked, qualQueries))
+	if len(t.Hop0) < 5 && (len(qualQueries) == 0 || len(remTerms) > 0) {
+		terms := remTerms
+		if len(qualQueries) == 0 {
+			terms = ParseQueryTerms(query)
 		}
+		appendHop0Indices(&t, hop, selectPromptHop0(ranked, hop, terms, ftsSeeds, allowStopwordBypass, 5-len(t.Hop0)))
 	}
-	if len(t.Hop0) == 0 && allowFallback {
+	if len(t.Hop0) == 0 && allowFallback && len(qualQueries) == 0 {
 		for i := 0; i < min(3, len(ranked)); i++ {
 			hop[ranked[i].Idx] = 0
 			t.Hop0 = append(t.Hop0, ranked[i].Idx)
@@ -103,6 +102,32 @@ func (g *Graph) selectSliceTiers(query string, ranked []RankedSymbol, maxHops in
 		t.Hop2 = g.collectHop2(t.Hop1, hop)
 	}
 	return t
+}
+
+func appendHop0Indices(t *SliceTiers, hop map[int]int, idxs []int) {
+	for _, idx := range idxs {
+		if len(t.Hop0) >= 5 {
+			return
+		}
+		hop[idx] = 0
+		t.Hop0 = append(t.Hop0, idx)
+	}
+}
+
+func selectPromptHop0(ranked []RankedSymbol, hop map[int]int, terms []string, ftsSeeds map[int]float64, allowStopwordBypass bool, limit int) []int {
+	var out []int
+	for _, s := range ranked {
+		if len(out) >= limit {
+			break
+		}
+		if _, seen := hop[s.Idx]; seen {
+			continue
+		}
+		if matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsSeeds[s.Idx] > 0 {
+			out = append(out, s.Idx)
+		}
+	}
+	return out
 }
 
 func (g *Graph) collectHop1(hop0 []int, hop map[int]int) []Hop1Cand {
@@ -202,14 +227,24 @@ func (sc *Scope) BuildSymbolBody(targetPath string, nameFilters []string, budget
 	if budget <= 0 {
 		budget = DefaultSliceBudget
 	}
+	filters := cleanSymbolFilters(nameFilters)
 	chosenPath, syms, err := sc.queryFileSymbols(targetPath)
 	if err != nil {
 		return err
 	}
 	if len(syms) == 0 {
-		return fmt.Errorf("search: no indexed symbols for %s", sanitizeSymbolText(targetPath, false))
+		selected, handled, qerr := sc.queryQualifiedSymbolTargets(targetPath, filters)
+		if qerr != nil {
+			return qerr
+		}
+		if !handled {
+			return fmt.Errorf("search: no indexed symbols for %s", sanitizeSymbolText(targetPath, false))
+		}
+		label := append([]string{strings.TrimSpace(targetPath)}, filters...)
+		content := sc.renderSymbolBodyWithinBudget(selected[0].Path, label, selected, budget)
+		_, err = io.WriteString(out, content)
+		return err
 	}
-	filters := cleanSymbolFilters(nameFilters)
 	selected, err := selectSymbolBodyTargets(chosenPath, syms, filters)
 	if err != nil {
 		return err
@@ -253,6 +288,7 @@ func scanSingleFileSymbols(rows *sql.Rows) (string, []RankedSymbol, error) {
 		if s.Path != chosenPath {
 			break
 		}
+		s.Pkg = CanonicalPkgDir(s.Path)
 		s.Exported = exp != 0
 		out = append(out, s)
 	}
@@ -332,7 +368,29 @@ func matchSymbolFilterIndices(syms []RankedSymbol, want string) []int {
 	if len(exact) > 0 {
 		return exact
 	}
+	if qualIdx := matchQualifiedFilterIndices(syms, want); len(qualIdx) > 0 {
+		return qualIdx
+	}
 	return fold
+}
+
+func matchQualifiedFilterIndices(syms []RankedSymbol, want string) []int {
+	pkgHint, recvHint, bareName := parseQualifiedSymbolQuery(want)
+	if bareName == "" || (pkgHint == "" && recvHint == "") {
+		return nil
+	}
+	best := 0
+	var out []int
+	for i, s := range syms {
+		sc := s.MatchesQualified(pkgHint, recvHint, bareName)
+		if sc > best {
+			best = sc
+			out = []int{i}
+		} else if sc > 0 && sc == best {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func (sc *Scope) renderSymbolBodyWithinBudget(chosenPath string, filters []string, selected []RankedSymbol, budget int) string {

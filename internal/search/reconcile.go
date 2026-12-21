@@ -37,44 +37,50 @@ type source struct {
 // apply brings one project's rows up to its current view and returns how
 // many paths changed. When nothing changed and last_seen is fresh it takes
 // no write lock at all.
-func (s *store) apply(src source) (int, error) {
+func mapBusyErr(err error) error {
+	if isBusy(err) {
+		return errBusy
+	}
+	return err
+}
+
+func (s *store) apply(src source) (int, error) { return s.applyCtx(context.Background(), src) }
+
+func (s *store) applyCtx(ctx context.Context, src source) (int, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
 	now := nowFunc().Unix()
 	var verBefore int
-	_ = s.db.QueryRow(`PRAGMA data_version`).Scan(&verBefore)
+	_ = s.db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&verBefore)
 	changed, files, blobs, w, err := s.diffCountWithState(src)
 	if err != nil {
 		return 0, err
 	}
 	if changed == 0 && !s.touchDue(src.project, now) {
-		s.refreshGitCoChange(context.Background(), src.project, src.dir, now)
-		return 0, nil
+		s.refreshGitCoChange(ctx, src.project, src.dir, now)
+		return 0, ctx.Err()
 	}
-	if _, err := s.db.Exec(`BEGIN IMMEDIATE`); err != nil {
-		if isBusy(err) {
-			return 0, errBusy
-		}
-		return 0, err
+	if _, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return 0, mapBusyErr(err)
 	}
-	n, err := s.applyLocked(src, now, files, blobs, w, verBefore)
+	n, err := s.applyLocked(ctx, src, now, files, blobs, w, verBefore)
 	if err != nil {
-		s.db.Exec(`ROLLBACK`)
-		if isBusy(err) {
-			return 0, errBusy
-		}
-		return 0, err
+		_, _ = s.db.Exec(`ROLLBACK`)
+		return 0, mapBusyErr(err)
 	}
-	if _, err := s.db.Exec(`COMMIT`); err != nil {
-		s.db.Exec(`ROLLBACK`)
-		if isBusy(err) {
-			return 0, errBusy
-		}
-		return 0, err
+	if _, err := s.db.ExecContext(ctx, `COMMIT`); err != nil {
+		_, _ = s.db.Exec(`ROLLBACK`)
+		return 0, mapBusyErr(err)
 	}
-	s.refreshGitCoChange(context.Background(), src.project, src.dir, now)
-	if n >= walCheckpointThreshold {
+	s.refreshGitCoChange(ctx, src.project, src.dir, now)
+	if n >= walCheckpointThreshold && ctx.Err() == nil {
 		s.checkpointPostCommit()
 	}
-	return n, nil
+	return n, ctx.Err()
 }
 
 func (s *store) checkpointPostCommit() {
@@ -166,9 +172,9 @@ func (s *store) touchDue(project string, now int64) bool {
 	return err != nil || now-v >= touchEvery
 }
 
-func (s *store) applyLocked(src source, now int64, files map[string]string, blobs map[string]bool, w map[string]entry, verBefore int) (int, error) {
+func (s *store) applyLocked(ctx context.Context, src source, now int64, files map[string]string, blobs map[string]bool, w map[string]entry, verBefore int) (int, error) {
 	var verAfter int
-	if err := s.db.QueryRow(`PRAGMA data_version`).Scan(&verAfter); err != nil || verBefore == 0 || verAfter != verBefore || files == nil {
+	if err := s.db.QueryRowContext(ctx, `PRAGMA data_version`).Scan(&verAfter); err != nil || verBefore == 0 || verAfter != verBefore || files == nil {
 		var err2 error
 		files, blobs, err2 = s.current(src.project)
 		if err2 != nil {
@@ -176,26 +182,29 @@ func (s *store) applyLocked(src source, now int64, files map[string]string, blob
 		}
 		w = wanted(src.view, blobs)
 	}
-	if err := s.indexBlobs(src, blobs, now); err != nil {
+	if err := s.indexBlobs(ctx, src, blobs, now); err != nil {
 		return 0, err
 	}
-	n, err := s.writeFiles(src, files, w)
+	n, err := s.writeFiles(ctx, src, files, w)
 	if err != nil {
 		return 0, err
 	}
 	if n > 0 {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		if err := s.reconcileGoInterfaces(src.project); err != nil {
 			return 0, err
 		}
 	}
-	if _, err := s.db.Exec(`UPDATE blobs SET last_seen = ? WHERE oid IN (SELECT oid FROM files WHERE project = ?)`, now, src.project); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE blobs SET last_seen = ? WHERE oid IN (SELECT oid FROM files WHERE project = ?)`, now, src.project); err != nil {
 		return 0, err
 	}
-	if _, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, "touched:"+src.project, now); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, "touched:"+src.project, now); err != nil {
 		return 0, err
 	}
 	s.saveGitIdxHeadSig(src.project)
-	return n, s.gc(now)
+	return n, s.gcCtx(ctx, now)
 }
 
 // applyDirtyPaths incrementally updates only the supplied modified, untracked,
@@ -213,18 +222,12 @@ func (s *store) applyDirtyPaths(ctx context.Context, root string, dirtyPaths []e
 	}
 	defer fsRoot.Close()
 	if _, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
-		if isBusy(err) {
-			return errBusy
-		}
-		return err
+		return mapBusyErr(err)
 	}
 	n, goChanged, err := s.applyDirtyPathsLocked(ctx, root, fsRoot, dirtyPaths, nowFunc().Unix())
 	if err != nil {
 		_, _ = s.db.Exec(`ROLLBACK`)
-		if isBusy(err) {
-			return errBusy
-		}
-		return err
+		return mapBusyErr(err)
 	}
 	if n > 0 && goChanged && existingFiles < 2000 && ctx.Err() == nil {
 		if err := s.reconcileGoInterfaces(root); err != nil {
@@ -234,10 +237,7 @@ func (s *store) applyDirtyPaths(ctx context.Context, root string, dirtyPaths []e
 	}
 	if _, err := s.db.Exec(`COMMIT`); err != nil {
 		_, _ = s.db.Exec(`ROLLBACK`)
-		if isBusy(err) {
-			return errBusy
-		}
-		return err
+		return mapBusyErr(err)
 	}
 	return nil
 }
@@ -354,7 +354,7 @@ func (s *store) ensureDirtyBlobLocked(ctx context.Context, fsRoot *os.Root, e en
 // indexBlobs indexes every blob the database has not seen, parsed by the
 // first path it appears at in the view (D14), and marks it in blobs. Reads
 // go through an os.Root.
-func (s *store) indexBlobs(src source, blobs map[string]bool, now int64) error {
+func (s *store) indexBlobs(ctx context.Context, src source, blobs map[string]bool, now int64) error {
 	fsRoot, err := os.OpenRoot(src.dir)
 	if err != nil {
 		return err
@@ -364,35 +364,22 @@ func (s *store) indexBlobs(src source, blobs map[string]bool, now int64) error {
 		in       *inserter
 		blobStmt *sql.Stmt
 	)
+	defer func() {
+		if in != nil {
+			in.close()
+		}
+		if blobStmt != nil {
+			blobStmt.Close()
+		}
+	}()
 	for _, e := range src.view {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if _, known := blobs[e.oid]; known {
 			continue
 		}
-		if blobStmt == nil {
-			if blobStmt, err = s.db.Prepare(`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES (?, ?, ?, ?)`); err != nil {
-				return err
-			}
-			defer blobStmt.Close()
-		}
-		text, ok := readIndexable(fsRoot, filepath.FromSlash(e.path))
-		lineCount := 0
-		if ok {
-			lineCount = len(splitLines(text))
-		}
-		if _, err := blobStmt.Exec(e.oid, now, boolInt(!ok), lineCount); err != nil {
-			return err
-		}
-		blobs[e.oid] = !ok
-		if !ok {
-			continue
-		}
-		if in == nil {
-			if in, err = s.newInserter(); err != nil {
-				return err
-			}
-			defer in.close()
-		}
-		if err := in.content(e, text); err != nil {
+		if err := s.indexOneBlob(fsRoot, e, blobs, now, &blobStmt, &in); err != nil {
 			return err
 		}
 	}
@@ -431,36 +418,21 @@ func (st fileWriteStmts) close() {
 // writeFiles brings the project's files rows from files to w and returns
 // how many paths were added or removed; a path whose blob is unchanged only
 // has its state updated.
-func (s *store) writeFiles(src source, files map[string]string, w map[string]entry) (int, error) {
+func (s *store) writeFiles(ctx context.Context, src source, files map[string]string, w map[string]entry) (int, error) {
 	stmts, err := s.prepareFileWriteStmts()
 	if err != nil {
 		return 0, err
 	}
 	defer stmts.close()
-	n := 0
-	for p, oid := range files {
-		if e, ok := w[p]; !ok || e.oid != oid {
-			if _, err := stmts.del.Exec(src.project, p); err != nil {
-				return 0, err
-			}
-			n++
-		}
+	deleted, err := deleteStaleFiles(ctx, stmts.del, src.project, files, w)
+	if err != nil {
+		return 0, err
 	}
-	for p, e := range w {
-		if old, ok := files[p]; ok && old == e.oid {
-			if _, err := stmts.upd.Exec(e.state, src.project, p, e.state); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		if _, ok := files[p]; !ok {
-			n++
-		}
-		if _, err := stmts.ins.Exec(src.project, p, e.oid, e.state); err != nil {
-			return 0, err
-		}
+	added, err := upsertWantedFiles(ctx, stmts, src.project, files, w)
+	if err != nil {
+		return 0, err
 	}
-	return n, nil
+	return deleted + added, nil
 }
 
 func (s *store) reconcileGoInterfaces(project string) error {
@@ -524,6 +496,9 @@ func (s *store) refreshGitCoChange(ctx context.Context, project, dir string, now
 	if err != nil || delta.Skipped || delta.HeadSHA == "" || (!delta.Reset && delta.HeadSHA == lastSHA) {
 		return
 	}
+	// Fail-open: git co-change is a rebuildable advisory cache; transient tx or
+	// lock errors leave git_cochange_state.last_sha unchanged for retry on the
+	// next reconcile without failing primary indexing or search.
 	_ = s.withImmediateTxCtx(ctx, func() error {
 		return s.applyCoChangeDeltaLocked(ctx, project, lastSHA, delta, now)
 	})

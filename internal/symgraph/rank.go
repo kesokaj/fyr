@@ -270,10 +270,14 @@ func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsS
 	if len(g.Syms) == 0 {
 		return nil
 	}
-	terms := ParseQueryTerms(query)
-	mul, matched := g.computeMultipliers(terms, activeFiles, ftsSeeds, allowStopwordBypass)
+	quals, remTerms := splitQualifiedQueryTokens(query)
+	terms := remTerms
+	if len(quals) == 0 {
+		terms = ParseQueryTerms(query)
+	}
+	mul, matched := g.computeMultipliers(quals, terms, activeFiles, ftsSeeds, allowStopwordBypass)
 	pers := g.buildPersonalization(mul, matched, activeFiles)
-	scores := g.runPowerMethod(mul, pers, len(terms) > 0 || len(activeFiles) > 0 || len(ftsSeeds) > 0)
+	scores := g.runPowerMethod(mul, pers, len(quals) > 0 || len(terms) > 0 || len(activeFiles) > 0 || len(ftsSeeds) > 0)
 	for i := range g.Syms {
 		g.Syms[i].Score = scores[i]
 	}
@@ -291,17 +295,17 @@ func (g *Graph) rankWithFTSSeeds(query string, activeFiles map[string]bool, ftsS
 	return out
 }
 
-func (g *Graph) computeMultipliers(terms []string, activeFiles map[string]bool, ftsSeeds map[int]float64, allowStopwordBypass bool) ([]float64, []bool) {
+func (g *Graph) computeMultipliers(quals []qualifiedSymQuery, terms []string, activeFiles map[string]bool, ftsSeeds map[int]float64, allowStopwordBypass bool) ([]float64, []bool) {
 	mul, matched := make([]float64, len(g.Syms)), make([]bool, len(g.Syms))
 	for i, s := range g.Syms {
-		mul[i], matched[i] = g.symbolMultiplier(s, terms, activeFiles, ftsSeeds[i], allowStopwordBypass)
+		mul[i], matched[i] = g.symbolMultiplier(s, quals, terms, activeFiles, ftsSeeds[i], allowStopwordBypass)
 	}
 	return mul, matched
 }
 
-func (g *Graph) symbolMultiplier(s RankedSymbol, terms []string, activeFiles map[string]bool, ftsBoost float64, allowStopwordBypass bool) (float64, bool) {
+func (g *Graph) symbolMultiplier(s RankedSymbol, quals []qualifiedSymQuery, terms []string, activeFiles map[string]bool, ftsBoost float64, allowStopwordBypass bool) (float64, bool) {
 	m := 1.0
-	matched := matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsBoost > 0
+	matched := matchesQualifiedQueries(s, quals) || matchesPromptTermsOpts(s, terms, allowStopwordBypass) || ftsBoost > 0
 	if matched {
 		m *= multInPrompt
 	}
@@ -324,6 +328,15 @@ func (g *Graph) symbolMultiplier(s RankedSymbol, terms []string, activeFiles map
 		m *= multUnexported
 	}
 	return m, matched
+}
+
+func matchesQualifiedQueries(s RankedSymbol, quals []qualifiedSymQuery) bool {
+	for _, q := range quals {
+		if s.MatchesQualified(q.pkgHint, q.recvHint, q.bareName) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (g *Graph) buildPersonalization(mul []float64, matched []bool, activeFiles map[string]bool) []float64 {

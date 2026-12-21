@@ -231,27 +231,48 @@ func adaptExportBoundaryEdges(edges []symgraph.BoundaryEdge) []GraphBoundary {
 	return out
 }
 
+type gitCoChangeScoredRow struct {
+	project   string
+	fileA     string
+	fileB     string
+	coCommits int
+	commitsA  int
+	commitsB  int
+}
+
+const graphGitCoChangeLimit = 200
+
 func (sc *scope) queryGraphGitCoChange(minCoCommits int, minProb float64) ([]GraphGitCoChange, error) {
-	pairs, err := sc.queryGraphGitCoChangePairs(minCoCommits)
+	pairs, err := sc.queryGraphGitCoChangePairs(minCoCommits, minProb)
 	if err != nil || len(pairs) == 0 {
 		return nil, err
 	}
-	fileCommits := sc.fetchGitCoChangeFileCommits(pairs)
-	out := scoreGraphGitCoChangePairs(pairs, fileCommits, minProb)
+	out := scoreGraphGitCoChangePairs(pairs, minProb)
 	sort.Slice(out, func(i, j int) bool { return exportGitCoChangeBefore(out[i], out[j]) })
+	if len(out) > graphGitCoChangeLimit {
+		out = out[:graphGitCoChangeLimit]
+	}
 	return out, nil
 }
 
-func (sc *scope) queryGraphGitCoChangePairs(minCoCommits int) ([]gitCoChangePairRow, error) {
+func (sc *scope) queryGraphGitCoChangePairs(minCoCommits int, minProb float64) ([]gitCoChangeScoredRow, error) {
 	if sc == nil || sc.st == nil || len(sc.projects) == 0 {
 		return nil, nil
 	}
-	args := make([]any, 0, len(sc.projects)+1)
+	sqlMinProb := max(0.0, minProb-1e-9)
+	args := make([]any, 0, len(sc.projects)+4)
 	args = append(args, sc.keys()...)
-	args = append(args, minCoCommits)
-	q := `SELECT project, file_a, file_b, co_commits FROM git_cochange` +
-		` WHERE project IN ` + sc.in() + ` AND co_commits >= ?` +
-		` ORDER BY co_commits DESC, file_a, file_b LIMIT 200`
+	args = append(args, minCoCommits, minProb, sqlMinProb, sqlMinProb)
+	q := `SELECT gc.project, gc.file_a, gc.file_b, gc.co_commits, COALESCE(fa.commits, 0), COALESCE(fb.commits, 0)` +
+		` FROM git_cochange gc` +
+		` LEFT JOIN git_cochange_files fa ON fa.project = gc.project AND fa.file = gc.file_a` +
+		` LEFT JOIN git_cochange_files fb ON fb.project = gc.project AND fb.file = gc.file_b` +
+		` WHERE gc.project IN ` + sc.in() + ` AND gc.co_commits >= ?` +
+		` AND (? <= 0 OR (fa.commits > 0 AND CAST(gc.co_commits AS REAL) / fa.commits >= ?)` +
+		` OR (fb.commits > 0 AND CAST(gc.co_commits AS REAL) / fb.commits >= ?))` +
+		` ORDER BY MAX(CASE WHEN fa.commits > 0 THEN CAST(gc.co_commits AS REAL) / fa.commits ELSE 0.0 END,` +
+		` CASE WHEN fb.commits > 0 THEN CAST(gc.co_commits AS REAL) / fb.commits ELSE 0.0 END) DESC,` +
+		` gc.co_commits DESC, gc.file_a, gc.file_b`
 	rows, err := sc.st.db.Query(q, args...)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
@@ -260,10 +281,10 @@ func (sc *scope) queryGraphGitCoChangePairs(minCoCommits int) ([]gitCoChangePair
 		return nil, err
 	}
 	defer rows.Close()
-	var pairs []gitCoChangePairRow
+	var pairs []gitCoChangeScoredRow
 	for rows.Next() {
-		var r gitCoChangePairRow
-		if err := rows.Scan(&r.project, &r.fileA, &r.fileB, &r.coCommits); err != nil {
+		var r gitCoChangeScoredRow
+		if err := rows.Scan(&r.project, &r.fileA, &r.fileB, &r.coCommits, &r.commitsA, &r.commitsB); err != nil {
 			return nil, err
 		}
 		pairs = append(pairs, r)
@@ -271,15 +292,13 @@ func (sc *scope) queryGraphGitCoChangePairs(minCoCommits int) ([]gitCoChangePair
 	return pairs, rows.Err()
 }
 
-func scoreGraphGitCoChangePairs(pairs []gitCoChangePairRow, fileCommits map[gitCoChangeFileKey]int, minProb float64) []GraphGitCoChange {
+func scoreGraphGitCoChangePairs(pairs []gitCoChangeScoredRow, minProb float64) []GraphGitCoChange {
 	var out []GraphGitCoChange
 	for _, p := range pairs {
 		if isExcludedGraphCoChangePair(p.fileA, p.fileB) {
 			continue
 		}
-		ca := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileA}]
-		cb := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileB}]
-		prob := max(cochange.DirectionalProb(p.coCommits, ca), cochange.DirectionalProb(p.coCommits, cb))
+		prob := max(cochange.DirectionalProb(p.coCommits, p.commitsA), cochange.DirectionalProb(p.coCommits, p.commitsB))
 		if prob < minProb {
 			continue
 		}
@@ -287,8 +306,8 @@ func scoreGraphGitCoChangePairs(pairs []gitCoChangePairRow, fileCommits map[gitC
 			FileA:     printable(redact.Redact(p.fileA)),
 			FileB:     printable(redact.Redact(p.fileB)),
 			CoCommits: p.coCommits,
-			CommitsA:  ca,
-			CommitsB:  cb,
+			CommitsA:  p.commitsA,
+			CommitsB:  p.commitsB,
 			Prob:      symgraph.RoundSignal4(prob),
 		})
 	}

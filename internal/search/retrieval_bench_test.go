@@ -388,8 +388,8 @@ func TestRetrievalQualityAndTokenBudget(t *testing.T) {
 	mrr := sumRR / float64(len(cases))
 	savings := evalTokenSavings(totalASTBytes/4, totalGrepBytes/4)
 	p95 := evalP95Duration(durations)
-	t.Logf("BENCH SUMMARY (12 queries): Hit@5=%.3f (>=0.85) MRR=%.3f (>=0.70) TokenSavings=%.3f (>=0.60) WarmP95=%v (<100ms)",
-		hitRate, mrr, savings, p95.Round(time.Microsecond))
+	t.Logf("BENCH SUMMARY (12 queries): Hit@5=%.3f (>=0.85) MRR=%.3f (>=0.70) TokenSavings=%.3f (>=0.60) WarmP95=%v (<%v)",
+		hitRate, mrr, savings, p95.Round(time.Microsecond), retrievalBenchWarmP95Budget)
 
 	if hitRate < 0.85 {
 		t.Errorf("Hit@5 = %.3f, want >= 0.85", hitRate)
@@ -400,8 +400,8 @@ func TestRetrievalQualityAndTokenBudget(t *testing.T) {
 	if savings < 0.60 {
 		t.Errorf("TokenSavings = %.3f (ast=%dB vs grep=%dB), want >= 0.60", savings, totalASTBytes, totalGrepBytes)
 	}
-	if p95 >= 100*time.Millisecond {
-		t.Errorf("WarmP95Latency = %v, want < 100ms", p95)
+	if p95 >= retrievalBenchWarmP95Budget {
+		t.Errorf("WarmP95Latency = %v, want < %v", p95, retrievalBenchWarmP95Budget)
 	}
 }
 
