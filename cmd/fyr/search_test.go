@@ -17,6 +17,7 @@ import (
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 func TestReorderSearchFlags(t *testing.T) {
@@ -311,5 +312,30 @@ func TestSearchSourceNoSecretHits(t *testing.T) {
 			t.Fatalf("read %s: %v", name, err)
 		}
 		assertNoRedactionHits(t, "cmd/fyr/"+name, string(b))
+	}
+}
+
+func TestIsGraphSearchModeImpact(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		opts search.Options
+		want bool
+	}{
+		{"impact", search.Options{Impact: "internal/graph/build.go"}, true},
+		{"impact-diff-head", search.Options{ImpactDiff: "HEAD"}, true},
+		{"impact-diff-ref", search.Options{ImpactDiff: "main"}, true},
+		{"slice", search.Options{Slice: "Build"}, true},
+		{"affected", search.Options{Affected: "internal/graph/build.go"}, true},
+		{"map", search.Options{Map: true}, true},
+		{"fts-words", search.Options{Words: []string{"impact"}}, false},
+		{"refs", search.Options{Refs: "BUG-001"}, false},
+		{"open", search.Options{Open: true}, false},
+		{"empty", search.Options{}, false},
+	}
+	for _, tc := range cases {
+		if got := isGraphSearchMode(tc.opts); got != tc.want {
+			t.Errorf("isGraphSearchMode(%s) = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

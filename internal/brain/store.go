@@ -338,13 +338,13 @@ func ReprimeHookBounded(ctx context.Context, o Options, busyTimeoutMS int) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	memText := reprimeBoundedMemoryText(st.db, sc, top, o)
+	memText := reprimeBoundedMemoryText(ctx, st.db, sc, top, o)
 	plans := reprimeBoundedOpenPlans(ctx, st.db, sc)
 	return memText, plans, nil
 }
 
-func reprimeBoundedMemoryText(db *sql.DB, scope, top string, o Options) string {
-	recs, feedbacks, err := loadShowMemories(db, scope)
+func reprimeBoundedMemoryText(ctx context.Context, db *sql.DB, scope, top string, o Options) string {
+	recs, feedbacks, err := loadShowMemories(ctx, db, scope)
 	if err != nil {
 		return ""
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -265,17 +264,7 @@ func reprimeOpenPlansSection(bo brain.Options) string {
 	if err != nil || len(plans) == 0 {
 		return ""
 	}
-	lines := make([]string, 0, len(plans))
-	for _, p := range plans {
-		title := redact.Redact(strings.TrimSpace(p.Title))
-		ready := redact.Redact(summarizePlanReadyPhases(p.Body))
-		line := fmt.Sprintf("- %s: %s (%s)", p.ID, title, ready)
-		if active := summarizeActivePhaseAndNextBox(p.Body); active != "" {
-			line += " — " + active
-		}
-		lines = append(lines, line)
-	}
-	return "# Active Open Plans\n" + strings.Join(lines, "\n")
+	return formatReprimeOpenPlans(plans)
 }
 
 func summarizeActivePhaseAndNextBox(body string) string {

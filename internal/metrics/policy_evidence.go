@@ -134,9 +134,6 @@ func policyEvOpenPrimaryRO(home string) (*Store, func(), error) {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return nil, nil, fmt.Errorf("metrics: refusing non-regular or symlinked %s", dbPath)
 	}
-	if err := checkRegularMetricsReadOnly(dbPath); err != nil {
-		return nil, nil, err
-	}
 	if st, err := OpenReadOnlyBounded(dbPath, HookReadOnlyBusyTimeoutMS); err == nil {
 		return st, func() { _ = st.Close() }, nil
 	} else if errors.Is(err, ErrNewerSchema) {

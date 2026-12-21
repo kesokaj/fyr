@@ -259,11 +259,11 @@ func writeMDBrainHotspots(b *bytes.Buffer, p *Payload) {
 }
 
 func escapeMDInline(s string) string {
-	r := strings.NewReplacer("|", `\|`, "\n", " ", "\r", " ", "\t", " ")
+	r := strings.NewReplacer(`\`, `\\`, "|", `\|`, "\n", " ", "\r", " ", "\t", " ")
 	return strings.TrimSpace(r.Replace(s))
 }
 
 func escapeMDCode(s string) string {
-	r := strings.NewReplacer("`", "'", "|", `\|`, "\n", " ", "\r", " ", "\t", " ")
+	r := strings.NewReplacer(`\`, `\\`, "`", "'", "|", `\|`, "\n", " ", "\r", " ", "\t", " ")
 	return strings.TrimSpace(r.Replace(s))
 }

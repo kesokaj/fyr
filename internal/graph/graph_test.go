@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"go/parser"
 	"go/token"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -452,5 +453,118 @@ func TestGraphPackageDeps(t *testing.T) {
 		if pkg == "database/sql" || pkg == "modernc.org/sqlite" || strings.Contains(first, ".") {
 			t.Errorf("internal/graph transitively depends on forbidden package %q", pkg)
 		}
+	}
+}
+
+func TestMarkdownEscapeBackslashPipe(t *testing.T) {
+	t.Parallel()
+	inlineCases := []struct{ in, want string }{
+		{`a|b`, `a\|b`},
+		{`a\|b`, `a\\\|b`},
+		{`a\\|b`, `a\\\\\|b`},
+		{"a\\\n|b", `a\\ \|b`},
+	}
+	for _, tc := range inlineCases {
+		if got := escapeMDInline(tc.in); got != tc.want {
+			t.Errorf("escapeMDInline(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	codeCases := []struct{ in, want string }{
+		{`a\|b`, `a\\\|b`},
+		{"a`\\|b", `a'\\\|b`},
+		{`dir\file|name`, `dir\\file\|name`},
+	}
+	for _, tc := range codeCases {
+		if got := escapeMDCode(tc.in); got != tc.want {
+			t.Errorf("escapeMDCode(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	p := Build(Input{
+		RepoName: `repo\|name`,
+		Packages: []PackageInput{{Path: "api", FileCount: 1}},
+		Files:    []FileInput{{Path: `api\users|v1.go`, Pkg: "api", PkgIdx: 0}},
+		Boundaries: []BoundaryInput{{
+			Kind: `route\|k`, Name: `GET:/a\|b`, FromPath: `web\c|d.ts`,
+			ToPath: `api\users|v1.go`, EdgeKind: `ref\|edge`, Weight: 0.9,
+		}},
+		GitCoChange: []GitCoChangeInput{{
+			FileA: `api\users|v1.go`, FileB: `docs\a|b.md`, CoCommits: 3, Prob: 0.75,
+		}},
+	})
+	var md bytes.Buffer
+	if err := RenderMarkdown(&md, p); err != nil {
+		t.Fatalf("RenderMarkdown: %v", err)
+	}
+	out := md.String()
+	for _, want := range []string{
+		`| route\\\|k | ` + "`GET:/a\\\\\\|b`" + ` | ` + "`api\\\\users\\|v1.go`" + ` | ` + "`web\\\\c\\|d.ts`" + ` | ref\\\|edge | 0.90 |`,
+		`| ` + "`api\\\\users\\|v1.go`" + ` | ` + "`docs\\\\a\\|b.md`" + ` | 3 | 0.75 |`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("RenderMarkdown missing escaped table row %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGraphBuildNaNSafeSort(t *testing.T) {
+	t.Parallel()
+	nan := math.NaN()
+
+	// Direct comparator checks: finite always ranks before NaN, and NaN == NaN falls through to tie-breakers.
+	bFin := BoundaryInput{Kind: "route", Name: "/x", FromPath: "c.go", ToPath: "b.go", EdgeKind: "ref", Weight: 0.0}
+	bNaN1 := BoundaryInput{Kind: "route", Name: "/x", FromPath: "c.go", ToPath: "a.go", EdgeKind: "ref", Weight: nan}
+	bNaN2 := BoundaryInput{Kind: "route", Name: "/x", FromPath: "c.go", ToPath: "b.go", EdgeKind: "ref", Weight: nan}
+	if !graphBoundaryBefore(bFin, bNaN1) || graphBoundaryBefore(bNaN1, bFin) {
+		t.Fatalf("graphBoundaryBefore finite vs NaN broke antisymmetry")
+	}
+	if !graphBoundaryBefore(bNaN1, bNaN2) || graphBoundaryBefore(bNaN2, bNaN1) {
+		t.Fatalf("graphBoundaryBefore NaN vs NaN failed ToPath tie-breaker")
+	}
+
+	gFin := GitCoChangeInput{FileA: "a.go", FileB: "z.go", CoCommits: 1, Prob: 0.0}
+	gNaN1 := GitCoChangeInput{FileA: "a.go", FileB: "b.go", CoCommits: 5, Prob: nan}
+	gNaN2 := GitCoChangeInput{FileA: "a.go", FileB: "b.go", CoCommits: 2, Prob: nan}
+	if !graphGitCoChangeBefore(gFin, gNaN1) || graphGitCoChangeBefore(gNaN1, gFin) {
+		t.Fatalf("graphGitCoChangeBefore finite vs NaN broke antisymmetry")
+	}
+	if !graphGitCoChangeBefore(gNaN1, gNaN2) || graphGitCoChangeBefore(gNaN2, gNaN1) {
+		t.Fatalf("graphGitCoChangeBefore NaN vs NaN failed CoCommits tie-breaker")
+	}
+
+	// Build dedupe and sort must be deterministic regardless of whether NaN arrives first or last.
+	p1 := Build(Input{
+		Boundaries: []BoundaryInput{
+			{Kind: "route", Name: "/a", FromPath: "f1", ToPath: "t1", EdgeKind: "ref", Weight: nan},
+			{Kind: "route", Name: "/a", FromPath: "f1", ToPath: "t1", EdgeKind: "ref", Weight: 0.8},
+			{Kind: "route", Name: "/a", FromPath: "f2", ToPath: "t2", EdgeKind: "ref", Weight: nan},
+		},
+		GitCoChange: []GitCoChangeInput{
+			{FileA: "a.go", FileB: "b.go", CoCommits: 2, Prob: nan},
+			{FileA: "b.go", FileB: "a.go", CoCommits: 1, Prob: 0.7},
+			{FileA: "c.go", FileB: "d.go", CoCommits: 3, Prob: nan},
+		},
+	})
+	p2 := Build(Input{
+		Boundaries: []BoundaryInput{
+			{Kind: "route", Name: "/a", FromPath: "f2", ToPath: "t2", EdgeKind: "ref", Weight: nan},
+			{Kind: "route", Name: "/a", FromPath: "f1", ToPath: "t1", EdgeKind: "ref", Weight: 0.8},
+			{Kind: "route", Name: "/a", FromPath: "f1", ToPath: "t1", EdgeKind: "ref", Weight: nan},
+		},
+		GitCoChange: []GitCoChangeInput{
+			{FileA: "c.go", FileB: "d.go", CoCommits: 3, Prob: nan},
+			{FileA: "b.go", FileB: "a.go", CoCommits: 1, Prob: 0.7},
+			{FileA: "a.go", FileB: "b.go", CoCommits: 2, Prob: nan},
+		},
+	})
+	if !reflect.DeepEqual(p1.Boundaries, p2.Boundaries) || len(p1.Boundaries) != 2 || p1.Boundaries[0].Weight != 0.8 {
+		t.Fatalf("Boundaries order/dedupe mismatch:\np1=%+v\np2=%+v", p1.Boundaries, p2.Boundaries)
+	}
+	if !reflect.DeepEqual(p1.GitCoChange, p2.GitCoChange) || len(p1.GitCoChange) != 2 || p1.GitCoChange[0].Prob != 0.7 {
+		t.Fatalf("GitCoChange order/dedupe mismatch:\np1=%+v\np2=%+v", p1.GitCoChange, p2.GitCoChange)
+	}
+	var js bytes.Buffer
+	if err := RenderJSON(&js, p1); err != nil {
+		t.Fatalf("RenderJSON after NaN sanitization failed: %v", err)
 	}
 }

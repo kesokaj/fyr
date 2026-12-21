@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"path"
 	"sort"
 	"strings"
@@ -87,7 +88,7 @@ func normalizeGraphBoundaries(in []BoundaryInput) []BoundaryInput {
 			continue
 		}
 		k := bKey{b.Kind, b.Name, b.FromPath, b.ToPath, b.EdgeKind}
-		if cur, exists := best[k]; !exists || b.Weight > cur.Weight {
+		if cur, exists := best[k]; !exists || compareFloatDesc(b.Weight, cur.Weight) < 0 {
 			best[k] = b
 		}
 	}
@@ -108,6 +109,9 @@ func cleanGraphBoundary(b BoundaryInput) (BoundaryInput, bool) {
 	b.FromPath = strings.TrimSpace(b.FromPath)
 	b.ToPath = strings.TrimSpace(b.ToPath)
 	b.EdgeKind = strings.TrimSpace(b.EdgeKind)
+	if math.IsNaN(b.Weight) {
+		b.Weight = 0
+	}
 	ok := b.Kind != "" && b.Name != "" && b.FromPath != "" && b.ToPath != ""
 	return b, ok
 }
@@ -119,8 +123,8 @@ func graphBoundaryBefore(a, b BoundaryInput) bool {
 	if a.Name != b.Name {
 		return a.Name < b.Name
 	}
-	if a.Weight != b.Weight {
-		return a.Weight > b.Weight
+	if cmp := compareFloatDesc(a.Weight, b.Weight); cmp != 0 {
+		return cmp < 0
 	}
 	if a.ToPath != b.ToPath {
 		return a.ToPath < b.ToPath
@@ -167,12 +171,15 @@ func cleanGraphGitCoChange(g GitCoChangeInput) (GitCoChangeInput, bool) {
 		g.CommitsA, g.CommitsB = g.CommitsB, g.CommitsA
 	}
 	g.FileA, g.FileB = a, b
+	if math.IsNaN(g.Prob) {
+		g.Prob = 0
+	}
 	return g, true
 }
 
 func graphGitCoChangeBefore(a, b GitCoChangeInput) bool {
-	if a.Prob != b.Prob {
-		return a.Prob > b.Prob
+	if cmp := compareFloatDesc(a.Prob, b.Prob); cmp != 0 {
+		return cmp < 0
 	}
 	if a.CoCommits != b.CoCommits {
 		return a.CoCommits > b.CoCommits
@@ -181,6 +188,24 @@ func graphGitCoChangeBefore(a, b GitCoChangeInput) bool {
 		return a.FileA < b.FileA
 	}
 	return a.FileB < b.FileB
+}
+
+func compareFloatDesc(a, b float64) int {
+	aNaN, bNaN := math.IsNaN(a), math.IsNaN(b)
+	switch {
+	case aNaN && bNaN:
+		return 0
+	case aNaN:
+		return 1
+	case bNaN:
+		return -1
+	case a > b:
+		return -1
+	case a < b:
+		return 1
+	default:
+		return 0
+	}
 }
 
 func buildSnapshotMeta(repo string, palette []string, layerColors map[string]string, pkgs []PackageNode, files []FileNode, syms []SymbolNode, pkgEdges, fileEdges, symEdges [][5]int, cycles [][]int, hidden []HiddenCouplingTuple) Meta {

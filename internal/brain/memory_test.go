@@ -1,11 +1,15 @@
 package brain
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 func TestMemoryPartsAndGlobalScope(t *testing.T) {
@@ -225,5 +229,51 @@ func TestIsValidMemorySlug(t *testing.T) {
 		if got := IsValidMemorySlug(tc.slug); got != tc.want {
 			t.Errorf("IsValidMemorySlug(%q) = %v, want %v", tc.slug, got, tc.want)
 		}
+	}
+}
+
+func TestLoadShowMemoriesContextCancel(t *testing.T) {
+	t.Parallel()
+	dir := repo(t)
+	home := t.TempDir()
+	o := opts(dir, home)
+
+	if _, err := MemoryAdd(o, MemoryEntry{
+		Type:        "semantic",
+		Name:        "ctx-cancel-card",
+		Description: "Verify context cancellation",
+	}, strings.NewReader("Body text.")); err != nil {
+		t.Fatalf("MemoryAdd: %v", err)
+	}
+	sc, top, err := trail.Roots(dir)
+	if err != nil {
+		t.Fatalf("trail.Roots: %v", err)
+	}
+	st, _, err := openStoreReadOnlyBounded(home, HookReadOnlyBusyTimeoutMS)
+	if err != nil {
+		t.Fatalf("openStoreReadOnlyBounded: %v", err)
+	}
+	defer st.close()
+
+	// Active context must succeed.
+	recs, _, err := loadShowMemories(context.Background(), st.db, sc)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("loadShowMemories(active) = (%d recs, %v), want 1 rec and nil err", len(recs), err)
+	}
+	if got := reprimeBoundedMemoryText(context.Background(), st.db, sc, top, o); !strings.Contains(got, "Verify context cancellation") {
+		t.Fatalf("reprimeBoundedMemoryText(active) = %q, want seeded memory", got)
+	}
+
+	// Pre-canceled context must fail with context.Canceled and return empty reprime text.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := loadShowMemories(canceled, st.db, sc); !errors.Is(err, context.Canceled) {
+		t.Fatalf("loadShowMemories(canceled) err = %v, want context.Canceled", err)
+	}
+	if got := reprimeBoundedMemoryText(canceled, st.db, sc, top, o); got != "" {
+		t.Fatalf("reprimeBoundedMemoryText(canceled) = %q, want empty", got)
+	}
+	if _, _, err := ReprimeHookBounded(canceled, o, HookReadOnlyBusyTimeoutMS); !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReprimeHookBounded(canceled) err = %v, want context.Canceled", err)
 	}
 }

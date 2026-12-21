@@ -72,7 +72,7 @@ func loadActiveMemories(o Options, showOpts MemoryShowOptions) ([]scoredMemory, 
 		return nil, err
 	}
 	defer s.close()
-	recs, feedbacks, err := loadShowMemories(s.st.db, s.scope)
+	recs, feedbacks, err := loadShowMemories(context.Background(), s.st.db, s.scope)
 	if err != nil {
 		return nil, err
 	}
@@ -131,8 +131,11 @@ func sortScoredMemories(mems []scoredMemory) {
 	})
 }
 
-func loadShowMemories(db *sql.DB, scope string) ([]Record, []Record, error) {
-	rows, err := db.Query(`SELECT `+recordCols+` FROM records WHERE (scope = ? OR scope = '') AND kind = 'memory' AND status = 'closed' ORDER BY id`, scope)
+func loadShowMemories(ctx context.Context, db *sql.DB, scope string) ([]Record, []Record, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+recordCols+` FROM records WHERE (scope = ? OR scope = '') AND kind = 'memory' AND status = 'closed' ORDER BY id`, scope)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -141,7 +144,7 @@ func loadShowMemories(db *sql.DB, scope string) ([]Record, []Record, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	feedbacks, err := queryFeedbacksDB(db, scope)
+	feedbacks, err := queryFeedbacksDBCtx(ctx, db, scope)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -160,13 +163,20 @@ func feedbackQueryVer(ver int, scope string) (string, []any) {
 	return q + ` AND project = ''`, nil
 }
 
-func queryFeedbacksDB(db *sql.DB, scope string) ([]Record, error) {
-	return queryFeedbacksDBVer(db, len(migrations), scope)
+func queryFeedbacksDBCtx(ctx context.Context, db *sql.DB, scope string) ([]Record, error) {
+	return queryFeedbacksDBVerCtx(ctx, db, len(migrations), scope)
 }
 
 func queryFeedbacksDBVer(db *sql.DB, ver int, scope string) ([]Record, error) {
+	return queryFeedbacksDBVerCtx(context.Background(), db, ver, scope)
+}
+
+func queryFeedbacksDBVerCtx(ctx context.Context, db *sql.DB, ver int, scope string) ([]Record, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	q, args := feedbackQueryVer(ver, scope)
-	rows, err := db.Query(q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

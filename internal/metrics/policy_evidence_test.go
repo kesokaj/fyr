@@ -241,6 +241,25 @@ func TestLoadPolicyEvidenceROReadOnlyAndSymlinkRefusal(t *testing.T) {
 		t.Fatalf("symlink metrics.db err = %v, want symlink refusal", err)
 	}
 
+	// 2b. Symlinked metrics.db-wal companion -> fail closed error (never falls through to open).
+	walSymHome := t.TempDir()
+	ws, err := Open(Path(walSymHome))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.Close()
+	walTarget := filepath.Join(t.TempDir(), "evil-wal")
+	if err := os.WriteFile(walTarget, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(Path(walSymHome) + "-wal")
+	if err := os.Symlink(walTarget, Path(walSymHome)+"-wal"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPolicyEvidenceRO(walSymHome, now.AddDate(0, 0, -7), now); err == nil {
+		t.Fatal("symlink metrics.db-wal succeeded, want fail-closed error")
+	}
+
 	// 3. Regular metrics.db -> untouched checksum + PolicySuggestPointer works read-only.
 	dbBytesBefore, err := os.ReadFile(Path(targetHome))
 	if err != nil {
