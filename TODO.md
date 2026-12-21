@@ -12,6 +12,12 @@
 
 ## Backlog
 
+- 2026-12-21 · Clean up v11.11.0 shard 1 low nits: backslash-before-pipe escaping in `internal/graph/markdown.go`, `NaN`-safe sort guards in `internal/graph/build.go`, redundant read-only check in `internal/metrics/policy_evidence.go`, and `ctx` on `loadShowMemories` in `internal/brain/store.go` (`REVIEW-2026-12-21-0945-release-v11-11-0`, `REVIEW-2026-12-21-1148-release-v11-11-0`)
+- 2026-12-21 · Clean up v11.11.0 shard 3 low nits in `cmd/fyr/verb_search_memory.go`: include `Impact`/`ImpactDiff` in `isGraphSearchMode` and deduplicate `formatReprimeOpenPlans` with `reprimeOpenPlansSection` (`REVIEW-2026-12-21-0945-release-v11-11-0`, `REVIEW-2026-12-21-1148-release-v11-11-0`)
+- 2026-12-21 · Clean up v11.11.0 shard 5 low nits in `internal/symgraph/`: leading non-path OpenAPI `x-*` key under `paths:` in `boundary_docs.go`, whitespace-only target usage error in `impact_query.go`, and checked `db.Exec` in `boundary_test.go` (`REVIEW-2026-12-21-0945-release-v11-11-0`, `REVIEW-2026-12-21-1148-release-v11-11-0`)
+- 2026-12-21 · Clean up v11.11.0 shard 6 low nits in `internal/search/`: pre-filter `LIMIT` and empty-slice guard in `co_activity_hints.go`/`export.go`, fail-open comment in `reconcile.go`, whitespace `--impact-diff` validation in `search.go`, and `ctx` propagation in `RefreshRegisteredProjects` (`REVIEW-2026-12-21-0945-release-v11-11-0`, `REVIEW-2026-12-21-1148-release-v11-11-0`)
+- 2026-12-21 · Sync v11.11.0 advisory doc labels: update `LoadGraphSnapshot` -> `LoadGraphSnapshotWithExtras` and cite `hook_impact_query.go` in `features/hooks-and-ast-graph.md`, and add `TestPreToolImpactCrossPackageGoCallers`/`TestHookImpactBudgetOptionsPropagation` to `SPEC-fyr-pre-hook-coordinator` (`REVIEW-2026-12-21-0945-release-v11-11-0`, `REVIEW-2026-12-21-1037-review-dd20f13f-4fa7d6f1-code-docs`, `REVIEW-2026-12-21-1148-release-v11-11-0`)
+
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
