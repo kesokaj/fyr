@@ -8,13 +8,13 @@
 
 ## Now
 
-Wave 3 (Phases 3A–3B parallel) — `PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`: Execute harness agents/skills/init `DREAM.md` assets (P04, P23-narrow, P30) and living docs parity (B5, B7, P07, `DREAM.md`) via `/fyr-swarm`
-- [ ] Phase 3A — Harness agents, skills, and `fyr-init-project` `DREAM.md` assets (P04 + P23-narrow + P30 + `DREAM.md` harness)
-- [ ] Phase 3B — Living docs parity for B5, B7, P07, and `DREAM.md`
+Wave 4 (Phase 4) — `PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`: Coordinator closing: specs, proposal closeout, empty `TODO.md`, E2E, review, and handoff
+- [ ] Sync `SPEC-fyr-{pre-hook-coordinator,docs-harness,metrics,ast-retrieval,record}` in `brain.db` (B5, B7, `DREAM.md`), bind new `PRD.md` `enforced by:` test names, update `skills/fyr-release/references/verification-and-gates.md:11,12,20`, and mark completed proposals (`P04`, `P05`, `P07`, `P11`, `P15`, `P23`, `P27`, `P30`) `applied:<sha>` in `brain.db`
+- [ ] Run `fyr record sync-todo` (updates `DREAM.md` to `0` proposals and strips legacy `## Auto / Proposals` from `TODO.md`) and clear all `8` completed Backlog items from `TODO.md`
+- [ ] Run live E2E criteria 1–3 (`DREAM.md` legacy migration + symlink refusal in `.agents/scratch/e2e-dream`), solo-CPU `fyr verify --home .agents/scratch/verify-check-home`, and closing bundled `reviewer` (`--code --docs`) + `security` review
+- [ ] Checkpoint — plan closed, `TODO.md` empty, commits pushed on `main`, and `/fyr-handoff` stored
 
 ## Next
-
-- Wave 4 (Phase 4) — Coordinator closing: specs, proposal closeout, empty `TODO.md`, live E2E, `fyr verify`, review/security, and handoff (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
 
 ## Backlog
 
