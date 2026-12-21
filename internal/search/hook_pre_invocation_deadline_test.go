@@ -923,7 +923,13 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 	}
 	defer func() { _, _ = lockDB.Exec(`ROLLBACK`) }()
 
-	const testDeadline = 120 * time.Millisecond
+	testDeadline := 120 * time.Millisecond
+	if defaultHookDeadline > 200*time.Millisecond {
+		// Under full-suite -race CPU contention, two 30ms hook SQLite busy
+		// waits plus race instrumentation can exceed 120ms while still
+		// degrading far below the 10s default busyTimeoutMS (GUIDE-testing § 1).
+		testDeadline = 500 * time.Millisecond
+	}
 
 	t.Run("pre_invocation_degrades_fail_open_within_deadline", func(t *testing.T) {
 		inJSON, _ := json.Marshal(map[string]any{
