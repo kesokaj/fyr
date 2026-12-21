@@ -4,6 +4,8 @@
 
 ## 2026-12-21
 
+- 18:38 · [proposal] applied:23dc499c: Inject untruncated shard file counts and unexamined-schema fields into release_gate.py prompts (PROPOSAL-2026-12-20-0317-auto-harness-inject-untruncated-shard-file-count)
+- 18:38 · [proposal] rejected: Unify CLI verb and flag metadata in a shared internal registry package (PROPOSAL-2026-12-20-0614-auto-project-unify-cli-verb-and-flag-metadata-in)
 - 17:52 · [proposal] rejected: CLI JSON preflight errors and Printable lines (PROPOSAL-2026-12-20-0106-dream-project-cli-json-preflight-errors-and-prin)
 - 17:52 · [proposal] rejected: fyr gc run lacks --producer filtering; isolate live gc smoke tests (PROPOSAL-2026-12-21-0007-dream-project-fyr-gc-run-lacks-producer-filterin)
 - 17:52 · [proposal] rejected: model-policy-hook-and-workflow-invariants (PROPOSAL-2026-12-21-0106-dream-project-model-policy-hook-and-workflow-inv)

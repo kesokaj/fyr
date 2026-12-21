@@ -8,7 +8,17 @@
 
 ## Now
 
+Wave 1 (Phases 1A–1D parallel) — `PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`: Execute B1–B4, B6, B8, P05, P15-narrow, and P27 via `/fyr-swarm`
+- [ ] Phase 1A — Boundary & drift hardening (B3 + B6)
+- [ ] Phase 1B — Qualified Go symbols, search nits, and `-race` bench budget (B4 + B8 + P05)
+- [ ] Phase 1C — Pre-snapshot binary sniff and dream `ETXTBSY` fix (P15-narrow + P27)
+- [ ] Phase 1D — v11.11.0 graph, metrics, brain, and CLI nits (B1 + B2)
+
 ## Next
+
+- Wave 2 (Phases 2A–2C) — `DREAM.md` proposal projection core, P11 `$HOME` transcript scoping, and P07 judge `>96 KiB` preflight + sandbox filter (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
+- Wave 3 (Phases 3A–3B) — Harness agents/skills/init `DREAM.md` assets (P04, P23-narrow, P30) and living docs parity (B5, B7, P07, `DREAM.md`) (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
+- Wave 4 (Phase 4) — Coordinator closing: specs, proposal closeout, empty `TODO.md`, live E2E, `fyr verify`, review/security, and handoff (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
 
 ## Backlog
 
@@ -28,10 +38,8 @@
 - 2026-12-21 · [harness/proposal] Separate negative judge smoke checks and oversized-diff preflights from F.judge_failed (PROPOSAL-2026-12-21-0118-auto-harness-separate-negative-judge-smoke-check)
 - 2026-12-21 · [harness/proposal] Block single-agent reviewer APPROVE when --docs hunks are unexamined or range is unpinned (PROPOSAL-2026-12-21-0118-auto-harness-block-single-agent-reviewer-approve)
 - 2026-12-20 · [harness/proposal] Scope $HOME-rooted remote-control transcripts to explicit Project kickoff targets (PROPOSAL-2026-12-20-0815-auto-harness-scope-home-rooted-remote-control-tr)
-- 2026-12-20 · [project/proposal] Unify CLI verb and flag metadata in a shared internal registry package (PROPOSAL-2026-12-20-0614-auto-project-unify-cli-verb-and-flag-metadata-in)
 - 2026-12-20 · [project/proposal] Sniff binary prefixes before size cutoffs in PreToolRead and expand test templates (PROPOSAL-2026-12-20-0614-auto-project-sniff-binary-prefixes-before-size-c)
 - 2026-12-20 · [harness/procedure] Read branch-diff review files from the target git ref instead of main checkout (PROPOSAL-2026-12-20-0502-dream-harness-read-branch-diff-review-files-from)
 - 2026-12-20 · [project/proposal] Eliminate intermittent Linux ETXTBSY fork/exec race in internal/dream/call_test.go (PROPOSAL-2026-12-20-0317-auto-project-eliminate-intermittent-linux-etxtbs)
-- 2026-12-20 · [harness/proposal] Inject untruncated shard file counts and unexamined-schema fields into release_gate.py prompts (PROPOSAL-2026-12-20-0317-auto-harness-inject-untruncated-shard-file-count)
 - 2026-12-20 · [harness/proposal] Codify POSIX set -C noclobber locks over mkdir mutexes in skills/bash for rust-coreutils (PROPOSAL-2026-12-20-0317-auto-harness-codify-posix-set-c-noclobber-locks)
 <!-- fyr:auto-proposals:end -->
