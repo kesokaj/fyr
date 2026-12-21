@@ -8,14 +8,12 @@
 
 ## Now
 
-Wave 2 (Phases 2A–2C parallel) — `PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`: Execute `DREAM.md` proposal projection core, P11 `$HOME` transcript scoping, and P07 judge `>96 KiB` preflight + sandbox filter via `/fyr-swarm`
-- [ ] Phase 2A — `DREAM.md` proposal projection core (trail, brain, dream, check, CLI + `docs/cli-reference.md`)
-- [ ] Phase 2B — Scope `$HOME`-rooted remote-control transcripts (P11-narrow)
-- [ ] Phase 2C — Judge `>96 KiB` preflight and smoke verdict hygiene (P07-narrow)
+Wave 3 (Phases 3A–3B parallel) — `PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`: Execute harness agents/skills/init `DREAM.md` assets (P04, P23-narrow, P30) and living docs parity (B5, B7, P07, `DREAM.md`) via `/fyr-swarm`
+- [ ] Phase 3A — Harness agents, skills, and `fyr-init-project` `DREAM.md` assets (P04 + P23-narrow + P30 + `DREAM.md` harness)
+- [ ] Phase 3B — Living docs parity for B5, B7, P07, and `DREAM.md`
 
 ## Next
 
-- Wave 3 (Phases 3A–3B) — Harness agents/skills/init `DREAM.md` assets (P04, P23-narrow, P30) and living docs parity (B5, B7, P07, `DREAM.md`) (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
 - Wave 4 (Phase 4) — Coordinator closing: specs, proposal closeout, empty `TODO.md`, live E2E, `fyr verify`, review/security, and handoff (`PLAN-2026-12-21-1814-plan-final-todo-zero-dream-md-proposal-split-202`)
 
 ## Backlog
