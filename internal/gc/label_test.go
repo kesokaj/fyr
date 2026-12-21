@@ -504,3 +504,42 @@ func TestGCMarkFilePreserveKeepAndPinnedAbsError(t *testing.T) {
 		t.Fatal("gcPinnedInScratchManifestWith(abs error) = false, want fail-closed true")
 	}
 }
+
+func TestProtectedScratchBase(t *testing.T) {
+	t.Parallel()
+	protected := []string{
+		"index.lock",
+		"index-hook.stamp",
+		"search.db",
+		"search.db-wal",
+		"search.db-shm",
+		"verify.stamp",
+		"intent.stamp",
+		"intent-check.stamp",
+		"no-hooks",
+		"no-gc",
+		"release.lock",
+		"verify.lock",
+		ManifestFile,
+		ManifestLockFile,
+		DirMarkerFile,
+		KeepFile,
+		"artifact.fyr-keep",
+	}
+	for _, name := range protected {
+		if !IsProtectedScratchBase(name) {
+			t.Errorf("IsProtectedScratchBase(%q) = false, want true", name)
+		}
+	}
+	unprotected := []string{
+		"plan-draft.md",
+		"index.lock.bak",
+		"index-hook.stamp.tmp",
+		"random.log",
+	}
+	for _, name := range unprotected {
+		if IsProtectedScratchBase(name) {
+			t.Errorf("IsProtectedScratchBase(%q) = true, want false", name)
+		}
+	}
+}

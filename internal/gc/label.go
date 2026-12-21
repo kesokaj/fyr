@@ -540,6 +540,7 @@ func IsProtectedScratchBase(name string) bool {
 	}
 	switch name {
 	case ".gitkeep", "verify.stamp", "intent.stamp", "intent-check.stamp",
+		"index.lock", "index-hook.stamp",
 		"no-hooks", "no-gc", "coordinator-only", "release.lock",
 		"preflight.lock", "verify.lock", ManifestFile, ManifestLockFile, DirMarkerFile, KeepFile:
 		return true

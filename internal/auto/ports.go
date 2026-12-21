@@ -1,6 +1,7 @@
 package auto
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -57,6 +58,7 @@ type Ports struct {
 	CapsuleDeps          func(sliceSession, preseedSession string) isolate.CapsuleDeps
 	ReadAgyConversations func(home, root string, since, cutoff time.Time) ([]AgyConversation, error)
 	NewFence             func(texts ...string) func(name, who, body string) string
+	IndexRefresh         func(ctx context.Context) error
 }
 
 // defaultPorts is zero in production (cmd/fyr wires Options.Ports explicitly);
@@ -94,6 +96,9 @@ func (o Options) resolvedPorts() Ports {
 	}
 	if p.NewFence == nil {
 		p.NewFence = defaultPorts.NewFence
+	}
+	if p.IndexRefresh == nil {
+		p.IndexRefresh = defaultPorts.IndexRefresh
 	}
 	return p
 }

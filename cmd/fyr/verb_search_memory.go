@@ -8,14 +8,18 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
 )
@@ -229,7 +233,7 @@ func registerSearchFlags(c *runtimeCtx) {
 
 // indexOpts holds parsed flags for `fyr index`.
 type indexOpts struct {
-	global, rebuild, register, jsonOut bool
+	global, rebuild, register, fromHook, jsonOut bool
 }
 
 func indexOptsOf(c *runtimeCtx) *indexOpts {
@@ -257,7 +261,42 @@ func registerIndexFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.global, "global", false, "the global search index, ~/.config/fyr/search.db, instead of this checkout's")
 	c.fs.BoolVar(&o.rebuild, "rebuild", false, "delete the index and build it again")
 	c.fs.BoolVar(&o.register, "register", false, "register this checkout (the operator's consent, ADR-068) so cross-project readers take it (fyr search --global, fyr record import --global, and the metrics attribution join) once it has records in brain.db or .agents/trail.jsonl, then index it")
+	c.fs.BoolVar(&o.fromHook, "from-hook", false, "fail-open, flock-locked, 30s-debounced refresh for lifecycle hooks")
 	c.fs.BoolVar(&o.jsonOut, "json", false, "print the result as JSON")
+}
+
+// indexSpawnDetached starts a detached `fyr index --from-hook` child; replaced
+// in cmd/fyr/testmain_test.go so hook tests never spawn the test binary.
+var indexSpawnDetached = cliIndexDefaultSpawnDetached
+
+func cliIndexDefaultSpawnDetached(home, root string) error {
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return cliIndexSpawnCmd(self, home, root).Start()
+}
+
+func cliIndexSpawnCmd(self, home, root string) *exec.Cmd {
+	args := []string{"index", "--from-hook", "--home", home}
+	if strings.TrimSpace(root) != "" {
+		args = append(args, "--dir", root)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Env = append(os.Environ(), harness.ChildEnv+"=1")
+	return cmd
+}
+
+func triggerHookIndexSpawn(ctx context.Context, home, root string, now time.Time) {
+	if (ctx != nil && ctx.Err() != nil) || strings.TrimSpace(home) == "" || strings.TrimSpace(root) == "" {
+		return
+	}
+	if !search.ShouldSpawnIndexFromHook(home, root, now) {
+		return
+	}
+	// Fail-open: hooks must never block or fail if detached index spawn fails.
+	_ = indexSpawnDetached(home, root)
 }
 
 // runIndexVerb serves `index`; it needs no harness tree, and a release-binary
@@ -268,6 +307,12 @@ func runIndexVerb(c *runtimeCtx) error {
 		return err
 	}
 	opts := indexOptsOf(c)
+	if opts.fromHook {
+		if opts.global || opts.rebuild || opts.register {
+			return usageErr(c.out, "index", "fyr index: --from-hook cannot be combined with --global, --rebuild or --register")
+		}
+		return runIndexFromHook(c, wd, opts.jsonOut)
+	}
 	o := search.Options{Dir: wd, Home: c.home, Global: opts.global, Rebuild: opts.rebuild}
 	if opts.register {
 		return runRegister(c, o)
@@ -278,6 +323,29 @@ func runIndexVerb(c *runtimeCtx) error {
 		return exitCode(2)
 	}
 	return err
+}
+
+func runIndexFromHook(c *runtimeCtx, wd string, jsonOut bool) error {
+	var buf bytes.Buffer
+	ran, err := search.IndexFromHook(search.Options{Dir: wd, Home: c.home}, &buf)
+	if err != nil {
+		if jsonOut {
+			return writeVerbJSON(c.out, map[string]any{
+				"ok": false, "from_hook": true, "skipped": false, "dir": wd,
+				"error": search.Printable(err.Error()), "output": "",
+			})
+		}
+		return nil
+	}
+	if jsonOut {
+		return writeVerbJSON(c.out, map[string]any{
+			"ok": true, "from_hook": true, "skipped": !ran, "dir": wd, "output": buf.String(),
+		})
+	}
+	if ran {
+		_, _ = io.WriteString(c.out, buf.String())
+	}
+	return nil
 }
 
 func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Options {
@@ -297,6 +365,8 @@ func buildSearchOptions(c *runtimeCtx, wd string, o search.Options) search.Optio
 	o.SkillCatalog = makeSkillCatalog()
 	o.SessionStartRetention = sessionStartRetention
 	o.SessionStartGC = sessionStartGC
+	o.SessionStartIndex = triggerHookIndexSpawn
+	o.StopIndex = triggerHookIndexSpawn
 	return o
 }
 

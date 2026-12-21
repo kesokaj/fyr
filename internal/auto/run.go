@@ -149,6 +149,7 @@ func (o Options) finishSweep(ctx context.Context, c Config, st State, now time.T
 	r.recordSweepRun(now, preFailed, say)
 	o.runDailyReport(say)
 	o.runDailyGC(now, say)
+	o.runIndexRefresh(ctx, say)
 	if err := r.exit(); err != nil {
 		return err
 	}
@@ -173,6 +174,22 @@ func (o Options) runDailyGC(now time.Time, say func(string)) {
 	}
 	if err := o.GC(now); err != nil {
 		say("gc: " + oneLine(err.Error()))
+	}
+}
+
+func (o Options) runIndexRefresh(ctx context.Context, say func(string)) {
+	if o.DryRun {
+		return
+	}
+	fn := o.resolvedPorts().IndexRefresh
+	if fn == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := fn(ctx); err != nil {
+		say("index: " + oneLine(err.Error()))
 	}
 }
 

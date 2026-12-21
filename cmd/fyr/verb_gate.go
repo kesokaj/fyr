@@ -109,6 +109,9 @@ func runVerify(c *runtimeCtx) error {
 	}
 	o := gateOptsOf(c)
 	rep, err := gate.Verify(context.Background(), gate.VerifyOptions{Dir: wd, Home: c.home, Vocab: vocabulary(), Timeout: o.timeout, TestCmd: o.testCmd})
+	if err == nil && rep.OK {
+		search.RefreshIndexCleanTree(wd, c.home)
+	}
 	return emitGateOutcome(c, rep, len(rep.Steps) > 0 || err == nil, err, printVerifyText)
 }
 
@@ -253,6 +256,7 @@ func runClose(c *runtimeCtx) error {
 	if err := cliTodoSyncAfterClose(c, wd, rep); err != nil {
 		fmt.Fprintln(stderr, search.Printable("fyr "+c.cmd+": warning: "+err.Error()))
 	}
+	search.RefreshIndexCleanTree(wd, c.home)
 	if o.jsonOut {
 		return writeJSONLine(c.out, rep)
 	}
@@ -400,10 +404,7 @@ func shortHash(s string, n int) string {
 	if n <= 0 {
 		return ""
 	}
-	if len(s) <= n {
-		return s
-	}
-	return s[:n]
+	return s[:min(len(s), n)]
 }
 
 func printVerifyText(w io.Writer, rep gate.VerifyReport) {

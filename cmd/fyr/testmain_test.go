@@ -31,8 +31,10 @@ func TestMain(m *testing.M) {
 	if tmp, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		os.Setenv("TMPDIR", tmp)
 	}
-	// Prevent SessionStart tests from spawning the go test binary itself via
-	// cliGCDefaultSpawnDetached; GC hook tests install their own spy seam.
+	// Prevent SessionStart/Stop tests from spawning the go test binary itself via
+	// cliGCDefaultSpawnDetached or cliIndexDefaultSpawnDetached; hook tests install
+	// their own spy seams.
 	gcSpawnDetached = func(string, string) error { return nil }
+	indexSpawnDetached = func(string, string) error { return nil }
 	os.Exit(m.Run())
 }

@@ -48,6 +48,8 @@ type Options struct {
 	SkillCatalog          func(home string) []SkillMeta                                                        // optional callback for --vet and --hook
 	SessionStartRetention func(ctx context.Context, home string, now time.Time) string                         // optional callback for session-start retention
 	SessionStartGC        func(ctx context.Context, home, root string, now time.Time) string                   // optional callback for session-start auto-GC
+	SessionStartIndex     func(ctx context.Context, home, root string, now time.Time)                          // optional callback for session-start detached index refresh
+	StopIndex             func(ctx context.Context, home, root string, now time.Time)                          // optional callback for write-bearing stop detached index refresh
 	hookDeadline          time.Duration
 	hookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
 	nowFunc               func() time.Time

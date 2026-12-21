@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/trail"
 )
@@ -69,6 +70,48 @@ func stopRelPath(d Deps, root, resolved string) string {
 
 func isLedgerWriteRow(startLine int, sha string) bool {
 	return startLine == -1 || startLine == readledger.PendingLine || (startLine == 0 && sha == "")
+}
+
+func triggerStopIndex(ctx context.Context, d Deps, o Options, dir string, in HookInput) {
+	ctx = stopCtx(ctx)
+	if o.StopIndex == nil || ctx.Err() != nil {
+		return
+	}
+	if HooksDisabledForHome(o.Home, dir) || in.ContinuationActive || in.ExecutionNum > 0 {
+		return
+	}
+	root, _, ok := guard.FindGitRootFast(dir)
+	if !ok || HooksDisabled(root) || trail.CheckScratchNoSymlinks(root) != nil {
+		return
+	}
+	convID := strings.TrimSpace(in.ConversationID)
+	if convID == "" {
+		convID = "_default"
+	}
+	if !sessionHasAnyWriteRow(ctx, d, root, convID) {
+		return
+	}
+	now := d.now()
+	if o.NowFunc != nil {
+		now = o.NowFunc()
+	}
+	o.StopIndex(ctx, o.Home, root, now)
+}
+
+func sessionHasAnyWriteRow(ctx context.Context, d Deps, root, convID string) bool {
+	ctx = stopCtx(ctx)
+	if ctx.Err() != nil {
+		return false
+	}
+	db, closeDB := stopIntentOpenLedgerDB(d, root)
+	defer closeDB()
+	if db == nil {
+		return false
+	}
+	matched, _ := scanStopLedgerRows(ctx, db, convID, func(_ string, sha string, startLine int) bool {
+		return isLedgerWriteRow(startLine, sha)
+	})
+	return matched
 }
 
 func scanStopLedgerRows(ctx context.Context, db *sql.DB, convID string, match func(resolved, sha string, startLine int) bool) (bool, bool) {

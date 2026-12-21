@@ -170,6 +170,8 @@ type Options struct {
 	SkillCatalog          func(home string) []vet.SkillMeta
 	SessionStartRetention func(ctx context.Context, home string, now time.Time) string
 	SessionStartGC        func(ctx context.Context, home, root string, now time.Time) string
+	SessionStartIndex     func(ctx context.Context, home, root string, now time.Time)
+	StopIndex             func(ctx context.Context, home, root string, now time.Time)
 	HookDeadline          time.Duration
 	HookDispatch          func(context.Context, Options, string, string, HookInput, io.Writer) error
 	NowFunc               func() time.Time

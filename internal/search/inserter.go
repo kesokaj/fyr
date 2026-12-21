@@ -3,8 +3,29 @@ package search
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
 
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/hooks"
+	"github.com/kesokaj/fyr/internal/hooks/guard"
 	"github.com/kesokaj/fyr/internal/sqliteutil"
+	"github.com/kesokaj/fyr/internal/trail"
+)
+
+// Detached hook index refresh constants (ADR-030).
+const (
+	EnvNoAutoIndex     = "FYR_NO_AUTO_INDEX"
+	IndexLockFile      = "index.lock"
+	IndexHookStampFile = "index-hook.stamp"
+	IndexHookDebounce  = 30 * time.Second
 )
 
 // inserter holds the four insert statements, prepared once per reconcile:
@@ -123,3 +144,303 @@ WHERE file_a = '.agents/scratch' OR file_a GLOB '.agents/scratch/*'
 }
 
 func boolInt(b bool) int { return sqliteutil.BoolInt(b) }
+
+// IndexHookDisabled reports whether detached/auto index refreshes are disabled
+// by FYR_NO_AUTO_INDEX=1 or global/project no-hooks markers.
+func IndexHookDisabled(home, dir string) bool {
+	if os.Getenv(EnvNoAutoIndex) == "1" {
+		return true
+	}
+	if hooks.HooksDisabledGlobal(home) {
+		return true
+	}
+	return strings.TrimSpace(dir) != "" && hooks.HooksDisabled(dir)
+}
+
+// IndexLockPath returns <root>/.agents/scratch/index.lock.
+func IndexLockPath(root string) string {
+	return filepath.Join(root, ".agents", "scratch", IndexLockFile)
+}
+
+// IndexHookStampPath returns <root>/.agents/scratch/index-hook.stamp.
+func IndexHookStampPath(root string) string {
+	return filepath.Join(root, ".agents", "scratch", IndexHookStampFile)
+}
+
+// IndexHookDebounced reports whether root's index-hook.stamp is within the 30s
+// debounce window or unreadable/non-regular (fail-closed against symlink races).
+func IndexHookDebounced(root string, now time.Time) bool {
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return true
+	}
+	stampPath := IndexHookStampPath(root)
+	f, err := trail.OpenRegular(stampPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, 128))
+	if err != nil {
+		return true
+	}
+	ts, ok := parseIndexHookStamp(strings.TrimSpace(string(raw)))
+	if !ok {
+		fi, serr := f.Stat()
+		if serr != nil {
+			return true
+		}
+		ts = fi.ModTime()
+	}
+	return now.Sub(ts) < IndexHookDebounce
+}
+
+func parseIndexHookStamp(text string) (time.Time, bool) {
+	if text == "" {
+		return time.Time{}, false
+	}
+	if ts, err := time.Parse(time.RFC3339Nano, text); err == nil {
+		return ts, true
+	}
+	if ts, err := time.Parse(time.RFC3339, text); err == nil {
+		return ts, true
+	}
+	return time.Time{}, false
+}
+
+// StampIndexHook writes the UTC RFC3339Nano timestamp atomically to
+// <root>/.agents/scratch/index-hook.stamp without following symlinks.
+func StampIndexHook(root string, now time.Time) error {
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return err
+	}
+	return hooks.WriteScratchStampAtomic(IndexHookStampPath(root), []byte(now.UTC().Format(time.RFC3339Nano)+"\n"))
+}
+
+// IndexLockHeld probes <root>/.agents/scratch/index.lock without blocking or
+// following symlinks using a shared flock so concurrent read-only probes never
+// contend with each other. Missing lock returns false; held or refused returns true.
+func IndexLockHeld(root string) bool {
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return true
+	}
+	f, err := os.OpenFile(IndexLockPath(root), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return true
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
+// AcquireIndexLock acquires a non-blocking exclusive flock on
+// <root>/.agents/scratch/index.lock using O_NOFOLLOW|O_NONBLOCK and verifies
+// regular-file identity via os.SameFile before and after locking.
+func AcquireIndexLock(root string) (unlock func(), held bool, err error) {
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return nil, false, err
+	}
+	scratchDir := filepath.Join(root, ".agents", "scratch")
+	if err := os.MkdirAll(scratchDir, 0o755); err != nil {
+		return nil, false, err
+	}
+	if err := checkScratchNoSymlinks(root); err != nil {
+		return nil, false, err
+	}
+	lockPath := IndexLockPath(root)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, false, err
+	}
+	fi, err := verifyIndexLockRegular(f, lockPath)
+	if err != nil {
+		_ = f.Close()
+		return nil, false, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+			return nil, true, nil
+		}
+		return nil, false, err
+	}
+	if _, err := verifyIndexLockSameFile(fi, lockPath); err != nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+		return nil, false, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}, false, nil
+}
+
+func verifyIndexLockRegular(f *os.File, lockPath string) (os.FileInfo, error) {
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("search: %s is not a regular file", lockPath)
+	}
+	return verifyIndexLockSameFile(fi, lockPath)
+}
+
+func verifyIndexLockSameFile(fi os.FileInfo, lockPath string) (os.FileInfo, error) {
+	lfi, err := os.Lstat(lockPath)
+	if err != nil || !lfi.Mode().IsRegular() || !os.SameFile(fi, lfi) {
+		return nil, fmt.Errorf("search: %s changed or is not a regular file", lockPath)
+	}
+	return lfi, nil
+}
+
+// ShouldSpawnIndexFromHook performs a fast, read-only (< 1 ms) pre-check before
+// spawning a detached `fyr index --from-hook` child from a lifecycle hook.
+func ShouldSpawnIndexFromHook(home, dir string, now time.Time) bool {
+	if IndexHookDisabled(home, dir) {
+		return false
+	}
+	gitRoot, _, ok := guard.FindGitRootFast(dir)
+	if !ok || guardProject(gitRoot) != nil {
+		return false
+	}
+	return !IndexHookDebounced(gitRoot, now) && !IndexLockHeld(gitRoot)
+}
+
+// IndexFromHook executes a fail-open, flock-locked, 30s-debounced incremental
+// index refresh for a single checkout (ADR-030). Returns ran=true when Index ran.
+func IndexFromHook(o Options, out io.Writer) (bool, error) {
+	nowFn := o.nowFunc
+	if nowFn == nil {
+		nowFn = nowFunc
+	}
+	if IndexHookDisabled(o.Home, o.Dir) {
+		return false, nil
+	}
+	gitRoot, _, ok := guard.FindGitRootFast(o.Dir)
+	if !ok || guardProject(gitRoot) != nil {
+		return false, nil
+	}
+	unlock, held, err := AcquireIndexLock(gitRoot)
+	if err != nil || held {
+		return false, nil
+	}
+	defer unlock()
+	now := nowFn()
+	if IndexHookDebounced(gitRoot, now) {
+		return false, nil
+	}
+	if err := StampIndexHook(gitRoot, now); err != nil {
+		return false, err
+	}
+	o.Dir, o.Global, o.Rebuild = gitRoot, false, false
+	if err := Index(o, out); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// RefreshIndexCleanTree performs a fail-open incremental index refresh after
+// fyr verify or fyr close, skipping dirty trees, kill switches, and held locks.
+func RefreshIndexCleanTree(dir, home string) {
+	if IndexHookDisabled(home, dir) {
+		return
+	}
+	gitRoot, _, ok := guard.FindGitRootFast(dir)
+	if !ok || guardProject(gitRoot) != nil {
+		return
+	}
+	dirty, err := trail.Dirty(gitRoot)
+	if err != nil || dirty {
+		return
+	}
+	unlock, held, err := AcquireIndexLock(gitRoot)
+	if err != nil || held {
+		return
+	}
+	defer unlock()
+	_ = Index(Options{Dir: gitRoot, Home: home}, io.Discard)
+}
+
+// RefreshRegisteredProjects incrementally refreshes registered projects (and
+// extraRepo if non-empty) during hourly fyr auto finishSweep without mutating
+// auto state or fighting active hook locks.
+func RefreshRegisteredProjects(ctx context.Context, home, extraRepo string) error {
+	if os.Getenv(EnvNoAutoIndex) == "1" || hooks.HooksDisabledGlobal(home) {
+		return nil
+	}
+	projects, err := ListProjects(home)
+	if err != nil {
+		return err
+	}
+	roots := dedupeIndexRoots(filepath.Join(home, harness.StateDir), projects, extraRepo)
+	var errs []error
+	for _, root := range roots {
+		if ctx != nil && ctx.Err() != nil {
+			errs = append(errs, ctx.Err())
+			break
+		}
+		if err := refreshOneAutoProject(home, root); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func dedupeIndexRoots(stateDir string, projects []Project, extraRepo string) []string {
+	var out []string
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" || p == GlobalWorkspace {
+			return
+		}
+		for _, prev := range out {
+			if trail.SameDir(prev, p) {
+				return
+			}
+		}
+		out = append(out, p)
+	}
+	for _, p := range projects {
+		if trail.Registered(stateDir, p.Root) {
+			add(p.Root)
+		}
+	}
+	if extra := strings.TrimSpace(extraRepo); extra != "" && (trail.Registered(stateDir, extra) || hasRegularProjectDB(extra)) {
+		add(extra)
+	}
+	return out
+}
+
+func hasRegularProjectDB(root string) bool {
+	if checkScratchNoSymlinks(root) != nil {
+		return false
+	}
+	fi, err := os.Lstat(projectDB(root))
+	return err == nil && fi.Mode().IsRegular()
+}
+
+func refreshOneAutoProject(home, root string) error {
+	if IndexHookDisabled(home, root) {
+		return nil
+	}
+	gitRoot, _, ok := guard.FindGitRootFast(root)
+	if !ok || guardProject(gitRoot) != nil {
+		return nil
+	}
+	unlock, held, err := AcquireIndexLock(gitRoot)
+	if err != nil || held {
+		return nil
+	}
+	defer unlock()
+	return Index(Options{Dir: gitRoot, Home: home}, io.Discard)
+}

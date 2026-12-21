@@ -357,8 +357,8 @@ func autoIngest(home string) (string, error) {
 
 func (c *runtimeCtx) autoRunOptions(o auto.Options) auto.Options {
 	home := c.home
-	o.Env, o.Ports = autoEnv, autoPorts(vocabulary())
-	o.Repo = c.resolveAutoRepo()
+	o.Repo, o.Env, o.Ports = c.resolveAutoRepo(), autoEnv, autoPorts(vocabulary())
+	o.Ports.IndexRefresh = func(ctx context.Context) error { return search.RefreshRegisteredProjects(ctx, home, o.Repo) }
 	if self, err := os.Executable(); err == nil {
 		o.Self = self
 	}

@@ -8,16 +8,17 @@
 
 ## Now
 
-- **Wave 3: Phase 3 — Detached Continuous Re-Mapping (`fyr index --from-hook` & `fyr auto`)** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add `flock`-locked `fyr index --from-hook`, detached `SessionStart` & write-bearing `Stop` triggers, fail-open `fyr verify`/`fyr close` refresh, and hourly `fyr auto` `finishSweep` refresh
-  - [ ] Add `fyr index --from-hook` in `cmd/fyr/verb_search_memory.go` (`O_NOFOLLOW|O_NONBLOCK` `flock` on `.agents/scratch/index.lock`, `30s` debounce `.agents/scratch/index-hook.stamp`, protect both in `internal/gc/label.go`, refuse `--global`/`--rebuild`/`--register` exit `2`, `FYR_NO_AUTO_INDEX=1` in `internal/isolate/env.go`, stub `indexSpawnDetached` in `cmd/fyr/testmain_test.go`, update `cmd/fyr/help_text.go <= 684` LOC and `docs/cli-reference.md`)
-  - [ ] Wire detached `< 1 ms` spawner into `SessionStart` (`internal/hooks/hook_session_start.go`) and write-bearing `Stop` (`internal/hooks/hook_pretool.go` via `isLedgerWriteRow`, keeping `<= 600` LOC), plus fail-open incremental refresh on `fyr verify`/`fyr close` (`cmd/fyr/verb_gate.go`, clean tree only) and hourly `fyr auto` `finishSweep` (`internal/auto/{run,ports}.go`)
-  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `cmd/fyr` 35/35, `internal/auto` 35/35)
+- **Wave 4: Phase 4 — Weighted `fyr ast --impact` / `--impact-diff`, `fyr graph --md`, & `fyr check` Route Drift** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add multi-hop confidence-decayed `fyr ast --impact`/`--impact-diff` (with flat 1-hop `git_cochange`), upgrade `fyr graph --md` with boundary & co-change tables, and add pure in-memory presence-gated `route-drift` checks in `internal/check`
+  - [ ] Implement confidence-decayed multi-hop `FindImpact` (with flat 1-hop `git_cochange`) in `internal/symgraph/impact.go` and wire `fyr ast --impact <target>` + `--impact-diff <base>` through `internal/search/{search,scope}.go`, `cmd/fyr/verb_search_d1.go`, `cmd/fyr/help_text.go` (`<= 684` LOC), and `docs/cli-reference.md`
+  - [ ] Add `Boundaries` and `GitCoChange` to `internal/graph/{types,build,markdown}.go` (`RenderMarkdown`) wired via `internal/search/export.go` and `cmd/fyr/verb_graph.go` (`adaptGraphInput`), preserving `internal/graph` zero-outbound-import leaf status
+  - [ ] Add pure in-memory presence-gated `boundaryDriftFindings` (`Finding.Rule = "route-drift"`, zero `search.db` open) in `internal/check/boundary_drift.go` wired into `runDocsAndSpecRules` (`internal/check/check.go:125-157`)
+  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `TestPackageLayeringAndSQLiteConfinement` green)
 
 ## Next
 
-- Phase 4 — Weighted `fyr ast --impact` / `--impact-diff`, `fyr graph --md`, & `fyr check` Route Drift (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 4)
 - Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 5)
 - Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 6)
+- Phase 6 — Coordinator Closing: Spec Sync, Blind Review/Security & Live Eval (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Closing)
 
 ## Backlog
 

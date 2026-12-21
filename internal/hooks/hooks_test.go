@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/conversations"
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
 	"github.com/kesokaj/fyr/internal/redact"
@@ -2110,4 +2111,189 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 	if !strings.Contains(out.String(), "ADR-030") {
 		t.Fatalf("busy OpenLedgerStore missing read-only ADR-030 enrichment: %s", out.String())
 	}
+}
+
+func TestSessionStartIndexSpawn(t *testing.T) {
+	t.Parallel()
+	root := makePhase1GitRepo(t)
+	home := t.TempDir()
+	now := time.Date(2026, 12, 21, 2, 0, 0, 0, time.UTC)
+
+	var calls int
+	var gotHome, gotRoot string
+	var gotNow time.Time
+	var out bytes.Buffer
+	start := time.Now()
+	err := HandleSessionStart(context.Background(), Deps{}, Options{
+		Home:    home,
+		NowFunc: func() time.Time { return now },
+		SessionStartIndex: func(_ context.Context, h, r string, ts time.Time) {
+			calls++
+			gotHome, gotRoot, gotNow = h, r, ts
+		},
+	}, root, HookInput{ConversationID: "conv-ss-idx"}, &out)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("HandleSessionStart: %v", err)
+	}
+	if calls != 1 || gotHome != home || gotRoot != root || !gotNow.Equal(now) {
+		t.Fatalf("SessionStartIndex = (calls=%d home=%q root=%q now=%v), want (1, %q, %q, %v)", calls, gotHome, gotRoot, gotNow, home, root, now)
+	}
+	if elapsed > 200*time.Millisecond {
+		t.Fatalf("HandleSessionStart took %v, want fast non-blocking hook", elapsed)
+	}
+
+	// Global no-hooks suppresses SessionStartIndex.
+	noHooksPath := filepath.Join(home, harness.StateDir, "no-hooks")
+	if err := os.MkdirAll(filepath.Dir(noHooksPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(noHooksPath, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	out.Reset()
+	if err := HandleSessionStart(context.Background(), Deps{}, Options{
+		Home: home,
+		SessionStartIndex: func(context.Context, string, string, time.Time) {
+			calls++
+		},
+	}, root, HookInput{ConversationID: "conv-ss-disabled"}, &out); err != nil {
+		t.Fatalf("HandleSessionStart(no-hooks): %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("SessionStartIndex called %d times under global no-hooks, want 0", calls)
+	}
+}
+
+func TestStopIndexSpawn(t *testing.T) {
+	t.Parallel()
+	dir, dbFile := initDirtyGoRepoForStopTest(t)
+	home := t.TempDir()
+	now := time.Date(2026, 12, 21, 2, 10, 0, 0, time.UTC)
+
+	mock := &stopStampMockDB{
+		readRows: map[string][][3]any{
+			"conv-write-go":    {{filepath.Join(dir, "main.go"), int64(-1), ""}},
+			"conv-write-nongo": {{filepath.Join(dir, "docs", "api.md"), int64(-1), ""}},
+			"conv-write-pend":  {{filepath.Join(dir, "openapi.yaml"), int64(readledger.PendingLine), ""}},
+			"conv-read-only":   {{filepath.Join(dir, "main.go"), int64(1), "abc123"}},
+		},
+	}
+	db := newStopStampMockDB(t, mock)
+	deps := Deps{
+		ProjectDB: func(string) string { return dbFile },
+		OpenLedgerStore: func(string) (*Store, string, error) {
+			return &Store{SQLDB: db, CloseFn: func() error { return nil }}, dir, nil
+		},
+		RelPathInRepo: func(root, p string) string {
+			rel, err := filepath.Rel(root, p)
+			if err != nil {
+				return ""
+			}
+			return filepath.ToSlash(rel)
+		},
+	}
+
+	cases := []struct {
+		name      string
+		in        HookInput
+		wantCalls int
+	}{
+		{"go_write_spawns", HookInput{ConversationID: "conv-write-go"}, 1},
+		{"non_go_write_spawns", HookInput{ConversationID: "conv-write-nongo"}, 1},
+		{"pending_non_go_write_spawns", HookInput{ConversationID: "conv-write-pend"}, 1},
+		{"read_only_skips", HookInput{ConversationID: "conv-read-only"}, 0},
+		{"continuation_skips", HookInput{ConversationID: "conv-write-nongo", ContinuationActive: true}, 0},
+		{"execution_num_skips", HookInput{ConversationID: "conv-write-nongo", ExecutionNum: 1}, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			var gotHome, gotRoot string
+			var out bytes.Buffer
+			err := handleStopHook(context.Background(), deps, Options{
+				Home:    home,
+				NowFunc: func() time.Time { return now },
+				StopIndex: func(_ context.Context, h, r string, _ time.Time) {
+					calls++
+					gotHome, gotRoot = h, r
+				},
+			}, dir, tc.in, &out)
+			if err != nil {
+				t.Fatalf("handleStopHook: %v", err)
+			}
+			if calls != tc.wantCalls {
+				t.Fatalf("StopIndex calls = %d, want %d", calls, tc.wantCalls)
+			}
+			if tc.wantCalls > 0 && (gotHome != home || gotRoot != dir) {
+				t.Fatalf("StopIndex args = (%q, %q), want (%q, %q)", gotHome, gotRoot, home, dir)
+			}
+		})
+	}
+
+	t.Run("global_no_hooks_skips", func(t *testing.T) {
+		h := t.TempDir()
+		p := filepath.Join(h, harness.StateDir, "no-hooks")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		var out bytes.Buffer
+		if err := handleStopHook(context.Background(), deps, Options{
+			Home:      h,
+			StopIndex: func(context.Context, string, string, time.Time) { calls++ },
+		}, dir, HookInput{ConversationID: "conv-write-nongo"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Fatalf("global no-hooks spawned %d times, want 0", calls)
+		}
+	})
+
+	t.Run("project_no_hooks_and_symlink_scratch_skip", func(t *testing.T) {
+		d2, db2 := initDirtyGoRepoForStopTest(t)
+		deps2 := deps
+		deps2.ProjectDB = func(string) string { return db2 }
+		deps2.OpenLedgerStore = func(string) (*Store, string, error) {
+			return &Store{SQLDB: db, CloseFn: func() error { return nil }}, d2, nil
+		}
+		noHooks := filepath.Join(d2, ".agents", "scratch", "no-hooks")
+		if err := os.WriteFile(noHooks, []byte("1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		var out bytes.Buffer
+		if err := handleStopHook(context.Background(), deps2, Options{
+			Home:      home,
+			StopIndex: func(context.Context, string, string, time.Time) { calls++ },
+		}, d2, HookInput{ConversationID: "conv-write-nongo"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Fatalf("project no-hooks spawned %d times, want 0", calls)
+		}
+
+		// Symlinked .agents/scratch must refuse without spawning.
+		d3 := makePhase1GitRepo(t)
+		if err := os.MkdirAll(filepath.Join(d3, ".agents"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), filepath.Join(d3, ".agents", "scratch")); err != nil {
+			t.Fatal(err)
+		}
+		out.Reset()
+		if err := handleStopHook(context.Background(), deps2, Options{
+			Home:      home,
+			StopIndex: func(context.Context, string, string, time.Time) { calls++ },
+		}, d3, HookInput{ConversationID: "conv-write-nongo"}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 {
+			t.Fatalf("symlinked scratch spawned %d times, want 0", calls)
+		}
+	})
 }

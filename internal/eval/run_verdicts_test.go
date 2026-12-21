@@ -65,7 +65,7 @@ func TestRunPass(t *testing.T) {
 		t.Errorf("agy env: %v", aenv)
 	}
 	allowed := map[string]bool{"PATH": true, "TERM": true, "LANG": true, "USER": true, "LOGNAME": true, "SHELL": true, "HOME": true, "TMPDIR": true,
-		"NODE_DISABLE_COMPILE_CACHE": true, "FYR_NO_AUTO_GC": true, "FYR_OFFLINE": true, "STYRMAN_SKIP_CRED_PULL": true,
+		"NODE_DISABLE_COMPILE_CACHE": true, "FYR_NO_AUTO_GC": true, "FYR_NO_AUTO_INDEX": true, "FYR_OFFLINE": true, "STYRMAN_SKIP_CRED_PULL": true,
 		"GIT_AUTHOR_NAME": true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
 		"PWD": true, "SHLVL": true, "_": true, "OLDPWD": true} // the last four are bash's own
 	for k := range aenv {

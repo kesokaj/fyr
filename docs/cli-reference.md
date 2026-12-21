@@ -711,12 +711,13 @@ usage: fyr hook <session-start|pre-invocation|pre-tool-use|
 Reconcile the search index; --register opts in.
 
 ```text
-usage: fyr index [--global] [--rebuild] [--json]
+usage: fyr index [--global] [--rebuild] [--from-hook] [--json]
        fyr index --register [--rebuild] [--json]
 ```
 
 | Flag | Argument | Description |
 |---|---|---|
+| `fyr index --from-hook` | — | fail-open, flock-locked, 30s-debounced refresh for lifecycle hooks |
 | `fyr index --global` | — | the global search index, ~/.config/fyr/search.db, instead of this checkout's |
 | `fyr index --json` | — | print the result as JSON |
 | `fyr index --rebuild` | — | delete the index and build it again |

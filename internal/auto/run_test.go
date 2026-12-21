@@ -864,3 +864,95 @@ func TestRecordSweepRunPersistsProposalsWritten(t *testing.T) {
 		t.Fatalf("background_runs row = %+v, want ProposalsWritten=2 DraftsInvalid=1", rows[0])
 	}
 }
+
+func TestAutoIndexRefresh(t *testing.T) {
+	t.Parallel()
+
+	t.Run("runs_after_daily_gc_without_mutating_runs_json", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		var order []string
+		var stateBefore []byte
+		o.GC = func(time.Time) error {
+			order = append(order, "gc")
+			var err error
+			stateBefore, err = os.ReadFile(filepath.Join(dir(home), "runs.json"))
+			return err
+		}
+		o.Ports.IndexRefresh = func(ctx context.Context) error {
+			if ctx == nil {
+				t.Error("IndexRefresh received nil context")
+			}
+			order = append(order, "index")
+			return nil
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		if len(order) != 2 || order[0] != "gc" || order[1] != "index" {
+			t.Fatalf("order = %v, want [gc index]", order)
+		}
+		stateAfter, err := os.ReadFile(filepath.Join(dir(home), "runs.json"))
+		if err != nil {
+			t.Fatalf("read runs.json: %v", err)
+		}
+		if !bytes.Equal(stateBefore, stateAfter) {
+			t.Fatalf("IndexRefresh mutated runs.json:\nbefore=%s\nafter=%s", stateBefore, stateAfter)
+		}
+	})
+
+	t.Run("dry_run_skips_index_refresh", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		called := false
+		o.Ports.IndexRefresh = func(context.Context) error {
+			called = true
+			return nil
+		}
+		if err := Run(o, true); err != nil {
+			t.Fatalf("Run(dry): %v", err)
+		}
+		if called {
+			t.Fatal("IndexRefresh ran during --dry-run")
+		}
+	})
+
+	t.Run("nil_index_refresh_is_noop", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Ports.IndexRefresh = nil
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run(nil IndexRefresh): %v", err)
+		}
+	})
+
+	t.Run("error_logged_without_failing_sweep", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.Ports.IndexRefresh = func(context.Context) error {
+			return errors.New("index failed\nsecond line")
+		}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run failed on IndexRefresh error: %v", err)
+		}
+		const wantMsg = "index: index failed second line"
+		if !strings.Contains(out.String(), wantMsg) {
+			t.Fatalf("stdout missing %q:\n%s", wantMsg, out.String())
+		}
+		if logBody := logOf(t, home); !strings.Contains(logBody, wantMsg) {
+			t.Fatalf("auto.log missing %q:\n%s", wantMsg, logBody)
+		}
+	})
+}

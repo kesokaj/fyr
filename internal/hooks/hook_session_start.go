@@ -62,6 +62,7 @@ func HandleSessionStart(ctx context.Context, d Deps, o Options, dir string, _ Ho
 		Status:     CollectSessionGitSummary(d, root),
 	}
 	rendered := FitSessionStartCapsule(&cap, SessionStartMaxBytes)
+	triggerSessionStartIndex(ctx, o, root, now)
 	writePreInvocation(out, rendered, "")
 	return nil
 }
@@ -103,6 +104,19 @@ func extractSessionGC(ctx context.Context, d Deps, o Options, root string, now t
 	raw := o.SessionStartGC(ctx, o.Home, root, now)
 	collapsed := vet.CollapseOneLine(d.printable(vet.CollapseOneLine(raw, 0)), 0)
 	return truncateUTF8Bytes(collapsed, 160)
+}
+
+func triggerSessionStartIndex(ctx context.Context, o Options, root string, now time.Time) {
+	if o.SessionStartIndex == nil || HooksDisabledGlobal(o.Home) {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	o.SessionStartIndex(ctx, o.Home, root, now)
 }
 
 // CollectSessionGitSummary gathers branch and dirty Go counts for SESSION_START.

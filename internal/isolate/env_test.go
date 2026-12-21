@@ -119,6 +119,37 @@ func TestBaseSandboxEnvSetsOffline(t *testing.T) {
 	}
 }
 
+func TestBaseSandboxEnvDisablesAutoIndex(t *testing.T) {
+	// Even if the host sets FYR_NO_AUTO_INDEX=0, sandbox envs must emit =1 unconditionally.
+	t.Setenv(EnvNoAutoIndex, "0")
+	byPrefix := func(env []string, pfx string) []string {
+		return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return !strings.HasPrefix(kv, pfx) })
+	}
+	want := []string{EnvNoAutoIndex + "=1"}
+
+	if got := byPrefix(baseSandboxEnv("/bin", "/sb", "/tmp"), EnvNoAutoIndex+"="); !slices.Equal(got, want) {
+		t.Errorf("baseSandboxEnv %s = %q, want %q", EnvNoAutoIndex, got, want)
+	}
+
+	b := New(Config{Dir: "/w/s1/w1"})
+	if got := byPrefix(b.agyEnv(), EnvNoAutoIndex+"="); !slices.Equal(got, want) {
+		t.Errorf("agyEnv %s = %q, want %q", EnvNoAutoIndex, got, want)
+	}
+
+	tmp := t.TempDir()
+	for _, unconfined := range []bool{false, true} {
+		cmdEnv, _, _ := buildCommandEnv(CommandOpts{
+			Dir:         tmp,
+			ScratchHome: filepath.Join(tmp, "home"),
+			TmpDir:      filepath.Join(tmp, "tmp"),
+			Unconfined:  unconfined,
+		})
+		if got := byPrefix(cmdEnv, EnvNoAutoIndex+"="); !slices.Equal(got, want) {
+			t.Errorf("buildCommandEnv(Unconfined=%v) %s = %q, want %q", unconfined, EnvNoAutoIndex, got, want)
+		}
+	}
+}
+
 func TestAgyEnvPATHFiltering(t *testing.T) {
 	base := t.TempDir()
 	osTmp := filepath.Join(base, "ostmp")
