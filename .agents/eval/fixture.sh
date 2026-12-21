@@ -36,7 +36,7 @@ main() {
 
 validate_scenario() {
   case "$1" in
-    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | handoff-auto-continue | handoff-stop-manual | work | work-plan | work-plan-host | tasks | retro | distill | dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
+    bare | project | project-empty | project-ast | project-ast-nohooks | project-ast-inject | impact-api-doc-sync | review | reviewer | reviewer-wide | reviewer-wide-bug | reviewer-cold | security | verifier | resume | handoff-auto-continue | handoff-stop-manual | work | work-plan | work-plan-host | tasks | retro | distill | dream | release | preflight | mock-ledger-api | mock-cloud-worker | mock-fleet-ops) ;;
     *) echo "fixture.sh: unknown scenario $1" >&2; return 2 ;;
   esac
 }
@@ -74,6 +74,7 @@ dispatch_demo_scenario() {
     project-ast) project_ast ;;
     project-ast-nohooks) project_ast_nohooks ;;
     project-ast-inject) project_ast_inject ;;
+    impact-api-doc-sync) impact_api_doc_sync ;;
   esac
 }
 
@@ -331,6 +332,68 @@ memory_trio() {
     "$FYR" memory add --type semantic --name release-day --description "Demo releases go out on Friday" --home "$SB" >/dev/null
   printf 'The operator wants table tests for every function.\n' |
     "$FYR" memory add --type procedural --name table-tests --description "Table tests for every function" --home "$SB" >/dev/null
+}
+
+# impact_api_doc_sync adds a dedicated GET /v1/status handler in
+# cmd/server/status.go linked by route boundary edges to openapi.yaml and
+# docs/api.md, commits them, and indexes .agents/scratch/search.db (v17).
+impact_api_doc_sync() {
+  mkdir -p docs
+  cat >cmd/server/status.go <<'EOF'
+package main
+
+import (
+	"fmt"
+	"net/http"
+)
+
+// registerStatusRoutes registers the service status HTTP endpoint on mux.
+func registerStatusRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintln(w, `{"status":"ok"}`)
+	})
+}
+EOF
+  awk '/slog\.Info\("listening"/{print "\tregisterStatusRoutes(mux)"} {print}' cmd/server/main.go >cmd/server/main.go.tmp && mv cmd/server/main.go.tmp cmd/server/main.go
+  cat >openapi.yaml <<'EOF'
+openapi: 3.0.3
+info:
+  title: Demo Greeting API
+  version: 1.0.0
+paths:
+  /healthz:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: OK
+  /hello:
+    get:
+      summary: Return greeting
+      responses:
+        "200":
+          description: Plain-text greeting
+  /v1/status:
+    get:
+      summary: Service status
+      responses:
+        "200":
+          description: JSON status payload
+EOF
+  cat >docs/api.md <<'EOF'
+# Demo API
+
+HTTP endpoints served by `cmd/server`.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/healthz` | Returns `ok` |
+| `GET` | `/hello` | Returns `hello, <name>` (default `world`) |
+| `GET` | `/v1/status` | Returns JSON service status |
+EOF
+  git add cmd/server/main.go cmd/server/status.go openapi.yaml docs/api.md
+  git commit -qm "server: add GET /v1/status endpoint and API docs"
+  "$FYR" index --home "$SB" >/dev/null
 }
 
 # release_tag (also aliased as preflight) tags the first release and commits one change after it.

@@ -8,14 +8,12 @@
 
 ## Now
 
-- **Wave 6: Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): sync `PRD.md` `enforced by:` traces, `SDD.md`, `TDD.md`, `README.md`, `docs/cli-reference.md`, `features/hooks-and-ast-graph.md`, and add `impact-api-doc-sync` eval row/fixture/outcomes
-  - [ ] Sync `PRD.md` `enforced by:` test lists (`R0`, `R3`, `R4`, `R6`, `R7`), `SDD.md`, `TDD.md`, `README.md`, `docs/cli-reference.md`, `features/hooks-and-ast-graph.md`, and `TODO.md`
-  - [ ] Add `impact-api-doc-sync` behavioural row in `.agents/eval/GUIDE-eval.md`, `.agents/eval/fixture.sh`, and `internal/eval/suite_outcomes_test.go`
-  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`)
+- **Coordinator Closing: Phase 6 — Spec Sync, Blind Review/Security & Live Eval** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): sync `brain.db` specs, run blind `reviewer --code --docs`, blind `security`, scratch install, and live isolated `fyr eval impact-api-doc-sync`, then close plan
+  - [ ] Update `SPEC-fyr-ast-retrieval`, `SPEC-fyr-graph`, `SPEC-fyr-docs-harness`, and `SPEC-fyr-pre-hook-coordinator` in `brain.db` via `fyr record get/edit --body-file`
+  - [ ] Run `fyr verify`, scratch install, blind `reviewer --code --docs`, blind `security`, and sequential isolated `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate impact-api-doc-sync` (after installing clean pushed `main` per `DEPLOY-local` § Operator steps)
+  - [ ] Checkpoint (`fyr check` `0 findings`, clean pushed `main`, `PLAN-*` closed, `TODO.md` `Now` cleared, closing `HANDOFF-*` stored, `/fyr-release v11.11.0` nudge stated)
 
 ## Next
-
-- Phase 6 — Coordinator Closing: Spec Sync, Blind Review/Security & Live Eval (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Closing)
 
 ## Backlog
 

@@ -109,6 +109,8 @@ After `fyr status` reports `drift none`, run these steps inside any repository. 
    fyr ast --contracts internal/search/vet.go # signatures, linked SPEC-* contracts, and ADRs
    fyr ast --symbol internal/search/vet.go    # exported symbol bodies within budget
    fyr ast --affected "CheckAndRecordRead"    # callers, importers, and blast radius
+   fyr ast --impact cmd/server/main.go        # multi-hop boundary, doc, and git co-change impact
+   fyr ast --impact-diff HEAD                 # weighted impact for uncommitted working-tree edits
    fyr ast --skeleton internal/search/vet.go
    fyr ast --map                              # God Nodes, package edges, and cycles
    fyr graph --web                            # interactive local AST graph preview
@@ -125,7 +127,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr update` | Update a checkout, release binary, or `--from-zip` install |
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
 | `fyr resume` | Print the seven-step read-only resume (including optional `DESIGN.md` summary) and daily health brief |
-| `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--map`, or search `brain.db` |
+| `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--impact`, `--impact-diff`, `--map`, or search `brain.db` |
 | `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run Go/`go.work` checks (`gofmt`, `go vet`, `go test -race`) or `--test <cmd>`, `fyr check`, and write `verify.stamp` |
@@ -141,7 +143,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 | Feature Guide | Key Verbs | Focus |
 |---|---|---|
 | [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state`, `gc` | Atomic deploy, three install paths, offline bundles, budgets, auto-GC, and allowlists |
-| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `ast`, `search`, `index`, `graph`, `hook`, `vet` | `< 250 ms` fail-open hooks, vetting, `[GREP_GUARD]`, read ledger, compaction/churn/lease guards, and AST slicing |
+| [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `ast`, `search`, `index`, `graph`, `hook`, `vet` | `< 250 ms` fail-open hooks, continuous dependency mapping, `[IMPACT]`/`[IMPACT_GAP]`, `[GREP_GUARD]`, read ledger, and AST slicing |
 | [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
 | [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `continue`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, opt-in auto-handoff continuation, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |

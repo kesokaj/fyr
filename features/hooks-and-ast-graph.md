@@ -29,13 +29,13 @@ sequenceDiagram
     Hook-->>Agy: allow, [VERIFY_STAMP], or [INTENT_DRIFT] continue
 ```
 
-At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, dirty Go count, and a 1-line partial-scaffold advisory when `.agents/` lacks root `AGENTS.md`. On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v16`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, and worker-only `[LEASE_DRIFT]`, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when a live working-tree `.agents/scratch/intent-check.stamp` reports `DRIFT` or `BLOCKED`.
+At `session-start`, `handleSessionStart` (`internal/hooks/hook_session_start.go`) walks the git index directly (`internal/hooks/guard/hook_git_index.go`) without spawning `git`. It emits a `<= 1,500`-byte `SESSION_START` capsule with the date, active plan, `TODO.md` `Now` items, dirty Go count, and a 1-line partial-scaffold advisory when `.agents/` lacks root `AGENTS.md`. Hook-path SQLite opens cap `busy_timeout` (`<= 30 ms` RO / `<= 40 ms` RW) and degrade fail-open under `SQLITE_BUSY` (`ADR-030`). On mid-turn invocations, `PreInvocation` emits `[MID_FLIGHT_COMPASS]` and `[INTENT_DRIFT]` alerts using `search.db` `v17`. `PreToolUse` enforces `[GREP_GUARD]`, `[CHURN_WARN]`/`[CHURN_BREAKER]`, worker-only `[LEASE_DRIFT]`, and once-per-file read-only `[IMPACT]` advisories on writes, while `PostToolUse` marks `completed=1`. `Stop` triggers a one-shot continuation when `.agents/scratch/intent-check.stamp` reports `DRIFT`/`BLOCKED` or when advisory `[IMPACT_GAP]` detects unvisited linked docs or high-confidence co-change peers.
 
 ## Pure-Go AST and Markdown symbol graph
 
 `fyr index` maintains a derived symbol and FTS5 cache in `.agents/scratch/search.db`. Warm `PreInvocation` targets `< 30 ms` (pinned `< 40 ms` in tests, `< 80 ms` hard ceiling) and mid-turn dedup stays under `15 ms` via `git_warm_sig` and incremental `applyDirtyPaths` (`internal/search/reconcile.go`). Compaction detection (`scanTranscriptCheckpoint`), parallel slice assembly (`<= 120 ms`), lightweight subagent routing, and timeout fallback stamps (`internal/hooks/hook_deadline.go`) protect latency.
 
-Go `go/ast`, TypeScript/TSX (`internal/symgraph/symbols_ts.go`), Python (`internal/symgraph/symbols_py.go`), Shell (`extractShSymbols` in `internal/symgraph/symbols_code.go`), and Markdown (`internal/symgraph/symbols_md.go`) extractors populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). The indexer resolves Go `go.mod` aliases, TS/TSX imports, and Python imports (`resolvePyImportTarget`). It normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide. Indexing skips generated Go files and omits docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
+Go `go/ast`, TypeScript/TSX (`internal/symgraph/symbols_ts.go`), Python (`internal/symgraph/symbols_py.go`), Shell (`extractShSymbols` in `internal/symgraph/symbols_code.go`), and Markdown (`internal/symgraph/symbols_md.go`) extractors populate symbols while in-place migrations preserve behavioral tables (`PRD.md` R4). Pure-Go boundary extractors (`boundary_routes.go`, `boundary_env_sql.go`, `boundary_docs.go`) also record `boundary_def`, `boundary_ref`, and `doc_ref` virtual edges for normalized HTTP routes (`route:`), env var keys (`env:`, never `.env` values), SQL tables (`table:`), and OpenAPI/Markdown docs. Pure-stdlib `internal/cochange` mines `<= 1,000` non-merge commits incrementally (skipping `> 25`-file bulk commits) into `search.db` `v17` (`git_cochange_files`, `git_cochange`, `git_cochange_state`). The indexer resolves Go `go.mod` aliases, TS/TSX imports, and Python imports (`resolvePyImportTarget`). It normalizes package paths (`internal/symgraph/pkg_paths.go`) so multiple `package main` directories never collide. Indexing skips generated Go files and omits docs unless `--include-docs` is set. Over `import`, `call`, and `type_ref` edges, `fyr` computes PageRank, Tarjan SCCs (`internal/symgraph/graph_tarjan.go`), Louvain communities (`internal/symgraph/graph_louvain.go`), and structural signals.
 
 ```mermaid
 flowchart LR
@@ -57,6 +57,7 @@ Query the graph and linked contracts from the terminal or inside subagent reconn
 - **`fyr ast --contracts`:** Projects exported Go/TS signatures (`[CODE_SIGNATURES]`), linked `SPEC-*` contracts, and accepted `ADR-*` `[GUARDRAILS]` (`internal/search/contracts.go`). It reads per-scope `brain.db` specs (`brain.ListCurrentSpecsCtx`) with `.agents/trail.jsonl` fallback on unsynced clones.
 - **`fyr ast --skeleton`:** Prints declaration line ranges and signatures (or Markdown headings) so callers read only needed lines.
 - **`fyr ast --affected` & `--path`:** Traces reverse-BFS blast radius (`<= 2` hops) or shortest call and import paths (`<= 6` hops).
+- **`fyr ast --impact` & `--impact-diff`:** Computes confidence-decayed multi-hop static, boundary, and doc impact (`<= 4` hops) plus flat 1-hop `git_cochange` for a target or git diff (`HEAD` or `<base>..HEAD`).
 - **`fyr ast --map`:** Prints top-10 God Nodes by PageRank, package import dependencies, and dependency cycles.
 
 ## Stateful prompt vetting, directives, and decomposition
@@ -132,14 +133,14 @@ flowchart LR
 
 ## Watchdog breakers, bash stdin guard, and PostToolUse
 
-`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v16`) break loops and budget overruns before burning context. Schema `v16` builds on `v13`–`v15` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`) with AST-aligned code chunks. Bounded GC prunes `> 24h` orphan blobs, `> 24h` `-2` co-activity sentinels, legacy ignored-path `co_activity` rows, and `14d` `read_ledger` and `watchdog_ring` rows.
+`PreToolUse` and `PostToolUse` share a two-layer Watchdog and interactive Bash guard inside the `200 ms` fail-open budget (`internal/hooks/hook_watchdog.go`, `internal/hooks/guard/hook_bash_guard.go`). `watchdog_ring` and `session_meta` in `.agents/scratch/search.db` (`v17`) break loops and budget overruns before burning context. Schema `v17` builds on `v13`–`v16` (`watchdog_ring`, `session_meta` compaction and `updated_at` fields, `auto_vacuum=INCREMENTAL`, `git_cochange*`) with AST-aligned code chunks. Bounded GC prunes `> 24h` orphan blobs, `> 24h` `-2` co-activity and `-3` impact sentinels, legacy ignored-path `co_activity` rows, and `14d` `read_ledger` and `watchdog_ring` rows.
 
 ```mermaid
 flowchart LR
     preCall["PreToolUse"] --> bashGuard["checkInteractiveBashGuard"]
     preCall --> watchPre["evaluateWatchdogPre"]
     bashGuard -- "Interactive, git safety, or net git" --> bashOut["Deny INTERACTIVE_STDIN, GIT_SAFETY,\nor GIT_TERMINAL_PROMPT=0"]
-    watchPre --> ringDB[("search.db v16\nwatchdog_ring + session_meta")]
+    watchPre --> ringDB[("search.db v17\nwatchdog_ring + session_meta")]
     ringDB -- "Breach" --> watchDeny["Deny POLL_LOOP, ERROR_LOOP,\nCHURN_BREAKER, LEASE_DRIFT,\nor SUBAGENT_BUDGET"]
     postCall["PostToolUse"] --> postMark["wdMarkPostToolCtx\n(completed=1); returns {}"]
     postMark -.-> ringDB
@@ -163,6 +164,15 @@ flowchart LR
 
 When a turn ends normally, `handleStopHook` (`internal/hooks/hook_pretool.go`, with policy/stamp helpers in `internal/hooks/hook_stop_policy.go` and `internal/hooks/hook_stop_stamp.go`) records passive `co_activity` pairs to improve future `--slice` ranking. Co-activity collection excludes `.agents/scratch/`, `.git/`, and `node_modules/` and scans a synchronized `24h` window (`gcCoActivitySentinelAge`) so pruned `-2` pair-dedup sentinels never double-count older `14d` reads. Reconcile GC and `fyr gc run --scope db` (`store.gcCtx` in `internal/search/inserter.go`) also purge legacy ignored-path `co_activity` rows using exact case-sensitive `GLOB` and `INSTR` filters. It writes live progress to `<appDataDir>/brain/<conv-id>/fyr-process.md`. If Go files changed without a matching `.agents/scratch/verify.stamp`, `Stop` emits one `[VERIFY_STAMP]` nudge without running `go test`. If `.agents/scratch/intent-check.stamp` holds a live `DRIFT` or `BLOCKED` verdict, `Stop` emits one `[INTENT_DRIFT]` `continue` reason. Read-only roles in `readOnlyStopRoles` (`ADR-543`) bypass `[INTENT_DRIFT]` and skip `[VERIFY_STAMP]` unless that session wrote dirty Go files. Remediate drift and re-run [`fyr check-intent`](../docs/cli-reference.md#fyr-check-intent) before ending the turn.
 
+## Continuous dependency mapping and impact advisories
+
+Detached refreshes keep `.agents/scratch/search.db` current without background daemons or mid-turn write locks (`ADR-030`). Read-only hook advisories surface coupled contracts, linked API docs, and high-confidence git co-change peers right when edits happen.
+
+- **Detached hook refresh (`fyr index --from-hook`):** `SessionStart` and write-bearing `Stop` spawn at most one detached child guarded by `.agents/scratch/index.lock` (`O_NOFOLLOW|O_NONBLOCK` `flock`) and a `30s` `.agents/scratch/index-hook.stamp` debounce. Both files stay protected in `fyr gc` (`internal/gc/label.go`); `FYR_NO_AUTO_INDEX=1` and `no-hooks` disable refreshes. Clean-tree `fyr verify`/`fyr close` and hourly `fyr auto` `finishSweep` also refresh incrementally.
+- **`PreToolUse` `[IMPACT]` (`internal/hooks/hook_impact.go`):** On `edit_file` or `write_file`, reuses the open watchdog store on the same repository (`<= 20 ms`, `<= 400 B` redacted). Fires once per file per generation (`read_ledger` `-3` sentinel) when linked docs, contract peers, callers, or `>= 60%` `git_cochange` pairs exist.
+- **`Stop` `[IMPACT_GAP]` (`internal/hooks/hook_impact.go`, `hook_stop_stamp.go`):** Emits an advisory-only `continue` cue once per working-tree hash (`impact-gap:<treeHash>` in `.agents/scratch/stop-nudge.stamp`) when edited files leave linked `SPEC-*`/OpenAPI/API docs or `>= 75%` `git_cochange` peers unvisited. Verify-nudge takes precedence, and read-only subagent roles skip it.
+- **Route-drift check (`fyr check`):** Pure in-memory `internal/check/boundary_drift.go` (never opening `search.db`) flags documented OpenAPI/Markdown routes with no matching tracked code handler (`route-drift`) whenever a repo defines both.
+
 ## Repository constellation and web preview (`fyr graph`)
 
 `fyr graph` (`cmd/fyr/verb_graph.go`, `internal/graph/`, `internal/webpreview/`) renders the repository symbol graph with read-only `brain.db` record links (`brain.IndexRecordLinks`). It outputs an offline HTML constellation, JSON, DOT, Markdown, or a localhost preview server. Both `internal/graph` and `internal/webpreview` stay free of SQLite imports.
@@ -176,7 +186,7 @@ flowchart LR
     build --> webSrv["webpreview.Serve\n(127.0.0.1:0, 128-bit token)"]
 ```
 
-- **Outputs and file safety:** Writes `.agents/scratch/graph.html` (`0600`, `O_NOFOLLOW`) by default and refuses overwrites without `--force`. `--dot`, `--md`, and `--json` print to stdout or write `--out`.
+- **Outputs and file safety:** Writes `.agents/scratch/graph.html` (`0600`, `O_NOFOLLOW`) by default and refuses overwrites without `--force`. `--dot`, `--md` (including `## Contract Boundaries` and `## Historical Co-Change` tables; `ADR-030`), and `--json` print to stdout or write `--out`.
 - **Localhost web preview (`--web`):** Binds `127.0.0.1:0` behind a 128-bit `crypto/rand` `/<token>/...` path verified with `subtle.ConstantTimeCompare`. It allows `GET` and `HEAD` only (`404`/`405` otherwise) with offline `DefaultHTMLCSP` headers.
 - **Interactive `<canvas>` constellation:** Switches granularity (`Packages`, `Files`, `Symbols`) and overlays (`Community`, `Layer`, `In-Degree Heat`, `Agent Read Churn`). Payloads embed via `sanitizeEmbeddedJSON` with zero `innerHTML` or `eval` sinks.
 

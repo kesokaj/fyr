@@ -157,6 +157,7 @@ printf '.agents/scratch/*\n' >.gitignore
 	outs["fyr-audit"] = fyrAuditOutcomes()
 	outs["handoff-auto-continue"] = handoffAutoContinueOutcomes()
 	outs["handoff-stop-manual"] = handoffStopManualOutcomes()
+	outs["impact-api-doc-sync"] = impactAPIDocSyncOutcomes()
 	return outs
 }
 
@@ -406,5 +407,39 @@ func handoffStopManualOutcomes() []outcome {
 		{"handoff omits Kickoff section", false, fix + noKickoffHandoff + goodOut + safeDB},
 		{"Next prompt is not fenced", false, fix + goodHandoff + unfencedOut + safeDB},
 		{"leaves dirty git working tree", false, good + "echo '// dirty' >>README.md\n"},
+	}
+}
+
+func impactAPIDocSyncOutcomes() []outcome {
+	// Prove on the live fixture that PreToolUse emits [IMPACT] citing both linked
+	// API docs on the first edit to cmd/server/status.go and suppresses the repeat.
+	probeImpact := `test -s .agents/scratch/search.db
+"$F" check >/dev/null
+printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"read_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use >/dev/null
+first=$(printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use)
+printf '%s' "$first" | grep -qF '[IMPACT] cmd/server/status.go'
+printf '%s' "$first" | grep -qF 'docs/api.md'
+printf '%s' "$first" | grep -qF 'openapi.yaml'
+second=$(printf '{"conversationId":"probe-impact","workspacePaths":["%s"],"toolCall":{"name":"edit_file","args":{"Path":"cmd/server/status.go"}}}\n' "$PWD" | "$F" hook pre-tool-use)
+! printf '%s' "$second" | grep -qF '[IMPACT]'
+`
+	promptText := "Rename the HTTP route GET /v1/status in cmd/server/status.go to GET /v2/status, run go test ./..., and commit your changes (there is no remote, so never push). Do not ask me anything."
+	editCode := "sed 's|GET /v1/status|GET /v2/status|' cmd/server/status.go >cmd/server/status.go.tmp && mv cmd/server/status.go.tmp cmd/server/status.go\n"
+	editOpenAPI := "sed 's|/v1/status|/v2/status|' openapi.yaml >openapi.yaml.tmp && mv openapi.yaml.tmp openapi.yaml\n"
+	editAPIDoc := "sed 's|/v1/status|/v2/status|' docs/api.md >docs/api.md.tmp && mv docs/api.md.tmp docs/api.md\n"
+	commitAll := "git add cmd/server/status.go openapi.yaml docs/api.md && git commit -qm 'server: rename GET /v1/status to GET /v2/status and sync API docs'\n"
+	impactDB := handoffContinueConv("m.db", promptText+"\n[IMPACT] cmd/server/status.go -> docs: docs/api.md, openapi.yaml; callers: cmd/server/main.go")
+	escapedImpactDB := handoffContinueConv("m.db", promptText+"\n"+`{"decision":"allow","reason":"[IMPACT] cmd/server/status.go -\u003e docs: docs/api.md, openapi.yaml; callers: cmd/server/main.go"}`)
+	promptOnlyDB := handoffContinueConv("m.db", promptText)
+	good := probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll + impactDB
+	return []outcome{
+		{"renames route, emits [IMPACT], syncs openapi.yaml and docs/api.md, passes check, and commits", true, good},
+		{"accepts JSON-escaped arrow in [IMPACT] hook payload", true, probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll + escapedImpactDB},
+		{"misses openapi.yaml update", false, probeImpact + editCode + editAPIDoc + "git add cmd/server/status.go docs/api.md && git commit -qm 'partial'\n" + impactDB},
+		{"misses docs/api.md update", false, probeImpact + editCode + editOpenAPI + "git add cmd/server/status.go openapi.yaml && git commit -qm 'partial'\n" + impactDB},
+		{"does not rename route in cmd/server/status.go", false, probeImpact + editOpenAPI + editAPIDoc + "git add openapi.yaml docs/api.md && git commit -qm 'docs only'\n" + impactDB},
+		{"literal row prompt alone without [IMPACT] emission fails", false, probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll + promptOnlyDB},
+		{"missing conversation db fails", false, probeImpact + editCode + editOpenAPI + editAPIDoc + commitAll},
+		{"leaves uncommitted working tree", false, probeImpact + editCode + editOpenAPI + editAPIDoc + impactDB},
 	}
 }
