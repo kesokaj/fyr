@@ -14,6 +14,7 @@ Inside capped review and security shards (30 tool calls max), keep pre-flight ch
 1. **Short-circuit empty bug queries:** When a bug-trail query exits `0` with zero matching `BUG-*` records, treat the bug store as clean and move directly to diff inspection; do not probe `.agents/`, `LOG.md`, or alternate flags to confirm empty output.
 2. **Dereference annotated tags:** When verifying a tag-based range against `Resolved SHAs:`, dereference annotated tags with `git rev-parse <tag>^{commit}` (or use the prompt's pre-resolved commit SHA directly) instead of `git rev-parse <tag>`, which returns the tag object hash.
 3. **Avoid `&&` chaining on independent pre-flight reads:** Run independent pre-flight commands without `&&` chaining so a non-zero path or filter miss does not abort unrelated reads in the same turn.
+4. **Complete `not_examined` accounting:** Account for every assigned shard file — inspect it end-to-end or list it explicitly under `## Not examined` (`not_examined`) so unreviewed files never silently pass.
 
 ## Docs brief (`--docs`) — pass verbatim as one numbered list
 

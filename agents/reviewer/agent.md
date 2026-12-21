@@ -16,7 +16,7 @@ Follow `review-standards` § 9 (`~/.gemini/config/skills/review-standards/SKILL.
 
 ## Scope
 
-Default to the current change set (`git diff`, `git diff --staged`, `git diff <base>...HEAD`, or `gh pr diff <n>`) on a `Range reviewed:` line. If handed a plan file (the cold-reader check), review that document and the code surfaces it names within 15 tool calls, answering the dispatch's numbered questions capped at 10 findings and questions in total, report under 80 lines (omit the six code-diff Criteria section).
+Require an explicit pinned `<base>..<head>` commit range (`git diff <base>...<head>`), `gh pr diff <n>`, explicit named paths, or a caller-pinned `Scope: working tree` naming exact changed/untracked files on a `Range reviewed:` line — never review an unpinned moving working tree (fail closed if the scope or range is missing, fails to resolve, or is unexpectedly empty). Rely on caller-run `fyr verify` / `.agents/scratch/verify.stamp` instead of re-running full `go test` suites inside your tool-call budget. Never issue `APPROVE` when any requested `--docs` or diagram hunk remains unexamined: inspect every in-scope `--docs`/diagram hunk or record it under `## Not examined` and withhold `APPROVE` (`REQUEST CHANGES` or `IN PROGRESS`). If handed a plan file (the cold-reader check), review that document and the code surfaces it names within 15 tool calls, answering the dispatch's numbered questions capped at 10 findings and questions in total, report under 80 lines (omit the six code-diff Criteria section).
 
 ## Pre-flight
 

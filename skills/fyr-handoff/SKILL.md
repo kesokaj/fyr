@@ -46,7 +46,7 @@ Do NOT duplicate content that already exists elsewhere. Instead, reference these
 | Implementation plans | `plan` records (`fyr record list --open --kind plan`) |
 | Testing guide | `GUIDE-testing` |
 | Deploy guides | `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` |
-| Pending work & queues | `TODO.md` (single pending-work index: `Now`, `Next`, `Backlog` incl. `[operator]` actions, fenced `Auto / Proposals`) |
+| Pending work & queues | `TODO.md` (active work: `Now`, `Next`, `Backlog` incl. `[operator]`) · `DREAM.md` (fenced `Auto / Proposals`) |
 | Activity ledger | `LOG.md` (reverse-chronological entries managed deterministically by `fyr`) |
 | Requirements | `PRD.md` |
 | Retro and dream records (project scope) | `retro` records |
@@ -62,7 +62,7 @@ The handoff records the remainder — it is never a substitute for rows already 
 
 1. Run `date +%F` and use that date everywhere below, and `date +%F-%H%M` for the handoff's draft name (Step 5) — never a date from memory.
 2. Closing writes one `handoff` record embedding the verification digest (Step 6, via `fyr close` or `fyr record add handoff`, citing commit range, `path:start-end (Symbol)`, and agents dispatched) rather than a mandatory per-task `change` record; `fyr record add change` is optional (only if a standalone changelog note is requested), while `adr` on structural choices and `bug` on escaped failures remain due before closing.
-3. Bring `TODO.md` current yourself (skipped in worker mode, § The worker-mode Kickoff) (Definition of Done step 2): `TODO.md` is the single pending-work index (`ADR-541`; empty = zero remaining work). `Now` names the active phase (its name, plan ID and goal) and mirrors its boxes, ticked in the commit that ticks the plan, and is empty when no plan is open — on a conflict the plan record wins; `Next` holds at most three phases, one line each; `Backlog` holds deferred ideas, open `BUG-*`, `left: operator` findings, undone `who: user` tasks, handoff continuations, and `[operator]` actions explicitly requested by a deploy guide (never operator-managed personal/remote workstation updates), one line each, dated, with their source. Run `fyr record sync-todo` (non-worker mode) to refresh fenced `## Auto / Proposals`. `## Next Steps` in this handoff summarizes `TODO.md` and never holds an independent hidden queue.
+3. Bring `TODO.md` current yourself (skipped in worker mode, § The worker-mode Kickoff) (Definition of Done step 2): `TODO.md` is the single active-work index (`ADR-541`/`ADR-548`; empty = zero remaining active work). `Now` names the active phase (its name, plan ID and goal) and mirrors its boxes, ticked in the commit that ticks the plan, and is empty when no plan is open — on a conflict the plan record wins; `Next` holds at most three phases, one line each; `Backlog` holds deferred ideas, open `BUG-*`, `left: operator` findings, undone `who: user` tasks, handoff continuations, and `[operator]` actions explicitly requested by a deploy guide (never operator-managed personal/remote workstation updates), one line each, dated, with their source. Run `fyr record sync-todo` (non-worker mode) to refresh `DREAM.md` fenced `## Auto / Proposals`. `## Next Steps` in this handoff summarizes `TODO.md` and never holds an independent hidden queue.
 4. Only then write the handoff (Step 4).
 
 ## Step 4: Write the Handoff Document
@@ -183,11 +183,11 @@ Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gem
 
 1. **Stamped closure (when `fyr verify` wrote a valid `.agents/scratch/verify.stamp`):** Run in strict order:
    1. Run `fyr verify` as its own bare command if `.agents/scratch/verify.stamp` is not yet fresh on the current tree.
-   2. Run `fyr close` **while `verify.stamp` is valid** (`ADR-541` — embeds `## Verification Digest`, stores the immutable `HANDOFF-*` record, prepends `[session]` to `LOG.md`, and syncs fenced `TODO.md` `## Auto / Proposals` without auto-committing):
+   2. Run `fyr close` **while `verify.stamp` is valid** (`ADR-541`/`ADR-548` — embeds `## Verification Digest`, stores the immutable `HANDOFF-*` record, prepends `[session]` to `LOG.md`, and syncs `DREAM.md` `## Auto / Proposals` without auto-committing):
       ```bash
       fyr close --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
       ```
-   3. Stage the conversation's, Step 3's, and `fyr close`'s changes (`LOG.md`, `TODO.md`, tracked `.agents/trail.jsonl` if any) by name (`git add <paths...>`), then inspect `git diff --cached --stat`.
+   3. Stage the conversation's, Step 3's, and `fyr close`'s changes (`LOG.md`, `TODO.md`, `DREAM.md`, tracked `.agents/trail.jsonl` if any) by name (`git add <paths...>`), then inspect `git diff --cached --stat`.
    4. Run `git commit -m "<phase, task or handoff summary>"` as its own separate command when changes are staged.
    5. Run the trailer check by its installed path: `bash <handoff skill directory>/scripts/check-trailers.sh` (`~/.gemini/config/skills/fyr-handoff` or `.agents/skills/fyr-handoff`, whichever exists first); exit 1 lists unpushed commits carrying `Claude-Session:` or `Co-Authored-By:`, and any non-zero exit stops the push until reworded.
    6. Run `git push` as a separate command (skipped in worker mode, § The worker-mode Kickoff, which neither pushes nor ingests).
@@ -197,7 +197,7 @@ Verify `command -v fyr` and locate `scripts/check-trailers.sh` up front (`~/.gem
 fyr record add handoff --id HANDOFF-<stamp>-<slug> --title "Handoff — <date> — <topic>" --body-file .agents/scratch/handoff-<stamp>.md
 ```
 
-(Single tasks outside `/fyr-handoff` run `fyr verify`, then `fyr close` — updating `LOG.md` and syncing `TODO.md` while `verify.stamp` is valid — then named `git add`, `git diff --cached --stat`, separate `git commit`, trailer check, and `git push` (`commit+push` after `fyr close`) per Definition of Done step 3, skipping `/fyr-handoff` and `fyr metrics ingest`.)
+(Single tasks outside `/fyr-handoff` run `fyr verify`, then `fyr close` — updating `LOG.md` and syncing `DREAM.md`/`TODO.md` while `verify.stamp` is valid — then named `git add`, `git diff --cached --stat`, separate `git commit`, trailer check, and `git push` (`commit+push` after `fyr close`) per Definition of Done step 3, skipping `/fyr-handoff` and `fyr metrics ingest`.)
 
 3. **Ingest metrics once:** The session's last call, after storing and pushing (or after storing, when there is no remote or in no-push mode; skipped in worker mode), is `fyr metrics ingest`: the checkpoint feed of the metrics store, so `/fyr-retro` and `fyr metrics show` see this session without waiting for the next dream. Its summary line (`metrics: N sessions, M steps, K events added; …`), or its error and exit status, goes in the report. A failed ingest never edits the handoff (immutable) and never stops the session from ending: the next ingest — the next handoff, `/fyr-retro`, or the next dream — joins every session again.
 4. **Retention Path B fallback (when enabled):** If `~/.config/fyr/retention.json` is enabled and `SessionStart` Path A did not run (Path B notice in the session banner), run `fyr conversations prune --from-hook` from the agent shell after metrics ingest.

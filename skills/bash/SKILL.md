@@ -53,6 +53,10 @@ A file tool can turn an escape into its character (`\u0041` written as `A`). Aft
 
 An installed COMMAND is verified by the shell that will run it — the bare name, after `hash -r` (bash) or `rehash` (zsh), then `type <name>` when it disagrees — never by the file that was moved into place: an earlier `PATH` entry or the shell's command hash shadows it with every file-level check green. Before claiming a script is done, apply `review-standards` § 8 (the code-shape rules).
 
+## Concurrency & Lock Files (`BUG-005`)
+
+Never use bare `mkdir`/`rmdir` mutex spinlocks in shell helpers or fake-CLI test scripts: under Linux `rust-coreutils` (`uutils`), concurrent `mkdir` contention races fail to serialize callers (`BUG-005`). Use POSIX `set -C` (`noclobber`) exclusive file creation (`( set -C; : > "$lockfile" ) 2>/dev/null`, backed by kernel `O_CREAT|O_EXCL`) with `trap 'rm -f "$lockfile"' EXIT`, or `flock` on an open file descriptor when `util-linux` is available. Verify concurrent shell-test scripts with `go test -race -count=10`.
+
 ## CLI, Database & Non-AST Lookup Hygiene
 
 - **Structured CLI output first:** Prefer `fyr` subcommands with `--json` (for example `fyr report --json`, `fyr record list --json`, `fyr search --json`) over ad-hoc database queries. Inspect CLI flags and capabilities via `--help` rather than dumping strings from compiled binaries.

@@ -31,10 +31,10 @@ func TestInitProjectAndDreamNameOneCLI(t *testing.T) {
 }
 
 // TestInitProjectRootDocs pins the root documents init-project scaffolds
-// (PLAN-2026-10-29-root-docs-and-fyr-serve § Interfaces): PRD, SDD, TDD, TODO,
-// and LOG ship and REQUIREMENTS and ROADMAP do not; each of PRD, SDD and TDD
-// links the other two by relative path; the IDs flow R# → M# → T# → tasks;
-// and no template names a file the scaffold no longer has.
+// (PLAN-2026-10-29-root-docs-and-fyr-serve § Interfaces, ADR-548): PRD, SDD,
+// TDD, TODO, DREAM, and LOG ship and REQUIREMENTS and ROADMAP do not; each of
+// PRD, SDD and TDD links the other two by relative path; and no template names
+// a file the scaffold no longer has.
 func TestInitProjectRootDocs(t *testing.T) {
 	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
@@ -50,43 +50,50 @@ func TestInitProjectRootDocs(t *testing.T) {
 			"## Cross-cutting", "## Deployment", "## Risks", "## Trace", "```mermaid"},
 		"TDD.md": {"](PRD.md)", "](SDD.md)", "## T1 — ", "Implements: M1", "SPEC-", "## Data model", "## Testing strategy",
 			"GUIDE-testing", "## Build, run and deploy", "docs/deploy.md", "README.md", "DEPLOY-", "## Trace"},
-		"TODO.md":   {"## Now", "## Next", "## Backlog", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->", "[operator]", "→ T", "(added YYYY-MM-DD, "},
+		"TODO.md":   {"## Now", "## Next", "## Backlog", "[operator]", "→ T", "(added YYYY-MM-DD, ", "DREAM.md"},
+		"DREAM.md":  {"# DREAM", "ADR-548", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"},
 		"LOG.md":    {"# LOG", "Reverse-chronological activity ledger", "[session]", "[release]"},
-		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`LOG.md`"},
+		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`DREAM.md`", "`LOG.md`"},
 	}
 	for name, needles := range want {
-		data, err := os.ReadFile(dir + name)
-		if err != nil {
-			t.Error(err)
-			continue
-		}
-		text := string(data)
-		if strings.HasPrefix(text, "---\n") {
-			t.Errorf("%s%s must not carry YAML frontmatter", dir, name)
-		}
-		for _, n := range needles {
-			if !strings.Contains(text, n) {
-				t.Errorf("%s%s lacks %q", dir, name, n)
-			}
-		}
-		for _, old := range []string{"REQUIREMENTS", "ROADMAP", "Empty (this title and note only)", "goes in the newest handoff's Next Steps"} {
-			if strings.Contains(text, old) {
-				t.Errorf("%s%s still names %q", dir, name, old)
-			}
-		}
-		for i, block := range strings.Split(text, "```mermaid\n")[1:] {
-			first := strings.TrimSpace(strings.SplitN(block, "\n", 2)[0])
-			if !strings.HasPrefix(first, "flowchart ") && first != "sequenceDiagram" {
-				t.Errorf("%s%s: mermaid block %d opens %q, want a flowchart or a sequenceDiagram", dir, name, i+1, first)
-			}
-		}
+		checkRootDocTemplate(t, dir+name, needles)
 	}
+	assertDocContains(t, dir+"TODO.md", nil, []string{"## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"})
 	skillBytes, err := os.ReadFile("skills/fyr-init-project/SKILL.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(skillBytes), "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md LOG.md; do") {
-		t.Error("skills/fyr-init-project/SKILL.md Step 3 loop does not copy LOG.md")
+	if !strings.Contains(string(skillBytes), "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md DREAM.md LOG.md; do") {
+		t.Error("skills/fyr-init-project/SKILL.md Step 3 loop does not copy DREAM.md and LOG.md")
+	}
+}
+
+func checkRootDocTemplate(t *testing.T, path string, needles []string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	text := string(data)
+	if strings.HasPrefix(text, "---\n") {
+		t.Errorf("%s must not carry YAML frontmatter", path)
+	}
+	for _, n := range needles {
+		if !strings.Contains(text, n) {
+			t.Errorf("%s lacks %q", path, n)
+		}
+	}
+	for _, old := range []string{"REQUIREMENTS", "ROADMAP", "Empty (this title and note only)", "goes in the newest handoff's Next Steps"} {
+		if strings.Contains(text, old) {
+			t.Errorf("%s still names %q", path, old)
+		}
+	}
+	for i, block := range strings.Split(text, "```mermaid\n")[1:] {
+		first := strings.TrimSpace(strings.SplitN(block, "\n", 2)[0])
+		if !strings.HasPrefix(first, "flowchart ") && first != "sequenceDiagram" {
+			t.Errorf("%s: mermaid block %d opens %q, want a flowchart or a sequenceDiagram", path, i+1, first)
+		}
 	}
 }
 
@@ -452,7 +459,7 @@ func checkInitProjectDesignOptIn(t *testing.T) {
 		t.Fatalf("read init-project SKILL.md: %v", err)
 	}
 	text := string(data)
-	const loop = "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md LOG.md; do"
+	const loop = "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md DREAM.md LOG.md; do"
 	if !strings.Contains(text, loop) {
 		t.Errorf("skills/fyr-init-project/SKILL.md must keep DESIGN.md out of unconditional loop %q", loop)
 	}
@@ -519,5 +526,119 @@ func checkFyrDesignSkill(t *testing.T) {
 		if strings.Contains(low, bad) {
 			t.Errorf("%s contains forbidden token %q", path, bad)
 		}
+	}
+}
+
+// TestPhase3AHarnessContracts pins Phase 3A harness rules: P04 (reviewer pinned
+// ranges, verify.stamp reuse, --docs/diagram coverage), P23 (branch-diff-review
+// reference, link, and lens-briefs not_examined reminder), P30 (bash set -C /
+// flock concurrency rule graduating BUG-005), and D13/ADR-548 DREAM.md parity.
+func TestPhase3AHarnessContracts(t *testing.T) {
+	t.Parallel()
+	checkP04ReviewerContract(t)
+	checkP23BranchDiffReviewContract(t)
+	checkP30BashNoclobberContract(t)
+	checkD13DreamHarnessParity(t)
+}
+
+func assertFileTokens(t *testing.T, path string, want, forbid []string) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(b)
+	for _, w := range want {
+		if !strings.Contains(text, w) {
+			t.Errorf("%s missing %q", path, w)
+		}
+	}
+	for _, bad := range forbid {
+		if strings.Contains(text, bad) {
+			t.Errorf("%s contains forbidden token %q", path, bad)
+		}
+	}
+}
+
+func checkP04ReviewerContract(t *testing.T) {
+	t.Helper()
+	assertFileTokens(t, "agents/reviewer/agent.md", []string{
+		"<base>..<head>",
+		"caller-pinned",
+		"Scope: working tree",
+		"unpinned moving working tree",
+		"verify.stamp",
+		"fyr verify",
+		"--docs",
+		"diagram",
+		"Not examined",
+		"APPROVE",
+		"15 tool calls",
+		"10 findings",
+		"80 lines",
+	}, nil)
+}
+
+func checkP23BranchDiffReviewContract(t *testing.T) {
+	t.Helper()
+	assertDocContains(t, "skills/fyr-review/references/branch-diff-review.md", []string{
+		"git diff HEAD...work/<branch>",
+		"git show work/<branch>:<path>",
+		"git checkout",
+		"git switch",
+		"read_file",
+		"main",
+	}, nil)
+	assertFileTokens(t, "skills/fyr-review/SKILL.md", []string{"references/branch-diff-review.md"}, nil)
+	assertFileTokens(t, "skills/fyr-review/references/lens-briefs.md", []string{"not_examined"}, nil)
+}
+
+func checkP30BashNoclobberContract(t *testing.T) {
+	t.Helper()
+	assertFileTokens(t, "skills/bash/SKILL.md", []string{
+		"set -C",
+		"noclobber",
+		"O_CREAT|O_EXCL",
+		"flock",
+		"mkdir",
+		"BUG-005",
+		"rust-coreutils",
+		"go test -race -count=10",
+	}, nil)
+}
+
+func checkD13DreamHarnessParity(t *testing.T) {
+	t.Helper()
+	assertFileTokens(t, "skills/fyr-release/SKILL.md", []string{
+		"DREAM.md",
+		"dream-proposal-sync:",
+		"dream-proposal-orphan:",
+		"fyr auto resume",
+	}, []string{
+		"todo-proposal-sync:",
+		"todo-proposal-orphan:",
+	})
+	assertFileTokens(t, "skills/fyr-handoff/SKILL.md", []string{
+		"DREAM.md",
+		"single active-work index",
+		"ADR-541`/`ADR-548",
+		"zero remaining active work",
+	}, []string{
+		"single pending-work index",
+		"zero remaining work",
+	})
+	assertFileTokens(t, "skills/fyr-init-project/assets/TODO.md", []string{
+		"single active-work index",
+		"ADR-541/ADR-548",
+		"zero remaining active work",
+	}, []string{
+		"single pending-work index",
+		"zero remaining work",
+	})
+	for _, path := range []string{
+		"skills/fyr-audit/references/harness-pack.md",
+		"skills/fyr-feature/SKILL.md",
+	} {
+		assertFileTokens(t, path, []string{"DREAM.md"}, nil)
 	}
 }

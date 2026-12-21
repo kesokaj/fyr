@@ -10,7 +10,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
 
 ## Area C — Global Context & Governing Documents
 
-- **Scope:** `context/AGENTS.md`, `context/dev-setup.md`, `rules/`, `AGENTS.md`, `PRD.md`, `SDD.md`, `TDD.md`, `README.md` (delivery map and command table), `Workflow.md`, `SECURITY.md`, `TODO.md`, `LOG.md`, `adr` records, `SPEC-fyr-delivery`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (via `fyr record get`).
+- **Scope:** `context/AGENTS.md`, `context/dev-setup.md`, `rules/`, `AGENTS.md`, `PRD.md`, `SDD.md`, `TDD.md`, `README.md` (delivery map and command table), `Workflow.md`, `SECURITY.md`, `TODO.md`, `DREAM.md`, `LOG.md`, `adr` records, `SPEC-fyr-delivery`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (via `fyr record get`).
 - **Baseline (Phase 0):**
   - `go run ./cmd/fyr render | wc -c`
   - `go test ./internal/harness -run 'TestRenderedContext|TestSkillListingBudget' -v`
@@ -18,7 +18,7 @@ Auto-activated by `/fyr-audit` whenever `preflight_scan.py` reports `harness_pac
   - `bash skills/fyr-review/scripts/restatement-grep.sh -i -- <key words>` on delivery claims
 - **Invariants & Checks:**
   - Trace `PRD.md` `R -> M -> T`: every requirement maps to an implementation site and executable test, with zero unbacked requirements or unrequested implementations.
-  - Check size ceilings in `internal/harness/size_test.go` (never raise limits), duplicate/contradictory rules across `context/`, `rules/`, and `skills/`, README counts/commands vs tree, deploy guide commands vs binary refusals, `TODO.md` as sole pending-work index (`Now`, `Next`, dated `Backlog` incl. `[operator]`, marker-fenced `## Auto / Proposals`), and `LOG.md` reverse-chronological ledger.
+  - Check size ceilings in `internal/harness/size_test.go` (never raise limits), duplicate/contradictory rules across `context/`, `rules/`, and `skills/`, README counts/commands vs tree, deploy guide commands vs binary refusals, `TODO.md` as sole active pending-work index (`Now`, `Next`, dated `Backlog` incl. `[operator]`), `DREAM.md` marker-fenced `## Auto / Proposals` (`ADR-548`), and `LOG.md` reverse-chronological ledger.
 
 ## Area WS — Workflow Skills
 
