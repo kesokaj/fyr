@@ -96,11 +96,12 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
        fyr ast --symbol FILE [NAME...] [--budget N] [--global] [--json]
        fyr ast --path SYM [--to SYM] [--global] [--json]
        fyr ast --affected TARGET [--global] [--json]
+       fyr ast (--impact TARGET | --impact-diff BASE) [--hops N] [--json]
        fyr ast --map [--include-docs] [--global] [--json]
 ```
 
 <details>
-<summary>Flags (14)</summary>
+<summary>Flags (16)</summary>
 
 | Flag | Argument | Description |
 |---|---|---|
@@ -108,7 +109,9 @@ usage: fyr ast --slice QUERY [--hops N] [--budget N] [--session ID]
 | `fyr ast --budget` | `N` | slice, contracts, symbol: token budget N estimated as chars/4 (default 2000; 1500 for --contracts) |
 | `fyr ast --contracts` | `TARGET` | deterministic AST signatures, linked SPEC-* contracts and ADR guardrails for TARGET |
 | `fyr ast --global` | — | also read global records and registered projects from the brain store |
-| `fyr ast --hops` | `N` | slice: maximum graph hops N, 0-6 (default 2) |
+| `fyr ast --hops` | `N` | slice/impact: maximum graph hops N, 0-6 (default 2 for slice; 4 for impact) |
+| `fyr ast --impact` | `TARGET` | confidence-decayed multi-hop impact plus flat 1-hop git co-change for TARGET |
+| `fyr ast --impact-diff` | `BASE` | weighted impact for git diff against BASE (HEAD for uncommitted, or BASE..HEAD) |
 | `fyr ast --include-docs` | — | include Markdown docs and headings in AST maps and slices |
 | `fyr ast --json` | — | print the result as JSON |
 | `fyr ast --map` | — | top-10 God Nodes by PageRank, package deps and cycle check |

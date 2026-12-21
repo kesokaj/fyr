@@ -352,3 +352,183 @@ func assertZeroVendoredGraphDB(t *testing.T, dbPath string) {
 		t.Fatalf("vendored sym_refs in search.db = %d, want 0", refs)
 	}
 }
+
+func boundaryAndCoChangeRepo(t *testing.T) (string, string) {
+	t.Helper()
+	repo := recordRepo(t)
+	addGraphFilesAndCommit(t, repo, map[string]string{
+		".gitignore":        ".agents/scratch/*\n",
+		"go.mod":            "module example.com/e2e\n\ngo 1.24\n",
+		"api/users.go":      "package api\nimport \"net/http\"\nfunc RegisterUsers(mux *http.ServeMux) { mux.HandleFunc(\"GET /api/v1/users/{id}\", getUser) }\nfunc getUser(w http.ResponseWriter, r *http.Request) {}\n",
+		"api/users_test.go": "package api\nimport \"testing\"\nfunc TestUsers(t *testing.T) { RegisterUsers(nil) }\n",
+		"web/client.ts":     "export async function fetchUser(id: string) { return fetch(`/api/v1/users/${id}`); }\n",
+		"api/openapi.yaml":  "openapi: 3.0.3\npaths:\n  /api/v1/users/{id}:\n    get:\n      summary: Get user\n",
+		"docs/api.md":       "# API\nCall `GET /api/v1/users/{id}`.\n",
+		"auth.go":           "package auth\nfunc AuthV1() {}\n",
+		"docs/auth.md":      "# Auth v1\n",
+	}, "seed multi-lang")
+	for i := 2; i <= 4; i++ {
+		addGraphFilesAndCommit(t, repo, map[string]string{
+			"auth.go":      "package auth\nfunc AuthV" + string(rune('0'+i)) + "() {}\n",
+			"docs/auth.md": "# Auth v" + string(rune('0'+i)) + "\n",
+		}, "co-change auth and docs")
+	}
+	baseOut, err := exec.Command("git", "-C", repo, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("rev-parse HEAD: %v", err)
+	}
+	return repo, strings.TrimSpace(string(baseOut))
+}
+
+func TestGraphMarkdownBoundaryCLI(t *testing.T) {
+	repo, _ := boundaryAndCoChangeRepo(t)
+	home := t.TempDir()
+
+	var mdOut bytes.Buffer
+	if err := run([]string{"graph", "-C", repo, "--home", home, "--md"}, &mdOut); err != nil {
+		t.Fatalf("fyr graph --md: %v\n%s", err, mdOut.String())
+	}
+	md := mdOut.String()
+	for _, want := range []string{
+		"## Contract Boundaries",
+		"GET:/api/v1/users/{param}",
+		"api/users.go",
+		"web/client.ts",
+		"api/openapi.yaml",
+		"## Historical Co-Change",
+		"auth.go",
+		"docs/auth.md",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("fyr graph --md missing %q:\n%s", want, md)
+		}
+	}
+
+	payload := runGraphJSON(t, repo, home)
+	if len(payload.Boundaries) == 0 {
+		t.Errorf("fyr graph --json boundaries empty")
+	}
+	if len(payload.GitCoChange) == 0 {
+		t.Errorf("fyr graph --json gitCoChange empty")
+	}
+}
+
+func TestASTImpactCLI(t *testing.T) {
+	repo, baseSHA := boundaryAndCoChangeRepo(t)
+	home := t.TempDir()
+
+	type impactJSON struct {
+		Targets        []string `json:"targets"`
+		StaticContract []struct {
+			Path       string  `json:"path"`
+			Symbol     string  `json:"symbol"`
+			Via        string  `json:"via"`
+			Confidence float64 `json:"confidence"`
+			Hops       int     `json:"hops"`
+		} `json:"static_contract"`
+		DocsSpecs []struct {
+			Path       string  `json:"path"`
+			Confidence float64 `json:"confidence"`
+			Hops       int     `json:"hops"`
+		} `json:"docs_specs"`
+		GitCoChange []struct {
+			Path          string  `json:"path"`
+			Prob          float64 `json:"prob"`
+			CoCommits     int     `json:"co_commits"`
+			CommitsTarget int     `json:"commits_target"`
+		} `json:"git_cochange"`
+		Tests []struct {
+			Path string `json:"path"`
+		} `json:"tests"`
+		Truncated bool `json:"truncated"`
+	}
+
+	// 1. Freshly indexed multi-language repo: impact on handler finds TS caller, openapi.yaml, docs/api.md, tests.
+	var out bytes.Buffer
+	if err := run([]string{"ast", "-C", repo, "--home", home, "--impact", "api/users.go", "--json"}, &out); err != nil {
+		t.Fatalf("fyr ast --impact api/users.go --json: %v\n%s", err, out.String())
+	}
+	var got impactJSON
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("invalid impact JSON: %v\n%s", err, out.String())
+	}
+	foundClient, foundOpenAPI, foundDocMD, foundTest := false, false, false, false
+	for _, sc := range got.StaticContract {
+		if sc.Path == "web/client.ts" {
+			foundClient = true
+		}
+	}
+	for _, d := range got.DocsSpecs {
+		if d.Path == "api/openapi.yaml" {
+			foundOpenAPI = true
+		}
+		if d.Path == "docs/api.md" {
+			foundDocMD = true
+		}
+	}
+	for _, ts := range got.Tests {
+		if ts.Path == "api/users_test.go" {
+			foundTest = true
+		}
+	}
+	if !foundClient || !foundOpenAPI || !foundDocMD || !foundTest {
+		t.Errorf("impact api/users.go missing expected hits: client=%v openapi=%v docMD=%v test=%v\nraw=%s",
+			foundClient, foundOpenAPI, foundDocMD, foundTest, out.String())
+	}
+
+	// 2. Historical git co-change on auth.go lists docs/auth.md with 0 prior sessions.
+	out.Reset()
+	if err := run([]string{"ast", "-C", repo, "--home", home, "--impact", "auth.go", "--json"}, &out); err != nil {
+		t.Fatalf("fyr ast --impact auth.go --json: %v\n%s", err, out.String())
+	}
+	var authGot impactJSON
+	if err := json.Unmarshal(out.Bytes(), &authGot); err != nil {
+		t.Fatalf("invalid auth impact JSON: %v\n%s", err, out.String())
+	}
+	if len(authGot.GitCoChange) != 1 || authGot.GitCoChange[0].Path != "docs/auth.md" || authGot.GitCoChange[0].CoCommits != 4 {
+		t.Errorf("auth.go git_cochange = %+v, want docs/auth.md co_commits=4", authGot.GitCoChange)
+	}
+
+	// 3. --impact-diff HEAD on uncommitted edit to api/users.go.
+	userFile := filepath.Join(repo, "api", "users.go")
+	orig, err := os.ReadFile(userFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, append(orig, []byte("// dirty\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := run([]string{"ast", "-C", repo, "--home", home, "--impact-diff", "HEAD", "--json"}, &out); err != nil {
+		t.Fatalf("fyr ast --impact-diff HEAD --json: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), `"api/users.go"`) || !strings.Contains(out.String(), `"web/client.ts"`) {
+		t.Errorf("impact-diff HEAD missing expected entries:\n%s", out.String())
+	}
+
+	// 4. Commit change and verify --impact-diff <baseSHA>.
+	addGraphFilesAndCommit(t, repo, map[string]string{
+		"api/users.go": string(orig) + "// committed\n",
+	}, "commit users edit")
+	out.Reset()
+	if err := run([]string{"ast", "-C", repo, "--home", home, "--impact-diff", baseSHA, "--json"}, &out); err != nil {
+		t.Fatalf("fyr ast --impact-diff %s --json: %v\n%s", baseSHA, err, out.String())
+	}
+	if !strings.Contains(out.String(), `"api/openapi.yaml"`) {
+		t.Errorf("impact-diff %s missing openapi.yaml:\n%s", baseSHA, out.String())
+	}
+
+	// 5. Must-fail exit 2: mutual exclusion, --global refusal, and flag-like diff base.
+	for _, bad := range [][]string{
+		{"ast", "-C", repo, "--home", home, "--impact", "auth.go", "--impact-diff", "HEAD"},
+		{"ast", "-C", repo, "--home", home, "--impact", "auth.go", "--slice", "Auth"},
+		{"ast", "-C", repo, "--home", home, "--impact", "auth.go", "--global"},
+		{"ast", "-C", repo, "--home", home, "--impact-diff", "HEAD", "--global"},
+		{"ast", "-C", repo, "--home", home, "--impact-diff", "--evil"},
+	} {
+		out.Reset()
+		if err := run(bad, &out); exitOf(err) != 2 {
+			t.Errorf("run(%v): exit=%d (err=%v), want 2; out=%q", bad, exitOf(err), err, out.String())
+		}
+	}
+}

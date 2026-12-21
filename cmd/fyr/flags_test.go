@@ -834,8 +834,8 @@ func TestD1ASTVetHookVerbsAndShims(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"ast", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map"},
-		{[]string{"ast", "Reconcile", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map"},
+		{[]string{"ast", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
+		{[]string{"ast", "Reconcile", "--home", home}, "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map"},
 		{[]string{"ast", "--map", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
 		{[]string{"ast", "--symbol", "svc.go", "--skeleton", "svc.go", "--home", home}, "exclude each other"},
 		{[]string{"ast", "--symbol", "svc.go", "--budget", "10", "--home", home}, "at least 50"},

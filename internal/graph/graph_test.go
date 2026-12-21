@@ -221,6 +221,8 @@ func TestGraphDOTAndMarkdown(t *testing.T) {
 		"## Top 10 God Symbols",
 		"## Package Cycles",
 		"## Hidden Co-Activity Coupling",
+		"## Contract Boundaries",
+		"## Historical Co-Change",
 		"| Hidden Co-Edit Pairs | 1 | 1 |",
 		"| Hidden Co-Read Pairs | 0 | 0 |",
 		"## High-Churn Files",
@@ -231,6 +233,58 @@ func TestGraphDOTAndMarkdown(t *testing.T) {
 		if !strings.Contains(md1.String(), want) {
 			t.Errorf("Markdown summary missing %q:\n%s", want, md1.String())
 		}
+	}
+}
+
+func TestGraphMarkdownBoundaryAndCoChange(t *testing.T) {
+	t.Parallel()
+	p := Build(Input{
+		RepoName: "boundary-demo",
+		Packages: []PackageInput{{Path: "api", FileCount: 1}},
+		Files:    []FileInput{{Path: "api/users.go", Pkg: "api", PkgIdx: 0}},
+		Boundaries: []BoundaryInput{
+			{Kind: "route", Name: "GET:/api/v1/users/{param}", FromPath: "web/client.ts", ToPath: "api/users.go", EdgeKind: "boundary_ref", Weight: 0.90},
+			{Kind: "route", Name: "GET:/api/v1/users/{param}", FromPath: "web/client.ts", ToPath: "api/users.go", EdgeKind: "boundary_ref", Weight: 0.80}, // lower duplicate dropped
+			{Kind: "route", Name: "GET:/api/v1/users/{param}", FromPath: "api/openapi.yaml", ToPath: "api/users.go", EdgeKind: "doc_ref", Weight: 0.85},
+			{Kind: "env", Name: "DATABASE_URL", FromPath: "api/users.go", ToPath: ".env.example", EdgeKind: "boundary_ref", Weight: 0.90},
+		},
+		GitCoChange: []GitCoChangeInput{
+			{FileA: "docs/auth.md", FileB: "auth.go", CoCommits: 4, CommitsA: 4, CommitsB: 5, Prob: 0.80},
+			{FileA: "auth.go", FileB: "docs/auth.md", CoCommits: 3, CommitsA: 5, CommitsB: 4, Prob: 0.60}, // duplicate dropped
+		},
+	})
+	if len(p.Boundaries) != 3 {
+		t.Fatalf("len(Boundaries) = %d, want 3: %+v", len(p.Boundaries), p.Boundaries)
+	}
+	if len(p.GitCoChange) != 1 || p.GitCoChange[0].FileA != "auth.go" || p.GitCoChange[0].FileB != "docs/auth.md" || p.GitCoChange[0].CoCommits != 4 {
+		t.Fatalf("GitCoChange = %+v, want canonical auth.go <-> docs/auth.md (4)", p.GitCoChange)
+	}
+	var md bytes.Buffer
+	if err := RenderMarkdown(&md, p); err != nil {
+		t.Fatalf("RenderMarkdown: %v", err)
+	}
+	for _, want := range []string{
+		"## Contract Boundaries",
+		"| route | `GET:/api/v1/users/{param}` | `api/users.go` | `web/client.ts` | boundary_ref | 0.90 |",
+		"| route | `GET:/api/v1/users/{param}` | `api/users.go` | `api/openapi.yaml` | doc_ref | 0.85 |",
+		"| env | `DATABASE_URL` | `.env.example` | `api/users.go` | boundary_ref | 0.90 |",
+		"## Historical Co-Change",
+		"| `auth.go` | `docs/auth.md` | 4 | 0.80 |",
+	} {
+		if !strings.Contains(md.String(), want) {
+			t.Errorf("RenderMarkdown missing %q:\n%s", want, md.String())
+		}
+	}
+	var js bytes.Buffer
+	if err := RenderJSON(&js, p); err != nil {
+		t.Fatalf("RenderJSON: %v", err)
+	}
+	var rt Payload
+	if err := json.Unmarshal(js.Bytes(), &rt); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if len(rt.Boundaries) != 3 || len(rt.GitCoChange) != 1 {
+		t.Fatalf("JSON round-trip lost boundaries/gitCoChange: %+v / %+v", rt.Boundaries, rt.GitCoChange)
 	}
 }
 

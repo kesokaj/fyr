@@ -65,7 +65,7 @@ func runGraph(c *runtimeCtx) error {
 		return err
 	}
 	o := graphOptsOf(c)
-	snap, err := search.LoadGraphSnapshot(
+	snap, extras, err := search.LoadGraphSnapshotWithExtras(
 		search.Options{Dir: wd, Home: c.home, IncludeDocs: o.includeDocs},
 		search.GraphOptions{IncludeTests: o.includeTests, IncludeDocs: o.includeDocs, IncludeVendored: o.includeVendored},
 	)
@@ -84,7 +84,7 @@ func runGraph(c *runtimeCtx) error {
 	if err != nil {
 		return err
 	}
-	payload := graph.Build(adaptGraphInput(snap, links))
+	payload := graph.Build(adaptGraphInput(snap, extras, links))
 	if o.web {
 		return c.serveGraphWeb(payload)
 	}
@@ -212,7 +212,7 @@ func (c *runtimeCtx) resolveGraphOutPath(wd string) string {
 	return out
 }
 
-func adaptGraphInput(snap *search.GraphSnapshot, links map[string]brain.RecordLinks) graph.Input {
+func adaptGraphInput(snap *search.GraphSnapshot, extras search.GraphExtras, links map[string]brain.RecordLinks) graph.Input {
 	pkgs := make([]graph.PackageInput, len(snap.Packages))
 	for i, p := range snap.Packages {
 		pkgs[i] = graph.PackageInput{
@@ -255,8 +255,40 @@ func adaptGraphInput(snap *search.GraphSnapshot, links map[string]brain.RecordLi
 		SymEdges:       adaptGraphEdges(snap.SymEdges),
 		PkgCycles:      snap.PkgCycles,
 		HiddenCoupling: adaptHiddenCoupling(snap.HiddenCoupling),
+		Boundaries:     adaptGraphBoundaries(extras.Boundaries),
+		GitCoChange:    adaptGraphGitCoChange(extras.GitCoChange),
 		FileLinks:      adaptBrainLinks(links),
 	}
+}
+
+func adaptGraphBoundaries(in []search.GraphBoundary) []graph.BoundaryInput {
+	out := make([]graph.BoundaryInput, len(in))
+	for i, b := range in {
+		out[i] = graph.BoundaryInput{
+			Kind:     b.Kind,
+			Name:     b.Name,
+			FromPath: b.FromPath,
+			ToPath:   b.ToPath,
+			EdgeKind: b.EdgeKind,
+			Weight:   b.Weight,
+		}
+	}
+	return out
+}
+
+func adaptGraphGitCoChange(in []search.GraphGitCoChange) []graph.GitCoChangeInput {
+	out := make([]graph.GitCoChangeInput, len(in))
+	for i, g := range in {
+		out[i] = graph.GitCoChangeInput{
+			FileA:     g.FileA,
+			FileB:     g.FileB,
+			CoCommits: g.CoCommits,
+			CommitsA:  g.CommitsA,
+			CommitsB:  g.CommitsB,
+			Prob:      g.Prob,
+		}
+	}
+	return out
 }
 
 func adaptGraphEdges(edges []search.GraphEdge) []graph.EdgeInput {

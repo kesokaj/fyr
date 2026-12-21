@@ -53,6 +53,8 @@ func Build(in Input) *Payload {
 
 	cycles := normalizeCycles(in.PkgCycles, len(pkgs))
 	hidden := normalizeHiddenCoupling(in.HiddenCoupling, len(files))
+	boundaries := normalizeGraphBoundaries(in.Boundaries)
+	gitCoChange := normalizeGraphGitCoChange(in.GitCoChange)
 	repo := strings.TrimSpace(in.RepoName)
 	if repo == "" {
 		repo = "repository"
@@ -67,8 +69,118 @@ func Build(in Input) *Payload {
 		FileEdges:      fileEdges,
 		SymEdges:       symEdges,
 		HiddenCoupling: hidden,
+		Boundaries:     boundaries,
+		GitCoChange:    gitCoChange,
 		BrainLinks:     fileLinksOut,
 	}
+}
+
+func normalizeGraphBoundaries(in []BoundaryInput) []BoundaryInput {
+	if len(in) == 0 {
+		return nil
+	}
+	type bKey struct{ kind, name, from, to, edge string }
+	best := make(map[bKey]BoundaryInput, len(in))
+	for _, raw := range in {
+		b, ok := cleanGraphBoundary(raw)
+		if !ok {
+			continue
+		}
+		k := bKey{b.Kind, b.Name, b.FromPath, b.ToPath, b.EdgeKind}
+		if cur, exists := best[k]; !exists || b.Weight > cur.Weight {
+			best[k] = b
+		}
+	}
+	if len(best) == 0 {
+		return nil
+	}
+	out := make([]BoundaryInput, 0, len(best))
+	for _, b := range best {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return graphBoundaryBefore(out[i], out[j]) })
+	return out
+}
+
+func cleanGraphBoundary(b BoundaryInput) (BoundaryInput, bool) {
+	b.Kind = strings.TrimSpace(b.Kind)
+	b.Name = strings.TrimSpace(b.Name)
+	b.FromPath = strings.TrimSpace(b.FromPath)
+	b.ToPath = strings.TrimSpace(b.ToPath)
+	b.EdgeKind = strings.TrimSpace(b.EdgeKind)
+	ok := b.Kind != "" && b.Name != "" && b.FromPath != "" && b.ToPath != ""
+	return b, ok
+}
+
+func graphBoundaryBefore(a, b BoundaryInput) bool {
+	if a.Kind != b.Kind {
+		return a.Kind < b.Kind
+	}
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	if a.Weight != b.Weight {
+		return a.Weight > b.Weight
+	}
+	if a.ToPath != b.ToPath {
+		return a.ToPath < b.ToPath
+	}
+	if a.FromPath != b.FromPath {
+		return a.FromPath < b.FromPath
+	}
+	return a.EdgeKind < b.EdgeKind
+}
+
+func normalizeGraphGitCoChange(in []GitCoChangeInput) []GitCoChangeInput {
+	if len(in) == 0 {
+		return nil
+	}
+	best := make(map[[2]string]GitCoChangeInput, len(in))
+	for _, raw := range in {
+		g, ok := cleanGraphGitCoChange(raw)
+		if !ok {
+			continue
+		}
+		k := [2]string{g.FileA, g.FileB}
+		if cur, exists := best[k]; !exists || graphGitCoChangeBefore(g, cur) {
+			best[k] = g
+		}
+	}
+	if len(best) == 0 {
+		return nil
+	}
+	out := make([]GitCoChangeInput, 0, len(best))
+	for _, g := range best {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return graphGitCoChangeBefore(out[i], out[j]) })
+	return out
+}
+
+func cleanGraphGitCoChange(g GitCoChangeInput) (GitCoChangeInput, bool) {
+	a, b := strings.TrimSpace(g.FileA), strings.TrimSpace(g.FileB)
+	if a == "" || b == "" || a == b || g.CoCommits <= 0 {
+		return GitCoChangeInput{}, false
+	}
+	if a > b {
+		a, b = b, a
+		g.CommitsA, g.CommitsB = g.CommitsB, g.CommitsA
+	}
+	g.FileA, g.FileB = a, b
+	return g, true
+}
+
+func graphGitCoChangeBefore(a, b GitCoChangeInput) bool {
+	if a.Prob != b.Prob {
+		return a.Prob > b.Prob
+	}
+	if a.CoCommits != b.CoCommits {
+		return a.CoCommits > b.CoCommits
+	}
+	if a.FileA != b.FileA {
+		return a.FileA < b.FileA
+	}
+	return a.FileB < b.FileB
 }
 
 func buildSnapshotMeta(repo string, palette []string, layerColors map[string]string, pkgs []PackageNode, files []FileNode, syms []SymbolNode, pkgEdges, fileEdges, symEdges [][5]int, cycles [][]int, hidden []HiddenCouplingTuple) Meta {

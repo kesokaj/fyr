@@ -32,6 +32,9 @@ type Options struct {
 	Path                  string                                                                               // --path source symbol
 	To                    string                                                                               // --to target symbol for --path
 	Affected              string                                                                               // --affected file path or symbol
+	Impact                string                                                                               // --impact target file path or symbol
+	ImpactDiff            string                                                                               // --impact-diff base git ref ("HEAD" or <base> for <base>..HEAD)
+	JSON                  bool                                                                                 // emit raw JSON for modes supporting native JSON output
 	Map                   bool                                                                                 // --map repo summary
 	IncludeDocs           bool                                                                                 // --include-docs opt-in for AST maps, slices and graphs
 	Contracts             string                                                                               // --contracts target path, dir or symbol
@@ -108,9 +111,15 @@ func validateSearchModes(o *Options) error {
 	normalizeSearchModeWords(o)
 	switch modes := countSearchModes(o); {
 	case modes > 1:
-		return usageError{"search: words, --refs, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --map, --vet and --hook exclude each other; see fyr help search"}
+		return usageError{"search: words, --refs, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff, --map, --vet and --hook exclude each other; see fyr help search"}
 	case modes == 0:
-		return usageError{"search: give words, --refs <BUG-NNN|ADR-NNN|path>, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --map, --vet or --hook; see fyr help search"}
+		return usageError{"search: give words, --refs <BUG-NNN|ADR-NNN|path>, --open, --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff, --map, --vet or --hook; see fyr help search"}
+	}
+	if o.ImpactDiff != "" && (strings.HasPrefix(strings.TrimSpace(o.ImpactDiff), "-") || strings.ContainsRune(o.ImpactDiff, 0)) {
+		return usageError{"search: --impact-diff ref must not start with '-' or contain NUL; see fyr help ast"}
+	}
+	if o.Global && (o.Impact != "" || o.ImpactDiff != "") {
+		return usageError{"search: --impact and --impact-diff do not take --global; see fyr help ast"}
 	}
 	if o.Hook != "" && normalizeHookEvent(o.Hook) == "" {
 		return usageError{"search: --hook must be one of: session-start pre-invocation pre-tool-use post-tool-use stop; see fyr help search"}
@@ -139,7 +148,7 @@ func normalizeSearchModeWords(o *Options) {
 func countSearchModes(o *Options) int {
 	modes := 0
 	hasWords := len(o.Words) > 0 && o.Symbol == ""
-	for _, set := range []bool{hasWords, o.Refs != "", o.Open, o.Slice != "", o.Skeleton != "", o.Symbol != "", o.Path != "", o.Affected != "", o.Map, o.Vet != "", o.Hook != "", o.Contracts != ""} {
+	for _, set := range []bool{hasWords, o.Refs != "", o.Open, o.Slice != "", o.Skeleton != "", o.Symbol != "", o.Path != "", o.Affected != "", o.Impact != "", o.ImpactDiff != "", o.Map, o.Vet != "", o.Hook != "", o.Contracts != ""} {
 		if set {
 			modes++
 		}
@@ -149,7 +158,11 @@ func countSearchModes(o *Options) int {
 
 func validateSearchBounds(o *Options) error {
 	if o.Hops == 0 {
-		o.Hops = defaultSliceHops
+		if o.Impact != "" || o.ImpactDiff != "" {
+			o.Hops = 4
+		} else {
+			o.Hops = defaultSliceHops
+		}
 	}
 	if o.Hops < 0 || o.Hops > 6 {
 		return usageError{"search: --hops must be between 0 and 6; see fyr help search"}
@@ -230,6 +243,8 @@ func Search(o Options, out io.Writer) error {
 		return sc.findSymbolPath(o, out)
 	case o.Affected != "":
 		return sc.findAffected(o, out)
+	case o.Impact != "", o.ImpactDiff != "":
+		return sc.findImpact(o, out)
 	case o.Map:
 		return sc.repoMapSummary(o, out)
 	case o.Vet != "":

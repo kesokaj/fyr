@@ -8,7 +8,16 @@ package search
 import (
 	"database/sql"
 	"encoding/binary"
+	"io"
+	"path"
+	"sort"
+	"strings"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/cochange"
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/redact"
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 // PrepareDBFiles refuses a database or companion file that is not a regular
@@ -143,4 +152,163 @@ func fields(msg []byte, path []int, out *[]Field) bool {
 	}
 	*out = append(*out, got...)
 	return true
+}
+
+// GraphBoundary is one sanitized virtual contract boundary link exported for fyr graph.
+type GraphBoundary struct {
+	Kind     string
+	Name     string
+	FromPath string
+	ToPath   string
+	EdgeKind string
+	Weight   float64
+}
+
+// GraphGitCoChange is one sanitized historical git co-change pair exported for fyr graph.
+type GraphGitCoChange struct {
+	FileA     string
+	FileB     string
+	CoCommits int
+	CommitsA  int
+	CommitsB  int
+	Prob      float64
+}
+
+// GraphExtras carries virtual contract boundaries and historical git co-change pairs.
+type GraphExtras struct {
+	Boundaries  []GraphBoundary
+	GitCoChange []GraphGitCoChange
+}
+
+// LoadGraphSnapshotWithExtras reconciles the checkout index once and returns
+// its AST + telemetry snapshot along with contract boundaries and git co-change pairs.
+func LoadGraphSnapshotWithExtras(opts Options, gopts GraphOptions) (*GraphSnapshot, GraphExtras, error) {
+	includeDocs := opts.IncludeDocs || gopts.IncludeDocs
+	prepOpts := opts
+	prepOpts.Global = false
+	prepOpts.IncludeDocs = includeDocs
+	sc, err := prepare(prepOpts, io.Discard)
+	if err != nil {
+		return nil, GraphExtras{}, err
+	}
+	defer sc.close()
+	snap, err := sc.symScope().LoadGraphSnapshot(gopts, includeDocs)
+	if err != nil {
+		return nil, GraphExtras{}, err
+	}
+	var extras GraphExtras
+	bEdges, err := symgraph.LoadBoundaryEdgesDB(sc.st.db, sc.projects)
+	if err != nil {
+		return nil, GraphExtras{}, err
+	}
+	extras.Boundaries = adaptExportBoundaryEdges(bEdges)
+	gcPairs, err := sc.queryGraphGitCoChange(cochange.MinCoCommits, gitCoChangeMinProb)
+	if err != nil {
+		return nil, GraphExtras{}, err
+	}
+	extras.GitCoChange = gcPairs
+	return snap, extras, nil
+}
+
+func adaptExportBoundaryEdges(edges []symgraph.BoundaryEdge) []GraphBoundary {
+	if len(edges) == 0 {
+		return nil
+	}
+	out := make([]GraphBoundary, 0, len(edges))
+	for _, e := range edges {
+		if harness.SecretShaped(path.Base(e.FromPath)) || harness.SecretShaped(path.Base(e.ToPath)) {
+			continue
+		}
+		out = append(out, GraphBoundary{
+			Kind:     printable(e.NodeKind),
+			Name:     printable(redact.Redact(e.NodeName)),
+			FromPath: printable(redact.Redact(e.FromPath)),
+			ToPath:   printable(redact.Redact(e.ToPath)),
+			EdgeKind: printable(e.EdgeKind),
+			Weight:   e.Weight,
+		})
+	}
+	return out
+}
+
+func (sc *scope) queryGraphGitCoChange(minCoCommits int, minProb float64) ([]GraphGitCoChange, error) {
+	pairs, err := sc.queryGraphGitCoChangePairs(minCoCommits)
+	if err != nil || len(pairs) == 0 {
+		return nil, err
+	}
+	fileCommits := sc.fetchGitCoChangeFileCommits(pairs)
+	out := scoreGraphGitCoChangePairs(pairs, fileCommits, minProb)
+	sort.Slice(out, func(i, j int) bool { return exportGitCoChangeBefore(out[i], out[j]) })
+	return out, nil
+}
+
+func (sc *scope) queryGraphGitCoChangePairs(minCoCommits int) ([]gitCoChangePairRow, error) {
+	if sc == nil || sc.st == nil || len(sc.projects) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(sc.projects)+1)
+	args = append(args, sc.keys()...)
+	args = append(args, minCoCommits)
+	q := `SELECT project, file_a, file_b, co_commits FROM git_cochange` +
+		` WHERE project IN ` + sc.in() + ` AND co_commits >= ?` +
+		` ORDER BY co_commits DESC, file_a, file_b LIMIT 200`
+	rows, err := sc.st.db.Query(q, args...)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer rows.Close()
+	var pairs []gitCoChangePairRow
+	for rows.Next() {
+		var r gitCoChangePairRow
+		if err := rows.Scan(&r.project, &r.fileA, &r.fileB, &r.coCommits); err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, r)
+	}
+	return pairs, rows.Err()
+}
+
+func scoreGraphGitCoChangePairs(pairs []gitCoChangePairRow, fileCommits map[gitCoChangeFileKey]int, minProb float64) []GraphGitCoChange {
+	var out []GraphGitCoChange
+	for _, p := range pairs {
+		if isExcludedGraphCoChangePair(p.fileA, p.fileB) {
+			continue
+		}
+		ca := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileA}]
+		cb := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileB}]
+		prob := max(cochange.DirectionalProb(p.coCommits, ca), cochange.DirectionalProb(p.coCommits, cb))
+		if prob < minProb {
+			continue
+		}
+		out = append(out, GraphGitCoChange{
+			FileA:     printable(redact.Redact(p.fileA)),
+			FileB:     printable(redact.Redact(p.fileB)),
+			CoCommits: p.coCommits,
+			CommitsA:  ca,
+			CommitsB:  cb,
+			Prob:      symgraph.RoundSignal4(prob),
+		})
+	}
+	return out
+}
+
+func isExcludedGraphCoChangePair(a, b string) bool {
+	return isExcludedASTPath(a) || isExcludedASTPath(b) ||
+		harness.SecretShaped(path.Base(a)) || harness.SecretShaped(path.Base(b))
+}
+
+func exportGitCoChangeBefore(a, b GraphGitCoChange) bool {
+	if a.Prob != b.Prob {
+		return a.Prob > b.Prob
+	}
+	if a.CoCommits != b.CoCommits {
+		return a.CoCommits > b.CoCommits
+	}
+	if a.FileA != b.FileA {
+		return a.FileA < b.FileA
+	}
+	return a.FileB < b.FileB
 }

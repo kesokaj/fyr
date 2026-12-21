@@ -8,15 +8,13 @@
 
 ## Now
 
-- **Wave 4: Phase 4 — Weighted `fyr ast --impact` / `--impact-diff`, `fyr graph --md`, & `fyr check` Route Drift** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add multi-hop confidence-decayed `fyr ast --impact`/`--impact-diff` (with flat 1-hop `git_cochange`), upgrade `fyr graph --md` with boundary & co-change tables, and add pure in-memory presence-gated `route-drift` checks in `internal/check`
-  - [ ] Implement confidence-decayed multi-hop `FindImpact` (with flat 1-hop `git_cochange`) in `internal/symgraph/impact.go` and wire `fyr ast --impact <target>` + `--impact-diff <base>` through `internal/search/{search,scope}.go`, `cmd/fyr/verb_search_d1.go`, `cmd/fyr/help_text.go` (`<= 684` LOC), and `docs/cli-reference.md`
-  - [ ] Add `Boundaries` and `GitCoChange` to `internal/graph/{types,build,markdown}.go` (`RenderMarkdown`) wired via `internal/search/export.go` and `cmd/fyr/verb_graph.go` (`adaptGraphInput`), preserving `internal/graph` zero-outbound-import leaf status
-  - [ ] Add pure in-memory presence-gated `boundaryDriftFindings` (`Finding.Rule = "route-drift"`, zero `search.db` open) in `internal/check/boundary_drift.go` wired into `runDocsAndSpecRules` (`internal/check/check.go:125-157`)
-  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `TestPackageLayeringAndSQLiteConfinement` green)
+- **Wave 5: Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add read-only `PreToolUse` `[IMPACT]` (`<= 400 B`, `<= 20 ms`, reusing `wdSt`, `-3` sentinel dedup) and advisory-only `Stop` `[IMPACT_GAP]` (`"continue"`, distinct `stop-nudge.stamp` key) in `internal/hooks/hook_impact.go`
+  - [ ] Implement read-only `PreToolUse` `[IMPACT]` (`internal/hooks/hook_impact.go`, reusing `wdSt` on same repo, preserving prior `allow` reasons, `<= 20 ms`, `<= 400 B`, `read_ledger` `-3` dedup sentinel pruned in `internal/search/inserter.go`, sanitized via `redact.Redact` + `d.printable` + `vet.CollapseOneLine`)
+  - [ ] Implement advisory-only `Stop` `[IMPACT_GAP]` (`internal/hooks/hook_impact.go`, wired via minimal call in `internal/hooks/hook_pretool.go:509-529` keeping `hook_pretool.go <= 600` LOC; `"continue"` decision, `"impact-gap:" + treeHash` entry in `stop-nudge.stamp`, verify-nudge takes precedence, skipped for read-only roles, detects Go and non-Go writes via `isLedgerWriteRow`)
+  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `internal/hooks <= 34/35`, `hook_pretool.go <= 600` LOC)
 
 ## Next
 
-- Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 5)
 - Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 6)
 - Phase 6 — Coordinator Closing: Spec Sync, Blind Review/Security & Live Eval (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Closing)
 

@@ -89,6 +89,26 @@ type HiddenCouplingInput struct {
 	Kind     string
 }
 
+// BoundaryInput is one virtual contract boundary link (route, env, or table).
+type BoundaryInput struct {
+	Kind     string  `json:"kind"`
+	Name     string  `json:"name"`
+	FromPath string  `json:"fromPath"`
+	ToPath   string  `json:"toPath"`
+	EdgeKind string  `json:"edgeKind"`
+	Weight   float64 `json:"weight"`
+}
+
+// GitCoChangeInput is one historical git co-change file pair.
+type GitCoChangeInput struct {
+	FileA     string  `json:"fileA"`
+	FileB     string  `json:"fileB"`
+	CoCommits int     `json:"coCommits"`
+	CommitsA  int     `json:"commitsA"`
+	CommitsB  int     `json:"commitsB"`
+	Prob      float64 `json:"prob"`
+}
+
 // Input is the pure-Go adapter boundary passed into Build.
 type Input struct {
 	RepoName       string
@@ -100,6 +120,8 @@ type Input struct {
 	SymEdges       []EdgeInput
 	PkgCycles      [][]int
 	HiddenCoupling []HiddenCouplingInput
+	Boundaries     []BoundaryInput
+	GitCoChange    []GitCoChangeInput
 	FileLinks      map[string]RecordLinks
 }
 
@@ -247,5 +269,7 @@ type Payload struct {
 	FileEdges      [][5]int               `json:"fileEdges"`
 	SymEdges       [][5]int               `json:"symEdges"`
 	HiddenCoupling []HiddenCouplingTuple  `json:"hiddenCoupling"`
+	Boundaries     []BoundaryInput        `json:"boundaries,omitempty"`
+	GitCoChange    []GitCoChangeInput     `json:"gitCoChange,omitempty"`
 	BrainLinks     map[string]RecordLinks `json:"brainLinks"`
 }

@@ -20,6 +20,8 @@ func RenderMarkdown(w io.Writer, p *Payload) error {
 	writeMDGodSymbols(&b, p)
 	writeMDCycles(&b, p)
 	writeMDHiddenCoupling(&b, p)
+	writeMDBoundaries(&b, p)
+	writeMDGitCoChange(&b, p)
 	writeMDChurn(&b, p)
 	writeMDBrainHotspots(&b, p)
 	_, err := w.Write(b.Bytes())
@@ -164,6 +166,37 @@ func writeMDHiddenCoupling(b *bytes.Buffer, p *Payload) {
 		}
 		fmt.Fprintf(b, "| `%s` | `%s` | %d | %s |\n",
 			escapeMDCode(p.Files[h.U].ID), escapeMDCode(p.Files[h.V].ID), h.Count, escapeMDInline(h.Kind))
+	}
+	b.WriteString("\n")
+}
+
+func writeMDBoundaries(b *bytes.Buffer, p *Payload) {
+	b.WriteString("## Contract Boundaries\n\n")
+	if len(p.Boundaries) == 0 {
+		b.WriteString("None detected.\n\n")
+		return
+	}
+	b.WriteString("| Kind | Contract | Provider | Consumer / Doc | Edge | Weight |\n|---|---|---|---|---|---:|\n")
+	limit := min(50, len(p.Boundaries))
+	for _, edge := range p.Boundaries[:limit] {
+		fmt.Fprintf(b, "| %s | `%s` | `%s` | `%s` | %s | %.2f |\n",
+			escapeMDInline(edge.Kind), escapeMDCode(edge.Name), escapeMDCode(edge.ToPath),
+			escapeMDCode(edge.FromPath), escapeMDInline(edge.EdgeKind), edge.Weight)
+	}
+	b.WriteString("\n")
+}
+
+func writeMDGitCoChange(b *bytes.Buffer, p *Payload) {
+	b.WriteString("## Historical Co-Change\n\n")
+	if len(p.GitCoChange) == 0 {
+		b.WriteString("None detected.\n\n")
+		return
+	}
+	b.WriteString("| File A | File B | Co-Commits | Probability |\n|---|---|---:|---:|\n")
+	limit := min(25, len(p.GitCoChange))
+	for _, gc := range p.GitCoChange[:limit] {
+		fmt.Fprintf(b, "| `%s` | `%s` | %d | %.2f |\n",
+			escapeMDCode(gc.FileA), escapeMDCode(gc.FileB), gc.CoCommits, gc.Prob)
 	}
 	b.WriteString("\n")
 }

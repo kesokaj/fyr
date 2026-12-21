@@ -58,9 +58,9 @@ func runHookVerb(c *runtimeCtx) error {
 
 // astOpts holds parsed flags for `fyr ast`.
 type astOpts struct {
-	sliceQuery, contractsTarget, skeletonPath, symbolPath, pathFrom, pathTo, affectedTarget, sliceSession string
-	sliceHops, sliceBudget                                                                                int
-	repoMap, includeDocs, global, jsonOut                                                                 bool
+	sliceQuery, contractsTarget, skeletonPath, symbolPath, pathFrom, pathTo, affectedTarget, impactTarget, impactDiffBase, sliceSession string
+	sliceHops, sliceBudget                                                                                                              int
+	repoMap, includeDocs, global, jsonOut                                                                                               bool
 }
 
 func astOptsOf(c *runtimeCtx) *astOpts {
@@ -93,8 +93,10 @@ func registerASTFlags(c *runtimeCtx) {
 	c.fs.StringVar(&o.pathFrom, "path", "", "shortest call/type/interface path from `SYM` (<= 6 hops)")
 	c.fs.StringVar(&o.pathTo, "to", "", "path: target symbol `SYM` (or give as positional argument)")
 	c.fs.StringVar(&o.affectedTarget, "affected", "", "reverse-BFS blast radius (<= 2 hops) for `TARGET` path or symbol")
+	c.fs.StringVar(&o.impactTarget, "impact", "", "confidence-decayed multi-hop impact plus flat 1-hop git co-change for `TARGET`")
+	c.fs.StringVar(&o.impactDiffBase, "impact-diff", "", "weighted impact for git diff against `BASE` (HEAD for uncommitted, or BASE..HEAD)")
 	c.fs.BoolVar(&o.repoMap, "map", false, "top-10 God Nodes by PageRank, package deps and cycle check")
-	c.fs.IntVar(&o.sliceHops, "hops", 0, "slice: maximum graph hops `N`, 0-6 (default 2)")
+	c.fs.IntVar(&o.sliceHops, "hops", 0, "slice/impact: maximum graph hops `N`, 0-6 (default 2 for slice; 4 for impact)")
 	c.fs.IntVar(&o.sliceBudget, "budget", 0, "slice, contracts, symbol: token budget `N` estimated as chars/4 (default 2000; 1500 for --contracts)")
 	c.fs.StringVar(&o.sliceSession, "session", "", "slice: conversation `ID` whose read files get the 50x boost")
 	c.fs.BoolVar(&o.includeDocs, "include-docs", false, "include Markdown docs and headings in AST maps and slices")
@@ -104,13 +106,14 @@ func registerASTFlags(c *runtimeCtx) {
 
 func hasASTMode(ao *astOpts) bool {
 	return ao.sliceQuery != "" || ao.contractsTarget != "" || ao.skeletonPath != "" ||
-		ao.symbolPath != "" || ao.pathFrom != "" || ao.affectedTarget != "" || ao.repoMap
+		ao.symbolPath != "" || ao.pathFrom != "" || ao.affectedTarget != "" ||
+		ao.impactTarget != "" || ao.impactDiffBase != "" || ao.repoMap
 }
 
 func runASTVerb(c *runtimeCtx) error {
 	ao := astOptsOf(c)
 	if !hasASTMode(ao) {
-		return usageErr(c.out, "ast", "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected or --map")
+		return usageErr(c.out, "ast", "fyr ast: give --slice, --contracts, --skeleton, --symbol, --path, --affected, --impact, --impact-diff or --map")
 	}
 	wd, err := c.projectDir()
 	if err != nil {
@@ -129,11 +132,18 @@ func runASTVerb(c *runtimeCtx) error {
 		Path:        ao.pathFrom,
 		To:          ao.pathTo,
 		Affected:    ao.affectedTarget,
+		Impact:      ao.impactTarget,
+		ImpactDiff:  ao.impactDiffBase,
+		JSON:        ao.jsonOut,
 		Map:         ao.repoMap,
 		IncludeDocs: ao.includeDocs,
 	})
 	if err = search.Validate(o); err == nil {
-		err = c.execSearchWithJSON(o, ao.jsonOut)
+		if ao.impactTarget != "" || ao.impactDiffBase != "" {
+			err = search.Search(o, c.out)
+		} else {
+			err = c.execSearchWithJSON(o, ao.jsonOut)
+		}
 	}
 	return finishSearchErr(c.out, err)
 }

@@ -2,8 +2,13 @@ package search
 
 import (
 	"fmt"
+	"io"
+	"path"
 	"strings"
 	"time"
+
+	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/symgraph"
 )
 
 // scope is an open, reconciled index and the projects a query reads.
@@ -57,4 +62,17 @@ func (sc *scope) label(path string, line int) string {
 
 func (sc *scope) rawLabel(path string, line int) string {
 	return fmt.Sprintf("%s:%d  %s", path, line, sc.kind(path))
+}
+
+func (sc *scope) findImpact(o Options, out io.Writer) error {
+	return sc.symScope().FindImpact(symgraph.ImpactOptions{
+		Target:    o.Impact,
+		DiffBase:  o.ImpactDiff,
+		MaxHops:   o.Hops,
+		JSON:      o.JSON,
+		BrainRefs: o.BrainRefs,
+		ExcludePath: func(p string) bool {
+			return isExcludedASTPath(p) || harness.SecretShaped(path.Base(p))
+		},
+	}, out)
 }
