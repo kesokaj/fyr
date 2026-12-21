@@ -4,6 +4,15 @@
 
 ## 2026-12-21
 
+- 23:24 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Plan Complete (HANDOFF-2026-12-21-2323-final-todo-dream-md-complete)
+- 23:05 · [proposal] applied:63482d09: Codify POSIX set -C noclobber locks over mkdir mutexes in skills/bash for rust-coreutils (PROPOSAL-2026-12-20-0317-auto-harness-codify-posix-set-c-noclobber-locks)
+- 23:05 · [proposal] applied:84fc1fa6: Eliminate intermittent Linux ETXTBSY fork/exec race in internal/dream/call_test.go (PROPOSAL-2026-12-20-0317-auto-project-eliminate-intermittent-linux-etxtbs)
+- 23:05 · [proposal] applied:63482d09: Read branch-diff review files from the target git ref instead of main checkout (PROPOSAL-2026-12-20-0502-dream-harness-read-branch-diff-review-files-from)
+- 23:05 · [proposal] applied:84fc1fa6: Sniff binary prefixes before size cutoffs in PreToolRead and expand test templates (PROPOSAL-2026-12-20-0614-auto-project-sniff-binary-prefixes-before-size-c)
+- 23:05 · [proposal] applied:0ecff64b: Scope $HOME-rooted remote-control transcripts to explicit Project kickoff targets (PROPOSAL-2026-12-20-0815-auto-harness-scope-home-rooted-remote-control-tr)
+- 23:05 · [proposal] applied:a3a43caf: Separate negative judge smoke checks and oversized-diff preflights from F.judge_failed (PROPOSAL-2026-12-21-0118-auto-harness-separate-negative-judge-smoke-check)
+- 23:05 · [proposal] applied:b85b5dd9: Resolve qualified Go symbols in fyr ast to reduce Read retries and redundant reads (PROPOSAL-2026-12-21-0118-auto-project-resolve-qualified-go-symbols-in-fyr)
+- 23:05 · [proposal] applied:63482d09: Block single-agent reviewer APPROVE when --docs hunks are unexamined or range is unpinned (PROPOSAL-2026-12-21-0118-auto-harness-block-single-agent-reviewer-approve)
 - 23:02 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Wave 3 complete; Wave 4 Kickoff (HANDOFF-2026-12-21-2301-final-todo-dream-md-wave4-kickoff)
 - 22:23 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Wave 2 complete; Wave 3 Kickoff (HANDOFF-2026-12-21-2222-final-todo-dream-md-wave3-kickoff)
 - 20:29 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Wave 1 complete; Wave 2 Kickoff (HANDOFF-2026-12-21-2028-final-todo-dream-md-wave2-kickoff)
