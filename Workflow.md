@@ -103,7 +103,7 @@ Use single-track execution for tightly coupled edits (`1`–`6` files), one phas
 1. **Write a failing test first:** Reproduce the behavior, including must-pass and must-fail cases for validators or guards. Confirm it fails as expected.
 2. **Make the smallest passing edit:** Follow [`rules/code-modularity.md`](rules/code-modularity.md) and skip unrelated refactors.
 3. **Verify and tick progress:** Run the task's `verify:` check and tick `- [x]` in `PLAN-*` with `fyr record edit`.
-4. **Close the phase:** Run `fyr verify`, update `TODO.md`, run `fyr record sync-todo`, and run `/fyr-handoff` when phases remain.
+4. **Close the phase:** Run `fyr verify`, update `TODO.md`, run `fyr record sync-todo` (syncing `DREAM.md` and cleaning legacy `TODO.md` blocks), and run `/fyr-handoff` when phases remain.
 
 ### 4.2 Parallel swarm (`workers: yes`)
 
@@ -160,11 +160,11 @@ flowchart LR
 1. **Dispatch `reviewer`:** Pass the diff only when changes reach `200+` lines, touch `8+` files, or fix a bug (bundled review). Add `--docs` for interface, CLI, or deploy changes, or run [`workflows/review_parallel.py`](workflows/review_parallel.py) for multi-lens sweeps.
 2. **Dispatch `security`:** Run `security` on any diff touching auth, crypto, credentials, IAM, parsing, allowlists, or dependencies. Fix confirmed issues (max `2` rounds) and log outcomes on the `review` record.
 3. **Update living docs:** Edit Track 1 docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, `docs/deploy.md`, `features/`) and `brain.db` specs/guides only when behavior changes. Handle `<= 100`-line edits directly; dispatch `documentation` for larger edits.
-4. **Sync trail and `TODO.md`:** Optionally record `change`, store any `adr` or `bug`, tick `PLAN-*`, sync `TODO.md` (`fyr record sync-todo`), and run `fyr git-check`.
+4. **Sync trail, `DREAM.md`, and `TODO.md`:** Optionally record `change`, store any `adr` or `bug`, tick `PLAN-*`, run `fyr record sync-todo`, and run `fyr git-check`.
 
 ### Step 3: Close
 
-1. **Close stamped single tasks before commit:** For a single self-contained task with a fresh `.agents/scratch/verify.stamp`, run `fyr close --title <title> --body-file <path>` first. It writes the record, syncs `TODO.md`, and prepends to tracked `LOG.md`.
+1. **Close stamped single tasks before commit:** For a single self-contained task with a fresh `.agents/scratch/verify.stamp`, run `fyr close --title <title> --body-file <path>` first. It writes the record, syncs `DREAM.md` and `TODO.md`, and prepends to tracked `LOG.md`.
 2. **Export, stage, commit, and push:** If `.agents/trail.jsonl` is tracked, run `fyr record export` first. Inspect `git diff --numstat` and `git diff --cached --stat`, then stage files by name (never `git add -A`). Abort on credential files (`.env*`, `*.pem`, `*.key`, `*.tfvars`, `*.tfstate`), commit with zero trailers, and push.
 3. **Run post-push handoff or compaction when needed:**
    - **Stamp-less single task:** Run `fyr record add handoff` after committing and pushing.
@@ -180,7 +180,7 @@ flowchart LR
 | **2a** | `reviewer` | `200+` lines, `8+` files, or `/fyr-bug` fix | `reviewer` | `REVIEW-*` record |
 | **2b** | `security` | Auth, crypto, credentials, IAM, parsing, allowlists, deps | `security` | `REVIEW-*` record |
 | **2c** | Living docs + `fyr check` | Behavior, interface, plan, or deploy changed | Main (`<= 100` L) / `documentation` | Updated docs (`0` findings) |
-| **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `PLAN-*`, `TODO.md`, `LOG.md` |
-| **3a** | `fyr close` (pre-commit) | Single task with fresh `verify.stamp` | Main agent | `LOG.md` prepend + `TODO.md` sync |
+| **2d** | `fyr git-check` + trail | After write subagents and before commit | Main agent | `PLAN-*`, `DREAM.md`, `TODO.md`, `LOG.md` |
+| **3a** | `fyr close` (pre-commit) | Single task with fresh `verify.stamp` | Main agent | `LOG.md` prepend + `DREAM.md`/`TODO.md` sync |
 | **3b** | Stage, check trailers, push | Clean tracked diff (including `LOG.md`) ready to land | Main agent | Zero-trailer remote commit |
 | **3c** | `fyr record add handoff` / `/fyr-handoff` | Stamp-less task or phase checkpoint (post-push) | Main agent | Immutable `HANDOFF-*` record |

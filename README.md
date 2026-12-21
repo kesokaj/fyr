@@ -128,7 +128,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
 | `fyr resume` | Print the seven-step read-only resume (including optional `DESIGN.md` summary) and daily health brief |
 | `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--impact`, `--impact-diff`, `--map`, or search `brain.db` |
-| `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `TODO.md` |
+| `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `DREAM.md` and `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run Go/`go.work` checks (`gofmt`, `go vet`, `go test -race`) or `--test <cmd>`, `fyr check`, and write `verify.stamp` |
 | `fyr report` | Render scorecards, diagnostics, and `--daily-digest` in HTML, `--md`, `--json`, or `--web` |
@@ -263,7 +263,7 @@ Canonical build, install, release, update, and rollback runbooks live in [`docs/
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (pending-work index), and [`LOG.md`](LOG.md) (activity ledger). UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (active work), [`DREAM.md`](DREAM.md) (queued proposals), and [`LOG.md`](LOG.md) (activity ledger). UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 

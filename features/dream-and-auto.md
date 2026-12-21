@@ -81,7 +81,7 @@ sequenceDiagram
     end
 ```
 
-`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `TODO.md`/`LOG.md` (`chore(fyr): sync TODO and LOG`, never pushing). Fenced `TODO.md` `## Auto / Proposals` renders at most `20` rows plus one overflow summary line, matched by `fyr check`. Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
+`fyr auto` never pushes commits and never writes into your real `$HOME`. On clean `main` scaffolded checkouts, `fyr auto` and `fyr dream` sync `DREAM.md`, `TODO.md`, and `LOG.md` (`chore(fyr): sync DREAM, TODO and LOG`, never pushing). Root `DREAM.md` always maintains fenced `## Auto / Proposals` (`ADR-548`), empty when `0` proposals are queued and capped at `20` rows plus one overflow line. Sync strips legacy fenced proposal blocks from `TODO.md` while keeping active work untouched. Sync skips active `.agents/scratch/release.lock` (plus legacy `preflight.lock`, `2h` TTL) or repo and session activity within `15m`. Accepted skill edits stay as one local commit marked `install pending` until you review, run `fyr install`, and push (`R8`, `R9`). On binary or zip machines, skill-rewrite findings stay queued as `target: harness` proposals.
 
 <details>
 <summary>Active & retired gates and the 6 dreaming task classes</summary>
