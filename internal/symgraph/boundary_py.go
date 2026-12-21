@@ -1,19 +1,54 @@
 package symgraph
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
 
 var (
-	pyMethodPathIfRe   = regexp.MustCompile(`\bmethod\s*==\s*['"]([A-Za-z]+)['"][^\n]*?\b(?:self\.)?path\s*(?:==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"]`)
-	pyPathMethodIfRe   = regexp.MustCompile(`\b(?:self\.)?path\s*(?:==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"][^\n]*?\bmethod\s*==\s*['"]([A-Za-z]+)['"]`)
+	goPrefixMountRe    = regexp.MustCompile(`\.(?:Handle|HandleFunc)\s*\(\s*"(?:[A-Z]+\s+)?(/[^"\s]+/)"`)
+	tsPrefixMountRe    = regexp.MustCompile(`\b(?:app|router|server|api)\s*\.\s*use\s*\(\s*['"` + "`" + `](/[^'"` + "`" + `\s]+)['"` + "`" + `]\s*,`)
+	pyPrefixMountRe    = regexp.MustCompile(`(?s)\b(?:include_router|register_blueprint)\s*\([^)]*\b(?:url_)?prefix\s*=\s*['"](/[^'"\s]+)['"]`)
+	pyMethodPathIfRe   = regexp.MustCompile(`\bmethod\s*==\s*['"]([A-Za-z]+)['"][^\n]*?\b(?:self\.)?path\s*(==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"]`)
+	pyPathMethodIfRe   = regexp.MustCompile(`\b(?:self\.)?path\s*(==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"][^\n]*?\bmethod\s*==\s*['"]([A-Za-z]+)['"]`)
 	pyRouteTupleKeyRe  = regexp.MustCompile(`\(\s*['"]([A-Za-z]+)['"]\s*,\s*['"](/[^'"\s\n]*)['"]\s*\)\s*[:,\)]`)
 	pyDoHTTPMethodRe   = regexp.MustCompile(`^(\s*)def\s+do_(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s*\(`)
 	pyPathEqualityInDo = regexp.MustCompile(`\b(?:self\.)?path\s*(==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"]`)
 	pyTripleDoubleRe   = regexp.MustCompile(`(?s)[rRfFbBuU]{0,2}"""(.*?)"""`)
 	pyTripleSingleRe   = regexp.MustCompile(`(?s)[rRfFbBuU]{0,2}'''(.*?)'''`)
 )
+
+// ExtractRoutePrefixMounts returns normalized mounted route prefixes (e.g.
+// "/api", "/v2") from comment-stripped Go, JS/TS, or Python source so
+// route-drift checks respect sub-router mounts without matching comments.
+func ExtractRoutePrefixMounts(filePath, text string) []string {
+	if IsExcludedASTPath(filePath) || isSecretEnvFile(filePath) {
+		return nil
+	}
+	var clean string
+	var re *regexp.Regexp
+	switch strings.ToLower(path.Ext(filePath)) {
+	case ".go":
+		clean, re = stripCStyleComments(text), goPrefixMountRe
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+		clean, re = stripCStyleComments(text), tsPrefixMountRe
+	case ".py":
+		clean, re = stripPyCommentsAndDocstrings(text), pyPrefixMountRe
+	default:
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range re.FindAllStringSubmatch(clean, -1) {
+		norm := strings.TrimRight(m[1], "/")
+		if norm != "" && norm != "/" && !seen[norm] {
+			seen[norm] = true
+			out = append(out, norm)
+		}
+	}
+	return out
+}
 
 // extractPyStdlibRouteRefs extracts HTTP route boundary_def rows from common
 // Python stdlib dispatch patterns (if method == ... and path == ..., do_GET
@@ -41,22 +76,27 @@ func extractPyStdlibRouteRefs(clean string) []SymRefRow {
 }
 
 func appendPyStdlibLineRoutes(out []SymRefRow, line, doVerb string, ln int) []SymRefRow {
-	out = scanRegexRouteLine(out, line, ln, pyMethodPathIfRe, KindBoundaryDef, false)
+	for _, m := range pyMethodPathIfRe.FindAllStringSubmatch(line, -1) {
+		out = appendNormalizedRoute(out, "<module>", m[1], pyPrefixParamPath(m[2], m[3]), KindBoundaryDef, WeightBoundaryEdge, ln)
+	}
 	for _, m := range pyPathMethodIfRe.FindAllStringSubmatch(line, -1) {
-		out = appendNormalizedRoute(out, "<module>", m[2], m[1], KindBoundaryDef, WeightBoundaryEdge, ln)
+		out = appendNormalizedRoute(out, "<module>", m[3], pyPrefixParamPath(m[1], m[2]), KindBoundaryDef, WeightBoundaryEdge, ln)
 	}
 	out = scanRegexRouteLine(out, line, ln, pyRouteTupleKeyRe, KindBoundaryDef, false)
 	if doVerb == "" {
 		return out
 	}
 	for _, m := range pyPathEqualityInDo.FindAllStringSubmatch(line, -1) {
-		raw := m[2]
-		if strings.HasPrefix(m[1], ".startswith") && strings.HasSuffix(raw, "/") {
-			raw += "{param}"
-		}
-		out = appendNormalizedRoute(out, "<module>", doVerb, raw, KindBoundaryDef, WeightBoundaryEdge, ln)
+		out = appendNormalizedRoute(out, "<module>", doVerb, pyPrefixParamPath(m[1], m[2]), KindBoundaryDef, WeightBoundaryEdge, ln)
 	}
 	return out
+}
+
+func pyPrefixParamPath(op, raw string) string {
+	if strings.HasPrefix(op, ".startswith") && strings.HasSuffix(raw, "/") {
+		return raw + "{param}"
+	}
+	return raw
 }
 
 func pyIndentWidth(line string) int {

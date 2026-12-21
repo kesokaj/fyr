@@ -24,13 +24,13 @@ type trackedDocRoute struct {
 func (k *checker) boundaryDriftFindings() []Finding {
 	skip := k.vendoredSkips()
 	isMarked := k.noIndexed()
-	defByPath, clientRefs := k.collectTrackedCodeRoutes(skip, isMarked)
+	defByPath, prefixes, clientRefs := k.collectTrackedCodeRoutes(skip, isMarked)
 	if len(defByPath) == 0 {
 		return nil
 	}
 	var out []Finding
 	out = append(out, k.docRouteDriftFindings(defByPath, skip, isMarked)...)
-	out = append(out, k.clientRouteDriftFindings(defByPath, clientRefs)...)
+	out = append(out, k.clientRouteDriftFindings(defByPath, prefixes, clientRefs)...)
 	return out
 }
 
@@ -60,14 +60,14 @@ func (k *checker) docRouteDriftFindings(defByPath map[string]map[string]bool, sk
 	return out
 }
 
-func (k *checker) clientRouteDriftFindings(defByPath map[string]map[string]bool, clientRefs []trackedDocRoute) []Finding {
+func (k *checker) clientRouteDriftFindings(defByPath map[string]map[string]bool, prefixes map[string]bool, clientRefs []trackedDocRoute) []Finding {
 	if len(clientRefs) == 0 {
 		return nil
 	}
 	seen := map[string]bool{}
 	var out []Finding
 	for _, cr := range clientRefs {
-		if routeMatchesCodeDef(cr.route, defByPath) {
+		if routeMatchesCodeDef(cr.route, defByPath) || routeMatchesPrefixMount(cr.route, prefixes) {
 			continue
 		}
 		ck := fmt.Sprintf("%s\x00%d\x00%s", cr.file, cr.line, cr.route)
@@ -94,8 +94,9 @@ func sanitizeRouteDriftText(s string) string {
 	}, redact.Redact(s))
 }
 
-func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(string) bool) (map[string]map[string]bool, []trackedDocRoute) {
+func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(string) bool) (map[string]map[string]bool, map[string]bool, []trackedDocRoute) {
 	defByPath := map[string]map[string]bool{}
+	prefixes := map[string]bool{}
 	var clientRefs []trackedDocRoute
 	for _, p := range k.tracked {
 		if !isRouteDefCodeExt(p) || symgraph.IsTestPath(p) || shouldSkipBoundaryCheckPath(p, skip, isMarked) {
@@ -107,9 +108,32 @@ func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(st
 		}
 		text := string(data)
 		addCodeFileRouteDefsText(defByPath, p, text)
+		addCodeFilePrefixMounts(prefixes, p, text)
 		clientRefs = appendClientFileRouteRefsText(clientRefs, p, text)
 	}
-	return defByPath, clientRefs
+	return defByPath, prefixes, clientRefs
+}
+
+func addCodeFilePrefixMounts(prefixes map[string]bool, p, text string) {
+	for _, prefix := range symgraph.ExtractRoutePrefixMounts(p, text) {
+		prefixes[prefix] = true
+	}
+}
+
+func routeMatchesPrefixMount(route string, prefixes map[string]bool) bool {
+	if len(prefixes) == 0 {
+		return false
+	}
+	_, routePath, ok := strings.Cut(route, ":")
+	if !ok {
+		return false
+	}
+	for prefix := range prefixes {
+		if routePath == prefix || strings.HasPrefix(routePath, prefix+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func addCodeFileRouteDefsText(defByPath map[string]map[string]bool, p, text string) {

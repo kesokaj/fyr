@@ -97,48 +97,45 @@ func HookDenialKind(s string) string {
 	return ""
 }
 
-// HasImpactAdvisory reports whether a tool step's non-argument protobuf metadata
-// carries a PreToolUse [IMPACT] advisory injection.
+// HasImpactAdvisory reports whether a tool step's PreToolUse hook metadata
+// field (path [34, 5]) carries an [IMPACT] advisory injection.
 func HasImpactAdvisory(meta []byte) bool {
-	return protoHasMarker(meta, true, "[IMPACT]")
-}
-
-// HasImpactGap reports whether a system/hook step payload carries a Stop
-// [IMPACT_GAP] warning injection.
-func HasImpactGap(payload []byte) bool {
-	return protoHasMarker(payload, false, "[IMPACT_GAP]")
-}
-
-// HasRouteDriftOutput reports whether a fyr check step payload contains a
-// route-drift or client-route-drift finding line (text or JSON mode).
-func HasRouteDriftOutput(payload []byte) bool {
-	return protoHasMarker(payload, false,
-		"  route-drift  ",
-		"  client-route-drift  ",
-		`"rule":"route-drift"`,
-		`"rule": "route-drift"`,
-		`"rule":"client-route-drift"`,
-		`"rule": "client-route-drift"`,
-	)
-}
-
-func protoHasMarker(blob []byte, skipToolCall bool, markers ...string) bool {
-	if len(blob) == 0 {
+	if len(meta) == 0 {
 		return false
 	}
-	flds := search.ProtoFields(blob)
-	if len(flds) == 0 {
-		return containsAnyString(string(blob), markers)
+	return strings.Contains(FieldMap(meta).Text(34, 5), "[IMPACT]")
+}
+
+// HasImpactGap reports whether an AgySystem (step_type 101) step payload's
+// Stop-hook message field (path [114, 1]) carries an [IMPACT_GAP] warning.
+func HasImpactGap(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
 	}
-	for _, fld := range flds {
-		if fld.Wire != 2 || (skipToolCall && len(fld.Path) > 0 && fld.Path[0] == 4) {
-			continue
-		}
-		if containsAnyString(string(fld.Bytes), markers) {
-			return true
-		}
+	return strings.Contains(FieldMap(payload).Text(114, 1), "[IMPACT_GAP]")
+}
+
+// HasRouteDriftOutput reports whether an AgyTool run_command step payload's
+// output field (path [140, 2, 1]) contains a route-drift or client-route-drift
+// finding line (text or JSON mode), ignoring CommandLine input at [140, 1, 2].
+func HasRouteDriftOutput(payload []byte) bool {
+	if len(payload) == 0 {
+		return false
 	}
-	return false
+	out := FieldMap(payload).Text(140, 2, 1)
+	if out == "" {
+		return false
+	}
+	return containsAnyString(out, routeDriftMarkers)
+}
+
+var routeDriftMarkers = []string{
+	"  route-drift  ",
+	"  client-route-drift  ",
+	`"rule":"route-drift"`,
+	`"rule": "route-drift"`,
+	`"rule":"client-route-drift"`,
+	`"rule": "client-route-drift"`,
 }
 
 func containsAnyString(s string, needles []string) bool {

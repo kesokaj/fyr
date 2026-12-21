@@ -210,4 +210,33 @@ func TestCheckBoundaryRouteDrift(t *testing.T) {
 			t.Fatalf("synced repo still emitted client-route-drift: %+v", got)
 		}
 	})
+
+	t.Run("client_route_drift_allows_prefix_mounted_subrouters_and_catches_unmounted", func(t *testing.T) {
+		t.Parallel()
+		repo := initRouteDriftRepo(t, map[string]string{
+			"api/routes.go": "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) {\n" +
+				"mux.HandleFunc(\"/healthz\", nil)\n" +
+				"// mux.Handle(\"/commented/\", http.NotFoundHandler())\n" +
+				"mux.Handle(\"/api/\", http.NotFoundHandler())\n}\n",
+			"server/express.ts": "// app.use('/commented-ts', deadRouter);\napp.use('/v2', v2Router);\n",
+			"py/app.py":         "# app.include_router(dead, prefix='/commented-py')\napp.include_router(\n    notes_router,\n    prefix='/v3',\n)\n",
+			"web/app.js": strings.Join([]string{
+				"export async function load() {",
+				"  await fetch('/api/users/42');",
+				"  await fetch('/v2/incidents');",
+				"  await fetch('/v3/notes');",
+				"  await fetch('/commented/dead');",
+				"  await fetch('/unmounted/dead');",
+				"}",
+			}, "\n") + "\n",
+		})
+		rep, err := Run(repo, Vocabulary{}, t.TempDir())
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		cdrift := filterRule(rep.Findings, "client-route-drift")
+		if len(cdrift) != 2 || !strings.Contains(cdrift[0].Text+cdrift[1].Text, "GET:/commented/dead") || !strings.Contains(cdrift[0].Text+cdrift[1].Text, "GET:/unmounted/dead") {
+			t.Fatalf("client-route-drift = %+v, want GET:/commented/dead and GET:/unmounted/dead (real prefix mounts allowed, commented ignored)", cdrift)
+		}
+	})
 }

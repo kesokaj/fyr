@@ -313,6 +313,10 @@ func TestBoundaryEnvAndSQL(t *testing.T) {
 			`        return 200`,
 			`    elif path == "/v1/notes" and method == "POST":`,
 			`        return 201`,
+			`    elif method == "GET" and path.startswith("/v1/items/"):`,
+			`        return 200`,
+			`    elif path.startswith("/v1/notes/") and method == "DELETE":`,
+			`        return 204`,
 			`class Handler:`,
 			"\tdef do_PATCH(self):",
 			"\t\tif self.path.startswith(\"/v1/notes/\"):",
@@ -326,6 +330,8 @@ func TestBoundaryEnvAndSQL(t *testing.T) {
 			{def, "DELETE:/v1/items"},
 			{def, "GET:/v1/notes"},
 			{def, "POST:/v1/notes"},
+			{def, "GET:/v1/items/{param}"},
+			{def, "DELETE:/v1/notes/{param}"},
 			{def, "PATCH:/v1/notes/{param}"},
 		})
 		assertNoRefSub(t, "py-stdlib", pyRouteRefs, "ignored", "not_a_route")
