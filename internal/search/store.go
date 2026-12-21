@@ -25,8 +25,8 @@ import (
 )
 
 // schemaVersion is stored in meta; a database with any older value (< 9) is
-// rebuilt, while v9..v15 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540, ADR-544, ADR-005).
-const schemaVersion = "16"
+// rebuilt, while v9..v16 migrate in place to preserve behavioral history (ADR-528, ADR-530, ADR-539, ADR-540, ADR-544, ADR-005, ADR-030).
+const schemaVersion = "17"
 
 // busyTimeoutMS is how long a writer waits for another process's write lock
 // before the command refuses. A variable so tests can shorten it.
@@ -75,6 +75,11 @@ CREATE TABLE co_activity(file_a TEXT, file_b TEXT, kind TEXT, count INT, updated
 CREATE TABLE vet_history(conversation_id TEXT, turn_num INT, intent TEXT, gate TEXT, score INT, raw_prompt TEXT, improved_prompt TEXT, present_anchors TEXT, missing_anchors TEXT, suggested_skills TEXT, pivot_files TEXT, subtask_count INT DEFAULT 0, directive TEXT DEFAULT '', duration_ms INT DEFAULT 0, timed_out INT DEFAULT 0, injected_bytes INT DEFAULT 0, created_at INT, PRIMARY KEY(conversation_id, turn_num));
 CREATE TABLE watchdog_ring(conversation_id TEXT, seq INTEGER PRIMARY KEY AUTOINCREMENT, tool_call_id TEXT DEFAULT '', tool TEXT, arg_hash TEXT, is_error INT DEFAULT 0, ts INT, target_path TEXT DEFAULT '', turn_num INT DEFAULT 0, completed INT DEFAULT 0, ts_ms INT DEFAULT 0);
 CREATE INDEX watchdog_ring_conv_seq ON watchdog_ring(conversation_id, seq);
+CREATE TABLE git_cochange_files(project TEXT NOT NULL, file TEXT NOT NULL, commits INT NOT NULL, last_commit_ts INT NOT NULL, PRIMARY KEY(project, file));
+CREATE TABLE git_cochange(project TEXT NOT NULL, file_a TEXT NOT NULL, file_b TEXT NOT NULL, co_commits INT NOT NULL, last_commit_ts INT NOT NULL, PRIMARY KEY(project, file_a, file_b));
+CREATE INDEX git_cochange_a ON git_cochange(project, file_a);
+CREATE INDEX git_cochange_b ON git_cochange(project, file_b);
+CREATE TABLE git_cochange_state(project TEXT PRIMARY KEY, last_sha TEXT NOT NULL, updated_at INT NOT NULL);
 `
 
 // store is one open index database.
@@ -405,7 +410,7 @@ func (s *store) ensureSchemaCtx(ctx context.Context) error {
 	switch {
 	case err == nil && v == schemaVersion:
 		return s.ensureRefsOIDIndexCtx(ctx)
-	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15"):
+	case err == nil && (v == "9" || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" || v == "16"):
 		return s.migrateFromSchemaCtx(ctx, v)
 	case err == nil:
 		return staleSchemaError{v}

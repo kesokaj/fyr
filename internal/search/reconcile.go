@@ -3,9 +3,12 @@ package search
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/kesokaj/fyr/internal/cochange"
 )
 
 // maxFileBytes is the largest file indexed; larger files, and files with a
@@ -43,6 +46,7 @@ func (s *store) apply(src source) (int, error) {
 		return 0, err
 	}
 	if changed == 0 && !s.touchDue(src.project, now) {
+		s.refreshGitCoChange(context.Background(), src.project, src.dir, now)
 		return 0, nil
 	}
 	if _, err := s.db.Exec(`BEGIN IMMEDIATE`); err != nil {
@@ -66,6 +70,7 @@ func (s *store) apply(src source) (int, error) {
 		}
 		return 0, err
 	}
+	s.refreshGitCoChange(context.Background(), src.project, src.dir, now)
 	if n >= walCheckpointThreshold {
 		s.checkpointPostCommit()
 	}
@@ -494,6 +499,73 @@ func (s *store) reconcileGoInterfaces(project string) error {
 	defer insStmt.Close()
 	for _, r := range matchImplicitInterfaces(syms) {
 		if _, err := insStmt.Exec(r.OID, r.FromSym, r.ToPkg, r.ToName, r.Kind, r.Confidence, r.Weight, r.Line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *store) refreshGitCoChange(ctx context.Context, project, dir string, now int64) {
+	if s == nil || s.db == nil || project == "" || dir == "" {
+		return
+	}
+	_, commonDir, ok := findGitRootFast(dir)
+	if !ok {
+		return
+	}
+	var lastSHA string
+	if err := s.db.QueryRowContext(ctx, `SELECT last_sha FROM git_cochange_state WHERE project = ?`, project).Scan(&lastSHA); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return
+	}
+	if lastSHA != "" && cochange.ReadHeadSHAFast(resolveGitWorktreeDir(dir), commonDir) == lastSHA {
+		return
+	}
+	delta, err := cochange.MineIncremental(ctx, dir, lastSHA)
+	if err != nil || delta.Skipped || delta.HeadSHA == "" || (!delta.Reset && delta.HeadSHA == lastSHA) {
+		return
+	}
+	_ = s.withImmediateTxCtx(ctx, func() error {
+		return s.applyCoChangeDeltaLocked(ctx, project, delta, now)
+	})
+}
+
+func (s *store) applyCoChangeDeltaLocked(ctx context.Context, project string, delta cochange.Delta, now int64) error {
+	if delta.Reset {
+		for _, tbl := range []string{"git_cochange_files", "git_cochange"} {
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM `+tbl+` WHERE project = ?`, project); err != nil {
+				return err
+			}
+		}
+	}
+	const fileSQL = `INSERT INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, ?, ?, ?) ON CONFLICT(project, file) DO UPDATE SET commits = commits + excluded.commits, last_commit_ts = MAX(last_commit_ts, excluded.last_commit_ts)`
+	if err := s.execCoChangeBatchLocked(ctx, fileSQL, len(delta.Files), func(i int) []any {
+		f := delta.Files[i]
+		return []any{project, f.File, f.Commits, f.LastCommitTS}
+	}); err != nil {
+		return err
+	}
+	const pairSQL = `INSERT INTO git_cochange(project, file_a, file_b, co_commits, last_commit_ts) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project, file_a, file_b) DO UPDATE SET co_commits = co_commits + excluded.co_commits, last_commit_ts = MAX(last_commit_ts, excluded.last_commit_ts)`
+	if err := s.execCoChangeBatchLocked(ctx, pairSQL, len(delta.Pairs), func(i int) []any {
+		p := delta.Pairs[i]
+		return []any{project, p.FileA, p.FileB, p.CoCommits, p.LastCommitTS}
+	}); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO git_cochange_state(project, last_sha, updated_at) VALUES (?, ?, ?) ON CONFLICT(project) DO UPDATE SET last_sha = excluded.last_sha, updated_at = excluded.updated_at`, project, delta.HeadSHA, now)
+	return err
+}
+
+func (s *store) execCoChangeBatchLocked(ctx context.Context, query string, n int, args func(int) []any) error {
+	if n == 0 {
+		return nil
+	}
+	stmt, err := s.db.PrepareContext(ctx, query)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i := 0; i < n; i++ {
+		if _, err := stmt.ExecContext(ctx, args(i)...); err != nil {
 			return err
 		}
 	}

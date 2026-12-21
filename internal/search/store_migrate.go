@@ -21,6 +21,7 @@ func (s *store) migrateFromSchemaCtx(ctx context.Context, v string) error {
 		{"13", "14", s.migrateV13ToV14Tx},
 		{"14", "15", s.migrateV14ToV15Tx},
 		{"15", "16", s.migrateV15ToV16Tx},
+		{"16", "17", s.migrateV16ToV17Tx},
 	}
 	matched := false
 	for _, step := range steps {
@@ -67,6 +68,10 @@ func (s *store) migrateV15ToV16() error {
 	return s.withImmediateTx(s.migrateV15ToV16Tx)
 }
 
+func (s *store) migrateV16ToV17() error {
+	return s.withImmediateTx(s.migrateV16ToV17Tx)
+}
+
 const chunksDeleteTriggerSQL = `CREATE TRIGGER chunks_ad AFTER DELETE ON chunks BEGIN
   INSERT INTO chunks_fts(chunks_fts, rowid, heading, body, tokens) VALUES ('delete', old.id, old.heading, old.body, old.tokens);
 END;`
@@ -93,7 +98,7 @@ func (s *store) migrateV9ToV10Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" {
+	if v == schemaVersion || v == "10" || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "9" {
@@ -116,7 +121,7 @@ func (s *store) migrateV10ToV11Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" {
+	if v == schemaVersion || v == "11" || v == "12" || v == "13" || v == "14" || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "10" {
@@ -138,7 +143,7 @@ func (s *store) migrateV11ToV12Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "12" || v == "13" || v == "14" || v == "15" {
+	if v == schemaVersion || v == "12" || v == "13" || v == "14" || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "11" {
@@ -160,7 +165,7 @@ func (s *store) migrateV12ToV13Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "13" || v == "14" || v == "15" {
+	if v == schemaVersion || v == "13" || v == "14" || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "12" {
@@ -191,7 +196,7 @@ func (s *store) migrateV13ToV14Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "14" || v == "15" {
+	if v == schemaVersion || v == "14" || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "13" {
@@ -224,7 +229,7 @@ func (s *store) migrateV14ToV15Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion || v == "15" {
+	if v == schemaVersion || v == "15" || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "14" {
@@ -244,7 +249,7 @@ func (s *store) migrateV15ToV16Tx() error {
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
 		return err
 	}
-	if v == schemaVersion {
+	if v == schemaVersion || v == "16" {
 		return s.ensureRefsOIDIndex()
 	}
 	if v != "15" {
@@ -254,6 +259,38 @@ func (s *store) migrateV15ToV16Tx() error {
 		return err
 	}
 	if _, err := s.db.Exec(`UPDATE meta SET value = '16' WHERE key = 'schema'`); err != nil {
+		return err
+	}
+	return s.ensureRefsOIDIndex()
+}
+
+func (s *store) migrateV16ToV17Tx() error {
+	var v string
+	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err != nil {
+		return err
+	}
+	if v == schemaVersion {
+		return s.ensureRefsOIDIndex()
+	}
+	if v != "16" {
+		return staleSchemaError{v}
+	}
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS git_cochange_files(project TEXT NOT NULL, file TEXT NOT NULL, commits INT NOT NULL, last_commit_ts INT NOT NULL, PRIMARY KEY(project, file))`,
+		`CREATE TABLE IF NOT EXISTS git_cochange(project TEXT NOT NULL, file_a TEXT NOT NULL, file_b TEXT NOT NULL, co_commits INT NOT NULL, last_commit_ts INT NOT NULL, PRIMARY KEY(project, file_a, file_b))`,
+		`CREATE INDEX IF NOT EXISTS git_cochange_a ON git_cochange(project, file_a)`,
+		`CREATE INDEX IF NOT EXISTS git_cochange_b ON git_cochange(project, file_b)`,
+		`CREATE TABLE IF NOT EXISTS git_cochange_state(project TEXT PRIMARY KEY, last_sha TEXT NOT NULL, updated_at INT NOT NULL)`,
+	}
+	for _, st := range stmts {
+		if _, err := s.db.Exec(st); err != nil {
+			return err
+		}
+	}
+	if err := s.clearDerivedIndexTables(); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`UPDATE meta SET value = '17' WHERE key = 'schema'`); err != nil {
 		return err
 	}
 	return s.ensureRefsOIDIndex()

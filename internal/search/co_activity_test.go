@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -652,5 +653,151 @@ func TestCoActivityGCDeletesLegacyIgnoredPaths(t *testing.T) {
 		if got != want {
 			t.Errorf("co_activity(%q, %q, %q) count = %d, want %d", tc.fileA, tc.fileB, tc.kind, got, want)
 		}
+	}
+}
+
+func TestGitCoChangeHints(t *testing.T) {
+	t.Parallel()
+	dir, home := newRepo(t), t.TempDir()
+	// 6 commits on handler.go: 4 with repo.go (0.67 >= 0.60), 3 with mid.go (0.50 < 0.60), 1 with noise.go (< 3).
+	batches := [][]string{
+		{"pkg/api/handler.go", "pkg/store/repo.go", "pkg/mid/mid.go"},
+		{"pkg/api/handler.go", "pkg/store/repo.go", "pkg/mid/mid.go"},
+		{"pkg/api/handler.go", "pkg/store/repo.go", "pkg/mid/mid.go"},
+		{"pkg/api/handler.go", "pkg/store/repo.go"},
+		{"pkg/api/handler.go", "pkg/weak/noise.go"},
+		{"pkg/api/handler.go"},
+	}
+	for i, files := range batches {
+		for _, rel := range files {
+			writeFile(t, dir, rel, "package p\n// c"+string(rune('1'+i))+"\n")
+		}
+		commitAll(t, dir, "c"+string(rune('1'+i)))
+	}
+	head1 := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("initial Index: %v", err)
+	}
+	st, err := openStore(projectDB(dir), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lastSHA string
+	if err := st.db.QueryRow(`SELECT last_sha FROM git_cochange_state WHERE project = ?`, dir).Scan(&lastSHA); err != nil || lastSHA != head1 {
+		t.Fatalf("last_sha = (%q, %v), want %q", lastSHA, err, head1)
+	}
+	if n := count(t, st.db, `SELECT commits FROM git_cochange_files WHERE project = ? AND file = 'pkg/api/handler.go'`, dir); n != 6 {
+		t.Fatalf("handler.go commits = %d, want 6", n)
+	}
+	if n := count(t, st.db, `SELECT co_commits FROM git_cochange WHERE project = ? AND file_a = 'pkg/api/handler.go' AND file_b = 'pkg/store/repo.go'`, dir); n != 4 {
+		t.Fatalf("handler <-> repo co_commits = %d, want 4", n)
+	}
+	hints := (&scope{st: st, projects: []string{dir}}).activeCoChangeHints(map[string]bool{"pkg/api/handler.go": true})
+	if len(hints) != 1 || !strings.Contains(hints[0], "pkg/store/repo.go") || !strings.Contains(hints[0], "git_cochange") {
+		t.Fatalf("activeCoChangeHints = %+v, want only git_cochange for pkg/store/repo.go", hints)
+	}
+
+	// Incremental commit updates counts.
+	_ = st.close()
+	writeFile(t, dir, "pkg/api/handler.go", "package p\n// c7\n")
+	writeFile(t, dir, "pkg/store/repo.go", "package p\n// c7\n")
+	commitAll(t, dir, "c7")
+	head2 := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("incremental Index: %v", err)
+	}
+	st, err = openStore(projectDB(dir), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, st.db, `SELECT co_commits FROM git_cochange WHERE project = ? AND file_a = 'pkg/api/handler.go' AND file_b = 'pkg/store/repo.go'`, dir); n != 5 {
+		t.Fatalf("post-incremental co_commits = %d, want 5", n)
+	}
+
+	// Rebase/amend triggers Delta.Reset and truncates stale phantom row.
+	if _, err := st.db.Exec(`INSERT INTO git_cochange(project, file_a, file_b, co_commits, last_commit_ts) VALUES (?, 'pkg/api/handler.go', 'pkg/phantom/stale.go', 99, 1700000000)`, dir); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.close()
+	gitT(t, dir, "commit", "--amend", "-q", "-m", "c7 amended")
+	head3 := strings.TrimSpace(gitT(t, dir, "rev-parse", "HEAD"))
+	if head3 == head2 {
+		t.Fatalf("amend did not change HEAD")
+	}
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("post-amend Index: %v", err)
+	}
+	st, err = openStore(projectDB(dir), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+	if err := st.db.QueryRow(`SELECT last_sha FROM git_cochange_state WHERE project = ?`, dir).Scan(&lastSHA); err != nil || lastSHA != head3 {
+		t.Fatalf("post-reset last_sha = (%q, %v), want %q", lastSHA, err, head3)
+	}
+	if count(t, st.db, `SELECT count(*) FROM git_cochange WHERE project = ? AND file_b = 'pkg/phantom/stale.go'`, dir) != 0 {
+		t.Fatalf("Delta.Reset did not truncate phantom row")
+	}
+	if n := count(t, st.db, `SELECT co_commits FROM git_cochange WHERE project = ? AND file_a = 'pkg/api/handler.go' AND file_b = 'pkg/store/repo.go'`, dir); n != 5 {
+		t.Fatalf("post-reset co_commits = %d, want 5", n)
+	}
+
+	// Union & dedup: git_cochange (5/7=0.71) beats co_modified:3 (0.60); co_modified:20 (0.91) beats git_cochange.
+	recent := time.Now().Unix() - 60
+	if _, err := st.db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES
+		('pkg/api/handler.go', 'pkg/store/repo.go', 'co_modified', 3, ?),
+		('pkg/api/handler.go', 'pkg/session/only.go', 'co_modified', 4, ?)`, recent, recent); err != nil {
+		t.Fatal(err)
+	}
+	sc := &scope{st: st, projects: []string{dir}}
+	u1 := sc.activeCoChangeHints(map[string]bool{"pkg/api/handler.go": true})
+	if len(u1) != 2 || !strings.Contains(u1[0], "pkg/store/repo.go") || !strings.Contains(u1[0], "git_cochange") || !strings.Contains(u1[1], "pkg/session/only.go") {
+		t.Fatalf("unionHints (git wins) = %+v", u1)
+	}
+	if _, err := st.db.Exec(`UPDATE co_activity SET count = 20 WHERE file_a = 'pkg/api/handler.go' AND file_b = 'pkg/store/repo.go'`); err != nil {
+		t.Fatal(err)
+	}
+	u2 := sc.activeCoChangeHints(map[string]bool{"pkg/api/handler.go": true})
+	if len(u2) != 2 || !strings.Contains(u2[0], "pkg/store/repo.go") || !strings.Contains(u2[0], "co_modified: 20") {
+		t.Fatalf("unionHints (session wins) = %+v", u2)
+	}
+}
+
+func TestRefreshGitCoChangeStopsOnNonNoRowsStateError(t *testing.T) {
+	t.Parallel()
+	dir, home := newRepo(t), t.TempDir()
+	writeFile(t, dir, "a.go", "package p\n// 1\n")
+	writeFile(t, dir, "b.go", "package p\n// 1\n")
+	commitAll(t, dir, "c1")
+	if err := Index(Options{Dir: dir, Home: home}, &bytes.Buffer{}); err != nil {
+		t.Fatalf("Index: %v", err)
+	}
+	st, err := openStore(projectDB(dir), io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.close()
+
+	// Seed a sentinel row in git_cochange_files and make SELECT last_sha return a non-sql.ErrNoRows scan error (NULL into string).
+	for _, stmt := range []string{
+		`INSERT OR REPLACE INTO git_cochange_files(project, file, commits, last_commit_ts) VALUES (?, 'sentinel/keep.go', 77, 1700000000)`,
+		`DROP TABLE git_cochange_state`,
+		`CREATE TABLE git_cochange_state(project TEXT PRIMARY KEY, last_sha TEXT, updated_at INT NOT NULL)`,
+		`INSERT INTO git_cochange_state(project, last_sha, updated_at) VALUES (?, NULL, 1)`,
+	} {
+		var execErr error
+		if strings.Contains(stmt, "?") {
+			_, execErr = st.db.Exec(stmt, dir)
+		} else {
+			_, execErr = st.db.Exec(stmt)
+		}
+		if execErr != nil {
+			t.Fatalf("setup (%s): %v", stmt, execErr)
+		}
+	}
+
+	st.refreshGitCoChange(context.Background(), dir, dir, time.Now().Unix())
+	if n := count(t, st.db, `SELECT count(*) FROM git_cochange_files WHERE project = ? AND file = 'sentinel/keep.go'`, dir); n != 1 {
+		t.Fatalf("refreshGitCoChange ignored non-ErrNoRows Scan error and reset git_cochange_files (sentinel count=%d, want 1)", n)
 	}
 }

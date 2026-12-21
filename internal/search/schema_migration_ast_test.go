@@ -78,8 +78,8 @@ func TestSchemaV10InPlaceUpgrade(t *testing.T) {
 	}
 	db := openDB(t, root)
 	var schema string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("schema = %q, err = %v; want 16", schema, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("schema = %q, err = %v; want 17", schema, err)
 	}
 	for _, tbl := range []string{"projects", "co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -157,8 +157,8 @@ func assertSchemaV10ToV11PreservesIndexes(t *testing.T) {
 	}
 	defer st.close()
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("v10->v16 schema = %q, err=%v; want 16", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("v10->v17 schema = %q, err=%v; want 17", schema, err)
 	}
 	if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'v10preserved'`); n != 0 {
 		t.Errorf("v10->v15 left stale pre-v15 chunks_fts rows: got %d, want 0", n)
@@ -226,8 +226,8 @@ func TestPhase1SchemaV11ToV12Migration(t *testing.T) {
 		t.Fatalf("v11->v12 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("v11->v16 schema = %q, err=%v; want 16", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("v11->v17 schema = %q, err=%v; want 17", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -347,8 +347,8 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("v12->v13 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("v12->v16 schema = %q, err=%v; want 16", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("v12->v17 schema = %q, err=%v; want 17", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -440,6 +440,12 @@ func TestSchemaV12ToV13InPlaceUpgrade(t *testing.T) {
 	}
 	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
 		t.Fatalf("step migrateV15ToV16 schema = %q, err=%v; want 16", schema, err)
+	}
+	if err := st2.migrateV16ToV17(); err != nil {
+		t.Fatalf("step migrateV16ToV17: %v", err)
+	}
+	if err := st2.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("step migrateV16ToV17 schema = %q, err=%v; want 17", schema, err)
 	}
 }
 
@@ -547,8 +553,8 @@ func TestSchemaV13ToV14InPlaceUpgrade(t *testing.T) {
 		t.Fatalf("v13->v14 unexpectedly rebuilt DB: %s", note.String())
 	}
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("v13->v16 schema = %q, err=%v; want 16", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("v13->v17 schema = %q, err=%v; want 17", schema, err)
 	}
 	for _, tbl := range []string{"co_activity", "read_ledger", "read_ledger_stats", "session_meta", "vet_history", "watchdog_ring"} {
 		if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 1 {
@@ -877,7 +883,10 @@ func seedV14BehavioralAndDerivedDB(t *testing.T, dbPath, root, schemaVer string,
 	}
 	defer rawDB.Close()
 
-	ddl := strings.Replace(schemaSQL, ", updated_at INT DEFAULT 0", "", 1)
+	ddl := stripV17CoChangeDDL(schemaSQL)
+	if schemaVer != "16" {
+		ddl = strings.Replace(ddl, ", updated_at INT DEFAULT 0", "", 1)
+	}
 	if schemaVer == "13" {
 		ddl = strings.Replace(ddl, ", last_reprimed_generation INT DEFAULT 0, last_actual_tokens INT DEFAULT 0, last_model TEXT DEFAULT '', planned_compact_gen INT DEFAULT -1, planned_compact_at INT DEFAULT 0, planned_compactions INT DEFAULT 0, emergency_compactions INT DEFAULT 0", "", 1)
 	}
@@ -888,6 +897,9 @@ func seedV14BehavioralAndDerivedDB(t *testing.T, dbPath, root, schemaVer string,
 	oid := "v" + schemaVer + "staleoid"
 	conv := "conv-v" + schemaVer
 	sessionInsert := fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls, last_invocation_num, last_checkpoint_offset, last_reprimed_generation, last_actual_tokens, last_model, planned_compact_gen, planned_compact_at, planned_compactions, emergency_compactions) VALUES ('%s', 2, 16000, 5, 4200, 'builder', 'slice-3a', 11, 7, 2048, 2, 26000, 'test-model', 3, %d, 1, 2)`, conv, recent)
+	if schemaVer == "16" {
+		sessionInsert = fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, updated_at) VALUES ('%s', 2, 16000, 5, 4200, %d)`, conv, recent)
+	}
 	if schemaVer == "13" {
 		sessionInsert = fmt.Sprintf(`INSERT INTO session_meta(conversation_id, generation_id, last_transcript_bytes, turn_count, est_tokens, agent_role, agent_name, tool_calls, last_invocation_num, last_checkpoint_offset) VALUES ('%s', 2, 16000, 5, 4200, 'builder', 'slice-3a', 11, 7, 2048)`, conv)
 	}
@@ -962,8 +974,8 @@ func TestSchemaV14ToV15InPlaceUpgrade(t *testing.T) {
 			t.Fatalf("v14->v15 unexpectedly rebuilt DB: %s", note.String())
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-			t.Fatalf("v14->v16 schema = %q, err=%v; want 16", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("v14->v17 schema = %q, err=%v; want 17", schema, err)
 		}
 		for _, tbl := range []string{"chunks", "refs", "symbols", "sym_refs", "files", "blobs"} {
 			if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 0 {
@@ -1047,8 +1059,8 @@ func TestSchemaV14ToV15InPlaceUpgrade(t *testing.T) {
 			t.Fatalf("v13->v14->v15 unexpectedly rebuilt DB: %s", note.String())
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-			t.Fatalf("v13->v16 schema = %q, err=%v; want 16", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("v13->v17 schema = %q, err=%v; want 17", schema, err)
 		}
 		for _, tbl := range []string{"chunks", "refs", "symbols", "sym_refs", "files", "blobs"} {
 			if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 0 {
@@ -1108,8 +1120,8 @@ func TestSchemaV15ToV16(t *testing.T) {
 			t.Fatalf("fresh DB PRAGMA auto_vacuum = (%d, %v), want 2", av, err)
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-			t.Fatalf("fresh DB schema = (%q, %v), want 16", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("fresh DB schema = (%q, %v), want 17", schema, err)
 		}
 		if has, err := tableHasColumn(st.db, "session_meta", "updated_at"); err != nil || !has {
 			t.Fatalf("fresh DB session_meta missing updated_at (has=%v, err=%v)", has, err)
@@ -1162,14 +1174,17 @@ func TestSchemaV15ToV16(t *testing.T) {
 			t.Fatalf("v15->v16 openStore PRAGMA freelist_count = (%d, %v), want > 0 (proving no VACUUM ran)", freelistAfter, err)
 		}
 		var schema string
-		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-			t.Fatalf("v15->v16 schema = (%q, %v), want 16", schema, err)
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("v15->v17 schema = (%q, %v), want 17", schema, err)
 		}
 		if has, err := tableHasColumn(st.db, "session_meta", "updated_at"); err != nil || !has {
 			t.Fatalf("v15->v16 missing session_meta.updated_at (has=%v, err=%v)", has, err)
 		}
-		if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'stalev15token'`); n != 1 {
-			t.Fatalf("v15->v16 unexpectedly cleared existing chunks_fts rows: %d", n)
+		if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'stalev15token'`); n != 0 {
+			t.Fatalf("v15->v17 left stale pre-v17 chunks_fts rows: %d, want 0", n)
+		}
+		if _, err := st.db.Exec(`INSERT INTO chunks_fts(chunks_fts) VALUES ('integrity-check')`); err != nil {
+			t.Fatalf("chunks_fts integrity-check after v15->v17: %v", err)
 		}
 		assertAllSixBehavioralTablesIntact(t, st.db, "conv-v15")
 		var upd int64
@@ -1191,6 +1206,173 @@ func TestSchemaV15ToV16(t *testing.T) {
 	})
 }
 
+func stripV17CoChangeDDL(ddl string) string {
+	var kept []string
+	for _, line := range strings.Split(ddl, "\n") {
+		if strings.Contains(line, "git_cochange") {
+			continue
+		}
+		kept = append(kept, line)
+	}
+	return strings.Join(kept, "\n")
+}
+
+func TestSchemaV16ToV17(t *testing.T) {
+	t.Parallel()
+	recent := time.Now().Unix() - 60
+	assertV17Tables := func(t *testing.T, db *sql.DB) {
+		t.Helper()
+		for _, tbl := range []string{"git_cochange_files", "git_cochange", "git_cochange_state"} {
+			if n := count(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, tbl); n != 1 {
+				t.Errorf("missing table %s", tbl)
+			}
+		}
+		for _, idx := range []string{"git_cochange_a", "git_cochange_b"} {
+			if n := count(t, db, `SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx); n != 1 {
+				t.Errorf("missing index %s", idx)
+			}
+		}
+	}
+
+	t.Run("v16_to_v17_in_place", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t)
+		home := t.TempDir()
+		writeFile(t, root, "pkg/svc.go", "package pkg\n\ntype Worker struct{}\n\nfunc (w *Worker) Run() error {\n\treturn Helper()\n}\n\nfunc Helper() error {\n\treturn nil\n}\n")
+		commitAll(t, root, "seed svc for v16 upgrade")
+		svcOID := strings.TrimSpace(gitT(t, root, "rev-parse", "HEAD:pkg/svc.go"))
+
+		dbPath := projectDB(root)
+		seedV14BehavioralAndDerivedDB(t, dbPath, root, "16", recent)
+		rawDB, err := sql.Open("sqlite", dsn(dbPath))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed tracked pkg/svc.go blob + file row to simulate an already-indexed v16 DB.
+		for _, stmt := range []string{
+			fmt.Sprintf(`INSERT INTO blobs(oid, last_seen, skipped, line_count) VALUES ('%s', %d, 0, 11)`, svcOID, recent),
+			fmt.Sprintf(`INSERT INTO files(project, path, oid, state) VALUES ('%s', 'pkg/svc.go', '%s', 'tracked')`, root, svcOID),
+			`CREATE TABLE _fl(b TEXT)`,
+		} {
+			if _, err := rawDB.Exec(stmt); err != nil {
+				t.Fatalf("seed v16 tracked/freelist (%s): %v", stmt, err)
+			}
+		}
+		for range 120 {
+			if _, err := rawDB.Exec(`INSERT INTO _fl(b) VALUES (?)`, strings.Repeat("v16-freelist-", 80)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := rawDB.Exec(`DROP TABLE _fl; PRAGMA wal_checkpoint(TRUNCATE);`); err != nil {
+			t.Fatal(err)
+		}
+		_ = rawDB.Close()
+
+		var note bytes.Buffer
+		st, err := openStore(dbPath, &note)
+		if err != nil {
+			t.Fatalf("openStore v16->v17: %v", err)
+		}
+		if strings.Contains(note.String(), "rebuilt") {
+			t.Fatalf("v16->v17 rebuilt DB: %s", note.String())
+		}
+		var schema string
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("schema = (%q, %v), want 17", schema, err)
+		}
+		var freelist int
+		if err := st.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelist); err != nil || freelist <= 0 {
+			t.Fatalf("freelist_count = (%d, %v), want > 0 (no VACUUM)", freelist, err)
+		}
+		assertAllSixBehavioralTablesIntact(t, st.db, "conv-v16")
+		assertV17Tables(t, st.db)
+		for _, tbl := range []string{"chunks", "refs", "symbols", "sym_refs", "files", "blobs"} {
+			if n := count(t, st.db, `SELECT count(*) FROM `+tbl); n != 0 {
+				t.Errorf("v16->v17 did not clear derived table %s: count=%d, want 0", tbl, n)
+			}
+		}
+		if n := count(t, st.db, `SELECT count(*) FROM meta WHERE key LIKE 'touched:%' OR key LIKE 'git_warm_sig:%' OR key LIKE 'git_idx_head_sig:%'`); n != 0 {
+			t.Errorf("v16->v17 did not clear derived meta keys: count=%d, want 0", n)
+		}
+		if n := count(t, st.db, `SELECT count(*) FROM meta WHERE key = 'model_display:test'`); n != 1 {
+			t.Errorf("v16->v17 wiped non-derived meta key: count=%d, want 1", n)
+		}
+		if n := count(t, st.db, `SELECT count(*) FROM chunks_fts WHERE chunks_fts MATCH 'stalev16token'`); n != 0 {
+			t.Errorf("v16->v17 left stale chunks_fts rows: %d", n)
+		}
+		if _, err := st.db.Exec(`INSERT INTO chunks_fts(chunks_fts) VALUES ('integrity-check')`); err != nil {
+			t.Errorf("chunks_fts integrity-check after v16->v17: %v", err)
+		}
+		_ = st.close()
+
+		// Post-upgrade Index() on unchanged tracked files must repopulate symbols and sym_refs
+		// while preserving all 6 behavioral tables and keeping freelist_count > 0.
+		var idxOut bytes.Buffer
+		if err := Index(Options{Dir: root, Home: home}, &idxOut); err != nil {
+			t.Fatalf("post-upgrade Index: %v", err)
+		}
+		if strings.Contains(idxOut.String(), "rebuilt") {
+			t.Fatalf("post-upgrade Index rebuilt DB: %s", idxOut.String())
+		}
+		st, err = openStore(dbPath, io.Discard)
+		if err != nil {
+			t.Fatalf("reopen post-upgrade store: %v", err)
+		}
+		defer st.close()
+		if n := count(t, st.db, `SELECT count(*) FROM symbols WHERE oid = ?`, svcOID); n < 3 {
+			t.Fatalf("post-upgrade symbols count for unchanged pkg/svc.go = %d, want >= 3", n)
+		}
+		if n := count(t, st.db, `SELECT count(*) FROM sym_refs WHERE oid = ? AND from_sym = 'Worker.Run' AND to_name = 'Helper'`, svcOID); n != 1 {
+			t.Fatalf("post-upgrade sym_refs Worker.Run->Helper count = %d, want 1", n)
+		}
+		assertAllSixBehavioralTablesIntact(t, st.db, "conv-v16")
+		if err := st.db.QueryRow(`PRAGMA freelist_count`).Scan(&freelist); err != nil || freelist <= 0 {
+			t.Fatalf("post-upgrade freelist_count = (%d, %v), want > 0", freelist, err)
+		}
+
+		// Idempotent on v17 and fail-closed on v15.
+		symsBefore := count(t, st.db, `SELECT count(*) FROM symbols`)
+		if err := st.migrateV16ToV17(); err != nil || count(t, st.db, `SELECT count(*) FROM symbols`) != symsBefore {
+			t.Fatalf("idempotent migrateV16ToV17 failed: err=%v", err)
+		}
+		if _, err := st.db.Exec(`UPDATE meta SET value = '15' WHERE key = 'schema'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.migrateV16ToV17(); err == nil || !strings.Contains(err.Error(), "schema 15") {
+			t.Fatalf("migrateV16ToV17 on v15 = %v, want staleSchemaError(15)", err)
+		}
+	})
+
+	t.Run("v15_to_v16_to_v17_chained", func(t *testing.T) {
+		t.Parallel()
+		root := newRepo(t)
+		dbPath := projectDB(root)
+		seedV14BehavioralAndDerivedDB(t, dbPath, root, "15", recent)
+
+		var note bytes.Buffer
+		st, err := openStore(dbPath, &note)
+		if err != nil {
+			t.Fatalf("openStore v15->v17: %v", err)
+		}
+		defer st.close()
+		if strings.Contains(note.String(), "rebuilt") {
+			t.Fatalf("v15->v17 rebuilt DB: %s", note.String())
+		}
+		var schema string
+		if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+			t.Fatalf("schema = (%q, %v), want 17", schema, err)
+		}
+		if has, err := tableHasColumn(st.db, "session_meta", "updated_at"); err != nil || !has {
+			t.Fatalf("v15->v17 missing session_meta.updated_at")
+		}
+		assertAllSixBehavioralTablesIntact(t, st.db, "conv-v15")
+		assertV17Tables(t, st.db)
+		if count(t, st.db, `SELECT count(*) FROM symbols`) != 0 || count(t, st.db, `SELECT count(*) FROM sym_refs`) != 0 {
+			t.Errorf("v15->v17 did not clear derived symbols/sym_refs")
+		}
+	})
+}
+
 func TestSearchDBBoundedGC(t *testing.T) {
 	t.Parallel()
 	dbPath := filepath.Join(t.TempDir(), "search.db")
@@ -1204,8 +1386,8 @@ func TestSearchDBBoundedGC(t *testing.T) {
 	const now = int64(1_760_000_000)
 
 	var schema string
-	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "16" {
-		t.Fatalf("fresh DB schema = %q, err=%v; want 16", schema, err)
+	if err := st.db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&schema); err != nil || schema != "17" {
+		t.Fatalf("fresh DB schema = %q, err=%v; want 17", schema, err)
 	}
 	if gcAge != day {
 		t.Errorf("gcAge = %d, want %d (24h)", gcAge, day)

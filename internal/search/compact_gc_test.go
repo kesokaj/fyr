@@ -147,8 +147,8 @@ func TestCompactDBAutoVacuumMigrationAndV15Upgrade(t *testing.T) {
 		t.Fatalf("post-CompactDB PRAGMA auto_vacuum = (%d, %v), want 2 (INCREMENTAL)", avAfter, err)
 	}
 	var ver string
-	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&ver); err != nil || ver != "16" {
-		t.Fatalf("post-CompactDB schema = (%q, %v), want 16", ver, err)
+	if err := db.QueryRow(`SELECT value FROM meta WHERE key = 'schema'`).Scan(&ver); err != nil || ver != "17" {
+		t.Fatalf("post-CompactDB schema = (%q, %v), want 17", ver, err)
 	}
 	if has, err := tableHasColumn(db, "session_meta", "updated_at"); err != nil || !has {
 		t.Fatalf("post-CompactDB session_meta missing updated_at (has=%v, err=%v)", has, err)
@@ -517,7 +517,7 @@ func TestVacuumCompactRetriesBusyLock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := raw.Exec(schemaSQL + `INSERT INTO meta(key, value) VALUES ('schema', '16');`); err != nil {
+			if _, err := raw.Exec(schemaSQL + `INSERT INTO meta(key, value) VALUES ('schema', '17');`); err != nil {
 				t.Fatal(err)
 			}
 			_ = raw.Close()
