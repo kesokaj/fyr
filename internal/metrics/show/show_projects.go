@@ -1,6 +1,7 @@
 package show
 
 import (
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -135,11 +136,32 @@ func canonicalizeProjectRoot(raw string, roots []string, wtMap, byID map[string]
 	}
 	clean := resolveCleanWorktree(filepath.Clean(raw), roots, wtMap, byID, rf)
 	for _, root := range roots {
-		if clean == root || strings.HasPrefix(clean, root+"/") {
+		if clean == root {
+			return root
+		}
+		if strings.HasPrefix(clean, root+"/") && !hasGitBoundaryBetween(root, clean) {
 			return root
 		}
 	}
 	return clean
+}
+
+// hasGitBoundaryBetween reports whether any directory along (ancestor, child]
+// is itself an independent git repository root (contains a .git entry).
+func hasGitBoundaryBetween(ancestor, child string) bool {
+	cur := filepath.Clean(child)
+	stop := filepath.Clean(ancestor)
+	for cur != "" && cur != stop && cur != "." && cur != "/" {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return true
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
+	}
+	return false
 }
 
 func resolveCleanWorktree(clean string, roots []string, wtMap, byID map[string]string, rf RootFuncs) string {

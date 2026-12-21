@@ -196,6 +196,9 @@ func extractSQLFileRefs(text string) []SymRefRow {
 
 func extractCodeSQLStringRefs(clean string, isPy bool) []SymRefRow {
 	var out []SymRefRow
+	if isPy {
+		out = append(out, extractPyTripleQuotedSQLRefs(clean)...)
+	}
 	prevOff, curLine := 0, 1
 	for _, loc := range codeStrLitRe.FindAllStringSubmatchIndex(clean, -1) {
 		curLine += strings.Count(clean[prevOff:loc[0]], "\n")
@@ -368,30 +371,6 @@ func stripCStyleComments(text string) string {
 
 func stripSQLComments(text string) string {
 	return stripCommentsWithLexer(text, commentStripLexer{lineChar: '-', quotes: "'", keepQuoted: false})
-}
-
-// stripPyCommentsAndDocstrings removes Python # comments and standalone
-// triple-quoted docstrings while preserving line numbers.
-func stripPyCommentsAndDocstrings(text string) string {
-	lines := SplitLines(text)
-	out := make([]string, len(lines))
-	triple := ""
-	for i, raw := range lines {
-		if triple != "" {
-			if strings.Contains(raw, triple) {
-				triple = ""
-			}
-			continue
-		}
-		if delim, rest, ok := pyTripleDocstringDelim(strings.TrimSpace(raw)); ok {
-			if !strings.Contains(rest, delim) {
-				triple = delim
-			}
-			continue
-		}
-		out[i] = stripPyComment(raw)
-	}
-	return strings.Join(out, "\n")
 }
 
 func pyTripleDocstringDelim(trim string) (string, string, bool) {

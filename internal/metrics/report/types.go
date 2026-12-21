@@ -334,6 +334,9 @@ type HealthSignals struct {
 	ClampedSaves         int                      `json:"clamped_saves"`
 	HookBlocksLedger     int                      `json:"hook_blocks_ledger"`
 	HookBlocksGuards     int                      `json:"hook_blocks_guards"`
+	ImpactAdvisories     int                      `json:"impact_advisories"`
+	ImpactGapWarns       int                      `json:"impact_gap_warns"`
+	RouteDriftCatches    int                      `json:"route_drift_catches"`
 	ModelFamilyCounts    map[string]int           `json:"model_family_counts,omitempty"`
 	ModelFamilyShare     map[string]float64       `json:"model_family_share,omitempty"`
 	GuardedDowngrades    int                      `json:"guarded_downgrades"`

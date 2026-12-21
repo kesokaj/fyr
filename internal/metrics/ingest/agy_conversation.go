@@ -13,21 +13,24 @@ import (
 )
 
 type agyStep struct {
-	idx, typ, status int
-	meta, errDetails []byte
+	idx, typ, status          int
+	meta, errDetails, payload []byte
 }
 
 func readAgySteps(db *sql.DB) ([]agyStep, [][]byte, error) {
-	rows, hasErrDetails, err := queryAgyStepRows(db)
+	rows, hasErrDetails, hasPayload, err := queryAgyStepRows(db)
 	if err != nil {
 		return nil, nil, err
 	}
 	var steps []agyStep
 	for rows.Next() {
 		var st agyStep
-		if hasErrDetails {
+		switch {
+		case hasErrDetails && hasPayload:
+			err = rows.Scan(&st.idx, &st.typ, &st.status, &st.meta, &st.errDetails, &st.payload)
+		case hasErrDetails:
 			err = rows.Scan(&st.idx, &st.typ, &st.status, &st.meta, &st.errDetails)
-		} else {
+		default:
 			err = rows.Scan(&st.idx, &st.typ, &st.status, &st.meta)
 		}
 		if err != nil {
@@ -44,16 +47,22 @@ func readAgySteps(db *sql.DB) ([]agyStep, [][]byte, error) {
 	return steps, gens, err
 }
 
-func queryAgyStepRows(db *sql.DB) (*sql.Rows, bool, error) {
-	rows, err := db.Query(`SELECT idx, step_type, status, metadata, error_details FROM steps ORDER BY idx`)
+func queryAgyStepRows(db *sql.DB) (*sql.Rows, bool, bool, error) {
+	rows, err := db.Query(`SELECT idx, step_type, status, metadata, error_details, step_payload FROM steps ORDER BY idx`)
 	if err == nil {
-		return rows, true, nil
+		return rows, true, true, nil
+	}
+	if strings.Contains(err.Error(), "no such column: step_payload") {
+		rows, err = db.Query(`SELECT idx, step_type, status, metadata, error_details FROM steps ORDER BY idx`)
+		if err == nil {
+			return rows, true, false, nil
+		}
 	}
 	if !strings.Contains(err.Error(), "no such column: error_details") {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	rows, err = db.Query(`SELECT idx, step_type, status, metadata FROM steps ORDER BY idx`)
-	return rows, false, err
+	return rows, false, false, err
 }
 
 func readAgyGens(db *sql.DB) ([][]byte, error) {
@@ -116,6 +125,9 @@ func (w *Writer) agySteps(c AgyConv, steps []agyStep) []int64 {
 			replyTimes = append(replyTimes, ts)
 		case AgyCheckpoint:
 			w.step(c.ID, ext, ts, "compaction")
+		case AgySystem:
+			w.syncImpactGapEvent(c.ID, ext, ts, st.payload)
+			continue
 		case AgyTool:
 			w.agyTool(c, ext, ts, st, f, startedCol, endedCol, waitCol)
 		default:

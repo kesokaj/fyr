@@ -2,10 +2,14 @@ package show
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	r "github.com/kesokaj/fyr/internal/metrics/report"
 	"github.com/kesokaj/fyr/internal/search"
 )
 
@@ -116,5 +120,58 @@ func TestStructuralAccSplitCoupling(t *testing.T) {
 	got := acc.finish()
 	if got.HiddenCouplingPairs != 5 || got.HiddenCouplingEditPairs != 3 || got.HiddenCouplingReadPairs != 2 {
 		t.Fatalf("structuralAcc split mismatch: %+v", got)
+	}
+}
+
+func TestImpactSubverbsGraphVerbEventHealthAndNestedGitRoots(t *testing.T) {
+	t.Parallel()
+	if !IsSQLiteVerb("fyr graph --md") || !IsSQLiteVerb("fyr graph") {
+		t.Fatal("IsSQLiteVerb must match fyr graph")
+	}
+	if got := ExtractASTSubverbs("fyr ast --impact internal/a.go"); !reflect.DeepEqual(got, []string{"--impact"}) {
+		t.Fatalf("ExtractASTSubverbs(--impact) = %v, want [--impact]", got)
+	}
+	if got := ExtractASTSubverbs("fyr ast --impact-diff HEAD"); !reflect.DeepEqual(got, []string{"--impact-diff"}) {
+		t.Fatalf("ExtractASTSubverbs(--impact-diff) = %v, want [--impact-diff]", got)
+	}
+
+	var h r.HealthSignals
+	CollectEventHealth(&h, []Sess{{ID: "s1", Vendor: "agy"}}, map[string][]SessEvent{
+		"s1": {
+			{Kind: "impact_advisory", Ref: "s1:1", Value: "impact"},
+			{Kind: "impact_advisory", Ref: "s1:2", Value: "impact"},
+			{Kind: "impact_gap", Ref: "s1:3", Value: "gap"},
+			{Kind: "route_drift", Ref: "s1:4", Value: "drift"},
+		},
+	})
+	if h.ImpactAdvisories != 2 || h.ImpactGapWarns != 1 || h.RouteDriftCatches != 1 {
+		t.Fatalf("CollectEventHealth impact counts = (%d,%d,%d), want (2,1,1)", h.ImpactAdvisories, h.ImpactGapWarns, h.RouteDriftCatches)
+	}
+
+	outer := t.TempDir()
+	nestedRepo := filepath.Join(outer, "scratch", "child-repo")
+	nestedSubdir := filepath.Join(nestedRepo, "internal", "pkg")
+	plainSubdir := filepath.Join(outer, "internal", "pkg")
+	if err := os.MkdirAll(filepath.Join(outer, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(nestedRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(nestedSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(plainSubdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	canon := BuildRootCanonicalizerWithRoots([]Sess{{ID: "s0", Root: outer}, {ID: "s1", Root: nestedRepo}}, nil, nil, nil, RootFuncs{})
+	if got := canon(nestedRepo); got != nestedRepo {
+		t.Fatalf("nested git repo collapsed: got %q, want %q", got, nestedRepo)
+	}
+	if got := canon(nestedSubdir); got != nestedRepo {
+		t.Fatalf("nested git repo subdir collapsed to outer: got %q, want %q", got, nestedRepo)
+	}
+	if got := canon(plainSubdir); got != outer {
+		t.Fatalf("plain subdir did not collapse: got %q, want %q", got, outer)
 	}
 }

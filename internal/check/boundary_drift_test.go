@@ -169,4 +169,45 @@ func TestCheckBoundaryRouteDrift(t *testing.T) {
 			t.Fatalf("drift = %+v, want exactly 1 method-mismatch finding for docs/api.md (no .no-index or symlink)", drift)
 		}
 	})
+
+	t.Run("client_route_drift_catches_stale_fetch_and_ignores_external_urls", func(t *testing.T) {
+		t.Parallel()
+		repo := initRouteDriftRepo(t, map[string]string{
+			"api/routes.go": "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) {\n" +
+				"mux.HandleFunc(\"GET /v2/accounts\", nil)\n" +
+				"mux.HandleFunc(\"GET /v2/accounts/{id}\", nil)\n" +
+				"mux.HandleFunc(\"POST /v1/transfers\", nil)\n}\n" +
+				"func CallExternal(base string) { _, _ = http.NewRequest(\"GET\", base+\"/v1/external\", nil) }\n",
+			"web/app.js": strings.Join([]string{
+				"export async function load(apiBase) {",
+				"  await fetch('/v1/accounts');",
+				"  await fetch('/v2/accounts/42');",
+				"  await fetch('/v1/transfers', { method: 'POST' });",
+				"  await fetch(`${apiBase}/v1/thirdparty`);",
+				"  await fetch('https://api.external.example/v1/rates');",
+				"}",
+			}, "\n") + "\n",
+		})
+		rep, err := Run(repo, Vocabulary{}, t.TempDir())
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		cdrift := filterRule(rep.Findings, "client-route-drift")
+		if len(cdrift) != 1 || cdrift[0].Where != "web/app.js" || !strings.Contains(cdrift[0].Text, "GET:/v1/accounts") {
+			t.Fatalf("client-route-drift = %+v, want exactly 1 finding for web/app.js GET:/v1/accounts", cdrift)
+		}
+
+		// Sync client to /v2/accounts -> 0 client-route-drift findings.
+		syncedJS := "export async function load(apiBase) {\n  await fetch('/v2/accounts');\n  await fetch('/v2/accounts/42');\n  await fetch('/v1/transfers', { method: 'POST' });\n  await fetch(`${apiBase}/v1/thirdparty`);\n  await fetch('https://api.external.example/v1/rates');\n}\n"
+		if err := os.WriteFile(filepath.Join(repo, "web/app.js"), []byte(syncedJS), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rep2, err := Run(repo, Vocabulary{}, t.TempDir())
+		if err != nil {
+			t.Fatalf("Run after sync: %v", err)
+		}
+		if got := filterRule(rep2.Findings, "client-route-drift"); len(got) != 0 {
+			t.Fatalf("synced repo still emitted client-route-drift: %+v", got)
+		}
+	})
 }

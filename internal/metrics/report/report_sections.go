@@ -103,6 +103,8 @@ func secondBrainSection(s *Summary, series []Serie) reportSection {
 	addSeriesRow(&t, series, "Pivots used / skills loaded", agyCol(fmt.Sprintf("%d / %d", s.E.PivotsUsed, s.E.SkillsLoaded)))
 	addSeriesRow(&t, series, "Read-ledger blocks saved", agyCol(fmt.Sprint(s.E.LedgerSaved)))
 	addSeriesRow(&t, series, "Clamped read saves ([CLAMPED])", agyCol(fmt.Sprint(s.Health.ClampedSaves)))
+	addSeriesRow(&t, series, "Dependency impact ([IMPACT] / [IMPACT_GAP] / route-drift)", agyCol(fmt.Sprintf("%d / %d / %d",
+		s.Health.ImpactAdvisories, s.Health.ImpactGapWarns, s.Health.RouteDriftCatches)))
 	return reportSection{Title: "2. Second-Brain Leverage", Table: t}
 }
 

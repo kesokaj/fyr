@@ -431,17 +431,54 @@ func extractTSRouteRefs(clean string) []SymRefRow {
 	return out
 }
 
+// ExtractRootRelativeClientRouteRefs extracts only literal root-relative
+// ("/...") HTTP client route calls from JS/TS source so client-route-drift
+// never false-positives on variable-base or external absolute URLs.
+func ExtractRootRelativeClientRouteRefs(filePath, text string) []SymRefRow {
+	if IsExcludedASTPath(filePath) || isSecretEnvFile(filePath) {
+		return nil
+	}
+	switch strings.ToLower(path.Ext(filePath)) {
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+		clean := stripCStyleComments(text)
+		return DedupSymRefs(extractTSRootRelativeClientRefs(clean))
+	}
+	return nil
+}
+
+func extractTSRootRelativeClientRefs(clean string) []SymRefRow {
+	out := scanTSFetchCallsFiltered(nil, clean, true)
+	for i, line := range SplitLines(clean) {
+		ln := i + 1
+		for _, m := range tsClientCallRe.FindAllStringSubmatch(line, -1) {
+			raw := parseQuotedOrConcatRoute(m[2])
+			if strings.HasPrefix(raw, "/") {
+				out = appendNormalizedRoute(out, "<module>", m[1], raw, KindBoundaryRef, WeightBoundaryEdge, ln)
+			}
+		}
+	}
+	return out
+}
+
 func scanTSFetchCalls(out []SymRefRow, clean string) []SymRefRow {
+	return scanTSFetchCallsFiltered(out, clean, false)
+}
+
+func scanTSFetchCallsFiltered(out []SymRefRow, clean string, rootRelativeOnly bool) []SymRefRow {
 	prevOff, curLine := 0, 1
 	for _, loc := range tsFetchStartRe.FindAllStringSubmatchIndex(clean, -1) {
 		curLine += strings.Count(clean[prevOff:loc[0]], "\n")
 		prevOff = loc[0]
+		raw := parseQuotedOrConcatRoute(clean[loc[2]:loc[3]])
+		if rootRelativeOnly && !strings.HasPrefix(raw, "/") {
+			continue
+		}
 		tail := boundedCallTail(clean, loc[1], 250)
 		method := "GET"
 		if mm := tsFetchMethodRe.FindStringSubmatch(tail); mm != nil {
 			method = strings.ToUpper(mm[1])
 		}
-		out = appendNormalizedRoute(out, "<module>", method, parseQuotedOrConcatRoute(clean[loc[2]:loc[3]]), KindBoundaryRef, WeightBoundaryEdge, curLine)
+		out = appendNormalizedRoute(out, "<module>", method, raw, KindBoundaryRef, WeightBoundaryEdge, curLine)
 	}
 	return out
 }
@@ -477,7 +514,7 @@ func extractPyRouteRefs(clean string) []SymRefRow {
 		out = scanRegexRouteLine(out, line, ln, pyClientVerbRe, KindBoundaryRef, true)
 		out = scanRegexRouteLine(out, line, ln, pyClientReqRe, KindBoundaryRef, true)
 	}
-	return out
+	return append(out, extractPyStdlibRouteRefs(clean)...)
 }
 
 func scanRegexRouteLine(out []SymRefRow, line string, lineNum int, re *regexp.Regexp, kind string, concat bool) []SymRefRow {

@@ -44,7 +44,7 @@ func CollectStepHealth(h *r.HealthSignals, sum *Summary, all []Sess, stepsByID m
 	return overBudget
 }
 
-// CollectEventHealth aggregates authoritative planned and emergency compaction counts from session events.
+// CollectEventHealth aggregates authoritative compaction and dependency-impact counts from session events.
 func CollectEventHealth(h *r.HealthSignals, all []Sess, eventsByID map[string][]SessEvent) {
 	if h == nil {
 		return
@@ -55,6 +55,16 @@ func CollectEventHealth(h *r.HealthSignals, all []Sess, eventsByID map[string][]
 			continue
 		}
 		seenSess[x.ID] = true
+		for _, ev := range eventsByID[x.ID] {
+			switch ev.Kind {
+			case "impact_advisory":
+				h.ImpactAdvisories++
+			case "impact_gap":
+				h.ImpactGapWarns++
+			case "route_drift":
+				h.RouteDriftCatches++
+			}
+		}
 		evs := toCompactionEvents(eventsByID[x.ID])
 		if len(evs) == 0 {
 			continue

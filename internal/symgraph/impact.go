@@ -109,6 +109,7 @@ func (sc *Scope) ComputeImpact(o ImpactOptions) (ImpactResult, error) {
 	if err != nil {
 		return res, err
 	}
+	testItems = appendColocatedTestImpacts(g, targetPaths, gitItems, testItems, cfg)
 
 	var t1, t2, t3, t4 bool
 	res.StaticContract, t1 = finalizeImpactItems(staticItems, cfg.MaxItems, false)

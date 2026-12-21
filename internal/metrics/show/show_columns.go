@@ -37,9 +37,9 @@ func (s *Summary) day(ts int64) *r.Day {
 	return &s.Daily[len(s.Daily)-1]
 }
 
-// IsSQLiteVerb reports whether v is a fyr/sh-agent ast, search, or index verb.
+// IsSQLiteVerb reports whether v is a fyr/sh-agent ast, search, index, or graph verb.
 func IsSQLiteVerb(v string) bool {
-	for _, p := range []string{"fyr ast", "fyr search", "fyr index", "sh-agent search", "sh-agent index"} {
+	for _, p := range []string{"fyr ast", "fyr search", "fyr index", "fyr graph", "sh-agent search", "sh-agent index"} {
 		if v == p || strings.HasPrefix(v, p+" ") {
 			return true
 		}
@@ -52,7 +52,7 @@ func IsASTVerb(v string) bool {
 	return v == "fyr ast" || strings.HasPrefix(v, "fyr ast ")
 }
 
-var astSubverbAllowlist = []string{"--contracts", "--symbol", "--slice", "--skeleton", "--affected", "--path", "--map"}
+var astSubverbAllowlist = []string{"--contracts", "--symbol", "--slice", "--skeleton", "--affected", "--impact", "--impact-diff", "--path", "--map"}
 
 // ExtractASTSubverbs returns deduplicated canonical fyr ast mode flags present in v
 // in allowlist order, or nil when v is not a fyr ast verb or has no mode flag.

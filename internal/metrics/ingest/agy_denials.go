@@ -96,3 +96,56 @@ func HookDenialKind(s string) string {
 	}
 	return ""
 }
+
+// HasImpactAdvisory reports whether a tool step's non-argument protobuf metadata
+// carries a PreToolUse [IMPACT] advisory injection.
+func HasImpactAdvisory(meta []byte) bool {
+	return protoHasMarker(meta, true, "[IMPACT]")
+}
+
+// HasImpactGap reports whether a system/hook step payload carries a Stop
+// [IMPACT_GAP] warning injection.
+func HasImpactGap(payload []byte) bool {
+	return protoHasMarker(payload, false, "[IMPACT_GAP]")
+}
+
+// HasRouteDriftOutput reports whether a fyr check step payload contains a
+// route-drift or client-route-drift finding line (text or JSON mode).
+func HasRouteDriftOutput(payload []byte) bool {
+	return protoHasMarker(payload, false,
+		"  route-drift  ",
+		"  client-route-drift  ",
+		`"rule":"route-drift"`,
+		`"rule": "route-drift"`,
+		`"rule":"client-route-drift"`,
+		`"rule": "client-route-drift"`,
+	)
+}
+
+func protoHasMarker(blob []byte, skipToolCall bool, markers ...string) bool {
+	if len(blob) == 0 {
+		return false
+	}
+	flds := search.ProtoFields(blob)
+	if len(flds) == 0 {
+		return containsAnyString(string(blob), markers)
+	}
+	for _, fld := range flds {
+		if fld.Wire != 2 || (skipToolCall && len(fld.Path) > 0 && fld.Path[0] == 4) {
+			continue
+		}
+		if containsAnyString(string(fld.Bytes), markers) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsAnyString(s string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(s, n) {
+			return true
+		}
+	}
+	return false
+}

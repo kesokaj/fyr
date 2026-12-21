@@ -22,6 +22,7 @@ const (
 	AgyUser       = 14
 	AgyReply      = 15
 	AgyCheckpoint = 23
+	AgySystem     = 101
 	AgyTool       = 132
 	AgyFailed     = 7
 	AgyWaiting    = 9

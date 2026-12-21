@@ -17,18 +17,24 @@ type trackedDocRoute struct {
 	route string
 }
 
-// boundaryDriftFindings checks tracked OpenAPI and Markdown route references
-// against tracked production HTTP route handlers purely in memory via symgraph
-// (never opening search.db). It is presence-gated: it emits zero findings
-// unless tracked code defines >= 1 route boundary_def AND tracked docs/OpenAPI
-// declare >= 1 route doc_ref.
+// boundaryDriftFindings checks tracked OpenAPI/Markdown route references and
+// same-origin client HTTP route calls against tracked production HTTP route
+// handlers purely in memory via symgraph (never opening search.db). Both checks
+// are presence-gated on tracked code defining >= 1 route boundary_def.
 func (k *checker) boundaryDriftFindings() []Finding {
 	skip := k.vendoredSkips()
 	isMarked := k.noIndexed()
-	defByPath := k.collectTrackedCodeRouteDefs(skip, isMarked)
+	defByPath, clientRefs := k.collectTrackedCodeRoutes(skip, isMarked)
 	if len(defByPath) == 0 {
 		return nil
 	}
+	var out []Finding
+	out = append(out, k.docRouteDriftFindings(defByPath, skip, isMarked)...)
+	out = append(out, k.clientRouteDriftFindings(defByPath, clientRefs)...)
+	return out
+}
+
+func (k *checker) docRouteDriftFindings(defByPath map[string]map[string]bool, skip []vendoredSkip, isMarked func(string) bool) []Finding {
 	docRefs := k.collectTrackedDocRouteRefs(skip, isMarked)
 	if len(docRefs) == 0 {
 		return nil
@@ -54,6 +60,31 @@ func (k *checker) boundaryDriftFindings() []Finding {
 	return out
 }
 
+func (k *checker) clientRouteDriftFindings(defByPath map[string]map[string]bool, clientRefs []trackedDocRoute) []Finding {
+	if len(clientRefs) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []Finding
+	for _, cr := range clientRefs {
+		if routeMatchesCodeDef(cr.route, defByPath) {
+			continue
+		}
+		ck := fmt.Sprintf("%s\x00%d\x00%s", cr.file, cr.line, cr.route)
+		if seen[ck] {
+			continue
+		}
+		seen[ck] = true
+		out = append(out, Finding{
+			Where: cr.file,
+			Line:  cr.line,
+			Rule:  "client-route-drift",
+			Text:  fmt.Sprintf("client route %s has no matching code handler", sanitizeRouteDriftText(cr.route)),
+		})
+	}
+	return out
+}
+
 func sanitizeRouteDriftText(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) || unicode.Is(unicode.Cf, r) {
@@ -63,23 +94,26 @@ func sanitizeRouteDriftText(s string) string {
 	}, redact.Redact(s))
 }
 
-func (k *checker) collectTrackedCodeRouteDefs(skip []vendoredSkip, isMarked func(string) bool) map[string]map[string]bool {
+func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(string) bool) (map[string]map[string]bool, []trackedDocRoute) {
 	defByPath := map[string]map[string]bool{}
+	var clientRefs []trackedDocRoute
 	for _, p := range k.tracked {
 		if !isRouteDefCodeExt(p) || symgraph.IsTestPath(p) || shouldSkipBoundaryCheckPath(p, skip, isMarked) {
 			continue
 		}
-		k.addCodeFileRouteDefs(defByPath, p)
+		data, err := k.readFileBounded(filepath.FromSlash(p), symgraph.MaxFileBytes)
+		if err != nil {
+			continue
+		}
+		text := string(data)
+		addCodeFileRouteDefsText(defByPath, p, text)
+		clientRefs = appendClientFileRouteRefsText(clientRefs, p, text)
 	}
-	return defByPath
+	return defByPath, clientRefs
 }
 
-func (k *checker) addCodeFileRouteDefs(defByPath map[string]map[string]bool, p string) {
-	data, err := k.readFileBounded(filepath.FromSlash(p), symgraph.MaxFileBytes)
-	if err != nil {
-		return
-	}
-	for _, r := range symgraph.ExtractRouteRefs(p, string(data)) {
+func addCodeFileRouteDefsText(defByPath map[string]map[string]bool, p, text string) {
+	for _, r := range symgraph.ExtractRouteRefs(p, text) {
 		if r.Kind != symgraph.KindBoundaryDef || r.ToPkg != "route" {
 			continue
 		}
@@ -92,6 +126,20 @@ func (k *checker) addCodeFileRouteDefs(defByPath map[string]map[string]bool, p s
 		}
 		defByPath[routePath][method] = true
 	}
+}
+
+func appendClientFileRouteRefsText(out []trackedDocRoute, p, text string) []trackedDocRoute {
+	for _, r := range symgraph.ExtractRootRelativeClientRouteRefs(p, text) {
+		if r.Kind != symgraph.KindBoundaryRef || r.ToPkg != "route" {
+			continue
+		}
+		_, routePath, ok := strings.Cut(r.ToName, ":")
+		if !ok || routePath == "/" {
+			continue
+		}
+		out = append(out, trackedDocRoute{file: p, line: r.Line, route: r.ToName})
+	}
+	return out
 }
 
 func (k *checker) collectTrackedDocRouteRefs(skip []vendoredSkip, isMarked func(string) bool) []trackedDocRoute {
@@ -147,9 +195,37 @@ func routeMatchesCodeDef(route string, defByPath map[string]map[string]bool) boo
 	if !ok {
 		return false
 	}
-	methods := defByPath[routePath]
+	if routeMethodMatches(method, defByPath[routePath]) {
+		return true
+	}
+	for defPath, methods := range defByPath {
+		if routePathMatchesPattern(routePath, defPath) && routeMethodMatches(method, methods) {
+			return true
+		}
+	}
+	return false
+}
+
+func routeMethodMatches(method string, methods map[string]bool) bool {
 	if len(methods) == 0 {
 		return false
 	}
 	return methods[method] || methods["ANY"] || method == "ANY"
+}
+
+func routePathMatchesPattern(wantPath, defPath string) bool {
+	if !strings.Contains(defPath, "{param}") {
+		return false
+	}
+	wSegs := strings.Split(strings.Trim(wantPath, "/"), "/")
+	dSegs := strings.Split(strings.Trim(defPath, "/"), "/")
+	if len(wSegs) != len(dSegs) {
+		return false
+	}
+	for i := range dSegs {
+		if dSegs[i] != "{param}" && wSegs[i] != dSegs[i] {
+			return false
+		}
+	}
+	return true
 }

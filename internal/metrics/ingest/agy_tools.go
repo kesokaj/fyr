@@ -103,8 +103,10 @@ func (w *Writer) agyTool(c AgyConv, ext string, ts int64, st agyStep, f Fields, 
 			started_ms = excluded.started_ms, ended_ms = excluded.ended_ms, wait_ms = excluded.wait_ms`,
 		c.ID, ext, ts, tool, skill, kind, sqliteutil.BoolInt(isErr), sqliteutil.BoolInt(denied), hash, started, ended, wait)
 	w.syncHookBlockEvent(c.ID, ext, ts, denialKind)
+	w.syncImpactAdvisoryEvent(c.ID, ext, ts, st.meta)
 	if tool == "Bash" {
 		w.insertBashVerbs(c.ID, ext, args.CommandLine)
+		w.syncRouteDriftEvent(c.ID, ext, ts, args.CommandLine, st.payload)
 	}
 }
 
@@ -147,6 +149,45 @@ func (w *Writer) syncHookBlockEvent(sid, ext string, ts int64, denialKind string
 		return
 	}
 	w.exec(`DELETE FROM events WHERE session_id = ? AND kind = 'hook_block' AND ref = ?`, sid, ext)
+}
+
+func (w *Writer) syncImpactAdvisoryEvent(sid, ext string, ts int64, meta []byte) {
+	if HasImpactAdvisory(meta) {
+		w.exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, 'impact_advisory', ?, 'impact')
+			ON CONFLICT(session_id, kind, ref) DO UPDATE SET ts = excluded.ts, value = excluded.value`,
+			sid, ts, ext)
+		return
+	}
+	w.exec(`DELETE FROM events WHERE session_id = ? AND kind = 'impact_advisory' AND ref = ?`, sid, ext)
+}
+
+func (w *Writer) syncImpactGapEvent(sid, ext string, ts int64, payload []byte) {
+	if HasImpactGap(payload) {
+		w.exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, 'impact_gap', ?, 'gap')
+			ON CONFLICT(session_id, kind, ref) DO UPDATE SET ts = excluded.ts, value = excluded.value`,
+			sid, ts, ext)
+		return
+	}
+	w.exec(`DELETE FROM events WHERE session_id = ? AND kind = 'impact_gap' AND ref = ?`, sid, ext)
+}
+
+func (w *Writer) syncRouteDriftEvent(sid, ext string, ts int64, cmd string, payload []byte) {
+	if isFyrCheckCommand(cmd) && HasRouteDriftOutput(payload) {
+		w.exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, 'route_drift', ?, 'drift')
+			ON CONFLICT(session_id, kind, ref) DO UPDATE SET ts = excluded.ts, value = excluded.value`,
+			sid, ts, ext)
+		return
+	}
+	w.exec(`DELETE FROM events WHERE session_id = ? AND kind = 'route_drift' AND ref = ?`, sid, ext)
+}
+
+func isFyrCheckCommand(cmd string) bool {
+	for _, v := range Verb(cmd) {
+		if v == "fyr check" || strings.HasPrefix(v, "fyr check ") {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *Writer) insertBashVerbs(sid, ext, cmd string) {

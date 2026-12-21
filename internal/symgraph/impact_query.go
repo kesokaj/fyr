@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -425,4 +426,83 @@ func matchBoundaryEdgeVia(edges []BoundaryEdge, e Edge, toPath string) string {
 		}
 	}
 	return fallback
+}
+
+// appendColocatedTestImpacts enriches testItems with co-located same-package
+// tests (e.g. foo.go -> foo_test.go) and git_cochange test peers when static
+// cross-file call edges did not already surface them.
+func appendColocatedTestImpacts(g *Graph, targetPaths map[string]bool, gitItems []GitCoChangeItem, testItems []ImpactItem, cfg ImpactOptions) []ImpactItem {
+	seen := make(map[string]bool, len(testItems)+len(targetPaths))
+	for _, it := range testItems {
+		seen[it.Path] = true
+	}
+	for p := range targetPaths {
+		seen[p] = true
+	}
+	testItems = appendSiblingTestFiles(collectGraphAllPaths(g), targetPaths, seen, testItems, cfg)
+	return appendGitCoChangeTests(gitItems, seen, testItems, cfg)
+}
+
+const defaultColocatedTestConf = 0.65
+
+func appendSiblingTestFiles(allPaths, targetPaths, seen map[string]bool, testItems []ImpactItem, cfg ImpactOptions) []ImpactItem {
+	if defaultColocatedTestConf < cfg.MinConf {
+		return testItems
+	}
+	for _, p := range SortedMapKeys(targetPaths) {
+		if IsTestPath(p) {
+			continue
+		}
+		for _, cand := range colocatedTestCandidates(p) {
+			if !allPaths[cand] || seen[cand] || isExcludedImpactPeer(cand, cfg.ExcludePath) {
+				continue
+			}
+			seen[cand] = true
+			testItems = append(testItems, ImpactItem{Path: cand, Via: "colocated_test", Confidence: defaultColocatedTestConf, Hops: 1})
+		}
+	}
+	return testItems
+}
+
+func appendGitCoChangeTests(gitItems []GitCoChangeItem, seen map[string]bool, testItems []ImpactItem, cfg ImpactOptions) []ImpactItem {
+	for _, gi := range gitItems {
+		if !IsTestPath(gi.Path) || seen[gi.Path] || isExcludedImpactPeer(gi.Path, cfg.ExcludePath) {
+			continue
+		}
+		conf := RoundSignal4(gi.Prob * 0.70)
+		if conf < cfg.MinConf {
+			continue
+		}
+		seen[gi.Path] = true
+		testItems = append(testItems, ImpactItem{Path: gi.Path, Via: "git_cochange", Confidence: conf, Hops: 1})
+	}
+	return testItems
+}
+
+func colocatedTestCandidates(p string) []string {
+	dir, base := path.Dir(p), path.Base(p)
+	ext := path.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	join := func(name string) string {
+		if dir == "." || dir == "" {
+			return name
+		}
+		return dir + "/" + name
+	}
+	switch strings.ToLower(ext) {
+	case ".go":
+		return []string{join(stem + "_test.go")}
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+		return []string{
+			join(stem + ".test" + ext),
+			join(stem + ".spec" + ext),
+		}
+	case ".py":
+		return []string{
+			join("test_" + stem + ".py"),
+			join(stem + "_test.py"),
+		}
+	default:
+		return nil
+	}
 }

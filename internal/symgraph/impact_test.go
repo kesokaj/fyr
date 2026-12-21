@@ -358,3 +358,52 @@ func TestASTImpactExactPathNoSuffixCollisionAndSecretFilter(t *testing.T) {
 		t.Fatalf("impactViaForEdge line 12 = %q, want route:POST:/v1/u", got)
 	}
 }
+
+func TestImpactColocatedAndCoChangedTests(t *testing.T) {
+	t.Parallel()
+	db := seedImpactGraphDB(t, "/repo", map[string]string{
+		"internal/ledger/http.go":      "package ledger\nfunc Serve() {}\n",
+		"internal/ledger/http_test.go": "package ledger\nimport \"testing\"\nfunc TestSmoke(t *testing.T) {}\n",
+		"internal/ledger/e2e_test.go":  "package ledger\nimport \"testing\"\nfunc TestE2E(t *testing.T) {}\n",
+	}, map[string]int{"internal/ledger/http.go": 3}, [][3]any{
+		{"internal/ledger/http.go", "internal/ledger/e2e_test.go", 3},
+	})
+	sc := &Scope{DB: db, Projects: []string{"/repo"}}
+	res, err := sc.ComputeImpact(ImpactOptions{Target: "internal/ledger/http.go"})
+	if err != nil {
+		t.Fatalf("ComputeImpact: %v", err)
+	}
+	got := map[string]string{}
+	for _, it := range res.Tests {
+		got[it.Path] = it.Via
+	}
+	if got["internal/ledger/http_test.go"] != "colocated_test" {
+		t.Fatalf("missing colocated test internal/ledger/http_test.go; got tests=%+v", res.Tests)
+	}
+	if got["internal/ledger/e2e_test.go"] != "git_cochange" {
+		t.Fatalf("missing git_cochange test internal/ledger/e2e_test.go; got tests=%+v", res.Tests)
+	}
+	// MinConf > 0.65 filters colocated_test out.
+	resHigh, err := sc.ComputeImpact(ImpactOptions{Target: "internal/ledger/http.go", MinConf: 0.70})
+	if err != nil {
+		t.Fatalf("ComputeImpact high MinConf: %v", err)
+	}
+	for _, it := range resHigh.Tests {
+		if it.Path == "internal/ledger/http_test.go" {
+			t.Fatalf("colocated_test bypassed MinConf=0.70: %+v", resHigh.Tests)
+		}
+	}
+	// ExcludePath filters sibling test files.
+	resExcl, err := sc.ComputeImpact(ImpactOptions{
+		Target:      "internal/ledger/http.go",
+		ExcludePath: func(p string) bool { return strings.HasSuffix(p, "http_test.go") },
+	})
+	if err != nil {
+		t.Fatalf("ComputeImpact ExcludePath: %v", err)
+	}
+	for _, it := range resExcl.Tests {
+		if it.Path == "internal/ledger/http_test.go" {
+			t.Fatalf("colocated_test bypassed ExcludePath: %+v", resExcl.Tests)
+		}
+	}
+}

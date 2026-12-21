@@ -284,10 +284,51 @@ func TestBoundaryEnvAndSQL(t *testing.T) {
 
 		pySQL := "r\"\"\"\nSELECT * FROM fake_rawdoc WHERE id = 1\n\"\"\"\n" +
 			"x = \"SELECT id FROM py_orders WHERE id = 1\"\n" +
-			"y = `SELECT * FROM fake_bt WHERE id = 1`\n"
+			"y = `SELECT * FROM fake_bt WHERE id = 1`\n" +
+			"SCHEMA_SQL = (\n" +
+			"    \"\"\"\n" +
+			"    -- step 1) create notes table # keep hash\n" +
+			"    CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY)\n" +
+			"    \"\"\",\n" +
+			"    \"\"\"\n" +
+			"    -- unbalanced ( paren inside retained multiline SQL\n" +
+			"    CREATE TABLE IF NOT EXISTS note_tags (note_id INT, tag_id INT)\n" +
+			"    \"\"\",\n" +
+			")\n" +
+			"def helper():\n" +
+			"    \"\"\"Docstring example: CREATE TABLE fake_docstring_tbl (id INT)\"\"\"\n" +
+			"    return 1\n"
 		pySQLRefs := ExtractBoundaryRefs("svc/repo.py", pySQL)
-		assertHasBoundaryRefs(t, "py-sql", pySQLRefs, "table", [][2]string{{ref, "py_orders"}})
-		assertNoRefSub(t, "py-sql", pySQLRefs, "fake_rawdoc", "fake_bt")
+		assertHasBoundaryRefs(t, "py-sql", pySQLRefs, "table", [][2]string{
+			{ref, "py_orders"}, {def, "notes"}, {def, "note_tags"},
+		})
+		assertNoRefSub(t, "py-sql", pySQLRefs, "fake_rawdoc", "fake_bt", "fake_docstring_tbl")
+
+		pyStdlibRoutes := strings.Join([]string{
+			`"""Module docstring: if method == "GET" and path == "/v1/ignored": pass"""`,
+			`ROUTES = {("DELETE", "/v1/items"): handle_del}`,
+			`def dispatch(method, path):`,
+			`    """Docstring: if path == "/v1/doc_ignored" and method == "GET": pass"""`,
+			`    if method == "GET" and path == "/v1/notes":`,
+			`        return 200`,
+			`    elif path == "/v1/notes" and method == "POST":`,
+			`        return 201`,
+			`class Handler:`,
+			"\tdef do_PATCH(self):",
+			"\t\tif self.path.startswith(\"/v1/notes/\"):",
+			"\t\t\treturn 200",
+			"\tdef other(self):",
+			"\t\tif self.path == \"/v1/not_a_route\":",
+			"\t\t\treturn 0",
+		}, "\n")
+		pyRouteRefs := ExtractRouteRefs("app/routes.py", pyStdlibRoutes)
+		assertHasBoundaryRefs(t, "py-stdlib", pyRouteRefs, "route", [][2]string{
+			{def, "DELETE:/v1/items"},
+			{def, "GET:/v1/notes"},
+			{def, "POST:/v1/notes"},
+			{def, "PATCH:/v1/notes/{param}"},
+		})
+		assertNoRefSub(t, "py-stdlib", pyRouteRefs, "ignored", "not_a_route")
 	})
 
 	t.Run("multiline_sql_and_quote_line_numbers", func(t *testing.T) {
