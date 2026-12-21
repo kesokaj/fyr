@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	goPrefixMountRe    = regexp.MustCompile(`\.(?:Handle|HandleFunc)\s*\(\s*"(?:[A-Z]+\s+)?(/[^"\s]+/)"`)
+	goPrefixMountRe    = regexp.MustCompile(`\.(?:Handle|HandleFunc)\s*\(\s*"(?:([A-Z]+)\s+)?(/[^"\s]+/)"`)
 	tsPrefixMountRe    = regexp.MustCompile(`\b(?:app|router|server|api)\s*\.\s*use\s*\(\s*['"` + "`" + `](/[^'"` + "`" + `\s]+)['"` + "`" + `]\s*,`)
 	pyPrefixMountRe    = regexp.MustCompile(`(?s)\b(?:include_router|register_blueprint)\s*\([^)]*\b(?:url_)?prefix\s*=\s*['"](/[^'"\s]+)['"]`)
 	pyMethodPathIfRe   = regexp.MustCompile(`\bmethod\s*==\s*['"]([A-Za-z]+)['"][^\n]*?\b(?:self\.)?path\s*(==\s*|\.startswith\(\s*)['"](/[^'"\s\n]*)['"]`)
@@ -19,35 +19,60 @@ var (
 	pyTripleSingleRe   = regexp.MustCompile(`(?s)[rRfFbBuU]{0,2}'''(.*?)'''`)
 )
 
-// ExtractRoutePrefixMounts returns normalized mounted route prefixes (e.g.
-// "/api", "/v2") from comment-stripped Go, JS/TS, or Python source so
-// route-drift checks respect sub-router mounts without matching comments.
+// ExtractRoutePrefixMounts returns canonical method-qualified mounted route
+// prefixes (e.g. "ANY:/api", "GET:/readonly", "ANY:/v2") from comment-stripped
+// Go, JS/TS, or Python source so route-drift checks respect sub-router mounts
+// and Go 1.22 method verbs without matching comments.
 func ExtractRoutePrefixMounts(filePath, text string) []string {
 	if IsExcludedASTPath(filePath) || isSecretEnvFile(filePath) {
 		return nil
 	}
-	var clean string
-	var re *regexp.Regexp
-	switch strings.ToLower(path.Ext(filePath)) {
+	ext := strings.ToLower(path.Ext(filePath))
+	switch ext {
 	case ".go":
-		clean, re = stripCStyleComments(text), goPrefixMountRe
+		return collectGoPrefixMounts(stripCStyleComments(text))
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
-		clean, re = stripCStyleComments(text), tsPrefixMountRe
+		return collectAnyPrefixMounts(stripCStyleComments(text), tsPrefixMountRe)
 	case ".py":
-		clean, re = stripPyCommentsAndDocstrings(text), pyPrefixMountRe
+		return collectAnyPrefixMounts(stripPyCommentsAndDocstrings(text), pyPrefixMountRe)
 	default:
 		return nil
 	}
+}
+
+func collectGoPrefixMounts(clean string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range goPrefixMountRe.FindAllStringSubmatch(clean, -1) {
+		method := strings.ToUpper(strings.TrimSpace(m[1]))
+		if method == "" || !validHTTPMethods[method] {
+			method = "ANY"
+		}
+		out = appendUniquePrefixMount(out, seen, method, m[2])
+	}
+	return out
+}
+
+func collectAnyPrefixMounts(clean string, re *regexp.Regexp) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range re.FindAllStringSubmatch(clean, -1) {
-		norm := strings.TrimRight(m[1], "/")
-		if norm != "" && norm != "/" && !seen[norm] {
-			seen[norm] = true
-			out = append(out, norm)
-		}
+		out = appendUniquePrefixMount(out, seen, "ANY", m[1])
 	}
 	return out
+}
+
+func appendUniquePrefixMount(out []string, seen map[string]bool, method, rawPath string) []string {
+	norm := strings.TrimRight(rawPath, "/")
+	if norm == "" || norm == "/" {
+		return out
+	}
+	spec := method + ":" + norm
+	if seen[spec] {
+		return out
+	}
+	seen[spec] = true
+	return append(out, spec)
 }
 
 // extractPyStdlibRouteRefs extracts HTTP route boundary_def rows from common

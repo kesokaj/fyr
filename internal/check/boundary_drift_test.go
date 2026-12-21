@@ -217,12 +217,16 @@ func TestCheckBoundaryRouteDrift(t *testing.T) {
 			"api/routes.go": "package api\nimport \"net/http\"\nfunc Reg(mux *http.ServeMux) {\n" +
 				"mux.HandleFunc(\"/healthz\", nil)\n" +
 				"// mux.Handle(\"/commented/\", http.NotFoundHandler())\n" +
-				"mux.Handle(\"/api/\", http.NotFoundHandler())\n}\n",
+				"mux.Handle(\"/api/\", http.NotFoundHandler())\n" +
+				"mux.HandleFunc(\"GET /readonly/\", nil)\n}\n",
 			"server/express.ts": "// app.use('/commented-ts', deadRouter);\napp.use('/v2', v2Router);\n",
 			"py/app.py":         "# app.include_router(dead, prefix='/commented-py')\napp.include_router(\n    notes_router,\n    prefix='/v3',\n)\n",
+			"docs/api.md":       "# API\n- `GET /api/users`\n- `GET /readonly/items`\n- `POST /readonly/items`\n",
 			"web/app.js": strings.Join([]string{
 				"export async function load() {",
 				"  await fetch('/api/users/42');",
+				"  await fetch('/readonly/items');",
+				"  await fetch('/readonly/items', { method: 'POST' });",
 				"  await fetch('/v2/incidents');",
 				"  await fetch('/v3/notes');",
 				"  await fetch('/commented/dead');",
@@ -234,9 +238,18 @@ func TestCheckBoundaryRouteDrift(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Run: %v", err)
 		}
+		ddrift := filterRule(rep.Findings, "route-drift")
+		if len(ddrift) != 1 || ddrift[0].Where != "docs/api.md" || !strings.Contains(ddrift[0].Text, "POST:/readonly/items") {
+			t.Fatalf("route-drift = %+v, want only POST:/readonly/items (GET /api/users and GET /readonly/items allowed)", ddrift)
+		}
 		cdrift := filterRule(rep.Findings, "client-route-drift")
-		if len(cdrift) != 2 || !strings.Contains(cdrift[0].Text+cdrift[1].Text, "GET:/commented/dead") || !strings.Contains(cdrift[0].Text+cdrift[1].Text, "GET:/unmounted/dead") {
-			t.Fatalf("client-route-drift = %+v, want GET:/commented/dead and GET:/unmounted/dead (real prefix mounts allowed, commented ignored)", cdrift)
+		var ctexts []string
+		for _, f := range cdrift {
+			ctexts = append(ctexts, f.Text)
+		}
+		joined := strings.Join(ctexts, "\n")
+		if len(cdrift) != 3 || !strings.Contains(joined, "POST:/readonly/items") || !strings.Contains(joined, "GET:/commented/dead") || !strings.Contains(joined, "GET:/unmounted/dead") {
+			t.Fatalf("client-route-drift = %+v, want POST:/readonly/items, GET:/commented/dead, and GET:/unmounted/dead", cdrift)
 		}
 	})
 }

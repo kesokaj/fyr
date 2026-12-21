@@ -29,12 +29,12 @@ func (k *checker) boundaryDriftFindings() []Finding {
 		return nil
 	}
 	var out []Finding
-	out = append(out, k.docRouteDriftFindings(defByPath, skip, isMarked)...)
+	out = append(out, k.docRouteDriftFindings(defByPath, prefixes, skip, isMarked)...)
 	out = append(out, k.clientRouteDriftFindings(defByPath, prefixes, clientRefs)...)
 	return out
 }
 
-func (k *checker) docRouteDriftFindings(defByPath map[string]map[string]bool, skip []vendoredSkip, isMarked func(string) bool) []Finding {
+func (k *checker) docRouteDriftFindings(defByPath, prefixes map[string]map[string]bool, skip []vendoredSkip, isMarked func(string) bool) []Finding {
 	docRefs := k.collectTrackedDocRouteRefs(skip, isMarked)
 	if len(docRefs) == 0 {
 		return nil
@@ -42,7 +42,7 @@ func (k *checker) docRouteDriftFindings(defByPath map[string]map[string]bool, sk
 	seen := map[string]bool{}
 	var out []Finding
 	for _, dr := range docRefs {
-		if routeMatchesCodeDef(dr.route, defByPath) {
+		if routeMatchesCodeDef(dr.route, defByPath) || routeMatchesPrefixMount(dr.route, prefixes) {
 			continue
 		}
 		dk := fmt.Sprintf("%s\x00%d\x00%s", dr.file, dr.line, dr.route)
@@ -60,7 +60,7 @@ func (k *checker) docRouteDriftFindings(defByPath map[string]map[string]bool, sk
 	return out
 }
 
-func (k *checker) clientRouteDriftFindings(defByPath map[string]map[string]bool, prefixes map[string]bool, clientRefs []trackedDocRoute) []Finding {
+func (k *checker) clientRouteDriftFindings(defByPath, prefixes map[string]map[string]bool, clientRefs []trackedDocRoute) []Finding {
 	if len(clientRefs) == 0 {
 		return nil
 	}
@@ -94,9 +94,9 @@ func sanitizeRouteDriftText(s string) string {
 	}, redact.Redact(s))
 }
 
-func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(string) bool) (map[string]map[string]bool, map[string]bool, []trackedDocRoute) {
+func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(string) bool) (map[string]map[string]bool, map[string]map[string]bool, []trackedDocRoute) {
 	defByPath := map[string]map[string]bool{}
-	prefixes := map[string]bool{}
+	prefixes := map[string]map[string]bool{}
 	var clientRefs []trackedDocRoute
 	for _, p := range k.tracked {
 		if !isRouteDefCodeExt(p) || symgraph.IsTestPath(p) || shouldSkipBoundaryCheckPath(p, skip, isMarked) {
@@ -114,22 +114,29 @@ func (k *checker) collectTrackedCodeRoutes(skip []vendoredSkip, isMarked func(st
 	return defByPath, prefixes, clientRefs
 }
 
-func addCodeFilePrefixMounts(prefixes map[string]bool, p, text string) {
-	for _, prefix := range symgraph.ExtractRoutePrefixMounts(p, text) {
-		prefixes[prefix] = true
+func addCodeFilePrefixMounts(prefixes map[string]map[string]bool, p, text string) {
+	for _, spec := range symgraph.ExtractRoutePrefixMounts(p, text) {
+		method, prefix, ok := strings.Cut(spec, ":")
+		if !ok {
+			continue
+		}
+		if prefixes[prefix] == nil {
+			prefixes[prefix] = map[string]bool{}
+		}
+		prefixes[prefix][method] = true
 	}
 }
 
-func routeMatchesPrefixMount(route string, prefixes map[string]bool) bool {
+func routeMatchesPrefixMount(route string, prefixes map[string]map[string]bool) bool {
 	if len(prefixes) == 0 {
 		return false
 	}
-	_, routePath, ok := strings.Cut(route, ":")
+	method, routePath, ok := strings.Cut(route, ":")
 	if !ok {
 		return false
 	}
-	for prefix := range prefixes {
-		if routePath == prefix || strings.HasPrefix(routePath, prefix+"/") {
+	for prefix, methods := range prefixes {
+		if (routePath == prefix || strings.HasPrefix(routePath, prefix+"/")) && routeMethodMatches(method, methods) {
 			return true
 		}
 	}
