@@ -340,3 +340,260 @@ func lock(home string) (unlock func(), held bool, err error) {
 		f.Close()
 	}, false, nil
 }
+
+const homeKickoffJSONLineCap, homeKickoffPlainLineCap = 24, 80
+
+func parseTranscriptWorkspaceToken(raw, home string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 2 && s[0] == s[len(s)-1] && strings.ContainsRune("\"'`", rune(s[0])) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	if s == "" || strings.ContainsAny(s, "\r\n\x00") {
+		return ""
+	}
+	if s == "~" || s == "~/" {
+		if home == "" {
+			return "~"
+		}
+		return filepath.Clean(home)
+	}
+	if rest, ok := strings.CutPrefix(s, "~/"); ok {
+		if home == "" {
+			return ""
+		}
+		return filepath.Clean(filepath.Join(home, rest))
+	}
+	return parseWorkspacePathToken(s)
+}
+
+func parseExplicitTargetPath(raw, home string) string {
+	tok, _ := nextQuotedOrSpaceToken(raw)
+	return cleanExplicitTargetToken(tok, home)
+}
+
+func cleanExplicitTargetToken(tok, home string) string {
+	if p := parseTranscriptWorkspaceToken(strings.TrimRight(tok, ".,;:!?)]}>\"'`"), home); p != "/" {
+		return p
+	}
+	return ""
+}
+
+func transcriptHomeTargetsMatchRoot(text, root, home string) bool {
+	if isHomeWorkspacePath(root, home) {
+		return false
+	}
+	for _, block := range collectHomeKickoffBlocks(text) {
+		if homeKickoffBlockMatchesRoot(block, root, home) {
+			return true
+		}
+	}
+	return false
+}
+
+func homeKickoffBlockMatchesRoot(block, root, home string) bool {
+	scanned := 0
+	for _, rawLine := range strings.Split(block, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if scanned++; scanned > homeKickoffPlainLineCap {
+			return false
+		}
+		if homeLineMatchesRoot(line, root, home) {
+			return true
+		}
+	}
+	return false
+}
+
+func homeLineMatchesRoot(line, root, home string) bool {
+	return homeTargetMatchesRoot(extractProjectHeaderTarget(line, home), root, home) ||
+		extractFyrCMatchesRoot(line, root, home) ||
+		homeTargetMatchesRoot(extractHandoffLineTarget(line, home), root, home)
+}
+
+func homeTargetMatchesRoot(target, root, home string) bool {
+	return target != "" && !isHomeWorkspacePath(target, home) && workspaceMatchesRoot(target, root)
+}
+
+func collectHomeKickoffBlocks(text string) []string {
+	var blocks []string
+	seenUser, jsonLines, plainLines := false, 0, 0
+	for _, rawLine := range strings.Split(text, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if parsed, stop := stepHomeKickoffJSON(line, &seenUser, &jsonLines, &blocks); parsed {
+			if stop {
+				break
+			}
+			continue
+		}
+		if plainLines++; plainLines > homeKickoffPlainLineCap {
+			break
+		}
+		blocks = append(blocks, line)
+	}
+	return blocks
+}
+
+func stepHomeKickoffJSON(line string, seenUser *bool, jsonLines *int, blocks *[]string) (bool, bool) {
+	if !strings.HasPrefix(line, "{") {
+		return false, false
+	}
+	var obj map[string]any
+	if json.Unmarshal([]byte(line), &obj) != nil {
+		return false, false
+	}
+	if *jsonLines++; *jsonLines > homeKickoffJSONLineCap {
+		return true, true
+	}
+	switch homeKickoffEventKind(obj) {
+	case "skip":
+		return true, *seenUser
+	case "user":
+		*seenUser = true
+	}
+	appendHomeJSONTexts(obj, 0, blocks)
+	return true, false
+}
+
+func homeKickoffEventKind(obj map[string]any) string {
+	role, _ := obj["role"].(string)
+	typ, _ := obj["type"].(string)
+	if role == "" {
+		if msg, ok := obj["message"].(map[string]any); ok {
+			role, _ = msg["role"].(string)
+		}
+	}
+	role, typ = strings.ToLower(strings.TrimSpace(role)), strings.ToLower(strings.TrimSpace(typ))
+	switch {
+	case role == "user" || typ == "user_input" || typ == "user":
+		return "user"
+	case role == "assistant" || role == "model" || role == "tool" ||
+		typ == "planner_response" || typ == "assistant" || typ == "tool_call" || typ == "tool_output" || typ == "tool_result":
+		return "skip"
+	default:
+		return "other"
+	}
+}
+
+func appendHomeJSONTexts(v any, depth int, out *[]string) {
+	if depth > 4 || v == nil {
+		return
+	}
+	switch x := v.(type) {
+	case string:
+		if x != "" {
+			*out = append(*out, x)
+		}
+	case map[string]any:
+		for _, k := range []string{"content", "text", "prompt", "msg", "system", "system_prompt", "message", "parts"} {
+			appendHomeJSONTexts(x[k], depth+1, out)
+		}
+	case []any:
+		for _, elem := range x {
+			appendHomeJSONTexts(elem, depth+1, out)
+		}
+	}
+}
+
+func extractProjectHeaderTarget(line, home string) string {
+	clean := strings.TrimLeft(strings.TrimSpace(line), "#-*> \t")
+	if label, rest, ok := strings.Cut(clean, ":"); ok && !strings.ContainsAny(label, "/\\") {
+		label = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(label, "**", ""), "__", ""))
+		clean = label + ":" + strings.TrimPrefix(strings.TrimPrefix(rest, "**"), "__")
+	}
+	if rest, ok := recordFieldVal(clean, "project:", "project root:", "target project:", "target repo:", "kickoff target:", "kickoff repo:", "kickoff:", "kickoff for "); ok {
+		if p := parseExplicitTargetPath(rest, home); p != "" {
+			return p
+		}
+	}
+	for at := 0; at+len("project:") <= len(clean); at++ {
+		if (at == 0 || !isPathWordByte(clean[at-1])) && autoHasASCIIPrefixFold(clean[at:], "project:") {
+			if p := parseExplicitTargetPath(strings.TrimPrefix(strings.TrimPrefix(clean[at+len("project:"):], "**"), "__"), home); p != "" {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func extractFyrCMatchesRoot(line, root, home string) bool {
+	for pos := 0; pos < len(line); {
+		idx := strings.Index(line[pos:], "fyr")
+		if idx < 0 {
+			return false
+		}
+		at := pos + idx
+		pos = at + 3
+		if at > 0 && isPathWordByte(line[at-1]) {
+			continue
+		}
+		if rest, ok := cutFyrCFlagArg(line[pos:]); ok && homeTargetMatchesRoot(parseExplicitTargetPath(rest, home), root, home) {
+			return true
+		}
+	}
+	return false
+}
+
+func cutFyrCFlagArg(afterFyr string) (string, bool) {
+	if afterFyr == "" || (afterFyr[0] != ' ' && afterFyr[0] != '\t') {
+		return "", false
+	}
+	rest := strings.TrimLeft(afterFyr, " \t")
+	if !strings.HasPrefix(rest, "-C") || len(rest) < 3 || (rest[2] != '=' && rest[2] != ' ' && rest[2] != '\t') {
+		return "", false
+	}
+	return strings.TrimLeft(rest[3:], " \t"), true
+}
+
+func extractHandoffLineTarget(line, home string) string {
+	idx := strings.Index(line, "HANDOFF-")
+	if idx < 0 || (idx > 0 && isPathWordByte(line[idx-1])) {
+		return ""
+	}
+	after := line[idx+len("HANDOFF-"):]
+	if after == "" || !isPathWordByte(after[0]) {
+		return ""
+	}
+	end := 0
+	for end < len(after) && isPathWordByte(after[end]) {
+		end++
+	}
+	if idx > 0 && end < len(after) && after[end] == line[idx-1] && strings.ContainsRune("\"'`", rune(after[end])) {
+		end++
+	}
+	if p := findFirstPairedPath(strings.TrimLeft(after[end:], " \t\r.,:;)]}>"), home); p != "" {
+		return p
+	}
+	return findFirstPairedPath(line[:idx], home)
+}
+
+func findFirstPairedPath(s, home string) string {
+	for tok, rest := nextQuotedOrSpaceToken(s); tok != "" || rest != ""; tok, rest = nextQuotedOrSpaceToken(rest) {
+		if p := cleanExplicitTargetToken(tok, home); p != "" && !isHomeWorkspacePath(p, home) && strings.Count(p, "/") >= 2 {
+			return p
+		}
+	}
+	return ""
+}
+
+func nextQuotedOrSpaceToken(s string) (string, string) {
+	s = strings.TrimLeft(s, " \t\r\n([<")
+	if s == "" {
+		return "", ""
+	}
+	if s[0] == '"' || s[0] == '\'' || s[0] == '`' {
+		if end := strings.IndexByte(s[1:], s[0]); end >= 0 {
+			return s[1 : end+1], s[end+2:]
+		}
+		s = s[1:]
+	}
+	if sp := strings.IndexAny(s, " \t\r\n"); sp >= 0 {
+		return s[:sp], s[sp+1:]
+	}
+	return s, ""
+}

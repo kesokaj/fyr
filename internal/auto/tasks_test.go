@@ -610,7 +610,7 @@ func TestReadBoundedTranscriptAndMentionsRoot(t *testing.T) {
 			t.Fatalf("os.OpenRoot(%s): %v", brainDir, err)
 		}
 		defer brainRoot.Close()
-		return readBrainTranscriptForRoot(brainRoot, convID, targetRoot, time.Time{}, time.Time{})
+		return readBrainTranscriptForRoot(brainRoot, dir, convID, targetRoot, time.Time{}, time.Time{})
 	}
 
 	t.Run("small_file_unchanged", func(t *testing.T) {
@@ -895,6 +895,285 @@ func TestConversationsSinceScopesBySummariesDBAndPrimaryWorkspace(t *testing.T) 
 			if got[forbid] {
 				t.Errorf("cross-workspace conversation %q leaked into %s; got=%v", forbid, shellsRoot, got)
 			}
+		}
+	})
+}
+
+func TestTranscriptMatchesRootHomeRemoteControl(t *testing.T) {
+	realHome := t.TempDir()
+	fyrRoot := filepath.Join(realHome, "workspace", "fyr")
+	otherRoot := filepath.Join(realHome, "workspace", "other")
+	spacedRoot := filepath.Join(realHome, "workspace", "my repo")
+	myPrefixRoot := filepath.Join(realHome, "workspace", "my")
+	dunderRoot := filepath.Join(realHome, "workspace", "my__repo")
+	strippedDunderRoot := filepath.Join(realHome, "workspace", "myrepo")
+	for _, d := range []string{fyrRoot, otherRoot, spacedRoot, myPrefixRoot, dunderRoot, strippedDunderRoot} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cases := []struct {
+		name      string
+		text      string
+		wantMatch []string
+		wantDeny  []string
+	}{
+		{
+			name:      "home_project_tilde_matches_fyr_only",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/fyr\\nFix P11\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot, realHome},
+		},
+		{
+			name:      "home_project_backtick_period_and_bold",
+			text:      fmt.Sprintf("Active Workspaces:\n- %s/\nCommand Working Directory: %s\n\n- **Project:** `~/workspace/fyr`.\n", realHome, realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "home_active_workspaces_tilde_with_fyr_c_abs",
+			text:      fmt.Sprintf("Active Workspaces:\n- ~\nRun fyr -C %s resume\nCasually mentions %s\n", fyrRoot, otherRoot),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:     "home_active_workspaces_tilde_casual_only_fails_closed",
+			text:     fmt.Sprintf("Active Workspaces:\n- ~/\nCasually mentions %s\n", fyrRoot),
+			wantDeny: []string{fyrRoot, otherRoot, realHome},
+		},
+		{
+			name:      "home_fyr_c_quoted_spaced_path",
+			text:      fmt.Sprintf("{\"workspacePaths\":[\"file://%s/\"],\"content\":\"Run `fyr -C %q status`.\"}\n", realHome, spacedRoot),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_fyr_c_tilde_and_equals",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"role\":\"user\",\"content\":\"/usr/local/bin/fyr -C=~/workspace/fyr check\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "home_handoff_line_paired_with_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-abc via /fyr-handoff in ~/workspace/fyr.\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "home_handoff_quoted_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-abc (%q).\"}\n", realHome, spacedRoot),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_backtick_tilde_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-abc (`~/workspace/my repo`).\"}\n", realHome),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{myPrefixRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_directly_quoted_abs_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":%q}\n", realHome, fmt.Sprintf("HANDOFF-2026-12-21-0100-x %q", spacedRoot)),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{myPrefixRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_directly_quoted_tilde_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"HANDOFF-2026-12-21-0100-x \\\"~/workspace/my repo\\\"\"}\n", realHome),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{myPrefixRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_directly_backticked_tilde_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"HANDOFF-2026-12-21-0100-x `~/workspace/my repo`\"}\n", realHome),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{myPrefixRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_backticked_id_and_backticked_spaced_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"`HANDOFF-2026-12-21-0100-x` `~/workspace/my repo`\"}\n", realHome),
+			wantMatch: []string{spacedRoot},
+			wantDeny:  []string{myPrefixRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_project_header_preserves_double_underscore_in_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/my__repo\"}\n", realHome),
+			wantMatch: []string{dunderRoot},
+			wantDeny:  []string{strippedDunderRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_project_header_bold_label_preserves_double_underscore_in_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"- __Project:__ ~/workspace/my__repo\"}\n", realHome),
+			wantMatch: []string{dunderRoot},
+			wantDeny:  []string{strippedDunderRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_project_inline_bold_preserves_double_underscore_in_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Kickoff: Resume wave 2 (**Project:** ~/workspace/my__repo)\"}\n", realHome),
+			wantMatch: []string{dunderRoot},
+			wantDeny:  []string{strippedDunderRoot, fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_long_system_block_does_not_starve_user_input",
+			text:      fmt.Sprintf("{\"type\":\"SYSTEM\",\"workspace_paths\":[%q],\"content\":%q}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/fyr\"}\n", realHome, strings.Repeat("system line\n", 120)),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "home_nonpath_kickoff_prefix_falls_through_to_inline_project",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Kickoff: Resume wave 2 (Project: ~/workspace/fyr)\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "home_markdown_heading_target_repo_header",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"## Target repo: ~/workspace/fyr\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:     "home_handoff_without_paired_path_fails_closed",
+			text:     fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-abc\\nCasually mentioning %s\"}\n", realHome, fyrRoot),
+			wantDeny: []string{fyrRoot, otherRoot},
+		},
+		{
+			name:     "home_no_explicit_target_fails_closed",
+			text:     fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Looking at %s and %s\"}\n", realHome, fyrRoot, otherRoot),
+			wantDeny: []string{fyrRoot, otherRoot, realHome},
+		},
+		{
+			name: "home_targets_repo_a_casually_mentions_repo_b_and_later_tool_output",
+			text: fmt.Sprintf(
+				"{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/fyr\\nCompare notes with %s\"}\n{\"type\":\"PLANNER_RESPONSE\",\"content\":\"Project: %s\"}\n{\"type\":\"TOOL_OUTPUT\",\"content\":\"fyr -C %s status\"}\n",
+				realHome, otherRoot, otherRoot, otherRoot,
+			),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:     "home_non_fyr_c_flags_rejected",
+			text:     fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"notfyr -C %s\\nfyr -Config %s\"}\n", realHome, fyrRoot, fyrRoot),
+			wantDeny: []string{fyrRoot, otherRoot},
+		},
+		{
+			name:      "home_handoff_embedded_cr_with_path",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-0100-x progress\\r~/workspace/fyr\\r\"}\n", realHome),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:     "home_handoff_embedded_cr_without_path",
+			text:     fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Resume HANDOFF-2026-12-21-0100-x progress\\rstatus\\r\"}\n", realHome),
+			wantDeny: []string{fyrRoot, otherRoot},
+		},
+		{
+			name:     "home_malformed_json_and_unclosed_quotes_safe",
+			text:     fmt.Sprintf("{not json\n{\"workspace_paths\":[123,null,%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: \\\"\"}\n", realHome),
+			wantDeny: []string{fyrRoot, otherRoot},
+		},
+		{
+			name:      "non_home_normal_repo_still_matches_repo_only",
+			text:      fmt.Sprintf("{\"workspace_paths\":[%q],\"content\":\"also mentions %s\"}\n", fyrRoot, otherRoot),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+		{
+			name:      "no_workspace_header_fallback_preserved",
+			text:      fmt.Sprintf("{\"role\":\"user\",\"content\":\"working in %s\"}\n", fyrRoot),
+			wantMatch: []string{fyrRoot},
+			wantDeny:  []string{otherRoot},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, root := range tc.wantMatch {
+				if !transcriptMatchesRootForHome(tc.text, root, realHome) {
+					t.Errorf("transcriptMatchesRootForHome(..., %q, %q) = false, want true", root, realHome)
+				}
+			}
+			for _, root := range tc.wantDeny {
+				if transcriptMatchesRootForHome(tc.text, root, realHome) {
+					t.Errorf("transcriptMatchesRootForHome(..., %q, %q) = true, want false", root, realHome)
+				}
+			}
+		})
+	}
+
+	t.Run("home_symlink_and_trailing_slash", func(t *testing.T) {
+		linkDir := t.TempDir()
+		homeLink := filepath.Join(linkDir, "home-link")
+		if err := os.Symlink(realHome, homeLink); err != nil {
+			t.Fatal(err)
+		}
+
+		text := fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/fyr/\"}\n", realHome+"/")
+		if !transcriptMatchesRootForHome(text, fyrRoot, homeLink) {
+			t.Errorf("symlinked $HOME transcript did not match %q", fyrRoot)
+		}
+		if transcriptMatchesRootForHome(text, otherRoot, homeLink) {
+			t.Errorf("symlinked $HOME transcript unexpectedly matched sibling %q", otherRoot)
+		}
+	})
+
+	t.Run("empty_home_fails_closed_safely", func(t *testing.T) {
+		tildeCasual := fmt.Sprintf("{\"workspace_paths\":[\"~\"],\"content\":\"mentions %s\"}\n", fyrRoot)
+		if transcriptMatchesRootForHome(tildeCasual, fyrRoot, "") {
+			t.Errorf("empty home with tilde workspace leaked casual mention of %q", fyrRoot)
+		}
+
+		tildeExplicit := fmt.Sprintf("{\"workspace_paths\":[\"~\"],\"content\":\"fyr -C %s status\"}\n", fyrRoot)
+		if !transcriptMatchesRootForHome(tildeExplicit, fyrRoot, "") {
+			t.Errorf("empty home with explicit absolute fyr -C did not match %q", fyrRoot)
+		}
+		if transcriptMatchesRootForHome(tildeExplicit, otherRoot, "") {
+			t.Errorf("empty home with explicit absolute fyr -C matched sibling %q", otherRoot)
+		}
+
+		normal := fmt.Sprintf("{\"workspace_paths\":[%q],\"content\":\"ok\"}\n", fyrRoot)
+		if !transcriptMatchesRootForHome(normal, fyrRoot, "") || transcriptMatchesRootForHome(normal, otherRoot, "") {
+			t.Errorf("empty home broke normal non-home workspace matching")
+		}
+	})
+
+	t.Run("conversations_since_uses_scanned_home_not_ambient_env", func(t *testing.T) {
+		ambientHome := t.TempDir()
+		scannedHome := t.TempDir()
+		scannedFyr := filepath.Join(scannedHome, "workspace", "fyr")
+		scannedOther := filepath.Join(scannedHome, "workspace", "other")
+		ambientFyr := filepath.Join(ambientHome, "workspace", "fyr")
+		for _, d := range []string{scannedFyr, scannedOther, ambientFyr} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("HOME", ambientHome)
+
+		writeConv := func(id, body string) {
+			p := filepath.Join(scannedHome, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript.jsonl")
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ts := runAt.Add(-2 * time.Hour)
+			_ = os.Chtimes(p, ts, ts)
+		}
+		writeConv("scanned-target-fyr", fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Project: ~/workspace/fyr\"}\n", scannedHome))
+		writeConv("scanned-casual-only", fmt.Sprintf("{\"workspace_paths\":[%q]}\n{\"type\":\"USER_INPUT\",\"content\":\"Mentions %s\"}\n", scannedHome, scannedFyr))
+
+		r := &run{o: Options{Home: scannedHome, RealHome: scannedHome, Now: func() time.Time { return runAt }}}
+		gotFyr := r.conversationsSince(scannedFyr, time.Time{})
+		if len(gotFyr) != 1 || gotFyr[0].label != "scanned-target-fyr" {
+			t.Fatalf("conversationsSince(scannedFyr) = %+v, want only [scanned-target-fyr]", gotFyr)
+		}
+		if gotOther := r.conversationsSince(scannedOther, time.Time{}); len(gotOther) != 0 {
+			t.Fatalf("conversationsSince(scannedOther) = %+v, want empty", gotOther)
+		}
+		if gotAmbient := r.conversationsSince(ambientFyr, time.Time{}); len(gotAmbient) != 0 {
+			t.Fatalf("conversationsSince(ambientFyr) = %+v, want empty (tilde must expand against scannedHome, not ambient HOME)", gotAmbient)
 		}
 	})
 }

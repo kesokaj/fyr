@@ -201,7 +201,7 @@ func appendDirConversations(out []convSource, seen map[string]bool, home, root s
 		if seen[convID] || convID == "" || convID == "." || convID == ".." {
 			continue
 		}
-		raw, ok := readBrainTranscriptForRoot(brainRoot, convID, root, since, cutoff)
+		raw, ok := readBrainTranscriptForRoot(brainRoot, home, convID, root, since, cutoff)
 		if ok && !isSelfReferentialLog(raw) {
 			seen[convID] = true
 			out = append(out, convSource{label: convID, text: redact.RedactJSONL(raw)})
@@ -210,7 +210,7 @@ func appendDirConversations(out []convSource, seen map[string]bool, home, root s
 	return out
 }
 
-func readBrainTranscriptForRoot(brainRoot *os.Root, convID, root string, since, cutoff time.Time) (string, bool) {
+func readBrainTranscriptForRoot(brainRoot *os.Root, home, convID, root string, since, cutoff time.Time) (string, bool) {
 	if root == "" {
 		return "", false
 	}
@@ -240,17 +240,33 @@ func readBrainTranscriptForRoot(brainRoot *os.Root, convID, root string, since, 
 	if err != nil {
 		return "", false
 	}
-	return s, transcriptMatchesRoot(s, root)
+	return s, transcriptMatchesRootForHome(s, root, home)
 }
 
-func transcriptMatchesRoot(text, root string) bool {
-	if primary := extractWorkspaceFromLines(text, true); primary != "" {
+func transcriptMatchesRootForHome(text, root, home string) bool {
+	if h := strings.TrimSpace(home); filepath.IsAbs(h) {
+		home = filepath.Clean(h)
+	} else {
+		home = ""
+	}
+	if primary := extractWorkspaceFromLines(text, true, home); primary != "" {
+		if isHomeWorkspacePath(primary, home) {
+			return transcriptHomeTargetsMatchRoot(text, root, home)
+		}
 		return workspaceMatchesRoot(primary, root)
 	}
 	return textMentionsPath(text, root)
 }
 
-func extractWorkspaceFromLines(text string, parseJSON bool) string {
+func isHomeWorkspacePath(ws, home string) bool {
+	if ws == "~" {
+		return true
+	}
+	cleanWS := canonicalWorkspacePath(ws)
+	return home != "" && cleanWS != "" && cleanWS == canonicalWorkspacePath(home)
+}
+
+func extractWorkspaceFromLines(text string, parseJSON bool, home string) string {
 	expectBullet := false
 	for _, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
@@ -258,7 +274,7 @@ func extractWorkspaceFromLines(text string, parseJSON bool) string {
 			expectBullet = false
 			continue
 		}
-		if p, next := extractWorkspaceLineStep(line, parseJSON, expectBullet); p != "" {
+		if p, next := extractWorkspaceLineStep(line, parseJSON, expectBullet, home); p != "" {
 			return p
 		} else {
 			expectBullet = next
@@ -267,69 +283,69 @@ func extractWorkspaceFromLines(text string, parseJSON bool) string {
 	return ""
 }
 
-func extractWorkspaceLineStep(line string, parseJSON, expectBullet bool) (string, bool) {
+func extractWorkspaceLineStep(line string, parseJSON, expectBullet bool, home string) (string, bool) {
 	if expectBullet {
 		if rest, ok := strings.CutPrefix(line, "-"); ok {
-			if p := parseWorkspacePathToken(rest); p != "" {
+			if p := parseTranscriptWorkspaceToken(rest, home); p != "" {
 				return p, false
 			}
 		}
 	}
 	if parseJSON && strings.HasPrefix(line, "{") {
-		return extractWorkspaceFromJSONLine(line), false
+		return extractWorkspaceFromJSONLine(line, home), false
 	}
-	return extractPlainWorkspaceLine(line)
+	return extractPlainWorkspaceLine(line, home)
 }
 
-func extractWorkspaceFromJSONLine(line string) string {
+func extractWorkspaceFromJSONLine(line, home string) string {
 	var obj map[string]any
 	if json.Unmarshal([]byte(line), &obj) != nil {
 		return ""
 	}
-	if p := findJSONWorkspaceInMap(obj, 0); p != "" {
+	if p := findJSONWorkspaceInMap(obj, 0, home); p != "" {
 		return p
 	}
-	return extractWorkspaceFromJSONStrings(obj)
+	return extractWorkspaceFromJSONStrings(obj, home)
 }
 
-func findJSONWorkspacePath(v any, depth int) string {
+func findJSONWorkspacePath(v any, depth int, home string) string {
 	if depth > 6 {
 		return ""
 	}
 	if m, ok := v.(map[string]any); ok {
-		return findJSONWorkspaceInMap(m, depth)
+		return findJSONWorkspaceInMap(m, depth, home)
 	}
 	list, _ := v.([]any)
 	for _, elem := range list {
-		if p := findJSONWorkspacePath(elem, depth+1); p != "" {
+		if p := findJSONWorkspacePath(elem, depth+1, home); p != "" {
 			return p
 		}
 	}
 	return ""
 }
 
-func findJSONWorkspaceInMap(m map[string]any, depth int) string {
+func findJSONWorkspaceInMap(m map[string]any, depth int, home string) string {
 	for _, k := range []string{"workspace_paths", "workspacePaths"} {
-		if p := firstWorkspacePathFromJSON(m[k]); p != "" {
+		if p := firstWorkspacePathFromJSON(m[k], home); p != "" {
 			return p
 		}
 	}
 	for _, k := range []string{"metadata", "context", "session", "payload", "data", "args"} {
-		if p := findJSONWorkspacePath(m[k], depth+1); p != "" {
+		if p := findJSONWorkspacePath(m[k], depth+1, home); p != "" {
 			return p
 		}
 	}
 	return ""
 }
 
-func firstWorkspacePathFromJSON(raw any) string {
+func firstWorkspacePathFromJSON(raw any, home string) string {
 	if s, ok := raw.(string); ok {
-		return parseWorkspacePathToken(s)
+		return parseTranscriptWorkspaceToken(s, home)
 	}
 	list, _ := raw.([]any)
 	for _, elem := range list {
 		if s, ok := elem.(string); ok {
-			if p := parseWorkspacePathToken(s); p != "" {
+			if p := parseTranscriptWorkspaceToken(s, home); p != "" {
 				return p
 			}
 		}
@@ -337,27 +353,30 @@ func firstWorkspacePathFromJSON(raw any) string {
 	return ""
 }
 
-func extractWorkspaceFromJSONStrings(obj map[string]any) string {
+func extractWorkspaceFromJSONStrings(obj map[string]any, home string) string {
 	for _, k := range []string{"content", "text", "prompt", "msg", "system", "system_prompt"} {
 		if s, ok := obj[k].(string); ok {
-			if p := extractWorkspaceFromLines(s, false); p != "" {
+			if p := extractWorkspaceFromLines(s, false, home); p != "" {
 				return p
 			}
 		}
 	}
 	if msg, ok := obj["message"].(map[string]any); ok {
-		return extractWorkspaceFromJSONStrings(msg)
+		return extractWorkspaceFromJSONStrings(msg, home)
 	}
 	return ""
 }
 
-func extractPlainWorkspaceLine(line string) (string, bool) {
+func extractPlainWorkspaceLine(line, home string) (string, bool) {
 	if rest, ok := recordFieldVal(line, "active workspaces:"); ok {
-		p := parseWorkspacePathToken(rest)
+		p := parseTranscriptWorkspaceToken(rest, home)
 		return p, p == ""
 	}
-	if rest, ok := recordFieldVal(line, "command working directory:", "project:"); ok {
-		return parseWorkspacePathToken(rest), false
+	if rest, ok := recordFieldVal(line, "command working directory:"); ok {
+		return parseTranscriptWorkspaceToken(rest, home), false
+	}
+	if rest, ok := recordFieldVal(line, "project:"); ok {
+		return parseExplicitTargetPath(rest, home), false
 	}
 	return "", false
 }
