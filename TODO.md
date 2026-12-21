@@ -8,11 +8,6 @@
 
 ## Now
 
-- **Coordinator Closing: Phase 6 — Spec Sync, Blind Review/Security & Live Eval** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): sync `brain.db` specs, run blind `reviewer --code --docs`, blind `security`, scratch install, and live isolated `fyr eval impact-api-doc-sync`, then close plan
-  - [x] Update `SPEC-fyr-ast-retrieval`, `SPEC-fyr-graph`, `SPEC-fyr-docs-harness`, and `SPEC-fyr-pre-hook-coordinator` in `brain.db` via `fyr record get/edit --body-file`
-  - [ ] Run `fyr verify`, scratch install, blind `reviewer --code --docs`, blind `security`, and sequential isolated `fyr eval --home ~/.config/fyr/dev/fyr-eval --runner isolate impact-api-doc-sync` (after installing clean pushed `main` per `DEPLOY-local` § Operator steps)
-  - [ ] Checkpoint (`fyr check` `0 findings`, clean pushed `main`, `PLAN-*` closed, `TODO.md` `Now` cleared, closing `HANDOFF-*` stored, `/fyr-release v11.11.0` nudge stated)
-
 ## Next
 
 ## Backlog

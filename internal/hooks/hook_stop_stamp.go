@@ -522,13 +522,17 @@ func stopImpactReadRootFile(dir, rel string, maxBytes int64) ([]byte, bool) {
 		return nil, false
 	}
 	defer root.Close()
+	lfi, err := root.Lstat(rel)
+	if err != nil || !lfi.Mode().IsRegular() || lfi.Size() > maxBytes {
+		return nil, false
+	}
 	f, err := root.Open(rel)
 	if err != nil {
 		return nil, false
 	}
 	defer f.Close()
 	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+	if err != nil || !fi.Mode().IsRegular() || !os.SameFile(lfi, fi) || fi.Size() > maxBytes {
 		return nil, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))

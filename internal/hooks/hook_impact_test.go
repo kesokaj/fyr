@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -648,6 +649,44 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 		edges, ok := impactQueryFileCtx(context.Background(), st.SQLDB, repo, "pkg/core.go", hookStopGapMinGitProb, true)
 		if !ok || len(edges.docs) == 0 || edges.docs[0] != "zzz/api.md" {
 			t.Fatalf("docsOnly query with 55 earlier code callers = (%+v, ok=%v), want zzz/api.md", edges, ok)
+		}
+	})
+
+	t.Run("stop_impact_read_root_file_rejects_symlink_and_fifo", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "real"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if data, ok := stopImpactReadRootFile(dir, "real", 1024); !ok || string(data) != "ref: refs/heads/main\n" {
+			t.Fatalf("regular file = (%q, %v), want ok", data, ok)
+		}
+		if _, ok := stopImpactReadRootFile(dir, "real", 4); ok {
+			t.Fatalf("oversized regular file unexpectedly succeeded")
+		}
+		if err := os.Symlink(filepath.Join(dir, "real"), filepath.Join(dir, "HEAD-link")); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := stopImpactReadRootFile(dir, "HEAD-link", 1024); ok {
+			t.Fatalf("symlink unexpectedly succeeded")
+		}
+		fifoPath := filepath.Join(dir, "HEAD-fifo")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		// Must reject via Lstat before Open without blocking on FIFO.
+		done := make(chan bool, 1)
+		go func() {
+			_, ok := stopImpactReadRootFile(dir, "HEAD-fifo", 1024)
+			done <- ok
+		}()
+		select {
+		case ok := <-done:
+			if ok {
+				t.Fatalf("FIFO unexpectedly succeeded")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("stopImpactReadRootFile blocked on FIFO instead of rejecting via Lstat")
 		}
 	})
 }
