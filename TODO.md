@@ -8,25 +8,32 @@
 
 ## Now
 
-- **Wave 2: Phase 1 || Phase 2** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): execute Phase 1 (`search.db` `v17` & pure-stdlib `internal/cochange`) and Phase 2 (pure-Go virtual boundary & doc-link extractors in `internal/symgraph`) in parallel via `/fyr-swarm`
-  - [ ] Phase 1: Create pure-stdlib `internal/cochange/` (`miner.go`, `score.go`, `miner_test.go`) with `MineIncremental` (`Delta.Reset`), `DirectionalProb`, bulk/ignored filtering, and shallow/non-git skip
-  - [ ] Phase 1: Bump `search.db` `v16 -> v17` (`git_cochange_files`, `git_cochange`, `git_cochange_state`) preserving all 6 behavioral tables and wire `reconcile.go` + `co_activity_hints.go` union merge
-  - [ ] Phase 1: Checkpoint (`go test -count=1 . && go test -race -count=1 ./internal/cochange ./internal/search`)
-  - [ ] Phase 2: Implement normalized HTTP route extractor (`internal/symgraph/boundary_routes.go`) with negative prose/comment corpus tests
-  - [ ] Phase 2: Implement env-var key & SQL-table extractor (`internal/symgraph/boundary_env_sql.go`) and Markdown/OpenAPI doc-reference extractor (`internal/symgraph/boundary_docs.go`), wired into `symbols_code.go` and `sym_graph.go`
-  - [ ] Phase 2: Checkpoint (`go test -count=1 . && go test -race -count=1 ./internal/symgraph`)
+- **Wave 3: Phase 3 — Detached Continuous Re-Mapping (`fyr index --from-hook` & `fyr auto`)** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add `flock`-locked `fyr index --from-hook`, detached `SessionStart` & write-bearing `Stop` triggers, fail-open `fyr verify`/`fyr close` refresh, and hourly `fyr auto` `finishSweep` refresh
+  - [ ] Add `fyr index --from-hook` in `cmd/fyr/verb_search_memory.go` (`O_NOFOLLOW|O_NONBLOCK` `flock` on `.agents/scratch/index.lock`, `30s` debounce `.agents/scratch/index-hook.stamp`, protect both in `internal/gc/label.go`, refuse `--global`/`--rebuild`/`--register` exit `2`, `FYR_NO_AUTO_INDEX=1` in `internal/isolate/env.go`, stub `indexSpawnDetached` in `cmd/fyr/testmain_test.go`, update `cmd/fyr/help_text.go <= 684` LOC and `docs/cli-reference.md`)
+  - [ ] Wire detached `< 1 ms` spawner into `SessionStart` (`internal/hooks/hook_session_start.go`) and write-bearing `Stop` (`internal/hooks/hook_pretool.go` via `isLedgerWriteRow`, keeping `<= 600` LOC), plus fail-open incremental refresh on `fyr verify`/`fyr close` (`cmd/fyr/verb_gate.go`, clean tree only) and hourly `fyr auto` `finishSweep` (`internal/auto/{run,ports}.go`)
+  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `cmd/fyr` 35/35, `internal/auto` 35/35)
 
 ## Next
 
-- Phase 3 — Detached Continuous Re-Mapping (`fyr index --from-hook` & `fyr auto`) (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 3)
 - Phase 4 — Weighted `fyr ast --impact` / `--impact-diff`, `fyr graph --md`, & `fyr check` Route Drift (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 4)
 - Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 5)
+- Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 6)
 
 ## Backlog
 
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-21 · [project/proposal] Resolve qualified Go symbols in fyr ast to reduce Read retries and redundant reads (PROPOSAL-2026-12-21-0118-auto-project-resolve-qualified-go-symbols-in-fyr)
+- 2026-12-21 · [project/proposal] Bound PreInvocation hook SQLite and AST pivot deadlines under contention (PROPOSAL-2026-12-21-0118-auto-project-bound-preinvocation-hook-sqlite-and)
+- 2026-12-21 · [project/proposal] Add URL userinfo rejection and EqualFold JSON key checks to feed memory and review standards (PROPOSAL-2026-12-21-0118-auto-project-add-url-userinfo-rejection-and-equa)
+- 2026-12-21 · [harness/proposal] Separate negative judge smoke checks and oversized-diff preflights from F.judge_failed (PROPOSAL-2026-12-21-0118-auto-harness-separate-negative-judge-smoke-check)
+- 2026-12-21 · [harness/proposal] Enforce fyr checkpoint save or handoff when orchestrator sessions cross the 300k token knee (PROPOSAL-2026-12-21-0118-auto-harness-enforce-fyr-checkpoint-save-or-hand)
+- 2026-12-21 · [harness/proposal] Eliminate chained test-commit and echo-diff shell idioms in builder and close workflows (PROPOSAL-2026-12-21-0118-auto-harness-eliminate-chained-test-commit-and-e)
+- 2026-12-21 · [harness/proposal] Block single-agent reviewer APPROVE when --docs hunks are unexamined or range is unpinned (PROPOSAL-2026-12-21-0118-auto-harness-block-single-agent-reviewer-approve)
+- 2026-12-21 · [project/memory] phased-lease-ratchets-and-consumer-sweep (PROPOSAL-2026-12-21-0106-dream-project-phased-lease-ratchets-and-consumer)
+- 2026-12-21 · [project/memory] model-policy-hook-and-workflow-invariants (PROPOSAL-2026-12-21-0106-dream-project-model-policy-hook-and-workflow-inv)
+- 2026-12-21 · [project/memory] fyr gc run lacks --producer filtering; isolate live gc smoke tests (PROPOSAL-2026-12-21-0007-dream-project-fyr-gc-run-lacks-producer-filterin)
 - 2026-12-20 · [harness/proposal] Scope $HOME-rooted remote-control transcripts to explicit Project kickoff targets (PROPOSAL-2026-12-20-0815-auto-harness-scope-home-rooted-remote-control-tr)
 - 2026-12-20 · [harness/proposal] Count ingested auto-drafts proposals in H.background_runs.auto.proposals_written (PROPOSAL-2026-12-20-0815-auto-harness-count-ingested-auto-drafts-proposal)
 - 2026-12-20 · [harness/procedure] Dereference annotated tag SHAs and bound shard diff reads in release gate (PROPOSAL-2026-12-20-0804-dream-harness-dereference-annotated-tag-shas-and)
@@ -37,15 +44,5 @@
 - 2026-12-20 · [project/memory] Stub os.Executable detached hook spawners in cmd/fyr TestMain (PROPOSAL-2026-12-20-0607-dream-project-stub-os-executable-detached-hook-s)
 - 2026-12-20 · [project/memory] Stage new cmd/fyr files and sync deleted-file SPEC paths before fyr check (PROPOSAL-2026-12-20-0607-dream-project-stage-new-cmd-fyr-files-and-sync-d)
 - 2026-12-20 · [harness/skill] skills/fyr-review/SKILL.md (389939ae…) (PROPOSAL-2026-12-20-0502-dream-harness-skills-fyr-review-skill-md-389939a)
-- 2026-12-20 · [harness/skill] skills/fyr-handoff/SKILL.md (3c168ec0…) (PROPOSAL-2026-12-20-0502-dream-harness-skills-fyr-handoff-skill-md-3c168e)
-- 2026-12-20 · [harness/procedure] Serialize fyr land on an idle workspace outside parallel builder waves (PROPOSAL-2026-12-20-0502-dream-harness-serialize-fyr-land-on-an-idle-work)
-- 2026-12-20 · [harness/procedure] Read branch-diff review files from the target git ref instead of main checkout (PROPOSAL-2026-12-20-0502-dream-harness-read-branch-diff-review-files-from)
-- 2026-12-20 · [harness/procedure] Keep work/ branch tokens out of Standing-approvals handoff Kickoffs (PROPOSAL-2026-12-20-0502-dream-harness-keep-work-branch-tokens-out-of-sta)
-- 2026-12-20 · [project/memory] Lease cross-package session_meta writers/fixtures and use non-destructive opens in search.db changes (PROPOSAL-2026-12-20-0408-dream-project-lease-cross-package-session-meta-w)
-- 2026-12-20 · [project/proposal] Graduate pre-release scratch-binary landing and live agy -p smoke procedures into GUIDE-testing (PROPOSAL-2026-12-20-0317-auto-project-graduate-pre-release-scratch-binary)
-- 2026-12-20 · [project/proposal] Eliminate intermittent Linux ETXTBSY fork/exec race in internal/dream/call_test.go (PROPOSAL-2026-12-20-0317-auto-project-eliminate-intermittent-linux-etxtbs)
-- 2026-12-20 · [harness/proposal] Inject untruncated shard file counts and unexamined-schema fields into release_gate.py prompts (PROPOSAL-2026-12-20-0317-auto-harness-inject-untruncated-shard-file-count)
-- 2026-12-20 · [harness/proposal] Graduate PLAN-* cold-reader readiness checklist into skills/fyr-feature/references (PROPOSAL-2026-12-20-0317-auto-harness-graduate-plan-cold-reader-readiness)
-- 2026-12-20 · [harness/proposal] Codify POSIX set -C noclobber locks over mkdir mutexes in skills/bash for rust-coreutils (PROPOSAL-2026-12-20-0317-auto-harness-codify-posix-set-c-noclobber-locks)
-- … +5 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +15 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->

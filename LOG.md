@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-21
+
+- 01:54 · [session] Handoff — 2026-12-21 — Wave 2 complete (Phase 1 & Phase 2 landed); ready for Wave 3 (Phase 3) (HANDOFF-2026-12-21-0153-wave2-complete-wave3-kickoff)
+
 ## 2026-12-20
 
 - 23:19 · [session] Handoff — 2026-12-20 — Phase 0 complete; ready for Wave 2 (Phase 1 || Phase 2) (HANDOFF-2026-12-20-2319-phase0-complete-wave2-kickoff)
