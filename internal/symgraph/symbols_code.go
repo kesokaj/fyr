@@ -19,22 +19,27 @@ func ExtractSymbolsAndRefsForIndex(filePath, text string) ([]SymbolRow, []SymRef
 }
 
 func extractSymbolsAndRefsCore(filePath, text string, includeImplicitGo bool) ([]SymbolRow, []SymRefRow) {
-	if IsExcludedASTPath(filePath) {
+	if IsExcludedASTPath(filePath) || isSecretEnvFile(filePath) {
 		return nil, nil
 	}
+	var syms []SymbolRow
+	var refs []SymRefRow
 	switch strings.ToLower(path.Ext(filePath)) {
 	case ".go":
-		return extractGoSymbolsCore(filePath, text, includeImplicitGo)
+		syms, refs = extractGoSymbolsCore(filePath, text, includeImplicitGo)
 	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
-		return extractTSSymbols(filePath, text)
+		syms, refs = extractTSSymbols(filePath, text)
 	case ".py":
-		return extractPySymbols(filePath, text)
+		syms, refs = extractPySymbols(filePath, text)
 	case ".sh":
-		return extractShSymbols(filePath, text)
-	case ".md":
-		return ExtractMarkdownSymbols(filePath, text)
+		syms, refs = extractShSymbols(filePath, text)
+	case ".md", ".mdx":
+		syms, refs = ExtractMarkdownSymbols(filePath, text)
 	}
-	return nil, nil
+	if brefs := ExtractBoundaryRefs(filePath, text); len(brefs) > 0 {
+		refs = DedupSymRefs(append(refs, brefs...))
+	}
+	return syms, refs
 }
 
 type recvKey struct{ pkg, recv string }

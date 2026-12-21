@@ -2,6 +2,7 @@ package symgraph
 
 import (
 	"database/sql"
+	"sort"
 	"strings"
 )
 
@@ -319,4 +320,196 @@ func (g *Graph) addImportPkgEdgeWeights(includeTests bool, pkgSet map[string]boo
 			weights[[2]string{ie.FromPkg, ie.ToPkg}]++
 		}
 	}
+}
+
+const maxVirtualBoundaryFanout = 50
+
+type virtualBoundaryKey struct{ pkg, name string }
+
+type virtualSymlessKey struct {
+	toIdx, line int
+	path, kind  string
+}
+
+type virtualBoundarySeen struct {
+	edge    map[string]bool
+	sym     map[[2]int]bool
+	symless map[virtualSymlessKey]bool
+}
+
+func isVirtualBoundaryPkg(pkg string) bool {
+	return pkg == "route" || pkg == "env" || pkg == "table"
+}
+
+func isVirtualBoundaryRef(r RawSymRef) bool {
+	if r.Kind == KindBoundaryDef || r.Kind == KindBoundaryRef {
+		return isVirtualBoundaryPkg(r.ToPkg) && r.ToName != ""
+	}
+	return r.Kind == KindDocRef && isVirtualBoundaryPkg(r.ToPkg) && r.ToName != ""
+}
+
+func (g *Graph) linkVirtualBoundaryRefs(refs []RawSymRef) {
+	if len(refs) == 0 {
+		return
+	}
+	defs, routePathDefs := indexVirtualBoundaryDefs(refs)
+	seen := &virtualBoundarySeen{
+		edge:    map[string]bool{},
+		sym:     map[[2]int]bool{},
+		symless: map[virtualSymlessKey]bool{},
+	}
+	for _, r := range refs {
+		if r.Kind != KindBoundaryRef && r.Kind != KindDocRef {
+			continue
+		}
+		weight := virtualBoundaryWeight(r.Kind)
+		for _, def := range matchVirtualDefs(r, defs, routePathDefs) {
+			if def.Path != r.Path {
+				g.addVirtualBoundaryLink(r, def, weight, seen)
+			}
+		}
+	}
+}
+
+func virtualBoundaryWeight(kind string) float64 {
+	if kind == KindDocRef {
+		return WeightBoundaryDocEdge
+	}
+	return WeightBoundaryEdge
+}
+
+func indexVirtualBoundaryDefs(refs []RawSymRef) (map[virtualBoundaryKey][]RawSymRef, map[string][]RawSymRef) {
+	defs := map[virtualBoundaryKey][]RawSymRef{}
+	routePathDefs := map[string][]RawSymRef{}
+	for _, r := range refs {
+		if r.Kind != KindBoundaryDef {
+			continue
+		}
+		k := virtualBoundaryKey{r.ToPkg, r.ToName}
+		if len(defs[k]) < maxVirtualBoundaryFanout {
+			defs[k] = append(defs[k], r)
+		}
+		if r.ToPkg == "route" {
+			if _, p, ok := strings.Cut(r.ToName, ":"); ok && len(routePathDefs[p]) < maxVirtualBoundaryFanout {
+				routePathDefs[p] = append(routePathDefs[p], r)
+			}
+		}
+	}
+	return defs, routePathDefs
+}
+
+func matchVirtualDefs(r RawSymRef, defs map[virtualBoundaryKey][]RawSymRef, routePathDefs map[string][]RawSymRef) []RawSymRef {
+	if r.ToPkg != "route" {
+		return defs[virtualBoundaryKey{r.ToPkg, r.ToName}]
+	}
+	method, routePath, ok := strings.Cut(r.ToName, ":")
+	if !ok {
+		return defs[virtualBoundaryKey{r.ToPkg, r.ToName}]
+	}
+	var out []RawSymRef
+	for _, def := range routePathDefs[routePath] {
+		defMethod, _, okD := strings.Cut(def.ToName, ":")
+		if okD && (defMethod == method || defMethod == "ANY" || method == "ANY") {
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+func (g *Graph) addVirtualBoundaryLink(r, def RawSymRef, weight float64, seen *virtualBoundarySeen) {
+	nodeName := def.ToName
+	if strings.HasPrefix(nodeName, "ANY:") && !strings.HasPrefix(r.ToName, "ANY:") {
+		nodeName = r.ToName
+	}
+	ek := r.Path + "\x00" + def.Path + "\x00" + r.ToPkg + "\x00" + nodeName + "\x00" + r.Kind
+	if !seen.edge[ek] {
+		seen.edge[ek] = true
+		g.BoundaryEdges = append(g.BoundaryEdges, BoundaryEdge{
+			FromPath: r.Path, FromSym: r.FromSym,
+			ToPath: def.Path, ToSym: def.FromSym,
+			NodeKind: r.ToPkg, NodeName: nodeName,
+			EdgeKind: r.Kind, Weight: weight,
+			FromLine: r.Line, ToLine: def.Line,
+		})
+	}
+	toIdxs := g.resolveVirtualSymIdxs(def, true)
+	fromIdxs := g.resolveVirtualSymIdxs(r, false)
+	g.wireVirtualSymEdges(r, fromIdxs, toIdxs, weight, seen)
+}
+
+func (g *Graph) wireVirtualSymEdges(r RawSymRef, fromIdxs, toIdxs []int, weight float64, seen *virtualBoundarySeen) {
+	for _, toIdx := range toIdxs {
+		if len(fromIdxs) == 0 {
+			k := virtualSymlessKey{toIdx: toIdx, line: r.Line, path: r.Path, kind: r.Kind}
+			if !seen.symless[k] {
+				seen.symless[k] = true
+				g.Syms[toIdx].InRefs++
+				g.In[toIdx] = append(g.In[toIdx], Edge{FromIdx: -1, ToIdx: toIdx, Kind: r.Kind, Confidence: r.Confidence, Weight: weight, Line: r.Line, FromPath: r.Path})
+			}
+			continue
+		}
+		for _, fromIdx := range fromIdxs {
+			if k := [2]int{fromIdx, toIdx}; fromIdx != toIdx && !seen.sym[k] {
+				seen.sym[k] = true
+				g.Syms[toIdx].InRefs++
+				e := Edge{FromIdx: fromIdx, ToIdx: toIdx, Kind: r.Kind, Confidence: r.Confidence, Weight: weight, Line: r.Line, FromPath: r.Path}
+				g.Out[fromIdx] = append(g.Out[fromIdx], e)
+				g.In[toIdx] = append(g.In[toIdx], e)
+			}
+		}
+	}
+}
+
+func (g *Graph) resolveVirtualSymIdxs(r RawSymRef, fallbackFirst bool) []int {
+	if idxs := g.byOIDFrom[r.OID+"\x00"+r.FromSym]; len(idxs) > 0 {
+		return idxs
+	}
+	fileIdxs := g.ByPath[r.Path]
+	if len(fileIdxs) == 0 {
+		return nil
+	}
+	best, bestSpan := -1, int(^uint(0)>>1)
+	for _, idx := range fileIdxs {
+		s := g.Syms[idx]
+		if r.Line >= s.StartLine && r.Line <= s.EndLine && s.EndLine-s.StartLine < bestSpan {
+			best, bestSpan = idx, s.EndLine-s.StartLine
+		}
+	}
+	if best >= 0 {
+		return []int{best}
+	}
+	if fallbackFirst {
+		return []int{fileIdxs[0]}
+	}
+	return nil
+}
+
+// BoundaryNeighbors returns all 1-hop contract neighbor edges touching filePath.
+func (g *Graph) BoundaryNeighbors(filePath string) []BoundaryEdge {
+	var out []BoundaryEdge
+	for _, e := range g.BoundaryEdges {
+		if e.FromPath == filePath || e.ToPath == filePath {
+			out = append(out, e)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Weight != out[j].Weight {
+			return out[i].Weight > out[j].Weight
+		}
+		if pi, pj := boundaryPeerPath(out[i], filePath), boundaryPeerPath(out[j], filePath); pi != pj {
+			return pi < pj
+		}
+		if out[i].NodeKind != out[j].NodeKind {
+			return out[i].NodeKind < out[j].NodeKind
+		}
+		return out[i].NodeName < out[j].NodeName
+	})
+	return out
+}
+
+func boundaryPeerPath(e BoundaryEdge, self string) string {
+	if e.FromPath == self {
+		return e.ToPath
+	}
+	return e.FromPath
 }

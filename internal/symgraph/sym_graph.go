@@ -62,23 +62,39 @@ type Edge struct {
 	FromPath     string
 }
 
+// BoundaryEdge connects two files sharing a canonical virtual boundary node
+// (route, env, or table) as 1-hop contract neighbors.
+type BoundaryEdge struct {
+	FromPath string
+	FromSym  string
+	ToPath   string
+	ToSym    string
+	NodeKind string
+	NodeName string
+	EdgeKind string
+	Weight   float64
+	FromLine int
+	ToLine   int
+}
+
 // Graph is the in-memory AST symbol and import dependency graph.
 type Graph struct {
-	Syms        []RankedSymbol
-	Files       []FileMeta
-	Out         [][]Edge
-	In          [][]Edge
-	ByPath      map[string][]int
-	ImportEdges []ResolvedImportEdge
-	ByName      map[string][]int
-	byQual      map[string][]int
-	byOIDFrom   map[string][]int
-	defFile     map[string]int
-	pkgSet      map[string]bool
-	fileByStem  map[string]string
-	goMods      map[string]string
-	pkgImports  map[string]map[string]bool
-	importSeen  map[string]bool
+	Syms          []RankedSymbol
+	Files         []FileMeta
+	Out           [][]Edge
+	In            [][]Edge
+	ByPath        map[string][]int
+	ImportEdges   []ResolvedImportEdge
+	BoundaryEdges []BoundaryEdge
+	ByName        map[string][]int
+	byQual        map[string][]int
+	byOIDFrom     map[string][]int
+	defFile       map[string]int
+	pkgSet        map[string]bool
+	fileByStem    map[string]string
+	goMods        map[string]string
+	pkgImports    map[string]map[string]bool
+	importSeen    map[string]bool
 }
 
 // LoadSymGraphOpts builds a symbol graph from sc's database and workspace projects.
@@ -127,11 +143,18 @@ func populateSymGraphRefs(g *Graph, rawRefs []RawSymRef) {
 			g.AddImportRef(r)
 		}
 	}
+	var virtualRefs []RawSymRef
 	for _, r := range rawRefs {
-		if r.Kind != "import" {
-			g.AddRawRef(r)
+		if r.Kind == "import" {
+			continue
 		}
+		if isVirtualBoundaryRef(r) {
+			virtualRefs = append(virtualRefs, r)
+			continue
+		}
+		g.AddRawRef(r)
 	}
+	g.linkVirtualBoundaryRefs(virtualRefs)
 }
 
 func projectsInClause(projects []string) (string, []any) {
