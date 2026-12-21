@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -2114,13 +2115,13 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 
 	t.Run("run_hook_with_deadline_closes_busy_ro_store", func(t *testing.T) {
 		t.Parallel()
-		var roClosed int
+		var roClosed atomic.Int32
 		roDB, _ := newHookSQLRecorderDB(t)
 		roSt := &Store{
 			SQLDB: roDB,
 			Path:  filepath.Join(root, ".agents", "scratch", "search.db"),
 			CloseFn: func() error {
-				roClosed++
+				roClosed.Add(1)
 				return nil
 			},
 		}
@@ -2154,8 +2155,8 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("runHookWithDeadline busy RO err = %v", err)
 		}
-		if roClosed != 1 {
-			t.Fatalf("busy read-only store CloseFn calls = %d, want 1 (store leaked under runHookWithDeadline)", roClosed)
+		if got := roClosed.Load(); got != 1 {
+			t.Fatalf("busy read-only store CloseFn calls = %d, want 1 (store leaked under runHookWithDeadline)", got)
 		}
 		if strings.Contains(buf.String(), "STORE_DEGRADED") {
 			t.Fatalf("busy RO fallback emitted STORE_DEGRADED: %s", buf.String())
@@ -2167,6 +2168,7 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 
 	t.Run("run_hook_with_deadline_timeout_never_reuses_busy_ro_store_and_closes_it", func(t *testing.T) {
 		t.Parallel()
+		var roOpened atomic.Bool
 		closedCh := make(chan struct{}, 2)
 		roDB, rec := newHookSQLRecorderDB(t)
 		roSt := &Store{
@@ -2183,7 +2185,10 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 			OpenLedgerStore: func(string) (*Store, string, error) {
 				return nil, "", errors.New("search: index busy (another fyr is indexing); retry, or use grep")
 			},
-			OpenSliceReadOnlyStore: func(string) *Store { return roSt },
+			OpenSliceReadOnlyStore: func(string) *Store {
+				roOpened.Store(true)
+				return roSt
+			},
 			ProtoFields: func([]byte) []telemetry.ProtoField {
 				return nil
 			},
@@ -2207,14 +2212,17 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 		err = runHookWithDeadline(d2, Options{
 			Home:         home,
 			Dir:          root,
-			HookDeadline: 30 * time.Millisecond,
+			HookDeadline: 300 * time.Millisecond,
 		}, "pre-invocation", bytes.NewReader(payload), &buf)
 		if err != nil {
 			t.Fatalf("runHookWithDeadline busy RO timeout err = %v", err)
 		}
+		if !roOpened.Load() {
+			t.Fatalf("busy RO store was never opened before HookDeadline expired")
+		}
 		select {
 		case <-closedCh:
-		case <-time.After(2 * time.Second):
+		case <-time.After(5 * time.Second):
 			t.Fatalf("busy RO store was not closed after timed-out worker unwound")
 		}
 		rec.mu.Lock()
