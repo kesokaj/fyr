@@ -801,3 +801,55 @@ func TestRefreshGitCoChangeStopsOnNonNoRowsStateError(t *testing.T) {
 		t.Fatalf("refreshGitCoChange ignored non-ErrNoRows Scan error and reset git_cochange_files (sentinel count=%d, want 1)", n)
 	}
 }
+
+func TestImpactSentinelGC(t *testing.T) {
+	t.Parallel()
+	st, err := openStore(filepath.Join(t.TempDir(), "search.db"), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+
+	const now = int64(1_760_000_000)
+	const day = int64(24 * 60 * 60)
+
+	for _, stmt := range []struct {
+		conv, path, sha string
+		start, end      int
+		updatedAt       int64
+	}{
+		{"c-stale", "/repo/api/handler.go", "", -3, -3, now - day - 1},
+		{"c-boundary", "/repo/api/handler.go", "", -3, -3, now - day},
+		{"c-fresh", "/repo/api/handler.go", "", -3, -3, now - 60},
+		{"c-preinv-2d", preInvocationSentinel, "prompt-sha", -3, -3, now - 2*day},
+		{"c-preinv-15d", preInvocationSentinel, "old-sha", -3, -3, now - 15*day},
+		{"c-write-2d", "/repo/api/handler.go", "", -1, -1, now - 2*day},
+	} {
+		if _, err := st.db.Exec(
+			`INSERT INTO read_ledger(conversation_id, generation_id, resolved_path, start_line, end_line, sha256, turn_num, hit_count, updated_at) VALUES (?, 0, ?, ?, ?, ?, 1, 1, ?)`,
+			stmt.conv, stmt.path, stmt.start, stmt.end, stmt.sha, stmt.updatedAt,
+		); err != nil {
+			t.Fatalf("seed %s: %v", stmt.conv, err)
+		}
+	}
+
+	if err := st.gc(now); err != nil {
+		t.Fatalf("st.gc(now): %v", err)
+	}
+
+	for _, tc := range []struct {
+		conv string
+		want int
+	}{
+		{"c-stale", 0},
+		{"c-boundary", 1},
+		{"c-fresh", 1},
+		{"c-preinv-2d", 1},
+		{"c-preinv-15d", 0},
+		{"c-write-2d", 1},
+	} {
+		if got := count(t, st.db, `SELECT count(*) FROM read_ledger WHERE conversation_id = ?`, tc.conv); got != tc.want {
+			t.Errorf("read_ledger(%s) count = %d, want %d", tc.conv, got, tc.want)
+		}
+	}
+}

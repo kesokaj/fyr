@@ -491,7 +491,7 @@ func handlePreToolWriteCtx(ctx context.Context, d Deps, o Options, dir string, w
 			return writeDecision(out, "allow", "fyr brain: pre-write ledger unavailable ("+oneLineErr(mErr)+")")
 		}
 	}
-	return writeDecision(out, "allow", "")
+	return finalizePreToolWriteDecision(ctx, d, wdSt, wdRoot, toolDir, in.ConversationID, target, dec, err, out)
 }
 
 func syncPreWriteCompactionCtx(ctx context.Context, d Deps, home, dir, toolDir string, wdSt *Store, wdRoot string, in HookInput) {
@@ -522,6 +522,9 @@ func handleStopHook(ctx context.Context, d Deps, o Options, dir string, in HookI
 	}
 	triggerStopIndex(ctx, d, o, dir, in)
 	if shouldContinue, reason := evaluateStopStamp(ctx, d, o.Home, dir, in); shouldContinue {
+		return writeDecision(out, "continue", reason)
+	}
+	if shouldContinue, reason := evaluateStopImpactGap(ctx, d, o, dir, in); shouldContinue {
 		return writeDecision(out, "continue", reason)
 	}
 	if coErr != nil && !errors.Is(coErr, guard.ErrNotCheckout) {

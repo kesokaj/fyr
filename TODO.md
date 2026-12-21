@@ -8,14 +8,13 @@
 
 ## Now
 
-- **Wave 5: Phase 5A — Hook `[IMPACT]` & `[IMPACT_GAP]` Surfacing** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): add read-only `PreToolUse` `[IMPACT]` (`<= 400 B`, `<= 20 ms`, reusing `wdSt`, `-3` sentinel dedup) and advisory-only `Stop` `[IMPACT_GAP]` (`"continue"`, distinct `stop-nudge.stamp` key) in `internal/hooks/hook_impact.go`
-  - [ ] Implement read-only `PreToolUse` `[IMPACT]` (`internal/hooks/hook_impact.go`, reusing `wdSt` on same repo, preserving prior `allow` reasons, `<= 20 ms`, `<= 400 B`, `read_ledger` `-3` dedup sentinel pruned in `internal/search/inserter.go`, sanitized via `redact.Redact` + `d.printable` + `vet.CollapseOneLine`)
-  - [ ] Implement advisory-only `Stop` `[IMPACT_GAP]` (`internal/hooks/hook_impact.go`, wired via minimal call in `internal/hooks/hook_pretool.go:509-529` keeping `hook_pretool.go <= 600` LOC; `"continue"` decision, `"impact-gap:" + treeHash` entry in `stop-nudge.stamp`, verify-nudge takes precedence, skipped for read-only roles, detects Go and non-Go writes via `isLedgerWriteRow`)
-  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`, `internal/hooks <= 34/35`, `hook_pretool.go <= 600` LOC)
+- **Wave 6: Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture** (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`): sync `PRD.md` `enforced by:` traces, `SDD.md`, `TDD.md`, `README.md`, `docs/cli-reference.md`, `features/hooks-and-ast-graph.md`, and add `impact-api-doc-sync` eval row/fixture/outcomes
+  - [ ] Sync `PRD.md` `enforced by:` test lists (`R0`, `R3`, `R4`, `R6`, `R7`), `SDD.md`, `TDD.md`, `README.md`, `docs/cli-reference.md`, `features/hooks-and-ast-graph.md`, and `TODO.md`
+  - [ ] Add `impact-api-doc-sync` behavioural row in `.agents/eval/GUIDE-eval.md`, `.agents/eval/fixture.sh`, and `internal/eval/suite_outcomes_test.go`
+  - [ ] Checkpoint (`fyr verify` PASS, `0 findings`)
 
 ## Next
 
-- Phase 5B — Root Docs Parity & `impact-api-doc-sync` Eval Fixture (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Wave 6)
 - Phase 6 — Coordinator Closing: Spec Sync, Blind Review/Security & Live Eval (`PLAN-2026-12-20-2242-plan-continuous-dep-mapping-2026-12-20`, Closing)
 
 ## Backlog

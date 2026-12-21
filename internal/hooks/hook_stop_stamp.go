@@ -2,17 +2,24 @@ package hooks
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/hooks/guard"
+	"github.com/kesokaj/fyr/internal/hooks/telemetry"
 	"github.com/kesokaj/fyr/internal/readledger"
+	"github.com/kesokaj/fyr/internal/symgraph"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -134,7 +141,36 @@ func scanStopLedgerRows(ctx context.Context, db *sql.DB, convID string, match fu
 			return true, true
 		}
 	}
-	return false, true
+	return false, rows.Err() == nil
+}
+
+func collectStopSessionFiles(ctx context.Context, d Deps, root, convID string, db *sql.DB) (map[string]bool, map[string]bool, bool) {
+	written, visited := map[string]bool{}, map[string]bool{}
+	if db == nil {
+		return written, visited, false
+	}
+	_, ok := scanStopLedgerRows(ctx, db, convID, func(resolved, sha string, startLine int) bool {
+		isWrite := isLedgerWriteRow(startLine, sha)
+		if !isWrite && startLine < 0 {
+			return false
+		}
+		if rawTrim := strings.TrimSpace(resolved); strings.HasPrefix(strings.ToUpper(rawTrim), "SPEC-") {
+			visited[strings.ToUpper(rawTrim)] = true
+		}
+		rel := impactRelPath(d, root, resolved)
+		if rel == "" {
+			return false
+		}
+		visited[rel] = true
+		if upBase := strings.ToUpper(filepath.Base(rel)); strings.HasPrefix(upBase, "SPEC-") {
+			visited[upBase] = true
+		}
+		if isWrite {
+			written[rel] = true
+		}
+		return false
+	})
+	return written, visited, ok
 }
 
 // sessionWroteDirtyGoWithDB reports whether a canonical read-only role recorded
@@ -389,4 +425,170 @@ func WriteScratchStampAtomic(target string, data []byte) error {
 	}
 	cleanup = false
 	return nil
+}
+
+func stopImpactPreCheck(ctx context.Context, o Options, dir string, in HookInput) (string, string, bool) {
+	if ctx.Err() != nil || HooksDisabledForHome(o.Home, dir) || in.ContinuationActive || in.ExecutionNum > 0 || strings.TrimSpace(in.Error) != "" || !isNormalStopTermination(in.TerminationReason) {
+		return "", "", false
+	}
+	root, _, ok := guard.FindGitRootFast(dir)
+	if !ok || HooksDisabled(root) || trail.CheckScratchNoSymlinks(root) != nil {
+		return "", "", false
+	}
+	ctxRole := strings.TrimSpace(hookSubagentMetaFromCtx(ctx).AgentName)
+	return root, ctxRole, !isReadOnlyStopRole(ctxRole)
+}
+
+func stopImpactEditedAndVisited(ctx context.Context, d Deps, root, convID string, db *sql.DB) ([]string, map[string]bool, bool) {
+	written, visited, ok := collectStopSessionFiles(ctx, d, root, convID, db)
+	if !ok {
+		return nil, nil, false
+	}
+	var edited []string
+	for rel := range written {
+		if !impactIsExcludedPath(rel) {
+			edited = append(edited, rel)
+		}
+	}
+	sort.Strings(edited)
+	return edited[:min(len(edited), hookImpactMaxStopEdited)], visited, true
+}
+
+func stopImpactCollectGaps(ctx context.Context, db *sql.DB, root string, edited []string, visited map[string]bool, brainRefs func(dir, target string) []symgraph.LinkedRecord) (impactEdges, bool) {
+	docSeen, coBest := map[string]bool{}, map[string]impactCoChange{}
+	for _, rel := range edited {
+		if ctx.Err() != nil || !stopImpactMergeFileGaps(ctx, db, root, rel, visited, brainRefs, docSeen, coBest) {
+			return impactEdges{}, false
+		}
+	}
+	return impactEdges{docs: slices.Sorted(maps.Keys(docSeen)), coChange: impactSortCoChange(coBest)}, true
+}
+
+func stopImpactMergeFileGaps(ctx context.Context, db *sql.DB, root, rel string, visited map[string]bool, brainRefs func(dir, target string) []symgraph.LinkedRecord, docSeen map[string]bool, coBest map[string]impactCoChange) bool {
+	edges, ok := impactQueryFileCtx(ctx, db, root, rel, hookStopGapMinGitProb, true)
+	if !ok {
+		return false
+	}
+	for _, doc := range edges.docs {
+		if !stopImpactDocVisited(doc, visited) {
+			docSeen[doc] = true
+		}
+	}
+	stopImpactMergeBrainSpecs(ctx, root, rel, visited, brainRefs, docSeen)
+	for _, cc := range edges.coChange {
+		if !visited[cc.path] {
+			impactPutBestCoChange(coBest, cc)
+		}
+	}
+	return true
+}
+
+func stopImpactMergeBrainSpecs(ctx context.Context, root, rel string, visited map[string]bool, brainRefs func(dir, target string) []symgraph.LinkedRecord, docSeen map[string]bool) {
+	if brainRefs == nil || ctx.Err() != nil {
+		return
+	}
+	for _, rec := range brainRefs(root, rel) {
+		id := strings.TrimSpace(rec.ID)
+		if strings.HasPrefix(strings.ToUpper(id), "SPEC-") && !stopImpactDocVisited(id, visited) {
+			docSeen[id] = true
+		}
+	}
+}
+
+func stopImpactDocVisited(label string, visited map[string]bool) bool {
+	target := label
+	if idx := strings.LastIndex(label, " ("); idx > 0 && strings.HasSuffix(label, ")") {
+		target = strings.TrimSpace(label[:idx])
+	}
+	if visited[target] {
+		return true
+	}
+	up := strings.ToUpper(target)
+	return strings.HasPrefix(up, "SPEC-") && (visited[up] || visited[up+".MD"])
+}
+
+func stopImpactTreeHash(root string, edited []string) string {
+	h := sha256.New()
+	if gitDir := guard.ResolveGitWorktreeDir(root); gitDir != "" {
+		stopImpactHashGitHead(h, root, gitDir)
+	}
+	for _, rel := range edited {
+		sum, _, _, _ := readledger.ReadFileDigestAndLines(filepath.Join(root, filepath.FromSlash(rel)))
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00", rel, sum)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func stopImpactReadRootFile(dir, rel string, maxBytes int64) ([]byte, bool) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, false
+	}
+	defer root.Close()
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return nil, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	return data, err == nil && int64(len(data)) <= maxBytes
+}
+
+func stopImpactHashGitHead(h io.Writer, repoRoot, gitDir string) {
+	head, ok := stopImpactReadRootFile(gitDir, "HEAD", 1024)
+	if !ok {
+		return
+	}
+	_, _ = fmt.Fprintf(h, "%s\x00", head)
+	ref, okRef := strings.CutPrefix(strings.TrimSpace(string(head)), "ref: ")
+	if !okRef || !strings.HasPrefix(ref, "refs/") || strings.Contains(ref, "..") || strings.ContainsRune(ref, 0) {
+		return
+	}
+	refDir := gitDir
+	if _, commonDir, okGit := guard.FindGitRootFast(repoRoot); okGit && commonDir != "" {
+		refDir = commonDir
+	}
+	if refData, okR := stopImpactReadRootFile(refDir, ref, 256); okR {
+		_, _ = fmt.Fprintf(h, "%s\x00", strings.TrimSpace(string(refData)))
+	} else if sha := stopImpactLookupPackedRef(refDir, ref); sha != "" {
+		_, _ = fmt.Fprintf(h, "%s\x00", sha)
+	}
+}
+
+func stopImpactLookupPackedRef(refDir, ref string) string {
+	raw, ok := stopImpactReadRootFile(refDir, "packed-refs", 256<<10)
+	if !ok {
+		return ""
+	}
+	suffix := " " + ref
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line = strings.TrimSpace(line); line != "" && line[0] != '#' && line[0] != '^' && strings.HasSuffix(line, suffix) {
+			return strings.TrimSpace(strings.TrimSuffix(line, suffix))
+		}
+	}
+	return ""
+}
+
+func stopImpactFormatGap(d Deps, edited []string, gaps impactEdges) string {
+	sample, extra := edited, ""
+	if len(sample) > 2 {
+		sample, extra = sample[:2], fmt.Sprintf(" (+%d)", len(sample)-2)
+	}
+	var cleanEd []string
+	for _, p := range sample {
+		if s := impactSanitize(d, p); s != "" {
+			cleanEd = append(cleanEd, s)
+		}
+	}
+	parts := impactNonEmptySegments(impactFormatBucket(d, "docs", gaps.docs), impactFormatCoChangeBucket(d, gaps.coChange))
+	if len(parts) == 0 {
+		return ""
+	}
+	raw := fmt.Sprintf("[IMPACT_GAP] edited %s%s with unvisited linked impact: %s — review or run fyr ast --impact-diff HEAD.",
+		strings.Join(cleanEd, ", "), extra, strings.Join(parts, "; "))
+	return telemetry.TruncateBytesUTF8(impactSanitize(d, raw), hookImpactMaxBytes)
 }
