@@ -465,8 +465,9 @@ func TestReportV9HealthAndDevEvalCLI(t *testing.T) {
 	}
 	devStore.Close()
 
+	const judgeProj = "/workspace/alpha"
 	if err := metrics.RecordJudgeVerdict(home, metrics.JudgeVerdictRow{
-		TS: mustParseDayT(t, "2026-10-08").UnixMilli(), ProjectRoot: repo, Target: "phase-2b",
+		TS: mustParseDayT(t, "2026-10-08").UnixMilli(), ProjectRoot: judgeProj, Target: "phase-2b",
 		Model: "claude-opus-5-5", CriterionHash: "c1", Verdict: "PASS",
 	}); err != nil {
 		t.Fatal(err)

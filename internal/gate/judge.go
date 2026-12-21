@@ -80,18 +80,19 @@ type JudgeResult struct {
 	DeniedActions   bool
 }
 
-// EvaluateJudge resolves the cross-family judge model, reads the diff and
-// verify.stamp summary, and executes JudgeRunner (defaulting to isolate.JudgeExecFunc).
+// EvaluateJudge reads and size-checks the local diff, resolves the cross-family
+// judge model, reads the verify.stamp summary, and executes JudgeRunner
+// (defaulting to isolate.JudgeExecFunc).
 func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (JudgeResult, error) {
 	home := strings.TrimSpace(opts.Home)
 	if home == "" {
 		return JudgeResult{}, refusef("judge home directory required")
 	}
-	agyPath, model, fb, err := resolveGateJudgeModel(ctx, home, opts)
+	diffText, truncated, err := readGateJudgeDiff(ctx, tgt.mainRoot, tgt.mergeBase, tgt.head)
 	if err != nil {
 		return JudgeResult{}, err
 	}
-	diffText, truncated, err := readGateJudgeDiff(ctx, tgt.mainRoot, tgt.mergeBase, tgt.head)
+	agyPath, model, fb, err := resolveGateJudgeModel(ctx, home, opts)
 	if err != nil {
 		return JudgeResult{}, err
 	}
@@ -165,28 +166,10 @@ func readGateJudgeDiff(ctx context.Context, root, mergeBase, head string) (strin
 	if err != nil {
 		return "", false, err
 	}
-	if len(out) <= maxGateJudgeDiffBytes {
-		return string(out), false, nil
+	if len(out) > maxGateJudgeDiffBytes {
+		return "", false, refusef("judge diff exceeds 96 KiB (%d bytes); split slice or review manually", len(out))
 	}
-	return formatTruncatedDiff(ctx, root, mergeBase, head, out)
-}
-
-func formatTruncatedDiff(ctx context.Context, root, mergeBase, head string, out []byte) (string, bool, error) {
-	statOut, err := gitBytes(ctx, root, "diff", "--stat", "--no-color", "--no-ext-diff", mergeBase+".."+head)
-	if err != nil {
-		return "", false, err
-	}
-	statBytes := bytes.TrimRight(statOut, "\n")
-	statSuffix := ""
-	if len(statBytes) > maxGateJudgeStatBytes {
-		statBytes = bytes.TrimRight(truncateUTF8Newline(statBytes, maxGateJudgeStatBytes), "\n")
-		statSuffix = "\n... [stat truncated]"
-	}
-	header := "[diff truncated at 96 KiB; git diff --stat:]\n" + string(statBytes) + statSuffix + "\n\n"
-	const footer = "\n... [diff truncated at 96 KiB]"
-	budget := maxGateJudgeDiffBytes - len(header) - len(footer)
-	body := truncateUTF8Newline(out, max(budget, 0))
-	return header + string(body) + footer, true, nil
+	return string(out), false, nil
 }
 
 func truncateUTF8Newline(b []byte, limit int) []byte {

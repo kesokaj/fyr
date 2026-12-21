@@ -89,3 +89,122 @@ func TestClipPrintableUTF8Bounds(t *testing.T) {
 		}
 	}
 }
+
+func TestJudgeVerdictsExcludeSandboxSmoke(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		path string
+		want bool
+	}{
+		// Must-exclude: sandbox/eval/smoke/probe segments and ~/.config/fyr/eval/.
+		{"/.agents/scratch/foo", true},
+		{".agents/scratch/run-1", true},
+		{"/home/u/workspace/fyr/.agents/scratch/smoke-1", true},
+		{"/home/u/workspace/fyr/.agents/scratch", true},
+		{"/fyr-eval/trial-1", true},
+		{"/home/u/.config/fyr/dev/fyr-eval/trial-1", true},
+		{"/home/u/.config/fyr/dev/fyr-eval", true},
+		{"~/.config/fyr/eval/trial-1", true},
+		{"/home/u/.config/fyr/eval/trial-1", true},
+		{"/home/u/.config/fyr/eval", true},
+		{"~/sandbox/fyr-auto/run-1", true},
+		{"/home/u/sandbox/fyr-auto/run-1", true},
+		{"/home/u/workspace/smoke-foo", true},
+		{"smoke-foo", true},
+		{"/home/u/workspace/real-home-smoke-1", true},
+		{"real-home-smoke-1", true},
+		{"/home/u/workspace/probes/run-1", true},
+		{"/home/u/workspace/fyr-agy-probes-1/run", true},
+		{`C:\repo\.agents\scratch\run`, true},
+		{`C:\dev\fyr-eval\trial`, true},
+		// Must-exclude: anchored system-temp prefixes (Linux + macOS parity).
+		{"/tmp/foo", true},
+		{"/tmp/smoke-repo", true},
+		{"/tmp", true},
+		{"/private/tmp/foo", true},
+		{"/private/tmp", true},
+		{"/var/tmp/sub", true},
+		{"/var/folders/ab/cd/T/foo", true},
+		{"/private/var/folders/ab/cd/T/foo", true},
+		// Must-keep: real repos including non-anchored tmp segments and prefix lookalikes.
+		{"/home/u/workspace/fyr", false},
+		{"/home/u/workspace/tmp/app", false},
+		{"/home/u/workspace/tmp-notes", false},
+		{"/home/u/workspace/tmp-app", false},
+		{"/home/u/workspace/my-tmp/repo", false},
+		{"/home/u/workspace/fyr-eval-docs", false},
+		{"/home/u/workspace/fyr-eval-notes", false},
+		{"/home/u/workspace/.agents/rules", false},
+		{"", false},
+	} {
+		if got := isSandboxJudgeProject(tc.path); got != tc.want {
+			t.Errorf("isSandboxJudgeProject(%q) = %v, want %v", tc.path, got, tc.want)
+		}
+	}
+
+	s := openT(t, Path(t.TempDir()))
+	baseTS := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	seed := []struct {
+		root    string
+		target  string
+		verdict string
+	}{
+		{"/home/u/workspace/fyr", "work/real-1", "PASS"},
+		{"/home/u/workspace/tmp/app", "work/real-2", "FAIL"},
+		{"/home/u/workspace/fyr-eval-docs", "work/real-3", "PASS"},
+		{"/home/u/workspace/fyr/.agents/scratch/smoke-1", "work/smoke-1", "FAIL"},
+		{"/home/u/.config/fyr/eval/trial-9", "work/eval-1", "FAIL"},
+		{"/home/u/sandbox/fyr-auto/run-1", "work/sandbox-1", "FAIL"},
+		{"/tmp/judge-smoke-wt", "work/tmp-1", "FAIL"},
+		{"/var/folders/ab/cd/T/judge-smoke", "work/mac-tmp-1", "FAIL"},
+	}
+	for i, tc := range seed {
+		if err := s.RecordJudgeVerdict(JudgeVerdictRow{
+			TS:            baseTS.Add(time.Duration(i) * time.Minute).UnixMilli(),
+			ProjectRoot:   tc.root,
+			Target:        tc.target,
+			Model:         "claude-opus-5-5-high",
+			CriterionHash: "h1",
+			Verdict:       tc.verdict,
+		}); err != nil {
+			t.Fatalf("seed %s: %v", tc.target, err)
+		}
+	}
+
+	since := baseTS.Add(-time.Hour)
+	now := baseTS.Add(time.Hour)
+	globalRows, err := s.JudgeVerdicts("", since, now)
+	if err != nil {
+		t.Fatalf("JudgeVerdicts global: %v", err)
+	}
+	if len(globalRows) != 3 {
+		t.Fatalf("global JudgeVerdicts len=%d, want 3 (got %+v)", len(globalRows), globalRows)
+	}
+	wantKeep := map[string]bool{
+		"/home/u/workspace/fyr":           true,
+		"/home/u/workspace/tmp/app":       true,
+		"/home/u/workspace/fyr-eval-docs": true,
+	}
+	for _, r := range globalRows {
+		if !wantKeep[r.ProjectRoot] {
+			t.Errorf("global JudgeVerdicts leaked sandbox row: %+v", r)
+		}
+	}
+
+	// Explicit project != "" query MUST preserve matching sandbox rows unchanged.
+	for _, proj := range []string{
+		"/home/u/workspace/fyr/.agents/scratch/smoke-1",
+		"/home/u/.config/fyr/eval/trial-9",
+		"/home/u/sandbox/fyr-auto/run-1",
+		"/tmp/judge-smoke-wt",
+		"/var/folders/ab/cd/T/judge-smoke",
+	} {
+		rows, err := s.JudgeVerdicts(proj, since, now)
+		if err != nil {
+			t.Fatalf("JudgeVerdicts(%q): %v", proj, err)
+		}
+		if len(rows) != 1 || rows[0].ProjectRoot != proj {
+			t.Fatalf("JudgeVerdicts(%q) = %+v, want 1 preserved sandbox row", proj, rows)
+		}
+	}
+}

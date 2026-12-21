@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/isolate"
 	"github.com/kesokaj/fyr/internal/models"
 	"github.com/kesokaj/fyr/internal/search"
@@ -457,7 +458,7 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("truncates >140 KiB diff at UTF-8/newline boundary with --stat and <120 KiB prompt (IN64, BUG-559)", func(t *testing.T) {
+	t.Run("refuses >140 KiB diff at preflight before JudgeExecFunc or RecordVerdict", func(t *testing.T) {
 		home := t.TempDir()
 		binDir := filepath.Join(t.TempDir(), "bin")
 		writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
@@ -466,41 +467,39 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 		orig := isolate.JudgeExecFunc
 		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
 
-		var gotOpts isolate.JudgeExecOptions
-		isolate.JudgeExecFunc = func(_ context.Context, opts isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
-			gotOpts = opts
+		execCalls := 0
+		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+			execCalls++
 			return isolate.JudgeExecOutput{
 				Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"checked"}}`,
 			}, nil
 		}
 
-		rep, err := Gate(ctx, GateOptions{
+		verdicts := 0
+		_, err := Gate(ctx, GateOptions{
 			Dir:        repo,
 			Target:     wt,
 			Home:       home,
 			MaxLines:   5000,
 			Judge:      "big diff ok",
 			JudgeModel: "explicit-judge",
+			RecordVerdict: func(JudgeVerdictRecord) error {
+				verdicts++
+				return nil
+			},
 		})
-		if err != nil || !rep.OK {
-			t.Fatalf("Gate big diff failed: err=%v rep=%+v", err, rep)
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("expected ErrRefused for >140 KiB diff, got %v", err)
 		}
-		if !rep.DiffTruncated {
-			t.Fatalf("expected rep.DiffTruncated = true, got false")
+		msg := err.Error()
+		if !strings.Contains(msg, "96 KiB") || !strings.Contains(msg, "split") || !strings.Contains(msg, "review") {
+			t.Fatalf("expected actionable 96 KiB split/review refusal, got %q", msg)
 		}
-		if len(gotOpts.Prompt) >= maxGateJudgePromptBytes {
-			t.Fatalf("prompt length %d >= %d cap", len(gotOpts.Prompt), maxGateJudgePromptBytes)
+		if execCalls != 0 {
+			t.Fatalf("isolate.JudgeExecFunc called %d times, want 0", execCalls)
 		}
-		if !utf8.ValidString(gotOpts.Prompt) {
-			t.Fatalf("truncated prompt contains invalid UTF-8")
-		}
-		if !strings.Contains(gotOpts.Prompt, "git diff --stat:") || !strings.Contains(gotOpts.Prompt, "big.txt") || !strings.Contains(gotOpts.Prompt, "z_tail.txt") {
-			t.Fatalf("prompt missing git diff --stat summary for all files:\n%s", gotOpts.Prompt[:min(len(gotOpts.Prompt), 600)])
-		}
-		marker := "\n... [diff truncated at 96 KiB]"
-		idx := strings.Index(gotOpts.Prompt, marker)
-		if idx <= 0 || gotOpts.Prompt[idx-1] != '\n' {
-			t.Fatalf("truncated diff did not end cleanly at a newline boundary before marker (idx=%d)", idx)
+		if verdicts != 0 {
+			t.Fatalf("RecordVerdict called %d times, want 0", verdicts)
 		}
 	})
 
@@ -569,6 +568,184 @@ func TestGateJudgeTruncationAndHomeValidation(t *testing.T) {
 			t.Fatalf("firstLineCompact = %q (valid=%v), want %q", gotCompact, utf8.ValidString(gotCompact), "abc€...")
 		}
 	})
+}
+
+func makeExactDiffWorktree(t *testing.T, repo, branch string, targetDiffBytes int) string {
+	t.Helper()
+	ctx := context.Background()
+	wt := addWorktreeBranch(t, repo, branch)
+	// Measure git diff header overhead with a single 1-line payload, then pad to exact targetDiffBytes.
+	writeFile(t, filepath.Join(wt, "payload.txt"), "x\n")
+	runGit(t, wt, "add", "payload.txt")
+	runGit(t, wt, "commit", "-m", "probe diff overhead")
+	probe, err := gitBytes(ctx, repo, "diff", "--no-color", "--no-ext-diff", "main.."+branch)
+	if err != nil {
+		t.Fatalf("probe diff: %v", err)
+	}
+	overhead := len(probe) - len("+x\n")
+	rem := targetDiffBytes - overhead
+	if rem < 10 {
+		t.Fatalf("targetDiffBytes=%d too small for overhead=%d", targetDiffBytes, overhead)
+	}
+	var b strings.Builder
+	const lineBodyLen = 100
+	// Each full line adds '+' + lineBodyLen + '\n' = 102 bytes to git diff output.
+	for rem > lineBodyLen+2 {
+		b.WriteString(strings.Repeat("a", lineBodyLen))
+		b.WriteByte('\n')
+		rem -= lineBodyLen + 2
+	}
+	if rem >= 2 {
+		b.WriteString(strings.Repeat("b", rem-2))
+		b.WriteByte('\n')
+	}
+	writeFile(t, filepath.Join(wt, "payload.txt"), b.String())
+	runGit(t, wt, "add", "payload.txt")
+	runGit(t, wt, "commit", "--amend", "-m", "exact diff size")
+	got, err := gitBytes(ctx, repo, "diff", "--no-color", "--no-ext-diff", "main.."+branch)
+	if err != nil {
+		t.Fatalf("measure diff: %v", err)
+	}
+	// Account for digit-width change in @@ -0,0 +1,N @@ header if line count shifted.
+	if delta := len(got) - targetDiffBytes; delta != 0 {
+		content := b.String()
+		if delta > 0 {
+			content = content[:len(content)-delta-1] + "\n"
+		} else {
+			content = content[:len(content)-1] + strings.Repeat("c", -delta) + "\n"
+		}
+		writeFile(t, filepath.Join(wt, "payload.txt"), content)
+		runGit(t, wt, "add", "payload.txt")
+		runGit(t, wt, "commit", "--amend", "-m", "exact diff size adjusted")
+		got, err = gitBytes(ctx, repo, "diff", "--no-color", "--no-ext-diff", "main.."+branch)
+		if err != nil {
+			t.Fatalf("remeasure diff: %v", err)
+		}
+	}
+	if len(got) != targetDiffBytes {
+		t.Fatalf("constructed diff len=%d, want exact %d", len(got), targetDiffBytes)
+	}
+	return wt
+}
+
+func TestGateJudgeOversizedDiffPreflight(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	home := t.TempDir()
+	binDir := filepath.Join(t.TempDir(), "bin")
+	writeFakeGateAgy(t, binDir, "claude-opus-5-5-high\tClaude\n", "", `{"verdict":"PASS","reason":"ok"}`)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	t.Run("diff over 96 KiB refuses before JudgeRunner, isolate.JudgeExecFunc, and RecordVerdict", func(t *testing.T) {
+		wtOver := makeExactDiffWorktree(t, repo, "feat-diff-over", maxGateJudgeDiffBytes+1)
+
+		origExec := isolate.JudgeExecFunc
+		t.Cleanup(func() { isolate.JudgeExecFunc = origExec })
+		execCalls := 0
+		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+			execCalls++
+			return isolate.JudgeExecOutput{}, nil
+		}
+
+		runnerCalls, verdictCalls := 0, 0
+		_, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wtOver, Home: home, MaxLines: 5000,
+			Judge: "check oversized", JudgeModel: "explicit-judge",
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+			},
+			RecordVerdict: func(JudgeVerdictRecord) error {
+				verdictCalls++
+				return nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) {
+			t.Fatalf("JudgeRunner path: expected ErrRefused, got %v", err)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "96 KiB") || !strings.Contains(msg, "split") || !strings.Contains(msg, "review") {
+			t.Fatalf("unexpected refusal message %q", msg)
+		}
+		if runnerCalls != 0 || execCalls != 0 || verdictCalls != 0 {
+			t.Fatalf("expected 0 runner/exec/verdict calls, got runner=%d exec=%d verdict=%d", runnerCalls, execCalls, verdictCalls)
+		}
+
+		// Also verify default isolate.JudgeExecFunc path without custom JudgeRunner.
+		_, err = Gate(ctx, GateOptions{
+			Dir: repo, Target: wtOver, Home: home, MaxLines: 5000,
+			Judge: "check oversized default", JudgeModel: "explicit-judge",
+			RecordVerdict: func(JudgeVerdictRecord) error {
+				verdictCalls++
+				return nil
+			},
+		})
+		if !errors.Is(err, ErrRefused) || execCalls != 0 || verdictCalls != 0 {
+			t.Fatalf("default isolate path: err=%v execCalls=%d verdictCalls=%d", err, execCalls, verdictCalls)
+		}
+	})
+
+	t.Run("diff exactly 96 KiB succeeds normally", func(t *testing.T) {
+		wtExact := makeExactDiffWorktree(t, repo, "feat-diff-exact", maxGateJudgeDiffBytes)
+		runnerCalls, verdictCalls := 0, 0
+		rep, err := Gate(ctx, GateOptions{
+			Dir: repo, Target: wtExact, Home: home, MaxLines: 5000,
+			Judge: "check exact 96 KiB", JudgeModel: "explicit-judge",
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				if len(req.Diff) != maxGateJudgeDiffBytes || req.DiffTruncated {
+					t.Errorf("unexpected req diff len=%d truncated=%v", len(req.Diff), req.DiffTruncated)
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "ok"}, nil
+			},
+			RecordVerdict: func(JudgeVerdictRecord) error {
+				verdictCalls++
+				return nil
+			},
+		})
+		if err != nil || !rep.OK || rep.DiffTruncated {
+			t.Fatalf("exact 96 KiB diff failed: err=%v rep=%+v", err, rep)
+		}
+		if runnerCalls != 1 || verdictCalls != 1 {
+			t.Fatalf("exact 96 KiB calls: runner=%d verdict=%d, want 1/1", runnerCalls, verdictCalls)
+		}
+	})
+}
+
+func TestGateJudgeOversizedDiffRefusesBeforeModelResolution(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	wtOver := makeExactDiffWorktree(t, repo, "feat-diff-over-preflight", maxGateJudgeDiffBytes+1)
+	tgt, err := resolveGateTarget(ctx, GateOptions{Dir: repo, Target: wtOver})
+	if err != nil {
+		t.Fatalf("resolveGateTarget: %v", err)
+	}
+
+	home := t.TempDir()
+	binDir := filepath.Join(t.TempDir(), "bin")
+	marker := filepath.Join(t.TempDir(), "agy.called")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\necho called > " + shSingleQuote(marker) + "\nexit 99\n"
+	if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err = EvaluateJudge(ctx, GateOptions{
+		Dir: repo, Target: wtOver, Home: home, Judge: "check oversized before pool lookup",
+	}, tgt)
+	if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "96 KiB") {
+		t.Fatalf("expected 96 KiB ErrRefused before model resolution, got %v", err)
+	}
+	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("agy was invoked before >96 KiB diff refusal (stat err=%v)", statErr)
+	}
+	modelsPath := filepath.Join(home, harness.StateDir, "models.json")
+	if _, statErr := os.Stat(modelsPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("models.json was written before >96 KiB diff refusal (stat err=%v)", statErr)
+	}
 }
 
 func stageFakeJudgeAuth(t *testing.T, realHome string) string {

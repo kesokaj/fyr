@@ -247,13 +247,14 @@ func TestMetricsReportV9Health(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const judgeProj = "/workspace/alpha"
 	if err := s.RecordJudgeVerdict(JudgeVerdictRow{
-		TS: ts + 900, ProjectRoot: projA, Target: "phase-2b", Model: "claude-opus-5-5", CriterionHash: "h1", Verdict: "PASS",
+		TS: ts + 900, ProjectRoot: judgeProj, Target: "phase-2b", Model: "claude-opus-5-5", CriterionHash: "h1", Verdict: "PASS",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordJudgeVerdict(JudgeVerdictRow{
-		TS: ts + 950, ProjectRoot: projA, Target: "phase-2c", Model: "gemini-4-carbon", FallbackReason: "anthropic quota low", CriterionHash: "h2", Verdict: "FAIL",
+		TS: ts + 950, ProjectRoot: judgeProj, Target: "phase-2c", Model: "gemini-4-carbon", FallbackReason: "anthropic quota low", CriterionHash: "h2", Verdict: "FAIL",
 	}); err != nil {
 		t.Fatal(err)
 	}

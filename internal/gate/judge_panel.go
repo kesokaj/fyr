@@ -118,10 +118,11 @@ func validateJudgePanelModels(explicit []string) error {
 	return nil
 }
 
-// EvaluateJudgePanel resolves 3 diverse judge seats, runs up to MaxPanelTries
-// rounds of 3 parallel isolated sandboxes, shares fenced anonymized peer
-// rationales on retry round 2, and writes a 0600 O_NOFOLLOW dissent artifact if
-// disagreement persists through try 2.
+// EvaluateJudgePanel validates options and explicit model policy, reads and
+// size-checks the local diff, resolves 3 diverse judge seats, runs up to
+// MaxPanelTries rounds of 3 parallel isolated sandboxes, shares fenced
+// anonymized peer rationales on retry round 2, and writes a 0600 O_NOFOLLOW
+// dissent artifact if disagreement persists through try 2.
 func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (JudgePanelReport, string, bool, error) {
 	if err := validateJudgePanelOptions(opts); err != nil {
 		return JudgePanelReport{}, "", false, err
@@ -130,11 +131,14 @@ func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (
 	if home == "" {
 		return JudgePanelReport{}, "", false, refusef("judge home directory required")
 	}
-	agyPath, pickRes, fallback, err := panelResolveModels(ctx, home, opts)
-	if err != nil {
+	if err := panelValidateExplicitModels(home, opts.JudgeModels); err != nil {
 		return JudgePanelReport{}, "", false, err
 	}
 	baseReq, truncated, err := panelPrepareBaseRequest(ctx, home, opts, tgt)
+	if err != nil {
+		return JudgePanelReport{}, "", false, err
+	}
+	agyPath, pickRes, fallback, err := panelResolveModels(ctx, home, opts)
 	if err != nil {
 		return JudgePanelReport{}, "", false, err
 	}
@@ -145,16 +149,20 @@ func EvaluateJudgePanel(ctx context.Context, opts GateOptions, tgt gateTarget) (
 	return rep, fallback, truncated, nil
 }
 
+func panelValidateExplicitModels(home string, models []string) error {
+	for i, raw := range models {
+		if _, err := evalGateHeadlessModel(home, raw); err != nil {
+			return refusef("judge panel model entry %d: %v", i+1, err)
+		}
+	}
+	return nil
+}
+
 func panelResolveModels(ctx context.Context, home string, opts GateOptions) (string, models.PanelPickResult, string, error) {
 	agyPath, lookErr := exec.LookPath("agy")
 	needAgy := opts.JudgeRunner == nil || (opts.PanelResolver == nil && len(opts.JudgeModels) == 0)
 	if needAgy && lookErr != nil {
 		return "", models.PanelPickResult{}, "", refusef("judge panel unavailable: %v", lookErr)
-	}
-	for i, raw := range opts.JudgeModels {
-		if _, err := evalGateHeadlessModel(home, raw); err != nil {
-			return "", models.PanelPickResult{}, "", refusef("judge panel model entry %d: %v", i+1, err)
-		}
 	}
 	resolver := opts.PanelResolver
 	if resolver == nil {

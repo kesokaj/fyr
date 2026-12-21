@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/gc"
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/models"
 )
 
@@ -471,4 +472,73 @@ func TestJudgePanelEnforcesPolicy(t *testing.T) {
 	if err != nil || !rep.OK {
 		t.Fatalf("allowed Gemini 4 panel failed: err=%v rep=%+v", err, rep)
 	}
+}
+
+func TestJudgePanelRefusesOversizedDiffBeforeModelResolution(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	wtOver := addWorktreeBranch(t, repo, "feat-panel-over-96k")
+	big := "package pkg\n\nconst PanelHuge = `" + strings.Repeat("p", maxGateJudgeDiffBytes+4096) + "`\n"
+	writeFile(t, filepath.Join(wtOver, "pkg", "panel_huge.go"), big)
+	runGit(t, wtOver, "add", "pkg/panel_huge.go")
+	runGit(t, wtOver, "commit", "-m", "add >96 KiB panel diff")
+
+	tgt, err := resolveGateTarget(ctx, GateOptions{Dir: repo, Target: wtOver})
+	if err != nil {
+		t.Fatalf("resolveGateTarget: %v", err)
+	}
+
+	t.Run("custom resolver and runner are not invoked on >96 KiB diff", func(t *testing.T) {
+		home := t.TempDir()
+		resolverCalled := false
+		runnerCalled := false
+		_, _, _, err := EvaluateJudgePanel(ctx, GateOptions{
+			Dir: repo, Target: wtOver, Home: home, Judge: "check oversized panel", JudgePanel: true,
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				resolverCalled = true
+				return mockPanelResolver()(ctx, models.ResolveRoleOptions{}, JudgePanelSize, nil)
+			},
+			JudgeRunner: func(context.Context, JudgeRequest) (JudgeResult, error) {
+				runnerCalled = true
+				return JudgeResult{Verdict: "PASS"}, nil
+			},
+		}, tgt)
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "96 KiB") {
+			t.Fatalf("EvaluateJudgePanel err = %v, want ErrRefused mentioning 96 KiB", err)
+		}
+		if resolverCalled {
+			t.Fatalf("PanelResolver was invoked before >96 KiB diff refusal")
+		}
+		if runnerCalled {
+			t.Fatalf("JudgeRunner was invoked before >96 KiB diff refusal")
+		}
+	})
+
+	t.Run("default resolver does not invoke agy or write models.json on >96 KiB diff", func(t *testing.T) {
+		home := t.TempDir()
+		binDir := filepath.Join(t.TempDir(), "bin")
+		marker := filepath.Join(t.TempDir(), "agy.called")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\necho called > " + shSingleQuote(marker) + "\nexit 99\n"
+		if err := os.WriteFile(filepath.Join(binDir, "agy"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		_, _, _, err := EvaluateJudgePanel(ctx, GateOptions{
+			Dir: repo, Target: wtOver, Home: home, Judge: "check oversized panel default resolver", JudgePanel: true,
+		}, tgt)
+		if !errors.Is(err, ErrRefused) || !strings.Contains(err.Error(), "96 KiB") {
+			t.Fatalf("EvaluateJudgePanel err = %v, want ErrRefused mentioning 96 KiB", err)
+		}
+		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("agy was invoked before >96 KiB panel diff refusal (stat err=%v)", statErr)
+		}
+		modelsPath := filepath.Join(home, harness.StateDir, "models.json")
+		if _, statErr := os.Stat(modelsPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("models.json was written before >96 KiB panel diff refusal (stat err=%v)", statErr)
+		}
+	})
 }

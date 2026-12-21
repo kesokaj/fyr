@@ -3,6 +3,7 @@ package metrics
 import (
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -119,8 +120,30 @@ func clipPrintable(s string, maxLen int) string {
 	return trail.TruncateUTF8(printable(strings.TrimSpace(s)), maxLen)
 }
 
+func isSandboxJudgeProject(projectRoot string) bool {
+	raw := strings.TrimSpace(projectRoot)
+	if raw == "" {
+		return false
+	}
+	slash := path.Clean(strings.ReplaceAll(filepath.ToSlash(raw), "\\", "/"))
+	if hasSandboxSegment(slash) || strings.Contains("/"+slash+"/", "/.config/fyr/eval/") {
+		return true
+	}
+	return isSystemTempPath(slash)
+}
+
+func isSystemTempPath(slash string) bool {
+	for _, root := range []string{"/tmp", "/private/tmp", "/var/tmp"} {
+		if slash == root || strings.HasPrefix(slash, root+"/") {
+			return true
+		}
+	}
+	return strings.HasPrefix(slash, "/var/folders/") || strings.HasPrefix(slash, "/private/var/folders/")
+}
+
 // JudgeVerdicts reads stored judge verdicts from s matching optional project
-// and [since, now) bounds, newest first.
+// and [since, now) bounds, newest first. When project is empty (global
+// aggregation), scratch/sandbox smoke project roots are excluded.
 func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerdictRow, error) {
 	where, args := judgeVerdictsWhere(project, since, now)
 	panelCols := `'', 0, 0, '', 'single'`
@@ -137,11 +160,15 @@ func (s *Store) JudgeVerdicts(project string, since, now time.Time) ([]JudgeVerd
 		return nil, err
 	}
 	defer rows.Close()
+	excludeSandbox := strings.TrimSpace(project) == ""
 	var out []JudgeVerdictRow
 	for rows.Next() {
 		var r JudgeVerdictRow
 		if err := rows.Scan(&r.ID, &r.TS, &r.ProjectRoot, &r.RepoID, &r.Target, &r.Model, &r.WorkerModel, &r.WorkerSessionID, &r.FallbackReason, &r.CriterionHash, &r.Verdict, &r.PanelID, &r.PanelRound, &r.PanelSeat, &r.ConsensusPolicy, &r.RowKind); err != nil {
 			return nil, err
+		}
+		if excludeSandbox && isSandboxJudgeProject(r.ProjectRoot) {
+			continue
 		}
 		out = append(out, r)
 	}
