@@ -44,7 +44,7 @@ func extractOpenAPIJSONRoutes(text string) []SymRefRow {
 	if (strings.TrimSpace(doc.OpenAPI) == "" && strings.TrimSpace(doc.Swagger) == "") || len(doc.Paths) == 0 {
 		return nil
 	}
-	lines := SplitLines(text)
+	lineByPath := indexOpenAPIJSONPathLines(text, doc.Paths)
 	paths := make([]string, 0, len(doc.Paths))
 	for p := range doc.Paths {
 		paths = append(paths, p)
@@ -53,7 +53,10 @@ func extractOpenAPIJSONRoutes(text string) []SymRefRow {
 	var out []SymRefRow
 	for _, rawPath := range paths {
 		methods := sortedOpenAPIMethods(doc.Paths[rawPath])
-		ln := findFirstLineContaining(lines, rawPath)
+		ln := lineByPath[rawPath]
+		if ln <= 0 {
+			ln = 1
+		}
 		for _, m := range methods {
 			if norm, ok := NormalizeRouteSpec(m, rawPath); ok {
 				out = append(out, newBoundaryRef("<openapi>", "route", norm, KindDocRef, WeightBoundaryDocEdge, ln))
@@ -74,13 +77,23 @@ func sortedOpenAPIMethods(ops map[string]json.RawMessage) []string {
 	return out
 }
 
-func findFirstLineContaining(lines []string, needle string) int {
-	for i, l := range lines {
-		if strings.Contains(l, needle) {
-			return i + 1
+func indexOpenAPIJSONPathLines(text string, paths map[string]map[string]json.RawMessage) map[string]int {
+	out := make(map[string]int, len(paths))
+	for i, line := range SplitLines(text) {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, `"`) {
+			continue
+		}
+		end := strings.IndexByte(trimmed[1:], '"')
+		if end <= 0 {
+			continue
+		}
+		key := trimmed[1 : 1+end]
+		if _, wanted := paths[key]; wanted && out[key] == 0 {
+			out[key] = i + 1
 		}
 	}
-	return 1
+	return out
 }
 
 type openAPIYAMLState struct {

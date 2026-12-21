@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -157,7 +158,7 @@ func fillHookStoreDeps(d *hooks.Deps) {
 		return wrapHookStore(st), root, err
 	}
 	d.OpenSessionLedgerStore = func(sessionDir, home string) (*hooks.Store, string, error) {
-		st, root, err := openSessionLedgerStore(sessionDir, home)
+		st, root, err := openSessionLedgerStoreBounded(sessionDir, home)
 		return wrapHookStore(st), root, err
 	}
 	d.OpenShortTimeoutStoreCtx = func(ctx context.Context, path string) *hooks.Store {
@@ -283,7 +284,7 @@ func openShortTimeoutStoreCtx(ctx context.Context, path string) *store {
 		return nil
 	}
 	db.SetMaxOpenConns(1)
-	s := &store{db: db, path: path}
+	s := &store{db: db, path: path, hookBounded: true}
 	var v string
 	if err := db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema'`).Scan(&v); err == nil && v == schemaVersion {
 		return s
@@ -296,7 +297,7 @@ func openShortTimeoutStoreCtx(ctx context.Context, path string) *store {
 }
 
 func openSliceReadOnlyStore(path string) *store {
-	if strings.TrimSpace(path) == "" {
+	if strings.TrimSpace(path) == "" || !isSafeRegularReadOnlyDB(path) {
 		return nil
 	}
 	db, err := sql.Open("sqlite", sqliteutil.DSNReadOnlyWithBusyTimeout(path, 15))
@@ -305,6 +306,26 @@ func openSliceReadOnlyStore(path string) *store {
 	}
 	db.SetMaxOpenConns(1)
 	return &store{db: db, path: path}
+}
+
+func isSafeRegularReadOnlyDB(path string) bool {
+	path = filepath.Clean(path)
+	if filepath.Base(filepath.Dir(path)) == "scratch" && filepath.Base(filepath.Dir(filepath.Dir(path))) == ".agents" && checkScratchNoSymlinks(filepath.Dir(filepath.Dir(filepath.Dir(path)))) != nil {
+		return false
+	}
+	for i, p := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			if i == 0 {
+				return false
+			}
+			continue
+		}
+		if err != nil || !fi.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
 }
 
 // --- Exported hook APIs ---
@@ -422,7 +443,7 @@ func writeScratchStampAtomic(target string, data []byte) error {
 // --- guard & telemetry leaf shims still referenced by internal/search prod & tests ---
 
 func openGuardLedgerDB(root string) (*sql.DB, func(), error) {
-	st, _, err := openLedgerStore(root)
+	st, _, err := openLedgerStoreBounded(root)
 	if err != nil || st == nil {
 		return nil, nil, err
 	}

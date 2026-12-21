@@ -432,14 +432,16 @@ func extractTSRouteRefs(clean string) []SymRefRow {
 }
 
 func scanTSFetchCalls(out []SymRefRow, clean string) []SymRefRow {
+	prevOff, curLine := 0, 1
 	for _, loc := range tsFetchStartRe.FindAllStringSubmatchIndex(clean, -1) {
-		lineNum := strings.Count(clean[:loc[0]], "\n") + 1
+		curLine += strings.Count(clean[prevOff:loc[0]], "\n")
+		prevOff = loc[0]
 		tail := boundedCallTail(clean, loc[1], 250)
 		method := "GET"
 		if mm := tsFetchMethodRe.FindStringSubmatch(tail); mm != nil {
 			method = strings.ToUpper(mm[1])
 		}
-		out = appendNormalizedRoute(out, "<module>", method, parseQuotedOrConcatRoute(clean[loc[2]:loc[3]]), KindBoundaryRef, WeightBoundaryEdge, lineNum)
+		out = appendNormalizedRoute(out, "<module>", method, parseQuotedOrConcatRoute(clean[loc[2]:loc[3]]), KindBoundaryRef, WeightBoundaryEdge, curLine)
 	}
 	return out
 }

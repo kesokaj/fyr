@@ -196,7 +196,10 @@ func extractSQLFileRefs(text string) []SymRefRow {
 
 func extractCodeSQLStringRefs(clean string, isPy bool) []SymRefRow {
 	var out []SymRefRow
+	prevOff, curLine := 0, 1
 	for _, loc := range codeStrLitRe.FindAllStringSubmatchIndex(clean, -1) {
+		curLine += strings.Count(clean[prevOff:loc[0]], "\n")
+		prevOff = loc[0]
 		lit, groupIdx := "", 0
 		for g := 2; g+1 < len(loc); g += 2 {
 			if loc[g] >= 0 {
@@ -207,8 +210,7 @@ func extractCodeSQLStringRefs(clean string, isPy bool) []SymRefRow {
 		if lit == "" || (isPy && groupIdx == 3) || !looksLikeSQLStatement(lit) {
 			continue
 		}
-		lineNum := strings.Count(clean[:loc[0]], "\n") + 1
-		out = append(out, extractSQLStatementRefs(lit, "<module>", lineNum)...)
+		out = append(out, extractSQLStatementRefs(lit, "<module>", curLine)...)
 	}
 	return out
 }
@@ -242,13 +244,15 @@ func collectSQLCTEs(clean string) map[string]bool {
 }
 
 func appendSQLTableMatches(out []SymRefRow, clean string, re *regexp.Regexp, fromSym, kind string, baseLine int, ctes map[string]bool) []SymRefRow {
+	prevOff, curLine := 0, baseLine
 	for _, loc := range re.FindAllStringSubmatchIndex(clean, -1) {
 		if len(loc) < 4 || loc[2] < 0 {
 			continue
 		}
+		curLine += strings.Count(clean[prevOff:loc[0]], "\n")
+		prevOff = loc[0]
 		if tbl, ok := normalizeSQLTableName(clean[loc[2]:loc[3]], ctes); ok {
-			lineNum := baseLine + strings.Count(clean[:loc[0]], "\n")
-			out = append(out, newBoundaryRef(fromSym, "table", tbl, kind, WeightBoundaryEdge, lineNum))
+			out = append(out, newBoundaryRef(fromSym, "table", tbl, kind, WeightBoundaryEdge, curLine))
 		}
 	}
 	return out

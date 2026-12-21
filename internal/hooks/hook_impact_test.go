@@ -618,4 +618,36 @@ func TestStopImpactGapAdvisory(t *testing.T) {
 			t.Fatalf("stopImpactTreeHash returned empty hash on confined non-refs HEAD")
 		}
 	})
+
+	t.Run("docs_only_query_not_evicted_by_48_code_callers", func(t *testing.T) {
+		t.Parallel()
+		repo := makeImpactGitRepo(t, map[string]string{"pkg/core.go": "package pkg\nfunc Core() {}\n"})
+		st, _ := openImpactTestStore(t, repo)
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, 'pkg/core.go', 'oid-core', 'tracked')`, repo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO symbols(oid, name, kind, pkg, start_line, end_line, sig, exported) VALUES ('oid-core', 'Core', 'func', 'pkg', 2, 2, 'func Core()', 1)`); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 55; i++ {
+			p := fmt.Sprintf("a/caller_%02d.go", i)
+			oid := fmt.Sprintf("oid-c-%02d", i)
+			if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, ?, ?, 'tracked')`, repo, p, oid); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES (?, 'Use', 'pkg', 'Core', 'call', 'EXTRACTED', 1.0, 3)`, oid); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO files(project, path, oid, state) VALUES (?, 'zzz/api.md', 'oid-doc', 'tracked')`, repo); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.SQLDB.Exec(`INSERT INTO sym_refs(oid, from_sym, to_pkg, to_name, kind, confidence, weight, line) VALUES ('oid-doc', '<doc>', '', 'Core', 'doc_ref', 'EXTRACTED', 0.85, 1)`); err != nil {
+			t.Fatal(err)
+		}
+		edges, ok := impactQueryFileCtx(context.Background(), st.SQLDB, repo, "pkg/core.go", hookStopGapMinGitProb, true)
+		if !ok || len(edges.docs) == 0 || edges.docs[0] != "zzz/api.md" {
+			t.Fatalf("docsOnly query with 55 earlier code callers = (%+v, ok=%v), want zzz/api.md", edges, ok)
+		}
+	})
 }

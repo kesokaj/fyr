@@ -1,11 +1,13 @@
 package search
 
 import (
+	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/cochange"
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 const (
@@ -66,6 +68,19 @@ func appendAnyStrings(dst []any, vals []string) []any {
 }
 
 func (sc *scope) queryCombinedCoChangeRows(pathList []string, minSessionCount, minCoCommits int) ([]sessionCoChangeRow, []gitCoChangePairRow) {
+	q, args := sc.buildCombinedCoChangeQuery(pathList, minSessionCount, minCoCommits)
+	rows, err := sc.st.db.Query(q, args...)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return sc.querySessionCoActivityFallback(pathList, minSessionCount), nil
+		}
+		return nil, nil
+	}
+	defer rows.Close()
+	return scanCombinedCoChangeRows(rows)
+}
+
+func (sc *scope) buildCombinedCoChangeQuery(pathList []string, minSessionCount, minCoCommits int) (string, []any) {
 	ph := placeholders(len(pathList))
 	q := `SELECT 's', '', file_a, file_b, kind, count FROM co_activity` +
 		` WHERE count >= ? AND (file_a IN (` + ph + `) OR file_b IN (` + ph + `))` +
@@ -84,11 +99,10 @@ func (sc *scope) queryCombinedCoChangeRows(pathList []string, minSessionCount, m
 	q += ` AND (file_a IN (` + ph + `) OR file_b IN (` + ph + `))`
 	args = appendAnyStrings(args, pathList)
 	args = appendAnyStrings(args, pathList)
-	rows, err := sc.st.db.Query(q, args...)
-	if err != nil {
-		return nil, nil
-	}
-	defer rows.Close()
+	return q, args
+}
+
+func scanCombinedCoChangeRows(rows *sql.Rows) ([]sessionCoChangeRow, []gitCoChangePairRow) {
 	var coModified, otherSession []sessionCoChangeRow
 	var gitPairs []gitCoChangePairRow
 	for rows.Next() {
@@ -114,6 +128,36 @@ func (sc *scope) queryCombinedCoChangeRows(pathList []string, minSessionCount, m
 	return otherSession, gitPairs
 }
 
+func (sc *scope) querySessionCoActivityFallback(pathList []string, minSessionCount int) []sessionCoChangeRow {
+	ph := placeholders(len(pathList))
+	q := `SELECT file_a, file_b, kind, count FROM co_activity WHERE count >= ? AND (file_a IN (` + ph + `) OR file_b IN (` + ph + `))`
+	args := make([]any, 0, 1+2*len(pathList))
+	args = append(args, minSessionCount)
+	args = appendAnyStrings(args, pathList)
+	args = appendAnyStrings(args, pathList)
+	rows, err := sc.st.db.Query(q, args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var coModified, other []sessionCoChangeRow
+	for rows.Next() {
+		var r sessionCoChangeRow
+		if err := rows.Scan(&r.fileA, &r.fileB, &r.kind, &r.count); err != nil {
+			continue
+		}
+		if r.kind == "co_modified" {
+			coModified = append(coModified, r)
+		} else {
+			other = append(other, r)
+		}
+	}
+	if len(coModified) > 0 {
+		return coModified
+	}
+	return other
+}
+
 func buildSessionCoChangeHints(paths map[string]bool, rows []sessionCoChangeRow, limit int) []coChangeHintItem {
 	if len(rows) == 0 {
 		return nil
@@ -130,17 +174,24 @@ func buildSessionCoChangeHints(paths map[string]bool, rows []sessionCoChangeRow,
 		}
 		return rows[i].kind < rows[j].kind
 	})
-	if limit > 0 && len(rows) > limit {
-		rows = rows[:limit]
+	filtered := make([]sessionCoChangeRow, 0, len(rows))
+	for _, r := range rows {
+		if !isExcludedGraphCoChangePair(r.fileA, r.fileB) {
+			filtered = append(filtered, r)
+		}
 	}
-	out := make([]coChangeHintItem, len(rows))
-	for i, r := range rows {
-		out[i] = coChangeHintItem{
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	out := make([]coChangeHintItem, 0, len(filtered))
+	for _, r := range filtered {
+		fa, fb := printable(redact.Redact(r.fileA)), printable(redact.Redact(r.fileB))
+		out = append(out, coChangeHintItem{
 			key:        coChangeHintKey(paths, r.fileA, r.fileB),
-			text:       fmt.Sprintf("%s <-> %s (%s: %d)", r.fileA, r.fileB, r.kind, r.count),
+			text:       fmt.Sprintf("%s <-> %s (%s: %d)", fa, fb, printable(r.kind), r.count),
 			confidence: sessionCoActivityConfidence(r.kind, r.count),
 			count:      r.count,
-		}
+		})
 	}
 	return out
 }
@@ -204,26 +255,41 @@ func (sc *scope) buildGitCoChangeHints(paths map[string]bool, pairs []gitCoChang
 		}
 		return pairs[i].project < pairs[j].project
 	})
-	if limit > 0 && len(pairs) > limit {
-		pairs = pairs[:limit]
+	filtered := filterGitCoChangePairs(pairs, limit)
+	if len(filtered) == 0 {
+		return nil
 	}
-	fileCommits := sc.fetchGitCoChangeFileCommits(pairs)
+	fileCommits := sc.fetchGitCoChangeFileCommits(filtered)
 	var out []coChangeHintItem
-	for _, p := range pairs {
+	for _, p := range filtered {
 		commitsA := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileA}]
 		commitsB := fileCommits[gitCoChangeFileKey{project: p.project, file: p.fileB}]
 		prob := targetDirectionalProb(paths, p.fileA, p.fileB, p.coCommits, commitsA, commitsB)
 		if prob < minProb {
 			continue
 		}
+		fa, fb := printable(redact.Redact(p.fileA)), printable(redact.Redact(p.fileB))
 		out = append(out, coChangeHintItem{
 			key:        coChangeHintKey(paths, p.fileA, p.fileB),
-			text:       fmt.Sprintf("%s <-> %s (git_cochange: %d, p=%.2f)", p.fileA, p.fileB, p.coCommits, prob),
+			text:       fmt.Sprintf("%s <-> %s (git_cochange: %d, p=%.2f)", fa, fb, p.coCommits, prob),
 			confidence: prob,
 			count:      p.coCommits,
 		})
 	}
 	return out
+}
+
+func filterGitCoChangePairs(pairs []gitCoChangePairRow, limit int) []gitCoChangePairRow {
+	filtered := make([]gitCoChangePairRow, 0, len(pairs))
+	for _, p := range pairs {
+		if !isExcludedGraphCoChangePair(p.fileA, p.fileB) {
+			filtered = append(filtered, p)
+		}
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[:limit]
+	}
+	return filtered
 }
 
 func boundedSortedHintPaths(paths map[string]bool) []string {

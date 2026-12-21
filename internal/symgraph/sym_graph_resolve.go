@@ -2,7 +2,6 @@ package symgraph
 
 import (
 	"database/sql"
-	"sort"
 	"strings"
 )
 
@@ -482,29 +481,6 @@ func (g *Graph) resolveVirtualSymIdxs(r RawSymRef, fallbackFirst bool) []int {
 		return []int{fileIdxs[0]}
 	}
 	return nil
-}
-
-// BoundaryNeighbors returns all 1-hop contract neighbor edges touching filePath.
-func (g *Graph) BoundaryNeighbors(filePath string) []BoundaryEdge {
-	var out []BoundaryEdge
-	for _, e := range g.BoundaryEdges {
-		if e.FromPath == filePath || e.ToPath == filePath {
-			out = append(out, e)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Weight != out[j].Weight {
-			return out[i].Weight > out[j].Weight
-		}
-		if pi, pj := boundaryPeerPath(out[i], filePath), boundaryPeerPath(out[j], filePath); pi != pj {
-			return pi < pj
-		}
-		if out[i].NodeKind != out[j].NodeKind {
-			return out[i].NodeKind < out[j].NodeKind
-		}
-		return out[i].NodeName < out[j].NodeName
-	})
-	return out
 }
 
 func boundaryPeerPath(e BoundaryEdge, self string) string {

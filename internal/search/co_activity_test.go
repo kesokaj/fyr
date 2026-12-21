@@ -853,3 +853,36 @@ func TestImpactSentinelGC(t *testing.T) {
 		}
 	}
 }
+
+func TestCoChangeHintsFilterSanitizeAndPreV17Fallback(t *testing.T) {
+	t.Parallel()
+	st, err := openStore(filepath.Join(t.TempDir(), "search.db"), io.Discard)
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+	sc := &scope{st: st, projects: []string{"/repo"}}
+
+	// Excluded/secret pairs must not evict valid hints ranked behind them, and control chars are sanitized.
+	sessRows := []sessionCoChangeRow{
+		{fileA: "api/a.go", fileB: ".env", kind: "co_modified", count: 99},
+		{fileA: "api/a.go", fileB: "credentials.json", kind: "co_modified", count: 88},
+		{fileA: "api/a.go", fileB: "docs/api\x1b[31m.md", kind: "co_modified", count: 5},
+	}
+	gotSess := buildSessionCoChangeHints(map[string]bool{"api/a.go": true}, sessRows, 1)
+	if len(gotSess) != 1 || strings.Contains(gotSess[0].text, ".env") || strings.Contains(gotSess[0].text, "credentials.json") || strings.Contains(gotSess[0].text, "\x1b") {
+		t.Fatalf("buildSessionCoChangeHints = %+v, want 1 sanitized non-excluded hint", gotSess)
+	}
+
+	// Pre-v17 read-only DB lacking git_cochange table still returns session co_activity hints.
+	if _, err := st.db.Exec(`INSERT INTO co_activity(file_a, file_b, kind, count, updated_at) VALUES ('api/a.go', 'docs/a.md', 'co_modified', 4, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`DROP TABLE git_cochange`); err != nil {
+		t.Fatal(err)
+	}
+	sRows, gRows := sc.queryCombinedCoChangeRows([]string{"api/a.go"}, 3, 3)
+	if len(sRows) != 1 || sRows[0].fileB != "docs/a.md" || len(gRows) != 0 {
+		t.Fatalf("pre-v17 fallback = (session=%+v, git=%+v), want 1 session hint and 0 git rows", sRows, gRows)
+	}
+}

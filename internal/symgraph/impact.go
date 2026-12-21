@@ -303,6 +303,9 @@ func (tr *impactTraversal) stepSymbolEdge(cur impactStep, e Edge, nextConf float
 		return
 	}
 	caller := tr.g.Syms[e.FromIdx]
+	if isExcludedImpactPeer(caller.Path, tr.cfg.ExcludePath) {
+		return
+	}
 	tr.recordItem(caller.Path, caller.QualName(), via, e.Kind == KindDocRef, nextConf, nextHops)
 	if nextConf > tr.bestSym[e.FromIdx]+1e-9 && !isImpactDocPath(caller.Path) {
 		tr.bestSym[e.FromIdx] = nextConf
@@ -354,7 +357,7 @@ func (tr *impactTraversal) expandFileImports(cur impactStep) {
 }
 
 func (tr *impactTraversal) enqueueFile(p string, conf float64, hops int) {
-	if p == "" || isImpactDocPath(p) || conf <= tr.bestFile[p]+1e-9 {
+	if p == "" || isImpactDocPath(p) || isExcludedImpactPeer(p, tr.cfg.ExcludePath) || conf <= tr.bestFile[p]+1e-9 {
 		return
 	}
 	tr.bestFile[p] = conf
@@ -362,6 +365,9 @@ func (tr *impactTraversal) enqueueFile(p string, conf float64, hops int) {
 }
 
 func (tr *impactTraversal) enqueueFileSyms(filePath, preferredSym string, conf float64, hops int) {
+	if isExcludedImpactPeer(filePath, tr.cfg.ExcludePath) {
+		return
+	}
 	for _, idx := range tr.g.ByPath[filePath] {
 		if tr.seedSyms[idx] || conf <= tr.bestSym[idx]+1e-9 {
 			continue
@@ -382,6 +388,9 @@ func impactSymMatchesPreferred(s RankedSymbol, preferred string) bool {
 }
 
 func (tr *impactTraversal) recordItem(filePath, sym, via string, isDocEdge bool, conf float64, hops int) {
+	if isExcludedImpactPeer(filePath, tr.cfg.ExcludePath) {
+		return
+	}
 	item := ImpactItem{
 		Path:       filePath,
 		Symbol:     cleanImpactSymbol(sym),
@@ -431,10 +440,8 @@ func impactEdgeWeight(w float64, kind string) float64 {
 
 func impactViaForEdge(e Edge, toPath string, boundaryBy map[string][]BoundaryEdge) string {
 	if e.Kind == KindBoundaryRef || e.Kind == KindDocRef {
-		for _, be := range boundaryBy[toPath] {
-			if be.FromPath == e.FromPath && be.EdgeKind == e.Kind {
-				return be.NodeKind + ":" + be.NodeName
-			}
+		if via := matchBoundaryEdgeVia(boundaryBy[toPath], e, toPath); via != "" {
+			return via
 		}
 	}
 	if e.Kind == "" {

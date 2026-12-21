@@ -6,10 +6,10 @@ import (
 	"database/sql"
 	"fmt"
 	"io"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kesokaj/fyr/internal/cochange"
 )
@@ -27,7 +27,7 @@ func (sc *Scope) resolveImpactInputTargets(o ImpactOptions) ([]string, bool, err
 		return out, false, nil
 	}
 	if strings.TrimSpace(o.DiffBase) != "" {
-		files, err := sc.resolveGitDiffTargets(o.DiffBase)
+		files, err := sc.resolveGitDiffTargets(o.DiffBase, o.ExcludePath)
 		return files, true, err
 	}
 	if t := strings.TrimSpace(o.Target); t != "" {
@@ -36,9 +36,9 @@ func (sc *Scope) resolveImpactInputTargets(o ImpactOptions) ([]string, bool, err
 	return nil, false, fmt.Errorf("search: impact requires a target or --impact-diff base")
 }
 
-func (sc *Scope) resolveGitDiffTargets(base string) ([]string, error) {
+func (sc *Scope) resolveGitDiffTargets(base string, excludeFn func(string) bool) ([]string, error) {
 	base = strings.TrimSpace(base)
-	if base == "" || strings.HasPrefix(base, "-") || strings.ContainsRune(base, 0) {
+	if !isValidImpactDiffBase(base) {
 		return nil, fmt.Errorf("search: invalid --impact-diff ref %q", base)
 	}
 	if sc == nil || len(sc.Projects) == 0 || sc.Projects[0] == "" {
@@ -48,34 +48,62 @@ func (sc *Scope) resolveGitDiffTargets(base string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return sc.parseNULDiffPaths(raw), nil
+	return sc.parseNULDiffPaths(raw, excludeFn), nil
+}
+
+func isValidImpactDiffBase(base string) bool {
+	if base == "" || strings.HasPrefix(base, "-") || strings.Contains(base, "..") {
+		return false
+	}
+	for _, r := range base {
+		if r < 0x20 || r == 0x7f || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
 }
 
 func runGitDiffNameOnly(root, base string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), impactGitTimeout)
 	defer cancel()
 	if base == "HEAD" {
-		raw, err := exec.CommandContext(ctx, "git", "-C", root, "diff", "--name-only", "-z", "HEAD", "--").Output()
+		diffCmd, err := cochange.IsolatedGitCommand(ctx, root, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--end-of-options", "HEAD", "--")
 		if err != nil {
 			return nil, fmt.Errorf("search: git diff HEAD failed: %w", err)
 		}
-		untracked, err := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--others", "--exclude-standard", "-z").Output()
+		raw, err := diffCmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("search: git diff HEAD failed: %w", err)
+		}
+		lsCmd, err := cochange.IsolatedGitCommand(ctx, root, "ls-files", "--others", "--exclude-standard", "-z")
+		if err != nil {
+			return nil, fmt.Errorf("search: git ls-files failed: %w", err)
+		}
+		untracked, err := lsCmd.Output()
 		if err != nil {
 			return nil, fmt.Errorf("search: git ls-files failed: %w", err)
 		}
 		return append(raw, untracked...), nil
 	}
-	if err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}").Run(); err != nil {
+	revCmd, err := cochange.IsolatedGitCommand(ctx, root, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
+	if err != nil {
 		return nil, fmt.Errorf("search: unknown --impact-diff ref %q", base)
 	}
-	raw, err := exec.CommandContext(ctx, "git", "-C", root, "diff", "--name-only", "-z", base+"..HEAD", "--").Output()
+	if err := revCmd.Run(); err != nil {
+		return nil, fmt.Errorf("search: unknown --impact-diff ref %q", base)
+	}
+	diffCmd, err := cochange.IsolatedGitCommand(ctx, root, "diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--end-of-options", base+"..HEAD", "--")
+	if err != nil {
+		return nil, fmt.Errorf("search: git diff %s..HEAD failed: %w", base, err)
+	}
+	raw, err := diffCmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("search: git diff %s..HEAD failed: %w", base, err)
 	}
 	return raw, nil
 }
 
-func (sc *Scope) parseNULDiffPaths(raw []byte) []string {
+func (sc *Scope) parseNULDiffPaths(raw []byte, excludeFn func(string) bool) []string {
 	seen := map[string]bool{}
 	var files []string
 	for _, part := range bytes.Split(raw, []byte{0}) {
@@ -83,7 +111,7 @@ func (sc *Scope) parseNULDiffPaths(raw []byte) []string {
 			continue
 		}
 		p := sc.NormalizePath(string(part))
-		if p != "" && !IsExcludedASTPath(p) && !seen[p] {
+		if p != "" && !isExcludedImpactPeer(p, excludeFn) && !seen[p] {
 			seen[p] = true
 			files = append(files, p)
 		}
@@ -370,7 +398,7 @@ func LoadBoundaryEdgesDB(db *sql.DB, projects []string) ([]BoundaryEdge, error) 
 		if err := rows.Scan(&r.Path, &r.OID, &r.FromSym, &r.ToPkg, &r.ToName, &r.Kind, &r.Confidence, &r.Weight, &r.Line); err != nil {
 			return nil, err
 		}
-		if !IsExcludedASTPath(r.Path) {
+		if !IsExcludedASTPath(r.Path) && !isSecretEnvFile(r.Path) {
 			refs = append(refs, r)
 		}
 	}
@@ -380,4 +408,21 @@ func LoadBoundaryEdgesDB(db *sql.DB, projects []string) ([]BoundaryEdge, error) 
 	g := NewGraphWithMeta(nil, nil, nil)
 	g.linkVirtualBoundaryRefs(refs)
 	return g.BoundaryEdges, nil
+}
+
+func matchBoundaryEdgeVia(edges []BoundaryEdge, e Edge, toPath string) string {
+	var fallback string
+	for _, be := range edges {
+		if be.ToPath != toPath || be.FromPath != e.FromPath || be.EdgeKind != e.Kind {
+			continue
+		}
+		label := be.NodeKind + ":" + be.NodeName
+		if be.FromLine == e.Line {
+			return label
+		}
+		if fallback == "" {
+			fallback = label
+		}
+	}
+	return fallback
 }

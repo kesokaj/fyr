@@ -324,7 +324,7 @@ func impactQueryBoundaryPeers(ctx context.Context, db *sql.DB, projs []string, o
 
 func impactLoadFileBoundaryRefs(ctx context.Context, db *sql.DB, oid string) ([]impactBoundaryRef, bool) {
 	rows, err := db.QueryContext(ctx,
-		`SELECT DISTINCT to_pkg, to_name, kind FROM sym_refs WHERE oid = ? AND to_pkg IN ('route', 'env', 'table') AND kind IN ('boundary_def', 'boundary_ref', 'doc_ref') LIMIT 32`, oid)
+		`SELECT DISTINCT to_pkg, to_name, kind FROM sym_refs WHERE oid = ? AND to_pkg IN ('route', 'env', 'table') AND kind IN ('boundary_def', 'boundary_ref', 'doc_ref') ORDER BY to_pkg, to_name, kind LIMIT 32`, oid)
 	if err != nil {
 		return nil, impactIsMissingTableErr(err)
 	}
@@ -416,8 +416,11 @@ func impactQuerySymbolCallers(ctx context.Context, db *sql.DB, projs []string, o
 	}
 	q := `SELECT DISTINCT f.path, r.to_pkg, r.to_name, r.kind FROM sym_refs r JOIN files f ON f.oid = r.oid WHERE f.project IN (` +
 		impactInPlaceholders(len(projs)) + `) AND f.path != ? AND r.to_name IN (` +
-		impactInPlaceholders(len(names)) + `) AND r.to_pkg NOT IN ('route', 'env', 'table') AND r.kind NOT IN ('import', 'boundary_def', 'boundary_ref') ORDER BY f.path LIMIT 48`
-	rows, err := db.QueryContext(ctx, q, args...)
+		impactInPlaceholders(len(names)) + `) AND r.to_pkg NOT IN ('route', 'env', 'table') AND r.kind NOT IN ('import', 'boundary_def', 'boundary_ref')`
+	if docsOnly {
+		q += ` AND (r.kind = 'doc_ref' OR LOWER(f.path) LIKE '%.md' OR LOWER(f.path) LIKE '%.mdx' OR LOWER(f.path) LIKE '%.yaml' OR LOWER(f.path) LIKE '%.yml' OR LOWER(f.path) LIKE '%.json')`
+	}
+	rows, err := db.QueryContext(ctx, q+` ORDER BY f.path LIMIT 48`, args...)
 	if err != nil {
 		return impactIsMissingTableErr(err)
 	}
@@ -441,9 +444,7 @@ func impactScanSymbolCallers(rows *sql.Rows, defs map[string]impactSymDef, relPk
 }
 
 func impactLoadFileSymbols(ctx context.Context, db *sql.DB, oid string) (map[string]impactSymDef, bool) {
-	rows, err := db.QueryContext(ctx,
-		`SELECT name, pkg, exported FROM symbols WHERE oid = ? AND kind != 'heading' ORDER BY exported DESC, start_line LIMIT ?`,
-		oid, hookImpactMaxSymbolsQuery)
+	rows, err := db.QueryContext(ctx, `SELECT name, pkg, exported FROM symbols WHERE oid = ? AND kind != 'heading' ORDER BY exported DESC, start_line LIMIT ?`, oid, hookImpactMaxSymbolsQuery)
 	if err != nil {
 		return nil, impactIsMissingTableErr(err)
 	}
@@ -477,7 +478,7 @@ func impactSymRefMatchesDef(def impactSymDef, relPkgDir, peerPath, toPkg, kind s
 
 func impactQueryGitCoChange(ctx context.Context, db *sql.DB, projs []string, rel string, minProb float64) ([]impactCoChange, bool) {
 	q := `SELECT c.file_a, c.file_b, c.co_commits, f.commits FROM git_cochange c JOIN git_cochange_files f ON f.project = c.project AND f.file = ? WHERE c.project IN (` +
-		impactInPlaceholders(len(projs)) + `) AND c.co_commits >= ? AND f.commits >= ? AND (c.file_a = ? OR c.file_b = ?) ORDER BY c.co_commits DESC LIMIT 16`
+		impactInPlaceholders(len(projs)) + `) AND c.co_commits >= ? AND f.commits >= ? AND (c.file_a = ? OR c.file_b = ?) ORDER BY c.co_commits DESC, c.file_a, c.file_b LIMIT 16`
 	args := append([]any{rel}, impactProjArgs(projs, cochange.MinCoCommits, cochange.MinCoCommits, rel, rel)...)
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {

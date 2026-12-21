@@ -289,17 +289,6 @@ func clampHookReadOnlyBusyMS(busyTimeoutMS int) int {
 	return busyTimeoutMS
 }
 
-// OpenReadOnlyBounded opens an existing brain.db read-only with busy_timeout
-// capped at HookReadOnlyBusyTimeoutMS (<= 30 ms) and zero 10s openWait retry
-// loop (ADR-030). Missing databases return os.ErrNotExist.
-func OpenReadOnlyBounded(home string, busyTimeoutMS int) (*sql.DB, int, error) {
-	s, ver, err := openStoreReadOnlyBounded(home, busyTimeoutMS)
-	if err != nil {
-		return nil, 0, err
-	}
-	return s.db, ver, nil
-}
-
 func openStoreReadOnlyBounded(home string, busyTimeoutMS int) (*store, int, error) {
 	if strings.TrimSpace(home) == "" {
 		return nil, 0, refuse("brain: home directory is required")

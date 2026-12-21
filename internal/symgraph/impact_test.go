@@ -326,4 +326,35 @@ func TestASTImpactExactPathNoSuffixCollisionAndSecretFilter(t *testing.T) {
 	if len(resDiff.GitCoChange) != 1 || resDiff.GitCoChange[0].Path != "docs/root-auth.md" {
 		t.Fatalf("diff git_cochange = %+v, want only docs/root-auth.md", resDiff.GitCoChange)
 	}
+
+	// Untrusted core.fsmonitor must not execute and ExcludePath must filter --impact-diff targets.
+	marker := filepath.Join(t.TempDir(), "fsmonitor-impact")
+	runGit("config", "core.fsmonitor", "touch "+marker)
+	if err := os.WriteFile(filepath.Join(repo, "credentials.json"), []byte(`{"token":"x"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resFiltered, err := sc.ComputeImpact(ImpactOptions{
+		DiffBase:    "HEAD",
+		ExcludePath: func(p string) bool { return strings.Contains(p, "credentials") },
+	})
+	if err != nil {
+		t.Fatalf("ComputeImpact filtered diff: %v", err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("ComputeImpact --impact-diff executed repo-local core.fsmonitor hook")
+	}
+	for _, tgt := range resFiltered.Targets {
+		if strings.Contains(tgt, "credentials") {
+			t.Fatalf("ExcludePath failed to filter diff target %q", tgt)
+		}
+	}
+	// Multi-route file pair: GET and POST from same file keep distinct Via labels by FromLine.
+	be := []BoundaryEdge{
+		{FromPath: "web/c.ts", ToPath: "api/u.go", EdgeKind: KindBoundaryRef, NodeKind: "route", NodeName: "GET:/v1/u", FromLine: 5},
+		{FromPath: "web/c.ts", ToPath: "api/u.go", EdgeKind: KindBoundaryRef, NodeKind: "route", NodeName: "POST:/v1/u", FromLine: 12},
+	}
+	byPath := indexBoundaryEdgesByPath(be)
+	if got := impactViaForEdge(Edge{FromPath: "web/c.ts", Kind: KindBoundaryRef, Line: 12}, "api/u.go", byPath); got != "route:POST:/v1/u" {
+		t.Fatalf("impactViaForEdge line 12 = %q, want route:POST:/v1/u", got)
+	}
 }

@@ -452,13 +452,16 @@ func TestBoundaryDocs(t *testing.T) {
 			{"migrations/1.sql", "api/users.go", "table", "users", 0.90},
 		} {
 			found := false
-			for _, e := range g.BoundaryNeighbors(c.file) {
+			for _, e := range g.BoundaryEdges {
+				if e.FromPath != c.file && e.ToPath != c.file {
+					continue
+				}
 				if boundaryPeerPath(e, c.file) == c.peer && e.NodeKind == c.kind && e.NodeName == c.name && math.Abs(e.Weight-c.w) < 1e-9 {
 					found = true
 				}
 			}
 			if !found {
-				t.Errorf("missing neighbor %s <-> %s (%s:%s %.2f); got %+v", c.file, c.peer, c.kind, c.name, c.w, g.BoundaryNeighbors(c.file))
+				t.Errorf("missing neighbor %s <-> %s (%s:%s %.2f); got %+v", c.file, c.peer, c.kind, c.name, c.w, g.BoundaryEdges)
 			}
 		}
 
@@ -475,7 +478,10 @@ func TestBoundaryDocs(t *testing.T) {
 			t.Fatal(err)
 		}
 		foundClient, foundOpenAPI := false, false
-		for _, e := range gNoDocs.BoundaryNeighbors("api/users.go") {
+		for _, e := range gNoDocs.BoundaryEdges {
+			if e.FromPath != "api/users.go" && e.ToPath != "api/users.go" {
+				continue
+			}
 			peer := boundaryPeerPath(e, "api/users.go")
 			foundClient = foundClient || peer == "web/client.ts"
 			foundOpenAPI = foundOpenAPI || peer == "api/openapi.yaml"

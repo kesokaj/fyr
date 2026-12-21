@@ -35,7 +35,7 @@ func (a storeLedgerAdapter) Close() { _ = a.close() }
 func ledgerHooks() readledger.Hooks {
 	return readledger.Hooks{
 		OpenSessionStore: func(sessionDir, home string) (readledger.DBStore, string, error) {
-			st, root, err := openSessionLedgerStore(sessionDir, home)
+			st, root, err := openSessionLedgerStoreBounded(sessionDir, home)
 			if err != nil {
 				return nil, "", err
 			}
@@ -65,7 +65,7 @@ func RegisterCapsulePivots(dir, conversationID string, turnNum int, pivots []Cap
 }
 
 // RegisterCapsulePivotsWithHome records Hop-0/Hop-1 capsule ranges in read_ledger,
-// routing through openSessionLedgerStore so auto-ignore and globalDB fallback apply.
+// routing through openSessionLedgerStoreBounded so auto-ignore and globalDB fallback apply.
 func RegisterCapsulePivotsWithHome(dir, home, conversationID string, turnNum int, pivots []CapsulePivot) error {
 	return readledger.RegisterCapsulePivots(ledgerHooks(), dir, home, conversationID, turnNum, pivots)
 }
@@ -115,13 +115,13 @@ func openLedgerStoreWithOpener(dir string, opener func(string) (*store, error)) 
 	return st, root, err
 }
 
-func openSessionLedgerStore(sessionDir, home string) (*store, string, error) {
-	st, root, err := openLedgerStore(sessionDir)
+func openSessionLedgerStoreBounded(sessionDir, home string) (*store, string, error) {
+	st, root, err := openLedgerStoreBounded(sessionDir)
 	if err == nil {
 		return st, root, nil
 	}
 	if errors.Is(err, errNotIgnored) && ensureExistingCheckoutIgnored(sessionDir) {
-		st, root, err = openLedgerStore(sessionDir)
+		st, root, err = openLedgerStoreBounded(sessionDir)
 		if err == nil {
 			return st, root, nil
 		}
@@ -134,7 +134,7 @@ func openSessionLedgerStore(sessionDir, home string) (*store, string, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o700); err != nil {
 		return nil, "", err
 	}
-	st, err = openStore(dbPath, io.Discard)
+	st, err = openStoreBoundedCtx(context.Background(), dbPath)
 	return st, "", err
 }
 

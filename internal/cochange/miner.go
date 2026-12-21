@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"sort"
 	"strconv"
@@ -198,7 +197,11 @@ func readCoChangeRefFile(base, rel string) (string, bool) {
 }
 
 func checkCoChangeRepoStatus(ctx context.Context, repoRoot string) (shallow, okRepo bool, err error) {
-	out, runErr := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--is-shallow-repository").Output()
+	cmd, err := IsolatedGitCommand(ctx, repoRoot, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return false, false, err
+	}
+	out, runErr := cmd.Output()
 	if ctx.Err() != nil {
 		return false, false, ctx.Err()
 	}
@@ -209,7 +212,11 @@ func checkCoChangeRepoStatus(ctx context.Context, repoRoot string) (shallow, okR
 }
 
 func resolveCoChangeHead(ctx context.Context, repoRoot string) (head string, ok bool, err error) {
-	out, runErr := exec.CommandContext(ctx, "git", "-C", repoRoot, "rev-parse", "--verify", "HEAD").Output()
+	cmd, err := IsolatedGitCommand(ctx, repoRoot, "rev-parse", "--verify", "--end-of-options", "HEAD")
+	if err != nil {
+		return "", false, err
+	}
+	out, runErr := cmd.Output()
 	if ctx.Err() != nil {
 		return "", false, ctx.Err()
 	}
@@ -217,14 +224,21 @@ func resolveCoChangeHead(ctx context.Context, repoRoot string) (head string, ok 
 		return "", false, nil
 	}
 	head = strings.TrimSpace(string(out))
-	return head, head != "", nil
+	if !isCoChangeHexSHA(head) {
+		return "", false, nil
+	}
+	return head, true, nil
 }
 
 func shouldResetCoChangeHistory(ctx context.Context, repoRoot, lastSHA, head string) (bool, error) {
-	if lastSHA == "" || !isCoChangeHexSHA(lastSHA) {
+	if lastSHA == "" || !isCoChangeHexSHA(lastSHA) || !isCoChangeHexSHA(head) {
 		return true, nil
 	}
-	err := exec.CommandContext(ctx, "git", "-C", repoRoot, "merge-base", "--is-ancestor", lastSHA, head).Run()
+	cmd, err := IsolatedGitCommand(ctx, repoRoot, "merge-base", "--is-ancestor", "--end-of-options", lastSHA, head)
+	if err != nil {
+		return false, err
+	}
+	err = cmd.Run()
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
@@ -247,19 +261,25 @@ func isCoChangeHexSHA(s string) bool {
 func streamCoChangeLog(ctx context.Context, repoRoot, revRange string, maxCommits int) (*coChangeAcc, int, error) {
 	cmdCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cmd := exec.CommandContext(
+	cmd, err := IsolatedGitCommand(
 		cmdCtx,
-		"git", "-C", repoRoot,
+		repoRoot,
 		"-c", "core.quotepath=false",
 		"log",
 		"-z",
 		"--no-merges",
+		"--no-ext-diff",
+		"--no-textconv",
 		fmt.Sprintf("--max-count=%d", maxCommits),
 		"--name-only",
 		"--format=%x00COMMIT:%ct%x00",
+		"--end-of-options",
 		revRange,
 		"--",
 	)
+	if err != nil {
+		return nil, 0, err
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, 0, fmt.Errorf("cochange: stdout pipe: %w", err)
@@ -399,6 +419,11 @@ func parseCoChangeLogStream(r io.Reader) (*coChangeAcc, int, error) {
 }
 
 func normalizeCoChangePath(raw string) string {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < 0x20 || raw[i] == 0x7f {
+			return ""
+		}
+	}
 	s := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
 	if s == "" {
 		return ""

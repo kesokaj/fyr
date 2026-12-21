@@ -521,4 +521,39 @@ func TestReadHeadSHAFastValidationAndSymlinkRefusal(t *testing.T) {
 			t.Errorf("ReadHeadSHAFast(symlink HEAD) = %q, want empty", got)
 		}
 	})
+
+	t.Run("isolated_git_blocks_fsmonitor_and_control_paths", func(t *testing.T) {
+		t.Parallel()
+		repo := t.TempDir()
+		gitRun(t, repo, "init", "-q")
+		marker := filepath.Join(t.TempDir(), "fsmonitor-ran")
+		writeTestFile(t, repo, "a.go", "package a\n")
+		writeTestFile(t, repo, "b.go", "package b\n")
+		commitWithTime(t, repo, 1700001000, "init")
+		gitRun(t, repo, "config", "core.fsmonitor", "touch "+marker)
+		gitRun(t, repo, "config", "filter.evil.clean", "touch "+marker+".filter")
+		gitRun(t, repo, "config", "filter.evil.required", "true")
+		if _, err := MineIncremental(context.Background(), repo, ""); err != nil {
+			t.Fatalf("MineIncremental: %v", err)
+		}
+		if _, err := os.Stat(marker); err == nil {
+			t.Fatalf("MineIncremental executed repo-local core.fsmonitor hook")
+		}
+		if _, err := os.Stat(marker + ".filter"); err == nil {
+			t.Fatalf("MineIncremental executed repo-local filter.evil.clean hook")
+		}
+		cmd, err := IsolatedGitCommand(context.Background(), repo, "status")
+		if err != nil {
+			t.Fatalf("IsolatedGitCommand with filter: %v", err)
+		}
+		joined := strings.Join(cmd.Args, " ")
+		if !strings.Contains(joined, "filter.evil.clean=") || !strings.Contains(joined, "filter.evil.required=false") || !strings.Contains(joined, "diff.external=") {
+			t.Fatalf("IsolatedGitCommand missing filter/diff.external neutralization: %v", cmd.Args)
+		}
+		for _, bad := range []string{"foo\nbar.go", "foo\x1b[31m.go", "foo\rbar.go"} {
+			if got := normalizeCoChangePath(bad); got != "" {
+				t.Errorf("normalizeCoChangePath(%q) = %q, want empty", bad, got)
+			}
+		}
+	})
 }

@@ -2174,6 +2174,7 @@ func TestStopIndexSpawn(t *testing.T) {
 
 	mock := &stopStampMockDB{
 		readRows: map[string][][3]any{
+			"default":          {{filepath.Join(dir, "docs", "api.md"), int64(-1), ""}},
 			"conv-write-go":    {{filepath.Join(dir, "main.go"), int64(-1), ""}},
 			"conv-write-nongo": {{filepath.Join(dir, "docs", "api.md"), int64(-1), ""}},
 			"conv-write-pend":  {{filepath.Join(dir, "openapi.yaml"), int64(readledger.PendingLine), ""}},
@@ -2200,6 +2201,7 @@ func TestStopIndexSpawn(t *testing.T) {
 		in        HookInput
 		wantCalls int
 	}{
+		{"empty_conv_id_uses_default", HookInput{ConversationID: ""}, 1},
 		{"go_write_spawns", HookInput{ConversationID: "conv-write-go"}, 1},
 		{"non_go_write_spawns", HookInput{ConversationID: "conv-write-nongo"}, 1},
 		{"pending_non_go_write_spawns", HookInput{ConversationID: "conv-write-pend"}, 1},

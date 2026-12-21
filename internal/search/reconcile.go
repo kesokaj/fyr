@@ -525,11 +525,20 @@ func (s *store) refreshGitCoChange(ctx context.Context, project, dir string, now
 		return
 	}
 	_ = s.withImmediateTxCtx(ctx, func() error {
-		return s.applyCoChangeDeltaLocked(ctx, project, delta, now)
+		return s.applyCoChangeDeltaLocked(ctx, project, lastSHA, delta, now)
 	})
 }
 
-func (s *store) applyCoChangeDeltaLocked(ctx context.Context, project string, delta cochange.Delta, now int64) error {
+func (s *store) applyCoChangeDeltaLocked(ctx context.Context, project, expectedLastSHA string, delta cochange.Delta, now int64) error {
+	if !delta.Reset {
+		var curSHA string
+		if err := s.db.QueryRowContext(ctx, `SELECT last_sha FROM git_cochange_state WHERE project = ?`, project).Scan(&curSHA); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if curSHA != expectedLastSHA {
+			return nil
+		}
+	}
 	if delta.Reset {
 		for _, tbl := range []string{"git_cochange_files", "git_cochange"} {
 			if _, err := s.db.ExecContext(ctx, `DELETE FROM `+tbl+` WHERE project = ?`, project); err != nil {

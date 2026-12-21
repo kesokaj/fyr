@@ -306,6 +306,9 @@ func openExistingTurnStoreCtx(ctx context.Context, home, path string) (*store, i
 		}
 	}
 	if walNonEmpty {
+		if bounded && sqliteutil.IsBusy(err) {
+			return nil, 0, err
+		}
 		return openTurnStoreFallback(home, path, bounded)
 	}
 	return nil, 0, err

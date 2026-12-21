@@ -91,10 +91,7 @@ func triggerStopIndex(ctx context.Context, d Deps, o Options, dir string, in Hoo
 	if !ok || HooksDisabled(root) || trail.CheckScratchNoSymlinks(root) != nil {
 		return
 	}
-	convID := strings.TrimSpace(in.ConversationID)
-	if convID == "" {
-		convID = "_default"
-	}
+	convID := readledger.NormalizeConvID(in.ConversationID)
 	if !sessionHasAnyWriteRow(ctx, d, root, convID) {
 		return
 	}

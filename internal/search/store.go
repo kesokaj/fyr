@@ -86,6 +86,7 @@ CREATE TABLE git_cochange_state(project TEXT PRIMARY KEY, last_sha TEXT NOT NULL
 type store struct {
 	db             *sql.DB
 	path           string
+	hookBounded    bool
 	ftsTurnCacheMu sync.Mutex
 	ftsTurnCache   map[string][]ftsChunkHit
 }
@@ -151,6 +152,7 @@ func openStoreBoundedCtx(ctx context.Context, path string) (*store, error) {
 	}
 	s, err := tryOpenSearchWithBusyMS(ctx, path, busyMS)
 	if err == nil {
+		s.hookBounded = true
 		return s, nil
 	}
 	var stale staleSchemaError
@@ -170,6 +172,7 @@ func openStoreBoundedCtx(ctx context.Context, path string) (*store, error) {
 		}
 		return nil, fmt.Errorf("search: %s: %w", path, err)
 	}
+	s.hookBounded = true
 	return s, nil
 }
 
@@ -502,6 +505,10 @@ func (s *store) withImmediateTxCtx(ctx context.Context, fn func() error) error {
 }
 
 func (s *store) beginImmediateRetryCtx(ctx context.Context) error {
+	if s.hookBounded {
+		_, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`)
+		return err
+	}
 	return retryBusyUntilCtx(ctx, 25*time.Millisecond, func() (bool, error) {
 		_, err := s.db.ExecContext(ctx, `BEGIN IMMEDIATE`)
 		return isBusy(err), err

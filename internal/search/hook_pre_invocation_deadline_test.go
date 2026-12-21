@@ -950,8 +950,8 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PreInvocation under held write lock err = %v", err)
 		}
-		if elapsed > 200*time.Millisecond {
-			t.Fatalf("PreInvocation took %v under held BEGIN IMMEDIATE lock, want bounded degradation", elapsed)
+		if elapsed >= testDeadline {
+			t.Fatalf("PreInvocation took %v under held BEGIN IMMEDIATE lock, want < %v bounded degradation", elapsed, testDeadline)
 		}
 		var resp PreInvocationOutput
 		if err := json.Unmarshal(out.Bytes(), &resp); err != nil {
@@ -995,8 +995,18 @@ func TestHookBoundedSQLiteLockDegradation(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PreToolUse under held write lock err = %v", err)
 		}
-		if elapsed > 200*time.Millisecond {
-			t.Fatalf("PreToolUse took %v under held BEGIN IMMEDIATE lock, want bounded degradation", elapsed)
+		if elapsed >= testDeadline {
+			t.Fatalf("PreToolUse took %v under held BEGIN IMMEDIATE lock, want < %v bounded degradation", elapsed, testDeadline)
+		}
+		// Symlinked search.db must be refused by openSliceReadOnlyStore.
+		symDir := t.TempDir()
+		symDB := filepath.Join(symDir, "search.db")
+		if err := os.Symlink(projectDB(dir), symDB); err != nil {
+			t.Fatal(err)
+		}
+		if st := openSliceReadOnlyStore(symDB); st != nil {
+			_ = st.close()
+			t.Fatalf("openSliceReadOnlyStore unexpectedly opened symlinked DB")
 		}
 		var dec HookDecisionOutput
 		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
