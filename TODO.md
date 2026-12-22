@@ -8,10 +8,6 @@
 
 ## Now
 
-- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Phase 5B: Coordinator closing (full verify, bundled review/security, closeout & handoff)
-  - [ ] Run solo-CPU `go run ./cmd/fyr verify --home .agents/scratch/verify-root-docs-v2-home`, dispatch bundled `reviewer` (`--code --docs`) and `security` (diff review covering `v7` schema, `os.OpenRoot`/symlink guards, and redaction), resolve any findings, and re-run `go run ./cmd/fyr verify --home .agents/scratch/verify-root-docs-v2-home`
-  - [ ] Clear `TODO.md` `## Now`, close this plan, commit and push on `main`, and run `/fyr-handoff` (never mutating real `$HOME`; `fyr record sync-todo` runs with scratch `--home` only during dev per `PRD.md` R6)
-
 ## Next
 
 ## Backlog

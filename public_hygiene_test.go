@@ -2,6 +2,7 @@ package fyr_test
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,8 +65,20 @@ func TestPublicRepoHygiene(t *testing.T) {
 		if rel == "" {
 			continue
 		}
+		info, err := os.Lstat(rel)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			t.Errorf("lstat %s: %v", rel, err)
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
 		data, err := os.ReadFile(rel)
 		if err != nil {
+			t.Errorf("read %s: %v", rel, err)
 			continue
 		}
 		for _, hit := range scanPublicHygiene(rel, data) {

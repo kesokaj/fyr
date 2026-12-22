@@ -1032,13 +1032,16 @@ func TestRecordLogCLI(t *testing.T) {
 	if err := json.Unmarshal([]byte(limOut), &rows); err != nil || len(rows) != 2 {
 		t.Fatalf("log --limit 2 = %d (%v)", len(rows), err)
 	}
-	for _, bound := range []string{"0", "500"} {
-		bOut, bErr := recordCmd(t, "", "record", "log", "--limit", bound, "--json", "--home", home)
+	for _, tc := range []struct {
+		bound string
+		want  int
+	}{{"1", 1}, {"500", 4}} {
+		bOut, bErr := recordCmd(t, "", "record", "log", "--limit", tc.bound, "--json", "--home", home)
 		if bErr != nil {
-			t.Fatalf("log --limit %s: %v (out=%q)", bound, bErr, bOut)
+			t.Fatalf("log --limit %s: %v (out=%q)", tc.bound, bErr, bOut)
 		}
-		if err := json.Unmarshal([]byte(bOut), &rows); err != nil || len(rows) != 4 {
-			t.Fatalf("log --limit %s rows = %d (%v)", bound, len(rows), err)
+		if err := json.Unmarshal([]byte(bOut), &rows); err != nil || len(rows) != tc.want {
+			t.Fatalf("log --limit %s rows = %d, want %d (%v)", tc.bound, len(rows), tc.want, err)
 		}
 	}
 
@@ -1117,12 +1120,17 @@ func TestRecordLogCLI(t *testing.T) {
 		{"record", "log", "--add", "--tag", "bogus", "--id", "A", "--summary", "S", "--home", home},
 		{"record", "log", "--since", "2026-99-99", "--home", home},
 		{"record", "log", "--limit", "-1", "--home", home},
+		{"record", "log", "--limit", "0", "--home", home},
 		{"record", "log", "--limit", "501", "--home", home},
+		{"record", "log", "--add", "--tag", "note", "--id", strings.Repeat("x", brain.MaxActivityRefIDRunes+1), "--summary", "S", "--home", home},
 	}
 	for _, args := range badCases {
 		if out, err := recordCmd(t, "", args...); exitOf(err) != 2 {
 			t.Errorf("%v: exit=%d (%v) out=%q, want 2", args, exitOf(err), err, out)
 		}
+	}
+	if out, err := recordCmd(t, "", "record", "log", "--since", ghTok, "--home", home); exitOf(err) != 2 || strings.Contains(out, ghTok) {
+		t.Errorf("record log --since <secret>: exit=%d out=%q, want exit 2 without echoing secret", exitOf(err), out)
 	}
 
 	// 5. writesState metadata predicate and ADR-505 real-home guard.

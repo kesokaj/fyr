@@ -696,6 +696,24 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		}
 	})
 
+	t.Run("attributes activity_log to o.Dir even when o.Repo is set", func(t *testing.T) {
+		home, dirA, dirB := t.TempDir(), repo(t), repo(t)
+		if err := os.WriteFile(filepath.Join(dirA, "TODO.md"), []byte("# TODO\n\n## Now\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		entry := &trail.LogEntry{Date: "2026-11-30", Time: "15:10", Tag: "session", Summary: "scoped to dirA", ID: "SCOPE-1"}
+		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dirA, Repo: dirB, Now: func() time.Time { return fixed }}, entry)
+		if err != nil || !res.LogChanged {
+			t.Fatalf("SyncRepoTodoAndLog = (%+v, %v), want LogChanged=true", res, err)
+		}
+		if rowsA, err := ListActivityLog(Options{Home: home, Dir: dirA}, ActivityLogQuery{}); err != nil || len(rowsA) != 1 || rowsA[0].RefID != "SCOPE-1" {
+			t.Fatalf("dirA activity_log = (%+v, %v), want SCOPE-1", rowsA, err)
+		}
+		if rowsB, err := ListActivityLog(Options{Home: home, Dir: dirB}, ActivityLogQuery{}); err != nil || len(rowsB) != 0 {
+			t.Fatalf("dirB activity_log = (%+v, %v), want empty", rowsB, err)
+		}
+	})
+
 	t.Run("validates DREAM.md before mutating TODO.md, ignores LOG.md, and elides 36-char UUIDs", func(t *testing.T) {
 		home, dir := t.TempDir(), repo(t)
 		origTodo := "# TODO\n\n## Now\n\n- [ ] Keep exact\n"

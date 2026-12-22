@@ -456,7 +456,7 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	}
 	var logChanged bool
 	if logEntry != nil {
-		if logChanged, err = AppendActivityLog(o, *logEntry); err != nil {
+		if logChanged, err = AppendActivityLog(Options{Home: o.Home, Dir: top, Now: o.Now}, *logEntry); err != nil {
 			return TodoSyncResult{}, err
 		}
 	}

@@ -20,6 +20,8 @@ const (
 	DefaultActivityLogLimit = 50
 	// MaxActivityLogLimit is the upper row cap for ListActivityLog.
 	MaxActivityLogLimit = 500
+	// MaxActivityRefIDRunes is the upper rune cap for activity_log ref_id.
+	MaxActivityRefIDRunes = 240
 )
 
 const activityLogAllowedTagsText = "session, proposal, dream, auto, release, bug, note"
@@ -168,6 +170,9 @@ func normalizeActivityEntry(now time.Time, entry trail.LogEntry) (ActivityLogEnt
 	if refID == "" {
 		return ActivityLogEntry{}, usage("activity log entry requires non-empty id")
 	}
+	if utf8.RuneCountInString(refID) > MaxActivityRefIDRunes {
+		return ActivityLogEntry{}, usage("activity log ref_id exceeds %d runes", MaxActivityRefIDRunes)
+	}
 	summary := capActivitySummary(
 		activityLogSanitize(syncTodoElideUUIDs(redact.Redact(entry.Summary))),
 		trail.MaxLogEntryRunes,
@@ -242,30 +247,34 @@ func queryActivityLog(db *sql.DB, scope, tag, since string, limit int) ([]Activi
 	return out, nil
 }
 
+func safeActivityErrVal(s string) string {
+	return capActivitySummary(activityLogSanitize(syncTodoElideUUIDs(redact.Redact(s))), 64)
+}
+
 func validateActivityTag(raw string) (string, error) {
 	cleaned := activityLogSanitize(syncTodoElideUUIDs(redact.Redact(raw)))
 	if cleaned == "" || !allowedActivityTags[cleaned] || raw != cleaned {
-		return "", usage("invalid activity log tag %q (allowed: %s)", cleaned, activityLogAllowedTagsText)
+		return "", usage("invalid activity log tag %q (allowed: %s)", safeActivityErrVal(raw), activityLogAllowedTagsText)
 	}
 	return cleaned, nil
 }
 
 func validateActivityDate(s string) error {
 	if len(s) != 10 {
-		return usage("invalid activity log date %q (want YYYY-MM-DD)", s)
+		return usage("invalid activity log date %q (want YYYY-MM-DD)", safeActivityErrVal(s))
 	}
 	if _, err := time.Parse("2006-01-02", s); err != nil {
-		return usage("invalid activity log date %q (want YYYY-MM-DD)", s)
+		return usage("invalid activity log date %q (want YYYY-MM-DD)", safeActivityErrVal(s))
 	}
 	return nil
 }
 
 func validateActivityTime(s string) error {
 	if len(s) != 5 {
-		return usage("invalid activity log time %q (want HH:MM)", s)
+		return usage("invalid activity log time %q (want HH:MM)", safeActivityErrVal(s))
 	}
 	if _, err := time.Parse("15:04", s); err != nil {
-		return usage("invalid activity log time %q (want HH:MM)", s)
+		return usage("invalid activity log time %q (want HH:MM)", safeActivityErrVal(s))
 	}
 	return nil
 }

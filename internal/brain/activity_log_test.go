@@ -292,21 +292,24 @@ func testActivityLogValidationRefusals(t *testing.T) {
 
 	secretTag := strings.Join([]string{"gh", "p_", strings.Repeat("z", 36)}, "")
 	badEntries := map[string]trail.LogEntry{
-		"empty tag":     {Tag: "", Summary: "s", ID: "ID1"},
-		"uppercase tag": {Tag: "SESSION", Summary: "s", ID: "ID1"},
-		"unknown tag":   {Tag: "other", Summary: "s", ID: "ID1"},
-		"bad date":      {Date: "2026-13-40", Tag: "note", Summary: "s", ID: "ID1"},
-		"short date":    {Date: "2026-1-2", Tag: "note", Summary: "s", ID: "ID1"},
-		"bad time":      {Time: "24:00", Tag: "note", Summary: "s", ID: "ID1"},
-		"hms time":      {Time: "12:30:00", Tag: "note", Summary: "s", ID: "ID1"},
-		"empty id":      {Tag: "note", Summary: "s", ID: "  \n\t "},
-		"empty summary": {Tag: "note", Summary: "\x00\t\n", ID: "ID1"},
-		"secret in tag": {Tag: secretTag, Summary: "s", ID: "ID1"},
+		"empty tag":      {Tag: "", Summary: "s", ID: "ID1"},
+		"uppercase tag":  {Tag: "SESSION", Summary: "s", ID: "ID1"},
+		"unknown tag":    {Tag: "other", Summary: "s", ID: "ID1"},
+		"bad date":       {Date: "2026-13-40", Tag: "note", Summary: "s", ID: "ID1"},
+		"short date":     {Date: "2026-1-2", Tag: "note", Summary: "s", ID: "ID1"},
+		"bad time":       {Time: "24:00", Tag: "note", Summary: "s", ID: "ID1"},
+		"hms time":       {Time: "12:30:00", Tag: "note", Summary: "s", ID: "ID1"},
+		"empty id":       {Tag: "note", Summary: "s", ID: "  \n\t "},
+		"oversized id":   {Tag: "note", Summary: "s", ID: strings.Repeat("x", MaxActivityRefIDRunes+1)},
+		"empty summary":  {Tag: "note", Summary: "\x00\t\n", ID: "ID1"},
+		"secret in tag":  {Tag: secretTag, Summary: "s", ID: "ID1"},
+		"secret in date": {Date: secretTag, Tag: "note", Summary: "s", ID: "ID1"},
+		"secret in time": {Time: secretTag, Tag: "note", Summary: "s", ID: "ID1"},
 	}
 	for name, entry := range badEntries {
 		if _, err := AppendActivityLog(o, entry); err == nil {
 			t.Errorf("AppendActivityLog(%s) succeeded, want error", name)
-		} else if name == "secret in tag" && strings.Contains(err.Error(), secretTag) {
+		} else if strings.HasPrefix(name, "secret in ") && strings.Contains(err.Error(), secretTag) {
 			t.Errorf("AppendActivityLog(%s) echoed raw secret in error: %v", name, err)
 		}
 	}
@@ -321,13 +324,16 @@ func testActivityLogValidationRefusals(t *testing.T) {
 	}
 
 	for name, q := range map[string]ActivityLogQuery{
-		"bad tag":       {Tag: "invalid"},
-		"uppercase tag": {Tag: "BUG"},
-		"bad since":     {Since: "2026-02-30"},
-		"short since":   {Since: "2026-1-1"},
+		"bad tag":         {Tag: "invalid"},
+		"uppercase tag":   {Tag: "BUG"},
+		"bad since":       {Since: "2026-02-30"},
+		"short since":     {Since: "2026-1-1"},
+		"secret in since": {Since: secretTag},
 	} {
 		if _, err := ListActivityLog(o, q); err == nil {
 			t.Errorf("ListActivityLog(%s) succeeded, want error", name)
+		} else if name == "secret in since" && strings.Contains(err.Error(), secretTag) {
+			t.Errorf("ListActivityLog(%s) echoed raw secret in error: %v", name, err)
 		}
 	}
 	if _, err := ListActivityLog(Options{Home: home, Dir: dir, Global: true}, ActivityLogQuery{}); err == nil {

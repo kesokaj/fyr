@@ -543,8 +543,8 @@ func recordLogRead(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[str
 	if set["id"] || set["summary"] {
 		return usageErr(c.out, "record", "fyr record log takes --id and --summary only with --add")
 	}
-	if set["limit"] && (opts.limit < 0 || opts.limit > brain.MaxActivityLogLimit) {
-		return usageErr(c.out, "record", fmt.Sprintf("fyr record log: --limit must be between 0 and %d", brain.MaxActivityLogLimit))
+	if set["limit"] && (opts.limit < 1 || opts.limit > brain.MaxActivityLogLimit) {
+		return usageErr(c.out, "record", fmt.Sprintf("fyr record log: --limit must be between 1 and %d", brain.MaxActivityLogLimit))
 	}
 	entries, err := brain.ListActivityLog(o, brain.ActivityLogQuery{Limit: opts.limit, Tag: opts.tag, Since: opts.since})
 	if err != nil {
