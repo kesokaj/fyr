@@ -2,6 +2,7 @@ package fyr_test
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,75 @@ import (
 )
 
 const minTrack1Docs = 11
+
+// rootDocSizeCeilings pins byte ceilings for fyr's three root specification
+// docs (approved targets 14 KiB / 15 KiB / 28 KiB plus 2 KiB headroom, ADR-550).
+var rootDocSizeCeilings = map[string]int64{
+	"PRD.md": 16 << 10,
+	"SDD.md": 17 << 10,
+	"TDD.md": 30 << 10,
+}
+
+func checkRootDocSizeRatchet(rootDir string, limits map[string]int64) ([]string, error) {
+	names := make([]string, 0, len(limits))
+	for name := range limits {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var violations []string
+	for _, name := range names {
+		fi, err := os.Stat(filepath.Join(rootDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("stat %s: %w", name, err)
+		}
+		if fi.Size() > limits[name] {
+			violations = append(violations, fmt.Sprintf("%s: %d bytes exceeds ceiling %d bytes", name, fi.Size(), limits[name]))
+		}
+	}
+	return violations, nil
+}
+
+// TestRootDocsSizeRatchet pins byte ceilings on fyr's own PRD.md, SDD.md, and
+// TDD.md so future feature waves cannot silently re-bloat root docs (ADR-550).
+func TestRootDocsSizeRatchet(t *testing.T) {
+	t.Parallel()
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd: %v", err)
+	}
+	violations, err := checkRootDocSizeRatchet(wd, rootDocSizeCeilings)
+	if err != nil {
+		t.Fatalf("checkRootDocSizeRatchet: %v", err)
+	}
+	if len(violations) > 0 {
+		t.Fatalf("root doc size ratchet failed (%d):\n%s", len(violations), strings.Join(violations, "\n"))
+	}
+	t.Run("catches_oversized_root_doc", testRootDocSizeRatchetBites)
+}
+
+func testRootDocSizeRatchetBites(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string][]byte{
+		"PRD.md": bytes.Repeat([]byte("a"), int(rootDocSizeCeilings["PRD.md"])+1),
+		"SDD.md": bytes.Repeat([]byte("b"), int(rootDocSizeCeilings["SDD.md"])),
+		"TDD.md": []byte("# TDD\n"),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), body, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	violations, err := checkRootDocSizeRatchet(dir, rootDocSizeCeilings)
+	if err != nil {
+		t.Fatalf("checkRootDocSizeRatchet on temp dir: %v", err)
+	}
+	if len(violations) != 1 || !strings.Contains(violations[0], "PRD.md") {
+		t.Fatalf("expected 1 PRD.md size violation (exact-ceiling SDD.md must pass), got %q", violations)
+	}
+	if _, err := checkRootDocSizeRatchet(t.TempDir(), rootDocSizeCeilings); err == nil {
+		t.Fatalf("expected error for missing root docs in empty dir, got nil")
+	}
+}
 
 // steSentenceRatchetViolations filters check.Report.Notes for Track 1 STE
 // sentence-length advisory notes emitted by internal/check.
