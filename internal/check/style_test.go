@@ -31,7 +31,7 @@ func testStyleTrack1Scope(t *testing.T) {
 		trailLine(t, "GUIDE-old", "guide", "retired", "This uses seamless setup.\n") +
 		trailLine(t, "PLAN-1", "plan", "open", "This uses seamless setup.\n") +
 		trailLine(t, "SPEC-1", "spec", "current", "Code `internal/a.go`. Seamless spec prose."+validSpecSections)
-	dir := repo(t, map[string]string{
+	dir := repo(t, withFullScaffold(map[string]string{
 		"internal/a.go":          "package a\n",
 		"README.md":              "A seamless tool.\n",
 		"SDD.md":                 "A foundational architecture.\n",
@@ -49,7 +49,7 @@ func testStyleTrack1Scope(t *testing.T) {
 		"rules/r.md":           "---\ntrigger: always_on\n---\nA seamless rule.\n",
 		"agents/a/agent.md":    "---\nname: a\ndescription: a\n---\nA seamless agent.\n",
 		".agents/trail.jsonl":  trail,
-	})
+	}))
 	rep := run(t, dir)
 	same(t, rep.Findings,
 		"README.md:1 docs-style", "SDD.md:1 docs-style", "TDD.md:1 docs-style",
@@ -213,10 +213,10 @@ func testStyleYAMLFrontmatter(t *testing.T) {
 	trail := trailLine(t, "GUIDE-fm", "guide", "current", fm) +
 		trailLine(t, "DEPLOY-fm", "deploy", "current", fm) +
 		trailLine(t, "GUIDE-hr", "guide", "current", "# Guide\n\n---\n\nBody.\n")
-	dir := repo(t, map[string]string{
+	dir := repo(t, withFullScaffold(map[string]string{
 		"README.md": fm, "SDD.md": fm, "TDD.md": fm, "Workflow.md": fm,
 		"docs/ok.md": fm, "features/ok.md": fm, ".agents/trail.jsonl": trail,
-	})
+	}))
 	same(t, run(t, dir).Findings,
 		"DEPLOY-fm:1 docs-style", "GUIDE-fm:1 docs-style", "README.md:1 docs-style",
 		"SDD.md:1 docs-style", "TDD.md:1 docs-style", "Workflow.md:1 docs-style",
@@ -260,11 +260,11 @@ func testStyleSTESentenceLength(t *testing.T) {
 }
 
 func testStyleGlossaryJSON(t *testing.T) {
-	dir := repo(t, map[string]string{
+	dir := repo(t, withFullScaffold(map[string]string{
 		".agents/glossary.json": `{"whitelist":"allowlist","master":"main"}`,
 		"README.md":             "Add the host to the whitelist.\nKeep `whitelist` and \"master\" literal.\n",
 		"PRD.md":                "# PRD\n\nLegacy whitelist mention.\n",
-	})
+	}))
 	rep := run(t, dir)
 	same(t, rep.Findings)
 	if n := notes(rep); !strings.Contains(n, "docs-style-note") || !strings.Contains(n, "allowlist") || !strings.Contains(n, "README.md:1") || strings.Contains(n, "docs-style-note: PRD.md") || strings.Contains(n, "README.md:2") {
@@ -316,8 +316,8 @@ func testStyleGlossaryJSON(t *testing.T) {
 	if !strings.Contains(cappedNotes, "checking first 512 only") || !strings.Contains(cappedNotes, "glossary notes capped at 50") {
 		t.Errorf("expected entry and note cap warnings, got: %q", cappedNotes)
 	}
-	if len(capped.Notes) > 55 {
-		t.Errorf("expected bounded notes, got %d", len(capped.Notes))
+	if styleNotes := notesWithPrefix(capped, "docs-style-note:"); len(styleNotes) > 55 {
+		t.Errorf("expected bounded docs-style notes, got %d", len(styleNotes))
 	}
 }
 

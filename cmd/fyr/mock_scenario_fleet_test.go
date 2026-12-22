@@ -122,6 +122,12 @@ func verifyFleetTurns1And2(t *testing.T, r *fleetRig) string {
 	fyrMust(t, "Title: Injected clock seam and stdlib probes\nStatus: accepted\n\nProbes use an injected clock function and never sleep in tests.\nRejected: polling loops, prometheus daemon.\n", "record", "add", "adr", "--id", "ADR-001", "-C", r.proj, "--home", r.home)
 	planID := strings.TrimSpace(fyrMust(t, "Title: Parallel collector and router phases\n\n- [ ] 1.1 Collector histogram (`collector`)\n- [ ] 1.2 Router severity (`router`)\n", "record", "add", "plan", "-C", r.proj, "--home", r.home))
 	writeMockFile(t, filepath.Join(r.proj, "TODO.md"), "# TODO\n\n## Now\n\n- [ ] 1.1 Run collector and router workers ("+planID+").\n\n## Next\n\n## Backlog\n")
+	writeMockFile(t, filepath.Join(r.proj, "ROADMAP.md"), "# ROADMAP\n\n## Planned\n\n- None.\n")
+	writeMockFile(t, filepath.Join(r.proj, "DREAM.md"), "# DREAM\n\n## Auto / Proposals\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n")
+	if err := os.MkdirAll(filepath.Join(r.proj, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeMockFile(t, filepath.Join(r.proj, "docs", "README.md"), "# Docs\n\nReference notes for fleet-ops.\n")
 	fyrMust(t, "Title: Cold-reader check of plan\n\nPASS.\n", "record", "add", "review", "-C", r.proj, "--home", r.home)
 	runCmd(t, r.proj, "git", "add", "-A")
 	runCmd(t, r.proj, "git", "commit", "-qm", "docs: scaffold fleet-ops PRD, SDD, TDD, and TODO")

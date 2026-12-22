@@ -87,11 +87,19 @@ func TestSpecRuleSameCommit(t *testing.T) {
 	same(t, run(t, dir).Findings)
 }
 
+func withFullScaffold(files map[string]string) map[string]string {
+	merged := fullScaffoldFiles()
+	for k, v := range files {
+		merged[k] = v
+	}
+	return merged
+}
+
 // A spec naming only *.md files, .agents/trail.jsonl, a missing path and an
 // ignored one is unlinked; a retired spec is not read.
 func TestSpecRuleUnlinked(t *testing.T) {
 	t.Parallel()
-	dir := repo(t, map[string]string{
+	dir := repo(t, withFullScaffold(map[string]string{
 		".gitignore":          ".agents/scratch/\n",
 		"AGENTS.md":           "x\n",
 		"internal/a.go":       "package a\n",
@@ -99,7 +107,7 @@ func TestSpecRuleUnlinked(t *testing.T) {
 		".agents/scratch/.ok": "",
 		".agents/trail.jsonl": specTrail(t, "SPEC-u", "2026-10-25T10:00:00Z", "`AGENTS.md` `.agents/trail.jsonl` `.agents` `.agents/scratch`") +
 			trailLine(t, "SPEC-old", "spec", "retired", "`AGENTS.md`"),
-	})
+	}))
 	os.MkdirAll(filepath.Join(dir, ".agents", "scratch"), 0o755)
 	same(t, run(t, dir).Findings, "SPEC-u:0 spec-unlinked")
 }

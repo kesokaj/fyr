@@ -243,6 +243,27 @@ EOF
 
 ## Backlog
 EOF
+  cat >ROADMAP.md <<'EOF'
+# ROADMAP
+
+## Planned
+
+- None.
+EOF
+  cat >DREAM.md <<'EOF'
+# DREAM
+
+## Auto / Proposals
+
+<!-- fyr:auto-proposals:start -->
+<!-- fyr:auto-proposals:end -->
+EOF
+  mkdir -p docs
+  cat >docs/README.md <<'EOF'
+# Docs
+
+Reference notes for the demo greeting service.
+EOF
 }
 
 # replace_history makes the demo branch the only history: every other branch
@@ -538,6 +559,7 @@ EOF
 }
 
 mock_cloud_worker_docs() {
+  printf '# worker\n\nCloud Run event worker and status UI.\n' >README.md
   printf '# AGENTS.md — worker\n\nCloud Run event worker (`cmd/worker`, `internal/processor`, `internal/store`, `web/`).\n\n## Setup commands\n\n```bash\ngofmt -l cmd internal && go vet ./... && go test ./... # auto: test\n```\n' >AGENTS.md
   cat >PRD.md <<'EOF'
 # PRD — worker
@@ -554,6 +576,10 @@ EOF
   printf '# SDD — worker\n\n## Components\n\n| ID | Name | Path |\n|---|---|---|\n| M1 | Processor & Postgres store | `cmd/worker`, `internal/processor`, `internal/store` |\n| M2 | Status UI | `web/src` |\n\n## Trace\n\n| Requirement | Components |\n|---|---|\n| R1 | M1 |\n| R2 | M1, M2 |\n' >SDD.md
   printf '# TDD — worker\n\n## Trace\n\n| Component | Section | Verified by |\n|---|---|---|\n| M1 | T1 | `TestNextDelay` |\n| M2 | T2 | `web/src/api.ts`, `web/src/ui/Dashboard.tsx` |\n' >TDD.md
   printf '# TODO\n\n## Now\n\n- Fix BUG-001.\n\n## Next\n\n## Backlog\n' >TODO.md
+  printf '# ROADMAP\n\n## Planned\n\n- None.\n' >ROADMAP.md
+  printf '# DREAM\n\n## Auto / Proposals\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n' >DREAM.md
+  mkdir -p docs
+  printf '# Docs\n\nReference notes for the Cloud Run event worker.\n' >docs/README.md
 }
 
 mock_cloud_worker_trail() {

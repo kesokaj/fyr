@@ -192,7 +192,7 @@ func TestTodoSyncCheck(t *testing.T) {
 		same(t, repOutside.Findings)
 		pNotes := todoSyncNoteLines(repOutside)
 		if len(pNotes) != 1 {
-			t.Fatalf("expected 1 todo-proposal-sync note, got %v", pNotes)
+			t.Fatalf("expected 1 dream-proposal-sync note, got %v", pNotes)
 		}
 		if !strings.Contains(pNotes[0], propMatch) || !strings.Contains(pNotes[0], "fyr record sync-todo") {
 			t.Fatalf("unexpected note: %q", pNotes[0])
@@ -404,10 +404,10 @@ func TestTodoSyncCheck(t *testing.T) {
 	t.Run("unclosed_html_comment_in_proposal_title_preserves_end_marker_and_later_ids", func(t *testing.T) {
 		home := t.TempDir()
 		planID := "PLAN-2026-11-30-after-proposal"
-		dir := repo(t, map[string]string{
-			"TODO.md":             "# TODO\n\n## Now\n\nNone.\n",
-			".agents/trail.jsonl": trailLine(t, planID, "plan", "open", "- [ ] Task\n"),
-		})
+		files := fullScaffoldFiles()
+		files["TODO.md"] = "# TODO\n\n## Now\n\nNone.\n"
+		files[".agents/trail.jsonl"] = trailLine(t, planID, "plan", "open", "- [ ] Task\n")
+		dir := repo(t, files)
 		g := brain.Options{Home: home, Dir: dir, Global: true, Now: fixedNow}
 		for _, spec := range []struct{ id, title string }{
 			{"PROPOSAL-2026-11-30-1200-html-a", "Auto, project — guard <!-- unclosed comment"},
@@ -433,7 +433,7 @@ func TestTodoSyncCheck(t *testing.T) {
 		rep := runWithHome(t, dir, home)
 		same(t, rep.Findings)
 		if notes := todoSyncNoteLines(rep); len(notes) != 0 {
-			t.Fatalf("unexpected todo-proposal-sync notes: %v\nTODO.md:\n%s", notes, updatedTodo)
+			t.Fatalf("unexpected dream-proposal-sync notes: %v\nTODO.md:\n%s", notes, updatedTodo)
 		}
 	})
 }

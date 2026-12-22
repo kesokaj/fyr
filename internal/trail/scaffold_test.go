@@ -226,7 +226,7 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 		}
 	})
 
-	t.Run("partial .agents tree is not enforced", func(t *testing.T) {
+	t.Run("partial .agents tree and scratch alone are not enforced", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
 			t.Fatal(err)
@@ -238,68 +238,74 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 			t.Fatal("minimal .agents/trail.jsonl returned true")
 		}
 
-		// 1 mandatory file alone stays partial.
+		// .agents/scratch/ alone (0 mandatory files) stays unscaffolded for fyr verify.
+		if err := os.MkdirAll(filepath.Join(root, ".agents", "scratch"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if IsEnforcedScaffoldRepo(root) {
+			t.Fatal(".agents/scratch alone returned true")
+		}
+
+		// .agents/scratch + 1 mandatory file stays partial.
 		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# AGENTS\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents + 1 mandatory file returned true")
+			t.Fatal(".agents/scratch + 1 mandatory file returned true")
 		}
 
-		// Symlinked .agents/scratch and symlinked/dir mandatory files do not promote to enforced.
+		// .agents/scratch + 2 mandatory files stays partial.
+		if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# README\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if IsEnforcedScaffoldRepo(root) {
+			t.Fatal(".agents/scratch + 2 mandatory files returned true")
+		}
+
+		// Symlinked and directory mandatory files do not count toward the 3-file threshold.
 		ext := t.TempDir()
-		if err := os.Symlink(ext, filepath.Join(root, ".agents", "scratch")); err != nil {
+		extFile := filepath.Join(ext, "PRD.md")
+		if err := os.WriteFile(extFile, []byte("# PRD\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		extFile := filepath.Join(ext, "README.md")
-		if err := os.WriteFile(extFile, []byte("# README\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(extFile, filepath.Join(root, "README.md")); err != nil {
+		if err := os.Symlink(extFile, filepath.Join(root, "PRD.md")); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Mkdir(filepath.Join(root, "TODO.md"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("symlinked scratch and symlink/dir mandatory files promoted partial repo to enforced")
-		}
-
-		// Regular file named .agents/scratch also stays partial.
-		if err := os.Remove(filepath.Join(root, ".agents", "scratch")); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(root, ".agents", "scratch"), []byte("file"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("regular-file .agents/scratch returned true")
+			t.Fatal("symlink/dir mandatory files promoted 2-file repo to enforced")
 		}
 	})
 
-	t.Run("enforced via real .agents/scratch directory", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(root, ".agents", "scratch"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if !IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents/scratch dir returned false, want true")
-		}
-	})
-
-	t.Run("enforced via at least 2 regular mandatory files", func(t *testing.T) {
+	t.Run(".agents plus 2 regular mandatory files returns false", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# AGENTS\n"), 0o644); err != nil {
+		for _, name := range []string{"AGENTS.md", "TODO.md"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("# "+name+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if IsEnforcedScaffoldRepo(root) {
+			t.Fatal(".agents + 2 regular mandatory files returned true, want false")
+		}
+	})
+
+	t.Run("enforced via at least 3 regular mandatory files", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"AGENTS.md", "README.md", "TODO.md"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("# "+name+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if !IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents + 2 regular mandatory files returned false, want true")
+			t.Fatal(".agents + 3 regular mandatory files returned false, want true")
 		}
 	})
 

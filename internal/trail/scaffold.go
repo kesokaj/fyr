@@ -2,7 +2,6 @@ package trail
 
 import (
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -45,8 +44,7 @@ func MissingScaffoldDocs(root string) (hasAgentsDir bool, missing []string) {
 
 // IsEnforcedScaffoldRepo reports whether root is a full fyr-scaffolded repo
 // eligible for hard scaffold-docs check findings: non-symlink .agents/ exists
-// AND either non-symlink .agents/scratch/ exists OR >= 2 of MandatoryScaffoldFiles
-// exist as regular non-symlink files.
+// AND >= 3 of MandatoryScaffoldFiles exist as regular non-symlink files.
 func IsEnforcedScaffoldRepo(root string) bool {
 	if strings.TrimSpace(root) == "" {
 		return false
@@ -59,14 +57,11 @@ func IsEnforcedScaffoldRepo(root string) bool {
 	if !todoLogIsRealDir(fsRoot, ".agents") {
 		return false
 	}
-	if todoLogIsRealDir(fsRoot, filepath.FromSlash(".agents/scratch")) {
-		return true
-	}
 	present := 0
 	for _, name := range MandatoryScaffoldFiles {
 		if todoLogIsRegularFile(fsRoot, name) {
 			present++
-			if present >= 2 {
+			if present >= 3 {
 				return true
 			}
 		}

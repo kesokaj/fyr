@@ -108,7 +108,7 @@ func TestSectionRefsC50AndMatching(t *testing.T) {
 	otherRef := "# Ref\n\n## Database: Postgres\n\n### 4. Pooling\n"
 	dockerSetup := "# Setup\n\nSee `SKILL.md` § Dockerfile rule 4 points here, and `SKILL.md` §4.\n"
 	trail := trailLine(t, "SPEC-live", "spec", "current", "Code `internal/a.go`, `TDD.md` § T6, [bad](#missing-in-spec), [ok](#spec-head).\n\n## Spec head\n"+validSpecSections)
-	dir := repo(t, map[string]string{
+	dir := repo(t, withFullScaffold(map[string]string{
 		"internal/a.go":     "package a\n",
 		"AGENTS.md":         rootAgents,
 		"context/AGENTS.md": ctxAgents,
@@ -120,7 +120,7 @@ func TestSectionRefsC50AndMatching(t *testing.T) {
 		"skills/other/references/ref.md":   otherRef,
 		"skills/other/references/setup.md": dockerSetup,
 		".agents/trail.jsonl":              trail,
-	})
+	}))
 	rep := run(t, dir)
 	same(t, rep.Findings,
 		"README.md:9 anchor",
