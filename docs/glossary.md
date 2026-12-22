@@ -8,7 +8,8 @@ Local SQLite stores hold records, indexes, and session telemetry.
 
 | Term | Definition |
 |---|---|
-| `brain.db` | Store at `~/.config/fyr/brain.db` for project and global records, memory, proposals, and SIM. |
+| `brain.db` | Store at `~/.config/fyr/brain.db` (schema `v7`) for project and global records, memory, proposals, SIM, and `activity_log`. |
+| `activity_log` | Reverse-chronological project activity table in `brain.db` (`v7`, `ADR-549`) replacing retired `LOG.md`; query or append via `fyr record log`. |
 | `search.db` | Derived index at `.agents/scratch/search.db` (`--global`: `~/.config/fyr/search.db`) for FTS, AST graphs, and read ledgers (`fyr index --rebuild`, `fyr gc run --scope db`). |
 | `metrics.db` | Store at `~/.config/fyr/metrics.db` for session shapes (tools, verbs, tokens, evals, digests) without prose. |
 | `trail.jsonl` | Optional repo export at `.agents/trail.jsonl`. Write with `fyr record export`; load with `fyr record sync`. |
@@ -31,6 +32,7 @@ These terms govern hook gates, worker leases, and component IDs.
 | `M1–M29` | Component IDs in `SDD.md` traced in `TDD.md`: `M1`–`M4` harness content, `M5`–`M29` Go packages (`M9` merged; `M16`–`M18`, `M27` retired). |
 | `COORDINATE_SUBTASKS` | Advisory `PreInvocation` directive for `>= 3` feature or task slices; hard `[COORDINATOR_GUARD]` blocks require an opt-in `coordinator-only` marker (`VET_FIRST` retired in `v11.0.0`, `ADR-546`). |
 | `DraftsOnly` | `fyr auto` mode using a scratch workspace without cloning git, writing JSONL drafts on dirty or non-git dirs. |
+| `scaffold-docs` | `fyr check` rule enforcing the 9-item Git scaffold (`README.md`, `AGENTS.md`, `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `ROADMAP.md`, `DREAM.md`, `docs/`; `ADR-549`). |
 
 ## Track 1–5 Documentation Taxonomy
 
@@ -40,6 +42,6 @@ These terms govern hook gates, worker leases, and component IDs.
 |---|---|
 | Track 1 | Git human docs (`README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, optional `DESIGN.md`, `docs/`, `features/`), checked for STE (~80%). |
 | Track 2 | Agent files (`AGENTS.md`, `context/`, `rules/`, `skills/`, `agents/`) and SQLite stores (`brain.db`, `search.db`, `metrics.db`). |
-| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `LOG.md` ledger, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
+| Track 3 | Shared contracts (`PRD.md`, `TODO.md`, `ROADMAP.md`, `DREAM.md`, plus `SPEC-*` and `PLAN-*` in `brain.db`). |
 | Track 4 | Ephemeral projections (`fyr ast --slice`, `--symbol`, `--contracts`, `--skeleton`), never committed. |
-| Track 5 | Immutable trail in `brain.db` (`change`, `adr`, `handoff`, `review`, `retro`, `bug`, `testing`). |
+| Track 5 | Immutable trail (`change`, `adr`, `handoff`, `review`, `retro`, `bug`, `testing`) and `activity_log` (`fyr record log`) in `brain.db`. |

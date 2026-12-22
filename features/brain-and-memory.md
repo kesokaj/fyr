@@ -8,23 +8,25 @@ Each record belongs to one git repository scope (shared across worktrees via `tr
 
 ```mermaid
 flowchart TD
-    brainDB[("~/.config/fyr/brain.db\n(SQLite + FTS5)")]
+    brainDB[("~/.config/fyr/brain.db\n(SQLite v7 + FTS5)")]
     brainDB --> projLiving["Living Records\n(spec, guide, deploy)"]
     brainDB --> projHistory["Historical Trail\n(plan, adr, bug, review, testing, change, handoff, retro, learning)"]
+    brainDB --> actLog["Activity Log\n(activity_log — fyr record log)"]
     brainDB --> memScope["Memory Cards\n(semantic, procedural, episodic; project or --global)"]
     brainDB --> globalQueue["Global Queue\n(feedback, proposal — --global only)"]
     projLiving -. "export / sync" .-> trailFile[".agents/trail.jsonl"]
     projHistory -. "export / sync" .-> trailFile
 ```
 
-Six boundaries keep the store clean:
+Seven boundaries keep the store clean:
 
 1. **Global-only queue:** `feedback` and `proposal` require `--global` (`R8`). Local corrections never leak into project checkouts.
 2. **Unexported local kinds:** `fyr record export` skips `memory`, `feedback`, and `proposal` rows (`R4`, `R7`).
 3. **One-call writes:** `fyr record add` and `fyr memory add` accept stdin headers, `--body-file`, or `--json-in` (`internal/brain/stdin_doc.go`). Legacy file-era checks fire only when real trail files (`PLAN-*`, `ADR-*`, `BUG-*`, `CHANGE-*`, `HANDOFF-*`) exist without `.agents/trail.jsonl`.
 4. **Isolated SIM ledger (`brain.db` v6):** Records carry canonical `repo_id`. Global SIM tables (`sim_problems`, `sim_aliases`, `sim_attempts`, `sim_fts`) stay isolated from `fyr resume`, `fyr memory show`, hooks, and `.agents/trail.jsonl`. `fyr state export --include-memory` optionally bundles memory and SIM.
 5. **Per-scope spec reads:** `ListCurrentSpecsCtx` (`internal/brain/turn_specs.go`) reads `SPEC-*` rows read-only per scope. It falls back to `.agents/trail.jsonl` only when `brain.db` has no specs for that scope.
-6. **Deterministic `DREAM.md`, `TODO.md`, and `LOG.md` projection:** `fyr record sync-todo [--json]` (`SyncRepoTodoAndLog`, returning additive `dreamChanged`) projects up to `20` open proposals (`MaxTodoProposals`) plus an overflow line into root `DREAM.md` (`# DREAM` + fenced `## Auto / Proposals`, empty when `0` queued; `ADR-548`). It strips legacy fenced proposal blocks from `TODO.md` and prepends redacted `LOG.md` entries. Proposal-closing `fyr record edit` prepends `[proposal]` entries.
+6. **Deterministic `DREAM.md` projection:** `fyr record sync-todo [--json]` (`SyncRepoTodoAndLog`, returning `dreamChanged`) projects up to `20` open proposals (`MaxTodoProposals`) into `DREAM.md`. It maintains fenced `## Auto / Proposals` (`ADR-548`) and strips legacy fenced proposal blocks from `TODO.md`.
+7. **Brain-only activity log (`brain.db` v7):** `ADR-549` retires Git `LOG.md`. Project activity rows live in `activity_log` (`internal/brain/activity_log.go`) via `fyr record log`. Proposal-closing `fyr record edit` and `fyr close` append redacted entries automatically.
 
 ## Seven-step session resume
 
@@ -40,7 +42,7 @@ flowchart LR
     S6 --> S7["7. Active semantic memory (>= 0.40)"]
 ```
 
-When an open plan uses `Depends on:` phase headings, `fyr resume` reads task checkboxes and prints which phases are unblocked.
+When an open plan uses `Depends on:` phase headings, `fyr resume` reads task checkboxes and prints which phases are unblocked. On scaffolded repos (`.agents/`), `fyr resume` also warns when any of the 9 mandatory scaffold items is missing (`ADR-549`).
 
 ## Multi-part validity-scored memory
 
@@ -93,5 +95,6 @@ Each memory record tracks `provenance`, `memory_kind`, `verified_at`, `evidence_
 Inspect live project memory, explore store flags, or review automated memory consolidation:
 
 - Run `fyr resume` and `fyr memory show` to inspect active records and scores.
+- Run `fyr record log` to inspect recent project activity entries in `brain.db`.
 - Browse all command flags in [CLI Reference](../docs/cli-reference.md).
 - Read [Dream Consolidation & Auto Mode](dream-and-auto.md) to see how stale memories consolidate.
