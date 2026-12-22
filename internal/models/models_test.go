@@ -46,7 +46,7 @@ func TestRootEnvWithPWDStripsAntigravityVars(t *testing.T) {
 	t.Setenv("ANTIGRAVITY_CSRF_TOKEN", "tok")
 	t.Setenv("GIT_DIR", "/tmp/bad-git")
 	t.Setenv("FYR_REPO", "/tmp/bad-repo")
-	t.Setenv("SSH_CONNECTION", "192.168.5.181 1234 192.168.5.10 22")
+	t.Setenv("SSH_CONNECTION", "192.0.2.10 1234 192.0.2.20 22")
 
 	env := rootEnvWithPWD("/")
 	var hasSSH, hasPWD bool
@@ -54,7 +54,7 @@ func TestRootEnvWithPWDStripsAntigravityVars(t *testing.T) {
 		if strings.HasPrefix(kv, "ANTIGRAVITY_") || strings.HasPrefix(kv, "GIT_") || kv == "FYR_REPO=/tmp/bad-repo" {
 			t.Errorf("rootEnvWithPWD leaked %q", kv)
 		}
-		if kv == "SSH_CONNECTION=192.168.5.181 1234 192.168.5.10 22" {
+		if kv == "SSH_CONNECTION=192.0.2.10 1234 192.0.2.20 22" {
 			hasSSH = true
 		}
 		if kv == "PWD=/" {

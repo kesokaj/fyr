@@ -782,11 +782,11 @@ func TestRedactOrphanPEMBenignMetadataAndPGPShortTail(t *testing.T) {
 
 	// Benign JSONL metadata lines above an orphan footer must NOT be redacted.
 	benignLines := []string{
-		`{"path":"/home/kesokaj/Workspace/fyr/internal/conversations"}`,
+		`{"path":"/home/alice/workspace/app/internal/conversations"}`,
 		`{"route":"api/v1/users"}`,
 		`{"date":"2026/12/01"}`,
 		`{"expr":"foo+bar"}`,
-		`{"id":"Ab12Cd34","event":"PreInvocationHook","path":"/home/kesokaj/Workspace/fyr/internal/conversations","text":"Normal prose line"}`,
+		`{"id":"Ab12Cd34","event":"PreInvocationHook","path":"/home/alice/workspace/app/internal/conversations","text":"Normal prose line"}`,
 		`{"route":"api/v1/users","date":"2026/12/01","expr":"foo+bar","note":"Benign summary"}`,
 	}
 	for _, benign := range benignLines {
@@ -851,8 +851,8 @@ func TestRedactOrphanPEMLeadingSlashBase64(t *testing.T) {
 	upper := "MIIEpAIBAAKCAQEA7v8x9y0z1A2B3C4D5E6F7G8H9I0J1K2L3M4N5O6P7Q8R9S0T"
 	slashLine := "/7xK9mN2pQ4rS6tU8vW0xY2zA4bC6dE8fG0hI2jK4lM6nO8pQ0rS2tU4vW6xY8zA"
 	lower := "9fK2mP7qR8sT1uV3wX4yZ5aB6cD7eF8g=="
-	unixFile := "/home/kesokaj/Workspace/fyr/internal/conversations/client_test.go"
-	unixDir := "/home/kesokaj/Workspace/fyr/internal/conversations"
+	unixFile := "/home/alice/workspace/app/internal/conversations/client_test.go"
+	unixDir := "/home/alice/workspace/app/internal/conversations"
 	unixVar := "/var/log/app/2026/service/v1/output"
 
 	for _, prefix := range []string{unixFile, unixDir, unixVar} {
@@ -958,7 +958,7 @@ func TestRedactOrphanPEMProseJSONLShortTail(t *testing.T) {
 	benignProse := []string{
 		`{"note":"build ok","tag":"foo+bar"}`,
 		`{"note":"build ok","date":"2026/12/01","route":"api/v1/users"}`,
-		`{"note":"build ok","path":"/home/kesokaj/Workspace/fyr/internal/conversations"}`,
+		`{"note":"build ok","path":"/home/alice/workspace/app/internal/conversations"}`,
 		`{"note":"build ok","tag":"Ab3xYz=="}`,
 		`{"note":"build ok","tag":"Ab3xYz==\n"}`,
 		`{"note":"build ok","tag":"Ab3xYz9kLmNo"}`,
