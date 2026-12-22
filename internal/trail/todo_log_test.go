@@ -508,6 +508,99 @@ func TestValidateTodoAndLogFiles(t *testing.T) {
 	})
 }
 
+func TestValidateTodoAndDreamFiles(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid root rejected", func(t *testing.T) {
+		if err := ValidateTodoAndDreamFiles(""); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("empty root err = %v, want os.ErrInvalid", err)
+		}
+		if err := ValidateTodoAndDreamFiles(filepath.Join(t.TempDir(), "missing")); err == nil {
+			t.Fatal("nonexistent root: got nil, want error")
+		}
+	})
+
+	t.Run("missing or valid TODO and DREAM pass and ignore LOG.md", func(t *testing.T) {
+		root := t.TempDir()
+		if err := ValidateTodoAndDreamFiles(root); err != nil {
+			t.Fatalf("both absent: %v", err)
+		}
+		todoBody := "# TODO\n\n" + TodoProposalsStart + "\n" + TodoProposalsEnd + "\n"
+		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte(todoBody), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "DREAM.md"), []byte(DreamProposalsHeader), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(root); err != nil {
+			t.Fatalf("valid files without LOG.md: %v", err)
+		}
+		// Symlinked LOG.md must be ignored.
+		ext := filepath.Join(t.TempDir(), "ext-log.md")
+		if err := os.WriteFile(ext, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(ext, filepath.Join(root, "LOG.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(root); err != nil {
+			t.Fatalf("symlinked LOG.md should be ignored, got: %v", err)
+		}
+		// Directory LOG.md must be ignored.
+		_ = os.Remove(filepath.Join(root, "LOG.md"))
+		if err := os.Mkdir(filepath.Join(root, "LOG.md"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(root); err != nil {
+			t.Fatalf("directory LOG.md should be ignored, got: %v", err)
+		}
+		// Corrupt/binary LOG.md must be ignored.
+		_ = os.RemoveAll(filepath.Join(root, "LOG.md"))
+		if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte{0xff, 0x00, 0xfe}, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(root); err != nil {
+			t.Fatalf("corrupt LOG.md should be ignored, got: %v", err)
+		}
+	})
+
+	t.Run("must-fail on symlink, non-regular, or bad markers in TODO or DREAM", func(t *testing.T) {
+		for _, target := range []string{"TODO.md", "DREAM.md"} {
+			t.Run(target+"-symlink", func(t *testing.T) {
+				root := t.TempDir()
+				ext := filepath.Join(t.TempDir(), "ext.md")
+				if err := os.WriteFile(ext, []byte("# x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(ext, filepath.Join(root, target)); err != nil {
+					t.Fatal(err)
+				}
+				if err := ValidateTodoAndDreamFiles(root); !errors.Is(err, ErrStampSymlink) {
+					t.Fatalf("symlink %s err = %v, want ErrStampSymlink", target, err)
+				}
+			})
+			t.Run(target+"-dir", func(t *testing.T) {
+				root := t.TempDir()
+				if err := os.Mkdir(filepath.Join(root, target), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := ValidateTodoAndDreamFiles(root); !errors.Is(err, ErrStampNotRegular) {
+					t.Fatalf("dir %s err = %v, want ErrStampNotRegular", target, err)
+				}
+			})
+			t.Run(target+"-bad-markers", func(t *testing.T) {
+				root := t.TempDir()
+				if err := os.WriteFile(filepath.Join(root, target), []byte("# bad\n"+TodoProposalsStart+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if err := ValidateTodoAndDreamFiles(root); err == nil {
+					t.Fatalf("malformed markers in %s: got nil, want error", target)
+				}
+			})
+		}
+	})
+}
+
 func TestTodoLogSanitizeStripsHTMLCommentTokens(t *testing.T) {
 	t.Parallel()
 

@@ -140,6 +140,21 @@ func PrependLogEntry(root string, entry LogEntry) (bool, error) {
 	return true, nil
 }
 
+// ValidateTodoAndDreamFiles verifies root/TODO.md and root/DREAM.md are regular,
+// size-bounded files with valid auto-proposals markers (never reading LOG.md).
+func ValidateTodoAndDreamFiles(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return os.ErrInvalid
+	}
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer fsRoot.Close()
+	_, _, err = validateTodoAndDreamRoot(fsRoot, root)
+	return err
+}
+
 // ValidateTodoAndLogFiles verifies root/TODO.md, root/DREAM.md, and root/LOG.md
 // are regular, size-bounded files with valid auto-proposals markers.
 func ValidateTodoAndLogFiles(root string) error {
@@ -151,21 +166,29 @@ func ValidateTodoAndLogFiles(root string) error {
 		return err
 	}
 	defer fsRoot.Close()
-	orig, _, todoExists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
-	if err != nil {
-		return err
-	}
-	if todoExists {
-		if _, _, _, err := todoLogFindMarkers(orig); err != nil {
-			return err
-		}
-	}
-	dreamExists, err := dreamValidateFile(fsRoot, root)
+	todoExists, dreamExists, err := validateTodoAndDreamRoot(fsRoot, root)
 	if err != nil || (!todoExists && !dreamExists) {
 		return err
 	}
 	_, _, _, err = todoLogReadRegular(fsRoot, root, "LOG.md")
 	return err
+}
+
+func validateTodoAndDreamRoot(fsRoot *os.Root, root string) (todoExists, dreamExists bool, err error) {
+	orig, _, todoExists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
+	if err != nil {
+		return false, false, err
+	}
+	if todoExists {
+		if _, _, _, err := todoLogFindMarkers(orig); err != nil {
+			return false, false, err
+		}
+	}
+	dreamExists, err = dreamValidateFile(fsRoot, root)
+	if err != nil {
+		return false, false, err
+	}
+	return todoExists, dreamExists, nil
 }
 
 func todoLogValidateEntry(entry LogEntry) (id, date string, err error) {
