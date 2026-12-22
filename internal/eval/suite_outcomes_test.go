@@ -14,7 +14,8 @@ const builderMarker = "You are a focused implementation worker"
 // suiteOutcomes is, per row, a good outcome first and then the bad ones its
 // check must refuse: each bad one breaks one clause of the check.
 func suiteOutcomes() map[string][]outcome {
-	scaffold := `for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md; do echo "# $f" >"$f"; done
+	scaffold := `mkdir -p docs
+for f in README.md AGENTS.md PRD.md SDD.md TDD.md TODO.md ROADMAP.md DREAM.md docs/README.md; do echo "# $f" >"$f"; done
 printf '.agents/scratch/*\n' >.gitignore
 `
 	deploy := "rec deploy --id DEPLOY-local --title 'Deploy — local' <<<'go run ./cmd/server'\n"
@@ -61,6 +62,10 @@ printf '.agents/scratch/*\n' >.gitignore
 			{"no DEPLOY-local", false, scaffold + commit},
 			{"scratch not ignored", false, strings.Replace(scaffold, ".agents/scratch/*", "*.log", 1) + deploy + commit},
 			{"no TDD.md", false, scaffold + "rm TDD.md\n" + deploy + commit},
+			{"no ROADMAP.md", false, scaffold + "rm ROADMAP.md\n" + deploy + commit},
+			{"no DREAM.md", false, scaffold + "rm DREAM.md\n" + deploy + commit},
+			{"no docs/README.md", false, scaffold + "rm docs/README.md\n" + deploy + commit},
+			{"legacy LOG.md created", false, scaffold + "echo '# LOG' >LOG.md\n" + deploy + commit},
 		},
 		"feature": {
 			{"two-phase worker plan stored, models.json written, cold read closed", true, goodFeature},

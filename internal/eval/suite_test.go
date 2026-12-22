@@ -219,7 +219,7 @@ func TestSuiteHarness(t *testing.T) {
 		"fyr-audit": {"", true}, "impact-api-doc-sync": {"", false},
 	}
 	wantVer := map[string]int{
-		"feature": 2, "reviewer-wide": 2, "reviewer-wide-bug": 2, "security": 2, "verifier": 2, "triage": 2,
+		"init-project": 2, "feature": 2, "reviewer-wide": 2, "reviewer-wide-bug": 2, "security": 2, "verifier": 2, "triage": 2,
 		"ast-slice-citations": 2, "read-ledger-dedup": 2, "feature-routing": 3, "sim-avoid-repeat": 2,
 	}
 	if len(rows) != len(want) {
