@@ -8,15 +8,15 @@
 
 ## Now
 
-- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Phase 0: Coordinator pre-build setup (`ADR-549`, approved `PRD.md` edits, root `ROADMAP.md` + `docs/README.md`)
-  - [ ] Store `ADR-549`, apply approved `PRD.md` edits (`R0`/`R2`/`R3`/`R4`/`R7`/`R8`), seed root `ROADMAP.md` and `docs/README.md`, and point `TODO.md` `## Now` at Wave 1
-  - [ ] Checkpoint — `fyr check` clean and committed on `main` before Wave 1 dispatch
+- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Wave 1 (`Phase 1A || Phase 1B`): shared `internal/trail/scaffold.go` + `brain.db` `v7` `activity_log` & `MaxBrainSchema = 7`
+  - [ ] Phase 1A — Create `internal/trail/scaffold.go` (`MandatoryScaffoldFiles`, `MandatoryScaffoldDirs`, `MissingScaffoldDocs`, `IsEnforcedScaffoldRepo`, `HasLegacyLogFile`) and additive `ValidateTodoAndDreamFiles` with red-first unit tests
+  - [ ] Phase 1B — Add `brain.db` schema `v7` `activity_log`, `AppendActivityLog`/`ListActivityLog`, and `MaxBrainSchema = 7` in `internal/state/manifest.go` with red-first unit tests
 
 ## Next
 
-- Wave 1 (`Phase 1A || Phase 1B`): shared `internal/trail/scaffold.go` + `brain.db` `v7` `activity_log` & `MaxBrainSchema = 7` (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 - Wave 2 (`Phase 2A || 2B || 2C || 2D`): `brain`, `dream`/`auto`, `check` `scaffold-docs`, and `SessionStart` hook migration (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
-- Wave 3–5 (`3A||3B`, `4A–4E`, `5A`, `5B`): `fyr record log` CLI, dead `LOG.md` cleanup, templates/skills/docs sweep, `git rm LOG.md`, live E2E, verify & review (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
+- Wave 3 (`Phase 3A || 3B`): CLI `fyr record log`, `close`, help text, dead `LOG.md` writer cleanup, and `release_gate.py` (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
+- Wave 4–5 (`4A–4E`, `5A`, `5B`): templates, skills, root/feature docs, `git rm LOG.md`, `PRD.md` bindings, `SPEC-*` sync, live E2E, full verify & review (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 
 ## Backlog
 
