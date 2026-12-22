@@ -192,7 +192,7 @@ func TestReplaceDreamProposalsBlock(t *testing.T) {
 		}
 	})
 
-	t.Run("ValidateTodoAndLogFiles rejects symlink and malformed DREAM.md", func(t *testing.T) {
+	t.Run("ValidateTodoAndDreamFiles rejects symlink and malformed DREAM.md", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -200,8 +200,8 @@ func TestReplaceDreamProposalsBlock(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(root, "DREAM.md"), []byte("# DREAM\n\n"+TodoProposalsStart+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := ValidateTodoAndLogFiles(root); err == nil {
-			t.Fatal("ValidateTodoAndLogFiles accepted malformed DREAM.md")
+		if err := ValidateTodoAndDreamFiles(root); err == nil {
+			t.Fatal("ValidateTodoAndDreamFiles accepted malformed DREAM.md")
 		}
 		if err := os.Remove(filepath.Join(root, "DREAM.md")); err != nil {
 			t.Fatal(err)
@@ -213,8 +213,8 @@ func TestReplaceDreamProposalsBlock(t *testing.T) {
 		if err := os.Symlink(target, filepath.Join(root, "DREAM.md")); err != nil {
 			t.Fatal(err)
 		}
-		if err := ValidateTodoAndLogFiles(root); !errors.Is(err, ErrStampSymlink) {
-			t.Fatalf("ValidateTodoAndLogFiles symlink DREAM.md = %v, want ErrStampSymlink", err)
+		if err := ValidateTodoAndDreamFiles(root); !errors.Is(err, ErrStampSymlink) {
+			t.Fatalf("ValidateTodoAndDreamFiles symlink DREAM.md = %v, want ErrStampSymlink", err)
 		}
 	})
 }

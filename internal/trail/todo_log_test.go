@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestHasHarnessTree(t *testing.T) {
@@ -280,146 +279,6 @@ func TestReplaceTodoProposalsBlock(t *testing.T) {
 	})
 }
 
-func TestPrependLogEntry(t *testing.T) {
-	t.Parallel()
-
-	t.Run("validates ID and Date", func(t *testing.T) {
-		root := t.TempDir()
-		for _, bad := range []LogEntry{
-			{Date: "", ID: "H-1", Summary: "x"},
-			{Date: "2026-11-30", ID: "", Summary: "x"},
-			{Date: "not-a-date", ID: "H-1", Summary: "x"},
-		} {
-			if changed, err := PrependLogEntry(root, bad); err == nil || changed {
-				t.Errorf("PrependLogEntry(%+v) = (%v, %v), want (false, err)", bad, changed, err)
-			}
-		}
-	})
-
-	t.Run("symlink and non-regular LOG.md refuse fail-closed", func(t *testing.T) {
-		root := t.TempDir()
-		target := filepath.Join(t.TempDir(), "elsewhere.md")
-		if err := os.WriteFile(target, []byte("untouched"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(root, "LOG.md")); err != nil {
-			t.Fatal(err)
-		}
-		changed, err := PrependLogEntry(root, LogEntry{Date: "2026-11-30", Time: "12:00", Tag: "close", Summary: "x", ID: "HANDOFF-1"})
-		if changed || !errors.Is(err, ErrStampSymlink) {
-			t.Fatalf("symlink LOG.md: got (%v, %v), want ErrStampSymlink", changed, err)
-		}
-		if b, _ := os.ReadFile(target); string(b) != "untouched" {
-			t.Fatalf("symlink target modified: %q", string(b))
-		}
-
-		dirRoot := t.TempDir()
-		if err := os.Mkdir(filepath.Join(dirRoot, "LOG.md"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		changed, err = PrependLogEntry(dirRoot, LogEntry{Date: "2026-11-30", ID: "HANDOFF-1", Summary: "x"})
-		if changed || !errors.Is(err, ErrStampNotRegular) {
-			t.Fatalf("dir LOG.md: got (%v, %v), want ErrStampNotRegular", changed, err)
-		}
-	})
-
-	t.Run("create, prepend same day, reverse-chronological dates, dedup", func(t *testing.T) {
-		root := t.TempDir()
-		p := filepath.Join(root, "LOG.md")
-
-		// 1. Create new LOG.md with 2026-11-28.
-		changed, err := PrependLogEntry(root, LogEntry{Date: "2026-11-28", Time: "09:15", Tag: "close", Summary: "first\nentry", ID: "HANDOFF-1"})
-		if err != nil || !changed {
-			t.Fatalf("create: (%v, %v)", changed, err)
-		}
-		// Duplicate ID -> false, nil.
-		changed, err = PrependLogEntry(root, LogEntry{Date: "2026-11-28", Time: "09:20", Tag: "close", Summary: "dup", ID: "HANDOFF-1"})
-		if err != nil || changed {
-			t.Fatalf("dedup: (%v, %v), want (false, nil)", changed, err)
-		}
-
-		// 2. Newer date 2026-11-30 -> inserted above 2026-11-28.
-		changed, err = PrependLogEntry(root, LogEntry{Date: "2026-11-30", Time: "18:00", Tag: "dream", Summary: "newest", ID: "PROPOSAL-2"})
-		if err != nil || !changed {
-			t.Fatalf("newer date: (%v, %v)", changed, err)
-		}
-
-		// 3. Same date 2026-11-30 -> prepended at top of 2026-11-30 section.
-		changed, err = PrependLogEntry(root, LogEntry{Date: "2026-11-30", Time: "19:05", Tag: "auto", Summary: "same day top", ID: "CHANGE-3"})
-		if err != nil || !changed {
-			t.Fatalf("same date prepend: (%v, %v)", changed, err)
-		}
-
-		// 4. Middle date 2026-11-29 -> inserted between 2026-11-30 and 2026-11-28.
-		changed, err = PrependLogEntry(root, LogEntry{Date: "2026-11-29", Summary: "middle default time/tag", ID: "BUG-4"})
-		if err != nil || !changed {
-			t.Fatalf("middle date: (%v, %v)", changed, err)
-		}
-
-		// 5. Older date 2026-11-25 -> appended below 2026-11-28.
-		changed, err = PrependLogEntry(root, LogEntry{Date: "2026-11-25", Time: "08:00", Tag: "close", Summary: "oldest", ID: "HANDOFF-0"})
-		if err != nil || !changed {
-			t.Fatalf("older date: (%v, %v)", changed, err)
-		}
-
-		gotBytes, err := os.ReadFile(p)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got := string(gotBytes)
-		want := "# LOG\n\n" +
-			"<!-- Reverse-chronological activity ledger managed deterministically by fyr. -->\n\n" +
-			"## 2026-11-30\n\n" +
-			"- 19:05 · [auto] same day top (CHANGE-3)\n" +
-			"- 18:00 · [dream] newest (PROPOSAL-2)\n\n" +
-			"## 2026-11-29\n\n" +
-			"- 00:00 · [log] middle default time/tag (BUG-4)\n\n" +
-			"## 2026-11-28\n\n" +
-			"- 09:15 · [close] first entry (HANDOFF-1)\n\n" +
-			"## 2026-11-25\n\n" +
-			"- 08:00 · [close] oldest (HANDOFF-0)\n"
-		if got != want {
-			t.Fatalf("LOG.md mismatch:\ngot:\n%s\nwant:\n%s", got, want)
-		}
-	})
-
-	t.Run("240-rune clamp preserves UTF-8 and trailing ID", func(t *testing.T) {
-		root := t.TempDir()
-		longSummary := strings.Repeat("é中a", 120) // 360 runes
-		id := "PROPOSAL-2026-11-30-1200-very-long-id-suffix"
-		changed, err := PrependLogEntry(root, LogEntry{
-			Date:    "2026-11-30",
-			Time:    "12:34",
-			Tag:     "dream",
-			Summary: longSummary,
-			ID:      id,
-		})
-		if err != nil || !changed {
-			t.Fatalf("got (%v, %v)", changed, err)
-		}
-		gotBytes, _ := os.ReadFile(filepath.Join(root, "LOG.md"))
-		got := string(gotBytes)
-		if !utf8.ValidString(got) {
-			t.Fatal("LOG.md is not valid UTF-8")
-		}
-		var bullet string
-		for _, ln := range strings.Split(got, "\n") {
-			if strings.HasPrefix(ln, "- 12:34") {
-				bullet = ln
-			}
-		}
-		if bullet == "" {
-			t.Fatalf("missing bullet line in:\n%s", got)
-		}
-		if n := utf8.RuneCountInString(bullet); n > MaxLogEntryRunes {
-			t.Errorf("bullet rune length = %d, want <= %d: %q", n, MaxLogEntryRunes, bullet)
-		}
-		if !strings.HasSuffix(bullet, " ("+id+")") {
-			t.Errorf("bullet lost trailing ID suffix: %q", bullet)
-		}
-	})
-}
-
 func TestNormalizeProposalTokensAndSimilarity(t *testing.T) {
 	t.Parallel()
 
@@ -468,46 +327,6 @@ func TestNormalizeProposalTokensAndSimilarity(t *testing.T) {
 	}
 }
 
-func TestValidateTodoAndLogFiles(t *testing.T) {
-	t.Parallel()
-
-	t.Run("missing-or-valid-files-pass", func(t *testing.T) {
-		root := t.TempDir()
-		if err := ValidateTodoAndLogFiles(root); err != nil {
-			t.Fatalf("missing TODO.md: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n<!-- fyr:auto-proposals:end -->\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateTodoAndLogFiles(root); err != nil {
-			t.Fatalf("valid TODO.md without LOG.md: %v", err)
-		}
-	})
-
-	t.Run("symlink-and-bad-markers-refuse", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateTodoAndLogFiles(root); err == nil {
-			t.Fatal("expected error for unmatched markers")
-		}
-		if err := os.WriteFile(filepath.Join(root, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		target := filepath.Join(t.TempDir(), "log.md")
-		if err := os.WriteFile(target, []byte("keep\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(root, "LOG.md")); err != nil {
-			t.Fatal(err)
-		}
-		if err := ValidateTodoAndLogFiles(root); !errors.Is(err, ErrStampSymlink) {
-			t.Fatalf("symlink LOG.md err = %v, want ErrStampSymlink", err)
-		}
-	})
-}
-
 func TestValidateTodoAndDreamFiles(t *testing.T) {
 	t.Parallel()
 
@@ -515,8 +334,28 @@ func TestValidateTodoAndDreamFiles(t *testing.T) {
 		if err := ValidateTodoAndDreamFiles(""); !errors.Is(err, os.ErrInvalid) {
 			t.Fatalf("empty root err = %v, want os.ErrInvalid", err)
 		}
+		if err := ValidateTodoAndDreamFiles("   "); !errors.Is(err, os.ErrInvalid) {
+			t.Fatalf("whitespace root err = %v, want os.ErrInvalid", err)
+		}
 		if err := ValidateTodoAndDreamFiles(filepath.Join(t.TempDir(), "missing")); err == nil {
 			t.Fatal("nonexistent root: got nil, want error")
+		}
+	})
+
+	t.Run("single present valid TODO or DREAM passes", func(t *testing.T) {
+		todoOnly := t.TempDir()
+		if err := os.WriteFile(filepath.Join(todoOnly, "TODO.md"), []byte("# TODO\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(todoOnly); err != nil {
+			t.Fatalf("TODO.md only: %v", err)
+		}
+		dreamOnly := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dreamOnly, "DREAM.md"), []byte(DreamProposalsHeader), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateTodoAndDreamFiles(dreamOnly); err != nil {
+			t.Fatalf("DREAM.md only: %v", err)
 		}
 	})
 

@@ -178,7 +178,7 @@ def _resolve_commit_sha(ref):
 
 def _is_living_doc(path):
     norm = str(path or "").replace("\\", "/")
-    living_files = {"README.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md", "Workflow.md"}
+    living_files = {"README.md", "PRD.md", "ROADMAP.md", "SDD.md", "TDD.md", "TODO.md", "DREAM.md", "LOG.md", "Workflow.md"}
     living_prefixes = ("docs/", "features/")
     return norm in living_files or norm.startswith(living_prefixes)
 

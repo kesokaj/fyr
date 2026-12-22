@@ -10,9 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
-	"unicode/utf8"
 )
 
 const (
@@ -22,16 +20,13 @@ const (
 	TodoProposalsEnd = "<!-- fyr:auto-proposals:end -->"
 	// TodoProposalsHeading is the Markdown heading prepended when appending a new block.
 	TodoProposalsHeading = "## Auto / Proposals"
-	// MaxLogEntryRunes caps formatted LOG.md bullet lines in Unicode runes.
+	// MaxLogEntryRunes caps brain.db activity_log entry summaries in Unicode runes.
 	MaxLogEntryRunes = 240
 	// MaxTodoProposals caps rendered rows in DREAM.md (and legacy TODO.md) ## Auto / Proposals.
 	MaxTodoProposals = 20
 )
 
-const (
-	todoLogMaxFileBytes = 16 << 20
-	todoLogHeader       = "# LOG\n\n<!-- Reverse-chronological activity ledger managed deterministically by fyr. -->\n"
-)
+const todoLogMaxFileBytes = 16 << 20
 
 // TodoProposalEntry represents one open proposal line projected into DREAM.md (and legacy TODO.md).
 type TodoProposalEntry struct {
@@ -42,7 +37,7 @@ type TodoProposalEntry struct {
 	ID      string
 }
 
-// LogEntry represents one chronological activity ledger line prepended to LOG.md.
+// LogEntry represents one chronological activity log entry stored in brain.db activity_log.
 type LogEntry struct {
 	Date    string
 	Time    string
@@ -105,41 +100,6 @@ func ReplaceTodoProposalsBlock(root string, entries []TodoProposalEntry) (bool, 
 	return true, nil
 }
 
-// PrependLogEntry validates entry, deduplicates by (ID), and prepends one
-// reverse-chronological entry to root/LOG.md (creating LOG.md when absent).
-func PrependLogEntry(root string, entry LogEntry) (bool, error) {
-	if strings.TrimSpace(root) == "" {
-		return false, os.ErrInvalid
-	}
-	id, date, err := todoLogValidateEntry(entry)
-	if err != nil {
-		return false, err
-	}
-	fsRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return false, err
-	}
-	defer fsRoot.Close()
-	orig, mode, exists, err := todoLogReadRegular(fsRoot, root, "LOG.md")
-	if err != nil {
-		return false, err
-	}
-	if exists && strings.Contains(string(orig), "("+id+")") {
-		return false, nil
-	}
-	updated := todoLogBuildUpdatedLog(orig, exists, date, todoLogFormatEntry(entry, id))
-	if bytes.Equal(updated, orig) {
-		return false, nil
-	}
-	if !exists {
-		mode = 0o644
-	}
-	if err := todoLogWriteAtomic(fsRoot, root, "LOG.md", updated, mode, true); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
 // ValidateTodoAndDreamFiles verifies root/TODO.md and root/DREAM.md are regular,
 // size-bounded files with valid auto-proposals markers (never reading LOG.md).
 func ValidateTodoAndDreamFiles(root string) error {
@@ -151,63 +111,17 @@ func ValidateTodoAndDreamFiles(root string) error {
 		return err
 	}
 	defer fsRoot.Close()
-	_, _, err = validateTodoAndDreamRoot(fsRoot, root)
-	return err
-}
-
-// ValidateTodoAndLogFiles verifies root/TODO.md, root/DREAM.md, and root/LOG.md
-// are regular, size-bounded files with valid auto-proposals markers.
-func ValidateTodoAndLogFiles(root string) error {
-	if strings.TrimSpace(root) == "" {
-		return os.ErrInvalid
-	}
-	fsRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return err
-	}
-	defer fsRoot.Close()
-	todoExists, dreamExists, err := validateTodoAndDreamRoot(fsRoot, root)
-	if err != nil || (!todoExists && !dreamExists) {
-		return err
-	}
-	_, _, _, err = todoLogReadRegular(fsRoot, root, "LOG.md")
-	return err
-}
-
-func validateTodoAndDreamRoot(fsRoot *os.Root, root string) (todoExists, dreamExists bool, err error) {
 	orig, _, todoExists, err := todoLogReadRegular(fsRoot, root, "TODO.md")
 	if err != nil {
-		return false, false, err
+		return err
 	}
 	if todoExists {
 		if _, _, _, err := todoLogFindMarkers(orig); err != nil {
-			return false, false, err
+			return err
 		}
 	}
-	dreamExists, err = dreamValidateFile(fsRoot, root)
-	if err != nil {
-		return false, false, err
-	}
-	return todoExists, dreamExists, nil
-}
-
-func todoLogValidateEntry(entry LogEntry) (id, date string, err error) {
-	id = todoLogSanitizeLine(entry.ID)
-	date = todoLogSanitizeLine(entry.Date)
-	if id == "" || date == "" {
-		return "", "", fmt.Errorf("%w: log entry requires non-empty Date and ID", os.ErrInvalid)
-	}
-	if _, perr := time.Parse("2006-01-02", date); len(date) != 10 || perr != nil {
-		return "", "", fmt.Errorf("%w: invalid log entry date %q", os.ErrInvalid, entry.Date)
-	}
-	return id, date, nil
-}
-
-func todoLogBuildUpdatedLog(orig []byte, exists bool, date, bullet string) []byte {
-	if !exists {
-		return []byte(todoLogHeader + "\n## " + date + "\n\n" + bullet + "\n")
-	}
-	return todoLogInsertEntry(orig, date, bullet)
+	_, err = dreamValidateFile(fsRoot, root)
+	return err
 }
 
 func todoLogReadRegular(fsRoot *os.Root, root, name string) ([]byte, fs.FileMode, bool, error) {
@@ -456,119 +370,6 @@ func todoLogFormatProposalRow(e TodoProposalEntry) string {
 	}
 	id := todoLogSanitizeLine(e.ID)
 	return fmt.Sprintf("- %s · [%s/%s] %s (%s)", date, target, kind, summary, id)
-}
-
-func todoLogFormatEntry(entry LogEntry, id string) string {
-	tm := todoLogSanitizeLine(entry.Time)
-	if tm == "" {
-		tm = "00:00"
-	}
-	tag := todoLogSanitizeLine(entry.Tag)
-	if tag == "" {
-		tag = "log"
-	}
-	summary := todoLogSanitizeLine(entry.Summary)
-	if summary == "" {
-		summary = "-"
-	}
-	prefix := fmt.Sprintf("- %s · [%s] ", tm, tag)
-	suffix := fmt.Sprintf(" (%s)", id)
-	return todoLogClampLogLine(prefix, summary, suffix)
-}
-
-func todoLogClampLogLine(prefix, summary, suffix string) string {
-	line := prefix + summary + suffix
-	if utf8.RuneCountInString(line) <= MaxLogEntryRunes {
-		return line
-	}
-	avail := MaxLogEntryRunes - utf8.RuneCountInString(prefix) - utf8.RuneCountInString(suffix)
-	r := []rune(summary)
-	switch {
-	case avail > 3:
-		head := strings.TrimRight(string(r[:avail-3]), " ")
-		return prefix + head + "..." + suffix
-	case avail > 0:
-		return prefix + string(r[:avail]) + suffix
-	default:
-		trimmedPrefix := strings.TrimRight(prefix, " ")
-		if utf8.RuneCountInString(trimmedPrefix+suffix) <= MaxLogEntryRunes {
-			return trimmedPrefix + suffix
-		}
-		keep := MaxLogEntryRunes - utf8.RuneCountInString(suffix)
-		if keep <= 0 {
-			return strings.TrimSpace(suffix)
-		}
-		pr := []rune(trimmedPrefix)
-		return string(pr[:keep]) + suffix
-	}
-}
-
-func todoLogInsertEntry(orig []byte, date, bullet string) []byte {
-	spans := todoLogScanLines(orig)
-	for i, sp := range spans {
-		hDate, ok := todoLogDateHeading(string(orig[sp.start:sp.contentEnd]))
-		if !ok {
-			continue
-		}
-		if hDate == date {
-			return todoLogInsertSameDate(orig, spans, i, bullet)
-		}
-		if hDate < date {
-			return todoLogInsertNewDateBefore(orig, sp.start, date, bullet)
-		}
-	}
-	var b strings.Builder
-	b.Write(orig)
-	b.WriteString(todoLogAppendSep(orig))
-	b.WriteString("## " + date + "\n\n" + bullet + "\n")
-	return []byte(b.String())
-}
-
-func todoLogInsertSameDate(orig []byte, spans []todoLogLineSpan, headingIdx int, bullet string) []byte {
-	headingEnd := spans[headingIdx].end
-	for j := headingIdx + 1; j < len(spans); j++ {
-		line := strings.TrimSpace(string(orig[spans[j].start:spans[j].contentEnd]))
-		if line == "" {
-			continue
-		}
-		if strings.HasPrefix(line, "#") {
-			break
-		}
-		return todoLogSpliceAt(orig, spans[j].start, bullet+"\n")
-	}
-	prefix := orig[:headingEnd]
-	suffix := orig[headingEnd:]
-	ins := todoLogAppendSep(prefix) + bullet + "\n"
-	if len(suffix) > 0 && suffix[0] != '\n' {
-		ins += "\n"
-	}
-	return todoLogSpliceAt(orig, headingEnd, ins)
-}
-
-func todoLogInsertNewDateBefore(orig []byte, offset int, date, bullet string) []byte {
-	ins := todoLogAppendSep(orig[:offset]) + "## " + date + "\n\n" + bullet + "\n\n"
-	return todoLogSpliceAt(orig, offset, ins)
-}
-
-func todoLogSpliceAt(orig []byte, offset int, insert string) []byte {
-	var b strings.Builder
-	b.Grow(len(orig) + len(insert))
-	b.Write(orig[:offset])
-	b.WriteString(insert)
-	b.Write(orig[offset:])
-	return []byte(b.String())
-}
-
-func todoLogDateHeading(line string) (string, bool) {
-	rest, ok := strings.CutPrefix(strings.TrimSpace(line), "## ")
-	if !ok {
-		return "", false
-	}
-	rest = strings.TrimSpace(rest)
-	if _, err := time.Parse("2006-01-02", rest); len(rest) != 10 || err != nil {
-		return "", false
-	}
-	return rest, true
 }
 
 func todoLogSanitizeLine(s string) string {
