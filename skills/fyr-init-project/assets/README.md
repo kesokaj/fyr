@@ -27,6 +27,7 @@ Run the native commands below to build, start, and test the project locally. The
 cmd/<app>/        # entry point: flags, wiring, listener
 internal/         # packages, one responsibility each
 web/              # frontend assets, when present
+docs/             # timeless human guides and routines (index in docs/README.md)
 .agents/          # project rules and gitignored scratch/ (trail records live in fyr's brain store)
 ```
 
@@ -60,8 +61,11 @@ Host-specific standing permissions, workstation quirks, and target defaults live
 
 ## Where things are
 
-Use `fyr record list` to inspect project history and `AGENTS.md` for agent rules.
+Use `docs/README.md` for human guides, `AGENTS.md` for agent rules, and `fyr record` for project history.
 
+- Project specs and queues: `PRD.md`, `SDD.md`, `TDD.md`, `TODO.md`, `ROADMAP.md`, and `DREAM.md`
+- Human guides and routines: `docs/README.md`
+- Activity log (`brain.db`, `ADR-549`): `fyr record log`
 - Architecture decisions: `fyr record list --kind adr`
 - Changes and bug preventions: `fyr record list --kind change` and `--kind bug`
 - Latest session handoff: `fyr record list --kind handoff`

@@ -41,7 +41,7 @@ go test -race ./...      # native test suite (canonical)
 
 ## Pointers
 
-- Contracts (Track 3): `PRD.md` (requirements), `TODO.md` (single active-work index), `DREAM.md` (queued global proposals, `ADR-548`), `LOG.md` (activity ledger), `fyr record list --kind spec` (`SPEC-*` in agent-only `brain.db`).
-- Human docs (Track 1, git): `README.md`, `SDD.md`, `TDD.md`, `docs/deploy.md` (multi-target repos).
-- Agent-only DB records (`brain.db`): `GUIDE-testing`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (host permissions/defaults/notes only; no YAML frontmatter; `Caution` before destructive commands).
-- Trail & code discovery: `fyr record list --kind adr`, `fyr ast --slice` / `--contracts` / `--skeleton`, `fyr search --refs`; scratch under `.agents/scratch/` (never `/tmp`); `.agents/trail.jsonl` stays opt-in/untracked by default.
+- Contracts (Track 3): `PRD.md` (requirements), `TODO.md` (single active-work index), `ROADMAP.md` (planned future features, no active `PLAN-*`, `ADR-549`), `DREAM.md` (queued global proposals, `ADR-548`), `fyr record list --kind spec` (`SPEC-*` in agent-only `brain.db`).
+- Human docs (Track 1, git): `README.md`, `SDD.md`, `TDD.md`, `docs/` (seeded with `docs/README.md`; add `docs/deploy.md` for multi-target repos).
+- Agent-only DB records (`brain.db`): `GUIDE-testing`, `DEPLOY-local`, `DEPLOY-remote`, `DEPLOY-gcp` (host permissions/defaults/notes only; no YAML frontmatter; `Caution` before destructive commands); activity log lives in `brain.db` `activity_log` (`fyr record log`, `ADR-549`).
+- Trail & code discovery: `fyr record list --kind adr`, `fyr record log`, `fyr ast --slice` / `--contracts` / `--skeleton`, `fyr search --refs`; scratch under `.agents/scratch/` (never `/tmp`); `.agents/trail.jsonl` stays opt-in/untracked by default.

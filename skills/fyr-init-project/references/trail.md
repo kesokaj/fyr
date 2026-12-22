@@ -4,9 +4,9 @@ The one statement of where a project's trail lives and how an agent's artifact r
 
 ## Records
 
-A project's trail is records in `fyr`'s brain store (`~/.config/fyr/brain.db`): plans, reviews, test logs (`testing`), changes, handoffs, bugs, ADRs, retros, learnings, specs, host deploy notes, and guides (canonical deploy/release/rollback runbooks live in Git at `docs/deploy.md` or `README.md` (`## Deploy`)). They are written and read with `fyr record add|get|edit|list`, searched with `fyr search`, exported on demand to opt-in/untracked `.agents/trail.jsonl` with `fyr record export`, and loaded on another machine with `fyr record sync`. A project whose trail is still a `docs/` or `<project>/.agents/docs/` tree is migrated with `fyr record import` first.
+A project's trail is records in `fyr`'s brain store (`~/.config/fyr/brain.db`): plans, reviews, test logs (`testing`), changes, handoffs, bugs, ADRs, retros, learnings, specs, host deploy notes, and guides (canonical deploy/release/rollback runbooks live in Git at `docs/deploy.md` or `README.md` (`## Deploy`)). Reverse-chronological activity log entries also live exclusively in `brain.db` (`activity_log`, `ADR-549`), queried and appended with `fyr record log` (Git `LOG.md` is retired). Records are written and read with `fyr record add|get|edit|list|log`, searched with `fyr search`, exported on demand to opt-in/untracked `.agents/trail.jsonl` with `fyr record export`, and loaded on another machine with `fyr record sync`. Git `docs/` (seeded with `docs/README.md`) holds timeless human guides and routines, never chronological agent trail; a legacy `<project>/.agents/docs/` or file-trail tree is migrated with `fyr record import` first.
 
-Reading: `fyr record list [--kind K] [--open]` (newest first), `fyr record get <ID>`, `fyr search <words>`, `fyr search --refs <ID|path>`.
+Reading: `fyr record list [--kind K] [--open]` (newest first), `fyr record get <ID>`, `fyr record log`, `fyr search <words>`, `fyr search --refs <ID|path>`.
 
 ## An agent's artifact: a draft in scratch
 

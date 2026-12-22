@@ -30,42 +30,60 @@ func TestInitProjectAndDreamNameOneCLI(t *testing.T) {
 	}
 }
 
-// TestInitProjectRootDocs pins the root documents init-project scaffolds
-// (PLAN-2026-10-29-root-docs-and-fyr-serve § Interfaces, ADR-548): PRD, SDD,
-// TDD, TODO, DREAM, and LOG ship and REQUIREMENTS and ROADMAP do not; each of
-// PRD, SDD and TDD links the other two by relative path; and no template names
-// a file the scaffold no longer has.
+// TestInitProjectRootDocs pins the 9 mandatory scaffold items init-project
+// creates (ADR-548, ADR-549): README, AGENTS, PRD, SDD, TDD, TODO, ROADMAP,
+// DREAM, and docs/README.md ship while REQUIREMENTS.md and retired LOG.md do
+// not; each of PRD, SDD and TDD links the other two by relative path; and no
+// template names a retired scaffold file.
 func TestInitProjectRootDocs(t *testing.T) {
 	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
-	for _, gone := range []string{"REQUIREMENTS.md", "ROADMAP.md"} {
+	for _, gone := range []string{"REQUIREMENTS.md", "LOG.md"} {
 		if _, err := os.Lstat(dir + gone); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("%s%s still ships (%v)", dir, gone, err)
 		}
 	}
 	want := map[string][]string{
+		"README.md": {"## Quick start", "## Architecture", "## Deploy", "## Where things are",
+			"docs/README.md", "ROADMAP.md", "DREAM.md", "fyr record log", "ADR-549"},
 		"PRD.md": {"](SDD.md)", "](TDD.md)", "## Problem", "## Users", "## Goals", "| G1 |", "## Non-goals",
 			"## Must", "## Should", "## Could", "```markdown", "- **R1** — ", "- **S1** — ", "enforced by:", "## Known limits", "## Open questions"},
 		"SDD.md": {"](PRD.md)", "](TDD.md)", "## Context", "## Components", "| M1 |", "R1", "## Flows", "## Decisions",
 			"## Cross-cutting", "## Deployment", "## Risks", "## Trace", "```mermaid"},
 		"TDD.md": {"](PRD.md)", "](SDD.md)", "## T1 — ", "Implements: M1", "SPEC-", "## Data model", "## Testing strategy",
 			"GUIDE-testing", "## Build, run and deploy", "docs/deploy.md", "README.md", "DEPLOY-", "## Trace"},
-		"TODO.md":   {"## Now", "## Next", "## Backlog", "[operator]", "→ T", "(added YYYY-MM-DD, ", "DREAM.md"},
-		"DREAM.md":  {"# DREAM", "ADR-548", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"},
-		"LOG.md":    {"# LOG", "Reverse-chronological activity ledger", "[session]", "[release]"},
-		"AGENTS.md": {"`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`DREAM.md`", "`LOG.md`"},
+		"TODO.md":        {"## Now", "## Next", "## Backlog", "[operator]", "→ T", "(added YYYY-MM-DD, ", "ROADMAP.md", "DREAM.md", "ADR-549"},
+		"ROADMAP.md":     {"# ROADMAP", "Track 3", "ADR-549", "## Planned", "TODO.md", "PLAN-*"},
+		"DREAM.md":       {"# DREAM", "ADR-548", "ADR-549", "## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"},
+		"AGENTS.md":      {"`README.md`", "`PRD.md`", "`SDD.md`", "`TDD.md`", "`TODO.md`", "`ROADMAP.md`", "`DREAM.md`", "`docs/README.md`", "fyr record log", "ADR-549"},
+		"docs/README.md": {"# Documentation", "Track 1", "docs-ste100-80", "ADR-549", "brain.db", "fyr record log", "## Guides and References", "## Related Root Documents", "../README.md", "../ROADMAP.md", "../DREAM.md"},
 	}
 	for name, needles := range want {
 		checkRootDocTemplate(t, dir+name, needles)
 	}
 	assertDocContains(t, dir+"TODO.md", nil, []string{"## Auto / Proposals", "<!-- fyr:auto-proposals:start -->", "<!-- fyr:auto-proposals:end -->"})
-	skillBytes, err := os.ReadFile("skills/fyr-init-project/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(skillBytes), "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md DREAM.md LOG.md; do") {
-		t.Error("skills/fyr-init-project/SKILL.md Step 3 loop does not copy DREAM.md and LOG.md")
-	}
+	checkInitProjectSkillScaffoldLoop(t)
+}
+
+func checkInitProjectSkillScaffoldLoop(t *testing.T) {
+	t.Helper()
+	assertFileTokens(t, "skills/fyr-init-project/SKILL.md", []string{
+		"for f in README.md AGENTS.md PRD.md SDD.md TDD.md TODO.md ROADMAP.md DREAM.md; do",
+		"[ -L docs ] || [ -L docs/README.md ]",
+		`cp "$ASSETS/docs/README.md" docs/README.md`,
+		"git rm LOG.md",
+		"fyr record log",
+		"ADR-549",
+	}, []string{
+		"git rm ROADMAP.md",
+		"then ROADMAP.md deleted",
+	})
+	assertFileTokens(t, "skills/fyr-init-project/references/trail.md", []string{
+		"activity_log",
+		"fyr record log",
+		"ADR-549",
+		"docs/README.md",
+	}, nil)
 }
 
 func checkRootDocTemplate(t *testing.T, path string, needles []string) {
@@ -84,7 +102,7 @@ func checkRootDocTemplate(t *testing.T, path string, needles []string) {
 			t.Errorf("%s lacks %q", path, n)
 		}
 	}
-	for _, old := range []string{"REQUIREMENTS", "ROADMAP", "Empty (this title and note only)", "goes in the newest handoff's Next Steps"} {
+	for _, old := range []string{"REQUIREMENTS", "LOG.md", "Empty (this title and note only)", "goes in the newest handoff's Next Steps"} {
 		if strings.Contains(text, old) {
 			t.Errorf("%s still names %q", path, old)
 		}
@@ -152,11 +170,12 @@ func assertDocContains(t *testing.T, path string, want, forbid []string) string 
 	return text
 }
 
-// TestInitProjectAudienceSplit pins ADR-535, ADR-536, and ADR-547:
-// Track 1 git-tracked human docs (README.md, SDD.md, TDD.md, docs/deploy.md),
-// Track 2 100% agent-read files and SQLite databases (AGENTS.md <= 4,500 B
-// Telegraphic Markdown, plus narrowed brain.db GUIDE-testing / DEPLOY-* / SPEC-*),
-// and Track 3 git shared contracts and ledger (PRD.md, TODO.md, LOG.md).
+// TestInitProjectAudienceSplit pins ADR-535, ADR-536, ADR-547, ADR-548, and
+// ADR-549: Track 1 git-tracked human docs (README.md, SDD.md, TDD.md,
+// docs/README.md, docs/deploy.md), Track 2 100% agent-read files and SQLite
+// databases (AGENTS.md <= 4,500 B Telegraphic Markdown, plus narrowed brain.db
+// GUIDE-testing / DEPLOY-* / SPEC-* and activity_log), and Track 3 git shared
+// contracts (PRD.md, TODO.md, ROADMAP.md, DREAM.md).
 func TestInitProjectAudienceSplit(t *testing.T) {
 	t.Parallel()
 	const dir = "skills/fyr-init-project/assets/"
@@ -177,7 +196,7 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"brain.db",
 			"agent-only",
 		},
-		[]string{"e.g.", "i.e.", "fyr search --slice", "procedures live in DEPLOY-",
+		[]string{"e.g.", "i.e.", "fyr search --slice", "procedures live in DEPLOY-", "LOG.md",
 			"Human docs (Track 1): `README.md`, `SDD.md`, `TDD.md`, `GUIDE-testing`, `DEPLOY-*`"},
 	)
 	if len(agents) > 4500 {
@@ -199,13 +218,18 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 			"## Deploy",
 			"docs/deploy.md",
 		},
-		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops"},
+		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops", "LOG.md"},
 	)
 	assertNativeBeforeFyrVerify(t, dir+"README.md", readme, "go test -race ./...")
 
 	assertDocContains(t, dir+"TODO.md",
 		[]string{"Track 3", "shared", "human", "agent"},
-		nil,
+		[]string{"LOG.md"},
+	)
+
+	assertDocContains(t, dir+"ROADMAP.md",
+		[]string{"Track 3", "shared", "human", "agent", "## Planned", "ADR-549", "TODO.md", "PLAN-*"},
+		[]string{"LOG.md"},
 	)
 
 	spec := assertDocContains(t, dir+"records/SPEC-TEMPLATE.md",
@@ -227,6 +251,7 @@ func TestInitProjectAudienceSplit(t *testing.T) {
 		t.Errorf("%srecords/SPEC-TEMPLATE.md missing exact 4-column Failure modes table header", dir)
 	}
 
+	checkInitProjectDocsReadme(t, dir+"docs/README.md")
 	checkInitProjectDocsDeploy(t, dir+"docs/deploy.md")
 	checkInitProjectAgentDBRecords(t, dir+"records/")
 }
@@ -276,6 +301,57 @@ func cautionPrecedesCmdInSection(docText, heading, cmd string) bool {
 		}
 	}
 	return foundCmd
+}
+
+func checkInitProjectDocsReadme(t *testing.T, path string) {
+	t.Helper()
+	text := assertDocContains(t, path,
+		[]string{
+			"Track 1",
+			"human-first",
+			"docs-ste100-80",
+			"BLUF",
+			"brain.db",
+			"fyr record log",
+			"ADR-549",
+		},
+		[]string{"e.g.", "i.e.", "etc.", "seamless", "foundational", "zero-ops", "LOG.md"},
+	)
+	badRepo := initTempGitRepo(t, map[string]string{
+		"docs/README.md": "# Docs\n\nThis seamless guide explains everything in one place.\n",
+	})
+	badRep, err := check.Run(badRepo, nil, t.TempDir())
+	if err != nil {
+		t.Fatalf("bad docs/README.md check.Run: %v", err)
+	}
+	if len(badRep.Findings) == 0 {
+		t.Fatal("must-fail self-check: expected docs-style finding for banned word in docs/README.md")
+	}
+
+	goodRepo := initTempGitRepo(t, map[string]string{
+		"README.md":      "# Proj\n\nOverview.\n",
+		"AGENTS.md":      "# AGENTS.md\n\nRules.\n",
+		"PRD.md":         "# PRD\n\nScope.\n",
+		"SDD.md":         "# SDD\n\nDesign.\n",
+		"TDD.md":         "# TDD\n\nTests.\n",
+		"TODO.md":        "# TODO\n\n## Now\n",
+		"ROADMAP.md":     "# ROADMAP\n\n## Planned\n",
+		"DREAM.md":       "# DREAM\n\n## Auto / Proposals\n",
+		"docs/README.md": text,
+	})
+	vocab := check.Vocabulary{
+		"record": {Subverbs: map[string]map[string]bool{"log": {}}},
+	}
+	rep, err := check.Run(goodRepo, vocab, t.TempDir())
+	if err != nil {
+		t.Fatalf("good docs/README.md check.Run: %v", err)
+	}
+	if len(rep.Findings) > 0 {
+		t.Errorf("assets/docs/README.md triggered check.Run findings: %+v", rep.Findings)
+	}
+	if ste := steSentenceRatchetViolations(rep.Notes); len(ste) > 0 {
+		t.Errorf("assets/docs/README.md failed STE sentence-length ratchet: %v", ste)
+	}
 }
 
 func checkInitProjectDocsDeploy(t *testing.T, path string) {
@@ -459,7 +535,7 @@ func checkInitProjectDesignOptIn(t *testing.T) {
 		t.Fatalf("read init-project SKILL.md: %v", err)
 	}
 	text := string(data)
-	const loop = "for f in AGENTS.md PRD.md SDD.md TDD.md TODO.md DREAM.md LOG.md; do"
+	const loop = "for f in README.md AGENTS.md PRD.md SDD.md TDD.md TODO.md ROADMAP.md DREAM.md; do"
 	if !strings.Contains(text, loop) {
 		t.Errorf("skills/fyr-init-project/SKILL.md must keep DESIGN.md out of unconditional loop %q", loop)
 	}
