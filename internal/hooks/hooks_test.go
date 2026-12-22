@@ -1894,39 +1894,58 @@ func TestSessionStartPartialScaffoldAdvisory(t *testing.T) {
 		return out.InjectSteps[0].SystemMessage.SystemMessage
 	}
 
-	// 1. Partial scaffold (.agents/ without root AGENTS.md): emits 1-line advisory naming missing docs and /fyr-init-project.
-	partial := makePhase1GitRepo(t)
-	if err := os.MkdirAll(filepath.Join(partial, ".agents", "scratch"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(partial, "PRD.md"), []byte("# PRD\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	msgPartial := runStart(partial)
-	for _, want := range []string{"Scaffold:", "partial-scaffold:", "AGENTS.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md", "/fyr-init-project"} {
-		if !strings.Contains(msgPartial, want) {
-			t.Errorf("partial-scaffold SessionStart missing %q:\n%s", want, msgPartial)
-		}
-	}
-	for _, line := range strings.Split(msgPartial, "\n") {
-		if strings.Contains(line, "partial-scaffold:") && strings.Contains(line, "PRD.md") {
-			t.Errorf("partial-scaffold line falsely listed existing PRD.md: %q", line)
+	writeFiles := func(repoDir string, names ...string) {
+		t.Helper()
+		for _, name := range names {
+			if err := os.WriteFile(filepath.Join(repoDir, name), []byte("# "+name+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 
-	// 2. Fully scaffolded (.agents/ + AGENTS.md): omits partial-scaffold advisory.
+	// 1. Missing AGENTS.md (.agents/scratch/ + PRD.md only): emits advisory for the remaining 8 items (no PRD.md, no LOG.md).
+	missingAgents := makePhase1GitRepo(t)
+	if err := os.MkdirAll(filepath.Join(missingAgents, ".agents", "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(missingAgents, "PRD.md")
+	msgMissingAgents := runStart(missingAgents)
+	wantMissingAgents := "partial-scaffold: missing mandatory docs (README.md, AGENTS.md, SDD.md, TDD.md, TODO.md, ROADMAP.md, DREAM.md, docs/) — run /fyr-init-project"
+	if !strings.Contains(msgMissingAgents, "Scaffold:") || !strings.Contains(msgMissingAgents, wantMissingAgents) {
+		t.Errorf("missing-AGENTS SessionStart want %q:\n%s", wantMissingAgents, msgMissingAgents)
+	}
+	for _, line := range strings.Split(msgMissingAgents, "\n") {
+		if strings.Contains(line, "partial-scaffold:") && (strings.Contains(line, "PRD.md") || strings.Contains(line, "LOG.md")) {
+			t.Errorf("partial-scaffold line unexpectedly listed PRD.md or LOG.md: %q", line)
+		}
+	}
+
+	// 2. Present AGENTS.md but missing ROADMAP.md, DREAM.md, and docs/: still emits advisory naming those three.
+	partialWithAgents := makePhase1GitRepo(t)
+	if err := os.MkdirAll(filepath.Join(partialWithAgents, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(partialWithAgents, "README.md", "AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md")
+	msgWithAgents := runStart(partialWithAgents)
+	wantWithAgents := "partial-scaffold: missing mandatory docs (ROADMAP.md, DREAM.md, docs/) — run /fyr-init-project"
+	if !strings.Contains(msgWithAgents, "Scaffold:") || !strings.Contains(msgWithAgents, wantWithAgents) {
+		t.Errorf("present-AGENTS partial scaffold SessionStart want %q:\n%s", wantWithAgents, msgWithAgents)
+	}
+
+	// 3. Full 9-item scaffold (.agents/ + 8 mandatory files + docs/): omits partial-scaffold advisory.
 	full := makePhase1GitRepo(t)
 	if err := os.MkdirAll(filepath.Join(full, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(full, "AGENTS.md"), []byte("# AGENTS\n"), 0o600); err != nil {
+	if err := os.MkdirAll(filepath.Join(full, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	writeFiles(full, trail.MandatoryScaffoldFiles...)
 	if msgFull := runStart(full); strings.Contains(msgFull, "partial-scaffold:") {
-		t.Errorf("fully scaffolded repo emitted partial-scaffold advisory:\n%s", msgFull)
+		t.Errorf("full 9-item scaffold repo emitted partial-scaffold advisory:\n%s", msgFull)
 	}
 
-	// 3. Completely unscaffolded (no .agents/): omits partial-scaffold advisory.
+	// 4. Completely unscaffolded (no .agents/): omits partial-scaffold advisory.
 	unscaf := makePhase1GitRepo(t)
 	if msgUnscaf := runStart(unscaf); strings.Contains(msgUnscaf, "partial-scaffold:") {
 		t.Errorf("unscaffolded repo emitted partial-scaffold advisory:\n%s", msgUnscaf)

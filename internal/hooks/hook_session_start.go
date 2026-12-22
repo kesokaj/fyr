@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -68,20 +67,11 @@ func HandleSessionStart(ctx context.Context, d Deps, o Options, dir string, _ Ho
 }
 
 func sessionPartialScaffoldAdvisory(root string) string {
-	fi, err := os.Lstat(filepath.Join(root, ".agents"))
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+	hasAgentsDir, missing := trail.MissingScaffoldDocs(root)
+	if !hasAgentsDir || len(missing) == 0 {
 		return ""
 	}
-	if afi, err := os.Lstat(filepath.Join(root, "AGENTS.md")); err == nil && afi.Mode().IsRegular() {
-		return ""
-	}
-	var missing []string
-	for _, doc := range []string{"AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md"} {
-		if dfi, err := os.Lstat(filepath.Join(root, doc)); err != nil || !dfi.Mode().IsRegular() {
-			missing = append(missing, doc)
-		}
-	}
-	return fmt.Sprintf("partial-scaffold: .agents/ exists without root AGENTS.md (missing: %s) — run /fyr-init-project", strings.Join(missing, ", "))
+	return "partial-scaffold: missing mandatory docs (" + strings.Join(missing, ", ") + ") — run /fyr-init-project"
 }
 
 func extractSessionRetention(ctx context.Context, d Deps, o Options, now time.Time) string {
