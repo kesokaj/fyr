@@ -2,6 +2,10 @@
 
 <!-- Reverse-chronological activity ledger managed deterministically by fyr. -->
 
+## 2026-12-22
+
+- 00:41 · [release] Released v11.13.0 — `DREAM.md` proposal split (`ADR-548`), qualified Go symbol lookup, pre-snapshot binary prefix sniff, `$HOME`-rooted auto task transcript scoping, judge preflight/metrics hygiene, and boundary/search/harness hardening (CHANGE-2026-12-22-0041-release-v11-13-0)
+
 ## 2026-12-21
 
 - 23:24 · [session] Handoff — 2026-12-21 — Final TODO Zero & DREAM.md Plan Complete (HANDOFF-2026-12-21-2323-final-todo-dream-md-complete)
