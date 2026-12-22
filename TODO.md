@@ -12,3 +12,5 @@
 
 ## Backlog
 
+- 2026-12-22 · Clean up v11.14.1 low release-gate nits: escape `</style` in `themesCss` before `<style>` injection in `skills/frontend-ui-modern/scripts/sim.mjs:67`, add `"workflows/"` to `shippedTextDirs` in `public_hygiene_test.go:17-25`, and clean up zero-caller `IsEnforcedScaffoldRepo`/`HasLegacyLogFile` in `internal/trail/scaffold.go:74-94` (adding direct partial-`.agents/` and symlink subcases to `TestInspectScaffold` and syncing `SPEC-fyr-docs-harness` § Interfaces to `trail.InspectScaffold`) (`REVIEW-2026-12-22-2336-release-v11-14-1`)
+
