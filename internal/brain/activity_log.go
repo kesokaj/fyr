@@ -141,6 +141,12 @@ func scopeForOptions(o Options) (scope, repoID string, err error) {
 	return clean, ResolveRepoID(clean), nil
 }
 
+// NormalizeActivityRefID applies the activity_log ref_id pipeline: redaction,
+// UUID elision, and control-character/whitespace sanitization.
+func NormalizeActivityRefID(raw string) string {
+	return activityLogSanitize(syncTodoElideUUIDs(redact.Redact(raw)))
+}
+
 func normalizeActivityEntry(now time.Time, entry trail.LogEntry) (ActivityLogEntry, error) {
 	date := strings.TrimSpace(entry.Date)
 	if date == "" {
@@ -158,7 +164,7 @@ func normalizeActivityEntry(now time.Time, entry trail.LogEntry) (ActivityLogEnt
 	if err != nil {
 		return ActivityLogEntry{}, err
 	}
-	refID := activityLogSanitize(syncTodoElideUUIDs(redact.Redact(entry.ID)))
+	refID := NormalizeActivityRefID(entry.ID)
 	if refID == "" {
 		return ActivityLogEntry{}, usage("activity log entry requires non-empty id")
 	}

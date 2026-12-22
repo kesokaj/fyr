@@ -949,20 +949,20 @@ Add, get, edit, list or import trail records.
 
 ```text
 usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
-                      [--id ID] [--body-file FILE [--rm-body-file] | --json-in]
-                      [--global [--project ROOT]]
+         [--id ID] [--body-file FILE [--rm-body-file] | --json-in]
+         [--global [--project ROOT]]
        fyr record get <id>... [--toc | --section HEADING]
-                      [--out FILE | --json] [--global]
-       fyr record edit <id> [--status S] [--title T]
-                       [--body | --body-file FILE [--rm-body-file] | --json-in]
-                       [--global]
+         [--out FILE | --json] [--global]
+       fyr record edit <id> [--status S] [--title T] [--global]
+         [--body | --body-file FILE [--rm-body-file] | --json-in]
        fyr record list [--kind K] [--open] [--limit N] [--json]
-                       [--global [--project ROOT]] [--all]
+         [--global [--project ROOT]] [--all]
+       fyr record log [--limit N] [--tag T] [--since YYYY-MM-DD] [--json]
+       fyr record log --add --tag T --id REF_ID --summary TEXT [--json]
        fyr record export
        fyr record sync
        fyr record sync-todo [--json]
-       fyr record import [--dry-run] [<docs-root>]
-       fyr record import --global [--dry-run]
+       fyr record import [--dry-run] [<docs-root> | --global]
 ```
 
 #### `fyr record add`
@@ -971,7 +971,7 @@ usage: fyr record add <kind> [--title T | --title-file FILE] [--status S]
 |---|---|---|
 | `fyr record add --body-file` | `FILE` | add, edit: read the body from FILE instead of stdin |
 | `fyr record add --global` | — | the global scope instead of this project's |
-| `fyr record add --id` | `ID` | add: the ID to use instead of the next one |
+| `fyr record add --id` | `ID` | add: the ID to use instead of the next one; log --add: required reference ID |
 | `fyr record add --json-in` | — | add, edit: read JSON payload from stdin |
 | `fyr record add --project` | `ROOT` | add, list with --global: the project ROOT a global record is about |
 | `fyr record add --rm-body-file` | — | add, edit: remove --body-file after a successful write (regular files inside .agents/scratch/ only) |
@@ -1000,7 +1000,7 @@ This subcommand takes only global flags.
 | Flag | Argument | Description |
 |---|---|---|
 | `fyr record get --global` | — | the global scope instead of this project's |
-| `fyr record get --json` | — | get, list, sync-todo: print output as JSON |
+| `fyr record get --json` | — | get, list, log, sync-todo: print output as JSON |
 | `fyr record get --out` | `FILE` | get: write the record's body to FILE under .agents/scratch/ |
 | `fyr record get --section` | `HEADING` | get: print only section(s) matching Markdown HEADING |
 | `fyr record get --toc` | — | get: print Markdown heading line ranges and byte sizes |
@@ -1018,11 +1018,23 @@ This subcommand takes only global flags.
 |---|---|---|
 | `fyr record list --all` | — | list: every scope, each line ending in its scope |
 | `fyr record list --global` | — | the global scope instead of this project's |
-| `fyr record list --json` | — | get, list, sync-todo: print output as JSON |
+| `fyr record list --json` | — | get, list, log, sync-todo: print output as JSON |
 | `fyr record list --kind` | `K` | list: only records of kind K |
-| `fyr record list --limit` | `N` | list: print at most N records |
+| `fyr record list --limit` | `N` | list, log: print at most N items |
 | `fyr record list --open` | — | list: only open records (open plans and bugs, current specs, deploy docs and guides, queued proposals) |
 | `fyr record list --project` | `ROOT` | add, list with --global: the project ROOT a global record is about |
+
+#### `fyr record log`
+
+| Flag | Argument | Description |
+|---|---|---|
+| `fyr record log --add` | — | log: append an activity_log entry instead of reading |
+| `fyr record log --id` | `ID` | add: the ID to use instead of the next one; log --add: required reference ID |
+| `fyr record log --json` | — | get, list, log, sync-todo: print output as JSON |
+| `fyr record log --limit` | `N` | list, log: print at most N items |
+| `fyr record log --since` | `YYYY-MM-DD` | log: entries on or after YYYY-MM-DD |
+| `fyr record log --summary` | `TEXT` | log --add: one-line summary TEXT |
+| `fyr record log --tag` | `T` | log: entry tag T |
 
 #### `fyr record sync`
 
@@ -1032,7 +1044,7 @@ This subcommand takes only global flags.
 
 | Flag | Argument | Description |
 |---|---|---|
-| `fyr record sync-todo --json` | — | get, list, sync-todo: print output as JSON |
+| `fyr record sync-todo --json` | — | get, list, log, sync-todo: print output as JSON |
 
 ### `fyr render`
 

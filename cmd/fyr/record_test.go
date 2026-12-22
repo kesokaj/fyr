@@ -13,6 +13,7 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/harness"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // recordRepo is a git checkout with the scratch directory ignored, as
@@ -903,5 +904,264 @@ func TestRecordGetTocAndSection(t *testing.T) {
 	ctrlSec, err := recordCmd(t, "", "record", "get", "SPEC-ctrl-check", "--section", "Evil", "--home", home)
 	if err != nil || strings.ContainsAny(ctrlSec, "\u202e\u009b") {
 		t.Errorf("--section leaked control chars: err=%v out=%q", err, ctrlSec)
+	}
+}
+
+func TestRecordLogCLI(t *testing.T) {
+	root := recordRepo(t)
+	home := t.TempDir()
+
+	// 1. Empty read (text + JSON) exits 0 without creating brain.db.
+	out, err := recordCmd(t, "", "record", "log", "--home", home)
+	if err != nil || out != "" {
+		t.Fatalf("empty log text: out=%q err=%v", out, err)
+	}
+	out, err = recordCmd(t, "", "record", "log", "--json", "--home", home)
+	if err != nil || out != "[]\n" {
+		t.Fatalf("empty log json: out=%q err=%v, want []\\n", out, err)
+	}
+	if _, err := os.Stat(brain.Path(home)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only record log created brain.db: %v", err)
+	}
+
+	// 2. Write (--add) text, trimmed ref_id, JSON inserted:true, duplicate idempotency inserted:false.
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "note", "--id", "  NOTE-1  ", "--summary", "Shipped phase 3A", "--home", home)
+	if err != nil || out != "NOTE-1\n" {
+		t.Fatalf("log --add text: out=%q err=%v", out, err)
+	}
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "session", "--id", "HANDOFF-1", "--summary", "Closed wave 3", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log --add json: out=%q err=%v", out, err)
+	}
+	var addRes struct {
+		Inserted bool   `json:"inserted"`
+		RefID    string `json:"ref_id"`
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || !addRes.Inserted || addRes.RefID != "HANDOFF-1" {
+		t.Fatalf("log --add json payload = %q (%+v, %v)", out, addRes, err)
+	}
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "session", "--id", "HANDOFF-1", "--summary", "Duplicate ignored", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log --add duplicate json: out=%q err=%v", out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || addRes.Inserted || addRes.RefID != "HANDOFF-1" {
+		t.Fatalf("log --add duplicate payload = %q (%+v, %v)", out, addRes, err)
+	}
+
+	// Redactable summary warns accurately on stderr without corrupting stdout JSON;
+	// duplicate --add (inserted:false) emits no false storage warning.
+	var errBuf bytes.Buffer
+	origErr := stderr
+	stderr = &errBuf
+	ghTok := strings.Join([]string{"gh", "p_", strings.Repeat("A1b2C3d4E5", 4)[:36]}, "")
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "bug", "--id", "BUG-9", "--summary", "Saw "+ghTok, "--json", "--home", home)
+	stderr = origErr
+	if err != nil {
+		t.Fatalf("log --add redactable: out=%q err=%v", out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || !addRes.Inserted || addRes.RefID != "BUG-9" {
+		t.Fatalf("log --add redactable stdout corrupted: %q (%v)", out, err)
+	}
+	warnText := errBuf.String()
+	for _, want := range []string{"warning:", "--summary", "redacted before storage"} {
+		if !strings.Contains(warnText, want) {
+			t.Errorf("redactable --summary stderr missing %q: %q", want, warnText)
+		}
+	}
+	for _, forbid := range []string{"the title", "stored as written"} {
+		if strings.Contains(warnText, forbid) {
+			t.Errorf("redactable --summary stderr had stale phrasing %q: %q", forbid, warnText)
+		}
+	}
+	errBuf.Reset()
+	stderr = &errBuf
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "bug", "--id", "BUG-9", "--summary", "Saw "+ghTok, "--json", "--home", home)
+	stderr = origErr
+	if err != nil {
+		t.Fatalf("log --add duplicate redactable: out=%q err=%v", out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || addRes.Inserted {
+		t.Fatalf("log --add duplicate redactable payload = %q (%+v, %v)", out, addRes, err)
+	}
+	if errBuf.Len() != 0 {
+		t.Errorf("duplicate --add (inserted:false) emitted unexpected warning: %q", errBuf.String())
+	}
+
+	// 3. Read text format and JSON array, plus --tag, --since, --limit filtering.
+	if ok, err := brain.AppendActivityLog(brain.Options{Home: home, Dir: root}, trail.LogEntry{
+		Date: "2026-01-10", Time: "09:15", Tag: "release", Summary: "Cut v1.0", ID: "REL-1",
+	}); err != nil || !ok {
+		t.Fatalf("seed older activity row: ok=%v err=%v", ok, err)
+	}
+	textOut, err := recordCmd(t, "", "record", "log", "--home", home)
+	if err != nil {
+		t.Fatalf("log read text: %v\n%s", err, textOut)
+	}
+	if !strings.Contains(textOut, "2026-01-10 09:15 · [release] Cut v1.0 (REL-1)") {
+		t.Errorf("log read text format mismatch:\n%s", textOut)
+	}
+	if !strings.Contains(textOut, " · [note] Shipped phase 3A (NOTE-1)") || strings.Contains(textOut, ghTok) {
+		t.Errorf("log read text unexpected or leaked token:\n%s", textOut)
+	}
+	jsonOut, err := recordCmd(t, "", "record", "log", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log read json: %v\n%s", err, jsonOut)
+	}
+	var rows []brain.ActivityLogEntry
+	if err := json.Unmarshal([]byte(jsonOut), &rows); err != nil || len(rows) != 4 {
+		t.Fatalf("log read json rows = %d (%v):\n%s", len(rows), err, jsonOut)
+	}
+	tagOut, err := recordCmd(t, "", "record", "log", "--tag", "release", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log --tag: %v", err)
+	}
+	if err := json.Unmarshal([]byte(tagOut), &rows); err != nil || len(rows) != 1 || rows[0].RefID != "REL-1" {
+		t.Fatalf("log --tag release = %+v (%v)", rows, err)
+	}
+	sinceOut, err := recordCmd(t, "", "record", "log", "--since", "2026-02-01", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log --since: %v", err)
+	}
+	if err := json.Unmarshal([]byte(sinceOut), &rows); err != nil || len(rows) != 3 {
+		t.Fatalf("log --since 2026-02-01 = %d (%+v, %v)", len(rows), rows, err)
+	}
+	limOut, err := recordCmd(t, "", "record", "log", "--limit", "2", "--json", "--home", home)
+	if err != nil {
+		t.Fatalf("log --limit 2: %v", err)
+	}
+	if err := json.Unmarshal([]byte(limOut), &rows); err != nil || len(rows) != 2 {
+		t.Fatalf("log --limit 2 = %d (%v)", len(rows), err)
+	}
+	for _, bound := range []string{"0", "500"} {
+		bOut, bErr := recordCmd(t, "", "record", "log", "--limit", bound, "--json", "--home", home)
+		if bErr != nil {
+			t.Fatalf("log --limit %s: %v (out=%q)", bound, bErr, bOut)
+		}
+		if err := json.Unmarshal([]byte(bOut), &rows); err != nil || len(rows) != 4 {
+			t.Fatalf("log --limit %s rows = %d (%v)", bound, len(rows), err)
+		}
+	}
+
+	// 3b. Output ref_id normalization parity (UUID elision, control chars, redactable --id).
+	normHome := t.TempDir()
+	uuid1 := "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+	uuid2 := "11111111-2222-3333-4444-555555555555"
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "note", "--id", "REF-"+uuid1, "--summary", "uuid text", "--home", normHome)
+	if err != nil || out != "REF-f47ac10b…\n" {
+		t.Fatalf("log --add uuid text: out=%q err=%v, want %q", out, err, "REF-f47ac10b…\n")
+	}
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "note", "--id", "REF-"+uuid2, "--summary", "uuid json", "--json", "--home", normHome)
+	if err != nil {
+		t.Fatalf("log --add uuid json: out=%q err=%v", out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || !addRes.Inserted || addRes.RefID != "REF-11111111…" {
+		t.Fatalf("log --add uuid json = %q (%+v, %v), want REF-11111111…", out, addRes, err)
+	}
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "note", "--id", "A\x00B", "--summary", "hi\x1b[31mred\x07end", "--home", normHome)
+	if err != nil || out != "A B\n" {
+		t.Fatalf("log --add ctrl id: out=%q err=%v, want %q", out, err, "A B\n")
+	}
+	errBuf.Reset()
+	stderr = &errBuf
+	out, err = recordCmd(t, "", "record", "log", "--add", "--tag", "bug", "--id", "ID-"+ghTok, "--summary", "clean summary", "--json", "--home", normHome)
+	stderr = origErr
+	if err != nil {
+		t.Fatalf("log --add redactable id: out=%q err=%v", out, err)
+	}
+	if err := json.Unmarshal([]byte(out), &addRes); err != nil || !addRes.Inserted || addRes.RefID != "[redacted by fyr]" {
+		t.Fatalf("log --add redactable id json = %q (%+v, %v)", out, addRes, err)
+	}
+	idWarn := errBuf.String()
+	for _, want := range []string{"warning:", "--id", "redacted before storage"} {
+		if !strings.Contains(idWarn, want) {
+			t.Errorf("redactable --id stderr missing %q: %q", want, idWarn)
+		}
+	}
+	for _, forbid := range []string{"the title", "stored as written"} {
+		if strings.Contains(idWarn, forbid) {
+			t.Errorf("redactable --id stderr had stale phrasing %q: %q", forbid, idWarn)
+		}
+	}
+	normJSON, err := recordCmd(t, "", "record", "log", "--json", "--home", normHome)
+	if err != nil {
+		t.Fatalf("log read normHome: %v", err)
+	}
+	if err := json.Unmarshal([]byte(normJSON), &rows); err != nil || len(rows) != 4 {
+		t.Fatalf("normHome rows = %d (%v):\n%s", len(rows), err, normJSON)
+	}
+	byID := map[string]brain.ActivityLogEntry{}
+	for _, r := range rows {
+		byID[r.RefID] = r
+	}
+	for _, wantID := range []string{"REF-f47ac10b…", "REF-11111111…", "A B", "[redacted by fyr]"} {
+		if _, ok := byID[wantID]; !ok {
+			t.Errorf("stored activity_log missing normalized ref_id %q; got %+v", wantID, rows)
+		}
+	}
+	if ctrlRow, ok := byID["A B"]; !ok || strings.ContainsAny(ctrlRow.Summary, "\x00\x07\x1b") {
+		t.Errorf("ctrl summary not sanitized: %+v", ctrlRow)
+	}
+
+	// 4. Exit-2 usage errors.
+	badCases := [][]string{
+		{"record", "log", "--global", "--home", home},
+		{"record", "log", "extra", "--home", home},
+		{"record", "log", "--id", "X", "--home", home},
+		{"record", "log", "--summary", "X", "--home", home},
+		{"record", "log", "--add", "--tag", "note", "--id", "A", "--summary", "S", "--limit", "1", "--home", home},
+		{"record", "log", "--add", "--tag", "note", "--id", "A", "--summary", "S", "--since", "2026-01-01", "--home", home},
+		{"record", "log", "--add", "--id", "A", "--summary", "S", "--home", home},
+		{"record", "log", "--add", "--tag", "note", "--summary", "S", "--home", home},
+		{"record", "log", "--add", "--tag", "note", "--id", "A", "--home", home},
+		{"record", "log", "--tag", "bogus", "--home", home},
+		{"record", "log", "--add", "--tag", "bogus", "--id", "A", "--summary", "S", "--home", home},
+		{"record", "log", "--since", "2026-99-99", "--home", home},
+		{"record", "log", "--limit", "-1", "--home", home},
+		{"record", "log", "--limit", "501", "--home", home},
+	}
+	for _, args := range badCases {
+		if out, err := recordCmd(t, "", args...); exitOf(err) != 2 {
+			t.Errorf("%v: exit=%d (%v) out=%q, want 2", args, exitOf(err), err, out)
+		}
+	}
+
+	// 5. writesState metadata predicate and ADR-505 real-home guard.
+	checkWritesState := func(args []string, want bool) {
+		t.Helper()
+		var buf bytes.Buffer
+		v := allVerbs()["record"]
+		c := newCtx("record", v, &buf)
+		if stop, err := c.parse(v, args); stop {
+			t.Fatalf("parse %v stopped: %v %q", args, err, buf.String())
+		}
+		if got := c.writesState(); got != want {
+			t.Errorf("record %v writesState() = %v, want %v", args, got, want)
+		}
+	}
+	checkWritesState([]string{"log"}, false)
+	checkWritesState([]string{"log", "--limit", "10", "--json"}, false)
+	checkWritesState([]string{"log", "--add", "--tag", "note", "--id", "N1", "--summary", "ok"}, true)
+
+	gh := guardHome(t, "")
+	for _, args := range [][]string{
+		{"record", "log"},
+		{"record", "log", "--add", "--tag", "note", "--id", "N1", "--summary", "ok"},
+	} {
+		if out, err := guardFor(t, args...); !isGuardRefusal(err, out) {
+			t.Errorf("dev guardFor %v: err=%v out=%q, want BUG-507 refusal", args, err, out)
+		}
+		withHome := append(append([]string{}, args...), "--home", gh)
+		if out, err := guardFor(t, withHome...); err != nil {
+			t.Errorf("explicit --home guardFor %v: err=%v out=%q", withHome, err, out)
+		}
+	}
+	guardHome(t, "installed")
+	for _, args := range [][]string{
+		{"record", "log"},
+		{"record", "log", "--add", "--tag", "note", "--id", "N1", "--summary", "ok"},
+	} {
+		if out, err := guardFor(t, args...); err != nil {
+			t.Errorf("installed guardFor %v: err=%v out=%q", args, err, out)
+		}
 	}
 }

@@ -13,14 +13,16 @@ import (
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/gc"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/search"
+	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // recordOpts holds parsed flags for `fyr record`.
 type recordOpts struct {
-	title, titleFile, bodyFile, out, status, id, project, kind, section string
-	global, body, rmBodyFile, jsonIn, jsonOut, open, all, dryRun, toc   bool
-	limit                                                               int
+	title, titleFile, bodyFile, out, status, id, project, kind, section, tag, since, summary string
+	global, body, rmBodyFile, jsonIn, jsonOut, open, all, dryRun, toc, add                   bool
+	limit                                                                                    int
 }
 
 func recordOptsOf(c *runtimeCtx) *recordOpts {
@@ -38,9 +40,10 @@ func recordVerb() verb {
 	return verb{
 		flags: registerRecordFlags,
 		writesState: func(c *runtimeCtx) bool {
-			// Every record verb except import --dry-run opens brain.db (creating
-			// or migrating it; reads do not auto-load trail.jsonl, ADR-091).
-			return !recordOptsOf(c).dryRun
+			// Every record verb except import --dry-run and read-only log opens
+			// brain.db for writes (reads do not auto-load trail.jsonl, ADR-091).
+			opts, args := recordOptsOf(c), c.fs.Args()
+			return !opts.dryRun && !(len(args) > 0 && args[0] == "log" && !opts.add)
 		},
 		positional: true,
 		run:        runRecord,
@@ -56,19 +59,23 @@ func registerRecordFlags(c *runtimeCtx) {
 	c.fs.BoolVar(&o.rmBodyFile, "rm-body-file", false, "add, edit: remove --body-file after a successful write (regular files inside .agents/scratch/ only)")
 	c.fs.StringVar(&o.out, "out", "", "get: write the record's body to `FILE` under .agents/scratch/")
 	c.fs.StringVar(&o.status, "status", "", "add, edit: the status `S`; each kind takes its own, and a status it does not take is refused with the kind's list")
-	c.fs.StringVar(&o.id, "id", "", "add: the `ID` to use instead of the next one")
+	c.fs.StringVar(&o.id, "id", "", "add: the `ID` to use instead of the next one; log --add: required reference ID")
 	c.fs.StringVar(&o.project, "project", "", "add, list with --global: the project `ROOT` a global record is about")
 	c.fs.BoolVar(&o.global, "global", false, "the global scope instead of this project's")
 	c.fs.BoolVar(&o.body, "body", false, "edit: read the new body on stdin")
 	c.fs.BoolVar(&o.jsonIn, "json-in", false, "add, edit: read JSON payload from stdin")
-	c.fs.BoolVar(&o.jsonOut, "json", false, "get, list, sync-todo: print output as JSON")
+	c.fs.BoolVar(&o.jsonOut, "json", false, "get, list, log, sync-todo: print output as JSON")
 	c.fs.StringVar(&o.kind, "kind", "", "list: only records of kind `K`")
-	c.fs.IntVar(&o.limit, "limit", 0, "list: print at most `N` records")
+	c.fs.IntVar(&o.limit, "limit", 0, "list, log: print at most `N` items")
 	c.fs.BoolVar(&o.open, "open", false, "list: only open records (open plans and bugs, current specs, deploy docs and guides, queued proposals)")
 	c.fs.BoolVar(&o.all, "all", false, "list: every scope, each line ending in its scope")
 	c.fs.BoolVar(&o.dryRun, "dry-run", false, "print what would change, change nothing")
 	c.fs.BoolVar(&o.toc, "toc", false, "get: print Markdown heading line ranges and byte sizes")
 	c.fs.StringVar(&o.section, "section", "", "get: print only section(s) matching Markdown `HEADING`")
+	c.fs.BoolVar(&o.add, "add", false, "log: append an activity_log entry instead of reading")
+	c.fs.StringVar(&o.tag, "tag", "", "log: entry tag `T`")
+	c.fs.StringVar(&o.since, "since", "", "log: entries on or after `YYYY-MM-DD`")
+	c.fs.StringVar(&o.summary, "summary", "", "log --add: one-line summary `TEXT`")
 }
 
 // recordFlags is the flags each record subverb takes, besides --home and
@@ -79,15 +86,16 @@ var recordFlags = map[string]map[string]bool{
 	"get":       {"global": true, "out": true, "json": true, "toc": true, "section": true},
 	"edit":      {"status": true, "title": true, "body": true, "body-file": true, "rm-body-file": true, "global": true, "json-in": true},
 	"list":      {"kind": true, "open": true, "project": true, "all": true, "global": true, "limit": true, "json": true},
+	"log":       {"limit": true, "tag": true, "since": true, "json": true, "add": true, "id": true, "summary": true},
 	"export":    {},
 	"sync":      {},
 	"sync-todo": {"json": true},
 	"import":    {"dry-run": true, "global": true},
 }
 
-// runRecord serves `record add|get|edit|list|export|sync|sync-todo|import` (spec
-// the record SPEC-fyr-record); it needs no harness tree. Exit 0 with
-// or without output, 1 a refusal, 2 a usage error, the reason on the writer.
+// runRecord serves `record add|get|edit|list|log|export|sync|sync-todo|import`
+// (SPEC-fyr-record); it needs no harness tree. Exit 0 with or without output,
+// 1 a refusal, 2 a usage error, the reason on the writer.
 func runRecord(c *runtimeCtx) error {
 	var sub string
 	rest := c.fs.Args()
@@ -141,6 +149,8 @@ func dispatchRecordZeroArg(c *runtimeCtx, o brain.Options, sub string, rest []st
 	switch sub {
 	case "list":
 		return true, recordList(c, o, set)
+	case "log":
+		return true, recordLog(c, o, set)
 	case "export":
 		return true, recordExport(c, o)
 	case "sync":
@@ -462,11 +472,7 @@ func writeRecordScratchOut(dir, outPath, body string) error {
 	}
 	if top, segs, err := brain.CheckScratchOut(dir, outPath); err == nil && len(segs) > 0 {
 		target := filepath.Join(append([]string{top, ".agents", "scratch"}, segs...)...)
-		_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{
-			Producer:  "record-get",
-			CreatedAt: gcNow().UTC().Format(time.RFC3339),
-			TTL:       gc.TTLDraft,
-		})
+		_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{Producer: "record-get", CreatedAt: gcNow().UTC().Format(time.RFC3339), TTL: gc.TTLDraft})
 	}
 	return nil
 }
@@ -501,11 +507,7 @@ func finishRecordBodyFile(o brain.Options, opts *recordOpts, set map[string]bool
 		_ = gc.RemoveManifestEntry(top, target)
 		return
 	}
-	_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{
-		Producer:  "record-body-file",
-		CreatedAt: gcNow().UTC().Format(time.RFC3339),
-		TTL:       gc.TTLDraft,
-	})
+	_ = gc.MarkFilePreserveKeep(top, target, gc.ManifestEntry{Producer: "record-body-file", CreatedAt: gcNow().UTC().Format(time.RFC3339), TTL: gc.TTLDraft})
 }
 
 func printImportPaths(p func(string, ...any), header string, paths []string) {
@@ -527,4 +529,68 @@ func formatSyncTodoState(res brain.TodoSyncResult) string {
 		state += ", TODO.md cleaned"
 	}
 	return state
+}
+
+func recordLog(c *runtimeCtx, o brain.Options, set map[string]bool) error {
+	opts := recordOptsOf(c)
+	if opts.add {
+		return recordLogAdd(c, o, opts, set)
+	}
+	return recordLogRead(c, o, opts, set)
+}
+
+func recordLogRead(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[string]bool) error {
+	if set["id"] || set["summary"] {
+		return usageErr(c.out, "record", "fyr record log takes --id and --summary only with --add")
+	}
+	if set["limit"] && (opts.limit < 0 || opts.limit > brain.MaxActivityLogLimit) {
+		return usageErr(c.out, "record", fmt.Sprintf("fyr record log: --limit must be between 0 and %d", brain.MaxActivityLogLimit))
+	}
+	entries, err := brain.ListActivityLog(o, brain.ActivityLogQuery{Limit: opts.limit, Tag: opts.tag, Since: opts.since})
+	if err != nil {
+		return recordErr(c, err)
+	}
+	if opts.jsonOut {
+		if entries == nil {
+			entries = []brain.ActivityLogEntry{}
+		}
+		return recordErrTo(stderr, writeVerbJSON(c.out, entries))
+	}
+	for _, e := range entries {
+		fmt.Fprintln(c.out, search.Printable(fmt.Sprintf("%s %s · [%s] %s (%s)", e.Date, e.Time, e.Tag, e.Summary, e.RefID)))
+	}
+	return nil
+}
+
+func recordLogAdd(c *runtimeCtx, o brain.Options, opts *recordOpts, set map[string]bool) error {
+	if set["limit"] || set["since"] {
+		return usageErr(c.out, "record", "fyr record log --add takes no --limit or --since")
+	}
+	refID := strings.TrimSpace(opts.id)
+	if strings.TrimSpace(opts.tag) == "" || refID == "" || strings.TrimSpace(opts.summary) == "" {
+		return usageErr(c.out, "record", "fyr record log --add requires --tag, --id, and --summary")
+	}
+	inserted, err := brain.AppendActivityLog(o, trail.LogEntry{Tag: opts.tag, ID: refID, Summary: opts.summary})
+	if err != nil {
+		return recordErr(c, err)
+	}
+	if inserted {
+		warnLogRedact("--id", refID)
+		warnLogRedact("--summary", opts.summary)
+	}
+	outID := brain.NormalizeActivityRefID(refID)
+	if opts.jsonOut {
+		return recordErrTo(stderr, writeVerbJSON(c.out, struct {
+			Inserted bool   `json:"inserted"`
+			RefID    string `json:"ref_id"`
+		}{Inserted: inserted, RefID: outID}))
+	}
+	fmt.Fprintln(c.out, outID)
+	return nil
+}
+
+func warnLogRedact(flagName, val string) {
+	if redact.Redact(val) != val {
+		fmt.Fprintf(stderr, "fyr record log: warning: %s held redactable text; redacted before storage\n", flagName)
+	}
 }

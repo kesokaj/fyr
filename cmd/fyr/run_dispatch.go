@@ -226,10 +226,10 @@ func splitLeadingVerb(args []string) (cmd string, rest []string, errMsg string) 
 
 // writesState reports whether this invocation may write under the state
 // directory. A dry run, a --check and a verb or subcommand that only reads
-// answer false, except record: every record verb but a dry-run import answers
-// true, get and list included, because opening brain.db may create or migrate
-// it (record reads do not auto-load trail.jsonl; record sync loads it on
-// demand, ADR-091).
+// answer false, except record: every record verb except import --dry-run or
+// read-only log returns true, get and list included, because opening brain.db
+// may create or migrate it (record reads do not auto-load trail.jsonl; record
+// sync loads it on demand, ADR-091).
 func (c *runtimeCtx) writesState() bool {
 	if c.writesStateFn != nil {
 		return c.writesStateFn(c)
