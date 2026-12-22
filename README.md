@@ -100,9 +100,9 @@ fyr status
 
 After `fyr status` reports `drift none`, run these steps inside any repository. Read [`docs/glossary.md`](docs/glossary.md) for store names, hook terms, and documentation tracks.
 
-1. **Index the repository:** Run `fyr index` for zero-scaffold AST indexing, or `/fyr-init-project` to scaffold project docs.
+1. **Index the repository:** Run `fyr index` for zero-scaffold AST indexing, or `/fyr-init-project` to scaffold the nine mandatory root docs.
 2. **Resume every session:** Run `fyr resume` to print `AGENTS.md`, optional `DESIGN.md` summary, open plans, newest handoff, `TODO.md`, and memory.
-3. **Read specs from `brain.db`:** Specs (`SPEC-*`), plans, ADRs, and guides live in `~/.config/fyr/brain.db`, not as tracked repo files. Run `fyr record list --kind spec` and `fyr record get SPEC-*` to read contracts.
+3. **Read specs and logs from `brain.db`:** Specs (`SPEC-*`), plans, ADRs, guides, and the activity log live in `~/.config/fyr/brain.db`. Run `fyr record list --kind spec`, `fyr record get SPEC-*`, or `fyr record log`.
 4. **Query the AST graph first:** Use targeted slices and symbol bodies instead of reading whole source files (`[GREP_GUARD]` blocks broad code `grep`/`rg` calls).
    ```bash
    fyr ast --slice "handlePreInvocation"      # tiered AST capsule and linked records
@@ -128,7 +128,7 @@ Use these ten commands in daily work. See [`docs/cli-reference.md`](docs/cli-ref
 | `fyr status` | Check version, drift, auto state, and `PATH` shadowing |
 | `fyr resume` | Print the seven-step read-only resume (including optional `DESIGN.md` summary) and daily health brief |
 | `fyr ast` / `fyr search <words>` | Query AST slices, `--symbol`, `--contracts`, `--skeleton`, `--affected`, `--impact`, `--impact-diff`, `--map`, or search `brain.db` |
-| `fyr record add` / `get` / `edit` / `list` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`) and sync `DREAM.md` and `TODO.md` |
+| `fyr record add` / `get` / `edit` / `list` / `log` / `sync-todo` | Manage `brain.db` records (`SPEC-*`, `PLAN-*`, `ADR-*`, `HANDOFF-*`), query `activity_log`, and sync `DREAM.md` and `TODO.md` |
 | `fyr memory add` / `show` | Save or list validity-scored `semantic`, `procedural`, and `episodic` memory |
 | `fyr verify` | Run Go/`go.work` checks (`gofmt`, `go vet`, `go test -race`) or `--test <cmd>`, `fyr check`, and write `verify.stamp` |
 | `fyr report` | Render scorecards, diagnostics, and `--daily-digest` in HTML, `--md`, `--json`, or `--web` |
@@ -144,7 +144,7 @@ Run `fyr list` to view every installed skill, subagent, rule, and workflow scrip
 |---|---|---|
 | [Delivery, Installer & Customization](features/delivery-and-customization.md) | `install`, `update`, `status`, `adopt`, `state`, `gc` | Atomic deploy, three install paths, offline bundles, budgets, auto-GC, and allowlists |
 | [CLI Hooks, Prompt Vetting & AST Graph](features/hooks-and-ast-graph.md) | `ast`, `search`, `index`, `graph`, `hook`, `vet` | `< 250 ms` fail-open hooks, continuous dependency mapping, `[IMPACT]`/`[IMPACT_GAP]`, `[GREP_GUARD]`, read ledger, and AST slicing |
-| [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds in `brain.db`, seven-step resume, `.agents/trail.jsonl`, and decay |
+| [Brain Store, Trail & Memory](features/brain-and-memory.md) | `record`, `memory`, `resume` | 15 record kinds and `activity_log` in `brain.db` (`v7`), seven-step resume, `.agents/trail.jsonl`, and decay |
 | [Workflows, Swarm & Build Control](features/workflows-and-build-control.md) | `verify`, `gate`, `land`, `close`, `checkpoint`, `continue`, `watch`, `check`, `check-intent`, `models` | Skills, subagents, parallel workflows, model routing, compact checkpoints, opt-in auto-handoff continuation, and fail-closed gates |
 | [Telemetry, Trajectories & Reports](features/metrics-and-reports.md) | `metrics`, `report` | Shape-only `metrics.db`, context-knee trajectories, digests, and reports |
 | [Behavioural Eval & OS Isolation](features/eval-and-isolation.md) | `eval` | Sandboxed multi-turn/ACP evals, `--expect-skill`, Wilson intervals, Landlock, and Seatbelt |
@@ -263,7 +263,7 @@ Canonical build, install, release, update, and rollback runbooks live in [`docs/
 
 ## Working on the Harness
 
-Contracts live in [`PRD.md`](PRD.md) (`R0`–`R10`), [`SDD.md`](SDD.md) (`M1`–`M29`), [`TDD.md`](TDD.md) (`T1`–`T29`), [`TODO.md`](TODO.md) (active work), [`DREAM.md`](DREAM.md) (queued proposals), and [`LOG.md`](LOG.md) (activity ledger). UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
+Scaffolded repositories track nine mandatory root items (`ADR-549`): [`README.md`](README.md), [`AGENTS.md`](AGENTS.md), [`PRD.md`](PRD.md), [`SDD.md`](SDD.md), [`TDD.md`](TDD.md), [`TODO.md`](TODO.md), [`ROADMAP.md`](ROADMAP.md), [`DREAM.md`](DREAM.md), and [`docs/`](docs/README.md). `fyr check` enforces all nine items with the `scaffold-docs` rule. Requirements (`R0`–`R10`), components (`M1`–`M29`), and test contracts (`T1`–`T29`) trace across these files. Activity history lives in `brain.db` schema `v7` (`activity_log`), queried via `fyr record log`. UI repositories may add an opt-in `DESIGN.md` contract via `/fyr-design`. Embedded harness content lives in `context/`, `rules/`, `skills/`, `agents/`, `commands/`, and `workflows/` (`embed.go`), beside `cmd/fyr`, `internal/`, `docs/`, and `features/`.
 
 Run these checks before claiming completion (`AGENTS.md` § Setup commands):
 
