@@ -80,31 +80,31 @@ func isBinaryOrMediaRead(resolved string, data []byte) bool {
 // IsBinaryFilePrefix reports whether path is a known binary/media file or
 // begins with a binary magic header or NUL byte within its first 512 bytes.
 // Non-regular files (FIFOs, symlinks, directories) and open/read errors fail
-// open (false, nil) without blocking or leaking file bytes.
-func IsBinaryFilePrefix(path string) (bool, error) {
+// open (false) without blocking or leaking file bytes.
+func IsBinaryFilePrefix(path string) bool {
 	if path == "" {
-		return false, nil
+		return false
 	}
 	if isBinaryOrMediaExt(path) {
 		if fi, err := os.Lstat(path); err == nil && !fi.Mode().IsRegular() {
-			return false, nil
+			return false
 		}
-		return true, nil
+		return true
 	}
 	f, err := os.OpenFile(path, verifyLockOpenFlags, 0)
 	if err != nil {
-		return false, nil
+		return false
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return false, nil
+		return false
 	}
 	var buf [binaryPrefixSniffBytes]byte
 	n, err := io.ReadFull(f, buf[:])
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		return false, nil
+		return false
 	}
 	prefix := buf[:n]
-	return hasBinaryContentHeader(prefix) || bytes.IndexByte(prefix, 0) >= 0, nil
+	return hasBinaryContentHeader(prefix) || bytes.IndexByte(prefix, 0) >= 0
 }

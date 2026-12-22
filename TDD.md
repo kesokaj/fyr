@@ -277,7 +277,7 @@ Maps every persistent store, cache, report artifact, and transfer bundle to its 
 | Store | Kind | Holds | Reference |
 |---|---|---|---|
 | `DREAM.md` | Projection | Deterministic projection of queued global proposals (`# DREAM` + fenced `## Auto / Proposals`; empty when `0` queued) | `PRD.md` R7, `ADR-548` |
-| `TODO.md` | Contract | Single active-work index (`Now`, `Next`, `Backlog` only) | `PRD.md` R7, `ADR-541`, `ADR-548` |
+| `TODO.md` | Contract | Single active-work index (`Now`, `Next`, `Backlog` only) | `PRD.md` R7, `ADR-541`, `ADR-548`, `ADR-549` |
 | `ROADMAP.md` | Contract | Planned future features and epics not yet in `TODO.md` (no active `PLAN-*`) | `PRD.md` R7, `ADR-549` |
 | `docs/` | Human docs | Timeless human project explanations and routines (`docs/README.md`, `docs/deploy.md`, never agent trail) | `PRD.md` R7, `ADR-547`, `ADR-549` |
 | `~/.config/fyr/brain.db` | Store | Project trail (`repo_id`), reverse-chronological `activity_log`, memory, global queues, and SIM ledger (`v7`) | `SPEC-fyr-record`, `SPEC-fyr-sim`, `ADR-549` |

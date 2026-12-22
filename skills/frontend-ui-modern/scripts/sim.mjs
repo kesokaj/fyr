@@ -64,8 +64,9 @@ if (args.themes && args.themes !== "all") {
 }
 
 let html = fs.readFileSync(path.join(ROOT, "assets", "simulation-template.html"), "utf8")
-html = html.replace("/*__THEMES__*/", themesCss)
-html = html.replace(/\/\*__THEME_LIST__\*\/\[[^\n]*\];/, `${JSON.stringify(list)};`)
+html = html.replace("/*__THEMES__*/", () => themesCss)
+const safeThemeListJson = JSON.stringify(list).replaceAll("<", "\\u003c")
+html = html.replace(/\/\*__THEME_LIST__\*\/\[[^\n]*\];/, () => `${safeThemeListJson};`)
 html = html.replaceAll("__PROJECT__", project.replace(/[<>&]/g, ""))
 
 fs.mkdirSync(outDir, { recursive: true })

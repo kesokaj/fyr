@@ -322,3 +322,41 @@ func TestCLIStopwordBypassVsHookProse(t *testing.T) {
 		t.Errorf("public MatchesPromptTerms must keep hook stopwords intact for Verify")
 	}
 }
+
+func TestBoundedSeedAllowsOneCharQualifiedGoSymbols(t *testing.T) {
+	t.Parallel()
+	db, root := openTestSymDB(t)
+	seedTestFileSym(t, db, root, "internal/math/const.go", "oid-math", []SymbolRow{
+		{Name: "E", Kind: "const", Pkg: "internal/math", StartLine: 1, EndLine: 2, Sig: "const E = 2.718", Exported: 1},
+	}, nil)
+	seedTestFileSym(t, db, root, "internal/geom/vec.go", "oid-vec", []SymbolRow{
+		{Name: "X", Kind: "method", Pkg: "internal/geom", Recv: "*Vec", StartLine: 5, EndLine: 7, Sig: "func (v *Vec) X() float64", Exported: 1},
+	}, nil)
+
+	sc := &Scope{DB: db, Projects: []string{root}}
+	for _, tc := range []struct {
+		query string
+		want  string
+	}{
+		{"math.E", "internal/math/const.go"},
+		{"(*Vec).X", "internal/geom/vec.go"},
+	} {
+		var buf bytes.Buffer
+		if err := sc.BuildContextSlice(SliceOptions{Slice: tc.query, Hops: 1, Budget: 1500}, &buf); err != nil {
+			t.Fatalf("BuildContextSlice(%q): %v", tc.query, err)
+		}
+		if !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("BuildContextSlice(%q) missing %q:\n%s", tc.query, tc.want, buf.String())
+		}
+	}
+	// Wrong package hint and bare 1-char query must not match.
+	for _, bad := range []string{"other.E", "E"} {
+		var buf bytes.Buffer
+		if err := sc.BuildContextSlice(SliceOptions{Slice: bad, Hops: 1, Budget: 1500}, &buf); err != nil {
+			t.Fatalf("BuildContextSlice(%q): %v", bad, err)
+		}
+		if buf.Len() != 0 {
+			t.Errorf("BuildContextSlice(%q) unexpectedly matched:\n%s", bad, buf.String())
+		}
+	}
+}

@@ -307,6 +307,8 @@ func checkRegularMetricsReadOnly(path string) error {
 			}
 		case err != nil:
 			return err
+		case fi.Mode()&os.ModeSymlink != 0:
+			return fmt.Errorf("metrics: refusing symlinked %s (not a regular file)", filepath.Base(p))
 		case !fi.Mode().IsRegular():
 			return fmt.Errorf("metrics: %s is not a regular file; refusing to open", filepath.Base(p))
 		}

@@ -385,3 +385,37 @@ func TestPolicyEvidenceOrchNonPassStatusesNotJudgeErrors(t *testing.T) {
 		t.Fatalf("JudgeRow = %+v, want Runs=9 Completed=6 ErrorVerdicts=3", jr)
 	}
 }
+
+func TestPolicyEvidenceRefusesSymlinkedCompanionFiles(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		t.Run("symlink"+suffix, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			s, err := Open(Path(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			decoy := filepath.Join(t.TempDir(), "decoy")
+			if err := os.WriteFile(decoy, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			comp := Path(home) + suffix
+			_ = os.Remove(comp)
+			if err := os.Symlink(decoy, comp); err != nil {
+				t.Fatal(err)
+			}
+			_, err = LoadPolicyEvidenceRO(home, now.AddDate(0, 0, -7), now)
+			if err == nil {
+				t.Fatalf("LoadPolicyEvidenceRO succeeded with symlinked %s, want error", suffix)
+			}
+			if !strings.Contains(err.Error(), "not a regular file") {
+				t.Fatalf("LoadPolicyEvidenceRO(%s) err = %q, want regular-file refusal (not masked snapshot error)", suffix, err)
+			}
+		})
+	}
+}

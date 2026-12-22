@@ -376,3 +376,22 @@ func TestHasLegacyLogFile(t *testing.T) {
 		}
 	})
 }
+
+func TestInspectScaffold(t *testing.T) {
+	t.Parallel()
+	if st := InspectScaffold(t.TempDir()); st.HasAgentsDir || st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
+		t.Fatalf("unscaffolded = %+v, want zero value", st)
+	}
+	root := t.TempDir()
+	writeFullScaffold(t, root)
+	if err := os.Remove(filepath.Join(root, "ROADMAP.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte("# legacy\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st := InspectScaffold(root)
+	if !st.HasAgentsDir || !st.Enforced || !st.HasLegacyLog || !slices.Equal(st.Missing, []string{"ROADMAP.md"}) {
+		t.Fatalf("InspectScaffold = %+v, want HasAgentsDir=true Enforced=true HasLegacyLog=true Missing=[ROADMAP.md]", st)
+	}
+}

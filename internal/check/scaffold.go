@@ -16,24 +16,24 @@ const (
 // emit blocking scaffold-docs findings; minimal .agents/ fixtures emit an
 // advisory scaffold-docs-note; legacy LOG.md emits an advisory scaffold-log-note.
 func (k *checker) scaffoldDocsRule() ([]Finding, []string) {
-	hasAgentsDir, missing := trail.MissingScaffoldDocs(k.top)
-	if !hasAgentsDir {
+	st := trail.InspectScaffold(k.top)
+	if !st.HasAgentsDir {
 		return nil, nil
 	}
 	var findings []Finding
 	var notes []string
-	if trail.IsEnforcedScaffoldRepo(k.top) {
-		for _, item := range missing {
+	if st.Enforced {
+		for _, item := range st.Missing {
 			findings = append(findings, Finding{
 				Where: item,
 				Rule:  "scaffold-docs",
 				Text:  scaffoldMissingText,
 			})
 		}
-	} else if len(missing) > 0 {
-		notes = append(notes, "scaffold-docs-note: .agents/ exists with incomplete scaffold (missing: "+strings.Join(missing, ", ")+") — run /fyr-init-project")
+	} else if len(st.Missing) > 0 {
+		notes = append(notes, "scaffold-docs-note: .agents/ exists with incomplete scaffold (missing: "+strings.Join(st.Missing, ", ")+") — run /fyr-init-project")
 	}
-	if trail.HasLegacyLogFile(k.top) {
+	if st.HasLegacyLog {
 		notes = append(notes, scaffoldLogNote)
 	}
 	return findings, notes

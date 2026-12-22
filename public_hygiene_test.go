@@ -16,6 +16,7 @@ var (
 	}
 	shippedTextDirs = []string{
 		"skills/",
+		"commands/",
 		"context/",
 		"rules/",
 		"agents/",

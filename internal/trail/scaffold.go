@@ -14,59 +14,65 @@ var MandatoryScaffoldFiles = []string{
 // MandatoryScaffoldDirs lists the root directories required in every fyr-scaffolded repository.
 var MandatoryScaffoldDirs = []string{"docs"}
 
+// ScaffoldStatus summarizes the on-disk scaffold state of a repository inspected
+// in a single os.OpenRoot pass (ADR-549).
+type ScaffoldStatus struct {
+	HasAgentsDir bool
+	Enforced     bool
+	Missing      []string
+	HasLegacyLog bool
+}
+
+// InspectScaffold opens root once via os.OpenRoot and inspects its non-symlink
+// .agents/ directory, mandatory 9-item scaffold files/dirs, enforcement
+// threshold (>= 3 regular mandatory files), and legacy LOG.md presence.
+func InspectScaffold(root string) ScaffoldStatus {
+	if strings.TrimSpace(root) == "" {
+		return ScaffoldStatus{}
+	}
+	fsRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return ScaffoldStatus{}
+	}
+	defer fsRoot.Close()
+	if !todoLogIsRealDir(fsRoot, ".agents") {
+		return ScaffoldStatus{}
+	}
+	st := ScaffoldStatus{HasAgentsDir: true}
+	present := 0
+	for _, name := range MandatoryScaffoldFiles {
+		if todoLogIsRegularFile(fsRoot, name) {
+			present++
+		} else {
+			st.Missing = append(st.Missing, name)
+		}
+	}
+	st.Enforced = present >= 3
+	for _, dir := range MandatoryScaffoldDirs {
+		if !todoLogIsRealDir(fsRoot, dir) {
+			st.Missing = append(st.Missing, dir+"/")
+		}
+	}
+	if fi, err := fsRoot.Lstat("LOG.md"); err == nil {
+		mode := fi.Mode()
+		st.HasLegacyLog = mode.IsRegular() || mode&os.ModeSymlink != 0
+	}
+	return st
+}
+
 // MissingScaffoldDocs checks whether root has a non-symlink .agents/ directory
 // and, if so, returns missing mandatory files (regular non-symlink on disk) and
 // directories (non-symlink dir on disk, suffixed with "/").
 func MissingScaffoldDocs(root string) (hasAgentsDir bool, missing []string) {
-	if strings.TrimSpace(root) == "" {
-		return false, nil
-	}
-	fsRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return false, nil
-	}
-	defer fsRoot.Close()
-	if !todoLogIsRealDir(fsRoot, ".agents") {
-		return false, nil
-	}
-	for _, name := range MandatoryScaffoldFiles {
-		if !todoLogIsRegularFile(fsRoot, name) {
-			missing = append(missing, name)
-		}
-	}
-	for _, dir := range MandatoryScaffoldDirs {
-		if !todoLogIsRealDir(fsRoot, dir) {
-			missing = append(missing, dir+"/")
-		}
-	}
-	return true, missing
+	st := InspectScaffold(root)
+	return st.HasAgentsDir, st.Missing
 }
 
 // IsEnforcedScaffoldRepo reports whether root is a full fyr-scaffolded repo
 // eligible for hard scaffold-docs check findings: non-symlink .agents/ exists
 // AND >= 3 of MandatoryScaffoldFiles exist as regular non-symlink files.
 func IsEnforcedScaffoldRepo(root string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	fsRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return false
-	}
-	defer fsRoot.Close()
-	if !todoLogIsRealDir(fsRoot, ".agents") {
-		return false
-	}
-	present := 0
-	for _, name := range MandatoryScaffoldFiles {
-		if todoLogIsRegularFile(fsRoot, name) {
-			present++
-			if present >= 3 {
-				return true
-			}
-		}
-	}
-	return false
+	return InspectScaffold(root).Enforced
 }
 
 // HasLegacyLogFile reports whether root has a regular or symlinked LOG.md.

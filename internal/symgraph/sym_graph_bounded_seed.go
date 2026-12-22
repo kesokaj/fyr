@@ -387,7 +387,7 @@ func collectQualifiedExactSymbolCandidates(quals []qualifiedSymQuery, terms []st
 		seen[n] = true
 	}
 	for _, q := range quals {
-		if len(q.bareName) >= 2 && !seen[q.bareName] && len(out) < maxBoundedSymbolTerms {
+		if len(q.bareName) >= 1 && !seen[q.bareName] && len(out) < maxBoundedSymbolTerms {
 			seen[q.bareName] = true
 			out = append(out, q.bareName)
 		}
@@ -398,24 +398,39 @@ func collectQualifiedExactSymbolCandidates(quals []qualifiedSymQuery, terms []st
 func collectExactSymbolCandidates(terms []string) []string {
 	var out []string
 	seen := map[string]bool{}
-	add := func(s string) {
-		if len(s) >= 2 && !seen[s] && len(out) < maxBoundedSymbolTerms {
+	add := func(s string, minLen int) {
+		if len(s) >= minLen && !seen[s] && len(out) < maxBoundedSymbolTerms {
 			seen[s] = true
 			out = append(out, s)
 		}
 	}
 	for _, t := range filterBoundedQueryTerms(terms) {
-		if _, _, bare := parseQualifiedSymbolQuery(t); bare != "" {
-			add(bare)
-		}
-		if !strings.Contains(t, "/") && !boundedFileExts[path.Ext(t)] {
-			add(t)
-			if dot := strings.LastIndexByte(t, '.'); dot >= 0 && dot+1 < len(t) {
-				add(t[dot+1:])
-			}
-		}
+		addQualifiedExactCandidate(t, add)
+		addBareExactCandidate(t, add)
 	}
 	return out
+}
+
+func addQualifiedExactCandidate(term string, add func(string, int)) {
+	pkg, recv, bare := parseQualifiedSymbolQuery(term)
+	if bare == "" {
+		return
+	}
+	if pkg != "" || recv != "" {
+		add(bare, 1)
+		return
+	}
+	add(bare, 2)
+}
+
+func addBareExactCandidate(term string, add func(string, int)) {
+	if strings.Contains(term, "/") || boundedFileExts[path.Ext(term)] {
+		return
+	}
+	add(term, 2)
+	if dot := strings.LastIndexByte(term, '.'); dot >= 0 && dot+1 < len(term) {
+		add(term[dot+1:], 2)
+	}
 }
 
 func mergeAndSortSeedSymbols(in []RankedSymbol) []RankedSymbol {

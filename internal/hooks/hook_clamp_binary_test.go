@@ -282,8 +282,8 @@ func TestIsBinaryFilePrefix(t *testing.T) {
 		{"empty path", "", false},
 	}
 	for _, tc := range cases {
-		if got, err := IsBinaryFilePrefix(tc.path); err != nil || got != tc.want {
-			t.Errorf("%s: IsBinaryFilePrefix(%q) = (%v, %v), want (%v, nil)", tc.name, tc.path, got, err, tc.want)
+		if got := IsBinaryFilePrefix(tc.path); got != tc.want {
+			t.Errorf("%s: IsBinaryFilePrefix(%q) = %v, want %v", tc.name, tc.path, got, tc.want)
 		}
 	}
 	assertPrefixFIFONonBlocking(t, filepath.Join(dir, "pipe"))
@@ -296,11 +296,7 @@ func assertPrefixFIFONonBlocking(t *testing.T, fifo string) {
 	}
 	done := make(chan bool, 1)
 	go func() {
-		got, err := IsBinaryFilePrefix(fifo)
-		if err != nil {
-			t.Errorf("fifo unexpected err: %v", err)
-		}
-		done <- got
+		done <- IsBinaryFilePrefix(fifo)
 	}()
 	select {
 	case got := <-done:

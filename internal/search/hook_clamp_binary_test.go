@@ -123,23 +123,30 @@ func TestPreToolReadLargeExtensionlessBinary(t *testing.T) {
 	dir, home := setupHookRepo(t), t.TempDir()
 	blobsDir := seedLargeExtensionlessFiles(t, dir)
 
-	callRead := func(convID, rel string) HookDecisionOutput {
-		t.Helper()
+	callReadErr := func(convID, rel string) (HookDecisionOutput, error) {
 		req, err := json.Marshal(map[string]any{
 			"conversationId": convID,
 			"workspacePaths": []string{dir},
 			"toolCall":       map[string]any{"name": "read_file", "args": map[string]any{"Path": rel}},
 		})
 		if err != nil {
-			t.Fatalf("marshal: %v", err)
+			return HookDecisionOutput{}, fmt.Errorf("marshal: %w", err)
 		}
 		var out bytes.Buffer
 		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(req), hookDeadline: testHookDeadline}, &out); err != nil {
-			t.Fatalf("pre-tool-use(%s): %v", rel, err)
+			return HookDecisionOutput{}, fmt.Errorf("pre-tool-use(%s): %w", rel, err)
 		}
 		var dec HookDecisionOutput
 		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
-			t.Fatalf("unmarshal %q: %v", out.String(), err)
+			return HookDecisionOutput{}, fmt.Errorf("unmarshal %q: %w", out.String(), err)
+		}
+		return dec, nil
+	}
+	callRead := func(convID, rel string) HookDecisionOutput {
+		t.Helper()
+		dec, err := callReadErr(convID, rel)
+		if err != nil {
+			t.Fatal(err)
 		}
 		return dec
 	}
@@ -159,12 +166,22 @@ func TestPreToolReadLargeExtensionlessBinary(t *testing.T) {
 	}
 	if mkfifo, err := exec.LookPath("mkfifo"); err == nil {
 		if err := exec.Command(mkfifo, filepath.Join(blobsDir, "pipe")).Run(); err == nil {
-			done := make(chan HookDecisionOutput, 1)
-			go func() { done <- callRead("conv-e2e-fifo", "blobs/pipe") }()
+			type fifoRes struct {
+				dec HookDecisionOutput
+				err error
+			}
+			done := make(chan fifoRes, 1)
+			go func() {
+				dec, err := callReadErr("conv-e2e-fifo", "blobs/pipe")
+				done <- fifoRes{dec: dec, err: err}
+			}()
 			select {
-			case dec := <-done:
-				if dec.Decision != "allow" {
-					t.Fatalf("fifo = %+v, want allow", dec)
+			case res := <-done:
+				if res.err != nil {
+					t.Fatalf("fifo error: %v", res.err)
+				}
+				if res.dec.Decision != "allow" {
+					t.Fatalf("fifo = %+v, want allow", res.dec)
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("pre-tool-use hook blocked on FIFO")

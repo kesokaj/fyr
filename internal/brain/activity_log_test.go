@@ -144,14 +144,27 @@ func testActivityLogSanitizeRedactAndCap(t *testing.T) {
 	if err != nil || !ins {
 		t.Fatalf("AppendActivityLog nil Now = (%v, %v)", ins, err)
 	}
+	boundarySecret := strings.Repeat("x", trail.MaxLogEntryRunes-16) + " " + secret
+	ins, err = AppendActivityLog(o, trail.LogEntry{
+		Tag:     "note",
+		Summary: boundarySecret,
+		ID:      "REL-BOUNDARY-SECRET",
+	})
+	if err != nil || !ins {
+		t.Fatalf("AppendActivityLog boundary secret = (%v, %v)", ins, err)
+	}
 
 	got, err := ListActivityLog(o, ActivityLogQuery{})
-	if err != nil || len(got) != 3 {
-		t.Fatalf("ListActivityLog = (%+v, %v), want 3", got, err)
+	if err != nil || len(got) != 4 {
+		t.Fatalf("ListActivityLog = (%+v, %v), want 4", got, err)
 	}
 	byID := map[string]ActivityLogEntry{}
 	for _, e := range got {
 		byID[e.RefID] = e
+	}
+	if bs := byID["REL-BOUNDARY-SECRET"]; utf8.RuneCountInString(bs.Summary) > trail.MaxLogEntryRunes ||
+		strings.Contains(bs.Summary, "ghp_") || strings.Contains(bs.Summary, secret[:12]) || !strings.Contains(bs.Summary, "[redacted") {
+		t.Fatalf("rune-240 boundary secret leaked, exceeded cap, or skipped redaction (runes=%d): %q", utf8.RuneCountInString(bs.Summary), bs.Summary)
 	}
 	red := byID["REF-f47ac10b…"]
 	if red.Date != "2026-12-22" || red.Time != "01:30" || red.CreatedAt != "2026-12-21T23:30:00Z" {

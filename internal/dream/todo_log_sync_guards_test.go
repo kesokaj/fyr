@@ -276,6 +276,16 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			t.Errorf("recent commit on dirty repo wrote DB row: logs=%+v err=%v", logs, lerr)
 		}
 
+		repoBranchAct := initAgedDreamSyncRepo(t, refNow.Add(-5*time.Minute))
+		gitOutputDream(t, repoBranchAct, "checkout", "-b", "feature/wip")
+		resBranchAct, err := SyncCleanMainTodoAndLog(home, repoBranchAct, refNow, mkEntry("PROPOSAL-ACTIVE-BRANCH"))
+		if err != nil || resBranchAct.Committed || resBranchAct.LogChanged || !strings.Contains(resBranchAct.Skipped, "active session") {
+			t.Fatalf("recent commit on non-main branch = %+v, err=%v; want active session skip ahead of non-main branch", resBranchAct, err)
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repoBranchAct}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent commit on non-main branch wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
+
 		repoNoTodoAct := initAgedDreamSyncRepo(t, refNow.Add(-5*time.Minute))
 		if err := os.Remove(filepath.Join(repoNoTodoAct, "TODO.md")); err != nil {
 			t.Fatal(err)

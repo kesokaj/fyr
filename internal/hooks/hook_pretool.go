@@ -166,7 +166,7 @@ func handlePreToolReadCtx(ctx context.Context, d Deps, home, dir string, wdSt *S
 		return writeDecision(out, "allow", "")
 	}
 	if !isSymlinkFreeBrainStepOutput(home, toolDir, target) {
-		if bin, _ := IsBinaryFilePrefix(resolved); bin {
+		if IsBinaryFilePrefix(resolved) {
 			return writeDecision(out, "allow", "")
 		}
 		if fi, err := os.Lstat(resolved); err == nil && !fi.Mode().IsRegular() {

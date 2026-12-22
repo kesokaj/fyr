@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"sort"
 	"strings"
 	"time"
@@ -124,15 +123,11 @@ func policyEvNormalizeWindow(since, now time.Time) (time.Time, time.Time) {
 
 func policyEvOpenPrimaryRO(home string) (*Store, func(), error) {
 	dbPath := Path(home)
-	fi, err := os.Lstat(dbPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("metrics: stat %s: %w", dbPath, err)
-	}
-	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("metrics: refusing non-regular or symlinked %s", dbPath)
+	if err := checkRegularMetricsReadOnly(dbPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, err
 	}
 	if st, err := OpenReadOnlyBounded(dbPath, HookReadOnlyBusyTimeoutMS); err == nil {
 		return st, func() { _ = st.Close() }, nil

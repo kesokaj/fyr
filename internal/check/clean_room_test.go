@@ -17,9 +17,10 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 	t.Parallel()
 	trail := trailLine(t, "ADR-063", "adr", "accepted", "x")
 	cases := []struct {
-		name     string
-		files    map[string]string
-		wantNote string
+		name          string
+		files         map[string]string
+		wantNote      string
+		withoutReadme bool
 	}{
 		{
 			name: "remote_missing_git_doc",
@@ -27,7 +28,8 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 				".agents/trail.jsonl": trail,
 				"AGENTS.md":           "# AGENTS\n\nSee DEPLOY-remote.\n",
 			},
-			wantNote: cleanRoomRemoteNote,
+			wantNote:      cleanRoomRemoteNote,
+			withoutReadme: true,
 		},
 		{
 			name: "remote_inline_backtick_missing_git_doc",
@@ -35,7 +37,8 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 				".agents/trail.jsonl": trail,
 				"AGENTS.md":           "# AGENTS\n\nSee `DEPLOY-remote`.\n",
 			},
-			wantNote: cleanRoomRemoteNote,
+			wantNote:      cleanRoomRemoteNote,
+			withoutReadme: true,
 		},
 		{
 			name: "gcp_readme_prose_only",
@@ -134,7 +137,8 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 				"AGENTS.md":           "# AGENTS\n\nSee `DEPLOY-gcp`.\n",
 				"docs/deploy.md":      "<!-- pending -->\n\n<!--\n# Deploy\n-->\n",
 			},
-			wantNote: cleanRoomGCPNote,
+			wantNote:      cleanRoomGCPNote,
+			withoutReadme: true,
 		},
 		{
 			name: "both_remote_and_gcp_missing_git_doc",
@@ -142,7 +146,8 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 				".agents/trail.jsonl": trail,
 				"AGENTS.md":           "# AGENTS\n\nGCP: `DEPLOY-gcp`\nRemote: `DEPLOY-remote`\n",
 			},
-			wantNote: cleanRoomBothNote,
+			wantNote:      cleanRoomBothNote,
+			withoutReadme: true,
 		},
 		{
 			name: "tracked_deploy_doc_present",
@@ -221,14 +226,19 @@ func TestCleanRoomDeployAdvisory(t *testing.T) {
 				"docs/.fyr-noindex":   "",
 				"docs/deploy.md":      "# Deploy\n\nRun build.\n",
 			},
-			wantNote: cleanRoomRemoteNote,
+			wantNote:      cleanRoomRemoteNote,
+			withoutReadme: true,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rep := run(t, repo(t, withFullScaffold(tc.files)))
+			files := tc.files
+			if !tc.withoutReadme {
+				files = withFullScaffold(files)
+			}
+			rep := run(t, repo(t, files))
 			same(t, rep.Findings)
 			assertCleanRoomNote(t, rep, tc.wantNote)
 		})
