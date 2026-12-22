@@ -8,13 +8,15 @@
 
 ## Now
 
-- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Wave 3 (`Phase 3A || Phase 3B`): CLI `fyr record log`, `close`, help text, dead `LOG.md` writer cleanup, and `workflows/release_gate.py`
-  - [ ] Phase 3A — Register `fyr record log` subverb/flags (`--add`, `--tag`, `--since`, `--summary`, read-only `writesState=false`), implement `recordLog`, update `cmd/fyr/verb_gate.go` / `record_write.go` / `help_text.go`, and add `TestRecordLogCLI` in `cmd/fyr/record_test.go`
-  - [ ] Phase 3B — Remove dead `LOG.md` disk-writer helpers from `internal/trail/todo_log.go` (`PrependLogEntry`, `ValidateTodoAndLogFiles`, `todoLogHeader`), update `internal/trail` tests/sim, and add `ROADMAP.md` & `DREAM.md` to `living_files` in `workflows/release_gate.py:181`
+- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Wave 4 (`Phase 4A || Phase 4B || Phase 4C || Phase 4D || Phase 4E`): `fyr-init-project` templates/skill, global context/rules/skills/agents, repo root docs, eval fixture, and feature/glossary docs
+  - [ ] Phase 4A — Add `skills/fyr-init-project/assets/{ROADMAP.md,docs/README.md}`, `git rm assets/LOG.md`, update `SKILL.md` / remaining templates / `references/trail.md`, and update `init_project_test.go`
+  - [ ] Phase 4B — Update `context/AGENTS.md`, `rules/fyr-features.md`, `skills/fyr-handoff/SKILL.md`, `skills/fyr-release/SKILL.md`, and `skills/fyr-release/references/{ship-procedure,verification-and-gates}.md`
+  - [ ] Phase 4C — Remove stale `LOG.md` references and reflect `ROADMAP.md`, `DREAM.md`, `docs/`, and `fyr record log` across `skills/{fyr-feature,fyr-bug,docs-ste100-80}/SKILL.md`, `fyr-audit`/`fyr-review` references, and `agents/documentation/agent.md`
+  - [ ] Phase 4D — Update `AGENTS.md`, `README.md`, `SDD.md`, `TDD.md`, `Workflow.md`, and `.agents/eval/fixture.sh` for 9-item scaffold, `brain.db` `v7` `activity_log`, and `fyr record log`
+  - [ ] Phase 4E — Retire `LOG.md` and reflect `ROADMAP.md`/`docs/`/`scaffold-docs`/`activity_log`/`fyr record log` in `docs/glossary.md`, `features/{brain-and-memory,dream-and-auto,workflows-and-build-control}.md`, `.agents/rules/eval-and-release.md`, and verify `docs/cli-reference.md`
 
 ## Next
 
-- Wave 4 (`Phase 4A || 4B || 4C || 4D || 4E`): `fyr-init-project` templates/skill, global context/rules/skills/agents, repo root docs, eval fixture, feature docs, and CLI reference (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 - Phase 5A: `git rm LOG.md`, `PRD.md` test bindings, `SPEC-*` sync, and live E2E (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 - Phase 5B: solo-CPU full verify, bundled `reviewer`/`security`, closeout, and handoff (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 
