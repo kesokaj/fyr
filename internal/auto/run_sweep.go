@@ -305,7 +305,7 @@ func (r *run) syncSweepTodoAndLog(targets []dream.Target) {
 			continue
 		}
 		if res.Committed {
-			r.say(short(root) + ": todo-sync: committed DREAM/TODO/LOG")
+			r.say(short(root) + ": todo-sync: committed DREAM/TODO")
 			continue
 		}
 		if res.Skipped != "" && res.Skipped != "no TODO.md" && res.Skipped != "not a git checkout" && res.Skipped != "no checkout" {

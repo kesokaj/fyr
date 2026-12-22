@@ -19,12 +19,12 @@ import (
 )
 
 const (
-	todoSyncCommitSubject    = "chore(fyr): sync DREAM, TODO and LOG"
+	todoSyncCommitSubject    = "chore(fyr): sync DREAM and TODO"
 	todoSyncMaxSnapshotBytes = 16 << 20
 )
 
-// TodoLogSyncResult reports the outcome of syncing DREAM.md, TODO.md, and
-// LOG.md on a clean main checkout.
+// TodoLogSyncResult reports the outcome of syncing DREAM.md and TODO.md on a
+// clean main checkout and appending any optional activity log row to brain.db.
 type TodoLogSyncResult struct {
 	Root         string
 	DreamChanged bool
@@ -34,41 +34,41 @@ type TodoLogSyncResult struct {
 	Skipped      string
 }
 
-// SyncCleanMainTodoAndLog updates DREAM.md, cleans legacy TODO.md blocks, and
-// prepends optional LOG.md entry in root only when root is a clean git checkout
-// on refs/heads/main, committing only the changed files without pushing.
+// SyncCleanMainTodoAndLog updates DREAM.md and cleans legacy TODO.md blocks in
+// root only when root is a clean git checkout on refs/heads/main (committing
+// only the changed files without pushing), and records any optional logEntry in
+// brain.db activity_log unless blocked by an invalid checkout, release lock, or
+// active session.
 func SyncCleanMainTodoAndLog(home, root string, now time.Time, logEntry *trail.LogEntry) (TodoLogSyncResult, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if strings.TrimSpace(root) == "" || root == search.GlobalWorkspace {
-		return TodoLogSyncResult{Root: root, Skipped: "no checkout"}, nil
-	}
-	_, top, err := trail.Roots(root)
-	if err != nil {
-		if errors.Is(err, trail.ErrNotCheckout) {
-			return TodoLogSyncResult{Root: root, Skipped: "not a git checkout"}, nil
-		}
-		return TodoLogSyncResult{Root: root, Skipped: "invalid checkout"}, nil
+	top, skip := todoSyncResolveCheckout(root)
+	if skip != "" {
+		return TodoLogSyncResult{Root: root, Skipped: skip}, nil
 	}
 	if skip, err := preflightLockStatus(top, now); err != nil {
 		return TodoLogSyncResult{Root: top}, err
 	} else if skip != "" {
 		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
+	if why := activityWithin(home, home, search.Project{Root: top}, now, activeSyncWindow); why != "" {
+		return TodoLogSyncResult{Root: top, Skipped: "active session (" + why + ")"}, nil
+	}
 	hasTodo, err := todoSyncCheckTargetFiles(top)
 	if err != nil {
 		return TodoLogSyncResult{Root: top}, err
 	}
-	if !hasTodo {
-		return TodoLogSyncResult{Root: top, Skipped: "no TODO.md"}, nil
+	headBefore, gitSkip := "", "no TODO.md"
+	if hasTodo {
+		headBefore, gitSkip = todoSyncCheckCleanMain(top)
 	}
-	headBefore, skip := todoSyncCheckCleanMain(top)
-	if skip != "" {
-		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
-	}
-	if why := activityWithin(home, home, search.Project{Root: top}, now, activeSyncWindow); why != "" {
-		return TodoLogSyncResult{Root: top, Skipped: "active session (" + why + ")"}, nil
+	if gitSkip != "" {
+		logChanged, err := todoSyncAppendActivityLog(home, top, now, logEntry)
+		if err != nil {
+			return TodoLogSyncResult{Root: top}, err
+		}
+		return TodoLogSyncResult{Root: top, LogChanged: logChanged, Skipped: gitSkip}, nil
 	}
 	return todoSyncWriteAndCommit(home, top, headBefore, now, logEntry)
 }
@@ -85,36 +85,35 @@ func todoSyncWriteAndCommit(home, top, headBefore string, now time.Time, logEntr
 		Home: home,
 		Dir:  top,
 		Now:  func() time.Time { return now },
-	}, logEntry)
+	}, nil)
 	if err != nil {
 		todoSyncRestoreSnapshots(top, headBefore, snaps, todoSyncTargetFiles)
 		return TodoLogSyncResult{Root: top}, err
 	}
-	paths := todoSyncChangedPaths(syncRes)
-	if syncRes.Skipped != "" || len(paths) == 0 {
+	if syncRes.Skipped != "" {
 		return TodoLogSyncResult{Root: top, Skipped: syncRes.Skipped}, nil
 	}
-	if skip, err := preflightLockStatus(top, now); err != nil {
-		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
+	paths := todoSyncChangedPaths(syncRes)
+	if skip, err := todoSyncCommitIfChanged(top, headBefore, now, snaps, paths); err != nil {
 		return TodoLogSyncResult{Root: top}, err
 	} else if skip != "" {
-		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
 		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
 	}
-	if skip := todoSyncVerifyBeforeCommit(top, headBefore, paths); skip != "" {
-		todoSyncRestoreSnapshots(top, headBefore, snaps, paths)
-		return TodoLogSyncResult{Root: top, Skipped: skip}, nil
-	}
-	if err := todoSyncCommitPaths(top, headBefore, paths); err != nil {
-		todoSyncRollbackIndexAndFiles(top, headBefore, snaps, paths)
-		return TodoLogSyncResult{Root: top}, err
+	logChanged, err := todoSyncAppendActivityLog(home, top, now, logEntry)
+	if err != nil {
+		return TodoLogSyncResult{
+			Root:         top,
+			DreamChanged: syncRes.DreamChanged,
+			TodoChanged:  syncRes.TodoChanged,
+			Committed:    len(paths) > 0,
+		}, err
 	}
 	return TodoLogSyncResult{
 		Root:         top,
 		DreamChanged: syncRes.DreamChanged,
 		TodoChanged:  syncRes.TodoChanged,
-		LogChanged:   syncRes.LogChanged,
-		Committed:    true,
+		LogChanged:   logChanged,
+		Committed:    len(paths) > 0,
 	}, nil
 }
 
@@ -429,7 +428,7 @@ func todoSyncCommitPaths(top, headBefore string, paths []string) error {
 		return err
 	}
 	if !todoSyncStagedOnly(stagedOut, paths) {
-		return errors.New("unexpected paths staged for DREAM/TODO/LOG sync")
+		return errors.New("unexpected paths staged for DREAM/TODO sync")
 	}
 	treeOut, err := todoSyncGitBytes(top, nil, "write-tree")
 	if err != nil {

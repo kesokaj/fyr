@@ -118,14 +118,29 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 		todoBefore := read(t, filepath.Join(repo, "TODO.md"))
 
 		res, err := SyncCleanMainTodoAndLog(home, repo, refNow, mkEntry(propID))
-		if err != nil || res.Committed || !strings.Contains(res.Skipped, "preflight.lock") {
-			t.Fatalf("active preflight.lock result = %+v, err=%v; want skip naming preflight.lock", res, err)
+		if err != nil || res.Committed || res.LogChanged || !strings.Contains(res.Skipped, "preflight.lock") {
+			t.Fatalf("active preflight.lock result = %+v, err=%v; want skip naming preflight.lock and LogChanged=false", res, err)
 		}
 		if got := gitOutputDream(t, repo, "rev-parse", "HEAD"); got != headBefore {
 			t.Errorf("active preflight.lock moved HEAD: %s -> %s", headBefore, got)
 		}
 		if got := read(t, filepath.Join(repo, "TODO.md")); got != todoBefore {
 			t.Errorf("active preflight.lock mutated TODO.md")
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("active preflight.lock wrote activity_log rows: logs=%+v err=%v", logs, lerr)
+		}
+
+		// Lock check runs ahead of dirty tree check and skips both DB and Git.
+		if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("# dirty\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		resDirty, errDirty := SyncCleanMainTodoAndLog(home, repo, refNow, mkEntry(propID))
+		if errDirty != nil || resDirty.Committed || resDirty.LogChanged || !strings.Contains(resDirty.Skipped, "preflight.lock") {
+			t.Fatalf("active preflight.lock on dirty repo = %+v, err=%v; want preflight.lock skip before dirty check", resDirty, errDirty)
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("active preflight.lock on dirty repo wrote activity_log rows: logs=%+v err=%v", logs, lerr)
 		}
 	})
 
@@ -145,8 +160,14 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		res, err := SyncCleanMainTodoAndLog(home, repo, refNow, mkEntry(propID))
-		if err != nil || !res.Committed || res.Skipped != "" {
-			t.Fatalf("expired preflight.lock result = %+v, err=%v; want commit", res, err)
+		if err != nil || !res.Committed || !res.LogChanged || res.Skipped != "" {
+			t.Fatalf("expired preflight.lock result = %+v, err=%v; want commit + LogChanged", res, err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "LOG.md")); !os.IsNotExist(err) {
+			t.Errorf("expired preflight.lock created LOG.md on disk")
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 1 {
+			t.Errorf("expired preflight.lock activity_log = %+v, err=%v; want 1 row", logs, lerr)
 		}
 	})
 
@@ -155,8 +176,14 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 		repo := initAgedDreamSyncRepo(t, aged)
 		propID := seedDreamProposal(t, home, repo, "Dream, project — Absent lock test", "Target: project\n\n    Verify.\n", "queued", aged)
 		res, err := SyncCleanMainTodoAndLog(home, repo, refNow, mkEntry(propID))
-		if err != nil || !res.Committed || res.Skipped != "" {
-			t.Fatalf("absent preflight.lock result = %+v, err=%v; want commit", res, err)
+		if err != nil || !res.Committed || !res.LogChanged || res.Skipped != "" {
+			t.Fatalf("absent preflight.lock result = %+v, err=%v; want commit + LogChanged", res, err)
+		}
+		if _, err := os.Stat(filepath.Join(repo, "LOG.md")); !os.IsNotExist(err) {
+			t.Errorf("absent preflight.lock created LOG.md on disk")
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 1 {
+			t.Errorf("absent preflight.lock activity_log = %+v, err=%v; want 1 row", logs, lerr)
 		}
 	})
 
@@ -221,20 +248,47 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 	})
 
 	t.Run("recent-15m-activity-skips-and-older-commits", func(t *testing.T) {
-		// 1. Recent git commit (5m ago) skips.
+		// 1. Recent git commit (5m ago) skips both DB and Git.
 		home := t.TempDir()
 		repoCommit := initAgedDreamSyncRepo(t, refNow.Add(-5*time.Minute))
 		propID := seedDreamProposal(t, home, repoCommit, "Dream, project — Recent commit test", "Target: project\n\n    Verify.\n", "queued", aged)
 		headBefore := gitOutputDream(t, repoCommit, "rev-parse", "HEAD")
 		res, err := SyncCleanMainTodoAndLog(home, repoCommit, refNow, mkEntry(propID))
-		if err != nil || res.Committed || !strings.Contains(res.Skipped, "commit") {
-			t.Fatalf("recent commit result = %+v, err=%v; want active commit skip", res, err)
+		if err != nil || res.Committed || res.LogChanged || !strings.Contains(res.Skipped, "commit") {
+			t.Fatalf("recent commit result = %+v, err=%v; want active commit skip and LogChanged=false", res, err)
 		}
 		if gitOutputDream(t, repoCommit, "rev-parse", "HEAD") != headBefore {
 			t.Errorf("recent commit moved HEAD")
 		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repoCommit}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent commit wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
 
-		// 2. Recent project brain record (5m ago) skips.
+		// 1b. Active session ordering: recent commit skips ahead of dirty tree, non-main branch, and missing TODO.md (skipping both DB and Git).
+		if err := os.WriteFile(filepath.Join(repoCommit, "README.md"), []byte("# dirty\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		resDirtyAct, err := SyncCleanMainTodoAndLog(home, repoCommit, refNow, mkEntry(propID))
+		if err != nil || resDirtyAct.Committed || resDirtyAct.LogChanged || !strings.Contains(resDirtyAct.Skipped, "active session") {
+			t.Fatalf("recent commit on dirty repo = %+v, err=%v; want active session skip ahead of dirty tree", resDirtyAct, err)
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repoCommit}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent commit on dirty repo wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
+
+		repoNoTodoAct := initAgedDreamSyncRepo(t, refNow.Add(-5*time.Minute))
+		if err := os.Remove(filepath.Join(repoNoTodoAct, "TODO.md")); err != nil {
+			t.Fatal(err)
+		}
+		resNoTodoAct, err := SyncCleanMainTodoAndLog(home, repoNoTodoAct, refNow, mkEntry("PROPOSAL-ACTIVE-NOTODO"))
+		if err != nil || resNoTodoAct.Committed || resNoTodoAct.LogChanged || !strings.Contains(resNoTodoAct.Skipped, "active session") {
+			t.Fatalf("recent commit without TODO.md = %+v, err=%v; want active session skip ahead of no TODO.md", resNoTodoAct, err)
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repoNoTodoAct}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent commit without TODO.md wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
+
+		// 2. Recent project brain record (5m ago) skips both DB and Git.
 		homeRec := t.TempDir()
 		repoRec := initAgedDreamSyncRepo(t, aged)
 		propRec := seedDreamProposal(t, homeRec, repoRec, "Dream, project — Recent record test", "Target: project\n\n    Verify.\n", "queued", aged)
@@ -244,11 +298,14 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		resRec, err := SyncCleanMainTodoAndLog(homeRec, repoRec, refNow, mkEntry(propRec))
-		if err != nil || resRec.Committed || !strings.Contains(resRec.Skipped, "record") {
+		if err != nil || resRec.Committed || resRec.LogChanged || !strings.Contains(resRec.Skipped, "record") {
 			t.Fatalf("recent record result = %+v, err=%v; want active record skip", resRec, err)
 		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: homeRec, Dir: repoRec}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent record wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
 
-		// 3. Recent Antigravity conversation (5m ago) skips.
+		// 3. Recent Antigravity conversation (5m ago) skips both DB and Git.
 		homeConv := t.TempDir()
 		repoConv := initAgedDreamSyncRepo(t, aged)
 		propConv := seedDreamProposal(t, homeConv, repoConv, "Dream, project — Recent conv test", "Target: project\n\n    Verify.\n", "queued", aged)
@@ -256,17 +313,26 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			"active": {repoConv, refNow.Add(-5 * time.Minute), []agyStep{{typ: 14, text: "active session"}}},
 		})
 		resConv, err := SyncCleanMainTodoAndLog(homeConv, repoConv, refNow, mkEntry(propConv))
-		if err != nil || resConv.Committed || !strings.Contains(resConv.Skipped, "Antigravity session") {
+		if err != nil || resConv.Committed || resConv.LogChanged || !strings.Contains(resConv.Skipped, "Antigravity session") {
 			t.Fatalf("recent conversation result = %+v, err=%v; want active session skip", resConv, err)
 		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: homeConv, Dir: repoConv}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("recent conversation wrote DB row: logs=%+v err=%v", logs, lerr)
+		}
 
-		// 4. Activity outside 15m window (16m ago) commits cleanly.
+		// 4. Activity outside 15m window (16m ago) commits cleanly and appends DB log without LOG.md.
 		homeOld := t.TempDir()
 		repoOld := initAgedDreamSyncRepo(t, refNow.Add(-16*time.Minute))
 		propOld := seedDreamProposal(t, homeOld, repoOld, "Dream, project — Outside 15m test", "Target: project\n\n    Verify.\n", "queued", aged)
 		resOld, err := SyncCleanMainTodoAndLog(homeOld, repoOld, refNow, mkEntry(propOld))
-		if err != nil || !resOld.Committed || resOld.Skipped != "" {
-			t.Fatalf("16m-old commit result = %+v, err=%v; want commit", resOld, err)
+		if err != nil || !resOld.Committed || !resOld.LogChanged || resOld.Skipped != "" {
+			t.Fatalf("16m-old commit result = %+v, err=%v; want commit + LogChanged", resOld, err)
+		}
+		if _, err := os.Stat(filepath.Join(repoOld, "LOG.md")); !os.IsNotExist(err) {
+			t.Errorf("16m-old commit created LOG.md on disk")
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: homeOld, Dir: repoOld}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 1 {
+			t.Errorf("16m-old commit activity_log = %+v, err=%v; want 1 row", logs, lerr)
 		}
 	})
 
@@ -335,28 +401,37 @@ func TestTodoLogSyncSkipsOnPreflightLockAndActiveSession(t *testing.T) {
 			return lp
 		}
 
-		// 1. Active release.lock skips SyncCleanMainTodoAndLog and blocks dream.inUse.
+		// 1. Active release.lock skips SyncCleanMainTodoAndLog (both DB and Git) and blocks dream.inUse.
 		home1 := t.TempDir()
 		repo1 := initAgedDreamSyncRepo(t, aged)
 		prop1 := seedDreamProposal(t, home1, repo1, "Dream, project — Active release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
 		writeLock(t, repo1, "release.lock", refNow.Add(-20*time.Minute))
 		res1, err1 := SyncCleanMainTodoAndLog(home1, repo1, refNow, mkEntry(prop1))
-		if err1 != nil || res1.Committed || !strings.Contains(res1.Skipped, "release.lock") {
-			t.Fatalf("active release.lock result = %+v, err=%v; want skip naming release.lock", res1, err1)
+		if err1 != nil || res1.Committed || res1.LogChanged || !strings.Contains(res1.Skipped, "release.lock") {
+			t.Fatalf("active release.lock result = %+v, err=%v; want skip naming release.lock and LogChanged=false", res1, err1)
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home1, Dir: repo1}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+			t.Errorf("active release.lock wrote DB row: logs=%+v err=%v", logs, lerr)
 		}
 		o := Options{Home: home1, All: true, ConversationIdle: time.Hour, Now: func() time.Time { return refNow }}
 		if why := o.inUse(search.Project{Root: repo1}); !strings.Contains(why, "release.lock") {
 			t.Fatalf("inUse(active release.lock) = %q, want release.lock reason", why)
 		}
 
-		// 2. Expired release.lock (>2h) commits cleanly.
+		// 2. Expired release.lock (>2h) commits cleanly and appends DB log without LOG.md.
 		home2 := t.TempDir()
 		repo2 := initAgedDreamSyncRepo(t, aged)
 		prop2 := seedDreamProposal(t, home2, repo2, "Dream, project — Expired release lock test", "Target: project\n\n    Verify.\n", "queued", aged)
 		writeLock(t, repo2, "release.lock", refNow.Add(-2*time.Hour-time.Minute))
 		res2, err2 := SyncCleanMainTodoAndLog(home2, repo2, refNow, mkEntry(prop2))
-		if err2 != nil || !res2.Committed || res2.Skipped != "" {
-			t.Fatalf("expired release.lock result = %+v, err=%v; want commit", res2, err2)
+		if err2 != nil || !res2.Committed || !res2.LogChanged || res2.Skipped != "" {
+			t.Fatalf("expired release.lock result = %+v, err=%v; want commit + LogChanged", res2, err2)
+		}
+		if _, err := os.Stat(filepath.Join(repo2, "LOG.md")); !os.IsNotExist(err) {
+			t.Errorf("expired release.lock created LOG.md on disk")
+		}
+		if logs, lerr := brain.ListActivityLog(brain.Options{Home: home2, Dir: repo2}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 1 {
+			t.Errorf("expired release.lock activity_log = %+v, err=%v; want 1 row", logs, lerr)
 		}
 
 		// 3. Symlink release.lock fails closed in both SyncCleanMainTodoAndLog and dream.inUse.

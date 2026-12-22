@@ -538,15 +538,16 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		var out bytes.Buffer
 		o := runOpts(home, &out)
 		o.Env = &fakeEnv{targets: targetsOf(cleanRepo, dirtyRepo, branchRepo), usage: usageText("90%", "90%")}
-		// Also test noteAutoAppliedLog directly by simulating apply on cleanRepo inside a sweep, or run sweep directly:
+		// Also test noteAutoAppliedLog directly by simulating apply on cleanRepo and dirtyRepo inside a sweep:
 		r := &run{ctx: context.Background(), o: o, env: o.env(), cfg: Config{Enabled: true, ConversationIdle: "1h"}, say: func(line string) { out.WriteString(line + "\n") }, st: State{Date: runAt.Format("2006-01-02")}}
 		r.noteAutoAppliedLog(cleanRepo, Task{Class: ClassDistill, ID: "PROPOSAL-2026-11-01-0900-test"}, isolate.WorkerResult{}, "abc1234")
+		r.noteAutoAppliedLog(dirtyRepo, Task{Class: ClassDistill, ID: "PROPOSAL-2026-11-01-0901-dirty"}, isolate.WorkerResult{}, "def5678")
 		r.sweep()
 		if r.failed {
 			t.Fatalf("sweep failed unexpectedly:\n%s", out.String())
 		}
 
-		// cleanRepo has DREAM.md, untouched TODO.md, [auto] LOG.md, and clean git commit chore(fyr): sync DREAM, TODO and LOG.
+		// cleanRepo has DREAM.md, untouched TODO.md, zero LOG.md on disk, [auto] DB activity_log row, and clean git commit chore(fyr): sync DREAM and TODO.
 		todoClean, _ := os.ReadFile(filepath.Join(cleanRepo, "TODO.md"))
 		if !strings.Contains(string(todoClean), "- [ ] Keep human item") || strings.Contains(string(todoClean), "Auto / Proposals") {
 			t.Errorf("cleanRepo TODO.md unexpected:\n%s", string(todoClean))
@@ -555,12 +556,18 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		if !strings.Contains(string(dreamClean), "Auto / Proposals") || !strings.Contains(string(dreamClean), "Verify inputs") {
 			t.Errorf("cleanRepo DREAM.md not synced:\n%s", string(dreamClean))
 		}
-		logClean, _ := os.ReadFile(filepath.Join(cleanRepo, "LOG.md"))
-		if !strings.Contains(string(logClean), "[auto]") || !strings.Contains(string(logClean), "abc1234") {
-			t.Errorf("cleanRepo LOG.md missing [auto] entry:\n%s", string(logClean))
+		if _, err := os.Stat(filepath.Join(cleanRepo, "LOG.md")); !os.IsNotExist(err) {
+			t.Error("cleanRepo LOG.md should not exist on disk")
 		}
-		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM, TODO and LOG" {
+		cleanLogs, err := brain.ListActivityLog(brain.Options{Home: home, Dir: cleanRepo}, brain.ActivityLogQuery{})
+		if err != nil || len(cleanLogs) != 1 || cleanLogs[0].Tag != "auto" || !strings.Contains(cleanLogs[0].Summary, "abc1234") {
+			t.Errorf("cleanRepo activity_log missing [auto] entry: logs=%+v err=%v", cleanLogs, err)
+		}
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM and TODO" {
 			t.Errorf("cleanRepo commit subject = %q", subj)
+		}
+		if !strings.Contains(out.String(), "todo-sync: committed DREAM/TODO") || strings.Contains(out.String(), "committed DREAM/TODO/LOG") {
+			t.Errorf("unexpected sweep log output:\n%s", out.String())
 		}
 		if tr := git(t, cleanRepo, "log", "-1", "--format=%(trailers)"); tr != "" {
 			t.Errorf("cleanRepo commit had trailers: %q", tr)
@@ -569,12 +576,16 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 			t.Errorf("cleanRepo dirty after sync: dirty=%v err=%v", dirty, err)
 		}
 
-		// dirtyRepo and branchRepo stayed untouched.
+		// dirtyRepo and branchRepo stayed untouched in Git; dirtyRepo persisted its [auto] activity_log row in brain.db.
 		if _, err := os.Stat(filepath.Join(dirtyRepo, "DREAM.md")); !os.IsNotExist(err) {
 			t.Error("dirtyRepo DREAM.md should not exist")
 		}
 		if _, err := os.Stat(filepath.Join(dirtyRepo, "LOG.md")); !os.IsNotExist(err) {
 			t.Error("dirtyRepo LOG.md should not exist")
+		}
+		dirtyLogs, err := brain.ListActivityLog(brain.Options{Home: home, Dir: dirtyRepo}, brain.ActivityLogQuery{})
+		if err != nil || len(dirtyLogs) != 1 || dirtyLogs[0].Tag != "auto" || !strings.Contains(dirtyLogs[0].Summary, "def5678") {
+			t.Errorf("dirtyRepo activity_log missing [auto] entry: logs=%+v err=%v", dirtyLogs, err)
 		}
 		if _, err := os.Stat(filepath.Join(branchRepo, "DREAM.md")); !os.IsNotExist(err) {
 			t.Error("branchRepo DREAM.md should not exist")
@@ -627,8 +638,11 @@ func TestTodoLogSyncCleanVsDirtyGitBehavior(t *testing.T) {
 		if !strings.Contains(string(dreamClean), "Clean repo rule") {
 			t.Errorf("cleanRepo failed to sync after earlier symlink refusal:\n%s\nout:\n%s", string(dreamClean), out.String())
 		}
-		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM, TODO and LOG" {
+		if subj := git(t, cleanRepo, "log", "-1", "--format=%s"); subj != "chore(fyr): sync DREAM and TODO" {
 			t.Errorf("cleanRepo commit subject = %q", subj)
+		}
+		if _, err := os.Stat(filepath.Join(cleanRepo, "LOG.md")); !os.IsNotExist(err) {
+			t.Error("cleanRepo LOG.md should not exist on disk")
 		}
 	})
 }
@@ -1382,18 +1396,20 @@ func TestNoteAutoProposalLogCountsPerRoot(t *testing.T) {
 			t.Errorf("repoB entry = %+v, want Summary %q", entryB, "queued Isolated repoB rule")
 		}
 
-		// Syncing clean main repoA writes the counted [auto] bullet into LOG.md.
+		// Syncing clean main repoA writes the counted [auto] entry into brain.db without creating LOG.md.
 		r.syncSweepTodoAndLog(targetsOf(repoA))
 		if r.failed {
 			t.Fatalf("syncSweepTodoAndLog failed:\n%s", out.String())
 		}
-		logBytes, err := os.ReadFile(filepath.Join(repoA, "LOG.md"))
+		if _, err := os.Stat(filepath.Join(repoA, "LOG.md")); !os.IsNotExist(err) {
+			t.Fatalf("syncSweepTodoAndLog created LOG.md on disk")
+		}
+		logsA, err := brain.ListActivityLog(brain.Options{Home: home, Dir: repoA}, brain.ActivityLogQuery{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		wantLine := fmt.Sprintf("- 10:05 · [auto] %s (%s)", wantSummaryA, id1)
-		if !strings.Contains(string(logBytes), wantLine) {
-			t.Errorf("LOG.md missing %q:\n%s", wantLine, string(logBytes))
+		if len(logsA) != 1 || logsA[0].Date != "2026-11-30" || logsA[0].Time != "10:05" || logsA[0].Tag != "auto" || logsA[0].Summary != wantSummaryA || logsA[0].RefID != id1 {
+			t.Errorf("repoA activity_log = %+v, want [auto] %q (%s)", logsA, wantSummaryA, id1)
 		}
 	})
 
