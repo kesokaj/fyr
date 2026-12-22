@@ -8,14 +8,11 @@
 
 ## Now
 
-- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Phase 5A: Coordinator cleanup (`git rm LOG.md`, `PRD.md` test bindings, `SPEC-*` sync & live E2E)
-  - [ ] Remove root `LOG.md` (`git rm LOG.md`), bind all 5 new `PRD.md` `enforced by:` test names (`TestRecordLogCLI` on `R0`, `TestBrainSchemaV6ToV7AndActivityLog` on `R4`, `TestMissingScaffoldDocs`, `TestIsEnforcedScaffoldRepo`, `TestScaffoldDocsCheck` on `R7`), and sync living specs `SPEC-fyr-record`, `SPEC-fyr-docs-harness`, `SPEC-fyr-delivery`, and `SPEC-fyr-sim` in `brain.db`
-  - [ ] Run live E2E criteria 1–3 against a scratch-built binary (`go build -o .agents/scratch/fyr-head ./cmd/fyr`) using `--home .agents/scratch/e2e-root-docs-v2-home` and temp repos under `.agents/scratch/e2e-root-docs-v2/`, then clean up scratch binary/temp repos
-  - [ ] Checkpoint — `go run ./cmd/fyr check && git status --short`, commit and push on `main` ready for Phase 5B
+- `PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and` — Phase 5B: Coordinator closing (full verify, bundled review/security, closeout & handoff)
+  - [ ] Run solo-CPU `go run ./cmd/fyr verify --home .agents/scratch/verify-root-docs-v2-home`, dispatch bundled `reviewer` (`--code --docs`) and `security` (diff review covering `v7` schema, `os.OpenRoot`/symlink guards, and redaction), resolve any findings, and re-run `go run ./cmd/fyr verify --home .agents/scratch/verify-root-docs-v2-home`
+  - [ ] Clear `TODO.md` `## Now`, close this plan, commit and push on `main`, and run `/fyr-handoff` (never mutating real `$HOME`; `fyr record sync-todo` runs with scratch `--home` only during dev per `PRD.md` R6)
 
 ## Next
-
-- Phase 5B: solo-CPU full verify, bundled `reviewer`/`security`, closeout, and handoff (`PLAN-2026-12-22-1146-plan-root-docs-v2-roadmap-md-mandatory-docs-and`)
 
 ## Backlog
 
