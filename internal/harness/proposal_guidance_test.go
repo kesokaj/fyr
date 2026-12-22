@@ -51,9 +51,10 @@ var proposalGuidanceCases = []guidanceCase{
 		required: []string{"fyr search", "README.md", "features/*.md", "Usage", "skills/*/SKILL.md", "reviewer --docs"},
 	},
 	{
-		name:     "feature_skill_links_parity",
-		rel:      filepath.Join("skills", "fyr-feature", "SKILL.md"),
-		required: []string{"references/closing-docs-parity.md", "fyr close", "LOG.md"},
+		name:      "feature_skill_links_parity",
+		rel:       filepath.Join("skills", "fyr-feature", "SKILL.md"),
+		required:  []string{"references/closing-docs-parity.md", "fyr close", "fyr record log"},
+		forbidden: []string{"LOG.md"},
 	},
 	{
 		name:      "swarm_slice_leases_and_landing",
