@@ -535,7 +535,7 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		logEntry := &trail.LogEntry{
 			Date:    "2026-11-30",
 			Time:    "15:00",
-			Tag:     "close",
+			Tag:     "session",
 			Summary: "closed with secret " + token,
 			ID:      "HANDOFF-2026-11-30-1500-x",
 		}
@@ -565,10 +565,21 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 			t.Fatalf("TODO.md unexpectedly modified:\n%s", string(todoBytes))
 		}
 
-		logBytes, _ := os.ReadFile(filepath.Join(cloneA, "LOG.md"))
-		logText := string(logBytes)
-		if strings.Contains(logText, token) || !strings.Contains(logText, "[redacted by fyr]") {
-			t.Fatalf("LOG.md secret redaction failed:\n%s", logText)
+		if _, err := os.Lstat(filepath.Join(cloneA, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("LOG.md unexpectedly created on disk: err=%v", err)
+		}
+		logRows, err := ListActivityLog(Options{Home: home, Dir: cloneA}, ActivityLogQuery{})
+		if err != nil {
+			t.Fatalf("ListActivityLog cloneA: %v", err)
+		}
+		if len(logRows) != 1 {
+			t.Fatalf("ListActivityLog cloneA len = %d, want 1 (%+v)", len(logRows), logRows)
+		}
+		if logRows[0].Tag != "session" || logRows[0].RefID != "HANDOFF-2026-11-30-1500-x" || logRows[0].Date != "2026-11-30" || logRows[0].Time != "15:00" {
+			t.Fatalf("unexpected activity_log row: %+v", logRows[0])
+		}
+		if strings.Contains(logRows[0].Summary, token) || !strings.Contains(logRows[0].Summary, "[redacted by fyr]") {
+			t.Fatalf("activity_log secret redaction failed: %+v", logRows[0])
 		}
 
 		// Repeat call is idempotent.
@@ -578,6 +589,9 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		}
 		if res2.DreamChanged || res2.TodoChanged || res2.LogChanged || res2.ProposalCount != 2 {
 			t.Fatalf("repeat res = %+v, want DreamChanged=false TodoChanged=false LogChanged=false ProposalCount=2", res2)
+		}
+		if rows2, err := ListActivityLog(Options{Home: home, Dir: cloneA}, ActivityLogQuery{}); err != nil || len(rows2) != 1 {
+			t.Fatalf("repeat ListActivityLog = (%+v, %v), want 1 row", rows2, err)
 		}
 
 		// Harness checkout receives harness proposals too.
@@ -632,10 +646,25 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Add upper-kind proposal: %v", err)
 		}
-		entry := &trail.LogEntry{
+		// Invalid/secret tag must be rejected before mutating DREAM.md or activity_log.
+		badEntry := &trail.LogEntry{
 			Date:    "2026-11-30",
 			Time:    "15:05",
 			Tag:     tokTag,
+			Summary: "safe summary",
+			ID:      "HANDOFF-" + tokID,
+		}
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, badEntry); !IsUsage(err) {
+			t.Fatalf("SyncRepoTodoAndLog secret tag err = %v, want usage error", err)
+		}
+		if _, err := os.Lstat(filepath.Join(dir, "DREAM.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("DREAM.md unexpectedly created after invalid tag error: err=%v", err)
+		}
+
+		entry := &trail.LogEntry{
+			Date:    "2026-11-30",
+			Time:    "15:05",
+			Tag:     "session",
 			Summary: "safe summary",
 			ID:      "HANDOFF-" + tokID,
 		}
@@ -655,18 +684,19 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if !strings.Contains(string(dreamText), "[project/[redacted by fyr]]") || !strings.Contains(string(dreamText), "([redacted by fyr])") {
 			t.Fatalf("DREAM.md missing redacted placeholders:\n%s", string(dreamText))
 		}
-		logText, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
-		for _, leak := range []string{tokTag, tokID} {
-			if strings.Contains(string(logText), leak) {
-				t.Fatalf("LOG.md leaked %q:\n%s", leak, string(logText))
-			}
+		if _, err := os.Lstat(filepath.Join(dir, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("LOG.md unexpectedly created on disk: err=%v", err)
 		}
-		if !strings.Contains(string(logText), "[[redacted by fyr]] safe summary ([redacted by fyr])") {
-			t.Fatalf("LOG.md missing redacted placeholders:\n%s", string(logText))
+		rows, err := ListActivityLog(Options{Home: home, Dir: dir}, ActivityLogQuery{})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("ListActivityLog = (%+v, %v), want 1 row", rows, err)
+		}
+		if strings.Contains(rows[0].RefID, tokID) || !strings.Contains(rows[0].RefID, "[redacted by fyr]") {
+			t.Fatalf("activity_log ref_id redaction failed: %+v", rows[0])
 		}
 	})
 
-	t.Run("validates LOG.md before mutating TODO.md and elides 36-char UUIDs", func(t *testing.T) {
+	t.Run("validates DREAM.md before mutating TODO.md, ignores LOG.md, and elides 36-char UUIDs", func(t *testing.T) {
 		home, dir := t.TempDir(), repo(t)
 		origTodo := "# TODO\n\n## Now\n\n- [ ] Keep exact\n"
 		if err := os.WriteFile(filepath.Join(dir, "TODO.md"), []byte(origTodo), 0o644); err != nil {
@@ -677,29 +707,45 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		propID := add(t, g, "proposal", "Dream, project — skills/conversations/SKILL.md ("+uuidStr+")",
 			"Target: project   Kind: skill\n\n    Body\n", "project", dir)
 
-		// Direct SyncRepoTodoAndLog with logEntry != nil must validate LOG.md before mutating TODO.md.
+		// Symlinked DREAM.md must refuse BEFORE mutating TODO.md or writing activity_log.
+		dreamTarget := filepath.Join(t.TempDir(), "dream-target.md")
+		if err := os.WriteFile(dreamTarget, []byte("untouched\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(dreamTarget, filepath.Join(dir, "DREAM.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := PreflightSyncRepoTodoAndLog(dir); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+			t.Fatalf("PreflightSyncRepoTodoAndLog with symlink DREAM.md err = %v, want refusal wrapping ErrStampSymlink", err)
+		}
+		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
+			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
+		}); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+			t.Fatalf("SyncRepoTodoAndLog with symlink DREAM.md err = %v, want refusal wrapping ErrStampSymlink", err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "TODO.md")); string(got) != origTodo {
+			t.Fatalf("TODO.md mutated despite DREAM.md symlink refusal:\n%s", string(got))
+		}
+		if got, _ := os.ReadFile(dreamTarget); string(got) != "untouched\n" {
+			t.Fatalf("symlink DREAM target modified: %q", string(got))
+		}
+		if rows, err := ListActivityLog(Options{Home: home, Dir: dir}, ActivityLogQuery{}); err != nil || len(rows) != 0 {
+			t.Fatalf("activity_log mutated despite DREAM.md symlink refusal: rows=%+v err=%v", rows, err)
+		}
+
+		// Symlinked LOG.md on disk is completely ignored by preflight and sync.
+		if err := os.Remove(filepath.Join(dir, "DREAM.md")); err != nil {
+			t.Fatal(err)
+		}
 		logTarget := filepath.Join(t.TempDir(), "log-target.md")
-		if err := os.WriteFile(logTarget, []byte("untouched\n"), 0o600); err != nil {
+		if err := os.WriteFile(logTarget, []byte("untouched-log\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(logTarget, filepath.Join(dir, "LOG.md")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
-			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
-		}); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
-			t.Fatalf("SyncRepoTodoAndLog with symlink LOG.md err = %v, want refusal wrapping ErrStampSymlink", err)
-		}
-		if got, _ := os.ReadFile(filepath.Join(dir, "TODO.md")); string(got) != origTodo {
-			t.Fatalf("TODO.md mutated despite LOG.md symlink refusal:\n%s", string(got))
-		}
-		if got, _ := os.ReadFile(logTarget); string(got) != "untouched\n" {
-			t.Fatalf("symlink LOG target modified: %q", string(got))
-		}
-
-		// Regular sync elides 36-char UUIDs in DREAM.md and LOG.md while preserving record IDs.
-		if err := os.Remove(filepath.Join(dir, "LOG.md")); err != nil {
-			t.Fatal(err)
+		if err := PreflightSyncRepoTodoAndLog(dir); err != nil {
+			t.Fatalf("PreflightSyncRepoTodoAndLog failed on symlinked LOG.md (should ignore LOG.md): %v", err)
 		}
 		res, err := SyncRepoTodoAndLog(Options{Home: home, Dir: dir}, &trail.LogEntry{
 			Date: "2026-11-30", Time: "15:10", Tag: "proposal", Summary: "closed (" + uuidStr + ")", ID: propID,
@@ -707,13 +753,19 @@ func TestSyncRepoTodoAndLog(t *testing.T) {
 		if err != nil || !res.DreamChanged || res.TodoChanged || !res.LogChanged {
 			t.Fatalf("SyncRepoTodoAndLog valid: res=%+v err=%v", res, err)
 		}
+		if got, _ := os.ReadFile(logTarget); string(got) != "untouched-log\n" {
+			t.Fatalf("symlink LOG.md target modified: %q", string(got))
+		}
 		dreamAfter, _ := os.ReadFile(filepath.Join(dir, "DREAM.md"))
 		if strings.Contains(string(dreamAfter), uuidStr) || !strings.Contains(string(dreamAfter), "(55a48056…)") || !strings.Contains(string(dreamAfter), "("+propID+")") {
 			t.Fatalf("DREAM.md UUID elision mismatch:\n%s", string(dreamAfter))
 		}
-		logAfter, _ := os.ReadFile(filepath.Join(dir, "LOG.md"))
-		if strings.Contains(string(logAfter), uuidStr) || !strings.Contains(string(logAfter), "(55a48056…)") || !strings.Contains(string(logAfter), "("+propID+")") {
-			t.Fatalf("LOG.md UUID elision mismatch:\n%s", string(logAfter))
+		rows, err := ListActivityLog(Options{Home: home, Dir: dir}, ActivityLogQuery{})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("ListActivityLog after sync = (%+v, %v), want 1 row", rows, err)
+		}
+		if strings.Contains(rows[0].Summary, uuidStr) || !strings.Contains(rows[0].Summary, "(55a48056…)") || rows[0].RefID != propID {
+			t.Fatalf("activity_log UUID elision mismatch: %+v", rows[0])
 		}
 	})
 }
@@ -904,7 +956,7 @@ func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
 		t.Fatalf("repeat res = (%+v, %v)", res2, err)
 	}
 
-	// Symlink DREAM.md refuses fail-closed.
+	// Symlink DREAM.md refuses fail-closed on preflight and sync (with or without logEntry).
 	symDir := repo(t)
 	outside := filepath.Join(t.TempDir(), "outside-dream.md")
 	if err := os.WriteFile(outside, []byte("keep\n"), 0o600); err != nil {
@@ -913,11 +965,25 @@ func TestSyncRepoDreamAndLegacyTodoMigration(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(symDir, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
+	if err := PreflightSyncRepoTodoAndLog(symDir); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+		t.Fatalf("preflight symlink DREAM.md err = %v, want refusal wrapping ErrStampSymlink", err)
+	}
 	if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: symDir}, nil); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
 		t.Fatalf("symlink DREAM.md err = %v, want refusal wrapping ErrStampSymlink", err)
 	}
+	if _, err := SyncRepoTodoAndLog(Options{Home: home, Dir: symDir}, &trail.LogEntry{
+		Date: "2026-11-30", Time: "15:20", Tag: "dream", Summary: "should not persist", ID: "PROPOSAL-SYM",
+	}); !IsRefusal(err) || !errors.Is(err, trail.ErrStampSymlink) {
+		t.Fatalf("symlink DREAM.md with logEntry err = %v, want refusal wrapping ErrStampSymlink", err)
+	}
 	if b, _ := os.ReadFile(outside); string(b) != "keep\n" {
 		t.Fatalf("symlink DREAM.md target modified: %q", string(b))
+	}
+	if rows, err := ListActivityLog(Options{Home: home, Dir: symDir}, ActivityLogQuery{}); err != nil || len(rows) != 0 {
+		t.Fatalf("symlink DREAM.md unexpectedly wrote activity_log: rows=%+v err=%v", rows, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("migration unexpectedly created LOG.md: err=%v", err)
 	}
 
 	// Repo with DREAM.md only (no TODO.md) syncs DREAM.md cleanly.

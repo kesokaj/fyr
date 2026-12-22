@@ -613,17 +613,22 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 		t.Errorf("DREAM.md not synced on close:\n%s", string(dreamBytes))
 	}
 
-	// 2. LOG.md contains redacted [session] entry for handoffID.
-	logBytes, err := os.ReadFile(filepath.Join(repo, "LOG.md"))
+	// 2. LOG.md is absent on disk and brain.db activity_log contains redacted [session] entry for handoffID.
+	if _, err := os.Lstat(filepath.Join(repo, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LOG.md unexpectedly created on close: %v", err)
+	}
+	logRows, err := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("ListActivityLog after close: %v", err)
 	}
-	logText := string(logBytes)
-	if strings.Contains(logText, ghTok) {
-		t.Errorf("LOG.md leaked secret token:\n%s", logText)
+	if len(logRows) != 1 {
+		t.Fatalf("ListActivityLog len = %d, want 1 (%+v)", len(logRows), logRows)
 	}
-	if !strings.Contains(logText, "[session]") || !strings.Contains(logText, "[redacted by fyr]") || !strings.Contains(logText, handoffID) {
-		t.Errorf("LOG.md missing expected [session] redacted entry for %s:\n%s", handoffID, logText)
+	if strings.Contains(logRows[0].Summary, ghTok) {
+		t.Errorf("activity_log leaked secret token: %+v", logRows[0])
+	}
+	if logRows[0].Tag != "session" || logRows[0].RefID != handoffID || !strings.Contains(logRows[0].Summary, "[redacted by fyr]") {
+		t.Errorf("activity_log missing expected [session] redacted entry for %s: %+v", handoffID, logRows[0])
 	}
 
 	// 3. Interactive close never auto-commits (D10).
@@ -631,18 +636,18 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 		t.Errorf("close unexpectedly auto-committed: %s -> %s", headBefore, headAfter)
 	}
 
-	// 4. Symlinked LOG.md fails closed without modifying target or creating an orphan handoff.
-	symTarget := filepath.Join(t.TempDir(), "outside-log.md")
+	// 4. Symlinked DREAM.md fails closed without modifying target or creating an orphan handoff.
+	symTarget := filepath.Join(t.TempDir(), "outside-dream.md")
 	writeCLITestFile(t, symTarget, "keep-untouched\n")
-	if err := os.Remove(filepath.Join(repo, "LOG.md")); err != nil {
+	if err := os.Remove(filepath.Join(repo, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(symTarget, filepath.Join(repo, "LOG.md")); err != nil {
+	if err := os.Symlink(symTarget, filepath.Join(repo, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
 	_, errStr, code = runCLIWithErr("close", "--home", home, "--dir", repo, "--title", "symlink-refusal", "--body-file", bodyPath)
 	if code == 0 {
-		t.Fatalf("close succeeded despite symlinked LOG.md")
+		t.Fatalf("close succeeded despite symlinked DREAM.md")
 	}
 	if got, _ := os.ReadFile(symTarget); string(got) != "keep-untouched\n" {
 		t.Errorf("symlink target modified: %q", string(got))
@@ -652,11 +657,14 @@ func TestCloseWritesLogAndSyncsTodo(t *testing.T) {
 		t.Fatalf("brain.List handoffs: %v", hErr)
 	}
 	if len(handoffs) != 1 || handoffs[0].ID != handoffID {
-		t.Errorf("close wrote orphan handoff on symlinked LOG.md refusal: got %+v, want only %s", handoffs, handoffID)
+		t.Errorf("close wrote orphan handoff on symlinked DREAM.md refusal: got %+v, want only %s", handoffs, handoffID)
+	}
+	if rowsAfterSym, lErr := brain.ListActivityLog(brain.Options{Home: home, Dir: repo}, brain.ActivityLogQuery{}); lErr != nil || len(rowsAfterSym) != 1 {
+		t.Errorf("close wrote extra activity_log on symlinked DREAM.md refusal: rows=%+v err=%v", rowsAfterSym, lErr)
 	}
 
 	// 5. Malformed TODO.md markers also refuse before creating an orphan handoff.
-	if err := os.Remove(filepath.Join(repo, "LOG.md")); err != nil {
+	if err := os.Remove(filepath.Join(repo, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
 	writeCLITestFile(t, filepath.Join(repo, "TODO.md"), "# TODO\n\n<!-- fyr:auto-proposals:start -->\n")

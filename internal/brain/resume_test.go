@@ -717,7 +717,7 @@ func TestResumePartialScaffoldAdvisory(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 
-	// 1. Partial scaffold (.agents/ exists without root AGENTS.md): emits 1-line advisory naming missing docs & /fyr-init-project.
+	// 1. Missing AGENTS.md (.agents/ exists without mandatory root docs): emits 1-line advisory naming missing mandatory docs (never LOG.md).
 	partial := repo(t)
 	if err := os.MkdirAll(filepath.Join(partial, ".agents", "scratch"), 0o755); err != nil {
 		t.Fatal(err)
@@ -729,24 +729,51 @@ func TestResumePartialScaffoldAdvisory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume partial scaffold: %v", err)
 	}
-	for _, want := range []string{"partial-scaffold:", "AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "LOG.md", "/fyr-init-project"} {
-		if !strings.Contains(outPartial, want) {
-			t.Errorf("partial-scaffold Resume missing %q:\n%s", want, outPartial)
-		}
+	wantPartial := "partial-scaffold: missing mandatory docs (README.md, AGENTS.md, PRD.md, SDD.md, TDD.md, ROADMAP.md, DREAM.md, docs/) — run /fyr-init-project"
+	if !strings.Contains(outPartial, wantPartial) {
+		t.Errorf("partial-scaffold Resume missing %q:\n%s", wantPartial, outPartial)
 	}
-	// Present TODO.md should not be listed as missing in the partial-scaffold line.
 	for _, line := range strings.Split(outPartial, "\n") {
-		if strings.Contains(line, "partial-scaffold:") && strings.Contains(line, "TODO.md") {
-			t.Errorf("partial-scaffold line falsely listed existing TODO.md: %q", line)
+		if strings.Contains(line, "partial-scaffold:") {
+			if strings.Contains(line, "TODO.md") {
+				t.Errorf("partial-scaffold line falsely listed existing TODO.md: %q", line)
+			}
+			if strings.Contains(line, "LOG.md") {
+				t.Errorf("partial-scaffold line falsely listed retired LOG.md: %q", line)
+			}
 		}
 	}
 
-	// 2. Fully scaffolded repo (.agents/ + AGENTS.md): does NOT emit partial-scaffold advisory.
+	// 2. Present AGENTS.md (and core docs) but missing ROADMAP.md, DREAM.md, docs/: still emits advisory.
+	missingNew := repo(t)
+	if err := os.MkdirAll(filepath.Join(missingNew, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range []string{"README.md", "AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md"} {
+		if err := os.WriteFile(filepath.Join(missingNew, doc), []byte("# "+doc+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outMissingNew, err := Resume(opts(missingNew, home))
+	if err != nil {
+		t.Fatalf("Resume missing ROADMAP/DREAM/docs: %v", err)
+	}
+	wantMissingNew := "partial-scaffold: missing mandatory docs (ROADMAP.md, DREAM.md, docs/) — run /fyr-init-project"
+	if !strings.Contains(outMissingNew, wantMissingNew) {
+		t.Errorf("Resume missing ROADMAP/DREAM/docs advisory %q:\n%s", wantMissingNew, outMissingNew)
+	}
+
+	// 3. Full 9-item scaffold (.agents/ + 8 mandatory root files + docs/): silent.
 	full := repo(t)
 	if err := os.MkdirAll(filepath.Join(full, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(full, "AGENTS.md"), []byte("# AGENTS.md\n"), 0o600); err != nil {
+	for _, doc := range []string{"README.md", "AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "ROADMAP.md", "DREAM.md"} {
+		if err := os.WriteFile(filepath.Join(full, doc), []byte("# "+doc+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(full, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	outFull, err := Resume(opts(full, home))
@@ -757,7 +784,7 @@ func TestResumePartialScaffoldAdvisory(t *testing.T) {
 		t.Errorf("fully scaffolded repo unexpectedly emitted partial-scaffold advisory:\n%s", outFull)
 	}
 
-	// 3. Unscaffolded repo (no .agents/): does NOT emit partial-scaffold advisory.
+	// 4. Unscaffolded repo (no .agents/): silent.
 	unscaf := repo(t)
 	outUnscaf, err := Resume(opts(unscaf, home))
 	if err != nil {

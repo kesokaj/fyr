@@ -285,20 +285,11 @@ func isRefImageExt(name string) bool {
 }
 
 func resumePartialScaffoldAdvisory(top string) string {
-	fi, err := os.Lstat(filepath.Join(top, ".agents"))
-	if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+	hasAgentsDir, missing := trail.MissingScaffoldDocs(top)
+	if !hasAgentsDir || len(missing) == 0 {
 		return ""
 	}
-	if afi, err := os.Lstat(filepath.Join(top, "AGENTS.md")); err == nil && afi.Mode().IsRegular() {
-		return ""
-	}
-	var missing []string
-	for _, doc := range []string{"AGENTS.md", "PRD.md", "SDD.md", "TDD.md", "TODO.md", "LOG.md"} {
-		if dfi, err := os.Lstat(filepath.Join(top, doc)); err != nil || !dfi.Mode().IsRegular() {
-			missing = append(missing, doc)
-		}
-	}
-	return fmt.Sprintf("partial-scaffold: .agents/ exists without root AGENTS.md (missing: %s) — run /fyr-init-project", strings.Join(missing, ", "))
+	return "partial-scaffold: missing mandatory docs (" + strings.Join(missing, ", ") + ") — run /fyr-init-project"
 }
 
 func hasFileEraTrail(top string) bool {

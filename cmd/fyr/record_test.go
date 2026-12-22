@@ -548,7 +548,7 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo --json repeat decode: err=%v res=%+v out=%q", jerr, jsonRes, out)
 	}
 
-	// 4. Reject proposal via CLI record edit: updates DREAM.md and prepends [proposal] to LOG.md without auto-committing.
+	// 4. Reject proposal via CLI record edit: updates DREAM.md and writes [proposal] to brain.db activity_log without creating LOG.md or auto-committing.
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
 		t.Fatalf("reject proposal: %q %v", out, err)
 	}
@@ -556,12 +556,15 @@ func TestRecordSyncTodo(t *testing.T) {
 	if strings.Contains(string(dreamAfterEdit), propID) {
 		t.Fatalf("rejected proposal remained in DREAM.md after record edit:\n%s", string(dreamAfterEdit))
 	}
-	logAfterEdit, err := os.ReadFile(filepath.Join(root, "LOG.md"))
-	if err != nil {
-		t.Fatalf("missing LOG.md after proposal closure edit: %v", err)
+	if _, err := os.Lstat(filepath.Join(root, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LOG.md unexpectedly created after proposal closure edit: %v", err)
 	}
-	if !strings.Contains(string(logAfterEdit), "[proposal]") || !strings.Contains(string(logAfterEdit), "rejected: run go vet first ("+propID+")") {
-		t.Fatalf("unexpected LOG.md after proposal closure edit:\n%s", string(logAfterEdit))
+	logRows, err := brain.ListActivityLog(brain.Options{Home: home, Dir: root}, brain.ActivityLogQuery{})
+	if err != nil {
+		t.Fatalf("ListActivityLog after proposal closure edit: %v", err)
+	}
+	if len(logRows) != 1 || logRows[0].Tag != "proposal" || logRows[0].RefID != propID || !strings.Contains(logRows[0].Summary, "rejected: run go vet first") {
+		t.Fatalf("unexpected activity_log after proposal closure edit: %+v", logRows)
 	}
 	if cntOut, cntErr := exec.Command("git", "-C", root, "rev-list", "--all", "--count").CombinedOutput(); cntErr != nil || strings.TrimSpace(string(cntOut)) != "0" {
 		t.Fatalf("record edit unexpectedly committed: out=%q err=%v", string(cntOut), cntErr)
@@ -571,7 +574,7 @@ func TestRecordSyncTodo(t *testing.T) {
 		t.Fatalf("sync-todo after edit: out=%q err=%v", out, err)
 	}
 
-	// 4a. Reopen rejected proposal via record edit: restores DREAM.md without writing a closure LOG.md entry.
+	// 4a. Reopen rejected proposal via record edit: restores DREAM.md without writing a new activity_log entry or LOG.md.
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "queued", "--global", "--home", home); err != nil {
 		t.Fatalf("reopen proposal: %q %v", out, err)
 	}
@@ -579,9 +582,12 @@ func TestRecordSyncTodo(t *testing.T) {
 	if !strings.Contains(string(dreamReopened), propID) {
 		t.Fatalf("reopened proposal missing from DREAM.md:\n%s", string(dreamReopened))
 	}
-	logReopened, _ := os.ReadFile(filepath.Join(root, "LOG.md"))
-	if count := strings.Count(string(logReopened), "[proposal]"); count != 1 {
-		t.Fatalf("reopen wrote unexpected [proposal] log entry (count=%d):\n%s", count, string(logReopened))
+	if _, err := os.Lstat(filepath.Join(root, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("LOG.md unexpectedly created on reopen: %v", err)
+	}
+	logReopened, err := brain.ListActivityLog(brain.Options{Home: home, Dir: root}, brain.ActivityLogQuery{})
+	if err != nil || len(logReopened) != 1 {
+		t.Fatalf("reopen wrote unexpected activity_log entry: rows=%+v err=%v", logReopened, err)
 	}
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err != nil {
 		t.Fatalf("re-reject proposal: %q %v", out, err)
@@ -663,15 +669,21 @@ func TestRecordEditGlobalProposalSyncsTargetRepoFromOtherCheckout(t *testing.T) 
 	if strings.Contains(string(dreamBytes), propID) {
 		t.Fatalf("rejected proposal %s remained in target DREAM.md:\n%s", propID, string(dreamBytes))
 	}
-	logBytes, err := os.ReadFile(filepath.Join(repoTarget, "LOG.md"))
+	if _, err := os.Lstat(filepath.Join(repoTarget, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target repo unexpectedly gained LOG.md: %v", err)
+	}
+	targetLogs, err := brain.ListActivityLog(brain.Options{Home: home, Dir: repoTarget}, brain.ActivityLogQuery{})
 	if err != nil {
-		t.Fatalf("target LOG.md missing after cross-repo edit: %v", err)
+		t.Fatalf("ListActivityLog target repo: %v", err)
 	}
-	if !strings.Contains(string(logBytes), "[proposal]") || !strings.Contains(string(logBytes), propID) {
-		t.Fatalf("target LOG.md missing [proposal] entry for %s:\n%s", propID, string(logBytes))
+	if len(targetLogs) != 1 || targetLogs[0].Tag != "proposal" || targetLogs[0].RefID != propID {
+		t.Fatalf("target activity_log missing [proposal] entry for %s: %+v", propID, targetLogs)
 	}
-	if _, err := os.Stat(filepath.Join(repoOther, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Lstat(filepath.Join(repoOther, "LOG.md")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("unrelated cwd repo gained LOG.md: %v", err)
+	}
+	if otherLogs, err := brain.ListActivityLog(brain.Options{Home: home, Dir: repoOther}, brain.ActivityLogQuery{}); err != nil || len(otherLogs) != 0 {
+		t.Errorf("unrelated cwd repo gained activity_log rows: rows=%+v err=%v", otherLogs, err)
 	}
 }
 
@@ -691,16 +703,16 @@ func TestRecordEditProposalPreflightsBeforeBrainEditAndPropagatesSyncErrors(t *t
 	}
 	propID = strings.TrimSpace(propID)
 
-	// 1. Symlinked LOG.md must refuse BEFORE brain.Edit mutates proposal status.
-	outside := filepath.Join(t.TempDir(), "outside-log.md")
+	// 1. Symlinked DREAM.md must refuse BEFORE brain.Edit mutates proposal status.
+	outside := filepath.Join(t.TempDir(), "outside-dream.md")
 	if err := os.WriteFile(outside, []byte("untouched\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(repoTarget, "LOG.md")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(repoTarget, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := recordCmd(t, "", "record", "edit", propID, "--status", "rejected", "--global", "--home", home); err == nil {
-		t.Fatalf("expected symlink LOG.md refusal, got out=%q", out)
+		t.Fatalf("expected symlink DREAM.md refusal, got out=%q", out)
 	}
 	recs, _, gerr := brain.Get(brain.Options{Home: home, Global: true}, []string{propID})
 	if gerr != nil || len(recs) != 1 || recs[0].Status != "queued" {
@@ -709,9 +721,12 @@ func TestRecordEditProposalPreflightsBeforeBrainEditAndPropagatesSyncErrors(t *t
 	if got, _ := os.ReadFile(outside); string(got) != "untouched\n" {
 		t.Fatalf("symlink target modified: %q", string(got))
 	}
+	if logs, lerr := brain.ListActivityLog(brain.Options{Home: home, Dir: repoTarget}, brain.ActivityLogQuery{}); lerr != nil || len(logs) != 0 {
+		t.Fatalf("activity_log mutated despite preflight refusal: logs=%+v err=%v", logs, lerr)
+	}
 
 	// 2. Unmatched TODO.md markers must also refuse BEFORE brain.Edit mutates proposal status.
-	if err := os.Remove(filepath.Join(repoTarget, "LOG.md")); err != nil {
+	if err := os.Remove(filepath.Join(repoTarget, "DREAM.md")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repoTarget, "TODO.md"), []byte("# TODO\n\n<!-- fyr:auto-proposals:start -->\n"), 0o644); err != nil {

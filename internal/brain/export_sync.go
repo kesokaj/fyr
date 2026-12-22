@@ -337,7 +337,7 @@ func syncScopeTx(c *sql.Conn, scope, repoID, sha string, recs []Record) error {
 }
 
 // TodoSyncResult reports the outcome of syncing open proposals and an optional
-// activity log entry into a repository's DREAM.md, TODO.md, and LOG.md.
+// activity log entry into a repository's DREAM.md, TODO.md, and brain.db.
 type TodoSyncResult struct {
 	Root          string `json:"root"`
 	DreamChanged  bool   `json:"dreamChanged"`
@@ -404,8 +404,8 @@ func DisplayedRepoProposals(home, root string) ([]Record, error) {
 	return out, nil
 }
 
-// PreflightSyncRepoTodoAndLog validates DREAM.md, TODO.md, and LOG.md
-// writability before persisting a handoff record in dir.
+// PreflightSyncRepoTodoAndLog validates DREAM.md and TODO.md writability
+// before persisting a handoff record in dir.
 func PreflightSyncRepoTodoAndLog(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return refuse("project directory is required")
@@ -414,14 +414,15 @@ func PreflightSyncRepoTodoAndLog(dir string) error {
 	if err != nil || skipped != "" {
 		return err
 	}
-	if err := trail.ValidateTodoAndLogFiles(top); err != nil {
+	if err := trail.ValidateTodoAndDreamFiles(top); err != nil {
 		return syncTodoRefuseWrap(err)
 	}
 	return nil
 }
 
 // SyncRepoTodoAndLog projects open repository proposals into DREAM.md, strips
-// any legacy fenced block from TODO.md, and optionally prepends logEntry to LOG.md.
+// any legacy fenced block from TODO.md, and optionally appends logEntry to
+// brain.db activity_log.
 func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, error) {
 	if o.Global {
 		return TodoSyncResult{}, usage("fyr record sync-todo takes no --global")
@@ -437,8 +438,11 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 		return TodoSyncResult{Root: top, Skipped: skipped}, nil
 	}
 	if logEntry != nil {
-		if err := trail.ValidateTodoAndLogFiles(top); err != nil {
+		if err := trail.ValidateTodoAndDreamFiles(top); err != nil {
 			return TodoSyncResult{}, syncTodoRefuseWrap(err)
+		}
+		if _, err := normalizeActivityEntry(o.now(), *logEntry); err != nil {
+			return TodoSyncResult{}, err
 		}
 	}
 	recs, err := OpenRepoProposals(o.Home, top)
@@ -450,9 +454,11 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	if err != nil {
 		return TodoSyncResult{}, syncTodoRefuseWrap(err)
 	}
-	logChanged, err := syncTodoPrependLog(top, logEntry)
-	if err != nil {
-		return TodoSyncResult{}, syncTodoRefuseWrap(err)
+	var logChanged bool
+	if logEntry != nil {
+		if logChanged, err = AppendActivityLog(o, *logEntry); err != nil {
+			return TodoSyncResult{}, err
+		}
 	}
 	return TodoSyncResult{
 		Root:          top,
@@ -461,17 +467,6 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 		LogChanged:    logChanged,
 		ProposalCount: min(len(entries), trail.MaxTodoProposals),
 	}, nil
-}
-
-func syncTodoPrependLog(top string, logEntry *trail.LogEntry) (bool, error) {
-	if logEntry == nil {
-		return false, nil
-	}
-	entryCopy := *logEntry
-	entryCopy.Tag = redact.Redact(entryCopy.Tag)
-	entryCopy.Summary = syncTodoElideUUIDs(redact.Redact(entryCopy.Summary))
-	entryCopy.ID = redact.Redact(entryCopy.ID)
-	return trail.PrependLogEntry(top, entryCopy)
 }
 
 func syncTodoResolveTop(dir string) (top, skipped string, err error) {
