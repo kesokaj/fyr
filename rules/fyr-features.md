@@ -7,7 +7,7 @@ description: "Map every session trigger to its fyr feature."
 
 | When | Use | Not |
 |---|---|---|
-| Code or record lookup | `fyr ast --slice`/`--contracts`/`--affected`/`--skeleton`/`--symbol`, `fyr search` (`--refs`) | `grep` (`[GREP_GUARD]`), full-file reads |
+| Code or record lookup | `fyr ast --slice`/`--contracts`/`--affected`/`--skeleton`/`--symbol`, `fyr search` (`--refs`), `fyr record log` | `grep` (`[GREP_GUARD]`) |
 | Session start (scaffolded) | `fyr resume` | Reading root files one by one |
 | New behaviour or design question | `/fyr-feature` (`ask_question`) | Building straight away |
 | 3+ independent slices or multi-phase waves | `/fyr-swarm` | Sequential hand-execution |
