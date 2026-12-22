@@ -19,7 +19,7 @@ const (
 	BrainRecordsEntry     = "brain_records.ndjson"
 	MetricsSanitizedEntry = "metrics_sanitized.ndjson"
 	SIMLedgerEntry        = "sim_ledger.ndjson"
-	MaxBrainSchema        = 6
+	MaxBrainSchema        = 7
 	MaxMetricsSchema      = 16
 )
 

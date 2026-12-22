@@ -275,8 +275,8 @@ func TestSIMv6AttributionAndStatus(t *testing.T) {
 	if err != nil || r1.ProblemID != "SIM-P001" {
 		t.Fatalf("RecordSIMAttempt v5->v6 = (%+v, %v)", r1, err)
 	}
-	if uv := readUserVersion(t, dbPath); uv != 6 {
-		t.Fatalf("user_version after v5->v6 = %d, want 6", uv)
+	if uv := readUserVersion(t, dbPath); uv != len(migrations) {
+		t.Fatalf("user_version after migration = %d, want %d", uv, len(migrations))
 	}
 	for _, tc := range []struct {
 		root, verdict, attr, cue string

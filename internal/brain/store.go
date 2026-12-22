@@ -136,6 +136,20 @@ var migrations = []string{
 	`ALTER TABLE sim_attempts ADD COLUMN cue TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sim_attempts ADD COLUMN attribution TEXT NOT NULL DEFAULT '';
 	ALTER TABLE sim_attempts ADD COLUMN diff_sig TEXT NOT NULL DEFAULT '';`,
+	`CREATE TABLE activity_log(
+		lid        INTEGER PRIMARY KEY AUTOINCREMENT,
+		scope      TEXT NOT NULL,
+		repo_id    TEXT NOT NULL DEFAULT '',
+		date       TEXT NOT NULL,
+		time       TEXT NOT NULL DEFAULT '',
+		tag        TEXT NOT NULL,
+		summary    TEXT NOT NULL,
+		ref_id     TEXT NOT NULL,
+		created_at TEXT NOT NULL,
+		UNIQUE(scope, ref_id)
+	);
+	CREATE INDEX activity_log_scope_date ON activity_log(scope, date DESC, time DESC, lid DESC);
+	CREATE INDEX activity_log_repo_id ON activity_log(repo_id);`,
 }
 
 // Path is the store's location under home, or empty when home is empty.
