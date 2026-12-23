@@ -20,6 +20,7 @@ var (
 		"context/",
 		"rules/",
 		"agents/",
+		"workflows/",
 		"docs/",
 		"features/",
 	}
@@ -53,6 +54,9 @@ func TestPublicRepoHygiene(t *testing.T) {
 	}
 	if got := scanPublicHygiene("skills/demo/SKILL.md", []byte("contact user@gmail."+"com")); len(got) != 1 {
 		t.Fatalf("must-fail gmail check failed: got %v, want 1 hit", got)
+	}
+	if got := scanPublicHygiene("workflows/demo.py", []byte("# owner: user@gmail."+"com")); len(got) != 1 {
+		t.Fatalf("must-fail workflows gmail check failed: got %v, want 1 hit", got)
 	}
 	if got := scanPublicHygiene("internal/example_test.go", []byte(`path="/home/alice/src"`)); len(got) != 0 {
 		t.Fatalf("must-pass clean check failed: got %v, want 0 hits", got)

@@ -67,28 +67,3 @@ func MissingScaffoldDocs(root string) (hasAgentsDir bool, missing []string) {
 	st := InspectScaffold(root)
 	return st.HasAgentsDir, st.Missing
 }
-
-// IsEnforcedScaffoldRepo reports whether root is a full fyr-scaffolded repo
-// eligible for hard scaffold-docs check findings: non-symlink .agents/ exists
-// AND >= 3 of MandatoryScaffoldFiles exist as regular non-symlink files.
-func IsEnforcedScaffoldRepo(root string) bool {
-	return InspectScaffold(root).Enforced
-}
-
-// HasLegacyLogFile reports whether root has a regular or symlinked LOG.md.
-func HasLegacyLogFile(root string) bool {
-	if strings.TrimSpace(root) == "" {
-		return false
-	}
-	fsRoot, err := os.OpenRoot(root)
-	if err != nil {
-		return false
-	}
-	defer fsRoot.Close()
-	fi, err := fsRoot.Lstat("LOG.md")
-	if err != nil {
-		return false
-	}
-	mode := fi.Mode()
-	return mode.IsRegular() || mode&os.ModeSymlink != 0
-}

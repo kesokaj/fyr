@@ -186,15 +186,14 @@ func TestMissingScaffoldDocs(t *testing.T) {
 	})
 }
 
-func TestIsEnforcedScaffoldRepo(t *testing.T) {
+func TestInspectScaffold(t *testing.T) {
 	t.Parallel()
 
-	t.Run("empty, nonexistent, unscaffolded, standalone AGENTS.md return false", func(t *testing.T) {
-		if IsEnforcedScaffoldRepo("") || IsEnforcedScaffoldRepo("   ") {
-			t.Fatal("empty root returned true")
-		}
-		if IsEnforcedScaffoldRepo(filepath.Join(t.TempDir(), "missing")) {
-			t.Fatal("nonexistent root returned true")
+	t.Run("empty, nonexistent, and unscaffolded roots return zero value", func(t *testing.T) {
+		for _, root := range []string{"", "   ", filepath.Join(t.TempDir(), "missing"), t.TempDir()} {
+			if st := InspectScaffold(root); st.HasAgentsDir || st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
+				t.Fatalf("InspectScaffold(%q) = %+v, want zero value", root, st)
+			}
 		}
 		root := t.TempDir()
 		for _, name := range MandatoryScaffoldFiles {
@@ -202,12 +201,15 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("repo without .agents/ returned true")
+		if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte("# LOG\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if st := InspectScaffold(root); st.HasAgentsDir || st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
+			t.Fatalf("repo without .agents/ = %+v, want zero value", st)
 		}
 	})
 
-	t.Run("symlinked .agents refused even with scratch and all files", func(t *testing.T) {
+	t.Run("symlinked .agents refused even with scratch, all files, and LOG.md", func(t *testing.T) {
 		root := t.TempDir()
 		extAgents := filepath.Join(t.TempDir(), "agents-target")
 		if err := os.MkdirAll(filepath.Join(extAgents, "scratch"), 0o755); err != nil {
@@ -221,50 +223,28 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("symlinked .agents returned true")
+		if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte("# LOG\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if st := InspectScaffold(root); st.HasAgentsDir || st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
+			t.Fatalf("symlinked .agents = %+v, want zero value", st)
 		}
 	})
 
-	t.Run("partial .agents tree and scratch alone are not enforced", func(t *testing.T) {
+	t.Run("partial .agents tree and symlink/dir mandatory files stay non-enforced", func(t *testing.T) {
 		root := t.TempDir()
-		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(root, ".agents", "scratch"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.WriteFile(filepath.Join(root, ".agents", "trail.jsonl"), []byte("{}\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("minimal .agents/trail.jsonl returned true")
+		for _, name := range []string{"AGENTS.md", "README.md"} {
+			if err := os.WriteFile(filepath.Join(root, name), []byte("# "+name+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-
-		// .agents/scratch/ alone (0 mandatory files) stays unscaffolded for fyr verify.
-		if err := os.MkdirAll(filepath.Join(root, ".agents", "scratch"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents/scratch alone returned true")
-		}
-
-		// .agents/scratch + 1 mandatory file stays partial.
-		if err := os.WriteFile(filepath.Join(root, "AGENTS.md"), []byte("# AGENTS\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents/scratch + 1 mandatory file returned true")
-		}
-
-		// .agents/scratch + 2 mandatory files stays partial.
-		if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("# README\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents/scratch + 2 mandatory files returned true")
-		}
-
-		// Symlinked and directory mandatory files do not count toward the 3-file threshold.
-		ext := t.TempDir()
-		extFile := filepath.Join(ext, "PRD.md")
+		extFile := filepath.Join(t.TempDir(), "PRD.md")
 		if err := os.WriteFile(extFile, []byte("# PRD\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -274,27 +254,16 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 		if err := os.Mkdir(filepath.Join(root, "TODO.md"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal("symlink/dir mandatory files promoted 2-file repo to enforced")
+		st := InspectScaffold(root)
+		if !st.HasAgentsDir || st.Enforced || st.HasLegacyLog {
+			t.Fatalf("partial .agents = %+v, want HasAgentsDir=true Enforced=false HasLegacyLog=false", st)
+		}
+		if len(st.Missing) != 7 {
+			t.Fatalf("partial .agents Missing = %v, want 7 missing items", st.Missing)
 		}
 	})
 
-	t.Run(".agents plus 2 regular mandatory files returns false", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		for _, name := range []string{"AGENTS.md", "TODO.md"} {
-			if err := os.WriteFile(filepath.Join(root, name), []byte("# "+name+"\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents + 2 regular mandatory files returned true, want false")
-		}
-	})
-
-	t.Run("enforced via at least 3 regular mandatory files", func(t *testing.T) {
+	t.Run("enforced via 3+ regular mandatory files and full 9-item scaffold", func(t *testing.T) {
 		root := t.TempDir()
 		if err := os.Mkdir(filepath.Join(root, ".agents"), 0o755); err != nil {
 			t.Fatal(err)
@@ -304,94 +273,61 @@ func TestIsEnforcedScaffoldRepo(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if !IsEnforcedScaffoldRepo(root) {
-			t.Fatal(".agents + 3 regular mandatory files returned false, want true")
+		st := InspectScaffold(root)
+		if !st.HasAgentsDir || !st.Enforced || st.HasLegacyLog {
+			t.Fatalf("3-file scaffold = %+v, want HasAgentsDir=true Enforced=true HasLegacyLog=false", st)
+		}
+
+		full := t.TempDir()
+		writeFullScaffold(t, full)
+		if st := InspectScaffold(full); !st.HasAgentsDir || !st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
+			t.Fatalf("full scaffold = %+v, want HasAgentsDir=true Enforced=true Missing=[] HasLegacyLog=false", st)
 		}
 	})
 
-	t.Run("full 9-item scaffold is enforced", func(t *testing.T) {
-		root := t.TempDir()
-		writeFullScaffold(t, root)
-		if !IsEnforcedScaffoldRepo(root) {
-			t.Fatal("full scaffold returned false, want true")
-		}
-	})
-}
-
-func TestHasLegacyLogFile(t *testing.T) {
-	t.Parallel()
-
-	if HasLegacyLogFile("") || HasLegacyLogFile("   ") {
-		t.Fatal("empty root returned true")
-	}
-	if HasLegacyLogFile(filepath.Join(t.TempDir(), "missing")) {
-		t.Fatal("nonexistent root returned true")
-	}
-
-	t.Run("absent LOG.md returns false", func(t *testing.T) {
-		if HasLegacyLogFile(t.TempDir()) {
-			t.Fatal("absent LOG.md returned true")
-		}
-	})
-
-	t.Run("regular LOG.md returns true", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte("# LOG\n"), 0o644); err != nil {
+	t.Run("legacy LOG.md regular, symlink, dangling symlink, and directory", func(t *testing.T) {
+		regular := t.TempDir()
+		writeFullScaffold(t, regular)
+		if err := os.Remove(filepath.Join(regular, "ROADMAP.md")); err != nil {
 			t.Fatal(err)
 		}
-		if !HasLegacyLogFile(root) {
-			t.Fatal("regular LOG.md returned false, want true")
+		if err := os.WriteFile(filepath.Join(regular, "LOG.md"), []byte("# legacy\n"), 0o644); err != nil {
+			t.Fatal(err)
 		}
-	})
+		st := InspectScaffold(regular)
+		if !st.HasAgentsDir || !st.Enforced || !st.HasLegacyLog || !slices.Equal(st.Missing, []string{"ROADMAP.md"}) {
+			t.Fatalf("regular LOG.md = %+v, want HasAgentsDir=true Enforced=true HasLegacyLog=true Missing=[ROADMAP.md]", st)
+		}
 
-	t.Run("symlinked LOG.md returns true including dangling", func(t *testing.T) {
-		root := t.TempDir()
+		symRoot := t.TempDir()
+		writeFullScaffold(t, symRoot)
 		target := filepath.Join(t.TempDir(), "real-log.md")
 		if err := os.WriteFile(target, []byte("# LOG\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(target, filepath.Join(root, "LOG.md")); err != nil {
+		if err := os.Symlink(target, filepath.Join(symRoot, "LOG.md")); err != nil {
 			t.Fatal(err)
 		}
-		if !HasLegacyLogFile(root) {
-			t.Fatal("symlinked LOG.md returned false, want true")
+		if st := InspectScaffold(symRoot); !st.HasLegacyLog {
+			t.Fatalf("symlinked LOG.md = %+v, want HasLegacyLog=true", st)
 		}
 
 		danglingRoot := t.TempDir()
+		writeFullScaffold(t, danglingRoot)
 		if err := os.Symlink(filepath.Join(t.TempDir(), "nonexistent.md"), filepath.Join(danglingRoot, "LOG.md")); err != nil {
 			t.Fatal(err)
 		}
-		if !HasLegacyLogFile(danglingRoot) {
-			t.Fatal("dangling symlink LOG.md returned false, want true")
+		if st := InspectScaffold(danglingRoot); !st.HasLegacyLog {
+			t.Fatalf("dangling symlink LOG.md = %+v, want HasLegacyLog=true", st)
 		}
-	})
 
-	t.Run("directory LOG.md returns false", func(t *testing.T) {
-		root := t.TempDir()
-		if err := os.Mkdir(filepath.Join(root, "LOG.md"), 0o755); err != nil {
+		dirRoot := t.TempDir()
+		writeFullScaffold(t, dirRoot)
+		if err := os.Mkdir(filepath.Join(dirRoot, "LOG.md"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if HasLegacyLogFile(root) {
-			t.Fatal("directory LOG.md returned true, want false")
+		if st := InspectScaffold(dirRoot); st.HasLegacyLog {
+			t.Fatalf("directory LOG.md = %+v, want HasLegacyLog=false", st)
 		}
 	})
-}
-
-func TestInspectScaffold(t *testing.T) {
-	t.Parallel()
-	if st := InspectScaffold(t.TempDir()); st.HasAgentsDir || st.Enforced || len(st.Missing) != 0 || st.HasLegacyLog {
-		t.Fatalf("unscaffolded = %+v, want zero value", st)
-	}
-	root := t.TempDir()
-	writeFullScaffold(t, root)
-	if err := os.Remove(filepath.Join(root, "ROADMAP.md")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "LOG.md"), []byte("# legacy\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	st := InspectScaffold(root)
-	if !st.HasAgentsDir || !st.Enforced || !st.HasLegacyLog || !slices.Equal(st.Missing, []string{"ROADMAP.md"}) {
-		t.Fatalf("InspectScaffold = %+v, want HasAgentsDir=true Enforced=true HasLegacyLog=true Missing=[ROADMAP.md]", st)
-	}
 }
