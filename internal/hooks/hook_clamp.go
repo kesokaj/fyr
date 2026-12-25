@@ -199,6 +199,69 @@ func isSymlinkFreeRegularFileUnder(baseDir, targetFile string) bool {
 	return false
 }
 
+func isSymlinkFreeScratchFile(root, toolDir, rawTarget string) bool {
+	base, clean, ok := matchScratchFileLayout(root, toolDir, rawTarget)
+	if !ok {
+		return false
+	}
+	return isSymlinkFreeRegularFileUnder(base, clean)
+}
+
+func matchScratchFileLayout(root, toolDir, rawTarget string) (string, string, bool) {
+	if strings.TrimSpace(root) == "" {
+		return "", "", false
+	}
+	t := strings.TrimSpace(rawTarget)
+	if t == "" || strings.ContainsRune(t, '\x00') || clampHasDotDotSegment(t) {
+		return "", "", false
+	}
+	if !filepath.IsAbs(t) {
+		if strings.TrimSpace(toolDir) == "" {
+			return "", "", false
+		}
+		t = filepath.Join(toolDir, t)
+	}
+	clean := filepath.Clean(t)
+	for _, base := range clampScratchRootCandidates(root, toolDir) {
+		if rel, ok := clampScratchRelPath(base, clean); ok {
+			return base, filepath.Join(base, filepath.FromSlash(rel)), true
+		}
+	}
+	return "", "", false
+}
+
+func clampScratchRootCandidates(root, toolDir string) []string {
+	cleanRoot := filepath.Clean(root)
+	out := []string{cleanRoot}
+	canonRoot := filepath.FromSlash(readledger.CanonicalizePath("", root))
+	if canonRoot != "" && canonRoot != cleanRoot {
+		out = append(out, canonRoot)
+	}
+	if strings.TrimSpace(toolDir) != "" {
+		cleanTool := filepath.Clean(toolDir)
+		if cleanTool != cleanRoot && cleanTool != canonRoot && readledger.CanonicalizePath("", toolDir) == readledger.CanonicalizePath("", root) {
+			out = append(out, cleanTool)
+		}
+	}
+	return out
+}
+
+func clampScratchRelPath(base, cleanTarget string) (string, bool) {
+	rel, err := filepath.Rel(base, cleanTarget)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return "", false
+	}
+	slashRel := filepath.ToSlash(rel)
+	if !strings.HasPrefix(slashRel, ".agents/scratch/") || len(slashRel) <= len(".agents/scratch/") {
+		return "", false
+	}
+	return slashRel, true
+}
+
+func isSpilledOrScratchTarget(home, root, toolDir, rawTarget string) bool {
+	return isSymlinkFreeBrainStepOutput(home, toolDir, rawTarget) || isSymlinkFreeScratchFile(root, toolDir, rawTarget)
+}
+
 func isWideDocClampExt(resolved string) bool {
 	switch strings.ToLower(filepath.Ext(resolved)) {
 	case ".md", ".txt", ".log":
@@ -208,7 +271,7 @@ func isWideDocClampExt(resolved string) bool {
 	}
 }
 
-func isWideDocExplicitRange(resolved string, dataLen int, args map[string]any) bool {
+func isWideDocExplicitRange(resolved string, dataLen int, args map[string]any, spilledOrScratch bool) bool {
 	if args == nil || dataLen < clampSkeletonMinBytes || !isWideDocClampExt(resolved) {
 		return false
 	}
@@ -222,21 +285,25 @@ func isWideDocExplicitRange(resolved string, dataLen int, args map[string]any) b
 	if start <= 0 {
 		start = 1
 	}
-	return end-start+1 > clampSkeletonMinLines
+	maxSpan := clampSkeletonMinLines
+	if spilledOrScratch {
+		maxSpan = maxReadFileLines
+	}
+	return end-start+1 > maxSpan
 }
 
-func shouldClampRead(snap readFileSnapshot, args map[string]any) bool {
+func shouldClampRead(home, root, toolDir, rawTarget string, snap readFileSnapshot, args map[string]any) bool {
 	if !snap.ok || isBinaryOrMediaRead(snap.resolved, snap.data) {
 		return false
 	}
 	if !hasExplicitReadRange(args) {
 		return snap.totalLines >= clampSkeletonMinLines || len(snap.data) >= clampSkeletonMinBytes
 	}
-	return isWideDocExplicitRange(snap.resolved, len(snap.data), args)
+	return isWideDocExplicitRange(snap.resolved, len(snap.data), args, isSpilledOrScratchTarget(home, root, toolDir, rawTarget))
 }
 
 func checkUnrangedClampWithStore(ctx context.Context, d Deps, st *Store, home, root, toolDir, rawTarget, conversationID string, snap readFileSnapshot, args map[string]any) (readledger.ReadDecision, bool) {
-	if st == nil || st.SQLDB == nil || !shouldGuardReadTarget(d, home, root, toolDir, rawTarget, snap.resolved) || ctx.Err() != nil || !shouldClampRead(snap, args) {
+	if st == nil || st.SQLDB == nil || !shouldGuardReadTarget(d, home, root, toolDir, rawTarget, snap.resolved) || ctx.Err() != nil || !shouldClampRead(home, root, toolDir, rawTarget, snap, args) {
 		return readledger.ReadDecision{}, false
 	}
 	convID := readledger.NormalizeConvID(conversationID)

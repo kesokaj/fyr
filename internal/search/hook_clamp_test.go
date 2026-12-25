@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -574,5 +576,148 @@ func TestOpenEndedStartLineContinuationClampWindow(t *testing.T) {
 	}
 	if d := callRead("conv-open-651", map[string]any{"Path": "open_end.go", "StartLine": 1451, "EndLine": 1600}); d.Decision != "allow" {
 		t.Fatalf("continuation 1451..1600 past clamped 800-line window = %+v, want allow", d)
+	}
+}
+
+func TestSpilledOutputAndScratchExplicitBoundedReadExemption(t *testing.T) {
+	t.Parallel()
+	dir, home := setupHookRepo(t), t.TempDir()
+
+	makeWideDiff := func(tag string, lines int) string {
+		var b strings.Builder
+		for i := 1; i <= lines; i++ {
+			fmt.Fprintf(&b, "+%s line %04d %s\n", tag, i, strings.Repeat("d", 42))
+		}
+		return b.String()
+	}
+
+	stepOut := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-spill", ".system_generated", "steps", "7", "output.txt")
+	if err := os.MkdirAll(filepath.Dir(stepOut), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stepOut, []byte(makeWideDiff("step", 900)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scratchDiff := filepath.Join(".agents", "scratch", "diff.txt")
+	writeFile(t, dir, scratchDiff, makeWideDiff("scratch", 900))
+	nestedScratch := filepath.Join(".agents", "scratch", "review", "shard.md")
+	writeFile(t, dir, nestedScratch, makeWideDiff("nested", 900))
+	writeFile(t, dir, "repo_doc.txt", makeWideDiff("repo", 900))
+	writeFile(t, dir, filepath.Join("realdir", "doc.txt"), makeWideDiff("realdir", 900))
+
+	symToRepo := filepath.Join(dir, ".agents", "scratch", "sym_to_repo.txt")
+	if err := os.Symlink(filepath.Join(dir, "repo_doc.txt"), symToRepo); err != nil {
+		t.Fatal(err)
+	}
+	symToScratch := filepath.Join(dir, ".agents", "scratch", "sym_to_scratch.txt")
+	if err := os.Symlink(filepath.Join(dir, scratchDiff), symToScratch); err != nil {
+		t.Fatal(err)
+	}
+	symSubdir := filepath.Join(dir, ".agents", "scratch", "symdir")
+	if err := os.Symlink(filepath.Join(dir, "realdir"), symSubdir); err != nil {
+		t.Fatal(err)
+	}
+	symStepDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "conv-spill", ".system_generated", "steps", "8")
+	if err := os.MkdirAll(symStepDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	symStepOut := filepath.Join(symStepDir, "output.txt")
+	if err := os.Symlink(stepOut, symStepOut); err != nil {
+		t.Fatal(err)
+	}
+
+	callRead := func(conv string, args map[string]any) HookDecisionOutput {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{
+			"conversationId": conv,
+			"workspacePaths": []string{dir},
+			"toolCall":       map[string]any{"name": "read_file", "args": args},
+		})
+		var out bytes.Buffer
+		if err := Search(Options{Home: home, Hook: "pre-tool-use", HookIn: bytes.NewReader(raw), hookDeadline: testHookDeadline}, &out); err != nil {
+			t.Fatalf("pre-tool-use: %v", err)
+		}
+		var dec HookDecisionOutput
+		if err := json.Unmarshal(out.Bytes(), &dec); err != nil {
+			t.Fatalf("unmarshal %q: %v", out.String(), err)
+		}
+		return dec
+	}
+
+	// Explicit <=800-line bounded reads of spilled output.txt and .agents/scratch/ files are allowed.
+	for _, tc := range []struct {
+		conv string
+		path string
+		end  int
+	}{
+		{"conv-spill-700", stepOut, 700},
+		{"conv-spill-800", stepOut, 800},
+		{"conv-scratch-rel-700", scratchDiff, 700},
+		{"conv-scratch-abs-700", filepath.Join(dir, scratchDiff), 700},
+		{"conv-scratch-nested-700", nestedScratch, 700},
+		{"conv-scratch-800", scratchDiff, 800},
+	} {
+		if d := callRead(tc.conv, map[string]any{"Path": tc.path, "StartLine": 1, "EndLine": tc.end}); d.Decision != "allow" {
+			t.Fatalf("%s (%s 1..%d) = %+v, want allow", tc.conv, tc.path, tc.end, d)
+		}
+	}
+
+	// Explicit >800-line reads of spilled output.txt and .agents/scratch/ files still clamp one-shot.
+	for _, tc := range []struct {
+		conv string
+		path string
+	}{
+		{"conv-spill-850", stepOut},
+		{"conv-scratch-850", scratchDiff},
+	} {
+		if d := callRead(tc.conv, map[string]any{"Path": tc.path, "StartLine": 1, "EndLine": 850}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+			t.Fatalf("%s (%s 1..850) = %+v, want deny [CLAMPED]", tc.conv, tc.path, d)
+		}
+		if d := callRead(tc.conv, map[string]any{"Path": tc.path, "StartLine": 1, "EndLine": 850}); d.Decision != "allow" {
+			t.Fatalf("%s (%s 1..850 retry) = %+v, want allow", tc.conv, tc.path, d)
+		}
+	}
+
+	// Unranged reads of large spilled output.txt and .agents/scratch/ files still clamp.
+	for _, tc := range []struct {
+		conv string
+		path string
+	}{
+		{"conv-spill-unranged", stepOut},
+		{"conv-scratch-unranged", scratchDiff},
+	} {
+		if d := callRead(tc.conv, map[string]any{"Path": tc.path}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+			t.Fatalf("%s (%s unranged) = %+v, want deny [CLAMPED]", tc.conv, tc.path, d)
+		}
+	}
+
+	// Symlinked scratch targets, traversal paths, and non-scratch repo wide docs are NOT exempted.
+	for _, tc := range []struct {
+		conv string
+		path string
+	}{
+		{"conv-sym-repo", ".agents/scratch/sym_to_repo.txt"},
+		{"conv-sym-scratch", ".agents/scratch/sym_to_scratch.txt"},
+		{"conv-sym-subdir", ".agents/scratch/symdir/doc.txt"},
+		{"conv-dotdot-scratch", ".agents/scratch/review/../diff.txt"},
+		{"conv-repo-wide", "repo_doc.txt"},
+	} {
+		if d := callRead(tc.conv, map[string]any{"Path": tc.path, "StartLine": 1, "EndLine": 700}); d.Decision != "deny" || !strings.HasPrefix(d.Reason, "[CLAMPED]\n") {
+			t.Fatalf("%s (%s 1..700) = %+v, want deny [CLAMPED]", tc.conv, tc.path, d)
+		}
+	}
+
+	// Symlinked brain step output is refused by the brain guard (fail-open allow, zero read_ledger writes).
+	if d := callRead("conv-sym-step", map[string]any{"Path": symStepOut}); d.Decision != "allow" {
+		t.Fatalf("symlinked brain step output = %+v, want allow fail-open", d)
+	}
+	st, _, err := openLedgerStore(dir)
+	if err != nil {
+		t.Fatalf("openLedgerStore: %v", err)
+	}
+	defer st.close()
+	var symLedger int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM read_ledger WHERE conversation_id = 'conv-sym-step'`).Scan(&symLedger); err != nil || symLedger != 0 {
+		t.Fatalf("symlinked brain step output wrote %d read_ledger rows, want 0", symLedger)
 	}
 }

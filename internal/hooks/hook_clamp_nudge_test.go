@@ -62,7 +62,7 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 	synthEnvKey := strings.Join([]string{"GITHUB", "TOKEN"}, "_")
 	var stepBuf strings.Builder
 	stepBuf.WriteString(synthEnvKey + "=" + synthVal + "\n")
-	for i := 2; i <= 650; i++ {
+	for i := 2; i <= 900; i++ {
 		fmt.Fprintf(&stepBuf, "step output line %04d %s\n", i, strings.Repeat("x", 40))
 	}
 
@@ -88,15 +88,21 @@ func TestClampBrainStepOutputAndWideDocRange(t *testing.T) {
 	if dStep2 := callRead("conv-brain-1", map[string]any{"Path": stepOut}); dStep2.Decision != "allow" {
 		t.Fatalf("immediate retry brain step output = %+v, want allow", dStep2)
 	}
-	// Small ranged read on fresh conv passes; wide explicit range (>600) clamps one-shot.
+	// Explicit bounded reads (<=800 lines) of symlink-free step output pass; >800 lines clamps one-shot.
 	if dStepRange := callRead("conv-brain-ranged", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 50}); dStepRange.Decision != "allow" {
 		t.Fatalf("small ranged brain step output = %+v, want allow", dStepRange)
 	}
-	if dStepWide := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 620}); dStepWide.Decision != "deny" || !strings.HasPrefix(dStepWide.Reason, "[CLAMPED]\n") {
-		t.Fatalf("wide ranged brain step output = %+v, want deny [CLAMPED]", dStepWide)
+	if dStepBounded := callRead("conv-brain-bounded-620", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 620}); dStepBounded.Decision != "allow" {
+		t.Fatalf("bounded 620-line brain step output = %+v, want allow", dStepBounded)
 	}
-	if dStepWideRetry := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 620}); dStepWideRetry.Decision != "allow" {
-		t.Fatalf("wide ranged brain step output retry = %+v, want allow", dStepWideRetry)
+	if dStep800 := callRead("conv-brain-bounded-800", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 800}); dStep800.Decision != "allow" {
+		t.Fatalf("bounded 800-line brain step output = %+v, want allow", dStep800)
+	}
+	if dStepWide := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 850}); dStepWide.Decision != "deny" || !strings.HasPrefix(dStepWide.Reason, "[CLAMPED]\n") {
+		t.Fatalf(">800-line ranged brain step output = %+v, want deny [CLAMPED]", dStepWide)
+	}
+	if dStepWideRetry := callRead("conv-brain-wide", map[string]any{"Path": stepOut, "StartLine": 1, "EndLine": 850}); dStepWideRetry.Decision != "allow" {
+		t.Fatalf(">800-line ranged brain step output retry = %+v, want allow", dStepWideRetry)
 	}
 
 	// 1b. Multi-line PEM block (>12 lines) with BEGIN/END falling strictly between sampled indices
