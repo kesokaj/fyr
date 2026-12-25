@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"time"
 
+	"github.com/kesokaj/fyr/internal/gc"
 	"github.com/kesokaj/fyr/internal/isolate/worker"
 )
 
@@ -152,13 +154,35 @@ func buildJudgeConfinedCmd(req worker.JudgeConfinedRequest) (*exec.Cmd, func(), 
 	return cmd, cleanup, nil
 }
 
+type sandboxGCBox struct {
+	*Box
+}
+
+func (b *sandboxGCBox) Make() bool {
+	if !b.Box.Make() {
+		return false
+	}
+	// Best-effort GC hygiene: label only the leaf worker sandbox dir (never
+	// filepath.Dir(b.dir), which cleanRunDirs removes with os.Remove when empty)
+	// and fail open so marker write errors never break worker startup.
+	_ = gc.WriteDirMarker(b.dir, gc.DirMarker{
+		Version:   gc.MarkerVersion,
+		Mode:      gc.ModeDir,
+		Producer:  "sandbox",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		TTL:       "168h",
+		OwnerPID:  os.Getpid(),
+	})
+	return true
+}
+
 func newWorkerBox(cfg worker.BoxConfig) worker.BoxHandle {
-	return New(Config{
+	return &sandboxGCBox{Box: New(Config{
 		Dir: cfg.Dir, Source: cfg.Source, RealHome: cfg.RealHome, PolicyHome: cfg.PolicyHome, Repo: cfg.Repo, Self: cfg.Self,
 		Grants: cfg.Grants, GitName: cfg.GitName, GitEmail: cfg.GitEmail,
 		Model: cfg.Model, Zone: cfg.Zone, Timeout: cfg.Timeout, SkipStores: cfg.SkipStores, StageModelsPolicy: true, HostOS: cfg.HostOS,
 		PrintTimeout: cfg.PrintTimeout, StopGrace: cfg.StopGrace,
 		Prefix: cfg.Prefix, Out: cfg.Out, ACP: cfg.ACP,
 		TestRO: cfg.TestRO, TestRW: cfg.TestRW, TestUnconfined: cfg.TestUnconfined,
-	})
+	})}
 }

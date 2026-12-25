@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kesokaj/fyr/internal/harness"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -552,6 +553,144 @@ func TestGCSweepProjectSafetyRegressions(t *testing.T) {
 			if _, err := os.Lstat(p); err != nil {
 				t.Fatalf("outside file %s was removed across symlink ancestor: %v", p, err)
 			}
+		}
+	})
+}
+
+func TestGCSweepSandboxAndLegacyDevEval(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	oldTS := now.Add(-10 * 24 * time.Hour)
+	freshTS := now.Add(-2 * time.Hour)
+
+	t.Run("sweeps expired labeled sandbox dirs and keeps fresh, live-PID, pinned, and unlabeled dirs", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		sbRoot := filepath.Join(home, harness.StateDir, "sandbox")
+
+		// Expired labeled worker whose ancestors become empty and should be pruned up to <sandbox>.
+		expWorker := filepath.Join(sbRoot, "proj-clean", "2026-12-01-100000", "w1")
+		gcTestWriteFile(t, filepath.Join(expWorker, "app", "out.log"), strings.Repeat("x", 40), oldTS)
+		gcMust(t, os.Chtimes(filepath.Join(expWorker, "app"), oldTS, oldTS))
+		gcTestWriteDirMarker(t, expWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h",
+		}, oldTS)
+
+		// Expired labeled dir directly under <sandbox>.
+		directExp := filepath.Join(sbRoot, "direct-expired")
+		gcTestWriteFile(t, filepath.Join(directExp, "tmp.txt"), strings.Repeat("d", 12), oldTS)
+		gcTestWriteDirMarker(t, directExp, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h",
+		}, oldTS)
+
+		// Mixed stamp dir: fresh, live-PID, pinned, and unlabeled siblings.
+		mixedStamp := filepath.Join(sbRoot, "proj-mixed", "2026-12-20-100000")
+		freshWorker := filepath.Join(mixedStamp, "w-fresh")
+		gcTestWriteFile(t, filepath.Join(freshWorker, "log.txt"), "fresh", freshTS)
+		gcTestWriteDirMarker(t, freshWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: freshTS.Format(time.RFC3339), TTL: "168h",
+		}, freshTS)
+
+		liveWorker := filepath.Join(mixedStamp, "w-live")
+		gcTestWriteFile(t, filepath.Join(liveWorker, "log.txt"), "alive", oldTS)
+		gcTestWriteDirMarker(t, liveWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h", OwnerPID: os.Getpid(),
+		}, oldTS)
+
+		pinnedWorker := filepath.Join(mixedStamp, "w-pinned")
+		gcTestWriteFile(t, filepath.Join(pinnedWorker, "log.txt"), "pinned", oldTS)
+		gcTestWriteDirMarker(t, pinnedWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h",
+		}, oldTS)
+		gcMust(t, PinPath(pinnedWorker))
+
+		unlabeledWorker := filepath.Join(mixedStamp, "w-unlabeled")
+		gcTestWriteFile(t, filepath.Join(unlabeledWorker, "notes.txt"), strings.Repeat("u", 23), oldTS)
+
+		// Completely unlabeled legacy project dir under <sandbox>.
+		legacyProj := filepath.Join(sbRoot, "proj-legacy")
+		gcTestWriteFile(t, filepath.Join(legacyProj, "2026-11-01-000000", "w0", "data.bin"), strings.Repeat("z", 31), oldTS)
+
+		// Symlinked dir inside <sandbox> must NEVER be followed.
+		outside := t.TempDir()
+		gcTestWriteFile(t, filepath.Join(outside, "keep.txt"), "outside", oldTS)
+		gcTestWriteDirMarker(t, outside, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "0",
+		}, oldTS)
+		if err := os.Symlink(outside, filepath.Join(sbRoot, "sym-box")); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+
+		// DryRun reports deletions without removing anything.
+		dryRep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, DryRun: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if dryRep.DeletedDirs != 2 || dryRep.UnlabeledBytes != 54 {
+			t.Fatalf("dry-run Report = %+v, want DeletedDirs=2 UnlabeledBytes=54", dryRep)
+		}
+		if _, err := os.Lstat(expWorker); err != nil {
+			t.Fatalf("dry-run deleted expWorker: %v", err)
+		}
+
+		// Real run deletes expired labeled sandboxes and prunes empty ancestors up to <sandbox>.
+		rep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.DeletedDirs != 2 || rep.UnlabeledBytes != 54 || len(rep.Unlabeled) != 2 {
+			t.Fatalf("real Report = %+v, want DeletedDirs=2 UnlabeledBytes=54 len(Unlabeled)=2", rep)
+		}
+		for _, gone := range []string{expWorker, filepath.Dir(expWorker), filepath.Join(sbRoot, "proj-clean"), directExp} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Fatalf("expected %s to be removed, err=%v", gone, err)
+			}
+		}
+		for _, kept := range []string{sbRoot, freshWorker, liveWorker, pinnedWorker, unlabeledWorker, legacyProj, filepath.Join(outside, "keep.txt")} {
+			if _, err := os.Lstat(kept); err != nil {
+				t.Fatalf("expected %s to remain, err=%v", kept, err)
+			}
+		}
+	})
+
+	t.Run("records unlabeled legacy dev/fyr-eval* dirs without deleting them", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		devDir := filepath.Join(home, harness.StateDir, "dev")
+
+		// Legacy dev/fyr-eval-old with NO .config/fyr/eval root.
+		legacyEval := filepath.Join(devDir, "fyr-eval-old")
+		gcTestWriteFile(t, filepath.Join(legacyEval, "trial-1", "out.log"), strings.Repeat("a", 45), oldTS)
+
+		// Modern dev/fyr-eval with .config/fyr/eval plus an unlabeled direct subdir.
+		modernEval := filepath.Join(devDir, "fyr-eval")
+		modernRun := filepath.Join(modernEval, harness.StateDir, "eval", "fyr", "2026-12-20-100000")
+		gcTestWriteFile(t, filepath.Join(modernRun, "r1", "1", "log.txt"), "ok", freshTS)
+		gcTestWriteDirMarker(t, modernRun, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "eval-run", CreatedAt: freshTS.Format(time.RFC3339), TTL: TTLEval,
+		}, freshTS)
+		unlabeledSub := filepath.Join(modernEval, "legacy-trials")
+		gcTestWriteFile(t, filepath.Join(unlabeledSub, "blob.txt"), strings.Repeat("b", 19), oldTS)
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.DeletedDirs != 0 || rep.UnlabeledBytes != 64 || len(rep.Unlabeled) != 2 {
+			t.Fatalf("Report = %+v, want DeletedDirs=0 UnlabeledBytes=64 len(Unlabeled)=2", rep)
+		}
+		seen := map[string]int64{}
+		for _, u := range rep.Unlabeled {
+			seen[u.Path] = u.Bytes
+		}
+		if seen[legacyEval] != 45 || seen[unlabeledSub] != 19 {
+			t.Fatalf("unexpected Unlabeled entries: %+v", rep.Unlabeled)
+		}
+		if _, err := os.Lstat(filepath.Join(legacyEval, "trial-1", "out.log")); err != nil {
+			t.Fatalf("legacy dev/fyr-eval-old was deleted: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(unlabeledSub, "blob.txt")); err != nil {
+			t.Fatalf("unlabeled direct subdir under dev/fyr-eval was deleted: %v", err)
 		}
 	})
 }

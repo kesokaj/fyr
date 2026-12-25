@@ -135,6 +135,12 @@ func gcSweepEval(ctx context.Context, s *gcRunState) {
 		}
 		gcSweepEvalRoot(ctx, s, evalRoot)
 	}
+	if ctx.Err() != nil {
+		s.addError(ctx.Err().Error())
+		return
+	}
+	gcSweepSandbox(ctx, s)
+	gcRecordUnlabeledDevEvalHomes(s)
 }
 
 func gcSweepEvalRoot(ctx context.Context, s *gcRunState, evalRoot string) {

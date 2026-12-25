@@ -212,8 +212,12 @@ func StatusLine(home, repoRoot string, now time.Time) string {
 }
 
 func gcStatusFootprintSummary(rep StatusReport) string {
-	return fmt.Sprintf("%s labeled (%s reclaimable), %s unlabeled",
+	base := fmt.Sprintf("%s labeled (%s reclaimable), %s unlabeled",
 		gcHumanBytes(rep.TotalLabeled), gcHumanBytes(rep.TotalReclaim), gcHumanBytes(rep.TotalUnlabeled))
+	if rep.TotalUnlabeled > 0 {
+		return base + " (run fyr gc adopt)"
+	}
+	return base
 }
 
 func gcStatusLastRunSummary(rep StatusReport) string {

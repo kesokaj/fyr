@@ -281,3 +281,53 @@ func TestGCStateOmitZeroJSON(t *testing.T) {
 		t.Fatalf("LoadState round-trip = (%+v, %v)", got, found)
 	}
 }
+
+func TestGCStatusSandboxAndLegacyDevEvalAdoptHint(t *testing.T) {
+	t.Setenv(EnvNoAutoGC, "")
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	oldTS := now.Add(-10 * 24 * time.Hour)
+
+	t.Run("omits adopt hint when TotalUnlabeled is zero", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+		line := StatusLine(home, repo, now)
+		if strings.Contains(line, "run fyr gc adopt") {
+			t.Fatalf("StatusLine with zero unlabeled should not suggest adopt: %q", line)
+		}
+	})
+
+	t.Run("surfaces unlabeled sandbox and dev/fyr-eval* totals with adopt hint", func(t *testing.T) {
+		home := t.TempDir()
+		repo := t.TempDir()
+
+		sbLegacy := filepath.Join(home, harness.StateDir, "sandbox", "old-proj")
+		gcTestWriteFile(t, filepath.Join(sbLegacy, "2026-11-01-000000", "w1", "out.log"), strings.Repeat("s", 120), oldTS)
+
+		devLegacy := filepath.Join(home, harness.StateDir, "dev", "fyr-eval-legacy")
+		gcTestWriteFile(t, filepath.Join(devLegacy, "trial.log"), strings.Repeat("e", 80), oldTS)
+
+		rep := gcStatus(home, repo, nil, t.TempDir(), now)
+		if rep.Eval.UnlabeledBytes != 200 || rep.TotalUnlabeled != 200 || len(rep.UnlabeledItems) != 2 {
+			t.Fatalf("StatusReport unlabeled = (eval=%d total=%d items=%+v), want 200 across 2 items",
+				rep.Eval.UnlabeledBytes, rep.TotalUnlabeled, rep.UnlabeledItems)
+		}
+
+		line := StatusLine(home, repo, now)
+		if !strings.Contains(line, "200 B unlabeled") || !strings.Contains(line, "run fyr gc adopt") {
+			t.Fatalf("StatusLine = %q, want unlabeled bytes and run fyr gc adopt hint", line)
+		}
+		formatted := FormatStatus(rep)
+		for _, want := range []string{"run fyr gc adopt", sbLegacy, devLegacy} {
+			if !strings.Contains(formatted, want) {
+				t.Errorf("FormatStatus missing %q:\n%s", want, formatted)
+			}
+		}
+		// Must never delete unlabeled dirs.
+		if _, err := os.Lstat(sbLegacy); err != nil {
+			t.Fatalf("Status removed unlabeled sandbox dir: %v", err)
+		}
+		if _, err := os.Lstat(devLegacy); err != nil {
+			t.Fatalf("Status removed unlabeled dev/fyr-eval dir: %v", err)
+		}
+	})
+}
