@@ -35,7 +35,7 @@ func TestSandboxGCMarker(t *testing.T) {
 			t.Fatalf("ReadDirMarker(%s): %v", workerDir, err)
 		}
 		if m.Version != gc.MarkerVersion || m.Mode != gc.ModeDir ||
-			m.Producer != "sandbox" || m.TTL != "168h" || m.OwnerPID != os.Getpid() {
+			m.Producer != "sandbox" || m.TTL != gc.TTLWorkerSandbox || m.OwnerPID != os.Getpid() {
 			t.Fatalf("unexpected marker: %+v (want pid=%d)", m, os.Getpid())
 		}
 		ts, err := time.Parse(time.RFC3339, m.CreatedAt)

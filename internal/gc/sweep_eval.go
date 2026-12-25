@@ -140,7 +140,7 @@ func gcSweepEval(ctx context.Context, s *gcRunState) {
 		return
 	}
 	gcSweepSandbox(ctx, s)
-	gcRecordUnlabeledDevEvalHomes(s)
+	gcRecordUnlabeledDevEvalHomes(ctx, s)
 }
 
 func gcSweepEvalRoot(ctx context.Context, s *gcRunState, evalRoot string) {

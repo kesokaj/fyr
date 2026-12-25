@@ -345,10 +345,6 @@ def _classify_review_result(r):
     return "PASS"
 
 
-def _review_result_failed(r):
-    return _classify_review_result(r) != "PASS"
-
-
 def _overall_review_status(results, route=None):
     if isinstance(route, dict) and route.get("source") == "policy-blocked":
         return "FAIL", len(results)

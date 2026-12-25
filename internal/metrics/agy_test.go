@@ -504,10 +504,15 @@ func TestV910MetricsIngestCompactionAndKnee(t *testing.T) {
 		sqliteT(t, p,
 			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
 			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
-		db, _ := sql.Open("sqlite", p)
+		db, err := sql.Open("sqlite", p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer db.Close()
 		for i, st := range steps {
-			db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2])
+			if _, err := db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for i, g := range gens {
 			db.Exec(`INSERT INTO gen_metadata VALUES (?, ?, ?)`, i, g, len(g))
@@ -610,9 +615,13 @@ func TestAgyHeadlessWorkerLineageAndBackfill(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	root := filepath.Join(t.TempDir(), "proj")
-	os.MkdirAll(root, 0o755)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(home, ".gemini", "antigravity-cli")
-	os.MkdirAll(filepath.Join(dir, "conversations"), 0o755)
+	if err := os.MkdirAll(filepath.Join(dir, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	wtBuilder := filepath.Join(home, ".gemini", "antigravity-cli", "worktrees", "uuid-1", "workflow-builder-abc123")
 	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
@@ -636,10 +645,15 @@ func TestAgyHeadlessWorkerLineageAndBackfill(t *testing.T) {
 		sqliteT(t, p,
 			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
 			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
-		db, _ := sql.Open("sqlite", p)
+		db, err := sql.Open("sqlite", p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer db.Close()
 		for i, st := range steps {
-			db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2])
+			if _, err := db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2]); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	const t0 = 1791367200
@@ -720,9 +734,13 @@ func TestAgyHeadlessWorkerPrecisionAndRecall(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	root := filepath.Join(t.TempDir(), "proj")
-	os.MkdirAll(root, 0o755)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(home, ".gemini", "antigravity-cli")
-	os.MkdirAll(filepath.Join(dir, "conversations"), 0o755)
+	if err := os.MkdirAll(filepath.Join(dir, "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
 		"CREATE TABLE conversation_summaries (`conversation_id` text, `last_modified_time` datetime NOT NULL, `workspace_uris` text NOT NULL, `agent_name` text NOT NULL DEFAULT '', `parent_conversation_id` text NOT NULL DEFAULT '', `title` text NOT NULL DEFAULT '', `preview` text NOT NULL DEFAULT '')",
@@ -748,10 +766,15 @@ func TestAgyHeadlessWorkerPrecisionAndRecall(t *testing.T) {
 		sqliteT(t, p,
 			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
 			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
-		db, _ := sql.Open("sqlite", p)
+		db, err := sql.Open("sqlite", p)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer db.Close()
 		for i, st := range steps {
-			db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2])
+			if _, err := db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2]); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	const t0 = 1791367200

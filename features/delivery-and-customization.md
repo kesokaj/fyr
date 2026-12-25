@@ -46,7 +46,7 @@ Every customization is a file drop with zero manifest code. Global flags (`--hom
 
 ## Context budget and installer lint
 
-Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `36` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
+Antigravity merges `~/.gemini/config/rules/*.md` into one `<user_rules>` block and truncates past `24,000` bytes (`PRD.md` Known limits). `fyr` guards all `37` embedded skills with hard size pins (`internal/harness/size_test.go`, `skills_text_test.go`) and ends rendered context with `GANNET`.
 
 - **Skill descriptions:** `LintSkillFrontmatter` (`internal/harness/frontmatter.go`) enforces the `140`-char skill cap alongside the `1,024`-char agent cap.
 - **Skill diets:** Core skills move templates into `references/` so `SKILL.md` files stay compact and keyword overlaps stay `<= 5`.
@@ -79,7 +79,7 @@ An unknown tool in `agents/<name>/agent.md` hangs Antigravity subagents. `knownT
 
 ## Garbage collection (`fyr gc`)
 
-`fyr gc` reclaims explicitly labeled disposable artifacts across project scratch directories, eval sandboxes, temporary files, and `search.db` (`SPEC-fyr-gc`, `ADR-005`). Unlabeled files are never deleted, and `.fyr-keep` pins override every sweep. `fyr install --home` auto-labels scratch homes, `SessionStart` triggers a throttled daily sweep, and `fyr gc status` reports labeled footprints ([CLI Reference](../docs/cli-reference.md#fyr-gc)).
+`fyr gc` reclaims explicitly labeled disposable artifacts across project scratch directories, eval and worker sandboxes, temporary files, and `search.db` (`SPEC-fyr-gc`, `ADR-005`). Unlabeled files and legacy `dev/fyr-eval*` or `sandbox/*` directories are never deleted, and `.fyr-keep` pins override every sweep. `fyr install --home` and `internal/isolate` auto-label scratch and worker sandbox dirs, `SessionStart` triggers a throttled daily sweep, and `fyr gc status` reports labeled and unlabeled footprints with an adopt hint ([CLI Reference](../docs/cli-reference.md#fyr-gc)).
 
 ## Next steps
 

@@ -85,6 +85,10 @@ func withAgyTemp(home, prefix string, fn func(src, tmp string) error) error {
 }
 
 func withAgyTempCtx(ctx context.Context, home, prefix string, fn func(src, tmp string) error) error {
+	return withAgyTempCtxHook(ctx, home, prefix, nil, fn)
+}
+
+func withAgyTempCtxHook(ctx context.Context, home, prefix string, afterCancel func(), fn func(src, tmp string) error) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -117,10 +121,10 @@ func withAgyTempCtx(ctx context.Context, home, prefix string, fn func(src, tmp s
 		}
 		return err
 	}
-	return runWithAgyTempCleanup(ctx, src, conf, tmp, created, fn)
+	return runWithAgyTempCleanup(ctx, src, conf, tmp, created, afterCancel, fn)
 }
 
-func runWithAgyTempCleanup(ctx context.Context, src, conf, tmp string, created bool, fn func(src, tmp string) error) error {
+func runWithAgyTempCleanup(ctx context.Context, src, conf, tmp string, created bool, afterCancel func(), fn func(src, tmp string) error) error {
 	// The copies go first, then the directory, and only when this call made
 	// it: one cleanup function, so the order cannot be inverted.
 	var mu sync.Mutex
@@ -132,14 +136,16 @@ func runWithAgyTempCleanup(ctx context.Context, src, conf, tmp string, created b
 			removeIfEmpty(conf)
 		}
 	}
-	var cancelOnce sync.Once
 	var stop func() bool
 	var afterDone chan struct{}
 	if ctx.Done() != nil {
 		afterDone = make(chan struct{})
 		stop = context.AfterFunc(ctx, func() {
 			defer close(afterDone)
-			cancelOnce.Do(cleanup)
+			cleanup()
+			if afterCancel != nil {
+				afterCancel()
+			}
 		})
 	}
 	defer func() {
@@ -152,7 +158,11 @@ func runWithAgyTempCleanup(ctx context.Context, src, conf, tmp string, created b
 	if ctx.Err() != nil {
 		return nil
 	}
-	return fn(src, tmp)
+	err := fn(src, tmp)
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
 }
 
 // agyTimeLayout is conversation_summaries.last_modified_time as the D8 probe

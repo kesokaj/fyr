@@ -10,20 +10,31 @@ Use `sqlite3 -readonly` first; fall back cleanly to Python's stdlib `sqlite3` mo
 ro_sql() {
   local db="$1"
   local sql="$2"
+  local since="${3:-}"
   if [ ! -f "$db" ] || [ -L "$db" ]; then
     echo "unavailable: missing or symlinked DB"
     return 0
   fi
+  if [ -n "$since" ]; then
+    case "$since" in
+      *$'\n'*|*$'\r'*) echo "FAIL: invalid --since (multiline)" >&2; return 1 ;;
+    esac
+    [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "FAIL: invalid --since ($since)" >&2; return 1; }
+  fi
   if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 -readonly -cmd ".timeout 2000" -header -column "$db" "$sql"
+    if [ -n "$since" ]; then
+      sqlite3 -readonly -cmd ".timeout 2000" -cmd ".param init" -cmd ".param set :since \"'$since'\"" -header -column "$db" "$sql"
+    else
+      sqlite3 -readonly -cmd ".timeout 2000" -header -column "$db" "$sql"
+    fi
   elif command -v python3 >/dev/null 2>&1; then
-    python3 - "$db" "$sql" <<'PY'
+    python3 - "$db" "$sql" "$since" <<'PY'
 import sqlite3, sys, urllib.parse
-db, sql = sys.argv[1], sys.argv[2]
+db, sql, since = sys.argv[1], sys.argv[2], sys.argv[3]
 uri = "file:" + urllib.parse.quote(db, safe="/") + "?mode=ro"
 conn = sqlite3.connect(uri, uri=True, timeout=2.0)
 try:
-    cur = conn.execute(sql)
+    cur = conn.execute(sql, {"since": since}) if since else conn.execute(sql)
     cols = [d[0] for d in (cur.description or [])]
     if cols:
         print("\t".join(cols))
@@ -68,7 +79,7 @@ If both `sqlite3` and `python3` are missing (`sqlite3_unavailable`), derive work
 
 ## 2. Read-Only `metrics.db` & `search.db` Queries
 
-Set `METRICS_DB="$HOME/.config/fyr/metrics.db"` and `SEARCH_DB="$HOME/.config/fyr/search.db"`. Timestamp expressions below normalize both Unix seconds and Unix milliseconds cleanly. If `--since <YYYY-MM-DD>` was provided, replace `'now', '-30 days'` with `'<YYYY-MM-DD>'`.
+Set `METRICS_DB="$HOME/.config/fyr/metrics.db"` and `SEARCH_DB="$HOME/.config/fyr/search.db"`. Timestamp expressions below normalize both Unix seconds and Unix milliseconds cleanly. If `--since <YYYY-MM-DD>` was validated in Step 1, pass `"$SINCE"` as the third argument to `ro_sql` and bind `:since` (`strftime('%Y-%m-%dT%H:%M:%SZ', :since)` / `strftime('%s', :since)`) instead of interpolating shell strings into SQL.
 
 ### Q1. `orchestration_runs` (30d and All-Time)
 
@@ -206,16 +217,17 @@ Never copy raw `project_root` or `projects.root` values into `$BUNDLE`. Order ac
 
 ```bash
 REPO_MAP="$RAW_DIR/repo-map.tsv"
-: > "$REPO_MAP"
+REPO_MAP_TMP="$RAW_DIR/repo-map.tsv.tmp"
+: > "$REPO_MAP_TMP"
 ALPHABET="ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 idx=0; ghosts=0; ghost_sessions=0
 
-# 1. Distinct metrics.db session roots ordered deterministically: sessions DESC, project_root ASC
+# 1. Distinct metrics.db session roots ordered deterministically: sessions DESC, project_root ASC (exclude sentinels)
 if METRICS_ROWS="$(ro_sql_tsv "$HOME/.config/fyr/metrics.db" \
-  "SELECT COUNT(*) AS sessions, project_root FROM sessions WHERE project_root != '' GROUP BY project_root ORDER BY sessions DESC, project_root ASC;")"; then
+  "SELECT COUNT(*) AS sessions, project_root FROM sessions WHERE project_root NOT IN ('', '__global__', '/') GROUP BY project_root ORDER BY sessions DESC, project_root ASC;")"; then
   while IFS=$'\t' read -r cnt root; do
     [ -n "$root" ] || continue
-    base="$(basename "$root")"
+    base="$(basename -- "$root")"
     if [ -d "$root" ]; then
       idx=$((idx + 1))
       if [ "$idx" -le 26 ]; then
@@ -224,12 +236,12 @@ if METRICS_ROWS="$(ro_sql_tsv "$HOME/.config/fyr/metrics.db" \
       else
         label="repo-${idx}"
       fi
-      printf "%s\tactive\t%s\t%s\n" "$label" "$root" "$base" >> "$REPO_MAP"
+      printf "%s\tactive\t%s\t%s\n" "$label" "$root" "$base" >> "$REPO_MAP_TMP"
       printf "%s\tactive\t%s\n" "$label" "$cnt"
     else
       ghosts=$((ghosts + 1))
       ghost_sessions=$((ghost_sessions + cnt))
-      printf "<ghost-path>\tghost\t%s\t%s\n" "$root" "$base" >> "$REPO_MAP"
+      printf "<ghost-path>\tghost\t%s\t%s\n" "$root" "$base" >> "$REPO_MAP_TMP"
     fi
   done <<EOF
 $METRICS_ROWS
@@ -240,14 +252,14 @@ else
 fi
 
 # 2. Registered search.db projects (count active vs ghost; append any 0-session roots to repo-map.tsv)
-if SEARCH_ROWS="$(ro_sql_tsv "$HOME/.config/fyr/search.db" "SELECT root FROM projects WHERE root != '' ORDER BY root ASC;")"; then
+if SEARCH_ROWS="$(ro_sql_tsv "$HOME/.config/fyr/search.db" "SELECT root FROM projects WHERE root NOT IN ('', '__global__', '/') ORDER BY root ASC;")"; then
   s_active=0; s_ghost=0
   while IFS= read -r p; do
     [ -n "$p" ] || continue
-    base="$(basename "$p")"
+    base="$(basename -- "$p")"
     if [ -d "$p" ]; then
       s_active=$((s_active + 1))
-      if ! awk -F'\t' -v r="$p" '$3 == r {found=1} END {exit !found}' "$REPO_MAP"; then
+      if ! R="$p" awk -F'\t' '$3 == ENVIRON["R"] {found=1} END {exit !found}' "$REPO_MAP_TMP"; then
         idx=$((idx + 1))
         if [ "$idx" -le 26 ]; then
           letter="$(printf '%s' "$ALPHABET" | cut -c "$idx")"
@@ -255,12 +267,12 @@ if SEARCH_ROWS="$(ro_sql_tsv "$HOME/.config/fyr/search.db" "SELECT root FROM pro
         else
           label="repo-${idx}"
         fi
-        printf "%s\tactive\t%s\t%s\n" "$label" "$p" "$base" >> "$REPO_MAP"
+        printf "%s\tactive\t%s\t%s\n" "$label" "$p" "$base" >> "$REPO_MAP_TMP"
       fi
     else
       s_ghost=$((s_ghost + 1))
-      if ! awk -F'\t' -v r="$p" '$3 == r {found=1} END {exit !found}' "$REPO_MAP"; then
-        printf "<ghost-path>\tghost\t%s\t%s\n" "$p" "$base" >> "$REPO_MAP"
+      if ! R="$p" awk -F'\t' '$3 == ENVIRON["R"] {found=1} END {exit !found}' "$REPO_MAP_TMP"; then
+        printf "<ghost-path>\tghost\t%s\t%s\n" "$p" "$base" >> "$REPO_MAP_TMP"
       fi
     fi
   done <<EOF
@@ -270,6 +282,18 @@ EOF
 else
   echo "search_db_unavailable"
 fi
+
+# 3. cli-only fallback: if sqlite3 & python3 were both unavailable, harvest project roots from report-30d.json ("project" key in ProjectRow)
+if [ ! -s "$REPO_MAP_TMP" ] && [ -s "$RAW_DIR/report-30d.json" ]; then
+  grep -oE '"project"[[:space:]]*:[[:space:]]*"[^"]+"' "$RAW_DIR/report-30d.json" \
+    | sed -E 's/^"project"[[:space:]]*:[[:space:]]*"(.*)"$/\1/' \
+    | sort -u | while IFS= read -r p; do
+      [ -n "$p" ] && [ "$p" != "__global__" ] && [ "$p" != "/" ] || continue
+      idx=$((idx + 1))
+      printf "repo-%s\tcli-fallback\t%s\t%s\n" "$idx" "$p" "$(basename -- "$p")" >> "$REPO_MAP_TMP"
+    done
+fi
+mv "$REPO_MAP_TMP" "$REPO_MAP"
 ```
 
 ## 3. `~/.config/fyr/` Disk Breakdown & Leak Counts
@@ -286,10 +310,12 @@ find "$FYR_DIR" -mindepth 1 -maxdepth 1 \
   ! -name 'metrics-agy-*' ! -name 'metrics-ret-*' ! -name 'dream-agy-*' \
   -exec du -sh {} + 2>/dev/null | sed "s|$HOME|<HOME>|g" | sort -hr
 
-# Grouped temp SQLite copy directory counts + combined KiB (leaked or in-flight)
+# Grouped temp SQLite copy directory counts + combined KiB (disjoint buckets: exclude dream-agy-ws-* from dream-agy-*)
 for pfx in ret-rows- ret-wsmap- ret-orphans- metrics-agy- metrics-ret- dream-agy- dream-agy-ws-; do
-  cnt="$(find "$FYR_DIR" -maxdepth 1 -type d -name "${pfx}*" 2>/dev/null | wc -l | tr -d ' ')"
-  kb="$(find "$FYR_DIR" -maxdepth 1 -type d -name "${pfx}*" -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {printf "%d", s+0}')"
+  extra_excl=()
+  [ "$pfx" = "dream-agy-" ] && extra_excl=(! -name 'dream-agy-ws-*')
+  cnt="$(find "$FYR_DIR" -maxdepth 1 -type d -name "${pfx}*" "${extra_excl[@]}" 2>/dev/null | wc -l | tr -d ' ')"
+  kb="$(find "$FYR_DIR" -maxdepth 1 -type d -name "${pfx}*" "${extra_excl[@]}" -exec du -sk {} + 2>/dev/null | awk '{s+=$1} END {printf "%d", s+0}')"
   printf "%-16s count=%-6s size_kb=%s\n" "${pfx}*" "$cnt" "$kb"
 done
 
@@ -327,7 +353,7 @@ After scrubbing from `$RAW_DIR` into `$BUNDLE/summary.md`, `$BUNDLE/report-30d.m
 FAIL=0
 REPO_MAP="${REPO_MAP:-$RAW_DIR/repo-map.tsv}"
 
-# 1. Confirm zero home path, username, or local hostname literals remain (case-insensitive for macOS variants)
+# 1. Confirm zero home path, username, or local hostname literals remain (case-insensitive; print file:line only, never raw secret text)
 CUR_USER="${USER:-$(whoami 2>/dev/null || true)}"
 HOST_SHORT="$(hostname -s 2>/dev/null || true)"
 HOST_FQDN="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
@@ -337,69 +363,80 @@ if command -v scutil >/dev/null 2>&1; then
 fi
 for needle in "$HOME" "/home/$CUR_USER" "/Users/$CUR_USER" "$CUR_USER" "$HOST_SHORT" "$HOST_FQDN" "$MAC_LOCAL_HOST"; do
   [ -n "$needle" ] || continue
-  if grep -rniF -- "$needle" "$BUNDLE"; then
-    echo "FAIL: literal identity/host leak found ($needle)" >&2
+  hits="$(grep -rniF -- "$needle" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
+  if [ -n "$hits" ]; then
+    echo "FAIL: literal identity/host leak found at: $hits" >&2
     FAIL=1
   fi
 done
 
 # 2. Confirm zero generic home paths, email addresses, or remote git/HTTP URLs remain
-if grep -rnE -- '(/home/|/Users/)[A-Za-z0-9._-]+' "$BUNDLE"; then
-  echo "FAIL: generic home-path leak found" >&2; FAIL=1
-fi
-if grep -rnE -- '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' "$BUNDLE"; then
-  echo "FAIL: email-like leak found" >&2; FAIL=1
-fi
-if grep -rnE -- '(https?://|ssh://|git@)[^[:space:]")]+' "$BUNDLE"; then
-  echo "FAIL: remote URL leak found" >&2; FAIL=1
-fi
+for pat_label in \
+  'generic home-path|(/home/|/Users/)[A-Za-z0-9._-]+' \
+  'email-like|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' \
+  'remote URL|(https?://|ssh://|git@)[^[:space:]")]+' ; do
+  lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
+  hits="$(grep -rnE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
+  if [ -n "$hits" ]; then
+    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
+  fi
+done
 
-# 3. Confirm none of the mapped local repo roots or basenames (active or ghost) appear
-if [ ! -f "$REPO_MAP" ]; then
-  echo "FAIL: missing repo map ($REPO_MAP) — cannot verify repo-name scrubbing" >&2
-  FAIL=1
+# 3. Confirm none of the mapped local repo roots or basenames (active or ghost) appear; fail closed on 0-byte map unless metrics_db_missing
+if [ ! -s "$REPO_MAP" ]; then
+  if [ -f "$HOME/.config/fyr/metrics.db" ] || grep -qE '"project"[[:space:]]*:[[:space:]]*"[^"]+"' "$BUNDLE/report-30d.json" 2>/dev/null; then
+    echo "FAIL: missing or empty repo map ($REPO_MAP) — cannot verify repo-name scrubbing" >&2
+    FAIL=1
+  fi
 else
   while IFS=$'\t' read -r _alias _status root base; do
     for needle in "$root" "$base"; do
       [ -n "$needle" ] && [ "${#needle}" -ge 2 ] || continue
-      if grep -rniF -- "$needle" "$BUNDLE"; then
-        echo "FAIL: local repo leak found ($needle)" >&2
+      [ "$needle" = "$base" ] && [ "$base" = "fyr" ] && continue
+      hits="$(grep -rniF -- "$needle" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
+      if [ -n "$hits" ]; then
+        echo "FAIL: local repo leak found at: $hits" >&2
         FAIL=1
       fi
     done
   done < "$REPO_MAP"
 fi
 
-# 4. Confirm zero secrets, credentials, private IPs, or .local/.internal hostnames remain
-if grep -rnE -- '-{5}B[E]GIN[[:space:]]([A-Z0-9 ]+[[:space:]])?PRIV[A]TE[[:space:]]KEY-{5}' "$BUNDLE"; then
-  echo "FAIL: private-key header leak found" >&2; FAIL=1
-fi
-if grep -rniE -- '(^|[^A-Za-z0-9_])(Bearer[[:space:]]+[A-Za-z0-9._~+/=-]{8,}|Authorization["'\'']?[[:space:]]*:[[:space:]]*[^[:space:]]+)' "$BUNDLE"; then
-  echo "FAIL: Bearer/Authorization header leak found" >&2; FAIL=1
-fi
-if grep -rnE -- '([A]KIA|[A]SIA)[0-9A-Z]{16}|[A]Iza[0-9A-Za-z_-]{20,}|[y]a29\.[0-9A-Za-z._-]{20,}|[G]OCSPX-[0-9A-Za-z_-]{12,}|[g]h[pousr]_[A-Za-z0-9]{20,}|[g]ithub_pat_[A-Za-z0-9_]{20,}|[g]l(pat|dt|rt|ptt)-[A-Za-z0-9_-]{16,}|[s]k-(ant|proj|svcacct|admin|None)-[A-Za-z0-9_-]{16,}|[s]k-[A-Za-z0-9]{32,}|[e]yJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|[w]hsec_[A-Za-z0-9]{16,}|[d]o[por]_v1_[A-Za-z0-9]{16,}|[n]pm_[A-Za-z0-9]{30,}|[h]f_[A-Za-z0-9]{24,}|[A]GE-SECRET-KEY-[0-9A-Z]{20,}' "$BUNDLE"; then
-  echo "FAIL: SCM/cloud/model token leak found" >&2; FAIL=1
-fi
-if grep -rniE -- '(^|[^A-Za-z0-9_])[A-Z0-9_]*(TOKEN|SECRET|PASS(WORD|WD|PHRASE)|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTH[_-]?KEY)["'\'']?[[:space:]]*[=:][[:space:]]*["'\'']?[^[:space:]"'\''<,{}]{6,}' "$BUNDLE"; then
-  echo "FAIL: secret env/config assignment leak found" >&2; FAIL=1
-fi
-if grep -rnE -- '(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.[0-9]{1,3}\.[0-9]{1,3})([^0-9.]|$)' "$BUNDLE"; then
-  echo "FAIL: private IPv4 leak found" >&2; FAIL=1
-fi
-if grep -rniE -- '(^|[^A-Za-z0-9._-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(local|internal|lan)([^A-Za-z0-9._-]|$)' "$BUNDLE"; then
-  echo "FAIL: local/internal hostname leak found" >&2; FAIL=1
-fi
+# 4. Confirm zero secrets, credentials, PGP/PEM private-key headers/footers, private IPs, or .local/.internal hostnames remain
+for pat_label in \
+  'PEM/PGP private-key header/footer|-{5}(B[E]GIN|E[N]D)[[:space:]]([A-Z0-9 ]+[[:space:]])?(PRIV[A]TE[[:space:]]KEY|PGP[[:space:]]PRIV[A]TE[[:space:]]KEY[[:space:]]BLOCK)-{5}' \
+  'SCM/cloud/model token|([A]KIA|[A]SIA)[0-9A-Z]{16}|[A]Iza[0-9A-Za-z_-]{20,}|[y]a29\.[0-9A-Za-z._-]{20,}|[G]OCSPX-[0-9A-Za-z_-]{12,}|[g]h[pousr]_[A-Za-z0-9]{20,}|[g]ithub_pat_[A-Za-z0-9_]{20,}|[g]l(pat|dt|rt|ptt)-[A-Za-z0-9_-]{16,}|[s]k-(ant|proj|svcacct|admin|None)-[A-Za-z0-9_-]{16,}|[s]k-[A-Za-z0-9]{32,}|[e]yJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|[w]hsec_[A-Za-z0-9]{16,}|[d]o[por]_v1_[A-Za-z0-9]{16,}|[n]pm_[A-Za-z0-9]{30,}|[h]f_[A-Za-z0-9]{24,}|[A]GE-SECRET-KEY-[0-9A-Z]{20,}' \
+  'private IPv4|(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.[0-9]{1,3}\.[0-9]{1,3})([^0-9.]|$)' ; do
+  lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
+  hits="$(grep -rnE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
+  if [ -n "$hits" ]; then
+    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
+  fi
+done
+for pat_label in \
+  'Bearer/Authorization header|(^|[^A-Za-z0-9_])(Bearer[[:space:]]+[A-Za-z0-9._~+/=-]{8,}|Authorization["'\'']?[[:space:]]*:[[:space:]]*[^[:space:]]+)' \
+  'secret env/config assignment|(^|[^A-Za-z0-9_])[A-Z0-9_]*(TOKEN|SECRET|PASS(WORD|WD|PHRASE)|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTH[_-]?KEY)["'\'']?[[:space:]]*[=:][[:space:]]*["'\'']?[^[:space:]"'\''<,{}]{6,}' \
+  'local/internal hostname|(^|[^A-Za-z0-9._-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(local|internal|lan)([^A-Za-z0-9._-]|$)' ; do
+  lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
+  hits="$(grep -rniE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
+  if [ -n "$hits" ]; then
+    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
+  fi
+done
 
-# 5. Confirm all 4 bundle files exist and report-30d.json parses cleanly as valid JSON
+# 5. Confirm all 4 bundle files exist and validate report-30d.json (explicitly record when JSON validator is unavailable)
 for f in summary.md report-30d.md report-30d.json report-alltime.md; do
   if [ ! -s "$BUNDLE/$f" ]; then
     echo "FAIL: missing or empty bundle file ($BUNDLE/$f)" >&2; FAIL=1
   fi
 done
+JSON_STATUS="valid JSON"
 if command -v python3 >/dev/null 2>&1; then
   python3 -m json.tool "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
 elif command -v jq >/dev/null 2>&1; then
   jq empty "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
+else
+  JSON_STATUS="json_validation: skipped (python3/jq unavailable)"
 fi
 
 # 6. Fail closed on any violation
@@ -407,13 +444,15 @@ if [ "$FAIL" -ne 0 ]; then
   echo "GATE FAILED: scrub violations remain in $BUNDLE — do not share" >&2
   exit 1
 fi
-echo "GATE PASSED: 0 leak hits and valid JSON in $BUNDLE"
+echo "GATE PASSED: 0 leak hits ($JSON_STATUS) in $BUNDLE"
 ```
 
-After the gate exits `0`, remove the temporary staging directory and confirm zero tracked git mutations:
+After the gate exits `0`, remove the temporary staging directory with prefix/non-symlink guards and confirm zero tracked git mutations:
 
 ```bash
-rm -rf "$RAW_DIR"
+case "${RAW_DIR:-}" in
+  .agents/scratch/fyr-field-report-raw-*) [ ! -L "$RAW_DIR" ] && rm -rf "$RAW_DIR" ;;
+esac
 git status --short
 ```
 

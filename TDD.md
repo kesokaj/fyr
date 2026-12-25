@@ -1,7 +1,7 @@
 # TDD — fyr
 
 Maps each component in [SDD.md](SDD.md) to its technical contract, data stores, and verification tests.
-Status: current · Last updated: 2026-12-22 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
+Status: current · Last updated: 2026-12-25 · Requirements: [PRD.md](PRD.md) · Design: [SDD.md](SDD.md) · CLI: [docs/cli-reference.md](docs/cli-reference.md) · Terms: [docs/glossary.md](docs/glossary.md)
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ Implements: M1 · Spec: none (size pins below and ADR-035)
 
 ## T2 — Skills and commands
 
-Packages `36` embedded `skills/<name>/SKILL.md` workflows and keeps `commands/` empty by design.
+Packages `37` embedded `skills/<name>/SKILL.md` workflows and keeps `commands/` empty by design.
 
 Implements: M2 · Spec: none (Agent Skills standard; provenance in `skills/VENDORED.md`)
 
@@ -80,7 +80,7 @@ Implements: M8 · Spec: `SPEC-fyr-ast-retrieval`, `SPEC-fyr-pre-hook-coordinator
 
 - **AST, boundaries & co-change:** `fyr search` ranks records above files; `fyr ast` serves `--slice`, `--contracts`, `--skeleton`, `--symbol`, `--path`, `--affected`, `--impact`, `--impact-diff`, and `--map`. `internal/symgraph` and stdlib `internal/cochange` extract multi-language spans, route/env/SQL/doc refs, and incremental `git_cochange`.
 - **Vetter, hooks & ledger:** `internal/vet` classifies 9 intents (explicit `/fyr-release`, advisory `>= 3`-slice hints; `ADR-546`). `internal/hooks` runs five events under `< 250 ms` fail-open deadlines (`<= 30 ms` RO / `<= 40 ms` RW), detached GC/retention/index spawns, policy checks, `[IMPACT]`/`[IMPACT_GAP]`, and `Stop` drift/stamp gates.
-- **Read ledger & compaction:** `internal/readledger` clamps `>= 600` lines / `32 KiB` (binary-exempt), advises on `<= 250` lines / `12 KiB`, and enforces `[GREP_GUARD]` (`ADR-544`). `CompactDB` runs `auto_vacuum=INCREMENTAL` and WAL truncation (`ADR-005`, `ADR-030`).
+- **Read ledger & compaction:** `internal/readledger` clamps unranged `>= 600` lines / `32 KiB` (binary-exempt; bounded `<= 800`-line spilled/scratch reads allowed), advises on `<= 250` lines / `12 KiB`, and enforces `[GREP_GUARD]` (`ADR-544`). `CompactDB` runs `auto_vacuum=INCREMENTAL` and WAL truncation (`ADR-005`, `ADR-030`).
 
 ## T9 — Retired (merged into T7 internal/brain)
 
@@ -101,7 +101,7 @@ Discovers Antigravity workspaces, redacts stale conversations, rates sessions, a
 
 Implements: M11 · Spec: `SPEC-fyr-sim` · Guide: [Dream Consolidation & Auto Mode](features/dream-and-auto.md)
 
-- **Discovery & execution:** Unions local stores while dropping system roots, worktrees, and sandboxes. Redacts inputs via M12 before policy-routed `agy --mode plan`, syncs clean-`main` `DREAM.md`/`TODO.md` (skipping `release.lock` or `15m` activity), and appends `activity_log`.
+- **Discovery & execution:** Unions local stores while dropping system roots, `~/Desktop`, `~/Downloads`, `~/.gemini/*/brain/<uuid>`, worktrees, and sandboxes. Redacts inputs via M12 before policy-routed `agy --mode plan`, syncs clean-`main` `DREAM.md`/`TODO.md` (skipping `release.lock` or `15m` activity), and appends `activity_log`.
 - **Errors:** Ingest errors do not abort runs; any model tool call aborts without writing proposals.
 
 ## T12 — The redactor
@@ -219,7 +219,7 @@ Sweeps explicitly labeled expired scratch, eval, SQLite, and temp artifacts with
 
 Implements: M29 · Spec: `SPEC-fyr-gc` · Decision: ADR-005 (CLI contract in `fyr help gc`)
 
-- **Contract:** `.fyr-gc.json` markers and `.agents/scratch/.gc-manifest.json` declare TTLs; `.fyr-keep` and protected allowlists override sweeps. `os.OpenRoot`/`Lstat` checks, depth cap `64`, mtime grace, PID/lock checks, and closed-allowlist `adopt` stay SQLite-free.
+- **Contract:** `.fyr-gc.json` markers (including worker `sandbox/` dirs) and `.agents/scratch/.gc-manifest.json` declare TTLs; `.fyr-keep` and protected allowlists override sweeps. `os.OpenRoot`/`Lstat` checks, depth cap `64`, mtime grace, PID/lock checks, and closed-allowlist `adopt` stay SQLite-free.
 
 ## Data model
 

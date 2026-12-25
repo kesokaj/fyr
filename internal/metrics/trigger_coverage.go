@@ -126,27 +126,12 @@ func isSwarmSkillMeta(lowName, lowDesc string) bool {
 }
 
 func parseSkillFrontmatter(text string) (name, desc string) {
-	lines := strings.Split(text, "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	front, _, err := harness.Split(text)
+	if err != nil {
 		return "", ""
 	}
-	for _, line := range lines[1:] {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "---" {
-			break
-		}
-		k, v, ok := strings.Cut(trimmed, ":")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(k) {
-		case "name":
-			name = strings.Trim(strings.TrimSpace(v), `"'`)
-		case "description":
-			desc = strings.Trim(strings.TrimSpace(v), `"'`)
-		}
-	}
-	return name, desc
+	fm := harness.Parse(front)
+	return strings.TrimSpace(fm["name"]), strings.TrimSpace(fm["description"])
 }
 
 func catalogInterviewSkills(catalog []installedSkillMeta) map[string]bool {
@@ -324,7 +309,7 @@ func countSessionBuildQuestions(tc *TriggerCoverage, x sess, steps []stp, firstC
 			}
 			seenQ[key] = true
 		}
-		if x.Parent == "" && interviewSkill && !workStarted {
+		if show.IsMainSession(x) && interviewSkill && !workStarted {
 			continue
 		}
 		tc.BuildTimeQuestions++

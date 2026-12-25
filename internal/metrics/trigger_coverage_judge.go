@@ -101,7 +101,7 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 	isFallback := strings.TrimSpace(r.FallbackReason) != ""
 	if idx := matchWaveJudgeEntry(entries, r, v); idx >= 0 {
 		entries[idx].matched = true
-		tallyJudgePairing(&sum.F, firstNonEmptyString(r.WorkerModel, entries[idx].workerModel), firstNonEmptyString(r.Model, entries[idx].judgeModel))
+		tallyJudgePairing(&sum.F, firstValidPairingModel(r.WorkerModel, entries[idx].workerModel), firstValidPairingModel(r.Model, entries[idx].judgeModel))
 		if isFallback && !entries[idx].fallbackCounted {
 			entries[idx].fallbackCounted = true
 			sum.Health.JudgeFallback++
@@ -147,8 +147,14 @@ func tallyJudgePairing(ws *WorkSummary, workerModel, judgeModel string) {
 	}
 }
 
-func firstNonEmptyString(a, b string) string {
-	if strings.TrimSpace(a) != "" {
+func isUsablePairingModel(raw string) bool {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "models/")
+	return s != "" && s != "unknown"
+}
+
+func firstValidPairingModel(a, b string) string {
+	if isUsablePairingModel(a) {
 		return a
 	}
 	return b

@@ -502,9 +502,9 @@ def observe_gate_models(obs_judge, obs_worker, slice_id, res):
 def resolve_worker_model(args_dict, slices=(), observed=()):
     args_d = args_dict if isinstance(args_dict, dict) else {}
     cands = [
-        args_d.get("worker_model"),
-        *(s.get("worker_model") for s in (slices or ()) if isinstance(s, dict)),
         *(observed or ()),
+        *(s.get("worker_model") for s in (slices or ()) if isinstance(s, dict)),
+        args_d.get("worker_model"),
         args_d.get("caller_model"),
         os.environ.get("FYR_WORKER_MODEL"),
         os.environ.get("FYR_CALLER_MODEL"),
@@ -533,8 +533,9 @@ def resolve_phase_runtime_models(cfg, slices, observed_judges=(), observed_worke
     cfg_d = cfg if isinstance(cfg, dict) else {}
     wm = resolve_worker_model(cfg_d, slices=slices, observed=observed_workers) or (pick_role_model(cfg_d, role="builder") if allow_pick else "")
     jm = next((v for v in (valid_judge_model_label(c) for c in (observed_judges or ())) if v), "") or valid_judge_model_label(cfg_d.get("judge_model"))
+    cross_family = as_bool(cfg_d.get("cross_family"), True)
     check_intent = as_bool(cfg_d.get("check_intent"), False)
-    wants_judge = any(isinstance(s, dict) and (s.get("judge_criterion") or s.get("intent_criterion") or check_intent) for s in (slices or ()))
+    wants_judge = cross_family and any(isinstance(s, dict) and (s.get("judge_criterion") or s.get("intent_criterion") or check_intent) for s in (slices or ()))
     if not jm and wants_judge and not check_intent:
         default_panel = as_bool(cfg_d.get("judge_panel"), False)
         panel_slices = [
@@ -556,7 +557,7 @@ _HALT_PREFIX_RULES = (
     ("stalled diff", "STALLED_DIFF"), ("repeating error_hash", "STUCK_LOOP"),
     ("fyr land failed", "LAND_FAIL"), ("final fyr verify failed", "VERIFY_FAIL"),
     ("native builder call failed", "BUILDER_ERROR"), ("native builder result invalid", "BUILDER_ERROR"),
-    ("exec_cli disabled", "EXEC_CLI_DISABLED"),
+    ("exec_cli disabled", "EXEC_CLI_DISABLED"), ("judge panel escalated", "JUDGE_PANEL_ESCALATE"),
 )
 _HALT_KEYWORD_RULES = (
     (("blocked by policy", "policy-blocked", "policy_blocked"), "POLICY_BLOCKED"),

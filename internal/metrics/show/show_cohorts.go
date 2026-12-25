@@ -55,7 +55,8 @@ func convVetsWithBlankRemainder(sb *SecondBrainAcc) map[string][2]int {
 	for k, v := range sb.ByConv {
 		out[k] = v
 	}
-	out[""] = [2]int{remVets, remTimed}
+	cur := out[""]
+	out[""] = [2]int{cur[0] + remVets, cur[1] + remTimed}
 	return out
 }
 
@@ -318,7 +319,7 @@ func (d Deps) summarizeCohort(all []Sess, stepsByID map[string][]Stp, sbAcc *Sec
 		if x.Vendor == Historical || (o.Project == "" && !o.IncludeSandboxes && d.isSandboxRoot(x.Root, home)) {
 			continue
 		}
-		if x.Parent == "" {
+		if IsMainSession(x) {
 			cm.Sessions++
 		}
 		accumulateCohortSteps(&cm, x, stepsByID[x.ID], seen)

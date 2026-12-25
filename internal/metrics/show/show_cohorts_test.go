@@ -228,3 +228,17 @@ func TestBuildAgentRolesAccountsUnlinkedTurnVets(t *testing.T) {
 		t.Fatalf("onlyUnlinked = %+v, want single unlinked row (2, 1)", onlyUnlinked)
 	}
 }
+
+func TestSummarizeCohortExcludesHeadlessWorkers(t *testing.T) {
+	t.Parallel()
+	d := Deps{}
+	all := []Sess{
+		{ID: "m1", Vendor: "agy", Root: "/proj/a"},
+		{ID: "w1", Vendor: "agy", Root: "/proj/a", Agent: "reviewer"},
+		{ID: "s1", Vendor: "agy", Root: "/proj/a", Parent: "m1", Agent: "builder"},
+	}
+	cm := d.summarizeCohort(all, nil, nil, "2026-12-01", "2026-12-25", Options{}, "")
+	if cm.Sessions != 1 {
+		t.Fatalf("summarizeCohort Sessions = %d, want 1 (headless worker and subagent excluded)", cm.Sessions)
+	}
+}

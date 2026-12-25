@@ -2489,10 +2489,10 @@ assert ns["_lens_allowed"]("judge") == (("PASS", "FAIL", "BLOCKED"), ("PASS",))
 for lens in ns["AGENT_MAP"]:
     sch = ns["_lens_schema"](lens)
     assert sch["properties"]["verdict"]["enum"] == list(ns["_lens_allowed"](lens)[0]), (lens, sch)
-assert ns["_review_result_failed"]({"lens": "judge", "verdict": "PASS", "high_findings": 0}) is False
-assert ns["_review_result_failed"]({"lens": "judge", "verdict": "PASS", "high_findings": 1}) is True
-assert ns["_review_result_failed"]({"lens": "judge", "verdict": "FAIL", "high_findings": 0}) is True
-assert ns["_review_result_failed"]({"lens": "judge", "verdict": "BLOCKED", "high_findings": 0}) is True
+assert ns["_classify_review_result"]({"lens": "judge", "verdict": "PASS", "high_findings": 0}) == "PASS"
+assert ns["_classify_review_result"]({"lens": "judge", "verdict": "PASS", "high_findings": 1}) == "FINDINGS"
+assert ns["_classify_review_result"]({"lens": "judge", "verdict": "FAIL", "high_findings": 0}) == "FINDINGS"
+assert ns["_classify_review_result"]({"lens": "judge", "verdict": "BLOCKED", "high_findings": 0}) == "FAIL"
 `
 		if out, err := exec.Command("python3", "-B", "-c", pyRevParity, absRev).CombinedOutput(); err != nil {
 			t.Fatalf("review_parallel parity unit check failed: %v\n%s", err, out)

@@ -90,19 +90,26 @@ func ListLocalRetentionRows(home string) ([]LocalRetentionRow, error) {
 // cancellation (fail-open returning nil, nil on deadline) and enriching each
 // row from optional bounded annotations/<id>.pbtxt files.
 func ListLocalRetentionRowsCtx(ctx context.Context, home string) ([]LocalRetentionRow, error) {
+	return listLocalRetentionRowsWithDeps(ctx, home, copyFile, nil)
+}
+
+func listLocalRetentionRowsWithDeps(ctx context.Context, home string, copyFn func(string, string) error, afterCancel func()) ([]LocalRetentionRow, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if ctx.Err() != nil {
 		return nil, nil
 	}
+	if copyFn == nil {
+		copyFn = copyFile
+	}
 	var out []LocalRetentionRow
-	err := withAgyTempCtx(ctx, home, "ret-rows-", func(src, tmp string) error {
+	err := withAgyTempCtxHook(ctx, home, "ret-rows-", afterCancel, func(src, tmp string) error {
 		if ctx.Err() != nil {
 			return nil
 		}
 		var rerr error
-		out, rerr = searchRetReadLocalRows(ctx, home, src, tmp)
+		out, rerr = searchRetReadLocalRows(ctx, home, src, tmp, copyFn)
 		return rerr
 	})
 	if ctx.Err() != nil {
@@ -250,12 +257,12 @@ func searchRetLocalRowsQuery(cols map[string]bool) string {
 		" FROM conversation_summaries" + where
 }
 
-func searchRetCopyDBCtx(ctx context.Context, dir, name, tmp string) (string, error) {
+func searchRetCopyDBCtx(ctx context.Context, dir, name, tmp string, copyFn func(string, string) error) (string, error) {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		err := copyFile(filepath.Join(dir, name+suffix), filepath.Join(tmp, name+suffix))
+		err := copyFn(filepath.Join(dir, name+suffix), filepath.Join(tmp, name+suffix))
 		if err != nil && (suffix == "" || !errors.Is(err, os.ErrNotExist)) {
 			return "", err
 		}
@@ -280,8 +287,8 @@ func searchRetPrepareRetryCtx(ctx context.Context, tmp, name string) error {
 	}
 }
 
-func searchRetTryOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.DB, bool, error) {
-	cp, err := searchRetCopyDBCtx(ctx, dir, name, tmp)
+func searchRetTryOpenCopyCtx(ctx context.Context, dir, name, tmp string, copyFn func(string, string) error) (*sql.DB, bool, error) {
+	cp, err := searchRetCopyDBCtx(ctx, dir, name, tmp, copyFn)
 	if err != nil {
 		return nil, false, err
 	}
@@ -297,7 +304,7 @@ func searchRetTryOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.D
 	return nil, ctx.Err() == nil && isUnreadable(err), err
 }
 
-func searchRetOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.DB, error) {
+func searchRetOpenCopyCtx(ctx context.Context, dir, name, tmp string, copyFn func(string, string) error) (*sql.DB, error) {
 	var err error
 	for attempt := 0; attempt < 2; attempt++ {
 		if err = ctx.Err(); err != nil {
@@ -310,7 +317,7 @@ func searchRetOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.DB, 
 		}
 		var db *sql.DB
 		var retry bool
-		if db, retry, err = searchRetTryOpenCopyCtx(ctx, dir, name, tmp); !retry {
+		if db, retry, err = searchRetTryOpenCopyCtx(ctx, dir, name, tmp, copyFn); !retry {
 			return db, err
 		}
 	}
@@ -324,11 +331,11 @@ func searchRetCancelOpenErr(ctx context.Context, err error) error {
 	return err
 }
 
-func searchRetReadLocalRows(ctx context.Context, home, src, tmp string) ([]LocalRetentionRow, error) {
+func searchRetReadLocalRows(ctx context.Context, home, src, tmp string, copyFn func(string, string) error) ([]LocalRetentionRow, error) {
 	if ctx.Err() != nil {
 		return nil, nil
 	}
-	db, err := searchRetOpenCopyCtx(ctx, src, "conversation_summaries.db", tmp)
+	db, err := searchRetOpenCopyCtx(ctx, src, "conversation_summaries.db", tmp, copyFn)
 	if err != nil {
 		return nil, searchRetCancelOpenErr(ctx, err)
 	}

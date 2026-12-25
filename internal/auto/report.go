@@ -29,7 +29,9 @@ func (r *run) health(root string, p *Project, read projectRead) string {
 		return r.file(&p.Mark, root, filepath.Base(root), read.findings)
 	}
 	if budget, stop := r.preflightBudgetStop(); stop {
-		r.setHaltReason(classifyHaltReason(budget))
+		if reason := classifyHaltReason(budget); isBlockingHaltReason(reason) || reason == "G9_DAILY_CAP" {
+			r.setHaltReason(reason)
+		}
 		verdict := r.file(&p.Mark, root, filepath.Base(root), read.findings)
 		return verdict + "; " + budget
 	}
@@ -74,13 +76,17 @@ func (r *run) budgetStopVerdict(verdict, budget string, task *Task, selectStop s
 	if r.workerRan {
 		return verdict + "; " + budget + "; worker already ran in this sweep"
 	}
+	reason := classifyHaltReason(budget)
+	if isBlockingHaltReason(reason) {
+		r.setHaltReason(reason)
+	}
 	if task == nil {
 		if selectStop == "" {
 			selectStop = "no model task due"
 		}
 		return verdict + "; " + budget + "; " + selectStop
 	}
-	r.setHaltReason(classifyHaltReason(budget))
+	r.setHaltReason(reason)
 	return verdict + "; " + budget
 }
 

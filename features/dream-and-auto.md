@@ -27,7 +27,7 @@ flowchart TD
 During step 2, `fyr dream --all` (`internal/dream/targets.go`) discovers every workspace without registration (`G6` retired):
 
 - **Sources:** Unions `conversation_summaries.db`, `brain.db` scopes, `search.db` projects, and the harness checkout.
-- **Refused paths:** `dream.IsEphemeralPath` and `dream.IsRefusedWorkspace` (`internal/dream/ephemeral.go`) skip system roots, worktrees, sandboxes, and `.agents/scratch`, pruning them at `0d`.
+- **Refused paths:** `dream.IsEphemeralPath` and `dream.IsRefusedWorkspace` (`internal/dream/ephemeral.go`) skip system roots, `~/Desktop`, `~/Downloads`, `~/.gemini/*/brain/<uuid>`, worktrees, sandboxes, and `.agents/scratch`, pruning them at `0d`.
 - **Non-git & global:** Empty `workspace_uris` map to `search.GlobalWorkspace` (`"__global__"`). Non-git dirs stay active, and `agy remote-control serve` counts as an active session.
 - **Sliding window:** `AgyConversationTextInWindow` evaluates conversations modified in `(since, now - conversation_idle]` even while another session runs (`G4`, `G5`, `G7` retired). Watermarks advance only to the latest rated timestamp (`<= cutoff`); failures wait `24h`.
 
@@ -38,7 +38,7 @@ During each sweep, `fyr auto` also piggybacks an opt-outable 24h `llmleaderboard
 `fyr dream` scrubs conversations, plans, memories, feedback, bounded SIM slices, diagnostics, and hidden-coupling hints through `internal/redact`. It invokes `agy --mode plan` with zero tools to write structured ratings and global `queued` proposals.
 
 - **Knees & diagnostics:** `DreamTrajectoryDigest.KneeExceeded` (`internal/metrics/dream_digest.go`) counts sessions reaching calibrated `60%` knees (`180k`/`300k` degradation onset). `unaddressedDiagnosticSignals` (`internal/auto/diagnostics.go`) triggers `retro-lite` and injects redacted diagnostics into prompts.
-- **`session_ratings` & `background_runs` (`metrics.db` v16):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes, `halt_reason`, durations, and efficiency counts (`kickoff_bytes`, `evidence_dropped`, `drafts_invalid`, `eval_sessions_saved`, `dup_short_circuits`).
+- **`session_ratings` & `background_runs` (`metrics.db` v16):** `session_ratings` stores outcome (`1–5`), efficiency (`1–5`), plan alignment, skill action, and target skill. `background_runs` stores run outcomes (`pass`, `fail`, or `blocked` on `G9_USAGE_UNREADABLE` / `G9_POOL_UNREADABLE` / `G3_POWER` with zero workers), `halt_reason`, durations, and efficiency counts (`kickoff_bytes`, `evidence_dropped`, `drafts_invalid`, `eval_sessions_saved`, `dup_short_circuits`).
 - **Reports & proposals:** `fyr report` displays ratings and background runs; `fyr auto run` writes one daily HTML report (`0600`, `O_EXCL`). Scores `<= 3` or requested changes queue `PROPOSAL-*` rows after overlap (`>= 0.65`) and normalized `(target, file)` open-proposal deduplication.
 
 ## Dreaming worker classes and risk rubric
@@ -117,7 +117,7 @@ sequenceDiagram
 - **Commands (`on`, `off`, `status`, `prune`, `log`):** `fyr conversations on` writes `~/.config/fyr/retention.json` (`2d` archive, `14d` delete, `1h` hook interval, `25`/`25` caps). `off` disables retention locklessly, `status` shows thresholds and last run, `prune` runs one pass, and `log` tails `retention.log`.
 - **Two-stage policy & `#1` protection:** Stage 1 archives idle conversations after `archive_after` (`2d`). Stage 2 deletes archived ones after `delete_after` (`14d`, or `0`). Pruning always protects running, current, pinned, starred, `keep`/`no-prune`, and `#1` latest conversations per project.
 - **Readiness gates:** Before mutating, `prune` checks that `fyr metrics ingest` has recorded the conversation. When `fyr auto` is on, non-ephemeral projects also wait for `fyr dream` and `retro-lite` watermarks. Manual runs accept `--force` to skip readiness gates; `--from-hook` refuses `--force`.
-- **`SessionStart` Path A/B trigger:** When enabled and past `hook_interval`, `SessionStart` spawns one detached, `flock`-locked `fyr conversations prune --from-hook` child (Path A). Without loopback credentials, Path B prints a 1-line capsule notice with ready counts.
+- **`SessionStart` Path A/B trigger:** When enabled and past `hook_interval`, `SessionStart` spawns one detached, `flock`-locked `fyr conversations prune --from-hook` child (Path A). Without loopback credentials, Path B skips DB copies above `2 MiB` (fail-open, preventing `ret-rows-*` timeout leaks) and otherwise prints a 1-line capsule notice with ready counts.
 
 ## Next steps
 

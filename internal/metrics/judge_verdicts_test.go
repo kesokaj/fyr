@@ -231,12 +231,13 @@ func TestJudgePairingClassification(t *testing.T) {
 
 		// Same provider family, different model/subfamily.
 		{"gemini_neon_vs_hydrogen", "gemini-4-neon-high", "gemini-4-hydrogen-high", JudgePairingCrossSubfamily},
-		{"gemini_effort_variant", "gemini-4-neon-high", "gemini-4-neon-medium", JudgePairingCrossSubfamily},
 		{"claude_opus_vs_sonnet", "claude-opus-5-5-high", "claude-sonnet-5-5", JudgePairingCrossSubfamily},
 		{"gpt_vs_o3_same_openai", "gpt-5", "o3-mini", JudgePairingCrossSubfamily},
 
-		// Exact same normalized model.
+		// Exact same normalized model or same-subfamily thinking-effort variants.
 		{"exact_same", "gemini-4-neon-high", "gemini-4-neon-high", JudgePairingSameModel},
+		{"gemini_effort_variant", "gemini-4-neon-high", "gemini-4-neon-medium", JudgePairingSameModel},
+		{"claude_effort_variant", "claude-opus-4-6-high", "claude-opus-4-6-low", JudgePairingSameModel},
 		{"case_and_whitespace", "  Gemini-4-Neon-High ", "\tgemini-4-neon-high\n", JudgePairingSameModel},
 		{"models_prefix_normalized", "models/claude-opus-5-5-high", "claude-opus-5-5-high", JudgePairingSameModel},
 		{"custom_exact_same", "custom-model-v1", "CUSTOM-MODEL-V1", JudgePairingSameModel},
@@ -309,6 +310,15 @@ func TestJudgePairingTallyIntoWorkSummary(t *testing.T) {
 	if sum.F.JudgeCrossFamily != 2 || sum.F.JudgeCrossSubfamily != 2 || sum.F.JudgeSameModel != 1 || sum.F.JudgeUnattributed != 2 {
 		t.Fatalf("WorkSummary pairings = (cross=%d sub=%d same=%d unattr=%d), want (2, 2, 1, 2)",
 			sum.F.JudgeCrossFamily, sum.F.JudgeCrossSubfamily, sum.F.JudgeSameModel, sum.F.JudgeUnattributed)
+	}
+	if got := firstValidPairingModel("unknown", "gemini-4-neon-high"); got != "gemini-4-neon-high" {
+		t.Fatalf("firstValidPairingModel(unknown, wave) = %q, want gemini-4-neon-high", got)
+	}
+	if got := firstValidPairingModel("models/", "claude-opus-5-5-high"); got != "claude-opus-5-5-high" {
+		t.Fatalf("firstValidPairingModel(models/, wave) = %q, want claude-opus-5-5-high", got)
+	}
+	if got := firstValidPairingModel("panel:2/3", "gemini-4-hydrogen-high"); got != "panel:2/3" {
+		t.Fatalf("firstValidPairingModel(panel:2/3, wave) = %q, want panel:2/3", got)
 	}
 }
 

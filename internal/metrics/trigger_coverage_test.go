@@ -717,3 +717,32 @@ func TestTriggerCoverageDoDClosedFyrCloseAndHeadlessExclusion(t *testing.T) {
 		t.Fatalf("Projects = %+v, want 1 project with Sessions=2 (headless worker excluded)", sum.Projects)
 	}
 }
+
+func TestTriggerCoverageMultilineFrontmatterAndHeadlessBuildQuestions(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	skillDir := filepath.Join(home, ".gemini", "config", "skills", "custom-orch")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillMD := "---\nname: custom-orch\ndescription: >-\n  Coordinates parallel workers\n  via run_workflow.\n---\n# Custom\n"
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(skillMD), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	meta, ok := readInstalledSkillMeta(filepath.Join(skillDir, "SKILL.md"), "custom-orch")
+	if !ok || !meta.isSwarm {
+		t.Fatalf("multiline description readInstalledSkillMeta = (%+v, %v), want isSwarm=true", meta, ok)
+	}
+
+	// Headless worker loading an interview skill before any commit must NOT be exempt from BuildTimeQuestions.
+	var tc TriggerCoverage
+	worker := sess{ID: "w1", Vendor: "agy", Agent: "builder"}
+	steps := []stp{
+		{Ext: "1", TS: 100, Kind: "tool", Tool: "Read", Skill: "fyr-feature"},
+		{Ext: "2", TS: 200, Kind: "tool", Tool: "agy:ask_question"},
+	}
+	countSessionBuildQuestions(&tc, worker, steps, 0, map[string]bool{}, map[string]bool{"fyr-feature": true})
+	if tc.BuildTimeQuestions != 1 {
+		t.Fatalf("headless worker BuildTimeQuestions = %d, want 1", tc.BuildTimeQuestions)
+	}
+}

@@ -387,6 +387,8 @@ func gcAdoptEval(ctx context.Context, s *gcAdoptState) {
 			}
 		}
 	}
+	gcAdoptSandboxRuns(ctx, s)
+	gcAdoptLegacyDevEvalHomes(ctx, s)
 }
 
 func (s *gcAdoptState) gcLstatNonSymlinkEntry(p string) os.FileInfo {

@@ -2581,5 +2581,48 @@ esac`)
 			fyrCase:    `  gate) printf '{"ok":false,"findings":[{"check":"lease","path":"PRD.md","detail":"outside lease"},{"check":"judge-panel","detail":"panel split 1-1-1"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
 			wantStatus: "ESCALATE", wantHaltCode: "LEASE_VIOLATION", wantWorker: "gemini-4-neon-high", wantJudge: "panel:2/3",
 		})
+		runPhaseHaltCase(t, phaseHaltCase{
+			name: "untrusted judge-panel detail starting with trusted prefix preserves JUDGE_PANEL_ESCALATE and records telemetry",
+			args: map[string]any{"cross_family": true, "judge_panel": true, "caller_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase:    `  gate) printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"invalid branch ref from builder: quoted untrusted prose"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "JUDGE_PANEL_ESCALATE", wantWorker: "gemini-4-neon-high", wantJudge: "panel:2/3",
+		})
+	})
+
+	t.Run("cross_family false suppresses panel judge_model and per-slice worker_model overrides workflow default", func(t *testing.T) {
+		t.Parallel()
+		workDir, binDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "cf-false.json")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) cat > "`+recPath+`"; printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-cf", "phase_name": "Wave 4", "exec_cli": true,
+			"cross_family": false, "judge_panel": true, "worker_model": "gemini-4-neon-high",
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+				"worker_model": "claude-opus-5-5-high",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+		})
+		row := readRecordedPhaseRow(t, recPath)
+		if res.Output["judge_model"] != "" || row["judge_model"] != "" {
+			t.Fatalf("cross_family=false must not fabricate panel judge_model: out=%v row=%v", res.Output["judge_model"], row["judge_model"])
+		}
+		if res.Output["worker_model"] != "claude-opus-5-5-high" || row["worker_model"] != "claude-opus-5-5-high" {
+			t.Fatalf("per-slice worker_model must override workflow default: out=%v row=%v", res.Output["worker_model"], row["worker_model"])
+		}
 	})
 }

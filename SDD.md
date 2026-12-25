@@ -1,7 +1,7 @@
 # SDD — fyr
 
 How the harness parts fit together: session content, the `fyr` binary, local stores, and isolation boundaries.
-Status: current · Last updated: 2026-12-22 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
+Status: current · Last updated: 2026-12-25 · Requirements: [PRD.md](PRD.md) · Technical design: [TDD.md](TDD.md)
 
 <!-- Present-tense architecture readable in minutes. Detailed surface contracts live in SPEC-* (`fyr record get <ID>`), and rationale lives in ADR-* (`fyr record list --kind adr`). 24 active M# components across M1–M29 map PRD requirements to TDD sections (ADR-550). -->
 
@@ -111,7 +111,7 @@ flowchart TB
 | ID | Component | Responsibility | Satisfies |
 |---|---|---|---|
 | M1 | `context/`, `rules/` | Global context and always-on rules deployed inside Antigravity's rules budget. | R0, R1, R2, R3, R7 |
-| M2 | `skills/`, `commands/` | 36 embedded Agent Skills (`SKILL.md` + `references/`) and empty `commands/` drop-in dir. | R2, R5, R7 |
+| M2 | `skills/`, `commands/` | 37 embedded Agent Skills (`SKILL.md` + `references/`) and empty `commands/` drop-in dir. | R2, R5, R7 |
 | M3 | `agents/` | Seven native subagents (`builder`, `reviewer`, `security`, `verifier`, `explorer`, `documentation`, `dreamer`). | R1, R5, R7 |
 | M4 | `embed.go` | Embeds `context/`, `skills/`, `agents/`, `commands/`, `rules/`, and `workflows/` in the binary. | R8, R9 |
 | M5 | `cmd/fyr` | Dispatches 38 CLI commands with `--json`, help text, real-home guards, updates, and hook wiring. | R0, R4, R6, R8, R9, R10 |

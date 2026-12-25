@@ -693,4 +693,98 @@ func TestGCSweepSandboxAndLegacyDevEval(t *testing.T) {
 			t.Fatalf("unlabeled direct subdir under dev/fyr-eval was deleted: %v", err)
 		}
 	})
+
+	t.Run("ignores healthy .gemini .local .cache dirs in modern dev/fyr-eval and adopts legacy sandbox/dev-eval", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		devDir := filepath.Join(home, harness.StateDir, "dev")
+
+		// Healthy modern dev/fyr-eval home containing .config/fyr/eval, .gemini, .local, .cache.
+		modernEval := filepath.Join(devDir, "fyr-eval")
+		modernRun := filepath.Join(modernEval, harness.StateDir, "eval", "fyr", "2026-12-20-100000")
+		gcTestWriteFile(t, filepath.Join(modernRun, "log.txt"), "ok", freshTS)
+		gcTestWriteDirMarker(t, modernRun, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "eval-run", CreatedAt: freshTS.Format(time.RFC3339), TTL: TTLEval,
+		}, freshTS)
+		gcTestWriteFile(t, filepath.Join(modernEval, ".gemini", "config", "rules", "AGENTS.md"), "rules", oldTS)
+		gcTestWriteFile(t, filepath.Join(modernEval, ".local", "bin", "fyr"), "bin", oldTS)
+		gcTestWriteFile(t, filepath.Join(modernEval, ".cache", "go-build", "x"), "cache", oldTS)
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, DryRun: true, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if rep.UnlabeledBytes != 0 || len(rep.Unlabeled) != 0 {
+			t.Fatalf("healthy modern dev/fyr-eval reported unlabeled = (%d, %+v), want 0", rep.UnlabeledBytes, rep.Unlabeled)
+		}
+
+		// Legacy sandbox stamp run and legacy dev/fyr-eval-legacy (no .config/fyr/eval) are adoptable by gcAdoptEval.
+		legacySB := filepath.Join(home, harness.StateDir, "sandbox", "old-proj", "2026-11-01-000000")
+		gcTestWriteFile(t, filepath.Join(legacySB, "w1", "out.log"), strings.Repeat("s", 40), oldTS)
+		gcTestMkDirAge(t, filepath.Join(legacySB, "w1"), oldTS)
+		gcTestMkDirAge(t, legacySB, oldTS)
+		nonStampSB := filepath.Join(home, harness.StateDir, "sandbox", "old-proj", "custom-keep")
+		gcTestWriteFile(t, filepath.Join(nonStampSB, "note.txt"), "keep", oldTS)
+		legacyDev := filepath.Join(devDir, "fyr-eval-legacy")
+		gcTestWriteFile(t, filepath.Join(legacyDev, "trial.log"), strings.Repeat("e", 30), oldTS)
+		gcTestMkDirAge(t, legacyDev, oldTS)
+
+		adoptRep, err := Adopt(context.Background(), AdoptOptions{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if adoptRep.AdoptedDirs != 2 {
+			t.Fatalf("Adopt = %+v, want AdoptedDirs=2 (legacy sandbox stamp + legacy dev/fyr-eval)", adoptRep)
+		}
+		if _, err := ReadDirMarker(legacySB); err != nil {
+			t.Fatalf("legacy sandbox run not adopted: %v", err)
+		}
+		if _, err := ReadDirMarker(legacyDev); err != nil {
+			t.Fatalf("legacy dev/fyr-eval not adopted: %v", err)
+		}
+		if _, err := os.Lstat(DirMarkerPath(nonStampSB)); !os.IsNotExist(err) {
+			t.Fatalf("non-stamp sandbox dir was wrongly adopted: err=%v", err)
+		}
+		if _, err := os.Lstat(DirMarkerPath(modernEval)); !os.IsNotExist(err) {
+			t.Fatalf("modern dev/fyr-eval home was wrongly adopted: err=%v", err)
+		}
+
+		// Symlinked .config inside a legacy dev/fyr-eval* home must fail closed (not adopted, error recorded).
+		symDev := filepath.Join(devDir, "fyr-eval-symcfg")
+		if err := os.MkdirAll(symDev, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), filepath.Join(symDev, ".config")); err != nil {
+			t.Fatal(err)
+		}
+		symAdopt, err := Adopt(context.Background(), AdoptOptions{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(symAdopt.Errors) == 0 {
+			t.Fatalf("expected error on symlinked .config inside %s, got %+v", symDev, symAdopt)
+		}
+		if _, err := os.Lstat(DirMarkerPath(symDev)); !os.IsNotExist(err) {
+			t.Fatalf("symlinked .config legacy dev dir was wrongly adopted: err=%v", err)
+		}
+
+		// End-to-end Adopt -> Run must sweep both adopted legacy sandbox run and adopted legacy dev/fyr-eval dir.
+		sweepRep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if sweepRep.DeletedDirs != 2 {
+			t.Fatalf("post-adopt Run = %+v, want DeletedDirs=2", sweepRep)
+		}
+		for _, gone := range []string{legacySB, legacyDev} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Fatalf("adopted dir %s was not swept by Run: err=%v", gone, err)
+			}
+		}
+		for _, kept := range []string{nonStampSB, modernEval, symDev} {
+			if _, err := os.Lstat(kept); err != nil {
+				t.Fatalf("non-adopted dir %s was unexpectedly removed: %v", kept, err)
+			}
+		}
+	})
 }

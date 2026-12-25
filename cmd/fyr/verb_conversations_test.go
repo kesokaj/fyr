@@ -676,8 +676,11 @@ func TestSessionStartRetentionSizeGuard(t *testing.T) {
 		seedPaddedLocalSummaryDB(t, home, repo, now, (2<<20)+(128<<10))
 		dbPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
 		fi, err := os.Stat(dbPath)
-		if err != nil || fi.Size() <= 2<<20 {
-			t.Fatalf("fixture db size = %d (err=%v), want > 2 MiB", fi.Size(), err)
+		if err != nil {
+			t.Fatalf("stat fixture db: %v", err)
+		}
+		if fi.Size() <= 2<<20 {
+			t.Fatalf("fixture db size = %d, want > 2 MiB", fi.Size())
 		}
 
 		notice := sessionStartRetention(t.Context(), home, now)

@@ -845,6 +845,8 @@ async def _run_slice(s, cfg):
             if raw_branch is not None and str(raw_branch).strip():
                 cand = str(raw_branch).strip()
                 if not isinstance(raw_branch, str) or not _is_valid_branch_ref(cand, s["branch"]):
+                    if isinstance(cfg.get("slice_halts"), dict):
+                        cfg["slice_halts"][s["id"]] = "INVALID_BRANCH"
                     return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"invalid branch ref from builder: {raw_branch!r}")
                 branch = cand
             raw_commit, tool_calls = str(b_res.get("commit") or "").strip(), b_res.get("tool_calls", 0)
@@ -980,8 +982,9 @@ else:
     overall_status = "PASS" if (not escalations and len(ok_slices) == len(slices)) else "ESCALATE"
     for r in slice_results:
         log(f"[{r['slice_id']}] status={r['status']} rounds={r['rounds']} branch={r['branch']}")
-    inv_branch = any(str(e.get("reason", "")).startswith("invalid branch ref from builder") for e in escalations)
-    halt_code = _wf.classify_phase_halt_code(escalations[0].get("reason", ""), cfg["slice_halts"].get(escalations[0].get("slice_id", ""), "")) if (overall_status != "PASS" and escalations) else ""
+    inv_branch = any(cfg["slice_halts"].get(e.get("slice_id", "")) == "INVALID_BRANCH" for e in escalations)
+    esc0 = escalations[0] if (overall_status != "PASS" and escalations) else None
+    halt_code = (cfg["slice_halts"].get(esc0.get("slice_id", ""), "") or _wf.classify_phase_halt_code(esc0.get("reason", ""))) if esc0 else ""
     obs_j, obs_w = [cfg["obs_judge"][s["id"]] for s in slices if s["id"] in cfg["obs_judge"]], [cfg["obs_worker"][s["id"]] for s in slices if s["id"] in cfg["obs_worker"]]
     wm, jm = _wf.resolve_phase_runtime_models(cfg, slices, obs_j, obs_w, allow_pick=cfg["exec_cli"] and cfg["cross_family"] and not inv_branch)
     if not inv_branch:

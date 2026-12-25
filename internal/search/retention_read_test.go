@@ -457,13 +457,13 @@ func TestListLocalRetentionRowsCtxCancelCleansTempDir(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		origCopy := copyFile
+		cleaned := make(chan struct{})
 		var walCopied bool
 		var reapedWhileBlocked bool
-		copyFile = func(from, to string) error {
+		mockCopy := func(from, to string) error {
 			if strings.HasSuffix(from, "-wal") {
 				walCopied = true
-				return origCopy(from, to)
+				return copyFileImpl(from, to)
 			}
 			tmpDir := filepath.Dir(to)
 			if _, err := os.Stat(tmpDir); err != nil {
@@ -471,27 +471,24 @@ func TestListLocalRetentionRowsCtxCancelCleansTempDir(t *testing.T) {
 			}
 			// Simulate hook deadline canceling ctx while copy is still in flight.
 			cancel()
-			deadline := time.Now().Add(500 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				if _, err := os.Stat(tmpDir); os.IsNotExist(err) {
-					reapedWhileBlocked = true
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
+			select {
+			case <-cleaned:
+				_, err := os.Stat(tmpDir)
+				reapedWhileBlocked = os.IsNotExist(err)
+			case <-time.After(time.Second):
 			}
 			return nil
 		}
-		t.Cleanup(func() { copyFile = origCopy })
 
-		got, err := ListLocalRetentionRowsCtx(ctx, home)
+		got, err := listLocalRetentionRowsWithDeps(ctx, home, mockCopy, func() { close(cleaned) })
 		if err != nil || got != nil {
-			t.Fatalf("ListLocalRetentionRowsCtx = (%+v, %v), want (nil, nil)", got, err)
+			t.Fatalf("listLocalRetentionRowsWithDeps = (%+v, %v), want (nil, nil)", got, err)
 		}
 		if !reapedWhileBlocked {
 			t.Errorf("ret-rows-* dir was not cleaned up on ctx cancellation while copy was blocked")
 		}
 		if walCopied {
-			t.Errorf("copyFile proceeded to -wal after ctx was canceled")
+			t.Errorf("copyFn proceeded to -wal after ctx was canceled")
 		}
 		if dirs := retentionCountTempDirs(t, conf, "ret-rows-"); len(dirs) != 0 {
 			t.Fatalf("leaked ret-rows-* dirs after return: %v", dirs)
@@ -517,14 +514,13 @@ func TestListLocalRetentionRowsCtxCancelCleansTempDir(t *testing.T) {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		err := withAgyTempCtx(ctx, home, "ret-rows-", func(_, tmp string) error {
+		cleaned := make(chan struct{})
+		err := withAgyTempCtxHook(ctx, home, "ret-rows-", func() { close(cleaned) }, func(_, tmp string) error {
 			cancel()
-			deadline := time.Now().Add(500 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				if _, err := os.Stat(tmp); os.IsNotExist(err) {
-					break
-				}
-				time.Sleep(10 * time.Millisecond)
+			select {
+			case <-cleaned:
+			case <-time.After(time.Second):
+				t.Errorf("cancel cleanup hook did not fire")
 			}
 			// Recreate tmp after cancel cleanup to verify defer performs a final sweep.
 			if err := os.MkdirAll(tmp, 0o700); err != nil {
@@ -533,7 +529,7 @@ func TestListLocalRetentionRowsCtxCancelCleansTempDir(t *testing.T) {
 			return os.WriteFile(filepath.Join(tmp, "late.db"), []byte("x"), 0o600)
 		})
 		if err != nil {
-			t.Fatalf("withAgyTempCtx: %v", err)
+			t.Fatalf("withAgyTempCtxHook: %v", err)
 		}
 		if dirs := retentionCountTempDirs(t, conf, "ret-rows-"); len(dirs) != 0 {
 			t.Fatalf("final sweep left ret-rows-* dirs: %v", dirs)

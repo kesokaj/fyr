@@ -26,12 +26,13 @@ const (
 	DefaultGraceWindow  = "15m"
 	DefaultKeepEvalRuns = 3
 
-	TTLSandbox     = "24h"
-	TTLRelease     = "24h"
-	TTLDraft       = "7d"
-	TTLEval        = "7d"
-	TTLPrepareSelf = "1h"
-	TTLTmp         = "1h"
+	TTLSandbox       = "24h"
+	TTLWorkerSandbox = "168h"
+	TTLRelease       = "24h"
+	TTLDraft         = "7d"
+	TTLEval          = "7d"
+	TTLPrepareSelf   = "1h"
+	TTLTmp           = "1h"
 
 	EnvNoAutoGC    = "FYR_NO_AUTO_GC"
 	KillSwitchFile = "no-gc"

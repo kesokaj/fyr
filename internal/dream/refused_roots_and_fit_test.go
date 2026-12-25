@@ -412,3 +412,47 @@ func TestRefusedAndGhostTargetsSkippedCleanly(t *testing.T) {
 		t.Fatalf("targets() skips = %+v, want %+v", skips, wantSkips)
 	}
 }
+
+func TestIsRefusedWorkspaceSymlinkedHomeAndCaseVariants(t *testing.T) {
+	t.Parallel()
+	physBase := t.TempDir()
+	physHome := filepath.Join(physBase, "real-home")
+	linkHome := filepath.Join(physBase, "link-home")
+	physDesktop := filepath.Join(physHome, "Desktop", "proj")
+	physAltDownloads := filepath.Join(physBase, "ext-vol", "downloads-target")
+	if err := os.MkdirAll(physDesktop, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(physAltDownloads, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physAltDownloads, filepath.Join(physHome, "Downloads")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(physHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{"literal_tilde", "~", true},
+		{"tilde_lowercase_desktop", "~/desktop/sub", true},
+		{"tilde_lowercase_downloads", "~/downloads/file", true},
+		{"physical_home_via_symlinked_home", physHome, true},
+		{"physical_desktop_via_symlinked_home", physDesktop, true},
+		{"case_variant_desktop_under_home", filepath.Join(linkHome, "desktop", "proj"), true},
+		{"case_variant_downloads_under_home", filepath.Join(linkHome, "DOWNLOADS", "pkg"), true},
+		{"symlinked_downloads_physical_target", filepath.Join(physAltDownloads, "sub"), true},
+		{"sibling_workspace_allowed", filepath.Join(physHome, "workspace", "app"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := IsRefusedWorkspace(tc.raw, linkHome); got != tc.want {
+				t.Errorf("IsRefusedWorkspace(%q, %q) = %v, want %v", tc.raw, linkHome, got, tc.want)
+			}
+		})
+	}
+}

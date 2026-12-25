@@ -86,7 +86,7 @@ func TestToolStderrExcerptOnFailure(t *testing.T) {
 	if err := os.WriteFile(failScript, []byte("#!/bin/sh\necho 'auth error: token expired' >&2\necho 'second detail line' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err := tool(5*time.Second, dir, nil, failScript)
+	_, err := tool(5*time.Second, dir, nil, "/bin/sh", failScript)
 	if err == nil {
 		t.Fatal("expected error from failing script")
 	}
@@ -102,7 +102,7 @@ func TestToolStderrExcerptOnFailure(t *testing.T) {
 	if err := os.WriteFile(quietFail, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = tool(5*time.Second, dir, nil, quietFail)
+	_, err = tool(5*time.Second, dir, nil, "/bin/sh", quietFail)
 	if err == nil || strings.Contains(err.Error(), "stderr:") {
 		t.Fatalf("quiet failure error = %v, want non-nil without stderr tag", err)
 	}
@@ -111,7 +111,7 @@ func TestToolStderrExcerptOnFailure(t *testing.T) {
 	if err := os.WriteFile(noisyFail, []byte("#!/bin/sh\nhead -c 16384 /dev/zero | tr '\\0' 'E' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, err = tool(5*time.Second, dir, nil, noisyFail)
+	_, err = tool(5*time.Second, dir, nil, "/bin/sh", noisyFail)
 	if err == nil || !strings.Contains(err.Error(), "stderr:") || len(err.Error()) > 512 {
 		t.Fatalf("noisy failure error len=%d err=%v, want bounded stderr excerpt", len(err.Error()), err)
 	}
@@ -120,10 +120,23 @@ func TestToolStderrExcerptOnFailure(t *testing.T) {
 	if err := os.WriteFile(okWithStderr, []byte("#!/bin/sh\necho 'non-fatal warning' >&2\nprintf 'hello\\n'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	got, err := tool(5*time.Second, dir, nil, okWithStderr)
+	got, err := tool(5*time.Second, dir, nil, "/bin/sh", okWithStderr)
 	if err != nil || got != "hello\n" {
 		t.Fatalf("ok script = (%q, %v), want (\"hello\\n\", nil)", got, err)
 	}
+	t.Run("redacts_synthetic_token_straddling_excerpt_boundary", func(t *testing.T) {
+		t.Parallel()
+		// Assemble a synthetic token at runtime across the 240-rune truncation boundary.
+		tok := strings.Join([]string{"gh" + "p_", strings.Repeat("Z", 36)}, "")
+		raw := strings.Repeat("a", toolStderrExcerpt-10) + tok + " trailing"
+		got := stderrExcerpt(raw)
+		if strings.Contains(got, "gh"+"p_") || strings.Contains(got, strings.Repeat("Z", 12)) {
+			t.Fatalf("stderrExcerpt leaked synthetic token prefix across truncation boundary: %q", got)
+		}
+		if len([]rune(got)) > toolStderrExcerpt+len("...") {
+			t.Fatalf("stderrExcerpt length = %d runes, want <= %d", len([]rune(got)), toolStderrExcerpt+len("..."))
+		}
+	})
 }
 
 func TestMachineUsageAgyFallbackAndHomeIsolation(t *testing.T) {
@@ -156,7 +169,7 @@ func TestMachineUsageAgyFallbackAndHomeIsolation(t *testing.T) {
 		t.Fatalf("ParseUsage(machine.Usage) = (%+v, %v)", pools, err)
 	}
 
-	// Non-executable ~/.local/bin/agy must be skipped (and failure stderr propagated when fallback is missing or failing).
+	// Failing ~/.local/bin/agy must propagate its stderr excerpt in the returned error.
 	if err := os.WriteFile(agyPath, []byte("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}

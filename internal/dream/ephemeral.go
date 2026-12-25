@@ -3,6 +3,7 @@ package dream
 import (
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/kesokaj/fyr/internal/search"
@@ -43,10 +44,10 @@ func cleanSlashPath(p string) string {
 }
 
 func isRefusedSystemRoot(clean string, homes []string) bool {
-	if clean == "/" || clean == "/tmp" || clean == "/private/tmp" {
+	if clean == "/" || clean == "/tmp" || clean == "/private/tmp" || clean == "~" {
 		return true
 	}
-	if isUnderDir(clean, "~/Desktop") || isUnderDir(clean, "~/Downloads") {
+	if isUnderRefusedHomeChild(clean, "~") {
 		return true
 	}
 	for _, h := range homes {
@@ -70,13 +71,49 @@ func matchesRefusedHomePath(clean, rawHome string) bool {
 	if ch == "" {
 		return false
 	}
+	if matchesRefusedHomeRoot(clean, ch) {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(filepath.FromSlash(ch)); err == nil {
+		if rch := cleanHomeRoot(resolved); rch != "" && rch != ch && matchesRefusedHomeRoot(clean, rch) {
+			return true
+		}
+	}
+	return matchesResolvedRefusedHomeChild(clean, ch)
+}
+
+func matchesRefusedHomeRoot(clean, ch string) bool {
 	if clean == ch {
 		return true
 	}
 	if ch == "/" {
 		return false
 	}
-	return isUnderDir(clean, ch+"/Desktop") || isUnderDir(clean, ch+"/Downloads")
+	return isUnderRefusedHomeChild(clean, ch)
+}
+
+func matchesResolvedRefusedHomeChild(clean, ch string) bool {
+	if ch == "/" {
+		return false
+	}
+	for _, child := range []string{"Desktop", "Downloads"} {
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(filepath.FromSlash(ch), child)); err == nil {
+			if rc := cleanHomeRoot(resolved); rc != "" && rc != "/" && isUnderDir(clean, rc) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isUnderRefusedHomeChild(clean, homeRoot string) bool {
+	prefix := homeRoot + "/"
+	if !strings.HasPrefix(clean, prefix) {
+		return false
+	}
+	rest := clean[len(prefix):]
+	seg, _, _ := strings.Cut(rest, "/")
+	return strings.EqualFold(seg, "Desktop") || strings.EqualFold(seg, "Downloads")
 }
 
 func isUnderDir(clean, dir string) bool {

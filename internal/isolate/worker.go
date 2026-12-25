@@ -170,7 +170,7 @@ func (b *sandboxGCBox) Make() bool {
 		Mode:      gc.ModeDir,
 		Producer:  "sandbox",
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
-		TTL:       "168h",
+		TTL:       gc.TTLWorkerSandbox,
 		OwnerPID:  os.Getpid(),
 	})
 	return true

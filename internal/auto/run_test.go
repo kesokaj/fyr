@@ -1115,4 +1115,41 @@ func TestAutoG9UnreadableShortCircuitsSelectModelTaskAndRecordsBlocked(t *testin
 			t.Errorf("G3 row = (outcome=%q halt=%q), want (blocked, G3_POWER)", rows[0].Outcome, rows[0].HaltReason)
 		}
 	})
+
+	t.Run("task_nil_unreadable_usage_consistent_across_1_and_2_projects", func(t *testing.T) {
+		t.Parallel()
+		for _, numProjects := range []int{1, 2} {
+			home := t.TempDir()
+			writeConfig(t, home, validConfig)
+			env := &fakeEnv{usageErr: errors.New("agy: exit status 1 (stderr: auth expired)")}
+			o := runOpts(home, &bytes.Buffer{})
+			o.Env = env
+			r := &run{
+				o:            o,
+				env:          env,
+				say:          func(string) {},
+				selectTaskFn: func(string, *Project, []Finding) (*Task, string) { return nil, "no model task due" },
+			}
+			for i := 0; i < numProjects; i++ {
+				var p Project
+				_ = r.health(t.TempDir(), &p, projectRead{})
+			}
+			if r.haltReason != "G9_USAGE_UNREADABLE" {
+				t.Errorf("numProjects=%d haltReason = %q, want G9_USAGE_UNREADABLE", numProjects, r.haltReason)
+			}
+			r.recordSweepRun(runAt, false, func(string) {})
+			s, err := metrics.Open(metrics.Path(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+			s.Close()
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("numProjects=%d QueryBackgroundRuns = (%+v, %v)", numProjects, rows, err)
+			}
+			if rows[0].Outcome != "blocked" || rows[0].HaltReason != "G9_USAGE_UNREADABLE" {
+				t.Errorf("numProjects=%d row = (outcome=%q halt=%q), want (blocked, G9_USAGE_UNREADABLE)", numProjects, rows[0].Outcome, rows[0].HaltReason)
+			}
+		}
+	})
 }

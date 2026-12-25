@@ -289,6 +289,10 @@ var pairingFamilyKeywords = []struct {
 	{"xai", []string{"grok"}},
 }
 
+var pairingEffortSuffixes = []string{
+	"-xhigh", "-high", "-medium", "-low", "-minimal", "-none", "-max",
+}
+
 // ClassifyJudgePairing classifies the model diversity between workerModel and
 // judgeModel into "cross_family", "cross_subfamily", "same_model", or "unknown".
 func ClassifyJudgePairing(workerModel, judgeModel string) string {
@@ -297,7 +301,7 @@ func ClassifyJudgePairing(workerModel, judgeModel string) string {
 	if w == "" || j == "" {
 		return JudgePairingUnknown
 	}
-	if w == j {
+	if w == j || pairingBaseModel(w) == pairingBaseModel(j) {
 		return JudgePairingSameModel
 	}
 	wf := pairingModelFamily(w)
@@ -309,6 +313,15 @@ func ClassifyJudgePairing(workerModel, judgeModel string) string {
 		return JudgePairingCrossFamily
 	}
 	return JudgePairingCrossSubfamily
+}
+
+func pairingBaseModel(norm string) string {
+	for _, suf := range pairingEffortSuffixes {
+		if strings.HasSuffix(norm, suf) && len(norm) > len(suf) {
+			return norm[:len(norm)-len(suf)]
+		}
+	}
+	return norm
 }
 
 func normalizePairingModel(raw string) string {
