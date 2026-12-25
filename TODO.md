@@ -8,14 +8,13 @@
 
 ## Now
 
-Wave 3 — P1/P2 Telemetry, Judge Diversity & Ghost Registry (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`, Phases 3A, 3B, 3C via `/fyr-swarm` `workflows/phase_loop.py`):
-- [ ] Phase 3A — Fix skill telemetry, `swarm_skill_loads`, diagnostic deltas & `TopBashVerbs` (`internal/metrics/trigger_coverage.go`, `internal/metrics/trigger_coverage_test.go`, `internal/metrics/diagnostics.go`, `internal/metrics/diagnostics_test.go`, `internal/metrics/show/show_waves.go`, `internal/metrics/show/show_columns.go`)
-- [ ] Phase 3B — Headless worker lineage, `commit | ambiguous` DoD attribution & `AgentRoles` join (`internal/metrics/ingest/agy.go`, `internal/metrics/ingest/agy_conversation.go`, `internal/metrics/events_join.go`, `internal/metrics/show/show_add.go`, `internal/metrics/show/show_cohorts.go`, `internal/metrics/agy_test.go`)
-- [ ] Phase 3C — Judge pairing diversity & ghost project pruning (`internal/metrics/judge_verdicts.go`, `internal/metrics/judge_verdicts_test.go`, `internal/metrics/report/report_sections.go`, `internal/dream/ephemeral.go`, `internal/dream/targets.go`, `internal/dream/refused_roots_and_fit_test.go`)
+Wave 4 — Phase 4: Docs parity, full verify, multi-lens review & plan close (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`):
+- [ ] Sync `docs/cli-reference.md`, `features/dream-and-auto.md`, `SDD.md`, `TDD.md`, and `SPEC-fyr-gc` / `SPEC-fyr-metrics` (if any interface/surface changed) and confirm `fyr check` exits `0`
+- [ ] Run full `fyr verify` (`gofmt`, `go vet ./...`, `go test -race -timeout 30m ./...`, `fyr check`) and bundled `workflows/review_parallel.py` (`--code --docs --security`) over `v11.14.2..HEAD`; fix any high/medium findings and re-verify
+- [ ] Close plan record, clear `TODO.md` `## Now`, run `fyr record sync-todo`, commit, push, and store closing handoff
+- [ ] Checkpoint — verify: `fyr verify` (`verify: PASS` on pushed `main`)
 
 ## Next
-
-- Wave 4 (Phase 4): docs/spec parity, full `fyr verify`, multi-lens `review_parallel.py`, and plan close (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`)
 
 ## Backlog
 
