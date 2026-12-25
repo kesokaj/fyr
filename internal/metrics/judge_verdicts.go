@@ -266,3 +266,86 @@ func judgeVerdictsWhere(project string, since, now time.Time) (string, []any) {
 	}
 	return strings.Join(conds, ` AND `), args
 }
+
+// Judge pairing diversity classifications returned by ClassifyJudgePairing.
+const (
+	JudgePairingCrossFamily    = "cross_family"
+	JudgePairingCrossSubfamily = "cross_subfamily"
+	JudgePairingSameModel      = "same_model"
+	JudgePairingUnknown        = "unknown"
+)
+
+var pairingFamilyKeywords = []struct {
+	family   string
+	keywords []string
+}{
+	{"gemini", []string{"gemini"}},
+	{"anthropic", []string{"claude", "anthropic", "opus", "sonnet", "haiku"}},
+	{"openai", []string{"gpt", "openai"}},
+	{"deepseek", []string{"deepseek"}},
+	{"mistral", []string{"mistral", "codestral", "mixtral"}},
+	{"meta", []string{"llama"}},
+	{"qwen", []string{"qwen"}},
+	{"xai", []string{"grok"}},
+}
+
+// ClassifyJudgePairing classifies the model diversity between workerModel and
+// judgeModel into "cross_family", "cross_subfamily", "same_model", or "unknown".
+func ClassifyJudgePairing(workerModel, judgeModel string) string {
+	w := normalizePairingModel(workerModel)
+	j := normalizePairingModel(judgeModel)
+	if w == "" || j == "" {
+		return JudgePairingUnknown
+	}
+	if w == j {
+		return JudgePairingSameModel
+	}
+	wf := pairingModelFamily(w)
+	jf := pairingModelFamily(j)
+	if wf == "" || jf == "" {
+		return JudgePairingUnknown
+	}
+	if wf != jf {
+		return JudgePairingCrossFamily
+	}
+	return JudgePairingCrossSubfamily
+}
+
+func normalizePairingModel(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.TrimPrefix(s, "models/")
+	if s == "" || s == "unknown" || strings.HasPrefix(s, "panel:") {
+		return ""
+	}
+	return s
+}
+
+func pairingModelFamily(norm string) string {
+	for _, entry := range pairingFamilyKeywords {
+		if containsAnyKeyword(norm, entry.keywords) {
+			return entry.family
+		}
+	}
+	if isOpenAIReasoningModel(norm) {
+		return "openai"
+	}
+	return ""
+}
+
+func containsAnyKeyword(s string, keywords []string) bool {
+	for _, kw := range keywords {
+		if strings.Contains(s, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isOpenAIReasoningModel(norm string) bool {
+	for _, p := range []string{"o1", "o3", "o4"} {
+		if norm == p || strings.HasPrefix(norm, p+"-") || strings.HasPrefix(norm, p+".") {
+			return true
+		}
+	}
+	return false
+}

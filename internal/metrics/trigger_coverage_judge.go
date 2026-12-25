@@ -10,6 +10,7 @@ import (
 
 type waveJudgeEntry struct {
 	proj, stamp, rawStamp, worker, verdict string
+	workerModel, judgeModel                string
 	matched, fallbackCounted               bool
 }
 
@@ -28,6 +29,7 @@ func buildWaveJudgeEntries(waves []waveRow) []waveJudgeEntry {
 		out = append(out, waveJudgeEntry{
 			proj: proj, stamp: strings.TrimSpace(w.Stamp), rawStamp: raw,
 			worker: strings.TrimSpace(w.Worker), verdict: jv,
+			workerModel: strings.TrimSpace(w.Model), judgeModel: strings.TrimSpace(w.JudgeModel),
 			fallbackCounted: sameModelFamily(w.Model, w.JudgeModel),
 		})
 	}
@@ -71,31 +73,35 @@ func waveTargetMatches(target string, e waveJudgeEntry) bool {
 func (s *Store) populateJudgeVerdictsHealth(sum *Summary, o ShowOptions, waves []waveRow, since, now time.Time) error {
 	sum.Health.JudgePassed, sum.Health.JudgeFailed, sum.Health.JudgeFallback =
 		sum.F.JudgePassed, sum.F.JudgeFailed, sum.F.JudgeFallback
+	entries := buildWaveJudgeEntries(waves)
 	if o.Label != "" {
+		tallyUnmatchedWavePairings(&sum.F, entries)
 		return nil
 	}
 	rows, err := s.JudgeVerdicts(o.Project, since, now)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
+			tallyUnmatchedWavePairings(&sum.F, entries)
 			return nil
 		}
 		return err
 	}
-	entries := buildWaveJudgeEntries(waves)
 	for _, r := range rows {
 		applyJudgeVerdictRow(sum, entries, r)
 	}
+	tallyUnmatchedWavePairings(&sum.F, entries)
 	return nil
 }
 
 func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdictRow) {
-	if r.RowKind == "panel_seat" {
+	if strings.EqualFold(strings.TrimSpace(r.RowKind), "panel_seat") {
 		return
 	}
 	v := show.NormJudgeVerdict(r.Verdict)
 	isFallback := strings.TrimSpace(r.FallbackReason) != ""
 	if idx := matchWaveJudgeEntry(entries, r, v); idx >= 0 {
 		entries[idx].matched = true
+		tallyJudgePairing(&sum.F, firstNonEmptyString(r.WorkerModel, entries[idx].workerModel), firstNonEmptyString(r.Model, entries[idx].judgeModel))
 		if isFallback && !entries[idx].fallbackCounted {
 			entries[idx].fallbackCounted = true
 			sum.Health.JudgeFallback++
@@ -103,6 +109,7 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 		}
 		return
 	}
+	tallyJudgePairing(&sum.F, r.WorkerModel, r.Model)
 	switch v {
 	case "PASS":
 		sum.Health.JudgePassed++
@@ -117,4 +124,32 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 		sum.Health.JudgeFallback++
 		sum.F.JudgeFallback++
 	}
+}
+
+func tallyUnmatchedWavePairings(ws *WorkSummary, entries []waveJudgeEntry) {
+	for _, e := range entries {
+		if !e.matched {
+			tallyJudgePairing(ws, e.workerModel, e.judgeModel)
+		}
+	}
+}
+
+func tallyJudgePairing(ws *WorkSummary, workerModel, judgeModel string) {
+	switch ClassifyJudgePairing(workerModel, judgeModel) {
+	case JudgePairingCrossFamily:
+		ws.JudgeCrossFamily++
+	case JudgePairingCrossSubfamily:
+		ws.JudgeCrossSubfamily++
+	case JudgePairingSameModel:
+		ws.JudgeSameModel++
+	default:
+		ws.JudgeUnattributed++
+	}
+}
+
+func firstNonEmptyString(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
 }

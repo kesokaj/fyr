@@ -259,15 +259,19 @@ type AgentRoleMetrics struct {
 }
 
 type WorkSummary struct {
-	Waves           int `json:"waves"`
-	Workers         int `json:"workers"`
-	Passed          int `json:"passed"`
-	Failed          int `json:"failed"`
-	BaseCheckPassed int `json:"base_check_passed"`
-	BaseCheckFailed int `json:"base_check_failed"`
-	JudgePassed     int `json:"judge_passed"`
-	JudgeFailed     int `json:"judge_failed"`
-	JudgeFallback   int `json:"judge_fallback"`
+	Waves               int `json:"waves"`
+	Workers             int `json:"workers"`
+	Passed              int `json:"passed"`
+	Failed              int `json:"failed"`
+	BaseCheckPassed     int `json:"base_check_passed"`
+	BaseCheckFailed     int `json:"base_check_failed"`
+	JudgePassed         int `json:"judge_passed"`
+	JudgeFailed         int `json:"judge_failed"`
+	JudgeFallback       int `json:"judge_fallback"`
+	JudgeCrossFamily    int `json:"judge_cross_family,omitempty"`
+	JudgeCrossSubfamily int `json:"judge_cross_subfamily,omitempty"`
+	JudgeSameModel      int `json:"judge_same_model,omitempty"`
+	JudgeUnattributed   int `json:"judge_unattributed,omitempty"`
 }
 
 type ProjectRow struct {

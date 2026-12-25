@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/kesokaj/fyr/internal/brain"
 	"github.com/kesokaj/fyr/internal/search"
@@ -79,15 +80,19 @@ func (o Options) dedupeTargets(projects []search.Project) ([]search.Project, []s
 	var out []search.Project
 	var skips []skipped
 	for _, p := range projects {
+		p.Root = strings.TrimSpace(p.Root)
 		if p.Root == "" || IsRefusedWorkspace(p.Root, o.Home) {
 			continue
+		}
+		if p.Root != search.GlobalWorkspace {
+			p.Root = filepath.Clean(p.Root)
 		}
 		p = normalizeTarget(p)
 		if IsRefusedWorkspace(p.Root, o.Home) {
 			continue
 		}
 		k := projectKey(p.Root)
-		if seen[k] {
+		if IsRefusedWorkspace(k, o.Home) || seen[k] {
 			continue
 		}
 		seen[k] = true

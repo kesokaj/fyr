@@ -17,8 +17,9 @@ func IsEphemeralPath(raw string) bool {
 }
 
 // IsRefusedWorkspace reports whether raw is an ephemeral directory or a
-// refused system root (`/`, `/tmp`, `/private/tmp`, exact `$HOME`, or exact
-// match to any explicit home directory passed in homes).
+// refused system/user root (`/`, `/tmp`, `/private/tmp`, exact `$HOME`,
+// `<home>/Desktop`, `<home>/Downloads`, `~/.gemini/<client>/brain/<id>`, or
+// matches against any explicit home directory passed in homes).
 func IsRefusedWorkspace(raw string, homes ...string) bool {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == search.GlobalWorkspace {
@@ -45,20 +46,41 @@ func isRefusedSystemRoot(clean string, homes []string) bool {
 	if clean == "/" || clean == "/tmp" || clean == "/private/tmp" {
 		return true
 	}
+	if isUnderDir(clean, "~/Desktop") || isUnderDir(clean, "~/Downloads") {
+		return true
+	}
 	for _, h := range homes {
-		if ch := cleanHomeRoot(h); ch != "" && clean == ch {
+		if matchesRefusedHomePath(clean, h) {
 			return true
 		}
 	}
-	if envHome := cleanHomeRoot(os.Getenv("HOME")); envHome != "" && clean == envHome {
+	if matchesRefusedHomePath(clean, os.Getenv("HOME")) {
 		return true
 	}
 	if userHome, err := os.UserHomeDir(); err == nil {
-		if uh := cleanHomeRoot(userHome); uh != "" && clean == uh {
+		if matchesRefusedHomePath(clean, userHome) {
 			return true
 		}
 	}
 	return false
+}
+
+func matchesRefusedHomePath(clean, rawHome string) bool {
+	ch := cleanHomeRoot(rawHome)
+	if ch == "" {
+		return false
+	}
+	if clean == ch {
+		return true
+	}
+	if ch == "/" {
+		return false
+	}
+	return isUnderDir(clean, ch+"/Desktop") || isUnderDir(clean, ch+"/Downloads")
+}
+
+func isUnderDir(clean, dir string) bool {
+	return clean == dir || strings.HasPrefix(clean, dir+"/")
 }
 
 func cleanHomeRoot(h string) string {
@@ -88,7 +110,7 @@ func matchEphemeralSegment(segs []string, i int, seg string) bool {
 	case seg == ".config":
 		return hasConfigFyrEphemeralChild(segs[i:])
 	case seg == ".gemini":
-		return hasGeminiBrainScratch(segs[i:])
+		return hasGeminiBrainPath(segs[i:])
 	}
 	return false
 }
@@ -116,8 +138,8 @@ func hasConfigFyrEphemeralChild(tail []string) bool {
 	return strings.HasPrefix(tail[2], "dream-agy-home-")
 }
 
-func hasGeminiBrainScratch(tail []string) bool {
-	return len(tail) >= 5 && tail[0] == ".gemini" && tail[1] != "" && tail[2] == "brain" && tail[3] != "" && tail[4] == "scratch"
+func hasGeminiBrainPath(tail []string) bool {
+	return len(tail) >= 4 && tail[0] == ".gemini" && tail[1] != "" && tail[2] == "brain" && tail[3] != ""
 }
 
 func filterRefusedProjects(projects []search.Project, home string) []search.Project {

@@ -145,9 +145,24 @@ func autonomySection(s *Summary, series []Serie) reportSection {
 	}
 	addSeriesRow(&t, series, "Cross-family Judge (PASS / FAIL / fallback)", agyCol(fmt.Sprintf("%d / %d / %d",
 		s.F.JudgePassed, s.F.JudgeFailed, s.F.JudgeFallback)))
+	if pairVal := formatJudgePairings(s.F); pairVal != "" {
+		addSeriesRow(&t, series, "Judge pairings (cross-family / cross-subfamily / same-model)", agyCol(pairVal))
+	}
 	appendAutonomyV9Rows(&t, series, s)
 	addSeriesRow(&t, series, "Subagent tool calls", func(v string) string { return fmtTopCounts(s.D.SubagentToolCalls[v], 5) })
 	return reportSection{Title: "4. Autonomy & Model Routing", Table: t}
+}
+
+func formatJudgePairings(f WorkSummary) string {
+	total := f.JudgeCrossFamily + f.JudgeCrossSubfamily + f.JudgeSameModel + f.JudgeUnattributed
+	if total == 0 {
+		return ""
+	}
+	if f.JudgeUnattributed > 0 {
+		return fmt.Sprintf("%d / %d / %d (%d unattributed)",
+			f.JudgeCrossFamily, f.JudgeCrossSubfamily, f.JudgeSameModel, f.JudgeUnattributed)
+	}
+	return fmt.Sprintf("%d / %d / %d", f.JudgeCrossFamily, f.JudgeCrossSubfamily, f.JudgeSameModel)
 }
 
 func appendAutonomyV9Rows(t *Table, series []Serie, s *Summary) {

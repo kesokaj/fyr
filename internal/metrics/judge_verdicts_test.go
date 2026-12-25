@@ -1,10 +1,14 @@
 package metrics
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kesokaj/fyr/internal/redact"
 )
 
 func TestV910InferWorkerAttribution(t *testing.T) {
@@ -205,6 +209,120 @@ func TestJudgeVerdictsExcludeSandboxSmoke(t *testing.T) {
 		}
 		if len(rows) != 1 || rows[0].ProjectRoot != proj {
 			t.Fatalf("JudgeVerdicts(%q) = %+v, want 1 preserved sandbox row", proj, rows)
+		}
+	}
+}
+
+func TestJudgePairingClassification(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		worker string
+		judge  string
+		want   string
+	}{
+		// True cross-family pairings.
+		{"gemini_vs_claude", "gemini-4-neon-high", "claude-opus-5-5-high", JudgePairingCrossFamily},
+		{"claude_vs_gemini", "claude-sonnet-5-5", "gemini-4-hydrogen-high", JudgePairingCrossFamily},
+		{"gemini_vs_gpt", "gemini-4-neon-high", "gpt-5", JudgePairingCrossFamily},
+		{"claude_vs_openai_o3", "claude-opus-5-5-high", "o3-mini", JudgePairingCrossFamily},
+		{"opus_alias_vs_gemini", "opus-5-5", "models/gemini-4-pro-high", JudgePairingCrossFamily},
+		{"openai_vs_anthropic", "openai-gpt-4o", "anthropic-haiku-4", JudgePairingCrossFamily},
+
+		// Same provider family, different model/subfamily.
+		{"gemini_neon_vs_hydrogen", "gemini-4-neon-high", "gemini-4-hydrogen-high", JudgePairingCrossSubfamily},
+		{"gemini_effort_variant", "gemini-4-neon-high", "gemini-4-neon-medium", JudgePairingCrossSubfamily},
+		{"claude_opus_vs_sonnet", "claude-opus-5-5-high", "claude-sonnet-5-5", JudgePairingCrossSubfamily},
+		{"gpt_vs_o3_same_openai", "gpt-5", "o3-mini", JudgePairingCrossSubfamily},
+
+		// Exact same normalized model.
+		{"exact_same", "gemini-4-neon-high", "gemini-4-neon-high", JudgePairingSameModel},
+		{"case_and_whitespace", "  Gemini-4-Neon-High ", "\tgemini-4-neon-high\n", JudgePairingSameModel},
+		{"models_prefix_normalized", "models/claude-opus-5-5-high", "claude-opus-5-5-high", JudgePairingSameModel},
+		{"custom_exact_same", "custom-model-v1", "CUSTOM-MODEL-V1", JudgePairingSameModel},
+
+		// Must-fail / unknown / unattributed cases.
+		{"empty_worker", "", "claude-opus-5-5-high", JudgePairingUnknown},
+		{"empty_judge", "gemini-4-neon-high", "", JudgePairingUnknown},
+		{"both_empty", "", "", JudgePairingUnknown},
+		{"whitespace_only", "   ", "gemini-4-neon-high", JudgePairingUnknown},
+		{"bare_models_prefix", "models/", "claude-opus-5-5-high", JudgePairingUnknown},
+		{"panel_sentinel_judge", "gemini-4-neon-high", "panel:2/3", JudgePairingUnknown},
+		{"literal_unknown_worker", "unknown", "claude-opus-5-5-high", JudgePairingUnknown},
+		{"literal_unknown_both", "unknown", "unknown", JudgePairingUnknown},
+		{"unrecognized_distinct_models", "custom-alpha", "custom-beta", JudgePairingUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ClassifyJudgePairing(tc.worker, tc.judge); got != tc.want {
+				t.Errorf("ClassifyJudgePairing(%q, %q) = %q, want %q", tc.worker, tc.judge, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestJudgePairingTallyIntoWorkSummary(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 25, 18, 0, 0, 0, time.UTC)
+	ts := now.Add(-30 * time.Minute).UnixMilli()
+	s := openT(t, filepath.Join(t.TempDir(), "pairings.db"))
+
+	rows := []JudgeVerdictRow{
+		// 1. Standalone cross-family PASS.
+		{TS: ts, ProjectRoot: "/proj/a", Target: "work/s1", WorkerModel: "gemini-4-neon-high", Model: "claude-opus-5-5-high", CriterionHash: "h1", Verdict: "PASS"},
+		// 2. Standalone cross-subfamily PASS (Gemini-on-Gemini).
+		{TS: ts + 1000, ProjectRoot: "/proj/a", Target: "work/s2", WorkerModel: "gemini-4-neon-high", Model: "gemini-4-hydrogen-high", FallbackReason: "pool-low", CriterionHash: "h2", Verdict: "PASS"},
+		// 3. Standalone same-model FAIL.
+		{TS: ts + 2000, ProjectRoot: "/proj/a", Target: "work/s3", WorkerModel: "gemini-4-neon-high", Model: "GEMINI-4-NEON-HIGH", FallbackReason: "same", CriterionHash: "h3", Verdict: "FAIL"},
+		// 4. Standalone unattributed (missing worker_model).
+		{TS: ts + 3000, ProjectRoot: "/proj/a", Target: "work/s4", WorkerModel: "", Model: "claude-opus-5-5-high", CriterionHash: "h4", Verdict: "PASS"},
+		// 5. Panel seat rows MUST be skipped.
+		{TS: ts + 4000, ProjectRoot: "/proj/a", Target: "work/p1", WorkerModel: "gemini-4-neon-high", Model: "claude-opus-5-5-high", CriterionHash: "h5", Verdict: "PASS", PanelID: "pan1", PanelRound: 1, PanelSeat: 1, RowKind: "panel_seat"},
+		{TS: ts + 4001, ProjectRoot: "/proj/a", Target: "work/p1", WorkerModel: "gemini-4-neon-high", Model: "panel:2/3", CriterionHash: "h5", Verdict: "PASS", PanelID: "pan1", PanelRound: 1, PanelSeat: 0, RowKind: "panel_final"},
+		// 6. Matches waveRow below -> MUST NOT double-count!
+		{TS: ts + 5000, ProjectRoot: "/proj/a", Target: "2026-12-25-1700/slice-wave", WorkerModel: "", Model: "gemini-4-hydrogen-high", CriterionHash: "h6", Verdict: "PASS"},
+	}
+	for _, r := range rows {
+		if err := s.RecordJudgeVerdict(r); err != nil {
+			t.Fatalf("RecordJudgeVerdict(%+v): %v", r, err)
+		}
+	}
+
+	waves := []waveRow{
+		// Matched by row #6 above (workerModel falls back to wave.Model -> cross_subfamily once).
+		{Stamp: "2026-12-25-1700", Worker: "slice-wave", ProjectRoot: "/proj/a", Model: "gemini-4-neon-high", JudgeModel: "gemini-4-hydrogen-high", JudgeVerdict: "PASS"},
+		// Unmatched wave row -> tallied as cross_family once.
+		{Stamp: "2026-12-25-1700", Worker: "wave-only", ProjectRoot: "/proj/a", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "PASS"},
+	}
+
+	var sum Summary
+	sum.F.JudgePassed = 2 // pre-populated by SummarizeWorkWaves for the 2 waves
+	if err := s.populateJudgeVerdictsHealth(&sum, ShowOptions{Project: "/proj/a"}, waves, now.Add(-2*time.Hour), now); err != nil {
+		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
+	}
+	// Expected pairings:
+	// - cross_family: row #1 + unmatched wave-only = 2
+	// - cross_subfamily: row #2 + matched wave/row #6 = 2
+	// - same_model: row #3 = 1
+	// - unattributed: row #4 + row #5 panel_final = 2
+	if sum.F.JudgeCrossFamily != 2 || sum.F.JudgeCrossSubfamily != 2 || sum.F.JudgeSameModel != 1 || sum.F.JudgeUnattributed != 2 {
+		t.Fatalf("WorkSummary pairings = (cross=%d sub=%d same=%d unattr=%d), want (2, 2, 1, 2)",
+			sum.F.JudgeCrossFamily, sum.F.JudgeCrossSubfamily, sum.F.JudgeSameModel, sum.F.JudgeUnattributed)
+	}
+}
+
+func TestJudgeVerdictsFilesNoSecretPatterns(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"judge_verdicts.go", "judge_verdicts_test.go", "trigger_coverage_judge.go"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for idx, line := range strings.Split(string(data), "\n") {
+			if cls, ok := redact.FirstNeedle(line); ok {
+				t.Errorf("%s:%d matched secret needle %q: %s", name, idx+1, cls, strings.TrimSpace(line))
+			}
 		}
 	}
 }

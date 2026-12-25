@@ -280,3 +280,135 @@ func TestV910ResolveBinaryLocalBin(t *testing.T) {
 		t.Fatalf("bare-PATH dry-run with home/.local/bin/agy: %v\n%s", err, out.String())
 	}
 }
+
+func TestIsRefusedWorkspaceDesktopDownloadsAndGeminiBrain(t *testing.T) {
+	envHome := filepath.Join(t.TempDir(), "env-home")
+	explicitHome := filepath.Join(t.TempDir(), "explicit-home")
+	t.Setenv("HOME", envHome)
+
+	userHome, _ := os.UserHomeDir()
+
+	refused := []string{
+		// Desktop & Downloads under explicit home.
+		filepath.Join(explicitHome, "Desktop"),
+		filepath.Join(explicitHome, "Desktop") + "/",
+		filepath.Join(explicitHome, "Desktop", "notes"),
+		filepath.Join(explicitHome, "Desktop", "nested", "proj"),
+		filepath.Join(explicitHome, "Downloads"),
+		filepath.Join(explicitHome, "Downloads") + "/",
+		filepath.Join(explicitHome, "Downloads", "archive", "repo"),
+		// Desktop & Downloads under $HOME.
+		filepath.Join(envHome, "Desktop"),
+		filepath.Join(envHome, "Desktop", "scratch-proj"),
+		filepath.Join(envHome, "Downloads"),
+		filepath.Join(envHome, "Downloads", "zip-dir"),
+		// Literal tilde Desktop & Downloads.
+		"~/Desktop",
+		"~/Desktop/foo",
+		"~/Downloads",
+		"~/Downloads/bar/baz",
+		// .gemini/<any>/brain/<uuid> with AND without /scratch.
+		filepath.Join(envHome, ".gemini", "antigravity-cli", "brain", "c56db315-bbeb-4a64-afee-7a370ab7c303"),
+		filepath.Join(envHome, ".gemini", "antigravity-cli", "brain", "c56db315-bbeb-4a64-afee-7a370ab7c303", "artifacts"),
+		filepath.Join(envHome, ".gemini", "antigravity-cli", "brain", "c56db315-bbeb-4a64-afee-7a370ab7c303", "scratch"),
+		"/home/u/.gemini/antigravity/brain/conv-uuid-1234",
+		"/home/u/.gemini/other-client/brain/session-42/notes",
+		"~/.gemini/antigravity-cli/brain/11111111-2222-3333-4444-555555555555",
+	}
+	if userHome != "" {
+		refused = append(refused,
+			filepath.Join(userHome, "Desktop"),
+			filepath.Join(userHome, "Desktop", "sub"),
+			filepath.Join(userHome, "Downloads"),
+			filepath.Join(userHome, "Downloads", "sub"),
+		)
+	}
+	for _, p := range refused {
+		if !IsRefusedWorkspace(p, explicitHome) {
+			t.Errorf("IsRefusedWorkspace(%q, %q) = false, want true", p, explicitHome)
+		}
+	}
+
+	// Must-allow: real git repos and lookalike names that are NOT ~/Desktop, ~/Downloads, or .gemini/*/brain/<id>.
+	allowed := []string{
+		filepath.Join(explicitHome, "workspace", "fyr"),
+		filepath.Join(explicitHome, "workspace", "Desktop"),
+		filepath.Join(explicitHome, "workspace", "Downloads"),
+		filepath.Join(explicitHome, "Desktop-app"),
+		filepath.Join(explicitHome, "Downloads-sync"),
+		filepath.Join(envHome, "src", "my-repo"),
+		filepath.Join(envHome, ".gemini", "config", "rules"),
+		filepath.Join(envHome, "brain", "project-1"),
+		search.GlobalWorkspace,
+		"",
+	}
+	for _, p := range allowed {
+		if IsRefusedWorkspace(p, explicitHome) {
+			t.Errorf("IsRefusedWorkspace(%q, %q) = true, want false", p, explicitHome)
+		}
+	}
+}
+
+func TestRefusedAndGhostTargetsSkippedCleanly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	// Real git repo MUST survive --all discovery unaffected.
+	realRepo := filepath.Join(home, "workspace", "real-repo")
+	if err := os.MkdirAll(realRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(t, realRepo, "git", "init", "-q")
+
+	// Refused workspaces that actually exist on disk MUST be skipped cleanly (not in out, not in skips).
+	desktopDir := filepath.Join(home, "Desktop", "some-folder")
+	downloadsDir := filepath.Join(home, "Downloads", "unpacked")
+	brainDir := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "c56db315-bbeb-4a64-afee-7a370ab7c303")
+	for _, d := range []string{desktopDir, downloadsDir, brainDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Symlink pointing to a refused workspace MUST also be skipped cleanly.
+	symlinkToDesktop := filepath.Join(home, "workspace", "desk-link")
+	if err := os.Symlink(desktopDir, symlinkToDesktop); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-existent refused ghost paths MUST be dropped cleanly (not cluttering skips).
+	ghostDesktop := filepath.Join(home, "Desktop", "deleted-proj")
+	ghostBrain := filepath.Join(home, ".gemini", "antigravity-cli", "brain", "dead-uuid")
+
+	// Non-existent regular ghost path MUST be excluded from out and reported in skips as "gone".
+	regularGhost := filepath.Join(home, "workspace", "deleted-repo")
+
+	listed := []search.Project{
+		{Root: realRepo, Name: "real-repo"},
+		{Root: desktopDir},
+		{Root: downloadsDir},
+		{Root: brainDir},
+		{Root: symlinkToDesktop},
+		{Root: ghostDesktop},
+		{Root: ghostBrain},
+		{Root: "   "},
+		{Root: regularGhost},
+	}
+	o := Options{
+		Home:     home,
+		All:      true,
+		Projects: func(string) ([]search.Project, error) { return listed, nil },
+		Scopes:   func(string) ([]string, error) { return []string{desktopDir, brainDir, regularGhost + "/"}, nil },
+	}
+	got, skips, err := o.targets()
+	if err != nil {
+		t.Fatalf("targets(): %v", err)
+	}
+	if len(got) != 1 || !sameDir(got[0].Root, realRepo) {
+		t.Fatalf("targets() out = %+v, want only [%s]", got, realRepo)
+	}
+	wantSkips := []skipped{{root: regularGhost, why: "gone"}}
+	if len(skips) != 1 || skips[0] != wantSkips[0] {
+		t.Fatalf("targets() skips = %+v, want %+v", skips, wantSkips)
+	}
+}
