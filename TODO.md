@@ -8,15 +8,16 @@
 
 ## Now
 
-Wave 2 — P0 Review, Loop Instrumentation & Client Field-Report Skill (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`, Phases 2A, 2B, 2C via `/fyr-swarm` `workflows/phase_loop.py`):
-- [ ] Phase 2A — `review_parallel` status split (`PASS`/`FINDINGS`/`FAIL`) & `phase_loop` escalation instrumentation (`workflows/review_parallel.py`, `workflows/phase_loop.py`, `workflows/fyr_wf_routing.py`, `workflows_test.go`, `workflows_edges_test.go`)
-- [ ] Phase 2B — Spilled-diff `[CLAMPED]` relief & `fyr-review` skill overhaul (`internal/hooks/hook_clamp.go`, `internal/search/hook_clamp_test.go`, `skills/fyr-review/SKILL.md`, `skills/fyr-review/references/lens-briefs.md`)
-- [ ] Phase 2C — Add client field-report skill `skills/fyr-field-report` (`skills/fyr-field-report/SKILL.md`, `skills/fyr-field-report/references/queries.md`)
+Wave 3 — P1/P2 Telemetry, Judge Diversity & Ghost Registry (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`, Phases 3A, 3B, 3C via `/fyr-swarm` `workflows/phase_loop.py`):
+- [ ] Phase 3A — Fix skill telemetry, `swarm_skill_loads`, diagnostic deltas & `TopBashVerbs` (`internal/metrics/trigger_coverage.go`, `internal/metrics/trigger_coverage_test.go`, `internal/metrics/diagnostics.go`, `internal/metrics/diagnostics_test.go`, `internal/metrics/show/show_waves.go`, `internal/metrics/show/show_columns.go`)
+- [ ] Phase 3B — Headless worker lineage, `commit | ambiguous` DoD attribution & `AgentRoles` join (`internal/metrics/ingest/agy.go`, `internal/metrics/ingest/agy_conversation.go`, `internal/metrics/events_join.go`, `internal/metrics/show/show_add.go`, `internal/metrics/show/show_cohorts.go`, `internal/metrics/agy_test.go`)
+- [ ] Phase 3C — Judge pairing diversity & ghost project pruning (`internal/metrics/judge_verdicts.go`, `internal/metrics/judge_verdicts_test.go`, `internal/metrics/report/report_sections.go`, `internal/dream/ephemeral.go`, `internal/dream/targets.go`, `internal/dream/refused_roots_and_fit_test.go`)
 
 ## Next
 
-- Wave 3 (Phases 3A, 3B, 3C): skill telemetry/`swarm_skill_loads`/diagnostics/`TopBashVerbs`, headless lineage/DoD/`AgentRoles`, judge pairing diversity & ghost-project pruning (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`)
 - Wave 4 (Phase 4): docs/spec parity, full `fyr verify`, multi-lens `review_parallel.py`, and plan close (`PLAN-2026-12-25-1703-plan-field-telemetry-remediation-client-field-re`)
 
 ## Backlog
+
+- [ ] 2026-12-25 `BUG-008`: Fix `agy --agent fyr-judge` concatenated double-JSON `response` causing `ParseJudgeVerdict` `unexpected trailing tokens in judge JSON` (`internal/isolate/worker/judge_parse.go`, `internal/isolate/worker/judge.go`) — source: `BUG-008` (Wave 2)
 
