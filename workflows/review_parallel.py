@@ -325,18 +325,40 @@ def _finalize_native_review(raw, item):
     return validated
 
 
-def _review_result_failed(r):
+def _classify_review_result(r):
     if not isinstance(r, dict):
-        return True
+        return "FAIL"
     allowed_info = _lens_allowed(r.get("lens"))
     if allowed_info is None:
-        return True
-    _, ok_verdicts = allowed_info
+        return "FAIL"
+    allowed_verdicts, ok_verdicts = allowed_info
     verdict = re.sub(r"[\s-]+", "_", str(r.get("verdict") or "").strip().upper())
     raw_high = r.get("high_findings")
     if isinstance(raw_high, bool) or not isinstance(raw_high, int) or raw_high < 0:
-        return True
-    return verdict not in ok_verdicts or raw_high > 0
+        return "FAIL"
+    if "summary" in r and (not isinstance(r.get("summary"), str) or not r["summary"].strip()):
+        return "FAIL"
+    if verdict not in allowed_verdicts or verdict == "BLOCKED":
+        return "FAIL"
+    if verdict not in ok_verdicts or raw_high > 0:
+        return "FINDINGS"
+    return "PASS"
+
+
+def _review_result_failed(r):
+    return _classify_review_result(r) != "PASS"
+
+
+def _overall_review_status(results, route=None):
+    if isinstance(route, dict) and route.get("source") == "policy-blocked":
+        return "FAIL", len(results)
+    runtime_failed = sum(1 for r in results if _classify_review_result(r) == "FAIL")
+    findings_n = sum(1 for r in results if _classify_review_result(r) == "FINDINGS")
+    if runtime_failed > 0:
+        return "FAIL", runtime_failed
+    if findings_n > 0:
+        return "FINDINGS", 0
+    return "PASS", 0
 
 
 def _render_review_artifact(item, model_id, result):
@@ -427,8 +449,7 @@ else:
 for res in results:
     log(f"[{res.get('lens')}] {res.get('agent')}: {res.get('verdict')} (high={res.get('high_findings')}) -> {res.get('artifact_path')}")
 
-failed_n = sum(1 for r in results if _review_result_failed(r))
-overall_status = "FAIL" if failed_n > 0 else "PASS"
+overall_status, failed_n = _overall_review_status(results, route)
 run_row = _wf.make_run_row(
     f"review-parallel-{scope_slug[:48]}-{time.time_ns()}", "review_parallel",
     overall_status, len(results), failed_n, run_start, args, route, overall_status,
@@ -438,6 +459,7 @@ await _wf.record_orchestration_run(args, run_row, conversation_id=_CONVERSATION_
 print(json.dumps(_wf.redact_value({
     "scope_slug": scope_slug,
     "date": date,
+    "overall_status": overall_status,
     "model_routing": _wf.routing_summary(route),
     "results": results,
 }), indent=2))

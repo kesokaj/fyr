@@ -321,11 +321,9 @@ def _patterns_overlap(pat_a, pat_b):
     return any(_segs_overlap(fa, fb) for fa in forms(norm_a) for fb in forms(norm_b))
 
 def _reject_legacy_tier(raw, field_name):
-    if raw is None:
-        return
     if isinstance(raw, bool):
         raise ValueError(f"{field_name} is removed; bare tier aliases are forbidden (got {raw!r})")
-    val = str(raw).strip()
+    val = "" if raw is None else str(raw).strip()
     if val:
         raise ValueError(f"{field_name} is removed; bare tier aliases like {val!r} are forbidden (use concrete model IDs or omit for inherit)")
 
@@ -334,14 +332,12 @@ def _validate_explicit_judge_model(raw):
         return ""
     if not isinstance(raw, str):
         raise ValueError(f"invalid judge_model: {raw!r}")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+    if _wf._has_control_chars(raw):
         raise ValueError("invalid judge_model: control characters are forbidden")
     m = raw.strip()
-    if not m:
-        return ""
-    if _wf.is_tier_alias(m):
+    if m and _wf.is_tier_alias(m):
         raise ValueError(f"invalid judge_model {m!r}: bare tier aliases are forbidden; use a concrete model ID")
-    if not _MODEL_ID_RE.match(m):
+    if m and not _MODEL_ID_RE.match(m):
         raise ValueError(f"invalid judge_model {m!r}: expected concrete model ID")
     return m
 
@@ -351,16 +347,12 @@ def _opt_bool_override(raw, default):
     return _wf.as_bool(raw, default)
 
 def _validate_panel_consensus(raw, default="2/3"):
-    if raw is None:
-        return default
     if isinstance(raw, bool):
         raise ValueError(f"invalid panel_consensus: {raw!r} (expected '2/3' or '3/3')")
-    val = str(raw).strip()
-    if not val:
-        return default
-    if val not in ("2/3", "3/3"):
+    val = "" if raw is None else str(raw).strip()
+    if val and val not in ("2/3", "3/3"):
         raise ValueError(f"invalid panel_consensus: {val!r} (expected '2/3' or '3/3')")
-    return val
+    return val or default
 
 def _normalize_judge_criterion(raw):
     crit = str(raw or "").strip()
@@ -401,13 +393,8 @@ def _validate_slices(raw_slices, phase_slug, default_base, default_max_lines, ch
             "worker_model": str(raw.get("worker_model", "")).strip(), "worker_session": str(raw.get("worker_session", "")).strip(),
             "max_lines": _clamp_int(raw.get("max_lines"), 1, 50000, default_max_lines), "max_files": _clamp_int(raw.get("max_files"), 0, 500, 0),
         })
-    if len(validated) == 1:
-        s0 = validated[0]
-        if (mechanical or s0["mechanical"]) and not allow_single_slice:
-            raise ValueError(
-                "refusing single-slice mechanical wrap in phase_loop.py: "
-                "run single-slice mechanical edits inline in the main session instead"
-            )
+    if len(validated) == 1 and (mechanical or validated[0]["mechanical"]) and not allow_single_slice:
+        raise ValueError("refusing single-slice mechanical wrap in phase_loop.py: run single-slice mechanical edits inline in the main session instead")
     for i in range(len(validated)):
         for j in range(i + 1, len(validated)):
             sa, sb = validated[i], validated[j]
@@ -492,23 +479,20 @@ def _audit_spec(role_kind, s, branch, date, round_num):
 async def _exec_fyr_json(cli_args, cfg, isolate_git_config=True):
     fyr_bin, fyr_err = _wf.resolve_bin_with_reason("fyr")
     if not fyr_bin:
-        return None, 127, _safe_err_reason(fyr_err)
+        return None, 127, _wf.safe_err_reason(fyr_err)
     fyr_home, home_err = _wf.normalize_fyr_home(cfg.get("fyr_home"))
     if home_err:
-        return None, 2, _safe_err_reason(home_err)
+        return None, 2, _wf.safe_err_reason(home_err)
     cmd = [fyr_bin, *cli_args] + ([f"--home={fyr_home}"] if fyr_home else [])
     stdout_b, stderr_b, rc, err_kind, err_detail = await _wf.run_subprocess_bounded(
-        cmd,
-        timeout_sec=cfg["cli_timeout_sec"],
-        env=_wf.headless_env(isolate_git_config=isolate_git_config),
-        capture_output=True,
+        cmd, timeout_sec=cfg["cli_timeout_sec"], env=_wf.headless_env(isolate_git_config=isolate_git_config), capture_output=True,
     )
     if err_kind == "spawn":
-        return None, 127, _safe_err_reason(f"spawn failed: {err_detail}")
+        return None, 127, _wf.safe_err_reason(f"spawn failed: {err_detail}")
     if err_kind == "timeout":
         return None, 124, f"command timed out after {cfg['cli_timeout_sec']}s"
     if err_kind and err_kind.startswith("overflow_"):
-        return None, 125, _safe_err_reason(f"command output exceeded safety cap: {err_detail}")
+        return None, 125, _wf.safe_err_reason(f"command output exceeded safety cap: {err_detail}")
     stdout_s, stderr_s = stdout_b.decode("utf-8", errors="replace").strip(), stderr_b.decode("utf-8", errors="replace").strip()
     try:
         parsed = json.loads(stdout_s) if stdout_s else None
@@ -534,7 +518,8 @@ def _intent_active(s, cfg):
 
 def _worker_cli_flags(s, cfg):
     out = []
-    wm, ws = s.get("worker_model") or cfg.get("worker_model") or "", s.get("worker_session") or cfg.get("worker_session") or ""
+    wm = _wf.valid_model_id(s.get("worker_model")) or _wf.resolve_worker_model(cfg)
+    ws = s.get("worker_session") or cfg.get("worker_session") or ""
     if wm and _MODEL_ID_RE.match(wm):
         out += ["--worker-model", wm]
     if ws and _SESSION_ID_RE.match(ws):
@@ -583,7 +568,7 @@ def _open_scratch_dir_fd(base=None, create=True):
     try:
         root = os.path.realpath(os.getcwd() if base is None else base)
     except OSError as exc:
-        return None, _safe_err_reason(f"cannot resolve workspace root: {exc}")
+        return None, _wf.safe_err_reason(f"cannot resolve workspace root: {exc}")
     fd = _wf._open_scratch_dir_fd(root, create=create)
     return (fd, "") if fd is not None else (None, "refusing symlink or invalid scratch dir: .agents/scratch")
 
@@ -628,7 +613,7 @@ def _write_intent_file_fd(slice_id, round_num, text):
         ok = True
         return scratch_fd, fname, path, dev_ino, ""
     except OSError as exc:
-        return None, "", "", None, _safe_err_reason(f"intent file write failed: {exc}")
+        return None, "", "", None, _wf.safe_err_reason(f"intent file write failed: {exc}")
     finally:
         _close_fd_quiet(fd)
         if not ok:
@@ -657,7 +642,7 @@ async def _run_fyr_check_intent(s, branch, round_num, cfg):
             try:
                 scratch_fd, intent_name, intent_file, intent_dev_ino, err = _write_intent_file_fd(s["id"], round_num, text)
             except OSError as exc:
-                return {"ok": False, "verdict": "BLOCKED", "summary": _safe_err_reason(f"intent file write failed: {exc}")}
+                return {"ok": False, "verdict": "BLOCKED", "summary": _wf.safe_err_reason(f"intent file write failed: {exc}")}
             if err:
                 return {"ok": False, "verdict": "BLOCKED", "summary": err}
             cli_args.extend(["--intent-file", intent_file])
@@ -698,15 +683,6 @@ async def _run_fyr_verify(cfg):
     parsed, rc, err_tail = await _exec_fyr_json(["verify", "--json"], cfg)
     return {**parsed, "ok": parsed.get("ok", rc == 0)} if isinstance(parsed, dict) else {"ok": rc == 0, "detail": "" if rc == 0 else err_tail}
 
-def _safe_err_reason(exc):
-    fn = getattr(globals().get("_wf"), "safe_err_reason", None)
-    if callable(fn):
-        return fn(exc)
-    raw = str(exc) or type(exc).__name__
-    no_ctrl = "".join(" " if (ord(c) < 32 or ord(c) == 127) else c for c in str(raw))
-    clean = " ".join(no_ctrl.split()).strip()
-    return clean[:500] if clean else type(exc).__name__
-
 async def _run_audit(spec):
     rk = spec["role_kind"]
     expected_art = spec.get("artifact") or ""
@@ -719,7 +695,7 @@ async def _run_audit(spec):
         else:
             res = await agent(spec["prompt"], schema=AUDIT_SCHEMA, role=spec["role"], type_name="verifier", workspace="inherit", model="inherit")
     except Exception as exc:
-        reason = _safe_err_reason(exc)
+        reason = _wf.safe_err_reason(exc)
         msg = f"native {rk} call failed: {reason}"
         log_fn = globals().get("log")
         if callable(log_fn):
@@ -747,7 +723,8 @@ def _extract_gate_defects(gate_res):
             continue
         chk, path, detail = str(f.get("check", "")).strip().lower(), str(f.get("path", "")).strip(), str(f.get("detail", "")).strip()
         msg = f"[{chk or 'gate'}] {path}: {detail}" if path else f"[{chk or 'gate'}] {detail}"
-        (lease_hits if chk == "lease" or "outside lease" in detail.lower() else other_findings).append(msg)
+        is_lease = chk == "lease" or (chk not in ("judge", "judge-panel") and "outside lease" in detail.lower())
+        (lease_hits if is_lease else other_findings).append(msg)
         sources.append(chk or "gate")
     jv = str(gate_res.get("judgeVerdict", "")).strip().upper()
     if jv and jv != "PASS" and not any(src in ("judge", "judge-panel") for src in sources):
@@ -759,24 +736,16 @@ def _extract_gate_defects(gate_res):
     return lease_hits, other_findings, sources
 
 def _extract_gate_escalate_reason(gate_res):
-    if not isinstance(gate_res, dict):
-        return ""
-    if str(gate_res.get("judgeVerdict", "")).strip().upper() != "ESCALATE":
+    if not isinstance(gate_res, dict) or str(gate_res.get("judgeVerdict", "")).strip().upper() != "ESCALATE":
         return ""
     for f in gate_res.get("findings") or []:
-        if not isinstance(f, dict):
-            continue
-        chk, detail = str(f.get("check", "")).strip().lower(), str(f.get("detail", "")).strip()
-        if chk in ("judge-panel", "judge") and detail:
-            return detail
+        if isinstance(f, dict) and str(f.get("check", "")).strip().lower() in ("judge-panel", "judge"):
+            detail = str(f.get("detail", "")).strip()
+            if detail:
+                return detail
     panel = gate_res.get("judgePanel")
-    if isinstance(panel, dict) and str(panel.get("summary") or "").strip():
-        return str(panel.get("summary")).strip()
-    for key in ("judgeReason", "detail"):
-        val = str(gate_res.get(key) or "").strip()
-        if val:
-            return val
-    return "judge panel escalated after disagreement cap"
+    cands = [panel.get("summary") if isinstance(panel, dict) else "", gate_res.get("judgeReason"), gate_res.get("detail")]
+    return next((str(v).strip() for v in cands if str(v or "").strip()), "judge panel escalated after disagreement cap")
 
 def _extract_audit_defects(audit_results):
     findings, sources = [], []
@@ -813,20 +782,12 @@ def _slice_res(s, status, branch, commit, rounds_run, packets, reason=""):
 def _extract_intent_defects(res):
     if not isinstance(res, dict):
         return ["[intent] invalid check-intent response"], ["intent"]
-    verdict = str(res.get("verdict") or "").strip().upper()
-    raw_ok = res.get("ok")
+    verdict, raw_ok = str(res.get("verdict") or "").strip().upper(), res.get("ok")
     ok = _wf.as_bool(raw_ok, verdict == "ALIGNED") if raw_ok is not None else (verdict == "ALIGNED")
     if ok and verdict == "ALIGNED":
         return [], []
-    findings = []
-    summary = str(res.get("summary") or "").strip()
-    if summary:
-        findings.append(f"[intent] {summary}")
-    raw_drifts = res.get("drifts")
-    for item in (raw_drifts if isinstance(raw_drifts, list) else []):
-        txt = str(item or "").strip()
-        if txt:
-            findings.append(f"[intent] drift: {txt}")
+    findings = [f"[intent] {s}" for s in [str(res.get("summary") or "").strip()] if s]
+    findings += [f"[intent] drift: {t}" for t in (str(x or "").strip() for x in (res.get("drifts") if isinstance(res.get("drifts"), list) else [])) if t]
     course = str(res.get("courseCorrection") or res.get("course_correction") or "").strip()
     if course:
         findings.append(f"[intent] course correction: {course}")
@@ -839,12 +800,17 @@ async def _check_round_gates(s, b_res, branch, round_num, cfg):
     if str(b_res.get("status", "")).strip().upper() != "DONE" or not _wf.as_bool(b_res.get("verify_ok"), False):
         return [], [f"[builder] {str(b_res.get('summary') or 'builder verification failed').strip()}"], ["builder"], ""
     gate_res = await _run_fyr_gate(s, branch, round_num, cfg)
+    _wf.observe_gate_models(cfg.get("obs_judge"), cfg.get("obs_worker"), s["id"], gate_res)
     lease_hits, findings, sources = _extract_gate_defects(gate_res)
     escalate_reason = _extract_gate_escalate_reason(gate_res)
+    if escalate_reason and not lease_hits and isinstance(cfg.get("slice_halts"), dict):
+        cfg["slice_halts"][s["id"]] = "JUDGE_PANEL_ESCALATE"
     if lease_hits or escalate_reason or findings:
         return lease_hits, findings, sources, escalate_reason
     if _intent_active(s, cfg):
-        i_findings, i_sources = _extract_intent_defects(await _run_fyr_check_intent(s, branch, round_num, cfg))
+        intent_res = await _run_fyr_check_intent(s, branch, round_num, cfg)
+        _wf.observe_gate_models(cfg.get("obs_judge"), cfg.get("obs_worker"), s["id"], intent_res)
+        i_findings, i_sources = _extract_intent_defects(intent_res)
         if i_findings:
             return [], i_findings, i_sources, ""
     specs = [_audit_spec(r, s, branch, cfg["date"], round_num) for r, on in (("reviewer", cfg["run_reviewer"]), ("security", cfg["run_security"]), ("verifier", cfg["run_verifier"])) if on]
@@ -857,8 +823,7 @@ async def _check_round_gates(s, b_res, branch, round_num, cfg):
 async def _run_slice(s, cfg):
     standing = _builder_standing_prompt(cfg["plan_id"], cfg["phase_name"], s)
     worker = agent(standing, schema=BUILDER_SCHEMA, role=f"Builder: {s['id']}", type_name="builder", workspace="share", model="inherit")
-    seen_artifacts = {f".agents/scratch/agents/builder-{s['id']}.md"}
-    seen_hashes, packets, branch, commit, rounds_run = set(), [], s["branch"], "", 0
+    seen_artifacts, seen_hashes, packets, branch, commit, prev_commit, rounds_run = {f".agents/scratch/agents/builder-{s['id']}.md"}, set(), [], s["branch"], "", "", 0
     try:
         turn_prompt = _builder_round1_prompt(s)
         for round_num in range(1, cfg["max_rounds"] + 1):
@@ -866,7 +831,7 @@ async def _run_slice(s, cfg):
             try:
                 b_res = await worker(turn_prompt, BUILDER_SCHEMA)
             except Exception as exc:
-                reason = _safe_err_reason(exc)
+                reason = _wf.safe_err_reason(exc)
                 log_fn = globals().get("log")
                 if callable(log_fn):
                     log_fn(f"[{s['id']}] native builder call failed ({reason}); escalating")
@@ -882,7 +847,8 @@ async def _run_slice(s, cfg):
                 if not isinstance(raw_branch, str) or not _is_valid_branch_ref(cand, s["branch"]):
                     return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"invalid branch ref from builder: {raw_branch!r}")
                 branch = cand
-            commit, tool_calls = str(b_res.get("commit") or commit).strip(), b_res.get("tool_calls", 0)
+            raw_commit, tool_calls = str(b_res.get("commit") or "").strip(), b_res.get("tool_calls", 0)
+            commit = raw_commit or commit
             if isinstance(tool_calls, int) and tool_calls > cfg["builder_call_cap"]:
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder exceeded call cap ({tool_calls} > {cfg['builder_call_cap']})")
             raw_changed = b_res.get("files_changed")
@@ -893,6 +859,10 @@ async def _run_slice(s, cfg):
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected: {', '.join(bad_paths)}")
             if b_status == "BLOCKED":
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"builder blocked: {str(b_res.get('summary') or 'BLOCKED').strip()}")
+            if round_num >= 2 and prev_commit and raw_commit and raw_commit.lower() == prev_commit.lower():
+                return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"stalled diff: round {round_num} produced unchanged commit {_wf.safe_err_reason(raw_commit)[:64]}")
+            if raw_commit:
+                prev_commit = raw_commit
             lease_hits, findings, sources, escalate_reason = await _check_round_gates(s, b_res, branch, round_num, cfg)
             if lease_hits:
                 return _slice_res(s, "ESCALATE", branch, commit, rounds_run, packets, f"out-of-lease edit detected by fyr gate: {'; '.join(lease_hits)}")
@@ -933,17 +903,17 @@ def _extract_cli_failure_detail(res, fallback):
             return "; ".join((lh + oth)[:3])
     return str(res.get("error") or "").strip() or fallback
 
-def _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, total_slices, run_start):
+def _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, total_slices, run_start, halt_code="", worker_model="", judge_model=""):
     ok_n = sum(1 for item in landed if item.get("ok")) if cfg["land"] else len(ok_slices)
     row = {
         "id": f"phase-loop-{_wf.safe_slug(cfg['plan_id'] or cfg['phase_name'], 'run')[:48]}-{time.time_ns()}",
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": "phase_loop", "project_root": os.getcwd(),
         "status": overall_status, "units": total_slices, "defect_rounds": sum(len(r.get("defect_packets") or []) for r in slice_results),
         "failed": max(0, total_slices - ok_n), "duration_ms": max(0, int((time.monotonic() - run_start) * 1000)),
-        "worker_model": cfg.get("worker_model", ""), "judge_model": cfg.get("judge_model", ""), "verdict": overall_status,
+        "worker_model": worker_model or cfg.get("worker_model", ""), "judge_model": judge_model or cfg.get("judge_model", ""), "verdict": overall_status,
     }
     row["passed"] = ok_n
-    return row
+    return {**row, "halt_code": halt_code} if halt_code else row
 
 run_start, plan_id = time.monotonic(), str(args.get("plan_id", "")).strip()
 phase_name = str(args.get("phase_name") or args.get("wave_name") or "phase").strip()
@@ -952,15 +922,12 @@ check_intent = _wf.as_bool(args.get("check_intent"), False)
 _reject_legacy_tier(args.get("intent_tier"), "intent_tier")
 _reject_legacy_tier(args.get("model_tier"), "model_tier")
 judge_panel, panel_consensus = _wf.as_bool(args.get("judge_panel"), False), _validate_panel_consensus(args.get("panel_consensus"), "2/3")
-raw_judge_override = args.get("judge_model") if args.get("judge_model") not in (None, "") else args.get("model_override")
-judge_model = _validate_explicit_judge_model(raw_judge_override)
-mechanical = _wf.as_bool(args.get("mechanical"), False)
-allow_single_slice = _wf.as_bool(args.get("allow_single_slice"), False)
+judge_model = _validate_explicit_judge_model(args.get("judge_model") if args.get("judge_model") not in (None, "") else args.get("model_override"))
+mechanical, allow_single_slice = _wf.as_bool(args.get("mechanical"), False), _wf.as_bool(args.get("allow_single_slice"), False)
 slices = _validate_slices(
     args.get("slices"), phase_slug, str(args.get("base_ref", "HEAD")).strip() or "HEAD",
     _clamp_int(args.get("max_lines"), 1, 50000, 1500), check_intent,
-    mechanical=mechanical, allow_single_slice=allow_single_slice,
-    default_judge_panel=judge_panel, default_panel_consensus=panel_consensus,
+    mechanical=mechanical, allow_single_slice=allow_single_slice, default_judge_panel=judge_panel, default_panel_consensus=panel_consensus,
 )
 fyr_home, home_err = _wf.normalize_fyr_home(args.get("fyr_home"))
 if home_err:
@@ -971,10 +938,9 @@ cfg = {
     "run_verifier": _wf.as_bool(args.get("run_verifier"), False), "land": _wf.as_bool(args.get("land"), True),
     "land_partial": _wf.as_bool(args.get("land_partial"), False), "dry_run": _wf.as_bool(args.get("dry_run"), False),
     "cross_family": _flag_default_live(args, "cross_family"), "exec_cli": _flag_default_live(args, "exec_cli"),
-    "check_intent": check_intent,
-    "judge_panel": judge_panel, "panel_consensus": panel_consensus,
-    "judge_model": judge_model, "worker_model": str(args.get("worker_model", "")).strip(),
-    "worker_session": str(args.get("worker_session", "")).strip(), "fyr_home": fyr_home,
+    "check_intent": check_intent, "judge_panel": judge_panel, "panel_consensus": panel_consensus, "caller_model": _wf.valid_model_id(args.get("caller_model")),
+    "judge_model": judge_model, "worker_model": _wf.valid_model_id(args.get("worker_model")), "worker_session": str(args.get("worker_session", "")).strip(),
+    "fyr_home": fyr_home, "obs_judge": {}, "obs_worker": {}, "slice_halts": {},
     "cli_timeout_sec": _clamp_int(args.get("cli_timeout_sec"), 30, _MAX_CLI_TIMEOUT_SEC, _DEFAULT_CLI_TIMEOUT_SEC),
     "builder_call_cap": _clamp_int(args.get("builder_call_cap"), 10, 500, _DEFAULT_BUILDER_CALL_CAP), "mocks": _load_env_mocks(),
 }
@@ -986,12 +952,12 @@ if cfg["exec_cli"] and cfg["judge_model"]:
         _pol_err = f"judge_model {cfg['judge_model']!r} blocked by policy ({_pol_rule}): {_pol_reason}"
 
 if _pol_err:
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": "POLICY_BLOCKED", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "escalation_reason": _pol_err, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": _pol_err, "rounds": 0}]}), indent=2))
 elif cfg["dry_run"]:
     print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "DRY_RUN", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": [{"slice_id": s["id"], "branch": s["branch"], "files": s["files"], "model": "inherit"} for s in slices], "landed": [], "escalations": []}), indent=2))
 elif not cfg["exec_cli"] and not cfg["mocks"]:
     reason = "exec_cli disabled without mocks (missing CONVERSATION_ID)"
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
+    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": "ESCALATE", "halt_code": _wf.classify_phase_halt_code(reason), "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": True, "escalation_reason": reason, "slices": [], "landed": [], "final_verify": None, "escalations": [{"slice_id": "phase", "reason": reason, "rounds": 0}]}), indent=2))
 else:
     phase(f"Parallel build & gate ({phase_name})")
     slice_results = await parallel(slices, lambda s: _run_slice(s, cfg))
@@ -1014,7 +980,11 @@ else:
     overall_status = "PASS" if (not escalations and len(ok_slices) == len(slices)) else "ESCALATE"
     for r in slice_results:
         log(f"[{r['slice_id']}] status={r['status']} rounds={r['rounds']} branch={r['branch']}")
-    if not any(str(e.get("reason", "")).startswith("invalid branch ref from builder") for e in escalations):
-        row = _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start)
-        await _wf.record_orchestration_run(cfg, row, conversation_id=_CONVERSATION_ID)
-    print(json.dumps(_wf.redact_value({"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations}), indent=2))
+    inv_branch = any(str(e.get("reason", "")).startswith("invalid branch ref from builder") for e in escalations)
+    halt_code = _wf.classify_phase_halt_code(escalations[0].get("reason", ""), cfg["slice_halts"].get(escalations[0].get("slice_id", ""), "")) if (overall_status != "PASS" and escalations) else ""
+    obs_j, obs_w = [cfg["obs_judge"][s["id"]] for s in slices if s["id"] in cfg["obs_judge"]], [cfg["obs_worker"][s["id"]] for s in slices if s["id"] in cfg["obs_worker"]]
+    wm, jm = _wf.resolve_phase_runtime_models(cfg, slices, obs_j, obs_w, allow_pick=cfg["exec_cli"] and cfg["cross_family"] and not inv_branch)
+    if not inv_branch:
+        await _wf.record_orchestration_run(cfg, _phase_run_row(cfg, overall_status, slice_results, landed, ok_slices, len(slices), run_start, halt_code, wm, jm), conversation_id=_CONVERSATION_ID)
+    out = {"plan_id": plan_id, "phase": phase_name, "status": overall_status, "max_rounds": cfg["max_rounds"], "cross_family": cfg["cross_family"], "exec_cli": cfg["exec_cli"], "mocked": not cfg["exec_cli"], "worker_model": wm, "judge_model": jm, "slices": slice_results, "landed": landed, "final_verify": final_verify, "escalations": escalations, **({"halt_code": halt_code} if halt_code else {})}
+    print(json.dumps(_wf.redact_value(out), indent=2))

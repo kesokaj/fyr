@@ -145,7 +145,10 @@ esac`
 			"phase_name": "Wave 3", "slices": disjointSlices()[:1],
 		}, workflowExecOpts{
 			rawMocks: map[string]any{
-				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
 				"gate:slice-a": []any{
 					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "numstat", "detail": "defect one"}}},
 					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "numstat", "detail": "defect two"}}},
@@ -169,7 +172,10 @@ esac`
 			"phase_name": "Wave 3", "slices": disjointSlices()[:1],
 		}, workflowExecOpts{
 			rawMocks: map[string]any{
-				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
 				"gate:slice-a": []any{
 					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "judge", "detail": "Same Failure Text"}}},
 					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "judge", "detail": "  same   failure text  "}}},
@@ -509,7 +515,10 @@ func TestWorkflowScriptsPhaseLoopIntentGating(t *testing.T) {
 			"phase_name": "Wave 1", "slices": sliceA(nil), "check_intent": true, "cross_family": true,
 		}, workflowExecOpts{
 			rawMocks: map[string]any{
-				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111bbbb", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
 				"check-intent:slice-a": []any{
 					map[string]any{"ok": false, "verdict": "DRIFT", "summary": "Same Drift", "drifts": []string{"D1"}, "course_correction": "Fix D1"},
 					map[string]any{"ok": false, "verdict": "DRIFT", "summary": "  same   drift  ", "drifts": []string{"  d1 "}, "course_correction": "fix   d1"},
@@ -2068,5 +2077,509 @@ assert open(os.path.join(ws_swap, swapped_rel[0]), encoding="utf-8").read() == "
 		if out, err := exec.Command(pyBin, "-B", "-c", pyF16, absPhase, base, fakeTok).CombinedOutput(); err != nil {
 			t.Fatalf("F-16 intent file hardening test failed: %v\n%s", err, out)
 		}
+	})
+}
+
+func readRecordedPhaseRow(t *testing.T, recPath string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatalf("read recorded phase_loop row %s: %v", recPath, err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(raw, &row); err != nil {
+		t.Fatalf("decode recorded phase_loop row: %v\n%s", err, raw)
+	}
+	return row
+}
+
+type phaseHaltCase struct {
+	name         string
+	args         map[string]any
+	rawMocks     map[string]any
+	fyrCase      string
+	wantStatus   string
+	wantHaltCode string
+	wantWorker   string
+	wantJudge    string
+}
+
+func runPhaseHaltCase(t *testing.T, tc phaseHaltCase) (workflowRunResult, map[string]any) {
+	t.Helper()
+	binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+	recPath := filepath.Join(workDir, "phase-run.json")
+	fyrBody := `case "$1" in
+  metrics) cat > "` + recPath + `"; printf '{"id":"ok"}\n' ;;
+` + tc.fyrCase + `
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`
+	writeFakeBin(t, binDir, "fyr", fyrBody)
+	args := map[string]any{
+		"plan_id": "PLAN-2a", "phase_name": "Wave 2A", "date": "2026-12-25",
+		"exec_cli": true,
+		"slices": []map[string]any{{
+			"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+			"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+		}},
+	}
+	for k, v := range tc.args {
+		args[k] = v
+	}
+	res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", args, workflowExecOpts{
+		workDir: workDir, pathPrefix: binDir, homeDir: homeDir, rawMocks: tc.rawMocks,
+	})
+	if res.Output["status"] != tc.wantStatus {
+		t.Fatalf("%s: status=%v, want %s (out=%+v)", tc.name, res.Output["status"], tc.wantStatus, res.Output)
+	}
+	row := readRecordedPhaseRow(t, recPath)
+	gotHalt, hasHalt := row["halt_code"]
+	if tc.wantHaltCode == "" {
+		if hasHalt && fmt.Sprint(gotHalt) != "" {
+			t.Fatalf("%s: expected omitted/empty halt_code on PASS, got %v", tc.name, gotHalt)
+		}
+		if outHalt, ok := res.Output["halt_code"]; ok && fmt.Sprint(outHalt) != "" {
+			t.Fatalf("%s: expected omitted/empty JSON halt_code on PASS, got %v", tc.name, outHalt)
+		}
+	} else if gotHalt != tc.wantHaltCode || res.Output["halt_code"] != tc.wantHaltCode {
+		t.Fatalf("%s: halt_code row=%v json=%v, want %q", tc.name, gotHalt, res.Output["halt_code"], tc.wantHaltCode)
+	}
+	if tc.wantWorker != "" && row["worker_model"] != tc.wantWorker {
+		t.Fatalf("%s: worker_model=%v, want %q (row=%+v)", tc.name, row["worker_model"], tc.wantWorker, row)
+	}
+	if tc.wantJudge != "" && row["judge_model"] != tc.wantJudge {
+		t.Fatalf("%s: judge_model=%v, want %q (row=%+v)", tc.name, row["judge_model"], tc.wantJudge, row)
+	}
+	return res, row
+}
+
+func TestWorkflowPhaseLoopHaltCodeModelsAndStalledDiff(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("unit classify_phase_halt_code and extract_gate_models invariants", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyUnit = `
+import importlib.util, re, sys
+spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+shape_re = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
+cases = [
+    ("judge_model 'x' blocked by policy (disabled_model): denied", "", "POLICY_BLOCKED"),
+    ("out-of-lease edit detected: PRD.md", "", "LEASE_VIOLATION"),
+    ("out-of-lease edit detected by fyr gate: [lease] PRD.md", "", "LEASE_VIOLATION"),
+    ("builder blocked: waiting on operator", "", "BUILDER_BLOCKED"),
+    ("builder exceeded call cap (150 > 120)", "", "CALL_CAP"),
+    ("stalled diff: round 2 produced unchanged commit 111aaaa", "", "STALLED_DIFF"),
+    ("repeating error_hash deadbeef12345678 (stuck loop)", "", "STUCK_LOOP"),
+    ("failed after 2 round(s): [judge] blocked by policy in untrusted tail", "", "MAX_ROUNDS"),
+    ("panel exhausted 2/2 tries without 2/3 consensus", "", "JUDGE_PANEL_ESCALATE"),
+    ("custom gate escalation without keyword", "JUDGE_PANEL_ESCALATE", "JUDGE_PANEL_ESCALATE"),
+    ("fyr land failed: verify go-test failed", "", "LAND_FAIL"),
+    ("final fyr verify failed: go vet failed", "", "VERIFY_FAIL"),
+    ("native builder call failed: runtime boom", "", "BUILDER_ERROR"),
+    ("native builder result invalid: non-object result", "", "BUILDER_ERROR"),
+    ("invalid branch ref from builder: '../bad'", "", "INVALID_BRANCH"),
+    ("exec_cli disabled without mocks (missing CONVERSATION_ID)", "", "EXEC_CLI_DISABLED"),
+    ("unrecognized failure with " + "sk" + "-liveSecretToken1234567890abcd\nnewline", "", "ESCALATE"),
+]
+for reason, fb, want in cases:
+    got = wf.classify_phase_halt_code(reason, fb)
+    assert got == want, (reason, fb, got, want)
+    assert shape_re.fullmatch(got), f"bad shape code: {got!r}"
+assert wf.classify_phase_halt_code("") == ""
+
+assert wf.extract_gate_models({"judgeModel": "gemini-4-hydrogen-high"}) == ("gemini-4-hydrogen-high", "")
+assert wf.extract_gate_models({"judgeModel": "panel:2/3", "workerModel": "gemini-4-neon-high"}) == ("panel:2/3", "gemini-4-neon-high")
+assert wf.extract_gate_models({"judgePanel": {"consensus": "3/3"}}) == ("panel:3/3", "")
+assert wf.extract_gate_models({"model": "claude-opus-5-5-high"}) == ("claude-opus-5-5-high", "")
+for bad in ("pro", "flash", "inherit", "panel:9/9", "bad\nmodel", "bad model"):
+    assert wf.extract_gate_models({"judgeModel": bad, "workerModel": bad}) == ("", ""), bad
+# Per-slice judge_panel consensus override must win over workflow default when gate did not run.
+wm_ov, jm_ov = wf.resolve_phase_runtime_models(
+    {"worker_model": "gemini-4-neon-high", "judge_panel": False, "panel_consensus": "2/3"},
+    [{"id": "s1", "judge_criterion": "ok", "judge_panel": True, "panel_consensus": "3/3"}],
+)
+assert (wm_ov, jm_ov) == ("gemini-4-neon-high", "panel:3/3"), (wm_ov, jm_ov)
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyUnit, absLib).CombinedOutput(); err != nil {
+			t.Fatalf("routing halt_code/model unit check failed: %v\n%s", err, out)
+		}
+	})
+
+	cases := []phaseHaltCase{
+		{
+			name: "PASS omits halt_code and resolves runtime models from caller_model and gate judgeModel",
+			args: map[string]any{"cross_family": true, "caller_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"PASS"}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;`,
+			wantStatus: "PASS", wantHaltCode: "", wantWorker: "gemini-4-neon-high", wantJudge: "gemini-4-hydrogen-high",
+		},
+		{
+			name: "JUDGE_PANEL_ESCALATE populates halt_code and panel judge_model",
+			args: map[string]any{"cross_family": true, "judge_panel": true, "caller_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase:    `  gate) printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"panel split 1-1-1"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "JUDGE_PANEL_ESCALATE", wantWorker: "gemini-4-neon-high", wantJudge: "panel:2/3",
+		},
+		{
+			name: "BUILDER_BLOCKED falls back to policy pick for worker_model and judge_model",
+			args: map[string]any{"cross_family": true},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "BLOCKED", "branch": "work/slice-a", "commit": "", "files_changed": []string{}, "verify_ok": false, "summary": "needs PRD approval"},
+			},
+			fyrCase: `  models)
+    case "$*" in
+      *"--pick builder"*) printf '{"model":"gemini-4-neon-high","reason":"builder pick"}\n' ;;
+      *"--pick judge"*) printf '{"model":"gemini-4-hydrogen-high","reason":"judge pick"}\n' ;;
+      *) exit 2 ;;
+    esac ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "BUILDER_BLOCKED", wantWorker: "gemini-4-neon-high", wantJudge: "gemini-4-hydrogen-high",
+		},
+		{
+			name: "CALL_CAP populates halt_code",
+			args: map[string]any{"cross_family": false, "worker_model": "gemini-4-neon-high", "builder_call_cap": 20},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true, "tool_calls": 25},
+			},
+			wantStatus: "ESCALATE", wantHaltCode: "CALL_CAP", wantWorker: "gemini-4-neon-high",
+		},
+		{
+			name: "LEASE_VIOLATION populates halt_code",
+			args: map[string]any{"cross_family": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"PRD.md"}, "verify_ok": true},
+			},
+			wantStatus: "ESCALATE", wantHaltCode: "LEASE_VIOLATION", wantWorker: "gemini-4-neon-high",
+		},
+		{
+			name: "LAND_FAIL populates halt_code",
+			args: map[string]any{"cross_family": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":false,"detail":"merge conflict"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "LAND_FAIL", wantWorker: "gemini-4-neon-high",
+		},
+		{
+			name: "VERIFY_FAIL populates halt_code",
+			args: map[string]any{"cross_family": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase: `  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":false,"detail":"race failure"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "VERIFY_FAIL", wantWorker: "gemini-4-neon-high",
+		},
+		{
+			name: "BUILDER_ERROR populates halt_code on builder exception",
+			args: map[string]any{"cross_family": false, "worker_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"__raise__": "builder exploded"},
+			},
+			wantStatus: "ESCALATE", wantHaltCode: "BUILDER_ERROR", wantWorker: "gemini-4-neon-high",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runPhaseHaltCase(t, tc)
+		})
+	}
+
+	t.Run("STALLED_DIFF escalates immediately on unchanged round-2 commit SHA without running round-2 gate", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "stalled-run.json")
+		gateLog := filepath.Join(workDir, "gate.log")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate)
+    echo "gate" >> "`+gateLog+`"
+    printf '{"ok":false,"findings":[{"check":"judge","detail":"missing test"}],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"FAIL"}\n'
+    exit 1
+    ;;
+  metrics) cat > "`+recPath+`"; printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-stalled", "phase_name": "Wave 2A", "exec_cli": true, "cross_family": true,
+			"caller_model": "gemini-4-neon-high", "max_rounds": 2,
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Fix alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "AAA1111", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "aaa1111", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+			},
+		})
+		if res.Output["status"] != "ESCALATE" || res.Output["halt_code"] != "STALLED_DIFF" {
+			t.Fatalf("expected ESCALATE/STALLED_DIFF, got status=%v halt_code=%v (out=%+v)", res.Output["status"], res.Output["halt_code"], res.Output)
+		}
+		rawGates, err := os.ReadFile(gateLog)
+		if err != nil {
+			t.Fatalf("read gate log: %v", err)
+		}
+		if got := len(strings.Split(strings.TrimSpace(string(rawGates)), "\n")); got != 1 {
+			t.Fatalf("STALLED_DIFF must skip round-2 gate, got %d gate calls", got)
+		}
+		row := readRecordedPhaseRow(t, recPath)
+		if row["halt_code"] != "STALLED_DIFF" || row["worker_model"] != "gemini-4-neon-high" || row["judge_model"] != "gemini-4-hydrogen-high" {
+			t.Fatalf("unexpected STALLED_DIFF row: %+v", row)
+		}
+	})
+
+	t.Run("STALLED_DIFF ignores empty commits and preserves lease guard precedence on round 2", func(t *testing.T) {
+		slice := []map[string]any{{
+			"id": "slice-a", "goal": "Fix alpha", "files": []string{"internal/alpha/*.go"}, "branch": "work/slice-a",
+		}}
+		emptyRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 2A", "slices": slice, "max_rounds": 2,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+				},
+				"gate:slice-a": []any{
+					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "numstat", "detail": "round 1 defect"}}},
+					map[string]any{"ok": true, "findings": []any{}},
+				},
+			},
+		})
+		if emptyRes.Output["status"] != "PASS" {
+			t.Fatalf("empty commits across rounds must not trip STALLED_DIFF, got %+v", emptyRes.Output)
+		}
+		leaseRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"phase_name": "Wave 2A", "slices": slice, "max_rounds": 2,
+		}, workflowExecOpts{
+			rawMocks: map[string]any{
+				"builder:slice-a": []any{
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "aaa1111", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+					map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "aaa1111", "files_changed": []string{"PRD.md"}, "verify_ok": true},
+				},
+				"gate:slice-a": []any{
+					map[string]any{"ok": false, "findings": []any{map[string]any{"check": "numstat", "detail": "round 1 defect"}}},
+				},
+			},
+		})
+		if leaseRes.Output["halt_code"] != "LEASE_VIOLATION" {
+			t.Fatalf("out-of-lease edit on round 2 must keep LEASE_VIOLATION precedence over STALLED_DIFF, got %+v", leaseRes.Output)
+		}
+	})
+
+	t.Run("POLICY_BLOCKED emits halt_code and env fallback resolves FYR_CALLER_MODEL and intent model", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "intent-run.json")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  models) printf '{"allowed":false,"rule":"disabled_model","reason":"blocked"}\n'; exit 1 ;;
+  gate) printf '{"ok":true,"findings":[]}\n' ;;
+  check-intent) printf '{"ok":true,"verdict":"ALIGNED","model":"claude-opus-5-5-high","summary":"aligned"}\n' ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) cat > "`+recPath+`"; printf '{"id":"ok"}\n' ;;
+  *) exit 2 ;;
+esac`)
+		polRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-pol", "phase_name": "Wave 2A", "exec_cli": true, "cross_family": true,
+			"judge_model": "gemini-3.1-pro-low",
+			"slices":      []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/s1"}},
+		}, workflowExecOpts{workDir: workDir, pathPrefix: binDir, homeDir: homeDir})
+		if polRes.Output["status"] != "ESCALATE" || polRes.Output["halt_code"] != "POLICY_BLOCKED" {
+			t.Fatalf("expected ESCALATE/POLICY_BLOCKED, got %+v", polRes.Output)
+		}
+		intentRes := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-env", "phase_name": "Wave 2A", "exec_cli": true, "cross_family": true, "check_intent": true,
+			"slices": []map[string]any{{"id": "s1", "goal": "g1", "files": []string{"internal/a/*.go"}, "branch": "work/s1"}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			extraEnv: map[string]string{"FYR_CALLER_MODEL": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:s1": map[string]any{"status": "DONE", "branch": "work/s1", "commit": "111aaaa", "files_changed": []string{"internal/a/a.go"}, "verify_ok": true},
+			},
+		})
+		if intentRes.Output["status"] != "PASS" {
+			t.Fatalf("expected PASS, got %+v", intentRes.Output)
+		}
+		row := readRecordedPhaseRow(t, recPath)
+		if row["worker_model"] != "gemini-4-neon-high" || row["judge_model"] != "claude-opus-5-5-high" {
+			t.Fatalf("unexpected env/intent resolved models: %+v", row)
+		}
+	})
+}
+
+func TestWorkflowPhaseLoopReviewFixRegressions(t *testing.T) {
+	t.Parallel()
+	pyBin, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	t.Run("unit halt fallback precedence and panel suppression", func(t *testing.T) {
+		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyReg = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
+wf = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wf)
+
+# Authoritative fallback must win over untrusted keyword matches while keeping trusted prefixes first.
+untrusted_tails = [
+    "seat 1: blocked by policy; seat 2: disagreement",
+    "seat 1 saw outside lease mention in diff comment",
+    "judge noted call cap and stuck loop risk",
+    "reviewer mentioned stalled_diff and unchanged commit",
+]
+for detail in untrusted_tails:
+    got = wf.classify_phase_halt_code(detail, "JUDGE_PANEL_ESCALATE")
+    assert got == "JUDGE_PANEL_ESCALATE", (detail, got)
+assert wf.classify_phase_halt_code("out-of-lease edit detected by fyr gate: [lease] PRD.md", "JUDGE_PANEL_ESCALATE") == "LEASE_VIOLATION"
+assert wf.classify_phase_halt_code("fyr land failed: blocked by policy", "JUDGE_PANEL_ESCALATE") == "LAND_FAIL"
+
+# resolve_phase_runtime_models must not emit panel:<consensus> when all slices disable judge_panel or check_intent/intent_criterion suppresses it.
+_, jm_disabled = wf.resolve_phase_runtime_models(
+    {"worker_model": "gemini-4-neon-high", "judge_panel": True, "panel_consensus": "2/3"},
+    [{"id": "s1", "judge_criterion": "ok", "judge_panel": False}],
+)
+assert jm_disabled == "", f"expected empty judge_model when all slices disable panel, got {jm_disabled!r}"
+
+_, jm_intent = wf.resolve_phase_runtime_models(
+    {"worker_model": "gemini-4-neon-high", "judge_panel": True, "check_intent": True},
+    [{"id": "s1", "judge_criterion": "ok", "judge_panel": True}],
+)
+assert jm_intent == "", f"expected empty judge_model when check_intent suppresses panel, got {jm_intent!r}"
+
+_, jm_slice_intent = wf.resolve_phase_runtime_models(
+    {"worker_model": "gemini-4-neon-high", "judge_panel": True},
+    [{"id": "s1", "judge_criterion": "ok", "intent_criterion": "align", "judge_panel": True}],
+)
+assert jm_slice_intent == "", f"expected empty judge_model when slice intent_criterion suppresses panel, got {jm_slice_intent!r}"
+
+_, jm_inherited = wf.resolve_phase_runtime_models(
+    {"worker_model": "gemini-4-neon-high", "judge_panel": True, "panel_consensus": "3/3"},
+    [{"id": "s1", "judge_criterion": "ok"}],
+)
+assert jm_inherited == "panel:3/3", f"expected inherited panel:3/3, got {jm_inherited!r}"
+`
+		if out, err := exec.Command(pyBin, "-B", "-c", pyReg, absLib).CombinedOutput(); err != nil {
+			t.Fatalf("review-fix unit regression failed: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("per-slice worker_model and gate workerModel override caller_model and env fallback", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "slice-wm.json")
+		gateArgsPath := filepath.Join(workDir, "gate-args.log")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate)
+    printf '%s\n' "$*" >> "`+gateArgsPath+`"
+    printf '{"ok":true,"findings":[],"judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"PASS"}\n'
+    ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) cat > "`+recPath+`"; printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-wm", "phase_name": "Wave 2A", "exec_cli": true, "cross_family": true,
+			"caller_model": "gemini-4-neon-high",
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+				"worker_model": "claude-opus-5-5-high",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			extraEnv: map[string]string{"FYR_WORKER_MODEL": "gemini-4-argon-high", "FYR_CALLER_MODEL": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+		})
+		row := readRecordedPhaseRow(t, recPath)
+		if res.Output["worker_model"] != "claude-opus-5-5-high" || row["worker_model"] != "claude-opus-5-5-high" {
+			t.Fatalf("per-slice worker_model must override caller_model/env: out=%v row=%v", res.Output["worker_model"], row["worker_model"])
+		}
+		gateLog, err := os.ReadFile(gateArgsPath)
+		if err != nil || !strings.Contains(string(gateLog), "--worker-model claude-opus-5-5-high") {
+			t.Fatalf("expected gate CLI to receive per-slice --worker-model, got %q (err=%v)", string(gateLog), err)
+		}
+	})
+
+	t.Run("gate observed workerModel overrides caller_model while CLI keeps fallback", func(t *testing.T) {
+		binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+		recPath := filepath.Join(workDir, "obs-wm.json")
+		gateArgsPath := filepath.Join(workDir, "gate-args-obs.log")
+		writeFakeBin(t, binDir, "fyr", `case "$1" in
+  gate)
+    printf '%s\n' "$*" >> "`+gateArgsPath+`"
+    printf '{"ok":true,"findings":[],"workerModel":"claude-opus-5-5-high","judgeModel":"gemini-4-hydrogen-high","judgeVerdict":"PASS"}\n'
+    ;;
+  land) printf '{"ok":true,"branch":"%s","landCommit":"deadbeef"}\n' "$2" ;;
+  verify) printf '{"ok":true}\n' ;;
+  metrics) cat > "`+recPath+`"; printf '{"id":"ok"}\n' ;;
+  *) echo "unexpected fyr $*" >&2; exit 2 ;;
+esac`)
+		res := runWorkflowScriptWithOpts(t, "workflows/phase_loop.py", map[string]any{
+			"plan_id": "PLAN-obs", "phase_name": "Wave 2A", "exec_cli": true, "cross_family": true,
+			"caller_model": "gemini-4-neon-high",
+			"slices": []map[string]any{{
+				"id": "slice-a", "goal": "Add alpha", "files": []string{"internal/alpha/*.go"},
+				"branch": "work/slice-a", "judge_criterion": "alpha invariants",
+			}},
+		}, workflowExecOpts{
+			workDir: workDir, pathPrefix: binDir, homeDir: homeDir,
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+		})
+		row := readRecordedPhaseRow(t, recPath)
+		if res.Output["worker_model"] != "claude-opus-5-5-high" || row["worker_model"] != "claude-opus-5-5-high" {
+			t.Fatalf("gate-observed workerModel must override caller_model: out=%v row=%v", res.Output["worker_model"], row["worker_model"])
+		}
+		gateLog, err := os.ReadFile(gateArgsPath)
+		if err != nil || !strings.Contains(string(gateLog), "--worker-model gemini-4-neon-high") {
+			t.Fatalf("expected gate CLI to fall back to caller_model, got %q (err=%v)", string(gateLog), err)
+		}
+	})
+
+	t.Run("judge panel escalation detail with untrusted keywords preserves JUDGE_PANEL_ESCALATE and lease hits preserve LEASE_VIOLATION", func(t *testing.T) {
+		runPhaseHaltCase(t, phaseHaltCase{
+			name: "judge-panel detail mentioning blocked by policy and outside lease",
+			args: map[string]any{"cross_family": true, "judge_panel": true, "caller_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase:    `  gate) printf '{"ok":false,"findings":[{"check":"judge-panel","detail":"seat 1 discussed blocked by policy and outside lease with unchanged commit"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "JUDGE_PANEL_ESCALATE", wantWorker: "gemini-4-neon-high", wantJudge: "panel:2/3",
+		})
+		runPhaseHaltCase(t, phaseHaltCase{
+			name: "lease finding alongside judgeVerdict ESCALATE classifies as LEASE_VIOLATION",
+			args: map[string]any{"cross_family": true, "judge_panel": true, "caller_model": "gemini-4-neon-high"},
+			rawMocks: map[string]any{
+				"builder:slice-a": map[string]any{"status": "DONE", "branch": "work/slice-a", "commit": "111aaaa", "files_changed": []string{"internal/alpha/a.go"}, "verify_ok": true},
+			},
+			fyrCase:    `  gate) printf '{"ok":false,"findings":[{"check":"lease","path":"PRD.md","detail":"outside lease"},{"check":"judge-panel","detail":"panel split 1-1-1"}],"judgeModel":"panel:2/3","judgeVerdict":"ESCALATE"}\n'; exit 1 ;;`,
+			wantStatus: "ESCALATE", wantHaltCode: "LEASE_VIOLATION", wantWorker: "gemini-4-neon-high", wantJudge: "panel:2/3",
+		})
 	})
 }

@@ -2584,15 +2584,17 @@ printf '{"conversation_id":"j1","status":"SUCCESS","denied_actions":[],"structur
 			}
 		})
 
-		// 1c. Valid failing verdicts for judge (FAIL, BLOCKED, and PASS with high_findings > 0) record FAIL telemetry.
+		// 1c. Clean judge FAIL / high_findings record FINDINGS; runtime BLOCKED records FAIL.
 		for _, tc := range []struct {
-			name    string
-			verdict string
-			high    int
+			name       string
+			verdict    string
+			high       int
+			wantStatus string
+			wantFailed int
 		}{
-			{"judge FAIL", "FAIL", 0},
-			{"judge BLOCKED", "BLOCKED", 0},
-			{"judge PASS with high_findings", "PASS", 1},
+			{"judge FAIL", "FAIL", 0, "FINDINGS", 0},
+			{"judge BLOCKED", "BLOCKED", 0, "FAIL", 1},
+			{"judge PASS with high_findings", "PASS", 1, "FINDINGS", 0},
 		} {
 			t.Run("judge_fail/"+tc.name, func(t *testing.T) {
 				binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
@@ -2610,13 +2612,16 @@ printf '{"conversation_id":"j1","status":"SUCCESS","denied_actions":[],"structur
 				if u["verdict"] != tc.verdict {
 					t.Fatalf("%s: verdict=%v, want %s", tc.name, u["verdict"], tc.verdict)
 				}
+				if res.Output["overall_status"] != tc.wantStatus {
+					t.Fatalf("%s: overall_status=%v, want %s", tc.name, res.Output["overall_status"], tc.wantStatus)
+				}
 				rawRec, err := os.ReadFile(recPath)
 				if err != nil {
 					t.Fatalf("%s: telemetry missing: %v", tc.name, err)
 				}
 				var rec map[string]any
-				if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != "FAIL" || int(rec["failed"].(float64)) != 1 {
-					t.Fatalf("%s: expected FAIL telemetry (failed=1), got err=%v rec=%+v", tc.name, err, rec)
+				if err := json.Unmarshal(rawRec, &rec); err != nil || rec["status"] != tc.wantStatus || rec["verdict"] != tc.wantStatus || int(rec["failed"].(float64)) != tc.wantFailed {
+					t.Fatalf("%s: expected %s telemetry (failed=%d), got err=%v rec=%+v", tc.name, tc.wantStatus, tc.wantFailed, err, rec)
 				}
 			})
 		}
@@ -6177,6 +6182,170 @@ esac`)
 		outBytes, _ := json.Marshal(res.Output)
 		if strings.Contains(string(outBytes), tok) {
 			t.Fatalf("phase_loop stdout JSON leaked raw cred:\n%s", outBytes)
+		}
+	})
+}
+
+type reviewStatusCase struct {
+	name       string
+	lenses     []string
+	extraArgs  map[string]any
+	mocks      map[string]map[string]any
+	fyrPolicy  bool
+	wantStatus string
+	wantFailed int
+	wantPassed int
+}
+
+func runReviewStatusCase(t *testing.T, tc reviewStatusCase) {
+	t.Helper()
+	binDir, workDir, homeDir := t.TempDir(), t.TempDir(), t.TempDir()
+	recPath := filepath.Join(workDir, "review-status-run.json")
+	fyrBody := `if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "` + recPath + `"; exit 0; fi; exit 2`
+	if tc.fyrPolicy {
+		fyrBody = `if [ "$1" = "models" ] && [ "$2" = "policy" ] && [ "$3" = "check" ]; then printf '{"allowed":false,"rule":"disabled_model","reason":"blocked"}\n'; exit 1; fi
+if [ "$1" = "metrics" ] && [ "$2" = "record-run" ]; then cat > "` + recPath + `"; exit 0; fi; exit 2`
+	}
+	writeFakeBin(t, binDir, "fyr", fyrBody)
+	args := map[string]any{
+		"scope_text": "git diff HEAD", "scope_slug": "status-split", "date": "2026-12-25",
+		"lenses": tc.lenses, "exec_cli": true,
+	}
+	for k, v := range tc.extraArgs {
+		args[k] = v
+	}
+	res := runWorkflowScriptWithOpts(t, "workflows/review_parallel.py", args, workflowExecOpts{
+		workDir: workDir, pathPrefix: binDir, homeDir: homeDir, mocks: tc.mocks,
+	})
+	if res.Output["overall_status"] != tc.wantStatus {
+		t.Fatalf("%s: JSON overall_status=%v, want %s (out=%+v)", tc.name, res.Output["overall_status"], tc.wantStatus, res.Output)
+	}
+	rawRec, err := os.ReadFile(recPath)
+	if err != nil {
+		t.Fatalf("%s: missing orchestration_runs record: %v", tc.name, err)
+	}
+	var rec map[string]any
+	if err := json.Unmarshal(rawRec, &rec); err != nil {
+		t.Fatalf("%s: decode telemetry: %v", tc.name, err)
+	}
+	if rec["status"] != tc.wantStatus || rec["verdict"] != tc.wantStatus {
+		t.Fatalf("%s: recorded status=%v verdict=%v, want %s", tc.name, rec["status"], rec["verdict"], tc.wantStatus)
+	}
+	if int(rec["failed"].(float64)) != tc.wantFailed || int(rec["passed"].(float64)) != tc.wantPassed {
+		t.Fatalf("%s: recorded failed=%v passed=%v, want failed=%d passed=%d", tc.name, rec["failed"], rec["passed"], tc.wantFailed, tc.wantPassed)
+	}
+}
+
+func TestWorkflowReviewParallelStatusSplit(t *testing.T) {
+	t.Parallel()
+	cases := []reviewStatusCase{
+		{
+			name: "PASS when all lenses clean and high_findings is 0", lenses: []string{"code", "security"},
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "APPROVE_WITH_NITS", "high_findings": 0, "summary": "nits only"},
+				"security": {"verdict": "CLEAR", "high_findings": 0, "summary": "clear"},
+			},
+			wantStatus: "PASS", wantFailed: 0, wantPassed: 2,
+		},
+		{
+			name: "FINDINGS when code requests changes and security clears", lenses: []string{"code", "security"},
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "REQUEST_CHANGES", "high_findings": 1, "summary": "fix nil check"},
+				"security": {"verdict": "CLEAR", "high_findings": 0, "summary": "clear"},
+			},
+			wantStatus: "FINDINGS", wantFailed: 0, wantPassed: 2,
+		},
+		{
+			name: "FINDINGS when security reports FINDINGS", lenses: []string{"security"},
+			mocks:      map[string]map[string]any{"security": {"verdict": "FINDINGS", "high_findings": 0, "summary": "medium issue"}},
+			wantStatus: "FINDINGS", wantFailed: 0, wantPassed: 1,
+		},
+		{
+			name: "FINDINGS when tests lens returns clean FAIL verdict", lenses: []string{"tests"},
+			mocks:      map[string]map[string]any{"verifier": {"verdict": "FAIL", "high_findings": 0, "summary": "smoke test failed"}},
+			wantStatus: "FINDINGS", wantFailed: 0, wantPassed: 1,
+		},
+		{
+			name: "FINDINGS when APPROVE has high_findings > 0", lenses: []string{"code"},
+			mocks:      map[string]map[string]any{"reviewer": {"verdict": "APPROVE", "high_findings": 2, "summary": "high findings noted"}},
+			wantStatus: "FINDINGS", wantFailed: 0, wantPassed: 1,
+		},
+		{
+			name: "FAIL takes precedence over FINDINGS when mixed with BLOCKED", lenses: []string{"code", "security"},
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "REQUEST_CHANGES", "high_findings": 1, "summary": "real finding"},
+				"security": {"verdict": "BLOCKED", "high_findings": 0, "summary": "runtime blocked"},
+			},
+			wantStatus: "FAIL", wantFailed: 1, wantPassed: 1,
+		},
+		{
+			name: "FAIL takes precedence over FINDINGS when mixed with exception", lenses: []string{"code", "security"},
+			mocks: map[string]map[string]any{
+				"reviewer": {"verdict": "REQUEST_CHANGES", "high_findings": 0, "summary": "real finding"},
+				"security": {"__raise__": "security agent crashed"},
+			},
+			wantStatus: "FAIL", wantFailed: 1, wantPassed: 1,
+		},
+		{
+			name: "FAIL when route is policy-blocked", lenses: []string{"code", "security"},
+			extraArgs: map[string]any{"cross_family": true, "judge_model": "gemini-3.1-pro-low"},
+			fyrPolicy: true, wantStatus: "FAIL", wantFailed: 2, wantPassed: 0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runReviewStatusCase(t, tc)
+		})
+	}
+
+	t.Run("unit classifier distinguishes PASS FINDINGS and FAIL", func(t *testing.T) {
+		absRev, err := filepath.Abs("workflows/review_parallel.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyUnit = `
+import ast, sys
+tree = ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])
+body = [
+    n for n in tree.body
+    if isinstance(n, (ast.Import, ast.ImportFrom, ast.FunctionDef))
+    or (isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and t.id not in ("_wf", "_CONVERSATION_ID") and (t.id.startswith("_") or t.id.isupper()) for t in n.targets))
+]
+ns = {"__file__": sys.argv[1]}
+exec(compile(ast.Module(body=body, type_ignores=[]), sys.argv[1], "exec"), ns)
+cls = ns["_classify_review_result"]
+agg = ns["_overall_review_status"]
+
+assert cls({"lens": "code", "verdict": "APPROVE", "high_findings": 0}) == "PASS"
+assert cls({"lens": "code", "verdict": "APPROVE_WITH_NITS", "high_findings": 0}) == "PASS"
+assert cls({"lens": "security", "verdict": "CLEAR", "high_findings": 0}) == "PASS"
+assert cls({"lens": "judge", "verdict": "PASS", "high_findings": 0}) == "PASS"
+assert cls({"lens": "code", "verdict": "REQUEST_CHANGES", "high_findings": 0}) == "FINDINGS"
+assert cls({"lens": "code", "verdict": "APPROVE", "high_findings": 1}) == "FINDINGS"
+assert cls({"lens": "security", "verdict": "FINDINGS", "high_findings": 0}) == "FINDINGS"
+assert cls({"lens": "judge", "verdict": "FAIL", "high_findings": 0}) == "FINDINGS"
+assert cls({"lens": "tests", "verdict": "FAIL", "high_findings": 0}) == "FINDINGS"
+for bad in (
+    "not-a-dict",
+    {"lens": "unknown", "verdict": "APPROVE", "high_findings": 0},
+    {"lens": "code", "verdict": "BLOCKED", "high_findings": 0},
+    {"lens": "code", "verdict": "CLEAR", "high_findings": 0},
+    {"lens": "code", "verdict": "APPROVE", "high_findings": -1},
+    {"lens": "code", "verdict": "APPROVE", "high_findings": True},
+    {"lens": "code", "verdict": "APPROVE", "high_findings": 0, "summary": "   "},
+):
+    assert cls(bad) == "FAIL", (bad, cls(bad))
+
+assert agg([{"lens": "code", "verdict": "APPROVE", "high_findings": 0}]) == ("PASS", 0)
+assert agg([{"lens": "code", "verdict": "REQUEST_CHANGES", "high_findings": 0}]) == ("FINDINGS", 0)
+assert agg([
+    {"lens": "code", "verdict": "REQUEST_CHANGES", "high_findings": 1},
+    {"lens": "security", "verdict": "BLOCKED", "high_findings": 0},
+]) == ("FAIL", 1)
+assert agg([{"lens": "code", "verdict": "APPROVE", "high_findings": 0}], {"source": "policy-blocked"}) == ("FAIL", 1)
+`
+		if out, err := exec.Command("python3", "-B", "-c", pyUnit, absRev).CombinedOutput(); err != nil {
+			t.Fatalf("review_parallel classifier unit check failed: %v\n%s", err, out)
 		}
 	})
 }

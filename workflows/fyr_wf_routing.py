@@ -13,6 +13,8 @@ _TIER_ALIASES = frozenset({"pro", "flash", "flash_lite", "flash-lite", "auto", "
 _MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?\Z")
 _EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low", "-minimal")
 _PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
+_PANEL_MODEL_RE = re.compile(r"^panel:(?:2/3|3/3)\Z")
+_HALT_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
 PICK_TIMEOUT_SEC = 15
 _QUOTA_EXHAUSTED_RE = re.compile(
     r"(?i)(?:\b(?:resource_exhausted|too many requests|usage limit reached|quota exceeded|rate[ _-]?limit(?:ed)?)\b"
@@ -469,3 +471,117 @@ def routing_log_line(route):
         tag = f", {div}" if div else ""
         return f"Cross-family routing enabled: model={route['model']} ({route['source']}{tag})"
     return f"Cross-family routing fallback to native inherit: {route['reason']}"
+
+
+def valid_judge_model_label(raw):
+    if not isinstance(raw, str) or _has_control_chars(raw):
+        return ""
+    m = raw.strip()
+    return m if _PANEL_MODEL_RE.fullmatch(m) else valid_model_id(m)
+
+
+def extract_gate_models(res):
+    if not isinstance(res, dict):
+        return "", ""
+    jm = next((v for v in (valid_judge_model_label(res.get(k)) for k in ("judgeModel", "judge_model", "model")) if v), "")
+    if not jm and isinstance(res.get("judgePanel"), dict):
+        cons = str(res["judgePanel"].get("consensus") or "").strip()
+        jm = valid_judge_model_label(f"panel:{cons}") if cons else ""
+    wm = next((v for v in (valid_model_id(res.get(k)) for k in ("workerModel", "worker_model")) if v), "")
+    return jm, wm
+
+
+def observe_gate_models(obs_judge, obs_worker, slice_id, res):
+    jm, wm = extract_gate_models(res)
+    if jm and isinstance(obs_judge, dict):
+        obs_judge[slice_id] = jm
+    if wm and isinstance(obs_worker, dict):
+        obs_worker[slice_id] = wm
+
+
+def resolve_worker_model(args_dict, slices=(), observed=()):
+    args_d = args_dict if isinstance(args_dict, dict) else {}
+    cands = [
+        args_d.get("worker_model"),
+        *(s.get("worker_model") for s in (slices or ()) if isinstance(s, dict)),
+        *(observed or ()),
+        args_d.get("caller_model"),
+        os.environ.get("FYR_WORKER_MODEL"),
+        os.environ.get("FYR_CALLER_MODEL"),
+    ]
+    return next((m for m in (valid_model_id(c) for c in cands) if m), "")
+
+
+def pick_role_model(args_dict, role="judge", caller_model=""):
+    args_d = args_dict if isinstance(args_dict, dict) else {}
+    fyr_bin = resolve_bin("fyr", [args_d.get("project_root"), args_d.get("cwd")])
+    if not fyr_bin:
+        return ""
+    eff_caller = resolve_caller_model(args_d, caller_model)
+    picked, _ = _pick_judge_model(fyr_bin, resolve_caller_family(args_d, eff_caller), args_d, role=role, caller_model=eff_caller)
+    return valid_model_id(picked.get("model") or "") if isinstance(picked, dict) else ""
+
+
+def _slice_panel_enabled(s, default_panel):
+    raw = s.get("judge_panel")
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default_panel
+    return as_bool(raw, default_panel)
+
+
+def resolve_phase_runtime_models(cfg, slices, observed_judges=(), observed_workers=(), allow_pick=False):
+    cfg_d = cfg if isinstance(cfg, dict) else {}
+    wm = resolve_worker_model(cfg_d, slices=slices, observed=observed_workers) or (pick_role_model(cfg_d, role="builder") if allow_pick else "")
+    jm = next((v for v in (valid_judge_model_label(c) for c in (observed_judges or ())) if v), "") or valid_judge_model_label(cfg_d.get("judge_model"))
+    check_intent = as_bool(cfg_d.get("check_intent"), False)
+    wants_judge = any(isinstance(s, dict) and (s.get("judge_criterion") or s.get("intent_criterion") or check_intent) for s in (slices or ()))
+    if not jm and wants_judge and not check_intent:
+        default_panel = as_bool(cfg_d.get("judge_panel"), False)
+        panel_slices = [
+            s for s in (slices or ())
+            if isinstance(s, dict) and str(s.get("judge_criterion") or "").strip()
+            and not str(s.get("intent_criterion") or "").strip() and _slice_panel_enabled(s, default_panel)
+        ]
+        if panel_slices:
+            cons = str(panel_slices[0].get("panel_consensus") or cfg_d.get("panel_consensus") or "2/3").strip()
+            jm = valid_judge_model_label(f"panel:{cons}")
+    if not jm and allow_pick and wants_judge:
+        jm = pick_role_model(cfg_d, role="judge", caller_model=wm)
+    return wm, jm
+
+
+_HALT_PREFIX_RULES = (
+    ("out-of-lease edit", "LEASE_VIOLATION"), ("invalid branch ref", "INVALID_BRANCH"),
+    ("builder blocked:", "BUILDER_BLOCKED"), ("builder exceeded call cap", "CALL_CAP"),
+    ("stalled diff", "STALLED_DIFF"), ("repeating error_hash", "STUCK_LOOP"),
+    ("fyr land failed", "LAND_FAIL"), ("final fyr verify failed", "VERIFY_FAIL"),
+    ("native builder call failed", "BUILDER_ERROR"), ("native builder result invalid", "BUILDER_ERROR"),
+    ("exec_cli disabled", "EXEC_CLI_DISABLED"),
+)
+_HALT_KEYWORD_RULES = (
+    (("blocked by policy", "policy-blocked", "policy_blocked"), "POLICY_BLOCKED"),
+    (("judge panel", "judge-panel", "panel exhausted", "panel split", "disagreement cap"), "JUDGE_PANEL_ESCALATE"),
+    (("outside lease",), "LEASE_VIOLATION"), (("call cap",), "CALL_CAP"),
+    (("stalled_diff", "unchanged commit"), "STALLED_DIFF"), (("stuck loop",), "STUCK_LOOP"),
+)
+
+
+def classify_phase_halt_code(reason, fallback=""):
+    low = str(reason or "").strip().lower()
+    fb = str(fallback or "").strip().upper()
+    valid_fb = fb if _HALT_CODE_RE.fullmatch(fb) else ""
+    if not low:
+        return valid_fb
+    if low == "builder blocked":
+        return "BUILDER_BLOCKED"
+    if low.startswith("failed after ") and "round(s)" in low:
+        return "MAX_ROUNDS"
+    for prefix, code in _HALT_PREFIX_RULES:
+        if low.startswith(prefix):
+            return code
+    if valid_fb:
+        return valid_fb
+    for needles, code in _HALT_KEYWORD_RULES:
+        if any(n in low for n in needles):
+            return code
+    return "ESCALATE"
