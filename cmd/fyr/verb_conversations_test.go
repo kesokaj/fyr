@@ -594,3 +594,130 @@ func jsonString(t *testing.T, s string) string {
 	}
 	return string(b)
 }
+
+func seedPaddedLocalSummaryDB(t *testing.T, home, repo string, now time.Time, padBytes int) {
+	t.Helper()
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "conversation_summaries.db")
+	db, err := sql.Open("sqlite", sqliteutil.DSN(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		project_id TEXT,
+		parent_conversation_id TEXT,
+		workspace_uris TEXT,
+		last_modified_time TEXT,
+		archived INTEGER
+	)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE padding (blob_data BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	uris := `["file://` + repo + `"]`
+	for _, row := range []struct {
+		id string
+		ts time.Time
+	}{
+		{"latest-1", now.Add(-1 * time.Hour)},
+		{"old-arch-1", now.Add(-72 * time.Hour)},
+	} {
+		if _, err := db.Exec(
+			`INSERT INTO conversation_summaries(conversation_id, project_id, parent_conversation_id, workspace_uris, last_modified_time, archived) VALUES (?, 'proj-x', '', ?, ?, 0)`,
+			row.id, uris, row.ts.UTC().Format("2006-01-02 15:04:05+00:00"),
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if padBytes > 0 {
+		chunk := bytes.Repeat([]byte("a"), 256<<10)
+		for rem := padBytes; rem > 0; rem -= len(chunk) {
+			n := min(rem, len(chunk))
+			if _, err := db.Exec(`INSERT INTO padding(blob_data) VALUES (?)`, chunk[:n]); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
+func assertNoRetRowsDirs(t *testing.T, home string) {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(home, harness.StateDir))
+	if os.IsNotExist(err) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("ReadDir state dir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "ret-rows-") {
+			t.Fatalf("unexpected ret-rows-* directory left behind: %s", e.Name())
+		}
+	}
+}
+
+func TestSessionStartRetentionSizeGuard(t *testing.T) {
+	repo := recordRepo(t)
+	now := time.Now().UTC()
+	t.Setenv(convEnvLSAddr, "")
+	t.Setenv(convEnvLSCSRF, "")
+
+	t.Run("large_db_over_2mib_skips_copy", func(t *testing.T) {
+		home := t.TempDir()
+		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		seedPaddedLocalSummaryDB(t, home, repo, now, (2<<20)+(128<<10))
+		dbPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
+		fi, err := os.Stat(dbPath)
+		if err != nil || fi.Size() <= 2<<20 {
+			t.Fatalf("fixture db size = %d (err=%v), want > 2 MiB", fi.Size(), err)
+		}
+
+		notice := sessionStartRetention(t.Context(), home, now)
+		if notice != "" {
+			t.Fatalf("large DB notice = %q, want empty (fail-open skip)", notice)
+		}
+		assertNoRetRowsDirs(t, home)
+	})
+
+	t.Run("combined_db_plus_wal_over_2mib_skips_copy", func(t *testing.T) {
+		home := t.TempDir()
+		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		seedPaddedLocalSummaryDB(t, home, repo, now, 0)
+		// Add a >2 MiB -wal file alongside the small main DB.
+		walPath := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db-wal")
+		if err := os.WriteFile(walPath, bytes.Repeat([]byte{0}, (2<<20)+1), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		notice := sessionStartRetention(t.Context(), home, now)
+		if notice != "" {
+			t.Fatalf("large combined DB+WAL notice = %q, want empty (fail-open skip)", notice)
+		}
+		assertNoRetRowsDirs(t, home)
+	})
+
+	t.Run("small_db_returns_notice", func(t *testing.T) {
+		home := t.TempDir()
+		if _, _, err := conversations.On(home, conversations.OnOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		seedPaddedLocalSummaryDB(t, home, repo, now, 0)
+
+		notice := sessionStartRetention(t.Context(), home, now)
+		want := "1 to archive, 0 to delete -> run fyr conversations prune"
+		if notice != want {
+			t.Fatalf("small DB notice = %q, want %q", notice, want)
+		}
+		assertNoRetRowsDirs(t, home)
+	})
+}

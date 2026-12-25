@@ -6,6 +6,7 @@ package search
 // conversation databases, both read-only.
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/kesokaj/fyr/internal/harness"
@@ -79,8 +81,21 @@ func ListProjects(home string) ([]Project, error) {
 }
 
 func withAgyTemp(home, prefix string, fn func(src, tmp string) error) error {
+	return withAgyTempCtx(context.Background(), home, prefix, fn)
+}
+
+func withAgyTempCtx(ctx context.Context, home, prefix string, fn func(src, tmp string) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	src := filepath.Join(home, ".gemini", "antigravity-cli")
 	if _, err := os.Stat(filepath.Join(src, "conversation_summaries.db")); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if ctx.Err() != nil {
 		return nil
 	}
 	conf := filepath.Join(home, harness.StateDir)
@@ -89,6 +104,12 @@ func withAgyTemp(home, prefix string, fn func(src, tmp string) error) error {
 	if err := os.MkdirAll(conf, 0o700); err != nil {
 		return err
 	}
+	if ctx.Err() != nil {
+		if created {
+			removeIfEmpty(conf)
+		}
+		return nil
+	}
 	tmp, err := os.MkdirTemp(conf, prefix)
 	if err != nil {
 		if created {
@@ -96,14 +117,41 @@ func withAgyTemp(home, prefix string, fn func(src, tmp string) error) error {
 		}
 		return err
 	}
+	return runWithAgyTempCleanup(ctx, src, conf, tmp, created, fn)
+}
+
+func runWithAgyTempCleanup(ctx context.Context, src, conf, tmp string, created bool, fn func(src, tmp string) error) error {
 	// The copies go first, then the directory, and only when this call made
-	// it: one deferred function, so the order cannot be inverted.
-	defer func() {
-		os.RemoveAll(tmp)
+	// it: one cleanup function, so the order cannot be inverted.
+	var mu sync.Mutex
+	cleanup := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		_ = os.RemoveAll(tmp)
 		if created {
 			removeIfEmpty(conf)
 		}
+	}
+	var cancelOnce sync.Once
+	var stop func() bool
+	var afterDone chan struct{}
+	if ctx.Done() != nil {
+		afterDone = make(chan struct{})
+		stop = context.AfterFunc(ctx, func() {
+			defer close(afterDone)
+			cancelOnce.Do(cleanup)
+		})
+	}
+	defer func() {
+		if stop != nil && !stop() {
+			<-afterDone
+		}
+		// Final sweep after fn returns so files created during cancel are removed.
+		cleanup()
 	}()
+	if ctx.Err() != nil {
+		return nil
+	}
 	return fn(src, tmp)
 }
 

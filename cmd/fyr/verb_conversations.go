@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -399,6 +400,26 @@ func convDefaultSpawnDetachedPrune(home string) error {
 	return cmd.Start()
 }
 
+const sessionStartMaxSummaryDBBytes int64 = 2 << 20
+
+func sessionStartSummaryDBExceedsLimit(home string, maxBytes int64) bool {
+	base := filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")
+	fi, err := os.Lstat(base)
+	if err != nil {
+		return false
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxBytes {
+		return true
+	}
+	total := fi.Size()
+	if wal, err := os.Lstat(base + "-wal"); err == nil {
+		if !wal.Mode().IsRegular() || wal.Size() > maxBytes-total {
+			return true
+		}
+	}
+	return false
+}
+
 func sessionStartRetention(ctx context.Context, home string, now time.Time) string {
 	if (ctx != nil && ctx.Err() != nil) || strings.TrimSpace(home) == "" {
 		return ""
@@ -416,6 +437,9 @@ func sessionStartRetention(ctx context.Context, home string, now time.Time) stri
 		_ = conversations.StampAttempt(home, now)
 		unlock()
 		_ = convSpawnDetachedPrune(home)
+		return ""
+	}
+	if sessionStartSummaryDBExceedsLimit(home, sessionStartMaxSummaryDBBytes) {
 		return ""
 	}
 	rows, err := search.ListLocalRetentionRowsCtx(ctx, home)

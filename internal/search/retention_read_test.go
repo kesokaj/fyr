@@ -398,3 +398,148 @@ func TestListLocalRetentionRowsCtxAndPbtxt(t *testing.T) {
 		t.Errorf("c-big oversized pbtxt should be ignored: %+v", r)
 	}
 }
+
+func retentionCountTempDirs(t *testing.T, conf, prefix string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(conf)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", conf, err)
+	}
+	var found []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), prefix) {
+			found = append(found, e.Name())
+		}
+	}
+	return found
+}
+
+func TestListLocalRetentionRowsCtxCancelCleansTempDir(t *testing.T) {
+	ddl := `CREATE TABLE conversation_summaries (
+		conversation_id TEXT,
+		project_id TEXT,
+		parent_conversation_id TEXT,
+		archived INTEGER,
+		last_modified_time TEXT,
+		workspace_uris TEXT
+	)`
+
+	t.Run("already_canceled_leaves_zero_ret_rows_dirs", func(t *testing.T) {
+		home := t.TempDir()
+		retentionWriteSummariesDB(t, home, ddl, []string{
+			`INSERT INTO conversation_summaries VALUES('c1', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		got, err := ListLocalRetentionRowsCtx(ctx, home)
+		if err != nil || got != nil {
+			t.Fatalf("ListLocalRetentionRowsCtx(canceled) = (%+v, %v), want (nil, nil)", got, err)
+		}
+		conf := filepath.Join(home, harness.StateDir)
+		if dirs := retentionCountTempDirs(t, conf, "ret-rows-"); len(dirs) != 0 {
+			t.Fatalf("canceled ctx leaked ret-rows-* dirs: %v", dirs)
+		}
+		if _, err := os.Stat(conf); !os.IsNotExist(err) {
+			t.Fatalf("canceled ctx created state dir %s: err=%v", conf, err)
+		}
+	})
+
+	t.Run("cancel_mid_copy_reaps_ret_rows_before_return", func(t *testing.T) {
+		home := t.TempDir()
+		retentionWriteSummariesDB(t, home, ddl, []string{
+			`INSERT INTO conversation_summaries VALUES('c1', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		})
+		conf := filepath.Join(home, harness.StateDir)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		origCopy := copyFile
+		var walCopied bool
+		var reapedWhileBlocked bool
+		copyFile = func(from, to string) error {
+			if strings.HasSuffix(from, "-wal") {
+				walCopied = true
+				return origCopy(from, to)
+			}
+			tmpDir := filepath.Dir(to)
+			if _, err := os.Stat(tmpDir); err != nil {
+				t.Errorf("expected temp dir %s to exist during copy: %v", tmpDir, err)
+			}
+			// Simulate hook deadline canceling ctx while copy is still in flight.
+			cancel()
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(tmpDir); os.IsNotExist(err) {
+					reapedWhileBlocked = true
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			return nil
+		}
+		t.Cleanup(func() { copyFile = origCopy })
+
+		got, err := ListLocalRetentionRowsCtx(ctx, home)
+		if err != nil || got != nil {
+			t.Fatalf("ListLocalRetentionRowsCtx = (%+v, %v), want (nil, nil)", got, err)
+		}
+		if !reapedWhileBlocked {
+			t.Errorf("ret-rows-* dir was not cleaned up on ctx cancellation while copy was blocked")
+		}
+		if walCopied {
+			t.Errorf("copyFile proceeded to -wal after ctx was canceled")
+		}
+		if dirs := retentionCountTempDirs(t, conf, "ret-rows-"); len(dirs) != 0 {
+			t.Fatalf("leaked ret-rows-* dirs after return: %v", dirs)
+		}
+		if _, err := os.Stat(conf); !os.IsNotExist(err) {
+			t.Fatalf("newly created empty state dir %s was not cleaned up: err=%v", conf, err)
+		}
+	})
+
+	t.Run("withAgyTempCtx_preserves_preexisting_state_dir_and_sweeps_late_files", func(t *testing.T) {
+		home := t.TempDir()
+		retentionWriteSummariesDB(t, home, ddl, []string{
+			`INSERT INTO conversation_summaries VALUES('c1', 'p1', '', 0, '2026-11-20 10:00:00+00:00', '[]')`,
+		})
+		conf := filepath.Join(home, harness.StateDir)
+		if err := os.MkdirAll(conf, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		sentinel := filepath.Join(conf, "keep.txt")
+		if err := os.WriteFile(sentinel, []byte("ok"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		err := withAgyTempCtx(ctx, home, "ret-rows-", func(_, tmp string) error {
+			cancel()
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if _, err := os.Stat(tmp); os.IsNotExist(err) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			// Recreate tmp after cancel cleanup to verify defer performs a final sweep.
+			if err := os.MkdirAll(tmp, 0o700); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(tmp, "late.db"), []byte("x"), 0o600)
+		})
+		if err != nil {
+			t.Fatalf("withAgyTempCtx: %v", err)
+		}
+		if dirs := retentionCountTempDirs(t, conf, "ret-rows-"); len(dirs) != 0 {
+			t.Fatalf("final sweep left ret-rows-* dirs: %v", dirs)
+		}
+		if _, err := os.Stat(sentinel); err != nil {
+			t.Fatalf("preexisting state dir sentinel removed: %v", err)
+		}
+	})
+}

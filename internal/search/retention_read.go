@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -96,7 +97,7 @@ func ListLocalRetentionRowsCtx(ctx context.Context, home string) ([]LocalRetenti
 		return nil, nil
 	}
 	var out []LocalRetentionRow
-	err := withAgyTemp(home, "ret-rows-", func(src, tmp string) error {
+	err := withAgyTempCtx(ctx, home, "ret-rows-", func(src, tmp string) error {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -179,8 +180,8 @@ func searchRetNormalizeDir(ws string, cache map[string]searchRetResolvedWS) (str
 	return res.root, res.exists
 }
 
-func searchRetSummaryColumns(db *sql.DB) (map[string]bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(conversation_summaries)`)
+func searchRetSummaryColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(conversation_summaries)`)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +205,7 @@ func searchRetReadOrphans(src, tmp string, olderThan time.Time) ([]string, error
 		return nil, err
 	}
 	defer db.Close()
-	cols, err := searchRetSummaryColumns(db)
+	cols, err := searchRetSummaryColumns(context.Background(), db)
 	if err != nil || !cols["parent_conversation_id"] {
 		return nil, err
 	}
@@ -249,24 +250,102 @@ func searchRetLocalRowsQuery(cols map[string]bool) string {
 		" FROM conversation_summaries" + where
 }
 
-func searchRetReadLocalRows(ctx context.Context, home, src, tmp string) ([]LocalRetentionRow, error) {
-	db, err := openCopy(src, "conversation_summaries.db", tmp)
+func searchRetCopyDBCtx(ctx context.Context, dir, name, tmp string) (string, error) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		err := copyFile(filepath.Join(dir, name+suffix), filepath.Join(tmp, name+suffix))
+		if err != nil && (suffix == "" || !errors.Is(err, os.ErrNotExist)) {
+			return "", err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return filepath.Join(tmp, name), nil
+}
+
+func searchRetPrepareRetryCtx(ctx context.Context, tmp, name string) error {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(filepath.Join(tmp, name+suffix))
+	}
+	timer := time.NewTimer(copyRetryWait)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func searchRetTryOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.DB, bool, error) {
+	cp, err := searchRetCopyDBCtx(ctx, dir, name, tmp)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	db, err := sql.Open("sqlite", roDSN(cp))
+	if err != nil {
+		return nil, false, err
+	}
+	var n int
+	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n); err == nil {
+		return db, false, nil
+	}
+	db.Close()
+	return nil, ctx.Err() == nil && isUnreadable(err), err
+}
+
+func searchRetOpenCopyCtx(ctx context.Context, dir, name, tmp string) (*sql.DB, error) {
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+		if attempt == 1 {
+			if err = searchRetPrepareRetryCtx(ctx, tmp, name); err != nil {
+				return nil, err
+			}
+		}
+		var db *sql.DB
+		var retry bool
+		if db, retry, err = searchRetTryOpenCopyCtx(ctx, dir, name, tmp); !retry {
+			return db, err
+		}
+	}
+	return nil, err
+}
+
+func searchRetCancelOpenErr(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return err
+}
+
+func searchRetReadLocalRows(ctx context.Context, home, src, tmp string) ([]LocalRetentionRow, error) {
+	if ctx.Err() != nil {
+		return nil, nil
+	}
+	db, err := searchRetOpenCopyCtx(ctx, src, "conversation_summaries.db", tmp)
+	if err != nil {
+		return nil, searchRetCancelOpenErr(ctx, err)
 	}
 	defer db.Close()
-	cols, err := searchRetSummaryColumns(db)
+	cols, err := searchRetSummaryColumns(ctx, db)
 	if err != nil || ctx.Err() != nil {
-		return nil, err
+		return nil, searchRetCancelOpenErr(ctx, err)
 	}
 	rows, err := db.QueryContext(ctx, searchRetLocalRowsQuery(cols))
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("reading local retention summaries: %w", err)
+		return nil, searchRetCancelOpenErr(ctx, fmt.Errorf("reading local retention summaries: %w", err))
 	}
 	defer rows.Close()
+	return searchRetScanLocalRows(ctx, home, rows)
+}
+
+func searchRetScanLocalRows(ctx context.Context, home string, rows *sql.Rows) ([]LocalRetentionRow, error) {
 	cache := map[string]searchRetResolvedWS{}
 	var out []LocalRetentionRow
 	for rows.Next() {
@@ -284,6 +363,9 @@ func searchRetReadLocalRows(ctx context.Context, home, src, tmp string) ([]Local
 			searchRetApplyPbtxt(home, id, &row)
 			out = append(out, row)
 		}
+	}
+	if ctx.Err() != nil {
+		return nil, nil
 	}
 	return out, rows.Err()
 }

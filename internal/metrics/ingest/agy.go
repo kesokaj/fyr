@@ -257,18 +257,43 @@ func (d Deps) IngestAgyConversationWithOverrides(src string, c AgyConv, source, 
 	return tx.Commit()
 }
 
-// SweepCopies removes metrics-agy-* directories older than an hour under dir.
+var sweepCopyPrefixes = []string{
+	"metrics-agy-",
+	"metrics-ret-",
+	"ret-rows-",
+	"ret-wsmap-",
+	"ret-orphans-",
+	"dream-agy-",
+	"dream-agy-ws-",
+}
+
+func isSweepCopyDirName(name string) bool {
+	for _, pfx := range sweepCopyPrefixes {
+		if strings.HasPrefix(name, pfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// SweepCopies removes stale (>1h) fyr-owned SQLite copy directories under dir,
+// skipping symlinks, non-directories, fresh (<=1h) copies, and unrelated entries.
 func SweepCopies(dir string, now time.Time) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "metrics-agy-") {
+		if e.Type()&os.ModeSymlink != 0 || !e.IsDir() || !isSweepCopyDirName(e.Name()) {
 			continue
 		}
-		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) > time.Hour {
-			os.RemoveAll(filepath.Join(dir, e.Name()))
+		path := filepath.Join(dir, e.Name())
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			continue
+		}
+		if now.Sub(info.ModTime()) > time.Hour {
+			_ = os.RemoveAll(path)
 		}
 	}
 }
