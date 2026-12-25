@@ -269,3 +269,186 @@ func TestSubdirectorySessionsBelongToTheProject(t *testing.T) {
 		t.Errorf("--project %s selected %d sessions, want 3 (S1 in a subdirectory, S2, S3; not the sibling)", root, sum.Sessions["agy"])
 	}
 }
+
+func TestJoinCommitsExcludesHeadlessWorkers(t *testing.T) {
+	t.Parallel()
+	s, home, sha1 := eventsFixture(t)
+	var root string
+	if err := s.db.QueryRow(`SELECT project_root FROM sessions WHERE id = 'S1'`).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	// Add concurrent headless workers overlapping S1 (10:00-10:20).
+	for _, w := range []struct {
+		id, parent, agent string
+		start, end        time.Time
+	}{
+		{"W_REV", "", "reviewer", at(10, 5), at(10, 15)},
+		{"W_BLD", "", "builder", at(10, 8), at(10, 18)},
+	} {
+		var parent any
+		if w.parent != "" {
+			parent = w.parent
+		}
+		if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, parent_id, agent_type, started_at, ended_at) VALUES (?, 'agy', ?, ?, ?, ?, ?)`,
+			w.id, root, parent, w.agent, w.start.UnixMilli(), w.end.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.joinEvents(home); err != nil {
+		t.Fatal(err)
+	}
+	var val string
+	if err := s.db.QueryRow(`SELECT value FROM events WHERE session_id = 'S1' AND kind = 'commit' AND ref = ?`, sha1).Scan(&val); err != nil {
+		t.Fatalf("S1 commit missing: %v", err)
+	}
+	if val != "" {
+		t.Errorf("S1 commit value = %q, want empty (headless workers must not cause ambiguity)", val)
+	}
+	var workerEvents int
+	if err := s.db.QueryRow(`SELECT count(*) FROM events WHERE session_id IN ('W_REV', 'W_BLD')`).Scan(&workerEvents); err != nil {
+		t.Fatal(err)
+	}
+	if workerEvents != 0 {
+		t.Errorf("headless workers received %d joined events, want 0", workerEvents)
+	}
+	// Overlapping interactive main sessions S2 & S3 must still mark their commit ambiguous.
+	var ambig int
+	if err := s.db.QueryRow(`SELECT count(*) FROM events WHERE session_id IN ('S2', 'S3') AND kind = 'commit' AND value = 'ambiguous'`).Scan(&ambig); err != nil {
+		t.Fatal(err)
+	}
+	if ambig != 2 {
+		t.Errorf("interactive main overlap ambiguous rows = %d, want 2", ambig)
+	}
+}
+
+func TestJoinEventsPurgesStaleBackfilledWorkerRows(t *testing.T) {
+	t.Parallel()
+	s, home, sha1 := eventsFixture(t)
+	var root string
+	if err := s.db.QueryRow(`SELECT project_root FROM sessions WHERE id = 'S1'`).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a headless worker that previously had blank agent_type (so an earlier
+	// joinEvents run wrote ambiguous commit + joined trail rows to both S1 and W_BACKFILLED)
+	// and has now been backfilled with agent_type='reviewer'.
+	if _, err := s.db.Exec(`INSERT INTO sessions(id, vendor, project_root, parent_id, agent_type, started_at, ended_at)
+		VALUES ('W_BACKFILLED', 'agy', ?, '', 'reviewer', ?, ?)`,
+		root, at(10, 5).UnixMilli(), at(10, 15).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	ts := at(10, 10).UnixMilli()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('S1', ?, 'commit', ?, 'ambiguous')`, []any{ts, sha1}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BACKFILLED', ?, 'commit', ?, 'ambiguous')`, []any{ts, sha1}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BACKFILLED', ?, 'handoff', 'H-stale', '')`, []any{ts}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BACKFILLED', ?, 'bug', 'BUG-stale', ?)`, []any{ts, sha1}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BACKFILLED', ?, 'correction', 'COR-stale', '')`, []any{ts}},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BACKFILLED', ?, 'compaction', 'cp:1', '120000')`, []any{ts}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+
+	if _, err := s.joinEvents(home); err != nil {
+		t.Fatal(err)
+	}
+	var s1Val string
+	if err := s.db.QueryRow(`SELECT value FROM events WHERE session_id = 'S1' AND kind = 'commit' AND ref = ?`, sha1).Scan(&s1Val); err != nil {
+		t.Fatalf("S1 commit missing: %v", err)
+	}
+	if s1Val != "" {
+		t.Errorf("S1 commit value = %q, want empty after backfill upgrade", s1Val)
+	}
+	var staleJoined int
+	if err := s.db.QueryRow(`SELECT count(*) FROM events WHERE session_id = 'W_BACKFILLED' AND kind IN ('commit', 'handoff', 'verifier', 'review', 'bug', 'correction')`).Scan(&staleJoined); err != nil {
+		t.Fatal(err)
+	}
+	if staleJoined != 0 {
+		t.Errorf("stale joined worker events = %d, want 0", staleJoined)
+	}
+	var nonJoined int
+	if err := s.db.QueryRow(`SELECT count(*) FROM events WHERE session_id = 'W_BACKFILLED' AND kind = 'compaction'`).Scan(&nonJoined); err != nil {
+		t.Fatal(err)
+	}
+	if nonJoined != 1 {
+		t.Errorf("non-joined compaction events on worker = %d, want 1", nonJoined)
+	}
+}
+
+func TestDoDClosedCreditsFyrCloseAndExcludesWorkers(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	for _, q := range []string{
+		// S_CLOSE: interactive main session with unambiguous commit and successful `fyr close` step (no handoff event).
+		`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('S_CLOSE', 'agy', '/p', 1791453600000, 1791454800000)`,
+		`INSERT INTO steps(session_id, ext_id, ts, kind, tool, is_error, denied) VALUES ('S_CLOSE', 'sc:1', 1791454200000, 'tool', 'Bash', 0, 0)`,
+		`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('S_CLOSE', 'sc:1', 0, 'fyr close --id --title --body-file')`,
+		`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('S_CLOSE', 1791454100000, 'commit', 'abc111', '')`,
+		// S_FAIL: interactive main session with commit but only a failed `fyr close` step (must not count as closed).
+		`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('S_FAIL', 'agy', '/p', 1791457200000, 1791458400000)`,
+		`INSERT INTO steps(session_id, ext_id, ts, kind, tool, is_error, denied) VALUES ('S_FAIL', 'sf:1', 1791457800000, 'tool', 'Bash', 1, 0)`,
+		`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('S_FAIL', 'sf:1', 0, 'fyr close --id')`,
+		`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('S_FAIL', 1791457700000, 'commit', 'abc222', '')`,
+		// W_HEADLESS: headless worker with agent_type='worker' (must be excluded from DoD denominator).
+		`INSERT INTO sessions(id, vendor, project_root, agent_type, started_at, ended_at) VALUES ('W_HEADLESS', 'agy', '/p', 'worker', 1791453700000, 1791454000000)`,
+		`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_HEADLESS', 1791453800000, 'commit', 'abc333', '')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	sum, err := s.Show(ShowOptions{Since: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), Now: time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := sum.A.DoDClosed["agy"]
+	if got.Closed != 1 || got.Ambiguous != 0 || got.Of != 2 {
+		t.Fatalf("DoDClosed = %+v, want Closed=1 Ambiguous=0 Of=2", got)
+	}
+}
+
+func TestShowBlankConversationIDTurnVetsReconcileIntoUnlinked(t *testing.T) {
+	t.Parallel()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	since := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+	ts := time.Date(2026, 10, 8, 10, 0, 0, 0, time.UTC).UnixMilli()
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('M1', 'agy', '/proj/alpha', ?, ?)`, []any{ts, ts + 60000}},
+		{`INSERT INTO turn_vets(project_root, conversation_id, turn_num, intent, gate, score, bypassed, pivots_count, ledger_saved, created_at, duration_ms, timed_out) VALUES
+			('/proj/alpha', 'M1', 1, 'task', 'allow', 80, 0, 0, 0, ?, 100, 0),
+			('/proj/alpha', '', 1, 'task', 'allow', 70, 0, 0, 0, ?, 200, 1),
+			('/proj/alpha', '', 2, 'task', 'allow', 75, 0, 0, 0, ?, 150, 0)`, []any{ts + 10, ts + 20, ts + 30}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+	sum, err := s.Show(ShowOptions{Since: since, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.E.TurnVets != 3 || sum.E.TimedOutTurns != 1 {
+		t.Fatalf("sum.E = (TurnVets=%d, TimedOut=%d), want (3, 1)", sum.E.TurnVets, sum.E.TimedOutTurns)
+	}
+	var mainVets, unlinkedVets, unlinkedTimed int
+	for _, role := range sum.AgentRoles {
+		switch role.Role {
+		case "main":
+			mainVets = role.TurnVets
+		case "unlinked":
+			unlinkedVets = role.TurnVets
+			unlinkedTimed = role.TimedOutTurns
+		}
+	}
+	if mainVets != 1 || unlinkedVets != 2 || unlinkedTimed != 1 {
+		t.Fatalf("AgentRoles = %+v, want main.TurnVets=1 unlinked=(TurnVets=2, TimedOut=1)", sum.AgentRoles)
+	}
+}

@@ -13,7 +13,7 @@ import (
 func (d Deps) populateCohorts(sum *Summary, o Options, all []Sess, data *ShowData, since, now time.Time) error {
 	var convVets map[string][2]int
 	if data != nil && data.SBAcc != nil {
-		convVets = data.SBAcc.ByConv
+		convVets = convVetsWithBlankRemainder(data.SBAcc)
 	}
 	var steps map[string][]Stp
 	if data != nil {
@@ -40,28 +40,73 @@ type roleAcc struct {
 	turnVets, timedOut             int
 }
 
+func convVetsWithBlankRemainder(sb *SecondBrainAcc) map[string][2]int {
+	var sumVets, sumTimed int
+	for _, cv := range sb.ByConv {
+		sumVets += cv[0]
+		sumTimed += cv[1]
+	}
+	remVets := max(sb.SB.TurnVets-sumVets, 0)
+	remTimed := max(sb.SB.TimedOutTurns-sumTimed, 0)
+	if remVets == 0 && remTimed == 0 {
+		return sb.ByConv
+	}
+	out := make(map[string][2]int, len(sb.ByConv)+1)
+	for k, v := range sb.ByConv {
+		out[k] = v
+	}
+	out[""] = [2]int{remVets, remTimed}
+	return out
+}
+
 // BuildAgentRoles aggregates per-role session, tool, search, and turn-vet metrics.
 func BuildAgentRoles(all []Sess, stepsByID map[string][]Stp, convVets map[string][2]int) []r.AgentRoleMetrics {
 	accs := map[string]*roleAcc{}
 	seen := map[string]bool{}
+	matchedVets := make(map[string]bool, len(all))
 	for _, x := range all {
 		if x.Vendor == Historical {
 			continue
 		}
-		role := normalizeAgentRole(x.Agent)
-		a := accs[role]
-		if a == nil {
-			a = &roleAcc{role: role}
-			accs[role] = a
-		}
+		a := roleAccFor(accs, normalizeAgentRole(x.Agent))
 		a.sessions++
 		accumulateRoleSteps(a, x, stepsByID[x.ID], seen)
-		if cv, ok := convVets[x.ID]; ok {
-			a.turnVets += cv[0]
-			a.timedOut += cv[1]
+		if x.ID != "" && !matchedVets[x.ID] {
+			if cv, ok := convVets[x.ID]; ok {
+				a.turnVets += cv[0]
+				a.timedOut += cv[1]
+				matchedVets[x.ID] = true
+			}
 		}
 	}
+	accumulateUnlinkedVets(accs, convVets, matchedVets)
 	return finalizeAgentRoles(accs)
+}
+
+func roleAccFor(accs map[string]*roleAcc, role string) *roleAcc {
+	if a := accs[role]; a != nil {
+		return a
+	}
+	a := &roleAcc{role: role}
+	accs[role] = a
+	return a
+}
+
+func accumulateUnlinkedVets(accs map[string]*roleAcc, convVets map[string][2]int, matched map[string]bool) {
+	var vets, timed int
+	for convID, cv := range convVets {
+		if matched[convID] || (cv[0] == 0 && cv[1] == 0) {
+			continue
+		}
+		vets += cv[0]
+		timed += cv[1]
+	}
+	if vets == 0 && timed == 0 {
+		return
+	}
+	a := roleAccFor(accs, "unlinked")
+	a.turnVets += vets
+	a.timedOut += timed
 }
 
 func normalizeAgentRole(agent string) string {

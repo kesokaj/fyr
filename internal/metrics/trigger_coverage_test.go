@@ -670,3 +670,50 @@ func TestTriggerCoverageReadInstalledSkillMetaSwarm(t *testing.T) {
 		t.Fatalf("SwarmSkillLoads = %d, want 1 (review-standards must not count)", sum.TriggerCoverage.SwarmSkillLoads)
 	}
 }
+
+func TestTriggerCoverageDoDClosedFyrCloseAndHeadlessExclusion(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-2 * time.Hour).UnixMilli()
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		// M_CLOSE: main session with commit + successful `fyr close` step (no handoff record).
+		{`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('M_CLOSE', 'agy', '/proj/dod', ?, ?)`, []any{ts, ts + 60000}},
+		{`INSERT INTO steps(session_id, ext_id, ts, kind, tool, is_error, denied) VALUES ('M_CLOSE', 'mc:1', ?, 'tool', 'Bash', 0, 0)`, []any{ts + 30000}},
+		{`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('M_CLOSE', 'mc:1', 0, 'fyr close --id --title --body-file')`, nil},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('M_CLOSE', ?, 'commit', 'c111', '')`, []any{ts + 20000}},
+		// M_OPEN: main session with commit + failed `fyr close` step (must not credit DoDClosedSessions).
+		{`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('M_OPEN', 'agy', '/proj/dod', ?, ?)`, []any{ts + 120000, ts + 180000}},
+		{`INSERT INTO steps(session_id, ext_id, ts, kind, tool, is_error, denied) VALUES ('M_OPEN', 'mo:1', ?, 'tool', 'Bash', 1, 0)`, []any{ts + 150000}},
+		{`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('M_OPEN', 'mo:1', 0, 'fyr close --id')`, nil},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('M_OPEN', ?, 'commit', 'c222', '')`, []any{ts + 140000}},
+		// W_BLD: headless worker (Parent='', Agent='builder') must be excluded from BuildSessions, DoDClosedSessions, and project Sessions.
+		{`INSERT INTO sessions(id, vendor, project_root, agent_type, started_at, ended_at) VALUES ('W_BLD', 'agy', '/proj/dod', 'builder', ?, ?)`, []any{ts + 10000, ts + 50000}},
+		{`INSERT INTO steps(session_id, ext_id, ts, kind, tool, is_error, denied) VALUES ('W_BLD', 'wb:1', ?, 'tool', 'Bash', 0, 0)`, []any{ts + 40000}},
+		{`INSERT INTO step_verbs(session_id, ext_id, n, verb) VALUES ('W_BLD', 'wb:1', 0, 'fyr close')`, nil},
+		{`INSERT INTO events(session_id, ts, kind, ref, value) VALUES ('W_BLD', ?, 'commit', 'c333', ''), ('W_BLD', ?, 'handoff', 'H-w', '')`, []any{ts + 20000, ts + 45000}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatalf("%s: %v", q.sql, err)
+		}
+	}
+
+	sum, err := s.Show(ShowOptions{Since: now.Add(-24 * time.Hour), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc := sum.TriggerCoverage
+	if tc.BuildSessions != 2 || tc.DoDClosedSessions != 1 {
+		t.Fatalf("TriggerCoverage = (BuildSessions=%d, DoDClosedSessions=%d), want (2, 1)", tc.BuildSessions, tc.DoDClosedSessions)
+	}
+	dod := sum.A.DoDClosed["agy"]
+	if dod.Closed != 1 || dod.Of != 2 {
+		t.Fatalf("sum.A.DoDClosed[agy] = %+v, want Closed=1 Of=2", dod)
+	}
+	if len(sum.Projects) != 1 || sum.Projects[0].Sessions != 2 {
+		t.Fatalf("Projects = %+v, want 1 project with Sessions=2 (headless worker excluded)", sum.Projects)
+	}
+}

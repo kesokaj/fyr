@@ -81,3 +81,150 @@ func TestShowWhereAndBeforeCutoffUnixSecondsSymmetry(t *testing.T) {
 		t.Fatalf("beforeCutoffShowQuery matched %v, want %v", preIDs, wantPre)
 	}
 }
+
+func TestDoDClosedFyrCloseAndNonMainExclusion(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	now := since.Add(24 * time.Hour)
+	sum := NewSummary(since, now)
+
+	cases := []struct {
+		sess   Sess
+		steps  []Stp
+		events []SessEvent
+	}{
+		{
+			// Main session closed by bare `fyr close` (normalized by ingest.Verb).
+			sess:   Sess{ID: "m-close-bare", Vendor: "agy"},
+			steps:  []Stp{{Ext: "1", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr close"}}},
+			events: []SessEvent{{Kind: "commit", Ref: "c1"}},
+		},
+		{
+			// Main session closed by flag-bearing `fyr close --id --title --body-file`.
+			sess:   Sess{ID: "m-close-flags", Vendor: "agy"},
+			steps:  []Stp{{Ext: "2", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr close --id --title --body-file"}}},
+			events: []SessEvent{{Kind: "commit", Ref: "c2"}},
+		},
+		{
+			// Must-fail: `fyr record add --title` (ingest.Verb strips positional args) must NOT trigger isClosingVerb.
+			sess:   Sess{ID: "m-record-other", Vendor: "agy"},
+			steps:  []Stp{{Ext: "3", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr record add --title"}}},
+			events: []SessEvent{{Kind: "commit", Ref: "c3"}},
+		},
+		{
+			// Must-fail: failed, denied, or --help/-h `fyr close` must NOT credit closure.
+			sess: Sess{ID: "m-close-bad", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "4", Kind: "tool", Tool: "Bash", IsErr: true, Verbs: []string{"fyr close --id"}},
+				{Ext: "5", Kind: "tool", Tool: "Bash", Denied: true, Verbs: []string{"fyr close --id"}},
+				{Ext: "6", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr close --help"}},
+				{Ext: "6b", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr close -h"}},
+			},
+			events: []SessEvent{{Kind: "commit", Ref: "c4"}},
+		},
+		{
+			// Must-exclude: headless worker (Parent=="" but Agent!="").
+			sess:   Sess{ID: "w-headless", Vendor: "agy", Agent: "reviewer"},
+			steps:  []Stp{{Ext: "7", Kind: "tool", Tool: "Bash", Verbs: []string{"fyr close --id"}}},
+			events: []SessEvent{{Kind: "commit", Ref: "c5"}, {Kind: "handoff", Ref: "h5"}},
+		},
+		{
+			// Must-exclude: subagent (Parent!="").
+			sess:   Sess{ID: "s-child", Vendor: "agy", Parent: "m-close-bare", Agent: "explorer"},
+			events: []SessEvent{{Kind: "commit", Ref: "c6"}, {Kind: "handoff", Ref: "h6"}},
+		},
+	}
+	for _, tc := range cases {
+		sum.Add(tc.sess, tc.steps)
+		sum.AddSessionEvents(tc.sess, tc.events)
+	}
+	got := sum.A.DoDClosed["agy"]
+	if got.Closed != 2 || got.Ambiguous != 0 || got.Of != 4 {
+		t.Fatalf("DoDClosed = %+v, want Closed=2 Ambiguous=0 Of=4", got)
+	}
+	if sum.Sessions["agy"] != 4 {
+		t.Fatalf("Sessions[agy] = %d, want 4 (headless worker must be excluded)", sum.Sessions["agy"])
+	}
+	if sum.Subagents["agy"]["reviewer"] != 1 || sum.Subagents["agy"]["explorer"] != 1 {
+		t.Fatalf("Subagents[agy] = %+v, want reviewer=1 explorer=1", sum.Subagents["agy"])
+	}
+	if isClosingVerb("fyr record add --title") || isClosingVerb("fyr record add handoff --title") {
+		t.Fatalf("isClosingVerb must reject fyr record add verbs")
+	}
+	if !HasClosingStep(cases[0].steps) || !HasClosingStep(cases[1].steps) {
+		t.Fatalf("HasClosingStep must accept successful fyr close steps")
+	}
+	if HasClosingStep(cases[2].steps) || HasClosingStep(cases[3].steps) {
+		t.Fatalf("HasClosingStep must reject non-closing or failed/help steps")
+	}
+	if !IsMainSession(cases[0].sess) || IsMainSession(cases[4].sess) || IsMainSession(cases[5].sess) {
+		t.Fatalf("IsMainSession mismatch for main/headless/subagent")
+	}
+}
+
+func TestConvVetsWithBlankRemainder(t *testing.T) {
+	t.Parallel()
+	sb := &SecondBrainAcc{
+		ByConv: map[string][2]int{"m1": {2, 1}},
+	}
+	sb.SB.TurnVets = 5
+	sb.SB.TimedOutTurns = 3
+	got := convVetsWithBlankRemainder(sb)
+	if got["m1"] != [2]int{2, 1} || got[""] != [2]int{3, 2} {
+		t.Fatalf("convVetsWithBlankRemainder = %+v, want m1=[2 1] ''=[3 2]", got)
+	}
+}
+
+func TestBuildAgentRolesAccountsUnlinkedTurnVets(t *testing.T) {
+	t.Parallel()
+	all := []Sess{
+		{ID: "m1", Vendor: "agy"},
+		{ID: "r1", Vendor: "agy", Parent: "m1", Agent: "reviewer"},
+	}
+	steps := map[string][]Stp{
+		"m1": {{Ext: "1", Kind: "tool", Tool: "Read"}},
+		"r1": {{Ext: "2", Kind: "tool", Tool: "Bash"}},
+	}
+
+	// Case 1: all convVets match in-window sessions -> zero extra "unlinked" row, order preserved.
+	matchedOnly := BuildAgentRoles(all, steps, map[string][2]int{
+		"m1": {3, 1},
+		"r1": {2, 0},
+	})
+	if len(matchedOnly) != 2 || matchedOnly[0].Role != "main" || matchedOnly[1].Role != "reviewer" {
+		t.Fatalf("matched-only roles = %+v, want [main reviewer] with zero unlinked row", matchedOnly)
+	}
+
+	// Case 2: unmatched convVets (out-of-window ID + blank ID) reconcile into "unlinked" row.
+	withUnlinked := BuildAgentRoles(all, steps, map[string][2]int{
+		"m1":         {3, 1},
+		"r1":         {2, 0},
+		"out-of-win": {4, 2},
+		"":           {1, 1},
+	})
+	if len(withUnlinked) != 3 {
+		t.Fatalf("roles len = %d (%+v), want 3", len(withUnlinked), withUnlinked)
+	}
+	if withUnlinked[0].Role != "main" || withUnlinked[1].Role != "reviewer" || withUnlinked[2].Role != "unlinked" {
+		t.Fatalf("role order = [%s %s %s], want [main reviewer unlinked]",
+			withUnlinked[0].Role, withUnlinked[1].Role, withUnlinked[2].Role)
+	}
+	u := withUnlinked[2]
+	if u.Sessions != 0 || u.TurnVets != 5 || u.TimedOutTurns != 3 || u.TimeoutRatePct == nil || *u.TimeoutRatePct != 60 {
+		t.Fatalf("unlinked row = %+v, want Sessions=0 TurnVets=5 TimedOutTurns=3 TimeoutRatePct=60", u)
+	}
+	var sumVets, sumTimed int
+	for _, row := range withUnlinked {
+		sumVets += row.TurnVets
+		sumTimed += row.TimedOutTurns
+	}
+	if sumVets != 10 || sumTimed != 4 {
+		t.Fatalf("reconciled sums = (%d, %d), want (10, 4)", sumVets, sumTimed)
+	}
+
+	// Case 3: no sessions in window, only unmatched turn_vets -> still emits "unlinked" row.
+	onlyUnlinked := BuildAgentRoles(nil, nil, map[string][2]int{"orphan": {2, 1}})
+	if len(onlyUnlinked) != 1 || onlyUnlinked[0].Role != "unlinked" || onlyUnlinked[0].TurnVets != 2 || onlyUnlinked[0].TimedOutTurns != 1 {
+		t.Fatalf("onlyUnlinked = %+v, want single unlinked row (2, 1)", onlyUnlinked)
+	}
+}

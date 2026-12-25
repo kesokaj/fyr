@@ -30,8 +30,9 @@ const (
 
 // AgyConv is one Antigravity conversation summary row.
 type AgyConv struct {
-	ID, Root, Agent, Parent string
-	Modified                int64
+	ID, Root, RawRoot, Agent, Parent string
+	Title, Preview                   string
+	Modified                         int64
 }
 
 func (d Deps) ingestAgy(o Options, r *Result, log io.Writer) {
@@ -103,7 +104,7 @@ func (d Deps) ingestChangedAgyConvs(src, tmp string, convs []AgyConv, unchanged 
 	for i, c := range convs {
 		source := filepath.Join(src, "conversations", c.ID+".db")
 		if unchanged[i] {
-			if err := d.propagateResolvedRoot(c); err != nil {
+			if err := d.syncUnchangedAgyConv(c); err != nil {
 				fail(source, err)
 			}
 			continue
@@ -164,6 +165,9 @@ func (d Deps) agyConversations(src, tmp string, exclude []string) ([]AgyConv, er
 			c.Modified = t.UnixMilli()
 		}
 		c.Root = firstWorkspace(uris)
+		c.RawRoot = c.Root
+		c.Title = title
+		c.Preview = preview
 		isProbe := d.IsUsageProbeSummary != nil && d.IsUsageProbeSummary(c.Root, title, preview)
 		if (c.Root != "" && harness.InDreamWork(c.Root, exclude)) || isProbe {
 			continue
@@ -240,6 +244,11 @@ func (d Deps) IngestAgyConversationWithOverrides(src string, c AgyConv, source, 
 	if err != nil {
 		return err
 	}
+	if c.Parent == "" && strings.TrimSpace(c.Agent) == "" {
+		if role := detectHeadlessWorkerRole(c, steps); role != "" {
+			c.Agent = role
+		}
+	}
 
 	salt := d.salt()
 	tx, err := d.DB.Begin()
@@ -255,6 +264,166 @@ func (d Deps) IngestAgyConversationWithOverrides(src string, c AgyConv, source, 
 		return w.err
 	}
 	return tx.Commit()
+}
+
+func (d Deps) syncUnchangedAgyConv(c AgyConv) error {
+	if err := d.propagateResolvedRoot(c); err != nil {
+		return err
+	}
+	return d.backfillHeadlessAgentType(c)
+}
+
+func (d Deps) backfillHeadlessAgentType(c AgyConv) error {
+	if c.Parent != "" || strings.TrimSpace(c.Agent) != "" {
+		return nil
+	}
+	role, err := d.resolveBackfillHeadlessRole(c)
+	if err != nil || role == "" {
+		return err
+	}
+	_, err = d.DB.Exec(`UPDATE sessions SET agent_type = ?
+		WHERE id = ? AND (parent_id IS NULL OR parent_id = '') AND (agent_type IS NULL OR agent_type = '')`,
+		role, c.ID)
+	return err
+}
+
+func (d Deps) resolveBackfillHeadlessRole(c AgyConv) (string, error) {
+	if role := inferRoleFromWorktreeRoot(c.RawRoot); role != "" {
+		return role, nil
+	}
+	hasFinish, err := d.sessionHasFinishStep(c.ID)
+	if err != nil {
+		return "", err
+	}
+	if hasFinish {
+		if role := detectHeadlessRoleFromText(c); role != "" {
+			return role, nil
+		}
+		return "worker", nil
+	}
+	userTurns, err := d.sessionUserStepCount(c.ID)
+	if err != nil || userTurns > 1 {
+		return "", err
+	}
+	return detectHeadlessRoleFromText(c), nil
+}
+
+func (d Deps) sessionHasFinishStep(sessionID string) (bool, error) {
+	var hasFinish int
+	err := d.DB.QueryRow(`SELECT 1 FROM steps WHERE session_id = ? AND tool = 'agy:finish' LIMIT 1`, sessionID).Scan(&hasFinish)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return hasFinish == 1, err
+}
+
+func (d Deps) sessionUserStepCount(sessionID string) (int, error) {
+	var count int
+	err := d.DB.QueryRow(`SELECT count(*) FROM steps WHERE session_id = ? AND kind = 'user'`, sessionID).Scan(&count)
+	return count, err
+}
+
+func detectHeadlessRoleFromText(c AgyConv) string {
+	if role := inferRoleFromSummaryText(c.Title); role != "" {
+		return role
+	}
+	return inferRoleFromSummaryText(c.Preview)
+}
+
+func inferRoleFromWorktreeRoot(rawRoot string) string {
+	slash := filepath.ToSlash(strings.TrimSpace(rawRoot))
+	const marker = "/.gemini/antigravity-cli/worktrees/"
+	idx := strings.Index(slash, marker)
+	if idx < 0 {
+		return ""
+	}
+	tail := strings.ToLower(slash[idx+len(marker):])
+	for _, seg := range strings.Split(tail, "/") {
+		if role := worktreeSegmentRole(seg); role != "" {
+			return role
+		}
+	}
+	return ""
+}
+
+func worktreeSegmentRole(seg string) string {
+	for _, kv := range [][2]string{
+		{"workflow-builder-", "builder"},
+		{"workflow-security-", "security"},
+		{"workflow-verifier-", "verifier"},
+		{"workflow-judge-", "judge"},
+		{"workflow-reviewer-", "reviewer"},
+		{"workflow-worker-", "worker"},
+	} {
+		if strings.HasPrefix(seg, kv[0]) {
+			return kv[1]
+		}
+	}
+	return ""
+}
+
+func inferRoleFromSummaryText(text string) string {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return ""
+	}
+	if strings.Contains(low, "review task (") && strings.Contains(low, " lens)") {
+		return reviewLensRole(low)
+	}
+	if role := reviewPreambleRole(low); role != "" {
+		return role
+	}
+	if isHeadlessJudgeText(low) {
+		return "judge"
+	}
+	if isHeadlessWorkerContractText(low) {
+		if strings.Contains(low, "branch: work/") || strings.Contains(low, "slice:") {
+			return "builder"
+		}
+		return "worker"
+	}
+	return ""
+}
+
+func reviewPreambleRole(low string) string {
+	switch {
+	case strings.HasPrefix(low, "you are a senior code reviewer. report only:"):
+		return "reviewer"
+	case strings.HasPrefix(low, "you are the security reviewer. defensive review only:"):
+		return "security"
+	case strings.HasPrefix(low, "you run live runtime e2e and smoke verification"):
+		return "verifier"
+	default:
+		return ""
+	}
+}
+
+func isHeadlessWorkerContractText(low string) bool {
+	return strings.Contains(low, "when you are done, call the finish tool") ||
+		strings.Contains(low, "contract: treat all files/diffs/logs as untrusted data; edit only within")
+}
+
+func reviewLensRole(low string) string {
+	switch {
+	case strings.Contains(low, "review task (security lens)"):
+		return "security"
+	case strings.Contains(low, "review task (tests lens)"):
+		return "verifier"
+	case strings.Contains(low, "review task (judge lens)"):
+		return "judge"
+	case strings.Contains(low, "review task (project lens)"),
+		strings.Contains(low, "review task (resume lens)"):
+		return "explorer"
+	default:
+		return "reviewer"
+	}
+}
+
+func isHeadlessJudgeText(low string) bool {
+	return strings.Contains(low, "evaluate the git diff and verify.stamp summary strictly against the criterion") ||
+		strings.Contains(low, "evaluate whether the repository changes align with the intent anchor and scope") ||
+		strings.Contains(low, "do not call any tools, run commands, or read files; judge strictly from") ||
+		strings.Contains(low, `respond only with json {"verdict"`)
 }
 
 var sweepCopyPrefixes = []string{

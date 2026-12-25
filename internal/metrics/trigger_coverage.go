@@ -246,9 +246,9 @@ func addSessionTriggerCoverage(tc *TriggerCoverage, all []sess, stepsByID map[st
 		ev := sessionCommitSummaryFromEvents(eventsByID[x.ID])
 		hasWorkVerb := countSessionBuildQuestions(tc, x, stepsByID[x.ID], ev.firstCommitMS, seenQ, interviewSkills)
 		hasGate := countSessionV9Coverage(tc, x, stepsByID[x.ID], seenSteps, swarmSkills)
-		if x.Parent == "" && ev.hasNonAmbigCommit {
+		if show.IsMainSession(x) && ev.hasNonAmbigCommit {
 			tc.BuildSessions++
-			if ev.hasHandoff {
+			if ev.hasHandoff || show.HasClosingStep(stepsByID[x.ID]) {
 				tc.DoDClosedSessions++
 			}
 			if hasGate {

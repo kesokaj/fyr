@@ -97,6 +97,14 @@ func applyJoinedEvents(tx *sql.Tx, pending []pendingEvent) error {
 	if err := rewriteCorrectionRefs(tx); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM events
+		WHERE kind IN ('commit', 'handoff', 'verifier', 'review', 'bug', 'correction')
+			AND session_id IN (
+				SELECT id FROM sessions
+				WHERE COALESCE(parent_id, '') != '' OR COALESCE(agent_type, '') != ''
+			)`); err != nil {
+		return err
+	}
 	for _, ev := range pending {
 		if _, err := tx.Exec(`INSERT INTO events(session_id, ts, kind, ref, value) VALUES (?, ?, ?, ?, ?)
 			ON CONFLICT(session_id, kind, ref) DO UPDATE SET value = excluded.value, ts = excluded.ts`,

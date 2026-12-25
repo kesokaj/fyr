@@ -7,10 +7,15 @@ import (
 	r "github.com/kesokaj/fyr/internal/metrics/report"
 )
 
+// IsMainSession reports whether x is an interactive main session (not a subagent or headless worker).
+func IsMainSession(x Sess) bool {
+	return x.Parent == "" && strings.TrimSpace(x.Agent) == ""
+}
+
 // Add accumulates one session and its steps into the summary.
 func (s *Summary) Add(x Sess, steps []Stp) {
 	s.addSession(x)
-	run := &stepRun{x: x, main: x.Parent == "", cursor: x.Start, a: s.acc(x.Vendor), tk: s.B.Tokens[x.Vendor]}
+	run := &stepRun{x: x, main: IsMainSession(x), cursor: x.Start, a: s.acc(x.Vendor), tk: s.B.Tokens[x.Vendor]}
 	if s.seen == nil {
 		s.seen = map[string]bool{}
 	}
@@ -92,7 +97,7 @@ func agentType(x Sess) string {
 func (s *Summary) addSession(x Sess) {
 	v := x.Vendor
 	s.ensureVendorMaps(v)
-	if x.Parent == "" {
+	if IsMainSession(x) {
 		s.addMainSession(x)
 	} else {
 		s.Subagents[v][agentType(x)]++
@@ -210,6 +215,9 @@ func (s *Summary) addTool(sr *stepRun, st Stp) {
 	s.addBashRetry(sr, v, st)
 	s.addFileRead(sr, v, st)
 	s.verbs(v, st)
+	if sr.main && isClosingStep(st) {
+		s.seen[closedByStepKey(sr.x)] = true
+	}
 }
 
 func (s *Summary) recordToolOutcome(sr *stepRun, v string, st Stp) {
@@ -298,12 +306,47 @@ func (s *Summary) recordReadStep(sr *stepRun, v string, ranged bool, base string
 	}
 }
 
+func closedByStepKey(x Sess) string {
+	return "\x00dod_closed\x00" + x.Vendor + "\x00" + x.Label + "\x00" + x.ID
+}
+
+// HasClosingStep reports whether steps contains a successful Bash invocation of `fyr close`.
+func HasClosingStep(steps []Stp) bool {
+	for _, st := range steps {
+		if isClosingStep(st) {
+			return true
+		}
+	}
+	return false
+}
+
+func isClosingStep(st Stp) bool {
+	return st.Kind == "tool" && !st.IsErr && !st.Denied && st.Tool == "Bash" && hasClosingVerb(st.Verbs)
+}
+
+func hasClosingVerb(verbs []string) bool {
+	for _, v := range verbs {
+		if isClosingVerb(v) {
+			return true
+		}
+	}
+	return false
+}
+
+func isClosingVerb(v string) bool {
+	padded := " " + v + " "
+	if strings.Contains(padded, " --help ") || strings.Contains(padded, " -h ") {
+		return false
+	}
+	return v == "fyr close" || strings.HasPrefix(v, "fyr close ")
+}
+
 // AddSessionEvents incorporates joined trail/feedback events for a main session.
 func (s *Summary) AddSessionEvents(x Sess, events []SessEvent) {
-	if x.Parent != "" {
+	if !IsMainSession(x) {
 		return
 	}
-	commits, ambiguous, handoff := 0, 0, false
+	commits, ambiguous, handoff := 0, 0, s.seen[closedByStepKey(x)]
 	for _, ev := range events {
 		switch ev.Kind {
 		case "commit":

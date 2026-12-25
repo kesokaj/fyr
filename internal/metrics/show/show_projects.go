@@ -182,7 +182,7 @@ func resolveCleanWorktree(clean string, roots []string, wtMap, byID map[string]s
 }
 
 func accumulateProjectSession(p *projAcc, x Sess, seen map[string]bool, steps []Stp, events []SessEvent) {
-	main := x.Parent == ""
+	main := IsMainSession(x)
 	if main {
 		p.sessions++
 		p.lastMS = max(p.lastMS, max(x.Start, x.End))

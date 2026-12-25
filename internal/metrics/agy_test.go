@@ -605,3 +605,227 @@ func TestV910MetricsIngestTruth(t *testing.T) {
 		t.Fatalf("truth mismatch: comp=%d knee=%d repoSkill=%d handoffs=%d sug=%q loaded=%d", comp, knee, repoSkill, handoffs, sug, loaded)
 	}
 }
+
+func TestAgyHeadlessWorkerLineageAndBackfill(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "proj")
+	os.MkdirAll(root, 0o755)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	os.MkdirAll(filepath.Join(dir, "conversations"), 0o755)
+
+	wtBuilder := filepath.Join(home, ".gemini", "antigravity-cli", "worktrees", "uuid-1", "workflow-builder-abc123")
+	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
+		"CREATE TABLE conversation_summaries (`conversation_id` text, `last_modified_time` datetime NOT NULL, `workspace_uris` text NOT NULL, `agent_name` text NOT NULL DEFAULT '', `parent_conversation_id` text NOT NULL DEFAULT '', `title` text NOT NULL DEFAULT '', `preview` text NOT NULL DEFAULT '')",
+		`INSERT INTO conversation_summaries VALUES ('W_FINISH_BLD', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Slice work', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_FINISH_GEN', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Task', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_REVIEW_SEC', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Review task (security lens) on 2026-12-25', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_JUDGE_GATE', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', '', 'Evaluate the git diff and verify.stamp summary strictly against the criterion. Do NOT call any tools.')`,
+		`INSERT INTO conversation_summaries VALUES ('W_WORKTREE', '2026-10-08 10:05:00+00:00', '["file://`+wtBuilder+`"]', '', '', 'Build slice', '')`,
+		`INSERT INTO conversation_summaries VALUES ('M_INTERACTIVE', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Help me review the gate judge and builder worker', 'Can you check why finish failed?')`,
+		`INSERT INTO conversation_summaries VALUES ('S_EXPLICIT', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', 'explorer', 'M_INTERACTIVE', '', '')`,
+		`INSERT INTO conversation_summaries VALUES ('M_INJECTED', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', 'rev' || char(27) || 'bad', '', 'Review task (security lens)', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_BACKFILL_EMPTY', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', '', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_BACKFILL_NULL', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', '', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_UNCHANGED', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', '', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_KEEP', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', '', '')`,
+	)
+
+	writeConv := func(id string, steps [][]any) {
+		p := filepath.Join(dir, "conversations", id+".db")
+		sqliteT(t, p,
+			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
+			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
+		db, _ := sql.Open("sqlite", p)
+		defer db.Close()
+		for i, st := range steps {
+			db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2])
+		}
+	}
+	const t0 = 1791367200
+	writeConv("W_FINISH_BLD", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"result": map[string]any{"slice_id": "s1", "branch": "work/s1", "status": "DONE"}})},
+	})
+	writeConv("W_FINISH_GEN", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})},
+	})
+	writeConv("W_REVIEW_SEC", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_JUDGE_GATE", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_WORKTREE", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("M_INTERACTIVE", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "run_command", map[string]string{"CommandLine": "go test ./..."})},
+		{15, 3, agyStepMeta(t0+2, "", nil)},
+	})
+	writeConv("S_EXPLICIT", [][]any{{15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("M_INJECTED", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})}})
+	writeConv("W_BACKFILL_EMPTY", [][]any{{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})}})
+	writeConv("W_BACKFILL_NULL", [][]any{{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})}})
+	writeConv("W_UNCHANGED", [][]any{{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})}})
+	writeConv("W_KEEP", [][]any{{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"ok": true})}})
+
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	// Pre-seed legacy rows to verify ON CONFLICT and unchanged backfill behavior.
+	unchangedPath := filepath.Join(dir, "conversations", "W_UNCHANGED.db")
+	fi, err := os.Stat(unchangedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modMS := time.Date(2026, 10, 8, 10, 5, 0, 0, time.UTC).UnixMilli()
+	for _, q := range []string{
+		`INSERT INTO sessions(id, vendor, project_root, agent_type) VALUES ('W_BACKFILL_EMPTY', 'agy', '` + root + `', '')`,
+		`INSERT INTO sessions(id, vendor, project_root, agent_type) VALUES ('W_BACKFILL_NULL', 'agy', '` + root + `', NULL)`,
+		`INSERT INTO sessions(id, vendor, project_root, agent_type) VALUES ('W_UNCHANGED', 'agy', '` + root + `', '')`,
+		`INSERT INTO steps(session_id, ext_id, ts, kind, tool) VALUES ('W_UNCHANGED', 'W_UNCHANGED:0', 1791367201000, 'tool', 'agy:finish')`,
+		`INSERT INTO sessions(id, vendor, project_root, agent_type) VALUES ('W_KEEP', 'agy', '` + root + `', 'reviewer')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO ingest_state(source, mtime, size) VALUES (?, ?, ?)`, unchangedPath, modMS, fi.Size()); err != nil {
+		t.Fatal(err)
+	}
+
+	ingestT(t, s, Options{Home: home})
+
+	want := map[string]string{
+		"W_FINISH_BLD":     "builder",
+		"W_FINISH_GEN":     "worker",
+		"W_REVIEW_SEC":     "security",
+		"W_JUDGE_GATE":     "judge",
+		"W_WORKTREE":       "builder",
+		"M_INTERACTIVE":    "",
+		"S_EXPLICIT":       "explorer",
+		"M_INJECTED":       "",
+		"W_BACKFILL_EMPTY": "worker",
+		"W_BACKFILL_NULL":  "worker",
+		"W_UNCHANGED":      "worker",
+		"W_KEEP":           "reviewer",
+	}
+	for id, wantAgent := range want {
+		var got sql.NullString
+		if err := s.db.QueryRow(`SELECT agent_type FROM sessions WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("query %s: %v", id, err)
+		}
+		if got.String != wantAgent {
+			t.Errorf("session %s agent_type = %q (valid=%v), want %q", id, got.String, got.Valid, wantAgent)
+		}
+	}
+}
+
+func TestAgyHeadlessWorkerPrecisionAndRecall(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	root := filepath.Join(t.TempDir(), "proj")
+	os.MkdirAll(root, 0o755)
+	dir := filepath.Join(home, ".gemini", "antigravity-cli")
+	os.MkdirAll(filepath.Join(dir, "conversations"), 0o755)
+
+	sqliteT(t, filepath.Join(dir, "conversation_summaries.db"),
+		"CREATE TABLE conversation_summaries (`conversation_id` text, `last_modified_time` datetime NOT NULL, `workspace_uris` text NOT NULL, `agent_name` text NOT NULL DEFAULT '', `parent_conversation_id` text NOT NULL DEFAULT '', `title` text NOT NULL DEFAULT '', `preview` text NOT NULL DEFAULT '')",
+		// Must-fail: multi-turn interactive session quoting headless review/finish markers stays main ("").
+		`INSERT INTO conversation_summaries VALUES ('M_MULTI_QUOTE', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Debugging Review task (security lens) prompt', 'when you are done, call the finish tool')`,
+		// Must-fail: multi-turn unchanged session quoting review marker stays main on backfill.
+		`INSERT INTO conversation_summaries VALUES ('M_MULTI_BACKFILL', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Review task (security lens)', '')`,
+		// Must-pass: single-turn preamble-prefixed headless review sessions without finish tool.
+		`INSERT INTO conversation_summaries VALUES ('W_PRE_REV', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Code review', 'You are a senior code reviewer. Report only: never modify source...')`,
+		`INSERT INTO conversation_summaries VALUES ('W_PRE_SEC', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Security review', 'You are the security reviewer. Defensive review only: never build exploits...')`,
+		`INSERT INTO conversation_summaries VALUES ('W_PRE_VER', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Verify run', 'You run live runtime e2e and smoke verification and record the result.')`,
+		// Must-pass: finish payload with phase_loop AUDIT_SCHEMA "role" field.
+		`INSERT INTO conversation_summaries VALUES ('W_AUDIT_SEC', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Audit task', '')`,
+		// Must-pass: project and resume lenses map to explorer (both summary text and finish payload).
+		`INSERT INTO conversation_summaries VALUES ('W_LENS_PROJ_TXT', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Review task (project lens)', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_LENS_RES_TXT', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Review task (resume lens)', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_LENS_PROJ_FIN', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Lens task', '')`,
+		`INSERT INTO conversation_summaries VALUES ('W_LENS_RES_FIN', '2026-10-08 10:05:00+00:00', '["file://`+root+`"]', '', '', 'Lens task', '')`,
+	)
+
+	writeConv := func(id string, steps [][]any) {
+		p := filepath.Join(dir, "conversations", id+".db")
+		sqliteT(t, p,
+			"CREATE TABLE steps (`idx` integer, `step_type` integer NOT NULL DEFAULT 0, `status` integer NOT NULL DEFAULT 0, `metadata` blob, `error_details` blob, `step_payload` blob)",
+			"CREATE TABLE gen_metadata (`idx` integer, `data` blob, `size` integer NOT NULL DEFAULT 0)")
+		db, _ := sql.Open("sqlite", p)
+		defer db.Close()
+		for i, st := range steps {
+			db.Exec(`INSERT INTO steps VALUES (?, ?, ?, ?, NULL, NULL)`, i, st[0], st[1], st[2])
+		}
+	}
+	const t0 = 1791367200
+	writeConv("M_MULTI_QUOTE", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{15, 3, agyStepMeta(t0+1, "", nil)},
+		{14, 3, agyStepMeta(t0+2, "", nil)},
+		{15, 3, agyStepMeta(t0+3, "", nil)},
+	})
+	writeConv("M_MULTI_BACKFILL", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{15, 3, agyStepMeta(t0+1, "", nil)},
+		{14, 3, agyStepMeta(t0+2, "", nil)},
+	})
+	writeConv("W_PRE_REV", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_PRE_SEC", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_PRE_VER", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_AUDIT_SEC", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"result": map[string]any{"role": "security", "verdict": "CLEAR"}})},
+	})
+	writeConv("W_LENS_PROJ_TXT", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_LENS_RES_TXT", [][]any{{14, 3, agyStepMeta(t0, "", nil)}, {15, 3, agyStepMeta(t0+1, "", nil)}})
+	writeConv("W_LENS_PROJ_FIN", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"lens": "project", "verdict": "APPROVE"})},
+	})
+	writeConv("W_LENS_RES_FIN", [][]any{
+		{14, 3, agyStepMeta(t0, "", nil)},
+		{132, 3, agyStepMeta(t0+1, "finish", map[string]any{"lens": "resume", "verdict": "APPROVE"})},
+	})
+
+	s := openT(t, filepath.Join(t.TempDir(), "metrics.db"))
+	// Pre-seed M_MULTI_BACKFILL as unchanged with 2 user steps to verify backfill also enforces single-turn gate.
+	bfPath := filepath.Join(dir, "conversations", "M_MULTI_BACKFILL.db")
+	fi, err := os.Stat(bfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modMS := time.Date(2026, 10, 8, 10, 5, 0, 0, time.UTC).UnixMilli()
+	for _, q := range []string{
+		`INSERT INTO sessions(id, vendor, project_root, agent_type) VALUES ('M_MULTI_BACKFILL', 'agy', '` + root + `', '')`,
+		`INSERT INTO steps(session_id, ext_id, ts, kind) VALUES ('M_MULTI_BACKFILL', 'u:0', 1791367200000, 'user')`,
+		`INSERT INTO steps(session_id, ext_id, ts, kind) VALUES ('M_MULTI_BACKFILL', 'u:1', 1791367202000, 'user')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if _, err := s.db.Exec(`INSERT INTO ingest_state(source, mtime, size) VALUES (?, ?, ?)`, bfPath, modMS, fi.Size()); err != nil {
+		t.Fatal(err)
+	}
+
+	ingestT(t, s, Options{Home: home})
+
+	want := map[string]string{
+		"M_MULTI_QUOTE":    "",
+		"M_MULTI_BACKFILL": "",
+		"W_PRE_REV":        "reviewer",
+		"W_PRE_SEC":        "security",
+		"W_PRE_VER":        "verifier",
+		"W_AUDIT_SEC":      "security",
+		"W_LENS_PROJ_TXT":  "explorer",
+		"W_LENS_RES_TXT":   "explorer",
+		"W_LENS_PROJ_FIN":  "explorer",
+		"W_LENS_RES_FIN":   "explorer",
+	}
+	for id, wantAgent := range want {
+		var got sql.NullString
+		if err := s.db.QueryRow(`SELECT agent_type FROM sessions WHERE id = ?`, id).Scan(&got); err != nil {
+			t.Fatalf("query %s: %v", id, err)
+		}
+		if got.String != wantAgent {
+			t.Errorf("session %s agent_type = %q (valid=%v), want %q", id, got.String, got.Valid, wantAgent)
+		}
+	}
+}

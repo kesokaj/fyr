@@ -2,6 +2,7 @@ package ingest
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"os"
 	"sort"
@@ -101,8 +102,8 @@ func (w *Writer) AgySession(c AgyConv) {
 				THEN excluded.repo_id
 				ELSE sessions.repo_id
 			END,
-			parent_id = COALESCE(sessions.parent_id, excluded.parent_id),
-			agent_type = COALESCE(sessions.agent_type, excluded.agent_type),
+			parent_id = COALESCE(NULLIF(sessions.parent_id, ''), excluded.parent_id),
+			agent_type = COALESCE(NULLIF(sessions.agent_type, ''), excluded.agent_type),
 			label = COALESCE(sessions.label, excluded.label),
 			outcome = COALESCE(sessions.outcome, excluded.outcome),
 			ended_at = MAX(COALESCE(sessions.ended_at, 0), COALESCE(excluded.ended_at, 0)),
@@ -474,4 +475,99 @@ func (w *Writer) agyIngestState(source string, modified int64) {
 	}
 	w.exec(`INSERT INTO ingest_state(source, size, mtime, offset) VALUES (?, ?, ?, 0)
 		ON CONFLICT(source) DO UPDATE SET size = excluded.size, mtime = excluded.mtime`, source, size, modified)
+}
+
+func detectHeadlessWorkerRole(c AgyConv, steps []agyStep) string {
+	if role := inferRoleFromWorktreeRoot(c.RawRoot); role != "" {
+		return role
+	}
+	finishArgs, hasFinish := findFinishToolArgs(steps)
+	if hasFinish {
+		if role := inferRoleFromFinishArgs(finishArgs); role != "" {
+			return role
+		}
+		if role := detectHeadlessRoleFromText(c); role != "" {
+			return role
+		}
+		return "worker"
+	}
+	if countAgyUserSteps(steps) <= 1 {
+		return detectHeadlessRoleFromText(c)
+	}
+	return ""
+}
+
+func countAgyUserSteps(steps []agyStep) int {
+	n := 0
+	for _, st := range steps {
+		if st.typ == AgyUser {
+			n++
+		}
+	}
+	return n
+}
+
+func findFinishToolArgs(steps []agyStep) ([]byte, bool) {
+	for _, st := range steps {
+		if st.typ != AgyTool {
+			continue
+		}
+		f := FieldMap(st.meta)
+		if name := f.Text(4, 2); name == "finish" || name == "agy:finish" {
+			return f.Bytes(4, 3), true
+		}
+	}
+	return nil, false
+}
+
+func inferRoleFromFinishArgs(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	if inner, ok := m["result"].(map[string]any); ok {
+		m = inner
+	}
+	if _, hasSlice := m["slice_id"]; hasSlice {
+		return "builder"
+	}
+	if _, hasBranch := m["branch"]; hasBranch {
+		return "builder"
+	}
+	if role, _ := m["role"].(string); role != "" {
+		if r := finishAuditRole(strings.ToLower(strings.TrimSpace(role))); r != "" {
+			return r
+		}
+	}
+	if lens, _ := m["lens"].(string); lens != "" {
+		return finishLensRole(strings.ToLower(strings.TrimSpace(lens)))
+	}
+	return ""
+}
+
+func finishAuditRole(role string) string {
+	switch role {
+	case "reviewer", "security", "verifier":
+		return role
+	default:
+		return ""
+	}
+}
+
+func finishLensRole(lens string) string {
+	switch lens {
+	case "security":
+		return "security"
+	case "tests":
+		return "verifier"
+	case "judge":
+		return "judge"
+	case "project", "resume":
+		return "explorer"
+	default:
+		return "reviewer"
+	}
 }

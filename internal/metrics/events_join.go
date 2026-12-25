@@ -15,7 +15,8 @@ import (
 // mainWindows is every main session's window, by the project root it ran in.
 func (s *Store) mainWindows() (map[string][]window, error) {
 	rows, err := s.db.Query(`SELECT id, project_root, started_at, ended_at FROM sessions
-		WHERE parent_id IS NULL AND project_root IS NOT NULL AND started_at IS NOT NULL AND ended_at IS NOT NULL`)
+		WHERE (parent_id IS NULL OR parent_id = '') AND COALESCE(agent_type, '') = ''
+			AND project_root IS NOT NULL AND started_at IS NOT NULL AND ended_at IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}
