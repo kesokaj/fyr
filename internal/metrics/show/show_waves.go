@@ -489,8 +489,9 @@ func applyRatingOutcomeToSkills(accs map[string]*skillTelemetryAcc, loaded map[s
 }
 
 func applyRatingActionToSkills(accs map[string]*skillTelemetryAcc, loaded map[string]bool, action, target string) {
+	norm := normalizeSkillTarget(target)
 	if action == "new-skill" {
-		if a := getSkillAcc(accs, target); a != nil {
+		if a := getSkillAcc(accs, norm); a != nil {
 			a.newSkillCount++
 		}
 		return
@@ -498,7 +499,7 @@ func applyRatingActionToSkills(accs map[string]*skillTelemetryAcc, loaded map[st
 	if action != "rewrite-skill" {
 		return
 	}
-	if a := getSkillAcc(accs, target); a != nil {
+	if a := getSkillAcc(accs, norm); a != nil {
 		a.rewriteCount++
 		return
 	}

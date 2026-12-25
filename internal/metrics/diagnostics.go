@@ -232,12 +232,12 @@ func appendStructuralSignals(out []DiagnosticSignal, sum Summary, pfx string) []
 	st := sum.Health.Structural
 	if st.ProdPkgCycles >= minProdPkgCycles {
 		out = append(out, makeSignal(pfx, "prod_pkg_cycles", "high", "H.structural.prod_pkg_cycles",
-			float64(st.ProdPkgCycles), 0, st.ProdPkgCycles, fmt.Sprintf("%d production package dependency cycle(s) across %d packages", st.ProdPkgCycles, st.TotalProdPkgs)))
+			float64(st.ProdPkgCycles), priorMetricVal(sum, "H.structural.prod_pkg_cycles"), st.ProdPkgCycles, fmt.Sprintf("%d production package dependency cycle(s) across %d packages", st.ProdPkgCycles, st.TotalProdPkgs)))
 	}
 	if st.HiddenCouplingEditPairs >= minHiddenCouplingPairs {
 		sev := pickSev(st.HiddenCouplingEditPairs >= 8 || st.HiddenCouplingRate >= 0.40, "high", "medium")
 		out = append(out, makeSignal(pfx, "hidden_coupling", sev, "H.structural.hidden_coupling_edit_pairs",
-			float64(st.HiddenCouplingEditPairs), 0, st.HiddenCouplingEditPairs, fmt.Sprintf("%d co-edited file pairs lack AST edges (co-read %d, rate %.1f%%)", st.HiddenCouplingEditPairs, st.HiddenCouplingReadPairs, st.HiddenCouplingRate*100)))
+			float64(st.HiddenCouplingEditPairs), priorMetricVal(sum, "H.structural.hidden_coupling_edit_pairs"), st.HiddenCouplingEditPairs, fmt.Sprintf("%d co-edited file pairs lack AST edges (co-read %d, rate %.1f%%)", st.HiddenCouplingEditPairs, st.HiddenCouplingReadPairs, st.HiddenCouplingRate*100)))
 	}
 	sessions := max(sum.Sessions["agy"], sum.Health.MainSessions)
 	churnHits := st.GodNodeClampHits + st.GodNodeRepeatReads
@@ -246,13 +246,13 @@ func appendStructuralSignals(out []DiagnosticSignal, sum Summary, pfx string) []
 		if st.GodNodeChurnRate >= godNodeChurnMedRate || hitsPerSess >= godNodeHitsPerSessMed {
 			sev := pickSev(st.GodNodeChurnRate >= godNodeChurnHighRate || hitsPerSess >= godNodeHitsPerSessHigh, "high", "medium")
 			out = append(out, makeSignal(pfx, "god_node_churn", sev, "H.structural.god_node_churn_rate",
-				st.GodNodeChurnRate, 0, sessions, fmt.Sprintf("top-10 hub files drew %d clamp hits and %d repeat reads (churn %.1f%%)", st.GodNodeClampHits, st.GodNodeRepeatReads, st.GodNodeChurnRate*100)))
+				st.GodNodeChurnRate, priorMetricVal(sum, "H.structural.god_node_churn_rate"), sessions, fmt.Sprintf("top-10 hub files drew %d clamp hits and %d repeat reads (churn %.1f%%)", st.GodNodeClampHits, st.GodNodeRepeatReads, st.GodNodeChurnRate*100)))
 		}
 	}
 	if st.TotalCodeFiles >= minDiagnosticSessions && st.LargeFilesOver350 >= 3 && float64(st.LargeFilesOver350)/float64(st.TotalCodeFiles) >= 0.25 {
 		sev := pickSev(float64(st.LargeFilesOver350)/float64(st.TotalCodeFiles) >= 0.50, "medium", "low")
 		out = append(out, makeSignal(pfx, "large_files_concentration", sev, "H.structural.large_files_over_350",
-			float64(st.LargeFilesOver350), 0, st.TotalCodeFiles, fmt.Sprintf("%d of %d production code files exceed 350 lines", st.LargeFilesOver350, st.TotalCodeFiles)))
+			float64(st.LargeFilesOver350), priorMetricVal(sum, "H.structural.large_files_over_350"), st.TotalCodeFiles, fmt.Sprintf("%d of %d production code files exceed 350 lines", st.LargeFilesOver350, st.TotalCodeFiles)))
 	}
 	return out
 }

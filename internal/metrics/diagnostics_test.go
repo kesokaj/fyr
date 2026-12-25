@@ -652,3 +652,68 @@ func TestEvalPassRateWindowDeltaAndHysteresis(t *testing.T) {
 		t.Fatalf("sustained 2-window eval signal got (%+v, %v), want high", sig, ok)
 	}
 }
+
+func TestDiagnosticStructuralSignalsPriorMetricDelta(t *testing.T) {
+	t.Parallel()
+	sum := newSummary(time.Unix(0, 0), time.Unix(86400, 0))
+	sum.Sessions["agy"] = 10
+	sum.Health.MainSessions = 10
+	sum.Health.Structural = search.StructuralSignals{
+		ProdPkgCycles:           2,
+		TotalProdPkgs:           8,
+		HiddenCouplingPairs:     6,
+		HiddenCouplingEditPairs: 5,
+		HiddenCouplingReadPairs: 1,
+		HiddenCouplingRate:      0.30,
+		GodNodeClampHits:        6,
+		GodNodeRepeatReads:      4,
+		GodNodeChurnRate:        0.25,
+		LargeFilesOver350:       6,
+		TotalCodeFiles:          15,
+	}
+	sum.Deltas = &WindowDeltas{
+		PreviousSessions: 10,
+		Metrics: map[string]MetricDelta{
+			"H.structural.prod_pkg_cycles":            {Current: 2, Previous: 1, Delta: 1},
+			"H.structural.hidden_coupling_edit_pairs": {Current: 5, Previous: 3, Delta: 2},
+			"H.structural.god_node_churn_rate":        {Current: 0.25, Previous: 0.15, Delta: 0.10},
+			"H.structural.large_files_over_350":       {Current: 6, Previous: 4, Delta: 2},
+		},
+	}
+
+	rep := BuildDiagnosticReport(*sum, nil, "global", "")
+	want := map[string]struct {
+		metric string
+		cur    float64
+		prev   float64
+		delta  float64
+	}{
+		"prod_pkg_cycles":           {"H.structural.prod_pkg_cycles", 2, 1, 1},
+		"hidden_coupling":           {"H.structural.hidden_coupling_edit_pairs", 5, 3, 2},
+		"god_node_churn":            {"H.structural.god_node_churn_rate", 0.25, 0.15, 0.10},
+		"large_files_concentration": {"H.structural.large_files_over_350", 6, 4, 2},
+	}
+	for rule, w := range want {
+		sig, ok := findDiagSignal(rep.Signals, rule)
+		if !ok {
+			t.Fatalf("missing structural signal %q in %+v", rule, rep.Signals)
+		}
+		if sig.Metric != w.metric || sig.Current != w.cur || sig.Previous != w.prev || sig.Delta != w.delta {
+			t.Errorf("%s = {metric:%q cur:%v prev:%v delta:%v}, want {metric:%q cur:%v prev:%v delta:%v}",
+				rule, sig.Metric, sig.Current, sig.Previous, sig.Delta, w.metric, w.cur, w.prev, w.delta)
+		}
+	}
+
+	// Below minDiagnosticSessions in prior window: previous must stay 0.
+	sum.Deltas.PreviousSessions = minDiagnosticSessions - 1
+	repLow := BuildDiagnosticReport(*sum, nil, "global", "")
+	for rule, w := range want {
+		sig, ok := findDiagSignal(repLow.Signals, rule)
+		if !ok {
+			t.Fatalf("low-prior missing structural signal %q", rule)
+		}
+		if sig.Previous != 0 || sig.Delta != w.cur {
+			t.Errorf("low-prior %s = {prev:%v delta:%v}, want {prev:0 delta:%v}", rule, sig.Previous, sig.Delta, w.cur)
+		}
+	}
+}

@@ -542,3 +542,131 @@ func sliceBetween(s, start, end string) string {
 	before, _, _ := strings.Cut(after, end)
 	return before
 }
+
+func TestTriggerCoverageReadInstalledSkillMetaSwarm(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeSkill := func(name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	cases := []struct {
+		name     string
+		fallback string
+		content  string
+		wantName string
+		wantSw   bool
+	}{
+		{
+			name:     "fyr-swarm_frontmatter_must_pass",
+			fallback: "fyr-swarm",
+			content:  "---\nname: fyr-swarm\ndescription: \"Parallel multi-agent execution (/fyr-swarm) via run_workflow\"\n---\nBody.\n",
+			wantName: "fyr-swarm",
+			wantSw:   true,
+		},
+		{
+			name:     "custom_swarm_name_must_pass",
+			fallback: "custom-swarm",
+			content:  "---\nname: custom-swarm\ndescription: \"Coordinate slices\"\n---\nBody.\n",
+			wantName: "custom-swarm",
+			wantSw:   true,
+		},
+		{
+			name:     "frontmatter_desc_run_workflow_must_pass",
+			fallback: "parallel-waves",
+			content:  "---\nname: parallel-waves\ndescription: \"Orchestrate slices via run_workflow\"\n---\nBody.\n",
+			wantName: "parallel-waves",
+			wantSw:   true,
+		},
+		{
+			name:     "fallback_name_swarm_no_frontmatter_must_pass",
+			fallback: "fyr-swarm",
+			content:  "# Swarm\nPlain markdown body without frontmatter.\n",
+			wantName: "fyr-swarm",
+			wantSw:   true,
+		},
+		{
+			name:     "review_standards_body_run_workflow_must_fail",
+			fallback: "review-standards",
+			content:  "---\nname: review-standards\ndescription: \"Go and TypeScript code-excellence checklist for reviewer\"\n---\nWhen reviewing Markdown that dispatches run_workflow or /fyr-swarm, verify schemas.\n",
+			wantName: "review-standards",
+			wantSw:   false,
+		},
+		{
+			name:     "triage_body_fyr_swarm_must_fail",
+			fallback: "fyr-triage",
+			content:  "---\nname: fyr-triage\ndescription: \"Triage GitHub issues into Agent Briefs.\"\n---\nHand off 3+ slices to /fyr-swarm.\n",
+			wantName: "fyr-triage",
+			wantSw:   false,
+		},
+		{
+			name:     "no_frontmatter_body_mentions_run_workflow_must_fail",
+			fallback: "plain-guide",
+			content:  "# Guide\nDo not confuse this with run_workflow or /fyr-swarm.\n",
+			wantName: "plain-guide",
+			wantSw:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		p := writeSkill(tc.name, tc.content)
+		meta, ok := readInstalledSkillMeta(p, tc.fallback)
+		if !ok {
+			t.Fatalf("%s: readInstalledSkillMeta returned ok=false", tc.name)
+		}
+		if meta.name != tc.wantName || meta.isSwarm != tc.wantSw {
+			t.Errorf("%s: got (name=%q, isSwarm=%v), want (name=%q, isSwarm=%v)",
+				tc.name, meta.name, meta.isSwarm, tc.wantName, tc.wantSw)
+		}
+	}
+
+	// End-to-end Show check: loading review-standards (body mentions run_workflow) must not increment SwarmSkillLoads,
+	// while loading fyr-swarm increments SwarmSkillLoads to 1.
+	home := t.TempDir()
+	for _, sk := range []struct{ dir, body string }{
+		{"fyr-swarm", "---\nname: fyr-swarm\ndescription: \"Parallel multi-agent execution (/fyr-swarm) via run_workflow\"\n---\nBody.\n"},
+		{"review-standards", "---\nname: review-standards\ndescription: \"Go and TypeScript code-excellence checklist\"\n---\nVerify run_workflow and /fyr-swarm scripts.\n"},
+	} {
+		p := filepath.Join(home, harness.AgyRoot, "skills", sk.dir, "SKILL.md")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(sk.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	ts := now.Add(-time.Hour).UnixMilli()
+	s := openT(t, Path(home))
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO sessions(id, vendor, project_root, started_at, ended_at) VALUES ('S1', 'agy', '/proj/sw', ?, ?)`,
+			[]any{ts, ts + 5000}},
+		{`INSERT INTO steps(session_id, ext_id, ts, kind, tool, skill) VALUES
+			('S1', 'e1', ?, 'tool', 'Read', 'review-standards'),
+			('S1', 'e2', ?, 'tool', 'Read', 'review-standards'),
+			('S1', 'e3', ?, 'tool', 'Read', 'fyr-swarm')`,
+			[]any{ts + 10, ts + 20, ts + 30}},
+	} {
+		if _, err := s.db.Exec(q.sql, q.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum, err := s.Show(ShowOptions{Home: home, Since: now.Add(-24 * time.Hour), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.TriggerCoverage.SwarmSkillLoads != 1 {
+		t.Fatalf("SwarmSkillLoads = %d, want 1 (review-standards must not count)", sum.TriggerCoverage.SwarmSkillLoads)
+	}
+}

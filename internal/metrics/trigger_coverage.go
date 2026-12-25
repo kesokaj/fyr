@@ -103,7 +103,7 @@ func readInstalledSkillMeta(path, fallbackName string) (installedSkillMeta, bool
 		return installedSkillMeta{}, false
 	}
 	text := string(raw)
-	name := parseSkillFrontmatterName(text)
+	name, desc := parseSkillFrontmatter(text)
 	if name == "" {
 		name = fallbackName
 	}
@@ -113,26 +113,40 @@ func readInstalledSkillMeta(path, fallbackName string) (installedSkillMeta, bool
 	}
 	low := strings.ToLower(text)
 	lowName := strings.ToLower(name)
+	lowDesc := strings.ToLower(desc)
 	isInterview := strings.Contains(low, "pre-build interview") || strings.Contains(low, "ask_question") || lowName == "grilling" || lowName == "fyr-feature"
-	isSwarm := strings.Contains(low, "run_workflow") || strings.Contains(low, "/fyr-swarm") || strings.Contains(lowName, "swarm")
+	isSwarm := isSwarmSkillMeta(lowName, lowDesc)
 	return installedSkillMeta{name: name, isInterview: isInterview, isSwarm: isSwarm}, true
 }
 
-func parseSkillFrontmatterName(text string) string {
+func isSwarmSkillMeta(lowName, lowDesc string) bool {
+	return strings.Contains(lowName, "swarm") ||
+		strings.Contains(lowDesc, "swarm") ||
+		strings.Contains(lowDesc, "run_workflow")
+}
+
+func parseSkillFrontmatter(text string) (name, desc string) {
 	lines := strings.Split(text, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return ""
+		return "", ""
 	}
 	for _, line := range lines[1:] {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "---" {
 			break
 		}
-		if k, v, ok := strings.Cut(trimmed, ":"); ok && strings.TrimSpace(k) == "name" {
-			return strings.Trim(strings.TrimSpace(v), `"'`)
+		k, v, ok := strings.Cut(trimmed, ":")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "name":
+			name = strings.Trim(strings.TrimSpace(v), `"'`)
+		case "description":
+			desc = strings.Trim(strings.TrimSpace(v), `"'`)
 		}
 	}
-	return ""
+	return name, desc
 }
 
 func catalogInterviewSkills(catalog []installedSkillMeta) map[string]bool {

@@ -269,12 +269,81 @@ func (a *adherenceVerbAcc) addStep(x Sess, st Stp, tracker *BashReadTracker) {
 	}
 }
 
+func isNoiseBashVerb(v string) bool {
+	prog, _, _ := strings.Cut(v, " ")
+	switch prog {
+	case "echo", "true", ":":
+		return true
+	default:
+		return false
+	}
+}
+
 func (a *adherenceVerbAcc) countBashVerbs(verbs []string) {
 	for _, v := range verbs {
-		if pv := search.Printable(strings.TrimSpace(v)); pv != "" {
+		pv := search.Printable(strings.TrimSpace(v))
+		if pv != "" && !isNoiseBashVerb(pv) {
 			a.verbCounts[pv]++
 		}
 	}
+}
+
+func normalizeSkillTarget(raw string) string {
+	s := strings.ReplaceAll(search.Printable(strings.TrimSpace(raw)), "\\", "/")
+	for strings.HasPrefix(s, "./") {
+		s = s[2:]
+	}
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return ""
+	}
+	parts := strings.Split(s, "/")
+	if hasParentTraversal(parts) {
+		return ""
+	}
+	if seg, ok := skillAfterSkillsDir(parts); ok {
+		return validSkillName(seg)
+	}
+	if strings.HasPrefix(s, "/") {
+		return ""
+	}
+	if len(parts) == 1 || isSkillSubpath(parts[1]) {
+		return validSkillName(parts[0])
+	}
+	return ""
+}
+
+func hasParentTraversal(parts []string) bool {
+	for _, p := range parts {
+		if p == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func skillAfterSkillsDir(parts []string) (string, bool) {
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i] == "skills" {
+			if i+1 >= len(parts) {
+				return "", true
+			}
+			return parts[i+1], true
+		}
+	}
+	return "", false
+}
+
+func isSkillSubpath(seg string) bool {
+	return strings.EqualFold(seg, "skill.md") || seg == "references" || seg == "scripts" || seg == "assets"
+}
+
+func validSkillName(seg string) string {
+	seg = strings.TrimSpace(seg)
+	if seg == "" || seg == "." || seg == ".." || strings.HasSuffix(strings.ToLower(seg), ".md") {
+		return ""
+	}
+	return seg
 }
 
 func (a *adherenceVerbAcc) bashReadSkips(agySessions int) map[string]int {
