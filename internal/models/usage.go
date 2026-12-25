@@ -18,6 +18,9 @@ const (
 	poolsLimit     = 16
 	quoteLimit     = 120
 
+	windowWeekly   = "Weekly Limit Remaining"
+	windowFiveHour = "Five Hour Limit Remaining"
+
 	// AnthropicJudgeFloorFive and AnthropicJudgeFloorWeek are the minimum
 	// remaining quota percentages required to dispatch an Anthropic judge/verifier
 	// before falling back to the equivalent-tier Gemini model.
@@ -43,63 +46,92 @@ var (
 	ListModelsFunc = ListModels
 )
 
-// ParseUsage reads `/usage`: one line per pool and window, four tab-separated
-// fields. Anything else, a window missing or a line twice is an error.
+func isRecognizedUsageWindow(window string) bool {
+	return window == windowWeekly || window == windowFiveHour
+}
+
+// ParseUsage reads `/usage`: four tab-separated fields per pool and recognized
+// window ("Weekly Limit Remaining", "Five Hour Limit Remaining"). Unknown
+// column-2 window/model rows and non-pool header/note lines are ignored, while
+// zero valid pools, missing or duplicate recognized windows, >poolsLimit pools,
+// or invalid percentages on recognized windows fail closed.
 func ParseUsage(text string) ([]Pool, error) {
 	var pools []Pool
 	index := map[string]int{}
 	seen := map[string]bool{}
 	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		f := strings.Split(line, "\t")
-		if len(f) != 4 || f[0] == "" || len(f[0]) > poolLimit {
-			return nil, fmt.Errorf("a line that is not a pool's: %q", shortQuote(line))
-		}
-		value, err := parseUsageValue(f[2])
+		name, window, value, ok, err := parseUsagePoolLine(line)
 		if err != nil {
 			return nil, err
 		}
-		var errPool error
-		pools, errPool = recordPoolWindow(pools, index, seen, f[0], f[1], value)
-		if errPool != nil {
-			return nil, errPool
+		if !ok {
+			continue
+		}
+		pools, err = recordPoolWindow(pools, index, seen, name, window, value)
+		if err != nil {
+			return nil, err
 		}
 	}
-	if len(pools) == 0 {
-		return nil, errors.New("no pool")
-	}
-	for _, p := range pools {
-		if !seen[p.Name+"\tWeekly Limit Remaining"] || !seen[p.Name+"\tFive Hour Limit Remaining"] {
-			return nil, fmt.Errorf("%q lacks a window", shortQuote(p.Name))
-		}
+	if err := validateParsedPools(pools, seen); err != nil {
+		return nil, err
 	}
 	return pools, nil
 }
 
+func parseUsagePoolLine(line string) (name, window string, value int, ok bool, err error) {
+	line = strings.TrimRight(line, "\r")
+	if strings.TrimSpace(line) == "" {
+		return "", "", 0, false, nil
+	}
+	f := strings.Split(line, "\t")
+	if len(f) < 2 || !isRecognizedUsageWindow(f[1]) {
+		return "", "", 0, false, nil
+	}
+	if len(f) != 4 || strings.TrimSpace(f[0]) == "" || len(f[0]) > poolLimit {
+		return "", "", 0, false, fmt.Errorf("a line that is not a pool's: %q", shortQuote(line))
+	}
+	value, err = parseUsageValue(f[2])
+	if err != nil {
+		return "", "", 0, false, err
+	}
+	return f[0], f[1], value, true, nil
+}
+
+func validateParsedPools(pools []Pool, seen map[string]bool) error {
+	if len(pools) == 0 {
+		return errors.New("no pool")
+	}
+	for _, p := range pools {
+		if !seen[p.Name+"\t"+windowWeekly] || !seen[p.Name+"\t"+windowFiveHour] {
+			return fmt.Errorf("%q lacks a window", shortQuote(p.Name))
+		}
+	}
+	return nil
+}
+
 func recordPoolWindow(pools []Pool, index map[string]int, seen map[string]bool, name, window string, value int) ([]Pool, error) {
+	if !isRecognizedUsageWindow(window) {
+		return pools, nil
+	}
+	key := name + "\t" + window
+	if seen[key] {
+		return nil, fmt.Errorf("%q twice", shortQuote(name+" "+window))
+	}
 	i, ok := index[name]
 	if !ok {
-		i = len(pools)
-		index[name] = i
 		if len(pools) == poolsLimit {
 			return nil, errors.New("more pools than any account has")
 		}
+		i = len(pools)
+		index[name] = i
 		pools = append(pools, Pool{Name: name})
 	}
-	if key := name + "\t" + window; seen[key] {
-		return nil, fmt.Errorf("%q twice", shortQuote(name+" "+window))
-	}
-	seen[name+"\t"+window] = true
+	seen[key] = true
 	switch window {
-	case "Weekly Limit Remaining":
+	case windowWeekly:
 		pools[i].Week = value
-	case "Five Hour Limit Remaining":
+	case windowFiveHour:
 		pools[i].Five = value
-	default:
-		return nil, fmt.Errorf("an unknown window: %q", shortQuote(window))
 	}
 	return pools, nil
 }

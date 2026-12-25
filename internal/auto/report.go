@@ -28,40 +28,84 @@ func (r *run) health(root string, p *Project, read projectRead) string {
 	if !r.again(root) {
 		return r.file(&p.Mark, root, filepath.Base(root), read.findings)
 	}
-	if runs := r.st.modelRunsToday(r.o.now()); runs >= modelRunsPerDay {
-		budget, _ := gateBudgetForModel(runs, "", "", nil)
+	if budget, stop := r.preflightBudgetStop(); stop {
 		r.setHaltReason(classifyHaltReason(budget))
 		verdict := r.file(&p.Mark, root, filepath.Base(root), read.findings)
 		return verdict + "; " + budget
 	}
 	endPass := r.beginProjectPass(root)
 	defer endPass()
-	var task *Task
-	var selectStop string
-	if !r.workerRan {
-		task, selectStop = r.selectModelTask(root, p, read.findings)
-	}
-	targetModel := r.targetModelFor(task)
-	budget, stop := r.budgetForModel(targetModel)
+	task, selectStop := r.selectHealthModelTask(root, p, read.findings)
+	budget, stop := r.budgetForModel(r.targetModelFor(task))
 	if stop {
 		verdict := r.file(&p.Mark, root, filepath.Base(root), read.findings)
-		if r.workerRan {
-			return verdict + "; " + budget + "; worker already ran in this sweep"
-		}
-		if task == nil {
-			if selectStop == "" {
-				selectStop = "no model task due"
-			}
-			return verdict + "; " + budget + "; " + selectStop
-		}
-		r.setHaltReason(classifyHaltReason(budget))
-		return verdict + "; " + budget
+		return r.budgetStopVerdict(verdict, budget, task, selectStop)
 	}
 	taskVerdict, extra := r.runSelectedModelTask(root, p, task, selectStop)
 	all := append(slices.Clone(read.findings), extra...)
 	sortFindings(all)
 	verdict := r.file(&p.Mark, root, filepath.Base(root), all)
 	return verdict + "; " + budget + "; " + taskVerdict
+}
+
+func (r *run) preflightBudgetStop() (string, bool) {
+	if runs := r.st.modelRunsToday(r.o.now()); runs >= modelRunsPerDay {
+		budget, _ := gateBudgetForModel(runs, "", "", nil)
+		return budget, true
+	}
+	if !r.workerRan {
+		return r.usageKnownUnreadable()
+	}
+	return "", false
+}
+
+func (r *run) selectHealthModelTask(root string, p *Project, findings []Finding) (*Task, string) {
+	if r.workerRan {
+		return nil, ""
+	}
+	selectFn := r.selectModelTask
+	if r.selectTaskFn != nil {
+		selectFn = r.selectTaskFn
+	}
+	return selectFn(root, p, findings)
+}
+
+func (r *run) budgetStopVerdict(verdict, budget string, task *Task, selectStop string) string {
+	if r.workerRan {
+		return verdict + "; " + budget + "; worker already ran in this sweep"
+	}
+	if task == nil {
+		if selectStop == "" {
+			selectStop = "no model task due"
+		}
+		return verdict + "; " + budget + "; " + selectStop
+	}
+	r.setHaltReason(classifyHaltReason(budget))
+	return verdict + "; " + budget
+}
+
+// usageKnownUnreadable reports whether /usage was already read in this sweep
+// and failed (command error or parse error), returning the G9 stop line so
+// subsequent projects skip redundant model-task selection.
+func (r *run) usageKnownUnreadable() (string, bool) {
+	if !r.usageRead {
+		return "", false
+	}
+	runs := r.st.modelRunsToday(r.o.now())
+	parseUsage := r.o.resolvedPorts().parseUsage
+	if r.usageErr == nil && parseUsage != nil {
+		if _, err := parseUsage(r.usageText); err == nil {
+			return "", false
+		}
+	}
+	if cd := r.cooldownStopFor("", r.usageText, r.usageErr); cd != "" {
+		return cd, true
+	}
+	return gateBudgetForModelWith(parseUsage, runs, "", r.usageText, r.usageErr)
+}
+
+func isBlockingHaltReason(reason string) bool {
+	return reason == "G9_USAGE_UNREADABLE" || reason == "G9_POOL_UNREADABLE" || reason == "G3_POWER"
 }
 
 // machineHealth reports what belongs to no project: a global review with no

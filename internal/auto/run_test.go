@@ -956,3 +956,163 @@ func TestAutoIndexRefresh(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordSweepRunBlockedOutcomes(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name        string
+		haltReason  string
+		workerRan   bool
+		failed      bool
+		extraFail   bool
+		wantOutcome string
+	}{
+		{name: "g9_usage_unreadable_zero_workers", haltReason: "G9_USAGE_UNREADABLE", wantOutcome: "blocked"},
+		{name: "g9_pool_unreadable_zero_workers", haltReason: "G9_POOL_UNREADABLE", wantOutcome: "blocked"},
+		{name: "g3_power_zero_workers", haltReason: "G3_POWER", wantOutcome: "blocked"},
+		{name: "g9_usage_unreadable_after_worker", haltReason: "G9_USAGE_UNREADABLE", workerRan: true, wantOutcome: "pass"},
+		{name: "g9_usage_unreadable_with_run_failed", haltReason: "G9_USAGE_UNREADABLE", failed: true, wantOutcome: "fail"},
+		{name: "g9_usage_unreadable_with_extra_fail", haltReason: "G9_USAGE_UNREADABLE", extraFail: true, wantOutcome: "fail"},
+		{name: "g9_cooldown", haltReason: "G9_COOLDOWN", wantOutcome: "pass"},
+		{name: "g9_daily_cap", haltReason: "G9_DAILY_CAP", wantOutcome: "pass"},
+		{name: "g9_budget_floor", haltReason: "G9_BUDGET_FLOOR", wantOutcome: "pass"},
+		{name: "g1_switch_off", haltReason: "G1_SWITCH_OFF", wantOutcome: "pass"},
+		{name: "normal_no_tasks_due", haltReason: "", wantOutcome: "pass"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			r := &run{
+				o:          Options{Home: home, Now: func() time.Time { return now }},
+				haltReason: tc.haltReason,
+				workerRan:  tc.workerRan,
+				failed:     tc.failed,
+			}
+			r.recordSweepRun(now, tc.extraFail, func(string) {})
+			s, err := metrics.Open(metrics.Path(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+			s.Close()
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("QueryBackgroundRuns = (%+v, %v), want 1 row", rows, err)
+			}
+			if rows[0].Outcome != tc.wantOutcome {
+				t.Errorf("Outcome = %q, want %q (haltReason=%q)", rows[0].Outcome, tc.wantOutcome, rows[0].HaltReason)
+			}
+		})
+	}
+}
+
+func TestAutoG9UnreadableShortCircuitsSelectModelTaskAndRecordsBlocked(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name            string
+		env             *fakeEnv
+		wantSelectCalls int
+		wantHalt        string
+		wantOutcome     string
+	}{
+		{
+			name:            "usage_command_error_short_circuits_and_blocks",
+			env:             &fakeEnv{usageErr: errors.New("agy: exit status 1 (stderr: not logged in)")},
+			wantSelectCalls: 1,
+			wantHalt:        "G9_USAGE_UNREADABLE",
+			wantOutcome:     "blocked",
+		},
+		{
+			name:            "usage_parse_error_short_circuits_and_blocks",
+			env:             &fakeEnv{usage: "not logged in\n"},
+			wantSelectCalls: 1,
+			wantHalt:        "G9_USAGE_UNREADABLE",
+			wantOutcome:     "blocked",
+		},
+		{
+			name:            "usage_low_quota_still_evaluates_subsequent_projects",
+			env:             &fakeEnv{usage: usageText("10%", "90%")},
+			wantSelectCalls: 3,
+			wantHalt:        "G9_BUDGET_FLOOR",
+			wantOutcome:     "pass",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			writeConfig(t, home, validConfig)
+			o := runOpts(home, &bytes.Buffer{})
+			o.Env = tc.env
+
+			selectCalls := 0
+			r := &run{
+				o:   o,
+				env: tc.env,
+				say: func(string) {},
+				selectTaskFn: func(string, *Project, []Finding) (*Task, string) {
+					selectCalls++
+					return &Task{Class: ClassRetroLite, DraftsOnly: true}, ""
+				},
+			}
+			for i := 0; i < 3; i++ {
+				var p Project
+				verdict := r.health(t.TempDir(), &p, projectRead{})
+				if !strings.Contains(verdict, "G9 ") {
+					t.Errorf("project %d verdict = %q, want G9 stop line", i, verdict)
+				}
+			}
+			if selectCalls != tc.wantSelectCalls {
+				t.Errorf("selectModelTask calls = %d, want %d", selectCalls, tc.wantSelectCalls)
+			}
+			if tc.env.usageCalls != 1 {
+				t.Errorf("env.Usage calls = %d, want 1", tc.env.usageCalls)
+			}
+			if r.haltReason != tc.wantHalt {
+				t.Errorf("haltReason = %q, want %q", r.haltReason, tc.wantHalt)
+			}
+
+			r.recordSweepRun(runAt, false, func(string) {})
+			s, err := metrics.Open(metrics.Path(home))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+			s.Close()
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("QueryBackgroundRuns = (%+v, %v), want 1 row", rows, err)
+			}
+			if rows[0].Outcome != tc.wantOutcome || rows[0].HaltReason != tc.wantHalt {
+				t.Errorf("row = (outcome=%q halt=%q), want (%q, %q)", rows[0].Outcome, rows[0].HaltReason, tc.wantOutcome, tc.wantHalt)
+			}
+		})
+	}
+
+	t.Run("end_to_end_g3_power_records_blocked", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		writeConfig(t, home, validConfig)
+		var out bytes.Buffer
+		o := runOpts(home, &out)
+		o.GOOS = "linux"
+		o.Env = &fakeEnv{supplies: []Supply{{Name: "BAT0", Type: "Battery", Online: "0"}}}
+		if err := Run(o, false); err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		s, err := metrics.Open(metrics.Path(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.QueryBackgroundRuns(time.Time{}, time.Time{})
+		s.Close()
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("QueryBackgroundRuns = (%+v, %v), want 1 row", rows, err)
+		}
+		if rows[0].Outcome != "blocked" || rows[0].HaltReason != "G3_POWER" {
+			t.Errorf("G3 row = (outcome=%q halt=%q), want (blocked, G3_POWER)", rows[0].Outcome, rows[0].HaltReason)
+		}
+	})
+}

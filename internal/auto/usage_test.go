@@ -2,9 +2,11 @@ package auto
 
 import (
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kesokaj/fyr/internal/models"
 )
@@ -49,7 +51,7 @@ func TestUsageRefusals(t *testing.T) {
 		"a line with three fields":   strings.Replace(usageText("71%", "50%"), "\t2026-11-07T08:56:00Z", "", 1),
 		"no pool name, both windows": strings.ReplaceAll(usageText("71%", "50%"), "P\t", "\t"),
 		"a line twice":               usageText("71%", "50%") + "P\tWeekly Limit Remaining\t90%\tx\n",
-		"a trailing line":            usageText("71%", "50%") + "warning: update available\n",
+		"extra malformed window":     usageText("71%", "50%") + "P\tWeekly Limit Remaining\t90%\tx\ty\n",
 	}
 	for name, text := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -57,6 +59,160 @@ func TestUsageRefusals(t *testing.T) {
 				t.Errorf("parsed: %+v", p)
 			}
 		})
+	}
+}
+
+func TestUsageToleratesNotesAndUnknownRows(t *testing.T) {
+	t.Parallel()
+
+	text := "Usage Summary\n" +
+		usageText("71%", "50%") +
+		"P\tGemini 4 Carbon (Medium)\t100%\t2026-11-01T04:56:00Z\n" +
+		"warning: update available\n"
+	pools, err := models.ParseUsage(text)
+	if err != nil {
+		t.Fatalf("ParseUsage: %v", err)
+	}
+	if len(pools) != 1 || pools[0] != (models.Pool{Name: "P", Five: 50, Week: 71}) {
+		t.Fatalf("pools = %+v, want [{Name:P Five:50 Week:71}]", pools)
+	}
+}
+
+func TestToolStderrExcerptOnFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	failScript := filepath.Join(dir, "fail.sh")
+	if err := os.WriteFile(failScript, []byte("#!/bin/sh\necho 'auth error: token expired' >&2\necho 'second detail line' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := tool(5*time.Second, dir, nil, failScript)
+	if err == nil {
+		t.Fatal("expected error from failing script")
+	}
+	if !strings.Contains(err.Error(), "stderr: auth error: token expired second detail line") {
+		t.Fatalf("error missing concise stderr excerpt: %v", err)
+	}
+	line, stop := gateBudgetForModel(0, "", "", err)
+	if !stop || !strings.Contains(line, "auth error: token expired") {
+		t.Fatalf("gateBudgetForModel = (%q, %v), want stderr excerpt propagated", line, stop)
+	}
+
+	quietFail := filepath.Join(dir, "quiet-fail.sh")
+	if err := os.WriteFile(quietFail, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool(5*time.Second, dir, nil, quietFail)
+	if err == nil || strings.Contains(err.Error(), "stderr:") {
+		t.Fatalf("quiet failure error = %v, want non-nil without stderr tag", err)
+	}
+
+	noisyFail := filepath.Join(dir, "noisy-fail.sh")
+	if err := os.WriteFile(noisyFail, []byte("#!/bin/sh\nhead -c 16384 /dev/zero | tr '\\0' 'E' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = tool(5*time.Second, dir, nil, noisyFail)
+	if err == nil || !strings.Contains(err.Error(), "stderr:") || len(err.Error()) > 512 {
+		t.Fatalf("noisy failure error len=%d err=%v, want bounded stderr excerpt", len(err.Error()), err)
+	}
+
+	okWithStderr := filepath.Join(dir, "ok.sh")
+	if err := os.WriteFile(okWithStderr, []byte("#!/bin/sh\necho 'non-fatal warning' >&2\nprintf 'hello\\n'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tool(5*time.Second, dir, nil, okWithStderr)
+	if err != nil || got != "hello\n" {
+		t.Fatalf("ok script = (%q, %v), want (\"hello\\n\", nil)", got, err)
+	}
+}
+
+func TestMachineUsageAgyFallbackAndHomeIsolation(t *testing.T) {
+	home := t.TempDir()
+	workDir := t.TempDir()
+	binDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyPath := filepath.Join(binDir, "agy")
+	script := "#!/bin/sh\n" +
+		"if [ \"$HOME\" != \"" + home + "\" ]; then\n" +
+		"  echo \"wrong HOME=$HOME\" >&2\n" +
+		"  exit 2\n" +
+		"fi\n" +
+		"printf 'Gemini Models\\tWeekly Limit Remaining\\t80%%\\t2026-12-30T00:00:00Z\\n'\n" +
+		"printf 'Gemini Models\\tFive Hour Limit Remaining\\t90%%\\t2026-12-25T20:00:00Z\\n'\n"
+	if err := os.WriteFile(agyPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal PATH without agy (simulates launchd / systemd timer PATH).
+	t.Setenv("PATH", "/usr/bin:/bin")
+	out, err := (machine{}).Usage(home, workDir)
+	if err != nil {
+		t.Fatalf("machine.Usage with ~/.local/bin/agy fallback failed: %v", err)
+	}
+	pools, err := models.ParseUsage(out)
+	if err != nil || len(pools) != 1 || pools[0].Week != 80 || pools[0].Five != 90 {
+		t.Fatalf("ParseUsage(machine.Usage) = (%+v, %v)", pools, err)
+	}
+
+	// Non-executable ~/.local/bin/agy must be skipped (and failure stderr propagated when fallback is missing or failing).
+	if err := os.WriteFile(agyPath, []byte("#!/bin/sh\necho 'not logged in' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = (machine{}).Usage(home, workDir)
+	if err == nil || !strings.Contains(err.Error(), "not logged in") {
+		t.Fatalf("failing machine.Usage err = %v, want stderr excerpt 'not logged in'", err)
+	}
+}
+
+func TestResolveAgyBinaryFallback(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+	nonExec := filepath.Join(tmp, "nonexec-agy")
+	if err := os.WriteFile(nonExec, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirEntry := filepath.Join(tmp, "dir-agy")
+	if err := os.Mkdir(dirEntry, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brewAgy := filepath.Join(tmp, "brew-agy")
+	if err := os.WriteFile(brewAgy, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	usrLocalAgy := filepath.Join(tmp, "usr-local-agy")
+	if err := os.WriteFile(usrLocalAgy, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	lookMiss := func(string) (string, error) { return "", os.ErrNotExist }
+	lookHit := func(string) (string, error) { return "/custom/path/agy", nil }
+
+	if got := resolveAgyBinaryWith(lookHit, []string{brewAgy}); got != "/custom/path/agy" {
+		t.Errorf("PATH hit = %q, want /custom/path/agy", got)
+	}
+	if got := resolveAgyBinaryWith(lookMiss, []string{nonExec, dirEntry, brewAgy, usrLocalAgy}); got != brewAgy {
+		t.Errorf("fallback skipping non-exec & dir = %q, want %q", got, brewAgy)
+	}
+	if got := resolveAgyBinaryWith(lookMiss, []string{nonExec, dirEntry, filepath.Join(tmp, "missing")}); got != "agy" {
+		t.Errorf("no valid fallback = %q, want \"agy\"", got)
+	}
+
+	paths := defaultAgyFallbackPaths("/Users/example")
+	wantPaths := []string{
+		filepath.Join("/Users/example", ".local", "bin", "agy"),
+		"/opt/homebrew/bin/agy",
+		"/usr/local/bin/agy",
+	}
+	if len(paths) != len(wantPaths) {
+		t.Fatalf("defaultAgyFallbackPaths = %v, want %v", paths, wantPaths)
+	}
+	for i := range wantPaths {
+		if paths[i] != wantPaths[i] {
+			t.Errorf("defaultAgyFallbackPaths[%d] = %q, want %q", i, paths[i], wantPaths[i])
+		}
 	}
 }
 

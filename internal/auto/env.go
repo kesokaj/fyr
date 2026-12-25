@@ -13,15 +13,18 @@ import (
 	"time"
 
 	"github.com/kesokaj/fyr/internal/dream"
+	"github.com/kesokaj/fyr/internal/redact"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
 // toolLimit bounds what a machine tool may print; toolWait and usageWait are
 // how long one may take: a gate never waits on a hung tool.
 const (
-	toolLimit = 4 << 20
-	toolWait  = 15 * time.Second
-	usageWait = 60 * time.Second
+	toolLimit         = 4 << 20
+	toolStderrLimit   = 4 << 10
+	toolStderrExcerpt = 240
+	toolWait          = 15 * time.Second
+	usageWait         = 60 * time.Second
 )
 
 // Env is every reading a gate takes of the machine, so a test can give each
@@ -80,11 +83,24 @@ func tool(wait time.Duration, dir string, env []string, name string, args ...str
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.Env = append(append(os.Environ(), "LC_ALL=C"), env...)
 	out := trail.NewCappedBuffer(toolLimit, errToolOutputLimit)
+	errBuf := trail.NewCappedBuffer(toolStderrLimit, nil)
 	cmd.Stdout = out
+	cmd.Stderr = errBuf
 	if err := cmd.Run(); err != nil {
+		if msg := stderrExcerpt(errBuf.String()); msg != "" {
+			return "", fmt.Errorf("%s: %w (stderr: %s)", name, err, msg)
+		}
 		return "", fmt.Errorf("%s: %w", name, err)
 	}
 	return out.String(), nil
+}
+
+func stderrExcerpt(raw string) string {
+	s := strings.Join(strings.Fields(oneLine(redact.Redact(raw))), " ")
+	if r := []rune(s); len(r) > toolStderrExcerpt {
+		return string(r[:toolStderrExcerpt]) + "..."
+	}
+	return s
 }
 
 func (machine) Pmset(args ...string) (string, error) {
@@ -96,7 +112,41 @@ func (machine) Pmset(args ...string) (string, error) {
 // refreshes the real home's token. It starts no turn and leaves no
 // conversation (D28).
 func (machine) Usage(home, dir string) (string, error) {
-	return tool(usageWait, dir, []string{"HOME=" + home}, "agy", "-p", "/usage")
+	return tool(usageWait, dir, []string{"HOME=" + home}, resolveAgyBinary(home), "-p", "/usage")
+}
+
+func resolveAgyBinary(home string) string {
+	return resolveAgyBinaryWith(exec.LookPath, defaultAgyFallbackPaths(home))
+}
+
+func defaultAgyFallbackPaths(home string) []string {
+	var paths []string
+	if h := strings.TrimSpace(home); h != "" && filepath.IsAbs(h) {
+		paths = append(paths, filepath.Join(h, ".local", "bin", "agy"))
+	}
+	return append(paths, "/opt/homebrew/bin/agy", "/usr/local/bin/agy")
+}
+
+func resolveAgyBinaryWith(lookPath func(string) (string, error), fallbacks []string) string {
+	if lookPath != nil {
+		if p, err := lookPath("agy"); err == nil && strings.TrimSpace(p) != "" {
+			return p
+		}
+	}
+	for _, cand := range fallbacks {
+		if isExecutableRegular(cand) {
+			return cand
+		}
+	}
+	return "agy"
+}
+
+func isExecutableRegular(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	fi, err := os.Stat(path)
+	return err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
 }
 
 func (machine) Targets(home string) ([]dream.Target, error) { return dream.Targets(home) }

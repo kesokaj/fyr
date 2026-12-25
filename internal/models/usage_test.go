@@ -297,3 +297,128 @@ func TestExplicitOverridePolicyRefusal(t *testing.T) {
 		}
 	})
 }
+
+func TestParseUsage(t *testing.T) {
+	t.Parallel()
+
+	const (
+		geminiValid = "Gemini Models\tWeekly Limit Remaining\t71%\t2026-12-30T08:00:00Z\n" +
+			"Gemini Models\tFive Hour Limit Remaining\t88%\t2026-12-25T20:00:00Z\n"
+		claudeValid = "Claude and GPT models\tWeekly Limit Remaining\t45%\t2026-12-30T08:00:00Z\n" +
+			"Claude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+	)
+
+	t.Run("tolerates_unknown_rows_and_non_pool_lines", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			text string
+			want []Pool
+		}{
+			{
+				name: "mixed_with_gemini_4_carbon_medium_row",
+				text: geminiValid +
+					"Gemini Models\tGemini 4 Carbon (Medium)\t100%\t2026-12-25T20:00:00Z\n" +
+					"Model Breakdown\tGemini 4 Carbon (Medium)\tactive\t\n" +
+					claudeValid,
+				want: []Pool{
+					{Name: "Gemini Models", Five: 88, Week: 71},
+					{Name: "Claude and GPT models", Five: DisabledWindow, Week: 45},
+				},
+			},
+			{
+				name: "header_and_trailing_notes_ignored",
+				text: "Usage Summary\n" +
+					"Pool\tWindow\tRemaining\tResets\n" +
+					geminiValid +
+					"Note: quotas refresh automatically.\n" +
+					"warning: update available\n",
+				want: []Pool{
+					{Name: "Gemini Models", Five: 88, Week: 71},
+				},
+			},
+			{
+				name: "unknown_rows_do_not_consume_pool_limit",
+				text: func() string {
+					var b strings.Builder
+					for i := 0; i < poolsLimit; i++ {
+						p := "Pool-" + string(rune('A'+i))
+						b.WriteString(p + "\tWeekly Limit Remaining\t80%\tx\n")
+						b.WriteString(p + "\tFive Hour Limit Remaining\t90%\tx\n")
+					}
+					for i := 0; i < 20; i++ {
+						b.WriteString("ExtraModel-" + string(rune('A'+(i%26))) + "\tGemini 4 Carbon (Medium)\t100%\tx\n")
+					}
+					return b.String()
+				}(),
+				want: func() []Pool {
+					out := make([]Pool, 0, poolsLimit)
+					for i := 0; i < poolsLimit; i++ {
+						out = append(out, Pool{Name: "Pool-" + string(rune('A'+i)), Five: 90, Week: 80})
+					}
+					return out
+				}(),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := ParseUsage(tc.text)
+				if err != nil {
+					t.Fatalf("ParseUsage() unexpected error: %v", err)
+				}
+				if len(got) != len(tc.want) {
+					t.Fatalf("ParseUsage() len=%d (%+v), want %d (%+v)", len(got), got, len(tc.want), tc.want)
+				}
+				for i := range tc.want {
+					if got[i] != tc.want[i] {
+						t.Errorf("pool[%d] = %+v, want %+v", i, got[i], tc.want[i])
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("fails_closed_on_invalid_or_incomplete_inputs", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			text string
+		}{
+			{name: "empty", text: ""},
+			{name: "only_notes", text: "Usage Summary\nNote: not logged in\n"},
+			{name: "only_unknown_model_rows", text: "Gemini Models\tGemini 4 Carbon (Medium)\t100%\tx\n"},
+			{name: "missing_five_hour_with_unknown_row", text: "Gemini Models\tWeekly Limit Remaining\t71%\tx\nGemini Models\tGemini 4 Carbon (Medium)\t100%\tx\n"},
+			{name: "missing_weekly_window", text: "Gemini Models\tFive Hour Limit Remaining\t88%\tx\n"},
+			{name: "duplicate_weekly_window", text: geminiValid + "Gemini Models\tWeekly Limit Remaining\t50%\tx\n"},
+			{name: "duplicate_five_hour_window", text: geminiValid + "Gemini Models\tFive Hour Limit Remaining\t50%\tx\n"},
+			{name: "bad_percent_over_100", text: "Gemini Models\tWeekly Limit Remaining\t101%\tx\nGemini Models\tFive Hour Limit Remaining\t50%\tx\n"},
+			{name: "bad_percent_non_numeric", text: "Gemini Models\tWeekly Limit Remaining\tN/A\tx\nGemini Models\tFive Hour Limit Remaining\t50%\tx\n"},
+			{name: "empty_pool_name_on_recognized_window", text: geminiValid + "\tWeekly Limit Remaining\t50%\tx\n"},
+			{name: "overlong_pool_name_on_recognized_window", text: geminiValid + strings.Repeat("x", poolLimit+1) + "\tWeekly Limit Remaining\t50%\tx\n"},
+			{name: "malformed_fields_on_recognized_window", text: geminiValid + "Gemini Models\tWeekly Limit Remaining\t50%\tx\textra\n"},
+			{
+				name: "more_than_pools_limit",
+				text: func() string {
+					var b strings.Builder
+					for i := 0; i <= poolsLimit; i++ {
+						p := "Pool-" + string(rune('A'+i))
+						b.WriteString(p + "\tWeekly Limit Remaining\t80%\tx\n")
+						b.WriteString(p + "\tFive Hour Limit Remaining\t90%\tx\n")
+					}
+					return b.String()
+				}(),
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if got, err := ParseUsage(tc.text); err == nil {
+					t.Fatalf("ParseUsage(%s) succeeded with %+v, want error", tc.name, got)
+				}
+			})
+		}
+	})
+}

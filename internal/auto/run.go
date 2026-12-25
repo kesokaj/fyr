@@ -198,8 +198,11 @@ func (r *run) recordSweepRun(start time.Time, extraFail bool, say func(string)) 
 		return
 	}
 	outcome := "pass"
-	if extraFail || r.failed {
+	switch {
+	case extraFail || r.failed:
 		outcome = "fail"
+	case !r.workerRan && isBlockingHaltReason(r.haltReason):
+		outcome = "blocked"
 	}
 	workerRan, applied := 0, 0
 	if r.workerRan {
@@ -335,6 +338,7 @@ type run struct {
 	sweepCache        *projectPassCache
 	autoLogs          map[string]*trail.LogEntry
 	autoProposalLogs  map[string]*autoProposalLog
+	selectTaskFn      func(string, *Project, []Finding) (*Task, string)
 }
 
 func (r *run) setHaltReason(reason string) {
