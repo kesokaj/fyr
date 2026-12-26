@@ -6,6 +6,10 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-26 · [project/proposal] Scope release_guard to active phase intent and peel annotated tags in code (PROPOSAL-2026-12-26-1916-auto-project-scope-release-guard-to-active-phase)
+- 2026-12-26 · [project/proposal] Exclude 1-turn canary smoke transcripts from learning cohorts and DoD denominators (PROPOSAL-2026-12-26-1916-auto-project-exclude-1-turn-canary-smoke-transcr)
+- 2026-12-26 · [project/proposal] Add a non-growth ratchet in fyr check for production files exceeding 350 lines (PROPOSAL-2026-12-26-1916-auto-project-add-a-non-growth-ratchet-in-fyr-che)
+- 2026-12-26 · [harness/proposal] Pre-scope sharded review manifests with AST slices to cut redundant reads (PROPOSAL-2026-12-26-1916-auto-harness-pre-scope-sharded-review-manifests)
 - 2026-12-26 · [project/memory] Sync help_text.go, help_test.go goldens, and docs/cli-reference.md on CLI help or flag edits (PROPOSAL-2026-12-26-1907-dream-project-sync-help-text-go-help-test-go-gol)
 - 2026-12-26 · [project/memory] Fail-closed parser-differential invariants and ratchet checks for internal/hooks/guard (PROPOSAL-2026-12-26-1707-dream-project-fail-closed-parser-differential-in)
 - 2026-12-26 · [project/proposal] Tighten PreToolUse bash file-read guard against read_file ledger skips (PROPOSAL-2026-12-26-1615-auto-project-tighten-pretooluse-bash-file-read-g)
@@ -22,9 +26,5 @@
 - 2026-12-26 · [project/memory] Preserve CLI parser, URL-glob, env-unwrap, and ratchet invariants in internal/hooks/guard (PROPOSAL-2026-12-26-1400-dream-project-preserve-cli-parser-url-glob-env-u)
 - 2026-12-26 · [project/memory] Host dave NUC12WSHi7 firmware and hybrid-28w power profile (PROPOSAL-2026-12-26-1400-dream-project-host-dave-nuc12wshi7-firmware-and)
 - 2026-12-26 · [harness/skill] skills/cloud-run-deploy/SKILL.md (431b2ca6…) (PROPOSAL-2026-12-26-1400-dream-harness-skills-cloud-run-deploy-skill-md-4)
-- 2026-12-26 · [harness/skill] new skill (6e405b4e…) (PROPOSAL-2026-12-26-1400-dream-harness-new-skill-6e405b4e-3aab-4f13-8513)
-- 2026-12-26 · [harness/skill] new skill (6da75a5e…) (PROPOSAL-2026-12-26-1400-dream-harness-new-skill-6da75a5e-7064-4f70-a2e3)
-- 2026-12-26 · [harness/skill] new skill (5e1e8653…) (PROPOSAL-2026-12-26-1400-dream-harness-new-skill-5e1e8653-be03-4bf0-992a)
-- 2026-12-26 · [harness/procedure] GCP IAM v3 condition preservation, testIamPermissions error mapping, and _json_key guards (PROPOSAL-2026-12-26-1400-dream-harness-gcp-iam-v3-condition-preservation)
-- … +3 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +7 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
