@@ -283,6 +283,7 @@ func TestParseBashFileReadAndInterception(t *testing.T) {
 		wantEnd   int
 	}{
 		{cmd: "cat foo.go", wantTool: "cat", wantPath: "foo.go", wantStart: 1, wantEnd: 0},
+		{cmd: "cat < foo.go", wantTool: "cat", wantPath: "foo.go", wantStart: 1, wantEnd: 0},
 		{cmd: "cat -n internal/search/store.go", wantTool: "cat", wantPath: "internal/search/store.go", wantStart: 1, wantEnd: 0},
 		{cmd: "head -n 50 foo.go", wantTool: "head", wantPath: "foo.go", wantStart: 1, wantEnd: 50},
 		{cmd: "head -25 foo.go", wantTool: "head", wantPath: "foo.go", wantStart: 1, wantEnd: 25},
@@ -311,7 +312,9 @@ func TestParseBashFileReadAndInterception(t *testing.T) {
 		"sed -n '1,120p' foo.go | xargs echo",
 		"cat foo.go > out.txt",
 		"cat foo.go >> out.txt",
-		"cat < foo.go",
+		"cat foo.go >| out.txt",
+		"cat <<EOF\nhi\nEOF",
+		"cat <&3",
 		"sed '1,120p' foo.go",
 		"sed -i '1,10d' foo.go",
 		"tail -f foo.go",

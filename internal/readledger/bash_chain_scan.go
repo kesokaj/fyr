@@ -95,17 +95,19 @@ func isRedirectTargetBoundary(s string, pos int) bool {
 	}
 }
 
+const bashStdinRedirPrefix = "\x00<"
+
 func splitReadOnlyPipeStages(stmt string, allowCRLFCont bool) ([][]string, bool, bool, bool) {
-	hadStderrRedir := false
+	hadRedir, stdinPath := false, ""
 	if hasUnquotedCharMode(stmt, "<>", allowCRLFCont) {
-		cleaned, ok := stripBenignStderrRedirects(stmt, allowCRLFCont)
+		cleaned, target, ok := stripBenignReadRedirects(stmt, allowCRLFCont)
 		if !ok {
 			return nil, false, statementHasWriteRedirectMode(stmt, allowCRLFCont), false
 		}
-		stmt, hadStderrRedir = cleaned, true
+		stmt, hadRedir, stdinPath = cleaned, true, target
 	}
 	if hasUnsafeReadExpansionOrGlob(stmt, allowCRLFCont) {
-		return nil, hadStderrRedir, false, false
+		return nil, hadRedir, false, false
 	}
 	var stages [][]string
 	start := 0
@@ -122,14 +124,18 @@ func splitReadOnlyPipeStages(stmt string, allowCRLFCont bool) ([][]string, bool,
 	})
 	tail, tailOK := tokenizeShellSegmentMode(stmt[start:], allowCRLFCont)
 	if badPipe || !tailOK || len(tail) == 0 {
-		return nil, hadStderrRedir, false, false
+		return nil, hadRedir, false, false
 	}
-	return append(stages, tail), hadStderrRedir, false, true
+	stages = append(stages, tail)
+	if stdinPath != "" {
+		stages[0] = append(stages[0], bashStdinRedirPrefix+stdinPath)
+	}
+	return stages, hadRedir, false, true
 }
 
-func stripBenignStderrRedirects(stmt string, allowCRLFCont bool) (string, bool) {
+func stripBenignReadRedirects(stmt string, allowCRLFCont bool) (string, string, bool) {
 	var b strings.Builder
-	last := 0
+	last, inFirstStage, stdinPath := 0, true, ""
 	for i, q := 0, byte(0); i < len(stmt); i++ {
 		if q != 0 {
 			i, q = advanceShellQuoteMode(stmt, i, q, 0, allowCRLFCont)
@@ -139,21 +145,107 @@ func stripBenignStderrRedirects(stmt string, allowCRLFCont bool) (string, bool) 
 			i, q = next, nextQ
 			continue
 		}
-		if stmt[i] == '<' {
-			return "", false
+		if stmt[i] == '|' {
+			inFirstStage = false
+			continue
 		}
-		if stmt[i] == '>' {
-			nextEnd, ok := matchBenignStderrRedirect(stmt, i)
-			if !ok {
-				return "", false
-			}
-			b.WriteString(stmt[last : i-1])
-			b.WriteByte(' ')
-			last, i = nextEnd, nextEnd-1
+		if stmt[i] != '<' && stmt[i] != '>' {
+			continue
 		}
+		nextLast, nextStdin, ok := consumeBenignReadRedirect(&b, stmt, last, i, inFirstStage, stdinPath, allowCRLFCont)
+		if !ok {
+			return "", "", false
+		}
+		stdinPath, last, i = nextStdin, nextLast, nextLast-1
 	}
 	b.WriteString(stmt[last:])
-	return b.String(), true
+	return b.String(), stdinPath, true
+}
+
+func consumeBenignReadRedirect(b *strings.Builder, stmt string, last, i int, inFirstStage bool, stdinPath string, allowCRLFCont bool) (int, string, bool) {
+	if stmt[i] == '<' {
+		if !inFirstStage || stdinPath != "" {
+			return 0, "", false
+		}
+		nextEnd, target, ok := scanBenignStdinRedirect(stmt, i, allowCRLFCont)
+		if !ok {
+			return 0, "", false
+		}
+		b.WriteString(stmt[last:i])
+		b.WriteByte(' ')
+		return nextEnd, target, true
+	}
+	if i-1 < last {
+		return 0, "", false
+	}
+	nextEnd, ok := matchBenignStderrRedirect(stmt, i)
+	if !ok {
+		return 0, "", false
+	}
+	b.WriteString(stmt[last : i-1])
+	b.WriteByte(' ')
+	return nextEnd, stdinPath, true
+}
+
+func scanBenignStdinRedirect(stmt string, ltIdx int, allowCRLFCont bool) (int, string, bool) {
+	if precededByBashIONumber(stmt, ltIdx) {
+		return 0, "", false
+	}
+	j, contOK := skipLineContsCheckedMode(stmt, ltIdx+1, allowCRLFCont)
+	if !contOK || j >= len(stmt) || strings.IndexByte("<>(&|;\n\r", stmt[j]) >= 0 {
+		return 0, "", false
+	}
+	start := skipHorizontalSpace(stmt, j)
+	if start >= len(stmt) || strings.IndexByte("<>(&|;#\n\r", stmt[start]) >= 0 {
+		return 0, "", false
+	}
+	end, ok := scanBashRedirectWordEnd(stmt, start, allowCRLFCont)
+	if !ok || end <= start || (end < len(stmt) && strings.IndexByte(" \t\n\r|<>", stmt[end]) < 0) {
+		return 0, "", false
+	}
+	raw := stmt[start:end]
+	if hasUnsafeReadExpansionOrGlob(raw, allowCRLFCont) {
+		return 0, "", false
+	}
+	toks, ok := tokenizeShellSegmentMode(raw, allowCRLFCont)
+	if !ok || len(toks) != 1 || toks[0] == "" {
+		return 0, "", false
+	}
+	return end, toks[0], true
+}
+
+func precededByBashIONumber(stmt string, idx int) bool {
+	if idx == 0 || stmt[idx-1] < '0' || stmt[idx-1] > '9' {
+		return false
+	}
+	k := idx - 1
+	for k >= 0 && stmt[k] >= '0' && stmt[k] <= '9' {
+		k--
+	}
+	if k < 0 {
+		return true
+	}
+	c := stmt[k]
+	return (c == ' ' || c == '\t' || c == '\n' || c == '|') && !hasOddPrecedingBackslashes(stmt, k)
+}
+
+func scanBashRedirectWordEnd(stmt string, start int, allowCRLFCont bool) (int, bool) {
+	var q byte
+	i := start
+	for ; i < len(stmt); i++ {
+		if q != 0 {
+			i, q = advanceShellQuoteMode(stmt, i, q, 0, allowCRLFCont)
+			continue
+		}
+		if next, nextQ, skipped := stepUnquotedShellEscapeOrQuoteMode(stmt, i, allowCRLFCont); skipped {
+			i, q = next, nextQ
+			continue
+		}
+		if strings.IndexByte(" \t\n\r|&;<>()", stmt[i]) >= 0 {
+			return i, true
+		}
+	}
+	return i, q == 0
 }
 
 func matchBenignStderrRedirect(stmt string, gtIdx int) (int, bool) {

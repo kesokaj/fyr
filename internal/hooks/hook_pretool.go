@@ -339,6 +339,11 @@ func writeBashAllowDecision(out io.Writer, overwrite map[string]any, advisory st
 	return writeDecision(out, "allow", advisory)
 }
 
+const (
+	bashReadLossyAdvisory    = "[BASH_READ] Piped shell read does not stamp read_ledger; use read_file before editing."
+	bashReadUnrangedAdvisory = "[BASH_READ] Prefer read_file (StartLine/EndLine) for workspace files so read_ledger tracks hashes cleanly."
+)
+
 func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *Store, wdRoot string, in HookInput, reads []readledger.BashFileRead) (string, string, error) {
 	cache := bashLedgerCache{byRoot: make(map[string]bashLedgerHandle, 1)}
 	defer cache.close()
@@ -355,7 +360,29 @@ func enforceBashFileReads(ctx context.Context, d Deps, home, dir string, wdSt *S
 	if err != nil || deny != "" {
 		return deny, "", err
 	}
+	if advisory == "" {
+		advisory = bashReadAdvisory(items)
+	}
 	return "", advisory, recordBashFreshReads(ctx, d, convID, items)
+}
+
+func bashReadAdvisory(items []resolvedBashRead) string {
+	hasUnranged := false
+	for _, it := range items {
+		if it.read.MeasureOnly {
+			continue
+		}
+		if it.read.LossyPipe {
+			return bashReadLossyAdvisory
+		}
+		if it.unranged {
+			hasUnranged = true
+		}
+	}
+	if hasUnranged {
+		return bashReadUnrangedAdvisory
+	}
+	return ""
 }
 
 func syncBashReadCompactionCtx(ctx context.Context, d Deps, home string, items []resolvedBashRead, in HookInput) {

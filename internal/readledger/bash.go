@@ -259,27 +259,56 @@ func ParseBashFileReads(cmd string) []BashFileRead {
 	return parseBashFileReadsExtended(cmd)
 }
 
+func splitBashStdinRedirToken(tokens []string) ([]string, string) {
+	if n := len(tokens); n > 0 && strings.HasPrefix(tokens[n-1], bashStdinRedirPrefix) {
+		return tokens[:n-1], strings.TrimPrefix(tokens[n-1], bashStdinRedirPrefix)
+	}
+	return tokens, ""
+}
+
 func parseBashReadTokensMulti(tokens []string) ([]BashFileRead, bool) {
-	if len(tokens) < 2 {
+	tokens, stdinPath := splitBashStdinRedirToken(tokens)
+	if len(tokens) == 0 || (len(tokens) < 2 && stdinPath == "") {
 		return nil, false
 	}
 	switch tool := filepath.Base(tokens[0]); tool {
 	case "cat", "nl", "bat", "batcat":
-		return parseBashSimpleOrBatMulti(tool, tokens[1:])
+		return parseBashSimpleOrBatMulti(tool, tokens[1:], stdinPath)
 	case "head", "tail":
-		return parseBashHeadOrTailMulti(tool, tokens[1:])
+		return parseBashHeadOrTailMulti(tool, tokens[1:], stdinPath)
 	case "sed":
-		return parseBashSedMulti(tokens[1:])
+		return parseBashSedWithStdin(tokens[1:], stdinPath)
 	case "awk", "gawk", "mawk", "nawk":
+		if stdinPath != "" {
+			return nil, false
+		}
 		return parseBashAwkRead(tokens[1:])
 	case "grep", "egrep", "fgrep", "rg":
+		if stdinPath != "" {
+			return nil, false
+		}
 		return parseBashMatchAllGrepRead(tool, tokens[1:])
 	default:
-		if isPythonToolName(tool) {
+		if stdinPath == "" && isPythonToolName(tool) {
 			return parseBashPythonRead(tokens[1:])
 		}
 	}
 	return nil, false
+}
+
+func parseBashSedWithStdin(args []string, stdinPath string) ([]BashFileRead, bool) {
+	if stdinPath == "" {
+		return parseBashSedMulti(args)
+	}
+	parsed, ok := parseSedArgs(args, 0)
+	if !ok || !parsed.quiet || len(parsed.scripts) == 0 || len(parsed.pos) != 0 {
+		return nil, false
+	}
+	ranges, _, ok := parseSedMultiRanges(parsed.scripts)
+	if !ok {
+		return nil, false
+	}
+	return buildSedFileReads([]string{stdinPath}, ranges)
 }
 
 func stepTrackedBashDir(cwd string, unknown bool, toks []string) (bool, string, bool) {
@@ -330,7 +359,7 @@ func resolveTrackedCdTarget(cwd string, unknown, hasEnv bool, toks []string) (st
 	return filepath.ToSlash(filepath.Clean(filepath.Join(cwd, toks[1]))), false
 }
 
-func parseBashSimpleOrBatMulti(tool string, args []string) ([]BashFileRead, bool) {
+func parseBashSimpleOrBatMulti(tool string, args []string, stdinPath string) ([]BashFileRead, bool) {
 	if tool == "batcat" {
 		tool = "bat"
 	}
@@ -348,6 +377,12 @@ func parseBashSimpleOrBatMulti(tool string, args []string) ([]BashFileRead, bool
 		default:
 			files = append(files, a)
 		}
+	}
+	if stdinPath != "" {
+		if len(files) != 0 {
+			return nil, false
+		}
+		files = []string{stdinPath}
 	}
 	return buildUniformBashReads(tool, files, start, end)
 }
@@ -411,7 +446,7 @@ func parseOptBatBound(raw string, minVal, def int) (int, bool) {
 	return n, err == nil && n >= minVal
 }
 
-func parseBashHeadOrTailMulti(tool string, args []string) ([]BashFileRead, bool) {
+func parseBashHeadOrTailMulti(tool string, args []string, stdinPath string) ([]BashFileRead, bool) {
 	rawCount := "10"
 	var files []string
 	for i := 0; i < len(args); i++ {
@@ -428,6 +463,12 @@ func parseBashHeadOrTailMulti(tool string, args []string) ([]BashFileRead, bool)
 			continue
 		}
 		files = append(files, a)
+	}
+	if stdinPath != "" {
+		if len(files) != 0 {
+			return nil, false
+		}
+		files = []string{stdinPath}
 	}
 	return buildHeadOrTailReads(tool, files, rawCount)
 }

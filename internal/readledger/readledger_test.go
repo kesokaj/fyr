@@ -510,6 +510,7 @@ func TestParseBashFileReadsChainsCdAndSplit(t *testing.T) {
 		{"cd ~ && cat a.go; cd - && cat b.go; cd -P sub && cat c.go", nil},
 		{"cd sub && cat /abs/path.go", []BashFileRead{{Tool: "cat", Path: "/abs/path.go", StartLine: 1}}},
 		{"(cd sub && cat a.go)", []BashFileRead{{Tool: "cat", Path: "sub/a.go", StartLine: 1}}},
+		{"cat < a.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}}},
 	}
 	for _, tc := range cases {
 		got := ParseBashFileReads(tc.cmd)
@@ -524,7 +525,8 @@ func TestParseBashFileReadsChainsCdAndSplit(t *testing.T) {
 		}
 	}
 	for _, cmd := range []string{
-		"grep foo bar | head", "cat a.go > out.txt", "cat a.go >> out.txt", "cat < a.go",
+		"grep foo bar | head", "cat a.go > out.txt", "cat a.go >> out.txt", "cat a.go >| out.txt",
+		"cat <<EOF\nhi\nEOF", "cat <&3",
 		"cat $(echo a.go)", "cat \"$(echo a.go)\"", "cat `echo a.go`", "cat *.go",
 		"cat a?.go", "cat [ab].go", "cat a.go &", "cat a.go &&& cat b.go",
 		"(cd sub && cat $(echo a.go))", "(for f in a.go; do cat a.go; done)",

@@ -244,3 +244,81 @@ func TestRound4StreamRangesSubshellCommentsAndCoLocatedLows(t *testing.T) {
 		t.Errorf("SkipHeredocBodiesChecked(Word=EOF\\r) = (%d, %v), want (22, true)", pos, ok)
 	}
 }
+
+func TestRound4StdinRedirectReads(t *testing.T) {
+	t.Parallel()
+	valid := []struct {
+		name string
+		cmd  string
+		want []BashFileRead
+	}{
+		{"cat_spaced", "cat < file.go", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"cat_attached", "cat <file.go", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"cat_flags", "cat -n < file.go", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"cat_leading_redir", "< file.go cat", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"head_spaced", "head -n 20 < file.go", []BashFileRead{{Tool: "head", Path: "file.go", StartLine: 1, EndLine: 20}}},
+		{"head_attached", "head -n 20 <file.go", []BashFileRead{{Tool: "head", Path: "file.go", StartLine: 1, EndLine: 20}}},
+		{"tail_spaced", "tail -n 30 < file.go", []BashFileRead{{Tool: "tail", Path: "file.go", StartLine: -30, TailLines: 30}}},
+		{"nl_spaced", "nl -ba < file.go", []BashFileRead{{Tool: "nl", Path: "file.go", StartLine: 1}}},
+		{"bat_range", "bat -r 5:25 < file.go", []BashFileRead{{Tool: "bat", Path: "file.go", StartLine: 5, EndLine: 25}}},
+		{"sed_range", "sed -n '1,10p' < file.go", []BashFileRead{{Tool: "sed", Path: "file.go", StartLine: 1, EndLine: 10}}},
+		{"sed_quit_attached", "sed -n '1,10p;11q' <file.go", []BashFileRead{{Tool: "sed", Path: "file.go", StartLine: 1, EndLine: 10}}},
+		{"sed_expr_flag", "sed -n -e '1,10p' < file.go", []BashFileRead{{Tool: "sed", Path: "file.go", StartLine: 1, EndLine: 10}}},
+		{"quoted_space_path", `cat < "my dir/a.go"`, []BashFileRead{{Tool: "cat", Path: "my dir/a.go", StartLine: 1}}},
+		{"quoted_lt_path", `cat < 'a<b.go'`, []BashFileRead{{Tool: "cat", Path: "a<b.go", StartLine: 1}}},
+		{"cd_prefix", "cd sub && cat < file.go", []BashFileRead{{Tool: "cat", Path: "sub/file.go", StartLine: 1}}},
+		{"pipe_narrow", "cat < file.go | head -n 20", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1, EndLine: 20}}},
+		{"pipe_lossy", "cat < file.go | grep foo", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1, LossyPipe: true}}},
+		{"pipe_measure", "cat < file.go | wc -l", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1, LossyPipe: true, MeasureOnly: true}}},
+		{"with_stderr_after", "cat < file.go 2>/dev/null", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"with_stderr_before", "cat 2>/dev/null < file.go", []BashFileRead{{Tool: "cat", Path: "file.go", StartLine: 1}}},
+		{"chain_two_stdin_reads", "cat < a.go && cat < b.go", []BashFileRead{{Tool: "cat", Path: "a.go", StartLine: 1}, {Tool: "cat", Path: "b.go", StartLine: 1}}},
+	}
+	for _, tc := range valid {
+		if got := ParseBashFileReads(tc.cmd); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: ParseBashFileReads(%q) = %+v, want %+v", tc.name, tc.cmd, got, tc.want)
+		}
+	}
+
+	mustReject := []string{
+		"cat <<EOF",
+		"cat <<EOF\nhi\nEOF",
+		"cat <<<hi",
+		"cat <&3",
+		"cat <(cmd)",
+		"cat <> file.go",
+		"cat < $VAR",
+		`cat < "$VAR"`,
+		"cat < *.go",
+		"cat < a?.go",
+		"cat < [ab].go",
+		"cat < ~/a.go",
+		"cat a.go < b.go",
+		"cat < a.go b.go",
+		"cat < a.go < b.go",
+		"cat - < b.go",
+		"cat < -",
+		"cat < ''",
+		"cat <",
+		"cat 3< file.go",
+		"cat 0< file.go",
+		"head -n 20 a.go < b.go",
+		"sed -n '1,10p' a.go < b.go",
+		"cat a.go | head -n 20 < b.go",
+		"cat < a.go > out.txt",
+		"cat < a.go >> out.txt",
+		"cat < a.go >| out.txt",
+		"cat < a.go > out.txt && cat b.go",
+		"cat < 2>/dev/null",
+		"cat <2>/dev/null",
+		"cat < 2>&1",
+		"grep '^' < a.go",
+		"awk '1' < a.go",
+		"< file.go",
+	}
+	for _, cmd := range mustReject {
+		if got := ParseBashFileReads(cmd); len(got) != 0 {
+			t.Errorf("ParseBashFileReads(%q) = %+v, want empty", cmd, got)
+		}
+	}
+}
