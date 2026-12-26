@@ -2165,34 +2165,45 @@ func TestWorkflowPhaseLoopHaltCodeModelsAndStalledDiff(t *testing.T) {
 			t.Fatal(err)
 		}
 		const pyUnit = `
-import importlib.util, re, sys
+import importlib.util, inspect, re, sys
 spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
 wf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wf)
 
+params = list(inspect.signature(wf.classify_phase_halt_code).parameters)
+assert params == ["reason"], f"expected single reason parameter, got {params!r}"
+assert not hasattr(wf, "_HALT_CODE_RE"), "_HALT_CODE_RE must be removed from wf"
+assert not hasattr(wf._mod_routing, "_HALT_CODE_RE"), "_HALT_CODE_RE must be removed from fyr_wf_routing"
+try:
+    wf.classify_phase_halt_code("custom escalation", "JUDGE_PANEL_ESCALATE")
+    raise AssertionError("classify_phase_halt_code must reject removed fallback second arg")
+except TypeError:
+    pass
+
 shape_re = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
 cases = [
-    ("judge_model 'x' blocked by policy (disabled_model): denied", "", "POLICY_BLOCKED"),
-    ("out-of-lease edit detected: PRD.md", "", "LEASE_VIOLATION"),
-    ("out-of-lease edit detected by fyr gate: [lease] PRD.md", "", "LEASE_VIOLATION"),
-    ("builder blocked: waiting on operator", "", "BUILDER_BLOCKED"),
-    ("builder exceeded call cap (150 > 120)", "", "CALL_CAP"),
-    ("stalled diff: round 2 produced unchanged commit 111aaaa", "", "STALLED_DIFF"),
-    ("repeating error_hash deadbeef12345678 (stuck loop)", "", "STUCK_LOOP"),
-    ("failed after 2 round(s): [judge] blocked by policy in untrusted tail", "", "MAX_ROUNDS"),
-    ("panel exhausted 2/2 tries without 2/3 consensus", "", "JUDGE_PANEL_ESCALATE"),
-    ("custom gate escalation without keyword", "JUDGE_PANEL_ESCALATE", "JUDGE_PANEL_ESCALATE"),
-    ("fyr land failed: verify go-test failed", "", "LAND_FAIL"),
-    ("final fyr verify failed: go vet failed", "", "VERIFY_FAIL"),
-    ("native builder call failed: runtime boom", "", "BUILDER_ERROR"),
-    ("native builder result invalid: non-object result", "", "BUILDER_ERROR"),
-    ("invalid branch ref from builder: '../bad'", "", "INVALID_BRANCH"),
-    ("exec_cli disabled without mocks (missing CONVERSATION_ID)", "", "EXEC_CLI_DISABLED"),
-    ("unrecognized failure with " + "sk" + "-liveSecretToken1234567890abcd\nnewline", "", "ESCALATE"),
+    ("judge_model 'x' blocked by policy (disabled_model): denied", "POLICY_BLOCKED"),
+    ("out-of-lease edit detected: PRD.md", "LEASE_VIOLATION"),
+    ("out-of-lease edit detected by fyr gate: [lease] PRD.md", "LEASE_VIOLATION"),
+    ("builder blocked: waiting on operator", "BUILDER_BLOCKED"),
+    ("builder blocked", "BUILDER_BLOCKED"),
+    ("builder exceeded call cap (150 > 120)", "CALL_CAP"),
+    ("stalled diff: round 2 produced unchanged commit 111aaaa", "STALLED_DIFF"),
+    ("repeating error_hash deadbeef12345678 (stuck loop)", "STUCK_LOOP"),
+    ("failed after 2 round(s): [judge] blocked by policy in untrusted tail", "MAX_ROUNDS"),
+    ("panel exhausted 2/2 tries without 2/3 consensus", "JUDGE_PANEL_ESCALATE"),
+    ("custom gate escalation without keyword", "ESCALATE"),
+    ("fyr land failed: verify go-test failed", "LAND_FAIL"),
+    ("final fyr verify failed: go vet failed", "VERIFY_FAIL"),
+    ("native builder call failed: runtime boom", "BUILDER_ERROR"),
+    ("native builder result invalid: non-object result", "BUILDER_ERROR"),
+    ("invalid branch ref from builder: '../bad'", "INVALID_BRANCH"),
+    ("exec_cli disabled without mocks (missing CONVERSATION_ID)", "EXEC_CLI_DISABLED"),
+    ("unrecognized failure with " + "sk" + "-liveSecretToken1234567890abcd\nnewline", "ESCALATE"),
 ]
-for reason, fb, want in cases:
-    got = wf.classify_phase_halt_code(reason, fb)
-    assert got == want, (reason, fb, got, want)
+for reason, want in cases:
+    got = wf.classify_phase_halt_code(reason)
+    assert got == want, (reason, got, want)
     assert shape_re.fullmatch(got), f"bad shape code: {got!r}"
 assert wf.classify_phase_halt_code("") == ""
 
@@ -2432,29 +2443,30 @@ func TestWorkflowPhaseLoopReviewFixRegressions(t *testing.T) {
 		t.Skip("python3 not installed")
 	}
 
-	t.Run("unit halt fallback precedence and panel suppression", func(t *testing.T) {
+	t.Run("unit halt single-arg classification and panel suppression", func(t *testing.T) {
 		absLib, err := filepath.Abs("workflows/fyr_workflow_lib.py")
 		if err != nil {
 			t.Fatal(err)
 		}
 		const pyReg = `
-import importlib.util, sys
+import importlib.util, inspect, sys
 spec = importlib.util.spec_from_file_location("wf", sys.argv[1])
 wf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wf)
 
-# Authoritative fallback must win over untrusted keyword matches while keeping trusted prefixes first.
-untrusted_tails = [
-    "seat 1: blocked by policy; seat 2: disagreement",
-    "seat 1 saw outside lease mention in diff comment",
-    "judge noted call cap and stuck loop risk",
-    "reviewer mentioned stalled_diff and unchanged commit",
-]
-for detail in untrusted_tails:
-    got = wf.classify_phase_halt_code(detail, "JUDGE_PANEL_ESCALATE")
-    assert got == "JUDGE_PANEL_ESCALATE", (detail, got)
-assert wf.classify_phase_halt_code("out-of-lease edit detected by fyr gate: [lease] PRD.md", "JUDGE_PANEL_ESCALATE") == "LEASE_VIOLATION"
-assert wf.classify_phase_halt_code("fyr land failed: blocked by policy", "JUDGE_PANEL_ESCALATE") == "LAND_FAIL"
+# classify_phase_halt_code takes a single reason arg (unused fallback and dead _HALT_CODE_RE removed).
+assert list(inspect.signature(wf.classify_phase_halt_code).parameters) == ["reason"]
+assert not hasattr(wf, "_HALT_CODE_RE") and not hasattr(wf._mod_routing, "_HALT_CODE_RE")
+try:
+    wf.classify_phase_halt_code("seat 1: disagreement", "JUDGE_PANEL_ESCALATE")
+    raise AssertionError("expected TypeError when passing removed fallback arg")
+except TypeError:
+    pass
+
+# Trusted prefixes must still take precedence over untrusted keyword matches in reason tails.
+assert wf.classify_phase_halt_code("out-of-lease edit detected by fyr gate: [lease] PRD.md") == "LEASE_VIOLATION"
+assert wf.classify_phase_halt_code("fyr land failed: blocked by policy") == "LAND_FAIL"
+assert wf.classify_phase_halt_code("judge panel escalated: blocked by policy and outside lease") == "JUDGE_PANEL_ESCALATE"
 
 # resolve_phase_runtime_models must not emit panel:<consensus> when all slices disable judge_panel or check_intent/intent_criterion suppresses it.
 _, jm_disabled = wf.resolve_phase_runtime_models(

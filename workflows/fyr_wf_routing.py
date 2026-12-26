@@ -14,7 +14,6 @@ _MODEL_SIZE_TOK_RE = re.compile(r"^\d+(?:\.\d+)?(?:[bkm])?\Z")
 _EFFORT_SUFFIXES = ("-xhigh", "-max", "-high", "-medium", "-low", "-minimal")
 _PICK_ROLE_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 _PANEL_MODEL_RE = re.compile(r"^panel:(?:2/3|3/3)\Z")
-_HALT_CODE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
 PICK_TIMEOUT_SEC = 15
 _QUOTA_EXHAUSTED_RE = re.compile(
     r"(?i)(?:\b(?:resource_exhausted|too many requests|usage limit reached|quota exceeded|rate[ _-]?limit(?:ed)?)\b"
@@ -567,12 +566,10 @@ _HALT_KEYWORD_RULES = (
 )
 
 
-def classify_phase_halt_code(reason, fallback=""):
+def classify_phase_halt_code(reason):
     low = str(reason or "").strip().lower()
-    fb = str(fallback or "").strip().upper()
-    valid_fb = fb if _HALT_CODE_RE.fullmatch(fb) else ""
     if not low:
-        return valid_fb
+        return ""
     if low == "builder blocked":
         return "BUILDER_BLOCKED"
     if low.startswith("failed after ") and "round(s)" in low:
@@ -580,8 +577,6 @@ def classify_phase_halt_code(reason, fallback=""):
     for prefix, code in _HALT_PREFIX_RULES:
         if low.startswith(prefix):
             return code
-    if valid_fb:
-        return valid_fb
     for needles, code in _HALT_KEYWORD_RULES:
         if any(n in low for n in needles):
             return code

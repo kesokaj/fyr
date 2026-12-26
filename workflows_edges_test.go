@@ -211,6 +211,64 @@ func TestWorkflowScriptsReviewParallelEdges(t *testing.T) {
 	}
 	assertSafeArtifactPrompt(t, res.Prompts[0])
 
+	// _build_dispatch prompts must carry call-40 headroom and bounded read windows (<= 400-600 source/docs, <= 800 spilled/scratch).
+	t.Run("_build_dispatch prompt carries call-40 headroom and bounded read windows", func(t *testing.T) {
+		const (
+			wantSearch = "- Search first: use `fyr ast --slice`/`--contracts`/`--skeleton`/`--symbol` or `fyr search --refs` and bounded `read_file` (`StartLine`/`EndLine`: `<= 400-600` lines for source/docs, `<= 800` lines for symlink-free spilled/scratch files) before `grep` or whole-file reads.\n"
+			wantBudget = "- Budget: 30-call working budget against the 40-call ceiling — track tool calls and call `finish` with headroom before call 40. Write your artifact at `.agents/scratch/agents/reviewer-2026-12-26-demo-code.md`, write it early with `## Status: IN PROGRESS`, finishing with `## Status: COMPLETE`, update it as you go, and include a `## Not examined` section naming anything skipped or truncated.\n"
+		)
+		if !strings.Contains(res.Prompts[0], wantSearch) {
+			t.Errorf("dispatched prompt missing exact search-first read-window line:\ngot:\n%s", res.Prompts[0])
+		}
+		if strings.Contains(res.Prompts[0], "at most 30 tool calls") {
+			t.Errorf("dispatched prompt still contains stale 'at most 30 tool calls' wording:\n%s", res.Prompts[0])
+		}
+		if _, err := exec.LookPath("python3"); err != nil {
+			t.Skip("python3 not installed")
+		}
+		absRev, err := filepath.Abs("workflows/review_parallel.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const pyDispatch = `
+import ast, json, sys
+p = sys.argv[1]
+src = open(p, encoding="utf-8").read()
+tree = compile(src, p, "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT | ast.PyCF_ONLY_AST)
+kept = []
+for node in tree.body:
+    if any(isinstance(sub, ast.Await) for sub in ast.walk(node)):
+        break
+    if any(isinstance(sub, ast.Name) and sub.id == "args" for sub in ast.walk(node)):
+        break
+    kept.append(node)
+ns = {"__file__": p, "__name__": "review_parallel"}
+exec(compile(ast.fix_missing_locations(ast.Module(body=kept, type_ignores=[])), p, "exec"), ns)
+spec = ns["_build_dispatch"]("code", "git diff HEAD", "demo", "2026-12-26", "", "")
+print(json.dumps({"prompt": spec["prompt"], "headless_prompt": spec["headless_prompt"]}))
+`
+		out, err := exec.Command("python3", "-B", "-c", pyDispatch, absRev).CombinedOutput()
+		if err != nil {
+			t.Fatalf("_build_dispatch render failed: %v\n%s", err, out)
+		}
+		var got map[string]string
+		if err := json.Unmarshal(out, &got); err != nil {
+			t.Fatalf("decode _build_dispatch output: %v\n%s", err, out)
+		}
+		for _, field := range []string{"prompt", "headless_prompt"} {
+			text := got[field]
+			if !strings.Contains(text, wantSearch) {
+				t.Errorf("_build_dispatch.%s missing exact search-first read-window line:\n%s", field, text)
+			}
+			if !strings.Contains(text, wantBudget) {
+				t.Errorf("_build_dispatch.%s missing exact call-40 headroom budget line:\n%s", field, text)
+			}
+			if strings.Contains(text, "at most 30 tool calls") {
+				t.Errorf("_build_dispatch.%s still contains stale 'at most 30 tool calls' wording:\n%s", field, text)
+			}
+		}
+	})
+
 	// String lenses ("code, docs") must split on commas/whitespace and merge into 1 code-docs dispatch.
 	strRes := runWorkflowScript(t, "workflows/review_parallel.py", map[string]any{
 		"scope_text": "git diff HEAD",
