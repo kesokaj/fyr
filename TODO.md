@@ -8,7 +8,18 @@
 
 ## Now
 
+Wave 1 — `PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat` (Phases 1A–1D parallel via `/fyr-swarm` `workflows/phase_loop.py`)
+
+- [ ] Phase 1A — Fix `BUG-008`: stage `tools: [finish]` on `fyr-judge` & align judge prompts
+- [ ] Phase 1B — Harden `fyr-field-report` gate, `sweep_sandbox` error propagation & skill floor (`37`)
+- [ ] Phase 1C — Workflow & `review-standards` cleanup (`classify_phase_halt_code`, `_HALT_CODE_RE`, `review_parallel`, `review-standards`)
+- [ ] Phase 1D — Metrics pairing `orchestrator(...)` guard & split oversized metrics test files (`agy_headless_test.go`, `diagnostics_v910_test.go`)
+
 ## Next
+
+- Phase 2A — SPEC Parity, Full Verify & Live `BUG-008` Judge/Intent Proof (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`)
+- Phase 2B — Multi-Lens Review, Fixes, Backlog Cleanup & Plan Close (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`)
+- Phase 3 — Cut & Publish `v11.15.1` Patch Release (`who: user`; explicit operator turn only)
 
 ## Backlog
 
