@@ -128,6 +128,15 @@ the scheduler's service-account email, then `email_verified` is `true`. Sample:
 [references/go-samples.md](references/go-samples.md) § Scheduler route (`tick.New` refuses an empty audience or SA at startup). The simpler
 design, when the project allows it, is an IAM-gated service with no public routes at all.
 
+## IAM policies, caller permission checks, and shutdown drain
+
+For services that mutate GCP IAM policies, authorize callers via `testIamPermissions`,
+proxy legacy `_json_key` Basic Auth, or refresh ADC tokens during graceful shutdown, see
+[references/iam-and-json-key-auth.md](references/iam-and-json-key-auth.md) (IAM Policy v3
+`optionsRequestedPolicyVersion=3` + `etag` + `condition == nil` guard, fail-closed
+401/403/503 mapping, `_json_key` `token_uri`/RSA-bounds/SHA-256 `TokenSource` cache, and
+detached ADC shutdown context).
+
 ## Never
 
 - No hand-rolled JWT parsing, no key fetching by hand, no `jwt.Parse` from a third-party

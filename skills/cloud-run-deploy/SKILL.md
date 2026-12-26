@@ -74,7 +74,7 @@ gcloud run deploy "${SERVICE}" \
   --region "${REGION}" \
   --port 8080 \
   --service-account "${SA}" \
-  --startup-probe httpGet.path=/healthz
+  --startup-probe httpGet.path=/health   # prefer /health or /ready; GFE reserves /healthz on *.run.app
 ```
 
 There is no `--platform` flag: it is gone from the reference, and Cloud Run for Anthos
@@ -87,9 +87,9 @@ Flags — apply deliberately, not by default; a project-specific flag and its re
 | Flag | Use |
 |---|---|
 | `--allow-unauthenticated` | Public services only (`DEPLOY-gcp` Public: yes). When the service is in Terraform, Terraform owns this setting and this flag is never passed (the `terraform` skill, item 6): the `allUsers` binding it writes outlives a later `public = false`. Omit for internal services: IAM-gated is the default, and `--ingress` does not replace it ("the `--[no-]allow-unauthenticated` flag separately controls the identities allowed to call the service"). |
-| `--iap` | Identity-Aware Proxy on the service itself (GA, no load balancer): the login page for an internal tool. Users get `roles/iap.httpsResourceAccessor`; the IAP service agent needs `roles/run.invoker`. `roles/iap.httpsResourceAccessor` is granted on the service, never the project. The app still validates `x-goog-iap-jwt-assertion` with `google.golang.org/api/idtoken` — `idtoken.Validate` against a NON-EMPTY audience `/projects/N/locations/R/services/S` (the library skips the `aud` check when the audience is empty, so startup fails on an empty configured audience) plus an explicit issuer check for `https://cloud.google.com/iap`, since `Validate` does not check `iss` — never a hand-rolled JWT check (the `api-auth-gcp` skill). |
+| `--iap` | Identity-Aware Proxy on the service itself (GA, no load balancer): the login page for an internal tool. Run the Organization `parent.type` preflight first (standalone projects lack auto-provisioned OAuth clients and need a custom OAuth client or in-app OIDC; [references/probes-and-iap.md](references/probes-and-iap.md)). Users get `roles/iap.httpsResourceAccessor`; the IAP service agent needs `roles/run.invoker`. `roles/iap.httpsResourceAccessor` is granted on the service, never the project. The app still validates `x-goog-iap-jwt-assertion` with `google.golang.org/api/idtoken` — `idtoken.Validate` against a NON-EMPTY audience `/projects/N/locations/R/services/S` (the library skips the `aud` check when the audience is empty, so startup fails on an empty configured audience) plus an explicit issuer check for `https://cloud.google.com/iap`, since `Validate` does not check `iss` — never a hand-rolled JWT check (the `api-auth-gcp` skill). |
 | `--ingress all\|internal\|internal-and-cloud-load-balancing` | Default `all`. `internal` admits VPC and internal Google sources only; it does not bypass IAM. |
-| `--startup-probe httpGet.path=/healthz` | The default probe for every service; keys `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds`, `failureThreshold`, `httpGet.port`, `tcpSocket.port`, `grpc.port`. `--liveness-probe` the same way; a failed liveness probe SIGKILLs the container, so keep `/healthz` free of downstream calls (`skills/docker/references/health-checks.md`). |
+| `--startup-probe httpGet.path=/health` | The default probe for every service; prefer `/health` or `/ready` because Google Frontend (GFE) reserves `/healthz` and `/*z` paths on external `*.run.app` HTTPS ingress and returns GFE `404` before reaching the container ([references/probes-and-iap.md](references/probes-and-iap.md)). Keys `initialDelaySeconds`, `timeoutSeconds`, `periodSeconds`, `failureThreshold`, `httpGet.port`, `tcpSocket.port`, `grpc.port`; `--liveness-probe` the same way (a failed liveness probe SIGKILLs the container, so keep the probe handler free of downstream calls; `skills/docker/references/health-checks.md`). |
 | `--network NET --subnet SUBNET --vpc-egress private-ranges-only\|all-traffic` | Direct VPC egress (a `/26` or larger subnet), first choice for reaching private IPs (Cloud SQL private IP, Memorystore). `--vpc-connector` only when cold starts over 30 s with a connector and Cloud NAT are measured to be better; `all` is deprecated, use `all-traffic`. |
 | `--add-cloudsql-instances PROJECT:REGION:INSTANCE` | Mounts `/cloudsql/PROJECT:REGION:INSTANCE`; the service's SA needs `roles/cloudsql.client`. Siblings `--set-`, `--remove-`, `--clear-cloudsql-instances`. Connection code: the `data-gcp` skill; the Go shape in the golang skill's `service.md` § Database: Postgres on Cloud SQL. |
 | `--set-secrets KEY=SECRET_NAME:VERSION` | Secrets via Secret Manager — the only acceptable way to pass credentials. Pin the version (`:3`), not `:latest`, for env vars: a rotated secret then ships with a deploy, not under a running revision. `/path/file=SECRET:VERSION` mounts it as a file. |
@@ -100,6 +100,7 @@ Flags — apply deliberately, not by default; a project-specific flag and its re
 | `--concurrency N` | Maximum concurrent requests per instance (default 80). Lower it for CPU-bound handlers, raise it for I/O-bound ones, after a load test. |
 | `--memory` / `--cpu` | Only when the defaults (512Mi / 1 CPU) are proven insufficient. |
 | `--cpu-throttling` / `--no-cpu-throttling` | Request-based billing (CPU only during requests) is the default; `--no-cpu-throttling` is instance-based billing for background work in a service. Background work usually belongs in a Job instead. |
+| `--use-http2` | End-to-end HTTP/2 (lifts the 32 MiB HTTP/1.1 request cap); requires cleartext HTTP/2 (`h2c`) on `$PORT` ([references/probes-and-iap.md](references/probes-and-iap.md)). |
 | `--execution-environment` | Leave unset: Cloud Run picks gen1/gen2 from the features used. |
 
 ## Canary rollout
@@ -143,6 +144,10 @@ gcloud run services proxy "${SERVICE}" --region "${REGION}" --port 8080 [--tag c
 gcloud run services logs read "${SERVICE}" --region "${REGION}" --limit 50 --log-filter 'severity>=ERROR' --freshness 15m
 gcloud run services describe "${SERVICE}" --region "${REGION}" --format 'value(status.traffic)'
 ```
+
+For external `*.run.app` HTTPS smoke checks, hit `/health` or `/ready` instead of `/healthz`:
+GFE intercepts `/healthz` (and other `/*z` paths) at the edge and returns `404` before
+reaching the container ([references/probes-and-iap.md](references/probes-and-iap.md)).
 
 The caller needs `roles/run.invoker`; a gcloud identity token has no audience claim,
 which is fine for a verify step and wrong for a production caller (those use an OIDC
