@@ -92,7 +92,7 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 	if err != nil {
 		return JudgeResult{}, err
 	}
-	agyPath, model, fb, err := resolveGateJudgeModel(ctx, home, opts)
+	agyPath, model, fb, callerModel, err := resolveGateJudgeModel(ctx, home, opts)
 	if err != nil {
 		return JudgeResult{}, err
 	}
@@ -112,13 +112,70 @@ func EvaluateJudge(ctx context.Context, opts GateOptions, tgt gateTarget) (Judge
 		Diff: diffText, StampSummary: stampSummary,
 		ContractsContext: readGateJudgeContracts(ctx, home, repoDir, tgt.mainRoot, tgt.mergeBase, tgt.head, diffText, truncated),
 		DiffTruncated:    truncated,
+		ResolvedModel:    model,
 	}
 	res, err := runGateJudge(ctx, opts, agyPath, model, fb, req)
 	if err != nil {
 		return JudgeResult{}, err
 	}
+	if res.Verdict == "ERROR" && !res.DeniedActions && strings.TrimSpace(opts.JudgeModel) == "" {
+		res, err = fallbackGateJudgeOnError(ctx, opts, home, agyPath, callerModel, fb, req, res)
+		if err != nil {
+			return JudgeResult{}, err
+		}
+	}
 	res.DiffTruncated = truncated
 	return res, nil
+}
+
+func fallbackGateJudgeOnError(ctx context.Context, opts GateOptions, home, agyPath, callerModel, fb string, req JudgeRequest, res JudgeResult) (JudgeResult, error) {
+	if opts.JudgeRunner != nil && opts.PanelResolver == nil {
+		return res, nil
+	}
+	panelFn := opts.PanelResolver
+	if panelFn == nil {
+		panelFn = models.ResolveRolePanelWithOptions
+	}
+	pickRes, err := panelFn(ctx, models.ResolveRoleOptions{
+		Home:         home,
+		AgyPath:      agyPath,
+		Role:         "judge",
+		CallerModel:  callerModel,
+		PersistPools: true,
+	}, 2, nil)
+	if err != nil {
+		return res, nil
+	}
+	altModel := ""
+	for _, seat := range pickRes.Seats {
+		cand := strings.TrimSpace(seat.Pick.Model)
+		if cand == "" || cand == res.Model {
+			continue
+		}
+		if _, verr := evalGateHeadlessModel(home, cand); verr != nil {
+			continue
+		}
+		altModel = cand
+		break
+	}
+	if altModel == "" {
+		return res, nil
+	}
+	nextFB := appendJudgeFallbackReason(fb, "parse_error_fallback:"+res.Model)
+	req.ResolvedModel = altModel
+	return runGateJudge(ctx, opts, agyPath, altModel, nextFB, req)
+}
+
+func appendJudgeFallbackReason(fb, extra string) string {
+	fb = strings.TrimSpace(fb)
+	extra = strings.TrimSpace(extra)
+	if fb == "" {
+		return extra
+	}
+	if extra == "" || strings.Contains(fb, extra) {
+		return fb
+	}
+	return fb + "; " + extra
 }
 
 func evalGateHeadlessModel(home, raw string) (string, error) {
@@ -133,17 +190,17 @@ func evalGateHeadlessModel(home, raw string) (string, error) {
 	return id, nil
 }
 
-func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (agyPath, model, fallback string, err error) {
+func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (agyPath, model, fallback, callerModel string, err error) {
 	if strings.TrimSpace(opts.JudgeModel) != "" || spawnHasControlChar(opts.JudgeModel) {
 		if _, err := evalGateHeadlessModel(home, opts.JudgeModel); err != nil {
-			return "", "", "", refusef("judge model unavailable: %v", err)
+			return "", "", "", "", refusef("judge model unavailable: %v", err)
 		}
 	}
 	agyPath, lookErr := exec.LookPath("agy")
 	if (strings.TrimSpace(opts.JudgeModel) == "" || opts.JudgeRunner == nil) && lookErr != nil {
-		return "", "", "", refusef("judge unavailable: %v", lookErr)
+		return "", "", "", "", refusef("judge unavailable: %v", lookErr)
 	}
-	callerModel := firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
+	callerModel = firstNonEmptyStr(opts.WorkerModel, os.Getenv("FYR_WORKER_MODEL"))
 	model, reason, err := models.ResolveRoleModelWithOptions(ctx, models.ResolveRoleOptions{
 		Home:          home,
 		AgyPath:       agyPath,
@@ -153,12 +210,12 @@ func resolveGateJudgeModel(ctx context.Context, home string, opts GateOptions) (
 		PersistPools:  true,
 	})
 	if err != nil {
-		return "", "", "", refusef("judge model unavailable: %v", err)
+		return "", "", "", "", refusef("judge model unavailable: %v", err)
 	}
 	if strings.TrimSpace(opts.JudgeModel) == "" && strings.Contains(reason, "fallback") {
 		fallback = reason
 	}
-	return agyPath, model, fallback, nil
+	return agyPath, model, fallback, callerModel, nil
 }
 
 func readGateJudgeDiff(ctx context.Context, root, mergeBase, head string) (string, bool, error) {
@@ -223,42 +280,46 @@ func resolveRealHome(explicit string) string {
 }
 
 func runGateJudge(ctx context.Context, opts GateOptions, agyPath, model, fb string, req JudgeRequest) (JudgeResult, error) {
-	if opts.JudgeRunner != nil {
-		res, err := opts.JudgeRunner(ctx, req)
-		if err != nil {
-			if errors.Is(err, ErrRefused) {
-				return JudgeResult{}, err
-			}
-			if errors.Is(err, isolate.ErrNoAuthToken) {
-				return JudgeResult{}, fmt.Errorf("%w: %w", ErrRefused, err)
-			}
-			return JudgeResult{
-				Model: model, WorkerModel: req.WorkerModel, WorkerSessionID: req.WorkerSessionID,
-				FallbackReason: fb, Verdict: "FAIL", Reason: err.Error(),
-			}, nil
-		}
-		if res.Model == "" {
-			res.Model = model
-		}
-		if res.WorkerModel == "" {
-			res.WorkerModel = req.WorkerModel
-		}
-		if res.WorkerSessionID == "" {
-			res.WorkerSessionID = req.WorkerSessionID
-		}
-		if res.FallbackReason == "" {
-			res.FallbackReason = fb
-		}
-		if res.Verdict != "PASS" {
-			res.Verdict = "FAIL"
-		}
-		return res, nil
+	if opts.JudgeRunner == nil {
+		return runIsolatedJudge(ctx, agyPath, model, fb, req)
 	}
-	return runIsolatedJudge(ctx, agyPath, model, fb, req)
+	req.ResolvedModel = model
+	res, err := opts.JudgeRunner(ctx, req)
+	if err != nil {
+		return customJudgeErrorResult(model, fb, req, err)
+	}
+	res.Model = firstNonEmptyStr(res.Model, model)
+	res.WorkerModel = firstNonEmptyStr(res.WorkerModel, req.WorkerModel)
+	res.WorkerSessionID = firstNonEmptyStr(res.WorkerSessionID, req.WorkerSessionID)
+	res.FallbackReason = firstNonEmptyStr(res.FallbackReason, fb)
+	if res.DeniedActions {
+		res.Verdict = "FAIL"
+	} else if res.Verdict != "PASS" && res.Verdict != "ERROR" {
+		res.Verdict = "FAIL"
+	}
+	return res, nil
+}
+
+func customJudgeErrorResult(model, fb string, req JudgeRequest, err error) (JudgeResult, error) {
+	if errors.Is(err, ErrRefused) {
+		return JudgeResult{}, err
+	}
+	if errors.Is(err, isolate.ErrNoAuthToken) {
+		return JudgeResult{}, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
+	verdict := "ERROR"
+	denied := errors.Is(err, isolate.ErrJudgeDeniedActions)
+	if denied {
+		verdict = "FAIL"
+	}
+	return JudgeResult{
+		Model: model, WorkerModel: req.WorkerModel, WorkerSessionID: req.WorkerSessionID,
+		FallbackReason: fb, Verdict: verdict, Reason: err.Error(), DeniedActions: denied,
+	}, nil
 }
 
 func runIsolatedJudge(ctx context.Context, agyPath, model, fb string, req JudgeRequest) (JudgeResult, error) {
-	return execIsolatedJudge(ctx, agyPath, model, fb, req, "FAIL")
+	return execIsolatedJudge(ctx, agyPath, model, fb, req, "ERROR")
 }
 
 func execIsolatedJudge(ctx context.Context, agyPath, model, fb string, req JudgeRequest, errVerdict string) (JudgeResult, error) {
@@ -366,6 +427,10 @@ func applyGateJudge(ctx context.Context, opts GateOptions, tgt gateTarget, rep *
 		detail := sanitizeJudgeReason(res.Reason)
 		if detail == "" {
 			detail = fmt.Sprintf("verdict=%s", search.Printable(res.Verdict))
+		}
+		if res.Verdict == "ERROR" {
+			rep.Findings = append(rep.Findings, GateFinding{Check: "judge-infra", Detail: detail})
+			return failf("judge error: %s", detail)
 		}
 		rep.Findings = append(rep.Findings, GateFinding{Check: "judge", Detail: detail})
 		return failf("judge failed: %s", detail)

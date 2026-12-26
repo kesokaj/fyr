@@ -266,10 +266,13 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 		if !errors.Is(err, ErrFailed) || rep.OK {
 			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
 		}
-		if !hasFinding(rep, "judge", "Error: --json-schema failed") {
-			t.Errorf("expected stderr message in judge finding, got %+v", rep.Findings)
+		if rep.JudgeVerdict != "ERROR" {
+			t.Errorf("expected JudgeVerdict ERROR on nonzero exit, got %+v", rep)
 		}
-		if hasFinding(rep, "judge", "empty judge response") {
+		if !hasFinding(rep, "judge-infra", "Error: --json-schema failed") {
+			t.Errorf("expected stderr message in judge-infra finding, got %+v", rep.Findings)
+		}
+		if hasFinding(rep, "judge-infra", "empty judge response") {
 			t.Errorf("stderr should not be masked by empty judge response: %+v", rep.Findings)
 		}
 	})
@@ -1302,4 +1305,346 @@ func TestBuildGateJudgePromptAndStrictVerdictGuards(t *testing.T) {
 	if doubleRes.Verdict != "FAIL" || !strings.Contains(doubleRes.Reason, "trailing tokens") {
 		t.Errorf("strict trailing-token rejection broken: got %+v", doubleRes)
 	}
+}
+
+func TestGateJudgeParseErrorFallbackAndNoRetryOnDeniedActions(t *testing.T) {
+	realHome := t.TempDir()
+	stageFakeJudgeAuth(t, realHome)
+	t.Setenv("HOME", realHome)
+	ctx := context.Background()
+	repo := initTestGoRepo(t)
+	wt := addWorktreeBranch(t, repo, "feat-judge-err-fb")
+	writeFile(t, filepath.Join(wt, "pkg", "mul.go"), "package pkg\n\nfunc Mul(a, b int) int { return a * b }\n")
+	runGit(t, wt, "add", "pkg/mul.go")
+	runGit(t, wt, "commit", "-m", "add Mul")
+
+	modelsText := "gemini-4-carbon-high\tGemini 4 Carbon (High)\n" +
+		"gemini-4-argon-high\tGemini 4 Argon (High)\n" +
+		"claude-opus-5-5-high\tClaude Opus 5.5 (High)\n"
+	healthyUsage := "Gemini Models\tWeekly Limit Remaining\t80%\tx\n" +
+		"Gemini Models\tFive Hour Limit Remaining\t90%\tx\n" +
+		"Claude and GPT models\tWeekly Limit Remaining\t50%\tx\n" +
+		"Claude and GPT models\tFive Hour Limit Remaining\t70%\tx\n"
+
+	setupAgy := func(t *testing.T) string {
+		t.Helper()
+		home := t.TempDir()
+		binDir := filepath.Join(t.TempDir(), "bin")
+		writeFakeGateAgy(t, binDir, modelsText, healthyUsage, `{"verdict":"PASS","reason":"unused"}`)
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		return home
+	}
+
+	twoSeatPanel := func(primary, alt string, calls *int, gotOpts *models.ResolveRoleOptions, gotSeats *int) func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+		return func(_ context.Context, ro models.ResolveRoleOptions, seats int, _ []string) (models.PanelPickResult, error) {
+			*calls++
+			if gotOpts != nil {
+				*gotOpts = ro
+			}
+			if gotSeats != nil {
+				*gotSeats = seats
+			}
+			return models.PanelPickResult{
+				Seats: []models.PanelSeatPick{
+					{Seat: 1, Pick: models.RolePick{Model: primary}},
+					{Seat: 2, Pick: models.RolePick{Model: alt}},
+				},
+			}, nil
+		}
+	}
+
+	t.Run("parse error falls back once to alternate seat and passes", func(t *testing.T) {
+		home := setupAgy(t)
+		var runnerCalls, panelCalls, gotSeats int
+		var gotPanelOpts models.ResolveRoleOptions
+		var gotModels []string
+		var recorded []JudgeVerdictRecord
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:           repo,
+			Target:        wt,
+			Home:          home,
+			Lease:         []string{"pkg/**"},
+			Judge:         "Mul returns a * b",
+			WorkerModel:   "gemini-4-neon-high",
+			PanelResolver: twoSeatPanel("claude-opus-5-5-high", "gemini-4-argon-high", &panelCalls, &gotPanelOpts, &gotSeats),
+			JudgeRunner: func(_ context.Context, req JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				gotModels = append(gotModels, req.ResolvedModel)
+				if runnerCalls == 1 {
+					return JudgeResult{Verdict: "ERROR", Reason: "invalid judge JSON"}, nil
+				}
+				return JudgeResult{Verdict: "PASS", Reason: "verified on fallback seat"}, nil
+			},
+			RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
+		})
+		if err != nil || !rep.OK {
+			t.Fatalf("expected PASS after fallback, got err=%v rep=%+v", err, rep)
+		}
+		if runnerCalls != 2 || panelCalls != 1 || gotSeats != 2 {
+			t.Fatalf("calls runner=%d panel=%d seats=%d, want 2/1/2", runnerCalls, panelCalls, gotSeats)
+		}
+		if gotPanelOpts.CallerModel != "gemini-4-neon-high" || gotPanelOpts.Role != "judge" {
+			t.Fatalf("panel resolver opts = %+v, want CallerModel=gemini-4-neon-high Role=judge", gotPanelOpts)
+		}
+		if len(gotModels) != 2 || gotModels[0] != "claude-opus-5-5-high" || gotModels[1] != "gemini-4-argon-high" {
+			t.Fatalf("runner models = %v, want [claude-opus-5-5-high gemini-4-argon-high]", gotModels)
+		}
+		if rep.JudgeModel != "gemini-4-argon-high" || rep.JudgeVerdict != "PASS" {
+			t.Fatalf("unexpected report judge fields: %+v", rep)
+		}
+		if !strings.Contains(rep.JudgeFallback, "parse_error_fallback:claude-opus-5-5-high") {
+			t.Fatalf("JudgeFallback = %q, want parse_error_fallback:claude-opus-5-5-high", rep.JudgeFallback)
+		}
+		if len(recorded) != 1 || recorded[0].Model != "gemini-4-argon-high" || recorded[0].Verdict != "PASS" ||
+			!strings.Contains(recorded[0].FallbackReason, "parse_error_fallback:claude-opus-5-5-high") {
+			t.Fatalf("unexpected recorded verdict: %+v", recorded)
+		}
+	})
+
+	t.Run("fallback also errors fails closed with ERROR and judge-infra", func(t *testing.T) {
+		home := setupAgy(t)
+		var runnerCalls, panelCalls int
+		var recorded []JudgeVerdictRecord
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:           repo,
+			Target:        wt,
+			Home:          home,
+			Lease:         []string{"pkg/**"},
+			Judge:         "Mul returns a * b",
+			PanelResolver: twoSeatPanel("claude-opus-5-5-high", "gemini-4-argon-high", &panelCalls, nil, nil),
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "ERROR", Reason: "empty judge response"}, nil
+			},
+			RecordVerdict: func(r JudgeVerdictRecord) error { recorded = append(recorded, r); return nil },
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
+		}
+		if !strings.Contains(err.Error(), "judge error:") {
+			t.Fatalf("err = %q, want prefix 'judge error:'", err.Error())
+		}
+		if runnerCalls != 2 || panelCalls != 1 {
+			t.Fatalf("calls runner=%d panel=%d, want 2/1 (at most 1 retry)", runnerCalls, panelCalls)
+		}
+		if rep.JudgeVerdict != "ERROR" || rep.JudgeModel != "gemini-4-argon-high" {
+			t.Fatalf("unexpected judge report: %+v", rep)
+		}
+		if !strings.Contains(rep.JudgeFallback, "parse_error_fallback:claude-opus-5-5-high") {
+			t.Fatalf("JudgeFallback = %q, want parse_error_fallback:claude-opus-5-5-high", rep.JudgeFallback)
+		}
+		if !hasFinding(rep, "judge-infra", "empty judge response") || hasFinding(rep, "judge", "") {
+			t.Fatalf("findings = %+v, want only check=judge-infra", rep.Findings)
+		}
+		if len(recorded) != 1 || recorded[0].Verdict != "ERROR" {
+			t.Fatalf("recorded = %+v, want 1 ERROR record", recorded)
+		}
+	})
+
+	t.Run("explicit JudgeModel skips fallback and returns ERROR with judge-infra", func(t *testing.T) {
+		home := setupAgy(t)
+		var runnerCalls, panelCalls int
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:        repo,
+			Target:     wt,
+			Home:       home,
+			Lease:      []string{"pkg/**"},
+			Judge:      "Mul returns a * b",
+			JudgeModel: "gemini-4-carbon-high",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				panelCalls++
+				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on explicit JudgeModel")
+			},
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "ERROR", Reason: "judge timeout"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
+		}
+		if runnerCalls != 1 || panelCalls != 0 {
+			t.Fatalf("calls runner=%d panel=%d, want 1/0", runnerCalls, panelCalls)
+		}
+		if rep.JudgeVerdict != "ERROR" || rep.JudgeModel != "gemini-4-carbon-high" || rep.JudgeFallback != "" {
+			t.Fatalf("unexpected judge report: %+v", rep)
+		}
+		if !hasFinding(rep, "judge-infra", "judge timeout") || hasFinding(rep, "judge", "") {
+			t.Fatalf("findings = %+v, want check=judge-infra", rep.Findings)
+		}
+	})
+
+	t.Run("ErrJudgeDeniedActions never retries and remains FAIL with check judge", func(t *testing.T) {
+		home := setupAgy(t)
+		var runnerCalls, panelCalls int
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				panelCalls++
+				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on ErrJudgeDeniedActions")
+			},
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{}, isolate.ErrJudgeDeniedActions
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
+		}
+		if runnerCalls != 1 || panelCalls != 0 {
+			t.Fatalf("ErrJudgeDeniedActions retried: runner=%d panel=%d, want 1/0", runnerCalls, panelCalls)
+		}
+		if rep.JudgeVerdict != "FAIL" || rep.JudgeFallback != "" {
+			t.Fatalf("unexpected judge report on denied actions: %+v", rep)
+		}
+		if !hasFinding(rep, "judge", "disallowed tool action") || hasFinding(rep, "judge-infra", "") {
+			t.Fatalf("findings = %+v, want check=judge (not judge-infra)", rep.Findings)
+		}
+
+		// Also verify isolated exec path with denied_actions envelope never retries.
+		orig := isolate.JudgeExecFunc
+		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
+		execCalls := 0
+		isolate.JudgeExecFunc = func(_ context.Context, _ isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+			execCalls++
+			return isolate.JudgeExecOutput{
+				Stdout: `{"conversation_id":"c-den","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"command","display_name":"Bash"}]}`,
+			}, nil
+		}
+		rep2, err2 := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+		})
+		if !errors.Is(err2, ErrFailed) || rep2.OK || execCalls != 1 {
+			t.Fatalf("isolated denied_actions: err=%v rep=%+v execCalls=%d, want ErrFailed & 1 call", err2, rep2, execCalls)
+		}
+		if rep2.JudgeVerdict != "FAIL" || !hasFinding(rep2, "judge", "disallowed tool action") || hasFinding(rep2, "judge-infra", "") {
+			t.Fatalf("isolated denied_actions report = %+v, want FAIL + check=judge", rep2)
+		}
+
+		// DeniedActions=true on JudgeResult must also force FAIL and skip retry even if runner sent Verdict=ERROR.
+		runnerCalls, panelCalls = 0, 0
+		rep3, err3 := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				panelCalls++
+				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on DeniedActions=true")
+			},
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "ERROR", DeniedActions: true, Reason: "disallowed tool action"}, nil
+			},
+		})
+		if !errors.Is(err3, ErrFailed) || rep3.OK || runnerCalls != 1 || panelCalls != 0 {
+			t.Fatalf("DeniedActions=true result: err=%v rep=%+v runner=%d panel=%d", err3, rep3, runnerCalls, panelCalls)
+		}
+		if rep3.JudgeVerdict != "FAIL" || !hasFinding(rep3, "judge", "disallowed tool action") || hasFinding(rep3, "judge-infra", "") {
+			t.Fatalf("DeniedActions=true report = %+v, want FAIL + check=judge", rep3)
+		}
+	})
+
+	t.Run("semantic FAIL never retries and remains FAIL with check judge", func(t *testing.T) {
+		home := setupAgy(t)
+		var runnerCalls, panelCalls int
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			PanelResolver: func(context.Context, models.ResolveRoleOptions, int, []string) (models.PanelPickResult, error) {
+				panelCalls++
+				return models.PanelPickResult{}, errors.New("PanelResolver must not be called on semantic FAIL")
+			},
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "FAIL", Reason: "overflow bug"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK {
+			t.Fatalf("expected ErrFailed, got err=%v rep=%+v", err, rep)
+		}
+		if !strings.Contains(err.Error(), "judge failed:") {
+			t.Fatalf("err = %q, want 'judge failed:'", err.Error())
+		}
+		if runnerCalls != 1 || panelCalls != 0 {
+			t.Fatalf("semantic FAIL retried: runner=%d panel=%d, want 1/0", runnerCalls, panelCalls)
+		}
+		if rep.JudgeVerdict != "FAIL" || !hasFinding(rep, "judge", "overflow bug") || hasFinding(rep, "judge-infra", "") {
+			t.Fatalf("unexpected judge report on semantic FAIL: %+v", rep)
+		}
+	})
+
+	t.Run("legacy JudgeRunner without PanelResolver skips fallback", func(t *testing.T) {
+		home := setupAgy(t)
+		runnerCalls := 0
+		rep, err := Gate(ctx, GateOptions{
+			Dir:    repo,
+			Target: wt,
+			Home:   home,
+			Lease:  []string{"pkg/**"},
+			Judge:  "Mul returns a * b",
+			JudgeRunner: func(_ context.Context, _ JudgeRequest) (JudgeResult, error) {
+				runnerCalls++
+				return JudgeResult{Verdict: "ERROR", Reason: "mock parse error"}, nil
+			},
+		})
+		if !errors.Is(err, ErrFailed) || rep.OK || runnerCalls != 1 {
+			t.Fatalf("legacy JudgeRunner: err=%v rep=%+v calls=%d, want ErrFailed & 1 call", err, rep, runnerCalls)
+		}
+		if rep.JudgeVerdict != "ERROR" || !hasFinding(rep, "judge-infra", "mock parse error") {
+			t.Fatalf("legacy JudgeRunner report = %+v, want ERROR + check=judge-infra", rep)
+		}
+	})
+
+	t.Run("isolated judge parse error uses default ResolveRolePanelWithOptions once", func(t *testing.T) {
+		home := setupAgy(t)
+		orig := isolate.JudgeExecFunc
+		t.Cleanup(func() { isolate.JudgeExecFunc = orig })
+
+		var seenModels []string
+		isolate.JudgeExecFunc = func(_ context.Context, eo isolate.JudgeExecOptions) (isolate.JudgeExecOutput, error) {
+			seenModels = append(seenModels, eo.Model)
+			if len(seenModels) == 1 {
+				return isolate.JudgeExecOutput{Stdout: "not valid json"}, nil
+			}
+			return isolate.JudgeExecOutput{
+				Stdout: `{"conversation_id":"c-fb","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"alt model ok"}}`,
+			}, nil
+		}
+
+		rep, err := Gate(ctx, GateOptions{
+			Dir:         repo,
+			Target:      wt,
+			Home:        home,
+			Lease:       []string{"pkg/**"},
+			Judge:       "Mul returns a * b",
+			WorkerModel: "gemini-4-neon-high",
+		})
+		if err != nil || !rep.OK {
+			t.Fatalf("isolated parse-error fallback failed: err=%v rep=%+v", err, rep)
+		}
+		if len(seenModels) != 2 || seenModels[0] == seenModels[1] {
+			t.Fatalf("seenModels = %v, want 2 distinct models", seenModels)
+		}
+		if rep.JudgeModel != seenModels[1] || !strings.Contains(rep.JudgeFallback, "parse_error_fallback:"+seenModels[0]) {
+			t.Fatalf("unexpected fallback report: %+v (seen=%v)", rep, seenModels)
+		}
+	})
 }
