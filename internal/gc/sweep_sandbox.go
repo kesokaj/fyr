@@ -335,6 +335,9 @@ func gcAdoptSandboxProject(s *gcAdoptState, projDir string) {
 		if fi := s.gcLstatNonSymlinkEntry(runDir); fi == nil || !fi.IsDir() {
 			continue
 		}
+		if gcSandboxHasLabeledDescendant(runDir, gcSandboxMaxDepth-2) {
+			continue
+		}
 		if s.gcAdoptDirBlocked(runDir, true) {
 			continue
 		}

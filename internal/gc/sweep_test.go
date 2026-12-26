@@ -787,4 +787,68 @@ func TestGCSweepSandboxAndLegacyDevEval(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("skips modern sandbox stamp dirs with labeled descendants during adopt and preserves fresh workers", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		sbRoot := filepath.Join(home, harness.StateDir, "sandbox")
+
+		// Modern stamp dir with fresh labeled leaf worker (TTLWorkerSandbox, dead/zero PID, past 15m grace) and unlabeled sibling.
+		modernStamp := filepath.Join(sbRoot, "proj-modern", "2026-12-25-100000")
+		freshWorker := filepath.Join(modernStamp, "w-fresh")
+		gcTestWriteFile(t, filepath.Join(freshWorker, "out.log"), strings.Repeat("f", 24), freshTS)
+		gcTestWriteDirMarker(t, freshWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: freshTS.Format(time.RFC3339), TTL: TTLWorkerSandbox,
+		}, freshTS)
+		unlabeledSib := filepath.Join(modernStamp, "w-sibling")
+		gcTestWriteFile(t, filepath.Join(unlabeledSib, "notes.txt"), strings.Repeat("u", 16), oldTS)
+
+		// Modern stamp dir with expired labeled leaf worker must stay unmarked at stamp level so Run sweeps the leaf normally.
+		expiredStamp := filepath.Join(sbRoot, "proj-expired", "2026-12-01-100000")
+		expiredWorker := filepath.Join(expiredStamp, "w-expired")
+		gcTestWriteFile(t, filepath.Join(expiredWorker, "out.log"), strings.Repeat("e", 20), oldTS)
+		gcTestWriteDirMarker(t, expiredWorker, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLWorkerSandbox,
+		}, oldTS)
+
+		// Genuine legacy unlabeled stamp dir must still be adopted and swept.
+		legacyStamp := filepath.Join(sbRoot, "proj-legacy", "2026-11-01-000000")
+		gcTestWriteFile(t, filepath.Join(legacyStamp, "w0", "data.bin"), strings.Repeat("l", 32), oldTS)
+		gcTestMkDirAge(t, filepath.Join(legacyStamp, "w0"), oldTS)
+		gcTestMkDirAge(t, legacyStamp, oldTS)
+
+		adoptRep, err := Adopt(context.Background(), AdoptOptions{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if adoptRep.AdoptedDirs != 1 || adoptRep.Skipped != 0 {
+			t.Fatalf("Adopt = %+v, want AdoptedDirs=1 Skipped=0", adoptRep)
+		}
+		for _, unmarked := range []string{modernStamp, expiredStamp} {
+			if _, err := os.Lstat(DirMarkerPath(unmarked)); !os.IsNotExist(err) {
+				t.Fatalf("modern stamp dir %s was wrongly marked by Adopt: err=%v", unmarked, err)
+			}
+		}
+		if _, err := ReadDirMarker(legacyStamp); err != nil {
+			t.Fatalf("legacy stamp dir %s was not adopted: %v", legacyStamp, err)
+		}
+
+		sweepRep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if sweepRep.DeletedDirs != 2 {
+			t.Fatalf("post-adopt Run = %+v, want DeletedDirs=2", sweepRep)
+		}
+		for _, kept := range []string{modernStamp, freshWorker, unlabeledSib} {
+			if _, err := os.Lstat(kept); err != nil {
+				t.Fatalf("expected modern sandbox path %s to survive Adopt+Run, err=%v", kept, err)
+			}
+		}
+		for _, gone := range []string{legacyStamp, expiredWorker, expiredStamp} {
+			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+				t.Fatalf("expected %s to be removed by Run, err=%v", gone, err)
+			}
+		}
+	})
 }

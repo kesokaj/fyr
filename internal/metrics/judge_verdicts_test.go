@@ -283,6 +283,10 @@ func TestJudgePairingTallyIntoWorkSummary(t *testing.T) {
 		{TS: ts + 4001, ProjectRoot: "/proj/a", Target: "work/p1", WorkerModel: "gemini-4-neon-high", Model: "panel:2/3", CriterionHash: "h5", Verdict: "PASS", PanelID: "pan1", PanelRound: 1, PanelSeat: 0, RowKind: "panel_final"},
 		// 6. Matches waveRow below -> MUST NOT double-count!
 		{TS: ts + 5000, ProjectRoot: "/proj/a", Target: "2026-12-25-1700/slice-wave", WorkerModel: "", Model: "gemini-4-hydrogen-high", CriterionHash: "h6", Verdict: "PASS"},
+		// 7. Matched panel_final row with synthetic panel:... model must fall back to wave.JudgeModel.
+		{TS: ts + 6000, ProjectRoot: "/proj/a", Target: "2026-12-25-1700/panel-wave", WorkerModel: "gemini-4-neon-high", Model: "panel:2/3", CriterionHash: "h7", Verdict: "PASS", PanelID: "pan2", PanelRound: 1, PanelSeat: 0, RowKind: "panel_final"},
+		// 8. Unmatched non-PASS/FAIL verdict (e.g. ESCALATE) must NOT inflate pairing totals.
+		{TS: ts + 7000, ProjectRoot: "/proj/a", Target: "work/escalate-1", WorkerModel: "gemini-4-neon-high", Model: "gemini-4-neon-high", CriterionHash: "h8", Verdict: "ESCALATE"},
 	}
 	for _, r := range rows {
 		if err := s.RecordJudgeVerdict(r); err != nil {
@@ -293,23 +297,30 @@ func TestJudgePairingTallyIntoWorkSummary(t *testing.T) {
 	waves := []waveRow{
 		// Matched by row #6 above (workerModel falls back to wave.Model -> cross_subfamily once).
 		{Stamp: "2026-12-25-1700", Worker: "slice-wave", ProjectRoot: "/proj/a", Model: "gemini-4-neon-high", JudgeModel: "gemini-4-hydrogen-high", JudgeVerdict: "PASS"},
+		// Matched by row #7 above (synthetic panel:2/3 model falls back to wave.JudgeModel -> cross_family once).
+		{Stamp: "2026-12-25-1700", Worker: "panel-wave", ProjectRoot: "/proj/a", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "PASS"},
 		// Unmatched wave row -> tallied as cross_family once.
 		{Stamp: "2026-12-25-1700", Worker: "wave-only", ProjectRoot: "/proj/a", Model: "gemini-4-neon-high", JudgeModel: "claude-opus-5-5-high", JudgeVerdict: "PASS"},
 	}
 
 	var sum Summary
-	sum.F.JudgePassed = 2 // pre-populated by SummarizeWorkWaves for the 2 waves
+	sum.F.JudgePassed = 3 // pre-populated by SummarizeWorkWaves for the 3 waves
 	if err := s.populateJudgeVerdictsHealth(&sum, ShowOptions{Project: "/proj/a"}, waves, now.Add(-2*time.Hour), now); err != nil {
 		t.Fatalf("populateJudgeVerdictsHealth: %v", err)
 	}
 	// Expected pairings:
-	// - cross_family: row #1 + unmatched wave-only = 2
-	// - cross_subfamily: row #2 + matched wave/row #6 = 2
-	// - same_model: row #3 = 1
-	// - unattributed: row #4 + row #5 panel_final = 2
-	if sum.F.JudgeCrossFamily != 2 || sum.F.JudgeCrossSubfamily != 2 || sum.F.JudgeSameModel != 1 || sum.F.JudgeUnattributed != 2 {
-		t.Fatalf("WorkSummary pairings = (cross=%d sub=%d same=%d unattr=%d), want (2, 2, 1, 2)",
+	// - cross_family: row #1 + matched panel-wave row #7 + unmatched wave-only = 3
+	// - cross_subfamily: row #2 + matched slice-wave row #6 = 2
+	// - same_model: row #3 = 1 (row #8 ESCALATE excluded)
+	// - unattributed: row #4 + standalone row #5 panel_final = 2
+	if sum.F.JudgeCrossFamily != 3 || sum.F.JudgeCrossSubfamily != 2 || sum.F.JudgeSameModel != 1 || sum.F.JudgeUnattributed != 2 {
+		t.Fatalf("WorkSummary pairings = (cross=%d sub=%d same=%d unattr=%d), want (3, 2, 1, 2)",
 			sum.F.JudgeCrossFamily, sum.F.JudgeCrossSubfamily, sum.F.JudgeSameModel, sum.F.JudgeUnattributed)
+	}
+	pairingTotal := sum.F.JudgeCrossFamily + sum.F.JudgeCrossSubfamily + sum.F.JudgeSameModel + sum.F.JudgeUnattributed
+	if verdictTotal := sum.F.JudgePassed + sum.F.JudgeFailed; pairingTotal != verdictTotal {
+		t.Fatalf("pairingTotal=%d != JudgePassed+JudgeFailed=%d (passed=%d failed=%d)",
+			pairingTotal, verdictTotal, sum.F.JudgePassed, sum.F.JudgeFailed)
 	}
 	if got := firstValidPairingModel("unknown", "gemini-4-neon-high"); got != "gemini-4-neon-high" {
 		t.Fatalf("firstValidPairingModel(unknown, wave) = %q, want gemini-4-neon-high", got)
@@ -317,8 +328,11 @@ func TestJudgePairingTallyIntoWorkSummary(t *testing.T) {
 	if got := firstValidPairingModel("models/", "claude-opus-5-5-high"); got != "claude-opus-5-5-high" {
 		t.Fatalf("firstValidPairingModel(models/, wave) = %q, want claude-opus-5-5-high", got)
 	}
-	if got := firstValidPairingModel("panel:2/3", "gemini-4-hydrogen-high"); got != "panel:2/3" {
-		t.Fatalf("firstValidPairingModel(panel:2/3, wave) = %q, want panel:2/3", got)
+	if got := firstValidPairingModel("panel:2/3", "gemini-4-hydrogen-high"); got != "gemini-4-hydrogen-high" {
+		t.Fatalf("firstValidPairingModel(panel:2/3, wave) = %q, want gemini-4-hydrogen-high", got)
+	}
+	if got := firstValidPairingModel("PANEL:3/3", "claude-opus-5-5-high"); got != "claude-opus-5-5-high" {
+		t.Fatalf("firstValidPairingModel(PANEL:3/3, wave) = %q, want claude-opus-5-5-high", got)
 	}
 }
 

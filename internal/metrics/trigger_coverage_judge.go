@@ -109,7 +109,9 @@ func applyJudgeVerdictRow(sum *Summary, entries []waveJudgeEntry, r JudgeVerdict
 		}
 		return
 	}
-	tallyJudgePairing(&sum.F, r.WorkerModel, r.Model)
+	if v == "PASS" || v == "FAIL" {
+		tallyJudgePairing(&sum.F, r.WorkerModel, r.Model)
+	}
 	switch v {
 	case "PASS":
 		sum.Health.JudgePassed++
@@ -148,9 +150,7 @@ func tallyJudgePairing(ws *WorkSummary, workerModel, judgeModel string) {
 }
 
 func isUsablePairingModel(raw string) bool {
-	s := strings.ToLower(strings.TrimSpace(raw))
-	s = strings.TrimPrefix(s, "models/")
-	return s != "" && s != "unknown"
+	return normalizePairingModel(raw) != ""
 }
 
 func firstValidPairingModel(a, b string) string {
