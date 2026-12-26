@@ -10,7 +10,9 @@
 
 ## Next
 
-- Phase 3 — Cut & Publish `v11.15.1` Patch Release (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`, `who: user`; explicit operator turn only)
-
 ## Backlog
+
+- 2026-12-26 · Consider scoping or anonymizing non-current-repo/host-specific proposal titles in `fyr record sync-todo` (`DREAM.md:21,27-28`, `REVIEW-2026-12-26-1810-release-v11-15-1`, `left: operator`)
+- 2026-12-26 · Align `internal/isolate/worker/judge.go` (`RunJudgePrint` / `ZeroTool` comments & names), `skills/fyr-field-report/{SKILL.md:107,152,references/queries.md:482}` (`all generated files`), and `skills/fyr-release/` + `workflows/{release_gate,audit_parallel}.py` budget/read-window/structured-output phrasing (`REVIEW-2026-12-26-1810-release-v11-15-1`, `left: backlog`)
+- 2026-12-26 · Log non-`fs.ErrNotExist` `os.Lstat(evalRoot)` errors in `internal/gc/sweep_sandbox.go:404-407 (gcAdoptLegacyDevEvalChild)`, extract `internal/gc/sweep_sandbox_test.go` from `internal/gc/sweep_test.go` (`1,046` LOC), and reject synthetic `"orchestrator("` / `"panel:"` prefixes in `internal/metrics/show/show_health.go:254-267 (ClassifyModelFamily)` (`REVIEW-2026-12-26-1810-release-v11-15-1`, `left: backlog`)
 

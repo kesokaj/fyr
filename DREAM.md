@@ -6,6 +6,7 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-26 · [project/memory] Fail-closed parser-differential invariants and ratchet checks for internal/hooks/guard (PROPOSAL-2026-12-26-1707-dream-project-fail-closed-parser-differential-in)
 - 2026-12-26 · [project/proposal] Tighten PreToolUse bash file-read guard against read_file ledger skips (PROPOSAL-2026-12-26-1615-auto-project-tighten-pretooluse-bash-file-read-g)
 - 2026-12-26 · [project/proposal] Split judge output-parse retries from FAIL verdicts in fyr gate (PROPOSAL-2026-12-26-1615-auto-project-split-judge-output-parse-retries-fr)
 - 2026-12-26 · [project/proposal] Harden fail-closed path exclusions, co-change transactions, and pre-v17 query compatibility (PROPOSAL-2026-12-26-1615-auto-project-harden-fail-closed-path-exclusions)
@@ -25,6 +26,5 @@
 - 2026-12-26 · [harness/skill] new skill (5e1e8653…) (PROPOSAL-2026-12-26-1400-dream-harness-new-skill-5e1e8653-be03-4bf0-992a)
 - 2026-12-26 · [harness/procedure] GCP IAM v3 condition preservation, testIamPermissions error mapping, and _json_key guards (PROPOSAL-2026-12-26-1400-dream-harness-gcp-iam-v3-condition-preservation)
 - 2026-12-26 · [harness/proposal] draft skills for home-automation (PROPOSAL-2026-12-26-1400-dream-harness-draft-skills-for-home-automation)
-- 2026-12-26 · [harness/proposal] draft skills for bob-dave-bootstrap (PROPOSAL-2026-12-26-1400-dream-harness-draft-skills-for-bob-dave-bootstra)
-- … +1 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
+- … +2 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
