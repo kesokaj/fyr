@@ -246,8 +246,8 @@ func assertAllSkillByteCeilings(t *testing.T) {
 		}
 		checked++
 	}
-	if checked < 36 {
-		t.Errorf("checked only %d skill directories under skills/, want >= 36", checked)
+	if checked < 37 {
+		t.Errorf("checked only %d skill directories under skills/, want >= 37", checked)
 	}
 }
 

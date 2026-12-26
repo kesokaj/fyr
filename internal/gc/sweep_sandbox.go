@@ -87,9 +87,16 @@ func gcSweepSandboxDir(ctx context.Context, s *gcRunState, sandboxRoot, dir, rel
 		s.addError(dir + ": " + merr.Error())
 		return
 	}
-	if depth < gcSandboxMaxDepth && gcSandboxHasLabeledDescendant(dir, gcSandboxMaxDepth-depth) {
-		gcSweepSandboxChildren(ctx, s, sandboxRoot, dir, relDir, depth)
-		return
+	if depth < gcSandboxMaxDepth {
+		hasLabeled, herr := gcSandboxHasLabeledDescendant(dir, gcSandboxMaxDepth-depth)
+		if herr != nil {
+			s.addError(dir + ": " + herr.Error())
+			return
+		}
+		if hasLabeled {
+			gcSweepSandboxChildren(ctx, s, sandboxRoot, dir, relDir, depth)
+			return
+		}
 	}
 	b, files, err := gcDirTreeStats(dir)
 	if err != nil {
@@ -99,28 +106,46 @@ func gcSweepSandboxDir(ctx context.Context, s *gcRunState, sandboxRoot, dir, rel
 	s.addUnlabeled(ScopeEval, dir, true, b, files)
 }
 
-func gcSandboxHasLabeledDescendant(dir string, remainingDepth int) bool {
+func gcSandboxHasLabeledDescendant(dir string, remainingDepth int) (bool, error) {
 	if remainingDepth <= 0 {
-		return false
+		return false, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return false
+		return false, err
 	}
+	found := false
 	for _, entry := range entries {
-		child := filepath.Join(dir, entry.Name())
-		fi, err := os.Lstat(child)
-		if err != nil || fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
-			continue
+		has, cerr := gcSandboxChildHasLabeledDescendant(filepath.Join(dir, entry.Name()), remainingDepth-1)
+		if cerr != nil {
+			return false, cerr
 		}
-		if _, merr := os.Lstat(DirMarkerPath(child)); merr == nil {
-			return true
-		}
-		if gcSandboxHasLabeledDescendant(child, remainingDepth-1) {
-			return true
+		if has {
+			found = true
 		}
 	}
-	return false
+	return found, nil
+}
+
+func gcSandboxChildHasLabeledDescendant(child string, remainingDepth int) (bool, error) {
+	fi, err := os.Lstat(child)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
+		return false, nil
+	}
+	_, merr := os.Lstat(DirMarkerPath(child))
+	if merr == nil {
+		return true, nil
+	}
+	if !errors.Is(merr, fs.ErrNotExist) {
+		return false, merr
+	}
+	return gcSandboxHasLabeledDescendant(child, remainingDepth)
 }
 
 func gcPruneEmptySandboxAncestors(sandboxRoot, relDir string) {
@@ -281,7 +306,10 @@ func gcRecordUnlabeledDevEvalSubdir(s *gcRunState, sub string) {
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.IsDir() {
 		return
 	}
-	if _, merr := os.Lstat(DirMarkerPath(sub)); merr == nil || !errors.Is(merr, fs.ErrNotExist) {
+	if _, merr := os.Lstat(DirMarkerPath(sub)); merr == nil {
+		return
+	} else if !errors.Is(merr, fs.ErrNotExist) {
+		s.addError(sub + ": " + merr.Error())
 		return
 	}
 	b, files, serr := gcDirTreeStats(sub)
@@ -335,7 +363,12 @@ func gcAdoptSandboxProject(s *gcAdoptState, projDir string) {
 		if fi := s.gcLstatNonSymlinkEntry(runDir); fi == nil || !fi.IsDir() {
 			continue
 		}
-		if gcSandboxHasLabeledDescendant(runDir, gcSandboxMaxDepth-2) {
+		hasLabeled, herr := gcSandboxHasLabeledDescendant(runDir, gcSandboxMaxDepth-2)
+		if herr != nil {
+			s.addErr(runDir + ": " + herr.Error())
+			continue
+		}
+		if hasLabeled {
 			continue
 		}
 		if s.gcAdoptDirBlocked(runDir, true) {

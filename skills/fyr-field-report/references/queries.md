@@ -347,11 +347,32 @@ Summarize repeated failure/halt signatures as counts (for example `G9_USAGE_UNRE
 
 ## 5. Post-Scrub Verification Gate (Fail-Closed)
 
-After scrubbing from `$RAW_DIR` into `$BUNDLE/summary.md`, `$BUNDLE/report-30d.md`, `$BUNDLE/report-30d.json`, and `$BUNDLE/report-alltime.md`, run this fail-closed gate. It exits `1` on **any** leak hit, missing repo map, missing bundle file, or invalid JSON:
+After scrubbing from `$RAW_DIR` into `$BUNDLE/summary.md` (and `$BUNDLE/report-30d.md`, `$BUNDLE/report-30d.json`, `$BUNDLE/report-alltime.md` when `~/.config/fyr/metrics.db` is present), run this fail-closed gate. It exits `1` on **any** leak hit, scanner error, missing repo map, missing bundle file, or invalid JSON:
 
 ```bash
 FAIL=0
 REPO_MAP="${REPO_MAP:-$RAW_DIR/repo-map.tsv}"
+HAS_METRICS_DB=0
+if [ -f "$HOME/.config/fyr/metrics.db" ] && [ ! -L "$HOME/.config/fyr/metrics.db" ]; then
+  HAS_METRICS_DB=1
+fi
+
+scan_gate() {
+  local lbl="$1"; shift
+  local out rc=0
+  out="$(LC_ALL=C grep "$@" "$BUNDLE")" || rc=$?
+  if [ "$rc" -ge 2 ]; then
+    echo "FAIL: $lbl scanner error (grep exit $rc)" >&2
+    FAIL=1
+    return 0
+  fi
+  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
+    local hits
+    hits="$(printf '%s\n' "$out" | cut -d: -f1,2 | head -n 5)"
+    echo "FAIL: $lbl leak found at: $hits" >&2
+    FAIL=1
+  fi
+}
 
 # 1. Confirm zero home path, username, or local hostname literals remain (case-insensitive; print file:line only, never raw secret text)
 CUR_USER="${USER:-$(whoami 2>/dev/null || true)}"
@@ -363,41 +384,40 @@ if command -v scutil >/dev/null 2>&1; then
 fi
 for needle in "$HOME" "/home/$CUR_USER" "/Users/$CUR_USER" "$CUR_USER" "$HOST_SHORT" "$HOST_FQDN" "$MAC_LOCAL_HOST"; do
   [ -n "$needle" ] || continue
-  hits="$(grep -rniF -- "$needle" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
-  if [ -n "$hits" ]; then
-    echo "FAIL: literal identity/host leak found at: $hits" >&2
-    FAIL=1
-  fi
+  scan_gate "literal identity/host" -rniF -- "$needle"
 done
 
-# 2. Confirm zero generic home paths, email addresses, or remote git/HTTP URLs remain
+# 2. Confirm zero generic home paths, email addresses, or remote git/HTTP URLs remain (case-insensitive)
 for pat_label in \
   'generic home-path|(/home/|/Users/)[A-Za-z0-9._-]+' \
   'email-like|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}' \
   'remote URL|(https?://|ssh://|git@)[^[:space:]")]+' ; do
   lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
-  hits="$(grep -rnE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
-  if [ -n "$hits" ]; then
-    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
-  fi
+  scan_gate "$lbl" -rniE -- "$pat"
 done
 
 # 3. Confirm none of the mapped local repo roots or basenames (active or ghost) appear; fail closed on 0-byte map unless metrics_db_missing
 if [ ! -s "$REPO_MAP" ]; then
-  if [ -f "$HOME/.config/fyr/metrics.db" ] || grep -qE '"project"[[:space:]]*:[[:space:]]*"[^"]+"' "$BUNDLE/report-30d.json" 2>/dev/null; then
+  if [ "$HAS_METRICS_DB" -eq 1 ]; then
     echo "FAIL: missing or empty repo map ($REPO_MAP) — cannot verify repo-name scrubbing" >&2
     FAIL=1
+  elif [ -f "$BUNDLE/report-30d.json" ]; then
+    proj_rc=0
+    LC_ALL=C grep -qE '"project"[[:space:]]*:[[:space:]]*"[^"]+"' "$BUNDLE/report-30d.json" || proj_rc=$?
+    if [ "$proj_rc" -ge 2 ]; then
+      echo "FAIL: repo-map project check scanner error (grep exit $proj_rc)" >&2
+      FAIL=1
+    elif [ "$proj_rc" -eq 0 ]; then
+      echo "FAIL: missing or empty repo map ($REPO_MAP) — cannot verify repo-name scrubbing" >&2
+      FAIL=1
+    fi
   fi
 else
-  while IFS=$'\t' read -r _alias _status root base; do
+  while IFS=$'\t' read -r _alias _status root base || [ -n "${root:-}${base:-}" ]; do
     for needle in "$root" "$base"; do
       [ -n "$needle" ] && [ "${#needle}" -ge 2 ] || continue
       [ "$needle" = "$base" ] && [ "$base" = "fyr" ] && continue
-      hits="$(grep -rniF -- "$needle" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
-      if [ -n "$hits" ]; then
-        echo "FAIL: local repo leak found at: $hits" >&2
-        FAIL=1
-      fi
+      scan_gate "local repo" -rniF -- "$needle"
     done
   done < "$REPO_MAP"
 fi
@@ -408,35 +428,38 @@ for pat_label in \
   'SCM/cloud/model token|([A]KIA|[A]SIA)[0-9A-Z]{16}|[A]Iza[0-9A-Za-z_-]{20,}|[y]a29\.[0-9A-Za-z._-]{20,}|[G]OCSPX-[0-9A-Za-z_-]{12,}|[g]h[pousr]_[A-Za-z0-9]{20,}|[g]ithub_pat_[A-Za-z0-9_]{20,}|[g]l(pat|dt|rt|ptt)-[A-Za-z0-9_-]{16,}|[s]k-(ant|proj|svcacct|admin|None)-[A-Za-z0-9_-]{16,}|[s]k-[A-Za-z0-9]{32,}|[e]yJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.|[w]hsec_[A-Za-z0-9]{16,}|[d]o[por]_v1_[A-Za-z0-9]{16,}|[n]pm_[A-Za-z0-9]{30,}|[h]f_[A-Za-z0-9]{24,}|[A]GE-SECRET-KEY-[0-9A-Z]{20,}' \
   'private IPv4|(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|169\.254\.[0-9]{1,3}\.[0-9]{1,3})([^0-9.]|$)' ; do
   lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
-  hits="$(grep -rnE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
-  if [ -n "$hits" ]; then
-    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
-  fi
+  scan_gate "$lbl" -rnE -- "$pat"
 done
 for pat_label in \
   'Bearer/Authorization header|(^|[^A-Za-z0-9_])(Bearer[[:space:]]+[A-Za-z0-9._~+/=-]{8,}|Authorization["'\'']?[[:space:]]*:[[:space:]]*[^[:space:]]+)' \
   'secret env/config assignment|(^|[^A-Za-z0-9_])[A-Z0-9_]*(TOKEN|SECRET|PASS(WORD|WD|PHRASE)|API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|AUTH[_-]?KEY)["'\'']?[[:space:]]*[=:][[:space:]]*["'\'']?[^[:space:]"'\''<,{}]{6,}' \
   'local/internal hostname|(^|[^A-Za-z0-9._-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(local|internal|lan)([^A-Za-z0-9._-]|$)' ; do
   lbl="${pat_label%%|*}"; pat="${pat_label#*|}"
-  hits="$(grep -rniE -- "$pat" "$BUNDLE" | cut -d: -f1,2 | head -n 5)"
-  if [ -n "$hits" ]; then
-    echo "FAIL: $lbl leak found at: $hits" >&2; FAIL=1
-  fi
+  scan_gate "$lbl" -rniE -- "$pat"
 done
 
-# 5. Confirm all 4 bundle files exist and validate report-30d.json (explicitly record when JSON validator is unavailable)
-for f in summary.md report-30d.md report-30d.json report-alltime.md; do
-  if [ ! -s "$BUNDLE/$f" ]; then
-    echo "FAIL: missing or empty bundle file ($BUNDLE/$f)" >&2; FAIL=1
+# 5. Confirm required bundle files exist and validate report-30d.json when metrics.db is present
+if [ ! -s "$BUNDLE/summary.md" ]; then
+  echo "FAIL: missing or empty bundle file ($BUNDLE/summary.md)" >&2
+  FAIL=1
+fi
+if [ "$HAS_METRICS_DB" -eq 1 ]; then
+  for f in report-30d.md report-30d.json report-alltime.md; do
+    if [ ! -s "$BUNDLE/$f" ]; then
+      echo "FAIL: missing or empty bundle file ($BUNDLE/$f)" >&2
+      FAIL=1
+    fi
+  done
+  JSON_STATUS="valid JSON"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -m json.tool "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
+  elif command -v jq >/dev/null 2>&1; then
+    jq empty "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
+  else
+    JSON_STATUS="json_validation: skipped (python3/jq unavailable)"
   fi
-done
-JSON_STATUS="valid JSON"
-if command -v python3 >/dev/null 2>&1; then
-  python3 -m json.tool "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
-elif command -v jq >/dev/null 2>&1; then
-  jq empty "$BUNDLE/report-30d.json" >/dev/null || { echo "FAIL: invalid JSON" >&2; FAIL=1; }
 else
-  JSON_STATUS="json_validation: skipped (python3/jq unavailable)"
+  JSON_STATUS="metrics_db_missing"
 fi
 
 # 6. Fail closed on any violation

@@ -852,3 +852,195 @@ func TestGCSweepSandboxAndLegacyDevEval(t *testing.T) {
 		}
 	})
 }
+
+func gcTestLockDir(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	gcMust(t, os.Chmod(dir, mode))
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+}
+
+func TestGCSweepSandboxErrorPropagation(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("chmod permission tests require non-root euid")
+	}
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	oldTS := now.Add(-10 * 24 * time.Hour)
+
+	t.Run("gcSweepSandboxDir fails closed on descendant marker and ReadDir errors even with labeled sibling", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		sbRoot := filepath.Join(home, harness.StateDir, "sandbox")
+
+		// Case 1: marker Lstat error on z-locked sibling alongside expired a-labeled worker.
+		stamp1 := filepath.Join(sbRoot, "proj-marker", "2026-12-01-100000")
+		labeled1 := filepath.Join(stamp1, "a-labeled")
+		gcTestWriteFile(t, filepath.Join(labeled1, "out.log"), "expired", oldTS)
+		gcTestWriteDirMarker(t, labeled1, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h",
+		}, oldTS)
+		locked1 := filepath.Join(stamp1, "z-locked")
+		gcTestWriteFile(t, filepath.Join(locked1, "secret.log"), "locked", oldTS)
+		gcTestLockDir(t, locked1, 0o000)
+
+		// Case 2: os.ReadDir error on execute-only (0100) stamp dir alongside expired labeled stamp sibling.
+		proj2 := filepath.Join(sbRoot, "proj-readdir")
+		labeled2 := filepath.Join(proj2, "2026-12-01-100000", "a-labeled")
+		gcTestWriteFile(t, filepath.Join(labeled2, "out.log"), "expired", oldTS)
+		gcTestWriteDirMarker(t, labeled2, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: "168h",
+		}, oldTS)
+		noReadStamp := filepath.Join(proj2, "2026-12-02-100000")
+		gcTestWriteFile(t, filepath.Join(noReadStamp, "w", "out.log"), "opaque", oldTS)
+		gcTestLockDir(t, noReadStamp, 0o100)
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(rep.Errors) < 2 {
+			t.Fatalf("expected >= 2 errors from locked sandbox descendants, got %+v", rep.Errors)
+		}
+		if rep.DeletedDirs != 0 || len(rep.Unlabeled) != 0 {
+			t.Fatalf("expected fail-closed (DeletedDirs=0 Unlabeled=0), got DeletedDirs=%d Unlabeled=%+v", rep.DeletedDirs, rep.Unlabeled)
+		}
+		for _, kept := range []string{labeled1, labeled2} {
+			if _, err := os.Lstat(kept); err != nil {
+				t.Fatalf("labeled sibling %s was deleted despite locked sibling error: %v", kept, err)
+			}
+		}
+	})
+
+	t.Run("gcAdoptSandboxProject fails closed on ReadDir, Lstat(child), and marker Lstat errors at remainingDepth==1", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		sbRoot := filepath.Join(home, harness.StateDir, "sandbox")
+
+		// Case 1: sibling a-labeled + z-locked (0000 -> marker Lstat EACCES).
+		run1 := filepath.Join(sbRoot, "proj-adopt", "2026-11-01-100000")
+		labeled1 := filepath.Join(run1, "a-labeled")
+		gcTestWriteFile(t, filepath.Join(labeled1, "out.log"), "data", oldTS)
+		gcTestWriteDirMarker(t, labeled1, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: oldTS.Format(time.RFC3339), TTL: TTLWorkerSandbox,
+		}, oldTS)
+		locked1 := filepath.Join(run1, "z-locked")
+		gcTestWriteFile(t, filepath.Join(locked1, "out.log"), "locked", oldTS)
+		gcTestLockDir(t, locked1, 0o000)
+
+		// Case 2: runDir itself is 0000 (os.ReadDir EACCES).
+		run2 := filepath.Join(sbRoot, "proj-adopt", "2026-11-02-100000")
+		gcTestWriteFile(t, filepath.Join(run2, "w1", "out.log"), "locked", oldTS)
+		gcTestMkDirAge(t, run2, oldTS)
+		gcTestLockDir(t, run2, 0o000)
+
+		// Case 3: runDir itself is 0400 (os.ReadDir succeeds, os.Lstat(child) returns EACCES).
+		run3 := filepath.Join(sbRoot, "proj-adopt", "2026-11-03-100000")
+		gcTestWriteFile(t, filepath.Join(run3, "w1", "out.log"), "noexec", oldTS)
+		gcTestMkDirAge(t, run3, oldTS)
+		gcTestLockDir(t, run3, 0o400)
+
+		adoptRep, err := Adopt(context.Background(), AdoptOptions{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if adoptRep.AdoptedDirs != 0 {
+			t.Fatalf("Adopt wrongly adopted locked sandbox dirs: %+v", adoptRep)
+		}
+		if len(adoptRep.Errors) < 3 {
+			t.Fatalf("expected >= 3 adopt errors (one per locked stamp dir), got %+v", adoptRep.Errors)
+		}
+		for _, wantPath := range []string{run1, run2, run3} {
+			matched := false
+			for _, msg := range adoptRep.Errors {
+				if strings.Contains(msg, wantPath) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				t.Errorf("expected adopt error mentioning %s, got %+v", wantPath, adoptRep.Errors)
+			}
+		}
+		if _, err := os.Lstat(DirMarkerPath(run1)); !os.IsNotExist(err) {
+			t.Fatalf("run1 was unexpectedly marked: err=%v", err)
+		}
+	})
+
+	t.Run("gcRecordUnlabeledDevEvalSubdir records non-ErrNotExist marker Lstat errors", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		modernEval := filepath.Join(home, harness.StateDir, "dev", "fyr-eval")
+		modernRun := filepath.Join(modernEval, harness.StateDir, "eval", "fyr", "2026-12-20-100000")
+		gcTestWriteFile(t, filepath.Join(modernRun, "log.txt"), "ok", now)
+		gcTestWriteDirMarker(t, modernRun, DirMarker{
+			Version: MarkerVersion, Mode: ModeDir, Producer: "eval-run", CreatedAt: now.Format(time.RFC3339), TTL: TTLEval,
+		}, now)
+		lockedSub := filepath.Join(modernEval, "locked-sub")
+		gcTestWriteFile(t, filepath.Join(lockedSub, "blob.txt"), "locked", oldTS)
+		gcTestLockDir(t, lockedSub, 0o000)
+
+		rep, err := Run(context.Background(), Options{
+			Home: home, Scopes: []string{ScopeEval}, Now: func() time.Time { return now },
+		})
+		gcMust(t, err)
+		if len(rep.Errors) == 0 || !strings.Contains(strings.Join(rep.Errors, "\n"), lockedSub) {
+			t.Fatalf("expected error mentioning %s, got %+v", lockedSub, rep.Errors)
+		}
+		if len(rep.Unlabeled) != 0 || rep.DeletedDirs != 0 {
+			t.Fatalf("expected fail-closed (Unlabeled=0 DeletedDirs=0), got %+v", rep)
+		}
+	})
+}
+
+func TestGCSandboxHasLabeledDescendant(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("chmod permission tests require non-root euid")
+	}
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	root := t.TempDir()
+	unlabeled := filepath.Join(root, "plain")
+	gcTestMkDirAge(t, filepath.Join(unlabeled, "w1"), now)
+	if has, err := gcSandboxHasLabeledDescendant(unlabeled, 1); err != nil || has {
+		t.Fatalf("plain dir = (%v, %v), want (false, nil)", has, err)
+	}
+
+	labeled := filepath.Join(root, "labeled")
+	gcTestMkDirAge(t, filepath.Join(labeled, "w1"), now)
+	gcTestWriteDirMarker(t, filepath.Join(labeled, "w1"), DirMarker{
+		Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: now.Format(time.RFC3339), TTL: "168h",
+	}, now)
+	if has, err := gcSandboxHasLabeledDescendant(labeled, 1); err != nil || !has {
+		t.Fatalf("labeled dir = (%v, %v), want (true, nil)", has, err)
+	}
+	if has, err := gcSandboxHasLabeledDescendant(labeled, 0); err != nil || has {
+		t.Fatalf("remainingDepth=0 = (%v, %v), want (false, nil)", has, err)
+	}
+
+	noRead := filepath.Join(root, "no-read")
+	gcTestMkDirAge(t, filepath.Join(noRead, "w1"), now)
+	gcTestLockDir(t, noRead, 0o000)
+	if has, err := gcSandboxHasLabeledDescendant(noRead, 1); err == nil || has {
+		t.Fatalf("ReadDir EACCES = (%v, %v), want (false, non-nil)", has, err)
+	}
+
+	noExec := filepath.Join(root, "no-exec")
+	gcTestMkDirAge(t, filepath.Join(noExec, "w1"), now)
+	gcTestLockDir(t, noExec, 0o400)
+	if has, err := gcSandboxHasLabeledDescendant(noExec, 1); err == nil || has {
+		t.Fatalf("Lstat(child) EACCES = (%v, %v), want (false, non-nil)", has, err)
+	}
+
+	mixed := filepath.Join(root, "mixed")
+	gcTestMkDirAge(t, filepath.Join(mixed, "a-labeled"), now)
+	gcTestWriteDirMarker(t, filepath.Join(mixed, "a-labeled"), DirMarker{
+		Version: MarkerVersion, Mode: ModeDir, Producer: "sandbox", CreatedAt: now.Format(time.RFC3339), TTL: "168h",
+	}, now)
+	zLocked := filepath.Join(mixed, "z-locked")
+	gcTestMkDirAge(t, zLocked, now)
+	gcTestLockDir(t, zLocked, 0o000)
+	if has, err := gcSandboxHasLabeledDescendant(mixed, 1); err == nil || has {
+		t.Fatalf("marker Lstat EACCES with labeled sibling = (%v, %v), want (false, non-nil)", has, err)
+	}
+}
