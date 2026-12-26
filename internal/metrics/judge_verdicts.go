@@ -327,7 +327,7 @@ func pairingBaseModel(norm string) string {
 func normalizePairingModel(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "models/")
-	if s == "" || s == "unknown" || strings.HasPrefix(s, "panel:") {
+	if s == "" || s == "unknown" || strings.HasPrefix(s, "panel:") || strings.HasPrefix(s, "orchestrator(") {
 		return ""
 	}
 	return s
