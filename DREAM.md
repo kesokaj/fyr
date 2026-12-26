@@ -6,6 +6,11 @@
 ## Auto / Proposals
 
 <!-- fyr:auto-proposals:start -->
+- 2026-12-26 · [project/proposal] Tighten PreToolUse bash file-read guard against read_file ledger skips (PROPOSAL-2026-12-26-1615-auto-project-tighten-pretooluse-bash-file-read-g)
+- 2026-12-26 · [project/proposal] Split judge output-parse retries from FAIL verdicts in fyr gate (PROPOSAL-2026-12-26-1615-auto-project-split-judge-output-parse-retries-fr)
+- 2026-12-26 · [project/proposal] Harden fail-closed path exclusions, co-change transactions, and pre-v17 query compatibility (PROPOSAL-2026-12-26-1615-auto-project-harden-fail-closed-path-exclusions)
+- 2026-12-26 · [harness/proposal] Require AST skeleton pre-scoping and stat-first diffs in review lens briefs (PROPOSAL-2026-12-26-1615-auto-harness-require-ast-skeleton-pre-scoping-an)
+- 2026-12-26 · [harness/proposal] Freeze tracked edits during fyr verify and curb Read/diff retry loops in wave skills (PROPOSAL-2026-12-26-1615-auto-harness-freeze-tracked-edits-during-fyr-ver)
 - 2026-12-26 · [project/memory] bash-guard-nonrelay-unwrap-curl-glob-and-curlrc-invariants (PROPOSAL-2026-12-26-1508-dream-project-bash-guard-nonrelay-unwrap-curl-gl)
 - 2026-12-26 · [harness/skill] skills/fyr-review/SKILL.md (e0341954…) (PROPOSAL-2026-12-26-1508-dream-harness-skills-fyr-review-skill-md-e034195)
 - 2026-12-26 · [harness/procedure] Multi-stage parser-differential audit checklist for guard and sanitizer lenses (PROPOSAL-2026-12-26-1508-dream-harness-multi-stage-parser-differential-au)
@@ -21,5 +26,5 @@
 - 2026-12-26 · [harness/procedure] GCP IAM v3 condition preservation, testIamPermissions error mapping, and _json_key guards (PROPOSAL-2026-12-26-1400-dream-harness-gcp-iam-v3-condition-preservation)
 - 2026-12-26 · [harness/proposal] draft skills for home-automation (PROPOSAL-2026-12-26-1400-dream-harness-draft-skills-for-home-automation)
 - 2026-12-26 · [harness/proposal] draft skills for bob-dave-bootstrap (PROPOSAL-2026-12-26-1400-dream-harness-draft-skills-for-bob-dave-bootstra)
-- 2026-12-26 · [harness/procedure] Cloud Run GFE health-path reservation and Direct IAP org preflight (PROPOSAL-2026-12-26-1400-dream-harness-cloud-run-gfe-health-path-reservat)
+- … +1 older queued proposals omitted (run `fyr record list --global --kind proposal --open`)
 <!-- fyr:auto-proposals:end -->
