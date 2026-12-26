@@ -350,7 +350,8 @@ func TestGateJudgeCrossFamily(t *testing.T) {
 			t.Fatalf("Gate JudgeRunner failed: err=%v rep=%+v", err, rep2)
 		}
 		prompt := buildGateJudgePrompt(gotReq)
-		if gotReq.StampSummary != wantNote || !strings.Contains(prompt, "Do NOT call any tools") || !strings.Contains(prompt, wantNote) || strings.Contains(prompt, "ok=true treeSha256=") {
+		const wantToolClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
+		if gotReq.StampSummary != wantNote || !strings.Contains(prompt, wantToolClause) || !strings.Contains(prompt, wantNote) || strings.Contains(prompt, "ok=true treeSha256=") {
 			t.Fatalf("verify-stamp fence leaked stale main stamp as ok=true: summary=%q prompt=%s", gotReq.StampSummary, prompt)
 		}
 	})
@@ -1268,5 +1269,37 @@ func TestJudgeContractsCleanPathSinglePrefixAndCleanBeforeScratch(t *testing.T) 
 				t.Fatalf("judgeContractsCleanPath(%q, %v) = %q, want %q", tc.raw, tc.stripAB, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBuildGateJudgePromptAndStrictVerdictGuards(t *testing.T) {
+	t.Parallel()
+	const wantClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
+	prompt := buildGateJudgePrompt(JudgeRequest{
+		Criterion:    "verify fix",
+		StampSummary: "ok=true",
+		Diff:         "+func Fix() {}\n",
+	})
+	if !strings.Contains(prompt, wantClause) {
+		t.Errorf("buildGateJudgePrompt missing aligned tool wording %q:\n%s", wantClause, prompt)
+	}
+	if strings.Contains(prompt, "Do NOT call any tools, run commands, or read files") {
+		t.Errorf("buildGateJudgePrompt retained stale tool wording:\n%s", prompt)
+	}
+
+	deniedOut := isolate.JudgeExecOutput{
+		Stdout: `{"conversation_id":"c1","status":"SUCCESS","structured_output":{"verdict":"PASS","reason":"ok"},"denied_actions":[{"action":"read_file","display_name":"Read"}]}`,
+	}
+	deniedRes := buildIsolatedJudgeResult("m-judge", "", JudgeRequest{}, deniedOut, nil, "ERROR")
+	if !deniedRes.DeniedActions || deniedRes.Verdict != "FAIL" || !strings.Contains(deniedRes.Reason, "disallowed tool action") {
+		t.Errorf("denied_actions precedence broken: got %+v", deniedRes)
+	}
+
+	doubleJSONOut := isolate.JudgeExecOutput{
+		Stdout: `{"verdict":"PASS","reason":"ok"}{"verdict":"PASS","reason":"ok"}`,
+	}
+	doubleRes := buildIsolatedJudgeResult("m-judge", "", JudgeRequest{}, doubleJSONOut, nil, "FAIL")
+	if doubleRes.Verdict != "FAIL" || !strings.Contains(doubleRes.Reason, "trailing tokens") {
+		t.Errorf("strict trailing-token rejection broken: got %+v", doubleRes)
 	}
 }

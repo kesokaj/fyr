@@ -84,7 +84,8 @@ func TestWorkerFinishChecksJudge(t *testing.T) {
 	if gotOS != "linux" {
 		t.Fatalf("JudgeOptions.HostOS = %q, want linux", gotOS)
 	}
-	if wPass.b.Has(ReasonJudgeFailed) || gotModel != "claude-opus-5-5-high" || !strings.Contains(gotPrompt, "Do NOT call any tools") || !strings.Contains(gotPrompt, "BEGIN DATA") || !strings.Contains(gotPrompt, "+func Hello()") {
+	const wantToolClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
+	if wPass.b.Has(ReasonJudgeFailed) || gotModel != "claude-opus-5-5-high" || !strings.Contains(gotPrompt, wantToolClause) || strings.Contains(gotPrompt, "Do NOT call any tools, run commands, or read files") || !strings.Contains(gotPrompt, "BEGIN DATA") || !strings.Contains(gotPrompt, "+func Hello()") {
 		t.Fatalf("worker judge PASS mismatch: reasons=%v model=%q prompt=\n%s", wPass.b.Reasons(), gotModel, gotPrompt)
 	}
 
@@ -226,6 +227,16 @@ func TestParseJudgeVerdict(t *testing.T) {
 			{
 				name:    "trailing tokens after bare JSON",
 				raw:     `{"verdict":"PASS","reason":"ok"} {"trailing":true}`,
+				wantSub: "trailing tokens",
+			},
+			{
+				name:    "concatenated double-JSON verdict strictly rejected (BUG-008)",
+				raw:     `{"verdict":"PASS","reason":"ok"}{"verdict":"PASS","reason":"ok"}`,
+				wantSub: "trailing tokens",
+			},
+			{
+				name:    "envelope response concatenated double-JSON strictly rejected (BUG-008)",
+				raw:     `{"conversation_id":"c6","status":"SUCCESS","structured_output":null,"response":"{\"verdict\":\"PASS\",\"reason\":\"ok\"}{\"verdict\":\"PASS\",\"reason\":\"ok\"}"}`,
 				wantSub: "trailing tokens",
 			},
 			{
@@ -519,9 +530,46 @@ func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
 		t.Fatalf("staged agent.md missing: %v", err)
 	}
 	agentText := string(agentBytes)
-	for _, want := range []string{"name: fyr-judge", "description:", "mainAgent: true", "subagent: false", "tools: []"} {
+	for _, want := range []string{
+		"name: fyr-judge",
+		`description: "Isolated structured-output judge evaluating untrusted diff and contract data."`,
+		"mainAgent: true",
+		"subagent: false",
+		"tools: [finish]",
+		"Do not invoke any filesystem, shell, search, or network tools.",
+		"submit your verdict via the finish tool matching the required JSON schema.",
+	} {
 		if !strings.Contains(agentText, want) {
 			t.Errorf("staged agent.md missing %q:\n%s", want, agentText)
+		}
+	}
+	if strings.Contains(agentText, "tools: []") {
+		t.Errorf("staged agent.md must not declare empty tools: []:\n%s", agentText)
+	}
+	validateToolsOnlyFinish := func(doc string) error {
+		var toolLines []string
+		for _, line := range strings.Split(doc, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "tools:") {
+				toolLines = append(toolLines, trimmed)
+			}
+		}
+		if len(toolLines) != 1 || toolLines[0] != "tools: [finish]" {
+			return errors.New("agent.md must declare strictly tools: [finish]")
+		}
+		return nil
+	}
+	if err := validateToolsOnlyFinish(agentText); err != nil {
+		t.Errorf("staged agent.md tools validation failed: %v\n%s", err, agentText)
+	}
+	for _, bad := range []string{
+		"---\nname: fyr-judge\ntools: []\n---\n",
+		"---\nname: fyr-judge\ntools: [finish, read_file]\n---\n",
+		"---\nname: fyr-judge\ntools: [run_command]\n---\n",
+		"---\nname: fyr-judge\n---\n",
+	} {
+		if err := validateToolsOnlyFinish(bad); err == nil {
+			t.Errorf("validateToolsOnlyFinish unexpectedly accepted %q", bad)
 		}
 	}
 	if perm := strings.TrimSpace(string(mustReadTestFile(t, agentPermOut))); perm != "600" {
@@ -530,6 +578,11 @@ func TestRunJudgePrintStagesZeroToolAgentAndPassesAgentFlag(t *testing.T) {
 	settingsBytes, err := os.ReadFile(settingsCopyOut)
 	if err != nil || strings.TrimSpace(string(settingsBytes)) != `{"permissions":{"allow":[]}}` {
 		t.Errorf("defense-in-depth settings.json = %q err=%v", string(settingsBytes), err)
+	}
+	prompt := formatWorkerJudgePrompt("check criterion", "+func A() {}\n")
+	const wantPromptClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
+	if !strings.Contains(prompt, wantPromptClause) || strings.Contains(prompt, "Do NOT call any tools, run commands, or read files") {
+		t.Errorf("formatWorkerJudgePrompt wording mismatch:\n%s", prompt)
 	}
 }
 

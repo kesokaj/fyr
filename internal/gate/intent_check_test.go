@@ -234,12 +234,15 @@ func TestCheckIntentPromptRedactionAndTruncation(t *testing.T) {
 	if gotOpts.JSONSchema != isolate.IntentVerdictSchema || len(gotOpts.Prompt) >= maxGateJudgePromptBytes || !utf8.ValidString(gotOpts.Prompt) {
 		t.Fatalf("prompt/schema violation: schemaMatch=%v len=%d valid=%v", gotOpts.JSONSchema == isolate.IntentVerdictSchema, len(gotOpts.Prompt), utf8.ValidString(gotOpts.Prompt))
 	}
-	for _, want := range []string{"Do NOT call any tools", "BEGIN DATA intent-anchor", "BEGIN DATA git-diff", "BEGIN DATA untracked-files", "git diff --stat:", "NewHelper", "[redacted by fyr]"} {
+	for _, want := range []string{
+		"Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below.",
+		"BEGIN DATA intent-anchor", "BEGIN DATA git-diff", "BEGIN DATA untracked-files", "git diff --stat:", "NewHelper", "[redacted by fyr]",
+	} {
 		if !strings.Contains(gotOpts.Prompt, want) {
 			t.Errorf("prompt missing %q", want)
 		}
 	}
-	for _, forbid := range []string{pat, "PRIVATE_SECRET_DO_NOT_READ", "SCRATCH_DO_NOT_READ", "creds.key"} {
+	for _, forbid := range []string{pat, "PRIVATE_SECRET_DO_NOT_READ", "SCRATCH_DO_NOT_READ", "creds.key", "Do NOT call any tools, run commands, or read files"} {
 		if strings.Contains(gotOpts.Prompt, forbid) {
 			t.Errorf("prompt leaked forbidden string %q", forbid)
 		}
@@ -818,6 +821,13 @@ func TestIntentPromptConformance(t *testing.T) {
 	}
 	if missing := missingAntiEmbellishmentMarkers(prompt); len(missing) > 0 {
 		t.Errorf("intentBuildJudgePrompt missing anti-embellishment markers: %v", missing)
+	}
+	const wantToolClause = "Do NOT call any filesystem, shell, or network tools (only the structured-output finish tool if provided); judge strictly from the BEGIN DATA blocks provided below."
+	if !strings.Contains(prompt, wantToolClause) {
+		t.Errorf("intentBuildJudgePrompt missing aligned tool wording %q", wantToolClause)
+	}
+	if strings.Contains(prompt, "Do NOT call any tools, run commands, or read files") {
+		t.Errorf("intentBuildJudgePrompt retained stale tool wording")
 	}
 
 	revRaw, err := os.ReadFile(filepath.Join("..", "..", "agents", "reviewer", "agent.md"))
