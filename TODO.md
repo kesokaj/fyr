@@ -8,17 +8,14 @@
 
 ## Now
 
-Phase 2A — SPEC Parity, Full Verify & Live `BUG-008` Judge/Intent Proof (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`)
+Phase 2B — Multi-Lens Review, Fixes, Backlog Cleanup & Plan Close (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`)
 
-- [ ] Update `SPEC-fyr-conversations`, `SPEC-fyr-pre-hook-coordinator`, and `SPEC-fyr-sim` in `brain.db` for `v11.15.0` parity (`fyr check`: 0 findings)
-- [ ] Run full `fyr verify` on landed `main` so `.agents/scratch/verify.stamp` is current on `HEAD`
-- [ ] Run live scratch-home E2E proof of `BUG-008` fix (`fyr-bug008 gate --max-lines 4000 --judge` & `check-intent --json`, clean up binary, `fyr gc mark`)
-- [ ] Graduate `BUG-008` (`status: graduated`) citing root cause, fix `path:start-end (Symbol)`, unit tests, and live scratch E2E proof
-- [ ] Checkpoint (`fyr check && git status --short`)
+- [ ] Run pre-review docs parity sweep and `workflows/review_parallel.py` (`--code --docs --security`) across `v11.15.0..HEAD`, fixing any blocking/medium findings and re-running `fyr verify` if source changes
+- [ ] Clear the 4 resolved backlog rows from `TODO.md` `## Backlog`, tick Phase 2B boxes, clear `TODO.md` `## Now`, run `fyr record sync-todo`, commit & push clean `main`, and store closing handoff (stopping before Phase 3 `who: user` release step; never auto-spawn `/fyr-release`)
+- [ ] Checkpoint (`fyr verify && git status --short`)
 
 ## Next
 
-- Phase 2B — Multi-Lens Review, Fixes, Backlog Cleanup & Plan Close (`PLAN-2026-12-26-1350-plan-bug-008-judge-fix-v11-15-0-backlog-remediat`)
 - Phase 3 — Cut & Publish `v11.15.1` Patch Release (`who: user`; explicit operator turn only)
 
 ## Backlog
