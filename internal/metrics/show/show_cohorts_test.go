@@ -242,3 +242,130 @@ func TestSummarizeCohortExcludesHeadlessWorkers(t *testing.T) {
 		t.Fatalf("summarizeCohort Sessions = %d, want 1 (headless worker and subagent excluded)", cm.Sessions)
 	}
 }
+
+func TestClassifyModelFamilyExcludesSyntheticLabels(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		model string
+		want  string
+	}{
+		{"orchestrator(gemini-4-neon-high)", ""},
+		{"ORCHESTRATOR(claude-opus-4-6)", ""},
+		{"  orchestrator(gpt-5)  ", ""},
+		{"panel:2/3", ""},
+		{"PANEL:gemini+claude", ""},
+		{"", ""},
+		{"   ", ""},
+		{"gemini-4-neon-high", "gemini"},
+		{"claude-opus-4-6", "anthropic"},
+		{"gpt-5", "other"},
+	}
+	for _, tc := range cases {
+		if got := ClassifyModelFamily(tc.model); got != tc.want {
+			t.Errorf("ClassifyModelFamily(%q) = %q, want %q", tc.model, got, tc.want)
+		}
+	}
+	if SameModelFamily("gemini-4-neon-high", "orchestrator(gemini-4-neon-high)") {
+		t.Fatalf("SameModelFamily must return false for orchestrator(...) synthetic label")
+	}
+	if SameModelFamily("panel:2/3", "panel:2/3") {
+		t.Fatalf("SameModelFamily must return false for panel:... synthetic label")
+	}
+}
+
+func TestDoDClosedExcludesOneTurnZeroToolMainProbes(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	now := since.Add(24 * time.Hour)
+	sum := NewSummary(since, now)
+
+	cases := []struct {
+		sess   Sess
+		steps  []Stp
+		events []SessEvent
+	}{
+		{
+			// Excluded: 1-turn user + assistant reply, 0 tools, no commit/ambiguous/handoff.
+			sess: Sess{ID: "probe-assistant", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u1", Kind: "user"},
+				{Ext: "a1", Kind: "assistant"},
+			},
+		},
+		{
+			// Excluded: 1-turn user + generation reply (multiple generations), 0 tools, no commit/ambiguous/handoff.
+			sess: Sess{ID: "probe-generation", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u2", Kind: "user"},
+				{Ext: "g1", Kind: "generation"},
+				{Ext: "g2", Kind: "generation"},
+			},
+		},
+		{
+			// Included: 0-step synthetic fixture (preserves TestShowOutcomeFromEvents).
+			sess: Sess{ID: "synthetic-zero-steps", Vendor: "agy"},
+		},
+		{
+			// Included: 1-turn zero-tool session with commit event.
+			sess: Sess{ID: "one-turn-commit", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u3", Kind: "user"},
+				{Ext: "a3", Kind: "assistant"},
+			},
+			events: []SessEvent{{Kind: "commit", Ref: "c1"}},
+		},
+		{
+			// Included: 1-turn zero-tool session with ambiguous commit event.
+			sess: Sess{ID: "one-turn-ambiguous", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u4", Kind: "user"},
+				{Ext: "a4", Kind: "assistant"},
+			},
+			events: []SessEvent{{Kind: "commit", Value: "ambiguous", Ref: "c2"}},
+		},
+		{
+			// Included: 1-turn zero-tool session with handoff event.
+			sess: Sess{ID: "one-turn-handoff", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u5", Kind: "user"},
+				{Ext: "g5", Kind: "generation"},
+			},
+			events: []SessEvent{{Kind: "handoff", Ref: "h1"}},
+		},
+		{
+			// Included: 1-turn session that used a tool.
+			sess: Sess{ID: "one-turn-tool", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u6", Kind: "user"},
+				{Ext: "t6", Kind: "tool", Tool: "Read"},
+				{Ext: "a6", Kind: "assistant"},
+			},
+		},
+		{
+			// Included: multi-turn zero-tool session (userSteps == 2).
+			sess: Sess{ID: "two-turn-zero-tool", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u7", Kind: "user"},
+				{Ext: "a7", Kind: "assistant"},
+				{Ext: "u8", Kind: "user"},
+				{Ext: "a8", Kind: "assistant"},
+			},
+		},
+		{
+			// Included: 1-turn session with no reply step (replySteps == 0).
+			sess: Sess{ID: "one-turn-no-reply", Vendor: "agy"},
+			steps: []Stp{
+				{Ext: "u9", Kind: "user"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		sum.Add(tc.sess, tc.steps)
+		sum.AddSessionEvents(tc.sess, tc.events)
+	}
+	got := sum.A.DoDClosed["agy"]
+	if got.Of != 7 || got.Closed != 0 || got.Ambiguous != 0 {
+		t.Fatalf("DoDClosed = %+v, want Of=7 Closed=0 Ambiguous=0 (only the 2 one-turn zero-tool probes excluded)", got)
+	}
+}

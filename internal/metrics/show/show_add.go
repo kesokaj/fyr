@@ -22,6 +22,9 @@ func (s *Summary) Add(x Sess, steps []Stp) {
 	for _, st := range steps {
 		s.addStep(run, st)
 	}
+	if run.main && run.userSteps == 1 && run.replySteps >= 1 && run.toolSteps == 0 {
+		s.seen[oneTurnZeroToolKey(x)] = true
+	}
 	if run.main && run.timed {
 		if x.End > run.cursor && run.cursor > 0 {
 			run.idleMS += x.End - run.cursor
@@ -46,6 +49,8 @@ type stepRun struct {
 	idleMS                  int64
 	lastHash                string
 	reads                   int
+	userSteps, replySteps   int
+	toolSteps               int
 	seenReads               map[string][][2]int
 }
 
@@ -156,13 +161,17 @@ func (s *Summary) addStep(sr *stepRun, st Stp) {
 	s.addTokens(sr, st)
 	switch st.Kind {
 	case "user":
+		sr.userSteps++
 		s.B.Turns[v]++
+	case "assistant", "generation":
+		sr.replySteps++
 	case "interrupt":
 		sr.a.interrupts++
 	case "compaction":
 		sr.a.compactions++
 		sr.seenReads = nil
 	case "tool":
+		sr.toolSteps++
 		s.addTool(sr, st)
 	}
 }
@@ -310,6 +319,10 @@ func closedByStepKey(x Sess) string {
 	return "\x00dod_closed\x00" + x.Vendor + "\x00" + x.Label + "\x00" + x.ID
 }
 
+func oneTurnZeroToolKey(x Sess) string {
+	return "\x00one_turn_zero_tool\x00" + x.Vendor + "\x00" + x.Label + "\x00" + x.ID
+}
+
 // HasClosingStep reports whether steps contains a successful Bash invocation of `fyr close`.
 func HasClosingStep(steps []Stp) bool {
 	for _, st := range steps {
@@ -366,6 +379,9 @@ func (s *Summary) AddSessionEvents(x Sess, events []SessEvent) {
 		case "correction":
 			s.A.Corrections++
 		}
+	}
+	if s.seen[oneTurnZeroToolKey(x)] && commits == 0 && ambiguous == 0 && !handoff {
+		return
 	}
 	s.recordDoDOutcome(x.Vendor, commits, ambiguous, handoff)
 }

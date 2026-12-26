@@ -404,7 +404,12 @@ func gcAdoptLegacyDevEvalChild(s *gcAdoptState, child string) {
 		return
 	}
 	evalRoot := filepath.Join(child, harness.StateDir, "eval")
-	if _, eerr := os.Lstat(evalRoot); !errors.Is(eerr, fs.ErrNotExist) {
+	if _, eerr := os.Lstat(evalRoot); eerr != nil {
+		if !errors.Is(eerr, fs.ErrNotExist) {
+			s.addErr(eerr.Error())
+			return
+		}
+	} else {
 		return
 	}
 	if s.gcAdoptDirBlocked(child, true) {
