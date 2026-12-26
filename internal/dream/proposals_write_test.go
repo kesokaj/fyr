@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/kesokaj/fyr/internal/brain"
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 func TestHeaderSmallDropped(t *testing.T) {
@@ -519,4 +520,80 @@ func TestParseProposalMetaHeaderBoundsAndNoOverwrite(t *testing.T) {
 			t.Fatalf("lowercase header evidence missed session: %q", got)
 		}
 	})
+}
+
+func TestGlobalWorkspaceProposalProjectAndSyncRouting(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	harnessRepo := t.TempDir()
+	o := Options{
+		Home:        home,
+		HarnessRepo: harnessRepo,
+		DryRun:      true,
+		Now:         func() time.Time { return time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC) },
+	}
+
+	if got := proposalProject(o, search.GlobalWorkspace); got != search.GlobalWorkspace {
+		t.Fatalf("proposalProject(GlobalWorkspace) = %q, want %q", got, search.GlobalWorkspace)
+	}
+	if got := proposalProject(o, "/some/repo"); got != "/some/repo" {
+		t.Fatalf("proposalProject(/some/repo) = %q, want /some/repo", got)
+	}
+
+	c := Collected{Root: search.GlobalWorkspace, Name: "global"}
+	resp := response{
+		Proposals: []proposal{
+			{
+				Target:   "project",
+				Kind:     "rule",
+				Title:    "Keep workstation BIOS note out of harness DREAM",
+				Text:     "Host-specific note.",
+				Evidence: "seen in global session",
+			},
+			{
+				Target:   "harness",
+				Kind:     "skill",
+				File:     "skills/golang/SKILL.md",
+				Title:    "Tighten harness golang checklist",
+				Text:     "Apply across harness.",
+				Evidence: "seen in global session",
+			},
+		},
+	}
+	nProps, _, err := o.writeCounts(t.TempDir(), c, resp, "agy", o.Now())
+	if err != nil {
+		t.Fatalf("writeCounts(GlobalWorkspace): %v", err)
+	}
+	if nProps != 2 {
+		t.Fatalf("nProps = %d, want 2", nProps)
+	}
+
+	recs, err := brain.List(brain.Options{Home: home, Global: true}, brain.ListFilter{Kind: "proposal"})
+	if err != nil {
+		t.Fatalf("brain.List: %v", err)
+	}
+	if len(recs) != 2 {
+		t.Fatalf("stored proposals = %d, want 2: %+v", len(recs), recs)
+	}
+	for _, r := range recs {
+		if r.Project != search.GlobalWorkspace {
+			t.Errorf("proposal %s (%q) Project = %q, want %q", r.ID, r.Title, r.Project, search.GlobalWorkspace)
+		}
+	}
+
+	harnessProp := brain.Proposal{
+		Title: "Dream, harness — Tighten harness golang checklist",
+		Body:  "Target: harness   Kind: skill   File: skills/golang/SKILL.md\n\n    Body.\n",
+	}
+	projectProp := brain.Proposal{
+		Title: "Dream, project — Keep workstation BIOS note out of harness DREAM",
+		Body:  "Target: project   Kind: rule\n\n    Body.\n",
+	}
+	if got := o.dreamSyncTargetRoot(search.GlobalWorkspace, harnessProp); got != harnessRepo {
+		t.Errorf("dreamSyncTargetRoot(GlobalWorkspace, harness) = %q, want %q", got, harnessRepo)
+	}
+	if got := o.dreamSyncTargetRoot(search.GlobalWorkspace, projectProp); got != "" {
+		t.Errorf("dreamSyncTargetRoot(GlobalWorkspace, project) = %q, want empty", got)
+	}
 }

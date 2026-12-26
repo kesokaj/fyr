@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/kesokaj/fyr/internal/search"
 	"github.com/kesokaj/fyr/internal/trail"
 )
 
@@ -198,8 +199,12 @@ func readBody(r io.Reader) (string, error) {
 }
 
 // canonicalProject is --project as the store keys it: absolute, and the main
-// worktree's root when it names a checkout.
+// worktree's root when it names a checkout, except search.GlobalWorkspace
+// which stays verbatim.
 func canonicalProject(p string) string {
+	if strings.TrimSpace(p) == search.GlobalWorkspace {
+		return search.GlobalWorkspace
+	}
 	abs, err := filepath.Abs(p)
 	if err != nil {
 		abs = p

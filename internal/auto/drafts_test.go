@@ -479,8 +479,8 @@ func TestAutoGlobalDigestCrossRepoAttributionDrafts(t *testing.T) {
 
 		lines := strings.Join([]string{
 			`{"kind":"proposal","target":"harness","title":"Harness fix binary-only","body":"Observed in binary-only mode."}`,
-			`{"kind":"proposal","target":"project","title":"Global signal_id binary-only","body":"Evidence.","signal_id":"sig:global:search_grep_low"}`,
-			`{"kind":"proposal","target":"project","title":"Global signal in body binary-only","body":"From sig:global:tool_error_rate_high."}`,
+			`{"kind":"proposal","target":"project","title":"Search grep signal_id binary-only","body":"Evidence.","signal_id":"sig:global:search_grep_low"}`,
+			`{"kind":"proposal","target":"project","title":"Tool error rate in body binary-only","body":"From sig:global:tool_error_rate_high."}`,
 			`{"kind":"proposal","target":"project","title":"Local project-only fix","body":"Keep in project."}`,
 		}, "\n") + "\n"
 

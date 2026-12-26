@@ -412,8 +412,8 @@ func TestAllConversationsRatedWithoutRegistration(t *testing.T) {
 		t.Fatalf("GlobalWorkspace SessionRatings = %+v, err=%v; want 2", globalRows, gerr)
 	}
 	recs3 := dreamProposals(t, home)
-	if len(recs3) != 3 || strings.Contains(recs3[0].Project, search.GlobalWorkspace) || !sameDir(recs3[0].Project, home) {
-		t.Fatalf("GlobalWorkspace fallback proposal Project = %q (len=%d), want %q (not %s)", recs3[0].Project, len(recs3), home, search.GlobalWorkspace)
+	if len(recs3) != 3 || recs3[0].Project != search.GlobalWorkspace {
+		t.Fatalf("GlobalWorkspace fallback proposal Project = %q (len=%d), want %q", recs3[0].Project, len(recs3), search.GlobalWorkspace)
 	}
 }
 

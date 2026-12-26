@@ -179,10 +179,7 @@ func dreamSyncLogOutcome(logf func(string), home, root string, res TodoLogSyncRe
 
 func proposalProject(o Options, root string) string {
 	if root == search.GlobalWorkspace {
-		if o.HarnessRepo != "" {
-			return o.HarnessRepo
-		}
-		return o.Home
+		return search.GlobalWorkspace
 	}
 	return root
 }

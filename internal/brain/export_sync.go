@@ -385,7 +385,8 @@ func DisplayedRepoProposals(home, root string) ([]Record, error) {
 	if err != nil || len(recs) == 0 {
 		return nil, err
 	}
-	entries := syncTodoMapEntries(recs)
+	scope, _ := scopeAndTop(root)
+	entries := syncTodoMapEntries(recs, scope, ResolveRepoID(scope))
 	shown, _ := trail.SortAndCapTodoProposalEntries(entries, trail.MaxTodoProposals)
 	type propKey struct{ date, id, summary string }
 	byKey := make(map[propKey][]int, len(recs))
@@ -449,7 +450,9 @@ func SyncRepoTodoAndLog(o Options, logEntry *trail.LogEntry) (TodoSyncResult, er
 	if err != nil {
 		return TodoSyncResult{}, err
 	}
-	entries := syncTodoMapEntries(recs)
+	scope := syncTodoCleanAbs(top)
+	repoID := ResolveRepoID(scope)
+	entries := syncTodoMapEntries(recs, scope, repoID)
 	dreamChanged, todoChanged, err := trail.ReplaceDreamProposalsBlock(top, entries)
 	if err != nil {
 		return TodoSyncResult{}, syncTodoRefuseWrap(err)
@@ -566,15 +569,16 @@ func syncTodoElideUUIDs(s string) string {
 	})
 }
 
-func syncTodoMapEntries(recs []Record) []trail.TodoProposalEntry {
+func syncTodoMapEntries(recs []Record, scope, repoID string) []trail.TodoProposalEntry {
 	entries := make([]trail.TodoProposalEntry, 0, len(recs))
 	for _, r := range recs {
 		target, kind := syncTodoProposalTargetKind(r)
+		summary := syncTodoElideUUIDs(redact.Redact(syncTodoStripPrefix(r.Title)))
 		entries = append(entries, trail.TodoProposalEntry{
 			Date:    r.Date,
 			Target:  redact.Redact(target),
 			Kind:    redact.Redact(kind),
-			Summary: syncTodoElideUUIDs(redact.Redact(syncTodoStripPrefix(r.Title))),
+			Summary: syncTodoAnonymizeExternalSummary(summary, r, scope, repoID),
 			ID:      redact.Redact(r.ID),
 		})
 	}

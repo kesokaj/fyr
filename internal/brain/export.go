@@ -11,7 +11,12 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/kesokaj/fyr/internal/search"
 )
 
 // maxTrail caps trail.jsonl: far above any real trail (this repository's
@@ -303,4 +308,77 @@ func encodeTrail(rows []Record) ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+const externalRepoPlaceholder = "<external-repo>"
+
+func syncTodoAnonymizeExternalSummary(summary string, r Record, scope, repoID string) string {
+	proj := strings.TrimSpace(r.Project)
+	if summary == "" || proj == "" || proj == search.GlobalWorkspace || syncTodoProjectMatch(r, scope, repoID) {
+		return summary
+	}
+	base := filepath.Base(filepath.Clean(proj))
+	if len(base) < 3 || base == "." || base == ".." {
+		return summary
+	}
+	return replaceWholeTokenFold(summary, base, externalRepoPlaceholder)
+}
+
+func wholeTokenFoldAt(s string, i int, token string) (int, bool) {
+	if i > 0 && isASCIIAlnum(s[i-1]) {
+		return 0, false
+	}
+	n, ok := matchFoldPrefix(s[i:], token)
+	if !ok {
+		return 0, false
+	}
+	end := i + n
+	if end < len(s) && isASCIIAlnum(s[end]) {
+		return 0, false
+	}
+	return end, true
+}
+
+func replaceWholeTokenFold(s, token, repl string) string {
+	if token == "" {
+		return s
+	}
+	var b strings.Builder
+	i, last := 0, 0
+	for i < len(s) {
+		if end, ok := wholeTokenFoldAt(s, i, token); ok {
+			b.WriteString(s[last:i])
+			b.WriteString(repl)
+			i, last = end, end
+			continue
+		}
+		_, w := utf8.DecodeRuneInString(s[i:])
+		i += w
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func matchFoldPrefix(s, target string) (int, bool) {
+	si, ti := 0, 0
+	for ti < len(target) {
+		if si >= len(s) {
+			return 0, false
+		}
+		tr, tw := utf8.DecodeRuneInString(target[ti:])
+		sr, sw := utf8.DecodeRuneInString(s[si:])
+		if unicode.ToLower(sr) != unicode.ToLower(tr) {
+			return 0, false
+		}
+		si += sw
+		ti += tw
+	}
+	return si, true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
 }
