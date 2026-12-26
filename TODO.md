@@ -8,7 +8,19 @@
 
 ## Now
 
+Wave 1 (Phases 1A–1E) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` — Run 5 parallel disjoint `/fyr-swarm` builder slices (`workflows/phase_loop.py`), gate, land sequentially, and verify:
+
+- [ ] Phase 1A — Scope `__global__` dream proposals & anonymize external repo names in `DREAM.md` (`B1`)
+- [ ] Phase 1B — Classify judge parse/infra errors as `ERROR` with single-hop subfamily fallback (`D5` Go)
+- [ ] Phase 1C — Fix GC sandbox error logging/test split & metrics family/1-turn probe filters (`B3` + `D2` metrics)
+- [ ] Phase 1D — Parse stdin-redirect bash reads & emit `[BASH_READ]` advisory hints (`D10`)
+- [ ] Phase 1E — Add GCP auth/Cloud Run reference docs & CLI help/golden rule (`D24` + `D27` + `D6`)
+
 ## Next
+
+- Wave 2 (Phases 2A–2F) — `PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26` (release-guard scoping, canary transcript filter, StructuredJudge rename, `phase_loop.py` circuit-breaker, harness skills)
+- Phase 3A — SPEC Parity, Proposal & Backlog Closure (`0 open proposals`), and Full Verify (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
+- Phase 3B — Multi-Lens Review (`--code --docs --security`), Remediation & Plan Close (`PLAN-2026-12-26-2106-plan-backlog-dream-queue-zero-out-2026-12-26`)
 
 ## Backlog
 
